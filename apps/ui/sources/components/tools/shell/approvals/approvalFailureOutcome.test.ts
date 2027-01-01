@@ -19,7 +19,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 import { presentActionFailureOutcome, presentActionFailureTechnicalDetails, presentApprovalFailureOutcome, readApprovalOfflineMachineId } from './approvalFailureOutcome';
-import { presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
+import { presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { readDeploymentActionError } from '@/components/projects/deployments/deploymentActionOutcome';
 import { HappyError } from '@/utils/errors/errors';
@@ -65,9 +66,28 @@ it('says a Home server failure as one, keeping home_unknown as its code', () => 
     expect(outcome.code).toBe('home_unknown');
 });
 
+it('says what an Agent can save when the approved file lies outside the folder', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'artifact_source_forbidden',
+        error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' });
+    const reason = t('toolView.actionOutcome.cause.fileOutsideSessionFolder');
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason, code: 'artifact_source_forbidden' });
+    expect(presentActionFailureOutcome(failure, undefined, failure.error).reason).toBe(reason);
+    expect(presentActionFailureOutcome(failure).reason).toBe(reason);
+});
+
+it('doesn’t blame the folder when a document is refused for another reason', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureNoReason'), code: 'artifact_source_forbidden' });
+});
+
 it('says a review comment changed after the request, keeping its code', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_comment_conflict', error: 'review_comment_conflict' });
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: 'review_comment_conflict' });
+});
+
+it.each(['plugin_settings_revision_conflict', 'plugin_secret_revision_conflict'])('says a setting changed after the request, keeping %s as its code', code => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: code, error: code });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code });
 });
 
 it.each(['switch', 'start', 'stored start'] as const)('says a refused Provider %s once, in the person’s language', kind => {
@@ -130,6 +150,9 @@ it.each([
 it.each([
     ['machine_offline', { failure: { ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { machineId: 'studio' } } },
         'errors.machineNotAnsweringNamed'],
+    ['target_unavailable', { failure: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId: 'studio' } } },
+        'errors.machineNotAnsweringNamed'],
     ['session_not_running', {}, 'errors.sessionNotRunning'],
 ] as const)('says why an approved second opinion stopped (%s) and that the Agent has to ask again', (errorCode, details, reason) => {
     const request = ApprovalRequestV2Schema.parse({
@@ -143,9 +166,24 @@ it.each([
     });
     const failure = readApprovalExecutionFailure(request);
     if (!failure) throw new Error('Missing second opinion refusal');
-    expect(readApprovalOfflineMachineId(failure)).toBe(errorCode === 'machine_offline' ? 'studio' : null);
+    expect(readApprovalOfflineMachineId(failure)).toBe(errorCode === 'session_not_running' ? null : 'studio');
     expect(presentApprovalFailureOutcome(request, failure, 'Studio').reason)
         .toBe(`${reason === 'errors.sessionNotRunning' ? t(reason) : t(reason, { machine: 'Studio' })} ${t('approvals.askAgentToRequestAgain')}`);
+});
+
+it('names the computer that is off when Post is pressed, without saying the outcome is unknown', () => {
+    const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId: 'studio' };
+    const refusal = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } as const;
+    const pressed = (details: object) => {
+        try {
+            requireActionSuccess({ ...refusal, details: { status: 'pending', stage: 'invite', errorCode: refusal.errorCode,
+                grantedAccountIds: [], failure: { ...refusal, details } } });
+        } catch (error) { return presentApprovalFailure(error); }
+        throw new Error('Expected a refusal');
+    };
+    expect(pressed({ ...diagnostic, diagnostic, machineDisplayName: 'Studio' }))
+        .toEqual({ reason: t('errors.machineNotAnsweringNamed', { machine: 'Studio' }), code: 'target_unavailable' });
+    expect(pressed(diagnostic).reason).toBe(t('errors.machineNotAnswering'));
 });
 
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {
@@ -153,6 +191,20 @@ it('says cancelled approved work stopped before it finished, wherever its record
     const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));
     expect(outcome).toMatchObject({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureUnworded'), code: 'cancelled' });
+});
+
+it.each([
+    { name: 'received', details: { inputMessageRef: { kind: 'session',
+        session: { serverId: 'home', sessionId: 'session-1' }, messageId: 'input-message',
+    } }, expected: t('session.askRecord.sent') + '.' },
+    { name: 'queued', details: {}, expected: t('voiceSurface.sessionSendQueued', {}) },
+    { name: 'blocked', details: { waitingBehindBlockedMessage: true }, expected: t('voiceSurface.sessionSendBehindBlockedMessage') },
+])('describes a $name approved message after a reply timeout', ({ name, details, expected }) => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
+        details: { admission: { status: 'accepted', localId: 'input-1' }, ...details } });
+    const outcome = presentRecordedApprovalFailure(failure);
+    expect(outcome).toMatchObject({ code: 'session_reply_timeout', reason: expect.stringContaining(expected) });
+    if (name !== 'received') expect(outcome.reason).not.toContain(t('session.askRecord.sent') + '.');
 });
 
 it('shows the registry cause on a failed deployment review without a Receipt', () => {
@@ -625,6 +677,11 @@ describe('runtime refusal outcome', () => {
         expect(presentRecordedApprovalFailure({ ...refused, details: { launchError: { ...refused.details.launchError,
             profileRefusal: { profileId: 'work', reason: 'profile_target_incompatible' } } } }).reason)
             .not.toBe(t('approvals.staleProfileChanged'));
+    });
+
+    it('asks for a new request when an update changed what the approved one needs', () => {
+        expect(presentRecordedApprovalFailure({ errorCode: 'approval_stale', error: 'approval_stale',
+            details: { reason: 'input_outdated' } }).reason).toBe(t('approvals.staleInputOutdated'));
     });
 
     it('says why an approved Browser open failed, from the refusal\'s own reason, with no raw code as the reason', () => {

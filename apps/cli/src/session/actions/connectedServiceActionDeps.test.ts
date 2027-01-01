@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testkit/connectedAccountAuthentication';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { createConnectedAccountAttemptTransactionApi } from '@/api/client/connectedAccountAttemptTransactionApi';
@@ -31,7 +33,7 @@ import { createPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/avail
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema, normalizePluginReleaseFactsV1 } from '@happier-dev/protocol/plugins/availability';
 import type { ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { StoredCredentials } from '@/persistence';
@@ -494,7 +496,7 @@ describe('native connected-service Action adapter', () => {
   it.each(['signed', 'refused'] as const)('uses genuine requester signing for metadata and fails closed when real authority is %s', async admission => {
     // Reuse the real authority fixture shape and signing vector from
     // api/externalActionExecutionAuthorization.requesterHttp.test.ts.
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(18));
     const actionId = 'connectedServices.accounts.rename' as const;
     const account = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
     const input = { account, label: 'Signed Work' };

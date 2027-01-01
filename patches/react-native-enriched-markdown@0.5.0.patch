@@ -931,7 +931,7 @@ index 9feea24f675b5b0a00b9e58dda4ae8ef1de82ce7..7c5d5407192148816fe20e2192a9680d
  
    companion object {
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/MarkdownExtractor.kt b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/MarkdownExtractor.kt
-index 8a79d7f6aeda92beb7420c3c914a73a0a218187b..07411d3caa53d66e60cde458462ecae8e0e556a7 100644
+index 8a79d7f..e10bed8 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/MarkdownExtractor.kt
 +++ b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/MarkdownExtractor.kt
 @@ -11,6 +11,7 @@ import com.swmansion.enriched.markdown.spans.EmphasisSpan
@@ -962,6 +962,31 @@ index 8a79d7f6aeda92beb7420c3c914a73a0a218187b..07411d3caa53d66e60cde458462ecae8
      // Check for thematic breaks first (uses " \n" as placeholder)
      val thematicBreakSpans = spannable.getSpans(segmentStart, segmentEnd, ThematicBreakSpan::class.java)
      if (thematicBreakSpans.isNotEmpty()) {
+@@ -263,11 +268,11 @@ object MarkdownExtractor {
+     end: Int,
+     state: ExtractionState,
+   ): String? {
+-    val orderedSpans = spannable.getSpans(start, end, OrderedListSpan::class.java)
++    val orderedSpan = spannable.getSpans(start, end, OrderedListSpan::class.java).maxByOrNull { it.depth }
+     val unorderedSpans = spannable.getSpans(start, end, UnorderedListSpan::class.java)
+     val taskSpans = spannable.getSpans(start, end, TaskListSpan::class.java)
+ 
+-    val orderedDepth = orderedSpans.maxOfOrNull { it.depth } ?: -1
++    val orderedDepth = orderedSpan?.depth ?: -1
+     val unorderedDepth = unorderedSpans.maxOfOrNull { it.depth } ?: -1
+     val taskDepth = taskSpans.maxOfOrNull { it.depth } ?: -1
+     val depth = maxOf(orderedDepth, unorderedDepth, taskDepth)
+@@ -278,8 +283,8 @@ object MarkdownExtractor {
+       if (taskSpans.isNotEmpty()) {
+         val checkbox = if (taskSpans[0].isChecked) "[x]" else "[ ]"
+         "$indent- $checkbox "
+-      } else if (orderedSpans.isNotEmpty()) {
+-        "$indent${orderedSpans[0].itemNumber}. "
++      } else if (orderedSpan != null) {
++        "$indent${orderedSpan.itemNumber}. "
+       } else {
+         "$indent- "
+       }
 diff --git a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/SelectionActionMode.kt b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/SelectionActionMode.kt
 index e358b1e2592cdbd7423fbef63589f1806d745a14..454efb3a3c973c9db72891cb942cbfd95e2a7ed1 100644
 --- a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/SelectionActionMode.kt
@@ -1205,10 +1230,32 @@ index 00f8cc7905d0c0db4068b2d37c02e52c2c99ac0d..f949146b0d0f4693508480d5284f7d09
  #define MD_FLAG_PERMISSIVEAUTOLINKS                                                                                    \
    (MD_FLAG_PERMISSIVEEMAILAUTOLINKS | MD_FLAG_PERMISSIVEURLAUTOLINKS | MD_FLAG_PERMISSIVEWWWAUTOLINKS)
 diff --git a/cpp/parser/MD4CParser.cpp b/cpp/parser/MD4CParser.cpp
-index bbc0b0ecf76c9e326060e96859cace993c207323..91f6a9c7c7700aa043d760fa804a303af81626fe 100644
+index bbc0b0e..6a0d5e3 100644
 --- a/cpp/parser/MD4CParser.cpp
 +++ b/cpp/parser/MD4CParser.cpp
-@@ -474,6 +474,9 @@ std::shared_ptr<MarkdownASTNode> MD4CParser::parse(const std::string &markdown,
+@@ -13,6 +13,7 @@ public:
+   const char *inputText = nullptr;
+ 
+   static const std::string ATTR_LEVEL;
++  static const std::string ATTR_START;
+   static const std::string ATTR_URL;
+   static const std::string ATTR_TITLE;
+   static const std::string ATTR_FENCE_CHAR;
+@@ -114,7 +115,12 @@ public:
+       }
+ 
+       case MD_BLOCK_OL: {
+-        impl->pushNode(std::make_shared<MarkdownASTNode>(NodeType::OrderedList));
++        auto node = std::make_shared<MarkdownASTNode>(NodeType::OrderedList);
++        if (detail) {
++          const auto *ol = static_cast<MD_BLOCK_OL_DETAIL *>(detail);
++          node->setAttribute(ATTR_START, std::to_string(ol->start));
++        }
++        impl->pushNode(node);
+         break;
+       }
+ 
+@@ -474,6 +480,9 @@ std::shared_ptr<MarkdownASTNode> MD4CParser::parse(const std::string &markdown,
    if (md4cFlags.latexMath) {
      flags |= MD_FLAG_LATEXMATHSPANS;
    }
@@ -1218,6 +1265,14 @@ index bbc0b0ecf76c9e326060e96859cace993c207323..91f6a9c7c7700aa043d760fa804a303a
    if (md4cFlags.underline) {
      flags |= MD_FLAG_UNDERLINE;
    }
+@@ -505,6 +514,7 @@ std::shared_ptr<MarkdownASTNode> MD4CParser::parse(const std::string &markdown,
+ 
+ // Static member definitions
+ const std::string MD4CParser::Impl::ATTR_LEVEL = "level";
++const std::string MD4CParser::Impl::ATTR_START = "start";
+ const std::string MD4CParser::Impl::ATTR_URL = "url";
+ const std::string MD4CParser::Impl::ATTR_TITLE = "title";
+ const std::string MD4CParser::Impl::ATTR_FENCE_CHAR = "fenceChar";
 diff --git a/cpp/parser/MD4CParser.hpp b/cpp/parser/MD4CParser.hpp
 index 6d5eb2fc50b3416632b7b2f49fa5c8c20fc7a2f2..d3ae3c638f5f1a289bcfde646848164d00990de8 100644
 --- a/cpp/parser/MD4CParser.hpp
@@ -2162,7 +2217,7 @@ index 3d31558532dc7cb2e38758c96ff805cf4a3bfa94..755c070d88e884e45ac6e55da46b57f6
  }
  
 diff --git a/ios/renderer/ListRenderer.m b/ios/renderer/ListRenderer.m
-index 407606cf037a03a1ba32b37062e9fa032d0b9ae9..6927b4b297e634bb034b3d72eaadb4921edfef7a 100644
+index 407606c..2171b02 100644
 --- a/ios/renderer/ListRenderer.m
 +++ b/ios/renderer/ListRenderer.m
 @@ -7,7 +7,7 @@
@@ -2174,6 +2229,16 @@ index 407606cf037a03a1ba32b37062e9fa032d0b9ae9..6927b4b297e634bb034b3d72eaadb492
    StyleConfig *_config;
    BOOL _isOrdered;
  }
+@@ -44,7 +44,8 @@
+ 
+   context.listDepth = prevDepth + 1;
+   context.listType = _isOrdered ? ListTypeOrdered : ListTypeUnordered;
+-  context.listItemNumber = 0; // Reset counter for this specific list level
++  NSString *start = _isOrdered ? node.attributes[@"start"] : nil;
++  context.listItemNumber = start ? start.integerValue - 1 : 0;
+ 
+   [context setBlockStyle:_isOrdered ? BlockTypeOrderedList : BlockTypeUnorderedList
+                     font:_config.listStyleFont
 diff --git a/ios/renderer/ParagraphRenderer.m b/ios/renderer/ParagraphRenderer.m
 index a5c6ad3741be65638473406a8d38d18154e7651c..4e6df5be7d3bd2b53b1eb8097e784730e8e2cefb 100644
 --- a/ios/renderer/ParagraphRenderer.m
@@ -2682,7 +2747,7 @@ index e3630fb1bca2ab25ad4a7f1b12391f7203ae165c..4175787106a6651f811dd94c574acf56
  
  - (void)cleanupEntries
 diff --git a/ios/utils/HTMLGenerator.m b/ios/utils/HTMLGenerator.m
-index 34ee5c5f45e076bf3bdad87f2efb844b496d492e..3e0cc4f2827d7dfe4860715aafbb045ccc21ed5d 100644
+index 34ee5c5..6be3854 100644
 --- a/ios/utils/HTMLGenerator.m
 +++ b/ios/utils/HTMLGenerator.m
 @@ -1,4 +1,5 @@
@@ -2711,6 +2776,29 @@ index 34ee5c5f45e076bf3bdad87f2efb844b496d492e..3e0cc4f2827d7dfe4860715aafbb045c
  
                          if (linkAttr) {
                            NSString *href =
+@@ -676,7 +681,8 @@ static void handleListItem(NSMutableString *html, ParagraphData *para, NSMutable
+   while (state.currentListDepth < depth) {
+     state.currentListDepth++;
+     if (isOrdered) {
+-      [html appendFormat:@"<ol style=\"margin: 0; padding-inline-start: %.0fpx;\">", indent];
++      NSInteger start = state.currentListDepth == depth ? para->listNumber : 1;
++      [html appendFormat:@"<ol start=\"%ld\" style=\"margin: 0; padding-inline-start: %.0fpx;\">", (long)start, indent];
+     } else {
+       NSString *listStyleType = isTask ? @"none" : @"disc";
+       [html appendFormat:@"<ul style=\"margin: 0; padding-inline-start: %.0fpx; list-style-type: %@;\">", indent,
+@@ -685,7 +691,11 @@ static void handleListItem(NSMutableString *html, ParagraphData *para, NSMutable
+     [state.openListTypes addObject:@(listTypeValue)];
+   }
+ 
+-  [html appendFormat:@"<li style=\"margin-bottom: %.0fpx; color: %@; font-size: %.0fpx;\">",
++  [html appendString:@"<li"];
++  if (isOrdered) {
++    [html appendFormat:@" value=\"%ld\"", (long)para->listNumber];
++  }
++  [html appendFormat:@" style=\"margin-bottom: %.0fpx; color: %@; font-size: %.0fpx;\">",
+                      styles.listStyleMarginBottom, styles.listStyleColor, styles.listStyleFontSize];
+ 
+   if (isTask) {
 diff --git a/ios/utils/MarkdownAccessibilityElementBuilder.m b/ios/utils/MarkdownAccessibilityElementBuilder.m
 index d37c02f40496ad72f7fee52a53cf1fa1395607e2..a965ddc29c6b2bea513fb069bfb0fb3c5d4c3448 100644
 --- a/ios/utils/MarkdownAccessibilityElementBuilder.m
@@ -3682,10 +3770,10 @@ index d81011c6628ad9fde6f926c4bc98b90c3625681e..8a0de7ae8cd19b5d2c8802a749b1ce7a
 +{"version":3,"names":["useMemo","jsx","_jsx","KaTeXRenderer","content","katex","displayMode","style","fallbackTag","FallbackTag","delimiter","html","renderToString","output","throwOnError","trust","displayStyle","display","SafeFallbackTag","fallbackStyle","fontFamily","whiteSpace","role","children","dangerouslySetInnerHTML","__html"],"sources":["../../../../src/web/renderers/KaTeXRenderer.tsx"],"sourcesContent":["import { useMemo, type CSSProperties } from 'react';\nimport type { KaTeXInstance } from '../katex';\n\ninterface KaTeXRendererProps {\n  content: string;\n  katex: KaTeXInstance | null;\n  displayMode: boolean;\n  style: CSSProperties;\n  fallbackTag: 'code' | 'pre';\n}\n\nexport function KaTeXRenderer({\n  content,\n  katex,\n  displayMode,\n  style,\n  fallbackTag: FallbackTag,\n}: KaTeXRendererProps) {\n  const delimiter = displayMode ? '$$' : '$';\n\n  const html = useMemo(() => {\n    if (!katex) return null;\n    return katex.renderToString(content, {\n      output: 'mathml',\n      displayMode,\n      throwOnError: false,\n      trust: false,\n    });\n  }, [katex, content, displayMode]);\n\n  // Display math may occur inside Markdown phrasing nodes (p/strong/a).\n  // Keep block layout without introducing a flow-only HTML descendant.\n  const displayStyle = useMemo<CSSProperties>(\n    () => displayMode ? { ...style, display: 'block' } : style,\n    [displayMode, style]\n  );\n  const SafeFallbackTag = FallbackTag === 'pre' ? 'span' : FallbackTag;\n  const fallbackStyle: CSSProperties = FallbackTag === 'pre'\n    ? { fontFamily: 'monospace', whiteSpace: 'pre', ...style, display: 'block' }\n    : style;\n\n  if (!html) {\n    return (\n      <SafeFallbackTag role=\"math\" aria-label={content} style={fallbackStyle}>\n        {`${delimiter}${content}${delimiter}`}\n      </SafeFallbackTag>\n    );\n  }\n\n  return (\n    <span\n      role=\"math\"\n      aria-label={content}\n      style={displayStyle}\n      dangerouslySetInnerHTML={{ __html: html }}\n    />\n  );\n}\n"],"mappings":";;AAAA,SAASA,OAAO,QAA4B,OAAO;AAAC,SAAAC,GAAA,IAAAC,IAAA;AAWpD,OAAO,SAASC,aAAaA,CAAC;EAC5BC,OAAO;EACPC,KAAK;EACLC,WAAW;EACXC,KAAK;EACLC,WAAW,EAAEC;AACK,CAAC,EAAE;EACrB,MAAMC,SAAS,GAAGJ,WAAW,GAAG,IAAI,GAAG,GAAG;EAE1C,MAAMK,IAAI,GAAGX,OAAO,CAAC,MAAM;IACzB,IAAI,CAACK,KAAK,EAAE,OAAO,IAAI;IACvB,OAAOA,KAAK,CAACO,cAAc,CAACR,OAAO,EAAE;MACnCS,MAAM,EAAE,QAAQ;MAChBP,WAAW;MACXQ,YAAY,EAAE,KAAK;MACnBC,KAAK,EAAE;IACT,CAAC,CAAC;EACJ,CAAC,EAAE,CAACV,KAAK,EAAED,OAAO,EAAEE,WAAW,CAAC,CAAC;;EAEjC;EACA;EACA,MAAMU,YAAY,GAAGhB,OAAO,CAC1B,MAAMM,WAAW,GAAG;IAAE,GAAGC,KAAK;IAAEU,OAAO,EAAE;EAAQ,CAAC,GAAGV,KAAK,EAC1D,CAACD,WAAW,EAAEC,KAAK,CACrB,CAAC;EACD,MAAMW,eAAe,GAAGT,WAAW,KAAK,KAAK,GAAG,MAAM,GAAGA,WAAW;EACpE,MAAMU,aAA4B,GAAGV,WAAW,KAAK,KAAK,GACtD;IAAEW,UAAU,EAAE,WAAW;IAAEC,UAAU,EAAE,KAAK;IAAE,GAAGd,KAAK;IAAEU,OAAO,EAAE;EAAQ,CAAC,GAC1EV,KAAK;EAET,IAAI,CAACI,IAAI,EAAE;IACT,oBACET,IAAA,CAACgB,eAAe;MAACI,IAAI,EAAC,MAAM;MAAC,cAAYlB,OAAQ;MAACG,KAAK,EAAEY,aAAc;MAAAI,QAAA,EACpE,GAAGb,SAAS,GAAGN,OAAO,GAAGM,SAAS;IAAE,CACtB,CAAC;EAEtB;EAEA,oBACER,IAAA;IACEoB,IAAI,EAAC,MAAM;IACX,cAAYlB,OAAQ;IACpBG,KAAK,EAAES,YAAa;IACpBQ,uBAAuB,EAAE;MAAEC,MAAM,EAAEd;IAAK;EAAE,CAC3C,CAAC;AAEN","ignoreList":[]}
 \ No newline at end of file
 diff --git a/lib/module/web/renderers/ListRenderers.js b/lib/module/web/renderers/ListRenderers.js
-index 9433b81..dd868ad 100644
+index 9433b81..9341503 100644
 --- a/lib/module/web/renderers/ListRenderers.js
 +++ b/lib/module/web/renderers/ListRenderers.js
-@@ -10,12 +10,14 @@ function ListRenderer({
+@@ -10,12 +10,16 @@ function ListRenderer({
    styles,
    parentType,
    renderChildren,
@@ -3695,12 +3783,14 @@ index 9433b81..dd868ad 100644
    const isNested = parentType === 'ListItem';
    const hasTaskChild = !isNested && node.children?.some(child => child.attributes?.isTask === 'true');
    const resolvedStyle = isNested ? styles.listNested : hasTaskChild ? styles.listTask : styles.list;
++  const start = node.attributes?.start;
    return /*#__PURE__*/_jsx(ListTag, {
 +    ...capabilities.elementAttributes?.list,
++    start: ListTag === 'ol' && start !== undefined ? Number(start) : undefined,
      style: resolvedStyle,
      children: renderChildren(node)
    });
-@@ -70,11 +72,17 @@ function ListItemRenderer({
+@@ -70,11 +74,17 @@ function ListItemRenderer({
      ...node,
      children: node.children?.filter(isNestedList)
    } : null;
@@ -5548,7 +5638,7 @@ index b80769633d50e9f77c29cac464f7ecd1648b73be..601aa3a8f4c2be376c1c4d540ab0bc2e
      />
    );
 diff --git a/src/web/renderers/ListRenderers.tsx b/src/web/renderers/ListRenderers.tsx
-index dfe69cb..6930812 100644
+index dfe69cb..f84e6b5 100644
 --- a/src/web/renderers/ListRenderers.tsx
 +++ b/src/web/renderers/ListRenderers.tsx
 @@ -14,6 +14,7 @@ function ListRenderer({
@@ -5559,16 +5649,25 @@ index dfe69cb..6930812 100644
  }: RendererProps & { listTag: 'ul' | 'ol' }) {
    const isNested = parentType === 'ListItem';
    const hasTaskChild =
-@@ -25,7 +26,7 @@ function ListRenderer({
+@@ -25,7 +26,16 @@ function ListRenderer({
      : hasTaskChild
        ? styles.listTask
        : styles.list;
 -  return <ListTag style={resolvedStyle}>{renderChildren(node)}</ListTag>;
-+  return <ListTag {...capabilities.elementAttributes?.list} style={resolvedStyle}>{renderChildren(node)}</ListTag>;
++  const start = node.attributes?.start;
++  return (
++    <ListTag
++      {...capabilities.elementAttributes?.list}
++      start={ListTag === 'ol' && start !== undefined ? Number(start) : undefined}
++      style={resolvedStyle}
++    >
++      {renderChildren(node)}
++    </ListTag>
++  );
  }
  
  function UnorderedListRenderer(props: RendererProps) {
-@@ -84,18 +85,25 @@ function ListItemRenderer({
+@@ -84,18 +94,25 @@ function ListItemRenderer({
      ? { ...node, children: node.children?.filter(isNestedList) }
      : null;
  
@@ -6840,3 +6939,122 @@ index d0dc2c2bdde70269f74fabfd6bb719652fa67bff..7d40363237a00dbd1e71aed4f9cdcab9
      val lineText = text.subSequence(lineStart, lineEnd)
      val textPaint = paint as? TextPaint ?: TextPaint(paint)
      val layout = StaticLayout.Builder.obtain(lineText, 0, lineText.length, textPaint, 10000).build()
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockStyleContext.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockStyleContext.kt
+index 59e8124..fc70785 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockStyleContext.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/BlockStyleContext.kt
+@@ -106,8 +106,8 @@ class BlockStyleContext {
+     listItemNumber++
+   }
+ 
+-  fun resetListItemNumber() {
+-    listItemNumber = 0
++  fun resetListItemNumber(startNumber: Int) {
++    listItemNumber = startNumber - 1
+   }
+ 
+   fun pushOrderedListItemNumber() {
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListContextManager.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListContextManager.kt
+index 567cc79..2233f38 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListContextManager.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListContextManager.kt
+@@ -36,6 +36,7 @@ class ListContextManager(
+   fun enterList(
+     listType: BlockStyleContext.ListType,
+     style: ListStyle,
++    startNumber: Int,
+   ): ListEntryState {
+     val previousDepth = context.listDepth
+     val isNested = previousDepth > 0
+@@ -58,7 +59,7 @@ class ListContextManager(
+         context.setUnorderedListStyle(style)
+       }
+     }
+-    context.resetListItemNumber()
++    context.resetListItemNumber(startNumber)
+ 
+     return ListEntryState(
+       previousDepth = previousDepth,
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListRenderer.kt b/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListRenderer.kt
+index bef9a1f..409eacc 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListRenderer.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/renderer/ListRenderer.kt
+@@ -23,7 +23,8 @@ class ListRenderer(
+     val listType = if (isOrdered) BlockStyleContext.ListType.ORDERED else BlockStyleContext.ListType.UNORDERED
+ 
+     val contextManager = ListContextManager(factory.blockStyleContext)
+-    val entryState = contextManager.enterList(listType, listStyle)
++    val startNumber = node.getAttribute("start")?.toIntOrNull() ?: 1
++    val entryState = contextManager.enterList(listType, listStyle, startNumber)
+ 
+     // For top-level lists, insert marginTop spacer before rendering content
+     if (entryState.previousDepth == 0) {
+diff --git a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/HTMLGenerator.kt b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/HTMLGenerator.kt
+index b7a9abd..063b8f9 100644
+--- a/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/HTMLGenerator.kt
++++ b/android/src/main/java/com/swmansion/enriched/markdown/utils/text/conversion/HTMLGenerator.kt
+@@ -242,6 +242,7 @@ object HTMLGenerator {
+     val type: Int,
+     val depth: Int = 0,
+     val isTaskChecked: Boolean = false,
++    val listNumber: Int = 1,
+   )
+ 
+   fun generateHTML(
+@@ -469,8 +470,11 @@ object HTMLGenerator {
+         }
+ 
+       if (isOrdered) {
++        val start = if (state.listDepth == depth) para.listNumber else 1
+         html
+-          .append("<ol style=\"")
++          .append("<ol start=\"")
++          .append(start)
++          .append("\" style=\"")
+           .append(marginStyle)
+           .append("padding-inline-start: ")
+           .append(styles.listMarginLeft)
+@@ -489,8 +493,10 @@ object HTMLGenerator {
+       }
+     }
+ 
++    html.append("<li")
++    if (isOrdered) html.append(" value=\"").append(para.listNumber).append('"')
+     html
+-      .append("<li style=\"margin-bottom: ")
++      .append(" style=\"margin-bottom: ")
+       .append(styles.listMarginBottom)
+       .append("px; color: ")
+       .append(styles.listColor)
+@@ -842,7 +848,13 @@ object HTMLGenerator {
+       if (lineEnd == -1) lineEnd = string.length else lineEnd++
+ 
+       val type = getParagraphType(text, currentIndex)
+-      val depth = getDepthForType(text, currentIndex, type)
++      val orderedSpan =
++        if (type == TYPE_ORDERED_LIST) {
++          text.getSpans(currentIndex, currentIndex + 1, OrderedListSpan::class.java).maxByOrNull { it.depth }
++        } else {
++          null
++        }
++      val depth = orderedSpan?.depth ?: getDepthForType(text, currentIndex, type)
+       val isTaskChecked =
+         if (type == TYPE_TASK_LIST) {
+           val end = minOf(currentIndex + 1, text.length)
+@@ -851,7 +863,7 @@ object HTMLGenerator {
+           false
+         }
+ 
+-      paragraphs.add(ParagraphInfo(currentIndex, lineEnd, type, depth, isTaskChecked))
++      paragraphs.add(ParagraphInfo(currentIndex, lineEnd, type, depth, isTaskChecked, orderedSpan?.itemNumber ?: 1))
+       currentIndex = lineEnd
+     }
+ 
+@@ -885,7 +897,6 @@ object HTMLGenerator {
+     val end = start + 1
+     return when (type) {
+       TYPE_BLOCKQUOTE -> text.getSpans(start, end, BlockquoteSpan::class.java).maxOfOrNull { it.depth } ?: 0
+-      TYPE_ORDERED_LIST -> text.getSpans(start, end, OrderedListSpan::class.java).maxOfOrNull { it.depth } ?: 0
+       TYPE_UNORDERED_LIST -> text.getSpans(start, end, UnorderedListSpan::class.java).maxOfOrNull { it.depth } ?: 0
+       TYPE_TASK_LIST -> text.getSpans(start, end, TaskListSpan::class.java).maxOfOrNull { it.depth } ?: 0
+       else -> 0

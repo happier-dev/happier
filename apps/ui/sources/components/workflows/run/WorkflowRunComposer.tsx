@@ -1,9 +1,16 @@
-import type { PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
+import type { preparePrivateWorkflowRunStartV1, PrivateWorkflowRunStartReviewV1, WorkflowRepeatedEffectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { useWorkflowRunAgentReadiness } from './useWorkflowRunAgentReadiness';
+import { workflowRunFileKey } from './workflowFileInputs';
 import { WorkflowRunReuseChoiceView } from './WorkflowRunReuseChoice';
+import { OnlyYou } from '../repeat/OnlyYou';
+import { monthName } from '../repeat/repeatDates';
+import { readWholeRepeatResultMonth } from '../repeat/repeatResult';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import type { CustomModalInjectedProps } from '@/modal/types';
 import { formatWorkflowVisibilityTeamFailure, resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -11,8 +18,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierInputField, HappierPageSectionContext, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type {
-  JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type {
   RoleOverrideV1} from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type {
@@ -99,9 +105,13 @@ import {
   isWorkflowChoiceInput,
   isWorkflowPersonInput,
   resolveWorkflowInputCopy,
+  isWorkflowBrowserSizeInput,
   resolveWorkflowInputTitle,
 } from '../presentation/workflowBuiltinInputPresentation';
+import { formatWorkflowExecutionLiteral } from '../presentation/workflowValuePresentation';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
+import { REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { WorkflowBrowserSizeField } from './WorkflowBrowserSizeField';
 import { describePeriod, WorkflowMonthField } from './WorkflowMonthField';
 import {
   describeWorkflowCommandBlockedReason,
@@ -115,6 +125,7 @@ import {
 } from './WorkflowRunRoles';
 import { useWorkflowRunRolePrefill } from './useWorkflowRunRolePrefill';
 import { useWorkflowRunSignInPurposes } from './useWorkflowRunSignInPurposes';
+import { readCodeStepsWithTools } from '@/sync/domains/workflows/workflowCodeStepTools';
 import { useWorkflowRunVisibility } from './useWorkflowRunVisibility';
 import { formatWorkflowRunTargetReviewSummary, projectWorkflowRunTargetReview } from './workflowRunTargetReview';
 import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
@@ -130,10 +141,12 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
+import { RequesterDisclosureExplanation, RequesterDisclosureFoot } from '@/components/machines/managed/RequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
+import { isWorkflowTriggerProject, readWorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
 import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
@@ -213,6 +226,8 @@ const styles = StyleSheet.create((theme) => ({
   hiddenFields: { display: 'none' },
   /** A segmented choice is as wide as its words, starting at the field edge. */
   choice: { flexDirection: 'row' },
+  /** The window's fixed foot: on whose computer it runs, above the actions. */
+  windowFoot: { gap: theme.space.s12 },
   reuse: { paddingTop: theme.space.s16, paddingBottom: theme.space.s8 },
   secondary: {
     ...Typography.variant('meta'),
@@ -259,29 +274,76 @@ const EMPTY_AUTOCOMPLETE_SUGGESTIONS: React.ComponentProps<
 >['autocompleteSuggestions'] = async () => [];
 
 const NO_TEST_RUN_IDS: readonly string[] = [];
+const NO_REUSE_INPUTS: readonly WorkflowRunReuseInput[] = [];
+const NO_REUSE_FILES: readonly WorkflowRunReuseFile[] = [];
+const NO_FILE_READS: ReadonlyMap<string, WorkflowRunFileRead> = new Map();
 
 type ResolvedTestStep = Pick<WorkflowTestStepRequest, 'mockOutputs' | 'lastResults'>;
 
-export type WorkflowRunReuseChoice = 'repeat' | 'private';
+export type WorkflowRunReuseChoice = 'repeat' | 'changed' | 'private';
+
+export type WorkflowRunRepeatAudience = Readonly<{
+  visibleTeamId: string | null;
+  teamLabel: string | null;
+  discussion: Extract<WorkflowRunSummaryV1['origin'], { kind: 'direct' }>['discussion'];
+  sessionIds: readonly string[];
+}>;
+
+/** What one input was then and is in this start, in words. */
+export type WorkflowRunReuseInput = Readonly<{ name: string; title: string; then: string; now: string }>;
+
+type WorkflowRunArtifactReplacements = NonNullable<Parameters<typeof preparePrivateWorkflowRunStartV1>[0]['artifactReplacements']>;
+/** `null` leaves the step that reads the file out. */
+type WorkflowRunFileReplacement = WorkflowRunArtifactReplacements[string][string];
+/** What reading one edition answered; only `ready` says that it is there. */
+export type WorkflowRunFileRead = Readonly<{ state: 'ready' | 'gone' | 'failed'; title?: string; savedAt?: number; retry: () => void }>;
+
+/** A file the first Run read, and the other one this start reads instead. */
+export type WorkflowRunReuseFile = Readonly<{
+  key: string;
+  name: string;
+  accepted: Readonly<{ artifactId: string; bodyVersion: number }>;
+  /** Every step that reads it. */
+  reads: readonly Readonly<{ sourceKey: string; blockId: string }>[];
+  /** Reading the edition from then; absent until it has an answer. */
+  read: WorkflowRunFileRead | undefined;
+  /** An exact repeat only takes the file from then. */
+  replaceable: boolean;
+  /** Absent while it takes the edition from then. */
+  replacement: WorkflowRunFileReplacement | undefined;
+  /** Reading the edition this start takes; absent until it has an answer. */
+  takes: WorkflowRunFileRead | undefined;
+}>;
 
 export type WorkflowRunReuseReview = Readonly<{
   choice: WorkflowRunReuseChoice;
   onChangeChoice: (choice: WorkflowRunReuseChoice) => void;
   repeatAvailable: boolean;
-  audience: Readonly<{
-    kind: 'accepted';
-    visibleTeamId: string | null;
-    teamLabel: string | null;
-    discussion: Extract<WorkflowRunSummaryV1['origin'], { kind: 'direct' }>['discussion'];
-    sessionIds: readonly string[];
-    sessionLabels: readonly string[];
-  }> | Readonly<{ kind: 'private' }>;
+  acceptedInputs: Readonly<Record<string, JsonValue>>;
+  acceptedAudience: WorkflowRunRepeatAudience;
+  changedSessionIds: (inputs: Readonly<Record<string, JsonValue>>) => readonly string[];
+  effects: readonly WorkflowRepeatedEffectV1[];
+  runId: string;
+  /** When it ended. */
+  ranAt: number | null;
+  /** Other files than the ones from then; `null` while an earlier request, which holds its own, is unsettled. */
+  artifactReplacements: WorkflowRunArtifactReplacements | null;
+  onReplaceArtifacts: (next: WorkflowRunArtifactReplacements) => void;
+  /** Why it can't start with these replacements: a step that stays reads what a file left out would have given. */
+  replacementsRefusal: Extract<PrivateWorkflowRunStartReviewV1, { kind: 'unavailable' }> | null;
+  /** The inputs one file read takes its edition from. */
+  fileInputNames: (read: Readonly<{ sourceKey: string; blockId: string }>) => readonly string[];
+  /** Everything these choices leave out besides the file reads themselves. */
+  omittedBlocks: readonly Readonly<{ blockId: string; name: string }>[];
+  /** Prepared without `artifactReplacements`, so it names the files from then. */
   privateStart: Omit<Extract<PrivateWorkflowRunStartReviewV1, { kind: 'ready' }>, 'prepared'>
     | Extract<PrivateWorkflowRunStartReviewV1, { kind: 'unavailable' }>;
 }>;
 
 export type WorkflowRunComposerProps = Readonly<{
   reuseReview?: WorkflowRunReuseReview;
+  /** The window this stands in alone: its question and its answers go in the window's head and foot. */
+  reviewWindow?: Readonly<{ onClose: () => void; setChrome: NonNullable<CustomModalInjectedProps['setChrome']> }>;
   inputs: readonly WorkflowInputDefinition[];
   /** Discovery reopens this admitted descriptor; local field bags cannot grant a source read. */
   optionsConsumer?: Extract<InputOptionsConsumerV1, { kind: 'workflow' }>;
@@ -300,6 +362,8 @@ export type WorkflowRunComposerProps = Readonly<{
     /** Which tests of a suite, when the person asked for less than all. */
     testSelection?: WorkflowTestSelectionRequestV1,
     resolvedTestStep?: ResolvedTestStep,
+    workflowStartFormDisclosure?: WorkflowRunNowRequest['workflowStartFormDisclosure'],
+    settings?: WorkflowRunStartRequestV1['settings'],
   ) => void;
   definition?: WorkflowDefinitionV1;
   /** A draft can fail validation before it can produce a definition. */
@@ -313,6 +377,8 @@ export type WorkflowRunComposerProps = Readonly<{
   agentOverride?: WorkflowReplayAgentOverrideV1;
   /** The Run this start repeats: what goes along is what that Run brought. */
   replayRunId?: string;
+  /** Accepted Review inputs still travel through submission. */
+  reviewImproveWithoutRoundLimit?: boolean;
   roleOverrides?: readonly RoleOverrideV1[];
   onChangeRoleOverrides?: (overrides: readonly RoleOverrideV1[]) => void;
   visibleTeamId?: string;
@@ -459,17 +525,24 @@ export function WorkflowRunComposer(
   const notice = props.notice ?? (props.testRun ? t('workflows.testRun.notice') : undefined);
   const acceptedRepeat = props.materializedLeaves !== undefined;
   // Replay admission validates the immutable accepted bindings, not today's authored defaults or catalog.
+  const wholeNewStart = props.testStep === undefined && props.retainedRequest == null;
   const definitionIssue = React.useMemo(() => {
     if (acceptedRepeat) return null;
     if (props.draftIssue !== undefined) return props.draftIssue?.issue ?? null;
-    return props.definition ? firstBlockingWorkflowIssue(validateWorkflowDefinition(props.definition)) : null;
-  }, [acceptedRepeat, props.definition, props.draftIssue]);
+    return props.definition ? firstBlockingWorkflowIssue(validateWorkflowDefinition(props.definition,
+      wholeNewStart ? { forStart: true } : {})) : null;
+  }, [acceptedRepeat, props.definition, props.draftIssue, wholeNewStart]);
   const roleIds = React.useMemo(
     () => (props.definition ? workflowUsedRoleIds(props.definition) : []),
     [props.definition],
   );
   // While an earlier request is unsettled, the review is that request: its inputs, Roles and Team.
   const retained = props.retainedRequest ?? null;
+  const reuseReview = props.reuseReview;
+  const reviewWindow = reuseReview ? props.reviewWindow : undefined;
+  const changedRepeat = reuseReview?.choice === 'changed';
+  const startsPrivately = reuseReview?.choice === 'private';
+  const exactInputs = reuseReview?.choice === 'repeat' ? reuseReview.acceptedInputs : undefined;
   const reviewedDefinition = retained?.reviewedDefinition ?? props.definition;
   const reviewCompositionInputs = React.useMemo(() => readWorkflowReviewCompositionInputs(reviewedDefinition), [reviewedDefinition]);
   const { showsWorkflowAgent, hasSteps } = React.useMemo(() => reviewedDefinition
@@ -491,6 +564,10 @@ export function WorkflowRunComposer(
   // One Where: the composer's chip already says it and changes it; the review row stands in only without one.
   const presented = useLayoutPresentationActive();
   const startPlacement = props.startPlacement;
+  const projectTarget = startPlacement?.target;
+  const conversation = reviewedDefinition?.defaults.conversation;
+  const startPlacementTarget = React.useMemo(() => projectTarget && isWorkflowTriggerProject(projectTarget)
+    ? readWorkflowAuthoringTarget(projectTarget, conversation) : projectTarget, [projectTarget, conversation]);
   const placementRefusal = retained === null && startPlacement?.onChange !== undefined
     && props.startProblem?.startRecovery === 'choose_own_machine' ? props.startProblem : null;
   const canChooseOwnMachine = placementRefusal !== null;
@@ -498,8 +575,8 @@ export function WorkflowRunComposer(
   const scopedPlacementMachines = useMachineListForServer(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? '',
     hasWhereChip && startPlacement?.onChange !== undefined && startPlacement.machines === undefined, presented);
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
-  const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacement?.target,
-    machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
+  const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacementTarget,
+    machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir, conversation });
   // The files are read from their own computer when the Run starts, so its being away is said before the press.
   const copyTarget = startPlacement?.pool ?? startPlacement?.target;
   const copyPlacement = copyTarget && 'sessionPlacement' in copyTarget ? copyTarget.sessionPlacement : undefined;
@@ -512,13 +589,15 @@ export function WorkflowRunComposer(
   const runsOnMachineId = retained === null && !canChooseOwnMachine && copyPlacement?.kind !== 'preset' && copyPlacement?.kind !== 'pool'
     ? copyTarget?.machineId ?? reviewedMachineId : null;
   const placeMachineLabel = startPlace.machineName;
-  const placeFolderLabel = startPlace.code?.label ?? null;
+  const placeFolderLabel = startPlace.folderLabel;
+  const placeInProjectFolder = startPlace.projectFolder !== undefined;
   const startPlacementChips = React.useMemo(() => {
     if (!startPlacement) return [];
     const chips = createWorkflowStartPlacementChips({
       ...startPlacement,
+      target: startPlacementTarget,
       machineName: startPlacement.machineName ?? scopedMachineName,
-      placeLabels: { machine: placeMachineLabel, folder: placeFolderLabel },
+      placeLabels: { machine: placeMachineLabel, folder: placeFolderLabel, projectFolder: placeInProjectFolder },
       machines: startPlacement.machines ?? scopedPlacementMachines ?? undefined,
       ...(canChooseOwnMachine ? {
         ownedMachinesOnly: true,
@@ -535,9 +614,9 @@ export function WorkflowRunComposer(
       } : {}),
     });
     return canChooseOwnMachine ? chips.filter(chip => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) : chips;
-  }, [startPlacement, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
-  const whereSummary = useWorkflowPlace({ target: reviewedProject,
-    machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir }).summary
+  }, [startPlacement, startPlacementTarget, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeInProjectFolder, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
+  const whereSummary = useWorkflowPlace({ target: readWorkflowAuthoringTarget(reviewedProject, conversation),
+    machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir, conversation }).summary
     ?? t('workflows.page.inspector.whereMissing');
   const reviewedExecutionTarget = retained ? retained.input.executionTarget : props.executionTarget;
   const screenWidth = useWindowWidth();
@@ -618,18 +697,19 @@ export function WorkflowRunComposer(
   const ownsPlacementDirectory = Boolean(props.onChangeDirectory || props.startPlacement?.pool);
   const directoryInput = retained === null && (ownsPlacementDirectory || (!acceptedRepeat && props.directory))
     ? repositoryReview?.cwd : undefined;
-  const rawTextValues = retained
+  const rawTextValues = retained || exactInputs !== undefined
     ? EMPTY_RAW_TEXT
     : (props.rawTextValues ?? localRawTextValues);
   const setRawTextValues = props.onChangeRawTextValues ?? setLocalRawTextValues;
   const authoredValues = retained
     ? (retained.input.inputs ?? EMPTY_VALUES)
-    : props.values;
+    : exactInputs ?? props.values;
   const values = React.useMemo(() => directoryInput ? {
     ...authoredValues,
     [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
   } : authoredValues, [authoredValues, directoryInput, ownsPlacementDirectory, props.directory]);
-  const scopedRequesterMachineId = requesterDisclosure?.signIn === 'scoped' ? reviewedMachineId : null;
+  const shownRequesterDisclosure = canChooseOwnMachine ? null : requesterDisclosure;
+  const scopedRequesterMachineId = shownRequesterDisclosure?.signIn === 'scoped' ? shownRequesterDisclosure.machineId : null;
   const { replayRunId, agentOverride } = props;
   const retainedReplay = retainedSource?.kind === 'inline' ? retainedSource.replay : undefined;
   const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
@@ -638,6 +718,8 @@ export function WorkflowRunComposer(
       inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
     machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
   } : null, [scopedRequesterMachineId, reviewedDefinition, retainedReplay, replayRunId, agentOverride, startRoleOverrides, values, reviewedProject?.directory]));
+  const codeStepsWithTools = React.useMemo(() => scopedRequesterMachineId && reviewedDefinition
+    ? readCodeStepsWithTools(reviewedDefinition) : undefined, [scopedRequesterMachineId, reviewedDefinition]);
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
     if (!directoryInput || !ownsPlacementDirectory) { props.onChangeValues(next); return; }
     const directory = next[directoryInput];
@@ -676,7 +758,7 @@ export function WorkflowRunComposer(
     [fields, reviewCompositionInputs],
   );
   // Nothing in the review can change while it re-sends the retained request.
-  const locked = props.pending === true || retained !== null;
+  const locked = props.pending === true || retained !== null || exactInputs !== undefined;
   // The line says which request it re-sends: this Run, Run again, or Another round.
   const retainedLine =
     retained?.unresolved !== true
@@ -687,9 +769,17 @@ export function WorkflowRunComposer(
           : t('workflows.start.retry.runAgain')
         : t('workflows.start.retry.start');
   // Host-bound inputs (the previous round, a trigger id, a diff fingerprint) are never asked; they keep their defaults.
+  const { reviewImproveWithoutRoundLimit } = props;
+  const reuseStart = reuseReview?.privateStart;
+  const artifactReplacements = reuseReview?.artifactReplacements;
+  const fileInputNames = reuseReview?.fileInputNames;
+  // One owner for a file's edition: a new start takes it from the files of the review, a repeat with other inputs from its inputs.
+  const fileInputs = React.useMemo(() => new Set(startsPrivately && artifactReplacements && fileInputNames && reuseStart?.kind === 'ready'
+    ? reuseStart.acceptedFileEditions.flatMap(fileInputNames) : []), [artifactReplacements, fileInputNames, reuseStart, startsPrivately]);
   const personFields = React.useMemo(
-    () => fields.filter((field) => isWorkflowPersonInput(field.definition)),
-    [fields],
+    () => fields.filter(({ definition }) => isWorkflowPersonInput(definition) && !fileInputs.has(definition.name)
+      && !(reviewImproveWithoutRoundLimit && (definition.name === 'reviewInput' || definition.name === REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1))),
+    [fields, fileInputs, reviewImproveWithoutRoundLimit],
   );
   const refusedInput = personFields.find((field) => field.definition.name === props.startProblem?.inputField);
   const mainName = findWorkflowMainInput(props.inputs)?.name;
@@ -716,7 +806,7 @@ export function WorkflowRunComposer(
   const missing = missingFields.length;
   // The composer's own input (the Request) is said once, by the readiness row: the Inputs chip counts only its own fields.
   const inputsMissingFields = missingFields.filter((field) => remaining.includes(field));
-  const blocked = fields.find((field) => field.blocking) ?? null;
+  const blocked = exactInputs === undefined ? fields.find((field) => field.blocking) ?? null : null;
   // A suite runs all its tests until the person asks for less. A repeat and a single step keep what they came from.
   const choosesTests = !acceptedRepeat && props.privateTestStep !== true && reviewedDefinition?.purpose === 'suite'
     && listWorkflowSuiteTestsV1(reviewedDefinition).length > 1;
@@ -730,7 +820,18 @@ export function WorkflowRunComposer(
   // A retained request was reviewed when it was first sent; the canonical admission owner re-checks it.
   const testStep = props.testStep;
   const resultSelection = testStep?.resultSelection;
-  const submittedInputs = React.useMemo(() => buildWorkflowRunStartInputs(fields), [fields]);
+  const acceptedReuseInputs = reuseReview?.acceptedInputs;
+  const submittedInputs = React.useMemo(() => (reuseReview ? retained?.input.inputs : undefined) ?? exactInputs
+    ?? buildWorkflowRunStartInputs(fields) ?? (changedRepeat ? EMPTY_VALUES : undefined), [changedRepeat, exactInputs, fields, retained, reuseReview]);
+  const changedReady = React.useMemo(() => changedRepeat && blocked === null
+    && !sameStrictJsonValue(submittedInputs, reuseReview.acceptedInputs),
+  [blocked, changedRepeat, reuseReview, submittedInputs]);
+  const repeatAudience = React.useMemo<WorkflowRunRepeatAudience | null>(() => {
+    if (!reuseReview || reuseReview.choice === 'private') return null;
+    if (reuseReview.choice === 'repeat') return reuseReview.acceptedAudience;
+    return changedReady && submittedInputs !== undefined ? { ...reuseReview.acceptedAudience,
+      sessionIds: reuseReview.changedSessionIds(submittedInputs) } : null;
+  }, [changedReady, reuseReview, submittedInputs]);
   const selection = React.useMemo(() => {
     if (resultSelection === undefined || testStep === undefined) return undefined;
     const planner = createWorkflowTestStepResultPlanner(resultSelection.draft, testStep.fromOccurrencePath);
@@ -755,12 +856,60 @@ export function WorkflowRunComposer(
             const block = findWorkflowBlock(resultSelection.draft, id);
             return block === null ? id : workflowBlockCardName(block);
           })) }) : null;
+  const reuseInputs = React.useMemo(() => {
+    if (acceptedReuseInputs === undefined) return NO_REUSE_INPUTS;
+    return personFields.flatMap(({ definition, value }): WorkflowRunReuseInput[] => {
+      const period = typeof definition.defaultFrom === 'object';
+      // Other structured values have no words of their own; the Inputs chip shows them.
+      const size = isWorkflowBrowserSizeInput(definition);
+      if (definition.inputType || (definition.valueType === 'json' && !period && !size)) return [];
+      const describe = (input: JsonValue | undefined) => input === undefined ? '' : period ? describePeriod(input)
+        : (size ? formatWorkflowExecutionLiteral(input, definition.name) : null) ?? formatWorkflowInputValue(input, definition.valueType);
+      const then = describe(acceptedReuseInputs[definition.name]);
+      const now = describe(value);
+      return period || then !== now ? [{ name: definition.name, title: resolveWorkflowInputTitle(definition), then, now }] : [];
+    });
+  }, [acceptedReuseInputs, personFields]);
+  // What reading the editions from then answered, for as long as this review is open.
+  const [fileReads, setFileReads] = React.useState<ReadonlyMap<string, WorkflowRunFileRead>>(NO_FILE_READS);
+  const onFileRead = React.useCallback((key: string, read: WorkflowRunFileRead) => setFileReads(current => new Map(current).set(key, read)), []);
+  const reuseFiles = React.useMemo(() => {
+    if (reuseStart?.kind !== 'ready' || !artifactReplacements) return NO_REUSE_FILES;
+    const files = new Map<string, WorkflowRunReuseFile>();
+    for (const { sourceKey, blockId, name, request: { artifactId, revision } } of reuseStart.acceptedFileEditions) {
+      if (changedRepeat && fileInputNames?.({ sourceKey, blockId }).length) continue;
+      // Steps that read one edition are one choice.
+      const key = workflowRunFileKey(artifactId, revision.bodyVersion);
+      const replacement = startsPrivately ? artifactReplacements[sourceKey]?.[blockId] : undefined;
+      files.set(key, { key, name, accepted: { artifactId, bodyVersion: revision.bodyVersion }, read: fileReads.get(key), replaceable: startsPrivately,
+        reads: [...(files.get(key)?.reads ?? []), { sourceKey, blockId }], replacement,
+        takes: fileReads.get(replacement ? workflowRunFileKey(replacement.artifactId, replacement.revision.bodyVersion) : key) });
+    }
+    return [...files.values()];
+  }, [artifactReplacements, changedRepeat, fileInputNames, fileReads, reuseStart, startsPrivately]);
+  const onReplaceArtifacts = reuseReview?.onReplaceArtifacts;
+  const onReplaceFiles = React.useCallback<React.ComponentProps<typeof WorkflowRunReuseChoiceView>['onReplaceFiles']>(changes => {
+    const next: Record<string, Record<string, WorkflowRunFileReplacement>> = Object.fromEntries(Object.entries(artifactReplacements ?? {}).map(([key, blocks]) => [key, { ...blocks }]));
+    for (const { file, by } of changes) for (const { sourceKey, blockId } of file.reads) {
+      const blocks = next[sourceKey] ??= {};
+      if (by === 'without') blocks[blockId] = null;
+      else if (by !== 'then') blocks[blockId] = { artifactId: by.artifactId, revision: { headerVersion: by.headerVersion, bodyVersion: by.bodyVersion } };
+      else delete blocks[blockId];
+    }
+    onReplaceArtifacts?.(next);
+  }, [artifactReplacements, onReplaceArtifacts]);
+  const filesTaken = retained === null ? reuseFiles.filter(file => file.replacement !== null) : NO_REUSE_FILES;
+  const fileMissing = filesTaken.some(file => file.takes?.state === 'gone');
+  const fileFailed = filesTaken.some(file => file.takes?.state === 'failed');
+  const filesUnread = filesTaken.some(file => file.takes === undefined);
   const disabled =
     props.pending === true || props.pendingStop?.requested === true ||
     (retained === null &&
       (props.startDisabled === true ||
         startRefusal !== undefined ||
+        (changedRepeat && !changedReady) ||
         props.startNeedsFolder === true ||
+        fileMissing || fileFailed || filesUnread ||
         noTestChosen ||
         canChooseOwnMachine ||
         agentReadinessCause !== null ||
@@ -809,7 +958,10 @@ export function WorkflowRunComposer(
   const teamUnavailable = retained === null && visibility.selectionUnavailable;
   const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution?.ok && !teamUnavailable;
   const teamTitle = teamMissing ? t('workflows.start.visibility.team') : null;
+  const machineMissing = retained === null && props.startDisabled === true && props.startPlacement?.onChange !== undefined
+    && !props.startPlacement.target && !props.startPlacement.pool;
   const placeTitles = [
+    ...(machineMissing ? [t('newSession.wizardSection.machine')] : []),
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
     ...(teamTitle === null ? [] : [teamTitle]),
     ...(retained === null && noTestChosen ? [t('workflows.start.tests.atLeastOne')] : []),
@@ -834,7 +986,8 @@ export function WorkflowRunComposer(
   const reason =
     retained !== null
       ? retainedLine
-      : placementRefusal?.message ?? startRefusal ?? (teamUnavailable
+      : placementRefusal?.message ?? startRefusal ?? (fileMissing && !startsPrivately ? t('repeatResult.reuse.exactNeedsFile') : null)
+        ?? (fileFailed ? t('sessionWork.cameBack.couldNotOpen.file') : filesUnread ? t('common.loading') : null) ?? (teamUnavailable
         ? t('teams.errors.notFound')
         : needed !== null
           ? t('workflows.start.addToStart', { name: needed })
@@ -849,7 +1002,7 @@ export function WorkflowRunComposer(
     placementRefusal === null && (
       retained !== null || startRefusal === undefined && (
       agentReadinessCause !== null ||
-      needed !== null ||
+      needed !== null || fileMissing || fileFailed || filesUnread ||
       (roleDraft.status === 'loading' && blocked === null))
     );
   // A refused Start is a sentence to read whole: it keeps its own line under the card. A hosted composer's status
@@ -880,33 +1033,46 @@ export function WorkflowRunComposer(
     ? visibility.teamFailure.error?.retryable === true : !visibilityProblem || visibilityProblem.repair === 'retry';
   const changeText = React.useCallback(
     (name: string, text: string) => {
+      if (locked) return;
       // Raw buffers survive intermediate numbers and malformed JSON. Only FIN parses them.
       setRawTextValues({ ...rawTextValues, [name]: text });
     },
-    [rawTextValues, setRawTextValues],
+    [locked, rawTextValues, setRawTextValues],
   );
   const changeValue = React.useCallback(
     (name: string, value: JsonValue | undefined) => {
+      if (locked) return;
       const next = { ...rawTextValues };
       delete next[name];
       setRawTextValues(next);
       changeValues({ ...values, [name]: value });
     },
-    [changeValues, values, rawTextValues, setRawTextValues],
+    [changeValues, locked, values, rawTextValues, setRawTextValues],
   );
   const submit = React.useCallback(() => {
     if (disabled) return;
     const inputs = submittedInputs;
     const directory = directoryInput && ownsPlacementDirectory ? inputs?.[directoryInput] : undefined;
-    if (resultSelection !== undefined && testStep !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
-      typeof directory === 'string' ? directory : undefined, testChoice, {
+    const resolvedTestStep = resultSelection !== undefined && testStep !== undefined ? {
         mockOutputs: filterWorkflowTestStepMockOutputs({
           draft: resultSelection.draft,
           fromOccurrencePath: testStep.fromOccurrencePath,
           pins: [...testStep.mockOutputs, ...selectedResults.results],
         }),
         lastResults: selectedResults.results,
-      });
+    } : undefined;
+    const signIn = shownRequesterDisclosure?.signIn;
+    if (shownRequesterDisclosure && (signIn === 'scoped' || signIn === 'full')) {
+      props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+        typeof directory === 'string' ? directory : undefined, testChoice, resolvedTestStep, {
+          machineId: shownRequesterDisclosure.machineId,
+          requesterDisclosure: {
+            custodianAccountId: shownRequesterDisclosure.custodianAccountId,
+            effectiveAccessClass: signIn === 'scoped' ? 'restricted' : 'full',
+          },
+        });
+    } else if (resolvedTestStep !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
+      typeof directory === 'string' ? directory : undefined, testChoice, resolvedTestStep);
     else if (testChoice !== undefined) props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined,
       typeof directory === 'string' ? directory : undefined, testChoice);
     else if (typeof directory === 'string') props.onRun(inputs, startRoleOverrides, visibleTeamId ?? undefined, directory);
@@ -921,6 +1087,7 @@ export function WorkflowRunComposer(
     props.definition,
     props.onRun,
     resultSelection,
+    shownRequesterDisclosure,
     selectedResults.results,
     startRoleOverrides,
     submittedInputs,
@@ -1351,7 +1518,45 @@ export function WorkflowRunComposer(
       ) : null}
     </View>
   );
-  const reuseReview = props.reuseReview;
+  const declinedReason = reason !== null && reason === props.startProblem?.message && props.startProblem.declinedByAccountId !== undefined;
+  const onlyYou = startsPrivately || (repeatAudience !== null && repeatAudience.visibleTeamId === null && repeatAudience.discussion === undefined && repeatAudience.sessionIds.length === 0);
+  const reviewQuestion = React.useMemo(() => {
+    if (!reuseReview) return null;
+    const { choice, acceptedInputs } = reuseReview;
+    const period = props.inputs.map(input => typeof input.defaultFrom === 'object' ? acceptedInputs[input.name] : undefined).find(isJsonObject);
+    const month = period && typeof period.startDate === 'string' && typeof period.endDate === 'string'
+      ? readWholeRepeatResultMonth({ startDate: period.startDate, endDate: period.endDate }) : null;
+    const workflow = props.workflowName ?? t('workflows.start.workflow');
+    if (choice === 'private') return { title: t('repeatResult.reuse.freshTitle', { name: workflow }), subtitle: t('repeatResult.reuse.freshBody') };
+    const name = month ? monthName(`${month}-01`) : workflow;
+    return choice === 'changed' ? { title: t('repeatResult.reuse.changedTitle', { name }), subtitle: t('repeatResult.reuse.changedBody') }
+      : { title: t('repeatResult.reuse.repeatTitle', { name }), subtitle: t(onlyYou ? 'repeatResult.reuse.onlyYouBody' : 'repeatResult.reuse.exactBody') };
+  }, [onlyYou, props.inputs, props.workflowName, reuseReview]);
+  const submitRef = React.useRef(submit);
+  submitRef.current = submit;
+  const windowStatus = declinedReason ? null : reason !== null && reason === props.startProblem?.message && refusedInput
+    ? `${resolveWorkflowInputTitle(refusedInput.definition)} · ${reason}` : reason;
+  const windowStatusTone = readinessOnly || props.startProblem?.accessibilitySemantics === 'status' ? undefined : 'danger' as const;
+  const windowPrimary = startsPrivately || retained?.unresolved === true ? startLabel : t('repeatResult.reuse.repeatIt');
+  const windowPrimaryDisabled = props.pendingApproval != null || (disabled && props.pending !== true);
+  const windowPrimaryLoading = props.pending === true && props.pendingApproval == null;
+  const windowHint = reason ?? visibilityHint;
+  React.useEffect(() => {
+    if (!reviewWindow || !reviewQuestion) return;
+    reviewWindow.setChrome({ kind: 'card', header: 'question', title: reviewQuestion.title, subtitle: reviewQuestion.subtitle,
+      footer: <View style={styles.windowFoot}>
+        {/* One press starts it there, so this stays in view with the button, however long the review is. On a phone it
+            takes the line of "Only you get it", which the question's subtitle says too. */}
+        {shownRequesterDisclosure ? <RequesterDisclosureFoot model={shownRequesterDisclosure} testID={`${prefix}-runs-on`} /> : null}
+        <ModalCardFooterActions phoneCancel note={null} cancel={{ onPress: reviewWindow.onClose }} lead={windowStatus === null && onlyYou && !(phone && shownRequesterDisclosure) ? <OnlyYou text={t('repeatResult.reuse.onlyYouGet')} /> : undefined}
+        status={windowStatus} statusTestID={`${prefix}-reason-text`} {...(windowStatusTone ? { statusTone: windowStatusTone } : {})}>
+        {canChooseOwnMachine ? <RoundButton testID={`${prefix}-choose-own-machine`} title={t('workflows.start.chooseOwnMachine')} accessibilityHint={windowHint}
+          onPress={() => setMachinePickerRequest(request => request + 1)} />
+          : <RoundButton testID={`${prefix}-run`} title={windowPrimary} accessibilityLabel={windowPrimary} shortcutCommandId="workflow.run"
+            disabled={windowPrimaryDisabled} loading={windowPrimaryLoading} accessibilityHint={windowHint} onPress={() => submitRef.current()} />}
+        </ModalCardFooterActions>
+      </View> });
+  }, [canChooseOwnMachine, onlyYou, phone, prefix, reviewQuestion, reviewWindow, shownRequesterDisclosure, windowHint, windowPrimary, windowPrimaryDisabled, windowPrimaryLoading, windowStatus, windowStatusTone]);
   const reuseChoiceDisabled = props.pending === true || retained !== null || props.pendingApproval != null;
   const workflowSource = props.sourceArtifactId ? 'artifact' : parseWorkflowDefinitionRefV1(props.optionsConsumer?.workflow)?.kind;
   return (
@@ -1361,7 +1566,7 @@ export function WorkflowRunComposer(
           <View style={columnInnerStyle}>
             {/* Hosted, the workflow's chip is its identity and the chip's popover previews it (description,
                 steps, inputs); a second header above the composer would repeat it (owner 08). */}
-            {(props.definition || reuseReview) && props.workflowName && !composerHosted && props.identityOnPage !== true ? <WorkflowStartDetailsLead
+            {(props.definition || reuseReview) && props.workflowName && !composerHosted && props.identityOnPage !== true && reviewWindow === undefined ? <WorkflowStartDetailsLead
               name={props.workflowName} description={main === null || props.preview === stepNamesPreview ? undefined : props.preview} summary={summary}
               source={workflowSource === 'artifact' ? t('workflows.start.library')
                 : workflowSource === 'builtin' ? t('workflows.start.builtin')
@@ -1369,7 +1574,9 @@ export function WorkflowRunComposer(
               inputs={personFields.map(field => resolveWorkflowInputTitle(field.definition))}>
               {hasWhereChip ? null : props.leadContent}
             </WorkflowStartDetailsLead> : null}
-            {reuseReview ? <View style={styles.reuse}><WorkflowRunReuseChoiceView review={reuseReview} disabled={reuseChoiceDisabled} /></View> : null}
+            {reuseReview ? <View style={styles.reuse}><WorkflowRunReuseChoiceView review={reuseReview} audience={repeatAudience}
+              onlyYou={onlyYou} inputs={reuseInputs} files={reuseFiles} onFileRead={onFileRead} onReplaceFiles={onReplaceFiles} onLeave={props.onCancel}
+              canChangeInputs={personFields.length + fileInputs.size > 0} serverId={props.serverId ?? undefined} disabled={reuseChoiceDisabled} /></View> : null}
             {/* Hosted, the composer's own chips already say where and with what this starts. */}
             {reviewedDefinition && !composerHosted ? <HappierPageSectionContext.Provider value={REVIEW_ROWS_ON_COLUMN_EDGE}>
               {hasWhereChip ? null : <Item testID={`${prefix}-review-where`} title={t('workflows.page.sections.whereTitle')}
@@ -1413,7 +1620,7 @@ export function WorkflowRunComposer(
             // on a phone (FIN QA-DESIGN-R3), as a step card's do.
             hostActionBarLayout="wrap"
             panelPresentation="document"
-            trailingAccessory={startControl}
+            trailingAccessory={reviewWindow === undefined ? startControl : undefined}
             {...(props.contentPaddingHorizontal === undefined
               ? {}
               : { contentPaddingHorizontal: props.contentPaddingHorizontal })}
@@ -1461,7 +1668,10 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure && signInPurposes ? { ...requesterDisclosure, signInPurposes } : requesterDisclosure} />}
+        {reviewWindow !== undefined ? shownRequesterDisclosure ? <View style={columnStyle}><View style={columnInnerStyle}>
+          <RequesterDisclosureExplanation model={{ ...shownRequesterDisclosure, signInPurposes, codeStepsWithTools }} />
+        </View></View> : null
+          : <WorkflowRequesterDisclosureView model={shownRequesterDisclosure && { ...shownRequesterDisclosure, signInPurposes, codeStepsWithTools }} />}
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View
@@ -1471,7 +1681,7 @@ export function WorkflowRunComposer(
           <View testID={`${prefix}-status`} style={[styles.status, phoneSheet ? styles.statusStacked : null]}>
             {/* What Start still needs sits directly under the composer card, before the facts about the Run
                 (FIN-DESIGN-ACCEPT-10 P6). */}
-            {reason === null || reasonInStatusLine ? null : (
+            {reason === null || reasonInStatusLine || (reviewWindow !== undefined && !declinedReason) ? null : (
               <View
                 testID={`${prefix}-reason`}
                 style={styles.readiness}
@@ -1843,6 +2053,14 @@ export function WorkflowRunInputs(
             if (readPreviousMonthDefault(definition) !== null)
               return <WorkflowMonthField key={definition.name} testID={id} hint={hint} field={field} nextRunAt={props.nextRunAt ?? null}
                 problem={repair} disabled={props.pending} theme={selectTheme} onChange={value => props.onChangeValue(definition.name, value)} />;
+            if (isWorkflowBrowserSizeInput(definition))
+              return (
+                <FieldItem key={definition.name} label={resolveWorkflowInputTitle(definition)} supportingText={repair ?? hint.description}>
+                  {/* The test's own size again is no choice of its own, so a later change of the test still counts. */}
+                  <WorkflowBrowserSizeField testID={id} value={field.value} disabled={props.pending}
+                    onChange={size => props.onChangeValue(definition.name, sameStrictJsonValue(size, definition.default) ? undefined : size)} />
+                </FieldItem>
+              );
             if (isWorkflowChoiceInput(definition)) {
               const listed = resolveOptions(hint);
               const available = field.filledByOriginSession

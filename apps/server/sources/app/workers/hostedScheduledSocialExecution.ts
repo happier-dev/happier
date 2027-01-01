@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Readable } from 'node:stream';
 import { z } from 'zod/mini';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { BrokerJobSuccessV1Schema, BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerScheduledJobV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
@@ -14,7 +14,7 @@ import type { CloudAutomationClaim } from '@/app/automations/automationCloudClai
 import { openScheduledArtifactKey, readAdmittedScheduledArtifactBlob } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { createHostedGrowthStore, type CloudScheduledSocialPost, type CloudScheduledSocialPostRow } from '@/app/growth/growthStore';
 import { openAdmittedGrowthMediaBytes, type AdmittedGrowthMedia } from '@/app/growth/growthMediaDelivery';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { ScheduledMediaWorkerRecipientTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { readConfiguredGrowthWorkerRecipientSecret } from '@/app/growth/growthWorkerRecipient';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -38,11 +38,10 @@ function prepareScheduledSocialMedia(input: ScheduledSocialJob, detectSocialMedi
     ReturnType<typeof hostedBrokerPluginImports[typeof SOCIAL_PLUGIN_ID]['load']>
 >['detectSocialMediaType']) {
     const { claim, signal } = input;
-    let legacyWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
     let xWingWorker: ReturnType<typeof readConfiguredGrowthWorkerRecipientSecret> | undefined;
-    const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
-        ? (legacyWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env))
-        : (xWingWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env));
+    const readWorkerRecipient = (tag: ScheduledMediaWorkerRecipientTag) => tag === ENCRYPTED_DATA_KEY_OTHER_TAG
+        ? (xWingWorker ??= readConfiguredGrowthWorkerRecipientSecret(tag, input.env))
+        : Promise.resolve(null);
     return async (scheduledPostId: string, providerId: string | undefined, parts: readonly CloudScheduledSocialPost['parts'][number][]) => {
         const resolved: HostedSocialPart[] = [];
         for (const part of parts) {
@@ -178,7 +177,7 @@ const brokerGroupReceipt = z.object({
     }), z.object({
         entryDigest: z.string(),
         outcome: z.union([
-            z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']), publishedAt: z.number(),
+            z.looseObject({ status: z.enum(['published', 'partial', 'outcome_unknown']), publishedAt: z.optional(z.number()),
                 posts: z.array(z.object({ id: z.string(), url: z.string(), cid: z.optional(z.string()) })) }),
             z.looseObject({ status: z.literal('failed'), code: z.string() }),
         ]),
@@ -207,14 +206,27 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
     const { claim, signal, postIds, posts } = input;
     const draftOf = (value: CloudScheduledSocialPost) =>
         claim.triggerRevision === undefined ? value : selectedScheduledDraft(value, claim.triggerRevision);
-    const targets = postIds.map(id => {
+    let targets = postIds.map(id => {
         const saved = posts.get(id);
         const draft = saved && draftOf(saved.value);
         return { id, saved, draft };
     });
-    const pin = targets.find(target => target.draft?.brokerPublication)?.draft?.brokerPublication;
+    let pin = targets.find(target => target.draft?.brokerPublication)?.draft?.brokerPublication;
     if (!pin) return undefined;
     if (claim.manual && !claim.socialBrokerPress) throw refusal('cloud_credential_missing');
+    if (!claim.manual && claim.triggerRevision !== undefined && targets.length > 1) {
+        const nextRevision = claim.triggerRevision + 1;
+        const isCancelled = (outcome: JsonValue | undefined) => isJsonObject(outcome) && outcome.status === 'cancelled';
+        const nextDraft = ({ saved }: typeof targets[number]) =>
+            saved?.value.approvedDrafts?.find(draft => draft.triggerRevision === nextRevision);
+        // A confirmed Stop can leave the old trigger in place. The Broker admits the staged replacement for the same occurrence.
+        if (targets.some(target => isCancelled(target.saved?.value.outcome) && isCancelled(nextDraft(target)?.outcome))) {
+            targets = targets.filter(target => !isCancelled(target.saved?.value.outcome)).map(target => ({ ...target, draft: nextDraft(target) }));
+            if (targets.length === 0) return [];
+            pin = targets[0]?.draft?.brokerPublication;
+            if (!pin) throw refusal('scheduled_occurrence_mismatch');
+        }
+    }
     const homeId = await readCurrentServerIdentityId(input.env);
     if (!homeId) throw refusal('broker_operation_unavailable');
     const prepareMedia = prepareScheduledSocialMedia(input, detectSocialMediaType);
@@ -259,10 +271,11 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
         : await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, BrokerJobSuccessV1Schema, receiptSignal, input.env);
     const receipt = response.ok ? brokerGroupReceipt.safeParse(response.result) : undefined;
     if (response.ok && !receipt?.success) throw refusal('cloud_effect_outcome_unknown');
-    if (!response.ok && (claim.manual || response.errorCode !== 'broker_credential_withdrawn')) throw refusal(response.errorCode);
+    if (!response.ok && (claim.manual || (response.errorCode !== 'broker_credential_withdrawn'
+        && response.errorCode !== 'broker_credential_replaced'))) throw refusal(response.errorCode);
     const operationId = receipt?.data?.operationId;
-    const receipts = receipt?.data?.targets ?? prepared.map(({ entryDigest }) => ({
-        entryDigest, outcome: { status: 'failed' as const, code: 'broker_credential_withdrawn' },
+    const receipts = response.ok ? receipt?.data?.targets ?? [] : prepared.map(({ entryDigest }) => ({
+        entryDigest, outcome: { status: 'failed' as const, code: response.errorCode },
     }));
     if (receipts.length > prepared.length || receipts.some((receipt, index) => receipt.entryDigest !== prepared[index]?.entryDigest)) {
         throw refusal('cloud_effect_outcome_unknown');
@@ -280,7 +293,8 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
         const target = targets[index]!;
         const saved = target.saved!;
         const previous = selectedScheduledOutcome(saved.value, claim.triggerRevision);
-        if (!isDeepStrictEqual(previous, outcome)) {
+        // A pre-send credential refusal does not replace an earlier publication receipt.
+        if ((response.ok || previous == null) && !isDeepStrictEqual(previous, outcome)) {
             try {
                 const value = StrictJsonValueSchema.parse(outcome);
                 const result = await store.putScheduledSocialPost(

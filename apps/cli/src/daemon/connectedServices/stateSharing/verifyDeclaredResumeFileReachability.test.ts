@@ -53,7 +53,7 @@ describe('verifyDeclaredResumeFileReachability', () => {
       await expect(verifyDeclaredResumeFileReachability({
         targetMaterializedRoot: root, stateSharingDescriptor: descriptor,
         vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
-      })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' });
+      })).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone', continuesFromSummary: true });
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -76,7 +76,7 @@ describe('verifyDeclaredResumeFileReachability', () => {
       vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
     });
     try {
-      await expect(verify(root)).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' });
+      await expect(verify(root)).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone', continuesFromSummary: true });
       await symlink(join(root, 'shared-sessions'), join(root, 'sessions'));
       await expect(verify(root)).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
       await expect(verify(join(root, 'home-that-is-gone'))).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });

@@ -24,6 +24,7 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
     /** The shared connection this launch chose, for a refusal that is about it. */
     sharedConnection?: SharedConnectionName | null;
     startupAgentId?: string;
+    configuredAgentTitle?: string;
     readCanonicalOperation: () => Pick<ActionOperationSnapshotV1, 'state' | 'error' | 'result'> | null;
     write: (presented: PresentedFirstTurn, settlement: PresentedFirstTurnSettlement) => void;
 }>) {
@@ -34,7 +35,10 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
     const resolveFailureMessage = (result: SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1 | null,
         operation: ReturnType<typeof params.readCanonicalOperation>): string | null => {
         if (result?.type === 'error') {
-            return resolveSessionSpawnNewResultFailureMessage(result, undefined, undefined, params.sharedConnection, params.startupAgentId);
+            // The row says why in words; the draft it opens shows the technical text.
+            return resolveSessionSpawnNewResultFailureMessage(
+                result, undefined, 'details', params.sharedConnection, params.startupAgentId, params.configuredAgentTitle,
+            );
         }
         if (lastResult?.ok) return null;
         const known = operation?.state === 'failed' || operation?.state === 'cancelled';
@@ -71,9 +75,8 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
             if (settled || !presented?.firstTurnLocalId) return;
             const observedResult = lastResult?.ok ? lastResult.result : null;
             const operation = !observedResult || observedResult.type === 'pending' ? params.readCanonicalOperation() : null;
-            // A successful Action can contain a refused spawn. Recovered observers must consume
-            // that typed result just as the direct response does, rather than invent uncertainty.
-            const recovered = operation?.state === 'succeeded'
+            // The terminal operation can carry the typed spawn refusal in its result.
+            const recovered = operation?.state === 'succeeded' || operation?.state === 'failed'
                 ? SessionSpawnNewActionResultV1Schema.safeParse(operation.result) : null;
             const result = recovered?.success ? recovered.data : observedResult;
             const succeeded = result?.type === 'success';

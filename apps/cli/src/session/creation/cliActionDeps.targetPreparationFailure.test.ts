@@ -1,3 +1,6 @@
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import { dirname, join } from 'node:path';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +10,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { prepareSessionCreationTarget } from './prepareSessionCreationTarget';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
@@ -197,6 +201,62 @@ describe('session creation target preparation transport failures', () => {
       });
       expect(JSON.stringify(result)).not.toContain('directory-removed-after-preparation');
     });
+  });
+
+  it('refuses a Crew Session when the target reports its selected folder was removed', async () => {
+    const serverId = 'srv_crew_folder_removed';
+    const machineId = 'crew-folder-machine';
+    const root = await fs.mkdtemp(join(os.tmpdir(), 'happier-crew-folder-'));
+    const vanishedDirectory = join(root, 'selected-then-removed');
+    try {
+      await fs.mkdir(vanishedDirectory);
+      await fs.rmdir(vanishedDirectory);
+      const directory = { kind: 'path', path: vanishedDirectory } as const;
+      const preparedTarget = await prepareSessionCreationTarget({ request: { directory } });
+      if (!preparedTarget.ok) throw new Error('Expected the target to report a missing directory');
+
+      const spawn = vi.fn(async () => { throw new Error('A missing Crew folder must not reach Session launch'); });
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'crew-folder-owner' })).toString('base64url')}.signature`;
+      serveAccountProfile('crew-folder-owner');
+      vi.mocked(axios.get).mockImplementation(async url => {
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+        throw new Error('Unexpected Home GET');
+      });
+      vi.mocked(axios.post).mockImplementation(async url => {
+        if (url.endsWith('/v2/sessions/lookup-by-tags')) return { status: 200, data: { sessions: [] } };
+        throw new Error('Unexpected Home POST');
+      });
+      const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'crew-lead', serverId,
+        serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://crew-folder.test',
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+        sessionSpawnDirectTargetTransport: {
+          machineId,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+          prepare: request => prepareSessionCreationTarget({ request }),
+          spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+        },
+      });
+      const creationKey = SessionCreationKeyV1Schema.parse('crew-folder-removed');
+      const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId, machineId }, directory,
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        crewRowId: 'worker', manager: { sessionId: 'crew-lead' }, connectedServices: { v: 2, bindingsByServiceId: {} },
+      });
+      const result = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+        context: { surface: 'ui', authority: 'present_user', sessionCreationPreparedTarget: preparedTarget },
+        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+        initialSessionRolesV1: { inheritedFrom: 'crew-lead', overrides: {}, sessionRoles: {}, notes: '',
+          startedCrewRow: { rowId: 'worker', title: 'Worker', job: 'Run the saved Crew job' } },
+        invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+          { agentId: 'codex', reason: 'probe_failed', errorCode: 'unknown-capability' },
+        ] } }),
+      });
+      expect(result).toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+        details: { missing: 'directory', directory: vanishedDirectory }, effectAttempted: false });
+      expect(spawn).not.toHaveBeenCalled();
+      await expect(fs.stat(vanishedDirectory)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   it.each([

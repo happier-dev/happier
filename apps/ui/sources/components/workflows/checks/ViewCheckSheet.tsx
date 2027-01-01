@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
-import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -16,10 +15,10 @@ import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { ScheduledQueryEstimateRows } from '@/components/workflows/triggers/ScheduledQueryEstimateRows';
-import { buildTriggerDefinition } from '@/components/workflows/triggers/sessionTriggerForm';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { formatNotificationSendTo } from '@/components/workflows/triggers/useNotificationSendToChoice';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
@@ -34,24 +33,31 @@ import { usePrivateBrokerAvailable } from '@/sync/domains/plans/accountPlanResou
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAutomation } from '@/sync/domains/state/storage';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
-import { addWorkflowTrigger, removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { useActiveServerAccountScopeLifetime, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import type { ExperimentAnswerSource } from '@/components/experiments/experimentStartDraft';
+
 import { CheckCareFields } from './CheckCareFields';
 import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
+import { CheckAgentCard, CheckLooksInto, CheckThenChoice, openCheckImproveStart, type CheckVisitorSubject } from './CheckLookInto';
+import { CheckOwnReturns, CheckRunOwnFields, useCheckRunOwn, type CheckOwnReads } from './CheckRunOwn';
+import { CheckImproveSetup } from './CheckImproveSetup';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
+import { CheckComputerSends, CheckHomeSecret } from './CheckHomeSecret';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
-import type { MetricCheckIdentity } from './monitoringMetricChecks';
+import { stopMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
+import { SharedChecksPlace, useSharedViewChecks } from './SharedCheckRows';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
-import { checkMessageWith, defaultCheckTexts, useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
+import { checkMessageWith, defaultCheckTexts, HOME_CHANNEL, useCheckEdit, withHomeChannel, type WindowCheckRecord } from './useCheckEdit';
+import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
 import { useOpenedHomeCheck } from './useHomeCheck';
-import { buildHomeCheckWrite, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckUnit, readViewChecks, renderCheckMessage,
+import { CHECK_LOOK_STEP_ID, isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
     suggestSecondLimit, type CheckCare, type CheckDays, type CheckSide, type ViewCheckRecord } from './viewCheck';
 
 type ViewCheckSelection = Readonly<MetricCheckIdentity & { accountLifetime: ServerAccountScopeLifetime }>;
@@ -62,6 +68,7 @@ type ViewCheckSheetProps = Readonly<{
     /** What the opening place calls the View, for one whose own name can't be read. */
     name?: string;
     existing?: ViewCheckSelection;
+    visitorSubject?: CheckVisitorSubject;
 }>;
 
 const ACCOUNT_INLINE = { scope: 'account_inline' } as const;
@@ -75,7 +82,7 @@ export const VIEW_CHECK_SHEET = {
 } as const satisfies Pick<CustomModalConfig, 'webPlacement' | 'chrome'>;
 
 /** The bell of a saved Data View: a new check, or the ones it already has. */
-export function showViewCheckSheet(props: Readonly<{ artifactId: string; name: string }>): void {
+export function showViewCheckSheet(props: Pick<ViewCheckSheetProps, 'artifactId' | 'visitorSubject'> & Readonly<{ name: string }>): void {
     openViewCheckSheet(props);
 }
 
@@ -105,6 +112,7 @@ function ViewCheckSheet(props: ViewCheckSheetProps & CustomModalInjectedProps) {
     const opened = React.useRef<WindowCheckRecord | 'new' | null>(null);
     const routed = React.useRef(false);
     const router = useRouter();
+    const others = useSharedViewChecks(artifactId, activeLifetime?.scope ?? null, existing === undefined);
     const only = records.length === 1 ? records[0]! : null;
     const listed = chosen === null ? only : records.find(({ set }) => set.automationId === chosen) ?? null;
     const picked = useOpenedHomeCheck(listed, artifactId, lifetime);
@@ -119,18 +127,23 @@ function ViewCheckSheet(props: ViewCheckSheetProps & CustomModalInjectedProps) {
     }, [existing, read.status, picked, onClose, router]);
     const retired = existing ? !existing.accountLifetime.isCurrent() : false;
     const waitingForTitle = existing === undefined && title === undefined;
-    if (!retired && opened.current === null && read.status === 'ready' && !waitingForTitle) {
-        if (existing === undefined && (chosen === 'new' || (chosen === null && records.length === 0))) opened.current = 'new';
+    // Somebody without a check of their own sees first whether there is one to be told by. They can start one meanwhile.
+    const waitingForOthers = existing === undefined && read.status === 'ready' && chosen === null && records.length === 0 && others.status === 'loading';
+    const place = (onMakeOwn?: () => void) => existing ? null
+        : <SharedChecksPlace others={others} name={name} scope={lifetime?.scope ?? null} offersOwn={records.length === 0} onMakeOwn={onMakeOwn} />;
+    if (!retired && opened.current === null && read.status === 'ready' && !waitingForOthers && !waitingForTitle) {
+        if (existing === undefined && (chosen === 'new' || (chosen === null && records.length === 0 && !others.shared?.checks.length))) opened.current = 'new';
         else if (picked?.kind === 'window') opened.current = picked;
     }
     if (retired || opened.current === null) {
         const status = retired || (existing && read.status === 'ready' && !listed) ? 'failed'
-            : read.status === 'ready' && (waitingForTitle || opening || existing) ? 'loading' : read.status;
-        return <CheckList {...props} name={name} status={status} retry={retired ? undefined : read.retry}
+            : read.status === 'ready' && (waitingForOthers || waitingForTitle || opening || existing) ? 'loading' : read.status;
+        return <CheckList {...props} others={place(() => choose('new'))} othersCount={others.shared?.checks.length ?? 0} canStart={waitingForOthers || records.length > 0} name={name} status={status}
+            retry={retired ? undefined : read.retry}
             records={picked?.kind === 'other' ? records.map(record => record.set.automationId === picked.set.automationId ? picked : record) : records} onChoose={choose} />;
     }
     const record = opened.current === 'new' ? null : opened.current;
-    return <CheckWindow key={record?.set.automationId ?? 'new'} {...props} name={name} record={record} lifetime={lifetime}
+    return <CheckWindow key={record?.set.automationId ?? 'new'} {...props} name={name} record={record} lifetime={lifetime} others={place()}
         onNew={existing ? undefined : () => { opened.current = 'new'; choose('new'); }} />;
 }
 
@@ -140,24 +153,29 @@ function CheckList(props: ViewCheckSheetProps & CustomModalInjectedProps & Reado
     status: 'loading' | 'ready' | 'failed';
     retry?: () => void;
     records: readonly ViewCheckRecord[];
+    /** What other people keep on this View, beneath the person's own. */
+    others?: React.ReactNode;
+    othersCount?: number;
+    canStart?: boolean;
     onChoose: (automationId: string) => void;
 }>) {
-    const { setChrome, onClose, status, retry, name, records } = props;
+    const { setChrome, onClose, status, retry, name, records, othersCount = 0, canStart = false } = props;
+    const count = records.length + othersCount;
     const router = useRouter();
     const gutter = useFlowSheetGutterPx();
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'list', title: status === 'ready' ? t('viewChecks.list') : t('viewChecks.open'),
-            subtitle: status === 'ready' ? t('viewChecks.listLine', { name, count: records.length }) : name,
+            subtitle: status === 'ready' ? t('viewChecks.listLine', { name, count }) : name,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} note={null}>
-                {status === 'ready' ? <RoundButton testID="view-check.new" title={t('viewChecks.newCheck')} onPress={() => props.onChoose('new')} />
+                {canStart && status !== 'failed' ? <RoundButton testID="view-check.new" title={t('viewChecks.newCheck')} onPress={() => props.onChoose('new')} />
                     : status === 'failed' && retry ? <RoundButton testID="view-check.retry" title={t('common.retry')} onPress={retry} /> : null}
             </ModalCardFooterActions> });
-    }, [setChrome, onClose, status, retry, name, records.length, props.onChoose]);
+    }, [setChrome, onClose, status, retry, name, count, canStart, props.onChoose]);
     if (status !== 'ready') return <View style={{ paddingHorizontal: gutter }}>
         <SurfaceStateCard testID="view-check.list-state" kind={status === 'failed' ? 'error' : 'loading'} size="line"
             title={t(status === 'failed' ? 'viewChecks.loadFailed' : 'common.loading')} />
     </View>;
-    return <ItemGroup header="none" surface="none">{records.map(record => {
+    return <>{records.length === 0 ? null : <ItemGroup header="none" surface="none">{records.map(record => {
         const { set } = record;
         const title = record.kind === 'window' && record.value.limit !== null
             ? checkSentenceText(name, record.value.side, record.value.limit) : record.kind === 'sealed' ? name : describeAccountWorkflowLibraryRecord(set).name;
@@ -170,7 +188,7 @@ function CheckList(props: ViewCheckSheetProps & CustomModalInjectedProps & Reado
                 router.push({ pathname: '/workflows', params: { trigger: set.automationId,
                     ...(record.triggerId === null ? {} : { triggerId: record.triggerId }) } } as never);
             }} />;
-    })}</ItemGroup>;
+    })}</ItemGroup>}{props.others}</>;
 }
 
 function CheckBellGlyph() {
@@ -178,10 +196,11 @@ function CheckBellGlyph() {
     return <Icon name="bell" size={18} color={theme.colors.text.secondary} />;
 }
 
-type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing'> & CustomModalInjectedProps & Readonly<{
+type CheckWindowProps = Pick<ViewCheckSheetProps, 'artifactId' | 'existing' | 'visitorSubject'> & CustomModalInjectedProps & Readonly<{
     name: string;
     record: WindowCheckRecord | null;
     lifetime: ServerAccountScopeLifetime | null;
+    others?: React.ReactNode;
     onNew?: () => void;
 }>;
 
@@ -191,18 +210,25 @@ function CheckWindow(props: CheckWindowProps) {
     const homeKeepsChecks = usePrivateBrokerAvailable(lifetime?.scope.serverId, lifetime !== null);
     const sealed = useAccountEncryptionMode({ binding: lifetime }) === 'e2ee';
     const offered = React.useMemo(() => homeKeepsChecks ? read : { ...read, homeCanLook: false }, [read, homeKeepsChecks]);
-    return <CheckForm {...props} read={offered} retry={retry} sealed={sealed} canApprove={readInstalledBrokerClient() !== null} />;
+    const { record } = props;
+    const look = useHomeCheckLook(record?.looker === 'home' ? { automationId: record.set.automationId, triggerId: record.triggerId } : null, lifetime);
+    if (look.kind === 'loading') return <CheckList artifactId={props.artifactId} name={props.name} setChrome={props.setChrome} onClose={props.onClose} status="loading" records={[]} onChoose={() => {}} />;
+    return <CheckForm {...props} homeLook={look.kind === 'ready' ? look.look : undefined} read={offered} retry={retry} sealed={sealed} canApprove={readInstalledBrokerClient() !== null} />;
 }
 
 export function CheckForm(props: CheckWindowProps & Readonly<{
     read: CheckPreviewRead;
     retry: () => void;
+    /** What looks into a check of the Home, null for none; left out where this window can't show it. */
+    homeLook?: HomeCheckLook | null;
     /** The Home of an encrypted Account knows neither the view nor its numbers, so its notice names none. */
     sealed: boolean;
     /** What the Home does needs an approval that only the desktop and phone apps can give. */
     canApprove: boolean;
+    /** Workflows to choose from instead of the Account's own, to look at each state. */
+    ownReads?: CheckOwnReads;
 }>) {
-    const { artifactId, name, record, lifetime, setChrome, onClose, read, retry, sealed, canApprove } = props;
+    const { artifactId, name, record, lifetime, setChrome, onClose, read, retry, homeLook, sealed, canApprove } = props;
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const gutter = useFlowSheetGutterPx();
@@ -212,11 +238,24 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
     const accountLifetime = props.existing?.accountLifetime;
     const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled, value, byComputer, built,
-        asks, locked, status, pending, act, save, addHome, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, canApprove });
+        asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove });
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
-    const [stopped, setStopped] = React.useState(false);
+    const improveMachine = useServerScopedMachineLabel(lifetime?.scope.serverId, edit.selectedImprove?.project.machineId ?? machineId) ?? t('viewChecks.thisComputer');
+    const runsOwn = edit.canLookInto && edit.then === 'run_own';
+    const ownChoice = useCheckRunOwn({ own: edit.ownWorkflow, saved: edit.savedResponse, enabled: runsOwn, lifetime, onConfigure: edit.configureOwnWorkflow, onSaved: edit.configureSavedResponse,
+        reads: props.ownReads, checkId: record?.set.automationId, name, home, project: record?.set.project ?? null });
+    const [asked, setAsked] = React.useState(false);
+    const setUpImprove = (answerFrom?: ExperimentAnswerSource) => void act('improve', async () => {
+        const saved = await edit.readImproveForEdit();
+        if (lifetime?.isCurrent() && machineId !== null) openCheckImproveStart({ setup: edit.improveSetup, saved, answerFrom, machineId, accountLifetime: lifetime,
+            onConfigure: edit.configureImprove, onAsked: () => setAsked(true), visitorSubject: props.visitorSubject });
+    }, t('viewChecks.saveFailed'));
+    const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
-    const channelOptions = channels.result?.kind === 'ready' ? channels.result.options : [];
+    // A saved check of the Home stays with it, and without a computer nobody else can look: then only the place the Home reaches is offered.
+    const sendsFurther = !home || (!record && machineId !== null);
+    const everyPlace = channels.result?.kind === 'ready' ? channels.result.options : [];
+    const channelOptions = withHomeChannel(sendsFurther ? everyPlace : everyPlace.filter(({ value }) => value === HOME_CHANNEL && read.homeCanLook), sendTo);
     // Every check tells the phone and the Inbox; the chosen places come on top.
     const further = sendTo.filter(({ channelId }) => channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID).map(({ channelId, destination }) =>
         formatNotificationSendTo(channelOptions.find(option => option.value === channelId)?.label ?? channelId, destination));
@@ -227,36 +266,30 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
 
     const days = React.useMemo(() => read.kind === 'ready' && limit !== null ? readCheckDays(read.preview, side, limit, care) : NO_CHECK_DAYS, [read, side, limit, care]);
     const { told } = days;
-    const unit = readCheckUnit(source?.granularity ?? 'day');
+    const granularity = source ? readCheckGranularity(source) : 'day';
+    const unit = readCheckUnit(granularity);
     const row = care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit }) : null;
-    const daily = source === null || source.granularity === 'day' || source.granularity === 'week'
-        || (typeof source.granularity === 'number' && source.granularity >= 86_400_000);
-    const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.missing;
+    const daily = granularity === 'day' || granularity === 'week'
+        || (typeof granularity === 'number' && granularity >= 86_400_000);
+    const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.homeChannel?.credential === null ? t('viewChecks.needsSecret') : edit.missing ?? ownChoice.problem;
+    const held = !built?.ready || edit.ownWorkflowProblem !== null || ownChoice.problem !== null || ownChoice.waiting;
     const submit = React.useCallback(async () => { if (await save()) onClose(); }, [save, onClose]);
     const stop = React.useCallback(async () => {
-        if (!record) return;
+        if (!record || !lifetime) return;
         // One that has already looked keeps a history that a new one would not have, so it asks first.
         if (confirmStop && !await Modal.confirm(t('viewChecks.stopTitle'), t('viewChecks.stopBody'),
             { confirmText: t('viewChecks.stop'), destructive: true })) return;
-        const done = await act('stop', () => removeWorkflowTrigger({ automationId: record.set.automationId },
-            { confirmed: true, accountLifetime }), t('viewChecks.stopFailed'));
-        if (!done) return;
-        if (confirmStop) onClose(); else setStopped(true);
-    }, [record, confirmStop, act, onClose, accountLifetime]);
+        await act('stop', async () => {
+            const result = await stopMonitoringMetricCheck({ automationId: record.set.automationId, triggerId: record.triggerId }, lifetime);
+            if (result.receipt) publishWorkflowTriggerPostWriteFailure(result.receipt);
+            if (result.kind === 'removed') setUndoStop(() => result.undo);
+            else onClose();
+        }, t('viewChecks.stopFailed'));
+    }, [record, confirmStop, act, onClose, lifetime]);
     const undo = React.useCallback(async () => {
-        // It comes back as it was stored, whatever has become of its numbers meanwhile.
-        if (!record) return;
-        if (record.looker === 'home') {
-            const back = buildHomeCheckWrite(record.value);
-            if (back.ready && await act('undo', () => addHome(back, record.set.name ?? name, isCheckOn(record.set)), t('viewChecks.saveFailed'))) onClose();
-            return;
-        }
-        const { target, project } = record.set;
-        const trigger = buildTriggerDefinition({ when: record.value.when, enabled: isCheckOn(record.set), sessionId: null });
-        if (!target || !project || !trigger) return;
-        if (await act('undo', () => addWorkflowTrigger({ target, project, trigger, executionTarget: { kind: 'session' }, inputs: {},
-            display: deriveAutomationDefinitionDisplayV1({ title: record.set.name ?? name }) }, { accountLifetime }), t('viewChecks.saveFailed'))) onClose();
-    }, [record, name, addHome, act, onClose, accountLifetime]);
+        if (undoStop && await act('undo', undoStop, t('viewChecks.saveFailed'))) onClose();
+    }, [undoStop, act, onClose]);
+    const stopped = undoStop !== null;
 
     React.useEffect(() => {
         if (stopped) {
@@ -272,8 +305,9 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                 footer: <ModalCardFooterActions note={null}><RoundButton testID="view-check.done" title={t('common.close')} onPress={onClose} /></ModalCardFooterActions> });
             return;
         }
-        // Reading the numbers isn't something the person must fix, and a second limit says at its field what is wrong.
-        const line = status ?? (read.kind === 'loading' || (built && !built.ready && (built.missing === 'second_limit' || built.missing === 'too_often')) ? null : locked ? t('viewChecks.homeNeedsApp') : missing);
+        // Reading the numbers isn't something the person must fix, and a second limit or a thing of one's own that is gone says at its field what is wrong.
+        const line = status ?? (read.kind === 'loading' || (built && !built.ready && (built.missing === 'second_limit' || built.missing === 'too_often')) ? null : locked ? t('viewChecks.homeNeedsApp')
+            : missing === ownChoice.gone ? null : missing);
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', subtitle: null,
             title: <CheckSentence testID="view-check" name={name} side={side} limit={limit} row={row} onSideChange={onSideChange} onLimitChange={onLimitChange} />,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} phoneCancel status={line} statusTestID="view-check.status"
@@ -285,10 +319,10 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                         <Icon name="bell" size={14} color={theme.colors.text.secondary} />
                         <Text testID="view-check.where" variant="meta" numberOfLines={1} style={[styles.quiet, styles.whereWords]}>{where}</Text>
                     </View>} note={null}>
-                <RoundButton testID="view-check.submit" title={t(asks ? 'viewChecks.approveSave' : record ? 'common.save' : 'viewChecks.start')} disabled={!built?.ready || locked || pending !== null}
+                <RoundButton testID="view-check.submit" title={t(asks ? 'viewChecks.approveSave' : record ? 'common.save' : 'viewChecks.start')} disabled={held || locked || pending !== null}
                     accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, missing, locked, asks, side, limit, row, onSideChange, onLimitChange, record, stop, where,
+    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, held, missing, ownChoice.gone, locked, asks, side, limit, row, onSideChange, onLimitChange, record, stop, where,
         submit, styles, theme]);
 
     if (stopped) return null;
@@ -297,8 +331,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const notice = !home ? value : bare ? { title: t('viewChecks.homeSealed'), message: null }
         : { title: defaultCheckTexts(record?.set.name ?? name, side, limit).title, message: checkMessageWith(texts.words) };
     const example = told.at(-1) ?? (limit === null ? undefined : periods?.at(-1));
-    /** The Home reaches only the phone and the Inbox; every other place needs a computer. */
-    const sendsFurther = !home || (!record && machineId !== null);
+    const homeSecret = edit.homeChannel && lifetime ? <CheckHomeSecret lifetime={lifetime} channel={edit.homeChannel}
+        instead={record || machineId === null ? null : { computer: machineName, onChoose: () => setComputerInstead(true) }} /> : null;
     return <CorePluginUiPresentationScope><ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <View style={styles.part}>
@@ -310,27 +344,37 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
             {read.kind === 'no_numbers' ? null : <>
                 <View style={styles.part}>
                     <Text variant="heading" accessibilityRole="header" aria-level={2}>{t('viewChecks.then')}</Text>
-                    <View style={phone ? styles.stack : styles.beside}>
-                        {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}
-                            label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')}
-                            curve={!bare && read.kind === 'ready' && example ? <CheckMessageCurve testID="view-check.message.curve" name={name} preview={read.preview} limit={limit} at={example.period.from} /> : null} />}
-                        <View style={styles.fields}><FieldCardRowsContext.Provider value>
-                            {home ? null : <><FieldValueItem testID="view-check.title" fieldTestID="view-check.title.field" title={t('viewChecks.messageTitle')} accessoryLayout="stacked"
-                                value={own.title ?? ''} committedValue={own.title ?? ''} allowEmpty placeholder={texts.title}
-                                onDraftChange={title => setOwn(current => ({ ...current, title: title || null }))}
-                                onCommit={title => setOwn(current => ({ ...current, title: title || null }))} />
-                            <FieldValueItem testID="view-check.words" fieldTestID="view-check.words.field" title={t('viewChecks.messageText')} accessoryLayout="stacked"
-                                value={own.words ?? ''} committedValue={own.words ?? ''} allowEmpty placeholder={own.kept ? renderCheckMessage(own.kept, '…') : texts.words}
-                                onDraftChange={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))}
-                                onCommit={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))} /></>}
-                            <CheckSendTo testID="view-check.to" selected={sendTo} machineId={machineId} onChange={next => setSendTo([...next])}
-                                homeTells={home || (!record && read.homeCanLook && !computerInstead)}
-                                options={sendsFurther ? channelOptions : null}
-                                failure={sendsFurther && channels.result?.kind === 'failed'
-                                    ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
-                            <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
-                        </FieldCardRowsContext.Provider></View>
-                    </View>
+                    {edit.canLookInto ? <CheckThenChoice value={edit.then} phone={phone} canRunOwn={edit.canRunOwn} onChange={edit.onThenChange} /> : null}
+                    {edit.canLookInto && edit.then === 'improve' ? <CheckImproveSetup saved={edit.selectedImprove} apart={bare} computer={improveMachine} asked={asked} busy={pending === 'improve'}
+                        noVisitors={props.visitorSubject ? props.visitorSubject.site.away ?? null : 'no_site'} onSuggest={() => edit.onThenChange('look')} onSetUp={setUpImprove} />
+                    : value.investigation && 'step' in value.investigation && source && 'viewRef' in source && machineId !== null
+                        ? <CheckLooksInto key={home ? 'home' : 'computer'} home={home} apart={bare} source={source} value={value} stepId={value.investigation.step.id} machineId={machineId} computer={machineName} lifetime={lifetime} onChange={edit.onLookStepChange} />
+                        : <View style={phone ? styles.stack : styles.beside}>
+                            {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}
+                                label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')}
+                                curve={!bare && read.kind === 'ready' && example ? <CheckMessageCurve testID="view-check.message.curve" name={name} preview={read.preview} limit={limit} at={example.period.from} /> : null}
+                                after={runsOwn && ownChoice.chosen ? <CheckOwnReturns name={ownChoice.name ?? t('viewChecks.ownThing')} icon={ownChoice.script ? 'terminal' : ownChoice.prompt ? 'chat-circle' : 'tree-structure'} apart={bare} /> : null} />}
+                            <View style={styles.fields}>{runsOwn ? <CheckRunOwnFields choice={ownChoice} beneath={!phone} machineId={machineId} computer={machineName} lifetime={lifetime} pending={pending !== null} /> : <FieldCardRowsContext.Provider value>
+                                {home ? null : <><FieldValueItem testID="view-check.title" fieldTestID="view-check.title.field" title={t('viewChecks.messageTitle')} accessoryLayout="stacked"
+                                    value={own.title ?? ''} committedValue={own.title ?? ''} allowEmpty placeholder={texts.title}
+                                    onDraftChange={title => setOwn(current => ({ ...current, title: title || null }))}
+                                    onCommit={title => setOwn(current => ({ ...current, title: title || null }))} />
+                                <FieldValueItem testID="view-check.words" fieldTestID="view-check.words.field" title={t('viewChecks.messageText')} accessoryLayout="stacked"
+                                    value={own.words ?? ''} committedValue={own.words ?? ''} allowEmpty placeholder={own.kept ? renderCheckMessage(own.kept, '…') : texts.words}
+                                    onDraftChange={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))}
+                                    onCommit={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))} /></>}
+                                <CheckSendTo testID="view-check.to" selected={sendTo} machineId={machineId} onChange={next => setSendTo([...next])}
+                                    homeTells={home || (!record && read.homeCanLook && !computerInstead)}
+                                    options={channelOptions}
+                                    failure={sendsFurther && channels.result?.kind === 'failed'
+                                        ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
+                                {!record && !home && read.homeCanLook && machineId !== null && further.length > 0 ? <CheckComputerSends computer={machineName} /> : null}
+                                <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
+                            </FieldCardRowsContext.Provider>}</View>
+                        </View>}
+                    {runsOwn && ownChoice.prompt && source && 'viewRef' in source && machineId !== null
+                        ? <CheckAgentCard key={`${home}:${ownChoice.prompt.promptArtifactId}`} home={home} source={source} value={value} stepId={CHECK_LOOK_STEP_ID} machineId={machineId} lifetime={lifetime} onChange={ownChoice.setAgent} /> : null}
+                    {homeSecret ? <FieldCardRowsContext.Provider value>{homeSecret}</FieldCardRowsContext.Provider> : null}
                     {record && lifetime ? <TextLinkButton testID="view-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={() => {
                         onClose();
                         router.push(resolveTriggerEditorHref({ automationId: record.set.automationId, serverId: lifetime.scope.serverId,
@@ -342,6 +386,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                         tooOften={built?.ready === false && built.missing === 'too_often'}
                         instead={!record && homeCanLook && machineId !== null ? { computer: machineName, onChange: next => setComputerInstead(!next) } : null}
                         care={care} onCareChange={onCareChange} side={side} limit={limit} unit={unit}
+                        noNumber={edit.notifyOnMissingUpdates} onNoNumberChange={edit.onNoNumberChange}
                         looks={checkLooksText(when, home, machineId ? machineName : null)}
                         counted={periods?.some(period => period.sampleCount !== undefined) === true}
                         secondStart={limit === null ? null : suggestSecondLimit(periods ?? [], side, limit)}
@@ -350,6 +395,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                 </View>
                 {record && props.onNew ? <TextLinkButton testID="view-check.another" size="meta" label={t('viewChecks.newCheck')} onPress={props.onNew} /> : null}
             </>}
+            {props.others}
         </View>
     </ListPresentationProvider></CorePluginUiPresentationScope>;
 }
@@ -411,7 +457,7 @@ function CheckNumbers(props: Readonly<{
 }
 
 /** The notice for a day it would have been sent: its title, its words and the line that led there. */
-export function CheckMessagePreview(props: Readonly<{ title: string; text: string | null; label: string; curve: React.ReactNode }>) {
+export function CheckMessagePreview(props: Readonly<{ title: string; text: string | null; label: string; curve: React.ReactNode; /** What follows the message in the same entry. */ after?: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     return <View testID="view-check.message" style={styles.preview}>
@@ -426,6 +472,7 @@ export function CheckMessagePreview(props: Readonly<{ title: string; text: strin
             </View>
             {props.curve}
         </View>
+        {props.after}
     </View>;
 }
 

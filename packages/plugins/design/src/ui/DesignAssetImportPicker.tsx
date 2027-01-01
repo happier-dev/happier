@@ -52,13 +52,15 @@ type Props = Readonly<{
   executeAction: DesignAssetImportExecuteAction;
   presentFailure?: PresentDesignFailure;
   onOpenPack?: OpenDesignAssetPack;
-  onImport(selection: DesignAssetImportSelection, onPlaced: () => void): Promise<boolean | void>;
+  onImportPlaced?: () => void;
+  onImport(selection: DesignAssetImportSelection, onPlaced: () => void,
+    keepRetry: (retry: () => Promise<void>) => void): Promise<boolean | void>;
 }>;
 
-export function DesignAssetImportPicker({ signal, defaultMode, initialItem, executeAction, presentFailure, onOpenPack, onImport }: Props) {
+export function DesignAssetImportPicker({ signal, defaultMode, initialItem, executeAction, presentFailure, onOpenPack, onImport, onImportPlaced }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
-  const pendingImport = useRef<(() => void) | undefined>(undefined);
+  const pendingImport = useRef<{ selection: DesignAssetImportSelection; retry?: () => Promise<void> } | undefined>(undefined);
   const radioGroup = useId();
   const [picked, setPicked] = useState<Readonly<{
     title: string;
@@ -83,7 +85,10 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
     if (!picked) return {};
     try {
       return { value: { title: picked.title, items: picked.images.map(item => {
-        if (initialItem?.media.bytes === item.bytes && initialItem.media.svgMode === mode) return initialItem;
+        if (initialItem?.media.bytes === item.bytes) {
+          return initialItem.media.svgMode === mode ? initialItem
+            : { ...initialItem, ...prepareDesignMediaImport({ ...initialItem.media, svgMode: mode }) };
+        }
         const prepared = prepareDesignMediaImport({ label: item.path, mime: item.mime, bytes: item.bytes, svgMode: mode,
           ...(item.metadata?.author ? { credit: item.metadata.author } : {}),
           ...(item.metadata?.licence ? { rights: item.metadata.licence } : {}) });
@@ -125,19 +130,23 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
     if (!selection.value || busy) return;
     setBusy(true);
     setError(undefined);
+    const saved = pendingImport.current;
+    const attempt: NonNullable<typeof pendingImport.current> = saved?.selection === selection.value ? saved : { selection: selection.value };
+    pendingImport.current = attempt;
     const placed = () => {
-      if (signal.aborted || pendingImport.current !== placed) return;
+      if (signal.aborted || !fileInput.current || pendingImport.current !== attempt) return;
       pendingImport.current = undefined;
       setPicked(undefined);
       setError(undefined);
+      onImportPlaced?.();
     };
-    pendingImport.current = placed;
     try {
-      if (await onImport(selection.value, placed) !== false) placed();
+      if (attempt.retry) await attempt.retry();
+      else if (await onImport(attempt.selection, placed, retry => { attempt.retry = retry; }) !== false) placed();
     } catch (reason) {
       if (signal.aborted) return;
       const message = await failureText(reason, say('plugins.design.ui.theAssetsCouldNotBeImported', 'The assets could not be imported.'), presentFailure, signal);
-      if (!signal.aborted && pendingImport.current === placed) setError(message);
+      if (!signal.aborted && pendingImport.current === attempt) setError(message);
     } finally {
       if (!signal.aborted) setBusy(false);
     }

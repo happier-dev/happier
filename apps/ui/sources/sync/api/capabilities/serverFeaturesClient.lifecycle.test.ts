@@ -3,11 +3,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { refreshStoredCredentialsForServer } from '@/auth/storage/refreshStoredCredentials';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 
 import { createDeferred, flushHookEffects, installTimerCensus, renderHook, waitForTestEvent } from '@/dev/testkit';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { resolveAccountStoredContentCompatibilityHeaders } from '@/sync/http/accountStoredContentCompatibility';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+import { createAccountTokenForTests, createRenewableSignIn } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { abortServerFetches } from '@/sync/http/client';
 import {
@@ -140,6 +143,99 @@ it('uses one authenticated feature read for signed-in boot and replaces the publ
         } finally {
             await mounted.unmount();
         }
+    } finally {
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+    }
+});
+
+it('finishes the authenticated feature read when bootstrapping a refresh credential for the same Home sign-in', async () => {
+    const serverUrl = 'https://feature-boot-renewal.example.test';
+    const home = await upsertAndActivateServer({ serverUrl });
+    const signInId = 'retained-sign-in';
+    const accountId = 'feature-boot-renewal';
+    const stored = { token: createAccountTokenForTests(accountId, {
+        currentAccount: true, signInId, expiresAtSeconds: 4_102_444_000,
+    }) };
+    const renewed = createRenewableSignIn(accountId, signInId);
+    const received = createDeferred<void>();
+    const response = createDeferred<Response>();
+    let signedReads = 0;
+    boundary.fetch.mockImplementation(async (input) => {
+        switch (new URL(String(input)).pathname) {
+            case '/v1/features/authenticated':
+                signedReads += 1;
+                if (signedReads === 1) return Response.json(createRootLayoutFeaturesResponse());
+                received.resolve();
+                return await response.promise;
+            case ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1:
+                return Response.json(renewed);
+            default:
+                return Response.json({ ok: true });
+        }
+    });
+
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, stored)).toBe(true);
+    try {
+        await expect(refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: stored }))
+            .resolves.toMatchObject({ status: 'ready' });
+        const outcome = Promise.allSettled([
+            refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: stored, force: true }),
+        ]);
+        let joined: Promise<PromiseSettledResult<unknown>[]> | undefined;
+        try {
+            await received.promise;
+            const committed = await refreshStoredCredentialsForServer({
+                serverId: home.id, serverUrl, credentials: stored, bootstrap: true,
+            });
+            expect(committed).toEqual(renewed);
+            expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toBeNull();
+            joined = Promise.allSettled([
+                refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: renewed }),
+            ]);
+        } finally {
+            response.resolve(Response.json(createRootLayoutFeaturesResponse()));
+        }
+        expect(await outcome).toMatchObject([{ status: 'fulfilled', value: { status: 'ready' } }]);
+        expect(await joined).toMatchObject([{ status: 'fulfilled', value: { status: 'ready' } }]);
+        expect(signedReads).toBe(2);
+        expect(getCachedServerFeaturesSnapshot({ serverId: home.id })).toMatchObject({ status: 'ready' });
+    } finally {
+        await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
+    }
+});
+
+it('retires a pending signed feature read when the same Account signs in again', async () => {
+    const serverUrl = 'https://feature-replaced-sign-in.example.test';
+    const home = await upsertAndActivateServer({ serverUrl });
+    const first = createRenewableSignIn('feature-replaced-sign-in', 'first-sign-in');
+    const replacement = createRenewableSignIn('feature-replaced-sign-in', 'replacement-sign-in');
+    const started = createDeferred<void>();
+    const oldResponse = createDeferred<Response>();
+    boundary.fetch.mockImplementation(async (input, init) => {
+        if (new URL(String(input)).pathname !== '/v1/features/authenticated') return Response.json({ ok: true });
+        if (new Headers(init?.headers).get('Authorization') === ('Bearer ' + first.token)) {
+            started.resolve();
+            return await oldResponse.promise;
+        }
+        return Response.json(createRootLayoutFeaturesResponse({ features: { automations: { enabled: false } } }));
+    });
+
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, first)).toBe(true);
+    const previous = Promise.allSettled([
+        refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: first }),
+    ]);
+    try {
+        try {
+            await started.promise;
+            expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, replacement)).toBe(true);
+            await expect(refreshAuthenticatedServerFeaturesSnapshot({ serverId: home.id, credentials: replacement }))
+                .resolves.toMatchObject({ status: 'ready', features: { features: { automations: { enabled: false } } } });
+        } finally {
+            oldResponse.resolve(Response.json(createRootLayoutFeaturesResponse({ features: { automations: { enabled: true } } })));
+        }
+        expect(await previous).toMatchObject([{ status: 'rejected', reason: { name: 'AbortError' } }]);
+        expect(getCachedServerFeaturesSnapshot({ serverId: home.id }))
+            .toMatchObject({ status: 'ready', features: { features: { automations: { enabled: false } } } });
     } finally {
         await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home.id });
     }

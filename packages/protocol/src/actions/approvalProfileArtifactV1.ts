@@ -12,7 +12,7 @@ import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import type { ApprovalProfileRulesChangeV1 } from '../artifacts/artifactMutationHttpV1.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { ApprovalProfileActionRowV1 } from './approvalProfileActionRowV1.js';
-import { ApprovalProfileIdV1Schema, ApprovalProfileV1Schema, getBuiltInApprovalProfileV1,
+import { ApprovalProfileIdV1Schema, ApprovalProfileV1Schema, getBuiltInApprovalProfileV1, parseApprovalProfileIdV1,
   type BoundApprovalProfileV1, type ReadableApprovalProfileV1 } from './approvalProfiles.js';
 
 export const ApprovalProfileContentV1Schema = lazyZodSchema(() => z.omit(ApprovalProfileV1Schema, { id: true }));
@@ -141,7 +141,9 @@ function projectReadableApprovalProfile(
 }
 
 export function bindApprovalProfileV1(rows: readonly Pick<ReadableApprovalProfileV1, 'id' | 'profile'>[], requestedId: string): BoundApprovalProfileV1 {
-  const profile = getBuiltInApprovalProfileV1(requestedId) ?? rows.find(row => row.id === requestedId)?.profile ?? null;
+  const savedId = parseApprovalProfileIdV1(requestedId).profileId;
+  const profile = getBuiltInApprovalProfileV1(requestedId)
+    ?? rows.find(row => parseApprovalProfileIdV1(row.id).profileId === savedId)?.profile ?? null;
   return { profile, resolution: { status: profile ? 'available' : 'missing', requestedId } };
 }
 
@@ -150,7 +152,7 @@ export async function readBoundApprovalProfileV1(requestedId: string,
   readResource: (id: string) => Promise<ArtifactSharingResourceV1 | null>): Promise<BoundApprovalProfileV1 & Readonly<{ revision?: Revision }>> {
   const bundled = bindApprovalProfileV1([], requestedId);
   if (bundled.profile) return bundled;
-  const resource = await readResource(requestedId);
+  const resource = await readResource(parseApprovalProfileIdV1(requestedId).profileId ?? requestedId);
   const rows = resource ? listReadableApprovalProfilesV1([resource]) : [];
   const bound = bindApprovalProfileV1(rows, requestedId);
   const revision = bound.profile ? rows[0]?.revision : undefined;

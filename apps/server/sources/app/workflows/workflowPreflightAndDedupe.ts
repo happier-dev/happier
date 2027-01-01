@@ -103,6 +103,7 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
 export type ScheduleTriggerPolicyV1 = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
     pausedUntil?: number;
+    spendingLimitPausedUntil?: number;
     pausedIntervalAnchor?: number;
 }>;
 
@@ -114,16 +115,22 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
     pausedUntil?: number | null;
+    spendingLimitPausedUntil?: number | null;
     pausedIntervalAnchor?: number | null;
 }>, existingEnvelope?: string | null): string | null {
     const existing = decodeScheduleTriggerPolicyEnvelopeV1(existingEnvelope);
     const retainsLegacyOverlap = existingEnvelope === null
-        || (existing.pausedUntil !== undefined && existing.overlapPolicy === undefined);
+        || (existing.overlapPolicy === undefined
+            && (existing.pausedUntil !== undefined || existing.spendingLimitPausedUntil !== undefined));
     const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, retainsLegacyOverlap);
     const pausedUntil = policy.pausedUntil === undefined ? existing.pausedUntil : policy.pausedUntil;
-    if (pausedUntil == null) return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
+    const spendingLimitPausedUntil = policy.spendingLimitPausedUntil === undefined
+        ? existing.spendingLimitPausedUntil : policy.spendingLimitPausedUntil;
+    if (pausedUntil == null && spendingLimitPausedUntil == null) return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
     const pausedIntervalAnchor = policy.pausedIntervalAnchor === undefined ? existing.pausedIntervalAnchor : policy.pausedIntervalAnchor;
-    return JSON.stringify({ v: 1, overlapPolicy: overlapPolicy ?? null, pausedUntil,
+    return JSON.stringify({ v: 1, overlapPolicy: overlapPolicy ?? null,
+        ...(pausedUntil == null ? {} : { pausedUntil }),
+        ...(spendingLimitPausedUntil == null ? {} : { spendingLimitPausedUntil }),
         ...(pausedIntervalAnchor == null ? {} : { pausedIntervalAnchor }) });
 }
 
@@ -145,18 +152,36 @@ export function decodeScheduleTriggerPolicyEnvelopeV1(
         if (record.v !== 1) return {};
         const overlap = AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy);
         if (Object.keys(record).length === 2) return overlap.success ? { overlapPolicy: overlap.data } : {};
+        const hasHumanPause = 'pausedUntil' in record;
+        const hasSpendingLimitPause = 'spendingLimitPausedUntil' in record;
         const hasIntervalAnchor = 'pausedIntervalAnchor' in record;
-        if (Object.keys(record).length !== (hasIntervalAnchor ? 4 : 3) || (!overlap.success && record.overlapPolicy !== null)) return {};
+        if ((!hasHumanPause && !hasSpendingLimitPause)
+            || Object.keys(record).length !== 2 + Number(hasHumanPause) + Number(hasSpendingLimitPause) + Number(hasIntervalAnchor)
+            || (!overlap.success && record.overlapPolicy !== null)) return {};
         const timestamp = AutomationOnceScheduleSchema.shape.scheduledAt;
-        const pausedUntil = timestamp.safeParse(record.pausedUntil);
+        const pausedUntil = hasHumanPause ? timestamp.safeParse(record.pausedUntil) : undefined;
+        const spendingLimitPausedUntil = hasSpendingLimitPause ? timestamp.safeParse(record.spendingLimitPausedUntil) : undefined;
         const pausedIntervalAnchor = hasIntervalAnchor ? timestamp.safeParse(record.pausedIntervalAnchor) : undefined;
-        if (!pausedUntil.success || pausedIntervalAnchor?.success === false) return {};
+        if (pausedUntil?.success === false || spendingLimitPausedUntil?.success === false || pausedIntervalAnchor?.success === false) return {};
         return {
             ...(overlap.success ? { overlapPolicy: overlap.data } : {}),
-            pausedUntil: pausedUntil.data,
+            ...(pausedUntil ? { pausedUntil: pausedUntil.data } : {}),
+            ...(spendingLimitPausedUntil ? { spendingLimitPausedUntil: spendingLimitPausedUntil.data } : {}),
             ...(pausedIntervalAnchor ? { pausedIntervalAnchor: pausedIntervalAnchor.data } : {}),
         };
     } catch {
         return {};
     }
+}
+
+/** The live schedule follows the later pause. A person's pause wins a tie. */
+export function resolveScheduleTriggerPauseV1(policy: ScheduleTriggerPolicyV1): Readonly<{
+    pausedUntil?: number;
+    pauseSource?: 'spending_limit';
+}> {
+    const { pausedUntil, spendingLimitPausedUntil } = policy;
+    if (spendingLimitPausedUntil !== undefined && (pausedUntil === undefined || spendingLimitPausedUntil > pausedUntil)) {
+        return { pausedUntil: spendingLimitPausedUntil, pauseSource: 'spending_limit' };
+    }
+    return { pausedUntil };
 }

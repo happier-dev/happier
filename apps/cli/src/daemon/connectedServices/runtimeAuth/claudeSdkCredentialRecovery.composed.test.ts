@@ -5,10 +5,11 @@ import type {
 import {
     QualifiedConnectedAccountProfileV4Schema, SPAWN_SESSION_ERROR_CODES, resolveSessionRuntimeIssueSignInRecovery,
 } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/sessionRunnerRespawn';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -22,7 +23,7 @@ import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixtu
 import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime.js';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session.js';
 import { HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
-    serializeConnectedServiceChildSelectionValues } from '../connectedServiceChildEnvironment';
+    readConnectedServiceChildSelectionsFromEnv, serializeConnectedServiceChildSelectionValues } from '../connectedServiceChildEnvironment';
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '../purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
@@ -34,6 +35,7 @@ import {
     applyAuthorizedRuntimeAuthFailureSourceBinding, authorizeConnectedServiceRuntimeAuthFailureSource,
     handleConnectedServiceRuntimeAuthFailureForSession,
 } from './handleConnectedServiceRuntimeAuthFailureForSession';
+import { attributeConnectedAccountSignInFailure } from './attributeConnectedAccountSignInFailure';
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from './sanitizeConnectedServiceRuntimeFailureClassification';
 
@@ -42,6 +44,14 @@ vi.mock('axios', async importOriginal => {
     const axios = await importOriginal<typeof import('axios')>();
     return { ...axios, default: Object.assign(axios.default, home) };
 });
+
+function answerClaudeProfile(url: string): Response | null {
+    if (!new URL(url).pathname.endsWith('/oauth/profile')) return null;
+    return Response.json({
+        account: { uuid: 'work', has_claude_max: true },
+        organization: { uuid: 'stand-in-organization', rate_limit_tier: 'max_5x' },
+    });
+}
 
 const serviceId = 'happier.agent.claude/claude-subscription';
 const selection = { kind: 'profile', serviceId, profileId: 'claude-member' } as const;
@@ -52,6 +62,7 @@ const revokedAssistant = { type: 'assistant', isApiErrorMessage: true, message: 
 ] } };
 
 it.each(['renewed before answer', 'renewed after tool and text', 'refused after renewal', 'stopped during renewed refusal', 'invalid_grant', 'setup token', 'unavailable', 'projection_pending'] as const)('settles a directly selected Claude Session: %s', async outcome => {
+    onTestFinished(publishServerHttpRuntimeOrigin('http://127.0.0.1:1', 'https'));
     const registry = new ConnectedServiceRuntimeRegistry();
     const setupToken = outcome === 'setup token' ? 'stand-in-claude-setup-token' : undefined;
     const resumes = !setupToken && outcome !== 'invalid_grant' && outcome !== 'unavailable';
@@ -141,7 +152,7 @@ it.each(['renewed before answer', 'renewed after tool and text', 'refused after 
                 scope: 'user:inference user:profile user:sessions:claude_code',
                 account: { uuid: 'work' }, organization: { uuid: 'stand-in-organization' } });
     });
-    vi.stubGlobal('fetch', renewAtProvider);
+    vi.stubGlobal('fetch', (url: string, request?: RequestInit) => answerClaudeProfile(url) ?? renewAtProvider(url, request));
     const events: AgentSessionRuntimeEvent[] = [];
     const record = (event: AgentSessionRuntimeEvent) => events.push(event);
     const runtime = openRuntime(launchEnv, false);
@@ -225,13 +236,25 @@ it.each(['renewed before answer', 'renewed after tool and text', 'refused after 
                 expect.objectContaining({ kind: 'tool-result', toolCallId: 'toolu_read_1' }),
             ])));
         }
-        await sdk.emit({ ...revokedAssistant, error: 'authentication_failed', api_error_status: 401 });
+        const refusalOccurredAt = 90;
+        await sdk.emit({ ...revokedAssistant, error: 'authentication_failed', api_error_status: 401, timestamp: refusalOccurredAt });
         const failure = () => events.find(event => event.kind === 'turn-failed');
         await vi.waitFor(() => expect(failure()).toBeDefined());
         const classification = readConnectedServiceRuntimeFailureFromDiagnostic(failure()?.diagnostic);
         expect(classification).toMatchObject({ kind: 'auth_expired', groupId: null, profileId: selection.profileId,
             expectedCredentialRevision: harness.firstRevision });
-        const publishedIssue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', agentId: 'claude', error: failure()?.diagnostic });
+        const publishedIssue = classifyPrimarySessionRuntimeIssue({
+            cause: 'session_error', error: failure()?.diagnostic, occurredAt: 120,
+        });
+        expect(publishedIssue.occurredAt).toBe(refusalOccurredAt);
+        if (outcome === 'invalid_grant') {
+            const selected = readConnectedServiceChildSelectionsFromEnv(launchEnv);
+            const attributed = attributeConnectedAccountSignInFailure(publishedIssue, selected?.values() ?? []);
+            expect(attributed.usageLimit).toMatchObject({
+                limitCategory: 'auth_invalid',
+                connectedService: { serviceId, profileId: selection.profileId, groupId: null },
+            });
+        }
         expect(resolveSessionRuntimeIssueSignInRecovery(publishedIssue, 'stand-in-machine')).toBeNull();
         const source = {
             getChildren: () => [tracked], sessionId,
@@ -462,7 +485,7 @@ describe.each(['session', 'run'] as const)('Claude SDK %s credential recovery', 
                 input: { text: 'prompt' }, localInputId: 'input',
                 launchEnvironment: { values: launchEnv, unset: [] },
             }, {
-                services: { exec: createDetachedClaudeExec(sdk), logger: ctx.logger, settings: ctx.settings, storage: ctx.storage },
+                services: { interactions: {}, exec: createDetachedClaudeExec(sdk), logger: ctx.logger, settings: ctx.settings, storage: ctx.storage },
                 signal, executionRun: { id: runId, services: {} },
             } as unknown as AgentExecutionRunRuntimeContextV1);
         const refreshHarness = trailingResult ? await createBuiltInQualifiedRefreshHarness({
@@ -476,7 +499,9 @@ describe.each(['session', 'run'] as const)('Claude SDK %s credential recovery', 
                 account: { uuid: 'work' }, organization: { uuid: 'stand-in-organization' },
             });
         });
-        if (refreshHarness) vi.stubGlobal('fetch', renewAtProvider);
+        if (refreshHarness) {
+            vi.stubGlobal('fetch', (url: string, request?: RequestInit) => answerClaudeProfile(url) ?? renewAtProvider(url, request));
+        }
         const refresh = vi.fn(async () => refreshHarness
             ? refreshHarness.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
                 serviceId: 'claude-subscription', profileId: selection.profileId,

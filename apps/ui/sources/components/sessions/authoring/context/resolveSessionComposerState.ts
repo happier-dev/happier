@@ -1,3 +1,4 @@
+import { isReleasedGeminiAutomaticModelId } from '@happier-dev/protocol/providers/model-selection';
 import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
@@ -5,6 +6,7 @@ import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessi
 import type { ModelMode, PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { SessionAuthoringSnapshot } from '@/sync/domains/sessionAuthoring/sessionAuthoringSnapshot';
 import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 export type SessionComposerState = Readonly<{
@@ -17,7 +19,7 @@ export type SessionComposerState = Readonly<{
 }>;
 
 export function resolveSessionComposerState(params: Readonly<{
-    snapshot: Pick<SessionAuthoringSnapshot, 'agentId' | 'permissionMode' | 'modelId' | 'profileId' | 'directory'>;
+    snapshot: Pick<SessionAuthoringSnapshot, 'agentId' | 'permissionMode' | 'modelId' | 'modelUpdatedAt' | 'profileId' | 'directory'>;
     session: ExistingSessionAuthoringSnapshotSession;
     fallbackAgentId?: string | null;
     permissionModeOverride?: PermissionMode | null;
@@ -35,12 +37,18 @@ export function resolveSessionComposerState(params: Readonly<{
         || null;
     // A frame receives only its granted controls, never a complete owner view.
     const bounded = metadata === null ? params.session.composerOptionsInput : undefined;
+    const boundedLegacyModelId = bounded?.modelOverrideV1?.modelId;
+    const presentationAgentId = boundedLegacyModelId == null ? null : readSessionPresentationAgentId(params.session);
+    const boundedLegacyIsAutomatic = presentationAgentId != null
+        && isReleasedGeminiAutomaticModelId(boundedLegacyModelId, { kind: 'backend', backendId: presentationAgentId });
     const boundedModelId = bounded?.modelSelectionIntentV2?.ref.modelId ?? (bounded?.modelSelectionIntentV1
         ? bounded.modelSelectionIntentV1.selection?.modelId ?? 'default'
-        : bounded?.modelOverrideV1?.modelId ?? readSessionModelsState(bounded)?.currentModelId);
+        : (boundedLegacyIsAutomatic ? 'default' : boundedLegacyModelId)
+            ?? readSessionModelsState(bounded)?.currentModelId);
     const modelMode = params.modelModeOverride
         ?? boundedModelId
         ?? params.snapshot.modelId
+        ?? (params.snapshot.modelUpdatedAt != null ? 'default' : null)
         ?? (agentId && !sessionUsesCloudRuntime(metadata) ? getAgentCore(agentId)?.model?.defaultMode : null)
         ?? 'default';
 

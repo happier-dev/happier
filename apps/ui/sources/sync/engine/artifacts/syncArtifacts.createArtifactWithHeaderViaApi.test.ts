@@ -263,7 +263,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     };
     const { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, decryptArtifactListItem } = await import('./syncArtifacts');
     const added: DecryptedArtifact[] = [];
-    const provenance = { savedBy: { kind: 'person' as const, accountId: 'owner' } };
+    const provenance = { savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'private-session' } };
     const id = await createArtifactWithHeaderViaApi({ credentials: { token: 't' }, serverId, header: { kind: 'text', title: 'Saved document' },
       body: 'Exact saved body: 😀\nsecond line', ...provenance, encryption, artifactDataKeys, request,
       addArtifact: artifact => added.push(artifact) });
@@ -308,8 +308,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(writes[0]).toMatchObject({ id, owner });
     expect(added).toMatchObject([{ id, owner, body: 'Team text', canDelete: true }]);
     expect(reads).toEqual(mode === 'e2ee' ? ['/v1/artifacts/access/create-recipients?teamId=team-1'] : []);
-    // Managers need the private metadata key from the start, also when no author is stated.
-    expect(typeof writes[0]?.provenanceDataEncryptionKey === 'string').toBe(mode === 'e2ee');
+    expect(writes[0]?.provenanceDataEncryptionKey).toBeUndefined();
     stored = { ownerAccountId: 'owner', access: 'owner' };
     await expect(create()).rejects.toMatchObject({ code: 'artifact_owner_mismatch' });
   });
@@ -329,7 +328,8 @@ describe('createArtifactWithHeaderViaApi', () => {
       savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'private-session' }, artifactDataKeys, request, addArtifact: () => {} });
     if (!saved) throw new Error('Missing write');
     // Public links wrap this exact content key; exercise the real codec a recipient can use.
-    const publicCodec = new ArtifactEncryption(artifactDataKeys.get(id)!.dataKey);
+    const contentDataKey = artifactDataKeys.get(id)!.dataKey;
+    const publicCodec = new ArtifactEncryption(contentDataKey);
     expect(await publicCodec.decryptBody(saved.body)).toEqual({ body: 'Shared text' });
     const provenanceEnvelope = saved.provenanceDataEncryptionKey;
     if (!provenanceEnvelope) throw new Error('Missing private attribution envelope');
@@ -337,12 +337,12 @@ describe('createArtifactWithHeaderViaApi', () => {
     const privateKey = await owner.encryption.decryptEncryptionKey(provenanceEnvelope, {
       serverId: owner.serverId, accountId: 'owner', dataKeyPurpose: 'artifact-provenance',
     });
-    expect(privateKey).not.toEqual(artifactDataKeys.get(id)!.dataKey);
+    expect(privateKey).not.toEqual(contentDataKey);
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
-      provenance: saved.provenance, dataKey: privateKey })).resolves.toEqual({ savedBy: {
+      provenance: saved.provenance, contentDataKey, dataKey: privateKey })).resolves.toEqual({ savedBy: {
         kind: 'agent', accountId: 'owner', sessionId: 'private-session' } });
     await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: id, bodyVersion: 1,
-      provenance: saved.provenance, dataKey: artifactDataKeys.get(id)!.dataKey })).rejects.toThrow();
+      provenance: saved.provenance, contentDataKey })).resolves.toEqual({ savedBy: { kind: 'agent', accountId: 'owner' } });
   });
   it.each(['plain', 'e2ee'] as const)('creates a personal %s Workflow with its authored preview and custody', async mode => {
     const keyholder = mode === 'e2ee' ? await createArtifactOwnerFixture('personal-workflow') : null;

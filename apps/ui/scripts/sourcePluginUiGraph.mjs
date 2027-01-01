@@ -14,17 +14,18 @@ const CONTRIBUTION_CATALOG = '@happier-dev/protocol/plugins/contributions/catalo
 // `pluginDirectory` may name several plugins: one pass reads a file they share once.
 export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirectory, packages, resolveSourceImport, inventory = false }) {
   const owners = [pluginDirectory].flat().map(directory => packages.get(`@happier-dev/plugins-${directory}`)).filter(Boolean);
-  const entries = compiler ? [
-    inventory ? 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'
-      : 'packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts',
-  ].map(path => resolve(repoDir, path)).filter(existsSync) : owners.flatMap(owner => [
+  const ownerEntries = new Map(owners.map(owner => [owner.manifest.name, [
     // The caller fingerprints the evaluated manifest value separately. Its
     // authoring graph does not become executable code in a UI artifact.
     ...(inventory && owner.manifest.exports?.['./manifest']
       ? [resolveWorkspaceSource(packages, `${owner.manifest.name}/manifest`)] : []),
     ...listBundledPluginUiArtifactExports(owner.manifest).map(path =>
       resolveWorkspaceSource(packages, `${owner.manifest.name}${path.slice(1)}`)),
-  ]);
+  ]]));
+  const entries = compiler ? [
+    inventory ? 'apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs'
+      : 'packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts',
+  ].map(path => resolve(repoDir, path)).filter(existsSync) : [...ownerEntries.values()].flat();
   if (entries.length === 0) return { files: [], installedImports: [] };
   const { build } = await import('esbuild');
   const options = await sourcePluginUiBuildOptions({ repoRoot: repoDir, packages, resolveSourceImport });
@@ -34,13 +35,18 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
   const sideEffectFree = new Set();
   const annotationInputs = new Set();
   const installedImports = new Set();
+  let inventoryInputs;
+  const resolverInputs = new Map();
   const workspaceOwners = [...packages.values()].sort((a, b) => b.root.length - a.root.length);
   try {
     const result = await build({
-      absWorkingDir: repoDir, entryPoints: entries, outdir: resolve(repoDir, '.source-plugin-ui-graph'),
+      absWorkingDir: repoDir, outdir: resolve(repoDir, '.source-plugin-ui-graph'),
+      // The inventory reads individual input edges from a single linked scan.
+      ...(inventory && !compiler ? { stdin: { resolveDir: repoDir,
+        contents: entries.map(path => `import ${JSON.stringify(path)};`).join('\n') }, loader: { '.html': 'file' } }
+        : { entryPoints: entries }),
       bundle: true, write: false, metafile: true, platform: 'node', format: 'esm',
-      // Inventory consumes the scan's inputs, so its entries can share linked chunks.
-      splitting: inventory, packages: 'external', conditions: options.exportConditions, logLevel: 'silent',
+      packages: 'external', conditions: options.exportConditions, logLevel: 'silent',
       plugins: [{ name: 'source-plugin-ui-inputs', setup(builder) {
         builder.onLoad({ filter: /.*/ }, async ({ path }) => {
           inputs.add(path);
@@ -65,7 +71,12 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
           // exclusion as the containing source-input inventory.
           const dependency = packages.get(packageNameOfSpecifier(path));
           if (dependency && relative(repoDir, dependency.root).split(sep)[0] === 'apps') return { path, external: true };
-          if (dependency) annotationInputs.add(resolve(dependency.root, 'package.json'));
+          if (dependency) {
+            const manifest = resolve(dependency.root, 'package.json');
+            annotationInputs.add(manifest);
+            if (!resolverInputs.has(importer)) resolverInputs.set(importer, new Set());
+            resolverInputs.get(importer).add(manifest);
+          }
           const source = options.resolveSourceImport(path);
           if (!source && !dependency && kind !== 'entry-point' && !isBuiltin(path)) {
             const importerOwner = workspaceOwners.find(owner => importer.startsWith(`${owner.root}${sep}`));
@@ -76,6 +87,8 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
         });
       } }],
     });
+    if (inventory) inventoryInputs = new Map(Object.entries(result.metafile.inputs)
+      .map(([path, input]) => [resolve(repoDir, path), input]));
     if (!inventory) {
       // Eliminate annotated unused subtrees, retaining import/reexport ancestors
       // of live code: even a code-free wrapper can redirect a dependency.
@@ -114,7 +127,28 @@ export async function readSourcePluginUiGraph({ repoDir, compiler, pluginDirecto
     if (!Array.isArray(error.errors)) throw error;
   }
   for (const path of annotationInputs) inputs.add(path);
-  const files = [...inputs].map(path => relative(repoDir, resolve(repoDir, path)).split(sep).join('/'))
+  const checkoutFiles = paths => [...paths].map(path => relative(repoDir, resolve(repoDir, path)).split(sep).join('/'))
     .filter(path => !isAbsolute(path) && !path.startsWith('../') && !path.split('/').includes('node_modules'));
-  return { files, installedImports: [...installedImports].sort().map(entry => JSON.parse(entry)) };
+  const files = checkoutFiles(inputs);
+  const filesByPlugin = new Map();
+  if (inventory && !compiler) {
+    const directories = [...ownerEntries.keys()].map(name => name.slice('@happier-dev/plugins-'.length));
+    if (!inventoryInputs && directories.length > 1) {
+      // esbuild returns no metafile for a failed scan. Split only failed
+      // batches so healthy plugins still share their dependency scan.
+      const middle = Math.floor(directories.length / 2);
+      for (const batch of [directories.slice(0, middle), directories.slice(middle)]) {
+        const graph = await readSourcePluginUiGraph({ repoDir, pluginDirectory: batch, packages, resolveSourceImport, inventory });
+        for (const [directory, inputs] of graph.filesByPlugin ?? []) filesByPlugin.set(directory, inputs);
+      }
+    } else for (const [name, roots] of ownerEntries) {
+      const reached = new Set(roots);
+      if (inventoryInputs) for (const path of reached) {
+        for (const input of inventoryInputs.get(path)?.imports ?? []) if (!input.external) reached.add(resolve(repoDir, input.path));
+        for (const manifest of resolverInputs.get(path) ?? []) reached.add(manifest);
+      }
+      filesByPlugin.set(name.slice('@happier-dev/plugins-'.length), inventoryInputs ? checkoutFiles(reached) : files);
+    }
+  }
+  return { files, filesByPlugin, installedImports: [...installedImports].sort().map(entry => JSON.parse(entry)) };
 }

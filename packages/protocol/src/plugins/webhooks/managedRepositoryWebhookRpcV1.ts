@@ -5,6 +5,13 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MCP_2026_ARGUMENT_HEADER_NAME_PATTERN_V1, McpEventsSubscribeResultSchema, Sep3415ManagedWebhookSourceInstanceIdV1Schema } from '../../mcp/protocol2026V1.js';
 import { PluginWebhookEndpointIdV1Schema, PluginWebhookPublicUrlV1Schema } from './endpointV1.js';
+import { BrokerSealedSecretV1Schema, brokerCanonicalBytesV1 } from '../../broker/brokerEntryV1.js';
+import { QualifiedPluginActionIdSchema, type QualifiedPluginActionId } from '../actions/qualifiedActionId.js';
+import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
+import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import type { PluginWebhookSignedVerifierKindV1 } from '../contributions/webhooks.js';
+import { PluginWebhookSignedVerifierKindV1Schema } from '../contributions/webhooks.js';
+import { BrokerJobV1Schema } from '../../broker/brokerJobV1.js';
 
 /** Reserved authenticated Home socket. The private operation is not part of the Action interface. */
 export const MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1 = 'plugin.webhook.managed';
@@ -35,9 +42,72 @@ const webhookCallback = () => ({
   signingSecret: z.string().check(z.minLength(1)),
 });
 const githubWebhookId = () => z.string().check(z.regex(/^[1-9][0-9]*$/u));
+
+/** Operands shared by the App sealing a signing secret and the hosted registration that opens it. */
+export const HostedRepositoryWebhookTargetV1Schema = lazyZodSchema(() => z.strictObject({
+  repositoryId: githubWebhookId(),
+}));
+export const HostedRepositoryWebhookSetupV1Schema = lazyZodSchema(() => z.strictObject({
+  repositoryId: githubWebhookId(),
+  publicUrl: PluginWebhookPublicUrlV1Schema,
+  repositoryOrigin: z.optional(PluginWebhookPublicUrlV1Schema),
+  signingSecret: BrokerSealedSecretV1Schema,
+  homeToken: z.optional(z.literal(true)),
+}));
+export type HostedRepositoryWebhookSetupV1 = z.output<typeof HostedRepositoryWebhookSetupV1Schema>;
+export const HOME_HOSTED_REPOSITORY_WEBHOOK_STAGE_PATH_V1 = '/v1/broker/repository-webhooks/stage';
+export const HOME_HOSTED_REPOSITORY_WEBHOOK_REGISTER_PATH_V1 = '/v1/broker/repository-webhooks/register';
+export const HOME_HOSTED_REPOSITORY_WEBHOOK_RETIRE_PATH_V1 = '/v1/broker/repository-webhooks/retire';
+export const HostedRepositoryWebhookStageV1Schema = lazyZodSchema(() => z.strictObject({
+  actionId: QualifiedPluginActionIdSchema,
+  repositoryId: githubWebhookId(),
+  homeToken: z.optional(z.literal(true)),
+}));
+export const HostedRepositoryWebhookStageResultV1Schema = lazyZodSchema(() => z.strictObject({
+  webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+  routeId: z.string().check(z.minLength(1)),
+  revision: z.int().check(z.positive()),
+  kind: PluginWebhookSignedVerifierKindV1Schema,
+  contribution: asProtocolZod(PluginContributionIdentityV1Schema),
+  event: asProtocolZod(PluginContributionIdentityV1Schema),
+  sourceInstanceId: z.string().check(z.minLength(1)),
+  publicUrl: PluginWebhookPublicUrlV1Schema,
+}));
+export const HostedRepositoryWebhookRegisterV1Schema = lazyZodSchema(() => z.strictObject({
+  webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+  job: BrokerJobV1Schema,
+  homeVerificationToken: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
+}));
+export type HostedRepositoryWebhookRegisterV1 = z.output<typeof HostedRepositoryWebhookRegisterV1Schema>;
+export type HostedRepositoryWebhookStageV1 = z.output<typeof HostedRepositoryWebhookStageV1Schema>;
+
+export type HostedRepositoryWebhookDeclarationV1 = Readonly<{
+  contributionLocalId: string;
+  handlerActionId: string;
+  eventLocalId: string;
+  verifierKind: PluginWebhookSignedVerifierKindV1;
+  homeTokenVerifierKind?: PluginWebhookSignedVerifierKindV1;
+  projectEvent?(input: Readonly<{ rawBody: Uint8Array; occurrenceId: string; verifiedAt: number; signedAt?: number; repositoryOrigin?: string }>):
+    Readonly<{ kind: string; facts: Readonly<Record<string, unknown>> }> | null;
+}>;
+export const HostedWebhookSecretV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+
+export function createHostedRepositoryWebhookSealContextV1(input: {
+  actionId: QualifiedPluginActionId;
+  repositoryId: string;
+  publicUrl: string;
+  repositoryOrigin?: string;
+  homeToken?: true;
+  keyId: string;
+}): Uint8Array {
+  const { actionId, repositoryId, publicUrl, repositoryOrigin, keyId, homeToken } = input;
+  return brokerCanonicalBytesV1({ domain: 'happier:broker:managed-webhook-secret:v1', actionId, repositoryId, publicUrl, keyId,
+    ...(repositoryOrigin ? { repositoryOrigin } : {}), ...(homeToken ? { homeToken } : {}) });
+}
 export const ManagedPluginWebhookRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('register'), ...githubWebhookOperands(), ...webhookCallback() }),
-  z.strictObject({ kind: z.literal('subscribeSep3415'), ...boundWebhookOperands(), ...webhookCallback(),
+  z.strictObject({ kind: z.literal('subscribeSep3415'), ...boundWebhookOperands(),
+    publicUrl: PluginWebhookPublicUrlV1Schema, signingSecret: z.optional(webhookCallback().signingSecret),
     sourceInstanceId: z.optional(Sep3415ManagedWebhookSourceInstanceIdV1Schema),
     cursor: z.optional(z.string()), ttlMs: z.optional(z.number()) }),
   z.strictObject({ kind: z.literal('unsubscribeSep3415'), ...boundWebhookOperands(),

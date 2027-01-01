@@ -35,8 +35,13 @@ export class AsyncTtlCache<T> {
     return this.#cache.keys();
   }
 
-  delete(key: string): void {
+  /** Retire the reusable value while an already admitted read finishes for its waiters. */
+  deleteValue(key: string): void {
     this.#cache.delete(key);
+  }
+
+  delete(key: string): void {
+    this.deleteValue(key);
     const pending = this.#inflight.get(key);
     if (pending) this.#retire(key, pending);
   }

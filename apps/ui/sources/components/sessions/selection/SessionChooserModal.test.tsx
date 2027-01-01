@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createSessionFixture, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { projectSessionSelectionRows } from './projectSessionSelectionRows';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { SessionChooserModal } from './SessionChooserModal';
 import { ReportSessionSelectionModal } from './ReportSessionSelectionModal';
@@ -183,6 +184,38 @@ describe('SessionChooserModal', () => {
         const screen = await renderScreen(<ReportSessionSelectionModal allowNoSession={false} onResolve={vi.fn()} onClose={vi.fn()} />);
         expect(screen.findByTestId('report-session-selection-list:report-session-selection-root:option:no-related-session')).toBeNull();
         expect(screen.findByTestId('report-session-selection-list:empty')).not.toBeNull();
+    });
+
+    it('opens on the Sessions chosen before, keeps one this list no longer holds, and changes nothing on Cancel', async () => {
+        seedPicker({ 'server-a': [namedSession('first', 'First lead'), namedSession('second', 'Second lead')] });
+        const [onSubmit, onClose, onDismiss] = [vi.fn(), vi.fn(), vi.fn()];
+        const screen = await renderScreen(<SessionChooserModal title="Leads" searchPlaceholder="Search" emptyStateLabel="None" testID="leads"
+            onSelectSession={vi.fn()} onClose={onClose} onDismiss={onDismiss}
+            multipleSelect={{ subtitle: 'Several', submitLabel: 'Done', onSubmit, initial: ['first', 'archived'].map(sessionId => ({ serverId: 'server-a', sessionId })) }} />);
+        await screen.pressByTestIdAsync('leads-selection-cancel');
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onDismiss).toHaveBeenCalledOnce();
+        expect(onSubmit).not.toHaveBeenCalled();
+        const row = screen.tree.root.findAll(node => node.props.title === 'Second lead' && typeof node.props.onPress === 'function')[0];
+        await pressTestInstanceAsync(row, 'second lead');
+        await screen.pressByTestIdAsync('leads-selection-submit');
+        expect(onSubmit.mock.lastCall![0].map((address: { sessionId: string }) => address.sessionId).sort()).toEqual(['archived', 'first', 'second']);
+    });
+
+    it('loads named cold rows through the paged reader while preserving multiple selection', async () => {
+        const session = namedSession('cold', 'Cold named Session', { serverId: 'server-a', metadata: { path: '/project', host: 'local', name: 'Cold named Session', machineId: 'known-computer' } });
+        seedPicker({ 'server-a': [session] });
+        const row = projectSessionSelectionRows([{ ...buildSessionListRenderableFromSession(session), serverId: 'server-a' }])[0];
+        const read = vi.fn(async () => ({ rows: [row], nextCursor: null }));
+        const onSubmit = vi.fn();
+        const screen = await renderScreen(<SessionChooserModal title="Leads" searchPlaceholder="Search" emptyStateLabel="None" testID="cold-leads"
+            readPage={{ serverId: 'server-a', read }} rowPresentation="inline" liveRowDetails
+            onSelectSession={vi.fn()} onClose={vi.fn()} onDismiss={vi.fn()}
+            multipleSelect={{ subtitle: 'Several', submitLabel: 'Done', initial: [], onSubmit }} />);
+        await flushHookEffects();
+        expect(read).toHaveBeenCalledWith(null, expect.any(AbortSignal));
+        expect(row.label).toBe('Cold named Session');
+        expect(screen.findByTestId('cold-leads-modal-body')).not.toBeNull();
     });
 
     it('captures the selected server account on selection and resolves before closing', async () => {

@@ -1,11 +1,45 @@
 import type { SupportedLanguage } from './_all';
 import { en } from './translations/en';
-import { BUNDLED_PLUGIN_TRANSLATIONS as englishPlugins } from './bundledPluginTranslations/en.generated';
+import {
+    BUNDLED_PLUGIN_TRANSLATIONS as englishPlugins,
+    BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID as englishPluginKeyRangesByPluginId,
+} from './bundledPluginTranslations/en.generated';
+
+export type BundledPluginTranslationKeyRangesByPluginId = Readonly<
+    Record<string, readonly (readonly [number, number])[]>
+>;
 
 export type LocaleBundle = Readonly<{
     host: Record<string, unknown>;
     plugins: Readonly<Record<string, string | undefined>>;
+    pluginKeyRangesByPluginId?: BundledPluginTranslationKeyRangesByPluginId;
 }>;
+
+const pluginKeysCache = new WeakMap<LocaleBundle['plugins'], readonly string[]>();
+
+export function readBundledPluginLocaleMessages(
+    bundle: LocaleBundle | undefined,
+    pluginId: string,
+): Readonly<Record<string, string>> | null {
+    const rangesByPluginId = bundle?.pluginKeyRangesByPluginId;
+    if (!bundle || !rangesByPluginId || !Object.hasOwn(rangesByPluginId, pluginId)) return null;
+    const ranges = rangesByPluginId[pluginId];
+    if (!Array.isArray(ranges)) return null;
+    let keys = pluginKeysCache.get(bundle.plugins);
+    if (!keys) {
+        keys = Object.keys(bundle.plugins);
+        pluginKeysCache.set(bundle.plugins, keys);
+    }
+    const messages: Record<string, string> = {};
+    for (const [start, end] of ranges) {
+        for (let index = start; index <= end && index < keys.length; index += 1) {
+            const key = keys[index]!;
+            const value = bundle.plugins[key];
+            if (typeof value === 'string') messages[key] = value;
+        }
+    }
+    return messages;
+}
 
 export function getHostTranslationValue(root: LocaleBundle['host'], key: string): unknown {
     if (key.length === 0) return undefined;
@@ -39,7 +73,11 @@ export function hasLocaleBundle(language: SupportedLanguage): boolean {
 
 export function readLocaleBundle(language: SupportedLanguage): LocaleBundle | undefined {
     if (language === 'en' && !bundles.has('en')) {
-        bundles.set('en', { host: en, plugins: englishPlugins });
+        bundles.set('en', {
+            host: en,
+            plugins: englishPlugins,
+            pluginKeyRangesByPluginId: englishPluginKeyRangesByPluginId,
+        });
         localeBundleRevision += 1;
     }
     return bundles.get(language);

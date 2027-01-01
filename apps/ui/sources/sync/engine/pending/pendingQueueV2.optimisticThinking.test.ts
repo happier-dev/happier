@@ -335,6 +335,7 @@ describe('pendingQueueV2 optimistic thinking', () => {
         const sendMessage = vi.fn(async () => { throw new Error('Unexpected main send'); });
         const port: SessionSubmitPort = {
             blockPendingDelivery: async () => { throw new Error('Unexpected parent delivery block'); },
+            discardPendingMessage: async () => { throw new Error('Unexpected parent delivery refusal'); },
             enqueuePendingMessage: (id, text, displayText, metaOverrides, options) => enqueuePendingMessageV2Impl({
                 sessionId: id, text, displayText, metaOverrides, ...options, localId: options?.localId ?? undefined,
                 targetMachineId: 'machine-a', encryption: null, outboxScope: testOutboxScope, serverWireMode: 'pending_input_v3',
@@ -1764,7 +1765,7 @@ describe('pendingQueueV2 optimistic thinking', () => {
         expect((metadata as any)?.happier?.kind).toBe('review_comments.v1');
     });
 
-    it('removes queued pending message and clears optimistic thinking when enqueue request fails', async () => {
+    it('retains an unconfirmed pending message and clears optimistic thinking after a Home 500', async () => {
         const sessionId = 's_test_request_fail';
         storage.getState().applySessions([buildSession({ sessionId })]);
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 8 });
@@ -1776,10 +1777,10 @@ describe('pendingQueueV2 optimistic thinking', () => {
                 encryption,
                 request: async () => new Response(null, { status: 500 }),
             }),
-        ).rejects.toThrow('Failed to enqueue pending message (500)');
+        ).resolves.toMatchObject({ accepted: false });
 
         const pendingState = storage.getState().sessionPending[sessionId];
-        expect(pendingState?.messages ?? []).toEqual([]);
+        expect(pendingState?.messages).toEqual([expect.objectContaining({ text: 'hello', sendState: 'unconfirmed' })]);
         expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).toBeNull();
     });
 

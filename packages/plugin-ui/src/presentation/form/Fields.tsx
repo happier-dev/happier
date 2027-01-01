@@ -518,6 +518,8 @@ const FIELD_ROW_STYLES = StyleSheet.create({
   even: { flexBasis: FIELD_ROW_EVEN_BASIS_PX, flexGrow: 1, flexShrink: 1, minWidth: 0 },
   compactStart: { flexBasis: HAPPIER_FIELD_ROW_METRICS.compactStartWidthPx, flexGrow: COMPACT_START_GROW, flexShrink: 0, minWidth: 0 },
   wideEnd: { flexBasis: FIELD_ROW_WIDE_END_BASIS_PX, flexGrow: 1, flexShrink: 1, minWidth: 0 },
+  /** Two thirds beside a `shared` third, on one line at every width. */
+  wideStart: { flexBasis: 0, flexGrow: 2, flexShrink: 1, minWidth: 0 },
 });
 
 export type HappierFieldRowProps = Readonly<{
@@ -525,13 +527,15 @@ export type HappierFieldRowProps = Readonly<{
   children: readonly [ReactNode, ReactNode];
   /**
    * `even` (default): two fields of one width. `compactStart`: a compact first field (a kind select with its glyph,
-   * {@link HAPPIER_FIELD_ROW_METRICS}`.compactStartWidthPx`) beside a wide one (the address it qualifies).
+   * {@link HAPPIER_FIELD_ROW_METRICS}`.compactStartWidthPx`) beside a wide one (the address it qualifies). `wideStart`: a first field twice as wide as
+   * the second, whose label needs the room (how many at once, beside with whom).
    */
-  proportion?: 'even' | 'compactStart';
+  proportion?: 'even' | 'compactStart' | 'wideStart';
   /**
    * `never` (default for `even`): the pair shares its line at every width. `narrow`: below
    * `HAPPIER_FIELD_ROW_METRICS.stackBelowWidthPx` the second field wraps under the first, for a pair whose control
-   * needs the room (a two-word segmented choice beside a branch). A `compactStart` row always stacks when narrow.
+   * needs the room (a two-word segmented choice beside a branch). A `compactStart` row always stacks when narrow,
+   * a `wideStart` row never does.
    */
   stack?: 'never' | 'narrow';
   testID?: string;
@@ -546,11 +550,12 @@ export type HappierFieldRowProps = Readonly<{
  */
 export function HappierFieldRow(props: HappierFieldRowProps) {
   const compact = props.proportion === 'compactStart';
-  const stacks = compact || props.stack === 'narrow';
+  const wideStart = props.proportion === 'wideStart';
+  const stacks = compact || (props.stack === 'narrow' && !wideStart);
   const [start, end] = props.children;
   return (
     <View testID={props.testID} style={[FIELD_ROW_STYLES.row, props.style]}>
-      <View style={compact ? FIELD_ROW_STYLES.compactStart : stacks ? FIELD_ROW_STYLES.even : FIELD_ROW_STYLES.shared}>{start}</View>
+      <View style={compact ? FIELD_ROW_STYLES.compactStart : wideStart ? FIELD_ROW_STYLES.wideStart : stacks ? FIELD_ROW_STYLES.even : FIELD_ROW_STYLES.shared}>{start}</View>
       <View style={compact ? FIELD_ROW_STYLES.wideEnd : stacks ? FIELD_ROW_STYLES.even : FIELD_ROW_STYLES.shared}>{end}</View>
     </View>
   );

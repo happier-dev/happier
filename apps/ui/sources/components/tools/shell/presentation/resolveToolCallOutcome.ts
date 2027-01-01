@@ -1,10 +1,10 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions';
 import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   isRecord,
   readHappierActionExecuteActionId,
@@ -79,7 +79,7 @@ export function resolveToolCallOutcome(
     ? { kind: 'pending', confirmed: true, details: {} }
     : { kind: 'status', indicator };
   const decoded = readDecodedToolResult(tool, actionId);
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(decoded);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(decoded);
   if (approval.success)
     return { kind: 'approval_requested', artifactId: approval.data.artifactId };
   // An explicit Ask returns only the id of the approval it created.
@@ -87,7 +87,7 @@ export function resolveToolCallOutcome(
       && typeof decoded.artifactId === 'string' && decoded.artifactId.trim())
     return { kind: 'approval_requested', artifactId: decoded.artifactId };
   // Only Session creation's strict settlement union gives `pending` this meaning.
-  const settlement = actionId === 'session.spawn_new' ? SessionSpawnNewResultV1Schema.safeParse(decoded) : null;
+  const settlement = actionId === 'session.spawn_new' ? SessionSpawnNewResultV1AnswerSchema.safeParse(decoded) : null;
   if (settlement?.success && settlement.data.type === 'pending') {
     const {
       type: _type,

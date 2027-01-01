@@ -1,10 +1,10 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { drainSessionMessagesAfter, openSessionStoredContent, SessionMessageGapError, type SessionStoredContentContext } from '@happier-dev/sync-client';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { type AxiosResponse } from 'axios';
-import { SessionMessagesPageV1Schema, buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import type { SessionMessageV1 } from '@happier-dev/protocol';
+import { buildSessionMessagesPath, SessionMessagesPageV1Schema, type SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { drainSessionMessagesAfter, openSessionStoredContent, SessionMessageGapError, type SessionStoredContentContext } from '@happier-dev/sync-client';
 
 import { type Update } from '../types';
 import { resolveServerHttpBaseUrl } from '../client/serverHttpBaseUrl';
@@ -20,6 +20,8 @@ import {
     rethrowSessionTranscriptStoredContentUnavailableResponse,
     throwIfSessionTranscriptStoredContentUnavailableResponse,
 } from './sessionTranscriptStoredContentUnavailable';
+
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 type SessionHistoryReplayProvenance = Readonly<{
     sourceCreatedAt: number | null;
@@ -37,7 +39,7 @@ function readCatchUpTimestamp(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
-function createCatchUpUpdate(msg: SessionMessageV1, sessionId: string): Update {
+function createCatchUpUpdate(msg: SessionMessagePageRowV1, sessionId: string): Update {
     const localId = readPendingLocalId(msg.localId);
     const sidechainId = msg.sidechainId?.trim() || null;
     const createdAt = readCatchUpTimestamp(msg.createdAt);
@@ -57,6 +59,8 @@ function createCatchUpUpdate(msg: SessionMessageV1, sessionId: string): Update {
                 localId,
                 sidechainId,
                 content: msg.content,
+                messageRole: msg.messageRole,
+                ...(msg.inputAdmissionReceipt === undefined ? {} : { inputAdmissionReceipt: msg.inputAdmissionReceipt }),
                 createdAt,
                 updatedAt,
                 ...(sourceCreatedAt === null ? {} : { sourceCreatedAt }),
@@ -131,7 +135,7 @@ export async function catchUpSessionMessagesAfterSeq(params: {
                     throw createHttpStatusError(status, `Unexpected status during session message catch-up (HTTP ${status})`);
                 }
 
-                const page = SessionMessagesPageV1Schema.safeParse(response?.data);
+                const page = sessionMessagesPageAnswer.safeParse(response?.data);
                 if (!page.success) throw createSessionTranscriptStoredContentUnavailableError();
                 return page.data;
             },

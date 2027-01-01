@@ -645,4 +645,40 @@ describe('/oauth/[provider] (auth flow)', () => {
             });
         }
     });
+
+    it('tells a person with their own key that the Team is full and leads back to its sign-in', async () => {
+        setPendingExternalAuthState({
+            ...oauthDefaultHome, provider: 'github', proof: 'proof_team', secret: OAUTH_SECRET,
+            teamContinuation: {
+                v: 1, purpose: 'team_admission', admissionReference: 'attempt-exact', teamId: 'team-1',
+                homeServerIdentityId: oauthDefaultHome.serverId, destination: { kind: 'team_sign_in', teamId: 'team-1' },
+            },
+        });
+        replaceSpy.mockReset();
+        modal.alert.mockClear();
+        localSearchParamsMock.mockReturnValue({
+            provider: 'github', flow: 'auth', purpose: 'team_admission', pending: 'p-team', admissionReference: 'attempt-exact',
+        });
+        const fetchMock = stubFetch(async (url) => {
+            const health = await handleHealthCheck(url);
+            if (health) return health;
+            if (url.endsWith('/v1/auth/external/github/finalize')) {
+                return { ok: false, status: 409, body: { error: 'team_seats_required', details: { current: 5, free: 5 } } };
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        await runWithOAuthScreen(async (screen) => {
+            await vi.waitFor(() => expect(JSON.stringify(screen.toJSON())).toContain(t('teams.seats.joinCapacity')));
+            expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/external/github/finalize'))).toBe(true);
+            expect(JSON.stringify(screen.toJSON())).toContain(t('teams.denied.askUnnamed'));
+            expect(modal.alert).not.toHaveBeenCalled();
+            expect(await TokenStorage.getCredentials()).toBeNull();
+            await act(async () => {
+                screen.root.findAll((node) => node.props.testID === 'oauth-team-failure-action'
+                    && typeof node.props.onPress === 'function').at(-1)!.props.onPress();
+            });
+            expect(replaceSpy).toHaveBeenCalledWith('/teams/team-1/sign-in?target=srv_server-a');
+        });
+    });
 });

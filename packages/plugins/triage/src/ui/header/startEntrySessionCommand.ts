@@ -36,13 +36,17 @@ export type TriageSessionStartHostV1<Action = string | PluginContributionRef> = 
     ): Promise<unknown>;
 }>;
 
+export const TRIAGE_START_ENTRY_SESSION_ACTION_REF = {
+    pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+} as const satisfies PluginContributionRef;
+
 export async function submitTriageEntrySessionStart(
     host: TriageSessionStartHostV1<PluginContributionRef>,
     input: TriageStartEntrySessionInputV1,
     options?: PluginUiActionExecutionOptions,
 ): Promise<TriageStartEntrySessionActionResultV1> {
     const result = await host.executeAction(
-        { pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 },
+        TRIAGE_START_ENTRY_SESSION_ACTION_REF,
         // Passed through as the caller settled it. The entry reference in
         // particular is never rebuilt here: the link's address is derived from
         // it, and a reshaped one would address a second row for one

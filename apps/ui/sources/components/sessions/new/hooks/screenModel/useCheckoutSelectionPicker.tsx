@@ -9,6 +9,7 @@ import { t } from '@/text';
 import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
 
 import {
+    buildWorktreeNameStep,
     buildWorktreeSelectionListSteps,
     PENDING_GIT_WORKTREE_OPTION_ID,
     type WorktreeCreateSelection,
@@ -31,6 +32,8 @@ import {
  */
 export type CheckoutSelectionPicker = Readonly<{
     rootStep: SelectionListStep;
+    /** Another name for the pending worktree, while its own is taken. */
+    renameStep?: SelectionListStep;
     selectedOptionId: string;
     selectedLabel: string;
 }>;
@@ -54,6 +57,8 @@ export function useCheckoutSelectionPicker(params: Readonly<{
      */
     creation?: Readonly<{
         pendingWorktree: Readonly<{ name: string; baseRef: string | null }> | null;
+        /** The Machine refused the pending name: a worktree, branch or folder has it. */
+        pendingNameTaken?: boolean;
         onCreateWorktree: (selection: WorktreeCreateSelection) => void;
         onSelectPendingWorktree: () => void;
     }>;
@@ -85,6 +90,17 @@ export function useCheckoutSelectionPicker(params: Readonly<{
         serverId,
         workflowScope,
     } = params;
+
+    const createWorktree = creation?.onCreateWorktree;
+    const pendingBaseRef = creation?.pendingWorktree?.baseRef ?? null;
+    const renamedBaseRef = creation?.pendingNameTaken && creation.pendingWorktree
+        ? pendingBaseRef ?? repoScmSnapshot?.branch.head ?? null : null;
+    // Its own memo: a list the person went back from stays there when the folder is read again.
+    const renameStep = React.useMemo(() => renamedBaseRef && createWorktree ? {
+        ...buildWorktreeNameStep({ baseRef: renamedBaseRef, sourceKind: 'local', worktreeNameSuggestion, rowIconColor,
+            onCreateWorktreeWithName: (selection) => createWorktree({ ...selection, baseRef: pendingBaseRef }) }),
+        backLabel: t('newSession.worktree.backToRoot'),
+    } : undefined, [createWorktree, pendingBaseRef, renamedBaseRef, rowIconColor, worktreeNameSuggestion]);
 
     return React.useMemo<CheckoutSelectionPicker | null>(() => {
         const supportsRepoWorktreePicker = repoScmSnapshot?.repo.isRepo === true
@@ -135,6 +151,7 @@ export function useCheckoutSelectionPicker(params: Readonly<{
 
         return {
             rootStep,
+            ...(renameStep ? { renameStep } : {}),
             selectedOptionId: pendingWorktree !== null
                 ? PENDING_GIT_WORKTREE_OPTION_ID
                 : checkoutChipModel.selectedOptionId,
@@ -146,6 +163,7 @@ export function useCheckoutSelectionPicker(params: Readonly<{
         machineHomeDir,
         machinePlatform,
         onSelectCheckoutPath,
+        renameStep,
         repoScmSnapshot,
         rowIconColor,
         selectedMachineId,

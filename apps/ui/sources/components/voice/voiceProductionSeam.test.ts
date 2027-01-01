@@ -28,7 +28,7 @@ function sourcesRoot(): string {
     return join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 }
 
-/** This guard names the forbidden specifier, so it must not scan itself. */
+/** Tests may use the lab's fixtures; only what ships is scanned. This guard names the forbidden specifier itself. */
 const SELF = fileURLToPath(import.meta.url);
 
 function collectFiles(dir: string, out: string[] = []): string[] {
@@ -36,7 +36,7 @@ function collectFiles(dir: string, out: string[] = []): string[] {
         const full = join(dir, entry);
         if (statSync(full).isDirectory()) {
             collectFiles(full, out);
-        } else if (/\.tsx?$/.test(entry) && full !== SELF) {
+        } else if (/\.tsx?$/.test(entry) && !/\.(?:test|spec)\.tsx?$/.test(entry) && full !== SELF) {
             out.push(full);
         }
     }

@@ -40,7 +40,7 @@ export function readRequesterSessionCustodyRefusalCode(value: unknown): Requeste
 
 /** Labels for existing local decisions, never credentials or another admission check. */
 export const REQUESTER_CURRENTNESS_REFUSAL_BRANCHES = [
-  'local_abort_signal', 'installation_custody', 'observed_account_encryption_currentness', 'currentness_exception',
+  'local_abort_signal', 'daemon_shutting_down', 'installation_custody', 'observed_account_encryption_currentness', 'currentness_exception',
   // The admitted carrier declined a purpose it cannot spend.
   'forwarded_child_purpose', 'native_incumbent_source',
   ...REQUESTER_SESSION_CUSTODY_REFUSAL_CODES,
@@ -52,6 +52,20 @@ export function recordRequesterCurrentnessRefusal(branch: RequesterCurrentnessRe
   const diagnostic = currentnessRefusal.getStore();
   if (diagnostic && diagnostic.branch === undefined) diagnostic.branch = branch;
   return false;
+}
+
+/** The daemon's authenticated Home binding retires with its transport. */
+export function createDaemonBoundHomeIdentityReader(
+  transportSignal: AbortSignal,
+  readAuthenticatedIdentity: () => string | null,
+): () => string | null {
+  return () => {
+    if (transportSignal.aborted) {
+      recordRequesterCurrentnessRefusal('daemon_shutting_down');
+      return null;
+    }
+    return readAuthenticatedIdentity();
+  };
 }
 
 /** Scope diagnostics to one request while the underlying owner keeps its existing result contract. */

@@ -3,6 +3,7 @@ import { RegistryFetchErrorV1 } from '../../registries/registryListV1.js';
 import { readActionFailureEnvelope } from '../../actions/executor/actionFailureEnvelope.js';
 import type { HomeHubArtifactTransportV1, HomeHubArtifactV1 } from '../../home/homeHubArtifactV1.js';
 import type { ArtifactAccessGrantSetInputV1 } from '../../artifacts/artifactAccessV1.js';
+export { projectBotTemplateInitialTriggersV1 } from './templateSetupV1.js';
 export { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAcceptedVersionsV1.js';
 import type { ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
@@ -12,10 +13,19 @@ import { SkillReadResultV1Schema } from '../../prompts/library/skills/skillReadV
 import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessionCapabilityMetadataV1.js';
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
+import type { BotTemplateAuthoredDraftInputV1 } from './botTemplateActionSchemasV1.js';
+import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { sessionSelectionToRoleEngineV1 } from '../../prompts/roles/roleArtifactV1.js';
+import { resolveRoleDefinitionV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
+import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
+import { readSessionRolesV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
+import type { SessionModelSelection } from '../../providers/selection/schemas.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readSessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
-import { readBotTemplateArtifactV1, projectBotTemplateFaceV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
-  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
+import { readBotTemplateArtifactV1, projectBotTemplateFaceV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1, projectPortableBotTemplateDraftV1,
+  createBotTemplateDefaultRoleV1, projectPortableBotTemplateStartsAsV1, type BotTemplateContentV1, BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
   type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
 import { BotTemplateActionInputSchemasV1, type BotTemplateActionIdV1, type BotTemplateOpenInputV1,
@@ -28,9 +38,12 @@ const signedInLinkInput = (artifactId: string) => ({ artifactId, audience: 'sign
 export type BotTemplateOperationPortV1 = Readonly<{
   artifacts: HomeHubArtifactTransportV1;
   /** The Session owner-private metadata transport also admits source ownership. */
-  readDraftSource(source: SourceRef, context: ActionExecutorContext): Promise<Readonly<{
+  readDraftSource(source: SourceRef, context: ActionExecutorContext, messageIds?: readonly string[]): Promise<Readonly<{
     draftRef: DraftRef | null;
     metadata: Readonly<Record<string, unknown>>;
+    agentTarget?: AgentExecutionTargetV1 | null;
+    modelSelection?: SessionModelSelection | null;
+    requests?: readonly Readonly<{ id: string; requestText: string }>[];
     /** The id every device knows this Home by, when the caller used one only its own computer knows. */
     serverId?: string;
   }>>;
@@ -168,6 +181,37 @@ function summary(draft: BotTemplateDraftV1): BotTemplateDraftResultV1['summary']
       ...(removed.length ? { setup: removed } : {}) } };
 }
 
+function projectSessionTemplateDraftSetupV1(input: Readonly<{
+  metadata: Readonly<Record<string, unknown>>;
+  agentTarget?: AgentExecutionTargetV1 | null;
+  modelSelection?: SessionModelSelection | null;
+}>): BotTemplateContentV1 {
+  const { metadata, agentTarget, modelSelection } = input;
+  const snapshot = readSessionRolesV1(metadata);
+  const resolved = snapshot?.roleId ? resolveRoleDefinitionV1({ roleId: snapshot.roleId, sessionRoles: snapshot }) : null;
+  const sourceRole = resolved?.ok ? resolved.selection : null;
+  const engine = sessionSelectionToRoleEngineV1({ agentTarget: agentTarget ?? undefined, modelSelection });
+  const defaultRole = createBotTemplateDefaultRoleV1({ engine });
+  const { name } = defaultRole;
+  const role = {
+    ...defaultRole,
+    instructions: [
+      ...(sourceRole?.instructions ?? []),
+      ...roleInstructionsFromTextV1(snapshot?.startedCrewRow?.instructions ?? ''),
+    ],
+    workspaceWrites: sourceRole?.workspaceWrites ?? defaultRole.workspaceWrites,
+    secondOpinion: sourceRole?.secondOpinion ?? defaultRole.secondOpinion,
+  };
+  const preset = LaunchProfileV2Schema.parse({
+    v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name, createdAt: 0, updatedAt: 0,
+    ...(agentTarget ? { preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) } : {}),
+    ...(modelSelection ? { preferredModelSelection: modelSelection } : {}),
+  });
+  const { startsAs } = projectPortableBotTemplateStartsAsV1({ preset, role, skills: [] });
+  return { v: 1, identity: { name, description: '' }, startsAs,
+    memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } };
+}
+
 async function readRecreatedDraftSkills(port: BotTemplateOperationPortV1, metadata: Readonly<Record<string, unknown>>,
   context: ActionExecutorContext): Promise<BotTemplateDraftV1['candidates']['skills']> {
   const saved = readSessionCapabilitySelectionFromMetadataV1(metadata);
@@ -224,10 +268,31 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         return { opened: true };
       }
       if (args.actionId === 'template.draft') {
-        const input = BotTemplateActionInputSchemasV1['template.draft'].parse(args.input);
-        if (input.copy && (input.draftArtifactId || input.expectedRevision)) return failure('invalid_request');
-        const { draftRef: ref, metadata, serverId = input.sourceSessionRef.serverId } = await port.readDraftSource(input.sourceSessionRef, args.context);
+        const request = BotTemplateActionInputSchemasV1['template.draft'].parse(args.input);
+        const capture = 'messageIds' in request;
+        if (capture && args.context.surface !== 'ui' && args.context.surface !== 'cli') return failure('surface_unavailable');
+        if (!capture && request.copy && (request.draftArtifactId || request.expectedRevision)) return failure('invalid_request');
+        const source = await port.readDraftSource(request.sourceSessionRef, args.context,
+          capture ? [...new Set(request.messageIds)] : undefined);
+        const { metadata, serverId = request.sourceSessionRef.serverId } = source;
+        // A new selection opens its own private draft. Existing editor addresses keep their edits.
+        const ref = capture ? null : source.draftRef;
         signal?.throwIfAborted();
+        let input: BotTemplateAuthoredDraftInputV1;
+        if (capture) {
+          if (!source.requests) return failure('unsupported_action');
+          const content = projectSessionTemplateDraftSetupV1(source);
+          const skills = (await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }))
+            .map(({ sourceSkillId: _id, ...skill }) => ({ ...skill, selection: 'private' as const }));
+          input = { sourceSessionRef: request.sourceSessionRef, content, candidates: {
+            skills,
+            memoryRules: source.requests.map(({ id, requestText }, index) => ({
+              key: `rule-${index + 1}`, text: requestText, selected: false, personal: false, sourceRef: id,
+            })),
+          } };
+        } else {
+          input = request;
+        }
         // This Home just admitted the Session, so its id alone names the source; stored Home ids can differ by writer.
         const sourceSessionRef: SourceRef = { ...input.sourceSessionRef, serverId };
         const addressedDraft = input.draftArtifactId !== undefined && input.expectedRevision !== undefined;
@@ -248,15 +313,13 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
         // A first draft starts with the Bot's own face; later saves and copies say what the author chose.
-        const sourceFace = input.copy || previous || input.content.identity.face ? null : readSessionBotFaceV1(metadata.botFace);
+        const sourceFace = capture || input.copy || previous || input.content.identity.face ? null : readSessionBotFaceV1(metadata.botFace);
         const content = sourceFace
           ? { ...input.content, identity: { ...input.content.identity, face: projectBotTemplateFaceV1(sourceFace) } } : input.content;
         let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef,
           releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content, candidates };
-        if (portableDraft) {
-          draft = { ...draft, content: projectBotTemplateDraftPublicationV1(draft).content, candidates: emptyCandidates };
-        }
-        if (!input.copy && !ref && !addressedDraft) {
+        if (portableDraft) draft = projectPortableBotTemplateDraftV1(draft);
+        if (!capture && !input.copy && !ref && !addressedDraft) {
           await port.writeSourceDraftRef(input.sourceSessionRef, { serverId, artifactId: draftArtifactId }, args.context);
         }
         signal?.throwIfAborted();

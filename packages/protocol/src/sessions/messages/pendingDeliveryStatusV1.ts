@@ -1,3 +1,4 @@
+import { SESSION_PENDING_PREPARED_FIRST_RESEND_REQUIRED_REASONS_V1 } from '../pending/preparedFirstWaitingV1.js';
 import { SPAWN_SESSION_ERROR_DETAIL_KINDS, readSpawnSessionRefusalCode, type SpawnSessionErrorDetail, type SpawnSessionErrorDetailKind } from '../spawnSession.js';
 import { SessionSpawnChildExitV1Schema, SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../control/runtimeIssueV1.js';
@@ -5,6 +6,7 @@ import { readUnsentDirectShareWithdrawalV1 } from '../control/runtimeIssueMetada
 import { SpawnFailureV1Schema } from '../../machines/processes/spawnFailureV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { ConnectedServiceUxDiagnosticCurrentV1Schema, type ConnectedServiceUxDiagnosticV1 } from '../../connect/connectedServiceUxDiagnostics.js';
+import { readTeamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import type { PendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { normalizePendingDeliveryBlockedReason } from './pendingDeliveryBlockedReason.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -70,6 +72,8 @@ function projectUxDiagnostic(diagnostic: ConnectedServiceUxDiagnosticV1): z.infe
 /** The one projection from a local spawn detail into the server-stored cause. */
 export function projectPendingDeliveryFailureCauseV1(detail: SpawnSessionErrorDetail): PendingDeliveryFailureCauseV1 {
   switch (detail.kind) {
+    case K.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED:
+      return { kind: K.LAUNCH_ERROR, code: readSpawnSessionRefusalCode(detail) ?? detail.code };
     case K.LAUNCH_ERROR: {
       const failureCause = detail.failureCause;
       const providerErrorCode = failureCause?.providerErrorCode;
@@ -116,15 +120,19 @@ export function projectPendingDeliveryFailureRuntimeIssueV1(
 ): SessionRuntimeIssueV1 | undefined {
   if (cause?.kind !== K.LAUNCH_ERROR) return undefined;
   const { code, failureCause } = cause;
-  return { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', occurredAt,
-    // A runner that ended before it was ready can carry the refusal that ended it.
-    code: readSpawnSessionRefusalCode({ kind: K.LAUNCH_ERROR, code, message: code, ...(failureCause ? { failureCause } : {}) }) ?? code,
-    ...(failureCause ? { failureCause } : {}) };
+  // A runner that ended before it was ready can carry the refusal that ended it.
+  const refusalCode = readSpawnSessionRefusalCode({
+    kind: K.LAUNCH_ERROR, code, message: code, ...(failureCause ? { failureCause } : {}),
+  }) ?? code;
+  return { v: 1, scope: 'primary_session', status: 'failed',
+    source: readTeamCredentialRefusalCodeV1(refusalCode) ? 'team_credential' : 'dependency_failure',
+    occurredAt, code: refusalCode, ...(failureCause ? { failureCause } : {}) };
 }
 
 /** Read-only custody eligibility; recovery mutations still check current server state. */
 export const PendingDeliveryRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
   canSendAsNew: z.boolean(),
+  restoreBlocked: z.optional(z.literal(true)),
 }));
 export type PendingDeliveryRecoveryV1 = z.infer<typeof PendingDeliveryRecoveryV1Schema>;
 
@@ -142,7 +150,7 @@ export type PendingDeliveryResolvedReasonV1 = (typeof PENDING_DELIVERY_RESOLVED_
 export type PendingDeliveryArchivedUncertaintyReasonV1 = 'dismissed_uncertain' | 'resent_as_new';
 
 export const PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1 = ['resent_as_new', 'session_input_muted',
-  ...PENDING_DELIVERY_RESOLVED_REASONS_V1] as const;
+  ...SESSION_PENDING_PREPARED_FIRST_RESEND_REQUIRED_REASONS_V1, ...PENDING_DELIVERY_RESOLVED_REASONS_V1] as const;
 const pendingDeliveryHiddenDiscardedReasonsV1 = new Set<string>(PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1);
 
 export type PendingDeliveryStatusTransitionTargetV1 =
@@ -351,7 +359,10 @@ export type PendingClaimCustody = Readonly<{
 
 export const PendingTogetherClaimSchema = lazyZodSchema(() => z.object({
   togetherWithLocalId: z.optional(PendingLocalIdSchema),
+  togetherSessionPeersOnly: z.optional(z.literal(true)),
 }));
+
+export type PendingTogetherClaim = z.infer<typeof PendingTogetherClaimSchema>;
 
 export const PendingClaimCustodySchema = lazyZodSchema(() => z.object({
   custodyLocalIds: z.optional(z.array(PendingLocalIdSchema)),

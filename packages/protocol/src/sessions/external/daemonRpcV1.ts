@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { isActionExecuteFailure, parseActionExecuteFailure } from '../../actions/actionExecutionResult.js';
@@ -610,7 +611,7 @@ export const ExternalSessionViewerUnfollowActionResultV1Schema = lazyZodSchema((
   ExternalSessionActionFailureV1Schema,
 ]));
 
-export const ExternalSessionBackgroundFollowActionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const ExternalSessionBackgroundFollowActionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     enabled: z.boolean(),
@@ -618,7 +619,7 @@ export const ExternalSessionBackgroundFollowActionResultV1Schema = lazyZodSchema
     updatedAtMs: z.number().check(z.int(), z.minimum(0)),
   }),
   ExternalSessionFollowActionFailureV1Schema,
-]));
+])));
 
 export const ExternalSessionTranscriptRawMessageV1Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(createExternalSessionTranscriptSourceItemV1Schema({
@@ -653,7 +654,7 @@ const ExternalSessionTranscriptPageCanonicalRequestSchema = lazyZodSchema(() => 
 export const ExternalSessionTranscriptPageRequestSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform<ExternalSessionRequestInput<z.input<typeof ExternalSessionTranscriptPageCanonicalRequestSchema>>, unknown>((value) => normalizeReleasedExternalSessionRequest(value)), ExternalSessionTranscriptPageCanonicalRequestSchema));
 export type ExternalSessionTranscriptPageRequest = z.infer<typeof ExternalSessionTranscriptPageRequestSchema>;
 
-export const ExternalSessionTranscriptPageResponseSchema = lazyZodSchema(() => z.union([
+export const ExternalSessionTranscriptPageResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
       ok: z.literal(true),
       items: z.array(ExternalSessionTranscriptRawMessageV1Schema),
@@ -668,7 +669,7 @@ export const ExternalSessionTranscriptPageResponseSchema = lazyZodSchema(() => z
       errorCode: ExternalSessionsRpcErrorCodeSchema,
       error: z.string().check(z.minLength(1)),
     }),
-]));
+])));
 export type ExternalSessionTranscriptPageResponse = z.infer<typeof ExternalSessionTranscriptPageResponseSchema>;
 
 const ExternalSessionTranscriptReadAfterCanonicalRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -684,7 +685,7 @@ const ExternalSessionTranscriptReadAfterCanonicalRequestSchema = lazyZodSchema((
 export const ExternalSessionTranscriptReadAfterRequestSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform<ExternalSessionRequestInput<z.input<typeof ExternalSessionTranscriptReadAfterCanonicalRequestSchema>>, unknown>((value) => normalizeReleasedExternalSessionRequest(value)), ExternalSessionTranscriptReadAfterCanonicalRequestSchema));
 export type ExternalSessionTranscriptReadAfterRequest = z.infer<typeof ExternalSessionTranscriptReadAfterRequestSchema>;
 
-export const ExternalSessionTranscriptReadAfterResponseSchema = lazyZodSchema(() => z.union([
+export const ExternalSessionTranscriptReadAfterResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
       ok: z.literal(true),
       items: z.array(ExternalSessionTranscriptRawMessageV1Schema),
@@ -703,5 +704,5 @@ export const ExternalSessionTranscriptReadAfterResponseSchema = lazyZodSchema(()
       error: z.string().check(z.minLength(1)),
       diagnostics: z.optional(ExternalSessionRefreshReadDiagnosticsV1Schema),
     }),
-]));
+])));
 export type ExternalSessionTranscriptReadAfterResponse = z.infer<typeof ExternalSessionTranscriptReadAfterResponseSchema>;

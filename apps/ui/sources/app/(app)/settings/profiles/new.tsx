@@ -12,6 +12,7 @@ export function NewProfileRoute() {
         cloneFrom?: string | string[];
         fromDraft?: string | string[];
         fromSession?: string | string[];
+        fromRun?: string | string[];
         draftServerId?: string;
         draftAccountId?: string;
         serverId?: string | string[];
@@ -21,11 +22,13 @@ export function NewProfileRoute() {
     const fromDraftId = (Array.isArray(params.fromDraft) ? params.fromDraft[0] : params.fromDraft) ?? null;
     const returnToHost = useNewSessionPickerReturnHost();
     const fromSessionId = (Array.isArray(params.fromSession) ? params.fromSession[0] : params.fromSession) ?? null;
-    const fromDraftScope = fromDraftId || fromSessionId ? createServerAccountScope(params.draftServerId, params.draftAccountId) : null;
-    const fromTeam = fromDraftId || fromSessionId ? null : readTeamRouteAddress(params);
+    const fromRunId = (Array.isArray(params.fromRun) ? params.fromRun[0] : params.fromRun) ?? null;
+    const fromDraftScope = fromDraftId || fromSessionId || fromRunId ? createServerAccountScope(params.draftServerId, params.draftAccountId) : null;
+    const fromTeam = fromDraftId || fromSessionId || fromRunId ? null : readTeamRouteAddress(params);
     const editorKey = fromTeam ? JSON.stringify([teamAddressKey(fromTeam), cloneFrom])
-        : fromSessionId ? JSON.stringify(['session', fromDraftScope, fromSessionId]) : fromDraftId ?? cloneFrom ?? 'blank';
-    return <ProfileDetailScreen key={editorKey} target={{ kind: 'draft', cloneFrom, fromDraftId, fromSessionId, fromDraftScope, fromTeam }}
+        : fromSessionId ? JSON.stringify(['session', fromDraftScope, fromSessionId])
+        : fromRunId ? JSON.stringify(['run', fromDraftScope, fromRunId]) : fromDraftId ?? cloneFrom ?? 'blank';
+    return <ProfileDetailScreen key={editorKey} target={{ kind: 'draft', cloneFrom, fromDraftId, fromSessionId, fromRunId, fromDraftScope, fromTeam }}
         returnToComposerHost={returnToHost} />;
 }
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';

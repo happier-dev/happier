@@ -863,6 +863,57 @@ it('retains an unavailable descriptor pairing without changing focus or redirect
     expect(getPendingTerminalConnect()).toMatchObject(captured);
 });
 
+it('refuses approval when a Home known only by address answers with a different identity', async () => {
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    const { getPendingTerminalConnect, setPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    const serverUrl = 'https://terminal-reused.example.test';
+    const profile = await upsertAndActivateServer({ serverUrl, source: 'manual', scope: 'device' });
+    expect(profiles.getServerProfileById(profile.id)?.serverIdentityId).toBeUndefined();
+    const createdAtMs = Date.now();
+    const original = terminalRequest(serverUrl, 'srv_original_home');
+    const request = { ...original, pairing: { ...original.pairing, createdAtMs, expiresAtMs: createdAtMs + 60_000 } };
+    expect(setPendingTerminalConnect(request, null)).toBe(true);
+    const pending = getPendingTerminalConnect();
+    expect(pending).toMatchObject({ serverUrl, serverIdentityId: request.serverIdentityId });
+
+    const received: { method: string; path: string; body: BodyInit | null | undefined }[] = [];
+    runtimeFetchSpy.mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        received.push({ method: init?.method ?? 'GET', path: url.pathname, body: init?.body });
+        switch (url.pathname) {
+            case '/v1/auth/request/status': return Response.json({ status: 'pending', supportsV2: true });
+            case '/health': case '/v1/auth/ping': return Response.json({ status: 'ok' });
+            case '/v1/features': return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { server: { canonicalServerUrl: serverUrl }, serverIdentity: { serverIdentityId: 'srv_replacement_home' } },
+            }));
+            default: return new Response('', { status: 404 });
+        }
+    });
+    const credentials = { token: createAccountTokenForTests('terminal-address-account') };
+    function signedIn({ children }: React.PropsWithChildren) {
+        return <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
+    }
+    const hook = await renderHook(() => useTerminalConnectContinuation({
+        request: pending, source: 'web', replace: replaceSpy, revealHome: () => {},
+    }), { wrapper: signedIn });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toMatchObject({
+            kind: 'unavailable', serverUrl, homeFailure: { kind: 'identity_mismatch' },
+        }));
+        await act(async () => { await hook.getCurrent().approve(); });
+        expect(received.some(({ path }) => path === '/v1/features')).toBe(true);
+        expect(received.some(({ method, path, body }) => (method === 'POST' && path.startsWith('/v1/auth/'))
+            || (typeof body === 'string' && body.includes(request.pairing.secretB64Url)))).toBe(false);
+    } finally {
+        await hook.unmount();
+    }
+});
+
 it('retains the web intent across a remount while transport discovery is pending', async () => {
     vi.stubGlobal('isTauri', true);
     vi.stubGlobal('localStorage', createStorage());

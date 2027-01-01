@@ -1461,7 +1461,7 @@ async function maybeAutoReseedInvalidAuth({
     }
 
     if (!quiet) {
-      console.log(`[local] auth: invalid token detected; re-seeding ${stackName} from ${seed}...`);
+      console.error(`[local] auth: invalid token detected; re-seeding ${stackName} from ${seed}...`);
     }
     const rootDir = getRootDir(import.meta.url);
 
@@ -1611,7 +1611,7 @@ async function seedCredentialsIfMissing({ cliHomeDir, internalServerUrl, env = p
     await mkdir(cliHomeDir, { recursive: true });
     await copyFile(source, target);
     await chmod(target, mode).catch(() => {});
-    console.log(`[local] migrated ${label}: ${source} -> ${target}`);
+    console.error(`[local] migrated ${label}: ${source} -> ${target}`);
     return { copied: true, source, target };
   };
 
@@ -1648,7 +1648,7 @@ async function seedCredentialsIfMissing({ cliHomeDir, internalServerUrl, env = p
     await mkdir(cliHomeDir, { recursive: true });
     await copyFile(source, target);
     await chmod(target, 0o600).catch(() => {});
-    console.log(`[local] migrated CLI credentials (access.key): ${source} -> ${target}`);
+    console.error(`[local] migrated CLI credentials (access.key): ${source} -> ${target}`);
     return { copied: true, source, target };
   };
 
@@ -2009,13 +2009,11 @@ export async function startLocalDaemonWithAuth({
   sourceRuntimeLaunchUpdate = null,
   preserveSessionsOnRestart = false,
   allowSignInRequired = false,
-  progressToStderr = false,
   // Set when this runner's server readiness already proved the live server publishes this stack's
   // own recorded Home identity; otherwise profile reconciliation proves it for this CLI identity.
   homeIdentityRecordPath = null,
 }) {
   assertStackTestLifecycleScope(env, { cliHomeDir, runtimeStatePath });
-  const logProgress = progressToStderr ? console.error : console.log;
   const runtimeState = runtimeStatePath ? await readStackRuntimeStateFile(runtimeStatePath) : null;
   if (readStackRuntimeDaemonDesiredState(runtimeState, { cliIdentity }) === 'stopped') {
     return { ok: true, started: false, reason: 'daemon-stopped-by-owner' };
@@ -2050,7 +2048,8 @@ export async function startLocalDaemonWithAuth({
           stackBaseDir: runtimeStatePath ? dirname(runtimeStatePath)
             : resolveStackBaseDir(stackName, env).baseDir },
         env, reuseSelected: 'if-available',
-      });
+        // stdout belongs to the result of the command, which can be JSON.
+      }, { logger: { ...console, log: console.error } });
       selectedSource = sourceRuntimeLaunchUpdate.launch;
     }
   }
@@ -2547,7 +2546,7 @@ export async function startLocalDaemonWithAuth({
   const credentialPaths = resolveStackCredentialPaths({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
   const mirrored = await ensureServerScopedCredentialsFromLegacy({ cliHomeDir, internalServerUrl, env: daemonEnv });
   if (mirrored.copied) {
-    logProgress(`[local] migrated daemon credentials to server profile: ${mirrored.source} -> ${mirrored.target}`);
+    console.error(`[local] migrated daemon credentials to server profile: ${mirrored.source} -> ${mirrored.target}`);
   }
   // Repair: if the active server-scoped access key is stale/unauthorized (common when switching server scope ids),
   // copy a valid fallback credential (url-hash scoped or legacy) into the active server scope before daemon start.
@@ -2588,7 +2587,7 @@ export async function startLocalDaemonWithAuth({
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
-      logProgress(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
+      console.error(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
     }
   } catch {
     // best-effort only; daemon start can still proceed and surface auth errors if any remain.
@@ -2627,7 +2626,7 @@ export async function startLocalDaemonWithAuth({
       throw new Error(`Failed to auto re-seed daemon credentials (${reseedResult?.reason ?? 'unknown'})`);
     }
 
-    logProgress(`[local] auth re-seeded from ${reseedResult.seed} before daemon start...`);
+    console.error(`[local] auth re-seeded from ${reseedResult.seed} before daemon start...`);
     credentialRepair = await ensureActiveAccessKeyValid({
       cliHomeDir,
       serverUrl: internalServerUrl,
@@ -2636,7 +2635,7 @@ export async function startLocalDaemonWithAuth({
       timeoutMs: credentialValidateTimeoutMs,
     });
     if (credentialRepair.kind === 'repaired') {
-      logProgress(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
+      console.error(`[local] repaired daemon credentials: ${credentialRepair.sourcePath} -> ${credentialRepair.activePath}`);
     }
     if (credentialRepair.kind === 'unresolved' && credentialRepair.cause?.code === 'not_authenticated') {
       logInvalidDaemonCredentialsGuidance({
@@ -2658,7 +2657,7 @@ export async function startLocalDaemonWithAuth({
       credentialRepair?.kind === 'repaired'
         ? (decodeJwtPayloadUnsafe(readAuthTokenFromCredentialFile(credentialRepair.sourcePath) ?? '')?.sub ?? null)
         : null;
-    logProgress(
+    console.error(
       formatDaemonAuthScopeDiagnostic({
         activeServerId: daemonEnv.HAPPIER_ACTIVE_SERVER_ID,
         activeCredentialPath: credentialPaths.serverScopedPath,
@@ -2756,12 +2755,12 @@ export async function startLocalDaemonWithAuth({
         console.warn(`[local] daemon is running with stale runtime; restarting (pid=${pid}).\n[local] ${distRestartReason}`);
       } else {
         // eslint-disable-next-line no-console
-        logProgress(`[local] daemon already running for stack home (pid=${pid})`);
+        console.error(`[local] daemon already running for stack home (pid=${pid})`);
         if (isTui) {
         // Emit a daemon-labeled line so `hstack tui` can route it to the daemon pane.
         // (The daemon itself logs to cliHomeDir/logs/*-daemon.log.)
         // eslint-disable-next-line no-console
-          logProgress(`[daemon] already running (pid=${pid})`);
+          console.error(`[daemon] already running (pid=${pid})`);
         }
         await syncRuntimeDaemonState({ runtimeDaemonPid: pid, daemonDistFingerprint: currentDistFingerprint });
         return { started: false };
@@ -2971,13 +2970,13 @@ export async function startLocalDaemonWithAuth({
       if (excerptIndicatesInstalledServiceConflict(first.startOutput) || excerptIndicatesInstalledServiceConflict(first.excerpt)) {
         // Keep the TUI alive so the daemon pane can continue showing the ownership guidance
         // that the start command already streamed.
-        logProgress('[daemon] installed background service conflict detected; keeping TUI running.');
+        console.error('[daemon] installed background service conflict detected; keeping TUI running.');
       } else {
         const noticeLine = extractFirstDaemonStartNoticeLine(first.startOutput);
         if (noticeLine) {
-          logProgress(`[daemon] ${noticeLine}`);
+          console.error(`[daemon] ${noticeLine}`);
         }
-        logProgress('[daemon] daemon start failed before the relay came up; keeping TUI running.');
+        console.error('[daemon] daemon start failed before the relay came up; keeping TUI running.');
       }
       return first;
     }
@@ -3019,7 +3018,7 @@ export async function startLocalDaemonWithAuth({
         return { started: false };
       }
 
-      logProgress('[local] credentials detected, retrying daemon start...');
+      console.error('[local] credentials detected, retrying daemon start...');
       const second = await startOnce();
       if (!second.ok) {
         if (second.excerpt) {
@@ -3062,7 +3061,7 @@ export async function startLocalDaemonWithAuth({
         throw new Error(`Failed to auto re-seed daemon credentials (${skippedReason})`);
       }
 
-      logProgress(`[local] auth re-seeded from ${reseedResult.seed}, retrying daemon start...`);
+      console.error(`[local] auth re-seeded from ${reseedResult.seed}, retrying daemon start...`);
       const second = await startOnce();
       if (!second.ok) {
         if (excerptIndicatesInvalidAuth(second.excerpt)) {

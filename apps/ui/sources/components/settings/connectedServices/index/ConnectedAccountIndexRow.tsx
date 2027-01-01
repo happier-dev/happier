@@ -85,7 +85,7 @@ export type ConnectedAccountIndexEntry = Readonly<{
     identityLabel: string | null;
     roles: readonly ConnectedAccountIndexRole[];
     /** The account needs a new sign-in: the fix sits on the row, the cause under its name. */
-    signedOut: Readonly<{ reason: string; onSignInAgain: ((anchor?: PopoverAnchor) => void) | null }> | null;
+    signedOut: Readonly<{ reason: string; action: string; onSignInAgain: ((anchor?: PopoverAnchor) => void) | null }> | null;
     /** While a set-up panel is open elsewhere on the page, a row's fix steps down to secondary. */
     fixProminence?: 'primary' | 'secondary';
     service?: PluginContributionIdentityV1;
@@ -270,16 +270,15 @@ export type ConnectedAccountIndexRowViewProps = ConnectedAccountIndexEntry & Rea
     serviceFact?: string | null;
 }>;
 
-/** One explanation and one available next step, shared by account rows and cards. */
+/** A wide row's explanation and its one next step, beside the account. */
 export const ConnectedAccountSignInRecovery = React.memo(function ConnectedAccountSignInRecovery(props: Readonly<{
     testID: string;
     signedOut: NonNullable<ConnectedAccountIndexEntry['signedOut']>;
     onOpen: () => void;
-    compact?: boolean;
     prominence?: 'primary' | 'secondary';
 }>) {
     return (
-        <View pointerEvents="box-none" style={[styles.fix, props.compact ? styles.fixCompact : null]}>
+        <View pointerEvents="box-none" style={styles.fix}>
             <ConnectedAccountSignInReason testID={props.testID} reason={props.signedOut.reason} />
             <ConnectedAccountSignInAction testID={props.testID} signedOut={props.signedOut}
                 onOpen={props.onOpen} prominence={props.prominence} />
@@ -314,7 +313,7 @@ export const ConnectedAccountSignInAction = React.memo(function ConnectedAccount
                 testID={`${props.testID}:${signIn ? 'sign-in-again' : 'recovery-details'}`}
                 size="small"
                 display={signIn && props.prominence !== 'secondary' ? 'default' : 'secondary'}
-                title={t(signIn ? 'connectedServicesSettings.signInAgain' : 'common.details')}
+                title={signIn ? props.signedOut.action : t('common.details')}
                 onPress={signIn ? () => signIn({ kind: 'view', ref: triggerRef }) : props.onOpen}
             />
         </View>
@@ -352,9 +351,11 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             <ConnectedAccountIndexUsageBlock testID={props.testID} usage={facts.usage} align="end" />
         </View>
     );
+    // A phone's row says why right under the account, before its button: beside the button the reason would take the name's room.
+    const reasonBelow = props.compact && props.signedOut ? props.signedOut.reason : null;
+    const SignInFix = props.compact ? ConnectedAccountSignInAction : ConnectedAccountSignInRecovery;
     const trailing = props.signedOut ? (
-        <ConnectedAccountSignInRecovery testID={props.testID} signedOut={props.signedOut}
-            onOpen={props.onOpen} compact={props.compact} prominence={props.fixProminence} />
+        <SignInFix testID={props.testID} signedOut={props.signedOut} onOpen={props.onOpen} prominence={props.fixProminence} />
     ) : usage;
     const staleOrFailed = facts.staleSince !== null || (facts.usage.kind === 'meters' && Boolean(facts.usage.error));
     return (
@@ -362,6 +363,7 @@ export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccount
             testID={props.testID}
             title={props.title}
             subtitle={fact || undefined}
+            subtitleAccessory={reasonBelow !== null ? <ConnectedAccountSignInReason testID={props.testID} reason={reasonBelow} /> : undefined}
             icon={<ConnectedServiceMark service={props.service} legacyServiceId={props.legacyServiceId} pluginId={props.pluginId} size="inline" />}
             rightElement={trailing}
             rightElementOutsidePressable={Boolean(props.signedOut) || facts.usage.kind === 'error'}
@@ -562,10 +564,6 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s8,
         minHeight: 30,
-    },
-    fixCompact: {
-        flexDirection: 'column',
-        alignItems: 'flex-start',
     },
     usageLine: {
         flexDirection: 'row',

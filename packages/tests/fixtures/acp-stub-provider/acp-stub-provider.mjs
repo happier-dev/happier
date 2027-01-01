@@ -22,6 +22,7 @@
  * `--scripted-tools` accepts a final prompt line `ACP_STUB_SCRIPT=["command", "next command"]`.
  * Each shell command runs in the Session cwd. Its actual result is published before the next
  * command starts, including when a failed command is followed by a retry in the same turn.
+ * `ACP_STUB_EDIT=replacement` in that mode asks for two edits under one tool call ID in the same turn.
  */
 
 import { exec, spawn } from 'node:child_process';
@@ -168,10 +169,19 @@ const permissionOptions = [
   { optionId: 'deny', kind: 'reject_once', name: 'Deny' },
 ];
 
+// Only callers exercising an explicit native model opt in to model controls.
+const modelIds = (process.env.HAPPIER_E2E_ACP_STUB_MODEL_IDS ?? '').split(',').filter(Boolean);
+const availableModels = modelIds.map(modelId => ({ modelId, name: modelId }));
+
+function sessionModelFields(state) {
+  return state.modelId ? { models: { currentModelId: state.modelId, availableModels } } : {};
+}
+
 function createSessionState(params) {
   return {
     cwd: params.cwd,
     mcpServers: params.mcpServers ?? [],
+    modelId: modelIds[0],
     inFlight: false,
     primary: null,
     steer: null,
@@ -202,8 +212,9 @@ class AcpStubAgent {
 
   async newSession(params) {
     const sessionId = randomUUID();
-    this.sessions.set(sessionId, createSessionState(params));
-    return { sessionId };
+    const state = createSessionState(params);
+    this.sessions.set(sessionId, state);
+    return { sessionId, ...sessionModelFields(state) };
   }
 
   async loadSession(params) {
@@ -211,7 +222,14 @@ class AcpStubAgent {
     if (!this.sessions.has(sessionId)) {
       this.sessions.set(sessionId, createSessionState(params));
     }
-    return {};
+    return sessionModelFields(this.sessions.get(sessionId));
+  }
+
+  async setSessionModel(params) {
+    const state = this.sessions.get(params?.sessionId);
+    if (!state || !modelIds.includes(params?.modelId)) throw acp.RequestError.invalidParams();
+    state.modelId = params.modelId;
+    return sessionModelFields(state);
   }
 
   async cancel(params) {
@@ -229,8 +247,7 @@ class AcpStubAgent {
     }
   }
 
-  async runApprovedTool(sessionId, tool, perform, marker) {
-    const toolCallId = randomUUID();
+  async runApprovedTool(sessionId, tool, perform, marker, toolCallId = randomUUID()) {
     await this.connection.sessionUpdate({ sessionId, update: {
       sessionUpdate: 'tool_call', toolCallId, status: 'pending', ...tool,
     } });
@@ -258,6 +275,15 @@ class AcpStubAgent {
     await this.connection.sessionUpdate({ sessionId, update: {
       sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
     } });
+  }
+
+  async requestEdit(sessionId, cwd, filename, toolCallId) {
+    const path = resolve(cwd, filename);
+    const oldText = await readFile(path, 'utf8');
+    const newText = oldText.replace(/^before\n/, 'after\n');
+    return this.runApprovedTool(sessionId, {
+      kind: 'edit', title: 'Edit file', content: [{ type: 'diff', path, oldText, newText }],
+    }, () => writeFile(path, newText), 'ACP_STUB_EDIT', toolCallId);
   }
 
   async runScript(sessionId, state, commands) {
@@ -363,12 +389,15 @@ class AcpStubAgent {
 
     const edit = parseTaggedValue(rawText, 'ACP_STUB_EDIT=');
     if (edit === 'small' || edit === 'large') {
-      const path = resolve(state.cwd, edit === 'large' ? 'large.txt' : 'note.txt');
-      const oldText = await readFile(path, 'utf8');
-      const newText = oldText.replace(/^before\n/, 'after\n');
-      return this.runApprovedTool(sessionId, {
-        kind: 'edit', title: 'Edit file', content: [{ type: 'diff', path, oldText, newText }],
-      }, () => writeFile(path, newText), 'ACP_STUB_EDIT');
+      return this.requestEdit(sessionId, state.cwd, edit === 'large' ? 'large.txt' : 'note.txt');
+    }
+
+    if (edit === 'replacement' && process.argv[2] === '--scripted-tools') {
+      const toolCallId = randomUUID();
+      state.canceled = false;
+      await this.requestEdit(sessionId, state.cwd, 'note.txt', toolCallId);
+      if (state.canceled) return { stopReason: 'cancelled' };
+      return this.requestEdit(sessionId, state.cwd, 'replacement-note.txt', toolCallId);
     }
 
     if (parseTaggedValue(rawText, 'ACP_STUB_QUESTION=') === 'ask') {
@@ -533,5 +562,8 @@ const app = acp.agent({ name: 'happier-e2e-acp-stub' })
   .onRequest('session/load', ({ params }) => currentAgent().loadSession(params))
   .onRequest('session/prompt', ({ params }) => currentAgent().prompt(params))
   .onNotification('session/cancel', ({ params }) => currentAgent().cancel(params));
+if (modelIds.length > 0) {
+  app.onRequest('session/set_model', { parse: value => value }, ({ params }) => currentAgent().setSessionModel(params));
+}
 const connection = app.connect(stream);
 await connection.closed;

@@ -162,7 +162,7 @@ it.each([
       { id: 'circle', kind: 'ellipse', color: 'red', size: 'm', rect: { x: 485.9, y: 576, width: 129, height: 54.4 } },
       { id: 'arrow', kind: 'arrow', color: 'red', size: 'm', from: { x: 0, y: 0 }, to: { x: 550, y: 603 } },
     ] },
-  }]);
+  }], { typedByPerson: true });
   await first.driver.sendControl(typedItem!);
   await first.driver.sendControl({ type: 'response.create', response: { output_modalities: ['text'] } });
   await vi.waitFor(() => expect(modelRequests[2]).toContainEqual(expect.objectContaining({

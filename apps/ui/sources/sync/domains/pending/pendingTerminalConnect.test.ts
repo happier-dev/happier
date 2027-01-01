@@ -18,10 +18,10 @@ async function importPendingOwner(options: Readonly<{ restart?: boolean }> = {})
     return await import('./pendingTerminalConnect');
 }
 
-async function activateServerAccount(serverUrl: string, accountId: string) {
+async function activateServerAccount(serverUrl: string, accountId: string, serverIdentityId?: string) {
     const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
     installDisconnectedServerSocketBoundary();
-    const connection = await restoreServerAccountForTest({ serverUrl, accountId });
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId, serverIdentityId });
     accountConnections.push(connection);
     const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
     expect(getActiveServerAccountScope()).toEqual({ serverId: connection.serverId, accountId });
@@ -54,7 +54,7 @@ describe('pendingTerminalConnect', () => {
     });
 
     it('refreshes retained pairing expiry at the next render through the pending owner', async () => {
-        await activateServerAccount('https://render-expiry.example.test', 'account-a');
+        await activateServerAccount('https://render-expiry.example.test', 'account-a', 'srv_render_expiry');
         const { setPendingTerminalConnect } = await importPendingOwner();
         const { usePendingTerminalConnect } = await import('@/hooks/session/usePendingTerminalConnect');
         const now = Date.now();
@@ -97,11 +97,11 @@ describe('pendingTerminalConnect', () => {
             serverIdentityId: 'srv_native_target',
         });
 
-        await activateServerAccount('https://other.example.test', 'account-a');
+        await activateServerAccount('https://other.example.test', 'account-a', 'srv_other');
         expect(getPendingTerminalConnect()).toBeNull();
-        await activateServerAccount('https://native-target.example.test', 'account-a');
+        await activateServerAccount('https://native-target.example.test', 'account-a', 'srv_native_target');
         expect(getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'native-pre-auth-key' });
-        await activateServerAccount('https://native-target.example.test', 'account-b');
+        await activateServerAccount('https://native-target.example.test', 'account-b', 'srv_native_target');
         expect(getPendingTerminalConnect()).toBeNull();
     });
 
@@ -113,27 +113,8 @@ describe('pendingTerminalConnect', () => {
             serverIdentityId: 'srv_cancel_native',
         });
         clearPendingTerminalConnect();
-        await activateServerAccount('https://cancel-native.example.test', 'account-a');
+        await activateServerAccount('https://cancel-native.example.test', 'account-a', 'srv_cancel_native');
         expect(getPendingTerminalConnect()).toBeNull();
-    });
-
-    it('retargets an unclaimed native pre-auth capture through the storage owner', async () => {
-        const {
-            setPendingTerminalConnect,
-            getPendingTerminalConnect,
-            retargetPendingTerminalConnectToServerUrl,
-        } = await importPendingOwner();
-        setPendingTerminalConnect({
-            publicKeyB64Url: 'native-retarget-key',
-            serverUrl: 'https://native-old.example.test',
-            serverIdentityId: 'srv_native_target',
-        });
-        await activateServerAccount('https://native-new.example.test', 'account-a');
-        retargetPendingTerminalConnectToServerUrl('https://native-new.example.test');
-        expect(getPendingTerminalConnect()).toMatchObject({
-            publicKeyB64Url: 'native-retarget-key',
-            serverUrl: 'https://native-new.example.test',
-        });
     });
 
     it('keeps a failed native promotion claimed to its first account', async () => {
@@ -150,10 +131,10 @@ describe('pendingTerminalConnect', () => {
                 serverUrl: 'https://native-claimed.example.test',
                 serverIdentityId: 'srv_native_claimed',
             });
-            await activateServerAccount('https://native-claimed.example.test', 'account-a');
+            await activateServerAccount('https://native-claimed.example.test', 'account-a', 'srv_native_claimed');
             expect(pending.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'native-claimed-key' });
 
-            await activateServerAccount('https://native-claimed.example.test', 'account-b');
+            await activateServerAccount('https://native-claimed.example.test', 'account-b', 'srv_native_claimed');
             expect(pending.getPendingTerminalConnect()).toBeNull();
         } finally {
             setSpy.mockRestore();
@@ -176,14 +157,14 @@ describe('pendingTerminalConnect', () => {
                 serverUrl: 'https://native-claim-write-failed.example.test',
                 serverIdentityId: 'srv_native_claim_write_failed',
             });
-            await activateServerAccount('https://native-claim-write-failed.example.test', 'account-a');
+            await activateServerAccount('https://native-claim-write-failed.example.test', 'account-a', 'srv_native_claim_write_failed');
             expect(pending.getPendingTerminalConnect()).toMatchObject({ publicKeyB64Url: 'native-claim-write-failed-key' });
         } finally {
             setSpy.mockRestore();
         }
 
         const reloaded = await importPendingOwner({ restart: true });
-        await activateServerAccount('https://native-claim-write-failed.example.test', 'account-b');
+        await activateServerAccount('https://native-claim-write-failed.example.test', 'account-b', 'srv_native_claim_write_failed');
         expect(reloaded.getPendingTerminalConnect()).toBeNull();
     });
 
@@ -206,7 +187,7 @@ describe('pendingTerminalConnect', () => {
     it('round-trips a pending terminal connect payload', async () => {
         const { setPendingTerminalConnect, getPendingTerminalConnect } = await importPendingOwner();
 
-        await activateServerAccount('https://stack.example.test', 'account-a');
+        await activateServerAccount('https://stack.example.test', 'account-a', 'srv_stack');
         expect(getPendingTerminalConnect()).toBeNull();
 
         setPendingTerminalConnect({
@@ -276,7 +257,7 @@ describe('pendingTerminalConnect', () => {
         vi.spyOn(Date, 'now').mockReturnValue(now);
         const { setPendingTerminalConnect, getPendingTerminalConnect } = await importPendingOwner();
 
-        await activateServerAccount('https://stack.example.test', 'account-a');
+        await activateServerAccount('https://stack.example.test', 'account-a', 'srv_stack');
         setPendingTerminalConnect({
             publicKeyB64Url: 'abcDEF_123-zzz',
             serverUrl: 'https://stack.example.test',
@@ -295,7 +276,7 @@ describe('pendingTerminalConnect', () => {
     it('keeps pending payloads isolated by active server', async () => {
         const { setPendingTerminalConnect, getPendingTerminalConnect, clearPendingTerminalConnect } = await importPendingOwner();
 
-        await activateServerAccount('https://server-a.example.test', 'account-a');
+        await activateServerAccount('https://server-a.example.test', 'account-a', 'srv_a');
         clearPendingTerminalConnect();
         setPendingTerminalConnect({
             publicKeyB64Url: 'key-a',
@@ -303,7 +284,7 @@ describe('pendingTerminalConnect', () => {
             serverIdentityId: 'srv_a',
         });
 
-        await activateServerAccount('https://server-b.example.test', 'account-a');
+        await activateServerAccount('https://server-b.example.test', 'account-a', 'srv_b');
         clearPendingTerminalConnect();
         expect(getPendingTerminalConnect()).toBeNull();
         setPendingTerminalConnect({
@@ -318,7 +299,7 @@ describe('pendingTerminalConnect', () => {
             serverIdentityId: 'srv_b',
         });
 
-        await activateServerAccount('https://server-a.example.test', 'account-a');
+        await activateServerAccount('https://server-a.example.test', 'account-a', 'srv_a');
         expect(getPendingTerminalConnect()).toEqual({
             publicKeyB64Url: 'key-a',
             serverUrl: 'https://server-a.example.test',
@@ -329,7 +310,7 @@ describe('pendingTerminalConnect', () => {
     it('keeps pending payloads isolated by active account on the same server', async () => {
         const { setPendingTerminalConnect, getPendingTerminalConnect, clearPendingTerminalConnect } = await importPendingOwner();
 
-        await activateServerAccount('https://shared.example.test', 'account-a');
+        await activateServerAccount('https://shared.example.test', 'account-a', 'srv_shared');
         clearPendingTerminalConnect();
         setPendingTerminalConnect({
             publicKeyB64Url: 'key-a',
@@ -337,7 +318,7 @@ describe('pendingTerminalConnect', () => {
             serverIdentityId: 'srv_shared',
         });
 
-        await activateServerAccount('https://shared.example.test', 'account-b');
+        await activateServerAccount('https://shared.example.test', 'account-b', 'srv_shared');
         clearPendingTerminalConnect();
         expect(getPendingTerminalConnect()).toBeNull();
         setPendingTerminalConnect({
@@ -352,7 +333,7 @@ describe('pendingTerminalConnect', () => {
             serverIdentityId: 'srv_shared',
         });
 
-        await activateServerAccount('https://shared.example.test', 'account-a');
+        await activateServerAccount('https://shared.example.test', 'account-a', 'srv_shared');
         expect(getPendingTerminalConnect()).toEqual({
             publicKeyB64Url: 'key-a',
             serverUrl: 'https://shared.example.test',
@@ -364,29 +345,35 @@ describe('pendingTerminalConnect', () => {
         const {
             getPendingTerminalConnect,
             migratePendingTerminalConnectScopes,
-            setPendingTerminalConnect,
         } = await importPendingOwner();
         const { createServerAccountScope } = await import('@/sync/domains/scope/serverAccountScope');
         const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
         const { storage } = await import('@/sync/domains/state/storage');
 
         await activateServerAccount('https://identity-terminal.example.test', 'account-a');
-        setPendingTerminalConnect({
-            publicKeyB64Url: 'key-identity',
-            serverUrl: 'https://identity-terminal.example.test',
-            serverIdentityId: 'srv_identity_terminal',
-        });
-
-        await setServerProfileIdentityForUrl('https://identity-terminal.example.test', 'srv_identity_terminal');
         const legacyScope = createServerAccountScope('identity-terminal.example.test', 'account-a');
         const identityScope = createServerAccountScope('srv_identity_terminal', 'account-a');
         expect(legacyScope).not.toBeNull();
         expect(identityScope).not.toBeNull();
         if (!legacyScope || !identityScope) throw new Error('Terminal migration fixture must have both Account scopes');
+        const { MMKV } = await import('react-native-mmkv');
+        const { scopedStorageId, readStorageScopeFromEnv } = await import('@/utils/system/storageScope');
+        const { serverAccountScopedStorageKey } = await import('@/sync/domains/scope/serverAccountScope');
+        const persisted = new MMKV({ id: scopedStorageId('pending-terminal-connect', readStorageScopeFromEnv()) });
+        const legacyKey = serverAccountScopedStorageKey('record:v2', legacyScope);
+        // Older versions could write to the URL-derived scope before learning the Home identity.
+        persisted.set(legacyKey, JSON.stringify(toRecord({
+            publicKeyB64Url: 'key-identity',
+            serverUrl: 'https://identity-terminal.example.test',
+            serverIdentityId: 'srv_identity_terminal',
+        })));
+
+        await setServerProfileIdentityForUrl('https://identity-terminal.example.test', 'srv_identity_terminal');
         storage.getState().activateProfileScope(identityScope);
         expect(storage.getState().profileScope).toEqual(identityScope);
 
         migratePendingTerminalConnectScopes(identityScope, [legacyScope]);
+        expect(persisted.getString(legacyKey)).toBeUndefined();
 
         expect(getPendingTerminalConnect()).toEqual({
             publicKeyB64Url: 'key-identity',

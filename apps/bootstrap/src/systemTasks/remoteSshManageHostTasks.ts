@@ -5,6 +5,7 @@ import {
   parseStrictPersonalHomeTaskFinalResult,
   type RelayRuntimeTaskChannel,
   type RelayRuntimeTaskParams,
+  type RemoteSshManageHostDeps,
   type RemoteSshTaskChannel,
   type SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
@@ -13,6 +14,7 @@ import {
   type PersonalHomeRelocationDestinationOwner,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import {
+  SystemTaskJsonValueSchema,
   type SystemTaskJsonObject,
 } from '@happier-dev/protocol';
 import type { OpenSshAuth } from '@happier-dev/cli-common/ssh';
@@ -21,11 +23,14 @@ import {
   safeBashSingleQuote,
   transferOpenSshFile,
 } from '@happier-dev/cli-common/ssh';
+import { z } from 'zod/mini';
 
 import { redactSshText } from '../ssh/index.js';
 import { controlRelayRuntimeDefault, installOrUpdateRelayRuntimeDefault, readRelayRuntimeStatusDefault } from './relayRuntimeTasks.js';
 import { normalizeBootstrapChannel, resolveBootstrapSshKnownHosts } from './taskRuntime.js';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from './remoteFirstPartyPayloadInstaller.js';
+
+const remotePersonalHomeCommandResultSchema = z.record(z.string(), SystemTaskJsonValueSchema);
 
 type RemoteSshAuth =
   | Readonly<{ mode: 'agent' }>
@@ -67,6 +72,8 @@ async function runRemoteText(params: Readonly<{
   signal?: AbortSignal;
   timeoutMs?: number | null;
   errorPrefix: string;
+  includeStdoutInError?: boolean;
+  rejectOnNonZero?: boolean;
 }>) {
   return await runOpenSshRemoteCommand({
     target: params.ssh.target,
@@ -81,6 +88,8 @@ async function runRemoteText(params: Readonly<{
     signal: params.signal,
     timeoutMs: params.timeoutMs,
     errorPrefix: params.errorPrefix,
+    includeStdoutInError: params.includeStdoutInError,
+    rejectOnNonZero: params.rejectOnNonZero,
   });
 }
 
@@ -222,18 +231,7 @@ export async function runRemoteRelayRuntimeCommandDefault(params: Readonly<{
   return null;
 }
 
-export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
-  ssh: SystemTaskSshConnectionConfig;
-  auth: RemoteSshAuth;
-  knownHostsMode: 'app' | 'system';
-  channel: RemoteSshTaskChannel;
-  mode: 'user' | 'system';
-  args: readonly string[];
-  input?: string;
-  resultContract?: 'create' | 'json' | 'task';
-  timeoutMs?: number | null;
-  signal?: AbortSignal;
-}>): Promise<SystemTaskJsonObject> {
+export const runRemotePersonalHomeCommandDefault: NonNullable<RemoteSshManageHostDeps['runPersonalHomeCommand']> = async (params) => {
   const ssh = buildRemoteSshConnection(params.ssh, params.auth);
   const knownHosts = resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode);
   const auth: OpenSshAuth = ssh.auth === 'keyfile'
@@ -241,12 +239,13 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
     : ssh.auth === 'password'
       ? { mode: 'password', password: String(ssh.password ?? '') }
       : { mode: 'agent' };
+  const isApproval = params.resultContract === 'approval';
   const executor = createOpenSshHappierJsonExecutor({
     ssh,
     auth,
     knownHostsMode: params.knownHostsMode,
     channel: params.channel === 'dev' ? 'publicdev' : params.channel,
-    runRemoteText: async ({ remoteCommand, input, signal, timeoutMs }) => {
+    runRemoteText: async ({ remoteCommand, input, signal, timeoutMs, includeStdoutInError }) => {
       signal?.throwIfAborted();
       return await runRemoteText({
         ssh,
@@ -257,19 +256,23 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
         signal,
         timeoutMs,
         errorPrefix: `Remote Personal Home command failed for ${ssh.target}`,
+        includeStdoutInError,
+        rejectOnNonZero: !isApproval,
       });
     },
   });
-  if (params.resultContract === 'create' || params.resultContract === 'json') {
+  if (params.resultContract === 'create' || params.resultContract === 'json' || isApproval) {
     const envelope = await executor.runHappierJson(params.args, {
       signal: params.signal,
       timeoutMs: params.timeoutMs,
+      ...(isApproval ? { allowJsonFailure: true, includeStdoutInError: false } : {}),
       ...(params.input === undefined ? {} : { input: params.input }),
     });
-    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+    const result = remotePersonalHomeCommandResultSchema.safeParse(envelope);
+    if (!result.success) {
       throw new Error('Remote command did not return an object result.');
     }
-    return envelope as SystemTaskJsonObject;
+    return result.data;
   }
   const output = await executor.runHappierText(params.args, {
     signal: params.signal,
@@ -284,7 +287,7 @@ export async function runRemotePersonalHomeCommandDefault(params: Readonly<{
     throw new Error('Remote Personal Home command did not return an object result.');
   }
   return data;
-}
+};
 
 /**
  * Source-facing adapter for the destination-local relocation owner. Archive paths supplied to

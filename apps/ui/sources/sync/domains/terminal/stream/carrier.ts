@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { TerminalInputEvent as ProtocolTerminalInputEvent } from '@happier-dev/protocol/terminal/input';
 import type { MachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -6,7 +7,6 @@ import { TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal
 import { TerminalStreamInputResponseSchema } from '@happier-dev/protocol/terminal/input';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import {
     machineTerminalStreamReadBytes,
@@ -127,7 +127,7 @@ export function createMachineRpcTerminalStreamCarrier(
             const error = Object.assign(new Error(response.error), { code: response.errorCode ?? response.error });
             throw response.effectAttempted === false ? markRpcRequestDisposition(error, 'notSent') : error;
         }
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
         if (approval.success) throw new TerminalStreamInputError(approval.data.kind);
         return response.result;
     };

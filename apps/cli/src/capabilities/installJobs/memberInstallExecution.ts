@@ -15,6 +15,7 @@ import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOpe
 import { prepareAgentIsolationMemberForIntent } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { logger } from '@/ui/logger';
 import { buildMemberAgentInstallEnvironment } from './memberInstallEnvironment';
+import { publicInstallFailureMessage } from './publicInstallFailureMessage';
 import type { MemberAgentInstallExecutor } from './agentInstallJobOwner';
 
 export type MemberAgentInstallExecutionDeps = Readonly<{
@@ -94,7 +95,7 @@ export async function readMemberAgentInstallExecutor(context: RpcHandlerContext,
           // Vendor stderr can contain the member's native package credentials.
           // It stays in their private install log; transport only the closed failure.
           return record.outcome.kind === 'failed' ? { ...record.outcome,
-            message: `Agent installation failed (${record.outcome.code}).` } : record.outcome;
+            message: publicInstallFailureMessage(record.outcome.code, record.outcome) } : record.outcome;
         },
       });
     } catch (error) {

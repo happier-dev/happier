@@ -3,6 +3,7 @@ import {
     ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowMutationResponseV1Schema,
     ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema, buildProjectAccountRowPhysicalKeyV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ProjectAccountRowsTransport } from '@/sync/engine/projects/projectAccountRowsSync';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -11,6 +12,10 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+
+const projectRowListAnswer = answerReader(ProjectAccountRowListResponseV1Schema);
+const projectRowReadAnswer = answerReader(ProjectAccountRowReadResponseV1Schema);
+const projectRowMutationAnswer = answerReader(ProjectAccountRowMutationResponseV1Schema);
 
 /** Project reads share the admitted Account identity. Effects admit their own Home write policy. */
 export function createUiProjectAccountRowsCodec(credentials: AuthCredentials,
@@ -65,7 +70,7 @@ export function createApiProjectAccountRowsTransport(options: Readonly<{ request
     }
     return {
         read: async (key, options) => {
-            const result = ProjectAccountRowReadResponseV1Schema.parse(await postJson('read',
+            const result = projectRowReadAnswer.parse(await postJson('read',
                 ProjectAccountRowReadRequestV1Schema.parse({ key, ...(includeAuthoringSession ? { includeAuthoringSession: true } : {}) }), options?.signal));
             if (result.status === 'present' && buildProjectAccountRowPhysicalKeyV1(result.row.key) !== buildProjectAccountRowPhysicalKeyV1(key)) {
                 throw new Error('Project row identity mismatch');
@@ -76,7 +81,7 @@ export function createApiProjectAccountRowsTransport(options: Readonly<{ request
             if (options?.selection) {
                 const response = await post('list', options.selection, options.signal);
                 assertOk(response);
-                return ProjectAccountRowListResponseV1Schema.parse(await response.json());
+                return projectRowListAnswer.parse(await response.json());
             }
             const selection = includeAuthoringSession
                 ? { kinds: [...PROJECT_ACCOUNT_ROW_CENSUS_LIST_KINDS_V1], includeAuthoringSession: true } : {};
@@ -95,10 +100,10 @@ export function createApiProjectAccountRowsTransport(options: Readonly<{ request
                 response = await post('list', {}, signal);
             }
             assertOk(response);
-            const result = ProjectAccountRowListResponseV1Schema.parse(await response.json());
+            const result = projectRowListAnswer.parse(await response.json());
             const nextValidator = response.headers.get('ETag');
             return result.status === 'listed' && nextValidator ? { ...result, validator: nextValidator } : result;
         },
-        mutate: async (input, options) => ProjectAccountRowMutationResponseV1Schema.parse(await postJson('mutate', ProjectAccountRowMutationRequestV1Schema.parse(input), options?.signal)),
+        mutate: async (input, options) => projectRowMutationAnswer.parse(await postJson('mutate', ProjectAccountRowMutationRequestV1Schema.parse(input), options?.signal)),
     };
 }

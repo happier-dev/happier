@@ -415,7 +415,7 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
 
     it('names the not-open state itself instead of repeating the terminal title the card already carries', async () => {
         const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, {
-            title: 'Terminal on NLDW4-5-40-40',
+            title: 'Terminal on NODE4-5-40-40',
             chrome: 'none',
             controller: makeController({ status: 'not-open' }),
             surface: React.createElement('TerminalSurface'),
@@ -424,7 +424,7 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         }));
         const rendered = JSON.stringify(screen.tree.toJSON());
         expect(rendered).toContain('terminalWorkspace.states.notOpen');
-        expect(rendered).not.toContain('Terminal on NLDW4-5-40-40');
+        expect(rendered).not.toContain('Terminal on NODE4-5-40-40');
     });
 
     it('covers the surface with the cause and Try again when the terminal could not start', async () => {

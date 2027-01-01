@@ -168,6 +168,7 @@ type GitlabAuthorizedReviewWorkspace =
   | Readonly<{
     kind: 'authorized';
     sourceTip: GitlabPreparedSourceTip;
+    targetRepository?: GitlabPreparedSourceTip['repository'];
     /** Set for a Review of the version its event named, which may no longer be the newest. */
     comparisonSource?: ReturnType<typeof buildGitlabComparisonSource>;
     pullRequest: Readonly<{ number: number; title?: string }>;
@@ -276,6 +277,9 @@ async function authorizeGitlabReviewWorkspace(
     kind: 'authorized' as const,
     ...(author?.bot === true && typeof authorId === 'number' && Number.isSafeInteger(authorId) && authorId > 0
       ? { botAuthorId: String(authorId) } : {}),
+    ...(row.source_project_id !== row.project_id
+      ? { targetRepository: { ...sourceTip.sourceTip.repository, repository: identity.locator.repositoryKey } }
+      : {}),
     // The source branch has moved past a pinned version; concurrent Reviews of one merge request keep apart.
     sourceTip: pinned === null ? sourceTip.sourceTip : { ...sourceTip.sourceTip, sourceHeadSha: pinned.headOid,
       fetchRef: pinned.headOid, branch: `review/pr-${pullRequestNumber}/${pinned.headOid}` },
@@ -290,8 +294,8 @@ async function authorizeGitlabReviewWorkspace(
 /**
  * Rereads the selected merge request before it sends exactly one generic local
  * materialization Action. The provider response remains the authority for the
- * source project, branch and head; neither a target project nor a GitLab merge
- * ref can reach the SCM owner.
+ * source project, branch and head. The selected target identifies the Review repository;
+ * checkout still fetches the source branch by its verified ref.
  */
 export async function prepareGitlabReviewWorkspace(
   input: TriagePrepareReviewWorkspaceInputV1,
@@ -308,6 +312,7 @@ export async function prepareGitlabReviewWorkspace(
       cwd: input.workspace.rootPath,
       displayName: sourceTip.branch,
       sourceTip,
+      ...(authorized.targetRepository ? { targetRepository: authorized.targetRepository } : {}),
       ...('account' in input.instance.binding ? { connectedAccount: {
         providerId: GITLAB_SCM_HOSTING_PROVIDER_ID,
         account: input.instance.binding.account,

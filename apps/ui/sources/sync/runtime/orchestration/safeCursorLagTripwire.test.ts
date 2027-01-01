@@ -9,7 +9,7 @@ describe('safe cursor lag tripwire', () => {
     it('emits only after the same blocked cursor exceeds the threshold on two checks', () => {
         let state: SafeCursorLagTripwireState | null = rememberBlockedCursorLag(null, {
             blockedCursor: 'cursor-2',
-            blockedReason: 'unsupported-kind',
+            blockedReason: 'unsupported-hint',
             safeAdvanceCursor: 'cursor-1',
             nowMs: 1_000,
         });
@@ -25,7 +25,7 @@ describe('safe cursor lag tripwire', () => {
         evaluation = evaluateSafeCursorLagTripwire(state, { nowMs: 2_500, alertMs: 1_000 });
         expect(evaluation.event).toEqual({
             blockedCursor: 'cursor-2',
-            blockedReason: 'unsupported-kind',
+            blockedReason: 'unsupported-hint',
             safeAdvanceCursor: 'cursor-1',
             lagMs: 1_500,
             consecutiveOverThresholdTicks: 2,
@@ -39,7 +39,7 @@ describe('safe cursor lag tripwire', () => {
     it('resets the lag window when a different cursor blocks', () => {
         let state: SafeCursorLagTripwireState | null = rememberBlockedCursorLag(null, {
             blockedCursor: 'cursor-2',
-            blockedReason: 'unsupported-kind',
+            blockedReason: 'unsupported-hint',
             safeAdvanceCursor: 'cursor-1',
             nowMs: 1_000,
         });

@@ -2,13 +2,14 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { cp, chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 
 import { extractArchivePayloadToDirectory, inspectTarArchiveEntries } from '@happier-dev/release-runtime/archiveExtraction';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { restoreAuthorDeclarations } from '../workspaces/authorDeclarationArchive.js';
 import { materializePrepublicationWorkspacePackageRoots } from '../workspaces/index.js';
 import { resolveProcessCustodyTargetExecutable } from '../process/processCustodySupportExecutable.js';
 import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
@@ -75,6 +76,90 @@ describe('finalizeRuntimeArtifactPayload', () => {
         for (const path of kept) await expect(stat(join(root, path)), path).resolves.toBeDefined();
         for (const path of removed) await expect(stat(join(root, path)), path).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await readFile(join(root, plugin, '.happier-plugin/plugin.json'), 'utf8')).toBe(JSON.stringify(manifest));
+    });
+
+    it('leaves out what Node cannot load and what lies beside the code of bundled packages', async () => {
+        const root = await createTempDir();
+        const grant = 'Permission is hereby granted, free of charge';
+        const packages: Record<string, { kept: Record<string, string>; left?: Record<string, string> }> = {
+            plain: {
+                kept: {
+                    'package.json': JSON.stringify({ name: 'plain', main: 'index.js', types: 'index.d.ts', exports: { '.': { '@plain/source': './src/index.ts', default: './index.js' }, './*': './*' } }),
+                    'index.js': '', 'history.js': '', 'dist/doc/node.js': '', 'dist/docs/page.js': '', 'dist/test/run.js': '', 'dist/README.md': '',
+                    // Licence texts stay in every spelling and place.
+                    LICENSE: 'MIT', 'test/deep/LICENCE.txt': 'BSD', 'docs/CopyrightNotice.txt': 'c', 'AUTHORS.md': 'A. Author', 'docs/third-party/font.txt': 'OFL', '.github/COPYING': 'GPL',
+                },
+                left: {
+                    'index.d.ts': '', 'src/index.ts': '', 'src/page.tsx': '', 'src/deep/a.mts': '', 'test/run.js': '', 'test/deep/data.json': '', 'docs/guide.md': '', 'example/a.js': '',
+                    '.github/ci.yml': '', 'README.md': 'License: MIT', 'CHANGELOG.md': '', 'History.md': '',
+                },
+            },
+            onlyReadme: { kept: { 'package.json': JSON.stringify({ name: 'onlyReadme' }), 'readme.md': 'License: MIT' } },
+            grantInReadme: { kept: { 'package.json': JSON.stringify({ name: 'grantInReadme' }), LICENSE: 'MIT', 'README.md': grant } },
+            readmeIsLicence: { kept: { 'package.json': JSON.stringify({ name: 'readmeIsLicence', license: 'SEE LICENSE IN README.md' }), LICENSE: 'see readme', 'README.md': 'Terms' } },
+            opensThem: {
+                kept: {
+                    'package.json': JSON.stringify({ name: 'opensThem', main: './src/index.ts', exports: { './kit': './test/kit.js' }, bin: './example/cli.js', imports: { '#b': './bench/b.js' }, scripts: { install: 'node docs/install.js', test: 'node coverage/run.js' } }),
+                    'src/index.ts': '', 'src/other.ts': '', 'test/kit.js': '', 'test/kit-part.js': '', 'example/cli.js': '', 'bench/b.js': '', 'docs/install.js': '',
+                },
+                left: { 'coverage/run.js': '' },
+            },
+            typescript: { kept: { 'package.json': JSON.stringify({ name: 'typescript' }), 'lib/lib.es5.d.ts': '' } },
+            unreadable: { kept: { 'package.json': 'no manifest', 'test/a.js': '', 'README.md': '' } },
+            '@happier-dev/own': { kept: { 'package.json': JSON.stringify({ name: '@happier-dev/own' }), 'docs/a.md': '', 'README.md': '', 'src/a.ts': '' }, left: { 'dist/index.d.ts': '' } },
+        };
+        for (const [name, { kept, left = {} }] of Object.entries(packages)) for (const [path, text] of Object.entries({ ...kept, ...left })) {
+            const file = join(root, 'node_modules', name, path);
+            await mkdir(join(file, '..'), { recursive: true });
+            await writeFile(file, text);
+        }
+
+        await projectRuntimePackageContents(root);
+
+        const remaining = (await readdir(join(root, 'node_modules'), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile())
+            .map((entry) => relative(join(root, 'node_modules'), join(entry.parentPath, entry.name)).split(sep).join('/'));
+        expect(remaining.sort()).toEqual(Object.entries(packages).flatMap(([name, { kept }]) => Object.keys(kept).map((path) => `${name}/${path}`)).sort());
+        await expect(stat(join(root, 'node_modules/plain/src'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('carries declarations only for what a plugin author receives, as one file with the same bytes each time', async () => {
+        const root = await createTempDir();
+        const sdk = 'node_modules/@happier-dev/plugin-sdk';
+        const manifests: Record<string, object> = {
+            [sdk]: { name: '@happier-dev/plugin-sdk', version: '0.0.0', bundledDependencies: ['@happier-dev/protocol'], dependencies: { near: '1' },
+                happier: { publicSdkRelease: { posture: 'developer_preview' } } },
+            [`${sdk}/node_modules/near`]: { name: 'near', dependencies: { far: '1' } },
+            'node_modules/far': { name: 'far' },
+            'node_modules/@happier-dev/protocol': { name: '@happier-dev/protocol', peerDependencies: { peer: '1' } },
+            'node_modules/peer': { name: 'peer' },
+            'node_modules/near': { name: 'near', types: 'index.d.ts' },
+            'node_modules/@happier-dev/internal': { name: '@happier-dev/internal', types: 'index.d.ts' },
+        };
+        for (const [path, manifest] of Object.entries(manifests)) {
+            await mkdir(join(root, path), { recursive: true });
+            await writeFile(join(root, path, 'package.json'), JSON.stringify(manifest));
+            await writeFile(join(root, path, 'index.js'), `// ${path}`);
+            const declaration = join(root, path, path.includes('@happier-dev/') && !path.endsWith('near') ? 'dist/index.d.ts' : 'index.d.ts');
+            await mkdir(join(declaration, '..'), { recursive: true });
+            await writeFile(declaration, `// ${path}`);
+        }
+        const twin = await createTempDir();
+        await cp(root, twin, { recursive: true });
+
+        await projectRuntimePackageContents(root);
+
+        const left = await readdir(join(root, 'node_modules'), { recursive: true });
+        expect(left.filter((path) => path.endsWith('.d.ts') || path.includes('.author-declarations-'))).toEqual([]);
+        const archive = join(root, sdk, 'dist/author-declarations.tar.gz');
+        const entries: string[] = [];
+        await tar.list({ file: archive, onReadEntry: (entry) => { entries.push(entry.path.replace(/^\.\//, '')); } });
+        // A first-party package is built into `dist`; a foreign one has its declarations anywhere.
+        expect(entries).toEqual(['@happier-dev/plugin-sdk/0.0.0/dist/index.d.ts', '@happier-dev/protocol/dist/index.d.ts', 'far/index.d.ts', 'near/index.d.ts', 'peer/index.d.ts']);
+        const bytes = await readFile(archive);
+        await projectRuntimePackageContents(root);
+        expect((await readFile(archive)).equals(bytes), 'a second pass keeps the archive').toBe(true);
+        await projectRuntimePackageContents(twin);
+        expect((await readFile(join(twin, sdk, 'dist/author-declarations.tar.gz'))).equals(bytes)).toBe(true);
     });
 
     afterEach(async () => {
@@ -421,6 +506,7 @@ describe('finalizeRuntimeArtifactPayload', () => {
             version: '0.0.0',
             type: 'module',
             exports: { '.': { types: './index.d.ts', default: './index.js' } },
+            happier: { publicSdkRelease: { posture: 'developer_preview' } },
         }), 'utf8');
         await writeFile(join(sdkRoot, 'index.d.ts'), [
             'export type PluginDefinition = Readonly<{ id: string; version: string }>;',
@@ -449,7 +535,7 @@ describe('finalizeRuntimeArtifactPayload', () => {
 
         await finalizeRuntimeArtifactPayload(root, CLI_BINARY_TARGETS[0]);
 
-        await expect(readFile(join(sdkRoot, 'index.d.ts'), 'utf8')).resolves.toContain('PluginDefinition');
+        await expect(stat(join(sdkRoot, 'index.d.ts'))).resolves.toBeDefined();
         await expect(stat(join(sdkRoot, 'index.js.map'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(stat(join(sdkRoot, 'index.d.ts.map'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(stat(join(sdkRoot, 'cache.tsbuildinfo'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -578,16 +664,15 @@ describe('finalizeRuntimeArtifactPayload', () => {
         }
         for (const path of [
             'dist/index.js',
-            'dist/index.d.ts',
+            'dist/author-declarations.tar.gz',
             'dist/ui/build/index.js',
-            'dist/ui/build/index.d.ts',
             'dist/ui/build/bin.js',
             'examples/public-authoring/index.ts',
             'README.md',
             'API.md',
             'capability-matrix.json',
         ]) await expect(readFile(join(sdkRoot, path), 'utf8')).resolves.toBeTruthy();
-        for (const path of ['dist/index.js', 'dist/index.d.ts', 'README.md', 'API.md']) {
+        for (const path of ['dist/index.js', 'README.md', 'API.md']) {
             await expect(readFile(join(uiRoot, path), 'utf8')).resolves.toBeTruthy();
         }
         for (const packageRoot of [sdkRoot, uiRoot]) {
@@ -611,6 +696,7 @@ describe('finalizeRuntimeArtifactPayload', () => {
             ],
             rootPackageNames: ['@happier-dev/plugin-sdk', '@happier-dev/plugin-ui'],
         });
+        await restoreAuthorDeclarations({ sdkDir: sdkRoot, nodeModulesDir: materializedNodeModulesRoot, throwIfAborted: () => {} });
         await writeFile(join(authorRoot, 'package.json'), '{"type":"module"}\n', 'utf8');
         const { createRequire } = await import('node:module');
         const authorRequire = createRequire(join(authorRoot, 'package.json'));
@@ -668,10 +754,10 @@ describe('finalizeRuntimeArtifactPayload', () => {
             expect((await readdir(join(main, scope))).sort()).toEqual(glibc);
             await finalizeRuntimeArtifactPayload(main, target, { omitSharpMusl: true });
 
-            await finalizeRuntimeArtifactPayload(component, target, { pruneDependencyDeclarations: true });
+            await finalizeRuntimeArtifactPayload(component, target);
             expect((await readdir(join(component, scope))).sort()).toEqual([...glibc, ...musl].sort());
             await rm(join(component, scope, musl[0]), { recursive: true });
-            await expect(finalizeRuntimeArtifactPayload(component, target, { pruneDependencyDeclarations: true }))
+            await expect(finalizeRuntimeArtifactPayload(component, target))
                 .rejects.toThrow(`@img/${musl[0]}`);
         },
     );
@@ -724,7 +810,7 @@ describe('finalizeRuntimeArtifactPayload', () => {
         ['@happier-dev/release-runtime/node_modules/tar', 'tar'],
         ['archiver/node_modules/zip-stream/node_modules/archiver-utils', 'archiver/node_modules/archiver-utils'],
         ['@modelcontextprotocol/sdk/node_modules/express/node_modules/body-parser/node_modules/qs', '@modelcontextprotocol/sdk/node_modules/express/node_modules/qs'],
-    ])('removes the audited identical %s copy while preserving resolution and authoring files', async (duplicate, survivorPath) => {
+    ])('removes the audited identical %s copy while preserving resolution and its licence', async (duplicate, survivorPath) => {
         const root = await createTempDir();
         const packageName = duplicate.split('/node_modules/').at(-1)!;
         const survivor = join(root, 'node_modules', survivorPath);
@@ -732,7 +818,6 @@ describe('finalizeRuntimeArtifactPayload', () => {
         await mkdir(survivor, { recursive: true });
         await writeFile(join(survivor, 'package.json'), JSON.stringify({ name: packageName, main: 'index.cjs' }));
         await writeFile(join(survivor, 'index.cjs'), 'module.exports = "survivor";');
-        await writeFile(join(survivor, 'index.d.ts'), 'export declare const schema: unknown;');
         await writeFile(join(survivor, 'LICENSE'), 'license');
         await mkdir(join(nested, '..'), { recursive: true });
         await cp(survivor, nested, { recursive: true });
@@ -743,7 +828,6 @@ describe('finalizeRuntimeArtifactPayload', () => {
         const { createRequire } = await import('node:module');
         const resolved = createRequire(join(nested, '../../consumer.cjs')).resolve(packageName);
         expect(await realpath(resolved)).toBe(await realpath(join(survivor, 'index.cjs')));
-        expect(await readFile(join(survivor, 'index.d.ts'), 'utf8')).toContain('schema');
         expect(await readFile(join(survivor, 'LICENSE'), 'utf8')).toBe('license');
     });
 

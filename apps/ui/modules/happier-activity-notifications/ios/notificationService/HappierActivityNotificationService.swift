@@ -302,7 +302,8 @@ class HappierActivityNotificationService: UNNotificationServiceExtension {
         rich.title = preview.title
         if let body = preview.body { rich.body = body }
         if let subtitle = preview.subtitle { rich.subtitle = subtitle }
-        data["serverId"] = prepared.serverId
+        // Number Check taps open the sealed content with its original authenticated address.
+        if data["numberCheck"] == nil { data["serverId"] = prepared.serverId }
         data["questionAnswerV1"] = preview.question
         userInfo["body"] = data
         rich.userInfo = userInfo

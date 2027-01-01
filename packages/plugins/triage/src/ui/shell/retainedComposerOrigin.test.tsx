@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { buildTriageEntryDetailLaunchInput } from '../../composer/entryDetailLaunchInput.js';
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
-import { useTriageRetainedComposerOriginV1 } from './retainedComposerOrigin.js';
+import { useTriageRetainedEntryDetailLaunchV1 } from './retainedComposerOrigin.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -41,7 +41,7 @@ function render(initial: Props): Readonly<{
     const rendered: Array<ComposerRefV1 | null> = [];
 
     function Harness(props: Props): React.ReactElement {
-        current = useTriageRetainedComposerOriginV1(props);
+        current = useTriageRetainedEntryDetailLaunchV1(props)?.originComposer ?? null;
         rendered.push(current);
         return <span>{current === null ? 'none' : 'bound'}</span>;
     }
@@ -61,7 +61,7 @@ function render(initial: Props): Readonly<{
     };
 }
 
-describe('useTriageRetainedComposerOriginV1', () => {
+describe('useTriageRetainedEntryDetailLaunchV1', () => {
     it('still answers for the launched entry after the host retires the launch', async () => {
         // The deciding case. The host retires a delivered launch the moment the
         // page's own location moves, which is the same moment the launch is

@@ -6,7 +6,7 @@ import {
     RegistryAssetPackPayloadV1Schema,
 } from '@happier-dev/plugin-sdk/resources';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 const text = z.string().trim().min(1);
 const assetPackFields = RegistryAssetPackPayloadV1Schema.shape;

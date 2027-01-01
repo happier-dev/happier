@@ -109,12 +109,18 @@ export function createRetainedPendingHome(options: Readonly<{
     /** The input Home still holds for this Run: the claimed one, else the first waiting one. */
     readPending: (runId: string): PendingInput | undefined => target(runId).claimed ?? waiting(runId)[0],
     /** Every input Home still shows for this Run, with the state the App renders. */
-    readRows: (runId: string) => target(runId).rows.map(({ blocked, inputAdmissionReceipt, ...row }) => ({
-      ...row, status: 'queued' as const,
-      ...(inputAdmissionReceipt?.issuer === 'authenticatedMachine' && inputAdmissionReceipt.startedWorkReturn
-        ? { startedWorkReturnAdmitted: true as const } : {}),
-      deliveryStatus: blocked ? { status: 'blocked' as const, ...blocked }
-        : { status: row.localId === target(runId).claimed?.localId ? 'delivering' as const : 'queued' as const } })),
+    readRows: (runId: string) => target(runId).rows.map(({ blocked, inputAdmissionReceipt, ...row }) => {
+      const receipt = inputAdmissionReceipt === undefined ? options.inputAdmissionReceipt : inputAdmissionReceipt;
+      return {
+        ...row, status: 'queued' as const,
+        ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'
+          && !receipt.sentByEmbedVisitor && !receipt.callerInputConstraints ? { personMessageAt: 1 } : {}),
+        ...(inputAdmissionReceipt?.issuer === 'authenticatedMachine' && inputAdmissionReceipt.startedWorkReturn
+          ? { startedWorkReturnAdmitted: true as const } : {}),
+        deliveryStatus: blocked ? { status: 'blocked' as const, ...blocked }
+          : { status: row.localId === target(runId).claimed?.localId ? 'delivering' as const : 'queued' as const },
+      };
+    }),
     withdraw(runId: string, localId: string) {
       const state = target(runId);
       const row = state.rows.find(input => input.localId === localId);
@@ -207,6 +213,7 @@ export function createRetainedPendingHome(options: Readonly<{
         // Mirror pendingMessageService's committed provider acceptance. The real
         // durable reader must see the host's facts on the stored transcript row.
         const message = options.commit({ ...state.claimed, localId: request.localId, sidechainId: request.sidechainId,
+          inputAdmissionReceipt: state.claimed.inputAdmissionReceipt === undefined ? options.inputAdmissionReceipt : state.claimed.inputAdmissionReceipt,
           authorAccountId: options.authorAccountId,
           ...(request.acceptedDelivery === undefined ? {} : { deliveryResolution: {
             v: 1, kind: 'provider_accepted', content: request.acceptedDelivery,
@@ -226,7 +233,9 @@ export function createRetainedPendingHome(options: Readonly<{
       if (event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2) {
         const request = SessionPendingExecutionRunBlockRequestV2Schema.parse(raw);
         assertSession(request.sessionId);
-        const state = target(request.recipient.runId);
+        if (request.recipient.kind !== 'execution_run') throw new Error('Expected an execution Run recipient');
+        const { runId } = request.recipient;
+        const state = target(runId);
         const row = state.rows.find(input => input.localId === request.localId);
         if (request.reason === 'preparation_pending') {
           const result = !row ? { ok: false as const, error: 'not-found' as const }
@@ -237,7 +246,7 @@ export function createRetainedPendingHome(options: Readonly<{
           if (result.ok && result.didUpdate) {
             state.claimed = undefined;
             state.claimedAction = undefined;
-            options.onEnqueued(request.recipient.runId, ++state.version);
+            options.onEnqueued(runId, ++state.version);
           }
           return SessionPendingExecutionRunBlockResponseV2Schema.parse({ v: 2, recipient: request.recipient,
             localId: request.localId, result: { ...result, ...(result.ok ? {

@@ -5,7 +5,8 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { useOpenProject } from '../useOpenProject';
 import { createProjectOpenController, type ProjectOpenController } from './projectOpenController';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, subscribeServerScopedMachineReadableTransitions } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { storage } from '@/sync/domains/state/storage';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import type { ProjectAttachedDashboardSelection } from '../detail/projectRouteState';
@@ -74,5 +75,18 @@ export function useProjectOpen(options: UseProjectOpenOptions) {
         }), [options.scope.serverId, options.scope.accountId, options.draftId, options.captureLifetime]);
     const snapshot = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     React.useEffect(() => () => controller.cancel(), [controller]);
-    return { ...snapshot, focusUnavailable, setDraft: controller.setDraft, submit: controller.submit, check: controller.check, cancel: controller.cancel };
+    const { result } = snapshot;
+    const waitingMachineId = result && 'ok' in result && result.errorCode === 'recipient_key_pending'
+        && result.effectAttempted === false ? snapshot.draft?.machineId : undefined;
+    const { serverId } = options.scope;
+    React.useEffect(() => {
+        if (!waitingMachineId) return;
+        return subscribeServerScopedMachineReadableTransitions(storage.getState, [{ serverId, machineId: waitingMachineId }], () => {
+            if (controller.getSnapshot().result === result) {
+                fireAndForget(controller.submit(), { tag: 'projects.open' });
+            }
+        });
+    }, [controller, result, serverId, waitingMachineId]);
+    return { ...snapshot, focusUnavailable, waitingForMachineKey: Boolean(waitingMachineId),
+        setDraft: controller.setDraft, submit: controller.submit, check: controller.check, cancel: controller.cancel };
 }

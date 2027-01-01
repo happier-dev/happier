@@ -145,6 +145,19 @@ describe('a Bot draft made from a template', () => {
     expect(screen.findByTestId('bot-draft-pet')?.props.disabled).toBe(true);
   });
 
+  it('aaw-ao- lets this one Bot do without the weekly memory upkeep, from a template or not', async () => {
+    for (const template of [undefined, model({ upkeep: 'followsSetting' })]) {
+      const onChange = vi.fn();
+      const screen = await renderScreen(<BotDraftFootLine instructions={{ value: '', onChange: vi.fn() }} template={template} upkeep={{ skipped: false, onChange }} />);
+      await screen.pressByTestIdAsync('bot-draft-instructions-toggle');
+      const choice = screen.findByTestId('bot-draft-skip-upkeep');
+      expect(choice?.props.value).toBe(false);
+      await act(async () => { choice?.props.onValueChange(true); });
+      expect(onChange).toHaveBeenCalledExactlyOnceWith(true);
+      await screen.unmount();
+    }
+  });
+
   it('aaw-ao- opens its instructions to be written where they stand', async () => {
     const onChange = vi.fn();
     const screen = await renderScreen(<BotDraftFootLine template={model({ upkeep: 'startsOff' })} instructions={{ value: 'Ask first.', onChange }} />);

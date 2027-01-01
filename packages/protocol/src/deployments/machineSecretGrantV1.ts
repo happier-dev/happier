@@ -10,13 +10,14 @@ import {
     signPinnedInitialAccountMlDsa65Proof,
     verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
-import { ScopedWorkProofsV1Schema } from '../crypto/accountKeyProofCreationV1.js';
+import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, ScopedWorkProofsV1Schema,
+    verifyRequesterAccountKeyProofV1, type RequesterAccountKeyProofV1 } from '../crypto/accountKeyProofV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { EnvironmentSecretMarkV1Schema } from './environmentSecretMarkV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { ED25519_SECRET_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES,
-    signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
-import { deriveKey } from '../crypto/keyDerivation.js';
+import { ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
+import { deriveAccountContentRootV2, deriveKey } from '../crypto/keyDerivation.js';
+import { brokerDigestSchemaV1 } from '../broker/brokerEntryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
@@ -69,6 +70,8 @@ const sessionCredential = z.discriminatedUnion('kind', [
     // A Project chosen after birth names its checkout while keeping the same one-Project storage slot.
     z.strictObject({ kind: z.literal('startProject'), workspaceRef: z.optional(ProjectAccountWorkspaceRefKeyV1Schema) }),
     z.strictObject({ kind: z.literal('requesterSignIn') }),
+    /** The key of one encrypted Discussion the person invited this Session to. */
+    z.strictObject({ kind: z.literal('discussion'), discussionId: id }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
     credential: sessionCredential });
@@ -125,6 +128,7 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
                 subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
             case 'followSource': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.sourceSessionId, subject.credential.relation, subject.credential.attachedAt]);
+            case 'discussion': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind, subject.credential.discussionId]);
             case 'startEnvironment': case 'startSkills': case 'startProject': case 'requesterSignIn': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
         }
     }
@@ -257,10 +261,15 @@ export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discrimina
         ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
         /** Absent for an account a step signs in with: it is read as it is when the Run is due, so a renewed sign-in needs no new save. */
         credentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
+        /** The broker-owned sign-in approved for a scheduled rental, independent of the Account's later selection. */
+        brokerPin: z.optional(z.strictObject({
+            entryDigest: brokerDigestSchemaV1,
+            credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+        })),
         teamCredentialResource: z.optional(z.extend(TeamCredentialResourceRefV1Schema, {
             resourceRevision: z.number().check(z.int(), z.nonnegative()),
         })),
-    }),
+    }).check(z.refine(resource => !resource.brokerPin || (!resource.teamCredentialResource && resource.credentialRevision === undefined))),
 ]));
 export type AutomationArmingResourceV1 = z.infer<typeof AutomationArmingResourceV1Schema>;
 
@@ -359,20 +368,8 @@ export type TeamControllerArmingKeyServerOriginV1 = z.infer<typeof TeamControlle
 
 export const TeamControllerArmingKeyAttestationV1Schema = lazyZodSchema(() => z.strictObject({
     scope: RestrictedArmingDelegationScopeV1Schema,
-    installationSignature: z.string().check(z.refine(value =>
-        decodeCanonicalBase64UrlFixedLength(value, ED25519_SIGNATURE_BYTES) !== null)),
+    accountKeyProof: RequesterAccountKeyProofV1Schema,
 }));
-
-export type TeamControllerArmingKeyProof = Readonly<{
-    installation: Readonly<{
-        homeId: string;
-        accountId: string;
-        machineId: string;
-        installationId: string;
-        installationEd25519Pk: string;
-    }>;
-    signature: string;
-}>;
 
 function deriveTeamControllerArmingSigningSeed(scope: TeamControllerArmingScopeV1, installationSecretKey: Uint8Array): Uint8Array {
     if (installationSecretKey.length !== ED25519_SECRET_KEY_BYTES) throw new RangeError('Invalid controller installation key length');
@@ -381,23 +378,27 @@ function deriveTeamControllerArmingSigningSeed(scope: TeamControllerArmingScopeV
     ]);
 }
 
-function teamControllerArmingKeySigningInput(scope: RestrictedArmingDelegationScopeV1): Uint8Array {
-    return utf8.encode(createCanonicalJsonSigningInput({ domain: 'happier:team-controller-arming-key:v1', scope }));
+function teamControllerArmingKeyRequest(scope: RestrictedArmingDelegationScopeV1) {
+    return { kind: 'team_controller_arming_key' as const, scope };
 }
 
-/** The Full installation proves its exact per-arm public key. The seed remains on that installation. */
+/**
+ * The person's own computer names its exact per-arm public key and proves with the Account's content root that the
+ * answer is theirs. The seed remains on that installation.
+ */
 export async function attestTeamControllerArmingKeyV1(input: Readonly<{
     scope: TeamControllerArmingScopeV1;
     installationSecretKey: Uint8Array;
-}>): Promise<Readonly<{ scope: RestrictedArmingDelegationScopeV1; installationSignature: string }>> {
+    contentRoot: Uint8Array;
+}>): Promise<z.infer<typeof TeamControllerArmingKeyAttestationV1Schema>> {
     const seed = deriveTeamControllerArmingSigningSeed(input.scope, input.installationSecretKey);
     try {
         const mlDsa65Pk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(seed));
         const scope = RestrictedArmingDelegationScopeV1Schema.parse({
             ...input.scope, delegate: { ...input.scope.delegate, mlDsa65Pk },
         });
-        const signature = signEd25519Message(teamControllerArmingKeySigningInput(scope), input.installationSecretKey);
-        return { scope, installationSignature: encodeCanonicalBase64Url(signature) };
+        return TeamControllerArmingKeyAttestationV1Schema.parse({ scope, accountKeyProof:
+            createRequesterAccountKeyProofV1(teamControllerArmingKeyRequest(scope), { contentRoot: input.contentRoot }) });
     } finally {
         seed.fill(0);
     }
@@ -429,20 +430,19 @@ type SignArmingDelegationInput = Readonly<{
     accountMlDsa65Pk: string;
     recoverySecret: Uint8Array;
     randomBytes: (length: number) => Uint8Array;
-    /** From the current Machine recipient admitted for this exact placement. */
-    teamControllerProof?: TeamControllerArmingKeyProof;
+    /** From the person's own computer that will start the Run. */
+    teamControllerProof?: RequesterAccountKeyProofV1;
 }>;
 
-export function verifyControllerArmingKeyProofV1(
-    scope: RestrictedArmingDelegationScopeV1, proof: TeamControllerArmingKeyProof | undefined,
-): boolean {
-    if (scope.delegate.kind !== 'teamController' || !proof || proof.installation.homeId !== scope.homeId
-        || proof.installation.accountId !== scope.delegate.accountId
-        || proof.installation.machineId !== scope.delegate.machineId
-        || proof.installation.installationId !== scope.delegate.installationId) return false;
-    const publicKey = decodeCanonicalBase64UrlFixedLength(proof.installation.installationEd25519Pk, ED25519_PUBLIC_KEY_BYTES);
-    const signature = decodeCanonicalBase64UrlFixedLength(proof.signature, ED25519_SIGNATURE_BYTES);
-    return !!publicKey && !!signature && verifyEd25519Signature(teamControllerArmingKeySigningInput(scope), signature, publicKey);
+/** Whether a computer holding this Account's content root named this exact per-arm key. */
+export function verifyControllerArmingKeyProofV1(scope: RestrictedArmingDelegationScopeV1,
+    proof: RequesterAccountKeyProofV1 | undefined, recoverySecret: Uint8Array): boolean {
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    try {
+        return verifyRequesterAccountKeyProofV1({ request: teamControllerArmingKeyRequest(scope), proof, accepts: { contentRoot } });
+    } finally {
+        contentRoot.fill(0);
+    }
 }
 
 /** Sign only after the Account device authenticates the selected delegate's key. */
@@ -450,7 +450,7 @@ export async function signRestrictedArmingDelegationV1(
     input: SignArmingDelegationInput,
 ): Promise<RestrictedArmingDelegationV1 | null> {
     const scope = RestrictedArmingDelegationScopeV1Schema.parse(input.scope);
-    if (scope.delegate.kind === 'teamController' && !verifyControllerArmingKeyProofV1(scope, input.teamControllerProof)) return null;
+    if (scope.delegate.kind === 'teamController' && !verifyControllerArmingKeyProofV1(scope, input.teamControllerProof, input.recoverySecret)) return null;
     const accountSignature = await signPinnedInitialAccountMlDsa65Proof({ ...input, message: restrictedArmingDelegationSigningInput(scope) });
     return accountSignature ? { ...scope, accountSignature } : null;
 }

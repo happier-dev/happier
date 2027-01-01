@@ -1,6 +1,7 @@
 
 
 export type ActionConfirmationTranslations = Readonly<{
+    restoreProjectVariableInheritance: string;
     governance: Readonly<{
         status: Readonly<Record<'pending' | 'completed' | 'notApplied' | 'failed' | 'unknown', (params: Readonly<{ change: string }>) => string>>;
         change: Readonly<Record<'teamPolicy' | 'homeSettings' | 'homeSettingsDiscard' | 'teamArchive' | 'nativeCredentialDelivery'
@@ -34,6 +35,7 @@ export type ActionConfirmationTranslations = Readonly<{
     oneShotConsequence: string;
     spawnWithoutTeamCredentialDefaults: string;
     spawnTeamCredentialSource: (params: Readonly<{ team: string; account: string }>) => string;
+    spawnTeamCredentialPaidBy: (params: Readonly<{ team: string; account: string }>) => string;
     homeUnavailable: string;
     /** The notice's title names the Action that is off (its catalog title). */
     turnedOffTitle: (params: Readonly<{ action: string }>) => string;
@@ -51,6 +53,7 @@ export type ActionConfirmationTranslations = Readonly<{
 
 
 export const actionConfirmationTranslationsEnglish = { en: {
+    restoreProjectVariableInheritance: "If the Project has other keys, they will be used again.",
         governance: {
             status: {
                 pending: ({ change }) => `This will ${change}.`,
@@ -125,6 +128,7 @@ export const actionConfirmationTranslationsEnglish = { en: {
         oneShotConsequence: 'Approval applies only to this request. It does not grant future Action or native permissions.',
         spawnWithoutTeamCredentialDefaults: 'Starts without your Team’s credential defaults.',
         spawnTeamCredentialSource: ({ team, account }) => `Uses ${team}’s shared ${account}.`,
+        spawnTeamCredentialPaidBy: ({ team, account }) => `Paid by ${team}, with its shared ${account}.`,
         homeUnavailable: 'This approval belongs to a Home that is unavailable on this device. Reconnect that Home to decide it.',
         turnedOffTitle: ({ action }) => `${action} is turned off`,
         turnedOffMessage: 'Turn it back on in Settings → Actions to use it here.',

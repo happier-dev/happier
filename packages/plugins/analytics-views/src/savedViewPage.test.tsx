@@ -7,6 +7,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ANALYTICS_VIEW_DETAIL_ID, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
+import databaseEnglish from '../../database-workbench/src/i18n/en.json' with { type: 'json' };
 import portuguese from './i18n/pt.json' with { type: 'json' };
 import { plugin } from './manifest.js';
 import { renderSurface } from './SavedViewSurface.js';
@@ -28,6 +29,10 @@ function ordersPerDay(rows: readonly (readonly [ReturnType<typeof date> | Return
         }] },
     };
 }
+const databaseResourceTranslations = Object.fromEntries(Object.entries(databaseEnglish)
+    .filter(([key]) => key.startsWith('plugins.database.failure.'))
+    .map(([key, message]) => [key.replace('plugins.database.failure.', 'happier.plugin-ui.resource.failure.'), message]));
+
 const threeDays = ordersPerDay([[date('2026-12-28'), number('7')], [date('2026-12-27'), number('12')], [date('2026-12-26'), number('9')]]);
 
 /** What the computer's registered Resource answers for this saved View. */
@@ -53,7 +58,8 @@ async function openPage(content: string, options: { locale?: string; translation
         surfaceContext: createSurfaceContextFixture({
             mount: { kind: 'destination', destination: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID }, container: 'appPage' },
             target: { kind: 'app' },
-            locale: options.locale ?? 'en', ...(options.translations ? { translations: options.translations } : {}),
+            locale: options.locale ?? 'en',
+            translations: { ...databaseResourceTranslations, ...options.translations },
         }),
         launchInput: { artifactId: 'orders-view' },
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
@@ -77,6 +83,39 @@ const cells = () => [...document.querySelectorAll('[role="cell"]')].map(cell => 
 const chart = () => document.querySelector('[data-testid="plugin-declarative-chart"]');
 
 describe('the page of a saved Data View', () => {
+    it.each([
+        ['database_connection_refused', databaseEnglish['plugins.database.failure.database_connection_refused']],
+        ['deployment_unavailable', databaseEnglish['plugins.database.failure.collection_unavailable']],
+    ] as const)('explains %s while retaining rows and on reopening', async (code, message) => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        let refused = false;
+        const options = {
+            translations: { [`happier.plugin-ui.resource.failure.${code}`]: message },
+            beforeRead: () => {
+                if (refused) throw new PluginError({ code, message: 'private-login private-host private-sql' });
+            },
+        };
+        const page = await openPage(content, options);
+        refused = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+        expect(cells()).toContain('7');
+        expect(document.body.textContent).not.toContain('private-login private-host private-sql');
+        await page.press(await page.getByRole('button', { name: 'Retry' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+        expect(cells()).toContain('7');
+        refused = false;
+        await page.press(await page.getByRole('button', { name: 'Retry' }));
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain(message));
+        expect(cells()).toContain('7');
+        await page.dispose();
+
+        refused = true;
+        await openPage(content, { ...options, waitForRows: false });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+        expect(document.body.textContent).not.toContain('private-login private-host private-sql');
+    });
+
     it('shows the database open failure on a fresh page and retries the same View', async () => {
         const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
         const message = 'Happier couldn’t reach the database from this Machine. Check that the database is running and reachable, then try again.';
@@ -89,6 +128,42 @@ describe('the page of a saved Data View', () => {
         unreachable = false;
         await page.press(await page.getByRole('button', { name: 'Retry' }));
         await vi.waitFor(() => expect(cells()).toContain('Dec 28'));
+    });
+
+    it('says why another person’s computer refused the View', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        const message = 'This computer doesn’t have your sign-in.';
+        const code = 'requester_account_material_unavailable';
+        const nativeErrorReason = 'session_runs_without_requester_sign_in';
+        await openPage(content, { waitForRows: false, translations: { [`happier.plugin-ui.resource.failure.${nativeErrorReason}`]: message },
+            beforeRead: () => {
+                throw new PluginError({ code, failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: code,
+                    httpStatus: null, nativeErrorReason } });
+            } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain(message));
+    });
+
+    it('asks the person to choose the original computer for a saved connection', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        await openPage(content, { waitForRows: false, beforeRead: () => {
+            throw new PluginError({ code: 'database_connection_wrong_machine' });
+        } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Choose the computer you used to save it'));
+    });
+
+    it('explains how to reopen a saved connection after switching CLI installations', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        let wrongInstallation = false;
+        const page = await openPage(content, { beforeRead: () => {
+            if (wrongInstallation) throw new PluginError({ code: 'database_target_unavailable',
+                failureCause: { phase: 'database.connection.open', errorClass: 'Error',
+                    errorCode: 'database_connection_wrong_installation', httpStatus: null } });
+        } });
+        wrongInstallation = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Use the original installation or save the connection again'));
+        expect(document.body.textContent).toContain('CLI installation on this computer');
+        expect(cells()).toContain('7');
     });
 
     it('shows the saved query refusal when refreshing a View with previously loaded rows', async () => {
@@ -161,6 +236,21 @@ describe('the page of a saved Data View', () => {
         expect(chart()).toBeNull();
     });
 
+    it('keeps the first page and explains a refused continuation using the read failure copy', async () => {
+        const first = ordersPerDay([[date('2026-01-02'), number('7')]]);
+        Object.assign(first.result.results[0]!.completeness, { complete: false, reason: 'page',
+            continuation: { kind: 'rerun', snapshot: false, input: 'original', demand: { rows: 1, window: { kind: 'rows', offset: 1 } } } });
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, first), {
+            readNext: async () => { throw new PluginError({ code: 'database_connection_wrong_machine' }); },
+        });
+        const firstPageRows = cells();
+        expect(firstPageRows).toContain('7');
+        await page.press(await page.getByRole('button', { name: 'Load more' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Choose the computer you used to save it'));
+        expect(cells()).toEqual(firstPageRows);
+        expect(await page.queryByRole('button', { name: 'Load more' })).toBeTruthy();
+    });
+
     it('preserves date-shaped SQLite text when one value is not a real day', async () => {
         const view = ordersPerDay([[text('2026-02-31'), number('7')], [text('2026-02-28'), number('12')]]);
         Object.assign(view.result.results[0]!.columns[0]!, { nativeType: 'TEXT', semanticType: 'text' });
@@ -204,7 +294,7 @@ describe('the page of a saved Data View', () => {
 
     it('opens the check of this View from its bell, and says why an older App can’t', async () => {
         const openResource = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openResource']>>();
-        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays), { openResource });
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, { ...threeDays, watchable: true }), { openResource });
         await page.press(await page.getByRole('button', { name: 'Tell me when…' }));
         await vi.waitFor(() => expect(openResource).toHaveBeenCalledTimes(1));
         expect(openResource.mock.calls[0]![0].resource).toEqual({ kind: 'artifact', artifactId: 'orders-view', presentation: 'check', name: 'Orders per day' });

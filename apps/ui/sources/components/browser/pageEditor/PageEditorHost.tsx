@@ -4,17 +4,22 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
+import { buildNewFlagStartHref } from '@/components/projects/deployments/versions/newChange/newFlagStart';
+import { projectDeploymentVersionReadRow } from '@/components/projects/deployments/versions/deploymentVersionReadRow';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
-import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
+import { createDeploymentVersionActions } from '@/components/projects/deployments/versions/deploymentVersionActionDispatch';
+import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
+import { useSideChatLauncherAway } from '@/components/sessions/sideChat/sideChatLauncherReserve';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 import { useRetainedPresentationSlotVisible } from '@/components/ui/presentation/retainedPresentationSlots';
-import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { PageEditorSessionError } from '@/sync/domains/browser/pageEdits/sessionBinding';
-import type { PageEditorOperationResult, PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorComparison, PageEditorOperationResult, PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
@@ -27,14 +32,18 @@ import { PageEditorPanel } from './PageEditorPanel';
 import { PageEditorPhoneBar, PageEditorRow } from './PageEditorRow';
 import { usePageEditorScreenOf, type PageEditorScreen } from './pageEditorScreen';
 import { PageEditorStage, type PageEditorSayControl } from './PageEditorStage';
-import { operationWords, PageEventPanel } from './PageEventPanel';
+import { PageEventPanel, presentPageEditorOperationFailure } from './PageEventPanel';
 import { PageLookBar, PageLookFoot } from './PageLook';
 import { usePageEditorHost, usePageEditorPress, type PageEditorHost, type PageEditorHostInput, type PageEditorMode, type PageEditorPending } from './usePageEditorHost';
 
 type Active = NonNullable<PageEditorHost['active']>;
 type Editing = Readonly<{ active: Active; screen: PageEditorScreen; lifetime: ServerAccountScopeLifetime; title: string | null; compact: boolean }>;
 
-export type PageEditorHandle = Readonly<{ start: (mode: PageEditorMode) => void; press: PageEditorPress }>;
+export type PageEditorHandle = Readonly<{
+    start: (mode: PageEditorMode) => void;
+    press: PageEditorPress;
+    reopenPage(refresh: () => void): Promise<void> | undefined;
+}>;
 
 /** Somebody is editing, or asked to and the page isn't ready for it. */
 type Shown = Readonly<{ editing: Editing; pending: null } | { editing: null; pending: PageEditorPending }>;
@@ -67,11 +76,18 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
     handleRef: React.Ref<PageEditorHandle>;
     onEditingChange: (mode: PageEditorMode | null) => void;
 }>) {
-    const { onPagePress, active, pending, start } = usePageEditorHost(input);
+    const { onPagePress, active, pending, start, reopenPage } = usePageEditorHost(input);
     const { lifetime } = input;
-    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress, active?.preparedWish ?? '');
+    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.draftIdentity ?? null, undefined, onPagePress, active?.preparedWish ?? '');
     const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, active?.editor.writing ?? false, (inside) => onPagePress?.pointer?.(inside));
-    React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
+    const router = useRouter();
+    const reopen = useEventCallback((refresh: () => void) => reopenPage()?.then(result => {
+        if (result.kind === 'ok') refresh();
+        else presentResult(result, approvalId => {
+            if (lifetime?.isCurrent()) router.pushRetainingCurrent(buildApprovalHref(approvalId, lifetime.scope.serverId));
+        });
+    }));
+    React.useImperativeHandle(handleRef, () => ({ start, press, reopenPage: reopen }), [press, reopen, start]);
     const report = useEventCallback(onEditingChange);
     // The host answers with a new object on every render, so only its parts say whether something changed.
     const { editor, request, mode, agent, files, sessionAuthoring, opened, findPart, preparedWish } = active ?? {};
@@ -94,54 +110,53 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     const { serverId } = lifetime.scope;
     const router = useRouter();
     const openApproval = (approvalId: string) => router.pushRetainingCurrent(buildApprovalHref(approvalId, serverId));
-    /** A saved comparison opens its start once the Environment has it. */
-    const [comparison, setComparison] = React.useState<Readonly<{ key: string; revision: number; share: number }> | null>(null);
+
     const path = readPath(request.address);
     const openFlag = (key: string) => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId }, deploymentInsightsPath({ id: environmentId, projectSourceId }, 'flags', key)));
     const back = () => { close(); if (mode === 'look' && request.key) openFlag(request.key); };
     // One bar on a phone: this one. Every Back, the system's too, leaves the editor before it leaves the page.
     const ownsBar = useRetainedPresentationSlotVisible() && compact;
-    useProjectPageBack(ownsBar, back, 'bar');
+    const alone = useProjectPageBack(ownsBar, back, 'bar') && ownsBar;
+    // It reaches to the screen's edges: the Project's own bars and the Side Chat button step aside with that bar.
+    useClaimPhoneBottomForPageBar(ownsBar);
+    useSideChatLauncherAway(alone);
+    const above = useChromeSafeAreaInsets().top;
     useNativeBackLayerBackHandler(ownsBar, () => { back(); return true; });
-    if (mode === 'look') return request.look ? <PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /> : null;
+    const top = alone && above > 0 ? <View style={[styles.edge, { height: above }]} /> : null;
+    if (mode === 'look') return request.look ? <>{top}<PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /></> : null;
+    const startComparison = async ({ row, draft, publication, reopenStarted }: PageEditorComparison, share: number) => {
+        const actions = createDeploymentVersionActions(lifetime, projectSourceId);
+        const projected = projectDeploymentVersionReadRow(row, row.serving, draft);
+        const version = projected.environment;
+        const change = { key: row.key, title: projected.title, sentence: projected.sentence };
+        const [today, ...others] = version.choices;
+        const each = Math.floor(share / Math.max(1, others.length));
+        const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map(choice => ({ versionId: choice.id, percent: each }))] : undefined;
+        const result = await openTestStart({ change, version, counted: true, pageAddress: request.address, goalEvent: request.goalEvent, shares, onOpenApproval: openApproval,
+            onTurnOnInsights: () => router.pushRetainingCurrent(buildDeploymentInsightsHref({ serverId, projectSourceId, environmentId },
+                deploymentInsightsPath({ id: environmentId, projectSourceId }, 'enable'))),
+            numberSource: { lifetime, projectSourceId, demand: DEMAND },
+            actions: { start: ({ counted, ...input }) => actions.start({ ...input, publication,
+                ...(counted ? { counted: { ...counted, privateDraft: { ...draft, pageAddress: request.address } } } : { privateDraft: draft }),
+            }) },
+        });
+        if (result?.status === 'done') presentResult(await reopenStarted(), openApproval);
+    };
     const publish = () => void openPagePublish({
-        editor, path, name: title?.trim() || path, flag: false,
+        editor, path, address: request.address, name: title?.trim() || path, flag: request.flag === true,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
-        publish: editor.publish, onOpenApproval: openApproval, onStartTest: setComparison,
+        publish: editor.publish, onOpenApproval: openApproval, onStartTest: (comparison, share) => { void startComparison(comparison, share); },
+        onCheckAddress: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })),
         onPublished: openFlag,
     });
     return <>
+        {top}
         {compact ? <PageEditorPhoneBar editor={editor} mode={mode} address={address} onPublish={publish} onClose={close} />
             : <PageEditorRow editor={editor} mode={mode} onPublish={publish} onClose={close} />}
-        {comparison ? <StartComparison lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} comparison={comparison} onOpenApproval={openApproval} onSettled={() => setComparison(null)} /> : null}
     </>;
 }
 
 const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
-
-/** "Compare it with today's page" goes on to the ordinary start of a test: its shares, its length and what decides. */
-function StartComparison({ lifetime, projectSourceId, environmentId, comparison, onOpenApproval, onSettled }: Readonly<{
-    lifetime: ServerAccountScopeLifetime; projectSourceId: string; environmentId: string;
-    comparison: Readonly<{ key: string; revision: number; share: number }>;
-    onOpenApproval: (approvalId: string) => void;
-    onSettled: () => void;
-}>) {
-    const { items } = useDeploymentChanges(lifetime, { projectSourceId }, DEMAND);
-    const actions = useDeploymentVersionActions(lifetime, projectSourceId);
-    const change = items.find((candidate) => candidate.key === comparison.key);
-    const version = change?.environments.find((candidate) => candidate.environmentId === environmentId && candidate.revision >= comparison.revision);
-    const open = useEventCallback(async () => {
-        if (!change || !version) return;
-        const [today, ...others] = version.choices;
-        const each = Math.floor(comparison.share / Math.max(1, others.length));
-        const shares = today ? [{ versionId: today.id, percent: 100 - each * others.length }, ...others.map((choice) => ({ versionId: choice.id, percent: each }))] : undefined;
-        await openTestStart({ change, version, actions, counted: true, shares, onOpenApproval });
-        onSettled();
-    });
-    const found = version !== undefined;
-    React.useEffect(() => { if (found) void open(); }, [found, open]);
-    return null;
-}
 
 /** Over the page: the pressed part, the words to an agent, and why a page can't be changed here. */
 export function PageEditorOverPage({ slot }: Readonly<{ slot: PageEditorSlot }>) {
@@ -170,8 +185,8 @@ function OverPage({ active, screen, lifetime, compact }: Editing) {
 type Words = Pick<Editing, 'active' | 'screen' | 'lifetime'>;
 
 function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
-    const { editor, mode, agent, files, stop } = active;
-    const navigateToSession = useNavigateToSession();
+    const { editor, request, mode, agent, files, stop } = active;
+    const router = useRouter();
     const sessionId = editor.agentTurn?.sessionId;
     if (mode !== 'change') return null;
     return {
@@ -179,14 +194,25 @@ function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
         files,
         send: async (text) => {
             try { await editor.say(text); return true; } catch (error) {
-                if (error instanceof PageEditorSessionError && error.failure) alertActionExecutionFailure(error.failure, { title: t('pageEditor.notSent') });
-                else void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody'));
+                presentSayFailure(error);
                 return false;
             }
         },
         stop: stop && sessionId ? () => { void stop().catch(() => {}); } : null,
-        openSession: sessionId ? () => void navigateToSession(sessionId, { serverId: lifetime.scope.serverId }) : null,
+        buildInCode: ({ wish, pageAddress }) => router.pushRetainingCurrent(buildNewFlagStartHref(lifetime, request, { pageAddress: pageAddress ?? request.address, wish: wish ?? '' })),
     };
+}
+
+/** Why nothing was sent, in one window: New Session may have said it already. */
+export function presentSayFailure(error: unknown) {
+    if (!(error instanceof PageEditorSessionError)) { void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody')); return; }
+    if (error.personTold) return;
+    const authoringReason = error.code === 'session_authoring_unavailable' ? error.failure?.error : undefined;
+    alertActionExecutionFailure(error.failure ?? { ok: false, errorCode: error.code, error: error.code }, {
+        title: t('pageEditor.notSent'),
+        fallbackMessage: authoringReason ?? t(error.code === 'page_unavailable' ? 'pageEditor.pageNotOpen' : 'pageEditor.notSentBody'),
+        closedCodesOnly: true,
+    });
 }
 
 function StageWithWords(words: Words) {
@@ -211,12 +237,15 @@ export function PageEditorSide({ slot }: Readonly<{ slot: PageEditorSlot }>) {
 /** Below the page on a phone: the words and the versions, with the pressed part, the changes and the code in a sheet over them. */
 export function PageEditorBelow({ slot }: Readonly<{ slot: PageEditorSlot }>) {
     const editing = useEditing(slot);
+    const below = useChromeSafeAreaInsets().bottom;
     if (!editing || !editing.compact || editing.active.editor.availability.kind !== 'ready') return null;
     const { mode, editor, request } = editing.active;
-    if (mode === 'look') return request.look ? <PageLookFoot editor={editor} look={request.look} /> : null;
+    const edge = below > 0 ? <View style={[styles.edge, { height: below }]} /> : null;
+    if (mode === 'look') return request.look ? <><PageLookFoot editor={editor} look={request.look} />{edge}</> : null;
     return <>
         {mode === 'count' ? null : <FootWithWords {...editing} />}
         <Panel {...editing} />
+        {edge}
     </>;
 }
 
@@ -225,25 +254,30 @@ function FootWithWords(words: Words) {
 }
 
 function Panel({ active, screen, lifetime, compact }: Editing) {
+    const router = useRouter();
+    if (active.mode !== 'count') return <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId} />;
     return (
-        <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId}>
-            {active.mode === 'count' ? <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
-                onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} /> : null}
-        </PageEditorPanel>
+        <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} address={active.request.address} counted={active.counted} event={active.request.event} onFind={active.findPart}
+            onCheckAddress={() => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId: lifetime.scope.serverId, projectSourceId: active.request.projectSourceId, environmentId: active.request.environmentId, tab: 'domains' }))}
+            onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} />
     );
 }
 
 function presentResult(result: PageEditorOperationResult, onOpenApproval: (approvalId: string) => void) {
     if (result.kind === 'ok') return;
     if (result.kind === 'approvalNeeded') onOpenApproval(result.approvalId);
-    else if (result.kind === 'refused' && result.failure) alertActionExecutionFailure(result.failure);
-    else void Modal.alert(t('pageEditor.notDone'), operationWords(result));
+    else {
+        const words = presentPageEditorOperationFailure(result);
+        if (words) void Modal.alert(t('pageEditor.notDone'), words);
+    }
 }
 
 function readPath(address: string): string {
     try { return new URL(address).pathname; } catch { return address; }
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
+    /** Behind the phone's own clock and battery, and its home bar. */
+    edge: { backgroundColor: theme.colors.surface.base },
     side: { position: 'absolute', top: 0, right: 0, bottom: 0, flexDirection: 'row' },
 }));

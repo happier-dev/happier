@@ -152,6 +152,8 @@ const InputHintCanonicalSourceShape = {
    * Custody stays keyed on the `secret` widget; plugin grammars do not declare it yet.
    */
   multiline: z.optional(z.literal(true)),
+  /** Host-declared: the number an emptied number field stores, and the words it reads as instead of that number. */
+  emptyValue: z.optional(z.strictObject({ value: z.number(), label: z.string().check(z.trim(), z.minLength(1)) })),
   createNew: z.optional(InputFieldCreateNewSchema),
   optionsDraftDependencies: OptionsDraftDependenciesSchema,
   optionsSourceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -197,6 +199,8 @@ export type InputFieldHintDescriptor<TText, TValue = InputOptionValue> = Readonl
   placeholder?: TText;
   /** Display label for an omitted value. */
   unsetLabel?: TText;
+  /** A stored number that reads as words in an empty field ("No limit"). An omitted value keeps its own meaning. */
+  emptyValue?: Readonly<{ value: number; label: string }>;
   widget: InputWidget;
   /** A `secret` field drawn as several lines; confidentiality still comes from the widget alone. */
   multiline?: true;
@@ -302,6 +306,9 @@ function validateInputHintField(
       path: ['options'],
       message: 'Static options are only valid for select or multiselect fields.',
     });
+  }
+  if (value.emptyValue !== undefined && widget !== 'number' && widget !== 'integer') {
+    context.addIssue({ code: 'custom', path: ['emptyValue'], message: 'emptyValue is only valid for number and integer fields.' });
   }
   if (value.multiline !== undefined && widget !== 'secret') {
     context.addIssue({
@@ -642,6 +649,7 @@ export function normalizeInputHintsText<TText>(
       ...(field.unsetLabel === undefined ? {} : { unsetLabel: resolveText(field.unsetLabel) }),
       widget: field.widget,
       ...(field.multiline === undefined ? {} : { multiline: field.multiline }),
+      ...(field.emptyValue === undefined ? {} : { emptyValue: field.emptyValue }),
       ...(field.inputType === undefined ? {} : { inputType: field.inputType }),
       ...(field.contextMode === undefined ? {} : { contextMode: field.contextMode }),
       ...(field.required === undefined ? {} : { required: field.required }),

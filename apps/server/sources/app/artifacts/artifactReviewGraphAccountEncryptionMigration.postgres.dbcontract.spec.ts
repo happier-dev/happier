@@ -196,7 +196,7 @@ it('keeps attached content out of Account conversion and commits the complete re
     const stale = structuredClone(directive);
     stale.items[0]!.reviewGraph!.expected.comments[0]!.stored.structural.bodyVersion += 1;
     expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: ownerId,
-        fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toEqual({ status: 'migration_incomplete' });
+        fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toMatchObject({ status: 'migration_incomplete' });
     const convert = async (tx: Parameters<typeof migrateArtifactAccountEncryptionInTx>[0]['tx']) => {
         expect(await migrateArtifactAccountEncryptionInTx({ tx, accountId: ownerId, fromMode: 'plain', toMode: 'e2ee', directive, targetRecipient }))
             .toEqual({ status: 'applied' });

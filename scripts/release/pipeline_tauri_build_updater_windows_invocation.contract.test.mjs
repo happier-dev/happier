@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   resolveTauriPrepareBuildInvocation,
   resolveTauriCliInvocation,
 } from '../pipeline/tauri/build-updater-artifacts.mjs';
 
-test('Windows Tauri updater build invokes native pnpm directly for preparation and tauri.cmd for builds', () => {
-  const absUiDir = path.join('D:\\', 'a', 'happier', 'happier', 'apps', 'ui');
-
+test('Windows Tauri updater build invokes native pnpm directly for preparation', () => {
   const prepare = resolveTauriPrepareBuildInvocation({
     platform: 'win32',
     nodeExecPath: 'C:\\node.exe',
@@ -20,9 +20,12 @@ test('Windows Tauri updater build invokes native pnpm directly for preparation a
     cmd: 'C:\\Program Files\\pnpm\\pnpm.exe',
     args: ['run', '--silent', 'tauri:prepare:build'],
   });
-
-  const tauri = resolveTauriCliInvocation({ platform: 'win32', absUiDir });
-  assert.equal(tauri.cmd, path.win32.join(absUiDir, 'node_modules', '.bin', 'tauri.cmd'));
-  assert.deepEqual(tauri.args, []);
 });
 
+test('the Tauri CLI that builds are started with is the installed one', () => {
+  const absUiDir = fileURLToPath(new URL('../../apps/ui', import.meta.url));
+  const tauri = resolveTauriCliInvocation(absUiDir);
+  assert.equal(tauri.cmd, process.execPath);
+  assert.ok(tauri.args[0].endsWith(path.join('@tauri-apps', 'cli', 'tauri.js')));
+  assert.ok(existsSync(tauri.args[0]), tauri.args[0]);
+});

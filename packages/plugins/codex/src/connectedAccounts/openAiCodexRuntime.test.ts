@@ -4,7 +4,14 @@ import type { ConnectedAccountRuntime as PluginConnectedAccountRuntime } from '@
 
 import type { AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import {
+  parseQualifiedConnectedAccountCredentialPlaintextV1,
+  projectQualifiedConnectedAccountCredentialPlaintextV1,
+} from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connectedServiceSchemas';
+
 import { activate } from '../activate.js';
+import { extractOpenAiAccountIdFromIdToken } from '../agent/auth/services/openai/cloud/oauth.js';
 import { createCodexUsageLimitRecoveryControl } from '../agent/runtime/controls.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
@@ -1166,7 +1173,7 @@ describe('OpenAI Codex Connected Account', () => {
     expect(request.mock.calls.filter(([{ method }]) => method === 'POST')).toEqual([]);
   });
 
-  it('allows the host to mint identity when OpenAI returns no stable account id', async () => {
+  it('uses the account ID learned during renewal for a sign-in without a stable account ID', async () => {
     const runtime = activateConnectedAccountRuntime();
     const mode = runtime.authentication.modes.oauth;
     if (!mode || mode.kind !== 'oauthAuthorizationCode') {
@@ -1208,5 +1215,32 @@ describe('OpenAI Codex Connected Account', () => {
       scopes: ['openid', 'profile', 'email', 'offline_access'],
     });
     expect(attempted.values.get('providerAccountId')).toBe('');
+
+    const { account: ref } = materializationContext(attempted.store);
+    const authenticationModeId = 'oauth';
+    const stored = ConnectedServiceCredentialRecordV1Schema.parse(projectQualifiedConnectedAccountCredentialPlaintextV1({
+      ref, authenticationModeId, now: 1, payload: { v: 1, values: Object.fromEntries(attempted.values) },
+    }));
+    if (stored.kind !== 'oauth') throw new Error('Expected OAuth compatibility record');
+    expect(stored.oauth.providerAccountId).toBeNull();
+
+    // cli-v0.2.29 scheduled renewal learns the account ID and retains the stored raw bag.
+    const renewedIdToken = jwt({ chatgpt_account_id: 'renewed-account' });
+    const renewed = ConnectedServiceCredentialRecordV1Schema.parse({
+      ...stored, updatedAt: 2,
+      oauth: { ...stored.oauth, accessToken: 'renewed-access', refreshToken: 'renewed-refresh',
+        idToken: renewedIdToken, providerAccountId: extractOpenAiAccountIdFromIdToken(renewedIdToken) },
+    });
+    const payload = parseQualifiedConnectedAccountCredentialPlaintextV1({
+      ref, authenticationModeId, plaintext: renewed,
+    });
+    const { store } = credentialStore(new Map(Object.entries(payload.values)));
+    await expect(runtime.materialize({
+      kind: 'httpHeaders', origin: 'https://codex-cloud-backend.chatgpt.com',
+      headerNames: ['authorization', 'chatgpt-account-id'],
+    }, materializationContext(store))).resolves.toMatchObject({
+      kind: 'httpHeaders',
+      headers: { Authorization: 'Bearer renewed-access', 'ChatGPT-Account-Id': 'renewed-account' },
+    });
   });
 });

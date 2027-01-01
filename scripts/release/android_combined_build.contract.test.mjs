@@ -10,9 +10,9 @@ const workflow = (name) => YAML.parse(fs.readFileSync(new URL(`../../.github/wor
 
 test('APK ABI splits select arm64 without changing the AAB native architecture property', async (t) => {
   const previous = process.env.HAPPIER_ANDROID_APK_ARCHS;
-  const previousBuild = process.env.HAPPIER_ANDROID_BUILD_ARCHS;
-  delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
-  t.after(() => { if (previousBuild === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS; else process.env.HAPPIER_ANDROID_BUILD_ARCHS = previousBuild; });
+  const previousBuild = process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
+  delete process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
+  t.after(() => { if (previousBuild === undefined) delete process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures; else process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures = previousBuild; });
   t.after(() => { if (previous === undefined) delete process.env.HAPPIER_ANDROID_APK_ARCHS; else process.env.HAPPIER_ANDROID_APK_ARCHS = previous; });
   const applyMod = async (contents, architectures) => {
     process.env.HAPPIER_ANDROID_APK_ARCHS = architectures;

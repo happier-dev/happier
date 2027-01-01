@@ -55,7 +55,7 @@ describe('external Resource Action composition', () => {
             plugins: [source, consumer].map(plugin => ({ manifest: plugin.manifest,
                 files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) })),
             runtimeOptions: { scopedActionRuntime: { credentials: { token: 'fixture-standalone-observer-token', encryption: null },
-                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }) } },
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }) } },
             async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
                 loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
             })); },
@@ -243,7 +243,7 @@ describe('external Resource Action composition', () => {
                 files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) })),
             runtimeOptions: { connectedAccounts: credentialOwner,
                 scopedActionRuntime: { credentials: { token: 'fixture-credential-observer-token', encryption: null },
-                    actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }) },
+                    actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }) },
             },
             async resolveContributes(happyHomeDir) { return createResolvedContributionRegistry(projectLoadedPluginContributes({
                 loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
@@ -443,7 +443,7 @@ describe('external Resource Action composition', () => {
                 files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) })),
             runtimeOptions: {
                 scopedActionRuntime: { credentials: { token: 'fixture-resource-observer-token', encryption: null },
-                    actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }) },
+                    actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }) },
                 resolveCurrentMachineId: () => 'resource-machine',
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_resource_fixture', machineId: 'resource-machine' }),
             },

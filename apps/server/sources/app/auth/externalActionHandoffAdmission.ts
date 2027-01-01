@@ -123,7 +123,7 @@ export async function readAdmittedExternalActionHandoffPeerInTx(
     machineId: string,
 ) {
     const row = await reader.machine.findUnique({ where: { id: machineId }, select: { ...ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT,
-        installationPublicKey: true, installationXWingPublicKey: true, installationXWingKeySignature: true, installationBinding: true } }).then(decodeMachineStoredContent);
+        installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true } }).then(decodeMachineStoredContent);
     const machine = projectAdmittedExternalActionHandoffMachineFromRow(row, binding, machineId);
     return machine && row ? { machine, installation: row } : null;
 }
@@ -131,10 +131,10 @@ export async function readAdmittedExternalActionHandoffPeerInTx(
 /** The TARGET as its workspace capture preflight carries it: Home's one admission and the requester's custody class. */
 export function projectExternalActionHandoffWorkspaceTargetAdmission(
     machine: Extract<MachineAdmission, { kind: 'admitted' }>,
-    installation: Parameters<typeof projectMachineInstallationRecipient>[0] & Readonly<{ installationPublicKey: Uint8Array | null }>,
+    installation: Parameters<typeof projectMachineInstallationRecipient>[0] & Readonly<{ installationMlDsa65PublicKey: Uint8Array | null }>,
     accessClass: MachineAccessClassV1,
 ): ExternalActionHandoffWorkspaceTargetAdmissionV1 | undefined {
-    if (!installation.installationPublicKey) return undefined;
+    if (!installation.installationMlDsa65PublicKey) return undefined;
     const { actorAccountId, custodianAccountId, machineId, installationId, role, encryptionMode, admittedTeamIds } = machine;
     const installationRecipient = projectMachineInstallationRecipient(installation);
     return {
@@ -144,7 +144,7 @@ export function projectExternalActionHandoffWorkspaceTargetAdmission(
         ownership: actorAccountId === custodianAccountId ? 'owned' : 'foreign',
         accessClass,
         destinationInstallation: { machineId, installationId,
-            installationPublicKey: encodeProtocolBase64(installation.installationPublicKey, 'base64url') },
+            installationMlDsa65PublicKey: encodeProtocolBase64(installation.installationMlDsa65PublicKey, 'base64url') },
         ...(installationRecipient ? { installationRecipient } : {}),
     };
 }

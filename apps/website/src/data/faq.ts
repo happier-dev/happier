@@ -176,7 +176,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'Is my code sent anywhere?',
         a: [
             'Your code stays on your computer. The agent reads and writes files locally; what syncs is the conversation and the session state needed to show you the same session on another device.',
-            'That sync is end-to-end encrypted by default: content is encrypted on your device and the server stores ciphertext it cannot read. Message ids, timestamps, device ids and session ids are metadata and are not encrypted. There is also an explicit plaintext mode for people who want server-readable content — it is opt-in, it is labelled, and it is not the default.',
+            'That sync is end-to-end encrypted by default: content is encrypted on your device and the server stores ciphertext it cannot read. Message ids, timestamps, device ids and session ids are metadata and are not encrypted. A Personal Home works differently: it stores your conversations unencrypted on your own computer, so search works there. On any other server, plaintext is opt-in and labelled.',
             '`happier home create` creates a Personal Home on your computer (or `--ssh user@host` on a trusted remote computer), so the Home data stays on infrastructure you control.',
         ],
     },
@@ -335,7 +335,7 @@ export const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         id: 'workComputer',
         q: 'Can I use it on a work computer?',
         a: [
-            'Technically, easily: it is public source you can read before you run it, session content is end-to-end encrypted by default, and you can create a Personal Home inside your own network with `happier home create`. That covers much of what a security review asks.',
+            'Technically, easily: it is public source you can read before you run it, and session content is end-to-end encrypted by default with Happier Cloud or your own relay. Or keep it inside your own network: `happier home create` creates a Personal Home, which stores it unencrypted on your own computer. That covers much of what a security review asks.',
             'Organisationally, ask first. Your employer may have rules about what runs on the endpoint, and your provider agreement may have rules about connecting a work account to third-party tooling. Neither of those is a question a marketing page can answer for you — check them before you connect a work account, not after.',
         ],
     },

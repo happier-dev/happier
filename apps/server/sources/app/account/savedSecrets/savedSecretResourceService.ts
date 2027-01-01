@@ -22,7 +22,7 @@ import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import type { SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { CloudSessionBrokerCredentialTransferV1, SavedSecretBackupRekeyRequiredV1, SavedSecretGrantAutomationScopeInputV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountSettingsUpgradeInputV1 } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { hostedProviderForSecretPurpose, readHostedSocialGrantFreshness } from '@happier-dev/plugins-social/scheduled-posts';
 import { standaloneSocialGrantBelongsTo } from '@/app/growth/standaloneSocialGrant';
@@ -60,6 +60,8 @@ import { NotificationChannelCatalogMutationV1Schema, readLegacyNotificationChann
     type NotificationChannelCatalogMutationV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { readNotificationChannelCatalogInTx, mutateNotificationChannelCatalogInTx, validateNotificationChannelReferenceCensusInTx } from '@/app/account/notifications/channelRows';
 import type { Prisma } from "@prisma/client";
+import { computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
+import { verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -82,7 +84,7 @@ import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/ap
 import { readConfiguredAgentCatalogRowInTx, mutateConfiguredAgentCatalogRowInTx, transferConfiguredAgentCatalogSourceInTx } from '@/app/account/agents/configuredAgentRows';
 import { readProviderConnectionsRowInTx, mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { readConnectedAccountCatalogRowInTx, mutateConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedAccountSourceIdentityInTx, type QualifiedCredentialUpdateMutationParams } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -803,9 +805,12 @@ export type SavedSecretResourceServiceError =
     | "team_authentication_required"
     | "team_authentication_unavailable";
 
+export type SavedSecretResourceFailureDetails = Readonly<{ reason: 'saved_secret_requires_encryption' }>;
+
 export type SavedSecretResourceServiceResult<T, Error extends SavedSecretResourceServiceError = SavedSecretResourceServiceError> =
     | Readonly<{ ok: true; value: T }>
-    | Readonly<{ ok: false; error: Error }>;
+    | Readonly<{ ok: false; error: Error; details?: Error extends 'broker_operation_unavailable'
+        ? SavedSecretResourceFailureDetails : never }>;
 
 export type SavedSecretResourceDeleteResult =
     | SavedSecretResourceServiceResult<{ resourceId: string; brokerWithdrawalReceipt?: BrokerWithdrawalReceiptV1 }>
@@ -1152,7 +1157,7 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
         const { selections, cloudSelection, selection } = await readOwnedHomeCloudCredentialConsentInTx(tx, lookup,
             input.brokerCredentialRevision === undefined ? undefined : { credentialRevision: input.brokerCredentialRevision });
         const cloudSessionEmail = input.cloudSessionEmailEndpointId === undefined ? undefined
-            : await isCloudSessionEmailBrokerConfigured()
+            : isHappierCloudCredentialDeployment() || input.brokerCredentialRevision !== undefined
                 ? { kind: 'unsupported' as const }
                 : { kind: 'available' as const, endpoint: selection?.emailEndpoints?.[input.cloudSessionEmailEndpointId] };
         return {
@@ -1223,11 +1228,6 @@ function readHomeCloudCredentialCopy(content: SavedSecretResourceStoredContentV1
 
 function readHomeCloudEmailEndpoints(content: SavedSecretResourceStoredContentV1 | null | undefined) {
     return content?.t === 'plain' && content.v.v === 3 ? content.v.cloudSessionEmailEndpoints : undefined;
-}
-
-async function isCloudSessionEmailBrokerConfigured() {
-    const { readPrivateDeploymentBrokerOrigin } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
-    return readPrivateDeploymentBrokerOrigin() !== undefined;
 }
 
 function redactHomeCloudCredential(content: SavedSecretResourceStoredContentV1 | null): SavedSecretResourceStoredContentV1 | null {
@@ -1948,6 +1948,14 @@ function readBrokerHostedDeploymentEntryDigest(row: Readonly<{ id: string; encry
         ? content.broker.entryDigest : undefined;
 }
 
+export async function listHostedDeploymentBrokerSavedSecretPinsInTx(tx: Tx, ownerAccountId: string) {
+    const rows = await tx.savedSecretResource.findMany({
+        where: { ownerAccountId }, select: { id: true, revision: true, encryptionMode: true, storedContent: true },
+    });
+    return rows.flatMap(row => readBrokerHostedDeploymentEntryDigest(row)
+        ? [{ resourceId: row.id, resourceRevision: row.revision }] : []);
+}
+
 function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
 ) {
@@ -1955,6 +1963,43 @@ function readHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: strin
         where: { id: pin.resourceId, ownerAccountId: requesterAccountId, revision: pin.resourceRevision },
         select: { id: true, encryptionMode: true, storedContent: true },
     });
+}
+
+export type HostedDeploymentBrokerSavedSecretPin = Readonly<{
+    entryDigest: string;
+    plainOwner: { signingPublicKey: string; brokerId: string; homeId: string } | null;
+}>;
+
+type HostedDeploymentBrokerSavedSecretRequest = Readonly<{
+    accountId: string; resourceId: string; resourceRevision: number;
+}>;
+
+/** Resolve exact Broker-held deployment pins without opening any key. */
+export async function readHostedDeploymentBrokerSavedSecretPinsInTx(
+    tx: Tx, requests: readonly HostedDeploymentBrokerSavedSecretRequest[],
+): Promise<readonly (HostedDeploymentBrokerSavedSecretPin | null)[]> {
+    const ids = [...new Set(requests.map(request => request.resourceId))];
+    const rows = new Map<string, Prisma.SavedSecretResourceGetPayload<{ select: typeof ownDeploymentSavedSecretSelect }>>();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 0 })) {
+        for (const row of await tx.savedSecretResource.findMany({
+            where: { id: { in: [...chunk] } }, select: ownDeploymentSavedSecretSelect,
+        })) rows.set(row.id, row);
+    }
+    return Promise.all(requests.map(async request => {
+        const row = rows.get(request.resourceId);
+        if (!row || row.revision !== request.resourceRevision || row.ownerAccountId !== request.accountId) return null;
+        const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
+        if (!entryDigest) return null;
+        if (row.encryptionMode === 'e2ee') return { entryDigest, plainOwner: null };
+        const content = readStoredContent(row.id, row.storedContent);
+        const signed = content?.t === 'plain' && content.v.v === 4 ? content.v.brokerEntry?.signedEntry : null;
+        if (!signed) return null;
+        const { entry, signature } = signed;
+        if (entry.accountId !== row.ownerAccountId || !('savedSecret' in entry.ref) || entry.ref.savedSecret !== row.id
+            || entry.ref.revision !== row.revision || computeBrokerEntryDigestV1(entry) !== entryDigest
+            || !await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
+        return { entryDigest, plainOwner: { signingPublicKey: entry.ownerSigningPublicKey, brokerId: entry.brokerId, homeId: entry.homeId } };
+    }));
 }
 
 type HostedDeploymentBrokerOwnerRefusal = Readonly<{ ok: false; error: 'broker_credential_owner_required' }>;
@@ -2497,11 +2542,21 @@ function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
         ? content.v.hostedWorkerConsents ?? [] : [];
 }
 
-function refusesHomeReadableSavedSecret(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv): boolean {
+function savedSecretRequiresEncryptionRefusal(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv):
+    SavedSecretResourceFailureDetails | undefined {
     const homeReadable = content.t === 'encrypted' ? Boolean(content.homeCopy)
         : content.v.v === 1 || (content.v.v === 3 && Boolean(content.v.cloudSessionCredential));
-    return homeReadable && isHappierCloudCredentialDeployment(env);
+    return homeReadable && isHappierCloudCredentialDeployment(env)
+        ? { reason: 'saved_secret_requires_encryption' } : undefined;
 }
+
+function refusesHomeReadableSavedSecret(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv): boolean {
+    return savedSecretRequiresEncryptionRefusal(content, env) !== undefined;
+}
+
+type SavedSecretWriteRefusal = SavedSecretResourceServiceError | Readonly<{
+    error: 'broker_operation_unavailable'; details: SavedSecretResourceFailureDetails;
+}>;
 
 async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -2512,7 +2567,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     hasOtherAudience: boolean;
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
-}>, previous?: SavedSecretResourceStoredContentV1 | null, validateOnly?: true): Promise<SavedSecretResourceServiceError | null> {
+}>, previous?: SavedSecretResourceStoredContentV1 | null, validateOnly?: true): Promise<SavedSecretWriteRefusal | null> {
     const next = input.storedContent;
     if (next.broker && previous?.broker && next.broker.entryDigest === previous.broker.entryDigest
         && next.broker.purpose !== previous.broker.purpose) return 'invalid_resource';
@@ -2550,7 +2605,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         }
         const changed = Object.entries(email).filter(([id, pair]) => !sameCloudRef || !sameStrictJsonValue(pair, previousEmail?.[id]));
         if (changed.length > 0) {
-            const refusal = await admitHomeCloudEmailEndpointChangesInTx(tx, { accountId: input.accountId, ref, changed });
+            const refusal = await admitHomeCloudEmailEndpointChangesInTx(tx, { accountId: input.accountId, ref, changed, env: input.env });
             if (refusal) return refusal;
         }
     }
@@ -2567,7 +2622,10 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });
         if (copy.credentialRevision !== revision) return 'resource_changed';
     }
-    if (refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
+    if (previous !== undefined) {
+        const refusal = savedSecretRequiresEncryptionRefusal(next, input.env);
+        if (refusal) return { error: 'broker_operation_unavailable', details: refusal };
+    }
     if (ref && !sameCloudRef) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
@@ -2594,13 +2652,14 @@ async function admitHomeCloudEmailEndpointChangesInTx(tx: Tx, input: Readonly<{
     accountId: string;
     ref: QualifiedConnectedAccountRef;
     changed: ReadonlyArray<readonly [string, HomeCloudSessionEmailEndpointV1]>;
+    env?: NodeJS.ProcessEnv;
 }>) {
     const { accountId, ref, changed } = input;
     if (ref.service.pluginId !== EMAIL_CHANNEL_PLUGIN_ID || ref.service.localId !== IMAP_SMTP_CONNECTED_ACCOUNT_ID
         || changed.some(([, pair]) => normalizeEmailAddress(pair.mailbox) !== pair.mailbox
             || normalizeEmailAddress(pair.receivingAddress) !== pair.receivingAddress)) return 'invalid_resource' as const;
     const custody = await readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId, ref });
-    if (!custody || custody.secretLocation === 'broker' || await isCloudSessionEmailBrokerConfigured()) return 'invalid_resource' as const;
+    if (!custody || custody.secretLocation === 'broker' || isHappierCloudCredentialDeployment(input.env)) return 'invalid_resource' as const;
     for (const ids of portableQueryChunks({ values: changed.map(([id]) => id), bindingsPerValue: 1, fixedBindings: 7 })) {
         const count = await tx.pluginWebhookEndpoint.count({ where: {
             id: { in: [...ids] }, accountId, pluginId: EMAIL_CHANNEL_PLUGIN_ID, webhookContributionId: EMAIL_RESEND_WEBHOOK_ID,
@@ -2637,14 +2696,19 @@ function savedSecretResourceDisplayName(content: SavedSecretResourceStoredConten
 }
 
 function savedSecretResourceCreateData(input: CreateSavedSecretResourceInput) {
+    const refusal = savedSecretRequiresEncryptionRefusal(input.storedContent, input.env);
+    if (refusal) return { ok: false, error: 'broker_operation_unavailable', details: refusal } as const;
     return {
-        id: input.resourceId,
-        ownerAccountId: input.accountId,
-        displayName: savedSecretResourceDisplayName(input.storedContent),
-        kind: input.kind,
-        encryptionMode: input.encryptionMode,
-        storedContent: storeContent(input.resourceId, input.storedContent),
-    };
+        ok: true,
+        value: {
+            id: input.resourceId,
+            ownerAccountId: input.accountId,
+            displayName: savedSecretResourceDisplayName(input.storedContent),
+            kind: input.kind,
+            encryptionMode: input.encryptionMode,
+            storedContent: storeContent(input.resourceId, input.storedContent),
+        },
+    } as const;
 }
 
 const savedSecretResourceCreateReceiptSelect = {
@@ -2705,6 +2769,35 @@ export async function createSavedSecretResourceInTx(
     return { ok: true, value: { resourceId, revision } };
 }
 
+/** The owner's first Allow commits only with this exact Connected Account's Broker reference. */
+export async function createHomeCloudConsentWithBrokerCredentialInTx(
+    tx: Tx,
+    input: CreateSavedSecretResourceInput,
+    credential: CloudSessionBrokerCredentialTransferV1,
+): ReturnType<typeof createSavedSecretResourceInTx> {
+    if (input.homeCloudCredentialConsentByOwner !== true) return { ok: false, error: 'forbidden' };
+    const ref = readHomeCloudConsentRef(input.storedContent);
+    if (!ref || !sameQualifiedConnectedAccountRef(ref, credential.ref) || readHomeCloudCredentialCopy(input.storedContent)
+        || hostedWorkerConsents(input.storedContent).length !== 1
+        || input.accountGrants?.length || input.teamGrants?.length || input.groupGrants?.length) {
+        return { ok: false, error: 'invalid_resource' };
+    }
+    const transfer: QualifiedCredentialUpdateMutationParams = {
+        ...credential, accountId: input.accountId, transferToBroker: true, directExportContract: null, savedSecretResourceIds: [],
+    };
+    const written = await mutateQualifiedConnectedServiceCredentialInTx(tx, transfer);
+    if (written.status !== 'written') {
+        return { ok: false, error: written.status === 'superseded' || written.status === 'revision_required'
+            ? 'resource_changed' : written.status === 'storage_mode_mismatch' ? 'account_mode_mismatch' : 'broker_operation_unavailable' };
+    }
+    const consent = await createSavedSecretResourceInTx(tx, input);
+    if (!consent.ok) throw new SavedSecretResourceTransactionAbort(consent.error);
+    await recordConnectedServiceAccountProfileChange({
+        tx, accountId: input.accountId, service: ref.service, reason: 'credential-replace',
+    });
+    return consent;
+}
+
 async function writeSavedSecretResourceInTx(
     tx: Tx,
     input: CreateSavedSecretResourceInput,
@@ -2741,10 +2834,14 @@ async function writeSavedSecretResourceInTx(
         if (consents.length === 0 || consents.some(grant => !isHostedWorkerConsentAllowedOnE2eeAccount(grant, linkedLogin))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
+    const createData = savedSecretResourceCreateData(input);
+    if (!createData.ok) return createData;
     const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
         ...input, ownerMode: owner.encryptionMode, hasOtherAudience: Boolean(recipients.length || teams.length || groups.length),
     });
-    if (consentRefusal) return { ok: false, error: consentRefusal };
+    if (consentRefusal) return typeof consentRefusal === 'string'
+        ? { ok: false, error: consentRefusal }
+        : { ok: false, ...consentRefusal };
     const envelopeRecipients = [...new Set(
         requestedEnvelopes.map((envelope) => envelope.recipientAccountId),
     )];
@@ -2780,7 +2877,7 @@ async function writeSavedSecretResourceInTx(
     }
     const resource = await tx.savedSecretResource.create({
         data: {
-            ...savedSecretResourceCreateData(input),
+            ...createData.value,
             accountGrants: recipients.length ? { create: recipients.map((accountId) => ({ accountId, createdByAccountId: input.accountId })) } : undefined,
             teamGrants: teams.length ? { create: teams.map((teamId) => ({ teamId, createdByAccountId: input.accountId })) } : undefined,
             groupGrants: groups.length ? { create: groups.map((teamGroupId) => ({ teamGroupId, createdByAccountId: input.accountId })) } : undefined,
@@ -3286,7 +3383,9 @@ async function readSavedSecretUpdateInTx(
         const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, {
             ...input, storedContent, ownerMode: accountMode, hasOtherAudience: authorizedAccountIds.some(id => id !== input.accountId),
         }, previousContent, validateOnly);
-        if (consentRefusal) return { ok: false as const, error: consentRefusal };
+        if (consentRefusal) return typeof consentRefusal === 'string'
+            ? { ok: false as const, error: consentRefusal }
+            : { ok: false as const, ...consentRefusal };
     }
     return { ok: true as const, value: { nextMode, converting, pureCloudWithdrawal, previousCopy, accountMode,
         storedContent, envelopes, authorizedAccountIds, endingBrokerDigest } };
@@ -4177,7 +4276,12 @@ async function settleOwnerOnlySavedSecretPromotionInTx(tx: Tx, accountId: string
         }
     }
     for (const chunk of portableQueryChunks({ values: missing, bindingsPerValue: 9, fixedBindings: 0 })) {
-        await tx.savedSecretResource.createMany({ data: chunk.map(savedSecretResourceCreateData) });
+        const data = chunk.map(resource => {
+            const row = savedSecretResourceCreateData(resource);
+            if (!row.ok) throw new SavedSecretResourceTransactionAbort(row.error);
+            return row.value;
+        });
+        await tx.savedSecretResource.createMany({ data });
     }
     for (const chunk of portableQueryChunks({ values: envelopes, bindingsPerValue: 6, fixedBindings: 0 })) {
         await tx.savedSecretResourceKeyEnvelope.createMany({ data: [...chunk] });

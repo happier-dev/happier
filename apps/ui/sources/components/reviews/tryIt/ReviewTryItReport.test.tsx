@@ -5,7 +5,7 @@ import type { BulkTransferFileDestination } from '@/sync/domains/transfers/runti
 import type { ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { buildReviewTryItReportFixture, buildReviewTryItRetriedFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import { buildReviewBeforeAfterFixture, buildReviewTryItReportFixture, buildReviewTryItRetriedFixture, REVIEW_COMPARISON_FIXTURE } from '@/dev/testkit/fixtures/reviewTryIt';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { Modal } from '@/modal';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
@@ -41,6 +41,12 @@ vi.mock('expo-video', async () => {
     }, [uri]),
   };
 });
+// Reading one frame is the decoder's too: its address names the clip and the moment.
+vi.mock('@/components/workspaces/files/file/videoFrameAccess', async importOriginal => ({
+  ...await importOriginal<typeof import('@/components/workspaces/files/file/videoFrameAccess')>(),
+  withVideoFrameSource: async (uri: string, read: (controls: unknown) => Promise<unknown>) => read({
+    readFrame: async ({ timeSeconds, width = 1440 }: { timeSeconds: number; width?: number }) => ({ uri: `frame:${uri}@${timeSeconds}`, width, height: width * 0.625, timeSeconds }) }),
+}));
 // Home serves the tester's transcript; the Machine supplies the bytes for its referenced file.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority', () => ({
   readSessionSnapshotForAuthority: async () => ({ session: { encryptionMode: 'plain', metadata: { machineId: 'tester-machine', path: '/test' } } }),
@@ -73,8 +79,9 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal
 }));
 
 const { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } = await import('@/components/ui/layout/PagePinnedBarSlot');
+const { ReviewTryItAdded } = await import('./ReviewTryItAdded');
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
-const { projectTryItExpectations } = await import('./tryItReport');
+const { projectTryItExpectations, projectTryItRound } = await import('./tryItReport');
 type Props = React.ComponentProps<typeof ReviewTryItReport>;
 
 const lifetime = { scope: { serverId: 'home', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as unknown as ServerAccountScopeLifetime;
@@ -87,6 +94,34 @@ const props = (testers: Props['testers'], overrides: Partial<Props> = {}): Props
 const layout = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
   await act(async () => { screen.findHostByTestId('review-try-it:stage')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 590, height: 369 } } }); });
 };
+type Compare = NonNullable<Props['compare']>;
+type BeforeAfter = ReturnType<typeof buildReviewBeforeAfterFixture>;
+const beforeAfter = (missing: NonNullable<Parameters<typeof buildReviewBeforeAfterFixture>[1]>['missing'] = {}, state: NonNullable<Parameters<typeof buildReviewBeforeAfterFixture>[1]>['state'] = 'succeeded') =>
+  buildReviewBeforeAfterFixture(buildReviewTryItReportFixture(), { missing, state });
+const compareWith = (read: () => BeforeAfter, start: Compare['start'] = null): Compare => ({
+  read: vi.fn(async () => ({ ok: true as const, value: read() })), start, readFilm: vi.fn(async () => new Uint8Array(16)) });
+const compared = (report = buildReviewTryItReportFixture()): ReviewTryItReportV1 => ({ ...report, comparison: REVIEW_COMPARISON_FIXTURE });
+/** The report with whatever it opens over itself. */
+async function renderWithBigView(report: Props, wrap = (page: React.ReactElement) => page) {
+  const shown = new Map<string, { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> }>();
+  let redraw = () => {};
+  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown.set('big', config as never); redraw(); return 'big'; });
+  const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => { shown.delete('big'); redraw(); });
+  function Page() {
+    const [, draw] = React.useReducer((count: number) => count + 1, 0);
+    redraw = draw;
+    const big = shown.get('big');
+    return <><ReviewTryItReport {...report} />{big ? <big.component {...big.props} onClose={() => {}} /> : null}</>;
+  }
+  const screen = await renderScreen(wrap(<Page />));
+  return { screen, dispose: () => { show.mockRestore(); hide.mockRestore(); } };
+}
+const pictureOf = (screen: Awaited<ReturnType<typeof renderScreen>>, side: 'before' | 'after') =>
+  screen.findAll(node => node.props.testID === `image-compare-${side}` && typeof node.props.uri === 'string').at(-1)?.props.uri as string | undefined;
+/** The places of both pictures get their width. */
+const layoutCompared = (screen: Awaited<ReturnType<typeof renderScreen>>) => act(async () => {
+  for (const node of screen.findAll(item => typeof item.type === 'string' && item.props.testID === 'review-try-it:compare-stage')) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 506, height: 316 } } });
+});
 const isSelected = (screen: Awaited<ReturnType<typeof renderScreen>>, step: string) => {
   const host = screen.findHostByTestId(`review-try-it:step:${step}`);
   return host?.props['aria-current'] === true || host?.props['aria-current'] === 'true';
@@ -137,6 +172,63 @@ it('plays a pressed step from just before it, and only stands there with reduced
   expect(video.time).toBe(70);
 });
 
+/** Each line of the grid as it's read out: a result's name, or that the size was left out. */
+const readGrid = (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+  const grid = screen.findHostByTestId('review-try-it:grid')!;
+  const hosts = (role: string, within = grid) => within.findAll(node => typeof node.type === 'string' && node.props.role === role);
+  return { sizes: hosts('columnheader').length, lines: hosts('row').slice(1).map(row => hosts('cell', row)
+    .map(cell => cell.findAll(node => typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string').at(-1)?.props.accessibilityLabel
+      ?? cell.findAll(node => typeof node.type === 'string' && typeof node.props['aria-label'] === 'string').at(-1)?.props['aria-label'])) };
+};
+
+it('shows what each size did with each expectation, and reads no recording for it', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ sizes: true }))])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(video.uris).toHaveLength(1));
+  await screen.pressByTestIdAsync('review-try-it:view:grid');
+  const files = video.files.length;
+  expect(screen.findHostByTestId('review-try-it:stage')).toBeNull();
+  const { lines, sizes } = readGrid(screen);
+  expect(sizes).toBe(3);
+  expect(lines).toContainEqual(['Passed, Nothing is cut off at this size, Desktop, at 2:40', 'Failed, Nothing is cut off at this size, Tablet, at 2:37', 'Passed, Nothing is cut off at this size, Phone, at 2:39']);
+  const deletes = lines.find(line => line.at(-1)?.startsWith('Not tried'))!;
+  expect(deletes).toHaveLength(3);
+  expect(deletes[0]).toMatch(/^Passed, .+, Desktop, at /);
+  expect(lines).toHaveLength(4);
+  expect(video.files).toHaveLength(files);
+});
+
+it('plays a pressed result on its own size', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ sizes: true }))])} />);
+  await layout(screen);
+  await screen.pressByTestIdAsync('review-try-it:view:grid');
+  await screen.pressByTestIdAsync('review-try-it:grid:fits:phone');
+  expect(screen.findHostByTestId('review-try-it:grid')).toBeNull();
+  await layout(screen);
+  await vi.waitFor(() => expect(video.playing).toBe(true));
+  expect(video.files.at(-1)).toBe('.happier/uploads/recording-1-phone.mp4');
+  expect(video.time).toBe(157);
+  expect(isSelected(screen, 'fits-2')).toBe(true);
+});
+
+it('keeps to what the chosen size tried', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ sizes: true }))])} />);
+  await layout(screen);
+  const deletion = buildReviewTryItReportFixture({ sizes: true }).scenarios.find(item => item.scenarioId === 'delete')!.title;
+  await screen.pressByTestIdAsync('review-try-it:target:desktop');
+  expect(screen.getTextContent()).toContain(deletion);
+  await screen.pressByTestIdAsync('review-try-it:target:phone');
+  expect(screen.getTextContent()).not.toContain(deletion);
+});
+
+it('has neither a grid nor sizes to choose for a try at one size', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())])} />);
+  await layout(screen);
+  expect(screen.findHostByTestId('review-try-it:view:grid')).toBeNull();
+  expect(screen.findHostByTestId('review-try-it:target:desktop')).toBeNull();
+  expect(screen.findHostByTestId('review-try-it:grid')).toBeNull();
+});
+
 it('keeps two testers’ results and recordings apart, and says that they disagree', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([
     tester('qa', 'QA', buildReviewTryItReportFixture({ recordingId: 'first' })),
@@ -180,6 +272,35 @@ it('shows every result without a recording, and never a player', async () => {
   expect(video.mounts).toBe(0);
 });
 
+it.each([
+  ['media_persistence_failed', () => t('workflowSuites.recording.notSaved')],
+  ['retention_limit', () => t('workflowSuites.recording.noStorage')],
+  ['capture_failed', () => t('workflowSuites.recording.couldNotRecord')],
+  ['session_closed', () => t('workflowSuites.recording.cutShort')],
+  ['policy_revoked', () => `${t('reviewWalkthrough.detail.tryIt.noRecording')} · ${t('browserRecording.status.stoppedForPrivacy')}`],
+  ['user_discarded', () => t('reviewWalkthrough.detail.tryIt.noRecording')],
+  [undefined, () => t('reviewWalkthrough.detail.tryIt.noRecording')],
+] as const)('says why there is nothing to play (%s)', async (outcomeReason, words) => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'unavailable', outcomeReason }))])} />);
+  expect(screen.getTextContent(screen.findHostByTestId('review-try-it:no-recording')!)).toBe(words());
+  await screen.unmount();
+});
+
+it.each([
+  ['session_closed', () => t('browserRecording.status.endedWithSource')],
+  ['policy_revoked', () => t('browserRecording.status.stoppedForPrivacy')],
+  [undefined, (): string => ''],
+] as const)('says why a recording stops early, at a step past its end and at one it shows (%s)', async (outcomeReason, words) => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial', outcomeReason }))])} />);
+  await layout(screen);
+  const line = () => screen.getTextContent(screen.findHostByTestId('review-try-it:partial-recording')!);
+  const stops = t('reviewWalkthrough.detail.tryIt.partialRecording', { time: '1:12' });
+  expect(line()).toBe(`${stops} ${words()}`.trim());
+  await screen.pressByTestIdAsync('review-try-it:step:rename-1');
+  expect(line()).toBe(`${stops} ${words()}`.trim());
+  await screen.unmount();
+});
+
 it('stands at the end of a recording that stopped before the step, not at its start', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'partial' }))])} />);
   await layout(screen);
@@ -193,8 +314,8 @@ it('stands at the end of a recording that stopped before the step, not at its st
 });
 
 it('grows into a big view that has the recording at the same moment, and gives it back on closing', async () => {
-  let shown!: { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>; onDismissRequest: (reason: 'shared') => boolean };
-  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown = config as unknown as typeof shown; return 'big'; });
+  let shown!: Parameters<typeof Modal.show>[0];
+  const show = vi.spyOn(Modal, 'show').mockImplementation(config => { shown = config; return 'big'; });
   const hide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
   setReducedMotionPreferenceOverride(true);
   try {
@@ -221,7 +342,7 @@ it('grows into a big view that has the recording at the same moment, and gives i
     await act(async () => { inBig.props.onPress(); });
     expect(isSelected(screen, 'rename-2')).toBe(true);
     // Escape is the big view's own way back, never the page's.
-    expect(shown.onDismissRequest('shared')).toBe(false);
+    expect(shown.onDismissRequest?.('shared')).toBe(false);
     expect(report.onClose).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(hide).toHaveBeenCalledWith('big'));
   } finally { show.mockRestore(); hide.mockRestore(); }
@@ -442,6 +563,24 @@ it('offers to keep everything once nothing is left to decide, and not before', a
   await broke.unmount();
 });
 
+it('offers to keep how the app was tried once everything worked, and says why somebody can not', async () => {
+  const open = vi.fn();
+  const howToTry = { app: 'Ledger', folder: '.agents/skills/try-ledger', reason: null, open };
+  const passed = [tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'passed' }))];
+  const worked = await renderScreen(<ReviewTryItReport {...props(passed, { howToTry })} />);
+  expect(worked.getTextContent()).toContain('.agents/skills/try-ledger');
+  await worked.pressByTestIdAsync('review-try-it:how-to-try:open');
+  expect(open).toHaveBeenCalledOnce();
+  await worked.unmount();
+  const refused = await renderScreen(<ReviewTryItReport {...props(passed, { howToTry: { ...howToTry, reason: 'MacBook Pro is offline', open: null } })} />);
+  expect(refused.getTextContent()).toContain('MacBook Pro is offline');
+  expect(refused.findHostByTestId('review-try-it:how-to-try:open')).toBeNull();
+  await refused.unmount();
+  const broke = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { howToTry })} />);
+  expect(broke.findHostByTestId('review-try-it:how-to-try')).toBeNull();
+  await broke.unmount();
+});
+
 const again = (overrides: Partial<NonNullable<Props['again']>> = {}): NonNullable<Props['again']> =>
   ({ round: 2, code: { commit: 'a5c09e2'.padEnd(40, '0') }, starting: false, start: vi.fn(async () => ({ ok: true as const })), ...overrides });
 
@@ -486,8 +625,64 @@ it('offers only everything when nothing failed, and nothing to a reader', async 
   expect(screen.findHostByTestId('review-try-it:again-panel')).toBeNull();
 });
 
+it.each([true, false])('offers Failed only for an unreached feature with existing steps: %s', async withSteps => {
+  const report = buildReviewTryItReportFixture({ story: 'passed' });
+  const offer = again();
+  const subject = { ...report, steps: withSteps ? report.steps : [],
+    scenarios: [...report.scenarios, { scenarioId: 'receipt', title: 'Print the receipt', reason: 'Shows the price' }] };
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', subject)], { again: offer })} />);
+  await screen.pressByTestIdAsync('review-try-it:again');
+  expect(screen.findHostByTestId('review-try-it:again:failed_only')).not.toBeNull();
+  expect(screen.getTextContent()).toContain('Print the receipt');
+  await screen.pressByTestIdAsync('review-try-it:again-start');
+  expect(offer.start).toHaveBeenCalledExactlyOnceWith('failed_only');
+});
+
 const ROUND_1 = { ordinal: 1, finishedAt: new Date(2026, 0, 5, 14, 20).getTime(), commit: '9c1e4b2',
   outcomes: [{ reviewerId: 'qa', tryIt: buildReviewTryItReportFixture() }] };
+
+const chosen = (story: 'features' | 'features_missed' | 'features_none', overrides: Partial<Props> = {}) => {
+  const testers = [tester('claude', 'Claude', buildReviewTryItReportFixture({ story }))];
+  return props(testers, { features: projectTryItRound(testers).features, ...overrides });
+};
+const featureOf = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => screen.findHostByTestId(`review-try-it:feature:${id}`);
+
+it('goes to a pressed feature’s first step in the recording', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...chosen('features')} />);
+  await layout(screen);
+  expect(isSelected(screen, 'export-2')).toBe(true);
+  await screen.pressByTestIdAsync('review-try-it:feature:filter');
+  expect(isSelected(screen, 'filter-1')).toBe(true);
+  expect(video.time).toBeLessThanOrEqual(12);
+  expect(screen.findHostByTestId('review-try-it:feature:export:came')).not.toBeNull();
+});
+
+it('keeps a feature it never reached in the row and in the list, with nothing to press', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...chosen('features_missed')} />);
+  expect(featureOf(screen, 'filter')?.props.role ?? featureOf(screen, 'filter')?.props.accessibilityRole).toBe('button');
+  for (const id of ['review-try-it:feature:find', 'review-try-it:untried:find']) {
+    const host = screen.findHostByTestId(id);
+    expect(host).not.toBeNull();
+    expect(host!.props.role ?? host!.props.accessibilityRole).toBeUndefined();
+    expect(host!.props.tabIndex).toBeUndefined();
+  }
+  expect(screen.findHostByTestId('review-try-it:feature:find:came')).not.toBeNull();
+});
+
+it('names every feature when it reached none, says why once, and has nothing to play or to keep', async () => {
+  const report = chosen('features_none', { onKeepTest: vi.fn(), onKeepAll: vi.fn() });
+  const screen = await renderScreen(<ReviewTryItReport {...report} />);
+  for (const id of ['filter', 'find', 'export']) expect(featureOf(screen, id)).not.toBeNull();
+  expect(screen.getTextContent().split(report.testers[0]!.report.notCovered[0]!)).toHaveLength(2);
+  for (const id of ['stage', 'step-panel', 'outline', 'keep-test', 'keep']) expect(screen.findHostByTestId(`review-try-it:${id}`)).toBeNull();
+});
+
+it('has no features where none were chosen', async () => {
+  const testers = [tester('qa', 'QA', buildReviewTryItReportFixture())];
+  const screen = await renderScreen(<ReviewTryItReport {...props(testers, { features: projectTryItRound(testers).features })} />);
+  expect(screen.findHostByTestId('review-try-it:outline')).not.toBeNull();
+  expect(screen.findHostByTestId('review-try-it:features')).toBeNull();
+});
 
 it('puts what this round tried first, and plays a kept result from its own round’s recording', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItRetriedFixture())],
@@ -566,4 +761,164 @@ it('keeps Try again on a phone: behind the decision’s menu, and as the bar its
     await screen.pressByTestIdAsync('review-try-it:again');
     expect(screen.findHostByTestId('review-try-it:again-panel')).not.toBeNull();
   } finally { device.mockRestore(); }
+});
+
+it('shows the step on screen before and after the change, and keeps "after" where a step couldn’t be repeated', async () => {
+  const compare = compareWith(() => beforeAfter({ 'rename-3': 'selector_not_found' }));
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare, code: { label: 'This session’s changes', commit: '9c1e4b2' } }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    // "Press Enter" is the eighth step tried: 7.5 s into the film, 2:04 into the recording.
+    await vi.waitFor(() => { expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/); expect(pictureOf(screen, 'after')).toMatch(/@124$/); });
+    expect(compare.readFilm).toHaveBeenCalledExactlyOnceWith('run-1', expect.objectContaining({ blobId: 'film-blob' }), expect.anything());
+    expect(screen.getTextContent()).toContain('localhost:5174');
+    expect(screen.getTextContent()).toContain('9c1e4b2');
+    expect(screen.getTextContent()).toContain('All 1,284 transactions. Both filter chips are gone.');
+    await screen.pressByTestIdAsync('review-try-it:step:rename-3');
+    await vi.waitFor(() => expect(pictureOf(screen, 'after')).toMatch(/@70$/));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.notFound'));
+    expect(screen.getTextContent().split(t('reviewWalkthrough.detail.tryIt.compare.notFound'))).toHaveLength(2);
+    // One film holds every step.
+    expect(compare.readFilm).toHaveBeenCalledOnce();
+    // Whoever only reads the Review looks at it and starts nothing.
+    expect(screen.findHostByTestId('review-try-it:compare-another')).toBeNull();
+  } finally { dispose(); }
+});
+
+it.each([
+  [{ met: false, observed: 'No saved filters' }, 'No saved filters'],
+  [{ met: true, observed: '' }, t('reviewWalkthrough.detail.tryIt.asExpected')],
+  [{ met: false, observed: '' }, null],
+] as const)('says under "before" what the same check found there: %j', async (beforeCheck, words) => {
+  const read = beforeAfter();
+  const steps = read.steps.map(item => item.address.stepId === 'rename-4' ? { ...item, beforeCheck } : item);
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare: compareWith(() => ({ ...read, steps })) }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/));
+    const said = screen.findHostByTestId('review-try-it:compare-before');
+    if (words === null) expect(said).toBeNull();
+    else expect(said?.props.children).toBe(words);
+  } finally { dispose(); }
+});
+
+it('offers a reader no comparison while there is none', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { compare: compareWith(() => beforeAfter()) })} />);
+  expect(screen.findHostByTestId('review-try-it')).not.toBeNull();
+  expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+});
+
+it('asks where the app before the change runs, keeps the question open on a refusal, and never says the private part back', async () => {
+  const start = vi.fn<NonNullable<Compare['start']>>(async () => ({ ok: false, message: 'You can only view this Review.' }));
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', buildReviewTryItReportFixture())], { compare: compareWith(() => beforeAfter({ all: 'not_run' }, 'running'), start) }));
+  const type = (value: string) => act(async () => { screen.findAll(node => node.props.testID === 'review-try-it:compare-address' && typeof node.props.onChangeText === 'function').at(-1)!.props.onChangeText(value); });
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await type('not an address');
+    await screen.pressByTestIdAsync('review-try-it:compare-start');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.tryIt.addressInvalid'));
+    expect(start).not.toHaveBeenCalled();
+    await type('localhost:5174/transactions?key=secret');
+    await screen.pressByTestIdAsync('review-try-it:compare-start');
+    expect(start).toHaveBeenLastCalledWith('qa', 'http://localhost:5174/transactions?key=secret');
+    expect(screen.getTextContent()).toContain('You can only view this Review.');
+    start.mockResolvedValueOnce({ ok: true, link: { runId: 'run-1', baseUrl: 'http://localhost:5174/transactions' } });
+    await screen.pressByTestIdAsync('review-try-it:compare-start');
+    // It opens at once and says what goes on.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.repeating')));
+    expect(screen.findHostByTestId('review-try-it:compare-panel')).toBeNull();
+    expect(screen.findAll(node => Object.values(node.props ?? {}).some(value => typeof value === 'string' && value.includes('secret')))).toHaveLength(0);
+    expect(screen.findHostByTestId('review-try-it:compare-another')).toBeNull();
+  } finally { dispose(); }
+});
+
+it('follows its Run while it goes on, and offers another address once it ended', async () => {
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  let answer = beforeAfter({ all: 'not_run' }, 'running');
+  const compare = compareWith(() => answer, vi.fn());
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare }));
+  const change = (runId: string) => act(async () => { publishHomeAccountChange('home', [`workflow-run:${runId}`], { changeKinds: ['automation'] }); });
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.repeating')));
+    await change('another-run');
+    expect(compare.read).toHaveBeenCalledOnce();
+    answer = beforeAfter({ all: 'saving' });
+    await change('run-1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.saving')));
+    answer = beforeAfter({ all: 'not_run' }, 'failed');
+    await change('run-1');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.notReached')));
+    expect(screen.findHostByTestId('review-try-it:compare-another')).not.toBeNull();
+    // Nothing more comes of it, so nothing is read again.
+    await change('run-1');
+    expect(compare.read).toHaveBeenCalledTimes(3);
+  } finally { dispose(); }
+});
+
+it('opens on Swipe on a phone, from behind the decision’s menu, with the way back to the report', async () => {
+  const phone = await import('@/utils/platform/responsive');
+  const device = vi.spyOn(phone, 'useDeviceType').mockReturnValue('phone');
+  const slot = createPagePinnedBarSlot();
+  const step = { reviewId: 'review', roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare: compareWith(() => beforeAfter()),
+    findings: [{ rowId: 'finding', title: 'Renaming shows everything', decision: 'undecided', decidable: true, steps: [step] }] }),
+    page => <PagePinnedBarSlotContext.Provider value={slot}>{page}<PagePinnedBarHost slot={slot} testID="bar" /></PagePinnedBarSlotContext.Provider>);
+  try {
+    expect(screen.findHostByTestId('review-try-it:compare')).toBeNull();
+    await screen.pressByTestIdAsync('review-try-it:more');
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    // Both pictures are there before there is something to swipe.
+    await vi.waitFor(async () => { await layoutCompared(screen); expect(screen.findAll(node => node.props?.accessibilityLabel === t('hunkReview.imageSwipe') && node.props.accessibilityRole === 'adjustable').length).toBeGreaterThan(0); });
+    await screen.pressByTestIdAsync('review-try-it:compare-back');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:before-after')).toBeNull());
+  } finally { device.mockRestore(); dispose(); }
+});
+
+it('compares where there is no recording to play, and closes back to the report', async () => {
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared(buildReviewTryItReportFixture({ recording: 'unavailable' })))], { compare: compareWith(() => beforeAfter()) }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(pictureOf(screen, 'before')).toMatch(/@7\.5$/));
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.noPicture'));
+    await screen.pressByTestIdAsync('review-try-it:big:compare');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:before-after')).toBeNull());
+  } finally { dispose(); }
+});
+
+it.each([['of a typed address', null], ['of a known commit', '4f2a91c07be1d2f3']] as const)('names the app before the change %s, and says nothing under it that nobody saw', async (_what, revision) => {
+  const read = beforeAfter();
+  const compare = compareWith(() => 'run' in read.base ? { ...read, base: { ...read.base, revision } } : read, vi.fn());
+  const { screen, dispose } = await renderWithBigView(props([tester('qa', 'QA', compared())], { compare }));
+  try {
+    await screen.pressByTestIdAsync('review-try-it:compare');
+    await layoutCompared(screen);
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:compare-another')).not.toBeNull());
+    const card = screen.findByTestId('review-try-it:before-after')!.findAll(node => typeof node.type === 'string').flatMap(node => node.children).filter((child): child is string => typeof child === 'string');
+    const before = card.slice(card.indexOf(t('hunkReview.imageBefore')), card.indexOf(t('hunkReview.imageAfter')));
+    // Its title line, then its window; nothing after that.
+    expect(before.slice(0, revision ? 3 : 2)).toEqual([t('hunkReview.imageBefore'), ...(revision ? ['4f2a91c'] : []), t('reviewWalkthrough.detail.tryIt.compare.another')]);
+    expect(before).toContain('localhost:5174');
+    expect(before.join(' ')).not.toContain('All 1,284 transactions');
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.tryIt.compare.comparedWith'));
+  } finally { dispose(); }
+});
+
+it('gives the keyboard back to the line when Escape leaves its field', async () => {
+  const focused: unknown[] = [];
+  const add = vi.fn(async () => null);
+  const screen = await renderScreen(<ReviewTryItAdded added={{ expectations: [], canAdd: true, add, draft: { current: { key: 'round', text: '' } } }} />,
+    { createNodeMock: ({ props: node }) => ({ focus: () => focused.push(node.testID ?? node['data-testid']), blur: () => {} }) });
+  try {
+    expect(focused).toEqual([]);
+    await screen.pressByTestIdAsync('review-try-it:add');
+    focused.length = 0;
+    await act(async () => { screen.findByTestId('review-try-it:add-input')!.props.onKeyPress({ nativeEvent: { key: 'Escape' } }); });
+    expect(screen.findHostByTestId('review-try-it:add-input')).toBeNull();
+    expect(focused).toEqual(['review-try-it:add']);
+    expect(add).not.toHaveBeenCalled();
+  } finally { await screen.unmount(); }
 });

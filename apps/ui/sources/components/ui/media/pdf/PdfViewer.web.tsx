@@ -92,6 +92,7 @@ export function PdfViewer(props: PdfViewerProps) {
 
 // Keep the original source/cache identity while restarting its consumer on an explicit retry.
 function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
+  const { theme } = useUnistyles();
   usePdfPageStylesheet();
   // Cancel stops the transfer until the person loads again (lab FV5l: the page keeps its hand-off).
   const [stopped, setStopped] = React.useState(false);
@@ -372,7 +373,9 @@ function PdfViewerBody(props: PdfViewerProps & Readonly<{ onRetry(): void }>) {
         tabIndex={passwordChallenge ? -1 : 0}
         aria-hidden={passwordChallenge !== null}
         accessibilityLabel={props.title}
-        style={{ flex: 1, minHeight: 0, display: failed || stopped ? 'none' : 'flex' }}
+        style={{ flex: 1, minHeight: 0, display: failed || stopped ? 'none' : 'flex',
+          // Added to the column's own gap (`buildPdfPageCss`).
+          ...(props.bottomInset ? { paddingBottom: theme.space.s16 + props.bottomInset } : {}) }}
       />
       {stopped ? (
         <MediaLoadStoppedState

@@ -1,8 +1,9 @@
 import { ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
@@ -50,9 +51,12 @@ import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voi
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { gcExecutionRunMarkers, readRetainedExecutionRunRecord, reconcileRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { configuration } from '@/configuration';
@@ -95,7 +99,6 @@ import { bindRequesterReviewRunPorts, createReviewRunCommentService } from '@/ag
 import { rebindRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
@@ -528,6 +531,31 @@ it('denies a Run before effects when operation refresh observes a missed shared 
 });
 
 it.each([
+  { chosenBy: 'nobody', metadata: undefined },
+  // The Team was never read, so it may have fixed another choice than the Bot's.
+  { chosenBy: 'the Bot', metadata: { work: { bot: { kind: 'bot' }, settings: { usageLimitRecoveryPreference: 'switch_then_wait' } } } },
+])('starts a Run whose Account cannot be read, and holds only its choice at the account limit ($chosenBy chose)', async ({ metadata }) => {
+  const manager = createExecutionRunManager({
+    parentProvider: TEST_PRIMARY_BACKEND_ID,
+    cwd: process.cwd(),
+    createRuntime: () => createTestExecutionRunHostRuntime(),
+    sendAcp: async () => {},
+    resolveAccountSettingsSnapshot: async () => { throw new Error('Account settings did not answer'); },
+  });
+
+  const started = await manager.start({
+    sessionId: 'parent_session_1', intent: 'delegate',
+    backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+    instructions: 'work on', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+    runClass: 'bounded', ioMode: 'request_response', roleSessionMetadata: metadata,
+  });
+
+  expect((manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.get(started.runId)?.launch?.usageLimitRecoveryPreference)
+    .toMatchObject({ status: 'unavailable', source: 'team' });
+  await manager.stop(started.runId);
+});
+
+it.each([
   { source: 'picked', request: { secretReferenceOverlay: { v: 1 as const, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:shared-key', revision: 7 } } } },
     launch: { ref: 'happier:shared-secret:v1:shared-key', revision: 7 } },
   { source: 'named by the Preset', request: { presetSecretReferences: { API_KEY: 'happier:shared-secret:v1:shared-key' } },
@@ -635,7 +663,8 @@ function createExecutionRunManager(
   return new ExecutionRunManager({
     ...bridgeOptions,
     // Account preference transport is the external boundary; this fixture chooses Important.
-    resolveRunReportPolicy: bridgeOptions.resolveRunReportPolicy ?? (async () => ({ preset: 'important' })),
+    resolveRunReportPolicy: 'resolveRunReportPolicy' in bridgeOptions
+      ? bridgeOptions.resolveRunReportPolicy : async () => ({ preset: 'important' }),
     reviewComments: bridgeOptions.reviewComments ?? createReviewRunCommentService({
       cwd: defaultExecutionRunManagerTestCwd,
       scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
@@ -1098,8 +1127,12 @@ function createReviewResumeRuntime(repairFollowUp = false): Readonly<{
 }
 
 describe('ExecutionRunManager (review intent)', () => {
-  it.each([{ mode: 'round', checkFix: false }, { mode: 'fix', checkFix: true }])(
-    'carries the Team $mode verifier from the detached Run launch into native MCP', async ({ checkFix }) => {
+  it.each([
+    { mode: 'round', checkFix: false, decides: false },
+    { mode: 'fix', checkFix: true, decides: false },
+    { mode: 'advisory review', checkFix: false, decides: true },
+  ])(
+    'carries the Team $mode verifier from the detached Run launch into native MCP', async ({ checkFix, decides }) => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const [
@@ -1119,7 +1152,7 @@ describe('ExecutionRunManager (review intent)', () => {
       import('@/session/actions/createCliActionDeps'), import('@/daemon/workflows/workflowActionContext'),
     ]);
     const accountId = 'team-reviewer';
-    const custodianAccountId = 'installed-account';
+    const custodianAccountId = decides ? accountId : 'installed-account';
     const serverId = 'verifier-home';
     const serverIdentityId = 'srv_verifier_home';
     const serverHttpBaseUrl = 'https://verifier-home.test';
@@ -1139,7 +1172,8 @@ describe('ExecutionRunManager (review intent)', () => {
       sensitiveEnvelope: reviewComments.sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' }) };
     let requesterToken: string | undefined;
     const home = await createProjectSessionRuntimeFixture({ accountId, serverId, serverUrl: serverHttpBaseUrl, homeServerIdentityId: serverIdentityId,
-      accountSettings: settings, machineAccess: { custodianAccountId, role: 'manage' }, additionalAccountCredentials: [installedCredentials],
+      accountSettings: settings, machineAccess: { custodianAccountId, role: 'manage', ...(decides ? { admitted: true } : {}) },
+      ...(decides ? { credentials: installedCredentials } : { additionalAccountCredentials: [installedCredentials] }),
       async readAdditionalHttpResponse(url, request) {
         const path = new URL(url).pathname;
         if (path === '/v1/reviews/comments') {
@@ -1172,7 +1206,7 @@ describe('ExecutionRunManager (review intent)', () => {
       expect(config?.headers?.Authorization === `Bearer ${requesterToken}`).toBe(true);
       const principal = commentPrincipal.ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
         String(config?.headers?.[commentPrincipal.REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
-      expect(principal).toMatchObject({ actor: { kind: 'workflow', runId: workflowRunId, executionRunId: openedRunId },
+      expect(principal).toMatchObject({ actor: { kind: 'workflow', runId: workflowRunId, ...(decides ? {} : { executionRunId: openedRunId }) },
         proof: { machineId, installationId, method: 'POST', path } });
       if (path.endsWith('/prepare')) {
         const request = commentMutation.ReviewCommentPrepareMutationRequestV1Schema.parse(body);
@@ -1200,6 +1234,7 @@ describe('ExecutionRunManager (review intent)', () => {
     onTestFinished(() => { materializeRequesterHome.mockReset(); });
     const observations: unknown[] = [];
     let nativeFailure: unknown;
+    let attemptedDecisions: PromiseSettledResult<unknown>[] = [];
     const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async (request, context) => {
       if (request.kind === 'fork') throw new Error('Unexpected native fork');
       openedRunId = request.runId;
@@ -1220,24 +1255,40 @@ describe('ExecutionRunManager (review intent)', () => {
               const suggestion = { reviewId, commentId: 'finding', expectedServerRevision: 1,
                 disposition: 'suggest_ignore', reason: 'Existing guard handles this path.', clientMutationId: 'verify-finding' };
               const execute = (args: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute', args, sessionContext });
-              const write = await context.executionRun.services.permissions?.requestDecision({ toolCallId: 'write-review',
-                toolName: 'Write', source: 'happier.host_acp_fs_write.v1', input: { file_path: workspaceFile } });
-              if (write?.decision === 'approved') writeFileSync(workspaceFile, 'Unexpected workspace change');
-              expect(write).toMatchObject({ decision: 'denied' });
-              await expect(execute({ actionId: 'reviews.comments.setDisposition', input: { ...suggestion, reviewId: 'foreign-review' } }))
-                .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-              await expect(execute({ actionId: 'reviews.comments.transition', input: {
-                reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
-                reason: suggestion.reason, clientMutationId: 'refused-transition',
-              } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-              if (checkFix) {
-                const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'resolved',
-                  toState: 'open', reason: 'The committed guard misses an input.', clientMutationId: 'reopen-checked-finding' };
-                await expect(execute({ actionId: 'reviews.comments.transition', input: { ...transition, commentId: 'unassigned' } }))
+              if (decides) {
+                const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open',
+                  toState: 'open', reviewTriageStatus: 'accept', reason: suggestion.reason, clientMutationId: 'reviewer-accept' } as const;
+                await expect(execute({ actionId: 'reviews.comments.transition', input: transition }))
                   .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-                observations.push(await execute({ actionId: 'reviews.comments.transition', input: transition }));
+                const { commentId, expectedServerRevision, ...bulkTransition } = transition;
+                attemptedDecisions = await Promise.allSettled([
+                  context.services.actions.execute('reviews.comments.transition', transition),
+                  context.services.actions.execute('reviews.comments.bulkTransition', { ...bulkTransition, reviewTriageStatus: 'reject',
+                    commentIds: [commentId], expectedServerRevisions: { [commentId]: expectedServerRevision } }),
+                  context.services.actions.execute('reviews.comments.transition', { ...transition, toState: 'dismissed', reviewTriageStatus: undefined }),
+                  context.services.actions.execute('execution.run.action', { sessionId: null, runId: request.runId,
+                    actionId: 'review.triage', input: { findings: [{ id: 'existing', commentId: 'finding', status: 'accept' }] } }),
+                ]);
               } else {
-                observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+                const write = await context.executionRun.services.permissions?.requestDecision({ toolCallId: 'write-review',
+                  toolName: 'Write', source: 'happier.host_acp_fs_write.v1', input: { file_path: workspaceFile } });
+                if (write?.decision === 'approved') writeFileSync(workspaceFile, 'Unexpected workspace change');
+                expect(write).toMatchObject({ decision: 'denied' });
+                await expect(execute({ actionId: 'reviews.comments.setDisposition', input: { ...suggestion, reviewId: 'foreign-review' } }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                await expect(execute({ actionId: 'reviews.comments.transition', input: {
+                  reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
+                  reason: suggestion.reason, clientMutationId: 'refused-transition',
+                } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                if (checkFix) {
+                  const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'resolved',
+                    toState: 'open', reason: 'The committed guard misses an input.', clientMutationId: 'reopen-checked-finding' };
+                  await expect(execute({ actionId: 'reviews.comments.transition', input: { ...transition, commentId: 'unassigned' } }))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                  observations.push(await execute({ actionId: 'reviews.comments.transition', input: transition }));
+                } else {
+                  observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+                }
               }
             } catch (error) { nativeFailure = error; }
             publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: '{"summary":"Verified","findings":[]}' });
@@ -1311,7 +1362,7 @@ describe('ExecutionRunManager (review intent)', () => {
           intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' } }),
         instructions: 'Verify the selected finding.', cwd: home.directory,
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
-        ...(!admitted ? { reviewVerification } : {}),
+        ...(!admitted && !decides ? { reviewVerification } : {}),
       } as const;
       return deps.executionRunStart(null, publicRequest, {
         exactMachineId: machineId, workflowRunId, requesterWorkAttributionV1: home.bootstrap.attribution,
@@ -1329,6 +1380,16 @@ describe('ExecutionRunManager (review intent)', () => {
       return result.runId;
     };
     try {
+      if (decides) {
+        const runId = await waitForRun(await start(allowed, false));
+        expect(openedRunId).toBe(runId);
+        expect(finding.structural).toMatchObject({ id: 'finding', state: 'open', serverRevision: 1 });
+        expect(finding.structural.reviewTriageStatus).toBeUndefined();
+        expect(attemptedDecisions).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({
+          status: 'rejected', reason: expect.objectContaining({ code: 'permission_exceeds_ceiling' }),
+        })));
+        return;
+      }
       for (const refused of [foreign, unassigned]) {
         const refusal = await start(refused, true);
         expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
@@ -1672,6 +1733,7 @@ describe('ExecutionRunManager (review intent)', () => {
         updatedAt: 1,
         overrides: {
           reasoning_effort: { updatedAt: 1, value: 'high' },
+          service_tier: { updatedAt: 1, value: 'fast' },
           api_token: { updatedAt: 1, value: 'must-not-survive' },
         },
       },
@@ -1697,6 +1759,7 @@ describe('ExecutionRunManager (review intent)', () => {
         modelId: 'claude-opus-5',
         reasoningEffort: 'high',
       },
+      requestedSpeed: 'fast',
     });
     // Prompt contract: review runs must include a strict JSON output schema.
     expect(lastPrompt).toContain('"findings"');
@@ -2113,7 +2176,7 @@ describe('ExecutionRunManager (review intent)', () => {
       }
       return { status: 200, data: path.endsWith('/prepare') ? prepare(body, opts?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]) : commit(body) };
     });
-    const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
+    const snapshot = { ...getActiveAccountSettingsSnapshot()!, scopeKey: resolveAccountSettingsScopeKey({ token: token }) };
     const role = resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } })!;
     const isCurrent = async () => true;
     const serverIdentityId = 'srv_manager_fixture';
@@ -2273,10 +2336,21 @@ describe('ExecutionRunManager (review intent)', () => {
   });
 
   it.each([
-    { sourceKind: 'direct', workflowRunId: undefined },
-    { sourceKind: 'workflow', workflowRunId: 'original-workflow-run' },
-  ] as const)('starts the reviewer fresh after reopen fails for a $sourceKind Review', async ({ sourceKind, workflowRunId }) => {
+    { sourceKind: 'direct', workflowRunId: undefined, fresh: false, requestedRound: 'after reopen fails' },
+    { sourceKind: 'workflow', workflowRunId: 'original-workflow-run', fresh: false, requestedRound: 'after reopen fails' },
+    { sourceKind: 'direct', workflowRunId: undefined, fresh: true, requestedRound: 'when requested' },
+  ] as const)('starts the $sourceKind reviewer fresh $requestedRound without the previous Account choice', async ({ sourceKind, workflowRunId, fresh }) => {
     const provisioned: Array<string | null> = [];
+    const previousAgentSettings = {
+      v: 1,
+      agent: { pluginId: 'primary.backend', localId: 'reviewer' },
+      decisions: {
+        reviewDetail: {
+          decision: { status: 'available', source: 'member', lock: null, groupConflict: false, value: 'detailed' },
+          value: 'detailed',
+        },
+      },
+    } as const;
     const createRuntime = () => createPromptRuntime((promptRuntime) => {
       promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_lost' } } as AgentMessage);
       promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Read.', overviewMarkdown: 'Overview.',
@@ -2308,21 +2382,26 @@ describe('ExecutionRunManager (review intent)', () => {
       const started = await manager.start({
         sessionId: 'parent_session_1', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        agentAccountSettings: previousAgentSettings,
         instructions: 'Review.', permissionMode: 'read_only',
         intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
           reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
         retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
       });
       await manager.waitForTerminal(started.runId);
+      expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.agentAccountSettings).toEqual(previousAgentSettings);
       const originalRound = (await reviewRecords.read(reviewRound.reviewId))?.rounds[0];
       expect(originalRound?.runs.map(run => run.kind)).toEqual(workflowRunId ? ['workflow', 'execution'] : ['execution']);
       const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
-        manager.applyAction(started.runId, { actionId: 'review.new_round', input: {} }));
+        manager.applyAction(started.runId, { actionId: 'review.new_round', input: { fresh } }));
       expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
       const nextRunId = String((next as { result?: { runId?: string } }).result?.runId ?? '');
       await manager.waitForTerminal(nextRunId);
       expect(manager.get(nextRunId)?.status, JSON.stringify(manager.get(nextRunId)?.error)).toBe('succeeded');
-      expect(provisioned).toEqual([null, 'vendor_review_lost', null]);
+      expect(provisioned).toEqual(fresh ? [null, null] : [null, 'vendor_review_lost', null]);
+      const retainedRound = await readRetainedExecutionRunRecord(nextRunId);
+      expect(retainedRound).toHaveProperty('state.launch');
+      expect(retainedRound?.state.launch?.agentAccountSettings).toBeUndefined();
       expect((await reviewRecords.read(reviewRound.reviewId))?.rounds[0]).toEqual(originalRound);
     } finally {
       await manager.dispose();
@@ -2382,6 +2461,51 @@ describe('ExecutionRunManager (review intent)', () => {
       } else expect(await found()).toMatchObject({ state: { status: 'failed', error: { code: 'execution_run_host_lost' } } });
     } finally {
       homeAnswers.resolve();
+      await manager.dispose();
+    }
+  });
+
+  it('ends a new round with its own result after a follow-up on the round before', async () => {
+    let prompts = 0;
+    const createRuntime = () => createPromptRuntime((promptRuntime) => {
+      prompts++;
+      if (prompts === 1) promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_asked' } } as AgentMessage);
+      promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify(prompts === 2
+        ? { answerMarkdown: 'Because of the empty list.', updatedFindings: [], questions: [], assumptions: [] }
+        : { summary: `Round read ${prompts}.`, overviewMarkdown: 'Overview.', findings: [], questions: [], assumptions: [] }) });
+    }, { resumeSupported: true });
+    const reviewRecords = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await reviewRecords.start({ reviewId: 'asked-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
+    const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
+      reviewComments: createReviewRunCommentService({ cwd: defaultExecutionRunManagerTestCwd,
+        scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
+        execute: async () => { throw new Error('No findings to save'); }, reviewRecords }),
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only',
+        intentInput: { instructions: 'Review.', scope: 'repository', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+          reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      });
+      await manager.waitForTerminal(started.runId);
+      const asked = await manager.applyAction(started.runId, { actionId: 'review.follow_up', input: { messageMarkdown: 'Why?' } });
+      if (!asked.ok) throw new Error(JSON.stringify(asked));
+      await manager.waitForTerminal((asked.result as { runId: string }).runId);
+      const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
+        manager.applyAction(started.runId, { actionId: 'review.new_round', input: {} }));
+      if (!next.ok) throw new Error(JSON.stringify(next));
+      const nextRunId = (next.result as { runId: string }).runId;
+      // An open Run takes its first input through its Session, and a computer without that person's sign-in can't send it there.
+      expect(manager.get(nextRunId)?.runClass).toBe('bounded');
+      await manager.waitForTerminal(nextRunId);
+      expect(manager.get(nextRunId), JSON.stringify(manager.get(nextRunId)?.error)).toMatchObject({ status: 'succeeded', summary: 'Round read 3.' });
+    } finally {
       await manager.dispose();
     }
   });
@@ -4071,6 +4195,88 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
+  it('refuses a Crew Run before launch when its selected folder was removed', async () => {
+    const missingDirectory = mkdtempSync(join(defaultExecutionRunManagerTestCwd, 'selected-then-removed-'));
+    rmSync(missingDirectory, { recursive: true });
+    const createRuntime = vi.fn(() => createPromptRuntime(() => {}));
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: defaultExecutionRunManagerTestCwd, sendAcp: async () => {},
+      createRuntime,
+      sessionInteractionHost: createManagerParentHost('parent_session_1', {
+        status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        modelId: 'session-model', connectedServices: null,
+      }),
+    });
+    const request = {
+      sessionId: 'parent_session_1', intent: 'delegate', instructions: 'Read one file',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+      startedCrewRow: { rowId: 'reader', title: 'Reader', job: 'Read one file' },
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      prepareSharedWorkspace: async () => ({ cwd: missingDirectory,
+        workspace: { serverId: 'home', workspaceId: 'crew-checkout', machineId: 'machine', rootPath: missingDirectory } }),
+    } as const;
+    try {
+      await expect(manager.start(request)).rejects.toMatchObject({ errorCode: 'invalid_parameters', effectAttempted: false,
+        details: { missing: 'directory', directory: missingDirectory, executionRunStart: { runCreation: 'noRunCreated' } } });
+      expect(createRuntime).not.toHaveBeenCalled();
+      expect(existsSync(missingDirectory)).toBe(false);
+
+      mkdirSync(missingDirectory);
+      const started = await manager.start(request);
+      expect(manager.get(started.runId)?.launch?.cwd).toBe(missingDirectory);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('returns the missing Crew folder through the registered attached Run RPC before dispatch', async () => {
+    const sessionId = 'parent_session_1';
+    const directory = mkdtempSync(join(defaultExecutionRunManagerTestCwd, 'attached-crew-folder-'));
+    const createRuntime = vi.fn(() => createPromptRuntime(() => {}));
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: directory, createRuntime, sendAcp: async () => {},
+      sessionInteractionHost: createManagerParentHost(sessionId, {
+        status: 'applied', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        modelId: 'session-model', connectedServices: null,
+      }),
+    });
+    rmSync(directory, { recursive: true });
+    const { executionRunStart } = createExecutionRunRpcActionDeps({
+      manager,
+      context: { sessionId, cwd: directory },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const request = {
+      intent: 'delegate', instructions: 'Read one file',
+      backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }),
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+    } as const;
+    const options = { startedCrewRow: { rowId: 'reader', title: 'Reader', job: 'Read one file' } };
+    const handlers = new Map<string, RpcHandler>();
+    registerExecutionRunActionRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+      defaultSessionId: sessionId,
+      executor: {
+        async execute(_actionId, input) {
+          const result = await executionRunStart!(sessionId, input, options);
+          return parseActionExecuteFailure(result) ?? { ok: true, result };
+        },
+      },
+    });
+    const start = handlers.get(SESSION_RPC_METHODS.EXECUTION_RUN_START)!;
+    try {
+      await expect(start(request)).resolves.toMatchObject({
+        ok: false, errorCode: 'invalid_parameters', effectAttempted: false,
+        details: { missing: 'directory', directory, executionRunStart: { runCreation: 'noRunCreated' } },
+      });
+      expect(createRuntime).not.toHaveBeenCalled();
+      mkdirSync(directory);
+      await expect(start(request)).resolves.toMatchObject({ runId: expect.any(String) });
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   it('projects idle Voice Follow currentness without accepting an intent substitution', async () => {
     const manager = createExecutionRunManager({
       parentProvider: TEST_PRIMARY_BACKEND_ID,
@@ -4199,6 +4405,75 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       { resumeSupported: true, providerSessionId: 'vendor_echo_session' },
     );
   }
+
+  it.each([false, true])('returns a detached follow-up in execution.run.get (restart: %s)', async (restart) => {
+    const attribution = { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' };
+    const initialAnswer = 'Initial retained answer';
+    const followUpAnswer = 'Follow-up retained answer';
+    const openHost = () => createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), runtimeAccountId: attribution.accountId,
+      sendAcp: async () => {},
+      createRuntime: () => createPromptRuntime((runtime, _sessionId, prompt) => {
+        runtime.emitMessage({ type: 'model-output', fullText: prompt.includes('Read the next page') ? followUpAnswer : initialAnswer });
+      }, { resumeSupported: true, providerSessionId: 'retained-transcript-session' }),
+    });
+    const first = openHost();
+    let active = first;
+    const readTranscript = async (runId: string, marker: string) => {
+      const { executionRunGet } = createExecutionRunRpcActionDeps({
+        manager: active, context: { sessionId: null, cwd: process.cwd(), runtimeAccountId: attribution.accountId },
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        isExecutionRunsEnabled: () => true,
+      });
+      const result = await executionRunGet!(null, { runId, transcript: {} }, { requesterWorkAttributionV1: attribution });
+      expect(result).toHaveProperty('transcript.messages');
+      return (ExecutionRunGetResponseSchema.parse(result).transcript?.messages ?? [])
+        .filter(row => JSON.stringify(row.content).includes(marker));
+    };
+
+    try {
+      const { runId } = await first.start({
+        sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Read the first page', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming',
+        requesterWorkAttributionV1: attribution, admittedAccountId: attribution.accountId,
+      });
+      await vi.waitFor(async () => {
+        expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+          turnInFlight: false, publishedTurn: { status: 'succeeded' }, latestToolResult: initialAnswer,
+        });
+      });
+      if (restart) {
+        await first.dispose('host_shutdown');
+        active = openHost();
+        await active.recoverRetainedRuns();
+      }
+
+      const input = { message: 'Read the next page', localInputId: 'next-page' };
+      await expect(active.send(runId, input)).resolves.toMatchObject({ ok: true });
+      const completed = await vi.waitFor(async () => {
+        const state = (await readRetainedExecutionRunRecord(runId))?.state;
+        expect(state).toMatchObject({ turnInFlight: false, latestToolResult: followUpAnswer,
+          inputTurns: { last: { state: 'completed', inputIds: [input.localInputId] } } });
+        return state?.publishedTurn?.turnId;
+      });
+      const rows = await readTranscript(runId, followUpAnswer);
+      expect(rows).toHaveLength(1);
+      expect(await readTranscript(runId, initialAnswer)).toHaveLength(1);
+
+      await expect(active.send(runId, input)).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(async () => {
+        const state = (await readRetainedExecutionRunRecord(runId))?.state;
+        expect(state?.turnInFlight).toBe(false);
+        expect(state?.publishedTurn?.turnId).toBeDefined();
+        expect(state?.publishedTurn?.turnId).not.toBe(completed);
+      });
+      expect((await readTranscript(runId, followUpAnswer)).map(row => row.id)).toEqual(rows.map(row => row.id));
+    } finally {
+      await active.dispose();
+      if (active !== first) await first.dispose();
+    }
+  });
 
   it('publishes the retained text result that a detached Agent produces on each input', async () => {
     const replies = ['Previous reply', 'New reply'];
@@ -4576,6 +4851,32 @@ describe('ExecutionRunManager (long-lived runs)', () => {
         code: 'execution_run_not_allowed',
       });
       expect(resolveRunReportPolicy).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('starts a reporting Run where the host cannot read Account preferences', async () => {
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+      resolveRunReportPolicy: undefined,
+    });
+    try {
+      await expect(manager.start({
+        sessionId: 'parent_session_1',
+        intent: 'voice_agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        permissionMode: 'read_only',
+        retentionPolicy: 'resumable',
+        runClass: 'long_lived',
+        ioMode: 'streaming',
+        chatModelId: 'chat',
+        commitModelId: 'commit',
+        notifyParentOnCompletion: true,
+      })).resolves.toMatchObject({ runId: expect.any(String) });
     } finally {
       await manager.dispose();
     }

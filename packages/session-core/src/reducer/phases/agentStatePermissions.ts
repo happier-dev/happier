@@ -407,7 +407,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             continue;
                         }
                         if (currentPermission && (currentPermission.questionAnswer !== undefined
-                            || completed.structuredAnswersV1 != null || completed.answers != null)) {
+                            || completed.structuredAnswersV1 != null || completed.answers != null || completed.answerConsentOutcome !== undefined)) {
                             const storedPermission = getStoredPermission();
                             if (!sameStrictJsonValue(currentPermission.questionAnswer ?? null, storedPermission.questionAnswer ?? null)) {
                                 const questionAnswer = storedPermission.questionAnswer;
@@ -484,7 +484,9 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             currentPermission?.turnId !== completed.turnId ||
                             currentPermission?.source !== completed.source ||
                             (typeof completed.kind === 'string' && currentPermission?.kind !== completed.kind) ||
-                            currentPermission?.reason !== completed.reason ||
+                            // A reason only the transcript row carries stays; comparing it would change this row on every pass.
+                            (completed.reason && currentPermission?.reason !== completed.reason) ||
+                            currentPermission?.canceledCause !== completed.canceledCause ||
                             currentPermission?.mode !== completed.mode ||
                             !equalOptionalStringArrays(currentPermission?.allowedTools, completedAllowedTools) ||
                             currentPermission?.decision !== completed.decision;
@@ -509,6 +511,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                 allowedTools: completedAllowedTools,
                                 decision: completed.decision || undefined,
                                 reason: completed.reason || undefined,
+                                ...(storedPermission.canceledCause ? { canceledCause: storedPermission.canceledCause } : {}),
                                 ...(storedPermission.decisionActor ? { decisionActor: storedPermission.decisionActor } : {}),
                                 ...(storedPermission.answeredBy ? { answeredBy: storedPermission.answeredBy } : {}),
                                 ...(storedPermission.questionAnswer ? { questionAnswer: storedPermission.questionAnswer } : {}),
@@ -528,6 +531,11 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission.mode = completed.mode || undefined;
                             message.tool.permission.allowedTools = completedAllowedTools;
                             message.tool.permission.decision = completed.decision || undefined;
+                            if (storedPermission.canceledCause) {
+                                message.tool.permission.canceledCause = storedPermission.canceledCause;
+                            } else {
+                                delete message.tool.permission.canceledCause;
+                            }
                             if (completed.reason) {
                                 message.tool.permission.reason = completed.reason;
                             }

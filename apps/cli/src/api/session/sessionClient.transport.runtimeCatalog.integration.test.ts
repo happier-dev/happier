@@ -1029,16 +1029,27 @@ describe('ApiSessionClient injected transport', () => {
             // Connection recovery is itself an invalidation. Settle its snapshot
             // before checking that ordinary prompt reads use the accepted projection.
             await client.refreshSessionSnapshotFromServerRequired({ reason: 'explicit-drain' });
+            const leadChange = vi.fn(async (_previous?: string | null) => {});
+            const stopObserving = client.subscribeQuestionManagerChanged(leadChange);
+            expect(leadChange.mock.calls).toEqual([[undefined]]);
             const reads = vi.mocked(axios.get).mock.calls.length;
             await expect(client.readRolePromptOrganization()).resolves.toEqual({ manager: { sessionId: 'lead' }, origin: { kind: 'run_step' } });
             socket.trigger('session', { id: 'other-relation', createdAt: 1, body: { t: 'session-changed', sessionId: 'another-session' } });
             expect(vi.mocked(axios.get).mock.calls).toHaveLength(reads);
+            expect(leadChange.mock.calls).toEqual([[undefined]]);
+            row.manager = { sessionId: 'new-lead' };
+            socket.trigger('session', { id: 'lead-moved', createdAt: 1, body: { t: 'session-changed', sessionId: 'worker-session' } });
+            await expect(client.readRolePromptOrganization()).resolves.toEqual({ manager: { sessionId: 'new-lead' }, origin: { kind: 'run_step' } });
+            expect(leadChange.mock.calls).toEqual([[undefined], ['lead']]);
+
             // Home detaches the relation; how the Session started never changes.
             delete row.manager;
             socket.trigger('session', { id: 'relation-detached', createdAt: 1, body: { t: 'session-changed', sessionId: 'worker-session' } });
             await expect(client.readRolePromptOrganization()).resolves.toEqual({ origin: { kind: 'run_step' } });
             expect(axios.get).toHaveBeenCalledWith(snapshotUrl,
                 expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }));
+            expect(leadChange.mock.calls).toEqual([[undefined], ['lead'], ['new-lead']]);
+            stopObserving();
             expect(readStoredCredentials).not.toHaveBeenCalled();
         } finally {
             release();

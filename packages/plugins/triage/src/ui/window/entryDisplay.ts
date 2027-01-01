@@ -276,6 +276,7 @@ export function readTriageEntryRowContextV1(
     scopeLabel: string;
     identifierLabel?: string;
     lifecycleLabel: string | null;
+    title: string;
   }>,
   descriptor?: TriageSourceDescriptorV1 | null,
   source?: TriageEntryRefV1['source'],
@@ -283,10 +284,12 @@ export function readTriageEntryRowContextV1(
   const kind = descriptor?.kinds.find((candidate) => candidate.id === facts.kindId);
   const sourceLabel = descriptor?.displayName
     ?? (source === undefined ? null : `${source.pluginId}/${source.localId}`);
+  const address = facts.identifierLabel ?? facts.scopeLabel;
   const context = [
     ...(sourceLabel === null ? [] : [sourceLabel]),
     kind?.displayName ?? facts.kindId,
-    facts.identifierLabel ?? facts.scopeLabel,
+    // A Happier task has no number or place of its own: its address is its title, which already stands beside this.
+    ...(address === facts.title ? [] : [address]),
   ];
   return {
     label: [...context, ...(facts.lifecycleLabel === null ? [] : [facts.lifecycleLabel])].join(' · '),

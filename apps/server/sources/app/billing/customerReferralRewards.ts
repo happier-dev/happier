@@ -1,17 +1,17 @@
 import { readPlanStoreProductId, type PlansConfigV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
+import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 import { log } from '@/utils/logging/log';
 
-import { selectPolarAccountPlanSubscription } from './accountPlanSubscription';
 import { deriveRevenueCatFacts } from './billingFacts';
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarSubscription } from './polarClient';
 import { isReversedPolarReferralOrder, readPolarReferralOrderCorrectionsInTx } from './polarOrderCorrections';
-import { isMonthlySubscription } from './polarProductFacts';
+import { isMonthlySubscription, selectPolarAccountPlanSubscription } from './polarProductFacts';
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber } from './revenueCatClient';
 
 const REWARD_CAP_USD_CENTS = 1_900;
@@ -483,7 +483,7 @@ async function preparePolarReferralCreditForRenewal(
     env: NodeJS.ProcessEnv,
     preloadedReward: AvailablePolarReferralReward,
 ): Promise<void> {
-    const match = selectPolarAccountPlanSubscription(subscriptions, config, env);
+    const match = selectPolarAccountPlanSubscription(subscriptions, config, env, readVoicePacksConfig(env));
     if (match.status !== 'single') return;
     const subscription = match.subscription;
     const productId = subscription.product_id;

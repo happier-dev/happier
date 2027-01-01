@@ -944,9 +944,9 @@ async function createDirectRelayHome(endpointPort: number, relayReply?: Promise<
                 v: 2, grantId: 'hh-grant', accountId: 'account-a', machineId: grantRequest.machineId,
                 flowKind: grantRequest.flowKind, routeKind: grantRequest.routeKind, scope: grantRequest.scope,
                 iat: now, exp: now + grantRequest.ttlMs, aud: 'happier-daemon-route-grant',
-                endpointFingerprint: grantRequest.endpointFingerprint, proofKind: 'ephemeral_ed25519',
+                endpointFingerprint: grantRequest.endpointFingerprint, proofKind: 'ephemeral_ml_dsa_65',
                 ephemeralPublicKeyBase64Url: grantRequest.ephemeralPublicKeyBase64Url,
-            }, signature: { keyId: 'hh-key', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 2).toString('base64url') } });
+            }, signature: { keyId: 'hh-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 2).toString('base64url') } });
             response.end(JSON.stringify({ ok: true, grant }));
         } else { response.statusCode = 404; response.end('{}'); }
     });

@@ -320,7 +320,8 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             // The Demo's Project starts with no terminal open and offers one.
             return has('project-terminal-workspace-empty') && has('project-terminal-workspace-new-shell');
         case 'settings/crews/new':
-            return has('crew.editor') && has('crew.name') && has('crew.create');
+            // "Create crew" stands in the page's bar, beside this body.
+            return has('crew.editor') && has('crew.name');
         case 'settings/pets':
             return has('settings-pets-disabled') && content.includes(t('settingsPets.disabledTitle'));
         case 'settings/plugins/webhooks':
@@ -401,6 +402,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('storage:discussion');
         case 'projects/results':
             return has('results:header') && (has('results:empty') || has('results:list') || has('results:collection'));
+        case 'reviews':
+            // The Demo's story has no Reviews.
+            return has('reviews:list') && has('reviews:add');
         case 'inbox':
             return has('inbox.screen') && has('inbox.view:needs_you');
         case 'inbox/history':
@@ -621,8 +625,15 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
         case 'settings/connected-services/oauth':
             return content.includes(t('connectedServices.detail.unknownService'));
         // A deep link needs an address no story record carries: the owner names the unusable address.
+        case 'monitoring/check':
+            return params.automation === undefined && params.trigger === undefined
+                && body.querySelector('[data-testid="number-check.missing"]') !== null
+                && content.includes(t('projects.deployments.services.checkMissingTitle'));
         case 'bot-template':
             return content.includes(t('botTemplates.unavailable'));
+        case 'session-folder/[folderId]':
+            return params.folderId === missingRecordId
+                && content.includes(t('sessionsList.unavailableSection'));
         case 'files/captured':
             return content.includes(t('common.unavailable'));
         case 'preview-service/[machineId]/[targetId]':

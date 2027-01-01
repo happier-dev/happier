@@ -1,3 +1,4 @@
+import { admitRequiredReviewPolicyAccountIdsInTx } from '@/app/reviews/reviewReviewerAdmission';
 import { isDeepStrictEqual } from 'node:util';
 import { readProjectSourceOwnerContinuityInTx } from './projectSourceOwnerContinuity';
 import { createHash } from 'node:crypto';
@@ -5,6 +6,7 @@ import { z } from 'zod/mini';
 import * as privacyKit from 'privacy-kit';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { ReviewRequiredReviewerAccountIdsV1Schema } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import {
     ProjectSourceGrantV1Schema, ProjectSourceOwnerV1Schema, ProjectSourceV1StoredSchema, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1,
     ProjectSourcesCreateInputV1Schema, ProjectSourcesReadInputV1Schema,
@@ -57,6 +59,7 @@ const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema
 const storedAttachmentSettings = z.strictObject({
     v: z.literal(1), items: z.array(z.unknown()), designBreakpoints: z.optional(ProjectDesignBreakpointsV1Schema),
     telemetryCollectorGrant: z.optional(DeploymentArtifactContentReferenceV1Schema),
+    requiredReviewerAccountIds: z.optional(ReviewRequiredReviewerAccountIdsV1Schema),
 });
 type Authentication = Partial<TeamOperationAuthenticationContext>;
 export type ProjectSourceRow = NonNullable<Awaited<ReturnType<Tx['projectSource']['findUnique']>>>;
@@ -67,14 +70,16 @@ const unavailable = (): ProjectSourcesFailureV1 & { error: 'source_unavailable' 
 const invalid = (): ProjectSourcesFailureV1 & { error: 'source_invalid' } => ({ ok: false, error: 'source_invalid' });
 const denied = (): ProjectSourcesFailureV1 & { error: 'source_access_denied' } => ({ ok: false, error: 'source_access_denied' });
 
-function storedSourceAttachments(source: ProjectSourceV1, items = source.attachments ?? []): Prisma.InputJsonValue {
+function storedSourceAttachments(source: ProjectSourceV1, requiredReviewerAccountIds: readonly string[] | undefined,
+    items = source.attachments ?? []): Prisma.InputJsonValue {
     const { designBreakpoints, telemetryCollectorGrant } = source;
-    return json(designBreakpoints || telemetryCollectorGrant ? { v: 1, items, designBreakpoints, telemetryCollectorGrant } : items);
+    return json(designBreakpoints || telemetryCollectorGrant || requiredReviewerAccountIds?.length
+        ? { v: 1, items, designBreakpoints, telemetryCollectorGrant, requiredReviewerAccountIds } : items);
 }
 
 export function sourceFromRow(row: SourceRow) {
     const stored = Array.isArray(row.attachments) ? null : storedAttachmentSettings.safeParse(row.attachments);
-    return ProjectSourceV1StoredSchema.safeParse({
+    const source = ProjectSourceV1StoredSchema.safeParse({
         id: row.id, revision: row.revision, name: row.name,
         ...(row.repository === null ? {} : { repository: row.repository }),
         ...(row.defaultRef === null ? {} : { defaultRef: row.defaultRef }),
@@ -84,6 +89,9 @@ export function sourceFromRow(row: SourceRow) {
         ...(stored?.success ? { attachments: stored.data.items, designBreakpoints: stored.data.designBreakpoints,
             telemetryCollectorGrant: stored.data.telemetryCollectorGrant } : { attachments: row.attachments }),
     });
+    // Beside the Project, never inside it: only its managers may see the rule.
+    return source.success ? { ...source,
+        requiredReviewerAccountIds: stored?.success ? stored.data.requiredReviewerAccountIds : undefined } : source;
 }
 
 export function sourceOwner(source: Pick<ProjectSourceV1, 'owner'>): ProjectSourceOwnerV1 {
@@ -156,6 +164,19 @@ export function composeProjectSourceAdmission(input: ProjectSourceAdmissionFacts
         const context = admittedTeam(teamId);
         return context?.membership ? { role: context.membership.role, groupIds: groups.get(teamId) ?? new Set<string>() } : undefined;
     });
+    const teamAuthenticationRequiredFor = (principal: ProjectSourceGrantV1['principal']): string | undefined => {
+        const decision = principal.kind === 'account' ? undefined : qualified.get(principal.teamId);
+        if (principal.kind === 'account' || !decision || decision.ok || decision.error !== 'team_authentication_required') return undefined;
+        const context = contexts.get(principal.teamId);
+        const membership = context?.membership;
+        if (!context || !membership || !isEffectiveTeamMembership({ accountStatus: context.accountStatus,
+            membershipStatus: membership.status, teamArchivedAt: context.team.archivedAt })) return undefined;
+        return projectSourcePrincipalCanRead(principal, actorAccountId, teamId => teamId === principal.teamId
+            ? { role: membership.role, groupIds: groups.get(teamId) ?? new Set<string>() } : undefined)
+            ? principal.teamId : undefined;
+    };
+    const canRead = (owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) =>
+        active && ((owner !== undefined && canReadPrincipal(owner)) || audience.some(({ principal }) => canReadPrincipal(principal)));
     return {
         facts: input,
         active,
@@ -165,7 +186,15 @@ export function composeProjectSourceAdmission(input: ProjectSourceAdmissionFacts
                 && admittedTeam(principal.teamId)?.teamCapabilities.manageSettings === true));
         },
         canRead(owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) {
-            return active && ((owner !== undefined && canReadPrincipal(owner)) || audience.some(({ principal }) => canReadPrincipal(principal)));
+            return canRead(owner, audience);
+        },
+        readFailure(owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) {
+            if (canRead(owner, audience)) return undefined;
+            const signInTeamId = [owner, ...audience.map(({ principal }) => principal)]
+                .map(principal => principal === undefined ? undefined : teamAuthenticationRequiredFor(principal))
+                .find(teamId => teamId !== undefined);
+            return signInTeamId === undefined ? undefined
+                : { ok: false as const, error: 'team_authentication_required' as const, signInTeamId };
         },
         canReadAsAccountOrTeamMember(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
             return active && [owner, ...audience.map(grant => grant.principal)].some(principal => canReadPrincipal(principal)
@@ -452,10 +481,13 @@ export async function eraseProjectSourceAccountReferencesInTx(tx: Tx, accountId:
                 const { publishedBy: _erased, ...rest } = attachment;
                 return rest;
             });
-            if (isDeepStrictEqual(audience, source.audience) && isDeepStrictEqual(attachments, source.attachments ?? [])) continue;
+            const reviewerAccountIds = parsed.requiredReviewerAccountIds?.filter(id => id !== accountId);
+            const reviewerPolicyChanged = reviewerAccountIds?.length !== parsed.requiredReviewerAccountIds?.length;
+            if (!reviewerPolicyChanged && isDeepStrictEqual(audience, source.audience)
+                && isDeepStrictEqual(attachments, source.attachments ?? [])) continue;
             const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
                 audience: json(audience),
-                attachments: storedSourceAttachments(source, attachments),
+                attachments: storedSourceAttachments(source, reviewerAccountIds?.length ? reviewerAccountIds : undefined, attachments),
                 revision: { increment: 1 },
             } });
             if (result.count !== 1) throw new Error('Project Source changed during Account erasure');
@@ -493,10 +525,14 @@ export interface ProjectSourceAccess {
     readonly canManage: boolean;
     readonly canManageOwner: boolean;
     readonly canDeployMember: boolean;
+    readonly requiredReviewerAccountIds?: string[];
     /** The actor's own identity plus the Source-scoped Teams and Groups it currently belongs to. */
     readonly effectivePrincipals: readonly PrincipalRefV1[];
 }
-export type ProjectSourceAccessResult = ProjectSourceAccess | Readonly<{ ok: false; failure: ReturnType<typeof unavailable> | ReturnType<typeof invalid> }>;
+type ProjectSourceAuthenticationFailure = Readonly<{ ok: false; error: 'team_authentication_required'; signInTeamId?: string }>;
+export type ProjectSourceAccessResult = ProjectSourceAccess | Readonly<{
+    ok: false; failure: ReturnType<typeof unavailable> | ReturnType<typeof invalid> | ProjectSourceAuthenticationFailure;
+}>;
 
 /** Singleton and set readers share one current Account, Team and credential census. */
 async function admitSourceRowsInTx(tx: Tx, actorAccountId: string, rows: readonly SourceRow[], authentication: Authentication,
@@ -528,13 +564,17 @@ function admitProjectSourceEntries(entries: readonly Readonly<{ row: ProjectSour
     owner: ProjectSourceOwnerV1 | undefined }>[], admission: ReturnType<typeof composeProjectSourceAdmission>) {
     const result = new Map<string, ProjectSourceAccessResult>();
     for (const { row, grants, owner } of entries) {
-        if (!admission.canRead(owner, grants)) { result.set(row.id, { ok: false, failure: unavailable() }); continue; }
+        if (!admission.canRead(owner, grants)) {
+            result.set(row.id, { ok: false, failure: admission.readFailure(owner, grants) ?? unavailable() });
+            continue;
+        }
         const parsed = sourceFromRow(row);
         if (!parsed.success) { result.set(row.id, { ok: false, failure: invalid() }); continue; }
         const currentOwner = sourceOwner(parsed.data);
         result.set(row.id, { ok: true, source: projectSourceWithAudienceTeams(parsed.data, admission), owner: currentOwner, canManage: admission.canManage(currentOwner, grants),
             canManageOwner: admission.canManageOwner(currentOwner), canDeployMember: admission.canReadAsAccountOrTeamMember(currentOwner, grants),
-            effectivePrincipals: admission.effectivePrincipals(currentOwner, grants), [sourceAdmissionBasis]: admission.facts });
+            effectivePrincipals: admission.effectivePrincipals(currentOwner, grants), requiredReviewerAccountIds: parsed.requiredReviewerAccountIds,
+            [sourceAdmissionBasis]: admission.facts });
     }
     return result;
 }
@@ -767,7 +807,7 @@ export async function createProjectSourceInTx(tx: Tx, actorAccountId: string, in
 }
 
 /** Read disclosure is admitted from current Account, Team and Group lifetimes. */
-export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesReadOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' })> {
+export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesReadOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' | 'team_authentication_required' })> {
     const parsed = ProjectSourcesReadInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);
@@ -778,7 +818,10 @@ export async function readProjectSourceInTx(tx: Tx, actorAccountId: string, inpu
 function projectSourceDetail(loaded: ProjectSourceAccess,
     defaults: Awaited<ReturnType<typeof readProjectSourceSessionDefaultsInTx>>) {
     return defaults.ok ? { ...defaults, source: loaded.source, canManage: loaded.canManage,
-        canManageOwner: loaded.canManageOwner, canManageSessionDefaults: loaded.canManageOwner } : defaults;
+        canManageOwner: loaded.canManageOwner, canManageSessionDefaults: loaded.canManageOwner,
+        ...(loaded.canManage && loaded.requiredReviewerAccountIds !== undefined
+            ? { requiredReviewerAccountIds: loaded.requiredReviewerAccountIds } : {}),
+    } : defaults;
 }
 
 /** Exact per-id results share the same admission and detail projection as a single Source read. */
@@ -842,17 +885,24 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     presetPoolSelectionsByAccount?: DeploymentPreviewRetirementPoolSelections): Promise<ProjectSourcesUpdateOutputV1> {
     const parsed = ProjectSourcesUpdateInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
-    const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);
+    const { sourceId, patch } = parsed.data;
+    let loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, sourceId, authentication);
     if (!loaded.ok) return loaded.failure;
-    if (!loaded.canManage) return denied();
+    const requestedReviewers = patch.requiredReviewerAccountIds;
+    if (!loaded.canManage || (requestedReviewers !== undefined && !loaded.canManageOwner)) return denied();
     const source = loaded.source;
-    const patch = parsed.data.patch;
     // Project Session defaults belong to the Source owner side (OWNER-RULINGS ~19:15Z); audience admins only read them.
     if (patch.sessionDefaults && !loaded.canManageOwner) return denied();
     // Admitted writers only serialize first leaf insertion; the leaf CAS re-reads under this lock.
     if (patch.sessionDefaults) await lockProjectSourceForDefaultsInTx(tx, source.id);
     const metadataEdit = !patch.sessionDefaults || Object.keys(patch).some(key => key !== 'sessionDefaults');
     if (metadataEdit && source.revision !== parsed.data.expectedRevision) return { ok: false, error: 'source_conflict', current: source };
+    let requiredReviewerAccountIds = loaded.requiredReviewerAccountIds;
+    if (requestedReviewers !== undefined) {
+        const admittedReviewers = await admitRequiredReviewPolicyAccountIdsInTx(tx, requestedReviewers, loaded.requiredReviewerAccountIds);
+        if (admittedReviewers === null) return invalid();
+        requiredReviewerAccountIds = admittedReviewers.length > 0 ? admittedReviewers : undefined;
+    }
     const previousDefaults = patch.sessionDefaults ? null : await readProjectSourceSessionDefaultsInTx(tx, source.id);
     if (previousDefaults && !previousDefaults.ok) return previousDefaults;
     const publication = await prepareProjectSourcePublicationInTx(tx, actorAccountId, loaded, patch, authentication);
@@ -885,9 +935,10 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         if (!applied.ok) return applied.failure;
         next.attachments = applied.attachments;
     }
-    const changed = !isDeepStrictEqual(source, next);
+    const reviewPolicyChanged = !isDeepStrictEqual(loaded.requiredReviewerAccountIds, requiredReviewerAccountIds);
+    const changed = reviewPolicyChanged || !isDeepStrictEqual(source, next);
     const defaults = patch.sessionDefaults ? await prepareProjectSourceSessionDefaultsInTx(tx, {
-        sourceId: source.id, patch: patch.sessionDefaults,
+        sourceId: source.id, actorAccountId, patch: patch.sessionDefaults,
         audience: async () => (await resolveProjectSourceAudiencesInTx(tx, [next]))[0] ?? [],
     }) : null;
     if (defaults && !defaults.ok) return defaults;
@@ -895,7 +946,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         if (defaults?.ok && defaults.write) { await defaults.write(); await publishInTx(tx, [source]); }
         const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
             : previousDefaults!;
-        return { ...leaf, source, canManage: loaded.canManage, canManageOwner: loaded.canManageOwner, canManageSessionDefaults: loaded.canManageOwner };
+        return projectSourceDetail(loaded, leaf);
     }
     const nextOwner = sourceOwner(next);
     const ownerChanged = !isDeepStrictEqual(loaded.owner, nextOwner);
@@ -912,7 +963,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),
         owner: json(nextOwner), defaultRef: next.defaultRef ?? null,
         subdir: next.subdir ?? null, audience: json(next.audience),
-        attachments: storedSourceAttachments(next),
+        attachments: storedSourceAttachments(next, requiredReviewerAccountIds),
         ...(changed ? { revision: { increment: 1 } } : {}),
     } });
     if (result.count !== 1) {
@@ -925,7 +976,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
             ...(presetPoolSelectionsByAccount ? { presetPoolSelectionsByAccount } : {}) });
     }
     if (changed) {
-        const metadataOnly = !defaults?.write && isDeepStrictEqual(sourceStructure(source), sourceStructure(next));
+        const metadataOnly = !defaults?.write && !reviewPolicyChanged && isDeepStrictEqual(sourceStructure(source), sourceStructure(next));
         const audienceChanged = ownerChanged || !isDeepStrictEqual(source.audience, next.audience);
         next.revision++;
         if (metadataOnly) await publishSourceRowInTx(tx, { kind: 'metadata', sourceId: next.id, revision: next.revision }, [next]);
@@ -937,11 +988,14 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     if (defaults?.ok && defaults.write) await defaults.write();
     const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
         : previousDefaults!;
-    return { ...leaf, ...continuity, source: next, canManage: publication.canManage, canManageOwner: publication.canManageOwner, canManageSessionDefaults: publication.canManageOwner };
+    return { ...leaf, ...continuity, source: next, canManage: publication.canManage, canManageOwner: publication.canManageOwner,
+        canManageSessionDefaults: publication.canManageOwner,
+        ...(publication.canManage && requiredReviewerAccountIds !== undefined ? { requiredReviewerAccountIds } : {}),
+    };
 }
 
 /** Tombstone metadata uniformly; retained Environment and receipt references keep their identity. */
-export async function deleteProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesDeleteOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' | 'source_access_denied' | 'source_conflict' })> {
+export async function deleteProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {}): Promise<Extract<ProjectSourcesDeleteOutputV1, { ok: true }> | (ProjectSourcesFailureV1 & { error: 'source_invalid' | 'source_unavailable' | 'source_access_denied' | 'source_conflict' | 'team_authentication_required' })> {
     const parsed = ProjectSourcesDeleteInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);

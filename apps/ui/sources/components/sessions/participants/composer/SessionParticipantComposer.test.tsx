@@ -1,4 +1,6 @@
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -1828,6 +1830,96 @@ describe('SessionParticipantComposer', () => {
         handlers.dispose();
     });
 
+    it('sends only the new participant file after a synced draft drops an earlier attachment chip', async () => {
+        useUniqueIdsAfterComposer();
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const scope = { serverId: 'server-1', accountId: 'account-1' };
+        activeScopeState.value = scope;
+        const screen = await renderScreen(<SessionParticipantComposer sessionId="s1" serverId={scope.serverId} canSendMessages
+            recipient={{ kind: 'execution_run', runId: 'run_1' }}
+            initialLocalId="first-input-1" draftOccurrenceId="run-attachment-replacement" />);
+        try {
+            syncSubmitMessageSpy.mockImplementation(async (...args) => {
+                args[4]?.onOutboundHandoff?.({ persistence: 'pending', localId: 'first-input-1' });
+                return acceptedSubmission;
+            });
+            const setDocument = (text: string, reference?: NonNullable<ReturnType<typeof readComposerPresentationSnapshot>>['references'][number]) => {
+                const snapshot = readComposerPresentationSnapshot(participantComposerRef);
+                if (!snapshot) throw new Error('expected mounted participant composer target');
+                expect(applyComposerPresentationTransaction({
+                    ref: participantComposerRef,
+                    transaction: { expectedRevision: snapshot.revision, operations: [
+                        { kind: 'text.set', text },
+                        ...(reference ? [{ kind: 'reference.insert' as const, reference }] : []),
+                    ] },
+                }).status).toBe('applied');
+            };
+            await act(async () => {
+                const [file] = agentInputSpy.mock.lastCall?.[0].onAttachmentsAdded([new File(['old'], 'old.txt')], { inline: true });
+                const ref = buildMentionRefV1('attachment', file.id);
+                const token = formatInlineReferenceTokenV1({ label: 'old.txt', ref });
+                setDocument(token, { kind: MENTION_KIND_V1.file, ref, token, label: 'old.txt', start: 0, end: token.length });
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            await act(async () => {
+                setDocument('Read the new file');
+            });
+            expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({ text: 'Read the new file', references: [] });
+            const file = new File(['new'], 'new.txt');
+            await act(async () => {
+                agentInputSpy.mock.lastCall?.[0].onAttachmentsAdded([file]);
+            });
+            expect(agentInputSpy.mock.lastCall?.[0].attachmentRowItems).toEqual([
+                expect.objectContaining({ label: file.name }),
+            ]);
+            await act(async () => {
+                await agentInputSpy.mock.lastCall?.[0].onSend();
+            });
+            await vi.waitFor(() => expect(syncSubmitMessageSpy).toHaveBeenCalledWith('s1', 'Read the new file', undefined, expect.objectContaining({
+                happierStructuredInputV1: expect.objectContaining({ sessionAttachments: [expect.objectContaining({ sessionId: 's1' })] }),
+            }), expect.anything()));
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+            expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                file: expect.objectContaining({ kind: 'web', file }),
+            }));
+        } finally {
+            await screen.unmount();
+            activeScopeState.value = null;
+            clearSessionAttachmentDrafts({ ...scope, sessionId: 's1', occurrenceId: 'run-attachment-replacement' });
+        }
+    });
+
+    it('alerts and keeps the participant draft when an attachment is missing', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        await renderScreen(<SessionParticipantComposer sessionId="s1" canSendMessages recipient={null} />);
+        const initial = readComposerPresentationSnapshot(participantComposerRef);
+        if (!initial) throw new Error('expected mounted participant composer target');
+
+        const ref = buildMentionRefV1('attachment', 'missing-upload');
+        const token = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const prose = 'Review ';
+        const text = prose + token;
+        const reference = { kind: MENTION_KIND_V1.file, ref, token, start: prose.length, end: text.length, label: 'missing.png' };
+        await act(async () => {
+            expect(applyComposerPresentationTransaction({
+                ref: participantComposerRef,
+                transaction: { expectedRevision: initial.revision, operations: [
+                    { kind: 'text.set', text }, { kind: 'reference.insert', reference },
+                ] },
+            }).status).toBe('applied');
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        await act(async () => {
+            agentInputSpy.mock.lastCall?.[0].onSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(
+            t('composerReferences.attachmentNotAvailableHere'), t('composerReferences.attachmentNotAvailableHereDetail'),
+        );
+        expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({ text, references: [reference] });
+    });
+
     it('admits the detached participant snapshot through the coordinator and clears only its accepted document', async () => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
 
@@ -2267,6 +2359,22 @@ describe('SessionParticipantComposer', () => {
             }),
         );
         expect(sessionExecutionRunSendSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps the words and says so when the chosen helper cannot be reached', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const recipient = { kind: 'agent_team_member', teamId: 'qa-team', memberId: 'alpha@qa-team', memberLabel: 'alpha' } as const;
+        const screen = await renderScreen(<SessionParticipantComposer sessionId="s1" canSendMessages recipient={recipient} recipientUnreachable />);
+        await act(async () => { agentInputSpy.mock.lastCall?.[0].onChangeText('For alpha only'); });
+        expect(screen.findByTestId('session-recipient-unreachable')).toBeNull();
+        await act(async () => {
+            agentInputSpy.mock.lastCall?.[0].onSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(screen.findByTestId('session-recipient-unreachable')).not.toBeNull();
+        expect(agentInputSpy.mock.lastCall?.[0].value).toBe('For alpha only');
     });
 
     it('merges attached browser context metadata into participant message sends', async () => {

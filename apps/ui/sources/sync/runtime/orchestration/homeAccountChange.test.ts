@@ -220,7 +220,7 @@ describe('Home Account change subscriptions', () => {
                 t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId],
             }, source);
             expect(event).toMatchObject({ accountSettingsAffects: false, publicProfileAffects: false,
-                profileCatalogAffects: false, machineResourcesAffect: false });
+                profileCatalogAffects: false, machineResourcesAffect: false, sessionFolderChanges: ['moved-session'] });
         }
 
         // The destination may contain other Sessions. Only the moved Session needs its assignment read.

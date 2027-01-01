@@ -1,16 +1,16 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ResourceDataKeyPurpose } from "@happier-dev/protocol/crypto/keyDerivation";
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Fastify } from '@/app/api/types';
 import { auth } from '@/app/auth/auth';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { signInitialAccountMlDsa65Proof } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { AccountPqEnrollmentV1Schema, createFirstAccountPqEnrollmentFromRecoverySecretV1, enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
@@ -69,12 +69,12 @@ export function createSignedAccountContentBinding(
 export async function registerLegacyFullMachine(app: Pick<Fastify, 'inject'>, fixture: Readonly<{
     accountId: string;
     legacySecret: Uint8Array;
-    installation?: Readonly<{ id: string; keys: tweetnacl.SignKeyPair }>;
+    installation?: Readonly<{ id: string; keys: ReturnType<typeof installationKeyPairFixture> }>;
 }>) {
     const { accountId, legacySecret } = fixture;
     const machineId = randomUUID();
     const installationId = fixture.installation?.id ?? randomUUID();
-    const installation = fixture.installation?.keys ?? tweetnacl.sign.keyPair();
+    const installation = fixture.installation?.keys ?? installationKeyPairFixture();
     const token = await auth.createToken(accountId, { session: randomUUID() }, {
         signIn: 'new', kind: 'terminal', authority: 'account_automation',
     });
@@ -84,17 +84,26 @@ export async function registerLegacyFullMachine(app: Pick<Fastify, 'inject'>, fi
     const machineKey = createMachineDataEncryptionKeyV1({
         material: { type: 'dataKey', machineKey: legacySecret }, dataKeyPublicKey: classicalKey, randomBytes,
     });
+    const installationKeys = { installationPublicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'),
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     const payload = {
         id: machineId, installationId, metadata: 'encrypted-incumbent-metadata',
         dataEncryptionKey: encodeBase64(machineKey.dataEncryptionKey),
-        installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), contentPublicKey: encodeBase64(classicalKey),
+        ...installationKeys, contentPublicKey: encodeBase64(classicalKey),
         contentPublicKeyFingerprint,
         installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: accountId,
-            machineId, installationId, contentPublicKeyFingerprint }, privateKey: encodeBase64(installation.secretKey, 'base64url') }),
+            machineId, installationId, ...installationKeys, contentPublicKeyFingerprint }, privateKey: encodeBase64(installation.secretKey, 'base64url') }),
     };
     const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers, payload });
     expect(registered.statusCode, registered.body).toBe(200);
     return { headers, installation, payload, signInId: (await auth.verifyToken(token))?.signIn?.id };
+}
+
+/** A computer from before the Account's enrollment. Until it has the new key, the Account's write switch waits for it. */
+export async function createWaitingComputerFixture(accountId: string): Promise<void> {
+    await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "opaque", active: false,
+        installationKeyIsPredecessor: true, installationId: randomUUID(),
+        installationPublicKey: new Uint8Array(installationKeyPairFixture().ed25519PublicKey) } });
 }
 
 /** Enroll a disposable E2EE Account through the production proof and persistence owners. */
@@ -127,7 +136,7 @@ export async function sealSessionGrantEnvelopeFixture(accountId: string, dataKey
 }
 
 /** A disposable E2EE Account whose signing key derives from its recovery secret, enrolled for current Home writes. */
-export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
+export async function createEnrolledE2eeFixtureAccount(recoverySecret = tweetnacl.randomBytes(32)): Promise<Readonly<{
     id: string;
     content: tweetnacl.BoxKeyPair;
     /** The Home this Account enrolled at, as its own records name it. */
@@ -137,7 +146,6 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
     /** Open an envelope as this Account's device does; null for an envelope sealed to someone else. */
     openDataKey: (envelope: Uint8Array, purpose: ResourceDataKeyPurpose) => Promise<Uint8Array | null>;
 }>> {
-    const recoverySecret = tweetnacl.randomBytes(32);
     const content = tweetnacl.box.keyPair();
     const { id } = await db.account.create({
         data: { ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)), encryptionMode: "e2ee" },
@@ -196,7 +204,7 @@ export async function createAccountPqMigrationRecipient(encryptionMode: 'plain' 
     const homeId = await getOrCreateServerIdentityId();
     const recoverySecret = new Uint8Array(32).fill(marker);
     const randomBytes = (length: number) => new Uint8Array(length).fill(marker + 1);
-    const signing = deriveEd25519KeyPair(recoverySecret);
+    const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const identity = {
         ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, signing),
         publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),

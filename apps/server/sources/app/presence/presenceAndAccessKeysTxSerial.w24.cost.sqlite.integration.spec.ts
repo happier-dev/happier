@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 
@@ -151,7 +152,7 @@ describe("Wave-24 presence pending queue reads & access key tx serialization (SQ
             requestedAction: { v: 1, kind: "enqueue" },
             status: "queued",
             deliveryState: "blocked",
-        };
+        } satisfies Omit<Prisma.SessionPendingMessageCreateManyInput, "localId" | "position">;
         await db.sessionPendingMessage.createMany({
             data: [
                 {

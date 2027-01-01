@@ -19,7 +19,8 @@ const { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } = await import('@/sync/runtime/or
 let home: Awaited<ReturnType<typeof boundary.addHome>>;
 const preview = SpawnCapabilitiesPreviewOutputV1Schema.parse({ ok: true, machinePlatform: 'posix',
     mcp: { strictMode: false, items: [], detected: [] }, skills: { items: [], plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] } },
-    applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } } });
+    applyTiming: { mcp: { t: 'session_not_running' }, skills: { t: 'session_not_running' } },
+    startDecision: { agentId: 'codex', mode: 'default', outgoingAllowed: false } });
 
 beforeEach(async () => {
     boundary.resetRequests();
@@ -70,8 +71,9 @@ it.each(['spawn', 'session'] as const)('keeps the %s preview in its containing A
         expect(settled).toBe(false);
         released.resolve();
         const result = await read;
-        expect(kind === 'spawn' ? SpawnCapabilitiesPreviewOutputV1Schema.parse(result) : SessionCapabilitiesGetOutputV1Schema.parse(result))
-            .toMatchObject({ ok: true });
+        // The proposed start keeps everything the Machine answered, its start decision too.
+        if (kind === 'spawn') expect(result).toEqual(preview);
+        else expect(SessionCapabilitiesGetOutputV1Schema.parse(result)).toMatchObject({ ok: true });
     } finally {
         released.resolve();
         await read;

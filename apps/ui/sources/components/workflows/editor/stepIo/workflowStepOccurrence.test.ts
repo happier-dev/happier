@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import {
@@ -6,6 +7,7 @@ import {
   draftForWorkflowTestStep,
   filterWorkflowTestStepMockOutputs,
   listWorkflowTestStepResultReads,
+  readWorkflowOccurrenceValue,
   resolveWorkflowProducerOccurrencePath,
   resolveWorkflowStepOccurrencePath,
 } from './workflowStepOccurrence';
@@ -248,6 +250,20 @@ describe('what a Test step starts from', () => {
   const unfinished = (id: string): WorkflowBlock => ({ ...step(id) as Extract<WorkflowBlock, { kind: 'step' }>,
     document: { text: '', references: [], attachments: [] } });
 
+  it('plans the matching count against exact earlier producers in the selected round', () => {
+    const { draft } = makeDraft([{
+      kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+      body: [step('producer'), { ...step('consumer') as Extract<WorkflowBlock, { kind: 'step' }>,
+        input: [{ kind: 'loop_trailing_count', producer: { blockId: 'producer', scope: { kind: 'current' } },
+          path: [], equals: 'yes' }],
+      }],
+    }]);
+    const round = (index: number) => [{ kind: 'iteration' as const, blockId: 'rounds', index }];
+    expect(listWorkflowTestStepResultReads(draft, { blockId: 'consumer', scope: round(2) })).toEqual(
+      [2, 1, 0].map(index => ({ occurrencePath: { blockId: 'producer', scope: round(index) }, optional: true })),
+    );
+  });
+
   it('lists required and optional earlier reads from its fields and containers', () => {
     const current = (blockId: string) => ({ blockId, scope: { kind: 'current' as const } });
     const { draft } = makeDraft([step('files'), step('gate'), step('note'), step('check'), {
@@ -266,6 +282,48 @@ describe('what a Test step starts from', () => {
       { occurrencePath: { blockId: 'inner', scope: [{ kind: 'iteration', blockId: 'each', index: 0 }] } },
       { occurrencePath: { blockId: 'files', scope: [] } },
     ]);
+  });
+
+  it.each(['all', 'latest'] as const)('plans %s history only when the evaluator is selected', history => {
+    const { draft } = makeDraft([{
+      kind: 'loop', id: 'rounds', body: [step('body')],
+      repetition: { kind: 'evaluate', history, maxIterations: 3,
+        evaluator: { ...step('judge') as Extract<WorkflowBlock, { kind: 'step' }>,
+          result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      },
+    }]);
+    const round = (index: number) => [{ kind: 'iteration' as const, blockId: 'rounds', index }];
+    expect(listWorkflowTestStepResultReads(draft, { blockId: 'body', scope: round(2) })).toEqual([]);
+    expect(listWorkflowTestStepResultReads(draft, { blockId: 'judge', scope: round(2) })).toEqual(
+      (history === 'all' ? [0, 1] : [1, 0]).map(index => ({
+        occurrencePath: { blockId: 'judge', scope: round(index) }, ...(history === 'latest' ? { optional: true } : {}),
+      })),
+    );
+  });
+
+  it('opens and reads only the two exported branch leaves, restoring the recorded value after unpin', () => {
+    const branches = [{ id: 'left', blocks: [step('left-leaf')] }, { id: 'right', blocks: [step('right-leaf')] }];
+    const references = branches.map(branch => ({ kind: 'result' as const,
+      producer: { blockId: branch.id, scope: { kind: 'current' as const } }, path: [branch.blocks[0]!.id, 'name'],
+    }));
+    const { draft } = makeDraft([{ kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes', branches },
+      { ...step('consumer') as Extract<WorkflowBlock, { kind: 'step' }>, input: references },
+    ]);
+    const fromOccurrencePath = { blockId: 'consumer', scope: [] };
+    const paths = branches.map(branch => ({ blockId: branch.blocks[0]!.id,
+      scope: [{ kind: 'branch' as const, blockId: 'work', branchId: branch.id }],
+    }));
+    expect(listWorkflowTestStepResultReads(draft, fromOccurrencePath)).toEqual(paths.map(occurrencePath => ({ occurrencePath })));
+    const pinned = paths.map(occurrencePath => ({ occurrencePath, output: { name: occurrencePath.blockId } }));
+    const readProducerProgress = (path: WorkflowInvocationPathV1) => ({
+      kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const, attempt: '0',
+      logicalInvocationRecordId: path.blockId, invocationPath: path, result: { name: 'recorded ' + path.blockId },
+    });
+    const read = (pins: readonly (typeof pinned)[number][]) => references.map(reference => readWorkflowOccurrenceValue({
+      draft, reference, consumerOccurrencePath: fromOccurrencePath, pins, readProducerProgress,
+    }));
+    expect(read(pinned)).toEqual(['left-leaf', 'right-leaf']);
+    expect(read(pinned.slice(1))).toEqual(['recorded left-leaf', 'right-leaf']);
   });
 
   it('leaves out unfinished steps the test never reaches, and keeps the problems of what it uses', () => {

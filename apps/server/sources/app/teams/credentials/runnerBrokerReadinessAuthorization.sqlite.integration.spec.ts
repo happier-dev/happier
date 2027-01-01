@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import tweetnacl from "tweetnacl";
-import { RunnerBrokerReadinessProjectionV1Schema, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { RunnerBrokerReadinessProjectionV1Schema } from "@happier-dev/protocol";
+
+import { readRunnerCreatorCurrentnessInTx } from "@/app/ephemeralRunner/activationCurrentness";
 
 import {
     createQualifiedConnectedAccountGroupDigest,
@@ -11,6 +12,7 @@ import { listProviderDescriptorsInTx } from "@/app/auth/providers/identityProvid
 import { encryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { readRunnerBrokerReadinessProjectionInTx } from "./runnerBrokerReadinessAuthorization";
@@ -49,24 +51,16 @@ describe("Runner Team credential readiness authorization", () => {
     afterAll(async () => { await harness?.close(); });
 
     it("uses only the activation snapshot for restricted Team readiness and rechecks its currentness", async () => {
-        const creatorSigningKey = tweetnacl.sign.keyPair();
-        const creatorContentKey = tweetnacl.box.keyPair();
-        const creator = await db.account.create({
-            data: {
-                encryptionMode: "e2ee",
-                publicKey: Buffer.from(creatorSigningKey.publicKey).toString("hex"),
-                contentPublicKey: new Uint8Array(creatorContentKey.publicKey),
-                contentPublicKeySig: signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: creatorSigningKey.secretKey,
-                    contentPublicKey: creatorContentKey.publicKey,
-                }),
-            },
-        });
+        const creator = await createEnrolledE2eeFixtureAccount();
+        const current = await inTx(tx => readRunnerCreatorCurrentnessInTx(tx, creator.id));
+        if (current.status !== "ready" || current.endpointFactsRecipient.mode !== "e2ee") {
+            throw new Error("Expected an enrolled Runner creator");
+        }
         const custodian = await db.account.create({ data: { encryptionMode: "plain" } });
         const activation = await db.ephemeralRunnerActivation.create({ data: {
             id: randomUUID(),
             creatorAccountId: creator.id,
-            creatorTokenEpoch: creator.tokenEpoch,
+            creatorTokenEpoch: current.creatorTokenEpoch,
             draftId: randomUUID(),
             sessionId: randomUUID(),
             machineId: randomUUID(),
@@ -77,7 +71,7 @@ describe("Runner Team credential readiness authorization", () => {
             activationSigningPublicKey: "activation-public-key",
             authoringCommitment: "authoring-commitment",
             artifact: {},
-            endpointFactsRecipient: { mode: "plain", creatorAccountId: creator.id },
+            endpointFactsRecipient: current.endpointFactsRecipient,
         } });
         const team = await db.team.create({ data: {
             name: "Restricted Runner resource",

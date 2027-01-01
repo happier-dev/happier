@@ -705,6 +705,17 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads + 1);
   });
 
+  it('shows who published the reported listing and its short summary', async () => {
+    const home = await addHome();
+    const { listing } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, preview: { ...listing.preview,
+      summary: { ...listing.preview.summary, description: 'Calm pricing icons.', publisher: { name: 'Northwind Studio' } } } } } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-summary')).not.toBeNull());
+    expect(textUnder(screen.root)).toContain('Calm pricing icons.');
+    expect(textUnder(screen.findByTestId('store.listing.byline'))).toContain('Northwind Studio');
+  });
+
   it('shows the pictures and the long description of a restricted listing as they are now', async () => {
     const home = await addHome();
     const { listing } = reportedListingFixture();
@@ -777,6 +788,34 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
       expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Refreshed version note');
       expect(comparisonText()).toContain('Original pricing icon');
     });
+  });
+
+  it('applies successful Compare facts with the same current version', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    const screen = await openReportedListing(home);
+    const olderRow = 'home-community-report-version:1.0.0';
+    await waitForHomeGovernance(() => expect(screen.findByTestId(olderRow)).not.toBeNull());
+    const listingReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+
+    const revised = { ...listing, versions: listing.versions.map(row => ({ ...row, changelog: 'Revised listing note' })) };
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...revised, comparison: olderVersion } },
+    });
+    await screen.pressByTestIdAsync(olderRow);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.comparison')).not.toBeNull());
+    await act(async () => Modal.hideAll());
+    expect.soft(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Revised listing note');
+
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, { body: { reports: [], listing: {
+      ...revised, comparison: null, versions: revised.versions.filter(row => row.version !== '1.0.0'),
+    } } });
+    await screen.pressByTestIdAsync(olderRow);
+    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+    expect(screen.findByTestId(olderRow)).toBeNull();
+    expect(screen.findByTestId('home-community-report-version:2.0.0.current')).not.toBeNull();
+    expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(listingReads);
   });
 
   it('alerts on a failed Compare and keeps the listing, versions, and activity available', async () => {
@@ -957,6 +996,29 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(draft?.input).toContain('<report-identity>report-spam</report-identity>');
     // Nothing is decided by starting the session.
     expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
+  });
+
+  it('triages the exact report from its Inbox row, and opens the page once the report left the queue', async () => {
+    const home = await addHome();
+    await harness.setActionPolicy(home, 'session.authoring.open', 'ui', 'allowed');
+    const { CommunityReportTriageAction } = await import('@/components/inbox/cards/CommunityReportTriageAction');
+    const onOpen = vi.fn();
+    const screen = await renderScreen(<>
+      <CommunityReportTriageAction serverId={home} reportId="report-spam" onOpen={onOpen} testID="triage-open" />
+      <CommunityReportTriageAction serverId={home} reportId="report-dismissed" onOpen={onOpen} testID="triage-closed" />
+    </>);
+
+    await screen.pressByTestIdAsync('triage-closed');
+    await waitForHomeGovernance(() => expect(onOpen).toHaveBeenCalledOnce());
+    expect(routerPush).not.toHaveBeenCalled();
+
+    await screen.pressByTestIdAsync('triage-open');
+    await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalled());
+    const { params } = routerPush.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+    const draft = readNewSessionDraftFromRepository({ scope: { serverId: home, accountId: 'account-ari' }, draftId: params.draftId! });
+    expect(draft?.permissionMode).toBe('read-only');
+    expect(draft?.input).toContain('<report-identity>report-spam</report-identity>');
+    expect(onOpen).toHaveBeenCalledOnce();
   });
 
   it('routes triage through the existing Session-authoring Action', async () => {

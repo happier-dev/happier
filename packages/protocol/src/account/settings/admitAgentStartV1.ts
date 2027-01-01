@@ -1,4 +1,5 @@
 import { RoleLeftOutV1Schema, type RoleLeftOutV1 } from '../../prompts/roles/roleLeftOutV1.js';
+import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
 import type { AgentStartCallerLimitsV1, AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
 export type { AgentStartCallerLimitsV1 } from './agentStartSessionCallerV1.js';
@@ -68,8 +69,8 @@ type AgentStartClearFieldV1 = 'modelSelection' | 'agentModeId' | 'configOptions'
 export type AgentStartFactsV1 = Readonly<{
   /** New compute is a known cross-Machine placement before enrollment assigns an id. */
   machineId?: string | Unresolved | Readonly<{ kind: 'new_machine' }>;
-  /** Managed is a complete target-owned allocation intent, not an unknown path. */
-  directory?: string | Unresolved | Extract<SessionSpawnNewInputV2['directory'], Readonly<{ kind: 'managed' }>>;
+  /** The target resolves a complete directory choice after admission. */
+  directory?: string | Unresolved | Exclude<SessionSpawnNewInputV2['directory'], Readonly<{ kind: 'path' }>>;
   /** Presence of explicit launch overrides; no environment values enter admission facts. */
   hasEnvironmentVariables?: boolean | Unresolved;
   /** A named default chooses a sign-in. Only the launch host needs its concrete binding. */
@@ -95,7 +96,7 @@ export type MaterializedWorkflowLeafV1 = Readonly<{
   sourceKey?: string;
   roleId?: string;
   runsAs: RoleRunsAsV1;
-  workspaceWrites: 'allow' | 'deny';
+  workspaceWrites: RoleWorkspaceWritesV1;
   actionId?: string;
   facts: AgentStartFactsV1;
 }> & (Readonly<{ kind: 'session' | 'detached_run'; engine: RoleEngineV1 }>
@@ -176,7 +177,7 @@ export type StampedStartV1 = Readonly<{
   intent?: ExecutionRunIntent;
   profileId?: string;
   roleId?: string;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   machineDriveReach?: MachineReachV1;
   machineDriveReachCallerMachineId?: string;
   /** The caller's own limits, for a Workflow Run to keep. */
@@ -413,7 +414,7 @@ export function admitAgentStartV1(
     const profileId = directKind && roleId === undefined && effectiveFacts.profileId === undefined
       ? baseline.configuration?.profileId
       : effectiveFacts.profileId;
-    const workspaceWrites = context.callerLimits?.workspaceWrites ?? materialized?.workspaceWrites ?? role?.workspaceWrites;
+    const workspaceWrites = resolveWorkspaceWritesV1(context.callerLimits?.workspaceWrites, materialized?.workspaceWrites, role?.workspaceWrites);
     return { ok: true, stamped: {
       workDepth, ...stampedReach, ...stampedLimits, engine: stampedEngine,
       ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),

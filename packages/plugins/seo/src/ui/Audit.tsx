@@ -17,6 +17,7 @@ import {
   ContentInset,
   DataTable,
   DetailsPaneFooter,
+  HAPPIER_PAGE_METRICS,
   Icon,
   IconButton,
   Item,
@@ -250,7 +251,7 @@ function IssueDetailBody(
   const text = usePluginTranslation();
   const { issue, detail } = props;
   return (
-    <Stack gap="large" testID="seo-issue-detail">
+    <Stack gap="large" testID="seo-issue-detail" style={{ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>
       {issue.reason ? <Text variant="body" tone="secondary" value={issue.reason} /> : null}
       {detail.share ? (
         <SharePreview share={detail.share} pages={issue.pages.length} />
@@ -424,6 +425,7 @@ function SiteAudit(props: SeoAuditProps) {
           : null
       }
       header={filterHeader(filter)}
+      headerInset
       search={{
         label: text('plugins.seo.ui.searchIssuesAndPages', 'Search issues and pages'),
         placeholder: text('plugins.seo.ui.searchIssuesAndPages', 'Search issues and pages'),
@@ -431,9 +433,9 @@ function SiteAudit(props: SeoAuditProps) {
         onValueChange: props.onSearchChange,
         conditions: filter,
       }}
-      empty={props.search || props.severity
+      empty={<ContentInset>{props.search || props.severity
         ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesMatch', 'No issues match.')} />
-        : props.noIssues}
+        : props.noIssues}</ContentInset>}
       detailHeader={(key) => {
         const issue = byId(key);
         return {
@@ -543,6 +545,7 @@ function DeployDiff(props: SeoAuditProps) {
             minDetailWidth={320}
             preferredListRatio={1}
             header={filterHeader(filter)}
+            headerInset
             search={{
               label: text('plugins.seo.ui.searchChangedPages', 'Search changed pages'),
               placeholder: text('plugins.seo.ui.searchChangedPages', 'Search changed pages'),
@@ -550,7 +553,7 @@ function DeployDiff(props: SeoAuditProps) {
               onValueChange: props.onSearchChange,
               conditions: filter,
             }}
-            empty={<Text tone="secondary" value={text('plugins.seo.ui.noChangesMatch', 'No changes match.')} />}
+            empty={<ContentInset><Text tone="secondary" value={text('plugins.seo.ui.noChangesMatch', 'No changes match.')} /></ContentInset>}
           />
         </Stack>
       ) : null}

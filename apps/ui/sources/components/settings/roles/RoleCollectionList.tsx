@@ -51,7 +51,7 @@ function ScopedRoleCollectionList(props: RoleCollectionListProps & Readonly<{ sc
     const scope = props.scope;
     const store = useListMultiSelectionController({ rows: 'collection', scopeKey: 'settings.roles' });
     const execution = useMountedActionExecution(props.scope);
-    const roleMark = useRoleMark();
+    const roleMark = useRoleMark(undefined, { namesDefault: false });
     const describe = useDescribeRoleRow();
     const lockedIds = useLockedRoleArtifactIds(props.scope);
     const locked = useProjectCrewReferences(props.scope, lockedIds);

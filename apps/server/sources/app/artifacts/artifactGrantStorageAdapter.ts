@@ -232,12 +232,16 @@ export function resolveArtifactAudienceFromFacts(row: ArtifactAccessFacts, admit
     return [...audience].sort();
 }
 
-/** Team managers alone receive private provenance custody during Artifact envelope preparation. */
-export function resolveArtifactProvenanceRecipientAccountIdsFromFacts(
-    row: Pick<ArtifactAccessFacts, 'accountId' | 'ownerTeamId' | 'ownerTeam'>,
-): ReadonlySet<string> {
+function canManagePersonalArtifactGrants(level: ArtifactCallerAccessV1): boolean {
+    return level === 'owner' || level === 'admin';
+}
+
+/** The managing audience receives private provenance custody during Artifact envelope preparation. */
+export function resolveArtifactProvenanceRecipientAccountIdsFromFacts(row: ArtifactAccessFacts): ReadonlySet<string> {
     const owner = resolveArtifactOwnerFromFacts(row);
-    if (owner?.kind !== 'team') return new Set();
+    if (!owner || row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) return new Set();
+    if (owner.kind === 'account') return new Set([...resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(row))]
+        .filter(([, level]) => canManagePersonalArtifactGrants(level)).map(([accountId]) => accountId));
     return new Set(resolveArtifactOwnerTeamRecipients(row.ownerTeam)
         .filter(recipient => recipient.canReadProvenance).map(recipient => recipient.accountId));
 }
@@ -270,7 +274,7 @@ export function resolveArtifactAccessFromFacts(facts: ArtifactAccessFacts, actor
     if (owner.kind === 'account') {
         const access = resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), actorAccountId);
         return access ? { owner, ownerAccountId: owner.accountId, level: access.level, encryptionMode: access.encryptionMode,
-            canManageGrants: access.level === 'owner' || access.level === 'admin', canDelete: access.level === 'owner' } : null;
+            canManageGrants: canManagePersonalArtifactGrants(access.level), canDelete: access.level === 'owner' } : null;
     }
     const membership = row.teamCredentialsRefused?.has(owner.teamId) ? null : resolveArtifactOwnerTeamMembership(row, actorAccountId);
     const contributed = resolveResourceGrantContributedAccessFromFacts(artifactGrantContributionFacts(row), actorAccountId);
@@ -422,7 +426,7 @@ const artifactOwnerTeamManagerRoles = () => TEAM_PRINCIPAL_ROLES_V1.filter(role 
     accountStatus: 'active', membership: { role, status: 'active' }, teamArchivedAt: null,
 }).manageSettings);
 
-export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, managersOnly = false): ReturnType<typeof prismaRuntime.sql> {
+export function artifactOwningTeamIdsSql(actorAccountId: string, managersOnly = false, correlated = false): ReturnType<typeof prismaRuntime.sql> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     const identifier = (name: string) => prismaRuntime.raw(provider === 'mysql'
         ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`);
@@ -432,12 +436,16 @@ export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, 
     const manager = managersOnly ? prismaRuntime.sql` AND ${column('m', 'role')} IN (${prismaRuntime.join(artifactOwnerTeamManagerRoles().map(role =>
         provider === 'postgres' || provider === 'pglite' ? prismaRuntime.sql`CAST(${role} AS ${identifier('TeamRole')})` : prismaRuntime.sql`${role}`))})`
         : prismaRuntime.empty;
-    return prismaRuntime.sql`EXISTS (
-        SELECT 1 FROM ${identifier('TeamMembership')} m
+    return prismaRuntime.sql`
+        SELECT ${column('m', 'teamId')} FROM ${identifier('TeamMembership')} m
         JOIN ${identifier('Account')} c ON ${column('c', 'id')} = ${column('m', 'accountId')}
         JOIN ${identifier('Team')} t ON ${column('t', 'id')} = ${column('m', 'teamId')}
-        WHERE ${column('m', 'teamId')} = ${column('a', 'ownerTeamId')} AND ${teamMembership}${manager}
-    )`;
+        WHERE ${teamMembership}${manager}
+            ${correlated ? prismaRuntime.sql`AND ${column('m', 'teamId')} = ${column('a', 'ownerTeamId')}` : prismaRuntime.empty}`;
+}
+
+export function artifactTeamOwnerMembershipSqlPredicate(actorAccountId: string, managersOnly = false): ReturnType<typeof prismaRuntime.sql> {
+    return prismaRuntime.sql`EXISTS (${artifactOwningTeamIdsSql(actorAccountId, managersOnly, true)})`;
 }
 
 export function artifactAccessSqlPredicate(actorAccountId: string, admittedFolder?: ArtifactSharedFolderPath): ReturnType<typeof prismaRuntime.sql> {

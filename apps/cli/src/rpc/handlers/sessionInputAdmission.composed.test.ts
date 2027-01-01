@@ -1,4 +1,6 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
@@ -124,7 +126,7 @@ describe('daemon RPC to protected Session input admission composition', () => {
   const readAccountHttp = (url: string) => {
     const path = new URL(url).pathname;
     if (path === '/v1/features' || path === '/v1/features/authenticated') return FeaturesResponseSchema.parse({
-      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_session_admission' } },
+      features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_session_admission' } },
     });
     if (path === '/v1/account/profile') return { id: 'account-admission-test' };
     if (path === '/v1/account/encryption/currentness') return createAccountEncryptionCurrentnessFixture({
@@ -145,11 +147,11 @@ describe('daemon RPC to protected Session input admission composition', () => {
       const metadata = MachinePublishedMetadataV1Schema.parse({
         host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test',
         homeDir: fixtureHome, happyHomeDir: fixtureHome,
-        installationPublicKey: installation.publicKey,
+        ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(installation)),
       });
       return { machine: {
         ...createAvailableSessionSpawnMachineSnapshot(machineId), kind: 'persistent', active: true,
-        installationId: installation.installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
+        installationId: installation.installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
         runnerContentKeyBinding: null,
         managedMachineRef: null, storageMode: accountMode,
         dataEncryptionKey: accountMode === 'e2ee' ? machineDataEncryptionKey : createAvailableSessionSpawnMachineSnapshot(machineId).dataEncryptionKey,

@@ -193,6 +193,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     includeLocaleBundles = true, includeBrowserModules = false, pairedPreparation, preparation }) {
     const { prepareLocaleAssets } = await import('./prepareLocaleAssets.mjs');
     const { generateShikiGrammarAssets } = await import('./generateShikiGrammarAssets.mjs');
+    const { generateDesignIllustrationsAsset } = await import('./generateDesignIllustrationsAsset.mjs');
     const localeSpecs = [
         { generate: options => prepareLocaleAssets({ ...options, projection: 'native' }),
             source: SOURCE_UI_ASSET_OUTPUT_PATHS.locales, candidate: 'locales.js' },
@@ -202,6 +203,7 @@ async function prepareSourceUiAssetsWith({ uiPackageDir, outputDir, recordPath, 
     const specs = [
         ...(includeLocaleBundles ? localeSpecs : []),
         { generate: generateShikiGrammarAssets, source: SOURCE_UI_ASSET_OUTPUT_PATHS.shiki, candidate: 'shiki.js' },
+        { generate: generateDesignIllustrationsAsset, source: SOURCE_UI_ASSET_OUTPUT_PATHS.designIllustrations, candidate: 'designIllustrationsAsset.generated.js' },
         ...await readSourceWorkerSpecs(uiPackageDir, includePublicBrowserWorkers),
     ];
     if (includeBrowserModules) {

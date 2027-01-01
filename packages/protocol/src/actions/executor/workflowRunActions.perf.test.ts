@@ -95,7 +95,7 @@ describe('workflowRunActions perf contracts (W3-08)', () => {
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     });
 
-    const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Schema, 'parse');
+    const parseSpy = vi.spyOn(WorkflowInvocationListResultV1Schema._zod, 'run');
     try {
       const result = await owner.execute({
         actionId: 'workflow.run.invocations.list',

@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
@@ -11,7 +12,7 @@ import { PassThrough } from 'node:stream';
 import { delimiter, join } from 'node:path';
 import { afterEach, expect, it, vi, type MockInstance } from 'vitest';
 import { nativeCaddyImage, nativeCaddyProfile, nativeCaddyTelemetryNetwork } from '@happier-dev/cli-common/machineSetup';
-import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema, DeploymentDomainObservationV1Schema, verifyNativeCaddyRemovalProofV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema, DeploymentDomainObservationV1Schema, deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentChildRpcV1Schema, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
@@ -935,8 +936,11 @@ it.each([
         expect(rawResult).toMatchObject({ state: 'removed' });
         const result = DeploymentDomainObservationV1Schema.parse(rawResult);
         expect(result.state).toBe('removed');
-        expect(result.removal && verifyNativeCaddyRemovalProofV1(result.removal, placement,
-            nativeCaddyDomainRouteIdsV1('domain', 'privateOrigin').removalIds, fixture.receiver.publicKey)).toBe(true);
+        expect(result.removal).toEqual({ kind: 'removed', placement,
+            routeIds: nativeCaddyDomainRouteIdsV1('domain', 'privateOrigin').removalIds });
+        const { proof, ...observation } = result;
+        expect(verifyMachineInstallationProof({ payload: deploymentDomainObservationProofPayloadV1({
+            expectedDomainRevision: 3, observation }), proof, publicKey: fixture.receiver.publicKey })).toBe(true);
         expect(admissionReads).toBe(1);
         if (connectorRetirement === 'exact') {
             await expect(lstat(tokenPath)).rejects.toMatchObject({ code: 'ENOENT' });

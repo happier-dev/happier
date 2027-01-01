@@ -485,7 +485,9 @@ it('gives each tester its own browser sizes and names the app that runs for all 
         expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.tryIt.who'));
         const lines = () => screen.findAllByType(SelectionListTileFactButton).map(node => String(node.props.label));
         await vi.waitFor(() => expect(lines()).toHaveLength(2));
-        expect(lines().every(line => line.endsWith(' · Browser'))).toBe(true);
+        // One short line: nothing stands between the model and the size, which a tile would cut off.
+        const model = t('agentInput.model.useCliSettings');
+        expect(lines()).toEqual([`${model} · Browser`, `${model} · Browser`]);
         await act(async () => { screen.findAllByType(SelectionListTileFactButton)[0]!.props.onPress(); });
         const sizes = () => screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'review-start-tester:0:sizes')!;
         await vi.waitFor(() => expect(sizes()).toBeDefined());
@@ -493,8 +495,47 @@ it('gives each tester its own browser sizes and names the app that runs for all 
         await act(async () => { sizes().props.onSelect('laptop'); });
         expect(current.steps).toMatchObject([{ reviewers: [{ targetIds: ['phone'] }, { targetIds: ['laptop'] }],
             tryIt: { targets: [{ targetId: 'phone' }, { targetId: 'laptop' }] } }]);
-        expect(lines()[0]).toMatch(/ · Phone$/);
-        expect(lines()[1]).toMatch(/ · Browser$/);
+        expect(lines()).toEqual([`${model} · Phone`, `${model} · Browser`]);
+        // The setup that was open all the while gives this tester another folder: both testers keep their sizes.
+        const setup = screen.findByType(SessionServerStartDraftRecipeEditor).props;
+        await act(async () => { setup.onResolve({ ...tester(codexTarget).launch, directory: { kind: 'path', path: '/work/other' } }); });
+        expect(current.steps).toMatchObject([{ reviewers: [
+            { targetIds: ['phone'], launch: { directory: { path: '/work/other' } } }, { targetIds: ['laptop'] }] }]);
+        expect(lines()).toEqual([`${model} · Phone`, `${model} · Browser`]);
+        await screen.unmount();
+        await scope.unmount();
+    } finally { await standardCleanup(); await boundary.dispose(); }
+});
+
+it('gives a reviewer of an ordinary step another setup without changing the others', async () => {
+    const boundary = await createSessionListQuerySourceHarness();
+    try {
+        const home = boundary.serverIds[1]!;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+        await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+        const accountLifetime = scope.getCurrent().get(home)!;
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/profiles', { body: { users: [] } });
+        const launch = { agentTarget: codexTarget, executionTarget: { serverId: home, machineId: 'machine' },
+            directory: { kind: 'path' as const, path: '/work/ledger' } };
+        let current: Record<string, unknown> = {};
+        function Draft() {
+            const [input, onChange] = React.useState<Record<string, unknown>>({ steps: [{ kind: 'review', instructions: '', reviewers: [
+                { kind: 'engine', engineId: 'claude' }, { kind: 'model', launch }] }] });
+            current = input;
+            return <ReviewStartBody input={input} onChange={onChange}
+                source={{ enabled: true, sections: [], selectedIds: new Set(), where: { accountLifetime,
+                    target: { machineId: 'machine', directory: '/work/ledger' }, machineName: null, testIDPrefix: 'review-start' } }}
+                choices={[]} transcriptAvailable={false} walkthrough={false} disabled={false} />;
+        }
+        const screen = await renderScreen(<Draft />);
+        await vi.waitFor(() => expect(screen.findAllByType(SelectionListTileFactButton)).toHaveLength(1));
+        await act(async () => { screen.findAllByType(SelectionListTileFactButton)[0]!.props.onPress(); });
+        await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
+        const setup = screen.findByType(SessionServerStartDraftRecipeEditor).props;
+        await act(async () => { setup.onResolve({ ...launch, directory: { kind: 'path', path: '/work/other' } }); });
+        expect(current.steps).toMatchObject([{ reviewers: [{ kind: 'engine', engineId: 'claude' },
+            { kind: 'model', launch: { directory: { path: '/work/other' } } }] }]);
         await screen.unmount();
         await scope.unmount();
     } finally { await standardCleanup(); await boundary.dispose(); }

@@ -1,11 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import {
-    ExternalActionExecutionAuthorizationV1Schema,
-    bindExternalActionExecutionAuthorizationHttpPathV1,
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    type ExternalActionRequestEnvelopeV1,
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  type ExternalActionRequestEnvelopeV1,
 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -21,7 +23,6 @@ import {
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -69,14 +70,14 @@ describe('an Agent reading its owner\u2019s other text from a shared Session', (
             content: encryptionMode === 'plain' ? { t: 'plain', v: { role: 'agent', content: [{ type: 'text', text }] } }
                 : { t: 'encrypted', c: text } } });
         await db.session.update({ where: { id: privateSession.id }, data: { seq: 1 } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const custodian = machineOwner === 'owner' ? owner : guest;
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian,
             // An encrypted Account's computer keeps content the Home can't open.
             metadata: encryptionMode === 'e2ee' ? 'opaque-owned-machine-metadata' : encodePlainMachineStoredContent({ host: 'own',
                 platform: 'linux', happyCliVersion: 'test', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' }), metadataVersion: 1,
             dataEncryptionKey: encryptionMode === 'e2ee' ? null : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         if (custodian !== owner) await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: owner,
             accessLevel: 'admin', createdByAccountId: custodian } });
         await db.accessKey.create({ data: { accountId: owner, machineId: machine.id, sessionId: calling.id, data: 'calling-session-key' } });

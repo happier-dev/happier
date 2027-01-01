@@ -1,9 +1,12 @@
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineRuntimeFactsPublicationRequestV1Schema, MachineUpdateOperationProtocolCapabilitiesResponseV1Schema, type MachineRuntimeFactsPublicationRequestV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol';
 import type { Socket } from 'socket.io-client';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './socketTypes';
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
+
+const machineOperationProtocolCapabilitiesAnswer = answerReader(MachineUpdateOperationProtocolCapabilitiesResponseV1Schema);
 
 /**
  * Capability leaves shared by every current host Session runtime, including a
@@ -31,7 +34,7 @@ export async function publishMachineOperationProtocolCapabilitiesOnSocket(input:
     // native Socket.IO ACKs still reject when this connection disconnects.
     timeoutMs: null,
   });
-  const response = MachineUpdateOperationProtocolCapabilitiesResponseV1Schema.parse(raw);
+  const response = machineOperationProtocolCapabilitiesAnswer.parse(raw);
   if (response.result !== 'success') {
     throw new Error(`Machine operation protocol capability update failed: ${response.code}`);
   }

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
@@ -21,9 +22,9 @@ export const ScmWorkspaceWatchUnavailableSchema = lazyZodSchema(() => z.strictOb
 }));
 export type ScmWorkspaceWatchUnavailable = z.infer<typeof ScmWorkspaceWatchUnavailableSchema>;
 
-export const ScmWorkspaceWatchResponseSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const ScmWorkspaceWatchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
     z.strictObject({ status: z.enum(['ready', 'changed']), revision: z.int().check(z.nonnegative()) }),
     z.strictObject({ status: z.literal('unavailable'), reason: ScmWorkspaceWatchUnavailableSchema }),
     z.strictObject({ status: z.literal('cancelled') }),
-]));
+])));
 export type ScmWorkspaceWatchResponse = z.infer<typeof ScmWorkspaceWatchResponseSchema>;

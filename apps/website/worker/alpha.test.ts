@@ -297,15 +297,15 @@ describe('alpha email', () => {
         expect(contact()?.status).toBe('pending');
     });
 
-    it.each([302, 429, 500])('returns unavailable and leaves a retryable pending row when SES returns %i', async (status) => {
+    it.each([302, 403, 429, 500])('returns unavailable, logs the reason and leaves a retryable pending row when SES returns %i', async (status) => {
         const env = listEnv();
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-        const outbound = mockUpstream(new Response('upstream detail', { status }), new Response());
+        const outbound = mockUpstream(new Response('upstream detail', { status, headers: { 'x-amzn-errortype': 'AccessDeniedException:http://internal.amazon.com/' } }), new Response());
         const response = await postEmail({ email: 'alpha@example.test' }, env);
         expect(response.status).toBe(503);
         expect(await response.json()).toEqual({ error: 'unavailable' });
         expect(outbound.mock.calls[0][1]?.redirect).toBe('manual');
-        expect(warn).toHaveBeenCalledWith('alpha SES send failed', status, '');
+        expect(warn.mock.calls).toEqual([['alpha SES send failed', status, 'AccessDeniedException']]);
         expect(contact()?.status).toBe('pending');
         expect((await postEmail({ email: 'alpha@example.test' }, env)).status).toBe(200);
     });

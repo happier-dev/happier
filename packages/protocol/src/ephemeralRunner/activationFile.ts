@@ -1,30 +1,18 @@
-import tweetnacl from 'tweetnacl';
 import { z } from '../zodRuntimePolicy.js';
 
 import { HomeConnectionDescriptorV1Schema } from '../auth/accountDirectory.js';
-import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
-import { RunnerEndpointFactsRecipientV1Schema, RunnerResourceIdSchema, RunnerSha256CommitmentSchema } from './activation.js';
+import {
+  RunnerActivationSigningPrivateKeySchema, RunnerEndpointFactsRecipientV1Schema, RunnerResourceIdSchema, RunnerSha256CommitmentSchema,
+} from './activation.js';
 import { RunnerArtifactIdentityV1Schema } from './runnerArtifact.js';
 import { TemporaryComputerWorkspaceV1Schema } from '../sessions/authoring/temporaryComputerWorkspaceV1.js';
-
-const ActivationSigningPrivateKeySchema = z.string().check(z.length(86), z.refine((value) => {
-  const secretKey = decodeCanonicalBase64UrlFixedLength(value, tweetnacl.sign.secretKeyLength);
-  if (!secretKey) return false;
-  const derived = tweetnacl.sign.keyPair.fromSeed(secretKey.subarray(0, tweetnacl.sign.seedLength));
-  try {
-    return tweetnacl.verify(derived.secretKey, secretKey);
-  } finally {
-    secretKey.fill(0);
-    derived.secretKey.fill(0);
-  }
-}, 'Invalid activation signing key'));
 
 export const HappierRunnerActivationFileV1Schema = z.strictObject({
   v: z.literal(1),
   home: HomeConnectionDescriptorV1Schema,
   activation: z.strictObject({
     id: z.string().check(z.uuid()),
-    signingPrivateKeyBase64Url: ActivationSigningPrivateKeySchema,
+    signingPrivateKeyBase64Url: RunnerActivationSigningPrivateKeySchema,
     creatorAccountId: RunnerResourceIdSchema,
     creatorTokenEpoch: z.number().check(z.int(), z.nonnegative(), z.int()),
     activationExpiresAt: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),

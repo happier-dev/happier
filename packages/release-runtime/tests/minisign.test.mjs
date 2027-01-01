@@ -1,152 +1,68 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { verifyMinisign, DEFAULT_MINISIGN_PUBLIC_KEY } from '../dist/minisign.js';
+import { verifyMinisign } from '../dist/minisign.js';
 import {
   CHECKSUMS_TEXT,
+  LEGACY_PUBLIC_KEY_FILE,
+  LEGACY_SIGNATURE_FILE,
   PUBLIC_KEY_FILE,
-  SIGNATURE_FILE_ED,
-  SIGNATURE_FILE_PREHASHED,
+  SIGNATURE_FILE,
   UNRELATED_PUBLIC_KEY_FILE,
   replaceSignatureLine,
 } from './fixtures/minisignVectors.mjs';
 
-const MESSAGE = new TextEncoder().encode(CHECKSUMS_TEXT);
+const verify = (overrides = {}) => verifyMinisign({
+  message: CHECKSUMS_TEXT, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE, ...overrides,
+});
 
-function decodeKeyLine(pubkeyFile) {
-  return Buffer.from(pubkeyFile.trim().split('\n').at(-1).trim(), 'base64');
+/** The same file with some bytes of its key or signature line changed. */
+function editLine(file, edit) {
+  const bytes = Buffer.from(file.split('\n')[1], 'base64');
+  edit(bytes);
+  return replaceSignatureLine(file, 1, bytes.toString('base64'));
 }
 
-function encodeKeyFile(bytes) {
-  return `untrusted comment: minisign public key\n${Buffer.from(bytes).toString('base64')}\n`;
-}
-
-function decodeSignatureLine(sigFile) {
-  return Buffer.from(sigFile.split('\n')[1].trim(), 'base64');
-}
-
-function encodeSignatureLine(bytes) {
-  return Buffer.from(bytes).toString('base64');
-}
-
-test('the shipped default public key is the released Happier signing key', () => {
-  assert.equal(
-    DEFAULT_MINISIGN_PUBLIC_KEY,
-    'untrusted comment: minisign public key 91AE28177BF6E43C\n'
-      + 'RWQ85PZ7FyiukYbL3qv/bKnwgbT68wLVzotapeMFIb8n+c7pBQ7U8W2t\n',
-  );
+test('a signature made by the minisign 2.0.1 program verifies, for text and for bytes', () => {
+  assert.equal(verify(), true);
+  assert.equal(verify({ message: new TextEncoder().encode(CHECKSUMS_TEXT) }), true);
 });
 
-test('verifyMinisign accepts the pinned legacy Ed vector', () => {
-  assert.equal(verifyMinisign({ message: MESSAGE, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_ED }), true);
+test('another file is refused', () => {
+  assert.equal(verify({ message: CHECKSUMS_TEXT.replace('a172b3b5', 'a172b3b6') }), false);
+  assert.equal(verify({ message: '' }), false);
 });
 
-test('verifyMinisign accepts the pinned prehashed ED vector', () => {
-  assert.equal(
-    verifyMinisign({ message: MESSAGE, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_PREHASHED }),
-    true,
-  );
+test('another trusted comment is refused', () => {
+  assert.equal(verify({ sigFile: replaceSignatureLine(SIGNATURE_FILE, 2, 'trusted comment: another comment') }), false);
+  assert.equal(verify({ sigFile: replaceSignatureLine(SIGNATURE_FILE, 2, SIGNATURE_FILE.split('\n')[2].slice('trusted comment: '.length)) }), false);
 });
 
-test('verifyMinisign accepts text messages identically to their bytes', () => {
-  assert.equal(verifyMinisign({ message: CHECKSUMS_TEXT, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_ED }), true);
-  assert.equal(
-    verifyMinisign({ message: CHECKSUMS_TEXT, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_PREHASHED }),
-    true,
-  );
+test('another key is refused, also under the same key id', () => {
+  assert.equal(verify({ pubkeyFile: UNRELATED_PUBLIC_KEY_FILE }), false);
+  const keyId = Buffer.from(PUBLIC_KEY_FILE.split('\n')[1], 'base64').subarray(2, 10);
+  assert.equal(verify({ pubkeyFile: editLine(UNRELATED_PUBLIC_KEY_FILE, (bytes) => keyId.copy(bytes, 2)) }), false);
+  assert.equal(verify({ pubkeyFile: editLine(PUBLIC_KEY_FILE, (bytes) => { bytes[2] ^= 0xff; }) }), false);
 });
 
-test('verifyMinisign rejects a tampered message for both algorithms', () => {
-  const tampered = new TextEncoder().encode(CHECKSUMS_TEXT.replace('a172b3b5', 'a172b3b6'));
-  assert.equal(verifyMinisign({ message: tampered, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_ED }), false);
-  assert.equal(
-    verifyMinisign({ message: tampered, pubkeyFile: PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_PREHASHED }),
-    false,
-  );
+test('a changed signature is refused', () => {
+  assert.equal(verify({ sigFile: editLine(SIGNATURE_FILE, (bytes) => { bytes[4000] ^= 1; }) }), false);
 });
 
-test('verifyMinisign rejects an unrelated signing key', () => {
-  assert.equal(
-    verifyMinisign({ message: MESSAGE, pubkeyFile: UNRELATED_PUBLIC_KEY_FILE, sigFile: SIGNATURE_FILE_ED }),
-    false,
-  );
+test('the .minisig file that 0.2 reads is refused with its own key and with the current one', () => {
+  assert.equal(verify({ sigFile: LEGACY_SIGNATURE_FILE }), false);
+  assert.equal(verify({ sigFile: LEGACY_SIGNATURE_FILE, pubkeyFile: LEGACY_PUBLIC_KEY_FILE }), false);
+  // Relabelling the old key does not make it a minisign 2 key.
+  assert.equal(verify({
+    sigFile: LEGACY_SIGNATURE_FILE,
+    pubkeyFile: editLine(LEGACY_PUBLIC_KEY_FILE, (bytes) => { bytes.write('SL'); }),
+  }), false);
 });
 
-test('verifyMinisign rejects a key identifier that does not match the signature', () => {
-  const keyBytes = decodeKeyLine(PUBLIC_KEY_FILE);
-  keyBytes[2] ^= 0xff;
-  assert.equal(
-    verifyMinisign({ message: MESSAGE, pubkeyFile: encodeKeyFile(keyBytes), sigFile: SIGNATURE_FILE_ED }),
-    false,
-  );
-});
-
-test('verifyMinisign rejects a public key that does not declare the Ed algorithm', () => {
-  const keyBytes = decodeKeyLine(PUBLIC_KEY_FILE);
-  keyBytes.write('ED', 0, 'utf-8');
-  assert.equal(
-    verifyMinisign({ message: MESSAGE, pubkeyFile: encodeKeyFile(keyBytes), sigFile: SIGNATURE_FILE_ED }),
-    false,
-  );
-});
-
-test('verifyMinisign rejects an unsupported signature algorithm', () => {
-  const sigBytes = decodeSignatureLine(SIGNATURE_FILE_ED);
-  sigBytes.write('EX', 0, 'utf-8');
-  assert.equal(
-    verifyMinisign({
-      message: MESSAGE,
-      pubkeyFile: PUBLIC_KEY_FILE,
-      sigFile: replaceSignatureLine(SIGNATURE_FILE_ED, 1, encodeSignatureLine(sigBytes)),
-    }),
-    false,
-  );
-});
-
-test('verifyMinisign rejects an Ed signature relabelled as prehashed ED', () => {
-  const sigBytes = decodeSignatureLine(SIGNATURE_FILE_ED);
-  sigBytes.write('ED', 0, 'utf-8');
-  assert.equal(
-    verifyMinisign({
-      message: MESSAGE,
-      pubkeyFile: PUBLIC_KEY_FILE,
-      sigFile: replaceSignatureLine(SIGNATURE_FILE_ED, 1, encodeSignatureLine(sigBytes)),
-    }),
-    false,
-  );
-});
-
-test('verifyMinisign rejects a tampered trusted comment', () => {
-  assert.equal(
-    verifyMinisign({
-      message: MESSAGE,
-      pubkeyFile: PUBLIC_KEY_FILE,
-      sigFile: replaceSignatureLine(SIGNATURE_FILE_ED, 2, 'trusted comment: attacker supplied'),
-    }),
-    false,
-  );
-});
-
-test('verifyMinisign rejects a missing trusted comment prefix', () => {
-  assert.equal(
-    verifyMinisign({
-      message: MESSAGE,
-      pubkeyFile: PUBLIC_KEY_FILE,
-      sigFile: replaceSignatureLine(SIGNATURE_FILE_ED, 2, 'timestamp:1757030400'),
-    }),
-    false,
-  );
-});
-
-test('verifyMinisign rejects truncated and malformed inputs without throwing', () => {
-  assert.equal(verifyMinisign({ message: MESSAGE, pubkeyFile: PUBLIC_KEY_FILE, sigFile: 'bad\nsig\nfile\n' }), false);
-  assert.equal(verifyMinisign({ message: MESSAGE, pubkeyFile: '', sigFile: SIGNATURE_FILE_ED }), false);
-  assert.equal(
-    verifyMinisign({
-      message: MESSAGE,
-      pubkeyFile: PUBLIC_KEY_FILE,
-      sigFile: replaceSignatureLine(SIGNATURE_FILE_ED, 1, 'AAAA'),
-    }),
-    false,
-  );
+test('missing, truncated and malformed files are refused without throwing', () => {
+  assert.equal(verify({ sigFile: '' }), false);
+  assert.equal(verify({ sigFile: 'bad\nsig\nfile\n' }), false);
+  assert.equal(verify({ sigFile: SIGNATURE_FILE.split('\n').slice(0, 2).join('\n') }), false);
+  assert.equal(verify({ sigFile: replaceSignatureLine(SIGNATURE_FILE, 1, 'AAAA') }), false);
+  assert.equal(verify({ pubkeyFile: '' }), false);
 });

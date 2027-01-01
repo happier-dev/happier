@@ -53,6 +53,7 @@ describe('R11 navigation', () => {
   let unsubscribeReply: number | 'offline' = 200;
   let root: ReturnType<typeof createRoot> | undefined;
   const confirmPosts: string[] = [];
+  let confirmOffline = 0;
   const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
   const unsubscribePosts: { url: string; body: string }[] = [];
   const fetchMock = vi.fn(
@@ -61,6 +62,7 @@ describe('R11 navigation', () => {
       if (url === '/api/github/stars')
         return Response.json(starsReply.body, { status: starsReply.status });
       if (url.startsWith('/api/alpha/confirm?') && init?.method === 'POST') {
+        if (confirmOffline-- > 0) throw new TypeError('Failed to fetch');
         confirmPosts.push(url);
         return new Response(null, { status: 200 });
       }
@@ -169,37 +171,40 @@ describe('R11 navigation', () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it('waits for the visitor to submit email confirmation', async () => {
+  it('confirms with the click in the email alone, and then celebrates', async () => {
     window.history.replaceState(null, '', '/?alpha=email-confirm&t=fixture#alpha');
     const container = await mountNav();
-    const modal = container.querySelector('[aria-modal="true"]')!;
-    const confirm = [...modal.querySelectorAll('button')].find(button => button.textContent === 'Confirm email')!;
-    expect(confirm).toBeDefined();
-    expect(confirmPosts).toHaveLength(0);
     expect(window.location.search).toBe('');
-    await act(async () => {
-      confirm.click();
-    });
-    expect(confirmPosts).toEqual(['/api/alpha/confirm?t=fixture']);
     await vi.waitFor(async () => {
       await act(async () => {});
-      expect(container.querySelector('#wl-title')?.textContent).toBe('Email confirmed.');
-      expect(modal.querySelector('.wl-primary')).toBeNull();
+      expect(container.querySelector('#wl-title')?.textContent).toBe('You’re on the list.');
     });
-    const close = modal.querySelector('[aria-label="Close"]');
-    expect(close).toBeInstanceOf(HTMLButtonElement);
-    const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-    document.activeElement?.dispatchEvent(forwardTab);
-    expect.soft(forwardTab.defaultPrevented).toBe(true);
-    expect.soft(document.activeElement === close).toBe(true);
+    expect(confirmPosts).toEqual(['/api/alpha/confirm?t=fixture']);
+    expect(document.activeElement?.textContent).toBe('Back to the website');
     await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
     expect(container.querySelector('[aria-modal="true"]')).toBeNull();
     await act(async () => container.querySelector<HTMLAnchorElement>('.nav__cta')!.click());
     expect(container.querySelector('[aria-modal="true"] input[type="email"]')).toBeTruthy();
-    expect(container.querySelector('[aria-modal="true"] .wl-primary')).toBeNull();
   });
 
-  it.each(['email-confirmed', 'email-unsubscribed'])('focuses Close on arrival from %s', async (result) => {
+  it('offers a button when the confirmation did not get through', async () => {
+    window.history.replaceState(null, '', '/?alpha=email-confirm&t=fixture#alpha');
+    confirmOffline = 1;
+    const container = await mountNav();
+    const again = await vi.waitFor(async () => {
+      await act(async () => {});
+      const button = [...container.querySelectorAll('button')].find((b) => b.textContent === 'Confirm email');
+      expect(button).toBeDefined();
+      return button!;
+    });
+    await act(async () => again.click());
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.querySelector('#wl-title')?.textContent).toBe('You’re on the list.');
+    });
+  });
+
+  it.each(['email-unsubscribed'])('focuses Close on arrival from %s', async (result) => {
     window.history.replaceState(null, '', `/?alpha=${result}`);
     const container = await mountNav();
     const modal = container.querySelector('[aria-modal="true"]')!;
@@ -323,7 +328,7 @@ describe('R11 navigation', () => {
   });
 
   it.each([
-    ['confirmed', /Email confirmed/, false],
+    ['confirmed', /You’re on the list/, false],
     ['unsubscribed', /Unsubscribed/, false],
     ['expired', /Confirmation link expired/, true],
     ['invalid', /This email link is invalid/, true],

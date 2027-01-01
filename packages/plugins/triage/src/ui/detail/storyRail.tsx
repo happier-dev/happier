@@ -33,7 +33,7 @@ import { TriageLinkedSessions } from './linkedSessions.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 
 /** The entry's agent entry points, published by its action row (one start controller) for the story to offer. */
-export type TriageAgentEntryV1 = Readonly<{ start(): void; disabledReason?: string | undefined; sendControl: PluginUiActionControlController }>;
+export type TriageAgentEntryV1 = Readonly<{ start(): void; handOver(): void; disabledReason?: string | undefined; starting?: boolean; sendControl: PluginUiActionControlController }>;
 
 type TriageFindingV1 = ReturnType<typeof useReviewCommentProposalsForEntry>['proposals'][number];
 
@@ -71,7 +71,7 @@ export function TriageAgentStep(props: Readonly<{
   onSelectSession?: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => void;
   /** The live Session read, owned by the detail so the card and step share one watch. */
   live: SessionStateReadV1;
-  /** The live card's destination when the Task has a designated worker. */
+  /** The designated worker, which may be linked to the fix instead of this issue. */
   liveSessionId?: string;
   /** The detail's live reads of the linked Sessions. */
   sessionStates?: ReadonlyMap<string, SessionStateReadV1>;
@@ -96,10 +96,19 @@ export function TriageAgentStep(props: Readonly<{
   entry?: TriageAgentEntryV1 | null;
   /** One quiet sentence under the Session cards: whose work this is, where the source itself says nothing of it. */
   note?: string;
+  /** A Happier Task that has a worker or came back from one, and that the reader may edit, can be handed over. */
+  canHandOver?: boolean;
+  /** The worker of a Task that is ready for review: its card says so. */
+  returnedSessionId?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const pluralCount = useTriagePluralCount();
   const linkedSessionIds = React.useMemo(() => props.sessions.map((session) => session.sessionId), [props.sessions]);
+  const unlinkedWorker = props.variant !== 'card' && props.liveSessionId !== undefined
+    && (props.live.status === 'ready' || props.live.status === 'loading') && !linkedSessionIds.includes(props.liveSessionId)
+    ? props.liveSessionId : undefined;
+  const sessions = React.useMemo(() => unlinkedWorker === undefined ? props.sessions
+    : [{ sessionId: unlinkedWorker }, ...props.sessions], [props.sessions, unlinkedWorker]);
   const marker = props.number === undefined ? {} : { marker: { kind: 'number' as const, value: props.number } };
   const findings = useReviewCommentProposalsForEntry({
     // Only a linked Session's work can display proposals in this step.
@@ -111,7 +120,14 @@ export function TriageAgentStep(props: Readonly<{
   const reviewShown = useTriageDetailReviewShown();
   const findingsAbove = props.variant !== 'card' && props.reviewId !== undefined && reviewShown === props.reviewId;
   const opener = useLinkedSessionOpen();
-  if (props.sessions.length === 0) {
+  const agentEntry = props.entry;
+  const handOver = props.canHandOver !== true || agentEntry === undefined || agentEntry === null || props.variant === 'card' ? null : (
+    <Row gap="small" align="center" wrap>
+      <Button title={text('plugins.triage.tasks.handover.press', 'Hand over\u2026')} variant="secondary" size="small"
+        disabled={agentEntry.disabledReason !== undefined} disabledReason={agentEntry.disabledReason} onPress={agentEntry.handOver} />
+    </Row>
+  );
+  if (sessions.length === 0) {
     if (props.entry === undefined || props.entry === null || props.variant === 'card') return null;
     const entry = props.entry;
     return (
@@ -122,14 +138,14 @@ export function TriageAgentStep(props: Readonly<{
       >
         {/* Two equal ways in, both quiet: the header's agent button stays the page's one primary. The host draws an
             Action.Control at the plugin Button's default height, so Start takes that height too and the pair lines up. */}
-        <Row gap="small" align="center" wrap>
+        {handOver ?? <Row gap="small" align="center" wrap>
           <Button title={text('plugins.triage.surface.detail.agent.start', 'Start a Session')} variant="secondary"
-            disabled={entry.disabledReason !== undefined} disabledReason={entry.disabledReason} onPress={entry.start} />
-          {entry.disabledReason === undefined ? <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
+            disabled={entry.starting === true || entry.disabledReason !== undefined} disabledReason={entry.disabledReason} onPress={entry.start} />
+          {entry.starting !== true && entry.disabledReason === undefined ? <Action.Control action={TRIAGE_SESSION_HANDOFF_ACTION_REF_V1}
             title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} variant="secondary"
             controller={entry.sendControl} /> : <Button variant="secondary" disabled disabledReason={entry.disabledReason}
             title={text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…')} onPress={() => {}} />}
-        </Row>
+        </Row>}
       </Step>
     );
   }
@@ -230,17 +246,24 @@ export function TriageAgentStep(props: Readonly<{
       testID="triage-story-agent"
     >
       {content}
+      <Stack gap="small">
       <TriageLinkedSessions
-        sessions={props.sessions}
+        {...(props.returnedSessionId === undefined ? {} : { returnedSessionId: props.returnedSessionId })}
+        sessions={sessions}
         hasMore={props.hasMore}
         attention={props.attention}
         labelled={false}
-        onSelect={props.onSelectSession}
+        onSelect={unlinkedWorker === undefined ? props.onSelectSession : sessionId => {
+          if (sessionId === unlinkedWorker) { void opener.open(sessionId); }
+          else props.onSelectSession?.(sessionId);
+        }}
         {...(props.sessionStates === undefined ? {} : { states: props.sessionStates })}
         {...(props.pageState === undefined ? {} : { pageState: props.pageState })}
         {...(props.onLoadMore === undefined ? {} : { onLoadMore: props.onLoadMore })}
       />
       {props.note === undefined ? null : <Text variant="meta" tone="secondary" value={props.note} />}
+      {handOver}
+      </Stack>
     </Step>
   );
 }

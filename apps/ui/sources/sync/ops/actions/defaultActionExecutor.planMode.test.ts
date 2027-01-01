@@ -1,9 +1,12 @@
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { withParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -100,7 +103,7 @@ const outgoing: SocketRpcRequestPayload[] = [];
 // Native file APIs are an OS boundary, outside this HTTP/Action journey.
 vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoFileSystem')).createExpoFileSystemFileMock().module);
 let daemonAnswer: (request: SocketRpcRequestPayload) => unknown = () => { throw new Error('Unexpected daemon request'); };
-const answerFromDaemon = async (request: SocketRpcRequestPayload): Promise<unknown> => ({ ok: true, result: await daemonAnswer(request) });
+const answerFromDaemon = async (request: SocketRpcRequestPayload, _frame?: object): Promise<unknown> => ({ ok: true, result: await daemonAnswer(request) });
 let answerSocketRpc = answerFromDaemon;
 const configureSessionSocket: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['configureSocket']> = (socket) => {
   vi.mocked(socket.connect).mockImplementation(() => {
@@ -116,7 +119,7 @@ const configureSessionSocket: NonNullable<Parameters<typeof restoreServerAccount
     }
     const request: SocketRpcRequestPayload = { method: payload.method, params: payload.params };
     outgoing.push(request);
-    return await answerSocketRpc(request);
+    return await answerSocketRpc(request, payload);
   });
 };
 installDisconnectedServerSocketBoundary(configureSessionSocket);
@@ -315,7 +318,7 @@ describe('default Action executor mode and catalog contracts', () => {
     if (unfocused) installHomeGovernanceBoundaries(httpBoundary);
     const target = { ...context(), serverId: targetServerId };
     const activationId = '00000000-0000-4000-8000-000000000007';
-    const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(17));
     const input = { v: 1 as const, activationId, draftId: 'runner-draft', homeServerIdentityId,
       activationSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'), activationExpiresAt: null,
       workspace: { kind: 'choose_on_endpoint' as const }, authoringCommitment: 'A'.repeat(43),
@@ -606,6 +609,49 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(1);
     expect(homes.requestsFor('/v2/sessions/cold-session/pending')).toHaveLength(0);
   });
+  it('accepts a person’s input after an agent schema read for the same open Run', async () => {
+    const sessionId = 'helper-with-agent-schema';
+    installSession(sessionId, { machineId: 'machine-a', flavor: 'acp', permissionMode: 'default' });
+    const recipient = { kind: 'execution_run', runId: 'run-helper' } as const;
+    const requestedAction = { v: 1, kind: 'steer_if_active' } as const;
+    const specSurfaces: string[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'action.spec.get', tokenEpoch: 0,
+      execute(_input, { invocation }) {
+        specSurfaces.push(invocation.surface);
+        return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), {
+          surface: invocation.surface, includeOutputSchema: false,
+        }) };
+      },
+    });
+    const received: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+      execute(input) {
+        received.push(input);
+        return { status: 'accepted', localId: 'person-message' };
+      },
+    });
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const { readSessionMessageInputSchema } = await import('./sessionMessageInputSchema');
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+      await readSessionMessageInputSchema({ account, sessionId, hostOccurrence: [null, null, null], machineId: 'machine-a',
+        context: { ...context(), surface: 'agent', authority: 'account_automation', runtimeAccountId: 'alice',
+          externalActionTarget: { kind: 'machine', machineId: 'machine-a' },
+          actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } });
+    } finally { account.dispose(); }
+    const { resolveParticipantRoutedSend } = await import('@/sync/domains/input/participants/resolveParticipantRoutedSend');
+    const routed = resolveParticipantRoutedSend({ text: 'Check the sample', recipient, requestedAction });
+    const { sync } = await import('@/sync/sync');
+    const result = await sync.submitMessage(sessionId, routed.text, routed.displayText, routed.metaOverrides, {
+      serverId, callerSurface: 'participant_composer', recipient: routed.recipient, requestedAction, localId: 'person-message',
+    });
+    expect(result, JSON.stringify({ result, specSurfaces })).toMatchObject({ type: 'success' });
+    expect(specSurfaces).toEqual(['agent', 'ui']);
+    expect(received).toMatchObject([{ sessionId, recipient, localId: 'person-message', requestedAction }]);
+  });
+
   it('hands a pressed review fix to the Machine with the text a person reads beside the complete findings', async () => {
     installSession('fix-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
     await answerSessionSendInputSchema();
@@ -710,7 +756,7 @@ describe('default Action executor mode and catalog contracts', () => {
       machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access } })]);
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
       ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'full',
-      installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      installationId: 'bob-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null, access } }] } });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
@@ -772,6 +818,90 @@ describe('default Action executor mode and catalog contracts', () => {
       expect.soft(await executor.execute('session.fork', { sessionId }, context())).toMatchObject({ ok: false });
       expect.soft(asked).toEqual([]);
     } finally { daemonAnswer = previousAnswer; }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('saves the permission mode of the person’s own running Session on a Full shared Machine (%s)', async mode => {
+    const sessionId = `running-guest-permission-${mode}`;
+    const metadata = { path: '/repo', host: 'bob.local', flavor: 'claude', machineId: 'machine-a',
+      permissionMode: 'default', permissionModeUpdatedAt: 1 } as const;
+    const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
+    const plainRow = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    const row = mode === 'e2ee' ? await sealSessionForEncryptedAccount(plainRow, keys) : plainRow;
+    installSession(sessionId, metadata, serverId, 1, row);
+    storage.setState({ sessions: {} });
+    const { sync } = await import('@/sync/sync');
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    expect(storage.getState().sessions[sessionId]).toMatchObject({ active: true, encryptionMode: mode });
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: 'machine-a', accountId: 'bob', machine: { accessClass: 'full', access: {
+        custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+        ...(mode === 'e2ee' ? { sessionStart: 'scoped' } : {}),
+      } },
+    })]);
+    const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
+
+    const actionPath = '/v1/actions/session.permission_mode.set';
+    homes.answer(serverId, actionPath, { body: { v: 1, actionId: 'session.permission_mode.set',
+      execution: { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable', effectAttempted: false } } });
+    const received: unknown[] = [];
+    if (mode === 'e2ee') {
+      const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
+      await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(9)]]));
+      const { socketRpcCodec } = await import('@happier-dev/sync-client');
+      const content = { mode: 'e2ee' as const, cipher: encryption.getSessionEncryption(sessionId)! };
+      daemonAnswer = async request => {
+        expect(request.method).toBe(`${sessionId}:${SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1}`);
+        const { params, callId } = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+        received.push(params);
+        return socketRpcCodec.encodeResponse(content, { ok: true }, callId);
+      };
+    }
+
+    const result = await createDefaultActionExecutor().execute('session.permission_mode.set', { sessionId, permissionMode: 'read-only' }, context());
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(homes.requestsFor(actionPath)).toEqual([]);
+    if (mode === 'e2ee') await vi.waitFor(() => expect(received).toEqual([{ v: 1, sessionId,
+      permissionMode: { mode: 'read-only', updatedAt: expect.any(Number) } }]));
+    else expect(outgoing).toEqual([]);
+    storage.setState({ sessions: {} });
+    await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+    expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)).toMatchObject({ permissionMode: 'read-only' });
+  });
+
+  it('keeps the Home refusal for a permission change in a Session shared by another person', async () => {
+    const sessionId = 'shared-session-permission';
+    const metadata = { path: '/repo', host: 'bob.local', flavor: 'claude', machineId: 'machine-a' };
+    const access = createSessionAccessFixture('edit');
+    const { ownerMetadata: _private, ...base } = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+    const row = SessionCurrentProjectionRecordV1Schema.parse({ ...base, ownerAccountId: 'bob',
+      effectiveAccess: { v: 1, level: 'edit', sources: [{ kind: 'direct', shareId: 'share' }], capabilities: access.capabilities },
+      share: { accessLevel: 'edit', canApprovePermissions: false },
+    });
+    homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body: { session: row } });
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true, access,
+      accessLevel: 'edit', metadataLayoutVersion: 1, metadata, ownerMetadataView: null })]);
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: 'machine-a', accountId: 'bob', machine: { accessClass: 'full', access: {
+        custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+      } },
+    })]);
+    const actionId = 'session.permission_mode.set';
+    const path = `/v1/actions/${actionId}`;
+    homes.answer(serverId, path, { select: body => {
+      const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+      return { body: { v: 1, actionId, requestId: request.requestId,
+        execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } } };
+    } });
+    const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'alice' });
+
+    const result = await createDefaultActionExecutor().execute(actionId, { sessionId, permissionMode: 'read-only' }, context());
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(homes.requestsFor(path)).toHaveLength(1);
+    expect(homes.requestsFor(`/v2/sessions/${sessionId}`)).toEqual([]);
+    expect(outgoing).toEqual([]);
+    expect(storage.getState().sessions[sessionId]?.permissionMode).toBe('default');
   });
 
   it('tells a scoped Session about a permission mode edit made before it starts', async () => {
@@ -845,7 +975,7 @@ describe('default Action executor mode and catalog contracts', () => {
     // The Home's action bootstrap can find the computer while the App's inventory is empty.
     const machine = {
       ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'restricted',
-      installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      installationId: 'bob-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { ...access, sessionStart: 'scoped' },
     };
@@ -865,6 +995,11 @@ describe('default Action executor mode and catalog contracts', () => {
     homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
       waitingInputs.push(input);
       sessionCalls.push('waits');
+      const localId = input && typeof input === 'object' && 'localId' in input ? input.localId : null;
+      if (typeof localId === 'string') {
+        homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending/${localId}/discard`, { body: {} });
+        homes.answer(serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+      }
       return { body: { requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'without-sign-in', ...(recipient ? { recipient } : {}) } } };
     } });
     homes.answer(serverId, `/v1/sessions/${sessionId}`, { body: { success: true } });
@@ -1020,6 +1155,9 @@ describe('default Action executor mode and catalog contracts', () => {
       && !JSON.stringify((request.input as { ownerMetadata?: unknown }).ownerMetadata).includes('stop-before-send'));
     if (isResume && kind !== 'resume by an automation') await vi.waitFor(() => expect(stopEnded()).toBe(true));
     else if (afterStop) expect(stopEnded()).toBe(false);
+    if (kind === 'resume, start refused') {
+      expect(homes.requests.filter(request => request.method === 'POST' && request.path.endsWith('/discard'))).toHaveLength(1);
+    }
     // The person's message starts a Session that no longer runs; one they only queued doesn't.
     if (ended && !queued && !hasFiles) expect(waitingInputs[0]).toMatchObject({ resumeWhenAvailable: true });
     if (queued) expect(waitingInputs[0]).not.toHaveProperty('resumeWhenAvailable');
@@ -1072,6 +1210,160 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/') && !request.path.endsWith('/execution-authorization')))
         .toEqual([]);
     } finally { daemonAnswer = previousAnswer; }
+  });
+
+  it.each(['delivered', 'waiting', 'different text', 'helper sidechain', 'helper recipient', 'matching Run', 'different Run'] as const)(
+    'reconciles an encrypted composer Send after a lost reply and a Home conflict (%s)', async stored => {
+      const sessionId = 'encrypted-conflict';
+      const localId = 'composer-send';
+      const message = 'Go on';
+      const waiting = stored === 'waiting';
+      const recipient = stored === 'matching Run' || stored === 'different Run'
+        ? { kind: 'execution_run' as const, runId: 'helper' } : undefined;
+      const storedRecipient = stored === 'helper recipient' || stored === 'matching Run'
+        ? { kind: 'execution_run' as const, runId: 'helper' }
+        : stored === 'different Run' ? { kind: 'execution_run' as const, runId: 'other-helper' } : undefined;
+      const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(41));
+      const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
+      const row = await sealSessionForEncryptedAccount(createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, active: true, metadata,
+      }), keys);
+      installSession(sessionId, metadata, serverId, 1, row);
+      const encryption = await Encryption.createFromContentKeyPair({ publicKey: keys.publicKey, machineKey: keys.secretKey });
+      await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(9)]]));
+      const cipher = encryption.getSessionEncryption(sessionId)!;
+      const encrypted = await cipher.encryptRaw({
+        role: 'user',
+        content: { type: 'text', text: stored === 'different text' ? 'Different text' : message },
+        ...(storedRecipient ? { meta: withParticipantRecipientV1({}, storedRecipient) } : {}),
+      });
+      await answerSessionSendInputSchema();
+      const computer = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine-a', actionId: 'session.message.send', tokenEpoch: 0,
+        execute: () => { throw new Error('The lost response is provided by the HTTP boundary'); },
+      });
+      homes.answer(serverId, 'GET /v1/machines', { body: [computer.machine] });
+      await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({
+        ...computer.machine, active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+      })]);
+      const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+      const baseline = createRootLayoutFeaturesResponse();
+      primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+        ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 5 } },
+      } }) } });
+      let directSendIssued = false;
+      homes.answer(serverId, 'POST /v1/actions/session.message.send', { select: () => {
+        directSendIssued = true;
+        // The fallback still serves the captured Home after the Session leaves the local projection.
+        storage.setState({ sessions: {} });
+        return { status: 502, body: { error: 'invalid_request', code: 'action_outcome_unknown',
+          diagnostic: { reason: 'daemon_acknowledgement_lost' } } };
+      } });
+      const pendingPath = recipient
+        ? `/v2/sessions/${sessionId}/execution-runs/${recipient.runId}/pending` : `/v2/sessions/${sessionId}/pending`;
+      const pendingInputs: unknown[] = [];
+      homes.answer(serverId, `POST ${pendingPath}`, { select: input => {
+        pendingInputs.push(input);
+        return { status: 400, body: { error: 'invalid-params', code: 'session_input_idempotency_conflict' } };
+      } });
+      homes.answer(serverId, `GET /v2/sessions/${sessionId}/messages/by-local-id/${localId}`, {
+        select: (_, { url }) => {
+          const includesRetainedInput = new URL(url).searchParams.get('include') === SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1;
+          if (!directSendIssued || waiting && !includesRetainedInput) return { status: 404 };
+          return { body: { message: {
+            id: 'existing-input', seq: waiting ? 0 : 1, localId, createdAt: 1, messageRole: 'user',
+            ...(waiting ? {} : { turnStartWitnessId: 'started-turn' }),
+            ...(stored === 'helper sidechain' || recipient ? { sidechainId: 'sidechain' } : {}),
+            content: { t: 'encrypted', c: encrypted },
+          } } };
+        },
+      });
+      const authored = { sessionId, localId, message, reply: 'none' as const, ...(recipient ? { recipient } : {}),
+        requestedAction: { v: 1 as const, kind: 'steer_if_active' as const } };
+      const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+      const result = await createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => authored })(
+        'session.message.send', authored, context());
+      expect(directSendIssued).toBe(true);
+      expect(pendingInputs, JSON.stringify(result)).toMatchObject([{ localId }]);
+      expect(result, JSON.stringify(result)).toMatchObject(stored === 'delivered' || waiting || stored === 'matching Run'
+        ? { ok: true, result: { status: 'alreadyAccepted', localId } }
+        : { ok: true, result: { status: 'rejected', code: 'session_input_idempotency_conflict' } });
+    });
+
+  async function preparePluginInputRefusal(sessionId: string, diagnostic?: object) {
+    installSession(sessionId, { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' });
+    await answerSessionSendInputSchema();
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
+      id: 'machine-a', accountId: 'alice', machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 },
+    })]);
+    homes.answer(serverId, 'POST /v1/actions/action.spec.get', { status: 409, body: {
+      error: 'invalid_request', code: 'target_unavailable', ...(diagnostic ? {
+        diagnostic, failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'target_unavailable', httpStatus: 409 },
+      } : {}),
+    } });
+  }
+
+  function designPluginCaller() {
+    return { ...context(), surface: 'plugin', authority: 'account_automation', actionCaller: {
+      kind: 'plugin', pluginId: 'happier.design', contributionLocalId: 'mix/handoff', pluginVersion: '0.0.0',
+      mountedInvocationKind: 'clientPluginAction', occurrenceId: '["@happier-dev/plugins-design","happier.design","0.0.0"]',
+      sourceCustody: { kind: 'development', registeredRootId: 'design-test-root' },
+    } } as const;
+  }
+
+  const offlineInputDiagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+
+  it('preserves the Home’s offline refusal before a plugin Session input can be admitted', async () => {
+    const sessionId = 'plugin-schema-offline';
+    await preparePluginInputRefusal(sessionId, offlineInputDiagnostic);
+    const { sessionInputEnqueue } = await import('@happier-dev/protocol/actions/executor/session/inputHandoff');
+    const caller = { ...designPluginCaller(), [sessionInputEnqueue]: 'handoff' };
+    const result = await createDefaultActionExecutor().execute('session.message.send', {
+      sessionId, message: 'Repair this page', reply: 'none', idempotencyKey: 'repair-offline',
+    }, caller);
+    expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+      failureCause: { httpStatus: 409 } });
+    expect(result.ok ? undefined : result.details).toMatchObject({ diagnostic: offlineInputDiagnostic });
+    expect(homes.requests.filter(request => request.path.includes('/session.message.send')
+      || request.path.split('?')[0] === `/v2/sessions/${sessionId}/pending`)).toEqual([]);
+  });
+
+  it.each(['offline', 'other refusal', 'unknown delivery'] as const)('presents the real Design handoff for %s', async scenario => {
+    const sessionId = 'repair-source-session';
+    const idempotencyKey = 'repair-source-attempt';
+    const { executeSessionInputHandoffV1 } = await import('@happier-dev/protocol/actions/executor/session/inputHandoff');
+    const { readDesignHandoff, presentDesignHandoff } = await import('../../../../../../packages/plugins/design/src/ui/designMessages');
+    const { presentActionExecutionFailure } = await import('./resolveActionExecutionFailureMessage');
+    const { t } = await import('@/text');
+    if (scenario !== 'unknown delivery') {
+      await preparePluginInputRefusal(sessionId, scenario === 'offline' ? offlineInputDiagnostic : undefined);
+    }
+    const executor = createDefaultActionExecutor();
+    const handoff = await executeSessionInputHandoffV1({
+      input: { v: 1, sessionChoice: { kind: 'existing', session: sessionId }, delivery: 'send',
+        input: { text: 'Repair this page' }, idempotencyKey },
+      context: designPluginCaller(), deps: {}, sameHome: Object.is,
+      executeChild: (id, input, caller) => scenario === 'unknown delivery'
+        ? Promise.resolve({ ok: true, result: { status: 'outcomeUnknown', code: 'action_outcome_unknown', localId: caller.actionRequestId } })
+        : executor.execute(id, input, caller),
+    });
+    if (!handoff.ok) throw new Error(JSON.stringify(handoff));
+    const presented = await presentDesignHandoff({
+      version: () => ({ apiVersion: '1.0.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+      presentActionFailure: async failure => presentActionExecutionFailure(failure),
+    }, readDesignHandoff(handoff.result), new AbortController().signal);
+    expect(presented.delivered).toBe(false);
+    if (scenario === 'offline') {
+      const { getMachineDisplayName } = await import('@/utils/sessions/machineDisplayNames');
+      const machine = getMachineDisplayName(resolveServerScopedMachine(storage.getState(), serverId, 'machine-a'));
+      expect(presented.outcome).toBe(machine ? t('errors.machineNotAnsweringNamed', { machine }) : t('errors.machineNotAnswering'));
+    } else if (scenario === 'other refusal') {
+      expect(presented.outcome).toBe('This Session could not accept the request.');
+      expect(presented.sendResult).toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable' });
+    } else {
+      expect(presented.outcome).toBe('Delivery could not be confirmed. Check your Session before retrying.');
+      expect(presented.sendResult).toMatchObject({ status: 'outcomeUnknown', localId: idempotencyKey });
+    }
   });
 
   it.each([
@@ -1388,7 +1680,7 @@ describe('default Action executor mode and catalog contracts', () => {
           { ...subject, credential: { kind: 'requesterSignIn' } },
         ],
         installation: { installationId, accessClass: 'full',
-          installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
+          installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
           installationXWingPublicKey: sealedStart.ownerMetadata.v.sentSecrets.installationXWingPublicKey },
       } } };
     } });
@@ -1749,25 +2041,25 @@ describe('default Action executor mode and catalog contracts', () => {
       body.restore();
     }
   });
-  it('withdraws acquired metadata writer authority on a same-Home semantic invalidation before CAS', async () => {
+  it('withdraws acquired metadata writer authority after a same-Home encryption migration before CAS', async () => {
     const sessionId = 'retired-metadata-writer';
     installSession(sessionId, { path: '/private/captured-account', flavor: 'claude' });
     storage.setState({ sessions: {} });
     const { sync } = await import('@/sync/sync');
-    const { invalidateAccountEncryptionModeCacheForChanges } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
     const publication = sync.patchSessionMetadataWithRetry(sessionId, metadata => {
-      // The real tuple has already been acquired. An unknown self hint is a
-      // conservative encryption withdrawal, including between read and CAS.
+      // The real tuple has already been acquired. Deliver the invalidation
+      // issued by a successful Account encryption migration before the CAS.
       expect(homes.requests.some(request => request.path.split('?')[0] === `/v2/sessions/${sessionId}`
         && request.input === null)).toBe(true);
-      invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self' }]);
+      invalidateAccountEncryptionModeCache({ serverId });
       return { ...metadata, approvalReviewerEnabled: true };
     }, { serverId });
     await expect(publication).rejects.toMatchObject({ code: 'account_encryption_currentness_changed' });
     expect(homes.requestsFor(`/v2/sessions/${sessionId}`).filter(request => request.input !== null)).toHaveLength(0);
   });
   it.each(['success', 'malformed', 'unmatched', 'unmatched-agent-before', 'unmatched-agent-after', 'retired-conflict'] as const)(
-    'retains only a matched metadata commit receipt without projecting after semantic withdrawal during ACK consumption (%s)', async ack => {
+    'retains only a matched metadata commit receipt after a same-Home encryption migration during ACK consumption (%s)', async ack => {
     const sessionId = 'committed-metadata-before-withdrawal';
     const metadata = { path: '/private/captured-account', host: 'test.local', flavor: 'claude' };
     const read = installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
@@ -1787,13 +2079,13 @@ describe('default Action executor mode and catalog contracts', () => {
       homes.answer(serverId, `/v2/sessions/${sessionId}`, answer);
       homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, answer);
     }
-    const { invalidateAccountEncryptionModeCacheForChanges } = await import('@/sync/api/account/apiAccountEncryptionMode');
+    const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
     setRuntimeFetch(createSessionReadBatchFetchBoundary(async (input, init) => {
       const response = await homes.request(input, init);
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (init?.method !== 'PATCH' || url.pathname !== `/v2/sessions/${sessionId}`) return response;
       // The real Home has committed and returned its strict success envelope.
-      // Deliver a semantic wake while the client consumes those ACK bytes.
+      // Deliver the encryption migration invalidation while the client consumes the ACK.
       const bytes = ack === 'malformed' ? new TextEncoder().encode(JSON.stringify({ success: true }))
         : ack === 'unmatched' ? new TextEncoder().encode(JSON.stringify(SessionMetadataTuplePatchSuccessV1Schema.parse({
           success: true, metadataLayoutVersion: 1, sharedMetadata: { version: initialRevision + 99 },
@@ -1805,7 +2097,7 @@ describe('default Action executor mode and catalog contracts', () => {
           }))) : new Uint8Array(await response.arrayBuffer());
       return new Response(new ReadableStream<Uint8Array>({
         pull(controller) {
-          invalidateAccountEncryptionModeCacheForChanges([{ kind: 'account', entityId: 'self' }], { serverId });
+          invalidateAccountEncryptionModeCache({ serverId });
           controller.enqueue(bytes);
           controller.close();
         },
@@ -1921,9 +2213,9 @@ describe('default Action executor mode and catalog contracts', () => {
   });
   it('delivers an attributed approval receipt through its Session machine admission', async () => {
     installSession('receipt-session', { machineId: 'machine-a', path: '/repo' });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
-      installationId: 'receipt-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'receipt-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine-a', { body: { machine } });
@@ -1979,6 +2271,108 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requestsFor('/v1/actions/session.message.send'), JSON.stringify(result)).toHaveLength(1);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
   });
+  it('keeps an Ask for a resting Session after its daemon reports input admission but before reply recovery is ready', async () => {
+    const sessionId = 'resting-ask';
+    const localId = 'ask-during-computer-start';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadata,
+    }));
+    storage.setState({ sessions: {} });
+    const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
+    await answerSessionSendInputSchema();
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const startingMachine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+      installationId: 'ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+      operationProtocolCapabilitiesRevision: 1,
+    };
+    homes.answer(serverId, 'GET /v1/machines', { body: [startingMachine] });
+    homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: startingMachine } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
+      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 5 } } } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, {
+      body: { requestedAction: { v: 1, kind: 'steer_if_active' }, pending: { localId } },
+    });
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}/messages/by-local-id/${localId}/reply`, { body: {
+      v: 1, settled: 'reply', reply: { v: 1, status: 'available', progress: {
+        v: 1, mode: 'wait', disposition: 'observing', outcome: { kind: 'pass' },
+      } },
+    } });
+    const result = await createDefaultActionExecutor().execute('session.message.send', {
+      sessionId, localId, message: 'Keep this Ask', reply: 'wait',
+    }, { ...context(), actionCaller: { kind: 'host' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'replied', localId, outcome: { kind: 'pass' } } });
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toMatchObject([{
+      input: { localId, requestedAction: { v: 1, kind: 'steer_if_active' }, resumeWhenAvailable: true,
+        reply: { mode: 'wait' }, content: { t: 'plain', v: { content: { text: 'Keep this Ask' } } } },
+    }]);
+  });
+
+  it.each([
+    { name: 'failed turn', settlement: { kind: 'failed', runtimeIssueV1: {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'stream_error', code: 'fixture_turn_failure', occurredAt: 123,
+    } } },
+    { name: 'stopped turn', settlement: { kind: 'cancelled' }, acceptedTurnId: 'stopped-turn' },
+    { name: 'withdrawn input', settlement: { kind: 'cancelled' } },
+    { name: 'blocked start', settled: 'delivery_blocked' },
+    { name: 'unreachable Home' },
+  ] as const)('reports a $name for a startup Ask with no reply capability', async observation => {
+    const sessionId = 'resting-ask';
+    const localId = 'ask-during-computer-start';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' };
+    installSession(sessionId, metadata, serverId, 1, createPlainSessionCurrentProjectionRecordFixture({
+      id: sessionId, active: false, metadata,
+    }));
+    storage.setState({ sessions: {} });
+    const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
+    await answerSessionSendInputSchema();
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const startingMachine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+      installationId: 'ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+      operationProtocolCapabilitiesRevision: 1,
+    };
+    homes.answer(serverId, 'GET /v1/machines', { body: [startingMachine] });
+    homes.answer(serverId, 'GET /v1/machines/machine-a', { body: { machine: startingMachine } });
+    const baseline = createRootLayoutFeaturesResponse();
+    const features = createRootLayoutFeaturesResponse({ capabilities: { ...baseline.capabilities,
+      session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 5 } } } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, {
+      body: { requestedAction: { v: 1, kind: 'steer_if_active' }, pending: { localId } },
+    });
+    if ('settlement' in observation || 'settled' in observation) {
+      const outcome = 'settlement' in observation ? observation.settlement : undefined;
+      homes.answer(serverId, `GET ${pendingPath.replace(/\/pending$/, '')}/messages/by-local-id/${localId}/reply`, { body: {
+        v: 1, settled: 'settled' in observation ? observation.settled : 'reply',
+        reply: { v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing',
+          ...('acceptedTurnId' in observation ? { acceptedTurnId: observation.acceptedTurnId } : {}),
+          ...(outcome ? { outcome } : {}) } },
+      } });
+    }
+    const result = await createDefaultActionExecutor().execute('session.message.send', {
+      sessionId, localId, message: 'Keep this Ask', reply: 'wait',
+    }, { ...context(), actionCaller: { kind: 'host' } });
+    const expected = observation.name === 'failed turn' ? { ok: true, result: {
+      status: 'failed', localId, code: 'session_input_turn_failed', runtimeIssueV1: observation.settlement.runtimeIssueV1,
+    } } : observation.name === 'stopped turn' || observation.name === 'withdrawn input' ? { ok: true, result: { status: 'replied', localId, outcome: { kind: 'cancelled' } } }
+      : { ok: false, errorCode: 'session_reply_unavailable', details: { admission: { status: 'accepted', localId } } };
+    expect(result, JSON.stringify(result)).toMatchObject(expected);
+    expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toMatchObject([{
+      input: { localId, requestedAction: { v: 1, kind: 'steer_if_active' }, resumeWhenAvailable: true,
+        reply: { mode: 'wait' }, content: { t: 'plain', v: { content: { text: 'Keep this Ask' } } } },
+    }]);
+  });
+
   it.each(['ui', 'repeated_send', 'human_return', 'composer', 'composer_wait', 'composer_group', 'composer_presentation_retired', 'composer_account_retired', 'voice', 'legacy', 'schema_legacy', 'extended_send', 'triage_send', 'triage_schema_unavailable', 'native_command', 'schema_nested_legacy', 'schema_nested_legacy_none', 'review_send'] as const)('keeps an Ask on the canonical daemon send owner with its exact input and observation intent (%s)', async client => {
     const triage = client === 'triage_send' || client === 'triage_schema_unavailable';
     const inputValidation = client === 'triage_send'
@@ -2040,9 +2434,9 @@ describe('default Action executor mode and catalog contracts', () => {
     }
     const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const messagingMachine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
-      installationId: 'ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'ask-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       ...(client === 'legacy' || client === 'extended_send' || client === 'native_command' ? {} : { operationProtocolCapabilities: {
         sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] },
       }, operationProtocolCapabilitiesRevision: 1 }) };
@@ -3834,7 +4228,7 @@ describe('default Action executor mode and catalog contracts', () => {
       accessState: 'ready', sessionStart: 'scoped' } as const;
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'bob' }), kind: 'persistent',
       active: true, accessClass: 'restricted', installationId: 'bob-installation',
-      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null, access };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId, status: 'found', machine }] } });
     await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({
@@ -4187,6 +4581,10 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(outcome).toMatchObject({ kind: 'launch', outcome: { status: 'executed', action: { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } } } });
   });
 
+  /** What an opened Session's queue holds; nothing waits there unless a case says so. */
+  const answerQueue = (id: string, answer: Parameters<typeof homes.answer>[2] = { body: { pendingVersion: 1, pending: [] } }) =>
+    homes.answer(serverId, `/v2/sessions/${id}/pending?includeDiscarded=1&includeNativeAnswers=1&reconcileAdmittedStart=1`, answer);
+
   it('returns an investigation’s own replies to their sources through the existing Action owners', async () => {
     const { projectInvestigationSelection } = await import('@/components/inbox/investigation/investigationSelection');
     const { buildInboxItems } = await import('@/components/inbox/inboxItems');
@@ -4218,6 +4616,7 @@ describe('default Action executor mode and catalog contracts', () => {
       agentState: JSON.stringify({ requests: { [requestId]: question }, completedRequests: {} }) };
     homes.answer(serverId, `/v2/sessions/${questionSession}`, { body: { session: row } });
     homes.answer(serverId, `/v2/sessions/${questionSession}?accessProjectionVersion=1`, { body: { session: row } });
+    answerQueue(questionSession);
     storage.setState({ sessions: { ...storage.getState().sessions, [questionSession]: createSessionFixture({
       ...storage.getState().sessions[questionSession], agentState: { requests: { [requestId]: question }, completedRequests: {} },
     }) } });
@@ -4374,6 +4773,7 @@ describe('default Action executor mode and catalog contracts', () => {
         ? { requests: {}, completedRequests: { [id]: { ...request, status: 'canceled', completedAt: 200 } } }
         : { requests: id === 'exact-replaced' ? {} : requests, completedRequests: {} };
       const read = installSession(id, { name: id, machineId: 'machine-a', flavor: 'claude' });
+      answerQueue(id);
       const row = { ...read(), agentStateVersion: 1, agentState: id === 'exact-unread' ? null : JSON.stringify(state) };
       homes.answer(serverId, `/v2/sessions/${id}`, { body: { session: row } });
       homes.answer(serverId, `/v2/sessions/${id}?accessProjectionVersion=1`, { body: { session: row } });
@@ -4442,6 +4842,7 @@ describe('default Action executor mode and catalog contracts', () => {
       [id]: { ...request, status: 'approved' as const, completedAt: 5_000, structuredAnswersV1: { color: ['red'] } } } });
     for (const id of names) {
       publish(id, 1, waiting(id));
+      answerQueue(id);
       show(id, { agentStateVersion: 1, agentState: waiting(id) });
     }
     const review = openInvestigation({ lifetime, sessionId: 'live-investigation', availability: 'unavailable',
@@ -4489,6 +4890,115 @@ describe('default Action executor mode and catalog contracts', () => {
         text: investigationPrompt('What do these have in common?', [{ kind: 'question', id: 'live-away', name: 'live-away', evidence: 'live-away',
           route: '/inbox', sessionId: 'live-away', requestId: 'live-away', facts: { turnId: 'turn', requestCreatedAt: 123 } }]) } });
     await vi.waitFor(() => expect(reopened?.compare(1)?.status).toBe('noDraft'));
+    // An answer kept for that computer waits for it: opened anew, the reply is on its way and not ready to send again.
+    const { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } = await import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1');
+    const keptAnswer = { body: { pendingVersion: 1, pending: [{
+      localId: 'kept-answer', requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, status: 'queued', position: 0, createdAt: 200, updatedAt: 200,
+      content: { t: 'plain', v: { id: 'live-away', turnId: 'turn', requestCreatedAt: 123, approved: true, answers: { color: ['teal'] } } },
+    }] } };
+    answerQueue('live-away', { status: 503, body: {} });
+    const kept = openInvestigation({ lifetime, sessionId: 'live-kept', availability: 'unavailable',
+      firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these have in common?', [{ kind: 'question', id: 'live-away', name: 'live-away', evidence: 'live-away',
+          route: '/inbox', sessionId: 'live-away', requestId: 'live-away', facts: { turnId: 'turn', requestCreatedAt: 123 } }]) } });
+    kept?.updateTranscript([{ kind: 'agent-text', id: 'kept-finding', localId: null, seq: 2, createdAt: 2, text: ['investigation-finding',
+      JSON.stringify({ cause: 'One color', proposals: [{ position: 1, text: 'Red' }] }), 'end-investigation-finding'].join('\n') }]);
+    // While its queue can't be read, nothing says whether an answer waits there: the reply isn't offered as ready.
+    await vi.waitFor(() => expect(kept?.compare(1)?.status).toBe('unconfirmed'));
+    answerQueue('live-away', keptAnswer);
+    await kept?.checkAgain(1);
+    expect(kept?.compare(1)?.status).toBe('waiting');
+    const sentBefore = outgoing.length;
+    await kept?.send();
+    await kept?.checkAgain(1);
+    expect(kept?.compare(1)?.status).toBe('waiting');
+    expect(outgoing).toHaveLength(sentBefore);
+  });
+
+  it('reopens an investigation with kept, ready, and refused answers and sends only the ready one', async () => {
+    const { investigationPrompt } = await import('@/components/inbox/investigation/investigation');
+    const { openInvestigation, readInvestigationFirstUserMessage } = await import('@/components/inbox/investigation/investigationSession');
+    const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
+    const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const signedIn = await resolveServerCredentialAccountScope(serverId);
+    if (signedIn.kind !== 'bound') throw new Error('Expected the signed-in Home: ' + signedIn.kind);
+    const lifetime = captureServerCredentialAccountScopeLifetime(signedIn);
+    installActionSettings({});
+    const features = createRootLayoutFeaturesResponse();
+    features.capabilities.session.pendingInput = { protocolVersion: 6 };
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+
+    const reviewSession = 'review-these-answers';
+    const askingSession = 'original-asker';
+    const ids = ['keep', 'ready', 'refuse'];
+    const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'original-turn', createdAt: 123,
+      arguments: { questions: [{ id: 'color', question: 'Which color?', selection: 'single', required: true,
+        options: [{ id: 'teal', label: 'Teal' }, { id: 'red', label: 'Red' }] }] } };
+    const approval = { kind: 'permission' as const, tool: 'Bash', createdAt: 124, arguments: { command: 'pwd' } };
+    const agentState = { requests: { ...Object.fromEntries(ids.map(id => [id, request])), approval } };
+    const row = { ...installSession(askingSession, { machineId: 'machine-a', flavor: 'claude' })(),
+      agentState: JSON.stringify(agentState), pendingPermissionRequestCount: 1, pendingUserActionRequestCount: ids.length };
+    homes.answer(serverId, `/v2/sessions/${askingSession}`, { body: { session: row } });
+    homes.answer(serverId, `/v2/sessions/${askingSession}?accessProjectionVersion=1`, { body: { session: row } });
+    storage.setState({ sessions: { ...storage.getState().sessions, [askingSession]: createSessionFixture({
+      ...storage.getState().sessions[askingSession], agentState,
+    }) } });
+    answerQueue(askingSession);
+
+    installSession(reviewSession, { machineId: 'machine-a', flavor: 'claude' });
+    const text = investigationPrompt('What do these three have in common?', ids.map(id => ({
+      kind: 'question', id, name: id, evidence: 'Which color?', route: '/inbox',
+      sessionId: askingSession, requestId: id, facts: { turnId: request.turnId, requestCreatedAt: request.createdAt },
+    })));
+    homes.answer(serverId, `/v1/sessions/${reviewSession}/messages?scope=main&role=user&limit=1&afterSeq=0`, {
+      body: SessionMessagesPageV1Schema.parse({ hasMore: false, nextAfterSeq: null, messages: [{
+        id: 'opening', localId: 'opening', seq: 1, createdAt: 1, messageRole: 'user',
+        accountActor: { v: 1, accountId: lifetime.scope.accountId, profile: null },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+      }] }),
+    });
+    async function open() {
+      const firstUserMessage = await readInvestigationFirstUserMessage({ lifetime, sessionId: reviewSession });
+      if (!firstUserMessage) throw new Error('Expected the first committed message from Home');
+      const review = openInvestigation({ lifetime, sessionId: reviewSession, firstUserMessage, availability: 'unavailable' });
+      if (!review) throw new Error('Expected the investigation from the committed message');
+      review.updateTranscript([{ kind: 'agent-text', id: 'finding', localId: null, seq: 2, createdAt: 2,
+        text: ['investigation-finding', JSON.stringify({ cause: 'One color',
+          proposals: ids.map((_, index) => ({ position: index + 1, text: 'Teal' })) }), 'end-investigation-finding'].join('\n') }]);
+      return review;
+    }
+
+    answerSocketRpc = async ({ params }, frame) => {
+      const id = Reflect.get(params as object, 'id');
+      if (id === 'keep') {
+        const pendingAnswerLocalId = frame && Reflect.get(frame, 'pendingAnswerLocalId');
+        expect(pendingAnswerLocalId).toEqual(expect.any(String));
+        return { ok: true, result: { ok: true, pendingAnswerLocalId } };
+      }
+      return { ok: true, result: id === 'refuse' ? { ok: false, errorCode: 'permission_response_invalid' } : { ok: true } };
+    };
+    try {
+      const review = await open();
+      const close = review.subscribe(() => {});
+      try {
+        await vi.waitFor(() => expect(review.read().rows.map(entry => entry.status)).toEqual(['ready', 'ready', 'ready']));
+        await review.send([1, 3]);
+        expect(review.read().rows.map(entry => entry.status)).toEqual(['waiting', 'ready', 'refused']);
+      } finally { close(); }
+      const reopened = await open();
+      expect(reopened.read().rows.map(entry => entry.status)).toEqual(['waiting', 'ready', 'refused']);
+      outgoing.length = 0;
+      await reopened.send();
+      expect(outgoing).toEqual([{ method: `${askingSession}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+        params: expect.objectContaining({ id: 'ready', answers: { color: ['teal'] } }) }]);
+      expect(reopened.read().rows.map(entry => entry.status)).toEqual(['waiting', 'sent', 'refused']);
+      expect(storage.getState().sessions[askingSession]?.agentState?.requests?.approval).toEqual(approval);
+    } finally { answerSocketRpc = answerFromDaemon; }
   });
 
   it('observes only registered Inbox investigation Sessions and follows their finding', async () => {
@@ -4624,7 +5134,7 @@ describe('default Action executor mode and catalog contracts', () => {
           .action_execute!({ actionId: 'session.message.reply', input }, { serverId }));
     };
     const progress = { v: 1, mode: 'wait', acceptedTurnId: 'accepted-turn', disposition: 'observing', outcome: { kind: 'pass' } };
-    daemonAnswer = () => ({ v: 1, ok: true, progress });
+    daemonAnswer = () => ({ v: 1, ok: true, progress: { ...progress, futureHint: true }, futureHint: true });
     for (const reply of [{ kind: 'answer', message: 'Use revision 42.' }, { kind: 'pass' }] as const) {
       const result = await invoke(reply);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { v: 1, ok: true, progress } });

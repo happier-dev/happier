@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor as createCoreActionExecutor, type ActionExecutorDeps } from './actionExecutor';
@@ -110,6 +111,48 @@ describe('createActionExecutor (review.start)', () => {
       : path === 'workflow' ? { ok: false, errorCode: 'content_unavailable' }
         : { ok: true, result: { results: [{ ok: false, errorCode: 'provider_auth_required' }] } });
   });
+  it.each(['named', 'unnamed', 'attached'] as const)('takes the Project of a guest’s Review on a Restricted computer from its signed start (%s)', async project => {
+    const records = createInMemoryReviewRecordPortV1();
+    const binding = { accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 7 }, restrictedTarget: true,
+      serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation', actionId: 'review.start', requestId: 'guest-review',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, accountEncryptionMode: 'plain',
+      ...(project === 'named' ? { reviewProjectSourceId: 'guest-project' } : {}) } as const;
+    const projectWorkspaceRefs = vi.fn(async () => ({ ok: false as const, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' }));
+    const executor = createActionExecutor({ reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(), projectWorkspaceRefs,
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+        encryption: null, path: '/repo', machineId: 'machine-1' }, projectContextSource: { kind: 'unavailable' } }),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { ...(project === 'attached' ? { sessionId: 's1' } : { target: { kind: 'detached' } }), cwd: '/repo',
+      scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'codex' }] }, { surface: 'ui', serverId: 'home',
+      executionRunTargetMachineId: 'machine-1', externalActionTarget: binding.target,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(records.readMetadata(deriveAdmittedDetachedReviewIdV1(binding))).toMatchObject({ projectSourceId: project === 'named' ? 'guest-project' : null });
+    expect(projectWorkspaceRefs).not.toHaveBeenCalled();
+  });
+
+  it('starts a limited token’s Review on an encrypted Account whose saved Projects the token can’t open', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const binding = { accountId: 'owner', principalId: 'owner', custodianAccountId: 'owner', credentialId: 'token',
+      grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['review.start', 'review.get'] } },
+      serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation', actionId: 'review.start', requestId: 'token-review',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, accountEncryptionMode: 'e2ee' } as const;
+    const executor = createActionExecutor({ reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(),
+      projectWorkspaceRefs: async () => { throw new Error('project_account_row_invalid'); },
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { target: { kind: 'detached' }, cwd: '/repo',
+      scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'codex' }] }, { surface: 'api', serverId: 'home',
+      executionRunTargetMachineId: 'machine-1', externalActionTarget: binding.target,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+  });
+
   it.each(['native', 'workflow'] as const)('retains the Project association read cause before %s Review admission', async mode => {
     const failureCause = { phase: 'session.project_context.read', errorClass: 'HttpStatusError',
       errorCode: 'storage_unavailable', httpStatus: 503 } as const;
@@ -619,6 +662,55 @@ describe('createActionExecutor (review.start)', () => {
     if (composed) expect(workflowTitle).toBe(expectedTitle);
   });
 
+  it.each([
+    { scenario: 'open changes', active: true, headMatches: true, pendingFiles: 1, reason: 'checkout_has_changes' },
+    { scenario: 'older checkout', active: true, headMatches: false, pendingFiles: 0, reason: 'checkout_not_at_pull_request_head' },
+    { scenario: 'clean checkout of a stopped Session', active: false, headMatches: true, pendingFiles: 0, reason: null },
+    { scenario: 'clean running checkout', active: true, headMatches: true, pendingFiles: 0, reason: null },
+  ])('admits Improve only when the selected PR workspace is ready ($scenario)', async ({ active, headMatches, pendingFiles, reason }) => {
+    const records = createInMemoryReviewRecordPortV1();
+    const created = vi.spyOn(records, 'start');
+    const workflowAction = vi.fn(async () => ({ ok: false as const, errorCode: 'content_unavailable', error: 'content_unavailable' }));
+    const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'example/repository', number: 42 } } as const;
+    const baseOid = '1'.repeat(40);
+    const headOid = '2'.repeat(40);
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      workflowAction,
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1,
+        active, activeAt: 1, encryption: null, path: '/repo', machineId: 'machine-1' } }),
+      scmActionExecute: async ({ actionId }) => {
+        if (actionId === 'scm.status.snapshot') return { success: true, snapshot: {
+          projectKey: 'improve', fetchedAt: 1, detail: 'summary',
+          repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' }, capabilities: createScmCapabilities(),
+          branch: { head: 'main', headOid: headMatches ? headOid : baseOid, upstream: null, ahead: 0, behind: 0, detached: false },
+          hasConflicts: false, entries: [],
+          totals: { includedFiles: 0, pendingFiles, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0,
+            pendingAdded: pendingFiles, pendingRemoved: 0 } } };
+        if (actionId !== 'scm.diffSummary.capture') throw new Error(`Unexpected SCM operation: ${actionId}`);
+        return { success: true, comparison: { id: comparisonId, source, repository: { rootPath: '/repo' },
+          endpoints: { before: baseOid, after: headOid }, pullRequest: { baseOid, title: 'Reconcile on reconnect' },
+          inventory: { state: 'complete', files: [changedFile], reasons: [] }, freshness: 'current' },
+          metadata: { source, sourceKey: comparisonId } };
+      },
+    });
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', cwd: '/repo', instructions: 'Review the selected pull request.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], source, then: 'improve',
+    }, { surface: 'ui', defaultSessionId: 's1', agentStartContext: workflowStartContext });
+
+    if (reason === null) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+      expect(workflowAction).toHaveBeenCalledOnce();
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false, details: { reason } });
+      expect(created).not.toHaveBeenCalled();
+      expect(workflowAction).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['roster', 'steps', 'people-only'] as const)('refuses an unavailable human request from %s before starting executable reviewers', async selectionSource => {
     let workflowStarts = 0;
     const records = createInMemoryReviewRecordPortV1();
@@ -669,6 +761,90 @@ describe('createActionExecutor (review.start)', () => {
     expect((await records.read(reviewId))?.rounds).toEqual([
       expect.objectContaining({ state: 'cancelled', finishedAt: expect.any(Number), runs: [] }),
     ]);
+  });
+  it('reuses the Review and Workflow when the App repeats the same composed Start', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const starts: { reviewId: string; workflowRunId: string | undefined }[] = [];
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      workflowAction: async invocation => {
+        const input = WorkflowRunStartRequestV1Schema.parse(invocation.input);
+        starts.push({ reviewId: ReviewRoundBindingV1Schema.parse(input.inputs?.reviewRound).reviewId, workflowRunId: input.runId });
+        throw Object.assign(new Error('Workflow start answer was lost'), { code: 'action_outcome_unknown' });
+      },
+    });
+    const input = { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] };
+    const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'guest', serverIdentityId: 'home',
+      actionRequestId: 'same-button-press' } as const;
+    for (const actionRequestId of [context.actionRequestId, context.actionRequestId, 'different-button-press']) {
+      expect(await executor.execute('review.start', input, { ...context, actionRequestId })).toMatchObject({ ok: false });
+    }
+    expect(starts).toHaveLength(3);
+    const [first, repeated, changed] = starts;
+    expect(first?.workflowRunId).toBeTypeOf('string');
+    expect(repeated).toEqual(first);
+    expect(changed?.reviewId).not.toBe(first?.reviewId);
+    expect(changed?.workflowRunId).not.toBe(first?.workflowRunId);
+  });
+  it('takes the result of a Workflow whose start answer was lost', async () => {
+    const controller = new AbortController();
+    const records = createInMemoryReviewRecordPortV1();
+    let started: ReturnType<typeof WorkflowRunStartRequestV1Schema.parse> | undefined;
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      workflowAction: async invocation => {
+        started = WorkflowRunStartRequestV1Schema.parse(invocation.input);
+        controller.abort();
+        throw controller.signal.reason;
+      },
+    } as ActionExecutorDeps);
+    expect(await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] },
+    { surface: 'ui', signal: controller.signal })).toMatchObject({ ok: false });
+    const reviewRound = ReviewRoundBindingV1Schema.parse(started?.inputs?.reviewRound);
+    const readRound = async () => (await records.read(reviewRound.reviewId))?.rounds[0];
+    const runs = [{ kind: 'workflow', runId: started?.runId }];
+    const between = await readRound();
+    const settled = await executor.execute('review.settle_round', { reviewRound, reviewerResults: [{ reviewRound, reviewedFingerprint: null,
+      commentIds: [], perEngineOutcome: between?.reviewerIds.map(key => ({ key, runId: `run-${key}`, outcome: 'completed',
+        materialization: { kind: 'complete' } })) }] }, { surface: 'ui', actionCaller: { kind: 'workflowRun', runId: started!.runId!,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } } });
+    expect({ settled, between, after: await readRound() }).toMatchObject({
+      settled: { ok: true }, between: { state: 'failed', runs }, after: { state: 'completed', runs },
+    });
+  });
+  it('links the started Workflow to its round after the caller left', async () => {
+    const controller = new AbortController();
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let linkedRunId: string | undefined;
+    let startedRunId: string | undefined;
+    const records = createReviewRecordPortV1({
+      read: async () => row,
+      create: async input => row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } },
+      update: async input => {
+        input.signal?.throwIfAborted();
+        linkedRunId = input.reviewMetadata && 'workflowRunId' in input.reviewMetadata ? input.reviewMetadata.workflowRunId : undefined;
+        return { ok: true, revision: { headerVersion: 2, bodyVersion: 2 } };
+      },
+    });
+    const executor = createActionExecutor({ reviewRecords: () => records,
+      workflowAction: async invocation => {
+        startedRunId = (invocation.input as { runId: string }).runId;
+        controller.abort();
+        return WorkflowRunStartResultV1Schema.parse({ admission: 'created', run: { id: startedRunId, sourceArtifactId: null, ownerAccountId: 'account-1',
+          visibleTeamId: null, origin: { kind: 'direct', originSessionId: 's1' }, state: 'running', revision: 1, machineId: 'machine-1',
+          workflowCustodyState: 'pending', originDeliveryAckRevision: null, attentionSeenFailureAt: null, failureUnseen: false,
+          invocationAttentionRequired: false, attentionRequired: false, finishedAt: null,
+          availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
+          createdAt: '2026-12-15T00:00:00.000Z', updatedAt: '2026-12-15T00:00:00.000Z' } });
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] },
+    { surface: 'ui', signal: controller.signal });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(startedRunId).toBeTypeOf('string');
+    expect(linkedRunId).toBe(startedRunId);
   });
   it.each(['direct', 'workflow', 'plugin', 'detached workflow'] as const)('links a composed Review to its creating run and source Session through %s admission', async caller => {
     const records = createInMemoryReviewRecordPortV1();
@@ -1115,9 +1291,10 @@ describe('createActionExecutor (review.start)', () => {
     };
     expect(await reviewIdFor(token)).toBe(deriveAdmittedDetachedReviewIdV1(binding));
     expect(await reviewIdFor({ ...token, requestId: 'next' })).toBe(deriveAdmittedDetachedReviewIdV1({ ...binding, requestId: 'next' }));
-    // A person's own Session start isn't pinned: their Review access doesn't depend on the id.
     const person = { authentication: { kind: 'account', tokenEpoch: 1 } };
-    expect(await reviewIdFor(person)).not.toBe(await reviewIdFor(person));
+    const ownReviewId = await reviewIdFor(person);
+    expect(await reviewIdFor(person)).toBe(ownReviewId);
+    expect(await reviewIdFor({ ...person, requestId: 'next' })).not.toBe(ownReviewId);
   });
   it.each(['plain', 'e2ee'] as const)('starts an attached shared-computer Review under the signed id (%s)', async mode => {
     const records = createInMemoryReviewRecordPortV1();
@@ -1648,11 +1825,13 @@ describe('createActionExecutor (review.start)', () => {
   });
   it('stamps one fresh group on every engine Run, including detached Workflow fanout', async () => {
     const starts: Array<Record<string, unknown>> = [];
+    const limits: unknown[] = [];
     const records = createInMemoryReviewRecordPortV1();
     const reviewRound = await admitNativeReviewRound(records);
     const executor = createActionExecutor({ reviewRecords: () => records,
-      executionRunStart: async (_sessionId, input) => {
+      executionRunStart: async (_sessionId, input, options) => {
         starts.push(input);
+        limits.push(options?.workspaceWrites);
         return { runId: `run-${starts.length}`, callId: `call-${starts.length}`, sidechainId: `call-${starts.length}` };
       },
       executionRunCheckProtocolV2: async () => ({ ok: true }),
@@ -1660,13 +1839,30 @@ describe('createActionExecutor (review.start)', () => {
     } as ActionExecutorDeps);
     const input = { reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }], reviewRound, comparisonId, instructions: 'Review.', display: { groupId: 'caller-forged' } };
     await executor.execute('review.start', { ...input, sessionId: 's1' }, { surface: 'ui' });
-    await executor.execute('review.start', { ...input, reviewRound: await admitNativeReviewRound(records, 'other-native-review') }, {
+    await executor.execute('review.start', { ...input, reviewers: [
+      { kind: 'engine', engineId: 'codex', roleId: 'strict' }, { kind: 'engine', engineId: 'claude' },
+    ], reviewRound: await admitNativeReviewRound(records, 'other-native-review') }, {
       surface: 'agent', defaultSessionId: 'origin-session', executionRunTargetMachineId: 'machine-1',
-      agentStartContext: workflowStartContext,
+      executionRunWorkflowRunId: 'workflow-1', agentStartWorkDepth: 1,
+      agentStartContext: { ...workflowStartContext, callerLimits: { workspaceWrites: 'ask' },
+        roles: { strict: { roleId: 'strict', name: 'Strict reviewer', instructions: roleInstructionsFromTextV1('Read only'),
+          runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } } },
       externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } },
       actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
     });
     expect(starts).toHaveLength(4);
+    expect(limits.slice(2)).toEqual(['deny', 'ask']);
+    await executor.execute('review.start', {
+      ...input, reviewers: [{ kind: 'engine', engineId: 'claude', workspaceWrites: 'deny' }],
+      reviewRound: await admitNativeReviewRound(records, 'explicit-read-only'),
+    }, {
+      surface: 'agent', defaultSessionId: 'origin-session', executionRunTargetMachineId: 'machine-1',
+      executionRunWorkflowRunId: 'workflow-1', agentStartWorkDepth: 1, agentStartContext: workflowStartContext,
+      reviewReviewerLaunchInputs: { 0: { workspaceWrites: 'ask' } },
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo' } },
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } },
+    });
+    expect(limits).toEqual([undefined, undefined, 'deny', 'ask', 'deny']);
     const groups = starts.map((start) => (start.display as { groupId?: string } | undefined)?.groupId);
     expect(groups[0]).toEqual(expect.any(String));
     expect(groups[0]).not.toBe('caller-forged');

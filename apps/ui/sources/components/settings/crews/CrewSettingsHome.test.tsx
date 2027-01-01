@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { CREW_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
@@ -14,6 +14,7 @@ import { readNewSessionDraftFromRepository } from '@/components/sessions/compose
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { RegistryShelf } from '@/components/capabilities/add/RegistryShelf';
 import { measureMountedCollections, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
@@ -45,6 +46,7 @@ vi.mock('react-native', async () => {
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
 
+beforeEach(() => stubBrowserEventWindowForTests('https://app.happier.test'));
 afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
 
 const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
@@ -318,7 +320,7 @@ it('says who is in each crew under its name, and in a starter before it is yours
         .some(node => node.props.subtitle === 'Builder, Writer, Scout +1')).toBe(true);
 });
 
-it('draws the Agent a listed crew starts on from its presets, on the home and the rail', async () => {
+it('draws the Agent a listed crew starts on from its presets, on its home card’s mark and foot and in the rail', async () => {
     const preset = (id: string, preferredAgentTargetKey?: string) => LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id, name: id,
         createdAt: 1, updatedAt: 1, ...(preferredAgentTargetKey ? { preferredAgentTargetKey } : {}) });
     const setup = (presetId: string) => ({ kind: 'preset' as const, presetId, presetName: presetId });
@@ -329,7 +331,7 @@ it('draws the Agent a listed crew starts on from its presets, on the home and th
     await measureMountedCollections(screen);
     await vi.waitFor(() => {
         const marks = screen.findAllByType(CrewMark).filter(mark => mark.props.agentIds.length === 2 && mark.props.agentIds.includes('codex'));
-        expect(marks.map(mark => mark.props.agentIds)).toEqual([['codex', 'codex'], ['codex', 'codex']]);
+        expect(marks.map(mark => mark.props.agentIds)).toEqual([['codex', 'codex'], ['codex', 'codex'], ['codex', 'codex']]);
     });
 });
 

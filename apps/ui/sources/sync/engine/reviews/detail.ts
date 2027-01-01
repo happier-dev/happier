@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readReviewDetail } from '@/sync/api/reviews/detail';
@@ -12,9 +13,12 @@ import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestrat
 import { applyReviewDetail, applyReviewDetailFailure, beginReviewDetailLoad, getReviewDetailSnapshot,
     invalidateReviewDetail, retireReviewDetail, reviewDetailKey, subscribeReviewDetail } from '@/sync/store/domains/reviews/detail';
 
+type OpenedReviewDetailInput = Readonly<{
+    openedContent?: OpenedArtifactViewContent; openedArtifact?: DecryptedArtifact;
+}>;
 type Target = ScopedLoadTarget & Readonly<{
     scope: ServerAccountScope; reviewId: string;
-    takeOpenedContent?: () => OpenedArtifactViewContent | undefined;
+    takeOpenedInput?: () => OpenedReviewDetailInput | undefined;
     takeAdmittedGet?: () => Promise<ActionExecuteResult> | undefined;
 }>;
 const kinds = Object.freeze([REVIEW_ARTIFACT_KIND_V1]);
@@ -36,12 +40,13 @@ const loader = createScopedSnapshotLoader<Target>({
         if (admittedGet?.ok === false && !context.isObserved()) return;
         const retainedDetail = getReviewDetailSnapshot(target.key).data;
         const stored = isFocusedAccountStoreScope(target.scope) ? storage.getState().artifacts[target.reviewId] : undefined;
-        const warmArtifact = stored?.sourceServerId && areServerProfileIdentifiersEquivalent(stored.sourceServerId, target.scope.serverId)
-            ? stored : undefined;
+        const opened = target.takeOpenedInput?.();
+        const warmArtifact = opened?.openedArtifact ?? (stored?.sourceServerId
+            && areServerProfileIdentifiersEquivalent(stored.sourceServerId, target.scope.serverId) ? stored : undefined);
         beginReviewDetailLoad(target.key);
         const result = await readReviewDetail(target.scope, target.reviewId, context.signal,
             { includeRecord: () => admittedGet?.ok === true || recordConsumers.has(target.key),
-                openedContent: target.takeOpenedContent?.(), retainedDetail, warmArtifact,
+                openedContent: opened?.openedContent, retainedDetail, warmArtifact,
                 ...(admittedGet?.ok ? { admittedGet } : {}) });
         if (context.signal.aborted) return;
         if (result.kind === 'completed') {
@@ -98,23 +103,33 @@ export function shareMountedEntryReviewGet(lifetime: ServerAccountScopeLifetime,
 }
 
 export function observeReviewDetail(scope: ServerAccountScope, reviewId: string,
-    options?: Readonly<{ includeRecord?: boolean; openedContent?: OpenedArtifactViewContent }>): () => void {
+    options?: OpenedReviewDetailInput & Readonly<{ includeRecord?: boolean }>): () => void {
     const identity = targetFor(scope, reviewId);
     // Borrow only for the cold admission. A wake or explicit Retry reads through
     // the normal owner after this finite continuation has been consumed.
-    let openedContent = getReviewDetailSnapshot(identity.key).status === 'idle' ? options?.openedContent : undefined;
-    const target = openedContent ? { ...identity, takeOpenedContent: () => {
-        const borrowed = openedContent;
-        openedContent = undefined;
+    let opened = getReviewDetailSnapshot(identity.key).status === 'idle' && (options?.openedContent || options?.openedArtifact)
+        ? options : undefined;
+    const target = opened ? { ...identity, takeOpenedInput: () => {
+        const borrowed = opened;
+        opened = undefined;
         return borrowed;
     } } : identity;
-    if (options?.includeRecord) recordConsumers.set(target.key, (recordConsumers.get(target.key) ?? 0) + 1);
+    if (options?.includeRecord) {
+        const count = recordConsumers.get(target.key) ?? 0;
+        recordConsumers.set(target.key, count + 1);
+        const snapshot = getReviewDetailSnapshot(target.key);
+        if (count === 0 && snapshot.status === 'ready' && snapshot.data?.record === undefined) {
+            // Metadata can wake the first record reader before the metadata-only
+            // flight settles. Queue the body read instead of joining that flight.
+            void loader.invalidate(target).catch(() => {});
+        }
+    }
     const release = loader.observe(target);
     let released = false;
     return () => {
         if (released) return;
         released = true;
-        openedContent = undefined;
+        opened = undefined;
         if (options?.includeRecord) {
             const count = (recordConsumers.get(target.key) ?? 1) - 1;
             if (count > 0) recordConsumers.set(target.key, count);

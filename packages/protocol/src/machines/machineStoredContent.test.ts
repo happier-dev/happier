@@ -1,3 +1,7 @@
+import { signRunnerMachineContentKeyBindingV1, signRunnerClaimV1 } from '../ephemeralRunner/runnerStatements.js';
+import { runnerActivationKeyFixture } from '../ephemeralRunner/runnerActivationKey.testkit.js';
+import { signMachineInstallationProof } from './identity/installationProof.js';
+import { installationKeyPairFixture } from './identity/installationRecipientV1.testkit.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeBase64 } from '../crypto/base64.js';
@@ -9,10 +13,7 @@ import { decodeBase64 } from '../crypto/base64.js';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
 } from '../ephemeralRunner/machineContentKeyBinding.js';
-import { signRunnerClaimV1 } from '../ephemeralRunner/endpoint.js';
-import { signMachineInstallationProof } from './identity/installationIdentity.js';
 import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
   decodePlainMachineStoredContent,
@@ -78,22 +79,22 @@ describe('machineStoredContent', () => {
     expect(opened).toEqual(produced.encryptionKey);
     expect(predicate(opened, dataKey, encodeBase64(produced.dataEncryptionKey))).toBe(true);
   });
-  it('selects authenticated resource mode and refuses foreign legacy or unready access', () => {
+  it('selects authenticated resource mode and refuses foreign legacy or unready access', async () => {
     const dataKey = new Uint8Array(32).fill(9);
     const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'e2ee', accessState: 'ready' };
     const resolve = (overrides: Record<string, unknown> = {}) => resolvePublishedMachineDataEncryptionKeyV1({
       machine: { id: 'machine', access, dataEncryptionKey: 'sealed', ...overrides },
       viewerAccountId: 'viewer', expectedAccountMode: 'plain', openedDataEncryptionKey: dataKey,
     });
-    expect(resolve()).toEqual({ status: 'e2ee', dataKey });
-    expect(resolve({ dataEncryptionKey: null })).toEqual({ status: 'unavailable' });
-    expect(resolve({ access: { ...access, accessState: 'key_pending' } })).toEqual({ status: 'unavailable' });
-    expect(resolve({ access: { ...access, resourceMode: 'plain' }, dataEncryptionKey: null })).toEqual({ status: 'plain' });
-    expect(resolve({ access: { ...access, resourceMode: 'invalid' } })).toEqual({ status: 'unavailable' });
-    expect(resolve({ access: null, dataEncryptionKey: null })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: { id: 'owned', dataEncryptionKey: null },
+    expect(await resolve()).toEqual({ status: 'e2ee', dataKey });
+    expect(await resolve({ dataEncryptionKey: null })).toEqual({ status: 'unavailable' });
+    expect(await resolve({ access: { ...access, accessState: 'key_pending' } })).toEqual({ status: 'unavailable' });
+    expect(await resolve({ access: { ...access, resourceMode: 'plain' }, dataEncryptionKey: null })).toEqual({ status: 'plain' });
+    expect(await resolve({ access: { ...access, resourceMode: 'invalid' } })).toEqual({ status: 'unavailable' });
+    expect(await resolve({ access: null, dataEncryptionKey: null })).toEqual({ status: 'unavailable' });
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({ machine: { id: 'owned', dataEncryptionKey: null },
       openedDataEncryptionKey: null, expectedAccountMode: 'plain' })).toEqual({ status: 'plain' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({ machine: { id: 'owned', dataEncryptionKey: 'sealed' },
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({ machine: { id: 'owned', dataEncryptionKey: 'sealed' },
       openedDataEncryptionKey: dataKey, expectedAccountMode: 'plain' })).toEqual({ status: 'unavailable' });
   });
   it('preserves the existing plain marker and round-trips strict plain content', () => {
@@ -290,8 +291,8 @@ describe('machineStoredContent', () => {
     })).toBe(false);
   });
 
-  it('accepts a Runner key only with the creator-authenticated exact Machine tuple', () => {
-    const accountSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+  it('accepts a Runner key only with the creator-authenticated exact Machine tuple', async () => {
+    const accountSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
     const dataKey = new Uint8Array(32).fill(11);
     const payload = {
       v: 1 as const,
@@ -315,7 +316,7 @@ describe('machineStoredContent', () => {
       runnerContentKeyBinding: binding,
     };
 
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: projection,
       openedDataEncryptionKey: dataKey,
       expectedRunnerBinding: {
@@ -331,7 +332,7 @@ describe('machineStoredContent', () => {
       { ...projection, runnerContentKeyBinding: null },
       { ...projection, dataEncryptionKey: null },
     ]) {
-      expect(resolvePublishedMachineDataEncryptionKeyV1({
+      expect(await resolvePublishedMachineDataEncryptionKeyV1({
         machine,
         openedDataEncryptionKey: dataKey,
         expectedRunnerBinding: {
@@ -343,7 +344,7 @@ describe('machineStoredContent', () => {
       })).toEqual({ status: 'unavailable' });
     }
 
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: projection,
       openedDataEncryptionKey: new Uint8Array(32).fill(12),
       expectedRunnerBinding: {
@@ -362,7 +363,7 @@ describe('machineStoredContent', () => {
       'installationId',
       'machineContentKeyFingerprint',
     ] as const) {
-      expect(resolvePublishedMachineDataEncryptionKeyV1({
+      expect(await resolvePublishedMachineDataEncryptionKeyV1({
         machine: {
           ...projection,
           runnerContentKeyBinding: {
@@ -402,18 +403,18 @@ describe('machineStoredContent', () => {
         randomBytes: (length: number) => new Uint8Array(length).fill(3),
       }),
     };
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: { ...projection, runnerContentKeyBinding: carried },
       openedDataEncryptionKey: dataKey,
       expectedRunnerBinding: { ...scope, accountScopedMaterial: material },
     })).toEqual({ status: 'e2ee', dataKey });
     // No fact, another Account's material, and no trust input at all all fail closed.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: projection,
       openedDataEncryptionKey: dataKey,
       expectedRunnerBinding: { ...scope, accountScopedMaterial: material },
     })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: { ...projection, runnerContentKeyBinding: carried },
       openedDataEncryptionKey: dataKey,
       expectedRunnerBinding: {
@@ -421,14 +422,14 @@ describe('machineStoredContent', () => {
         accountScopedMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(22) },
       },
     })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: { ...projection, runnerContentKeyBinding: carried },
       openedDataEncryptionKey: dataKey,
       expectedRunnerBinding: scope,
     })).toEqual({ status: 'unavailable' });
 
     for (const key of ['homeServerIdentityId', 'creatorAccountId', 'machineId'] as const) {
-      expect(resolvePublishedMachineDataEncryptionKeyV1({
+      expect(await resolvePublishedMachineDataEncryptionKeyV1({
         machine: projection,
         openedDataEncryptionKey: dataKey,
         expectedRunnerBinding: {
@@ -446,8 +447,8 @@ describe('machineStoredContent', () => {
       })).toEqual({ status: 'unavailable' });
     }
 
-    const substitutedSigner = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    const substitutedSigner = runnerActivationKeyFixture(new Uint8Array(32).fill(23));
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: projection,
       openedDataEncryptionKey: dataKey,
       expectedRunnerBinding: {
@@ -457,14 +458,14 @@ describe('machineStoredContent', () => {
         accountSigningPublicKeyBase64Url: encodeBase64(substitutedSigner.publicKey, 'base64url'),
       },
     })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: projection,
       openedDataEncryptionKey: dataKey,
     })).toEqual({ status: 'unavailable' });
   });
 
-  it('keeps Plain Runner keylessness and released ordinary Machine fallback distinct', () => {
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+  it('keeps Plain Runner keylessness and released ordinary Machine fallback distinct', async () => {
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'runner-plain',
         kind: 'ephemeral_session_runner',
@@ -475,7 +476,7 @@ describe('machineStoredContent', () => {
       openedDataEncryptionKey: null,
       expectedAccountMode: 'plain',
     })).toEqual({ status: 'plain' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'runner-plain',
         kind: 'ephemeral_session_runner',
@@ -486,7 +487,7 @@ describe('machineStoredContent', () => {
       openedDataEncryptionKey: null,
       expectedAccountMode: 'e2ee',
     })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'runner-plain',
         kind: 'ephemeral_session_runner',
@@ -496,7 +497,7 @@ describe('machineStoredContent', () => {
       },
       openedDataEncryptionKey: null,
     })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'runner-broken',
         kind: 'ephemeral_session_runner',
@@ -506,7 +507,7 @@ describe('machineStoredContent', () => {
       },
       openedDataEncryptionKey: null,
     })).toEqual({ status: 'unavailable' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'ordinary-legacy',
         kind: 'persistent',
@@ -514,7 +515,7 @@ describe('machineStoredContent', () => {
       },
       openedDataEncryptionKey: null,
     })).toEqual({ status: 'legacy' });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'ordinary-substituted-plain',
         kind: 'persistent',
@@ -525,15 +526,15 @@ describe('machineStoredContent', () => {
     })).toEqual({ status: 'unavailable' });
   });
 
-  it('never lets the Home-published kind choose the branch for a Machine the reader trusts as a Runner', () => {
-    const substituted = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+  it('never lets the Home-published kind choose the branch for a Machine the reader trusts as a Runner', async () => {
+    const substituted = runnerActivationKeyFixture(new Uint8Array(32).fill(31));
     const homeKnownKey = new Uint8Array(32).fill(41);
     const accountMode = 'e2ee' as const;
 
     // A hostile Home relabels a known Runner, drops the binding and publishes an
     // envelope it sealed to the Account content public key it holds.
     for (const kind of ['persistent', undefined] as const) {
-      expect(resolvePublishedMachineDataEncryptionKeyV1({
+      expect(await resolvePublishedMachineDataEncryptionKeyV1({
         machine: {
           id: 'machine-one',
           ...(kind === undefined ? {} : { kind }),
@@ -556,7 +557,7 @@ describe('machineStoredContent', () => {
     // The binding the server writes only at Runner materialization is itself a
     // Runner classification, so the same relabelling with the binding still
     // present may not take the released persistent fallback either.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'machine-one',
         kind: 'persistent',
@@ -569,7 +570,7 @@ describe('machineStoredContent', () => {
     })).toEqual({ status: 'unavailable' });
 
     // A genuinely persistent Machine keeps both released behaviours.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'machine-two',
         kind: 'persistent',
@@ -578,15 +579,15 @@ describe('machineStoredContent', () => {
       openedDataEncryptionKey: homeKnownKey,
       expectedAccountMode: accountMode,
     })).toEqual({ status: 'e2ee', dataKey: homeKnownKey });
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: { id: 'machine-two', dataEncryptionKey: null },
       openedDataEncryptionKey: null,
       expectedAccountMode: accountMode,
     })).toEqual({ status: 'legacy' });
   });
 
-  it('verifies a trusted Runner through the creator binding even when the Home relabels it persistent', () => {
-    const accountSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+  it('verifies a trusted Runner through the creator binding even when the Home relabels it persistent', async () => {
+    const accountSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
     const dataKey = new Uint8Array(32).fill(11);
     const payload = {
       v: 1 as const,
@@ -603,7 +604,7 @@ describe('machineStoredContent', () => {
       activationSigningSecretKey: accountSigning.secretKey,
     });
 
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'machine-one',
         kind: 'persistent',
@@ -623,7 +624,7 @@ describe('machineStoredContent', () => {
 
     // The same relabelled row with a key the binding does not fingerprint must
     // fail closed: the persistent branch would have accepted it unexamined.
-    expect(resolvePublishedMachineDataEncryptionKeyV1({
+    expect(await resolvePublishedMachineDataEncryptionKeyV1({
       machine: {
         id: 'machine-one',
         kind: 'persistent',
@@ -642,9 +643,9 @@ describe('machineStoredContent', () => {
     })).toEqual({ status: 'unavailable' });
   });
 
-  it('binds a Session-selected Runner only through its activation-signed claim for that exact Session', () => {
-    const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-    const installationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+  it('binds a Session-selected Runner only through its activation-signed claim for that exact Session', async () => {
+    const activationSigning = runnerActivationKeyFixture(new Uint8Array(32).fill(7));
+    const installationSigning = installationKeyPairFixture(new Uint8Array(32).fill(8));
     const dataKey = new Uint8Array(32).fill(11);
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) };
     const activationId = '11111111-1111-4111-8111-111111111111';
@@ -674,7 +675,7 @@ describe('machineStoredContent', () => {
           },
           installation: {
             installationId: 'installation-one',
-            publicKey: encodeBase64(installationSigning.publicKey, 'base64url'),
+            publicKey: encodeBase64(installationSigning.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationSigning.publicKey, 'base64url'),
             installationXWingPublicKey: runnerXWingPublicKey,
             proof: signMachineInstallationProof({
               payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation-one', machineId, accountId: 'account-one' },
@@ -725,18 +726,18 @@ describe('machineStoredContent', () => {
       },
     });
 
-    expect(resolve(claimFor(), 'session-b')).toEqual({ status: 'e2ee', dataKey });
+    expect(await resolve(claimFor(), 'session-b')).toEqual({ status: 'e2ee', dataKey });
     // An authentic Runner B key is not proof that B holds Session A.
-    expect(resolve(claimFor(), 'session-a')).toEqual({ status: 'unavailable' });
-    expect(resolve(null, 'session-b')).toEqual({ status: 'unavailable' });
+    expect(await resolve(claimFor(), 'session-a')).toEqual({ status: 'unavailable' });
+    expect(await resolve(null, 'session-b')).toEqual({ status: 'unavailable' });
     const genuine = claimFor();
-    expect(resolve({
+    expect(await resolve({
       ...genuine,
       payload: { ...genuine.payload, binding: { ...genuine.payload.binding, sessionId: 'session-a' } },
     }, 'session-a')).toEqual({ status: 'unavailable' });
     // A claim signed by another activation identity, or naming another Machine, is not B's.
-    expect(resolve(claimFor({ signer: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey }), 'session-b'))
+    expect(await resolve(claimFor({ signer: runnerActivationKeyFixture(new Uint8Array(32).fill(9)).secretKey }), 'session-b'))
       .toEqual({ status: 'unavailable' });
-    expect(resolve(claimFor({ machineId: 'machine-two' }), 'session-b')).toEqual({ status: 'unavailable' });
+    expect(await resolve(claimFor({ machineId: 'machine-two' }), 'session-b')).toEqual({ status: 'unavailable' });
   });
 });

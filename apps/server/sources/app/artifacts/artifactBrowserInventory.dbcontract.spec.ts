@@ -15,7 +15,7 @@ import { listArtifactHeadersV1 } from '@happier-dev/protocol/artifacts/artifactL
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres, prismaRuntime } from '@/storage/db';
-import { listArtifactHeadersForCallerInTx, readArtifactCandidateAccess } from './artifactAccessService';
+import { listArtifactHeadersForCallerInTx, readArtifactCandidateIdsInTx } from './artifactAccessService';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createArtifact } from './artifactWriteService';
@@ -300,10 +300,10 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
                 SELECT a.id FROM ${table} a WHERE a.id IN (${prismaRuntime.join(allIds)})
                 AND ${resourceGrants.resourceGrantAccessSqlPredicate({ actorAccountId: reader.id,
                     resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' })}`);
-            const access = readArtifactCandidateAccess(reader.id);
-            const canonical = await tx.artifact.findMany({ where: { id: { in: allIds }, OR: [access.owned!, ...access.received] }, select: { id: true } });
+            const canonical = await readArtifactCandidateIdsInTx(tx, reader.id,
+                prismaRuntime.sql`a.id IN (${prismaRuntime.join(allIds)})`);
             expect(new Set(candidates.map(row => row.id))).toEqual(new Set(expectedIds));
-            expect(new Set(canonical.map(row => row.id))).toEqual(new Set(expectedIds));
+            expect(new Set(canonical)).toEqual(new Set(expectedIds));
             // Candidate discovery never replaces current private-content admission.
             const page = await listArtifactHeadersForCallerInTx(tx, { actorAccountId: reader.id, browserListed: true, limit: 500, cursor: null });
             expect(new Set(page.map(row => row.id))).toEqual(new Set(expectedIds.filter(id => id !== unreadable.id)));
@@ -332,6 +332,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
         await verify(initial.filter(id => id !== direct.id));
         await db.teamGroupMembership.delete({ where: { teamGroupId_teamMembershipId: { teamGroupId: group.id, teamMembershipId: groupMember.id } } });
         await verify([owned.id, teamDocument.id, unreadable.id]);
+        await db.teamMembership.delete({ where: { id: member.id } });
+        await verify([owned.id, unreadable.id]);
     });
 
     it('preserves the owner intersection and updated-at/id keyset over repeated browser pages', async () => {
@@ -358,5 +360,26 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
         } while (cursor);
         expect(seen).toEqual(rows.sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime()
             || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0)).map(row => row.id));
+
+        const team = await db.team.create({ data: { name: 'Mixed page Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
+        const teamShared = await db.artifact.create({ data: { ...data, id: randomUUID(), accountId: foreign.id, updatedAt: shared.updatedAt } });
+        for (const artifact of [shared, teamShared]) {
+            await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id,
+                teamId: team.id, accessLevel: 'view', createdByAccountId: foreign.id } });
+        }
+        const mixed: string[] = [];
+        for (let after: Parameters<typeof listArtifactHeadersForCallerInTx>[1]['cursor'] = null;;) {
+            const page = await db.$transaction(tx => listArtifactHeadersForCallerInTx(tx, {
+                actorAccountId: owner.id, browserListed: true, limit: 1, cursor: after,
+            }), { isolationLevel: 'RepeatableRead' });
+            const last = page[0];
+            if (!last) break;
+            expect(mixed).not.toContain(last.id);
+            mixed.push(last.id);
+            after = { id: last.id, updatedAt: last.updatedAt };
+        }
+        const sharedOrder = [shared.id, teamShared.id].sort().reverse();
+        expect(mixed).toEqual([...sharedOrder, ...seen]);
     });
 });

@@ -67,16 +67,12 @@ function deepFreezePlainJsonValue<T>(value: T): T {
     return Object.freeze(value);
 }
 
-const SIGNING_KEY_EXPIRES_AT_ENV_KEY = 'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT';
-
 export type TrackedEnvSnapshot = Readonly<{
     getKeys: readonly (string | symbol)[];
     getValues: readonly unknown[];
     hasKeys: readonly (string | symbol)[];
     hasValues: readonly boolean[];
     systemRecordsV1Active: boolean;
-    signingKeyExpiresAtMs: number | null;
-    signingKeyWasExpired: boolean;
     /** True when `env` itself is a direct frozen object (`Object.isFrozen(env)`), enabling O(1) identity hits. */
     frozenEnv?: NodeJS.ProcessEnv;
     /** Single-layer HomeConfigOverlay revision captured when this snapshot was built. */
@@ -159,25 +155,8 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
     });
     return {
         proxy,
-        snapshot(systemRecordsV1Active: boolean, activePayload?: FeaturesResponse): TrackedEnvSnapshot | null {
+        snapshot(systemRecordsV1Active: boolean): TrackedEnvSnapshot | null {
             if (!cacheable) return null;
-            let signingKeyExpiresAtMs: number | null = null;
-            const rawExpiresAt = gets.get(SIGNING_KEY_EXPIRES_AT_ENV_KEY);
-            if (typeof rawExpiresAt === 'string' && rawExpiresAt.trim().length > 0) {
-                const parsed = Number(rawExpiresAt.trim());
-                if (Number.isFinite(parsed) && parsed > 0) {
-                    signingKeyExpiresAtMs = parsed;
-                }
-            }
-            if (activePayload) {
-                for (const key of activePayload.capabilities.machines.peerMediation.grantSigningKeys) {
-                    if (typeof key.expiresAt === 'number' && Number.isFinite(key.expiresAt)) {
-                        signingKeyExpiresAtMs = signingKeyExpiresAtMs === null
-                            ? key.expiresAt
-                            : Math.min(signingKeyExpiresAtMs, key.expiresAt);
-                    }
-                }
-            }
             const getKeys: (string | symbol)[] = [];
             const getValues: unknown[] = [];
             for (const [key, value] of gets) {
@@ -215,8 +194,6 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                     hasKeys: dedupedHasKeys,
                     hasValues: dedupedHasValues,
                     systemRecordsV1Active,
-                    signingKeyExpiresAtMs,
-                    signingKeyWasExpired: signingKeyExpiresAtMs !== null && Date.now() >= signingKeyExpiresAtMs,
                     ...(isDirectFrozenEnv ? { frozenEnv: env } : {}),
                 };
             }
@@ -252,8 +229,6 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                 hasKeys: dedupedHasKeys,
                 hasValues: dedupedHasValues,
                 systemRecordsV1Active,
-                signingKeyExpiresAtMs,
-                signingKeyWasExpired: signingKeyExpiresAtMs !== null && Date.now() >= signingKeyExpiresAtMs,
                 overlayRevision: overlay.revision,
                 overlayBase: overlay.base,
                 overlayOverrides: overrides,
@@ -273,12 +248,6 @@ export function matchesTrackedEnvSnapshot(
     systemRecordsV1Active: boolean,
 ): boolean {
     if (snapshot.systemRecordsV1Active !== systemRecordsV1Active) return false;
-    if (
-        snapshot.signingKeyExpiresAtMs !== null
-        && (Date.now() >= snapshot.signingKeyExpiresAtMs) !== snapshot.signingKeyWasExpired
-    ) {
-        return false;
-    }
     if (snapshot.frozenEnv !== undefined && env === snapshot.frozenEnv) {
         return true;
     }
@@ -508,7 +477,7 @@ function resolveServerFeaturePayloadInternal(
 
     const tracker = createTrackedEnvProxy(env);
     const payload = evaluateServerFeaturePayloadUncached(tracker.proxy, resolvers);
-    const snapshot = tracker.snapshot(systemRecordsV1Active, payload);
+    const snapshot = tracker.snapshot(systemRecordsV1Active);
     if (snapshot) {
         if (!entries) {
             entries = [];

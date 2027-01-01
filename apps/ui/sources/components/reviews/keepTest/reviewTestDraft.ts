@@ -1,6 +1,6 @@
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { isBundledAgentId } from '@happier-dev/agents';
-import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import type { ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { BrowserAutomationActionKindV1Schema, BrowserAutomationActionRequestV1Schema, BrowserCheckPayloadV1Schema, hasPortableBrowserAutomationOperandsV1, type BrowserCheckExpectationV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -8,7 +8,7 @@ import type { WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workfl
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowInputDefinition, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AgentId } from '@/agents/catalog/catalog';
-import { readTryItActionUrl } from '@/components/reviews/tryIt/tryItReport';
+import { readTryItActionUrl } from '../tryIt/tryItReport';
 
 type Captured = WorkflowReviewCaptureResultV1['drafts'][number];
 
@@ -67,9 +67,16 @@ const isFill = (action: ReviewTryItStepResultV1['actions'][number] | undefined):
 const isKey = (action: ReviewTryItStepResultV1['actions'][number] | undefined): boolean =>
   action?.withheldOperand !== undefined && actionKind(action) === 'press';
 /** Where the keys pressed one after another begin, for any place among them; every other Action stands alone. */
+function readProtectedLocator(action: ReviewTryItStepResultV1['actions'][number] | undefined): string | undefined {
+  const operand = action?.withheldOperand;
+  return operand?.protection === 'protected' ? operand.locator : undefined;
+}
+
 function entryStart(step: ReviewTryItStepResultV1, at: number): number {
+  const locator = readProtectedLocator(step.actions[at]);
   let start = at;
-  while (isKey(step.actions[start]) && isKey(step.actions[start - 1])) start -= 1;
+  while (isKey(step.actions[start]) && isKey(step.actions[start - 1])
+    && readProtectedLocator(step.actions[start - 1]) === locator) start -= 1;
   return start;
 }
 
@@ -260,7 +267,7 @@ export function buildReviewTest(params: Readonly<{
   stepOf: ReadonlyMap<string, string>;
   /** How many of the tester's expectations each run measures. */
   checks: number;
-  /** The blocks that settle their step: a check that wasn't met for the tester, or the Agent that does or checks the step. */
+  /** The blocks that settle their step: its one recorded check, or the Agent that does or checks the step. */
   decidedBy: ReadonlySet<string> }> {
   const { address, agentId, decisions, definition, steps } = params;
   const kept: WorkflowDefinitionV1['blocks'][number][] = [];
@@ -288,7 +295,7 @@ export function buildReviewTest(params: Readonly<{
   steps.forEach((item, index) => {
     const decision = decisions[item.key] ?? (item.open ? 'leave_out' : null);
     let entered = 0;
-    const addAgent = (id: string, task: 'step' | 'secret' | 'check', at?: number) => {
+    const addReplacement = (id: string, task: 'step' | 'secret' | 'check', at?: number) => {
       const secret = task === 'secret' ? item.secretInputs.get(at!) ?? freeSecretName() : null;
       if (secret) {
         entered += 1;
@@ -297,11 +304,19 @@ export function buildReviewTest(params: Readonly<{
       }
       stepOf.set(id, item.key);
       if (!secret) decidedBy.add(id);
-      kept.push(agentStep(item, id, task, agentId, [...browser, ...(secret ? [input(secret)] : [])]));
+      const locator = at === undefined ? undefined : readProtectedLocator(item.step.actions[at]);
+      if (secret && locator) {
+        kept.push({ kind: 'action', id, actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, input: {
+          locator: { kind: 'literal', value: locator },
+          savedSecretReference: input(secret),
+        } });
+      } else {
+        kept.push(agentStep(item, id, task, agentId, [...browser, ...(secret ? [input(secret)] : [])]));
+      }
     };
     if (decision === 'leave_out' || decision === 'agent') {
       for (const { leaf } of item.leaves) dropped.add(leaf.id);
-      if (decision === 'agent') addAgent(`agent_${index + 1}`, 'step');
+      if (decision === 'agent') addReplacement(`agent_${index + 1}`, 'step');
       return;
     }
     checks += item.checks;
@@ -310,12 +325,15 @@ export function buildReviewTest(params: Readonly<{
       if (decision === 'secret' && isSecretPlace(item, at)) {
         if (leaf) dropped.add(leaf.id);
         // Keys pressed one after another are one secret, entered once.
-        if (entryStart(item.step, at) === at) addAgent(`agent_${index + 1}_${at + 1}`, 'secret', at);
+        if (entryStart(item.step, at) === at) {
+          const prefix = readProtectedLocator(action) ? 'fill' : 'agent';
+          addReplacement(`${prefix}_${index + 1}_${at + 1}`, 'secret', at);
+        }
         return;
       }
       if (!leaf) return;
       stepOf.set(leaf.id, item.key);
-      if (actionKind(action) === 'check' && action.check?.met !== true) decidedBy.add(leaf.id);
+      if (actionKind(action) === 'check') decidedBy.add(leaf.id);
       const text = item.texts.find(own => own.at === at);
       kept.push(withoutLegacyCaptureGeneration(leaf, action, text));
       const written = text ? writtenText(text, address) : null;
@@ -324,7 +342,7 @@ export function buildReviewTest(params: Readonly<{
       defaults.set(text.proposed?.inputName ?? `${leaf.id}_${text.does === 'expects' ? 'expected' : 'url'}`,
         expected !== null && typeof expected === 'object' ? { ...expected, value: written } : written);
     });
-    if (asksForCheck(item, decisions) && decisions[reviewTestCheckKey(item)] === 'agent') { checks += 1; addAgent(`check_${index + 1}`, 'check'); }
+    if (asksForCheck(item, decisions) && decisions[reviewTestCheckKey(item)] === 'agent') { checks += 1; addReplacement(`check_${index + 1}`, 'check'); }
   });
   const inputs = definition.inputs.flatMap((declared): WorkflowInputDefinition[] => {
     if (declared.name === 'saved_secret' || captureNames.has(declared.name)) return [];

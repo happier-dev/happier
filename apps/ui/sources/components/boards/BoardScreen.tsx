@@ -20,9 +20,10 @@ import { DetailsPaneHost, type DetailsPaneContent } from '@/components/appShell/
 import { ITEM_DETAILS_PREFERRED_WIDTH_PX } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
-import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionModel, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { readWidgetViewTitle, useWidgetViewTitles, widgetDescriptorWithViewTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { readWidgetDescriptor, resolveWidgetInstanceTitle, widgetCandidateBodyKind } from '@/components/widgets/widgetCatalog';
 import { createWidgetSnapshotCaptureSlot, type WidgetSnapshotCaptureSlot } from '@/components/widgets/definitions/widgetSnapshotCapture';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
@@ -268,6 +269,8 @@ const BoardCardDetailsHost = React.memo(function BoardCardDetailsHost(props: Rea
     </>;
 });
 
+const selectAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
+
 /** Picked runs that no window has loaded are read once each, by the exact-run owner. */
 function useLoadPickedRuns(cards: readonly BoardCard[], presented: boolean): void {
     const requested = React.useRef(new Set<string>());
@@ -395,12 +398,17 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
         return descriptor ? [descriptor] : [];
     }), [pluginUi, widgetInstances, localizeWidgetText]);
     const widgetDescriptors = useWidgetInstanceDescriptors(widgetSurface, widgetInstances, installedCandidates);
+    const accountLifetime = useAppShellPluginUiProjection(selectAccountLifetime);
+    const viewTitles = useWidgetViewTitles(widgetInstances, accountLifetime?.scope ?? null, accountLifetime ?? undefined);
+    const widgetTitles = React.useMemo(() => widgetInstances.map((instance, index) =>
+        resolveWidgetInstanceTitle(instance, widgetDescriptorWithViewTitle(widgetDescriptors[index], readWidgetViewTitle(instance, viewTitles)))),
+    [widgetInstances, widgetDescriptors, viewTitles]);
     const canvasWidgets = React.useMemo((): readonly BoardCanvasWidget[] => widgets.map((placement, index) => ({
         key: buildWorkBoardWidgetKeyV1(placement.ref),
-        title: resolveWidgetInstanceTitle(placement.instance, widgetDescriptors[index]),
+        title: widgetTitles[index]!,
         size: normalizeWidgetSizeForSurfaceV1('workBoard', placement.size, widgetDescriptors[index]?.sizeDeclaration),
         placement,
-    })), [widgetDescriptors, widgets]);
+    })), [widgetDescriptors, widgetTitles, widgets]);
     // Each card's capture slot lives with the Board, so Send a digest reads what every mounted card shows.
     const [captureSlots] = React.useState(() => new Map<string, WidgetSnapshotCaptureSlot>());
     const captureSlotFor = React.useCallback((instanceId: string) => {
@@ -408,6 +416,9 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
         if (!slot) captureSlots.set(instanceId, slot = createWidgetSnapshotCaptureSlot());
         return slot;
     }, [captureSlots]);
+    const reachOf = React.useCallback((placement: typeof widgets[number], index: number, capture: WidgetSnapshotCaptureSlot | undefined) =>
+        readBoardDigestWidgetReach({ instance: placement.instance, bodyKind: widgetCandidateBodyKind(widgetDescriptors[index]),
+            drawnByCode: widgetDescriptors[index]?.drawnByCode, capture }), [widgetDescriptors]);
     const sendDigest = () => {
         if (!binding?.isCurrent()) return;
         showBoardDigestSheet({ boardId: board.id, boardName: board.name, widgets: widgets.map((placement, index) => {
@@ -416,11 +427,9 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             const installed = definition.kind === 'installed' ? definition : descriptor?.sourceDefinition;
             return {
                 id: placement.ref.instanceId,
-                title: resolveWidgetInstanceTitle(placement.instance, descriptor),
+                title: widgetTitles[index]!,
                 canEstimate: installed !== undefined && isAnalyticsViewWidgetV1(installed.surface),
-                reach: readBoardDigestWidgetReach({ instance: placement.instance,
-                    bodyKind: widgetCandidateBodyKind(descriptor),
-                    capture: captureSlots.get(placement.ref.instanceId) }),
+                reach: reachOf(placement, index, captureSlots.get(placement.ref.instanceId)),
             };
         }) });
     };
@@ -432,13 +441,14 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const downloadPdf = React.useCallback((instanceId?: string) => {
         const chosen = widgets.flatMap((placement, index) => instanceId === undefined || placement.ref.instanceId === instanceId ? [{
             ref: placement.ref,
-            title: resolveWidgetInstanceTitle(placement.instance, widgetDescriptors[index]),
-            capture: readBoardDigestWidgetReach({ instance: placement.instance, bodyKind: widgetCandidateBodyKind(widgetDescriptors[index]), capture: undefined }) === 'unsendable'
-                ? undefined : captureSlots.get(placement.ref.instanceId),
+            title: widgetTitles[index]!,
+            capture: reachOf(placement, index, undefined) === 'unsendable' ? undefined : captureSlots.get(placement.ref.instanceId),
         }] : []);
         return saveReportPdf({ boardId: board.id, wait: instanceId === undefined, name: instanceId === undefined ? board.name : chosen[0]?.title ?? board.name, widgets: chosen,
             revision: { headerVersion: boardArtifact?.headerVersion ?? 0, bodyVersion: boardArtifact?.bodyVersion ?? 0 } });
-    }, [board.id, board.name, boardArtifact?.bodyVersion, boardArtifact?.headerVersion, captureSlots, saveReportPdf, widgetDescriptors, widgets]);
+    }, [board.id, board.name, boardArtifact?.bodyVersion, boardArtifact?.headerVersion, captureSlots, reachOf, saveReportPdf, widgetTitles, widgets]);
+    // A Board of widgets no report can hold offers no PDF.
+    const pdfHolds = widgets.some((placement, index) => reachOf(placement, index, undefined) !== 'unsendable');
     const arrivals = useBoardWidgetArrivals(board.id, ownAdds.current, dispatchIntent);
     const hasArrivals = arrivals.pending.length > 0;
     const askAgentControl = sideChat && boardContext ? askAgent : undefined;
@@ -460,6 +470,10 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             key: BOARD_PALETTE_COMMAND_IDS.scheduleDigest, title: t('boards.digest.menu'), invoke: scheduleDigestControl,
         }] : []),
     ], { contextKey: board.id, foregroundModalId: paletteModalId });
+    const cardViewTitles = React.useMemo(() => widgetInstances.map(instance => {
+        const name = readWidgetViewTitle(instance, viewTitles);
+        return name === undefined ? true as const : name;
+    }), [widgetInstances, viewTitles]);
     const renderWidget = React.useCallback<BoardCanvasWidgetRender>((widget, state) => (
         <BoardWidgetCard
             boardId={board.id}
@@ -471,6 +485,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             audience={widgetAudience}
             readOnly={!canEdit}
             descriptor={widgetDescriptors[widgets.indexOf(widget.placement)] ?? null}
+            viewTitle={cardViewTitles[widgets.indexOf(widget.placement)]}
             size={widget.size!}
             index={widgets.indexOf(widget.placement)}
             count={widgets.length}
@@ -484,7 +499,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             pdfNote={pdfNote}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, presented, settingsOpen]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, cardViewTitles, dispatchIntent, downloadPdf, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, presented, settingsOpen]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -561,7 +576,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
                             onScheduleDigest={scheduleDigestControl}
-                            onDownloadPdf={widgets.length > 0 ? downloadPdf : undefined}
+                            onDownloadPdf={pdfHolds ? downloadPdf : undefined}
                             pdfNote={pdfNote}
                             pdfWaitingFor={pdfWaitingFor}
                             onShare={canShare ? share : undefined}

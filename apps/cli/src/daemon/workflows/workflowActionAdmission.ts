@@ -1,18 +1,26 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { isAxiosError } from 'axios';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
+import { WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Reader,
   type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readAdmittedWorkflowRunVisibleTeamIdV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1, type HeldWorkflowRunV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
+import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowRunRevisionRangeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import type { BrowserPreparationRow, BrowserPreparationRows } from './workflowBrowserPreparation';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
@@ -32,22 +40,38 @@ const workflowMetricNotice = Symbol('workflowMetricNotice');
 export type WorkflowMetricNotice = Readonly<{
   kind: 'crossing' | 'recovery';
   curve?: WorkflowMetricNoticeCurveV1;
+  occurrenceRequestId?: string;
 }>;
-type WorkflowMetricNoticeContext = Readonly<{
-  [workflowMetricNotice]?: Readonly<{ actionRequestId: string; notice: WorkflowMetricNotice }>;
+export type WorkflowPrivateNotice = WorkflowMetricNotice
+  | Readonly<{ kind: 'list'; items: readonly AccountNoticeListItemV1[] }>;
+type WorkflowPrivateNoticeContext = Readonly<{
+  [workflowMetricNotice]?: Readonly<{
+    actionRequestId: string;
+    notice?: WorkflowPrivateNotice;
+    onInboxWritten?: (notice: WorkflowCheckToldNoticeV1) => void;
+  }>;
 }>;
 
-export function withWorkflowMetricNotice<T extends ActionExecutorContext>(
+export function withWorkflowPrivateNotice<T extends ActionExecutorContext>(
   context: T,
   actionRequestId: string,
-  notice: WorkflowMetricNotice,
-): T & WorkflowMetricNoticeContext {
-  return { ...context, [workflowMetricNotice]: { actionRequestId, notice } };
+  notice: WorkflowPrivateNotice | undefined,
+  onInboxWritten?: (notice: WorkflowCheckToldNoticeV1) => void,
+): T & WorkflowPrivateNoticeContext {
+  return { ...context, [workflowMetricNotice]: { actionRequestId, notice, onInboxWritten } };
 }
 
-export function readWorkflowMetricNotice(context: ActionExecutorContext): WorkflowMetricNotice | undefined {
-  const snapshot = (context as ActionExecutorContext & WorkflowMetricNoticeContext)[workflowMetricNotice];
-  return snapshot?.actionRequestId === context.actionRequestId ? snapshot?.notice : undefined;
+function readWorkflowPrivateNoticeContext(context: ActionExecutorContext) {
+  const snapshot = (context as ActionExecutorContext & WorkflowPrivateNoticeContext)[workflowMetricNotice];
+  return snapshot?.actionRequestId === context.actionRequestId ? snapshot : undefined;
+}
+
+export function readWorkflowPrivateNotice(context: ActionExecutorContext): WorkflowPrivateNotice | undefined {
+  return readWorkflowPrivateNoticeContext(context)?.notice;
+}
+
+export function reportWorkflowPrivateNoticeWritten(context: ActionExecutorContext, notice: WorkflowCheckToldNoticeV1): void {
+  readWorkflowPrivateNoticeContext(context)?.onInboxWritten?.(notice);
 }
 
 export type WorkflowCanvasDiscussionAdmission = Readonly<{
@@ -81,10 +105,11 @@ export type WorkflowStepAdmissionWitness =
 
 /** Approval replay can expose the stored Automation admission without carrying dispatch authority. */
 export type WorkflowApprovalReplayAdmission = Readonly<{
-  kind: 'approval_replay_automation';
+  kind: 'approval_replay';
   runId: string;
   actionRequestId: string;
-  caller: Extract<PluginInvocationCaller, { kind: 'automationRun' }>;
+  caller?: Extract<PluginInvocationCaller, { kind: 'automationRun' }>;
+  workflowTriggerAsk?: true;
   admission: Pick<WorkflowActionAdmission, 'run' | 'accepted'>;
 }>;
 
@@ -97,7 +122,9 @@ export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext
   witness: WorkflowStepAdmissionWitnessSource,
   canvasDiscussion?: WorkflowActionWitnesses['canvasDiscussion'],
 ): T {
-  return { ...context, [workflowStepAdmissionWitness]: { step: witness, canvasDiscussion } };
+  const replayAsks = typeof witness !== 'function' && witness.kind === 'approval_replay' && witness.actionRequestId === context.actionRequestId && witness.workflowTriggerAsk;
+  return { ...context, ...(replayAsks ? { workflowTriggerAsk: true as const } : {}),
+    [workflowStepAdmissionWitness]: { step: witness, canvasDiscussion } };
 }
 
 export function readWorkflowStepAdmissionWitness(
@@ -119,13 +146,15 @@ export function projectAutomationInvocationCaller(caller: ActionExecutorContext[
 }
 
 export function projectWorkflowApprovalReplayAdmission(
-  admission: WorkflowActionAdmission, actionRequestId: string,
-): WorkflowApprovalReplayAdmission | undefined {
+  admission: WorkflowActionAdmission, actionRequestId: string, workflowTriggerAsk: boolean,
+): WorkflowApprovalReplayAdmission {
   const { run, accepted } = admission;
   const { origin } = run;
-  if (origin.kind !== 'automation' || !origin.cause) return undefined;
-  const caller = { kind: 'automationRun' as const, runId: run.id, automationId: origin.automationId, cause: origin.cause };
-  return { kind: 'approval_replay_automation', runId: run.id, actionRequestId, caller, admission: { run, accepted } };
+  const caller = origin.kind === 'automation' && origin.cause
+    ? { kind: 'automationRun' as const, runId: run.id, automationId: origin.automationId, cause: origin.cause }
+    : undefined;
+  return { kind: 'approval_replay', runId: run.id, actionRequestId, caller,
+    ...(workflowTriggerAsk ? { workflowTriggerAsk: true } : {}), admission: { run, accepted } };
 }
 
 function readWorkflowPluginTriggerEvent(run: WorkflowRunSummaryV1) {
@@ -141,7 +170,7 @@ export function projectWorkflowTriggerEventInvocationBinding(
 ): Pick<PluginInvocationContext, 'readAcceptedWorkflowTriggerEventValue'> {
   if (caller?.kind !== 'automationRun') return {};
   const witness = readWorkflowStepAdmissionWitness(context);
-  if ((witness?.kind !== 'step_witness' && witness?.kind !== 'approval_replay_automation') || witness.runId !== caller.runId
+  if ((witness?.kind !== 'step_witness' && witness?.kind !== 'approval_replay') || witness.runId !== caller.runId
     || witness.actionRequestId !== context?.actionRequestId) return {};
   const trigger = readWorkflowPluginTriggerEvent(witness.admission.run);
   if (!trigger || trigger.automationId !== caller.automationId) return {};
@@ -152,16 +181,20 @@ export function projectWorkflowTriggerEventInvocationBinding(
 }
 
 /**
- * Whether a step is its owner's own: they or their Agent saved the version, and the person didn't set the trigger to Ask.
+ * Whether an owner or their Agent saved the version, or the owner trusted the exact scheduled Repository Workflow.
  * Somebody else with access may have changed a shared Workflow or a repository file. A Workflow inside this one gets its
- * values from the Workflows around it, so its steps count only when the owner or their Agent saved all of them.
- * `by: 'person'` asks whether the owner saved it themselves; a version whose writer nobody noted isn't.
+ * values from the Workflows around it, so its steps also depend on those versions. A trigger set to Ask always asks.
+ * `by: 'person'` requires the owner's personal authorship or trust.
  */
 export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1, 'source' | 'frozenChildrenSavedBy' | 'origin'>,
   sourceKey: string | undefined, ownerAccountId: string, by?: 'person'): boolean {
   const { source, frozenChildrenSavedBy } = accepted;
-  if (source.kind === 'repo' || accepted.origin?.triggerAsks) return false;
-  const savedBy = source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
+  if (accepted.origin?.triggerAsks) return false;
+  // Approving an Agent's start does not turn it into the person's scheduled or repeated Run.
+  if (source.kind === 'repo' && accepted.origin?.authenticatedStarterV1 === undefined) return false;
+  const savedBy = source.kind === 'repo'
+    ? source.versionApproval?.kind === 'schedule' ? { kind: 'person' as const, accountId: source.versionApproval.accountId } : null
+    : source.kind === 'saved' || source.kind === 'automation' && source.definitionId !== undefined ? source.savedBy ?? null
     : source.kind === 'automation' ? source.inlineSavedBy
     : source.kind === 'inline' && (source.sourceArtifactId !== undefined || source.sourceSavedBy !== undefined)
       ? source.sourceSavedBy ?? null : undefined;
@@ -169,23 +202,89 @@ export function isWorkflowStepOfOwner(accepted: Pick<WorkflowAcceptedSnapshotV1,
   return isWorkflowVersionOfOwnerV1([...(savedBy === undefined && !by ? [] : [savedBy]), ...children], ownerAccountId, by);
 }
 
+export function readWorkflowRepositoryVersionConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1) {
+  const { source, origin, triggerEventValues } = accepted;
+  const approval = source.kind === 'repo' ? source.versionApproval : undefined;
+  if (!approval || approval.accountId !== run.ownerAccountId || origin?.triggerAsks || triggerEventValues?.length) return undefined;
+  if (approval.kind === 'start') return run.origin.kind === 'direct' ? approval : undefined;
+  return run.origin.kind === 'automation' && run.origin.cause?.kind === 'trigger' && run.origin.cause.triggerKind === 'schedule'
+    && origin?.authenticatedStarterV1?.requester.accountId === run.ownerAccountId ? approval : undefined;
+}
+
+type RepositoryOccurrence = Pick<WorkflowProgressEnvelopeV1['invocationPath'], 'scope' | 'blockId'> & Readonly<{
+  sourceKey: string;
+  inputs: WorkflowAcceptedSnapshotV1['inputs'];
+  execution: Extract<WorkflowProgressEnvelopeV1['execution'], { kind: 'action' }>;
+}>;
+
+function readRepositoryOccurrence(accepted: WorkflowAcceptedSnapshotV1, occurrence: RepositoryOccurrence,
+  starterInputs: readonly string[]) {
+  let definition = accepted.authoredDefinition;
+  let sourceKey = '$root';
+  let names = new Set(starterInputs);
+  let suiteBrowserProfileId: string | undefined;
+  for (const scope of occurrence.scope) {
+    if (scope.kind !== 'workflow') continue;
+    const call = walkWorkflowBlocks(definition.blocks).find(block => block.id === scope.blockId);
+    if (call?.kind !== 'workflow') return undefined;
+    const child = accepted.frozenChildren[call.workflowRef];
+    if (!child) return undefined;
+    names = new Set(child.inputs.filter(({ name, default: value, defaultFrom }) => {
+      const binding = call.input[name];
+      return binding === undefined ? !defaultFrom && value !== undefined : binding.kind === 'literal'
+        || (binding.kind === 'input' && names.has(binding.name));
+    }).map(({ name }) => name));
+    if (definition.purpose === 'suite') suiteBrowserProfileId = definition.defaults.browserProfileId ?? suiteBrowserProfileId;
+    definition = child;
+    sourceKey = call.workflowRef;
+  }
+  return sourceKey === occurrence.sourceKey
+    ? { approvedInputs: names, browserProfileId: definition.defaults.browserProfileId ?? suiteBrowserProfileId } : undefined;
+}
+
+export function workflowRunHasConsent(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
+  return readWorkflowRepositoryVersionConsent(run, accepted)?.kind === 'start' || readWorkflowRunConsents(run, accepted).length > 0;
+}
+
 /**
  * What this Run's owner already said yes to: the review stored with the Run, and the steps of their own Workflow, as written.
  * They said that yes when they pressed Start, approved the start their Agent asked for, or switched the trigger on.
  */
-export function readWorkflowRunConsents(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): readonly WorkflowApprovedOperationV1[] {
+export function readWorkflowRunConsents(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1,
+  occurrence?: RepositoryOccurrence | null): readonly WorkflowApprovedOperationV1[] {
   const stored = accepted.approvedOperation ? [accepted.approvedOperation] : [];
   const { origin } = accepted;
-  if ((origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId) return stored;
-  const steps = projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition, children: accepted.frozenChildren,
-    materializedLeaves: accepted.materializedLeaves.filter(leaf => isWorkflowStepOfOwner(accepted, leaf.sourceKey, run.ownerAccountId)),
-    deployment: false, unreviewedValues: true });
+  const approval = readWorkflowRepositoryVersionConsent(run, accepted);
+  let repositoryOccurrence: ReturnType<typeof readRepositoryOccurrence>;
+  if (approval?.kind === 'start') {
+    if (!occurrence) return stored;
+    if (occurrence.sourceKey !== '$root' && !isWorkflowVersionOfOwnerV1(Object.keys(accepted.frozenChildren)
+      .filter(ref => !Object.hasOwn(accepted.repositoryDigests ?? {}, ref))
+      .map(ref => accepted.frozenChildrenSavedBy?.[ref] ?? null), run.ownerAccountId)) return stored;
+    repositoryOccurrence = readRepositoryOccurrence(accepted, occurrence, approval.inputNames ?? []);
+    if (!repositoryOccurrence) return stored;
+  } else if (!approval && (accepted.source.kind === 'repo'
+    || (origin?.authenticatedStarterV1?.requester ?? origin?.startApprovedBy)?.accountId !== run.ownerAccountId)) {
+    return stored;
+  }
+  const occurrenceChild = occurrence && accepted.frozenChildren[occurrence.sourceKey];
+  const steps = projectWorkflowTriggerConsentSteps({ definition: accepted.authoredDefinition,
+    children: !occurrence ? accepted.frozenChildren : occurrenceChild ? { [occurrence.sourceKey]: occurrenceChild } : {},
+    materializedLeaves: accepted.materializedLeaves.filter(leaf => occurrence
+      ? leaf.sourceKey === occurrence.sourceKey && leaf.blockId === occurrence.blockId
+      : isWorkflowStepOfOwner(accepted, leaf.sourceKey, run.ownerAccountId)),
+    deployment: false, unreviewedValues: true,
+    repository: occurrence && repositoryOccurrence ? {
+      ...repositoryOccurrence, inputs: occurrence.inputs, execution: occurrence.execution,
+    } : undefined,
+  });
   return steps.length === 0 ? stored
     : [...stored, { parent: { actionId: 'workflow.run.start', input: {} }, approvedBy: { accountId: run.ownerAccountId }, steps }];
 }
 
-export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1): boolean {
-  return readWorkflowRunConsents(run, accepted).length > 0 || ((accepted.triggerEventValues?.length ?? 0) > 0
+export function workflowActionUsesStepAdmissionWitness(run: WorkflowRunSummaryV1, accepted: WorkflowAcceptedSnapshotV1,
+  hasRunConsent: boolean): boolean {
+  return hasRunConsent || ((accepted.triggerEventValues?.length ?? 0) > 0
     && readWorkflowPluginTriggerEvent(run) !== undefined);
 }
 
@@ -222,6 +321,7 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
   actionInvocation: WorkflowInvocationBindingRowV1;
   openInvocation: WorkflowActionAdmission['openInvocation'];
   readInvocation: WorkflowActionAdmission['readInvocation'];
+  revisions: WorkflowActionAdmission['revisions'];
   ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
 }>): Extract<WorkflowStepAdmissionWitness, { kind: 'step_witness' }> | undefined {
   const runId = params.run.id;
@@ -248,10 +348,12 @@ export function createWorkflowStepAdmissionWitness(params: Readonly<{
   const admission: WorkflowActionAdmission = {
     run: params.run,
     accepted: params.accepted,
+    visibleTeamId: localCaller?.kind === 'workflowRun' ? localCaller.visibleTeamId : undefined,
     logicalInvocationId: parsed.logicalInvocationId,
     attempt: parsed.attempt,
     openInvocation: params.openInvocation,
     readInvocation: params.readInvocation,
+    revisions: params.revisions,
     readActionInvocation: async invocationPhase => invocationPhase === 'dispatch' ? params.actionInvocation : undefined,
   };
   return {
@@ -281,16 +383,37 @@ export type WorkflowActionAdmissionReaderParams = Readonly<{
 export type WorkflowActionAdmission = Readonly<{
   run: WorkflowRunSummaryV1;
   accepted: WorkflowAcceptedSnapshotV1;
+  visibleTeamId?: string | null;
   logicalInvocationId: string;
   attempt: string;
   openInvocation(value: unknown): WorkflowInvocationBindingRowV1 | undefined;
   readInvocation(id: string): Promise<WorkflowInvocationBindingRowV1 | undefined>;
   readActionInvocation(phase: 'prepare' | 'dispatch' | 'approval_replay'): Promise<WorkflowInvocationBindingRowV1 | undefined>;
+  sessionStartInvocation?: WorkflowInvocationBindingRowV1;
+  revisions: ReturnType<typeof createWorkflowRunRevisionHistoryV1>;
+  sessionStartVisibleTeamId?: string | null;
   browserPreparationRows?: BrowserPreparationRows;
   /** Only a Run read back from Home; a running coordinator has its own rows. */
   readFinishedSteps?(): Promise<readonly Readonly<{ runId: string; lifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
     execution?: WorkflowProgressEnvelopeV1['execution'] }>[]>;
 }>;
+
+function canReadWorkflowApprovalReplay(row: WorkflowInvocationBindingRowV1, requestId: string): boolean {
+  const execution = row.progress.execution;
+  if (execution?.kind !== 'action' || execution.actionRequestId !== requestId) return false;
+  // The observer can record Running before the approved effect reads its admission.
+  return row.index.lifecycle === 'waiting_for_approval'
+    || (row.index.lifecycle === 'running' && ActionApprovalRequestCreatedResultSchema.safeParse(execution.output).success);
+}
+
+/** Session access inherits the accepted Run audience. An encrypted Run seals its Team. */
+export function readWorkflowSessionStartVisibleTeamId(
+  mode: 'plain' | 'e2ee',
+  accepted: Readonly<{ visibleTeamId?: string | null }>,
+  census: Readonly<{ visibleTeamId: string | null }>,
+): string | null {
+  return mode === 'e2ee' ? accepted.visibleTeamId ?? null : census.visibleTeamId;
+}
 
 /** Credentialed ingress and approval replay share the Account mode/material owner. */
 export function createCredentialedWorkflowActionAdmissionReader(params: Readonly<{
@@ -310,14 +433,16 @@ export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   heldWorkflowRun?: HeldWorkflowRunV1;
+  homeReadConnection?: HomeReadConnection;
 }>): WorkflowActionAdmissionReaderParams['resolveEncryption'] {
   return async context => {
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const signal = context.signal ?? new AbortController().signal;
     const resolved = await resolveValidatedAutomationAccountEncryptionV1({ signal,
       resolveAccountEncryptionCurrentness: async currentnessSignal => requester?.accountEncryptionCurrentness
-        ?? readAccountEncryptionCurrentnessForRead({ token: params.credentials.token, credentials: params.credentials,
-          serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal }),
+        ?? exchangeAfterHomeReconnect(params.homeReadConnection, currentnessSignal, () =>
+          readAccountEncryptionCurrentnessForRead({ token: params.credentials.token, credentials: params.credentials,
+            serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal })),
       resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
     });
     const admitted = admitHeldWorkflowRunEncryptionV1(resolved, params.credentials.heldWorkflowRun ?? params.heldWorkflowRun);
@@ -341,9 +466,10 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       && (!localRun || !context.externalActionExecutionAuthorization && !params.nativeAccountId)) return null;
     if (!requestId || !(externalRun
       || localRun)) return null;
-    const parsedRequestId = parseWorkflowActionRequestId(runId, requestId);
+    const sessionStartLeaf = externalRun ? externalOrigin?.sessionStartLeaf : undefined;
+    const parsedRequestId = sessionStartLeaf ? null : parseWorkflowActionRequestId(runId, requestId);
     const retainedInvocationId = !parsedRequestId && phase === 'approval_replay' ? invocationRecordId : undefined;
-    if (!parsedRequestId && !retainedInvocationId) return null;
+    if (!sessionStartLeaf && !parsedRequestId && !retainedInvocationId) return null;
     context.signal?.throwIfAborted();
     const options = context.signal ? { signal: context.signal } : {};
     const [rawStored, material] = await Promise.all([
@@ -351,11 +477,13 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       params.resolveEncryption(context),
     ]);
     const stored = record(rawStored);
-    const run = WorkflowRunSummaryV1Schema.safeParse(stored.run);
+    const run = WorkflowRunSummaryV1Reader.safeParse(stored.run);
     const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
     if (!run.success || run.data.id !== runId
-      || !(run.data.state === 'claimed' || run.data.state === 'running' || phase === 'approval_replay' && run.data.state === 'paused')
-      || run.data.workflowCustodyState !== 'pending' || !census.success || census.data.runId !== runId
+      // Home signs the fresh leaf only after admitting the exact invocation.
+      || (!sessionStartLeaf && (!(run.data.state === 'claimed' || run.data.state === 'running'
+        || phase === 'approval_replay' && run.data.state === 'paused') || run.data.workflowCustodyState !== 'pending'))
+      || !census.success || census.data.runId !== runId
       || census.data.ownerAccountId !== run.data.ownerAccountId || typeof stored.acceptedEnvelope !== 'string') return null;
     if (!material) return null;
     const key = await resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data, accountMadeOnly: true });
@@ -385,7 +513,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     };
     const openInvocation = (value: unknown): WorkflowInvocationBindingRowV1 | undefined => {
       const detail = record(value);
-      const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      const index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
       if (!index.success) return undefined;
       return openInvocationWithRow(detail, index.data);
     };
@@ -395,29 +523,34 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       return row?.index.id === id ? row : undefined;
     };
     const retained = retainedInvocationId ? await readInvocation(retainedInvocationId) : undefined;
-    const identity = parsedRequestId ?? (retained?.index.lifecycle === 'waiting_for_approval'
-      && retained.progress.blockKind === 'step'
-      && retained.progress.execution?.kind === 'action' && retained.progress.execution.actionRequestId === requestId
+    const sessionStartInvocation = sessionStartLeaf ? await readInvocation(sessionStartLeaf.invocationId).catch(error => {
+      if (isAxiosError(error) && error.response?.status === 404) return undefined;
+      throw error;
+    }) : undefined;
+    const identity = sessionStartInvocation
+      ? { logicalInvocationId: sessionStartInvocation.progress.logicalInvocationRecordId, attempt: sessionStartInvocation.index.attempt }
+      : parsedRequestId ?? (retained?.progress.blockKind === 'step' && canReadWorkflowApprovalReplay(retained, requestId)
       ? { logicalInvocationId: retained.progress.logicalInvocationRecordId, attempt: retained.index.attempt } : null);
     if (!identity) return null;
     const { logicalInvocationId, attempt } = identity;
     const readActionInvocation = async (invocationPhase: 'prepare' | 'dispatch' | 'approval_replay') => {
-      if ((invocationPhase === 'approval_replay') !== (phase === 'approval_replay')) return undefined;
+      if (sessionStartLeaf || (invocationPhase === 'approval_replay') !== (phase === 'approval_replay')) return undefined;
       if (retained) return retained;
       let detail = record(record(await params.storage.execute({ operation: 'invocations.get', runId,
         invocationId: logicalInvocationId }, options)).invocation);
-      let index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      let index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
       // Recovery keeps the logical request while the slot owner selects its physical attempt.
       if (index.success && index.data.attempt !== attempt && index.data.parentRecordId) {
         detail = record(record(await params.storage.execute({ operation: 'invocations.current', runId,
           parentRecordId: index.data.parentRecordId, memberOrdinal: index.data.memberOrdinal }, options)).invocation);
-        index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+        index = WorkflowRunInvocationIndexV1Reader.safeParse(detail.index);
       }
       if (!index.success || index.data.runId !== runId || index.data.attempt !== attempt
-        || !(invocationPhase === 'approval_replay' ? index.data.lifecycle === 'waiting_for_approval'
-          : index.data.lifecycle === 'admitting' || invocationPhase === 'prepare' && index.data.lifecycle === 'pending')) return undefined;
+        || (invocationPhase !== 'approval_replay' && index.data.lifecycle !== 'admitting'
+          && !(invocationPhase === 'prepare' && index.data.lifecycle === 'pending'))) return undefined;
       const row = openInvocationWithRow(detail, index.data);
-      return row?.progress.logicalInvocationRecordId === logicalInvocationId && row.progress.blockKind === 'action' ? row : undefined;
+      if (row?.progress.logicalInvocationRecordId !== logicalInvocationId || row.progress.blockKind !== 'action') return undefined;
+      return invocationPhase !== 'approval_replay' || canReadWorkflowApprovalReplay(row, requestId) ? row : undefined;
     };
     const readCompletedInvocations = async (required = false) => {
       const steps: WorkflowInvocationBindingRowV1[] = [];
@@ -428,7 +561,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         if (required && !Array.isArray(page.invocations)) throw new Error('workflow_invocations_unavailable');
         const envelopes = record(page.progressEnvelopesByInvocationId);
         for (const value of Array.isArray(page.invocations) ? page.invocations : []) {
-          const index = WorkflowRunInvocationIndexV1Schema.parse(value);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(value);
           // Home leaves out an envelope that no longer fits the page.
           const step = openInvocationWithRow({ contentEnvelope: envelopes[index.id] }, index) ?? await readInvocation(index.id);
           if (step) steps.push(step);
@@ -454,13 +587,26 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         if (!row.parentKey || row.memberOrdinal === undefined) throw new Error('workflow_invocation_slot_unavailable');
         const detail = record(await params.storage.execute({ operation: 'invocations.current', runId,
           parentRecordId: row.parentKey, memberOrdinal: row.memberOrdinal }, options));
-        const current = WorkflowRunInvocationIndexV1Schema.parse(record(detail.invocation).index);
+        const current = WorkflowRunInvocationIndexV1Reader.parse(record(detail.invocation).index);
         return current.runId === runId && current.id === row.recordId;
       },
     };
     const readFinishedSteps = async () => (await readCompletedInvocations())
       .map(({ index, progress }) => ({ runId: index.runId, lifecycle: index.lifecycle, execution: progress.execution }));
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,
-      openInvocation, readInvocation, readActionInvocation, browserPreparationRows, readFinishedSteps };
+      visibleTeamId: readAdmittedWorkflowRunVisibleTeamIdV1(key.encryption.runCrypto.mode, opened.content, census.data),
+      openInvocation, readInvocation, readActionInvocation, sessionStartInvocation, browserPreparationRows, readFinishedSteps,
+      revisions: createWorkflowRunRevisionHistoryV1(async range => {
+        const { revisionRecords } = record(await params.storage.execute({
+          operation: 'run-revisions.read', runId, selector: range,
+        }, options));
+        const revisions = openWorkflowRunRevisionRangeV1({ ...key.encryption.runCrypto,
+          accountId: census.data.ownerAccountId, runId, range, revisionRecords });
+        return revisions.kind === 'available' ? revisions.contents : undefined;
+      }),
+      ...(sessionStartInvocation ? {
+        sessionStartVisibleTeamId: readWorkflowSessionStartVisibleTeamId(key.encryption.runCrypto.mode, opened.content, census.data),
+      } : {}),
+    };
   };
 }

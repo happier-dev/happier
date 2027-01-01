@@ -10,7 +10,18 @@ const skiaHoisted = vi.hoisted(() => ({
     failMakeImage: false,
 }));
 
-vi.mock("expo-asset", () => ({ Asset: { fromModule: () => ({ localUri: "file:///inter.ttf" }) } }));
+vi.mock("@/components/stream/renderers/webview/bundle.generated", () => ({
+    requireStreamWebViewBundleAsset: () => "stream-webview-retention-asset",
+    STREAM_WEBVIEW_BUNDLE_BYTES: 32,
+}));
+vi.mock("expo-asset", () => ({
+    Asset: {
+        fromModule: (asset: unknown) => ({
+            localUri: typeof asset === "string" ? `file:///app/assets/${asset}` : "file:///inter.ttf",
+            downloadAsync: async () => {},
+        }),
+    },
+}));
 
 vi.mock("@shopify/react-native-skia", () => {
     const trackFullRes = () => {
@@ -212,8 +223,10 @@ describe("W54-C UI Web & Mobile Hermes heap & retention contracts", () => {
         expect(storage.getState().sessionPending[sessionId]).toBeUndefined();
     });
 
-    it("does not eagerly run the 9.22 MB STREAM_WEBVIEW_BUNDLE .replace() at module import time", async () => {
+    it("loads the Stream WebView runtime lazily from its packaged asset, memoizes it, and sheds it on memory pressure", async () => {
         vi.resetModules();
+        const { File } = await import("expo-file-system");
+        await new File("file:///app/assets/stream-webview-retention-asset").write("console.log('</script>');");
         const replaceSpy = vi.spyOn(String.prototype, "replace");
         try {
             const mod = await import("@/components/stream/renderers/webview/html");
@@ -221,17 +234,26 @@ describe("W54-C UI Web & Mobile Hermes heap & retention contracts", () => {
                 ([pattern]) => pattern instanceof RegExp && pattern.source.includes("script"),
             );
             expect(scriptReplaceCallsAtImport).toHaveLength(0);
-            expect(mod.STREAM_WEBVIEW_SOURCE.baseUrl).toBe("https://localhost");
+            expect(mod.STREAM_WEBVIEW_BASE_URL).toBe("https://localhost");
+            expect(mod.readLoadedStreamWebViewSource()).toBeUndefined();
 
-            // First access to .html computes lazily and memoizes across repeated reads.
-            const html1 = mod.STREAM_WEBVIEW_SOURCE.html;
-            const html2 = mod.STREAM_WEBVIEW_SOURCE.html;
-            expect(html1).toContain("<!doctype html>");
-            expect(html2).toBe(html1);
+            // First load reads the packaged asset, builds HTML once, and memoizes across repeated loads.
+            const source1 = await mod.loadStreamWebViewSource();
+            const source2 = await mod.loadStreamWebViewSource();
+            expect(source1.baseUrl).toBe("https://localhost");
+            expect(source1.html).toContain("<!doctype html>");
+            expect(source1.html).toContain("<\\/script>");
+            expect(source2).toBe(source1);
+            expect(mod.readLoadedStreamWebViewSource()).toBe(source1);
             const scriptReplaceCallsAfterRead = replaceSpy.mock.calls.filter(
                 ([pattern]) => pattern instanceof RegExp && pattern.source.includes("script"),
             );
             expect(scriptReplaceCallsAfterRead).toHaveLength(1);
+
+            // Shedding clears the cached HTML source so memory pressure can reclaim it.
+            expect(mod.clearLoadedStreamWebViewSource()).toBe(true);
+            expect(mod.readLoadedStreamWebViewSource()).toBeUndefined();
+            expect(mod.clearLoadedStreamWebViewSource()).toBe(false);
         } finally {
             replaceSpy.mockRestore();
         }

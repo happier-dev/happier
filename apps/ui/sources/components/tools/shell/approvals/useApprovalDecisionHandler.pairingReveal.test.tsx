@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { computeHomeQrBindingProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES, computeHomeQrBindingProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -92,7 +92,7 @@ async function addPairingHome() {
   home.answer(serverId, '/v1/auth/pairing/start', {
     body: { pairId: 'pair', expiresAt },
   });
-  const requesterPublicKey = new Uint8Array(32).fill(9);
+  const requesterPublicKey = new Uint8Array(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES).fill(9);
   let releaseStatus!: () => void;
   const heldStatus = new Promise<void>((resolve) => {
     releaseStatus = resolve;

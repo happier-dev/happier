@@ -11,7 +11,6 @@ import {
   getHomeLoginAdmissionId,
   type HomeLoginAssertionV1,
 } from '@happier-dev/protocol/auth/accountDirectory';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -159,7 +158,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
                   deviceApproval: true,
                   homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                   },
                 },
                 server: { canonicalServerUrl: accountService.canonicalServerUrl },
@@ -204,7 +203,7 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
               issuedAtMs: nowMs,
               expiresAtMs: nowMs + 120_000,
               keyId: 'a'.repeat(64),
-              signatureBase64Url: 'A'.repeat(86),
+              signatureBase64Url: 'A'.repeat(4412),
             });
           }
         }
@@ -230,26 +229,23 @@ describe('cliAccountServiceSetupEntry public features reuse (FO-FR-5 / FO-FR-13)
             const recipient = readHomeEnrollmentTokenRecipient(requesterPublicKeyBase64);
             if (!recipient) throw new Error('Invalid CLI Home-login test requester key');
             const homeAccountId = 'account-1';
-            const account = recipient.profile === 'xwing-other' ? { homeAccountId } : {};
             const plaintext = new TextEncoder().encode(JSON.stringify({ token: 'home-token' }));
-            const envelope = recipient.profile === 'xwing-other'
-              ? await sealHomeEnrollmentTokenOther({
-                  purpose: 'home-directory-approval',
-                  admission: {
-                    homeId: directoryHome.homeServerIdentityId,
-                    accountId: homeAccountId,
-                    admissionId: getHomeLoginAdmissionId(redemption.assertion, redemption.approvalId),
-                  },
-                  plaintext,
-                  maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
-                  recipientPublicKey: recipient.publicKey,
-                  randomBytes: tweetnacl.randomBytes,
-                })
-              : sealBoxBundle({ plaintext, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes });
+            const envelope = await sealHomeEnrollmentTokenOther({
+              purpose: 'home-directory-approval',
+              admission: {
+                homeId: directoryHome.homeServerIdentityId,
+                accountId: homeAccountId,
+                admissionId: getHomeLoginAdmissionId(redemption.assertion, redemption.approvalId),
+              },
+              plaintext,
+              maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+              recipientPublicKey: recipient.publicKey,
+              randomBytes: tweetnacl.randomBytes,
+            });
             return Response.json({
               v: 1,
               homeServerIdentityId: directoryHome.homeServerIdentityId,
-              ...account,
+              homeAccountId,
               sealedHomeTokenBase64Url: encodeBase64(envelope, 'base64url'),
               issuedAtMs: nowMs + 1_000,
               expiresAtMs: nowMs + 30_000,

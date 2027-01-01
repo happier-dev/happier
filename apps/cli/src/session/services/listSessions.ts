@@ -31,7 +31,7 @@ import type { FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/session
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { openSessionForRead, type readSessionMetadataViews } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, readSessionPresentationContentFromMaterial, type readSessionMetadataViews, type SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { decodeCurrentProjectSessionListCursorV1, encodeCurrentProjectSessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
@@ -264,6 +264,11 @@ type ListSessionsParams = SessionListRegistryOptions & Readonly<{
   includeLastMessagePreview?: boolean;
   limit?: number;
   cursor?: string;
+  /** The Session whose Agent asks. Its own key names it where the requester's sign-in brought none; the reader clears the key. */
+  callerSession?: Readonly<{
+    sessionId: string;
+    open: () => Promise<Readonly<{ material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }> }> | undefined>;
+  }>;
   /** Host-admitted corpus; applied before any row, awareness, or preview projection. */
   allowedSessionIds?: readonly string[];
   /** Private current-fact projection for Follow preview; never part of an Action list DTO. */
@@ -441,13 +446,16 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
           if (legacyOutcome === 'unavailable') projectFilterUnavailableCount += 1;
           continue;
         }
-        const { presentation, metadata, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
+        const { presentation: accountPresentation, metadata, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
           recipientEnvelopeReadiness: accountEncryptionCurrentness.recipientEnvelopeReadiness,
           rawSession: rawRow,
           history,
         });
+        const own = !crypto && rawRow.id === params.callerSession?.sessionId ? await params.callerSession.open() : undefined;
+        const presentation = own ? readSessionPresentationContentFromMaterial({ rawSession: rawRow, material: own.material }) : accountPresentation;
+        own?.material.dataEncryptionKey.fill(0);
         params.signal?.throwIfAborted();
         if (projectScope) {
           const projectSourceId = canMatchSource && typeof metadata?.projectSourceId === 'string' ? metadata.projectSourceId : undefined;

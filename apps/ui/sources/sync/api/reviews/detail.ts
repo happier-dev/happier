@@ -1,6 +1,10 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1 } from '@happier-dev/protocol/reviews/reviewListV1';
-import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
+import { ReviewGetResponseV1Schema, computeReviewContentArtifactTagV1,
+    type ReviewRoundEvidenceAddressV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { withReviewComparisonPlacementV1 } from '@happier-dev/protocol/actions/executor/review/rounds';
+import { readReviewRoundEvidenceV1 } from '@happier-dev/protocol/reviews/readReviewRoundEvidenceV1';
+import { openReviewHandoverNoteContentV1, type ReviewRequestedReviewerV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { openReviewHumanStateV1, reviewVerdictKeyUnavailableError, type ReviewHumanResourceV1 } from '@happier-dev/protocol/reviews/reviewHumanTransportV1';
 import { openReviewArtifactV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -15,6 +19,39 @@ import type { ReviewDetailData } from '@/sync/store/domains/reviews/detail';
 
 export type ReviewDetailReadResult = Readonly<{ kind: 'completed'; value: ReviewDetailData }>
     | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
+
+/** Whom an earlier round asked. The open Review's own state holds the current round's requests alone. */
+export async function readReviewRoundRequests(scope: ServerAccountScope, reviewId: string, roundOrdinal: number,
+    signal: AbortSignal): Promise<readonly ReviewRequestedReviewerV1[]> {
+    const result = await scopedHomeActionExecutor(scope, {
+        hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
+    })('review.get', { reviewId, roundOrdinal }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal });
+    requireActionSuccess(result, 'review.get');
+    return ReviewGetResponseV1Schema.parse(result.result).human.requests;
+}
+
+/** Used by a condition that names a Review round, independently of any Review view. */
+export async function readAppReviewRoundEvidence(scope: ServerAccountScope, address: ReviewRoundEvidenceAddressV1, signal: AbortSignal) {
+    const execute = scopedHomeActionExecutor(scope, {
+        hostActionApprovalLifetime: { actionId: 'review.get', signal, surface: 'ui' },
+    });
+    const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, signal } as const;
+    let account: LazyActionAccountContext | undefined;
+    try {
+        return await readReviewRoundEvidenceV1(address, {
+            signal,
+            get: (id, input) => execute(id, input, context),
+            open: async artifact => {
+                account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+                const [opened] = await account.openArtifactContents([artifact], { signal });
+                if (opened?.status === 'rejected') throw opened.reason;
+                return opened?.value ?? null;
+            },
+            capture: (id, input, target) => execute(id, input, withReviewComparisonPlacementV1(
+                { ...context, defaultSessionId: input.sessionId, externalActionTarget: target }, input, target)),
+        });
+    } finally { account?.dispose(); }
+}
 
 /** Metadata and person state use the existing Account-bound Action front door. */
 export async function readReviewDetail(scope: ServerAccountScope, reviewId: string, signal: AbortSignal,
@@ -63,7 +100,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             if (retainedTag) reusedContent = retainedCodec;
             else if (warm) reusedContent = (await (await readAccount()).prepareArtifactView(warm, signal)).openedReviewContent;
         }
-        const human = await openReviewHumanStateV1(value.human, async () => {
+        const resolveCodec = async (): Promise<ReviewHumanResourceV1> => {
             try {
                 if (!contentArtifact && !borrowed && !reusedContent) {
                     return await (await readAccount()).resolveReviewResourceContext(reviewId, signal);
@@ -77,7 +114,13 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
                 // A verdict's words open with the Review's own key. Without it they stay locked and the rest still shows.
                 throw readLockedArtifact(error) ? reviewVerdictKeyUnavailableError() : error;
             }
-        });
+        };
+        const human = await openReviewHumanStateV1(value.human, resolveCodec);
+        const { handover } = value.review;
+        const handoverMessage = handover?.note ? await openReviewHandoverNoteContentV1({ content: handover.note,
+            expected: { reviewId, roundOrdinal: handover.roundOrdinal, fromAccountId: handover.giverAccountId, toAccountId: handover.recipientAccountId },
+            open: async note => (await resolveCodec()).open(note),
+        }).then(note => note.message, () => null) : undefined;
         // Reviewer names and outcomes live in the opened Review body. A body the
         // Account cannot open leaves the already-admitted aggregate available.
         const includeRecord = options?.includeRecord() === true
@@ -103,7 +146,7 @@ export async function readReviewDetail(scope: ServerAccountScope, reviewId: stri
             ? reusedContent ? knownContentArtifactTag
                 : contentArtifact?.id === reviewId ? computeReviewContentArtifactTagV1(contentArtifact) : undefined
             : undefined;
-        return { kind: 'completed', value: { ...value, human, ...(partialRound ? { partialRound } : {}),
+        return { kind: 'completed', value: { ...value, human, ...(handoverMessage === undefined ? {} : { handoverMessage }), ...(partialRound ? { partialRound } : {}),
             ...(contentArtifactTag ? { contentArtifactTag } : {}),
             ...(recordFailure ? { recordFailure } : {}),
             ...(includeRecord ? { record, artifact: content?.artifact ?? lockedArtifact ?? null, ...(openedContent ? { openedContent } : {}) } : {}) } };

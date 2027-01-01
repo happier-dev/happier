@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Server } from 'socket.io';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionHttpErrorSchema, ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -48,12 +48,12 @@ async function createActionRelayFixture(options: Readonly<{
 }>) {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installationId = crypto.randomUUID();
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        installationId: options.withoutInstallation ? null : installationId, installationPublicKey: keys.publicKey,
+        installationId: options.withoutInstallation ? null : installationId, installationMlDsa65PublicKey: keys.publicKey,
         active: options.active ?? false,
         ...(options.withoutCapabilityPublication ? {} : {
             operationProtocolCapabilitiesRevision: 1,
@@ -308,6 +308,31 @@ it('admits a fresh exact detail retry through Machine RPC after a ping timeout',
             expect(await read(retryId)).toEqual({ ok: true, result: detail });
             expect(handled).toEqual([controlId, retryId]);
         } finally { await deadlines.stop(); }
+    });
+});
+
+it('returns the exact computer in the Session start refusal when the reconnect wait expires', async () => {
+    await withActionRelayFixture({}, async ({ app, token, machine, connectDaemon, readActive, delivered }) => {
+        const invoke = (requestId: string) => app.inject({ method: 'POST', url: '/v1/actions/session.spawn_new',
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, requestId, target: { kind: 'machine', machineId: machine.id },
+                input: { executionTarget: { serverId: homeId, machineId: machine.id },
+                    directory: { kind: 'path', path: '/repo' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } });
+        const daemon = await connectDaemon();
+        const controlId = crypto.randomUUID();
+        const control = await invoke(controlId);
+        expect(control.statusCode, control.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(control.json()).execution, control.body)
+            .toMatchObject({ ok: true, result: { accepted: true } });
+
+        daemon.disconnect();
+        await vi.waitFor(async () => expect(await readActive()).toBe(false));
+        const response = await invoke(crypto.randomUUID());
+        expect(response.statusCode, response.body).toBe(200);
+        expect(ExternalActionResponseEnvelopeV1Schema.parse(response.json()).execution, response.body)
+            .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { ...offline, machineId: machine.id } });
+        expect(delivered).toEqual([controlId]);
     });
 });
 

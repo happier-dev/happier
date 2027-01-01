@@ -7,6 +7,7 @@ import type { ProjectAccountOrganizationV1 } from '../projects/projectAccountRow
 import { compileProtocolJsonSchema } from '../plugins/actions/jsonSchemaCompiler.js';
 
 import { createActionExecutor as createRawActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { prepareActionCompletionV1 } from './actionCompletion.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema, type ActionDefinitionV1 } from './actionDefinitionV1.js';
 import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
 import { getActionSpec, PUBLIC_ACTION_OUTPUT_SCHEMAS, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
@@ -1159,12 +1160,20 @@ describe('createActionExecutor (inventory/discovery)', () => {
         backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
         permissionMode: 'workspace_write',
         launchOrigin: presentUserActionLaunchOrigin,
-        intentInput: expect.objectContaining({
-          backendTargetKey: 'agent:claude',
-        }),
       }),
       expect.objectContaining({ authority: 'present_user', surface: 'ui' }),
     );
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).not.toHaveProperty('intentInput');
+  });
+
+  it('carries a named Task when delegating', async () => {
+    const deps = createDeps();
+    const res = await createActionExecutor(deps).execute('subagents.delegate.start', {
+      sessionId: 'session_1', backendTargetKeys: ['agent:claude'], instructions: 'Delegate this task.', taskId: 'task_1',
+    });
+
+    expect(res.ok).toBe(true);
+    expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]?.intentInput).toEqual({ taskId: 'task_1' });
   });
 
   it('threads per-target connectedServices selections through delegate fanout starts', async () => {
@@ -1257,6 +1266,24 @@ describe('createActionExecutor (inventory/discovery)', () => {
           },
         ],
       },
+    });
+  });
+
+  it('retains the Session owner from a real subagent start receipt', async () => {
+    const deps = createDeps();
+    deps.executionRunStart = vi.fn(async () => ({ ok: true, data: { runId: 'run_1', callId: 'call_1', sidechainId: 'side_1' } }));
+    const executor = createActionExecutor(deps);
+    const started = await executor.execute('subagents.plan.start', {
+      sessionId: 'session_1', backendTargetKeys: ['agent:codex'], instructions: 'Plan this task.',
+    });
+    expect(started).toMatchObject({ ok: true, result: { intent: 'plan', sessionId: 'session_1', results: [
+      { key: 'agent:codex', ok: true, result: { runId: 'run_1' } },
+    ] } });
+    if (!started.ok) return;
+
+    const prepared = prepareActionCompletionV1(getActionSpec('subagents.plan.start').completion!, started);
+    expect(prepared).toMatchObject({
+      kind: 'awaiting', state: { awaitedRuns: [{ key: 'agent:codex', runId: 'run_1', sessionId: 'session_1' }] },
     });
   });
 
@@ -1404,6 +1431,12 @@ describe('createActionExecutor (inventory/discovery)', () => {
     await expect(executor.execute('execution.run.send', releasedBody, {
       surface: 'rpc',
     })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    // With resume: true only the Session is missing, so that is what the refusal is about.
+    await expect(executor.execute('execution.run.send', { ...releasedBody, resume: true }, {
+      defaultSessionId: 'session_1',
+      surface: 'rpc',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+      details: { issues: [expect.objectContaining({ path: ['sessionId'] })] } });
     expect(deps.detachedExecutionRunSend).not.toHaveBeenCalled();
   });
 
@@ -2151,6 +2184,18 @@ describe('createActionExecutor (inventory/discovery)', () => {
     await expect(executor.execute('sessions.spawn.profiles.list' as any, {}))
       .resolves.toMatchObject({ ok: true });
     expect(deps.spawnProfilesList).toHaveBeenCalledWith({});
+  });
+
+  it('offers only Presets that fit the chosen Agent before a start names its computer', async () => {
+    const deps = createDeps() as ActionExecutorDeps & { spawnProfilesList: ReturnType<typeof vi.fn> };
+    const executor = createActionExecutor({ ...deps, resolveSessionSpawnAgentInventorySelection: async () => null });
+
+    await expect(executor.execute('action.options.resolve', {
+      actionId: 'session.spawn_new',
+      fieldPath: 'profileId',
+      draftInput: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    })).resolves.toMatchObject({ ok: true });
+    expect(deps.spawnProfilesList).toHaveBeenCalledWith({ backendTargetKey: 'agent:happier.agent.codex/codex' });
   });
 
   it('still refuses a spawn profiles read whose agent scope contradicts itself', async () => {

@@ -236,8 +236,8 @@ describe('daemon requester request-auth Account callbacks', () => {
                     const brokerAddress = broker.address();
                     if (!brokerAddress || typeof brokerAddress === 'string') throw new Error('Broker RPC fixture unavailable');
                     const runContext = { ...issuanceContext, readExecutionRunAuthority: async (request: ReturnType<typeof SessionExecutionRunBrokerAuthorityRequestV1Schema.parse>, signal: AbortSignal) => {
-                        const response = await fetch(`http://127.0.0.1:${brokerAddress.port}`, { method: 'POST', body: JSON.stringify(request), signal });
-                        return await response.json();
+                        const response = await axios.post<unknown>(`http://127.0.0.1:${brokerAddress.port}`, request, { signal });
+                        return response.data;
                     } };
                     try {
                         const runInput = { serverId: 'work', resource: 'https://mcp.example.test/path', materializationId: 'issued-run', executionRun: { runId: 'run-one', occurrenceId: 'occurrence-one' } };

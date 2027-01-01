@@ -1,8 +1,9 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import {
     DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS, exportDesignTokens,
 } from '../artifacts/designExport.js';
+import { DesignParameterBatchInputSchema } from '../artifacts/designParameters.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { defineDesignAccountAction, designArtifactRevision, designCodeFrameAddress, designRepoSaveBasis, designWorkRef,
     openDesignExportSource, readDesignFrameCode } from './designActions.js';
@@ -10,6 +11,8 @@ import { defineDesignAccountAction, designArtifactRevision, designCodeFrameAddre
 const codeInput = z.strictObject({
     ...designCodeFrameAddress,
     format: z.enum(DESIGN_CODE_EXPORT_FORMATS),
+    /** Reads the frame as Fill shows it, before a design is made of it. */
+    filledValues: DesignParameterBatchInputSchema.shape.rows.element.shape.values.optional(),
 });
 
 const tokenInput = z.strictObject({

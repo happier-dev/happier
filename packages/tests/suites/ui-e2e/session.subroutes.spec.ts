@@ -1,7 +1,6 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -9,46 +8,11 @@ import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '.
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import {
-  createSessionFromNewSessionComposer,
-  reloadCreatedSessionFromNewSessionComposer,
-} from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { ensureAccountReadyForConnect } from '../../src/testkit/uiE2e/ensureAccountReadyForConnect';
+import { spawnSessionFromDaemon } from '../../src/testkit/uiE2e/spawnSessionFromDaemon';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
-
-function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
-  return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-}
-
-function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
-  const dbPath = resolveServerLightSqliteDbPath({ suiteDir: params.suiteDir });
-  try {
-    const raw = execFileSync('sqlite3', ['-json', dbPath, 'select id from Machine order by createdAt desc limit 1;'], {
-      encoding: 'utf8',
-    });
-    const parsed = JSON.parse(raw) as Array<{ id?: unknown }>;
-    const id = parsed?.[0]?.id;
-    if (typeof id === 'string' && id.trim()) return id.trim();
-  } catch {
-    // ignore - pollers can retry
-  }
-  throw new Error(`Failed to read machine id from server light sqlite db: ${dbPath}`);
-}
-
-async function waitForLatestMachineId(params: { suiteDir: string; timeoutMs?: number }): Promise<string> {
-  const timeoutMs = params.timeoutMs ?? 60_000;
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < timeoutMs) {
-    try {
-      return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
-    }
-  }
-  return readLatestMachineIdFromServerLightDb({ suiteDir: params.suiteDir });
-}
 
 function sessionRouteHref(params: { sessionHref: string; suffix: string }): string {
   const url = new URL(params.sessionHref);
@@ -101,7 +65,7 @@ test.describe('ui e2e: session subroutes', () => {
     await server?.stop().catch(() => {});
   });
 
-  test('resolves session info/runs/files subroutes without redirecting', async ({ page }) => {
+  test('opens Session Info, Agents and Files on a phone', async ({ page }) => {
     test.setTimeout(540_000);
     if (!server || !uiBaseUrl) throw new Error('missing server/ui fixtures');
 
@@ -124,6 +88,7 @@ test.describe('ui e2e: session subroutes', () => {
         CI: '1',
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       },
     });
 
@@ -146,45 +111,41 @@ test.describe('ui e2e: session subroutes', () => {
         HAPPIER_WEBAPP_URL: uiBaseUrl,
         HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_VARIANT: 'dev',
+        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+        HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: testDir,
         HAPPIER_CLAUDE_PATH: fakeClaudePath,
         HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID: `fake-claude-session-${run.runId}`,
         HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: `fake-claude-invocation-${run.runId}`,
       },
     });
 
-    const machineId = await waitForLatestMachineId({ suiteDir, timeoutMs: 120_000 });
-    const session = await createSessionFromNewSessionComposer({
-      page,
-      uiBaseUrl,
-      machineId,
-      prompt: `hello ${run.runId}`,
-      readiness: 'first-turn-reload-safe',
-    });
-    const { sessionId } = session;
+    const sessionId = await spawnSessionFromDaemon({ daemon, directory: testDir });
+    const sessionPath = `/session/${encodeURIComponent(sessionId)}`;
+    const infoPath = `${sessionPath}/info`;
 
-    await reloadCreatedSessionFromNewSessionComposer({ page, session });
-    await expect(page.getByText('FAKE_CLAUDE_OK_1')).toHaveCount(1, { timeout: 180_000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}${sessionPath}`);
+    const infoButton = page.getByTestId('session-header-info-button');
+    await expect(infoButton).toBeVisible({ timeout: 60_000 });
+    const sessionHref = page.url();
+    await page.reload({ waitUntil: 'domcontentloaded' });
 
-    // In-app navigation should resolve session subroutes.
-    await expect(page.getByTestId('session-header-avatar')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('session-header-avatar').click();
-    await expect(page).toHaveURL(new RegExp(`/session/${sessionId}/info$`));
-    await expect(page.getByTestId('session-info-screen')).toHaveCount(1, { timeout: 60_000 });
+    await expect(infoButton).toBeVisible({ timeout: 60_000 });
+    await infoButton.click();
+    await expect(page).toHaveURL((url) => url.pathname === infoPath);
+    await expect(page.getByTestId('session-info-screen')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('session-info-execution-machine')).toBeVisible({ timeout: 60_000 });
 
-    await reloadCreatedSessionFromNewSessionComposer({ page, session });
+    await page.goto(sessionRouteHref({ sessionHref, suffix: '/info' }), { waitUntil: 'domcontentloaded' });
+    await expect(page).toHaveURL((url) => url.pathname === infoPath);
+    await expect(page.getByTestId('session-info-screen')).toBeVisible({ timeout: 60_000 });
 
-    await page.goto(sessionRouteHref({ sessionHref: session.sessionHref, suffix: '/info' }), { waitUntil: 'domcontentloaded' });
-    await expect(page).toHaveURL(new RegExp(`/session/${sessionId}/info$`));
-    await expect(page.getByTestId('debug-router-pathname')).toHaveText(`/session/${sessionId}/info`, { timeout: 60_000 });
-    await expect(page.getByTestId('session-info-screen')).toHaveCount(1, { timeout: 60_000 });
+    await page.goto(sessionRouteHref({ sessionHref, suffix: '/runs' }), { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('session-agents-screen')).toBeVisible({ timeout: 60_000 });
+    await expect(page).toHaveURL((url) => url.pathname === sessionPath && url.searchParams.get('mobileSurface') === 'agents');
 
-    await page.goto(sessionRouteHref({ sessionHref: session.sessionHref, suffix: '/runs' }), { waitUntil: 'domcontentloaded' });
-    await expect(page).toHaveURL(new RegExp(`/session/${sessionId}/runs$`));
-    await expect(page.getByTestId('session-runs-screen')).toHaveCount(1, { timeout: 60_000 });
-
-    await page.goto(sessionRouteHref({ sessionHref: session.sessionHref, suffix: '/files' }), { waitUntil: 'domcontentloaded' });
-    await expect(page).toHaveURL(new RegExp(`/session/${sessionId}/files$`));
-    await expect(page.getByTestId('session-files-screen')).toHaveCount(1, { timeout: 60_000 });
+    await page.goto(sessionRouteHref({ sessionHref, suffix: '/files' }), { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('session-files-screen')).toBeVisible({ timeout: 60_000 });
+    await expect(page).toHaveURL((url) => url.pathname === sessionPath && url.searchParams.get('mobileSurface') === 'browse');
   });
 });

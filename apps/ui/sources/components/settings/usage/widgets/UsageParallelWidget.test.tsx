@@ -285,10 +285,7 @@ it('shows the same later Automation page in Today and the Usage page and removes
   const { serverId } = await account.restore({ serverIdentityId: 'srv_later_today', machines: [], httpAnswers: {
     'POST /v2/usage/query': { body: usageQaAccountingFixture() },
     'POST /v3/automations/query': { select: async input => {
-      const { cursor, managedTargetUnindexed, legacySessionLifecycleSelections } = input as {
-        cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean;
-      };
-      if (managedTargetUnindexed || legacySessionLifecycleSelections) return { body: { automations: [], nextCursor: null } };
+      const { cursor } = input as { cursor?: string };
       if (cursor && holdContinuation) await continuation.promise;
       return { body: cursor ? { automations: laterPage, nextCursor: null } : { automations: [tomorrow], nextCursor: 'later' } };
     } },
@@ -425,12 +422,7 @@ it('keeps Later today beside the day on a wide card however busy the day is, and
   });
   const later = Array.from({ length: 10 }, (_, index) => storedSchedule(index + 1, now + (index + 1) * 25 * minute));
   await account.restore({ serverIdentityId: 'srv_today_budget', machines: [], httpAnswers: {
-    'POST /v3/automations/query': { select: async input => {
-      const { managedTargetUnindexed, legacySessionLifecycleSelections } = input as {
-        managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean;
-      };
-      return { body: { automations: managedTargetUnindexed || legacySessionLifecycleSelections ? [] : later, nextCursor: null } };
-    } },
+    'POST /v3/automations/query': { body: { automations: later, nextCursor: null } },
   } });
   const { UsageParallelWidget } = await import('./UsageParallelWidget');
   const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');

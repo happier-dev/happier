@@ -1,8 +1,10 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionMachineRequestV1, verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1, signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRpcRequestV1 } from './externalActionMachineSignature.js';
 import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority, signExternalActionMachineRequestV1, verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1, signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRpcRequestV1 } from './externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1, readExternalActionBindingAuthority } from './externalActionExecutionAuthorization.js';
 import { computeExternalActionSocketRpcRequestDigestV1 } from './externalActionExecutionAuthorization.js';
 import { encodeDeploymentChildExecutionV1, decodeDeploymentChildExecutionV1, projectDeploymentChildExecutionProofV1 } from './externalActionExecutionAuthorization.js';
 import { encodeReviewedActionChildHttpProofV1, decodeReviewedActionChildHttpProofV1 } from './externalActionExecutionAuthorization.js';
@@ -430,7 +432,7 @@ it('retains exact non-content promotion source references in original signed chi
       contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1, ...promotion } });
   const routing = projectDeploymentChildRoutingV1(job);
   expect(routing).toMatchObject({ promotion });
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(27));
   const request = { authorizationToken: 'root', effectActionId: job.actionId, target: { kind: 'machine', machineId: 'controller' } as const,
     installationId: 'controller-installation', method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`,
     requestId: 'promotion-review', params: 'encrypted', deploymentChildRouting: routing };
@@ -441,7 +443,7 @@ it('retains exact non-content promotion source references in original signed chi
 });
 
 it('binds non-content deployment child routing to the same signed encrypted RPC request', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(28));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(28));
   const routing = { v: 1, kind: 'member', actionId: 'deployments.deploy', machineId: 'receiver',
     installationId: 'receiver-installation', deploymentId: 'deployment', actionOperationId: 'operation',
     phase: 'activate', selectedDeploymentId: 'deployment', input: {
@@ -460,7 +462,7 @@ it('binds non-content deployment child routing to the same signed encrypted RPC 
 });
 
 it('binds a receiver HTTP request to the retained controller-signed child packet', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(29));
   const target = { kind: 'machine', machineId: 'controller' } as const;
   const input = { serverId: 'home', environmentId: 'environment', targetLinkId: 'link', expectedRevision: 1,
     expectedTargetLinkRevision: 1, requestKey: 'request', contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -478,7 +480,7 @@ it('binds a receiver HTTP request to the retained controller-signed child packet
   const deploymentChildExecution = { method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId: 'child-request',
     params: 'encrypted-child', originalActionEnvelope, externalActionExecution: { v: 1, authorization,
       effectActionId: 'deployments.deploy', target, installationId: 'controller-installation',
-      machineSignature: 'a'.repeat(86), deploymentChildRouting: routing } } as const;
+      machineSignature: 'a'.repeat(4_412), deploymentChildRouting: routing } } as const;
   const { deploymentChildRoot: _marker, ...unmarkedBinding } = authorization.binding;
   expect(() => projectDeploymentChildExecutionProofV1({ ...deploymentChildExecution, externalActionExecution: {
     ...deploymentChildExecution.externalActionExecution, authorization: { ...authorization, binding: unmarkedBinding } } })).toThrow();
@@ -558,7 +560,7 @@ it('binds a receiver HTTP request to the retained controller-signed child packet
 });
 
 it('binds the controller proof when its admitted receiver signs an archive phase on another holder', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(30));
   const target = { kind: 'machine', machineId: 'controller' } as const;
   const input = { serverId: 'home', environmentId: 'environment', targetLinkId: 'link', expectedRevision: 1,
     expectedTargetLinkRevision: 1, requestKey: 'request', contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
@@ -572,7 +574,7 @@ it('binds the controller proof when its admitted receiver signs an archive phase
   } });
   const sourcePacket = { method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId: 'child-request', params: 'encrypted-child',
     originalActionEnvelope: envelope, externalActionExecution: { v: 1, authorization, effectActionId: 'deployments.deploy',
-      target, installationId: 'controller-installation', machineSignature: 'a'.repeat(86), deploymentChildRouting: {
+      target, installationId: 'controller-installation', machineSignature: 'a'.repeat(4_412), deploymentChildRouting: {
         v: 1, kind: 'member', actionId: 'deployments.deploy', input, machineId: 'receiver', installationId: 'receiver-installation',
         deploymentId: 'deployment', actionOperationId: 'operation', phase: 'activate', selectedDeploymentId: 'deployment',
       } } } as const;
@@ -664,7 +666,7 @@ it.each(['machine', 'session'] as const)('binds an original %s-targeted envelope
 });
 
 it.each([1, 2] as const)('binds the installed TARGET decryption attestation to the original Project envelope v%s and logical SOURCE', version => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(27));
   const target = { kind: 'machine' as const, machineId: 'chosen-target' };
   const input = { serverId: `srv_${'a'.repeat(32)}`, machineId: target.machineId,
     source: { kind: 'workspace' as const, workspaceId: 'source-ref', checkout: { serverId: `srv_${'a'.repeat(32)}`,
@@ -697,11 +699,11 @@ it.each([1, 2] as const)('binds the installed TARGET decryption attestation to t
   const { workspaceSyncSourceRouting: _routing, ...withoutRouting } = request;
   expect(verifyExternalActionMachineRpcRequestV1({ ...withoutRouting, signature, publicKey: key.publicKey })).toBe(false);
   expect(verifyExternalActionMachineRpcRequestV1({ ...request, signature,
-    publicKey: tweetnacl.sign.keyPair().publicKey })).toBe(false);
+    publicKey: installationKeyPairFixture().publicKey })).toBe(false);
 });
 
 it('binds the physical SOURCE writer TARGET purpose to the unchanged root and exact retained routing snapshot', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(19));
   const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({ machineAdmission: { actorAccountId: 'requester',
     custodianAccountId: 'source-custodian', machineId: 'source-child', installationId: 'child-installation', role: 'use', encryptionMode: 'plain' },
     callerAuthority: 'account_automation', callerInputConstraints: { models: null, permissionModes: ['default'] } });
@@ -736,11 +738,11 @@ it('binds the physical SOURCE writer TARGET purpose to the unchanged root and ex
   const withoutPurpose = { ...request, workspaceSyncSourceWriterTargetRouting: undefined, signature, publicKey: key.publicKey };
   expect(verifyExternalActionMachineRpcRequestV1(withoutPurpose)).toBe(false);
   expect(verifyExternalActionMachineRpcRequestV1({ ...request, signature,
-    publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey })).toBe(false);
+    publicKey: installationKeyPairFixture(new Uint8Array(32).fill(20)).publicKey })).toBe(false);
 });
 
 it('binds the installed physical TARGET seed request to both retained Project snapshots', () => {
-  const key = tweetnacl.sign.keyPair();
+  const key = installationKeyPairFixture();
   const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({ machineAdmission: { actorAccountId: 'requester',
     custodianAccountId: 'source-custodian', machineId: 'source-child', installationId: 'source-installation', role: 'use', encryptionMode: 'plain' },
     callerAuthority: 'present_user' });
@@ -786,7 +788,7 @@ it('binds a Session input authorization to actual RPC bytes rather than an inven
 });
 
 it('binds auxiliary RPC to its exact invocation, installation, correlation and opaque payload', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
   const request = { authorizationToken: 'parent', effectActionId: 'session.list', target: { kind: 'machine' as const, machineId: 'machine-1' }, installationId: 'installation-1', event: 'rpc-call' as const, method: 'machine-1:read', requestId: 'rpc-1', params: 'encrypted-payload' };
   const signature = signExternalActionMachineRpcRequestV1({ ...request, privateKey: key.secretKey });
   expect(verifyExternalActionMachineRpcRequestV1({ ...request, signature, publicKey: key.publicKey })).toBe(true);
@@ -797,7 +799,7 @@ it('binds auxiliary RPC to its exact invocation, installation, correlation and o
 });
 
 it('binds protected machine input admission to its own event and complete unsigned payload', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(5));
   const request = { authorizationToken: 'invocation', effectActionId: 'session.message.send',
     target: { kind: 'session' as const, sessionId: 'session-1' }, installationId: 'installation-1',
     event: 'session-pending-enqueue-by-machine-v1' as const, method: 'session-pending-enqueue-by-machine-v1',
@@ -813,7 +815,7 @@ it('binds protected machine input admission to its own event and complete unsign
 });
 
 it('keeps approval input signatures separate from network request signatures', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(8));
   const approval = { authorizationToken: 'invocation', actionId: 'teams.archive', target: { kind: 'machine' as const, machineId: 'machine-1' }, input: { teamId: 'team-1' } };
   const signature = signExternalActionApprovalInputV1({ ...approval, privateKey: key.secretKey });
   expect(verifyExternalActionApprovalInputV1({ ...approval, signature, publicKey: key.publicKey })).toBe(true);
@@ -822,7 +824,7 @@ it('keeps approval input signatures separate from network request signatures', (
 });
 
 it('binds the shared requester and Bot identity into the existing approval signature', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(31));
   const approval = { authorizationToken: 'original-bot-invocation', actionId: 'session.message.send',
     target: { kind: 'session' as const, sessionId: 'destination' }, input: { sessionId: 'destination', message: 'hello' },
     requesterConfirmation: { requestRef: 'bob-request', requesterAccountId: 'bob', executionAccountId: 'alice',
@@ -841,7 +843,7 @@ it('binds the shared requester and Bot identity into the existing approval signa
 });
 
 it('binds resolved Session targets independently of an unchanged selector input', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(32));
   const approval = { authorizationToken: 'original-bot-invocation', actionId: 'session.message.send',
     target: { kind: 'session' as const, sessionId: 'bot' }, input: { sessionId: 'workers', message: 'exact write' },
     sessionTargetsV1: { actionId: 'session.message.send', field: 'sessionId', selector: true,
@@ -854,7 +856,7 @@ it('binds resolved Session targets independently of an unchanged selector input'
 });
 
 it('binds Machine possession to the invocation and exact downstream request', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
   const request = { authorizationToken: 'home-authorization', effectActionId: 'teams.rename', target: { kind: 'machine' as const, machineId: 'machine-1' }, installationId: 'installation-1', requestId: 'request-1', method: 'POST', path: '/v1/teams/t/rename', body: { name: 'Acme', revision: 2 }, idempotencyKey: 'manual-retry' };
   const signature = signExternalActionMachineRequestV1({ ...request, privateKey: key.secretKey });
   expect(verifyExternalActionMachineRequestV1({ ...request, signature, publicKey: key.publicKey })).toBe(true);
@@ -864,7 +866,7 @@ it('binds Machine possession to the invocation and exact downstream request', ()
     { target: { kind: 'machine' as const, machineId: 'machine-2' } },
     { idempotencyKey: 'another-retry' }, { idempotencyKey: undefined },
   ]) expect(verifyExternalActionMachineRequestV1({ ...request, ...changed, signature, publicKey: key.publicKey })).toBe(false);
-  expect(verifyExternalActionMachineRequestV1({ ...request, signature, publicKey: tweetnacl.sign.keyPair().publicKey })).toBe(false);
+  expect(verifyExternalActionMachineRequestV1({ ...request, signature, publicKey: installationKeyPairFixture().publicKey })).toBe(false);
   expect(verifyExternalActionMachineRequestV1({ ...request, signature: 'malformed', publicKey: key.publicKey })).toBe(false);
   const absentBody = { ...request, body: undefined };
   const absentBodySignature = signExternalActionMachineRequestV1({ ...absentBody, privateKey: key.secretKey });
@@ -872,7 +874,7 @@ it('binds Machine possession to the invocation and exact downstream request', ()
 });
 
 it('binds a reviewed child to the exact Machine HTTP signature without changing ordinary request bytes', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
   const request = { authorizationToken: 'home-root', effectActionId: 'deployments.bindings.set',
     target: { kind: 'machine' as const, machineId: 'machine-1' }, installationId: 'installation-1',
     requestId: 'copy-root', method: 'POST', path: '/v1/deployments/environments/new/bindings', body: { revision: 1 } };
@@ -902,7 +904,7 @@ it('binds a reviewed child to the exact Machine HTTP signature without changing 
 });
 
 it('binds the exact project member of a Machine target in every signature', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(6));
   const target = { kind: 'machine' as const, machineId: 'machine-1', project: { machineId: 'machine-1', directory: '/repo/a', workspaceRefId: 'workspace-1' } };
   const request = { authorizationToken: 'home-authorization', effectActionId: 'workflow.run.start', target, installationId: 'installation-1', requestId: 'request-1', method: 'POST', path: '/v1/workflows/runs', body: {} };
   const signature = signExternalActionMachineRequestV1({ ...request, privateKey: key.secretKey });
@@ -927,7 +929,7 @@ it('digests the complete original V1 or opaque V2 envelope without input disclos
 });
 
 it('authenticates the exact reviewed-child operand proof on the existing Machine RPC signature', () => {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(91));
   const reviewedChild = { actionId: 'deployments.domains.add', role: 'create.domain', inputDigest: 'a'.repeat(43) };
   const request = { authorizationToken: 'admitted-create-root', effectActionId: 'deployments.domains.add',
     target: { kind: 'machine' as const, machineId: 'controller' }, installationId: 'controller-installation',

@@ -3,11 +3,14 @@ import {
   Button, Collection, EmptyState, Form, Row, Select, Stack, Text, useHappierCollection, usePluginTheme,
   type CollectionAnatomy, type CollectionRowActions, type HappierCollectionGrouping,
 } from '@happier-dev/plugin-ui';
-import { HappierFilterChip, PIECE_GROUP_ORDER, PieceMark, PiecePictureMini, type PieceGroup } from '@happier-dev/plugin-ui/components';
-import { isShortTriageJob, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { HappierFilterChip, isFinishedTaskFlowState, PIECE_GROUP_ORDER, PieceMark, PiecePictureMini, projectTaskFlow, type PieceGroup } from '@happier-dev/plugin-ui/components';
+import { isShortTriageJob, readTriageJobProgressPieces, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
-import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy } from './JobRows.js';
+import { useTriageJobStartHere } from './JobStart.js';
+import { presentTriageJobStartPiece } from './useTriageJobStart.js';
+import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy, useTriageJobPieceRow, type TriageJobPieceRow } from './JobRows.js';
+import { TriageJobTrackerNotices, type TriageJobTracker } from './JobTracker.js';
 import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
 export const TRIAGE_JOB_SUB_TASKS_TEST_ID_V1 = 'triage-job-sub-tasks';
@@ -29,7 +32,9 @@ export type TriageJobSubTasksProps = Readonly<{
   onOpen: (task: TriageJobTask) => void;
   renderWho: (piece: TriageJobPiece) => React.ReactNode;
   doerOf?: (piece: TriageJobPiece) => TriageJobDoer | undefined;
-  /** This is a phase of a job: phases stand side by side, never inside each other. */
+  /** The tracker the whole job goes to. */
+  tracker?: TriageJobTracker | null;
+  /** The open Task is a phase. */
   isPhase: boolean;
   /** The page is a phone's column: each control takes a line of its own. */
   narrow?: boolean;
@@ -87,21 +92,25 @@ const keyOf = (item: Readonly<{ key: string }>) => item.key;
 export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactElement {
   const { model, words, view, filter, viewerAccountId, editing, narrow = false } = props;
   const { text } = words;
+  const readyKeys = useTriageJobStartHere()?.readyKeys;
   const [find, setFind] = React.useState('');
   const query = find.trim().toLocaleLowerCase();
   const visible = React.useCallback((piece: TriageJobPiece) => {
     if (query !== '' && !piece.title.toLocaleLowerCase().includes(query)) return false;
     switch (filter) {
-      case 'can_start': return piece.group === 'can_start';
+      case 'can_start': return presentTriageJobStartPiece(piece, readyKeys).group === 'can_start';
       case 'mine': return piece.assignee?.kind === 'person' && piece.assignee.accountId === viewerAccountId;
       case 'agents': return piece.assignee !== undefined && piece.assignee.kind !== 'person';
       case 'all': return true;
       default: return piece.assignee?.kind === 'person' && filter === `person:${piece.assignee.accountId}`;
     }
-  }, [filter, query, viewerAccountId]);
+  }, [filter, query, readyKeys, viewerAccountId]);
   const short = isShortTriageJob(model);
-  const pieces = React.useMemo(() => model.pieces.filter(visible), [model, visible]);
-  const byPhase = model.phases.length > 1 || model.phases[0]?.task != null;
+  const pieces = React.useMemo(() => {
+    const visiblePieces = model.pieces.filter(visible);
+    return readyKeys === undefined ? visiblePieces : visiblePieces.map(piece => presentTriageJobStartPiece(piece, readyKeys));
+  }, [model, readyKeys, visible]);
+  const byPhase = model.childPhases.length > 1 || model.childPhases[0]?.task != null;
   const narrowed = query !== '' || filter !== 'all';
   const phasesShown = view === 'list' && byPhase && !narrowed;
   const others = React.useMemo(() => [...new Set(model.pieces.flatMap(piece =>
@@ -117,13 +126,14 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
     ['agents', text('plugins.triage.tasks.job.filterAgents', 'Agents’')],
   ];
   const at = editing?.at ?? null;
-  const rows: readonly Readonly<{ key: string }>[] = view !== 'list' ? [] : phasesShown ? model.phases : pieces;
+  const rows: readonly Readonly<{ key: string }>[] = view !== 'list' ? [] : phasesShown ? model.childPhases : pieces;
   // A row that isn't on the screen can't hold its own field, so it stands under the list.
   const below = at === null || at.key === model.root.key || rows.some(row => row.key === at.key) ? null : at.content;
   const findLabel = text('plugins.triage.tasks.job.find', 'Find a Task');
   return (
     <Stack gap="small" style={UNDER_HEAD_STYLE} testID={TRIAGE_JOB_SUB_TASKS_TEST_ID_V1}>
       {narrow ? <TriageJobViewSwitch fill words={words} view={view} onViewChange={props.onViewChange} /> : null}
+      {props.tracker == null ? null : <TriageJobTrackerNotices tracker={props.tracker} words={words} />}
       {short && !narrowed ? null : (
         <Row gap="small" align="center" justify="space-between" wrap>
           <Stack style={narrow ? FIND_WIDTH_NARROW : FIND_WIDTH}>
@@ -168,9 +178,9 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
   const [width, setWidth] = React.useState(0);
   const pictured = width >= PICTURE_ROW_MIN_PX;
   const collection = useHappierCollection<TriageJobPhase>({
-    items: model.phases, keyOf, openKey: null, expandable: false,
+    items: model.childPhases, keyOf, openKey: null, expandable: false,
     onOpenChange: key => {
-      const task = model.phases.find(phase => phase.key === key)?.task;
+      const task = model.childPhases.find(phase => phase.key === key)?.task;
       if (task != null) onOpen(task);
     },
   });
@@ -194,7 +204,7 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
       const count = <Text variant="meta" tone="secondary" value={words.phaseCount(phase)} />;
       return !pictured ? count : (
         <Row gap="none" align="center" justify="space-between" style={{ width: Math.round(width * 0.5) }}>
-          {phase.pieces.length === 0 ? <Stack /> : <PhaseMini phase={phase} />}
+          {readTriageJobProgressPieces(phase).length === 0 ? <Stack /> : <PhaseMini phase={phase} />}
           {count}
         </Row>
       );
@@ -243,17 +253,12 @@ type StepKey = (typeof STEP_KEYS)[number];
 
 /** How far each open Task is from now: what waits for nothing open, what waits only for that, and so on. */
 function stepsAhead(pieces: readonly TriageJobPiece[]): ReadonlyMap<string, StepKey> {
-  const open = new Map(pieces.filter(piece => piece.group !== 'done' && piece.group !== 'canceled').map(piece => [piece.key, piece]));
-  const depths = new Map<string, number>();
-  const depthOf = (piece: TriageJobPiece): number => {
-    const known = depths.get(piece.key);
-    if (known !== undefined) return known;
-    depths.set(piece.key, 0);
-    const depth = piece.after.reduce((deepest, key) => { const before = open.get(key); return before === undefined ? deepest : Math.max(deepest, depthOf(before) + 1); }, 0);
-    depths.set(piece.key, depth);
-    return depth;
-  };
-  return new Map(pieces.map(piece => [piece.key, open.has(piece.key) ? STEP_KEYS[Math.min(3, depthOf(piece))]! : 'done']));
+  const open = pieces.filter(piece => !isFinishedTaskFlowState(piece.group));
+  const { columns } = projectTaskFlow(open.map(({ key: id, after: blockedBy }) => ({ id, blockedBy })));
+  return new Map(pieces.map(({ key }) => {
+    const column = columns.get(key);
+    return [key, column === undefined ? 'done' : STEP_KEYS[Math.min(3, column)]!];
+  }));
 }
 
 function stepWord(key: StepKey, { text, group }: TriageJobWords): string {
@@ -316,7 +321,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
     groupOf: piece => piece.group,
     retainEmpty: view === 'board',
   }), [narrow, pieces, steps, text, totals, view, words]);
-  const collection = useHappierCollection<TriageJobPiece>({
+  const collection = useHappierCollection<TriageJobPieceRow>({
     items: shown, keyOf, groups, openKey: null, expandable: false,
     onOpenChange: key => {
       const piece = model.pieces.find(candidate => candidate.key === key);
@@ -326,7 +331,7 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   const { editing } = props;
   const at = view === 'list' ? editing?.at ?? null : null;
   const row = useTriageJobPieceAnatomy(props);
-  const anatomy = React.useMemo<CollectionAnatomy<TriageJobPiece>>(() => ({ ...row,
+  const anatomy = React.useMemo<CollectionAnatomy<TriageJobPieceRow>>(() => ({ ...row,
     wrapItem: (piece, content) => {
       const drawn = wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content);
       const more = rest.get(piece.key);
@@ -352,8 +357,8 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
       onSecondaryAction: id => { if (id === 'move') move?.(); else if (id === 'rename') editing.rename(piece); else editing.remove(piece); },
     };
   }, [editing, narrow, onOpen, text, view, words]);
-  return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}
-    rowActionsAtRest presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none" withinSection
+  return <Collection model={collection} anatomy={anatomy} useRowItem={useTriageJobPieceRow} useRowActions={useRowActions}
+    accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')} rowActionsAtRest presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none" withinSection
     minListWidth={280} minDetailWidth={320} preferredListRatio={1}
     empty={<EmptyState titleKey="plugins.triage.tasks.job.phaseEmpty" title="Nothing in it yet" />} />;
 }

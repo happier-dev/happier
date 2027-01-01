@@ -85,7 +85,8 @@ async function readSocialPosts(
     for (const post of page.items) {
       if (post.publicToken === undefined || !wanted.has(post.publicToken)) continue;
       found.set(post.publicToken, {
-        title: post.parts[0]?.text.replace(/\s+/gu, ' ').trim() ?? '',
+        title: post.parts[0]?.text.replace(/https?:\/\/\S+/gu, '').replace(/\s+/gu, ' ')
+          .replace(/[\s:\u2013\u2014-]+$/u, '').trim() ?? '',
         publishedAt: post.outcome?.publishedAt ?? null,
       });
     }

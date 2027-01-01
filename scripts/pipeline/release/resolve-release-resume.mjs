@@ -291,7 +291,7 @@ export async function downloadReleaseResumeArtifact(input) {
  * @param {{
  *   originRun: unknown;
  *   artifacts: unknown;
- *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string; verificationPolicy?: unknown };
+ *   expected: { repository: string; workflowPath: string; channel: string; rehearsal?: boolean; sourceSha?: string; operationId?: string; statusArtifactName?: string; verificationPolicy?: unknown };
  * }} input
  */
 export function inspectReleaseResumeOrigin(input) {
@@ -320,6 +320,11 @@ export function inspectReleaseResumeOrigin(input) {
   }
   if (!TRUSTED_RELEASE_CONTROL_BRANCHES.has(requiredString(run.head_branch, 'resume origin control branch'))) {
     throw new Error('[release] resume origin control branch is not trusted');
+  }
+  if (workflowPath === '.github/workflows/nightly-alpha.yml') {
+    // The trusted workflow sets this title from its rehearsal input. Older real runs use the same title.
+    const expectedTitle = input.expected.rehearsal === true ? 'Alpha rehearsal' : 'NIGHTLY — Alpha Releases';
+    if (run.display_title !== expectedTitle) throw new Error('[release] alpha resume origin rehearsal mode does not match');
   }
   if (run.status !== 'completed') throw new Error('[release] resume origin run must be completed');
   if (!Number.isSafeInteger(run.id) || Number(run.id) < 1) {
@@ -369,7 +374,7 @@ export function inspectReleaseResumeOrigin(input) {
  *   downloadedDigest: string;
  *   status: unknown;
  *   jobs?: unknown;
- *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string; verificationPolicy?: unknown };
+ *   expected: { repository: string; workflowPath: string; channel: string; rehearsal?: boolean; sourceSha?: string; operationId?: string; statusArtifactName?: string; verificationPolicy?: unknown };
  * }} input
  */
 export function resolveReleaseResume(input) {
@@ -663,6 +668,7 @@ export async function main(argv = process.argv.slice(2)) {
       'expected-repository': { type: 'string' },
       'expected-workflow': { type: 'string' },
       'expected-channel': { type: 'string' },
+      'expected-rehearsal': { type: 'string', default: 'false' },
       'expected-source-sha': { type: 'string', default: '' },
       'expected-operation-id': { type: 'string', default: '' },
       'verification-profile': { type: 'string', default: '' },
@@ -688,6 +694,7 @@ export async function main(argv = process.argv.slice(2)) {
     repository: String(values['expected-repository'] ?? ''),
     workflowPath: String(values['expected-workflow'] ?? ''),
     channel: String(values['expected-channel'] ?? ''),
+    rehearsal: values['expected-rehearsal'] === 'true',
     sourceSha: String(values['expected-source-sha'] ?? ''),
     operationId: String(values['expected-operation-id'] ?? ''),
     statusArtifactName: String(values['status-artifact-name'] ?? ''),

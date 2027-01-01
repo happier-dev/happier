@@ -14,6 +14,8 @@ export type HappierScrollHeadClaim = {
 export type HappierScrollHeadInternal = Readonly<{
   lead: ReactNode;
   strip: ReactNode;
+  /** The air between the lead, the row and the panel, the same as where the Tabs draw them above the panel. */
+  gapPx: number;
   /** The selected tab: a switch while the row is pinned brings the new panel in at its top, under the row. */
   selection: string;
   claimed: HappierScrollHeadClaim | undefined;

@@ -102,6 +102,19 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect((await queue.waitForMessagesAndGetAsString())?.message).not.toHaveProperty('sealedGitIdentityV1');
   });
 
+  it('keeps what the person wrote beside the rendered prompt of a Discussion question', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+    const text = renderSessionInputContextPromptV1({ transformedUserText: '@[Reviewer] Is this plan sound?',
+      discussionRequest: { discussionId: 'discussion-1', messageId: 'question-1', throughSeq: 1, sender: { kind: 'person' } } });
+    harness.emit({ role: 'user', localId: 'question', content: { type: 'text', text }, meta: { displayText: 'Is this plan sound?' } });
+    expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({ text, displayText: 'Is this plan sound?' });
+  });
+
   it("keeps the choices of the Session's own person, not those of an Embed's visitor", async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,
@@ -374,7 +387,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         discussionAddressing, replyIntent: { mode: 'return' } }) : SessionInputRequestV2Schema.parse({ v: 2,
         producer: 'workflow', caller: { kind: 'host' }, permission: {},
         workflow: { purpose: 'invocation', runId: 'workflow', invocationRecordId: `invocation-${index}` },
-        discussionAddressing, replyIntent: { mode: 'wait' } });
+        discussionAddressing, replyIntent: { mode: 'wait' }, usageLimitRecoveryPreference: index === 0 ? 'wait' : 'ask' });
       const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const, discussionAddressing,
         admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'machine', installationId: 'installation' } };
       const authority = request.v === 1 ? settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt })
@@ -393,6 +406,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       expect(first?.message.inputContextBlock).toContain('reply_action="session.message.reply"');
       expect(first?.message.inputContextBlock).toContain('request_local_id="input-0"');
       expect(first?.message.inputContextBlock).toContain('reply_mode="wait"');
+      expect(first?.message.admittedUsageLimitRecoveryPreference).toBe('wait');
     }
     const second = await queue.waitForMessagesAndGetAsString();
     expect(second).toMatchObject({ isolate: true, message: { localId: 'input-1', discussionAddressing: { messageId: 'question-1', throughSeq: 3 } } });
@@ -439,6 +453,35 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(queued?.message).toMatchObject({ localId: 'answer-input', returnedAnswer: { delivery: 'next_turn' } });
     expect(isNextTurnContextQueuedPrompt(queued!.message)).toBe(true);
     expect(onPromptQueuedDuringTurn).not.toHaveBeenCalled();
+  });
+  it.each([
+    { senderSessionId: 'reviewer' as const, expectedSource: 'reviewer' },
+    { senderSessionId: undefined, expectedSource: 'answer-input' },
+  ])('counts a held woken returned answer by $expectedSource when the sender is $senderSessionId', ({ senderSessionId, expectedSource }) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    const heldReturnedAnswers: string[] = [];
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+      holdReturnedAnswer: () => true,
+      onReturnedAnswerHeld: source => heldReturnedAnswers.push(source) });
+    const trusted = buildTrustedHostSessionInputAdmissionV1('agent');
+    const returnedAnswer = {
+      requestSessionId: 'reviewer', requestLocalId: 'review-input', outcome: 'answer' as const, delivery: 'wake' as const,
+      ...(senderSessionId ? { senderSessionId } : {}),
+    };
+    const request = SessionInputRequestV1Schema.parse({ ...trusted.request, returnedAnswer });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+      admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'machine', installationId: 'installation' } });
+    const authority = settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    harness.emit({ role: 'user', localId: 'answer-input', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+      content: { type: 'text', text: 'Use the smaller change.' }, inputAdmissionReceipt,
+      meta: withSessionInputAuthority({}, authority) });
+    const [queued] = queue.queue;
+    expect(queued?.message).toMatchObject({ localId: 'answer-input', returnedAnswer: { delivery: 'next_turn' } });
+    expect(heldReturnedAnswers).toEqual([expectedSource]);
   });
   it.each(['wait', 'return'] as const)('frames an admitted Session %s with its exact reply custody', async mode => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
@@ -737,7 +780,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
 
     const binding = registerPermissionModeMessageQueueBinding({
       session: sessionHarness.session,
-      agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      agentTargetKey: activeSelection.agentTargetKey,
       queue: {
         getContextOnlyMessages: () => [],
         push: (message: PermissionModeQueuedPrompt, mode: PermissionModeQueuedPromptMode) =>
@@ -1290,6 +1333,44 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         },
       },
     ]);
+  });
+
+  it('delivers a queued Gemini prompt from the released App without applying a model named auto', () => {
+    const harness = createHarness({
+      source: 'native',
+      agentTargetKey: 'agent:happier.agent.gemini/gemini',
+      modelId: 'default',
+    });
+    harness.emit({
+      role: 'user',
+      content: { type: 'text', text: 'first prompt' },
+      localId: 'released-first-prompt',
+      meta: { model: 'auto' },
+    } as UserMessage);
+
+    expect(harness.rejectPromptBeforeProvider).not.toHaveBeenCalled();
+    expect(harness.queueCalls).toHaveLength(1);
+    expect(harness.queueCalls[0].message.text).toBe('first prompt');
+    expect(harness.queueCalls[0].mode).not.toHaveProperty('modelSelection');
+  });
+
+  it.each([
+    { source: 'native', agentTargetKey: 'agent:happier.agent.gemini/gemini', modelId: 'auto' },
+    { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.gemini/gemini',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_openrouter'), modelId: 'auto' },
+    { agentTargetKey: 'agent:happier.agent.cursor/cursor', providerConnectionId: null, modelId: 'auto' },
+  ] satisfies SessionModelRef[])('preserves a named auto prompt choice for %j', ref => {
+    const harness = createHarness(ref);
+    const structured = 'source' in ref && ref.source === 'native' ? { v: 2, updatedAt: 42, ref } : undefined;
+    harness.emit({
+      role: 'user',
+      content: { type: 'text', text: 'use this model' },
+      localId: 'explicit-auto',
+      meta: { model: 'auto', ...(structured ? { modelSelectionV1: structured } : {}) },
+    } as UserMessage);
+
+    expect(harness.queueCalls).toHaveLength(1);
+    expect(harness.queueCalls[0].mode.modelSelection).toEqual(ref);
   });
 
   it('queues model overrides from user message metadata as a prompt mode dimension', () => {

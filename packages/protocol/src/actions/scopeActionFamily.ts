@@ -1,7 +1,8 @@
 import { socketRpcAnsweringClientResultFieldsV1 } from '../rpc/answeringClient.js';
-import { SCOPE_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from './scopeActionIdsV1.js';
+import { FILE_EDITOR_RESOLUTIONS, SCOPE_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from './scopeActionIdsV1.js';
 export { SCOPE_ACTION_IDS } from './scopeActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { SessionListFilterFieldsV1Schema } from '../sessions/listFilter/sessionListFilterV1.js';
@@ -50,6 +51,21 @@ const SettingsColumnFilterTargetSchema = lazyZodSchema(() => z.strictObject({
   serverId: z.string().check(z.trim(), z.minLength(1)), accountId: z.string().check(z.trim(), z.minLength(1)),
 }));
 
+const FileEditorResolutionSchema = lazyZodSchema(() => z.enum(FILE_EDITOR_RESOLUTIONS));
+
+const FileEditorApprovalReviewSchema = lazyZodSchema(() => z.strictObject({
+  path: z.string().check(z.minLength(1)),
+  resolution: z.optional(FileEditorResolutionSchema),
+  baseHash: z.string().check(z.minLength(1)),
+  draftDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+}));
+
+export type FileEditorApprovalReview = z.infer<typeof FileEditorApprovalReviewSchema>;
+
+export function readFileEditorApprovalReview(preview: unknown): FileEditorApprovalReview | undefined {
+  return FileEditorApprovalReviewSchema.safeParse(readRecord(preview).fileEditorReview).data;
+}
+
 export const ScopeActionInputSchemas = {
   'session.list.view.get': SessionListViewTargetSchema,
   'session.list.view.set': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionListViewTargetSchema, {
@@ -94,7 +110,7 @@ export const ScopeActionInputSchemas = {
   'file.editor.save': z.strictObject({ tabId: z.optional(z.string().check(z.minLength(1))) }),
   'file.editor.resolve': z.strictObject({
     tabId: z.optional(z.string().check(z.minLength(1))),
-    resolution: z.enum(['useMine', 'useTheirs', 'discardDraft']),
+    resolution: FileEditorResolutionSchema,
   }),
 } as const;
 

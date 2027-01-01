@@ -436,6 +436,8 @@ describe('active Plugin Account Availability projection hydrator', () => {
             hint: { pluginDomain: 'availability', pluginId },
         };
 
+        expect(hydrator.invalidate([{ ...hint, zzNewField: true, hint: { ...hint.hint, zzNewField: true } }]))
+            .toEqual([pluginId]);
         expect(hydrator.invalidate([hint, hint, { ...hint, hint: { pluginDomain: 'unknown', pluginId } }]))
             .toEqual([pluginId]);
         expect(hydrator.invalidate([])).toEqual([]);

@@ -4,6 +4,8 @@ import type { PublicProfileReadResultV1, PublicProfileViewV1 } from '@happier-de
 import { PUBLIC_PROFILE_FIELD_COPY_EN, PUBLIC_PROFILE_PAGE_COPY_EN } from '@happier-dev/protocol/account/publicProfilePublication';
 import { USAGE_RELATIVE_PERIOD_LABELS_EN } from '@happier-dev/protocol/inputs/usageQuery';
 import type { HappierPublicProfileBrand, HappierPublicProfileLabels } from '@happier-dev/plugin-ui/presentation';
+import { readBuiltinPublicPresentationInstanceV1, readBuiltinWidgetDescriptorV1,
+    readUsageBreakdownsInstanceTitleV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import type { PublicProfileAssetLabels, PublicProfileAssetMetric } from './publicProfileSvg';
 
 /** Anonymous delivery has one explicit default locale, independent of the server OS. */
@@ -74,6 +76,11 @@ export function publicProfilePageLabels(view: PublicProfileViewV1, nowMs = Date.
         periodTitle: view.relativePeriod ? USAGE_RELATIVE_PERIOD_LABELS_EN[view.relativePeriod] : 'Public activity',
         periodDetail: copy.periodDetail({ range: PUBLIC_PROFILE_ASSET_LABELS.period(view.snapshot.period),
             synced: publicProfileSyncedAge(view.snapshot.computedAtMs, nowMs) }),
+        blockTitle: ({ title, presentation }) => {
+            if (title !== undefined || presentation.kind === 'declarative') return title;
+            const instance = readBuiltinPublicPresentationInstanceV1(presentation);
+            return (readUsageBreakdownsInstanceTitleV1(instance) ?? readBuiltinWidgetDescriptorV1(instance.definition))?.title;
+        },
         emptyLayout: copy.empty, footerNote: copy.footerNote, report: copy.report, madeWith: copy.madeWith,
         inert: { success: copy.success, warning: copy.warning, error: copy.error, incomplete: copy.incomplete } };
 }

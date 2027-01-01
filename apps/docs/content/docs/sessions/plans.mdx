@@ -1,0 +1,97 @@
+---
+title: Plans
+description: Look at an Agent's plan before work starts, change it, choose who does each step, and save it as Tasks.
+---
+
+For bigger work, an Agent can show you its plan first. The plan stands in the
+chat as a card: the steps, who does each one, how it is tested, and how you'll
+both know that it worked. You decide what happens next.
+
+<Callout type="info">
+  This guide describes the **Happier 0.3 development implementation**. It is
+  not a statement of availability in an earlier stable release.
+</Callout>
+
+Ask for it in your own words, for example "show me your plan first". To get one
+for every big piece of work, open **Settings → Coordination** and set **Big work**
+to **Show me the plan first**. Small work starts as usual. You can also choose this
+for a project, a Team, a preset, a Bot, a Workflow or one start. See
+[where you can set it](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+
+## Read the plan
+
+Every step has a number and names the Agent that does it. **This chat** means the
+Agent you are talking to. **Chosen at start** means it is picked when the work
+starts. Open a step to read its details and how it is tested.
+
+When some steps wait for others, switch from **List** to **Flow** to see the
+order.
+
+Under **Options** you see who works on it, where, **What it asks you first** and
+the limit. You can change what it asks you first until the work starts.
+
+## Change it
+
+Press **Edit** to reword, add or remove steps. **Done** sends your changed plan
+back to the Agent. You can also just write what should be different. The Agent
+then makes a new version, and the old card offers **Show the new version**.
+
+To give a step to another Agent, press the Agent's name on that step. You can do
+this until the work starts.
+
+## Decide what happens
+
+- **Start work** begins with the plan as it stands. If the computer is away, it
+  starts as soon as the computer is back.
+- **Save tasks** writes the steps down as [Tasks](/code/tasks) and starts
+  nothing. Press **Open tasks** to see them, and start them whenever you like.
+- **Don't do this** closes the plan without starting it.
+
+People who can only read the Session see the plan, but can't answer it.
+
+<Callout>
+  While a plan waits for you, some Agents can still use their own tools. The card
+  says so when that is the case. To limit what an Agent may do in the meantime,
+  use [Permissions](/sessions/permissions) or [Plan mode](/sessions/session-modes#plan-mode).
+</Callout>
+
+### When the Agent has already begun
+
+For very large work, an Agent can begin with the parts that are right either way
+while you read. The card then says **The agent has begun work** and marks those
+parts. Press **Wait for me** if it should hold the rest until you have decided.
+**Continue** goes on with the remaining steps.
+
+## Save work as Tasks
+
+Saving a plan makes one job with a Task for each step. What waited for what in the
+plan also waits in the job. If you press **Start work** after saving, the Agents
+take these Tasks.
+
+You can do the same with work that is already under way. **Save as tasks** writes
+each part down as it stands, and nothing starts again. Afterwards you can pause
+new work or [set a limit](/code/tasks#set-a-limit-for-a-job).
+
+In **Settings → Coordination**, **Save as tasks** decides when Agents do this by
+themselves: **When it helps**, **Always** or **Only when I ask**. It can be set in
+the same places as **Big work**.
+
+If the plan gets a new version after you saved it, choose **See what changes**.
+You see what is new, what falls away and what goes on. Then **Change the job**, or
+**Leave it as it is**. Tasks somebody works on don't change.
+
+## When something goes wrong
+
+- **Save not confirmed**: the Tasks may already be there. Press **Check save**
+  before you save again.
+- **Somebody else is already working on one of these tasks**: nothing has
+  started. Open the Tasks to see who has it.
+- **The job saved from this plan was deleted**: press **Save as new tasks** to
+  write them down again.
+
+## Related
+
+- [Tasks](/code/tasks) — start, hand out and review what you saved.
+- [Session modes](/sessions/session-modes) — an Agent's own Plan mode and how to approve its plan.
+- [Orchestrator sessions](/sessions/orchestrator) — one Agent that leads others.
+- [Work](/sessions/work) — follow the Sessions once the work has started.

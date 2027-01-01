@@ -9,6 +9,9 @@ export * from './workflowDefinitionResolverV1.js';
 export * from './workflowPluginSourceV1.js';
 export * from './workflowPluginSourceContractV1.js';
 export * from './builtins/catalog.js';
+export { bindPlanWithAPanelSubjectV1, PLAN_WITH_A_PANEL_BUILTIN_ID } from './builtins/planWithAPanel.js';
+export { isMorningDigestWorkflowV1, prepareMorningDigestScheduleV1, readMorningDigestLeadsV1 } from './builtins/morningDigest.js';
+export { readMorningDigestV1, sendMorningDigestV1, type MorningDigestV1 } from './builtins/morningDigestProjection.js';
 export * from './builtins/machineUpdatesV1.js';
 export * from './triggers/triggerTargetV1.js';
 export * from './workflowWorkspaceV1.js';
@@ -51,4 +54,5 @@ export {
 export { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../automations/automationStoredContentEnvelopeV1.js';
 export * from './workflowMetricSeriesV1.js';
 export * from './workflowReadingV1.js';
-export { projectOwnSessionCaptureRequestV1 } from './workflowSessionCaptureRequestSourceV1.js';
+export { projectOwnSessionCaptureRequestV1, readSelectedOwnSessionCaptureRequestsV1 } from './workflowSessionCaptureRequestSourceV1.js';
+export * from './workflowVisitorRoundsV1.js';

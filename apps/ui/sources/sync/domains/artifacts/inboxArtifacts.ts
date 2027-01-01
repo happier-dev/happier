@@ -3,7 +3,7 @@ import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/a
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1,
     AccountNoticeArtifactHeaderV1Schema, UsageNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { inboxItemViewV1, normalizeAccountNoticeArtifactV1, projectOpenUsageNoticeHeaderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { inboxItemViewV1, isWorkSuggestionNoticeV1, normalizeAccountNoticeArtifactV1, projectOpenUsageNoticeHeaderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { AccountNoticeArtifactHeaderV1, OwnedNoticeArtifactAdmissionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { hasOpenApprovalInboxCandidate, readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
@@ -149,7 +149,7 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
         const previous = getInboxTree(notices, owner, compareOwners) ?? EMPTY_NOTICES;
         const reminder = noticeHeader ? readAccountNoticeReminderV1(noticeHeader, Date.now()) : null;
         const unread = noticeHeader !== null && isUnreadAccountNotice(noticeHeader);
-        const needsYou = noticeHeader !== null && unread && inboxItemViewV1(noticeHeader.type) === 'needs_you';
+        const needsYou = noticeHeader !== null && unread && (isWorkSuggestionNoticeV1(noticeHeader) || inboxItemViewV1(noticeHeader.type) === 'needs_you');
         const reminderKey = reminder ? { entry: key, unread, remindAt: reminder.remindAt } : null;
         const reminders = reminderKey ? adding
             ? setInboxTree(previous.reminders, reminderKey, true, compareReminders)

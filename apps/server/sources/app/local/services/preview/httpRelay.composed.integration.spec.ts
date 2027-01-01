@@ -7,7 +7,6 @@ import Fastify from 'fastify';
 import { Server } from 'socket.io';
 import { io as createClient } from 'socket.io-client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { FeaturesResponseSchema, PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, PeerTcpTunnelRelayEnvelopeSchema, decodePeerTcpTunnelBinaryFrameV2, type LocalServicePreviewResourceV1 } from '@happier-dev/protocol';
 import { LocalServicePreviewResourceV1Schema, localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { TEST_MACHINE_INSTALLATION_ID } from '@/app/api/testkit/machineAdmissionPersistenceBoundary';
@@ -25,6 +24,8 @@ import type { PeerTcpTunnelRelayTransportFactory } from '@/app/machines/peer/med
 import { createLocalServicePreviewRegistry, registerLocalServicePreview, resolveLocalServicePreviewApplication } from '../../../../../../cli/src/daemon/local/services/preview/registry';
 import { createLocalServicePreviewRoutes } from '../../../../../../cli/src/daemon/local/services/preview/routes';
 import { createDeferred } from '../../../../../../cli/src/testkit/async/deferred';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
+import { readPeerMediationFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 
 // Persistence is the system boundary; the real Machine admission owner evaluates its rows.
 vi.mock('@/storage/db', async () => {
@@ -93,8 +94,8 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
         if (!relayAddress || typeof relayAddress === 'string') throw new Error('missing relay address');
         const bridge = createPeerTcpTunnelRelayBridge(io);
         const coordinator = createPeerTcpTunnelRelayCoordinator({ io, config: { mode: 'memory' } });
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-        const roots = [{ keyId: 'fixture-key', publicKeyBase64Url: Buffer.from(key.publicKey).toString('base64url') }];
+        const signingEnv = peerMediationGrantSigningEnv();
+        const roots = readPeerMediationFeatureEnv(signingEnv).grantSigningKeys;
         const handlerOptions = { io: bridge.io, coordinator, serverRoutedEnabled: true, allowedPorts: [address.port], relayAuthorizationTrustRoots: roots };
         io.on('connection', socket => {
             socket.data = { userId: 'user_1', clientType: 'machine-scoped', machineId: 'machine_1', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID };
@@ -117,11 +118,11 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
         expect(registerLocalServicePreview(previewRegistry, preview, { isCurrent: () => fixture.listening }).ok).toBe(true);
         const daemon = registerMachinePeerTcpTunnelRelayRuntime({
             accountId: 'user_1', machineId: 'machine_1', nowMs: Date.now,
-            resolveRelayAuthorizationTrustRoots: () => roots.map(root => ({ keyId: root.keyId, publicKey: root.publicKeyBase64Url })),
+            resolveRelayAuthorizationTrustRoots: () => roots,
             resolvePreviewApplication: binding => resolveLocalServicePreviewApplication(previewRegistry, binding),
             serverFeatures: FeaturesResponseSchema.parse({
                 features: { machines: { enabled: true, tunnel: { enabled: true, serverRouted: { enabled: true } } } },
-                capabilities: { machines: { peerMediation: { grantSigningKeys: roots.map(root => ({ keyId: root.keyId, publicKey: root.publicKeyBase64Url })) } } },
+                capabilities: { machines: { peerMediation: { grantSigningKeys: roots } } },
             }),
             eventPort: {
                 subscribe: listener => { client.on(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, listener); return () => { client.off(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, listener); }; },
@@ -136,7 +137,7 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
         const registered = runtime.registerPreview({ resource: preview, accountId: guest ? 'guest_1' : 'user_1',
             custodianAccountId: 'user_1', viewerAccountId: guest ? 'guest_1' : 'user_1' });
         if (!registered.ok || !registered.accessUrl) throw new Error('fixture registration failed');
-        const tunnelEnv = { HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: String(address.port), HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'fixture-key', HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(key.secretKey).toString('base64url') };
+        const tunnelEnv = { HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: String(address.port), ...signingEnv };
         const createRelayTransport: PeerTcpTunnelRelayTransportFactory = ({ accountId }) => {
                 const transport = bridge.createTransport({ accountId });
                 const handlers = new Map<string, (payload?: unknown) => void | Promise<void>>();
@@ -176,8 +177,7 @@ describe('preview HTTP and public WebSocket through the server relay and daemon 
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: 'true',
                 HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true',
                 HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: String(address.port),
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'fixture-key',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(key.secretKey).toString('base64url'),
+                ...signingEnv,
             },
             runtimes: { preview: runtime, public: publicRuntime },
             ...(guest ? {} : { openTunnel }),

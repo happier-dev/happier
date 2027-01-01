@@ -389,6 +389,7 @@ function OverviewPanel({
   const text = usePluginTranslation();
   // The story draws the facts without standalone write controls or empty-state chrome.
   const story = pipelines !== undefined;
+  const { failure } = controller;
   const description = controller.value?.description ?? input.observation.snapshot.summary;
   const fields = headerOwnsStatus ? body.fields.filter(field =>
     field.id !== GITLAB_MERGE_STATUS_FACT_ID && field.id !== 'gitlab/checks') : body.fields;
@@ -413,9 +414,10 @@ function OverviewPanel({
           : null}
         changes={!story || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChanges input={input} />}
         checks={pipelines === undefined || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChecks {...pipelines} />}>
-        {controller.failure === null ? null : (
-          <Banner
-            tone="warning"
+        {failure === null ? null : (
+          <ErrorState
+            kind="unavailable"
+            layout="line"
             title={controller.value === null
               ? 'Showing the launch observation'
               : 'Showing the last overview read'}
@@ -423,12 +425,19 @@ function OverviewPanel({
               ? 'plugins.gitlab.ui.overview.showingLaunchObservation'
               : 'plugins.gitlab.ui.overview.showingLastRead'}
             description={failureDescription(
-              controller.failure,
+              failure,
               text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.'), text,
             )}
+            details={[...new Set([
+              failure.code,
+              ...(failure.diagnostics?.map(diagnostic => diagnostic.code) ?? []),
+              failure.retryable === undefined ? undefined : `retryable=${failure.retryable}`,
+              failure.detail,
+              failure.requestId,
+            ].filter(Boolean))].join('\n')}
+            onRetry={controller.refresh}
           />
         )}
-        <TriageSourceReadFailureDetails failures={[controller.failure]} />
         {statusFields.length === 0 ? null : (
           <Row gap="small">
             {statusFields.map((field) => (
@@ -472,7 +481,7 @@ function OverviewPanel({
             </Stack>
           )}
         {story ? null : <GitlabActionsPanel input={input} />}
-        {story && controller.failure === null ? null : (
+        {story || failure !== null ? null : (
           <RefreshRow
             onRefresh={() => { void controller.refresh(); }}
             pending={controller.refreshing}

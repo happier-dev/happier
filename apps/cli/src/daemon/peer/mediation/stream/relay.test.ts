@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -79,7 +79,7 @@ function startRequest(): MachineLiveStreamStartRequestV1 {
             },
             signature: {
                 keyId: 'relay_key_1',
-                alg: 'Ed25519',
+                alg: 'ml-dsa-65',
                 valueBase64Url: 'AbCdEf012_-',
             },
         },
@@ -161,7 +161,7 @@ describe('createMachineLiveStreamRelayTerminator', () => {
     });
 
     it('verifies the Home-signed personal source before capture and binds capture to its admitted occurrence', async () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
         const registry = createMachineLiveStreamCaptureRegistry();
         let captures = 0;
         const register = () => registry.register({ sourceId: 'personal-source', streamFamily: 'screen',
@@ -181,8 +181,8 @@ describe('createMachineLiveStreamRelayTerminator', () => {
                 homeServerIdentityId: 'home', actorAccountId: 'guest', streamFamily: 'screen',
                 sourceId: 'personal-source', sourceOccurrenceId: source.source.sourceOccurrenceId,
             } };
-        request.authorization = { payload, signature: { keyId: 'home-key', alg: 'Ed25519', valueBase64Url:
-            Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } };
+        request.authorization = { payload, signature: { keyId: 'home-key', alg: 'ml-dsa-65', valueBase64Url:
+            Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } };
         const terminator = createMachineLiveStreamRelayTerminator({ machineId: 'machine_source', sourceMachineInstallationId: 'installation',
             accountId: 'account_1', resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'home-key', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
             captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry), nowMs: () => 2_000, emitEnvelope() {} });
@@ -199,7 +199,7 @@ describe('createMachineLiveStreamRelayTerminator', () => {
                 protocolVersion: 1, machineId: 'machine_source', startRequest,
             }, ingress)).result;
         const forged = { ...request, authorization: { ...request.authorization, signature: { ...request.authorization.signature,
-            valueBase64Url: Buffer.alloc(64).toString('base64url') } } };
+            valueBase64Url: Buffer.alloc(3309).toString('base64url') } } };
         expect(await start(forged)).toEqual({ ok: false, reasonCode: 'grant_bad_signature' });
         expect(captures).toBe(0);
         expect(await start(request, { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'another-person' } }))
@@ -213,8 +213,8 @@ describe('createMachineLiveStreamRelayTerminator', () => {
         expect(terminator.applyControl({ v: 1, sourceMachineId: request.sourceMachineId,
             targetMachineId: request.targetMachineId, viewerSocketId: request.viewerSocketId,
             message: { kind: 'renew', startRequest: { ...request, authorization: {
-                payload: replacedPayload, signature: { keyId: 'home-key', alg: 'Ed25519', valueBase64Url:
-                    Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(replacedPayload)), keys.secretKey)).toString('base64url') },
+                payload: replacedPayload, signature: { keyId: 'home-key', alg: 'ml-dsa-65', valueBase64Url:
+                    Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(replacedPayload)), keys.secretKey)).toString('base64url') },
             } } },
         })).toEqual({ ok: false, reasonCode: 'renewal_scope_mismatch' });
         await terminator.stop(request.streamId);

@@ -14,6 +14,7 @@ type PrepareSessionCreationTarget = typeof prepareSessionCreationTarget;
 type TargetPreparationRpcInput = Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
   prepare?: PrepareSessionCreationTarget;
+  readMachineMetadataSnapshot?: Parameters<PrepareSessionCreationTarget>[0]['readMachineMetadataSnapshot'];
   onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void;
 }>;
 
@@ -30,6 +31,7 @@ function createPreparationHandler(input: TargetPreparationRpcInput, readOnly: bo
       throw createRpcCallError({ error: 'Directory preflight is read-only', errorCode: RPC_ERROR_CODES.FORBIDDEN });
     }
     return await prepare({ request, signal: context.signal,
+      ...(input.readMachineMetadataSnapshot ? { readMachineMetadataSnapshot: input.readMachineMetadataSnapshot } : {}),
       ...(input.onDirectoryPreflightRefused ? { onDirectoryPreflightRefused: input.onDirectoryPreflightRefused } : {}) });
   };
 }

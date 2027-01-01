@@ -40,7 +40,7 @@ describe("a column row's trailing status (UI refinements 2026-11-16, revised 202
   });
 
   it("keeps a page-surface column row's description to one line (LABPARITY-ACCEPT-B fix 4: Environments rail wrapped to three)", async () => {
-    const line = 'NLDW3-5-36-33 · eadc · Compose · ff91a03 deployed by you 4 days ago with a long commit subject';
+    const line = 'NODE3-5-36-33 · eadc · Compose · ff91a03 deployed by you 4 days ago with a long commit subject';
     const screen = await renderScreen(
       <ListPresentationProvider value="page">
         <CollectionNavigationRow testID="rail" surface="page" title="grant-u4-150-withdrawal" subtitle={line} selected={false} onPress={() => {}} />

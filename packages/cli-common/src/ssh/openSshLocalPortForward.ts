@@ -20,6 +20,7 @@ export type OpenSshLocalPortForwardRequest = Readonly<{
   sshBin?: string;
   target: string;
   port?: number;
+  hostName?: string;
   sshConfigFile?: string;
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
@@ -37,6 +38,7 @@ export type CloseOpenSshLocalPortForwardRequest = Readonly<{
   sshBin?: string;
   target: string;
   port?: number;
+  hostName?: string;
   sshConfigFile?: string;
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
@@ -121,6 +123,7 @@ type OpenSshLocalPortForwardInvocationRequest = Readonly<{
   sshBin?: string;
   target: string;
   port?: number;
+  hostName?: string;
   sshConfigFile?: string;
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
@@ -135,6 +138,7 @@ function buildLocalPortForwardBaseInvocation(request: OpenSshLocalPortForwardInv
     sshBin: request.sshBin ?? 'ssh',
     target: request.target,
     port: request.port,
+    hostName: request.hostName,
     sshConfigFile: request.sshConfigFile,
     remoteCommand: [],
     knownHostsPath: request.knownHostsPath,

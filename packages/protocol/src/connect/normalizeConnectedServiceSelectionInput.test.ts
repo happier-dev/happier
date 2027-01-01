@@ -53,6 +53,17 @@ describe('normalizeConnectedServiceSelectionInput', () => {
         });
     });
 
+    it.each([
+        { kind: 'profile', id: 'ops:west', field: 'profileId' },
+        { kind: 'group', id: 'on-call', field: 'groupId' },
+    ] as const)('normalizes a qualified CLI $kind through the Run and Review input reader', ({ kind, id, field }) => {
+        expect(normalizeConnectedServiceSelectionInput(`cs:${CODEX_SERVICE_KEY}:${kind}:${id}`)).toEqual({
+            ok: true, bindings: { v: 2, bindingsByServiceId: {
+                [CODEX_SERVICE_KEY]: { source: 'connected', selection: kind, [field]: id },
+            } }, defaultServiceIds: [],
+        });
+    });
+
     it('normalizes "<service>:<profileId>" to a profile binding', () => {
         const result = normalizeConnectedServiceSelectionInput('openai-codex:team');
         expect(result).toEqual({

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { projectDetailTaskLinks } from '../../internalTasks/source.js';
+import { projectDetailTaskLinks, readInternalTaskList } from '../../internalTasks/source.js';
 import {
   TriageFixPullRequestV1Schema,
   TriagePullRequestStatusV1Schema,
@@ -83,6 +83,7 @@ describe('Where it stands on the triage detail pages', () => {
     expect(projectTriageDeliveryFacts({ header: merged })).toEqual({
       whereItStands: [{ key: 'merged', state: 'done', place: 'main' }],
       whatCameBack: null,
+      suggestSourceCompletion: false,
     });
   });
 
@@ -175,6 +176,16 @@ describe('Where it stands on the triage detail pages', () => {
       .toEqual([{ key: 'merged', state: 'done' }, { key: 'issueClosed', state: 'done', place: '#47' }]);
   });
 
+  it('tells a security alert from an issue by the mark its source declares', () => {
+    const alert = { ...header('issue', 'active'), workflowSubject: 'errorIssue', kindGlyph: 'shield' } as const;
+    const snapshot = testkitSnapshot({ designation: '#1' });
+    expect(projectTriageWhereItStands({ header: alert, snapshot, fixes: fixes(fix('55', 'open')) }))
+      .toEqual([{ key: 'merged', state: 'open' }, { key: 'issueClosed', state: 'open', place: '#1', alert: true }]);
+    // An error group wears no shield and stays an issue.
+    expect(projectTriageWhereItStands({ header: { ...alert, kindGlyph: null }, snapshot }))
+      .toEqual([{ key: 'issueClosed', state: 'open', place: '#1' }]);
+  });
+
   it('uses the selected fix’s own author, opening time and open merge step on an issue', () => {
     const fixLinks = fixes(fix('48', 'open'), fix('49', 'merged'));
     const primaryFixSnapshot = testkitSnapshot({ authorLabel: 'Avery', createdAtMs: 125 });
@@ -183,6 +194,7 @@ describe('Where it stands on the triage detail pages', () => {
     })).toEqual({
       whereItStands: [{ key: 'merged', state: 'half' }, { key: 'issueClosed', state: 'open' }],
       whatCameBack: { by: 'Avery', at: 125, open: [{ key: 'merged', state: 'open' }] },
+      suggestSourceCompletion: false,
     });
     expect(projectTriageDeliveryFacts({
       header: header('issue', 'active'), fixes: { kind: 'unreachable' }, primaryFixSnapshot,
@@ -238,6 +250,190 @@ describe('the issue fix’s admitted Task return', () => {
     };
     return projectTriageDeliveryFacts(input).whatCameBack;
   }
+
+  it('suggests closure only when both current Task endings have shipped', () => {
+    const secondUrl = 'https://github.com/acme/widgets/pull/49';
+    const replacementUrl = 'https://github.com/acme/widgets/pull/50';
+    const completed = (id: string, url: string) => ({
+      ...makeTask(id, url), done: true, state: 'completed',
+    });
+    const addressedFix = (id: string, status: TriageFixPullRequestV1['status'], webUrl: string) => ({
+      ...fix(id, status),
+      sourceContext: { sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId, lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl } },
+    });
+    const first = addressedFix('48', 'merged', fixUrl);
+    const old = addressedFix('49', 'closed', secondUrl);
+    const replacement = addressedFix('50', 'merged', replacementUrl);
+    const advise = (presentation: TriageSourceEntrySnapshotV1['state']['presentation'], second: string, previousStatus: TriageFixPullRequestV1['status'] = 'closed') => {
+      const links = projectDetailTaskLinks(authorizedList([completed('first', fixUrl), completed('second', second)]), issueUrl, issueRef);
+      return projectTriageDeliveryFacts({
+        header: header('issue', presentation), fixes: { ...fixes(first, { ...old, status: previousStatus }, replacement) },
+        issueEndings: links.issueEndings,
+      }).suggestSourceCompletion;
+    };
+    expect(advise('active', secondUrl)).toBe(false);
+    expect(advise('active', secondUrl, 'open')).toBe(false);
+    expect(advise('active', replacementUrl)).toBe(true);
+    expect(advise('closed', replacementUrl)).toBe(false);
+  });
+
+  it('shows the reason and proposed comment and suggests closing an accepted result without a PR', () => {
+    const { handoff: _previousPullRequest, ...task } = makeTask('answer');
+    const report = 'This is intended behavior. The exported report uses the configured timezone.';
+    const current = (done: boolean) => projectDetailTaskLinks(authorizedList([{
+      ...task, done, state: done ? 'completed' : 'ready_for_review', report,
+    }]), issueUrl, issueRef);
+    const openIssue = header('issue', 'active');
+    expect(projectTriageDeliveryFacts({
+      header: openIssue, fixes: fixes(), taskReturns: current(false).returns, issueEndings: current(false).issueEndings,
+    }).suggestSourceCompletion).toBe(false);
+    expect(projectTriageDeliveryFacts({
+      header: openIssue, fixes: fixes(), taskReturns: current(true).returns, issueEndings: current(true).issueEndings,
+    })).toMatchObject({
+      suggestSourceCompletion: true, whatCameBack: { firstSentence: 'This is intended behavior.', commentDraft: report },
+    });
+  });
+
+  function completionWith(tasks: unknown[], fixRead: Parameters<typeof projectTriageDeliveryFacts>[0]['fixes'] = fixes()) {
+    return projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixRead,
+      issueEndings: projectDetailTaskLinks(authorizedList(tasks), issueUrl, issueRef).issueEndings,
+    }).suggestSourceCompletion;
+  }
+
+  function acceptedAnswer() {
+    const { handoff: _previousPullRequest, ...task } = makeTask('answer');
+    return { ...task, done: true, state: 'completed' };
+  }
+
+  it.each([
+    fixes(fix('49', 'open')),
+    fixes(fix('49', 'unknown')),
+    { ...fixes(), incomplete: true },
+    { kind: 'unreachable' } as const,
+    { kind: 'reading' } as const,
+  ])('does not suggest closing an accepted answer with unresolved fix evidence: %j', fixRead => {
+    expect(completionWith([acceptedAnswer()], fixRead)).toBe(false);
+  });
+
+  it('does not suggest closing a merged fix while another URL-linked Task still needs to return', () => {
+    const completed = { ...makeTask('fix'), done: true, state: 'completed' };
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    expect(completionWith([completed], fixes(merged))).toBe(true);
+    expect(completionWith([completed, {
+      id: 'ongoing', title: 'More work', done: false, state: 'started',
+      createdAt: 12, updatedAt: 20, version: 2, links: [{ url: issueUrl }],
+    }], fixes(merged))).toBe(false);
+  });
+
+  it('uses the authorized Task list to offer closure after manual Done with a merged fix', async () => {
+    const manual = { id: 'manual', title: 'Reviewed by a person', done: true, state: 'completed',
+      createdAt: 12, updatedAt: 20, version: 2, about: issueRef };
+    const canceled = { ...manual, id: 'canceled', done: false, state: 'canceled' };
+    const ongoing = { ...manual, id: 'ongoing', done: false, state: 'started' };
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const advise = async (tasks: unknown[], fixRead = fixes(merged)) => {
+      const pass = await readInternalTaskList({ signal: new AbortController().signal, services: {
+        actions: { execute: async () => authorizedList(tasks) },
+      } });
+      return projectTriageDeliveryFacts({
+        header: header('issue', 'active'), fixes: fixRead,
+        issueEndings: projectDetailTaskLinks(pass, issueUrl, issueRef).issueEndings,
+      }).suggestSourceCompletion;
+    };
+    expect(await advise([canceled])).toBe(false);
+    expect(await advise([manual, ongoing])).toBe(false);
+    expect(await advise([manual], fixes(merged, fix('49', 'open')))).toBe(false);
+    expect(await advise([manual])).toBe(true);
+  });
+
+  it('prefills the close comment from only the first sentence of the selected merged fix', () => {
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const task = { ...makeTask('fix'), done: true, state: 'completed', title: 'Private task title' };
+    const links = projectDetailTaskLinks(authorizedList([task]), issueUrl, issueRef);
+    const delivery = projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: links.issueEndings, taskReturns: links.returns,
+    });
+
+    expect(delivery).toMatchObject({
+      suggestSourceCompletion: true,
+      sourceCompletionDraft: 'Rounding now handles the final cent.',
+    });
+    const withoutReport = projectDetailTaskLinks(authorizedList([{ ...task, report: '' }]), issueUrl, issueRef);
+    expect(projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: withoutReport.issueEndings, taskReturns: withoutReport.returns,
+    })).toMatchObject({ suggestSourceCompletion: true, sourceCompletionFixUrl: fixUrl });
+  });
+
+  it.each([
+    { report: '端数を修正しました。社内メモ: /home/nora/shop', linked: true, draft: '端数を修正しました。' },
+    { report: '# Internal report\n- /home/nora/shop\n- Session on Nora’s computer', linked: true, draft: undefined },
+    { report: 'The last cent is fixed. Internal note: /home/nora/shop', linked: false, draft: 'The last cent is fixed.' },
+    { report: 'Count is now 2. Internal note: /home/nora/shop', linked: true, draft: 'Count is now 2.' },
+    { report: '“Checks passed.” Internal note: /home/nora/shop', linked: true, draft: '“Checks passed.”' },
+  ])('prefills only a public opening for a merged fix, linked=$linked and $report', ({ report, linked, draft }) => {
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const task = { ...(linked ? makeTask('fix') : acceptedAnswer()), done: true, state: 'completed', report };
+    const links = projectDetailTaskLinks(authorizedList([task]), issueUrl, issueRef);
+    const delivery = projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: links.issueEndings, taskReturns: links.returns,
+    });
+    expect(delivery.sourceCompletionDraft).toBe(draft);
+    if (draft === undefined) expect(delivery.sourceCompletionFixUrl).toBe(fixUrl);
+  });
+
+  it.each([
+    'Fixed the rounding in `checkout.ts`.',
+    'See https://example.com/checkout for the result.',
+    '- Fixed checkout rounding.',
+    '# Checkout rounding.',
+    'Fixed the rounding in the checkout for every supported currency by reconciling the display with what the payment processor recorded.',
+  ])('keeps the returned Task sentence visible while withholding it from the public draft: %s', firstSentence => {
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const report = `${firstSentence}\n\nInternal note.`;
+    const links = projectDetailTaskLinks(authorizedList([{
+      ...makeTask('fix'), done: true, state: 'completed', report,
+    }]), issueUrl, issueRef);
+    const delivery = projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: links.issueEndings, taskReturns: links.returns,
+    });
+    expect(delivery.sourceCompletionDraft).toBeUndefined();
+    expect(delivery.sourceCompletionFixUrl).toBe(fixUrl);
+    expect(delivery.whatCameBack?.firstSentence).toBe(firstSentence);
+  });
+
+  it('keeps the entire standalone answer as the close comment', () => {
+    const report = 'Rounding can be enabled now. The setting is under Payments.';
+    const links = projectDetailTaskLinks(authorizedList([{ ...acceptedAnswer(), report }]), issueUrl, issueRef);
+    expect(projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(), issueEndings: links.issueEndings, taskReturns: links.returns,
+    })).toMatchObject({ suggestSourceCompletion: true, sourceCompletionDraft: report });
+  });
+
+  it('ignores canceled Tasks and requires at least one completed Task', () => {
+    const canceled = { ...acceptedAnswer(), id: 'canceled', state: 'canceled', done: false, about: issueRef, links: [] };
+    expect(completionWith([acceptedAnswer(), canceled])).toBe(true);
+    expect(completionWith([canceled])).toBe(false);
+  });
 
   it('joins the displayed fix to its returned Task without displaying the Task write version', () => {
     const expected = {
@@ -297,6 +493,7 @@ describe('the issue fix’s admitted Task return', () => {
   it('uses the same head and ambiguity rules on the pull request page', () => {
     const snapshot = testkitSnapshot({ reviewRevision: { baseSha: 'c'.repeat(40), headSha, nativeRevision: headSha } });
     const current = {
+      task: { ownerAccountId: 'owner', taskId: 'task' },
       pullRequest: { url: fixUrl, headSha }, sessionId: 'returner', at: 140,
       report: 'Rounding now handles the final cent. I checked the payment flow.',
     };

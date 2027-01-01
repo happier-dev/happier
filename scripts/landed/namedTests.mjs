@@ -19,7 +19,7 @@ export function notRun({ names, pattern, files, setups = () => [] }) {
   const lines = [];
   for (const name of names.filter(name => /\.(?:test|spec)\.[cm]?[jt]sx?(?::\d+)?$/u.test(name))) {
     const path = name.replace(/^(?:\.\/)+|:\d+$/gu, '');
-    const found = files.filter(file => file.path.includes(path));
+    const found = files.filter(file => `/${file.path}`.endsWith(`/${path}`));
     const others = path.includes('.integration.') ? setups() : [];
     if (!found.length) lines.push(`${name}: this configuration leaves it out${others.length ? `; name another one: --config ${others.join(' or --config ')}` : ''}`);
     else if (!pattern && found.every(({ failed, states }) => !failed && noneRan(states))) lines.push(`${name}: every test in it is skipped`);

@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendIsolation } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type {
@@ -50,6 +51,8 @@ import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransp
  * rebuilding the profile.
  */
 export type NativeAgentSessionRunToolBindingRequest = Readonly<{
+    retainStartedSession?: (started: Readonly<{ sessionId: string; initialInputLocalId?: string }>,
+        witness: AgentInvocationTurnAdmissionWitness) => Promise<void>;
     actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
     mcpPermissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'>;
     /** Account of the person whose admitted start created this Run; absent when the Run has no recorded requester. */
@@ -116,6 +119,7 @@ export type NativeAgentSessionRunTranscriptTarget = Pick<ApiSessionClient,
  * controller occurrence registry and the Run's sidechain identity.
  */
 export type ExecutionRunHostRunScopeBinding = Readonly<{
+    retainStartedSession?: NativeAgentSessionRunToolBindingRequest['retainStartedSession'];
     actionInvocation?: NativeAgentSessionRunToolBindingRequest['actionInvocation'];
     requesterAccountId?: string;
     runId: string;
@@ -151,10 +155,15 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'updateAgentState'
         | 'enqueueAgentMessageCommitted'
     > & Partial<Pick<ApiSessionClient,
+        | 'ownAccountId'
         | 'getProjectKey'
         | 'getServerBinding'
+        | 'getStoredContentEncryptionContext'
+        | 'getMachineAdmissionTransport'
+        | 'getServerFeaturesSnapshot'
         | 'getProjectKey'
         | 'readCurrentManagedDefaults'
+        | 'readAdmittedUsageLimitRecoveryPreference'
         | 'publishUsageObservation'
         | 'hasOwnerMetadataAuthority'
         | 'publishRunHelperActivity'
@@ -164,12 +173,16 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'enqueueSessionEventCommitted'
         | 'enqueueSessionUserMessage'
         | 'enqueueSessionUserMessageWithDisposition'
+        | 'checkWorkflowReturnAcceptance'
         | 'bindExecutionRunPendingInput'
         | 'subscribeExecutionRunPendingTarget'
         | 'subscribeToSessionConnectionState'
         | 'subscribeToHomeSaving'
         | 'listExecutionRunPendingDeliveryStatuses'
+        | 'readWhetherPersonStoppedSinceInput'
         | 'blockExecutionRunPendingDelivery'
+        | 'settleStoppedExecutionRunPendingInput'
+        | 'markPendingProviderInputDispatched'
         | 'hasPendingProviderInput'
         | 'repeatUntilHomeAnswers'
         | 'getCommittedUserMessageSeq'
@@ -305,9 +318,13 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
         { ok: true } | { ok: false; error: ProviderErrorV1 }
     >>;
     sanitizeProviderDiagnosticText?: (value: string) => string;
+    /** Host-only read for the installed requester's reviewed checkout at native open. */
+    readReviewProjectInstructions?: (signal: AbortSignal) => Promise<readonly string[]>;
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    nativeUsageLimitWaiting?: false;
     /** The installed Account represented by unnamed owner input. Host-only. */
     runtimeAccountId?: string;
     /** Host-only active-turn authority; never a public backend request field. */

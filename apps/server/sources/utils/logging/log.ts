@@ -146,12 +146,20 @@ export function serializeHttpRequestForLog(request: {
   };
 }
 
+/** What the record reads from a request. Tests outside the Server compile this file without the Server's Fastify types. */
+type LoggedHttpRequest = Pick<import('fastify').FastifyRequest, 'headers'> & Readonly<{
+  authTokenKind?: string;
+  authAuthority?: string;
+  userId?: string;
+  followSourceRoute?: Readonly<Record<string, string | undefined>>;
+}>;
+
 /**
  * Privacy projection for Fastify's existing completion/error response records.
  * Never serialize the reply/request, headers, principal or response payload.
  */
 function serializeHttpResponseForLog(reply: Pick<import('fastify').FastifyReply, 'statusCode'> & {
-  request?: import('fastify').FastifyRequest;
+  request?: LoggedHttpRequest;
 }): Record<string, unknown> {
   const request = reply.request;
   const kind = request?.authTokenKind;

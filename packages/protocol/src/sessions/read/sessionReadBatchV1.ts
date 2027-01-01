@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { exactAnswerPart } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
@@ -143,6 +143,12 @@ export function sessionWorkTimelinePathV1(sessionId: string): string {
 
 export type SessionWorkTimelineLocatorV1 = { sessionId: string; messageId: string; seq: number };
 
+const SESSION_WORK_TIMELINE_MESSAGE_KINDS = ['ask', 'answer', 'report'] as const;
+export type SessionWorkTimelineMessageKindV1 = typeof SESSION_WORK_TIMELINE_MESSAGE_KINDS[number];
+
+const SESSION_WORK_TIMELINE_NOTICES = ['helper_quiet', 'failed_or_stopped'] as const;
+export type SessionWorkTimelineNoticeV1 = typeof SESSION_WORK_TIMELINE_NOTICES[number];
+
 /** A published turn's failure category and time. Only recognized cause codes are exposed. */
 type SessionWorkTimelineRuntimeIssueV1 = {
   source: SessionRuntimeIssueSourceV1;
@@ -170,11 +176,21 @@ export type SessionWorkTimelinePageV1 = {
   }[];
   exchanges: ({ kind: 'withheld'; sessionId: string } | {
     kind: 'delivered'; senderSessionId: string; recipient: SessionWorkTimelineLocatorV1; observedAt: number; returned: boolean;
+    /** A Happier notice about the source Session, whose identity is the subject of the exchange. */
+    notice?: SessionWorkTimelineNoticeV1;
+    messageKind?: SessionWorkTimelineMessageKindV1;
   })[];
+  workflowReturns?: {
+    runId: string;
+    starterSessionId: string;
+    startedAt: number;
+    recipientSessionId: string;
+    observedAt: number;
+  }[];
   personInputs: { locator: SessionWorkTimelineLocatorV1; at: number }[];
 };
 
-export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelinePageV1> = lazyZodSchema(() => {
+export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelinePageV1> = createAnswerReadSchema(lazyZodSchema(() => {
   const timestamp = z.number().check(z.int(), z.nonnegative());
   const locator = z.strictObject({
     sessionId: z.string(),
@@ -211,8 +227,17 @@ export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelineP
         recipient: locator,
         observedAt: timestamp,
         returned: z.boolean(),
+        notice: z.optional(z.enum(SESSION_WORK_TIMELINE_NOTICES)),
+        messageKind: z.optional(z.enum(SESSION_WORK_TIMELINE_MESSAGE_KINDS)),
       }),
     ])),
+    workflowReturns: z.optional(z.array(z.strictObject({
+      runId: z.string(),
+      starterSessionId: z.string(),
+      startedAt: timestamp,
+      recipientSessionId: z.string(),
+      observedAt: timestamp,
+    }))),
     personInputs: z.array(z.strictObject({ locator, at: timestamp })),
   });
-});
+}));

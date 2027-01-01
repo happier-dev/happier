@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import {
     readWorkflowLocatorRepairSearchStepV1,
@@ -16,7 +17,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import * as React from 'react';
 
 import { reviewDeferredActionInPlace } from '@/components/approvals/executeWithInPlaceApprovalReview';
-import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
+import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowRun } from '@/sync/domains/state/storage';
@@ -29,7 +30,7 @@ import { readWorkflowLocatorFindings, type WorkflowLocatorFindings, type Workflo
 
 /** The Agent the search's own Run recorded. */
 export type WorkflowLocatorRepairAgentTarget = NonNullable<WorkflowMaterializedLeafV1['selection']['agentTarget']>;
-type Targets = NonNullable<ReturnType<typeof readWorkflowLocatorRepairSearchStepV1>>['marker']['targets'];
+type Targets = Parameters<typeof readWorkflowLocatorFindings>[0]['targets'];
 /** The search that looked for the open control: its stored question and, once it is over, its stored answer. */
 type OpenedSearch = Readonly<{ targets: Targets; result: WorkflowLocatorRepairResultV1 | null; agentTarget: WorkflowLocatorRepairAgentTarget | null }>;
 type Waiting = Readonly<{ artifactId: string; serverId: string }>;
@@ -73,8 +74,10 @@ export function useWorkflowLocatorRepair(params: Readonly<{
     runId: string | null;
     control: WorkflowMissingControl | null;
     accountLifetime: ServerAccountScopeLifetime | null;
+    /** Reads the failed steps this page doesn't hold yet, and answers with the control as it stands then. */
+    onReadFailedSteps: () => Promise<WorkflowMissingControl | null>;
 }>): WorkflowLocatorRepairController | null {
-    const { accountLifetime, control } = params;
+    const { accountLifetime, control, onReadFailedSteps } = params;
     const runId = control === null || accountLifetime === null ? null : params.runId;
     const identity = runId === null ? null : `${accountLifetime!.scope.serverId}\u0000${accountLifetime!.scope.accountId}\u0000${runId}`;
     const mounted = useMountedRef();
@@ -136,7 +139,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
             if (controller.signal.aborted) return;
             const agentTarget = acceptedContext?.materializedLeaves.find((leaf) => leaf.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1)?.selection.agentTarget
                 ?? read.step.execution?.agentTarget ?? null;
-            setOpened((previous) => new Map(previous).set(wanted, { targets: read.marker.targets, result, agentTarget }));
+            setOpened((previous) => new Map(previous).set(wanted, { targets: [...read.marker.targets, ...(read.marker.refusals ?? [])], result, agentTarget }));
         })().catch((error: unknown) => {
             if (!controller.signal.aborted) report({ during: 'read', error, saved: null });
         });
@@ -180,7 +183,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
 
     /** Waits for a person's yes to exactly this part, which then runs it. False when nothing waits. */
     const settleApproval = React.useCallback(async (value: unknown, lifetime: ServerAccountScopeLifetime): Promise<boolean> => {
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
         if (!approval.success) return false;
         const settled = await reviewDeferredActionInPlace({ result: { ok: true, result: approval.data }, actionId: approval.data.actionId as ActionId,
             lifetime, onPending: ({ artifactId, serverId }) => { if (mounted.current) setWaiting({ artifactId, serverId }); } });
@@ -190,8 +193,9 @@ export function useWorkflowLocatorRepair(params: Readonly<{
     }, [mounted]);
 
     const startSearch = React.useCallback(() => {
-        if (runId === null || occurrences === undefined || next === null) return;
+        if (runId === null || control === null || next === null) return;
         perform('search', async (lifetime) => {
+            const { occurrences } = control.read === 'all' ? control : await onReadFailedSteps() ?? control;
             try {
                 const started = await callWorkflowAction({ actionId: WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, accountLifetime: lifetime,
                     input: { runId, occurrences, ...(latest === undefined ? {} : { previousSearchRunId: latest }) },
@@ -205,7 +209,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
             await refreshWorkflowRunById(next, { accountLifetime: lifetime, fence: lifetime });
             return { state: 'done' };
         });
-    }, [latest, next, occurrences, perform, runId, settleApproval]);
+    }, [control, latest, next, onReadFailedSteps, perform, runId, settleApproval]);
 
     const accept = React.useCallback(() => {
         if (chosen === undefined || findings === null || newRunId === null) return;
@@ -220,7 +224,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
                 const outcomes = [...writes.map((write) => write.outcome), ...(rerun === undefined ? [] : [rerun])];
                 const refused = outcomes.map((outcome) => ActionExecuteFailureSchema.safeParse(outcome)).find((read) => read.success);
                 if (refused?.success) return { state: 'failed', error: failureError(refused.data), saved };
-                const held = outcomes.find((outcome) => ActionApprovalRequestCreatedResultSchema.safeParse(outcome).success);
+                const held = outcomes.find((outcome) => ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome).success);
                 if (held === undefined) {
                     await refreshWorkflowRunById(newRunId, { accountLifetime: lifetime, fence: lifetime });
                     return { state: 'done' };
@@ -237,7 +241,10 @@ export function useWorkflowLocatorRepair(params: Readonly<{
         const complete = held.identity === identity && held.checked === next && !nextExists;
         if (chosen === undefined) return complete && unopened === undefined ? { kind: 'unsearched' } : { kind: 'checking' };
         if (search === null) return { kind: 'checking' };
-        if (!searchOver) return { kind: 'looking', searchRunId: chosen };
+        // Invocation approvals have their own presentation. Use the Run lifecycle here.
+        if (!searchOver && resolveWorkStatusTone({ kind: 'workflow_run', facts: { state: search.state, word: '' } }).bucket !== 'idle') {
+            return { kind: 'looking', searchRunId: chosen };
+        }
         if (search.state !== 'succeeded') return { kind: 'search_stopped', searchRunId: chosen, errorCode: search.errorCode ?? null,
             agentTarget: answer?.agentTarget ?? null, machineId: search.machineId ?? null };
         if (findings === null) return { kind: 'checking' };
@@ -245,6 +252,9 @@ export function useWorkflowLocatorRepair(params: Readonly<{
         if (newRow?.summary) return { kind: 'accepted', run: newRow.summary, findings };
         return newRunChecked === newRunId ? { kind: 'found', searchRunId: chosen, findings } : { kind: 'checking' };
     }, [answer?.agentTarget, chosen, findings, held, identity, newRow?.summary, newRunChecked, newRunId, next, nextExists, search, searchOver, unopened]);
+    // A yes covers the tests it names, so every failed step is here before anybody is asked.
+    const readsMore = state.kind === 'found' && control?.read === 'more';
+    React.useEffect(() => { if (readsMore) void onReadFailedSteps(); }, [onReadFailedSteps, readsMore]);
     const currentProblem = problem !== null && problem.identity === identity ? problem : null;
     // A search that exists by now answers a refusal to start one.
     const shownProblem = currentProblem?.during === 'search' && state.kind !== 'unsearched' && state.kind !== 'nothing' && state.kind !== 'search_stopped'

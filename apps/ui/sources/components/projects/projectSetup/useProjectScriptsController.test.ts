@@ -1,3 +1,5 @@
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -561,7 +563,7 @@ describe('Project Scripts Setup controls', () => {
         const preset = delegated ? createDelegatedManagedPresetFixture({ preset: {
             id: 'preset', homeId, revision: 1, name: 'Team worker', owner: { kind: 'team', teamId: 'team' },
             launch, controller, retention, wakeOnAcceptedMessage: false,
-        }, custodianAccountId: 'company', installationPublicKey: 'BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY', descriptor: {
+        }, custodianAccountId: 'company', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(6)).publicKey, 'base64url'), descriptor: {
             id: 'native', title: 'Compute', icon: 'server', resourceKind: 'VM', schemaVersion: 1,
             launchSchema: { type: 'object', properties: {}, additionalProperties: false },
             resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],

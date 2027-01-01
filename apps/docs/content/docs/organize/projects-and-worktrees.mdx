@@ -179,6 +179,8 @@ To work on a separate controller checkout, pick a mode under
 - **Copy once** includes uncommitted changes and leaves ignored files behind.
   A folder without Git is copied whole.
   The Agent's changes stay in the copy until you choose what to bring back.
+  If the controller already holds your copy of this Project, New Session says so and
+  the Session goes on in it. It isn't refreshed, so it may differ from the source.
 - **Git clone** checks out the repository and branch without the remote
   workspace's local changes.
 - **Keep in sync one way** keeps bringing edits from the remote workspace into
@@ -245,6 +247,13 @@ person's [Default subagents](/extending/subagents#reuse-a-subagents-list-03-deve
 Everyone opens the chosen items with their own access, so share them with the same
 people.
 
+**While agents work** and **How work starts** hold the project's choices for helpers,
+account limits, messages, check-ins, repairs, plans and tasks. An Agent or plugin
+can add a section with its own settings. Each row shows the value that counts and
+where it comes from. Your own choice for the project comes before the shared one,
+and both come before your choice for all projects. A Team can fix a value. See
+[all settings and which choice counts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+
 These choices help fill in the new-session composer. Review them before sending
 and choose a different value where policy allows it. See
 [Team and Group defaults](/accounts/teams#managed-session-preferences-03-development) and
@@ -258,6 +267,14 @@ requirements so you can choose which need secrets or must be present. Existing
 requirements keep their classification, including requirements inherited from
 shared setup. Import into your personal setup draft keeps these declarations
 private; saving that draft does not change the repository or shared publication.
+
+An Agent can ask to add variable names to **Just for you**. Approving the request
+adds the declarations for all your checkouts and preserves your other private
+setup. A name already declared in the reviewed checkout's repository or Shared
+setup keeps its kind and requirement status when copied. A new name defaults
+to an optional secret. You choose the secret separately. If you previously
+cleared the private list, the approval says, “If the Project has other keys,
+they will be used again.”
 
 At launch, the selected checkout's `.env`, `.env.development`, `.env.local` and
 `.env.development.local` supply private defaults in that order. Deliberate

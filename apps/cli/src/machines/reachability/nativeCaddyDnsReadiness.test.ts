@@ -39,7 +39,7 @@ function boundary() {
         } else throw new Error('Unexpected admin operation');
         return { status: 200 };
     };
-    const owner = createNativeCaddyRoutes({ machineId: 'machine', installationId: 'installation', privateKey: new Uint8Array(64), exchange });
+    const owner = createNativeCaddyRoutes({ machineId: 'machine', installationId: 'installation', exchange });
     const fetch = vi.fn<typeof globalThis.fetch>(async (input, options) => {
         const challenge = routes[0] as { match: { host: string[]; path: string[] }[]; handle: { body: string }[] };
         expect(input).toBe(`http://${route.domain.hostname}${challenge.match[0]!.path[0]}`);

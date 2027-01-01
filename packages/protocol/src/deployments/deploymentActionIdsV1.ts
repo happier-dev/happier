@@ -58,6 +58,14 @@ export const DEPLOYMENT_PREPARE_ACTION_ID_V1 = 'deployments.prepare';
 export const DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1 = 'prepare-session';
 export const DEPLOYMENT_DEPLOY_ACTION_ID_V1 = 'deployments.deploy' as const;
 export const DEPLOYMENT_ROLLBACK_ACTION_ID_V1 = 'deployments.rollback';
+export const deploymentHostedEffectActionIdV1 = {
+  deploy: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+  rollback: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+} as const;
+export type DeploymentHostedEffectActionIdV1 = typeof deploymentHostedEffectActionIdV1[keyof typeof deploymentHostedEffectActionIdV1];
+export function isDeploymentHostedEffectActionIdV1(value: string): value is DeploymentHostedEffectActionIdV1 {
+  return value === deploymentHostedEffectActionIdV1.deploy || value === deploymentHostedEffectActionIdV1.rollback;
+}
 export const DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 = 'rollout.recovery';
 export function isDeploymentRolloutActionIdV1(value: string): value is
   typeof DEPLOYMENT_DEPLOY_ACTION_ID_V1 | typeof DEPLOYMENT_ROLLBACK_ACTION_ID_V1 | 'deployments.promote' {
@@ -391,6 +399,10 @@ export const DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1 = 'deployment.version.turn
 export const DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1 = 'deployment.version.setAudience';
 export const DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 = 'deployment.version.list';
 export const DEPLOYMENT_VERSION_ASK_ACTION_ID_V1 = 'deployment.version.ask';
+
+export function isDeploymentVersionWorkflowEffectActionIdV1(actionId: string): boolean {
+    return actionId === DEPLOYMENT_VERSION_START_ACTION_ID_V1 || actionId === DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1;
+}
 
 export const DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1 = [
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,

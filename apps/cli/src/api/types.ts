@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import type { NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationStoredBindingSchema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
@@ -64,7 +65,7 @@ import type {
   SessionOrganizationPlacementV1,
 } from '@happier-dev/protocol'
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationPublicKeySchema, MachineRegistrationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type {
@@ -427,9 +428,9 @@ export type MachineMetadata = z.infer<typeof StoredMachinePublishedMetadataV1Sch
 export const MachineRegistrationIdentitySchema = lazyZodSchema(() => z.object({
   installationId: z.string().check(z.trim(), z.minLength(1)),
   installationPublicKey: MachineInstallationPublicKeySchema,
+  installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
-  installationXWingKeySignature: mini.optional(MachineInstallationXWingKeySignatureV1Schema),
-  installationProof: MachineInstallationProofV1Schema,
+  installationProof: MachineRegistrationProofV1Schema,
   replacesMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   replacementReason: mini.optional(MachineReplacementReasonSchema),
   contentPublicKeyFingerprint: mini.optional(ContentPublicKeyFingerprintSchema),
@@ -467,8 +468,10 @@ export type DaemonState = z.infer<typeof MachinePublishedDaemonStateV1Schema>
 type MachineCommon = {
   id: string,
   installationId?: string | null,
-  /** Home-published installation key (standard base64); a private content pin decides whether to trust it. */
-  installationPublicKey?: string | null,
+  /** Home-published ML-DSA-65 key (base64url); a private content pin decides whether to trust it. */
+  installationMlDsa65PublicKey?: string,
+  /** Home-published recipient key (base64url), named by the same pin. */
+  installationXWingPublicKey?: string,
   active?: boolean,
   activeAt?: number | null,
   revokedAt?: number | null,
@@ -593,6 +596,8 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
    * so consumers (CLI backends) can make timestamped precedence decisions (e.g. permissions).
    */
   createdAt: z.optional(z.number()),
+  /** Home's exact claim timestamp, retained only for returning a collected report. */
+  pendingClaimUpdatedAt: z.optional(z.number()),
   localId: z.optional(z.nullish(z.string())),
   localKey: z.optional(z.string()), // Mobile messages include this
   meta: z.optional(MessageMetaSchema)
@@ -611,6 +616,9 @@ export type ClaimedPendingInputOriginal = Readonly<{
 export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentWriter & Readonly<{
   [claimedPendingInputOriginal]?: ClaimedPendingInputOriginal;
   [quietClaimedFollowReport]?: true;
+  /** Home released this original as part of a prospective collection. */
+  pendingSessionMessageCollection?: true;
+  pendingClaimUpdatedAt?: number;
   pendingTogetherTurnSignal?: AbortSignal;
 }>;
 
@@ -689,7 +697,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>
   & Pick<NonNullable<SessionOwnerMetadataV1['workspace']>, 'branch' | 'projectId' | 'workspaceId'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'replaySeedV1' | 'moveRecapV1'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1' | 'cloudStopAcceptedTurnId' | 'tellLeadWhenQuietAfterMs'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1' | 'cloudStopAcceptedTurnId' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'forkV1'>
   & Pick<SessionSharedMetadataV1, 'projectSourceId'>
   & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1' | 'agentPresentation'> & {
@@ -829,6 +837,8 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   // Lifecycle state management
   lifecycleState?: 'running' | 'archiveRequested' | 'archived' | string,
   lifecycleStateSince?: number,
+  /** Cutoff for work owned by a previous Agent process. */
+  previousOwnWorkEndedAtMs?: number,
   lifecycleStateReason?: SessionLifecycleStateReason,
   archivedBy?: string,
   archiveReason?: string,
@@ -877,7 +887,15 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
 export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_window' | 'turn_settling' | 'user_terminal_draft';
 
 export type AgentState = {
+  waitingSessionPlanOfferV1?: WaitingSessionPlanOfferV1
+  activeTurnPermissionV1?: Readonly<{
+    turnId: string
+    permissionMode: import('@happier-dev/protocol/runtime/permissionIntentV1').AgentPermissionIntentV1
+  }>
+  /** Home's collection deadline for waiting Pending messages, in epoch milliseconds. */
+  collectUntilMs?: number
   workStatus?: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionRuntimeWorkStatusV1 | null
+  heldContextCount?: number
   /** What the Agent says about its work, where its computer has no key to the person's private part. */
   sessionAgentStatusV1?: import('@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1').SessionAgentStatusV1
   currentSessionPresentationV1?: import('@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1').CurrentSessionPresentationStateV1
@@ -945,6 +963,7 @@ export type AgentState = {
           questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1
           questionKind?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionKindV1
           currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1
+          deferred?: true
           /**
            * Optional provider-provided permission suggestions for this request.
            * (e.g. Claude Agent SDK `permission_suggestions`).
@@ -1000,9 +1019,12 @@ export type AgentState = {
         currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         answeredBy?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         structuredAnswersV1?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswersV1,
+        answerConsentOutcome?: import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentOutcomeV1,
         answerDetails?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswerDetailsV1,
         status: 'canceled' | 'denied' | 'approved',
       reason?: string,
+        /** Why a helper's open question closed without an answer. */
+        canceledCause?: 'run_ended' | 'run_turn_stopped',
       mode?: PermissionMode,
         decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort',
         allowedTools?: string[]

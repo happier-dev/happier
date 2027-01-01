@@ -1,5 +1,8 @@
 import type { HappierWorkTimelineItem } from './WorkTimelineView.js';
 
+/** What a line said to another: it asked, answered or reported. A plain message has none. */
+type HappierWorkTimelineMessageKind = 'ask' | 'answer' | 'report';
+
 export type HappierWorkTimelineActor = Readonly<{
     key: string;
     title: string | null;
@@ -10,10 +13,12 @@ export type HappierWorkTimelineActor = Readonly<{
 export type HappierWorkTimelineEnd =
     | Readonly<{ kind: 'ongoing' }>
     | Readonly<{ kind: 'ended'; atMs: number | null }>
-    | Readonly<{ kind: 'returned'; atMs: number | null; recipientKey: string }>;
+    | Readonly<{ kind: 'returned'; atMs: number | null; recipientKey: string; messageKind?: HappierWorkTimelineMessageKind }>;
 
 export type HappierWorkTimelineBranch = HappierWorkTimelineActor & Readonly<{
     starterKey: string | null;
+    /** Who it stands under now. Only where nobody knows its starter, and only to fold it with theirs: it is no claim that they began it. */
+    underKey?: string;
     end: HappierWorkTimelineEnd;
 }>;
 
@@ -21,7 +26,9 @@ type HappierWorkTimelinePoint = Readonly<{ key: string; atMs: number | null }>;
 
 export type HappierWorkTimelineEvent<TOpen> = HappierWorkTimelinePoint & (
     | Readonly<{ kind: 'agent_changed'; branchKey: string; agentId: string; modelId: string | null }>
-    | Readonly<{ kind: 'exchange'; senderKey: string; recipientKey: string; open: TOpen | null }>
+    | Readonly<{ kind: 'exchange'; senderKey: string; recipientKey: string; open: TOpen | null; messageKind?: HappierWorkTimelineMessageKind }>
+    /** What the recipient was told about a line, not by whoever has it: nothing crosses from there. */
+    | Readonly<{ kind: 'notice'; branchKey: string; recipientKey: string; about: 'quiet' | 'stopped' | 'no_result'; open: TOpen | null }>
     | Readonly<{ kind: 'person_step'; branchKey: string; step: 'input' | 'approval' | 'answer' | 'pause' | 'resume' | 'handover' }>
     /** Where a line stood still, and where it was seen going on. */
     | Readonly<{ kind: 'interruption'; branchKey: string; cause: 'stopped' | 'limit' | 'computer' | 'failed' }>
@@ -37,7 +44,8 @@ export type HappierWorkTimelineInput<TOpen> = Readonly<{
     /** Each has a line of its own, also those that began together. */
     separate?: boolean;
     /**
-     * Where more lines than this run beside each other, those with the same starter become one, whenever they began.
+     * Where more lines than this run beside each other, those with the same starter become one, whenever they began;
+     * who has none that is known goes with those of whoever it stands under.
      * `apart` keeps its own line: who failed, waits for a person or stands at a limit is never hidden in one.
      */
     fold?: Readonly<{ columns: number; apart: ReadonlySet<string> }>;
@@ -72,19 +80,21 @@ const minimumGroupSize = 8;
 /** Those that began together, from one starter. With `apart` also those that began at different times, but for these. */
 function groupStarts(branches: readonly HappierWorkTimelineBranch[], apart?: ReadonlySet<string>): HappierWorkTimelineBranch[][] {
     // Whoever began others keeps a line, so theirs have one to leave from.
-    const starters = apart && new Set(branches.map(({ starterKey }) => starterKey));
+    const homeOf = ({ starterKey, underKey }: HappierWorkTimelineBranch) => starterKey ?? (apart && underKey) ?? null;
+    const starters = apart && new Set(branches.map(homeOf));
     const groups: HappierWorkTimelineBranch[][] = [];
     const byStarter = new Map<string, Map<number, HappierWorkTimelineBranch[]>>();
     for (const branch of branches) {
-        const { starterKey, startedAtMs } = branch;
-        if (starterKey === null || startedAtMs === null || apart?.has(branch.key) || starters?.has(branch.key)) {
+        const { startedAtMs } = branch;
+        const homeKey = homeOf(branch);
+        if (homeKey === null || startedAtMs === null || apart?.has(branch.key) || starters?.has(branch.key)) {
             groups.push([branch]);
             continue;
         }
-        let byTime = byStarter.get(starterKey);
+        let byTime = byStarter.get(homeKey);
         if (!byTime) {
             byTime = new Map();
-            byStarter.set(starterKey, byTime);
+            byStarter.set(homeKey, byTime);
         }
         const time = apart ? 0 : startedAtMs;
         const group = byTime.get(time);
@@ -225,7 +235,8 @@ function layOutTimeline<TOpen>(input: HappierWorkTimelineInput<TOpen>, groups: r
             depth: depths.get(first.key) ?? null,
             startRow: rowIndices.get(start)!,
             endRow: finish ? rowIndices.get(finish)! : null,
-            startFromKey: first.starterKey,
+            // One line says who began it only where that holds for all of it.
+            startFromKey: members.every(({ starterKey }) => starterKey === first.starterKey) ? first.starterKey : null,
             returnToKey: end.kind === 'returned' ? end.recipientKey : null,
         });
     }

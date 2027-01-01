@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { prepareSecondOpinionQuestionV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
 import { matchesPendingRequestOccurrence, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
@@ -97,6 +97,12 @@ function discussionFailure(outcome: Exclude<DiscussionClientOutcome<unknown>, { 
     return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: outcome.artifactId } };
 }
 
+/** The Home's own refusal about access to a Session, whole: its code and, when the Home names one, its cause. */
+const accessFailure = (error: SessionAccessApiError): ConsultationFailure => ({
+    ok: false, errorCode: error.code, error: error.code,
+    ...(error.failureCause ? { failureCause: error.failureCause } : {}),
+});
+
 type Dispatch = { route: ConsultationRoute } | { failure: ConsultationFailure; route?: ConsultationRoute };
 
 async function readSessionOwner(scope: ServerAccountScope, sessionId: string): Promise<{ accountId: string } | { failure: ConsultationFailure }> {
@@ -104,8 +110,16 @@ async function readSessionOwner(scope: ServerAccountScope, sessionId: string): P
         const { owner } = await createSessionAccessClient({ scope, sessionId, availability: 'available' }).list();
         return owner;
     } catch (error) {
-        return { failure: failure(error instanceof SessionAccessApiError ? error.code : 'request_failed') };
+        return { failure: error instanceof SessionAccessApiError ? accessFailure(error) : failure('request_failed') };
     }
+}
+
+/** The chats behind the questions, each with the questions it asked: with several, the person reads which is whose. */
+function sourcesWithQuestions(record: ConsultationRecord, draft: ConsultationDraft) {
+    const sessions = new Map(record.occurrences.flatMap(occurrence =>
+        'sessionId' in occurrence ? [[consultationOccurrenceKey(record.scope, occurrence), occurrence.sessionId]] as const : []));
+    const asking = draft.questions.flatMap(item => (item.asked ?? item.lines).map(() => sessions.get(item.key)));
+    return (draft.sources ?? []).map(source => ({ ...source, questions: asking.flatMap((sessionId, index) => sessionId === source.sessionId ? [index] : []) }));
 }
 
 async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): Promise<Dispatch> {
@@ -139,7 +153,7 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
         title: draft.title,
         content: { v: 1, parts: addressed ? [{ t: 'mention', participant: addressed }, ...(adviser.kind === 'person' ? writeAskedRequest({
             questions: draft.questions.flatMap(item => item.asked ?? item.lines.map(question => ({ question, options: [] }))),
-            line: draft.line, picked: draft.picked, sources: draft.sources ?? [],
+            line: draft.line, picked: draft.picked, sources: sourcesWithQuestions(record, draft),
         }, t('askSomebody.sourceLink')) : [{ t: 'text' as const, text: ' ' + text }])]
             : [{ t: 'text', text: draft.title }] },
         ...(borrowedFrom ? { participants: [{ kind: 'account', accountId: borrowedFrom }] }
@@ -163,7 +177,7 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
     if (!sessionId) return { failure: failure('outcome_unknown'), route };
     if (!stillAsking()) return { failure: failure('canceled'), route };
     const { localId, content, replyTarget } = prepareSecondOpinionQuestionV1({
-        discussionId: route.discussionId, sessionId, question: text, questionLocalId: id + ':question', quoteMessageId: route.messageId,
+        discussionId: route.discussionId, sessionIds: [sessionId], question: text, questionLocalId: id + ':question', quoteMessageId: route.messageId,
     });
     const post = await client.post({ discussionId: route.discussionId, localId, content, replyTarget });
     if (post.kind !== 'succeeded') return { failure: discussionFailure(post), route };
@@ -230,10 +244,7 @@ async function shareConsultationSources(
             if (!saveConsultationRecord(withGrant, persisted !== null)) return failure('consultation_storage_unavailable');
             if (!sameConsultationOccurrences(record, current)) return failure('consultation_changed');
         } catch (error) {
-            if (error instanceof SessionAccessApiError) return {
-                ok: false, errorCode: error.code, error: error.code,
-                ...(error.failureCause ? { failureCause: error.failureCause } : {}),
-            };
+            if (error instanceof SessionAccessApiError) return accessFailure(error);
             if (error instanceof SessionAccessApprovalPendingError) return {
                 ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: error.artifactId },
             };
@@ -253,7 +264,7 @@ async function stopRoute(scope: ServerAccountScope, route: ConsultationRoute | n
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const result = await stopSessionSideQuestion({ scope, sessionId: route.sessionId }, route, createDefaultActionExecutor());
         if (!result.ok) return result;
-        return ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success ? failure('approval_required') : null;
+        return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success ? failure('approval_required') : null;
     } catch {
         return failure('outcome_unknown');
     }

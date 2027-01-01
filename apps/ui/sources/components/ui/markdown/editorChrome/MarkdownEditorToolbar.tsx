@@ -44,6 +44,8 @@ export type MarkdownEditorToolbarProps = Readonly<{
     /** Panel only: pinned keys before and after the chips (the phone key row's hide-keyboard and Save, ED1mp). */
     leading?: React.ReactNode;
     trailing?: React.ReactNode;
+    /** Panel only: the editor's quiet status line at the head of its foot. */
+    status?: React.ReactNode;
     testID?: string;
 }>;
 
@@ -97,7 +99,7 @@ function MarkdownEditorToolbarInner(props: MarkdownEditorToolbarProps): React.Re
     };
 
     return (
-        <EditorAccessoryBar testID={testID} variant={variant}
+        <EditorAccessoryBar testID={testID} variant={variant} status={variant === 'panel' ? props.status : undefined}
             leading={variant === 'panel' ? props.leading : undefined} trailing={variant === 'panel' ? props.trailing : undefined}>
             {chipSpecs.map(renderChip)}
 

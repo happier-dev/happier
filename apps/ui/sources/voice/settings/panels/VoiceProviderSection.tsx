@@ -14,6 +14,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { Platform } from 'react-native';
 
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -124,7 +125,12 @@ import { type projectLocalConversationReadinessFacts } from '@/voice/settings/pr
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
-import { projectVoiceConversationAgentSelection, projectVoiceConversationReadiness } from '@/voice/settings/projectVoiceConversationReadiness';
+import {
+  projectVoiceConversationAgentSelection, projectVoiceConversationReadiness,
+  projectVoiceProviderConnectionSettings, readVoiceProviderConnectionSelection,
+} from '@/voice/settings/projectVoiceConversationReadiness';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import {
   projectVoiceProviderAgentRealtimePassiveSetup,
   readVoiceProviderConnectedServicesBinding,
@@ -300,6 +306,8 @@ type VoiceReadinessSelectionRow = {
 type ConversationDeclaration = Extract<VoiceProviderContribution, { kind: 'conversation' }>;
 
 /** Read-only projection until a returned user operation is invoked; the gallery and hub share it. */
+const selectVoiceProviderCatalog = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? null;
+
 export function useVoiceConversationsReadinessModel(props: {
   voice: VoiceSettings;
   /** `before` is the Voice settings `next` was made from (see useVoiceSettingsMutable). */
@@ -532,6 +540,18 @@ export function useVoiceConversationsReadinessModel(props: {
   const selectedProviderConfig = selectedProviderDescriptor
     ? readVoiceProviderSettingsConfig(voice, selectedProviderDescriptor.providerId)
     : null;
+  const selectedProviderEntry = selectedProviderDescriptor?.entry ?? null;
+  const providerConnection = React.useMemo(
+    () => readVoiceProviderConnectionSelection(selectedProviderEntry, selectedProviderConfig),
+    [selectedProviderEntry, selectedProviderConfig],
+  );
+  const providerCatalog = useProviderCatalogSelection(
+    selectVoiceProviderCatalog, providerConnection ? settingsScope : null, { enabled: providerConnection !== null },
+  );
+  const providerConnectionSettings = React.useMemo(
+    () => projectVoiceProviderConnectionSettings(providerConnection, providerCatalog),
+    [providerConnection, providerCatalog],
+  );
   const selectedPassiveConnectedServicesBinding = selectedProviderDescriptor
     ? readVoiceProviderConnectedServicesBinding({
         providerSettings: selectedProviderDescriptor.entry.providerSettings ?? null,
@@ -609,7 +629,7 @@ export function useVoiceConversationsReadinessModel(props: {
     resolveSavedSecret: savedSecretReferences.resolve,
     resolveConnectedAccountEligibility,
     connectedServices: { accountProfileConnectedServicesV2: accountProfile.connectedServicesV2 ?? [], labelsByKey, accountGroupsEnabled },
-    runtimeCapabilityResult, passiveRealtimeSetupResult, selectionRows };
+    runtimeCapabilityResult, passiveRealtimeSetupResult, providerConnectionSettings, selectionRows };
   // Reconcile the model's structural facts once, before projecting all provider rows.
   // Registry entries and credential resolver functions remain identity-bound inputs.
   const previousReadinessInputs = React.useRef<typeof nextReadinessInputs | undefined>(undefined);
@@ -1249,8 +1269,9 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   }, [visibleRows, rowModes, serviceTiles, selectedUnavailableProvider, currentMode]);
   // Happier Voice and Your own stack are choosable when one of their rows is, as the readiness model decides it;
   // otherwise the first row's own reason says why (the server's Happier billing switch reads as such).
+  const { onRecoveryAction } = props;
   const modeAvailability = React.useMemo(() => {
-    const availability: Partial<Record<'hosted' | 'local', Readonly<{ selectable: boolean; reason?: string }>>> = {};
+    const availability: Partial<Record<'hosted' | 'local', Readonly<{ selectable: boolean; reason?: string; action?: React.ReactNode }>>> = {};
     for (const mode of ['hosted', 'local'] as const) {
       const modeRows = visibleRows.filter((row) => rowMode(row) === mode);
       if (modeRows.length === 0) continue;
@@ -1258,10 +1279,18 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
       availability[mode] = modeRows.some((row) => row.selectable || row.selected) ? { selectable: true } : {
         selectable: false,
         reason: blocked.need ?? translateVoiceReadiness(blocked.readiness.reasonKey, { service: tLoose(blocked.titleKey) }),
+        // A mode that waits for another computer leads to where that computer is chosen.
+        ...(blocked.readiness.recoveryAction === 'select_execution_machine' && onRecoveryAction ? { action: <RoundButton
+          testID={`settings.voice.mode.${mode}.machine-recovery`}
+          size="small"
+          display="secondary"
+          title={t('voice.readiness.actions.select_execution_machine')}
+          onPress={() => onRecoveryAction(blocked.readiness.recoveryAction, blocked.readiness.role)}
+        /> } : {}),
       };
     }
     return availability;
-  }, [visibleRows, rowModes]);
+  }, [visibleRows, rowModes, onRecoveryAction]);
   const externalDetail = (
     <ExternalVoiceServiceField
       services={externalProviders.map((provider) => provider.choice)}

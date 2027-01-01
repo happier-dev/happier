@@ -1,9 +1,10 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -24,7 +25,7 @@ const holder = tweetnacl.box.keyPair();
 const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot } };
 const teamGrant = { sessionId: 'shared-session', subject: { kind: 'team', teamId: 'team-1' }, accessLevel: 'view', canApprovePermissions: false };
 const directGrant = { sessionId: 'shared-session', subject: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view', canApprovePermissions: false };
-const recipient = { content: tweetnacl.box.keyPair(), signing: tweetnacl.sign.keyPair() };
+const recipientSigning = tweetnacl.sign.keyPair();
 /** Another resource's key (a Saved Secret, Workflow or Machine) the Home can name as this Session's. */
 const foreignResourceKey = new Uint8Array(32).fill(0x5a);
 const unrelatedCiphertext = encodeBase64(encrypt(new Uint8Array(32).fill(1), 'dataKey', { v: 1 }));
@@ -67,11 +68,7 @@ function serveSession(overrides: Readonly<{
     return { status: 404, data: {} };
   });
   vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {
-    kind: 'legacy', recipientAccountId: 'recipient', recipientEd25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
-    contentPublicKey: encodeBase64(recipient.content.publicKey),
-    contentPublicKeySig: encodeBase64(signAccountContentKeyBindingV1({
-      accountSigningSecretKey: recipient.signing.secretKey, contentPublicKey: recipient.content.publicKey,
-    })),
+    kind: 'unavailable', recipientAccountId: 'recipient', reason: 'encryption_setup_required',
   } });
   return vi.spyOn(axios, 'patch').mockImplementation(async () => ({
     status: overrides.patchStatus ?? 200,
@@ -89,21 +86,27 @@ const openedStatement = (patch: ReturnType<typeof serveSession>) => {
   const body = patch.mock.calls.at(-1)![1] as Readonly<{ sharedMetadata: Readonly<{ ciphertext: string }> }>;
   return (decrypt(sessionKey, 'dataKey', decodeBase64(body.sharedMetadata.ciphertext)) as { teamShareStatementV1?: unknown }).teamShareStatementV1;
 };
-const openedByRecipient = (input: unknown) => {
-  const envelope = (input as { accountEnvelopeInput?: { encryptedDataKey: string } }).accountEnvelopeInput;
-  return envelope ? openEncryptedDataKeyEnvelopeV1({
-    envelope: decodeBase64(envelope.encryptedDataKey), recipientSecretKeyOrSeed: recipient.content.secretKey }) : null;
-};
 
 describe('materializeSessionAccessGrantEnvelope direct grant key binding', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it('names the person in the Session\'s share statement, then seals its key to them', async () => {
+    const accountSecret = new Uint8Array(32).fill(52);
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: homeIdentity, accountId: 'recipient', accountSecret });
+    const recipientKey = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(accountSecret)));
     const patch = serveSession();
+    vi.mocked(axios.post).mockResolvedValue({ status: 200, data: {
+      kind: 'other', recipientAccountId: 'recipient',
+      recipientEd25519Pk: recipient.recipientEd25519Pk, pqEnrollment: recipient.signedXWingRecipient,
+    } });
     const result = await materializeDirectGrant();
     expect(openedStatement(patch)).toEqual({ v: 1, teamIds: [], accountIds: ['recipient'] });
     expect(result.retainedEnvelopeFallback).toBe(false);
-    expect(openedByRecipient(result.input)).toEqual(sessionKey);
+    const envelope = result.input.accountEnvelopeInput;
+    if (!envelope) throw new Error('Expected the direct recipient envelope');
+    expect(openEncryptedDataKeyEnvelopeV1({
+      envelope: decodeBase64(envelope.encryptedDataKey), recipient: recipientKey, kem: await loadXWingDraft11(), purpose: 'session',
+    })).toEqual(sessionKey);
   });
 
   it.each(['owner', 'manager', 'foreign Home', 'legacy owner'] as const)('uses the exact rotated recipient proof for a grant from %s', async role => {
@@ -121,7 +124,7 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
     const signingSeed = new Uint8Array(32).fill(64);
     const binding = {
       v: 2 as const, homeId: role === 'foreign Home' ? 'srv_foreign_home' : homeIdentity, accountId: 'recipient',
-      ed25519Pk: encodeBase64(recipient.signing.publicKey, 'base64url'),
+      ed25519Pk: encodeBase64(recipientSigning.publicKey, 'base64url'),
       mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
       xWingDraft11Pk: encodeBase64(rotated.publicKey, 'base64url'),
       previousBindingDigest: encodeBase64(new Uint8Array(32).fill(65), 'base64url'),
@@ -144,7 +147,6 @@ describe('materializeSessionAccessGrantEnvelope direct grant key binding', () =>
       return;
     }
     const result = await grant;
-    expect(openedByRecipient(result.input)).toBeNull();
     expect(post).toHaveBeenCalledWith(`${homeUrl}/v2/sessions/access-grants/list`, {
       sessionId: 'shared-session', recipientAccountId: 'recipient', prepareRecipientEnvelope: true,
     }, expect.any(Object));

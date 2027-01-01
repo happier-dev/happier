@@ -1369,15 +1369,6 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     });
                 },
                 async admitSessionInput(params) {
-                    if (
-                        params.sessionId !== expectedAuthority.sessionId
-                        || params.request.sessionId !== expectedAuthority.sessionId
-                    ) {
-                        return {
-                            status: 'rejected',
-                            code: 'session_input_source_authority_mismatch',
-                        };
-                    }
                     return await admitCurrentRunnerSessionInput({
                         authority: expectedAuthority,
                         requestId: randomUUID(),
@@ -2106,6 +2097,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             ...(options.verifiedPresentPendingInput ? {
                                 fromPendingInput: options.verifiedPresentPendingInput === 'owner' ? true : 'editor',
                             } : {}),
+                            ...(options.usageLimitRecoveryPreference
+                                ? { usageLimitRecoveryPreference: options.usageLimitRecoveryPreference } : {}),
                         },
                     }),
                 });
@@ -2136,12 +2129,14 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             const refusal = response.ok && response.result.kind === 'turn.admission' && response.result.status === 'denied'
                 ? response.result.reason : null;
             if (refusal === DIRECT_SIGN_IN_REFUSED_RESTART) {
-                throw new DOMException('Session runner is handing off this input', 'AbortError');
+                throw Object.assign(new Error('Session runner is handing off this input'), {
+                    name: 'AbortError',
+                    code: DIRECT_SIGN_IN_REFUSED_RESTART,
+                });
             }
             if (refusal === 'access_removed' && response.ok && response.result.kind === 'turn.admission'
                 && response.result.status === 'denied' && response.result.credentialScope) {
-                const { details, failureCause } = createDirectCredentialWithdrawalError(response.result.credentialScope);
-                throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), { details, failureCause });
+                throw createDirectCredentialWithdrawalError(response.result.credentialScope);
             }
             const canRecover = refusal === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT
                 || refusal === TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING;

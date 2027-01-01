@@ -11,6 +11,7 @@ import {
   realpath,
   rename,
   rm,
+  rmdir,
   stat,
   utimes,
   writeFile,
@@ -19,8 +20,10 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fixNodePtyPackageSpawnHelperPermissions } from '../../nodePtySpawnHelperPermissions.cjs';
 import { PLUGIN_UI_DIST_DIRECTORY, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD } from '../../packageBuildOutputTargets.mjs';
 import { projectDuplicateRuntimePackages } from './projectDuplicateRuntimePackages.js';
+import { readDependencyPackages, selectAuthorDeclarations, selectUnreadDependencyFiles } from './selectUnreadDependencyFiles.js';
 import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyRuntimeExecutableName, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
 import type { BinaryTarget } from './targets.js';
+import { archiveAuthorDeclarations } from '../workspaces/authorDeclarationArchive.js';
 import { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
 import { BUNDLED_PLUGIN_MANIFEST_RELATIVE_PATH, readBundledPluginPackageResourceRelativePaths } from '../../bundledPluginResources.mjs';
@@ -257,11 +260,36 @@ async function projectBundledPluginPackage(packageRoot: string): Promise<string 
   }
 }
 
+/** Unread files go; the declarations for plugin authors become one file. */
+async function projectDependencyFiles(payloadDir: string): Promise<void> {
+  const nodeModules = join(payloadDir, 'node_modules');
+  if (!existsSync(nodeModules)) return;
+  const files = (await readdir(nodeModules, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(payloadDir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+    .sort();
+  const read = (path: string) => readFile(join(payloadDir, path), 'utf8');
+  const packages = await readDependencyPackages(files, read);
+  const unread = await selectUnreadDependencyFiles(packages, read);
+  for (const path of unread) await rm(join(payloadDir, path));
+  const unreadSet = new Set(unread);
+  const declarations = selectAuthorDeclarations(packages).map(({ root, files: own, ...entry }) => ({
+    ...entry, root, files: own.filter((file) => !unreadSet.has(`${root}/${file}`)),
+  }));
+  await archiveAuthorDeclarations(nodeModules, declarations.map(({ root, ...entry }) => ({ ...entry, dir: join(payloadDir, root) })));
+  const folders = new Set<string>();
+  for (const path of [...unread, ...declarations.flatMap(({ root, files: own }) => own.map((file) => `${root}/${file}`))]) {
+    for (let folder = dirname(path); basename(folder) !== 'node_modules'; folder = dirname(folder)) folders.add(folder);
+  }
+  for (const folder of [...folders].sort((left, right) => right.length - left.length)) {
+    await rmdir(join(payloadDir, folder)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+    });
+  }
+}
+
 /** The one choice of what an installed CLI carries, for our installer and for the npm package. */
-export async function projectRuntimePackageContents(
-  payloadDir: string,
-  options: Readonly<{ pruneDependencyDeclarations?: boolean }> = {},
-): Promise<void> {
+export async function projectRuntimePackageContents(payloadDir: string): Promise<void> {
   await projectDuplicateRuntimePackages(payloadDir);
   const internalPackages = join(payloadDir, 'node_modules', '@happier-dev');
   const accountResourceRecords = new Set<string>();
@@ -290,14 +318,14 @@ export async function projectRuntimePackageContents(
 
     const cliBuild = segments[0] === 'package-dist';
     const dependencies = segments[0] === 'node_modules';
-    // Installed runtimes use the emitted code. Keep the declarations used by SDK/plugin authors.
+    // Installed runtimes use the emitted code.
     if (entry.name.endsWith('.map')
       || ((cliBuild || dependencies) && entry.name.endsWith('.tsbuildinfo'))
-      || ((cliBuild || (dependencies && options.pruneDependencyDeclarations)) && /\.d\.[cm]?ts$/.test(entry.name))
-      || (cliBuild && entry.name.endsWith('.cjs'))) {
+      || (cliBuild && /(?:\.d\.[cm]?ts|\.cjs)$/.test(entry.name))) {
       await rm(file);
     }
   }
+  await projectDependencyFiles(payloadDir);
 }
 
 async function removePackageManagerBinDirectories(directory: string): Promise<void> {
@@ -649,7 +677,7 @@ async function projectPublicSdkGovernanceFiles(payloadDir: string): Promise<void
 export async function finalizeRuntimeArtifactPayload(
   payloadDir: string,
   target?: BinaryTarget,
-  options: Readonly<{ pruneDependencyDeclarations?: boolean; omitSharpMusl?: boolean }> = {},
+  options: Readonly<{ omitSharpMusl?: boolean }> = {},
 ): Promise<void> {
   const payloadStats = await lstat(payloadDir);
   if (!payloadStats.isDirectory() || payloadStats.isSymbolicLink()) {
@@ -680,7 +708,7 @@ export async function finalizeRuntimeArtifactPayload(
     throw new Error('[component-artifacts] runtime payload finalization left linked entries behind');
   }
   if (target) {
-    await projectRuntimePackageContents(payloadDir, options);
+    await projectRuntimePackageContents(payloadDir);
     const nodeModulesDirectory = join(payloadDir, 'node_modules');
     const sharpPackages = resolveSharpTargetOptionalPackageNames(target, options.omitSharpMusl === true);
     await projectNativePackages(nodeModulesDirectory, target, nodeModulesDirectory, sharpPackages);

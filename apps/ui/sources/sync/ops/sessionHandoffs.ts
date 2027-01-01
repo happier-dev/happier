@@ -1,10 +1,11 @@
+import { SessionHandoffStatusAnswerSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ActionOperationAcceptedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, SessionHandoffStatusSchema, type SessionHandoffStartResponse, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { SessionHandoffStartResponseSchema, SessionHandoffActionResultV1Schema, type SessionHandoffStartResponse, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { HandoffTargetReplacementPreflightResultV1Schema, SessionHandoffWorkspaceEndpointsHandbackV1Schema, type HandoffWorkspaceActionV1, type SessionHandoffWorkspaceEndpointsSettledV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import type { SessionHandoffStorageMode } from '@happier-dev/protocol/sessions/control/handoff/handoffTypes';
@@ -81,7 +82,7 @@ function readError(raw: unknown): HandoffErrorResult | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const record = raw as Record<string, unknown>;
     if (!(raw instanceof Error && readRpcErrorCode(raw)) && record.ok !== false && typeof record.error !== 'string') return null;
-    const status = SessionHandoffStatusSchema.safeParse(record.status);
+    const status = SessionHandoffStatusAnswerSchema.safeParse(record.status);
     const handoffId = normalizeId(record.handoffId) || (status.success ? status.data.handoffId : '');
     const errorCode = (raw instanceof Error ? readRpcErrorCode(raw) : null) || normalizeId(record.errorCode)
         || normalizeId(record.code)
@@ -329,7 +330,7 @@ export async function startSessionHandoff(options: StartSessionHandoffOptions): 
     const accepted = ActionOperationAcceptedResultSchema.safeParse(raw);
     if (accepted.success) return { ok: true, result: accepted.data };
     const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
-    const status = SessionHandoffStatusSchema.safeParse(record?.status);
+    const status = SessionHandoffStatusAnswerSchema.safeParse(record?.status);
     const handoffId = normalizeId(record?.handoffId) || (status.success ? status.data.handoffId : '');
     const terminalResult = SessionHandoffActionResultV1Schema.safeParse({
         handoffId,
@@ -366,7 +367,7 @@ export async function getSessionHandoffStatus(params: Readonly<{ machineId: stri
     try {
         const raw = await machineRpcWithServerScope<unknown, unknown>({ machineId: params.machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, payload: { handoffId: params.handoffId }, serverId: normalizeId(params.serverId) || null });
         const error = readError(raw); if (error) return error;
-        const status = SessionHandoffStatusSchema.safeParse((raw as Record<string, unknown> | null)?.status ?? raw);
+        const status = SessionHandoffStatusAnswerSchema.safeParse((raw as Record<string, unknown> | null)?.status ?? raw);
         return status.success ? { ok: true, status: status.data } : { ok: false, errorCode: 'UNEXPECTED', errorMessage: 'Unsupported session handoff status from daemon' };
     } catch (error) { return readError(error) ?? { ok: false, errorCode: 'UNEXPECTED', errorMessage: error instanceof Error ? error.message : 'Failed to read session handoff status' }; }
 }
@@ -375,7 +376,7 @@ export async function cancelSessionHandoff(params: Readonly<{ machineId: string;
     try {
         const raw = await machineRpcWithServerScope<unknown, unknown>({ machineId: params.machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3, payload: { handoffId: params.handoffId, reason: params.reason ?? 'user_cancelled' }, serverId: normalizeId(params.serverId) || null });
         const error = readError(raw); if (error) return error;
-        const status = SessionHandoffStatusSchema.safeParse((raw as Record<string, unknown> | null)?.status);
+        const status = SessionHandoffStatusAnswerSchema.safeParse((raw as Record<string, unknown> | null)?.status);
         return { ok: true, ...(status.success ? { status: status.data } : {}) };
     } catch (error) { return readError(error) ?? { ok: false, errorCode: 'UNEXPECTED', errorMessage: error instanceof Error ? error.message : 'Failed to cancel session handoff' }; }
 }

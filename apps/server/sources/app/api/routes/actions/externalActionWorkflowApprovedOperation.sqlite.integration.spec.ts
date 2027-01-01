@@ -1,17 +1,20 @@
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { isJsonObject, normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionRequestEnvelopeSchema, ExternalActionHttpErrorSchema,
     createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1,
     type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -625,7 +628,7 @@ it('admits installed Workflow deployment provenance at current placement without
     await db.deploymentTargetLink.update({ where: { id: linked.targetLinkId }, data: { detachedAt: null } });
     const seed = process.env.HANDY_MASTER_SECRET;
     if (!seed) throw new Error('test_auth_seed_unavailable');
-    const legacy = await createPersistentTokenGenerator({ service: 'handy', seed });
+    const legacy = await createReleasedTokenGenerator({ service: 'handy', seed });
     const legacyToken = await legacy.new({ user: server.accountId });
     let deliveries = 0;
     server.setReceiver(receiver.id, async () => {
@@ -891,7 +894,7 @@ it('admits same-Account accepted Run placement without deciding receiver consent
     if (!seed) throw new Error('test_auth_seed_unavailable');
     // The real legacy issuer's service/shape, accepted by the existing Home verifier.
     // This generated fixture contains neither a provenance marker nor an epoch.
-    const legacyIssuer = await createPersistentTokenGenerator({ service: 'handy', seed });
+    const legacyIssuer = await createReleasedTokenGenerator({ service: 'handy', seed });
     const legacyToken = await legacyIssuer.new({ user: server.accountId });
     expect((await fetch(`${server.baseUrl}/v1/account/encryption`, { headers: { authorization: `Bearer ${legacyToken}` } })).status).toBe(200);
     let deliveries = 0;

@@ -5,6 +5,9 @@ export type MessageQueueBatch<Mode, Message> = {
   mode: Mode;
   isolate: boolean;
   hash: string;
+  returnCollectedInputs?: (keep: (message: Message) => boolean) => void;
+  discardCollectedInput?: (match: (message: Message) => boolean) => Message | undefined;
+  opener?: Message;
 };
 
 type QueueItem<Mode, Message> = {
@@ -13,9 +16,11 @@ type QueueItem<Mode, Message> = {
   modeHash: string;
   isolate: boolean;
   contextOnly?: true;
+  collectionSuccessor?: QueueItem<Mode, Message>;
 };
 
 type MessageBatcher<Message> = (messages: Message[]) => Message;
+type CollectionChain<Mode, Message> = readonly QueueItem<Mode, Message>[];
 
 function defaultStringBatcher(messages: unknown[]): string {
   if (!messages.every((value) => typeof value === 'string')) {
@@ -36,7 +41,9 @@ export class MessageQueue2<Mode, Message = string> {
   readonly modeHasher: (mode: Mode) => string;
   private readonly batcher: MessageBatcher<Message>;
   private readonly isContextOnly: (message: Message, mode: Mode) => boolean;
-  private readonly withContext: (message: Message, context: Message[]) => Message;
+  private readonly withContext: (message: Message, context: Message[], collected: Message[]) => Message;
+  private readonly preserveOnClear: (message: Message) => boolean;
+  private readonly canRetainCollectionContext: (current: QueueItem<Mode, Message>, next: QueueItem<Mode, Message>, chain: CollectionChain<Mode, Message>) => boolean;
   private lastWaitLogAt = 0;
   private lastAbortLogAt = 0;
   private readonly changeListeners = new Set<(collected?: MessageQueueBatch<Mode, Message>) => void>();
@@ -68,7 +75,9 @@ export class MessageQueue2<Mode, Message = string> {
       batcher?: MessageBatcher<Message>;
       /** Retain information for the next real input; it must not trigger a turn. */
       isContextOnly?: (message: Message, mode: Mode) => boolean;
-      withContext?: (message: Message, context: Message[]) => Message;
+      withContext?: (message: Message, context: Message[], collected: Message[]) => Message;
+      preserveOnClear?: (message: Message) => boolean;
+      canRetainCollectionContext?: (current: QueueItem<Mode, Message>, next: QueueItem<Mode, Message>, chain: CollectionChain<Mode, Message>) => boolean;
     },
   ) {
     this.modeHasher = modeHasher;
@@ -76,6 +85,8 @@ export class MessageQueue2<Mode, Message = string> {
     this.batcher = opts?.batcher ?? (defaultStringBatcher as unknown as MessageBatcher<Message>);
     this.isContextOnly = opts?.isContextOnly ?? (() => false);
     this.withContext = opts?.withContext ?? ((message, context) => this.batcher([...context, message]));
+    this.preserveOnClear = opts?.preserveOnClear ?? (() => false);
+    this.canRetainCollectionContext = opts?.canRetainCollectionContext ?? (() => false);
     logger.debug('[MessageQueue2] Initialized');
   }
 
@@ -85,8 +96,30 @@ export class MessageQueue2<Mode, Message = string> {
 
   *readDispatchableMessages(): IterableIterator<Message> {
     for (const item of this.queue) {
-      if (!item.contextOnly) yield item.message;
+      if (!item.contextOnly && !item.collectionSuccessor) yield item.message;
     }
+  }
+
+  /** A released original can join only its exact, adjacent, compatible opener. */
+  retainCollectionContext(
+    isCurrent: (message: Message) => boolean,
+    isNext: (message: Message) => boolean,
+  ): boolean {
+    const currentIndex = this.queue.findIndex(item => !item.contextOnly && !item.collectionSuccessor);
+    if (currentIndex === -1) return false;
+    const current = this.queue[currentIndex];
+    const next = this.queue[currentIndex + 1];
+    if (!next || next.contextOnly || next.collectionSuccessor
+      || !isCurrent(current.message) || !isNext(next.message)) return false;
+    const chain: QueueItem<Mode, Message>[] = [current];
+    let predecessor = this.queue.find(item => item.collectionSuccessor === current);
+    while (predecessor) {
+      chain.unshift(predecessor);
+      predecessor = this.queue.find(item => item.collectionSuccessor === predecessor);
+    }
+    if (!this.canRetainCollectionContext(current, next, chain)) return false;
+    current.collectionSuccessor = next;
+    return true;
   }
 
   getContextOnlyMessages(): readonly Message[] {
@@ -144,7 +177,7 @@ export class MessageQueue2<Mode, Message = string> {
     }
 
     const modeHash = this.modeHasher(mode);
-    this.queue = this.queue.filter(item => item.contextOnly);
+    this.queue = this.queue.filter(item => item.contextOnly || this.preserveOnClear(item.message));
 
     const contextOnly = this.isContextOnly(message, mode);
     this.queue.push({
@@ -203,7 +236,7 @@ export class MessageQueue2<Mode, Message = string> {
   }
 
   size(): number {
-    return this.queue.reduce((size, item) => size + (item.contextOnly ? 0 : 1), 0);
+    return this.queue.reduce((size, item) => size + (item.contextOnly || item.collectionSuccessor ? 0 : 1), 0);
   }
 
   hasMatching(predicate: (message: Message, mode: Mode) => boolean): boolean {
@@ -212,8 +245,14 @@ export class MessageQueue2<Mode, Message = string> {
 
   discardMatching(predicate: (message: Message, mode: Mode) => boolean): number {
     const before = this.queue.length;
-    this.queue = this.queue.filter((item) => !predicate(item.message, item.mode));
-    if (before !== this.queue.length) this.notifyChanged();
+    const removed = new Set(this.queue.filter(item => predicate(item.message, item.mode)));
+    if (removed.size !== 0) {
+      this.queue = this.queue.filter(item => !removed.has(item));
+      for (const item of this.queue) {
+        if (item.collectionSuccessor && removed.has(item.collectionSuccessor)) delete item.collectionSuccessor;
+      }
+      this.notifyChanged();
+    }
     return before - this.queue.length;
   }
 
@@ -327,17 +366,24 @@ export class MessageQueue2<Mode, Message = string> {
     const context = this.queue.filter(item => item.contextOnly).map(item => item.message);
     // Context selection happens after collection. Keep originals available until
     // the consumer discards the exact identities represented in its final input.
-    const firstItemIndex = this.queue.findIndex(item => !item.contextOnly);
+    let firstItemIndex = this.queue.findIndex(item => !item.contextOnly && !item.collectionSuccessor);
     const firstItem = this.queue[firstItemIndex];
-    const sameModeMessages: Message[] = [];
+    const collected: QueueItem<Mode, Message>[] = [];
+    let collectionStart = firstItemIndex;
+    while (collectionStart > 0
+      && this.queue[collectionStart - 1].collectionSuccessor === this.queue[collectionStart]) collectionStart--;
+    if (collectionStart < firstItemIndex) {
+      collected.push(...this.queue.splice(collectionStart, firstItemIndex - collectionStart));
+      firstItemIndex = collectionStart;
+    }
+    const linkedCount = collected.length;
+    const sameModeMessages = [firstItem.message];
     const mode = firstItem.mode;
     const isolate = firstItem.isolate;
     const targetModeHash = firstItem.modeHash;
 
-    if (firstItem.isolate) {
-      const item = this.queue.splice(firstItemIndex, 1)[0];
-      sameModeMessages.push(item.message);
-    } else {
+    this.queue.splice(firstItemIndex, 1);
+    if (!isolate) {
       let index = firstItemIndex;
       while (index < this.queue.length) {
         const item = this.queue[index];
@@ -345,19 +391,37 @@ export class MessageQueue2<Mode, Message = string> {
           index++;
           continue;
         }
-        if (item.modeHash !== targetModeHash || item.isolate) break;
+        if (item.collectionSuccessor || item.modeHash !== targetModeHash || item.isolate) break;
         this.queue.splice(index, 1);
+        collected.push(item);
         sameModeMessages.push(item.message);
       }
     }
 
     const combined = this.batcher(sameModeMessages);
-    const combinedMessage = context.length === 0 ? combined : this.withContext(combined, context);
-    const batch = {
+    const combinedMessage = context.length === 0 && linkedCount === 0 ? combined
+      : this.withContext(combined, context, collected.slice(0, linkedCount).map(item => item.message));
+    // Both kinds of join retain originals. Only Home-linked predecessors are rendered as context.
+    if (collected.length) collected.splice(linkedCount, 0, firstItem);
+    const batch: MessageQueueBatch<Mode, Message> = {
       message: combinedMessage,
       mode,
       hash: targetModeHash,
       isolate,
+      ...(collected.length ? {
+        opener: firstItem.message,
+        returnCollectedInputs: keep => {
+          const retained = collected.splice(0).filter(item => keep(item.message));
+          if (!retained.length || this.closed) return;
+          for (const item of retained) item.collectionSuccessor = undefined;
+          this.queue.unshift(...retained);
+          this.notifyChanged();
+        },
+        discardCollectedInput: match => {
+          const index = collected.findIndex(item => match(item.message));
+          return index >= 0 ? collected.splice(index, 1)[0].message : undefined;
+        },
+      } : {}),
     };
     this.notifyChanged(batch);
     return batch;

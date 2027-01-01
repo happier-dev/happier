@@ -98,7 +98,7 @@ it.each(['plain', 'e2ee'] as const)('retains the Section root only for its exact
     actionId: 'session.folders.archive', requestId: envelope.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: envelope.target,
   } });
   const execution = { v: 1 as const, authorization, effectActionId: 'session.stop',
-    target: { kind: 'session' as const, sessionId: 'member' }, installationId: 'source-installation', machineSignature: 'a'.repeat(86) };
+    target: { kind: 'session' as const, sessionId: 'member' }, installationId: 'source-installation', machineSignature: 'a'.repeat(4412) };
   const retainedPacket = { method: `worker:${RPC_METHODS.STOP_SESSION}`, requestId: 'reviewed-stop',
     params: { sessionId: 'member' }, externalActionExecution: execution, originalActionEnvelope: envelope };
   for (const changed of [
@@ -169,7 +169,7 @@ it.each(['machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove']
       // Home/signature authority is proved by the real server/CLI suites; this
       // socket boundary exercises the carrier's exact retained-root grammar.
       createExternalActionExecution: () => ({ v: 1, authorization, effectActionId, target: authorization.binding.target,
-        installationId: authorization.binding.installationId, machineSignature: 'a'.repeat(86) }),
+        installationId: authorization.binding.installationId, machineSignature: 'a'.repeat(4412) }),
     });
     for (const refused of [() => invoke({ ...child, homeId: 'foreign' }), () => invoke(child, 'foreign'),
       () => invoke({ ...child, sources: [{ kind: 'direct', setup: { scripts: [{ body: 'echo changed' }] } }] }),
@@ -213,7 +213,7 @@ it.each([
       originalActionEnvelope: envelope,
       createExternalActionExecution: () => ({ v: 1, authorization: { ...authorization,
         binding: { ...authorization.binding, actionId } }, effectActionId, target: authorization.binding.target,
-        installationId: 'worker-installation', machineSignature: 'a'.repeat(86) }),
+        installationId: 'worker-installation', machineSignature: 'a'.repeat(4412) }),
     });
     const before = received.length;
     for (const refused of [() => invoke(RPC_METHODS.BASH), () => invoke(scenario.method, 'machines.command.run'),
@@ -277,7 +277,7 @@ it.each(['plain', 'e2ee'] as const)('retains the Session root for exact reviewed
         authorization: { ...authorization, binding: { ...authorization.binding,
           actionId: changed.actionId ?? authorization.binding.actionId } },
         effectActionId: changed.effectActionId ?? scenario.child.action, target: authorization.binding.target,
-        installationId: changed.installationId ?? 'worker-installation', machineSignature: 'a'.repeat(86),
+        installationId: changed.installationId ?? 'worker-installation', machineSignature: 'a'.repeat(4412),
         ...(changed.omitProof ? {} : { reviewedChild: { ...reviewedChild, role: changed.role ?? reviewedChild.role } }),
       }),
     });
@@ -331,7 +331,7 @@ it.each(['plain', 'e2ee'] as const)('retains the teardown root for its captured 
     // Home/signature authority is covered by the composed admission tests;
     // this real socket boundary verifies retained-root transport and refusal before emission.
     createExternalActionExecution: () => ({ v: 1, authorization, effectActionId, target: authorization.binding.target,
-      installationId: authorization.binding.installationId, deploymentChildRouting: child, machineSignature: 'a'.repeat(86) }),
+      installationId: authorization.binding.installationId, deploymentChildRouting: child, machineSignature: 'a'.repeat(4412) }),
   });
   for (const refused of [() => invoke('foreign'), () => invoke(child.machineId, 'deployments.domains.add')]) {
     const failure = await refused().catch((error: unknown) => error);
@@ -633,6 +633,30 @@ it('preserves the raw callback acknowledgement convention when a long deadline b
   await expect(emitWithAckCancellable({ socket, event: 'rpc-call', payload: {}, timeoutMs: 30 * 24 * 60 * 60_000 }))
     .resolves.toEqual(response);
 });
+it('projects a retained native answer acknowledgement and rejects a conflicting result', async () => {
+  const socket = await setup();
+  server.sockets.sockets.forEach(remote => remote.on('rpc-call', (packet, acknowledge) => {
+    acknowledge({ ok: true, pendingAnswerLocalId: packet.pendingAnswerLocalId, futureField: true,
+      ...(packet.method === 's:ask-conflicting-result' ? { result: null } : {}) });
+  }));
+  const input = { socket, target: { kind: 'session', id: 's' }, params: {}, content: { mode: 'plain' },
+    retainNativeAnswer: true } as const;
+  await expect(callSocketRpc({ ...input, method: 'ask' })).resolves.toEqual({
+    ok: true, pendingAnswerLocalId: expect.any(String),
+  });
+  await expect(callSocketRpc({ ...input, method: 'ask-conflicting-result' }))
+    .rejects.toThrow('Invalid retained answer acknowledgement');
+});
+
+it('accepts additive fields on the empty Home Stop acknowledgement in E2EE mode', async () => {
+  const socket = await setup();
+  server.sockets.sockets.forEach(remote => remote.on('rpc-call', (_packet, acknowledge) => {
+    acknowledge({ ok: true, result: null, futureField: true });
+  }));
+  await expect(callSocketRpc({ socket, target: { kind: 'session', id: 's' }, method: 'abort', params: {},
+    content: cipher() })).resolves.toBeNull();
+});
+
 it('issues prefixed RPC with session-write authority and decodes the ack', async () => {
   const socket = await setup();
   server.sockets.sockets.forEach((remote) => remote.on('rpc-call', (payload, ack) => {

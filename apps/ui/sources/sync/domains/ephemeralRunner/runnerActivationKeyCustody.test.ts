@@ -1,5 +1,5 @@
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import {
     createRunnerActivationKeyCustody,
@@ -41,7 +41,7 @@ describe('creator activation signing-key custody', () => {
         const secret = await readRunnerActivationSigningKey(scope, custody);
         expect(Object.keys(custody).sort()).toEqual(['activationId', 'activationSigningPublicKey', 'keyHandle']);
         expect(JSON.stringify(custody)).not.toContain(secret);
-        const pair = tweetnacl.sign.keyPair.fromSecretKey(decodeBase64(secret, 'base64url'));
+        const pair = runnerActivationKeyFixture(decodeBase64(secret, 'base64url'));
         expect(encodeBase64(pair.publicKey, 'base64url')).toBe(custody.activationSigningPublicKey);
         expect(await readRunnerActivationSigningKey(scope, custody)).toBe(secret);
         // Expo SecureStore's actual key contract applies on native clients too.

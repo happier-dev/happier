@@ -4,7 +4,7 @@ import type {
 } from '../types';
 import { SessionMessageContentSchema, UserMessageSchema } from '../types';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { SessionInputAdmissionReceiptV1Schema, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { sessionInputAdmissionReceiptAnswer, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -107,9 +107,9 @@ export function handleSessionNewMessageUpdate(params: {
     }
 
     const rawInputAdmissionReceipt = params.update.body.message.inputAdmissionReceipt;
-    const inputAdmissionReceipt = rawInputAdmissionReceipt == null
+    const inputAdmissionReceipt = rawInputAdmissionReceipt === undefined
         ? null
-        : SessionInputAdmissionReceiptV1Schema.safeParse(rawInputAdmissionReceipt);
+        : sessionInputAdmissionReceiptAnswer.safeParse(rawInputAdmissionReceipt);
     if (inputAdmissionReceipt !== null && !inputAdmissionReceipt.success) {
         return {
             handled: true,

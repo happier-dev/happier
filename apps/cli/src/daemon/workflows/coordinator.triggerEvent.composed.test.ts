@@ -17,7 +17,7 @@ const setting = { kind: 'input', name: 'configuration', path: ['notSet'] } satis
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
 
 async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whole' | 'optional' | 'configured' | 'configuredWhole' = 'text', nested = false,
-  sendResult: unknown = { status: 'accepted', localId: 'event-message' }) {
+  sendResult: unknown = { status: 'accepted', localId: 'event-message' }, continueOnFailure = false, handlerResult?: unknown) {
   const mention = { kind: MENTION_KIND_V1.workflowInput, ref: 'workflowInput:0', label: 'Pull request title' };
   const token = { ...mention, token: formatInlineReferenceTokenV1(mention) };
   const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'message', actionId: 'session.message.send', input: {
@@ -26,7 +26,14 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
       : { kind: 'text', document: { text: `PR: ${token.token}`, references: [token] }, input: [reference] },
     ...(binding === 'optional' ? { modelOverride: reference } : binding === 'configured' ? { modelOverride: setting } : {}),
   } };
-  const definition = { version: 1, defaults: {}, inputs: [{ name: 'configuration', valueType: 'json', required: false }], blocks: [leaf] } satisfies WorkflowDefinitionV1;
+  const followup = (id: string, message: string): WorkflowActionLeafV1 => ({ ...leaf, id, input: {
+    ...leaf.input, message: { kind: 'literal', value: message },
+  } });
+  const blocks = continueOnFailure ? [
+    { ...leaf, onFailure: { then: 'continue' as const, steps: [followup('recover', 'Failure handler')] } },
+    followup('next', 'Next step'),
+  ] : [leaf];
+  const definition = { version: 1, defaults: {}, inputs: [{ name: 'configuration', valueType: 'json', required: false }], blocks } satisfies WorkflowDefinitionV1;
   const accepted = await materializeWorkflowAcceptedSnapshotV1({
     definition: nested ? { ...definition, blocks: [{ kind: 'workflow', id: 'nested', workflowRef: 'builtin:event-message', input: {} }] } : definition,
     context: { source: { kind: 'inline' }, inputs: { configuration: { other: true } }, machineId: workspace.machineId, executionTarget: { kind: 'session' },
@@ -40,11 +47,11 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
         ? { address: { serverId: 'home', sessionId }, machineId: workspace.machineId } : null,
       readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec('session.message.send'))) },
   });
-  if (!accepted.ok) return { result: { state: 'refused', error: accepted.error }, messages: [], store: createInMemoryWorkflowCoordinatorStore() };
+  if (!accepted.ok) return { result: { state: 'refused', error: accepted.error }, messages: [], store: createInMemoryWorkflowCoordinatorStore(), run: undefined };
   const messages: string[] = [];
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), sessionSendMessage: async request => {
     messages.push(request.message);
-    return sendResult;
+    return messages.length === 1 ? sendResult : handlerResult ?? sendResult;
   } });
   const store = createInMemoryWorkflowCoordinatorStore();
   const coordinator = createWorkflowCoordinator({ store,
@@ -52,8 +59,8 @@ async function runMessage(admission: 'event' | 'manual', binding: 'text' | 'whol
     resolveWorkspace: async () => ({ ok: true, workspace }),
     action: { executor, buildContext: async params => buildWorkflowActionContext(params),
       observeRun: async () => { throw new Error('Message does not observe a Run'); } } });
-  const result = await coordinator.run({ ...accepted.snapshot, runId: `event-${admission}-${binding}` });
-  return { result, messages, store };
+  const run = () => coordinator.run({ ...accepted.snapshot, runId: `event-${admission}-${binding}` });
+  return { result: await run(), messages, store, run };
 }
 
 describe('Event-admitted workflow values through the coordinator', () => {
@@ -95,6 +102,60 @@ describe('Event-admitted workflow values through the coordinator', () => {
     expect(store.list().find(row => row.blockId === 'message')).toMatchObject({ lifecycle: 'failed',
       reason: 'session_input_unauthorized', failureCause, result: refusal });
   });
+  const localId = 'event-message';
+  const refusedStart = { status: 'failed', localId, code: 'resume_failed',
+    admissionResult: { status: 'accepted', localId },
+    errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable',
+      message: 'The requester Session credential custody is unavailable.' } };
+  it('fails a Run when the admitted Message was settled without delivery', async () => {
+    const { result, messages, store } = await runMessage('manual', 'optional', false, refusedStart);
+    expect(result).toMatchObject({ state: 'interrupted', reason: refusedStart.errorDetail.code });
+    expect(store.list().find(row => row.blockId === 'message')).toMatchObject({ lifecycle: 'failed',
+      reason: refusedStart.errorDetail.code, result: refusedStart });
+    expect(messages).toEqual(['Review this pull request']);
+  });
+
+  it.each([
+    { status: 'replied', localId, outcome: { kind: 'answer', text: 'Ready' } },
+    { status: 'accepted', localId },
+    { status: 'accepted', localId, startFailure: refusedStart.errorDetail },
+    { status: 'failed', localId, code: 'session_input_turn_failed' },
+    { status: 'held', localId, code: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.input.machine_drive_reach', errorCode: 'held_by_person', errorClass: 'Error', httpStatus: null } },
+    { status: 'outcomeUnknown', localId, code: 'session_input_pending' },
+    { status: 'outcomeUnknown', localId, code: 'session_input_pending',
+      settlementResult: { status: 'failed', localId, code: 'session_input_turn_failed' } },
+  ])('retains the send receipt and existing completion for $status', async receipt => {
+    const { result, store } = await runMessage('manual', 'optional', false, receipt);
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === 'message')).toMatchObject({ lifecycle: 'completed', result: receipt });
+  });
+
+  it('sends once on an explicit Retry of the failed attempt', async () => {
+    const { result, messages, store, run } = await runMessage(
+      'manual', 'optional', false, refusedStart, false, { status: 'accepted', localId },
+    );
+    expect(result).toMatchObject({ state: 'interrupted', reason: refusedStart.errorDetail.code });
+    await expect(run?.()).resolves.toMatchObject({ state: 'interrupted', reason: refusedStart.errorDetail.code });
+    expect(messages).toEqual(['Review this pull request']);
+    const prior = store.list().find(row => row.blockId === 'message');
+    if (!prior || !run) throw new Error('Expected the failed Message invocation');
+    const retry = await store.admitReplacement({ kind: 'retry', prior, recordId: 'message-retry' });
+    await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
+    expect(store.read(retry.key)).toMatchObject({ lifecycle: 'completed', previousAttemptRecordId: prior.recordId });
+    expect(messages).toEqual(['Review this pull request', 'Review this pull request']);
+  });
+
+  it('takes the failure branch and continues with the next step', async () => {
+    const handled = { status: 'accepted', localId };
+    const { result, messages, store } = await runMessage('manual', 'optional', false, refusedStart, true, handled);
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(store.list().find(row => row.blockId === 'message')).toMatchObject({ lifecycle: 'failed',
+      reason: refusedStart.errorDetail.code, result: refusedStart });
+    expect(messages).toEqual(['Review this pull request', 'Failure handler', 'Next step']);
+  });
+
   it('settles a typed Machine reach Action failure as a failed Run with its rule unchanged', async () => {
     const details = { rule: { kind: 'own_machine' } };
     const { result, store } = await runMessage('manual', 'optional', false,

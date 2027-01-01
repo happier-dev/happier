@@ -1,13 +1,14 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { computeWorkspaceSyncPolicyDigest, DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1 } from '@happier-dev/protocol';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -384,7 +385,7 @@ describe('authorizeMachineRpcRequest', () => {
   });
 
   it('admits retained SOURCE Service Start to the installed payload finalizer before its child review', async () => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const workspace = WorkspaceRefV1Schema.parse({ id: 'destination-workspace', serverId: 'home', machineId: 'worker',
       rootPath: '/worker/project', projectKey: 'project', createdAtMs: 1 });
     const move = ProjectServiceRelocateInputV1Schema.parse({ workspace: { serverId: 'home', refId: 'source-workspace' }, sourceMachineId: 'source',
@@ -421,8 +422,8 @@ describe('authorizeMachineRpcRequest', () => {
     }
   });
   it.each(['deploy', 'catalog create'] as const)('retains exact deployment child currentness for Home verification and RPC dispatch (%s root)', async rootKind => {
-    const keys = tweetnacl.sign.keyPair();
-    const controller = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
+    const controller = installationKeyPairFixture();
     const context = { actorAccountId: 'requester', custodianAccountId: 'company', machineId: 'member',
       installationId: 'member-installation', role: 'use' as const, encryptionMode: 'plain' as const };
     const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.deploy',
@@ -492,7 +493,7 @@ describe('authorizeMachineRpcRequest', () => {
       expectedExecution = { ...workspaceSyncSourceExecution, externalActionExecution: {
         ...workspaceSyncSourceExecution.externalActionExecution, authorization: sealed } };
       const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-        installationId: context.installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+        installationId: context.installationId, createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') });
       const accountHttp = vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
@@ -550,8 +551,8 @@ describe('authorizeMachineRpcRequest', () => {
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentRoot = new Uint8Array(32).fill(42);
-    const controllerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
-    const peerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+    const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(43));
+    const peerKeys = installationKeyPairFixture(new Uint8Array(32).fill(44));
     const encryption = { type: 'dataKey' as const, machineKey, publicKey };
     const signIn = (sub: string, kind: 'account' | 'terminal', authority: 'present_user' | 'account_automation') =>
       `e30.${Buffer.from(JSON.stringify({ sub, provenance: { v: 1, kind, authority } })).toString('base64url')}.signature`;
@@ -612,7 +613,7 @@ describe('authorizeMachineRpcRequest', () => {
     });
     const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId: 'peer-nl3-installation', createdAt: 1,
-      publicKey: Buffer.from(peerKeys.publicKey).toString('base64url'),
+      publicKey: Buffer.from(peerKeys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(peerKeys.secretKey).toString('base64url'),
     });
     const postSpy = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true } });
@@ -813,7 +814,7 @@ describe('authorizeMachineRpcRequest', () => {
     const admission = { actorAccountId: 'requester', custodianAccountId: 'company', machineId: 'controller',
       installationId: 'controller-installation', role: method === RPC_METHODS.BASH ? 'manage' as const : 'use' as const,
       encryptionMode: 'plain' as const };
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const network = vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
       const body = raw as { context: typeof admission; method: string;
         proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
@@ -983,7 +984,7 @@ describe('authorizeMachineRpcRequest', () => {
   it('distinguishes Home response, schema, transport and cancellation failures without logging credentials or payloads', async () => {
     const context = { actorAccountId: 'never-log-actor', custodianAccountId: 'never-log-owner', machineId: 'never-log-machine',
       installationId: 'never-log-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const record = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const network = vi.spyOn(axios, 'post');
     const input = { context, method: `${context.machineId}:${RPC_METHODS.CAPABILITIES_DESCRIBE}`,
@@ -1024,7 +1025,7 @@ describe('authorizeMachineRpcRequest', () => {
   it('admits prepared Machine phases after current Home admission while retaining Session attachment admission', async () => {
     const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
       installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const };
-    const signing = tweetnacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     // Only the Home HTTP boundary is substituted; the signing and admission owners remain real.
     const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true },
       statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
@@ -1098,7 +1099,7 @@ describe('authorizeMachineRpcRequest', () => {
       } };
     const method = `parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
     const params = { v: 1, operationId: 'move-target', serverId: 'home-1', machineId: 'target-child', targetPath: '/child/workspace' };
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     let currentParentInstallation = receiver.installationId;
     const network = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
       const signer = receiver;
@@ -1227,7 +1228,7 @@ describe('authorizeMachineRpcRequest', () => {
       machineId: 'alice-machine', installationId: 'alice-installation',
       role: 'use' as const, encryptionMode: 'e2ee' as const };
     const method = 'alice-machine:spawn-happy-session';
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     // Axios is the Home network boundary; signing and admission remain real.
     const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true },
       statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
@@ -1277,7 +1278,7 @@ describe('authorizeMachineRpcRequest', () => {
           sourceRootPath: '/source/repo', originalActionEnvelope, sourceContext: { machineAdmission, callerAuthority: 'present_user' } },
         // Without destinationMachineId: the source computer asks for itself.
         workspaceSyncSourceReceiver: { machineId: 'source', installationId: 'source-installation', accountId: 'owner' },
-        privateKey: tweetnacl.sign.keyPair().secretKey, daemonToken: 'source-token', serverHttpBaseUrl: 'https://home.invalid' })).toBe(admitted);
+        privateKey: installationKeyPairFixture().secretKey, daemonToken: 'source-token', serverHttpBaseUrl: 'https://home.invalid' })).toBe(admitted);
       expect(network).toHaveBeenCalledTimes(admitted ? 1 : 0);
     } finally { network.mockRestore(); }
   });
@@ -1670,7 +1671,7 @@ describe('authorizeMachineRpcRequest', () => {
         target: openEnvelope.target,
       },
     });
-    const openKey = tweetnacl.sign.keyPair();
+    const openKey = installationKeyPairFixture();
     const openMethod = `source-machine:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const openSourceExec = WorkspaceSyncSourceExecutionV1Schema.parse({
       method: openMethod,
@@ -1750,7 +1751,7 @@ describe('authorizeMachineRpcRequest', () => {
       machine: { id: 'target-machine' },
       callWorkspaceSyncPhysicalMachineRpc: sendSeedRpc,
     }) as ApiMachineClient;
-    const publicKey = Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url');
+    const publicKey = Buffer.from(installationKeyPairFixture().publicKey).toString('base64url');
     async function dialSeedCarrier(input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>): Promise<FiniteTransferMachineTunnel>;
     async function dialSeedCarrier(input: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>): Promise<WorkspaceSyncMachineTunnel>;
     async function dialSeedCarrier(input: WorkspaceSyncMachineTunnelOpenInput): Promise<FiniteTransferMachineTunnel | WorkspaceSyncMachineTunnel> {

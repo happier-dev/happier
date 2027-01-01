@@ -127,7 +127,7 @@ it('delivers public and private authentication completions through CLI, Home and
   if (!contentRoot || !ownMachine.installationXWingPublicKey) throw new Error('Missing encrypted fixture material');
   await db.machine.update({ where: { id: home.machineId }, data: { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({
     contentRoot, randomBytes: length => new Uint8Array(randomBytes(length)), target: { homeId: home.serverId, accountId: home.accountId,
-      machineId: home.machineId, installationId: home.installationId, installationPublicKey: home.keys.publicKey,
+      machineId: home.machineId, installationId: home.installationId, installationMlDsa65PublicKey: home.keys.publicKey,
       installationXWingPublicKey: new Uint8Array(ownMachine.installationXWingPublicKey) } }), 'base64')) } });
   const credentials: StoredCredentials = { token, encryption: home.encryption, credentialProvenance: 'stored_session' };
   const unpublish = publishServerHttpRuntimeOrigin(home.baseUrl, 'https');
@@ -144,7 +144,7 @@ it('delivers public and private authentication completions through CLI, Home and
   await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
     installationId: home.installationId, createdAt: 1,
-    publicKey: Buffer.from(home.keys.publicKey).toString('base64url'), privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
+    publicKey: Buffer.from(home.keys.secretKey.subarray(32)).toString('base64url'), privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
   await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId: home.accountId,
     machineId: home.machineId, key: home.machineEncryptionKey });
   const actionId = 'connectedServices.authentication.beginConnect';

@@ -1,5 +1,5 @@
 import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
-import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 import {
     normalizeAskUserQuestionInput,
@@ -21,7 +21,7 @@ export type QuestionSummary = Readonly<{
 }>;
 
 function readQuickChoiceQuestion(input: ReturnType<typeof normalizeAskUserQuestionInput>): Question | null {
-    if (!input || input.questions.length !== 1 || input.happierDialog !== undefined) return null;
+    if (!input || input.questions.length !== 1 || input.happierDialog !== undefined || input.projectSecret) return null;
     const [question] = input.questions;
     if (question.selection !== 'single' || question.freeform || question.isSecret || question.allowNote) return null;
     if (question.options.length < 1 || question.options.length > 2
@@ -33,17 +33,24 @@ export function readQuickQuestion(request: SessionPendingRequest): Question | nu
     return readQuickChoiceQuestion(normalizeAskUserQuestionInput(request.arguments));
 }
 
+/** Whether the request waits for this person: nobody else, such as their lead, a Bot or a colleague, holds it now. */
+export function isRequestHeldByPerson({ currentHandler }: Pick<SessionPendingRequest, 'currentHandler'>, accountId: string): boolean {
+    return !currentHandler || currentHandler.kind === 'person' && (!currentHandler.accountId || currentHandler.accountId === accountId);
+}
+
 export function isQuestionForPerson(request: SessionPendingRequest, accountId: string): boolean {
     return request.kind === 'user_action' && request.questionV1?.type !== 'blocked'
         && isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })
-        && (!request.currentHandler || request.currentHandler.kind === 'person'
-            && (!request.currentHandler.accountId || request.currentHandler.accountId === accountId));
+        && isRequestHeldByPerson(request, accountId);
 }
 
 export function summarizeQuestion(request: SessionPendingRequest): QuestionSummary {
     const input = normalizeAskUserQuestionInput(request.arguments);
-    const questions = input?.questions ?? [];
     const context = request.questionV1;
+    const semantic = buildAgentRequestSemanticSummary({
+        kind: request.kind, toolName: request.tool, toolInput: request.arguments, questionV1: context,
+    });
+    const questions = input?.questions ?? [];
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: context?.recommendation, questions });
     const state: QuestionSummary['state'] = context?.mode === 'wait'
         ? { kind: 'waiting' }
@@ -55,8 +62,8 @@ export function summarizeQuestion(request: SessionPendingRequest): QuestionSumma
         requestId: request.id,
         ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
         createdAt: request.createdAt,
-        prompt: questions[0]?.question ?? '',
-        questionCount: questions.length,
+        prompt: semantic.firstQuestionText ?? '',
+        questionCount: semantic.questionCount,
         state,
         reason: context?.reason ?? null,
         recommendation,

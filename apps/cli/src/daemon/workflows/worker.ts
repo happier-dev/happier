@@ -1,8 +1,11 @@
+import type { WorkflowCleanupStop } from './workflowCleanupStop';
+import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationRunCause,
 } from '@happier-dev/protocol';
-import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationV3WorkerClaimRequest, AutomationV3WorkerWorkflowAdmission, AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowRunMetricCheckSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -37,9 +40,13 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     causeWorkDepth: claim.run.causeWorkDepth,
     lastSucceededRun: claim.run.lastSucceededRun,
     automationEvidenceEnvelope: claim.run.automationEvidenceEnvelope,
+    ...(claim.run.admittedSelectedSessionId === undefined ? {} : { admittedSelectedSessionId: claim.run.admittedSelectedSessionId }),
     ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
+    ...(claim.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
     ...(claim.run.subject === undefined ? {} : { subject: claim.run.subject }),
+    ...(claim.run.workflowAdmission === undefined ? {} : { workflowAdmission: claim.run.workflowAdmission }),
     automationCause: claim.run.cause,
+    ...(claim.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: claim.run.sharedChartCheckArtifactId } : {}),
     ...(claim.admittedScheduleTimezone === undefined ? {} : { admittedScheduleTimezone: claim.admittedScheduleTimezone }),
     ...(claim.run.invokedByOwner ? { invokedByOwner: true } : {}),
   };
@@ -108,6 +115,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Automation-owned live source and optional session scope, copied from the claim receipt. */
   workflowDefinitionId?: string | null;
   scopeSessionId?: string | null;
+  workflowAdmission?: AutomationV3WorkerWorkflowAdmission;
   /** Closing checkpoint of the newest succeeded occurrence of this scoped trigger. */
   lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
   /** Frozen cause depth from the server claim receipt, never recomputed by the daemon. */
@@ -120,16 +128,21 @@ export type WorkflowClaimForCoordination = Readonly<{
   automationEvidenceEnvelope?: string | null;
   /** Automation origin only: trigger definition envelope carrying per-source defaults. */
   triggerDefinitionEnvelope?: string | null;
+  requiresSealedReportOnly?: true;
+  admittedSelectedSessionId?: string;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
+  sharedChartCheckArtifactId?: string;
   /** Automation origin only: server-owned metric Check now semantics. */
   subject?: WorkflowRunMetricCheckSubjectV1;
   /** Omitted by older Homes. Present null means the admission had no recorded zone. */
   admittedScheduleTimezone?: string | null;
   /** Manual cause only: the Run's owner pressed Run now. The accepted snapshot keeps it. */
   invokedByOwner?: true;
+  cleanupStop?: WorkflowCleanupStop;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */
   registerReviewHoldRefresh?: (refresh: () => Promise<void>) => void;
+  registerRunRevisionSubmission?: (submit: (request: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) => void;
   /** Projects this claim's actual coordinator custody through the incumbent worker map. */
   registerLiveWorkProducer?: (producer: LiveWorkProducerV1) => () => void;
   /** Reserve the incumbent Machine budget. The worker reports a full budget before waiting. */

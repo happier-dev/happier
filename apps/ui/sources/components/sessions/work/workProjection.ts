@@ -1,9 +1,11 @@
 import { isTerminalAgentActivityStatus } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import { readSessionWorkStateGroupV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
+import type { SessionAwarenessOriginV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { isSessionTaskItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import type { SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import type { ExecutionRunError, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { shallow } from 'zustand/shallow';
 import type { SessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
@@ -26,8 +28,10 @@ import { canRequestActionOperationStop } from '@/components/inbox/actionOperatio
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { t } from '@/text';
 import { readWorkItemGroupInput } from './workBoardProjection';
-import { readWorkExecutionRunFailure, readWorkSessionFailure, readWorkWorkflowRunFailure, type WorkFailureCause } from './workFailureCause';
-import { projectWorkPieces, type WorkPieceProjection, type WorkPieceSource } from './workPieces';
+import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { readWorkExecutionRunFailure, readWorkSessionFailure, readWorkSessionWait, readWorkWorkflowRunFailure, readWorkWorkflowRunWait, type WorkFailureCause } from './workFailureCause';
+import { projectFolderPieces, projectWorkPieces, readWorkSessionKey, SESSION_WORK_KEY_PREFIX, type WorkPieceProjection, type WorkPieceSource } from './workPieces';
 import type { WorkStopAddress, WorkStopResource, WorkStopScope } from './selectedWorkStop';
 import type { WorkChangeAddress } from './selectedWorkChanges';
 import type { readAgentSessionStopScope } from '@/agents/backendCatalog/currentAgentCapabilities';
@@ -40,7 +44,7 @@ import type { readAgentSessionStopScope } from '@/agents/backendCatalog/currentA
  * - **Agent activity** (`useSessionAgentActivity`) — background runs, in-session agents and the
  *   workflow runs an agent reported.
  * - **Workflow activity** (`useSessionWorkflowActivity`) — the live progress of in-session workflow runs.
- * - **Managed workflow runs** (`useSessionManagedWorkflowRuns`) — FIN runs this Session started, with the
+ * - **Managed workflow runs** (`useSessionManagedWorkflowRuns`) — Runs whose results report to this Session, with the
  *   server's attention predicate.
  * - **Action operations** — admitted Project commands for this exact Home, Account and Session,
  *   whether or not their output terminal exists yet. A represented workflow keeps its command leaves.
@@ -189,11 +193,20 @@ export type WorkOpenTarget =
     | Readonly<{ kind: 'action_operation'; serverId: string; operationId: string }>
     | Readonly<{ kind: 'agent_activity'; entryId: string; subagentId: string | null; runId: string | null; parentRunId?: string }>;
 
+type WorkResultHandover = Readonly<{
+    recipientSessionId: string;
+    reachable: boolean;
+    machineName?: string | null;
+}>;
+
 export type WorkItem = Readonly<{
+    resultHandover?: WorkResultHandover;
     /** Stable across refreshes; an operation key includes its exact Home as well as operation id. */
     key: string;
     kind: WorkItemKind;
     title: string;
+    /** Nobody gave it a name: its title is its folder or a general word. */
+    unnamed?: true;
     /** The Agent whose mark the row carries, when known. */
     agentId: string | null;
     /** Quiet secondary facts in reading order (what it is doing, "reports to …", "7 of 12"; a machine only when it differs from the lead's). */
@@ -206,20 +219,33 @@ export type WorkItem = Readonly<{
     asks?: string;
     /** What it does now or said last, without where it runs and whom it reports to. */
     doing?: string;
+    managedWorkflowState?: WorkflowRunSummaryV1['state'];
+    workflowOriginSessionId?: string;
+    workflowStepRunId?: string;
+    workflowStepProgress?: NonNullable<WorkflowRunSummaryV1['stepProgress']>;
     /** Observations for Timeline, independent of present-day reporting and last activity. */
     timelineStarterKey?: string;
     timelineStartedAtMs?: number | null;
     /** Absent before an observed end. Null means the end has no known time. */
     timelineEndedAtMs?: number | null;
+    timelineReturn?: Readonly<{ atMs: number; recipientKey: string }>;
     /** Session reporting edge before archived intermediates are elided for display. */
     managerSessionId?: string;
+    /** An independent folder member can act only on its own Session. */
+    folderSession?: Readonly<{ canSend: boolean; canStop: boolean; canArchive: boolean }>;
+    /** A Session started by a Run moves with that Run. */
+    startedByRun?: true;
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
+    personExplicitStopAtMs?: number;
     /** When the owner recorded the delivered outcome or settlement, when known. */
     outcomeAtMs?: number | null;
     /** The provider's recovery for this Session's interruption. */
     usageLimit?: SessionWorkStatusFacts['usageLimit'];
+    /** Why it failed, or what it waits for. */
     cause?: WorkFailureCause;
+    /** Its computer went off while it worked. */
+    stalled?: true;
     /** The nearest visible item this belongs under (archived Session intermediates are presented separately). */
     parentKey: string | null;
     /** Visible report depth: 0 under the lead, 1 under another visible report, … */
@@ -231,6 +257,8 @@ export type WorkItem = Readonly<{
     progress: Readonly<{ completed: number; total: number }> | null;
     steps?: Readonly<{ done: number; total: number; now: string }>;
     takesMessages?: false;
+    /** At work, and gave no word since then. */
+    quietSinceMs?: number;
     open: WorkOpenTarget;
     /** Actual admitted operation, including output association before and after settlement. */
     operation?: ActionOperationProjection;
@@ -295,6 +323,8 @@ export type WorkProjection = WorkPieceProjection & Readonly<{
     backgroundRuns: readonly WorkItem[];
     /** In-session agents (Task subagents, teammates): work the Session runs inside itself. */
     agents: readonly WorkItem[];
+    /** Sessions named on saved pieces that are outside the lead's report tree. */
+    pieceWorkers?: readonly WorkItem[];
     projectCommands: readonly WorkItem[];
     /**
      * The Sessions this Session once led that were archived: kept apart from live work and out of every
@@ -305,50 +335,67 @@ export type WorkProjection = WorkPieceProjection & Readonly<{
 }>;
 
 /** A Session in the store, reduced to what the projection reads. */
-/** The one row key of a Session, wherever Work names it. */
-export const readWorkSessionKey = (sessionId: string): string => `session:${sessionId}`;
+export { readWorkSessionKey };
+export const readWorkSessionId = (key: string): string | undefined =>
+    key.startsWith(SESSION_WORK_KEY_PREFIX) ? key.slice(SESSION_WORK_KEY_PREFIX.length) : undefined;
 
 export type WorkReportSessionSource = Readonly<{
     sessionId: string;
-    /** The run that started this Session as a Workflow step, when the owner supplied it. */
-    workflowRunId?: string | null;
+    personExplicitStopAtMs?: number;
+    origin?: SessionAwarenessOriginV1;
     /** The Session it reports to (`manager.sessionId`), or null for a root. */
     managerSessionId: string | null;
     title: string;
+    /** The title is its folder or a general word, not a name somebody gave it. */
+    unnamed?: true;
     agentId: string | null;
     /** Where it runs, only when that differs from the lead's machine. */
     facts: readonly string[];
     machineId?: string | null;
+    /** That computer as a sentence names it; absent for whoever may not read it. */
+    machineName?: string | null;
     /** What it is doing now, in the row's own words (the request it waits on, or its latest update headline). */
     activity?: string | null;
     /** The recorded birth of this Session, where available. */
     createdAt?: number;
     /** Its last meaningful activity. */
     atMs?: number | null;
+    /** Since when nothing came from it, once its own computer said so and nothing came after that. */
+    quietSinceMs?: number;
     /** Awareness, state word and "settled", from the one Session facts owner (`readSessionWorkStatusFacts`). */
     statusFacts: SessionWorkStatusFacts;
     failureIssue?: SessionRuntimeIssueV1;
+    /** The usage limit it stands at. */
+    limitIssue?: SessionRuntimeIssueV1;
     failureDiagnosticLocalId?: string;
     /** Offline with a turn in flight (`readSessionWorkStalled`); never inferred from the bucket. */
     stalled: boolean;
     archived: boolean;
     canStop?: boolean;
+    canSend?: boolean;
+    canArchive?: boolean;
     stopEffects?: NonNullable<ReturnType<typeof readAgentSessionStopScope>>;
 }>;
 
 export type WorkManagedRunSource = Readonly<{
-    run: WorkflowRunWorkStatusSummary & Pick<WorkflowRunSummaryV1, 'id'>
-        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'createdAt' | 'finishedAt'>>;
+    run: WorkflowRunWorkStatusSummary & Partial<Pick<WorkflowRunSummaryV1, 'machineId' | 'where'>> & Pick<WorkflowRunSummaryV1, 'id'>
+        & Partial<Pick<WorkflowRunSummaryV1, 'revision' | 'availability' | 'origin' | 'startedBy' | 'createdAt' | 'finishedAt' | 'stepProgress'
+            | 'resultRecipientSessionId' | 'resultOutstanding' | 'resultFollowsRun'>>;
     canEdit?: boolean;
     title: string;
     /** The run's state word (`describeWorkflowRunState`). */
     word: string;
+    /** Its computer, for whoever may read it: what a waiting Run waits for. */
+    machineName?: string | null;
+    /** Absent means unknown, not offline. */
+    machineReachable?: boolean;
     /** When the run last changed, as the row says it ("10:42"); a Work row never runs a clock of its own. */
     time?: string;
 }>;
 
 export type WorkProjectionInput = Readonly<{
-    sessionId: string;
+    /** A folder supplies its admitted members directly and has no lead Session. */
+    sessionId: string | null;
     /** The Task, Workflow and lead sources already authorized for this Session. */
     pieceSources?: readonly WorkPieceSource[];
     /** The Session is known to have a saved job whose Task read is pending or failed. */
@@ -359,10 +406,15 @@ export type WorkProjectionInput = Readonly<{
     actionOperations?: readonly ActionOperationProjection[];
     describeOperationStatus?: (operation: ActionOperationProjection) => string;
     reportSessions: readonly WorkReportSessionSource[];
+    pieceSessions?: readonly WorkReportSessionSource[];
     readReportFailureDiagnostic?: (source: WorkReportSessionSource) => SessionRuntimeIssueV1 | undefined;
     runStops?: ReadonlyMap<string, Readonly<{ sideQuestion?: true }>>;
     canSendAgentMessages?: boolean;
     agentEntries: readonly AgentActivityEntry[];
+    handedOverTranscriptRunIds?: ReadonlySet<string>;
+    readExecutionRunResult?: (entryId: string) => Pick<ExecutionRunPublicState,
+        'resultRecipientSessionId' | 'resultOutstanding' | 'resultReturnedAt' | 'resultHostMachineId'> | undefined;
+    runMachines?: ReadonlyMap<string, Pick<MachinePresenceSummary, 'name' | 'reachability'>>;
     readExecutionRunFailure?: (entryId: string) => ExecutionRunError | undefined;
     readAgentTakesMessages?: (entryId: string) => boolean | undefined;
     workflowHeadlineRuns: readonly SessionWorkflowRunHeadlineV1[];
@@ -426,7 +478,7 @@ function isOutstandingSession(bucket: WorkBucket, stalled: boolean): boolean {
  * (R-10): this projection counts that subtree and hands the count to the Session facts owner.
  */
 function createWorkStopAddress(input: WorkProjectionInput, key: string, resource: WorkStopResource): WorkStopAddress | undefined {
-    if (!input.serverId || !input.accountId) return undefined;
+    if (!input.sessionId || !input.serverId || !input.accountId) return undefined;
     return {
         leadSessionId: input.sessionId,
         target: { key, serverId: input.serverId, expectedAccountId: input.accountId, ...resource },
@@ -434,11 +486,64 @@ function createWorkStopAddress(input: WorkProjectionInput, key: string, resource
 }
 
 function createWorkChangeAddress(input: WorkProjectionInput, sessionId: string, runId?: string): WorkChangeAddress | undefined {
-    if (!input.serverId || !input.accountId) return undefined;
+    if (!input.sessionId || !input.serverId || !input.accountId) return undefined;
     return {
         leadSessionId: input.sessionId,
         expectedAccountId: input.accountId,
         target: { serverId: input.serverId, sessionId, ...(runId === undefined ? {} : { runId }) },
+    };
+}
+
+function projectSessionWorkItem(
+    input: WorkProjectionInput,
+    source: WorkReportSessionSource,
+    statusFacts: SessionWorkStatusFacts,
+    facts: readonly string[],
+    parentKey: string | null,
+    level: number,
+): WorkItem {
+    const key = readWorkSessionKey(source.sessionId);
+    const reportedStatus = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
+    const usageLimit = source.statusFacts.usageLimit;
+    const { currentWork, taskProgress } = source.statusFacts.awareness;
+    const steps = !source.statusFacts.settled && taskProgress && currentWork?.kind
+        && currentWork.status === 'active' && isSessionTaskItemV1({ kind: currentWork.kind })
+        ? { ...taskProgress, now: currentWork.title } : undefined;
+    const status: WorkStatus = reportedStatus.state !== 'usage_limited' || usageLimit?.state !== 'waiting' ? reportedStatus : {
+        state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
+        word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),
+    };
+    const workflowStepRunId = readSessionWorkflowStepRunId(source);
+    const cause = source.failureIssue
+        ? readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source), { machineId: source.machineId, serverId: input.serverId, sessionId: source.sessionId })
+        : readWorkSessionWait(source, key, status, input.serverId);
+    return {
+        key,
+        kind: 'session',
+        title: source.title,
+        ...(source.unnamed ? { unnamed: true } : {}),
+        agentId: source.agentId,
+        facts,
+        ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
+        ...(source.activity ? { doing: source.activity } : {}),
+        ...(source.facts[0] ? { place: source.facts[0] } : {}),
+        ...(workflowStepRunId ? { workflowStepRunId } : {}),
+        ...(source.origin?.kind === 'execution_run' || source.origin?.kind === 'run_step' ? { startedByRun: true } : {}),
+        ...(source.machineId ? { machineId: source.machineId } : {}),
+        timelineStartedAtMs: source.createdAt,
+        atMs: source.atMs ?? null,
+        personExplicitStopAtMs: source.personExplicitStopAtMs,
+        ...(usageLimit ? { usageLimit } : {}),
+        ...(cause ? { cause } : {}),
+        ...(source.stalled ? { stalled: true } : {}),
+        ...(steps ? { steps } : {}),
+        ...(source.quietSinceMs !== undefined && status.bucket === 'working' ? { quietSinceMs: source.quietSinceMs } : {}),
+        parentKey,
+        level,
+        status: cause?.standing ?? status,
+        ...(statusFacts.settled ? { settled: true } : {}),
+        progress: null,
+        open: { kind: 'session', sessionId: source.sessionId },
     };
 }
 
@@ -449,18 +554,18 @@ function projectReportSessions(
 ): Readonly<{
     items: readonly WorkItem[]; archived: readonly WorkItem[]; stalledKeys: ReadonlySet<string>;
 }> {
-    const childrenByLead = new Map<string, WorkReportSessionSource[]>();
+    const childrenByLead = new Map<string | null, WorkReportSessionSource[]>();
     const archived: WorkItem[] = [];
     for (const source of input.reportSessions) {
-        const lead = normalizeId(source.managerSessionId);
-        if (!lead || source.sessionId === input.sessionId) continue;
+        const lead = input.sessionId === null ? null : normalizeId(source.managerSessionId);
+        if (input.sessionId !== null && (!lead || source.sessionId === input.sessionId)) continue;
         const siblings = childrenByLead.get(lead);
         if (siblings) siblings.push(source);
         else childrenByLead.set(lead, [source]);
     }
     const items: WorkItem[] = [];
     const stalledKeys = new Set<string>();
-    const visited = new Set<string>([input.sessionId]);
+    const visited = new Set<string>(input.sessionId === null ? [] : [input.sessionId]);
     const titleBySessionId = new Map(input.reportSessions.map((source) => [source.sessionId, source.title]));
     // Rows state what the report is doing; the lead's own reports need no "reports to" (every row here does).
     const readFacts = (source: WorkReportSessionSource, parentSessionId: string | null): readonly string[] => {
@@ -472,16 +577,17 @@ function projectReportSessions(
         ];
     };
     /** Places the reports of `managerSessionId` and returns the visible subtree counts. */
-    const walk = (managerSessionId: string, parentKey: string | null, level: number): Readonly<{
+    const walk = (managerSessionId: string | null, parentKey: string | null, level: number): Readonly<{
         outstanding: number; sessions: number; runs: number;
     }> => {
         let outstanding = 0;
         let sessions = 0;
-        let runs = runsByStarterSession.get(managerSessionId) ?? 0;
+        let runs = managerSessionId === null ? 0 : runsByStarterSession.get(managerSessionId) ?? 0;
         for (const source of childrenByLead.get(managerSessionId) ?? []) {
             if (visited.has(source.sessionId)) continue;
             visited.add(source.sessionId);
             if (source.archived) {
+                if (managerSessionId === null) continue;
                 if (managerSessionId === input.sessionId) archived.push(archivedWorkItem(source));
                 // Archived presentation does not sever manager ancestry. Live descendants keep
                 // their nearest visible lead and contribute to that lead's outstanding work.
@@ -492,6 +598,7 @@ function projectReportSessions(
                 continue;
             }
             const key = readWorkSessionKey(source.sessionId);
+            const currentLead = managerSessionId ?? normalizeId(source.managerSessionId);
             const stopAddress = source.canStop ? createWorkStopAddress(input, key, {
                 kind: 'session', sessionId: source.sessionId,
             }) : undefined;
@@ -499,44 +606,17 @@ function projectReportSessions(
             const changeAddress = createWorkChangeAddress(input, source.sessionId);
             const subtree = walk(source.sessionId, key, level + 1);
             const statusFacts = withOutstandingReports(source.statusFacts, subtree.outstanding);
-            const reportedStatus = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
-            if (reportedStatus.state === 'thinking' || reportedStatus.state === 'background_active') {
-                recordWorking(source.workflowRunId ?? null);
+            const item = projectSessionWorkItem(input, source, statusFacts,
+                readFacts(source, parentKey ? readWorkSessionId(parentKey) ?? null : null), parentKey, level);
+            const { status } = item;
+            if (status.state === 'thinking' || status.state === 'background_active') {
+                recordWorking(readSessionWorkflowStepRunId(source));
             }
-            const usageLimit = source.statusFacts.usageLimit;
-            const cause = source.failureIssue && readWorkSessionFailure(source.failureIssue, input.readReportFailureDiagnostic?.(source));
-            const { currentWork, taskProgress } = source.statusFacts.awareness;
-            const steps = !source.statusFacts.settled && taskProgress && currentWork?.kind
-                && currentWork.status === 'active' && isSessionTaskItemV1({ kind: currentWork.kind })
-                ? { ...taskProgress, now: currentWork.title } : undefined;
-            const status: WorkStatus = reportedStatus.state !== 'usage_limited' || usageLimit?.state !== 'waiting' ? reportedStatus : {
-                state: 'waiting', bucket: 'working', tone: 'neutral', attentionType: null,
-                word: t('session.usageLimitRecovery.status.waitingForQuotaReset'),
-            };
             // The report goes before its own reports, which the walk above already placed.
             items.splice(slot, 0, {
-                key,
-                kind: 'session',
-                title: source.title,
-                agentId: source.agentId,
-                facts: readFacts(source, parentKey ? parentKey.slice('session:'.length) : null),
-                ...(source.activity && (status.attentionType === 'decision' || status.attentionType === 'approval') ? { asks: source.activity } : {}),
-                ...(source.activity ? { doing: source.activity } : {}),
-                ...(source.facts[0] ? { place: source.facts[0] } : {}),
-                managerSessionId,
-                ...(source.machineId ? { machineId: source.machineId } : {}),
-                timelineStartedAtMs: source.createdAt,
-                atMs: source.atMs ?? null,
-                ...(status.failedOutcome ? { outcomeAtMs: source.statusFacts.latestWorkerUpdate?.createdAt } : {}),
-                ...(usageLimit ? { usageLimit } : {}),
-                ...(cause ? { cause } : {}),
-                ...(steps ? { steps } : {}),
-                parentKey,
-                level,
-                status,
-                ...(statusFacts.settled ? { settled: true } : {}),
-                progress: null,
-                open: { kind: 'session', sessionId: source.sessionId },
+                ...item,
+                ...(currentLead ? { managerSessionId: currentLead } : {}),
+                ...(managerSessionId === null ? { folderSession: { canSend: source.canSend === true, canStop: source.canStop === true, canArchive: source.canArchive === true } } : {}),
                 ...(changeAddress ? { changeAddress } : {}),
                 ...(stopAddress ? { stopAddress, stopScope: {
                     smallHelpers: { effect: source.stopEffects?.smallHelpers ?? 'unknown' },
@@ -629,11 +709,16 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         if (starterSessionId && !terminal) {
             runsByStarterSession.set(starterSessionId, (runsByStarterSession.get(starterSessionId) ?? 0) + 1);
         }
-        const cause = readWorkWorkflowRunFailure(source.run);
+        const cause = (terminal ? undefined : readWorkWorkflowRunWait(source, key, input.serverId)) ?? readWorkWorkflowRunFailure(source.run);
+        const { resultRecipientSessionId, resultOutstanding, resultFollowsRun } = source.run;
         workflows.push({
             key,
+            ...(resultRecipientSessionId && resultOutstanding && resultFollowsRun === false
+                ? { resultHandover: { recipientSessionId: resultRecipientSessionId, reachable: true } } : {}),
             ...(cause ? { cause } : {}),
             kind: 'workflow_run',
+            managedWorkflowState: source.run.state,
+            workflowOriginSessionId: source.run.origin?.originSessionId,
             title: source.title,
             agentId: null,
             facts: [...(source.time ? [source.time] : []), ...progressFacts(progress, input.describeProgress)],
@@ -646,6 +731,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             level: 0,
             status: classifyManagedRun(source),
             progress,
+            ...(source.run.stepProgress ? { workflowStepProgress: source.run.stepProgress } : {}),
             open: { kind: 'workflow_run', runId },
             ...(stopAddress ? { stopAddress } : {}),
             ...(workflowCapacityRetry ? { workflowCapacityRetry } : {}),
@@ -656,6 +742,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
     const backgroundRuns: WorkItem[] = [];
     const agents: WorkItem[] = [];
     for (const entry of input.agentEntries) {
+        if (input.sessionId === null) break;
         const runId = normalizeId(entry.runId);
         if (runId && input.ownTriggerRunIds.has(runId)) continue;
         // Native members remain the Workflow's own detail and do not become top-level rows.
@@ -672,7 +759,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         };
         if (entry.kind === 'workflow_run') {
             const workflowRunId = runId ?? entry.id;
-            if (seenRunIds.has(workflowRunId)) continue;
+            if (seenRunIds.has(workflowRunId) || input.handedOverTranscriptRunIds?.has(workflowRunId)) continue;
             seenRunIds.add(workflowRunId);
             const progress = progressFor(workflowRunId);
             workflows.push({
@@ -704,21 +791,31 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         const changeAddress = entry.kind === 'execution_run' && runId && takesMessages === true && input.canSendAgentMessages
             ? createWorkChangeAddress(input, input.sessionId, runId) : undefined;
         const failure = entry.kind === 'execution_run' && entry.status === 'failed' ? input.readExecutionRunFailure?.(entry.id) : undefined;
-        const cause = failure && readWorkExecutionRunFailure(failure);
+        const cause = failure && readWorkExecutionRunFailure(failure, { serverId: input.serverId, sessionId: input.sessionId });
+        const result = entry.kind === 'execution_run' ? input.readExecutionRunResult?.(entry.id) : undefined;
+        const machine = result?.resultHostMachineId ? input.runMachines?.get(result.resultHostMachineId) : undefined;
         const item: WorkItem = {
             key,
             ...(cause ? { cause } : {}),
+            ...(result?.resultOutstanding && result.resultRecipientSessionId ? {
+                resultHandover: { recipientSessionId: result.resultRecipientSessionId,
+                    reachable: machine?.reachability === 'reachable', machineName: machine?.name },
+            } : {}),
+            ...(result?.resultReturnedAt !== undefined && result.resultRecipientSessionId ? {
+                timelineReturn: { atMs: result.resultReturnedAt, recipientKey: readWorkSessionKey(result.resultRecipientSessionId) },
+            } : {}),
             kind: entry.kind === 'execution_run' ? 'background_run' : 'agent',
             title: entry.title,
+            ...(entry.title === t('runPage.untitledRun') ? { unnamed: true } : {}),
             ...timeline,
-            agentId: null,
+            agentId: entry.backendId ?? null,
             facts: entry.metaDetail ? [entry.metaDetail] : [],
             ...(entry.metaDetail ? { doing: entry.metaDetail } : {}),
             outcomeAtMs: entry.endedAtMs,
             parentKey: entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null
                 ? `agent:${entry.parentId}` : null,
             level: 0,
-            status,
+            status: cause?.standing ?? status,
             progress: null,
             ...(takesMessages === false ? { takesMessages: false } : {}),
             ...(stopAddress ? { stopAddress } : {}),
@@ -796,8 +893,14 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         if (itemStalled) stalled += 1;
     }
 
-    const projectedPieces = projectWorkPieces(input.pieceSources, input.pieceSources?.length
-        ? [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands] : undefined, previous);
+    const pieceWorkers = input.pieceSessions?.map(source => source.archived
+        ? archivedWorkItem(source)
+        : projectSessionWorkItem(input, source, source.statusFacts,
+            [...(source.activity ? [source.activity] : []), ...source.facts], null, 0)) ?? EMPTY_ITEMS;
+    const pieceSources = input.sessionId === null ? projectFolderPieces(sessions) : input.pieceSources;
+    const projectedPieces = projectWorkPieces(pieceSources, pieceSources?.length
+        ? [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands, ...pieceWorkers] : undefined,
+        previous, input.sessionId === null ? undefined : readWorkSessionKey(input.sessionId));
     const retainedPieces = input.savedTaskPiecesRead && projectedPieces.pieces.length === 0
         && previous?.pieces.some(piece => piece.ref.kind === 'task') ? previous : null;
     const pieces = retainedPieces ? {
@@ -805,9 +908,11 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         piecesByWorkerKey: retainedPieces.piecesByWorkerKey,
         pieceKeyByOrigin: retainedPieces.pieceKeyByOrigin,
         pieceCounts: retainedPieces.pieceCounts,
-        pieceAttention: retainedPieces.pieceAttention,
         highestPieceDependencies: retainedPieces.highestPieceDependencies,
         pieceDependencyEdges: retainedPieces.pieceDependencyEdges,
+        ...(retainedPieces.flowPhases === undefined ? {} : {
+            flowPhases: retainedPieces.flowPhases, phaseDependencyEdges: retainedPieces.phaseDependencyEdges,
+        }),
     } : projectedPieces;
     const savedTaskPiecesRead = input.savedTaskPiecesRead === 'loading' && pieces.pieces.length > 0
         ? undefined : input.savedTaskPiecesRead;
@@ -818,6 +923,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         workflows: workflows.length === 0 ? EMPTY_ITEMS : workflows,
         backgroundRuns: backgroundRuns.length === 0 ? EMPTY_ITEMS : backgroundRuns,
         agents: agents.length === 0 ? EMPTY_ITEMS : agents,
+        ...(pieceWorkers.length === 0 ? {} : { pieceWorkers }),
         projectCommands: projectCommands.length === 0 ? EMPTY_ITEMS : projectCommands,
         archivedSessions: archivedSessions.length === 0 ? EMPTY_ITEMS : archivedSessions,
         summary: {
@@ -837,6 +943,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         workflows: retainWorkItems(next.workflows, previous.workflows),
         backgroundRuns: retainWorkItems(next.backgroundRuns, previous.backgroundRuns),
         agents: retainWorkItems(next.agents, previous.agents),
+        ...(next.pieceWorkers ? { pieceWorkers: retainWorkItems(next.pieceWorkers, previous.pieceWorkers ?? EMPTY_ITEMS) } : {}),
         projectCommands: retainWorkItems(next.projectCommands, previous.projectCommands),
         archivedSessions: retainWorkItems(next.archivedSessions, previous.archivedSessions),
         summary: areWorkSummariesEqual(next.summary, previous.summary) ? previous.summary : next.summary,
@@ -852,17 +959,23 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
         if (!old) return item;
         const projectCommands = item.projectCommands && old.projectCommands
             ? retainWorkItems(item.projectCommands, old.projectCommands) : item.projectCommands;
-        if (item.kind === old.kind && item.title === old.title && item.agentId === old.agentId
-            && item.machineId === old.machineId
+        if (item.kind === old.kind && item.title === old.title && item.unnamed === old.unnamed && item.agentId === old.agentId
+            && item.machineId === old.machineId && shallow(item.resultHandover, old.resultHandover)
             && item.parentKey === old.parentKey && item.level === old.level && item.operation === old.operation
-            && item.managerSessionId === old.managerSessionId
+            && item.managerSessionId === old.managerSessionId && item.startedByRun === old.startedByRun
+            && shallow(item.folderSession, old.folderSession)
+            && item.managedWorkflowState === old.managedWorkflowState && item.workflowStepRunId === old.workflowStepRunId
+            && item.workflowOriginSessionId === old.workflowOriginSessionId
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
+            && shallow(item.timelineReturn, old.timelineReturn)
             && (item.atMs ?? null) === (old.atMs ?? null)
+            && item.personExplicitStopAtMs === old.personExplicitStopAtMs
             && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled
-            && shallow(item.usageLimit, old.usageLimit) && shallow(item.cause, old.cause)
+            && shallow(item.usageLimit, old.usageLimit) && retainDeep(old.cause, item.cause) === old.cause && item.stalled === old.stalled
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
-            && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages
+            && retainDeep(old.workflowStepProgress, item.workflowStepProgress) === old.workflowStepProgress
+            && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages && item.quietSinceMs === old.quietSinceMs
             && shallow(item.workflowPause, old.workflowPause)
             && shallow(item.workflowCapacityRetry, old.workflowCapacityRetry)
             && item.stopAddress?.leadSessionId === old.stopAddress?.leadSessionId

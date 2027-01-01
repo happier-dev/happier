@@ -12,6 +12,8 @@ export const EXTERNAL_ACTION_RESOLVED_TARGET_HEADER = 'x-happier-action-target';
 export const EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 = '/v1/actions/:actionId/execution-authorization';
 export const EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_VERIFY_HTTP_PATH_TEMPLATE_V1 = '/v1/actions/:actionId/execution-authorization/verify';
 export const MANAGED_POLICY_PROOF_HEADER = 'x-happier-managed-policy-proof';
+/** The signed author of a review comment request. It names who writes and authorizes nothing by itself. */
+export const REVIEW_COMMENT_PRINCIPAL_HEADER_V1 = 'x-happier-review-comment-principal' as const;
 
 /** HTTP framing only: signatures and admission still bind the original request body. */
 export const EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 = 'x-happier-action-body';
@@ -26,6 +28,8 @@ const externalActionHttpAuthorizationHeaders = {
   reviewedChild: EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
   // Installed-controller policy requests embed the original Action authorization, beyond header limits.
   managedPolicyProof: MANAGED_POLICY_PROOF_HEADER,
+  // Grows with the Sessions a Workflow step may use, so no header limit may apply to it.
+  reviewCommentPrincipal: REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
 } as const;
 export const EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1: readonly string[] = Object.values(externalActionHttpAuthorizationHeaders);
 const ExternalActionHttpBodyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -37,7 +41,9 @@ const ExternalActionHttpBodyV1Schema = lazyZodSchema(() => z.strictObject({
     target: z.string().check(z.minLength(1)),
     deploymentChild: z.optional(z.string().check(z.minLength(1))),
     reviewedChild: z.optional(z.string().check(z.minLength(1))),
-  }), z.strictObject({ managedPolicyProof: z.string().check(z.minLength(1)) })]),
+    reviewCommentPrincipal: z.optional(z.string().check(z.minLength(1))),
+  }), z.strictObject({ managedPolicyProof: z.string().check(z.minLength(1)) }),
+  z.strictObject({ reviewCommentPrincipal: z.string().check(z.minLength(1)) })]),
   body: z.optional(z.unknown()),
 }));
 

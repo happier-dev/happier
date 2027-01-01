@@ -81,7 +81,7 @@ describe('Board item tab titles', () => {
                 expect(hook.getCurrent().get('plan')?.getSnapshot()).toBe('Release plan');
                 expect(hook.getCurrent().get('plan')?.icon).toBe('note');
             });
-            expect(hook.getCurrent().get('board')?.icon).toBe('house');
+            expect(hook.getCurrent().get('board')?.icon).toBe('chats-circle');
         } finally { await hook.unmount(); }
     });
 

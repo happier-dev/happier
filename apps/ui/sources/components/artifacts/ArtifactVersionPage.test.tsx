@@ -1,7 +1,11 @@
 import * as React from 'react';
-import { Platform, Pressable, Text } from 'react-native';
+import { Dimensions, Platform, Pressable, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { TaskResourcesListResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -13,23 +17,27 @@ import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollecti
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useArtifactVersion } from './useArtifactVersion';
-import { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDraftComposerSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
+import { useDocumentChangeRequest, useDocumentReviewParts } from './review/DocumentReviewSteps';
+import { useDocumentReview } from './review/useDocumentReview';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
-import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { getStorage } from '@/sync/domains/state/storage';
+import { getStorage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -37,6 +45,7 @@ import { t } from '@/text';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 
 import { ArtifactDetailsTabView } from './ArtifactDetailsTabView';
+import { createArtifactActionsClient } from './artifactActionsClient';
 import { createArtifactDetailsTab } from './artifactDetailsTab';
 import { artifactViewRoute } from './artifactViewRoute';
 
@@ -56,6 +65,12 @@ vi.mock('expo-router', async () => {
 vi.mock('@legendapp/list/react-native', async () => {
     const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
     return await createLegendListModuleMock({ renderItems: true, renderItemLimit: 20 });
+});
+// Vitest substitutes Metro's lazy loader. The mounted Actions run normally.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
 });
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -83,33 +98,48 @@ afterEach(async () => {
 const text = (value: string) => new TextEncoder().encode(value);
 const reference = (blobId: string, bytes: Uint8Array) => ({ blobId, mime: 'application/zip', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) });
 
+type ReadableTask = Readonly<{ id: string; title: string; owner?: string; updatedAt?: number; results: readonly Readonly<{ artifactId: string; bodyVersion: number }>[] }>;
+const taskRow = ({ id, title, owner = 'owner', updatedAt = 1, results }: ReadableTask) => ({ taskId: id, ownerAccountId: owner,
+    access: owner === 'owner' ? 'owner' : 'view', version: 3, encryptionMode: 'plain', encryptedDataKey: null,
+    ...(owner === 'owner' ? {} : { ownerDisplayName: 'Nora' }),
+    content: { t: 'plain', v: { id, title, done: false, state: 'ready_for_review', createdAt: 1, updatedAt, results } } });
+
 /** A Home holding version 3, with version 2 kept unless `keeps` says it was removed. */
 async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof reference>; v3: string | ReturnType<typeof reference>;
     blobs?: Readonly<Record<string, Uint8Array>>; keeps?: boolean; bodyVersion?: number; lost?: boolean; held?: boolean;
     /** The page draws its own title row, without a navigation bar above it. */ ownTitle?: boolean;
     returns?: Readonly<{ earlier: string; later: string }>;
+    acceptance?: Readonly<Record<number, ArtifactRevisionAcceptanceV1 | null>>;
+    legacyExact?: 'missing' | 'present';
+    removedAtExactRead?: number;
+    canAccept?: boolean;
+    /** How the Home answers an acceptance instead: a refusal, or no reply at all. */
+    refuses?: Readonly<{ status: number; error: string }> | 'lostReply';
     render?: (serverId: string) => React.ReactElement;
     page?: boolean;
     mime?: string;
     otherHome?: boolean;
+    /** Somebody else's Document, open to this reader for looking only. */ access?: 'view';
+    /** The Tasks this person may read on that Home, or that it can't say them. */ tasks?: readonly ReadableTask[] | 'fails';
 }>) {
-    const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
+    const provenance = (sessionId: string, bodyVersion: number, returnedSessionId?: string) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
         provenance: {
-            savedBy: { kind: 'agent', accountId: 'owner', sessionId },
-            source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) },
+            ...(returnedSessionId ? { returned: { v: 1, at: 3_000, bodyVersion, by: { kind: 'session', id: returnedSessionId } } } : {}),
+            savedBy: { kind: 'agent', accountId: 'owner', ...(input.otherHome ? {} : { sessionId }) },
+            ...(input.otherHome ? {} : { source: { sessionId, machineId: 'review-machine', path: 'report.md', sha: 'a'.repeat(64) } }),
         },
     });
-    const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
-    const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: input.otherHome ? 'view' : 'owner', publicAudience: 'none', encryptionMode: 'plain',
+    const retainedSource = input.returns ? await provenance(input.returns.earlier, 2, input.returns.earlier) : undefined;
+    const head: Artifact = { id: 'report', ownerAccountId: input.access ? 'somebody' : 'owner', access: input.otherHome || input.access ? 'view' : 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
-        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}),
-            ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
-        ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3) } : {}),
+        header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}) }),
+        ...(input.returns ? { provenance: await provenance(input.returns.earlier, 3, input.returns.later) } : {}),
         body: encodePlainArtifactStoredContent({ body: input.v3 }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     store.replaceStoredRow(head);
     const paths: string[] = [];
+    const acceptance = { ...input.acceptance };
     const connection = { lost: input.lost === true };
     const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://kept-version.test', accountId: input.otherHome ? 'shared-reader' : 'owner', currentAccount: !input.otherHome },
         ...(input.otherHome ? [{ key: 'other', serverUrl: 'https://refusing-version.test', accountId: 'guest', currentAccount: true }] : [])],
@@ -120,15 +150,35 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
                 return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
             }
             if (connection.lost && request.path.startsWith('/v1/artifacts/')) throw new TypeError('Failed to fetch');
+            if (request.path === '/v1/tasks' && input.tasks) return input.tasks === 'fails' ? Response.json({ error: 'internal' }, { status: 500 }) : Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: input.tasks.map(taskRow) }));
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
                 { bodyVersion, body: encodePlainArtifactStoredContent({ body }), createdAt: 2_000, sizeBytes: 10 })) });
-            if (request.path === '/v1/artifacts/report/revisions/2' && input.keeps !== false) return Response.json({
-                bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: input.v2 }),
-                ...(retainedSource ? { provenance: retainedSource } : {}), createdAt: 2_000, sizeBytes: 10 });
-            if (request.path === '/v1/artifacts/report/revisions/1' && input.returns) return Response.json({
-                bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: 'A version with no source Session.' }), createdAt: 1_000, sizeBytes: 10 });
-            if (request.path.startsWith('/v1/artifacts/report/revisions/')) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            if (request.method === 'POST' && /\/revisions\/\d+\/accept$/.test(request.path)) {
+                const pressed = Number(request.path.split('/').at(-2));
+                if (input.refuses === 'lostReply') throw new TypeError('Failed to fetch');
+                if (input.refuses) return Response.json({ error: input.refuses.error }, { status: input.refuses.status });
+                if (!input.canAccept || request.accountId !== 'owner') return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+                acceptance[pressed] ??= { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 };
+                return Response.json(acceptance[pressed]);
+            }
+            const revision = /^\/v1\/artifacts\/report\/revisions\/(\d+)$/.exec(request.path);
+            if (revision) {
+                if (input.legacyExact === 'missing') return Response.json({ error: 'Not found', method: 'GET', path: request.path }, { status: 404 });
+                const bodyVersion = Number(revision[1]);
+                if (input.removedAtExactRead !== undefined && bodyVersion === input.removedAtExactRead) {
+                    return Response.json({ error: 'Artifact not found' }, { status: 404 });
+                }
+                const body = bodyVersion === 3 ? input.v3 : bodyVersion === 2 && input.keeps !== false ? input.v2
+                    : bodyVersion === 1 && input.returns ? 'A version with no source Session.' : undefined;
+                if (body === undefined) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+                const negotiated = request.headers.get('accept') === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1;
+                return Response.json({ bodyVersion, body: encodePlainArtifactStoredContent({ body }),
+                    ...(bodyVersion === 2 && retainedSource ? { provenance: retainedSource } : {}),
+                    ...(bodyVersion === 3 && head.provenance ? { provenance: head.provenance } : {}),
+                    ...(negotiated && bodyVersion in acceptance ? { acceptance: acceptance[bodyVersion] } : {}),
+                    createdAt: bodyVersion * 1_000, sizeBytes: 10 });
+            }
             const blobId = request.path.split('/blobs/')[1];
             const bytes = blobId ? input.blobs?.[blobId] : undefined;
             if (bytes) return Response.json({ blobId, content: { t: 'plain', v: encodeBase64(bytes) } });
@@ -214,6 +264,69 @@ describe('An Artifact opened at the version its link names', () => {
 
         await screen.pressByTestIdAsync('artifact:viewLatest');
         expect(navigation.push).toHaveBeenCalledWith(artifactViewRoute('report', { serverId }));
+        await screen.unmount();
+    });
+
+    it.each([
+        ['a Document', {}, 1440], ['a Document on a phone', {}, 390], ['a page on a phone', { page: true }, 390],
+        ['a Document beside its conversation', { pane: true }, 1440], ['a Document beside its conversation on a phone', { pane: true }, 390],
+    ] as const)('says once, among its actions, that %s is an earlier version', async (_what, { pane, ...of }: Readonly<{ pane?: boolean; page?: boolean }>, width) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ...of,
+            ...(pane ? { render: serverId => <ArtifactDetailsTabView resource={{ kind: 'artifact', artifactId: 'report', bodyVersion: 2 }} title="Customer update"
+                serverId={serverId} sessionId="maker" onChooseVersion={() => {}} onNamed={() => {}} onClose={() => {}} /> } : {}) });
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('artifact:viewLatest')).not.toBeNull());
+            expect(screen.findHostByTestId('artifact:foot') !== null).toBe(width === 390 && !of.page);
+            const words = t('artifacts.browser.history.earlier');
+            expect(screen.getTextContent(screen.findByTestId('artifact:actions')!)).toContain(words);
+            expect(screen.findAllHostsByTestId('artifact:earlierVersion')).toHaveLength(1);
+            expect(screen.getTextContent().split(words)).toHaveLength(2);
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
+    it('says who accepted the version that is open, on every reopening, and nothing for one nobody accepted', async () => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true,
+            acceptance: { 2: { acceptedBy: { bodyVersion: 2, displayName: 'Sam' }, acceptedAt: 12_345 }, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.allResults.acceptedByPerson', { name: 'Sam', version: 2 })));
+        expect(screen.findByTestId('artifact:earlierVersion')).not.toBeNull();
+        await screen.pressByTestIdAsync('artifact:version');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:version:3')).not.toBeNull());
+        await screen.pressByTestIdAsync('artifact:version:3');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findByTestId('artifact:accepted')).toBeNull();
+        await screen.unmount();
+
+        navigation.resetParams();
+        const reopened = await renderScreen(<ArtifactDetailScreen />);
+        await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(t('sessionWork.allResults.acceptedByPerson', { name: 'Sam', version: 2 })));
+        await reopened.unmount();
+    });
+
+    it.each([
+        [{ acceptedBy: { bodyVersion: 3, displayName: null } }, 'acceptedByYou'],
+        [{ acceptedBy: { bodyVersion: 3, displayName: 'Sam' }, actor: { kind: 'session' } }, 'acceptedByAgent'],
+        [{}, 'wasAccepted'],
+    ] as const)('words the acceptance of the newest version as this reader may know it: %j', async (acceptance, words) => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
+            acceptance: { 3: { ...acceptance, acceptedAt: 12_345 } } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('artifact:accepted')!)).toBe(t(`sessionWork.allResults.${words}`, { version: 3 })));
+        await screen.unmount();
+    });
+
+    it.each([
+        ['a returned result', { returns: { earlier: 'maker', later: 'maker' }, canAccept: true }, true],
+        ['a Document somebody may only read', { access: 'view' }, false],
+    ] as const)('goes to the newest version of %s in the same place', async (_what, of, accepts) => {
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true,
+            acceptance: { 2: { acceptedAt: 12_345 }, 3: null }, ...of });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
+        await screen.pressByTestIdAsync('artifact:viewLatest');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
+        expect(screen.findByTestId('artifact:earlierVersion')).toBeNull();
+        expect(screen.findByTestId('artifact:version')).not.toBeNull();
+        expect(screen.findByTestId('artifact:accept') !== null).toBe(accepts);
+        expect(navigation.push).not.toHaveBeenCalled();
         await screen.unmount();
     });
 
@@ -318,6 +431,128 @@ describe('An Artifact opened at the version its link names', () => {
     });
 });
 
+describe('Acceptance on the opened Artifact version', () => {
+    function Opened({ bodyVersion }: { bodyVersion: number }) {
+        const { result, unavailable } = useArtifactVersion('report', bodyVersion);
+        return <Text>{unavailable ? 'version unavailable' : result
+            ? JSON.stringify({ body: result.artifact.body, acceptance: result.acceptance }) : 'loading'}</Text>;
+    }
+
+    it('reads an accepted retained version and the unaccepted head through the exact routes', async () => {
+        const { screen, paths } = await openVersion({ v2: 'Earlier', v3: 'Current',
+            acceptance: { 2: { acceptedAt: 12_345 }, 3: null }, render: () => <Opened bodyVersion={2} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+            JSON.stringify({ body: 'Earlier', acceptance: { acceptedAt: 12_345 } })));
+        await screen.update(<Opened bodyVersion={3} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Current', acceptance: null })));
+        expect(paths).toContain('GET /v1/artifacts/report/revisions/2');
+        expect(paths).toContain('GET /v1/artifacts/report/revisions/3');
+        expect(paths).not.toContain('GET /v1/artifacts/report/revisions');
+        await screen.unmount();
+    });
+
+    it('sends the selected version through the scoped Action and shows acceptance after reopening', async () => {
+        const { screen, serverId, paths } = await openVersion({ v2: 'Earlier', v3: 'Current', canAccept: true,
+            acceptance: { 2: null, 3: null }, render: () => <Opened bodyVersion={2} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Earlier', acceptance: null })));
+        const client = createArtifactActionsClient({ serverId, accountId: 'owner' });
+        await expect(client.acceptRevision({ artifactId: 'report', bodyVersion: 2 })).resolves.toEqual({
+            ok: true, value: { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 },
+        });
+        expect(paths.filter(path => path.startsWith('POST /v1/artifacts/report/revisions/')))
+            .toEqual(['POST /v1/artifacts/report/revisions/2/accept']);
+        await screen.update(<Opened bodyVersion={3} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Current', acceptance: null })));
+        await screen.update(<Opened bodyVersion={2} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+            JSON.stringify({ body: 'Earlier', acceptance: { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 } })));
+        await screen.unmount();
+    });
+
+    const accepts = (paths: readonly string[]) => paths.filter(path => path.endsWith('/accept'));
+
+    it('accepts exactly the version on screen and then says who did', async () => {
+        const { screen, paths } = await openVersion({ v2: 'Earlier', v3: 'Current', bodyVersion: 3, canAccept: true, acceptance: { 2: null, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accept')).not.toBeNull());
+        // The same result as an open list of saved results holds it, its version 2 accepted before.
+        const earlier = { bodyVersion: 2, acceptedAt: 5 };
+        const row: DecryptedArtifact = { id: 'report', title: 'Customer update', isDecrypted: true, header: { kind: 'markdown', title: 'Customer update' }, access: 'owner', ownerAccountId: 'owner',
+            storageMode: 'plain', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000, acceptedVersions: [earlier] };
+        act(() => getStorage().getState().applyArtifacts([row]));
+        await screen.pressByTestIdAsync('artifact:accept');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accepted')).not.toBeNull());
+        expect(getStorage().getState().artifacts.report).toMatchObject({ acceptedVersions: [
+            { bodyVersion: 3, acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 12_345 }, earlier] });
+        expect(accepts(paths)).toEqual(['POST /v1/artifacts/report/revisions/3/accept']);
+        expect(screen.getTextContent(screen.findByTestId('artifact:accepted')!)).toContain('sessionWork.allResults.acceptedByYou');
+        expect(screen.findByTestId('artifact:accept')).toBeNull();
+        await screen.unmount();
+    });
+
+    it.each([
+        [{ status: 403, error: 'artifact_access_forbidden' }, 'errors.permissionDenied'],
+        [{ status: 404, error: 'Artifact not found' }, 'artifacts.notFound'],
+        ['lostReply', 'toolView.pending.unknownDescription'],
+    ] as const)('says in words why an acceptance did not come back (%j), and keeps the step', async (refuses, words) => {
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', bodyVersion: 3, acceptance: { 3: null }, refuses });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accept')).not.toBeNull());
+            await screen.pressByTestIdAsync('artifact:accept');
+            await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(1));
+            expect(alert.mock.calls[0]!.slice(0, 2).join(' ')).toContain(words);
+            expect(screen.findByTestId('artifact:accepted')).toBeNull();
+            expect(screen.findByTestId('artifact:accept')).not.toBeNull();
+            await screen.unmount();
+        } finally { alert.mockRestore(); }
+    });
+
+    it.each([
+        [{ actor: { kind: 'session' }, acceptedBy: { bodyVersion: 2, displayName: 'Nora' } }, 'acceptedByAgent'],
+        [{ actor: { kind: 'workflowRun' } }, 'acceptedInWorkflow'],
+        [{ acceptedBy: { bodyVersion: 2, displayName: 'Nora' } }, 'acceptedByPerson'],
+        [{}, 'wasAccepted'],
+    ] as const)('says that an earlier version was accepted, without offering it again (%j)', async (facts, key) => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', canAccept: true, acceptance: { 2: { acceptedAt: 12_345, ...facts }, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:accepted')).not.toBeNull());
+        const words = screen.getTextContent(screen.findByTestId('artifact:accepted')!);
+        expect(words.split(/[({ ]/)[0]).toBe(`sessionWork.allResults.${key}`);
+        expect(screen.findByTestId('artifact:earlierVersion')).not.toBeNull();
+        expect(screen.findByTestId('artifact:accept')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('offers acceptance only for the newest version', async () => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', canAccept: true, acceptance: { 2: null, 3: null } });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Earlier'));
+        expect(screen.findByTestId('artifact:viewLatest')).not.toBeNull();
+        expect(screen.findByTestId('artifact:accept')).toBeNull();
+        await screen.unmount();
+    });
+
+    it.each([[null, false], [{ acceptedAt: 12_345, acceptedBy: { bodyVersion: 3, displayName: 'Nora' } }, true]] as const)(
+        'shows somebody who may only look the state, never the step (%j)', async (acceptance, shown) => {
+            const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', bodyVersion: 3, access: 'view', acceptance: { 3: acceptance } });
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Current'));
+            expect(screen.findByTestId('artifact:download')).not.toBeNull();
+            expect(screen.findByTestId('artifact:accepted') !== null).toBe(shown);
+            expect(screen.findByTestId('artifact:accept')).toBeNull();
+            await screen.unmount();
+        });
+
+    it.each(['missing', 'present'] as const)('opens the exact head without acceptance on an older Home with a %s route', async legacyExact => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', legacyExact, render: () => <Opened bodyVersion={3} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(JSON.stringify({ body: 'Current' })));
+        await screen.unmount();
+    });
+
+    it('does not use a cached head when the Home explicitly says that exact version was removed', async () => {
+        const { screen } = await openVersion({ v2: 'Earlier', v3: 'Current', removedAtExactRead: 3, render: () => <Opened bodyVersion={3} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('version unavailable'));
+        await screen.unmount();
+    });
+});
+
 describe('A saved .csv', () => {
     const row = (index: number) => `"Mug, no. ${index}",${index}.50`;
     const csv = (rows: number, name = 'Item') => [`${name},Price`, ...Array.from({ length: rows }, (_, index) => row(index + 1))].join('\n');
@@ -376,6 +611,21 @@ describe('What can be done with an opened result', () => {
         await screen.unmount();
     });
 
+    it.each([{ width: 1440, row: ['artifact:use-again', 'artifact:openPage', 'artifact:askForChange'], menu: [] },
+        { width: 390, row: ['artifact:use-again', 'artifact:openPage'], menu: ['artifact:askForChange'] }])('puts Use again first, in words, at $width', async ({ width, row, menu }) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const { screen } = await openVersion({ v2: '<p>January</p>', v3: '<p>February</p>', page: true, bodyVersion: 3, returns: { earlier: 'earlier-return', later: maker } });
+        holdMaker(true);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:use-again')).not.toBeNull());
+            const shown = () => [...new Set(screen.findAll(node => ['artifact:use-again', 'artifact:openPage', 'artifact:askForChange'].includes(node.props.testID)).map(node => node.props.testID as string))];
+            await waitForHomeGovernance(() => expect(shown()).toEqual(row));
+            expect(screen.getTextContent(screen.findByTestId('artifact:use-again')!)).toContain(t('repeatResult.again'));
+            await screen.pressByTestIdAsync('artifact:more.trigger');
+            await waitForHomeGovernance(() => expect(shown().filter(id => !row.includes(id))).toEqual(menu));
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
     it('offers no way back where the person can only read that conversation or it ended for good, and none from an earlier version', async () => {
         for (const { bodyVersion, canWrite, goesOn } of [{ bodyVersion: 3, canWrite: false, goesOn: true },
             { bodyVersion: 3, canWrite: true, goesOn: false }, { bodyVersion: 2, canWrite: true, goesOn: true }]) {
@@ -421,19 +671,115 @@ describe('What can be done with an opened result', () => {
     });
 });
 
-it('confirms correction for the displayed return, retries a lost reply once, and offers the chooser for an edition without a Session', async () => {
+describe('The Task an opened result was returned to', () => {
+    // Another surface of the App, such as the Inbox, that shows the same Tasks.
+    let openInbox = () => {};
+    let inboxStatus: string | undefined;
+    function ElsewhereInTheApp() {
+        const [reads, setReads] = React.useState(false);
+        openInbox = () => setReads(true);
+        const lifetime = useActiveServerAccountScopeLifetime();
+        inboxStatus = useAccountTaskInventory(reads ? lifetime : null).status;
+        return null;
+    }
+    const open = async (input: Partial<Parameters<typeof openVersion>[0]>) => {
+        const opened = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
+            returns: { earlier: 'maker', later: 'maker' }, render: () => <><ElsewhereInTheApp /><ArtifactDetailScreen /></>, ...input });
+        await waitForHomeGovernance(() => expect(opened.screen.getTextContent()).toContain(input.bodyVersion === 2 ? 'Two customers replied.' : 'Nine customers replied.'));
+        return { ...opened, taskReads: () => opened.paths.filter(path => path.startsWith('GET /v1/tasks')).length };
+    };
+    const report = (bodyVersion: number) => ({ artifactId: 'report', bodyVersion });
+    const taskHref = (id: string, owner?: string) => buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) }));
+    const links = (screen: Awaited<ReturnType<typeof open>>['screen']) => screen.findAllHostsByTestId('artifact:task:open');
+
+    it.each([[1440, undefined], [390, 'nora']] as const)('stands beside who made it at its own address, and opens it, at %s', async (width, owner) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const title = 'Ask every customer of the last three months what the new checkout still lacks';
+        const { screen, taskReads } = await open({ tasks: [{ id: 'ask', title, owner, results: [report(3)] }] });
+        try {
+            await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+            expect(taskReads()).toBe(1);
+            expect(screen.getTextContent(screen.findByTestId('artifact:madeBy')!)).toContain(title);
+            expect(links(screen)[0]!.props.accessibilityLabel ?? links(screen)[0]!.props['aria-label']).toBe(`${t('sessionWork.cameBack.toTask.openTask')}: ${title}`);
+            await screen.pressByTestIdAsync('artifact:task:open');
+            expect(navigation.push).toHaveBeenLastCalledWith(taskHref('ask', owner));
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
+    it('reads the Tasks once for every result and the Inbox', async () => {
+        const { screen, taskReads } = await open({ tasks: [{ id: 'ask', title: 'Ask the customers', results: [report(3)] }] });
+        await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+        await screen.unmount();
+
+        const second = await renderScreen(<><ElsewhereInTheApp /><ArtifactDetailScreen /></>);
+        await waitForHomeGovernance(() => expect(links(second)).toHaveLength(1));
+        await act(async () => openInbox());
+        await waitForHomeGovernance(() => expect(inboxStatus).toBe('ready'));
+        expect(taskReads()).toBe(1);
+        await second.unmount();
+    });
+
+    it('leaves the page as it is when the Tasks cannot be read', async () => {
+        const { screen, taskReads } = await open({ tasks: 'fails' });
+        await waitForHomeGovernance(() => expect(taskReads()).toBeGreaterThan(0));
+        await act(async () => openInbox());
+        await waitForHomeGovernance(() => expect(inboxStatus).toBe('unavailable'));
+        expect(screen.findByTestId('artifact:madeBy')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Nine customers replied.');
+        expect(links(screen)).toHaveLength(0);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['somebody the document is shared with', { access: 'view' }],
+        ['a document nobody returned', { returns: undefined }],
+    ] as const)('reads no Tasks and names none for %s', async (_who, input) => {
+        const { screen, taskReads } = await open({ ...input, tasks: [{ id: 'launch', title: 'Secret launch', results: [report(3)] }] });
+        expect(taskReads()).toBe(0);
+        // Not even when the App holds them already.
+        await act(async () => openInbox());
+        await waitForHomeGovernance(() => expect(inboxStatus).toBe('ready'));
+        expect(links(screen)).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('Secret launch');
+        await screen.unmount();
+    });
+
+    it.each([
+        ['the one that holds this version', [{ id: 'this', title: 'This version', updatedAt: 5, results: [report(3)] }, { id: 'later', title: 'Later Task', updatedAt: 9, results: [report(2)] }], 'this'],
+        ['the newest when none holds it', [{ id: 'old', title: 'Old Task', updatedAt: 5, results: [report(1)] }, { id: 'later', title: 'Later Task', updatedAt: 9, results: [report(2)] }], 'later'],
+    ] as const)('names one of several Tasks: %s', async (_which, tasks, expected) => {
+        const { screen } = await open({ tasks });
+        await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+        await screen.pressByTestIdAsync('artifact:task:open');
+        expect(navigation.push).toHaveBeenLastCalledWith(taskHref(expected));
+        await screen.unmount();
+    });
+
+    it('keeps the Task out of the saved file', async () => {
+        const { screen } = await open({ bodyVersion: 2, tasks: [{ id: 'ask', title: 'Ask the customers', results: [report(2)] }] });
+        await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+        await screen.pressByTestIdAsync('artifact:download');
+        await waitForHomeGovernance(() => expect(saved).toHaveLength(1));
+        expect(new TextDecoder().decode(saved[0]!.bytes)).toBe('Two customers replied.');
+        await screen.unmount();
+    });
+});
+
+it.each(['deleted', 'archived'] as const)('sends a correction for the exact edition once and preserves its words when the source Session is %s', async (sourceState) => {
     const earlier = 'earlier-return';
     const later = 'later-return';
     const accepted = new Map<string, { sessionId: string; message: string }>();
     const retries: { sessionId: string; localId: string }[] = [];
     const drafts: string[] = [];
     const outcomes: unknown[] = [];
+    let target: string | null | undefined;
     const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
-        resolveSessionReference: async ({ context: { serverId }, sessionId }) => serverId && (sessionId === earlier || sessionId === later)
+        resolveSessionReference: async ({ context: { serverId }, sessionId }) => serverId && (sessionId === earlier || (sessionId === later && sourceState === 'archived'))
             ? { kind: 'unique', address: { serverId, sessionId } }
             : { kind: 'none' },
         // Transport accepted one message, but the App outbox has yet to learn that.
         sessionSendMessage: async ({ localId, sessionId, message }) => {
+            if (sessionId === later) return { status: 'rejected', code: 'session_input_archived' };
             if (!localId || accepted.size) throw new Error('Expected only one identified handoff');
             accepted.set(localId, { sessionId, message });
             return { status: 'outcomeUnknown', localId, code: SESSION_INPUT_PENDING_CODE };
@@ -443,13 +789,13 @@ it('confirms correction for the displayed return, retries a lost reply once, and
             return accepted.get(input.localId)?.sessionId === input.sessionId;
         },
         sessionAuthoringOpen: async ({ input }) => {
-            if ('seed' in input) drafts.push(input.seed.prompt ?? '');
+            if ('seed' in input) drafts.push(input.seed?.prompt ?? '');
             return { kind: 'opened', draftId: 'correction-draft', destination: 'newSession' };
         },
     }), 'owner');
     const text = 'Correct the customer count.';
 
-    function DocumentEdition({ bodyVersion, serverId }: { bodyVersion: number; serverId: string }) {
+    function DocumentEdition({ bodyVersion, serverId, anotherDocument }: { bodyVersion: number; serverId: string; anotherDocument?: boolean }) {
         const read = useArtifactVersion('report', bodyVersion);
         const artifact = read.result?.artifact;
         const lifetime = read.lifetime;
@@ -462,55 +808,74 @@ it('confirms correction for the displayed return, retries a lost reply once, and
             outcomes.push(result);
             return result;
         };
-        return <Pressable testID="correct-open-edition" onPress={() => {
-            void presentDocumentReviewCorrection({
-                artifact, lifetime, execute, text,
-                confirmation: ({ sessionId }) => ({ title: sessionId ?? 'New Session', confirmText: 'Send' }),
-            });
-        }}><Text>{String(artifact.body)}</Text></Pressable>;
+        return <OpenEdition artifact={anotherDocument ? { ...artifact, id: 'another-report' } : artifact} lifetime={lifetime} execute={execute} />;
     }
-    const show = (bodyVersion: number, serverId: string) => <ModalProvider><DocumentEdition bodyVersion={bodyVersion} serverId={serverId} /></ModalProvider>;
+    function OpenEdition({ artifact, lifetime, execute }: Pick<Parameters<typeof presentDocumentReviewCorrection>[0], 'lifetime' | 'execute'>
+        & { artifact: DecryptedArtifact }) {
+        const change = useDocumentChangeRequest({ artifact, lifetime, execute });
+        const { end, bar } = useDocumentReviewParts({ change, artifact, lifetime, scope: lifetime.scope, canStart: true, canChange: true, earlier: false, column: null,
+            review: useDocumentReview({ artifactId: artifact.id, shownVersion: artifact.bodyVersion, scope: null, enabled: false }) });
+        if (change.asking) target = change.asking.request.session?.sessionId ?? null;
+        return <>
+            <Text>{String(artifact.body)}</Text>
+            <Pressable testID="fix-open-edition" onPress={() => { void change.start('fix', text); }} />
+            <Pressable testID="ask-open-edition" onPress={() => { void change.start('ask', ''); }} />
+            {end}{bar}
+        </>;
+    }
+    const show = (bodyVersion: number, serverId: string, anotherDocument = false) => <ModalProvider><DocumentEdition bodyVersion={bodyVersion} serverId={serverId} anotherDocument={anotherDocument} /></ModalProvider>;
     const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.',
         returns: { earlier, later }, render: serverId => show(2, serverId) });
     try {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
-        await screen.pressByTestIdAsync('correct-open-edition');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(earlier);
-        expect(screen.getTextContent()).not.toContain(later);
-        expect(accepted.size).toBe(0);
-
-        await screen.pressByTestIdAsync('web-modal-confirm');
+        await screen.pressByTestIdAsync('fix-open-edition');
         await waitForHomeGovernance(() => expect(outcomes).toHaveLength(1));
-        expect(accepted.size, JSON.stringify(outcomes)).toBe(1);
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.retry')));
-        expect(screen.findByTestId('web-modal-confirm')).not.toBeNull();
-        expect([...accepted.values()]).toEqual([{ sessionId: earlier, message: expect.stringContaining(text) }]);
+        expect([...accepted.values()], JSON.stringify(outcomes)).toEqual([{ sessionId: earlier, message: expect.stringContaining(text) }]);
         expect([...accepted.values()][0]?.message).toContain(artifactViewRoute('report', { serverId, bodyVersion: 2 }));
+        // The message may have arrived: its words can't change any more, only be asked for again.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:send')).not.toBeNull());
+        expect(screen.findByTestId('document-ask:message')?.props.editable).toBe(false);
+        expect(screen.getTextContent()).toContain(t('common.retry'));
 
-        await screen.pressByTestIdAsync('web-modal-confirm');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).toBeNull());
+        const retry = screen.findByTestId('document-ask:send')!.props.onPress;
+        await act(async () => { retry(); retry(); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:sent')).not.toBeNull());
+        expect(screen.findByTestId('document-ask:send')).toBeNull();
         expect(retries).toEqual([{ sessionId: earlier, localId: [...accepted.keys()][0] }]);
+
+        await screen.update(show(2, serverId, true));
+        expect(screen.findByTestId('document-ask:sent')).toBeNull();
 
         await screen.update(show(1, serverId));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A version with no source Session.'));
-        await screen.pressByTestIdAsync('correct-open-edition');
+        await screen.pressByTestIdAsync('ask-open-edition');
         await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session'), screen.getTextContent()).not.toBeNull());
-        expect(screen.findByTestId('web-modal-confirm')).toBeNull();
+        expect(screen.findByTestId('document-ask:send')).toBeNull();
         await screen.pressByTestIdAsync('transcript-send-to-session-option-new-session');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
-        await screen.pressByTestIdAsync('web-modal-confirm');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).toBeNull());
-        expect(drafts).toEqual([expect.stringContaining(artifactViewRoute('report', { serverId, bodyVersion: 1 }))]);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:message')).not.toBeNull());
+        expect(target).toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session')).toBeNull());
+        await act(async () => { screen.findByTestId('document-ask:message')?.props.onChangeText('It is nine.'); });
+        await screen.pressByTestIdAsync('document-ask:send');
+        await waitForHomeGovernance(() => expect(drafts).toHaveLength(1));
+        expect(drafts[0]).toContain('It is nine.');
+        expect(drafts[0]).toContain(artifactViewRoute('report', { serverId, bodyVersion: 1 }));
         expect(accepted.size).toBe(1);
 
         await screen.update(show(3, serverId));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
-        await screen.pressByTestIdAsync('correct-open-edition');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(later);
-        expect(screen.getTextContent()).not.toContain(earlier);
-        await screen.pressByTestIdAsync('web-modal-cancel');
+        await screen.pressByTestIdAsync('ask-open-edition');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:send')).not.toBeNull());
+        expect(target).toBe(later);
+        await act(async () => { screen.findByTestId('document-ask:message')?.props.onChangeText('It is eight.'); });
+        await screen.pressByTestIdAsync('document-ask:send');
+        // The original Session cannot accept input. The person chooses where the same words go.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session'), JSON.stringify(outcomes.at(-1))).not.toBeNull());
+        expect(screen.findByTestId('document-ask:message')?.props.value).toBe('It is eight.');
+        await screen.pressByTestIdAsync('transcript-send-to-session-option-new-session');
+        await waitForHomeGovernance(() => expect(drafts).toHaveLength(2));
+        expect(drafts[1]).toContain('It is eight.');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:send')).toBeNull());
         expect(accepted.size).toBe(1);
     } finally {
         await screen.unmount();

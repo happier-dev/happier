@@ -333,7 +333,8 @@ describe('SessionDetailsPanel browser product mount', () => {
     });
 
     it('renders the qualified admitted plugin destination and rejects a same-named foreign destination', async () => {
-        await renderScreen(<runtime.Wrapper />);
+        const { PluginSurfacePlacementHost } = await import('@/components/plugins/surfaces');
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const { createPluginDetailsDestinationTab } = await import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination');
         const binding = normalizePluginUiDestinationBindingV1({
             pluginId: 'com.example.viewer', destinationId: 'workspace-file',
@@ -360,13 +361,21 @@ describe('SessionDetailsPanel browser product mount', () => {
             const input = await renderInput(tab);
             // This generic renderer owns both accepted resources and their visible denial.
             expect(renderer?.canRender(input)).toBe(true);
-            const element = renderer?.render(input);
-            if (!React.isValidElement<{
-                resolution: ReturnType<typeof import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination')['resolvePluginDetailsDestinationPlacement']>;
-            }>(element)) throw new Error('Expected the canonical plugin destination mount');
-            expect(element.props.resolution).toMatchObject(admitted
-                ? { kind: 'available', placement: { pluginId: 'com.example.viewer' } }
-                : { kind: 'unavailable', reason: 'details_destination_not_admitted' });
+            const screen = await renderScreen(<runtime.Wrapper>{renderer?.render(input)}</runtime.Wrapper>);
+            try {
+                const hosts = screen.root.findAllByType(PluginSurfacePlacementHost);
+                if (admitted) {
+                    expect(hosts.map(host => host.props.placement)).toEqual([placement]);
+                } else {
+                    expect(hosts).toHaveLength(0);
+                    expect(screen.findByType(SurfaceStateCard)?.props).toMatchObject({
+                        testID: 'details-surface-fallback-unavailable',
+                        diagnosticCode: 'details_destination_not_admitted',
+                    });
+                }
+            } finally {
+                await screen.unmount();
+            }
         }
     });
 

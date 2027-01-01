@@ -3,7 +3,28 @@ import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actio
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesAdmittedReviewVerificationAction } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { SessionUpdatePostInputV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
+
+it.each([true, false])('tells the tester how to post each feature when the started Review explores the app: %s', exploreApp => {
+  const round = { reviewId: 'review', roundOrdinal: 1 };
+  const reviewers = [{ kind: 'session', session: { serverId: 'home', sessionId: 'tester' } }];
+  const { definition } = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ target: { kind: 'detached' }, changeType: 'uncommitted', base: { kind: 'none' },
+    scope: 'repository', instructions: 'Start with payments.', reviewers, steps: [{ kind: 'try', instructions: 'Start with payments.', reviewers,
+      tryIt: { app: { url: 'http://localhost:5173' }, targets: [{ targetId: 'laptop', kind: 'browser' }], ...(exploreApp ? { exploreApp } : {}) } }] }), round);
+  const stage = definition.blocks.find(block => block.kind === 'parallel');
+  const step = stage?.kind === 'parallel' ? stage.branches[0]!.blocks[0] : undefined;
+  const handoff = step?.kind === 'step' ? step.input[1] : undefined;
+  if (handoff?.kind !== 'literal') throw new Error('The tester step has no handoff');
+  const prompt = renderWorkflowSessionStepInput({ invocationRecordId: 'invocation', result: { kind: 'text' },
+    input: { text: 'Start with payments.', values: [handoff.value, { reviewRound: round }] } });
+  const example = prompt.match(/then go on with the next: (\{.*\})$/m)?.[1];
+  expect(prompt.startsWith('Start with payments.')).toBe(true);
+  expect(example === undefined).toBe(!exploreApp);
+  if (example) expect(SessionUpdatePostInputV1Schema.safeParse(JSON.parse(example))).toMatchObject({ success: true });
+});
 
 it('asks a Session reviewer for model findings while reserving persisted comment receipts for the host', () => {
   const prompt = renderWorkflowSessionStepInput({ input: { text: 'Inspect the change.', values: [
@@ -47,7 +68,7 @@ it.each([['with a sign-in', { signIn: { profileId: 'work' } }], ['without one', 
   const scope = { reviewId: 'review', verify: true as const, tryIt: { browserSessionId: 'tester-session', viewIds: views.map(view => view.viewId),
     origin: 'http://localhost:39430', ...('signIn' in signIn ? { profileId: signIn.signIn.profileId } : {}) } };
   const calls = [...prompt.replaceAll('<this Session ID>', 'tester-session').matchAll(/^- [^\n]*: (browser\.[\w.]+) (\{.*\})$/gm)];
-  expect(calls.map(call => call[1])).toEqual([1, 2].flatMap(() => ['browser.view.open', 'browser.view.setViewport', 'browser.recording.start', 'browser.recording.stop']));
+  expect(calls.map(call => call[1])).toEqual([1, 2].flatMap(() => ['browser.view.open', 'browser.recording.start', 'browser.recording.stop']));
   const step: unknown = JSON.parse(prompt.replaceAll('<viewId>', views[0]!.viewId).match(/^Every browser\.automation call except status and cancelActive also takes (\{.*\}), with/m)![1]!);
   for (const actionKind of ['snapshot', 'navigate'] as const) {
     expect(getActionSpec(`browser.automation.${actionKind}`).inputSchema.safeParse({ ...step as object, actionKind,

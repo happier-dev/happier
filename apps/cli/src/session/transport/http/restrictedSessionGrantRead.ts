@@ -1,13 +1,14 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { verifyScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeSessionSecretGrantRequestDigestV1, sessionConnectedAccountPickProofRequestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
-  type MachineSessionSecretGrantContentV1, type SessionSecretGrantResultV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+  type OpenedMachineSessionSecretGrantContentV1, type SessionSecretGrantResultV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -20,7 +21,7 @@ export type RestrictedSessionGrantRefusal = Readonly<{
 export const projectSessionGrantAuthenticationFailed = { code: 'project_session_grant_authentication_failed',
   message: "This computer couldn't verify the Project grant. Open the Session in the App to bring it again." } as const;
 
-export type OpenedRestrictedSessionGrant = MachineSessionSecretGrantContentV1
+export type OpenedRestrictedSessionGrant = OpenedMachineSessionSecretGrantContentV1
   & Readonly<{ projectWorkspaceRef?: ProjectAccountWorkspaceRefKeyV1;
     connectedAccount?: Extract<MachineSessionSecretGrantSubjectV1['credential'], { kind: 'connectedService' }> }>;
 
@@ -47,7 +48,7 @@ async function readInstalledRestrictedSessionGrantEnvelopes(input: InstalledRest
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
   const request = { ...body, proof: signMachineInstallationProof({ privateKey: input.installationPrivateKey,
     payload: { version: 1, accountId: custodianAccountId, machineId, installationId,
-      sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }) };
+      sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }, signCliMachineInstallationMessage) };
   const path = `/v1/sessions/${encodeURIComponent(input.sessionId)}/machine-secret-grants`;
   const headers = await input.authorizeRequest({ method: 'POST', path, body: request });
   if (!headers) return null;
@@ -106,6 +107,7 @@ export async function readWithdrawnInstalledSessionGrants(
 export async function readInstalledRestrictedSessionGrants(input: InstalledRestrictedSessionGrantReader & Readonly<{
   binding: InstalledRestrictedSessionGrantReader['binding'] & Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountEncryptionMode'>;
   installationXWingSeed: Uint8Array;
+  rentalBroker?: Parameters<typeof openMachineSessionSecretGrantV1>[0]['rentalBroker'];
   credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
   /** Those of them the Session goes on without: one that isn't there is left out of the answer. */
   optional?: readonly MachineSessionSecretGrantSubjectV1['credential'][];
@@ -179,10 +181,11 @@ export async function readInstalledRestrictedSessionGrants(input: InstalledRestr
   for (const [key, grant] of matches) {
     if (input.skipSelectedProject && grant.credential.kind === 'startProject' && grant.credential.workspaceRef) continue;
     const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant,
-      installationXWingSeed: input.installationXWingSeed, sessionCipher });
+      rentalBroker: input.rentalBroker, rentalCustodianAccountId: input.binding.custodianAccountId, installationXWingSeed: input.installationXWingSeed, sessionCipher });
     input.signal?.throwIfAborted();
     if (content?.kind !== grant.credential.kind) {
-      if (automaticKeys.has(key)) continue;
+      // A Discussion key that doesn't open counts as none: the person invites the Session again.
+      if (automaticKeys.has(key) || grant.credential.kind === 'discussion') continue;
       if (grant.credential.kind === 'startProject' && grant.sessionId === input.sessionId
         && grant.machineId === machineId && grant.installationId === installationId) {
         return { projectAuthenticationFailure: projectSessionGrantAuthenticationFailed };

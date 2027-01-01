@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { mkdir, open, readdir, stat, writeFile } from 'node:fs/promises';
@@ -36,7 +38,7 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedAdmissionInputV1Schema, ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { signMachineInstallationProof, verifyMachineInstallationProof, MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ApiClient } from '@/api/api';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { activateContributionModule } from '@/plugins/runtime/lifecycle/activation/activateContributionModule';
@@ -220,12 +222,13 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
     if (path === '/v1/machines') {
       // HTTP request body is the genuine process boundary; fields below are
       // produced by the unchanged ordinary ApiClient serializer.
-      const registration = body as { id: string; metadata: string; installationId: string; installationPublicKey: string;
+      const registration = body as { id: string; metadata: string; installationId: string; installationPublicKey: string; installationMlDsa65PublicKey: string;
         installationProof: unknown; managedEnrollment: unknown };
       expect(registration.managedEnrollment).toMatchObject({ managedId: row.id, expectedIntentRevision: row.intentRevision, resource: row.resource });
       expect(registration.installationId).not.toBe(controller.installationId);
       expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: registration.id,
-        installationId: registration.installationId, accountId: 'owner' }, publicKey: registration.installationPublicKey,
+        installationId: registration.installationId, accountId: 'owner', installationPublicKey: registration.installationPublicKey,
+        installationMlDsa65PublicKey: registration.installationMlDsa65PublicKey }, publicKey: registration.installationMlDsa65PublicKey,
         proof: MachineInstallationProofV1Schema.parse(registration.installationProof) })).toBe(true);
       row = ManagedMachineFullV1Schema.parse({ ...row, enrolledMachineId: registration.id });
       return { status: 200, data: { machine: { id: registration.id, metadata: registration.metadata, metadataVersion: 1,
@@ -277,13 +280,16 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
   const native = createManagedNativeInvocation({ input, options, client, machine: row, action: 'machines.managed.acquire' }, () => row);
   const correlation = () => ManagedEnrollmentFullCorrelationV1Schema.parse({ ...client.correlation(row), resource: row.resource });
   async function register(machineId: string, admitted = correlation()) {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = `${machineId}-installation`;
+    const installationKeys = { installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
+      installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') };
     const api = await ApiClient.create({ token, encryption: null });
     return api.getOrCreateMachine({ machineId, metadata: { host: 'container', platform: 'linux', happyCliVersion: 'source-fixture',
       homeDir: '/home/custom-user', happyHomeDir: '/home/custom-user/.happier' }, managedEnrollment: admitted,
-      registrationIdentity: { installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
-        installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: 'owner' }, privateKey: keys.secretKey }) } });
+      registrationIdentity: { installationId, ...installationKeys,
+        installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: 'owner', ...installationKeys },
+          privateKey: keys.secretKey }) } });
   }
   return { input, options, client, native, runtimeRegistry, effects, requests, approvals, correlation, register, readRow: () => row,
     stopBeforeEnrollment: (signal: AbortController) => { stopBeforeEnrollment = signal; } };

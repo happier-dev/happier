@@ -1,3 +1,4 @@
+import { z } from '../zodRuntimePolicy.js';
 import { isPosixAbsoluteWorkspacePathV1, readWorkspacePathSpellingV1 } from './workspacePathSpellingV1.js';
 export { readWorkspacePathSpellingV1 } from './workspacePathSpellingV1.js';
 import type { MachineWorkspaceRefV1, ManagedWorkspaceLocatorV2, ManagedWorkspaceRefV2, ProjectKeyV1, QualifiedProjectKeyV1, WorkspaceAddressV1, WorkspaceAddressV2, WorkspaceProjectFactsV1, WorkspaceRefV1 } from './workspaceRefV1.js';
@@ -581,6 +582,15 @@ export function findWorkspaceProjectCandidatesV1<T extends WorkspaceRefV1>(
       || (identity && sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity(ref.repositoryIdentity), identity))));
 }
 
+const selfProjectKeySeparator = ':self:';
+
+/** New CLI and App workspace refs use native random UUIDs. Grouping may suffix that id on a collision. */
+export function isRandomWorkspaceProjectKeyV1(value: string): boolean {
+  const [id, suffix, ...extra] = value.split(selfProjectKeySeparator);
+  return extra.length === 0 && id === id.toLowerCase() && z.uuid({ version: 'v4' }).safeParse(id).success
+    && (suffix === undefined || /^[1-9][0-9]*$/.test(suffix) && value === `${id}${selfProjectKeySeparator}${suffix.trim()}`);
+}
+
 /**
  * The person's grouping (owner 11-08, `projects.workspace.update {projectKey}`): join an existing Project of the same
  * Home by its key, or `'self'` to separate the checkout into its own Project. The explicit key it yields wins over
@@ -596,7 +606,7 @@ export function resolveWorkspaceGroupingV1(
     const occupied = new Set(refs.filter(candidate => server(candidate.serverId) === home && candidate.id !== ref.id)
       .map(candidate => candidate.projectKey ?? candidate.id));
     let projectKey = ref.id;
-    for (let suffix = 1; occupied.has(projectKey); suffix++) projectKey = `${ref.id}:self:${suffix}`;
+    for (let suffix = 1; occupied.has(projectKey); suffix++) projectKey = `${ref.id}${selfProjectKeySeparator}${suffix}`;
     return { ok: true, projectKey };
   }
   const exists = refs.some(candidate => server(candidate.serverId) === home && (candidate.projectKey ?? candidate.id) === request);

@@ -16,6 +16,16 @@ import { publishMountedDiscussionChanges } from '../../../../../../ui/sources/sy
 import { createDiscussionRepository } from '../../../../../../ui/sources/sync/ops/discussions/discussionRepository';
 import { client } from '../../../../../../ui/sources/sync/ops/discussions/discussionRepository.testkit';
 import { createAttachmentApp } from './discussionAttachments.testkit';
+import { createActionExecutor, normalizeActionsSettingsV1, type ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { DiscussionRemoveParticipantResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { bindDiscussionParticipantSessionInTx } from '@/app/discussions/accessService';
+import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { inTx } from '@/storage/inTx';
+import { useDiscussionParticipantManagement } from '../../../../../../ui/sources/components/discussions/useDiscussionParticipantManagement';
+import { act, renderHook } from '../../../../../../ui/sources/dev/testkit/hooks/renderHook';
+import { createDeferred } from '../../../../../../ui/sources/dev/testkit/hooks/createDeferred';
+import type { ServerAccountScopeLifetime } from '../../../../../../ui/sources/sync/domains/scope/serverAccountScope';
 
 vi.mock('react-native', async () => (await import('../../../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -26,6 +36,109 @@ describe('UI-prepared Discussion attachment transport (SQLite composition)', () 
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-discussion-ui-files-', initAuth: false, initEncrypt: true, initFiles: true });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('archives the removed reviewer after the Discussion route retires during removal', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        registerSessionArchiveRoutes(app);
+        const participantRemovedAtHome = createDeferred<void>();
+        const removalResponseReleased = createDeferred<void>();
+        let removal: Promise<unknown> | undefined;
+        try {
+            const created = await app.inject({ method: 'POST', url: '/v1/discussions', payload: {
+                creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Review' } },
+                firstMessage: { localId: randomUUID(), mentionedAccountIds: [],
+                    content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Ready?' }] } } },
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const discussionId: string = created.json().discussion.id;
+            const rosterUrl = `/v1/discussions/${discussionId}/participants`;
+            const participant = { kind: 'model', participantSlotId: randomUUID() } as const;
+            const launch = { executionTarget: { serverId: 'test-home', machineId: 'reviewer-machine' },
+                directory: { kind: 'path' as const, path: '/tmp' },
+                agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+            const invitation = await app.inject({ method: 'POST', url: `${rosterUrl}/invite`, payload: { participant: { ...participant, launch } } });
+            expect(invitation.statusCode, invitation.body).toBe(200);
+            const session = await db.session.create({ data: { accountId: owner.id, encryptionMode: 'plain', tag: randomUUID(),
+                metadata: JSON.stringify({ t: 'plain', v: {} }), active: true, originKind: 'discussion',
+                originDiscussionId: discussionId, originDiscussionParticipantSlotId: participant.participantSlotId } });
+            expect(await inTx(tx => bindDiscussionParticipantSessionInTx(tx, {
+                accountId: owner.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id,
+                discussionParticipant: { discussionId, participantSlotId: participant.participantSlotId }, launch,
+            }))).toMatchObject({ ok: true, value: { sessionId: session.id } });
+            const scope = { serverId: 'test-home', accountId: owner.id };
+            const request: Parameters<typeof createDiscussionActionAdapter>[0]['request'] = async (url, init) => {
+                const response = await app.inject({ method: init?.method === 'DELETE' ? 'DELETE' : 'GET', url,
+                    headers: Object.fromEntries(new Headers(init?.headers)), ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
+                if (init?.method === 'DELETE') {
+                    // The Home committed before navigation disconnected the HTTP reader.
+                    participantRemovedAtHome.resolve();
+                    await removalResponseReleased.promise;
+                    init.signal?.throwIfAborted();
+                }
+                return new Response(response.body, { status: response.statusCode });
+            };
+            const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+                'session.stop': ['ui'], 'session.archive': ['ui'],
+            } });
+            const executor = createActionExecutor({
+                discussionAction: createDiscussionActionAdapter({ scope, availability: 'available', accountMode: 'plain', encryption: null, request }),
+                sessionStop: async ({ sessionId, signal }) => {
+                    await db.session.update({ where: { id: sessionId }, data: { active: false } });
+                    return { sessionId, stopped: !signal?.aborted };
+                },
+                sessionArchiveSet: async ({ sessionId }) => {
+                    const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/archive`, payload: {} });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return { sessionId, archivedAt: response.json().archivedAt };
+                },
+            } as ActionExecutorDeps);
+            const repository = createDiscussionRepository({ scope, address: scope, client: client({
+                removeParticipant: async (input, signal) => {
+                    const result = await executor.execute('discussion.participant.remove', input, {
+                        surface: 'ui', authority: 'present_user', serverId: scope.serverId, actionsSettings, signal,
+                    });
+                    return result.ok ? { kind: 'succeeded', value: DiscussionRemoveParticipantResultV1Schema.parse(result.result) }
+                        : { kind: 'failed', errorCode: result.errorCode };
+                },
+            }) });
+            // Route lifetime ends with its view. The signed-in Account stays current.
+            let routeCurrent = true;
+            const onRouteRetire = new Set<() => void>();
+            const accountLifetime: ServerAccountScopeLifetime = {
+                scope,
+                accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+                isCurrent: () => routeCurrent,
+                onRetire(cancel) {
+                    onRouteRetire.add(cancel);
+                    return { dispose() { onRouteRetire.delete(cancel); } };
+                },
+            };
+            const hook = await renderHook(() => useDiscussionParticipantManagement({
+                accountLifetime, discussionId, repository, enabled: true, summary: null,
+            }));
+            const pending = hook.getCurrent().remove(participant);
+            removal = pending;
+            await act(async () => {
+                await Promise.race([participantRemovedAtHome.promise, pending.then(outcome => {
+                    throw new Error(`Removal returned before reaching the Home: ${JSON.stringify(outcome)}`);
+                })]);
+            });
+            expect((await app.inject({ url: rosterUrl })).json().participants).toEqual([]);
+            routeCurrent = false;
+            for (const retire of onRouteRetire) retire();
+            await hook.unmount();
+            removalResponseReleased.resolve();
+            await pending;
+            await expect(db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true, archivedAt: true } }))
+                .resolves.toEqual({ active: false, archivedAt: expect.any(Date) });
+        } finally {
+            removalResponseReleased.resolve();
+            await removal;
+            await app.close();
+            restoreEnvironment();
+        }
+    });
 
     it('streams two UI files and replays an older attachment removal to an open participant', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

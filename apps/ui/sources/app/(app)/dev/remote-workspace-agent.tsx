@@ -7,7 +7,7 @@ import {
 } from '@/components/dev/sessions/RemoteWorkspaceAgentSpecimen';
 
 const SCENES: readonly RemoteWorkspaceAgentSpecimenScene[] = ['workspace', 'controller', 'ssh', 'offline', 'refusal', 'long',
-    'unavailable', 'chip', 'copy-sandbox', 'copy-shared'];
+    'unavailable', 'chip', 'copy-sandbox', 'copy-shared', 'copy-new'];
 
 /** Dev-only: remote workspace placement and Agent readiness under the composer. */
 export default function RemoteWorkspaceAgentDevScreen() {

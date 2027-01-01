@@ -1,9 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, sealEncryptedPushContentV1, splitPushDataForEncryptionV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
+import { buildActivityNotificationContent } from '../../../../../cli/src/notifications/activity/buildActivityNotificationContent';
 import { buildGuardStopWarningPushDataV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { ActivityRemoteAlertSchema } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { MachineRemoteAlertV1Schema } from '@happier-dev/protocol/push/machineRemoteAlert';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { MMKV } from 'react-native-mmkv';
 
@@ -189,8 +194,9 @@ async function installNotificationRpcBoundary() {
         });
 }
 
-async function saveNotificationAccount(home: Readonly<{ serverUrl: string }>, accountId = 'notification-account') {
-    const added = await rpcBoundary!.addHome(home.serverUrl, accountId);
+async function saveNotificationAccount(home: Readonly<{ serverUrl: string }>, accountId = 'notification-account',
+    options?: Parameters<import('@/dev/testkit/harness/sessionOpsNetworkBoundary').SessionOpsNetworkBoundary['addHome']>[2]) {
+    const added = await rpcBoundary!.addHome(home.serverUrl, accountId, options);
     servedHomeTokens.set(home.serverUrl, added.token);
     servedHomeUrls.add(home.serverUrl);
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -876,6 +882,43 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(pushSpy).not.toHaveBeenCalled();
         expect((await import('@/sync/domains/server/serverProfiles')).getActiveServerId()).toBe(homeB.id);
         expect(rpc.calls).toEqual([]);
+    });
+
+    it('opens the computer crossing inside a protected Expo alert with a status-only preview', async () => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
+        const accountId = 'notification-account';
+        const homeServerIdentityId = 'srv_notified_check_home';
+        const secret = new Uint8Array(32).fill(19);
+        await saveNotificationAccount(homeA, accountId, { encryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret, 'base64url') } });
+        await setServerProfileIdentityForUrl(homeA.serverUrl, homeServerIdentityId, homeA.id);
+        await setActiveServerId(homeA.id);
+        const crossing = 1_798_675_200_000;
+        const { data } = buildActivityNotificationContent({
+            topic: 'notify_me', message: 'A new reading', open: { kind: 'data_view', artifactId: 'chart', revision: 1 },
+            numberCheck: { automationId: 'orders-check', triggerId: AutomationTriggerIdSchema.parse('daily') }, crossing,
+        }, { readyIncludeMessageText: false, previewBehavior: 'status_only' });
+        const { clear, sealed } = splitPushDataForEncryptionV1({
+            ...data, serverUrl: homeA.serverUrl, homeServerIdentityId, accountId, registrationId: 'check-phone',
+        });
+        const encrypted = await sealEncryptedPushContentV1({
+            content: { title: 'Workflow update', body: '', previewBehavior: 'status_only', data: sealed },
+            routing: clear, key: { kind: 'account_notice', contentRoot: deriveAccountContentRootV2(secret) },
+            randomBytes: length => new Uint8Array(length).fill(23),
+        });
+        notifications.lastResponse = {
+            actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+            notification: { request: { identifier: 'sealed-number-check', content: {
+                data: { ...clear, [ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1]: encrypted },
+            } } },
+        };
+        await mountRouting();
+        await waitFor(() => pushSpy.mock.calls.length === 1);
+        expect(pushSpy).toHaveBeenCalledWith(
+            `/monitoring/check?automation=orders-check&trigger=daily&serverId=${homeServerIdentityId}&crossing=${crossing}`,
+        );
     });
 
     it('routes a registered external plugin button through current declaration admission once', async () => {

@@ -22,6 +22,8 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
     /** Turn-local pictures, projected onto the retained Agent's normal attachment input. */
     voiceTurnImages?: readonly ExecutionRunVoiceTurnImage[];
     resultContract?: ExecutionRunResultContractV1;
+    /** A new review round using a retained native reviewer brings its own admitted reader. */
+    readReviewProjectInstructions?: (signal: AbortSignal) => Promise<readonly string[]>;
     /** Current input's private caller mode; never part of an Agent SDK send. */
     effectiveCallerPermissionMode?: string;
     /** What Home's receipt lets the sender choose. It bounds what the Run's report may do in the Session, not this turn. */
@@ -116,7 +118,7 @@ export type ExecutionRunHostRuntime = Readonly<{
     /** Actual opened Agent transport, reported by the admitted host composition. */
     toolNormalizationSource?: ToolNormalizationSourceV3;
     /** Host projection from the current permission store, never plugin-authored state. */
-    readPendingPermissionRequests?: () => readonly Readonly<{ requestId: string; createdAt?: number; question?: true; nativeChoices?: NativePermissionChoicesV1 | null }>[];
+    readPendingPermissionRequests?: () => readonly Readonly<{ requestId: string; createdAt?: number; question?: true; holdsBoundedRun?: true; nativeChoices?: NativePermissionChoicesV1 | null }>[];
     permissionCapability?: ExecutionRunPermissionCapability;
     /**
      * Present only when this exact runtime is the retained Agent Session adapter.

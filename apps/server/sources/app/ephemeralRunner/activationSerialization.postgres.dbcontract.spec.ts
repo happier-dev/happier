@@ -1,10 +1,11 @@
+import { runnerActivationKeyFixture } from '../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerActivationProgressUpdateV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
 import { db, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -27,7 +28,7 @@ const homeServerIdentityId = 'srv_activation_serialization';
 
 async function fixture() {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const activationKey = tweetnacl.sign.keyPair();
+    const activationKey = runnerActivationKeyFixture();
     const row = await db.ephemeralRunnerActivation.create({ data: {
         id: randomUUID(), creatorAccountId: account.id, creatorTokenEpoch: account.tokenEpoch,
         draftId: randomUUID(), sessionId: randomUUID(), machineId: randomUUID(), state: 'pending',
@@ -38,12 +39,12 @@ async function fixture() {
         endpointFactsRecipient: { mode: 'plain', creatorAccountId: account.id },
     } });
     function endpoint() {
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const claim = signRunnerClaimV1({ activationSecretKey: activationKey.secretKey, payload: {
             v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding: runnerActivationBinding(row),
             protocolEpoch: 1,
-            installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
+            installation: { installationId, publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
                 proof: signMachineInstallationProof({ payload: {
                     version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId: row.machineId, accountId: account.id,
                 }, privateKey: installationKey.secretKey }) },
@@ -132,7 +133,7 @@ describe('Activation resource serialization (PostgreSQL)', () => {
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.activation-progress', activationId: seeded.row.id,
                 sessionId: seeded.row.sessionId, machineId: seeded.row.machineId, creatorTokenEpoch: seeded.row.creatorTokenEpoch,
                 phase: 'checking_ai_access' },
-            activationSecretKey: seeded.activationKey.secretKey, installationSecretKey: endpoint.installationKey.secretKey,
+            installationSecretKey: endpoint.installationKey.secretKey,
         });
         const results = await whileActivationLocked(seeded, () => [storeRunnerActivationPhase({ activationId: seeded.row.id, update })],
             tx => closeDraftEphemeralRunnerActivationsInTx(tx, { creatorAccountId: seeded.account.id, draftId: seeded.row.draftId }));
@@ -160,7 +161,7 @@ describe('Activation resource serialization (PostgreSQL)', () => {
         const publicationSnapshots = createRunnerArtifactPublicationSnapshotStore();
         publicationSnapshots.write(`${process.env.HAPPIER_GITHUB_REPO ?? 'happier-dev/happier'}\u0000stable\u00000.3.0`, [{
             identity: artifact, channel: 'stable', url: 'https://example.test/happier-runner',
-            checksumsUrl: 'https://example.test/checksums', checksumsSignatureUrl: 'https://example.test/checksums.minisig',
+            checksumsUrl: 'https://example.test/checksums', checksumsSignatureUrl: 'https://example.test/checksums.minisig2',
             sizeBytes: 100, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 100, mode: 0o755 }],
         }]);
         const options = { homeServerIdentityId, artifactSource: { publicationSnapshots } };

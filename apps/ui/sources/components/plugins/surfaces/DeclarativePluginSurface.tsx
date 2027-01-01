@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { DeclarativeTablePaging } from '@happier-dev/plugin-ui/declarative';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
@@ -123,6 +124,7 @@ import {
     type AdmittedDeclarativeSetting,
 } from './declarativeStaticModel';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { freezePluginDeclarativeDataNodeV1, type PluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { useDeclarativeWidgetSnapshotCapture, type WidgetSnapshotCapture } from '@/components/widgets/definitions/widgetSnapshotCapture';
 
 /** Private presentation projection; the public environment ABI stays author-safe. */
@@ -731,7 +733,7 @@ export function DeclarativePluginSurface(props: Readonly<{
     }> | null;
     /** The whole-document Resource's facts for the exact rendered model. */
     readTablePage?: DeclarativeTablePaging['read'];
-    documentSourceSnapshot?: Readonly<{ current: boolean; readIdentity: object; readAuthorized: boolean; digest?: string; refresh: () => Promise<void> }>;
+    documentSourceSnapshot?: Readonly<{ current: boolean; readIdentity: object; readAuthorized: boolean; pending?: boolean; digest?: string; refresh: () => Promise<void> }>;
     /** Recheck the mounted authority when capture is requested, before disclosure. */
     captureIsCurrent?: () => boolean;
     /**
@@ -792,9 +794,18 @@ export function DeclarativePluginSurface(props: Readonly<{
     const qualifiedId = admittedModel?.qualifiedId ?? props.pluginId;
     const visible = admittedModel !== null;
     const staticReadIdentity = React.useMemo(() => ({}), [qualifiedId, occurrenceId, props.accountLifetime]);
+    const shownTables = React.useMemo(() => new Map<string, () => PluginDeclarativeDataNodeV1>(), [root, props.readTablePage]);
+    const registerShownTable = React.useCallback((path: string, read: () => PluginDeclarativeDataNodeV1) => {
+        shownTables.set(path, read);
+        return () => { shownTables.delete(path); };
+    }, [shownTables]);
     const readSnapshot = React.useMemo(() => root ? (): WidgetSnapshotCapture => ({
         document: { version: 1, root },
-        frozenByPath: new Map(),
+        frozenByPath: new Map([...shownTables].map(([path, read]) => {
+            const table = read();
+            return [path, freezePluginDeclarativeDataNodeV1(table, undefined)];
+        })),
+        documentSourcePending: props.documentSourceSnapshot?.pending,
         digests: props.documentSourceSnapshot?.digest ? [props.documentSourceSnapshot.digest] : [],
         readIdentity: props.documentSourceSnapshot?.readIdentity ?? staticReadIdentity,
         readAuthorized: props.accountLifetime?.isCurrent() === true && props.captureIsCurrent?.() !== false
@@ -803,7 +814,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             && props.captureIsCurrent?.() !== false
             && (props.documentSourceSnapshot?.current ?? true),
         refresh: async () => { await props.documentSourceSnapshot?.refresh(); },
-    }) : null, [root, documentError, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity]);
+    }) : null, [root, documentError, props.interactionEnabled, props.accountLifetime, props.documentSourceSnapshot, props.captureIsCurrent, staticReadIdentity, shownTables]);
     useDeclarativeWidgetSnapshotCapture(readSnapshot);
     const collectionCommandCatalog: DeclarativeCollectionCommandCatalog = admittedModel
         ? admittedModel
@@ -1552,6 +1563,7 @@ export function DeclarativePluginSurface(props: Readonly<{
         return fallbackNode;
     };
     renderContext = {
+        registerShownTable,
         colors: theme.colors,
         presentationTheme,
         widgetPresentation,
@@ -1565,7 +1577,15 @@ export function DeclarativePluginSurface(props: Readonly<{
             read: props.readTablePage,
             more: t('widgetDefinition.moreInSource'),
             loadMore: t('common.loadMore'),
-            failed: t('common.error'),
+            failed: error => {
+                const failure = resolvePluginSurfaceStatePresentation({
+                    state: 'failedRetry',
+                    reasonCode: error.code,
+                    diagnostics: error.diagnostics,
+                    failureCause: error.failureCause,
+                });
+                return failure.card?.reason ?? failure.card?.title ?? t('common.error');
+            },
         } } : {}),
         resolveAction,
         renderField,

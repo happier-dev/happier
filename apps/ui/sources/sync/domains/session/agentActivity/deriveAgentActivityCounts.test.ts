@@ -12,7 +12,7 @@ function agent(overrides: Partial<AgentActivityCountable> = {}): AgentActivityCo
 }
 
 describe('deriveAgentActivityCounts', () => {
-    it('counts a live helper in the unopened Session list until its runtime is lost', () => {
+    it('counts a live helper in the unopened Session list until its Session ended or is out of reach', () => {
         const headline: SessionAgentActivityHeadlineV1 = {
             v: 1, backendId: 'claude', updatedAt: 2_000,
             activeEntries: [{
@@ -22,7 +22,8 @@ describe('deriveAgentActivityCounts', () => {
         };
 
         expect(countHeadlineLiveAgents(headline, () => null)).toBe(1);
-        expect(countHeadlineLiveAgents(headline, () => 3_000)).toBe(0);
+        expect(countHeadlineLiveAgents(headline, () => ({ status: 'unknown' }))).toBe(0);
+        expect(countHeadlineLiveAgents(headline, () => ({ status: 'cancelled' }))).toBe(0);
     });
 
     it('counts a run and its members once, not twice', () => {

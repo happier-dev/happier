@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -12,7 +13,7 @@ import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
-import { createPersistentTokenGenerator } from '../../../../../packages/privacy-kit/src/index';
+import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -74,18 +75,18 @@ it.each(['enrollment first', 'registration first'])('publishes the retained inst
             const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
             const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
             const account = await db.account.create({ data: { ...createSignedAccountContentBinding(publicKey, signing), encryptionMode: 'e2ee' } });
-            const issuer = await createPersistentTokenGenerator({ service: 'handy', seed: masterSecret });
+            const issuer = await createReleasedTokenGenerator({ service: 'handy', seed: masterSecret });
             const token = await issuer.new({ user: account.id, extras: { session: randomUUID() } });
             const holder = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const installationId = randomUUID();
             const machineId = randomUUID();
             const identity = { version: 1 as const, installationId, createdAt: 1,
-                publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
+                publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
             const metadata = { host: 'computer', homeDir: '/home/user', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/user/.happier' };
             const key = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey }, dataKeyPublicKey: publicKey, randomBytes });
             await db.machine.create({ data: { id: machineId, accountId: account.id,
-                installationKeyIsPredecessor: true, installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+                installationKeyIsPredecessor: true, installationId, installationPublicKey: new Uint8Array(installation.ed25519PublicKey),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
                 metadata: encodeBase64(encrypt(key.encryptionKey, key.encryptionVariant, metadata)),
                 dataEncryptionKey: Buffer.from(key.dataEncryptionKey) } });
@@ -127,7 +128,7 @@ it.each(['enrollment first', 'registration first'])('publishes the retained inst
             const row = await readMachine();
             expect(row.installationKeySelfBindingV1, 'key publication before the daemon restarts').toEqual(expect.any(String));
             expect(verifyMachineInstallationKeySelfBindingV1({ binding: row.installationKeySelfBindingV1, contentRoot,
-                expected: { homeId, accountId: account.id, machineId, installationId, installationPublicKey: installation.publicKey,
+                expected: { homeId, accountId: account.id, machineId, installationId, installationMlDsa65PublicKey: installation.publicKey,
                     installationXWingPublicKey: decodeBase64(row.installationXWingPublicKey, 'base64url') } })).toBe(true);
             expect(registrations.filter(id => id === machineId)).toHaveLength(2);
         } finally {

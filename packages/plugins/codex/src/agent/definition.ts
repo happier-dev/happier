@@ -99,6 +99,7 @@ export const AGENT_DEFINITION = Object.freeze({
     nativeSandbox: { off: true as const },
     structuredOutput: { formats: ['json'] },
     sessionCapabilities: {
+      stopScope: { backgroundCommands: 'ends' },
       sessionListing: 'supported',
       sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'supported' },

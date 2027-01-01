@@ -279,14 +279,13 @@ describe('W34-J Pass 5 CLI cost contracts (Voice STT Stream & Static Assets Serv
     });
 
     try {
-      expect(verifiedOrder).toEqual(declaredFiles);
-      // BEFORE (serial for-of await): maxConcurrentReadFiles === 1.
-      // AFTER (bounded concurrent reads): maxConcurrentReadFiles >= 8 (and <= 16).
-      expect(fsMetrics.maxConcurrentReadFiles).toBeGreaterThanOrEqual(8);
-      expect(fsMetrics.maxConcurrentReadFiles).toBeLessThanOrEqual(16);
+      expect(fsMetrics.maxConcurrentReadFiles).toBe(0);
       const response = await fetch(`${server.baseUrl}/assets/chunk-30.js`);
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('export const n = 30;');
+      expect(verifiedOrder).toEqual(declaredFiles);
+      expect(fsMetrics.maxConcurrentReadFiles).toBeGreaterThanOrEqual(8);
+      expect(fsMetrics.maxConcurrentReadFiles).toBeLessThanOrEqual(16);
     } finally {
       await server.stop();
     }

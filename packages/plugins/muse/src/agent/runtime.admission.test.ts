@@ -241,7 +241,18 @@ it.each(['terminal result', 'disposal', 'host Stop and reopen'] as const)('withd
       await session.dispose();
       expect(fixture.publications.readActiveInputBinding()).toBeNull();
     } else {
-      await writeFile(`${notice}.tmp`, JSON.stringify(terminal.map(row => row.message)));
+      const capturedEcho = rows.slice(turnStarted + 1).map(row => readMuseRecord(row.message)).find(message =>
+        message.method === 'item/completed' && readMuseRecord(readMuseRecord(message.params).item).kind === 'userMessage');
+      if (!capturedEcho) throw new Error('Expected the recorded native prompt echo');
+      const echoParams = readMuseRecord(capturedEcho.params);
+      const steerEchoes = audit.commandTargets.filter(target => target.method === 'turn/steer').map(({ commandId }, index) => {
+        const itemId = `steered-${commandId}`;
+        return { ...capturedEcho, params: { ...echoParams, itemId,
+          item: { ...readMuseRecord(echoParams.item), itemId, commandId, turnId: started.agentTurnId,
+            text: steerIntents[index], steered: true },
+        } };
+      });
+      await writeFile(`${notice}.tmp`, JSON.stringify([...steerEchoes, ...terminal.map(row => row.message)]));
       await rename(`${notice}.tmp`, notice);
       await events.until('turn-complete');
       events.expectExactlyOneTerminalEvent({ turnId });

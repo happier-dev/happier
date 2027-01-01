@@ -3,7 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { RequestedSecretAnswerV1, RestrictedReviewBirthV1, ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -243,6 +243,14 @@ export function readApprovedAskCollectionData(
     get query() { return request.query; },
   };
 }
+/** The answer that the asker's own App finished for this Ask, for a call that holds no signed request to keep it on. */
+export function readApprovedAskResult(origin: AskCollectionOrigin, decider: ExternalActionExecutionAuthorizationV1,
+  pluginId: string): RequestPluginDataV1['result'] {
+  const { accountId, serverIdentityId } = decider.binding;
+  return origin?.accountId === accountId && origin.serverIdentityId === serverIdentityId
+    ? readRequestPluginData(decider).find(data => data.pluginId === pluginId)?.result : undefined;
+}
+
 /** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
 export function retainApprovedAskPluginData(asked: ApprovedAskRequester, decided: ExternalActionExecutionAuthorizationV1): void {
   const accountId = 'binding' in asked ? asked.binding.accountId : asked.attribution.accountId;
@@ -324,6 +332,11 @@ export function readRequesterAccountActionTransportContext(authorization?: Exter
   return readRequesterAccountCarrierContext(authorization);
 }
 
+export function readActionSessionRequester(context?: Parameters<typeof resolveReceivedSessionRequester>[0]) {
+  return readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)
+    ?? resolveReceivedSessionRequester(context);
+}
+
 /**
  * Whose Account a received Session control runs as: the admitted requester's custody, null for
  * the installed Account, or 'unavailable' when another person arrived without their own.
@@ -383,6 +396,32 @@ export type RequesterAccountAuthorizationHeaders = Readonly<Record<string, strin
 export function readRequesterAccountActionContext(authorization?: ExternalActionExecutionAuthorizationV1): RequesterAccountActionContext | null {
   const context = readRequesterAccountCarrierContext(authorization);
   return context && 'savedSecretOperationContext' in context ? context : null;
+}
+
+/** Read the guest's Action choices without opening their private Account Settings. */
+export async function readRequesterAccountActionsSettings(authorization: ExternalActionExecutionAuthorizationV1) {
+  const operation = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
+  if (operation?.settingsWithheld) {
+    const { readWithheldRequesterActionsSettings } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
+    return readWithheldRequesterActionsSettings(authorization.binding.accountId);
+  }
+  return operation?.readSnapshot()?.settings.actionsSettingsV1;
+}
+
+/** Signs what admitted work still writes after its caller left: the same requester, under this computer's own lifetime. */
+export async function createAdmittedWorkRequestHeaders(authorization: ExternalActionExecutionAuthorizationV1,
+  request: Parameters<NonNullable<ExternalActionExecutionAuthorizationV1['requesterHttpProjection']>['createRequestHeaders']>[0]) {
+  const headers = await authorization.requesterHttpProjection?.createRequestHeaders(request);
+  if (headers) return headers;
+  let retained: Awaited<ReturnType<NonNullable<RequesterAccountActionContext['retainForOperation']>>> | undefined;
+  try { retained = await readRequesterAccountActionContext(authorization)?.retainForOperation?.(); }
+  catch (error) {
+    // The custody is gone: each caller gives its own refusal.
+    if (parseActionExecuteFailure(error)?.errorCode === 'requester_account_context_unavailable') return null;
+    throw error;
+  }
+  try { return await retained?.authorization.requesterHttpProjection?.createRequestHeaders(request) ?? null; }
+  finally { await retained?.dispose(); }
 }
 
 /**

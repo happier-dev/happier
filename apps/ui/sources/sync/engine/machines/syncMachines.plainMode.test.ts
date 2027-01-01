@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -279,8 +280,7 @@ describe('fetchAndApplyMachines plaintext account storage', () => {
     });
     it('opens a shared Plain resource for an E2EE viewer without Account or Machine keys', async () => {
         let applied: Machine[] = [];
-        // RFC 8032 public test vector, in the ordinary Machine row's standard-base64 encoding.
-        const installationPublicKey = '11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=';
+        const installationMlDsa65PublicKey = encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(11)).publicKey, 'base64url');
         const access = { custodian: { accountId: 'alice', displayName: 'Alice' },
             role: 'use', resourceMode: 'plain', accessState: 'ready' };
         await fetchAndApplyMachines({
@@ -289,16 +289,16 @@ describe('fetchAndApplyMachines plaintext account storage', () => {
             request: async () => Response.json([{
                 id: 'shared-plain', metadata: encodePlainMachineStoredContent({ ...createMachineFixture().metadata, host: 'shared-host' }),
                 metadataVersion: 1, dataEncryptionKey: null, access,
-                installationId: 'installation', installationPublicKey,
+                installationId: 'installation', installationMlDsa65PublicKey,
                 seq: 1, active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
             }]),
             applyMachines: (machines) => { applied = machines; },
         });
         expect(applied[0]).toMatchObject({ metadata: { host: 'shared-host' }, storageMode: 'plain',
-            availability: { kind: 'available' }, isShared: true, access, installationId: 'installation', installationPublicKey });
+            availability: { kind: 'available' }, isShared: true, access, installationId: 'installation', installationMlDsa65PublicKey });
         const socketUpdated = await buildUpdatedMachineFromSocketUpdate({ machineUpdate: { machineId: 'shared-plain', activeAt: 2 },
             updateSeq: 2, updateCreatedAt: 2, existingMachine: applied[0], getMachineEncryption: () => null });
-        expect(socketUpdated).toMatchObject({ installationId: 'installation', installationPublicKey });
+        expect(socketUpdated).toMatchObject({ installationId: 'installation', installationMlDsa65PublicKey });
     });
 
     it.each(['key_pending', 'refused'] as const)('withdraws cached shared content and keys when access is %s', async (accessState) => {

@@ -12,12 +12,12 @@ import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnava
 export function createCliTaskResourceOptions(params: Readonly<{
   credentials: StoredCredentials; accountId: string; serverBaseUrl: string; requireCurrent: () => void; signal?: AbortSignal;
   readHistory?: ResourceDataKeyHistory;
-  resolveAuthorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
+  resolveAuthorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>): TaskResourceClientOptionsV1 {
   const base = params.serverBaseUrl.replace(/\/+$/, '');
-  const headers = (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
+  const headers = async (request: Readonly<{ method: string; path: string; body?: unknown }>) => {
     params.requireCurrent();
-    const value = params.resolveAuthorizationHeaders(request);
+    const value = await params.resolveAuthorizationHeaders(request);
     if (!value) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
     return value;
   };
@@ -38,9 +38,9 @@ export function createCliTaskResourceOptions(params: Readonly<{
   // This adapter lives for one captured Action; identity admission is shared across its rows.
   let identityAdmission: ReturnType<typeof resolveCliAccountContentStorageContext> | undefined;
   const accountCipher = async (usage: 'identity' | 'fresh-authority') => {
-    const readContext = () => resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
+    const readContext = async () => resolveCliAccountContentStorageContext({ credentials: params.credentials, serverBaseUrl: base,
       signal: params.signal, usage, shouldContinue: () => { params.requireCurrent(); return true; },
-      authorizationHeaders: { ...headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
+      authorizationHeaders: { ...await headers({ method: 'GET', path: '/v1/account/encryption/currentness' }),
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
     const admitted = await (usage === 'identity' ? identityAdmission ??= readContext() : readContext());
     if (admitted.mode !== 'e2ee') throw Object.assign(new Error('task_encryption_mode_mismatch'), { code: 'task_encryption_mode_mismatch' });
@@ -74,7 +74,7 @@ export function createCliTaskResourceOptions(params: Readonly<{
     },
     request: async request => {
       const response = await axios.request<unknown>({ method: request.method, url: `${base}${request.path}`, data: request.body,
-        headers: headers(request), signal: params.signal, validateStatus: () => true });
+        headers: await headers(request), signal: params.signal, validateStatus: () => true });
       params.requireCurrent();
       return { status: response.status, body: response.data };
     },

@@ -32,10 +32,11 @@ import { t } from '@/text';
  * Dev-only: the Home's and a Team's Cloud computers pages through their real components, with an owner that keeps what
  * is changed for as long as the page is open. Nothing reads or writes an Account.
  *
- * `scene`: `providers`, `provider`, `running`, `access`, `access-plans`, `key-who` (the step after a new key), `team`,
+ * `scene`: `providers`, `provider`, `running`, `access`, `access-plans`, `key-who` (the step after a new key),
+ * `key-replace` (a new key for a provider that has computers), `team`,
  * `picker` (a guest of a Team that pays).
  * `state`: `normal`; `unlimited` (no limits, everyone, nothing the Home does not report); `refused` (every change is);
- * `loading`.
+ * `loading`; `private` (the private service keeps the key of each provider).
  */
 const SCOPE = Object.freeze({ serverId: 'cloud-compute-specimen', accountId: 'maya' });
 const NOW = Date.now();
@@ -67,6 +68,10 @@ const HOME: HomeComputeReadV1 = { ...common, providers, ...reported, payerSpendL
   access: { who: 'selected', accountIds: ['alex', 'jules'], teamIds: ['research'], standardHoursPerPersonPerMonth: 40, machinesAtOncePerPerson: 2 }, plansDecide: false };
 const TEAM: TeamComputeReadV1 = { ...common, providers, ...reported, payerSpendLimits: { dailySpendUsd: 10, monthlySpendUsd: 150 },
   memberLimit: { revision: 1, standardHoursPerMemberPerMonth: 20 }, memberOverrides: { alex: 60, jules: null, noor: 0 } };
+type BrokerCredential = NonNullable<ComputeRead['providers'][number]['entry']['broker']>;
+/** The parts the page reads; nothing here is signed or checked. */
+const keptPrivately = ({ entry, ...row }: ComputeRead['providers'][number]): ComputeRead['providers'][number] => ({ ...row, entry: { ...entry,
+  broker: { entryDigest: 'specimen', signedEntry: { signature: 'specimen', entry: { accountId: SCOPE.accountId } } } as BrokerCredential } });
 const unlimitedProviders: ComputeRead['providers'] = providers.map((row) => ({ ...row, entry: { id: row.entry.id, provider: row.entry.provider, state: 'active' } }));
 const UNLIMITED_HOME: HomeComputeReadV1 = { ...common, providers: unlimitedProviders, payerSpendLimits: {}, access: { who: 'everyone' }, plansDecide: false };
 const UNLIMITED_TEAM: TeamComputeReadV1 = { ...common, providers: unlimitedProviders, payerSpendLimits: {},
@@ -97,7 +102,8 @@ const REFUSED: ComputeWriteResult = { kind: 'failed', failure: { code: null, tit
 
 /** What both pages ask of their owner, answered from the state of this specimen. */
 function useOwner<Read extends ComputeRead>(state: string, testID: ComputeOwner['testID'], normal: Read, unlimited: Read) {
-  const [read, setRead] = React.useState(state === 'unlimited' ? unlimited : normal);
+  const [read, setRead] = React.useState(() => state === 'unlimited' ? unlimited
+    : state === 'private' ? { ...normal, providers: normal.providers.map(keptPrivately) } : normal);
   const save = React.useCallback(async (change: (read: Read) => Read): Promise<ComputeWriteResult> => {
     if (state === 'refused') return REFUSED;
     setRead((current) => ({ ...change(current), revision: current.revision + 1 }));
@@ -114,7 +120,10 @@ function useOwner<Read extends ComputeRead>(state: string, testID: ComputeOwner[
       }),
       connect: () => save((current) => current),
       replaceKey: () => save((current) => current),
-      remove: (providerId) => save((current) => ({ ...current, providers: current.providers.filter(({ entry }) => entry.id !== providerId) })),
+      ...(state === 'private' ? { previewRemoval: async () => ({ kind: 'succeeded' as const, value: { kind: 'withdrawal' as const } }) } : {}),
+      // A provider the private service keeps stays on the page until its computers are gone.
+      remove: (providerId) => save((current) => ({ ...current, providers: current.providers.flatMap((row) => row.entry.id !== providerId ? [row]
+        : row.entry.broker ? [{ ...row, entry: { ...row.entry, state: 'draining' as const, broker: { ...row.entry.broker, withdrawn: true as const } } }] : []) })),
       listMachines: async () => ({ kind: 'succeeded', value: { items: MACHINES, nextCursor: null } }),
       stopMachine: inert, deleteLeftover: inert,
       machinesReadFailure: { label: () => '', render: () => null },
@@ -174,10 +183,15 @@ function KeySheet({ state, ...sheet }: Readonly<{ state: string }> & CustomModal
     audience={read ? <Audience owner={owner} access={read.access} state={state} /> : undefined} />;
 }
 
+function ReplaceKeySheet({ state, ...sheet }: Readonly<{ state: string }> & CustomModalInjectedProps) {
+  return <ComputeKeySheet {...sheet} owner={useHomeOwner(state)} target={{ kind: 'replace', providerId: 'boat' }} />;
+}
+
 function HomeScene({ scene, state }: Readonly<{ scene: string; state: string }>) {
   const owner = useHomeOwner(state);
   React.useEffect(() => {
     if (scene === 'key-who') Modal.show({ ...COMPUTE_KEY_SHEET, component: KeySheet, props: { state } });
+    if (scene === 'key-replace') Modal.show({ ...COMPUTE_KEY_SHEET, component: ReplaceKeySheet, props: { state } });
   }, [scene, state]);
   if (scene === 'provider') return <ComputeProviderPage owner={owner} providerId="boat" banners={null} />;
   return (

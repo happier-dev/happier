@@ -9,7 +9,7 @@ import "./registerRemoteMcpRoutes";
 
 import { MCP_PROTOCOL_VERSION_2026_07_28 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
-import { listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds } from "@happier-dev/protocol/actions/actionSpecs";
+import { getActionSpec, listActionSpecMcpToolBindings, listDefaultDirectMcpToolActionIds } from "@happier-dev/protocol/actions/actionSpecs";
 import { ACTION_EXECUTE_TOOL_NAME } from "@happier-dev/protocol/actions/actionInvokeInput";
 
 import type { Fastify as AppFastify } from "@/app/api/types";
@@ -24,7 +24,10 @@ vi.mock("@/storage/db", async (importOriginal) => ({
 
 function expectedDefaultToolNames() {
     const namesById = new Map(listActionSpecMcpToolBindings().map(([name, id]) => [id, name]));
-    return [ACTION_EXECUTE_TOOL_NAME, ...listDefaultDirectMcpToolActionIds("mcp").map(id => namesById.get(id))].sort();
+    const directNames = listDefaultDirectMcpToolActionIds("mcp")
+        .filter(id => getActionSpec(id).surfaces.mcp)
+        .map(id => namesById.get(id));
+    return [ACTION_EXECUTE_TOOL_NAME, ...directNames].sort();
 }
 
 function createMinimalAuthedApp(dispatch?: ExternalActionDaemonDispatcher): AppFastify {

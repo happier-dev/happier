@@ -35,7 +35,7 @@ vi.mock(
 installWebLayoutBridge();
 
 // A Settings column with one condition on (Settings › Agents, delta 29): the Machine it runs on, a long host name.
-const longHost = 'NLDW3-5-36-33-very-long-host';
+const longHost = 'NODE3-5-36-33-very-long-host';
 const machine: CollectionConditionField = {
   id: 'machine',
   label: 'Machine',

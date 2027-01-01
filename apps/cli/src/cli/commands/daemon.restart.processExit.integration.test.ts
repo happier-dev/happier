@@ -57,13 +57,16 @@ async function startControlFixture(startupSource: 'manual' | 'background-service
       } else if (req.url === '/ping') {
         res.end(JSON.stringify({ status: 'ok' }));
       } else if (req.url === '/stop') {
-        req.resume();
-        res.end(JSON.stringify({ status: 'stopping' }), () => {
-          server.close(() => {
-            unlinkSync(${JSON.stringify(daemonStateFile)});
-            unlinkSync(${JSON.stringify(daemonLockFile)});
-            process.send('lock-released');
-            if (!${holdExit}) process.exit(0);
+        let body = '';
+        req.on('data', (chunk) => { body += chunk; });
+        req.on('end', () => {
+          res.end(JSON.stringify({ status: 'stopping' }), () => {
+            server.close(() => {
+              unlinkSync(${JSON.stringify(daemonStateFile)});
+              unlinkSync(${JSON.stringify(daemonLockFile)});
+              process.send({ request: JSON.parse(body) });
+              if (!${holdExit}) process.exit(0);
+            });
           });
         });
       } else {
@@ -80,7 +83,7 @@ async function startControlFixture(startupSource: 'manual' | 'background-service
     await mkdir(dirname(daemonStateFile), { recursive: true });
     await writeFile(daemonLockFile, String(pid));
     await writeFile(daemonStateFile, JSON.stringify({
-      pid, httpPort, controlToken, startupSource, startedAt: Date.now(), startedWithCliVersion: '0.0.0-old',
+      pid, httpPort, controlToken, startupSource, startedAt: Date.now(), startedWithCliVersion: startupSource === 'self-restart' ? configuration.currentCliVersion : '0.2.29',
     }));
     return { child, pid, exited };
   } catch (error) {
@@ -156,17 +159,24 @@ it.each(['restart', 'start-sync', 'foreign-owner'] as const)('handles the %s own
         env.patch({ HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service', HAPPIER_DAEMON_TAKEOVER: '1' });
         expect(await runDaemonCommand('start-sync')).toBe(0);
       } else {
-        const released = once(predecessor.child, 'message');
-        const restart = runDaemonCommand('restart', '--json', '--takeover');
+        const releaseAbort = new AbortController();
+        const released = once(predecessor.child, 'message', { signal: releaseAbort.signal });
+        const restart = runDaemonCommand('restart', '--json');
         // Keep the retired PID visible across several stop observations after the child closes control and unpublishes.
-        const leave = released.then(async () => {
+        const leave = released.then(async ([message]) => {
+          expect(message).toEqual({ request: {} });
           await delay(400);
           predecessor.child.send('exit');
           await predecessor.exited;
         });
-        const [code] = await Promise.all([restart, leave]);
-        expect(output.json()).toMatchObject({ ok: true, status: 'restarted' });
-        expect(code).toBe(0);
+        try {
+          await Promise.all([leave, restart.then((code) => {
+            expect(output.json()).toMatchObject({ ok: true, status: 'restarted' });
+            expect(code).toBe(0);
+          })]);
+        } finally {
+          releaseAbort.abort();
+        }
       }
       expect(await inspectDaemonRunningStateAndCleanupStaleState()).toMatchObject({
         status: 'running', state: { pid: successor?.pid },

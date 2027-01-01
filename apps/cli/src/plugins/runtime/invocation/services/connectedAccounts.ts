@@ -63,15 +63,37 @@ export type ConnectedAccountMaterializationCredentialRevisionBasis = Readonly<{
     captureCredentialRevision(credentialRevision: ConnectedServiceCredentialRevisionV1): void;
 }>;
 
+export type ConfiguredConnectedAccountBases = Readonly<{
+    bases: readonly string[];
+    status: 'complete' | 'truncated' | 'unavailable';
+}>;
+
 export type StablePluginConnectedAccountsOwner = Readonly<{
+    /** Host-private configured deployment projection used only for SCM host recognition. */
+    listConfiguredAccounts?(input: Readonly<{
+        serviceRefs: readonly PluginContributionRef[];
+        signal: AbortSignal;
+    }>): Promise<ConfiguredConnectedAccountBases>;
     /**
      * Host-private finite Account selection. The returned projection is used by
      * an admitted operation only and never crosses a plugin or guest boundary.
      */
     prepareOperationSelection?: import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').PrepareConnectedAccountOperationSelection;
+    /** Acquire one SCM credential from the admitted requester's deployment-scoped purpose. */
+    materializeScmHostingAccount?(input: StablePluginConnectedAccountsAuthorizedPurpose & Readonly<{
+        deployment: Readonly<{ base: string }>;
+        request: Extract<ConnectedAccountMaterializationRequest, { kind: 'httpHeaders' }>;
+        sessionId?: string;
+        signal: AbortSignal;
+    }>): Promise<Readonly<{ kind: 'unbound' | 'unavailable' }> | Readonly<{
+        kind: 'materialized';
+        account: PluginConnectedAccountRef;
+        materialization: PluginConnectedAccountMaterialization;
+    }>>;
     /** Host-private snapshot for finite SCM Action credential admission. */
     resolveCurrentSessionPurposeBindingSnapshot?(input: Readonly<{
         authorizedPurposes: readonly import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountPurposeAuthorizationScope[];
+        unselectedDeploymentBase?: string;
         signal: AbortSignal;
     }>): Promise<import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner').ConnectedAccountCurrentSessionPurposeBindingSnapshot>;
     /** Host Agent factories bind an already-admitted Run, rather than durable defaults. */
@@ -112,6 +134,7 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
             sessionId?: string;
             expectedAccount?: PluginConnectedAccountRef;
             credentialRevisionBasis?: ConnectedAccountMaterializationCredentialRevisionBasis;
+            delivery?: import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery;
             /** Classification supplied by the established materialization owner only. */
             observeMaterializationPublicValues?: (values: readonly string[]) => void;
             /** Host-only: the secret values this materialization could write, for Session transcript redaction. */
@@ -148,6 +171,7 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
             exactPurposeBindingSubjectId?: string;
             sessionId?: string;
             account: PluginConnectedAccountRef;
+            delivery?: import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery;
             observeMaterializationPublicValues?: (values: readonly string[]) => void;
             request: ConnectedAccountMaterializationRequest;
             signal: AbortSignal;

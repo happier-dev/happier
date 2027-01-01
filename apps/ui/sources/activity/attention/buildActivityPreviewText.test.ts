@@ -10,9 +10,9 @@ describe('buildActivityPreviewText', () => {
         const reply: Message = { kind: 'agent-text', id: 'reply', localId: null, createdAt: 1, text: '  A\nreply ' };
         const thinking: Message = { kind: 'agent-text', id: 'thinking', localId: null, createdAt: 2, text: 'Private reasoning', isThinking: true };
         expect(buildActivityPreviewText({ messages: [thinking] })).toBeNull();
-        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['thinking'], messagesById: { thinking } }, false)).toEqual([]);
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['thinking'], messagesById: { thinking } }, false, undefined)).toEqual([]);
         expect(buildActivityPreviewText({ messages: [thinking, reply] })).toBe('A reply');
-        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['reply', 'thinking'], messagesById: { reply, thinking } }, false)).toEqual([{ id: 'reply', role: 'agent', text: 'A reply' }]);
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['reply', 'thinking'], messagesById: { reply, thinking } }, false, undefined)).toEqual([{ id: 'reply', role: 'agent', text: 'A reply' }]);
     });
     it('keeps the newest conversational excerpts in order', () => {
         const messages: Message[] = [
@@ -26,7 +26,7 @@ describe('buildActivityPreviewText', () => {
             messageIdsOldestFirst: messages.map(message => message.id),
             messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
         };
-        expect(readRecentActivityMessages(transcript, false)).toEqual([
+        expect(readRecentActivityMessages(transcript, false, undefined)).toEqual([
             { id: 'older', role: 'agent', text: 'Older reply' },
             { id: 'prompt', role: 'user', text: 'The prompt' },
             { id: 'reply', role: 'agent', text: 'The reply' },
@@ -37,7 +37,7 @@ describe('buildActivityPreviewText', () => {
     it('reads a message as it was shown, not as the Agent received it', () => {
         const answer: Message = { kind: 'user-text', id: 'answer', localId: null, createdAt: 1,
             text: '{"requestId":"request-1","answers":{"plan":["fix"]}}', displayText: 'How should I go on?\nFix total() too' };
-        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['answer'], messagesById: { answer } }, false))
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['answer'], messagesById: { answer } }, false, undefined))
             .toEqual([{ id: 'answer', role: 'user', text: 'How should I go on? Fix total() too' }]);
     });
 
@@ -49,7 +49,7 @@ describe('buildActivityPreviewText', () => {
             messageIdsOldestFirst: messages.map(message => message.id),
             messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
         };
-        const read = readRecentActivityMessages(transcript, false);
+        const read = readRecentActivityMessages(transcript, false, undefined);
         expect(read.length).toBe(20);
         expect(read.at(-1)?.id).toBe('m29');
         expect(read[0]?.id).toBe('m10');
@@ -81,7 +81,7 @@ describe('buildActivityPreviewText', () => {
             text: '1. **Give it bright light.**\n2. Water it `weekly`.\n\n```text\nwater_on = Sunday\n```' };
         const preview = buildActivityPreviewText({ messages: [reply] });
         expect(preview).toBe('Give it bright light. Water it weekly. water_on = Sunday');
-        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['md'], messagesById: { md: reply } }, false)).toEqual([{ id: 'md', role: 'agent', text: preview }]);
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['md'], messagesById: { md: reply } }, false, undefined)).toEqual([{ id: 'md', role: 'agent', text: preview }]);
     });
 
     it('returns null when there is no assistant text message', () => {
@@ -96,5 +96,19 @@ describe('buildActivityPreviewText', () => {
         ];
 
         expect(buildActivityPreviewText({ messages })).toBeNull();
+    });
+});
+
+describe('the answer of a Workflow step that returned files', () => {
+    const report = JSON.stringify({ summary: 'The **stock list** is ready.', deliverables: Array.from({ length: 24 }, (_, index) => (
+        { kind: 'workspace_file', sessionId: 'step', path: `shelf-${index}.html`, title: `Shelf ${index}` })) });
+    const answer = (text: string): Message => ({ kind: 'agent-text', id: 'answer', localId: null, createdAt: 1, text });
+    it.each([['as it is', report], ['in a code fence', `\`\`\`json\n${report}\n\`\`\``]])('previews its summary, written %s', (_, text) => {
+        expect(buildActivityPreviewText({ messages: [answer(text)] })).toBe('The stock list is ready.');
+        expect(readRecentActivityMessages({ messageIdsOldestFirst: ['answer'], messagesById: { answer: answer(text) } }, false, undefined))
+            .toMatchObject([{ text: 'The stock list is ready.' }]);
+    });
+    it.each(['{"summary":"ready"}', '{"summary":"ready","deliverables":[{"kind":"parcel"}]}', `Here: ${report}`])('leaves other text alone: %s', text => {
+        expect(buildActivityPreviewText({ messages: [answer(text)] })).toContain('"summary"');
     });
 });

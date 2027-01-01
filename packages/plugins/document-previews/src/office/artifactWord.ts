@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { OfficeChange } from './contracts.js';
 
 function completed<T>(result: T | ActionApprovalRequestCreatedResult): T {
@@ -17,13 +18,28 @@ function bodyVersion(revision: string) {
     return version;
 }
 
-export async function readWordArtifact(context: PluginInvocationContext, artifactId: string, revision?: string) {
+/** Written out: the built package's declarations can't name the edition facts on their own. */
+type OpenedWordArtifact = {
+    artifact: NonNullable<Awaited<ReturnType<typeof readOfficeArtifactRevision>>>;
+    bytes: Uint8Array;
+    mime: string;
+    edition: ArtifactBodyEditionFactsV1 | undefined;
+};
+
+export async function readWordArtifact(
+    context: PluginInvocationContext, artifactId: string, revision?: string,
+): Promise<OpenedWordArtifact> {
     let bytes: Uint8Array | undefined;
+    let edition: ArtifactBodyEditionFactsV1 | undefined;
     const { artifact } = completed(await context.services.actions.execute('artifact.get', {
         artifactId, ...(revision === undefined ? {} : { revision: { bodyVersion: bodyVersion(revision) } }),
     }, {
         signal: context.signal,
-        artifactBinaryTransfer: { opened(id, data) { if (id === artifactId) bytes = data; } },
+        artifactBinaryTransfer: { opened(id, data, facts) {
+            if (id !== artifactId) return;
+            bytes = data;
+            edition = facts;
+        } },
     }));
     if (!artifact || !bytes || !artifact.body || typeof artifact.body !== 'object' || typeof artifact.body.mime !== 'string') {
         throw new PluginError({ code: 'artifact_content_unavailable' });
@@ -31,7 +47,7 @@ export async function readWordArtifact(context: PluginInvocationContext, artifac
     if (revision !== undefined && String(artifact.revision.bodyVersion) !== revision) {
         throw new PluginError({ code: 'artifact_revision_unavailable' });
     }
-    return { artifact, bytes, mime: artifact.body.mime };
+    return { artifact, bytes, mime: artifact.body.mime, edition };
 }
 
 export async function readOfficeArtifactRevision(context: PluginInvocationContext, artifactId: string, revision: string) {
@@ -56,7 +72,7 @@ function artifactReviewMarker({ changeId, source, before, after }: OfficeChange)
 
 export async function updateWordArtifact(
     context: PluginInvocationContext, { artifact, mime }: Awaited<ReturnType<typeof readWordArtifact>>, bytes: Uint8Array,
-    change: OfficeChange,
+    change: OfficeChange, edition?: ArtifactBodyEditionFactsV1,
 ) {
     const uploadHandle = randomUUID();
     let pending = true;
@@ -70,7 +86,7 @@ export async function updateWordArtifact(
                 || input.expectedRevision?.bodyVersion !== artifact.revision.bodyVersion
                 || input.expectedRevision.headerVersion !== artifact.revision.headerVersion) return undefined;
             pending = false;
-            return { bytes, mime };
+            return { bytes, mime, ...readArtifactBodyEditionFactsV1(edition) };
         } },
     }));
     return String(saved.revision.bodyVersion);

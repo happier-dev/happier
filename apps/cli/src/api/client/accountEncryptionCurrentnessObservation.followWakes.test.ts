@@ -2,6 +2,7 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import type { ChangeEntry } from '@happier-dev/protocol/changes';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
@@ -84,6 +85,41 @@ describe('requester Account currentness while disconnected', () => {
 });
 
 describe('requester Account follow observation wakes', () => {
+  it('forwards the original settings publication for write-back', async () => {
+    let socket: ApiSessionSocketStub | undefined;
+    sockets.connect.mockImplementation(() => {
+      socket = createApiSessionSocketStub({ connected: true });
+      return { socket, transport: createSocketTransportAdapter(socket) };
+    });
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+    });
+    const accountId = 'account-settings-writeback';
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId, token: 'token-settings-writeback', serverBaseUrl: 'http://home.test',
+    });
+    const receive = vi.fn<Parameters<typeof observation.subscribeAccountSettings>[0]>();
+    const unsubscribe = observation.subscribeAccountSettings(receive);
+    try {
+      await vi.waitFor(() => expect(socket).toBeDefined());
+      socket!.trigger('connect');
+      await observation.readWitness();
+      const rawSettings = { version: 2, content: { t: 'plain', v: { futureSetting: { z: 1, a: 2 } } } };
+      const bytes = JSON.stringify(rawSettings);
+      socket!.trigger('update', {
+        id: 'settings-2', seq: 2, createdAt: 1, body: { t: 'update-account', id: accountId, settingsV2: rawSettings },
+      });
+      const event = receive.mock.lastCall?.[0];
+      expect(event?.kind).toBe('settings');
+      const update = event?.kind === 'settings' ? event.update : undefined;
+      expect(update).toBe(rawSettings);
+      expect(JSON.stringify(update)).toBe(bytes);
+    } finally {
+      unsubscribe();
+      await observation.dispose();
+    }
+  });
+
   it('reads the protected Role catalog once per observed revision', async () => {
     let socket: ApiSessionSocketStub | undefined;
     sockets.connect.mockImplementation(() => {
@@ -212,8 +248,10 @@ describe('requester Account follow observation wakes', () => {
       accountId: 'account-machine-assignment-wakes', token: 'token-machine-assignment-wakes', serverBaseUrl: 'http://home.test',
     });
     const machines: string[] = [];
+    const runAvailability: RunFollowAvailability[] = [];
     const release = observation.subscribeRunFollowAvailability(change => {
       if (change.kind === 'machine') machines.push(change.machineId);
+      else runAvailability.push(change);
     });
     let detachOwner: (() => void) | undefined;
     function publish(kind: ChangeEntry['kind'], entityId: string) {
@@ -238,6 +276,14 @@ describe('requester Account follow observation wakes', () => {
       const change = publish('machine', 'collector-b');
       observation.consumeOwnedFeedPage({ after, nextCursor: change.cursor, changes: [change] });
       expect(machines).toEqual(['collector-a', 'collector-b']);
+      expect(feedReads()).toBe(readsBeforeOwnedPage);
+      const identity = { machineId: 'collector-b', runId: 'run-one' };
+      for (let index = 0; index < 3; index++) {
+        socket!.trigger('ephemeral', { type: EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, ...identity });
+      }
+      expect(runAvailability).toEqual([]);
+      socket!.trigger('ephemeral', { type: 'execution-run-updated', ...identity });
+      expect(runAvailability).toEqual([{ kind: 'execution_run', ...identity }]);
       expect(feedReads()).toBe(readsBeforeOwnedPage);
     } finally {
       release();

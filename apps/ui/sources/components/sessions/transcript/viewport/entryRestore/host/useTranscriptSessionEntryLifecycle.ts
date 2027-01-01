@@ -170,11 +170,13 @@ type TranscriptEntryViewportForRender = Readonly<{
 export function useTranscriptEntryViewportForRender({
     handoffViewport,
     jumpToSeq,
+    livePreview = false,
     waitingPlanAtEntryTail = false,
     sessionId,
 }: Readonly<{
     handoffViewport: TranscriptExitEntrySnapshot | null;
     jumpToSeq: number | null;
+    livePreview?: boolean;
     waitingPlanAtEntryTail?: boolean;
     sessionId: string;
 }>): TranscriptEntryViewportForRender {
@@ -187,9 +189,9 @@ export function useTranscriptEntryViewportForRender({
             jumpToSeq,
             sessionId,
             prefersWaitingPlanTail: false,
-            viewport: jumpToSeq === null && handoffViewport
+            viewport: !livePreview && jumpToSeq === null && handoffViewport
                 ? resolveHandoffEntryViewport(handoffViewport)
-                : resolveEntryViewportSnapshot(readSessionViewportForEntry(sessionId)),
+                : resolveEntryViewportSnapshot(livePreview ? null : readSessionViewportForEntry(sessionId)),
         };
     }
     if (waitingPlanAtEntryTail && jumpToSeq === null && !entry.prefersWaitingPlanTail) {

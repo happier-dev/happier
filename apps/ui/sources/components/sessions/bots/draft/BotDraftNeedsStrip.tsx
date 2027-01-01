@@ -38,7 +38,7 @@ export const botDraftNeedsSpeak = (template: BotTemplateDraftModel) => template.
 /** The line on top of a Bot draft's card, if there is one: where it starts comes before what it needs there. */
 export function botDraftCardNotice(bot: Readonly<{ template?: BotTemplateDraftModel; start?: BotDraftStartModel }>): React.ReactNode {
   const { template, start } = bot;
-  if (start?.waiting || (start && (start.offline || start.refusal) && !template?.askedAtSend)) return <BotDraftStartNotice start={start} />;
+  if (start?.resendRequired || start?.waiting || (start && (start.offline || start.refusal) && !template?.askedAtSend)) return <BotDraftStartNotice start={start} />;
   return template && botDraftNeedsSpeak(template) ? <BotDraftNeedsStrip template={template} /> : undefined;
 }
 
@@ -258,29 +258,32 @@ const OFFERED_COMPUTERS = 3;
  */
 export function BotDraftStartNotice({ start }: Readonly<{ start: BotDraftStartModel }>) {
   const { theme } = useUnistyles();
-  const { waiting } = start;
-  const refused = waiting ? undefined : start.refusal;
-  const lead = waiting ? t(start.offline ? 'botTemplates.waitingOff' : 'botTemplates.waitingFor', { machine: start.computerName })
+  const { waiting, resendRequired } = start;
+  const refused = waiting || resendRequired ? undefined : start.refusal;
+  const withdraw = resendRequired?.withdraw ?? waiting?.withdraw;
+  const lead = resendRequired ? t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted')
+    : waiting ? t(start.offline ? 'botTemplates.waitingOff' : 'botTemplates.waitingFor', { machine: start.computerName })
     : refused ? t('botTemplates.startRefused', { machine: start.computerName }) : null;
+  const needsAttention = resendRequired || refused;
   return (
-    <View testID="bot-draft-start" accessibilityRole={refused ? 'alert' : undefined} accessibilityLiveRegion="polite" style={[styles.strip, styles.ask]}>
+    <View testID="bot-draft-start" accessibilityRole={needsAttention ? 'alert' : undefined} accessibilityLiveRegion="polite" style={[styles.strip, styles.ask]}>
       <View style={[styles.askWords, !lead && start.computers.length === 1 ? styles.askWordsBeside : null]}>
         <View style={styles.askMark}>
-          {refused ? <View style={styles.askDot} /> : <Icon name="cloud-slash" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+          {needsAttention ? <View style={styles.askDot} /> : <Icon name="cloud-slash" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
         </View>
         {lead ? (
           <View style={styles.askReason}>
             <Text variant="body" style={styles.askText}>
               <Text variant="body" emphasis="semiBold">{lead}</Text>
-              {` ${refused ? refused.reason : t('botTemplates.waitingHere')}`}
+              {resendRequired ? null : ` ${refused ? refused.reason : t('botTemplates.waitingHere')}`}
             </Text>
             {refused?.showDetails ? <TextLinkButton testID="bot-draft-start-details" size="body" label={t('approvals.technicalDetails')} onPress={refused.showDetails} /> : null}
           </View>
         ) : <Text variant="body" style={styles.statusText}>{t(start.startsWhenOn ? 'botTemplates.computerOffStarts' : 'botTemplates.computerOff', { machine: start.computerName })}</Text>}
       </View>
-      {waiting || start.computers.length > 0 ? (
+      {withdraw || start.computers.length > 0 ? (
         <View style={styles.askActions}>
-          {waiting ? <RoundButton testID="bot-draft-start-withdraw" size="small" display="inverted" title={t('botTemplates.takeBack')} onPress={waiting.withdraw} /> : null}
+          {withdraw ? <RoundButton testID="bot-draft-start-withdraw" size="small" display="inverted" title={t('botTemplates.takeBack')} onPress={withdraw} /> : null}
           {start.computers.slice(0, OFFERED_COMPUTERS).map((computer) => (
             <RoundButton key={computer.key} testID={`bot-draft-start-use-${computer.key}`} size="small" display="inverted"
               title={t(waiting ? 'botTemplates.useInstead' : 'botTemplates.useComputer', { name: computer.name })} onPress={computer.use} />

@@ -108,7 +108,7 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
         } }],
     } as const;
     return {
-        runtime, context, request, signal, sessionId, orgId, base, calls, submissions, historyCursors,
+        runtime, context, request, signal, sessionId, orgId, base, calls, submissions, historyCursors, prUrl,
         setStatusDetail(value: string) { statusDetail = value; },
         setFailure(value: typeof failure) { failure = value; },
     };
@@ -117,7 +117,7 @@ async function createSessionFixture({ echoPrompt = false, outcome }: {
 it('continues the exact retained Devin session and reads its terminal result and history', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(promptSubmittedAt * 1000);
-    const { runtime, context, request, signal, sessionId, orgId, base, calls, submissions } = await createSessionFixture();
+    const { runtime, context, request, signal, sessionId, base, calls, submissions, prUrl } = await createSessionFixture();
     const started = await runtime.sessions!.open({ ...request, kind: 'create' }, context);
     const events: AgentSessionRuntimeEvent[] = [];
     started.watch(event => events.push(event));
@@ -135,18 +135,18 @@ it('continues the exact retained Devin session and reads its terminal result and
         kind: 'turn-complete', turnId: 'follow-up', sessionId: request.sessionId,
     }, events: [
         { messageId: 'event-2', text: 'PR ready' },
-        { text: expect.stringMatching(/finished[\s\S]*1\.25 ACUs[\s\S]*https:\/\/github\.com\/fixture\/project\/pull\/42/) },
+        { text: `<${prUrl}>` },
     ] });
     expect(events).not.toContainEqual(expect.objectContaining({ kind: 'turn-complete' }));
     if (page.status !== 'replay') throw new Error('Expected replay');
     cloudProviderConformance.terminal(page.terminalTurn ? [page.terminalTurn] : [], 'follow-up', 'turn-complete');
     const refreshed = await resumed.readCloudTranscript!({ after: page.nextCursor, signal });
     expect(refreshed).toMatchObject({ status: 'replay', nextCursor: 'next/cursor', events: [expect.objectContaining({
-        messageId: expect.stringMatching(/^devin-result:/), text: expect.stringContaining(`${orgId} / ${sessionId}`),
+        text: `<${prUrl}>`,
     })] });
     if (refreshed.status !== 'replay') throw new Error('Expected refreshed replay');
     const firstResult = page.events.find(event => event.kind === 'transcript-message-committed' && event.messageId !== 'event-2');
-    if (firstResult?.kind !== 'transcript-message-committed') throw new Error('Expected status result');
+    if (firstResult?.kind !== 'transcript-message-committed') throw new Error('Expected pull request link');
     cloudProviderConformance.stableReplay(page.events, refreshed.events, firstResult.messageId);
     expect(calls).toEqual([
         { path: base, method: 'POST', body: { prompt: 'Start on this repository', repos: ['fixture/project'] } },

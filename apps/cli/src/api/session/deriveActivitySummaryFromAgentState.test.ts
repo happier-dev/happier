@@ -21,6 +21,24 @@ describe('deriveActivitySummaryFromAgentState', () => {
     expect(JSON.stringify(summary)).not.toContain('private fallback');
     expect(JSON.stringify(summary)).not.toContain('private-manager');
   });
+  it('identifies a newly committed answer awaiting delivery without disclosing its content', () => {
+    const question = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'turn',
+      arguments: {}, createdAt: 100, responseTarget: { kind: 'session_question_answer', sessionId: 'session' } };
+    const pending = { requests: { question } };
+    const answered = { completedRequests: { question: { ...question, completedAt: 200, status: 'approved' as const,
+      structuredAnswersV1: { choice: ['private answer'] } } } };
+    const summary = deriveActivitySummaryFromAgentState(answered, pending);
+    expect(summary).toMatchObject({
+      pendingUserActionRequestCount: 0,
+      hasNewSessionQuestionAnswer: true,
+    });
+    expect(JSON.stringify(summary)).not.toContain('private answer');
+    expect(deriveActivitySummaryFromAgentState(answered, answered)).not.toHaveProperty('hasNewSessionQuestionAnswer');
+
+    const withdrawn = { completedRequests: { question: { ...answered.completedRequests.question, status: 'canceled' as const } } };
+    expect(deriveActivitySummaryFromAgentState(withdrawn, pending)).not.toHaveProperty('hasNewSessionQuestionAnswer');
+  });
+
   it('says that a request is a plan without disclosing the plan', () => {
     const request = (tool: string, createdAt: number) => ({ tool, createdAt, turnId: 'turn_1', arguments: { plan: 'private plan' } });
     const summary = deriveActivitySummaryFromAgentState({ requests: {

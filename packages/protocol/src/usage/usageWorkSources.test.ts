@@ -6,7 +6,7 @@ import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import type { SessionWorkSourceResult } from './usageWorkSources.js';
 import { UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { collectUsageWorkSources } from './usageWorkSources.js';
-import { resolveUsagePageAggregation, UsageQueryBatchResultSchema, UsageQueryResultSliceSchema } from './resolveUsagePageAggregation.js';
+import { readUsageSessionToMerge, resolveUsagePageAggregation, withdrawUsageQueryWork, UsageQueryBatchResultSchema, UsageQueryResultSliceSchema } from './resolveUsagePageAggregation.js';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { projectUsageQueryDelivery } from './projectUsageQueryDelivery.js';
 
@@ -19,6 +19,65 @@ const value = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCou
 const accounting = [{ query, value, status: 'available' as const }];
 
 describe('Usage Work repository admission', () => {
+  it.each([true, false])('counts only corroborated Session starts on admitted merge links (Machine timing: %s)', async modern => {
+    const day = 86_400_000;
+    const periodQuery = normalizeUsageQuery({ ...query, period: { startMs: 5 * day, endMs: 10 * day } });
+    const sessions = [
+      { id: 'later', start: 4, number: 1, firstCommit: 4 },
+      { id: 'earlier', start: 2, number: 1, firstCommit: 4 },
+      { id: 'after-first-commit', start: 4, number: 2, firstCommit: 3 },
+      { id: 'refused', start: 0, number: 1, firstCommit: 4 },
+      { id: 'old-machine', start: 1, number: 3 },
+      { id: 'second-known', start: 4, number: 4, firstCommit: 6 },
+    ];
+    const accounting = [{ query: periodQuery, status: 'available' as const, value: { ...value,
+      contributions: sessions.map(({ id }) => ({
+        id, sessionId: id, turnId: 'turn', observedAtMs: 6 * day, agentId: 'codex', modelId: null,
+        machineId: null, projectKey: null, workspaceId: null, source: 'runtime' as const,
+        tokens: value.totals.tokens, cost: value.totals.cost,
+      })),
+      sessionMembership: { turns: sessions.map(({ id }) => ({ sessionId: id, turnId: 'turn', executions: ['happier' as const] })) },
+    } }];
+    const requests: ScmWorkEvidenceReadRequest[] = [];
+    const work = await collectUsageWorkSources({
+      queries: [periodQuery], accounting, now: () => 10 * day, assertCurrent: () => {},
+      resolveSession: async sessionId => sessionId === 'refused' ? { errorCode: RPC_ERROR_CODES.FORBIDDEN }
+        : { machineId: 'machine', cwd: '/repo', startedAtMs: sessions.find(row => row.id === sessionId)!.start * day },
+      readMachine: async (_, request) => {
+        requests.push(request);
+        return { sessions: request.sessions.map(({ sessionId }) => {
+          const { number, firstCommit } = sessions.find(row => row.id === sessionId)!;
+          return { sessionId, status: 'partial', pullRequestsRead: true, evidence: [{
+            sessionId, turnId: 'turn', repositoryKey: 'repo', checkpointRef: 'checkpoint',
+            checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40),
+            attributionScope: 'no_happier_checkpoint_overlap_observed',
+            ...(modern && firstCommit !== undefined ? { firstOwnCommitAtMs: firstCommit * day } : {}),
+            pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
+              nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } },
+              number, title: `PR ${number}`, url: `https://github.com/owner/repo/pull/${number}`,
+              baseBranch: 'main', headBranch: 'feature', state: 'merged', mergedAtMs: 8 * day },
+          }] };
+        }) };
+      },
+    });
+    expect(requests).toEqual([{ sessions: sessions.filter(row => row.id !== 'refused').map(({ id }) =>
+      ({ sessionId: id, cwd: '/repo', turnIds: ['turn'] })) }]);
+    expect(work[0]?.unreadSessions).toEqual({ not_entitled: 1 });
+    expect(work[0]).not.toHaveProperty('checkoutFacts');
+    const batch = resolveUsagePageAggregation({ queries: [periodQuery], accounting, work }, bundledUsageModelPriceCatalog);
+    const slice = batch.results[0]!;
+    expect(slice.work?.outcomes).toHaveLength(4);
+    expect(readUsageSessionToMerge(slice)).toEqual(modern ? { counted: 2, total: 4, medianDays: 5, rows: [
+      { key: '["repo",1]', number: 1, title: 'PR 1', days: 6 },
+      { key: '["repo",4]', number: 4, title: 'PR 4', days: 4 },
+    ] } : undefined);
+    const withdrawn = withdrawUsageQueryWork(slice, { source: work[0], sessionIds: ['earlier'] }, new Set(['earlier']));
+    expect(readUsageSessionToMerge(withdrawn.slice)).toEqual(modern ? { counted: 2, total: 4, medianDays: 4, rows: [
+      { key: '["repo",1]', number: 1, title: 'PR 1', days: 4 },
+      { key: '["repo",4]', number: 4, title: 'PR 4', days: 4 },
+    ] } : undefined);
+  });
+
   it('preserves a forge authentication refusal from the Session computer', async () => {
     const errorCode = SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
     const work = await collectUsageWorkSources({

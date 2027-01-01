@@ -548,6 +548,66 @@ describe('Legend installed web-package cleanup', () => {
         expect(distanceFromLiveTail(findInstalledScrollElement())).toBeLessThanOrEqual(1);
     });
 
+    it.each([true, false])('keeps the linked row in place as a fitting window grows (more pages: %s)', async (hasMoreAfterFirstPage) => {
+        useMeasuredLegendGeometry = true;
+        deliverBrowserScrollEventsAsynchronously();
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const conversation = resolveConversationTranscriptListShellFrame({ platformOS: 'web', shortContentAt: 'start' });
+        const frame = {
+            ...conversation,
+            rendererOptions: { ...conversation.rendererOptions, identity: { nativeID: 'installed-pinned-host' } },
+        };
+        const webDomObservation = createWebDomScrollObservation();
+        const keyExtractor = (item: Row) => item.id;
+        const footer = <div data-height={36} style={{ height: 36 }} />;
+        const commit = async (data: readonly Row[], hasMoreNewer: boolean) => {
+            await act(async () => root.render(<Renderer
+                data={data}
+                dataKey="discussion-linked-window"
+                footer={footer}
+                frame={frame}
+                getEstimatedItemSize={(item) => item.height}
+                keyExtractor={keyExtractor}
+                ref={listRef}
+                renderItem={renderRow}
+                targetWindowHasMoreNewer={hasMoreNewer}
+                webDomObservation={webDomObservation}
+            />));
+        };
+
+        // The warm tail is present before the linked comment's window arrives.
+        await commit(rows(18, 'warm-tail'), false);
+        await act(async () => {
+            flushResizeObservers();
+            await vi.advanceTimersByTimeAsync(80);
+        });
+        const scroller = findInstalledScrollElement();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        expect(scroller.scrollTop).toBeGreaterThan(0);
+        const linked = { id: 'linked-005', height: viewportHeight - 36 };
+        await commit([linked], true);
+        // jsdom does not clamp the viewport as the scroll extent contracts.
+        scroller.scrollTop = scroller.scrollTop;
+        expect(scroller.scrollHeight).toBe(scroller.clientHeight);
+        expect(scroller.scrollTop).toBe(0);
+        const firstPage = [linked, ...rows(12, 'first-newer-page')];
+        await commit(firstPage, hasMoreAfterFirstPage);
+        await flushLegendWork();
+        expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+        expect(scroller.scrollTop, 'the linked row stays at the same viewport offset').toBe(0);
+
+        if (hasMoreAfterFirstPage) {
+            await commit([...firstPage, ...rows(12, 'last-newer-page')], false);
+            await flushLegendWork();
+            expect(scroller.scrollTop, 'the last page keeps the reader at the linked row').toBe(0);
+        }
+
+        await act(async () => { void listRef.current?.scrollToEnd?.({ animated: false }); });
+        await flushLegendWork();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+    });
+
     it.each([true, false])('opens and jumps to the end with automatic follow %s, then honors it on arrival', async (enabled) => {
         useMeasuredLegendGeometry = true;
         deliverBrowserScrollEventsAsynchronously();
@@ -2657,6 +2717,144 @@ describe('Legend installed web-package cleanup', () => {
         expect(scheduledFrames).toHaveLength(0);
         expect(physicalScrollWrites).toHaveLength(0);
         expect(directScrollTopWrites).toHaveLength(0);
+    });
+
+    it.each([
+        { name: 'a short chat that cannot scroll', rowCount: 3, index: 2 },
+        { name: 'a long chat at its end', rowCount: 20, index: 19 },
+    ])('presents $name when a jump cannot bring its message to the asked place', async ({ rowCount, index }) => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const settled = vi.fn();
+        await act(async () => {
+            root.render(
+                <Renderer
+                    data={Array.from({ length: rowCount }, (_, row) => ({ id: `jump-${row}`, height: 72 }))}
+                    dataKey="jump-settlement-session"
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: false,
+                        maintainScrollAtEndThreshold: 0.1,
+                        nativeID: 'installed-pinned-host',
+                        platformOS: 'web',
+                    })}
+                    keyExtractor={(item: Row) => item.id}
+                    ref={listRef}
+                    renderItem={({ item }: { item: Row }) => (
+                        <div data-height={item.height} style={{ height: item.height }}>{item.id}</div>
+                    )}
+                    webDomObservation={createWebDomScrollObservation()}
+                />,
+            );
+        });
+        await flushLegendWork();
+        await act(async () => {
+            void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0 });
+        });
+        await flushLegendWork();
+        act(() => {
+            listRef.current?.observeInitialPresentationSettlement?.({
+                dataKey: 'jump-settlement-session', revision: 3, onSettled: settled,
+            });
+        });
+        await flushLegendWork();
+
+        const scroller = listRef.current?.getScrollableNode?.() as HTMLElement;
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it('presents a short chat when the jump already stands at a drawn message', async () => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const settled = vi.fn();
+        await act(async () => {
+            root.render(
+                <Renderer
+                    data={Array.from({ length: 3 }, (_, row) => ({ id: `drawn-${row}`, height: 72 }))}
+                    dataKey="drawn-jump-session"
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: false,
+                        maintainScrollAtEndThreshold: 0.1,
+                        nativeID: 'installed-pinned-host',
+                        platformOS: 'web',
+                    })}
+                    keyExtractor={(item: Row) => item.id}
+                    ref={listRef}
+                    renderItem={({ item }: { item: Row }) => (
+                        <div data-testid={`transcript-item-${item.id}`}>{renderRow({ item })}</div>
+                    )}
+                    webDomObservation={createWebDomScrollObservation()}
+                />,
+            );
+        });
+        await flushLegendWork();
+        act(() => {
+            listRef.current?.holdWebEntryAnchor?.({
+                itemId: 'drawn-2', itemOffsetPx: 0, kind: 'item', messageId: null, reason: 'jump-to-seq',
+            });
+            listRef.current?.observeInitialPresentationSettlement?.({
+                dataKey: 'drawn-jump-session', revision: 4, onSettled: settled,
+            });
+        });
+        await flushLegendWork();
+        expect(settled).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a linked message near the end waiting until the newer ones are there', async () => {
+        useMeasuredLegendGeometry = true;
+        usePhysicalRowGeometry = true;
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const settled = vi.fn();
+        const older = Array.from({ length: 19 }, (_, row) => ({ id: `older-${row}`, height: 72 }));
+        const linked = { id: 'linked', height: 72 };
+        const newer = Array.from({ length: 20 }, (_, row) => ({ id: `newer-${row}`, height: 72 }));
+        const webDomObservation = createWebDomScrollObservation();
+        const render = async (data: readonly Row[], targetWindowHasMoreNewer: boolean) => {
+            await act(async () => root.render(
+                <Renderer
+                    data={data}
+                    dataKey="linked-settlement-session"
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: false,
+                        maintainScrollAtEndThreshold: 0.1,
+                        nativeID: 'installed-pinned-host',
+                        platformOS: 'web',
+                    })}
+                    keyExtractor={(item: Row) => item.id}
+                    ref={listRef}
+                    renderItem={({ item }: { item: Row }) => (
+                        <div data-height={item.height} data-testid={item.id} style={{ height: item.height }}>{item.id}</div>
+                    )}
+                    targetWindowHasMoreNewer={targetWindowHasMoreNewer}
+                    webDomObservation={webDomObservation}
+                />,
+            ));
+            await flushLegendWork();
+        };
+        const offsetOfLinked = () => {
+            const scroller = listRef.current?.getScrollableNode?.() as HTMLElement;
+            return 19 * 72 - scroller.scrollTop;
+        };
+
+        await render([...older, linked], true);
+        await act(async () => { void listRef.current?.scrollToIndex({ animated: false, index: 19, viewPosition: 0 }); });
+        act(() => {
+            listRef.current?.observeInitialPresentationSettlement?.({
+                dataKey: 'linked-settlement-session', revision: 5, onSettled: settled,
+            });
+        });
+        await flushLegendWork();
+        expect(offsetOfLinked()).toBeGreaterThan(1);
+        expect(settled).not.toHaveBeenCalled();
+
+        await render([...older, linked, ...newer], false);
+        expect(Math.abs(offsetOfLinked())).toBeLessThanOrEqual(1);
+        expect(settled).toHaveBeenCalledTimes(1);
     });
 
     it('restores a saved row in the newest page after the browser can hold its position', async () => {

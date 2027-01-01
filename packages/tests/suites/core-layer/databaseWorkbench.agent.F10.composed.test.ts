@@ -173,25 +173,32 @@ describe('F10 real agent database access', { concurrent: false }, () => {
     expect(denied).toMatchObject({ ok: false, errorCode: 'database_agent_access_read_only' });
   });
 
-  it('refuses another Account’s Agent Session access to the owner’s saved target', async () => {
-    const { fixture, input, agent } = prepared;
-    const control = await settleDatabaseAction(fixture, await agent.execute(DATABASE_ROWS_READ_ACTION_ID_V1, input));
-    expect(control).toMatchObject({ ok: true, result: { ok: true, operation: 'rows.read' } });
+  describe('access from an unrelated Account', () => {
+    let machine: Awaited<ReturnType<typeof prepared.fixture.enrollDaemon>>;
+    let stranger: Awaited<ReturnType<typeof startSessionMcpAgent>>;
 
-    const account = await fixture.createAccount('f10-unrelated-agent');
-    const machine = await fixture.enrollDaemon(account);
-    const testDir = run.testDir('dbw-f10-unrelated-agent');
-    await installDatabaseWorkbenchPluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort,
-      controlToken: machine.daemon.state.controlToken });
-    const stranger = await startSessionMcpAgent({ testDir,
-      directory: machine.workspaceDir, daemonState: machine.daemon.state, executeAsPerson: account.executeAsPerson });
-    try {
+    beforeAll(async () => {
+      const account = await prepared.fixture.createAccount('f10-unrelated-agent');
+      machine = await prepared.fixture.enrollDaemon(account);
+      const testDir = run.testDir('dbw-f10-unrelated-agent');
+      await installDatabaseWorkbenchPluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort,
+        controlToken: machine.daemon.state.controlToken });
+      stranger = await startSessionMcpAgent({ testDir,
+        directory: machine.workspaceDir, daemonState: machine.daemon.state, executeAsPerson: account.executeAsPerson });
+    });
+    afterAll(async () => { await stranger?.stop(); });
+
+    it('refuses another Account’s Agent Session access to the owner’s saved target', async () => {
+      const { fixture, input, agent } = prepared;
+      const control = await settleDatabaseAction(fixture, await agent.execute(DATABASE_ROWS_READ_ACTION_ID_V1, input));
+      expect(control).toMatchObject({ ok: true, result: { ok: true, operation: 'rows.read' } });
+
       expect(await stranger.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, {
         task: { kind: 'setup', sourceScope: machine.target, target: input.target },
       })).toMatchObject({ ok: true, result: { ok: true } });
       expect(await stranger.execute(DATABASE_ROWS_READ_ACTION_ID_V1, input))
-        .toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
-    } finally { await stranger.stop(); }
+        .toMatchObject({ ok: false, errorCode: 'collection_unavailable' });
+    });
   });
 
   it('None refuses the agent while the person remains usable', async () => {
@@ -332,8 +339,6 @@ describe('F10 real agent database access', { concurrent: false }, () => {
     const exactSessionPath = `/v2/sessions/${encodeURIComponent(agent.sessionId)}`;
     expect.soft(ask.requests.slice(issue + 1, verify).filter(request =>
       request.method === 'GET' && request.path === exactSessionPath), 'Session reads from Apply mint to verify').toHaveLength(0);
-    const specVerifies = ask.requests.filter(request =>
-      request.method === 'POST' && request.path === '/v1/actions/action.spec.get/execution-authorization/verify');
     const consentReads = ask.requests.filter(request => {
       if (request.method !== 'GET') return false;
       const url = new URL(request.path, 'https://home.invalid');
@@ -341,8 +346,8 @@ describe('F10 real agent database access', { concurrent: false }, () => {
         && url.searchParams.get('kinds') === JSON.stringify([SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1])
         && url.searchParams.get('approvalSessionIds') === JSON.stringify([agent.sessionId]);
     });
-    expect.soft(consentReads, 'one consent inventory per independent descriptor operation and one for Apply')
-      .toHaveLength(specVerifies.length + 1);
+    expect.soft(consentReads, 'one consent inventory for local placement and dispatch, and one for Machine admission')
+      .toHaveLength(2);
 
     const decisionVerify = replay.requests.findIndex(request => request.method === 'POST'
       && request.path === '/v1/actions/approval.request.decide/execution-authorization/verify');

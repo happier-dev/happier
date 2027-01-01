@@ -717,8 +717,9 @@ export function buildPlanQuotaGroups(
     });
   }
   // What is left of them now: a computer that is on holds some.
-  if (live?.sandboxAvailableMillicredits != null && live.sandboxIncludedMillicredits != null) {
-    storage.push(...addedCloudHoursRows(live.sandboxAvailableMillicredits - live.sandboxIncludedMillicredits));
+  if (live?.sandboxAvailableMillicredits != null
+      && (live.sandboxIncludedMillicredits != null || live.sandboxPurchasedMillicredits !== undefined)) {
+    storage.push(...addedCloudHoursRows(live.sandboxAvailableMillicredits - (live.sandboxIncludedMillicredits ?? 0)));
   }
   storage.push(...backupVaultRows(live, locale));
   return [

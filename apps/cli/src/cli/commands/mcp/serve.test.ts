@@ -105,7 +105,7 @@ describe('happier mcp serve (env hardening)', () => {
   });
 
   it.each([undefined, JSON.stringify({ v: 1, actions: { 'review.start': { enabled: true } } })])(
-    'keeps Action policy in the Account snapshot and preserves an explicit env override (%s)', async (explicitOverride) => {
+    'keeps Action policy in the Account snapshot and leaves a legacy environment value untouched (%s)', async (explicitOverride) => {
     const prev = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     if (explicitOverride === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = explicitOverride;

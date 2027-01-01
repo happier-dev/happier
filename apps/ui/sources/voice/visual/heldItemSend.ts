@@ -52,18 +52,17 @@ export function renderHeldComputerAttachment(
 /** The still as the person sees it: cropped, their marks drawn in, covers opaque. */
 async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldFile | ActionExecuteFailure> {
     const privateEntry = readPrivateEntryMediaSignal();
-    const held = share.marks.read();
+    const held = share.marks.readChosen();
     const uri = held?.picture.uri;
     if (privateEntry.aborted) return unavailable;
     if (!held || !uri) return noSendablePicture;
     const marked = held.person.marks.length > 0 || !!held.person.crop;
-    if (!marked && !held.picture.chosen) return noSendablePicture;
     const image = await renderHeldComputerAttachment(held, uri);
     if (!image.ok) return unavailable;
     // Review holds this exact drawing. A change to its covers or crop withdraws it.
     const covers = (picture: typeof held) => JSON.stringify([picture.person.crop, picture.person.marks.filter(mark => mark.kind === 'blur')]);
     const refusal = () => {
-        const now = share.marks.read();
+        const now = share.marks.readChosen();
         return privateEntry.aborted || (now?.picture.id === held.picture.id && covers(now) !== covers(held)) ? unavailable : null;
     };
     return { ok: true, label: marked ? t('voicePresence.heldPicture.marked') : t('voicePresence.heldPicture.screen'), refusal,

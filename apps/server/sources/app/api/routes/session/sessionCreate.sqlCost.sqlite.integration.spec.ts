@@ -1,3 +1,5 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -6,7 +8,6 @@ import {
     signAccountContentKeyBindingV1,
     V2SessionByIdResponseSchema,
 } from "@happier-dev/protocol";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import {
     buildManagedSessionBirthProofPayloadV1,
     MANAGED_SESSION_BIRTH_HEADER_V1,
@@ -121,14 +122,14 @@ describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (S
 
     it("commits an owned Machine binding on signed E2EE birth without reading the newborn Session or owned grants", async () => {
         const account = await createE2eeAccount();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({ data: {
             id: machineId,
             accountId: account.id,
             installationId,
-            installationPublicKey: Buffer.from(keys.publicKey),
+            installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
             metadata: ENCRYPTED_OWNER_METADATA.c,
             dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
                 purpose: "machine",

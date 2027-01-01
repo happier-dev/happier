@@ -1,3 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -64,7 +68,7 @@ it.each(([
   await withConfiguredDaemonTestHome({ prefix: 'approval-result-delivery-', env: {
     HAPPIER_SERVER_URL: 'https://approval-home.test', HAPPIER_WEBAPP_URL: 'https://approval-home.test',
     HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
   } }, async () => {
   const { actionId, actionArgs, failed } = scenario;
   const actionResult = 'actionResult' in scenario ? DeploymentTeardownResultV1Schema.parse(scenario.actionResult) : { ok: true };
@@ -111,7 +115,7 @@ it.each(([
       data: { version: 1, content: { t: 'plain', v: AccountSettingsSchema.parse({}) } } };
     if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: {
       id: machineId, kind: 'persistent', active: true, installationId: 'installation',
-      installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: encodeBase64(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       storageMode: 'plain', access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage',
         resourceMode: 'plain', accessState: 'ready' },
     } } };
@@ -383,10 +387,11 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve',
   const envelope = { v: 1, requestId, target, input: actionArgs } as const;
   const recoveringFromFeed = placement.includes('-');
   const approving = placement.startsWith('approve');
-  const { signExternalActionApprovalInputV1, computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { signExternalActionApprovalInputV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
   const { projectDeploymentPreparationAdmissionV1 } = await import('@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1');
   const { default: nacl } = await import('tweetnacl');
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const executionOriginV1 = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null,
     context: { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId,
       runtimeAccountId: accountId, defaultSessionId: sessionId,
@@ -507,7 +512,7 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve',
     const { emptyAccountSettingsHistoryCaptureResponse } = await import('@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit');
     const { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } =
       await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const { APPROVAL_ARTIFACT_KINDS_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'true');
     const reconnecting = placement === 'reject-machine-reconnected';
@@ -521,7 +526,7 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve',
     const reads: string[] = [];
     const previousSettings = getActiveAccountSettingsSnapshot();
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     onTestFinished(() => {
       clearActiveAccountSettingsSnapshot();
       if (previousSettings) setActiveAccountSettingsSnapshot(previousSettings);
@@ -629,7 +634,7 @@ it('sends an answer refused on the way again only for a person, through the real
   const { createDeploymentSocketHome } = await import('../../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs');
   const { buildApprovalExecutionOriginV1 } = await import('@happier-dev/protocol/actions/executor/approvalOrigins');
   const { decideApprovalRequestTransition } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
-  const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+  const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationProof');
   const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
   const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
   const { buildCurrentCliClientCompatibilitySocketAuth } = await import('@/api/clientCompatibility/cliClientCompatibility');
@@ -687,7 +692,7 @@ it('sends an answer refused on the way again only for a person, through the real
     }) } });
   const socket = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
     auth: { token: daemonToken, clientType: 'machine-scoped', machineId, installationId,
-      installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
       installationProof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId, accountId },
         privateKey: home.keys.secretKey }),
       ...buildCurrentCliClientCompatibilitySocketAuth('daemon') } });
@@ -738,67 +743,239 @@ it('sends an answer refused on the way again only for a person, through the real
   });
 }, 120_000);
 
-it('sends a result the computer could not hand over while its own connection was away, once and without a person', async () => {
+it.each([
+  { name: 'reconnected Socket.IO', mode: 'plain', fault: null },
+  { name: 'plain Account good control', mode: 'plain', fault: 200 },
+  { name: 'encrypted Account good control', mode: 'e2ee', fault: 200 },
+  { name: '429 on the third of fifty reads stops until Retry-After', mode: 'plain', fault: 429, largePage: true },
+  { name: '429 on an encrypted Account', mode: 'e2ee', fault: 429 },
+  { name: 'batch 429 retains an owed result and skips one owed to another Machine', mode: 'e2ee', fault: 200, batchLimited: true },
+  { name: 'batch body 503 falls back to healthy exact reads and acknowledges a later row', mode: 'plain', fault: 200, batchBodyUnavailable: true, twoResults: true },
+  { name: '502 gateway on the second result in a page', mode: 'plain', fault: 502, twoResults: true },
+  { name: '504 gateway on the second result in a page', mode: 'plain', fault: 504, twoResults: true },
+  { name: '503 on the second result in a page', mode: 'plain', fault: 503, twoResults: true },
+  { name: 'approval HTTP connection cut', mode: 'plain', fault: 'cut' },
+  { name: '503 on the third and fifth results', mode: 'plain', fault: 503, twoRefusals: true },
+  { name: '429 while publishing a plain Account result', mode: 'plain', fault: 200, publishFault: 429 },
+  { name: '503 while publishing a plain Account result', mode: 'plain', fault: 200, publishFault: 503 },
+  { name: 'Team authentication refusal while publishing stays row-local', mode: 'plain', fault: 200, publishFault: 'team-authentication' },
+  { name: 'connection cut while publishing stays uncertain', mode: 'plain', fault: 200, publishFault: 'cut' },
+  { name: 'client restarted after a 429', mode: 'plain', fault: 429, restart: true },
+  { name: '404 on one approval', mode: 'plain', fault: 404, twoResults: true },
+  { name: '403 on one approval', mode: 'plain', fault: 403, twoResults: true },
+  { name: '500 on one approval', mode: 'plain', fault: 500, twoResults: true },
+  { name: 'no key for one encrypted approval', mode: 'e2ee', fault: 'no key', twoResults: true },
+] as const)('recovers owed approval results through the daemon ($name)', async scenario => {
   await withConfiguredDaemonTestHome({ prefix: 'approval-result-reconnect-', env: {
     HAPPIER_SERVER_URL: 'https://approval-home.test', HAPPIER_WEBAPP_URL: 'https://approval-home.test',
     HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
   } }, async () => {
     const { enqueueSessionPendingByMachineOnSocket } = await import('@/api/machine/enqueueSessionPendingByMachine');
-    const serverId = configuration.activeServerId;
+    const { ApiMachineClient } = await import('@/api/apiMachine');
+    const { readAccountChangesCursor, writeAccountChangesCursor } = await import('@/persistence');
+    const { emptyAccountSettingsHistoryCaptureResponse } = await import('@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit');
+    const { APPROVAL_ARTIFACT_KINDS_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
+    const { mode, fault } = scenario;
+    const publishFault = 'publishFault' in scenario ? scenario.publishFault : null;
+    const batchLimited = 'batchLimited' in scenario;
+    const batchBodyUnavailable = 'batchBodyUnavailable' in scenario;
+    const usesBatch = batchLimited || batchBodyUnavailable;
+    const batchReads: Array<'headers' | 'bodies'> = [];
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'true');
+    const serverId = mode === 'e2ee' ? 'srv_approval_home' : configuration.activeServerId;
     const accountId = 'owner', machineId = 'machine', sessionId = 'cmv3approvaldeliveryaaaa';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-    const sessionCrypto = { mode: 'plain', ctx: null } as const;
+    const secret = new Uint8Array(32).fill(23);
+    const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret },
+      credentialProvenance: 'stored_session' as const };
+    const sessionCrypto = mode === 'plain' ? { mode, ctx: null } as const
+      : { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } } as const;
+    const recipient = mode === 'e2ee' ? await createArtifactOwnerRecipientFixture({ homeId: serverId, accountId, accountSecret: secret }) : undefined;
     const origin = await createDeferredOutcomeDeliveryBoundary({ accountId, serverId, serverIdentityId: serverId,
       machineId, sessionId, sessionCrypto, callerAuthority: 'account_automation', readReceiver: () => computer });
     onTestFinished(() => origin.close());
 
-    // The Home's HTTP side answers throughout; only the computer's socket is away.
-    let artifact: Record<string, unknown> & { id: string; headerVersion: number; bodyVersion: number } | null = null;
+    type StoredApproval = Record<string, unknown> & { id: string; headerVersion: number; bodyVersion: number };
+    const artifacts = new Map<string, StoredApproval>();
     let writes = 0;
     const unexpected: string[] = [];
+    const exactGets: Array<{ id: string; reply: number | 'cut' | 'no key' }> = [];
+    const feedPositions: number[] = [];
+    const exactReadsAtEachFeedRead: number[] = [];
+    const feedReadTimes: number[] = [];
+    let rateLimitedAt = 0;
+    const atEachFeedRead: string[][] = [];
+    const writesAtEachFeedRead: number[] = [];
+    const pendingPosts: string[] = [];
+    const acceptedPending: string[] = [];
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    const previousCursor = 37;
+    const faultArtifactIds = new Set<string>();
+    let observeFeed = false;
+    let sourceSessionMachineId = machineId;
+    let baseUrl: string | undefined;
+    if (fault !== null) {
+      // Account setup and Machine input reuse this fixture’s existing boundaries.
+      // The Changes read, exact Artifact read and Pending write use real HTTP.
+      const httpHome = createServer(async (request, response) => {
+        const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+        response.setHeader('content-type', 'application/json');
+        if (request.method === 'GET' && url.pathname === '/v2/changes') {
+          const after = Number(url.searchParams.get('after'));
+          feedPositions.push(after);
+          exactReadsAtEachFeedRead.push(exactGets.length);
+          feedReadTimes.push(performance.now());
+          atEachFeedRead.push([...origin.delivered]);
+          writesAtEachFeedRead.push(writes);
+          const changes = [...artifacts.keys()].map((entityId, index) => {
+            const cursor = previousCursor + index * 2 + 1;
+            return { cursor, kind: 'artifact', entityId, changedAt: cursor,
+              hint: { artifactKinds: [`v1:other:${APPROVAL_ARTIFACT_KINDS_V1.builtIn}`] } };
+          }).filter(change => change.cursor > after);
+          response.end(JSON.stringify({ changes, nextCursor: changes.at(-1)?.cursor ?? after }));
+          return;
+        }
+        if (usesBatch && request.method === 'POST' && url.pathname === '/v1/artifacts/read') {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(chunk);
+          const input = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { projection?: string };
+          batchReads.push(input.projection === 'headers' ? 'headers' : 'bodies');
+          if (batchBodyUnavailable && input.projection !== 'headers') {
+            response.writeHead(503).end(JSON.stringify({ error: 'transaction-unavailable' }));
+            return;
+          }
+          if (batchLimited && batchReads.length === 1) {
+            rateLimitedAt = performance.now();
+            response.writeHead(429, { 'retry-after': '1' }).end(JSON.stringify({ error: 'rate_limited' }));
+            return;
+          }
+          response.end(JSON.stringify(artifactReadResponse(input, id => artifacts.get(id) ?? null).data));
+          return;
+        }
+        if (publishFault && request.method === 'POST' && url.pathname === pendingPath) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) chunks.push(chunk);
+          const input: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const localId = typeof input === 'object' && input !== null ? Reflect.get(input, 'localId') : undefined;
+          if (typeof localId !== 'string') {
+            response.writeHead(400).end(JSON.stringify({ error: 'invalid_pending_input' }));
+            return;
+          }
+          pendingPosts.push(localId);
+          if (pendingPosts.length === 1) {
+            if (publishFault === 'cut') request.socket.destroy();
+            else {
+              const error = publishFault === 'team-authentication' ? 'session_access_authentication_unavailable'
+                : publishFault === 503 ? 'transaction-unavailable' : 'rate_limited';
+              response.writeHead(publishFault === 429 ? 429 : 503, publishFault === 429 ? { 'retry-after': '1' } : undefined)
+                .end(JSON.stringify({ error }));
+            }
+            return;
+          }
+          acceptedPending.push(localId);
+          response.end(JSON.stringify({ didWrite: true, message: { localId } }));
+          return;
+        }
+        const id = decodeURIComponent(url.pathname.split('/').at(-1) ?? '');
+        const artifact = artifacts.get(id);
+        if (request.method === 'GET' && artifact) {
+          const reply = faultArtifactIds.has(id) && !exactGets.some(get => get.id === id) ? fault : 200;
+          exactGets.push({ id, reply });
+          if (reply === 'cut') {
+            request.socket.destroy();
+            return;
+          }
+          if (reply === 'no key') {
+            response.writeHead(409).end(JSON.stringify({ error: 'artifact_content_unavailable', reason: 'key_not_held' }));
+            return;
+          }
+          if (reply === 502 || reply === 504) {
+            response.writeHead(reply, { 'content-type': 'text/html' }).end('<html>Gateway unavailable</html>');
+            return;
+          }
+          if (reply === 429) rateLimitedAt = performance.now();
+          response.writeHead(reply, reply === 429 ? { 'retry-after': '1' } : undefined);
+          response.end(JSON.stringify(reply === 200 ? artifact : { error: 'approval_read_error' }));
+          return;
+        }
+        unexpected.push(url.pathname);
+        response.writeHead(404);
+        response.end(JSON.stringify({ error: 'unexpected_request' }));
+      });
+      const listening = once(httpHome, 'listening');
+      httpHome.listen(0, '127.0.0.1');
+      await listening;
+      const address = httpHome.address();
+      if (!address || typeof address === 'string') throw new Error('Loopback Home failed to listen');
+      baseUrl = `http://127.0.0.1:${address.port}`;
+      onTestFinished(() => new Promise<void>((resolve, reject) => {
+        httpHome.close(error => error ? reject(error) : resolve());
+        httpHome.closeIdleConnections();
+      }));
+    }
+    const realGet = axios.get.bind(axios);
+    const realPost = axios.post.bind(axios);
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: serverId }, encryption: {
         storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
-      const path = new URL(url).pathname;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const request = new URL(url);
+      const path = request.pathname;
+      if (url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) && recipient) {
+        return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode }), ...recipient } };
+      }
+      const artifact = path.startsWith('/v1/artifacts/') ? artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length))) : undefined;
+      if (observeFeed && baseUrl && (path === '/v2/changes' || artifact)) {
+        return await realGet(`${baseUrl}${path}${request.search}`, { ...config, proxy: false });
+      }
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v1/account/encryption/currentness') {
-        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
       }
-      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
+      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [] } };
+      const history = emptyAccountSettingsHistoryCaptureResponse(path);
+      if (history) return history;
       if (path.endsWith('/account/settings')) return { status: 200,
         data: { version: 1, content: { t: 'plain', v: AccountSettingsSchema.parse({}) } } };
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: origin.machine } };
       if (path === '/v1/artifacts') return { status: 200, data: [] };
-      if (artifact && path === `/v1/artifacts/${artifact.id}`) return { status: 200, data: artifact };
+      if (artifact) return { status: 200, data: artifact };
       if (path.includes('/messages/by-local-id/')) {
         const message = origin.readMessage(decodeURIComponent(path.split('/').at(-1)!));
         if (message) return { status: 200, data: { message } };
         throw Object.assign(new axios.AxiosError('Message not found'), { response: { status: 404, data: { error: 'Message not found' } } });
       }
       if (path.startsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: true, encryptionMode: 'plain', machineId, metadata: JSON.stringify({ machineId }) }) } };
+        id: sessionId, active: true, encryptionMode: mode, machineId: sourceSessionMachineId,
+        metadata: sessionCrypto.mode === 'plain' ? JSON.stringify({ machineId: sourceSessionMachineId })
+          : encryptSessionPayload({ ctx: sessionCrypto.ctx, payload: { machineId: sourceSessionMachineId } }) }) } };
       unexpected.push(path); throw new Error(`Unexpected HTTP path: ${path}`);
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(url).pathname;
+      if (observeFeed && baseUrl && ((publishFault && path === pendingPath) || (usesBatch && path === '/v1/artifacts/read'))) {
+        return await realPost(`${baseUrl}${path}`, body, { ...config, proxy: false });
+      }
       if (path === '/v1/artifacts') {
         const row = readCarrierMutation(body);
-        artifact = { id: String(row.id), ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        const artifact = { id: String(row.id), ownerAccountId: accountId, access: 'owner', encryptionMode: mode, publicAudience: 'none',
           dataEncryptionKey: row.dataEncryptionKey, header: row.header, body: row.body,
-          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+          headerVersion: 1, bodyVersion: 1, seq: artifacts.size + 1, createdAt: 1, updatedAt: 1 };
+        artifacts.set(artifact.id, artifact);
         return { status: 200, data: artifact };
       }
-      if (path === '/v1/artifacts/read') return { status: 200, data: artifactReadResponse(body, id => id === artifact?.id ? artifact : null).data };
+      if (path === '/v1/artifacts/read') return { status: 200, data: artifactReadResponse(body, id => artifacts.get(id) ?? null).data };
+      const artifact = artifacts.get(decodeURIComponent(path.split('/').at(-1) ?? ''));
       if (artifact && path === `/v1/artifacts/${artifact.id}`) {
         const updated = ArtifactJsonUpdateHttpInputV1Schema.parse(body);
         writes++;
-        artifact = { ...artifact, header: updated.header ?? artifact.header, body: updated.body ?? artifact.body,
+        const next = { ...artifact, header: updated.header ?? artifact.header, body: updated.body ?? artifact.body,
           headerVersion: artifact.headerVersion + 1, bodyVersion: artifact.bodyVersion + 1 };
-        return { status: 200, data: { success: true, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } };
+        artifacts.set(artifact.id, next);
+        return { status: 200, data: { success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion } };
       }
       unexpected.push(path); throw new Error(`Unexpected HTTP path: ${path}`);
     });
@@ -808,47 +985,202 @@ it('sends a result the computer could not hand over while its own connection was
         socket.emitted.push(payload.localId);
         return { v: 1, result: await origin.machineAdmissionTransport(payload) };
       } };
-    const deps = createCliActionDeps({ credentials, token, ...sessionCrypto, sessionId: '', serverId, serverIdentityId: serverId,
+    const createDeps = () => createCliActionDeps({ credentials, token, ...sessionCrypto, sessionId: '', serverId, serverIdentityId: serverId,
       serverHttpBaseUrl: 'https://approval-home.test',
-      machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({
-        socket: socket as never, machineId, readInstallation: () => null, request, options }) });
-    const computer = createActionExecutor(deps);
+      ...(publishFault ? {} : { machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({
+        socket: socket as never, machineId, readInstallation: () => null, request, options }) }) });
+    const deps = createDeps();
+    let computer = createActionExecutor(deps);
     const home = { serverId, serverIdentityId: serverId, runtimeAccountId: accountId } as const;
-    const asked = await computer.execute('session.title.set', { title: 'Review the API' }, { ...home,
-      surface: 'agent', authority: 'account_automation', actionRequestId: 'title-ask',
-      defaultSessionId: sessionId, defaultSessionMachineId: machineId,
-      actionRequestAttributionV1: { requestRef: 'original-person-input', requester: { serverId, accountId },
-        persona: { serverId, sessionId }, origin: null },
-      actionsSettings: { v: 1, actions: { 'session.title.set': { enabled: true, approvalRequiredSurfaces: ['agent'] } } } as never,
-      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
-    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    const artifactId = artifact!.id;
-    // The page that decides goes away before it sends the answer.
-    await createActionExecutor({ ...deps, sessionSendMessage: undefined, approvalRequestOutcomePublication: async () => null })
-      .execute('approval.request.decide', { artifactId, decision: 'reject' }, { ...home, surface: 'ui', authority: 'present_user' });
-    const read = async () => ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId, serverId }));
-    expect(await read()).toMatchObject({ status: 'rejected', executionOriginV1: { requesterSessionMachineId: machineId } });
-    expect((await read()).delivery).toBeUndefined();
-
-    const feedPass = () => computer.replayApprovedApprovalRequest({ artifactId, publishRecordedResultForMachineId: machineId,
-      currentAccount: { accountId, serverId, serverIdentityId: serverId } });
-    const away = { status: 'rejected', code: 'session_input_target_unavailable',
-      failureCause: { phase: 'session.message.machine_admission_disconnected' } };
+    const read = async (artifactId: string) => ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId, serverId }));
+    const settle = async (requestId: string, requesterMachineId = machineId) => {
+      const asked = await computer.execute('session.title.set', { title: `Review ${requestId}` }, { ...home,
+        surface: 'agent', authority: 'account_automation', actionRequestId: requestId,
+        defaultSessionId: sessionId, defaultSessionMachineId: requesterMachineId,
+        actionRequestAttributionV1: { requestRef: requestId, requester: { serverId, accountId },
+          persona: { serverId, sessionId }, origin: null },
+        actionsSettings: { v: 1, actions: { 'session.title.set': { enabled: true, approvalRequiredSurfaces: ['agent'] } } } as never,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const artifactId = [...artifacts.keys()].at(-1)!;
+      // The page that decides goes away before it sends the answer.
+      await createActionExecutor({ ...deps, sessionSendMessage: undefined, approvalRequestOutcomePublication: async () => null })
+        .execute('approval.request.decide', { artifactId, decision: 'reject' }, { ...home, surface: 'ui', authority: 'present_user' });
+      const request = await read(artifactId);
+      expect(request).toMatchObject({ status: 'rejected', executionOriginV1: { requesterSessionMachineId: requesterMachineId } });
+      expect(request.delivery).toBeUndefined();
+      return artifactId;
+    };
+    const artifactId = await settle('first-approval');
+    const otherId = 'twoResults' in scenario ? await settle('second-approval') : undefined;
+    if (batchLimited) sourceSessionMachineId = 'other-machine';
+    const otherMachineId = batchLimited ? await settle('different-origin', 'other-machine') : undefined;
+    sourceSessionMachineId = machineId;
+    const readBlocksFeed = fault === 429 || fault === 502 || fault === 503 || fault === 504 || fault === 'cut';
+    faultArtifactIds.add(readBlocksFeed ? (otherId ?? artifactId) : artifactId);
+    if ('twoRefusals' in scenario) {
+      faultArtifactIds.clear();
+      await settle('second-approval');
+      faultArtifactIds.add(await settle('third-approval'));
+      await settle('fourth-approval');
+      faultArtifactIds.add(await settle('fifth-approval'));
+    }
+    const largePage = 'largePage' in scenario;
+    if (largePage) {
+      faultArtifactIds.clear();
+      for (let row = 2; row <= 50; row++) {
+        const id = await settle(`approval-${row}`);
+        if (row === 3) faultArtifactIds.add(id);
+      }
+    }
+    const ids = [...artifacts.keys()];
+    const prefixRows = 'twoRefusals' in scenario || largePage ? 2 : readBlocksFeed && otherId ? 1 : 0;
+    const prefix = prefixRows ? previousCursor + (prefixRows - 1) * 2 + 1 : previousCursor;
+    const publishRetries = publishFault === 429 || publishFault === 503;
     writes = 0;
-    await feedPass();
-    expect(unexpected).toEqual([]);
-    expect((await read()).delivery).toMatchObject(away);
-    // Still away: the same receipt is not written again, so it names no new change to the feed.
-    await feedPass();
-    expect((await read()).delivery).toMatchObject(away);
-    expect({ writes, emitted: socket.emitted }).toEqual({ writes: 1, emitted: [] });
+
+    if (fault === null) {
+      const feedPass = () => computer.replayApprovedApprovalRequest({ artifactId, publishRecordedResultForMachineId: machineId,
+        currentAccount: { accountId, serverId, serverIdentityId: serverId } });
+      const away = { status: 'rejected', code: 'session_input_target_unavailable',
+        failureCause: { phase: 'session.message.machine_admission_disconnected' } };
+      await feedPass();
+      expect(unexpected).toEqual([]);
+      expect((await read(artifactId)).delivery).toMatchObject(away);
+      // Still away: the same receipt is not written again, so it names no new change to the feed.
+      await feedPass();
+      expect((await read(artifactId)).delivery).toMatchObject(away);
+      expect({ writes, emitted: socket.emitted }).toEqual({ writes: 1, emitted: [] });
+
+      socket.connected = true;
+      await feedPass();
+      await feedPass();
+      const localId = `approval-result:${artifactId}`;
+      expect((await read(artifactId)).delivery).toMatchObject({ status: 'accepted', localId });
+      expect({ writes, emitted: socket.emitted, delivered: [...origin.delivered] })
+        .toEqual({ writes: 2, emitted: [localId], delivered: [localId] });
+      return;
+    }
 
     socket.connected = true;
-    await feedPass();
-    await feedPass();
-    const localId = `approval-result:${artifactId}`;
-    expect((await read()).delivery).toMatchObject({ status: 'accepted', localId });
-    expect({ writes, emitted: socket.emitted, delivered: [...origin.delivered] })
-      .toEqual({ writes: 2, emitted: [localId], delivered: [localId] });
+    const { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } =
+      await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const previousSettings = getActiveAccountSettingsSnapshot();
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+    onTestFinished(() => {
+      clearActiveAccountSettingsSnapshot();
+      if (previousSettings) setActiveAccountSettingsSnapshot(previousSettings);
+    });
+
+    const batchStore = usesBatch
+      ? (await import('./artifactStore')).createCliApprovalsArtifactStore({ credentials, serverId, serverIdentityId: serverId })
+      : undefined;
+    const newClient = () => {
+      const client = new ApiMachineClient(token, {
+        id: machineId, ...(mode === 'plain' ? { encryptionMode: mode } : {
+          encryptionMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' as const,
+        }),
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      }, undefined, { resolveCurrentServerIdentityId: () => serverId });
+      client.onConnectedServicesProjection(async () => {});
+      Object.assign(client, { externalActionIngressOwner: { executor: computer, currentServerId: serverId,
+        screenApprovalReplayPage: batchStore?.screenApprovalReplayPage } });
+      const feed = client as unknown as {
+        syncChangesOnConnect(demand: { reason: 'live' | 'reconnect' }): Promise<void>;
+        startChangesSyncWithRetry(demand: { reason: 'live' | 'reconnect' }): void;
+        connectedServicesProjectionRetry: { waitForIdle(): Promise<void> };
+      };
+      return { client, feed };
+    };
+
+    await writeAccountChangesCursor(accountId, previousCursor);
+    observeFeed = true;
+    let { client, feed } = newClient();
+    try {
+      if ('restart' in scenario) {
+        // Stop the client after the failed pass and before any scheduled retry.
+        // Its successor has a fresh Action executor and recovers from disk.
+        const firstPass = await Promise.allSettled([feed.syncChangesOnConnect({ reason: 'live' })]);
+        expect(exactGets).toEqual([{ id: artifactId, reply: 429 }]);
+        expect(await readAccountChangesCursor(accountId)).toBe(previousCursor);
+        expect(firstPass[0].status).toBe('rejected');
+        expect([...origin.delivered]).toEqual([]);
+        await client.shutdown();
+        computer = createActionExecutor(createDeps());
+        ({ client, feed } = newClient());
+        feed.startChangesSyncWithRetry({ reason: 'reconnect' });
+      } else if (batchBodyUnavailable) {
+        await feed.syncChangesOnConnect({ reason: 'live' });
+        expect(batchReads).toEqual(['headers', 'bodies']);
+        expect(exactGets).toEqual(ids.map(id => ({ id, reply: 200 })));
+      } else if ('twoRefusals' in scenario) {
+        await expect(feed.syncChangesOnConnect({ reason: 'live' })).rejects.toMatchObject({
+          status: 503,
+        });
+        expect(await readAccountChangesCursor(accountId)).toBe(prefix);
+        expect(exactGets.filter(get => get.reply === fault).map(get => get.id)).toEqual([...faultArtifactIds]);
+        feed.startChangesSyncWithRetry({ reason: 'live' });
+      } else {
+        feed.startChangesSyncWithRetry({ reason: 'live' });
+      }
+      await feed.connectedServicesProjectionRetry.waitForIdle();
+      expect(exactGets[0]).toEqual({ id: artifactId, reply: faultArtifactIds.has(artifactId) ? fault : 200 });
+      expect(feedPositions).toEqual(readBlocksFeed || publishRetries || batchLimited ? [previousCursor, prefix] : [previousCursor]);
+      if (batchLimited) {
+        expect(batchReads).toEqual(['headers', 'headers', 'bodies']);
+        expect(exactReadsAtEachFeedRead).toEqual([0, 0]);
+        expect(exactGets).toEqual([{ id: artifactId, reply: 200 }]);
+        expect(feedReadTimes[1] - rateLimitedAt).toBeGreaterThanOrEqual(1_000);
+      }
+      if (largePage) {
+        expect(exactReadsAtEachFeedRead).toEqual([0, 3]);
+        expect(feedReadTimes[1] - rateLimitedAt).toBeGreaterThanOrEqual(1_000);
+        expect(exactGets).toEqual([
+          ...ids.slice(0, 2).map(id => ({ id, reply: 200 })),
+          { id: ids[2], reply: 429 },
+          ...ids.slice(2).map(id => ({ id, reply: 200 })),
+        ]);
+      }
+      if (readBlocksFeed) {
+        for (const id of faultArtifactIds) {
+          expect(exactGets.filter(get => get.id === id)).toEqual([{ id, reply: fault }, { id, reply: 200 }]);
+        }
+        const firstPassDeliveries = largePage ? ids.slice(0, 2) : ids.filter(id => !faultArtifactIds.has(id));
+        expect(atEachFeedRead[1]).toEqual(firstPassDeliveries.map(id => `approval-result:${id}`));
+      }
+      expect(await readAccountChangesCursor(accountId)).toBe(previousCursor + (artifacts.size - 1) * 2 + 1);
+      observeFeed = false;
+      const missesOneRow = fault === 404 || fault === 403 || fault === 500 || fault === 'no key';
+      const deliveredIds = missesOneRow ? [otherId!] : ids.filter(id => id !== otherMachineId);
+      if (otherMachineId) expect((await read(otherMachineId)).delivery).toBeUndefined();
+      const localIds = deliveredIds.map(id => `approval-result:${id}`);
+      for (const [index, id] of deliveredIds.entries()) {
+        const delivery = (await read(id)).delivery;
+        if (publishFault === 'team-authentication') {
+          expect(delivery).toMatchObject({ status: 'rejected', failureCause: { errorCode: 'session_access_authentication_unavailable' } });
+        } else {
+          expect(delivery).toMatchObject({ status: publishFault === 'cut' ? 'outcomeUnknown' : 'accepted', localId: localIds[index] });
+        }
+      }
+      if (missesOneRow) {
+        expect((await read(artifactId)).delivery).toBeUndefined();
+        expect(exactGets.filter(get => get.id === artifactId)).toEqual([{ id: artifactId, reply: fault }]);
+      }
+      expect(writes).toBe(localIds.length);
+      if (publishFault) {
+        expect(writesAtEachFeedRead).toEqual(publishRetries ? [0, 0] : [0]);
+        expect(pendingPosts).toEqual(publishRetries ? [localIds[0], localIds[0]] : [localIds[0]]);
+        expect(acceptedPending).toEqual(publishRetries ? [localIds[0]] : []);
+        expect(socket.emitted).toEqual([]);
+      } else {
+        expect({ emitted: [...socket.emitted].sort(), delivered: [...origin.delivered].sort() })
+          .toEqual({ emitted: [...localIds].sort(), delivered: [...localIds].sort() });
+      }
+      expect(unexpected).toEqual([]);
+    } finally {
+      await client.shutdown();
+    }
   });
-});
+}, 45_000);

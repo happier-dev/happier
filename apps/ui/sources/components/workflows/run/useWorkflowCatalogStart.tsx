@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ExperimentStartSeed } from '@/components/experiments/experimentStartDraft';
 import type { View } from 'react-native';
 import type { BuiltinWorkflowCatalogEntryV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
@@ -56,6 +57,8 @@ export function useWorkflowCatalogStart(params: Readonly<{
     initialTarget?: WorkflowAuthoringTarget;
     /** Inputs this place already knows; the person can still change them. */
     initialValues?: Parameters<typeof useWorkflowStartReview>[0]['initialValues'];
+    offeredVersions?: Parameters<typeof useWorkflowStartReview>[0]['offeredVersions'];
+    experimentSeed?: ExperimentStartSeed;
 }>) {
     const { open, entry } = params;
     const accountLifetime = useWorkflowAccountLifetime();
@@ -100,7 +103,7 @@ export function useWorkflowCatalogStart(params: Readonly<{
         // Neither the catalog page nor a list can change where it runs: only the sheet can, so it always waits for Start.
         waitForStart: true,
         intentKey: `catalog:${entry.workflow}:${entry.version}`,
-        initialValues: params.initialValues,
+        initialValues: params.initialValues, experimentSeed: params.experimentSeed, offeredVersions: params.offeredVersions,
         serverId, target, onChangeTarget: setTarget, machines, workspaceRefs,
         testIDPrefix: entry.testIDPrefix,
         subject: {

@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
-import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
 
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -26,10 +26,10 @@ it('mints quota reset on a shared Machine for the requester while preserving cus
             db.account.create({ data: { encryptionMode: 'plain' } }),
         ]);
         const machineId = randomUUID();
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: {
             id: machineId, accountId: custodian.id, active: true, lastActiveAt: new Date(),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'quota fixture', platform: process.platform,
                 happyCliVersion: 'test', homeDir: harness.baseDir, happyHomeDir: harness.baseDir }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

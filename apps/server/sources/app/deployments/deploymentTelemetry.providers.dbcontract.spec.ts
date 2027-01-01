@@ -1,17 +1,21 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
     createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     stringifyPluginInstallationManifestCanonicalJsonV1, computeDeploymentTransitionRequestDigestV1,
     formatSharedSavedSecretRefV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRequestV1,
-    encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -69,12 +73,12 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             serverId, requestKey: randomUUID(), name: 'Production telemetry', audience: [],
         }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = (accountId: string) => db.machine.create({ data: { id: randomUUID(), accountId,
             active: true, metadata: encodePlainMachineStoredContent({ host: 'Telemetry', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/telemetry', happyHomeDir: '/home/telemetry/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const controller = await machine(owner.id);
         const oldCollector = await machine(custodian.id);
         const newCollector = await machine(nextCustodian.id);
@@ -279,11 +283,11 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 bearer = machine.id === f.oldCollector.id ? collectorBearer : nextCollectorBearer, signed = true,
                 publisher = machine) => {
                 const path = `/v1/deployments/machines/${machine.id}/telemetry-assignments`;
-                const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
                     machineId: publisher.id, installationId: publisher.installationId!, issuedAt: Date.now(), nonce: randomUUID(),
                     method: 'POST' as const, path, bodySha256Base64Url: createHash('sha256')
                         .update(stringifyPluginInstallationManifestCanonicalJsonV1({})).digest('base64url') };
-                const signature = nacl.sign.detached(createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.keys.secretKey);
+                const signature = signMachineInstallationMessage(createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.keys.secretKey);
                 const header = encodeBase64(new TextEncoder().encode(JSON.stringify({ proof: { ...proof,
                     signatureBase64Url: encodeBase64(signature, 'base64url') } })), 'base64url');
                 return app.inject({ method: 'POST', url: path, payload: {}, headers: { authorization: `Bearer ${bearer}`,

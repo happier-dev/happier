@@ -64,6 +64,7 @@ interface ManagedCliReleaseChannelResolverParams {
   envKeys?: readonly string[];
   markerFallback?: ManagedCliReleaseChannelMarkerFallback;
   packageVersion?: string;
+  purpose?: 'process' | 'target';
 }
 
 interface ReleaseChannelCandidateResolution {
@@ -192,10 +193,20 @@ function resolveManagedCliReleaseChannelWithoutMarker(
     embeddedRing = readEmbeddedPublicReleaseRingFromPath(candidate);
     if (embeddedRing) break;
   }
-  for (const candidates of [params.args ?? [], params.argv ?? []] as const) {
-    const explicit = resolveExplicitArgChannel(candidates);
-    if (explicit) {
-      return { ringId: explicit, source: 'explicit-arg', invokedToolName: null };
+  const programChannel = () => embeddedRing
+    ? { ringId: embeddedRing, source: 'embedded-marker' as const, invokedToolName: resolveInvokedToolName(candidateInputs) }
+    : resolveCandidateChannel(candidateInputs);
+  if (params.purpose === 'process') {
+    const identifiedProgram = programChannel();
+    if (identifiedProgram) return identifiedProgram;
+    const npmAlpha = resolveNpmAlphaChannel(params, resolveInvokedToolName(candidateInputs));
+    if (npmAlpha) return npmAlpha;
+  } else {
+    for (const candidates of [params.args ?? [], params.argv ?? []] as const) {
+      const explicit = resolveExplicitArgChannel(candidates);
+      if (explicit) {
+        return { ringId: explicit, source: 'explicit-arg', invokedToolName: null };
+      }
     }
   }
 
@@ -208,22 +219,24 @@ function resolveManagedCliReleaseChannelWithoutMarker(
     return { ringId: envChannel, source: 'env', invokedToolName: null };
   }
 
-  if (embeddedRing) {
-    return { ringId: embeddedRing, source: 'embedded-marker', invokedToolName: resolveInvokedToolName(candidateInputs) };
-  }
+  return params.purpose === 'process' ? null : programChannel();
+}
 
-  return resolveCandidateChannel(candidateInputs);
+function resolveNpmAlphaChannel(
+  params: ManagedCliReleaseChannelResolverParams,
+  invokedToolName: string | null,
+): ReleaseChannelCandidateResolution | null {
+  return doesVersionMatchReleaseRing(params.packageVersion, 'alpha')
+    ? { ringId: 'alpha', source: 'package-version', invokedToolName }
+    : null;
 }
 
 function resolveRunningAlphaChannel(
   params: ManagedCliReleaseChannelResolverParams,
   invokedToolName: string | null,
 ): ResolvedManagedCliReleaseChannel | null {
-  // A package version identifies this executable. The operator's generic shim
-  // default describes which native payload to launch, not an already running npm alpha.
-  if (doesVersionMatchReleaseRing(params.packageVersion, 'alpha')) {
-    return buildResolvedManagedCliReleaseChannel({ ringId: 'alpha', source: 'package-version', invokedToolName });
-  }
+  const npmAlpha = resolveNpmAlphaChannel(params, invokedToolName);
+  if (npmAlpha) return buildResolvedManagedCliReleaseChannel(npmAlpha);
   if (readHappyHomeReleaseRing() === 'alpha') {
     return buildResolvedManagedCliReleaseChannel({ ringId: 'alpha', source: 'process-ring', invokedToolName });
   }

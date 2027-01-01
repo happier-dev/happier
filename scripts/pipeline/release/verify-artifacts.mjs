@@ -11,10 +11,12 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { resolveReleaseAssetBundle } from '@happier-dev/release-runtime/assets';
 import { lookupSha256 } from '@happier-dev/release-runtime/checksums';
-import { verifyMinisign } from '@happier-dev/release-runtime/minisign';
+import { DEFAULT_MINISIGN_PUBLIC_KEY, verifyMinisign } from '@happier-dev/release-runtime/minisign';
 
 import { fileSha256, parseArtifactChecksums } from './lib/artifact-checksums.mjs';
 import { parseArtifactFilename } from './lib/manifests.mjs';
+import { RELEASE_SIGNATURES } from './lib/minisign-sign.mjs';
+import { verifyReleaseSignature02 } from './lib/minisign-verify.mjs';
 import { parseArgs } from './lib/release-script-arguments.mjs';
 import { isRunnerTargetEligibleForPublication, resolveRunnerPackageLayout, verifyWindowsRunnerPayload } from './lib/runner-packaging.mjs';
 import { readDarwinAppBundleNotarizationEvidence, verifyDarwinAppBundleNotarizationEvidence } from './notarize-standalone-binary.mjs';
@@ -453,11 +455,20 @@ async function assertBaseCliProjection({ root, targetOs, targetArch }) {
   );
 }
 
-async function verifyChecksumSignature({ checksumsPath, pubkeyFile }) {
+/** Both signatures must be there and be good: `.minisig2` with `pubkeyFile`, `.minisig` with the key 0.2 carries. */
+async function verifyChecksumSignatures({ checksumsPath, pubkeyFile }) {
+  if (RELEASE_SIGNATURES.some(({ suffix }) => !existsSync(`${checksumsPath}${suffix}`))) {
+    throw new Error(`[release] required checksum signature is missing for ${checksumsPath}`);
+  }
   const message = await readFile(checksumsPath);
-  const sigFile = await readFile(`${checksumsPath}.minisig`, 'utf8');
+  const sigFile = await readFile(`${checksumsPath}.minisig2`, 'utf8');
   if (!verifyMinisign({ message, sigFile, pubkeyFile })) {
     throw new Error(`[release] signature verification failed for ${checksumsPath}`);
+  }
+  try {
+    verifyReleaseSignature02(checksumsPath);
+  } catch (error) {
+    throw new Error(`[release] 0.2 would refuse ${checksumsPath}.minisig: ${error instanceof Error ? error.message : error}`);
   }
   return message.toString('utf8');
 }
@@ -928,12 +939,12 @@ async function main() {
   }
   if (flags.has('--require-all-artifacts-checksummed')) {
     const checksumName = basename(checksumsPath);
-    const signatureName = `${checksumName}.minisig`;
+    const envelopeNames = [checksumName, ...RELEASE_SIGNATURES.map(({ suffix }) => `${checksumName}${suffix}`)];
     const checksummedArtifacts = entries
       .map((entry) => entry.name)
       .sort((left, right) => left.localeCompare(right));
     const presentArtifacts = (await readdir(artifactsDir, { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && entry.name !== checksumName && entry.name !== signatureName)
+      .filter((entry) => entry.isFile() && !envelopeNames.includes(entry.name))
       .map((entry) => entry.name)
       .sort((left, right) => left.localeCompare(right));
     if (
@@ -951,20 +962,11 @@ async function main() {
     }
   }
 
-  const minisigPath = `${checksumsPath}.minisig`;
   const pubKeyPath = String(kv.get('--public-key') ?? process.env.MINISIGN_PUBLIC_KEY ?? '').trim();
-  const requireSignature = flags.has('--require-signature');
-  if (requireSignature && !existsSync(minisigPath)) {
-    throw new Error('[release] required checksum signature is missing');
-  }
-  const verifySignedEnvelopes = requireSignature || existsSync(minisigPath);
-  const pubkeyFile = pubKeyPath ? await readFile(pubKeyPath, 'utf8') : '';
-  if (existsSync(minisigPath)) {
-    if (!pubKeyPath) {
-      throw new Error('[release] signature found but no --public-key/MINISIGN_PUBLIC_KEY provided');
-    }
-    await verifyChecksumSignature({ checksumsPath, pubkeyFile });
-  }
+  const verifySignedEnvelopes = flags.has('--require-signature')
+    || RELEASE_SIGNATURES.some(({ suffix }) => existsSync(`${checksumsPath}${suffix}`));
+  const pubkeyFile = pubKeyPath ? await readFile(pubKeyPath, 'utf8') : DEFAULT_MINISIGN_PUBLIC_KEY;
+  if (verifySignedEnvelopes) await verifyChecksumSignatures({ checksumsPath, pubkeyFile });
 
   if (!flags.has('--skip-archive-admission')) {
     for (const entry of entries) {
@@ -1000,7 +1002,7 @@ async function main() {
       if (!componentEnvelopes.has(bundle.checksums.name)) {
         const componentChecksumsPath = join(artifactsDir, bundle.checksums.name);
         const text = verifySignedEnvelopes
-          ? await verifyChecksumSignature({ checksumsPath: componentChecksumsPath, pubkeyFile })
+          ? await verifyChecksumSignatures({ checksumsPath: componentChecksumsPath, pubkeyFile })
           : await readFile(componentChecksumsPath, 'utf8');
         componentEnvelopes.set(bundle.checksums.name, text);
       }

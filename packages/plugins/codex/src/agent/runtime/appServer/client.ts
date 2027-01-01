@@ -30,9 +30,11 @@ import {
 import { withCodexNativeStartupLock } from './nativeStartupLock.js';
 import { applyCodexRuntimeStoreEnvironment, proveCodexNativeRuntimeStore, resolveCodexDaemonProxyStore, type CodexRuntimeStore } from '../../auth/services/state/sharing/files.js';
 import { reconcileCodexResumeRolloutPath } from '../../auth/services/state/sharing/reconcileResumeRolloutPath.js';
-import { buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
+import { buildCodexProviderShellOverrides, buildCodexUserMcpServerDisableOverrides } from './config/overrides.js';
 import { assertCodexToolRestrictionRuntimeSupported } from './client/toolRestriction.js';
 import { parseCodexCliStableVersion } from '../../cli/detect.js';
+import { isCodexAppServerDefinitiveMethodNotFoundError } from './compatibility.js';
+import { readRecord } from './wire/fields.js';
 import { createCodexRealtimeEnabledAppServerLaunchUnavailableError, projectCodexContinuationInitializeFailure, readCodexAppServerProbeFailureCode } from './startupFailure.js';
 export { isCodexRealtimeEnabledAppServerLaunchUnavailableError } from './startupFailure.js';
 export { resolveCodexHome } from '../../mcp/configServers.js';
@@ -72,12 +74,15 @@ export type CodexAppServerClient = Readonly<{
 
 export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     onNativeEvent: (observer: (method: string, params: unknown, receivedAtMs: number) => void) => () => void;
+    readConfigWarningSummaries?: () => readonly string[];
     launchDetails?: Readonly<{
         executablePath: string;
         codexHome: string | null;
         requestedSqliteHome: string | null;
     }>;
     allowsAutoReview?: () => Promise<boolean>;
+    requiresManualCommandApproval?: () => Promise<boolean>;
+    allowsOnRequestApproval?: () => Promise<boolean>;
     readRuntimeSqliteHome?: (options?: CodexAppServerRequestOptions) => Promise<string | undefined>;
     launchFeatures: Readonly<{
         realtimeConversationAdvertised?: boolean;
@@ -175,6 +180,7 @@ export function buildCodexAppServerArgs(params: Readonly<{
         ...userMcpOverrides,
         ...(params.configOverrides ?? []),
         ...codexNativeUpstreamConfigOverrides(params.env),
+        ...buildCodexProviderShellOverrides(params.env),
     ]);
 }
 
@@ -316,8 +322,13 @@ function wrapNativeCodexAppServerClient(
     };
     const exitListeners = new Set<(result: Readonly<{ exitCode: number | null; signal: string | null }>) => void>();
     let settledExit: Readonly<{ exitCode: number | null; signal: string | null }> | null = null;
+    const configWarningSummaries: string[] = [];
 
     const notificationSubscription = handle.client.onNotification(async (message) => {
+        if (message.method === 'configWarning') {
+            const summary = readRecord(message.params)?.summary;
+            if (typeof summary === 'string' && summary.trim()) configWarningSummaries.push(summary);
+        }
         if (message.method === 'mcpServer/startupStatus/updated' && message.params && typeof message.params === 'object') {
             const notification = message.params as Readonly<Record<string, unknown>>;
             const status = notification.status;
@@ -350,22 +361,51 @@ function wrapNativeCodexAppServerClient(
         for (const listener of [...exitListeners]) listener(settledExit);
     });
 
-    let autoReviewAllowed: Promise<boolean> | undefined;
+    const noRequirements = { autoReviewAllowed: true, requiresManualCommandApproval: false, onRequestApprovalAllowed: true };
+    const unknownRequirements = { autoReviewAllowed: false, requiresManualCommandApproval: true, onRequestApprovalAllowed: false };
+    let approvalRequirements: Promise<typeof noRequirements> | undefined;
+    const readApprovalRequirements = () => {
+        const method = 'configRequirements/read';
+        return approvalRequirements ??= client.request(method).then(response => {
+            const raw = readRecord(response)?.requirements;
+            if (raw === null) return noRequirements;
+            const requirements = readRecord(raw);
+            const reviewers = requirements?.allowedApprovalsReviewers;
+            const policies = requirements?.allowedApprovalPolicies;
+            if (!requirements
+                || (reviewers != null && !Array.isArray(reviewers))
+                || (policies != null && !Array.isArray(policies))) {
+                throw new Error('Unreadable Codex approval requirements');
+            }
+            return {
+                autoReviewAllowed: reviewers === null || (Array.isArray(reviewers) && reviewers.includes('auto_review')),
+                requiresManualCommandApproval: Array.isArray(policies) && !policies.includes('never'),
+                onRequestApprovalAllowed: policies == null || policies.includes('on-request'),
+            };
+        }).catch(error => {
+            if (isCodexAppServerDefinitiveMethodNotFoundError(error, method)) {
+                return { ...noRequirements, autoReviewAllowed: false };
+            }
+            approvalRequirements = undefined;
+            return unknownRequirements;
+        });
+    };
     const client: DisposableCodexAppServerClient = {
         launchFeatures,
         async allowsAutoReview() {
             // 0.124.0 documents the auto_review value and reports managed reviewer constraints.
             const version = parseCodexCliStableVersion(launchFeatures.nativeVersion ?? '');
             if (!version || (version.major === 0 && version.minor < 124)) return false;
-            autoReviewAllowed ??= client.request('configRequirements/read').then(response => {
-                if (!response || typeof response !== 'object' || !('requirements' in response)) return false;
-                const requirements = response.requirements;
-                if (requirements === null) return true;
-                if (!requirements || typeof requirements !== 'object') return false;
-                const allowed = 'allowedApprovalsReviewers' in requirements ? requirements.allowedApprovalsReviewers : undefined;
-                return allowed === null || (Array.isArray(allowed) && allowed.includes('auto_review'));
-            }, () => false);
-            return await autoReviewAllowed;
+            return (await readApprovalRequirements()).autoReviewAllowed;
+        },
+        async requiresManualCommandApproval() {
+            return (await readApprovalRequirements()).requiresManualCommandApproval;
+        },
+        async allowsOnRequestApproval() {
+            return (await readApprovalRequirements()).onRequestApprovalAllowed;
+        },
+        readConfigWarningSummaries() {
+            return [...configWarningSummaries];
         },
         onNativeEvent(observer) {
             nativeEventObservers.get(observer)?.();

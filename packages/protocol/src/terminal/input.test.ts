@@ -49,7 +49,7 @@ describe('terminal input protocol', () => {
     }).success).toBe(false);
   });
 
-  it('rejects unknown fields at every terminal input wire boundary', () => {
+  it('rejects unknown input fields and projects the terminal input reply', () => {
     const api = requireTerminalInputApi();
     const events = [
       { t: 'text', text: 'ls\n' },
@@ -72,12 +72,15 @@ describe('terminal input protocol', () => {
       event: events[0],
       unexpected: true,
     }).success).toBe(false);
-    expect(api.TerminalStreamInputResponseSchema.safeParse({ ok: true, unexpected: true }).success).toBe(false);
-    expect(api.TerminalStreamInputResponseSchema.safeParse({
+    expect(api.TerminalStreamInputResponseSchema.parse({ ok: true, unexpected: true })).toEqual({ ok: true });
+    expect(api.TerminalStreamInputResponseSchema.parse({
       ok: false,
       code: 'terminal_not_found',
       message: 'terminal_not_found',
       unexpected: true,
+    })).toEqual({ ok: false, code: 'terminal_not_found', message: 'terminal_not_found' });
+    expect(api.TerminalStreamInputResponseSchema.safeParse({
+      ok: false, code: 123, message: 'terminal_not_found',
     }).success).toBe(false);
   });
 

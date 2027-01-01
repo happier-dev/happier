@@ -122,10 +122,10 @@ export async function acquireMachineRegistrationAccountsInTx(tx: Tx, input: Read
     if (managedEnrollment) {
         await acquireManagedMachinePublicationAccountsInTx(tx, managedEnrollment,
             { intent, additionalAccountIds: registrationAccounts, additionalMachineIds: [input.machineId],
-                readAdditionalAccountIdsInTx: (client, row) => {
+                readAdditionalAudienceInTx: async (client, row) => {
                     const previousId = readManagedAdmissionState(row.admittedInput).replacementEnrollment?.machineId;
-                    return readManagedWakeControllerPublicationAccountIdsInTx(client,
-                        previousId && previousId !== input.machineId ? [...replacementControllers, previousId] : replacementControllers);
+                    return { accountIds: await readManagedWakeControllerPublicationAccountIdsInTx(client,
+                        previousId && previousId !== input.machineId ? [...replacementControllers, previousId] : replacementControllers) };
                 },
             });
     } else {
@@ -144,6 +144,7 @@ type MachineTerminalBinding = Readonly<{
     replacedByMachineId: string | null;
     installationId: string | null;
     installationPublicKey: Uint8Array | null;
+    installationMlDsa65PublicKey: Uint8Array | null;
 }>;
 
 export type MachineRegistrationCredential = Readonly<{
@@ -398,8 +399,8 @@ export async function createMachineWithInstallationIdentityInTx(
                 ? {
                     installationId: params.installationIdentity.installationId,
                     installationPublicKey: params.installationIdentity.installationPublicKey,
+                    installationMlDsa65PublicKey: params.installationIdentity.installationMlDsa65PublicKey,
                     installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
-                    installationXWingKeySignature: params.installationIdentity.installationXWingKeySignature,
                     ...(params.installationIdentity.installationBinding
                         ? { installationBinding: params.installationIdentity.installationBinding } : {}),
                     ...(!isPlainMachineDataKeyMarker(params.dataEncryptionKey) && installationKeySelfBindingV1

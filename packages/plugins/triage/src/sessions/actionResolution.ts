@@ -9,7 +9,7 @@ import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, type TriageAc
 import type { TriageActionProfilePreferencesV1, TriageCheckingMachineV1 } from './actionLaunch.js';
 import { resolveTriageActionPlacementV1 } from './actionLaunch.js';
 import { readTriageProjectRegistryV1 } from './projectCandidates.js';
-import type { TriageForgeIdentityV1 } from './launchPlacement.js';
+import type { TriageForgeIdentityV1, TriageProjectCandidateV1 } from './launchPlacement.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
 /** All configured starts consult the same current project/placement owner. */
@@ -20,10 +20,11 @@ export function resolveTriageActionPlacementFromRegistryV1(
     registry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined,
     reviewSource?: TriageSourceInstanceRefV1['source'],
     checkingMachine?: TriageCheckingMachineV1,
+    defaultProject?: TriageProjectCandidateV1,
 ) {
     const projects = registry?.status === 'read' ? registry.projects : [];
     const placement = resolveTriageActionPlacementV1({
-        workspaceMode: action.workspaceMode, profile, forge: repository, checkingMachine,
+        workspaceMode: action.workspaceMode, profile, forge: repository, checkingMachine, defaultProject,
         projects,
         registryComplete: registry?.status === 'read' && registry.complete,
     });

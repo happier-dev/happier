@@ -86,6 +86,29 @@ describe('getSessionStatus awareness acquisition', () => {
     });
   });
 
+  it.each([0, null])('captures the exact owner Session repair rounds %s without putting it in status', async maxRounds => {
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      metadata: { path: '/workspace', host: 'host',
+        work: { sessionStartSettingsV1: { automaticFixRounds: { value: { maxRounds }, source: 'preset' } } } },
+      agentState: {},
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, share: null, encryptionMode: 'plain', metadataLayoutVersion: 1,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+      }) } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const captureSessionAutomaticFixRounds = vi.fn();
+    const status = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false, captureSessionAutomaticFixRounds });
+    expect(status).toMatchObject({ ok: true, session: { id: sessionId } });
+    expect(captureSessionAutomaticFixRounds).toHaveBeenCalledExactlyOnceWith(maxRounds);
+    expect(JSON.stringify(status)).not.toContain('sessionStartSettingsV1');
+  });
+
   it('resolves only the current native offer when two approvals share a tool call', async () => {
     const turnId = 'active-turn';
     const offer = (requirementId: string, createdAt: number) => ({
@@ -317,10 +340,12 @@ describe('getSessionStatus awareness acquisition', () => {
         if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
         throw new Error(`Unexpected request: ${url}`);
       });
+      const captureSessionAutomaticFixRounds = vi.fn();
       await expect(getSessionStatus({ credentials: refusal === 'missing_owner_material' ? credentials : e2eeCredentials,
-        idOrPrefix: sessionId, live: false,
+        idOrPrefix: sessionId, live: false, captureSessionAutomaticFixRounds,
         ...(refusal === 'custom_authorization' ? { resolveAuthorizationHeaders: () => ({ 'X-Test-Authorization': 'requester' }) } : {}),
       })).resolves.toMatchObject({ ok: true, session: { title: 'Readable full fallback' } });
+      if (refusal === 'missing_owner_material') expect(captureSessionAutomaticFixRounds).not.toHaveBeenCalled();
       expect(axios.patch).not.toHaveBeenCalled();
       expect(axios.get).toHaveBeenCalledTimes(2);
     },
@@ -499,6 +524,7 @@ describe('getSessionStatus awareness acquisition', () => {
         sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 12, currentModeId: 'plan', availableModes: [] },
         modelSelectionIntentV2: { v: 2, updatedAt: 11, ref: { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.opencode/opencode',
           providerConnectionId: 'pc-router', modelId: 'test/selected' } },
+        work: { sessionStartSettingsV1: { automaticFixRounds: { value: { maxRounds: 0 }, source: 'preset' } } },
       }),
     });
     vi.mocked(axios.get).mockImplementation(async url => {
@@ -506,7 +532,10 @@ describe('getSessionStatus awareness acquisition', () => {
       if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
       throw new Error(`Unexpected request: ${url}`);
     });
-    const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false });
+    const captureSessionAutomaticFixRounds = vi.fn();
+    const result = await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false, captureSessionAutomaticFixRounds });
+    // Somebody else's Session: the ordinary rounds for their own watch, never the owner's private choice.
+    expect(captureSessionAutomaticFixRounds).toHaveBeenCalledExactlyOnceWith(3);
     expect(result).toMatchObject({ ok: true, session: { title: 'Shared safe title' } });
     expect(result).not.toHaveProperty('observedControls');
     expect(result).not.toHaveProperty('modelSelection');

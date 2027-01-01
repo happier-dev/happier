@@ -42,8 +42,7 @@ describe('ComposerScopePluginSurfaceDialog', () => {
             const expectedTitle = resolvePluginSurfaceStatePresentation({
                 state: failure === 'renderer' ? 'failedRetry' : 'unavailable',
                 reasonCode,
-                ...(failure === 'renderer' ? { title: t('pluginReactNative.unavailable') }
-                    : failure === 'hosted' ? { title: t('pluginRuntime.hostedWebUnavailableTitle') } : {}),
+                ...(failure === 'admission' ? {} : { title: t('pluginReactNative.unavailable') }),
             }).card?.title;
 
             function Refusal(): React.ReactElement {

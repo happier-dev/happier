@@ -1,3 +1,7 @@
+import axios from 'axios';
+import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createTmuxTerminalHostAdapter } from '@/integrations/tmux/adapter';
 import { randomUUID } from 'node:crypto';
@@ -27,6 +31,9 @@ import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/mess
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { applyTranscriptObservationMetadata } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { deriveSubAgentSidechainSubagents } from '@happier-dev/session-core/transcript';
@@ -90,13 +97,14 @@ vi.mock('react-native-typography', async () => (
 const uiRoot = new URL('../../../../ui/sources/', import.meta.url).href;
 const assets = registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(uiRoot) && /^@\/assets\/images\/gradients\/\d+\.png$/u.test(specifier)) {
-      return { url: 'test-asset:gradient', format: 'commonjs', shortCircuit: true };
+    if (context.parentURL?.startsWith(uiRoot)
+      && /^@\/assets\/(?:images\/gradients\/\d+\.png|pets\/[^/]+\/spritesheet\.webp)$/u.test(specifier)) {
+      return { url: 'test-asset:metro-image', format: 'commonjs', shortCircuit: true };
     }
     return next(specifier, context);
   },
   load(url, context, next) {
-    if (url === 'test-asset:gradient') return { format: 'commonjs', source: 'module.exports = 1;', shortCircuit: true };
+    if (url === 'test-asset:metro-image') return { format: 'commonjs', source: 'module.exports = 1;', shortCircuit: true };
     return next(url, context);
   },
 });
@@ -1039,7 +1047,7 @@ it.each([
         if (reason) expect(rows.some(row => row.meta?.runtimeIssueV1?.failureCause?.providerErrorMessage === reason)).toBe(true);
         const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
         const bodies = messages.flatMap(message => message.kind === 'agent-text'
-          ? [prepareTranscriptMessageBody(message).text] : []);
+          ? [prepareTranscriptMessageBody(message, { ownerAccountId: undefined }).text] : []);
         expect(bodies).toEqual([expect.stringContaining(reason ?? text)]);
         if (reason === oversizedImageRefusal) {
           expect(bodies[0]).toContain('Use Rewind \u2192 Conversation only');
@@ -1640,6 +1648,42 @@ it.each(['completion', 'Stop'] as const)('restores the saved mode after terminal
     } finally { await session.dispose(); }
   }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
 
+it('goes back to Ask first when a plan that replaced it is approved in the terminal', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-feedback.txt',
+      import.meta.url,
+    ), 'utf8');
+    const session = await openSession({ ...engine, acpSessionModeId: 'ask-first' }, 'Prepare the draft',
+      undefined, undefined, undefined, 'yolo');
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
+    const runtime = createHappierMcpServer(session.readSessionClient(), { accountSettings: accountSettingsParse({}), credentials });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('default'));
+      expect(await runtime.executeTool({
+        toolName: 'action_execute', args: { actionId: 'session.mode.set', input: { modeId: 'plan' } },
+      })).toMatchObject({ ok: true });
+      expect(resolveSessionModeKind(session.readMetadata())).toBe('plan');
+
+      const { complete } = await vendor.showToolPermission(screen, 'ExitPlanMode', { plan: 'Prepare the draft' });
+      await vi.waitFor(() => expect(session.openAsks).toBe(1));
+      await complete('yes');
+      await vi.waitFor(() => expect(resolveSessionModeKind(session.readMetadata())).not.toBe('plan'));
+      expect(resolveSessionModeKind(session.readMetadata())).toBe('ask-first');
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await session.send('Write the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe('default'));
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally {
+      await runtime.mcp.close();
+      await session.dispose();
+    }
+  }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
+
 it.each([
   { permissionMode: 'read-only', expected: 'plan' },
   { permissionMode: 'yolo', expected: 'bypassPermissions' },
@@ -1664,6 +1708,24 @@ it.each([
       expect(vendor.prompts[1]?.terminalMode).toBe(expected);
       await vendor.finishTurn();
       await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto']));
+
+// The terminal cannot know the last mode the person had, so plain Start asks.
+it('answers plain Start with Default in a terminal Session on Full access', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.startPlan();
+      expect(await exit).toBe('allowed from now on');
+      expect(vendor.readPermissionMode()).toBe('default');
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto']));
 
@@ -2351,6 +2413,102 @@ describe('protected terminal input', () => {
 
   afterAll(async () => { await home?.close(); });
 
+  it.each(['default', 'read-only'] as const)('keeps the picker’s %s when the host saves leaving Plan', target =>
+    withTerminal(async engine => {
+      const fixture = await home.createSession('Prepare the draft', { enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: {
+        path: engine.cwd, flavor: 'claude', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+        sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 1 },
+      } });
+      try {
+        const { vendor } = engine;
+        const session = await openSession({ ...engine, acpSessionModeId: 'plan' },
+          null, undefined, undefined, fixture, 'yolo');
+        const client = session.readSessionClient();
+        const release = Promise.withResolvers<void>();
+        try {
+          await session.openTerminal();
+          await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('plan'));
+          await fixture.enqueueOwnerInput('Prepare the draft');
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.terminalMode)).toEqual(['plan']), { timeout: 5_000 });
+          const screen = await readFile(new URL(
+            '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-feedback.txt',
+            import.meta.url,
+          ), 'utf8');
+          const { complete } = await vendor.showToolPermission(screen, 'ExitPlanMode', { plan: 'Revise the draft' });
+          const patch = vi.mocked(axios.patch).getMockImplementation();
+          if (!patch) throw new Error('Expected the Home PATCH boundary');
+          let version: number | undefined;
+          const conflicts: number[] = [];
+          vi.mocked(axios.patch).mockImplementation(async (url, body, ...args) => {
+            const tuple = SessionMetadataOwnerPatchV1Schema.safeParse(body);
+            // The interceptor is installed just before Claude's PostToolUse hook.
+            if (version !== undefined || !tuple.success || !tuple.data.publisherPrecondition) {
+              return patch(url, body, ...args);
+            }
+            version = tuple.data.sharedMetadata.expectedVersion;
+            await release.promise;
+            const response = await patch(url, body, ...args);
+            conflicts.push(response.status);
+            return response;
+          });
+          const start = complete('yes');
+          void start.catch(() => undefined);
+          await vi.waitFor(() => expect(version).toBeDefined(), { timeout: 5_000 });
+          const { token, credentials, sessionId } = fixture;
+          const read = () => fetchSessionByIdCompat({ token, sessionId, reason: 'waitForMetadataUpdate' });
+          const before = await read();
+          if (!before) throw new Error('Expected the Home Session');
+          expect(before.metadataVersion).toBe(version);
+          expect(client.getMetadataSnapshot()?.sessionModeOverrideV1?.modeId).toBe('plan');
+          await updateSessionMetadataWithRetry({
+            token, credentials, sessionId, rawSession: before,
+            updater: metadata => ({ ...metadata, permissionMode: target, permissionModeUpdatedAt: Date.now() }),
+          });
+          const announcements: string[] = [];
+          client.on('metadata-updated', () => {
+            if (client.getMetadataSnapshot()?.permissionMode === target) announcements.push(target);
+          });
+          release.resolve();
+          await start;
+          await vi.waitFor(() => expect(conflicts).toEqual([409]));
+          await vi.waitFor(() => expect(client.getMetadataSnapshot()?.permissionMode).toBe(target));
+          expect.soft(announcements).toEqual([target]);
+          const stored = await read();
+          expect(stored?.ownerMetadata).toMatchObject({ t: 'plain', v: { runtime: { permissionMode: target } } });
+
+          const input = { file_path: join(engine.cwd, 'draft.txt'), old_string: 'Draft', new_string: 'Revised' };
+          const editScreen = [
+            '─'.repeat(60), ' Edit file draft.txt', ' -Draft', ' +Revised', '',
+            ' Do you want to make this edit to draft.txt?',
+            ' ❯ 1. Yes', '   2. Yes, allow all edits during this session', '   3. No', '',
+            ' Esc to cancel · Tab to amend',
+          ].join('\n');
+          const edit = await vendor.showToolPermission(editScreen, 'Edit', input);
+          if (target === 'default') {
+            expect(vendor.readPermissionMode()).toBe('default');
+            await vi.waitFor(() => expect(Object.values(session.pendingAsks)).toMatchObject([
+              { tool: 'Edit', nativeChoices: { requirementId: edit.requestId } },
+            ]));
+            await edit.complete('yes');
+          } else {
+            await vi.waitFor(() => {
+              const { completedRequests } = session.readAppTranscriptSources().agentState;
+              expect(Object.values(completedRequests ?? {})).toContainEqual(expect.objectContaining({
+                toolCallId: edit.requestId, tool: 'Edit', status: 'denied', reason: 'read_only_write_refused',
+              }));
+            });
+            await edit.complete('mode-refused');
+          }
+          vendor.setGenerating(false);
+          await vendor.finishTurn();
+        } finally {
+          release.resolve();
+          fixture.client.prepareForClose();
+          await session.dispose();
+        }
+      } finally { await fixture.close(); }
+    }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']), 60_000);
+
   it.each(nativeBackgroundAgentEndings)('persists a native background Agent as $status after a terminal follow-up', ({ status, notification, expectedResult }) =>
     withTerminal(async engine => {
       const fixture = await home.createSession('START HELPER', {
@@ -2883,6 +3041,76 @@ it.each([true, false])('records a Bash permission resolved in Claude (approved: 
       expect(vendor.readTerminalKeys()).toEqual(keysBeforeDecision);
     } finally { await session.dispose(); }
   }, true, 'app_and_terminal'));
+
+async function withIdleAttachedRun(
+  engine: SimulatedEngine & { vendor: TerminalVendor },
+  permissionMode: 'default' | 'yolo',
+  check: (run: Awaited<ReturnType<typeof startRun>>) => Promise<void>,
+): Promise<void> {
+  const createOwners = hostServiceOwners.createNativeAgentSessionHostServiceOwners;
+  const host = vi.spyOn(hostServiceOwners, 'createNativeAgentSessionHostServiceOwners')
+    .mockImplementation(params => ({ ...createOwners(params), ...engine.sessionOwners }));
+  try {
+    const run = await startRun(engine, 'Start the review', {
+      attached: createRunParentSession(engine), permissionMode, ioMode: 'streaming',
+    });
+    try {
+      const { vendor } = engine;
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({
+        text: 'Start the review',
+        terminalMode: permissionMode === 'yolo' ? 'bypassPermissions' : 'default',
+      }));
+      expect(vendor.running).toBe(1);
+      await vendor.finishTurn();
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
+      await check(run);
+    } finally {
+      await run.dispose();
+    }
+  } finally {
+    host.mockRestore();
+  }
+}
+
+it.each([
+  { screen: 'an open picker and unchanged Default', changedAtIdle: false, pickerOpen: true },
+  { screen: 'idle Shift+Tab', changedAtIdle: true, pickerOpen: false },
+  { screen: 'idle Shift+Tab with an open picker', changedAtIdle: true, pickerOpen: true },
+])('delivers an attached Claude Run prompt in Default after $screen', ({ changedAtIdle, pickerOpen }) =>
+  withTerminal(async engine => withIdleAttachedRun(engine, 'default', async run => {
+    const { vendor } = engine;
+    if (changedAtIdle) {
+      await vendor.pressShiftTab();
+      expect(vendor.readPermissionMode()).toBe('acceptEdits');
+    }
+    if (pickerOpen) vendor.showModelPicker(true);
+
+    const receipt = await run.sendAdmittedInput('Continue the review', 'default');
+    expect(receipt).toMatchObject({ ok: true });
+    if (pickerOpen) {
+      expect(vendor.prompts).toHaveLength(1);
+      vendor.showModelPicker(false);
+    }
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      text: 'Continue the review', terminalMode: 'default',
+    }), { timeout: 10_000 });
+    if (!changedAtIdle) expect(vendor.readModeChanges()).toEqual([]);
+    await vendor.finishTurn();
+  }), true, 'app_and_terminal', false, true), 45_000);
+
+it('delivers an attached Claude Run prompt in Yolo after refusing unavailable Auto', () =>
+  withTerminal(async engine => withIdleAttachedRun(engine, 'yolo', async run => {
+    const { vendor } = engine;
+    await expect(run.sendAdmittedInput('Review in Auto', 'safe-yolo')).resolves.toMatchObject({
+      ok: false, errorCode: 'execution_run_permission_intent_rejected',
+    });
+    expect(vendor.prompts).toHaveLength(1);
+    await expect(run.sendAdmittedInput('Continue in Yolo', 'yolo')).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+      text: 'Continue in Yolo', terminalMode: 'bypassPermissions',
+    }), { timeout: 10_000 });
+    await vendor.finishTurn();
+  }), true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'bypassPermissions']), 45_000);
 
 it.each(['Session', 'attached kept Run'])('settles Claude 2.1.358 Bash No without a Stop hook in the %s', surface =>
   withTerminal(async engine => {

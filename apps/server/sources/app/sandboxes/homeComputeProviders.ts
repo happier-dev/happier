@@ -1,5 +1,5 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
-import { allowsBrokerRentalPresetLaunchV1, BrokerHomeComputeTermsV1Schema, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { allowsBrokerRentalPresetLaunchV1, BrokerHomeComputeTermsV1Schema, isComputeProviderPaused, type HomeComputeProviderV1, type HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
@@ -298,9 +298,7 @@ export async function readHomeComputerLeaseLaunch(target: NonNullable<Awaited<Re
     return facts && choices ? { provider: { ...target.provider }, schemaVersion: facts.schemaVersion, choices } : null;
 }
 
-export function isComputeProviderPaused(entry: HomeComputeProviderV1 | null): boolean {
-    return entry?.state === 'paused';
-}
+export { isComputeProviderPaused } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 /** Starts a stopped computer again with the provider it is at: a draining one still does, a paused one doesn't. */
 export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId: string; managedMachineId: string; now: Date }>) {

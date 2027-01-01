@@ -22,6 +22,45 @@ describe('workflow destination presentation', () => {
         { inputName: 'unrelatedSession', targets: [{ address: { serverId: 'home', sessionId: 'unrelated' }, machineId: 'machine' }] }],
     }] }).targetSessionIds).toEqual(['frozen']);
   });
+  it('projects an Action’s explicitly named Session across authored and accepted destinations', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
+      { kind: 'action', id: 'report', actionId: 'session.message.send',
+        input: { sessionId: { kind: 'literal', value: 'write-target' } } },
+    ] });
+    expect(deriveWorkflowDestinationsV1({ definition }).targetSessionIds).toEqual(['write-target']);
+    expect(deriveWorkflowDestinationsV1({ definition, materializedLeaves: [{
+      sourceKey: '$root', blockId: 'report', actionId: 'session.message.send',
+      kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' },
+      sessionAuthorityBindings: [{ targets: [{ address: { serverId: 'home', sessionId: 'write-target' }, machineId: 'machine' }] }],
+    }] }).targetSessionIds).toEqual(['write-target']);
+  });
+
+  it('projects a Session destination bound from the origin through nested Workflow inputs', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {},
+      inputs: [{ name: 'source', valueType: 'json', required: true,
+        inputType: { hostType: 'session' }, defaultFrom: 'origin_session' }],
+      blocks: [{ kind: 'workflow', id: 'call', workflowRef: 'builtin:child', input: {
+        target: { kind: 'input', name: 'source', path: [] },
+      } }],
+    });
+    const child = WorkflowDefinitionV1Schema.parse({
+      version: 1, defaults: {},
+      inputs: [{ name: 'target', valueType: 'json', required: true, inputType: { hostType: 'session' } }],
+      blocks: [{ kind: 'step', id: 'work', document: { text: 'Work in target', references: [], attachments: [] },
+        input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'input', name: 'target' } } }],
+    });
+    const context = { definition, children: { 'builtin:child': child } };
+    expect(deriveWorkflowDestinationsV1(context)).toMatchObject({ usesOriginSession: true, targetSessionIds: [] });
+    expect(deriveWorkflowDestinationsV1({ ...context, originSessionId: 'origin' }))
+      .toMatchObject({ usesOriginSession: true, targetSessionIds: ['origin'] });
+    expect(deriveWorkflowDestinationsV1({ ...context, originSessionId: 'origin',
+      inputs: { source: { serverId: 'home', sessionId: 'explicit' } } }))
+      .toMatchObject({ usesOriginSession: false, targetSessionIds: ['explicit'] });
+    expect(deriveWorkflowDestinationsV1({ ...context, originSessionId: 'origin', inputs: { source: null } }))
+      .toMatchObject({ usesOriginSession: false, targetSessionIds: [] });
+  });
+
   it('projects the admitted explicit Review roster without treating other Action bindings as Review destinations', () => {
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [
       { kind: 'action', id: 'review', actionId: 'review.start', input: {} },
@@ -117,4 +156,17 @@ describe('workflow destination presentation', () => {
     expect(result.unresolvedWorkflowRefs).toEqual([]);
     expect(maxInFlight).toBe(childIds.length);
   });
+
+  it('projects session.message.send from the exact Session input path', () => {
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [
+      { name: 'chat', valueType: 'json', required: true, inputType: { hostType: 'session' } },
+    ], blocks: [{ kind: 'action', id: 'report', actionId: 'session.message.send', input: {
+      sessionId: { kind: 'input', name: 'chat', path: ['selected'] },
+    }, }] });
+    expect(deriveWorkflowDestinationsV1({ definition, inputs: { chat: {
+      selected: { serverId: 'home', sessionId: 'write-target' },
+      unrelated: { serverId: 'home', sessionId: 'wrong-target' },
+    } } }).targetSessionIds).toEqual(['write-target']);
+  });
+
 });

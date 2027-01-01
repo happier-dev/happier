@@ -104,6 +104,7 @@ export async function installAcpRegistryAgentV1(input: AgentsAcpBackendsInstallF
         machineId, agentId: selection.agentId, definitionId,
         expectedDefinitionVersion: reviewedVersion,
         intent: facts.installed ? 'update' : 'install', consent: { vendorRecipe: false },
+        context, effectActionId: 'agents.acp.backends.installFromRegistry',
         ...(context.serverId ? { serverId: context.serverId } : {}), ...(context.signal ? { signal: context.signal } : {}),
       }));
       if (result.ok) jobs.push({ machineId, jobId: result.jobId });

@@ -1,3 +1,4 @@
+import { workflowDeliveryResultConditions, workflowResultRecipientSelect } from './workflowResultRecipient';
 import type { Prisma } from "@prisma/client";
 import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from "@happier-dev/protocol/sessions/relations/workerUpdateV1";
@@ -10,31 +11,41 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 export async function readWorkflowRunOriginWakeCandidatesInTx(tx: Tx, input:
     | Readonly<{ originSessionId: string; runId?: string }>
     | Readonly<{ accountIds: readonly string[]; originSessionIds?: readonly string[] }>) {
-    const read = (origin: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({ where: {
-        ...origin,
-        workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null },
-        OR: [
+    const read = async (where: Prisma.AutomationRunWhereInput, sessionIds?: readonly string[]) => {
+        const sessionFilter = sessionIds ? { in: [...sessionIds] } : { not: null };
+        const pendingReport = {
+            originDeliveryAckRevision: { not: null },
+            revision: { gt: tx.automationRun.fields.originDeliveryAckRevision },
+            state: { in: [...WORKFLOW_RUN_WORKER_REPORT_STATES_V1] },
+        } satisfies Prisma.AutomationRunWhereInput;
+        const readArm = (arm: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({ where: {
+            ...where, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null }, ...arm,
+        }, select: { id: true, accountId: true, ...workflowResultRecipientSelect, revision: true, originDeliveryAckRevision: true,
+            automationId: true, state: true, scheduledAt: true, startedAt: true, finishedAt: true,
+            updatedAt: true, claimedByMachineId: true, attempt: true } });
+        // Keep each Session predicate outside the OR so the database can seek by Session.
+        const origins = await readArm({ originSessionId: sessionFilter, OR: [
             { workflowInvocations: { some: { lifecycle: 'admitting' } } },
-            { state: { in: [...WORKFLOW_RUN_WORKER_REPORT_STATES_V1] }, originDeliveryAckRevision: { not: null },
-                revision: { gt: tx.automationRun.fields.originDeliveryAckRevision } },
-        ],
-    }, select: { id: true, accountId: true, originSessionId: true, revision: true,
-        automationId: true, state: true, scheduledAt: true, startedAt: true, finishedAt: true,
-        updatedAt: true, claimedByMachineId: true, attempt: true } });
-    if ('originSessionId' in input) return read({ originSessionId: input.originSessionId,
-        ...(input.runId ? { id: input.runId } : {}) });
+            { ...workflowDeliveryResultConditions.origin, ...pendingReport },
+        ] });
+        const successors = await readArm({ originSessionId: { not: null }, resultRecipientSessionId: sessionFilter,
+            ...pendingReport, AND: [workflowDeliveryResultConditions.successor] });
+        return [
+            ...origins.map(row => ({ ...row, wakeSessionId: row.originSessionId! })),
+            ...successors.map(row => ({ ...row, wakeSessionId: row.resultRecipientSessionId! })),
+        ];
+    };
+    if ('originSessionId' in input) return read(input.runId ? { id: input.runId } : {}, [input.originSessionId]);
     const rows: Awaited<ReturnType<typeof read>> = [];
     const accounts = [...new Set(input.accountIds)];
-    // Reserve the Workflow predicates and SQLite pagination, then share the remaining binds between both sets.
-    const fixedBindings = WORKFLOW_RUN_WORKER_REPORT_STATES_V1.length + 3;
+    const fixedBindings = WORKFLOW_RUN_WORKER_REPORT_STATES_V1.length + 5;
     const origins = input.originSessionIds === undefined ? [undefined] : portableQueryChunks({
         values: [...new Set(input.originSessionIds)], bindingsPerValue: 2, fixedBindings,
     });
     for (const sessionIds of origins) {
         for (const accountIds of portableQueryChunks({ values: accounts, bindingsPerValue: 1,
             fixedBindings: fixedBindings + (sessionIds?.length ?? 0) })) {
-            rows.push(...await read({ accountId: { in: [...accountIds] },
-                originSessionId: sessionIds ? { in: [...sessionIds] } : { not: null } }));
+            rows.push(...await read({ accountId: { in: [...accountIds] } }, sessionIds));
         }
     }
     return rows;
@@ -45,16 +56,12 @@ const attention = {
     cancelled: "cancelled",
     failed: "failed",
     interrupted: "interrupted",
-    manual: "manual",
-    direct: "direct",
     invocations: WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1,
 } as const;
 
 type FailureRun = Readonly<{
     accountId: string;
     state: string;
-    originKind?: string;
-    causeKind?: string | null;
 }>;
 
 type FailureObservation = FailureRun & Readonly<{
@@ -64,8 +71,7 @@ type FailureObservation = FailureRun & Readonly<{
 }>;
 
 export function workflowRunCanHaveInterruptedFailure(run: FailureRun, viewerAccountId: string): boolean {
-    return run.accountId === viewerAccountId && run.state === attention.interrupted
-        && (run.originKind === attention.direct || run.causeKind === attention.manual);
+    return run.accountId === viewerAccountId && run.state === attention.interrupted;
 }
 
 /** Undefined means no failure notice; null is a terminal failure recorded without a finish time. */
@@ -97,9 +103,8 @@ export function workflowRunAttentionWhere(viewerAccountId: string, options?: { i
             // Prisma cannot compare a child timestamp with its parent's read time.
             // Match candidates here, then apply the owner observation before paging or opening envelopes.
             ...(options?.includeInterruptedFailure === false ? [] : [{
-                accountId: viewerAccountId, state: attention.interrupted, OR: [
-                    { originKind: attention.direct }, { causeKind: attention.manual },
-                ], workflowInvocations: { some: { lifecycle: attention.failed } },
+                accountId: viewerAccountId, state: attention.interrupted,
+                workflowInvocations: { some: { lifecycle: attention.failed } },
             }]),
             { workflowInvocations: { some: workflowInvocationAttentionWhere() } },
         ],
@@ -153,7 +158,6 @@ export function workflowRunSqlIdentifier(name: string): Prisma.Sql {
 
 export type WorkflowRunSqlEnumType =
     | "AutomationRunState"
-    | "AutomationRunCauseKind"
     | "WorkflowInvocationLifecycle"
     | "WorkflowRunCustodyState";
 
@@ -176,8 +180,6 @@ export function workflowRunFailureUnseenSql(viewerAccountId: string): Prisma.Sql
         (r.${id("state")} = ${workflowRunSqlEnumValue("AutomationRunState", attention.failed)}
             AND (${readAt} IS NULL OR r.${id("finishedAt")} > ${readAt}))
         OR (r.${id("state")} = ${workflowRunSqlEnumValue("AutomationRunState", attention.interrupted)}
-            AND (r.${id("originKind")} = ${attention.direct}
-                OR r.${id("causeKind")} = ${workflowRunSqlEnumValue("AutomationRunCauseKind", attention.manual)})
             AND EXISTS (SELECT 1 FROM ${id("WorkflowRunInvocation")} i
                 WHERE i.${id("runId")} = r.${id("id")}
                     AND i.${id("lifecycle")} = ${workflowRunSqlEnumValue("WorkflowInvocationLifecycle", attention.failed)}

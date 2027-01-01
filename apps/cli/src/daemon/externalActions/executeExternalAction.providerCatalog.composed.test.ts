@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -12,7 +14,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -56,7 +57,7 @@ async function sendCatalogRead(
   recipient: 'owner' | 'independent' | 'wrong-operand',
 ) {
   const custodianAccountId = recipient === 'independent' ? 'independent-machine-owner' : accountId;
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
   const contentPrivateKey = new Uint8Array(32).fill(9);
   const contentRoot = new Uint8Array(32).fill(51);
   const wrappingSecret = new Uint8Array(32).fill(3);

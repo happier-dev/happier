@@ -1,4 +1,5 @@
 export const ANALYTICS_PUBLICATION_CAMPAIGN_KEY = 'happier_post';
+export const ANALYTICS_DIRECT_SOURCE_KEY = '__direct__';
 
 export const ANALYTICS_CAMPAIGN_KEYS = [
   'utm_source',

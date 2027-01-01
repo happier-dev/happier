@@ -1,6 +1,12 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
+import { QualifiedConnectedAccountCredentialPayloadV1Schema, type QualifiedConnectedAccountCredentialPayloadV1 }
+    from '../connect/qualifiedConnectedAccountCredentialPayloadV1.js';
+import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
+import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineInstallationPublicFactsV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -76,4 +82,90 @@ export async function openVerifiedBrokerRentalReceiptV1(input: Readonly<{
         homeId: pin.homeId, brokerId: pin.brokerId, operationId: request.operationId, managedId: input.managedId,
         entryDigest: entry.entryDigest, size: start.data.funding.size, retention: retention.data,
     });
+}
+
+
+export const BrokerRentalSessionSignInRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('rental-session-sign-in'),
+    managedId: BrokerRentalRoutingV1Schema.shape.managedId,
+    machineId: z.string().check(z.minLength(1)),
+    ...MachineInstallationPublicFactsV1Schema.shape,
+    sessionId: z.string().check(z.minLength(1)),
+}));
+export type BrokerRentalSessionSignInRequestV1 = z.output<typeof BrokerRentalSessionSignInRequestV1Schema>;
+
+const rentalSessionSignInScope = lazyZodSchema(() => z.strictObject({
+    ...BrokerRentalSessionSignInRequestV1Schema.shape,
+    brokerId: BrokerPressV1Schema.shape.brokerId,
+    homeId: BrokerPressV1Schema.shape.homeId,
+    accountId: BrokerPressV1Schema.shape.requester.shape.accountId,
+    operationId: BrokerPressV1Schema.shape.operationId,
+    entryDigest: BrokerRentalRoutingV1Schema.shape.entryDigest,
+    ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    authenticationModeId: z.string().check(z.minLength(1)),
+}));
+export type BrokerRentalSessionSignInScopeV1 = z.output<typeof rentalSessionSignInScope>;
+
+export const BrokerRentalSessionSignInPacketV1Schema = lazyZodSchema(() => z.strictObject({
+    scope: rentalSessionSignInScope,
+    sealedCredential: z.string().check(z.base64()),
+    signature: z.string(),
+}));
+export type BrokerRentalSessionSignInPacketV1 = z.output<typeof BrokerRentalSessionSignInPacketV1Schema>;
+
+/** The requesting device selects the account and stores its verified Broker packet in the Session grant. */
+export const BrokerRentalSessionSignInDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+    account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+    authenticationModeId: z.string().check(z.minLength(1)),
+    credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+    packet: BrokerRentalSessionSignInPacketV1Schema,
+}));
+export type BrokerRentalSessionSignInDeliveryV1 = z.output<typeof BrokerRentalSessionSignInDeliveryV1Schema>;
+
+function rentalSessionSignInContext(scope: BrokerRentalSessionSignInScopeV1): Uint8Array {
+    return new TextEncoder().encode(createCanonicalJsonSigningInput({ domain: 'happier:broker:rental-session-sign-in:v1', scope }));
+}
+export function createBrokerRentalSessionSignInSignatureInputV1(
+    scope: BrokerRentalSessionSignInScopeV1, sealedCredential: string,
+): Uint8Array {
+    return new TextEncoder().encode(createCanonicalJsonSigningInput({ domain: 'happier:broker:rental-session-sign-in-packet:v1', scope, sealedCredential }));
+}
+export async function verifyBrokerRentalSessionSignInPacketV1(input: unknown, signingPublicKey: string,
+    expected: BrokerRentalSessionSignInScopeV1): Promise<BrokerRentalSessionSignInPacketV1 | null> {
+    const packet = BrokerRentalSessionSignInPacketV1Schema.safeParse(input).data;
+    if (!packet || createCanonicalJsonSigningInput(packet.scope) !== createCanonicalJsonSigningInput(expected)) return null;
+    const { scope, signature, sealedCredential } = packet;
+    return await verifyBrokerOwnerSignatureV1(signingPublicKey, signature, createBrokerRentalSessionSignInSignatureInputV1(scope, sealedCredential))
+        ? packet : null;
+}
+
+export async function sealBrokerRentalSessionSignInV1(input: Readonly<{
+    scope: BrokerRentalSessionSignInScopeV1;
+    credential: QualifiedConnectedAccountCredentialPayloadV1;
+    recipientXWingPublicKey: Uint8Array;
+    randomBytes: (length: number) => Uint8Array;
+}>): Promise<string> {
+    const plaintext = new TextEncoder().encode(JSON.stringify(input.credential));
+    try {
+        return await sealMachineSecretGrantBoxV1({ ...input, plaintext, context: rentalSessionSignInContext(input.scope) });
+    } finally {
+        plaintext.fill(0);
+    }
+}
+
+export async function openBrokerRentalSessionSignInV1(input: Readonly<{
+    packet: BrokerRentalSessionSignInPacketV1;
+    recipientXWingSeed: Uint8Array;
+}>): Promise<QualifiedConnectedAccountCredentialPayloadV1 | null> {
+    const { packet, recipientXWingSeed } = input;
+    const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: packet.sealedCredential,
+        context: rentalSessionSignInContext(packet.scope), recipientXWingSeed });
+    if (!plaintext) return null;
+    try {
+        return QualifiedConnectedAccountCredentialPayloadV1Schema.safeParse(JSON.parse(new TextDecoder().decode(plaintext))).data ?? null;
+    } catch {
+        return null;
+    } finally {
+        plaintext.fill(0);
+    }
 }

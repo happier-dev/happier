@@ -7,12 +7,13 @@ import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHome
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { createMachineExecutionRunRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunUpdateRoute, readWorkflowInvocationAttempt, readWorkflowInvocationId, readWorkflowReviewOverviewIntent } from '@/sync/domains/workflows/workflowRunRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
-import type { AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { AccountNoticeListItemV1, AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
-import { homeAdministrationCommunityReportPath, homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { teamComputePath, teamComputeProviderPath, teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
+import { computeLimitRoute } from '@/components/settings/compute/computeLimitRoute';
+import { homeAdministrationCommunityReportPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
 import type { InboxItemView } from './inboxItemProjection';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
@@ -21,7 +22,8 @@ import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
-import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
+import { createChartNoticeRoute, createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
+import { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 
 export function inboxViewHref(view: InboxItemView): `/inbox?view=${InboxItemView}` {
     return `/inbox?view=${view}`;
@@ -47,6 +49,7 @@ export type InboxItemFocus = Readonly<{ serverId: string; id: string } & (
     /** One computer or signed-out account that holds up several Sessions, by its cause key. */
     | { kind: 'cause' }
     | { kind: 'managed_machine' }
+    | { kind: 'task_return' }
     | { kind: 'workflow_run'; invocationId?: string; invocationAttempt?: string; reviewOverview?: true }
     | { kind: 'execution_run'; sessionId: string; machineId?: never }
     | { kind: 'execution_run'; machineId: string; sessionId?: never }
@@ -58,12 +61,18 @@ export type InboxItemDetailContext = Readonly<{
     notice?: AccountNoticeArtifactHeaderV1 | UsageNoticeArtifactHeaderV1 | null;
     /** A Discussion's anchor: a Task's comments open on that Task, where they live. */
     discussionAnchor?: DiscussionAnchorV1 | null;
+    view?: InboxItemView;
 }>;
 type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'source' | 'page' | 'notice' | 'communityIndexReportId' | 'teamUsageBudget' | 'homeCheck'>
     | Pick<UsageNoticeArtifactHeaderV1, 'kind' | 'notice'>;
 
 /** Source kinds choose one detail adapter and their real page here; plugins use the existing page host. */
 export const INBOX_ITEM_DETAIL_REGISTRY = {
+    task_return: { prefix: 'task-return:', detail: 'task_return', openLabel: 'common.open',
+        route: (focus: InboxItemFocus, context?: InboxItemDetailContext) => {
+            const { params } = createInboxItemRoute(focus, context?.view);
+            return `/inbox?item=${encodeURIComponent(params.item)}${params.view ? `&view=${params.view}` : ''}`;
+        } },
     managed_machine: { prefix: 'managed-machine:', detail: 'page', openLabel: 'common.open',
         route: (focus: InboxItemFocus): `/settings/machines/managed/${string}?serverId=${string}` =>
             `/settings/machines/managed/${encodeURIComponent(focus.id)}?serverId=${encodeURIComponent(focus.serverId)}` },
@@ -73,7 +82,7 @@ export const INBOX_ITEM_DETAIL_REGISTRY = {
             : buildSessionExecutionRunRouteHref({ serverId: focus.serverId, sessionId: focus.sessionId, runId: focus.id })) ?? '/inbox' : '/inbox' },
     discussion: { prefix: 'discussion:', detail: 'page', openLabel: 'common.open',
         route: (focus: InboxItemFocus, context?: InboxItemDetailContext) => focus.kind !== 'discussion' ? '/inbox'
-            : context?.discussionAnchor?.kind === 'task' ? buildPluginAppPageRoutePath(buildTriageEntryPageV1(context.discussionAnchor.entry))
+            : context?.discussionAnchor?.kind === 'task' ? buildPluginAppPageRoutePath({ ...buildTriageEntryPageV1(context.discussionAnchor.entry), commentId: focus.messageId })
             : buildDiscussionRouteHref({ target: {
                 kind: 'discussion', address: { serverId: focus.serverId }, discussionId: focus.id, messageId: focus.messageId,
             }, ...(context?.discussionAnchor?.kind === 'canvas'
@@ -129,12 +138,16 @@ export function findInboxDeploymentNotice<T extends Readonly<{ header: AccountNo
         && (entry.header.recoveryChoices?.length ?? 0) > 0) ?? null;
 }
 
+/** The community report an operator's notice is about, or null for every other notice. */
+export function readInboxNoticeCommunityReportId(notice?: InboxNoticePageSource | null): string | null {
+    return notice?.kind === 'account_notice.v1' && notice.source.kind === 'host'
+        && notice.source.topic === 'community_index_report' ? notice.communityIndexReportId ?? null : null;
+}
+
 /** The page a notice points at (a plugin page, usage or a machine), or null when the notice is its own content. */
 export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | null, serverId?: string): string | null {
-    if (notice?.kind === 'account_notice.v1' && notice.source.kind === 'host'
-        && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
-        return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
-    }
+    const communityReportId = readInboxNoticeCommunityReportId(notice);
+    if (communityReportId && serverId) return homeAdministrationCommunityReportPath(serverId, communityReportId);
     const source = notice?.kind === 'account_notice.v1' ? notice.source : undefined;
     if (source?.kind === 'host' && source.topic === 'task_ask') {
         return buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1,
@@ -143,17 +156,22 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     if (source?.kind === 'host' && source.topic === 'notify_me' && source.open) {
         return createNotifyMeOpenRoute(source.open, serverId);
     }
+    if (source?.kind === 'host' && source.topic === 'shared_chart_check') {
+        return createChartNoticeRoute(source.chartRef.artifactId, serverId);
+    }
+    // Who asks stands on the check they ask about, with the same answers.
+    if (source?.kind === 'host' && source.topic === 'shared_chart_check_consent' && source.event === 'asked') {
+        return buildNumberCheckHref({ ...source.checkRef, serverId });
+    }
     if (serverId && source?.kind === 'host' && source.topic === 'managed_computer') {
         if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {
             const target = source.target;
             const computeServerId = resolveServerProfileScopeIdForIdentifier(target.serverId) || serverId;
             const providerId = 'providerId' in target ? target.providerId : undefined;
-            if (target.teamId) {
-                const address = { serverId: computeServerId, teamId: target.teamId };
-                return providerId ? teamComputeProviderPath(address, providerId) : teamComputePath(address);
-            }
-            return source.cause === 'unmatched_provider_resource' || !providerId ? homeAdministrationComputePath(computeServerId)
-                : homeAdministrationComputeProviderPath(computeServerId, providerId);
+            // The Home's own list says what doesn't match; its provider page doesn't.
+            const listOnly = source.cause === 'unmatched_provider_resource' && !target.teamId;
+            return computeLimitRoute({ serverId: computeServerId, ...(target.teamId ? { teamId: target.teamId } : {}),
+                ...(providerId && !listOnly ? { providerId } : {}) });
         }
         if (source.cause === 'stopped_files_delete' && source.teamId) {
             return teamUsagePath({ serverId, teamId: source.teamId });
@@ -169,14 +187,16 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
     const page = notice?.kind === 'account_notice.v1' ? notice.page : undefined;
     if (source?.kind === 'host' && page && 'kind' in page
-        && (page.page === 'deployment_version_result' || page.page === 'deployment_version_question')
+        && (page.page === 'deployment_version_result' || page.page === 'deployment_version_question' || page.page === 'deployment_version_answer')
         && page.page === source.topic && serverId
         && areServerProfileIdentifiersEquivalent(serverId, page.environment.serverId)) {
         const { environment, versionKey } = page;
         const address = { id: environment.environmentId, projectSourceId: environment.projectSourceId };
-        const target = page.page === 'deployment_version_result'
+        // A step that went back by itself belongs to a flag; no test ran.
+        const target = source.topic === 'deployment_version_result' && source.warning === 'stepGuardRestored' ? deploymentInsightsPath(address, 'flags', versionKey)
+            : page.page === 'deployment_version_result'
             ? deploymentInsightsPath(address, 'tests', versionKey, page.round)
-            : deploymentInsightsPath(address, 'flags', versionKey);
+            : deploymentInsightsPath(address, page.page === 'deployment_version_question' ? 'flags' : 'tests', versionKey);
         return buildDeploymentInsightsHref({ ...environment, serverId }, target);
     }
     const deploymentId = readInboxNoticeDeploymentId(notice);
@@ -224,6 +244,11 @@ export function resolveInboxWorkflowRunFocus(
         ...(hold ? { invocationId: hold.invocationId, invocationAttempt: hold.attempt } : {}) };
 }
 
+export function createInboxNoticeListItemRoute({ open }: AccountNoticeListItemV1, view?: InboxItemView) {
+    return createInboxItemRoute({ kind: 'discussion', serverId: open.discussion.serverId,
+        id: open.discussion.discussionId, messageId: open.messageId }, view);
+}
+
 export function createInboxItemRoute(focus: InboxItemFocus, view?: InboxItemView) {
     return { pathname: '/inbox', params: {
         item: focus.kind === 'notice' ? inboxNoticeFocusKeyV1(focus.serverId, focus.id)
@@ -239,6 +264,12 @@ export function createInboxItemRoute(focus: InboxItemFocus, view?: InboxItemView
 /** The selected item's own page, which "open" leaves for: the same place a phone pushes. */
 export function resolveInboxItemPageRoute(focus: InboxItemFocus, context?: InboxItemDetailContext): string {
     return INBOX_ITEM_DETAIL_REGISTRY[focus.kind].route(focus, context);
+}
+
+/** Whether "open" leaves for another page. Returned Tasks about one issue, a shared cause and a notice that points nowhere are their own content. */
+export function hasInboxItemOwnPage(focus: InboxItemFocus, notice?: InboxItemDetailContext['notice']): boolean {
+    return focus.kind !== 'task_return' && focus.kind !== 'cause'
+        && (focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null);
 }
 
 function readInboxJumpSeq(raw: number | string | string[] | undefined): number | null {
@@ -298,6 +329,7 @@ export function isFocusedInboxWorkItem(item: InboxWorkItem, focus: InboxItemFocu
         return isFocusedInboxApproval(item.artifact.id,
             resolveApprovalHomeServerId(item.artifact.header, item.artifact.sourceServerId), focus);
     }
+    if (item.kind === 'task_return') return focus.kind === 'task_return' && item.key === focus.id && sameHome(item.serverId);
     if (item.kind === 'automation_run') return focus.kind === 'automation_run' && item.row.id === focus.id
         && item.row.automation?.automationId === focus.automationId && sameHome(servedAutomationServerId);
     if (focus.kind === 'approval' || focus.kind === 'notice' || focus.kind === 'automation_run') return false;

@@ -1,4 +1,5 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -46,9 +47,8 @@ import { createGitWorkspace, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from './projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
 import { removeTempDir } from '@/testkit/fs/tempDir';
-import nacl from 'tweetnacl';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, projectDeploymentPreparationAdmissionV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -108,7 +108,7 @@ afterAll(() => pluginReloadController.shutdown());
 const token = `header.${Buffer.from(JSON.stringify({ sub: 'prepare-account', tokenEpoch: 1,
   provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
 const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'prepare/app' };
-const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(27));
 const publicKey = Buffer.from(installationKeys.publicKey).toString('base64');
 type BoundRead = Readonly<{ headers: unknown; method: 'GET' | 'POST'; path: string; body?: unknown; effectActionId: string }>;
 function verifiesPrepareRead(read: BoundRead) {
@@ -138,7 +138,7 @@ async function createPreparationNativeRpc(input: Readonly<{
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
     installationId: machineAdmission.installationId, createdAt: 1,
-    publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),
+    publicKey: Buffer.from(installationKeys.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(input.privateKey).toString('base64url') });
   const executable = await createProbeTempDir('happier-prepare-agent-');
   onTestFinished(executable.cleanup);
@@ -518,7 +518,8 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
         privateKey: installationKeys.secretKey, isCurrent: admitted.isCurrent });
       if (!carrier) throw new Error('Prepare requester HTTP custody unavailable');
       requireBoundReads = true;
-      const receiver = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
+      const receiver = createCliActionDeps({ token: daemonToken,
+        credentials: foreignCustodian ? { token: daemonToken, encryption: null } : admitted.credentials,
         sessionId: '', mode: 'plain', ctx: null, serverId: workspace.serverId, serverIdentityId: workspace.serverId,
         savedSecretOperationContext: admitted.savedSecretOperationContext,
         isCredentialCurrent: admitted.isCurrent,
@@ -1310,7 +1311,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     const serverId = 'prepare-pr-home';
     const machineId = 'prepare-pr-machine';
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
     const sessionId = 'cmv3prepareprsessionaaaaa';
     const rootPath = createGitWorkspace('happier-prepare-pr-');
     const remote = createBareGitRemoteFixture('happier-prepare-pr-remote-');
@@ -1379,7 +1380,7 @@ describe('Prepare Session source through the canonical SCM PR owner', () => {
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
       const machine = { id: machineId, kind: 'persistent', active: true, installationId: 'prepare-pr-installation',
         ...installationKeysAnswerFixture(installation, 'prepare-pr-installation'),
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
+        installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
         storageMode: 'plain', access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       if (path === '/v1/machines') return { status: 200, data: [machine] };
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine } };

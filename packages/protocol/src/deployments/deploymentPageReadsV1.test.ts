@@ -31,7 +31,10 @@ describe('Account deployment inventory pages', () => {
     expect(spec.outputSchema.parse(page)).toEqual(page);
     const encrypted = { ...artifact, encryptionMode: 'e2ee', dataEncryptionKey: 'sealed-key' };
     expect(spec.outputSchema.parse({ ...page, artifacts: [encrypted] })).toEqual({ ...page, artifacts: [encrypted] });
-    expect(spec.outputSchema.safeParse({ ...page, artifacts: [{ ...artifact, authority: 'owner' }] }).success).toBe(false);
+    expect(spec.outputSchema.parse({ ...page, latestRevision: 2 })).toEqual(page);
+    for (const row of [artifact, encrypted]) {
+      expect(spec.outputSchema.safeParse({ ...page, artifacts: [{ ...row, authority: 'owner' }] }).success).toBe(false);
+    }
     const environment = DeploymentEnvironmentHeaderV1Schema.parse({ v: 1, id: 'environment', serverId: 'home', projectSourceId: 'source', revision: 1,
       owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
       dataEditorMode: 'off', dataAgentAccess: 'read',

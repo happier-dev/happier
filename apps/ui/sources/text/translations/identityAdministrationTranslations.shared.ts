@@ -87,6 +87,7 @@ export type Words = LocaleCopyShape<typeof providerWords> & Readonly<{
     searchGroups: string;
     mapCreate: string;
     mapExisting: string;
+    mapAfterEnable: string;
     mappedTo: string;
     mappedGroupNotVisible: string;
     unmapped: string;
@@ -147,6 +148,8 @@ export type Words = LocaleCopyShape<typeof providerWords> & Readonly<{
     removalPendingWorkos: string;
     errorWorkosNotSaved: string;
     errorKeyServiceRefused: string;
+    errorKeyServiceNotConnected: string;
+    errorRefreshTokenStorage: string;
     githubKeysMissing: (params: { fields: string }) => string;
     githubKeysReplace: string;
     githubKeyMismatch: string;
@@ -187,6 +190,13 @@ export type GitHubAccessWords = Readonly<{
 
 
 export type OidcEditorWords = Readonly<{
+    oidcPreviousCredentialWithdrawalUnconfirmed: string;
+    oidcSecretAgainForRules: string;
+    oidcSecretAgainForSettings: string;
+    oidcCallbackAfterIssuer: string;
+    oidcValidateNext: string;
+    oidcSecretServiceMissing: string;
+    oidcSecretServiceMissingHint: string;
     clientAuthenticationMethod: string;
     clientSecretPost: string;
     clientSecretBasic: string;
@@ -341,7 +351,8 @@ export const en: Words = {
     workosRequiredForTeamWork: 'Required for Team work',
     workosTeamPolicyHint: 'Change accepted sign-in methods under How members sign in.',
     workosLifecycleFootnote: 'Turning it off stops sign-in through it until you turn it back on. Removing deletes the connection from this Home; the WorkOS organization stays.',
-    title: 'Identity providers', subtitle: 'Home-owned sign-in connections available to Teams.', homeConnections: 'Home sign-in connections', add: 'Add connection', empty: "No company sign-in yet", unreadable: 'Some provider records could not be read.', companySignInReadFailed: 'Couldn’t read company sign-in', githubAppsReadFailed: 'Couldn’t read GitHub Apps', active: 'Active', disabled: 'Disabled', needsTest: 'Test required', tested: 'Tested', staleTest: 'Retest required', configuration: 'Configuration', issuer: 'Issuer URL', clientId: 'Client ID', clientSecret: 'Client secret', secretSet: 'Set', secretNotSet: 'Not set', secretNeedsAttention: 'Needs attention', secretRepair: 'Replace the client secret to repair this connection.', secretRetain: 'Leave blank to keep the current secret.', scopes: 'Scopes', loginClaim: 'Login claim', emailClaim: 'Email claim', groupsClaim: 'Groups claim', fetchUserInfo: 'Fetch UserInfo', advanced: 'Show advanced settings', hideAdvanced: 'Hide advanced settings', actions: 'Actions', test: 'Test sign-in', testing: 'Opening sign-in test…', validate: 'Validate configuration', validating: 'Validating configuration…', validated: 'Configuration valid', edit: 'Edit connection', save: 'Save connection', saving: 'Saving…', enable: 'Enable connection', disable: 'Disable connection', remove: 'Remove connection', createTitle: 'Add identity provider', editTitle: 'Edit identity provider', displayName: 'Name', required: 'Complete the required fields.', invalidIssuer: 'Enter a valid HTTPS issuer URL.', secretRequired: 'Enter a client secret.', error: 'That did not go through. Nothing was changed.', errorForbidden: 'You no longer have permission for this. Nothing was changed.', errorConflict: 'Someone else changed this first. Your edits are kept — reload, then try again.', errorMissing: 'This no longer exists. Someone else may have removed it.', errorInUse: 'Something still depends on this. Remove those first.', errorProviderUnavailable: 'The identity service did not respond. Nothing was changed.', errorRateLimited: 'The provider asked us to wait before trying again.', errorInvalid: 'The Home rejected these values. Check the configuration and try again.', errorImmutable: 'This value is fixed once the record is in use. Create a new one instead.', accounts: 'Affected Accounts', connections: 'Team connections', directoryGroups: 'Directory Groups', searchGroups: 'Search directory Groups', mapCreate: 'Create and manage a Team Group', mapExisting: 'Map to an existing Team Group', mappedTo: 'Mapped to', unmapped: 'Not mapped', chooseGroup: 'Choose a Team Group', loadMore: 'Load more Groups', removeMapping: 'Remove Group mapping', errorAuthenticationRequired: 'Sign in to this Team again, then retry. Nothing was changed.', errorPolicyUnavailable: 'The Team\u2019s authentication policy cannot be evaluated right now. Nothing was changed.', errorPolicyInUse: 'The Team\u2019s authentication policy still depends on this connection.', errorNotAllowed: 'This Home does not let Teams configure this. Nothing was changed.', errorNeedsAttention: 'Directory sync needs attention. Run a full sync.', errorSyncPaused: 'This source is paused. Resume sync to start a fresh full sync.', alternateLogins: 'Accounts needing another way to sign in', recoveryAuthenticationPolicy: 'Open Team authentication', recoveryAlternateLogin: 'Give those Accounts another way to sign in first', recoveryDirectory: 'Open Directory', recoveryGroupMappings: 'Open Group mappings', recoveryTeamAuthentication: 'Sign in again', callbackUrl: 'Callback URL', callbackUrlHint: 'Register this URL with your identity provider.',
+    title: 'Company sign-in', subtitle: 'Home-owned sign-in connections available to Teams.', homeConnections: 'Company sign-in', add: 'Add connection', empty: "No company sign-in yet", unreadable: 'Some provider records could not be read.', companySignInReadFailed: 'Couldn’t read company sign-in', githubAppsReadFailed: 'Couldn’t read GitHub Apps', active: 'Active', disabled: 'Disabled', needsTest: 'Test required', tested: 'Tested', staleTest: 'Retest required', configuration: 'Configuration', issuer: 'Issuer URL', clientId: 'Client ID', clientSecret: 'Client secret', secretSet: 'Set', secretNotSet: 'Not set', secretNeedsAttention: 'Needs attention', secretRepair: 'Replace the client secret to repair this connection.', secretRetain: 'Leave blank to keep the current secret.', scopes: 'Scopes', loginClaim: 'Login claim', emailClaim: 'Email claim', groupsClaim: 'Groups claim', fetchUserInfo: 'Fetch UserInfo', advanced: 'Show advanced settings', hideAdvanced: 'Hide advanced settings', actions: 'Actions', test: 'Test sign-in', testing: 'Opening sign-in test…', validate: 'Validate configuration', validating: 'Validating configuration…', validated: 'Configuration valid', edit: 'Edit connection', save: 'Save connection', saving: 'Saving…', enable: 'Enable connection', disable: 'Disable connection', remove: 'Remove connection', createTitle: 'Add identity provider', editTitle: 'Edit identity provider', displayName: 'Name', required: 'Complete the required fields.', invalidIssuer: 'Enter a valid HTTPS issuer URL.', secretRequired: 'Enter a client secret.', error: 'That did not go through. Nothing was changed.', errorForbidden: 'You no longer have permission for this. Nothing was changed.', errorConflict: 'Someone else changed this first. Your edits are kept — reload, then try again.', errorMissing: 'This no longer exists. Someone else may have removed it.', errorInUse: 'Something still depends on this. Remove those first.', errorProviderUnavailable: 'The identity service did not respond. Nothing was changed.', errorRateLimited: 'The provider asked us to wait before trying again.', errorInvalid: 'The Home rejected these values. Check the configuration and try again.', errorImmutable: 'This value is fixed once the record is in use. Create a new one instead.', accounts: 'Affected Accounts', connections: 'Team connections', directoryGroups: 'Directory Groups', searchGroups: 'Search directory Groups', mapCreate: 'Create and manage a Team Group', mapExisting: 'Map to an existing Team Group', mappedTo: 'Mapped to', unmapped: 'Not mapped', chooseGroup: 'Choose a Team Group', loadMore: 'Load more Groups', removeMapping: 'Remove Group mapping', errorAuthenticationRequired: 'Sign in to this Team again, then retry. Nothing was changed.', errorPolicyUnavailable: 'The Team\u2019s authentication policy cannot be evaluated right now. Nothing was changed.', errorPolicyInUse: 'The Team\u2019s authentication policy still depends on this connection.', errorNotAllowed: 'This Home does not let Teams configure this. Nothing was changed.', errorNeedsAttention: 'Directory sync needs attention. Run a full sync.', errorSyncPaused: 'This source is paused. Resume sync to start a fresh full sync.', alternateLogins: 'Accounts needing another way to sign in', recoveryAuthenticationPolicy: 'Open Team authentication', recoveryAlternateLogin: 'Give those Accounts another way to sign in first', recoveryDirectory: 'Open Directory', recoveryGroupMappings: 'Open Group mappings', recoveryTeamAuthentication: 'Sign in again', callbackUrl: 'Callback URL', callbackUrlHint: 'Register this URL with your identity provider.',
+    mapAfterEnable: 'Enable the connection first.',
     workosSetupSso: 'Open the WorkOS Admin Portal',
     workosSetupDirectory: 'Set up WorkOS Directory Sync',
     workosCheckSetup: 'Check WorkOS setup',
@@ -380,6 +391,8 @@ export const en: Words = {
     removalPendingWorkos: "Sign-in through it is turned off, but the connection still exists in WorkOS. Check WorkOS under Sign-in platforms, then remove the connection again.",
     errorWorkosNotSaved: "WorkOS wasn’t saved. Check the client ID, that the API key works in WorkOS, and that you opened this Home at its usual address. Then save again.",
     errorKeyServiceRefused: "The service that keeps these keys didn’t accept the change. Try again in a few minutes.",
+    errorKeyServiceNotConnected: "This Home isn’t connected to the service that keeps these keys. Ask the Home’s administrator to connect it.",
+    errorRefreshTokenStorage: "This Home doesn’t store refresh tokens. Turn off “Store refresh token” and save again.",
     githubKeysMissing: ({ fields }: { fields: string }) => `Also enter: ${fields}. The keys of an App are replaced together.`,
     githubKeysReplace: "New keys replace the old ones as soon as you save, even while the change waits for approval. After a leak, also delete the old key on GitHub.",
     githubKeyMismatch: "GitHub doesn’t accept this key for this App. Check the App ID and use a private key made for that App.",
@@ -419,6 +432,13 @@ export const githubAccessWordsEnglish: Pick<Readonly<Record<IdentityAdministrati
 
 
 export const oidcEditorWordsEnglish: Pick<Readonly<Record<IdentityAdministrationLanguage, OidcEditorWords>>, "en"> = { en: {
+        oidcPreviousCredentialWithdrawalUnconfirmed: 'Provider saved. The previous credential may still work. Revoke it at your identity provider.',
+        oidcSecretAgainForRules: 'Enter the client secret again to save these rules.',
+        oidcSecretAgainForSettings: 'Enter the client secret again if you change sign-in settings. Otherwise leave it blank.',
+        oidcCallbackAfterIssuer: 'Enter the issuer URL to see this address.',
+        oidcValidateNext: 'Under “Edit connection”, copy the callback URL, register it with your identity provider and choose “Validate configuration”. Then enable and test this connection here.',
+        oidcSecretServiceMissing: 'This app can’t add this connection',
+        oidcSecretServiceMissingHint: 'A separate service keeps client secrets for this Home, and this app can’t reach it. Open the Home in the latest Happier app and add the connection there.',
         clientAuthenticationMethod: 'Client authentication', clientSecretPost: 'POST body', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Store refresh token', buttonColor: 'Sign-in button color', iconHint: 'Sign-in icon',
         allowRulesHint: 'Enter one value per line. Leave blank for no restriction.', brandingHint: 'Leave blank to use the default sign-in appearance.', invalidScopes: 'Include openid in the requested scopes.', refreshFailed: 'Couldn’t refresh this connection', refreshFailedHint: 'Your edits are kept. Retry to check for changes on the Home.',
         oidcValidationUnavailable: "This sign-in provider is unavailable for validation.",

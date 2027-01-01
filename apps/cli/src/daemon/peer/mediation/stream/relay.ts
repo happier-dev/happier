@@ -16,7 +16,7 @@ import {
     type MachineLiveStreamCaptureStartResult,
 } from './captureAdapter';
 import { createMachineLiveStreamSession } from './session';
-import { findRouteGrantTrustRoot, verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '../verifyRouteGrantSignature';
+import { verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 import {
     createDaemonPeerMediationFlowEvent,
     type DaemonPeerMediationObservabilityEmitter,
@@ -283,12 +283,12 @@ export function createMachineLiveStreamRelayTerminator(input: Readonly<{
                     || authorization.payload.sourceMachineInstallationId !== input.sourceMachineInstallationId) {
                     return { ok: false, reasonCode: 'capture_source_denied' };
                 }
-                const publicKey = findRouteGrantTrustRoot(input.resolveRelayAuthorizationTrustRoots?.() ?? [],
-                    authorization.signature.keyId, input.nowMs());
-                if (!publicKey || !verifyRouteGrantSignature({ publicKey,
+                if (!verifyRouteGrantSignature({
                     signingInput: createMachineLiveStreamRelayAuthorizationSigningInputV1(authorization.payload),
-                    signatureBase64Url: authorization.signature.valueBase64Url,
-                })) return { ok: false, reasonCode: 'grant_bad_signature' };
+                    signature: authorization.signature,
+                    trustRoots: input.resolveRelayAuthorizationTrustRoots?.() ?? [],
+                    nowMs: input.nowMs(),
+                }).valid) return { ok: false, reasonCode: 'grant_bad_signature' };
             }
             const sessionBrowserAccess = authorization?.payload.v === 2 ? authorization.payload.sessionBrowserAccess : undefined;
             if (sessionBrowserAccess && !sessionBrowserContent) return { ok: false, reasonCode: 'stream_encryption_material_unavailable' };

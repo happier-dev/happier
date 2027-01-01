@@ -109,7 +109,7 @@ async function memberApp(input: Readonly<{ mode: 'plain' | 'e2ee'; sharing: Team
             cursor++;
             changesResponse.mockResolvedValueOnce({ changes: [{ cursor, changedAt: cursor, kind: 'account',
                 entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: cursor });
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await runtime.teamLabelEnvelopeSync.awaitQueue();
         },
         async adminReads(list: 'projects' | 'sessions') {

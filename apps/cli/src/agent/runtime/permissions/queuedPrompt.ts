@@ -1,3 +1,5 @@
+import { isNonSteerablePromptPayload } from '@/cli/parsers/specialCommands';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, type ClaimedPendingInputOriginal, type NativePendingPresentWriter, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -40,13 +42,17 @@ export type HostContextOnlyInput = (
 ) & Readonly<{ commitHostEvent: (workerEvents?: readonly Readonly<{ localId: string; update: WorkerUpdateV1 }>[]) => Promise<void> }>;
 
 export type PermissionModeQueuedPromptMode = Readonly<{
+  workStartPlanModeUpdatedAt?: number;
+  workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   callerInputConstraints?: CallerInputConstraintsV1;
   permissionMode: PermissionMode;
+  admittedUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   appendSystemPrompt?: string | null;
   modelSelection?: SessionModelRef;
   suppressUserEcho?: boolean;
+  /** Set by the host for prepared prompts. In the queue only, reuses the originating turn's admission. */
   providerPromptAlreadyResolved?: boolean;
   /** Exact admitted-input authority; this is part of the batching identity. */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
@@ -62,6 +68,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Validated descriptive note backed by the original informational admission receipt. */
   fileReviewNote?: FileReviewNoteV1;
   fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
+  workStartPlanModeUpdatedAt?: number;
+  workStartPreferencesV1?: import('@happier-dev/protocol/sessions/workStartPreferencesV1').WorkStartPreferencesV1;
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   /** The sender's Git name, sealed for the daemon that admits this turn (`sessionGitIdentityV1.ts`). */
@@ -74,6 +82,9 @@ export type PermissionModeQueuedPrompt = Readonly<{
   displayText?: string;
   localId: string | null;
   opensPendingDrain?: true;
+  pendingSessionMessageCollection?: true;
+  /** Home's exact claim timestamp, used when a collected report is returned to Pending. */
+  pendingClaimUpdatedAt?: number;
   localIds?: readonly string[];
   structuredInput?: HappierStructuredInputV1;
   forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -84,6 +95,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Exact transcript rows used only to suppress replay of host-consumed local commands. */
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];
+  /** Choice delivered by the verified starter of this job. */
+  admittedUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
   /** Immutable authority for the exact admitted input(s) in this queue batch. */
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   /** Host-rendered descriptive block applied only at the provider boundary. */
@@ -92,11 +105,18 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** The Review this input asks the Session to answer; its own Workflow invocation keeps it unbatched. */
   reviewInput?: SessionReviewInput;
   returnedAnswer?: SessionInputReturnedAnswerV1;
+  /** Waiting turn named by the Session's own queued question response. */
+  continuesTurnId?: string;
   /** Retained information joins this real input without adopting its authority. */
   returnedAnswerContext?: readonly Readonly<{
     reply: SessionInputReturnedAnswerV1; text: string;
     localId: string | null; userMessageSeq: number | null;
   }>[];
+  /** Each original retains its own protected source description and prose. */
+  collectedSessionMessages?: readonly (Readonly<{ localId: string; userMessageSeq: number | null; claimUpdatedAt?: number }> & (
+    | Readonly<{ kind: 'message'; text: string; inputContextBlock?: string; inputProvenance?: SessionMessageProvenance }>
+    | Readonly<{ kind: 'follow' }>
+  ))[];
   /** Public receipt-bound originals retain their own identity when joining another turn. */
   followDeliveries?: readonly SessionFollowQueuedDelivery[];
   /** Trusted host-only turn input. It is never inserted into MessageQueue/Pending/transcript. */
@@ -177,6 +197,8 @@ export function combinePermissionModeQueuedPrompts(
   const claimedOriginals = prompts.flatMap(prompt => prompt[claimedPendingInputOriginal] ?? []);
   const maxUserMessageSeq = userMessageSeqs.length === 0 ? null : Math.max(...userMessageSeqs);
   return {
+    ...(first?.workStartPreferencesV1 ? { workStartPreferencesV1: first.workStartPreferencesV1 } : {}),
+    ...(first?.workStartPlanModeUpdatedAt !== undefined ? { workStartPlanModeUpdatedAt: first.workStartPlanModeUpdatedAt } : {}),
     ...(first?.discussionAddressing ? { discussionAddressing: first.discussionAddressing } : {}),
     text: prompts.map((prompt) => prompt.text).join('\n'),
     ...(claimedOriginals.length ? { [claimedPendingInputOriginal]: claimedOriginals } : {}),
@@ -184,6 +206,7 @@ export function combinePermissionModeQueuedPrompts(
       ? { displayText: prompts.map(prompt => prompt.displayText ?? prompt.text).join('\n') } : {}),
     localId: first?.localId ?? null,
     ...(prompts.length === 1 && first?.opensPendingDrain ? { opensPendingDrain: true as const } : {}),
+    ...(prompts.length === 1 && first?.pendingSessionMessageCollection ? { pendingSessionMessageCollection: true as const } : {}),
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.followsSessionPolicy) ? { followsSessionPolicy: true as const } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),
@@ -204,8 +227,12 @@ export function combinePermissionModeQueuedPrompts(
       ? { inputContextBlock: first.inputContextBlock }
       : {}),
     ...(first?.inputProvenance ? { inputProvenance: first.inputProvenance } : {}),
+    ...(first?.admittedUsageLimitRecoveryPreference
+      ? { admittedUsageLimitRecoveryPreference: first.admittedUsageLimitRecoveryPreference }
+      : {}),
     ...(first?.reviewInput ? { reviewInput: first.reviewInput } : {}),
     ...(first?.returnedAnswer ? { returnedAnswer: first.returnedAnswer } : {}),
+    ...(first?.continuesTurnId ? { continuesTurnId: first.continuesTurnId } : {}),
     ...(first?.fileReviewNote ? { fileReviewNote: first.fileReviewNote } : {}),
     ...(prompts.some(prompt => prompt.fileReviewNoteContext?.length)
       ? { fileReviewNoteContext: prompts.flatMap(prompt => prompt.fileReviewNoteContext ?? []) } : {}),
@@ -225,12 +252,13 @@ export function readFollowWakeQueuePrefix(
     prompt.followDeliveries?.find(follow => follow.localInputId === prompt.localId);
   const iterator = queued[Symbol.iterator]();
   const first = primary ?? iterator.next().value;
-  if (!first) return [];
+  if (!first || first.pendingSessionMessageCollection) return [];
   const firstFollow = original(first);
   const source = firstFollow?.quietFollowReport ? undefined : readSessionFollowWakeCoalescingSourceV1(firstFollow?.delivery, 'held_wake');
   if (source === undefined || firstFollow === undefined) return [];
   const prefix = primary ? [] : [firstFollow];
   for (let next = iterator.next(); !next.done; next = iterator.next()) {
+    if (next.value.pendingSessionMessageCollection) break;
     const follow = original(next.value);
     if (follow === undefined || readSessionFollowWakeCoalescingSourceV1(follow.delivery) !== source) break;
     prefix.push(follow);
@@ -244,14 +272,65 @@ export function isNextTurnContextQueuedPrompt(prompt: PermissionModeQueuedPrompt
       quietFollowReport || delivery.delivery === 'next_turn'));
 }
 
+export function canRetainCollectedSessionMessage(
+  current: Readonly<{ message: PermissionModeQueuedPrompt; mode: PermissionModeQueuedPromptMode }>,
+  next: Readonly<{ message: PermissionModeQueuedPrompt; mode: PermissionModeQueuedPromptMode }>,
+  /** Everything already joined, ending with `current`: a report between two people names nobody. */
+  chain: readonly Readonly<{ message: PermissionModeQueuedPrompt; mode: PermissionModeQueuedPromptMode }>[],
+): boolean {
+  const original = current.message;
+  const opener = next.message;
+  const readCause = (item: Readonly<{ message: PermissionModeQueuedPrompt; mode: PermissionModeQueuedPromptMode }>) =>
+    item.mode.actionRequestAttributionV1 ?? item.message.actionRequestAttributionV1;
+  // An ordinary message without an admitted cause may be another person's.
+  if ([current, next].some(item => !readCause(item) && !item.message.followDeliveries?.length)) return false;
+  const nextCause = readCause(next);
+  for (const item of chain) {
+    const cause = readCause(item);
+    if (cause?.requester && nextCause?.requester && cause.requester.accountId !== nextCause.requester.accountId) return false;
+    if (cause?.fromAnotherPerson && (nextCause?.requester || nextCause?.fromAnotherPerson)
+      || nextCause?.fromAnotherPerson && cause?.requester) return false;
+  }
+  // Home owns account, admitted target, caller constraints and exact FIFO membership.
+  // The host alone resolves the provider's effective mode and protected prompt kind.
+  return original.localId !== null && opener.localId !== null
+    && Boolean(original[claimedPendingInputOriginal]?.length && opener[claimedPendingInputOriginal]?.length)
+    && current.mode.permissionMode === next.mode.permissionMode
+    && (current.mode.causalPermissionAuthority?.admittedPermissionCeiling ?? current.mode.permissionMode)
+      === (next.mode.causalPermissionAuthority?.admittedPermissionCeiling ?? next.mode.permissionMode)
+    && !original.structuredInput && !original.forgeEvidence && !original.attachments?.length
+    && !original.reviewInput && !original.returnedAnswer && !original.continuesTurnId && !original.discussionAddressing
+    && !opener.discussionAddressing && !current.mode.causalPermissionAuthority?.reviewVerification
+    && (current.mode.appendSystemPrompt === undefined || current.mode.appendSystemPrompt === next.mode.appendSystemPrompt)
+    && (current.mode.modelSelection === undefined || sameStrictJsonValue(current.mode.modelSelection, next.mode.modelSelection ?? null))
+    && !isNonSteerablePromptPayload(original.text) && !isNonSteerablePromptPayload(opener.text);
+}
+
 export function appendNextTurnContextToQueuedPrompt(
   prompt: PermissionModeQueuedPrompt,
   context: readonly PermissionModeQueuedPrompt[],
+  collected: readonly PermissionModeQueuedPrompt[] = [],
 ): PermissionModeQueuedPrompt {
-  const localIds = normalizePermissionModeQueuedPromptLocalIds(prompt);
-  const userMessageSeqs = normalizePermissionModeQueuedPromptUserMessageSeqs(prompt);
+  const localIds: string[] = [];
+  const userMessageSeqs: number[] = [];
+  const originals: ClaimedPendingInputOriginal[] = [];
+  for (const item of [...collected, prompt]) {
+    for (const localId of normalizePermissionModeQueuedPromptLocalIds(item)) appendUniqueString(localIds, localId);
+    for (const seq of normalizePermissionModeQueuedPromptUserMessageSeqs(item)) appendUniqueSeq(userMessageSeqs, seq);
+    originals.push(...item[claimedPendingInputOriginal] ?? []);
+  }
+  const collectedSessionMessages = collected.map(item => {
+    if (item.localId === null) throw new Error('A collected message requires its original identity');
+    const identity = { localId: item.localId, userMessageSeq: item.userMessageSeq ?? null,
+      ...(typeof item.pendingClaimUpdatedAt === 'number' ? { claimUpdatedAt: item.pendingClaimUpdatedAt } : {}) };
+    return item.followDeliveries?.length ? { ...identity, kind: 'follow' as const }
+      : { ...identity, kind: 'message' as const, text: item.text,
+        ...(item.inputContextBlock ? { inputContextBlock: item.inputContextBlock } : {}),
+        ...(item.inputProvenance ? { inputProvenance: item.inputProvenance } : {}) };
+  });
   const answers = [...prompt.returnedAnswerContext ?? []];
-  const followDeliveries = [...prompt.followDeliveries ?? []];
+  const followDeliveries = [...collected.flatMap(item => (item.followDeliveries ?? [])
+    .map(follow => ({ ...follow, collectedSessionMessage: true as const }))), ...prompt.followDeliveries ?? []];
   const fileReviewNotes = [...prompt.fileReviewNoteContext ?? []];
   for (const item of context) {
     if (!isNextTurnContextQueuedPrompt(item)) throw new Error('Only protected next-turn information can join an input');
@@ -264,10 +343,16 @@ export function appendNextTurnContextToQueuedPrompt(
     // Retained information is represented context, not another native primary
     // input or permission witness. Its exact identity travels with that context.
   }
+  // Without this, a guest's text before an unnamed report would run for whoever typed last.
+  const namesPerson = (item: PermissionModeQueuedPrompt) =>
+    Boolean(item.actionRequestAttributionV1?.requester || item.actionRequestAttributionV1?.fromAnotherPerson);
+  const sender = namesPerson(prompt) ? undefined : collected.find(namesPerson)?.actionRequestAttributionV1;
   return { ...prompt,
+    ...(sender ? { actionRequestAttributionV1: sender } : {}),
+    ...(originals.length ? { [claimedPendingInputOriginal]: originals } : {}),
+    ...(collectedSessionMessages.length ? { collectedSessionMessages } : {}),
     ...(fileReviewNotes.length ? { fileReviewNoteContext: fileReviewNotes } : {}),
-    localIds, ...(userMessageSeqs.length ? { userMessageSeqs,
-    userMessageSeq: Math.max(...userMessageSeqs) } : {}),
+    localIds, ...(userMessageSeqs.length ? { userMessageSeqs } : {}),
     ...(answers.length ? { returnedAnswerContext: answers } : {}),
     ...(followDeliveries.length ? { followDeliveries } : {}) };
 }

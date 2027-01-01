@@ -31,6 +31,7 @@ import { prepareSessionDataKeyEnvelopesDetached } from '@/sync/api/session/sessi
 import { assertSessionInitialAccessCanProceed } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { storage } from '@/sync/domains/state/storage';
 import { buildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
 import { followUpSpawnedSessionWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -268,10 +269,15 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
         }
         // Hot Send owns its completion. A cold authoring or Session-shell
         // recovery must retain provenance before retiring the persisted draft.
-        const reopenedAuthoringOrigin = input.complete ? undefined : readNewSessionDraftFromRepository({
+        const reopenedDraft = input.complete ? undefined : readNewSessionDraftFromRepository({
             scope: input.draftScope ?? input.scope,
             draftId: input.draftId,
-        })?.authoringOrigin;
+        });
+        const reopenedAuthoringOrigin = reopenedDraft?.authoringOrigin;
+        const reopenedSuggestion = reopenedDraft?.workSuggestion;
+        const linkAcceptedSuggestion = reopenedSuggestion
+            ? () => { void settleStartedWorkSuggestion(reopenedSuggestion, { serverId: input.scope.serverId, sessionId: input.sessionId }); }
+            : undefined;
         const authoringOriginAccountLifetime = reopenedAuthoringOrigin ? captureActiveServerAccountScopeLifetime() : null;
         // The Session identity is already authoritative. Present it before any
         // creator-local custody, anchor recovery, upload, or prompt follow-up.
@@ -325,7 +331,8 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
                     && await hasSessionInputAtHome({
                         scope: input.scope, sessionId: input.sessionId, localId: attachmentUpload.firstTurnLocalId,
                     });
-                if (!firstTurnArrived) {
+                if (firstTurnArrived) linkAcceptedSuggestion?.();
+                else {
                     await followUpSpawnedSessionWithServerScope({
                         sessionId: input.sessionId,
                         targetServerId: input.scope.serverId,
@@ -333,6 +340,7 @@ export async function settlePersistedMaterializedTemporaryComputerSession(
                         displayText: delivery.displayText,
                         metaOverrides: delivery.metaOverrides,
                         messageLocalId: attachmentUpload.firstTurnLocalId,
+                        ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: linkAcceptedSuggestion } : {}),
                     });
                 }
                 if (reopenedAuthoringOrigin) {

@@ -27,7 +27,7 @@ describe('Action completion owner', () => {
     ] };
   it.each([false, true])('reads native reviewer identities and definite launch refusals (enveloped: %s)', enveloped => {
     expect(readReviewStartActionResultV1(enveloped ? { ok: true, result: nativeStart } : nativeStart, selection)).toEqual({
-      kind: 'native', runs: [{ key: 'step-1-reviewer-1', runId: 'run-1' }],
+      kind: 'native', runs: [{ key: 'step-1-reviewer-1', runId: 'run-1', sessionId: 'origin' }],
       failed: [{ key: 'step-1-reviewer-2', errorCode: 'review_engine_unavailable', runCreation: 'noRunCreated' }],
       reviewRound: nativeStart.reviewRound, reviewedFingerprint: 'fingerprint',
     });

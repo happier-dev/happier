@@ -9,13 +9,16 @@ import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveAgentSessionStartBlock, resolveMachineAgentStatus } from '@/components/machines/agents/machineAgentPresentation';
 import { formatMachineAgentStatus } from '@/components/machines/agents/machineAgentCopy';
-import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { t } from '@/text';
 
 export type NewSessionSelectableBackendEntry = Pick<
     ResolvedBackendCatalogEntry,
     'backendTarget' | 'backendTargetKey' | 'builtInAgentId' | 'agentId' | 'kind' | 'capabilities'
 >;
+
+export function isSessionCapableBackendEntry(entry: Pick<NewSessionSelectableBackendEntry, 'capabilities'>): boolean {
+    return entry.capabilities?.session?.supported !== false;
+}
 
 type BaseSelectionParams = Readonly<{
     machineAgentsById: Readonly<Record<string, MachineAgent | undefined>>;
@@ -40,13 +43,7 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     agentStartBlock: Readonly<{ text: string }> | null | undefined;
     startInstallsAgent?: boolean;
     requiresLocalAgent?: boolean;
-    /** Exact Agent target successfully resolved by an injected creation host. */
-    resolvedHostAgentTargetKey?: string | null;
 }>): string | null {
-    if (params.resolvedHostAgentTargetKey
-        && resolveBackendTargetKeyV2(params.backendTarget) === params.resolvedHostAgentTargetKey) {
-        return null;
-    }
     if (params.selectedBackendEntry === null) {
         const configuredTarget = params.backendTarget.kind === 'agent'
             ? params.backendTarget.definitionId !== undefined
@@ -103,7 +100,7 @@ function resolveAgentUnavailabilityReasonForNewSession(
 export function resolveBackendEntryUnavailabilityReasonForNewSession(
     params: BaseSelectionParams & Readonly<{ entry: NewSessionSelectableBackendEntry }>,
 ): NewSessionProfileAvailabilityReason | null {
-    if (params.entry.capabilities?.session?.supported === false) return 'no-supported-cli';
+    if (!isSessionCapableBackendEntry(params.entry)) return 'no-supported-cli';
     if (params.entry.kind === 'configuredBackend') return null;
 
     const agentId = params.entry.kind === 'pluginBackend' ? params.entry.agentId : params.entry.builtInAgentId;

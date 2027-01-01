@@ -48,7 +48,7 @@ describe('installed Restricted Automation kept start', () => {
     const encryptedInput = { ...input, mode: 'e2ee' as const, computer, contentRoot: new Uint8Array(32).fill(17), runKeyCensus, randomBytes };
     const privateSettings = { project: { [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: null } } };
     const grant = await Material.prepareAutomationKeptStartGrantV1({
-      ...encryptedInput, start: { ...encryptedInput.start, savedWorkSettings: privateSettings },
+      ...encryptedInput, start: { ...encryptedInput.start, savedWorkSettings: { savedAt: 1, privateSettings } },
     });
     expect(grant).not.toHaveProperty('sharedProjectId');
     const saved = grant.keptMaterial;
@@ -91,13 +91,14 @@ describe('installed Restricted Automation kept start', () => {
 
   it('binds a shared Project to the saved Plain permission and omits the selector for private Projects', async () => {
     const saved = await Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder,
-      start: { ...input.start, sharedProjectId: 'team-project' } });
+      start: { ...input.start, savedWorkSettings: { savedAt: 1, sharedProjectId: 'team-project', privateSettings: {} } } });
     expect(saved).toHaveProperty('sharedProjectId', 'team-project');
     if (saved.keptMaterial.mode !== 'plain' || saved.keptMaterial.partB === 'keep_saved') throw new Error('Expected Plain material');
     const material = { keptMaterial: saved.keptMaterial, holder };
     await expect(Material.openAutomationKeptStartMaterialV1({ ...material, sharedProjectId: 'team-project' })).resolves.not.toBeNull();
     await expect(Material.openAutomationKeptStartMaterialV1({ ...material, sharedProjectId: 'other-project' })).resolves.toBeNull();
-    const privateProject = await Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder });
+    const privateProject = await Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder,
+      start: { ...input.start, savedWorkSettings: { savedAt: 1, accountProjectSourceId: 'private-project', privateSettings: {} } } });
     expect(privateProject).not.toHaveProperty('sharedProjectId');
   });
 
@@ -110,6 +111,21 @@ describe('installed Restricted Automation kept start', () => {
       start: { ...input.start, content: blockedDefinition } })).rejects.toMatchObject({
       errorCode: 'requester_account_material_unavailable', effectAttempted: false,
       details: { blockId: 'list-folders', blockTitle: 'List my folders' },
+    });
+  });
+
+  it('names a shared pool before writing a kept grant for an unattended Restricted Machine', async () => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const groupId = 'coding';
+    const content = { ...definition, inlineDefinition: { ...definition.inlineDefinition, defaults: {
+      ...definition.inlineDefinition.defaults, connectedServices: { v: 2 as const, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId },
+      } },
+    } } };
+    await expect(Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder,
+      start: { ...input.start, content, signIns: { ...signIns, pools: [{ service, groupId, poolName: 'Shared coding', models: [] }] } },
+    })).rejects.toMatchObject({
+      errorCode: 'connected_account_not_lendable', effectAttempted: false, details: { poolName: 'Shared coding' },
     });
   });
 

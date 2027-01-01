@@ -56,6 +56,17 @@ describe('CapabilityRow', () => {
         }
     });
 
+    it('separates where it is on from the description in a list column', async () => {
+        const { HappierCollectionListRowScope } = await import('@happier-dev/plugin-ui/presentation');
+        const row = (description?: string) => <HappierCollectionListRowScope>
+            <CapabilityRow title="review" description={description} whereSummary="Only in payments" density="rail" onPress={() => {}} testID="row" />
+        </HappierCollectionListRowScope>;
+        const screen = await renderScreen(row('Checks a change.'));
+        expect(texts(screen)).toMatch(/Checks a change\.\s*·\s*Only in payments/);
+        await screen.update(row());
+        expect(texts(screen)).not.toMatch(/·\s*Only in payments/);
+    });
+
     it('keeps the full description in its accessible name when a rail fix takes the visible description slot', async () => {
         const screen = await renderScreen(<CapabilityRow title="github" description="Issues and pull requests."
             whereSummary="In payments" count={41} density="rail" onPress={() => {}}

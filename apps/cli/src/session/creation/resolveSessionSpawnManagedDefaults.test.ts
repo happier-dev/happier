@@ -1,9 +1,15 @@
+import { AdmittedAgentAccountSettingsV1Schema, readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { openSignedStart, reviewPreset, teamWithDefaults } from './teamAsk.testkit';
+import { createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import axios from 'axios';
-import nacl from 'tweetnacl';
-import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionProjectSessionDefaultsAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -14,20 +20,17 @@ import { accountSettingsParse, QualifiedConnectedAccountGroupV4Schema, Qualified
   SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
-import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
-import { resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
-import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { buildManagedSessionDefaultsContext, ManagedSessionDefaultsV1Schema, projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -35,7 +38,22 @@ import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemo
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createCodexAgentRuntime } from '../../../../../packages/plugins/codex/src/agent/runtime/engine';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { ASK_ME_APPROVAL_PROFILE_ID, buildAskMeApprovalProfileIdV1, parseApprovalProfileIdV1, readSessionApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveSessionSpawnManagedDefaults } from './resolveSessionSpawnManagedDefaults';
+import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
+import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ApiClient } from '@/api/api';
@@ -53,21 +71,140 @@ const requesterPool = { id: 'requester-pool', label: 'Requester private fallback
   { group: { service, groupId: 'requester-secondary-group' }, fallback: { agentTarget: target, modelId: 'pool-model', effort: { optionId: 'effort', valueId: 'high' } } },
 ], models: [] };
 const model = (modelId: string) => ({ v: 1 as const, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: null, modelId } });
-const values = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo', modelId: string) => ({
+const values = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo', modelId: string) => ManagedSessionDefaultsV1Schema.parse({
   permissionModeByAgentTargetKey: { [targetKey]: permissionMode }, modelByAgentTargetKey: { [targetKey]: model(modelId) },
   connectedServicesByAgentTargetKey: { [targetKey]: [{ purpose: purpose.purpose, service, target: { kind: 'account', account: { service, accountId: modelId.replace('-model', '-account') } }, teamResource: null }] },
 });
-const team = () => TeamSummaryV1Schema.parse({ id: 'team', name: 'Team', description: null, logo: null, archivedAt: null, recovery: null,
-  policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
-    admissionMode: 'invite_only', authenticationPolicy: null, managedDefaults: { team: values('safe-yolo', 'team-model'),
-      groups: { group: values('yolo', 'group-model') } }, homeDefaults: values('read-only', 'home-model') },
-  managedDefaultsGroupIds: [], viewerRole: 'member', capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
-  admission: resolveTeamAdmissionProjectionV1(), counts: null });
+const team = () => teamWithDefaults({
+  managedDefaults: { team: values('safe-yolo', 'team-model'), groups: { group: values('yolo', 'group-model') } },
+  homeDefaults: values('read-only', 'home-model'),
+});
+
+function buildCommittedApprovalMetadata(options: Parameters<typeof buildCommittedLaunchMetadata>[0]['options']) {
+  const { permissionMode, approvalProfileId, approvalProfileTeamOrGroupDerived } = buildCommittedLaunchMetadata({ options });
+  return { permissionMode, approvalProfileId, approvalProfileTeamOrGroupDerived };
+}
 
 const initialPolicy = configuration.organizationPolicy;
 afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: initialPolicy, configurable: true }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Session spawn defaults at admission', () => {
+  it.each([
+    ['claude', { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }],
+    ['cursor', { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } }],
+    ['custom-acp', { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'review-bot' }],
+  ] as const)('keeps the admitted level and its mode for %s when the member saved the opposite choice', async (agentId, agentTarget) => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const key = buildBackendTargetKeyV2(agentTarget);
+    for (const from of ['New Session', 'a Preset'] as const) {
+      const seen = [];
+      for (const [picked, saved] of [['ask', 'own'], ['own', 'ask']] as const) {
+        const managed = { memberDefaults: { settings: { approvalInvolvement: saved } } };
+        const settings = { approvalInvolvement: picked };
+        const projected = projectSessionSpawnStartV1({
+          creationKey: SessionCreationKeyV1Schema.parse(picked), agentTarget, executionTarget, ...(from === 'New Session' ? { startSettings: settings } : {}),
+        }, { routingFor: () => ({ target: agentTarget, key }), managed: {}, ...(from === 'a Preset' ? { documents: { preset: LaunchProfileV2Schema.parse({
+          v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Preset', createdAt: 1, updatedAt: 1, settings }) } } : {}) });
+        if (!projected.ok) throw new Error(JSON.stringify(projected.refusal));
+        const defaults = await resolveSessionSpawnManagedDefaults({
+          agentTarget, executionTarget,
+          permissionMode: projected.input.permissionMode, approvalProfileId: projected.input.approvalProfileId,
+        }, { agentId, accountSettings: null, organizationPolicy: { status: 'absent' }, capturedContext: managed,
+          admittedInput: projected.input });
+        const metadata = buildCommittedApprovalMetadata({
+          permissionMode: defaults.permissionMode, approvalProfileId: defaults.approvalProfileId, startProvenance: projected.provenance,
+        });
+        seen.push([metadata.permissionMode, metadata.approvalProfileId, readSessionApprovalInvolvementV1(metadata)]);
+      }
+      expect(seen, from).toEqual([['default', ASK_ME_APPROVAL_PROFILE_ID, 'ask'], ['safe-yolo', null, 'own']]);
+    }
+  });
+
+  it('writes null for an unchosen approval profile and reads the committed level as important', async () => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const projected = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('default-birth'), agentTarget: target, executionTarget },
+      { routingFor: () => ({ target, key: buildBackendTargetKeyV2(target) }), managed: {} });
+    if (!projected.ok) throw new Error(JSON.stringify(projected.refusal));
+    const defaults = await resolveSessionSpawnManagedDefaults({ agentTarget: target, executionTarget }, {
+      agentId: 'codex', accountSettings: null, organizationPolicy: { status: 'absent' },
+    });
+    const metadata = buildCommittedApprovalMetadata({
+      approvalProfileId: defaults.approvalProfileId, startProvenance: projected.provenance,
+    });
+    expect(metadata.approvalProfileId).toBeNull();
+    expect(readSessionApprovalInvolvementV1(metadata)).toBe('imp');
+  });
+
+  it('starts exactly as before where nobody chose how much it asks', async () => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const projected = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('nobody-chose'), agentTarget: target, executionTarget, directory: { kind: 'path', path: '/tmp' } },
+      { routingFor: () => ({ target, key: targetKey }), managed: {} });
+    if (!projected.ok) throw new Error(JSON.stringify(projected.refusal));
+    let bytes = '';
+    const result = await createActionExecutor({ sessionSpawnNew: async birth => {
+      const { context, ...args } = birth;
+      const defaults = await resolveSessionSpawnManagedDefaults(birth, { agentId: 'codex', accountSettings: null,
+        organizationPolicy: { status: 'absent' }, admittedInput: birth.admittedInput, startContext: context });
+      const metadata = buildCommittedLaunchMetadata({ options: { ...defaults,
+        sessionMessageCollect: projectSessionMessageCollectBirthV1(defaults.sessionMessageCollect),
+        modelSelection: undefined, connectedServices: undefined, permissionMode: defaults.permissionMode, startProvenance: projected.provenance } });
+      bytes = JSON.stringify({ input: projected.input, args, metadata });
+      return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+    } }).execute('session.spawn_new', projected.input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    // The bytes v0.3 sent and wrote down before anybody could choose a level.
+    expect(bytes).toBe(String.raw`{"input":{"creationKey":"nobody-chose","agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}}},"args":{"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"creationKey":"nobody-chose","sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}},"sessionCreationTag":"create:v1:Ur6uroNTKo7Hl9bVbtFiY-acPJfo-yAp4O6oOkrtHOE","actionCaller":{"kind":"host"},"callerSurface":"cli","admittedInput":{"executionTarget":{"serverId":"home","machineId":"machine"},"directory":{"kind":"path","path":"/tmp"},"agentTarget":{"kind":"agent","identity":{"pluginId":"happier.agent.codex","localId":"codex"}},"creationKey":"nobody-chose","sessionPlacement":{"kind":"machine","target":{"serverId":"home","machineId":"machine"}}}},"metadata":{"sessionMessageCollect":{"afterMinutes":2},"approvalProfileId":null,"approvalProfileTeamOrGroupDerived":false,"work":{"sessionStartProvenanceV1":{"target":"composer","model":"none","permission":"none","approval":"none","placement":"composer","directory":"composer"},"sessionStartSettingsV1":{"[\"happier.agent.codex\",\"codex\",\"codexReasoningSummaries\"]":{"value":"default","source":"member","agent":{"identity":{"pluginId":"happier.agent.codex","localId":"codex"},"fieldId":"codexReasoningSummaries","decision":{"status":"unavailable","source":"member","lock":null,"groupConflict":false,"failure":{"ok":false,"errorCode":"requester_account_material_unavailable","error":"requester_account_material_unavailable","effectAttempted":false,"details":{"requirement":"requester_account_settings"},"failureCause":{"phase":"requester.settings","errorClass":"Error","errorCode":"requester_account_material_unavailable","nativeErrorReason":"requester_account_settings","httpStatus":null}}}}}},"memoryEnabled":false}}}`);
+  });
+
+  it.each([['ask', 'default'], ['imp', 'default'], ['own', 'safe-yolo']] as const)(
+    'keeps a stricter choice under a locked organization level %s where the Session opens', async (level, limit) => {
+      const executionTarget = { serverId: 'home', machineId: 'machine' };
+      const sessionDefaults = { locked: true, values: { settings: { approvalInvolvement: level } } };
+      const actionId = 'session.status.set_reason';
+      const open = async (chosen: Pick<SessionSpawnNewActionAuthoringInputV2, 'permissionMode' | 'approvalProfileId'>,
+        documents?: Parameters<typeof projectSessionSpawnStartV1>[1]['documents']) => {
+        const sent = projectSessionSpawnStartV1({ creationKey: SessionCreationKeyV1Schema.parse('limited'), agentTarget: target, executionTarget, ...chosen }, {
+          routingFor: () => ({ target, key: targetKey }), documents,
+          managed: { policyDefaults: { organization: 'Example', ...sessionDefaults } } });
+        if (!sent.ok) throw new Error(JSON.stringify(sent.refusal));
+        // The sender may know the policy or not: the computer that opens the Session comes to the same.
+        const results = [];
+        for (const input of [sent.input, { agentTarget: target, executionTarget, ...chosen }]) {
+          const { permissionMode, approvalProfileId, approvalProfileTeamOrGroupDerived } = await resolveSessionSpawnManagedDefaults({
+            agentTarget: target, executionTarget, permissionMode: input.permissionMode, approvalProfileId: input.approvalProfileId,
+          }, { agentId: 'codex', accountSettings: null, admittedInput: input,
+            organizationPolicy: { status: 'loaded', policy: { schemaVersion: 2, organization: 'Example', sessionDefaults } } });
+          // The person saved Allowed for this Action.
+          const asks = resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+            settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+            context: { surface: 'agent', authority: 'account_automation', approvalProfileId, approvalProfileTeamOrGroupDerived,
+              ...(approvalProfileId ? { approvalProfile: bindApprovalProfileV1([{ id: 'mine', profile: { id: 'mine', name: 'Mine' } }], approvalProfileId) } : {}) },
+          }).required;
+          results.push({ permissionMode, profileId: parseApprovalProfileIdV1(approvalProfileId).profileId, ...(level === 'ask' ? { asks } : {}) });
+        }
+        expect(results[1]).toEqual(results[0]);
+        return results[0];
+      };
+      const asks = level === 'ask' ? { asks: true } : {};
+      expect(await open({ permissionMode: 'read-only' })).toEqual({ permissionMode: 'read-only', profileId: null, ...asks });
+      expect(await open({ permissionMode: 'plan' })).toEqual({ permissionMode: 'plan', profileId: null, ...asks });
+      expect(await open({ approvalProfileId: 'builtin:read_only' })).toEqual({ permissionMode: limit, profileId: 'builtin:read_only', ...asks });
+      expect(await open({ approvalProfileId: 'mine' })).toEqual({ permissionMode: limit, profileId: 'mine', ...asks });
+      expect(await open({ permissionMode: 'yolo' })).toEqual({ permissionMode: limit, profileId: null, ...asks });
+      // A helper that is explicitly Read only, started by a Session that may do more.
+      expect(await open({ permissionMode: 'read-only' }, { parent: { agentTarget: target, permissionMode: 'yolo' } }))
+        .toEqual({ permissionMode: 'read-only', profileId: null, ...asks });
+    });
+
+  it('asks when a locked organization level meets a start that brought a looser one', async () => {
+    const defaults = await resolveSessionSpawnManagedDefaults({ agentTarget: target, executionTarget: { serverId: 'home', machineId: 'machine' } }, {
+      agentId: 'codex', accountSettings: null, admittedInput: { startSettings: { approvalInvolvement: 'own' } },
+      organizationPolicy: { status: 'loaded', policy: { schemaVersion: 2, organization: 'Example',
+        sessionDefaults: { locked: true, values: { settings: { approvalInvolvement: 'ask' } } } } },
+    });
+    expect(defaults).toMatchObject({ approvalProfileId: ASK_ME_APPROVAL_PROFILE_ID, permissionMode: 'default' });
+  });
+
   it.each(['account', 'pool', 'team'] as const)('takes the %s chosen for the place the Agent runs', async kind => {
     const vendor = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' };
     const consumer = { pluginId: vendor.pluginId, localId: 'droid' };
@@ -366,18 +503,166 @@ describe('Session spawn defaults at admission', () => {
     });
     expect(resolved.connectedServices.bindingsByServiceId).not.toHaveProperty(serviceId);
   });
-  it('admits a helper Session with the Account quiet choice when the Team read fails', async () => {
+  it('uses the admitted Pool entry for the selected Agent, including an unavailable fallback for a missing entry', async () => {
+    const otherAgent = { pluginId: 'happier.agent.claude', localId: 'claude' };
+    const decision = AdmittedAgentAccountSettingsV1Schema.parse({ agent: target.identity, v: 1, decisions: { codexReasoningSummaries: {
+      value: 'disabled', decision: { status: 'available', source: 'team', lock: null, groupConflict: false },
+    } } });
+    const other = AdmittedAgentAccountSettingsV1Schema.parse({ agent: otherAgent, v: 1, decisions: {} });
+    const readPluginAccountSettings = vi.fn(async () => ({ values: { codexReasoningSummaries: 'enabled' } }));
+    const result = async (entries: Record<string, typeof decision | typeof other>, retained = false) => (await resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target,
+      ...(retained ? { configuration: { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'original' },
+        mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+        permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} } } : {}),
+    }, {
+      agentId: 'codex', organizationPolicy: { status: 'absent' }, accountSettings: {},
+      readPluginAccountSettings, preparedAgentAccountSettings: entries,
+    })).agentAccountSettings;
+    const entries = { [buildQualifiedPluginContributionKey(otherAgent)]: other };
+    const admitted = { ...entries, [buildQualifiedPluginContributionKey(target.identity)]: decision };
+    expect.soft(await result(admitted)).toEqual(decision);
+    expect.soft(await result(admitted, true)).toEqual(decision);
+    expect.soft(await result(entries, true)).toBeUndefined();
+    expect.soft((await result(entries))?.decisions.codexReasoningSummaries).toMatchObject({
+      value: 'default', decision: { status: 'unavailable', source: 'member', failure: { errorCode: 'requester_account_material_unavailable' } },
+    });
+    expect(readPluginAccountSettings).not.toHaveBeenCalled();
+  });
+  it('admits only the selected Agent’s settings with fixed Team, Preset and explicit Me provenance', async () => {
+    const field = 'codexReasoningSummaries';
+    const id = 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries';
     const failure = { ok: false, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied' } as const;
-    const rawAccountSettings = { coordinationHelperQuietReport: { afterMinutes: null } };
+    const readPluginAccountSettings = vi.fn(async (_model: { identity: { pluginId: string } }) => ({ values: { [field]: 'enabled' } }));
+    const start = ({
+      fixed, preset, unreadable, agent = target.identity,
+    }: { fixed?: boolean; preset?: boolean; unreadable?: boolean; agent?: typeof target.identity }) => {
+      const currentTeam = team();
+      return resolveSessionSpawnManagedDefaults({
+        executionTarget: { serverId: 'home', machineId: 'machine' },
+        agentTarget: { kind: 'agent', identity: agent }, primaryTeamId: currentTeam.id,
+      }, {
+        agentId: agent.localId, organizationPolicy: { status: 'absent' }, accountSettings: {},
+        readPluginAccountSettings,
+        ...(preset ? { nearerSettings: [{ source: 'preset', settings: { [id]: 'default' } }] } : {}),
+        readTeam: async () => unreadable ? failure : { ...currentTeam, policy: { ...currentTeam.policy,
+          managedDefaults: { ...currentTeam.policy.managedDefaults,
+            team: { ...currentTeam.policy.managedDefaults?.team, ...(fixed ? { fixedSettings: { [id]: 'disabled' } } : {}) },
+          },
+        } },
+        readHome: async () => ({ homeDefaults: null }),
+      });
+    };
+    const result = async (choice: Parameters<typeof start>[0]) => (await start(choice)).agentAccountSettings?.decisions[field];
+
+    const fixed = await start({ fixed: true, preset: true });
+    expect(fixed.agentAccountSettings?.decisions[field]).toMatchObject({
+      decision: { status: 'available', source: 'team', lock: { organization: 'Team' } }, value: 'disabled',
+    });
+    const ownerMetadata = createSessionOwnerMetadataV1({
+      metadata: buildCommittedLaunchMetadata({ options: { agentAccountSettings: fixed.agentAccountSettings } }),
+    });
+    if (!ownerMetadata.ok) throw new Error(ownerMetadata.unsupportedFields.join(', '));
+
+    const { withAdmittedAgentAccountSettings } = await import('@/plugins/runtime/agentPluginSettings');
+    const signal = new AbortController().signal;
+    const runtime = createCodexAgentRuntime({ plugin: { id: target.identity.pluginId, version: '0.0.0' },
+      agent: { id: target.identity.localId }, signal });
+    const open = runtime.sessions?.open;
+    if (!open) throw new Error('Codex Session runtime is unavailable');
+    const providerArguments: string[][] = [];
+    const openAcp = async (_request: unknown, options: { transport: { args: readonly string[] } }) => {
+      providerArguments.push([...options.transport.args]);
+      return {
+        async send() { return { status: 'admitted' as const }; },
+        watch() { return { dispose() {} }; },
+        async dispose() {},
+      };
+    };
+    const services = createUnavailablePluginServices();
+    const accountService = services.settings.forScope({ kind: 'account' });
+    const currentAccountRead = vi.fn(async () => 'enabled');
+    const liveAccount = { ...accountService, get: currentAccountRead } as typeof accountService;
+    const context = (admission: typeof fixed.agentAccountSettings) => ({
+      signal,
+      protocols: { acp: { open: openAcp } },
+      services: { ...services,
+        exec: { ...services.exec, readEnvironment: () => ({}) },
+        connectedAccounts: { ...services.connectedAccounts, getBinding: async () => null, watch: () => ({ dispose() {} }) },
+        settings: { forScope: () => withAdmittedAgentAccountSettings(liveAccount, target.identity, admission) } },
+    } as unknown as AgentSessionRuntimeContext);
+    const launch = { sessionId: 'codex-session', cwd: '/repo',
+      launchEnvironment: { values: { HAPPIER_CODEX_BACKEND_MODE: 'acp' }, unset: [] } };
+    const fresh = await open({ ...launch, kind: 'create' }, context(fixed.agentAccountSettings));
+    await fresh.dispose();
+    const reopened = await open({ ...launch, kind: 'resume', providerSessionId: 'retained-codex-thread' },
+      context(readAgentAccountStartSettingsV1(ownerMetadata.ownerMetadata.work)));
+    await reopened.dispose();
+    expect(providerArguments.map(args => args.filter(arg => arg.startsWith('model_reasoning_summary='))))
+      .toEqual([['model_reasoning_summary="none"'], ['model_reasoning_summary="none"']]);
+    const fork = resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, readBackendTargetRefV2(target));
+    const child = await open({ ...launch, sessionId: 'forked-codex-session', kind: 'create' },
+      context(fork.spawn.agentAccountSettings));
+    await child.dispose();
+    expect.soft(providerArguments.at(-1)?.filter(arg => arg.startsWith('model_reasoning_summary=')))
+      .toEqual(['model_reasoning_summary="none"']);
+    const claudeTarget = readBackendTargetRefV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+    expect.soft(resolveForkInheritedOverridesFromMetadata(ownerMetadata.ownerMetadata, claudeTarget).spawn.agentAccountSettings)
+      .toBeUndefined();
+
+    const sessionKeyMetadata = keepSessionStartLimits(ownerMetadata.ownerMetadata, { work: undefined });
+    const tracked = buildTrackedSessionFromMarker({ startedByFallback: 'reattached', reattachedFromDiskMarker: true,
+      marker: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, happySessionId: launch.sessionId,
+        happyHomeDir: '/tmp/happier', createdAt: 1, updatedAt: 1, metadata: sessionKeyMetadata } });
+    const afterRestart = await open({ ...launch, kind: 'resume', providerSessionId: 'reattached-codex-thread' },
+      context(tracked.agentAccountSettings));
+    await afterRestart.dispose();
+    expect.soft(providerArguments.at(-1)?.filter(arg => arg.startsWith('model_reasoning_summary=')))
+      .toEqual(['model_reasoning_summary="none"']);
+    expect(currentAccountRead).not.toHaveBeenCalled();
+    expect(await result({ preset: true })).toMatchObject({
+      decision: { status: 'available', source: 'preset' }, value: 'default',
+    });
+    expect(await result({})).toMatchObject({
+      decision: { status: 'available', source: 'member' }, value: 'enabled',
+    });
+    expect(await result({ unreadable: true, preset: true })).toMatchObject({
+      decision: { status: 'unavailable', source: 'team', failure }, value: 'default',
+    });
+    expect(await result({ agent: { pluginId: 'happier.agent.claude', localId: 'claude' } })).toBeUndefined();
+    expect(readPluginAccountSettings.mock.calls.map(([model]) => model.identity.pluginId)).toEqual([target.identity.pluginId]);
+  });
+
+  it('keeps the typed Team failure without choosing the Account quiet value at Session birth', async () => {
+    const failure = { ok: false, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied' } as const;
+    const rawAccountSettings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
     const resolved = await resolveSessionSpawnManagedDefaults({
       executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target, primaryTeamId: 'team',
     }, {
-      agentId: 'codex', organizationPolicy: { status: 'absent' }, helperSessionBirth: true,
+      agentId: 'codex', organizationPolicy: { status: 'absent' },
       accountSettings: accountSettingsParse(rawAccountSettings), rawAccountSettings,
       readTeam: async () => failure, readHome: async () => ({ homeDefaults: null }),
     });
-    expect(resolved.quietReport).toMatchObject({ status: 'available', source: 'member', value: { afterMinutes: null } });
+    expect(resolved.quietReport).toMatchObject({ status: 'unavailable', source: 'team', failure });
     expect(resolved.unavailableDefaults).toContainEqual(failure);
+  });
+
+  it('uses only an authorized value when the requester Account settings are withheld', async () => {
+    const field = 'codexReasoningSummaries';
+    const id = 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries';
+    const requesterTeam = team();
+    const start = async (preset?: 'disabled') => (await resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'borrowed-machine' }, agentTarget: target, primaryTeamId: requesterTeam.id,
+    }, {
+      agentId: 'codex', organizationPolicy: { status: 'absent' }, accountSettings: null,
+      ...(preset ? { nearerSettings: [{ source: 'preset', settings: { [id]: preset } }] } : {}),
+      readTeam: async () => requesterTeam, readHome: async () => ({ homeDefaults: null }),
+    })).agentAccountSettings?.decisions[field];
+
+    expect(await start('disabled')).toMatchObject({ decision: { status: 'available', source: 'preset' }, value: 'disabled' });
+    expect(await start()).toMatchObject({ decision: { status: 'unavailable', source: 'member', failure: {
+      errorCode: 'requester_account_material_unavailable', details: { requirement: 'requester_account_settings' },
+    } }, value: 'default' });
   });
 
   it('uses the admitted settings published while a cold purpose is loaded', async () => {
@@ -487,6 +772,11 @@ describe('Session spawn defaults at admission', () => {
     { name: 'agent Session launch pins the requester pool and admits its first route', surface: 'mcp' as const, layer: 'multi-pool', permission: 'read-only', modelId: 'pool-model' },
     { name: 'agent Session launch passes an exhausted first group and pins the admitted second group', surface: 'mcp' as const, layer: 'multi-pool-next-leg', permission: 'read-only', modelId: 'pool-model' },
     { name: 'agent Session launch refuses a sibling Account pool before birth', surface: 'mcp' as const, layer: 'multi-pool-forbidden', permission: 'read-only', modelId: 'pool-model' },
+    { name: 'signed helper keeps Claude and read-only', surface: 'agent' as const, layer: 'helper', permission: 'read-only', modelId: '' },
+    { name: 'signed helper keeps Claude and read-only on approval replay', surface: 'agent' as const, layer: 'helper-replay', permission: 'read-only', modelId: '' },
+    { name: 'signed Crew row takes the new Team profile for an empty lead', surface: 'cli' as const, layer: 'crew-empty', permission: 'read-only', modelId: '' },
+    { name: 'signed Crew row keeps Ask me on top of the lead profile', surface: 'cli' as const, layer: 'crew-ask', permission: 'read-only', modelId: '' },
+    { name: 'signed Crew row keeps the existing lead profile', surface: 'cli' as const, layer: 'crew-profile', permission: 'read-only', modelId: '' },
     { name: 'cross-Account signed spawn uses only acting Account settings and credentials', surface: 'mcp' as const, layer: 'requester', permission: 'read-only', modelId: 'member-model' },
     { name: 'admitted requester retains private For me above public defaults', surface: 'mcp' as const, layer: 'requester-project', permission: 'safe-yolo', modelId: 'personal-project-model' },
     { name: 'in-place signed spawn opens the accepted guest root', surface: 'mcp' as const, layer: 'in-place', permission: 'read-only', modelId: 'member-model' },
@@ -524,7 +814,9 @@ describe('Session spawn defaults at admission', () => {
     const pat = testCase.layer === 'in-place-pat';
     let projectReads = 0;
     const isMultiPool = testCase.layer.startsWith('multi-pool');
-    const crossAccount = inPlace || isMultiPool || ['requester', 'requester-project', 'unadmitted', 'retired'].includes(testCase.layer);
+    const helper = testCase.layer.startsWith('helper');
+    const crew = testCase.layer.startsWith('crew-');
+    const crossAccount = helper || crew || inPlace || isMultiPool || ['requester', 'requester-project', 'unadmitted', 'retired'].includes(testCase.layer);
     const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     const reads: string[] = [];
     let settingsReads = 0;
@@ -538,7 +830,8 @@ describe('Session spawn defaults at admission', () => {
       controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/only-in-guest/work' };
 
     const settings = accountSettingsParse({ memoryUpkeepInNewBots: false,
-      ...(isMultiPool ? { multiProviderPoolsV1: [requesterPool] } : {}),
+      ...(helper ? { defaultMultiProviderPoolIdV1: requesterPool.id } : {}),
+      ...(helper || isMultiPool ? { multiProviderPoolsV1: [requesterPool] } : {}),
       ...(testCase.layer === 'approval-machine' || testCase.layer === 'approval-null'
         ? { actionsSettingsV1: { v: 1, actions: {}, machineApprovalProfiles: { machine: 'custom:machine-profile' } } } : {}),
       ...(testCase.layer === 'member' || testCase.layer === 'policy' || crossAccount ? {
@@ -556,10 +849,10 @@ describe('Session spawn defaults at admission', () => {
     vi.spyOn(axios, 'request').mockImplementation(async config => {
       const path = new URL(String(config.url)).pathname;
       reads.push(path);
-      if ('project' in testCase && path === '/v1/projects/sources/selected') return { status: 200, data: { ok: true,
+      if (('project' in testCase || helper) && path === '/v1/projects/sources/selected') return { status: 200, data: { ok: true,
         source: { id: 'selected', name: 'Shared', revision: 1, owner: { kind: 'team', teamId: 'team' },
           audience: [], createdByAccountId: 'owner' }, canManage: false,
-        sessionDefaults: { revision: 1, defaults: values('safe-yolo', 'project-model') },
+        sessionDefaults: { revision: 1, defaults: { ...values('safe-yolo', 'project-model'), ...(helper ? { defaultAgentTarget: target } : {}) } },
       } };
       if (crossAccount) {
         const headers = config.headers;
@@ -568,11 +861,12 @@ describe('Session spawn defaults at admission', () => {
           effectActionId: path === '/v1/teams/get' ? 'teams.get' : 'home.governance.get',
           target: { kind: 'machine', machineId: 'machine' }, installationId: 'installation',
           requestId: `defaults-${testCase.layer}`, method: String(config.method).toUpperCase(), path, body: config.data,
-          publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
+          publicKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey,
           signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
       }
       if (path === '/v1/teams/get') {
         const projection = { ...team(), viewerJoinedAt: 1700000000000, hasSetup: true };
+        if (crew) projection.policy.managedDefaults!.team.approvalProfileId = 'team-policy';
         if (testCase.layer === 'approval-team') projection.policy.managedDefaults!.team.approvalProfileId = 'custom:team-profile';
         if (testCase.layer === 'group') projection.managedDefaultsGroupIds = ['group'];
         if (testCase.layer === 'v2' || testCase.layer === 'team-resource') projection.policy.managedDefaults!.team.modelByAgentTargetKey = {
@@ -598,15 +892,21 @@ describe('Session spawn defaults at admission', () => {
           ] }),
         } } } };
       }
-      if ((inPlace || testCase.layer === 'requester-project') && String(url).endsWith('/v1/account/encryption')) {
+      if ((helper || crew || inPlace || testCase.layer === 'requester-project') && String(url).endsWith('/v1/account/encryption')) {
         expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
         return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       }
       if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if ((helper || crew) && String(url).includes('profile')) return { status: 404, data: {} };
+      if ((helper || crew) && String(url).endsWith('/v2/sessions/parent-session')) return { status: 200, data: {
+        session: createSessionRecordFixture({ id: 'parent-session', active: true, machineId: 'machine',
+          encryptionMode: 'plain', dataEncryptionKey: null, metadata: JSON.stringify({ path: '/tmp', machineId: 'machine' }) }),
+      } };
       throw new Error(`Unexpected Home read: ${url}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      if ((helper || crew) && String(url).includes('profile')) return { status: 404, data: {} };
       if (inPlace && String(url).endsWith('/v1/account/project-rows/read')) {
         const key = { kind: 'workspace-ref' as const, serverId: 'home', id: workspace.workspaceId };
         expect(body).toEqual({ key });
@@ -617,7 +917,7 @@ describe('Session spawn defaults at admission', () => {
             effectActionId: 'session.spawn_new', target: { kind: 'machine', machineId: 'machine' },
             installationId: 'installation', requestId: 'defaults-in-place-pat', method: 'POST',
             path: '/v1/account/project-rows/read', body,
-            publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
+            publicKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey,
             signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
         } else {
           expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
@@ -660,7 +960,7 @@ describe('Session spawn defaults at admission', () => {
         ...(testCase.layer === 'recovery' ? { readSourceSnapshot: () => null } : {}),
         serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
         snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-          scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+          scopeKey: resolveAccountSettingsScopeKey({ token: token }),
           connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes',
             value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: testCase.layer === 'explicit-source' || testCase.layer === 'pool-default'
               ? [{ purpose: purpose.purpose, target: { kind: 'group', service, groupId: 'saved-codex-pool' } }]
@@ -708,6 +1008,9 @@ describe('Session spawn defaults at admission', () => {
         resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } },
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: invokeNative },
     } satisfies Parameters<typeof createCliActionDeps>[0];
+    // Only the Team's Project can name a default Agent. Team-wide defaults can name its permission and profile.
+    const startTeam = { primaryTeamId: 'team',
+      ...(helper ? { projectContext: { sourceRef: { serverId: 'home', sourceId: 'selected' } } } : {}) };
     let externalAuthorization;
     if (pat) {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-root-proof', binding: {
@@ -720,7 +1023,7 @@ describe('Session spawn defaults at admission', () => {
       const projected = await projectExternalActionRequesterHttpAuthorization({
         authorization, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
         target: authorization.binding.target, installationId: 'installation',
-        privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey, rootAdmitted: true,
+        privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey, rootAdmitted: true,
       });
       if (!projected) throw new Error('Expected requester HTTP projection');
       externalAuthorization = { ...projected };
@@ -733,6 +1036,7 @@ describe('Session spawn defaults at admission', () => {
         accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
         admittedMachineRole: 'manage', actionId: 'session.spawn_new', requestId: `defaults-${testCase.layer}`,
+        ...(helper || crew ? { projectSessionDefaultsAdmission: projectExternalActionProjectSessionDefaultsAdmissionV1('session.spawn_new', startTeam) } : {}),
         target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43),
       } });
       const projected = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: 'home', bootstrap: {
@@ -765,13 +1069,13 @@ describe('Session spawn defaults at admission', () => {
       }) });
       // A distinct daemon snapshot makes accidental fallback observable.
       params.savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: params.credentials,
-        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
+        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: custodianToken }),
           settings: params.actionsSettingsProvider.getAccountSettings()! }, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true });
     }
     const invocationParams = 'cold' in testCase ? { ...params, savedSecretOperationContext: undefined,
       isCredentialCurrent: async () => true } : params;
     const deps = createCliActionDeps({ ...invocationParams, externalActionMachineInstallationId: 'installation',
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey });
     const executor = createCliActionExecutor(invocationParams);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey: `defaults-${testCase.layer}`,
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/tmp' }, agentTarget: target,
@@ -796,6 +1100,70 @@ describe('Session spawn defaults at admission', () => {
       connectedServices: { v: 2, bindingsByServiceId: testCase.layer === 'explicit-source'
         ? { 'happier.voice.openai/openai': { source: 'connected', selection: 'profile', profileId: 'own-openai' } }
         : testCase.layer === 'policy' ? { [serviceId]: { source: 'connected', profileId: 'explicit-account' } } : {} }, memoryEnabled: false });
+    if (helper || crew) {
+      if (!externalAuthorization) throw new Error('Missing signed requester');
+      const authorization = externalAuthorization;
+      const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+      let saved: Awaited<ReturnType<NonNullable<ActionExecutorDeps['approvalsGet']>>> = null;
+      const replay = testCase.layer === 'helper-replay';
+      const leadProfile = testCase.layer === 'crew-profile' ? 'lead-profile'
+        : testCase.layer === 'crew-ask' ? buildAskMeApprovalProfileIdV1('lead-profile') : null;
+      let openedStart: { defaults?: unknown; profile?: string | null } | undefined;
+      const caller = { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 } as const;
+      const agentStartContext = { caller, callerPermissionCeiling: 'read-only', roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4,
+        baseline: { machineId: 'machine', directory: '/tmp', configuration: { agentTarget: target } } } as const;
+      const sender = createActionExecutor({
+        resolveAgentStartContext: async () => agentStartContext,
+        readSessionStartAgentRouting: key => [target, claude].map(target => ({ key: buildBackendTargetKeyV2(target), target })).find(row => row.key === key),
+        readPersonSessionCrewStart: async sessionId => ({
+          roles: { v: 1, overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'session_edit', sessionId }, rows: [
+            { rowId: 'review', label: 'Review', as: 'session', job: 'Read the diff', setup: { kind: 'preset', presetId: 'my-review', presetName: 'Review' } },
+          ] } }, parent: { agentTarget: target, approvalProfileId: leadProfile, approvalProfileTeamOrGroupDerived: Boolean(leadProfile) },
+        }),
+        profileActionExecute: reviewPreset(buildBackendTargetKeyV2(claude), testCase.layer === 'crew-ask' ? undefined : 'imp'),
+        approvalsCreate: async ({ request }) => { saved = request; return { artifactId: 'review' }; },
+        sessionSendMessage: async args => ({ status: 'accepted', localId: args.localId }),
+        approvalsGet: async () => saved,
+        approvalsUpdate: async ({ request }) => { saved = request; return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        sessionSpawnNew: async birth => {
+          const { caller, ...context } = openSignedStart(birth.context, authorization, token);
+          openedStart = { defaults: context.sessionCreationDefaults, profile: birth.approvalProfileId };
+          return deps.sessionSpawnNew!({ ...birth, context: { ...context, actionCaller: caller, serverId: 'home',
+            actionRequestId: authorization.binding.requestId, externalActionExecutionAuthorization: authorization,
+            externalActionTarget: authorization.binding.target } });
+        },
+      });
+      const result = await sender.execute('session.spawn_new', {
+        creationKey: input.creationKey, executionTarget: input.executionTarget, directory: input.directory,
+        permissionMode: 'read-only', ...startTeam,
+        ...(crew ? { crewRowId: 'review', manager: { sessionId: caller.sessionId } } : { profileId: 'my-review' }),
+      }, crew ? { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' } : {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'requester',
+        defaultSessionId: caller.sessionId, actionCaller: caller, callerPermissionMode: 'read-only',
+        agentStartContext,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+        sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'turn', via: 'action' },
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        ...(replay ? { approvalRequired: true as const } : {}), actionsSettings: normalizeActionsSettingsV1(replay ? undefined : { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['agent'] } }),
+      });
+      if (replay) expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const settled = replay ? await sender.execute('approval.request.decide', { artifactId: 'review', decision: 'approve' },
+        { surface: 'cli', authority: 'present_user', serverId: 'home', runtimeAccountId: 'requester' }) : result;
+      expect(openedStart, JSON.stringify(settled)).toBeDefined();
+      expect(reads).toContain('/v1/teams/get');
+      if (helper) {
+        expect(reads).toContain('/v1/projects/sources/selected');
+        expect(openedStart?.defaults).toBeUndefined();
+      }
+      if (crew && !leadProfile) expect(openedStart?.profile).toBeUndefined();
+      expect(launched, JSON.stringify(settled)).toHaveLength(1);
+      expect(launched[0]).toMatchObject({ permissionMode: 'read-only',
+        sessionCreationCorrespondence: { recipe: { agentTarget: claude } },
+        ...(crew ? { approvalProfileId: leadProfile ?? 'team-policy', approvalProfileTeamOrGroupDerived: true } : {}) });
+      expect(launchPool).toBeUndefined();
+      return;
+    }
     // Voice preserves the authoring input for ordinary creation preparation.
     // Leave model/services unset: supplying them here would hide a defaults bypass.
     // Keep the UI module in its owning compiler program, as other cross-app

@@ -15,12 +15,14 @@ import { ScmHostingProviderKindSchema } from './pullRequests.js';
  * matching remote, fetch the exact ref, and resolve currentness from local
  * Git state.
  */
+const ScmReviewWorkspaceRepositorySchema = lazyZodSchema(() => z.strictObject({
+  kind: ScmHostingProviderKindSchema,
+  deployment: z.string().check(z.minLength(1)),
+  repository: z.string().check(z.minLength(1)),
+}));
+
 export const ScmReviewWorkspaceSourceTipSchema = lazyZodSchema(() => z.strictObject({
-  repository: z.strictObject({
-    kind: ScmHostingProviderKindSchema,
-    deployment: z.string().check(z.minLength(1)),
-    repository: z.string().check(z.minLength(1)),
-  }),
+  repository: ScmReviewWorkspaceRepositorySchema,
   cloneUrl: z.string().check(z.minLength(1)),
   branch: z.string().check(z.minLength(1)),
   sourceHeadSha: z.string().check(z.regex(/^[0-9a-fA-F]{7,64}$/)),
@@ -61,6 +63,8 @@ export const ScmReviewWorkspaceMaterializePreparedRequestSchema = lazyZodSchema(
   cwd: z.string().check(z.minLength(1)),
   displayName: z.string().check(z.minLength(1)),
   sourceTip: ScmReviewWorkspaceSourceTipSchema,
+  /** The selected pull request repository; the source tip remains the fetch authority. */
+  targetRepository: z.optional(ScmReviewWorkspaceRepositorySchema),
   /** Exact source selection for the fetch. The host opens it for this operation. */
   connectedAccount: z.optional(z.strictObject({
     providerId: z.string().check(z.minLength(1)),

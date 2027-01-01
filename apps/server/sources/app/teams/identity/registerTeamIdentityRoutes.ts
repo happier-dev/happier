@@ -5,6 +5,7 @@ import * as home from "@happier-dev/protocol/home";
 import { z } from "zod/mini";
 import type { FastifyReply } from "fastify";
 
+import { desktopCallbackSchemeQueryField } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
 import type { Fastify } from "@/app/api/types";
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
@@ -254,11 +255,13 @@ export function registerScopedIdentityRoutes(
         preHandler: app.authenticate,
         schema: {
             body: schemas.testStartInput,
+            querystring: z.object({ desktopCallbackScheme: desktopCallbackSchemeQueryField }),
             response: { 200: TeamIdentityConnectionTestStartResultV1Schema, ...ErrorResponses },
         },
     }, async (request, reply) => {
         const result = await startTeamIdentityConnectionTestForActor({
             ...request.body,
+            desktopCallbackScheme: request.query.desktopCallbackScheme,
             actorAccountId: request.userId,
             ...readTeamOperationAuthenticationFromRequest(request, await readRequestHomeEnv(request)),
         });

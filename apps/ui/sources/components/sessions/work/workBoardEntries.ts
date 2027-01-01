@@ -4,7 +4,7 @@ import { pieceColumn } from '@/components/work/status/workStatusBuckets';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 import { readWorkItemGroupInput } from './workBoardProjection';
-import { selectWorkPieces, type WorkPiece, type WorkPieceFilter } from './workPieces';
+import { selectWorkPieces, WORK_OVERVIEW_MIN, type WorkPiece, type WorkPieceFilter } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 
 /** A card is a piece with everybody on it (the one at work first), or work that belongs to no piece. */
@@ -14,12 +14,17 @@ export type WorkBoardEntry = Readonly<{ key: string; group: PieceGroup }>
 const EMPTY_BOARD: readonly WorkBoardEntry[] = Object.freeze([]);
 
 export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, WorkItem> {
-    return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands]
+    return new Map([projection.sessions, projection.workflows, projection.backgroundRuns, projection.agents, projection.projectCommands, projection.pieceWorkers ?? []]
         .flatMap(section => section.map(item => [item.key, item] as const)));
 }
 
+/** From a few on, the picture of the whole job stands over its Board. */
+export const hasWorkOverview = ({ pieces }: WorkProjection, agents: readonly WorkBoardEntry[]) => (pieces.length > 0 ? pieces : agents).length >= WORK_OVERVIEW_MIN;
+
 /** What is over isn't chosen; a piece that needs you is answered. */
-export function canChooseWork(entry: Readonly<{ group: PieceGroup; item?: WorkItem }>): boolean {
+export function canChooseWork(entry: Readonly<{ group: PieceGroup; item?: WorkItem; canChoose?: boolean; piece?: WorkPiece }>): boolean {
+    const own = entry.canChoose ?? entry.piece?.canChoose;
+    if (own !== undefined) return own;
     const column = pieceColumn(entry.group);
     return column === 'working' || column === 'waiting' || column === 'ready_for_review' || (entry.item !== undefined && column === 'needs_you');
 }

@@ -3,10 +3,10 @@ import { useEffect, useState } from 'react';
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
-import { designImprovementFontSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
+import { designImprovementMediaSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
@@ -137,7 +137,7 @@ export type DesignImprovementPreviewFailure =
 
 /** `words`: the host's words for a failed round's code, once read; a bare code is never shown. */
 export function designImprovementVariant(view: DesignImprovementView, round: DesignImprovementRound,
-    words: ReadonlyMap<string, string>, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement'],
+    words: ReadonlyMap<string, string>, showReview: boolean, preview?: DesignPanelPreview, refinement?: DesignPanelVariant['refinement'],
     previewFailure?: DesignImprovementPreviewFailure): DesignPanelVariant {
     const base = { id: String(round.round), index: round.round + 1, title: roundTitle(round.round), frameId: view.improve.frameId };
     // A saved round's notes are its published comments; a rejected round published nothing, so its notes are the review's own.
@@ -146,11 +146,14 @@ export function designImprovementVariant(view: DesignImprovementView, round: Des
         ? round.review?.notes.slice(round.publicationFailure?.firstNote ?? round.publishedNoteCount ?? 0)
         : round.status === 'rejected' ? round.review.notes : undefined;
     const notes = [...published, ...(retainedNotes?.map((note, at) => ({ id: `retained-${at}`, ...note })) ?? [])];
-    const review = 'review' in round && round.review ? {
+    const review = showReview && 'review' in round && round.review ? {
         review: { basis: round.review.basis, verdict: round.review.reason, notes },
     } : {};
     switch (round.status) {
-        case 'running': return { ...base, status: 'building' };
+        case 'running': {
+            const error = round.reason && (readableDesignMessage(round.reason.message) ?? words.get(round.reason.code));
+            return { ...base, status: 'building', ...(error ? { error } : {}) };
+        }
         case 'failed': {
             const error = readableDesignMessage(round.reason.message) ?? words.get(round.reason.code);
             return { ...base, status: 'failed', ...(round.reviewFailed ? { reviewFailed: true as const } : {}), ...(error ? { error } : {}) };
@@ -172,7 +175,7 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
     engines: Readonly<{ improve?: string; judge?: string }>, words: ReadonlyMap<string, string>, onStop?: () => void): DesignPanelRounds {
     const max = view.improve.rounds;
     const drawn = view.rounds.filter(({ round, status }) => round > 0 && status !== 'running').length;
-    const running = view.rounds.find(({ status }) => status === 'running');
+    const running = view.rounds.find(round => round.status === 'running');
     const failed = view.rounds.find(round => round.status === 'failed');
     const publication = view.rounds.find(round => round.status === 'saved' && round.publicationFailure);
     const reason = publication?.status === 'saved' ? publication.publicationFailure?.reason : view.failure;
@@ -182,10 +185,10 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
         ? sayCount(max, ['plugins.design.ui.upTo1RoundWith', 'up to 1 round with {engine}'], ['plugins.design.ui.upToRoundsWith', 'up to {count} rounds with {engine}'], { engine: engines.improve })
         : sayCount(max, ['plugins.design.ui.upTo1Round', 'up to 1 round'], ['plugins.design.ui.upToRounds', 'up to {count} rounds']);
     const started = { text: say('plugins.design.ui.youStartedKeepImproving', 'You started Keep improving'), detail: `${name} · ${engines.judge ? say('plugins.design.ui.reviewedBy', '{plan}, reviewed by {judge}', { plan: upTo, judge: engines.judge }) : upTo}` };
-    // A failed round ends the loop, also while its Run still waits for attention and has no terminal state.
+    // A definite round failure ends the loop even while its Run waits for attention.
     if (!view.ended && !reason && !(failed && !running)) {
         const round = view.lastStartedRound;
-        return { name, started, onStop, ...(onStop && round > 0 ? { running: {
+        return { name, started, onStop, ...(onStop && round > 0 && !running?.reason ? { running: {
             text: engines.improve ? say('plugins.design.ui.roundOfImprovingWith', 'Round {round} of {max} · Improving with {engine}…', { round, max, engine: engines.improve })
                 : say('plugins.design.ui.roundOfImproving', 'Round {round} of {max} · Improving…', { round, max }), onStop,
         } } : {}) };
@@ -210,7 +213,7 @@ export function designImprovementRounds(view: DesignImprovementView, name: strin
 export function useDesignRoundFailureWords(view: DesignImprovementView | undefined, presentFailure: PresentDesignFailure | undefined,
     signal: AbortSignal) {
     const [words, setWords] = useState<ReadonlyMap<string, string>>(new Map());
-    const reasons = [view?.failure, ...(view?.rounds.map(round => round.status === 'failed' ? round.reason
+    const reasons = [view?.failure, ...(view?.rounds.map(round => round.status === 'failed' || round.status === 'running' ? round.reason
         : round.status === 'saved' ? round.publicationFailure?.reason : undefined) ?? [])];
     const unworded = [...new Set(reasons.flatMap(reason => reason && !readableDesignMessage(reason.message)
         && !words.has(reason.code) ? [reason.code] : []))].join('\n');
@@ -234,7 +237,7 @@ export async function saveDesignImprovementRound(executeAction: Execute, improve
     const result = await executeAction(DESIGN_ACTION_IDS.frame, {
         ref: improve.ref, expectedRevision: basis, frame: unsaved,
         title: round.draft.nodes[improve.frameId]?.title ?? name,
-        ...designImprovementFontSource(round.draft, improve.frameId, { ref: improve.ref, revision: round.baseRevision }),
+        ...designImprovementMediaSource(round.draft, improve.frameId, { ref: improve.ref, revision: round.baseRevision }),
     } as unknown as JsonValue, { signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveSavingThisRoundTo', 'Approve saving this round to use it.'));
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);

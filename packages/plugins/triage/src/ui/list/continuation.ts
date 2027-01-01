@@ -1,6 +1,10 @@
 import { isTriageSourceSortFallbackV1 } from '@happier-dev/triage-protocol/v1';
 
-import type { TriageListWindowV1 } from '../../projection/listWindow.js';
+import type { SurfaceFilterSelectionV1, TriageListWindowV1, TriageListLensV1 } from '../../projection/listWindow.js';
+import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASKS_FOLDED_SUFFIX_REASON_V1 } from '../../internalTasks/source.js';
+import { readTriageLensNarrowingV1 } from '../state/narrowing.js';
 import type { TriageListLoadMoreV1 } from '../../projection/listWindowStore.js';
 import type { TriageTextResolverV1 } from '../shell/windowState.js';
 
@@ -31,6 +35,24 @@ import type { TriageTextResolverV1 } from '../shell/windowState.js';
 /** Which section's limit the row is closing. They page different things. */
 export type TriageListContinuationSectionV1 = 'entries' | 'pins';
 
+/** Whether the source's remaining page is only folded Task pieces for this un-narrowed view. */
+export function shouldSuppressTriageTaskFoldContinuationV1(input: Readonly<{
+  window: Pick<TriageListWindowV1, 'lanes'> | undefined;
+  lens: Pick<TriageListLensV1, 'query' | 'filters' | 'sort'>;
+  audience: SurfaceFilterSelectionV1['tasks'];
+}>): boolean {
+  if (input.window === undefined || input.lens.sort !== undefined) return false;
+  // This view asks for each Task's own Session, so a job outside it doesn't speak for its Tasks.
+  if (input.audience === 'agents') return false;
+  const narrowing = readTriageLensNarrowingV1({ query: input.lens.query, filters: input.lens.filters });
+  if (narrowing.search || narrowing.facets) return false;
+  if (input.window.lanes.some(lane => lane.health.kind === 'failed' || lane.health.kind === 'unavailable')) return false;
+  const taskLanes = input.window.lanes.filter(lane => sameTriageSourceIdentity(lane.source, INTERNAL_TASK_SOURCE_V1));
+  return taskLanes.length > 0
+    && taskLanes.every(lane => lane.health.kind === 'partial' && lane.health.reason === INTERNAL_TASKS_FOLDED_SUFFIX_REASON_V1)
+    && input.window.lanes.every(lane => sameTriageSourceIdentity(lane.source, INTERNAL_TASK_SOURCE_V1) || lane.exhausted);
+}
+
 export type TriageListContinuationCopyV1 = Readonly<{
   title: string;
   description: string;
@@ -56,8 +78,12 @@ export function planTriageListContinuationV1(input: Readonly<{
    */
   state: TriageListLoadMoreV1 | undefined;
   text: TriageTextResolverV1;
+  /** Hide an available continuation when the source proved only folded pieces remain. */
+  suppressAvailable?: boolean;
 }>): TriageListContinuationCopyV1 {
-  const { section, state, text } = input;
+  const { section, text } = input;
+  const state = input.suppressAvailable && input.state?.kind === 'available'
+    ? { kind: 'exhausted' as const } : input.state;
   const pins = section === 'pins';
 
   if (state?.kind === 'failed') {
@@ -137,6 +163,8 @@ export function readTriageWindowStatementV1(input: Readonly<{
   /** The source's own name ("GitHub"), from its mounted descriptor: a connection is said by it, not by its login. */
   readSourceName?: (source: Readonly<{ pluginId: string; localId: string }>) => string | undefined;
   entries: TriageListContinuationCopyV1;
+  /** Suppress the may-have-more arm when the source proved only folded pieces remain in this view. */
+  noVisibleEntries?: boolean;
   /** The pins' own continuation copy, while there are more pins or reading them failed; otherwise `null`. */
   pins?: TriageListContinuationCopyV1 | null;
   /** The first read has not settled, including when some rows have arrived. */
@@ -158,6 +186,8 @@ export function readTriageWindowStatementV1(input: Readonly<{
       const saidByPage = input.entries.actionLabel === undefined && window.lanes.some((lane) =>
         lane.health.kind === 'failed' || lane.health.kind === 'unavailable');
       if (!saidByPage) parts.push(input.entries.title);
+    } else if (input.noVisibleEntries === true) {
+      parts.push(text('plugins.triage.surface.window.complete', 'complete'));
     } else if (window.coverage === 'complete') {
       parts.push(text('plugins.triage.surface.window.complete', 'complete'));
     } else {

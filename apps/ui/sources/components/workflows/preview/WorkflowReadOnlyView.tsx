@@ -163,7 +163,7 @@ export function WorkflowReadOnlyView(props: Readonly<{ definition: WorkflowDefin
     const [chosenMode, setMode] = React.useState<ViewMode | null>(null);
     const mode = chosenMode ?? (compact ? 'list' : 'map');
     const { steps, details } = React.useMemo(() => projectWorkflowPreview(definition), [definition]);
-    const nodes = React.useMemo(() => projectWorkflowFlow(definition).nodes, [definition]);
+    const map = React.useMemo(() => projectWorkflowFlow(definition), [definition]);
     const [selected, setSelected] = React.useState<string | null>(steps[0] ?? null);
     const index = selected === null ? -1 : steps.indexOf(selected);
     const view = React.useRef<HTMLDivElement>(null);
@@ -198,7 +198,7 @@ export function WorkflowReadOnlyView(props: Readonly<{ definition: WorkflowDefin
             <div className="wfv-stage">
                 {mode === 'sentence'
                     ? <><Sentence definition={definition} selected={selected} onSelect={select} />{compact ? inspector(false) : null}</>
-                    : <ReadOnlyWorkflowMap nodes={nodes} root={root} layout={mode} selectedNodeId={selected}
+                    : <ReadOnlyWorkflowMap map={map} root={root} layout={mode} selectedNodeId={selected}
                         onOpen={node => select(node.editTarget?.blockId ?? node.blockId)}
                         renderLeading={node => {
                             const step = numbered(node);

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
@@ -15,7 +17,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { ExternalActionExecutionAuthorizationVerifyRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationVerifyRequestV1Schema,
+    ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { captureDocPassageV1, locateDocPassageV1, selectCurrentDocEditProposalsV1, selectDocPassageThreadAnchorMessageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
@@ -23,8 +26,10 @@ import { DocEditProposeResolvedInputV1Schema } from '@happier-dev/protocol/artif
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { DiscussionReadResultV1Schema, DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgentPublicationV1, signDiscussionAttachmentAgentUploadV1,
-    verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgentPublicationV1,
+    discussionAttachmentAgentSigningPayloadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { deriveMachineInstallationMlDsa65PublicKey, signMachineInstallationMessage, signMachineInstallationStatement,
+    verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, accountSettingsParse, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
@@ -40,7 +45,6 @@ import { createTestMetadata } from '../../../../../../cli/src/testkit/backends/s
 import type { AgentInvocationTurnAdmissionWitness } from '../../../../../../cli/src/plugins/runtime/invocation/services/types';
 import { createMachineDataEncryptionKeyV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -54,6 +58,12 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { registerAuthPingRoute } from '../auth/registerAuthPingRoute';
+import { registerAccountSignInRoutes } from '../auth/registerAccountSignInRoutes';
+import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { makeOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 import { automationRoutes } from '../automations/automationRoutes';
 import { registerDiscussionRoutes } from '../discussions/registerDiscussionRoutes';
@@ -71,6 +81,8 @@ import { admitInstalledDiscussionPublisherInTx } from '@/app/discussions/install
 import { inviteDiscussionParticipant, removeDiscussionParticipant, setDiscussionParticipantPolicy } from '@/app/discussions/accessService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionInputReplyProgressInTx } from '@/app/session/messages/sessionMessageReply';
+import { DiscussionMachinePublicationV2Schema } from '@happier-dev/protocol/discussions/api';
+import { observeDiscussionFollowSourcesInTx } from '@/app/session/follow/discussionFollowSource';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -86,7 +98,7 @@ import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/sessi
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { prepareExternalActionRequesterAccountAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
-import { readOrCreateInstallationIdentity } from '../../../../../../cli/src/daemon/identity/store';
+import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '../../../../../../cli/src/daemon/identity/store';
 import { createApprovedDiscussionAgentPublisher } from '../../../../../../cli/src/discussions/approvedDiscussionAgentPublisher';
 import { ApiMachineClient } from '../../../../../../cli/src/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
@@ -108,6 +120,9 @@ import { createCurrentMachineExecutionOriginContextResolver } from '../../../../
 import { createServerUrlServerFeaturesSnapshotStore } from '../../../../../../cli/src/features/serverFeaturesSnapshotStore';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 
+import { createDiscussionReplyReturnPublisher } from '../../../../../../cli/src/discussions/discussionReplyReturnPublisher';
+import { settleDiscussionReplyReturnPublication } from '../../../../../../cli/src/session/services/sessionMessageReply';
+
 const document = (text: string) => ({ t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text }] } });
 
 describe.skipIf(process.platform !== 'linux')('signed private Discussion draft after person Stop', () => {
@@ -119,12 +134,19 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' } }); }, 300_000);
     afterAll(async () => { resetInMemoryAccountSettingsContextForTests(); await database?.close(); });
 
-    it.each(['none', 'attachment-local', 'attachment-signed', 'attachment-signed-post', 'attachment-e2ee-mcp-post-terminal-daemon', 'attachment-source-mismatch', 'doc-edit-proposal', 'policy-withdrawn', 'session-access', 'participant', 'account-credential', 'home-unavailable', 'wrong-machine',
+    it.each(['none', 'foreign-machine', 'foreign-machine-access-withdrawn',
+        'foreign-machine-without-decision', 'foreign-machine-other-session', 'foreign-machine-other-discussion', 'attachment-local', 'attachment-signed', 'attachment-signed-post', 'attachment-e2ee-mcp-post-terminal-daemon', 'attachment-source-mismatch', 'doc-edit-proposal', 'policy-withdrawn', 'session-access', 'participant', 'account-credential', 'home-unavailable', 'wrong-machine',
         'stop-during-publication', 'stop-after-commit-lost-ack', 'stop-during-preparation-read'] as const)(
         'posts the exact signed private draft after canonical Stop only without real revocation (%s)', async revocation => {
         const e2eeMcp = revocation === 'attachment-e2ee-mcp-post-terminal-daemon';
         const docProposal = revocation === 'doc-edit-proposal';
-        const ordinaryMcp = e2eeMcp || docProposal;
+        const accessWithdrawn = revocation === 'foreign-machine-access-withdrawn';
+        const withoutDecision = revocation === 'foreign-machine-without-decision';
+        const otherSession = revocation === 'foreign-machine-other-session';
+        const otherDiscussion = revocation === 'foreign-machine-other-discussion';
+        const changedPublication = withoutDecision || otherSession || otherDiscussion;
+        const foreignMachine = revocation === 'foreign-machine' || accessWithdrawn || changedPublication;
+        const ordinaryMcp = e2eeMcp || docProposal || foreignMachine;
         const accountMode = e2eeMcp ? 'e2ee' as const : 'plain' as const;
         const sourceMismatch = revocation === 'attachment-source-mismatch';
         const attachmentPost = revocation === 'attachment-signed-post' || e2eeMcp || sourceMismatch;
@@ -135,6 +157,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const contentKeys = enrolled?.content ?? tweetnacl.box.keyPair();
         const account = enrolled ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id } })
             : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const custodian = foreignMachine ? await db.account.create({ data: { encryptionMode: 'plain' } }) : account;
         const accountScopedWriteV2At = (await db.account.findUniqueOrThrow({ where: { id: account.id },
             select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At?.getTime() ?? null;
         const ownerBinding = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id)?.recipient;
@@ -143,19 +166,34 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             v: 1, algorithm: 'scrypt', parameters: { n: 16_384, r: 8, p: 5, keyLength: 32 },
             salt: encodePasswordCredentialFieldV1(new Uint8Array(16).fill(3)), digest: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(5)) } } } } });
         const installation = await readOrCreateInstallationIdentity();
+        const installationMlDsa65PublicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'));
+        const recipient = foreignMachine ? await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(installation)) : null;
+        const installationXWingPublicKey = recipient ? new Uint8Array(recipient.publicKey) : undefined;
+        recipient?.secretKey.fill(0);
         const machineKey = e2eeMcp ? createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: contentKeys.secretKey },
             dataKeyPublicKey: contentKeys.publicKey, randomBytes: tweetnacl.randomBytes }) : null;
         const machineContent = machineKey ? sealSessionStoredContent({ mode: 'e2ee', ctx: {
             encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: {} }) : null;
-        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: installation.installationId,
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), metadata: machineContent?.t === 'encrypted'
-                ? machineContent.c : encodePlainMachineStoredContent({}),
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, installationId: installation.installationId,
+            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+            installationMlDsa65PublicKey: new Uint8Array(installationMlDsa65PublicKey),
+            ...(installationXWingPublicKey ? { installationXWingPublicKey } : {}),
+            metadata: machineContent?.t === 'encrypted'
+                ? machineContent.c : encodePlainMachineStoredContent(foreignMachine
+                ? { host: 'plain-colleague', platform: 'linux', happyCliVersion: '0.3.0',
+                    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' } : {}),
+            ...(foreignMachine ? { daemonState: encodePlainMachineStoredContent({ status: 'running' }) } : {}),
             dataEncryptionKey: machineKey ? new Uint8Array(machineKey.dataEncryptionKey) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
+            ...(foreignMachine ? { active: true } : {}),
+            operationProtocolCapabilities: { ...(foreignMachine ? { requesterExecutionIsolation: { protocolVersions: [1] } } : {}), sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
+        if (foreignMachine) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
         const personToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials: StoredCredentials = { token: ordinaryMcp
             ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : personToken,
             encryption: enrolled?.cliEncryption ?? null };
+        const installedCredentials: StoredCredentials = foreignMachine ? { token: await auth.createToken(custodian.id,
+            undefined, { signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation' }), encryption: null } : credentials;
         const sessionKey = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials, mode: accountMode });
         const sessionCrypto = sessionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: { encryptionKey: sessionKey.dataKey, encryptionVariant: 'dataKey' as const } };
@@ -224,11 +262,34 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const discussionId = created.value.discussion.id;
         expect(await inviteDiscussionParticipant({ actorAccountId: account.id, authentication, discussionId,
             request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: e2eeMcp ? 'when_addressed' : 'drafts_for_approval' } })).toMatchObject({ ok: true });
+        const asker = foreignMachine ? await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } }) : undefined;
+        if (asker) expect(await inviteDiscussionParticipant({ actorAccountId: account.id, authentication, discussionId,
+            request: { participant: { kind: 'session', sessionId: asker.id }, answerPolicy: 'when_addressed' },
+        })).toMatchObject({ ok: true });
+        if (otherSession && asker) await db.accessKey.create({ data: {
+            accountId: account.id, sessionId: asker.id, machineId: machine.id, data: 'opaque',
+        } });
+        const elsewhere = otherDiscussion ? await createDiscussion({ actorAccountId: account.id, authentication,
+            request: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: randomUUID(),
+                titleContent: sealSessionStoredContent({ ...discussionCrypto, payload: title }),
+                firstMessage: { ...firstMessage, authoredContent: firstMessage.content,
+                    content: sealSessionStoredContent({ ...discussionCrypto, payload: firstMessage.content }) },
+            }),
+        }) : undefined;
+        if (elsewhere) {
+            if (!elsewhere.ok) throw new Error(elsewhere.error);
+            expect(await inviteDiscussionParticipant({ actorAccountId: account.id, authentication, discussionId: elsewhere.value.discussion.id,
+                request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'drafts_for_approval' },
+            })).toMatchObject({ ok: true });
+        }
         const question = { content: DiscussionPostInputV1Schema.shape.content.parse({ v: 1, parts: e2eeMcp
             ? [{ t: 'text', text: 'Unaddressed owned context' }]
             : [{ t: 'mention', participant: { kind: 'session', sessionId: session.id } }] }),
             mentionedAccountIds: [], mentionedSessionIds: e2eeMcp ? [] : [session.id] };
         const asked = docProposal ? { ok: true as const, value: { message: created.value.firstMessage } } : await postDiscussionMessage({ actorAccountId: account.id, authentication, discussionId,
+            ...(asker ? { producer: { v: 1, kind: 'agent', sessionId: asker.id } } : {}),
             request: buildDiscussionMutationRequestBodyV1({ kind: 'post', ...question, localId: randomUUID(), authoredContent: question.content,
                 content: sealSessionStoredContent({ ...discussionCrypto, payload: question.content }),
                 requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...question })) }) });
@@ -236,7 +297,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const addressing = { discussionId, messageId: asked.value.message.id, throughSeq: asked.value.message.seq, participantSessionId: session.id };
         const inputId = deriveDiscussionFollowInputLocalIdV1(addressing);
         const turnId = randomUUID();
-        const progress = ordinaryMcp ? null : await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: account.id, reply: { mode: 'return', discussion: addressing } }));
+        const progress = ordinaryMcp && !foreignMachine ? null : await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: account.id, reply: { mode: 'return', discussion: addressing } }));
         if (!ordinaryMcp && !progress) throw new Error('Original Discussion return custody unavailable');
         await db.sessionMessage.create({ data: { sessionId: session.id, localId: inputId, seq: 1, messageRole: 'user', content: sessionDocument(e2eeMcp ? 'Create an owned file and request its Discussion post through MCP.' : 'Original addressed input'),
             ...(progress ? { replyProgress: { ...progress, acceptedTurnId: turnId }, replyDisposition: progress.disposition, replyTargetMachineId: machine.id } : {}) } });
@@ -246,7 +307,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             observedAt: 3, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] } } satisfies SessionTurnMutationV1;
         const presence = createSessionPublisherPresence();
         const publisherSocket = {};
-        expect(await presence.registerPublisher({ socket: publisherSocket, binding: { accountId: account.id, machineId: machine.id, sessionId: session.id },
+        if (!foreignMachine) expect(await presence.registerPublisher({ socket: publisherSocket, binding: { accountId: account.id, machineId: machine.id, sessionId: session.id },
             completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
         const trackingKey = legacyPidSessionTrackingKey(pid);
         const tracked: TrackedSession = { trackingKey, pid, childProcess: child, startedBy: 'daemon', happySessionId: session.id,
@@ -276,8 +337,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         ? await db.artifact.findUnique({ where: { id: publication.draftReview.artifactId },
                             select: { accountId: true, kind: true, approvalSessionId: true, deletedAt: true } }) : null;
                     uploadFacts = { publisherAdmission: admission.ok ? 'admitted' : admission.error,
-                        signatureValid: verifyDiscussionAttachmentAgentUploadV1({ homeId, accountId: account.id,
-                            metadata, publicKey: decodeBase64(installation.publicKey, 'base64url'), signature: agent.signature }),
+                        signatureValid: verifyMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId: account.id, metadata }),
+                            agent.signature, deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
                         reviewed: 'draftReview' in publication && Boolean(publication.draftReview),
                         sourcePresent: Boolean(publication.sourceSession), reviewFound: Boolean(review),
                         reviewAccountMatches: review?.accountId === account.id, reviewKind: review?.kind,
@@ -322,6 +383,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         // tracked-runner owner that canonical Stop retires below.
         app.decorate('resolveCurrentSessionMachine', async () => sessions.has(trackingKey) ? machine.id : null);
         registerAuthPingRoute(app);
+        if (foreignMachine) registerAccountSignInRoutes(app);
         automationRoutes(app);
         registerExternalActionRoutes(app); registerDiscussionRoutes(app); registerSessionListingRoutes(app); registerSessionPatchRoute(app);
         registerSessionMessageRoutes(app); registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerAccountProfileRoute(app);
@@ -335,20 +397,22 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         });
         let beforePublication: (() => Promise<void>) | undefined;
         let afterPublication: (() => Promise<void>) | undefined;
+        let changedPublicationObserved = false;
         io.use(async (socket, next) => {
             try {
                 const token: unknown = socket.handshake.auth.token;
                 if (typeof token !== 'string') throw new Error('Fixture handshake has no token');
                 const verified = await auth.verifyTokenForRoute(token);
                 const clientType = normalizeSocketHandshakeClientType(socket.handshake.auth.clientType);
-                if (!verified || verified.userId !== account.id || !['account', 'terminal'].includes(verified.authTokenKind)
+                if (!verified || verified.userId !== (clientType === 'machine-scoped' ? custodian.id : account.id)
+                    || !['account', 'terminal'].includes(verified.authTokenKind)
                     || !['machine-scoped', 'user-scoped'].includes(clientType)) throw new Error('Fixture handshake principal mismatch');
                 Object.assign(socket.data, { userId: verified.userId, authTokenKind: verified.authTokenKind,
                     authAuthority: narrowCredentialAuthority(verified.authority, socket.handshake.auth.authorityCeiling),
                     authTokenAuthenticationEvidence: verified.authenticationEvidence, clientType });
                 if (clientType === 'machine-scoped') {
                     if (socket.handshake.auth.machineId !== machine.id) throw new Error('Fixture Machine routing mismatch');
-                    const installationId = resolveVerifiedMachineSocketInstallationId({ accountId: account.id,
+                    const installationId = resolveVerifiedMachineSocketInstallationId({ accountId: custodian.id,
                         machineId: machine.id, machine, socketAuth: socket.handshake.auth });
                     if (installationId !== installation.installationId) throw new Error('Fixture Machine installation proof unavailable');
                     Object.assign(socket.data, { machineId: machine.id,
@@ -364,7 +428,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             }
         });
         io.on('connection', async socket => {
-            await socket.join(`user:${account.id}`);
+            await socket.join(`user:${socket.data.userId}`);
             // The canonical requester encryption observer uses this ordinary
             // authenticated user channel before reading currentness via HTTP.
             if (socket.data.clientType !== 'machine-scoped') return;
@@ -372,6 +436,27 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             // network boundary; the actual Stop and append owners stay real.
             socket.use((packet, next) => {
                 if (packet[0] !== DISCUSSION_AGENT_POST_EVENT_V1) return next();
+                if (changedPublication) {
+                    const incoming = DiscussionMachinePublicationV2Schema.safeParse(packet[1]);
+                    if (!incoming.success || incoming.data.operation !== 'approved_replay' || !incoming.data.requesterAuthorizationToken) {
+                        return next(new Error('Requester decision unavailable for publication'));
+                    }
+                    const original = incoming.data;
+                    changedPublicationObserved = true;
+                    if (withoutDecision) {
+                        const { requesterAuthorizationToken: _decision, ...installedOnly } = original;
+                        packet[1] = installedOnly;
+                    } else if (otherSession && asker) {
+                        const { sourceSession: _source, ...publication } = original.publication;
+                        packet[1] = { ...original, publication: { ...publication, sessionId: asker.id } };
+                    } else if (elsewhere?.ok) {
+                        packet[1] = { ...original, publication: { ...original.publication, discussionId: elsewhere.value.discussion.id,
+                            request: { ...original.publication.request,
+                                replyTarget: { kind: 'message', messageId: elsewhere.value.firstMessage.id },
+                            },
+                        } };
+                    }
+                }
                 if (revocation === 'none') expect(packet[1]).not.toHaveProperty('terminalReturn');
                 if (afterPublication) {
                     const acknowledge = packet.at(-1);
@@ -385,7 +470,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             });
             // The real token, installation and compatibility owners above
             // consume the actual ApiMachineClient handshake before dispatch.
-            machineUpdateHandler(account.id, socket, { sessionPublisherPresence: presence,
+            machineUpdateHandler(custodian.id, socket, { sessionPublisherPresence: presence,
                 operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
             resolveMachineConnection?.(socket);
         });
@@ -393,7 +478,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const serverFeatures = createServerUrlServerFeaturesSnapshotStore({ serverUrl: serverHttpBaseUrl, token: credentials.token });
             await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
                 await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' });
-                apiMachine = new ApiMachineClient(credentials.token, { id: machine.id, metadata: null,
+                apiMachine = new ApiMachineClient(installedCredentials.token, { id: machine.id, metadata: null,
                     metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
                     ...(machineKey ? { encryptionMode: 'e2ee', encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' }
                         : { encryptionMode: 'plain' }) });
@@ -439,7 +524,33 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         sha256: createHash('sha256').update(bytes).digest('hex') },
                 } }] : [{ t: 'text', text: 'The exact privately approved answer' }] });
                 phase = 'actual signed draft capture';
-                const draft = ordinaryMcp ? await (async () => {
+                const draft = foreignMachine ? await (async () => {
+                    const text = 'The exact privately approved answer';
+                    const final = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 2,
+                        localId: randomUUID(), messageRole: 'agent',
+                        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } },
+                    } });
+                    await db.session.update({ where: { id: session.id }, data: { seq: 2 } });
+                    expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+                        mutation: { ...emptyFinal, transcriptAnchors: { ...emptyFinal.transcriptAnchors,
+                            startSeqInclusive: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } },
+                    })).toMatchObject({ ok: true });
+                    expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } }))
+                        .toMatchObject({ replyProgress: { disposition: 'return_pending', outcome: { kind: 'answer',
+                            result: { sessionId: session.id, messageId: final.id } } } });
+                    const original = { serverId, requestSessionId: session.id, requestLocalId: inputId,
+                        acceptedTurnId: turnId, discussion: addressing, message: text,
+                        outcome: { kind: 'answer' as const, result: { sessionId: session.id, messageId: final.id } },
+                        sourceMessageRef: { kind: 'session' as const, session: { serverId, sessionId: session.id }, messageId: final.id } };
+                    const publish = createDiscussionReplyReturnPublisher({ credentials, machineId: machine.id,
+                        serverId, serverHttpBaseUrl, signal: new AbortController().signal, isCurrent: async () => true });
+                    const result = await publish(original);
+                    expect(result).toMatchObject({ pending: { kind: 'approval' } });
+                    if (!('pending' in result) || !result.pending) throw new Error('Pending publication unavailable');
+                    expect(await settleDiscussionReplyReturnPublication({ ...original, credentials,
+                        publication: { kind: 'approval_pending', artifactId: result.pending.artifactId } })).toMatchObject({ ok: true });
+                    return result;
+                })() : ordinaryMcp ? await (async () => {
                     const witness: AgentInvocationTurnAdmissionWitness = { turnId, inputId, userMessageSeq: 1, userMessageSeqs: [1], callerPermissionMode: 'default',
                         agentStartCaller: { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 },
                         causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' } };
@@ -487,7 +598,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 // transaction in applySessionTurnMutation. Seeding a completed
                 // turn directly bypasses its original-outcome projection.
                 // The explicit draft exists, but C2 has no native final result.
-                expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: emptyFinal }))
+                if (!foreignMachine) expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: emptyFinal }))
                     .toMatchObject({ ok: true });
                 if (!ordinaryMcp) expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } }))
                     .toMatchObject({ replyProgress: { disposition: 'return_pending', outcome: { kind: 'terminal_no_result' } } });
@@ -496,7 +607,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 expect(open.items).toHaveLength(1);
                 const artifactId = open.items[0]!.artifactId;
                 const approval = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId, serverId }));
-                expect(approval.discussionDraftReview).toBe(ordinaryMcp ? undefined : true);
+                expect(approval.discussionDraftReview).toBe(ordinaryMcp && !foreignMachine ? undefined : true);
                 if (docProposal) {
                     expect(approval.actionId).toBe('doc.edit.propose');
                     expect(DocEditProposeResolvedInputV1Schema.parse(approval.actionArgs))
@@ -522,7 +633,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 const binding = approval.executionOriginV1.externalActionExecutionAuthorization?.binding;
                 if (ordinaryMcp) expect(binding, 'Ordinary MCP capture has no fabricated external authorization').toBeUndefined();
                 // Project only non-secret binding facts into assertion output.
-                if (revocation === 'policy-withdrawn') {
+                if (revocation === 'policy-withdrawn' || foreignMachine) {
                     expect(approval.executionOriginV1).toMatchObject({ caller: { kind: 'host' },
                         discussionReplyReturn: { requestLocalId: inputId, acceptedTurnId: turnId } });
                     expect(binding).toBeUndefined();
@@ -538,7 +649,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 let currentMachineId: string | null = machine.id;
                 startup = await createRequesterSessionControlRuntimeFixture({
                     happyHomeDir: configuration.happyHomeDir, activeServerDir: join(configuration.happyHomeDir, 'servers', serverId),
-                    serverId, serverHttpBaseUrl, machineId: machine.id, custodianAccountId: account.id, credentials,
+                    serverId, serverHttpBaseUrl, machineId: machine.id, custodianAccountId: custodian.id, credentials: installedCredentials,
                     connectedServicesMaterializationBaseDir: join(database.baseDir, 'connected-services'),
                     registry: new ConnectedServiceRuntimeRegistry(), trackedSessions: sessions, getRequester: () => null,
                     getApiMachineForSessions: () => apiMachine!,
@@ -567,7 +678,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     }, retireAbsentTerminalControlServiceability: ({ trackedSession }) => retireExactTerminalControlServiceability({ credentials,
                         sessionId: session.id, terminalMode: 'plain', expectedRunner: { pid: trackedSession.pid, startTimeMs: trackedSession.processStartTimeMs } }) });
                 expect(admittedMachineSocket.data[VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY], 'Fixture installed Machine identity').toBe(installation.installationId);
-                expect(await resolveMachineAdmission({ actorAccountId: account.id, machineId: machine.id,
+                if (!foreignMachine) expect(await resolveMachineAdmission({ actorAccountId: account.id, machineId: machine.id,
                     rpcMethod: RPC_METHODS.STOP_SESSION, requireOnline: true }), 'Fixture current Stop Machine admission')
                     .toMatchObject({ kind: 'admitted', installationId: installation.installationId });
                 const target = { id: admittedMachineSocket.id, data: admittedMachineSocket.data, timeout: () => ({ emitWithAck: async (event: string, packet: unknown) => {
@@ -595,10 +706,16 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     expect(sessions.size).toBe(0);
                     expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true } })).toEqual({ active: false });
                 };
-                if (!stopDuringReplay && revocation !== 'policy-withdrawn' && !attachmentPost && !docProposal) await stopParticipant();
+                if (foreignMachine) {
+                    // Model an exited review host at the OS boundary before the person Posts.
+                    child.kill('SIGTERM');
+                    await exited;
+                    sessions.delete(trackingKey);
+                    await db.session.update({ where: { id: session.id }, data: { active: false } });
+                } else if (!stopDuringReplay && revocation !== 'policy-withdrawn' && !attachmentPost && !docProposal) await stopParticipant();
                 phase = 'signed origin verification';
                 if (revocation !== 'policy-withdrawn' && !docProposal) {
-                    if (!e2eeMcp) {
+                    if (!ordinaryMcp) {
                     const authorization = approval.executionOriginV1.externalActionExecutionAuthorization;
                     const originalTarget = approval.executionOriginV1.target;
                     const originalSource = approval.executionOriginV1.sessionInputSource;
@@ -679,7 +796,21 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     const input = { artifactId, decision: 'approve', serverIdentityId: homeId };
                     const requestId = randomUUID();
                     let reviewerRefusal: string | undefined;
-                    const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId, input, requestId,
+                    const authorization = foreignMachine ? await (async () => {
+                        const envelope = { v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: machine.id }, input };
+                        const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                            headers: { authorization: `Bearer ${reviewerToken}` }, payload: { v: 1, machineId: machine.id, envelope } });
+                        if (accessWithdrawn) {
+                            expect(issued.statusCode, issued.body).toBe(409);
+                            expect(issued.json()).toMatchObject({ code: 'target_unavailable' });
+                            return null;
+                        }
+                        if (issued.statusCode !== 200) {
+                            const refusal = issued.json();
+                            throw new Error(`Reviewer admission HTTP ${issued.statusCode}: ${refusal.errorCode} / ${refusal.failureCause?.errorCode}`);
+                        }
+                        return ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                    })() : await prepareExternalActionRequesterAccountAuthorization({ actionId, input, requestId,
                         target: { kind: 'machine', machineId: machine.id }, machineId: machine.id, accountId: account.id,
                         accountEncryptionMode: accountMode,
                         tokenEpochHint: account.tokenEpoch + (revocation === 'account-credential' ? 1 : 0), token: reviewerToken,
@@ -689,8 +820,16 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         serverId, serverIdentityId: homeId, serverHttpBaseUrl, installationId: installation.installationId,
                         privateKey: installation.privateKey, isCurrent: async () => true,
                         onRefused: code => { reviewerRefusal = code; } });
+                    if (accessWithdrawn) return null;
                     if (!authorization) throw new Error(`Reviewer root unavailable: ${reviewerRefusal}`);
-                    const reviewer = await ingress.prepareRequesterAccountContext?.({ authorization });
+                    const carriedAuthorization = installationXWingPublicKey ? sealExternalActionRequesterAccountContextV1({
+                        authorization, purpose: { kind: 'external_action' },
+                        installationMlDsa65PublicKey,
+                        installationXWing: { publicKey: installationXWingPublicKey, kem: await loadXWingDraft11() },
+                        credentials: { token: await makeOtherComputerSignIn(app, reviewerToken, machine.id) },
+                        randomBytes: tweetnacl.randomBytes,
+                    }) : authorization;
+                    const reviewer = await ingress.prepareRequesterAccountContext?.({ authorization: carriedAuthorization });
                     if (revocation === 'account-credential' || revocation === 'home-unavailable' || revocation === 'wrong-machine') {
                         // The real startup owner refuses custody before replay
                         // when its Account or current installation is unavailable.
@@ -708,7 +847,55 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 };
                 const changeWhere = { accountId: account.id, kind: 'discussion', entityId: discussionId };
                 const before = await db.accountChange.findFirstOrThrow({ where: changeWhere });
+                if (accessWithdrawn) {
+                    expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+                        machineId: machine.id, principal: { kind: 'account', accountId: account.id } })))
+                        .toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
+                }
                 const result = await postAsPerson();
+                if (foreignMachine) {
+                    const receipt = result?.ok ? result.result : result;
+                    const status = receipt && 'status' in receipt ? receipt.status : null;
+                    const failure = receipt && 'execution' in receipt && receipt.execution && typeof receipt.execution === 'object'
+                        && 'errorCode' in receipt.execution ? receipt.execution.errorCode : null;
+                    if (accessWithdrawn) {
+                        expect(result).toBeNull();
+                        expect(await db.discussionMessage.count({ where: { discussionId, seq: { gt: addressing.throughSeq } } })).toBe(0);
+                        return;
+                    }
+                    if (changedPublication) {
+                        expect(changedPublicationObserved).toBe(true);
+                        expect({ status, failure }).toMatchObject({ status: 'failed', failure: 'discussion_post_denied' });
+                        expect(await db.discussionMessage.count({ where: { discussionId, seq: { gt: addressing.throughSeq } } })).toBe(0);
+                        if (elsewhere?.ok) expect(await db.discussionMessage.count({ where: { discussionId: elsewhere.value.discussion.id } })).toBe(1);
+                        return;
+                    }
+                    expect({ status, failure }, 'Requester approves a draft replayed by a distinct installed Account: ' + String(failure))
+                        .toMatchObject({ status: 'executed' });
+                    await postAsPerson();
+                    const reopened = await createExecutor({ token: personToken, encryption: null }).execute('discussion.read',
+                        { discussionId }, { serverId, serverIdentityId: homeId, surface: 'ui', authority: 'present_user' });
+                    expect(reopened).toMatchObject({ ok: true });
+                    if (!reopened.ok) throw new Error(reopened.errorCode);
+                    const { messages } = DiscussionReadResultV1Schema.parse(reopened.result);
+                    const posts = messages.filter(message => message.seq > addressing.throughSeq);
+                    expect(posts).toHaveLength(1);
+                    expect(posts[0]).toMatchObject({ content, producerV1: { kind: 'agent', sessionId: session.id },
+                        addressingV1: { participantSessionIds: [asker!.id], watcherSessionIds: [asker!.id] } });
+                    expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: inputId } } }))
+                        .toMatchObject({ replyProgress: { disposition: 'returned', outcome: { kind: 'answer',
+                            publicationRef: { messageId: posts[0]!.id } } } });
+                    expect(await db.discussionMessage.count({ where: { discussionId, seq: { gt: addressing.throughSeq } } })).toBe(1);
+                    const delivered = await inTx(tx => observeDiscussionFollowSourcesInTx(tx, {
+                        sourceDiscussionId: discussionId, destinationSessionId: asker!.id, destinationRuntimeAccountId: account.id,
+                    }));
+                    expect(delivered).toEqual([expect.objectContaining({
+                        source: { kind: 'discussion', discussionId }, destinationSessionId: asker!.id,
+                        addressing: expect.objectContaining({ messageId: posts[0]!.id }),
+                        event: { kind: 'update_posted' },
+                    })]);
+                    return;
+                }
                 if (passage) {
                     phase = 'person reopens document thread after Post';
                     const viewer = createExecutor({ token: personToken, encryption: null });
@@ -840,8 +1027,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                             payload: Buffer.concat([Buffer.from(`${JSON.stringify(metadata)}\n`), ciphertext]) });
                         const fresh = () => ({ ...structuredClone(admitted), input: { ...admitted.input, localId: randomUUID() } });
                         const sign = (metadata: ReturnType<typeof fresh>, accountId = account.id) => ({ ...metadata, agent: { ...metadata.agent!,
-                            signature: signDiscussionAttachmentAgentUploadV1({ homeId, accountId, metadata,
-                                privateKey: decodeBase64(installation.privateKey, 'base64url') }) } });
+                            signature: signMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId, metadata }),
+                                installation.privateKey, signMachineInstallationMessage) } });
                         // APPR-S3 admits ordinary terminal Actions; scoped API
                         // credentials still cannot attest an installed publisher.
                         const tokenId = randomUUID();
@@ -878,8 +1065,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         transplanted.input.discussionId = otherDiscussion.value.discussion.id;
                         expect((await probe(transplanted)).statusCode, 'Valid signed review for X cannot be transplanted into Y').toBe(403);
                         expect(await db.discussionMessage.count({ where: { discussionId: otherDiscussion.value.discussion.id } })).toBe(1);
-                        wrongKey.agent.signature = signDiscussionAttachmentAgentUploadV1({ homeId, accountId: account.id,
-                            metadata: wrongKey, privateKey: tweetnacl.sign.keyPair().secretKey });
+                        wrongKey.agent.signature = signMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId: account.id,
+                            metadata: wrongKey }), installationKeyPairFixture().secretKey, signMachineInstallationMessage);
                         expect((await probe(wrongKey)).statusCode).toBe(403);
                         await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });
                         try { expect((await probe(admitted)).statusCode, 'Stale terminal epoch is refused by real authentication').toBe(401); }

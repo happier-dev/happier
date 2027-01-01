@@ -34,7 +34,7 @@ import { captureSavedSecretReferenceCatalogsForOperation, prepareSavedSecretReso
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 
 import { prepareCliPrivateLabels } from './privateLabels';
@@ -166,7 +166,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
       try {
         env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: endpoint, HAPPIER_API_TOKEN: undefined });
         reloadConfiguration();
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token });
         const createOperation = (credentials: StoredCredentials) => createInvocationSavedSecretOperationContextV1({
           credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
           ...(operation === 'requester Session' ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'other-account' } } : {}),
@@ -261,7 +261,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
     rows.set(ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1({ ...seal, record: { v: 1, definitions: [] } }));
     const capture = (credentials: StoredCredentials) => captureSavedSecretReferenceCatalogsForOperation({ credentials,
       operationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: endpoint, isCurrent: async () => true,
-        snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token), settings: accountSettingsParse({}),
+        snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token }), settings: accountSettingsParse({}),
           settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] } }) });
     const expected = { catalogs: { mcp: { servers: [{ env: { TOKEN: { secretId } } }] }, acp: { definitions: [] } }, census: { mcp: 0, acp: 0 } };
     await expect(capture(original)).resolves.toMatchObject(expected);

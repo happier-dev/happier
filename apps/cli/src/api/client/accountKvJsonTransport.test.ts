@@ -77,14 +77,17 @@ it('writes, reads and lists keyless plain rows through protocol-admitted Account
         if (url.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         if (!admitted(config?.headers)) return { status: 426, data: { error: 'client-upgrade-required' } };
-        return url.includes('?') ? { status: 200, data: { items: stored ? [stored] : [] } }
-            : stored ? { status: 200, data: stored } : { status: 404 };
+        const row = stored && { ...stored, futureRowField: true };
+        return url.includes('?') ? { status: 200, data: { items: row ? [row] : [], futurePageField: true } }
+            : row ? { status: 200, data: row } : { status: 404 };
     });
-    vi.spyOn(axios, 'post').mockImplementation(async (_url, body, config) => {
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body, config) => {
         if (!admitted(config?.headers)) return { status: 426, data: { error: 'client-upgrade-required' } };
         const mutation = (body as { mutations: { key: string; value: string; version: number }[] }).mutations[0]!;
         stored = { key: mutation.key, value: mutation.value, version: mutation.version + 1 };
-        return { status: 200, data: { success: true, results: [{ key: stored.key, version: stored.version }] } };
+        return { status: 200, data: { success: true, zzNewField: true, results: [{
+            key: stored.key, version: stored.version, zzNewField: true,
+        }] } };
     });
     const transport = createCliAccountKvJsonCollectionTransport({ credentials: { token: 'plain-token', encryption: null },
         serverBaseUrl: 'https://plain-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer plain-token' }) });
@@ -92,6 +95,12 @@ it('writes, reads and lists keyless plain rows through protocol-admitted Account
     expect(JSON.parse(Buffer.from(stored!.value, 'base64').toString())).toEqual({ t: 'plain', v: value });
     await expect(transport.read(key)).resolves.toEqual({ value, version: 0 });
     await expect(transport.list('todo.')).resolves.toEqual([{ key, value, version: 0 }]);
+    post.mockResolvedValueOnce({ status: 409, data: { success: false, errors: [{
+        key, value: null, version: 0, error: 'unknown-conflict',
+    }] } });
+    await expect(transport.mutate([{ key, value, version: -1 }])).rejects.toMatchObject({
+        issues: [expect.objectContaining({ path: ['errors', 0, 'error'] })],
+    });
 });
 it.each([
     { status: 401, body: {}, code: 'not_authenticated' },
@@ -340,7 +349,8 @@ it.each([
     const transport = createCliAccountKvJsonTransport({ credentials, key: 'todo.retained', serverBaseUrl: 'https://task-home.test',
         resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
     if (trustedHistory) await expect(transport.read()).resolves.toEqual({ value: payload, version: 6 });
-    else await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_content_unreadable' });
+    // Only the history read failed: the row itself isn't proven unreadable, and a later read can still open it.
+    else await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_unavailable' });
     expect(rows.get('todo.retained')).toEqual({ value: encoded, version: 6 });
 });
 
@@ -438,6 +448,7 @@ it('reads retained Task resources with one history borrow per Action and refresh
         credentials: requestCredentials, serverId: homeId,
     }, { homeAccountId: accountId, actionHomeId: homeId, todoHomeBaseUrl: serverBaseUrl, todoHomeServerId: homeId,
         resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${requestCredentials.token}` }),
+        readDeps: () => ({}),
     }).internalTaskAction!;
     const read = deps(credentials);
     const context = { surface: 'cli', authority: 'present_user', serverId: homeId } as const;

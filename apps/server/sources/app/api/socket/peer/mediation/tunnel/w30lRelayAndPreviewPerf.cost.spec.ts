@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import {
     createPeerTcpTunnelRelayAuthorizationSigningInputV2,
     encodePeerTcpTunnelBinaryFrameV2,
@@ -31,10 +31,10 @@ vi.mock('@/storage/db', async () => {
     };
 });
 
-const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(31)), secretKey: new Uint8Array(32).fill(31) };
 const trustRoots = [{
     keyId: 'w30l_key_1',
-    publicKeyBase64Url: Buffer.from(signingKeyPair.publicKey).toString('base64url'),
+    publicKey: Buffer.from(signingKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function signProviderBrokerAuth(tunnelId: string, relaySocketId: string, nowMs: number) {
@@ -67,7 +67,7 @@ function signProviderBrokerAuth(tunnelId: string, relaySocketId: string, nowMs: 
         exp: nowMs + 60_000,
         aud: 'happier-tcp-tunnel-relay-authorization' as const,
     };
-    const signature = tweetnacl.sign.detached(
+    const signature = signMlDsa65(
         Buffer.from(createPeerTcpTunnelRelayAuthorizationSigningInputV2(payload), 'utf8'),
         signingKeyPair.secretKey,
     );
@@ -75,7 +75,7 @@ function signProviderBrokerAuth(tunnelId: string, relaySocketId: string, nowMs: 
         payload,
         signature: {
             keyId: 'w30l_key_1',
-            alg: 'Ed25519' as const,
+            alg: 'ml-dsa-65' as const,
             valueBase64Url: Buffer.from(signature).toString('base64url'),
         },
     };

@@ -17,7 +17,9 @@ import type { PendingExternalAuth } from '@/auth/storage/tokenStorage';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { encodeBase64 } from '@/encryption/base64';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { HappyError } from '@/utils/errors/errors';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEncryption';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -28,6 +30,7 @@ const mocks = vi.hoisted(() => ({
     readPending: vi.fn(),
     serverFetch: vi.fn(),
     getFeatures: vi.fn(),
+    observePublicFeatures: vi.fn(),
     migrate: vi.fn(),
     fetchCurrentness: vi.fn(),
     authGetTokenAtEndpoint: vi.fn(),
@@ -112,6 +115,8 @@ vi.mock('@/auth/entry/authEntryClient', () => ({
 vi.mock('@/sync/api/capabilities/serverFeaturesClient', () => ({
     getServerFeaturesSnapshot: mocks.getFeatures,
     probeServerFeaturesAtUrl: mocks.getFeatures,
+    readKnownServerFeaturesSnapshot: () => null,
+    observePublicServerFeaturesFresh: mocks.observePublicFeatures,
 }));
 
 vi.mock('@/sync/api/account/apiAccountEncryptionMigrate', async (importOriginal) => {
@@ -261,6 +266,12 @@ beforeEach(async ({ onTestFinished }) => {
     mocks.readPending.mockReset();
     mocks.serverFetch.mockReset();
     mocks.getFeatures.mockReset().mockResolvedValue(oauthFeatures());
+    mocks.observePublicFeatures.mockReset().mockResolvedValue({
+        status: 'ready',
+        features: createRootLayoutFeaturesResponse({
+            capabilities: { server: { webappUrl: 'https://app.private.example.test' } },
+        }),
+    });
     mocks.migrate.mockReset().mockResolvedValue({ mode: 'e2ee', version: 9 });
     mocks.fetchCurrentness.mockReset().mockResolvedValue({
         mode: 'e2ee',
@@ -503,6 +514,8 @@ describe('Plain password enrollment external auth', () => {
             returnTo: '/settings/account/security', target,
         });
         if (started.kind !== 'oauth') throw new Error('Expected OAuth enrollment');
+        const startUrl = new URL(String(mocks.serverFetch.mock.calls[1]![0]), target.serverUrl);
+        expect(startUrl.searchParams.get('desktopCallbackScheme')).toBe(resolveAppUrlScheme());
 
         await expect(openAccountPasswordEnrollmentExternalAuthSession({
             ...started, currentCredentials, target,
@@ -1347,6 +1360,28 @@ describe('first Account key external auth', () => {
         });
         expect(options).toEqual({ includeAuth: false, retry: 'none' });
         expect(mocks.migrate).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { host: 'ios', useScheme: true },
+        { host: 'tauri', useScheme: false },
+        { host: 'web', useScheme: false },
+    ])('selects the $host return for adding the first key', async ({ host, useScheme }) => {
+        if (host === 'tauri') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+        vi.spyOn(Platform, 'OS', 'get').mockReturnValue(host === 'ios' ? 'ios' : 'web');
+        mocks.serverFetch.mockResolvedValue(Response.json({ url: 'https://github.com/login/oauth/authorize' }));
+
+        await startAccountEncryptionFirstKeyExternalAuth({
+            ...await createFixture(),
+            linkedProviderIds: ['github'],
+            returnTo: '/settings/account',
+        });
+
+        const start = new URL(String(mocks.serverFetch.mock.calls[0]![0]), 'https://server.example');
+        expect([...start.searchParams.keys()]).toEqual([
+            'mode', 'purpose', 'proofHash', 'requestDigest', ...(useScheme ? ['desktopCallbackScheme'] : []),
+        ]);
+        expect(start.searchParams.get('desktopCallbackScheme')).toBe(useScheme ? resolveAppUrlScheme() : null);
     });
 
     it('uses the canonical released-feature adapter only when the exact auth-entry endpoint is unsupported', async () => {

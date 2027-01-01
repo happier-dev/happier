@@ -17,6 +17,7 @@ import { readVercelDeploymentStatusIntervalMs } from '../identity.js';
 import type { VercelEnvironment, VercelSelection } from './selection.js';
 
 const { origin, purpose } = VERCEL_DEPLOYMENT_HOSTED_HTTP_SCOPE_V1;
+const deploymentOperationMetaKey = 'happierDeploymentOperationId';
 const previewOwnerMetaKey = 'happierPreviewEnvironmentId';
 const previewVariableCommentPrefix = `${previewOwnerMetaKey}:`;
 
@@ -39,7 +40,7 @@ type Selection = Readonly<{
   purpose: 'publish' | 'link';
   sourceMethod?: (DeploymentTargetDeployInputV1 | DeploymentTargetUploadDeployInputV1)['sourceMethod'];
 }>;
-type ObservationInput = Readonly<{ providerIdentity: DeploymentTargetProviderIdentityV1; providerDeploymentId?: string }>;
+type ObservationInput = Readonly<{ providerIdentity: DeploymentTargetProviderIdentityV1; providerDeploymentId?: string; actionOperationId?: string }>;
 export type VercelPlatformContext = Readonly<{
   http: Pick<HttpService, 'request'>;
   signal: AbortSignal;
@@ -747,13 +748,49 @@ async function confirmVercelProductionTraffic(identity: ProjectCoordinates, resu
   return { ...pending, state: 'running' };
 }
 
-/** One finite exact-id read; the host operation/demand owner decides when to observe. */
+/** List v7 filters by the metadata set by the create request. Confirm the returned marker and project. */
+async function findVercelDeploymentForOperation(identity: ProjectCoordinates, actionOperationId: string, context: VercelPlatformContext)
+  : Promise<string | DeploymentTargetRoleFailureV1> {
+  const url = new URL(endpoint('/v7/deployments', identity.providerAccountId));
+  url.searchParams.set('projectId', identity.providerResourceId);
+  url.searchParams.set(`meta-${deploymentOperationMetaKey}`, actionOperationId);
+  const cursors = new Set<number>();
+  let id: string | undefined;
+  for (;;) {
+    const response = await send(context, url.href, ['read', 'GET'], undefined, 'observe');
+    const refused = rejected(response, 'observe');
+    if (refused) return refused;
+    const value = body(response);
+    if (!record(value) || !Array.isArray(value.deployments) || !record(value.pagination)) {
+      return failure('provider_response_invalid', 'observe');
+    }
+    for (const deployment of value.deployments) {
+      if (!record(deployment) || deployment.projectId !== identity.providerResourceId
+        || !record(deployment.meta) || deployment.meta[deploymentOperationMetaKey] !== actionOperationId) continue;
+      const match = deployment.uid;
+      if (!text(match) || (id && match !== id)) return failure('outcome_unknown', 'observe');
+      id = match;
+    }
+    const next = value.pagination.next;
+    if (next === null) return id ?? failure('outcome_unknown', 'observe');
+    if (typeof next !== 'number' || !Number.isSafeInteger(next) || next <= 0 || cursors.has(next)) {
+      return failure('provider_response_invalid', 'observe');
+    }
+    cursors.add(next);
+    url.searchParams.set('until', String(next));
+  }
+}
+
+/** Observe by retained deployment ID or recover it from the exact create marker. */
 export async function observeVercelDeployment(input: ObservationInput, context: VercelPlatformContext,
   options?: Readonly<{ promotion?: true; hosted?: true }>): Promise<Outcome> {
   context.signal.throwIfAborted();
-  if (!input.providerDeploymentId) return failure('outcome_unknown', 'observe');
   try {
-    const result = await readVercelDeploymentObservation({ ...input, providerDeploymentId: input.providerDeploymentId }, context,
+    const providerDeploymentId = input.providerDeploymentId ?? (input.actionOperationId && !options?.promotion
+      ? await findVercelDeploymentForOperation(input.providerIdentity, input.actionOperationId, context)
+      : failure('outcome_unknown', 'observe'));
+    if (typeof providerDeploymentId !== 'string') return providerDeploymentId;
+    const result = await readVercelDeploymentObservation({ ...input, providerDeploymentId }, context,
       input.providerIdentity.providerEnvironment === 'production' && !options?.promotion ? { buildOnly: true } : options);
     if ('code' in result || result.state !== 'succeeded' || input.providerIdentity.providerEnvironment !== 'production'
       || options?.promotion) return result;
@@ -771,7 +808,7 @@ export async function observeVercelDeployment(input: ObservationInput, context: 
  * Retained ids recover by GET. Transport ambiguity never replays the POST.
  */
 export async function deployVercelCommit(input: VercelProjectPreparation & Pick<DeploymentTargetDeployInputV1, 'sourceIntent'>
-  & Readonly<{ providerDeploymentId?: string; environmentId?: string; managedPreviewEnvironmentId?: string }>,
+  & Readonly<{ providerDeploymentId?: string; environmentId?: string; managedPreviewEnvironmentId?: string; actionOperationId?: string }>,
   context: VercelPlatformContext): Promise<Outcome> {
   context.signal.throwIfAborted();
   const ownerId = input.managedPreviewEnvironmentId;
@@ -862,7 +899,8 @@ export async function deleteVercelManagedPreviewDeployment(identity: ProjectCoor
 }
 
 export type VercelUploadedFile = Readonly<{ file: string; sha: string; size: number; mode: number }>;
-type UploadSelection = Pick<VercelProjectPreparation, 'providerIdentity' | 'providerEnvironment' | 'projectName'>;
+type UploadSelection = Pick<VercelProjectPreparation, 'providerIdentity' | 'providerEnvironment' | 'projectName'>
+  & Readonly<{ actionOperationId?: string }>;
 
 /** Raw bytes and file modes follow the REST upload contract and official Vercel client. */
 export async function uploadVercelSourceFile(bytes: Uint8Array, sha: string,
@@ -964,6 +1002,9 @@ export async function createVercelDeployment(input: UploadSelection, source: Rea
     { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify({
       name: input.projectName, project: input.providerIdentity.providerResourceId, ...target,
       ...source,
+      ...(input.actionOperationId === undefined ? {} : { meta: {
+        ...(record(source.meta) ? source.meta : {}), [deploymentOperationMetaKey]: input.actionOperationId,
+      } }),
     })) }, repositoryKind);
   if ('code' in response) return response;
   return observation(response, context, 'send', { project: input.providerIdentity.providerResourceId,

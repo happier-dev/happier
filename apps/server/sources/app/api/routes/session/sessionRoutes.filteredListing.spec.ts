@@ -1,12 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { SESSION_LIST_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -166,10 +168,10 @@ it('admits an Embed parent, a signed-in person and a signed list Action, and ref
         const signIn = await auth.createToken(account.id, undefined,
             { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
 
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
-        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'list', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/fixture', happyHomeDir: '/fixture/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),

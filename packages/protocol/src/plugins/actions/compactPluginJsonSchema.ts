@@ -99,7 +99,7 @@ export function compactPluginJsonSchemaV2(schema: PluginJsonSchemaV2): PluginJso
   const sampleNodeBySerialized = new Map<string, Record<string, unknown>>();
 
   const countWalk = (node: Record<string, unknown>, segments: readonly string[]): void => {
-    const serialized = JSON.stringify(node);
+    const serialized = serializedByNode.get(node) ?? JSON.stringify(node);
     serializedByNode.set(node, serialized);
     if (
       segments.length > 0
@@ -159,11 +159,10 @@ export function compactPluginJsonSchemaV2(schema: PluginJsonSchemaV2): PluginJso
     for (const keyword of OBJECT_MAP_KEYWORDS) {
       const map = out[keyword];
       if (!isSchemaObject(map)) continue;
-      const next: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(map)) {
-        next[key] = isSchemaObject(value) ? rewriteNode(value, [...segments, keyword, key], skipSelfSerialized) : value;
-      }
-      out[keyword] = next;
+      out[keyword] = Object.fromEntries(Object.entries(map).map(([key, value]) => [
+        key,
+        isSchemaObject(value) ? rewriteNode(value, [...segments, keyword, key], skipSelfSerialized) : value,
+      ]));
     }
     for (const keyword of ARRAY_KEYWORDS) {
       const list = out[keyword];

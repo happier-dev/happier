@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 /**
@@ -23,6 +24,7 @@ export const RunnerServerErrorCodeV1Schema = z.enum([
   'runner_unavailable',
   'runner_activation_unavailable',
   'runner_creator_currentness_unavailable',
+  'encryption_setup_required',
   'runner_artifact_publication_unavailable',
   'runner_artifact_publication_invalid',
   'runner_artifact_not_published',
@@ -48,8 +50,8 @@ export const RunnerArtifactPublicationFailureV1Schema = z.readonly(z.strictObjec
 }));
 export type RunnerArtifactPublicationFailureV1 = z.infer<typeof RunnerArtifactPublicationFailureV1Schema>;
 
-export const RunnerServerErrorV1Schema = z.strictObject({
+export const RunnerServerErrorV1Schema = createAnswerReadSchema(z.strictObject({
   error: RunnerServerErrorCodeV1Schema,
   publicationFailure: z.optional(RunnerArtifactPublicationFailureV1Schema),
-});
+}));
 export type RunnerServerErrorV1 = z.infer<typeof RunnerServerErrorV1Schema>;

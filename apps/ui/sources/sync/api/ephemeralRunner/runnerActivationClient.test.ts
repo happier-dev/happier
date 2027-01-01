@@ -1,5 +1,5 @@
+import { runnerActivationKeyFixture } from '../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@/encryption/base64';
 import type { ServerFetch } from '@/sync/http/client';
@@ -32,7 +32,7 @@ function jsonResponse(status: number, body: unknown): Response {
 
 describe('runner activation client', () => {
     it('rejects structurally valid activation reads that do not match the requested identity', async () => {
-        const signing = tweetnacl.sign.keyPair();
+        const signing = runnerActivationKeyFixture();
         const requestedActivationId = '00000000-0000-4000-8000-000000000007';
         const projection = {
             activationId: '00000000-0000-4000-8000-000000000008',
@@ -115,8 +115,7 @@ describe('runner activation client', () => {
             authoringCommitment: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
             launchManifestCommitment: 'A'.repeat(43),
             endpointFactsProof: {
-                activationSignature: encodeBase64(new Uint8Array(64).fill(8), 'base64url'),
-                installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),
+                installationSignature: encodeBase64(new Uint8Array(3_309).fill(9), 'base64url'),
             },
             agentTargetKey: 'agent:happier.agent.codex/codex',
             machineContentKeyBinding: null,
@@ -137,7 +136,7 @@ describe('runner activation client', () => {
             accessKeyData: 'session-machine-control:key',
         };
         const request = vi.fn<ServerFetch>(async (path) => path.endsWith('/review')
-            ? jsonResponse(200, { status: 'stored', review })
+            ? jsonResponse(200, { status: 'stored', review, futureReceiptField: true })
             : jsonResponse(200, { status: 'materialized', result: { v: 1, activationId, sessionId: 'session-a', machineId: 'machine-a' } }));
         const client = createRunnerActivationClient(request);
 
@@ -182,7 +181,7 @@ describe('runner activation client', () => {
     });
 
     it('creates, cancels, and durably tears down a materialized Runner through the exact Home transport', async () => {
-        const signing = tweetnacl.sign.keyPair();
+        const signing = runnerActivationKeyFixture();
         const activationSigningPublicKey = encodeBase64(signing.publicKey, 'base64url');
         const requestBody = {
             v: 1 as const,
@@ -215,7 +214,7 @@ describe('runner activation client', () => {
         };
         const request = vi.fn<ServerFetch>(async (_path, init) => init?.method === 'DELETE'
                 ? jsonResponse(200, { ...projection, state: 'closed', closeReason: 'canceled' })
-                : jsonResponse(200, { status: 'created', activation: projection }));
+                : jsonResponse(200, { status: 'created', activation: projection, futureReceiptField: true }));
         const client = createRunnerActivationClient(request);
 
         const created = await client.create(requestBody);
@@ -231,7 +230,7 @@ describe('runner activation client', () => {
         for (const replacement of [
             { activationId: '00000000-0000-4000-8000-000000000008' },
             { draftId: 'other-draft' }, { homeServerIdentityId: 'srv_other' },
-            { activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') },
+            { activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url') },
             { activationExpiresAt: 123 }, { authoringCommitment: 'B'.repeat(42) + 'A' },
             { workspace: { kind: 'endpoint_home' } },
             { artifact: { ...artifact.identity, sha256: 'b'.repeat(64) } },

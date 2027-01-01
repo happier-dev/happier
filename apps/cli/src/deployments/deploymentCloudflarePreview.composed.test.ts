@@ -521,7 +521,7 @@ it.each(['queued', 'succeeded', 'second-preview', 'production', 'failed', 'lost-
             // above owns the provider Actions, not daemon-only setup Actions.
             const daemon = await runWithServerHttpBaseUrl(origin, async () => createAuthoredAdmittedPluginRuntimeFixture({
                 runtimeOptions: { scopedActionRuntime: { credentials,
-                    actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+                    actionsSettingsProvider: createActionSettingsProvider() },
                     externalActionHomeBinding: { serverId, serverIdentityId },
                     resolveCurrentMachineId: () => 'machine-a',
                     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId: 'machine-a' }) },

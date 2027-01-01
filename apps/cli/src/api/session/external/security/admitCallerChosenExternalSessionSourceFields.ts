@@ -24,6 +24,11 @@ import type { ExternalSessionsSource, PluginBackendExternalSessionSourceDeclarat
  * value is legitimate: an `agentSetting`/`agentSettingOverride` instance means
  * the operator can configure another root, and its absence means the ambient one
  * is the only authorized root. No Agent declares a separate permission for this.
+ *
+ * Happier 0.2 recorded a Session that ran on a connected account under the plain
+ * source, with the Agent's home for that account as its root. Where a declaration
+ * has no source of its own for connected accounts, such a home is a root this
+ * computer determined as well, so it is admitted as what it is.
  */
 
 type SourceDeclaration = Pick<
@@ -171,6 +176,8 @@ export async function admitCallerChosenExternalSessionSourceFields(params: Reado
   serverIdentityId?: string | null;
   /** The Agent leaf's canonicalization, used to resolve an authorized instance. */
   canonicalize: (source: ExternalSessionsSource) => Promise<ExternalSessionsSource | null>;
+  /** Whether a canonical root is this Agent's home for one of this computer's own connected accounts. */
+  isConnectedAccountHome?: (root: string) => Promise<boolean>;
 }>): Promise<CallerChosenExternalSessionSourceFieldsAdmission> {
   const ungoverned = admitCallerChosenExternalSessionSourceFieldsOnRequestedValue(params);
   if (!ungoverned.ok) return ungoverned;
@@ -189,6 +196,7 @@ export async function admitCallerChosenExternalSessionSourceFields(params: Reado
       ? await params.canonicalize(authorizedInput).catch(() => null)
       : null;
   }));
+  const hasConnectedAccountSource = params.declaration.instances?.some(({ kind }) => kind === 'connectedServiceProfiles') === true;
   let refusedField: string | null = null;
   for (const authorized of authorizedInstances) {
     if (!authorized) {
@@ -200,9 +208,13 @@ export async function admitCallerChosenExternalSessionSourceFields(params: Reado
     }
     const mismatched = supplied
       .filter((field) => field in authorized && authorized[field] !== undefined)
-      .find((field) => params.canonicalSource[field] !== authorized[field]);
-    if (!mismatched) return ADMITTED;
-    refusedField ??= mismatched;
+      .filter((field) => params.canonicalSource[field] !== authorized[field]);
+    const [field] = mismatched;
+    if (field === undefined) return ADMITTED;
+    const root = params.canonicalSource[field];
+    if (mismatched.length === 1 && !hasConnectedAccountSource && typeof root === 'string'
+      && await params.isConnectedAccountHome?.(root)) return ADMITTED;
+    refusedField ??= field;
   }
 
   return refusedField === null ? ADMITTED : Object.freeze({ ok: false, field: refusedField });

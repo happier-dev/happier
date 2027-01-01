@@ -137,7 +137,7 @@ describe('useMachinePoolSelection', () => {
 
         expect(boundary.requests).toEqual([{
             url: 'https://machine-pool-selection.test/v1/machines/pools/resolve',
-            body: JSON.stringify({ poolId: selection.pool.pool.id, requestKey: 'draft-7' }),
+            body: JSON.stringify({ poolId: selection.pool.pool.id, requestKey: 'draft-7', startOrigin: 'press' }),
         }]);
         expect(onResolved).toHaveBeenCalledTimes(1);
         expect(onResolved).toHaveBeenCalledWith({
@@ -191,7 +191,7 @@ describe('useMachinePoolSelection', () => {
         const screen = await renderScreen(React.createElement(React.Fragment, null, content({ maxHeight: 400, requestClose: vi.fn() })));
         await act(async () => { await screen.findByType(NewSessionMachineSelectionContent).props.onSelectPool(selection); });
         expect(boundary.requests.map(request => JSON.parse(request.body))).toEqual([{
-            poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'popover-draft', repository]),
+            poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'popover-draft', repository]), startOrigin: 'press',
             repository, localRepositoryMachineIds: ['machine-b'],
         }]);
         expect(onResolved).toHaveBeenCalledExactlyOnceWith({ serverId: boundary.serverId,
@@ -303,8 +303,8 @@ describe('useMachinePoolSelection', () => {
             await firstPending;
         });
         expect(boundary.requests.map(request => JSON.parse(request.body))).toEqual([
-            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', firstRepository]), repository: firstRepository, localRepositoryMachineIds: [] },
-            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', secondRepository]), repository: secondRepository, localRepositoryMachineIds: ['machine-for-second'] },
+            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', firstRepository]), repository: firstRepository, startOrigin: 'press', localRepositoryMachineIds: [] },
+            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', secondRepository]), repository: secondRepository, startOrigin: 'press', localRepositoryMachineIds: ['machine-for-second'] },
         ]);
         expect(onResolved).toHaveBeenCalledExactlyOnceWith({
             serverId: boundary.serverId, poolId: selection.pool.pool.id, machineId: 'machine-for-second',
@@ -429,6 +429,7 @@ describe('useMachinePoolSelection', () => {
         expect(JSON.parse(boundary.requests[0]?.body ?? '')).toEqual({
             poolId: selection.pool.pool.id,
             requestKey: 'fallback-request-key-1',
+            startOrigin: 'press',
         });
         expect(hook.getCurrent().status).toEqual({
             kind: 'unavailable',

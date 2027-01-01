@@ -262,7 +262,7 @@ export type DelegatedManagedPresetFixtureV1 = ManagedMachinePresetV1 & Readonly<
 export function createDelegatedManagedPresetFixture(input: Readonly<{
     preset: DelegatedManagedPresetDraftV1;
     descriptor: MachineProvisionerContributionV1;
-    installationPublicKey: string;
+    installationMlDsa65PublicKey: string;
     custodianAccountId: string;
 }>): DelegatedManagedPresetFixtureV1 {
     const content = ManagedMachinePresetContentV1Schema.parse({
@@ -285,7 +285,7 @@ export function createDelegatedManagedPresetFixture(input: Readonly<{
     });
     const envelope = sealManagedMachinePresetContentV1({ presetId: input.preset.id, mode: 'plain', content });
     const controllerAccess = ManagedControllerAccessV1Schema.parse({
-        installationPublicKey: input.installationPublicKey,
+        installationMlDsa65PublicKey: input.installationMlDsa65PublicKey,
         custodian: { accountId: input.custodianAccountId },
     });
     const preset = ManagedMachinePresetV1Schema.parse({

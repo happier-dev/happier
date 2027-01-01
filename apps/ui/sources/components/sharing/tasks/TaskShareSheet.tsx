@@ -8,11 +8,10 @@ import type {
   ShareSheetModel,
   ShareSheetPresentation,
 } from '../shareSheetTypes';
-import { createTaskShareAdapter } from './taskShareAdapter';
-import {
-  presentTaskShareFailure,
-  useTaskShareController,
-} from './useTaskShareController';
+import { useSharePrincipalNames } from '../sharePrincipalNames';
+import { createTaskShareAdapter, readTaskShareNamedPeople, useTaskShareFactsDisclosure } from './taskShareAdapter';
+import { presentTaskShareFailure } from './taskShareFailure';
+import { useTaskShareController } from './useTaskShareController';
 
 export type TaskShareSheetProps = Readonly<{
   taskId: string;
@@ -20,6 +19,9 @@ export type TaskShareSheetProps = Readonly<{
   scope?: ServerAccountScope;
   presentation?: ShareSheetPresentation;
   onRequestClose?: () => void;
+  onAccessChanged?: () => void;
+  /** A pane's measured height: the list scrolls within it. */
+  maxHeight?: number;
   testID?: string;
 }>;
 
@@ -32,9 +34,17 @@ function ScopedTaskShareSheet(
     taskId: props.taskId,
     ownerAccountId: props.ownerAccountId,
     scope: props.scope,
+    onAccessChanged: props.onAccessChanged,
   });
+  const facts = useTaskShareFactsDisclosure();
+  // The directory names other people; the viewer is already named in this sheet's own rows.
+  const { names } = useSharePrincipalNames(
+    controller.disclosure ? readTaskShareNamedPeople(controller.disclosure) : null, props.scope.serverId, controller.viewerName);
   const adapter = createTaskShareAdapter({
     disclosure: controller.disclosure,
+    editTitle: controller.editTitle,
+    names,
+    facts,
     encrypted: controller.encrypted,
     readiness: controller.readiness,
     ...(controller.sendKeys ? { sendKeys: controller.sendKeys } : {}),
@@ -54,6 +64,7 @@ function ScopedTaskShareSheet(
       presentation={props.presentation ?? 'full'}
       onRequestClose={props.onRequestClose}
       testID={props.testID ?? DEFAULT_TEST_ID}
+      {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })}
     />
   );
 }

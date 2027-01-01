@@ -1,9 +1,9 @@
-import { WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowRunStorageHttpOperationSchema } from '@/app/workflows/runs/workflowRunStorageHttpOperation';
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
 import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
-import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -11,6 +11,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { z } from "zod/mini";
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH as PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { WorkflowStarterOriginV1Schema } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -22,6 +23,9 @@ import {
     admitWorkflowInvocations,
     reserveWorkflowRunObservation,
     readWorkflowPaidWorkMonth,
+    readWorkflowScheduleSpendingUsage,
+    readWorkflowRunRevision,
+    submitWorkflowRunRevision,
     settleWorkflowPaidWork,
     commitWorkflowInvocationFact,
     publishWorkflowInvocationDraft,
@@ -45,6 +49,7 @@ import {
     resolveAutomationWorkflowAcceptedSnapshot,
     pullWorkflowRunOriginDelivery,
     ackWorkflowRunOriginDelivery,
+    handoverWorkflowRunResult,
     recordWorkflowRunOriginInputWithdrawn,
     transitionWorkflowRun,
     WorkflowRunServiceError,
@@ -72,6 +77,7 @@ import {
     type ExactAutomationWorkerPublisher,
 } from "./automationWorkerPublisher";
 
+import { WorkflowRunReportFileIdV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { registerWorkflowRunFilmUpload } from "./registerWorkflowRunFilmUpload";
 
 function workflowRunAccessStatus(error: WorkflowRunAccessError): 403 | 404 | 409 | 422 {
@@ -85,7 +91,7 @@ export function registerWorkflowRunStorageRoutes(
     registerWorkflowRunFilmUpload(app, dependencies);
     app.get(WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, {
         preHandler: app.authenticate,
-        schema: { params: z.strictObject({ runId: z.string().check(z.minLength(1)), fileId: z.uuid() }) },
+        schema: { params: z.strictObject({ runId: z.string().check(z.minLength(1)), fileId: z.union([z.uuid(), WorkflowRunReportFileIdV1Schema]) }) },
     }, async (request, reply) => {
         if (isRestrictedAuthTokenKind(request.authTokenKind)) return reply.code(401).send(null);
         const authentication = readSessionAccessAuthenticationFromRequest(request);
@@ -172,7 +178,7 @@ export function registerWorkflowRunStorageRoutes(
                 machineId: publisherMachineId,
                 ...('runId' in body && body.runId ? { runId: body.runId } : {}),
                 ...(body.operation === 'admit' ? { purpose: 'admission' as const }
-                    : body.operation === 'accepted-snapshot.resolve' || body.operation === 'usage.month'
+                    : body.operation === 'accepted-snapshot.resolve' || body.operation === 'usage.month' || body.operation === 'usage.spending'
                         ? { purpose: 'first_start' as const } : {}),
             });
             if (!publisher) return reply.code(401).send(null);
@@ -229,17 +235,33 @@ export function registerWorkflowRunStorageRoutes(
                 case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication, artifactAuthentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-census" });
                 case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId, authentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-commit" });
                 case "admit": {
-                    const root = request.externalActionExecutionAuthorizationBinding;
-                    const workflowRequesterConfirmation = root?.workflowRequesterConfirmation;
-                    const requesterConfirmation = root && workflowRequesterConfirmation ? { ...root, workflowRequesterConfirmation } : undefined;
+                    const root = signedRoot;
+                    const comparisonStart = root?.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+                        && root.fullRequesterStart === true && request.externalActionEffectActionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+                    const runId = comparisonStart ? readWorkflowStartRunIdV1(root) : root?.workflowRequesterConfirmation?.runId;
+                    if (comparisonStart && runId === undefined) throw new WorkflowRunServiceError('invalid_input');
+                    const signedStart = root && runId !== undefined ? {
+                        runId, accountId: root.accountId, machineId: root.machineId, installationId: root.installationId,
+                        custodianAccountId: root.custodianAccountId, fullRequesterStart: root.fullRequesterStart === true,
+                    } : undefined;
                     const continuation = root?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? root.managedContinuation : undefined;
                     const heldCreation = continuation && !continuation.controller ? continuation : undefined;
-                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, pressedWorkflowStart, brokerRental: pressedWorkflowStart?.binding.workflowRequesterConfirmation?.brokerRental,
-                        workflowRunProviderSignIns: pressedWorkflowEnvelope?.workflowRunProviderSignIns, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, heldCreation, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, repositoryWorkflowLookupKey, starterOrigin, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) }, await readRequestHomeEnv(request));
+                    return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, signedStart, pressedWorkflowStart, brokerRental: pressedWorkflowStart?.binding.workflowRequesterConfirmation?.brokerRental,
+                        workflowRunProviderSignIns: pressedWorkflowEnvelope?.workflowRunProviderSignIns, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, heldCreation, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, observationComparison: body.observationComparison, sourceArtifactId: body.sourceArtifactId, repositoryWorkflowLookupKey, starterOrigin, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) }, await readRequestHomeEnv(request));
                 }
                 case "invocations.record_admission":
                     return await recordWorkflowTriggerAdmission({ ...body, accountId: request.userId,
                         machineId: body.publisherMachineId, lifecyclePoolSelections });
+                case "run-revisions.submit":
+                    if (externalAction && request.externalActionEffectActionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
+                        throw new WorkflowRunServiceError("run_access_denied");
+                    }
+                    return await submitWorkflowRunRevision({ runId: body.runId, requestId: body.requestId,
+                        revisionRecord: body.revisionRecord, editorAccountId: request.userId, authentication: readArtifactAuthentication(),
+                    }, app.forwardWorkflowRunRevisionToMachine);
+                case "run-revisions.read":
+                    return await readWorkflowRunRevision({ accountId: request.userId, runId: body.runId,
+                        authentication: readSessionAccessAuthenticationFromRequest(request), ...body.selector });
                 case "invocations.read_admission":
                     return await readPrivateWorkflowTriggerAdmission({ ...body, accountId: request.userId,
                         machineId: body.publisherMachineId });
@@ -291,13 +313,24 @@ export function registerWorkflowRunStorageRoutes(
                 case "resume": return await resumeWorkflowRunBoundary({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections });
                 case "cancel": {
                     const input = { accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections };
-                    return body.machineId ? await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId }) : await cancelWorkflowRun(input);
+                    if (body.machineId) return await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId });
+                    const stopped = await cancelWorkflowRun({ ...input, stopAuthentication: authentication,
+                        allowStopAgain: !externalAction && !internalCancel && input.authentication?.verifiedPresentAccountCredential === true });
+                    if (request.headers.accept === WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1) return stopped;
+                    return { run: stopped.run, intent: stopped.intent };
                 }
                 case "list": return await listStoredWorkflowRuns(request.userId, body, readArtifactAuthentication(), body.retainedHistory);
                 case "summaries": return await readStoredWorkflowRunSummaries(request.userId, body.request, body.pageByteLimit, readArtifactAuthentication());
                 case "readings": return await readWorkflowRunReadings({ ...body, accountId: request.userId, authentication: readArtifactAuthentication() });
                 case "delivery.pull": return await pullWorkflowRunOriginDelivery({ accountId: request.userId, originSessionId: body.originSessionId, ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
-                case "delivery.ack": return await ackWorkflowRunOriginDelivery({ accountId: request.userId, runId: body.runId, revision: body.revision });
+                case "delivery.ack": return await ackWorkflowRunOriginDelivery({ ...body, accountId: request.userId });
+                case "delivery.handover": {
+                    const sessionAuthentication = readSessionAccessAuthenticationFromRequest(request);
+                    if (sessionAuthentication.sentByEmbedVisitor || (signedRoot?.sessionActionOrigin && !sessionAuthentication.contentDisclosureForOwnAccount)) {
+                        return reply.code(403).send({ error: "run_access_denied" });
+                    }
+                    return await handoverWorkflowRunResult({ ...body, accountId: request.userId, authentication: sessionAuthentication });
+                }
                 case "read_state.set": return await setWorkflowRunReadState({ accountId: request.userId, runId: body.runId, revision: body.revision, failedAt: body.failedAt, authentication: readArtifactAuthentication() });
                 case "origin-input.withdrawn": return await recordWorkflowRunOriginInputWithdrawn({ accountId: request.userId, originSessionId: body.originSessionId, runId: body.runId, invocationRecordId: body.invocationRecordId, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, lifecyclePoolSelections });
                 case "recovery.list": return await listWorkflowRunsForRecovery({ accountId: request.userId, machineId: body.publisherMachineId, ...(body.runId ? { runId: body.runId } : {}), ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
@@ -324,13 +357,17 @@ export function registerWorkflowRunStorageRoutes(
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                     parentAttempt: body.parentAttempt,
                 });
+                case "usage.spending": return await readWorkflowScheduleSpendingUsage({
+                    installationId: signedPublisher!.machineInstallationId, accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
+                    parentAttempt: body.parentAttempt, dateRange: body.dateRange,
+                });
                 case "usage.settle": return await settleWorkflowPaidWork({
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                     parentAttempt: body.parentAttempt, observation: body.observation,
                 });
                 case "observation.reserve": return await reserveWorkflowRunObservation({
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
-                    parentAttempt: body.parentAttempt, accountCurrentness: body.accountCurrentness, key: body.key,
+                    parentAttempt: body.parentAttempt, accountCurrentness: body.accountCurrentness, key: body.key, comparisonScope: body.comparisonScope,
                 });
                 case "invocations.fact": {
                     const { machineDaemonPresence: io } = app;
@@ -341,12 +378,16 @@ export function registerWorkflowRunStorageRoutes(
                         accountCurrentness: body.accountCurrentness, cancelCleanup: body.cancelCleanup, invocationId: body.invocationId,
                         invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), expectedLifecycle: body.expectedLifecycle,
                         lifecycle: body.lifecycle, contentEnvelope: body.contentEnvelope, waitEndsAt: body.waitEndsAt, waitDateOnly: body.waitDateOnly,
+                        ...(body.onStop === undefined ? {} : { onStop: body.onStop }),
+                        ...(body.firstAdmissionParentRevision === undefined ? {} : { firstAdmissionParentRevision: body.firstAdmissionParentRevision }),
                         ...(body.destinationWrites ? { destinationWrites: body.destinationWrites } : {}),
                         ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}) };
-                    if (body.expectedRevision !== undefined && body.resolution !== undefined) {
+                    if (body.expectedRevision !== undefined && body.resolution !== undefined && body.resolution !== "review_update_refusal") {
                         return await commitWorkflowInvocationFact({ ...fact, expectedRevision: body.expectedRevision, resolution: body.resolution }, prepareLifecyclePools);
                     }
-                    if (body.parentAttempt === undefined || body.resolution === "root_list_progress") throw new WorkflowRunServiceError("invalid_input");
+                    if (body.parentAttempt === undefined || (body.resolution !== undefined && body.resolution !== "observed_terminal_execution" && body.resolution !== "review_update_refusal")) {
+                        throw new WorkflowRunServiceError("invalid_input");
+                    }
                     return await commitWorkflowInvocationFact({ ...fact, parentAttempt: body.parentAttempt,
                         ...(body.resolution ? { resolution: body.resolution } : {}),
                         ...(body.frontier ? { frontier: body.frontier } : {}),
@@ -361,7 +402,7 @@ export function registerWorkflowRunStorageRoutes(
                 }
                 case "invocations.publish_draft": return await publishWorkflowInvocationDraft({ ...body, accountId: request.userId, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), artifactAuthentication: readArtifactAuthentication(), lifecyclePoolSelections });
                 case "invocations.complete_review": return await completeWorkflowInvocationReview({ ...body, accountId: request.userId, authentication, invocationAttempt: BigInt(body.invocationAttempt), expectedContentRevision: BigInt(body.expectedContentRevision), artifactAuthentication: readArtifactAuthentication(), lifecyclePoolSelections });
-                case "transition": return await transitionWorkflowRun({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, state: body.state, lifecyclePoolSelections, ...(body.errorCode !== undefined ? { errorCode: body.errorCode } : {}), checkpointEnvelope: body.checkpointEnvelope, ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}), ...(body.resultEnvelope !== undefined ? { resultEnvelope: body.resultEnvelope } : {}), ...(body.custodyState ? { custodyState: body.custodyState } : {}), ...(body.settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}), ...(body.invocationTransitions ? { invocationTransitions: body.invocationTransitions.map((item) => ({ ...item, expectedContentRevision: BigInt(item.expectedContentRevision) })) } : {}) });
+                case "transition": return await transitionWorkflowRun({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, state: body.state, lifecyclePoolSelections, ...(body.errorCode !== undefined ? { errorCode: body.errorCode } : {}), checkpointEnvelope: body.checkpointEnvelope, revisionRecord: body.revisionRecord, ...(body.discussionRound ? { discussionRound: body.discussionRound } : {}), ...(body.resultEnvelope !== undefined ? { resultEnvelope: body.resultEnvelope } : {}), ...(body.custodyState ? { custodyState: body.custodyState } : {}), ...(body.settleCustodyWhenClear ? { settleCustodyWhenClear: true } : {}), ...(body.releaseObservationReservation ? { releaseObservationReservation: true } : {}), ...(body.invocationTransitions ? { invocationTransitions: body.invocationTransitions.map((item) => ({ ...item, expectedContentRevision: BigInt(item.expectedContentRevision) })) } : {}) });
                 case "invocations.recover": return await recoverWorkflowInvocations({ accountId: request.userId, runId: body.runId, authentication: readArtifactAuthentication(), expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, lifecyclePoolSelections, recoveries: body.recoveries.map((item) => ({ invocationId: item.invocationId, newInvocationId: item.newInvocationId, contentEnvelope: item.contentEnvelope })) });
                 case "delete": return await deleteWorkflowRun({ accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision });
             }
@@ -397,7 +438,8 @@ export function registerWorkflowRunStorageRoutes(
             const status = error.code === "run_not_found" ? 404 : error.code === "run_access_denied" ? 403 : (error.code === "currentness_conflict" || error.code === "approval_stale" || error.code === "workflow_requester_confirmation_required" || error.code === "feature_disabled") ? 409 : 422;
             return reply.code(status).send({ error: error.code,
                 ...(error.code === 'recipient_key_unavailable' ? { nextStep: WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 } : {}),
-                ...(error.preExecutionFailure === undefined ? {} : { preExecutionFailure: error.preExecutionFailure }) });
+                ...(error.preExecutionFailure === undefined ? {} : { preExecutionFailure: error.preExecutionFailure }),
+                ...(error.details === undefined ? {} : { details: error.details }) });
         }
     });
 }

@@ -375,6 +375,27 @@ describe('session agent transition divider', () => {
     expectAllReject(SessionAgentTransitionDividerV1Schema, V.divider.payload.invalid);
   });
 
+  it('recognizes a fresh Claude continuation under the reserved divider identity', () => {
+    const continuation = {
+      v: 1 as const,
+      fromAgentId: 'claude',
+      toAgentId: 'claude',
+      sourceCutoffSeqInclusive: 29_979,
+      reason: 'native_state_missing' as const,
+    };
+    const read = (sidecar: unknown) => readDivider({
+      ...V.divider.agentEvent,
+      [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: sidecar,
+    });
+
+    expect(read(continuation)).toEqual(continuation);
+    expect(read({ ...continuation, fromAgentId: 'codex' })).toBeNull();
+    expect(read({ ...continuation, toAgentId: 'codex' })).toBeNull();
+    expect(read({ ...continuation, returningAgentLastSeenSeqInclusive: 130 })).toBeNull();
+    const { reason, ...withoutReason } = continuation;
+    expect(isSameSessionAgentTransitionDividerV1(continuation, withoutReason)).toBe(false);
+  });
+
   it('treats both replay bounds as part of the divider identity', () => {
     const original = {
       v: 1 as const,
@@ -543,9 +564,13 @@ describe('fork strategy and request identity', () => {
     expectAllReject(SessionForkRpcParamsSchema, V.fork.invalid);
   });
 
-  it('accepts only declared mutation-result fields', () => {
+  it('retains the fork result while projecting additive fields', () => {
     expectAllParse(SessionForkRpcResultSchema, V.fork.result.valid);
-    expectAllReject(SessionForkRpcResultSchema, V.fork.result.invalid);
+    const { successUnknownKey, failureUnknownKey } = V.fork.result.invalid;
+    expect(SessionForkRpcResultSchema.parse({ ...successUnknownKey, errorMessage: 'other arm' }))
+      .toEqual(V.fork.result.valid.success);
+    expect(SessionForkRpcResultSchema.parse({ ...failureUnknownKey, childSessionId: 'other-arm' }))
+      .toEqual(V.fork.result.valid.failure);
   });
 });
 

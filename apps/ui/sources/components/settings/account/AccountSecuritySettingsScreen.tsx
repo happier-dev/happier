@@ -19,6 +19,7 @@ import { AccountEmailPasswordSection } from './AccountEmailPasswordSection';
 import { AccountEncryptedNotificationsSection } from './AccountEncryptedNotificationsSection';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { AccountEncryptionSettingsSection } from './AccountEncryptionSettingsSection';
+import { PausedPermissionsSection } from './standingPermissions/PausedPermissionsSection';
 import { AccountSessionSecuritySection } from './AccountSessionSecuritySection';
 import { createAccountSecurityActionClient } from './accountSecurityActionClient';
 import { canDiscloseHomeRecoveryKey, describeHomeRecoveryKey } from './useRecoveryKeyDisclosure';
@@ -47,6 +48,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 
 const rotationErrorMessages = {
     action_outcome_unknown: 'settingsAccount.rotateRecoveryKeyOutcomeUnknown',
+    broker_signer_change_undelivered: 'settingsAccount.rotateRecoveryKeyTryAgain',
     invalid_backup: 'settingsAccount.rotateRecoveryKeyBackupInvalid',
     stale_binding: 'settingsAccount.rotateRecoveryKeyBackupStale',
     credential_revision_conflict: 'settingsAccount.rotateRecoveryKeyCredentialsChanged',
@@ -341,6 +343,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                 router={router}
             />
             <AccountEncryptionSettingsSection />
+            <PausedPermissionsSection />
             {/* Leaving closes the page. */}
             <AccountSessionSecuritySection />
         </ItemList>

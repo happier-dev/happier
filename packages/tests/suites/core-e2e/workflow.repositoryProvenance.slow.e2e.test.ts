@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunSummariesResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readReviewedWorkflowFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { WorkflowRepositoryDefinitionUpdateResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunSummariesResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { prepareRepositoryWorkflowRunSummariesV1, type RepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
@@ -14,7 +15,9 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const dirs = createRunDirs({ runLabel: 'repository-run-provenance' });
@@ -170,3 +173,123 @@ it.each(['plain', 'e2ee'] as const)('retains the repository file, branch and che
     expect(rows).not.toContain('qa-source-second');
   }
 });
+
+async function enrollPlainRepositoryOwner(label: string) {
+  let databaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+  if (!databaseUrl) {
+    const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+    onTestFinished(postgres.stop);
+    databaseUrl = postgres.homeDatabaseUrl;
+  }
+  const testDir = dirs.testDir(label);
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+    serverEnv: { ...features, DATABASE_URL: databaseUrl, HAPPIER_API_RATE_LIMITS_ENABLED: '0',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only' },
+  });
+  onTestFinished(home.stop);
+  const owner = await home.createAccount('Repository owner', { encryptionMode: 'plain' });
+  await home.claimHomeOwner(owner);
+  const machine = await home.enrollDaemon(owner, { env: features });
+  await initGitRepo({ repoDir: machine.workspaceDir });
+  await mkdir(join(machine.workspaceDir, '.happier/workflows'), { recursive: true });
+  return { home, machine, owner, testDir };
+}
+
+it('runs both repository commands with one CLI yes on a plain Account', async () => {
+  const { home, machine, owner, testDir } = await enrollPlainRepositoryOwner('plain-cli-start');
+  await writeFile(join(machine.workspaceDir, path), await serializeWorkflowDocumentYamlV1({
+    kind: 'happier.workflow', version: 1, definition: { version: 1, blocks: ['first', 'second'].map(id => ({
+      kind: 'action', id, actionId: 'machines.command.run',
+      input: { command: { kind: 'literal', value: `echo ${id} > ${id}.txt` } },
+    })) },
+  }));
+  const opened = OpenProjectResultV1Schema.parse(result(await owner.withPersonActionClient(act => act('projects.open', {
+    ...machine.target, source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' },
+  }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } }))));
+  if (opened.kind !== 'opened') throw new Error(`Project did not open: ${opened.kind}`);
+  const runId = randomUUID();
+  const notices: string[] = [];
+  const cli = await runCliJson({
+    testDir, cliHomeDir: machine.homeDir, serverUrl: home.actionServerApiUrl, webappUrl: home.actionServerApiUrl,
+    env: { ...process.env, NODE_OPTIONS: home.sourceOptions }, label: 'plain-repository-start',
+    launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
+    args: ['actions', 'invoke', 'workflow.run.start', '--server-id', machine.cliServerId,
+      '--machine-id', machine.target.machineId, '--project-directory', machine.workspaceDir,
+      '--workspace-ref-id', opened.workspace.workspaceId, '--input-json', JSON.stringify({ runId, source: { kind: 'repo', workflow } }), '--yes', '--json'],
+    echoStderrLine: line => {
+      if (line.includes('"kind":"approval_request_created"')) notices.push(line);
+      return false;
+    },
+  });
+  expect(cli.ok, JSON.stringify(cli)).toBe(true);
+  if (!cli.ok) throw new Error('The plain CLI did not start the Workflow');
+  expect(WorkflowRunStartResultV1Schema.parse(cli.data).run.id).toBe(runId);
+  expect(notices.map(line => JSON.parse(line).data)).toEqual([
+    expect.objectContaining({ actionId: 'workflow.run.start' }),
+  ]);
+  expect(result(await owner.executeAsPerson('workflow.run.wait', { runId, conditions: ['attention', 'terminal'] })))
+    .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+  for (const id of ['first', 'second']) expect((await readFile(join(machine.workspaceDir, `${id}.txt`), 'utf8')).trim()).toBe(id);
+}, 600_000);
+
+it('asks a guest to start a repository version approved only by the computer owner', async () => {
+  const { home, machine, owner } = await enrollPlainRepositoryOwner('guest-start');
+  const guest = await home.createAccount('Repository guest', { encryptionMode: 'plain' });
+  const ownerId = readAccountIdFromToken(owner.credentials.token);
+  const guestId = readAccountIdFromToken(guest.credentials.token);
+  if (!ownerId || !guestId) throw new Error('Expected the owner and guest Account IDs');
+  await setUsername(home.server.baseUrl, owner.credentials.token, 'repository_owner');
+  await setUsername(home.server.baseUrl, guest.credentials.token, 'repository_guest');
+  await addFriend(home.server.baseUrl, owner.credentials.token, guestId);
+  await addFriend(home.server.baseUrl, guest.credentials.token, ownerId);
+  const principal = { kind: 'account', accountId: guestId } as const;
+  expect(result(await owner.executeAsPerson('machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'full', principal,
+  }))).toMatchObject({ kind: 'saved', readiness: 'ready', grant: { principal, level: 'view', accessClass: 'full' } });
+  const yaml = await serializeWorkflowDocumentYamlV1({ kind: 'happier.workflow', version: 1,
+    definition: { version: 1, blocks: [{ kind: 'wait', id: 'check',
+      document: { text: 'Owner approved these bytes', references: [], attachments: [] } }] } });
+  await writeFile(join(machine.workspaceDir, path), yaml);
+  const digest = createHash('sha256').update(yaml).digest('hex');
+  const target = { kind: 'machine', machineId: machine.target.machineId } as const;
+  const projectInput = { ...machine.target, source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' } };
+  const projectContext = (workspaceRefId: string) => ({
+    externalActionTarget: { ...target, project: { machineId: target.machineId, directory: machine.workspaceDir, workspaceRefId } },
+  });
+  const start = () => ({ runId: randomUUID(), source: { kind: 'repo', workflow } });
+  await owner.withPersonActionClient(async act => {
+    const opened = OpenProjectResultV1Schema.parse(result(await act('projects.open', projectInput, { externalActionTarget: target })));
+    if (opened.kind !== 'opened') throw new Error(`The owner could not open the Project (${opened.kind})`);
+    const context = projectContext(opened.workspace.workspaceId);
+    expect(WorkflowRepositoryDefinitionUpdateResultV1Schema.parse(result(await act('workflow.definition.update', {
+      workflow, expectedHash: digest, yaml,
+    }, context)))).toMatchObject({ consent: 'trusted', digest });
+    expect(WorkflowRunStartResultV1Schema.parse(result(await act('workflow.run.start', start(), context))))
+      .toMatchObject({ admission: 'created' });
+  });
+  await guest.withPersonActionClient(async act => {
+    const opened = OpenProjectResultV1Schema.parse(result(await act('projects.open', projectInput, { externalActionTarget: target })));
+    if (opened.kind !== 'opened') throw new Error(`The guest could not open the Project (${opened.kind})`);
+    const { createFrontDoorActionExecute } = await import('@happier-tests/ui-action-client');
+    const reviewedFiles: Readonly<Record<string, string>>[] = [];
+    const press = createFrontDoorActionExecute(undefined, {
+      presentUserActionConfirmation: async ({ preview }) => {
+        const files = readReviewedWorkflowFilesV1({
+          ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+          details: { review: { preview } },
+        });
+        // Allow the requester's sign-in review, then decline the repository file review.
+        if (!files) return true;
+        reviewedFiles.push(files);
+        return false;
+      },
+    });
+    const held = await press('workflow.run.start', start(), {
+      ...projectContext(opened.workspace.workspaceId), surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, serverIdentityId: home.serverId, actionRequestId: randomUUID(),
+    });
+    expect(held).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(reviewedFiles).toEqual([{ [path]: digest }]);
+  });
+}, 600_000);

@@ -63,8 +63,9 @@ describe('managed installation RPC authorization', () => {
       authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, target, source),
     });
     const installationSecretKey = tweetnacl.sign.keyPair().secretKey;
+    const contentRoot = new Uint8Array(32).fill(8);
     registerCapabilitiesHandlers(rpc, {
-      attestTeamControllerArmingKey: async scope => attestTeamControllerArmingKeyV1({ scope, installationSecretKey }),
+      attestTeamControllerArmingKey: async scope => attestTeamControllerArmingKeyV1({ scope, installationSecretKey, contentRoot }),
     });
     const packet = {
       method: 'controller:' + RPC_METHODS.CAPABILITIES_INVOKE,
@@ -73,7 +74,7 @@ describe('managed installation RPC authorization', () => {
     };
     try {
       expect(await rpc.handleRequest(packet, undefined, 'authenticated_home_socket')).toEqual({
-        ok: true, result: await attestTeamControllerArmingKeyV1({ scope, installationSecretKey }),
+        ok: true, result: await attestTeamControllerArmingKeyV1({ scope, installationSecretKey, contentRoot }),
       });
       expect(await rpc.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, packet.params))
         .toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });

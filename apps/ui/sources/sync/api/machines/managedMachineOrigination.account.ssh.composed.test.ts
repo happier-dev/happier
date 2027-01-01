@@ -33,6 +33,11 @@ const native = vi.hoisted(() => ({ fetch: vi.fn<typeof fetch>(), exec: vi.fn(), 
     stdoutListeners: new Set<Parameters<NonNullable<NativeSshModule['addListener']>>[1]>(),
     hostKeyResponses: new Map<string, (response: NativeSshHostKeyVerification) => void>(),
 }));
+// The release key is a boundary: the fixture is a published 0.2.17 list, signed again with a test key.
+vi.mock('@happier-dev/release-runtime/minisign', async original => ({
+    ...await original<typeof import('@happier-dev/release-runtime/minisign')>(),
+    DEFAULT_MINISIGN_PUBLIC_KEY: (await import('./managedMachineOrigination.signedRelease.fixture.json')).default.publicKeyFile,
+}));
 vi.mock('@happier-dev/ssh-native', async original => ({ ...await original<typeof import('@happier-dev/ssh-native')>(),
     getNativeSshAvailability: () => ({ available: true, platform: 'ios', engine: 'russh', moduleVersion: 'test',
         supportsLoopbackTunnel: false, supportsPersistentHostKeyStorage: false }),
@@ -237,8 +242,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             } }),
     ] as const)));
     const adminBoundary = guestActions.get('machines.setup.adminAccess.set')!;
-    const installationKeys = nacl.sign.keyPair.fromSecretKey(adminBoundary.installationPrivateKey);
-    const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
+    const installationMlDsa65PublicKey = adminBoundary.machine.installationMlDsa65PublicKey!;
     const guest = adminBoundary.machine;
     const guestAccess = MachineAccessGrantsListResponseV1Schema.parse({ machineId: guest.id,
         custodian: { accountId, displayName: 'Test Account' }, access: guest.access,
@@ -248,7 +252,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
         const tag_name = `cli-v${signedRelease.version}`;
         if (pathname.endsWith(`/releases/tags/${tag_name}`)) return Response.json({ tag_name, assets: [
             `checksums-happier-v${signedRelease.version}.txt`,
-            `checksums-happier-v${signedRelease.version}.txt.minisig`,
+            `checksums-happier-v${signedRelease.version}.txt.minisig2`,
             `happier-v${signedRelease.version}-linux-x64.tar.gz`,
         ].map(name => ({ name, browser_download_url: `${signedRelease.source}${name}` })) });
         expect(pathname).toMatch(/\/releases$/u);
@@ -352,7 +356,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             if (path.endsWith('/controller/context')) return Response.json({ machine: managed, requestId: 'native-managed-create',
                 ...(presetContent ? { presetContent } : {}),
                 ...(crossFolderUpdate ? { guestCli: { source: 'public-release', line: '0.3', channel: crossFolderUpdate.home } }
-                    : { enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } }) });
+                    : { enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture({ secretKey: adminBoundary.installationPrivateKey }, guest.installationId!) } }) });
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });
@@ -434,7 +438,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             let stdout = '';
             // Integrity assets arrive through guest SSH downloads; preserve the
             // captured signed bytes at that native-process boundary.
-            if (command.includes(`${signedRelease.source}checksums-happier-v${signedRelease.version}.txt.minisig`)) stdout = signedRelease.signatureText;
+            if (command.includes(`${signedRelease.source}checksums-happier-v${signedRelease.version}.txt.minisig2`)) stdout = signedRelease.signatureText;
             else if (command.includes(`${signedRelease.source}checksums-happier-v${signedRelease.version}.txt`)) stdout = signedRelease.checksumsText;
             else if (command.includes('managed_guest_cli_absent')) stdout = 'managed_guest_cli_absent\n';
             else if (command.includes('echo linger_not_applicable')) stdout = 'linger_enabled\n';

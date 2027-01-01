@@ -677,6 +677,87 @@ describe('createSessionConnectedServiceAuthHotApply', () => {
     }));
   });
 
+  it('fails a requested native binding instead of reporting an empty hot apply as successful', async () => {
+    const hotApply = vi.fn(async () => ({ applied: true }));
+    const adapter = {
+      classifyRuntimeAuthFailure: () => null,
+      materializeActiveProfile: async () => ({}),
+      canHotApply: () => ({ supported: true }),
+      hotApply,
+      refreshActiveProfile: async () => ({}),
+    } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
+    const apply = createSessionConnectedServiceAuthHotApply({
+      runtimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      resolveRuntimeAuthAdapter: async () => adapter,
+    });
+
+    await expect(apply({
+      tracked: {
+        trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon',
+        happySessionId: 'sess_1', pid: 123,
+        spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
+      },
+      normalizedBindings: {
+        v: 2,
+        bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'native' },
+        },
+      },
+      serviceIds: new Set(['happier.agent.codex/openai-codex']),
+    })).resolves.toEqual({
+      ok: false,
+      errorCode: 'hot_apply_restart_required',
+      serviceId: 'happier.agent.codex/openai-codex',
+      serviceResultsByServiceId: {
+        'happier.agent.codex/openai-codex': { status: 'failed', errorCode: 'hot_apply_restart_required' },
+      },
+    });
+    expect(hotApply).not.toHaveBeenCalled();
+  });
+
+  it('reports the native failure in a mixed request after applying the connected service', async () => {
+    const hotApply = vi.fn(async () => ({ applied: true }));
+    const adapter = {
+      classifyRuntimeAuthFailure: () => null,
+      materializeActiveProfile: async () => ({}),
+      canHotApply: () => ({ supported: true }),
+      hotApply,
+      refreshActiveProfile: async () => ({}),
+    } satisfies ConnectedServiceProviderRuntimeAuthAdapter;
+    const apply = createSessionConnectedServiceAuthHotApply({
+      runtimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      resolveRuntimeAuthAdapter: async () => adapter,
+    });
+
+    await expect(apply({
+      tracked: {
+        trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon',
+        happySessionId: 'sess_1', pid: 123,
+        spawnOptions: { directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } },
+      },
+      normalizedBindings: {
+        v: 2,
+        bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'native' },
+          'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'work' },
+        },
+      },
+      serviceIds: new Set([
+        'happier.agent.codex/openai-codex',
+        'happier.agent.claude/claude-subscription',
+      ]),
+    })).resolves.toEqual({
+      ok: false,
+      errorCode: 'hot_apply_restart_required',
+      serviceId: 'happier.agent.codex/openai-codex',
+      serviceResultsByServiceId: {
+        'happier.agent.codex/openai-codex': { status: 'failed', errorCode: 'hot_apply_restart_required' },
+        'happier.agent.claude/claude-subscription': { status: 'applied' },
+      },
+    });
+    expect(hotApply).toHaveBeenCalledOnce();
+  });
+
   it('reports per-service hot-apply progress when a later service fails', async () => {
     const hotApply = vi.fn(async (request: Parameters<ConnectedServiceProviderRuntimeAuthAdapter['hotApply']>[0]) => {
       const selection = request.selection && typeof request.selection === 'object' && !Array.isArray(request.selection)

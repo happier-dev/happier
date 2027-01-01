@@ -89,6 +89,7 @@ export type TranscriptMessageDisplayCommon = Pick<TranscriptSessionCommonSetting
     debugInformationEnabled: boolean;
     accountActorViewerScope?: ServerAccountScope | null;
     hasOtherNamedCollaborator?: boolean;
+    ownerAccountId?: string;
 }>;
 
 export type TranscriptForkCommon = Pick<TranscriptSessionCommonSettings,
@@ -267,7 +268,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const forkAgentId = resolveAgentIdFromSessionMetadata(forkOwnerMetadata);
     const currentAgentCapabilities = useCurrentProjectedAgentCapabilities({
         agentId: forkAgentId,
-        machineId: forkOwnerMetadata?.machineId ?? null,
+        machineId: forkMachineId,
         serverId: forkSpawnServerId,
         enabled: forkAgentId !== null,
     });
@@ -331,6 +332,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const messageDisplay = React.useMemo<TranscriptMessageDisplayCommon>(() => ({
         accountActorViewerScope,
         hasOtherNamedCollaborator: authorship.hasOtherNamedCollaborator,
+        ownerAccountId: authorship.ownerAccountId,
         debugInformationEnabled,
         sessionThinkingDisplayMode,
         sessionThinkingInlineChrome,
@@ -355,6 +357,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     }), [
         accountActorViewerScope,
         authorship.hasOtherNamedCollaborator,
+        authorship.ownerAccountId,
         sessionThinkingDisplayMode,
         sessionThinkingInlineChrome,
         sessionThinkingInlinePresentation,

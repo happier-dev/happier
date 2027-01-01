@@ -18,21 +18,27 @@ export function TriageFailureLineAction(props: Readonly<{
   </Button>;
 }
 
-/** The list's aggregate attention and one way to recover. Per-source reasons live in Review. */
-export function readTriageSourceAttention(props: Readonly<{
+export function readTriageSourceAttentionCopy(props: Readonly<{
   count: number;
-  onReview: () => unknown;
   text: ReturnType<typeof usePluginTranslation>;
   locale: string;
-}>): NonNullable<CollectionToolbarProps['sectionAttention']> {
+}>): Readonly<{ label: string; count: string }> {
   const { text } = props;
   const count = formatTriageNumber(props.locale, false, props.count);
-  const one = props.count === 1;
-  const label = (one
+  const label = (props.count === 1
     ? text('plugins.triage.surface.sources.attention.one', '1 source needs attention')
     : text('plugins.triage.surface.sources.attention.other', '{count} sources need attention', { count }))
     .replace(/[.。]$/u, '');
-  const shortLabel = one
+  return { label, count };
+}
+
+/** The list's aggregate attention and one way to recover. Per-source reasons live in Review. */
+export function readTriageSourceAttention(props: Parameters<typeof readTriageSourceAttentionCopy>[0] & Readonly<{
+  onReview: () => unknown;
+}>): NonNullable<CollectionToolbarProps['sectionAttention']> {
+  const { text } = props;
+  const { label, count } = readTriageSourceAttentionCopy(props);
+  const shortLabel = props.count === 1
     ? text('plugins.triage.surface.sources.count.one', '1 source')
     : text('plugins.triage.surface.sources.count.other', '{count} sources', { count });
   const review = text('plugins.triage.surface.sources.outsideAttention.review', 'Review');

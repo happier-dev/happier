@@ -21,7 +21,7 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
 
 /** A signed archive copy whose child routing is the given kind. */
 function archiveCopyContext(routing: DeploymentChildRoutingV1 | DeploymentChildRpcV1): Parameters<typeof readDeploymentArchiveRpcAdmission>[0] {
-    const source = { v: 1 as const, authorization, target, installationId: 'installed', machineSignature: 's'.repeat(86),
+    const source = { v: 1 as const, authorization, target, installationId: 'installed', machineSignature: 's'.repeat(4412),
         effectActionId: 'deployments.domains.add', deploymentChildRouting: routing as unknown as DeploymentChildRoutingV1 };
     return {
         callerInputAuthorization: authorization,
@@ -29,7 +29,7 @@ function archiveCopyContext(routing: DeploymentChildRoutingV1 | DeploymentChildR
             installationId: 'installed', role: 'manage', encryptionMode: 'plain' },
         async verifyMachineAdmissionCurrent() { throw new Error('Admission was already decided by transport'); },
         workspaceSyncSourceExecution: { method: 'receiver:' + RPC_METHODS.DAEMON_FILESYSTEM_COPY, requestId: 'copy-request', externalActionExecution: {
-            v: 1, authorization, target, installationId: 'installed', machineSignature: 's'.repeat(86),
+            v: 1, authorization, target, installationId: 'installed', machineSignature: 's'.repeat(4412),
             effectActionId: 'daemon.filesystem.copy', deploymentChildExecution: {
                 method: 'receiver:' + RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, requestId: 'request', paramsPresent: true,
                 paramsDigest: 'd'.repeat(43), externalActionExecution: source,

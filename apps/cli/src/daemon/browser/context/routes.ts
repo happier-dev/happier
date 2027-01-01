@@ -1,5 +1,7 @@
 import { browserViewContextId } from '@happier-dev/protocol/browser/view/key';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveBrowserContextPrivacyDenial } from '@happier-dev/protocol/browser/context/privacy';
 import type { BrowserContextAttachmentV1, BrowserContextItemV1, BrowserContextSnapshotV1 } from '@happier-dev/protocol/browser/context/v1';
 import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { BrowserExistingProfile } from '../control/types';
@@ -139,6 +141,7 @@ function parseSnapshotInput(input: unknown): Readonly<{
   viewId: string;
   navigationGeneration: number;
   contextId: string;
+  includeScreenshot?: boolean;
 }> | null {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const data = input as Record<string, unknown>;
@@ -152,7 +155,13 @@ function parseSnapshotInput(input: unknown): Readonly<{
   const contextId = typeof data.contextId === 'string' && data.contextId.length > 0
     ? data.contextId
     : browserViewContextId({ browserSessionId, viewId, navigationGeneration });
-  return { browserSessionId, viewId, navigationGeneration, contextId };
+  return {
+    browserSessionId,
+    viewId,
+    navigationGeneration,
+    contextId,
+    ...(typeof data.includeScreenshot === 'boolean' ? { includeScreenshot: data.includeScreenshot } : {}),
+  };
 }
 
 function mapCaptureResult(
@@ -171,7 +180,13 @@ function mapCaptureResult(
     });
   }
   if (result.status === 'unavailable' && options?.requireCapture) {
-    return disabled(result.item.disabledReason ?? 'browser_context_capture_failed');
+    const refusal = disabled(result.item.disabledReason ?? 'browser_context_capture_failed');
+    if (result.item.lifecycleState === 'sensitiveFieldsPresent') {
+      const privacy = resolveBrowserContextPrivacyDenial(result.item.lifecycleState)!;
+      const cause = projectActionFailureCauseV1({ code: privacy.reasonCode }, 'browser.context.captureScreenshot', { allowUnknownErrorCode: true });
+      throw Object.assign(new RpcError(refusal.error, refusal.errorCode, cause), refusal);
+    }
+    return refusal;
   }
   if (options?.record?.(result.item, result.status === 'captured' ? result.profileId : undefined) === false) {
     return disabled('browser_context_capture_failed');
@@ -298,6 +313,7 @@ export function createBrowserContextRoutes(input: Readonly<{
         viewId: parsed.viewId,
         navigationGeneration: parsed.navigationGeneration,
         contextId: parsed.contextId,
+        ...(parsed.includeScreenshot === undefined ? {} : { includeScreenshot: parsed.includeScreenshot }),
         ...(scope?.signal ? { signal: scope.signal } : {}),
         ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
       });

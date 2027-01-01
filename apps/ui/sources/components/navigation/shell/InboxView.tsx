@@ -8,8 +8,9 @@ import { HappierListDetailLayout, useHappierMaterialColorResolver } from '@happi
 import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useInboxOtherHomeApprovalDemand } from '@/hooks/inbox/useInboxArtifactSource';
 import type { InboxView as InboxContentView } from '@/components/inbox/InboxContent';
-import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { createInboxItemRoute, hasInboxItemOwnPage, readInboxView, resolveInboxItemPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
+import { AppShellTailContext } from './appShellTail';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { countInboxMentions, countInboxNeedsYou, countInboxNeedsYouByKind, countInboxUpdates, readInboxNeedsYouSummaryKinds } from '@/components/inbox/inboxCounts';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -30,6 +31,7 @@ import {
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
+import { InboxHeaderControls } from '@/components/inbox/InboxHeaderControls';
 import { InboxKeyHints } from '@/components/inbox/InboxKeyHints';
 import { InboxShowFirstMenu } from '@/components/inbox/InboxShowFirstMenu';
 import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
@@ -41,7 +43,6 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         backgroundColor: theme.colors.surface.base,
     },
-    tabs: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     phoneTabsControl: { flex: 1, minWidth: 0 },
     phoneActions: { flexDirection: 'row', alignItems: 'center' },
     phoneTabs: {
@@ -170,7 +171,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
                     <PageHeader
                         title={t('tabs.inbox')}
                         description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
-                        actions={phone ? undefined : <View style={styles.tabs}>{history}{tabs}{showFirst}</View>}
+                        actions={phone ? undefined : <InboxHeaderControls before={history} tabs={tabs} after={showFirst} />}
                     />
                 </NavigationLargeTitleProvider>
                 {phone ? <View style={styles.phoneTabs}><View style={styles.phoneTabsControl}>{tabs}</View><View style={styles.phoneActions}>{history}{showFirst}</View></View> : null}
@@ -234,7 +235,8 @@ const InboxKeyboardNavigation = React.memo(function InboxKeyboardNavigation(prop
 /**
  * Where the list is the whole page (a phone, or a window too narrow for the detail beside it), the
  * selected item opens its own page. A notice that points nowhere is its own content, so the Inbox is
- * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice). So is a shared cause.
+ * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice). So is a shared cause, and so
+ * are several returned Tasks about one issue.
  */
 function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: React.ReactNode; close: () => void }>) {
     const model = useInboxModel();
@@ -242,9 +244,8 @@ function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: R
     const focus = props.focus;
     const notice = focus?.kind === 'notice' ? model.accountNotices.find(entry => entry.artifact.id === focus.id)?.header
         ?? model.openUsageNotices.find(entry => entry.artifact.id === focus.id)?.header ?? null : null;
-    const hostsNotice = focus?.kind === 'notice' && (notice !== null || !model.isLoading)
-        && resolveInboxNoticeOwnPageRoute(notice, focus.serverId) === null;
-    if (focus && (hostsNotice || focus.kind === 'cause')) {
+    const awaitsNotice = focus?.kind === 'notice' && notice === null && model.isLoading;
+    if (focus && !awaitsNotice && !hasInboxItemOwnPage(focus, notice)) {
         const page = (
             <React.Suspense fallback={<PaneLoadingFallback />}>
                 <InboxItemDetail focus={focus} onClose={props.close} asPage={phone} />
@@ -344,10 +345,13 @@ const InboxListDetail = React.memo(function InboxListDetail(props: Readonly<{
                         list={props.renderList(layout?.mode === 'split' ? props.select : undefined)} close={props.close} />
                 </>
             )}
+            // One pane of a split, never the page sheet: a page shown in it budgets the pane's width, not the window's.
             detail={props.focusedItem ? (
-                <React.Suspense fallback={<PaneLoadingFallback />}>
-                    <InboxItemDetail focus={props.focusedItem} onClose={props.close} needsYou={props.keyboard.view === 'needs_you'} />
-                </React.Suspense>
+                <AppShellTailContext.Provider value={null}>
+                    <React.Suspense fallback={<PaneLoadingFallback />}>
+                        <InboxItemDetail focus={props.focusedItem} onClose={props.close} needsYou={props.keyboard.view === 'needs_you'} />
+                    </React.Suspense>
+                </AppShellTailContext.Provider>
             ) : null}
         />
     );

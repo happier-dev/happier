@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -49,10 +49,10 @@ afterAll(async () => { await harness?.close(); });
 it('retains the encrypted scoped requester through Home issuance and refuses to restore using installed Account custody', async () => {
   const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
   const requester = await createEnrolledE2eeFixtureAccount();
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const installationId = randomUUID();
   const machine = await db.machine.create({ data: {
-    id: randomUUID(), accountId: installed.id, installationId, installationPublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
+    id: randomUUID(), accountId: installed.id, installationId, installationPublicKey: new Uint8Array(installation.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
     metadata: encodePlainMachineStoredContent({ host: 'installed', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/installed', happyHomeDir: '/home/installed/.happier' }),
     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), active: true,

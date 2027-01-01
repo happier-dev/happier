@@ -3,6 +3,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { computeTeamCredentialConnectedAccountSourceVersionV1, computeTeamCredentialPoolMemberSourceVersionV1, computeTeamCredentialSourceMemberKeyV1, parseTeamCredentialSourceVersionV1, type TeamCredentialSourceMemberV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 
+import { readHostedDeploymentBrokerSavedSecretPinsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
@@ -18,8 +19,10 @@ import {
 
 import {
     filterTeamCredentialDirectPoolMembers,
+    projectBrokerHeldTeamCredentialDirectSource,
     projectConnectedAccountSourceResolution,
     projectConnectedPoolSourceResolution,
+    projectSavedSecretSourceResolution,
     projectProviderConnectionSourceResolution,
     projectTeamCredentialSourceAuthentication,
     readConnectedAccountSourceDirectExport,
@@ -88,7 +91,10 @@ export async function resolveTeamCredentialResourceSourcesInTx(
             }]
             : []
     ));
-    const [accountSources, poolSources] = await Promise.all([
+    const savedRequests = parsed.flatMap(({ input, source }, index) => source.success && source.data.kind === 'saved_secret'
+        ? [{ index, accountId: input.custodianAccountId, resourceId: source.data.resourceId, resourceRevision: source.data.resourceRevision }]
+        : []);
+    const [accountSources, poolSources, savedSources] = await Promise.all([
         readQualifiedConnectedAccountSourceIdentitiesInTx(
             tx,
             accountRequests.map(({ accountId, ref }) => ({ accountId, ref })),
@@ -101,6 +107,7 @@ export async function resolveTeamCredentialResourceSourcesInTx(
                 groupId,
             })),
         ),
+        readHostedDeploymentBrokerSavedSecretPinsInTx(tx, savedRequests),
     ]);
     const accountSourceByIndex = new Map(accountRequests.map((request, index) => [
         request.index,
@@ -110,10 +117,12 @@ export async function resolveTeamCredentialResourceSourcesInTx(
         request.index,
         poolSources[index] ?? null,
     ]));
+    const savedSourceByIndex = new Map(savedRequests.map((request, index) => [request.index, savedSources[index]]));
     return parsed.map(({ source }, index) => {
         if (!source.success) {
             return { status: "unavailable", reason: "invalid_source_binding" };
         }
+        if (source.data.kind === 'saved_secret') return projectSavedSecretSourceResolution(source.data, savedSourceByIndex.get(index) ?? null);
         if (source.data.kind === "provider_connection") {
             return projectProviderConnectionSourceResolution(source.data);
         }
@@ -144,6 +153,12 @@ export async function resolveTeamCredentialResourceSourceInTx(
     const parsed = TeamCredentialSourceBindingV1Schema.safeParse(params.source);
     if (!parsed.success) return { status: "unavailable", reason: "invalid_source_binding" };
     const source = parsed.data;
+    if (source.kind === 'saved_secret') {
+        const [pin] = await readHostedDeploymentBrokerSavedSecretPinsInTx(tx, [{
+            accountId: params.custodianAccountId, resourceId: source.resourceId, resourceRevision: source.resourceRevision,
+        }]);
+        return projectSavedSecretSourceResolution(source, pin ?? null);
+    }
     if (source.kind === "provider_connection") {
         return projectProviderConnectionSourceResolution(source);
     }
@@ -168,6 +183,7 @@ export type TeamCredentialSourceMemberCurrentness =
         sourceMember: TeamCredentialSourceMemberV1;
         sourceCredentialIncarnation: string | null;
         sourceVersion: string | null;
+        brokerHeld?: true;
         directExportSupport: "supported" | "unsupported";
     }>
     | Readonly<{ status: "unavailable"; reason: "invalid_source_binding" | "source_missing" | "source_changed" | "unsupported_direct_source" }>;
@@ -207,6 +223,8 @@ export function projectTeamCredentialDirectSourceCurrentnesses(
             }) : connectedAccountSourceVersion, directExportSupport: 'supported' as const };
     };
     if (binding.kind === 'connected_account' && currentness.kind === 'connected_account') {
+        const brokerSource = projectBrokerHeldTeamCredentialDirectSource(binding, currentness.identity);
+        if (brokerSource) return [brokerSource];
         if (resolution.directExportSupport === 'unsupported') return [];
         return [projectAccount(currentness.identity, binding.target.account)].filter((value): value is NonNullable<typeof value> => value !== null);
     }
@@ -258,6 +276,10 @@ export async function resolveTeamCredentialSourceMembersCurrentnessInTx(
         return results;
     }
     const source = parsed.data;
+    if (source.kind === "saved_secret") {
+        for (const key of distinctKeys) results.set(key, { status: "unavailable", reason: "unsupported_direct_source" });
+        return results;
+    }
 
     if (source.kind === "provider_connection") {
         const sourceMember = {
@@ -300,7 +322,8 @@ export async function resolveTeamCredentialSourceMembersCurrentnessInTx(
         };
         const expectedKey = computeTeamCredentialSourceMemberKeyV1(sourceMember);
         const contributionContractVersion = directContributionContractVersion(readConnectedAccountSourceDirectExport(source, current));
-        const matchedResult: TeamCredentialSourceMemberCurrentness = contributionContractVersion === null
+        const brokerSource = params.deliveryMode === 'direct' ? projectBrokerHeldTeamCredentialDirectSource(source, current) : null;
+        const matchedResult: TeamCredentialSourceMemberCurrentness = brokerSource ?? (contributionContractVersion === null
             ? (params.deliveryMode === 'brokered'
                 ? {
                     status: "current",
@@ -324,7 +347,7 @@ export async function resolveTeamCredentialSourceMembersCurrentnessInTx(
                     contributionContractVersion,
                 }),
                 directExportSupport: "supported",
-            };
+            });
         for (const key of distinctKeys) {
             results.set(key, key === expectedKey ? matchedResult : { status: "unavailable", reason: "source_changed" });
         }
@@ -454,6 +477,7 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
     const parsed = TeamCredentialSourceBindingV1Schema.safeParse(params.source);
     if (!parsed.success) return { status: "unavailable", reason: "invalid_source_binding" };
     const source = parsed.data;
+    if (source.kind === "saved_secret") return { status: "unavailable", reason: "unsupported_direct_source" };
     if (source.kind === "provider_connection") {
         const sourceMember = {
             kind: "provider_credential_slot" as const,
@@ -488,6 +512,8 @@ export async function resolveTeamCredentialSourceMemberCurrentnessInTx(
         if (computeTeamCredentialSourceMemberKeyV1(sourceMember) !== params.sourceMemberKey) {
             return { status: "unavailable", reason: "source_changed" };
         }
+        const brokerSource = params.deliveryMode === 'direct' ? projectBrokerHeldTeamCredentialDirectSource(source, current) : null;
+        if (brokerSource) return brokerSource;
         const contributionContractVersion = directContributionContractVersion(readConnectedAccountSourceDirectExport(source, current));
         if (contributionContractVersion === null) {
             if (params.deliveryMode === 'brokered') return {

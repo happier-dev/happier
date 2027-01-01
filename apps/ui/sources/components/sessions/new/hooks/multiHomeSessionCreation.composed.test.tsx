@@ -1,3 +1,5 @@
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -5,7 +7,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { View } from 'react-native';
 import 'fake-indexeddb/auto';
@@ -34,8 +36,23 @@ import type { HomeViewStateV1, ServerProfile } from '@/sync/domains/server/serve
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { RPC_METHODS, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
 import { readOrdinaryNewSessionDraftId, rememberOrdinaryNewSessionDraftId } from '@/sync/domains/state/newSessionTargetUiState';
+import { createMinisignTestSigner } from '../../../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 installTokenStorageWebPlatformMocks();
+
+const settingsKeyDigestBoundary = vi.hoisted(() => ({
+    pause: null as ((identity: string) => Promise<void> | undefined) | null,
+}));
+vi.mock('@/platform/digest', async importOriginal => {
+    const real = await importOriginal<typeof import('@/platform/digest')>();
+    return {
+        ...real,
+        async digest(algorithm: Parameters<typeof real.digest>[0], data: Uint8Array) {
+            await settingsKeyDigestBoundary.pause?.(new TextDecoder().decode(data));
+            return real.digest(algorithm, data);
+        },
+    };
+});
 
 // A Bot draft's face paints through Skia on native; the platform boundary is the web canvas view here, as in the
 // face picker suite, so the composed Bot draft keeps its real face owner.
@@ -52,9 +69,13 @@ const socketBoundary = vi.hoisted(() => ({
     emits: vi.fn(),
     fetches: vi.fn(),
     result: null as SessionSpawnNewResultV1 | null,
+    /** The Machine refuses the start with this typed Action failure instead of a creation result. */
+    refusal: null as Error | null,
     providerProjection: null as import('@happier-dev/protocol/rpc').DaemonProviderModelProjectionResponseV1 | null,
     exactTeamProjection: null as ReturnType<typeof buildDeferredDaemonProjectionSections> | null,
     cliInventory: null as (() => Promise<void>) | null,
+    /** The Machine's Agents answer late and declare these settings. */
+    lateAgentSettings: null as Readonly<{ released: Promise<void>; settingsById: Record<string, unknown> }> | null,
     machineRpcCipher: null as import('@/sync/encryption/machineEncryption').MachineEncryption | null,
     nativeSignInStatus: 'signedIn' as 'signedIn' | 'signedOut',
     uninstalledAgentId: null as string | null,
@@ -96,6 +117,10 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key, params) => {
         if (key === 'newSession.startPresetProgramMissing') return en.newSession.startPresetProgramMissing({
             presetName: String(params?.presetName ?? ''), path: typeof params?.path === 'string' ? params.path : undefined,
+        });
+        if (key === 'newSession.worktree.nameStep.taken') return en.newSession.worktree.nameStep.taken({ name: String(params?.name ?? '') });
+        if (key === 'machineDetailPage.isolation.outcome.offline') return en.machineDetailPage.isolation.outcome.offline({
+            machine: String(params?.machine ?? ''),
         });
         return key === 'errors.errorWithCode'
             ? `${key}:${String(params?.code ?? '')}:${String(params?.message ?? '')}` : key;
@@ -235,8 +260,13 @@ vi.mock('socket.io-client', async () => {
                             return reply(exact.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests));
                         }
                         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                        await socketBoundary.lateAgentSettings?.released;
                         return reply({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
-                            v: 2, generation: 1, installedPackagesById: {},
+                            v: 2, generation: 1,
+                            installedPackagesById: socketBoundary.lateAgentSettings ? { 'happier.agent.claude': {
+                                id: 'happier.agent.claude', enabled: true, displayName: 'Claude',
+                                source: { kind: 'builtin', locator: 'happier.agent.claude' },
+                            } } : {},
                             agentsById: Object.fromEntries(Object.entries(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES).map(([id, identity]) => [id, {
                                 id, identity, title: id,
                                 // The real daemon projects the Agent's binding requirements.
@@ -249,7 +279,7 @@ vi.mock('socket.io-client', async () => {
                                         ? { pluginId: identity.pluginId, localId: declaration.service } : declaration.service })),
                                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
                             }])),
-                            actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+                            actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: socketBoundary.lateAgentSettings?.settingsById ?? {}, diagnostics: [],
                         }) });
                     }
                     if (payload.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)) {
@@ -433,9 +463,11 @@ describe('multi-Home Session creation composition', () => {
         workspaceSyncSources.clear();
         sessionCreationEffects.length = 0;
         socketBoundary.result = null;
+        socketBoundary.refusal = null;
         socketBoundary.providerProjection = null;
         socketBoundary.exactTeamProjection = null;
         socketBoundary.cliInventory = null;
+        socketBoundary.lateAgentSettings = null;
         socketBoundary.machineRpcCipher = null;
         modalBoundary.confirm.mockClear();
         socketBoundary.nativeSignInStatus = 'signedIn';
@@ -557,6 +589,7 @@ describe('multi-Home Session creation composition', () => {
     async function arrangeFocusedHomeA(fixtureSuffix = '', options: Readonly<{
         applyConnectionManager?: boolean;
         recoverySecret?: string;
+        whileOpeningKeyHeld?: Promise<void>;
         beforeActivateHome?: (home: Awaited<ReturnType<typeof profiles.adoptHomeProfile>>) => Promise<void>;
     }> = {}) {
         const normalizedSuffix = fixtureSuffix ? `_${fixtureSuffix.replace(/-/g, '_')}` : '';
@@ -595,7 +628,9 @@ describe('multi-Home Session creation composition', () => {
             const { syncSwitchServer } = await import('@/sync/sync');
             const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
             await syncSwitchServer(null);
-            await restoreConnectionToActiveServer(credentials);
+            const restore = restoreConnectionToActiveServer(credentials);
+            if (options.whileOpeningKeyHeld) await Promise.race([restore, options.whileOpeningKeyHeld]);
+            await restore;
         } else {
             await sync!.switchServer({ token: homeAToken });
             // Hook-only creation journeys drive the applied-scope producer;
@@ -604,6 +639,11 @@ describe('multi-Home Session creation composition', () => {
             publishAppliedActiveServerSnapshot(profiles.getActiveServerSnapshot());
         }
         return { profiles, homeA, homeAScopeId, homeAToken, credentials };
+    }
+
+    async function waitForReceivedAccountSettings() {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        await vi.waitFor(() => expect(storage.getState().accountSettingsSyncStatus.state).toBe('synced'));
     }
 
     async function createDraftSurfaceCoreHttpBoundary() {
@@ -639,7 +679,9 @@ describe('multi-Home Session creation composition', () => {
         accountId?: string;
         targetServerId?: string;
         authoringOriginAtBirth?: boolean;
-        additionalMachine?: Readonly<{ id: string; host: string }>;
+        useOpeningSettingsScope?: boolean;
+        useEncryptedMachineRow?: boolean;
+        additionalMachine?: Readonly<{ id: string; host: string; overrides?: Partial<import('@/sync/domains/state/storageTypes').Machine> }>;
         routeMachineId?: string;
         operationProtocolCapabilities?: import('@/sync/domains/state/storageTypes').Machine['operationProtocolCapabilities'];
         managedInputRuntime?: import('@/sync/domains/state/storageTypes').Machine['managedInputRuntime'];
@@ -647,8 +689,10 @@ describe('multi-Home Session creation composition', () => {
         const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().activateProfileScope({ serverId: params.activeServerId, accountId: params.accountId ?? 'account-a' });
-        await storage.getState().activateSettingsScope({ serverId: params.activeServerId, accountId: params.accountId ?? 'account-a' });
-        storage.getState().applySettings(storage.getState().settings, 1);
+        if (!params.useOpeningSettingsScope) {
+            await storage.getState().activateSettingsScope({ serverId: params.activeServerId, accountId: params.accountId ?? 'account-a' });
+            storage.getState().applySettings(storage.getState().settings, 1);
+        }
         if (params.targetServerId) {
             const machine = createMachineFixture({
                 id: params.routeMachineId ?? 'machine-b',
@@ -690,18 +734,24 @@ describe('multi-Home Session creation composition', () => {
                     const requestHeaders = received.remote.requestHeaders;
                     sessionCreationEffects.push({ serverUrl: targetProfile.serverUrl,
                         token: requestHeaders.get('authorization')?.replace(/^Bearer /, '') ?? '', input: admittedInput, requestHeaders });
+                    if (socketBoundary.refusal) throw socketBoundary.refusal;
                     return socketBoundary.result ?? { type: 'error', code: 'spawn_failed', retryable: false };
                 },
             });
             sessionCreationHttpBoundaries.set(new URL(targetProfile.serverUrl).origin, boundary);
+            if (accountMode === 'e2ee' && params.useEncryptedMachineRow) {
+                await sync!.refreshMachinesThrottled({ force: true });
+                await vi.waitFor(() => expect(storage.getState().machines[machine.id]?.storageMode).toBe('e2ee'));
+                return;
+            }
             const machines = [createHydratedPlainMachineFixture({ id: machine.id, accountId: parseToken(targetCredentials.token),
                 machine: boundary.machineProjection })];
             if (params.additionalMachine) {
                 machines.push(createHydratedPlainMachineFixture({
                     id: params.additionalMachine.id, accountId: parseToken(targetCredentials.token),
                     machine: createMachineFixture({
-                        ...machine, id: params.additionalMachine.id,
-                        metadata: { ...machine.metadata!, host: params.additionalMachine.host },
+                        ...machine, ...params.additionalMachine.overrides, id: params.additionalMachine.id,
+                        metadata: { ...machine.metadata!, host: params.additionalMachine.host, displayName: params.additionalMachine.host },
                     }),
                 }));
             }
@@ -712,6 +762,7 @@ describe('multi-Home Session creation composition', () => {
 
     async function renderProductionCreateCaller(params: Parameters<typeof arrangeProductionCreateBoundary>[0] & Readonly<{
         draftId?: string;
+        beforeMount?: () => Promise<void>;
         mountTemporaryController?: boolean;
         mountWorkflowComposer?: boolean;
         dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
@@ -720,6 +771,7 @@ describe('multi-Home Session creation composition', () => {
         submissionCheckout?: NonNullable<Parameters<typeof useNewSessionScreenModel>[0]>['submissionCheckout'];
     }>) {
         await arrangeProductionCreateBoundary(params);
+        await params.beforeMount?.();
         const draftId = params.draftId ?? crypto.randomUUID();
         const activeProfile = profiles.getServerProfileById(params.activeServerId);
         if (!activeProfile) throw new Error('Creation fixture has no active Home profile');
@@ -983,7 +1035,186 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('offers a controller copy for an attached SSH Project through Where', async () => {
+    it.each(['standalone', 'task-linked'] as const)('submits the %s Review handover from its seeded composer after choosing a place', async (kind) => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const reviewId = 'review-to-continue';
+        const { bindHomeDomainActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+        const readReview = bindHomeDomainActionHttpRequestV1('review.get', { reviewId });
+        const reviewReads: unknown[] = [];
+        sessionHttpBoundary = (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === readReview.path && init?.method === readReview.method) {
+                reviewReads.push(JSON.parse(String(init.body)));
+                return Response.json({ error: 'review_not_found' }, { status: 404 });
+            }
+            return coreHttp(path);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`review-handover-${kind}`, { applyConnectionManager: true }));
+        const { openSessionAuthoringSeed } = await import('@/sync/ops/actions/openSessionAuthoringSeed');
+        const { reviewHandoverRecord } = await import('@/components/reviews/handover/reviewHandover');
+        const { deriveSessionRecordAssociationKeyV1 } = await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const record = reviewHandoverRecord(reviewId, 2);
+        const prompt = 'Follow up on the Review findings';
+        const task = { ownerAccountId: 'task-owner', taskId: 'task-that-returned-the-result' };
+        const reviewHandover = { reviewId, roundOrdinal: 2, task };
+        const open = { seed: { prompt }, recordAssociation: record, scope, isCurrent: () => true,
+            ...(kind === 'task-linked' ? { reviewHandover } : {}) };
+        const opened = await openSessionAuthoringSeed(open);
+        if (opened.kind !== 'opened') throw new Error(`The authoring Action did not open the draft: ${JSON.stringify(opened)}`);
+        const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+        const { dataId, ...reopenedDraftParams } = route.params;
+        routeBoundary.params = kind === 'task-linked' ? reopenedDraftParams : { ...reopenedDraftParams, dataId };
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId: opened.draftId });
+        try {
+            expect(sessionSpawnCalls()).toEqual([]);
+            const directory = '/reviewed/checkout';
+            const target = { serverId: homeAScopeId, machineId: 'machine-b' };
+            setNewSessionPickerReturnParams({
+                navigation: { getState: () => ({ index: 1, routes: [
+                    { key: 'composer', name: '(app)/new/index' }, { key: 'picker', name: '(app)/new/pick/machine' },
+                ] }), dispatch: event => { routeBoundary.params = { ...routeBoundary.params, ...event.payload.params }; } },
+                router: { replace: routeBoundary.replace }, currentParams: routeBoundary.params,
+                routeParams: { machineId: target.machineId, spawnServerId: target.serverId, directoryKind: 'path', directory },
+                authoringExecutionTarget: { kind: 'machine', target },
+            });
+            await hook.rerender();
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                expect(model.variant === 'wizard' ? model.wizardProps.machine : model.simpleProps)
+                    .toMatchObject({ selectedMachineId: target.machineId, selectedPath: directory });
+            });
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            if (kind === 'task-linked') {
+                // A stale Review must refuse in the linked Start before the birth or first turn.
+                const failure = readStartFailure(hook.getCurrent());
+                [failure?.action, failure?.secondaryAction]
+                    .find(action => action?.label === 'approvals.technicalDetails')?.onPress();
+                expect(reviewReads).toEqual([readReview.body]);
+                expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    'approvals.technicalDetails', expect.stringContaining('review_not_found'),
+                );
+                expect(sessionSpawnCalls()).toEqual([]);
+            } else {
+                expect(reviewReads).toEqual([]);
+                expect(sessionSpawnCalls()).toHaveLength(1);
+                expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                    executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
+                    recordAssociationKey: deriveSessionRecordAssociationKeyV1({ accountId: scope.accountId, record }),
+                });
+            }
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { mode: 'plain', refused: false },
+        { mode: 'plain', refused: true },
+        { mode: 'e2ee', refused: false },
+    ] as const)('associates the Studio build from Composer Send on a $mode Account, refused=$refused', async ({ mode, refused }) => {
+        const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
+        const { deriveSessionRecordAssociationKeyV1, SessionRecordHistoryRequestV1Schema, SESSION_RECORD_HISTORY_PATH_V1 } =
+            await import('@happier-dev/protocol/sessions/listing/recordHistory');
+        const { loadRecordSessionHistory } = await import('@/sync/domains/session/listing/recordHistory');
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const { deriveAccountMachineKeyFromRecoverySecret } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
+        const secret = mode === 'e2ee' ? new Uint8Array(32).fill(17) : undefined;
+        const accountContentKey = secret ? deriveAccountMachineKeyFromRecoverySecret(secret) : undefined;
+        const recoverySecret = secret ? Buffer.from(secret).toString('base64url') : undefined;
+        if (secret) {
+            const { Encryption } = await import('@/sync/encryption/encryption');
+            const { MachineEncryption } = await import('@/sync/encryption/machineEncryption');
+            const { EncryptionCache } = await import('@/sync/encryption/encryptionCache');
+            const fixtureEncryption = await Encryption.create(secret);
+            socketBoundary.machineRpcCipher = new MachineEncryption('machine-b', await fixtureEncryption.openEncryption(null), new EncryptionCache());
+        }
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ mode, material: secret ? { type: 'legacy', secret } : null });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const record = { kind: 'happier.design/design-build', id: 'work' };
+        const refine = { kind: 'happier.design/design-work', id: record.id };
+        const refineSession = { sessionId: 'refinement-session', createdAt: 1 };
+        const buildSession = { sessionId: 'first-builder', createdAt: 2 };
+        const key = (record: { kind: string; id: string }) => deriveSessionRecordAssociationKeyV1({ accountId: 'account-a', record, accountContentKey });
+        sessionHttpBoundary = async (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === purposes.path) return purposes.handle(url, init);
+            if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness' && secret) return Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            if (path === '/v1/account/project-rows/list' && secret) return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+            if (secret && path.startsWith('/v1/machines')) {
+                const response = await sessionCreationHttpBoundaries.get(new URL(url).origin)?.handle(new URL(url), init);
+                if (response) return response;
+            }
+            if (path === SESSION_RECORD_HISTORY_PATH_V1) {
+                const { associationKey } = SessionRecordHistoryRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const input = sessionSpawnCalls()[0]?.input;
+                const accepted = socketBoundary.result?.type === 'success'
+                    && typeof input === 'object' && input !== null
+                    && 'recordAssociationKey' in input && input.recordAssociationKey === associationKey;
+                return Response.json({ sessions: associationKey === key(refine) ? [refineSession] : accepted ? [buildSession] : [], nextCursor: null });
+            }
+            return coreHttp(path);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('design-first-build', { applyConnectionManager: true, recoverySecret }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const prompt = 'Build the attached design';
+        const isCurrent = () => true;
+        const handle = createPluginOpenNewSessionHandler({
+            pluginId: 'happier.design', contributionLocalId: 'studio', isCurrent,
+            accountLifetime: { scope, isCurrent, onRetire: () => ({ dispose() {} }) },
+            executeSelectedOperation: async () => { throw new Error('No selected operation'); },
+        });
+        expect(await handle({ prompt, record })).toBeNull();
+        expect(await loadRecordSessionHistory({ scope, record })).toEqual({ sessions: [], nextCursor: null });
+        const route = routeBoundary.push.mock.calls.at(-1)?.[0] as { params: Record<string, string> };
+        routeBoundary.params = route.params;
+        const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId: route.params.draftId, useEncryptedMachineRow: mode === 'e2ee' });
+        try {
+            expect(sessionSpawnCalls()).toEqual([]);
+            const directory = '/reviewed/checkout';
+            const target = { serverId: homeAScopeId, machineId: 'machine-b' };
+            setNewSessionPickerReturnParams({
+                navigation: { getState: () => ({ index: 1, routes: [
+                    { key: 'composer', name: '(app)/new/index' }, { key: 'picker', name: '(app)/new/pick/machine' },
+                ] }), dispatch: event => { routeBoundary.params = { ...routeBoundary.params, ...event.payload.params }; } },
+                router: { replace: routeBoundary.replace }, currentParams: routeBoundary.params,
+                routeParams: { machineId: target.machineId, spawnServerId: target.serverId, directoryKind: 'path', directory },
+                authoringExecutionTarget: { kind: 'machine', target },
+            });
+            await hook.rerender();
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                expect(model.variant === 'wizard' ? model.wizardProps.machine : model.simpleProps)
+                    .toMatchObject({ selectedMachineId: target.machineId, selectedPath: directory });
+            });
+            socketBoundary.result = refused ? { type: 'error', code: 'spawn_failed', retryable: false } : {
+                type: 'success', disposition: 'created', sessionId: buildSession.sessionId,
+                executionTarget: target, organizationPlacement: { folderId: null, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'build-input' },
+            };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())(); });
+            expect(sessionSpawnCalls(),
+                JSON.stringify({ status: readStartFailure(hook.getCurrent())?.text, alerts: modalBoundary.alert.mock.calls }),
+            ).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: target, directory: { kind: 'path', path: directory }, initialInput: { text: prompt },
+                recordAssociationKey: key(record),
+            });
+            if (refused) await vi.waitFor(() => expect(readStartFailure(hook.getCurrent())).not.toBeNull());
+            expect(await loadRecordSessionHistory({ scope, record })).toEqual({
+                sessions: refused ? [] : [{ ...buildSession, serverId: scope.serverId }], nextCursor: null,
+            });
+            expect(await loadRecordSessionHistory({ scope, record: refine })).toEqual({
+                sessions: [{ ...refineSession, serverId: scope.serverId }], nextCursor: null,
+            });
+        } finally { await hook.unmount(); }
+    });
+
+    it.each(['its own computer', 'another own computer', 'a shared computer'] as const)('chooses an SSH Project copy on %s in Where', async (place) => {
+        const sharedDestination = place === 'a shared computer';
+        const otherDestination = place !== 'its own computer';
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         sessionHttpBoundary = url => coreHttp(new URL(url).pathname);
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('managed-project-controller-copy'));
@@ -994,13 +1225,21 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const controller = createMachineFixture({ id: 'controller', activeAt: Date.now() });
         const target = { serverId: homeAScopeId, machineId: controller.id };
+        const otherMachine = createMachineFixture({
+            id: 'other-copy-destination', activeAt: Date.now(), isShared: sharedDestination,
+            access: { custodian: sharedDestination ? { accountId: 'owner-account', displayName: 'Owner' }
+                : { accountId: scope.accountId, displayName: 'Me' },
+                role: sharedDestination ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
+        });
+        const machines = [controller, otherMachine];
+        const destination = otherDestination ? { ...target, machineId: otherMachine.id } : target;
         const workspace = {
             v: 2 as const, kind: 'managed' as const, serverId: homeAScopeId,
             workspaceId: 'ssh-project-checkout', managedId: 'ssh-guest', rootPath: '/guest/project',
             controller: { machineId: controller.id, installationId: 'controller-installation' },
         };
-        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, [controller]);
-        storage.getState().applyMachines([controller], true, { sourceServerId: homeAScopeId });
+        machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, machines);
+        storage.getState().applyMachines(machines, true, { sourceServerId: homeAScopeId });
         storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
         const draftId = seedNewSessionDraftV1({ scope, seed: {
             placement: { kind: 'exactTarget', ...target, directory: workspace.rootPath },
@@ -1018,12 +1257,32 @@ describe('multi-Home Session creation composition', () => {
                 {renderPicker({ requestClose, maxHeight: 420 })}
             </InjectedAuthProvider>);
             try {
-                await screen.pressByTestIdAsync('new-session-machine-managed-project-copy');
+                if (otherDestination) {
+                    await screen.pressByTestIdAsync('new-session-remote-where-copy-other-machine');
+                    const option = `new-session-machine-option:${otherMachine.id}`;
+                    await vi.waitFor(() => expect(screen.findHostByTestId(option)).not.toBeNull());
+                    await screen.pressByTestIdAsync(option);
+                } else {
+                    await screen.pressByTestIdAsync('new-session-machine-managed-project-copy');
+                }
                 expect(requestClose).toHaveBeenCalled();
                 await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.sessionPlacement).toEqual({
-                    kind: 'machine', target, projectFilesSource: { kind: 'managed', workspace },
+                    kind: 'machine', target: destination, projectFilesSource: { kind: 'managed', workspace },
                     projectFiles: { kind: 'copy_once' },
                 }));
+                const current = hook.getCurrent();
+                if (current.variant !== 'simple') throw new Error('Expected the simple composer');
+                if (otherDestination) expect(current.simpleProps).toMatchObject({ selectedMachineId: otherMachine.id, selectedPath: '' });
+                // Somebody else's computer can't read this person's folder, so the start says so instead of failing.
+                const refusal = expect.stringContaining('sharedComputerCannotCopy');
+                if (sharedDestination) {
+                    expect(current.simpleProps.connectionStatus).toMatchObject({ text: refusal, wrapText: true });
+                    expect(current.simpleProps.canCreate).toBe(false);
+                    expect(current.simpleProps.sessionIsolation?.remoteWorkspace).toBeNull();
+                } else {
+                    expect(current.simpleProps.connectionStatus?.text).not.toEqual(refusal);
+                    expect(current.simpleProps.sessionIsolation?.remoteWorkspace).toMatchObject({ placement: 'copy' });
+                }
             } finally {
                 await screen.unmount();
             }
@@ -1274,7 +1533,7 @@ describe('multi-Home Session creation composition', () => {
         let holdingPriorPreset = false;
         const presetReads: number[] = [];
         const controllerAccess = {
-            installationPublicKey: Buffer.from(acquireHttp.machine.installationPublicKey!, 'base64').toString('base64url'),
+            installationMlDsa65PublicKey: acquireHttp.machine.installationMlDsa65PublicKey!,
             custodian: { accountId: controllerCustodian.accountId },
         };
         const selection = createManagedMachineSelectionDraft({
@@ -2176,6 +2435,72 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('keeps a choice made for one start through a reopened draft and a refused start', async () => {
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { buildNewSessionDraftContinueRoute } = await import('@/components/sessions/drafts/newSessionDraftNavigation');
+        const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        // Not homeA: until the arrangement returns, that still is the Home of the case before.
+        let homeIdentity: string | null = null;
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: homeIdentity } } });
+            if (pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-a' });
+            if (pathname === '/v2/account/session-drafts/list') return Response.json({ items: [] });
+            if (pathname === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            return coreHttp(pathname) ?? createEmptyAccountBootstrapHttpResponse(pathname, init);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('start-settings', { applyConnectionManager: true,
+            beforeActivateHome: async home => { homeIdentity = home.serverIdentityId; } }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        const startSettings = { coordinationHelperQuietReport: { afterMinutes: 30 } };
+        const mount = () => renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+        let screen = await mount();
+        const composer = () => {
+            const current = screen.getCurrent();
+            return current.variant === 'simple' ? current.simpleProps : current.wizardProps.footer;
+        };
+        const options = () => composer().agentInputExtraActionChips?.find(chip => chip.controlId === 'options');
+        try {
+            await vi.waitFor(() => expect(options()?.collapsedContentPopover).toBeDefined());
+            const render = options()?.collapsedContentPopover?.renderContent;
+            if (typeof render !== 'function') throw new Error('Expected the Options picker');
+            const { renderScreen } = await import('@/dev/testkit');
+            const picker = await renderScreen(<>{render({ requestClose: () => {}, maxHeight: 560 })}</>);
+            await picker.pressByTestIdAsync('before-start.all');
+            await picker.pressByTestIdAsync('before-start.coordinationHelperQuietReport');
+            await picker.pressByTestIdAsync('before-start.coordinationHelperQuietReport:30');
+            await picker.unmount();
+            await act(async () => { composer().setSessionPrompt('Watch the deploy'); });
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.startSettings).toEqual(startSettings));
+            await flushSessionDraftLocally({ scope, address });
+            await screen.unmount();
+            await reloadSessionDraftFromLocalPersistence({ scope, address });
+            routeBoundary.params = buildNewSessionDraftContinueRoute(draftId, scope).params;
+
+            screen = await mount();
+            const oneSet = () => expect(options()?.collapsedContentPopover?.fieldValue).toBe('leveledSettings.start.set');
+            await vi.waitFor(oneSet);
+            const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+            await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false }));
+            await act(async () => { await readProductionCreateAction(screen.getCurrent())(); });
+            await vi.waitFor(() => expect(readStartFailure(screen.getCurrent())).not.toBeNull());
+            expect(sessionSpawnCalls(), readStartFailure(screen.getCurrent())?.text).toMatchObject([{ input: { startSettings } }]);
+            oneSet();
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.startSettings).toEqual(startSettings);
+
+            await act(async () => { await readProductionCreateAction(screen.getCurrent())(); });
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(2));
+            expect(sessionSpawnCalls()[1]).toMatchObject({ input: { startSettings } });
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['explicit', 'resumePrevious', 'resumeAbsent'] as const)('hydrates only the %s New Session before assigning or mounting its composer', async (entry) => {
         const draftId = '00000000-0000-4000-8000-000000000921';
         const secondId = '00000000-0000-4000-8000-000000000922';
@@ -2412,10 +2737,32 @@ describe('multi-Home Session creation composition', () => {
         const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
         const { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { encodeBase64 } = await import('@/encryption/base64');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { AsyncLocalStorage } = await import('node:async_hooks');
+        const sendAttempt = new AsyncLocalStorage<number>();
+        const settingsGets: number[] = [];
+        const settingsOpens: number[] = [];
+        const originalOpen = Encryption.prototype.openFetchedAccountSettings;
+        const spy = vi.spyOn(Encryption.prototype, 'openFetchedAccountSettings').mockImplementation(function (this: InstanceType<typeof Encryption>, ciphertext) {
+            const attempt = sendAttempt.getStore();
+            if (ciphertext === (content.t === 'encrypted' ? content.c : null) && attempt !== undefined && born.length <= attempt) settingsOpens.push(attempt);
+            return originalOpen.call(this, ciphertext);
+        });
+        onTestFinished(() => { spy.mockRestore(); });
+        const fixtureSettings = { useEnhancedSessionWizard: true, newSessionWizardColumnsEnabled: false };
+        const content = secret ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', material: { type: 'legacy', secret }, payload: fixtureSettings,
+            writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: length => new Uint8Array(length).fill(17),
+        }) } : { t: 'plain', v: fixtureSettings };
         const sessions = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>();
         let paired: Awaited<ReturnType<typeof createSessionCreationActionHttpBoundary>> | undefined;
         sessionHttpBoundary = async (url, init) => {
             const path = new URL(url).pathname;
+            if (path === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
+                const attempt = sendAttempt.getStore();
+                if (attempt !== undefined && born.length <= attempt) settingsGets.push(attempt);
+                return Response.json({ content, version: 44 });
+            }
             if (path === purposes.path) return purposes.handle(url, init);
             if (path.startsWith('/v2/sessions/alpha-start-')) {
                 const session = sessions.get(path.slice('/v2/sessions/'.length));
@@ -2511,6 +2858,9 @@ describe('multi-Home Session creation composition', () => {
             }] }),
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         }]);
+        const { readRetainedAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
+        await vi.waitFor(() => expect(readRetainedAccountSettingsRawSnapshot({ serverId: homeAScopeId, accountId: 'account-a' }))
+            .toMatchObject({ version: 44, raw: fixtureSettings }));
         for (const [index, prompt] of ['First prompt from Home', 'Second prompt after the first Session'].entries()) {
             const screen = await mountHome();
             try {
@@ -2537,7 +2887,7 @@ describe('multi-Home Session creation composition', () => {
                     await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
                     await screen.pressByTestIdAsync(row);
                 }
-                screen.pressByTestId('new-session-composer-send');
+                sendAttempt.run(index, () => screen.pressByTestId('new-session-composer-send'));
                 if (index === 0) {
                     // Which Agent this computer can run is still open: the Send is held until it answered.
                     await act(async () => { await Promise.resolve(); });
@@ -2549,6 +2899,8 @@ describe('multi-Home Session creation composition', () => {
                 }, { timeout: 5000 });
                 expect(modalBoundary.confirm, 'An unanswered inventory check must not ask to install the Agent').not.toHaveBeenCalled();
                 expect(born).toHaveLength(index + 1);
+                expect(settingsGets).toEqual([]);
+                expect(settingsOpens).toEqual([]);
                 if (index === 0) {
                     expect(born.at(-1)).toMatchObject({ initialInput: {
                         text: expect.stringMatching(/^First prompt from Home\s*$/u),
@@ -2722,6 +3074,8 @@ describe('multi-Home Session creation composition', () => {
                 <Pressable testID="c11-close-model" onPress={close} />
                 {agent ? <View testID="c11-picked-model"
                     accessibilityLabel={agent.modelSelection?.ref.modelId ?? agent.modelMode} /> : null}
+                <View testID="c11-options" accessibilityHint={(model.variant === 'wizard' ? model.wizardProps.footer : model.simpleProps)
+                    .agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedAction?.({ tint: '#000' } as never)?.subtitle} />
                 {open === 'where' && (typeof where?.renderContent === 'function'
                     ? where.renderContent({ requestClose: close, maxHeight: 420, inline: true }) : where?.renderContent)}
                 {open === 'model' && agent ? <NewSessionModelSelectionContent
@@ -2812,6 +3166,8 @@ describe('multi-Home Session creation composition', () => {
                 const homeInput = { homeCloud: { agentTarget, connectedServices: { v: 2, bindingsByServiceId: {
                     [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: accountId },
                 } } } };
+                // The Home's Cloud can't take a choice for one start: the row says so and opens nothing.
+                expect(screen.findByTestId('c11-options')?.props.accessibilityHint).toBe('leveledSettings.start.cloud');
                 await vi.waitFor(() => expect(requests, screen.getTextContent()).toEqual([homeInput]));
                 expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).toBeNull();
                 expect(screen.findByTestId('model-picker-overlay-probe-failure')).toBeNull();
@@ -2839,6 +3195,9 @@ describe('multi-Home Session creation composition', () => {
             await screen.pressByTestIdAsync(`model-picker-overlay-option:${modelKey}`);
             await vi.waitFor(() => expect(screen.findByTestId('c11-picked-model')?.props.accessibilityLabel).toBe('vendor-cloud-model'));
             if (onHome) {
+                // The list on screen is still current: picking from it asks for nothing.
+                await flushHookEffects({ frames: 2, cycles: 4 });
+                expect(requests).toHaveLength(3);
                 await screen.pressByTestIdAsync('c11-close-model');
                 refusal = 'cloud_credential_missing';
                 await screen.pressByTestIdAsync('c11-open-model');
@@ -3148,18 +3507,30 @@ describe('multi-Home Session creation composition', () => {
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         await storage.getState().activateSettingsScope(scope);
         storage.getState().applySettingsLocal({ newSessionDraftEntryMode: 'resumePrevious' });
+        const { saveAuthoringMemoryProjection } = await import('@/sync/domains/state/authoringMemoryPersistence');
+        const targetKey = 'agent:happier.agent.codex/codex';
+        const remembered = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: targetKey,
+            providerConnectionId: null, modelId: 'gpt-5.2-codex' } };
+        saveAuthoringMemoryProjection({ serverId: homeBScopeId, accountId: 'account-b' }, {
+            recentMachinePaths: [], lastUsedProfile: null,
+            lastEngineSelectionsByScopeV1: { [`${homeBScopeId}:${targetKey}`]: {
+                v: 1, modelSelection: remembered, updatedAt: 1,
+            } },
+        });
         const account = await captureLazyActionAccountContext(homeBScopeId);
         onTestFinished(account.dispose);
         const machine = createMachineFixture({ id: 'machine-b', activeAt: Date.now(), metadata: { host: 'home-b-machine', platform: 'linux',
             happyCliVersion: '0.0.0-test', happyHomeDir: '/workspace/.happy', homeDir: '/workspace' } });
         const starts: string[] = [];
+        const borrowerModelAtStart: (string | null)[] = [];
         const boundary = await createSessionCreationActionHttpBoundary({
             account, machineId: machine.id, machine, tokenEpoch: 1,
             prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({ token: homeBToken, sessionId: '', mode: 'plain', ctx: null },
                 { serverId: homeB.serverIdentityId!, serverHttpBaseUrl: homeB.serverUrl }, {
                     spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
                 }),
-            sessionSpawnNew: async ({ context }) => {
+            sessionSpawnNew: async ({ context, admittedInput }) => {
+                borrowerModelAtStart.push(admittedInput.modelSelection?.ref.modelId ?? null);
                 const requestId = context?.actionRequestId;
                 if (!requestId) throw new Error('Expected the Send to name its request');
                 starts.push(requestId);
@@ -3187,6 +3558,8 @@ describe('multi-Home Session creation composition', () => {
         const address = { kind: 'newSession' as const, draftId };
         writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text: 'Fix the build' } });
         writeNewSessionDraftToRepository({ scope, draftId, draft: { ...readNewSessionDraftFromRepository({ scope, draftId })!,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            agentType: 'codex',
             targetServerId: homeBScopeId, selectedMachineId: machine.id, selectedPath: '/workspace/project',
             executionTarget: { kind: 'machine', target: { serverId: homeBScopeId, machineId: machine.id } } } });
         await flushSessionDraftLocally({ scope, address });
@@ -3210,8 +3583,12 @@ describe('multi-Home Session creation composition', () => {
                 expect(composerText(composer)).toBe('Fix the build');
                 expect(screen.findHostByTestId('new-session-composer-send')?.props.accessibilityState?.disabled, composer.props.connectionStatus?.text).toBe(false);
             }, { timeout: 5000 });
+            const shown = screen.root.findByType(AgentInput).props;
+            expect(shown.modelMode).toBe('default');
+            expect(storage.getState().settingsScope).toMatchObject({ serverId: homeAScopeId, accountId: 'account-a' });
             screen.pressByTestId('new-session-composer-send');
             await vi.waitFor(() => expect(starts, screen.root.findByType(AgentInput).props.connectionStatus?.text).toHaveLength(1), { timeout: 5000 });
+            expect(borrowerModelAtStart).toEqual([null]);
             // The start's own follow-up, such as its attachments, still belongs to the Send: nothing else opens the chat first.
             await settle();
             expect(opened()).toHaveLength(0);
@@ -3742,6 +4119,123 @@ describe('multi-Home Session creation composition', () => {
             ]);
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.modelSelection).toEqual(selection);
         } finally { await reopened.unmount(); }
+    });
+
+    it.each(['native-model', 'device-agent'] as const)('keeps the displayed Agent with a loaded Automatic pool (%s)', async (scenario) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        const { AcpBackendDefinitionV1Schema } = await import('@happier-dev/protocol/acp/catalog/settingsV1');
+        const { refreshAcpCatalog } = await import('@/sync/engine/settings/acpCatalogEngine');
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const definition = AcpBackendDefinitionV1Schema.parse({ id: 'row-review', name: 'row-review', title: 'Row review',
+            launch: { kind: 'command', command: 'review', args: [] }, createdAt: 1, updatedAt: 1 });
+        const configuredTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+            definitionId: definition.id } as const;
+        const nativeModel = { v: 1 as const, updatedAt: 1, ref: {
+            agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-5.2-codex',
+        } };
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
+            SessionDraftMutateRequestV2Schema, SessionDraftReadRequestV2Schema } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+        const { MultiProviderPoolV1Schema } = await import('@happier-dev/protocol/connect/multiProviderPoolV1');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowsListResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { refreshProfileCatalog } = await import('@/sync/engine/settings/profileCatalogEngine');
+        const { createProfileCatalogHttpResponse } = await import('./newSessionScreenModelTestHelpers');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-pool-preset',
+            name: 'Pooled review', createdAt: 1, updatedAt: 23 });
+        const pool = MultiProviderPoolV1Schema.parse({
+            id: 'work', label: 'Work', models: [],
+            legs: [
+                { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'one' },
+                    fallback: { agentTarget, modelId: 'gpt-5.2-codex' } },
+                { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'two' } },
+            ],
+        });
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        let savedDraft: import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2 | undefined;
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === ACP_CATALOG_ROWS_ROUTE_V1 && scenario === 'device-agent') return Response.json({
+                status: 'present', revision: 3, content: { t: 'plain', v: { v: 1, definitions: [definition] } },
+            });
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: profiles.getActiveServerSnapshot().serverId } } });
+            if (pathname === SESSION_DRAFT_V2_ROUTE_LIST) return Response.json({ items: savedDraft?.content ? [savedDraft] : [] });
+            if (pathname === SESSION_DRAFT_V2_ROUTE_READ) {
+                const { address: readAddress } = SessionDraftReadRequestV2Schema.parse(JSON.parse(String(init?.body)));
+                const record = readAddress.kind === 'newSession' && readAddress.draftId === draftId ? savedDraft : undefined;
+                return Response.json(record ? { status: record.content ? 'present' : 'deleted', record } : { status: 'absent' });
+            }
+            if (pathname === SESSION_DRAFT_V2_ROUTE_MUTATE) {
+                const mutation = SessionDraftMutateRequestV2Schema.parse(JSON.parse(String(init?.body)));
+                expect(mutation.address).toEqual(address);
+                if (mutation.expectedRevision !== (savedDraft?.revision ?? 'absent')) {
+                    return Response.json({ status: 'conflict', current: savedDraft ?? { status: 'absent' } });
+                }
+                savedDraft = { address, content: mutation.content, revision: (savedDraft?.revision ?? 0) + 1,
+                    createdAt: 1, updatedAt: Date.now() };
+                return Response.json({ status: 'updated', record: savedDraft });
+            }
+            if (pathname !== PROFILE_RECORD_READ_ROUTE_V1) return rows(pathname) ?? coreHttp(pathname);
+            const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
+            return Response.json({ row: { status: 'present', revision: 17, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
+        };
+        accountHttpSettings = { useEnhancedSessionWizard: true, multiProviderPoolsV1: [pool], defaultMultiProviderPoolIdV1: pool.id };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`send43-${scenario}`, { applyConnectionManager: true }));
+        await arrangeProductionCreateBoundary({
+            activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1, 2] } },
+        });
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        if (scenario === 'device-agent') await act(async () => refreshAcpCatalog(scope));
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: scenario === 'native-model' ? 'codex' : 'customAcp',
+            lastUsedBackendTarget: scenario === 'native-model' ? agentTarget : configuredTarget });
+        await vi.waitFor(() => expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(pool.id));
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: {
+            input: 'Start a pooled review', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
+            targetServerId: scope.serverId, selectedProfileId: preset.id, agentTarget: null,
+            ...(scenario === 'native-model' ? { modelSelection: nativeModel } : {}),
+            selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null,
+            updatedAt: 1, entryIntent: 'session',
+        } });
+        await saveForegroundDraft(scope, address);
+        await act(async () => refreshProfileCatalog(scope));
+        socketBoundary.result = {
+            type: 'success', disposition: 'created', sessionId: 'pool-preset-session',
+            executionTarget: { serverId: scope.serverId, machineId: 'machine-b' },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+        };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        try {
+            const send = 'new-session-composer-send';
+            await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+            const composer = screen.root.findByType(AgentInput);
+            if (scenario === 'native-model') await act(async () => composer.props.onModelModeChange('gpt-5.2-codex'));
+            const setup = screen.root.findAll(node => typeof node.props.profiles?.readStartSetup === 'function')[0]?.props.profiles.readStartSetup();
+            const chip = composer.props.extraActionChips?.find((item: {key:string}) => item.key.includes('pool'));
+            expect(chip?.collapsedOptionsPopover?.rootStep?.sections[0]?.options[0]?.subtitle).toBe(pool.label);
+            if (scenario === 'device-agent') expect(setup).toMatchObject({ agent: 'Row review' });
+            else expect(setup).toMatchObject({ model: 'gpt-5.2-codex' });
+            await screen.pressByTestIdAsync(send);
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            const remote = receiver?.requests[0]?.remote;
+            const poolAtStart = remote?.invocation?.sessionCreationDefaults?.multiProviderPool?.id ?? null;
+            expect(poolAtStart).toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('opens the compact Wizard folder picker on demand and keeps the existing draft after selection', async () => {
@@ -4330,7 +4824,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('keeps a refused Bot start on the draft with its first message and files', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
@@ -4426,6 +4921,7 @@ describe('multi-Home Session creation composition', () => {
             seed: { prompt: 'Read my note', placement: { kind: 'exactTarget', serverId: homeAScopeId,
                 machineId: 'machine-b', directory: '/workspace/project' } },
             configurationDraft: { input: '', sessionName: 'Note helper', selectedMachineId: 'machine-b',
+                botTemplate: { source: { kind: 'artifact', serverId: homeAScopeId, artifactId: 'note-helper' }, version: '1.0.0' },
                 selectedPath: '/workspace/project', targetServerId: homeAScopeId, selectedProfileId: null,
                 selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
                 permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
@@ -4440,16 +4936,500 @@ describe('multi-Home Session creation composition', () => {
             await act(async () => {
                 recordMachineRequestFailed({ ...scope, machineId: 'machine-b' });
                 storage.getState().applyMachines(machineHttpSnapshots.get(new URL(homeA.serverUrl).origin)!
-                    .map(machine => ({ ...machine, active: false, activeAt: 1 })), true, { sourceServerId: homeAScopeId });
+                    .map(machine => ({ ...machine, active: false, activeAt: 1,
+                        metadata: { ...machine.metadata!, displayName: undefined, host: 'workshop' } })), true, { sourceServerId: homeAScopeId });
             });
             await vi.waitFor(() => expect(hook.getCurrent().botCreation?.start?.offline).toBe(true));
+            // A computer nobody renamed is still named where the template's missing software is said.
+            expect(hook.getCurrent().botCreation?.template?.computer.name).toBe('workshop');
             const model = hook.getCurrent();
             expect((model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer).connectionStatus).toBeUndefined();
         } finally { await hook.unmount(); }
     });
 
+    it.each(['removed', 'read_delayed', 'read_failed', 'failed', 'already_delivered', 'delivery_unknown', 'opens', 'computer_unavailable', 'lost_acknowledgement', 'first_submit_rejected', 'send_before_prepared_read', 'send_before_prepared_read_unavailable', 'resend_after_switch', 'resend_without_switch'] as const)('hands off a prepared Bot first turn through the Home (%s)', async outcome => {
+        const { SESSION_LAUNCH_HEADER_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { roleInstructionsFromTextV1 } = await import('@happier-dev/protocol/prompts/roles/roleInstructionsV1');
+        const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+        const { CURRENT_PENDING_INPUT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { SessionPendingTemplateOnboardingRequestV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1');
+        const { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
+            PROFILE_TRANSFER_ROUTE_V1, ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+        const { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+        const { createPlainAccountEncryptionCurrentnessHttpResponse } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { machineRowKeysFixture } = await import('../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+        const { default: nacl } = await import('tweetnacl');
+        const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const metadata = createSessionMetadataHttpBoundary(() => ({}));
+        const firstText = 'Check the build output first.\nKeep this second line.';
+        const draftId = crypto.randomUUID();
+        const oldMachine = 'machine-b';
+        const newMachine = 'machine-c';
+        const preparedId = 'retargeting-old-session';
+        const replacementId = 'retargeting-new-session';
+        const oldInstallation = { installationId: 'offline-installation',
+            ...machineRowKeysFixture(installationKeyPairFixture(new Uint8Array(32).fill(23)), 'offline-installation') };
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
+            content: { v: 1, identity: { name: 'Build helper', description: 'Read the build output' },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'build-preset', name: 'Build',
+                    createdAt: 1, updatedAt: 1 }), role: { name: 'Build', instructions: roleInstructionsFromTextV1('Read build output.'),
+                    runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+        const artifact = { v: 1 as const, state: 'released' as const, release };
+        const artifactId = 'released-build-template';
+        const releasedRow = { id: artifactId, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1 } as const;
+        artifacts.replaceStoredRow(releasedRow);
+        const presets = new Map<string, { id: string; revision: number; content: ReturnType<typeof ProfileRowMutationV1Schema.parse>['content'] }>();
+        const withdrawal = createDeferred<void>();
+        const initialRead = createDeferred<void>();
+        const { MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema } = await import('@happier-dev/protocol/machines/machineReadBatchV1');
+        const preparedTargetRead = createDeferred<'available' | 'unavailable'>();
+        let preparedTargetReadStarted = false;
+        let preparedTargetReadRecovered = false;
+        const delaysRead = outcome === 'read_delayed' || outcome === 'read_failed';
+        const resends = outcome === 'resend_after_switch' || outcome === 'resend_without_switch';
+        const removes = outcome === 'removed' || outcome === 'read_delayed' || outcome === 'computer_unavailable' || resends;
+        const delivered = outcome === 'already_delivered' || outcome === 'delivery_unknown';
+        let pendingReads = 0;
+        let admittedComputerUnavailable = false;
+        let accountModeChanged = false;
+        const preparedBirths: string[] = [];
+        const attemptedInputs: { sessionId: string; localId: string }[] = [];
+        const replacementTurns: unknown[] = [];
+        const admitted: Array<ReturnType<typeof SessionPendingTemplateOnboardingRequestV1Schema.parse>['request']> = [];
+        const withdrawRequests: string[] = [];
+        let withdrawalSettled = false;
+        let oldTag: string | null = null;
+        let bound = false;
+        let createdReplacement = false;
+        sessionHttpBoundary = async (url, init) => {
+            const { origin, pathname, searchParams } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') {
+                const features = buildServerFeaturesResponse();
+                return Response.json({
+                    features: { ...features.features, bots: { enabled: true } },
+                    capabilities: {
+                        ...features.capabilities,
+                        serverIdentity: { serverIdentityId: 'srv_home_a_bot_retarget' },
+                        accountStoredContentCompatibility: {
+                            v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                            currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                            declarationTransport: 'http-header-and-socket-auth-v1',
+                        },
+                        session: { ...features.capabilities.session, pendingInput: { protocolVersion: CURRENT_PENDING_INPUT_PROTOCOL_VERSION } },
+                    },
+                });
+            }
+            if (pathname === '/v1/machines/read-batch' || pathname === `/v1/machines/${oldMachine}` || pathname === `/v1/machines/${newMachine}`) {
+                const machineRow = (id: string) => {
+                    const machine = machineHttpSnapshots.get(origin)?.find(row => row.id === id);
+                    if (!machine) return null;
+                    if (id === newMachine) return sessionCreationHttpBoundaries.get(origin)?.projectMachineRow(init) ?? null;
+                    const row = createPlainMachineRowFixture({ id, machine, accountId: 'account-a' });
+                    return { ...row, accessClass: 'full', ...oldInstallation };
+                };
+                if (pathname.endsWith('/read-batch')) {
+                    if ((outcome === 'send_before_prepared_read' || outcome === 'send_before_prepared_read_unavailable')
+                        && new Headers(init?.headers).get('accept') === MACHINE_PREPARED_BIRTH_PROJECTION_V1
+                        && MachineReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).machineIds.includes(oldMachine)) {
+                        preparedTargetReadStarted = true;
+                        if (!preparedTargetReadRecovered && await preparedTargetRead.promise === 'unavailable') {
+                            return Response.json({ error: 'unavailable' }, { status: 503 });
+                        }
+                    }
+                    return createMachineReadBatchResponseFixture(init?.body, machineRow);
+                }
+                return Response.json({ machine: machineRow(pathname.split('/').at(-1)!) });
+            }
+            if (pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) return Response.json({ status: 'absent' });
+            if (pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ status: 'listed', rows: [...presets.values()],
+                nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: presets.size, transferControl: { status: 'absent' } });
+            if (pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: presets.size });
+            if (pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+            if (pathname === PROFILE_RECORD_READ_ROUTE_V1) {
+                const { id, includeTransferControl } = ProfileRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                const row = presets.get(id);
+                const read = row ? { status: 'present', content: row.content, revision: row.revision } : { status: 'absent' };
+                return Response.json(includeTransferControl ? { row: read, transferControl: { status: 'absent' } } : read);
+            }
+            if (pathname === PROFILE_RECORDS_ROUTE_V1) {
+                const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
+                const existing = presets.get(mutation.id);
+                if (existing) return Response.json({ status: 'conflict', revision: existing.revision });
+                presets.set(mutation.id, { id: mutation.id, revision: 1, content: mutation.content });
+                return Response.json({ status: 'updated', revision: 1, cursor: presets.size, referenceGuardRevision: presets.size });
+            }
+            if (pathname === '/v1/sessions' && init?.method === 'POST') {
+                const { tag } = JSON.parse(String(init.body)) as { tag: string };
+                oldTag ??= tag;
+                preparedBirths.push(tag);
+                expect(JSON.parse(new Headers(init.headers).get(SESSION_LAUNCH_HEADER_V1) ?? 'null')).toMatchObject({
+                    machineId: oldMachine, installationId: oldInstallation.installationId, preparedFirstMessage: true,
+                });
+                const id = tag === oldTag ? preparedId : replacementId;
+                return metadata.createSessionFromPost(id, init);
+            }
+            if (pathname === '/v2/sessions/lookup-by-tags') {
+                const { tags } = JSON.parse(String(init?.body)) as { tags: string[] };
+                const row = oldTag && tags.includes(oldTag) ? await metadata.handle(new URL(`/v2/sessions/${preparedId}`, url))?.json() : null;
+                return Response.json({ sessions: row ? [row.session] : [] });
+            }
+            if (outcome !== 'opens' && outcome !== 'first_submit_rejected' && admitted.length > 0 && (init?.method ?? 'GET') === 'GET'
+                && pathname === `/v2/sessions/${preparedId}`) {
+                return Response.json({ error: 'Session not found' }, { status: 404 });
+            }
+            if (pathname === `/v1/access-keys/${preparedId}/${oldMachine}`
+                || (resends && pathname === `/v1/access-keys/${replacementId}/${oldMachine}`)) {
+                if (init?.method !== 'POST') return Response.json({ accessKey: bound ? { data: 'bound-key' } : null });
+                bound = true;
+                return Response.json({ success: true, accessKey: { data: JSON.parse(String(init.body)).data } });
+            }
+            if (pathname.endsWith('/data-key/envelopes')) return Response.json({ status: 'required', items: [], nextCursor: null,
+                summary: { prepared: 0, pending: 0, invalid: 0, recipientKeyUnavailable: 0 } });
+            if (pathname.endsWith('/pending/template-onboarding')) {
+                const { request } = SessionPendingTemplateOnboardingRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                attemptedInputs.push({ sessionId: request.sessionId, localId: request.localId });
+                if (outcome === 'first_submit_rejected' && attemptedInputs.length === 1) {
+                    return Response.json({ v: 1, result: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } });
+                }
+                admitted.push(request);
+                if (resends && request.sessionId === replacementId) {
+                    const response = metadata.handle(new URL(`/v2/sessions/${replacementId}`, url));
+                    const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
+                    const session = SessionCurrentProjectionRecordV1Schema.parse((await response?.json())?.session);
+                    metadata.replaceSession(replacementId, { ...session, pendingCount: 1, pendingVersion: 1 });
+                }
+                if (outcome === 'lost_acknowledgement') {
+                    admittedComputerUnavailable = true;
+                    return new Response(null, { status: 502 });
+                }
+                return Response.json({ v: 1, result: { status: 'accepted', localId: request.localId },
+                    ...(request.preparedFirstMessage ? { waiting: { machineId: request.targetMachineId } } : {}) });
+            }
+            if (resends && pathname === `/v1/sessions/${replacementId}/messages`) {
+                return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
+            if (pathname.startsWith(`/v2/sessions/${preparedId}/messages/by-local-id/`)) {
+                return Response.json({ error: 'Message not found' }, { status: 404 });
+            }
+            if (pathname === `/v2/sessions/${preparedId}/pending`) {
+                const pending = admitted.find(row => row.sessionId === preparedId && row.localId === searchParams.get('activationRequestId'));
+                if (!pending) return Response.json({ pending: [] });
+                pendingReads += 1;
+                if (delaysRead) await initialRead.promise;
+                if (outcome === 'read_failed') return Response.json({ error: 'unavailable' }, { status: 503 });
+                if (withdrawalSettled && removes) {
+                    return Response.json({ pending: [], preparedFirstInput: true, preparedFirstWithdrawn: true });
+                }
+                if (withdrawalSettled && delivered) {
+                    return Response.json({ pending: [], preparedFirstInput: true });
+                }
+                if (accountModeChanged) return Response.json({ pending: [], preparedFirstInput: true,
+                    preparedFirstResendRequired: 'account_encryption_changed' });
+                return Response.json({ pending: [], preparedFirstInput: true,
+                    ...(admittedComputerUnavailable ? { preparedFirstResendRequired: 'computer_unavailable' } : { waiting: { machineId: oldMachine } }) });
+            }
+            if (pathname.endsWith('/withdraw')) {
+                withdrawRequests.push(pathname);
+                await withdrawal.promise;
+                withdrawalSettled = true;
+                return outcome === 'failed' ? Response.json({ error: 'unavailable' }, { status: 503 })
+                    : Response.json({ ok: true, outcome: removes ? 'removed' : outcome });
+            }
+            // The real receiving start boundary has committed the Session before it returns success.
+            if (!createdReplacement && sessionSpawnCalls().length > 0) {
+                metadata.replaceSession(replacementId, createPlainSessionCurrentProjectionRecordFixture({
+                    id: replacementId, active: true,
+                    metadata: { path: '/workspace/build-bot', host: 'Other computer', machineId: newMachine },
+                }));
+                createdReplacement = true;
+            }
+            if (pathname === `/v2/sessions/${replacementId}/pending`) {
+                if (resends && (init?.method ?? 'GET') === 'GET') {
+                    const pending = admitted.filter(row => row.sessionId === replacementId).map(row => ({
+                        localId: row.localId, messageRole: 'user', content: row.content, requestedAction: row.requestedAction,
+                        status: 'queued', deliveryStatus: { status: 'queued' }, position: 0,
+                        createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null, authorAccountId: 'account-a', accountActor: null,
+                    }));
+                    return Response.json({ pending, pendingVersion: 1 });
+                }
+                if (init?.method !== 'POST') return Response.json({ pending: [] });
+                const body = JSON.parse(String(init.body)) as { localId: string; content: unknown; requestedAction: unknown };
+                replacementTurns.push(body);
+                return Response.json({ didWrite: true, requestedAction: body.requestedAction,
+                    pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+                    pending: { localId: body.localId, content: body.content, requestedAction: body.requestedAction,
+                        status: 'queued', deliveryStatus: { status: 'queued' }, position: 0,
+                        createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null, authorAccountId: 'account-a', accountActor: null } });
+            }
+            return createPlainAccountEncryptionCurrentnessHttpResponse(pathname) ?? coreHttp(pathname) ?? metadata.handle(url, init);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('bot-retarget', { applyConnectionManager: true }));
+        artifactHttpBoundary = (url, init) => {
+            const request = new URL(url);
+            return request.origin === new URL(homeA.serverUrl).origin ? artifacts.handle(`${request.pathname}${request.search}`, init) : null;
+        };
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        await arrangeProductionCreateBoundary({ activeServerId: scope.serverId, targetServerId: scope.serverId,
+            routeMachineId: newMachine, additionalMachine: { id: oldMachine, host: 'Offline computer',
+                overrides: { active: false, activeAt: Date.now() - 10 * 60_000, presenceProtocolVersion: 1 } } });
+        const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+        if (!receiver) throw new Error('Expected the receiving Session creation boundary');
+        socketBoundary.result = { type: 'success', disposition: 'created', sessionId: replacementId,
+            executionTarget: { serverId: scope.serverId, machineId: newMachine },
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: firstText, sessionName: 'Build helper', botTemplate: { source: { kind: 'artifact', serverId: scope.serverId, artifactId },
+                version: release.version, ...(resends ? { revision: { headerVersion: 1, bodyVersion: 1 } } : {}) },
+            initialSessionFacts: { bot: { kind: 'bot' }, createdAsBot: true },
+            selectedMachineId: oldMachine, selectedPath: null, directoryKind: 'managed', targetServerId: scope.serverId,
+            selectedProfileId: null, selectedSecretId: null, agentType: 'codex', backendTarget: { kind: 'backend', backendId: 'codex' },
+            permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+        } });
+        routeBoundary.params = { draftId, machineId: oldMachine, directoryKind: 'managed', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewBotDraftHeader } = await import('@/components/sessions/bots/NewBotDraftHeader');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}><NewSessionScreen presentation="screen" /></InjectedAuthProvider>);
+        const readBot = (): React.ComponentProps<typeof NewBotDraftHeader>['botCreation'] =>
+            screen.findByType(NewBotDraftHeader).props.botCreation;
+        const readStart = () => readBot().start;
+        const readDraft = () => readNewSessionDraftFromRepository({ scope, draftId });
+        try {
+            if (outcome === 'send_before_prepared_read' || outcome === 'send_before_prepared_read_unavailable') {
+                await vi.waitFor(() => expect(preparedTargetReadStarted).toBe(true));
+                await screen.pressByTestIdAsync('new-session-composer-send');
+                // The web composer defers creation until the press event has finished.
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+                expect(preparedBirths).toHaveLength(0);
+                if (outcome === 'send_before_prepared_read_unavailable') {
+                    // Keep the computer offline while the Home's target read fails and recovers.
+                    await act(async () => {
+                        preparedTargetRead.resolve('unavailable');
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    });
+                    const notice = screen.findByTestId('bot-draft-start');
+                    expect(notice).toBeTruthy();
+                    expect(screen.getTextContent(notice!).split(/\s+/)).toContain('botTemplates.computerOff');
+                    expect(preparedBirths).toHaveLength(0);
+                    expect(admitted).toHaveLength(0);
+                    expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+                    expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                    preparedTargetReadRecovered = true;
+                    await screen.pressByTestIdAsync('new-session-composer-send');
+                } else {
+                    await act(async () => { preparedTargetRead.resolve('available'); });
+                }
+                await vi.waitFor(() => expect(readStart()?.waiting?.machineId).toBe(oldMachine));
+                expect(admitted).toHaveLength(1);
+                expect(preparedBirths).toEqual([expect.any(String)]);
+                expect(admitted[0]).toMatchObject({ targetMachineId: oldMachine, preparedFirstMessage: true, content: { t: 'plain',
+                    v: { role: 'user', content: { type: 'text', text: firstText } } } });
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
+            await vi.waitFor(() => {
+                const { template, start } = readBot();
+                expect({ template: template && { status: template.status, refusal: template.refusal?.reason,
+                    computer: template.computer }, startsWhenOn: start?.startsWhenOn }).toMatchObject({
+                    template: { status: 'ready', computer: { state: 'offline', name: 'Offline computer' } }, startsWhenOn: true,
+                });
+            });
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            await vi.waitFor(() => expect(preparedBirths).toHaveLength(1));
+            await vi.waitFor(() => expect(metadata.writes).toContain(preparedId));
+            if (outcome === 'first_submit_rejected') {
+                expect(attemptedInputs).toHaveLength(1);
+                expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                await vi.waitFor(() => expect(screen.root.findByType(AgentInput).props.isSendDisabled).not.toBe(true));
+                await screen.pressByTestIdAsync('new-session-composer-send');
+                await vi.waitFor(() => expect(attemptedInputs).toHaveLength(2));
+                expect(attemptedInputs).toEqual([expect.objectContaining({ sessionId: preparedId }), attemptedInputs[0]]);
+                expect(preparedBirths).toEqual([expect.any(String), preparedBirths[0]]);
+                expect(admitted).toHaveLength(1);
+                await vi.waitFor(() => expect(routeBoundary.replace).toHaveBeenCalledTimes(1));
+                const href = new URL(String(routeBoundary.replace.mock.calls[0]?.[0]), homeA.serverUrl);
+                expect(href.pathname).toBe(`/session/${preparedId}`);
+                expect(href.searchParams.get('preparedBotDraftId')).toBe(draftId);
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
+            await vi.waitFor(() => expect(admitted).toHaveLength(1));
+            const first = admitted[0];
+            expect(first).toMatchObject({ targetMachineId: oldMachine, preparedFirstMessage: true, content: { t: 'plain',
+                v: { role: 'user', content: { type: 'text', text: firstText } } } });
+            expect(preparedBirths).toHaveLength(1);
+            if (outcome === 'opens') {
+                await vi.waitFor(() => expect(routeBoundary.replace).toHaveBeenCalledTimes(1));
+                const href = new URL(String(routeBoundary.replace.mock.calls[0]?.[0]), homeA.serverUrl);
+                expect(href.pathname).toBe(`/session/${preparedId}`);
+                expect(href.searchParams.get('serverId')).toBe(scope.serverId);
+                expect(href.searchParams.get('preparedBotDraftId')).toBe(draftId);
+                expect(readDraft()).toMatchObject({ input: firstText, launchUserAttemptId: expect.any(String) });
+                expect(withdrawRequests).toEqual([]);
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
+            if (delaysRead) {
+                await vi.waitFor(() => expect(pendingReads).toBeGreaterThan(0));
+                expect(readStart()?.waiting).toBeUndefined();
+            } else if (outcome !== 'lost_acknowledgement') {
+                await vi.waitFor(() => expect(readStart()?.waiting?.machineId).toBe(oldMachine));
+            }
+            if (outcome === 'computer_unavailable') {
+                const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const publishMachineChange = (machineId: string) => publishHomeAccountChangeWake(scope.serverId, {
+                    t: 'account-change', changeKinds: ['machine'], entityIds: [machineId],
+                }, 'socket');
+                const readsBeforeUnrelatedMachine = pendingReads;
+                await act(async () => {
+                    publishMachineChange(newMachine);
+                    await flushHookEffects();
+                });
+                expect(pendingReads).toBe(readsBeforeUnrelatedMachine);
+                admittedComputerUnavailable = true;
+                await act(async () => { publishMachineChange(oldMachine); });
+            }
+            if (outcome === 'computer_unavailable' || outcome === 'lost_acknowledgement') {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(
+                    'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
+                expect(readDraft()).toMatchObject({ input: firstText, launchUserAttemptId: expect.any(String) });
+                expect(routeBoundary.replace).not.toHaveBeenCalled();
+                expect(receiver.requests).toHaveLength(0);
+                if (outcome === 'lost_acknowledgement') {
+                    expect(withdrawRequests).toEqual([]);
+                    return;
+                }
+            }
+            if (outcome === 'resend_after_switch') {
+                const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+                // The Home's conversion advances only the release Artifact's header revision.
+                artifacts.replaceStoredRow({ ...releasedRow, headerVersion: 2, seq: 2 });
+                accountModeChanged = true;
+                await act(async () => { invalidateAccountEncryptionModeCache({ serverId: scope.serverId }); });
+                await vi.waitFor(() => expect(readStart()?.resendRequired?.reason).toBe('account_encryption_changed'));
+            }
+            await vi.waitFor(() => expect(readStart()?.computers.find(({ key }) => key === newMachine)).toBeDefined());
+            await screen.pressByTestIdAsync(outcome === 'delivery_unknown' || resends
+                ? 'bot-draft-start-withdraw' : `bot-draft-start-use-${newMachine}`);
+            if (delaysRead) {
+                expect(withdrawRequests).toEqual([]);
+                await act(async () => { initialRead.resolve(); });
+            }
+            if (outcome === 'read_failed') {
+                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    'common.error', 'settingsPlugins.targetSelection.unreachableThisHome'));
+                expect(withdrawRequests).toEqual([]);
+                expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+                expect(receiver.requests).toHaveLength(0);
+                return;
+            }
+            await vi.waitFor(() => expect(withdrawRequests).toEqual([`/v2/sessions/${preparedId}/pending/${encodeURIComponent(first!.localId)}/withdraw`]));
+            expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+            expect(preparedBirths).toHaveLength(1);
+            expect(receiver.requests).toHaveLength(0);
+            expect(replacementTurns).toEqual([]);
+            const readsBeforeWithdrawal = pendingReads;
+            const withdrawnAttemptId = readDraft()?.launchUserAttemptId;
+            await act(async () => { withdrawal.resolve(); });
+            if (resends) {
+                await vi.waitFor(() => expect(readDraft()?.launchUserAttemptId).toBeUndefined());
+                expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                await vi.waitFor(() => expect(screen.root.findByType(AgentInput).props.isSendDisabled).not.toBe(true));
+                await screen.pressByTestIdAsync('new-session-composer-send');
+                await vi.waitFor(() => expect(admitted.length === 2 || screen.findByTestId('new-session-start-failure-details')).toBeTruthy());
+                if (screen.findByTestId('new-session-start-failure-details')) {
+                    await screen.pressByTestIdAsync('new-session-start-failure-details');
+                    expect(modalBoundary.alert.mock.calls).toEqual([]);
+                }
+                expect(admitted).toMatchObject([
+                    { sessionId: preparedId, content: first!.content },
+                    { sessionId: replacementId, content: first!.content },
+                ]);
+                expect(preparedBirths).toHaveLength(2);
+                expect(receiver.requests).toHaveLength(0);
+
+                const { storage } = await import('@/sync/domains/state/storageStore');
+                const { sync } = await import('@/sync/sync');
+                const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                const accountLifetime = captureActiveServerAccountScopeLifetime();
+                if (!accountLifetime) throw new Error('Expected the reopened Home Account');
+                await act(async () => {
+                    await sync.fetchPendingMessages(replacementId, scope, undefined, {
+                        reason: 'session_open', accountLifetime, invalidateSnapshot: true,
+                    });
+                });
+                expect(storage.getState().sessionPending[replacementId]?.messages).toMatchObject([
+                    { localId: admitted[1]!.localId, text: firstText },
+                ]);
+                return;
+            }
+            if (removes) {
+                if (outcome === 'computer_unavailable') {
+                    await vi.waitFor(() => expect(readDraft()).toMatchObject({
+                        input: firstText, selectedMachineId: newMachine,
+                    }));
+                    expect(readDraft()?.launchUserAttemptId).toBeUndefined();
+                    expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                    expect(receiver.requests).toHaveLength(0);
+                    await screen.pressByTestIdAsync('new-session-composer-send');
+                }
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toMatchObject([
+                    { input: { executionTarget: { machineId: newMachine } } },
+                ]));
+                await vi.waitFor(() => expect(replacementTurns).toEqual([expect.objectContaining({ content: { t: 'plain',
+                    v: expect.objectContaining({ role: 'user', content: { type: 'text', text: firstText } }) } })]));
+                await flushHookEffects();
+                expect(receiver.requests).toHaveLength(1);
+                expect(sessionSpawnCalls()).toHaveLength(1);
+                expect(replacementTurns).toHaveLength(1);
+                expect(withdrawRequests).toHaveLength(1);
+                expect(preparedBirths).toHaveLength(1);
+                expect(admitted).toHaveLength(1);
+                if (outcome === 'computer_unavailable') {
+                    if (!withdrawnAttemptId) throw new Error('Expected the withdrawn draft attempt');
+                    const { buildManualSessionCreationKey } = await import('@/sync/domains/session/spawn/manualSessionSpawnOperation');
+                    expect(sessionSpawnCalls()[0]?.input.creationKey).not.toBe(buildManualSessionCreationKey(withdrawnAttemptId));
+                }
+            } else {
+                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    'common.error', 'session.pendingMessages.errors.updateFailed'));
+                await vi.waitFor(() => expect(pendingReads).toBeGreaterThan(readsBeforeWithdrawal));
+                if (delivered) {
+                    await vi.waitFor(() => expect(readStart()?.waiting).toBeUndefined());
+                } else {
+                    expect(readStart()?.waiting?.machineId).toBe(oldMachine);
+                }
+                expect(readDraft()).toMatchObject({ input: firstText, selectedMachineId: oldMachine });
+                expect(composerText(screen.root.findByType(AgentInput))).toBe(firstText);
+                expect(preparedBirths).toHaveLength(1);
+                expect(admitted).toHaveLength(1);
+                expect(receiver.requests).toHaveLength(0);
+                expect(replacementTurns).toEqual([]);
+            }
+        } finally {
+            initialRead.resolve();
+            withdrawal.resolve();
+            await screen.unmount();
+        }
+    });
+
     it('refuses captured Bot Instructions Send after the Account changes during ordinary launch custody', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         routeBoundary.params = { machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeAScopeId };
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
@@ -4510,14 +5490,16 @@ describe('multi-Home Session creation composition', () => {
         } });
         routeBoundary.params = { draftServerId: homeAScopeId, draftAccountId: scope.accountId,
             machineId: 'machine-b', directory: '/workspace/project', spawnServerId: homeBScopeId };
-        const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         if (sourceState === 'other_home_focused') {
+            const { syncSwitchServer } = await import('@/sync/sync');
+            const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
             await act(async () => {
                 await profiles.setActiveServerId(homeBScopeId, { scope: 'device' });
                 await profiles.setActiveServerId(homeBScopeId, { scope: 'tab' });
-                await sync!.switchServer({ token: homeBToken });
-                publishAppliedActiveServerSnapshot(profiles.getActiveServerSnapshot());
+                await syncSwitchServer(null);
+                await restoreConnectionToActiveServer({ token: homeBToken });
             });
+            await waitForReceivedAccountSettings();
         }
         const hook = await renderProductionCreateCaller({
             activeServerId: sourceState === 'other_home_focused' ? homeBScopeId : homeAScopeId,
@@ -4586,15 +5568,8 @@ describe('multi-Home Session creation composition', () => {
         const name = 'happier-runner-v0.3.0-linux-x64.zip';
         const checksumsText = `${sha256}  ${name}\n# happier-artifact-v1 ${JSON.stringify({ name, sizeBytes: archive.byteLength,
             entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] })}\n`;
-        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-        const keyId = Buffer.alloc(8, 7);
-        const signature = sign(null, Buffer.from(checksumsText), privateKey);
-        const comment = 'fixture';
-        const file = (label: string, ...parts: Uint8Array[]) => `untrusted comment: ${label}\n${Buffer.concat(parts).toString('base64')}`;
-        return { archive, sha256, checksumsText,
-            signatureFile: `${file(comment, Buffer.from('Ed'), keyId, signature)}\ntrusted comment: ${comment}\n${
-                sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString('base64')}`,
-            publicKeyFile: file(comment, Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)) };
+        const signer = createMinisignTestSigner({ keyIdByte: 7 });
+        return { archive, sha256, checksumsText, signatureFile: signer.sign(checksumsText), publicKeyFile: signer.publicKeyFile.trimEnd() };
     }
 
     async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'launch-inherited' | 'create-activation' | 'replace-closed-launch' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct' | 'run-agent-readiness') {
@@ -4804,16 +5779,16 @@ describe('multi-Home Session creation composition', () => {
         const publication = RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts: [{
             identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: signedRunner?.sha256 ?? 'a'.repeat(64) }, channel: 'stable',
             url: 'https://runner-publication.test/happier-runner-v0.3.0-linux-x64.zip',
-            checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig',
+            checksumsUrl: 'https://runner-publication.test/checksums.txt', checksumsSignatureUrl: 'https://runner-publication.test/checksums.txt.minisig2',
             sizeBytes: 1, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 0o755 }] }] });
         const closed = activationId ? await (async () => {
-            const [{ RunnerActivationProjectionV1Schema }, { default: tweetnacl }, { encodeBase64 }] = await Promise.all([
-                import('@happier-dev/protocol/ephemeralRunner/projection'), import('tweetnacl'), import('@/encryption/base64'),
+            const [{ RunnerActivationProjectionV1Schema }, { encodeBase64 }] = await Promise.all([
+                import('@happier-dev/protocol/ephemeralRunner/projection'), import('@/encryption/base64'),
             ]);
             return RunnerActivationProjectionV1Schema.parse({
                 activationId, draftId, homeServerIdentityId: homeA.serverIdentityId, creatorAccountId: 'account-a', creatorTokenEpoch: 0,
                 activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' }, sessionId: 'closed-session', machineId: 'closed-machine',
-                activationSigningPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'), authoringCommitment: 'A'.repeat(43),
+                activationSigningPublicKey: encodeBase64(runnerActivationKeyFixture().publicKey, 'base64url'), authoringCommitment: 'A'.repeat(43),
                 artifact: publication.artifacts[0]!.identity,
                 endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'account-a' },
                 state: 'closed', closeReason: 'revoked', claim: null, endpointFacts: null,
@@ -5914,6 +6889,10 @@ describe('multi-Home Session creation composition', () => {
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { SessionSpawnNewInputV2Schema} = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { router } = await import('expo-router');
+        const openDraftRoute = vi.fn<typeof router.push>();
+        const route = vi.spyOn(router, 'push').mockImplementation(openDraftRoute);
+        onTestFinished(() => { route.mockRestore(); });
         socketBoundary.emits.mockClear();
         const opened = await createDefaultActionExecutor().execute('session.authoring.open', {
             seed: { prompt: 'Help me update this review integration.' },
@@ -5922,7 +6901,7 @@ describe('multi-Home Session creation composition', () => {
         if (!opened.ok) throw new Error(opened.errorCode);
         const acknowledgement = SessionAuthoringOpenResultV1Schema.parse(opened.result);
         if (acknowledgement.kind !== 'opened') throw new Error(JSON.stringify(acknowledgement));
-        expect(routeBoundary.push).toHaveBeenCalledWith({ pathname: '/new', params: {
+        expect(openDraftRoute).toHaveBeenCalledExactlyOnceWith({ pathname: '/new', params: {
             draftId: acknowledgement.draftId, draftServerId: homeAScopeId, draftAccountId: 'account-a',
         } });
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
@@ -6436,6 +7415,102 @@ describe('multi-Home Session creation composition', () => {
         expect(record.ownerMetadata.v.work?.authoringOriginV1).toBeUndefined();
     });
 
+    it('shows a fixed Team setting for an untouched Project folder and sends its Project context', async () => {
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { teamSummaryFixture, teamPolicyFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+        const features = createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } });
+        const directory = '/workspace/prefilled-project';
+        const team = teamSummaryFixture({ viewerRole: 'member', policy: teamPolicyFixture({
+            managedDefaultsStatus: 'available', managedDefaults: { groups: {}, team: {
+                fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 30 } },
+            } },
+        }) });
+        const source = { id: 'prefilled-source', name: 'Shared project', revision: 1,
+            owner: { kind: 'team', teamId: team.id }, audience: [], createdByAccountId: 'owner' };
+        let homeIdentity: string | null = null;
+        const checkout = () => ({ id: 'prefilled-checkout', serverId: homeIdentity!, machineId: 'machine-b',
+            rootPath: directory, projectKey: 'prefilled-project', createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } });
+        let sourceRequested = false;
+        const releaseSource = createDeferred<void>();
+        sessionHttpBoundary = async url => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: homeIdentity } } });
+            if (pathname === '/v1/teams/list') return Response.json({ items: [team], nextCursor: null });
+            if (pathname === '/v1/teams/get') return Response.json(team);
+            if (pathname === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            if (pathname === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout()] }));
+            if (pathname === '/v1/account/project-rows/read') return Response.json({ status: 'absent' });
+            if (pathname === `/v1/projects/sources/${source.id}`) {
+                sourceRequested = true;
+                await releaseSource.promise;
+                return Response.json(ProjectSourcesReadOutputV1Schema.parse({ ok: true, source, canManage: false, sessionDefaults: { revision: 1, defaults: {
+                    placement: { kind: 'machine', target: { serverId: checkout().serverId, machineId: 'elsewhere' } },
+                } } }));
+            }
+            return coreHttp(pathname);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('prefilled-project', { applyConnectionManager: true,
+            beforeActivateHome: async home => { homeIdentity = home.serverIdentityId!; } }));
+        routeBoundary.params = { spawnServerId: homeAScopeId };
+        const hook = await renderProductionCreateCaller({
+            activeServerId: homeAScopeId,
+            targetServerId: homeAScopeId,
+            beforeMount: async () => {
+                await sync!.refreshMachinesThrottled({ force: true });
+                expect(storage.getState().machines['machine-b']?.metadata?.homeDir).toBe('/workspace');
+                const projectRows = await sync!.projectAccountRowsOwnerFor({ serverId: homeAScopeId, accountId: 'account-a' });
+                if (!projectRows) throw new Error('Expected the Home’s Project rows owner');
+                const census = await projectRows.read();
+                expect(census.workspaceRefs).toContainEqual(expect.objectContaining({ id: checkout().id }));
+                await sync!.applyAuthoringMemoryDelta({ recentMachinePath: { machineId: 'machine-b', path: directory } });
+            },
+        });
+        const composer = () => {
+            const model = hook.getCurrent();
+            return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+        };
+        try {
+            await act(async () => composer().promptStore.setPrompt('Start in the remembered Project folder.'));
+            const projectRead = () => hook.getCurrent().managedDefaults?.projectRead;
+            await vi.waitFor(() => expect(projectRead()?.input).toMatchObject({ projectRef: { projectKey: checkout().projectKey } }));
+            await vi.waitFor(() => expect(sourceRequested).toBe(true));
+            expect(composer().canCreate).toBe(false);
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            await act(async () => releaseSource.resolve());
+            await vi.waitFor(() => expect(projectRead()?.data, JSON.stringify({ input: projectRead()?.input, status: projectRead()?.status, error: projectRead()?.error })).toMatchObject({ source: { id: source.id } }));
+            await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+            const renderOptions = composer().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover?.renderContent;
+            if (typeof renderOptions !== 'function') throw new Error('Expected Before it starts');
+            const options = await renderScreen(<>{renderOptions({ requestClose: () => {}, maxHeight: 560 })}</>);
+            try {
+                const line = 'before-start.coordinationHelperQuietReport';
+                expect(options.findByTestId(`${line}.from`)?.props.children).toBe('leveledSettings.source.fixedBy');
+                await options.pressByTestIdAsync(line);
+                expect(options.findByTestId(`${line}:5`)).toBeNull();
+            } finally { await options.unmount(); }
+            socketBoundary.result = { type: 'pending', outcome: 'unknown', retryWithSameCreationKey: true };
+            await act(async () => { await readProductionCreateAction(hook.getCurrent())({ initialMessage: 'skip' }); });
+            await vi.waitFor(() => expect(sessionSpawnCalls(), readStartFailure(hook.getCurrent())?.text).toHaveLength(1));
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            expect(receiver?.requests[0]?.input).toMatchObject({ projectContext: {
+                projectRef: { serverId: homeAScopeId, projectKey: checkout().projectKey },
+                sourceRef: { serverId: homeAScopeId, sourceId: source.id },
+            } });
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: { serverId: homeAScopeId, machineId: 'machine-b' },
+                directory: { kind: 'path', path: directory },
+            });
+        } finally {
+            releaseSource.resolve();
+            await hook.unmount();
+        }
+    });
+
     it.each([true, false])('reads Project defaults once per qualified Project for the composer and working-folder hint (same: %s)', async (sameProject) => {
         // Project defaults are an Account read, so the Home needs its connection.
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
@@ -6655,7 +7730,15 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('keeps the opened Preset version when New Session starts from an Account provider pool', async () => {
+    it.each([
+        'named', 'omitted', 'stale', 'failure', 'pending', 'explicit', 'lateAgentSettings', 'keySetup', 'keySetupWithCache',
+    ] as const)('keeps the opened Preset version when New Session starts from an Account provider pool after opening Settings (%s)', async (choice) => {
+        const holdsSettingsKey = choice === 'keySetup' || choice === 'keySetupWithCache';
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewSessionSimplePanel } = await import('@/components/sessions/new/components/NewSessionSimplePanel');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { saveAccountSettings, savePendingAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
         const { NewSessionScreen } = await import('../NewSessionScreen');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
@@ -6677,6 +7760,59 @@ describe('multi-Home Session creation composition', () => {
                 { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'two' } },
             ],
         });
+        const oldPool = { ...pool, id: 'old-work', legs: [
+            { ...pool.legs[0]!, group: { ...pool.legs[0]!.group, groupId: 'old-account-group' } },
+        ] };
+        const targetKey = 'agent:happier.agent.codex/codex';
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const serviceKey = 'happier.agent.codex/openai-codex';
+        const chosenAccount = { source: 'connected' as const, selection: 'profile' as const, profileId: 'chosen' };
+        const chosenModel = { v: 1 as const, updatedAt: 1, ref: {
+            agentTargetKey: targetKey, providerConnectionId: null, modelId: 'gpt-6-luna',
+        } };
+        const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const purposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: {
+            v: 1, bindings: [{ purpose: { consumer: agentTarget.identity, purpose: 'primary' },
+                target: { kind: 'account', account: { service, accountId: 'inherited' } } }],
+        } });
+        const credentialProfile = AccountProfileSchema.parse({ id: 'account-a',
+            connectedAccountsV4: ['chosen', 'inherited'].map(accountId => ({
+                ref: { service, accountId }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+                status: 'connected', kind: 'oauth', authenticationModeId: 'oauth',
+                configurationReady: true, configurationRevision: null, displayName: accountId, providerIdentity: {}, expiresAt: null,
+            })),
+        });
+        const releaseSettings = createDeferred<void>();
+        const releaseRetry = createDeferred<void>();
+        let firstAttemptOpen = true;
+        const settingsRequested = createDeferred<void>();
+        const openingKeyHeld = createDeferred<void>();
+        const releaseOpeningKey = createDeferred<void>();
+        const releaseAgents = createDeferred<void>();
+        const releaseAgentSettings = createDeferred<void>();
+        const agentSettingsRequested = vi.fn();
+        if (choice === 'lateAgentSettings') {
+            const { getBundledAgentDeclaration } = await import('@/agents/registry/registryCore');
+            const { identity } = getBundledAgentDeclaration('claude')!;
+            socketBoundary.lateAgentSettings = { released: releaseAgents.promise, settingsById: { 'late-settings': {
+                id: 'late-settings', pluginId: identity.pluginId, version: 1, title: 'Late settings', scope: { kind: 'account' },
+                presentation: { sections: [], subagentSections: [] }, target: { kind: 'agent', agent: identity },
+                fields: [{ id: 'startMode', kind: 'settings.field', version: '1', valueSchema: { type: 'string' }, valueType: 'string',
+                    control: 'text', secretCustody: null, displayKey: 'Start mode', defaultValue: 'standard' }],
+            } } };
+        }
+        const { AsyncLocalStorage } = await import('node:async_hooks');
+        const sendAttempt = new AsyncLocalStorage<boolean>();
+        let sendSettingsReads = 0;
+        onTestFinished(() => {
+            settingsKeyDigestBoundary.pause = null;
+            releaseOpeningKey.resolve();
+            releaseSettings.resolve();
+            releaseRetry.resolve();
+            releaseAgents.resolve();
+            releaseAgentSettings.resolve();
+        });
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
@@ -6685,6 +7821,38 @@ describe('multi-Home Session creation composition', () => {
         let savedDraft: import('@happier-dev/protocol/drafts/sessionDraftsV2').SessionDraftRecordV2 | undefined;
         sessionHttpBoundary = async (url, init) => {
             const { pathname } = new URL(url);
+            if (pathname === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
+                if (sendAttempt.getStore() && choice !== 'failure') sendSettingsReads += 1;
+                settingsRequested.resolve();
+                await releaseSettings.promise;
+                if (choice === 'failure') {
+                    if (firstAttemptOpen) return new Response(null, { status: 503 });
+                    await releaseRetry.promise;
+                }
+                return Response.json({ content: { t: 'plain', v: {
+                    useEnhancedSessionWizard: false,
+                    ...(choice === 'lateAgentSettings' ? {} : { multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: pool.id }),
+                    ...(choice === 'explicit' ? {
+                        providerDefaultModelSelectionsByAgentTargetKeyV1: {
+                            [targetKey]: { ...chosenModel, ref: { ...chosenModel.ref, modelId: 'gpt-5.2-codex' } },
+                        },
+                        sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'default' },
+                    } : {}),
+                } }, version: 3 });
+            }
+            if (pathname === '/v1/account/plugin-settings/happier.agent.claude' && choice === 'lateAgentSettings') {
+                agentSettingsRequested();
+                await releaseAgentSettings.promise;
+                return Response.json({ status: 'absent' });
+            }
+            if (pathname === '/v2/account/settings' && init?.method === 'POST' && choice === 'pending') {
+                return Response.json({ success: true, version: 4 });
+            }
+            if (choice === 'explicit') {
+                if (pathname === '/v1/account/profile') return Response.json(credentialProfile);
+                const purposeResponse = await purposes.handle(url, init);
+                if (purposeResponse) return purposeResponse;
+            }
             if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
                 capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: profiles.getActiveServerSnapshot().serverId } } });
             if (pathname === SESSION_DRAFT_V2_ROUTE_LIST) return Response.json({ items: savedDraft?.content ? [savedDraft] : [] });
@@ -6707,21 +7875,63 @@ describe('multi-Home Session creation composition', () => {
             const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
             return Response.json({ row: { status: 'present', revision: 17, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
         };
-        accountHttpSettings = { useEnhancedSessionWizard: false, multiProviderPoolsV1: [pool] };
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('versioned-pool-preset', { applyConnectionManager: true }));
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`versioned-pool-preset-${choice}`, {
+            applyConnectionManager: true,
+            ...(holdsSettingsKey ? { whileOpeningKeyHeld: openingKeyHeld.promise.then(() => {
+                expect(storage.getState().settingsVersion).toBe(choice === 'keySetupWithCache' ? 2 : null);
+                releaseOpeningKey.resolve();
+            }) } : {}),
+            beforeActivateHome: async (home) => {
+                const scope = { serverId: profiles.resolveServerProfileScopeId(home), accountId: 'account-a' };
+                if (holdsSettingsKey) {
+                    const identity = [scope.serverId, scope.accountId].join('\u0000');
+                    settingsKeyDigestBoundary.pause = requested => {
+                        if (requested !== identity) return;
+                        openingKeyHeld.resolve();
+                        return releaseOpeningKey.promise;
+                    };
+                }
+                if (choice === 'keySetupWithCache') {
+                    saveAccountSettings(scope, settingsParse({
+                        useEnhancedSessionWizard: false, multiProviderPoolsV1: [oldPool], defaultMultiProviderPoolIdV1: oldPool.id,
+                    }), 2);
+                }
+                if (choice === 'pending') savePendingAccountSettings(scope, {
+                    multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: oldPool.id,
+                });
+            },
+        }));
         await arrangeProductionCreateBoundary({
-            activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            activeServerId: homeAScopeId, targetServerId: homeAScopeId, useOpeningSettingsScope: holdsSettingsKey,
             operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1, 2] } },
         });
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        if (!holdsSettingsKey) storage.getState().applySettings({
+            ...storage.getState().settings, useEnhancedSessionWizard: false,
+            ...(choice === 'stale' ? { multiProviderPoolsV1: [oldPool], defaultMultiProviderPoolIdV1: oldPool.id } : {}),
+        }, 2);
         routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
             draftServerId: scope.serverId, draftAccountId: scope.accountId };
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'userEdit', draft: {
             input: 'Start a pooled review', selectedMachineId: 'machine-b', selectedPath: '/workspace/project',
-            targetServerId: scope.serverId, selectedProfileId: preset.id, multiProviderPoolId: pool.id,
-            selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null,
+            targetServerId: scope.serverId, selectedProfileId: preset.id,
+            ...(choice === 'named' ? { multiProviderPoolId: pool.id } : {}),
+            selectedSecretId: null, agentType: 'codex', acpSessionModeId: null,
+            ...(choice === 'explicit' ? {
+                agentTarget, permissionMode: 'read-only' as const, permissionModeExplicit: true,
+                modelSelection: chosenModel,
+                backendNewSessionOptionStateByTargetKey: { [targetKey]: {
+                    connectedServicesBindingsByServiceId: { [serviceKey]: chosenAccount },
+                } },
+            } : { agentTarget: choice === 'lateAgentSettings'
+                ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const : null,
+                permissionMode: 'default' as const, permissionModeExplicit: false }),
             updatedAt: 1, entryIntent: 'session',
         } });
+        // The Project census is separate from the Account Settings read held below.
+        const projectRows = await sync!.projectAccountRowsOwnerFor(scope);
+        if (!projectRows) throw new Error('Expected the Home’s Project rows owner');
+        await projectRows.read();
         await saveForegroundDraft(scope, address);
         await act(async () => refreshProfileCatalog(scope));
         socketBoundary.result = {
@@ -6735,14 +7945,82 @@ describe('multi-Home Session creation composition', () => {
         try {
             const send = 'new-session-composer-send';
             await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
-            await screen.pressByTestIdAsync(send);
-            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
-            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
-            expect(receiver?.requests[0]?.remote.invocation?.sessionCreationDefaults).toMatchObject({
-                multiProviderPool: pool,
-                startProvenance: { profileId: preset.id, profileRevision: { record: 17 }, target: 'account' },
+            await settingsRequested.promise;
+            expect(storage.getState().settingsVersion).toBe(choice === 'keySetup' ? null : 2);
+            expect(storage.getState().accountSettingsSyncStatus.lastSyncedAt).toBeNull();
+            if (choice === 'stale' || choice === 'keySetupWithCache') expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(oldPool.id);
+            const panel = () => screen.findByType(NewSessionSimplePanel).props;
+            await vi.waitFor(() => {
+                expect(panel().canCreate, screen.getTextContent()).toBe(true);
+                expect(panel().agentPending).toBe(false);
             });
-        } finally { await screen.unmount(); }
+            if (holdsSettingsKey) {
+                await sendAttempt.run(true, () => screen.pressByTestIdAsync(send));
+                await vi.waitFor(() => expect(screen.findByType(AgentInput).props.isSending).toBe(true));
+            } else {
+                await act(async () => {
+                    sendAttempt.run(true, () => panel().handleCreateSession());
+                    if (choice === 'omitted') panel().handleCreateSession();
+                });
+            }
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            // The press shows as a start throughout the wait.
+            const input = () => screen.findByType(AgentInput).props;
+            expect(input().isSending).toBe(true);
+            expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(true);
+            if (choice === 'lateAgentSettings') {
+                expect(agentSettingsRequested).not.toHaveBeenCalled();
+                releaseAgents.resolve();
+                await vi.waitFor(() => expect(agentSettingsRequested).toHaveBeenCalled());
+            }
+            releaseSettings.resolve();
+            if (choice === 'lateAgentSettings') {
+                await vi.waitFor(() => expect(storage.getState().accountSettingsSyncStatus.lastSyncedAt).not.toBeNull());
+                await flushHookEffects({ cycles: 8, turns: 8 });
+                expect(modalBoundary.alert).not.toHaveBeenCalled();
+                expect(modalBoundary.confirm).not.toHaveBeenCalled();
+                expect(sessionSpawnCalls()).toHaveLength(0);
+                expect(input().isSending).toBe(true);
+                releaseAgentSettings.resolve();
+            }
+            if (choice === 'failure') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('new-session-start-failure-details')).toBeTruthy());
+                expect(composerText(screen.findByType(AgentInput))).toBe('Start a pooled review');
+                expect(sessionSpawnCalls()).toHaveLength(0);
+                expect(input().isSending).toBe(false);
+                expect(screen.getTextContent()).toContain('newSession.accountSettingsUnavailableBody');
+                expect(screen.getTextContent()).not.toContain('account_settings_unavailable');
+                await screen.pressByTestIdAsync('new-session-start-failure-details');
+                expect(modalBoundary.alert).toHaveBeenCalledWith('approvals.technicalDetails',
+                    expect.stringContaining('account_settings_unavailable'));
+                firstAttemptOpen = false;
+                await act(async () => { screen.pressByTestId(send); });
+                releaseRetry.resolve();
+            }
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            expect(sendSettingsReads).toBe(0);
+            if (holdsSettingsKey) expect(storage.getState().settingsVersion).toBe(3);
+            const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
+            if (choice === 'explicit') {
+                expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                    modelSelection: { ref: { modelId: chosenModel.ref.modelId } },
+                    permissionMode: 'read-only',
+                    connectedServices: { v: 2, bindingsByServiceId: { [serviceKey]: chosenAccount } },
+                });
+            } else if (choice === 'lateAgentSettings') {
+                expect(sessionSpawnCalls()[0]?.input).toMatchObject({ profileId: preset.id,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
+            } else {
+                expect(receiver?.requests[0]?.remote.invocation?.sessionCreationDefaults).toMatchObject({
+                    multiProviderPool: choice === 'pending' ? oldPool : pool,
+                    startProvenance: { profileId: preset.id, profileRevision: { record: 17 }, target: 'account' },
+                });
+            }
+        } finally {
+            releaseSettings.resolve();
+            releaseRetry.resolve();
+            await screen.unmount();
+        }
     });
 
     it('shows the missing program from your Preset at the failed Send and opens that Preset', async () => {
@@ -6792,6 +8070,7 @@ describe('multi-Home Session creation composition', () => {
         </InjectedAuthProvider>);
         try {
             const send = 'new-session-composer-send';
+            await vi.waitFor(() => expect(screen.findHostByTestId('agent-input-agent-chip')).toBeTruthy());
             await screen.pressByTestIdAsync('agent-input-agent-chip');
             const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', 'machine-b');
             await vi.waitFor(() => {
@@ -6821,11 +8100,118 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('admits Page Editor New Session sends only for the checkout that received the words', async () => {
+        const { en } = await import('@/text/translations/en');
+        const { PageEditorNewSessionAuthoring } = await import('@/components/browser/pageEditor/PageEditorNewSessionAuthoring');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { t } = await import('@/text');
+        const inventoryStarted = createDeferred<void>();
+        const inventory = createDeferred<void>();
+        socketBoundary.cliInventory = () => {
+            inventoryStarted.resolve();
+            return inventory.promise;
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('page-editor', { applyConnectionManager: true }));
+        await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            additionalMachine: { id: 'machine-c', host: 'Other computer' } });
+        const account = await captureLazyActionAccountContext(homeAScopeId);
+        onTestFinished(account.dispose);
+        const lifetime = account.accountLifetime;
+        const checkout = { serverId: homeAScopeId, machineId: 'machine-b', rootPath: '/workspace/project' };
+        const other = { ...checkout, machineId: 'machine-c', rootPath: '/workspace/other' };
+        const draftIdentity = {};
+        type Authoring = NonNullable<Parameters<React.ComponentProps<typeof PageEditorNewSessionAuthoring>['onChange']>[0]>;
+        type Submission = Awaited<ReturnType<Authoring['submit']>>;
+        let authoring: Authoring | null = null;
+        const onChange = (next: Authoring | null) => { authoring = next; };
+        const editor = (target: typeof checkout | null) => <InjectedAuthProvider credentials={{ token: homeAToken }}>
+            {target && <PageEditorNewSessionAuthoring lifetime={lifetime} checkout={target} draftIdentity={draftIdentity}
+                workspaceRef={{ ...target, id: 'editor-project', createdAtMs: 1 }} onChange={onChange} />}
+        </InjectedAuthProvider>;
+        const begin = async (text: string, signal = new AbortController().signal) => {
+            const owner = authoring;
+            if (!owner) throw new Error('Expected the Page Editor authoring owner');
+            const receipt: { result?: Submission } = {};
+            await act(async () => {
+                void owner.submit({ text, structuredInput: { v: 1 }, signal }).then(result => { receipt.result = result; });
+            });
+            return receipt;
+        };
+        const nextCreated = (sessionId: string) => {
+            socketBoundary.result = { type: 'success', disposition: 'created', sessionId,
+                executionTarget: { serverId: homeAScopeId, machineId: checkout.machineId },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: sessionId } };
+        };
+
+        // This visible editor has no focused New Session route or saved Agent.
+        screenFocusBoundary.focused = false;
+        const screen = await renderScreen(editor(checkout));
+        try {
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+            await inventoryStarted.promise;
+            const cancelled = new AbortController();
+            const closed = await begin('Closed page words', cancelled.signal);
+            expect(closed.result).toBeUndefined();
+            await act(async () => cancelled.abort());
+            expect(closed.result).toMatchObject({ kind: 'blocked', errorCode: 'action_account_scope_changed' });
+            await screen.update(editor(null));
+            await screen.update(editor(checkout));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+            const moved = await begin('Old checkout words');
+            await screen.update(editor(other));
+            await vi.waitFor(() => expect(moved.result).toMatchObject({ kind: 'blocked', errorCode: 'browser_context_navigation_stale' }));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+            const waitingForOther = await begin('Keep the words for the other computer');
+            expect(waitingForOther.result).toBeUndefined();
+            await act(async () => {
+                recordMachineRequestFailed({ ...lifetime.scope, machineId: other.machineId });
+                storage.getState().applyMachines(machineHttpSnapshots.get(new URL(homeA.serverUrl).origin)!
+                    .map(machine => machine.id === other.machineId ? { ...machine, active: false, activeAt: 1 } : machine),
+                true, { sourceServerId: homeAScopeId });
+            });
+            const offlineReason = { kind: 'blocked', failure: {
+                error: en.machineDetailPage.isolation.outcome.offline({ machine: 'Other computer' }),
+            } };
+            await vi.waitFor(() => expect(waitingForOther.result).toMatchObject(offlineReason));
+            const offline = await begin('Keep these offline words');
+            expect(offline.result).toMatchObject(offlineReason);
+            await screen.update(editor(checkout));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: null }));
+
+            const waiting = await begin('Keep these page editor words');
+            expect(waiting.result).toBeUndefined();
+            expect(sessionSpawnCalls()).toHaveLength(0);
+            nextCreated('page-editor-first');
+            inventory.resolve();
+            await vi.waitFor(() => expect(waiting.result).toEqual({ kind: 'sent', sessionId: 'page-editor-first' }));
+            expect(sessionSpawnCalls()).toHaveLength(1);
+            expect(sessionSpawnCalls()[0]?.input).toMatchObject({
+                executionTarget: { machineId: checkout.machineId }, initialInput: { text: 'Keep these page editor words' },
+            });
+
+            await screen.update(editor(null));
+            await screen.update(editor(checkout));
+            await vi.waitFor(() => expect(authoring).toMatchObject({ agent: { agentId: expect.any(String) } }));
+            nextCreated('page-editor-second');
+            const ready = await begin('More page editor words');
+            await vi.waitFor(() => expect(ready.result).toEqual({ kind: 'sent', sessionId: 'page-editor-second' }));
+            expect(sessionSpawnCalls()).toHaveLength(2);
+            expect(sessionSpawnCalls()[1]?.input).toMatchObject({ initialInput: { text: 'More page editor words' } });
+
+        } finally {
+            inventory.resolve();
+            screenFocusBoundary.focused = true;
+            await screen.unmount();
+        }
+    });
+
     describe('the worktree of a new Session', () => {
         const directory = '/workspace/project';
         const otherWorktree = '/workspace/project/.dev/worktree/other';
         async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown' | 'no commit'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
-            accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true; useProjectCheckout?: true }>) {
+            accountDefault?: boolean; openingSettings?: true; checkoutCreationDraft?: SessionAuthoringCheckoutCreationDraftV1 | null; listUnread?: true; useProjectCheckout?: true }>) {
             const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
             const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
@@ -6838,8 +8224,18 @@ describe('multi-Home Session creation composition', () => {
             const preset = options.presetCheckout && LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: options.listUnread ? 'unread-preset' : 'own-preset', name: 'Own Preset',
                 createdAt: 1, updatedAt: 1, checkout: options.presetCheckout });
             const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+            const settingsRequested = createDeferred<void>();
+            const releaseSettings = createDeferred<void>();
+            onTestFinished(() => releaseSettings.resolve());
             sessionHttpBoundary = async (url, init) => {
                 const parsed = new URL(url);
+                if (options.openingSettings && parsed.pathname === '/v2/account/settings' && (!init?.method || init.method === 'GET')) {
+                    settingsRequested.resolve();
+                    await releaseSettings.promise;
+                    return Response.json({ content: { t: 'plain', v: {
+                        newSessionDefaultCheckoutModeV1: 'git_worktree',
+                    } }, version: 3 });
+                }
                 if (!preset || parsed.origin !== 'https://home-a-worktree-choice.example.test') return coreHttp(parsed.pathname);
                 if (parsed.pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${parsed.pathname}${parsed.search}`, init);
                 const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
@@ -6862,7 +8258,7 @@ describe('multi-Home Session creation composition', () => {
                 input: 'Work on it.', selectedMachineId: 'machine-b', selectedPath: directory, targetServerId: scope.serverId,
                 selectedProfileId: preset ? preset.id : null, selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                ...(options.checkoutCreationDraft === null ? { checkoutCreationDraft: null } : {}),
+                ...(options.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: options.checkoutCreationDraft } : {}),
                 acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
             } });
             const open = () => renderProductionCreateCaller({
@@ -6872,29 +8268,45 @@ describe('multi-Home Session creation composition', () => {
             const settings = { ...storage.getState().settings,
                 newSessionDefaultCheckoutModeV1: options.accountDefault ? 'git_worktree' : 'current_path' };
             storage.getState().applySettings(settings as never, 1);
+            if (options.openingSettings) {
+                const projectRows = await sync!.projectAccountRowsOwnerFor(scope);
+                if (!projectRows) throw new Error('Expected the Home’s Project rows owner');
+                await projectRows.read();
+            }
             const hook = await open();
             await act(async () => storage.getState().applySettings(settings as never, 2));
             await flushHookEffects();
             if (options.git !== 'unknown') await vi.waitFor(() => expect(read).toHaveBeenCalled());
             if (preset && !options.listUnread) await act(async () => refreshProfileCatalog(scope));
             await flushHookEffects();
-            const start = async (from: typeof hook) => {
-                socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'created-in-worktree',
+            const start = async (from: typeof hook, result?: SessionSpawnNewResultV1) => {
+                const priorStarts = sessionSpawnCalls().length;
+                socketBoundary.result = result ?? { type: 'success', disposition: 'created', sessionId: `created-in-worktree-${priorStarts}`,
                     executionTarget: { serverId: scope.serverId, machineId: 'machine-b' }, organizationPlacement: { folderId: null, tagIds: [] },
                     initialInput: { status: 'accepted', localId: 'original-composer-input' } };
                 const submit = options.useProjectCheckout ? from.getCurrent().checkoutSubmission?.submit : readProductionCreateAction(from.getCurrent());
                 if (!submit) throw new Error('Expected the composer to admit Send in the Project checkout');
-                await act(async () => { await submit({}); });
-                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
-                return SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input).checkoutCreationDraft ?? null;
+                if (options.openingSettings) {
+                    await settingsRequested.promise;
+                    await act(async () => { void submit({}); });
+                    const startsBeforeSettings = sessionSpawnCalls().length;
+                    await act(async () => { releaseSettings.resolve(); });
+                    await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(priorStarts + 1));
+                    expect(startsBeforeSettings).toBe(priorStarts);
+                } else {
+                    await act(async () => { await submit({}); });
+                }
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(priorStarts + 1));
+                const calls = sessionSpawnCalls();
+                return SessionSpawnNewInputV2Schema.parse(calls.at(-1)?.input);
             };
             return { hook, open, start, readDraft: () => readNewSessionDraftFromRepository({ scope, draftId }) };
         }
 
         it.each([
-            ['a Preset that says New worktree', { git: true, presetCheckout: 'create_worktree' }, 'new'],
+            ['a Preset that says New worktree', { git: true, presetCheckout: 'create_worktree' }, 'automatic'],
             ['a Preset sent before the App has read it', { git: true, presetCheckout: 'create_worktree', listUnread: true }, 'automatic'],
-            ['the Account default', { git: true, accountDefault: true }, 'new'],
+            ['the Account default', { git: true, accountDefault: true }, 'automatic'],
             ['the exact Project checkout over the Account default', { git: true, accountDefault: true, useProjectCheckout: true }, 'folder'],
             ['a Preset that keeps the folder, over the Account default', { git: true, accountDefault: true, presetCheckout: 'reuse_workspace' }, 'folder'],
             ['the same folder chosen for this start, over the Account default', { git: true, accountDefault: true, checkoutCreationDraft: null }, 'folder'],
@@ -6905,10 +8317,180 @@ describe('multi-Home Session creation composition', () => {
         ] as const)('follows %s', async (_label, options, expected) => {
             const composer = await openWorktreeComposer(options);
             try {
-                const draft = await composer.start(composer.hook);
+                const { checkoutCreationDraft: draft = null } = await composer.start(composer.hook);
                 if (expected === 'folder') expect(draft).toBeNull();
                 else expect(draft).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new' });
                 expect(draft?.automatic).toBe(expected === 'automatic' ? true : undefined);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it.each([false, true] as const)('uses the rendered checkout after opening Settings (exact Project computer: %s)', async (project) => {
+            const composer = await openWorktreeComposer(project
+                ? { git: true, openingSettings: true, useProjectCheckout: true }
+                : { git: true, openingSettings: true });
+            try {
+                const renderedCheckout = () => {
+                    const model = composer.hook.getCurrent();
+                    if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                    return model.simpleProps.checkoutCreationDraft;
+                };
+                expect(renderedCheckout() ?? null).toBeNull();
+                const input = await composer.start(composer.hook);
+                if (project) {
+                    expect(input.executionTarget).toMatchObject({ machineId: 'machine-b' });
+                    expect(input.checkoutCreationDraft ?? null).toBeNull();
+                } else {
+                    expect(renderedCheckout()).toMatchObject({ kind: 'git_worktree', automatic: true });
+                    expect(input.checkoutCreationDraft).toEqual(renderedCheckout());
+                }
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it('sends two distinct New Session starts from the same composer with one untouched worktree suggestion', async () => {
+            const composer = await openWorktreeComposer({ git: true, accountDefault: true });
+            try {
+                const first = await composer.start(composer.hook);
+                await act(async () => {
+                    const model = composer.hook.getCurrent();
+                    const panel = model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+                    panel.setSessionPrompt('A second task in its own worktree.');
+                });
+                const second = await composer.start(composer.hook);
+                expect(first.checkoutCreationDraft).toMatchObject({ automatic: true });
+                expect(second.checkoutCreationDraft).toEqual(first.checkoutCreationDraft);
+                expect(first.creationKey).toBeTruthy();
+                expect(second.creationKey).toBeTruthy();
+                expect(first.creationKey).not.toBe(second.creationKey);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it.each([
+            ['changes the name', 'fix-login'],
+            ['uses the worktree that has the name', 'other'],
+        ] as const)('explains a taken worktree name above the kept draft, and %s before the next Send', async (_label, displayName) => {
+            const { readSessionCreationTargetPreparationResultV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1');
+            const { findCheckoutChip } = await import('./__tests__/checkoutChipSelectors');
+            const { t } = await import('@/text');
+            const checkoutCreationDraft = { kind: 'git_worktree', displayName, baseRef: 'main', branchMode: 'new' } as const;
+            const composer = await openWorktreeComposer({ git: true, checkoutCreationDraft });
+            try {
+                const collision = readSessionCreationTargetPreparationResultV1({
+                    rpcErrorCode: 'checkout_failed', effectAttempted: false,
+                    failureCause: { phase: 'session.target_preparation', errorClass: 'Error', httpStatus: null, errorCode: 'CONFLICTING_WORKTREE' },
+                });
+                if (collision.ok) throw new Error('Expected a worktree collision at the Machine boundary');
+                expect((await composer.start(composer.hook, collision.result)).checkoutCreationDraft).toEqual(checkoutCreationDraft);
+                const simple = () => {
+                    const model = composer.hook.getCurrent();
+                    if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                    return model;
+                };
+                await vi.waitFor(() => expect(simple().simpleProps.connectionStatus?.text)
+                    .toContain(`“${displayName}”`));
+                const model = simple();
+                expect(model.simpleProps.promptStore.getPrompt()).toBe('Work on it.');
+                expect(model.simpleProps.checkoutCreationDraft).toEqual(checkoutCreationDraft);
+                expect(composer.readDraft()?.checkoutCreationDraft).toEqual(checkoutCreationDraft);
+
+                const line = model.simpleProps.connectionStatus;
+                if (displayName === 'fix-login') {
+                    expect(line?.secondaryAction?.label).toBe(t('approvals.technicalDetails'));
+                    await act(async () => { line?.action?.onPress(); });
+                    const chip = findCheckoutChip(composer.hook.getCurrent());
+                    expect(simple().simpleProps.composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: chip?.key });
+                    const popover = chip?.collapsedOptionsPopover;
+                    if (popover?.presentation !== 'list') throw new Error('Expected the checkout list');
+                    await act(async () => { popover.openAt?.onCommitInputValue?.('fix-login-2'); });
+                } else {
+                    expect(line?.secondaryAction?.label).toBe(t('newSession.worktree.reuseOrCreate.useExisting'));
+                    await act(async () => { line?.secondaryAction?.onPress(); });
+                }
+                await flushHookEffects();
+                await vi.waitFor(() => expect(simple().simpleProps.connectionStatus?.text).not.toBe(line?.text));
+                expect(simple().simpleProps.promptStore.getPrompt()).toBe('Work on it.');
+                const next = await composer.start(composer.hook);
+                if (displayName === 'fix-login') {
+                    expect(next.checkoutCreationDraft).toEqual({ ...checkoutCreationDraft, displayName: 'fix-login-2' });
+                } else {
+                    expect(next.checkoutCreationDraft ?? null).toBeNull();
+                    expect(composer.readDraft()?.selectedPath ?? otherWorktree).toBe(otherWorktree);
+                    expect(JSON.stringify(next)).toContain(otherWorktree);
+                }
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it.each([true, false])('offers useful Task base recovery in the draft (Git=%s)', async (git) => {
+            const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+            const { WORKSPACE_NEW_WORKTREE_OPTION_ID } = await import('./screenModel/buildWorktreeSelectionListSteps');
+            const { findCheckoutChip, findCheckoutChipOptionFromChip } = await import('./__tests__/checkoutChipSelectors');
+            const { t } = await import('@/text');
+            const composer = await openWorktreeComposer({ git });
+            try {
+                socketBoundary.refusal = createActionExecuteFailureError({
+                    ok: false, errorCode: 'task_base_unavailable', error: 'task_base_unavailable',
+                });
+                await composer.start(composer.hook);
+                const simple = () => {
+                    const model = composer.hook.getCurrent();
+                    if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                    return model.simpleProps;
+                };
+                const project = t('plugins.triage.tasks.give.base.useProject');
+                await vi.waitFor(() => expect(simple().connectionStatus?.action?.label).toBe(project));
+                expect(simple().connectionStatus?.detailsAction?.label).toBe(t('approvals.technicalDetails'));
+                const choose = simple().connectionStatus?.secondaryAction;
+                expect(choose?.label).toBe(git ? t('plugins.triage.tasks.give.base.choose') : undefined);
+                if (git) {
+                    await act(async () => { choose?.onPress(); });
+                    expect(simple().composerPickerRequest).toMatchObject({
+                        kind: 'chip', openAtOptionId: WORKSPACE_NEW_WORKTREE_OPTION_ID,
+                    });
+                    const createStep = findCheckoutChipOptionFromChip(
+                        findCheckoutChip(composer.hook.getCurrent()), 'worktree:quick-actions', WORKSPACE_NEW_WORKTREE_OPTION_ID,
+                    )?.openStep;
+                    const local = createStep?.sections.find(section => section.id === 'worktree:branches:local');
+                    if (local?.kind !== 'dynamic') throw new Error('Expected the local branches section');
+                    const nameStep = local.projectOptions?.([{ id: 'branch:local:walk', label: 'walk' }])[0]?.openStep;
+                    const suggested = nameStep?.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                        .find(option => option.id === 'worktree-name-suggested');
+                    expect(suggested?.onSelect).toBeTypeOf('function');
+                    await act(async () => { await suggested?.onSelect?.(); });
+                    await vi.waitFor(() => expect(simple().connectionStatus?.action?.label).not.toBe(project));
+                }
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it('opens Options at the fixed setting a start was refused for, keeps the draft, and tries again from there', async () => {
+            const { createLeveledSettingStartErrorV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
+            const composer = await openWorktreeComposer({ git: true });
+            const simple = () => {
+                const model = composer.hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                return model.simpleProps;
+            };
+            const renderOptions = () => {
+                const render = simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover?.renderContent;
+                if (typeof render !== 'function') throw new Error('Expected the Options list');
+                return <>{render({ requestClose: () => {}, maxHeight: 560 })}</>;
+            };
+            try {
+                socketBoundary.refusal = createLeveledSettingStartErrorV1({ status: 'repair_required', source: 'team', groupConflict: false,
+                    lock: { organization: 'Little Kiln' } }, 'coordinationBigWork');
+                await composer.start(composer.hook);
+                await vi.waitFor(() => expect(simple().composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: 'new-session-options' }));
+                expect(simple().promptStore.getPrompt()).toBe('Work on it.');
+                expect(simple().connectionStatus?.action).toBeUndefined();
+                const asked = simple().composerPickerRequest?.key;
+                const options = await renderScreen(renderOptions());
+                expect(options.findByTestId('before-start.coordinationBigWork.why')).toBeTruthy();
+
+                const starts = sessionSpawnCalls().length;
+                socketBoundary.refusal = null;
+                await options.pressByTestIdAsync('before-start.coordinationBigWork.tryAgain');
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(starts + 1));
+                // Closing the list or drawing the page again doesn't open it by itself.
+                expect(simple().composerPickerRequest?.key).toBe(asked);
+                await options.unmount();
             } finally { await composer.hook.unmount(); }
         });
 
@@ -6928,7 +8510,7 @@ describe('multi-Home Session creation composition', () => {
                     await flushHookEffects();
                 }
                 await vi.waitFor(() => expect(composer.readDraft()?.selectedPath).toBe(expected));
-                expect(await composer.start(composer.hook)).toBeNull();
+                expect((await composer.start(composer.hook)).checkoutCreationDraft ?? null).toBeNull();
             } finally { await composer.hook.unmount(); }
         });
 
@@ -6944,7 +8526,7 @@ describe('multi-Home Session creation composition', () => {
                 expect(composer.readDraft()?.checkoutCreationDraft).toBeNull();
                 reopened = await composer.open();
                 await flushHookEffects();
-                expect(await composer.start(reopened)).toBeNull();
+                expect((await composer.start(reopened)).checkoutCreationDraft ?? null).toBeNull();
             } finally { await reopened?.unmount(); }
         });
     });
@@ -7161,7 +8743,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('keeps the draft after its first action is declined', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
         const draftId = crypto.randomUUID();
         const sessionId = 'created-for-review';
@@ -8483,7 +10066,8 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it('keeps Home removal and push cleanup scoped, then fails the retired explicit B target closed', async () => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA());
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('', { applyConnectionManager: true }));
+        await waitForReceivedAccountSettings();
         await arrangeHomeB();
         await expect(TokenStorage.setCredentialsForServerUrl(
             homeB.serverUrl,

@@ -16,6 +16,51 @@ import { TriageJobStory } from './useJobStory.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+it('shows the local job before an outside check and refreshes the wait on Recheck', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 0 } as const;
+  const piece = { ...root, id: 'piece', parentId: 'job', blockedBy: [
+    { source: { pluginId: 'happier.github', localId: 'issues' }, kindId: 'issue', collisionScope: 'github.com/example/repo', entryId: '17' },
+  ], readiness: { ready: false, reason: 'blocker_unreadable' } } satisfies TaskList['todos'][number];
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [{ ...root, group: true }, piece] };
+  let current!: ReturnType<typeof useTriageJob>;
+  let resolveOutside!: (result: TaskList) => void;
+  const requests: unknown[] = [];
+  function Probe() {
+    current = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return null;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'late-outside-facts' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <Probe />),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { executeAction: async ({ input }) => {
+      requests.push(input);
+      if (typeof input === 'object' && input !== null && 'includeAutomationReadiness' in input) {
+        return await new Promise<TaskList>(resolve => { resolveOutside = resolve; });
+      }
+      return { ...list };
+    } },
+  }); });
+  const explicit = { descendantsOf: { taskId: 'job', ownerAccountId: 'owner' }, includeAutomationReadiness: true };
+  try {
+    expect(requests).toEqual([{}, explicit]);
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_unreadable' });
+    await act(async () => resolveOutside({ ...list, todos: [{ ...piece, readiness: { ready: true } }] }));
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: true });
+
+    await act(async () => current.retry?.());
+    expect(requests).toEqual([{}, explicit, {}, explicit]);
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_unreadable' });
+    await act(async () => resolveOutside({ ...list, todos: [{ ...piece, readiness: { ready: false, reason: 'blocker_not_terminal' } }] }));
+    expect(current.model?.pieces[0]?.readiness).toEqual({ ready: false, reason: 'blocker_not_terminal' });
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
 it('follows the new worker after handover and silences linked Sessions after the return', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
@@ -98,11 +143,51 @@ it('follows the new worker after handover and silences linked Sessions after the
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
-it('says a started piece came back only when that is known of the Session that took it', async () => {
+it.each([
+  ['alone', undefined, 1],
+  ['on a Task that says so itself', { sessionId: 'lead' }, 1],
+  ['beside a Task of another agent', { sessionId: 'worker' }, 2],
+] as const)('counts a lead Session that waits for the person once: %s', async (_name, attemptBinding, expected) => {
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const list: TaskList = { status: 'ok', scope: { serverId: 'home', accountId: 'owner' }, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true, savedLeadSessionId: 'lead' },
+    { ...root, id: 'piece', parentId: 'job', ...(attemptBinding === undefined ? {} : { state: 'started' as const, attemptBinding, claimedAt: 2 }) },
+  ] };
+  function Probe() {
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+    const read = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return <TriageJobStory entryRef={entryRef} sourceInstanceId="internal" read={read} canEdit={false} onApplied={async () => {}}>
+      {job => job?.top}
+    </TriageJobStory>;
+  }
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-lead' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient: { watchAccountData: async () => ({ dispose() {} }) } as unknown as PluginUiDataClient }),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => ({ sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active',
+        runtime: 'waiting', operational: 'permission_required', workStatus: { state: 'permission_required', bucket: 'needs_you',
+          tone: 'attention', attentionType: 'approval', word: 'Permission required' },
+        pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }),
+      watchSession: () => undefined,
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    expect(document.querySelector('[data-testid="triage-job-top"]')?.textContent).toContain(expected === 1 ? '1 needs you' : `${expected} need you`);
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
+it('stops a claimed piece after the Session turn settles and keeps working while helpers run', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
   const taken = (id: string, sessionId: string) => ({ ...root, id, parentId: 'job', state: 'started' as const,
-    attemptBinding: { sessionId }, claimedAt: 2, linkedSessions: { rested: { title: 'Linked', linkedAt: 1 } } });
+    attemptBinding: { sessionId, runId: `run-${id}` }, claimedAt: 2, linkedSessions: { rested: { title: 'Linked', linkedAt: 1 } } });
   const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
     { ...root, group: true }, taken('back', 'rested'), taken('leads', 'leading'), taken('away', 'asleep'), taken('held', 'limited'), taken('told', 'ended'),
     { ...taken('alone', 'ended'), linkedSessions: {} },
@@ -111,7 +196,11 @@ it('says a started piece came back only when that is known of the Session that t
   // one that was stopped while a message to it still waited, which is no question to the person.
   const status = { rested: ['finished_unseen', 'finished', true], leading: ['finished_unseen', 'finished', false],
     asleep: ['disconnected', 'offline', false], limited: ['usage_limited', 'idle', false],
-    ended: ['stopped', 'idle', false] } as const;
+    ended: ['archived', 'idle', false] } as const;
+  let finishWatch!: () => void;
+  let finishRead!: () => void;
+  const watchPending = new Promise<void>(resolve => { finishWatch = resolve; });
+  const readPending = new Promise<void>(resolve => { finishRead = resolve; });
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
     const inventory = useTriageTaskInventory('job');
@@ -129,20 +218,25 @@ it('says a started piece came back only when that is known of the Session that t
     surfaceContext: createSurfaceContextFixture(),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: {
-      readSession: ({ sessionId }) => {
+      readSession: async ({ sessionId, includeArchivedStop }) => {
+        if (sessionId === 'rested') await readPending;
         const [state, bucket, settled] = status[sessionId as keyof typeof status];
         return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' },
-          ...(sessionId === 'ended' ? { lifecycle: 'cancelled', runtime: 'offline', operational: 'pending_input' }
+          ...(sessionId === 'ended' ? { lifecycle: 'archived', runtime: 'offline', operational: 'pending_input' }
             : { lifecycle: 'active', runtime: 'idle', operational: 'ready' }),
+          ...(sessionId === 'ended' && includeArchivedStop ? { archivedStopWord: 'Stopped' } : {}),
           workStatus: { state, bucket, tone: 'neutral', attentionType: null, word: '' }, ...(settled ? { settled: true } : {}), pendingPermissions: [] };
       },
+      watchSession: ({ sessionId }) => sessionId === 'rested' ? watchPending : undefined,
       executeAction: async () => list,
     },
   }); });
   try {
+    expect(current!.model!.pieces.find(piece => piece.ref.entryId === 'back')).toMatchObject({ group: 'waiting', sessionLoading: true });
+    await act(async () => { finishRead(); });
     expect(current!.model!.pieces.map(piece => [piece.ref.entryId, piece.group]))
-      .toEqual([['back', 'ready_for_review'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
-  } finally { await act(async () => { await fixture.dispose(); }); }
+      .toEqual([['back', 'stopped'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
+  } finally { await act(async () => { finishRead(); finishWatch(); await fixture.dispose(); }); }
 });
 
 it('uses the real source child evidence, reads once on presentation, and retains the graph until a pushed refresh settles', async () => {
@@ -259,4 +353,50 @@ it('uses the real source child evidence, reads once on presentation, and retains
   } finally {
     await act(async () => { await fixture.dispose(); });
   }
+});
+
+it.each([
+  [['payment'], 'active', ['needs_you', 'working', 'working']],
+  [['payment', 'basket'], 'active', ['needs_you', 'needs_you', 'working']],
+  [['missing'], 'active', ['needs_you', 'needs_you', 'needs_you']],
+  [undefined, 'active', ['needs_you', 'needs_you', 'needs_you']],
+  [['payment'], 'failed', ['needs_you', 'failed', 'failed']],
+] as const)('counts Task questions from a shared Session (%j, %s)', async (taskIds, lifecycle, groups) => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const root = { id: 'job', title: 'Checkout', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true, savedLeadSessionId: 'worker' },
+    ...['payment', 'basket', 'delivery'].map(id => ({
+      ...root, id, parentId: 'job', state: 'started' as const, attemptBinding: { sessionId: 'worker' }, claimedAt: 2,
+    })),
+  ] };
+  let current: ReturnType<typeof useTriageJob>;
+  function Probe() {
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+    current = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return null;
+  }
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  const taskClaimFacts = { questionPending: true as const,
+    ...(taskIds === undefined ? {} : { questionTaskAddresses: taskIds.map(taskId => ({ taskId, ownerAccountId: 'owner' })) }) };
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-task-questions' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => surface({ ...renderContext, activity: { active: true } }),
+    surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => ({
+        sessionId, lifecycle, runtime: lifecycle === 'active' ? 'working' : 'idle', operational: 'action_required',
+        workStatus: { state: 'action_required', bucket: 'needs_you', tone: 'attention', attentionType: 'decision', word: 'Needs you' },
+        pendingPermissions: [], taskClaimFacts,
+      }),
+      watchSession: () => undefined,
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    expect(current!.model?.pieces.map(piece => piece.group)).toEqual(groups);
+  } finally { await act(async () => { await fixture.dispose(); }); }
 });

@@ -1,13 +1,18 @@
+import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 } from '@happier-dev/protocol/registries';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
+import { Pressable } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionAccessFixture, createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { WorkSectionPlacementProvider, WorkSectionSetupDisclosureProvider } from '@/components/sessions/work/WorkSection';
 import { BotTemplateSourceWorkflowNeeds, SessionTemplateSection } from './SessionTemplateSection';
-import { BotTemplateFinishSetup } from './BotTemplateFinishSetup';
+import { BotTemplateFinishSetup, type BotFinishSetupState } from './BotTemplateFinishSetup';
 import { setSessionCapabilitySelectionItemV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { MachineSetupObservationV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import { SessionMcpSelectionV1Schema } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
@@ -46,6 +51,10 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
+/** The open items as pressable rows, whichever place shows them. */
+const openRows = ({ open }: BotFinishSetupState) => open.map(item => item.kind === 'request' || item.kind === 'approval' || (item.kind === 'software' && item.status !== 'open') ? null
+    : <Pressable key={`${item.kind}:${item.key}`} testID={`open:${item.kind}:${item.key}`} onPress={item.open} />);
+
 describe('Template Info slot', () => {
     it.each([false, true])('opens an instantiated bundled copy in Info (update available: %s)', async update => {
         const home = await createPlainArtifactHomeFixture('https://bundled-template-info.test', { currentAccount: true });
@@ -65,6 +74,68 @@ describe('Template Info slot', () => {
             await screen.unmount();
         } finally { await home.dispose(); }
     });
+    it('reopens the open items for a blank Bot from the exact Session owner', async () => {
+        const home = await createPlainArtifactHomeFixture('https://blank-bot-setup.test', { currentAccount: true });
+        const before = storage.getState();
+        try {
+            const original = createSessionFixture({ id: 'plain-bot', serverId: home.home.id });
+            const bot = createSessionFixture({
+                ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' } }, active: true,
+                agentStateVersion: 1, pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 2,
+                agentState: { requests: {
+                    'choose-file': { tool: 'AskUserQuestion', kind: 'user_action', deferred: true, createdAt: 1, arguments: { questions: [{
+                        question: 'Which file should I use?', header: 'Source file', multiSelect: false,
+                        options: [{ label: 'project.md', description: '' }, { label: 'work.md', description: '' }],
+                    }] } },
+                    'approval': { tool: 'Bash', createdAt: 2, arguments: { command: 'git status' } },
+                } },
+            });
+            storage.getState().applySessions([bot]);
+            const observed: string[][] = [];
+            const view = (session: typeof bot, openedRequestId?: string, readOnly = false) => (
+                <AppPaneProvider>
+                    <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={home.home.id} readOnly={readOnly}>
+                        <BotTemplateFinishSetup session={session} serverId={home.home.id} renderSetup={({ open }) => {
+                            observed.push(open.flatMap(item => item.kind === 'request' ? [item.request.id] : []));
+                            const item = open.find(row => row.kind === 'request' && row.request.id === openedRequestId);
+                            return item?.kind === 'request' ? item.renderCard() : null;
+                        }} />
+                    </AppSessionTranscriptSourceProvider>
+                </AppPaneProvider>
+            );
+            const first = await renderScreen(view(bot, 'approval'));
+            expect(observed.at(-1)).toEqual(['approval', 'choose-file']);
+            expect(first.findByTestId('permission-prompt-card')).not.toBeNull();
+            await first.unmount();
+
+            // The permission settled in another view while the conversation was closed.
+            const changed = createSessionFixture({ ...bot, seq: 2, agentStateVersion: 2, pendingPermissionRequestCount: 0,
+                agentState: { requests: { 'choose-file': bot.agentState!.requests!['choose-file']! } } });
+            storage.getState().applySessions([changed]);
+            await import('@/components/tools/shell/views/ToolInlineBody');
+            const readOnly = await renderScreen(view(bot, 'choose-file', true));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            expect(observed.at(-1)).toEqual(['choose-file']);
+            await vi.waitFor(() => expect(readOnly.findByTestId('ask-user-question')).not.toBeNull());
+            expect(readOnly.findByTestId('ask-user-question.submit')).toBeNull();
+            await readOnly.unmount();
+
+            const reopened = await renderScreen(view(bot, 'choose-file'));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            await vi.waitFor(() => expect(reopened.getTextContent()).toContain('project.md'));
+            expect(reopened.findByTestId('ask-user-question.submit')).not.toBeNull();
+            await reopened.unmount();
+
+            storage.getState().applySessions([createSessionFixture({ ...changed, seq: 3, agentStateVersion: 3,
+                pendingUserActionRequestCount: 0, agentState: { requests: {} } })]);
+            const settled = await renderScreen(view(bot));
+            expect(observed.at(-1)).toEqual([]);
+            await settled.unmount();
+        } finally {
+            storage.setState(before);
+            await home.dispose();
+        }
+    });
     it('offers the Spec drafter automation setup even when the template needs no connections', async () => {
         const home = await createPlainArtifactHomeFixture('https://spec-drafter-setup.test', { currentAccount: true });
         try {
@@ -82,14 +153,11 @@ describe('Template Info slot', () => {
                     acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const openAutomations = vi.fn();
             const screen = await renderScreen(<BotTemplateFinishSetup session={session} serverId={home.home.id}
-                onOpenAutomations={openAutomations} />);
-            await vi.waitFor(() => expect(screen.findByTestId('bot-template-finish-setup')).not.toBeNull());
-            await screen.pressByTestIdAsync('bot-template-setup-automations');
+                onOpenAutomations={openAutomations} renderSetup={openRows} />);
+            const starter = `open:starterAutomation:${release.content.pausedWorkflows!.find(row => row.kind !== 'sourceBound')!.key}`;
+            await vi.waitFor(() => expect(screen.findByTestId(starter)).not.toBeNull());
+            await screen.pressByTestIdAsync(starter);
             expect(openAutomations).toHaveBeenCalledOnce();
-            await screen.pressByTestIdAsync('bot-template-setup-later');
-            expect(screen.findByTestId('bot-template-setup-automations')).toBeNull();
-            await screen.pressByTestIdAsync('bot-template-setup-show-optional');
-            expect(screen.findByTestId('bot-template-setup-automations')).not.toBeNull();
             await screen.unmount();
         } finally { await home.dispose(); }
     });
@@ -173,11 +241,11 @@ describe('Template Info slot', () => {
                     skillIds: {}, mcpServerIds: {}, follow: true } } } });
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
             const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-                <BotTemplateFinishSetup session={session} serverId={scope.serverId} />
+                <BotTemplateFinishSetup session={session} serverId={scope.serverId} renderSetup={openRows} />
             </InjectedAuthProvider>);
-            await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-setup-software:jq'),
+            await waitForHomeGovernance(() => expect(screen.findByTestId('open:software:jq'),
                 JSON.stringify({ text: screen.getTextContent(), paths: home.requests.map(request => request.path) })).not.toBeNull());
-            expect(screen.findByTestId('bot-template-setup-software:git')).toBeNull();
+            expect(screen.findByTestId('open:software:git')).toBeNull();
             expect(home.requests.filter(request => request.path === '/v1/actions/machines.setup.plan'))
                 .toHaveLength(via === 'plan' ? 1 : 0);
             await screen.unmount();
@@ -208,25 +276,17 @@ describe('Template Info slot', () => {
             const session = createSessionFixture({ ...original, metadata: { ...original.metadata!, bot: { kind: 'bot' },
                 work: { templateInstance: { v: 1, source: { kind: 'artifact', ...acceptedBase }, acceptedVersion: '1.0.0',
                     acceptedBase, installedRole: { id: 'template-role', revision: { headerVersion: 1, bodyVersion: 1 } }, installedPreset: { id: 'template-preset', revision: 1 }, skillIds: {}, mcpServerIds: boundByTemplate ? { tools: 'session-tools' } : {}, follow: false } } } });
-            const openConnections = vi.fn();
-            const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id}
-                onOpenConnections={openConnections} />;
+            const view = (value: typeof session) => <BotTemplateFinishSetup session={value} serverId={home.home.id} renderSetup={openRows} />;
             const screen = await renderScreen(view(session));
-            await vi.waitFor(() => expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull());
-            await screen.pressByTestIdAsync('bot-template-setup-later');
-            expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
-            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
-            await screen.pressByTestIdAsync('bot-template-setup-mcp:tools');
-            expect(openConnections).toHaveBeenCalledOnce();
-            await screen.pressByTestIdAsync('bot-template-setup-show-optional');
-            expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('open:account:github')).not.toBeNull());
+            expect(screen.findByTestId('open:mcp:tools')).not.toBeNull();
             const { readBuiltInLegacyConnectedAccountServiceKeyIngress } = await import('@happier-dev/protocol/connect/connected-service-bindings');
             const qualified = readBuiltInLegacyConnectedAccountServiceKeyIngress('github')!;
             const connected = { ...session, metadata: { ...session.metadata!, connectedServices: { v: 2 as const, bindingsByServiceId: {
                 [qualified]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
             } } } };
             await screen.update(view(connected));
-            expect(screen.findByTestId('bot-template-setup-account:github')).toBeNull();
+            expect(screen.findByTestId('open:account:github')).toBeNull();
             const { applyAcknowledgedMcpServerCatalog } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
             const { bindBotTemplateMcpDefinitionV1 } = await import('@happier-dev/protocol/mcp/servers/portableMcpDefinitionV1');
             const { emptyMcpServerCatalogV1 } = await import('@happier-dev/protocol/mcp/servers/serverCatalogV1');
@@ -239,18 +299,18 @@ describe('Template Info slot', () => {
             await act(async () => applyAcknowledgedMcpServerCatalog(catalogScope, { ...emptyMcpServerCatalogV1(), servers: [other] }, 1, true));
             const unrelated = setSessionCapabilitySelectionItemV1({}, 'mcp_server', other.id, 'on').mcp!;
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: unrelated } }));
-            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            expect(screen.findByTestId('open:mcp:tools')).not.toBeNull();
             if (!boundByTemplate) {
                 await act(async () => applyAcknowledgedMcpServerCatalog(catalogScope, { ...emptyMcpServerCatalogV1(), servers: [entry] }, 2, true));
             }
             const desired = setSessionCapabilitySelectionItemV1({}, 'mcp_server', 'session-tools', 'on').mcp!;
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired,
                 mcpSelectionRestartRequiredV1: { v: 1, appliedSelection: SessionMcpSelectionV1Schema.parse({}) } } }));
-            expect(screen.findByTestId('bot-template-setup-mcp:tools')).not.toBeNull();
+            expect(screen.findByTestId('open:mcp:tools')).not.toBeNull();
             await screen.update(view({ ...connected, metadata: { ...connected.metadata, mcpSelectionV1: desired } }));
-            await vi.waitFor(() => expect(screen.findByTestId('bot-template-finish-setup')).toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('open:mcp:tools')).toBeNull());
             await screen.update(view({ ...session, metadata: { ...session.metadata!, mcpSelectionV1: desired } }));
-            expect(screen.findByTestId('bot-template-setup-account:github')).not.toBeNull();
+            expect(screen.findByTestId('open:account:github')).not.toBeNull();
             await screen.unmount();
         } finally { await home.dispose(); }
     });
@@ -325,6 +385,27 @@ describe('Template Info slot', () => {
             expect(seed).toMatchObject({ definition: workflow.definition, lifetimeSession: { sessionId: subject.sessionId },
                 incompleteTriggers: { pending: [{ enabled: false, when: { kind: 'pluginEvent', value: null, eventRef } }], edits: {} } });
             expect(seed?.trigger).toBeUndefined();
+            await screen.unmount();
+        } finally { account.dispose(); await home.dispose(); }
+    });
+
+    it('opens the bundled PR reviewer with its pull request action filter', async () => {
+        const home = await createPlainArtifactHomeFixture('https://template-pr-reviewer.test', { currentAccount: true });
+        const account = await captureLazyActionAccountContext(home.home.id);
+        try {
+            const reviewer = listBundledBotTemplates().find(entry => entry.identity.name === 'PR reviewer')!;
+            const workflows = (reviewer.content.pausedWorkflows ?? []).filter(workflow => workflow.kind === 'sourceBound');
+            const subject = { kind: 'session' as const, serverId: home.home.id, sessionId: 'reviewer' };
+            const screen = await renderScreen(<BotTemplateSourceWorkflowNeeds subject={subject} workflows={workflows}
+                accountLifetime={account.accountLifetime} pullRequestLinks={undefined} />);
+            await screen.pressByTestIdAsync('bot-template-session-automation:pr-reviewer');
+            const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+            if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the editor draft route');
+            const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+            const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId), account.accountLifetime.scope);
+            expect(seed?.incompleteTriggers?.pending[0]?.eventSeed?.initialFilter).toEqual({
+                v: 1, all: [{ field: '/pullRequest/action', op: 'in', values: ['opened', 'reopened'] }],
+            });
             await screen.unmount();
         } finally { account.dispose(); await home.dispose(); }
     });
@@ -510,10 +591,17 @@ describe('Template Info slot', () => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
             const listing = '/v1/community-index/listings/garden-bot';
-            if (path !== new URL(sourceUrl).pathname && !path.startsWith(listing)) return null;
+            const checking = community && path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && init?.method === 'POST';
+            if (!checking && path !== new URL(sourceUrl).pathname && !path.startsWith(listing)) return null;
             reads.push(path);
-            if (failure === 'restricted') return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
             if (failure === 'unreachable') return new Response(null, { status: 503 });
+            if (checking) {
+                return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                    slug !== pointer.itemId ? undefined : failure === 'restricted'
+                        ? { slug, status: 'restricted', reason: restrictionReason }
+                        : { slug, status: 'live', kind: 'botTemplate', version: latestVersion });
+            }
+            if (failure === 'restricted') return Response.json({ status: 'restricted', reason: restrictionReason }, { status: 403 });
             const summary = { ...pointer, kind: 'botTemplate', title: 'Garden', version: latestVersion };
             const payload = { kind: 'botTemplate', version: latestVersion, artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1,
                 header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) };
@@ -549,7 +637,7 @@ describe('Template Info slot', () => {
             const unchanged = await renderScreen(recipient());
             await waitForHomeGovernance(() => expect(reads.length).toBeGreaterThan(0));
             await waitForHomeGovernance(() => expect(unchanged.findByTestId('bot-template-review-updates')).toBeNull());
-            if (community) expect(reads).toEqual(['/v1/community-index/listings/garden-bot']);
+            if (community) expect(reads).toEqual([COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1]);
             else expect(reads).toEqual(['/templates.json']);
             expect(availableVersion).toBeNull();
             expect(home.requests.some(request => request.path.startsWith('/v1/artifacts/'))).toBe(false);
@@ -560,7 +648,7 @@ describe('Template Info slot', () => {
             await refreshLegacyCatalog();
             const changed = await renderScreen(recipient());
             await waitForHomeGovernance(() => expect(availableVersion).toBe('2.0.0'));
-            if (community) expect(reads).toEqual(['/v1/community-index/listings/garden-bot', '/v1/community-index/listings/garden-bot/versions/10']);
+            if (community) expect(reads).toEqual([COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, '/v1/community-index/listings/garden-bot/versions/10']);
             else expect(reads).toEqual(['/templates.json']);
             await changed.unmount();
             const skipped = await renderScreen(recipient({ skippedVersion: '2.0.0' }));

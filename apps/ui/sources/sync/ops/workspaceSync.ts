@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, ActionOperationAcceptedResultSchema, createActionExecuteFailureError, type ActionApprovalRequestCreatedResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ReadWorkspaceSyncFileResultV1Schema, ReadWorkspaceSyncFileV1Schema, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictPageV1Schema, WorkspaceSyncRelationshipIdV1Schema, WorkspaceSyncLegacyStateInspectionV1Schema, WorkspaceSyncStatusV1Schema, WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictInspectRpcRequestV1Schema, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncConflictResolutionV1, type WorkspaceSyncConflictResolutionResultV1, type WorkspaceSyncConflictInspectRpcRequestV1, type WorkspaceSyncConflictInspectRpcResultV1, type ReadWorkspaceSyncFileResultV1, type ReadWorkspaceSyncFileV1, type WorkspaceSyncConflictPageV1, type WorkspaceSyncStatusV1, type WorkspaceSyncLegacyStateInspectionV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -365,7 +366,7 @@ export async function resolveWorkspaceSyncConflict(
         signal: input.signal,
     });
     if (!requested.ok) throw createActionExecuteFailureError(requested);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(requested.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(requested.result);
     if (!approval.success) {
         return WorkspaceSyncConflictResolutionResultV1Schema.parse(requested.result);
     }

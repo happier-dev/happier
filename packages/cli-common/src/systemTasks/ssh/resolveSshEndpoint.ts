@@ -1,21 +1,15 @@
 import { runOpenSshCommand } from '../../ssh/openSshRunner.js';
-import { buildSshTarget, parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
+import { normalizeOpenSshDestination } from '../../ssh/openSshTransport.js';
 
 import { sshCommandFailure } from './sshCommandFailure.js';
 
 export async function resolveSshEndpoint(params: Readonly<{
   ssh: Readonly<{ target: string; port?: number; sshConfigFile?: string }>;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ host: string; port?: number }>> {
-  const parsed = parseSshTarget(params.ssh.target);
-  const written = splitSshHostPort(parsed.host);
-  const host = written.host.replace(/^\[(.+)\]$/u, '$1');
+}>): Promise<Readonly<{ target: string; host: string; port?: number }>> {
+  const { target, host, port } = normalizeOpenSshDestination(params.ssh);
   if (!host) throw new Error('Missing required SSH host.');
-
-  const requestedPort = params.ssh.port ?? Number(written.port);
-  const port = Number.isFinite(requestedPort) && requestedPort > 0 ? Math.floor(requestedPort) : undefined;
   const configFile = params.ssh.sshConfigFile?.trim();
-  const target = buildSshTarget({ username: parsed.username, host });
   let result: Awaited<ReturnType<typeof runOpenSshCommand>>;
   try {
     result = await runOpenSshCommand({
@@ -42,5 +36,5 @@ export async function resolveSshEndpoint(params: Readonly<{
   }
   const configPort = Number(settings.get('port'));
   const endpointPort = port ?? (Number.isFinite(configPort) && configPort > 0 ? configPort : undefined);
-  return { host: settings.get('hostname') ?? host, port: endpointPort };
+  return { target, host: settings.get('hostname') ?? host, port: endpointPort };
 }

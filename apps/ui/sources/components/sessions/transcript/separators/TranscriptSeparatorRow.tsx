@@ -28,8 +28,13 @@ export function TranscriptSeparatorRow(props: Readonly<{
    */
   titleContent?: React.ReactNode;
   titleTestID?: string;
+  wrapTitle?: boolean;
   subtitle?: string | null;
   rightAccessory?: React.ReactNode;
+  /** A button of the row's own, beside the words and before the second rule. */
+  action?: React.ReactNode;
+  /** `none`: the words stand at the start and the action at the end, where a phone has no room for rules. */
+  rules?: 'default' | 'none';
   onPress?: () => void;
   chipTestID?: string;
   accessibilityLabel?: string;
@@ -55,7 +60,11 @@ export function TranscriptSeparatorRow(props: Readonly<{
       {props.iconName ? <Icon name={props.iconName} size={14} color={theme.colors.text.secondary} /> : null}
       <View style={styles.textStack}>
         {props.titleContent ?? (
-          <Text testID={props.titleTestID} style={[styles.title, { color: theme.colors.text.primary }]} numberOfLines={1}>
+          <Text
+            testID={props.titleTestID}
+            style={[styles.title, { color: theme.colors.text.primary }]}
+            numberOfLines={props.wrapTitle ? undefined : 1}
+          >
             {props.title}
           </Text>
         )}
@@ -78,8 +87,8 @@ export function TranscriptSeparatorRow(props: Readonly<{
         props.containerStyle ?? null,
       ]}
     >
-      <View style={[styles.row, rowWidthStyle]}>
-        <View style={lineStyle} />
+      <View style={[styles.row, props.rules === 'none' ? styles.rowWithoutRules : null, rowWidthStyle]}>
+        {props.rules === 'none' ? null : <View style={lineStyle} />}
         {props.onPress ? (
           <HappierPressable
             testID={props.chipTestID}
@@ -112,7 +121,8 @@ export function TranscriptSeparatorRow(props: Readonly<{
             {chipContent}
           </View>
         )}
-        <View style={lineStyle} />
+        {props.action}
+        {props.rules === 'none' ? null : <View style={lineStyle} />}
       </View>
     </View>
   );
@@ -147,6 +157,9 @@ const styles = StyleSheet.create((_theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
+  },
+  rowWithoutRules: {
+    justifyContent: 'space-between',
   },
   line: {
     flex: 1,

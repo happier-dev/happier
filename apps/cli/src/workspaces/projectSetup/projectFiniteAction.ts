@@ -533,6 +533,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         // Native approval replay carries the admitted Workflow on the Action context.
         const reportWorkflowRunId = args.context.executionRunWorkflowRunId ?? originRunId;
         const expectedReading = request.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 ? request.input.expectedReading : undefined;
+        const scriptInput = request.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 ? request.input.scriptInput : undefined;
+        const scriptEnvironment = scriptInput === undefined ? undefined : { HAPPIER_SCRIPT_INPUT: JSON.stringify(scriptInput) };
         const acceptsScriptReport = request.actionId === 'projects.script.run' && request.input.selection.kind === 'named'
             && ((!reportWorkflowRunId && !expectedReading) || request.input.report?.kind === 'reading');
         const selectedExecutionDeclaration = (definition: ProjectDefinitionInspectOutput['definition'] & Pick<ProjectDefinitionInspectOutput, 'effectiveDefinition'>) => {
@@ -552,7 +554,8 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                     ...(computeEnv ? { env: computeEnv } : {}) } : undefined),
                 ...(report ? { report } : {}),
                 execution: named?.execution ?? 'primary', toolchain: manifest?.toolchain ?? { kind: 'host' },
-                environmentVariables: manifest?.environmentVariables ?? [], configEnvironment: config.environment });
+                environmentVariables: manifest?.environmentVariables ?? [], configEnvironment: config.environment,
+                ...(scriptInput === undefined ? {} : { scriptInput }) });
         };
         const scriptChangedDetails = (reviewedEffect: unknown) => ({ kind: 'pendingApproval' as const,
             code: 'project_script_effect_changed' as const, reviewedEffect: projectNativeJsonValueForTransport(reviewedEffect),
@@ -644,7 +647,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             initialSourceSetup = placement.localAcceptedSetup;
             if (request.actionId !== 'projects.prepare') acceptedDeclaration = selectedExecutionDeclaration(placement.sourceDefinition);
             workerUnavailable = 'unavailable' in placement ? placement.unavailable : undefined;
-        } catch (error) { return failure(codeOf(error)); }
+        } catch (error) { return { ...failure(codeOf(error)), effectAttempted: false }; }
         if (request.actionId === 'projects.compute.exec') {
             if (!isValidProjectComputeExecutable(request.input.executable)
                 || request.input.argv.some(arg => arg.includes('\0'))) {
@@ -1078,9 +1081,10 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const reviewedEffect = projectNativeJsonValueForTransport({ v: 1, purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec', setupEffect: plan.reviewedEffectDigest,
                 command: reviewedCommand, ...(report ? { report } : {}) });
             const reviewedEffectDigest = digest(reviewedEffect);
-            // Setup has its own current-effect consent. Script/Exec freshness still covers the exact command and environment.
+            // Script input is per invocation. Bind it for execution without changing the saved command review.
             const executionEffectDigest = digest({ v: 1, purpose: request.actionId === 'projects.script.run' ? 'script' : 'exec',
-                command: reviewedCommand, environmentEffect: plan.executionEnvironmentEffectDigest, ...(report ? { report } : {}) });
+                command: reviewedCommand, environmentEffect: plan.executionEnvironmentEffectDigest, ...(report ? { report } : {}),
+                ...(scriptInput === undefined ? {} : { scriptInput }) });
             if (request.actionId === 'projects.script.run' && request.input.expectedEffectDigest !== undefined && request.input.expectedEffectDigest !== reviewedEffectDigest) {
                 return { kind: 'failed', result: failure('project_script_effect_changed', { kind: 'pendingApproval', code: 'project_script_effect_changed', reviewedEffectDigest, reviewedEffect }) };
             }
@@ -1357,12 +1361,13 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                         const scriptReport = !reportId ? undefined : memberCheckout ? memberReport
                             : createProjectScriptReportAccess(invocation.plan.workspace.rootPath, operationSignal);
                         if (reportId && !scriptReport) return finish(failure('project_workspace_unavailable'));
-                        const commandInput: ProjectSetupExecutionInput = reportPath ? {
+                        const commandInput: ProjectSetupExecutionInput = reportPath || scriptEnvironment ? {
                             ...input,
                             produceProcessEnvironment: async (environment, signal) => {
                                 const produced = input.produceProcessEnvironment
                                     ? await input.produceProcessEnvironment(environment, signal) : { environment, secretValues: [] };
-                                return { ...produced, environment: { ...produced.environment, [PROJECT_SCRIPT_REPORT_PATH_ENV]: reportPath } };
+                                return { ...produced, environment: { ...produced.environment, ...scriptEnvironment,
+                                    ...(reportPath ? { [PROJECT_SCRIPT_REPORT_PATH_ENV]: reportPath } : {}) } };
                             },
                         } : input;
                         const assertSynchronousCurrent = () => { if (operationSignal.aborted) throw coded('cancelled'); };

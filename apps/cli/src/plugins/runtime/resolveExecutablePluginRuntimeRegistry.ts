@@ -1,11 +1,12 @@
 import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { createPluginInvocationActionsService } from './invocation/services/actions';
 import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
@@ -29,9 +30,6 @@ import { createAccountMachineSourceDeclarationReader } from './invocation/action
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { createProductionPluginSettingsHostFactory } from './invocation/services/settingsHost';
 import { createPluginInvocationHostEventsService, createStablePluginEventsBroker, type DeclaredEventHandler, type DeclaredEventSubscriptionRegistration } from './invocation/services/events';
-import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
-import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
-import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
 import { bindMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
 import { prepareMemberReviewLaunch } from '@/daemon/agentRuntime/memberReviewPlacement';
 import type { ExecutionRunLaunchInput, ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
@@ -44,7 +42,7 @@ import { createCommittedContributedActionDefinitionLister, createCommittedContri
 import type { PluginReloadController } from './reload/controller';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
-import { resolveProjectNativeAdapter, type ProjectNativeAdapterResolutionV1 } from './lifecycle/contributions/targetProjectNativeAdapters';
+import type { ProjectNativeAdapterResolutionV1 } from './lifecycle/contributions/targetProjectNativeAdapters';
 import type { ProjectNativeAdapterRoleV1 } from '@happier-dev/protocol/plugins/contributions/projectNativeAdapters';
 import type { ResolvedPluginExecutable } from './invocation/services/exec';
 import { authorizePluginExecLaunchForHost } from './invocation/services/exec';
@@ -57,7 +55,6 @@ import type { PluginUiReadStoredImageResultV1 } from '@happier-dev/protocol/plug
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionPresentationMetadataView, resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
-import { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SharedManagedProviderGatewayBinding } from './invocation/services/managedServicesAdapter';
@@ -100,12 +97,9 @@ import {
 import { createMcpSignInConnectedAccountRegistration } from '@/mcp/oauth/mcpSignInRuntime';
 import { assembleAutomationRuntime } from './composition/automationAssembly';
 import { createCliHealthCheckSourceSnapshotReader, createCliSavedEnvironmentHealthCheckDefinitionsReader } from '@/session/actions/workflowTriggers';
-import { readSavedEnvironmentHealthResults } from '@happier-dev/plugins-machine-services/health-results';
 import { createSavedHealthChecksHost } from '@/deployments/healthChecks/savedHealthChecks';
-import { closeRemovedEnvironmentNoticesForHost } from '@/deployments/deploymentServiceHealthNotices';
-import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { publishSavedServiceHealthResult } from '@/deployments/healthChecks/publishServiceHealth';
 import { createPluginWebhookHeartbeatClient } from './webhooks/heartbeatClient';
 import { createPluginWebhookDaemonPost } from './webhooks/daemonHttp';
 import {
@@ -126,7 +120,7 @@ import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authori
 import {
     BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
 } from '../projection/registry/sources/generatedBundledPluginManifests';
-import { createMergedContributionRegistry, createResolvedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
+import { bindResolvedRegistryOccurrences, createMergedContributionRegistry, createResolvedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { resolveMergedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentAcpCatalogPreflight, projectManifestAgentContribution } from '../projection/registry/projectManifestAgentContribution';
 import { projectNativeAgentCliRuntimeDescriptor } from '../projection/registry/agentCliMetadata';
@@ -142,9 +136,6 @@ import {
     projectAgentSessionStartupCatalogEntry,
     projectAgentTerminalPromptSubmitVerificationCatalogEntry,
 } from '../projection/registry/agentCatalogEntryHooks';
-import {
-    dropTargetedContributionAdmissionDiagnostics,
-} from '../projection/registry/targetedContributions';
 import { createTargetedAdmissionLifecycle } from './composition/targetedAdmissionLifecycle';
 import type {
     ResolvedCatalogEntry,
@@ -167,13 +158,14 @@ import { TargetActionApprovalReplayPlacementV1Schema } from '@happier-dev/protoc
 import { resolveProviderManagedRuntimeDeclarationV1,
     resolveProviderManagedRuntimeFromContributionV1, createProviderManagedPurposeBindingsEqualityKeyV1, createProviderManagedRuntimeBindingEqualityKeyV1 } from '@happier-dev/protocol/providers/contributions';
 import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
-import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { createArtifactDesignBuildAudienceApprovalHttpProofV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { readDesignBuildMediaPreparation, type DesignBuildAudiencePreparation } from './invocation/designBuildAudience';
 import { createPluginNativeNotificationDelivery } from '@/notifications/activity/pluginNativeNotificationDelivery';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createDeploymentTelemetryHost } from '@/deployments/telemetry/collectorHost';
 import { createCollectorDatabaseFindingDemand, readCollectorDatabaseBindings } from '@/deployments/telemetry/readCollectorDatabaseBindings';
-import { readInstalledCollectorCaddy } from '@/deployments/telemetry/collectorDomainBridge';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { QualifiedConnectedAccountPurposeBindingsV1, ConnectedAccountRequestAuthUseV1, ProviderRuntimeBindingBasisV1, PluginContributionIdentityV1, PluginMachineExecutionOriginV1, PluginMachineMaterializationRefV1, TargetActionApprovalReplayPlacementV1, NormalizedPluginAccountCollectionContractV1, PluginCollectionCandidatePreparationBindingV1, PluginCollectionContractRefV1, PluginReleaseRefV1, PluginUiArtifactDigestV1, PluginResourceContextV1, PluginActionPresentUserGatePolicy } from '@happier-dev/protocol';
@@ -229,13 +221,13 @@ import type {
     ExternalSessionPluginAdmissionOwner,
 } from '@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner';
 import { createTargetVoiceSpeechRegistry } from './lifecycle/contributions/targetVoiceSpeech';
-import { createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
+import { COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE, createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
 import { createTargetComposerReferenceRegistry } from './lifecycle/contributions/targetComposerReferences';
 import { createTargetSecretSources, type SecretSourceCallOptionsV1 } from './lifecycle/contributions/targetSecretSources';
 import { assertVoiceSpeechHttpRecipient, assertVoiceSpeechPlaintextDestinationLocal } from './lifecycle/contributions/voiceSpeechHttpPolicy';
 import { projectTargetProviderRuntimes } from './lifecycle/contributions/targetProviders';
 import { buildTargetActionInvocationRegistry } from './invocation/buildTargetActionRegistry';
-import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
+import type { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createDeploymentDatabasesInvocationServicesForHost } from '@/deployments/targets/createDeploymentDatabasesInvocationServicesForHost';
 import { createDynamicResourceActionBinding } from './invocation/services/resourceActions';
 import { executeContributedAction, isGuestAgentPluginChild, type ClientContributedActionExecutor } from './invocation/actions/executeContributedAction';
@@ -262,9 +254,8 @@ import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happi
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { DatabaseAccessReadResultV1Schema } from '@happier-dev/plugin-sdk/database';
-import { createPluginSessionsInventory } from '@/session/services/pluginSessionsInventory';
+import { bindPluginSessionsSubagentObservation, createPluginSessionsInventory, readPluginSessionsSubagentObservation } from '@/session/services/pluginSessionsInventory';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
-import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
 import {
     createCurrentGlobalExternalSessionsAuthorBinding,
     createCurrentGlobalExternalSessionsAuthorService,
@@ -281,7 +272,7 @@ import {
 import { createUnavailablePluginServices } from './invocation/services/unavailable';
 import { projectOrdinaryPluginSessionLiveCapabilities } from './context/session/ordinaryPluginSessionLiveCapabilities';
 import {
-    createCliActionExecutorFromCredentials,
+    type createCliActionExecutorFromCredentials,
     type CliActionMachineAdmissionTransport,
 } from '@/session/actions/createCliActionExecutorFromCredentials';
 import {
@@ -294,10 +285,9 @@ import type {
 } from './invocation/services/settings';
 import { createStablePluginComposerContentOwner } from './invocation/services/composerContent';
 import { projectContributedActionExecuteResult, type InvokeContributedAction } from './invocation/services/actions';
-import { createRequesterActionsHostExecutor } from './invocation/services/requesterActions';
+import { createRegistryActions } from './invocation/services/registryActions';
 import type { StableTargetedContributionsOwner } from './invocation/services/targetedContributions';
 import { createManifestTargetedContributionsService, mergeTargetedContributionManifestDeclarations, resolveManifestTargetedContributions, type TargetedContributionManifestSnapshot } from '@happier-dev/cli-common/plugins/registration';
-import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { invokeAccountMachineSourceAction, resolveAccountMachineSourceActionMachine } from './invocation/actions/accountMachineActionTransport';
 import {
     createStablePluginDaemonDatabaseHost,
@@ -330,8 +320,7 @@ import type {
     QualifiedConnectedAccountEstablishedRuntimeOwner,
 } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import {
-    createRetainedRunnerPluginResources,
-    createStablePluginResourcesOwner,
+    type createStablePluginResourcesOwner,
     type ResolveSessionResourceAccess,
     type ResourceGeneration,
     type ResourceSessionAccessWitness,
@@ -343,7 +332,6 @@ import {
     type PluginUiResourceWatchPollResult,
 } from './invocation/services/uiResourceWatch';
 import {
-    resolveStablePluginStructuredMessageConsumer,
     type StablePluginStructuredMessageResolution,
 } from './invocation/services/structuredMessageConsumer';
 
@@ -353,7 +341,6 @@ import {
     type DeclaredTransportConnector,
     type StablePluginMcpFinalPolicyEffect,
 } from './invocation/services/mcp';
-import { createStableDeclaredMcpTransportConnector } from './invocation/services/mcpDeclaredTransport';
 import { createPluginInvocationPresentation } from './invocation/services/interactions';
 import {
     createPluginInvocationLifetime,
@@ -365,6 +352,7 @@ import {
     type JsonValue,
     type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
+import { createChannelIngressSessions } from './channelIngressSessions';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { type PluginEvents } from '@happier-dev/plugin-sdk/events';
 import { type McpDiscoveredEndpoint as PluginMcpDiscoveredEndpoint, type McpDiscoveryRequest as PluginMcpDiscoveryRequest, type McpDiscoveryResult as PluginMcpDiscoveryResult, type McpServerRef as PluginMcpServerRef } from '@happier-dev/plugin-sdk/mcp';
@@ -405,8 +393,6 @@ import type {
 import type { StablePluginManagedDependenciesHost } from './invocation/services/managedDependencies';
 import { composeProviderBindingProcessAccess } from './providerBindings/invocationAccess';
 import {
-    loadAttestedRunnerAgentRuntimeLeaf,
-    verifyRunnerAgentBindingAgainstGeneration,
     type RetainedRunnerAgentServiceBinding,
 } from './runner/loadRetainedAgentRuntimeLeaf';
 import { isRunnerPinnedDevelopmentAgentSource } from './retainedPluginSourceAttestation';
@@ -452,12 +438,6 @@ import { createPluginAgentCliReadinessService } from './context/agents';
 import {
     createPluginExecSystemToolResolver,
 } from './exec/system/tools/resolveGrant';
-import {
-    createAgentCliHostResolutionEnvironment,
-    createDeclaredAgentCliSystemToolService,
-    prepareDeclaredAgentCliSystemToolService,
-    readMemberAgentCliLaunchContext,
-} from './exec/system/tools/agentCliBinding';
 import { readInvocationMemberAgentCliLaunch } from './exec/system/tools/memberAgentCliLaunch';
 import type {
     BoundAgentCliLaunchSpec,
@@ -543,7 +523,6 @@ import {
     createPluginHostedMcpServerHandle,
     createPluginHostedMcpServerRegistry,
 } from '@/mcp/createPluginHostedMcpServerHandle';
-import { startPluginHostedMcpLoopbackServer } from '@/mcp/hosted/startPluginHostedMcpLoopbackServer';
 import type { PluginHostedMcpServerSpec } from '@/mcp/hosted/runtimeTypes';
 import type {
     McpSessionResolutionInput,
@@ -590,6 +569,8 @@ function resolveManagedDependencyHostPlatform(): 'darwin' | 'linux' | 'win32' {
 }
 
 // The literal canonical id always parses; the database plugin owns this read-only Action.
+const DESIGN_BUILD_REVIEW_READER_DISPLAY_COUNT = 20;
+
 const DATABASE_ACCESS_READ_REF = parseQualifiedPluginActionId(DATABASE_ACCESS_READ_ACTION_ID_V1)!;
 export async function resolveExecutablePluginRuntimeRegistry(
     params?: Readonly<{
@@ -645,6 +626,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** The daemon's server-verified Account id, owned by its Machine connection. */
         resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
         pluginIds?: readonly string[];
+        /** A typed Session acquires executable contributions as its admitted readers request them. */
+        activationMode?: 'foreground';
         generationAuthority?: PluginRuntimeGenerationAuthority;
         retainedManagedGenerations?: PluginRuntimeGenerationAuthority['generations'];
         resolveDevelopmentSourceAuthority?: Parameters<
@@ -840,9 +823,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ]);
     const packagedRuntimeRoot = resolveAuthoritativePackagedRuntimeCustody();
     const mcpEventMachineId = params?.connectMcpEventServer && !params.accountExecution ? params.resolveCurrentMachineId?.() : null;
-    const mcpEventSources = mcpEventMachineId ? readDeclaringMachineMcpEventSources(getActiveAccountSettingsSnapshot(), mcpEventMachineId) : [];
+    const mcpEventSettings = mcpEventMachineId ? getActiveAccountSettingsSnapshot() : null;
+    const eventDeclarations = mcpEventMachineId ? await import('@/mcp/events/declaredMachineMcpEvents') : null;
+    const mcpEventSources = mcpEventMachineId && eventDeclarations
+        ? eventDeclarations.readDeclaringMachineMcpEventSources(mcpEventSettings, mcpEventMachineId) : [];
     const cliRoot = mcpEventSources.length > 0 ? packagedRuntimeRoot?.root ?? dirname(resolveCliRuntimeAssetPath('package.json')) : null;
-    const machineMcpEvents = cliRoot ? declareMachineMcpEvents({
+    const machineMcpEvents = cliRoot && eventDeclarations ? eventDeclarations.declareMachineMcpEvents({
         sources: mcpEventSources, cliRoot, version: configuration.currentCliVersion,
         readHistoryGapTransport: (...args) => automationAssembly.readMcpHistoryGapTransport(...args),
         acknowledgeHistoryGap: (...args) => automationAssembly.acknowledgeMcpHistoryGap(...args),
@@ -1023,14 +1009,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         registryMaterializationIdsByPluginId: contributes.materializationIdsByPluginId ?? {},
         observedAt: Date.now(),
     });
-    contributes = createResolvedContributionRegistry({
-        ...contributes,
-        // The first normalization can precede durable generation selection and
-        // immutable generation selection. Re-run every targeted admission fact
-        // only from this one committed manifest snapshot.
-        pluginDiagnosticsByPluginId: dropTargetedContributionAdmissionDiagnostics(
-            contributes.pluginDiagnosticsByPluginId,
-        ),
+    contributes = bindResolvedRegistryOccurrences(contributes, {
         immutableGenerationIdsByPluginId: Object.freeze(Object.fromEntries(
             committedImmutableGenerationIdsByPluginId,
         )),
@@ -1137,6 +1116,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ]),
         ),
         happyHomeDir: params?.happyHomeDir,
+        initialActivation: params?.activationMode,
         resolveActivationSource(target) {
             const source = resolveDaemonActivationSource(target);
             // Admission must establish custody before activate() can publish
@@ -1531,7 +1511,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         })];
     });
     resourcesOwner = resourceGenerations.size > 0 || dynamicResourceProducers.length > 0
-        ? await createStablePluginResourcesOwner({
+        ? await (await import('./invocation/services/resources')).createStablePluginResourcesOwner({
             registry: {
                 resources: committedResourceContributes.flatMap((resource) => {
                     if (resource.pluginId === undefined) return [];
@@ -2662,11 +2642,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         );
         const previous = currentGlobalExternalSessions;
         try {
+            const { createAgentExternalSessionsExecutionSurface } = await import('@/agent/runtime/registry/agentExternalSessionsExecutionSurface');
             const next = await createCurrentGlobalExternalSessionsAuthorService({
                 agents,
-                readConfiguredSettings: signal => readConfiguredExternalSessionSettings({
-                    agents, registry: runtimeRegistry, signal, readAmbientReleasedSettings: readAmbientReleasedAgentSettings,
-                }),
+                async readConfiguredSettings(signal) {
+                    const { readConfiguredExternalSessionSettings } = await import('@/session/external/configuredSourceSettings');
+                    return readConfiguredExternalSessionSettings({
+                        agents, registry: runtimeRegistry, signal, readAmbientReleasedSettings: readAmbientReleasedAgentSettings,
+                    });
+                },
                 // activeAgents already holds current activated runtime leases;
                 // project their executable facts without re-entering publication.
                 resolveCatalogEntry: async (agentId) => projectActivatedAgentContributions(
@@ -2902,18 +2886,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const delegate = systemToolServicesByPluginId.get(pluginId);
         if (!delegate) return undefined;
         return Object.freeze({
-            resolve(request: Parameters<typeof delegate.resolve>[0]) {
+            async resolve(request: Parameters<typeof delegate.resolve>[0]) {
                 const agent = authoritativeContributes.agents.find(candidate =>
                     candidate.pluginId === pluginId && candidate.catalogEntry?.agentCliSystemTool?.toolId === request.toolId);
                 if (!agent) return delegate.resolve(request);
+                const definitions = projectPluginSystemToolContributions(
+                    systemToolDefinitionsByPluginId.get(pluginId) ?? Object.freeze([]),
+                );
+                const { createAgentCliHostResolutionEnvironment, createDeclaredAgentCliSystemToolService } =
+                    await import('./exec/system/tools/agentCliBinding');
                 return createDeclaredAgentCliSystemToolService({
                     agentId: agent.id,
                     localAgentId: agent.identity?.localId ?? agent.id,
                     binding: agent.catalogEntry?.agentCliSystemTool,
                     runtimeSpec: agent.runtimeSpec,
-                    definitions: projectPluginSystemToolContributions(
-                        systemToolDefinitionsByPluginId.get(pluginId) ?? Object.freeze([]),
-                    ),
+                    definitions,
                     processEnv: createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir }),
                     delegate,
                 }).resolve(request);
@@ -3608,9 +3595,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             redactResultText: value => invocationServiceOwners.redactDiagnosticText(diagnosticScope, value, 'result'),
         };
     }
-    declaredMcpTransportConnector = createStableDeclaredMcpTransportConnector({
-        resolveExecutable: executableResolver,
-    });
+    declaredMcpTransportConnector = async input => {
+        const { createStableDeclaredMcpTransportConnector } = await import('./invocation/services/mcpDeclaredTransport');
+        return createStableDeclaredMcpTransportConnector({ resolveExecutable: executableResolver })(input);
+    };
     // Initial adoption precedes the health consumers; later adoptions reconcile
     // synchronously after the canonical source snapshot has been replaced.
     let reconcileAdoptedHealthChecks: (() => void) | undefined;
@@ -3817,7 +3805,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     status: 'unavailable' as const, code: 'plugin_action_generation_retired', message: 'The Account caller is retired',
                     actionHandlerInvocation: 'notStarted' as const };
                 const context = request.approvalContext;
-                if (context?.admittedReadOnlyContributedAction) {
+                // This Machine holds no Account key of another person, so their admitted work can't open
+                // a call from this Machine to itself. Their signed root is already here.
+                const withheldRequesterWork = machineId === params.accountExecution.hostMachineId
+                    && params.accountExecution.savedSecretOperationContext?.accountMaterialWithheld
+                    && context?.externalActionExecutionAuthorization !== undefined
+                    && !context.externalActionExecutionAuthorization.binding.sessionActionOrigin
+                    && !request.readObservation && !request.admittedTargetedOperation;
+                if (context && (context.admittedReadOnlyContributedAction || withheldRequesterWork)) {
                     const actionId = formatQualifiedPluginActionId(request.action);
                     if (machineId !== params.accountExecution.hostMachineId) return {
                         status: 'unavailable', code: 'credential_scope_denied', message: 'credential_scope_denied',
@@ -3830,10 +3825,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     // The signed root already reached this daemon. Spend that admission in its committed
                     // registry, without creating an unrelated RPC invocation under the installed bearer.
                     const invoke = createCommittedContributedActionInvoker({ inheritedInvocation: {
-                        caller: request.caller, operationRequestId: request.requestId, requiredReadOnly: true,
+                        caller: request.caller, operationRequestId: request.requestId,
+                        ...(context.admittedReadOnlyContributedAction || request.requiredReadOnly ? { requiredReadOnly: true as const } : {}),
+                        // The person's press keeps its own policy for this step, as it does over Machine RPC.
+                        ...(withheldRequesterWork ? { admittedPluginActionSurface: 'plugin' as const,
+                            ...(request.presentUserIntent ? { presentUserIntent: request.presentUserIntent } : {}) } : {}),
                     } });
+                    // The step has reached the Machine it named; its own steps choose theirs.
+                    const { contributedActionMachineTarget: _reached, ...reachedContext } = context;
                     return projectContributedActionExecuteResult(await invoke({
-                        action: request.action, input: request.input, context, signal: request.signal,
+                        action: request.action, input: request.input, signal: request.signal,
+                        context: { ...reachedContext, ...(request.expectedContributorOccurrenceId === undefined ? {}
+                            : { expectedContributedActionOccurrenceId: request.expectedContributorOccurrenceId }) },
                         requiredDangerLevel: request.requiredDangerLevel,
                     }));
                 }
@@ -3923,9 +3926,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (definition && requester?.prepareSettings && !(accountTarget && definition.readOnly === true && requester.settingsWithheld)) {
             await requester.prepareSettings(request.signal);
         }
-        const accountServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
-        const accountAttempt = !params?.accountExecution && accountTarget && accountCredentials
-            && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting
+        const openAccountRuntime = !params?.accountExecution && accountTarget && accountCredentials
+            && !request.captureExecutionOrigin && !request.expectedExecutionOrigin && !request.expectedExecutionRouting;
+        const requestedServerId = request.approvalContext?.serverId ?? sessionCredentialsServerId;
+        // Session targets carry the portable Home identity. Daemon services are bound to its local profile.
+        const accountServerId = openAccountRuntime && requestedServerId !== sessionCredentialsServerId
+            && (requestedServerId === sessionCredentialsHomeServerIdentityId
+                || await isServerProfileHomeIdentity(sessionCredentialsServerId, requestedServerId))
+            ? sessionCredentialsServerId : requestedServerId;
+        const accountAttempt = openAccountRuntime
             ? await (await import('@/session/actions/executeAccountPluginAction')).executeAccountPluginAction({
                 host: {
                     credentials: accountCredentials,
@@ -4000,7 +4009,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const attempt = await executeContributedAction({
             runtimeRegistry,
             ...(intentCredentials ? {
-                requestCurrentIntent: createCredentialedTargetActionCurrentIntent(intentCredentials),
+                requestCurrentIntent: (await import('@/session/actions/approvals/credentialedTargetActionCurrentIntent'))
+                    .createCredentialedTargetActionCurrentIntent(intentCredentials),
             } : {}),
             ...(request.approvalContext ? { approvalContext: request.approvalContext } : {}),
             ...(request.presentUserIntent ? { presentUserIntent: request.presentUserIntent } : {}),
@@ -4176,10 +4186,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(params?.accountExecution ? { composerAttachmentPreparationTarget: 'session' as const } : {}),
         } satisfies Parameters<typeof createCliActionExecutorFromCredentials>[0]
         : null;
-    const pluginActionExecutor = pluginActionExecutorOptions
-        ? createCliActionExecutorFromCredentials(pluginActionExecutorOptions) : null;
-    const pluginActionsHostExecutor = pluginActionExecutor
-        ? createRequesterActionsHostExecutor(pluginActionExecutorOptions!, pluginActionExecutor) : null;
+    const pluginActionExecutor = pluginActionExecutorOptions ? createRegistryActions(pluginActionExecutorOptions) : null;
+    const pluginActionsHostExecutor = !pluginActionExecutor ? null : params?.activationMode === 'foreground'
+        ? pluginActionExecutor.host
+        : (await pluginActionExecutor.load()).host;
     const resolveCurrentComposerExecutionTarget = () => {
         let machineId: string | null | undefined;
         try {
@@ -4260,7 +4270,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return runWithServerHttpBaseUrl(collectorServerHttpBaseUrl, () =>
                     createCredentialedAccountArtifactStore(collectorCredentials).readArtifactContents(artifactIds, { signal }));
             },
-            readInstalledCollectorCaddy,
+            async readInstalledCollectorCaddy(signal) {
+                const { readInstalledCollectorCaddy } = await import('@/deployments/telemetry/collectorDomainBridge');
+                return readInstalledCollectorCaddy(signal);
+            },
             ...(params?.ensureEnvironmentServices ? { restoreLocalDeploymentRelays: () => params.ensureEnvironmentServices!() } : {}),
             ...(collectorConnection && { databaseBindings: {
                 async read(environmentId, signal) {
@@ -4337,6 +4350,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         return caller && occurrenceId ? { caller, occurrenceId } : null;
     };
     const installedHostEventAccount = readDaemonManagedServiceRequester();
+    async function readLocalObservationAccount() {
+        const credentials = await readSessionCredentials();
+        if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
+            || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
+        return { credentials, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
+    }
+
     invocationServiceOwners = createProductionPluginInvocationServiceOwners({
         ...(installedHostEventAccount ? { installedHostEventAccount } : {}),
         connectedAccountDiagnosticLocation: {
@@ -4375,11 +4395,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     serverHttpBaseUrl: notificationServerHttpBaseUrl, signal });
                 const definitions = await readDefinitions(request);
                 if (definitions.length !== request.triggerIds.length) throw new PluginError({ code: 'source_changed', retryable: true });
+                const { readSavedEnvironmentHealthResults } = await import('@happier-dev/plugins-machine-services/health-results');
                 return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions, readLastCheckedAt }, signal);
             },
             async onDomainRemoved(request) {
                 const credentials = await readHealthCheckCredentialsFor(request.requester);
                 if (!credentials || readAccountIdFromToken(credentials.token) !== request.accountId) return false;
+                const { closeRemovedEnvironmentNoticesForHost } = await import('@/deployments/deploymentServiceHealthNotices');
                 return closeRemovedEnvironmentNoticesForHost({ credentials, serverId: request.serverId,
                     serverHttpBaseUrl: request.requester?.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl },
                 request.environmentId, request.signal, request.domainId);
@@ -4414,7 +4436,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             readHeartbeatReceipt: heartbeatClient.read,
             manageHeartbeat: heartbeatClient.manage,
             onDomainResult: value => currentDomainEdgeObservation.publish(value),
-            onServiceResult: value => publishSavedServiceHealthResult(projectManagedServicesOwner, value),
+            async onServiceResult(value) {
+                const { publishSavedServiceHealthResult } = await import('@/deployments/healthChecks/publishServiceHealth');
+                await publishSavedServiceHealthResult(projectManagedServicesOwner, value);
+            },
             openDomainArtifacts: async (artifactIds, signal, requester) => {
                 if (artifactIds.length === 0) return [];
                 const current = await readHealthCheckCredentialsFor(requester);
@@ -4447,12 +4472,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ...(accountCredentialAuthority ? { accountCredentialAuthority } : {}),
         ...(pluginActionsHostExecutor ? { actionExecutor: {
             ...pluginActionsHostExecutor,
-            async readLocalObservationAccount() {
-                const credentials = await readSessionCredentials();
-                if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
-                    || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
-                return { credentials, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
-            },
+            readLocalObservationAccount,
         } } : {}),
         resolveCurrentPluginMaterializationRef,
         ...(params?.resolveCurrentMachineExecutionOriginContext ? { resolveCurrentPluginExecutionOrigin } : {}),
@@ -4505,7 +4525,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         ? async () => await requester.isCurrent(seed.signal) ? requester.credentials : null
                         : tokenReads ? tokenReads.readCredentials!
                         : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
-                    return createPluginSessionsInventory({
+                    const createInventory = (ingress?: Readonly<{ sessionId: string; authority: ActionExecutorContext;
+                        actionExecutor: NonNullable<typeof pluginActionsHostExecutor> }>) =>
+                        createPluginSessionsInventory({
                         materializeAttachment: async (input) => {
                             // The local transfer carries no requester; only this runtime's own
                             // Account may stage files into a Session workspace through it.
@@ -4524,14 +4546,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         executeMessageAction: async ({ sessionId, request, signal }) => (
                             await executePluginSessionMessageAction({
                                 execute: async (actionId, input, context) => (
-                                    await pluginActionsHostExecutor!.execute(actionId, input, context)
+                                    await (ingress?.actionExecutor ?? pluginActionsHostExecutor!).execute(actionId, input, context)
                                 ),
                                 pluginId: seed.plugin.id,
                                 contributionLocalId: seed.contribution.id,
                                 occurrenceId,
                                 sourceCustody,
-                                admittedAuthority: ambientAuthority,
-                                ...(seed.initiatingActionCaller ? { initiatingActionCaller: seed.initiatingActionCaller } : {}),
+                                admittedAuthority: ingress?.authority ?? ambientAuthority,
+                                ...(!ingress && seed.initiatingActionCaller ? { initiatingActionCaller: seed.initiatingActionCaller } : {}),
                                 ...(seed.resolveCurrentPluginMaterializationRef
                                     ? {
                                         resolveCallerMaterialization:
@@ -4543,15 +4565,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                 signal,
                             })
                         ),
-                        credentials: requesterCredentials ?? sessionCredentials,
+                        credentials: ingress ? sessionCredentials : requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
-                        readCredentials: readInventoryCredentials,
-                        ...(tokenReads ? { fetchById: tokenReads.fetchById, fetchPage: tokenReads.fetchPage, fetchByIds: tokenReads.fetchByIds,
+                        readCredentials: ingress ? async () => sessionCredentials : readInventoryCredentials,
+                        ...(!ingress && tokenReads ? { fetchById: tokenReads.fetchById, fetchPage: tokenReads.fetchPage, fetchByIds: tokenReads.fetchByIds,
                             readAccountEncryptionCurrentness: tokenReads.readAccountEncryptionCurrentness } : {}),
-                        serverUrl: requester?.serverHttpBaseUrl ?? tokenReads?.serverUrl ?? notificationServerUrl,
+                        serverUrl: ingress ? notificationServerUrl : requester?.serverHttpBaseUrl ?? tokenReads?.serverUrl ?? notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
-                        currentSessionId: seed.session?.id ?? null,
-                        sessionScopes: binding.sessionScopes ?? Object.freeze([]),
+                        currentSessionId: ingress ? null : seed.session?.id ?? null,
+                        sessionScopes: ingress ? [{ sessionIds: [ingress.sessionId], access: ['read', 'write'] }] : binding.sessionScopes ?? Object.freeze([]),
+                        ...(ingress ? { channelIngressSessionId: ingress.sessionId } : {}),
                         isCurrent: seed.isOccurrenceCurrent,
                         external: bindCurrentGlobalExternalSessionsForPublicCaller({
                             pluginId: seed.plugin.id,
@@ -4591,6 +4614,57 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             })(sessionId)
                         ),
                     });
+                    const inventory = createInventory();
+                    if (!binding.channelIngressSessions || !pluginActionsHostExecutor || !pluginActionExecutorOptions) return inventory;
+                    const forChannelIngress: NonNullable<PluginServices['sessions']['forChannelIngress']> = async (row, sessionId) => {
+                        const installed = readDaemonManagedServiceRequester();
+                        const homeUrl = params?.accountExecution?.serverUrl ?? resolveActiveHomeHttpBaseUrl();
+                        const attributedAccount = seed.admittedRequesterAccountId
+                            ?? readAdmittedActionRequesterAccountId(ambientAuthority);
+                        if (!installed || (attributedAccount && attributedAccount !== installed.accountId)
+                            || (requester && readAccountIdFromToken(requester.credentials.token) !== installed.accountId)
+                            || !accountStorageHost.isOwnChannelIngressCollectionRow(row, installed.accountId, homeUrl, sessionId)) {
+                            throw new PluginError({ code: 'permission_denied', message: 'This Channel does not belong to the installed Account' });
+                        }
+                        // A provider message names an outside author. Only local Account
+                        // custody is carried to the existing background Action owner.
+                        const authority: ActionExecutorContext = {
+                            requesterWorkAttributionV1: installed,
+                            defaultSessionMachineId: installed.machineId,
+                            serverIdentityId: installed.serverId,
+                            signal: seed.signal,
+                        };
+                        // The registry can outlive a reconnect to the same Home over a new carrier.
+                        // Reuse the native executor's exact-Home port for the endpoint proved by the read.
+                        const actionExecutor = homeUrl === pluginActionExecutorOptions.serverApiUrl
+                            ? pluginActionsHostExecutor
+                            : createRegistryActions({ ...pluginActionExecutorOptions, serverApiUrl: homeUrl }).host;
+                        const { execute } = createPluginInvocationActionsService({
+                            actionExecutor,
+                            invokeContributedAction,
+                            seed: {
+                                plugin: seed.plugin, contribution: seed.contribution, occurrenceId, sourceCustody,
+                                correlationId: seed.correlationId, surface: 'background', signal: seed.signal,
+                                isOccurrenceCurrent: seed.isOccurrenceCurrent,
+                                approvalContext: authority, admittedRequesterAccountId: installed.accountId,
+                                ...(seed.resolveCurrentPluginMaterializationRef ? {
+                                    resolveCurrentPluginMaterializationRef: seed.resolveCurrentPluginMaterializationRef,
+                                } : {}),
+                            },
+                        });
+                        const sessions = createChannelIngressSessions({
+                            homeUrl,
+                            boundSessionId: sessionId,
+                            createExactInventory: id => createInventory({ sessionId: id, authority, actionExecutor }),
+                            runAtHome: runWithServerHttpBaseUrl,
+                            executeAction: execute,
+                        });
+                        return sessions;
+                    };
+                    const scopedInventory = Object.freeze({ ...inventory, forChannelIngress });
+                    const subagentObservation = readPluginSessionsSubagentObservation(inventory);
+                    return subagentObservation
+                        ? bindPluginSessionsSubagentObservation(scopedInventory, subagentObservation) : scopedInventory;
                 },
             },
         } : {}),
@@ -5438,7 +5512,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return null;
         }
     };
-    function readDeploymentTargetRoleAdmissionHost(context: import('@happier-dev/protocol').ActionExecutorContext) {
+    async function readDeploymentTargetRoleAdmissionHost(context: import('@happier-dev/protocol').ActionExecutorContext) {
         const machineId = params?.resolveCurrentMachineId?.() ?? params?.accountExecution?.machineId ?? null;
         // Custody and execution realm are separate: a daemon runtime may
         // use its explicitly captured Account without becoming an Account runtime.
@@ -5451,6 +5525,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
             isCurrent: async () => configuration.activeServerId === sessionCredentialsServerId,
         } : undefined);
+        const { createDeploymentTargetRoleAdmissionHost } = await import('@/deployments/targets/createDeploymentTargetRoleAdmissionHost');
         return createDeploymentTargetRoleAdmissionHost(context, {
             resolveRequesterIdentity: async actionContext => {
                 const physical = params?.readDaemonRequesterWorkAttribution?.();
@@ -5513,7 +5588,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 if (!context) return undefined;
                 const requesterAccountId = context.machineAdmission?.actorAccountId ?? authorization?.binding.accountId ?? context.runtimeAccountId;
                 if (authorization && requesterAccountId !== authorization.binding.accountId) return undefined;
-                const carried = readRequesterAccountActionTransportContext(authorization);
+                // The credential carrier cannot open encrypted Project rows when the person retained their key.
+                // The signed request has the exact rows their device opened, under the same admitted Account.
+                const carried = authorization?.requesterAccountProjection?.projectRequestRows
+                    ? undefined : readRequesterAccountActionTransportContext(authorization);
                 const bootstrap = context.requesterSessionBootstrap;
                 const held = carried ?? (authorization ? undefined : bootstrap ?? seed.requesterAccount);
                 if (held) {
@@ -5815,9 +5893,74 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return read.success && (read.data.setBy === 'machine' || read.data.setBy === 'connectionOwner')
                 ? read.data : undefined;
         };
+    type DesignBuilds = ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['bindDesignBuilds']>;
+    const bindDesignBuildArtifactStore = async (
+        context: ActionExecutorContext,
+        invocation: Pick<PluginInvocationContext, 'session' | 'services' | 'signal'>,
+        hostScope?: Pick<PluginInvocationServicesSeed, 'audienceApproval' | 'audienceApprovalAuthorization' | 'readAdmittedBuildImage'>,
+    ) => {
+        const unavailable = () => new PluginError({ code: 'artifact_content_unavailable', message: 'Design Account access is unavailable.' });
+        const authority = params?.accountExecution;
+        const { authorization, carried, bootstrap } = readPluginInvocationRequester(context);
+        const requester = carried ?? bootstrap?.savedSecretOperationContext;
+        const serverId = context.serverId ?? authority?.serverIdentityId ?? sessionCredentialsServerId;
+        const credentials = requester?.credentials ?? (authorization ? null : await readSessionCredentials());
+        const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+        if (!credentials || !accountId || !serverId
+            || (authorization && authorization.binding.accountId !== accountId)
+            || (requester ? !await requester.isCurrent(invocation.signal) : !await canUseLocalRuntimeAccount(context, accountId, serverId))) {
+            throw unavailable();
+        }
+        const homeId = authorization?.binding.serverIdentityId ?? authority?.serverIdentityId
+            ?? sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
+        const serverUrl = requester?.serverHttpBaseUrl ?? authority?.serverUrl ?? resolveServerHttpBaseUrl();
+        const readImage = invocation.services.sessions.current?.media.readImageBytes;
+        const { audienceApproval, audienceApprovalAuthorization, readAdmittedBuildImage } = hostScope ?? {};
+        if (audienceApproval && (!audienceApprovalAuthorization || audienceApproval.requesterAccountId !== accountId
+            || audienceApprovalAuthorization.binding.accountId !== accountId
+            || !areServerProfileIdentifiersEquivalent(homeId, audienceApprovalAuthorization.binding.serverIdentityId))) {
+            throw unavailable();
+        }
+        const authorizationHeaders = (
+            selected: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>,
+            reviewedChild?: ReturnType<typeof createArtifactDesignBuildAudienceApprovalHttpProofV1>,
+        ): ArtifactRequestAuthorizationHeaders => async request => {
+            const headers = await selected.requesterHttpProjection?.createRequestHeaders({
+                ...request, effectActionId: selected.binding.actionId, signal: invocation.signal,
+                ...(reviewedChild ? { reviewedChild } : {}),
+            });
+            if (!headers) throw unavailable();
+            return headers;
+        };
+        const service = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId ?? serverId }).bindDesignBuilds({
+            signal: invocation.signal,
+            ...artifactWriteAttributionFromActionContextV1({ ...context, runtimeAccountId: accountId }),
+            sessionId: invocation.session?.id,
+            ...(authorization ? { mutationAuthorizationHeaders: authorizationHeaders(authorization) } : {}),
+            ...(audienceApproval && audienceApprovalAuthorization ? { audienceApproval: {
+                scope: audienceApproval,
+                authorizationHeaders: authorizationHeaders(audienceApprovalAuthorization,
+                    createArtifactDesignBuildAudienceApprovalHttpProofV1(audienceApproval)),
+            } } : {}),
+            async verifyHome(requested) {
+                if (!areServerProfileIdentifiersEquivalent(homeId, requested)
+                    && !areServerProfileIdentifiersEquivalent(serverId, requested)) {
+                    throw new PluginError({ code: 'artifact_content_unavailable', message: 'Select a Design Artifact on this Home.' });
+                }
+            },
+            async readOriginalImage(image) {
+                if (readAdmittedBuildImage) return readAdmittedBuildImage(image);
+                if (!readImage) throw unavailable();
+                return readImage(image, { signal: invocation.signal });
+            },
+        });
+        return { accountId, run: <Result>(invoke: (bound: DesignBuilds) => Promise<Result>) =>
+            runWithServerHttpBaseUrl(serverUrl, () => invoke(service)) };
+    };
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;
     targetActionInvocations = buildTargetActionInvocationRegistry({
+        readLocalObservationAccount,
         publishDocumentListener: params?.publishDocumentListener,
         bindNativeDaemonAction(identity, invokeDefault) {
             if (!isOwnSessionReviewCountActionV1(identity)) {
@@ -5867,6 +6010,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return pluginActionExecutor.admitContributedSessionReadSet(declaration, input, context);
         } } : {}),
         ...(params?.ensureEnvironmentServices ? { ensureEnvironmentServices: params.ensureEnvironmentServices } : {}),
+        ...(params?.executeTeamCredentialBrokerAction ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction } : {}),
         readDeploymentTargetRoleAdmissionHost,
         async resolveEnvironmentApprovalScope(request) {
             const host = await readDeploymentTargetRoleAdmissionHost(request.context);
@@ -5875,55 +6019,46 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     'deployment.target_role.approval_scope.host', 'client_required');
         },
         readMachineLocalDatabaseAgentLevel,
-        bindDesignBuilds(context, invocation) {
-            type DesignBuilds = NonNullable<ReturnType<ReturnType<typeof createCredentialedAccountArtifactStore>['bindDesignBuilds']>>;
-            const unavailable = () => new PluginError({ code: 'artifact_content_unavailable' });
-            let bound: Promise<{ serverUrl: string; service: DesignBuilds }> | undefined;
-            const bind = () => bound ??= (async () => {
-                const authority = params?.accountExecution;
-                const authorization = context.externalActionExecutionAuthorization;
-                const requester = readRequesterAccountActionTransportContext(authorization);
-                const serverId = context.serverId ?? authority?.serverIdentityId ?? sessionCredentialsServerId;
-                const credentials = requester?.credentials ?? (authorization ? null : await readSessionCredentials());
-                const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
-                if (!credentials || !accountId || !serverId
-                    || (requester ? !await requester.isCurrent() : !await canUseLocalRuntimeAccount(context, accountId, serverId))) {
-                    throw new PluginError({ code: 'artifact_content_unavailable', message: 'Design Account access is unavailable.' });
-                }
-                const homeId = authorization?.binding.serverIdentityId ?? authority?.serverIdentityId
-                    ?? sessionCredentialsHomeServerIdentityId ?? await resolveServerProfileHomeIdentityId(serverId);
-                const serverUrl = requester?.serverHttpBaseUrl ?? authority?.serverUrl ?? resolveServerHttpBaseUrl();
-                const readImage = invocation.services.sessions.current?.media.readImageBytes;
-                const service = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId ?? serverId }).bindDesignBuilds({
-                    signal: invocation.signal,
-                    ...artifactWriteAttributionFromActionContextV1({ ...context, runtimeAccountId: accountId }),
-                    sessionId: invocation.session?.id,
-                    ...(authorization ? { async mutationAuthorizationHeaders(request) {
-                        const headers = await authorization.requesterHttpProjection?.createRequestHeaders({
-                            ...request, effectActionId: authorization.binding.actionId, signal: invocation.signal,
-                        });
-                        if (!headers) throw unavailable();
-                        return headers;
-                    } } : {}),
-                    async verifyHome(requested) {
-                        if (!areServerProfileIdentifiersEquivalent(homeId, requested)
-                            && !areServerProfileIdentifiersEquivalent(serverId, requested)) {
-                            throw new PluginError({ code: 'artifact_content_unavailable', message: 'Select a Design Artifact on this Home.' });
-                        }
-                    },
-                    async readOriginalImage(image) {
-                        if (!readImage) throw unavailable();
-                        return readImage(image, { signal: invocation.signal });
-                    },
-                });
-                return { serverUrl, service };
-            })();
-            const run = async <Result>(invoke: (service: DesignBuilds) => Promise<Result>) => {
-                const { serverUrl, service } = await bind();
-                return runWithServerHttpBaseUrl(serverUrl, () => invoke(service));
-            };
+        async prepareDesignBuildAudience(input, context, invocation): Promise<DesignBuildAudiencePreparation | undefined> {
+            const media = readDesignBuildMediaPreparation(input, invocation);
+            if (!media) return undefined;
+            const { design, requestId, sessionId } = media;
+            const { accountId, run } = await bindDesignBuildArtifactStore(context, invocation);
+            const admitted = await run(service => service.admit({ design, requestId, sessionId }));
+            if (!('buildNumber' in admitted) && admitted.savedBuildNumber !== undefined) {
+                return { savedBuildNumber: admitted.savedBuildNumber };
+            }
+            const { readAdmittedBuildImage, pictureCount, sizeNames } = await media.prepareImages();
+            if (!('buildNumber' in admitted)) return { readAdmittedBuildImage };
+            const displayedReaders = admitted.readers.slice(0, DESIGN_BUILD_REVIEW_READER_DISPLAY_COUNT);
+            const readerCount = admitted.readers.slice(displayedReaders.length).reduce(
+                (count, { display }) => count + (display.memberCount ?? 1),
+                displayedReaders.length,
+            );
             return {
-                save: input => run(service => service.save(input)),
+                readAdmittedBuildImage,
+                audience: {
+                    requesterAccountId: accountId, designArtifactId: design.artifactId, sessionId,
+                    principals: admitted.readers.map(({ principal }) => principal),
+                },
+                review: {
+                    designTitle: admitted.designTitle, buildNumber: admitted.buildNumber, pictureCount, sizeNames,
+                    readers: displayedReaders.map(({ display }) => display),
+                    readerCount,
+                },
+            };
+        },
+        bindDesignBuilds(context, invocation, hostScope) {
+            let bound: ReturnType<typeof bindDesignBuildArtifactStore> | undefined;
+            const run = async <Result>(invoke: (service: DesignBuilds) => Promise<Result>) =>
+                (await (bound ??= bindDesignBuildArtifactStore(context, invocation, hostScope))).run(invoke);
+            return {
+                save: async input => {
+                    if (hostScope?.savedBuildNumber !== undefined) return { number: hostScope.savedBuildNumber };
+                    return run(service => service.save(input));
+                },
+                newestNumber: design => run(service => service.newestNumber(design)),
+                readPicture: (design, reference) => run(service => service.readPicture(design, reference)),
                 list: design => run(service => service.list(design)),
                 read: (design, number, selectPicture, options) => run(service => service.read(design, number, selectPicture, options)),
                 putDecisions: input => run(service => service.putDecisions(input)),
@@ -6159,14 +6294,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
             // This Machine registry's storage belongs to its admitted Account.
             // A shared-Machine guest must never borrow that storage while its
             // nested source Action is dispatched with different Account custody.
-            if (input.requesterAccount && (!sessionCredentials
-                || input.requesterAccount.readSnapshot()?.scopeKey !== resolveAccountSettingsScopeKey(sessionCredentials))) {
+            if ((input.expectedAccountId !== undefined
+                && (!sessionCredentials || readAccountIdFromToken(sessionCredentials.token) !== input.expectedAccountId))
+                || (input.requesterAccount && (!sessionCredentials
+                    || input.requesterAccount.readSnapshot()?.scopeKey !== resolveAccountSettingsScopeKey(sessionCredentials)))) {
                 throw new PluginError({ code: 'plugin_action_caller_unavailable',
                     message: 'Composer attachment Account custody is unavailable on this Machine' });
             }
             const lifetime = createPluginInvocationLifetime(input.signal);
             const immutableGenerationId = immutableGenerationIdsByPluginId.get(input.attachment.pluginId);
-            const currentSession = input.scope.kind === 'session'
+            const accountCustodyWithheld = input.requesterAccount === null;
+            const currentSession = !accountCustodyWithheld && input.scope.kind === 'session'
                 ? resolveCurrentSessionUiBinding(input.scope.sessionId)
                 : null;
             const sourceCustody = readCurrentPluginSourceCustody(input.attachment.pluginId);
@@ -6182,6 +6320,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 surface: 'cli' as const,
                 scope: input.scope,
                 ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
+                ...(input.scope.kind === 'execution_run' && pluginActionMachineId && !accountCustodyWithheld
+                    ? { approvalContext: { defaultSessionMachineId: pluginActionMachineId } }
+                    : {}),
                 ...(input.scope.kind === 'session'
                     ? { session: Object.freeze({ id: input.scope.sessionId }) }
                     : {}),
@@ -6202,8 +6343,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 })
                 : undefined;
             try {
-                const serviceBinding = resolveDeclaredInvocationServiceBinding(seed);
-                const services = invocationServiceOwners.createServices(seed, serviceBinding);
+                const services = accountCustodyWithheld
+                    ? createUnavailablePluginServices({ unavailableDiagnostic: COMPOSER_ATTACHMENT_REQUESTER_ACCOUNT_UNAVAILABLE })
+                    : invocationServiceOwners.createServices(seed, resolveDeclaredInvocationServiceBinding(seed));
                 const scope = input.scope;
                 const context = scope.kind === 'session'
                     ? Object.freeze({
@@ -7721,7 +7863,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (verifiedBinding.sourceCustody.kind === 'development') {
                 if (runnerSnapshotIdentity
                     && isRunnerPinnedDevelopmentAgentSource(verifiedBinding)) {
-                    return await verifyRunnerAgentBindingAgainstGeneration({
+                    return await (await import('./runner/loadRetainedAgentRuntimeLeaf')).verifyRunnerAgentBindingAgainstGeneration({
                         paths: resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir }),
                         binding: verifiedBinding,
                         developmentRunnerSnapshotIdentity: runnerSnapshotIdentity,
@@ -7786,7 +7928,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     declaredAgent,
                 });
             }
-            return await verifyRunnerAgentBindingAgainstGeneration({
+            return await (await import('./runner/loadRetainedAgentRuntimeLeaf')).verifyRunnerAgentBindingAgainstGeneration({
                 paths: resolvePluginStorePaths({
                     happyHomeDir: params?.happyHomeDir,
                 }),
@@ -7928,6 +8070,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         };
 
     resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, withholdAccount, signal }) => {
+        const { resolveAgentAccountSettingsApplicationContext } = await import('./agentPluginSettings');
         const context = await resolveAgentAccountSettingsApplicationContext({
             mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, withholdAccount, signal,
             registry: { contributes: authoritativeContributes, createPluginSettingsService: createAmbientPluginSettingsService },
@@ -7960,12 +8103,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }
         const declaredAgentLocalId = declaredAgent.identity?.localId ?? declaredAgent.id;
         const nativeOperation = agentParams.nativeOperation ?? (agentParams.auxiliaryNativeOperation && params?.agentIsolation?.read()?.enabled
-            ? await prepareAgentAuxiliaryNativeOperation({ machine: params.agentIsolation,
+            ? await (await import('./agentAuxiliaryNativeOperation')).prepareAgentAuxiliaryNativeOperation({ machine: params.agentIsolation,
                 requester: readDaemonManagedServiceRequester(), correlationId: agentParams.correlationId,
                 signal: agentParams.signal })
             : undefined);
         if (nativeOperation && agentParams.auxiliaryNativeOperation) agentParams.auxiliaryNativeOperation.retainCleanup(nativeOperation);
         const agentIsolation = nativeOperation?.agentIsolation ?? agentParams.sessionControlAgentIsolation ?? params?.agentIsolation;
+        const { createAgentCliHostResolutionEnvironment, prepareDeclaredAgentCliSystemToolService, readMemberAgentCliLaunchContext } =
+            await import('./exec/system/tools/agentCliBinding');
         const readMemberLaunch = () => readMemberAgentCliLaunchContext(agentIsolation, 'agent_invocation_services');
         const binding = declaredAgent.catalogEntry?.agentCliSystemTool;
         const runtimeSpec = declaredAgent.runtimeSpec;
@@ -8318,17 +8463,17 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         activateContributionsOnDemand,
         acquireAgentCatalogEntry,
-        prepareServiceLaunchEnvironments(input, startContext) {
+        prepareServiceLaunchEnvironments(input, startContext, onFindingContext) {
             const admission = startContext?.machineAdmission;
             // Later observations use the Machine publisher. Only Start can bind an eligible member to it.
             const ownStart = admission && admission.actorAccountId === admission.custodianAccountId;
             const authorization = startContext?.callerInputAuthorization;
             const sealedFindingStart = startContext?.serviceDatabaseFinding;
             const openFindingPublication = admission && !ownStart && !input.restoreDatabaseMembersOnly && authorization
-                && (authorization.binding.accountEncryptionMode === 'plain' || sealedFindingStart)
                 ? getDaemonServiceDatabaseFindingPublisher(input.workspace.serverId)
                 : undefined;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
+                ...(params?.activationMode === 'foreground' ? { activateContributionsOnDemand } : {}),
                 ...(admission && startContext ? {
                     bindAccountKv(pluginId, occurrenceId) {
                         return accountStorageHost.bind({
@@ -8345,7 +8490,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     },
                 } : openFindingPublication && authorization ? {
                     openWorktreeDatabaseFindingPublication: openFindingPublication({
-                        workspace: input.workspace, authorization, sealedFindingStart,
+                        workspace: input.workspace, authorization, sealedFindingStart, onFindingContext,
                     }),
                 } : {}) },
             });
@@ -8384,7 +8529,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 } catch (error) { lifetime.complete(); throw error; }
             },
         }),
-        resolveProjectNativeAdapter(reference, role) {
+        async resolveProjectNativeAdapter(reference, role) {
+            const { resolveProjectNativeAdapter } = await import('./lifecycle/contributions/targetProjectNativeAdapters');
             return resolveProjectNativeAdapter({
                 reference, role, targets: authoritativeContributes.activationTargets,
                 registry: {
@@ -8526,7 +8672,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         async projectMcpServerItems(catalog, projectRefusals) {
             const declarations = authoritativeContributes.mcpServers ?? [];
             return projectPluginMcpServerItems({ catalog,
-                activePlugins: projectRefusals?.size ? declarations.filter(entry => !entry.pluginId || !projectRefusals.has(entry.pluginId)) : declarations,
+                activePlugins: projectRefusals ? declarations.filter(entry => !entry.pluginId || !projectRefusals.has(entry.pluginId)) : declarations,
             });
         },
         async materializePluginMcpServers(input) {
@@ -8703,6 +8849,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                             }))),
                                         }),
                                     });
+                                    const { startPluginHostedMcpLoopbackServer } = await import('@/mcp/hosted/startPluginHostedMcpLoopbackServer');
                                     const handle = await createPluginHostedMcpServerHandle({
                                         pluginId: mcpParams.pluginId,
                                         spec,
@@ -8946,7 +9093,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 systemTools: verified.manifest.contributes.systemTools,
                 hostAccess: verified.manifest.hostAccess,
             });
-            const retainedLeaf = await loadAttestedRunnerAgentRuntimeLeaf({
+            const retainedLeaf = await (await import('./runner/loadRetainedAgentRuntimeLeaf')).loadAttestedRunnerAgentRuntimeLeaf({
                 paths,
                 attested: verified,
                 runnerSnapshotIdentity: input.runnerSnapshotIdentity,
@@ -9278,6 +9425,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const systemToolDefinitions = projectPluginSystemToolContributions(
                 manifest.contributes.systemTools ?? [],
             );
+            const { createAgentCliHostResolutionEnvironment, prepareDeclaredAgentCliSystemToolService, readMemberAgentCliLaunchContext } =
+                await import('./exec/system/tools/agentCliBinding');
             const genericSystemTools = createPluginExecSystemToolResolver({
                 definitions: systemToolDefinitions,
                 registerGrant() {},
@@ -9366,7 +9515,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             const sourceIdentity = binding.sourceCustody.kind === 'managed'
                 ? binding.sourceCustody.immutableGenerationId : verified.cacheIdentity;
             const retainedResources = (manifest.contributes.resources ?? []).length > 0
-                ? await createRetainedRunnerPluginResources({
+                ? await (await import('./invocation/services/resources')).createRetainedRunnerPluginResources({
                     sourceIdentity,
                     pluginId: binding.pluginId,
                     rootPath: verified.rootPath,
@@ -9452,7 +9601,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 isCurrent: agentParams.isOccurrenceCurrent, prepare: agentParams.prepareNativeOperation,
             });
             const resourceDescriptors = retainedResources && services.availability('resources').status === 'available'
-                ? retainedResources.describe(services.resources) : {};
+                ? await retainedResources.describe(services.resources) : {};
             const eventSubscriptions = Object.freeze(
                 (manifest.contributes.events ?? []).flatMap(
                     (entry): PluginContributionRef[] => {
@@ -9665,6 +9814,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (!metadata || typeof metadata.path !== 'string') {
                 throw new PluginError({ code: 'plugin_session_media_unavailable', message: 'Session image metadata is unavailable' });
             }
+            const { sessionMediaToStructuredImageInput, verifySessionStructuredImageInput } =
+                await import('@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths');
+            assertCurrent();
             const verification = await verifySessionStructuredImageInput({
                 cwd: metadata.path, sessionId: raw.id, image: sessionMediaToStructuredImageInput(imageParams.media),
                 maxBytes: configuration.filesUploadMaxFileBytes,
@@ -9726,6 +9878,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }) === true;
         },
         async resolveStructuredMessage(messageParams) {
+            const { resolveStablePluginStructuredMessageConsumer } = await import('./invocation/services/structuredMessageConsumer');
             if (!consumerAssembly.isOccurrenceCurrent()) {
                 throw new PluginError({ code: 'plugin_generation_stale', message: 'Plugin generation is stale' });
             }

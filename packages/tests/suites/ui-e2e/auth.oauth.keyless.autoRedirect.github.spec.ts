@@ -1,15 +1,15 @@
 import { test, expect } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { execFileSync } from 'node:child_process';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -30,7 +30,7 @@ test.describe('ui e2e: keyless OAuth auto-redirect (GitHub)', () => {
   }
 
   test.beforeAll(async () => {
-    test.setTimeout(600_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     await mkdir(suiteDir, { recursive: true });
 
     const oauth = await startFakeGitHubOAuthServer();
@@ -109,9 +109,8 @@ test.describe('ui e2e: keyless OAuth auto-redirect (GitHub)', () => {
     await expect
       .poll(() => new URL(page.url()).pathname, { timeout: 120_000 })
       .toBe('/');
-    await expect
-      .poll(async () => await page.getByTestId('session-getting-started-kind-connect_machine').count(), { timeout: 120_000 })
-      .toBeGreaterThan(0);
+    const home = page.getByTestId('home-hub').or(page.getByTestId('session-getting-started-kind-connect_machine'));
+    await expect(home.filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
 
     const counts = oauthCounts();
     expect((counts.authorize ?? 0) > 0).toBe(true);
@@ -119,17 +118,6 @@ test.describe('ui e2e: keyless OAuth auto-redirect (GitHub)', () => {
     expect((counts.user ?? 0) > 0).toBe(true);
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
-    const raw = execFileSync(
-      'sqlite3',
-      [
-        '-json',
-        dbPath,
-        "select count(1) as n from AccountIdentity where provider = 'github';",
-      ],
-      { encoding: 'utf8' },
-    );
-    const parsed = JSON.parse(raw) as Array<{ n?: unknown }>;
-    const n = parsed?.[0]?.n;
-    expect(n === 1 || n === '1').toBe(true);
+    expect(queryServerLightDb(dbPath, "select count(1) as n from AccountIdentity where provider = 'github';")).toEqual([{ n: 1 }]);
   });
 });

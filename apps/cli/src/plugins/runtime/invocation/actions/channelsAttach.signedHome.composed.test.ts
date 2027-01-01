@@ -1,12 +1,17 @@
-import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { getActionSpec } from '@happier-dev/protocol/actions';
+import { getActionSpec, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import {
+    ConversationBindingCreateInputV1Schema, ConversationBindingUpdateInputV1Schema,
+} from '@happier-dev/channels-protocol/v1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema,
@@ -17,7 +22,8 @@ import { ExternalActionActionIdV1Schema, ExternalActionRequestEnvelopeV1Schema, 
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1,
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
@@ -32,7 +38,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -63,7 +69,7 @@ const sessionId = 'c123456789012345678901234';
 const localId = 'session-pull-request-binding-v1';
 const qualifiedActionId = formatQualifiedPluginActionId({ pluginId: CHANNELS_PLUGIN.manifest.id, localId });
 const actionId = 'action.invoke';
-const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(21));
 const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId,
     tokenEpoch: 1,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
@@ -96,7 +102,7 @@ async function fixture(options: Readonly<{ signingBinding?: boolean }> = {}) {
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     });
     home.addHook('preHandler', async (request, reply) => {
         paths.push(request.url);
@@ -293,6 +299,17 @@ async function fixture(options: Readonly<{ signingBinding?: boolean }> = {}) {
                 context: { surface: 'cli', invocationSurface: 'cli', externalActionContext },
             }));
         },
+        async invokeSessionBinding(localId: string, input: unknown, approvalContext: ActionExecutorContext) {
+            const pluginId = CHANNELS_PLUGIN.manifest.id;
+            await runtime.registry.activateContributionsOnDemand([{ pluginId, family: 'actions', localId }]);
+            return runWithServerHttpBaseUrl(homeUrl, () => executeContributedAction({
+                runtimeRegistry: runtime.registry,
+                actionId: buildQualifiedPluginContributionKey({ pluginId, localId }),
+                input,
+                context: { surface: 'agent', invocationSurface: 'agent' },
+                approvalContext,
+            }));
+        },
         async dispose() { try { await runtime.dispose(); } finally { restoreHttp(); await home.close(); } },
     };
 }
@@ -406,6 +423,45 @@ describe('signed Home Session PR attachment through the admitted CLI Channels ru
             expect(result, JSON.stringify({ result, paths: subject.paths })).toMatchObject({ status: 'failed', code: 'session_not_found' });
             expect(subject.collection.capturedMutationRequests).toEqual([]);
             expect(JSON.stringify(result)).not.toContain(token);
+        } finally { await subject.dispose(); }
+    });
+
+    it('refuses guest Session writes to the Channels owner Account before collection access', async () => {
+        const subject = await fixture();
+        try {
+            const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+                requestRef: 'guest-turn', persona: { serverId: serverIdentityId, sessionId },
+                messageRole: 'user', origin: null,
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'other-person',
+                    sessionRelationship: 'sharedEditor' },
+            });
+            expect(actionRequestAttributionV1?.requester?.accountId).toBe('other-person');
+            const approvalContext: ActionExecutorContext = {
+                authority: 'account_automation', surface: 'agent',
+                runtimeAccountId: accountId, serverId: serverIdentityId, serverIdentityId,
+                defaultSessionId: sessionId,
+                actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                actionRequestAttributionV1,
+            };
+            const { bindingCreate, bindingUpdate } = CONVERSATION_MANAGEMENT_ACTION_IDS_V1;
+            const create = ConversationBindingCreateInputV1Schema.parse({
+                connectionId: 'connection-1', expectedConnectionRevision: 1, enabled: true,
+                endpointSelection: { query: 'Alice', selected: { kind: 'direct', audience: 'direct', id: 'chat-1' } },
+                principalSelection: { query: 'Alice', selected: [{ id: 'person-1', kind: 'human' }] },
+                target: { kind: 'session', sessionId, policy: { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only',
+                    approvals: { kind: 'off' }, newSession: { kind: 'off' } } },
+            });
+            const update = ConversationBindingUpdateInputV1Schema.parse({
+                bindingId: 'binding-1', expectedRevision: 1, enabled: true,
+            });
+            const readsBefore = [...subject.collection.capturedReadPaths];
+            for (const [action, input] of [[bindingCreate, create], [bindingUpdate, update]] as const) {
+                expect(await subject.invokeSessionBinding(action, input, approvalContext), action).toMatchObject({
+                    matched: true, result: { ok: false, errorCode: 'permission_denied', actionHandlerInvocation: 'notStarted' },
+                });
+            }
+            expect(subject.collection.capturedReadPaths).toEqual(readsBefore);
+            expect(subject.collection.capturedMutationRequests).toEqual([]);
         } finally { await subject.dispose(); }
     });
 

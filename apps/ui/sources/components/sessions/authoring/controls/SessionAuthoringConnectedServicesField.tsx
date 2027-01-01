@@ -248,19 +248,27 @@ function useSessionAuthoringConnectedServices(props: SessionAuthoringConnectedSe
         setAgentOptionStateForCurrentAgent,
     });
 
+    const teamBindings = React.useMemo(() => agentIdentity && connectedServicesBindingsPayload && teamCredentialResources.length > 0
+        ? composeConnectedServiceTeamCredentialBindingIntents({
+            consumer: agentIdentity, declarations: connectedAccounts,
+            bindings: connectedServicesBindingsPayload, resources: teamCredentialResources,
+        }) : undefined, [agentIdentity, connectedAccounts, connectedServicesBindingsPayload, teamCredentialResources]);
+    const onTeamAccount = sessionDefaults?.onTeamAccount;
+    React.useEffect(() => {
+        onTeamAccount?.(connectedServicesBindingsPayload && teamBindings?.length
+            ? { connectedServices: connectedServicesBindingsPayload, teamCredentialBindings: teamBindings } : null);
+        // An Agent without this row carries none.
+        return () => onTeamAccount?.(null);
+    }, [connectedServicesBindingsPayload, onTeamAccount, teamBindings]);
+
     // Consume the one-shot edit even when its resolved payload equals the
     // current effective preview: choosing that value still authors an explicit
     // override. Later controlled echoes/resets can only rehydrate the preview.
     React.useEffect(() => {
         if (!pendingUserEditRef.current) return;
         pendingUserEditRef.current = false;
-        const teamBindings = agentIdentity && connectedServicesBindingsPayload && teamCredentialResources.length > 0
-            ? composeConnectedServiceTeamCredentialBindingIntents({
-                consumer: agentIdentity, declarations: connectedAccounts,
-                bindings: connectedServicesBindingsPayload, resources: teamCredentialResources,
-            }) : undefined;
         onChange?.(connectedServicesBindingsPayload, teamBindings);
-    }, [agentIdentity, connectedAccounts, connectedServicesBindingsPayload, onChange, teamCredentialResources]);
+    }, [connectedServicesBindingsPayload, onChange, teamBindings]);
 
     const { machineId, machineName } = props.context;
     const startBlockLine = React.useMemo(() => {

@@ -52,7 +52,9 @@ async function sendSessionPullRequestNotificationForInvocation(input: Readonly<{
   context.signal.throwIfAborted();
   if (!address || address.sessionId !== input.sessionId) {
     throw new PluginError({ code: 'channels_pr_notification_unavailable',
-      message: 'The PR notification has no admitted exact Session/Home destination.', retryable: true });
+      message: 'The PR notification has no admitted exact Session/Home destination.',
+      // A Home only this computer can reach has no address for a phone; asking again changes nothing.
+      retryable: session === null });
   }
   await input.assertCurrent?.();
   context.signal.throwIfAborted();

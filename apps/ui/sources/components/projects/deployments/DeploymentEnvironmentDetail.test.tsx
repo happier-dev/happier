@@ -616,7 +616,7 @@ it.each(['update_available', 'removed_from_source', 'unchecked', 'cold', 'settin
     const boundary = await answerExternalActionAccountForHome(homes, serverId, { actionId: 'registries.updates.check',
       machineId: member.machineId, installationId: member.installationId, tokenEpoch: 0, requesterInvocation: 'none', execute: async raw => {
         const input = REGISTRY_ACTION_INPUT_SCHEMAS_V1['registries.updates.check'].parse(raw);
-        if (input.kind !== 'app') throw new Error('Expected app update demand');
+        if (!('environments' in input)) throw new Error('Expected app update demand');
         // The remote host is the process boundary; its real finite registry checker decides the observation.
         const checked = await checkRegistryAppUpdatesV1({ http: upstreamHttp }, { environments: input.environments,
           readEnvironment: async () => detail, readSources: async () => [{ ...source, origin: { kind: 'user' }, removable: true }] });
@@ -747,7 +747,7 @@ it.each(['manager', 'deployer', 'reader'] as const)(
         expect(setup).toBeUndefined();
         return;
       }
-      if (!setup) throw new Error('Expected the Environment Push starter');
+      if (!setup || setup.hosted) throw new Error('Expected the Environment Push starter with a computer');
       const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
       const request = buildDeploymentPushRequest(setup, { kind: 'pluginEvent', enabled: true, eventRef,
         sourceInstanceId: 'github:repository:123', sourceContractVersion: 1, sourceConfig: {},
@@ -1393,7 +1393,7 @@ it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPL
   const { controller } = controllerFor({ detail });
   storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
   storage.getState().applyMachines(machineIds.map(id => createMachineFixture({ id, installationId: `${id}-install`,
-    metadata: createMachineMetadataFixture({ host: 'NLDW4-5-40-40' }) })), true,
+    metadata: createMachineMetadataFixture({ host: 'NODE4-5-40-40' }) })), true,
   { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
   const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
   const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
@@ -1404,10 +1404,10 @@ it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPL
     const section = screen.root.findAll(node => node.props.testID === 'project-deployments.environment.services'
       && typeof node.props.description === 'string')[0];
     const description = String(section?.props.description ?? '');
-    expect(description).toContain('NLDW4');
+    expect(description).toContain('NODE4');
     // The sentence wraps between words at 320, never inside the name; the header fact keeps the name as stored.
-    expect(description).toContain(keepNamesWhole('NLDW4-5-40-40'));
-    expect(description).not.toContain('NLDW4-5-40-40');
+    expect(description).toContain(keepNamesWhole('NODE4-5-40-40'));
+    expect(description).not.toContain('NODE4-5-40-40');
   } finally { await screen.unmount(); await act(async () => { controller.retire(); }); }
 });
 
@@ -2925,6 +2925,95 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it.each([
+    { press: 'delete', unproven: false },
+    { press: 'unlink', unproven: false },
+    { press: 'delete', unproven: true },
+  ] as const)('reviews an app stopped after eight earlier server lists while its computer is off ($press, one stop unproven $unproven)', async ({ press, unproven }) => {
+    const homeIdentity = `srv_${'e'.repeat(32)}`;
+    scope.serverId = await homes.addHome({ name: 'Stopped app', serverUrl: 'https://stopped-app.test',
+      serverIdentityId: homeIdentity, accountId: scope.accountId, currentAccount: true });
+    const base = environmentDetailForHome();
+    const [row] = base.targetLinks;
+    // Each resize replaced the link. The earlier ones keep their last deploy; only the current one was stopped.
+    const earlier = Array.from({ length: 8 }, (_, index) => ({ ...row, targetLink: { ...row.targetLink, id: `earlier-${index}`,
+      state: 'deployed' as const, activeDeploymentId: `earlier-deploy-${index}`,
+      ...(index ? { predecessorTargetLinkId: `earlier-${index - 1}` } : {}) } }));
+    const detail = { ...base, targetLinks: [...earlier, { ...row, targetLink: { ...row.targetLink,
+      state: 'configured' as const, activeDeploymentId: undefined, predecessorTargetLinkId: 'earlier-7' } }] };
+    const stop = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'signed-stop',
+      environmentId: detail.environment.id, targetLinkId: row.targetLink.id, operation: 'teardown', state: 'succeeded' }) });
+    const deployed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'earlier-deploy-7',
+      environmentId: detail.environment.id, targetLinkId: 'earlier-7', operation: 'deploy', state: 'succeeded' }) });
+    const { controller } = controllerFor({ detail, history: [stop, deployed] });
+    const { ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const environmentPath = `/v1/deployments/environments/${detail.environment.id}`;
+    const links = detail.targetLinks.map(item => item.targetLink);
+    homes.answer(scope.serverId, `GET ${environmentPath}`, { select: (_body, request) => ({ body: {
+      ok: true, environment: { ...detail.environment, serverId: homeIdentity }, targetLinks: links,
+      ...(new URL(request.url).searchParams.get('includeRetainedTargetLinkCleanup') === 'true'
+        ? { retainedTargetLinkCleanupCompleteIds: links.slice(unproven ? 1 : 0).map(link => link.id) } : {}),
+    } }) });
+    homes.answer(scope.serverId, `POST ${environmentPath}/delete`, { select: body => {
+      expect(body).toMatchObject({ expectedRevision: detail.environment.revision, teardownDeploymentIds: ['signed-stop'] });
+      return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, detached: false } };
+    } });
+    const unlinkPath = `${environmentPath}/targets/${row.targetLink.id}/unlink`;
+    homes.answer(scope.serverId, `POST ${unlinkPath}`, { select: body => {
+      expect(body).toMatchObject({ teardownDeploymentId: 'signed-stop' });
+      return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+        targetLinkId: row.targetLink.id, targetLinkRevision: row.targetLink.revision + 1, detached: false } };
+    } });
+    let machineRequests = 0;
+    await answerTeardownController(detail.environment.controllerMachineId!, () => {
+      machineRequests += 1;
+      return { ok: false, errorCode: 'action_failed', error: 'target_unavailable' };
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const done = vi.fn();
+    try {
+      const screen = await renderScreen(<ModalProvider><DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} lifetime={lifetime}
+        destination={press === 'unlink' ? { tab: 'settings', section: null } : undefined}
+        disposition={createDeploymentActions(lifetime, scope.projectSourceId)} onDeleted={done}
+      /></ModalProvider>);
+      if (press === 'unlink') {
+        await waitForContent(screen, 'project-deployments.environment.settings.servers-build.unlink');
+        await screen.pressByTestIdAsync('project-deployments.environment.settings.servers-build.unlink');
+      } else {
+        await waitForContent(screen, 'project-deployments.environment.menu');
+        await screen.pressByTestIdAsync('project-deployments.environment.menu');
+        await waitForContent(screen, 'project-deployments.environment.menu.delete');
+        await screen.pressByTestIdAsync('project-deployments.environment.menu.delete');
+      }
+      const confirm = 'project-deployments.disposition.confirm';
+      await waitForContent(screen, confirm);
+      if (unproven) {
+        await screen.pressByTestIdAsync('project-deployments.disposition.choice:remove');
+        await waitForContent(screen, 'project-deployments.disposition.volumes.error');
+        expect(screen.findByTestId(confirm)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(t('projects.deployments.deleteStopTitle'));
+        return;
+      }
+      await waitForHomeGovernance(() => expect(screen.findByTestId(confirm)?.props.disabled).toBe(false));
+      // Nothing of it runs: no stop is offered, no volume list is asked for, and what stays there is said once.
+      expect(screen.getTextContent()).not.toContain(t('projects.deployments.deleteStopTitle'));
+      if (press === 'delete') expect(screen.getTextContent()).toContain(t('projects.deployments.deleteLeadIdle', { name: detail.content.name }));
+      expect(screen.findByTestId('project-deployments.disposition.volumes.error')).toBeNull();
+      expect(screen.findByTestId('project-deployments.disposition.fact.keeps-running')).not.toBeNull();
+      const removalPath = press === 'unlink' ? unlinkPath : `${environmentPath}/delete`;
+      const previousRemovals = homes.requestsFor(removalPath).length;
+      await screen.pressByTestIdAsync(confirm);
+      await waitForHomeGovernance(() => expect(homes.requestsFor(removalPath)).toHaveLength(previousRemovals + 1));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.disposition')).toBeNull());
+      if (press === 'delete') expect(done).toHaveBeenCalledOnce();
+      expect(machineRequests).toBe(0);
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it('shows an accessible refusal when Delete returns only a typed cleanup code', async () => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: base.targetLinks.map(item => ({ ...item,
@@ -3948,7 +4037,7 @@ describe('Project deployments page', () => {
           createdByAccountId: 'account-owner', createdAtMs: 1, updatedAtMs: 1 },
         title: 'shop.example.test', content: { hostname: 'shop.example.test', target: { service: 'app', containerPort: 3000 } },
       }], nextCursor: null } });
-    const servingFixture = (earlier: boolean) => {
+    const servingFixture = (earlier: boolean, observeEnvironmentHealth?: DeploymentReadTransportV1['observeEnvironmentHealth']) => {
       const detail = environmentDetailForHome();
       const runtime = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)!.targetLink;
       const serving = createDeploymentReceiptDetailV1({
@@ -3956,7 +4045,7 @@ describe('Project deployments page', () => {
       const older = createDeploymentReceiptDetailV1({
         deployment: createOpenedReceiptHeaderV1({ id: 'earlier-deploy', targetLinkId: runtime.id, state: 'succeeded' }) });
       return controllerFor({ detail, receipt: serving, history: earlier ? [serving, older] : [serving],
-        listDomains: liveDomains(runtime.id) });
+        listDomains: liveDomains(runtime.id), ...(observeEnvironmentHealth ? { observeEnvironmentHealth } : {}) });
     };
     const openButton = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
       const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
@@ -3972,6 +4061,50 @@ describe('Project deployments page', () => {
         await waitForHomeGovernance(async () => expect(await openButton(screen)).toBeDefined());
         expect(screen.getTextContent()).toContain('shop.example.test');
         expect((await openButton(screen))?.props.display ?? 'default').toBe('default');
+      } finally { controller.retire(); }
+    });
+
+    // P03, 31 December: containers removed outside Happier left the card on "Serving now" over services that said Unhealthy.
+    it.each([
+      { gone: ['app', 'db'], label: 'Down', open: 'secondary' },
+      { gone: ['db'], label: 'Serving now', open: 'default' },
+      { gone: null, label: 'Serving now', open: 'default' },
+    ] as const)('never says a version serves when its address has no running container ($gone)', async ({ gone, label, open }) => {
+      const { deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } = await import('@happier-dev/deployments');
+      const { controller, detail } = servingFixture(false, (_scope, opened, publish) => {
+        const targetLink = opened.targetLinks.find(row => row.targetLink.id === opened.environment.runtimeTargetLinkId)!.targetLink;
+        const { machineId, installationId } = targetLink.members[0]!;
+        const services = ['app', 'db'].map(name => ({ serviceId: name, name, composeService: name, observedAt: 1,
+          ...((gone as readonly string[] | null)?.includes(name) ? { state: 'down' as const, reason: DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 }
+            : { state: 'unknown' as const, reason: 'running_unverified' }) }));
+        const facts = projectDeploymentHealthFactsV1({ environment: opened.environment, targetLink, observations: gone === null ? [] : [{
+          environmentId: opened.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision, machineId, installationId,
+          role: 'runtime', source: { kind: 'native' }, observedAtMs: 1,
+          services: services.map(row => ({ serviceId: row.serviceId, name: row.name, observation: { status: row.state, observedAtMs: 1, reason: row.reason } })),
+        }] });
+        publish({ environmentId: opened.environment.id, status: gone === null ? 'unavailable' : 'ready', leadingCause: facts.leadingCause, members: [{
+          machineId, installationId, status: gone === null ? 'unavailable' : 'ready', services: gone === null ? [] : services.map(row => {
+            const cause = deploymentHealthServiceCauseV1(machineId, { ...row, status: row.state });
+            return { ...row, ...(cause ? { cause } : {}) };
+          }) }] }, facts.aggregate);
+        return () => {};
+      });
+      try {
+        const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+          demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+          onOpenReceipt={() => {}} />);
+        await waitForHomeGovernance(async () => expect(await openButton(screen)).toBeDefined());
+        const card = () => screen.findByTestId('project-deployments.environment.serving.card')!
+          .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => node.props.children as string);
+        await waitForHomeGovernance(() => expect(card()).toContain(label));
+        expect(card()).not.toContain(label === 'Down' ? 'Serving now' : 'Down');
+        // The current version and its address stay named, and with nothing to open the way on is Deploy.
+        expect(card()).toContain('shop.example.test');
+        expect(card()).toContain('aaaaaaa');
+        expect((await openButton(screen))?.props.display ?? 'default').toBe(open);
+        const notice = gone === null ? null : gone.length === 2 ? 'app isn’t running' : 'db isn’t running';
+        if (notice) expect(screen.getTextContent()).toContain(notice);
+        else expect(screen.findByTestId('project-deployments.environment.attention.unhealthy')).toBeNull();
       } finally { controller.retire(); }
     });
 
@@ -4900,7 +5033,7 @@ describe('Project deployments page', () => {
       }
       await waitForHomeGovernance(() => expect(deploy, JSON.stringify({ text: screen.getTextContent(),
         requests: homes.requests.slice(beforeRead).map(request => `${request.method} ${request.path}`) })).toHaveBeenLastCalledWith({ environmentId: detail.environment.id,
-        targetLinkId: detail.environment.runtimeTargetLinkId, sourceMethod: recorded ?? 'gitIntegration', requestKey: expect.any(String) }));
+        targetLinkId: detail.environment.runtimeTargetLinkId, requestKey: expect.any(String) }));
       expect(homes.requests.slice(beforeRead).filter(request =>
         request.path.split('?')[0] === `/v1/projects/sources/${detail.environment.projectSourceId}`)).toHaveLength(1);
       const protectedReads = homes.requests.slice(beforeRead)
@@ -4962,14 +5095,15 @@ describe('Project deployments page', () => {
     second.controller.retire();
   });
 
-  it('keeps the ordinary hosted Deploy request on the v0.3 wire shape', async () => {
+  it.each(['own', 'team'] as const)('sends the hosted Deploy request for a key of %s use', async use => {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(scope.serverId);
     const base = environmentDetailForHome();
-    const environment = { ...base.environment, id: 'ordinary-hosted-environment', controllerMachineId: null, runtimeTargetLinkId: 'ordinary-hosted-link' };
-    const hostedCredential = { resourceId: 'ordinary-hosted-token', resourceRevision: 7 };
+    const environment = { ...base.environment, id: `${use}-hosted-environment`, controllerMachineId: null, runtimeTargetLinkId: 'ordinary-hosted-link' };
+    const hostedCredential = { resourceId: 'ordinary-hosted-token', resourceRevision: 7,
+      ...(use === 'team' ? { teamCredentialResourceId: 'team-share' } : {}) };
     const contribution = { pluginId: 'happier.deploy.cloudflare', localId: 'workers' };
     const targetLink = createDeploymentTargetLinkHeaderV1({
       id: environment.runtimeTargetLinkId, environmentId: environment.id, revision: 3,
@@ -5007,6 +5141,8 @@ describe('Project deployments page', () => {
       expect(homes.requestsFor(deployPath)[0]?.input).toStrictEqual({
         serverId: account.serverIdentityId, environmentId: environment.id, targetLinkId: targetLink.id,
         hostedCredential, requestKey: expect.any(String),
+        // A signed press names the branch this Environment deploys.
+        ...(use === 'team' ? { branch: 'environment-branch' } : {}),
       });
     } finally { await screen.unmount(); controller.retire(); account.dispose(); }
   });
@@ -5237,6 +5373,35 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it('keeps the open page and offers the Team sign-in when Deploy is refused for it', async () => {
+    const detail = environmentDetailForHome();
+    const { controller } = controllerFor({ detail });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    await homes.setActionPolicy(scope.serverId, ['deployments.deploy'], 'ui', 'allowed');
+    const account = await captureLazyActionAccountContext(scope.serverId);
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { status: 403,
+      body: { ok: false, error: 'team_authentication_required', signInTeamId: 'team-acme' } });
+    try {
+      const screen = await renderScreen(
+        <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+          accountId={scope.accountId} serverId={scope.serverId} phone={false}
+          deploy={createDeploymentActions(account.accountLifetime, scope.projectSourceId).deploy}
+          review={noReview} onOpenReceipt={() => {}} />,
+      );
+      await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      const card = 'project-deployments.environment.deploy.teamSignIn';
+      await waitForContent(screen, card);
+      expect(screen.findByTestId('project-deployments.environment.deploy')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.outcome.refused.other')).toBeNull();
+      routerMock.spies.push.mockClear();
+      await screen.pressByTestIdAsync(`${card}-action`);
+      const target = new URL(String(routerMock.spies.push.mock.calls[0]?.[0]), 'https://app.test');
+      expect(target.pathname).toBe('/teams/team-acme/sign-in');
+      expect(target.searchParams.get('serverId')).toBe(scope.serverId);
+    } finally { controller.retire(); account.dispose(); }
+  });
+
   it('opens the registry editor from a Deploy refusal about its missing secret', async () => {
     const detail = environmentDetailForHome();
     const { controller } = controllerFor({ detail });
@@ -5448,7 +5613,170 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true }> = {}) {
+  it.each(['saved', 'conflicted', 'saved elsewhere while editing', 'saved elsewhere just before Save', 'after release settlement', 'Deploy while Save is still writing'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { DeploymentActionInputSchemasV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { createDeploymentActions } = await import('./deploymentActions');
+    const base = environmentDetailForHome();
+    const row = base.targetLinks[0]!;
+    const second = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
+    const link = { ...row.targetLink, revision: row.targetLink.revision + 1, state: 'deployed' as const,
+      activeDeploymentId: 'serving-r1', machines: [...row.targetLink.machines, second.machineId], members: [...row.targetLink.members, second] };
+    const compose = (version: number) => `services:\n  app:\n    image: nginx:${version}\n`;
+    const detail = { ...base, content: { ...base.content, definition: { kind: 'stored' as const,
+      document: compose(1), contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: ['app'] } },
+      targetLinks: [{ ...row, targetLink: link }] };
+    const serving = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: link.activeDeploymentId, targetLinkId: link.id, state: 'succeeded' }),
+      content: { ...createDeploymentReceiptDetailV1().content, sourceIntent: detail.content.definition,
+        machines: link.machines, machineResults: link.members.map(member => ({
+          machineId: member.machineId, installationId: member.installationId, steps: [],
+          activation: 'succeeded', currentDeploymentId: link.activeDeploymentId, health: 'healthy',
+        })) },
+    });
+    let current = detail;
+    let pendingRead: Promise<void> | undefined;
+    let environmentReads = 0;
+    const overlap = scenario === 'Deploy while Save is still writing';
+    const saveEntered = createDeferred<void>();
+    const finishSave = createDeferred<void>();
+    const staleRead = createDeferred<void>();
+    const refresh = createDeferred<void>();
+    const { controller } = controllerFor({ detail, receipt: serving, readEnvironment: async () => {
+      environmentReads += 1;
+      if (pendingRead && current.environment.revision > detail.environment.revision) {
+        staleRead.resolve();
+        await pendingRead;
+      }
+      return { ok: true, value: current };
+    } });
+    const advance = (document: string) => {
+      current = { ...current, environment: { ...current.environment, revision: current.environment.revision + 1,
+        contentBodyVersion: current.environment.contentBodyVersion + 1 },
+        content: { ...current.content, definition: { ...current.content.definition, document,
+          contentRevision: current.content.definition.contentRevision + 1 } } };
+    };
+    await publishMachineInventoryForTest(scope, link.members.map(member => createMachineFixture({
+      id: member.machineId, installationId: member.installationId, activeAt: Date.now(),
+    })));
+    homes.answer(scope.serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
+      select: () => ({ body: { ok: true, environment: current.environment, targetLinks: current.targetLinks.map(row => row.targetLink) } }),
+    });
+    const updates: Array<{ revision: number; document: string }> = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: detail.environment.controllerMachineId,
+      installationId: link.members[0]!.installationId, actionId: 'deployments.environments.update', tokenEpoch: 0,
+      execute: async raw => {
+        const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+        if (input.patch?.definition?.from !== 'compose') throw new Error('Expected Compose update');
+        updates.push({ revision: input.expectedRevision, document: input.patch.definition.document });
+        if (overlap && updates.length === 1) { saveEntered.resolve(); await finishSave.promise; }
+        if (input.expectedRevision !== current.environment.revision) return { ok: false, error: 'deployment_conflict' };
+        advance(input.patch.definition.document);
+        return { ok: true, environmentId: current.environment.id, revision: current.environment.revision };
+      } });
+    const reviewed: Array<{ revision: number; document: string; linkRevision: number }> = [];
+    await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: detail.environment.controllerMachineId,
+      installationId: link.members[0]!.installationId, actionId: 'deployments.deploy', tokenEpoch: 0,
+      deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
+      execute: raw => {
+        const input = DeploymentActionInputSchemasV1['deployments.deploy'].parse(raw);
+        expect(input.targetLinkId).toBe(link.id);
+        reviewed.push({ revision: current.environment.revision, document: current.content.definition.document, linkRevision: current.targetLinks[0]!.targetLink.revision });
+      },
+      failure: () => ({ errorCode: 'approval_request_created', error: 'approval_request_created',
+        details: { kind: 'approval_request_created', artifactId: 'compose-review', actionId: 'deployments.deploy' } }),
+    });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+    const requested = vi.fn();
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false}
+      deploy={actions.deploy} environmentActions={actions} review={{ ...noReview, request: requested }} onOpenReceipt={() => {}} />);
+    try {
+      await selectEnvironmentTab(screen, 'settings');
+      await waitForContent(screen, 'project-deployments.definition.document');
+      await act(async () => screen.findByTestId('project-deployments.definition.document')!.props.onChangeText(compose(2)));
+      if (scenario === 'after release settlement') {
+        // The preceding release settles while the editor holds its draft.
+        // Its runtime revisions move without changing the saved Compose.
+        current = { ...current, environment: { ...current.environment, revision: current.environment.revision + 1 },
+          targetLinks: [{ ...row, targetLink: { ...link, revision: link.revision + 1, activeDeploymentId: 'serving-r2' } }] };
+        await screen.pressByTestIdAsync('project-deployments.definition.save');
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      } else if (overlap) {
+        await act(async () => { void screen.findByTestId('project-deployments.definition.save')!.props.onPress(); });
+        await saveEntered.promise;
+        const reads = environmentReads;
+        await act(async () => { void screen.findByTestId('project-deployments.environment.deploy')!.props.onPress(); });
+        await vi.waitFor(() => expect(environmentReads).toBeGreaterThan(reads));
+        await act(async () => { finishSave.resolve(); });
+      } else if (scenario === 'saved') {
+        pendingRead = refresh.promise;
+        await screen.pressByTestIdAsync('project-deployments.definition.save');
+        await staleRead.promise;
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+        expect(reviewed).toEqual([]);
+        await act(async () => { refresh.resolve(); });
+      } else {
+        advance(compose(3));
+        const reviewAgain = 'project-deployments.outcome.refused.other.action';
+        if (scenario !== 'conflicted') {
+          if (scenario === 'saved elsewhere just before Save') {
+            // The other text reaches the page a moment before the press: nobody has read it yet.
+            const lease = controller.acquireEnvironment(detail.environment.id, shown);
+            try { await act(async () => { await lease.refresh(); }); } finally { lease.release(); }
+          }
+          // The refused Save has loaded the other text; the typed one stays beside it until the person decides.
+          await screen.pressByTestIdAsync('project-deployments.definition.save');
+          await waitForContent(screen, reviewAgain);
+          expect(updates).toEqual([]);
+          expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+          expect(screen.findByTestId('project-deployments.definition.savedMeanwhile.document')?.props.value).toBe(compose(3));
+          await screen.pressByTestIdAsync(reviewAgain);
+          expect(screen.findByTestId(reviewAgain)).toBeNull();
+          expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+          expect(screen.findByTestId('project-deployments.definition.savedMeanwhile.document')?.props.value).toBe(compose(3));
+          // Having seen the other text, the person keeps their own: Save writes it, and Deploy takes it along.
+          if (scenario === 'saved elsewhere just before Save') await screen.pressByTestIdAsync('project-deployments.definition.save');
+        }
+        await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+        if (scenario === 'conflicted') {
+          await waitForContent(screen, reviewAgain);
+          await screen.pressByTestIdAsync(reviewAgain);
+        }
+      }
+      const fromElsewhere = scenario === 'conflicted';
+      const settledRevision = detail.environment.revision
+        + (scenario === 'after release settlement' || scenario.startsWith('saved elsewhere') ? 1 : 0);
+      await waitForHomeGovernance(() => {
+        expect(updates, screen.getTextContent()).toEqual(
+          fromElsewhere ? [] : [{ revision: settledRevision, document: compose(2) }]);
+        expect(requested, screen.getTextContent()).toHaveBeenCalledExactlyOnceWith('compose-review');
+      });
+      expect(reviewed).toEqual([{ revision: settledRevision + 1,
+        document: compose(fromElsewhere ? 3 : 2),
+        linkRevision: link.revision + (scenario === 'after release settlement' ? 1 : 0) }]);
+      if (fromElsewhere) {
+        await selectEnvironmentTab(screen, 'settings');
+        await waitForContent(screen, 'project-deployments.definition.document');
+        expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(2));
+        await screen.pressByTestIdAsync('project-deployments.definition.save');
+        await waitForHomeGovernance(() => {
+          expect(updates).toEqual([{ revision: settledRevision + 1, document: compose(2) }]);
+          expect(screen.findByTestId('project-deployments.definition.savedMeanwhile')).toBeNull();
+        });
+        // The saved edit is over: the next text saved elsewhere simply shows.
+        advance(compose(4));
+        const lease = controller.acquireEnvironment(detail.environment.id, shown);
+        try { await act(async () => { await lease.refresh(); }); } finally { lease.release(); }
+        expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(4));
+      }
+    } finally { finishSave.resolve(); refresh.resolve(); await screen.unmount(); controller.retire(); }
+  });
+
+  async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string; team?: 'plain' | 'e2ee' }> = {}) {
     const { createDeploymentActions } = await import('./deploymentActions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
@@ -5459,7 +5787,9 @@ describe('Project deployments page', () => {
     scope.serverId = serverId;
     const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
     const base = environmentDetailForHome();
-    const environment = { ...base.environment, id: 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
+    const environment = { ...base.environment, id: options.fixtureId ?? 'hosted-variables', controllerMachineId: options.controllerMachineId ?? null,
+      contentArtifactId: options.fixtureId ? `artifact-${options.fixtureId}` : base.environment.contentArtifactId,
+      ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team-acme' } } : {}),
       runtimeTargetLinkId: 'hosted-variables-link', capabilities: { ...base.environment.capabilities, manageBindings: true, manage: true, delete: true } };
     const contribution = { pluginId: 'happier.deploy.vercel', localId: 'project' };
     const targetLink = createDeploymentTargetLinkHeaderV1({
@@ -5479,6 +5809,7 @@ describe('Project deployments page', () => {
     const detail = environmentDetailForHome({ environment, content: { ...base.content,
       definition: { kind: 'repository', ref: 'main' }, bindings: [runtime],
     }, targetLinks: [{ targetLink, content: provider }] });
+    if (options.team) Object.assign(detail, { contentStorageMode: options.team });
     if (options.keyService) Object.assign(detail, { hostedBrokerEntry: {
       accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
       entryMaterial: SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'variables-token', encryptionMode: 'plain',
@@ -5498,7 +5829,16 @@ describe('Project deployments page', () => {
     const bindingsPath = `${path}/bindings`;
     homes.answer(serverId, 'GET /v1/account/plan', options.plan ?? { status: 404,
       body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
-    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [] } });
+    const { sealSavedSecretResourceStoredContentV1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+    const material = SavedSecretResourceMaterialV1Schema.parse({
+      resourceId: 'variables-token', encryptionMode: 'plain', recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId: 'variables-token',
+        content: { v: 1, name: 'Vercel', kind: 'token', value: 'fixture-home-token' } }),
+      entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'variables-token' }),
+        source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [material] } });
     homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
     homes.answer(serverId, `POST ${bindingsPath}`, { body: { ok: true, environmentId: environment.id,
       revision: environment.revision + 1, providerVariables: { v: 1, variables: [], failures: [], persisted: true } } });
@@ -5530,8 +5870,20 @@ describe('Project deployments page', () => {
     expect(screen.findByTestId('project-deployments.environment.variables.save')).toBeNull();
   }
 
-  it('handles Variables Save on a hosted Environment with home custody and a plain Account', async () => {
-    const { screen, controller, environment, targetLink, runtime, bindingsPath } = await openHostedVariables();
+  it.each(['without a key service', 'with a matching key-service pin'] as const)(
+    'saves Variables with a Home-held platform token (%s)', async (service) => {
+    if (service === 'with a matching key-service pin') {
+      const appConfig = await import('@/sync/runtime/appConfig');
+      const homeOrigin = 'https://environment-navigation.test';
+      const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+        v: 1, homeOrigin, homeId: 'srv_environment_navigation', brokerId: 'variables-broker', proofLifetimeMs: 60_000,
+        wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(new Uint8Array(1216), 'base64url') },
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: `${homeOrigin}/oauth/connected-account/callback`,
+      } });
+      onTestFinished(() => { config.mockRestore(); });
+    }
+    const fixtureId = service === 'with a matching key-service pin' ? 'hosted-variables-with-pin' : undefined;
+    const { screen, controller, environment, targetLink, runtime, bindingsPath } = await openHostedVariables({ fixtureId });
     try {
       for (const need of ['machine', 'phoneOrMachine', 'relink'] as const) expect(screen.findByTestId(variablesNotice(need))).toBeNull();
       const readRow = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.variable.LOG_LEVEL'
@@ -5570,6 +5922,23 @@ describe('Project deployments page', () => {
       if (reason === 'Home without a key place') expect(homes.requestsFor('/v1/deployments/environments/hosted-variables/targets/hosted-variables-link/variables')).toEqual([]);
       await pressVariablesNotice(screen, 'machine');
       await waitForContent(screen, 'project-deployments.environment.settings.controller');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('offers no variable change or logs without a Machine for a Team, and says what the Home reads only where it can (%s)', async team => {
+    // Its own Home: an Account plan stays remembered per Home for the cases after this one.
+    scope.serverId = await homes.addHome({ name: 'Team Home', serverUrl: `https://team-variables-${team}.test`,
+      accountId: scope.accountId, serverIdentityId: `srv_team_variables_${team}`, currentAccount: true });
+    const { screen, controller } = await openHostedVariables({ team, keyService: true });
+    const homeCanRead = () => screen.findAll(node => node.props.testID === 'project-deployments.environment.homeCanRead');
+    try {
+      await waitForContent(screen, variablesNotice('machine'));
+      expectVariablesReadOnly(screen);
+      expect(homes.requestsFor('/v1/deployments/environments/hosted-variables/targets/hosted-variables-link/variables')).toEqual([]);
+      expect(homeCanRead()).toEqual([]);
+      await selectEnvironmentTab(screen, 'overview');
+      if (team === 'plain') await vi.waitFor(() => expect(homeCanRead().length).toBeGreaterThan(0));
+      else expect(homeCanRead()).toEqual([]);
     } finally { await screen.unmount(); controller.retire(); }
   });
 
@@ -6166,7 +6535,7 @@ describe('Deployment receipt step logs', () => {
       targetLink: { ...row.targetLink, activeDeploymentId: receipt.deployment.id } })) };
     storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
     storage.getState().applyMachines([createMachineFixture({ id: 'build-box', installationId: 'build-box-install',
-      metadata: createMachineMetadataFixture({ host: 'NLDW6-3-11-20' }) })], true,
+      metadata: createMachineMetadataFixture({ host: 'NODE6-3-11-20' }) })], true,
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const { controller } = controllerFor({ detail, receipt, history: [receipt] });
     try {
@@ -6175,7 +6544,7 @@ describe('Deployment receipt step logs', () => {
         phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} readLogs={null} />);
       await waitForContent(screen, 'project-deployments.environment.serving.built');
       const line = screen.getTextContent();
-      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6‑3‑11‑20' }));
+      expect(line).toContain(t('projects.deployments.overviewStatus.builtOn', { platform: 'NODE6‑3‑11‑20' }));
     } finally { await act(async () => { controller.retire(); }); }
   });
 
@@ -7312,3 +7681,107 @@ it('passes the Environment overflow menu into PageHeader\'s canonical menu slot 
 });
 
 });
+
+const PUSH_REFUSALS = {
+  offered: null,
+  'another owner': 'ownEnvironment',
+  'another platform': 'vercel',
+  'a repository on GitLab': null,
+  'an unconnected Vercel project': 'vercelGit',
+  'a Home without a GitHub App': null,
+  'a viewer who only deploys': null,
+} as const;
+
+it.each(Object.keys(PUSH_REFUSALS) as (keyof typeof PUSH_REFUSALS)[])(
+  'answers Deploy on push on an Environment without a controller (%s)',
+  async situation => {
+    const { t } = await import('@/text');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('./deploymentPlatformTargetPlugin.testFixture');
+    const { DeploymentTargetLinkProviderContentV1Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const { ProjectSourcesReadOutputV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+    const { AutomationDefinitionListResponseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+    const { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } = await import('@happier-dev/protocol/plugins/contributions/webhooks');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
+    const anotherOwner = situation === 'another owner' || situation === 'a viewer who only deploys';
+    const manage = situation !== 'a viewer who only deploys';
+    scope.serverId = await restoreDeploymentPlatformFixtureHome('https://environment-navigation.test', 'srv_environment_navigation');
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: 'srv_environment_navigation' },
+      plugins: { uiArtifactHosting: { enabled: false },
+        homeChannelApps: situation === 'a Home without a GitHub App' ? [] : [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github] },
+    } });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(scope.serverId, path, { body: features });
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    const pluginId = situation === 'another platform' ? 'com.example.push-platform' : 'happier.deploy.vercel';
+    const authored = createDeploymentTargetsTestPlugin(pluginId);
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+      activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
+      accountLifetime: context.accountLifetime, publishProjection: true });
+    const contribution = { pluginId, localId: 'beta' };
+    const base = environmentDetailForHome();
+    const environment = { ...base.environment, id: 'hosted-push', controllerMachineId: null, runtimeTargetLinkId: 'hosted-push-link',
+      owner: anotherOwner ? { kind: 'team' as const, teamId: 'team-web' } : { kind: 'account' as const, accountId: scope.accountId },
+      capabilities: { ...base.environment.capabilities, manage } };
+    const targetLink = createDeploymentTargetLinkHeaderV1({ id: environment.runtimeTargetLinkId, environmentId: environment.id,
+      source: { kind: 'plugin', contribution }, targetKind: situation === 'another platform' ? 'beta' : 'vercel',
+      state: 'configured', activeDeploymentId: undefined, machines: [], members: [], machineId: undefined, installationId: undefined });
+    const content = DeploymentTargetLinkProviderContentV1Schema.parse({
+      credentialPrincipal: { kind: 'account', accountId: scope.accountId, purpose: { consumer: contribution, purpose: 'deploy.manage' },
+        target: { kind: 'hosted', hostedCredential: { resourceId: 'push-token', resourceRevision: 7 } } },
+      providerIdentity: { providerAccountId: 'vercel-account', providerResourceId: 'app', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, sourceMethod: 'gitIntegration',
+      preparedNative: { projectName: 'app', ...(situation === 'an unconnected Vercel project' ? {} : { gitSource: situation === 'a repository on GitLab'
+        ? { type: 'gitlab', projectId: '123' } : { type: 'github', repoId: '123' } }) },
+    });
+    const detail = environmentDetailForHome({ environment, targetLinks: [{ targetLink, content }],
+      content: { ...base.content, definition: { kind: 'repository', ref: 'main' } } });
+    // The Home names the Broker entry of the viewer's own credential only; a Team's page never carries one.
+    if (!anotherOwner) Object.assign(detail, { hostedBrokerEntry: {
+      accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+      entryMaterial: SavedSecretResourceMaterialV1Schema.parse({ resourceId: 'push-token', encryptionMode: 'plain',
+        storedContent: null, recipientEnvelope: null, entry: { ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'push-token' }),
+          source: 'shared_resource', relationship: 'owner', name: 'Vercel', kind: 'token', revision: 7, materialStatus: 'preparing_encrypted_access',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }),
+    } });
+    const forge = situation === 'a repository on GitLab' ? 'gitlab' as const : 'github' as const;
+    const sourceId = environment.projectSourceId;
+    homes.answer(scope.serverId, `GET /v1/projects/sources/${encodeURIComponent(sourceId)}`, {
+      body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage: true, source: { id: sourceId, revision: 1, name: 'My app',
+        owner: { kind: 'account', accountId: scope.accountId }, audience: [], createdByAccountId: scope.accountId,
+        repository: { provider: { id: forge, kind: forge, displayName: forge, baseUrl: `https://${forge}.com` },
+          repository: { nameWithOwner: 'owner/app' }, protocol: 'https' } } }) });
+    homes.answer(scope.serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+      automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 }) });
+    const { controller } = controllerFor({ detail, history: [] });
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      review={noReview} onOpenReceipt={() => {}} lifetime={context.accountLifetime} />);
+    const starter = 'subject-triggers-starter:deployOnPush';
+    try {
+      if (situation === 'a viewer who only deploys') {
+        await waitForContent(screen, 'project-deployments.environment.serving.none');
+        expect(screen.findByTestId(starter)).toBeNull();
+        return;
+      }
+      const reason = PUSH_REFUSALS[situation];
+      await waitForContent(screen, starter);
+      await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === starter)[0]?.props.subtitle)
+        .toBe(reason === null ? t('workflows.triggers.guided.starterState') : reason === 'vercelGit'
+          ? t('projects.deployments.overviewStatus.pushNeeds.vercelGit', { repository: 'owner/app' })
+          : t(`projects.deployments.overviewStatus.pushNeeds.${reason}`)));
+      // A refused entry can't be opened, and the page hands the section no setup behind it.
+      expect(typeof screen.findAll(node => node.props.testID === starter)[0]?.props.onPress).toBe(reason === null ? 'function' : 'undefined');
+      expect(screen.findAllByType(SubjectTriggersSection)[0]?.props.pushSetup === undefined).toBe(reason !== null);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+      await installed.dispose();
+      context.dispose();
+    }
+  },
+);

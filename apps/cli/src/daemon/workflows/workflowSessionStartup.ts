@@ -1,7 +1,8 @@
+import { AutomaticCheckStartRefusalV1Schema } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import type { ActionExecutorDeps, SessionInitialAccessDraftV1 } from '@happier-dev/protocol';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { ActionOperationRpcContext } from '@/daemon/actionOperations/actionOperationRpcHandlers';
 import type { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
@@ -23,6 +24,7 @@ import { configuration } from '@/configuration';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TeamSummaryV1Schema, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
+import type { TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { buildBackendTargetKeyV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -207,11 +209,12 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   credentials: StoredCredentials;
   serverId: string;
   teamId: string;
+  serverHttpBaseUrl?: string;
   runStartupScope?: WorkflowRunSessionStartupScope;
   signal?: AbortSignal;
 }>): Promise<TeamSummaryV1> {
   params.signal?.throwIfAborted();
-  const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+  const serverHttpBaseUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const scopeState = readActiveStartupScopeState(params.runStartupScope);
   const existing = scopeState?.teamSummaries.find(entry =>
     entry.serverHttpBaseUrl === serverHttpBaseUrl
@@ -259,6 +262,37 @@ export async function resolveScopedWorkflowTeamSummary(params: Readonly<{
   const team = await promise;
   params.signal?.throwIfAborted();
   return team;
+}
+
+export function assertWorkflowSessionPrimaryTeam(visibleTeamId?: string | null, primaryTeamId?: string | null): void {
+  if (visibleTeamId && primaryTeamId !== undefined && primaryTeamId !== visibleTeamId) {
+    throw new WorkflowSessionCompositionError('target_unavailable');
+  }
+}
+
+export async function resolveWorkflowSessionTeamAccess(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  serverHttpBaseUrl?: string;
+  visibleTeamId?: string | null;
+  primaryTeamId?: string | null;
+  pressedTeamPolicy?: TeamSessionCreationPolicyV1 | null;
+  runStartupScope?: WorkflowRunSessionStartupScope;
+  signal?: AbortSignal;
+}>): Promise<Readonly<{ initialAccess?: SessionInitialAccessDraftV1; primaryTeamId?: string | null }>> {
+  const { visibleTeamId, primaryTeamId, pressedTeamPolicy } = params;
+  const authoredPrimary = primaryTeamId === undefined ? {} : { primaryTeamId };
+  if (!visibleTeamId) return authoredPrimary;
+
+  const policy = pressedTeamPolicy === undefined
+    ? (await resolveScopedWorkflowTeamSummary({ ...params, teamId: visibleTeamId })).policy.sessionCreationPolicy
+    : pressedTeamPolicy;
+  if (policy === null) throw new WorkflowSessionCompositionError('target_unavailable');
+  return {
+    initialAccess: { grants: [{ subject: { kind: 'team', teamId: visibleTeamId }, accessLevel: 'view', canApprovePermissions: false }] },
+    ...(policy === 'team_required' ? { primaryTeamId: visibleTeamId } : {}),
+    ...authoredPrimary,
+  };
 }
 
 function buildWorkflowRoleResolver(params: Readonly<{
@@ -325,6 +359,7 @@ function createAccountSettingsUnavailableError(
 async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  homeConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   signal?: AbortSignal;
 }>): Promise<Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>> {
@@ -347,6 +382,7 @@ async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
         allowCacheFallback: false,
         honorAccountSettingsModeEnv: false,
         publication: 'invocation',
+        homeConnection: params.homeConnection,
         ...(params.signal ? { signal: params.signal } : {}),
       });
     } catch (error) {
@@ -578,6 +614,8 @@ function buildWorkflowStartupHarness(params: Readonly<{
     get sessionPlacement() { return invocationStorage.getStore()?.birthContext.sessionPlacement; },
     get projectFiles() { return invocationStorage.getStore()?.birthContext.projectFiles; },
     get quietReport() { return invocationStorage.getStore()?.birthContext.quietReport; },
+    get sessionMessageCollect() { return invocationStorage.getStore()?.birthContext.sessionMessageCollect; },
+    get startSettingsApplied() { return invocationStorage.getStore()?.birthContext.startSettingsApplied; },
     get workflowRequesterCustody() { return invocationStorage.getStore()?.birthContext.workflowRequesterCustody; },
     projectCreationFailure: error => {
       const handler = invocationStorage.getStore()?.birthContext.projectCreationFailure;
@@ -599,6 +637,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
       const { prepareSessionCreationTarget } = await import('@/session/creation/prepareSessionCreationTarget');
       return await prepareSessionCreationTarget({
         request,
+        readMachineMetadataSnapshot: invocationStorage.getStore()?.readMachineMetadataSnapshot,
         signal: options?.signal ?? invocationStorage.getStore()!.operationSignal,
       });
     },
@@ -639,7 +678,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
           return snapshot;
         }, scopedSecretOperationContext)
       : deps.createActionSettingsProvider({
-          scopeKey: resolveAccountSettingsScopeKey(params.credentials), allowEnvironmentOverride: false,
+          scopeKey: resolveAccountSettingsScopeKey(params.credentials),
           // An encrypted guest's own Off and Ask, as their App last sent them.
           ...(params.credentials.heldWorkflowRun && readRequesterActionChoices(readAccountIdFromToken(params.credentials.token) ?? '')
             ? { getAccountSettings: () => createWithheldRequesterAccountSettings(params.credentials, 0).settings } : {}),
@@ -660,6 +699,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
 export async function prepareWorkflowSessionRequester(
   input: Omit<Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0], 'homeServerIdentityId' | 'boundary' | 'ownRequestEvidence'> & Readonly<{
     savedSecretOperationContext?: Pick<SavedSecretOperationContextV1, 'machineAdmission'>;
+    homeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
     boundary: Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0]['boundary'] & Readonly<{
       getObservedServerIdentityId(): string | null | Promise<string | null>;
     }>;
@@ -685,6 +725,7 @@ export type WorkflowSessionStartupHost = Readonly<{
   serverId: string;
   machineId: string;
   observeExecution: HostActionOperationRuntime['observeExecution'];
+  shutdownSignal?: AbortSignal;
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
   rpcContext: ActionOperationRpcContext;
   machineActionDirectTargetTransport?: MachineActionDirectTargetTransport;
@@ -693,7 +734,7 @@ export type WorkflowSessionStartupHost = Readonly<{
   sessionCreationInstallation?: Pick<CurrentMachineInstallation['identity'], 'installationId' | 'privateKey'>;
   transport(operation: Parameters<Parameters<HostActionOperationRuntime['observeExecution']>[0]['execute']>[0]): DirectSpawnedSessionTransport;
   observeOperation(operation: ActionCompletionOperation, options: Readonly<{
-    waitForTerminal: boolean; includeSetupReview: boolean; signal?: AbortSignal;
+    waitForTerminal: boolean; includeSetupReview: boolean; signal?: AbortSignal; sinceRevision?: number;
   }>): Promise<unknown>;
   cancelOperation(operation: ActionCompletionOperation): Promise<unknown>;
   cleanupOnFailure(): Promise<void>;
@@ -727,12 +768,13 @@ export async function runObservedWorkflowSessionStartup(
     if (cancelAcceptedStartup) cancelAcceptedStartup();
     else if (address) await host.cancelOperation(address);
   };
-  const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal) => {
+  const read = async (waitForTerminal: boolean, includeSetupReview: boolean, readSignal = observation.signal, sinceRevision?: number) => {
     if (!address || address.serverId !== host.serverId || address.machineId !== host.machineId) {
       throw new Error('workflow_invocation_fact_conflict');
     }
     const parsed = ActionOperationGetV1ResponseSchema.parse(await host.observeOperation(address, {
       waitForTerminal, includeSetupReview, ...(readSignal ? { signal: readSignal } : {}),
+      ...(sinceRevision !== undefined ? { sinceRevision } : {}),
     }));
     const operation = parsed.kind === 'found' ? parsed.operation
       : readRetainedWorkflowSessionStartupFailure(input.retainedOperationSnapshot, address, input.creationKey);
@@ -745,6 +787,7 @@ export async function runObservedWorkflowSessionStartup(
     return operation;
   };
   const rejectFromOriginalOperation = async (error: unknown): Promise<never> => {
+    if (observation.signal.reason instanceof WorkflowRuntimeInterruption) observation.signal.throwIfAborted();
     if (!address || signal?.aborted) throw error;
     const operation = await read(false, false);
     if (operation.state !== 'failed') throw error;
@@ -872,9 +915,12 @@ export async function runObservedWorkflowSessionStartup(
               observedFeaturesSnapshot = snapshot;
               return snapshot;
             };
+            const preparationSignal = host.shutdownSignal
+              ? AbortSignal.any([operation.signal, host.shutdownSignal]) : operation.signal;
             const { resolveTokenStartContext } = await import('@/session/actions/tokenStartContext');
             const started = await resolveTokenStartContext(input.actionAdmission.context, { machineId: host.machineId, credentials: input.request.credentials,
-              installation: host.sessionCreationInstallation, serverHttpBaseUrl, workflowStep: true, signal: operation.signal });
+              installation: host.sessionCreationInstallation, serverHttpBaseUrl, workflowStep: true, signal: preparationSignal,
+              homeReadConnection: input.homeReadConnection });
             if (!started.ok) {
               try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
               return started;
@@ -974,6 +1020,8 @@ export async function runObservedWorkflowSessionStartup(
                 ...(input.actionAdmission.sessionPlacement ? { sessionPlacement: input.actionAdmission.sessionPlacement } : {}),
                 ...(input.actionAdmission.projectFiles ? { projectFiles: input.actionAdmission.projectFiles } : {}),
                 ...(input.actionAdmission.quietReport ? { quietReport: input.actionAdmission.quietReport } : {}),
+                sessionMessageCollect: input.actionAdmission.sessionMessageCollect,
+                startSettingsApplied: input.actionAdmission.startSettingsApplied,
                 projectCreationFailure: error => {
                   spawnFailure = error;
                   const refusal = readWorkflowSessionStartupRefusal(error);
@@ -989,8 +1037,9 @@ export async function runObservedWorkflowSessionStartup(
               ? await resolveScopedWorkflowAccountSettingsSnapshot({
                   credentials: input.request.credentials,
                   serverHttpBaseUrl,
+                  homeConnection: input.homeReadConnection,
                   ...(input.stepAccountSettingsScope ? { stepAccountSettingsScope: input.stepAccountSettingsScope } : {}),
-                  signal: operation.signal,
+                  signal: preparationSignal,
                 })
               : undefined;
             const savedSecretOperationContext = requesterSettings ?? (scopedSettingsSnapshot
@@ -1024,7 +1073,7 @@ export async function runObservedWorkflowSessionStartup(
             const created = SessionSpawnNewActionResultV1Schema.safeParse(result.ok ? result.result : result.details);
             if (!result.ok && !(created.success && created.data.type === 'error')) {
               if (spawnFailure) throw spawnFailure;
-              if (result.failureCause) {
+              if (result.failureCause || AutomaticCheckStartRefusalV1Schema.safeParse(result.details).success) {
                 try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
                 return result;
               }
@@ -1043,7 +1092,10 @@ export async function runObservedWorkflowSessionStartup(
             }
             return { ok: true, result: created.data };
           } catch (error) {
+            const shuttingDown = host.shutdownSignal?.aborted && error === host.shutdownSignal.reason;
+            if (shuttingDown) observation.abort(new WorkflowRuntimeInterruption());
             try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
+            if (shuttingDown) observation.signal.throwIfAborted();
             if (operation.signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             if (error instanceof WorkflowSessionCompositionError && error.code === 'account_settings_unavailable') {
               return { ok: false, errorCode: 'account_settings_unavailable', error: 'account_settings_unavailable' };
@@ -1065,15 +1117,14 @@ export async function runObservedWorkflowSessionStartup(
     const completion = (async () => {
       let operation = initialOperation ?? await read(false, false);
       if (!initialOperation) await input.onObservation?.(operation);
-      if (operation.state === 'running' || operation.state === 'accepted') {
-        operation = await read(true, true);
+      while ((operation.state === 'running' || operation.state === 'accepted') && !operation.observation) {
+        const held = operation.setupReview
+          || operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval';
+        // Let the operation's revision stream carry the release before Session birth.
+        const next = await read(true, !held, observation.signal, held ? operation.revision : undefined);
+        if (next.revision === operation.revision) break;
+        operation = next;
         if (operation.state !== 'succeeded') await input.onObservation?.(operation);
-        if (operation.setupReview || operation.progress?.kind === 'phase' && operation.progress.phase === 'waiting_for_approval') {
-          // The explicit review read publishes the hold. Its original operation
-          // then owns consent and birth while this terminal-only read waits.
-          operation = await read(true, false);
-          if (operation.state === 'failed') await input.onObservation?.(operation);
-        }
       }
       if (operation.state === 'cancelled') throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
       if (operation.state === 'failed') {
@@ -1109,6 +1160,7 @@ export async function runObservedWorkflowSessionStartup(
     if (!address) {
       try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
     }
+    if (observation.signal.reason instanceof WorkflowRuntimeInterruption) observation.signal.throwIfAborted();
     if (signal?.aborted && classifyWorkflowAbort(signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
     throw error;
   } finally {

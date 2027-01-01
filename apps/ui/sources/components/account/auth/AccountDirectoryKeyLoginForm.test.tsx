@@ -103,6 +103,25 @@ it.each(['login', 'provision'] as const)('keeps a reached service refusal distin
     }
 });
 
+it('keeps a wrong recovery key on the form with its existing sentence', async () => {
+    const fixture = createDirectoryHttpFixture();
+    boundary.request.mockImplementation(async (_endpoint: string, path: string) => {
+        if (path === '/v1/auth/account-directory/challenge') return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+        return Response.json({ error: 'invalid-signature' }, { status: 401 });
+    });
+    const onResult = vi.fn();
+    screen = await renderForm(<AccountDirectoryKeyLoginForm service={fixture.service} serviceName="Directory"
+        mode="login" intent={{ kind: 'refresh' }} onBack={() => {}} onResult={onResult} />);
+
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+
+    await vi.waitFor(() => expect(screen!.findByTestId('restore-manual-secret-error')?.props.children)
+        .toBe(t('errors.recoveryKeyDoesNotOpenAccount')));
+    expect(onResult).not.toHaveBeenCalled();
+    expect(screen.findByTestId('restore-manual-secret-input')?.props.value).toBe('A'.repeat(43));
+});
+
 it('retains the chosen Home through exact Account reauthentication', async () => {
     const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
     fixture.state.homes.push({ ...fixture.home, homeServerIdentityId: 'srv_other', label: 'Other Home',

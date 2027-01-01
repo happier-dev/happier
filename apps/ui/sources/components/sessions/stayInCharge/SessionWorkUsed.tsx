@@ -13,11 +13,13 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     readSessionPresentationInputDisplay, readSessionPresentationRecord,
 } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -37,6 +39,7 @@ import { readSessionRelationRecord } from '../work/reportSubtree';
 import type { WorkSpendingJob } from '../work/sessionWorkTaskItems';
 import { useLastWrite } from '../work/useLastWrite';
 import type { useSessionArchivedReports } from '../work/useSessionArchivedReports';
+import { useWorkHold, WorkNoticeRetry } from '../work/WorkPauseLine';
 import { SaveWorkAsTasksContext } from '../work/WorkRowEnd';
 
 import { describeUsedOfLimit, firstWorkSpendingLimit } from './spendingLimitTerms';
@@ -80,8 +83,9 @@ export function WorkUsed({ rows, workers, tokens, money, elsewhere, readAtMs, sc
     const scale = readWorkUsedScale(tokens.amount ?? 0);
     const inPlans = !money.amount && rows.length > 0 && rows.every(({ cost }) => cost.billingContext === 'subscription_included');
     const recorded = tokens.amount !== null || Boolean(money.amount);
+    const incompleteZero = tokens.amount === 0 && tokens.bound !== 'exact' && !money.amount;
     return <View testID="session-work-used" style={styles.body}>
-        {recorded ? <View style={styles.sum}>
+        {incompleteZero ? null : recorded ? <View style={styles.sum}>
             <Text style={styles.amount}>{tokens.amount === null ? '–' : scale.format(tokens.amount)}</Text>
             <View style={styles.sumWords}>
                 <Text style={styles.unit}>{t(SCALE_UNITS[scale.unit])}</Text>
@@ -113,9 +117,10 @@ type SessionWorkUsedReadingProps = Readonly<{
 }>;
 /** Undefined while the saved jobs aren't read; null when this chat leads none. */
 type JobTerms = Readonly<{ job?: WorkSpendingJob | null }>;
+type Allowing = Readonly<{ lifetime: ServerAccountScopeLifetime | null }>;
 
 /** Stands in the Work pane's place while it is open. */
-function SessionWorkUsedPage(props: SessionWorkUsedReadingProps & JobTerms) {
+function SessionWorkUsedPage(props: SessionWorkUsedReadingProps & JobTerms & Allowing) {
     const isSessionVisible = useSessionRecordingVisibility();
     // The Work source includes each visible ancestor. If recording now hides one, the captured reading is stale.
     const readingWithheld = props.workers.some(({ sessionId }) => !isSessionVisible({ sessionId, serverId: props.scope.serverId }));
@@ -123,23 +128,25 @@ function SessionWorkUsedPage(props: SessionWorkUsedReadingProps & JobTerms) {
         : <SessionWorkUsedReading {...props} />;
 }
 
-function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers, job }: SessionWorkUsedReadingProps & JobTerms) {
+function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers, job, lifetime }: SessionWorkUsedReadingProps & JobTerms & Allowing) {
     const members = React.useMemo(() => workers.map(({ sessionId, accountId }): SessionJobUsageMember => ({ sessionId, accountId, machineId: null })), [workers]);
     const saveAsTasks = React.useContext(SaveWorkAsTasksContext);
-    const edit = job ? (fields: object) => editOwnTask(scope, job.address, { fields }) : null;
+    const edit = job ? async (fields: object) => (await editOwnTask(scope, job.address, { fields })).error : null;
     const terms = useLastWrite<string | null>(job?.limit ? JSON.stringify(job.limit) : null,
         edit && (value => edit({ workSpendingLimit: value === null ? null : JSON.parse(value) })));
     const limit = React.useMemo((): WorkSpendingLimitV1 | null => terms.value === null ? null : JSON.parse(terms.value), [terms.value]);
-    const [allowing, setAllowing] = React.useState<Readonly<{ busy: boolean; problem: string | null }>>({ busy: false, problem: null });
-    const allow = async () => {
-        if (!edit) return;
-        setAllowing({ busy: true, problem: null });
-        setAllowing({ busy: false, problem: await edit({ hold: null }) });
-    };
+    const { busy, error, retry, hold } = useWorkHold(lifetime, sessionId);
     const usage = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers, includeContributions: true, limit: limit ?? undefined });
-    const row = job ? <WorkSpendingLimit limit={limit} first={firstWorkSpendingLimit({ rows: usage.contributions ?? NO_ROWS, tokens: usage.tokens.amount, money: usage.money.amount })}
-        used={usage.decision?.amount ?? null} reached={job.reached} paused={job.held} busy={allowing.busy} problem={terms.problem ?? allowing.problem}
-        onChange={job.mine ? next => terms.set?.(next && JSON.stringify(next)) : null} onAllow={() => { void allow(); }} />
+    const hasFinishedTurn = useStorage(({ sessions, sessionListRowsByServerId }) => workers.some(({ sessionId: id }) => {
+        const relation = readSessionRelationRecord(sessions, id, scope.serverId, sessionListRowsByServerId);
+        return relation !== undefined && readSessionPresentationRecord(relation).latestTurnStatus === 'completed';
+    }), React.useMemo(() => ({ sessions: workers.map(worker => worker.sessionId), sessionListRowsByServerId: [scope.serverId] }), [scope.serverId, workers]));
+    // Before the first turn is through nothing could be counted yet, also of an Agent that does report what it used.
+    const undecided = usage.decision?.status === 'unresolved' && (Boolean(usage.decision.amount) || hasFinishedTurn);
+    const row = job ? <><WorkSpendingLimit limit={limit} first={firstWorkSpendingLimit({ rows: usage.contributions ?? NO_ROWS, tokens: usage.tokens.amount, money: usage.money.amount })}
+        used={usage.decision?.amount ?? null} undecided={undecided} reached={job.reached} paused={job.held} busy={busy} problem={terms.problem ?? error}
+        onChange={job.mine ? next => terms.set?.(next && JSON.stringify(next)) : null} onAllow={() => hold([{ address: job.address, named: { name: job.title } }], null)} />
+        {retry ? <WorkNoticeRetry id={job.address.taskId} busy={busy} retry={retry} /> : null}</>
         : job === null && saveAsTasks ? <WorkSpendingLimitNeedsTasks onSave={saveAsTasks} /> : null;
     if (usage.settled) return <WorkUsed rows={usage.contributions ?? NO_ROWS} workers={workers} tokens={usage.tokens}
         money={usage.money} elsewhere={usage.excluded.length} readAtMs={usage.readAtMs} scope={scope} limit={row} />;
@@ -217,9 +224,32 @@ export function useSessionWorkUsedAmount({ onPress, ...job }: JobInput & Readonl
     return known?.sessionId === job.sessionId && !job.recordingPrivacyWithheld ? <WorkUsedAmount quiet read={known.read} job={job.job} onPress={onPress} /> : null;
 }
 
+/** The amount in the head of Work over the whole width. A press shows beneath it what it used and how much it may use. */
+export function useSessionWorkUsedBeneath({ lifetime, onSaveAsTasks, ...input }: Omit<JobInput, 'scope'> & Allowing & Readonly<{ onSaveAsTasks: (() => void) | null }>): React.ReactElement | null {
+    const scope = lifetime?.scope ?? null;
+    const anchorRef = React.useRef<View>(null);
+    const [opened, setOpened] = React.useState<SessionWorkUsedReadingProps | null>(null);
+    const read = useReadJob({ ...input, scope });
+    const amount = useSessionWorkUsedAmount({ ...input, scope, onPress: () => setOpened(opened ? null : read?.() ?? null) });
+    const shown = opened?.sessionId === input.sessionId && areServerAccountScopesEqual(opened.scope, scope) ? opened : null;
+    return amount && <>
+        <View ref={anchorRef} collapsable={false}>{amount}</View>
+        {shown ? <Popover open anchorRef={anchorRef} placement="bottom" gap={6} maxWidthCap={USED_WIDTH_PX} phonePresentation="sheet" autoFocusOnOpen
+            portal={USED_PORTAL} accessibilityLabel={t('stayInCharge.usedTitle')} onRequestClose={() => setOpened(null)}>
+            {({ maxHeight, maxWidth }) => <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme" containerStyle={{ width: Math.min(maxWidth, USED_WIDTH_PX) }}>
+                <View style={styles.beneath}><SaveWorkAsTasksContext.Provider value={onSaveAsTasks}>
+                    <SessionWorkUsedPage {...shown} job={input.job} lifetime={lifetime} />
+                </SaveWorkAsTasksContext.Provider></View>
+            </FloatingOverlay>}
+        </Popover> : null}
+    </>;
+}
+
 /** "What it used" of the Work pane, for a job of the person's own with helpers in chats of their own: its menu row, and the page it opens in the pane's place. */
-export function useSessionWorkUsed(job: JobInput): Readonly<{ action: ItemAction | null; amount: React.ReactElement | null; page: React.ReactElement | null; close: () => void }> {
-    const { sessionId, scope, recordingPrivacyWithheld } = job;
+export function useSessionWorkUsed({ lifetime, ...input }: Omit<JobInput, 'scope'> & Allowing): Readonly<{ action: ItemAction | null; amount: React.ReactElement | null; page: React.ReactElement | null; close: () => void }> {
+    const scope = lifetime?.scope ?? null;
+    const job = { ...input, scope };
+    const { sessionId, recordingPrivacyWithheld } = job;
     const [opened, setOpened] = React.useState<SessionWorkUsedReadingProps | null>(null);
     const close = React.useCallback(() => setOpened(null), []);
     const read = useReadJob(job);
@@ -234,9 +264,11 @@ export function useSessionWorkUsed(job: JobInput): Readonly<{ action: ItemAction
         id: 'work.used', icon: 'stack', title: t('stayInCharge.usedTitle'), inlineTestID: 'session-work-more.used', onPress: open,
     } as const : null, [open, read]);
     const shown = opened?.sessionId === sessionId && areServerAccountScopesEqual(opened.scope, scope) ? opened : null;
-    return { action, amount: read && !recordingPrivacyWithheld ? <WorkUsedAmount read={read} job={job.job} onPress={open} /> : null, page: shown ? <SessionWorkUsedPage {...shown} job={job.job} /> : null, close };
+    return { action, amount: read && !recordingPrivacyWithheld ? <WorkUsedAmount read={read} job={job.job} onPress={open} /> : null, page: shown ? <SessionWorkUsedPage {...shown} job={job.job} lifetime={lifetime} /> : null, close };
 }
 
+const USED_WIDTH_PX = 380;
+const USED_PORTAL = { web: true, native: true, matchAnchorWidth: false, anchorAlign: 'end' } as const;
 const SCALE_UNITS = { million: 'stayInCharge.usedMillion', thousand: 'stayInCharge.usedThousand', one: 'stayInCharge.usedUnit' } as const;
 
 const PAYER_PROFILE_DEMAND = { profileScope: true, profile: ['connectedAccountsV4'] } as const;
@@ -245,6 +277,7 @@ const NO_ACCOUNTS: readonly QualifiedConnectedAccountProfileV4[] = Object.freeze
 
 const styles = StyleSheet.create(theme => ({
     body: { gap: 18 },
+    beneath: { padding: theme.space.s16 },
     sum: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     amount: { ...Typography.variant('title', 'semiBold'), fontSize: 40, lineHeight: 44, letterSpacing: -1.6, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     sumWords: { flex: 1, minWidth: 0 },

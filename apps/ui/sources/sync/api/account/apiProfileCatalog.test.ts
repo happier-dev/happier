@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@/encryption/base64';
-import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isLegacyAuthCredentials, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getStorage } from '@/sync/domains/state/storage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -1420,6 +1420,38 @@ describe('Profile catalog captured Account transport', () => {
         expect(projection).toMatchObject({ source: 'destination' });
         expect(settingsReadCounter.count).toBe(0);
     });
+    it('refreshes the saved statement time when kept current keys become active again', async () => {
+        vi.useFakeTimers({ now: 1000 });
+        try {
+            const { persistAccountE2eeMaterialCustody } = await import('@/sync/ops/account/accountE2eeMaterialCustody');
+            const target = { serverUrl: 'https://profile-home-a.example.test', serverId: scope.serverId };
+            const secret = new Uint8Array(32).fill(7);
+            const historical = { ...credentialsFor('a'), secret: encodeBase64(secret, 'base64url'), custody: 'historical' as const, encryptionOffAtMs: 2000 };
+            await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, historical);
+            await expect(persistAccountE2eeMaterialCustody({
+                credentials: historical,
+                captured: { target },
+                custody: 'active',
+                persistCredentials: async (next, options) => {
+                    const stored = await TokenStorage.setCredentialsForServerUrl(target.serverUrl, {
+                        serverId: target.serverId, expectedCredentials: options?.expectedCredentials,
+                    }, next);
+                    if (!stored) throw new Error('Expected the reactivated credential to be stored');
+                    return { kind: 'completed' };
+                },
+            })).resolves.toBe(true);
+            const reactivated = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+            if (!reactivated || !isLegacyAuthCredentials(reactivated)) {
+                throw new Error('Expected reactivated legacy credentials');
+            }
+            expect(reactivated.secret).toBe(historical.secret);
+            expect(reactivated.custody).toBeUndefined();
+            expect(reactivated.encryptionOffAtMs).toBeGreaterThan(2000);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('consumes the replacement Plain observation after conversion keeps historical keys', async () => {
         const { handleUpdateAccountSocketUpdate } = await import('@/sync/engine/account/syncAccount');
         const { captureAccountSettingsRequest } = await import('@/sync/api/account/accountSettingsRequest');

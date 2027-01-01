@@ -1,7 +1,7 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { Pressable } from 'react-native';
-import { Circle, Path, Rect } from 'react-native-svg';
+import { Circle, Path } from 'react-native-svg';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -206,8 +206,9 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
                 return;
             }
             if (name.startsWith('Score hour')) {
-                const first = screen.findAllByType(Rect).find(node => Number(node.props.x) > 8)!;
-                await pressMark('agent-chart.plot', Number(first.props.x) + Number(first.props.width) / 2, Number(first.props.y) + Number(first.props.height) / 2);
+                const first = screen.findAllByType(Circle).find(node => Number(node.props.cx) > 8);
+                expect(first, 'the measured midnight mark in the Score plot').toBeDefined();
+                await pressMark('agent-chart.plot', Number(first!.props.cx), Number(first!.props.cy));
                 return;
             }
             if (name === 'run duration dot') {

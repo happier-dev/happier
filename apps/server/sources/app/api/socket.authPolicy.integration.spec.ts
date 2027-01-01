@@ -1,3 +1,6 @@
+import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import Fastify from "fastify";
 import { Server } from "socket.io";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,11 +15,8 @@ import { pauseSqliteRequest, selectsField } from "@/testkit/observeSqliteRequest
 import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { resolveMachineAdmissionInTx, setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
@@ -254,12 +254,12 @@ describe("startSocket (auth policy enforcement)", () => {
 
     it.each(['installation-id', 'public-key'])('refuses a displaced %s on its next authenticated connection', async (change) => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const oldKey = tweetnacl.sign.keyPair();
-        const newKey = change === 'public-key' ? tweetnacl.sign.keyPair() : oldKey;
+        const oldKey = installationKeyPairFixture();
+        const newKey = change === 'public-key' ? installationKeyPairFixture() : oldKey;
         const machine = await db.machine.create({ data: {
             id: `rebound-${account.id}`, accountId: account.id,
             installationId: change === 'installation-id' ? 'installation-new' : 'installation-old',
-            installationPublicKey: new Uint8Array(newKey.publicKey),
+            installationPublicKey: new Uint8Array(newKey.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(newKey.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'rebound' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         } });
@@ -272,7 +272,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const socket = ioClient(`http://127.0.0.1:${address.port}`, { path: '/v1/updates', transports: ['websocket'],
             reconnection: false, autoConnect: false, auth: { token, clientType: 'machine-scoped', machineId: machine.id,
                 runtimeId: 'displaced-runtime', startupSource: 'manual', serviceManaged: false,
-                installationId: 'installation-old', installationPublicKey: encodeProtocolBase64(oldKey.publicKey, 'base64url'),
+                installationId: 'installation-old', installationPublicKey: encodeProtocolBase64(oldKey.ed25519PublicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, installationId: 'installation-old',
                     machineId: machine.id, accountId: account.id }, privateKey: oldKey.secretKey }) } });
         try {
@@ -292,14 +292,14 @@ describe("startSocket (auth policy enforcement)", () => {
     it.each([true, false])('withdraws retained connection capabilities before a same-installation predecessor reconnect (requester protection: %s)', async retainedRequesterProtection => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = `installation-${account.id}`;
         const siblingCapabilities = { sessionSpawn: { protocolVersions: [1] } };
         const capabilities = { ...siblingCapabilities, requesterExecutionIsolation: { protocolVersions: [1] },
             connectedAccountAuthentication: { protocolVersions: [1] } };
         const retainedSiblings = { ...siblingCapabilities, futureOperation: { protocolVersions: [2] } };
         const machine = await db.machine.create({ data: { id: `downgrade-${account.id}`, accountId: account.id,
-            installationId, installationPublicKey: new Uint8Array(installation.publicKey), active: true,
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'downgrade-host', platform: 'linux', happyCliVersion: '0.3.0',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -343,7 +343,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const connect = () => ioClient(`http://127.0.0.1:${address.port}`, { path: '/v1/updates', transports: ['websocket'],
             reconnection: false, autoConnect: false, auth: { token, clientType: 'machine-scoped', machineId: machine.id,
                 runtimeId: 'same-installation-downgrade', startupSource: 'manual', serviceManaged: false,
-                installationId, installationPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url'),
+                installationId,
                 installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,
                     machineId: machine.id, accountId: account.id }, privateKey: installation.secretKey }) } });
         const oldDaemon = connect();
@@ -1556,11 +1556,11 @@ describe("startSocket (auth policy enforcement)", () => {
 
     it("makes a cleanly stopped Machine offline immediately and admits its replacement without the presence timeout", async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = `clean-stop-${account.id}`;
         const machine = await db.machine.create({ data: {
             id: `clean-stop-${account.id}`, accountId: account.id, installationId,
-            installationPublicKey: new Uint8Array(installation.publicKey), active: false,
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), active: false,
             metadata: encodePlainMachineStoredContent({ host: 'clean-stop', platform: 'linux', happyCliVersion: '0.3.0',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -1576,7 +1576,6 @@ describe("startSocket (auth policy enforcement)", () => {
             path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
             auth: { token: machineToken, clientType: 'machine-scoped', machineId: machine.id, runtimeId,
                 startupSource: 'manual', serviceManaged: false, installationId,
-                installationPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,
                     machineId: machine.id, accountId: account.id }, privateKey: installation.secretKey }),
             },
@@ -1643,12 +1642,12 @@ describe("startSocket (auth policy enforcement)", () => {
 
     it("verifies an installed Machine publisher once at connect, accepts semantic beats without reverification, and evicts it on sign-out", async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = `publisher-installation-${account.id}`;
         const lastSeen = new Date(Date.now() - 70_000);
         const machine = await db.machine.create({ data: {
             id: `publisher-${account.id}`, accountId: account.id,
-            installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'publisher-host', platform: 'linux', happyCliVersion: '0.3.0',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -1665,7 +1664,7 @@ describe("startSocket (auth policy enforcement)", () => {
         const publisherAuth = {
             token: machineToken, clientType: 'machine-scoped', machineId: machine.id,
             runtimeId: 'installed-machine-publisher', startupSource: 'manual', serviceManaged: false,
-            installationId, installationPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url'),
+            installationId,
             installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,
                 machineId: machine.id, accountId: account.id }, privateKey: installation.secretKey }),
         };

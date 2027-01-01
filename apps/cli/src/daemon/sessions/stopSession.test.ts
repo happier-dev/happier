@@ -299,6 +299,9 @@ describe('createStopSession', () => {
       sessionId: 'sess-stranded-dead-host',
       stoppedAt: expect.any(Number),
     });
+    recoverStrandedTerminalControlServiceability.mockClear();
+    await expect(stop('sess-deleted-at-home', { deletedFromBoundHome: true })).resolves.toEqual({ status: 'not_found' });
+    expect(recoverStrandedTerminalControlServiceability).not.toHaveBeenCalled();
   });
 
   it('retires upstream authority before signaling a tracked runner', async () => {

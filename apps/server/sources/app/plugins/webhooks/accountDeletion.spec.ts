@@ -107,6 +107,7 @@ describe("cleanupPluginWebhooksForAccountDeletionTxV1", () => {
                 ensureRequestFingerprint: null,
                 setupKind: null,
                 routingPolicy: null,
+                brokerEventPermissions: null,
                 enabled: false,
                 revision: { increment: 1 },
                 revokedAt: null,

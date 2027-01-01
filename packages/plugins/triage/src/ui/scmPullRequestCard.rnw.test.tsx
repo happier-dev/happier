@@ -470,7 +470,7 @@ describe('Git pane PR card', () => {
     expect(calls.find(call => (call.input as { kind?: string } | undefined)?.kind === 'configure')).toEqual({
       action: { pluginId: 'happier.channels', localId: 'session-pull-request-watch-v1' },
       input: { kind: 'configure', sessionId: SESSION_ID, bindingId: 'binding-1', expectedRevision: 1,
-        policy: { mode: 'address', archiveAfterMerge: true } },
+        policy: { mode: 'address' } },
     });
   });
 

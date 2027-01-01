@@ -21,7 +21,8 @@ import { join } from 'node:path';
 
 import { firstOpenAppUrl, requireFirstOpenFixtureHome, prepareFirstOpenExternalFixture, resolveFirstOpenFixtureTarget } from '../../src/testkit/uiE2e/firstOpenFixtureTarget';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
-import { startTestDaemon } from '../../src/testkit/daemon/daemon';
+import { readDaemonDiagnostics, startTestDaemon } from '../../src/testkit/daemon/daemon';
+import { describeNewerHomeRefusals, startHttpRequestRecordingProxy, type HttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
 import { repoRootDir } from '../../src/testkit/paths';
 import { prepareNativeCustody } from '../../../../apps/cli/src/test-setup';
 import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
@@ -59,24 +60,40 @@ test.describe.configure({ timeout: 420_000 });
 let server: StartedServer | undefined;
 let ui: StartedUiWeb | undefined;
 let uiBaseUrl: string;
+let fixtureHomeUrl: string;
+let newerHomeProxy: HttpRequestRecordingProxy | undefined;
+let newerHomeActive = false;
+const exerciseNewerHome = process.env.HAPPIER_E2E_FIRST_OPEN_NEWER_HOME === '1';
 const target = resolveFirstOpenFixtureTarget(process.env);
 const liveStack = target.kind === 'external';
 
 test.beforeAll(async () => {
     if (target.kind === 'external') {
+        if (exerciseNewerHome) throw new Error('The newer Home journey needs an owned fixture Home');
         const { appUrl, homeUrl } = await prepareFirstOpenExternalFixture(target);
         uiBaseUrl = appUrl;
+        fixtureHomeUrl = homeUrl;
         console.log('First Open worker Home ready', homeUrl);
         return;
     }
-    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiEnv));
+    const startupBudgetMs = resolveUiWebBeforeAllTimeoutMs(uiEnv);
+    test.setTimeout(startupBudgetMs);
     const port = await reserveAvailablePort();
+    const directHomeUrl = `http://127.0.0.1:${port}`;
+    if (exerciseNewerHome) {
+        newerHomeProxy = await startHttpRequestRecordingProxy({
+            targetBaseUrl: directHomeUrl, simulateNewerHome: () => newerHomeActive,
+        });
+    }
+    const homeUrl = newerHomeProxy?.baseUrl ?? directHomeUrl;
     server = await startServerLight({
         testDir,
         port,
+        ...(exerciseNewerHome ? { startupTimeoutMs: startupBudgetMs } : {}),
         dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
         extraEnv: {
-            HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}`,
+            HAPPIER_PUBLIC_SERVER_URL: homeUrl,
+            ...(newerHomeProxy ? { HAPPIER_CANONICAL_SERVER_URL: homeUrl } : {}),
             AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
             HAPPIER_FEATURE_AUTH_PAIRING__DESKTOP_QR_MOBILE_SCAN_ENABLED: '1',
@@ -84,13 +101,14 @@ test.beforeAll(async () => {
         },
     });
     await requireFirstOpenFixtureHome(server.baseUrl);
+    fixtureHomeUrl = newerHomeProxy?.baseUrl ?? server.baseUrl;
     if (target.kind === 'shared-expo') {
-        uiBaseUrl = firstOpenAppUrl(target.uiUrl, '/', server.baseUrl);
+        uiBaseUrl = firstOpenAppUrl(target.uiUrl, '/', homeUrl);
         return;
     }
     ui = await startUiWeb({
         testDir,
-        env: { ...uiEnv, EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl },
+        env: { ...uiEnv, EXPO_PUBLIC_HAPPY_SERVER_URL: homeUrl },
     });
     uiBaseUrl = normalizeLoopbackBaseUrl(ui.baseUrl);
 });
@@ -99,7 +117,7 @@ test.afterAll(async () => {
     try {
         await ui?.stop();
     } finally {
-        await server?.stop();
+        try { await server?.stop(); } finally { await newerHomeProxy?.stop(); }
     }
 });
 
@@ -112,7 +130,7 @@ async function openApp(page: Page, path = '/') {
         });
     }
     await gotoCommittedWithRetries(page, firstOpenAppUrl(
-        uiBaseUrl, path, target.kind === 'shared-expo' ? server?.baseUrl : undefined,
+        uiBaseUrl, path, target.kind === 'shared-expo' ? newerHomeProxy?.baseUrl ?? server?.baseUrl : undefined,
     ));
     // A new browser downloads the whole App first. That is not part of the next step's own time.
     await page.locator('#root [data-testid]').first().waitFor({ state: 'attached', timeout: 180_000 });
@@ -392,13 +410,16 @@ test('J4 | phone signup lands at the root tab shell', async ({ page }) => {
  * Everything the computer knows comes from that link; only the Agent's executable is a stand-in.
  */
 async function connectOwnComputer(page: Page, testInfo: TestInfo) {
-    if (!server) throw new Error('Connecting a computer needs its own Home');
-    const home = server.baseUrl;
+    const home = fixtureHomeUrl;
     // On Linux a source daemon starts Sessions through the CLI's own native helper.
     if (process.platform === 'linux') await prepareNativeCustody(join(repoRootDir(), 'apps', 'cli'), undefined, { sessionTargets: false });
     await openApp(page);
     await waitForWelcomeMethods(page);
-    await page.getByTestId('welcome-primary-start').click();
+    if (liveStack) {
+        await createDisposableHomeJourneyAccount(page, home);
+    } else {
+        await page.getByTestId('welcome-primary-start').click();
+    }
     await expectHome(page);
 
     const cliHomeDir = testInfo.outputPath('cli-home');
@@ -483,16 +504,45 @@ test('J3 | a new person connects a computer, reopens the Session and gets a seco
             expect(new URL(page.url()).pathname).toBe(sessionPath);
         });
     } finally {
-        await daemon.stop();
+        const stopped = await daemon.stop().then(() => true, () => false);
+        expect.soft(stopped, 'Stopping the disposable daemon and its Sessions').toBe(true);
     }
 });
 
 test('J5 | the first Session is in My work, on the Sessions page and behind the phone tabs', async ({ page }, testInfo) => {
     test.setTimeout(900_000);
-    const daemon = await connectOwnComputer(page, testInfo);
+    if (!server) throw new Error('The Sessions library journey needs its own Home');
+    const ownedHome = server.baseUrl;
+    const consoleIssues = new Set<string>();
+    let sawNewerHomeUpdate = false;
+    if (newerHomeProxy) {
+        page.on('websocket', socket => {
+            if (new URL(socket.url()).host !== new URL(newerHomeProxy!.baseUrl).host) return;
+            socket.on('framereceived', ({ payload }) => {
+                if (typeof payload === 'string' && payload.includes('"zzNewField":true')) sawNewerHomeUpdate = true;
+            });
+        });
+        page.on('console', message => {
+            if (!newerHomeActive) return;
+            if (message.type() !== 'error' && message.type() !== 'warning') return;
+            for (const refusal of describeNewerHomeRefusals(message.text())) consoleIssues.add(refusal);
+        });
+    }
+    let daemon: Awaited<ReturnType<typeof connectOwnComputer>> | undefined;
+    async function collectRefusals() {
+        if (!newerHomeProxy) return [];
+        const logs = daemon ? await readDaemonDiagnostics(daemon) : {};
+        return [
+            ...Array.from(consoleIssues, issue => `App console — ${issue}`),
+            ...describeNewerHomeRefusals(Object.values(logs).filter((log): log is string => typeof log === 'string').join('\n'))
+                .map(issue => `Background service — ${issue}`),
+        ];
+    }
     try {
+        daemon = await test.step('Create an Account and connect its test computer', () => connectOwnComputer(page, testInfo));
+        newerHomeActive = true;
         const sessionId = await askFromHome(page, 'Find me again later');
-        const occurrence = sessionListOccurrenceId(await resolveCanonicalServerIdForUi(server!.baseUrl), sessionId);
+        const occurrence = sessionListOccurrenceId(await resolveCanonicalServerIdForUi(ownedHome), sessionId);
         const inSession = (url: URL) => url.pathname === `/session/${encodeURIComponent(sessionId)}`;
 
         const myWork = page.getByTestId('navigation-sidebar').getByTestId(`session-list-item-${occurrence}`);
@@ -519,7 +569,7 @@ test('J5 | the first Session is in My work, on the Sessions page and behind the 
         await expect(row).toBeVisible();
 
         await test.step('With more Sessions than one page, All loads the oldest only when continued', async () => {
-            const home = server!.baseUrl;
+            const home = ownedHome;
             // No open App: Sessions that arrive live would be listed without reading a page.
             await page.goto('about:blank');
             // The approved terminal holds this Account's keys, so it can add stored Sessions without starting an Agent.
@@ -555,8 +605,22 @@ test('J5 | the first Session is in My work, on the Sessions page and behind the 
                 queried.stop();
             }
         });
+        expect(await collectRefusals(), 'Clients refused newer Home answers').toEqual([]);
+        if (newerHomeProxy) {
+            expect(sawNewerHomeUpdate, 'App received an augmented WebSocket update').toBe(true);
+            const requests = newerHomeProxy.entries();
+            expect(requests.some(({ method, path }) =>
+                (method === 'GET' && /^\/v2\/sessions(?:[?]|$)/.test(path))
+                || (method === 'POST' && path === '/v2/sessions/query')),
+            'App listed Sessions through the Home proxy').toBe(true);
+        }
+    } catch (cause) {
+        const refusals = await collectRefusals();
+        if (refusals.length) throw new Error(`Clients refused newer Home answers:\n${refusals.join('\n')}`, { cause });
+        throw cause;
     } finally {
-        await daemon.stop();
+        newerHomeActive = false;
+        await daemon?.stop();
     }
 });
 
@@ -668,6 +732,29 @@ async function openAccountScannerFromSettings(page: Page) {
 }
 
 let homeJourneyAccount: { baseUrl: string; token: string } | undefined;
+
+async function createDisposableHomeJourneyAccount(page: Page, baseUrl: string) {
+    const home = new URL(baseUrl);
+    const [signup, click] = await Promise.allSettled([
+        page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === home.origin && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
+                && response.request().method() === 'POST' && response.ok();
+        }).then(async response => {
+            const auth: unknown = await response.json();
+            if (!auth || typeof auth !== 'object' || !('token' in auth) || typeof auth.token !== 'string') {
+                throw new Error('Welcome did not return the disposable Account bearer');
+            }
+            homeJourneyAccount = { baseUrl, token: auth.token };
+            return auth.token;
+        }),
+        page.getByTestId('welcome-primary-start').click(),
+    ]);
+    if (click.status === 'rejected') throw click.reason;
+    if (signup.status === 'rejected') throw signup.reason;
+    return signup.value;
+}
+
 test.afterEach(async ({ request }) => {
     const account = homeJourneyAccount;
     if (!account) return;
@@ -675,11 +762,12 @@ test.afterEach(async ({ request }) => {
     const headers = { authorization: `Bearer ${account.token}` };
     const deleted = await request.post(new URL('/v1/auth/account/delete', account.baseUrl).href, {
         headers, data: { confirmation: 'DELETE' },
-    });
-    expect(deleted.status(), 'Disposable Home Account deletion').toBe(200);
-    const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers });
-    expect(profile.status(), 'Deleted Home Account bearer').toBe(401);
-    console.log('FO_QA1_ACCOUNT_ERASURE', { erase: deleted.status(), readback: profile.status() });
+    }).then(response => response.status(), () => null);
+    const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers })
+        .then(response => response.status(), () => null);
+    expect.soft(deleted, 'Disposable Home Account deletion').toBe(200);
+    expect.soft(profile, 'Deleted Home Account bearer').toBe(401);
+    console.log('FO_QA1_ACCOUNT_ERASURE', { erase: deleted, readback: profile });
 });
 
 function measureTriageTraffic(page: Page, home: string) {
@@ -713,22 +801,10 @@ test('firstOpen.07.F3 edits Triage inputs in the signed second client and reopen
         await page.emulateMedia({ reducedMotion: 'reduce' });
         await openApp(page);
         await waitForWelcomeMethods(page);
-        const [signup] = await Promise.all([
-            page.waitForResponse(response => {
-                const url = new URL(response.url());
-                return url.origin === home.origin && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
-                    && response.request().method() === 'POST' && response.ok();
-            }),
-            page.getByTestId('welcome-primary-start').click(),
-        ]);
-        const auth: unknown = await signup.json();
-        if (!auth || typeof auth !== 'object' || !('token' in auth) || typeof auth.token !== 'string') {
-            throw new Error('Welcome did not return the disposable F3 Account bearer');
-        }
-        homeJourneyAccount = { baseUrl, token: auth.token };
+        const token = await createDisposableHomeJourneyAccount(page, baseUrl);
         await expectHome(page);
         const recoveryKey = await revealRecoveryKey(page);
-        const accountId = await readOriginalAccountId(baseUrl, auth.token);
+        const accountId = await readOriginalAccountId(baseUrl, token);
         const layoutUrl = new URL(`/v1/artifacts/${buildHomeHubArtifactIdV1(accountId)}`, home);
         const isLayoutWrite = (request: Request) => request.method() === 'POST' && request.url() === layoutUrl.href;
         await openApp(page);
@@ -1190,7 +1266,6 @@ for (const { look, viewport, colorScheme } of connectLooks) {
                 const issueCodeForHome = async (home: HomeConnectionDescriptorV1) => {
                     const { invite } = await createHomeQrReverseInviteV2({
                         home,
-                        recipientProfile: 'box-bundle',
                         nowMs: Date.now(),
                         requestedDeviceLabel: 'Marta’s phone',
                     });

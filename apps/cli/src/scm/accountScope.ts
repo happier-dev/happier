@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -15,14 +16,18 @@ const requesterAccount = new AsyncLocalStorage<Readonly<{ accountId: string;
  */
 export function runWithScmAccountScope<T>(accountId: string | undefined, effect: () => T,
   executionAuthorization?: ExternalActionExecutionAuthorizationV1, workflowOriginSessionId?: string): T {
-  if (!accountId) throw Object.assign(new Error('SCM requester Account is unavailable'), { code: 'DIFF_UNAVAILABLE' });
+  if (!accountId) throw new PluginError({ code: 'DIFF_UNAVAILABLE', message: 'SCM requester Account is unavailable' });
   const current = requesterAccount.getStore();
   const authorization = executionAuthorization ?? (current?.accountId === accountId ? current.executionAuthorization : undefined);
   if (authorization && authorization.binding.accountId !== accountId) {
-    throw Object.assign(new Error('SCM requester Account does not match its admission'), { code: 'DIFF_UNAVAILABLE' });
+    throw new PluginError({ code: 'DIFF_UNAVAILABLE', message: 'SCM requester Account does not match its admission' });
   }
   return requesterAccount.run({ accountId, ...(authorization ? { executionAuthorization: authorization } : {}),
     ...(workflowOriginSessionId ? { workflowOriginSessionId } : {}) }, effect);
+}
+
+export function runWithoutScmAccountScope<T>(effect: () => T): T {
+  return requesterAccount.exit(effect);
 }
 
 export function readScmAccountScope(): string | undefined {
@@ -40,7 +45,7 @@ export function readScmExecutionAuthorization(): ExternalActionExecutionAuthoriz
 
 /** Unattributed development shelves remain untouched; they cannot be assigned by pathname. */
 export function resolveScmAccountStorageKey(accountId = readScmAccountScope()): string {
-  if (!accountId) throw Object.assign(new Error('SCM requester Account is unavailable'), { code: 'DIFF_UNAVAILABLE' });
+  if (!accountId) throw new PluginError({ code: 'DIFF_UNAVAILABLE', message: 'SCM requester Account is unavailable' });
   return createHash('sha256').update(accountId).digest('hex');
 }
 
@@ -50,7 +55,7 @@ export function resolveScmAccountStorageDirectory(directory: string, accountId =
 
 type ScmRequesterAccountContext = import('@/daemon/sessionEncryption/requesterAccountActionContext').RequesterAccountActionContext;
 export type ScmRequesterConnectedAccounts = Pick<import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner,
-  'getBinding' | 'listAccounts' | 'materialize'>;
+  'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materialize' | 'materializeScmHostingAccount' | 'resolveCurrentSessionPurposeBindingSnapshot'>;
 export type ScmRequesterOperationSelection = import('@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner')
   .ConnectedAccountPurposeBindingOwner['prepareOperationSelection'];
 /** The existing finite requester material (`prepareRequesterOperationMaterial`), as the daemon wires it. */
@@ -128,7 +133,18 @@ export async function runWithScmRequesterCredentials<T>(input: Readonly<{
     getBinding: async request => isScmRequesterAccountWithheld(account) ? null
       : await (await open()).connectedAccounts.getBinding(request),
     listAccounts: async request => await (await open()).connectedAccounts.listAccounts(request),
+    listConfiguredAccounts: async request => {
+      const owner = (await open()).connectedAccounts;
+      return await owner.listConfiguredAccounts?.(request) ?? { bases: [], status: 'complete' };
+    },
     materialize: async request => await (await open()).connectedAccounts.materialize(request),
+    materializeScmHostingAccount: async request => isScmRequesterAccountWithheld(account) ? { kind: 'unbound' }
+      : await (await open()).connectedAccounts.materializeScmHostingAccount?.(request) ?? { kind: 'unavailable' },
+    resolveCurrentSessionPurposeBindingSnapshot: async request => {
+      const readSnapshot = (await open()).connectedAccounts.resolveCurrentSessionPurposeBindingSnapshot;
+      if (!readSnapshot) throw Object.assign(new Error('Requester Account selection is unavailable'), { code: 'credential_unavailable' });
+      return readSnapshot(request);
+    },
   } : null;
   const prepareOperationSelection: ScmRequesterOperationSelection | undefined = open ? async request => {
     const select = (await open()).prepareConnectedAccountOperationSelection;

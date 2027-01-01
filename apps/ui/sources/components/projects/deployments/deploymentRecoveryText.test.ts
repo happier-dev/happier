@@ -107,11 +107,12 @@ describe('deployment refusals in the App language', () => {
         });
         expect(untranslated).toEqual([]);
 
-        const ownerRequired = 'broker_credential_owner_required';
-        const recovery = readDeploymentRefusalRecovery(ownerRequired);
-        expect(recovery?.nextAction.destination).toBe('review');
-        expect(recovery?.nextAction.label).toBeTruthy();
-        expect(recovery?.nextAction.label).not.toBe(`deploymentRecovery.action.${ownerRequired}`);
-        expect(recovery?.nextAction.label).not.toBe(DEPLOYMENT_RECOVERY_SENTENCES_V1[ownerRequired].nextAction.label);
+        // A shared key's refusals name the person who can settle them, each in its own words.
+        const shared = (['broker_credential_withdrawn', 'broker_credential_replaced', 'share_again_required', 'access_removed',
+            'broker_credential_owner_required', 'broker_signer_unavailable'] as const)
+            .map(code => readDeploymentRefusalRecovery(code));
+        expect(new Set(shared.map(refusal => refusal?.remedy)).size).toBe(6);
+        // Nothing waits for this person's review and another try can't help: the way on is the key in Settings.
+        expect(shared.map(refusal => refusal?.nextAction.destination)).toEqual(Array(6).fill('settings'));
     });
 });

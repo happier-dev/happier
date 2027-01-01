@@ -32,6 +32,19 @@ function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors,
   return { borderColor: edge, boxShadow: `0 0 0 0.5px ${edge}${lift === null ? '' : `, 0 6px 18px ${lift}`}` };
 }
 
+/** What a card's edge and ground say: its tone, that it is stepped back, and that it is the open one. */
+function cardSurfaceStyle(card: Readonly<{
+  tone: HappierWorkStatusTone; muted: boolean; inset: boolean; selected: boolean; onSpine: boolean;
+  colors: HappierWorkColors; surface: string; styles: WorkMapStyles;
+}>) {
+  return [
+    cardToneSurface(card.tone, card.colors, card.onSpine),
+    card.muted ? card.styles.cardMuted : null,
+    card.inset ? { borderColor: 'transparent', backgroundColor: card.colors.inset } : null,
+    card.selected ? selectedCardRing({ ...card.colors, surface: card.surface }, card.tone) : null,
+  ];
+}
+
 function detailRole(compact: boolean): HappierWorkTextRole {
   return compact ? 'mapDetailCompact' : 'mapDetail';
 }
@@ -75,8 +88,14 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   onNodeKeyDown?: (node: TNode, key: string, event: unknown) => boolean;
   graph?: Readonly<{
     height: number;
-    /** Kept free at the card's end for the line the graph draws there. */
+    /** At the end of the name's row. */
+    end?: ReactNode;
+    /** Kept free at the card's end for what the graph draws there. */
     footHeight?: number;
+    /** How many lines of the name the card has room for. */
+    labelLines?: number;
+    /** It stands on the page itself, with a control's edge and low shadow, not on a canvas. */
+    raised?: boolean;
     expanded: boolean | undefined;
     tabIndex: -1 | 0;
     /** Around the card, over its own edge. */
@@ -94,6 +113,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   /** A pointer that can hover reveals the controls; any other sees them at rest, in the room the row keeps for them. */
   controlsOnHover: boolean;
   detail: ReactNode;
+  /** What the card holds under its row, inside its own edge and beside its press; `null` leaves the card its row alone. */
+  cardBody?: ReactNode;
   children: ReactNode;
   joinCaption?: ReactNode;
   /** The renderer's own frame ground and padding (the editable spine), in place of the default frame. */
@@ -112,8 +133,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
 
 /** The shared row boundary consumes retained producer slots with default prop identity semantics. */
 function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapItemProps<TNode>,
-  'children' | 'joinCaption' | 'detail' | 'controls' | 'controlsOnHover' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle' | 'controlsLead'>
-  & Readonly<{ keepsControlsRoom: boolean }>): ReactElement {
+  'children' | 'joinCaption' | 'detail' | 'cardBody' | 'controls' | 'controlsOnHover' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle' | 'controlsLead'>
+  & Readonly<{ keepsControlsRoom: boolean; framed: boolean }>): ReactElement {
   const { node, presentation, readOnly, disabled, theme, Text, styles, testIDPrefix,
     compact, inLane, compressed, copyRoom, leading, subtitle, graph } = props;
   const selected = useMapNodeSelected(props.selection, node.nodeId);
@@ -143,7 +164,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   // width and its state stacks under it, rather than wrapping a word per line or clipping one.
   const cardAtFloor = appearance === 'card' && besideLeading !== null && besideLeading < copyFloor;
   // A frame or lane caption always lets its trailing fact wrap under the name.
-  const wrapRow = !compact && (appearance !== 'card' || cardAtFloor);
+  const wrapRow = graph === undefined && (appearance !== 'card' || cardAtFloor);
   const copyMinWidth = copyRoom === null ? 0 : cardAtFloor
     ? Math.min(copyFloor, copyRoom)
     : Math.min(copyFloor, Math.max(0, besideLeading ?? 0));
@@ -160,7 +181,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   // On the spine the quiet fact is a card's one small second line (lab `.wc-node .s`), never a second heading.
   const belowRole = 'mapDetailCompact';
   const editingLabel = props.labelEditor !== undefined;
-  const labelLines = node.labelLines ?? (graph === undefined ? undefined : 2);
+  const labelLines = node.labelLines ?? (graph === undefined ? undefined : graph.labelLines ?? 2);
   const onNodeKeyDown = props.onNodeKeyDown;
   const ordinal = presentation.ordinal === undefined ? null : (
     <Text testID={`${testIDPrefix}-node-${node.nodeId}-label-ordinal`} role={graph === undefined && !compact ? 'mapOrdinal' : role}
@@ -172,9 +193,11 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         props.rowStyle ?? null,
         wrapRow ? styles.rowWrap : null,
         props.keepsControlsRoom ? styles.cardWithControls : null,
-        appearance === 'card' ? cardToneSurface(tone, theme.colors, props.detailBelow === true) : null,
-        presentation.muted ? styles.cardMuted : null,
-        selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
+        graph?.raised ? { borderColor: theme.palette.controlBorder, ...theme.palette.segmentThumbLift } : null,
+        appearance !== 'card' ? [presentation.muted ? styles.cardMuted : null,
+          presentation.inset ? { borderColor: 'transparent', backgroundColor: theme.colors.inset } : null, selected ? styles.rowSelected : null]
+          : props.framed ? styles.cardRowInFrame : cardSurfaceStyle({ tone, muted: presentation.muted === true, inset: presentation.inset === true,
+            selected, onSpine: props.detailBelow, colors: theme.colors, surface: surfaceColor, styles }),
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
         graph === undefined ? null : {
           height: graph.height,
@@ -240,6 +263,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       {stackStatus || statusOnSecondLine ? null : appearance === 'card'
         ? <View style={styles.trailingStatus} onLayout={graph === undefined ? onTrailingStatusLayout : undefined}>{props.status}</View>
         : props.status}
+      {graph?.end}
     </>
   );
   // A read-only map, or a card whose title is being edited, is not a control: it carries no button semantics.
@@ -311,13 +335,34 @@ function WorkMapItemControls(props: Readonly<{
   );
 }
 
+/** A card that holds more than its row: the card's edge runs around both, and only the row is its press. */
+function WorkMapCardFrame<TNode extends HappierWorkMapNode>(props: Pick<WorkMapItemProps<TNode>,
+  'node' | 'presentation' | 'selection' | 'theme' | 'styles' | 'testIDPrefix' | 'detailBelow' | 'cardBody' | 'children'>): ReactElement {
+  const { node, presentation, theme, styles } = props;
+  const selected = useMapNodeSelected(props.selection, node.nodeId);
+  const surface = useHappierMaterialColorResolver()(theme.palette.sheet, theme.colors.border);
+  return (
+    <View style={[styles.cardFrame, cardSurfaceStyle({ tone: presentation.tone ?? 'neutral', muted: presentation.muted === true,
+      inset: presentation.inset === true, selected, onSpine: props.detailBelow, colors: theme.colors, surface, styles })]}>
+      {props.children}
+      <View testID={`${props.testIDPrefix}-node-${node.nodeId}-body`} style={styles.cardBody}>{props.cardBody}</View>
+    </View>
+  );
+}
+
 // Child-tree identity must not invalidate the node's own row when a sibling is selected.
 const WorkMapItemRow = memo(WorkMapItemView) as typeof WorkMapItemView;
 
 function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemProps<TNode>): ReactElement {
-  const { children, joinCaption, detail, controls, controlsOnHover, framePadding, scale, rootSequencePosition, frameStyle, controlsLead, ...rowProps } = props;
+  const { children, joinCaption, detail, cardBody, controls, controlsOnHover, framePadding, scale, rootSequencePosition, frameStyle, controlsLead, ...rowProps } = props;
   const { node, presentation, styles, testIDPrefix } = props;
   const appearance = presentation.appearance ?? 'card';
+  const framed = appearance === 'card' && cardBody !== undefined && cardBody !== null;
+  const row = controls === null ? <WorkMapItemRow {...rowProps} keepsControlsRoom={false} framed={framed} /> : (
+    <WorkMapItemControls card={appearance === 'card'} onHover={controlsOnHover} lead={controlsLead === true} controls={controls} styles={styles}>
+      <WorkMapItemRow {...rowProps} keepsControlsRoom={appearance === 'card' && !controlsOnHover} framed={framed} />
+    </WorkMapItemControls>
+  );
   const item = (
     <View
       testID={`${testIDPrefix}-item-${node.nodeId}`}
@@ -326,11 +371,10 @@ function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemP
         ? frameStyle ?? [styles.frame, scale === 1 ? null : { paddingHorizontal: framePadding }]
         : null]}
     >
-      {controls === null ? <WorkMapItemRow {...rowProps} keepsControlsRoom={false} /> : (
-        <WorkMapItemControls card={appearance === 'card'} onHover={controlsOnHover} lead={controlsLead === true} controls={controls} styles={styles}>
-          <WorkMapItemRow {...rowProps} keepsControlsRoom={appearance === 'card' && !controlsOnHover} />
-        </WorkMapItemControls>
-      )}
+      {framed ? (
+        <WorkMapCardFrame node={node} presentation={presentation} selection={props.selection} theme={props.theme} styles={styles}
+          testIDPrefix={testIDPrefix} detailBelow={props.detailBelow} cardBody={cardBody}>{row}</WorkMapCardFrame>
+      ) : row}
       {detail}
       {children}
       {joinCaption}

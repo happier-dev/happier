@@ -201,6 +201,127 @@ async function renderAtBottom() {
 }
 
 describe('ChatList target-window active live-tail gating', () => {
+    it.each([
+        { entry: 'the first message', anchorSeq: 1, hasMoreOlder: false },
+        { entry: 'a window with earlier messages', anchorSeq: 151, hasMoreOlder: true },
+    ])('restores the Task opening correctly at $entry', async ({ anchorSeq, hasMoreOlder }) => {
+        const reloadId = `task-opening-reload-${anchorSeq}`;
+        const total = 320;
+        const messages = Array.from({ length: total }, (_, index) => plainMessage(index + 1));
+        const session = createSessionFixture({ id: reloadId, serverId, seq: total });
+        const sessions = createSessionMetadataHttpBoundary(() => ({ [reloadId]: session }));
+        home = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: homeUrl, serverIdentityId: serverId, accountId, settings: {
+                transcriptGroupingMode: 'linear', transcriptMotionPreset: 'off',
+            } }],
+            route: createSessionReadBatchHttpBoundary(async ({ path, url }) => {
+                if (path === `/v1/sessions/${reloadId}/messages`) {
+                    messageRequests.push(url);
+                    const before = url.searchParams.get('beforeSeq');
+                    const after = url.searchParams.get('afterSeq');
+                    const remaining = after !== null
+                        ? messages.filter(message => message.seq > Number(after))
+                        : messages.filter(message => before === null || message.seq < Number(before)).reverse();
+                    const page = remaining.slice(0, Number(url.searchParams.get('limit')));
+                    return Response.json({
+                        messages: page, hasMore: page.length < remaining.length,
+                        [after === null ? 'nextBeforeSeq' : 'nextAfterSeq']: page.at(-1)?.seq ?? null,
+                    });
+                }
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
+                if (path === '/v1/artifacts' || path === '/v1/machines') return Response.json([]);
+                return sessions.handle(url) ?? undefined;
+            }).handle,
+        });
+        const scope = getActiveServerAccountScope()!;
+        const messageId = `message-${anchorSeq}`;
+        upsertPersistedSessionViewport(reloadId, {
+            isPinned: false, offsetY: (total - anchorSeq) * 60, lastUpdatedAt: Date.now(),
+            anchor: { kind: 'message', messageId, itemId: `msg:${messageId}`, seq: anchorSeq, itemOffsetPx: 0, capturedAtMs: Date.now() },
+        }, scope);
+        const originalPlatform = Platform.OS;
+        try {
+            expect(await sync.ensureSessionVisibleForMessageRoute(reloadId, {
+                serverId, awaitMessageHydration: true,
+            })).toMatchObject({ kind: 'available' });
+            expect(sync.getSessionTargetWindowState(reloadId).isWindowMode).toBe(false);
+            expect(Object.values(getStorage().getState().sessionMessages[reloadId]!.messagesById)
+                .some(message => message.seq === anchorSeq)).toBe(false);
+            const savedAnchor = sync.getSessionViewport(reloadId)?.anchor;
+            if (savedAnchor?.seq == null) throw new Error('Expected the persisted message anchor');
+            expect(savedAnchor).toMatchObject({ messageId, seq: anchorSeq });
+            messageRequests.length = 0;
+            // Exercise the post-restore window through the same Home-backed materializer as entry restore.
+            expect(await sync.loadTargetWindowMessages(reloadId, { kind: 'seq', seq: savedAnchor.seq }, {
+                direction: 'initial',
+            })).toMatchObject({ status: 'loaded', targetPresent: true, hasMoreOlder, hasMoreNewer: true });
+            chatListHarnessState.sessionState = getStorage().getState().sessions[reloadId]!;
+            scrollToIndex.mockClear();
+            const { PresentedSessionTaskItemsContext } = await import('@/components/sessions/work/sessionWorkTaskItems');
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+            vi.useFakeTimers();
+            const rowHeight = 60;
+            const layoutHeight = 600;
+            const scroller = createChatListHarnessWebScroller({
+                clientHeight: layoutHeight, scrollHeight: (hasMoreOlder ? 301 : 152) * rowHeight, scrollTop: hasMoreOlder ? 150 * rowHeight : 0,
+                testId: 'history-window-scroller',
+            });
+            if (!hasMoreOlder) {
+                const restoredMessage = Object.values(getStorage().getState().sessionMessages[reloadId]!.messagesById)
+                    .find(message => message.seq === anchorSeq);
+                if (!restoredMessage) throw new Error('Expected the restored message in the transcript store');
+                scroller.setQuerySelectorAll('[data-testid]', [
+                    createChatListHarnessWebElement(`transcript-item-msg:${restoredMessage.id}`, { top: 0, bottom: rowHeight }),
+                    createChatListHarnessWebElement(`transcript-anchor-message-${restoredMessage.id}`, { top: 0, bottom: rowHeight }),
+                ]);
+            }
+            await withChatListHarnessWebScrollerDom(scroller, async () => {
+                const screen = await renderChatList(
+                    <PresentedSessionTaskItemsContext.Provider value={{
+                        sessionId: reloadId, scope,
+                        items: { refs: [], linkedRefs: [], items: new Map(), complete: true, settled: true },
+                        links: [{ key: 'task', title: 'Keep every draft', href: '/task', works: true }],
+                    }}>
+                        <ChatList session={chatListHarnessState.sessionState}
+                            sessionSurfaceKey={sessionAddressKey({ serverId, sessionId: reloadId })} />
+                    </PresentedSessionTaskItemsContext.Provider>,
+                );
+                try {
+                    const listItems = () => requireCapturedLegendListProps().data as ChatTranscriptListItem[];
+                    await triggerLegendChatListInitialFill(screen, { contentHeight: scroller.scrollHeight, layoutHeight,
+                        state: { scroll: scroller.scrollTop,
+                            positionAtIndex: index => index * rowHeight, sizeAtIndex: () => rowHeight },
+                        flushOptions: { advanceTimersMs: 0, cycles: 1, turns: 1 } });
+                    await act(async () => { requireCapturedLegendListProps().onLoad?.({ elapsedTimeInMs: 12 }); });
+                    await screen.settle({ advanceTimersMs: 16, cycles: 12 });
+                    expect(messageRequests.map(url => [url.searchParams.get('beforeSeq'), url.searchParams.get('afterSeq')]))
+                        .toEqual([[String(anchorSeq + 1), null], [null, String(anchorSeq)]]);
+                    expect(sync.getSessionTargetWindowState(reloadId)).toMatchObject({
+                        isWindowMode: true, targetSeq: anchorSeq, hasMoreOlder, hasMoreNewer: true,
+                    });
+                    expect(sync.getSessionOlderMessagesAvailability(reloadId)).toBe(hasMoreOlder);
+                    expect(listItems()[0]).toMatchObject(hasMoreOlder
+                        ? { kind: 'transcript-window-gap', direction: 'older' }
+                        : { kind: 'message', seq: 1 });
+                    if (!hasMoreOlder) expect(scroller.scrollTop).toBe(0);
+                    const lines = screen.findAllHostsByTestId('transcript-session-task');
+                    expect(lines).toHaveLength(hasMoreOlder ? 0 : 1);
+                    if (!hasMoreOlder) {
+                        expect(screen.getTextContent()).toMatch(/Keep every draft\W+Message 1\b/);
+                        expect(scrollToIndex).not.toHaveBeenCalled();
+                    }
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            deletePersistedSessionViewport(reloadId, scope);
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it('pages and shows inherited context at the top of a retained fork window', async () => {
         const childId = 'retained-transcript-fork';
         const parentId = 'retained-transcript-parent';

@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -53,14 +53,14 @@ export async function createProjectServiceMoveHome(input: Readonly<{
                 homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1,
             installationId: machineId === 'machine' ? 'source-installation' : 'installation',
-            installationPublicKey: new Uint8Array(nacl.sign.keyPair.fromSecretKey(privateKey).publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(nacl.sign.keyPair.fromSecretKey(privateKey).publicKey))} });
+            installationPublicKey: new Uint8Array(privateKey.slice(32)), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture(privateKey.slice(0, 32)).publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installationKeyPairFixture(privateKey.slice(0, 32)).publicKey))} });
     }
     const privateKey = input.machineInstallationKeys.get('machine');
     if (!privateKey) throw new Error('Move SOURCE installation key missing');
-    const publicKey = nacl.sign.keyPair.fromSecretKey(privateKey).publicKey;
+    const publicKey = installationKeyPairFixture(privateKey.slice(0, 32)).publicKey;
     // Installation persistence is the OS boundary, as in the canonical installed fixture.
     const sourceInstallation = { version: 1 as const,
-        installationId: 'source-installation', createdAt: 1, publicKey: Buffer.from(publicKey).toString('base64url'),
+        installationId: 'source-installation', createdAt: 1, publicKey: Buffer.from(privateKey.slice(32)).toString('base64url'),
         privateKey: Buffer.from(privateKey).toString('base64url') };
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(sourceInstallation);
@@ -84,10 +84,10 @@ export async function createProjectServiceMoveHome(input: Readonly<{
         createReceivingRpc(machineId: string, executor: ReturnType<typeof createActionExecutor>) {
             const receiverKey = input.machineInstallationKeys.get(machineId);
             if (!receiverKey) throw new Error('Move receiver installation key missing');
-            const receiverPublicKey = nacl.sign.keyPair.fromSecretKey(receiverKey).publicKey;
+            const receiverPublicKey = installationKeyPairFixture(receiverKey.slice(0, 32)).publicKey;
             const receiverInstallation = { version: 1 as const,
                 installationId: machineId === 'machine' ? 'source-installation' : 'installation', createdAt: 1,
-                publicKey: Buffer.from(receiverPublicKey).toString('base64url'), privateKey: Buffer.from(receiverKey).toString('base64url') };
+                publicKey: Buffer.from(receiverKey.slice(32)).toString('base64url'), privateKey: Buffer.from(receiverKey).toString('base64url') };
             const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
                 authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId,
                     resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => receiverInstallation.installationId,

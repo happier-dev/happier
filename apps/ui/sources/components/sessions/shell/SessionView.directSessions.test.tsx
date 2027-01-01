@@ -1,5 +1,6 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import type { ExternalSessionTakeoverDialogResult } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import 'fake-indexeddb/auto';
@@ -77,7 +78,6 @@ import type { sendVoiceSessionComposerText } from '@/voice/binding/sendVoiceSess
 import type { Socket } from 'socket.io-client';
 
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
-import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -103,6 +103,8 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 // Hoist the same external boundary for every persistent and scoped connection.
 vi.mock('socket.io-client', async (importOriginal) =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('@legendapp/list/react-native', async () =>
+  (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
@@ -266,6 +268,7 @@ const featureEnabledState = vi.hoisted(() => ({
   'files.reviewComments': false,
   'attachments.uploads': false,
   'sessions.usageLimitRecovery': false,
+  'connectedServices.accountGroups': false,
   'connectedServices.quotas': false,
   'connectedServices.poolQuotaLimitSelection': false,
   'teams.credentialResources': false,
@@ -427,6 +430,7 @@ installSessionShellCommonModuleMocks({
       translate: (key: string, params) => key === 'agentInput.agent.codex' ? 'Codex'
         : key === 'session.modelTransitionFailure.choiceByOwner' ? tLoose(key)
         : key.startsWith('session.usageLimitRecovery.operationErrors.') ? tLoose(key)
+        : key === 'connectedServices.authChip.runsThrough' || key === 'connectedServices.authChip.nextVia' ? `${key} ${String(params?.source)}`
         : key.startsWith('session.pendingMessages.') ? defaults.t(key, params) : key,
     });
   },
@@ -2601,6 +2605,7 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState['files.reviewComments'] = false;
     featureEnabledState['attachments.uploads'] = false;
     featureEnabledState['sessions.usageLimitRecovery'] = false;
+    featureEnabledState['connectedServices.accountGroups'] = false;
     featureEnabledState['connectedServices.quotas'] = false;
     featureEnabledState['connectedServices.poolQuotaLimitSelection'] = false;
     featureEnabledState['teams.credentialResources'] = false;
@@ -4276,7 +4281,8 @@ describe('SessionView (direct sessions)', () => {
       lastRuntimeIssue,
     };
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    expect(screen.findByTestId('session-usageLimit-recovery-switch-account')).toBeTruthy();
+    // While the pool waits, none of its accounts is free to switch to.
+    expect(Boolean(screen.findByTestId('session-usageLimit-recovery-switch-account'))).toBe(exhaustedCredit);
     if (exhaustedCredit) {
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditExhausted');
       expect(screen.getTextContent()).toContain('session.runtimeFailure.providerCreditRecovery');
@@ -5573,6 +5579,63 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.connectionStatus?.text).toBe(t('sessionWork.states.stopped'));
   });
 
+  it('says that the running answer keeps its earlier rights, and stops exactly that turn', async () => {
+    const { directSessionV1: _releasedLink, ...metadata } = storageState.sessions.s1.metadata;
+    const now = Date.now();
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      accessLevel: 'owner', access: createSessionAccessFixture('owner', { approveRuntimePermissions: true }),
+      active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+      latestTurnId: 'turn-1', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now,
+      metadata: { ...metadata, flavor: 'codex', permissionMode: 'read-only', permissionModeUpdatedAt: now },
+    };
+    const screen = await renderSessionViewAndSettle();
+    const { t } = await import('@/text');
+    const announce = vi.spyOn(await import('@/components/ui/accessibility/announceAccessibilityMessage'), 'announceAccessibilityMessage');
+    onTestFinished(() => announce.mockRestore());
+    const change = async (next: Record<string, unknown>) => {
+      await act(async () => {
+        const current = storage.getState().sessions.s1!;
+        storage.getState().applySessions([createSessionFixture({ ...current, ...next })]);
+      });
+      await settleDirectSessionView();
+    };
+    const running = (turnId: string) => ({ agentState: { ...storage.getState().sessions.s1!.agentState,
+      activeTurnPermissionV1: { turnId, permissionMode: 'yolo' } } });
+    const line = t('agentInput.permissionMode.earlierRights', { agent: 'Codex' });
+    const input = () => findAgentInput(screen).props;
+    expect(input().connectionStatus?.text).toBe(t('status.working'));
+
+    // Left over from an answer that has ended: nothing is said about this one.
+    await change(running('turn-0'));
+    expect(input().connectionStatus?.text).toBe(t('status.working'));
+    expect(input().runningPermissionMode).toBeUndefined();
+
+    await change(running('turn-1'));
+    expect(input().connectionStatus?.text).toBe(line);
+    expect(input().runningPermissionMode).toBe('yolo');
+    expect(input().permissionMode).toBe('read-only');
+    // A heartbeat brings the same fact again; it is announced once.
+    await change({ activeAt: Date.now(), ...running('turn-1') });
+    expect(announce.mock.calls).toEqual([[line]]);
+
+    actionExecuteSpy.mockClear();
+    expect(input().connectionStatus?.action?.label).toBe(t('agentInput.permissionMode.earlierRightsStop'));
+    await act(async () => { input().connectionStatus.action.onPress(); });
+    expect(actionExecuteSpy).toHaveBeenCalledWith('session.turn.cancel', { sessionId: 's1' }, expect.objectContaining({ defaultSessionId: 's1' }));
+
+    // The person goes back to the earlier rights.
+    await change({ agentState: { ...storage.getState().sessions.s1!.agentState, activeTurnPermissionV1: undefined } });
+    expect(input().connectionStatus?.text).toBe(t('status.working'));
+    expect(input().runningPermissionMode).toBeUndefined();
+
+    await change(running('turn-1'));
+    expect(input().connectionStatus?.text).toBe(line);
+    await change({ thinking: false, latestTurnStatus: 'completed', latestTurnStatusObservedAt: Date.now() });
+    expect(input().connectionStatus?.text).not.toBe(line);
+    expect(input().runningPermissionMode).toBeUndefined();
+  });
+
   it('does not pass pending user action requests to AgentInput', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().sessions.s1.agentState = {
@@ -6867,6 +6930,24 @@ describe('SessionView (direct sessions)', () => {
       expect(modalAlertSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('says that the saved key can\'t be opened when that refused the picked Provider', async () => {
+      featureEnabledState.providers = true;
+      installProviderBoundSession();
+      const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+      const picker = await mountSessionModelPicker(screen);
+      const { applyAcknowledgedProviderCatalog, resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
+      await act(async () => { applyAcknowledgedProviderCatalog(storage.getState().settingsScope!, ProviderConnectionsCatalogV1Schema.parse({
+        ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{ v: 1, id: 'pc_other', role: 'named', displayName: 'Other work', displayNameMode: 'custom',
+          source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' }, revision: 1, createdAt: 1, updatedAt: 1 }],
+      }), 1, true, null); });
+      const code = 'saved_secret_material_identity_mismatch';
+      actionExecuteSpy.mockImplementationOnce(() => { throw Object.assign(new Error(code), { errorCode: code,
+        details: createProviderErrorV1('provider_secret_unavailable', { connectionId: 'pc_other' }) }); });
+      await act(async () => { await picker.props.onSelect({ ...providerRef, providerConnectionId: ProviderConnectionIdSchema.parse('pc_other') }); });
+      expect(modalAlertSpy).toHaveBeenCalledWith('common.error', expect.stringContaining('settingsProviders.errors.keyUnreadableOwn'));
+      resetProviderCatalogSnapshotsForTests();
+    });
+
     it('offers no options to a viewer who may only change the model', async () => {
       featureEnabledState.providers = true;
       installProviderBoundSession();
@@ -7433,6 +7514,42 @@ describe('SessionView (direct sessions)', () => {
     expect((await mountSessionModelPicker(screen)).props.notes ?? []).toEqual([]);
     expect(readComposerText(findAgentInput(screen))).toBe('Keep this draft');
     expect(modalAlertSpy).not.toHaveBeenCalled();
+  });
+
+  it('lets the person reopen the model picker after a deleted pool refuses their choice', async () => {
+    const code = 'connected_service_auth_group_authority_group_missing';
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const purpose = { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'inference' };
+    const service = { pluginId: 'acme.gateway', localId: 'accounts' };
+    const ref = { source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId: 'gpt-5.6-luna' };
+    const binding = { purpose, target: { kind: 'group' as const, service, groupId: 'deleted' } };
+    const activeSelection = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-5.6-sol' };
+    const modelSelectionIntentV2 = { v: 2, updatedAt: 17, ref: { source: 'native', agentTargetKey, modelId: activeSelection.modelId } };
+    featureEnabledState.providers = true;
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      metadata: { ...metadata, modelSelectionIntentV2, connectedServices: { v: 2, bindingsByServiceId: {
+        'acme.gateway/accounts': { source: 'connected', selection: 'profile', profileId: 'personal' },
+      } } } };
+    const transition = vi.fn(() => SessionModelTransitionResultV1Schema.parse({
+      ok: false, status: 'unsupported', activeSelection,
+      requestedSelection: { agentTargetKey, providerConnectionId: null, modelId: ref.modelId },
+      reason: code, failureCause: { code, phase: 'turn_start', failureReason: 'unknown' },
+    }));
+    modelTransitionReply = transition;
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const picker = await mountSessionModelPicker(screen);
+
+    await act(async () => { expect(await picker.props.onSelect(ref, binding)).toBe(false); });
+    expect(transition).toHaveBeenCalledWith(expect.objectContaining({ selection: ref, connectedAccountBinding: binding }));
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', `session.startFailure.cause.${code}`, expect.any(Array));
+    const buttons = modalAlertSpy.mock.lastCall?.[2] as Array<{ text: string; onPress?: () => void }>;
+    const choose = buttons.find(button => button.text === 'session.providerBinding.chooseModelAction');
+    expect(choose).toBeDefined();
+    const previousPickerRequest = findAgentInput(screen).props.openModelPickerRequestKey;
+    await act(async () => { choose?.onPress?.(); });
+    expect(findAgentInput(screen).props.openModelPickerRequestKey).not.toBe(previousPickerRequest);
+    expect(storageState.sessions.s1.metadata.modelSelectionIntentV2).toEqual(modelSelectionIntentV2);
   });
 
   describe('while the computer has not answered the model choice yet', () => {
@@ -8285,8 +8402,14 @@ describe('SessionView (direct sessions)', () => {
       { localId: 'queued-input', messageRole: 'user',
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Second' } } },
         status: 'queued', deliveryStatus: { status: 'queued' }, position: 1, createdAt: 3, updatedAt: 4 },
+      // The transcript says what the person wrote to a helper in a line of its own.
+      { localId: 'wrote-input', messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'for the Agent' } } },
+        hostFollowInput: { v: 1, delivery: 'wake', original: { sourceSessionId: 'page', sourceMessage: { localId: 'words', seq: 3 } }, event: { kind: 'person_wrote' } },
+        status: 'queued', deliveryStatus: { status: 'queued' }, position: 2, createdAt: 5, updatedAt: 6 },
     ] } });
     await act(async () => { await sync.fetchPendingMessages('s1'); });
+    expect(storage.getState().sessionPending.s1.messages).toHaveLength(3);
     await settleDirectSessionView();
     const { t } = await import('@/text');
     const text: string = findAgentInput(screen).props.connectionStatus?.text ?? '';
@@ -8341,6 +8464,79 @@ describe('SessionView (direct sessions)', () => {
     expect(routeChip?.collapsedContentPopover?.label).toBe((await import('@/text')).t('connectedServices.authChip.runsThrough', {
       source: 'Gateway · Launch',
     }));
+  });
+
+  it('names what pays for the next message of a Session whose Pool runs on a lent account', async () => {
+    featureEnabledState['connectedServices.accountGroups'] = true;
+    connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: { ...readyAgentInventory.projection, agentsById: {
+        ...readyAgentInventory.projection.agentsById,
+        codex: { ...readyAgentInventory.projection.agentsById.codex,
+          connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+        },
+      } },
+    });
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const modelId = 'gpt-5';
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const runtimeState = buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' });
+    const runner = { pid: runtimeState.runner.pid!, processStartTimeMs: 2_000 };
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({ state: runtimeState, runnerProcessIdentity: runner });
+    storageState.profile = { ...AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{
+      revisionSemantics: 'legacy_unfenced', ref: { service, accountId: 'mine' }, status: 'connected',
+      authenticationModeId: null, configurationReady: true, configurationRevision: null,
+      credentialRevision: null, kind: 'token', expiresAt: null, lastUsedAt: null,
+      providerIdentity: {}, displayName: 'My own key',
+    }] }), connectedAccountGroupsV4: [{
+      v: 1, ref: { service, groupId: 'shared' }, incarnation: 'shared:1', displayName: 'Shared pool',
+      policy: { v: 1, strategy: 'least_limited', autoSwitch: true, quotaLimitSelection: { mode: 'all', providerLimitIds: [] },
+        switchOn: { usageLimit: true, authExpired: true, accountChanged: false, refreshFailure: true } },
+      activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: { status: 'ready' },
+      createdAt: 0, updatedAt: 0, activeTeamCredentialMemberKey: 'lent',
+      members: [{ v: 1, memberKey: 'lent', teamCredential: { teamId: 'lenders', resourceId: 'lent-key' },
+        priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+    }] };
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      viewer: createSessionViewerFixture(), metadata: { ...metadata, flavor: 'codex',
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'shared' },
+        } },
+        modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'native', agentTargetKey, modelId } },
+        sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11, currentModelId: modelId, availableModels: [{ id: modelId, name: 'GPT-5' }],
+          activeSelectionV1: { v: 2, source: 'runtime_apply', runner,
+            selection: { agentTargetKey, providerConnectionId: null, modelId },
+            teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'lenders', resourceId: 'lent-key',
+              expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey, modelId } },
+        },
+      } };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const { t } = await import('@/text');
+    const expectChip = (key: 'runsThrough' | 'nextVia', account: string, pending: boolean) => waitForHomeGovernance(() => {
+      const chip = (findAgentInput(screen).props.extraActionChips as readonly AgentInputExtraActionChip[])
+        .find(candidate => candidate.controlId === 'connectedServices');
+      const label = chip?.collapsedContentPopover?.label ?? '';
+      expect(label).toContain(account);
+      expect(label.startsWith(t(`connectedServices.authChip.${key}`, { source: '|' }).split('|')[0]!), label).toBe(true);
+      // Outside a pending change the composer keeps the chip out of its row.
+      expect(chip?.placement?.pending).toBe(pending);
+    });
+    await expectChip('runsThrough', 'Shared pool', false);
+    let seq = 0;
+    const receive = async (content: Readonly<Record<string, unknown>>) => {
+      seq += 1;
+      await act(async () => {
+        storage.getState().applyMessages('s1', [{ id: `switch-${seq}`, localId: null, seq, createdAt: 1_000 + seq,
+          isSidechain: false, role: 'event', content: TranscriptRawAgentEventV1Schema.parse(content) }] as never);
+      });
+    };
+    // The choice was made on another device; this one learns it from the computer's event.
+    await receive({ type: 'connected-service-account-switch-deferral', policy: 'defer_until_turn_boundary', awaitingBoundary: true,
+      serviceId: 'happier.agent.codex/openai-codex', groupId: null, toProfileId: 'mine' });
+    await expectChip('nextVia', 'My own key', true);
+    await receive({ type: 'connected-service-account-switch-deferral-completed', reason: 'switch_cancelled' });
+    await expectChip('runsThrough', 'Shared pool', false);
   });
 
   it.each([
@@ -9857,7 +10053,14 @@ describe('SessionView (direct sessions)', () => {
     useCanonicalDraftScope();
     settingsState.current = { ...settingsState.current, sessionPermissionModeApplyTiming: 'next_prompt' };
     const { storage } = await import('@/sync/domains/state/storage');
-    const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { PENDING_INPUT_PROTOCOL_VERSION_V5 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_session_home' } } });
+    features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+    const { serverId } = canonicalDraftScope;
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId, force: true });
     const committed = storageState.sessions.s1.permissionMode;
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId, presentation: kind === 'embedded'
       ? { kind: 'embedded', composer: 'auto', permissionModePicker: ['default', 'read-only'] }
@@ -9877,17 +10080,72 @@ describe('SessionView (direct sessions)', () => {
     expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode');
     await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
     storage.setState({ settings: permittedSettings });
-    syncSubmitMessageSpy.mockImplementationOnce(async () => { throw new Error('Injected Send refusal'); });
+    syncSubmitMessageSpy.mockResolvedValueOnce({ ok: false });
     await act(async () => { await findAgentInput(screen).props.onSend(); });
-    // An untyped failure says nothing about arrival, so the Home is asked before the text returns.
-    await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode'));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith(
+      'common.error', 'session.pendingMessages.admissionRejected.targetUnavailable', expect.any(Array),
+    ));
+    expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode');
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value).toBe('read-only');
+
     syncSubmitMessageSpy.mockClear();
     await act(async () => { await findAgentInput(screen).props.onSend(); });
     expect(syncSubmitMessageSpy).toHaveBeenCalledWith(expect.objectContaining({ message: {
-      t: 'plain', v: expect.objectContaining({ meta: expect.objectContaining({ permissionMode: 'read-only' }) }),
+      t: 'plain', v: expect.objectContaining({ content: { type: 'text', text: 'use the selected mode' },
+        meta: expect.objectContaining({ permissionMode: 'read-only' }) }),
     } }));
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1).toBeUndefined();
+
+    await act(async () => { findAgentInput(screen).props.onPermissionModeChange('read-only'); });
+    await settleDirectSessionView();
+    await act(async () => { findAgentInput(screen).props.onChangeText('keep these words in Pending'); });
+    // With no receipt from either the computer or Home, Pending keeps the original input on this device.
+    const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+    const pending = createSessionPendingHttpBoundary('s1');
+    let homeReachable = false;
+    homes.answer(serverId, 'POST /v2/sessions/s1/pending', {
+      select: async (_input, request) => {
+        if (!homeReachable) return { dispatchThenFail: true };
+        const response = pending.handle(request.url, request.init);
+        if (!response) throw new Error('Expected the Session Pending enqueue request');
+        return { body: await response.json() };
+      },
+    });
+    syncSubmitMessageSpy.mockClear();
+    syncSubmitMessageSpy.mockRejectedValueOnce(new Error('Send reply lost'));
+    await act(async () => { await findAgentInput(screen).props.onSend(); });
+    const sent = syncSubmitMessageSpy.mock.calls[0]?.[0] as { localId?: unknown } | undefined;
+    const localId = sent?.localId;
+    if (typeof localId !== 'string') throw new Error('Expected an outbound message ID');
+    const input = {
+      content: { type: 'text', text: 'keep these words in Pending' },
+      meta: expect.objectContaining({ permissionMode: 'read-only' }),
+    };
+    const readPendingInput = () => storage.getState().sessionPending.s1?.messages.filter(row => row.localId === localId) ?? [];
+    await waitForHomeGovernance(() => expect(readPendingInput()).toMatchObject([
+      { localId, source: 'local_outbound', pendingOutboxScope: canonicalDraftScope, sendState: 'unconfirmed', rawRecord: input },
+    ]));
+    const messages = readPendingInput();
+    expect(readComposerText(findAgentInput(screen))).toBe('');
+    expect(pending.enqueued.size).toBe(0);
+
+    const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+    const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/pending/PendingMessagesTranscriptBlock');
+    const pendingScreen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="s1" serverId={serverId}>
+      <PendingMessagesTranscriptBlock sessionId="s1" serverId={serverId} pendingMessages={messages} discardedMessages={[]} />
+    </AppSessionTranscriptSourceProvider>);
+    const retry = `pendingMessages.retrySend:${messages[0]!.id}`;
+    expect(pendingScreen.findByTestId(`pendingMessages.message:${messages[0]!.id}`)?.props.accessibilityLabel)
+      .toBe('keep these words in Pending');
+    expect(pendingScreen.findByTestId(retry)).not.toBeNull();
+    homeReachable = true;
+    await pendingScreen.pressByTestIdAsync(retry);
+    await expect(actionExecutions.find(entry => entry.actionId === 'session.pending.retry')?.result)
+      .resolves.toMatchObject({ ok: true, result: { status: 'retry_requested' } });
+    await waitForHomeGovernance(() => expect([...pending.enqueued.values()]).toMatchObject([
+      { localId, content: { t: 'plain', v: input } },
+    ]));
+    await pendingScreen.unmount();
     await clearCanonicalSessionDraft();
   });
 
@@ -9994,12 +10252,12 @@ describe('SessionView (direct sessions)', () => {
         await getServerFeaturesSnapshot({ serverId, force: true });
         homes.answer(homeServerId, '/v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(storageState.sessions.s1) });
 
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
         const serverIdentityId = getServerProfileById(serverId)?.serverIdentityId;
         expect(serverIdentityId).toBeTruthy();
         const machine = {
           ...createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId }),
-          installationId: 'composer-ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+          installationId: 'composer-ask-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
           operationProtocolCapabilities: { finiteTransferRpc: { protocolVersions: [1] } },
           operationProtocolCapabilitiesRevision: 1,
           daemonState: encodePlainMachineStoredContent(storageState.machines['machine-1'].daemonState),
@@ -10212,12 +10470,12 @@ describe('SessionView (direct sessions)', () => {
         }) };
       } });
     }
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const serverIdentityId = getServerProfileById(canonicalDraftScope.serverId)?.serverIdentityId;
     expect(serverIdentityId).toBeTruthy();
     const askMachine = {
       ...createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId }),
-      installationId: 'composer-ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'composer-ask-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
       ...(withLegacy ? { operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] }, finiteTransferRpc: { protocolVersions: [1] } },
         daemonState: encodePlainMachineStoredContent(storageState.machines['machine-1'].daemonState) } : {}),
@@ -11668,13 +11926,17 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
-  it('shows a typed definite-rejection error and preserves the hidden voice composer draft', async () => {
+  it.each([
+    { cause: undefined, message: 'voicePresence.typedNotSent' },
+    { cause: 'machine_offline', message: 'settingsProviders.errors.machineOfflineTitle' },
+  ])('says what happened to words the call did not take ($cause) and keeps them in the hidden voice composer', async ({ cause, message }) => {
     installRunnerActiveDirectSubmitStatus();
     sendVoiceSessionComposerTextSpy.mockResolvedValueOnce({
       ok: false,
       reason: 'terminal_rejected',
       localId: 'voice-local-2',
       message: 'RPC method not available',
+      ...(cause ? { errorCode: cause } : {}),
     });
     resolveVoiceSessionComposerRoutingSpy.mockReturnValue({
       kind: 'adapter_text',
@@ -11699,7 +11961,8 @@ describe('SessionView (direct sessions)', () => {
     });
 
     expect(screen.findByTestId('session-voice-send-refusal')).not.toBeNull();
-    expect(screen.getTextContent()).toContain('errors.voiceServiceUnavailable');
+    expect(screen.getTextContent()).toContain(message);
+    expect(screen.getTextContent()).not.toContain('RPC method not available');
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
     expect(readComposerText(findAgentInput(screen))).toBe('continue the voice conversation');

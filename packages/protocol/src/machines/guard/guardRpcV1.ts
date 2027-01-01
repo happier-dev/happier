@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineGuardPolicyV1Schema } from './guardPolicyV1.js';
@@ -34,10 +35,10 @@ export const MachineGuardGetInputV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export const MachineGuardWatchInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineGuardGetInputV1Schema, { since: z.optional(count()) })));
 export type MachineGuardWatchInputV1 = z.infer<typeof MachineGuardWatchInputV1Schema>;
-export const MachineGuardWatchResultV1Schema = lazyZodSchema(() => z.union([
+export const MachineGuardWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ changed: z.literal(true), view: MachineGuardViewV1Schema, since: count() }),
   z.strictObject({ changed: z.literal(false) }),
-]));
+])));
 export type MachineGuardWatchResultV1 = z.infer<typeof MachineGuardWatchResultV1Schema>;
 
 const warningRef = () => z.string().check(z.minLength(1));

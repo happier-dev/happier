@@ -2,7 +2,7 @@ import * as React from 'react';
 import { usePluginHostApi } from '@happier-dev/plugin-ui';
 import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import type { SessionPullRequestWatchPolicyV1, SessionPullRequestWatchReadResultV1 } from '@happier-dev/channels-protocol/v1';
+import type { SessionPullRequestWatchReadResultV1 } from '@happier-dev/channels-protocol/v1';
 
 import { acceptTriagePullRequestWatchOfferV1, openTriagePullRequestLocalFormV1, projectTriagePullRequestWatchOfferV1,
     readTriageSessionPullRequestWatchDefaultsV1, type TriagePullRequestWatchDefaultsResultV1,
@@ -30,7 +30,7 @@ export type TriageSessionPullRequestControlsV1 = Readonly<{
 export function useTriageSessionPullRequestControlsV1(
     session: ActionSessionAddressV1,
     binding: Binding,
-    defaultPolicy: SessionPullRequestWatchPolicyV1,
+    defaultPolicy: TriagePullRequestWatchOfferV1['policy'],
 ): TriageSessionPullRequestControlsV1 {
     const host = usePluginHostApi();
     const offer = React.useMemo(() => projectTriagePullRequestWatchOfferV1(session, binding, defaultPolicy),

@@ -45,7 +45,7 @@ import { HappierTextField } from '../presentation/form/Fields.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
-import { PluginUiPhoneSheetActionContext, useButtonFace, usePluginIconButtonColors } from './Button.js';
+import { PluginUiPhoneSheetActionContext, useButtonFace, usePhoneFootIconFrameStyle, usePluginIconButtonColors } from './Button.js';
 import { ComposerStatusBadge, type ComposerStatusBadgeProps } from './ComposerStatusBadge.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
 import { TaskStatusGlyph, type TaskStatusCategory } from './TaskStatusGlyph.js';
@@ -204,8 +204,8 @@ const disclosureTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap
 
 /** A status trigger: marks, words and caret on one line, the words free to shrink before the caret does. */
 const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 } as const;
-const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 } as const;
-const statusMarkStyle = { width: 4, height: 12, borderRadius: 2 } as const;
+const statusMarksStyle = { flexDirection: 'row', alignItems: 'center', gap: 3 } as const;
+const statusMarkStyle = { width: 6, height: 6, borderRadius: 3 } as const;
 const statusWordsStyle = { flexShrink: 1 } as const;
 const segmentAnchorStyle = { flexShrink: 1, minWidth: 0 } as const;
 /**
@@ -335,6 +335,7 @@ function PopoverPresentation({
       : triggerAppearance === 'control' ? controlFace
         : statusTrigger ? statusFace : null;
   const iconColors = usePluginIconButtonColors();
+  const footIconFrame = usePhoneFootIconFrameStyle();
   const iconChrome = (state: HappierPressableStyleState) => resolveHappierIconButtonChrome({
     size: well ? HAPPIER_ICON_BUTTON_WELL_SIZE : rowControl?.sizePx ?? HAPPIER_ICON_BUTTON_SIZE, variant: well ? 'well' : 'plain',
     selected: state.selected,
@@ -429,7 +430,7 @@ function PopoverPresentation({
           // on a narrow row it takes the row's width up to the field box's own maximum.
           // The field box inside draws the ring.
           ...(fieldTrigger ? { alignSelf: fieldTrigger.density === 'chip' ? 'flex-start' : 'stretch', alignItems: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } : {}),
-          ...(!fieldTrigger && iconOnly ? iconChrome(state).frame : {}),
+          ...(!fieldTrigger && iconOnly ? { ...iconChrome(state).frame, ...footIconFrame } : {}),
           opacity: state.disabled ? 0.45 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
           ...happierInteractionTransitionStyle(state, ['opacity']),
         })}
@@ -562,7 +563,10 @@ function PopoverPresentation({
             // open at their content's width.
             width: fieldTrigger?.menuWidth ?? 'content',
             autoFocusOnOpen: shouldAutoFocusOnOpen,
-            ...(sheet === undefined ? {} : { sheet }),
+            // The phone sheet pins the footer itself, outside `content`: its actions take the sheet's height here.
+            ...(sheet === undefined ? {} : { sheet: sheet.footer == null ? sheet : { ...sheet, footer: (
+              <PluginUiPhoneSheetActionContext.Provider value>{sheet.footer}</PluginUiPhoneSheetActionContext.Provider>
+            ) } }),
             onRequestClose: () => onOpenChange(false),
             content,
           })

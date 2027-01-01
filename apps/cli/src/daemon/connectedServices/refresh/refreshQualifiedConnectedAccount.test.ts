@@ -26,6 +26,9 @@ import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../quali
 import { requireConnectedAccountCryptoMaterial, resolveConnectedAccountCryptoMaterial } from '../accountScopedCryptoMaterial';
 import { refreshQualifiedConnectedAccount, settleQualifiedConnectedAccountRenewals } from './refreshQualifiedConnectedAccount';
 import { revokeQualifiedConnectedAccount } from '../revokeQualifiedConnectedAccount';
+import { cleanupAndShutdown } from '../../lifecycle/cleanupAndShutdown';
+import { getDaemonShutdownWatchdogTimeoutMs } from '../../shutdownPolicy';
+import { logger } from '@/ui/logger';
 
 // Home admits an E2EE credential write against the Account's current encryption identity.
 const accountHome = vi.hoisted(() => ({ answer: vi.fn<() => unknown>() }));
@@ -204,22 +207,22 @@ describe('refreshQualifiedConnectedAccount', () => {
   ] as const)('settles $provider rotation and Disconnect with the admitted bundled runtime', async ({ provider, tokenUrl, remoteStatus }) => {
     const harness = await createHarness(undefined, undefined, undefined, provider);
     const ref = harness.credentialSnapshot.ref;
-    const request = vi.fn(async (input: URL | string | Request, init?: RequestInit) => {
+    const request = vi.fn(async (input: URL | string | Request, init?: ConstructorParameters<typeof Request>[1]) => {
       const url = String(input);
+      const outbound = new Request(url, init);
+      const form = new URLSearchParams(await outbound.text());
       if (url === tokenUrl) {
-        const fields = new URLSearchParams(await new Response(init?.body).text());
-        expect(fields.get('refresh_token')).toBe('refresh-old');
-        expect(fields.has('client_secret')).toBe(false);
+        expect(form.get('refresh_token')).toBe('refresh-old');
+        expect(form.has('client_secret')).toBe(false);
         return Response.json({ token_type: 'Bearer', access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600,
           ...(provider === 'boat' ? { scope: 'account.read sandbox.read' } : {}) });
       }
-      const form = new URLSearchParams(await new Request(url, init).text());
       if (provider === 'boat') {
         expect(url).toBe('https://boat.dev/api/boat/oauth2/revoke');
         expect(form.get('token')).toBe('refresh-new');
       } else {
         expect(url).toBe('https://cloud.digitalocean.com/v1/oauth/revoke');
-        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer access-new');
+        expect(outbound.headers.get('authorization')).toBe('Bearer access-new');
         expect(form.get('token')).toBe('access-new');
       }
       return Response.json({});
@@ -538,6 +541,60 @@ describe('refreshQualifiedConnectedAccount', () => {
       await renewal;
       timeout.mockRestore();
       expect(harness.mutateCredential).not.toHaveBeenCalled();
+    });
+
+    it('offers the retained renewal to Home during normal stop', async () => {
+      const { harness, start } = await renew(2_500);
+      harness.mutateCredential.mockRejectedValue(homeDown());
+      await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', persistenceOutcome: 'unknown' });
+      harness.mutateCredential.mockClear().mockResolvedValue(saved);
+      await settleQualifiedConnectedAccountRenewals();
+      expect(savedTokens(harness)).toEqual([renewedToken]);
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+
+    it('warns and ends the last retained save at the service shutdown watchdog', async () => {
+      const { harness, start } = await renew(2_500);
+      harness.mutateCredential.mockRejectedValue(homeDown());
+      await expect(start()).rejects.toMatchObject({ providerExchange: 'succeeded', persistenceOutcome: 'unknown' });
+      const entered = Promise.withResolvers<AbortSignal | undefined>();
+      const silentHome = Promise.withResolvers<typeof saved>();
+      harness.mutateCredential.mockImplementation(async ({ signal }) => {
+        entered.resolve(signal);
+        const cancel = () => silentHome.reject(signal?.reason);
+        signal?.addEventListener('abort', cancel, { once: true });
+        try { return await silentHome.promise; }
+        finally { signal?.removeEventListener('abort', cancel); }
+      });
+      const warn = vi.spyOn(logger, 'warn');
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const noop = async () => {};
+      const shutdown = cleanupAndShutdown({
+        source: 'happier-cli', processEnv: {}, resolvePositiveIntEnv: (_raw, fallback) => fallback,
+        restartOnStaleVersionAndHeartbeat: null, connectedServiceRefreshLoopHandle: null,
+        connectedServiceQuotasLoopHandle: null, apiMachine: null, machineConnectionStateCleanup: null,
+        automationWorker: null, roleActivations: null, trackedSessionCount: 0,
+        stopDirectPeerServer: noop, stopTailscaleTransferServeLifecycle: noop, stopControlServer: noop,
+        stopKeepAwake: noop, daemonLockHandle: null, releaseDaemonLock: noop,
+      });
+      try {
+        const signal = await entered.promise;
+        await vi.advanceTimersByTimeAsync(getDaemonShutdownWatchdogTimeoutMs());
+        expect.soft(signal?.aborted).toBe(true);
+        expect.soft(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Retained Connected Account renewal could not be saved'), expect.anything(),
+        );
+        await vi.runOnlyPendingTimersAsync();
+        expect(exit).toHaveBeenCalledWith(0);
+        expect(fetch).toHaveBeenCalledOnce();
+      } finally {
+        silentHome.resolve(saved);
+        await shutdown;
+        vi.useRealTimers();
+        warn.mockRestore();
+        exit.mockRestore();
+      }
     });
 
     it('is waited for when the service stops', async () => {

@@ -280,6 +280,11 @@ export type ListBulkAction = Readonly<{
   tone?: HappierTone;
   /** Defaults to the existing tone-derived presentation. Offer one primary action per bar. */
   emphasis?: 'primary' | 'secondary' | 'destructive';
+  /**
+   * Draws the action as an answer to the bar's `question`: a card with a picture and one line on what it means.
+   * The bar's other actions then wait under its overflow menu.
+   */
+  card?: HappierSelectionActionBarAction['card'];
   disabled?: boolean;
   /** Reflects the action owner's in-flight operation and refuses repeated presses. */
   busy?: boolean;
@@ -288,6 +293,10 @@ export type ListBulkAction = Readonly<{
 
 export type ListSelectionActionBarProps = Readonly<{
   actions: readonly ListBulkAction[];
+  /** What the bar asks about the picked rows; its answers are the actions with a `card`. */
+  question?: string;
+  /** Replaces the default "{count} selected". */
+  countLabel?: string;
   /** A localized status from the acting owner; the bar does not track operation lifecycle. */
   status?: string | null;
   /** The selected keys are handed to the action; the bar never resolves targets itself. */
@@ -444,7 +453,8 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
     <HappierSelectionActionBar
       visible={visible}
       shape={claimsPhoneBottom ? 'capsule' : 'pill'}
-      label={translate(SELECTION_COUNT_TRANSLATION_KEY, '{count} selected', { count: String(snapshot.count) })}
+      label={props.countLabel ?? translate(SELECTION_COUNT_TRANSLATION_KEY, '{count} selected', { count: String(snapshot.count) })}
+      question={props.question}
       count={snapshot.count}
       status={props.status}
       accessibilityLabel={props.accessibilityLabel ?? translate(SELECTION_ACTION_BAR_TRANSLATION_KEY, 'Selection actions')}
@@ -462,6 +472,7 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
         busy: action.busy,
         shortcutCommandId: action.shortcutCommandId,
         placement: action.placement,
+        card: action.card,
         testID: action.testID,
         emphasis: action.emphasis ?? (action.tone === 'danger' ? 'destructive' : 'secondary'),
         renderIcon: (color: string, size: number) => <PluginUiIconGlyph name={action.glyph} size={size} color={color} />,

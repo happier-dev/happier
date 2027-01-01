@@ -3,7 +3,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { prepareSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import type { MachineSpawnReadinessV1 } from '@happier-dev/protocol/machines/machineSpawnReadinessV1';
 
-import { useDiscussionCrewStartPreviews } from '@/components/discussions/useDiscussionCrewStartPreviews';
+import { useSessionStartPreviews } from '@/components/sessions/new/useSessionStartPreviews';
 import { resolveSessionStartPreview, type SessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -40,17 +40,17 @@ function useStartPreview(scope: JoinInput['taskRef']['scope'], ready: Preview | 
         serverId: scope.serverId, teamId: null, agentTargetKey: targetKey,
         access: preview?.startInput.initialAccess, enabled: preview !== undefined,
     }).read;
-    const rows = React.useMemo((): Parameters<typeof useDiscussionCrewStartPreviews>[1] => {
+    const rows = React.useMemo((): Parameters<typeof useSessionStartPreviews>[1] => {
         if (!ready || defaults.status !== 'ready') return [];
         const { preview, agentName } = ready;
         const prepared = prepareSessionSpawnStartV1(preview.startInput, {
             managed: defaults.context, routingFor: () => undefined, deferredRouting: true,
         });
-        return prepared.ok ? [{ crewRowId: 'task', target: preview.target, agentName, computer: preview.computer,
+        return prepared.ok ? [{ id: 'task', target: preview.target, agentName, computer: preview.computer,
             documents: {}, prepared }] : [];
     }, [defaults, ready]);
-    const starts = useDiscussionCrewStartPreviews(scope, rows);
-    return ready ? starts.get('task') ?? resolveSessionStartPreview({
+    const starts = useSessionStartPreviews(scope, rows);
+    return ready ? starts.get('task')?.preview ?? resolveSessionStartPreview({
         target: ready.preview.target, computer: ready.preview.computer, agentName: ready.agentName,
     }) : null;
 }
@@ -62,6 +62,8 @@ export function useTaskOpenWork(input: JoinInput & Readonly<{
 }>) {
     const { askIdentity, offeredBy, choices, taskRef } = input;
     const join = useVisibleTaskJoin(input);
+    const latestJoin = React.useRef(join);
+    latestJoin.current = join;
     const selection = React.useRef<object | null>(null);
     const [read, setRead] = React.useState<{ ask: AskIdentity; state: ReadState } | null>(null);
     const [result, setResult] = React.useState<{
@@ -72,18 +74,19 @@ export function useTaskOpenWork(input: JoinInput & Readonly<{
     const state: OpenWorkState = observed.kind === 'ready' && start
         ? { kind: 'ready', preview: observed.preview, start } : observed.kind === 'ready' ? OFF : observed;
 
-    async function choose(agentId: string | null): Promise<void> {
+    /** Changes only with the ask or the agents on offer: the page reads again whenever it does. */
+    const choose = React.useCallback(async (agentId: string | null): Promise<void> => {
         const selected = agentId === null ? undefined : choices.find(choice => choice.agentId === agentId);
         if (!selected || !askIdentity || !offeredBy) {
             selection.current = null;
-            join.cancelPreview();
+            latestJoin.current.cancelPreview();
             setRead(null);
             return;
         }
         const ticket = {};
         selection.current = ticket;
         setRead({ ask: askIdentity, state: { kind: 'reading' } });
-        const preview = await join.preview(selected.target);
+        const preview = await latestJoin.current.preview(selected.target);
         if (selection.current !== ticket) return;
         if (preview.kind === 'ready') {
             const targetKey = buildBackendTargetKeyV2(preview.preview.target);
@@ -93,7 +96,7 @@ export function useTaskOpenWork(input: JoinInput & Readonly<{
             setRead({ ask: askIdentity, state: preview.kind === 'noUsableComputer'
                 ? { kind: 'noComputer', readiness: preview.readiness } : preview });
         }
-    }
+    }, [askIdentity, choices, offeredBy]);
 
     async function take(): Promise<OpenWorkResult> {
         if (!askIdentity || observed.kind !== 'ready' || (!offeredBy && !(result?.ask === askIdentity && result.pendingAsker !== null))) {

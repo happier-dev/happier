@@ -7,7 +7,7 @@ import { projectUsageAnalyticsResponseDemand } from '@happier-dev/protocol/usage
 import { prepareUsageAnalyticsProjection, prepareUsageAnalyticsProjectionSteps, selectUsageMessageCounts } from './usageQueryService';
 import { projectUsageAnalytics, projectUsageAnalyticsPopulation, type UsageAnalyticsSnapshot } from './query/__fixtures__/usageProjectionFixture';
 import { completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './query/projectUsageAnalyticsDemands';
-import { buildUsageResultProjection } from './query/buildUsageResultProjection';
+import { buildUsageResultProjection, projectScopedUsageContribution } from './query/buildUsageResultProjection';
 import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
 import { resolveCapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -89,6 +89,35 @@ describe('captured usage query projection', () => {
             expect(measuredTurns.slice(4, 9).filter(reads => reads === 4).length).toBeGreaterThanOrEqual(3);
             expect(next.value.value.totals.eventCount).toBe(48);
             expect(next.value.value.series?.map(bucket => bucket.eventCount)).toEqual([48]);
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it('yields between Insight chart rows when each row exhausts its serving slice', () => {
+        const request = UsageAnalyticsQueryRequestSchema.parse({ includeInsights: true });
+        const snapshot: UsageAnalyticsSnapshot = {
+            rows: Array.from({ length: 16 }, (_, index) => row(String(index), 5, null)),
+            legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: new Map([['session', 7]]),
+        };
+        const population = projectUsageAnalyticsPopulation(snapshot, request);
+        let observedRows = 0;
+        const measured = { ...population, chartContributions: population.totalContributions.map(contribution => ({
+            ...projectScopedUsageContribution(contribution),
+            get eventCount() { observedRows += 1; return 3; },
+        })) };
+        const clock = vi.spyOn(performance, 'now').mockImplementation(() => observedRows * 5);
+        try {
+            const projection = prepareUsageAnalyticsProjectionSteps(snapshot, request, bundledUsageModelPriceCatalog, measured);
+            let next = projection.next();
+            const readsPerTurn = [observedRows];
+            while (!next.done) {
+                const before = observedRows;
+                next = projection.next();
+                readsPerTurn.push(observedRows - before);
+            }
+            expect(next.value.value.insights).toMatchObject({ activeDays: 1, messagesUsed: 7 });
+            expect(Math.max(...readsPerTurn)).toBe(4);
         } finally {
             clock.mockRestore();
         }

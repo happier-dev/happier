@@ -6,6 +6,8 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
+const getServerFaviconSnapshot = (): WorkspaceFavicon | null => null;
+
 export function useWorkspaceFavicon(params: Readonly<{
     enabled: boolean;
     serverId?: string | null;
@@ -20,12 +22,24 @@ export function useWorkspaceFavicon(params: Readonly<{
     const workspacePath = params.workspacePath ?? null;
     const reachable = params.reachable !== false;
     const demand = params.demand !== false;
-    const source = params.enabled && reachable && machineId && workspacePath
-        ? { serverId, machineId, workspacePath } : null;
-    const favicon = React.useSyncExternalStore(
-        (listener) => subscribeWorkspaceFaviconResult(source, listener),
+    const source = React.useMemo(
+        () => (params.enabled && reachable && machineId && workspacePath
+            ? { serverId, machineId, workspacePath }
+            : null),
+        [params.enabled, reachable, serverId, machineId, workspacePath],
+    );
+    const subscribe = React.useCallback(
+        (listener: () => void) => subscribeWorkspaceFaviconResult(source, listener),
+        [source],
+    );
+    const getSnapshot = React.useCallback(
         () => readWorkspaceFaviconResult(source),
-        () => null,
+        [source],
+    );
+    const favicon = React.useSyncExternalStore(
+        subscribe,
+        getSnapshot,
+        getServerFaviconSnapshot,
     );
     const previousSource = React.useRef<Readonly<{
         serverId: string | null;

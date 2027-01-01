@@ -397,6 +397,7 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             sessionId: payload.sessionId,
             ...(payload.includeActivity === undefined ? {} : { includeActivity: payload.includeActivity }),
             ...(payload.includeWaitingAnswer ? { includeWaitingAnswer: payload.includeWaitingAnswer } : {}),
+            ...(payload.includeArchivedStop ? { includeArchivedStop: payload.includeArchivedStop } : {}),
         });
         const subscriptionId = payload.subscriptionId.trim();
         if (!parsedPayload.success || !subscriptionId) {
@@ -1016,6 +1017,12 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return Object.freeze({ dispose: wrapped });
     }
 
+    const writeClipboardImage: NonNullable<PluginUiHostApi['writeClipboardImage']> = async (pngBase64, options) => {
+        assertActive(options?.signal);
+        assertInstalled('writeClipboardImage');
+        await transport.request('writeClipboardImage', { pngBase64 }, options?.signal ? { signal: options.signal } : undefined);
+    };
+
     const saveOpenableContent: NonNullable<PluginUiHostApi['saveOpenableContent']> = async (request, options) => {
         assertActive(options?.signal);
         assertInstalled('saveOpenableContent');
@@ -1033,6 +1040,11 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
         return parsed.data;
     };
 
+    const openAssignmentStart: NonNullable<PluginUiHostApi['openAssignmentStart']> = async (options) => {
+        assertActive(options?.signal);
+        assertInstalled('openAssignmentStart');
+        await transport.request('openAssignmentStart', undefined, options?.signal ? { signal: options.signal } : undefined);
+    };
     // Subscription addresses, like request ids, are opaque wire correlation.
     // Mount/artifact/target identity stays in the admitted surface envelope;
     // embedding it here can exceed the daemon's existing subscription-id bound.
@@ -1315,6 +1327,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             if (!wirePayload.success) throwHostApiError('invalid_payload');
             await transport.request('openSideChat', wirePayload.data, options?.signal ? { signal: options.signal } : undefined);
         },
+        get openAssignmentStart() {
+            return resolveNegotiatedMethods().includes('openAssignmentStart') ? openAssignmentStart : undefined;
+        },
         openAutomationEvent: async (openRequest, options) => {
             assertActive(options?.signal);
             assertInstalled('openAutomationEvent');
@@ -1361,6 +1376,9 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             }, options?.signal ? { signal: options.signal } : undefined);
             assertDeliveryActive(options?.signal);
             return readCanonicalOpenableContentStat(result);
+        },
+        get writeClipboardImage() {
+            return resolveNegotiatedMethods().includes('writeClipboardImage') ? writeClipboardImage : undefined;
         },
         get saveOpenableContent() {
             return resolveNegotiatedMethods().includes('saveOpenableContent') ? saveOpenableContent : undefined;
@@ -1435,6 +1453,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                 ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                 ...(options?.includeModelSelection !== undefined ? { includeModelSelection: options.includeModelSelection } : {}),
                 ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
+                ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
             });
             if (!payload.success) throwHostApiError('invalid_payload');
             const result = PluginUiReadSessionResultV1Schema.safeParse(await transport.request(
@@ -1478,6 +1497,7 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
                     sessionId,
                     ...(options?.includeActivity !== undefined ? { includeActivity: options.includeActivity } : {}),
                     ...(options?.includeWaitingAnswer ? { includeWaitingAnswer: options.includeWaitingAnswer } : {}),
+                    ...(options?.includeArchivedStop ? { includeArchivedStop: options.includeArchivedStop } : {}),
                 },
                 deliverDecodedResourceSubscriptionEvents(listener),
                 options?.signal ? { signal: options.signal } : undefined,

@@ -35,6 +35,15 @@ describe('layoutExperimentPath', () => {
         expect(layout.steps[0]!.best).toBe(true);
     });
 
+    it('stands a try that did not hold where it was measured first, and leaves its two numbers to its words', () => {
+        const fell: ExperimentTry = { ...attempt('fell', 8.4, 'not_confirmed', 'kept'), readings: [{ label: 'with', value: 7, values: [7] }, { label: 'again', value: 8.4, values: [8.4] }] };
+        const layout = layoutExperimentPath(view([attempt('kept', 8, 'kept'), fell], 'kept'), size)!;
+        const [mark] = layout.posts;
+        expect(mark!.y).toBeLessThan(mark!.fromY);
+        expect(mark!.y).toBeGreaterThanOrEqual(size.topRoom);
+        expect(mark!.value).toBeNull();
+    });
+
     it('draws a near target to scale and leaves a far one to the edge instead of flattening the picture', () => {
         const tries = [attempt('one', 9, 'kept'), attempt('two', 8, 'kept', 'one')];
         expect(layoutExperimentPath(view(tries, 'two', { measure: measure({ target: 7 }) }), size)!.targetY).not.toBeNull();
@@ -78,6 +87,19 @@ describe('layoutExperimentPath', () => {
         expect(crowded.posts.slice(0, -1).map(({ value }) => value)).toEqual(crowded.posts.slice(0, -1).map(() => null));
     });
 
+    it('stands the number of a slower try below the words of its step when a better step follows', () => {
+        const words = measure({ format: (value) => `${value} ms`, target: 30 });
+        const draw = (slower: number) => layoutExperimentPath(view([attempt('slower', slower, 'worse'), attempt('better', 220, 'kept')], 'better',
+            { measure: words, before: { value: 400, readings: [] } }), { width: 648, height: 640, topRoom: 44 })!;
+        const far = draw(760);
+        const [mark] = far.posts;
+        expect(mark!.value).toMatchObject({ text: '760 ms', side: 'left' });
+        expect(mark!.x + mark!.width / 2 - mark!.value!.width).toBeGreaterThan(far.steps[0]!.x);
+        expect(mark!.y!).toBeGreaterThan(far.steps[0]!.y + EXPERIMENT_PATH_METRICS.wordsHeight);
+        // Beside the words themselves there is no room for it.
+        expect(draw(420).posts[0]!.value).toBeNull();
+    });
+
     it('says the number of a try above its step in the open air, and keeps the words of the target clear of its mark', () => {
         const words = measure({ format: (value) => `${value} ms`, target: 50 });
         const drawn = layoutExperimentPath(view([attempt('quick', 42, 'unresolved')], null, { measure: words, before: { value: 400, readings: [] } }), { ...size, width: 648 })!;
@@ -100,5 +122,94 @@ describe('layoutExperimentPath', () => {
 
     it('has no path before the first measurement', () => {
         expect(layoutExperimentPath(view([], null, { before: { value: null, readings: [] } }), size)).toBeNull();
+    });
+
+    it('stands the words of good enough beside the picture of a step on that line, never behind it', () => {
+        const asked = view([attempt('a', 75, 'unresolved'), attempt('b', 60, 'unresolved')], null, { measure: measure({ lowerIsBetter: false, target: 10, targetIncluded: true }), before: { value: 25, readings: [] } });
+        const layout = layoutExperimentPath(asked, { ...size, pictureIds: ['before'] })!;
+        const [picture] = layout.pictures;
+        expect(picture!.y + picture!.height).toBeGreaterThan(layout.targetY! - 26);
+        expect(layout.targetWords.some(([from, to]) => to - from > 200)).toBe(true);
+        expect(layout.targetWords.every(([from, to]) => to <= picture!.x || from >= picture!.x + picture!.width)).toBe(true);
+        const edge = layout.steps[0]!.x + layout.steps[0]!.width;
+        expect(layout.targetWords.every(([from, to]) => to <= edge || from > edge)).toBe(true);
+        // Far below the line a picture is in nobody's way.
+        const early = { ...asked, before: { value: 3, readings: [] }, tries: [attempt('a', 5, 'unresolved')] };
+        expect(layoutExperimentPath(early, { ...size, pictureIds: ['before'] })!.targetWords).toEqual(layoutExperimentPath(early, size)!.targetWords);
+    });
+
+    it('stands the versions of a round side by side in their order, the one being measured the widest', () => {
+        const open = (order: number) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'waiting' as const, readingsDone: 0, readingsTotal: 1, readings: [] });
+        const { open: drawn, steps } = layoutExperimentPath(view([], null, { current: open(2), beside: [open(1), open(3)] }), size)!;
+        expect(drawn.map(({ item }) => item.id)).toEqual(['v1', 'v2', 'v3']);
+        expect(drawn[0]!.x).toBe(steps[0]!.width);
+        expect(drawn[1]!.x).toBe(drawn[0]!.x + drawn[0]!.width);
+        expect(drawn[1]!.width).toBeGreaterThan(drawn[0]!.width);
+        expect(drawn[2]!.x + drawn[2]!.width).toBeLessThanOrEqual(size.width);
+    });
+
+    it('lifts what is being measured to its number so far, with a dot for every time, and leaves the ones that wait where they begin', () => {
+        const open = (order: number, values: readonly number[] = []) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'waiting' as const, readingsDone: values.length, readingsTotal: 5,
+            readings: values.length ? [{ label: 'with' as const, values, value: values[0]! }] : [] });
+        const draw = (versions: Partial<ExperimentView>) => layoutExperimentPath(view([], null, versions), size)!;
+        const { open: [first, second], steps } = draw({ current: open(1, [8, 9]), beside: [open(2)] });
+        expect([first!.value, second!.value]).toEqual([8, null]);
+        expect(first!.y).toBeLessThan(steps[0]!.y);
+        expect(second!.y).toBe(steps[0]!.y);
+        expect(first!.dots).toHaveLength(2);
+        expect(first!.dots[0]!.y).toBe(first!.y);
+        expect(first!.dots[1]!.y).toBeGreaterThan(first!.y);
+        // Worse than before it stands lower than what it began from.
+        const { open: [worse], steps: [before] } = draw({ current: open(1, [14]) });
+        expect(worse!.y).toBeGreaterThan(before!.y);
+    });
+
+    it('draws a changed target only over what it judges, and the one before over the rest', () => {
+        const tries = [{ ...attempt('one', 8, 'kept'), order: 1 }, { ...attempt('two', 7.4, 'kept', 'one'), order: 2 }];
+        const current = { id: 'three', order: 3, name: 'three', baseId: 'two', stage: 'making' as const, readingsDone: 0, readingsTotal: 1, readings: [] };
+        const layout = layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 6, targetBefore: { value: 7, order: 3 } }) }), size)!;
+        expect(layout.targetY!).toBeLessThan(layout.earlier!.y);
+        // The try that runs still ends by the one before; the new line stands over it, where the eye goes next.
+        expect(layout.earlier!.until).toBe(layout.open[0]!.x);
+        expect(layout.earlier!.lines[0]![0]).toBe(0);
+        expect(Math.max(...layout.earlier!.lines.map(([, to]) => to))).toBe(layout.earlier!.until);
+        expect(Math.min(...layout.targetLines.map(([from]) => from))).toBeGreaterThanOrEqual(layout.earlier!.until);
+        expect(layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 7 }) }), size)!.earlier).toBeNull();
+    });
+
+    it('keeps the words of an easier new target off the steps that already rise above it', () => {
+        const tries = [{ ...attempt('one', 6, 'kept'), order: 1 }, { ...attempt('two', 5, 'kept', 'one'), order: 2 }];
+        const current = { id: 'three', order: 3, name: 'three', baseId: 'two', stage: 'making' as const, readingsDone: 0, readingsTotal: 1, readings: [] };
+        const draw = (target: number) => layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target, targetBefore: { value: 4, order: 3 } }) }), size)!;
+        const easier = draw(7);
+        expect(easier.steps.at(-1)!.y).toBeLessThan(easier.targetY!);
+        // The line doesn't cross the words of the try that runs.
+        const { x, width } = easier.open[0]!;
+        expect(easier.targetLines.every(([from, to]) => to <= x || from >= x + width)).toBe(true);
+        expect(easier.earlier!.wordsFrom).toBeGreaterThanOrEqual(easier.earlier!.until);
+        expect(draw(3).earlier!.wordsFrom).toBe(0);
+    });
+
+    it('gives a version beside the others the room of its number once it has one', () => {
+        const open = (order: number, value?: number) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'measured' as const, readingsDone: 1, readingsTotal: 1,
+            readings: value === undefined ? [] : [{ label: 'with' as const, values: [value], value }] });
+        const { open: [waits, current, measured] } = layoutExperimentPath(view([], null, { current: open(2, 8), beside: [open(1), open(3, 9)] }), size)!;
+        expect(measured!.width).toBe(current!.width);
+        expect(waits!.width).toBeLessThan(current!.width);
+    });
+
+    it('keeps the names of nine tries beside an open one', () => {
+        const words = measure({ format: (value) => `${value} ms`, formatChange: (from, to) => `−${from - to} ms` });
+        const tries = [attempt('best', 100, 'kept'), ...Array.from({ length: 8 }, (_, index) => attempt(`worse-${index}`, 760, 'worse', 'best'))];
+        expect(layoutExperimentPath(view(tries, 'best', { measure: words, end: 'stopped', before: { value: 400, readings: [] } }), { ...size, width: 656 })!).toMatchObject({ dense: false, wordsHeight: EXPERIMENT_PATH_METRICS.wordsHeight });
+    });
+
+    it('gives a figure that is too long for its step a second line, and every other word its room below it', () => {
+        const draw = (change: string) => layoutExperimentPath(view([attempt('better', 8, 'kept')], 'better', { end: 'reached', measure: measure({ formatChange: () => change }) }), { ...size, width: 500 })!;
+        const short = draw('+58.78'), long = draw('+58.78 sign-ups a week');
+        const words = (layout: typeof short) => layout.groundY - layout.steps[0]!.y;
+        expect(words(short)).toBe(EXPERIMENT_PATH_METRICS.wordsHeight);
+        expect(words(long)).toBeGreaterThan(words(short));
+        expect(long.steps.at(-1)!.y).toBeGreaterThanOrEqual(size.topRoom);
     });
 });

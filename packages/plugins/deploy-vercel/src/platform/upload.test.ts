@@ -188,7 +188,7 @@ describe('Vercel activated controller upload', () => {
       expect(creation).toBeDefined();
       const payload = JSON.parse(new TextDecoder().decode(creation?.body));
       expect(payload).toMatchObject({ name: 'example', project: 'prj_exact', target: 'production',
-        gitMetadata: { commitSha: input.sourceIntent.sha } });
+        gitMetadata: { commitSha: input.sourceIntent.sha }, meta: { happierDeploymentOperationId: input.actionOperationId } });
       expect(payload).not.toHaveProperty('gitSource');
       expect(payload.files.map((file: { file: string }) => file.file).sort()).toEqual(['build.sh', 'package.json', 'public/binary.bin', 'public/build-copy.sh']);
       for (const file of payload.files) {

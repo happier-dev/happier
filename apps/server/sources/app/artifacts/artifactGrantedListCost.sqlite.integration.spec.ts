@@ -100,12 +100,16 @@ describe(`shared Artifact list page cost (${provider})`, () => {
             db.$transaction = new Proxy(originalTransaction, { apply(_target, _receiver, args) {
                 return Reflect.apply(client.$transaction, client, args);
             } });
+            const unrelated = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.artifact.createMany({ data: Array.from({ length: 2500 }, (_, index) =>
+                template(unrelated.id, 'cost.wanted.v1', new Date(5000 + index))) });
             const scales = (process.env.HAPPIER_ARTIFACT_LIST_COST_SCALES ?? '300,1500').split(',').map(Number);
             const measured: Array<{ shared: number; failed: string | null; statements: number; maxParams: number; paramChars: number;
                 requests: number; maxRequestValues: number; grantRows: number; artifactRows: number; resultBytes: number; elapsedMs: number;
                 phases: Record<Phase, { statements: number; driverMs: number; rows: number; resultBytes: number }> }> = [];
             let shared = 0;
             let coverageStatements: typeof statements = [];
+            let artifactStatements: typeof statements = [];
             for (const scale of scales) {
                 const noise = Array.from({ length: scale - shared }, (_, index) => ({
                     ...template(owner.id, 'cost.noise.v1', new Date(10_000 + shared + index)),
@@ -156,6 +160,7 @@ describe(`shared Artifact list page cost (${provider})`, () => {
                             reason: 'unclassified_legacy_rows' });
                     }
                     if (pass === 'warm') continue;
+                    artifactStatements = statements.filter(statement => /\bFROM\s+(?:"main"\.)?"Artifact"/i.test(statement.query));
                     coverageStatements = statements.filter(statement => statement.phase === 'coverage');
                     for (const statement of statements) {
                         phases[statement.phase].statements++;
@@ -167,6 +172,19 @@ describe(`shared Artifact list page cost (${provider})`, () => {
                         paramChars: statements.reduce((sum, statement) => sum + statement.params.length, 0),
                         ...reads, phases, elapsedMs: Math.round(elapsedMs * 10) / 10 });
                 }
+            }
+            if (provider === 'sqlite') {
+                expect(artifactStatements.length).toBeGreaterThan(0);
+                const scans: string[] = [];
+                for (const statement of artifactStatements) {
+                    const parameters: unknown = JSON.parse(statement.params);
+                    if (!Array.isArray(parameters)) throw new Error('Expected bound Artifact parameters');
+                    const rows = await client.$queryRawUnsafe<Array<{ detail: string }>>(
+                        `EXPLAIN QUERY PLAN ${statement.query}`, ...parameters);
+                    scans.push(...rows.map(row => row.detail).filter(detail =>
+                        /\bSCAN (?:main\.|"main"\.)?(?:Artifact|a)(?:\s|$)/i.test(detail)));
+                }
+                expect(scans).toEqual([]);
             }
             console.info(`artifact list page cost ${provider} ${JSON.stringify(measured)}`);
             if (process.env.HAPPIER_ARTIFACT_LIST_COST_EXPLAIN === '1') {

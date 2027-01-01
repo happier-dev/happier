@@ -3,6 +3,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BrowserActiveTargetV1Schema } from '../events/activeTarget.js';
 import { SecretFillScopeV1Schema } from '../../computer/v1.js';
+import { SavedSecretReferenceV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import {
   BrowserDialogInputEventV1Schema,
   BrowserDownloadInputEventV1Schema,
@@ -59,7 +60,7 @@ const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.non
 const PositiveTimeoutMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 
 /** Exact observed browser field; never the generic automation payload/value bag. */
-export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.extend(SecretFillScopeV1Schema, {
+export const BrowserFocusedCredentialTargetV1Schema = lazyZodSchema(() => z.strictObject({
   browserSessionId: IdSchema,
   viewId: IdSchema,
   tabId: IdSchema,
@@ -73,8 +74,41 @@ export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.
     } catch { return false; }
   }, { message: 'Credential entry requires an exact HTTP origin' })),
   field: z.strictObject({ fieldId: IdSchema, focusId: IdSchema, locator: IdSchema }),
-  submit: z.optional(z.strictObject({ controlId: IdSchema, locator: IdSchema, label: IdSchema, consequence: IdSchema })),
 }));
+export type BrowserFocusedCredentialTargetV1 = z.infer<typeof BrowserFocusedCredentialTargetV1Schema>;
+
+const BrowserSecretFillSubmitV1Schema = lazyZodSchema(() =>
+  z.strictObject({ controlId: IdSchema, locator: IdSchema, label: IdSchema, consequence: IdSchema }));
+
+/** A saved Workflow only describes which field to look for and which reference to preselect. */
+export const WorkflowBrowserSecretFillInputV1Schema = lazyZodSchema(() => z.strictObject({
+  browserSessionId: z.optional(IdSchema),
+  viewId: z.optional(IdSchema),
+  locator: IdSchema,
+  savedSecretReference: SavedSecretReferenceV1Schema,
+}));
+
+/** Existing Session requests keep the legacy sessionId encoding. A Run never carries that field. */
+const SessionBrowserSecretFillRequestV1Schema = lazyZodSchema(() => z.extend(SecretFillScopeV1Schema, {
+  ...BrowserFocusedCredentialTargetV1Schema.shape,
+  executionOrigin: z.optional(z.never()),
+  submit: z.optional(BrowserSecretFillSubmitV1Schema),
+}));
+
+export const RunBrowserSecretFillRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...BrowserFocusedCredentialTargetV1Schema.shape,
+  serverId: IdSchema, machineId: IdSchema, purpose: IdSchema,
+  executionOrigin: z.strictObject({ kind: z.literal('run'), runId: IdSchema, invocationRecordId: IdSchema }),
+  savedSecretReference: SavedSecretReferenceV1Schema,
+  startRecipientProof: z.optional(z.strictObject({ installationId: IdSchema, receipt: IdSchema })),
+  sessionId: z.optional(z.never()),
+  submit: z.optional(z.never()),
+}));
+export type RunBrowserSecretFillRequestV1 = z.infer<typeof RunBrowserSecretFillRequestV1Schema>;
+
+export const BrowserAutomationSecretFillRequestV1Schema = lazyZodSchema(() => z.union([
+  SessionBrowserSecretFillRequestV1Schema, RunBrowserSecretFillRequestV1Schema,
+]));
 export type BrowserAutomationSecretFillRequestV1 = z.infer<typeof BrowserAutomationSecretFillRequestV1Schema>;
 
 const BROWSER_AUTOMATION_ADAPTER_CAPABILITY_KINDS_V1 = [

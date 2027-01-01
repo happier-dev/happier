@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -167,7 +168,7 @@ import {
   setActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { registerSessionSpawnNewRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import {
@@ -301,7 +302,7 @@ function setAccountSettingsBoundary(input: Readonly<{ settings: Readonly<Record<
   const { acpCatalogSettingsV1: _retiredAcpSource, ...rawSettings } = input.settings;
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
     settingsVersion, loadedAtMs: input.loadedAtMs, settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken(input.token ?? 'token') });
+    scopeKey: resolveAccountSettingsScopeKey({ token: input.token ?? 'token' }) });
   mockAxiosGet.mockImplementation(async (url: string) => {
     const path = new URL(url).pathname;
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -588,7 +589,7 @@ describe('Account custody transport compatibility', () => {
     // selection, manifest parsing and Action admission beneath them stay real.
     mockAxiosPost.mockRejectedValue(failure);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('token') });
+      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'token' }) });
     const definition = ActionDiscoveryDefinitionV1Schema.parse({ id: 'acme.machine-source/actions/read', kindVersion: 1,
       title: 'Read', description: null, safety: 'safe', placements: [], slash: null, bindings: null, examples: null,
       surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: true, rpc: false, api: false, plugin: false },
@@ -717,7 +718,7 @@ function createSpawnedSessionRecord(sessionId: string) {
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(
       SessionOwnerMetadataV1Schema.parse({
         v: 1,
-        workspace: { path: directory, host: 'leeroy-mbp' },
+        workspace: { path: directory, host: 'studio-mac' },
         system: {
           ...(spawnRequest ? { sessionCreationCorrespondenceV1: spawnRequest.sessionCreationCorrespondence } : {}),
         },
@@ -901,7 +902,6 @@ describe('createCliActionExecutor', () => {
       throw new Error(`Unexpected Account fixture request: POST ${path}`);
     });
     process.env = { ...env };
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     setAccountSettingsBoundary({ settings: {}, source: 'network', settingsVersion: 1,
       loadedAtMs: Date.now(), settingsSecretsReadKeys: [], whenRefreshed: null });
   });
@@ -1082,7 +1082,7 @@ describe('createCliActionExecutor', () => {
     const requestId = 'voice-review';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey;
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-account-root', binding: {
       serverIdentityId: 'home-identity', accountId, custodianAccountId: accountId,
       authentication: { kind: 'account', tokenEpoch: 1 }, machineId: target.machineId,
@@ -1689,7 +1689,7 @@ describe('createCliActionExecutor', () => {
 
   it('enforces persisted API action policy through external Action admission', async () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
-    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey;
     // An API token reaches this Action without a sealed request only on a plain Account.
     const executor = createPlainExecutor({ token, credentials: { token, credentialProvenance: 'stored_session', encryption: null },
       serverIdentityId: 'home-identity',
@@ -2504,6 +2504,30 @@ describe('createCliActionExecutor', () => {
     }));
   });
 
+  it('sends an inherited company setting on an ordinary start', async () => {
+    setAccountSettingsBoundary({ settings: {}, source: 'network', settingsVersion: 1,
+      loadedAtMs: Date.now(), settingsSecretsReadKeys: [], whenRefreshed: null });
+    const original = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+    Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: {
+      status: 'loaded', policy: { schemaVersion: 2, organization: 'Team policy', sessionDefaults: {
+        locked: true, values: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      } },
+    } });
+    onTestFinished(() => { Object.defineProperty(configuration, 'organizationPolicy', original); });
+    const executor = createPlainExecutor();
+    mockMachineSpawnSuccess('sess-quiet-start');
+    const result = await executor.execute('session.spawn_new', createSessionSpawnInput({
+      agentTarget: SESSION_SPAWN_AGENT_TARGETS.opencode,
+    }), { surface: 'cli', defaultSessionId: 'sess-1' });
+
+    expect(result).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'sess-quiet-start' } });
+    const spawn = callMachineRpc.mock.calls.find(([call]) => call.method === RPC_METHODS.SPAWN_HAPPY_SESSION)?.[0];
+    expect(spawn).toBeDefined();
+    expect(spawn?.request).toMatchObject({ startSettingsApplied: {
+      coordinationHelperQuietReport: { value: { afterMinutes: 5 }, source: 'policy', fixed: true },
+    } });
+  });
+
   it('forwards the supported V2 creation fields without reviving removed raw spawn fields', async () => {
     setAccountSettingsBoundary({ settings: {}, profileIds: ['codex-profile'], settingsVersion: 2,
       loadedAtMs: Date.now(), source: 'network', settingsSecretsReadKeys: [], whenRefreshed: null });
@@ -2624,7 +2648,7 @@ describe('createCliActionExecutor', () => {
         metadata: {
           machineId: 'machine-1',
           path: '/repo/current',
-          host: 'leeroy-mbp',
+          host: 'studio-mac',
           permissionMode: 'default',
           permissionModeUpdatedAt: 100,
         },
@@ -2682,7 +2706,7 @@ describe('createCliActionExecutor', () => {
       rawSession: {
         machineId: 'machine-1',
         path: '/repo/current',
-        host: 'leeroy-mbp',
+        host: 'studio-mac',
         metadata: {
           connectedServices: {
             v: 2,

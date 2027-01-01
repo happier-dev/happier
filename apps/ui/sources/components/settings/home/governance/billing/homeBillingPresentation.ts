@@ -174,7 +174,7 @@ function homeBillingPlanEnded({ effective }: HomeBillingPersonGetResultV1): bool
 
 /**
  * Line two of the plan header: the facts `people.get` has, each kept whole. The price the Home lists for the payer's
- * plan (where this app shows prices), the effective plan's end, then when the verified payer renews or ends (the
+ * plan (where this app shows prices), the effective plan's end unless it renews, then when the verified payer renews or ends (the
  * source's mark on line one names who). Unverified provider facts read as unverified, never as "no payer".
  */
 export function homeBillingFacts(
@@ -192,7 +192,12 @@ export function homeBillingFacts(
     : null;
   const price = homeBillingPeriodPrice(payer, plans, locale);
   if (price) facts.push(price);
-  if (effective.endsAt !== null) {
+  // A renewing plan's end is its renewal, which the payer's own line below says.
+  const renewsEffective = payer?.renews === true && payer.endsAt !== null
+    && payer.source === effective.source && !homeBillingPlanEnded(person);
+  // Without the provider's answer, its date may be a renewal; only a grant's end or a past end is certain.
+  const endKnown = person.providerFactsVerified || effective.source === 'manual' || homeBillingPlanEnded(person);
+  if (endKnown && effective.endsAt !== null && !renewsEffective) {
     facts.push(
       // An ended plan stays the effective one while its history limits last.
       t(homeBillingPlanEnded(person)
@@ -201,7 +206,7 @@ export function homeBillingFacts(
         date: formatHomeBillingDay(effective.endsAt, locale),
       }),
     );
-  } else if (effective.planId !== null && !payer?.renews) {
+  } else if (endKnown && effective.planId !== null && !payer?.renews) {
     facts.push(t('homeGovernance.billing.person.noEndDate'));
   }
   // A Home grant another source outranks still counts: it is what they fall back to, and the Home can end it.

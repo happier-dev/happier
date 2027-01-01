@@ -1,5 +1,5 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import axios from '@/api/client/credentialAxios';
+import axios, { type VerifiedHomeProbeRequestConfig } from '@/api/client/credentialAxios';
 import { AxiosHeaders } from 'axios';
 import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
@@ -183,6 +183,8 @@ export function createLoopbackReadinessProbe(params: Readonly<{
   serverUrl?: string;
   token: string;
   expectedServerIdentityId?: string;
+  /** The profile whose own carrier the daemon is proving, even before runtime publication. */
+  signInServerId?: string;
   signal?: AbortSignal;
 }>): () => Promise<ReadinessProbeResult> {
   return async () => {
@@ -207,7 +209,10 @@ export function createLoopbackReadinessProbe(params: Readonly<{
     try {
       params.signal?.throwIfAborted();
       const path = restrictedScope ? `/v1/machines/${encodeURIComponent(restrictedScope.machineId)}` : '/v1/auth/ping';
-      const authResponse = await axios.get(`${serverUrl}${path}`, {
+      const request: VerifiedHomeProbeRequestConfig = {
+        ...(params.signInServerId && expectedServerIdentityId ? {
+          verifiedSignInHome: { serverId: params.signInServerId, url: serverUrl },
+        } : {}),
         // The caller's signal owns cancellation; no phase-local cutoff that could
         // reject a healthy, loaded Home.
         signal: params.signal,
@@ -217,7 +222,8 @@ export function createLoopbackReadinessProbe(params: Readonly<{
           Authorization: `Bearer ${params.token}`,
           ...(restrictedScope ? { Accept: 'application/json;happier-machine-projection=host-facts' } : {}),
         },
-      });
+      };
+      const authResponse = await axios.get(`${serverUrl}${path}`, request);
 
       if (isHomeHttpRefusal(authResponse.status) && !isHomeRefusalBody(authResponse.data)) {
         return answeredByAnother(serverUrl, 'authenticated', authResponse.status);

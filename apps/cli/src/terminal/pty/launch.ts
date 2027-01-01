@@ -1,4 +1,5 @@
 import type { DaemonTerminalLaunchIntent } from '@happier-dev/protocol';
+import { findPluginCliLoginLaunch } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveExecutableCommand, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
 import type { AcpCatalogCommandV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
@@ -32,6 +33,13 @@ export class AgentLoginLaunchError extends Error {
   constructor(readonly code: 'agent_login_unsupported' | 'agent_cli_missing') {
     super(code);
   }
+}
+
+export function readDaemonAgentLogin(launch: Extract<DaemonTerminalLaunchIntent, { kind: 'agent_login' }>) {
+  const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(launch.agentId);
+  const auth = agent?.cliMetadata?.auth;
+  const declaration = auth?.support === 'login_terminal' ? findPluginCliLoginLaunch(auth.loginLaunches, launch.launchId) : undefined;
+  return { agent, declaration };
 }
 
 export async function resolveDaemonTerminalLaunch(
@@ -110,10 +118,8 @@ export async function resolveDaemonTerminalLaunch(
             env: { ...env, ...resolved.launch.env }, unsetEnvKeys };
         } catch { throw new AgentLoginLaunchError('agent_cli_missing'); }
       }
-      const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(launchRequest.agentId);
-      const auth = agent?.cliMetadata?.auth;
-      const declaration = auth?.loginLaunches.find((candidate) => candidate.kind === (launchRequest.launchId ?? 'primary'));
-      if (auth?.support !== 'login_terminal' || !declaration) {
+      const { agent, declaration } = readDaemonAgentLogin(launchRequest);
+      if (!declaration) {
         throw new AgentLoginLaunchError('agent_login_unsupported');
       }
       const initialInput = declaration.initialInput ? { initialInput: declaration.initialInput } : {};

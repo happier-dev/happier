@@ -2,8 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { setApprovalTraceArtifactId, timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1, listApprovalArtifactsV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { ApprovalRequestV2StatusSchema, isApprovalResultPublicationStatusV1 } from '@happier-dev/protocol/approvals/approvalRequestStatus';
+import { needsMachineApprovalResultPublicationV1 } from '@happier-dev/protocol/approvals/approvalSessionResultPublicationV1';
 import type { ApprovalRequest, TargetActionApprovalRequestV1, PromptLibraryArtifactStore } from '@happier-dev/protocol';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -63,6 +67,12 @@ function readBuiltInApprovalArtifact(header: Record<string, unknown>, body: unkn
   return parsed?.family === 'built_in' ? parsed.request : null;
 }
 
+type ApprovalReplayPage = Readonly<{
+  changes: readonly Readonly<{ entityId: string; hint?: unknown }>[];
+  machineId: string;
+  signal: AbortSignal;
+}>;
+
 export function createCliApprovalsArtifactStore(params: Readonly<{
   credentials: StoredCredentials;
   serverId?: string;
@@ -81,6 +91,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   approvalsCreate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsCreate']>;
   approvalsReadContinuation: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsReadContinuation']>;
   approvalsGet: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsGet']>;
+  screenApprovalReplayPage(input: ApprovalReplayPage): Promise<PromiseSettledResult<boolean>[]>;
   approvalsUpdate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsUpdate']>;
   findWorkflowDiscussionReplyApproval(subject: WorkflowDiscussionReplyApprovalSubject,
     options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ artifactId: string }> | null>;
@@ -356,6 +367,41 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
         request: { ...settleApprovalRequestReplayInputs(open.request), status: 'canceled',
           updatedAtMs: Math.max(Date.now(), open.request.updatedAtMs) } });
       if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+    },
+
+    screenApprovalReplayPage: async ({ changes, machineId, signal }) => {
+      const artifactIds = [...new Set(changes.map(change => change.entityId))];
+      const options = { signal, prepareRecipients: false,
+        ...(params.approvalAuthorizationHeaders ? { authorizationHeaders: params.approvalAuthorizationHeaders } : {}) } as const;
+      const headers = await rawAccountArtifactStore.readHeaders(artifactIds, options);
+      const headersById = new Map(artifactIds.map((id, index) => [id, headers[index]!] as const));
+      const screen = changes.map(change => {
+        const read = headersById.get(change.entityId);
+        if (read?.status !== 'fulfilled' || !read.value) return undefined;
+        const { header, headerVersion, bodyVersion } = read.value;
+        const revision = readRecord(readRecord(change.hint).artifactContentRevision);
+        if (typeof bodyVersion !== 'number' || headerVersion !== revision.headerVersion || bodyVersion !== revision.bodyVersion) return undefined;
+        const status = ApprovalRequestV2StatusSchema.safeParse(header.approvalStatus);
+        return (header.kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn || header.kind === APPROVAL_ARTIFACT_KINDS_V1.targetAction)
+          && status.success && !isApprovalResultPublicationStatusV1(status.data) ? false as const : undefined;
+      });
+      const wantsBody = [...new Set(changes.filter((change, index) => screen[index] !== false
+        && headersById.get(change.entityId)?.status === 'fulfilled').map(change => change.entityId))];
+      const rateLimit = headers.find((read): read is PromiseRejectedResult => read.status === 'rejected'
+        && classifyServerEndpointError(read.reason, { allowMessageHeuristics: false, allowRetryableHint: false }).kind === 'rate_limited');
+      const bodies = rateLimit ? [] : await rawAccountArtifactStore.readMany(wantsBody, { ...options, fallbackToExact: false });
+      const bodiesById = new Map(wantsBody.map((id, index) => [id, bodies[index]!] as const));
+      return changes.map((change, index) => {
+        if (screen[index] === false) return { status: 'fulfilled', value: false };
+        if (rateLimit) return rateLimit;
+        const read = bodiesById.get(change.entityId);
+        if (read?.status === 'rejected') return read;
+        const artifact = read?.value;
+        const approved = artifact && approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body);
+        // Unknowns and possible deliveries go through the incumbent exact read and
+        // CAS. A batch observation never admits the publication or its authority.
+        return { status: 'fulfilled', value: !approved || needsMachineApprovalResultPublicationV1(approved, machineId) };
+      });
     },
 
     approvalsGet: async ({ artifactId, serverId, requireAccountApprovalKey }) => {

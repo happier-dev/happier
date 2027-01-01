@@ -14,13 +14,18 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingSection, SettingRow } from '@/components/settings/shell/SettingRow';
+import { WorkSettingRow } from '@/components/settings/levels/WorkSettingRow';
 import { SESSION_PROVIDER_LIMITS_SETTINGS } from '@/components/settings/session/sessionProviderLimitsSettings';
+
+const ME = { kind: 'me' } as const;
 
 export const SessionProviderLimitsSettingsView = React.memo(function SessionProviderLimitsSettingsView() {
     const popoverBoundaryRef = React.useRef<any>(null);
     const usageLimitRecoveryEnabled = useFeatureEnabled('sessions.usageLimitRecovery');
     const connectedServiceQuotasEnabled = useFeatureEnabled('connectedServices.quotas');
     const usageLimitRecoverySettings = useSetting('usageLimitRecoverySettingsV1');
+    // Once you chose for an account's limit, the older switch decides nothing.
+    const choseForLimit = useSetting('usageLimitRecoveryPreference') !== 'inherit';
     const { setSetting } = useSettingActionFeedback();
     const usageLimitRecoveryMode = usageLimitRecoverySettings?.mode === 'auto_wait' ? 'auto_wait' : 'ask';
     const usageLimitRecoveryAutoWait = usageLimitRecoveryMode === 'auto_wait';
@@ -39,7 +44,10 @@ export const SessionProviderLimitsSettingsView = React.memo(function SessionProv
                         title={t('settingsSession.usageLimitRecovery.title')}
                         description={t('settingsSessionPages.providerLimits.recoveryDescription')}
                     >
-                        <SettingRow
+                        <SettingAnchor setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.usageLimitRecoveryPreference}>
+                            <WorkSettingRow id="usageLimitRecoveryPreference" testID="settings-session-account-limit" place={ME} popoverBoundaryRef={popoverBoundaryRef} />
+                        </SettingAnchor>
+                        {choseForLimit ? null : <SettingRow
                             setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait}
                             testID="settings-session-usage-limit-recovery"
                             subtitle={t(usageLimitRecoveryAutoWait
@@ -48,7 +56,7 @@ export const SessionProviderLimitsSettingsView = React.memo(function SessionProv
                             rightElement={<Switch value={usageLimitRecoveryAutoWait} onValueChange={(next) => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait, next); }} />}
                             showChevron={false}
                             onPress={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.autoWait, !usageLimitRecoveryAutoWait); }}
-                        />
+                        />}
                         <SettingAnchor setting={SESSION_PROVIDER_LIMITS_SETTINGS.settings.resumePrompt}>
                             <SegmentedChoiceItem<'standard' | 'custom' | 'off'>
                                 subtitleLines={0}

@@ -16,7 +16,7 @@ export async function materializeWorkflowContainerResult(
     if (!resolveWorkflowOutput) throw new WorkflowInputResolutionError('missing_reference');
     return await resolveWorkflowOutput(record);
   }
-  const children = await store.listCurrentMembers(record.key);
+  const children = await store.listCurrentMembers(record.key, true);
   const rows = await Promise.all(children.map((index) => store.readByLogicalInvocation(index.id)));
   if (rows.some((row) => !row)) throw new WorkflowInputResolutionError('missing_reference');
   const valueOf = async (row: WorkflowCoordinatorInvocation): Promise<WorkflowJsonValue | undefined> =>

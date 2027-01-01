@@ -1,6 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
     artifactOpenableContentRevision,
     HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
+    parseWorkspaceFileRevision,
     revisionFromWorkspaceStat,
     OpenableContentReadRequestV1Schema,
     OpenableContentReadResultV1Schema,
@@ -20,13 +22,14 @@ import {
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
-import { ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBlobReferenceV1Schema, readArtifactBodyEditionFactsV1, type ArtifactBlobReferenceV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+import { readArtifactHistoryAuthorV1, readArtifactRevisionDisplayAuthorV1, readArtifactSavedByV1, type ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
@@ -79,17 +82,21 @@ type OpenableContentEditionBinding = Readonly<{
 
 export type PluginSurfaceOpenableContentBinding = OpenableContentEditionBinding & Readonly<{
     workspaceFile?: PluginSurfaceOpenableWorkspaceFile;
+    /** No Project of this person holds the file: its page shows it to read. */
+    withoutCheckout?: true;
     knownSize?: Readonly<{ read: () => number | null; subscribe: (listener: () => void) => () => void }>;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     watchOpenedEdition?: (listener: () => void) => () => void;
+    recordOpenedPictureNotice?: (sha256: string, inspection: ArtifactBodyEditionFactsV1) => void;
     watch?: (listener: () => void) => () => void;
     resolveEdition?: (ref: OpenableContentRefV1) => OpenableContentEditionBinding | undefined;
 }>;
 
-export type OpenedWorkspaceFileEdition = Readonly<{
+export type OpenedWorkspaceFileEdition = Readonly<ArtifactBodyEditionFactsV1 & {
     bytes: Uint8Array;
     sha256: string;
     mimeType: string;
+    pictureInspectionSettled?: true;
 }>;
 
 export type PluginSurfaceOpenableWorkspaceFile = Readonly<{ target: WorkspaceFileSystemTarget; path: string }>;
@@ -151,14 +158,13 @@ export function readMountedOpaqueWorkspaceFileViewerLaunch(input: Readonly<{
     pageCodeForeign: boolean;
 }>) {
     const { target, account, binding, pageCodeForeign } = input;
-    if (pageCodeForeign) return binding.ref;
+    const toRead = { ...binding.ref, ref: binding.ref, readOnlySnapshot: true as const };
+    if (pageCodeForeign) return Object.freeze(toRead);
     const checkout = readMountedWorkspaceFileViewerLaunch({ target, account, file: binding.workspaceFile, allowNestedRoot: true });
-    return checkout ? Object.freeze({
-        ...binding.ref,
-        ref: binding.ref,
-        ...checkout,
-        ...(input.fileViewerPosition === undefined ? {} : { fileViewerPosition: input.fileViewerPosition }),
-    }) : binding.ref;
+    const position: Readonly<Record<string, PluginUiJsonValueV1>> = input.fileViewerPosition === undefined ? {}
+        : { fileViewerPosition: input.fileViewerPosition };
+    if (checkout) return Object.freeze({ ...binding.ref, ref: binding.ref, ...checkout, ...position });
+    return binding.withoutCheckout ? Object.freeze({ ...toRead, ...position }) : binding.ref;
 }
 
 /** Give the Workbench the file selected by the mounted Files view. */
@@ -452,11 +458,13 @@ function validatedReadResult(value: unknown): OpenableContentReadResultV1 {
     return parsed.success ? parsed.data : { status: 'unavailable' };
 }
 
+type SavedCopy = Readonly<{ name: string; topFolder?: true }>;
+
 type WorkspaceSaveRecovery = Readonly<{
     as: OpenableContentSaveRequestV1['as'];
     copyNameSuffix?: Extract<OpenableContentSaveRequestV1, { as: 'copy' }>['copyNameSuffix'];
     path: string;
-    name?: string;
+    copied?: SavedCopy;
     expectedRevision: OpenableContentSaveRequestV1['expectedRevision'];
     original: string | null;
     prepared: string;
@@ -471,13 +479,26 @@ function openableSaveRefusal(errorCode?: string | null, approvalArtifactId?: str
     };
 }
 
+/** What a page is told about a refused save: the App's own reason, so the page can say why. */
+function saveRefusalForPage(result: OpenableContentSaveResultV1): OpenableContentSaveResultV1 {
+    if (result.status !== 'refused' || result.approvalArtifactId) return result;
+    switch (classifyTransferFailure(result)) {
+        case 'unreachable': case 'carrierUnavailable': case 'carrierInterrupted': case 'targetUnavailable':
+            return { status: 'unavailable' };
+        case 'permission':
+            return { status: 'refused', errorCode: 'permission_denied' };
+        default:
+            return result;
+    }
+}
+
 function appendOpenableCopySuffix(name: string, suffix: string): string {
     const dot = name.lastIndexOf('.');
     return dot > 0 ? `${name.slice(0, dot)}${suffix}${name.slice(dot)}` : `${name}${suffix}`;
 }
 
 export function readWorkspaceOpenableContentRevisionSha256(revision: string): string | undefined {
-    return /^workspace-file:\d+:([0-9a-f]{64})$/.exec(revision)?.[1];
+    return parseWorkspaceFileRevision(revision)?.sha256;
 }
 
 function createWorkspaceOpenableContentSave(input: Readonly<{
@@ -488,8 +509,8 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
     const { target, filePath, accountId } = input;
     let pending: WorkspaceSaveRecovery | undefined;
 
-    function saved(sizeBytes: number, hash: string, name?: string): OpenableContentSaveResultV1 {
-        return { status: 'saved', revision: revisionFromWorkspaceStat(sizeBytes, hash), ...(name ? { name } : {}) };
+    function saved(sizeBytes: number, hash: string, copied?: SavedCopy): OpenableContentSaveResultV1 {
+        return { status: 'saved', revision: revisionFromWorkspaceStat(sizeBytes, hash), ...copied };
     }
 
     async function compareAfterFinalize(
@@ -498,11 +519,11 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
         prepared: string,
         continuation: WorkspaceSaveRecovery['continuation'] | undefined,
         signal: AbortSignal | undefined,
-        name?: string,
+        copied?: SavedCopy,
     ): Promise<OpenableContentSaveResultV1> {
         const observed = await statWorkspaceFileMetadata({ target, filePath: path, signal });
         if (observed.status === 'ready' && observed.revision === prepared) {
-            return { status: 'saved', revision: observed.revision, ...(name ? { name } : {}) };
+            return { status: 'saved', revision: observed.revision, ...copied };
         }
         const current = observed.status === 'ready' ? observed.revision
             : observed.status === 'unavailable' && observed.missing ? null : undefined;
@@ -523,27 +544,28 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
             if (pending?.prepared === prepared && pending.as === request.as && pending.copyNameSuffix === copyNameSuffix
                 && pending.expectedRevision === request.expectedRevision) {
                 const attempt = pending;
-                const observed = await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.name);
+                const observed = await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.copied);
                 if (signal?.aborted) return { status: 'cancelled' };
                 if (observed.status !== 'unconfirmed' || !observed.canApplyAgain) return observed;
                 const result = await attempt.continuation.invoke('retry_finalize', signal);
                 if (result.status === 'finalized' && result.response.success) {
                     if (pending === attempt) pending = undefined;
-                    return saved(bytes.byteLength, result.response.sha256, attempt.name);
+                    return saved(bytes.byteLength, result.response.sha256, attempt.copied);
                 }
                 if (result.status === 'unavailable' && result.errorCode) {
                     if (pending === attempt) pending = undefined;
                     return isFilesystemWriteGuardErrorCode(result.errorCode)
                         ? { status: 'changed' } : openableSaveRefusal(result.errorCode);
                 }
-                return await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.name);
+                return await compareAfterFinalize(attempt.path, attempt.original, prepared, attempt.continuation, signal, attempt.copied);
             }
 
             const original = request.as === 'replace' ? request.expectedRevision : null;
             const expectedHash = original === null ? null : readWorkspaceOpenableContentRevisionSha256(original);
             if (expectedHash === undefined) return { status: 'changed' };
             const separator = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
-            const folder = filePath.slice(0, separator + 1);
+            let folder = filePath.slice(0, separator + 1);
+            let topFolder = false;
             const basename = filePath.slice(separator + 1);
             for (let copy = 1; ; copy += 1) {
                 const suffix = copyNameSuffix
@@ -551,22 +573,35 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
                     : ` (copy${copy === 1 ? '' : ` ${copy}`})`;
                 const name = original === null ? appendOpenableCopySuffix(basename, suffix) : undefined;
                 const path = name === undefined ? filePath : folder + name;
+                const copied: SavedCopy | undefined = name === undefined ? undefined : { name, ...(topFolder ? { topFolder } : {}) };
                 let recovery: WorkspaceSaveRecovery['continuation'] | undefined;
                 const written = await workspaceWriteFile(target, path, bytes, expectedHash, {
                     signal,
                     accountId,
                     onFinalizeRecovery: continuation => { recovery = continuation; },
                 });
-                if (written.success) return saved(bytes.byteLength, written.hash, name);
+                if (written.success) return saved(bytes.byteLength, written.hash, copied);
                 if (name !== undefined && written.errorCode === 'expected_file_absent') continue;
                 if (written.kind === 'conflict') return { status: 'changed' };
-                if (!recovery && classifyTransferFailure(written) !== 'unconfirmed') {
-                    return openableSaveRefusal(written.errorCode, written.approvalArtifactId);
+                // A copy beside a file in a read-only folder can't be written: it goes to the top folder instead.
+                if (name !== undefined && folder && !/^([\\/~]|[A-Za-z]:)/.test(folder) && classifyTransferFailure(written) === 'permission') {
+                    folder = '';
+                    topFolder = true;
+                    copy = 0;
+                    continue;
                 }
-                const result = await compareAfterFinalize(path, original, prepared, recovery, signal, name);
+                // A write that timed out or lost its connection may be on disk; every other failure proves it is not.
+                const failureReason = classifyTransferFailure(written);
+                const mayBeWritten = failureReason === 'unconfirmed' || failureReason === 'carrierInterrupted'
+                    || written.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE;
+                if (!recovery && !mayBeWritten) {
+                    return written.kind === 'unreachable' ? { status: 'unavailable' }
+                        : openableSaveRefusal(written.errorCode, written.approvalArtifactId);
+                }
+                const result = await compareAfterFinalize(path, original, prepared, recovery, signal, copied);
                 if (recovery && result.status === 'unconfirmed' && result.canApplyAgain) {
                     pending?.continuation.releaseLocalScope?.();
-                    pending = { as: request.as, copyNameSuffix, expectedRevision: request.expectedRevision, path, name, original, prepared, continuation: recovery };
+                    pending = { as: request.as, copyNameSuffix, expectedRevision: request.expectedRevision, path, copied, original, prepared, continuation: recovery };
                 } else {
                     recovery?.releaseLocalScope?.();
                 }
@@ -611,10 +646,14 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     };
     let openedEdition: OpenedWorkspaceFileEdition | null = null;
     const editionListeners = new Set<() => void>();
-    const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string): void => {
-        if (!input.retainOpenedEdition || openedEdition?.sha256 === digest) return;
-        openedEdition = { bytes, sha256: digest, mimeType };
+    const publishOpenedEdition = (next: OpenedWorkspaceFileEdition) => {
+        openedEdition = next;
         for (const listener of editionListeners) listener();
+    };
+    const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string,
+        pictureInspection?: Pick<OpenedWorkspaceFileEdition, 'pictureInspectionSettled' | 'previousPictureMayRemain'>): void => {
+        if (!input.retainOpenedEdition || openedEdition?.sha256 === digest) return;
+        publishOpenedEdition({ bytes, sha256: digest, mimeType, ...pictureInspection });
     };
 
     const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => {
@@ -628,61 +667,36 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         return result;
     };
 
-    const statMetadata = async (signal: AbortSignal | undefined): Promise<WorkspaceOpenableContentMetadata> => (
-        await statWorkspaceFileMetadata({
-            target: input.target,
-            filePath,
-            ...(signal ? { signal } : {}),
-        })
-    );
-
     const read = async (
         request: OpenableContentReadRequestV1,
         options?: PluginSurfaceHostApiRequestOptions,
     ): Promise<OpenableContentReadResultV1> => {
         const signal = options?.signal;
-        const before = await statMetadata(signal);
-        if (before.status === 'unavailable') return { status: 'unavailable', ...(before.errorCode ? { errorCode: before.errorCode } : {}) };
-        if (before.status !== 'ready') return before;
-        const readyBefore = before;
-        if (readyBefore.revision !== request.expectedRevision) return { status: 'changed' };
-        if (readyBefore.sizeBytes > request.maxBytes) {
-            return { status: 'tooLarge', sizeBytes: readyBefore.sizeBytes };
+        if (signal?.aborted) return { status: 'cancelled' };
+        const expected = parseWorkspaceFileRevision(request.expectedRevision);
+        if (!expected) return { status: 'changed' };
+        if (expected.sizeBytes > request.maxBytes) {
+            return { status: 'tooLarge', sizeBytes: expected.sizeBytes };
         }
 
         try {
             const readResult = await awaitCancellable(
                 workspaceReadFile(input.target, filePath, {
                     maxBytes: request.maxBytes,
-                    knownSizeBytes: readyBefore.sizeBytes,
+                    knownSizeBytes: expected.sizeBytes,
                     ...(signal ? { signal } : {}),
                 }),
                 signal,
             );
-            if (readResult === CANCELLED) return { status: 'cancelled' };
-            if (!readResult.success) return { status: 'unavailable', ...(readResult.errorCode ? { errorCode: readResult.errorCode } : {}) };
-
-            const after = await statMetadata(signal);
-            if (after.status === 'unavailable') return { status: 'unavailable', ...(after.errorCode ? { errorCode: after.errorCode } : {}) };
-            if (after.status !== 'ready') return after;
-            const readyAfter = after;
-            if (readyAfter.revision !== readyBefore.revision) return { status: 'changed' };
-            if (readyAfter.sizeBytes > request.maxBytes) {
-                return { status: 'tooLarge', sizeBytes: readyAfter.sizeBytes };
+            if (readResult === CANCELLED || signal?.aborted) return { status: 'cancelled' };
+            if (!readResult.success) {
+                return { status: 'unavailable', ...(readResult.errorCode ? { errorCode: readResult.errorCode } : {}) };
             }
 
             const bytes = decodeBase64(readResult.content, 'base64');
-            if (bytes.byteLength > request.maxBytes) {
-                return { status: 'tooLarge', sizeBytes: bytes.byteLength };
-            }
-            // A response whose decoded length conflicts with the owner stat is
-            // not a stable snapshot. Do not reinterpret it as a usable read.
-            if (bytes.byteLength !== readyAfter.sizeBytes) return { status: 'changed' };
-            // Metadata can return to an earlier value while the read is in
-            // flight. Hash the delivered bytes at this owner boundary so an
-            // ABA cannot be disclosed under the old revision.
+            if (bytes.byteLength !== expected.sizeBytes) return { status: 'changed' };
             const digest = bytesToHex(sha256(bytes));
-            if (revisionFromWorkspaceStat(bytes.byteLength, digest) !== readyBefore.revision) return { status: 'changed' };
+            if (digest !== expected.sha256) return { status: 'changed' };
 
             // The bytes in hand are the authority, and they are classified by
             // the same rule the stat metadata used. A file the filename could
@@ -697,7 +711,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             return {
                 status: 'ready',
                 content,
-                revision: readyAfter.revision,
+                revision: request.expectedRevision,
             };
         } catch (error) {
             if (signal?.aborted) return { status: 'cancelled' };
@@ -708,11 +722,16 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
 
     const writeFile = createWorkspaceOpenableContentSave(input);
     const save: typeof writeFile = async (request, options) => {
+        const before = openedEdition;
         const result = await writeFile(request, options);
         // The page keeps showing what it saved without reading it again.
         if (request.as === 'replace' && result.status === 'saved') {
             const bytes = decodeBase64(request.base64, 'base64');
-            holdOpenedEdition(bytes, bytesToHex(sha256(bytes)), deriveWorkspaceFileOpenableContentKind(filePath, bytes).mimeType);
+            const digest = bytesToHex(sha256(bytes));
+            const pictureInspection = before?.pictureInspectionSettled
+                && before.sha256 === readWorkspaceOpenableContentRevisionSha256(request.expectedRevision)
+                ? { pictureInspectionSettled: true as const, ...readArtifactBodyEditionFactsV1(before) } : undefined;
+            holdOpenedEdition(bytes, digest, deriveWorkspaceFileOpenableContentKind(filePath, bytes).mimeType, pictureInspection);
             publishSize(bytes.byteLength);
         }
         return result;
@@ -743,19 +762,25 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
                 editionListeners.add(listener);
                 return () => { editionListeners.delete(listener); };
             },
+            recordOpenedPictureNotice: (digest: string, inspection: ArtifactBodyEditionFactsV1) => {
+                if (openedEdition?.sha256 !== digest) return;
+                const { bytes, sha256, mimeType } = openedEdition;
+                publishOpenedEdition({ bytes, sha256, mimeType, pictureInspectionSettled: true,
+                    ...readArtifactBodyEditionFactsV1(inspection) });
+            },
         } : {}),
         ...(input.writable === false ? {} : { save }),
     });
 }
 
-type ArtifactOpenableContentEdition = Readonly<{
+type ArtifactOpenableContentEdition = Readonly<ArtifactBodyEditionFactsV1 & {
     revision: ArtifactRevisionV1;
     reference: ArtifactBlobReferenceV1;
     name: string | null | undefined;
-    savedBy?: ArtifactBodySavedByV1;
+    savedBy?: ArtifactSavedByV1;
 }>;
 
-export function createArtifactOpenableContentSave(input: Readonly<{
+export function createArtifactOpenableContentSave(input: Readonly<ArtifactBodyEditionFactsV1 & {
     artifactId: string;
     revision: ArtifactRevisionV1;
     reference: ArtifactBlobReferenceV1;
@@ -774,7 +799,8 @@ export function createArtifactOpenableContentSave(input: Readonly<{
             revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
             reference: blob.data,
             name: artifact.title,
-            savedBy: artifact.bodySavedBy ?? readArtifactSavedByV1(artifact, { accountId, accountMode: undefined }),
+            savedBy: readArtifactSavedByV1(artifact, { accountId, accountMode: undefined }),
+            ...readArtifactBodyEditionFactsV1(artifact.provenance),
         };
     }
     function isOpened(edition: ArtifactOpenableContentEdition): boolean {
@@ -796,7 +822,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
             }
             const history = await account.listArtifactRevisions({ artifactId, projection: 'headers' }, signal).catch(() => undefined);
             const writer = history?.historyWriters?.find(row => row.bodyVersion === edition.revision.bodyVersion);
-            const author = readArtifactHistoryAuthorV1(writer, { bodySavedBy: edition.savedBy });
+            const author = readArtifactHistoryAuthorV1(writer, { provenance: { savedBy: edition.savedBy } });
             return { status: 'changed', latest, ...(author.kind === 'member' && author.name ? { by: author.name } : {}) };
         }
 
@@ -819,10 +845,7 @@ export function createArtifactOpenableContentSave(input: Readonly<{
         const copyName = copy ? appendOpenableCopySuffix(name, request.copyNameSuffix ?? ' copy') : undefined;
         const current = editionFrom(artifact, account.accountId);
         if (!copy) {
-            if (request.expectedRevision !== openedRevision) return changed(current);
-            if (!current || !isOpened(current)) {
-                return current?.reference.sha256 === preparedHash ? savedEdition(current) : changed(current);
-            }
+            if (request.expectedRevision !== openedRevision || !current || !isOpened(current)) return changed(current);
         }
 
         const readDestinationEdition = async () => editionFrom(await read(destination), account.accountId);
@@ -838,13 +861,20 @@ export function createArtifactOpenableContentSave(input: Readonly<{
                 };
                 if (copy) return unconfirmed('unknown');
                 if (isOpened(edition)) return unconfirmed('original');
-                return edition.reference.sha256 === preparedHash ? savedEdition(edition) : await changed(edition);
+                const author = observed && readArtifactRevisionDisplayAuthorV1(observed);
+                if (edition.revision.bodyVersion === opened.bodyVersion + 1
+                    && edition.reference.sha256 === preparedHash
+                    && (!author || (author.kind === 'person' && author.accountId === account.accountId))) {
+                    return savedEdition(edition);
+                }
+                return await changed(edition);
             } catch {
                 return unconfirmed('unknown');
             }
         };
         const actionId = copy ? ARTIFACT_CREATE_ACTION_ID_V1 : ARTIFACT_UPDATE_ACTION_ID_V1;
         const uploadHandle = randomUUID();
+        const facts = readArtifactBodyEditionFactsV1(input);
         let committed: ArtifactOpenableContentEdition | undefined;
         try {
             const result = await execute(account, actionId, {
@@ -857,20 +887,20 @@ export function createArtifactOpenableContentSave(input: Readonly<{
                 expectedAccountId: account.accountId, signal,
                 artifactBinaryTransfer: {
                     consume: subject => subject.artifactId === destination && subject.uploadHandle === uploadHandle ? {
-                        bytes, mime: reference.mime,
-                        ...(copy ? {} : { committed: edition => { committed = { ...edition, name }; } }),
+                        bytes, mime: reference.mime, ...facts,
+                        ...(copy ? {} : { committed: edition => { committed = { ...edition, name, ...facts }; } }),
                     } : undefined,
                 },
             });
             if (!result.ok) {
-                if (result.effectAttempted === false) return openableSaveRefusal(result.errorCode);
+                // This guarded upload has no inner retry. A version mismatch is a refusal of this attempt.
                 if (!copy && result.errorCode === 'version_mismatch') {
-                    const latest = await readDestinationEdition().catch(() => undefined);
-                    return latest?.reference.sha256 === preparedHash && !isOpened(latest) ? savedEdition(latest) : await changed(latest);
+                    return await changed(await readDestinationEdition().catch(() => undefined));
                 }
+                if (result.effectAttempted === false) return openableSaveRefusal(result.errorCode);
                 return isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? await reconcile() : openableSaveRefusal(result.errorCode);
             }
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             if (approval.success) return openableSaveRefusal('approval_required', approval.data.artifactId);
             const saved = ArtifactActionOutputSchemasV1[actionId].safeParse(result.result);
             if (!saved.success) return { status: 'unavailable' };
@@ -899,18 +929,22 @@ export function createArtifactOpenableContentSave(input: Readonly<{
     };
 }
 
+export function createArtifactOpenableContentRef(): OpenableContentRefV1 {
+    return OpenableContentRefV1Schema.parse({ kind: 'artifact', handle: `artifact_${randomUUID()}` });
+}
+
+/** Exactly one version. */
 function createPinnedArtifactOpenableContentBinding(input: Readonly<{
+    ref: OpenableContentRefV1;
     artifactId: string;
     bodyVersion: number;
     name: string;
     reference: ArtifactBlobReferenceV1;
     initialBytes?: Uint8Array;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
-    save?: OpenableContentEditionBinding['save'];
     signal?: AbortSignal;
 }>): OpenableContentEditionBinding {
-    const { artifactId, bodyVersion, reference, signal } = input;
-    const ref = OpenableContentRefV1Schema.parse({ kind: 'artifact', handle: `artifact_${randomUUID()}` });
+    const { ref, artifactId, bodyVersion, reference, signal } = input;
     const metadata = deriveWorkspaceFileOpenableContentKind(input.name, undefined, true, reference.mime);
     type Snapshot = Readonly<{ status: 'opened'; bytes: Uint8Array; stat: Extract<OpenableContentStatResultV1, { status: 'ready' }> }>
         | Exclude<OpenableContentStatResultV1, { status: 'ready' }>;
@@ -946,7 +980,6 @@ function createPinnedArtifactOpenableContentBinding(input: Readonly<{
 
     return Object.freeze({
         ref,
-        ...(input.save ? { save: input.save } : {}),
         stat: async options => {
             const result = await snapshot(options);
             return result.status === 'opened' ? result.stat : result;
@@ -963,34 +996,81 @@ function createPinnedArtifactOpenableContentBinding(input: Readonly<{
     } satisfies OpenableContentEditionBinding);
 }
 
-export function createArtifactOpenableContentBinding(input: Omit<Parameters<typeof createPinnedArtifactOpenableContentBinding>[0], 'save'> & Readonly<{
+/** One version of a Document as the App read it. */
+export type ArtifactOpenableContentFollowedEdition = ArtifactOpenableContentEdition & Readonly<{ initialBytes?: Uint8Array; officeWordReview?: unknown }>;
+
+export type ArtifactOpenableContentBinding = PluginSurfaceOpenableContentBinding & Readonly<{
+    /**
+     * The App read a later version of this same Document: the page watching this ref is told and opens it in place.
+     * False when no page watches, so the later version needs a page of its own.
+     */
+    follow: (edition: ArtifactOpenableContentFollowedEdition) => boolean;
+    /** Answers which change the newest version carries, for a page that compares it with the one before. */
+    reviewRef?: OpenableContentRefV1;
+}>;
+
+/**
+ * One Document under one ref. It answers with the newest version this App knows: what the App follows, and what the
+ * page's own save stored or met. A page that is never told of a later version keeps the one it was mounted with.
+ */
+export function createArtifactOpenableContentBinding(input: Omit<Parameters<typeof createPinnedArtifactOpenableContentBinding>[0], 'save' | 'ref'> & Readonly<ArtifactBodyEditionFactsV1 & {
     save?: Pick<Parameters<typeof createArtifactOpenableContentSave>[0], 'revision' | 'account' | 'executor'>;
-}>): PluginSurfaceOpenableContentBinding {
+}>): ArtifactOpenableContentBinding {
     const { save, ...pinned } = input;
-    if (!save) return createPinnedArtifactOpenableContentBinding(pinned);
-
-    const editions: Array<{ revision: ArtifactRevisionV1; binding: OpenableContentEditionBinding }> = [];
-    const bindEdition = (edition: ArtifactOpenableContentEdition, initialBytes?: Uint8Array): OpenableContentEditionBinding => {
-        const { revision, reference, name } = edition;
-        const existing = editions.find(candidate => candidate.revision.headerVersion === revision.headerVersion
-            && candidate.revision.bodyVersion === revision.bodyVersion);
-        if (existing) return existing.binding;
-
-        const binding = createPinnedArtifactOpenableContentBinding({
-            ...pinned, bodyVersion: revision.bodyVersion, name: name ?? pinned.name, reference, initialBytes,
-            save: createArtifactOpenableContentSave({
-                ...save, artifactId: pinned.artifactId, revision, reference, name: name ?? pinned.name,
-                exposeLatest: latest => bindEdition(latest).ref,
-            }),
-        });
-        editions.push({ revision, binding });
-        return binding;
+    const ref = createArtifactOpenableContentRef();
+    const listeners = new Set<() => void>();
+    const open = ({ revision, reference, name, initialBytes }: ArtifactOpenableContentFollowedEdition) => createPinnedArtifactOpenableContentBinding({
+        ...pinned, ref, bodyVersion: revision.bodyVersion, name: name ?? pinned.name, reference, initialBytes,
+    });
+    /** A save goes out from the version its words were typed on, so a later one is met and never written over. */
+    const saves: Array<Readonly<{ openedRevision: string; write: NonNullable<OpenableContentEditionBinding['save']> }>> = [];
+    const acceptSaves = (edition: ArtifactOpenableContentEdition) => {
+        if (!save) return;
+        const { revision, reference } = edition;
+        saves.unshift({ openedRevision: artifactOpenableContentRevision(revision.bodyVersion, reference.sha256), write: createArtifactOpenableContentSave({
+            ...save, artifactId: pinned.artifactId, revision, reference, name: edition.name ?? pinned.name,
+            ...readArtifactBodyEditionFactsV1(edition),
+            exposeLatest: latest => { follow(latest); return ref; },
+        }) });
     };
-    const first = bindEdition({ revision: save.revision, reference: pinned.reference, name: pinned.name }, pinned.initialBytes);
+    const first: ArtifactOpenableContentFollowedEdition = {
+        revision: save?.revision ?? { headerVersion: 0, bodyVersion: pinned.bodyVersion }, reference: pinned.reference, name: pinned.name,
+        initialBytes: pinned.initialBytes, ...readArtifactBodyEditionFactsV1(pinned),
+    };
+    let newest = { revision: first.revision, content: open(first) };
+    acceptSaves(first);
+
+    function follow(edition: ArtifactOpenableContentFollowedEdition): boolean {
+        const { revision } = edition;
+        const sameBody = revision.bodyVersion === newest.revision.bodyVersion;
+        if (pinned.signal?.aborted || revision.bodyVersion < newest.revision.bodyVersion
+            || (sameBody && revision.headerVersion <= newest.revision.headerVersion)) return true;
+        newest = { revision, content: sameBody ? newest.content : open(edition) };
+        acceptSaves(edition);
+        if (sameBody) return true;
+        for (const listener of listeners) listener();
+        return listeners.size > 0;
+    }
+
     return Object.freeze({
-        ...first,
-        resolveEdition: ref => editions.find(({ binding }) => sameRef(binding.ref, ref))?.binding,
-    } satisfies PluginSurfaceOpenableContentBinding);
+        ref,
+        stat: async options => {
+            for (;;) {
+                const { content } = newest;
+                const result = await content.stat(options);
+                // An answer about a version that is no longer the newest is asked again.
+                if (content === newest.content) return result;
+            }
+        },
+        read: (request, options) => newest.content.read(request, options),
+        ...(save ? { save: (request, options) =>
+            (saves.find(({ openedRevision }) => openedRevision === request.expectedRevision) ?? saves[0]!).write(request, options) } : {}),
+        watch: listener => {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
+        },
+        follow,
+    } satisfies ArtifactOpenableContentBinding);
 }
 
 /**
@@ -1029,7 +1109,7 @@ export function createPluginSurfaceOpenableContentHandlers(input: Readonly<{
                 if (!edition?.save) return { status: 'unsupported' };
 
                 const result = OpenableContentSaveResultV1Schema.safeParse(await edition.save(parsed.data, options));
-                return currentOrStale(input.isCurrent) ?? (result.success ? result.data : { status: 'unavailable' });
+                return currentOrStale(input.isCurrent) ?? (result.success ? saveRefusalForPage(result.data) : { status: 'unavailable' });
             },
         } satisfies Pick<PluginSurfaceHostApiHandlers, 'saveOpenableContent'> : {}),
         statOpenableContent: async (request, options): Promise<PluginUiJsonValueV1> => {

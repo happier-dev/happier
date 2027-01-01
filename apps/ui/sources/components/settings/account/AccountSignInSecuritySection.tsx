@@ -117,7 +117,9 @@ export const AccountSignInSecuritySection = React.memo(function AccountSignInSec
                     rows={1}
                     accessibilityLabel={t('settingsAccount.secretKey')}
                 />
-            ) : props.security.kind === 'unavailable' && props.onRetrySecurity ? (
+            ) : null}
+            {props.onRetrySecurity && (props.security.kind === 'unavailable'
+                || (props.security.kind === 'ready' && props.security.refreshFailed)) ? (
                 <ItemLoadStateRows
                     testID="settings-account-security-unavailable"
                     state={{

@@ -30,12 +30,15 @@ import {
     discussionSubmittedDraftFields,
     releaseDiscussionDraftSubmission,
     flushSessionDraft,
+    flushSessionDraftLocally,
     saveSessionDraftsForSend,
     getSessionComposerDraftSnapshot,
     getSessionDraftSnapshot,
     materializeExactSessionDraft,
     purgeSessionDraftPresentation,
+    reloadSessionDraftFromLocalPersistence,
     subscribeSessionDraft,
+    writeDiscussionGuestPassOn,
     writeDiscussionSessionDraft,
     writeSessionDraftLocalSupplement,
     type DiscussionSessionDraftPatch,
@@ -58,6 +61,7 @@ import {
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { reconcileStructuredInputMentionsWithText, type ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { DiscussionGuestPassOnDraft } from './discussionGuestReply';
 import type { DiscussionComposerValue } from './DiscussionComposer';
 import { readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
 
@@ -65,6 +69,27 @@ export type DiscussionDraftAddress = Extract<
     SessionDraftAddressV2,
     { kind: 'discussion' | 'newDiscussion' }
 >;
+
+export function offerGuestPassOn(scope: ServerAccountScope, discussionId: string, passOn: Readonly<{
+    draft: DiscussionGuestPassOnDraft;
+    review: Readonly<{ artifactId: string }>;
+}>): void {
+    const { pictures: _prepared, ...draft } = passOn.draft;
+    writeDiscussionGuestPassOn({ scope, address: { kind: 'discussion', discussionId }, selection: { ...draft, artifactId: passOn.review.artifactId } });
+}
+
+export function useDiscussionGuestPassOnDraft(scope: ServerAccountScope, discussionId: string) {
+    const address = React.useMemo(() => ({ kind: 'discussion' as const, discussionId }), [discussionId]);
+    const subscribe = React.useCallback((listener: () => void) => subscribeSessionDraft(scope, address, listener), [scope, address]);
+    const read = React.useCallback(() => getSessionDraftSnapshot(scope, address)?.localSupplement.discussionGuestPassOn ?? null, [scope, address]);
+    const selection = React.useSyncExternalStore(subscribe, read, () => null);
+    const flush = React.useCallback(() => flushSessionDraftLocally({ scope, address }), [scope, address]);
+    const clear = React.useCallback((localId: string) => {
+        writeDiscussionGuestPassOn({ scope, address, clearLocalId: localId });
+        fireAndForget(flush(), { tag: 'Clear guest pass-on draft', logError: false });
+    }, [scope, address, flush]);
+    return { selection, flush, clear };
+}
 
 export type DiscussionDraftContentOptions = Readonly<{
     replyTarget?: DiscussionReplyTargetV1;
@@ -380,6 +405,8 @@ type DiscussionDraftViewParams = Readonly<{
     scope: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
     address: DiscussionDraftAddress;
+    /** A correction's wording stays on the device even when the Discussion is shared. */
+    deviceLocal?: true;
     /**
      * `false` for a page that hosts the composer but never reads its text: a keystroke then renders only
      * the composer, and `text`/`mentions` read empty here. Send-time reads (`captureSubmittedCurrentness`,
@@ -400,14 +427,15 @@ function useDiscussionDraftView(params: DiscussionDraftViewParams) {
         [address, scope],
     );
     const includeComposer = params.composer ?? true;
-    const { accountLifetime } = params;
+    const { accountLifetime, deviceLocal } = params;
     React.useEffect(() => {
         if (!includeComposer) return;
-        const restore = accountLifetime
-            ? whenSyncRuntimeReady().then(({ sync }) => sync.prepareSessionDraftSurface(accountLifetime, [address], { demand: 'held' }))
-            : materializeExactSessionDraft(scope, address, undefined, 'held');
+        const restore = deviceLocal ? reloadSessionDraftFromLocalPersistence({ scope, address })
+            : accountLifetime
+                ? whenSyncRuntimeReady().then(({ sync }) => sync.prepareSessionDraftSurface(accountLifetime, [address], { demand: 'held' }))
+                : materializeExactSessionDraft(scope, address, undefined, 'held');
         fireAndForget(restore, { tag: 'DiscussionDraft.restore' });
-    }, [accountLifetime, address, includeComposer, scope]);
+    }, [accountLifetime, address, deviceLocal, includeComposer, scope]);
     // One retained view of what this hook reads; a write that changes none of it (a page's view of a
     // keystroke, a revision or timestamp) keeps the view and renders nothing.
     const readView = React.useMemo(() => {
@@ -494,6 +522,7 @@ export function useDiscussionDraftComposerValue(
 }
 
 export function useDiscussionDraft(params: DiscussionDraftViewParams): DiscussionDraft {
+    const { deviceLocal } = params;
     const { scope, address, addressKey, view } = useDiscussionDraftView(params);
     const fields = view.fields;
     const text = fields.text;
@@ -519,11 +548,12 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
         },
     }), [scope, address]);
     const { armDebouncedPersist: scheduleDraftSave } = useNewSessionDraftAutoPersist({
-        persistDraftNow, draftText, draftIdentity: JSON.stringify([serverAccountScopeKeySuffix(scope), addressKey]),
+        persistDraftNow, draftText, persistenceEnabled: !deviceLocal,
+        draftIdentity: JSON.stringify([serverAccountScopeKeySuffix(scope), addressKey]),
     });
     const writeDraftEdit = React.useCallback((patch: DiscussionSessionDraftPatch) => {
-        if (writeDiscussionSessionDraft({ scope, address, patch })) scheduleDraftSave();
-    }, [scope, address, scheduleDraftSave]);
+        if (writeDiscussionSessionDraft({ scope, address, patch, deviceLocal })) scheduleDraftSave();
+    }, [address, deviceLocal, scope, scheduleDraftSave]);
     const setPassage = React.useCallback((value: DocPassageRefV1 | null) => {
         writeDraftEdit({ passage: value });
     }, [writeDraftEdit]);
@@ -589,7 +619,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
                 replyTarget: attempt.replyTarget ?? current.replyTarget ?? undefined,
             }), passage: current.passage });
             const title = attempt.kind === 'create' ? submitted?.title ?? resolveDiscussionCreationTitle({ title: current.title, text: current.text }) ?? undefined : undefined;
-            writeDiscussionSessionDraft({ scope, address, patch: { submission: {
+            writeDiscussionSessionDraft({ scope, address, deviceLocal, patch: { submission: {
                 attemptLocalId: attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId,
                 content, ...(title === undefined ? {} : { title }),
             } } });
@@ -631,7 +661,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
             address,
             currentness,
         };
-    }, [address, scope]);
+    }, [address, deviceLocal, scope]);
 
     const clearAfterObservedSuccess = React.useCallback(async (
         submission: DiscussionDraftSubmission,
@@ -639,6 +669,10 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
     ): Promise<boolean> => {
         if (!sameScope(submission.scope, scope) || !sameAddress(submission.address, address)) return false;
         const cleared = clearObservedDiscussionDraft(submission);
+        if (deviceLocal) {
+            await flushSessionDraftLocally({ scope, address });
+            return cleared;
+        }
         // What the sent fields leave behind is the next question, typed in the same editor. Move it to
         // its confirmed address before the surface starts reading the thread draft.
         if (address.kind === 'newDiscussion' && createdDiscussionId) {
@@ -655,7 +689,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
         // It is independent of opening the committed resource.
         void flushSessionDraft({ scope, address }).catch(() => undefined);
         return cleared;
-    }, [address, scope]);
+    }, [address, deviceLocal, scope]);
 
     const releaseSubmittedAttempt = React.useCallback((): void => {
         releaseDiscussionDraftSubmission({ scope, address });

@@ -1,3 +1,4 @@
+import { WorkflowRunReportFileIdV1Schema } from '../workflows/workflowRunStorageV1.js';
 import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBinding.js';
 import {
   AccountEncryptionMigrateRequestBindingDigestV1Schema,
@@ -8,6 +9,7 @@ export {
   type AccountEncryptionMigrateRequestBindingDigestV1,
 };
 import { AccountEncryptionOffCiphertextSchema } from './encryptionMode.js';
+import { BROKER_SIGNER_CHANGE_UNDELIVERED_V1, BrokerSignerChangeDeliveryV1Schema, SignedBrokerSignerChangeV1Schema } from '../broker/brokerJobV1.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { AccountEncryptionMigrateDiscussionsDirectiveV1Schema } from '../discussions/accountEncryptionMigration.js';
 import {
@@ -386,6 +388,14 @@ const AutomationsMigrationItemSchema = lazyZodSchema(() => z.strictObject({
 const WorkflowDestinationMigrationEnvelopesSchema = lazyZodSchema(() =>
   z.array(WorkflowRunDestinationWriteV1Schema.shape.contentEnvelope));
 
+function workflowRunFileMigrationSchema(fileId: typeof WorkflowRunReportFileIdV1Schema | typeof BinaryBlobReferenceV1Schema.shape.blobId) {
+  return z.strictObject({
+    fileId,
+    expectedContentSha256: BinaryBlobReferenceV1Schema.shape.sha256,
+    content: BinaryBlobAccountEncryptionStageV1Schema,
+  });
+}
+
 /**
  * One immutable retained-Run private-content transition. Run
  * revision is the canonical monotonic Run-row currentness boundary;
@@ -397,6 +407,10 @@ export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(
   acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
   sourceCheckpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
   checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
+  resultRecipient: z.optional(z.strictObject({
+    sourceEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    envelope: WorkflowRunStoredEnvelopeStringSchema,
+  })),
   expectedDataEncryptionKey: zMini.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   invocations: z.array(z.strictObject({
@@ -404,14 +418,11 @@ export const AccountEncryptionMigrateWorkflowRunDirectiveSchema = lazyZodSchema(
     expectedContentRevision: WorkflowRunInvocationIndexV1Schema.shape.contentRevision,
     sourceContentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
     contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
+    reportFile: z.optional(workflowRunFileMigrationSchema(WorkflowRunReportFileIdV1Schema)),
     film: z.optional(z.strictObject({
       sourceEnvelope: WorkflowRunStoredEnvelopeStringSchema,
       envelope: WorkflowRunStoredEnvelopeStringSchema,
-      file: z.optional(z.strictObject({
-        fileId: BinaryBlobReferenceV1Schema.shape.blobId,
-        expectedContentSha256: BinaryBlobReferenceV1Schema.shape.sha256,
-        content: BinaryBlobAccountEncryptionStageV1Schema,
-      })),
+      file: z.optional(workflowRunFileMigrationSchema(BinaryBlobReferenceV1Schema.shape.blobId)),
     })),
     destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
   })),
@@ -488,11 +499,13 @@ const AutomationRunMigrationInventoryItemSchema = lazyZodSchema(() =>
     workflow: z.optional(z.strictObject({
       acceptedSnapshotEnvelope: WorkflowRunStoredEnvelopeStringSchema,
       checkpointEnvelope: z.nullable(WorkflowRunStoredEnvelopeStringSchema),
+      resultRecipientEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
       keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
       invocations: z.array(z.strictObject({
         index: WorkflowRunInvocationIndexV1Schema,
         contentEnvelope: WorkflowRunStoredEnvelopeStringSchema,
         filmEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
+        reportFile: z.optional(WorkflowRunReportFileIdV1Schema),
         destinationEnvelopes: z.optional(WorkflowDestinationMigrationEnvelopesSchema),
       })),
     })),
@@ -596,8 +609,6 @@ const AccountEncryptionMigrateArtifactItemSchema = lazyZodSchema(() => z.strictO
     expectedProvenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     expectedProvenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(16_384)))),
     provenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-    // The converted body is shared with the new head. Provenance is bound to the former body version.
-    retainedHeadProvenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     provenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(16_384)))),
     recipientKeyEnvelopes: ArtifactRecipientKeyEnvelopesV1Schema,
     blobs: z.array(z.strictObject({
@@ -655,9 +666,8 @@ export const AccountEncryptionMigrateSessionItemSchema = lazyZodSchema(() => z.s
     sessionId: z.string().check(z.minLength(1), z.maxLength(256)),
     expectedMetadataLayoutVersion:
       z.literal(SESSION_METADATA_LAYOUT_VERSION_V1),
-    expectedMetadataVersion: NonNegativeSafeIntegerSchema,
-    expectedAgentStateVersion: NonNegativeSafeIntegerSchema,
     expectedOwnerMetadata: SessionOwnerMetadataEnvelopeV1Schema,
+    expectedOwnerDisplay: z.optional(SessionOwnerDisplayEnvelopeV1Schema),
     ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema,
     ownerDisplay: z.optional(SessionOwnerDisplayEnvelopeV1Schema),
   }));
@@ -1478,6 +1488,7 @@ export type AccountEncryptionMigrateSettingsHistoryInventoryPage = z.infer<typeo
 const AccountEncryptionMigrateCurrentRequestShape: {
   readonly toMode: typeof AccountEncryptionMigrateToModeSchema;
   readonly encryptionOffStatement: z.ZodMiniOptional<typeof AccountEncryptionOffCiphertextSchema>;
+  readonly brokerSignerChange: z.ZodMiniOptional<typeof SignedBrokerSignerChangeV1Schema>;
   readonly targetAccountRecipient: z.ZodMiniOptional<typeof AccountPqCurrentBindingProofSchema>;
   readonly expectedAccountVersion: typeof NonNegativeSafeIntegerSchema;
   readonly expectedSigningKeyFingerprint: z.ZodMiniNullable<z.ZodMiniString<string>>;
@@ -1524,6 +1535,8 @@ const AccountEncryptionMigrateCurrentRequestShape: {
   toMode: AccountEncryptionMigrateToModeSchema,
   /** The person's choice to turn encryption off, sealed for their other devices. */
   encryptionOffStatement: z.optional(AccountEncryptionOffCiphertextSchema),
+  /** Hands over what the Broker holds under the former signing key. Left out when it holds nothing or that key is not here. */
+  brokerSignerChange: z.optional(SignedBrokerSignerChangeV1Schema),
   targetAccountRecipient: z.optional(AccountPqCurrentBindingProofSchema),
   expectedAccountVersion: NonNegativeSafeIntegerSchema,
   expectedSigningKeyFingerprint:
@@ -1830,6 +1843,7 @@ export interface AccountEncryptionMigrateSuccessResponse {
     | { records: z.output<typeof SessionDraftRecordV1Schema>[] }
     | { v: 2; records: z.output<typeof SessionDraftRecordV2Schema>[] }
     | undefined;
+  brokerSignerChange?: z.output<typeof BrokerSignerChangeDeliveryV1Schema> | undefined;
 }
 
 export const AccountEncryptionMigrateSuccessResponseSchema: z.ZodMiniType<AccountEncryptionMigrateSuccessResponse> = lazyZodSchema(() => z.strictObject({
@@ -1862,6 +1876,7 @@ export const AccountEncryptionMigrateSuccessResponseSchema: z.ZodMiniType<Accoun
         records: z.array(SessionDraftRecordV2Schema),
       }),
     ])),
+    brokerSignerChange: z.optional(BrokerSignerChangeDeliveryV1Schema),
   }));
 
 export const AccountEncryptionMigrateInvalidParamsReasonSchema = lazyZodSchema(() => z.enum([
@@ -1872,6 +1887,7 @@ export const AccountEncryptionMigrateInvalidParamsReasonSchema = lazyZodSchema((
   'workflow_admission_approval_pending',
   'home_computers_present',
   'broker_operation_unavailable',
+  BROKER_SIGNER_CHANGE_UNDELIVERED_V1,
 ]));
 export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
   typeof AccountEncryptionMigrateInvalidParamsReasonSchema

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
   ConnectedAccountDaemonControlCommand,
@@ -22,7 +23,6 @@ import type { ConnectedAccountLabels } from '@/settings/connected/connectedAccou
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION,
   CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import type { ActionExecuteResult, ActionExecutorContext, PluginContributionIdentityV1, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
@@ -156,7 +156,7 @@ export function createConnectedAccountDaemonClient(params: Readonly<{
   const execute = async (actionId: ActionId, input: unknown) => {
     const result = await executeAction(actionId, input);
     if (!result.ok) throw createActionExecuteFailureError(result);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) throw Object.assign(new Error('Approval requested'), { code: 'approval_required', details: approval.data });
     return result.result;
   };

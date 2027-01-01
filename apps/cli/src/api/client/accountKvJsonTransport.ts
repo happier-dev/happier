@@ -2,6 +2,7 @@ import { deriveCliX25519PublicKey } from '@/api/encryption/native25519';
 import { createResourceDataKeyRead, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKeyRead';
 import axios from '@/api/client/credentialAxios';
 import { z } from 'zod/mini';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedPredecessorHistorySource } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -21,7 +22,7 @@ import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteA
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
-import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
 
@@ -35,9 +36,9 @@ export type CliAccountKvJsonTransportParams = Readonly<{
   resolveAuthorizationHeaders: (request: AccountKvAuthorizationRequest) =>
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
-class AccountKvJsonTransportError extends Error {
-  constructor(readonly code: string, message: string, readonly status?: number) {
-    super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
+export class AccountKvJsonTransportError extends Error {
+  constructor(readonly code: string, message: string, readonly status?: number, cause?: Error) {
+    super(message, { cause: cause ?? createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
   }
 }
 function accountKvHttpFailure(response: Readonly<{ status: number; data: unknown }>, message: string): Error {
@@ -52,6 +53,7 @@ export async function resolveCliAccountContentStorageContext(params: Readonly<{
   authorizationHeaders?: Readonly<Record<string, string>>;
   usage?: 'identity' | 'fresh-authority';
   predecessor?: 'read' | 'exclude';
+  includeContentRoot?: true;
   request?: Parameters<typeof fetchAccountEncryptionCurrentness>[0]['request'];
 }>) {
   const serverBaseUrl = (params.serverBaseUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
@@ -106,13 +108,13 @@ export async function readCliAccountPredecessorHistory(
 export async function withCliReadRecoveryHistory<T>(
   params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{
     /** Resolve the operation's Home authorization only if a record needs history. */
-    resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null;
+    resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   }>,
   use: (history: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   const { resolveAuthorizationHeaders, ...read } = params;
   const history = createResourceDataKeyRead(async () => {
-    const authorizationHeaders = resolveAuthorizationHeaders ? resolveAuthorizationHeaders() : read.authorizationHeaders;
+    const authorizationHeaders = resolveAuthorizationHeaders ? await resolveAuthorizationHeaders() : read.authorizationHeaders;
     if (authorizationHeaders === null) return null;
     return await readCliAccountPredecessorHistory({ ...read, authorizationHeaders });
   });
@@ -156,7 +158,11 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
     })),
   });
   params.signal?.throwIfAborted();
-  if (observed.kind !== 'resolved') throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account mode is unavailable');
+  if (observed.kind !== 'resolved') {
+    const message = 'Account mode is unavailable';
+    throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', message, undefined,
+      observed.kind === 'http_error' ? createHttpStatusError(observed.status, message, undefined, observed.refusalCode ?? null) : undefined);
+  }
   const { mode } = observed;
   const admittedWritePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
   if (mode === 'plain' || !credentials?.encryption) return { mode, material: null, admittedWritePolicy, readPredecessorHistory: undefined };
@@ -255,6 +261,7 @@ async function readKeptKeysPredecessorHistory(params: Parameters<typeof resolveC
 export async function resolveCliAccountContentStorageForIdentity(params: Readonly<{
   currentness: AccountEncryptionIdentity; credentials: StoredCredentials; signal?: AbortSignal; shouldContinue?: () => boolean;
   predecessor?: 'read' | 'exclude';
+  includeContentRoot?: true;
   predecessorHistoryHome?: Readonly<{ serverBaseUrl: string; authorizationHeaders?: Readonly<Record<string, string>> }>;
 }>) {
   const { currentness } = params;
@@ -283,8 +290,8 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   })();
   if (!encryption || !crypto) throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption material is unavailable');
   const { contentRoot: candidateRoot, ...material } = crypto;
-  const contentRoot = admittedWritePolicy.writeRule === 'current' && readAccountE2eeCustody(params.credentials) === 'active'
-    ? candidateRoot : undefined;
+  const activeContentRoot = readAccountE2eeCustody(params.credentials) === 'active' ? candidateRoot : undefined;
+  const contentRoot = admittedWritePolicy.writeRule === 'current' ? activeContentRoot : undefined;
   if (currentness.rotatedContentKeyFingerprint) {
     const matches = contentRoot && await isRotatedAccountContentRootV1(contentRoot, currentness.rotatedContentKeyFingerprint);
     requireCurrent();
@@ -312,8 +319,9 @@ export async function resolveCliAccountContentStorageForIdentity(params: Readonl
   if (convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) !== currentness.contentKeyFingerprint) {
     throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account content-key fingerprint mismatch');
   }
+  const admittedContentRoot = params.includeContentRoot ? activeContentRoot : contentRoot;
   return { mode: 'e2ee' as const, encryption,
-    material: contentRoot ? { ...material, contentRoot } : material, writePolicy, admittedWritePolicy,
+    material: admittedContentRoot ? { ...material, contentRoot: admittedContentRoot } : material, writePolicy, admittedWritePolicy,
     ...recipientReadiness, ...unavailableHistory };
 }
 
@@ -328,12 +336,13 @@ export function createCliAccountKvCipher(
   });
 }
 
-const storedItem = z.strictObject({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
-const mutationResponse = z.discriminatedUnion('success', [
+const storedItem = z.object({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
+const storedItemPage = z.object({ items: z.array(storedItem) });
+const mutationResponseAnswer = answerReader(z.discriminatedUnion('success', [
   z.strictObject({ success: z.literal(true), results: z.array(z.strictObject({ key: z.string(), version: z.number().check(z.int(), z.nonnegative()) })) }),
   z.strictObject({ success: z.literal(false), errors: z.array(z.strictObject({ key: z.string(), error: z.literal('version-mismatch'),
     version: z.number().check(z.int(), z.minimum(-1)), value: z.nullable(z.string()) })) }),
-]);
+]));
 
 /** Account mode/fingerprint admission and opaque JSON/CAS, shared by CLI domain operations. */
 export function createCliAccountKvJsonTransport(params: CliAccountKvJsonTransportParams): ScmReviewedMarksJsonTransport {
@@ -381,7 +390,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
       { headers: await headers({ method: 'POST', path: '/v1/kv', body }), validateStatus: () => true, ...(params.signal ? { signal: params.signal } : {}) });
     check();
     if (response.status !== 200 && response.status !== 409) throw accountKvHttpFailure(response, 'Account KV mutation failed');
-    return mutationResponse.parse(response.data);
+    return mutationResponseAnswer.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
     row, cipher: createCliAccountKvCipher(admitted, params.readHistory), requireCurrent: check,
@@ -427,7 +436,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
           ...(params.signal ? { signal: params.signal } : {}) });
         check();
         if (response.status !== 200) throw accountKvHttpFailure(response, 'Account KV list failed');
-        const page = z.strictObject({ items: z.array(storedItem) }).parse(response.data).items;
+        const page = storedItemPage.parse(response.data).items;
         for (const row of page) {
           if (!row.key.startsWith(prefix) || seen.has(row.key)) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV list returned invalid membership');
           seen.add(row.key);

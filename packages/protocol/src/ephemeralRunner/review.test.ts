@@ -16,8 +16,7 @@ function reviewFixture() {
     authoringCommitment: encodeBase64(new Uint8Array(32).fill(6), 'base64url'),
     launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
     endpointFactsProof: {
-      activationSignature: encodeBase64(new Uint8Array(64).fill(8), 'base64url'),
-      installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),
+      installationSignature: encodeBase64(new Uint8Array(3_309).fill(9), 'base64url'),
     },
     agentTargetKey: reviewedAgentTargetKey,
     machineContentKeyBinding: null,
@@ -71,7 +70,7 @@ describe('Runner activation review', () => {
     expect(RunnerActivationReviewV1Schema.safeParse(withoutBinding).success).toBe(false);
   });
 
-  it('binds review publication to the exact dual-signed endpoint facts', () => {
+  it('binds review publication to the exact signed endpoint facts', () => {
     expect(RunnerActivationReviewV1Schema.safeParse(reviewFixture()).success).toBe(true);
     const { endpointFactsProof: _omitted, ...withoutEndpointFactsProof } = reviewFixture();
     expect(RunnerActivationReviewV1Schema.safeParse(withoutEndpointFactsProof).success).toBe(false);
@@ -79,7 +78,7 @@ describe('Runner activation review', () => {
       ...reviewFixture(),
       endpointFactsProof: {
         ...reviewFixture().endpointFactsProof,
-        activationSignature: 'not-canonical-base64url',
+        installationSignature: 'not-canonical-base64url',
       },
     }).success).toBe(false);
   });

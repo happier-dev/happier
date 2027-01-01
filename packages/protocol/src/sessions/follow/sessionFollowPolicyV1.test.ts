@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { narrowWorkflowStepFollowPolicyV1 } from './followPolicyEditorV1.js';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '../userActionRequiredOccurrenceV1.js';
 
 import {
@@ -6,6 +7,8 @@ import {
   resolveWorkerUpdateFollowDeliveryV1,
   resolveRequestFollowEventV1,
   isFollowPolicyEqualV1,
+  mergeSessionFollowSelectedDeliveriesV1,
+  resolveSessionFollowSelectedDeliveryV1,
   resolveSessionInboxAttentionV1,
   type FollowEventV1, type FollowPolicyV1,
 } from './sessionFollowPolicyV1.js';
@@ -51,6 +54,8 @@ describe('Follow policy receiver projections', () => {
       const request = { policies: [policy], event: { kind: 'needs_you' as const, type: 'decision' as const, mode: 'wait' as const } };
       const discussionInput = { addressing, original, reply };
       expect(resolveFollowDeliveryV1({ ...request, discussionInput }).session).toEqual({ nextTurn: false, wake: true });
+      expect(resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: { kind: 'needs_you', type: 'approval' }, discussionInput }).session)
+        .toEqual({ nextTurn: false, wake: true });
       // An event or a return tuple alone is not evidence of an addressed ask.
       const ordinary = resolveFollowDeliveryV1(request);
       for (const input of [
@@ -132,12 +137,37 @@ describe('Follow policy receiver projections', () => {
       const selected = event.kind !== 'message' || preset === 'everything';
       const interrupt = preset === 'everything' ? event.kind !== 'message'
         : preset === 'important' && ['needs_you', 'failed_or_stopped', 'stalled'].includes(event.kind);
+      const wake = interrupt && !(preset === 'important' && event.kind === 'needs_you' && event.type === 'approval');
       expect(resolveFollowDeliveryV1({ policies: [{ preset }], event })).toEqual({
         selected, interrupt, voice: false,
         person: { inbox: selected, push: interrupt, voice: false },
-        session: { nextTurn: selected && !interrupt, wake: interrupt },
+        session: { nextTurn: selected && !wake, wake },
       });
     }
+  });
+
+  it('leaves a Session asleep while a person decides an approval, unless something else asks it to wake', () => {
+    const approval = resolveRequestFollowEventV1({ requestKind: 'permission' });
+    const deliver = (policies: readonly FollowPolicyV1[], event: FollowEventV1 = approval) =>
+      resolveFollowDeliveryV1({ policies, event, ownWorker: true });
+    const important = { preset: 'important', voice: true } as const;
+    const chosen: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { approval: { delivery: 'interrupt' } } } };
+    const quiet: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { approval: { delivery: 'quiet' } } } };
+    const asleep = { nextTurn: true, wake: false };
+    const awake = { nextTurn: false, wake: true };
+    // The person still hears of it in every channel.
+    expect(deliver([important])).toEqual({ selected: true, interrupt: true, voice: true,
+      person: { inbox: true, push: true, voice: true }, session: asleep });
+    expect(deliver([important, quiet]).session).toEqual(asleep);
+    for (const other of [{ preset: 'everything' } as const, chosen]) {
+      expect(deliver([other]).session).toEqual(awake);
+      expect(deliver([important, other]).session).toEqual(awake);
+      expect(deliver([other, important]).session).toEqual(awake);
+    }
+    // A manager's request sends the person nothing, so the manager has to hear of it now.
+    expect(deliver([important], { ...approval, handling: 'manager' })).toMatchObject({ person: { push: false }, session: awake });
+    expect(mergeSessionFollowSelectedDeliveriesV1([approval, { kind: 'finished' } as const].map(event =>
+      resolveSessionFollowSelectedDeliveryV1({ policies: [important], event, ownWorker: true })))).toBe('wake');
   });
 
   it('wakes the waiting starter on reports and leaves observers and Quiet on next turn', () => {
@@ -203,6 +233,32 @@ describe('Follow policy receiver projections', () => {
     for (const delivery of ['off', 'quiet', 'interrupt'] as const) {
       const policy: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { decision: { delivery } } } };
       expect(route(policy, blocking)).toEqual(route(policy, nonblocking));
+    }
+  });
+
+  it.each([
+    { policy: { preset: 'important', voice: true }, optional: 'next_turn', waiting: 'wake', failure: 'wake', stalled: 'wake' },
+    { policy: { preset: 'everything', voice: true }, optional: 'wake', waiting: 'wake', failure: 'wake', stalled: 'wake' },
+    { policy: { preset: 'custom', events: {
+      needs_you: { decision: { delivery: 'quiet' } },
+      failed_or_stopped: { delivery: 'quiet' },
+      finished: { delivery: 'interrupt' },
+      update_posted: { delivery: 'quiet', voice: true },
+    } }, optional: 'next_turn', waiting: 'next_turn', failure: 'next_turn', stalled: null },
+  ] as const)('narrows Workflow step reports while keeping $policy.preset question and failure delivery', ({
+    policy, optional, waiting, failure, stalled,
+  }) => {
+    const narrowed = FollowPolicyV1Schema.parse(narrowWorkflowStepFollowPolicyV1(policy));
+    const delivery = (event: FollowEventV1) => resolveFollowDeliveryV1({ policies: [narrowed], event, ownWorker: true });
+    const check = (event: FollowEventV1, selected: 'wake' | 'next_turn' | null) =>
+      expect.soft(delivery(event).session, JSON.stringify(event)).toEqual({ nextTurn: selected === 'next_turn', wake: selected === 'wake' });
+    check({ kind: 'needs_you', type: 'decision', mode: 'continue' }, optional);
+    check({ kind: 'needs_you', type: 'decision', mode: 'wait' }, waiting);
+    check({ kind: 'failed_or_stopped' }, failure);
+    check({ kind: 'stalled' }, stalled);
+    for (const kind of ['finished', 'update_posted'] as const) {
+      check({ kind }, null);
+      expect.soft(delivery({ kind }).person).toEqual({ inbox: false, push: false, voice: false });
     }
   });
 

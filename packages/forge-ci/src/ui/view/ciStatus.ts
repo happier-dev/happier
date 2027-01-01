@@ -3,7 +3,7 @@ import type { ForgeCiStateV1 } from '@happier-dev/triage-protocol/ci/v1';
 
 export type ForgeCiStatusPresentationV1 = Readonly<{
   kind: CheckStatusKind;
-  /** The state word, sentence case ("Failed", "Timed out", "Waiting for you"). */
+  /** The state word, sentence case ("Failed", "Timed out", "Waiting"). */
   word: string;
   wordKey: string;
   tone: TextTone;
@@ -35,16 +35,21 @@ const PRESENTATION = Object.freeze({
   unknown: word('unknown', 'unknown', 'Unknown', 'muted'),
   queued: word('queued', 'queued', 'Queued'),
   running: word('running', 'running', 'Running'),
-  waiting: word('waiting', 'waiting', 'Waiting for you', 'attention'),
+  waiting: word('waiting', 'waiting', 'Waiting', 'attention'),
 });
+
+const WAITING_FOR_VIEWER = word('waiting', 'waitingForYou', 'Waiting for you', 'attention');
 
 /**
  * One CI state as the shared status mark and word. Forge state facts decide; the native label never chooses a
- * colour, and an unknown outcome is never drawn as a pass.
+ * colour, and an unknown outcome is never drawn as a pass. The state says that somebody is waited for, not who:
+ * `waitsForViewer` is for a caller that knows the forge lets this person answer.
  */
 export function presentForgeCiStatusV1(
   state: ForgeCiStateV1,
+  waitsForViewer = false,
 ): ForgeCiStatusPresentationV1 {
+  if (waitsForViewer && state.phase === 'waiting') return WAITING_FOR_VIEWER;
   if (state.phase === 'unknown') return PRESENTATION.unknown;
   if (state.phase !== 'completed') return PRESENTATION[state.phase];
   return PRESENTATION[state.outcome];

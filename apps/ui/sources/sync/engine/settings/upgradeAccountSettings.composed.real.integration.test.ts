@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccountSettingsUpgradeInputV1Schema } from '@happier-dev/protocol/account/settings/accountSettingsUpgradeV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { openSessionStartPresetV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -28,6 +29,7 @@ import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { exchangeOpenHomeLegacyCredentialOnce } from '@/auth/flows/legacyHomeCredentialExchange';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { finishLaunchCurtain, holdLaunchCurtain, resetLaunchCurtainForTests } from '@/boot/launchCurtain';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -39,9 +41,12 @@ import { readSavedSecretCatalogLabelsInContext, readSavedSecretReferenceInContex
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { mutateConnectedAccountPurposeDefaultsInContext } from '@/sync/ops/connectedAccounts/connectedAccountPurposeDefaults';
 import { createUiProfileActionExecuteV1 } from '@/sync/ops/actions/profileActionDeps';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { storage } from '@/sync/domains/state/storage';
+import { upsertSessionTag } from '@/sync/ops/sessionOrganization/upsertSessionTag';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -73,6 +78,7 @@ import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packag
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { authRoutes } from '../../../../../server/sources/app/api/routes/auth/authRoutes';
+import { resolveLegacyServiceAccountTokenIdentityFields } from '../../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { featuresRoutes } from '../../../../../server/sources/app/api/routes/features/featuresRoutes';
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -84,6 +90,8 @@ installDisconnectedServerSocketBoundary();
 
 const homeId = 'srv_released_account_upgrade';
 const homeUrl = 'https://released-account-upgrade.test';
+const cloudUrl = 'https://api-alpha.happier.dev';
+let activeHomeUrl = homeUrl;
 const promotePath = '/v1/account/saved-secrets/resources/promote';
 const timeout = 180_000;
 const bytes = (length: number) => new Uint8Array(randomBytes(length));
@@ -97,7 +105,7 @@ let app: ReturnType<typeof createAuthenticatedTestApp>;
 let device: ReturnType<typeof installLocalStorageMock>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let intercept: Intercept | null = null;
-let releasedSignIns: Awaited<ReturnType<typeof createPersistentTokenGenerator>>;
+let releasedSignIns: Awaited<ReturnType<typeof createReleasedTokenGenerator>>;
 
 beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'released-account-upgrade-', initAuth: true, initEncrypt: true, env: {
@@ -113,12 +121,14 @@ beforeAll(async () => {
     sessionRoutes(app);
     await app.ready();
     // The released 0.2 signer: `createToken(accountId)` without a recorded sign-in.
-    releasedSignIns = await createPersistentTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
+    releasedSignIns = await createReleasedTokenGenerator({ service: 'handy', seed: process.env.HANDY_MASTER_SECRET! });
 }, timeout);
 beforeEach(() => { device = installLocalStorageMock(); intercept = null; });
 afterEach(async () => {
     await connection?.dispose();
     connection = undefined;
+    activeHomeUrl = homeUrl;
+    database.resetEnv();
     resetRuntimeFetch();
     device.restore();
 });
@@ -127,7 +137,7 @@ afterAll(async () => { await app?.close(); await database?.close(); });
 // The Home's routes, services and database are real; only the network hop is replaced.
 const requestHome: NonNullable<Parameters<typeof setRuntimeFetch>[0]> = async (input, init) => {
     const url = new URL(String(input));
-    if (url.origin !== homeUrl) throw new Error('Unexpected Home');
+    if (url.origin !== activeHomeUrl) throw new Error('Unexpected Home');
     const forward = async () => {
         const result = await app.inject({ method: (init?.method ?? 'GET') as 'GET', url: url.pathname + url.search,
             headers: Object.fromEntries(new Headers(init?.headers)), ...(init?.body ? { payload: String(init.body) } : {}) });
@@ -279,7 +289,7 @@ const convertedValues = ['token-secret', 'token-old', 'signing-secret', 'changed
 
 /** Opens the App as it starts: the sign-in exchange and the Account's key setup run beside the first Settings read. */
 async function startApp(account: TestAccount) {
-    connection = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId: account.id,
+    connection = await restoreServerAccountForTest({ serverUrl: activeHomeUrl, serverIdentityId: homeId, accountId: account.id,
         credentials: account.credentials, request: requestHome });
     if (account.mode === 'e2ee') void exchangeOpenHomeLegacyCredentialOnce(account.credentials);
     await getSyncSingleton().awaitBootstrapForegroundAcquisition();
@@ -288,7 +298,7 @@ async function openApp(account: TestAccount) {
     await startApp(account);
     if (account.mode === 'e2ee') await vi.waitFor(async () => {
         expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).pqSigningPublicKey).not.toBeNull();
-        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: connection!.serverId });
+        const stored = await TokenStorage.getCredentialsForServerUrl(activeHomeUrl, { serverId: connection!.serverId });
         expect(readOwnSignInId(stored!.token)).not.toBeNull();
         account.credentials = { ...account.credentials, token: stored!.token };
     }, { timeout: 30_000 });
@@ -356,6 +366,43 @@ function expectConverted(result: Awaited<ReturnType<typeof read>>) {
         notificationChannelsV1: [{ id: 'broken-hook' }], mcpServersSettingsV1: { servers: [{ id: 'broken-mcp' }, { id: 'ruled-mcp' }], bindings: [unreadableRule] }, acpCatalogSettingsV1: { backends: [{ id: 'broken-agent' }] } });
     expect(result.current.collectionDisplayPreferencesV1).toEqual({ sessionWork: { rowLayout: sessionRowWithAgentCount } });
 }
+
+it.each([homeUrl, cloudUrl])('upgrades a released plain Account and keeps a key whose custody is unavailable at %s', async serverUrl => {
+    activeHomeUrl = serverUrl;
+    database.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: serverUrl, HAPPIER_PUBLIC_SERVER_URL: serverUrl });
+    const account = await createAccount('plain');
+    const secret = { id: 'token', name: 'Old key', kind: 'token', createdAt: 1, updatedAt: 1,
+        encryptedValue: storedSecret(account, 'released-key-fixture') };
+    await writeVersions(account, [{ ...releasedDefaults, secrets: [secret], mcpServersSettingsV1: {
+        v: 1, strictMode: true, bindings: [], servers: [{ id: 'independent', name: 'independent',
+            transport: 'stdio', stdio: { command: 'echo', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+    } }]);
+
+    const submitted: string[] = [];
+    intercept = async (path, init) => {
+        if (path === promotePath) submitted.push(String(init?.body));
+        return null;
+    };
+    await openApp(account);
+    const result = await read(account);
+    if (serverUrl === cloudUrl) {
+        // The key was already in the old Home Settings. The upgrade must leave it there and send no new row.
+        expect(submitted.length).toBeGreaterThan(0);
+        const packets = submitted.map(body => AccountSettingsUpgradeInputV1Schema.parse(JSON.parse(body)));
+        expect(packets.flatMap(packet => packet.savedSecrets)).toEqual([]);
+    }
+    expect(result).toMatchObject({ failure: null, servers: ['independent'], current: { mcpServersStrictMode: true } });
+    expect(result.current.mcpServersSettingsV1).toBeUndefined();
+    if (serverUrl === cloudUrl) {
+        expect(result.secrets.rows).toBe(0);
+        expect(result.current.secrets).toEqual([secret]);
+        expect(result.named).toContain('secret:token');
+    } else {
+        expect(result.secrets).toMatchObject({ rows: 1, token: 'released-key-fixture' });
+        expect(result.current.secrets).toBeUndefined();
+        expect(result.named).not.toContain('secret:token');
+    }
+}, timeout);
 
 describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a real Home (%s)', mode => {
     const releasedRestoreShapes = mode === 'plain'
@@ -647,6 +694,59 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
             intercept = null;
             await closeApp();
         }
+    }, timeout);
+
+    it.each([
+        { remade: ['urgent'], kind: 'one of the tags' },
+        { remade: ['urgent', 'Launch plan'], kind: 'every tag' },
+    ])('brings what 0.2 failed to bring after the person made $kind again by hand', async ({ remade }) => {
+        const account = await createAccount(mode);
+        const [first, second] = await Promise.all(['a', 'b'].map(tag => db.session.create({ data: { accountId: account.id, tag: `${account.id}-${tag}`,
+            metadata: mode === 'plain' ? '{}' : 'sealed', encryptionMode: mode } })));
+        const forgetDevice = () => {
+            const kept = getPersistenceStorage();
+            const marks = kept.getAllKeys().filter(key => key.startsWith('session-organization:legacy-import:') && key.includes(account.id));
+            expect(marks).toHaveLength(1);
+            marks.forEach(key => kept.delete(key));
+        };
+        const readState = async () => ({
+            tags: (await db.sessionOrganizationTag.findMany({ where: { accountId: account.id }, select: { id: true } })).map(({ id }) => id).sort(),
+            assigned: (await db.sessionTagAssignment.findMany({ where: { accountId: account.id }, select: { sessionId: true, tagId: true } }))
+                .map(row => `${row.sessionId} ${row.tagId}`).sort(),
+            pins: await db.sessionPin.count({ where: { accountId: account.id } }),
+        });
+        await writeVersions(account, [{ analyticsOptOut: false }]);
+        await openApp(account);
+        const made: string[] = [];
+        for (const label of remade) {
+            const { tagId } = await upsertSessionTag({ credentials: account.credentials, serverId: connection!.serverId,
+                request: { tagId: `tag_by_hand_${made.length}_${account.id}`, tagKey: `tag_by_hand_${made.length}`, sortKey: null, display: { t: 'plain', v: { label } } } });
+            made.push(tagId);
+        }
+        await closeApp();
+        forgetDevice();
+        await db.accountSettingsSnapshot.deleteMany({ where: { accountId: account.id } });
+        await writeVersions(account, [{ sessionTagsV1: { [first!.id]: ['urgent', 'Launch plan'], [second!.id]: ['urgent'] }, pinnedSessionKeysV1: [second!.id] },
+            { analyticsOptOut: true }]);
+        await openApp(account);
+        await vi.waitFor(async () => expect(await readState()).toMatchObject({ tags: [expect.any(String), expect.any(String)],
+            assigned: [expect.any(String), expect.any(String), expect.any(String)], pins: 1 }), { timeout: 30_000 });
+        const brought = await readState();
+        expect(brought.tags).toEqual(expect.arrayContaining(made));
+        await closeApp();
+        // Accepted: with every tag made by hand nothing on the Home tells where they came from, so each further device brings the old choices once more.
+        if (remade.length === 2) return;
+        // Another device of the same person: what they took off since then stays off.
+        await db.sessionTagAssignment.deleteMany({ where: { accountId: account.id, sessionId: second!.id } });
+        await db.sessionPin.deleteMany({ where: { accountId: account.id } });
+        const changed = await readState();
+        forgetDevice();
+        await openApp(account);
+        await nextSync();
+        expect(await readState()).toEqual(changed);
+        // That device did look, and is finished.
+        forgetDevice();
+        await closeApp();
     }, timeout);
 
     it('applies the settings of the Home while the conversion still runs', async () => {
@@ -1333,6 +1433,36 @@ describe('the first opening of an encrypted 0.2 Account', () => {
     }, timeout);
 });
 
+/** Every first page but `/` keeps the loading mark until the Settings are open, and the key setup otherwise waits for that page. */
+describe('a first page that waits for the Settings of an encrypted 0.2 Account', () => {
+    it.each(['works', 'is offline'] as const)('opens when the key setup %s', async keySetup => {
+        const account = await createAccount('e2ee');
+        await writeVersions(account, releasedVersions(account));
+        if (keySetup === 'is offline') intercept = async (path, init) => {
+            if (path === '/v1/account/encryption' && init?.method === 'PATCH') throw new TypeError('Failed to fetch');
+            return null;
+        };
+        vi.stubGlobal('document', { documentElement: { classList: { contains: (name: string) => name === 'launch-planet', remove() {} } } });
+        resetLaunchCurtainForTests();
+        const releaseLoadingMark = holdLaunchCurtain();
+        try {
+            storage.setState({ isDataReady: false });
+            const opening = startApp(account);
+            try {
+                await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true), { timeout: 30_000 });
+            } finally {
+                releaseLoadingMark();
+                finishLaunchCurtain();
+                await opening;
+            }
+            // A conversion refused to the 0.2 sign-in goes on by itself with the new one.
+            if (keySetup === 'works') await vi.waitFor(async () => expectConverted(await read(account)), { timeout: 30_000 });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    }, timeout);
+});
+
 describe('an Account that already has something in 0.3', () => {
     const agent = (id: string, name: string, secretId?: string) => ({ id, name, title: name, capabilities: {}, env: secretId ? { TOKEN: { t: 'savedSecret', secretId } } : {},
         createdAt: 1, updatedAt: 1 });
@@ -1426,5 +1556,131 @@ describe('an Account that already has something in 0.3', () => {
         expect(result.current).toMatchObject({ acpCatalogSettingsV1: { backends: [{ id: 'broken-agent' }, { id: 'my-agent' }] } });
         expect(result.named).toEqual(expect.arrayContaining(['acp:broken-agent', 'acp:my-agent']));
         expect(result).toMatchObject({ failure: null, secrets: { token: 'token-secret' }, profiles: ['typed', 'work'], servers: ['mcp'] });
+    }, timeout);
+});
+
+describe.each(['plain', 'e2ee'] as const)('the GitHub account 0.2 used by itself (%s)', mode => {
+    const settings: Json = { analyticsOptOut: true };
+    const choice = (accountId: string) => ({ purpose: { consumer: { pluginId: 'happier.scm.forge.github', localId: 'github' }, purpose: 'authentication' },
+        target: { kind: 'account', account: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId } } });
+    /** One stored account, in the form 0.2 left it or as 0.3 connects one. */
+    async function connectGithub(account: TestAccount, profileId: string, stored: 'released' | 'expired' | 'connected in 0.3' = 'released', savedAt = new Date(), createdAt = savedAt) {
+        const credentialRevision = `csr_${randomBytes(24).toString('base64url')}`;
+        const metadata = stored === 'connected in 0.3'
+            ? { v: 4, storage: 'stored_envelope_v1', values: { kind: 'token', displayName: 'octocat', scopes: [] }, credentialRevision }
+            : { ...(mode === 'plain' ? { v: 3, storage: 'plain_json_v1' } : { v: 2, format: 'account_scoped_v1' }), kind: 'token', providerAccountId: '1', credentialRevision,
+                ...(stored === 'expired' ? { health: { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'invalid_grant' } } : {}) };
+        await db.serviceAccountToken.create({ data: { accountId: account.id, vendor: 'github', profileId, token: bytes(8), metadata, createdAt, updatedAt: savedAt,
+            ...resolveLegacyServiceAccountTokenIdentityFields({ serviceId: 'github', profileId, credentialKind: 'token' }) } });
+    }
+    const readChoices = async (account: TestAccount) => {
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        try {
+            const { material } = await resolveAccountScopedStorageContext(context.credentials, { encryption: getSyncSingleton().encryption, request: context.request,
+                serverId: context.serverId, usage: 'identity' });
+            const row = await readConnectedAccountCatalogRowInContext(context, 'purposes', undefined, { fresh: true });
+            const opened = row.status === 'present' ? openConnectedAccountCatalogContentV1({ mode, material, key: 'purposes', content: row.content }) : null;
+            return { failure: readAccountSettingsUpgradeFailure({ serverId: connection!.serverId, accountId: account.id }),
+                settingsVersion: (await db.account.findUniqueOrThrow({ where: { id: account.id } })).settingsVersion,
+                bindings: opened?.status === 'opened' && opened.record.key === 'purposes' ? opened.record.value.bindings : opened };
+        } finally { context.dispose(); }
+    };
+    /** Until the start-up profile has arrived and the sync it may ask for is over. */
+    async function open(account: TestAccount) {
+        await openApp(account);
+        await vi.waitFor(() => expect(storage.getState().profile.id).toBe(account.id), { timeout: 30_000 });
+        await nextSync();
+        return await readChoices(account);
+    }
+    async function reopen(account: TestAccount) { await closeApp(); return await open(account); }
+
+    it.each([['nothing else to convert', settings], ['no Settings saved yet', null]] as const)('keeps it chosen with %s, until the person takes it back', async (_name, raw) => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'pat');
+        if (raw) await writeVersions(account, [raw]);
+        const first = await open(account);
+        expect(first).toMatchObject({ failure: null, bindings: [choice('pat')] });
+        expect(await reopen(account)).toEqual(first);
+
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        try { await mutateConnectedAccountPurposeDefaultsInContext(context, value => ({ purposeBindings: { ...value, bindings: [] } })); }
+        finally { context.dispose(); }
+        expect(await reopen(account)).toMatchObject({ failure: null, bindings: [] });
+    }, timeout);
+
+    const agentDefault = { ...settings, connectedServicesDefaultAuthByAgentIdV1: releasedSettings.connectedServicesDefaultAuthByAgentIdV1 };
+    it('moves it together with the accounts chosen for Agents, also when the Home gives no answer at first', async () => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'pat');
+        await writeVersions(account, [agentDefault]);
+        intercept = async path => path === '/v1/account/profile' ? new Response('{}', { status: 503 }) : null;
+        await openApp(account);
+        expect(await readChoices(account)).toMatchObject({ bindings: null });
+        intercept = null;
+        await nextSync();
+        const { bindings, failure } = await readChoices(account);
+        expect(failure).toBeNull();
+        expect(bindings).toContainEqual(choice('pat'));
+        expect(bindings!.length).toBeGreaterThan(1);
+    }, timeout);
+
+    it.each([
+        ['no account', []],
+        ['an account connected in 0.3', [['new', 'connected in 0.3']]],
+        ['an account that needs a new sign-in', [['old', 'expired']]],
+    ] as const)('chooses nothing with %s', async (_name, accounts) => {
+        const account = await createAccount(mode);
+        for (const [profileId, stored] of accounts) await connectGithub(account, profileId, stored);
+        await writeVersions(account, [settings]);
+        expect(await open(account)).toEqual({ failure: null, settingsVersion: 1, bindings: null });
+    }, timeout);
+
+    it('waits while an older choice for an Agent cannot be read', async () => {
+        const account = await createAccount(mode);
+        await connectGithub(account, 'pat');
+        const unknown = { ...settings, connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: { 'gone-agent':
+            { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } } } };
+        await writeVersions(account, [unknown]);
+        expect(await open(account)).toMatchObject({ failure: null, bindings: null });
+        expect((await read(account)).current).toMatchObject(unknown);
+    }, timeout);
+
+    it('uses the one saved last of those that still work', async () => {
+        const account = await createAccount(mode);
+        // Neither the first nor the last one created.
+        await connectGithub(account, 'first', 'released', new Date('2026-12-02'), new Date('2026-11-01'));
+        await connectGithub(account, 'work', 'released', new Date('2026-12-04'), new Date('2026-11-02'));
+        await connectGithub(account, 'private', 'released', new Date('2026-12-03'), new Date('2026-11-03'));
+        await connectGithub(account, 'old', 'expired', new Date('2026-12-05'), new Date('2026-11-04'));
+        await writeVersions(account, [settings]);
+        expect(await open(account)).toMatchObject({ failure: null, bindings: [choice('work')] });
+    }, timeout);
+
+    it('asks the Home for it only while it is not stored', async () => {
+        const countOpenings = async (stored: 'none' | 'released') => {
+            const account = await createAccount(mode);
+            if (stored === 'released') await connectGithub(account, 'pat');
+            await writeVersions(account, [settings]);
+            const openings: Array<Record<string, number>> = [];
+            for (let opening = 0; opening < 3; opening++) {
+                const requests: Record<string, number> = {};
+                intercept = async (path, init) => { const key = `${init?.method ?? 'GET'} ${path}`; requests[key] = (requests[key] ?? 0) + 1; return null; };
+                await openApp(account);
+                await vi.waitFor(() => expect(storage.getState().profile.id).toBe(account.id), { timeout: 30_000 });
+                await nextSync();
+                intercept = null;
+                await closeApp();
+                openings.push(requests);
+            }
+            return openings;
+        };
+        const lookups = ['GET /v4/connect/qualified/accounts', 'GET /v1/account/entity-rows/connected-accounts/purposes', `POST ${promotePath}`];
+        const about = (requests: Record<string, number>) => lookups.map(key => requests[key] ?? 0);
+        const without = await countOpenings('none');
+        const withAccount = await countOpenings('released');
+        expect(without.map(about)).toEqual([[0, 0, 0], [0, 0, 0], [0, 0, 0]]);
+        expect(withAccount.map(about)).toEqual([[0, expect.any(Number), expect.any(Number)], [0, 0, 0], [0, 0, 0]]);
+        expect(withAccount[0]![`POST ${promotePath}`]).toBeGreaterThan(0);
+        expect(withAccount.map(requests => requests['GET /v1/account/profile'])).toEqual(without.map(requests => requests['GET /v1/account/profile']));
     }, timeout);
 });

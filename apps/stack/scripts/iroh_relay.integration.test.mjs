@@ -92,7 +92,7 @@ fs.writeFileSync(path,JSON.stringify(config));
   const binary = writeFakeBin({ root: fixture.root, name: 'iroh-relay', content: `#!/usr/bin/env node
 const fs=require('node:fs');
 const args=process.argv.slice(2);
-if(args[0]==='--version') { console.log('iroh-relay 1.1.0'); process.exit(0); }
+if(args[0]==='--version') { console.log('iroh-relay 1.7.0'); process.exit(0); }
 const path=args[args.indexOf('--config-path')+1];
 const config=fs.readFileSync(path,'utf8');
 const port=Number(config.match(/^http_bind_addr = "127\\.0\\.0\\.1:(\\d+)"$/m)[1]);
@@ -100,7 +100,7 @@ fs.appendFileSync(path+'.launches','started\\n');
 fs.writeFileSync(path+'.env-keys',JSON.stringify(Object.keys(process.env)));
 fs.writeFileSync(path+'.cwd',process.cwd());
 if(!args.includes('--dev') || !config.includes('enable_quic_addr_discovery = true')) process.exit(1);
-require('node:http').createServer((req,res)=> {res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'ok',version:'1.1.0'}));}).listen(port,'127.0.0.1');
+require('node:http').createServer((req,res)=> {res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'ok',version:'1.7.0'}));}).listen(port,'127.0.0.1');
 ` }).binPath;
   const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: fixture.root, repoDir }),
     HAPPIER_STACK_HOME_DIR: fixture.path('home'), HAPPIER_STACK_IROH_RELAY: '1',
@@ -577,8 +577,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 if (args[0] !== 'install' || args[1] !== 'iroh-relay' || !args.includes('--locked')
-  || args[args.indexOf('--version') + 1] !== '1.1.0'
-  || args[args.indexOf('--features') + 1] !== 'server') process.exit(1);
+  || args[args.indexOf('--version') + 1] !== '1.7.0'
+  || args[args.indexOf('--features') + 1] !== 'server,tls-aws-lc-rs') process.exit(1);
 const root = args[args.indexOf('--root') + 1];
 fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
 fs.appendFileSync(path.join(root, 'install.calls'), 'installed\\n');
@@ -610,7 +610,7 @@ fs.copyFileSync(${JSON.stringify(initialEnv.HAPPIER_STACK_IROH_RELAY_BIN)}, path
   assert.equal(second.relay.httpsUrl, first.relay.httpsUrl);
   assert.equal((await readFile(join(env.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'relay.toml.launches'), 'utf8')).trim(), 'started');
   assert.equal(await readStackRuntimeStateFile(join(controllerEnv.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'stack.runtime.json')), null);
-  assert.equal((await readFile(join(env.HAPPIER_STACK_HOME_DIR, 'tools', 'iroh-relay', '1.1.0', 'install.calls'), 'utf8')).trim(), 'installed');
+  assert.equal((await readFile(join(env.HAPPIER_STACK_HOME_DIR, 'tools', 'iroh-relay', '1.7.0', 'install.calls'), 'utf8')).trim(), 'installed');
   const statePath = join(env.HAPPIER_STACK_HOME_DIR, 'iroh-relay', 'stack.runtime.json');
   const hostState = await readFile(statePath, 'utf8');
   const disabled = await prepareStackRelay({ ...options, env: { ...controllerEnv,

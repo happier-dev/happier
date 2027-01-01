@@ -7,7 +7,7 @@ import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentati
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOptionalSessionScreenTestId } from '@/components/sessions/shell/sessionScreenTestIds';
 import {
-    NO_SESSION_TASK_LINKS, type SessionTaskLink, usePresentedSessionTaskItems, useSharedSessionTaskItems,
+    NO_SESSION_TASK_LINKS, readTaskWorkedFor, type SessionTaskLink, usePresentedSessionTaskItems, useSharedSessionTaskItems,
 } from '@/components/sessions/work/sessionWorkTaskItems';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -31,7 +31,11 @@ export function SessionHeaderTaskLinksProvider({ taskSession, children }: React.
     const sessionId = taskSession?.sessionId;
     const shared = useSharedSessionTaskItems(scope, sessionId);
     const standalone = usePresentedSessionTaskItems(scope, sessionId, NO_REPORTS, !!taskSession && !shared);
-    const links = (shared ?? standalone)?.links ?? NO_SESSION_HEADER_TASK_LINKS;
+    // Only a chat that shares this read begins with its Task; a header reading for itself has no such line beside it.
+    const links = React.useMemo(() => {
+        const inTheChat = shared && readTaskWorkedFor(shared.links);
+        return inTheChat ? shared.links.filter(link => link !== inTheChat) : (shared ?? standalone)?.links ?? NO_SESSION_HEADER_TASK_LINKS;
+    }, [shared, standalone]);
     return <SessionHeaderTaskLinksContext.Provider value={links}>{children}</SessionHeaderTaskLinksContext.Provider>;
 }
 

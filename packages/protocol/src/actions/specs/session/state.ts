@@ -15,7 +15,7 @@ import { SessionModelMutationExpectedV1Schema, SessionModelSetResultV1Schema } f
 import { BotSetInputSchema, BotFaceSetInputSchema, BotFaceStyleSchema, BotFaceBodySchema, BotFacePaletteSchema } from '../../../sessions/identity/sessionBotV1.js';
 import { SessionTitleSetInputSchema, SessionStatusReasonSetInputSchema, SessionStatusReasonSetResultSchema, SessionToolCallsSetInputSchema, SessionMemorySetInputV1Schema, SessionVoicePreferenceSetInputV1Schema, SessionContextUpdateInputV1Schema, SessionInstructionsSetInputV1Schema } from '../../sessionStateFieldActions.js';
 import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, SessionStatusProgressSetResultSchema, SessionWorkCapacitySetInputV1Schema, SessionWorkCapacitySetResultV1Schema } from '../../sessionStateFieldActions.js';
-import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_WORK_STATE_GET_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_TASKS_SET_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 import type { SessionStopIntent } from '../../../sessions/metadata/sessionExplicitStopV1.js';
@@ -24,6 +24,7 @@ import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResult
 import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema } from '../../../sessions/organization/mutations.js';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchResponseV1Schema, SessionOrganizationBatchSessionIdsV1Schema } from '../../../sessions/organization/batch.js';
 import { ActionIdSchema } from '../../actionIds.js';
+import { APPROVAL_INVOLVEMENT_SETTING_ID } from '../../approvalProfileIdV1.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema, ProviderModelIdSchema } from '../../../providers/ids.js';
 import { ConnectedAccountSessionModelRefV2Schema } from '../../../providers/selection/v2.js';
@@ -167,7 +168,8 @@ function createSessionStateActionSpecs() {
       { path: 'sessionId', title: 'Session id', widget: 'text', required: true },
       { path: 'serverId', title: 'Home id', widget: 'text', required: true },
       { path: 'expectedMetadataRevision', title: 'Reviewed metadata revision', widget: 'number', required: true },
-      { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json', required: true },
+      { path: 'approvalProfileId', title: 'Approval profile id, or null to detach', widget: 'json' },
+      { path: APPROVAL_INVOLVEMENT_SETTING_ID, title: 'Approval involvement', widget: 'text' },
     ] },
     // The reviewer reads the profile by name; a detach returns the Session to the person's Account settings.
     approvalPresentation: { referenceForField: (path, value) => path === 'approvalProfileId' && (value === null || typeof value === 'string' && value.trim())
@@ -699,7 +701,7 @@ function createSessionStateActionSpecs() {
     cli: SESSION_STATUS_GET_CLI_PROJECTION,
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'session.work_state.get', returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
+    id: SESSION_WORK_STATE_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'session', sideEffectClass: 'read', approval: {result: 'required'},
     title: 'Get Session work state',
     description: 'Get the normalized current goal, task, and todo snapshot for a session.',
     safety: 'safe',
@@ -758,7 +760,7 @@ function createSessionStateActionSpecs() {
     sideEffectClass: 'write', changesAccount: goalChangesAccount,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
-    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start.',
+    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. For a qualitative condition answered by a Review, use proof "independent" and conditions[].source { kind: "review", round: { reviewId, roundOrdinal } }.',
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_set', rpcMethod: SESSION_RPC_METHODS.SESSION_GOAL_SET },

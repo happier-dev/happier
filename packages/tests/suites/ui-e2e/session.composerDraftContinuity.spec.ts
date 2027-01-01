@@ -26,7 +26,7 @@ import { createTestAuthMtls } from '../../src/testkit/auth';
 import type { StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 import { buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
@@ -384,7 +384,7 @@ test.describe('ui e2e: session composer draft continuity', () => {
     let sessionB: SeededSession | null = null;
 
     test.beforeAll(async () => {
-        test.setTimeout(540_000);
+        test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
         await mkdir(suiteDir, { recursive: true });
 
         server = await startServerLight({

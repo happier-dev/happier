@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { Fragment, useCallback, useRef, useState } from 'react';
 import { Button, IconButton } from '@happier-dev/plugin-ui';
 import type { OfficeChange } from '../../office/contracts.js';
 import { useDocumentPreviewCopy } from '../copy.js';
@@ -12,7 +12,7 @@ export type OfficeReview = Readonly<{
     change?: OfficeChange;
     code?: string;
     index: number;
-    busy: boolean;
+    busy: 'undo' | 'keep' | 'applyAgain' | 'picture' | null;
 }>;
 
 /** Marks where the new value stands in the translated sentence, so that it can be set in bold there. */
@@ -23,8 +23,9 @@ const shown = (text: string | undefined, value: Delta['before']) => text ?? (val
 export function OfficeChangeCard({ review, readOnly = false, head, notes = [], onPrevious, onNext, onShow, onChoose, onUndo, onKeep, onApplyAgain, onCheckAgain }: Readonly<{
     review: OfficeReview;
     readOnly?: boolean;
+    /** Says the change in words when it has no old and new value to show, and what the person should know about it. */
     head?: string;
-    notes?: readonly string[];
+    notes?: readonly (string | Readonly<{ code: 'previousPictureMayRemain'; text: string }>)[];
     onPrevious(): void;
     onNext(): void;
     onShow(): void;
@@ -47,17 +48,17 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
         return <section className="office-card" data-testid="office-review-state" data-state={state} role="status">
             <div className="office-card-words"><p className="office-card-line">{copy(words)}</p></div>
             <div className="office-card-answers">
-                {state === 'original' ? <Button title={copy('officePage.leaveIt')} variant="secondary" disabled={busy || readOnly} onPress={onKeep} /> : null}
-                {state === 'original' ? <Button title={copy('officePage.applyAgain')} variant="primary" busy={busy} disabled={readOnly} onPress={onApplyAgain} testID="office-change-apply-again" />
-                    : state === 'could_not_check' ? <Button title={copy('officePage.checkAgain')} variant="primary" busy={busy} onPress={onCheckAgain} testID="office-change-check-again" />
-                        : <Button title={copy('officePage.ok')} variant="primary" busy={busy} disabled={readOnly} onPress={onKeep} />}
+                {state === 'original' ? <Button title={copy('officePage.leaveIt')} variant="secondary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} /> : null}
+                {state === 'original' ? <Button title={copy('officePage.applyAgain')} variant="primary" busy={busy === 'applyAgain'} disabled={busy !== null || readOnly} onPress={onApplyAgain} testID="office-change-apply-again" />
+                    : state === 'could_not_check' ? <Button title={copy('officePage.checkAgain')} variant="primary" busy={busy !== null} onPress={onCheckAgain} testID="office-change-check-again" />
+                        : <Button title={copy('officePage.ok')} variant="primary" busy={busy !== null} disabled={readOnly} onPress={onKeep} />}
             </div>
         </section>;
     }
-    const earlierVersionGone = change.notices.includes('earlier_version_gone');
     const count = change.changes.length;
     const letterChanged = review.code === 'version_mismatch' && change.source.kind === 'workspaceFile' && change.source.keptFrom;
-    const oldText = shown(delta.beforeText, delta.before);
+    const earlierVersionGone = change.notices.includes('earlier_version_gone');
+    const oldText = earlierVersionGone ? '' : shown(delta.beforeText, delta.before);
     const newText = shown(delta.afterText, delta.after);
     const follows = change.consequences[0];
     const line = <p className="office-card-line">
@@ -79,17 +80,21 @@ export function OfficeChangeCard({ review, readOnly = false, head, notes = [], o
                     : follows ? <small data-testid="office-change-follows">{copy('officePage.follows', {
                         name: follows.name ?? officePlaceWords(copy, follows.place), after: NEW_VALUE, before: shown(follows.beforeText, follows.before),
                     }).split(NEW_VALUE).flatMap((words, part) => part ? [<b key={part}>{shown(follows.afterText, follows.after)}</b>, words] : [words])}</small> : null}
-                {notes.length > 0 ? <small data-testid="office-change-notes">{notes.join(' ')}</small> : null}
+                {notes.length > 0 ? <small data-testid="office-change-notes">{notes.map((note, index) =>
+                    <Fragment key={typeof note === 'string' ? note : note.code}>
+                        {index > 0 ? ' ' : null}
+                        {typeof note === 'string' ? note : <span data-testid={`office-notice:${note.code}`}>{note.text}</span>}
+                    </Fragment>)}</small> : null}
             </button>
             {count > 1 ? <IconButton accessibilityLabel={copy('officePage.next')} disabled={index === count - 1} onPress={onNext}
                 icon={<OfficeGlyph name="arrow-right" size={18} />} testID="office-change-next" /> : null}
-            {listed && count > 1 ? <OfficeChangeList changes={change.changes} current={index} earlierVersionGone={change.notices.includes('earlier_version_gone')}
+            {listed && count > 1 ? <OfficeChangeList changes={change.changes} current={index} earlierVersionGone={earlierVersionGone}
                 onChoose={chosen => { closeList(); onChoose(chosen); }} onClose={closeList} /> : null}
         </div>
         {review.code && !earlierVersionGone ? <p className="office-card-problem" role="status">{copy(letterChanged ? 'word.letterChanged' : 'officePage.notUndone')}</p> : null}
         <div className="office-card-answers">
-            {!earlierVersionGone ? <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" disabled={busy || readOnly} onPress={onUndo} testID="office-change-undo" /> : null}
-            <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" disabled={busy || readOnly} onPress={onKeep} testID="office-change-keep" />
+            {!earlierVersionGone ? <Button title={copy(count > 1 ? 'officePage.undoAll' : 'officePage.undo')} variant="secondary" busy={busy === 'undo'} disabled={busy !== null || readOnly} onPress={onUndo} testID="office-change-undo" /> : null}
+            <Button title={copy(count > 1 ? 'officePage.keepAll' : 'officePage.keep')} variant="primary" busy={busy === 'keep'} disabled={busy !== null || readOnly} onPress={onKeep} testID="office-change-keep" />
         </div>
     </section>;
 }

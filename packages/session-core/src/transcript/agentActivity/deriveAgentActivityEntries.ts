@@ -1,4 +1,4 @@
-import { isSessionOwnedActivityUnobserved } from './isSessionOwnedActivityUnobserved.js';
+import { readEndedOwnWorkStatus, type SessionOwnWorkEnd } from './sessionOwnWorkEnd.js';
 import { isInProgressAgentActivityStatus, isTerminalAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import type { SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
@@ -132,6 +132,7 @@ function toLocalOnlyEntry(entry: AgentActivityLocalEntry): AgentActivityEntry {
         // invisible to every count.
         parentId: null,
         runId: entry.runId,
+        ...(entry.backendId ? { backendId: entry.backendId } : {}),
         sidechainId: entry.sidechainId,
         subagentId: entry.subagentId ?? entry.id,
         ...(entry.crewRowId ? { crewRowId: entry.crewRowId } : {}),
@@ -162,6 +163,7 @@ function toMergedEntry(
         detailState: 'loaded',
         parentId: headline.parentId,
         runId: local.runId ?? headline.runId,
+        ...(local.backendId ? { backendId: local.backendId } : {}),
         sidechainId: local.sidechainId ?? headline.sidechainId,
         subagentId: local.subagentId ?? local.id,
         ...(local.crewRowId ? { crewRowId: local.crewRowId } : {}),
@@ -175,7 +177,7 @@ function toMergedEntry(
 export function deriveAgentActivityEntries(params: Readonly<{
     headline: SessionAgentActivityHeadlineV1 | null | undefined;
     local: readonly AgentActivityLocalEntry[];
-    runtimeLostSinceMs?: number | null;
+    ownWorkEnd?: SessionOwnWorkEnd | null;
     runListAnswered?: boolean;
 }>): AgentActivityMergeResult {
     const headlineEntries = deriveHeadlineAgentActivityEntries(params.headline);
@@ -256,11 +258,9 @@ export function deriveAgentActivityEntries(params: Readonly<{
                 }
                 if (run) return row;
             }
-            return entry.kind !== 'execution_run'
-                && !isTerminalAgentActivityStatus(entry.status) && entry.status !== 'unknown'
-                && isSessionOwnedActivityUnobserved(params.runtimeLostSinceMs, evidenceAtMsById.get(entry.id))
-                ? { ...entry, status: 'unknown', attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION }
-                : entry;
+            const ended = entry.kind !== 'execution_run' && isInProgressAgentActivityStatus(entry.status)
+                ? readEndedOwnWorkStatus(params.ownWorkEnd, evidenceAtMsById.get(entry.id)) : null;
+            return ended ? { ...entry, status: ended, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION } : entry;
         }),
         evidenceAtMsById,
         diagnostics: {

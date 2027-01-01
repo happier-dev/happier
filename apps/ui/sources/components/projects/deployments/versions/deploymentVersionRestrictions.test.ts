@@ -12,6 +12,10 @@ describe('flag restrictions in the App', () => {
         expect.soft(await settleDeploymentVersionActionResult(failure, refresh)).toEqual({
             status: 'refused', reason: 'testRunning', code: 'deployment_conflict', failure,
         });
+        const uncounted = { ...failure, details: { reason: 'deployment_version_step_check_unavailable' } };
+        expect.soft(await settleDeploymentVersionActionResult(uncounted, refresh)).toEqual({
+            status: 'refused', reason: 'stepCheckAway', code: 'deployment_conflict', failure: uncounted,
+        });
         expect.soft(refresh).not.toHaveBeenCalled();
 
         const askable = [{ key: 'landing', asked: true as const }, { key: 'secondary' }];

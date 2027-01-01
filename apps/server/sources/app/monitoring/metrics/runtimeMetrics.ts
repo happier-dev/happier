@@ -23,6 +23,8 @@ const runtimeMetricsEnabled = readMetricsServerConfigFromEnv(process.env).enable
 
 const EVENT_LOOP_SAMPLE_MS = 20;
 const LONG_BLOCK_MS = 500;
+// Prometheus' default scrape interval: each reader sees every period, however many read.
+const EVENT_LOOP_PERIOD_MS = 60_000;
 const inFlightHttpRoutes = new Map<ServerResponse, { route: string; startedAtMs: number }>();
 const inFlightSocketEvents = new Set<{ event: string; startedAtMs: number }>();
 let lastSampleAt = 0;
@@ -149,24 +151,28 @@ function finishRuntimeSocketEvent(work: { event: string; startedAtMs: number }):
 }
 
 export const runtimeEventLoopLagSecondsGauge = getOrCreateMetric("runtime_event_loop_lag_seconds", () => {
-    const eventLoopDelayMonitor = runtimeMetricsEnabled
-        ? monitorEventLoopDelay({ resolution: EVENT_LOOP_SAMPLE_MS })
-        : undefined;
-    eventLoopDelayMonitor?.enable();
-    onShutdown("runtime-metrics", async () => {
-        eventLoopDelayMonitor?.disable();
-    });
-    return new Gauge({
+    const gauge = new Gauge({
         name: "runtime_event_loop_lag_seconds",
-        help: "Observed event loop lag in seconds",
+        help: "Event loop lag in the last full minute in seconds, including the 20 ms sampling step",
         labelNames: ["stat"] as const,
         registers: [register],
-        collect() {
-            if (!eventLoopDelayMonitor) return;
-            this.set({ stat: "mean" }, eventLoopDelayMonitor.mean / 1_000_000_000);
-            this.set({ stat: "max" }, eventLoopDelayMonitor.max / 1_000_000_000);
-        },
     });
+    if (!runtimeMetricsEnabled) return gauge;
+    const monitor = monitorEventLoopDelay({ resolution: EVENT_LOOP_SAMPLE_MS });
+    monitor.enable();
+    // The Home ends the period, not a reader: a reset drops the sample in progress,
+    // so a reset per scrape would hide blocks from every other reader and around each scrape.
+    const period = setInterval(() => {
+        gauge.set({ stat: "mean" }, monitor.mean / 1_000_000_000);
+        gauge.set({ stat: "p99" }, monitor.percentile(99) / 1_000_000_000);
+        gauge.set({ stat: "max" }, monitor.max / 1_000_000_000);
+        monitor.reset();
+    }, EVENT_LOOP_PERIOD_MS).unref();
+    onShutdown("runtime-metrics", async () => {
+        clearInterval(period);
+        monitor.disable();
+    });
+    return gauge;
 });
 
 // Share a single process.memoryUsage() snapshot across the four memory gauges during one

@@ -21,7 +21,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
-import { hasRequestPluginCollectionApproval, readRequestPluginData, requesterActionContext, retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasRequestPluginCollectionApproval, readApprovedAskResult, readRequestPluginData, requesterActionContext, retainRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createAccountPluginDataStorageHost } from '@/plugins/runtime/context/accountPluginDataStorage';
 import { createPluginInvocationServicesFactory } from '@/plugins/runtime/invocation/services/factory';
@@ -242,6 +242,15 @@ function memberRequest(requestId: string, pluginData: RequestPluginDataV1[] = []
     invocation: { requesterPolicy: { pluginData } } } } as never });
 }
 
+it("takes the App's finished answer only for an Ask from the answering Account and Home", () => {
+  const decider = memberRequest('answer-finished', [{ pluginId: 'acme.design', kv: [], result: { saved: true } }]);
+  const origin = { accountId: decider.binding.accountId, serverIdentityId: decider.binding.serverIdentityId };
+  expect(readApprovedAskResult(origin, decider, 'acme.design')).toEqual({ saved: true });
+  expect(readApprovedAskResult(origin, decider, 'acme.other')).toBeUndefined();
+  expect(readApprovedAskResult({ ...origin, accountId: 'owner' }, decider, 'acme.design')).toBeUndefined();
+  expect(readApprovedAskResult({ ...origin, serverIdentityId: 'other-home' }, decider, 'acme.design')).toBeUndefined();
+});
+
 it('waits for the Collection continuation only for an Ask from the answering Account and Home', () => {
   const decider = memberRequest('answer-with-collection', [{ pluginId: 'acme.guest-issues', kv: [], queries: ['issues'] }]);
   const release = retainRequestPluginCollectionQuery(decider, async () => ({ rows: [] }));
@@ -381,6 +390,30 @@ it.each([
   expect(call.result).toMatchObject({ matched: true, result: { ok: false, errorCode } });
   expect(call.readQuestion()).toBeNull();
   expect(call.ran).toEqual([]);
+});
+
+// An own computer can miss one key too, for example of a Design that was shared a moment ago. No yes brings it there.
+it.each((['artifact_encryption_material_unavailable', 'ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE'] as const).flatMap(code => [
+  { code, accountKeyMissing: true, asks: 'asks' }, { code, accountKeyMissing: undefined, asks: 'refuses' }] as const))(
+  "$asks for a read that stops with $code (sign-in without its key: $accountKeyMissing)", async ({ code, accountKeyMissing, asks }) => {
+  const pluginId = 'acme.saved-design';
+  const created: TargetActionApprovalRequestV1[] = [];
+  const runtime = createExternalActionRuntime('global', pluginId, undefined, undefined, () => ({ serverId: 'home', machineId: 'machine' }),
+    undefined, undefined, 'safe', undefined, {
+      localId: 'read', surfaces: ['agent'], readOnly: true, inputSchema: { type: 'object', additionalProperties: true },
+      run: async () => { throw new PluginError({ code, message: code }); },
+      requestDataAction: { id: 'request-data', title: 'Read it in the App', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe',
+        execution: { target: 'account', invokingUi: true, account: { artifactId: 'account', exportName: 'activate' }, requestDataFor: { actions: ['read'] } } },
+    });
+  const context = { surface: 'agent', runtimeAccountId: 'member', serverId: 'home', serverIdentityId: 'home', authority: 'account_automation',
+    actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } satisfies ActionExecutorContext;
+  const attempt = await executeContributedAction({ runtimeRegistry: runtime, actionId: `${pluginId}/read`, input: {}, context, approvalContext: context,
+    ...(accountKeyMissing ? { accountKeyMissing } : {}),
+    requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read: async () => created[0] ?? null,
+      create: async request => { created.push(request); return { artifactId: 'design-question', request }; } }) });
+  expect(attempt, JSON.stringify(attempt)).toMatchObject({ matched: true,
+    result: asks === 'asks' ? { ok: true, deferredApprovalArtifactId: 'design-question' } : { ok: false, errorCode: code } });
+  expect(created).toMatchObject(asks === 'asks' ? [{ status: 'open', askedForSavedData: true }] : []);
 });
 
 it("reads the encrypted guest's Collection when their App answers their Agent's Ask", async () => {

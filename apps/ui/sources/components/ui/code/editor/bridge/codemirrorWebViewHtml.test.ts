@@ -38,7 +38,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 
@@ -59,12 +58,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
     });
 
     it('embeds the CodeMirror bundle when available and avoids CDN imports', async () => {
-        vi.resetModules();
-        vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
-    ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* bundled-cm6 */ globalThis.__CM6__ = 1;',
-        }));
-
         const { buildCodeMirrorWebViewHtml } = await import('./codemirrorWebViewHtml');
         const html = buildCodeMirrorWebViewHtml({
             theme: createCodeMirrorWebViewTheme(),
@@ -74,6 +67,7 @@ describe('buildCodeMirrorWebViewHtml', () => {
             maxChunkBytes: 64_000,
             uiFontScale: 1,
             osFontScale: 1,
+            embeddedBundle: '/* bundled-cm6 */ globalThis.__CM6__ = 1;',
         });
 
         expect(html).toContain('/* bundled-cm6 */');
@@ -84,7 +78,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 
@@ -106,7 +99,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 
@@ -129,7 +121,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 
@@ -173,7 +164,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 
@@ -196,7 +186,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 
@@ -235,7 +224,6 @@ describe('buildCodeMirrorWebViewHtml', () => {
         vi.resetModules();
         vi.doMock('./codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-            CODEMIRROR_WEBVIEW_BUNDLE_JS: '',
             CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS: '',
         }));
 

@@ -1,3 +1,4 @@
+import type { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { projectSessionRunnerLaunchAdmissionFailure, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { PreparedRequesterNativeIdentity } from '../agentIsolation/prepareNativeOperation';
 import { type AgentIsolationMemberNativeIdentity } from '../agentIsolation/agentIsolationNativeIdentity';
@@ -6,11 +7,23 @@ import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttri
 import type { ManagedSessionDirectoryPayloadPlacement } from '@/session/creation/managedSessionDirectories';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 
-/** Undefined is ordinary daemon placement; native refusals reject. */
-export type PrepareAgentIsolationMember = (input: Readonly<{
+type PrepareAgentIsolationMemberInput = Readonly<{
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
     signal?: AbortSignal;
-}>) => Promise<PreparedRequesterNativeIdentity | undefined>;
+}>;
+
+export type ResolvedAgentIsolationMemberPlacement = Readonly<{
+    placement: ReturnType<typeof resolveMachineAgentExecutionPlacementV1>;
+    prepare(): Promise<PreparedRequesterNativeIdentity | undefined>;
+}>;
+
+/** Undefined is ordinary daemon placement; native refusals reject. */
+export type PrepareAgentIsolationMember =
+    ((input: PrepareAgentIsolationMemberInput) => Promise<PreparedRequesterNativeIdentity | undefined>)
+    & Readonly<{
+        /** Session start can schedule reads using the resolved placement before running native preparation. */
+        resolvePlacement?(input: PrepareAgentIsolationMemberInput): Promise<ResolvedAgentIsolationMemberPlacement>;
+    }>;
 
 export type PreparedDaemonAgentIsolationIdentity = Readonly<{
     requesterNativeIdentity?: PreparedRequesterNativeIdentity;

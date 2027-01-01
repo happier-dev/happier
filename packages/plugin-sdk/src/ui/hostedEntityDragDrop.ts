@@ -1,5 +1,5 @@
 /** @moduleRealm browser */
-import { ENTITY_DRAG_DELIVERY_MIME_V1, ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '@happier-dev/protocol/plugins/ui/client';
+import { ENTITY_DRAG_DELIVERY_MIME_V1, ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '@happier-dev/protocol/plugins/ui/entityDragDrop';
 import type { JsonValue } from '../identity.js';
 import type { PluginUiEntityDropDestinationV1, PluginUiHostApi, PluginUiUpdateEntityDragDropRequestV1, PluginUiUpdateEntityDragDropResultV1, PluginUiEntityDragDropStateV1 } from './hostApi.js';
 export type PluginHostedEntityDragMount = Readonly<{ ready: Promise<boolean>; dispose(): void }>;

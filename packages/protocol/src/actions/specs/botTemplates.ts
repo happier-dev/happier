@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isBotTemplatePluginReadActionIdV1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1,
-  BotTemplateInstantiateAgentAuthoringInputV1Schema,
+  BotTemplateAuthoredDraftInputV1Schema, BotTemplateInstantiateAgentAuthoringInputV1Schema,
   type BotTemplateActionIdV1 } from '../../bots/templates/botTemplateActionSchemasV1.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -30,7 +30,7 @@ const instantiateReviewSchema = lazyZodSchema(() => z.union([
 const updateReviewSchema = lazyZodSchema(() => z.extend(BotTemplateActionInputSchemasV1['template.updates.apply'], {
   setup: z.optional(BotTemplateSetupReviewSelectionsV1Schema),
 }));
-const agentDraftSchema = lazyZodSchema(() => z.omit(BotTemplateActionInputSchemasV1['template.draft'], { expectedRevision: true }));
+const agentDraftSchema = lazyZodSchema(() => z.omit(BotTemplateAuthoredDraftInputV1Schema, { expectedRevision: true }));
 const instantiateInputHints = { fields: SessionSpawnNewInputHints.fields
   .filter(field => ('required' in field && field.required) || field.path === 'creationKey')
   .map(field => ({ ...field, path: `creation.${field.path}` })) };
@@ -118,6 +118,7 @@ export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & R
     inputSchema: BotTemplateActionInputSchemasV1[id], outputSchema: BotTemplateActionOutputSchemasV1[id],
     ...(id === 'template.draft' ? { surfaceBindings: {
       agent: { inputSchema: agentDraftSchema }, mcp: { inputSchema: agentDraftSchema },
+      voice: { inputSchema: BotTemplateAuthoredDraftInputV1Schema },
     } } : id === 'template.instantiate' ? { surfaceBindings: {
       agent: { inputSchema: BotTemplateInstantiateAgentAuthoringInputV1Schema, inputHints: agentInstantiateInputHints },
       mcp: { inputSchema: BotTemplateInstantiateAgentAuthoringInputV1Schema, inputHints: agentInstantiateInputHints },

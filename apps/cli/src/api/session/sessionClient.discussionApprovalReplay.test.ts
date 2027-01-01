@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { ApprovalExecutionOriginV1Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -14,7 +15,7 @@ import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedId
 import { DiscussionSummaryV1Schema, DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyAccountMutationV1Schema,
+import { bindPeerSessionReturn, deriveSessionMessageReplyReturnLocalIdV1, PEER_SESSION_RETURN_BINDING_META_KEY, SessionMessageReplyAccountMutationV1Schema,
   type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountSealCurrentnessFixture, createPlainSessionFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -35,6 +36,7 @@ import { artifactListResponse, artifactReadResponse, storedDocumentHeaderRow } f
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { deriveKey } from '@/utils/deriveKey';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -161,6 +163,8 @@ it.each([
       persona: { serverId: 'srv_fixture_home', sessionId },
       origin: { kind: 'discussion', discussion: { serverId: 'srv_fixture_home', discussionId: summary.id }, messageId: 'question-1' } },
   };
+  const returnBinding = colleagueReturn ? bindPeerSessionReturn(resolveAccountProofKeys(credentials), sessionId, 'native-draft-input',
+    { kind: 'discussion', address: colleagueReply.discussion! }) : undefined;
   const httpCalls: { method?: string; path: string }[] = [];
   let createdDiscussion: ReturnType<typeof DiscussionSummaryV1Schema.parse> | null = null;
   let createdFirstMessage: ReturnType<typeof DiscussionMessageV1Schema.parse> | null = null;
@@ -201,7 +205,8 @@ it.each([
     });
     if (hasNativeAnswer && path === `/v2/sessions/${sessionId}/messages/by-local-id/native-draft-input`) return reply({ message: {
       id: 'native-input-message', seq: 1, localId: 'native-draft-input', createdAt: 1, updatedAt: 1,
-      content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'user', content: { type: 'text', text: 'The original question' } } }),
+      content: sealSessionStoredContent({ mode: 'plain', ctx: null, payload: { role: 'user', content: { type: 'text', text: 'The original question' },
+        ...(returnBinding ? { meta: { [PEER_SESSION_RETURN_BINDING_META_KEY]: returnBinding } } : {}) } }),
     } });
     if (!answerReadable && path === `/v1/sessions/${sessionId}/messages`) return reply({ error: 'internal' }, 503);
     // Like the Home, a read that names one message answers with that message only.
@@ -331,7 +336,7 @@ it.each([
     httpCalls.push({ method: init?.method ?? 'GET', path: `fetch:${new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, serverUrl).pathname}` });
     return new Response(JSON.stringify({ features: { sessions: { enabled: true,
     conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: {
-    serverIdentity: { serverIdentityId: advertisedHomeId }, session: { pendingInput: { protocolVersion: 1 },
+    ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: advertisedHomeId }, session: { pendingInput: { protocolVersion: 1 },
       runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } } } }), { status: 200 });
   }));
   const publications: DiscussionAgentPublisherPublicationV1[] = [];
@@ -522,7 +527,7 @@ it.each([
           await createDiscussionReplyReturnPublisher({ credentials, machineId, serverId, serverHttpBaseUrl: serverUrl,
             signal: new AbortController().signal, isCurrent: async () => true,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings,
-              allowEnvironmentOverride: false }) })({ serverId, requestSessionId: sessionId,
+              }) })({ serverId, requestSessionId: sessionId,
             requestLocalId: source.sourceInputId, acceptedTurnId: source.sourceTurnId,
             discussion: source.discussionAddressing, outcome: hostAnswerPost ? completedOutcome : { kind: 'failed' }, message: privateContent.parts[0]!.text });
         } else {
@@ -530,7 +535,7 @@ it.each([
           const draftExecutor = createCliActionExecutor({ credentials, token, sessionId, serverId,
             serverIdentityId: 'srv_fixture_home', serverHttpBaseUrl: serverUrl, mode: 'plain', ctx: null,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings,
-              allowEnvironmentOverride: false }) });
+              }) });
           const draft = await draftExecutor.execute('discussion.reply', { discussionId: summary.id,
             localId: 'private-post', content: privateContent, replyTarget: { kind: 'message', messageId: 'question-1' } }, {
             serverId, serverIdentityId: 'srv_fixture_home', surface: 'agent', authority: 'account_automation',
@@ -832,7 +837,7 @@ it.each([
         phase = 'pending explicit approval and final fallback share original custody';
         const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
         const policy = createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}),
-          allowEnvironmentOverride: false });
+          });
         const explicit = createCliActionExecutor({ credentials, token, sessionId, mode: 'plain', ctx: null,
           serverId, serverIdentityId: 'srv_fixture_home', serverHttpBaseUrl: serverUrl, actionsSettingsProvider: policy });
         const original = { serverId, requestSessionId: sessionId, requestLocalId: 'pending-original',
@@ -873,7 +878,7 @@ it.each([
         const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
           serverHttpBaseUrl: serverUrl, signal: lifetime.signal, isCurrent: async () => true,
           actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}),
-            allowEnvironmentOverride: false }),
+            }),
         });
         // Recovery captured this terminal result before the explicit append
         // committed. The actual Home read now reports that same original as
@@ -977,7 +982,7 @@ it.each([
           const publish = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId,
             serverHttpBaseUrl: serverUrl, signal: lifetime.signal, isCurrent: async () => true,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}),
-              allowEnvironmentOverride: false }),
+              }),
           });
           const original = { serverId, requestSessionId: sessionId, requestLocalId: 'native-draft-input',
             acceptedTurnId: 'native-draft-turn', discussion: { discussionId: summary.id, messageId: 'question-1',
@@ -1022,7 +1027,7 @@ it.each([
             serverHttpBaseUrl: serverUrl, signal, isCurrent: async () => true,
             actionsSettingsProvider: settingsPending ? {
               getAccountSettings: () => null, getActionsSettings: () => normalizeActionsSettingsV1(undefined),
-            } : createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings, allowEnvironmentOverride: false }),
+            } : createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings }),
           }));
           await recoverSessionMessageRepliesForMachine({ credentials, machineId, serverId, signal,
             isCurrent: async () => true, retryFailedPublications: true, publishDiscussionReply: publish,
@@ -1070,7 +1075,7 @@ it.each([
           // Use the same Account-backed policy owner as daemon recovery.
           // A runtime-only policy deliberately has no private Artifact authority.
           actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => draftAccountSettings,
-            allowEnvironmentOverride: false }),
+            }),
         });
         const original = { serverId, requestSessionId: sessionId, requestLocalId: 'native-draft-input',
           acceptedTurnId: 'native-draft-turn', discussion: { discussionId: summary.id, messageId: 'question-1',
@@ -1189,8 +1194,11 @@ it.each([
       const secondOpinion = { intent: 'ask' as const, source, title: 'Approved source review', question: 'Check this answer',
         reviewers: [reviewer], publisherSessionId: sessionId,
         retry: { creationLocalId: 'approved-opinion-create', quoteLocalId: 'approved-opinion-quote', questionLocalId: 'approved-opinion-question' },
-        confirmedPreview: preview };
+        confirmedPreview: mode === 'e2ee' ? { ...preview, requesterAppStartsReviewers: true as const,
+          publisher: { sessionId, answerPolicy: 'when_addressed' as const, audienceAccountIds: ['owner'], disclosure: { ok: true as const } } } : preview };
       const opinionApproval = ApprovalRequestV2Schema.parse({ ...request, actionId: 'discussion.second_opinion.start', actionArgs: secondOpinion,
+        ...(mode === 'e2ee' ? { deciderRequirement: 'person' as const, approval: { flow: 'deferred', result: 'required' },
+          preview: { requesterAppStartsReviewers: true } } : {}),
         executionOriginV1: { ...request.executionOriginV1, actionId: 'discussion.second_opinion.start', requestId: 'approved-opinion' } });
       const opinionArtifact = await store.approvalsCreate({ request: opinionApproval, serverId });
       expect(await store.approvalsUpdate({ artifactId: opinionArtifact.artifactId, serverId, request: { ...opinionApproval,
@@ -1232,16 +1240,25 @@ it.each([
       await client.postAgentDiscussionMessage({ operation: 'create', request: wireCreate.request,
         sourceSession: request.executionOriginV1.sessionInputSource ?? undefined });
       const expectedQuestion = prepareSecondOpinionQuestionV1({ discussionId: createdDiscussion!.id,
-        sessionId: reviewer.selection.session.sessionId, question: secondOpinion.question,
+        sessionIds: [reviewer.selection.session.sessionId], question: secondOpinion.question,
         questionLocalId: secondOpinion.retry.questionLocalId, quoteMessageId: 'created-first' });
       expect(await producer({ actionId: 'discussion.post', input: expectedQuestion, context: opinionPublicationContext }))
         .toMatchObject({ ok: false, errorCode: 'discussion_post_denied' });
       const questionRequest = DiscussionAgentPostRequestV1Schema.parse(capturedPublication);
-      const verifyQuestion = (publication: typeof questionRequest) => readApprovedDiscussionPublication({
-        artifactId: opinionArtifact.artifactId, request: publication, credentials, sessionId, serverId, serverUrl,
-        callerAuthority: 'present_user', isApprovalExecutionOriginCurrent: currentness, executeSourceAction,
+      const verifyQuestion = (publication: typeof questionRequest, askingSession = sessionId,
+        callerAuthority: 'present_user' | 'account_automation' = 'present_user') => readApprovedDiscussionPublication({
+        artifactId: opinionArtifact.artifactId, request: publication, credentials, sessionId: askingSession, serverId, serverUrl,
+        callerAuthority, isApprovalExecutionOriginCurrent: currentness, executeSourceAction,
       });
       expect(await verifyQuestion(questionRequest)).toMatchObject({ sourceSession: request.executionOriginV1.sessionInputSource });
+      const unrelatedSessionId = 'cmv3sameaccountotherasker';
+      expect(await verifyQuestion({ ...questionRequest, sessionId: unrelatedSessionId }, unrelatedSessionId)).toBeNull();
+      const differentReviewer = prepareSecondOpinionQuestionV1({ discussionId: createdDiscussion!.id,
+        sessionIds: [unrelatedSessionId], question: secondOpinion.question,
+        questionLocalId: secondOpinion.retry.questionLocalId, quoteMessageId: 'created-first' });
+      await producer({ actionId: 'discussion.post', input: differentReviewer, context: opinionPublicationContext });
+      expect(await verifyQuestion(DiscussionAgentPostRequestV1Schema.parse(capturedPublication))).toBeNull();
+      if (mode === 'e2ee') expect(await verifyQuestion(questionRequest, sessionId, 'account_automation')).toBeNull();
       expect(await verifyQuestion({ ...questionRequest, discussionId: summary.id })).toBeNull();
       expect(await verifyQuestion({ ...questionRequest, request: { ...questionRequest.request,
         replyTarget: { kind: 'message', messageId: 'other-source-quote' } } })).toBeNull();

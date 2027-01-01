@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { deriveEventsUrl } from './auto.js';
 
 async function buildScript() {
@@ -57,6 +57,53 @@ it('derives the collector URL and captures initial and SPA pageviews', async () 
       properties: expect.objectContaining({ navigationType: 'spa' }),
     });
     expect(events[1]?.referrer).toBeUndefined();
+  } finally {
+    client.dispose();
+    window.close();
+  }
+});
+
+it('hands the current assignment to the app from the installed tag until tracking is withdrawn', async () => {
+  const script = await buildScript();
+  const answer = '/v1/deployments/environments/checkout/versions/answer';
+  const address = '/v1/deployments/environments/checkout/versions/files/' + 'a'.repeat(64) + '.json';
+  const dom = new JSDOM(
+    `<script src="/v1/analytics/script.js" data-key="pub_test" data-versions-url="${answer}" data-versions-consent="allowed"></script>`,
+    { url: 'https://site.example.test/checkout', runScripts: 'outside-only' },
+  );
+  const { window } = dom;
+  const version = { testId: 'checkout', round: 1, allocationRevision: 1, visitorId: 'visitor' };
+  const events: Record<string, unknown>[] = [];
+  window.fetch = async (url, init) => {
+    const pathname = new URL(String(url), window.location.href).pathname;
+    if (pathname === answer) {
+      return Response.json({ versions: [{ key: 'delivery', revision: 1, versionId: 'B',
+        value: { kind: 'page', address: new URL(address, window.location.href).href },
+        assignment: { ...version, versionId: 'B', untilMs: null } }] });
+    }
+    if (pathname === address) {
+      return Response.json({ v: 1, paths: ['/checkout'], edits: [], events: [
+        { id: 'buy-button', kind: 'press', name: 'purchase', targets: [{ kind: 'id', id: 'buy', matchCount: 1 }] },
+      ] });
+    }
+    events.push(...JSON.parse(String(init?.body)).events);
+    return new Response();
+  };
+  Object.defineProperty(window.document, 'currentScript', { value: window.document.querySelector('script') });
+  window.eval(script);
+  const client = window.happierAnalytics!;
+  try {
+    expect(typeof client.readVersionContext).toBe('function');
+    const expected = [{ kind: 'test', ...version, version: 'B' }];
+    await vi.waitFor(() => expect(client.readVersionContext()).toEqual(expected));
+    client.capture('checkout_clicked');
+    await client.flush();
+    expect(events).toContainEqual(expect.objectContaining({ name: 'checkout_clicked', versionContext: expected }));
+    const missing = events.find(({ name }) => name === '$version_event_missing');
+    expect(missing).toMatchObject({ versionContext: expected, properties: { ruleId: 'buy-button', path: '/checkout' } });
+    expect(missing?.properties).toMatchObject({ event: 'purchase' });
+    client.optOut();
+    expect(client.readVersionContext()).toBeUndefined();
   } finally {
     client.dispose();
     window.close();

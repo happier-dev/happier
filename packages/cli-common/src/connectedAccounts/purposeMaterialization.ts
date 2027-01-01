@@ -4,6 +4,8 @@ import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protoc
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedAccountConfiguredOriginAssertion } from './configuredOrigins.js';
 import type { OpenGitHubChannelRepositoryCredential } from '@happier-dev/protocol/identity/githubApps';
+import type { BrokerConnectedAccountCredentialDelivery } from './establishedRuntimeOwner.js';
+
 
 export type ConnectedAccountPurposeMaterializationInput = Readonly<{
   account: QualifiedConnectedAccountRef;
@@ -13,6 +15,7 @@ export type ConnectedAccountPurposeMaterializationInput = Readonly<{
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null;
     captureCredentialRevision(revision: ConnectedServiceCredentialRevisionV1): void;
   }>;
+  delivery?: BrokerConnectedAccountCredentialDelivery;
   request: ConnectedAccountMaterializationRequest;
   /** Listed-account authority applied to the same snapshot as credential acquisition. */
   assertConfiguredOrigin?: ConnectedAccountConfiguredOriginAssertion;
@@ -34,6 +37,7 @@ export type ConnectedAccountPurposeMaterializationOwner<TMaterial> = Readonly<{
     assertConfiguredOrigin?: ConnectedAccountConfiguredOriginAssertion;
     expectedConfigurationRevision?: string | null;
     expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1;
+    delivery?: BrokerConnectedAccountCredentialDelivery;
     operation: Readonly<{ kind: 'materialize'; request: ConnectedAccountMaterializationRequest;
       existingFiles?: Readonly<Record<string, Uint8Array>>;
       sourceFiles?: Readonly<Record<string, Uint8Array>>;
@@ -52,6 +56,7 @@ export function createConnectedAccountPurposeMaterializer<TMaterial>(owner: Conn
     input.signal.throwIfAborted();
     const receipt = await owner.invokeWithReceipt({
       account: input.account,
+      ...(input.delivery ? { delivery: input.delivery } : {}),
       ...(input.acceptedCredentialKinds ? { acceptedCredentialKinds: input.acceptedCredentialKinds } : {}),
       ...(input.assertConfiguredOrigin ? { assertConfiguredOrigin: input.assertConfiguredOrigin } : {}),
       ...(input.expectedConfigurationRevision !== undefined ? { expectedConfigurationRevision: input.expectedConfigurationRevision } : {}),

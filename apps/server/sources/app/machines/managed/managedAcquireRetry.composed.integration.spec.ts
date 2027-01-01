@@ -1,9 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, MachineOperationProtocolCapabilitiesV1Schema, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -32,14 +32,14 @@ describe('asking again for a computer whose first Start failed', () => {
     it('starts on the same computer without asking the vendor for a second one', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineRow = (host: string) => ({ accountId: account.id, active: true,
             metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
                 homeDir: `/home/${host}`, happyHomeDir: `/home/${host}/.happier` }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) });
         await db.machine.create({ data: { ...machineRow('controller'), id: controller.machineId,
-            installationId: controller.installationId, installationPublicKey: keys.publicKey, pluginMaterializationRevision: 1n } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: keys.publicKey, pluginMaterializationRevision: 1n } });
 
         const { fixture } = await import('../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit');
         const { installAxiosFastifyAdapter } = await import('../../../../../cli/src/testkit/http/axiosAdapter');

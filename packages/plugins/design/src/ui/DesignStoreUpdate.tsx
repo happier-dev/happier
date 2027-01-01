@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { classifyStoreCopyReadFailureV1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, evaluateStoreCopyUpdateV1, storeCopyUpdateUpstreamV1, type ArtifactRevisionV1,
@@ -65,7 +65,7 @@ function ComparedDesign({ title, showHeading, value, media, pinned, signal }: Re
 export function DesignStoreUpdate(props: Readonly<{
     kind: 'designTemplate' | 'designSystem';
     copy: DesignStoreCopy;
-    readSaved(): SavedDesign | Promise<SavedDesign | undefined>;
+    readSaved(signal: AbortSignal): Promise<SavedDesign | undefined>;
     artifactId: string;
     serverId: string;
     executeAction: DesignArtifactExecute;
@@ -82,6 +82,7 @@ export function DesignStoreUpdate(props: Readonly<{
     const [message, setMessage] = useState<string>();
     const [pending, setPending] = useState(false);
     const [life, setLife] = useState<AbortSignal>();
+    const [attempt, checkAgain] = useReducer((count: number) => count + 1, 0);
     useEffect(() => {
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
@@ -95,14 +96,21 @@ export function DesignStoreUpdate(props: Readonly<{
                 ? storeCopyUpdateUpstreamV1(observation.upstream, copy.lineage.source.version) : { kind: 'unreachable' }));
         }).catch(error => {
             if (!active.aborted) setStatus(evaluate(classifyStoreCopyReadFailureV1(error)));
+        }).finally(() => {
+            if (!active.aborted) setPending(false);
         });
         return () => controller.abort();
-    }, [copy, executeAction, kind, signal, props.artifactId]);
+    }, [attempt, copy, executeAction, kind, signal, props.artifactId]);
 
     if (!status || !life || status.state === 'up_to_date') return props.children({});
     if (status.state === 'restricted' || status.state === 'removed' || status.state === 'unreachable') {
         const notice = status.state === 'restricted' ? status.reason ?? say('plugins.design.ui.thisListingIsRestricted', 'This listing is restricted.')
             : status.state === 'removed' ? say('plugins.design.ui.thisStoreListingIsUnavailable', 'This Store listing is unavailable.') : say('plugins.design.ui.cantCheckUpdates', 'Can’t check updates.');
+        if (status.state === 'unreachable') return props.children({ notice: <div className="dce-repo-notice line">
+            <p role="status">{notice}</p>
+            <button type="button" className="dce-btn ghost" disabled={pending}
+                onClick={() => { setPending(true); checkAgain(); }}>{say('plugins.design.ui.retry', 'Retry')}</button>
+        </div> });
         return props.children({ notice: <div className="dce-repo-notice" role="status">{notice}</div> });
     }
     const source = { ...copy.lineage.source, version: status.latestVersion };
@@ -115,9 +123,15 @@ export function DesignStoreUpdate(props: Readonly<{
         finally { if (!life?.aborted) setPending(false); }
     }
     async function review() {
-        const saved = await props.readSaved();
-        if (life?.aborted) return;
+        const saved = await props.readSaved(options.signal);
+        if (options.signal.aborted) return;
         if (!saved) throw new Error(say('plugins.design.ui.theSavedStoreCopyIs', 'The saved Store copy is unavailable.'));
+        const accepted = saved.copy.lineage.source;
+        const observed = copy.lineage.source;
+        if (accepted.sourceId !== observed.sourceId || accepted.itemId !== observed.itemId || accepted.version !== observed.version) {
+            setStatus(undefined);
+            return;
+        }
         const current = evaluateStoreCopyUpdateV1({ lineage: saved.copy.lineage, currentContentHash: saved.copy.contentHash,
             upstream: { kind: 'available', latestVersion: source.version } });
         if (current.state === 'up_to_date') { setStatus(current); return; }

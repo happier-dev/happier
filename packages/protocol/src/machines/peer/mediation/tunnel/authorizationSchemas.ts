@@ -70,7 +70,7 @@ export type ProviderBrokerRelayApplicationBindingV1 = z.infer<
 
 export const PeerTcpTunnelRelayAuthorizationSignatureV1Schema = lazyZodSchema(() => z.object({
   keyId: z.string().check(z.minLength(1)),
-  alg: z.literal('Ed25519'),
+  alg: z.literal('ml-dsa-65'),
   valueBase64Url: Base64UrlSchema,
 }));
 export type PeerTcpTunnelRelayAuthorizationSignatureV1 = z.infer<
@@ -180,12 +180,6 @@ export type PeerTcpTunnelRelayAuthorizationV2 = z.infer<typeof PeerTcpTunnelRela
 export const PeerTcpTunnelRelayAuthorizationSchema = PeerTcpTunnelRelayAuthorizationV2Schema;
 export type PeerTcpTunnelRelayAuthorization = z.infer<typeof PeerTcpTunnelRelayAuthorizationSchema>;
 
-export type PeerTcpTunnelRelayAuthorizationTrustRootV1 = Readonly<{
-  keyId: string;
-  publicKeyBase64Url: string;
-  expiresAt?: number | null;
-}>;
-
 export type VerifyPeerTcpTunnelRelayAuthorizationV2Result =
   | Readonly<{ valid: true; payload: PeerTcpTunnelRelayAuthorizationPayloadV2 }>
   | Readonly<{
@@ -195,8 +189,6 @@ export type VerifyPeerTcpTunnelRelayAuthorizationV2Result =
         | 'authorization_expired'
         | 'authorization_not_yet_valid'
         | 'unknown_key'
-        | 'invalid_public_key'
-        | 'invalid_signature'
         | 'bad_signature';
     }>;
 

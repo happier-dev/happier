@@ -1,3 +1,5 @@
+import { GithubFeedbackResultV1Schema } from '../triage/detail/contracts.js';
+import { useGithubRoutingToken } from './detail/readBoundary.js';
 /**
  * The GitHub Triage detail surface artifact entry.
  *
@@ -104,7 +106,7 @@ import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
 import { describeGithubReadFailure, GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
 import { GithubThreadReplyProposalNotice, PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
-import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
+import { describeGithubWriteFailure, GITHUB_WRITE_IN_ROW_STYLE, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
 import { GithubEntryPropertyPicker } from './detail/entryPropertyPicker.js';
 import { GithubIssueNotifications } from './detail/notifications.js';
 import { TriageHappierReviewSummary } from '@happier-dev/triage-sources/ui';
@@ -131,6 +133,10 @@ import {
   TriageStatusRow,
   TriageActivityTimeline,
   TriageSourceCommentComposer,
+  useTriageIssueCommentOffer,
+  findTriageIssueCommentV1,
+  projectTriageSourceWriteSettlementV1,
+  type TriageIssueCommentOfferV1,
   type TriageSourceWriteSettlementV1,
   useTriagePostMutationCompletion,
   useTriageEvidenceDisclosure,
@@ -171,13 +177,14 @@ import { GithubOverviewMarkdown } from './detail/markdown.js';
 import { GithubIssueOpeningDetailV1Schema, type GithubOverviewResultV1 } from '../triage/detail/contracts.js';
 import {
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
+  GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1,
   GITHUB_TRIAGE_DETAIL_RENDERER_ID_V1,
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
   readGithubTriageKindId,
 } from '../triage/contribution.js';
-import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
+import { GITHUB_PLUGIN_ID, tryReadGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 import { decodeGithubTriageConfiguration } from '../triage/configuration.js';
-import { readGithubResourceIntent } from '../triage/locator.js';
+import { buildGithubRepositoryKey, parseGithubResourceUrl, readGithubResourceIntent } from '../triage/locator.js';
 import type { GithubFeedbackCommentV1 } from '../triage/feedback.js';
 import { GITHUB_WRITE_REFUSAL_COPY_V1 as WRITE_REFUSAL_COPY } from '../triage/mutations/outcome.js';
 import { GITHUB_PRIMARY_WRITE_REASON_COPY_V1 as PRIMARY_WRITE_REASON } from '../triage/pullRequestOperations.js';
@@ -214,6 +221,7 @@ import {
   type GithubFeedbackReviewPeopleV1,
   type GithubFeedbackViewV1,
 } from './detail/feedback.js';
+import { GithubCommentWalk } from './detail/commentWalk.js';
 import {
   projectGithubDetailBody,
   type GithubDetailBodyV1,
@@ -590,6 +598,8 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
   const head = input.observation.snapshot.reviewRevision?.headSha;
   const presentation = input.observation.snapshot.state.presentation;
   const observedStatus = overview.value?.kindId === 'pull-request' ? overview.value.pullRequestStatus : undefined;
+  const statusHead = observedStatus?.branch?.headRevision;
+  const headChanged = head !== undefined && statusHead !== undefined && statusHead !== head;
   const operations = observedStatus?.operations;
   const nativeStatus = React.useMemo<SessionPullRequestNativeStatusV1 | null>(() => {
     if (observedStatus !== undefined && overview.checkedAtMs !== null) {
@@ -618,8 +628,7 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
     : text('plugins.github.ui.primaryWrite.unavailable', PRIMARY_WRITE_REASON.unavailable);
   const unavailableReason = !active ? text('plugins.github.ui.primaryWrite.inactive', 'Open the source detail to make this change.')
     : overview.failure !== null || operations === undefined ? readReason
-      : head !== undefined && observedStatus?.branch?.headRevision !== undefined && observedStatus.branch.headRevision !== head
-        ? text('plugins.github.ui.primaryWrite.headChanged', PRIMARY_WRITE_REASON.headChanged) : undefined;
+      : headChanged ? text('plugins.github.ui.primaryWrite.headChanged', PRIMARY_WRITE_REASON.headChanged) : undefined;
   const execute = React.useCallback(async (operationId: string, variantId?: string, stripAgentCoAuthorTrailers?: boolean,
     preparedMessage?: TriagePreparedMergeMessageV1): Promise<unknown> => {
     if (offeredRequest.signal.aborted || currentOffer.current !== offerScope || unavailableReason !== undefined || !operations) {
@@ -642,20 +651,55 @@ function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
     ...(nativeStatus === null ? {} : { nativeStatus }),
     ...(unavailableReason === undefined ? {} : { unavailableReason }),
     execute, signal: offeredRequest.signal, refresh: overview.refresh, readRequirements: overview.readRequirements, onSettled });
+  const { kindId, collisionScope, entryId } = input.observation.entryRef;
+  const failedChecks = React.useMemo<TriageDetailPrimaryWriteV1['failedChecks']>(() => {
+    const exact = overview.value;
+    if (kindId !== 'pull-request' || presentation !== 'active' || exact?.kindId !== 'pull-request'
+      || exact.state === 'closed' || exact.draft === true || nativeStatus?.kind !== 'current'
+      || statusHead === undefined || exact.headRevision !== statusHead) return undefined;
+    const failed = nativeStatus.value.checks?.rows.filter((row) => row.required === true && row.state === 'failed');
+    if (!failed?.length) return undefined;
+    const number = tryReadGithubPositiveDecimal(entryId);
+    if (number === null) return undefined;
+    const pullRequestNumber = Number(number);
+    if (!Number.isSafeInteger(pullRequestNumber)) return undefined;
+    const route = exact.webUrl === undefined ? null : parseGithubResourceUrl({ kind: 'pullRequest', url: exact.webUrl });
+    const repositoryLabel = route?.number === number ? buildGithubRepositoryKey(route) : null;
+
+    // Overview carries the same row identities in the merge requirements and the detailed check output.
+    const details = exact.checks?.headRevision === statusHead
+      ? new Map(exact.checks.rows.map((row) => [row.key, row])) : undefined;
+    return {
+      repository: collisionScope,
+      ...(repositoryLabel === null ? {} : { repositoryLabel }),
+      pullRequestNumber,
+      head: statusHead,
+      checks: failed.map((row) => {
+        const excerpt = details?.get(row.id)?.logExcerpt;
+        return { id: row.id, name: row.name,
+          ...(row.detailsUrl === undefined ? {} : { link: row.detailsUrl }),
+          ...(excerpt === undefined ? {} : { excerpt }) };
+      }),
+    };
+  }, [kindId, collisionScope, entryId, presentation, overview.value, nativeStatus, statusHead]);
   const value = React.useMemo<TriageDetailPrimaryWriteV1 | null>(() => {
-    if (input.observation.entryRef.kindId !== 'pull-request' || presentation !== 'active') return null;
+    if (kindId !== 'pull-request' || presentation !== 'active') return null;
     // Keep an unknown read explainable, but respect the producer's closed-state absence.
     // While the first read is out Merge keeps its place, quietly: the reason is said only once the read has an answer.
     const reading = overview.failure === null && overview.value === null;
     // A failed read is answered by reading again: the header offers this detail's own refresh beside the reason.
     const retry = overview.failure === null ? {} : { retry: overview.refresh };
-    if (controller.primaryWrite !== null) return reading ? { ...controller.primaryWrite, reading: true }
-      : controller.primaryWrite.disabledReason === null ? controller.primaryWrite : { ...controller.primaryWrite, ...retry };
+    const checkOffer = failedChecks === undefined ? {} : { failedChecks };
+    if (controller.primaryWrite !== null) {
+      if (reading) return { ...controller.primaryWrite, reading: true };
+      if (controller.primaryWrite.disabledReason !== null) return { ...controller.primaryWrite, ...retry, ...checkOffer };
+      return failedChecks === undefined ? controller.primaryWrite : { ...controller.primaryWrite, failedChecks };
+    }
     if (overview.value?.state === 'closed') return null;
     return { title: text('plugins.github.ui.primaryWrite.merge', 'Merge'),
       disabledReason: readReason, pending: false, execute: async () => {}, ...(reading ? { reading: true } : {}),
-      ...(nativeStatus === null ? {} : { nativeStatus }), readRequirements: controller.refresh, ...retry };
-  }, [controller.primaryWrite, controller.refresh, input.observation.entryRef.kindId, presentation, overview.failure, overview.value, overview.refresh, nativeStatus, readReason, text]);
+      ...(nativeStatus === null ? {} : { nativeStatus }), readRequirements: controller.refresh, ...retry, ...checkOffer };
+  }, [controller.primaryWrite, controller.refresh, kindId, presentation, overview.failure, overview.value, overview.refresh, nativeStatus, readReason, text, failedChecks]);
   return React.useMemo(() => ({ value, nativeStatus, refresh: controller.refresh }), [value, nativeStatus, controller.refresh]);
 }
 
@@ -843,7 +887,7 @@ function ExactWrite({
     return <UnavailableOperationWrite title={title} titleKey={titleKey} reason={capabilityReason} variant={variant} />;
   }
   return (
-    <Stack gap="small">
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
       {primaryWrite === undefined ? <Action.Control action={write.action} controller={write.controllerFor(payload, onApplied)}
         title={title} titleKey={titleKey} variant={variant} disabled={payload === null || write.pending} />
         : <Action.Control action={primaryWrite.actionRef!} controller={primaryWrite.controllerFor!()}
@@ -943,7 +987,7 @@ function PullRequestReviewerWrites({
         value={teamValue}
         onChange={setTeamValue}
       />
-      <Row gap="small">
+      <Row gap="small" wrap>
         <ExactWrite
           localId={GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestAddReviewers}
           payload={add}
@@ -2010,7 +2054,8 @@ function githubOverviewEntries(
 
 function GithubOverviewReadFailure({
   controller,
-}: Readonly<{ controller: GithubOverviewControllerV1 }>): React.ReactElement | null {
+  refresh,
+}: Readonly<{ controller: GithubOverviewControllerV1; refresh: () => Promise<void> }>): React.ReactElement | null {
   const text = usePluginTranslation();
   if (controller.failure === null) return null;
   return controller.value === null
@@ -2025,17 +2070,13 @@ function GithubOverviewReadFailure({
       />
     )
     : (
-      <Stack gap="small"><Banner
-        tone="warning"
-        title={text(
-          'plugins.github.ui.overview.retained',
-          'Showing the last overview read',
-        )}
-        description={describeGithubReadFailure(
-          controller.failure,
-          text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text,
-        )}
-      /><GithubReadFailureDetails failures={[controller.failure]} /></Stack>
+      <GithubReadFailure
+        layout="line"
+        title="Showing the last overview read"
+        titleKey="plugins.github.ui.overview.retained"
+        failures={[controller.failure]}
+        onRetry={refresh}
+      />
     );
 }
 
@@ -2091,15 +2132,15 @@ function OverviewPanel({
     <ScrollArea>
       <Stack gap="large">
         {kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' ? exact.draft : undefined} /> : null}
-        <RefreshRow
+        {overview.failure !== null && exact !== null ? null : <RefreshRow
           onRefresh={primaryController.refresh}
           pending={overview.refreshing}
           accessibilityLabel={text(
             'plugins.github.ui.overview.reread',
             'Re-read this overview from GitHub',
           )}
-        />
-        <GithubOverviewReadFailure controller={overview} />
+        />}
+        <GithubOverviewReadFailure controller={overview} refresh={primaryController.refresh} />
         {capabilities.kind === 'unavailable' ? <GithubReadFailureDetails failures={[capabilities.failure]} /> : null}
         <Text
           variant="heading"
@@ -2248,6 +2289,7 @@ type GithubActivityStreamV1 = Readonly<{
   settling: boolean;
   /** The read answered with nothing usable at all: a cold failure. */
   unavailable: Readonly<{ title: string; titleKey: string; failure: GithubReadFailureV1 | null }> | null;
+  failureLayout?: 'line';
   failedReads: readonly Readonly<{ failure: GithubReadFailureV1 | null; refresh: () => unknown }>[];
   header: React.ReactNode;
   /** The stream's own summary (who reviewed), as Activity's first entry rather than pinned above it. */
@@ -2272,13 +2314,25 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
   const controller = useGithubTimeline();
   const { state } = controller;
   const incomplete = incompleteDescription(text, state.incomplete, null);
+  const retryingCold = state.kind === 'loading' && state.refreshing;
   return {
-    settling: state.kind === 'idle' || state.kind === 'loading',
+    settling: state.kind === 'idle' || (state.kind === 'loading' && !retryingCold),
     unavailable: state.kind === 'unavailable'
       ? { title: 'The timeline is unavailable', titleKey: 'plugins.github.ui.timelineUnavailable', failure: state.failure }
       : null,
+    failureLayout: 'line',
     failedReads: [{ failure: state.failure, refresh: controller.refresh }],
-    header: <PageFailureBanner state={state} />,
+    header: retryingCold
+      ? <LoadingState layout="line" title="Reading this timeline from GitHub" titleKey="plugins.github.ui.readingTimeline" />
+      : state.kind !== 'ready' || state.failure === null ? null : (
+        <GithubReadFailure
+          layout="line"
+          title="Showing what was read so far"
+          titleKey="plugins.triage.readPartial"
+          failures={[state.failure]}
+          refresh={controller.refresh}
+        />
+      ),
     // Only the conversation read supplies comment bodies.
     events: state.rows.filter(row => row.kind !== 'commented').map((row) => {
       const headline = timelineHeadline(text, row);
@@ -2321,7 +2375,7 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
     ),
     refresh: controller.refresh,
     pending: state.pending,
-    empty: (
+    empty: retryingCold ? null : (
       <EmptyState
         title="No recorded events"
         titleKey="plugins.github.ui.noEvents"
@@ -2337,9 +2391,9 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
  * request's feedback, and Triage's Activity panel that merges them — rendered
  * through the one shared Activity owner.
  *
- * It is a loading state while any initial read is still settling, and a failure
- * only when every read failed; otherwise it shows what answered, beside a banner
- * naming each read that did not.
+ * The timeline holds the initial layout until its first answer. Once it
+ * settles, the rail stays mounted so another read cannot displace its rows,
+ * Session cards or composer.
  */
 function GithubActivityView({
   streams,
@@ -2364,35 +2418,36 @@ function GithubActivityView({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const readFailed = text('plugins.github.ui.readFailed', 'GitHub could not complete this read.');
-  if (streams.some((stream) => stream.settling)) {
+  const timeline = streams.find(stream => stream.failureLayout === 'line');
+  if (timeline?.settling ?? streams.some(stream => stream.settling)) {
     return <LoadingState title={loadingTitle} titleKey={loadingTitleKey} />;
   }
-  const cold = streams.every((stream) => stream.unavailable !== null) ? streams[0]?.unavailable ?? null : null;
-  if (cold !== null) {
-    return (
-      <GithubReadFailure
-        title={cold.title}
-        titleKey={cold.titleKey}
-        failures={streams.flatMap(stream => stream.failedReads.map(read => read.failure))}
-        refresh={() => { for (const read of streams.flatMap(stream => stream.failedReads)) {
-          if (isRetryableGithubReadFailure(read.failure)) read.refresh();
-        } }}
-      />
-    );
-  }
+  const cold = streams.every(stream => stream.unavailable !== null) ? (timeline ?? streams[0])?.unavailable : null;
+  const coldNotice = cold == null ? null : (
+    <GithubReadFailure
+      title={cold.title}
+      titleKey={cold.titleKey}
+      layout={timeline?.failureLayout}
+      failures={streams.flatMap(stream => stream.failedReads.map(read => read.failure))}
+      refresh={() => { for (const read of streams.flatMap(stream => stream.failedReads)) {
+        if (isRetryableGithubReadFailure(read.failure)) read.refresh();
+      } }}
+    />
+  );
+  if (coldNotice !== null && timeline === undefined) return coldNotice;
 
-  const answered = streams.filter((stream) => !stream.settling && stream.unavailable === null);
-  const reviewHrefs = new Set(answered
+  const available = streams.filter(stream => stream.unavailable === null);
+  const reviewHrefs = new Set(available
     .filter((stream) => stream.mirrorsReviews === undefined)
     .flatMap((stream) => stream.events)
     .filter((event) => event.kind === 'review')
     .flatMap((event) => (event.href === undefined || event.href === null ? [] : [event.href])));
-  const events = answered.flatMap((stream) => (stream.mirrorsReviews === undefined
+  const events = available.flatMap((stream) => (stream.mirrorsReviews === undefined
     ? stream.events
     : stream.events.filter((event) => !(event.kind === 'review'
       && event.href !== undefined && event.href !== null && reviewHrefs.has(event.href)))));
 
-  const lead = answered.find((stream) => stream.lead !== undefined)?.lead;
+  const lead = available.find((stream) => stream.lead !== undefined)?.lead;
 
   return (
     <TriageActivityTimeline
@@ -2404,11 +2459,15 @@ function GithubActivityView({
       accessibilityLabelKey={accessibilityLabelKey}
       header={(
         <Stack gap="medium">
-          {streams.map((stream, index) => (
+          {coldNotice ?? streams.map((stream, index) => (
             <React.Fragment key={index}>
               {stream.unavailable === null
                 ? stream.header
-                : (
+                : stream.failureLayout === 'line' ? (
+                  <GithubReadFailure layout={stream.failureLayout}
+                    title={stream.unavailable.title} titleKey={stream.unavailable.titleKey}
+                    failures={[stream.unavailable.failure]} refresh={stream.refresh} />
+                ) : (
                   <Stack gap="small"><Banner
                     tone="warning"
                     title={stream.unavailable.title}
@@ -2420,8 +2479,9 @@ function GithubActivityView({
           ))}
         </Stack>
       )}
-      empty={answered.length === streams.length ? answered[0]?.empty ?? null : null}
-      continuations={answered.flatMap((stream) => stream.continuations)}
+      empty={available.length === streams.length && !available.some(stream => stream.settling)
+        ? available[0]?.empty ?? null : null}
+      continuations={available.flatMap((stream) => stream.continuations)}
       refresh={{
         label: refreshLabel,
         labelKey: refreshLabelKey,
@@ -2431,7 +2491,7 @@ function GithubActivityView({
       footer={(
         <Stack gap="small">
           {streams.map((stream, index) => <React.Fragment key={index}>{stream.composer ?? null}</React.Fragment>)}
-          {answered.map((stream, index) => <React.Fragment key={index}>{stream.summary}</React.Fragment>)}
+          {available.map((stream, index) => <React.Fragment key={index}>{stream.summary}</React.Fragment>)}
         </Stack>
       )}
     />
@@ -3076,6 +3136,57 @@ const GITHUB_COMMENT_CREATE_ACTION = Object.freeze({
   localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate,
 });
 
+const GITHUB_ISSUE_COMMENT_READ = {
+  pluginId: GITHUB_PLUGIN_ID,
+  localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback,
+};
+
+function GithubIssueCommentOffer({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): null {
+  const request = useTriageDetailRequest(input);
+  const routingToken = useGithubRoutingToken(input);
+  const { execute: post } = useExecutePluginAction(GITHUB_COMMENT_CREATE_ACTION);
+  const { execute: read } = useExecutePluginAction(GITHUB_ISSUE_COMMENT_READ);
+  const { state: { rows: knownComments } } = useGithubFeedbackComments(false);
+  const offer = React.useMemo<TriageIssueCommentOfferV1>(() => ({
+    sourceName: 'GitHub',
+    prepare(body) {
+      const prepared = buildGithubCommentCreateInputV1(input, body);
+      if (prepared === null) return null;
+      // The first lookup also sees older pages the person hasn't opened. Later
+      // reads may settle this press only with a comment beyond that baseline.
+      const beforePost = new Set(knownComments.map(({ id }) => id));
+      let attemptedPost = false;
+      return {
+        async post(signal) {
+          attemptedPost = true;
+          const result = await post(prepared, { signal });
+          return projectTriageSourceWriteSettlementV1(result, readGithubCommentCreateSettlementV1);
+        },
+        find: signal => routingToken === null ? Promise.resolve('unknown')
+          : findTriageIssueCommentV1(async cursor => {
+            const execution = await read({ v: 1, ...request, routingToken, connection: 'comments',
+              ...(cursor === undefined ? {} : { cursor }) }, { signal });
+            const parsed = execution.status === 'success' ? GithubFeedbackResultV1Schema.safeParse(execution.result) : null;
+            if (!parsed?.success || parsed.data.kind !== 'comments') return null;
+            const page = parsed.data;
+            if (!attemptedPost) {
+              for (const { id } of page.rows) beforePost.add(id);
+            }
+            const later = page.rows.filter(row => !beforePost.has(row.id));
+            return {
+              match: later.some(row => row.truncated !== true && row.body === prepared.body && row.byViewer === true),
+              incomplete: page.omittedRowCount > 0 || page.projectionTruncated || page.incomplete !== undefined
+                || later.some(row => row.truncated === true || (row.body === prepared.body && row.byViewer === undefined)),
+              cursor: page.previousCursor,
+            };
+          }, signal),
+      };
+    },
+  }), [input, knownComments, post, read, request, routingToken]);
+  useTriageIssueCommentOffer(offer);
+  return null;
+}
+
 /** GitHub's comment-create result in the shared write vocabulary; the posted comment rides on `applied`. */
 function readGithubCommentCreateSettlementV1(value: unknown): TriageSourceWriteSettlementV1 {
   const parsed = GithubCommentCreateResultV1Schema.safeParse(value);
@@ -3222,15 +3333,17 @@ function GithubReviewLifecycleActions({ context, reviewId, state, item }: Readon
   if (normalized !== 'PENDING') return null;
   const payload = buildGithubPendingReviewDeleteInputV1(context.input, reviewId);
   return (
-    <Row gap="small">
-      <Button title="Submit" titleKey="plugins.github.ui.review.submit" variant="plain"
-        accessibilityLabel={text('plugins.github.ui.review.submitItem', 'Submit {item}', { item })}
-        onPress={() => context.edits.openReview(reviewId, 'submit')} />
-      <Action.Control action={remove.action} controller={remove.controllerFor(payload)}
-        title="Delete draft review" titleKey="plugins.github.ui.review.deleteDraft" variant="plain"
-        disabled={payload === null || remove.pending} />
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
+      <Row gap="small" wrap>
+        <Button title="Submit" titleKey="plugins.github.ui.review.submit" variant="plain"
+          accessibilityLabel={text('plugins.github.ui.review.submitItem', 'Submit {item}', { item })}
+          onPress={() => context.edits.openReview(reviewId, 'submit')} />
+        <Action.Control action={remove.action} controller={remove.controllerFor(payload)}
+          title="Delete draft review" titleKey="plugins.github.ui.review.deleteDraft" variant="plain"
+          disabled={payload === null || remove.pending} />
+      </Row>
       {remove.outcome === null || remove.outcome.kind === 'applied' ? null : <WriteOutcome outcome={remove.outcome} />}
-    </Row>
+    </Stack>
   );
 }
 
@@ -3297,12 +3410,12 @@ function GithubRemarkDeleteButton({ context, target }: Readonly<{
   const write = useGithubWrite(GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, parseCommentDeleteResult, context.onObserved);
   const payload = buildGithubCommentDeleteInputV1(context.input, target);
   return (
-    <Row gap="small">
+    <Stack gap="small" style={GITHUB_WRITE_IN_ROW_STYLE}>
       <Action.Control action={write.action} controller={write.controllerFor(payload, () => context.edits.deleted(target.id))}
         title="Delete comment" titleKey="plugins.github.mutations.commentDelete.label" variant="plain"
         disabled={payload === null || write.pending} />
       {write.outcome === null || write.outcome.kind === 'applied' ? null : <WriteOutcome outcome={write.outcome} />}
-    </Row>
+    </Stack>
   );
 }
 
@@ -3386,7 +3499,7 @@ function ThreadReplyRow({
   const editing = edit !== undefined && edit.edits.editingId === reply.id;
   return (
     <Stack gap="small">
-      <Row gap="small">
+      <Row gap="small" wrap>
         <Text variant="micro">{author}</Text>
         {reply.createdAtMs === null
           ? null
@@ -3593,6 +3706,8 @@ type GithubFeedbackWriteContextV1 = Readonly<{
   onObserved: GithubObservedEntryHandlerV1;
   publicationProposals: ReviewCommentProposalReadV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
+  /** What the comment walk needs from the page around this tab. */
+  walk?: Readonly<{ keep: object; onOpenFile?: (path: string) => void }>;
 }>;
 
 /** The write context plus the stream's one remark-edit owner, which thread replies share. */
@@ -4013,6 +4128,19 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
     lead: githubReviewPeopleLead(text, view.people, locale, nowMs),
     header: (
       <Stack gap="medium">
+        <GithubCommentWalk
+          input={input}
+          threads={view.findings}
+          head={input.observation.snapshot.reviewRevision?.headSha
+            ?? (checks.state.kind === 'ready' ? checks.state.value.headRevision : undefined)}
+          locale={locale}
+          nowMs={nowMs}
+          replyUnavailableReason={githubOperationCapabilityReason(text, context.capabilities, 'commentCreate')}
+          action={GITHUB_COMMENT_CREATE_ACTION}
+          readResult={readGithubCommentCreateSettlementV1}
+          onReplied={threads.refresh}
+          {...context.walk}
+        />
         {reviews.state.kind === 'ready'
           && !reviews.state.canLoadMore && reviews.state.incomplete === null && reviews.state.omittedRowCount === 0
           && !reviews.state.rows.some(review => review.state.trim().toUpperCase() === 'PENDING')
@@ -4434,6 +4562,7 @@ function GithubStoryOverview({
   const text = usePluginTranslation();
   const exact = overview.value;
   const branchRulesFailure = exact?.kindId === 'pull-request' ? exact.pullRequestStatus?.merge?.branchRules?.failure : undefined;
+  const retained = overview.failure !== null && exact !== null;
   const readFailure = overview.failure ?? branchRulesFailure;
   // The observation's own summary is the ask until the reader re-reads the
   // current description; neither is invented when both are absent.
@@ -4451,15 +4580,13 @@ function GithubStoryOverview({
         checks={kindId === 'pull-request' ? <><GithubChecksStep /><GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'}
           pullRequestId={exact === null && overview.failure === null ? undefined : readOverviewPullRequestId(exact)} /></> : null}
         trailing={byline.length === 0 ? undefined : <Text variant="micro" tone="secondary" value={byline.join(' · ')} />}
-        notice={readFailure === undefined ? undefined : (
+        notice={retained ? <GithubOverviewReadFailure controller={overview} refresh={refresh} /> : readFailure === undefined ? undefined : (
           <Stack gap="small">
             <Status
               tone="warning"
               label={overview.failure === null
                 ? text('plugins.github.ui.overview.branchRulesUnavailable', 'Base branch rules are unavailable.')
-                : exact === null
-                ? text('plugins.github.ui.overview.unavailable', 'The current overview is unavailable')
-                : text('plugins.github.ui.overview.retained', 'Showing the last overview read')}
+                : text('plugins.github.ui.overview.unavailable', 'The current overview is unavailable')}
               value={describeGithubReadFailure(readFailure, text('plugins.github.ui.readFailed', 'GitHub could not complete this read.'), text)}
               action={overview.failure === null ? undefined : (
                 <RefreshRow
@@ -4500,11 +4627,14 @@ function GithubDetailBody({
   const nowMs = Date.now();
   // Which file Files opens: one fact for the detail, set by the reader from Overview or by an agent in Files.
   const [focusPath, setFocusPath] = React.useState<string | null>(null);
+  // The choices in the comment walk last as long as this page, whichever tab is shown.
+  const [keptChoices] = React.useState(() => ({}));
   const openFiles = useTriageDetailPanelOpener('files');
   const openFile = React.useCallback((path: string) => {
     setFocusPath(path);
     openFiles?.();
   }, [openFiles]);
+  const commentWalk = React.useMemo(() => ({ keep: keptChoices, ...(openFiles === undefined ? {} : { onOpenFile: openFile }) }), [keptChoices, openFile, openFiles]);
   const completePostMutation = useTriagePostMutationCompletion();
   const launchedMerged = isGithubMergedState(launched.observation.snapshot.state);
   const [mergeSignature, setMergeSignature] = React.useState<GithubMergeSignatureStateV1>(() => (
@@ -4649,6 +4779,7 @@ function GithubDetailBody({
         onObserved={onObserved}
         publicationProposals={publicationProposals}
         capabilities={capabilities}
+        walk={commentWalk}
       />
     ),
     comments: <CommentsPanel input={input} locale={locale} nowMs={nowMs} onObserved={onObserved} capabilities={capabilities} />,
@@ -4667,6 +4798,7 @@ function GithubDetailBody({
   if (input.panel !== undefined) {
     return withChecks(
       <Screen safeArea>
+        {kindId === 'issue' && input.panel === 'overview' ? <GithubIssueCommentOffer input={input} /> : null}
         <TriageDetailPanel
           scrollOwner={input.panelScrollOwner}
           panel={input.panel}
@@ -4690,6 +4822,7 @@ function GithubDetailBody({
                   onObserved={onObserved}
                   publicationProposals={publicationProposals}
                   capabilities={capabilities}
+                  walk={commentWalk}
                 />
               )
               : <IssueActivityPanel input={input} locale={locale} nowMs={nowMs} onObserved={onObserved} capabilities={capabilities} />,

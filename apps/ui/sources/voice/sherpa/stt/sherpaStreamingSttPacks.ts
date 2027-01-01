@@ -71,12 +71,13 @@ export function getSherpaStreamingSttPackOptions(env: Record<string, string | un
 export function getConversationSttPackOptions(
   execution: 'device' | 'daemon',
   env: Record<string, string | undefined> = process.env,
+  recordedHandsFree = false,
 ): SherpaStreamingSttPackOption[] {
   const live = getSherpaStreamingSttPackOptions(env);
   if (execution === 'device') return live;
   return [...live, ...getBuiltInOptions(false)
     .filter(option => isWholeUtteranceSttPack(option.id) && !live.some(candidate => candidate.id === option.id))
-    .map(option => ({ ...option, subtitle: t('settingsVoice.local.models.withoutHandsFree') }))];
+    .map(option => recordedHandsFree ? option : { ...option, subtitle: t('settingsVoice.local.models.withoutHandsFree') })];
 }
 
 export function getSherpaSttPackOptions(

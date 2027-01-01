@@ -2,10 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
@@ -15,10 +15,10 @@ import {
   type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
-import { DiscussionDetailsView } from './DiscussionDetailsView';
+import { DiscussionDetailsView, threadReadFailureCard } from './DiscussionDetailsView';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
-import { discussionFailureLabel } from './discussionFailureLabel';
 import { useDiscussionDraftSessionMentionLabel } from './useDiscussionDraft';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import {
   useItemCommentAudience,
@@ -32,6 +32,7 @@ export type ItemDiscussionThreadProps = Readonly<{
   audience?: 'thread' | 'internal';
   sourceName?: string;
   externalComment?: AnchoredDiscussionThreadProps['externalComment'];
+  itemActivity?: AnchoredDiscussionThreadProps['itemActivity'];
   readOnly?: boolean;
   onPosted?: () => void;
   testID?: string;
@@ -62,16 +63,20 @@ export function ItemDiscussionThread(
   const binding =
     [...useServerCredentialAccountScopeBindings(serverIds).values()][0] ?? null;
   const availability = useSessionCollaborationAvailabilityState(props.serverId);
-  if (availability === 'loading') return null;
-  if (props.externalComment && (!binding || availability !== 'available')) return <>{props.externalComment.fallback}</>;
-  if (!binding) return null;
+  const activityFallback = props.itemActivity?.fallback;
+  if (availability === 'loading') return activityFallback == null ? null : <>{activityFallback}</>;
+  if (props.externalComment && (!binding || availability !== 'available')) return <>{activityFallback}{props.externalComment.fallback}</>;
+  if (!binding) return activityFallback == null ? null : <>{activityFallback}</>;
   if (availability !== 'available') {
     return (
-      <SurfaceStateCard
-        size="line"
-        kind="unavailable"
-        title={t('session.collaboration.discussion.unavailable')}
-      />
+      <>
+        {activityFallback}
+        <SurfaceStateCard
+          size="line"
+          kind="unavailable"
+          title={t('session.collaboration.discussion.unavailable')}
+        />
+      </>
     );
   }
   return (
@@ -93,6 +98,8 @@ function ItemDiscussionThreadContent(
   const draftId = itemDiscussionDraftAddress(anchor).draftId;
   const creating = useIsCreatingItemDiscussion(repository, draftId);
   const thread = list?.items[0];
+  // The item's address can lead to one comment (an Inbox row does).
+  const { commentId } = useLocalSearchParams<{ commentId?: string }>();
   const lookup: ItemThreadLookup = creating ? { kind: 'none' } : thread ? { kind: 'found', discussionId: thread.id, summary: thread }
     : list?.errorCode ? { kind: 'failed', errorCode: list.errorCode }
     : list?.status === 'ready' ? { kind: 'none' } : { kind: 'resolving' };
@@ -120,7 +127,9 @@ function ItemDiscussionThreadContent(
   const testID = props.testID ?? 'item-discussion-thread';
   // An item's comments are part of its page: the composer is the page's flat card, flush with the Activity edge,
   // and its empty line says what a comment here can do.
-  const placeholder = t('session.collaboration.discussion.controls.itemCommentPlaceholder');
+  const phone = useDeviceType() === 'phone';
+  const placeholder = phone ? t('session.collaboration.discussion.controls.itemCommentPlaceholderShort')
+    : t('session.collaboration.discussion.controls.itemCommentPlaceholder');
   const sourceName = props.sourceName?.trim() || undefined;
   const choose = React.useCallback((next: ItemCommentAudience) => writeItemCommentAudience(audienceKey, next), [audienceKey]);
   const audienceChoice = React.useMemo(() => externalComment === undefined ? undefined : {
@@ -153,19 +162,24 @@ function ItemDiscussionThreadContent(
   );
   return (
     <View testID={testID} style={styles.root}>
+      {lookup.kind === 'found' ? null : props.itemActivity?.fallback}
       {lookup.kind === 'resolving' ? null : lookup.kind === 'failed' ? externalComment ? externalComment.fallback : (
         <SurfaceStateCard
+          testID={`${testID}.failed`}
           size="line"
-          kind="warning"
-          title={discussionFailureLabel(lookup.errorCode)}
+          {...threadReadFailureCard({ status: list?.status ?? 'error', errorCode: lookup.errorCode },
+            { label: t('session.collaboration.discussion.retry'), onPress: refresh })}
         />
       ) : lookup.kind === 'found' ? (
-        <View testID={`${testID}.timeline`} style={styles.timeline}>
+        <View key={lookup.discussionId} testID={`${testID}.timeline`} style={styles.timeline}>
           <DiscussionDetailsView
+            itemThread
+            itemActivity={props.itemActivity}
             target={{
               kind: 'discussion',
               address: { serverId: binding.scope.serverId },
               discussionId: lookup.discussionId,
+              ...(commentId ? { messageId: commentId } : {}),
             }}
             initialSummary={lookup.summary}
             {...(onPosted === undefined ? {} : { onMessagePosted: onPosted })}
@@ -255,11 +269,7 @@ function ItemCommentNote(
 
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s8, alignSelf: 'stretch' },
-  // A thread is a long reading block inside the page: it shows this much and scrolls within.
-  timeline: {
-    height: HAPPIER_PAGE_METRICS.readingClipHeightPx,
-    alignSelf: 'stretch',
-  },
+  timeline: { alignSelf: 'stretch' },
   secondary: { color: theme.colors.text.secondary },
   // Under the card, a breath below its edge, on its text's inset.
   note: { color: theme.colors.text.tertiary, paddingTop: theme.space.s6, paddingHorizontal: theme.space.s4 },

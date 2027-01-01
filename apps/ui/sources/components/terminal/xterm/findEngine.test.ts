@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { createXtermFindEngine } from './findEngine';
 import { createWebViewFindEngine, type XtermFindRequest } from './webview/findBridge';
 import { buildXtermWebViewHtml } from './webview/xtermWebViewHtml';
-vi.mock('./webview/xtermWebViewAssets.generated', () => ({ XTERM_WEBVIEW_BUNDLE_JS: '', XTERM_WEBVIEW_CSS: '' }));
+vi.mock('./webview/xtermWebViewAssets.generated', () => ({ XTERM_WEBVIEW_CSS: '' }));
 
 const disposals: Array<() => void> = [];
 // jsdom has no canvas or media-query platform; matching, buffers and selection stay real.

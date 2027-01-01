@@ -150,7 +150,7 @@ it.each(custodyCases.flatMap(testCase => (['attached', 'detached'] as const).map
             instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
         runtimeOptions: { scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
             getAccountSettings: () => ({ actionsSettingsV1: { v: 1, actions: {},
-                approvalWaivedSurfaces: { 'execution.run.start': ['plugin'] } } }), allowEnvironmentOverride: false,
+                approvalWaivedSurfaces: { 'execution.run.start': ['plugin'] } } }),
         }) }, resolveCurrentMachineId: () => machineId,
         machineActionDirectTargetTransport: { machineId, invoke: async (method, _request, options) => {
             if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();

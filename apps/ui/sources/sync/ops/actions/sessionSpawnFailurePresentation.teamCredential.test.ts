@@ -42,7 +42,7 @@ describe('a refused Team credential binding, said once for New Session and Fork'
     expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
       failureCause: projectActionFailureCauseV1(new PluginError({ code: teamCredentialRefusalCodeV1('preparing'), message: 'Unavailable' }),
         'external_action.session_birth.publish') }))
-      .toBe([t('session.startFailure.teamCredentialSessionCreated'), t('session.startFailure.teamCredentialTryAgain')].join(' '));
+      .toBe([t('session.startFailure.teamCredentialSessionCreated'), t('session.startFailure.teamCredentialBinding.sharedSignInWaiting')].join(' '));
   });
 
   it('says the same when the Machine\'s launch finds the Team credential refused, and leaves other Team codes alone', async () => {
@@ -58,6 +58,33 @@ describe('a refused Team credential binding, said once for New Session and Fork'
       expect(launch(teamCredentialRefusalCodeV1(reason))).toContain(t(`session.startFailure.teamCredentialBinding.${reason}`));
     }
     expect(launch('team_credential_provider_binding_unavailable')).toContain(t('session.startFailure.cause.teamModelUnavailable'));
+  });
+
+  it('tells the recipient what to do when a shared sign-in is pending or access was withdrawn', async () => {
+    await preloadTranslations('en');
+    setPreferredLanguageFromSettings('en');
+    const waiting = 'This shared sign-in is waiting for the computer of the person who shared it. Try again once that computer is online, or choose another account.';
+    for (const reason of ['source_changed', 'preparing', 'recipient_binding_changed']) {
+      const detail = normalizeSpawnSessionErrorDetail({
+        kind: 'launch_error', code: `plugin_connected_account_direct_material_${reason}`, message: 'Unavailable',
+      });
+      expect.soft(resolveSessionSpawnErrorDetailFailureMessage(detail)).toBe(waiting);
+    }
+    expect(resolveSessionSpawnNewResultFailureMessage(refusal('access_removed')))
+      .toBe('You no longer have access to this shared model. Choose another model.');
+
+    const failure = {
+      errorCode: 'resource_unavailable',
+      error: 'resource_unavailable',
+      failureCause: projectActionFailureCauseV1(new PluginError({
+        code: 'plugin_connected_account_direct_material_recipient_binding_changed',
+      }), 'providers.team_credential.readiness'),
+    };
+    expect.soft(resolveSessionSpawnNewActionFailureMessage({ ok: false, ...failure })).toBe(waiting);
+    expect(resolveSessionSpawnNewOperationFailureMessage({ error: failure })).toBe(waiting);
+    expect(resolveSessionSpawnErrorDetailFailureMessage(normalizeSpawnSessionErrorDetail({
+      kind: 'launch_error', code: 're_link_required', message: 'Unavailable',
+    }))).toBe(t('settingsAccount.encryptionMachineKeyUnavailable', { name: t('machine.thisMachineInSentence') }));
   });
 
   it('uses the Session access sign-in recovery for a refused restricted Team attachment', async () => {

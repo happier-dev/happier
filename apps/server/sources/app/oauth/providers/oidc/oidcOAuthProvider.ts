@@ -5,38 +5,35 @@ import type { OidcAuthProviderInstanceConfig } from "@/app/auth/providers/oidc/o
 import {
     createOidcIdentityProfile,
     normalizeOidcIdentityClaims,
+    type NormalizedOidcIdentityClaims,
 } from "@/app/auth/providers/oidc/normalizeOidcIdentityClaims";
-import { discoverOidcConfiguration } from "./oidcDiscovery";
+import { discoverOidcConfiguration, validateBrokerOidcMetadata } from "./oidcDiscovery";
 import { createOidcExternalAccessTokenVerifier } from "./oidcExternalAccessTokenVerifier";
 import type { OutboundIdentityNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 import { evaluateOidcIdentityEligibility } from "@/app/auth/providers/oidc/oidcEligibility";
-import type { OidcTeamIdentityConnection } from "@/app/auth/providers/oidc/oidcIdentityProvider";
+import type { BrokerOidcInstance, OidcTeamIdentityConnection } from "@/app/auth/providers/oidc/oidcIdentityProvider";
+import type { resolveManagedOidcBrokerSignIn } from "@/app/auth/providers/managed/managedOidcBrokerHome";
+import { evaluateOidcBrokerIdentityEligibility, readOidcBrokerIdentity } from "@/app/auth/providers/oidc/oidcBrokerIdentity";
+import { hasPrivateDeploymentBrokerSubmission } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
+import type { OidcEligibilityEvaluation } from "@/app/auth/providers/oidc/oidcEligibility";
 
-export function createOidcOAuthProvider(
-    instance: OidcAuthProviderInstanceConfig,
-    runtimeFingerprint: string,
-    networkPolicy?: OutboundIdentityNetworkPolicy,
-    teamConnection?: OidcTeamIdentityConnection,
-): OAuthFlowProvider {
-    const isConfigured = () => Boolean(instance.clientId && instance.clientSecret && instance.redirectUrl && instance.issuer);
-    const configured = isConfigured();
+type OidcSignInFlowSettings = Pick<OidcAuthProviderInstanceConfig,
+    'issuer' | 'clientId' | 'clientSecret' | 'redirectUrl' | 'storeRefreshToken' | 'claims' | 'fetchUserInfo'>;
 
-    const provider: OAuthFlowProvider = Object.freeze({
-        id: instance.id,
-        accessTokenCustody: "identity_proof_only",
-        resolveStatus: () => ({ enabled: true, configured }),
-        isConfigured: () => configured,
-        resolveRedirectUrl: () => instance.redirectUrl,
-        resolveScope: () => instance.scopes,
-        validateConfiguration: async () => {
-            if (!configured) throw new Error("oauth_not_configured");
-            await discoverOidcConfiguration(instance, runtimeFingerprint, networkPolicy);
-        },
+export function createOidcSignInFlow(
+    instance: OidcSignInFlowSettings,
+    discover: () => Promise<oidcClient.Configuration>,
+): Readonly<{
+    resolveAuthorizeUrl(input: Omit<Parameters<OAuthFlowProvider['resolveAuthorizeUrl']>[0], 'env'>): Promise<string>;
+    exchangeCodeForAccessToken(input: Omit<Parameters<OAuthFlowProvider['exchangeCodeForAccessToken']>[0], 'env'>): Promise<OAuthTokenExchangeResult>;
+    fetchIdentityClaims(input: Pick<OAuthTokenExchangeResult, 'accessToken' | 'idTokenClaims'>): Promise<Readonly<NormalizedOidcIdentityClaims>>;
+}> {
+    return {
         resolveAuthorizeUrl: async ({ state, scope, codeChallenge, codeChallengeMethod, nonce }) => {
             if (!instance.clientId || !instance.clientSecret || !instance.redirectUrl || !instance.issuer) {
                 throw new Error("oauth_not_configured");
             }
-            const cfg = await discoverOidcConfiguration(instance, runtimeFingerprint, networkPolicy);
+            const cfg = await discover();
             const url = oidcClient.buildAuthorizationUrl(cfg, {
                 redirect_uri: instance.redirectUrl,
                 scope,
@@ -61,13 +58,13 @@ export function createOidcOAuthProvider(
             if (!instance.clientId || !instance.clientSecret || !instance.redirectUrl || !instance.issuer) {
                 throw new Error("oauth_not_configured");
             }
-            const cfg = await discoverOidcConfiguration(instance, runtimeFingerprint, networkPolicy);
+            const cfg = await discover();
             const callbackUrl = new URL(instance.redirectUrl);
             callbackUrl.searchParams.set("code", code);
             if (typeof state === "string" && state) {
                 callbackUrl.searchParams.set("state", state);
             }
-            if (typeof iss === "string" && iss) {
+            if (typeof iss === "string") {
                 callbackUrl.searchParams.set("iss", iss);
             }
 
@@ -88,7 +85,7 @@ export function createOidcOAuthProvider(
 
             return { accessToken, idToken, idTokenClaims, refreshToken };
         },
-        fetchProfile: async ({ env: _env, accessToken, idTokenClaims }) => {
+        fetchIdentityClaims: async ({ accessToken, idTokenClaims }) => {
             const idTokenResult = normalizeOidcIdentityClaims({
                 idTokenClaims,
                 claims: instance.claims,
@@ -96,10 +93,10 @@ export function createOidcOAuthProvider(
             if (!idTokenResult.ok) throw new Error(idTokenResult.error);
 
             if (!instance.fetchUserInfo) {
-                return createOidcIdentityProfile(idTokenResult.value, instance.claims);
+                return idTokenResult.value;
             }
 
-            const cfg = await discoverOidcConfiguration(instance, runtimeFingerprint, networkPolicy);
+            const cfg = await discover();
             try {
                 const userInfo = await oidcClient.fetchUserInfo(cfg, accessToken, oidcClient.skipSubjectCheck);
                 const result = normalizeOidcIdentityClaims({
@@ -108,11 +105,98 @@ export function createOidcOAuthProvider(
                     claims: instance.claims,
                 });
                 if (!result.ok) throw new Error(result.error);
-                return createOidcIdentityProfile(result.value, instance.claims);
+                return result.value;
             } catch (err) {
                 throw new Error("profile_fetch_failed", { cause: err });
             }
         },
+    };
+}
+
+function describeOidcIdentity(
+    claims: NormalizedOidcIdentityClaims,
+    eligibility: OidcEligibilityEvaluation,
+): Awaited<ReturnType<NonNullable<OAuthFlowProvider["describeIdentityTest"]>>> {
+    return {
+        subjectPresent: Boolean(claims.subject),
+        loginAvailable: claims.login !== null,
+        emailAvailable: claims.email !== null,
+        emailVerified: claims.emailVerified,
+        groups: claims.groupsIncomplete
+            ? { state: "incomplete" }
+            : claims.groups === null
+                ? { state: "absent" }
+                : { state: "complete", values: claims.groups },
+        eligibility,
+    };
+}
+
+export function createBrokerOidcOAuthProvider(
+    instance: BrokerOidcInstance,
+    broker: NonNullable<ReturnType<typeof resolveManagedOidcBrokerSignIn>>,
+    networkPolicy: OutboundIdentityNetworkPolicy,
+    teamConnection?: OidcTeamIdentityConnection,
+): OAuthFlowProvider {
+    const missingBroker = { ok: false, error: "broker_not_configured", errorCode: "broker_not_configured" } as const;
+    const localOperationUnavailable = async () => { throw new Error("oauth_not_configured"); };
+    return Object.freeze<OAuthFlowProvider>({
+        id: instance.id,
+        accessTokenCustody: "identity_proof_only",
+        brokerSignIn: {
+            returnUrl: broker.returnUrl,
+            start: async (signal) => hasPrivateDeploymentBrokerSubmission()
+                ? await broker.start(signal)
+                : { status: 503, body: missingBroker },
+            read: async (attempt, signal) => {
+                if (!hasPrivateDeploymentBrokerSubmission()) return missingBroker;
+                const { body } = await broker.read(attempt, signal);
+                if (!body.ok) return body;
+                const { identity, membership } = body;
+                return { ok: true, membership, profile: { identity, membership } };
+            },
+        },
+        resolveStatus: () => ({ enabled: true, configured: true }),
+        isConfigured: () => true,
+        resolveRedirectUrl: () => broker.returnUrl,
+        resolveScope: () => instance.scopes,
+        validateConfiguration: async () => await validateBrokerOidcMetadata(instance, networkPolicy),
+        resolveAuthorizeUrl: localOperationUnavailable,
+        exchangeCodeForAccessToken: localOperationUnavailable,
+        fetchProfile: localOperationUnavailable,
+        getLogin: (profile) => readOidcBrokerIdentity(profile).claims.login,
+        getProviderUserId: (profile) => readOidcBrokerIdentity(profile).claims.subject,
+        describeIdentityTest: async ({ profile }) => {
+            const answer = readOidcBrokerIdentity(profile);
+            return describeOidcIdentity(answer.claims, evaluateOidcBrokerIdentityEligibility(answer, teamConnection?.allow));
+        },
+    });
+}
+
+export function createOidcOAuthProvider(
+    instance: OidcAuthProviderInstanceConfig,
+    runtimeFingerprint: string,
+    networkPolicy?: OutboundIdentityNetworkPolicy,
+    teamConnection?: OidcTeamIdentityConnection,
+): OAuthFlowProvider {
+    const isConfigured = () => Boolean(instance.clientId && instance.clientSecret && instance.redirectUrl && instance.issuer);
+    const configured = isConfigured();
+    const discover = () => discoverOidcConfiguration(instance, runtimeFingerprint, networkPolicy);
+    const flow = createOidcSignInFlow(instance, discover);
+
+    const provider: OAuthFlowProvider = Object.freeze({
+        id: instance.id,
+        accessTokenCustody: "identity_proof_only",
+        resolveStatus: () => ({ enabled: true, configured }),
+        isConfigured: () => configured,
+        resolveRedirectUrl: () => instance.redirectUrl,
+        resolveScope: () => instance.scopes,
+        validateConfiguration: async () => {
+            if (!configured) throw new Error("oauth_not_configured");
+            await discover();
+        },
+        resolveAuthorizeUrl: flow.resolveAuthorizeUrl,
+        exchangeCodeForAccessToken: flow.exchangeCodeForAccessToken,
+        fetchProfile: async (tokens) => createOidcIdentityProfile(await flow.fetchIdentityClaims(tokens), instance.claims),
         getLogin: (profile) => {
             const result = normalizeOidcIdentityClaims({ idTokenClaims: profile, claims: instance.claims });
             return result.ok ? result.value.login : null;
@@ -127,25 +211,11 @@ export function createOidcOAuthProvider(
         describeIdentityTest: async ({ profile }) => {
             const normalized = normalizeOidcIdentityClaims({ idTokenClaims: profile, claims: instance.claims });
             if (!normalized.ok) throw new Error(normalized.error);
-            const claims = normalized.value;
-            return {
-                subjectPresent: Boolean(claims.subject),
-                loginAvailable: claims.login !== null,
-                emailAvailable: claims.email !== null,
-                emailVerified: claims.emailVerified,
-                groups: claims.groupsIncomplete
-                    ? { state: "incomplete" }
-                    : claims.groups === null
-                        ? { state: "absent" }
-                        : { state: "complete", values: claims.groups },
-                // The same combined rules the Team's sign-in applies, so a Test can never
-                // report `eligible` for a subject this connection would refuse.
-                eligibility: evaluateOidcIdentityEligibility({
-                    allow: instance.allow,
-                    ...(teamConnection ? { additionalAllow: teamConnection.allow } : {}),
-                    claims,
-                }),
-            };
+            return describeOidcIdentity(normalized.value, evaluateOidcIdentityEligibility({
+                allow: instance.allow,
+                ...(teamConnection ? { additionalAllow: teamConnection.allow } : {}),
+                claims: normalized.value,
+            }));
         },
     });
 

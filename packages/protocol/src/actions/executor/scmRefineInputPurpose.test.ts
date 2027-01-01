@@ -1,16 +1,16 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '../externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
-import { signExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
-import { bindScmRefineSavedSessionV1, verifyScmRefineSavedSessionV1 } from './scmRefineInputPurpose.js';
+import { bindScmRefineSavedSessionV1 } from './scmRefineInputPurpose.js';
 import { readHostRootInputCredentialActionV1 } from './hostRootInputCredentialAction.js';
 import type { ActionExecutorContext } from './types.js';
 
 describe('Refine root input purpose', () => {
   it.each(['scm.diffSummary.refine', 'scm.diffSummary.addOutputs', 'scm.diffSummary.discuss'] as const)(
     'spends only the saved Session and root input identity without changing requester custody (%s)', actionId => {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } };
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root', binding: {
       serverIdentityId: 'home', accountId: 'requester', principalId: 'principal', credentialId: 'pat', grant,

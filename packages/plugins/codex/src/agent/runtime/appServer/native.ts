@@ -1,7 +1,6 @@
 import { readCodexAppServerCliConfigOverrides } from '../../cli/command.js';
 import {
   type AgentExecutionRunConversationRuntimeV1,
-  type AgentExecutionRunConversationSendOptionsV1,
   type AgentExecutionRunConversationEventV1,
   type AgentExecutionRunOpenRequest,
   type AgentExecutionRunRuntimeContextV1,
@@ -38,6 +37,7 @@ import type {
 } from './core.js';
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
 import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/external/models.js';
+import { inferCodexExternalSessionsSourceFromHome } from '../../rollout/discovery/homeEntries.js';
 import { fetchCodexRateLimitResetCredits } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
 import { resolveCodexAppServerApprovalReviewer } from './permissionProfile.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
@@ -80,12 +80,14 @@ import {
 } from './sharedServer.js';
 import { buildCodexExecutionRunBaseEnv } from '../../executionRuns/environment.js';
 import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanitizeSessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
-import { buildCodexAppServerConfigOverrides } from './config/overrides.js';
+import { buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig } from './config/overrides.js';
+import { CODEX_LEGACY_HELPER_CONFINEMENT_REMEDY, isCodexNativeHelperConfigRefusal } from './threadOpen.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
 import { readCodexReasoningSummaries } from '../../../agentSettings/reasoningSummaries.js';
 import { createCodexCloudSession, requireCodexCloudGitHubOrigin } from './cloudExec.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
+import { readCodexConnectedAccountPurposes } from '../connectedAccountKeys.js';
 
 type CodexSharedAppServer = NonNullable<Awaited<ReturnType<typeof createCodexSharedAppServer>>>;
 
@@ -244,6 +246,7 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
             : {}),
         }),
     ...(auth ? { refreshRuntimeAuth: createNativeRuntimeAuthRefresh({ auth, signal: context.signal }) } : {}),
+    ...(params.sharedAppServer ? { waitForOwnedAppServerExit: params.sharedAppServer.waitForProcessExit } : {}),
     dispose: async () => { await params.sharedAppServer?.dispose(); },
   };
   if ('executionRun' in context) {
@@ -358,17 +361,25 @@ function readBoundedRuntimeAuthDiagnosticDetails(
   return { runtimeAuthClassification: toJsonValue(classification) };
 }
 
-function createSanitizedNativeStartupError(error: unknown, phase: 'client_start' | 'thread_open'): Error {
+function createSanitizedNativeStartupError(
+  error: unknown,
+  phase: 'client_start' | 'thread_open',
+  openingPlan = false,
+): Error {
   const startupCause = readCodexAppServerPrimaryFailure(error);
   const failure = createCodexAppServerTurnFailure({ value: startupCause, phase });
   const toolRestrictionCode = readCodexAppServerToolRestrictionFailureCode(failure);
   if (toolRestrictionCode) {
     // These are closed eligibility reasons authored by this adapter. Do not
     // carry native messages, config, process output or arbitrary error details.
+    const legacyHelperConfigRefused = startupCause instanceof Error && isCodexNativeHelperConfigRefusal(startupCause.cause);
+    const backgroundServerRemedy = openingPlan
+      ? "This conversation runs in Codex's own background server, where Happier can't limit the agents Codex starts. To use Plan, start a new Session in Plan. To continue here, choose Default."
+      : "This conversation runs in Codex's own background server, where Happier can't limit what Codex uses. Start a new Session instead.";
     const message = toolRestrictionCode === 'codex_tool_restriction_unsupported_runtime'
-      ? CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY
+      ? (legacyHelperConfigRefused ? CODEX_LEGACY_HELPER_CONFINEMENT_REMEDY : CODEX_TOOL_RESTRICTION_RUNTIME_REMEDY)
       : toolRestrictionCode === 'codex_tool_restriction_unsupported_transport'
-      ? 'This Codex transport cannot enforce the requested native tool policy. Open a new Session.'
+      ? backgroundServerRemedy
       : 'Codex cannot enforce the requested native tool policy for this configuration.';
     const sanitized = new PluginError({ code: toolRestrictionCode, message: `${toolRestrictionCode}: ${message}`,
       details: { v: 1, agentId: 'codex', source: readCodexAppServerRuntimeIssueSource(failure),
@@ -412,8 +423,8 @@ function createSanitizedNativeStartupError(error: unknown, phase: 'client_start'
 }
 
 function logCodexNativeStartupFailure(error: unknown, logger: LoggerService,
-  stage: 'configuration' | 'skills' | 'native_session' | 'client_start'): Error {
-  const sanitized = createSanitizedNativeStartupError(error, stage === 'native_session' ? 'thread_open' : 'client_start');
+  stage: 'configuration' | 'skills' | 'native_session' | 'client_start', openingPlan = false): Error {
+  const sanitized = createSanitizedNativeStartupError(error, stage === 'native_session' ? 'thread_open' : 'client_start', openingPlan);
   const causeCode = (sanitized as Error & { code?: string }).code;
   const fields = { stage, ...buildCodexAppServerSafeErrorIdentity(error),
     ...(causeCode ? { causeCode } : {}),
@@ -460,9 +471,10 @@ function readCommittedMessage(
 function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventInput | null {
   switch (event.kind) {
     case 'context-compaction':
+    case 'runtime-activity-snapshot':
       {
-        const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...compaction } = event;
-        return compaction;
+        const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...observation } = event;
+        return observation;
       }
     case 'turn-start':
       return {
@@ -479,6 +491,13 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         ...(event.retry ? { retry: event.retry } : {}),
         ...(event.typedInTerminal ? { typedInTerminal: true } : {}),
       };
+    case 'turn-permission-observed':
+      return {
+        kind: event.kind,
+        turnId: event.turnId,
+        runningPermissionMode: event.runningPermissionMode,
+        selectedPermissionMode: event.selectedPermissionMode,
+      };
     case 'turn-agent-id-observed':
       return { kind: 'turn-agent-id-observed', turnId: event.turnId, agentTurnId: event.agentTurnId };
     case 'skill-usage':
@@ -490,6 +509,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         ...(event.lengthStop ? { lengthStop: event.lengthStop } : {}),
+        ...(event.interruptedAnswerMessageIds ? { interruptedAnswerMessageIds: event.interruptedAnswerMessageIds } : {}),
       };
     case 'turn-failed':
       return {
@@ -718,7 +738,8 @@ function createCodexNativeAppServerConversationRuntime(
       pendingProviderIdentity = { event: mapped, emittedAtMs: event.emittedAtMs };
       return;
     }
-    if (bufferedEvents) {
+    // A native child can settle while admission of an unrelated input is pending.
+    if (bufferedEvents && mapped.kind !== 'runtime-activity-snapshot') {
       bufferedEvents.admit({ event: mapped, emittedAtMs: event.emittedAtMs });
       return;
     }
@@ -762,6 +783,18 @@ function createCodexNativeAppServerConversationRuntime(
           diagnostic: diagnostic('codex_runtime_disposed', 'Codex runtime is disposed.'),
         };
       }
+      if (options?.permissionIntent !== undefined) {
+        if (!appServer.updateConfig) {
+          return { status: 'unsupported', retryable: false, diagnostic: diagnostic('execution_run_permission_intent_unsupported',
+            'Codex cannot apply the admitted input permission policy.') };
+        }
+        try {
+          await appServer.updateConfig({ permissionMode: options.permissionIntent });
+        } catch {
+          return { status: 'rejected', retryable: false, diagnostic: diagnostic('execution_run_permission_intent_rejected',
+            'Codex could not apply the admitted input permission policy.') };
+        }
+      }
       const structuredInput = request.input.structuredInput === undefined
         ? null
         : AgentRuntimeJsonValueSchema.safeParse(request.input.structuredInput);
@@ -787,6 +820,7 @@ function createCodexNativeAppServerConversationRuntime(
       try {
         result = await appServer.send(appServerInput, {
           signal: options?.signal,
+          followsSessionPolicy: options?.followsSessionPolicy,
           turnId: request.delivery.turnId,
           localInputIds: request.inputIds,
           ...(request.delivery.kind === 'newTurn' ? {} : { deliverAs: request.delivery.kind }),
@@ -872,7 +906,7 @@ function createCodexNativeAppServerConversationRuntime(
           : {}),
       };
     },
-    async updateConfiguration(request) {
+    async updateConfiguration(request, options) {
       if (request.mcpToolPolicy !== undefined && !isDeepStrictEqual(request.mcpToolPolicy, initialMcpToolPolicy ?? {})) {
         return { status: 'unsupported', diagnostic: diagnostic('codex_mcp_tool_policy_restart_required',
           'Codex MCP tool filters require an app-server restart.') };
@@ -895,7 +929,9 @@ function createCodexNativeAppServerConversationRuntime(
         if (permissionMode !== null || modelId || request.workspaceWrites !== undefined) {
           await appServer.updateConfig({
             ...(permissionMode !== null ? { permissionMode } : {}),
-            ...(request.workspaceWrites !== undefined ? { workspaceWrites: request.workspaceWrites } : {}),
+            ...(options?.activeSessionPolicyTurnId ? { activeSessionPolicyTurnId: options.activeSessionPolicyTurnId } : {}),
+            // A permission snapshot can explicitly remove the previous workspace limit.
+            ...(permissionMode !== null || request.workspaceWrites !== undefined ? { workspaceWrites: request.workspaceWrites } : {}),
             ...(modelId ? { modelId } : {}),
           });
           if (permissionMode !== null) changed.push('permissionIntent');
@@ -955,10 +991,9 @@ function createCodexNativeAppServerConversationRuntime(
         try {
           await onDispose?.();
         } finally {
-          await appServer.dispose('session_closed').finally(() => {
-            subscription();
-            listeners.clear();
-          });
+          await appServer.dispose('session_closed');
+          subscription();
+          listeners.clear();
         }
       })().catch((error: unknown) => {
         release = null;
@@ -979,21 +1014,7 @@ function createCodexNativeAppServerConversationRuntime(
   }
   return {
     get skillsDelivered() { return appServer.skillsDelivered; },
-    async send(request, options?: AgentExecutionRunConversationSendOptionsV1) {
-      if (options?.permissionIntent !== undefined) {
-        if (!appServer.updateConfig) {
-          return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',
-            'Codex cannot apply the admitted input permission policy.') };
-        }
-        try {
-          await appServer.updateConfig({ permissionMode: options.permissionIntent });
-        } catch {
-          return { status: 'rejected', diagnostic: diagnostic('execution_run_permission_intent_rejected',
-            'Codex could not apply the admitted input permission policy.') };
-        }
-      }
-      return await nativeRuntime.send(request, options);
-    },
+    send: nativeRuntime.send,
     cancel: nativeRuntime.cancel,
     watch(listener) {
       return nativeRuntime.watch((event) => listener(event as NativeExecutionRunConversationEvent));
@@ -1023,6 +1044,7 @@ export async function openCodexNativeAppServerConversation(
     : ('sessionId' in request ? { scope: 'session' as const, request, context } : null);
   if (!admission) throw new Error('Codex conversation request must match the admitted host scope');
   const session = admission.scope === 'session' ? admission : null;
+  const openingPlan = request.configuration?.mode.value === 'plan';
   const runtimeDescriptor = readCanonicalCodexAgentRuntimeDescriptorV1(session?.request.runtimeDescriptorV1);
   const appServerTransport = session?.request.kind === 'resume'
     && runtimeDescriptor?.backendMode === 'appServer'
@@ -1030,7 +1052,11 @@ export async function openCodexNativeAppServerConversation(
     && runtimeDescriptor.appServerTransport === 'daemonProxy'
     ? 'daemonProxy' as const : null;
   if (appServerTransport === 'daemonProxy' && request.configuration?.unlistedTools === 'deny') {
-    throw createSanitizedNativeStartupError(new PluginError({ code: 'codex_tool_restriction_unsupported_transport' }), 'client_start');
+    throw createSanitizedNativeStartupError(
+      new PluginError({ code: 'codex_tool_restriction_unsupported_transport' }),
+      'client_start',
+      openingPlan,
+    );
   }
   const configOverrides = readCodexAppServerCliConfigOverrides(session?.request.nativeArgs ?? []);
   if (configOverrides.length > 0) {
@@ -1047,9 +1073,10 @@ export async function openCodexNativeAppServerConversation(
     ? { ...session, descriptor: runtimeDescriptor, turn: createCloudTurnRuntime(session.request, session.context.signal) }
     : null;
   const processEnv = readLaunchEnvironment(request, context.services.exec);
+  const usesWorkspaceToken = readCodexConnectedAccountPurposes(request).includes(CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE);
   if (cloud) {
     const { request, context, descriptor, turn } = cloud;
-    if (request.providerBinding || request.connectedAccounts?.some(selection => selection.purpose === CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE) || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
+    if (request.providerBinding || usesWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV]) {
       throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
         message: 'Codex Cloud requires the native Cloud login.' });
     }
@@ -1071,8 +1098,7 @@ export async function openCodexNativeAppServerConversation(
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
       message: 'Codex Cloud requires the original thread UUID.' });
   }
-  if (appServerTransport === 'daemonProxy' && (session?.request.connectedAccounts?.some(selection => selection.purpose === CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE)
-    || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV])) {
+  if (appServerTransport === 'daemonProxy' && (usesWorkspaceToken || processEnv[CODEX_NATIVE_UPSTREAM_CONFIG_ENV])) {
     throw new PluginError({ code: 'agent_startup_transport_failed', retryable: false,
       message: 'The already-running Codex server cannot apply the selected Connected Account. Open a new Session for this model source.' });
   }
@@ -1140,11 +1166,12 @@ export async function openCodexNativeAppServerConversation(
             message: 'Update Codex to fork from a historical turn. This requires App Server 0.143.0 or newer.' });
         }
       }
+      const nativeHelperConfig = buildCodexNativeHelperConfig(request.configuration);
       const forkPolicy = await resolveCodexAppServerApprovalReviewer(permissionPolicy, forkClient);
       const forked = await forkCodexNativeAppServerConversation({
         client: forkClient,
         approvalsReviewer: forkPolicy?.approvalsReviewer,
-        config: mcpConfig,
+        config: { ...mcpConfig, ...nativeHelperConfig },
         parentCodexSessionId: forkSource,
         ...(lastTurnId ? { lastTurnId } : {}),
         signal: context.signal,
@@ -1246,12 +1273,12 @@ export async function openCodexNativeAppServerConversation(
           : {}),
       });
     }
-    if (session?.request.kind === 'create' && !request.backgroundTask) {
+    if (session?.request.kind === 'create' && request.backgroundTask !== true) {
       // Persist the zero-turn thread for attachment and later inactive controls.
       await runtime.prepareProviderCliAttach();
     }
   } catch (error) {
-    const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage);
+    const sanitized = logCodexNativeStartupFailure(error, context.services.logger, startupStage, openingPlan);
     // Ends the shared app-server and the private one alike.
     await runtime.dispose().catch(() => undefined);
     throw sanitized;
@@ -1270,16 +1297,24 @@ export async function openCodexNativeAppServerConversation(
   );
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
+  const activeServerDir = session?.context.session.services.activeServerDir;
+  const localSource = appServerTransport !== 'daemonProxy' && activeServerDir
+    ? inferCodexExternalSessionsSourceFromHome({ codexHome: homePath, activeServerDir })
+    : null;
+  // The account can change live while the rollout stays in the opened home.
+  const openedHome = localSource?.home === 'connectedService' ? localSource : {
+    home: runtimeDescriptor?.home,
+    connectedServiceId: runtimeDescriptor?.connectedServiceId,
+    connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
+    connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
+  };
   const runtimeDescriptorV1 = buildCodexAgentRuntimeDescriptorV1({
     backendMode: 'appServer',
     appServerTransport,
     // Opening can move the conversation to a thread of its own.
     providerSessionId: runtime.identity.read().providerSessionId ?? providerSessionId,
-    home: runtimeDescriptor?.home,
+    ...openedHome,
     homePath,
-    connectedServiceId: runtimeDescriptor?.connectedServiceId,
-    connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
-    connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,
   });
   const sessionCapabilities = sessionRuntime.runtimeCapabilities?.sessionCapabilities;
   return {
@@ -1287,13 +1322,7 @@ export async function openCodexNativeAppServerConversation(
     describeExternalTranscriptSource({ providerSessionId }) {
       const rolloutPath = runtime.readNativeTranscriptPath?.(providerSessionId);
       if (!rolloutPath) return undefined;
-      if (runtimeDescriptor?.home === 'connectedService') {
-        return describeOpenedCodexTranscriptSource({ home: 'connectedService', homePath,
-          connectedServiceId: runtimeDescriptor.connectedServiceId,
-          connectedServiceProfileId: runtimeDescriptor.connectedServiceProfileId,
-          connectedServiceGroupId: runtimeDescriptor.connectedServiceGroupId }, rolloutPath);
-      }
-      return describeOpenedCodexTranscriptSource({ home: 'user', homePath }, rolloutPath);
+      return describeOpenedCodexTranscriptSource({ ...openedHome, home: openedHome.home ?? 'user', homePath }, rolloutPath);
     },
     goals: runtime.goals,
     usageLimitRecovery: runtime.usageLimitRecovery,

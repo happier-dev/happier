@@ -1,5 +1,6 @@
 /** @vitest-environment jsdom */
 import * as React from 'react';
+import { act } from 'react';
 import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Action } from '@happier-dev/plugin-ui';
@@ -17,14 +18,18 @@ import {
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { DatabaseEditsApplyInputV1Schema } from '@happier-dev/plugin-sdk/database';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceActionControls } from './pluginSurfaceActionControls';
 import { createMountedPluginUiPresentationHost } from './mountedPluginUiPresentationHost';
-import { MountedPluginActionControls } from './MountedPluginActionControls';
+import { MountedPluginActionControls, PluginInlineActionControl } from './MountedPluginActionControls';
+import { PageHeaderMenuRowsContext } from '@/components/ui/layout/pageHeaderMenuRows';
+import { SelectableRow } from '@/components/ui/lists/SelectableRow';
+import { recordPluginActionControlPlacement, type PluginSurfaceActionControls } from './pluginSurfaceActionControls';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -113,6 +118,70 @@ describe('host Action control placement in a same-realm author tree', () => {
     }
   });
 
+  it.each([
+    ['its result', { ok: true as const, result: { closed: true } }],
+    ['its refusal', { ok: false as const, errorCode: 'permission_denied', error: 'Not allowed' }],
+  ] as const)('sends the press and returns %s when preparing it takes the pressed button off the page', async (_name, outcome) => {
+    const execute = vi.fn(async () => outcome);
+    const lifetime = new AbortController();
+    const controls = createPluginSurfaceActionControls({
+      pluginId: requestSurface.pluginId, surfaceId: requestSurface.surfaceId,
+      hostAction: { execute, context: {} }, signal: lifetime.signal,
+      isPageFromOwnComputer: () => true, isCurrent: () => true, captureCurrentBinding: () => () => true,
+    });
+    const host = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: { actionControl: controls.handleRequest } });
+    const context = createPluginSurfaceContextFixture();
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: context, requestSurface,
+      handleRequest: host.handleRequest, installedMethods: [...host.admissionMethods], isCurrent: () => true });
+    const onSettled = vi.fn();
+    const action = 'projects.compute.exec';
+    // The page shows the new status at once, so the button that set it is no longer drawn.
+    let showNewValue = () => {};
+    const prepare = () => { queueMicrotask(showNewValue); return { input: { status: 'closed' } }; };
+    function Page() {
+      const [closed, setClosed] = React.useState(false);
+      showNewValue = () => { act(() => setClosed(true)); };
+      if (closed) return <View testID="closed" />;
+      return <Action.Control action={action} title="Close" controller={{ prepare, onSettled }} />;
+    }
+    const screen = await renderScreen(
+      <PluginHostApiProvider hostApi={adapter.api}>
+        <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context)}
+          presentationHost={createMountedPluginUiPresentationHost(undefined, { actionControls: controls })}>
+          <Page />
+        </PluginUiHostPresentationScope>
+      </PluginHostApiProvider>,
+    );
+    try {
+      await vi.waitFor(() => expect(controls.getSnapshot()).toHaveLength(1));
+      // Outside `act`, so that the redraw commits while the press is still on its way, as in the browser.
+      screen.findByTestId(`plugin-surface-action-control:${controls.getSnapshot()[0]!.id}`)!.props.onPress();
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(screen.findByTestId('closed')).not.toBeNull();
+      expect(execute).toHaveBeenCalledExactlyOnceWith(action, { status: 'closed' }, expect.objectContaining({ authority: 'present_user' }));
+      expect(onSettled).toHaveBeenCalledWith(outcome);
+    } finally {
+      await screen.unmount(); lifetime.abort(); adapter.dispose?.(); host.dispose?.(); controls.dispose();
+    }
+  });
+
+  it('stands as a row of the folded page menu, and the row still asks the control to prepare', async () => {
+    const control = {};
+    recordPluginActionControlPlacement(control, 'delete');
+    const presentation = { title: 'Delete query', variant: 'plain' as const };
+    const snapshot = [{ id: 'delete', presentation, busy: false }];
+    const press = vi.fn(async () => {});
+    const controls = { getSnapshot: () => snapshot, getSlotSnapshot: () => [], placeInline: () => () => {}, subscribe: () => () => {},
+      press, commit: async () => undefined, invalidatePreparations() {}, handleRequest: () => undefined, dispose() {} } as unknown as PluginSurfaceActionControls;
+    const screen = await renderScreen(<PageHeaderMenuRowsContext.Provider value>
+      <PluginInlineActionControl controls={controls} control={control} presentation={presentation} />
+    </PageHeaderMenuRowsContext.Provider>);
+    expect(screen.root.findByType(SelectableRow).props).toMatchObject({ presentation: 'menu', variant: 'slim', title: 'Delete query' });
+    await screen.pressByTestIdAsync('plugin-surface-action-control:delete');
+    expect(press).toHaveBeenCalledExactlyOnceWith('delete', undefined);
+    await screen.unmount();
+  });
+
   it('renders the host control inside the presentation that hosts its declaration, and its press prepares', async () => {
     // The Action executor's Project transport is the boundary; the control registry, Host API
     // handler and the native carrier stay real.
@@ -165,6 +234,7 @@ describe('host Action control placement in a same-realm author tree', () => {
               action="projects.compute.exec"
               controller={controller}
               title="Create task"
+              size="small"
             />
           </View>
         </PluginUiHostPresentationScope>
@@ -195,6 +265,9 @@ describe('host Action control placement in a same-realm author tree', () => {
       expect(band.findAll((node) => node.props.testID === testID)).toHaveLength(
         0,
       );
+      // Beside an author's small Buttons it stands at their height.
+      const pill = dialog.findAll((node) => String(node.type) === 'Animated.View')[0]!;
+      expect(flattenTestStyle(pill.props.style).minHeight).toBe(HAPPIER_PAGE_METRICS.smallControlHeightPx);
       await screen.pressByTestIdAsync(testID);
       await expect.poll(() => prepare.mock.calls.length).toBe(1);
       expect(projectAction).not.toHaveBeenCalled();

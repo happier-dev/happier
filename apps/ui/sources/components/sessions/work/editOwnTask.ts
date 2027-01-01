@@ -1,4 +1,5 @@
-import { InternalTaskTransitionOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskTransitionOutputSchema, type InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ListReorderOutputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -10,28 +11,36 @@ import { t } from '@/text';
 
 const executeAction = createFrontDoorActionExecute();
 
+type RefusalReason = Readonly<{ details?: unknown; failureCause?: unknown }>;
+
 /** Why a Task was not changed, in the words every change from Work uses. */
-export function describeTaskRefusal(code: string, message?: string): string {
+export function describeTaskRefusal(code: string, message?: string, reason?: RefusalReason): string {
     return code === 'task_lead_changed' || code === 'task_version_conflict' ? t('session.planOutput.saveConflict')
-        : resolveActionExecutionErrorMessage({ code, message }, t('errors.operationFailed'));
+        : resolveActionExecutionErrorMessage({ code, message, details: reason?.details, failureCause: reason?.failureCause }, t('errors.operationFailed'));
 }
 
-/** Changes fields of one Task as the person who presses, and says in words why it was refused; null when it is done. */
-export async function editOwnTask(scope: ServerAccountScope, address: TaskResourceAddressV1, change: Readonly<{ fields: object }> & Readonly<Record<string, unknown>>): Promise<string | null> {
+type TaskEditOutcome = Extract<InternalTaskActionOutput, { status: 'applied' }>;
+type TaskEditReceipt = Readonly<{ error: null; /** Set when this edit cleared a hold: the lead the Task has now. */
+    clearance?: Readonly<{ leadSessionId: string | undefined }> }> | Readonly<{ error: string }>;
+
+/** Changes fields as the person who presses and returns the Action's hold receipt or the refusal in words. */
+export async function editOwnTask(scope: ServerAccountScope, address: TaskResourceAddressV1, change: Readonly<{ fields: object }> & Readonly<Record<string, unknown>>): Promise<TaskEditReceipt> {
     try {
-        const response = await executeAction('tasks.internal.edit', { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
+        const response = await executeAction(INTERNAL_TASK_EDIT_ACTION_ID_V1, { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
-        if (!response.ok) return describeTaskRefusal(response.errorCode, response.error);
-        const result = response.result as Readonly<{ status?: string; reason?: string }>;
-        return result.status === 'applied' ? null : describeTaskRefusal(result.reason ?? 'invalid_action_output');
+        if (!response.ok) return { error: describeTaskRefusal(response.errorCode, response.error) };
+        const result = response.result as TaskEditOutcome | Readonly<{ status?: string; reason?: string }>;
+        return result.status === 'applied'
+            ? { error: null, ...('clearedHold' in result && result.clearedHold ? { clearance: { leadSessionId: result.todo.savedLeadSessionId } } : {}) }
+            : { error: describeTaskRefusal('reason' in result ? result.reason ?? 'invalid_action_output' : 'invalid_action_output') };
     } catch {
-        return t('errors.operationFailed');
+        return { error: t('errors.operationFailed') };
     }
 }
 
 /** The same for one of several pieces, where each says its own. */
-export function describePieceRefusal(code: string, message?: string): string {
-    return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message);
+export function describePieceRefusal(code: string, message?: string, reason?: RefusalReason): string {
+    return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message, reason);
 }
 
 /** Puts one of the person's own Tasks before every other in their order, which is the order ready Tasks are handed out in. */

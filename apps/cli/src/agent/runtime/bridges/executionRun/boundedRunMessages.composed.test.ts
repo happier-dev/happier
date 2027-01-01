@@ -39,6 +39,7 @@ type RequestedAction = Extract<PendingRequestedActionV1, { v: 1 }>['kind'];
  */
 async function withHandedOffTask(
     options: Readonly<{ steer?: true; kept?: boolean; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
+        isolatedRunOwner?: boolean;
         /** What a kept Run starts with; otherwise its first message is written into its conversation. */
         first?: Readonly<{ intent: 'agent'; instructions: string; intentInput: unknown }>;
         ioMode?: 'request_response' | 'streaming';
@@ -70,6 +71,7 @@ async function withHandedOffTask(
         readRun(): ReturnType<NonNullable<AdmittedSessionRunFixture['bridge']>['getPublic']>;
         waitForEnd(): Promise<void>;
         reopen(): Promise<void>;
+        stopReopenedTurn(): Promise<void>;
         stopTurn(): Promise<void>;
     }>) => Promise<void>,
 ): Promise<void> {
@@ -79,7 +81,7 @@ async function withHandedOffTask(
     const providerBinding = options.provider && AgentSessionProviderBindingV1Schema.parse({ connectionId: options.provider.connectionId,
         model: { id: options.provider.modelId, name: options.provider.modelId },
         upstream: { protocol: 'openai-chat', normalizedUrl: options.provider.endpointUrl, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
-    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true,
+    await withAdmittedSessionRun({ parentRuntime: !options.isolatedRunOwner, directOwner: true,
         ...(providerBinding ? { providerLaunch: { prepareLaunch: async () => ({ environment: {}, unsetEnvKeys: [], providerBinding, additionalRedactionValues: [],
             sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }) } } : {}),
         // A kept Run's own first message comes from this computer, not from a person at the App.
@@ -143,6 +145,10 @@ async function withHandedOffTask(
                         await bridge.waitForTerminal(runId);
                         bridge = await fixture.restartRunHost();
                         await expect(bridge.ensure(runId, { resume: true })).resolves.toEqual({ ok: true });
+                    },
+                    async stopReopenedTurn() {
+                        await expect(bridge.stop(runId, bridge.get(runId), { stoppedByPerson: true }))
+                            .resolves.toMatchObject({ ok: true });
                     },
                     async stopTurn() {
                         const { occurrenceId, current } = bridge.getPublic(runId)!.inputTurns!;
@@ -254,6 +260,30 @@ it.each([
         expect(task.native.opens.at(-1)).toMatchObject({ kind: 'resume' });
         await task.accepted('Go on');
         await work('second');
+    });
+});
+
+it('continues a queued message after Stop of a reopened long-lived Run', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ kept: true, isolatedRunOwner: true }, async task => {
+        task.native.complete(answer('First answer.'));
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 10_000 });
+
+        await task.reopen();
+        await task.send('Second message.');
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        await task.accepted('Second message.');
+        expect(task.native.opens.at(-1)).toMatchObject({ kind: 'resume' });
+        expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: true });
+        await task.send('Third message.');
+        expect(await task.rows())
+            .toMatchObject([{ localId: 'Third message.', deliveryStatus: { status: 'queued' } }]);
+
+        await task.stopReopenedTurn();
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(3), { timeout: 10_000 });
+        expect(task.native.inputs[2]).toMatchObject({ inputIds: ['Third message.'] });
+        await task.accepted('Third message.');
+        task.native.complete(answer('Third answer.'));
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 10_000 });
     });
 });
 

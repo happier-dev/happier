@@ -1,3 +1,4 @@
+import { createApprovedSecondOpinionFixture } from '@/dev/testkit/fixtures/approvedSecondOpinionFixture';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -897,6 +898,8 @@ describe('ApprovalInboxCard', () => {
 
     it.each([
       ['session.message.send', { sessionId: 'session-1', message: 'Stop the build\nplease' }, 'Stop the build'],
+      ['session.input.handoff', { v: 1, sessionChoice: { kind: 'existing', session: 'session-1' }, delivery: 'send',
+        input: { text: 'Build the relay page\nplease' }, idempotencyKey: 'build-1' }, 'Build the relay page'],
       ['execution.run.start', { sessionId: 'session-1', intent: 'delegate', backendTarget: agentTarget, instructions: 'Find the slow query',
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }, 'Find the slow query'],
       ['execution.run.start', { sessionId: 'session-1', intent: 'delegate', backendTarget: agentTarget, instructions: 'Find the slow query',
@@ -1040,5 +1043,15 @@ describe('ApprovalInboxCard', () => {
     } finally {
       storage.setState({ sessionListRowsByServerId: previous });
     }
+  });
+
+  it('never says a second opinion it can post again has not started', async () => {
+    const approval = createApprovedSecondOpinionFixture();
+    const header = buildApprovalRequestArtifactHeaderV1(approval);
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const screen = await renderScreen(<ApprovalInboxCard onPress={() => {}}
+      artifact={{ ...createApprovalArtifact(), header, rawHeader: header, body: JSON.stringify(approval) } satisfies DecryptedArtifact} />);
+    expect(screen.getTextContent()).not.toContain(t('approvals.approvedNotStarted'));
+    expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
   });
 });

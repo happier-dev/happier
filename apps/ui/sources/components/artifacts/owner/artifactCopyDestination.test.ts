@@ -10,6 +10,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { applyTeamsDirectoryFailure, applyTeamsDirectoryPage, beginTeamsDirectoryLoad, resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 
 import { selectArtifactDestination } from './ArtifactCopyDestinationSheet';
+import { readArtifactTeamOwnerChoices } from './useArtifactOwnerChoices';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -69,6 +70,13 @@ describe('Artifact copy destination', () => {
         expect(show).toHaveBeenCalledOnce();
         show.mock.calls[0]![0].onRequestClose?.();
         await expect(selected).resolves.toEqual({ kind: 'cancelled' });
+    });
+
+    it('names the Teams a copy can go to only when the whole directory is known', async () => {
+        const { lifetime: { scope } } = await setUpDestination();
+        expect(readArtifactTeamOwnerChoices(scope)).toBeNull();
+        applyTeamsDirectoryPage({ scope, queryKey, items: [member, { ...manager, id: 'managed', name: 'Acme' }], observedAt: 1 });
+        expect(readArtifactTeamOwnerChoices(scope)).toEqual([expect.objectContaining({ id: 'managed', title: 'Acme' })]);
     });
 
     it('keeps explicit owner selection for creation', async () => {

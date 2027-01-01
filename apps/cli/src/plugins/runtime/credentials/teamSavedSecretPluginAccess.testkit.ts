@@ -16,7 +16,7 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createAccountLifetimePluginPermissionGrantListReader, resetAccountLifetimePluginPermissionGrantProjectionForTests } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantListReader';
 import { createServerPluginPermissionGrantRequester } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantRequester';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { createPluginRawCredentialMaterializer } from './rawCredentialMaterializer';
@@ -80,7 +80,7 @@ export async function withTeamSavedSecretPlugin<T>(input: Readonly<{
         return await runWithServerHttpBaseUrl(input.baseUrl, async () => {
             setActiveAccountSettingsSnapshot({
                 source: 'network',
-                scopeKey: resolveAccountSettingsScopeKeyForToken(input.token),
+                scopeKey: resolveAccountSettingsScopeKey({ token: input.token }),
                 settingsVersion: 1,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],

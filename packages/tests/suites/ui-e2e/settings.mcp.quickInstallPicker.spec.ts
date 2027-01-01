@@ -9,7 +9,7 @@ import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } f
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
@@ -46,7 +46,7 @@ test.describe('ui e2e: MCP settings quick install and new-session picker', () =>
     let fixtureToken: string | undefined;
 
     test.beforeAll(async () => {
-        test.setTimeout(900_000);
+        test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
         await mkdir(suiteDir, { recursive: true });
         await mkdir(cliHomeDir, { recursive: true });
 

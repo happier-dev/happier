@@ -6,6 +6,7 @@ import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationLifecyc
 
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { RunningTester } from './tryIt/useAddedTryItExpectations';
 import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 
 /** A reviewer still at work in a Workflow run, and the native run its step waits for. */
@@ -22,6 +23,21 @@ export function readRunningReviewerRuns(steps: readonly ReviewStep[], machineId:
     return (execution.awaitedRuns ?? []).flatMap(({ key, runId }): RunningReviewerRun[] => typeof sessionId === 'string'
       ? [{ reviewerId: key, source: { kind: 'execution_run', sessionId, runId } }]
       : machineId ? [{ reviewerId: key, source: { kind: 'execution_run', machineId, runId } }] : []);
+  });
+}
+
+/** The testers still at work, each in the Session its step opened. */
+export function readRunningTesters(steps: readonly ReviewStep[], testerIds: readonly string[] | undefined): readonly RunningTester[] {
+  return readReviewTesterSessions(steps.filter(({ lifecycle }) => !isTerminalWorkflowInvocationLifecycleV1(lifecycle)), testerIds);
+}
+
+/** The tester Sessions this round opened, including those whose current attempt stopped. */
+export function readReviewTesterSessions(steps: readonly ReviewStep[], testerIds: readonly string[] | undefined): readonly RunningTester[] {
+  return steps.flatMap(({ lifecycle, progress }) => {
+    const execution = progress?.execution;
+    const reviewerId = progress?.invocationPath.blockId;
+    return lifecycle !== 'superseded' && execution?.kind === 'session'
+      && reviewerId !== undefined && testerIds?.includes(reviewerId) ? [{ reviewerId, sessionId: execution.sessionId }] : [];
   });
 }
 

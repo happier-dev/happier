@@ -34,6 +34,10 @@ import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator }
 import { bindHeldWorkflowRun } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createCapabilitiesService } from '@/capabilities/service';
+import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
+import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createEncryptedSessionContentFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -63,6 +67,11 @@ const serverId = 'home';
 const serverIdentityId = 'srv_workflow';
 const serverHttpBaseUrl = 'https://home.test';
 const machineId = 'machine';
+const workflowPreset = {
+  id: 'admitted-workflow-preset', name: 'A’s shared Preset',
+  environmentVariables: [{ name: 'WORK_MODE', value: 'workflow-admitted' }],
+  createdAt: 1, updatedAt: 1, version: '1.0.0', isBuiltIn: false,
+};
 const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
 
 it.each(([
@@ -71,13 +80,17 @@ it.each(([
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'plain', keptBy: null, allowed: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'owner', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: false },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true, withWorkflowPreset: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: null, allowed: false },
   { accountId: 'other-guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false },
+  { accountId: 'other-guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false, withWorkflowPreset: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true, ended: true },
+  { accountId: 'other-guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false, ended: true },
   { accountId: 'owner', role: 'manage', sessionOwner: 'owner', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: false, stopped: true },
   { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false, stopped: true },
-] as const).map(row => ({ ...row, stopped: 'stopped' in row })))('$accountId’s claimed $principal Workflow in a $sessionOwner Session ($encryptionMode, kept by $keptBy, stopped: $stopped)', async ({
-  accountId, role, sessionOwner, principal, encryptionMode, keptBy, allowed, stopped,
+] as const).map(row => ({ ...row, stopped: 'stopped' in row, ended: 'ended' in row, withWorkflowPreset: 'withWorkflowPreset' in row })))('$accountId’s claimed $principal Workflow in a $sessionOwner Session ($encryptionMode, kept by $keptBy, stopped: $stopped, ended: $ended, Workflow Preset: $withWorkflowPreset)', async ({
+  accountId, role, sessionOwner, principal, encryptionMode, keptBy, allowed, stopped, ended, withWorkflowPreset,
 }) => {
   const sessionId = randomUUID();
   const runId = randomUUID();
@@ -97,6 +110,7 @@ it.each(([
     runId,
     birth: WorkflowRunBirthV1Schema.parse({
       runDataKey: runDataKey.toString('base64'),
+      ...(withWorkflowPreset ? { launchProfiles: [workflowPreset] } : {}),
       namedSessions: [{ sessionId, dataKey: Buffer.from(sessionEncryption.encryptionKey).toString('base64') }],
       dataEncryptionKey: Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run',
         contentRoot, dataKey: runDataKey, randomBytes })).toString('base64'),
@@ -106,6 +120,8 @@ it.each(([
   }) : signIn;
   const transcript = new Map<string, ReturnType<Parameters<typeof createRetainedPendingHome>[0]['commit']>>();
   let directory = '/project';
+  let active = !stopped && !ended;
+  const wakeRequests: string[] = [];
   let pendingHome: ReturnType<typeof createRetainedPendingHome>;
   const home = await createProjectSessionRuntimeFixture({
     accountId, credentials, storeTerminalSignIn: encryptionMode === 'plain', serverId, serverUrl: serverHttpBaseUrl,
@@ -130,8 +146,12 @@ it.each(([
           ? createEncryptedSessionContentFixture({ sessionId, metadata,
             machineKey: new Uint8Array(32).fill(7), contentRoot, keyMadeByAccount: true })
           : { encryptionMode, metadata: JSON.stringify(metadata) };
-        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: !stopped,
+        return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active,
+          ...(ended ? { computerMachineBinding: { homeId: serverIdentityId, machineId } } : {}),
           activeAt: Date.now(), ...content }) } };
+      }
+      if (ended && path === `/v2/sessions/${sessionId}/pending`) {
+        return { status: 200, data: { pending: [] } };
       }
       const transcriptPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
       if (path.startsWith(transcriptPrefix)) {
@@ -157,9 +177,10 @@ it.each(([
     await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId,
       metadata: createTestMetadata({ machineId, path: directory }),
       ...(stopped ? { respawn: { version: 1, directory, backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } } } : {}),
+      ...(ended ? { respawn: { version: 1, directory, agentTarget: backendTarget, vendorResumeId: 'existing-agent-conversation' } } : {}),
       scopedSessionRequester: { homeServerIdentityId: serverIdentityId,
         attribution: { serverId, accountId: keptBy, machineId, installationId },
-        ...(stopped ? { start: { v: 1, token: 'signed-start', binding: {
+        ...(stopped || ended ? { start: { v: 1, token: 'signed-start', binding: {
           actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 0 },
           accountEncryptionMode: 'e2ee', accountId: keptBy, custodianAccountId: 'owner', serverIdentityId,
           machineId, installationId, requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
@@ -169,6 +190,9 @@ it.each(([
       await keepScopedSessionStoppedByPerson(sessionId);
       await removeSessionMarker(trackingKey);
       expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toEqual(expect.any(Number));
+    } else if (ended) {
+      await removeSessionMarker(trackingKey);
+      expect(await readKeptScopedSession(sessionId)).toMatchObject({ conversationId: 'existing-agent-conversation' });
     } else {
       onTestFinished(() => removeSessionMarker(trackingKey));
     }
@@ -204,9 +228,18 @@ it.each(([
     }
     return answer ?? resolveApiSessionSocketDefaultAck(event, raw);
   } });
-  const pendingPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+  const pendingPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
     const prefix = `/v2/sessions/${sessionId}/execution-runs/`;
     const path = new URL(url, serverHttpBaseUrl).pathname;
+    if (ended && path === `/v2/sessions/${sessionId}/pending`) {
+      // The Home endpoint and the process wake are the boundaries. The Workflow must
+      // ask under the requester’s Account before the attached Run can use the runner.
+      expect(config?.headers?.Authorization).toBe(`Bearer ${tokenFor(sessionOwner)}`);
+      expect(body).toMatchObject({ automatedInput: true, resumeWhenAvailable: true, ciphertext: expect.any(String) });
+      wakeRequests.push(body.localId);
+      active = true;
+      return { status: 200, data: { didWrite: true, message: { localId: body.localId } } };
+    }
     if (!path.startsWith(prefix) || !path.endsWith('/pending')) throw new Error(`Unexpected Home write: ${path}`);
     const runId = decodeURIComponent(path.slice(prefix.length, -'/pending'.length));
     return { status: 200, data: pendingHome.enqueue(runId, body) };
@@ -253,13 +286,19 @@ it.each(([
   const sessionContractReady = new Promise<void>(resolve => session.once('session-sync-server-contract', resolve));
   await session.disposeExecutionRuns();
   onTestFinished(() => session.close());
+  const capabilities = createCapabilitiesService({
+    capabilities: [executionRunsCapability],
+    checklists: { [CHECKLIST_IDS.NEW_SESSION]: [], [CHECKLIST_IDS.MACHINE_DETAILS]: [] },
+    buildContext: async () => { throw new Error('Effectful capability discovery is unavailable'); },
+  });
   const claimed = createWorkflowRunMachineTransport({
     runId, credentials, requesterWorkAttributionV1: home.bootstrap.attribution,
     machineAdmission: { machineId, installationId, actorAccountId: accountId, custodianAccountId: 'owner', role, encryptionMode },
     boundary: { serverId, serverHttpBaseUrl, happyHomeDir: directory, getObservedServerIdentityId: () => serverIdentityId },
     isCurrent: async () => home.isHomeCurrent(),
     signal: home.signal,
-    transport: { machineId, invoke: async () => {
+    transport: { machineId, invoke: async method => {
+      if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
       if (stopped && encryptionMode === 'e2ee') {
         return projectDaemonSpawnUnavailable('authority_unavailable', 'Automatic Session resume authority unavailable');
       }
@@ -337,6 +376,7 @@ it.each(([
   const literal = <T>(value: T) => ({ kind: 'literal' as const, value });
   const start = {
     sessionId, intent: 'agent', backendTarget,
+    ...(withWorkflowPreset ? { presetId: workflowPreset.id } : {}),
     instructions: 'Reply with a marker', notifyParentOnCompletion: false, permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
   };
   const messages = ['first round marker', 'second round marker'];
@@ -393,6 +433,7 @@ it.each(([
   }
   const result = await running;
   const actions = actionRows();
+  if (ended) expect(wakeRequests).toHaveLength(allowed ? 1 : 0);
   if (!allowed) {
     expect(actions).toMatchObject([stopped
       ? { blockId: 'start', reason: 'held_by_person', reasonMessage: expect.stringMatching(/stopped.*resume/i) }
@@ -413,6 +454,11 @@ it.each(([
     expect(new Set(native.inputs.map(input => input.delivery.turnId)).size).toBe(3);
     expect(vi.mocked(createExecutionRunBridgeRuntime).mock.lastCall?.[0].connectedServices)
       .toBe(encryptionMode === 'e2ee' ? null : undefined);
+    if (withWorkflowPreset) {
+      expect(vi.mocked(createExecutionRunBridgeRuntime).mock.lastCall?.[0]).toMatchObject({
+        presetId: workflowPreset.id, broughtPreset: workflowPreset,
+      });
+    }
     const [run] = manager.listPublic();
     expect(run && manager.get(run.runId)?.nativeRequester).toEqual({
       kind: 'isolated', separationRequired: accountId !== 'owner', requester: { serverId: serverIdentityId, accountId, machineId, installationId },

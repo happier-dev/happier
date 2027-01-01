@@ -1,8 +1,11 @@
+import { bindPlanWithAPanelSubjectV1 } from './builtins/planWithAPanel.js';
 import { buildImplementReviewFindingsWorkflowV1, groupReviewImplementationFindingsV1 } from './builtins/implementReviewFindings.js';
 import { buildSessionSpawnNewArgs } from '../actions/executor/sessionSpawn.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
+import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfiles.js';
 import { materializeWorkflowAcceptedSnapshotV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -21,7 +24,7 @@ import { getActionSpec } from '../actions/actionSpecs.js';
 import { buildWorkflowSelectionFromServerStartSpawnDraftV1 } from './workflowSessionAuthoringV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { readWorkflowDefinitionLaunchSelectionsV1 } from './workflowRunLaunchProfilesV1.js';
-import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
 import { projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
@@ -50,41 +53,219 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
 }
 
 describe('accepted Workflow selection bindings', () => {
-  it.each(['step', 'team', 'policy', 'broken', 'unreadable', 'unreadable-fixed'] as const)('freezes the quiet report decision at admission (%s)', async source => {
+  it('freezes the same portable subject on each explicitly selected panel participant and synthesis', async () => {
+    const subjectAttachment = { v: 1 as const, instanceId: 'ticket', attachment: { pluginId: 'happier.triage', localId: 'entry' },
+      key: 'ticket-42', value: { opaqueReference: 'ticket-42' }, presentation: { label: 'Ticket 42', typeLabel: 'Issue' } };
+    const placement = { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/project' } };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const roles = Object.fromEntries(['first-reviewer', 'second-reviewer'].map(roleId => [roleId, RoleArtifactV1Schema.parse({
+      name: roleId, instructions: roleInstructionsFromTextV1('Plan the reviewed issue.'),
+      engine: { agentTargetKey }, runsAs: { kind: 'background_run', intent: 'review' },
+      workspaceWrites: 'deny', secondOpinion: 'off', enabled: true,
+    })]));
+    const participants = Object.keys(roles).map(roleId => ({ kind: 'agent', choice: { kind: 'role', roleId }, placement }));
+    const accepted = await materialize({
+      definition: bindPlanWithAPanelSubjectV1(subjectAttachment),
+      context: { ...context, inputs: { request: 'The person wrote this.', participants } },
+      effects: { resolveTargetAvailability: available,
+        readRoleSelection: async () => ({ settingsRoles: roles, defaultEngine: { agentTargetKey } }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const saved = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const participant = saved.materializedLeaves.find(leaf => leaf.blockId === 'participant-plan');
+    expect(participant?.participantBindings?.selections).toHaveLength(2);
+    const documents = walkWorkflowBlocks(saved.authoredDefinition.blocks)
+      .filter(block => block.kind === 'step');
+    expect(documents.filter(block => ['participant-plan', 'synthesis'].includes(block.id))
+      .map(block => block.document?.attachments)).toEqual([[subjectAttachment], [subjectAttachment]]);
+  });
+
+  it.each(['workflow', 'step', 'team', 'fixed-unreadable'] as const)('settles the authored work start before the step runs (%s)', async source => {
+    const authored = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { ...definition.defaults,
+      settings: { coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'only_when_i_ask' } },
+      blocks: [{ ...definition.blocks[0], ...(source === 'step' ? { execution: {
+        settings: { coordinationSaveAsTasks: 'always' },
+      } } : {}) }],
+    });
+    const result = await materialize({
+      definition: authored, effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'when_it_helps' } },
+        projectDefaults: { settings: { coordinationBigWork: 'start_right_away', coordinationSaveAsTasks: 'always' } },
+        ...(source === 'team' || source === 'fixed-unreadable' ? { teamName: 'Engineering',
+          teamDefaults: { team: { fixedSettings: {
+            coordinationBigWork: source === 'team' ? 'start_right_away' : null,
+          } }, groups: {} } } : {}),
+      }) },
+    });
+    if (source === 'fixed-unreadable') {
+      expect(result).toMatchObject({ ok: false, error: {
+        blockId: 'work', settingSource: 'team', settingId: 'coordinationBigWork', errorCode: 'settings_repair_required',
+      } });
+      return;
+    }
+    if (!result.ok) throw new Error(JSON.stringify(result.error));
+    const workStartPreferencesV1 = { v: 1, bigWork: source === 'team' ? 'start_right_away' : 'show_plan_first',
+      bigWorkSource: source === 'team' ? 'team' : 'workflow',
+      saveAsTasks: source === 'step' ? 'always' : 'only_when_i_ask',
+      saveAsTasksSource: source === 'step' ? 'step' : 'workflow',
+      ...(source === 'team' ? { fixedBigWork: true } : {}) };
+    const stored = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(result.snapshot)));
+    expect(stored.materializedLeaves[0]?.selection.workStartPreferencesV1).toEqual(workStartPreferencesV1);
+    const replay = await materialize({ replay: { snapshot: stored }, definition: authored,
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => {
+        throw new Error('Replay opened current defaults');
+      } },
+    });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { workStartPreferencesV1 } }] } });
+  });
+
+  it.each(['preset', 'workflow', 'step', 'team'] as const)('retains the detached step quota choice from %s on replay', async source => {
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('quota'), settings: { usageLimitRecoveryPreference: 'ask' } });
+    const authored = WorkflowDefinitionV1Schema.parse({
+      ...definition,
+      defaults: { ...definition.defaults, profileId: preset.id,
+        ...(source === 'preset' ? {} : { settings: { usageLimitRecoveryPreference: 'wait' } }) },
+      blocks: [{ ...definition.blocks[0], execution: { executionTarget: { kind: 'detached_run' },
+        ...(source === 'step' || source === 'team' ? { settings: { usageLimitRecoveryPreference: 'switch_then_wait' } } : {}) } }],
+    });
+    const effects = { resolveTargetAvailability: available, readLaunchProfile: async () => preset,
+      readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { usageLimitRecoveryPreference: 'inherit' as const } },
+        ...(source === 'team' ? { teamName: 'Engineering',
+          teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'ask' as const } }, groups: {} } } : {}),
+      }),
+    };
+    const accepted = await materialize({ definition: authored, effects });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const saved = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const value = { preset: 'ask', workflow: 'wait', step: 'switch_then_wait', team: 'ask' }[source];
+    const expected = { selection: { startSettingsApplied: { usageLimitRecoveryPreference: {
+      value, source, ...(source === 'team' ? { fixed: true } : {}),
+    } } } };
+    expect(saved.materializedLeaves[0]).toMatchObject(expected);
+    const replay = await materialize({ definition: authored, effects: { resolveTargetAvailability: available },
+      replay: { snapshot: saved } });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [expected] } });
+  });
+
+  it.each([false, true])('carries job choices across Session Presets and replay (job Preset: %s)', async hasJobPreset => {
+    const presets = [
+      { id: 'draft', bigWork: 'show_plan_first', saveAsTasks: 'only_when_i_ask', afterMinutes: 5 },
+      { id: 'check', bigWork: 'start_right_away', saveAsTasks: 'always', afterMinutes: 10 },
+    ].map(({ id, bigWork, saveAsTasks, afterMinutes }) => LaunchProfileV2Schema.parse({ ...emptyProfile(id), settings: {
+      coordinationBigWork: bigWork, coordinationSaveAsTasks: saveAsTasks,
+      coordinationHelperQuietReport: { afterMinutes }, sessionMessageCollect: { afterMinutes },
+    } }));
+    const jobPreset = LaunchProfileV2Schema.parse({ ...emptyProfile('job'), settings: { coordinationBigWork: 'start_right_away' } });
+    const authored = WorkflowDefinitionV1Schema.parse({
+      ...definition, defaults: { ...definition.defaults, ...(hasJobPreset ? { profileId: jobPreset.id } : {}),
+        settings: { coordinationSaveAsTasks: 'when_it_helps' } },
+      blocks: presets.map(({ id }) => ({ ...definition.blocks[0], id, execution: { profileId: id } })),
+    });
+    const admit = (fixed: boolean) => materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readLaunchProfile: async id => id === jobPreset.id ? jobPreset : presets.find(preset => preset.id === id) ?? null,
+      readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { coordinationBigWork: 'show_plan_first' } },
+        ...(fixed ? { teamName: 'Engineering', teamDefaults: { team: {
+          fixedSettings: { coordinationSaveAsTasks: 'always' },
+        }, groups: {} } } : {}),
+      }),
+    } });
+    const accepted = await admit(false);
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const bigWork = hasJobPreset ? 'start_right_away' : 'show_plan_first';
+    const bigWorkSource = hasJobPreset ? 'preset' : 'member';
+    const workStartPreferencesV1 = { v: 1, bigWork, bigWorkSource,
+      saveAsTasks: 'when_it_helps', saveAsTasksSource: 'workflow' };
+    const leaves = [5, 10].map(afterMinutes => ({ selection: {
+      workStartPreferencesV1,
+      startSettingsApplied: { coordinationBigWork: { value: bigWork, source: bigWorkSource },
+        coordinationSaveAsTasks: { value: 'when_it_helps', source: 'workflow' } },
+      helperQuietReport: { source: 'preset', value: { afterMinutes } },
+      sessionMessageCollect: { source: 'preset', value: { afterMinutes } },
+    } }));
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    expect(snapshot.materializedLeaves).toMatchObject(leaves);
+    expect(await admit(true)).toMatchObject({ ok: true, snapshot: { materializedLeaves: leaves.map(() => ({ selection: {
+      workStartPreferencesV1: { ...workStartPreferencesV1, saveAsTasks: 'always', saveAsTasksSource: 'team', fixedSaveAsTasks: true },
+    } })) } });
+    const reopen = async () => { throw new Error('Replay opened current settings'); };
+    expect(await materialize({ definition: authored, replay: { snapshot }, effects: {
+      resolveTargetAvailability: available, readLaunchProfile: reopen, readScheduledRoleManagedDefaults: reopen,
+    } })).toMatchObject({ ok: true, snapshot: { materializedLeaves: leaves } });
+  });
+
+  it('uses the Workflow choice on an attached Session and uses the Project after reset', async () => {
+    const address = { serverId: 'home', sessionId: 'origin' };
+    const defaults = { ...definition.defaults, conversation: { kind: 'input' as const, name: 'session' } };
+    const attached = {
+      ...definition, defaults,
+      inputs: [{ name: 'session', valueType: 'json', required: true, inputType: { hostType: 'session' } }],
+    };
+    const effects = {
+      resolveTargetAvailability: available,
+      resolveSessionTarget: async () => ({ address, machineId: 'machine' }),
+      readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { coordinationSaveAsTasks: 'only_when_i_ask' as const } },
+        projectDefaults: { settings: { coordinationSaveAsTasks: 'when_it_helps' as const } },
+      }),
+    };
+    const start = (authored: unknown) => materialize({ definition: WorkflowDefinitionV1Schema.parse(authored),
+      context: { ...context, inputs: { session: address }, origin: { kind: 'direct', originSessionId: address.sessionId } }, effects });
+    expect(await start({ ...attached, defaults: { ...defaults, settings: { coordinationSaveAsTasks: 'always' } } }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+        conversation: { kind: 'existing_session', sessionId: address.sessionId },
+        workStartPreferencesV1: { saveAsTasks: 'always', saveAsTasksSource: 'workflow' },
+      } }] } });
+    expect(await start(attached)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      workStartPreferencesV1: { saveAsTasks: 'when_it_helps', saveAsTasksSource: 'project' },
+    } }] } });
+  });
+
+  it.each(['step', 'team', 'policy', 'broken', 'unreadable', 'unreadable-step', 'unreadable-fixed'] as const)('freezes the quiet report decision at admission (%s)', async source => {
+    const teamFailure = {
+      ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied',
+    };
     const authored = { ...definition, defaults: { ...definition.defaults,
-      settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
-      blocks: [{ ...definition.blocks[0], execution: { settings: {
-        coordinationHelperQuietReport: { afterMinutes: source === 'broken' ? -1 : null },
+      settings: source === 'unreadable' ? {} : { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      blocks: [{ ...definition.blocks[0], execution: { settings: source === 'unreadable' ? {} : {
+        coordinationHelperQuietReport: { afterMinutes: source === 'broken' ? -1 : 7 },
       } } }] };
     const accepted = await materialize({
-      definition: authored, automationSettings: { coordinationHelperQuietReport: { afterMinutes: 7 } },
+      definition: authored, automationSettings: source === 'unreadable' ? undefined : { coordinationHelperQuietReport: { afterMinutes: 9 } },
       effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
-        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 9 } } },
-        ...(source === 'unreadable' || source === 'policy' ? { readFailures: { team: {
-          ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied',
-        } } } : {}),
+        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+        ...(source === 'unreadable' || source === 'unreadable-step' || source === 'policy'
+          ? { readFailures: { team: teamFailure } } : {}),
         ...(source === 'team' || source === 'policy' ? { primaryTeamId: 'team', teamName: 'Engineering',
           teamDefaults: { team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 15 } } }, groups: {} } } : {}),
-        ...(source === 'unreadable-fixed' ? {
+        ...(source === 'unreadable-fixed' ? { teamName: 'Engineering',
           teamDefaults: { team: { fixedSettings: { coordinationHelperQuietReport: { afterHours: 1 } } }, groups: {} },
         } : {}),
         ...(source === 'policy' ? { policyDefaults: { locked: true, organization: 'Company',
-          values: { settings: { coordinationHelperQuietReport: { afterMinutes: 20 } } } } } : {}),
+          values: { settings: { coordinationHelperQuietReport: { afterMinutes: 20 }, coordinationWorkAtOnce: { limit: 6 } } } } } : {}),
       }) },
     });
     if (source === 'broken') {
       expect(accepted).toMatchObject({ ok: false, error: {
-        code: 'target_unavailable', blockId: 'work', settingSource: 'step',
+        code: 'target_unavailable', blockId: 'work', settingSource: 'step', settingId: 'coordinationHelperQuietReport',
         errorCode: 'settings_repair_required',
       } });
       return;
     }
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-    const sourceCounts = source === 'unreadable' || source === 'unreadable-fixed' ? 'step' : source;
-    const helperQuietReport = { source: sourceCounts, value: { afterMinutes: sourceCounts === 'step' ? null : source === 'team' ? 15 : 20 },
-      lock: sourceCounts === 'step' ? null : { organization: source === 'team' ? 'Engineering' : 'Company' }, groupConflict: false };
-    expect(accepted.snapshot.materializedLeaves[0]?.selection.helperQuietReport).toEqual(helperQuietReport);
-    const replay = await materialize({ replay: { snapshot: accepted.snapshot }, definition: authored,
+    const helperQuietReport = source === 'unreadable' || source === 'unreadable-step'
+      ? { status: 'unavailable', source: 'team', failure: teamFailure, lock: null, groupConflict: false }
+      : source === 'unreadable-fixed'
+        ? { status: 'repair_required', source: 'team', lock: { organization: 'Engineering' }, groupConflict: false }
+        : { source, value: { afterMinutes: source === 'step' ? 7 : source === 'team' ? 15 : 20 },
+          lock: source === 'step' ? null : { organization: source === 'team' ? 'Engineering' : 'Company' }, groupConflict: false };
+    const stored = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    expect(stored.materializedLeaves[0]?.selection.helperQuietReport).toEqual(helperQuietReport);
+    if (source === 'policy') expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ startSettingsApplied: { coordinationWorkAtOnce: { source: 'policy', value: { limit: 6 }, fixed: true } } });
+    const replay = await materialize({ replay: { snapshot: stored }, definition: authored,
       effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => {
         throw new Error('Replay opened current defaults');
       } },
@@ -95,16 +276,18 @@ describe('accepted Workflow selection bindings', () => {
   it.each([
     { locked: true, routingReader: false }, { locked: false, routingReader: false },
     { locked: true, routingReader: true }, { locked: false, routingReader: true },
-  ])('uses the kept quiet report choices (Team lock $locked, routing reader $routingReader)', async ({ locked, routingReader }) => {
+  ])('uses saved choices for kept Session birth settings (Team lock $locked, routing reader $routingReader)', async ({ locked, routingReader }) => {
     const readRouting = vi.fn(async () => ({
-      memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 22 } } },
+      memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 22 }, coordinationWorkAtOnce: { limit: 22 }, sessionMessageCollect: { afterMinutes: 5 } } },
     }));
     const accepted = await materialize({
       sessionContentPlacement: 'restricted',
-      keptQuietReportDefaults: {
-        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } },
-        ...(locked ? { teamName: 'Engineering',
-          teamDefaults: { team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 9 } } }, groups: {} } } : {}),
+      keptBirthSettingsDefaults: {
+        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: null }, coordinationWorkAtOnce: { limit: 4 }, sessionMessageCollect: { afterMinutes: null } } },
+        homeDefaults: { settings: { sessionMessageCollect: { afterMinutes: 10 } } },
+        ...(locked ? { teamName: 'Engineering', teamDefaults: { team: { fixedSettings: {
+          coordinationHelperQuietReport: { afterMinutes: 9 }, coordinationWorkAtOnce: { limit: 6 }, sessionMessageCollect: { afterMinutes: 1 },
+        } }, groups: {} } } : {}),
       },
       effects: { resolveTargetAvailability: available,
         ...(routingReader ? { readScheduledRoleManagedDefaults: readRouting } : {}),
@@ -113,7 +296,131 @@ describe('accepted Workflow selection bindings', () => {
     expect(readRouting).toHaveBeenCalledTimes(routingReader ? 1 : 0);
     expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
       helperQuietReport: { source: locked ? 'team' : 'member', value: { afterMinutes: locked ? 9 : null } },
+      sessionMessageCollect: { status: 'available', source: locked ? 'team' : 'member', value: { afterMinutes: locked ? 1 : null } },
+      startSettingsApplied: { coordinationWorkAtOnce: { source: locked ? 'team' : 'member', value: { limit: locked ? 6 : 4 } } },
     } }] } });
+  });
+
+  it.each([
+    { currentProject: undefined, fixedTeam: undefined, expected: 4, source: 'member', routingReader: false },
+    { currentProject: undefined, fixedTeam: undefined, expected: 4, source: 'member', routingReader: true },
+    { currentProject: 6, fixedTeam: undefined, expected: 6, source: 'project', routingReader: false },
+    { currentProject: 6, fixedTeam: 9, expected: 9, source: 'team', routingReader: true },
+  ])('admits the kept requester capacity with current claim policy ($source, routing $routingReader)', async ({
+    currentProject, fixedTeam, expected, source, routingReader,
+  }) => {
+    const accepted = await materialize({
+      sessionContentPlacement: 'restricted',
+      holdsOnlyRunKey: true,
+      keptBirthSettingsDefaults: {
+        memberDefaults: { settings: { coordinationWorkAtOnce: { limit: 4 } } },
+        ...(currentProject === undefined ? {} : { projectDefaults: { settings: { coordinationWorkAtOnce: { limit: currentProject } } } }),
+        ...(fixedTeam === undefined ? {} : { teamDefaults: {
+          team: { fixedSettings: { coordinationWorkAtOnce: { limit: fixedTeam } } }, groups: {},
+        } }),
+      },
+      effects: { resolveTargetAvailability: available, ...(routingReader ? {
+        readScheduledRoleManagedDefaults: async () => ({ memberDefaults: { settings: { coordinationWorkAtOnce: { limit: 22 } } } }),
+      } : {}) },
+    });
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      startSettingsApplied: { coordinationWorkAtOnce: { source, value: { limit: expected } } },
+    } }] } });
+  });
+
+  it.each(['unavailable', 'repair_required'])('starts kept work when capacity is %s and retains the source on replay', async status => {
+    const failure = { ok: false, effectAttempted: false, errorCode: 'permission_denied', error: 'Project read refused' } satisfies ActionExecuteFailure;
+    const keptBirthSettingsDefaults = {
+      memberDefaults: { settings: { coordinationWorkAtOnce: { limit: 4 } } },
+      ...(status === 'unavailable' ? { readFailures: { project: failure } }
+        : { projectDefaults: { settings: { coordinationWorkAtOnce: { limit: 0 } } } }),
+    };
+    const accepted = await materialize({ keptBirthSettingsDefaults, sessionContentPlacement: 'restricted' });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const workCapacityHold = {
+      status, source: 'project', lock: null, groupConflict: false,
+      ...(status === 'unavailable' ? { errorCode: failure.errorCode } : {}),
+    };
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ workCapacityHold });
+    const reloaded = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    const replay = await materialize({ replay: { snapshot: reloaded }, effects: {
+      resolveTargetAvailability: available,
+      readScheduledRoleManagedDefaults: async () => { throw new Error('Replay opened current defaults'); },
+    } });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { workCapacityHold } }] } });
+
+    const locked = await materialize({ sessionContentPlacement: 'restricted', keptBirthSettingsDefaults: { ...keptBirthSettingsDefaults,
+      policyDefaults: { locked: true, organization: 'Company', values: { settings: { coordinationWorkAtOnce: { limit: 6 } } } },
+    } });
+    expect(locked).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      startSettingsApplied: { coordinationWorkAtOnce: { source: 'policy', value: { limit: 6 }, fixed: true } },
+    } }] } });
+  });
+
+  it('freezes message collection for fresh Workflow Sessions and leaves detached Runs without an inbox', async () => {
+    const authored = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
+      { ...definition.blocks[0], execution: { settings: { sessionMessageCollect: { afterMinutes: null } } } },
+      { ...definition.blocks[0], id: 'check', execution: {
+        executionTarget: { kind: 'detached_run' },
+        settings: { sessionMessageCollect: { afterMinutes: 5 } },
+      } },
+    ] });
+    const accepted = await materialize({
+      definition: authored,
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 9 } } },
+      }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const sessionMessageCollect = { status: 'available', source: 'step', value: { afterMinutes: null }, lock: null, groupConflict: false };
+    const acceptedSnapshot = WorkflowAcceptedSnapshotV1Schema.parse(accepted.snapshot);
+    const [session, detached] = acceptedSnapshot.materializedLeaves;
+    expect(session).toMatchObject({ blockId: 'work', executionTarget: { kind: 'session' },
+      selection: { sessionMessageCollect } });
+    expect(detached).toMatchObject({ blockId: 'check', executionTarget: { kind: 'detached_run' } });
+    expect(detached?.selection).not.toHaveProperty('sessionMessageCollect');
+    const effects = { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+      policyDefaults: { locked: true, organization: 'New policy',
+        values: { settings: { sessionMessageCollect: { afterMinutes: 1 } } } },
+    }) };
+    const replay = await materialize({ replay: { snapshot: acceptedSnapshot }, definition: authored, effects });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { sessionMessageCollect } }, {}] } });
+    if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+    expect(replay.snapshot.materializedLeaves[1]?.selection).not.toHaveProperty('sessionMessageCollect');
+
+  });
+
+  it('omits collection for a kept schedule without saved work settings', async () => {
+    const accepted = await materialize({
+      deferQuietReport: true,
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 9 } } },
+      }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).not.toHaveProperty('sessionMessageCollect');
+  });
+
+  it.each([false, true])('freezes the Collect Team hold unless a Company lock counts (%s)', async company => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Access denied' };
+    const effects = { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+      readFailures: { team: failure },
+      memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 5 } } },
+      ...(company ? { policyDefaults: { locked: true, organization: 'Company',
+        values: { settings: { sessionMessageCollect: { afterMinutes: 7 } } } } } : {}),
+    }) };
+    const accepted = await materialize({ holdsOnlyRunKey: true, effects });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(accepted.snapshot);
+    const collect = snapshot.materializedLeaves[0]?.selection.sessionMessageCollect;
+    expect(collect).toEqual(company
+      ? { status: 'available', source: 'policy', lock: { organization: 'Company' }, groupConflict: false, value: { afterMinutes: 7 } }
+      : { status: 'unavailable', source: 'team', lock: null, groupConflict: false, failure });
+    const replay = await materialize({ holdsOnlyRunKey: true, replay: { snapshot }, effects: {
+      resolveTargetAvailability: available,
+      readScheduledRoleManagedDefaults: async () => ({ memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 11 } } } }),
+    } });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { sessionMessageCollect: collect } }] } });
   });
 
   it('admits each folder in its own worktree and a read-only detached checker using the selected model', async () => {
@@ -633,6 +940,115 @@ describe('accepted Workflow selection bindings', () => {
     expect(transported).toMatchObject([{ id: selectedId, extraEnvironmentVariables: [{ name: 'WORKFLOW_PRESET', value: selectedId }] }]);
   });
 
+  it('carries the Role of a Run Preset when the Action selects its own Agent', async () => {
+    const roleId = 'preset-worker';
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('run-preset'), startsAs: { kind: 'role', roleId } });
+    const role = RoleArtifactV1Schema.parse({ name: 'Preset worker', enabled: true, workspaceWrites: 'deny',
+      secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      runsAs: { kind: 'background_run', intent: 'agent' } });
+    const request = {
+      definition: { ...definition, blocks: [{ kind: 'action' as const, id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+        input: { presetId: { kind: 'literal', value: preset.id }, backendTarget: { kind: 'literal', value: agentTarget },
+          intent: { kind: 'literal', value: 'agent' }, instructions: { kind: 'literal', value: 'Check the docs.' },
+          retentionPolicy: { kind: 'literal', value: 'ephemeral' }, runClass: { kind: 'literal', value: 'bounded' },
+          ioMode: { kind: 'literal', value: 'request_response' } } }] },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+        readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+        readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    } satisfies Partial<MaterializeWorkflowAcceptedSnapshotV1Input>;
+    const accepted = await materialize(request);
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      inputRoles: { [roleId]: { roleId, name: role.name, workspaceWrites: 'deny' } },
+    }] } });
+    expect(await materialize({ ...request, admission: { kind: 'agent', admitLeaf: async (leaf, facts) => admitAgentStartV1(
+      DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf },
+      { caller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 },
+        baseline: { machineId: 'machine', directory: '/project', configuration: { agentTarget, permissionMode: 'default' } },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: facts.role ? { [facts.role.roleId]: facts.role } : {},
+        allowLists: { v: 1, allowedAgentTargetKeys: null, allowedRoleIds: [] }, callerPermissionCeiling: 'default' }) } }))
+      .toMatchObject({ ok: false, error: {
+        code: 'definition_exceeds_authority', blockId: 'check', cause: { code: 'policy_denied_field', field: 'roleId' },
+      } });
+  });
+
+  it('freezes a composed Review reviewer\'s Preset Role without admitting the child in the parent', async () => {
+    const roleId = 'nested-reviewer';
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('review-preset'), startsAs: { kind: 'role', roleId } });
+    const role = RoleArtifactV1Schema.parse({ name: 'Nested reviewer', enabled: true, workspaceWrites: 'deny',
+      secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      runsAs: { kind: 'background_run', intent: 'review' } });
+    const reviewer = { kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) };
+    const accepted = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'check', actionId: REVIEW_START_ACTION_ID_V1, input: {
+        target: { kind: 'literal', value: { kind: 'detached' } },
+        instructions: { kind: 'literal', value: 'Check the docs.' },
+        reviewers: { kind: 'literal', value: [reviewer] },
+        steps: { kind: 'literal', value: [{ kind: 'review', instructions: 'Check the docs.',
+          reviewers: [{ ...reviewer, launchProfileId: preset.id }] }] },
+      } }] },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async id => id === preset.id ? preset : null,
+        readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted).toMatchObject({ ok: true, agentStartLeaves: [], snapshot: { materializedLeaves: [{
+      inputRoles: { [roleId]: { roleId, name: role.name, workspaceWrites: 'deny' } },
+    }] } });
+  });
+
+  it('carries Presets for a Delegate and each Review step', () => {
+    const reviewer = { kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) };
+    const authored = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
+      { kind: 'action', id: 'delegate', actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
+        input: { launchProfileId: { kind: 'literal', value: 'delegate-preset' },
+          backendTargetKeys: { kind: 'literal', value: [reviewer.engineId] },
+          instructions: { kind: 'literal', value: 'Check the docs.' } } },
+      { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1,
+        input: { instructions: { kind: 'literal', value: 'Check the changes.' },
+          reviewers: { kind: 'literal', value: [reviewer] },
+          steps: { kind: 'literal', value: [{ kind: 'review', instructions: 'Check the changes.',
+          reviewers: [{ ...reviewer, launchProfileId: 'review-preset' }] }] } } },
+    ] });
+    expect(readWorkflowDefinitionLaunchSelectionsV1({ root: authored, read: () => undefined }).map(launch => launch.profileId))
+      .toEqual(['delegate-preset', 'review-preset']);
+  });
+
+  it('refuses a missing Session Preset during Workflow acceptance even with a default Agent', async () => {
+    const presetId = 'withdrawn-preset';
+    const accepted = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        input: { profileId: { kind: 'literal', value: presetId },
+          executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+          directory: { kind: 'literal', value: { kind: 'path', path: '/project' } } } }] },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => null,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    });
+    expect(accepted).toMatchObject({ ok: false, error: {
+      code: 'target_unavailable', reason: 'profile_unavailable', blockId: 'start',
+    } });
+  });
+
+  it('names the step with an unavailable Agent selection on a detached Start run', async () => {
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+      kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+        sessionId: { kind: 'literal', value: null }, intent: { kind: 'literal', value: 'agent' },
+        presetId: { kind: 'literal', value: 'run-preset' },
+        backendTarget: { kind: 'literal', value: buildBackendTargetKeyV2(agentTarget) },
+        instructions: { kind: 'literal', value: 'Check the docs.' },
+        retentionPolicy: { kind: 'literal', value: 'resumable' }, runClass: { kind: 'literal', value: 'bounded' },
+        ioMode: { kind: 'literal', value: 'request_response' },
+      },
+    }] });
+    const admitted = await materialize({ definition: authored, effects: {
+      resolveTargetAvailability: available,
+      readLaunchProfile: async id => emptyProfile(id),
+      readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    } });
+    expect(admitted).toMatchObject({ ok: false, error: {
+      code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'check',
+    } });
+  });
+
   it('opens only the Preset a detached Run Action names, not the Workflow default', async () => {
     const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId: 'workflow-preset' }, blocks: [{
       kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
@@ -677,7 +1093,7 @@ describe('accepted Workflow selection bindings', () => {
       defaultPermissionModeByTargetKey: { [agentTargetKey]: 'yolo' }, startsAs: { kind: 'role', roleId },
       connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: resource.id } }], toolCalls: 'hidden',
       envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], approvalProfileId: 'profile:loose',
-    }), secretBindings: { TOKEN: 'admitted-secret-reference' } };
+    }), profileRecordRevision: 1, secretBindings: { TOKEN: 'admitted-secret-reference' } };
     const reads: string[] = [];
     const effects = { resolveTargetAvailability: available,
       readLaunchProfile: async (id: string) => { reads.push(id); return id === preset.id ? preset : null; },
@@ -702,6 +1118,7 @@ describe('accepted Workflow selection bindings', () => {
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const leaf = accepted.snapshot.materializedLeaves.find(({ blockId }) => blockId === 'start');
     expect(leaf).toMatchObject({
+      selection: { profileRevision: { record: 1 } },
       actionInput: { profileId: preset.id, agentTarget, modelSelection, permissionMode: 'yolo', roleId, initialToolCalls: 'hidden', approvalProfileId: 'profile:loose',
         initialTriggers: [afterTurn], title: { kind: 'unresolved' }, connectedServices: { v: 2 },
         teamCredentialBindings: [{ resourceId: resource.id, expectedResourceRevision: 7 }] },
@@ -711,6 +1128,13 @@ describe('accepted Workflow selection bindings', () => {
     });
     expect(StoredContentEnvelopeV1Schema.safeParse({ t: 'plain', v: accepted.snapshot }).error?.issues).toBeUndefined();
     expect(reads).toEqual([preset.id]);
+
+    const withDefault = await materialize({ definition: { ...authored, defaults: { agentTarget: chosen,
+      acpSessionModeId: 'plan', permissionMode: 'read-only' } }, context: chosenContext, effects });
+    if (!withDefault.ok) throw new Error(JSON.stringify(withDefault.error));
+    const started = withDefault.snapshot.materializedLeaves[1]!.actionInput;
+    expect(started).toMatchObject({ agentTarget, modelSelection, permissionMode: 'read-only', roleId });
+    if (source === 'its Preset') expect(started).not.toHaveProperty('agentModeId');
 
     // Admission measures the start with the Preset's own choices, before anything runs.
     expect(await materialize({ definition: authored, context: chosenContext, effects, admission: { kind: 'agent', admitLeaf: async start => admitAgentStartV1(
@@ -731,6 +1155,18 @@ describe('accepted Workflow selection bindings', () => {
     const strict = await materialize({ definition: { ...authored, defaults: { approvalProfileId: 'profile:strict' } }, context: chosenContext, effects });
     expect(strict).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, { selection: { approvalProfileId: 'profile:strict' },
       actionInput: { approvalProfileId: 'profile:strict' } }] } });
+    const trigger = { ...chosenContext, origin: { kind: 'direct' as const, actionPolicy: {
+      authority: 'account_automation' as const, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+      approvalProfileSource: 'trigger' as const,
+    } } };
+    expect(await materialize({
+      definition: { ...authored, defaults: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID } },
+      context: trigger, effects,
+    })).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, {
+      approvalProfileSource: 'workflow',
+      selection: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID },
+      actionInput: { profileId: preset.id, approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID },
+    }] } });
     // A start that opens a Project takes no profile from its Run, so the chosen one must be in its input.
     const inProject = await materialize({ definition: { ...authored, defaults: { approvalProfileId: 'profile:strict' }, blocks: [authored.blocks[0],
       { ...authored.blocks[1], input: { ...authored.blocks[1]!.input, projectContext: { kind: 'literal', value: { projectRef: { serverId: 'home', projectKey: 'docs' } } } } }] },
@@ -740,6 +1176,12 @@ describe('accepted Workflow selection bindings', () => {
     expect(buildSessionSpawnNewArgs(projectStart, { surface: 'agent', serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'start', approvalProfileId: 'profile:strict',
       actionCaller: { kind: 'workflowRun', runId: 'run', starterDepth: 1, turnDepth: 1 } })).toMatchObject({ ok: true, args: {
       projectContext: { projectRef: { projectKey: 'docs' } }, approvalProfileId: 'profile:strict' } });
+    const afterEdit = await materialize({ definition: authored, context: chosenContext, effects: { ...effects,
+      readLaunchProfile: async id => id === preset.id ? { ...preset, profileRecordRevision: 2 } : null,
+    } });
+    expect(afterEdit).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, {
+      selection: { profileRevision: { record: 2 } },
+    }] } });
     // A replay keeps what the accepted Preset filled in, binds an edited input, and takes no other Preset.
     const replay = { definition: authored, replay: { snapshot: accepted.snapshot }, effects: { ...effects,
       readLaunchProfile: async () => { throw new Error('Replay opened the Preset again'); } } };
@@ -1001,10 +1443,77 @@ describe('accepted Workflow selection bindings', () => {
       fresh: ['builtin:external_restricted', 'trigger'], looser: ['builtin:external_restricted', 'trigger'], deliver: ['custom:own', 'workflow'],
     });
   });
+  it.each(['trigger', 'outside_start'] as const)('freezes the %s approval on a Run start that names a private Preset', async approvalProfileSource => {
+    const approvalProfileId = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+    const presetId = 'private-preset';
+    const accepted = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'start', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+        input: { presetId: { kind: 'literal', value: presetId }, intent: { kind: 'literal', value: 'agent' },
+          instructions: { kind: 'literal', value: 'Check the release' },
+          retentionPolicy: { kind: 'literal', value: 'ephemeral' }, runClass: { kind: 'literal', value: 'bounded' },
+          ioMode: { kind: 'literal', value: 'request_response' } } }] },
+      context: { ...context, origin: { kind: 'direct', actionPolicy: {
+        authority: 'account_automation', approvalProfileId, approvalProfileSource,
+      } } },
+      effects: { resolveTargetAvailability: available, readActionContract: async actionId =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves).toMatchObject([{
+      approvalProfileSource, selection: { approvalProfileId }, actionInput: { presetId },
+    }]);
+  });
+
+  it('keeps capabilities switched off in the Workflow when a step chooses another Agent', async () => {
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const accepted = await materialize({ definition: { ...definition,
+      defaults: { agentTarget, capabilitySelection: { skills: { forceExcludeSkillIds: ['deploy'] } } },
+      blocks: [{ ...definition.blocks[0], execution: { agentTarget: claude } }],
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves).toMatchObject([{ selection: {
+      agentTarget: claude, capabilitySelection: { skills: { forceExcludeSkillIds: ['deploy'] } },
+    } }]);
+  });
+
   describe('for a nested Workflow', () => {
     const childId = '22222222-2222-4222-8222-222222222222';
     const child = { ...definition, defaults: { agentTarget, approvalProfileId: 'custom:own' } };
     const nesting = { ...definition, blocks: [{ kind: 'workflow', id: 'call', workflowRef: childId, input: {} }] };
+    it('keeps a default Session Preset inherited by a called Workflow Review on replay', async () => {
+      const roleId = 'release-role';
+      const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('release-preset'),
+        startsAs: { kind: 'role', roleId }, preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) });
+      const role = RoleArtifactV1Schema.parse({ name: 'Release Role', enabled: true, workspaceWrites: 'deny',
+        secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Check the release.'), runsAs: { kind: 'session' } });
+      const childReview = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { profileId: preset.id }, blocks: [{
+        kind: 'action', id: 'check', actionId: REVIEW_START_ACTION_ID_V1, input: {
+          target: { kind: 'literal', value: { kind: 'detached' } },
+          permissionMode: { kind: 'literal', value: 'read_only' },
+          instructions: { kind: 'literal', value: 'Review the release.' },
+          reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) }] },
+        },
+      }] });
+      const effects = { resolveTargetAvailability: available,
+        readWorkflowDefinition: async () => ({ definition: childReview, sourceKey: childId }),
+        readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+        readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+        readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      };
+      const first = await materialize({ definition: nesting, effects });
+      if (!first.ok) throw new Error(JSON.stringify(first.error));
+      const replay = await materialize({ definition: nesting, effects: { resolveTargetAvailability: available },
+        replay: { snapshot: first.snapshot } });
+      if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+      for (const { snapshot, agentStartLeaves } of [first, replay]) {
+        const frozenReview = snapshot.frozenChildren[childId]?.blocks[0];
+        expect(frozenReview).toMatchObject({ kind: 'action', actionId: REVIEW_START_ACTION_ID_V1 });
+        expect(frozenReview?.kind === 'action' && frozenReview.execution?.profileId).toBeUndefined();
+        expect(snapshot.materializedLeaves.find(leaf => leaf.sourceKey === childId && leaf.blockId === 'check'))
+          .toMatchObject({ selection: { profileId: preset.id }, role: { roleId, runsAs: { kind: 'session' } } });
+        expect(agentStartLeaves).toMatchObject([{ actionId: REVIEW_START_ACTION_ID_V1, facts: { profileId: preset.id } }]);
+      }
+    });
     it('runs a nested Workflow under the profile saved in it and keeps who saved it', async () => {
       const savedBy = { kind: 'agent', accountId: 'account' };
       const accepted = await materialize({ definition: nesting, effects: { resolveTargetAvailability: available,
@@ -1205,7 +1714,7 @@ describe('accepted Workflow selection bindings', () => {
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
       agentTarget, ...(preset ? { profileId: preset.id } : { roleId }), modelSelection,
     });
-    const authored = { version: 1, defaults: {}, inputs: [{ name: 'chosen', valueType: 'json', required: true,
+    const authored = { version: 1, defaults: { settings: { coordinationBigWork: 'show_plan_first' } }, inputs: [{ name: 'chosen', valueType: 'json', required: true,
       inputType: { hostType: 'agentParticipant' } }],
       blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'chosen' } } }] };
     const chosenContext = { ...context, inputs: { chosen: { kind: 'model', launch } } };
@@ -1214,6 +1723,9 @@ describe('accepted Workflow selection bindings', () => {
         readRoleSelection: async (id?: string) => id === roleId ? { settingsRoles: { [roleId]: role } } : {} } });
     expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
       role: { roleId, workspaceWrites: 'deny' }, participant: { kind: 'model', launch: { modelSelection, roleId } },
+      participantBindings: { selections: [{ selection: {
+        workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first', bigWorkSource: 'workflow' },
+      } }] },
     }] } });
     if (!accepted.ok) throw new Error(accepted.error.code);
     const readAgain = async () => { throw new Error('Replay cannot reopen a Preset or Role'); };
@@ -1324,9 +1836,13 @@ describe('accepted Workflow selection bindings', () => {
     expect(() => resolveWorkflowAcceptedStepSelectionV1(accepted.materializedLeaves[0]!, {
       kind: 'model', launch: { ...launch, directory: { kind: 'path', path: '/different' } },
     }, accepted.inputs)).toThrow(expect.objectContaining({ code: 'invalid_input' }));
-    expect(await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [{
-      kind: 'model', launch: { ...launch, executionTarget: { ...launch.executionTarget, machineId: 'other-machine' } },
-    }] } } })).toMatchObject({ ok: false, error: { code: 'target_unavailable' } });
+    const remote = { kind: 'model', launch: { ...launch,
+      executionTarget: { ...launch.executionTarget, machineId: 'other-machine' } } };
+    expect(await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [remote] } },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => emptyProfile('review-profile') } }))
+      .toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ participantBindings: {
+        selections: [{ participant: remote }],
+      } }] } });
     const empty = await materialize({ definition: authored, context: { ...context, inputs: { reviewers: [] } } });
     expect(empty).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ participantBindings: { selections: [] } }] },
       agentStartLeaves: [] });

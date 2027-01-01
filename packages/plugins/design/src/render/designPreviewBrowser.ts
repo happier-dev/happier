@@ -97,7 +97,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const { body, header } = input;
         const { work, media } = decodeDesignWorkContent({ header, body: body.kind === 'text' ? body.text : body },
             body.kind === 'binary' ? body.bytes : undefined, { admit: 'work-or-preview' });
-        const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
+        // A set of photos is its photos: the empty frame it started with is nothing to look at.
+        const photos = readDesignReviewAlbum(work);
+        const frameIds = photos?.map(photo => photo.frameId) ?? work.roots.flatMap(id => frameIdsUnder(work, id));
         const document = root.ownerDocument;
         const stylesheet = document.createElement('link');
         stylesheet.rel = 'stylesheet';
@@ -204,9 +206,14 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         // Open on the breakpoint that fits the guest's screen, so a phone shows the phone design first.
         const screenWidth = document.defaultView?.innerWidth ?? Number.POSITIVE_INFINITY;
         const bySize = [...new Set(frameIds.flatMap(id => designFrameViewports(work, id, viewports)))].sort((left, right) => right.width - left.width);
-        const initialViewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
+        // A comparison scales each side to its column, so it opens on the size nearest the window's: a wide page compares
+        // whole desktop frames and keeps what changed in view under them.
+        const initialViewportId = (input.mode === 'compare'
+            ? [...bySize].sort((left, right) => Math.abs(left.width - screenWidth) - Math.abs(right.width - screenWidth))[0]
+            : bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
         let viewportId = initialViewportId;
-        let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
+        // Photos have a size each, so none of them stands for a breakpoint: a set opens on its first.
+        let frameId = photos ? frameIds[0]! : frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
         const preferredModeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
         // Each frame opens in the mode it was saved with; the guest's own pick then holds for every frame.
         let chosenModeId: string | undefined;
@@ -231,7 +238,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
 
         setOptions(framePicker, frameIds.map(id => {
             const locked = viewports.find(viewport => viewport.id === work.frames[id]!.viewportId);
-            return { id, label: locked ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
+            return { id, label: locked && !photos ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
         }), frameId);
         framePicker.hidden = frameIds.length === 1;
         function drawThemes(modeId: string | undefined) {
@@ -280,6 +287,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const fit = button(zooms, 'Fit to screen', [], () => { zoom = undefined; layout(); });
         fit.className = 'design-preview__zoom';
         button(zooms, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
+        // Somebody looking at one photo of a set needs only the zoom.
+        const album = review && photos;
+        if (album) toolbar.replaceChildren(zooms);
         preview.append(stylesheet, stage);
         if (input.mode !== 'compare') preview.append(toolbar);
         root.replaceChildren(preview);
@@ -360,7 +370,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             dimensions = scene.viewport;
             const viewport = available.find(entry => entry.id === viewportId);
             labelTitle.textContent = work.nodes[frameId]!.title;
-            labelMeta.textContent = `${viewport?.name ?? ''} · ${dimensions.width} × ${dimensions.height}`;
+            labelMeta.textContent = `${photos ? '' : `${viewport?.name ?? ''} · `}${dimensions.width} × ${dimensions.height}`;
             frameHost.style.width = `${dimensions.width}px`;
             frameHost.style.height = `${dimensions.height}px`;
             renderer.render({ frame, ...dimensions, tokens: scene.tokens, fonts: frameMedia?.fonts });
@@ -414,7 +424,6 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const observer = new ResizeObserver(layout);
         observer.observe(stage);
         const unobserve = review?.observePins(next => { pins = next; placePins(); });
-        const album = review && readDesignReviewAlbum(work);
         review?.connect({
             ...(album ? { album: album.map(photo => ({
                 ...photo,

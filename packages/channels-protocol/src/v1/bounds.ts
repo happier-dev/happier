@@ -14,6 +14,9 @@ export const CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1 = 'providers';
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_ID_V1 = 'happier.channels/providers';
 export const CONVERSATION_PROVIDERS_CONTRIBUTION_PROTOCOL_VERSION_V1 = 1;
 
+export const CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1 = 'bound-session';
+export const CHANNEL_INGRESS_SUPERVISOR_ID_V1 = 'ingress-supervisor';
+
 export const CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1 = 'connections-invalidated-v1';
 
 /** Content-free reasons retained by ingress and exposed by terminal attention reads. */

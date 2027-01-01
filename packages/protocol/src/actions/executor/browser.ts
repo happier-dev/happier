@@ -162,8 +162,14 @@ export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArg
   // once here so every Action caller and durable approval records the same result.
   const command = BrowserCommandDispatchResultV1Schema.safeParse(result);
   if (command.success && command.data.status === 'failed') {
+    const cause = command.data.error.navigationFailure;
     return { ok: false, errorCode: command.data.error.code, error: command.data.error.message, details: command.data,
-      failureCause: readActionFailureCauseV1({ phase: args.actionId, errorClass: 'Error', errorCode: command.data.error.code, httpStatus: null }) };
+      failureCause: readActionFailureCauseV1({
+        phase: args.actionId, errorClass: 'Error', errorCode: command.data.error.code, httpStatus: null,
+        ...(cause?.kind === 'network' ? { nativeErrorCode: cause.errorText } : {}),
+        ...(cause?.kind === 'download' ? { nativeErrorReason: 'navigation_download' } : {}),
+        ...(cause?.kind === 'timeout' ? { nativeErrorReason: 'navigation_timeout' } : {}),
+      }) };
   }
   if (args.actionId === 'browser.automation.click') {
     const automation = BrowserAutomationActionResultV1Schema.safeParse(result);

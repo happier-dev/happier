@@ -37,6 +37,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
+import type { WorkflowStartFormDisclosure } from '@/sync/ops/actions/defaultActionExecutor';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
@@ -80,8 +81,11 @@ export type WorkflowRunNowRequest = Readonly<{
     /** Immutable birth relationship for a Machine created for this task. */
     managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
     acquiredWorkflowComputer?: true;
+    /** The requester sign-in disclosure rendered for this Start press. */
+    workflowStartFormDisclosure?: WorkflowStartFormDisclosure;
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
+    settings?: WorkflowRunStartRequestV1['settings'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
     roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
     /** Which tests of a suite run; absent is all of them. */
@@ -91,6 +95,8 @@ export type WorkflowRunNowRequest = Readonly<{
      * on the wire so older/current callers retain the same canonical shape.
      */
     executionTarget?: WorkflowRunStartRequestV1['executionTarget'];
+    /** `compare` skips the work when it finds what it found last time; `bypass` runs it again anyway. */
+    observationComparison?: WorkflowRunStartRequestV1['observationComparison'];
     onComplete?: WorkflowRunStartRequestV1['onComplete'];
     /** Exact committed Discussion question; admission derives its frontier. */
     origin?: WorkflowRunStartRequestV1['origin'];
@@ -182,10 +188,11 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
-    | 'executionTarget' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
+type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'settings' | 'roleOverrides' | 'testSelection'
+    | 'executionTarget' | 'observationComparison' | 'onComplete' | 'origin' | 'project'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
+    const pool = request.project && isWorkflowPoolProject(request.project) ? request.project.sessionPlacement : undefined;
     // Retain the exact transport snapshot, including permissive ingress data,
     // rather than the composer's mutable objects across an unknown outcome.
     return WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({
@@ -195,11 +202,14 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
         ...(request.metadata === undefined ? {} : { metadata: request.metadata }),
         ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
+        ...(request.settings === undefined ? {} : { settings: request.settings }),
         ...(request.roleOverrides === undefined ? {} : { roleOverrides: request.roleOverrides }),
         ...(request.testSelection === undefined ? {} : { testSelection: request.testSelection }),
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'
             ? {}
             : { executionTarget: request.executionTarget }),
+        ...(request.observationComparison === undefined ? {} : { observationComparison: request.observationComparison }),
+        ...(pool ? { newSessionPlacement: { kind: pool.kind, homeId: pool.homeId, poolId: pool.poolId } } : {}),
         ...(request.onComplete === undefined ? {} : { onComplete: request.onComplete }),
         ...(request.origin === undefined ? {} : { origin: request.origin }),
     }));
@@ -229,7 +239,7 @@ async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Rea
     const placement = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
     const { project, input = reviewed } = placement;
     const acquiredWorkflowComputer = placement.acquiredWorkflowComputer ?? request.acquiredWorkflowComputer;
-    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer ? undefined : {
+    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer && !request.workflowStartFormDisclosure ? undefined : {
         ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
         ...(request.originSessionId === undefined ? {} : { defaultSessionId: request.originSessionId }),
         ...(project === undefined ? {} : { externalActionTarget: {
@@ -237,6 +247,7 @@ async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Rea
             machineId: project.machineId,
             project: projectAcceptedWorkflowRunTarget(project),
         } }),
+        ...(request.workflowStartFormDisclosure ? { workflowStartFormDisclosure: request.workflowStartFormDisclosure } : {}),
     };
     return { input, context,
         ...(request.confirmed === true ? { confirmed: true as const } : {}),

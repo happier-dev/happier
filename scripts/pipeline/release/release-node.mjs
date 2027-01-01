@@ -89,8 +89,7 @@ export async function executeReleaseNode(request, env = process.env, download = 
       ], { ...env, GITHUB_TOKEN: env.GITHUB_TOKEN || env.GH_TOKEN });
       const { checksumsName } = await inspectImmutableReleaseCandidate({ directory, sourceTag: candidate.tag });
       script('verify-artifacts', ['--artifacts-dir', directory, '--checksums', join(directory, checksumsName),
-        '--public-key', 'apps/website/public/happier-release.pub', '--require-all-artifacts-checksummed',
-        '--require-signature', '--skip-smoke']);
+        '--require-all-artifacts-checksummed', '--require-signature', '--skip-smoke']);
       if (product !== 'cli' && product !== 'ui-web') {
         const spec = getBinaryPublishProductSpec(product === 'stack' ? 'hstack' : product);
         const manifest = JSON.parse(await readFile(join(directory, 'latest.json'), 'utf8'));

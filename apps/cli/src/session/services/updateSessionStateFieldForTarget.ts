@@ -1,4 +1,5 @@
 import { SessionStateFieldApprovalConflict } from '@happier-dev/agents/session/state/metadataWriters';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionStateFieldApprovalBasisV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import type { StoredCredentials } from '@/persistence';
 import { SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptTitlePermission';
@@ -97,6 +98,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   expectedValue?: SessionStateFieldValue<F> | null;
   currentness?: SessionMetadataMutationCurrentness;
   checkMetadata?: (metadata: unknown) => void;
+  metadataPostprocess?: (metadata: Record<string, unknown>) => Promise<Record<string, unknown>>;
 }>): Promise<UpdateSessionMetadataForTargetResult> {
   assertSessionMetadataMutationCurrentness(params.currentness);
   let targetResult: UpdateSessionMetadataForTargetResult | null = null;
@@ -122,7 +124,8 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
             ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
             updater: (metadata, context) => {
               params.checkMetadata?.(metadata);
-              return updater(metadata, context?.metadataRevision);
+              const updated = updater(metadata, context?.metadataRevision);
+              return params.metadataPostprocess ? params.metadataPostprocess(updated) : updated;
             },
             currentness: params.currentness,
             botPausedAt: params.botPausedAt,
@@ -142,15 +145,14 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
           };
         } catch (error) {
           assertSessionMetadataMutationCurrentness(params.currentness);
-          // The shared Session transport adapter already classified these as the
-          // established control codes; Action normalization reports them as thrown.
           if (error instanceof SessionAgentTitleUpdateDenied) throw error;
           if (error instanceof SessionStateFieldApprovalConflict) {
             targetResult = { ok: false, code: error.code, effectAttempted: false };
             return { ok: false, reason: error.code, effectAttempted: false };
           }
           const controlCode = (error as { code?: unknown } | null)?.code;
-          if (controlCode === 'server_unreachable' || controlCode === 'not_authenticated') throw error;
+          // Action normalization preserves failures already classified by the Session transport.
+          if (isActionExecuteFailure(error) || controlCode === 'server_unreachable' || controlCode === 'not_authenticated') throw error;
           portFailureCode = resolveMetadataPortFailureCode(error);
           return {
             ok: false,

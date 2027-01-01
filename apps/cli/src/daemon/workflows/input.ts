@@ -5,12 +5,22 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/proto
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import type { WorkflowMetricInvestigationEvidenceV1, WORKFLOW_TEST_EVENT_VALUE_MISSING } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema, type WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowSeriesCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
+import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationEventSourceInstanceIdV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
+import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import {
+  ASSIGNED_ISSUE_INPUT_V1, ASSIGNMENT_RESPONDER_INPUT_V1, ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1,
+} from '@happier-dev/protocol/workflows/builtins/examples';
+import type { WorkflowRoleOverridesV1 } from '@happier-dev/protocol/workflows/workflowRoleOverridesV1';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationConversationOccurrenceEvidenceV1Schema, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunConversationTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunRecipeSchemaV1';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
@@ -19,13 +29,14 @@ import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type 
 import { describePreparedReviewForPrompt } from './preparedReviewPrompt';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext, type WorkflowPromptContext, type WorkflowPromptResultSource } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
-import { deriveMetricSeriesRange, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { type WorkflowMetricCrossingV1, deriveLatestCompleteMetricPeriod, deriveMetricSeriesRange, evaluateWorkflowMetricSeries, formatWorkflowMetricAlertPeriodLabel, formatWorkflowThresholdNoticeLimit } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
 export type { WorkflowJsonValue } from './workflowValues';
 
 export type WorkflowInputResolutionErrorCode =
   | 'missing_reference'
+  | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING
   | 'referenced_step_did_not_run'
   | 'invalid_reference_scope'
   | 'invalid_condition'
@@ -33,6 +44,7 @@ export type WorkflowInputResolutionErrorCode =
   | 'missing_required_input'
   | 'target_unavailable'
   | 'workflow_session_context_unavailable'
+  | 'workflow_session_context_session_not_started_by_run'
   | 'workflow_discussion_context_unavailable'
   | 'workflow_input_too_large'
   | Extract<WorkflowReadingV1, { kind: 'unavailable' }>['reason'];
@@ -45,6 +57,19 @@ export class WorkflowInputResolutionError extends Error {
     this.name = 'WorkflowInputResolutionError';
     this.code = code;
   }
+}
+
+export function readBoundPluginEventTrigger(
+  automationId: string,
+  cause: AutomationRunCause | undefined,
+  payload: unknown,
+) {
+  if (cause?.kind !== 'trigger' || cause.triggerKind !== 'pluginEvent') return undefined;
+  return readAutomationTriggerDefinitionStoredPayloadV1({
+    binding: { v: 1, automationId, triggerId: cause.triggerId, triggerRevision: cause.triggerRevision,
+      triggerKind: 'pluginEvent', eventRef: cause.evidence.eventRef, sourceSelectorId: cause.evidence.sourceSelectorId },
+    payload,
+  });
 }
 
 /**
@@ -60,6 +85,9 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
   cause: AutomationRunCause;
   openedEvidence: unknown | null;
   diffFingerprint?: string;
+  matchedPluginEvent?: AutomationRunPluginEventTriggerEvidenceV1 | AutomationPluginEventOccurrenceEvidenceV1;
+  admittedPluginTrigger?: ReturnType<typeof readBoundPluginEventTrigger>;
+  roleOverrides?: WorkflowRoleOverridesV1;
 }>): Readonly<Record<string, WorkflowJsonValue>> {
   // Run admission owns this identity; opaque event payloads and trigger constants cannot replace it.
   const admittedEvidence = { automationId: params.automationId,
@@ -95,9 +123,30 @@ export function resolveAutomationWorkflowOccurrenceSeed(params: Readonly<{
     evidence = input;
   }
   if (!isWorkflowJsonObject(evidence)) throw new WorkflowInputResolutionError('invalid_input');
+  const event = params.matchedPluginEvent;
+  const trigger = params.admittedPluginTrigger;
+  const sourceInstanceId = event && 'sourceInstanceId' in event ? event.sourceInstanceId
+    : trigger?.kind === 'available' && isWorkflowJsonObject(trigger.definition)
+      ? AutomationEventSourceInstanceIdV1Schema.safeParse(trigger.definition.sourceInstanceId).data
+      : undefined;
+  const assignment = event && sourceInstanceId && readAdmittedAutomationMissedIssueEvidenceV1({
+    pluginId: event.eventRef.pluginId, payload: event.payload, sourceInstanceId,
+  });
+  const watched = trigger?.kind === 'available' && isWorkflowJsonObject(trigger.definition) ? trigger.definition.sourceConfig : undefined;
+  const watchedAccount = isWorkflowJsonObject(watched) ? QualifiedConnectedAccountRefSchema.safeParse(watched.credentialRef) : null;
+  const watchedAs = watchedAccount?.success ? watchedAccount.data : undefined;
+  // Contributed Actions launch their own Sessions and have no native Workflow role binding.
+  const targetKey = assignment
+    ? params.roleOverrides?.find(role => role.roleId === ASSIGNMENT_FIX_RESPONDER_ROLE_ID_V1)?.engine?.agentTargetKey
+    : undefined;
+  const projectedEvidence: Readonly<Record<string, WorkflowJsonValue>> = assignment ? { ...evidence,
+    // The event's source id names what is watched. The list that opens the issue has ids of its own, so it gets the account.
+    [ASSIGNED_ISSUE_INPUT_V1]: { entryRef: assignment.entryRef, ...(watchedAs ? { preferredAccount: watchedAs } : {}) },
+    [ASSIGNMENT_RESPONDER_INPUT_V1]: targetKey === undefined ? { kind: 'configured' } : { kind: 'target', targetKey },
+  } : evidence;
   return params.cause.kind === 'trigger' || params.cause.triggerId !== undefined
-    ? { ...evidence, triggerId: params.cause.triggerId!, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey }
-    : { ...evidence, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
+    ? { ...projectedEvidence, triggerId: params.cause.triggerId!, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey }
+    : { ...projectedEvidence, ...admittedEvidence, occurrenceKey: params.cause.occurrenceKey };
 }
 
 function matchesDeclaredInputType(value: WorkflowJsonValue, valueType: WorkflowDefinitionV1['inputs'][number]['valueType']): boolean {
@@ -148,6 +197,7 @@ export type WorkflowValueResolutionRuntime = Readonly<{
   metricSeriesSeasonalities?: readonly WorkflowSeriesCondition['seasonality'][];
   stepFailure?: Readonly<{ reason?: string; failureCause?: ActionFailureCauseV1 }>;
   triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
+  missingTriggerEventValueCode?: typeof WORKFLOW_TEST_EVENT_VALUE_MISSING;
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{
     index: number;
@@ -162,18 +212,18 @@ export type WorkflowValueResolutionRuntime = Readonly<{
     producer: WorkflowAuthoredProducerRef,
     path: readonly (string | number)[],
     missingPathCode?: 'invalid_reference_scope' | 'missing_reference',
-    projection?: 'comparison',
+    projection?: 'comparison' | 'local_session_context',
   ) => Promise<WorkflowJsonValue>;
   resolveResultSource?: (producer: WorkflowAuthoredProducerRef, path: readonly (string | number)[]) => Promise<WorkflowPromptResultSource>;
   resolveWorkspace: (
     producer: WorkflowAuthoredProducerRef,
   ) => Promise<Readonly<{ directory: string; checkoutRootPath: string }>>;
-  resolveProducerSession?: (producer: WorkflowAuthoredProducerRef) => Promise<Readonly<{ serverId: string; sessionId: string }>>;
+  resolveProducerSession?: (reference: Extract<WorkflowValueReference, { kind: 'session' }>) => Promise<WorkflowJsonValue>;
   resolveProducerGoalRevision?: (producer: WorkflowAuthoredProducerRef) => Promise<string | null | undefined>;
   resolveLoopTrailingCount?: (
     reference: Extract<WorkflowValueReference, { kind: 'loop_trailing_count' }>,
   ) => Promise<number>;
-  resolveSessionContext?: (recentTurns: number) => Promise<WorkflowSessionContextV1>;
+  resolveSessionContext?: (recentTurns: number, sessionId?: string) => Promise<WorkflowSessionContextV1>;
   resolveSessionContextField?: (field: Exclude<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'goal.revision'>) => Promise<string | number | null>;
   /** Captures only demanded sources for one condition; the next evaluation starts fresh. */
   createSessionContextFieldResolver?: () => NonNullable<WorkflowValueResolutionRuntime['resolveSessionContextField']>;
@@ -251,10 +301,11 @@ export async function resolveWorkflowActionFieldBinding(
 export async function resolveWorkflowValueReference(
   reference: WorkflowValueReference,
   runtime: WorkflowValueResolutionRuntime,
-  resultProjection?: 'comparison',
+  resultProjection?: 'comparison' | 'local_session_context',
 ): Promise<WorkflowJsonValue> {
   switch (reference.kind) {
     case 'metric_series_range':
+      if (reference.seasonality === undefined) return deriveLatestCompleteMetricPeriod(Date.now(), reference.granularity);
       if (runtime.metricSeriesAnchorMs === undefined) throw new WorkflowInputResolutionError('invalid_reference_scope');
       return deriveMetricSeriesRange(runtime.metricSeriesAnchorMs, reference.granularity, reference.seasonality, ...(runtime.metricSeriesSeasonalities ?? []));
     case 'literal':
@@ -264,10 +315,26 @@ export async function resolveWorkflowValueReference(
       return await runtime.resolveDiscussionContext(reference.scope);
     }
     case 'session_context': {
+      let sessionId: string | undefined;
+      if (reference.session) {
+        const optional = reference.session.optional === true;
+        const value = await resolveWorkflowValueReference(reference.session, runtime,
+          reference.session.kind === 'result' && optional ? 'local_session_context' : undefined).catch((error: unknown) => {
+          if (optional && error instanceof WorkflowInputResolutionError
+            && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run')) return undefined;
+          throw error;
+        });
+        if (value == null && optional) return { usage: { kind: 'unavailable' }, turns: [], truncated: false };
+        if (typeof value !== 'string' || value.trim() === '') {
+          throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+        }
+        sessionId = value;
+      }
       if (!runtime.resolveSessionContext) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return projectNativeJsonValueForTransport(
-        WorkflowSessionContextV1Schema.parse(await runtime.resolveSessionContext(reference.recentTurns)),
-      );
+      const context = sessionId === undefined
+        ? await runtime.resolveSessionContext(reference.recentTurns)
+        : await runtime.resolveSessionContext(reference.recentTurns, sessionId);
+      return projectNativeJsonValueForTransport(WorkflowSessionContextV1Schema.parse(context));
     }
     case 'session_context_field': {
       if (reference.field === 'goal.revision') {
@@ -286,7 +353,7 @@ export async function resolveWorkflowValueReference(
     }
     case 'trigger_event': {
       const value = readWorkflowTriggerEventValueV1(runtime.triggerEventValues, reference);
-      if (value === undefined) throw new WorkflowInputResolutionError('missing_reference');
+      if (value === undefined) throw new WorkflowInputResolutionError(runtime.missingTriggerEventValueCode ?? 'missing_reference');
       return value;
     }
     case 'result': {
@@ -301,8 +368,7 @@ export async function resolveWorkflowValueReference(
     }
     case 'session': {
       if (!runtime.resolveProducerSession) throw new WorkflowInputResolutionError('target_unavailable');
-      const session = await runtime.resolveProducerSession(reference.producer);
-      return reference.field === 'sessionId' ? session.sessionId : session;
+      return await runtime.resolveProducerSession(reference);
     }
     case 'loop_trailing_count': {
       if (!runtime.resolveLoopTrailingCount) throw new WorkflowInputResolutionError('invalid_reference_scope');
@@ -430,6 +496,8 @@ async function evaluateWorkflowConditionLeaf(
     return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
   }
   switch (condition.kind) {
+    case 'list_changed':
+      throw new WorkflowInputResolutionError('invalid_condition');
     case 'exists':
       return await referenceExists(condition.value, runtime);
     case 'compare': {
@@ -531,6 +599,29 @@ export type MaterializedWorkflowStepInput = Readonly<{
   discussionReplyTo?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
 }>;
 
+export type WorkflowHomeViewCheckContext = WorkflowMetricCrossingV1;
+
+function describeWorkflowMetricCrossing(crossing: WorkflowMetricCrossingV1 | WorkflowMetricInvestigationEvidenceV1): string {
+  const reading = (value: number, from: number, to: number) =>
+    `For ${formatWorkflowMetricAlertPeriodLabel(to, from)} the number was ${value}.`;
+  const lines = [reading(crossing.value, crossing.period.from, crossing.period.to)];
+  if (crossing.limit !== null) {
+    const side = crossing.chart?.limit?.side ?? (crossing.value >= crossing.limit ? 'above' : 'below');
+    lines.push(formatWorkflowThresholdNoticeLimit({ side, limit: String(crossing.limit) }));
+  }
+  if (crossing.chart) {
+    for (const point of crossing.chart.points.slice(0, crossing.chart.pointIndex)) {
+      lines.push(reading(point.value, point.periodStart, point.periodEnd));
+    }
+  } else if ('readings' in crossing) {
+    for (const point of crossing.readings) {
+      if (point.period.to < crossing.period.to) lines.push(reading(point.value, point.period.from, point.period.to));
+    }
+  }
+  if ('link' in crossing) lines.push(`Chart: ${crossing.link.artifactId}.`);
+  return lines.join('\n');
+}
+
 export async function materializeWorkflowStepInput(params: Readonly<{
   document: WorkflowStepComposerDocument;
   references: readonly WorkflowValueReference[];
@@ -538,9 +629,11 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   retainedInput?: WorkflowAuthoredInputV1;
   compactForRunStart?: boolean;
   runtime: WorkflowValueResolutionRuntime;
-  reviewContext?: Readonly<{ runId: string; invocationRecordId: string }>;
+  reviewContext?: Readonly<{ runId: string; invocationRecordId: string; publicationOnly?: true }>;
   /** Immutable Automation origin, carried only for prompt presentation. */
   automationCause?: AutomationRunCause;
+  homeViewCheck?: WorkflowHomeViewCheckContext;
+  metricReactionCrossing?: WorkflowMetricInvestigationEvidenceV1;
 }>): Promise<MaterializedWorkflowStepInput> {
   const retained = params.retainedInput;
   if (retained?.renderedText !== undefined) {
@@ -598,12 +691,20 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       throw error;
     }
   }
+  if (params.metricReactionCrossing) values.push(params.metricReactionCrossing);
   const promptContext = (await Promise.all(resolvedInputs.map(async entry => projectWorkflowPromptContext({ ...entry,
     ...(entry.reference.kind === 'result' && runtime.resolveResultSource
       ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
+  const crossing = params.metricReactionCrossing ?? params.homeViewCheck;
+  const authoredText = crossing === undefined ? params.document.text
+    : `${params.document.text}\n\n${describeWorkflowMetricCrossing(crossing)}`;
   const render = (projection = promptContext) => {
-    const authored = values.length === 0 ? params.document.text
-      : `${params.document.text}\n\n${renderWorkflowPromptContext(projection)}`;
+    const authored = resolvedInputs.length === 0 ? authoredText
+      : `${authoredText}\n\n${renderWorkflowPromptContext(projection)}`;
+    if (params.reviewContext?.publicationOnly) {
+      const target = JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId } });
+      return `${authored}\n\nYou may publish a provisional result with workflow.run.invocations.publish_draft using ${target} and value. For the first publication, use the exact invocation’s content revision as expectedContentRevision. For subsequent publications, take expectedContentRevision from invocation.index.contentRevision in the previous answer. Read the row again only after currentness_conflict. Hand in the final result when you finish.`;
+    }
     return params.reviewContext === undefined ? authored
       : `${authored}\n\nThis step requires human review. You may publish a provisional result with workflow.run.invocations.publish_draft using ${JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId } })} and value. Read the exact invocation and use its current content revision as expectedContentRevision. Publishing does not approve the result or continue the workflow.`;
   };

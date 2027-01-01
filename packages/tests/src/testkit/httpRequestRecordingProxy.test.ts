@@ -7,10 +7,17 @@ import type { Duplex } from 'node:stream';
 import { networkInterfaces } from 'node:os';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
+import { EXECUTION_RUN_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
+  ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionResponseEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { describe, expect, it, vi } from 'vitest';
+import { WebSocket, WebSocketServer } from 'ws';
 
-import { RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES, startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
+import { describeNewerHomeRefusals, RECORDED_HTTP_PROXY_REQUEST_BODY_MAX_BYTES, startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { withTimeoutMs } from './timing/withTimeout';
 import { createEphemeralTlsServerFixture } from './tls/ephemeralTlsServerFixture.mjs';
 
@@ -45,6 +52,184 @@ async function waitForNoSockets(sockets: ReadonlySet<Socket>, label: string): Pr
 }
 
 describe('startHttpRequestRecordingProxy', () => {
+  it('names the transport route, issue path, and reader without exposing logged payloads', () => {
+    const log = [
+      'GET /v2/changes?token=sensitive',
+      'ZodError: [{"code":"unrecognized_keys","path":["changes",0,"hint"],"keys":["zzNewField"]}]',
+      '    at /checkout/node_modules/zod/v4/core/parse.js:12:8',
+      '    at Object.safeParse (/checkout/packages/protocol/src/lazyZodSchema.ts:177:24)',
+      '    at loadChanges (/checkout/apps/cli/src/api/changes.ts:105:21)',
+    ].join('\n');
+    expect(describeNewerHomeRefusals(log)).toEqual([
+      '/v2/changes — unrecognized_keys — changes.0.hint — apps/cli/src/api/changes.ts:105',
+    ]);
+    expect(describeNewerHomeRefusals(JSON.stringify({ message: log }))).toEqual([
+      '/v2/changes — unrecognized_keys — changes.0.hint — apps/cli/src/api/changes.ts:105',
+    ]);
+    expect(describeNewerHomeRefusals(log.split('\n').slice(1).join('\n'))).toEqual([
+      '(route absent from log) — unrecognized_keys — changes.0.hint — apps/cli/src/api/changes.ts:105',
+    ]);
+  });
+
+  it.each(['/socket.io/', '/v1/updates/'])('adds fields to newer Home replies and %s updates around opaque parts', async (socketPath) => {
+    const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'fixture', binding: {
+        actionId: 'session.title.set', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+        accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine', custodianAccountId: 'owner', installationId: 'installation',
+        target: { kind: 'machine', machineId: 'machine' },
+      },
+    });
+    const row = {
+      executionAuthorization,
+      id: 'session',
+      requestedAction: { v: 1, kind: 'send_now' },
+      content: { t: 'plain', v: { text: 'message' } },
+      ownerMetadata: { value: { t: 'plain', v: { title: 'session' } } },
+      sessionAccessWitness: { entries: [{ sessionId: 'session', status: 'available' }] },
+      prompt: { kind: 'ssh.trustHost', host: 'local', message: 'Trust this host?', keyType: null, fingerprint: 'fixture', existingFingerprint: null },
+      bindingsByServiceId: { example: { id: 'account' } },
+      sourceTruncations: { transcript: 1 },
+      metadata: { title: 'session' },
+      agentState: { working: false },
+      serverRelease: { channel: 'preview' },
+    };
+    const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' };
+    const update = { id: 'update', seq: 1, createdAt: 3, body: { t: 'update-machine', machineId: 'machine', access } };
+    const hint = { pluginDomain: 'availability', pluginId: 'example.tasks' };
+    const change = { kind: 'pluginDomain', cursor: 9, changedAt: 10, entityId: buildPluginDomainAccountChangeEntityId(hint), hint };
+    const request = '4212' + JSON.stringify([SOCKET_RPC_EVENTS.REQUEST, {
+      method: 'machine:stop',
+      machineAdmission: { v: 1, actorAccountId: 'owner' },
+      params: { sessionId: 'session' },
+    }]);
+    const target = createServer((req, res) => {
+      if (req.url?.startsWith(socketPath)) {
+        res.setHeader('content-type', 'text/plain');
+        res.end('2\x1e42["update",' + JSON.stringify(update) + ']\x1e' + request + '\x1e4313[{"ok":true}]');
+        return;
+      }
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ rows: [row], changes: [change] }));
+    });
+    const updates = new WebSocketServer({ server: target });
+    updates.on('connection', (ws) => {
+      ws.send('42["update",', { fin: false });
+      ws.send(JSON.stringify(update) + ']', { fin: true });
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    let mode: true | 'socket-ack' = true;
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, simulateNewerHome: () => mode,
+    });
+    const ws = new WebSocket(proxy.baseUrl.replace('http:', 'ws:') + socketPath + '?EIO=4&transport=websocket');
+    try {
+      const received = once(ws, 'message');
+      const expanded = {
+        ...row,
+        requestedAction: { ...row.requestedAction, zzNewField: true },
+        zzNewField: true,
+      };
+      expect(await (await fetch(proxy.baseUrl + '/v2/changes')).json()).toEqual({
+        rows: [expanded], changes: [{ ...change, hint: { ...hint, zzNewField: true }, zzNewField: true }], zzNewField: true,
+      });
+      for (const path of [
+        '/v1/auth/request',
+        '/v1/account/security',
+        '/v1/machines/test-machine/data-key-envelopes',
+        '/v2/sessions/data-key/envelopes/due',
+        '/v2/sessions/test-session/data-key/envelopes',
+      ]) {
+        expect(await (await fetch(proxy.baseUrl + path)).json(), path).toEqual({ rows: [row], changes: [change] });
+      }
+      const expandedUpdate = { ...update, zzNewField: true, body: {
+        ...update.body, zzNewField: true, access: { ...access, zzNewField: true,
+          custodian: { ...access.custodian, zzNewField: true } },
+      } };
+      const polling = await (await fetch(proxy.baseUrl + socketPath + '?EIO=4&transport=polling')).text();
+      expect(polling.split('\x1e')[0]).toBe('2');
+      expect.soft(JSON.parse(polling.split('\x1e')[1]!.slice(2))).toEqual(['update', expandedUpdate]);
+      expect.soft(polling.split('\x1e')[2]).toBe(request);
+      const [packet] = await received;
+      const event = JSON.parse(String(packet).slice(2));
+      expect.soft(event).toEqual(['update', expandedUpdate]);
+      expect(UpdateContainerSchema.parse(event[1]).body).toMatchObject({
+        t: 'update-machine', machineId: 'machine', access,
+      });
+
+      mode = 'socket-ack';
+      expect(await (await fetch(proxy.baseUrl + '/v2/changes')).json()).toEqual({ rows: [row], changes: [change] });
+      const acknowledgementOnly = await (await fetch(proxy.baseUrl + socketPath + '?EIO=4&transport=polling')).text();
+      expect(acknowledgementOnly.split('\x1e')).toEqual([
+        '2', '42["update",' + JSON.stringify(update) + ']', request, '4313[{"ok":true,"zzNewField":true}]',
+      ]);
+    } finally {
+      ws.terminate();
+      for (const client of updates.clients) client.terminate();
+      await proxy.stop();
+      updates.close();
+      await closeServer(target);
+    }
+  });
+
+  it('keeps the verification acknowledgement and encrypted Action reply exact', async () => {
+    const verificationPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(EXECUTION_RUN_GET_ACTION_ID_V1);
+    const verification = ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true });
+    const actionPath = EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + EXECUTION_RUN_GET_ACTION_ID_V1;
+    const encryptedResponse = ExternalActionResponseEnvelopeV2Schema.parse({
+      v: 2, actionId: EXECUTION_RUN_GET_ACTION_ID_V1, requestId: 'request-1', payload: { t: 'encrypted', c: 'ciphertext' },
+    });
+    const target = createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(req.url === actionPath ? encryptedResponse : verification));
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, simulateNewerHome: true,
+    });
+    try {
+      const verified = await fetch(proxy.baseUrl + verificationPath, { method: 'POST' });
+      expect(await verified.json()).toEqual(verification);
+      const action = await fetch(proxy.baseUrl + actionPath, { method: 'POST' });
+      expect(await action.json()).toEqual(encryptedResponse);
+      const ordinary = await fetch(proxy.baseUrl + actionPath + '?ordinary', { method: 'POST' });
+      expect(await ordinary.json()).toEqual({ ok: true, zzNewField: true });
+    } finally {
+      await proxy.stop();
+      await closeServer(target);
+    }
+  });
+
+  it('adds fields around the maintenance answer without changing its grants', async () => {
+    const grants = { reboot: 'ask', osUpdates: 'off', happierUpdates: 'automatic' };
+    const answer = { ok: true, machineId: 'machine', policy: { v: 1, window: null, grants } };
+    const target = createServer((_req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(answer));
+    });
+    await listen(target);
+    const address = target.address();
+    if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+    const proxy = await startHttpRequestRecordingProxy({
+      targetBaseUrl: `http://127.0.0.1:${address.port}`, simulateNewerHome: true,
+    });
+    try {
+      const result = await fetch(proxy.baseUrl + '/v1/machines/maintenance/get', { method: 'POST' });
+      expect(await result.json()).toEqual({
+        ...answer,
+        zzNewField: true,
+        policy: { ...answer.policy, zzNewField: true },
+      });
+    } finally {
+      await proxy.stop();
+      await closeServer(target);
+    }
+  });
+
   it('counts actual encoded HTTP bodies and upgraded bytes without retaining payloads', async () => {
     const body = gzipSync('synthetic transport body: 😀 '.repeat(128));
     const upgradedPayload = Buffer.from('synthetic upgraded response');

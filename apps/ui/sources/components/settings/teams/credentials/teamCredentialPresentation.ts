@@ -1,3 +1,4 @@
+import { BROKER_PERMISSION_UNCONFIRMED_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { findCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type {
     TeamCredentialBrokerPlacementV1,
@@ -109,6 +110,8 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
             return t('teams.credentials.source.connectedAccount');
         case 'provider':
             return t('teams.credentials.source.providerConnection');
+        case 'saved_secret':
+            return t('secrets.catalog.unavailableName');
     }
 }
 
@@ -432,6 +435,7 @@ export function credentialDirectExportFailureMessage(
     support?: TeamCredentialResourceSummaryV1['directExportSupport'],
     source?: TeamCredentialSourceBindingV1 | null,
 ): string | undefined {
+    if (source?.kind === 'saved_secret') return t('teams.credentials.share.deployKeyUse');
     if (support === 'unsupported') return credentialBrokeredSourceUseMessage(source?.kind === 'connected_account'
         ? source.target.account.service : source?.kind === 'connected_pool' ? source.target.service : undefined)
         ?? t('teams.credentials.edit.directUnsupported');
@@ -527,16 +531,21 @@ export function credentialFailureMessage(
             return t('teams.credentials.share.notSaved');
         case 'share_pool_accounts_required':
             return t('teams.credentials.share.accountsChanged');
+        case BROKER_PERMISSION_UNCONFIRMED_V1:
+            return t('standingPermissions.pausedProblem');
+        case 'broker_credential_withdrawn':
         case 'share_again_required':
             return `${t('teams.credentials.share.againWaiting')} ${t('teams.credentials.share.askAgain')}`;
         case 'shared_connection_changed':
             return teamCredentialConnectionChangedMessage();
         case 'shared_connection_off':
             return teamCredentialConnectionOffMessage();
+        case 'recipient_binding_changed':
+            return directReadinessLabel(failure.code);
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':
-            return t('session.pendingMessages.admissionRejected.modelNotGranted');
+            return t('session.startFailure.teamCredentialBinding.model_not_allowed');
         case 'broker_unavailable':
             if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');
@@ -603,7 +612,7 @@ export function credentialFailureMessage(
 export function credentialApprovalFailureMessage(
     code: string, brokerPlacement?: TeamCredentialBrokerPlacementV1 | null,
 ): string | null {
-    return credentialFailureMessage({ kind: 'unknown', retryable: false, code }, brokerPlacement);
+    return credentialFailureMessage({ kind: code === 'outcome_unknown' ? 'outcome_unknown' : 'unknown', retryable: false, code }, brokerPlacement);
 }
 
 /** Ending a share: when the sharer's own list can't be updated, the share stays. */

@@ -87,10 +87,11 @@ function readableText(
 }
 
 function roleName(definition: WorkflowDefinitionV1, roleId: string): string {
-    return findRoleDisplayName(roleId, definition.roles) ?? formatWorkflowFieldLabel(roleId);
+    return findRoleDisplayName(roleId, definition.roles) ?? t('roles.rail.title');
 }
 
-function agentName(identity: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>['identity']): string {
+/** The Agent's own name, as a reader of a Workflow sees it. */
+export function workflowAgentName(identity: NonNullable<WorkflowDefinitionV1['defaults']['agentTarget']>['identity']): string {
     const bundled = resolveBundledAgentIdFromContributionIdentity(identity);
     return (bundled && readBundledAgentPresentation(bundled)?.name) ?? formatWorkflowFieldLabel(identity.localId);
 }
@@ -104,7 +105,7 @@ function runRows(definition: WorkflowDefinitionV1, step: WorkflowStep): Workflow
     const roleId = engine !== undefined && 'roleId' in engine ? engine.roleId : undefined;
     const agent = binding !== undefined ? inputValue(definition, binding)
         : roleId !== undefined ? roleName(definition, roleId)
-            : selection.agentTarget ? agentName(selection.agentTarget.identity) : null;
+            : selection.agentTarget ? workflowAgentName(selection.agentTarget.identity) : null;
     const model = selection.modelSelection?.ref;
     // Only the Agent's own model: one reached through a connection, an account or a Team is the author's setup.
     const ownModel = model != null && ('source' in model ? model.source === 'native' : model.providerConnectionId === null);

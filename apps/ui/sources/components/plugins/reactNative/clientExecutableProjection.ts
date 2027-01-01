@@ -122,6 +122,7 @@ export type PluginUiProjectedClientExecutableTarget = Readonly<{
     moduleReference: PluginReactNativeExecutableModuleReference;
     artifactAnchor: PluginUiClientExecutableArtifactAnchor;
     artifactSelectionOwner?: 'accountRelease' | 'daemonProjection';
+    consumerDemandKeys?: readonly string[];
 }>;
 
 type ProjectedExecutableOrigin = Readonly<{
@@ -776,11 +777,14 @@ function resolveProjectedPluginUiClientExecutablesUncached(input: Readonly<{
             for (let i = 0; i < extracted.actionCandidates.length; i += 1) candidates.push(extracted.actionCandidates[i]!);
         }
     }
+    const consumerDemandKey = (candidate: ResolvedProjectedClientExecutableContribution) =>
+        `${candidate.family}/${candidate.pluginId}/${candidate.localId}`;
+    const { consumerDemand } = input;
     const demandedConsumers: ResolvedProjectedClientExecutableContribution[] = [];
-    if (consumerCandidates.length > 0 && input.consumerDemand && input.consumerDemand.size > 0) {
+    if (consumerCandidates.length > 0 && consumerDemand?.size) {
         for (let i = 0; i < consumerCandidates.length; i += 1) {
             const candidate = consumerCandidates[i]!;
-            if (input.consumerDemand.has(`${candidate.family}/${candidate.pluginId}/${candidate.localId}`)) {
+            if (consumerDemand.has(consumerDemandKey(candidate))) {
                 demandedConsumers.push(candidate);
             }
         }
@@ -883,6 +887,9 @@ function resolveProjectedPluginUiClientExecutablesUncached(input: Readonly<{
                     ? { voiceProviders: Object.freeze(voiceProviders.map((provider) => provider.declaration)) }
                     : {}),
             });
+            const consumerDemandKeys = consumerDemand?.size
+                ? contributions.map(consumerDemandKey).filter(key => consumerDemand.has(key))
+                : [];
             const first = group.first;
             return Object.freeze({
                 pluginId: first.pluginId,
@@ -900,6 +907,7 @@ function resolveProjectedPluginUiClientExecutablesUncached(input: Readonly<{
                 cacheIdentity: first.cacheIdentity,
                 moduleReference: first.moduleReference,
                 artifactAnchor: first.artifactAnchor,
+                ...(consumerDemandKeys.length > 0 ? { consumerDemandKeys: Object.freeze(consumerDemandKeys) } : {}),
                 ...(first.artifactSelectionOwner
                     ? { artifactSelectionOwner: first.artifactSelectionOwner }
                     : {}),

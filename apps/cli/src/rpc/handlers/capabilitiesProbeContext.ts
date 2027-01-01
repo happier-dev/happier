@@ -50,14 +50,16 @@ export async function resolveProbeBackendContext(
   // A Machine daemon already holds its installation sign-in. Standalone probes
   // have to read it before invoking any plugin hook that can open Account settings.
   const storedCredentials = !options.accountContext && options.installedSignInToken === undefined
-    && (!options.withholdAccount || isConfiguredAcpBackend)
+    && !options.withholdAccount
     ? await readStoredCredentials().catch(() => null) : undefined;
   const token = options.accountContext ? options.accountContext.credentials?.token
     : options.installedSignInToken ?? storedCredentials?.token;
   const restrictedSignIn = token !== undefined && readRestrictedMachineCredentialScope(token) !== undefined;
   const withholdAccount = options.withholdAccount || restrictedSignIn;
   options.signal?.throwIfAborted();
-  if (restrictedSignIn && isConfiguredAcpBackend) {
+  // A configured Agent lives in its person's own Account. Without that Account it can't be looked up,
+  // and the installed Account may hold another Agent under the same id.
+  if (isConfiguredAcpBackend && (restrictedSignIn || (withholdAccount && !options.accountContext))) {
     const { AcpCatalogUnavailableError } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
     throw new AcpCatalogUnavailableError('account-settings-unavailable');
   }
@@ -91,9 +93,7 @@ export async function resolveProbeBackendContext(
     credentials: options.accountContext.credentials,
     // Keep the admitted snapshot identity used to resolve its independent catalogs.
     accountSettings: options.accountContext.accountSettings };
-  // The explicitly targeted configured ACP backend still uses its existing
-  // Machine admission and catalog path.
-  if (withholdAccount && !isConfiguredAcpBackend) {
+  if (withholdAccount) {
     return { ...settingsContext, credentials: null, accountSettings: null };
   }
   const needsAccountSettingsForProbes =

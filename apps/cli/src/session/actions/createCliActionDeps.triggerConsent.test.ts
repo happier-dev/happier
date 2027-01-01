@@ -51,7 +51,7 @@ describe('CLI saved deployment trigger consent composition', () => {
           createdAt: 1, updatedAt: 1, workflowDefinitionId: null, scopeSessionId: null, executionRecipe: input.executionRecipe,
           assignments: input.assignments?.map(assignment => ({ ...assignment, enabled: assignment.enabled ?? true,
             priority: assignment.priority ?? 0, updatedAt: 1 })) ?? [], triggers: input.triggers.map(item => {
-            if (item.trigger.kind !== 'pluginEvent') throw new Error('expected_event');
+            if (item.trigger.kind !== 'pluginEvent' || 'homeViewCheck' in item.trigger) throw new Error('expected_event');
             const sourceSelectorId = 'sourceSelectorId' in item.trigger ? item.trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse('88888888-8888-4888-8888-888888888888');
             const envelope = 'triggerDefinitionEnvelope' in item.trigger ? item.trigger.triggerDefinitionEnvelope
               : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: { v: 1,

@@ -13,6 +13,8 @@ import { formatNotificationSendTo, useNotificationSendToChoice } from '@/compone
 import { t } from '@/text';
 
 const PHONE = BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID;
+/** A mail channel's id names it: `happier.channel.email/…`. */
+const EMAIL = /(?:^|\.)email(?:\/|$)/u;
 
 type CheckSendToProps = Readonly<{
     testID: string;
@@ -40,7 +42,7 @@ export function CheckSendTo(props: CheckSendToProps) {
     </>;
     const others = extras.map(option => {
         const chosen = selected.find(entry => entry.channelId === option.value);
-        return <SendToChip key={option.value} testID={`${testID}:${option.value}`} icon="paper-plane-tilt" on={chosen !== undefined}
+        return <SendToChip key={option.value} testID={`${testID}:${option.value}`} icon={EMAIL.test(option.value) ? 'envelope' : 'paper-plane-tilt'} on={chosen !== undefined}
             label={chosen ? formatNotificationSendTo(option.label, chosen.destination) : option.label} hint={option.unavailableReason}
             {...(onChange && (option.unavailableReason === undefined || chosen) ? { onPress: () => toggle(option.value) } : {})} />;
     });

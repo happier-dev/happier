@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Image, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts, type HappierPressableStyleState } from '@happier-dev/plugin-ui/presentation';
-import type { ReviewTryItRecordingV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewTryItFeatureV1, ReviewTryItRecordingV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { formatRunDuration } from '@/components/projects/projectSetup/projectScriptPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -21,18 +21,15 @@ import { useTryItRecordingMedia } from './ReviewTryItPlayer';
 import { groupTryItExpectations, readTryItMoment, sameTryItStep, tryItDisagrees, tryItKeyStep, type TryItBefore, type TryItEarlierRound, type TryItExpectation, type TryItIdle,
   type TryItMoment, type TryItResult } from './tryItReport';
 import { TryItVerdictGlyph, tryItVerdictInk } from './tryItVerdict';
+import { TRY_IT_GROUP_KEYS, tryItGroupTitle } from './tryItWords';
 
 /** Lab `q-tw`: a picture of the moment beside its expectation. */
 const PICTURE = { width: 64, height: 40 } as const;
+/** One read serves this and the feature above the recording (lab `qm-res small`, 104 wide), on a dense screen. */
+const PICTURE_READ_WIDTH = 208;
 const GLYPH_COLUMN = 18;
 const HISTORY_GLYPH = 13;
 
-const GROUP_KEYS = {
-  failed: 'reviewWalkthrough.detail.tryIt.groupFailed',
-  could_not_do: 'reviewWalkthrough.detail.tryIt.groupBlocked',
-  not_run: 'reviewWalkthrough.detail.tryIt.groupNotRun',
-  passed: 'reviewWalkthrough.detail.tryIt.groupPassed',
-} as const satisfies Record<ReviewTryItVerdictV1, string>;
 const SAW_KEYS = {
   failed: 'reviewWalkthrough.detail.tryIt.sawFail',
   could_not_do: 'reviewWalkthrough.detail.tryIt.sawBlocked',
@@ -41,7 +38,7 @@ const SAW_KEYS = {
 } as const satisfies Record<ReviewTryItVerdictV1, string>;
 
 /** The recording's own frames at the given moments, read once by a decoder of their own. */
-export function useTryItPictures(uri: string | null, timesKey: string): ReadonlyMap<number, string> {
+export function useTryItPictures(uri: string | null, timesKey: string, width: number = PICTURE_READ_WIDTH): ReadonlyMap<number, string> {
   const [pictures, setPictures] = React.useState<ReadonlyMap<number, string>>(NO_PICTURES);
   React.useEffect(() => {
     setPictures(NO_PICTURES);
@@ -50,13 +47,13 @@ export function useTryItPictures(uri: string | null, timesKey: string): Readonly
     void withVideoFrameSource(uri, async controls => {
       const next = new Map<number, string>();
       for (const timeMs of timesKey.split(',').map(Number)) {
-        const frame = await controls.readFrame({ timeSeconds: timeMs / 1000, width: PICTURE.width * 2, signal: lifetime.signal });
+        const frame = await controls.readFrame({ timeSeconds: timeMs / 1000, width, signal: lifetime.signal });
         next.set(timeMs, frame.uri);
       }
       if (!lifetime.signal.aborted) setPictures(next);
     }, lifetime.signal).catch(() => undefined);
     return () => lifetime.abort();
-  }, [timesKey, uri]);
+  }, [timesKey, uri, width]);
   return pictures;
 }
 const NO_PICTURES: ReadonlyMap<number, string> = new Map();
@@ -114,6 +111,10 @@ function TryItPictureReader(props: RecordingPictures & Readonly<{ id: string; li
 /** The round on screen among the Review's rounds: what its kept results come from, and how the rest ended before. */
 export type TryItRounds = Readonly<{ current: number; earlier: readonly TryItEarlierRound[]; before: ReadonlyMap<string, TryItBefore> }>;
 
+/** A chosen feature without a single step: it has a name and nothing to open. */
+export type TryItUntried = Readonly<{ id: string; title: string; names: string }>;
+const NOTHING_UNTRIED: readonly TryItUntried[] = [];
+
 /** What was tried and where the person stands: expectations, what needs them first; the open one shows its steps. */
 export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: Readonly<{
   expectations: readonly TryItExpectation[];
@@ -134,15 +135,26 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
   stacked: boolean;
   /** The outline scrolls on its own, so the current step is brought into view. */
   reveals: boolean;
+  /** The chosen features nobody tried on this target, and who should have. */
+  untried?: readonly TryItUntried[];
+  /** Only the steps of the open expectation, where its title stands above them already. */
+  stepsOnly?: boolean;
 }>) {
-  const { expectations, openKey, pictureOf, reviewerId, rounds } = props;
-  const groups = React.useMemo(() => groupTryItExpectations(expectations), [expectations]);
+  const { expectations, openKey, pictureOf, reviewerId, rounds, untried = NOTHING_UNTRIED } = props;
+  const groups = React.useMemo(() => groupTryItExpectations(expectations, untried.length > 0), [expectations, untried]);
   const keepsEarlier = groups.some(group => group.carriedRound !== null);
+  const steps = (expectation: TryItExpectation) => <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
+    onSelectAttempt={props.onSelectAttempt} recordingId={props.recordingId} idle={props.idle} playback={props.playback} stacked={props.stacked} reveals={props.reveals} />;
+  if (props.stepsOnly) {
+    const opened = expectations.find(item => item.key === openKey);
+    return <View style={styles.outline} testID="review-try-it:outline">{opened ? steps(opened) : null}</View>;
+  }
   return <View style={styles.outline} testID="review-try-it:outline">
     {groups.map(({ carriedRound, expectations: group, key, verdict }) => {
+      const without = verdict === 'not_run' && carriedRound === null ? untried : NOTHING_UNTRIED;
       const carried = carriedRound === null ? null : { round: carriedRound, from: rounds?.earlier.find(round => round.ordinal === carriedRound) ?? null };
       return <View key={key} style={styles.group} testID={`review-try-it:group:${key}`}>
-        <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.groupTitle}>{groupTitle(verdict, group.length, carriedRound, keepsEarlier)}</Text>
+        <Text variant="meta" emphasis="medium" accessibilityRole="header" style={styles.groupTitle}>{tryItGroupTitle(verdict, group.length + without.length, carriedRound, keepsEarlier)}</Text>
         {group.map(expectation => {
           const open = expectation.key === openKey;
           const picture = pictureOf(expectation.key);
@@ -150,23 +162,22 @@ export const ReviewTryItOutline = React.memo(function ReviewTryItOutline(props: 
           return <React.Fragment key={expectation.key}>
             <ExpectationRow expectation={expectation} open={open} timeMs={picture?.timeMs} picture={picture?.uri} pictured={picture?.pictured ?? false}
               carried={carried} before={before} round={rounds?.current} stacked={props.stacked} onPress={props.onSelectExpectation} />
-            {open ? <Steps expectation={expectation} reviewerId={reviewerId} step={props.step} onSelectStep={props.onSelectStep}
-              onSelectAttempt={props.onSelectAttempt} recordingId={props.recordingId} idle={props.idle} playback={props.playback} stacked={props.stacked} reveals={props.reveals} /> : null}
+            {open ? steps(expectation) : null}
           </React.Fragment>;
         })}
+        {without.map(feature => <View key={feature.id} testID={`review-try-it:untried:${feature.id}`} style={[styles.row, styles.expectation, props.stacked ? styles.touchRow : null]}>
+          <View style={styles.glyph}><TryItVerdictGlyph verdict="not_run" /></View>
+          <View style={styles.words}>
+            <Text variant="body" style={styles.title}>{feature.title}</Text>
+            <Text variant="meta" style={styles.quiet}>{t(SAW_KEYS.not_run, { name: feature.names })}</Text>
+          </View>
+        </View>)}
       </View>;
     })}
   </View>;
 });
 
-/** A round that keeps earlier results says of each group which round it is from. */
-function groupTitle(verdict: ReviewTryItVerdictV1, count: number, carriedRound: number | null, keepsEarlier: boolean): string {
-  const group = t(GROUP_KEYS[verdict], { count });
-  return carriedRound !== null ? t('reviewWalkthrough.detail.tryIt.groupInRound', { group, round: carriedRound })
-    : keepsEarlier ? t('reviewWalkthrough.detail.tryIt.groupThisRound', { group }) : group;
-}
-
-export function tryItExpectationTitle(expectation: Pick<TryItExpectation, 'title' | 'row'>): string {
+export function tryItExpectationTitle(expectation: Readonly<{ title: string; row?: string }>): string {
   return joinHappierFacts(expectation.title, expectation.row);
 }
 
@@ -181,8 +192,8 @@ const ExpectationRow = React.memo(function ExpectationRow(props: Readonly<{
   const history = before && round !== undefined && !(before.verdict === 'passed' && expectation.verdict === 'passed') ? before : null;
   const rowStyle = useRowStyle();
   return <HappierPressable testID={`review-try-it:expectation:${expectation.scenarioId}`} expanded={open}
-    accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), groupTitle(expectation.verdict, 1, carried?.round ?? null, false),
-      history ? t('reviewWalkthrough.detail.tryIt.beforeInRound', { result: t(GROUP_KEYS[history.verdict], { count: 1 }), round: history.round }) : undefined)}
+    accessibilityLabel={joinHappierFacts(tryItExpectationTitle(expectation), tryItGroupTitle(expectation.verdict, 1, carried?.round ?? null, false),
+      history ? t('reviewWalkthrough.detail.tryIt.beforeInRound', { result: t(TRY_IT_GROUP_KEYS[history.verdict], { count: 1 }), round: history.round }) : undefined)}
     onPress={() => props.onPress(expectation.key)} style={state => [rowStyle(state, false), styles.expectation, open ? styles.expectationOpen : null, stacked ? styles.touchRow : null]}>
     <View style={styles.glyph}><TryItVerdictGlyph verdict={expectation.verdict} /></View>
     <View style={styles.words}>

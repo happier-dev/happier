@@ -142,8 +142,8 @@ describe('useNewSessionScreenSimplePanelProps destination naming', () => {
         const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit');
         const { getStorage } = await import('@/sync/domains/state/storage');
         const { resolveMachineDisplayNames } = await import('@/utils/sessions/machineDisplayNames');
-        const first = createMachineFixture({ id: '2e0f09b5-0000', metadata: createMachineMetadataFixture({ displayName: 'NLDW6-3-11-20', host: 'nldw6' }) });
-        const second = createMachineFixture({ id: '87520e99-0000', metadata: createMachineMetadataFixture({ displayName: 'NLDW6-3-11-20', host: 'nldw6' }) });
+        const first = createMachineFixture({ id: '2e0f09b5-0000', metadata: createMachineMetadataFixture({ displayName: 'NODE6-3-11-20', host: 'node6' }) });
+        const second = createMachineFixture({ id: '87520e99-0000', metadata: createMachineMetadataFixture({ displayName: 'NODE6-3-11-20', host: 'node6' }) });
         getStorage().setState((state) => ({ ...state, machineListByServerId: { ...state.machineListByServerId, 'home-a': [first, second] },
             machineListStatusByServerId: { ...state.machineListStatusByServerId, 'home-a': 'idle' } }));
         const listed = resolveMachineDisplayNames([first, second]).get(first.id);

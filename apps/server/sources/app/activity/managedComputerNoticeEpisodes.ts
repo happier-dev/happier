@@ -33,11 +33,12 @@ async function settleEpisodeInTx(tx: Tx, accountId: string, source: ManagedCompu
 ) {
     if (phase === 'recovered') {
         await tx.simpleCache.deleteMany({ where: { key } });
-    } else if (!await tx.simpleCache.findUnique({ where: { key }, select: { key: true } })
-        && await writeManagedComputerNoticeInTx(tx, accountId, source)) {
+    } else if (!await tx.simpleCache.findUnique({ where: { key }, select: { key: true } })) {
+        if (!await writeManagedComputerNoticeInTx(tx, accountId, source)) return false;
         await tx.simpleCache.create({ data: { key, value: 'open' } });
         if (onOpened) afterTx(tx, onOpened);
     }
+    return true;
 }
 
 /** Called inside the pairing or trust-refusal transaction under the Account publication lock. */
@@ -58,9 +59,9 @@ async function publishEpisode(accountId: string, source: ManagedComputerNoticeSo
 async function publishEpisodeWithLock(accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase,
     onOpened?: () => Promise<unknown>,
 ) {
-    await inTx(async tx => {
+    return inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive' });
-        await settleEpisodeInTx(tx, accountId, source, key, phase, onOpened);
+        return settleEpisodeInTx(tx, accountId, source, key, phase, onOpened);
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable' });
 }
 
@@ -113,7 +114,7 @@ export function readStoppedComputerFilesDeletionWarningAt(deleteAt: number): num
 }
 
 /** Home lifecycle sends this beside the sweep. The deletion date identifies a stop episode. */
-export async function reportStoppedComputerFilesDeletionNotices(computers: readonly StoppedComputerFilesDeletion[]): Promise<void> {
+export async function reportStoppedComputerFilesDeletionNotices(computers: readonly StoppedComputerFilesDeletion[]): Promise<boolean> {
     const onFailure = () => log({ module: 'managed-computer-notice', level: 'warn', cause: 'stopped_files_delete' },
         'Computer notice could not be recorded');
     try {
@@ -137,6 +138,7 @@ export async function reportStoppedComputerFilesDeletionNotices(computers: reado
             const active = await db.simpleCache.findMany({ where: { key: { in: [...chunk] } }, select: { key: true } });
             for (const { key } of active) sent.add(key);
         }
+        let recorded = true;
         for (const { accountId, source, key, push } of episodes) {
             if (sent.has(key)) continue;
             const onOpened = push ? () => submitHomeAlert({
@@ -144,10 +146,16 @@ export async function reportStoppedComputerFilesDeletionNotices(computers: reado
                 logModule: 'managed-computer-notice',
                 readData: async () => ({ accountId, managedId: source.target.id, homeServerIdentityId: await getOrCreateServerIdentityId() }),
             }) : undefined;
-            await publishEpisodeWithLock(accountId, source, key, 'open', onOpened).catch(onFailure);
+            const published = await publishEpisodeWithLock(accountId, source, key, 'open', onOpened).catch(() => false);
+            if (!published) {
+                onFailure();
+                recorded = false;
+            }
         }
+        return recorded;
     } catch {
         onFailure();
+        return false;
     }
 }
 

@@ -405,6 +405,12 @@ it('publishes the four My work rows and answers the strict applied-Home lens', a
         .rejects.toMatchObject({ code: 'demo_unavailable' });
 });
 
+it('lets a New Session start without waiting for settings', async () => {
+    const { scope } = await bootDemoRuntime(new URL('?capture', location.href));
+    expect(storage.getState().settingsScope).toEqual(scope);
+    expect(syncRuntime.sync.waitForOpeningAccountSettings(scope)).toBeUndefined();
+});
+
 it('settles Session deep-link hydration from the demo store without retries', async () => {
     const { story, scope } = await bootDemoRuntime(new URL('?capture', location.href));
     const id = story.featuredSessionId;

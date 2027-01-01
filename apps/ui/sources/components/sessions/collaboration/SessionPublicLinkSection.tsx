@@ -3,7 +3,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPublicLinkCard } from '@happier-dev/plugin-ui/presentation';
-import { isStoredContentPublicShareActiveV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { isStoredContentPublicShareActiveV1, type PublicShareCommentSettingsV1, type PublicShareLimitsUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeGovernanceViewState } from '@/components/settings/home/governance/homeGovernanceViewState';
@@ -20,6 +20,7 @@ import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/comp
 import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -45,7 +46,7 @@ import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import { buildPublicShareApplicationUrl, resolvePublicShareApplicationBaseUrl } from '@/components/sessions/sharing/publicShareApplicationUrl';
-import { useSessionPublicLinkController, type SessionPublicLinkCreateOptions } from './useSessionPublicLinkController';
+import { publicLinkExpiryDate, useSessionPublicLinkController, type SessionPublicLinkCreateOptions } from './useSessionPublicLinkController';
 
 const QR_SIZE_PX = 168;
 /**
@@ -56,12 +57,27 @@ const LazyQRCode = retryableLazy<React.ComponentProps<typeof import('@/component
     () => import('@/components/qr/QRCode').then((module) => ({ default: module.QRCode })),
 );
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create(theme => ({
     line: { marginHorizontal: 4 },
-});
+    settings: { marginTop: theme.space.s8, gap: theme.space.s16 },
+}));
 
 type Expiry = '7' | '30' | 'never';
 type Uses = 'unlimited' | '10' | '50';
+
+/** The choices a link starts with, and the same ones that change it later. */
+const expiryChoices = () => [
+    { id: '7' as const, label: t('session.sharing.days7') },
+    { id: '30' as const, label: t('session.sharing.days30') },
+    { id: 'never' as const, label: t('session.sharing.never') },
+];
+const usesChoices = () => [
+    { id: 'unlimited' as const, label: t('session.sharing.unlimited') },
+    { id: '10' as const, label: t('session.sharing.uses10') },
+    { id: '50' as const, label: t('session.sharing.uses50') },
+];
+const readExpiry = (expiry: Expiry): number | null => expiry === 'never' ? null : publicLinkExpiryDate(Number(expiry));
+const readUses = (uses: Uses): number | null => uses === 'unlimited' ? null : Number(uses);
 
 function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, networkOff: boolean,
     comments: PublicShareCommentSettingsV1 | null): SessionPublicLinkCreateOptions {
@@ -74,19 +90,28 @@ function readOptions(expiry: Expiry, uses: Uses, isConsentRequired: boolean, net
     };
 }
 
-/** What the link grants, in plain words, then its limits: "Expires Oct 6 · 3 of 10 uses · guests must agree first". */
 export type PublicLinkCardPublication = Pick<SessionPublicLinkPublication, 'id' | 'expiresAt' | 'maxUses' | 'useCount' | 'isConsentRequired'>
     & Readonly<{ token?: string | null; publicUrl?: string | null; networkOff?: boolean }>;
 
-function describeSessionPublicLink(publicShare: PublicLinkCardPublication, grantsLabel: string, expiryLabel: string): string {
+function describePublicLinkExpiry(publicShare: PublicLinkCardPublication): string {
+    if (publicShare.expiresAt === null) return t('session.collaboration.pane.linkNeverExpires');
+    return publicShare.expiresAt <= Date.now() ? t('approvals.status.expired')
+        : t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(publicShare.expiresAt) });
+}
+
+function describePublicLinkUses(publicShare: PublicLinkCardPublication): string {
+    return publicShare.maxUses === null ? t('session.sharing.usageCountUnlimited', { used: publicShare.useCount })
+        : t('shareSheet.publicLink.usesOfMax', { used: publicShare.useCount, max: publicShare.maxUses });
+}
+
+/** What the link grants, in plain words, then its limits unless their own controls already say them. */
+function describeSessionPublicLink(publicShare: PublicLinkCardPublication, grantsLabel: string, withLimits: boolean): string {
     const limits = [
-        expiryLabel,
-        typeof publicShare.maxUses === 'number'
-            ? t('session.sharing.usageCountWithMax', { used: publicShare.useCount, max: publicShare.maxUses })
-            : t('session.sharing.usageCountUnlimited', { used: publicShare.useCount }),
+        ...(withLimits ? [describePublicLinkExpiry(publicShare), describePublicLinkUses(publicShare)] : []),
         publicShare.isConsentRequired ? t('session.collaboration.pane.linkAsksConsent') : t('session.collaboration.pane.linkNoConsent'),
     ];
-    return [grantsLabel, limits.filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+    const facts = limits.join(' · ');
+    return [grantsLabel, `${facts.charAt(0).toUpperCase()}${facts.slice(1)}`].filter(Boolean).join(' ');
 }
 
 export type SessionCollaborationPublicLink = ReturnType<typeof useSessionPublicLinkController> & Readonly<{
@@ -128,12 +153,12 @@ export function useSessionCollaborationPublicLink(input: Readonly<{
 
 /**
  * The public link, shown as the thing itself inside the Share panel (lab `collab` SH): the link with
- * Copy, what it grants in plain words, its expiry, uses and consent, then QR code, New link… and
- * Turn off (which asks first).
+ * Copy, what it grants in plain words, its expiry and uses (both change in place), then QR code,
+ * New link… and Turn off (which asks first).
  *
  * A public link is an anonymous, view-only bearer capability: it is not a principal and never
- * appears as an access row. It cannot be edited — only made again with new options, or turned off —
- * so those are the only controls offered. The bearer is known only to the client that created it;
+ * appears as an access row. Its expiry and uses change at the same address; consent and network access
+ * belong to the address, so changing those makes a new link. The bearer is known only to the client that created it;
  * a link made elsewhere says so instead of showing a URL it cannot build.
  *
  * A viewer without `managePublicLink` is told who can create a link rather than shown a blank section.
@@ -186,6 +211,7 @@ export function SessionPublicLinkSection(props: Readonly<{
             networkConsequenceStatus={link.networkConsequenceStatus}
             onPrepareNetworkConsequence={link.prepareNetworkConsequence}
             onCreate={link.create}
+            onUpdateSettings={link.updateSettings}
             onDelete={link.remove}
         />
     );
@@ -205,7 +231,8 @@ export function SessionPublicLinkCard(props: Readonly<{
     publicShare: PublicLinkCardPublication | null;
     /** Local bearer URL supplied by the creating client, never a transport projection. */
     shareUrl?: string | null;
-    description?: string;
+    /** What the link gives, or that said for the comments chosen just now. */
+    description?: string | ((comments: PublicShareCommentSettingsV1 | null) => string);
     grantsLabel?: string;
     preparationFailure?: PublicLinkCardFailure | null;
     networkPolicyLabel?: string | null;
@@ -226,7 +253,8 @@ export function SessionPublicLinkCard(props: Readonly<{
     onOpenPendingApproval: () => void;
     onCreate: (options: SessionPublicLinkCreateOptions) => Promise<PublicLinkCardPublication | null>;
     onDelete: () => Promise<void>;
-    onRenew?: (expiresInDays: number | null) => Promise<void>;
+    /** Changes the issued link's expiry and uses at the same address. Absent, both are plain text. */
+    onUpdateSettings?: (settings: PublicShareLimitsUpdateV1) => Promise<void>;
     canReplace?: boolean;
     canConfigureIsolation?: boolean;
     /** The comment settings a new link starts with; present only when this link can carry comments. */
@@ -258,7 +286,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const [showQr, setShowQr] = React.useState(false);
     const [expiry, setExpiry] = React.useState<Expiry>('7');
     const [uses, setUses] = React.useState<Uses>('unlimited');
-    const [consent, setConsent] = React.useState(true);
+    const [consent, setConsent] = React.useState(false);
     const [networkOff, setNetworkOff] = React.useState(false);
     const [comments, setComments] = React.useState<PublicShareCommentSettingsV1 | null>(null);
     const [creating, setCreating] = React.useState(false);
@@ -301,11 +329,6 @@ export function SessionPublicLinkCard(props: Readonly<{
     const published = publicShare !== null;
     const active = isStoredContentPublicShareActiveV1(publicShare, Date.now());
     const expiredLabel = t('approvals.status.expired');
-    const expiryLabel = active
-        ? publicShare?.expiresAt
-            ? t('session.collaboration.pane.linkExpires', { date: formatCalendarDate(publicShare.expiresAt) })
-            : t('session.collaboration.pane.linkNeverExpires')
-        : props.presentation === 'inline' ? expiredLabel : '';
     // A sheet's Link tab is the link's setup step: an unpublished link opens on its options, with
     // nothing to cancel back to. The card keeps Create public link first.
     const inlineSetup = props.presentation === 'inline' && !published && props.loaded && !setupBlocked;
@@ -378,9 +401,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             disabled: creationDisabled, loading: creating, onPress: () => { void latestCreate.current(); } });
         return () => publishCommit(null);
     }, [commitsInFooter, createLabel, creating, creationDisabled, publishCommit, setupNote]);
-    const footerStatus = props.presentation !== 'inline' || !publicShare || !active ? null
-        : publicShare.maxUses === null ? t('session.sharing.usageCountUnlimited', { used: publicShare.useCount })
-            : t('shareSheet.publicLink.usesOfMax', { used: publicShare.useCount, max: publicShare.maxUses });
+    const footerStatus = props.presentation !== 'inline' || !publicShare || !active ? null : describePublicLinkUses(publicShare);
     React.useLayoutEffect(() => {
         if (footerStatus === null || !publishCommit) return undefined;
         publishCommit({ status: footerStatus });
@@ -396,15 +417,26 @@ export function SessionPublicLinkCard(props: Readonly<{
     };
     const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel ?? undefined);
     const previewUpdate = publicShare && !props.readOnly ? props.updatePreview : undefined;
-    const renew = publicShare && !active && !props.readOnly ? props.onRenew : undefined;
+    const { onUpdateSettings } = props;
+    const changeLimits = (settings: PublicShareLimitsUpdateV1) => {
+        if (onUpdateSettings) void submitPublication(() => onUpdateSettings(settings));
+    };
+    // The title is the value the link has now. A length of time counts from the moment it is chosen, so only
+    // Never can stand as the current choice; a limit that isn't one of the choices leaves none selected.
+    const limitControls = publicShare && onUpdateSettings ? <>
+        <SegmentedChoiceItem<Expiry> testID="session-public-link-expiry" testIDPrefix="session-public-link-expiry"
+            presentation="flow" title={describePublicLinkExpiry(publicShare)} disabled={mutationsDisabled} options={expiryChoices()}
+            value={publicShare.expiresAt === null ? 'never' : null}
+            onChange={next => { if (next !== 'never' || publicShare.expiresAt !== null) changeLimits({ expiresAt: readExpiry(next) }); }} />
+        <SegmentedChoiceItem<Uses> testID="session-public-link-uses" testIDPrefix="session-public-link-uses"
+            presentation="flow" title={describePublicLinkUses(publicShare)} disabled={mutationsDisabled} options={usesChoices()}
+            value={usesChoices().find(choice => readUses(choice.id) === publicShare.maxUses)?.id ?? null}
+            onChange={next => { if (readUses(next) !== publicShare.maxUses) changeLimits({ maxUses: readUses(next) }); }} />
+    </> : null;
     const expiryLabelText = t('session.sharing.expiresIn');
     const expiryControl = <SegmentedTabBar<Expiry>
             role="radiogroup"
-            tabs={[
-                { id: '7', label: t('session.sharing.days7') },
-                { id: '30', label: t('session.sharing.days30') },
-                { id: 'never', label: t('session.sharing.never') },
-            ]}
+            tabs={expiryChoices()}
             activeTabId={expiry}
             onSelectTab={setExpiry}
             testIDPrefix="session-public-link-expiry"
@@ -422,8 +454,9 @@ export function SessionPublicLinkCard(props: Readonly<{
             title={t('session.sharing.publicLink')}
             status={published && !active ? expiredLabel : t(active ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
-            detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', expiryLabel) : ''}
-            description={props.description ?? t('session.sharing.publicLinkDescription')}
+            detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', !onUpdateSettings) : ''}
+            description={(typeof props.description === 'function' ? props.description(comments ?? props.comments ?? null) : props.description)
+                ?? t('session.sharing.publicLinkDescription')}
             expiresLabel={expiryLabelText}
             usesLabel={t('session.sharing.maxUsesLabel')}
             consentTitle={t('session.sharing.requireConsent')}
@@ -505,7 +538,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 />
             )}
             newControl={setupBlocked || props.canReplace === false ? null : inline ? <TextLinkButton testID="session-public-link-new"
-                label={t('shareSheet.publicLink.changeOptions')} disabled={mutationsDisabled} onPress={configure} /> : <ToolbarButton
+                label={t('session.collaboration.pane.newLink')} disabled={mutationsDisabled} onPress={configure} /> : <ToolbarButton
                 testID="session-public-link-new"
                 label={t('session.collaboration.pane.newLink')}
                 icon={<Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}
@@ -522,20 +555,15 @@ export function SessionPublicLinkCard(props: Readonly<{
                     onPress={() => previewUpdate.run(previewUpdate.canTurnNetworkOff && networkOff)} /> : undefined,
             } : undefined}
             guestView={props.guestView}
-            publishedSettings={<>
+            publishedSettings={previewUpdate?.canTurnNetworkOff || limitControls || props.publishedSettings ? <View style={styles.settings}>
                 {previewUpdate?.canTurnNetworkOff ? <Item
                     title={networkChoice.title} subtitle={networkChoice.description}
                     rightElement={<PublicLinkNetworkSwitch networkOff={networkOff} onNetworkOffChange={setNetworkOff}
                         disabled={mutationsDisabled || previewUpdate.pending} />}
                 /> : null}
-                {renew ? <>
-                    <Item title={expiryLabelText} accessoryLayout="stacked" rightElement={expiryControl} />
-                    <ShareSheetButton testID="session-public-link-renew" label={t('memoryContext.memory.renew')}
-                        emphasis="secondary" disabled={mutationsDisabled} loading={creating}
-                        onPress={() => { void submitPublication(() => renew(expiry === 'never' ? null : Number(expiry))); }} />
-                </> : null}
+                {limitControls}
                 {props.publishedSettings}
-            </>}
+            </View> : undefined}
             commentsControl={comments ? <PublicLinkCommentControls idPrefix="session-public-link-options" settings={comments} disabled={busy}
                 onChange={change => setComments(current => ({ ...current, ...change }))} /> : undefined}
             turnOffControl={inline ? <TextLinkButton testID="session-public-link-turn-off" tone="danger"
@@ -557,11 +585,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             expiryControl={expiryControl}
             usesControl={<SegmentedTabBar<Uses>
                 role="radiogroup"
-                tabs={[
-                    { id: 'unlimited', label: t('session.sharing.unlimited') },
-                    { id: '10', label: t('session.sharing.uses10') },
-                    { id: '50', label: t('session.sharing.uses50') },
-                ]}
+                tabs={usesChoices()}
                 activeTabId={uses}
                 onSelectTab={setUses}
                 testIDPrefix="session-public-link-uses"

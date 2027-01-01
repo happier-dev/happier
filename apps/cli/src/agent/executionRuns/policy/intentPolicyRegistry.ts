@@ -5,7 +5,6 @@ import type {
   ExecutionRunRetentionPolicy,
   FeatureId,
 } from '@happier-dev/protocol';
-import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { actionInputIssueFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 
 import {
@@ -13,9 +12,11 @@ import {
   type ExecutionRunIntentStartPreflightParams,
   type ExecutionRunStartIntentPolicyResult,
 } from './executionRunStartPreflight';
-import { EXECUTION_RUN_INTENT_POLICY_MATRIX } from '@happier-dev/protocol/execution/runs/index';
+import {
+  EXECUTION_RUN_INTENT_POLICY_MATRIX, isSafePermissionModeForIntent, type ExecutionRunIntentPermissionModePolicy,
+} from '@happier-dev/protocol/execution/runs/index';
 
-export type ExecutionRunIntentPermissionModePolicy = 'safe_only' | 'permissive';
+export { isSafePermissionModeForIntent };
 
 export type ExecutionRunIntentPolicy = Readonly<{
   intent: ExecutionRunIntent;
@@ -28,26 +29,13 @@ export type ExecutionRunIntentPolicy = Readonly<{
   startPreflight?: (params: ExecutionRunIntentStartPreflightParams) => Promise<ExecutionRunStartIntentPolicyResult>;
 }>;
 
-const PERMISSION_MODE_POLICY_BY_INTENT: Readonly<Record<ExecutionRunIntent, ExecutionRunIntentPermissionModePolicy>> = {
-  review: 'safe_only',
-  plan: 'safe_only',
-  delegate: 'permissive',
-  agent: 'permissive',
-  task: 'permissive',
-  voice_agent: 'permissive',
-  side_question: 'safe_only',
-  memory_hints: 'safe_only',
-  scm_commit_message: 'safe_only',
-  scm_diff_summary: 'safe_only',
-};
-
 export const EXECUTION_RUN_INTENT_POLICY_REGISTRY: Readonly<Record<ExecutionRunIntent, ExecutionRunIntentPolicy>> = Object.freeze(
   Object.fromEntries(
     (Object.keys(EXECUTION_RUN_INTENT_POLICY_MATRIX) as ExecutionRunIntent[]).map((intent) => {
       const matrix = EXECUTION_RUN_INTENT_POLICY_MATRIX[intent];
       const policy: ExecutionRunIntentPolicy = {
         intent,
-        permissionModePolicy: PERMISSION_MODE_POLICY_BY_INTENT[intent],
+        permissionModePolicy: matrix.permissionModePolicy,
         allowedRetentionPolicies: matrix.allowedRetentionPolicies,
         allowedRunClasses: matrix.allowedRunClasses,
         allowedIoModes: matrix.allowedIoModes,
@@ -75,18 +63,6 @@ export function resolveExecutionRunStartBoundedTimeoutMs(args: Readonly<{
     return args.policy.reviewBoundedTimeoutMs;
   }
   return typeof args.policy.boundedTimeoutMs === 'number' ? args.policy.boundedTimeoutMs : null;
-}
-
-export function isSafePermissionModeForIntent(intent: ExecutionRunIntent, permissionModeRaw: string): boolean {
-  const raw = permissionModeRaw.trim().toLowerCase();
-  const mode =
-    raw === 'no_tools' || raw === 'read_only' || raw === 'workspace_write'
-      ? raw
-      : parsePermissionIntentAlias(raw);
-  if (resolveExecutionRunIntentPolicy(intent).permissionModePolicy === 'safe_only') {
-    return mode === 'no_tools' || mode === 'read_only' || mode === 'read-only';
-  }
-  return true;
 }
 
 export function validateExecutionRunStartIntentPolicy(args: Readonly<{

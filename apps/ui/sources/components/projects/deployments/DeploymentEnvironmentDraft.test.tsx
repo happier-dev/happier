@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup, teamGroupFixture, teamSummaryFixture, teamCapabilitiesFixture, waitForTestEvent } from '@/dev/testkit';
@@ -55,6 +56,202 @@ const repository = ProjectSourceRepositorySelectorV1Schema.parse({
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 describe('Environment draft Machine Home', () => {
+  it.each([
+    { connection: 'Team', saved: true },
+    { connection: 'personal', saved: true },
+    { connection: 'Team', saved: false },
+  ])('handles a lost Create answer in folder Deploy with a $connection Vercel connection (saved: $saved)',
+    async ({ connection, saved }) => {
+    const serverId = await homes.addHome({ name: 'Team Deploy', serverUrl: 'https://draft-team-vercel.test',
+      serverIdentityId: `srv_${'5'.repeat(32)}`, accountId: 'alice', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const lifetime = account.accountLifetime;
+    const plugin = await import('../../../../../../packages/plugins/deploy-vercel/src/index');
+    const { runtimeTargetId } = await import('../../../../../../packages/plugins/deploy-vercel/src/identity');
+    const { useDeploymentProjectChoice } = await import('./DeploymentProjectChoice');
+    const { DeploymentFirstDeployCard } = await import('./DeploymentFirstDeployCard');
+    const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+    const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+    const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+    const { ModalProvider } = await import('@/modal');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { t } = await import('@/text');
+    const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+    const machineId = 'runtime';
+    const installationId = 'runtime-installation';
+    const teamId = 'site-team';
+    const team = connection === 'Team';
+    const owner = team ? { kind: 'team' as const, teamId } : { kind: 'account' as const, accountId: 'alice' };
+    const projectSourceId = 'team-site';
+    const environmentId = 'e051603f-f782-8f4e-aaf7-8350acb2b08b';
+    const linkId = 'vercel-link';
+    const path = '/work/site';
+    const definition = { contentArtifactId: 'site-definition', contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const contribution = { pluginId: plugin.manifest.id, localId: runtimeTargetId };
+    const selection = { source: 'team_resource' as const, resourceId: 'team-vercel', deliveryMode: 'brokered' as const };
+    const personalConnection = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'personal-vercel' };
+    const purpose = { consumer: { pluginId: contribution.pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' };
+    const expectedCredential = team ? { kind: 'team', teamId, selection, purpose }
+      : { kind: 'account', accountId: 'alice', target: { kind: 'account', account: personalConnection }, purpose };
+    const providerIdentity = { providerAccountId: 'vercel-team', providerResourceId: 'prj_site', providerEnvironment: 'production' };
+    const providerEnvironment = { kind: 'native', selection: { kind: 'production' } };
+    const frames: DeploymentDraftFrame[] = [];
+    const operations: string[] = [];
+    let createRequests = 0;
+    let environments = 0;
+    const fixtureErrors: string[] = [];
+    const observe = <T,>(fn: () => T): T => {
+      try { return fn(); } catch (error) { fixtureErrors.push(String(error)); throw error; }
+    };
+    let linked = false;
+    const createAction = 'deployments.environments.create';
+    const createResult = { ok: true, environmentId, projectSourceId, revision: 1 };
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest, activate: plugin.activateAccount,
+      accountLifetime: lifetime, publishProjection: true });
+    const releaseFetch = pushRuntimeFetchOverlay(next => async (request, init) => {
+      const response = await next(request, init);
+      if (createRequests > 0 && new URL(String(request)).pathname === '/v1/actions/' + createAction) {
+        throw new TypeError('Failed to fetch');
+      }
+      return response;
+    });
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture() });
+      homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+      homes.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { select: () => environments === 0
+        ? { status: 404, body: { ok: false, error: 'deployment_not_found' } }
+        : { body: { ok: true, environment: createDeploymentEnvironmentHeaderV1({ ...definition, id: environmentId, projectSourceId,
+          owner, createdByAccountId: 'alice', serverId: account.serverIdentityId!, controllerMachineId: machineId,
+          revision: linked ? 2 : 1, runtimeTargetLinkId: linked ? linkId : undefined }),
+          targetLinks: linked ? [createDeploymentTargetLinkHeaderV1({ id: linkId, environmentId, machineId, installationId,
+            source: { kind: 'plugin', contribution }, targetKind: 'vercel', role: 'runtime', machines: [], members: [] })] : [] } } });
+      const controller = { machineId, installationId, tokenEpoch: 0 };
+      await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: 'action.options.resolve',
+        execute: raw => {
+          const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+          const options = input.fieldPath === 'providerAccountId'
+            ? [{ value: providerIdentity.providerAccountId, label: 'Vercel account' }]
+            : input.fieldPath === 'projectId' ? [{ value: providerIdentity.providerResourceId, label: 'Site' }]
+              : input.fieldPath === 'providerEnvironment' ? [{ value: providerEnvironment, label: 'Production' }] : [];
+          return getActionSpec('action.options.resolve').outputSchema!.parse({
+            actionId: input.actionId ?? null, fieldPath: input.fieldPath ?? null, optionsSourceId: input.optionsSourceId ?? null, options,
+          });
+        } });
+      await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: 'action.invoke',
+        execute: raw => {
+          expect(raw).toMatchObject({ action: purpose.consumer, input: {
+            sourceMethod: 'upload', providerAccountId: providerIdentity.providerAccountId, projectId: providerIdentity.providerResourceId,
+          } });
+          return { credentialPrincipal: expectedCredential, providerIdentity, providerEnvironment,
+            sourceMethod: 'upload', preparedNative: { projectName: 'Site' } };
+        } });
+      await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: 'projects.open',
+        requesterInvocation: 'optional', execute: raw => {
+          expect(raw).toMatchObject({ source: { kind: 'folder', path }, materialization: { kind: 'attach' } });
+          return { kind: 'opened', directory: path, setup: 'notRequired',
+            workspace: { serverId, workspaceId: 'site-workspace', machineId, rootPath: path } };
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: createAction,
+        execute: raw => observe(() => {
+        if (readRecord(raw).mode === 'preview') {
+          const { mode: _mode, name, definition: source, intendedPlatform, expectedOwner: _expectedOwner, ...selectors } =
+            DeploymentEnvironmentCreateIntentInputV1Schema.parse(raw);
+          expect(selectors.newProject?.owner).toEqual(owner);
+          expect(source).toEqual({ from: 'folder', workspaceId: 'site-workspace' });
+          expect(intendedPlatform).toEqual(contribution);
+          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
+            ...selectors, ...definition, controllerMachineId: machineId, preparedEnvironmentId: environmentId,
+          }, review: { environmentName: name, creationDefaults: { values: { controllerMachineId: machineId, retainPreviousDeployments: 1 },
+            sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } }, folder: { kind: 'folder',
+              manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 1, totalBytes: 27, excludedPaths: [] } } });
+        }
+        expect(raw).toMatchObject({ ...definition, preparedEnvironmentId: environmentId });
+        DeploymentEnvironmentCreateInputV1Schema.parse(raw);
+        createRequests++;
+        if (saved) {
+          operations.push('create');
+          environments++;
+        }
+        return createResult;
+      }) });
+      await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: 'deployments.targets.link', execute: raw => observe(() => {
+        expect(raw).toMatchObject({ environmentId, expectedRevision: 1, provider: { credentialPrincipal: expectedCredential, providerIdentity } });
+        operations.push('link');
+        linked = true;
+        return { ok: true, environmentId, revision: 2, targetLinkId: linkId, targetLinkRevision: 1 };
+      }) });
+      await answerExternalActionAccountForHome(homes, serverId, { ...controller, actionId: 'deployments.deploy',
+        deploymentSource: { id: projectSourceId, revision: 1 }, execute: raw => observe(() => {
+          expect(raw).toMatchObject({ environmentId, targetLinkId: linkId });
+          expect(raw).not.toHaveProperty('sourceMethod');
+          operations.push('deploy');
+          return { ok: true, environmentId, revision: 3, deploymentId: 'deployed-site', deploymentRevision: 1, state: 'succeeded' };
+      }) });
+      await publishMachineInventoryForTest(lifetime.scope,
+        [createMachineFixture({ id: machineId, installationId, activeAt: Date.now() })]);
+      await act(async () => storage.setState({ profile: AccountProfileSchema.parse({ id: 'alice', connectedAccountsV4: [{
+        ref: personalConnection, status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [],
+      }] }),
+        profileScope: lifetime.scope }));
+      const actions = createDeploymentActions(lifetime);
+      let chooseOwner!: (id: string) => void;
+      function Draft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime, initiallyNew: true, initialNewProjectName: 'Site' });
+        chooseOwner = projectChoice.setOwnerId;
+        return <DeploymentEnvironmentDraft lifetime={lifetime} sourceId={null} projectChoice={projectChoice} definitionKind="folder"
+          initialFolder={{ machineId, path }} phone={false} platformAvailable initialTargetKey={`${contribution.pluginId}/${runtimeTargetId}`}
+          actions={actions} steps={{ onFrame: frame => { frames.push(frame); }, onExit: () => {} }}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><Draft /></ModalProvider></InjectedAuthProvider>);
+      const frame = () => frames.at(-1)!;
+      const settle = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); }, { timeout: 3500 });
+      const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0];
+      try {
+        if (team) await act(async () => chooseOwner(`team:${teamId}`));
+        await settle(() => expect(chooser(), screen.getTextContent()).toBeDefined());
+        await act(async () => {
+          if (team) chooser()!.props.onChange(null, { teamId, selection });
+          else chooser()!.props.onChange({ kind: 'account', account: personalConnection });
+        });
+        await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+        await act(async () => frame().press()); // Continue to Setup.
+        await settle(() => expect(frame()).toMatchObject({ step: 'configure', primary: { title: t('newApp.deploy.deploy'), disabled: false } }));
+        await act(async () => frame().press());
+        const unknown = () => screen.findAllByType(AttentionBanner).find(node =>
+          node.props.testID === 'project-deployments.draft.outcome-unknown');
+        const diagnostic = () => JSON.stringify({ text: screen.getTextContent(), operations, createRequests, fixtureErrors,
+          routes: [...new Set(homes.requests.map(({ method, path }) => method + ' ' + path))] });
+        await settle(() => expect(Boolean(unknown() || frame().step === 'deploying'), diagnostic()).toBe(true));
+        if (saved) {
+          expect(unknown(), diagnostic()).toBeUndefined();
+          expect(operations, diagnostic()).toEqual(['create', 'link', 'deploy']);
+          await settle(() => expect(screen.findAllByType(DeploymentFirstDeployCard).map(node => node.props.deploymentId),
+            diagnostic()).toEqual(['deployed-site']));
+          expect(environments).toBe(1);
+        } else {
+          expect(unknown()).toBeDefined();
+          expect(screen.getTextContent()).toContain(t('projects.deployments.createOutcomeUnknownTitle'));
+          expect(frame().primary.title).toBe(t('projects.deployments.createOutcomeCheck'));
+          expect(operations).toEqual([]);
+          expect(environments).toBe(0);
+        }
+        expect(createRequests).toBe(1);
+      } finally { await screen.unmount(); }
+    } finally {
+      releaseFetch();
+      await installed.dispose();
+      account.dispose();
+      storage.setState(previous);
+      await homes.reset();
+    }
+  });
+
+
   it('reviews selected Railpack overrides through Environment create and preserves the Compose alternative', async () => {
     const serverId = await homes.addHome({ name: 'Railpack', serverUrl: 'https://draft-railpack.test', accountId: 'alice',
       serverIdentityId: `srv_${'1'.repeat(32)}`, currentAccount: true });
@@ -121,7 +318,7 @@ describe('Environment draft Machine Home', () => {
         } });
       const machine = createMachineFixture({ id: machineId, installationId: 'runtime-installation', activeAt: Date.now() });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
-        [{ ...machine, metadata: { ...machine.metadata!, displayName: 'NLDW4-5-40-40' } }]);
+        [{ ...machine, metadata: { ...machine.metadata!, displayName: 'NODE4-5-40-40' } }]);
       const { NewAppScreen } = await import('../starters/NewAppScreen');
       const { t } = await import('@/text');
       const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
@@ -138,7 +335,7 @@ describe('Environment draft Machine Home', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.setupTitleRun')));
         const text = screen.getTextContent();
         expect(text).toContain(t('newApp.deploy.setupLeadImage'));
-        expect(text).not.toContain(t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NLDW4‑5‑40‑40' }));
+        expect(text).not.toContain(t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NODE4‑5‑40‑40' }));
         // A Machine can only say what it runs once the Environment exists: the footer says the press saves it first and
         // asks before anything starts, never that nothing changes until the press (R3-6).
         expect(text).toContain(t('newApp.deploy.savesThenAsks', { action: t('newApp.deploy.deploy') }));
@@ -2799,7 +2996,8 @@ describe('Environment draft Machine Home', () => {
             } } },
         } : null,
         execute: async input => {
-          expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link', sourceMethod: 'gitIntegration' });
+          expect(input).toMatchObject({ environmentId: 'created-environment', targetLinkId: 'railway-link' });
+          expect(input).not.toHaveProperty('sourceMethod');
           attempts.push('deploy');
           if (checkout && attempts.length === 1) return { checkoutRequired: true };
           if (holdDeploy) {
@@ -2816,7 +3014,7 @@ describe('Environment draft Machine Home', () => {
       const deployedExisting: unknown[] = [];
       const actions = reviewNotice ? { ...realActions,
         deploy: async (...[input, , confirmation]: Parameters<typeof realActions.deploy>) => {
-          expect(input).toMatchObject({ sourceMethod: 'upload' });
+          expect(input).not.toHaveProperty('sourceMethod');
           if (attempts.length === 0) {
             attempts.push('checkout-required');
             return { ok: false as const, error: 'deployment_source_checkout_required' as const,

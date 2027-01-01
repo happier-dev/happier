@@ -8,7 +8,10 @@ import { encodeBase64 } from '../../crypto/base64.js';
 import { createWorkflowAccountRunActionOwner, type WorkflowAccountRunActionDeps } from './workflowRunActions.js';
 import { createWorkflowActionExecutor } from './workflowAccountActions.js';
 import { createActionExecutor } from '../actionExecutor.js';
-import { normalizeActionsSettingsV1, setActionApprovalOverride } from '../actionSettings.js';
+import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
+import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
+import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionsSettingsV1 } from '../actionSettings.js';
+import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import {
   WorkflowDefinitionV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema,
@@ -92,7 +95,7 @@ function harness(options: Readonly<{
   const heldProgress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
     invocationPath: { blockId: leaf.id, scope: [] }, blockKind: leaf.kind, attempt: '0', logicalInvocationRecordId: heldId,
     ...(leaf.kind === 'step' ? { execution: { kind: 'session', sessionId: 'conversation', localInputId: 'initial-input' },
-      result: 'continue', review: { resultSource: { kind: 'execution_input' } } } : {}), ...options.progress });
+      ...(leaf.pauseForReview ? { result: 'continue', review: { resultSource: { kind: 'execution_input' } } } : {}) } : {}), ...options.progress });
   if (heldProgress.execution === undefined) delete heldProgress.execution;
   storeRow(heldId, '0', heldProgress, options.lifecycle ?? 'waiting_for_review');
   const snapshot = { run, keyCensus: { runId, ownerAccountId: 'owner', encryptionMode: crypto.mode, access: options.access ?? 'edit',
@@ -147,6 +150,8 @@ function harness(options: Readonly<{
             } })) };
       }
       if (operation.operation === 'run-key.census') return snapshot.keyCensus;
+      if (operation.operation === 'run-revisions.read') return 'recordId' in Object(operation.selector)
+        ? { revisionRecord: null } : { revisionRecords: [] };
       if (operation.operation === 'invocations.list') return { invocations: [], parentRevision: run.revision };
       if (operation.operation === 'invocations.get') {
         const invocation = rows.get(String(operation.invocationId));
@@ -308,6 +313,111 @@ describe('Account review Actions', () => {
       expect(h.progress()).toMatchObject({ result: 'stop', review: { resultSource: { kind: 'published', by: 'agent' },
         decision: { kind: 'use_result', requestedFromContentRevision: '4' } } });
     }
+  });
+
+  describe('an answer that also changes the Run', () => {
+    const answerId = 'workflow.run.invocations.complete_review';
+    const editId = 'workflow.run.update';
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [
+      { kind: 'wait', id: 'release', document: { text: 'Go on?', references: [], attachments: [] }, waitKind: 'Question',
+        choices: [{ id: 'yes', label: 'Yes' }], result: { kind: 'decision', decisions: ['yes'] } },
+      { kind: 'step', id: 'build', document: { text: 'Build it', references: [], attachments: [] }, input: [] },
+    ] });
+    const changed = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [definition.blocks[0],
+      { ...definition.blocks[1], document: { text: 'Build it smaller', references: [], attachments: [] } }] });
+    const plain = { ...target, mode: 'use_result', value: 'yes' };
+    const withUpdate = { ...plain, update: { requestId: 'answer-edit', expectedRevision: 0, definition: changed } };
+    const waived = (...actionIds: readonly (typeof answerId | typeof editId)[]) => actionIds.reduce<ActionsSettingsV1>((settings, actionId) =>
+      setActionApprovalOverride({ settings, actionId, surface: 'agent', approvalRequired: false }), normalizeActionsSettingsV1({ v: 1 }));
+    const off = (settings: ActionsSettingsV1): ActionsSettingsV1 => normalizeActionsSettingsV1({ ...settings,
+      actions: { ...settings.actions, [editId]: { ...settings.actions[editId], disabledSurfaces: ['agent'] } } });
+    const agent = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1',
+      actionRequestId: 'answer', actionCaller: { kind: 'host' }, callerPermissionMode: 'safe-yolo' } as const;
+    const token = (...ids: string[]) => ({ ...agent, surface: 'api',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a' }, externalActionCredential: { accountId: 'account-1', principalId: 'token',
+      credentialId: 'token', grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids }, approve: false } } } as const);
+    async function answer(input: unknown, context: typeof agent | ReturnType<typeof token>, settings = waived(answerId, editId)) {
+      // The Run belongs to whoever answers: the token's Run to that token.
+      const h = harness({ definition, callerAccountId: 'account-1',
+        ...('externalActionCredential' in context ? { authorization: { admittedPermissionCeiling: 'safe-yolo' as const,
+          principal: { kind: 'api' as const, accountId: 'account-1', principalId: 'token', credentialId: 'token' } } } : {}) });
+      // The host's own check says that this token still counts.
+      const runs = createWorkflowAccountRunActionOwner({ ...h.deps, isAcceptedAuthorizationCurrent: async () => true });
+      const asked: unknown[] = [];
+      const unavailable = async () => ({ ok: false as const, errorCode: 'source_unavailable' as const, error: 'unused' });
+      const executor = createActionExecutor({
+        readActionsSettings: () => settings,
+        actionAutomations: createEmptyActionAutomationPortV1('account-1'),
+        workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs,
+          definitions: { list: unavailable, get: unavailable, create: unavailable, update: unavailable, edit: unavailable, delete: unavailable } }),
+        approvalsCreate: async request => { asked.push(request); return { ok: true, artifactId: 'answer-ask' }; },
+      });
+      const result = await executor.execute(answerId, input, context);
+      return { result, asked, operations: h.operations, stored: h.operations.filter(row => row.operation === 'invocations.complete_review') };
+    }
+
+    it('needs both rights from a token and refuses the missing one before it touches the Run', async () => {
+      const refused = await answer(withUpdate, token(answerId));
+      expect(refused.result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+        details: { reason: 'action_not_granted', actionId: editId } });
+      expect(refused.operations).toEqual([]);
+      expect(refused.asked).toEqual([]);
+
+      const allowed = await answer(withUpdate, token(answerId, editId));
+      expect(allowed.result).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+      expect(allowed.stored).toMatchObject([{ updateRequestId: 'answer-edit' }]);
+
+      const withoutChange = await answer(plain, token(answerId));
+      expect(withoutChange.result).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+      expect(withoutChange.operations.some(row => row.operation === 'run-revisions.read')).toBe(false);
+    });
+
+    it('keeps a Session guest from adding a Saved Secret through a review answer', async () => {
+      const sessionId = 'shared-session';
+      const authorization = { admittedPermissionCeiling: 'safe-yolo',
+        principal: { kind: 'session', sessionId } } as const;
+      const h = harness({ definition, authorization, callerAccountId: 'owner' });
+      const actionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+      const actionRequestAttributionV1 = ActionRequestAttributionV1Schema.parse({ requestRef: 'guest-turn',
+        requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId }, origin: null });
+      const edited = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: {
+        ...definition.defaults, secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:example', revision: 1 } } },
+      } });
+      const input = { ...withUpdate, mode: 'use_result' as const, update: { ...withUpdate.update, definition: edited } };
+      const before = h.rows.get(heldId)!.contentEnvelope;
+      await expect(h.owner.execute({ actionId: answerId, input, context: {
+        ...agent, actionCaller, actionRequestAttributionV1, runtimeAccountId: 'owner',
+      } })).rejects.toMatchObject({ code: 'permission_denied', effectAttempted: false });
+      // The Run owner can answer, and even they cannot attach a new secret to an already admitted Run.
+      await expect(h.owner.execute({ actionId: answerId, input, context: actor }))
+        .rejects.toMatchObject({ code: 'unsupported_change' });
+      expect(h.rows.get(heldId)!.contentEnvelope).toBe(before);
+      expect(h.rows.get(heldId)!.index.lifecycle).toBe('waiting_for_review');
+    });
+
+    it('follows the stricter saved choice for the change when an Agent answers', async () => {
+      const ask = setActionApprovalOverride({ settings: waived(answerId), actionId: editId, surface: 'agent', approvalRequired: true });
+      const waiting = await answer(withUpdate, agent, ask);
+      expect(waiting.result).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-ask' } });
+      expect(waiting.asked).toHaveLength(1);
+      expect(waiting.stored).toEqual([]);
+
+      const never = await answer(withUpdate, agent, off(waived(answerId, editId)));
+      expect(never.result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+      expect(never.operations).toEqual([]);
+      expect(never.asked).toEqual([]);
+
+      const allowed = await answer(withUpdate, agent);
+      expect(allowed.result).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+      expect(allowed.stored).toMatchObject([{ updateRequestId: 'answer-edit' }]);
+
+      // The choice for changes says nothing about an answer without one.
+      for (const settings of [ask, off(waived(answerId))]) {
+        const withoutChange = await answer(plain, agent, settings);
+        expect(withoutChange.result).toMatchObject({ ok: true, result: { disposition: 'completed' } });
+        expect(withoutChange.asked).toEqual([]);
+      }
+    });
   });
 
   it('routes Voice review completion through the shared Ask and waiver policy across authorities', async () => {
@@ -568,6 +678,40 @@ describe('Account review Actions', () => {
       principal: { kind: 'api', accountId: 'owner', principalId: 'api-user', credentialId: 'revocable-token' } } });
     await expect(use.owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: { ...target, mode: 'use_result' },
       context: actor })).rejects.toMatchObject({ code: 'run_access_denied' });
+  });
+
+  it.each([true, false])('publishes separately only when a running step opts in (%s)', async showProvisionalResult => {
+    const definition = WorkflowDefinitionV1Schema.parse({ ...program, blocks: [{ ...program.blocks[0],
+      pauseForReview: false, ...(showProvisionalResult ? { showProvisionalResult } : {}),
+    }] });
+    const h = harness({ definition, lifecycle: 'running' });
+    const publish = (value: string, expectedContentRevision = '4') => h.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft', input: { ...target, value, expectedContentRevision },
+      context: { ...actor, surface: 'agent', authority: 'account_automation' },
+    });
+    if (!showProvisionalResult) {
+      await expect(publish('stop')).rejects.toMatchObject({ code: 'ineligible_state' });
+      return;
+    }
+    await expect(publish('invalid')).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(publish('stop')).resolves.toMatchObject({
+      invocation: { index: { lifecycle: 'running', contentRevision: '5' }, progress: { provisionalResult: 'stop' } },
+    });
+    await expect(publish('continue')).rejects.toMatchObject({ code: 'currentness_conflict' });
+    await expect(publish('continue', '5')).resolves.toMatchObject({
+      invocation: { index: { lifecycle: 'running', contentRevision: '6' }, progress: { provisionalResult: 'continue' } },
+    });
+    expect(h.progress().result).toBeUndefined();
+    expect(h.progress().review).toBeUndefined();
+  });
+
+  it('rejects combining provisional publication with a review hold', () => {
+    const definition = WorkflowDefinitionV1Schema.safeParse({ ...program, blocks: [{ ...program.blocks[0],
+      showProvisionalResult: true,
+    }] });
+    expect(definition.error?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: ['blocks', 0, 'showProvisionalResult'], code: 'custom' }),
+    ]));
   });
 
   it.each(['admitting', 'running', 'waiting_for_approval'] as const)('publishes the %s initial input without releasing it', async lifecycle => {

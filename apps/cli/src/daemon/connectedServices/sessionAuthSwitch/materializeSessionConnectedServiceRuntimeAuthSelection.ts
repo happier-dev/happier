@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 
 import type { ApiClient } from '@/api/api';
-import { resolveConnectedServiceCredentialResolutions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
+import { QualifiedConnectedAccountCredentialReadError } from '@/api/client/qualifiedConnectedAccountApi';
+import { ConnectedServiceCredentialResolutionError } from '@/cloud/connectedServices/connectedServiceCredentialResolutionErrors';
+import { resolveConnectedServiceAccountMode } from '@/cloud/connectedServices/resolveConnectedServiceAccountMode';
+import { projectQualifiedConnectedServiceCredentialRecord } from '@/cloud/connectedServices/resolveQualifiedConnectedServiceCredentials';
 import type { StoredCredentials } from '@/persistence';
 import {
   readConnectedServiceChildSelectionsFromEnv,
@@ -12,8 +15,6 @@ import { createConnectedServiceRuntimeAuthNativeHome } from '@/daemon/connectedS
 import { createSessionConnectedServiceAuthTransport } from '@/session/runtime/control/transport';
 import {
   type AccountSettings,
-  type ConnectedServiceCredentialRecordV1,
-  type ConnectedServiceCredentialRevisionV1,
   type QualifiedConnectedAccountRef,
 } from '@happier-dev/protocol';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -30,10 +31,10 @@ import type { ConnectedServicesMaterializationDiagnostic } from '../materializat
 import { readQualifiedConnectedAccountCredentialMaterial, readQualifiedConnectedAccountCredentialIdentity } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey, resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 
+import { readSessionBrokerCredentialDelivery } from '../readSessionBrokerCredentialDelivery';
 import type { SessionConnectedServiceRuntimeAuthSelectionMaterializerInput } from './switchSessionConnectedServiceAuth';
 import { resolveTrackedConnectedServiceSwitchContinuityContext } from './resolveTrackedConnectedServiceSwitchContinuityContext';
 import { readConnectedServiceCredentialProviderAccountId } from '../shared/connectedServiceCredentialRecord';
-import { createConnectedServiceAuthGenerationApplyFailureError } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
 
 function readNonEmptyString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -88,41 +89,30 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
     : readNonEmptyString(binding.profileId);
   if (!profileId) return null;
 
-  let record: ConnectedServiceCredentialRecordV1 | undefined;
-  let credentialRevision: ConnectedServiceCredentialRevisionV1;
-  let providerAccountIdentity: Readonly<{ providerAccountId: string | null; providerOrganizationId: string | null }> = {
-    providerAccountId: null, providerOrganizationId: null,
-  };
-  if (legacyServiceId) {
-    const resolutions = await resolveConnectedServiceCredentialResolutions({
-      credentials: params.credentials,
-      api: params.api,
-      bindings: [{ serviceId: legacyServiceId, profileId }],
-    });
-    const resolution = resolutions.get(legacyServiceId);
-    if (resolution?.revisionSemantics !== 'revisioned') {
-      if (binding.selection === 'group') throw createConnectedServiceAuthGenerationApplyFailureError({ errorCode: 'credential_revision_missing' });
-      return null;
+  const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(params.input.serviceId);
+  if (!service) return null;
+  const legacyBinding = legacyServiceId ? { serviceId: legacyServiceId, profileId } : null;
+  const material = await readQualifiedConnectedAccountCredentialMaterial({
+    credentials: params.credentials,
+    account: { service, accountId: profileId },
+    requestPurpose: legacyBinding ? 'connected-accounts:purpose-binding' : 'connected-accounts:request-auth-replacement',
+    getAccountEncryptionMode: (signal) => resolveConnectedServiceAccountMode(params.api, { signal }),
+    includeBrokerReference: true,
+  }).catch((error: unknown) => {
+    if (legacyBinding && error instanceof QualifiedConnectedAccountCredentialReadError) {
+      throw new ConnectedServiceCredentialResolutionError(legacyBinding, error.kind);
     }
-    record = resolution.record;
-    credentialRevision = resolution.credentialRevision;
-    providerAccountIdentity = {
-      providerAccountId: readConnectedServiceCredentialProviderAccountId(record),
-      providerOrganizationId: resolution.providerOrganizationId ?? null,
-    };
-  } else {
-    const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(params.input.serviceId);
-    if (!service) return null;
-    const material = await readQualifiedConnectedAccountCredentialMaterial({
-      credentials: params.credentials,
-      account: { service, accountId: profileId },
-      requestPurpose: 'connected-accounts:request-auth-replacement',
-      getAccountEncryptionMode: async () => await params.api.getAccountEncryptionMode(),
-    });
-    if (!material) return null;
-    credentialRevision = material.snapshot.credentialRevision;
-    providerAccountIdentity = readQualifiedConnectedAccountCredentialIdentity(material);
+    throw error;
+  });
+  if (!material) {
+    if (legacyBinding) throw new ConnectedServiceCredentialResolutionError(legacyBinding, 'confirmed_missing');
+    return null;
   }
+  const record = legacyServiceId && material.credential
+    ? projectQualifiedConnectedServiceCredentialRecord(legacyServiceId, material.snapshot, material.credential)
+    : undefined;
+  const { credentialRevision, ...providerAccountIdentity } = readQualifiedConnectedAccountCredentialIdentity(material);
+  if (record) providerAccountIdentity.providerAccountId = readConnectedServiceCredentialProviderAccountId(record);
   const fallbackProfileId = binding.selection === 'group'
     ? readNonEmptyString(groupMetadata?.fallbackProfileId)
       || readNonEmptyString(previousGroupSelection?.fallbackProfileId)
@@ -219,16 +209,24 @@ export async function materializeSessionConnectedServiceRuntimeAuthSelection(par
             targetMaterializedEnv = targetMaterializedRoot
               ? { [nativeHomeDeclaration.environmentKey]: targetMaterializedRoot } : null;
           }
-          if (params.input.mode === 'apply') {
+          // An environment-only requester keeps the Session's private home.
+          // Its next launch applies the new credential there.
+          if (params.input.mode === 'apply' && (params.allowNativeAccountState !== false || targetMaterializedRoot)) {
             if (!params.baseDir) throw new Error('connected_account_runtime_selection_base_dir_unavailable');
             const continuity = resolveTrackedConnectedServiceSwitchContinuityContext({
               agentId: params.input.agentId, baseDir: params.baseDir, tracked: params.input.tracked,
               persistedSessionMetadata: params.input.persistedSessionMetadata,
             });
+            const requesterWorkAttributionV1 = params.input.tracked?.requesterWorkAttributionV1
+              ?? params.input.tracked?.spawnOptions?.requesterWorkAttributionV1;
             const materialized = await materializeConnectedServicesForSpawn({
               agentId: params.input.agentId, materializationKey: operationId,
-              requesterWorkAttributionV1: params.input.tracked?.requesterWorkAttributionV1
-                ?? params.input.tracked?.spawnOptions?.requesterWorkAttributionV1,
+              requesterWorkAttributionV1,
+              delivery: readSessionBrokerCredentialDelivery(params.input.sessionId, {
+                delivery: params.input.tracked?.connectedAccountDelivery,
+                requesterWorkAttributionV1,
+              }),
+              purposeBindingSessionId: params.input.sessionId,
               activeServerDir: params.activeServerDir, baseDir: params.baseDir,
               sessionDirectory: params.input.cwd ?? params.input.tracked?.spawnOptions?.directory,
               recordsByServiceId: new Map(), connectedAccountsOwner: params.connectedAccountsOwner,

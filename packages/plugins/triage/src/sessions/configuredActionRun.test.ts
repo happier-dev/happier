@@ -1,3 +1,6 @@
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { checkoutProject, readTestCheckoutDefaults, readTestCheckoutSetting } from './testkit/projectCheckout.test-support.js';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -8,6 +11,7 @@ import { DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DatabaseInsightBriefBuildIn
 import { normalizePluginUiMountedContributedActionReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { createTriageRunConfiguredActionHandler } from '../actions/configuredActionRun.js';
 import { createTriageConfiguredActionHost } from '../actions/configuredActionHost.js';
 import { TriageLegacyRunConfiguredActionResultV1Schema as TriageRunConfiguredActionResultV1Schema,
@@ -15,9 +19,8 @@ import { TriageLegacyRunConfiguredActionResultV1Schema as TriageRunConfiguredAct
     TriageRunConfiguredActionResultV1Schema as TriagePublicHandoffActionResultV1Schema } from '../actions/configuredActionRunProtocol.js';
 import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtocol.js';
 import type { TriageActionV1 } from '../settings/actions.js';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../internalTasks/identity.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
-import { startTriageEntrySession } from '../actions/entrySession.js';
+import { startTriageEntrySession, startTriageEntrySessionInContext } from '../actions/entrySession.js';
 import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1 } from '../actions/entrySessionProtocol.js';
 import { createTriagePullRequestReviewActionTestkit, readTestkitSourceSessionLinks, TESTKIT_SELECTED_WORKSPACE, createTestkitActionInvoker, createTestkitEntrySessionLinkWriter, createTestkitSourceSessionRelations, spawnSuccess, testkitConfiguredInstance, TESTKIT_OBSERVED_REVISION, TESTKIT_REVIEW_WORKFLOW_RECEIPT, testkitTriageActionId as triageBoundaryActionId } from './testkit/entrySessionTestkit.test-support.js';
 import { resolveTriageEntryForDispatch } from '../composer/resolveForDispatch.js';
@@ -56,6 +59,7 @@ import { TriageLinkEntryToSessionInputV1Schema } from '../actions/sessionLinksPr
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { OpenNewSessionOptions, OpenNewSessionRequest, PluginUiActionExecutionOptions } from '@happier-dev/plugin-sdk/ui';
+import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
 
 type TestAccountActionContext = PluginAccountActionContext & Readonly<{ ui: PluginClientActionUi }>;
 
@@ -132,9 +136,12 @@ async function createLinkedPrFixFixture() {
                 snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
                 describe: () => [], watch: () => ({ dispose() {} }),
                 set: async () => { throw new Error('Read only'); }, reset: async () => { throw new Error('Read only'); } }) },
-            actions: { execute: async (id: string, value: JsonValue) => {
+            actions: { execute: async (id: string, value: JsonValue, options?: PluginUiActionExecutionOptions) => {
                 if (id === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ serverId: 'server-a', sessionId: 'session-a' }], error: null };
-                if (id === 'session.status.get') return { session: { id: 'session-a' }, acceptedWorkspace };
+                if (id === 'session.status.get') {
+                    options?.captureSessionAutomaticFixRounds?.(3);
+                    return { session: { id: 'session-a' }, acceptedWorkspace };
+                }
                 if (id === 'session.transcript.get') return { ok: true, sessionId: 'session-a', projection: 'externalShareableV1', items: [], scannedThroughSeq: 0, hasMore: false };
                 if (id === 'plugins.settings.list') return { ok: true, kind: id, data: { scope: { kind: 'account' }, target: { kind: 'account' }, revision: '1', fields: [] } };
                 if (id === 'scm.pullRequest.get') return { success: true, pullRequest: {
@@ -206,12 +213,34 @@ describe('configured action execution through the shared Session owner', () => {
         };
         expect(await readButtonMode()).toBe('start');
 
+        // Saving, ordering or adding another action, or switching Fix off and on, says nothing about how Fix starts.
+        const save = async (command: (expectedRevision: string) => Parameters<typeof mutateTriageAction>[1]) =>
+            expect(await mutateTriageAction({ catalog, mintActionId: () => 'unused' }, command(kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1))))
+                .toMatchObject({ status: 'applied' });
+        const ask = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'ask')!;
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...ask, enabled: false }));
+        expect(await readButtonMode()).toBe('start');
+        await save(expectedRevision => ({ kind: 'reorder', expectedRevision, actionIds: TRIAGE_DEFAULT_ACTIONS_V1.map(action => action.actionId).reverse() }));
+        expect(await readButtonMode()).toBe('start');
+        // As the actions editor saves it: the shipped instruction belongs to the owner.
+        const saved = { ...fix, target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } } as const;
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, enabled: false }));
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, enabled: true }));
+        expect(await readButtonMode()).toBe('start');
+
         expect(await mutateTriageAction({ catalog, mintActionId: () => 'unused' }, {
             kind: 'update', expectedRevision: kv.revision(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1),
             actionId: fix.actionId, label: fix.label, enabled: fix.enabled, appliesTo: fix.appliesTo,
             profileId: fix.profileId, workspaceMode: fix.workspaceMode,
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         })).toMatchObject({ status: 'applied' });
+        expect(await readButtonMode()).toBe('review');
+
+        // Changed and switched in one save is still the person's own Fix.
+        await save(expectedRevision => ({ kind: 'reset', expectedRevision }));
+        expect(await readButtonMode()).toBe('start');
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, label: 'Repair', enabled: false }));
+        await save(expectedRevision => ({ kind: 'update', expectedRevision, ...saved, label: 'Repair', enabled: true }));
         expect(await readButtonMode()).toBe('review');
     });
 
@@ -1350,7 +1379,7 @@ describe('configured action execution through the shared Session owner', () => {
         }).success).toBe(false);
     });
 
-    it.each(['fresh start', 'committed launch refusal'] as const)('starts a headless configured PR Fix after %s', async (scenario) => {
+    it.each(['fresh start', 'committed launch refusal', 'automatic send refusal'])('starts a headless configured PR Fix after %s', async (scenario) => {
         const fixture = await createTriagePullRequestReviewActionTestkit({
             manualCheckout: { repository: repository.repository },
             caller: { kind: 'automationRun', runId: 'run-fix', automationId: 'workflow-fix', cause: { kind: 'manual' } },
@@ -1362,7 +1391,9 @@ describe('configured action execution through the shared Session owner', () => {
                     retryable: false, agentId: 'pi', sessionId: 'fix-session' }] : []),
                 spawnSuccess({ sessionId: 'fix-session', disposition: scenario === 'fresh start' ? 'created' : 'rejoined' }),
             ],
-            send: [{ status: 'accepted', localId: 'fix-input' }],
+            send: [scenario === 'automatic send refusal'
+                ? { status: 'rejected', code: 'session_input_archived' }
+                : { status: 'accepted', localId: 'fix-input' }],
         });
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: settlement.agentTarget.identity };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
@@ -1395,9 +1426,15 @@ describe('configured action execution through the shared Session owner', () => {
         const selected = { entryRef: request.entryRef, sourceInstanceId: request.instance.instance.sourceInstanceId };
         const input = parseHandoffInput({ v: 1, handoff: {
             task: 'fix', configuredActionId: configured.actionId, context: { kind: 'entry', entry: selected },
-            evidence: [{ kind: 'entry', entry: selected }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
+            evidence: [{ kind: 'entry', entry: selected }], sessionChoice: { kind: 'new' }, agentChoice: { kind: 'configured' },
+            delivery: scenario === 'automatic send refusal' ? 'send' : 'configured',
         } });
         const run = createTriageRunConfiguredActionHandler();
+        if (scenario === 'automatic send refusal') {
+            await expect(run(input, context)).rejects.toMatchObject({ code: 'session_input_archived' });
+            expect(invoker.callsFor('session.message.send')).toHaveLength(1);
+            return;
+        }
         let result = await run(input, context);
         if (scenario === 'committed launch refusal') {
             expect(result).toMatchObject({
@@ -1677,7 +1714,8 @@ describe('configured action execution through the shared Session owner', () => {
             executeAction: async (id: string, input: JsonValue, options?: unknown) => {
                 calls.push({ id: triageBoundaryActionId(id), input });
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [configured] };
-                if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile', preferredAgentTargetKey: targetKey }] };
+                if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
+                    preferredAgentTargetKey: targetKey, checkout: 'reuse_workspace' }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
                 if (triageBoundaryActionId(id) === 'entries/reobserve-v1') return { kind: 'observed', entryRef: selected.entryRef,
                     observation: { sourceInstanceId: selected.sourceInstanceId, observedAtMs: 1,
@@ -1953,8 +1991,10 @@ describe('configured action execution through the shared Session owner', () => {
                 context: async () => ({ targetedContributions: null }),
                 executeAction: async (id: string) => {
                     if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{
-                        ...action, actionId: 'fix', workspaceMode: 'repository',
+                        ...action, actionId: 'fix', workspaceMode: 'repository', profileId: 'fix-profile',
                     }] };
+                    if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'fix-profile', name: 'Fix profile',
+                        preferredAgentTargetKey: targetKey, checkout: 'reuse_workspace' }] };
                     if (id === 'projects.list') return { items: [{
                         projectKey: { id: 'workspace-a' }, serverId: 'server-a', machineId: 'machine-a',
                         rootPath: '/workspaces/example', reachable: true, worktrees: [], forge: repository,
@@ -2154,36 +2194,198 @@ describe('configured action execution through the shared Session owner', () => {
         expect(effects).not.toContain('sessions/link-entry-v1');
         expect(effects).not.toContain('session.open');
     });
-    it('opens the prefilled New Session composer for an unresolved repository send instead of a folder settlement', async () => {
+    it.each([
+        { name: 'another Action reuses the saved folder', actionId: action.actionId, checkout: 'reuse_workspace' },
+        { name: 'another Action reuses the Project folder with no saved choice', actionId: action.actionId },
+        { name: 'another Action opens New Session for an asking Preset', actionId: action.actionId, checkout: 'ask' },
+        { name: 'an unattended Fix with no saved choice', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'unattended' },
+        { name: 'an unattended Fix with an asking Preset', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'unattended', checkout: 'ask' },
+        { name: 'a pressed Fix with no saved choice', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'pressed' },
+        { name: 'a pressed Fix with an asking Preset', actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, fixCheckout: 'pressed', checkout: 'ask' },
+    ] as const)('settles repository checkout for $name', async scenario => {
+        const { actionId } = scenario;
+        const checkout = 'checkout' in scenario ? scenario.checkout : undefined;
+        const fixCheckout = 'fixCheckout' in scenario ? scenario.fixCheckout : undefined;
+        const unattended = fixCheckout === 'unattended';
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
         const selections: unknown[] = [];
         const seeds: unknown[] = [];
-        const effects: string[] = [];
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()],
+            send: [{ status: 'accepted', localId: 'repository-input' }] });
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
+            id: 'profile-a', name: 'Selected profile', createdAt: 1, updatedAt: 1, checkout });
+        const spawnRequests: ReturnType<typeof PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new']['parse']>[] = [];
         const host = {
             version: () => ({ methods: ['selectActionInput', 'openNewSession'] }),
             selectActionInput: async (request: unknown) => { selections.push(request); return { kind: 'cancelled' }; },
             openNewSession: async (request: unknown) => { seeds.push(request); },
-            executeAction: async (id: string) => {
-                effects.push(triageBoundaryActionId(id));
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', profileId: 'profile-a', workspaceMode: 'repository' }] };
+            executeAction: async (id: string, value: JsonValue) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId, profileId: 'profile-a', workspaceMode: 'repository' }] };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
-                    preferredAgentTargetKey: targetKey, checkout: 'ask' }] };
+                    preferredAgentTargetKey: targetKey, ...(checkout === undefined ? {} : { checkout }) }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
-                if (id === 'projects.list') return { items: [{ projectKey: { id: 'workspace-a' }, ...acceptedWorkspace.checkout,
+                if (id === 'projects.list') return { items: [{ projectKey: { id: 'workspace-a' }, ...acceptedWorkspace.checkout, project: checkoutProject,
                     reachable: true, worktrees: [], forge: repository }], truncated: false };
+                if (id === 'projects.sessionDefaults.get') return readTestCheckoutDefaults(value);
+                if (id === 'settings.get') return readTestCheckoutSetting(value);
+                if (id === 'session.spawn_new') {
+                    const request = PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value);
+                    spawnRequests.push(request);
+                    const start = projectSessionSpawnStartV1(request, {
+                        documents: { preset }, managed: {},
+                        routingFor: key => key === targetKey ? { key, target: agentTarget } : undefined,
+                    });
+                    if (!start.ok) return { type: 'error', code: start.refusal.code, retryable: false };
+                    return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(start.input));
+                }
+                if (id === 'session.message.send') return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value));
                 throw new Error(`Unexpected Action ${id}`);
             },
         } as unknown as TestAccountActionContext['ui'];
-        const result = await createTriageRunConfiguredActionHandler()(parseHandoffInput({ v: 1, handoff: {
-            task: 'draftReleaseNotes', configuredActionId: 'fix', context: { kind: 'repository', repository },
+        const result = createTriageRunConfiguredActionHandler()(parseHandoffInput({ v: 1, handoff: {
+            task: 'draftReleaseNotes', configuredActionId: actionId, context: { kind: 'repository', repository },
             evidence: [{ kind: 'releaseNotes', repository, selector: { kind: 'proposed', tagName: 'v1', targetCommitish: 'main' }, contextText: 'Selected release context' }],
-            sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
-        } }), { ui: host, serverId: 'outer-home', signal: new AbortController().signal } as unknown as TestAccountActionContext);
-        expect(result).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+            sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' },
+            delivery: unattended && checkout === 'ask' ? 'send' : 'configured',
+        } }), {
+            ...(unattended ? { caller: { kind: 'automationRun', runId: 'run-fix', automationId: 'workflow-fix', cause: { kind: 'manual' } },
+                services: { actions: { execute: host.executeAction } } } : { ui: host }),
+            serverId: 'outer-home', signal: new AbortController().signal,
+        } as unknown as PluginAccountActionContext);
+        if (unattended && checkout === 'ask') {
+            await expect(result).rejects.toMatchObject({ code: 'session_checkout_choice_required' });
+            expect(spawnRequests).toEqual([expect.objectContaining({ fixCheckout: 'unattended' })]);
+            expect(invoker.calls).toEqual([]);
+            return;
+        }
+        const settled = await result;
         expect(selections).toEqual([]);
-        expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), profileId: 'profile-a', checkoutIntent: 'ask' })]);
-        expect(effects).not.toContain('session.spawn_new');
+        if (checkout !== 'ask') {
+            expect(settled).toMatchObject({ v: 1, handoff: { kind: 'sendResult', session: { sessionId: 'session-a' } } });
+            expect(spawnRequests).toEqual([expect.objectContaining({
+                directory: { kind: 'path', path: acceptedWorkspace.checkout.rootPath },
+            })]);
+            if (fixCheckout === undefined) expect(spawnRequests[0]).not.toHaveProperty('fixCheckout');
+            else expect(spawnRequests[0]).toMatchObject({ fixCheckout });
+            expect(spawnRequests[0]).not.toHaveProperty('checkoutCreationDraft');
+            const checkoutDraft = invoker.callsFor('session.spawn_new')[0]?.input;
+            if (unattended) expect(checkoutDraft).toMatchObject({ checkoutCreationDraft: { kind: 'git_worktree', required: true } });
+            else expect(checkoutDraft).not.toHaveProperty('checkoutCreationDraft');
+            expect(seeds).toEqual([]);
+        } else {
+            expect(settled).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
+            expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), profileId: 'profile-a',
+                placement: { kind: 'exactTarget', serverId: acceptedWorkspace.checkout.serverId,
+                    machineId: acceptedWorkspace.checkout.machineId, directory: acceptedWorkspace.checkout.rootPath },
+            })]);
+            expect(seeds[0]).toHaveProperty('checkoutIntent', 'ask');
+            expect(invoker.callsFor('session.spawn_new')).toEqual([]);
+        }
+    });
+    it.each(['claimed', 'refused', 'composerUnavailable', 'conflict', 'ask'] as const)('handles a Task Session draft (%s)', async (mode) => {
+        const session = { serverId: 'server-a', sessionId: 'session-a' };
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1') };
+        const selected = { entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
+        const task = { ...entry, entryRef, sourceInstance: { ...entry.sourceInstance, source: entryRef.source },
+            presentation: { label: 'Upgrade onboarding' } };
+        const taskClaim = { version: 5, attempt: { sessionId: session.sessionId } };
+        const take = { expectedVersion: 4, replaceAttempt: { sessionId: 'previous-session' } };
+        const delivery = { kind: 'send' as const, idempotencyKey: 'give-to-session', returnResult: true as const,
+            text: 'Work from the returned result.', attachments: [{ ...selected, display: task.display, title: task.presentation.label }] };
+        const invoker = createTestkitActionInvoker();
+        const effects: string[] = [];
+        const takes: JsonValue[] = [];
+        const transactions: Array<Parameters<TestAccountActionContext['ui']['applyComposer']>[1]> = [];
+        const { collections } = createTestkitCorpusCollections();
+        const signal = new AbortController().signal;
+        const context = {
+            signal, services: {
+                storage: { account: { collection: () => collections.userMarks } },
+                actions: { execute: async (id: string, value: JsonValue) => {
+                    if (id !== 'tasks.internal.transition') {
+                        return (invoker.execute as (action: string, input: JsonValue) => Promise<unknown>)(id, value);
+                    }
+                    const release = value !== null && typeof value === 'object' && 'state' in value && value.state === 'unstarted';
+                    effects.push(release ? 'give back' : 'take');
+                    if (!release) takes.push(value);
+                    if (mode === 'refused') return { status: 'refused', reason: 'task_version_conflict' };
+                    const beforeTake = { takeKey: makeTodoGiveBackTakeKeyV1(delivery.idempotencyKey), state: 'ready_for_review' };
+                    return { status: 'applied', scope: { serverId: session.serverId, accountId: 'owner' },
+                        ...(release ? {} : { claimOwnedByCall: true, beforeTake }), todo: {
+                            id: entryRef.entryId, ownerAccountId: 'owner', taskId: entryRef.entryId, title: task.presentation.label,
+                            done: false, state: release ? beforeTake.state : 'started', createdAt: 1, updatedAt: 2, version: release ? 6 : 5,
+                            ...(release ? {} : { attemptBinding: taskClaim.attempt }),
+                        } };
+                } },
+            },
+        } as unknown as PluginAccountActionContext; // Account storage and host Actions are RPC boundaries.
+        const host = {
+            readSession: async () => ({ ...session, acceptedWorkspace }),
+            readComposer: async () => {
+                effects.push('read draft');
+                if (mode === 'composerUnavailable') return { status: 'unavailable' };
+                return { status: 'ready', snapshot: {
+                    revision: 17, ref: { kind: 'session', sessionId: session.sessionId }, text: 'My unsent draft',
+                    selection: { start: 2, end: 4 }, references: [], attachments: [], layout: 'wrap',
+                    capabilities: { text: true, references: true, attachments: true, submit: true },
+                    state: { focused: true, editable: true, submittable: true, submitting: false, running: false },
+                } };
+            },
+            applyComposer: async (_ref: unknown, transaction: Parameters<TestAccountActionContext['ui']['applyComposer']>[1]) => {
+                effects.push('edit draft');
+                transactions.push(transaction);
+                return { status: mode === 'conflict' ? 'conflict' : 'applied' };
+            },
+            executeAction: async (id: string) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, takesTask: mode !== 'ask',
+                    workspaceMode: mode === 'ask' ? 'reference_only' : 'repository', target: { ...action.target, delivery: 'compose' } }] };
+                throw new Error(`Unexpected Action ${id}`);
+            },
+            startTaskSession: (input: Parameters<typeof startTriageEntrySessionInContext>[0],
+                placement: Parameters<typeof startTriageEntrySessionInContext>[3],
+                taskDraft: Parameters<typeof startTriageEntrySessionInContext>[4]) =>
+                startTriageEntrySessionInContext(TriageStartEntrySessionInputV1Schema.parse(input), context, undefined, placement, taskDraft),
+        } as unknown as Parameters<typeof runTriageConfiguredHandoffV1>[0]; // Mounted composer and Task/Session writes are host boundaries.
+        const input = parseHandoffInput({ v: 1, handoff: {
+            task: mode === 'ask' ? 'investigate' : 'fix', configuredActionId: action.actionId,
+            context: { kind: 'entry', entry: selected }, evidence: [{ kind: 'entry', entry: selected }],
+            sessionChoice: { kind: 'existing', session: 'session-a' }, agentChoice: { kind: 'configured' }, delivery: 'compose',
+        }, ...(mode === 'ask' ? {} : { taskTake: { take, delivery } }) });
+        const result = await runTriageConfiguredHandoffV1(host, input.handoff, {
+            entries: [task], signal, session, taskTake: input.taskTake,
+        });
+        expect(invoker.callsFor('session.message.send')).toHaveLength(0);
+        expect(takes).toEqual(mode === 'ask' || mode === 'composerUnavailable' ? [] : [{
+            taskId: entryRef.entryId, expectedVersion: take.expectedVersion, state: 'started', start: {},
+            claim: { kind: 'take', attemptBinding: taskClaim.attempt, replaceAttempt: take.replaceAttempt, takeKey: makeTodoGiveBackTakeKeyV1(delivery.idempotencyKey) },
+        }]);
+        if (mode === 'refused') {
+            expect(effects).toEqual(['read draft', 'take']);
+            expect(result).toMatchObject({ handoff: { kind: 'unavailable', detail: { cause: 'task_version_conflict' } },
+                result: { takeRefusal: 'task_version_conflict' } });
+            return;
+        }
+        if (mode === 'composerUnavailable') {
+            expect(effects).toEqual(['read draft']);
+            expect(result).toEqual({ v: 1, handoff: { kind: 'unavailable', reason: 'composerUnavailable' } });
+            return;
+        }
+        if (mode === 'conflict') {
+            expect(effects).toEqual(['read draft', 'take', 'edit draft', 'give back']);
+            expect(result.handoff).toEqual({ kind: 'unavailable', reason: 'composerUnavailable' });
+            expect(result.result).not.toHaveProperty('taskClaim');
+            return;
+        }
+        expect(effects).toEqual(mode === 'ask' ? ['read draft', 'edit draft'] : ['read draft', 'take', 'edit draft']);
+        expect(result).toMatchObject({ handoff: { kind: 'composed', destination: { kind: 'existing', session } } });
+        if (mode === 'ask') expect(result.result).toBeUndefined();
+        else expect(result.result).toMatchObject({ taskClaim, delivery: 'notRequested' });
+        expect(transactions[0]).toMatchObject({ expectedRevision: 17, operations: [
+            { kind: 'text.insert', position: { offset: 'My unsent draft'.length },
+                ...(mode === 'ask' ? {} : { text: '\n\nWork from the returned result.' }) },
+            { kind: 'attachment.add', attachmentLocalId: 'entry' },
+        ] });
     });
     it.each(['ready', 'conflict', 'unavailable', 'wrongSession'] as const)('preserves the existing draft while composing selected evidence (%s)', async (availability) => {
         const transactions: Array<Parameters<TestAccountActionContext['ui']['applyComposer']>[1]> = [];

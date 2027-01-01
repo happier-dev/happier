@@ -48,7 +48,7 @@ it.each([
                     published.push(payload.method);
                     if (payload.batch && batchSupported) {
                         events.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
-                            v: 1, registered: [payload.method, ...payload.batch.remainingMethods], rejected: [],
+                            v: 1, registered: [payload.method, ...payload.batch.remainingMethods], rejected: [], zzNewField: true,
                         });
                     } else {
                         events.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: payload.method });

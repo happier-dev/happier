@@ -15,6 +15,17 @@ import { AgentInstallJobRpcError } from './api';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from './presentAgentInstallJobFailure';
 
 describe('agent install failure presentation', () => {
+    it('offers memory recovery only for a typed vendor kill and keeps diagnostics private', () => {
+        const failure = { kind: 'failed', code: 'install_failed', stepId: 'cli', message: 'private installer diagnostic',
+            failureCause: { phase: 'agent.install.vendor', nativeErrorReason: 'killed', errorClass: 'Error', errorCode: null, httpStatus: null } } as const;
+        expect(presentAgentInstallJobFailure(failure)).toMatchObject({
+            body: 'agentInstallJob.vendorKilledBody machineAgents.failedKept', recovery: { kind: 'retry' },
+        });
+        const other = presentAgentInstallJobFailure({ ...failure, failureCause: { ...failure.failureCause, phase: 'agent.install.download' } });
+        expect(other.body).not.toContain('vendorKilledBody');
+        expect(other.body).not.toContain(failure.message);
+    });
+
     it.each(['ENOTFOUND', 'ETIMEDOUT'])('shows the typed download cause %s while keeping private diagnostics out', errorCode => {
         const failure = { kind: 'failed' as const, code: 'download_failed' as const, stepId: 'cli', message: 'private URL and installer path',
             failureCause: { phase: 'agent.install.download', errorClass: 'Error' as const, errorCode, httpStatus: null } };
@@ -22,6 +33,19 @@ describe('agent install failure presentation', () => {
         expect(presented.body).toContain(errorCode);
         expect(presented.body).not.toContain(failure.message);
         expect(presented.recovery.kind).toBe('retry');
+    });
+
+    it.each([
+        ['libatomic.so.1', 'apt-get', 'agentInstallJob.missingLibraryInstallBody(library=libatomic.so.1,command=sudo apt-get install -y libatomic1)'],
+        ['libatomic.so.1', undefined, 'agentInstallJob.missingLibraryBody(library=libatomic.so.1)'],
+        ['libatomic.so.1', 'unlisted', 'agentInstallJob.missingLibraryBody(library=libatomic.so.1)'],
+        ['libstdc::.so.6', 'apt-get', 'agentInstallJob.missingLibraryBody(library=libstdc++.so.6)'],
+    ])('names the missing system library %s and only a known command (%s)', (nativeErrorCode, nativeErrorReason, body) => {
+        expect(presentAgentInstallJobFailure({ kind: 'failed', code: 'install_failed', stepId: 'cli', message: 'raw loader output',
+            failureCause: { phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null, httpStatus: null,
+                nativeErrorCode, ...(nativeErrorReason ? { nativeErrorReason } : {}) } })).toMatchObject({
+            title: 'agentInstallJob.failed', body: `${body} machineAgents.failedKept`, recovery: { kind: 'retry' },
+        });
     });
 
     it('preserves the recovery cause for refused installation changes', () => {
@@ -107,7 +131,7 @@ describe('agent install failure presentation', () => {
         const resetIso = '2026-10-19T14:20:00.000Z';
         const failure = {
             kind: 'failed', code: 'rate_limited', stepId: 'download',
-            message: `GitHub's API rate limit has been reached. Try again after ${resetIso}.`,
+            message: `The GitHub API rate limit has been reached. Try again after ${resetIso}.`,
         } as const;
         const presented = presentAgentInstallJobFailure(failure);
         expect(presented).toMatchObject({

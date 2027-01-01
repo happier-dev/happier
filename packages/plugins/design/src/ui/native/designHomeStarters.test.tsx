@@ -174,7 +174,7 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     expect(view.opened.at(-1)).toEqual(studio('work/created-work'));
   });
 
-  it('opens the anchored Menu popover with the same 7 starters from New design on a populated Home without inline header bloat', async () => {
+  it('opens the anchored Menu popover with the same 7 starters beside New design on a populated Home without inline header bloat', async () => {
     const view = await mountHome([
       {
         artifactId: 'existing-1',
@@ -193,10 +193,10 @@ describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () 
     // Round 7: no duplicate More Design options menu beside New design.
     expect(document.querySelector('[aria-label="More Design options"]')).toBeNull();
 
-    const trigger = document.querySelector('[data-testid="design.home.new"]');
+    const trigger = document.querySelector('[data-testid="design.home.new.more"]');
     expect(trigger?.getAttribute('aria-haspopup')).toBe('menu');
 
-    await view.press('New design');
+    await view.press('More ways to start');
     // Must not create a Work until a starter is chosen, and must render as a real Menu (menuitem roles), not an inline ItemGroup.
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toHaveLength(0);
     expect(document.querySelector('[data-testid="design.home.starters"]')).toBeNull();

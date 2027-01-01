@@ -22,10 +22,9 @@ import { deploymentInProgressStates, isOwnServerDeploymentTarget } from './deplo
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { lockDeploymentEnvironmentsInTx } from './deploymentEnvironmentService';
 import { retireDeploymentDomainsInTx } from './deploymentDomainService';
-import { readDeploymentTargetCleanupBlockerInTx, removeAdmittedDeploymentEnvironmentInTx, retireDeploymentTargetLinksInTx } from './deploymentDispositionService';
+import { readDeploymentDispositionInTx, readDeploymentTargetCleanupBlockerInTx, removeAdmittedDeploymentEnvironmentInTx, retireDeploymentTargetLinksInTx } from './deploymentDispositionService';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesBatchInTx, type DeploymentChangePublicationEntry } from './deploymentPublication';
-import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
-import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
+import { readDeploymentTeardownInstallationsInTx, indexLatestDeploymentTeardowns, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
 import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/automations/automationDeploymentEnvironment';
 
 type SharedEnvironment = AccountErasurePreviewResponseV1['sharedEnvironments'][number];
@@ -186,7 +185,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         sources.push(...await tx.projectSource.findMany({ where: { id: { in: [...ids] } }, include: {
             deploymentDefaults: true,
             deploymentEnvironments: { include: { targetLinks: { include: { machines: true } },
-                deployments: { select: { ...TEARDOWN_ATTEMPT_SELECT, environmentId: true, requestedAt: true } },
+                deployments: { select: { ...TEARDOWN_ATTEMPT_SELECT, environmentId: true } },
                 domains: true } },
         } }));
     }
@@ -397,19 +396,18 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         }
         const activeDomainTargets = new Set(activeDomains.map(domain => domain.targetLinkId));
         const environmentContent = hasDeploymentArtifactContentV1(row) ? deploymentContentReference(row) : null;
-        const knownLinks = row.targetLinks.map(projectDeploymentTargetHeader);
-        const linkTeardowns = new Map(row.targetLinks.map(link => [link.id, selectLatestDeploymentTeardownFromRows(row.deployments, link.id)]));
+        const teardowns = indexLatestDeploymentTeardowns(row.deployments, row.targetLinks.map(link => link.id));
         let installations: ReturnType<typeof readDeploymentTeardownInstallationsInTx> | undefined;
         const readInstallations = () => installations ??= readDeploymentTeardownInstallationsInTx(tx,
-            [...linkTeardowns.values()].flatMap(({ teardown }) => teardown.proof?.machines.map(member => member.machineId) ?? []));
+            [...teardowns.values()].flatMap(teardown => teardown.proof?.machines.map(member => member.machineId) ?? []));
+        const disposition = await readDeploymentDispositionInTx(tx, row.id, row.runtimeTargetLinkId, row.targetLinks, row.targetLinks,
+            { teardowns, readInstallations });
         for (const link of row.targetLinks) {
             if (!link.deletedAt && link.createdByAccountId !== accountId) return refuseGraph('graph_dependencies', scope);
             const target = { ...scope, targetLinkId: link.id, targetKind: link.targetKind };
             if (link.activeDeploymentId && !receiptSet.has(link.activeDeploymentId)) return refuseGraph('graph_dependencies', target);
             if (!environmentContent) continue;
-            const preloadedTeardown = linkTeardowns.get(link.id)!;
-            const blocker = await readDeploymentTargetCleanupBlockerInTx(tx, link, row.runtimeTargetLinkId, activeDomainTargets.has(link.id),
-                { knownLinks, ...preloadedTeardown, readInstallations });
+            const blocker = await readDeploymentTargetCleanupBlockerInTx(tx, link, activeDomainTargets.has(link.id), disposition);
             if (!blocker) continue;
             remaining.push({ environmentId: row.id, targetLinkId: link.id, targetKind: link.targetKind,
                 ...(isOwnServerDeploymentTarget(link)
@@ -517,7 +515,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
             where: { artifactId: id, blobId: null }, orderBy: { bodyVersion: 'desc' },
             select: { bodyVersion: true, body: true, provenance: true },
         }) : null;
-        await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, id, inlineHead?.bodyVersion ?? bodyVersion);
+        await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, id, bodyVersion, inlineHead?.bodyVersion ?? bodyVersion);
         await tx.artifact.update({ where: { id, accountId }, data: {
             accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'e2ee',
             dataEncryptionKey: new Uint8Array(), provenanceDataEncryptionKey: provenanceKey,

@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createRequesterAccountKeyProofV1, type RequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema,
   ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
@@ -17,7 +17,7 @@ import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/prot
 import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGatewayRegistry.testkit';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAccountConnectionBrokerSourceOpen } from './accountConnectionSource';
 import { projectProviderBrokerApplication } from './applicationProjection';
@@ -59,7 +59,7 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
       agentTargetKey: 'agent:happier.agent.claude/claude', protocol: 'openai-responses' });
     if (!application) throw new Error('Expected declared own-source application');
     const { catalog, defaults } = splitProviderSettingsV1(settings);
-    let snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: resolveAccountSettingsScopeKeyForToken('account'),
+    let snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: resolveAccountSettingsScopeKey({ token: 'account' }),
       settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }), settingsVersion: 1,
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog }, loadedAtMs: 1, settingsSecretsReadKeys: [] };
     const authority: SignedProviderBrokerRouteGrantV2 = { payload: { v: 2, grantId: 'grant', aud: 'happier-provider-broker-route-v2',
@@ -70,7 +70,7 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
       initiator: { accountId: 'account', machineId: 'worker', endpointId: 'a'.repeat(64) },
       target: { custodianAccountId: 'account', machineId: 'machine', endpointId: 'b'.repeat(64) },
       consumer: { kind: 'execution_run', executionRunId: 'run-positive' }, executionRunOccurrenceId: 'occurrence-positive', application },
-      signature: { alg: 'Ed25519', keyId: 'key', valueBase64Url: Buffer.alloc(64).toString('base64url') } };
+      signature: { alg: 'ml-dsa-65', keyId: 'key', valueBase64Url: Buffer.alloc(3309).toString('base64url') } };
     let projectionKind: 'own' | 'unauthorized' | 'foreign' | 'failed' = 'own';
     let projectionReads = 0;
     let consumerAdmissions = 0;
@@ -102,10 +102,10 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
               evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } }, compatibilityFingerprint: 'compatibility:v1:fixture', confirmed: false },
             endpointHealth: 'not_checked', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible' }] }) }] }); } });
     if (scenario === 'own gateway') {
-      const homeKey = tweetnacl.sign.keyPair();
+      const homeKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
       const trustRoots = [{ keyId: 'key', publicKey: Buffer.from(homeKey.publicKey).toString('base64url') }];
       const signed = { ...authority, signature: { ...authority.signature,
-        valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+        valueBase64Url: Buffer.from(signMlDsa65(
           Buffer.from(createProviderBrokerRouteGrantSigningInputV2(authority.payload)), homeKey.secretKey,
         )).toString('base64url') } };
       let mode: 'plain' | 'e2ee' = 'e2ee';
@@ -180,13 +180,13 @@ it.each(['own gateway', 'unobserved catalog', 'observed empty catalog', 'catalog
       expect(deniedAccess).toBeNull();
     }
     projectionKind = 'own';
-    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('different-account') };
+    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'different-account' }) };
     const changedAccount = await open({ authority: { ...authority, payload: { ...authority.payload,
       consumer: { kind: 'execution_run', executionRunId: 'run-other-account' }, executionRunOccurrenceId: 'occurrence-other-account' } }, signal });
     if (changedAccount) accesses.push(changedAccount);
     expect(changedAccount).toBeNull();
     expect(await positive.revalidate(signal)).toBe(false);
-    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('account') };
+    snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'account' }) };
     expect(await positive.revalidate(signal)).toBe(true);
     // Missing Home liveness refuses the request. The source handle owns its lifetime.
     consumerAdmitted = false;

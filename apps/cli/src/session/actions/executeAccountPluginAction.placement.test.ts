@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -26,7 +27,8 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/readAccountPluginExecutionSelection';
 import { createPluginStateStore } from '@/plugins/store/state.testkit';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -66,7 +68,6 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -128,7 +129,7 @@ it('arms an after-Action trigger for an installed Account Action from the retain
                 surface: 'cli', approvalRequired: false,
             }) },
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
-                features: { ...homeFeatures, features: { ...homeFeatures.features, automations: { enabled: true }, workflows: { enabled: true, hostedEscrow: { enabled: false } } } } }),
+                features: { ...homeFeatures, features: { ...homeFeatures.features, automations: { enabled: true }, workflows: { enabled: true, hostedEscrow: { enabled: false }, reviewOriginRun: { enabled: false } } } } }),
         });
         const accountAction = (localId: string) => formatQualifiedPluginActionId({ pluginId: authored.pluginId, localId });
         const arm = (actionId: string, subject?: unknown) => executor.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
@@ -164,8 +165,11 @@ it('arms an after-Action trigger for an installed Account Action from the retain
 
 it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session sources to their own Machine (%s)', async encryptionMode => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-session-source-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
     const app = fastify();
     const accountId = 'session-source-owner';
+    const serverId = 'session-source-profile';
+    const serverIdentityId = 'srv_session_source_home';
     const serverHttpBaseUrl = 'http://account-session-source.test';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const accountKeys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
@@ -236,9 +240,11 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
     try {
+        env.patch({ HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_ACTIVE_SERVER_ID: serverId, HAPPIER_SERVER_URL: serverHttpBaseUrl });
+        reloadConfiguration();
         await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => authored.publishArtifacts(credentials));
         const executor = createCliActionExecutor({ token, credentials,
-            happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'srv_session_source_home', serverHttpBaseUrl });
+            happyHomeDir, sessionId: 'cli-global', mode: 'plain', ctx: null, serverId, serverIdentityId, serverHttpBaseUrl });
         // Mounted Ask's source input names an entry, while its containing
         // Session is carried in host context rather than an authored operand.
         for (const defaultSessionMachineId of [undefined, 'session-machine']) {
@@ -292,7 +298,6 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
         expect(await executeExact()).toMatchObject({ ok: false, errorCode: 'machine_offline' });
         exactMachineOffline = false;
         if (encryptionMode === 'plain') {
-            const serverIdentityId = 'srv_session_source_home';
             const custodianAccountId = 'installed-agent-host-owner';
             const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
             const installedCredentials = { ...credentials, token: installedToken };
@@ -304,7 +309,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
             const isCurrent = async () => true;
             const projected = await projectRequesterAccountActionAuthorization({ authorization: signed, serverIdentityId,
                 bootstrap: { credentials, serverHttpBaseUrl, isCurrent, attribution: {
-                    serverId: serverIdentityId, accountId, machineId: 'session-machine', installationId: 'agent-host-installation',
+                    serverId, accountId, machineId: 'session-machine', installationId: 'agent-host-installation',
                 } } });
             const snapshot = getActiveAccountSettingsSnapshot();
             if (!projected || !snapshot) throw new Error('Expected admitted agent requester custody');
@@ -317,13 +322,13 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
                 subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
             });
             const host = { token: installedToken, credentials: installedCredentials, happyHomeDir, sessionId,
-                mode: 'plain' as const, ctx: null, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl };
+                mode: 'plain' as const, ctx: null, serverId, serverIdentityId, serverHttpBaseUrl };
             const { deps } = createCliActionExecutorHarness(host);
             const executeAsAgent = (callerInputAuthorization: typeof signed) => executeAccountPluginAction({ host, deps,
                 detachedAgent: true, actionId: 'action.invoke',
                 input: { action: { pluginId: authored.pluginId, localId: 'exact-entry' }, input: { key: 'issue56', machineId: expectedMachineId } },
                 context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
-                    runtimeAccountId: accountId, expectedAccountId: accountId, serverId: serverIdentityId, serverIdentityId,
+                    runtimeAccountId: accountId, expectedAccountId: accountId, serverId, serverIdentityId,
                     defaultSessionId: sessionId, defaultSessionMachineId: 'session-machine', callerInputAuthorization },
             });
             expect(await executeAsAgent(requesterAuthorization)).toEqual({ matched: true,
@@ -340,7 +345,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
                 const sessionActionOrigin = { v: 1 as const, caller, sourceTurnId: 'run-turn', callerPermissionMode: null, requestId: 'run-call' };
                 return executeAccountPluginAction({ host: ownHost, deps: own.deps, detachedAgent: true, actionId, input,
                     context: { surface: 'agent', authority: 'account_automation', actionCaller: caller, runtimeRunId: 'run', runtimeAccountId: accountId,
-                        serverId: serverIdentityId, serverIdentityId, actionRequestId: 'run-call', defaultSessionId: sessionId,
+                        serverId, serverIdentityId, actionRequestId: 'run-call', defaultSessionId: sessionId,
                         defaultSessionMachineId: 'session-machine', sessionActionOrigin, signExternalActionApprovalInput: () => 'signed',
                         actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: serverIdentityId, accountId: requesterAccountId },
                             persona: { serverId: serverIdentityId, sessionId }, origin: null },
@@ -373,6 +378,7 @@ it.each(['plain', 'e2ee'] as const)('routes declared and host-attached Session s
             .toMatchObject({ ok: false, errorCode: 'plugin_action_execution_origin_unavailable' });
         expect(machines).toEqual([]);
     } finally {
+        env.restore(); reloadConfiguration();
         vi.unstubAllGlobals(); transport.mockRestore(); restore(); await app.close(); resetActiveAccountSettingsSnapshotForTests();
         await rm(happyHomeDir, { recursive: true, force: true });
     }
@@ -1206,18 +1212,20 @@ it('replays a same-Account Workflow policy approval for an Account-target contri
         const list = createCommittedContributedActionDefinitionLister({
             tryAcquireRuntimeRegistryLease: () => tryAcquireAuthoritativePluginRuntimeRegistryLease({ controller: machineFixture.controller }),
         });
-        const executor = createCliActionExecutor({
-            token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
-            serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint,
-            runtimeActionMachineId: machineId,
-            pluginActionExecutionOwner: 'current_process',
-            accountPluginActions: true,
-            listContributedActionDefinitions: list,
-            invokeContributedAction: createCommittedContributedActionInvoker({
-                acquireRuntimeRegistryLease: () => machineFixture.controller.acquireRuntimeRegistry(),
-            }),
-            isApprovalExecutionOriginCurrent: async () => true,
-        });
+        // Bind the policy reader to the Workflow Home, as the daemon factory does.
+        const executor = runWithServerHttpBaseUrl({ serverId, serverApiUrl: endpoint }, () =>
+            createCliActionExecutor({
+                token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+                serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint,
+                runtimeActionMachineId: machineId,
+                pluginActionExecutionOwner: 'current_process',
+                accountPluginActions: true,
+                listContributedActionDefinitions: list,
+                invokeContributedAction: createCommittedContributedActionInvoker({
+                    acquireRuntimeRegistryLease: () => machineFixture.controller.acquireRuntimeRegistry(),
+                }),
+                isApprovalExecutionOriginCurrent: async () => true,
+            }));
         const workflowContext = {
             surface: 'agent' as const,
             authority: 'account_automation' as const,

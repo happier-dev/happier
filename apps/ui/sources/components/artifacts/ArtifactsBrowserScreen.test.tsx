@@ -473,7 +473,7 @@ describe('Artifacts browser row operations', () => {
             route: () => undefined });
         disposeHome = served.dispose;
         const artifact = artifactFixture('project-work', { access,
-            header: { v: 1, kind: 'prompt_doc.v2', title: 'Launch notes', projectKey: 'project-checkout' }, body: undefined });
+            header: { v: 1, kind: 'prompt_doc.v2', title: 'Launch notes' }, provenance: { projectKey: 'project-checkout' }, body: undefined });
         const hook = await renderHook(() => useArtifactOperations(artifact, () => {}));
         vi.mocked(Modal.show).mockClear();
         await act(async () => { hook.getCurrent().share(); });

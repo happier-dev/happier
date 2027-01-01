@@ -14,6 +14,7 @@ const TEAM_AUTHENTICATION_FAILURE_CODES = [
     'team_authentication_required',
     'team_authentication_unavailable',
     'auth_provider_configuration_changed',
+    'team_seats_required',
 ] as const;
 
 export type TeamAuthenticationFailureCode = typeof TEAM_AUTHENTICATION_FAILURE_CODES[number];
@@ -65,6 +66,14 @@ export function presentTeamAuthenticationFailure(
                 title: t('teams.entry.providerChangedTitle'),
                 body: t('teams.entry.providerChangedBody'),
                 glyph: 'arrows-clockwise',
+            };
+        case 'team_seats_required':
+            // The person may join, but no place is free; only the Team's owner or admin can change that.
+            return {
+                kind: 'unavailable',
+                title: t('teams.seats.joinCapacity'),
+                body: t('teams.denied.askUnnamed'),
+                glyph: 'users',
             };
     }
 }

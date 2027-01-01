@@ -327,7 +327,7 @@ describe('workspace tabs production composition', () => {
             phase('verify mounted Search Action owner');
             const mounted = captureMountedWorkspaceAction();
             console.info('RAW_HOST_OWNER=' + JSON.stringify({ mounted: mounted !== null,
-                active: navigation.active, tabSyncStatus: navigation.tabSyncStatus,
+                active: navigation.active,
                 isDataReady: storage.getState().isDataReady, profileScope: storage.getState().profileScope,
                 browserPath: window.location.pathname, targets: Object.values(navigation.state.tabs).map(tab => tab.target) }));
             expect(mounted).not.toBeNull();

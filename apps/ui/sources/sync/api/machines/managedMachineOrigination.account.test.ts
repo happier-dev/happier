@@ -15,7 +15,7 @@ import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plu
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -321,6 +321,9 @@ describe('Account managed creation through the app Action executor', () => {
                 return Response.json({ code: 'request_conflict' }, { status: 409 });
             }
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: {
                 id: 'guest-preset', revision: 1, homeId, owner: { kind: 'account', accountId: 'creator' },
@@ -358,14 +361,14 @@ describe('Account managed creation through the app Action executor', () => {
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
         });
         const result = await executor.execute('machines.managed.acquire', input, context);
-        if (provider === 'railway' && creation === 'one-off') {
+        if (provider === 'railway') {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'request_conflict' });
             expect(admissions).toEqual([expect.objectContaining({ requestId: 'browser-managed-create',
-                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity }) })]);
+                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity,
+                    ...(creation === 'setup' ? { reviewedFacts: expect.objectContaining({ setup: { scripts: [{ body: 'true' }] } }) } : {}),
+                }) })]);
         } else {
-            expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
-                errorCode: creation === 'setup' ? 'admission_unavailable' : 'provider_unavailable' });
-            if (creation === 'setup') expect(result).toMatchObject({ failureCause: { nativeErrorReason: 'app_cannot_run_creation_setup' } });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
             expect(admissions).toEqual([]);
         }
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);

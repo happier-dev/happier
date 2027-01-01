@@ -1,9 +1,8 @@
 // First: it replaces this computer's key storage for every module loaded after it.
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import credentialAxios from '@/api/client/credentialAxios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { z } from 'zod';
@@ -148,7 +147,7 @@ describe('native Setup reviewed child admission', () => {
       return { status: 200, data: { machine: { id: target.machineId, kind: 'persistent', active: true,
         managedMachineRef: null, installationId: fixture.installation.installationId, revokedAt: null,
         replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        installationPublicKey: Buffer.from(fixture.pair.publicKey).toString('base64'),
+        installationMlDsa65PublicKey: Buffer.from(fixture.pair.publicKey).toString('base64url'),
         access: { custodian: { accountId: 'alice', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     });
     const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -198,7 +197,7 @@ describe('native Setup reviewed child admission', () => {
 
   it.each(['plain', 'e2ee'] as const)('delivers a private reviewed leaf from a different Machine to the real native decider (%s)', async mode => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt-none', accountEncryptionMode: mode, serverHttpBaseUrl: homeUrl });
-    const sourceKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
+    const sourceKey = installationKeyPairFixture(new Uint8Array(32).fill(71));
     const source = { kind: 'machine' as const, machineId: 'publisher-machine' };
     const target = { kind: 'machine' as const, machineId: fixture.machine.id };
     const input = MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId: target.machineId,
@@ -225,7 +224,7 @@ describe('native Setup reviewed child admission', () => {
       return { status: 200, data: { machine: { id: target.machineId, kind: 'persistent', active: true,
         managedMachineRef: null, installationId: fixture.installation.installationId, revokedAt: null,
         replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        installationPublicKey: Buffer.from(fixture.pair.publicKey).toString('base64'),
+        installationMlDsa65PublicKey: Buffer.from(fixture.pair.publicKey).toString('base64url'),
         access: { custodian: { accountId: 'alice', displayName: 'Receiver' }, role: 'manage',
           resourceMode: mode, accessState: 'ready' } } } };
     });

@@ -7,7 +7,6 @@ import type { HomeHostFact } from '@happier-dev/protocol/features/payload/featur
 
 import {
     accountDirectorySigningKeyMetadata,
-    resolveAccountDirectorySigningKeyPair,
 } from '@/app/accountDirectory/accountDirectorySigner';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import {
@@ -49,13 +48,6 @@ describe('W18-B features / signer / overlay / schema-validation V8 CPU cost cont
         const rotated = accountDirectorySigningKeyMetadata({ HANDY_MASTER_SECRET: 'w18b-signing-key-secret-b' });
         expect(rotated).not.toBe(first);
         expect(rotated.keyId).not.toBe(first.keyId);
-
-        // KeyPair callers remain isolated from cross-caller buffer mutation.
-        const pairA = resolveAccountDirectorySigningKeyPair(env);
-        const origByte = pairA.publicKey[0]!;
-        pairA.publicKey[0] = origByte ^ 0xff;
-        const pairB = resolveAccountDirectorySigningKeyPair(env);
-        expect(pairB.publicKey[0]).toBe(origByte);
     });
 
     it('validates featuresSchema once across repeated warm GET /v1/features/authenticated calls and invalidates immediately on state changes', async () => {

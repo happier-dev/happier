@@ -5,7 +5,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDiscussionAgentPublisher, readDiscussionAgentPublisherSourceSession, prepareApprovedDiscussionAgentPublication,
   DiscussionAgentPublisherRequestV1Schema as PrivatePublicationSchema } from './discussionAgentPublisher';
-import { DiscussionAgentPublisherRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAgentPublisherRequestV1Schema, type DiscussionAgentPublisherPublicationInputV1 } from '@happier-dev/protocol/discussions/api';
 import { createWorkflowAccountRunActionOwner, materializeWorkflowAcceptedSnapshotV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
@@ -28,7 +28,8 @@ import { openSessionStoredContent } from '@/session/transport/encryption/session
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { createDiscussionActionDeps } from './discussionActionDeps';
-import { verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { discussionAttachmentAgentSigningPayloadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readBinaryUploadFrameV1, decodeDiscussionUploadMetadataV1 } from '@happier-dev/transfers';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
@@ -117,8 +118,15 @@ describe('trusted Discussion reply publisher', () => {
         onMetadata: async metadata => {
           if (metadata.operation !== 'create' || !metadata.agent) throw new Error('Missing admitted agent');
           expect(metadata.agent.publication).toMatchObject({ sourceSession: { sourceSessionId: 'receiver', sourceInputId: 'input', sourceTurnId: 'turn' } });
-          expect(verifyDiscussionAttachmentAgentUploadV1({ homeId, accountId, metadata,
-            signature: metadata.agent.signature, publicKey: decodeBase64(installation.publicKey, 'base64url') })).toBe(true);
+          const { signature } = metadata.agent;
+          const publicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'));
+          const signed = discussionAttachmentAgentSigningPayloadV1({ homeId, accountId, metadata });
+          expect(verifyMachineInstallationStatement(signed, signature, publicKey)).toBe(true);
+          expect(verifyMachineInstallationStatement(signed, signature, decodeBase64(installation.publicKey, 'base64url'))).toBe(false);
+          expect(verifyMachineInstallationStatement(signed, signature,
+            deriveMachineInstallationMlDsa65PublicKey(new Uint8Array(64).fill(9)))).toBe(false);
+          expect(verifyMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId, metadata: { ...metadata,
+            agent: { ...metadata.agent, publication: { ...metadata.agent.publication, sessionId: 'another-session' } } } }), signature, publicKey)).toBe(false);
           expect(JSON.stringify(metadata)).not.toContain(sourcePath);
           return metadata.attachments;
         },
@@ -206,7 +214,7 @@ describe('trusted Discussion reply publisher', () => {
       getServerIdentityId: () => 'home',
       readOwnerAccountCredentials: async () => ({ token: 'token', encryption: null }),
       isApprovalExecutionOriginCurrent: async () => false,
-      session: { sessionId: 'receiver', postAgentDiscussionMessage: async request => {
+      session: { sessionId: 'receiver', postAgentDiscussionMessage: async (request: DiscussionAgentPublisherPublicationInputV1) => {
         posts.push(request);
         return { v: 1, ok: false, error: 'discussion_post_denied' };
       } },

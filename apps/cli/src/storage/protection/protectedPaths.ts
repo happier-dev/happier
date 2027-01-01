@@ -302,6 +302,12 @@ export async function classifyPath(path: string, facts: StorageProtectionFacts):
   return (await classifyPaths([{ path, managedItemPath: facts.managedItemPath }], facts))[0];
 }
 
+/** Leave whole home and volume roots for an explicit storage read. */
+export function storageProtectionBlocksPassiveSizing(reason: StorageReasonV1): boolean {
+  const code = reason.code === 'contains_forbidden' ? reason.detail?.contains : reason.code;
+  return code === 'root' || code === 'home_folder';
+}
+
 /** One read's candidates share physical protection facts, never a cross-read cache. */
 export async function classifyPaths(candidates: readonly Readonly<{ path: string; managedItemPath?: string }>[],
   facts: StorageProtectionFacts): Promise<StoragePathClassification[]> {

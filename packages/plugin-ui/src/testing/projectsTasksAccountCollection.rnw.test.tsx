@@ -327,7 +327,7 @@ describe('Projects and Tasks Account Collection surface', () => {
       expect(mount.container.textContent).toContain('Due 2026-08-14T12:00:00.000Z');
 
       await act(async () => {
-        findByAccessibleName(mount, 'Load more tasks').click();
+        findByAccessibleName(mount, 'Next page of tasks').click();
       });
       expect(selectedPager.loadMore).toHaveBeenCalledTimes(1);
 

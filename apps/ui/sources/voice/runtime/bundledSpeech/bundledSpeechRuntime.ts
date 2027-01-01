@@ -111,7 +111,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
 
       let source: { kind: 'native'; uri: string } | { kind: 'memory'; bytes: Uint8Array };
       let mimeType: ReturnType<typeof normalizeMimeType>;
-      if ((input.platformOs ?? Platform.OS) === 'web' && params.uri.startsWith('blob:')) {
+      if (params.webBlob || ((input.platformOs ?? Platform.OS) === 'web' && params.uri.startsWith('blob:'))) {
         const blob = params.webBlob ?? await (await (input.fetchImpl ?? runtimeFetch)(params.uri)).blob();
         mimeType = normalizeMimeType(blob.type || 'audio/webm');
         source = { kind: 'memory', bytes: new Uint8Array(await blob.arrayBuffer()) };
@@ -134,6 +134,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
     async speak(providerId: string, params: Readonly<{
       text: string;
       readAloudChunkChars?: number;
+      readAloud?: import('@/voice/backends/tts/voiceReadAloudAdmission').VoiceReadAloudAdmission;
       providerConfig: unknown;
       preparation?: BundledSpeechPreparation;
       /** The caller already prepares the next sentence while this one plays. */
@@ -147,7 +148,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
       const { contribution, declaration, settings } = readDescriptor(providerId, 'tts');
       const client = getClient();
       if (params.signal?.aborted || params.preparation?.isCurrent() === false) return;
-      const placement = client.bindOperation?.(contribution, params.originMachineId);
+      const placement = client.bindOperation?.(contribution, params.originMachineId, params.readAloud);
       let config = placement?.kind === 'app' ? placement.config : settings.parseStoredConfig(params.providerConfig);
       if (!config || !isVoiceProviderSettingsJsonObject(config)) {
         throw createRuntimeError('provider_settings_invalid');

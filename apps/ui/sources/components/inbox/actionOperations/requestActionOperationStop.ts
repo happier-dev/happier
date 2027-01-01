@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ActionOperationCancelV1ResponseSchema, type ActionOperationCancelV1Response } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -26,7 +27,7 @@ export async function requestActionOperationStop(
     }, { ...actionContext, expectedAccountId: operation.snapshot.scope.accountId,
         surface: 'ui', authority: 'present_user', serverId: operation.serverId });
     if (!result.ok) throw createActionExecuteFailureError(result);
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return approval.data;
     return ActionOperationCancelV1ResponseSchema.parse(result.result);
 }

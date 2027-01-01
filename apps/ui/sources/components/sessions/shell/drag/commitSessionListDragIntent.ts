@@ -34,6 +34,7 @@
  * order retain their separate canonical writers.
  */
 
+import type { PutSessionUnderLeadResult } from '@/components/sessions/work/putSessionUnderLead';
 import type { TreeDropResult, TreeInstruction } from '@/components/ui/treeDragDrop';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { SessionSection } from '@/sync/domains/session/organization/sections';
@@ -136,7 +137,7 @@ export type CommitSessionListDragIntentContext = Readonly<{
         serverId: string;
         sessionId: string;
         managerSessionId: string;
-    }>) => Promise<'applied' | 'not-eligible' | 'refused' | 'unknown'>;
+    }>) => Promise<PutSessionUnderLeadResult>;
 }>;
 
 function noOp(reason: SessionListDragCommitNoOpReason): Readonly<{ ok: false; reason: SessionListDragCommitNoOpReason }> {

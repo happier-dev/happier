@@ -22,7 +22,7 @@ import { readMachineInventoryRowReadiness, resolvePortableMachineAdministrationT
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
+import { refreshMachineAgents, useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
 import { readInstalledMachineAgentInventory } from '@/sync/domains/capabilities/reach/installedMachineAgents';
 import { projectReachOnMachines, type ReachMachine, type ReachMachineProjection } from '@/sync/domains/capabilities/reach/useReachProjection';
 import type { McpServerCatalogValueSnapshot } from '@/sync/store/settings/mcpServerCatalogSnapshot';
@@ -33,6 +33,7 @@ import { useAccountProviderDeclarationContext } from '@/providers/hooks/useAccou
 import { usePluginMachineDetails } from '@/components/settings/plugins/model/usePluginMachineDetails';
 import type { InstalledPluginEntry } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
 import type { InstalledSoftwareRow } from './storeSoftwareInstalled';
@@ -78,7 +79,7 @@ export type InstalledMcpServersResult = InstalledFamilyResult<InstalledMcpServer
 export type InstalledSkillsResult = InstalledFamilyResult<InstalledSkillRow,
     ScopeFailure | MachineFailure | SkillsLibrary | PlacementFact, SkillsLibrary['retry']>;
 export type InstalledAgentsResult = InstalledFamilyResult<InstalledAgentRow,
-    ScopeFailure | MachineFailure | AcpCatalogSnapshotV1 | PlacementFact, never>;
+    ScopeFailure | MachineFailure | AcpCatalogSnapshotV1 | PlacementFact, () => Promise<void>>;
 export type InstalledProvidersResult = InstalledFamilyResult<InstalledProviderRow,
     ScopeFailure | MachineFailure | ProviderConnectionsCatalogSnapshotV1, never>;
 export type InstalledPluginsResult = InstalledFamilyResult<InstalledPluginRow,
@@ -174,8 +175,9 @@ export function filterMachinesForProjectKey<
     return machines.filter(machine => matchingMachineIds.has(machine.id));
 }
 
-function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, scope: ServerAccountScope | null,
-    definitions: readonly AcpCatalogRecordV1['definitions'][number][] | undefined) {
+function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, { scope, binding }: InstalledScopeAdmission,
+    kind: 'reach' | 'agent', definitions?: readonly AcpCatalogRecordV1['definitions'][number][]) {
+    const placementFiltered = Boolean(input.machine || input.projectKey);
     const held = useInstalledMachines(input, demand, scope);
     const selectProjects = React.useCallback((rows: ProjectAccountRowsSnapshot | null) => rows && scope
         && rows.scope.accountId === scope.accountId && areServerProfileIdentifiersEquivalent(rows.scope.serverId, scope.serverId)
@@ -198,10 +200,12 @@ function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, scop
         [held.machines, input.projectKey, projects, scope],
     );
     const machineIds = React.useMemo(() => machines.map(machine => machine.id), [machines]);
-    const cached = useMachineAgentsByMachine({ serverId: scope?.serverId ?? '', machineIds, load: false });
-    const inventory = React.useMemo(() => machines.map(machine => readInstalledMachineAgentInventory(
-        machine.metadata?.agentInventory, cached.get(machine.id), definitionsForInventory?.map(definition => definition.id))),
-    [machines, cached, definitionsForInventory]);
+    const cached = useMachineAgentsByMachine({ serverId: scope?.serverId ?? '', machineIds, load: false, accountLifetime: binding });
+    const inventory = React.useMemo(() => {
+        const definitionIds = definitionsForInventory?.map(definition => definition.id);
+        return machines.map(machine => readInstalledMachineAgentInventory(
+            machine.metadata?.agentInventory, cached.get(machine.id), definitionIds));
+    }, [machines, cached, definitionsForInventory]);
     const reach = React.useMemo<readonly ReachMachine[]>(() => machines.map((machine, index) => ({
         machineId: machine.id, platform: machine.metadata?.platform === 'win32' ? 'win32'
             : machine.metadata?.platform ? 'posix' : null,
@@ -211,10 +215,22 @@ function useInstalledReach(input: StoreInstalledInput, demand: StoreDemand, scop
         online: null, offline: false, lastSeenAt: null,
     })), [machines, inventory]);
     const unknownInventory = React.useMemo(() => readInstalledMachineAgentInventory(undefined, undefined), []);
+    // Account catalogs show their own rows. Only the Agent list also needs the Machine rosters.
+    const incompleteInventory = placementFiltered ? inventory.find(item => !item.complete)
+        : kind === 'agent' ? inventory.find(item => !item.rosterKnown) : undefined;
     const incomplete = input.projectKey && projects?.coverage !== 'complete' ? projects
-        : inventory.find(item => !item.complete) ?? (held.snapshot?.kind !== 'resolved'
+        : incompleteInventory ?? (held.snapshot?.kind !== 'resolved'
         || held.snapshot.settled !== true ? held.snapshot ?? unknownInventory : undefined);
-    return { ...held, machines, reach, inventory, incomplete, projects, projectLoading: Boolean(input.projectKey && !projects) };
+    const refreshInventory = React.useCallback(async () => {
+        if (!binding || !demand.presented || !placementFiltered) return;
+        await Promise.all(machines.flatMap((machine, index) => inventory[index]!.complete ? [] : [
+            refreshMachineAgents({ serverId: binding.scope.serverId, accountLifetime: binding, machineId: machine.id,
+                forceProbe: true, skipLatestVersion: true }),
+        ]));
+    }, [binding, demand.presented, inventory, machines, placementFiltered]);
+    return { ...held, machines, reach, inventory, incomplete, projects, placementFiltered,
+        retryPlacement: demand.presented && placementFiltered && incompleteInventory ? refreshInventory : undefined,
+        projectLoading: Boolean(input.projectKey && !projects) };
 }
 
 function projectPlacement(rules: ReachRulesV1, reach: readonly ReachMachine[], input: StoreInstalledInput,
@@ -222,14 +238,14 @@ function projectPlacement(rules: ReachRulesV1, reach: readonly ReachMachine[], i
     return projectReachOnMachines(rules, reach, input.projectKey ?? undefined, projects?.workspaceRefs ?? [], skill);
 }
 
-function matchesPlacement(input: StoreInstalledInput, reach: readonly ReachMachineProjection[]): boolean {
-    return !input.machine && !input.projectKey || reach.some(machine => machine.agents.some(agent => agent.enabled));
+function matchesPlacement(placementFiltered: boolean, reach: readonly ReachMachineProjection[]): boolean {
+    return !placementFiltered || reach.some(machine => machine.agents.some(agent => agent.enabled));
 }
 
 export function useInstalledMcpServers(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledMcpServersResult {
     const native = useMcpServerCatalogForServer(admitted.scope?.serverId ?? null, demand.presented, input.scope);
     const retry = React.useCallback(() => admitted.scope ? refreshMcpServerCatalog(admitted.scope) : Promise.resolve(), [admitted.scope]);
-    const held = useInstalledReach(input, demand, admitted.scope, undefined);
+    const held = useInstalledReach(input, demand, admitted, 'reach');
     // The catalog admission owner retains unchanged native row identities. Carry
     // those identities through this row producer while placement remains equal.
     const projectRows = React.useMemo(() => {
@@ -242,23 +258,31 @@ export function useInstalledMcpServers(input: StoreInstalledInput, demand: Store
             previous = (value?.servers ?? []).map(server => byNative.get(server) ?? ({ kind: 'mcpServer' as const,
                 key: serverAccountScopedResourceKey(scope, 'mcpServer', server.id), scope, native: server,
                 reach: projectPlacement(bindingsByServerId.get(server.id) ?? EMPTY_RULES, held.reach, input, held.projects) }))
-                .filter(row => matchesPlacement(input, row.reach));
+                .filter(row => matchesPlacement(held.placementFiltered, row.reach));
             return previous;
         };
-    }, [admitted.scope, native.value?.bindings, held.reach, held.projects, input.machine, input.projectKey]);
+    }, [admitted.scope, native.value?.bindings, held.reach, held.projects, held.placementFiltered, input.projectKey]);
     const rows = React.useMemo(() => projectRows(native.value), [projectRows, native.value]);
     return React.useMemo<InstalledMcpServersResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
         if (held.failure) return { rows: EMPTY_ROWS, coverage: { unavailable: held.failure } };
-        return { rows, ...(demand.presented && native.status === 'unavailable' ? { continuation: retry } : {}),
+        const continuation = demand.presented && native.status === 'unavailable' ? retry
+            : native.status === 'ready' ? held.retryPlacement : undefined;
+        return { rows, ...(continuation ? { continuation } : {}),
             coverage: native.status === 'unavailable' ? { unavailable: native } : native.status === 'loading' || held.projectLoading ? 'loading'
             : native.status === 'partial' ? { partial: native } : held.incomplete ? { partial: held.incomplete } : 'available' };
-    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.projectLoading, native, rows, demand.presented, retry]);
+    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.projectLoading, held.retryPlacement,
+        native, rows, demand.presented, retry]);
 }
 
 export function useInstalledSkills(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledSkillsResult {
     const native = useSkillsLibrary(admitted.scope, { enabled: demand.presented });
-    const held = useInstalledReach(input, demand, admitted.scope, undefined);
+    const held = useInstalledReach(input, demand, admitted, 'reach');
+    // Check now also uses this continuation to refresh the Skills library.
+    const retryPlacement = React.useCallback(() => {
+        native.retry();
+        fireAndForget(held.retryPlacement?.(), { tag: 'Store.installedSkills.retryPlacement' });
+    }, [native.retry, held.retryPlacement]);
     // The same Skill reach the capability switch reads: a first-party Skill reaches by default until a rule decides.
     const isFeatureEnabled = useSkillFeatureEnabled(admitted.scope?.serverId ?? null);
     return React.useMemo<InstalledSkillsResult>(() => {
@@ -268,29 +292,32 @@ export function useInstalledSkills(input: StoreInstalledInput, demand: StoreDema
         const rows = native.items.map(skill => ({ kind: 'skill' as const,
             key: serverAccountScopedResourceKey(scope, 'skill', skill.skillId), scope, native: skill,
             reach: projectPlacement(skill.rules, held.reach, input, held.projects, { skillId: skill.skillId, isFeatureEnabled }) }))
-            .filter(row => matchesPlacement(input, row.reach));
-        return { rows, ...(demand.presented ? { continuation: native.retry } : {}),
+            .filter(row => matchesPlacement(held.placementFiltered, row.reach));
+        const continuation = native.status === 'ready' && !native.unavailableItems?.length && held.retryPlacement
+            ? retryPlacement : native.retry;
+        return { rows, ...(demand.presented ? { continuation } : {}),
             coverage: native.status === 'unavailable' ? { unavailable: native } : native.status === 'loading' || held.projectLoading ? 'loading'
             : native.unavailableItems?.length ? { partial: native } : held.incomplete ? { partial: held.incomplete } : 'available' };
-    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.reach, held.projects, held.projectLoading, input, native, demand.presented,
-        isFeatureEnabled]);
+    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.reach, held.projects, held.projectLoading,
+        held.placementFiltered, held.retryPlacement, input, native, demand.presented, isFeatureEnabled, retryPlacement]);
 }
 
 export function useInstalledAgents(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledAgentsResult {
     const { snapshot } = useAcpCatalog(admitted.scope, { enabled: demand.presented });
-    const held = useInstalledReach(input, demand, admitted.scope, snapshot?.data?.definitions);
+    const held = useInstalledReach(input, demand, admitted, 'agent', snapshot?.data?.definitions);
     const projectRows = React.useMemo(() => createInstalledAgentRowsProjection(admitted.scope), [admitted.scope]);
     const rows = React.useMemo(() => projectRows(
-        input.machine === null && input.projectKey === null ? snapshot?.data?.definitions ?? [] : [], held.machines, held.inventory),
-    [projectRows, input.machine, input.projectKey, snapshot?.data?.definitions, held.machines, held.inventory]);
+        held.placementFiltered ? [] : snapshot?.data?.definitions ?? [], held.machines, held.inventory),
+    [projectRows, held.placementFiltered, snapshot?.data?.definitions, held.machines, held.inventory]);
     return React.useMemo<InstalledAgentsResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
         if (held.failure) return { rows: EMPTY_ROWS, coverage: { unavailable: held.failure } };
         const native = snapshot?.catalog;
-        return { rows, coverage: native?.status === 'unavailable' ? { unavailable: native }
+        const continuation = native?.status === 'ready' ? held.retryPlacement : undefined;
+        return { rows, ...(continuation ? { continuation } : {}), coverage: native?.status === 'unavailable' ? { unavailable: native }
             : !native || native.status === 'loading' || held.projectLoading ? 'loading' : native.status === 'partial' ? { partial: native }
                 : held.incomplete ? { partial: held.incomplete } : 'available' };
-    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.projectLoading, rows, snapshot]);
+    }, [admitted.scope, admitted.coverage, held.failure, held.incomplete, held.projectLoading, held.retryPlacement, rows, snapshot]);
 }
 
 export function useInstalledProviders(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledProvidersResult {

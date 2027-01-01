@@ -44,7 +44,7 @@ describe('useTranscriptItemsEdgeSlots', () => {
     });
 
     it('names the start of the conversation only when nothing older can come', async () => {
-        const readStart = async (historyStartReached: boolean) => {
+        const readStart = async (historyStartReached: boolean, showFirstPaintPlaceholder = false) => {
             const hook = await renderHook(() => useTranscriptItemsEdgeSlots({
                 composerInsetHeight: 0,
                 handleComposerInsetHeightChange: vi.fn(),
@@ -60,7 +60,7 @@ describe('useTranscriptItemsEdgeSlots', () => {
                 serverId: 'home',
                 sessionId: 'session-start',
                 showCatchUpOverlay: false,
-                showFirstPaintPlaceholder: false,
+                showFirstPaintPlaceholder,
                 transcriptOlderLoadSpinnerDelayMs: 0,
             }));
             const screen = await renderScreen(hook.getCurrent().edgeSlots.listHeaderNode);
@@ -71,5 +71,7 @@ describe('useTranscriptItemsEdgeSlots', () => {
         };
         expect(await readStart(false)).toBeNull();
         expect(await readStart(true)).toEqual({ sessionId: 'session-start', serverId: 'home' });
+        // There before the first paint, so the list opens at its end with the beginning already measured.
+        expect(await readStart(true, true)).toEqual({ sessionId: 'session-start', serverId: 'home' });
     });
 });

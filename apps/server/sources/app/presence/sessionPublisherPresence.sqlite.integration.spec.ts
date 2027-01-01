@@ -128,6 +128,72 @@ describe("session publisher presence on SQLite", () => {
         };
     }
 
+    it.each(['helper answer', 'publisher close', 'publisher close after a cancelled Turn'] as const)('settles a helper follow once on %s', async settlement => {
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        try {
+            const { binding, fence } = await seed('plain');
+            const { accountId, sessionId } = binding;
+            const presence = createSessionPublisherPresence({ now: () => new Date(fence.getTime() + 1_000) });
+            const socket = {};
+            expect(await presence.registerPublisher({ socket, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+            })).toMatchObject({ status: 'registered' });
+            const publish = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+            const mcp = vi.spyOn(eventRouter, 'announceMcpEventNotice');
+            const ready = () => publish.mock.calls.flatMap(([publication]) => {
+                const body = publication.payload.body;
+                return body.t === 'session-finished' && body.sessionId === sessionId ? [body.turnId] : [];
+            });
+            const ordinaryMcp = () => mcp.mock.calls.filter(([event]) => event.name === 'session.finished' && event.sessionId === sessionId);
+            let observedAt = fence.getTime() + 2_000;
+            async function write(turnId: string, mutation: { action: 'begin' } |
+                { action: 'complete' | 'cancel'; helpersOut?: 'this_request' | 'other_requests' }) {
+                expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: {
+                    ...mutation, sessionId, turnId, v: 1, mutationId: randomUUID(), observedAt: observedAt++,
+                } })).toMatchObject({ ok: true, didApply: true });
+            }
+            const once = async () => parsePersistedPersonalFollowOnceV1((await db.accountSessionFollow.findUniqueOrThrow({
+                where: { accountId_sessionId: { accountId, sessionId } },
+            })).notifyOnce);
+
+            await write('earlier', { action: 'begin' });
+            await write('T1', { action: 'begin' });
+            await write('T1', { action: 'complete', helpersOut: 'this_request' });
+            expect(ready()).toEqual([]);
+            expect(await setAccountSessionFollow({ accountId, sessionId, authentication,
+                preferences: { once: { kind: 'turn_finished', sourceTurnId: 'T1' } },
+            })).toMatchObject({ ok: true });
+            await write('earlier', { action: 'cancel' });
+            expect(await once()).toMatchObject({ state: 'armed' });
+
+            const cancelled = settlement === 'publisher close after a cancelled Turn';
+            await write('T3', { action: 'begin' });
+            await write('T3', { action: cancelled ? 'cancel' : 'complete', helpersOut: 'other_requests' });
+            expect(ready()).toEqual(cancelled ? [] : ['T3']);
+            expect(await once()).toMatchObject({ state: 'armed' });
+
+            if (settlement === 'helper answer') {
+                await write('T2', { action: 'begin' });
+                await write('T2', { action: 'complete' });
+                expect(ready()).toEqual(['T3', 'T2']);
+                expect(await once()).toMatchObject({ state: 'fulfilled', occurrence: { event: 'ready', turnId: 'T2' } });
+            }
+            const ordinaryBeforeClose = ordinaryMcp().length;
+            expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed' });
+            const fulfilled = await once();
+            expect(fulfilled).toMatchObject({ state: 'fulfilled',
+                occurrence: { event: cancelled ? 'cancelled' : 'ready', turnId: settlement === 'helper answer' ? 'T2' : 'T3' },
+            });
+            expect(await presence.closePublisher({ socket })).toMatchObject({ status: 'closed_replay' });
+            expect(await once()).toEqual(fulfilled);
+            expect(ready()).toEqual(cancelled ? [] : settlement === 'publisher close' ? ['T3'] : ['T3', 'T2']);
+            expect(ordinaryMcp()).toHaveLength(ordinaryBeforeClose);
+        } finally {
+            vi.restoreAllMocks();
+            vi.unstubAllEnvs();
+        }
+    });
+
     it.each([
         { mode: 'plain', open: 1, method: RPC_METHODS.SESSION_PERMISSION_RESPOND, online: false },
         { mode: 'e2ee', open: 1, method: RPC_METHODS.SESSION_USER_ACTION_ANSWER, online: false },
@@ -589,7 +655,7 @@ describe("session publisher presence on SQLite", () => {
         } finally { restoreEnv(envBefore); }
     });
 
-    it('expires Session presence at 120 seconds after restart while renewals preserve content clocks', async () => {
+    it('gives a Session the whole presence window to reconnect after a Home restart while renewals preserve content clocks', async () => {
         const seeded = await seed();
         const base = Date.now();
         let clock = new Date(base);
@@ -622,7 +688,8 @@ describe("session publisher presence on SQLite", () => {
             await deadlines.stop();
             deadlines = preparePresenceTimeouts();
             await deadlines.start();
-            await vi.advanceTimersByTimeAsync(59_999);
+            // The last beat is 60 seconds old. The Session may return until a whole window after the restart.
+            await vi.advanceTimersByTimeAsync(119_999);
             expect((await read()).active).toBe(true);
             await vi.advanceTimersByTimeAsync(1);
             await vi.waitFor(async () => expect(await read()).toEqual({ ...registered, active: false, lastActiveAt: clock }));
@@ -633,6 +700,46 @@ describe("session publisher presence on SQLite", () => {
             expect(offline()).toHaveLength(1);
         } finally {
             eventRouter.removeConnection(connection.userId, connection);
+            await deadlines.stop();
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps a Session that reconnects after a Home restart, ends a closed one at once and a lost one after the window', async () => {
+        const [returning, ended, lost] = [await seed(), await seed(), await seed()];
+        const base = Date.now();
+        let clock = new Date(base);
+        const presence = createSessionPublisherPresence({ now: () => clock });
+        const register = async (seeded: typeof lost) => {
+            const socket = {};
+            expect(await presence.registerPublisher({ socket, binding: seeded.binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            return socket;
+        };
+        for (const seeded of [returning, ended, lost]) await register(seeded);
+        const active = async (seeded: typeof lost) => (await db.session.findUniqueOrThrow({
+            where: { id: seeded.binding.sessionId }, select: { active: true } })).active;
+        // The Home was away for longer than the presence window and heard nobody.
+        const restartedAt = base + 150_000;
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(restartedAt);
+        const deadlines = preparePresenceTimeouts();
+        try {
+            await deadlines.start();
+            await vi.advanceTimersByTimeAsync(10_000);
+            clock = new Date(Date.now());
+            expect(await presence.closePublisher({ socket: await register(ended) })).toMatchObject({ status: 'closed' });
+            expect(await active(ended)).toBe(false);
+            await vi.advanceTimersByTimeAsync(80_000);
+            expect([await active(returning), await active(lost)]).toEqual([true, true]);
+            clock = new Date(Date.now());
+            await register(returning);
+            await vi.advanceTimersByTimeAsync(29_999);
+            expect([await active(returning), await active(lost)]).toEqual([true, true]);
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.waitFor(async () => expect(await active(lost)).toBe(false));
+            expect(await active(returning)).toBe(true);
+        } finally {
             await deadlines.stop();
             vi.useRealTimers();
         }

@@ -23,7 +23,6 @@ import {
   PageHeaderMenu,
   type PageHeaderMenuAction,
 } from '@/components/ui/layout/PageHeaderEntityParts';
-import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -38,14 +37,17 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
+import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { Text } from '@/components/ui/text/Text';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 
-export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'runs' | 'activity';
+import { ReviewRoundPicker, type ReviewRoundChoice } from './ReviewRoundPicker';
+import type { ReviewDetailRoundFindingChecks } from './reviewRoundFindingChecks';
+
+export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'walkthrough' | 'runs' | 'activity';
 
 /** Someone or something that reviewed a round: an agent, an engine, a session or a person. */
 export type ReviewDetailParticipant = Readonly<{
@@ -79,12 +81,16 @@ export type ReviewDetailRoundGroup = Readonly<{
   note?: string | null;
   /** One quiet action on the row's right ("Ask people"), in place of `detail`. */
   action?: React.ReactNode;
+  /** What its participants are at, under their names (the features a tester chose). */
+  under?: React.ReactNode;
 }>;
 
 export type ReviewDetailRound = Readonly<{
   ordinal: number;
   state: ReviewRoundStateV1;
   groups: readonly ReviewDetailRoundGroup[];
+  findingChecks?: ReviewDetailRoundFindingChecks;
+  size?: Readonly<{ fileCount: number; lineChanges?: Readonly<{ additions: number; deletions: number }> }>;
 }>;
 
 /** One verdict sentence and its facts: the shared Review glance (`HappierReviewGlance`). */
@@ -95,14 +101,11 @@ export type ReviewDetailTab = Readonly<{
   count?: number | null;
 }>;
 
-/** When the Review started; the header says its age ("Started 5 minutes ago") and keeps it current. */
-export type ReviewStartedFact = Readonly<{ key: string; startedAt: number }>;
-
 export type ReviewDetailViewProps = Readonly<{
   title: string;
   subjectIcon?: IconName;
-  /** The header's facts: what was reviewed, the round, when it started. */
-  meta: readonly (PageHeaderMetaFact | ReviewStartedFact)[];
+  /** The header's facts: what was reviewed, at which commit, the round and its steps. */
+  meta: readonly PageHeaderMetaFact[];
   /** The one primary for this view (Submit review when it is asked of you, else New round once settled). */
   primaryAction?: PageHeaderPrimaryAction | null;
   /** Selection updates only the header that presents its accepted count. */
@@ -132,13 +135,15 @@ export type ReviewDetailViewProps = Readonly<{
   /** One line under the glance when part of the round failed or the Home is offline (with its retry). */
   notice?: React.ReactNode;
   rounds: readonly ReviewDetailRound[];
+  /** With more than one, the header's `round` fact becomes the way to the others. */
+  roundChoices?: readonly ReviewRoundChoice[];
   selectedRound: number;
   onSelectRound: (ordinal: number) => void;
   /** The Submit your review panel, when it is open (it replaces the header primary while open). */
   submit?: React.ReactNode;
   /** The open draft of who is asked: it stands in the round's People group, in place of who is listed there. */
   editor?: React.ReactNode;
-  /** The Changes tab retains its comparison and controls after its first visit. */
+  /** The comparison the Changes and Walkthrough tabs both show; it keeps its place and controls after the first visit. */
   changes?: React.ReactNode;
   tabs: readonly ReviewDetailTab[];
   /** What belongs to the open tab, at the end of the tabs' line. */
@@ -156,6 +161,7 @@ const TAB_LABEL_KEYS = {
   findings: 'reviewWalkthrough.detail.tabFindings',
   qa: 'reviewWalkthrough.detail.tabQa',
   changes: 'reviewWalkthrough.detail.tabChanges',
+  walkthrough: 'scmComparison.view.walkthrough',
   runs: 'reviewWalkthrough.detail.tabRuns',
   activity: 'reviewWalkthrough.detail.tabActivity',
 } as const satisfies Record<ReviewDetailTabId, string>;
@@ -187,6 +193,7 @@ export function ReviewDetailView(
     props.rounds.find((item) => item.ordinal === props.selectedRound) ??
     props.rounds.at(-1) ??
     null;
+  const showsChanges = props.activeTab === 'changes' || props.activeTab === 'walkthrough';
   // Partial rounds show coverage even when no reviewer scored, with the retry beside it.
   const qualityReviewers = props.qualityReviewers ?? props.quality?.reviewers ?? NO_QUALITY_REVIEWERS;
   const showsQuality = Boolean(props.quality) || props.qualityUnavailableReason === 'partial';
@@ -194,6 +201,7 @@ export function ReviewDetailView(
     <ItemList testID={props.testID ?? 'review-detail'} pageColumn="wide"
       onLayout={props.activeTab === 'changes' ? forwardChangesLayout : undefined}>
       <ReviewDetailHeader title={props.title} subjectIcon={props.subjectIcon} meta={props.meta} primaryAction={props.primaryAction}
+        roundChoices={props.roundChoices} selectedRound={props.selectedRound} onSelectRound={props.onSelectRound}
         menu={props.menu} selection={props.headerSelection} submitting={Boolean(props.submit)} pending={props.detailPending} />
       <PageContentColumn style={styles.column}>
         {props.glance || props.detailPending || showsQuality || props.notice ? (
@@ -211,8 +219,6 @@ export function ReviewDetailView(
         {round && round.groups.length > 0 ? (
           <ReviewDetailRoundSection
             round={round}
-            rounds={props.rounds}
-            onSelectRound={props.onSelectRound}
             peopleEditor={props.editor}
           />
         ) : null}
@@ -221,12 +227,12 @@ export function ReviewDetailView(
           <ReviewDetailTabsLine tabs={tabs} activeTab={props.activeTab} onSelectTab={props.onSelectTab} trailing={props.tabsTrailing} />
           {/* Changes owns an inner code/index scroller. Its viewport is this physical page's viewport,
               never the wrapped code's content height; the page's heading can still scroll above it. */}
-          <RetainedPanelSurface isActive={props.activeTab === 'changes'} mode="content" hiddenMode="activity">
+          <RetainedPanelSurface isActive={showsChanges} mode="content" hiddenMode="activity">
             <ChangesViewport pageLayout={changesLayout}>
-              {props.changes ?? (props.activeTab === 'changes' ? props.children : null)}
+              {props.changes ?? (showsChanges ? props.children : null)}
             </ChangesViewport>
           </RetainedPanelSurface>
-          {props.activeTab !== 'changes' ? <View testID={`review-detail:panel:${props.activeTab}`}>
+          {!showsChanges ? <View testID={`review-detail:panel:${props.activeTab}`}>
             {props.children}
           </View> : null}
         </>
@@ -262,6 +268,9 @@ function ReviewDetailHeader(props: Readonly<{
   title: string;
   subjectIcon: ReviewDetailViewProps['subjectIcon'];
   meta: ReviewDetailViewProps['meta'];
+  roundChoices: ReviewDetailViewProps['roundChoices'];
+  selectedRound: number;
+  onSelectRound: ReviewDetailViewProps['onSelectRound'];
   primaryAction: ReviewDetailViewProps['primaryAction'];
   menu: ReviewDetailViewProps['menu'];
   selection: ReviewDetailViewProps['headerSelection'];
@@ -274,17 +283,16 @@ function ReviewDetailHeader(props: Readonly<{
   const selectedHeader = props.selection?.present(selected);
   const primaryAction = selectedHeader ? selectedHeader.primaryAction : props.primaryAction;
   const menu = selectedHeader?.menu ?? props.menu;
-  // The clock wakes this header alone, at the label's next change.
-  const startedAt = props.meta.find((fact): fact is ReviewStartedFact => 'startedAt' in fact)?.startedAt;
-  const age = useRelativeTime(startedAt ?? 0);
-  const meta = props.meta.map(fact => 'startedAt' in fact
-    ? { key: fact.key, text: t('reviewWalkthrough.detail.startedAt', { time: age }) } : fact);
-  return <PageHeader title={props.title} meta={meta} reserveNarrowMetaLines={2}
-    leading={props.subjectIcon ? <PageHeaderMarkIcon name={props.subjectIcon} /> : undefined} markSpan="title"
+  // The subject's glyph leads the facts line (lab 10-4), so a phone's bar can name the Review.
+  const named = props.subjectIcon && props.meta[0] ? [{ ...props.meta[0], icon: props.subjectIcon }, ...props.meta.slice(1)] : props.meta;
+  const choices = props.roundChoices;
+  const meta = choices && choices.length > 1 ? named.map(fact => fact.key !== 'round' ? fact : { ...fact,
+    control: <ReviewRoundPicker choices={choices} selectedRound={props.selectedRound} onSelectRound={props.onSelectRound} /> }) : named;
+  return <><RouteBarTitle title={props.title} /><PageHeader title={props.title} meta={meta} reserveNarrowMetaLines={2}
     pagePrimaryAction={props.submitting ? undefined : primaryAction
       ?? (props.pending ? { title: t('reviewWalkthrough.detail.submitReview'), pending: true } : undefined)}
     menu={menu.length > 0 ? <PageHeaderMenu testID="review-detail:more" actions={menu} /> : undefined}
-    testID="review-detail:header" />;
+    testID="review-detail:header" /></>;
 }
 
 /** The page tabs on their hairline: the loaded page and its loading state draw the same line. */
@@ -310,7 +318,7 @@ function ReviewDetailTabsLine(props: Readonly<{
   );
 }
 
-const LOADING_TAB_IDS = ['findings', 'changes', 'runs', 'activity'] as const satisfies readonly ReviewDetailTabId[];
+const LOADING_TAB_IDS = ['findings', 'changes', 'walkthrough', 'runs', 'activity'] as const satisfies readonly ReviewDetailTabId[];
 const ignoreTab = () => {};
 
 /** One verdict sentence, then its facts on one quiet line (lab glance; no stat strip). */
@@ -396,39 +404,18 @@ const GROUP_STATUS_ICON: Record<ReviewDetailRoundGroup['status'], IconName> = {
 };
 
 /**
- * The round: one page section (untitled for a single round, a round picker in its title once there are several), one row per group
+ * The round: one untitled page section (the header's facts name the round and hold the way to the others), one row per group
  * of reviewers naming each participant with its own mark and what it did in this round.
  */
 function ReviewDetailRoundSection(props: Readonly<{
     round: ReviewDetailRound;
-    rounds: readonly ReviewDetailRound[];
-    onSelectRound: (ordinal: number) => void;
     peopleEditor?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
-    const roundTabs = React.useMemo((): readonly SegmentedTab<string>[] => props.rounds.map(item => ({
-        id: String(item.ordinal), label: t('reviewWalkthrough.detail.round', { round: item.ordinal }),
-        testID: `review-detail:round:${item.ordinal}`,
-    })), [props.rounds]);
-    const onSelect = props.onSelectRound;
-    const select = React.useCallback((id: string) => onSelect(Number(id)), [onSelect]);
-    const title = props.rounds.length > 1 ? (
-        <SegmentedTabBar<string>
-            role="radiogroup"
-            tabs={roundTabs}
-            activeTabId={String(props.round.ordinal)}
-            onSelectTab={select}
-            segmentSizing="content"
-            overflow="scroll"
-            testIDPrefix="review-detail:rounds"
-            accessibilityLabel={t('reviewWalkthrough.detail.rounds')}
-        />
-    // A single round is already named by the header's facts ("Round 1"); its section needs a title only to pick a round.
-    ) : undefined;
     return (
-        // Untitled, a single round stands with the verdict above it: its leading space is the page column's gap,
+        // Untitled, the round stands with the verdict above it: its leading space is the page column's gap,
         // not a section's (J5 N4, lab verdict → steps).
-        <ItemGroup testID="review-detail:round" title={title} header={title ? undefined : 'none'}>
+        <ItemGroup testID="review-detail:round" header="none">
             {props.round.groups.flatMap(group => {
                 const editor = group.id === 'people' ? props.peopleEditor ?? null : null;
                 const row = <Item
@@ -447,7 +434,7 @@ function ReviewDetailRoundSection(props: Readonly<{
                     bottomElementInset="text"
                     // A group with nobody to name (reviewer ids without labels) draws no empty second line; a pending
                     // group holds that line, and People with nobody asked says so on it.
-                    bottomElement={editor ? undefined : group.pending ? (
+                    bottomElement={editor ? undefined : withUnder(group.under, group.pending ? (
                         <View testID={`review-detail:group:${group.id}:pending`} style={styles.participantPending}>
                             <SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" />
                         </View>
@@ -473,12 +460,16 @@ function ReviewDetailRoundSection(props: Readonly<{
                                 </View>
                             ))}
                         </View>
-                    )}
+                    ))}
                 />;
                 return editor ? [row, <React.Fragment key={`${group.id}:editor`}>{editor}</React.Fragment>] : [row];
             })}
         </ItemGroup>
     );
+}
+
+function withUnder(under: React.ReactNode, body: React.ReactElement | undefined): React.ReactElement | undefined {
+  return under ? <View style={styles.participantsUnder}>{body}{under}</View> : body;
 }
 
 function toneStyle(
@@ -573,6 +564,7 @@ const styles = StyleSheet.create((theme) => ({
     qualityReviewerName: { color: theme.colors.text.primary },
     groupDetail: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     participants: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: theme.space.s4 },
+    participantsUnder: { gap: theme.space.s16 },
     participantContainer: { maxWidth: '100%', minWidth: 0 },
     participant: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
     participantState: { flexShrink: 1, maxWidth: '100%' },

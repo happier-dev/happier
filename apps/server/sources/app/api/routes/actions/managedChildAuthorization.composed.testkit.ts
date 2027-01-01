@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import type { Server } from 'socket.io';
@@ -49,9 +49,9 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                 decryptRaw: async (value: string) => codec.decodeRpc(value) } };
         const serverId = await getOrCreateServerIdentityId();
         const controller = { machineId: f.machine.id, installationId: f.machine.installationId! };
-        const guestKeys = nacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { ...f.machine, id: crypto.randomUUID(),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey), active: true,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey), active: true,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         let admittedChildren = 0;
@@ -185,7 +185,7 @@ export function registerManagedChildAuthorizationCharacterization(): void {
         const f = await createReviewedChildAuthorizationFixture();
         const native = await createNativeSessionTeamCredentialFixture();
         const homeId = await getOrCreateServerIdentityId();
-        const controllerKeys = nacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         if (native.intent.resourceId === null) throw new Error('native_provider_selection_required');
         const intent = SessionTeamCredentialBindingIntentV1Schema.parse({ ...native.intent,
             providerModelSelection: { ...native.intent.providerModelSelection, executionMachineId: f.machine.id } });
@@ -195,7 +195,7 @@ export function registerManagedChildAuthorizationCharacterization(): void {
             presetId: null, presetRevision: null, launch: native.launch,
             admittedInput: { enrollmentAccountId: f.account.id } } });
         await db.pluginMachineMaterialization.updateMany({ where: { machineId: native.controller.id }, data: { serverIdentityId: homeId } });
-        await db.machine.update({ where: { id: native.controller.id }, data: { installationPublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey),
+        await db.machine.update({ where: { id: native.controller.id }, data: { installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'native-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });

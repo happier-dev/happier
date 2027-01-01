@@ -7,6 +7,10 @@ export type { TriageSourceSettingsScopeSelectionV1, TriageSourceSettingsDraftFie
 export {
   TriageEvidenceDisclosureProvider,
   useTriageEvidenceDisclosure,
+  useTriageIssueCommentOffer,
+  findTriageIssueCommentV1,
+  type TriageIssueCommentAttemptV1,
+  type TriageIssueCommentOfferV1,
   triageEvidenceDisclosureActionResultV1,
   type TriageEvidenceCandidateV1,
   type TriageEvidenceDisclosureOutcomeV1,
@@ -18,6 +22,7 @@ export {
   type TriageSourcePanelCommandV1,
   type TriageSourcePanelHandlerV1,
   type TriageDetailPrimaryWriteV1,
+  type TriageFailedPullRequestChecksV1,
   type TriageDetailPrimaryWriteHostV1,
 } from './ui/evidenceDisclosure.js';
 export * from './ui/sourcePanelProtocol.js';
@@ -111,10 +116,18 @@ export { projectProviderMarkdownForDisplay, providerMarkdownDisplayText } from '
 export {
   TriageSourceCommentComposer,
   TriageSourceWrites,
+  describeUnsettledTriageSourceWriteV1,
   projectTriageSourceWriteSettlementV1,
   type TriageSourceWriteSettlementV1,
   type TriageSourceWriteResultReaderV1,
   type TriageSourceWriteV1,
 } from './ui/sourceWrites.js';
+export {
+  TriageCommentFixProvider,
+  useTriageCommentFix,
+  type TriageCommentFixHostV1,
+  type TriageCommentFixResultV1,
+  type TriagePullRequestCommentFixV1,
+} from './ui/commentFix.js';
 export { TriageHappierReviewSummary } from './ui/happierReviewSummary.js';
 export { renderTriageAssigneeFace, useTriageAssigneeDirectory, useTriageAssigneeNames, useTriageSelfAssigneeLabel } from './ui/assignees.js';

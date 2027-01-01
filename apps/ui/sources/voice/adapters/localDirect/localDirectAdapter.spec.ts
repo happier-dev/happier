@@ -68,10 +68,10 @@ describe('local direct voice adapter', () => {
     expect(localVoiceSpeechOutputBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
   });
 
-  it('interrupt returns to connected idle without hanging up the local session', async () => {
+  it('interrupt keeps the local session and listens for what the person says next', async () => {
     await adapter.toggle({ sessionId: 's1' });
     await adapter.interrupt({ sessionId: 's1' });
-    expect(adapter.getSnapshot()).toMatchObject({ sessionId: 's1', status: 'connected', mode: 'idle', canStop: true });
+    expect(adapter.getSnapshot()).toMatchObject({ sessionId: 's1', status: 'connected', mode: 'listening', canStop: true });
   });
 
   it('mute changes the actual runtime snapshot and can be reversed', async () => {

@@ -31,13 +31,18 @@ import { CHOICE_ACTION_VALUE, MarkedActionChoice } from './ActionInputFields';
 const DISCLOSED_PURPOSES: Partial<
   Record<
     HostedWorkerSecretPurposeV1,
-    Readonly<{ disclosure: 'statusNotice'; reason: (home: string) => string }>
+    Readonly<{ disclosure: 'statusNotice' | 'automationResult'; reason: (home: string) => string }>
   >
 > = {
   // Webhooks reach only the Home, so only the Home can tell the chat it is waking the machine.
   channel_status_notice: {
     disclosure: 'statusNotice',
     reason: (home) => t('alwaysOnLookAfter.statusNoticeReason', { home }),
+  },
+  // What the Home finds or puts together itself, it also sends itself.
+  telegram_automation_result: {
+    disclosure: 'automationResult',
+    reason: (home) => t('alwaysOnLookAfter.automationResultReason', { home }),
   },
 };
 
@@ -121,6 +126,14 @@ function AccountHostedWorkerSecretField(
     );
   }
   const choices = read.status === 'ready' ? read.choices : [];
+  // The Home sends results with the token as it is now, so one whose value was replaced since it was pinned is still the
+  // chosen one. A status notice needs the exact pinned revision: there the person chooses again.
+  const chosenEntry = props.consent.purpose === 'telegram_automation_result'
+    ? choices.find((entry) => entry.resourceId === value?.resourceId)
+    : undefined;
+  const chosen = chosenEntry
+    ? { resourceId: chosenEntry.resourceId, resourceRevision: chosenEntry.revision }
+    : (value ?? undefined);
   const offersNewToken = disclosure !== undefined && !newTokenRefused;
   const showForm =
     offersNewToken &&
@@ -140,7 +153,7 @@ function AccountHostedWorkerSecretField(
         frame={props.frame ?? 'field'}
         theme={props.theme}
         required={field.required}
-        value={adding ? CHOICE_ACTION_VALUE : (value ?? undefined)}
+        value={adding ? CHOICE_ACTION_VALUE : chosen}
         options={[
           ...choices.map((entry) => ({
             label: entry.name,

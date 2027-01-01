@@ -33,11 +33,17 @@ import {
 } from './personalHome/updateRecovery.js';
 
 // Interrupt the real installer at the filesystem boundary for removing its update record.
-const cleanupBoundary = vi.hoisted(() => ({ interruptAt: '' }));
+const cleanupBoundary = vi.hoisted(() => ({ interruptAt: '', crossVolumeWebAssets: false }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...fs,
+    link: (source: Parameters<typeof fs.link>[0], destination: Parameters<typeof fs.link>[1]) => {
+      if (cleanupBoundary.crossVolumeWebAssets && String(source).includes('ui-web')) {
+        return Promise.reject(Object.assign(new Error('cross-device link'), { code: 'EXDEV' }));
+      }
+      return fs.link(source, destination);
+    },
     rm: (path: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) => {
       if (path === cleanupBoundary.interruptAt) throw new Error('interrupted at update record removal');
       return fs.rm(path, options);
@@ -49,6 +55,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 const sqliteSteps = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.filter(({ name }) =>
   existsSync(new URL(`../../../../apps/server/prisma/sqlite/migrations/${name}`, import.meta.url)));
 
+const webAsset = join('ui-web', 'current', 'assets', 'main.js');
 const lane = { platform: 'linux', mode: 'user', channel: 'preview' } as const;
 
 describe('going back to the previous version of an own Home after a failed update', () => {
@@ -67,6 +74,7 @@ describe('going back to the previous version of an own Home after a failed updat
     return {
       defaults, layout,
       installedBinary: join(defaults.installRoot, 'bin', 'happier-server'),
+      installedWebAsset: join(defaults.installRoot, webAsset),
       archive: join(layout.backupsDir, 'restore-points', 'pre-upgrade-exact.tar'),
     };
   };
@@ -78,6 +86,9 @@ describe('going back to the previous version of an own Home after a failed updat
       await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', name), { recursive: true });
       writeFileSync(join(payloadRoot, 'prisma', 'sqlite', 'migrations', name, 'migration.sql'), '-- step\n');
     }
+    await mkdir(dirname(join(payloadRoot, webAsset)), { recursive: true });
+    writeFileSync(join(payloadRoot, 'ui-web', 'current', 'index.html'), '<script src="/assets/main.js"></script>');
+    writeFileSync(join(payloadRoot, webAsset), `export default "${version}";\n`);
     writeFileSync(join(payloadRoot, 'happier-server'), version);
     return join(payloadRoot, 'happier-server');
   };
@@ -85,6 +96,7 @@ describe('going back to the previous version of an own Home after a failed updat
     migrations?: boolean;
     goBack?: true;
     assertStopped?: () => Promise<void>;
+    beforeMigration?: () => Promise<void>;
   }> = {}) => {
     const { layout, archive } = paths();
     const open = async () => ({
@@ -100,7 +112,10 @@ describe('going back to the previous version of an own Home after a failed updat
       resolvePersonalHomeUpdateLayout: async () => layout,
       assertPersonalHomeStopped: options.assertStopped ?? (async () => undefined),
       readPersonalHomeWasRunning: async () => true,
-      runMigrationCommand: async () => { if (migrationFails) throw new Error('no space left on device'); },
+      runMigrationCommand: async () => {
+        await options.beforeMigration?.();
+        if (migrationFails) throw new Error('no space left on device');
+      },
       createPersonalHomeRestorePoint: async () => {
         if (!started.length) return null;
         await mkdir(dirname(archive), { recursive: true });
@@ -205,16 +220,45 @@ describe('going back to the previous version of an own Home after a failed updat
   afterEach(async () => {
     processBoundary.run = () => undefined;
     cleanupBoundary.interruptAt = '';
+    cleanupBoundary.crossVolumeWebAssets = false;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(homeDir, { recursive: true, force: true });
   });
 
-  it('goes back by itself and says why when the new version was never started', async () => {
+  it.each([
+    { volume: 'same filesystem', crossVolume: false },
+    { volume: 'across filesystems', crossVolume: true },
+  ])('restores the prior Web App after a failed update ($volume)', async ({ crossVolume }) => {
     migrationFails = true;
-    await expect(update('0.3.2')).rejects.toMatchObject({
+    cleanupBoundary.crossVolumeWebAssets = crossVolume;
+    const { installedWebAsset, layout } = paths();
+    const webAssets = async () => {
+      const record = (await readPersonalHomeUpdateRecoveryRecord(layout))!;
+      const { candidatePayloadDir } = resolvePersonalHomeUpdateRecoveryReferences({ layout, record });
+      return {
+        installed: statSync(installedWebAsset),
+        candidate: statSync(join(candidatePayloadDir!, webAsset)),
+        acquired: statSync(join(homeDir, 'payload-0.3.2', webAsset)),
+        contents: await readFile(installedWebAsset, 'utf8'),
+      };
+    };
+    let duringMigration: Awaited<ReturnType<typeof webAssets>> | undefined;
+    await expect(update('0.3.2', {
+      beforeMigration: async () => { duringMigration = await webAssets(); },
+    })).rejects.toMatchObject({
       code: 'personal_home_update_returned',
       message: expect.stringMatching(/no space left on device.*version 0\.3\.1.*nothing was lost/su),
     });
+    expect(duringMigration?.contents).toContain('0.3.2');
+    const { acquired, candidate, installed } = duringMigration!;
+    expect(installed.ino).not.toBe(acquired.ino);
+    if (crossVolume) {
+      expect(installed.ino).not.toBe(candidate.ino);
+    } else {
+      expect(installed).toMatchObject({ dev: candidate.dev, ino: candidate.ino });
+      expect(installed.nlink).toBeGreaterThanOrEqual(3);
+    }
+    expect(await readFile(installedWebAsset, 'utf8')).toContain('0.3.1');
     expect(started).toEqual(['0.3.1', '0.3.1']);
     expect(restorePoint.restore).toHaveBeenCalledOnce();
     expect(restorePoint.finalize).toHaveBeenCalledOnce();

@@ -1,12 +1,18 @@
+import { computeMachineInstallationKeyFingerprintV1, MachineInstallationBindingPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { Children, createElement, type ReactElement } from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
     QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64 } from '@/encryption/base64';
+import { t } from '@/text';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -205,12 +211,29 @@ it.each([
 });
 
 
-it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer to save a connected Account (%s)', async mode => {
+it.each([
+    { mode: 'plain', renewable: false, scenario: 'plain connected Account' },
+    { mode: 'e2ee', renewable: false, scenario: 'encrypted connected Account' },
+    { mode: 'plain', renewable: true, scenario: 'paired computer whose plain Account signer is elsewhere' },
+    { mode: 'e2ee', renewable: true, scenario: 'paired computer and reconnected renewable Account' },
+] as const)('uses the starter’s closed Broker answer for a $scenario', async ({ mode, renewable }) => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountBroker } = await import('./connectedAccountBroker');
+    const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
+    const { approveTerminalPairing } = await import('@/auth/terminal/approveTerminalPairing');
+    const { buildEstablishedHomeTransportDescriptor } = await import('@/auth/enrollment/homeEnrollmentTransport');
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const { tagMachineInstallationPairingCandidateV1, MachineInstallationBindingV1Schema } =
+        await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+    const { deriveEd25519KeyPair } = await import('@happier-dev/protocol/crypto/ed25519');
+    const { signAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+    const { BrokerPermissionEnrollmentV1Schema, computeBrokerPermissionDigestV1, createBrokerPermissionDelegateContextV1,
+        createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
+        HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, SignedBrokerPermissionWithdrawalV1Schema } =
+        await import('@happier-dev/protocol/broker/brokerPermissionV1');
     const { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySealContextV1,
-        HOME_BROKER_ENTRIES_PATH_V1, readBrokerEntryHeaderV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
+        HOME_BROKER_ENTRIES_PATH_V1, readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
     const {
         ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema, verifyPlainBrokerSigningNominationV1,
     } = await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
@@ -226,6 +249,15 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
     const serverUrl = 'https://broker-home.test';
     const homeId = 'srv_installed-home';
     const serverId = await homes.addHome({ name: 'Broker', serverUrl, accountId, credentials, accountEncryptionMode: mode, serverIdentityId: homeId });
+    if (mode === 'plain' && renewable) {
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const features = createRootLayoutFeaturesResponse({
+            features: { encryption: { plaintextStorage: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId } },
+        });
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    }
     if (mode === 'e2ee') {
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     }
@@ -239,10 +271,125 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
     let answerKey: Uint8Array | undefined;
     let nominatedKey: string | undefined;
     let activationCount = 0;
-    let saved: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse> | undefined;
-    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials, configureSocket: configureConnectedServerSocketBoundary,
-        request: async (input, init) => {
+    let saved: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | undefined;
+    let writes = 0;
+    const pairingSecret = new Uint8Array(32).fill(91);
+    const terminalPublicKey = new Uint8Array(32).fill(67);
+    const installationId = 'installed-full-computer';
+    const machineId = 'machine-paired-by-app';
+    const installationMlDsa65PublicKey = installationKeyPairFixture(new Uint8Array(32).fill(56)).publicKey;
+    const candidate = tagMachineInstallationPairingCandidateV1({ terminalPublicKey, pairingSecret,
+        candidate: { v: 1, machineId, installationId, installationMlDsa65Pk: encodeBase64(installationMlDsa65PublicKey, 'base64url'),
+            installationXWingPk: pin.wrappingKey.publicKey, supportsAccountSigningKeyPin: true } });
+    let machinePaired = false;
+    let pairedBinding: ReturnType<typeof MachineInstallationBindingV1Schema.parse> | undefined;
+    const permissions = new Map<string, ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse>>();
+    const withdrawn: string[] = [];
+    const missingPermissions: string[] = [];
+    const hiddenPermissions = new Set<string>();
+    let brokerAvailable = true;
+    let cloudAllowed = false;
+    const cloudResourceId = '93a8fd64-ae33-4a2d-b95d-818a96995aa0';
+    const { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretUpdateInputV1Schema } =
+        await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+    const { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } =
+        await import('@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1');
+    const consent = { service: 'always_on', purpose: 'cloud_session' } as const;
+    const cloudContent = { v: 3 as const, name: 'Codex Cloud', kind: 'token' as const,
+        source: { kind: 'qualified-connected-account' as const, ref: {
+            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'selected-broker-connection',
+        } }, hostedWorkerConsents: [consent] };
+    let removed = false;
+    const request = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
             const path = new URL(String(input)).pathname;
+            if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true,
+                installationBindingCandidate: candidate });
+            if (path === '/v1/auth/response') {
+                const response = await new Response(init?.body).json();
+                if (mode === 'e2ee') pairedBinding = MachineInstallationBindingV1Schema.parse(response.installationBinding);
+                else expect(response.installationBinding).toBeUndefined();
+                machinePaired = true;
+                return Response.json({ success: true, ...(pairedBinding ? { installationBinding: 'stored' } : {}), machineId });
+            }
+            if (path === '/v1/account/profile' && saved) return Response.json({ id: accountId, connectedAccountsV4: [{
+                ref: saved.ref, credentialRevision: saved.credentialRevision, authenticationModeId: saved.authenticationModeId,
+                configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned', status: 'connected',
+                kind: 'oauth', secretLocation: 'broker', scopes: [],
+            }] });
+            const machine = machinePaired && { id: machineId, installationId, managedMachineRef: null,
+                metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, active: false, accessClass: 'full',
+                access: { custodian: { accountId, displayName: 'Test' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
+                installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'), installationXWingPublicKey: candidate.installationXWingPk,
+                installationBinding: pairedBinding, ...(removed ? { revokedAt: 1 } : {}) };
+            if (path === '/v1/machines') return Response.json(machine ? [machine] : []);
+            if (path === `/v1/machines/${machineId}` && machine) return Response.json({ machine });
+            if (path === `/v1/machines/${machineId}/revoke`) {
+                if (removed) return Response.json({ error: 'machine_revoked' }, { status: 410 });
+                removed = true;
+                return Response.json({});
+            }
+            if (path === '/v1/machines/read-batch') return Response.json({ results: machine ? [{ machineId, status: 'found', machine }] : [] });
+            if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && (!init?.method || init.method === 'GET')) {
+                return Response.json({ status: 'absent' });
+            }
+            if (path === HOME_BROKER_PERMISSIONS_PATH_V1) {
+                const body = await new Response(init?.body).json();
+                return Response.json({ ok: true, permissions: body.machinePermissions.map((payload: unknown) => {
+                    const enrollment = BrokerPermissionEnrollmentV1Schema.parse(payload);
+                    const permissionId = enrollment.permission.permissionId;
+                    permissions.set(permissionId, enrollment);
+                    return { permissionId, permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) };
+                }) }, { status: 201 });
+            }
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1]) {
+                return Response.json({ resources: cloudAllowed ? [{ resourceId: cloudResourceId, revision: 1,
+                    source: 'qualified_connected_account', displayName: 'Codex Cloud' }] : [] });
+            }
+            if (path === '/v1/account/saved-secrets/resources/materials') {
+                return Response.json({ resources: [{ resourceId: cloudResourceId, encryptionMode: 'plain',
+                    recipientEnvelope: null, storedContent: { t: 'plain', v: cloudContent },
+                    entry: { ref: `happier:shared-secret:v1:${cloudResourceId}`, source: 'shared_resource', relationship: 'owner',
+                        ownerAccountId: accountId, name: cloudContent.name, kind: 'token', encryptionMode: 'plain', revision: 1,
+                        materialStatus: 'ready', capabilities: { use: true, reveal: true, rename: true, rotate: true,
+                            manageAccess: true, delete: true } } }] });
+            }
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']) {
+                const mutation = SharedSavedSecretUpdateInputV1Schema.parse(await new Response(init?.body).json());
+                expect(mutation).toMatchObject({ resourceId: cloudResourceId, expectedRevision: 1 });
+                expect(mutation.storedContent).not.toMatchObject({ v: { hostedWorkerConsents: [consent] } });
+                cloudAllowed = false;
+                return Response.json({ resourceId: cloudResourceId, revision: 2 });
+            }
+            if (path === HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1) {
+                if (!brokerAvailable) return Response.json({ ok: false, errorCode: 'broker_operation_unavailable',
+                    error: 'broker_operation_unavailable' }, { status: 503 });
+                const signed = SignedBrokerPermissionWithdrawalV1Schema.parse(await new Response(init?.body).json());
+                const { permissionId, permissionDigest } = signed.request;
+                const enrollment = permissions.get(permissionId);
+                if (!enrollment || hiddenPermissions.has(permissionId)) {
+                    missingPermissions.push(permissionId);
+                    return Response.json({ ok: false, error: 'broker_permission_not_found',
+                        errorCode: 'broker_permission_not_found' }, { status: 404 });
+                }
+                if (permissionDigest !== computeBrokerPermissionDigestV1(enrollment.permission)
+                    || !await verifyBrokerOwnerSignatureV1(enrollment.permission.withdrawalPublicKey, signed.signature,
+                        createBrokerPermissionWithdrawalSigningInputV1(signed.request))) return new Response(null, { status: 403 });
+                const { sealedDelegateDigest: _delegateDigest, ...permissionHeader } = enrollment.permission;
+                const delegate = await openXWingBoxV1WithPortableKem({ recipient, purpose: 'private-deployment-broker',
+                    context: createBrokerPermissionDelegateContextV1(permissionHeader, keyId),
+                    envelope: decodeBase64(enrollment.sealedDelegate.ciphertext, 'base64url') });
+                if (!delegate) throw new Error('Unopenable test permission');
+                const seed = decodeBase64(JSON.parse(new TextDecoder().decode(delegate)).receiptSeed, 'base64url');
+                delegate.fill(0);
+                try {
+                    const receipt = { v: 1 as const, homeId, brokerId: pin.brokerId, permissionId,
+                        permissionDigest, state: 'withdrawn' as const };
+                    const signature = await signAccountMlDsa65(createBrokerPermissionWithdrawalReceiptSigningInputV1(receipt),
+                        seed, size => new Uint8Array(size).fill(13));
+                    withdrawn.push(permissionId);
+                    return Response.json({ ...receipt, receiptSignature: encodeBase64(signature, 'base64url') });
+                } finally { seed.fill(0); }
+            }
             if (path === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
                 expect(init?.method).toBe('PUT');
                 expect(new Headers(init?.headers).get('authorization') === `Bearer ${credentials.token}`).toBe(true);
@@ -264,6 +411,11 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
                     if (!secret) throw new Error('Unopenable test enrollment');
                     const material = JSON.parse(new TextDecoder().decode(secret));
                     secret.fill(0);
+                    if (typeof material.answerKey !== 'string') {
+                        expect(material.credentialValues).toEqual({ accessToken: 'reconnected-test-access', refreshToken: 'reconnected-test-refresh' });
+                        return Response.json({ ok: true, entryDigest: digest }, { status: 201 });
+                    }
+                    answerKey?.fill(0);
                     answerKey = decodeBase64(material.answerKey, 'base64url');
                     expect(material.configurationValues).toEqual({ clientSecret: 'test-secret' });
                     expect(submission.entry.settings).toEqual({ clientId: 'test-client' });
@@ -281,18 +433,35 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
                     status: 'connected', providerAccountId: 'x-provider', displayName: 'Private provider identity',
                 }, size => new Uint8Array(size).fill(2)));
             }
-            if (path === '/v4/connect/qualified/credential' && init?.method === 'POST') {
-                saved = QualifiedConnectedAccountCredentialMutationV4Schema.parse(await new Response(init.body).json());
-                return Response.json({ success: true, credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST', configurationRevision: null });
+            if (path === '/v4/connect/qualified/credential/health' && saved) {
+                const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(await new Response(init?.body).json());
+                expect(patch.expectedCredentialRevision).toEqual(saved.credentialRevision);
+                saved = { ...saved, health: patch.health };
+                return Response.json({ success: true, credentialRevision: saved.credentialRevision, configurationRevision: null });
+            }
+            if (path === '/v4/connect/qualified/credential') {
+                if (init?.method !== 'POST') return saved ? Response.json(saved) : Response.json({ error: 'connect_credential_not_found' }, { status: 404 });
+                const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(await new Response(init.body).json());
+                expect(mutation.expectedCredentialRevision).toEqual(saved?.credentialRevision ?? null);
+                const credentialRevision = `csr_${++writes}23456789ABCDEFGHJKMNPQRST`;
+                saved = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: mutation.ref,
+                    authenticationModeId: mutation.authenticationModeId, revisionSemantics: 'revisioned', credentialRevision,
+                    configurationRevision: null, content: mutation.content, metadata: mutation.metadata });
+                return Response.json({ success: true, credentialRevision, configurationRevision: null });
             }
             return homes.request(input, init);
-        } });
+    };
+    vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: pin });
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
+        configureSocket: configureConnectedServerSocketBoundary, request });
     const account = await captureLazyActionAccountContext(serverId);
     try {
         expect(createUiConnectedAccountBroker(account, undefined, { ...pin, homeId: 'another-home' })).toBeNull();
         const broker = createUiConnectedAccountBroker(account, undefined, pin);
         if (!broker) throw new Error('Installed Broker unavailable');
-        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-broker-connection' };
+        const ref = { service: renewable
+            ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-broker-connection' };
         const attempt = await broker.begin({ ref, modeId: 'oauth', authorizeOrigin: 'https://x.com',
             settings: { clientId: 'test-client' }, secrets: { clientSecret: 'test-secret' },
             expectedCredentialRevision: null, expectedConfigurationRevision: null });
@@ -310,8 +479,174 @@ it.each(['plain', 'e2ee'] as const)('uses the starter’s closed Broker answer t
             expect(saved?.metadata.secretLocation).toBe('broker');
             if (mode === 'e2ee') expect(JSON.stringify(saved)).not.toContain('Private provider identity');
         } finally { attempt.close(); }
+        if (!renewable) return;
+        const descriptor = buildEstablishedHomeTransportDescriptor({ canonicalServerUrl: serverUrl, homeServerIdentityId: homeId });
+        if (!descriptor) throw new Error('Invalid test Home');
+        function pairingRequest(path: string, init?: RequestInit): Promise<Response>;
+        function pairingRequest<T>(path: string, init: RequestInit | undefined, options: unknown,
+            consume: (response: Response) => Promise<T>): Promise<T>;
+        async function pairingRequest<T>(path: string, init?: RequestInit, _options?: unknown,
+            consume?: (response: Response) => Promise<T>) {
+            const response = await request(new URL(path, serverUrl), init);
+            return consume ? consume(response) : response;
+        }
+        const issuedAt = Date.now();
+        await expect(approveTerminalPairing({ target: { descriptor, canonicalServerUrl: serverUrl,
+            endpointUrl: serverUrl, homeServerIdentityId: homeId, runtimeOrigin: serverUrl,
+            authenticatedCredentialDestination: null, carrier: 'https', close: async () => {},
+            createRequest: () => pairingRequest },
+            requesterPublicKey: terminalPublicKey, targetCredentials: credentials, supportsTokenOnly: true,
+            pairingContext: { secret: pairingSecret, createdAtMs: issuedAt, expiresAtMs: issuedAt + 60_000 },
+        })).resolves.toBe('approved');
+
+        const persistence = createUiConnectedAccountCredentialPersistence(account);
+        // A permission counts for the key it names: the same key keeps it, another key of the same computer replaces it.
+        const pairedComputer = MachineInstallationBindingPayloadV1Schema.parse({ v: 1, homeId, accountId, machineId, installationId,
+            installationMlDsa65Pk: candidate.installationMlDsa65Pk, installationXWingPk: candidate.installationXWingPk });
+        const paired = await persistence.readBrokerCredentialSnapshot(ref);
+        if (!paired) throw new Error('Pairing did not keep the account');
+        const keptAtPairing = await persistence.openBrokerCredential(paired);
+        await broker.computerPermissions.paired(pairedComputer);
+        expect((await persistence.readBrokerCredential(ref))?.machinePermissions).toEqual(keptAtPairing.machinePermissions);
+        await persistence.writeBrokerCredential({ ref, metadata: paired.metadata, expectedCredentialRevision: paired.credentialRevision,
+            expectedConfigurationRevision: paired.configurationRevision, kept: { ...keptAtPairing, machinePermissions:
+                keptAtPairing.machinePermissions?.map(permission => ({ ...permission, installationKeyFingerprint: 'A'.repeat(43) })) } });
+        await broker.computerPermissions.paired(pairedComputer);
+
+        const first = await persistence.readBrokerCredential(ref);
+        const pinned = first?.machinePermissions?.[0];
+        if (!pinned || !saved) throw new Error('Pairing did not persist its permission');
+        const { permission: original } = pinned;
+        expect(original.permissionId).not.toBe(keptAtPairing.machinePermissions?.[0]?.permission.permissionId);
+        const enrollment = permissions.get(original.permissionId);
+        expect(first?.machinePermissions).toEqual([{ installationId, permission: original,
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationMlDsa65PublicKey),
+            receiptPublicKey: enrollment?.permission.receiptPublicKey }]);
+        expect(enrollment?.permission).toMatchObject({
+            subject: { kind: 'machine', binding: { homeId, accountId, machineId, installationId } },
+            entries: [{ entryDigest: attempt.entryDigest }],
+        });
+
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { machineRevokeWithProviderCleanup } = await import('@/sync/ops/machineAccount');
+        const scope = getActiveServerAccountScope();
+        if (mode === 'plain') {
+            const { plainInstalledBrokerSignerKey } = await import('@/sync/ops/actions/plainInstalledBrokerSigner');
+            const { removeDeviceLocalStorageString } = await import('@/auth/storage/deviceLocalStorage');
+            await removeDeviceLocalStorageString(await plainInstalledBrokerSignerKey(homeId, accountId));
+            await expect(machineRevokeWithProviderCleanup(machineId, scope)).resolves.toMatchObject({
+                machineRevoked: true, providerCleanup: 'pending', permissionWithdrawalError: 'broker_signer_unavailable',
+            });
+            expect(removed).toBe(true);
+            expect(withdrawn).toEqual([]);
+            return;
+        }
+
+        brokerAvailable = false;
+        await expect(broker.computerPermissions.allowExisting(ref)).rejects.toThrow('broker_operation_unavailable');
+        expect(await persistence.readBrokerCredential(ref)).toEqual(first);
+        brokerAvailable = true;
+
+        // The Home claims the permission is absent while it still exists at the Broker.
+        hiddenPermissions.add(original.permissionId);
+        await broker.computerPermissions.allowExisting(ref);
+        expect(missingPermissions).toEqual([original.permissionId]);
+        const repaired = await persistence.readBrokerCredential(ref);
+        expect(permissions.has(original.permissionId)).toBe(true);
+        expect(repaired?.machinePermissions).toHaveLength(2);
+        expect(repaired?.machinePermissions?.[1]).toEqual(first?.machinePermissions?.[0]);
+        const repairedId = repaired?.machinePermissions?.[0]?.permission.permissionId;
+        if (!repairedId) throw new Error('Allow did not keep the new permission');
+        expect(repairedId).not.toBe(original.permissionId);
+        expect(permissions.get(repairedId)?.permission.entries).toEqual([{ entryDigest: attempt.entryDigest }]);
+        hiddenPermissions.delete(original.permissionId);
+        await broker.computerPermissions.allowExisting(ref);
+        expect(withdrawn.toSorted()).toEqual([repairedId, original.permissionId].sort());
+        expect((await persistence.readBrokerCredential(ref))?.machinePermissions).toEqual([
+            expect.objectContaining({ installationId, permission: expect.objectContaining({
+                permissionId: expect.not.stringMatching(repairedId),
+            }) }),
+        ]);
+        withdrawn.length = 0;
+        if (!saved) throw new Error('Allow did not update the recorded revision');
+
+        const reconnect = await broker.begin({ ref, modeId: 'oauth', authorizeOrigin: 'https://x.com',
+            settings: { clientId: 'test-client' }, secrets: { clientSecret: 'test-secret' },
+            expectedCredentialRevision: saved.credentialRevision, expectedConfigurationRevision: null });
+        try {
+            await expect(reconnect.complete(formatBrokerOAuthAppReturnV1(appCallbackUrl, reconnect.entryDigest, returnValue))).resolves.toEqual(ref);
+        } finally { reconnect.close(); }
+        const renewed = await persistence.readBrokerCredential(ref);
+        const replacement = renewed?.machinePermissions?.[0]?.permission;
+        if (!replacement) throw new Error('Reconnect did not grant the offline computer a replacement permission');
+        expect(replacement.permissionId).not.toBe(original.permissionId);
+        expect(permissions.get(replacement.permissionId)?.permission.entries).toEqual([{ entryDigest: reconnect.entryDigest }]);
+
+        const { useHomeCloudConsent } = await import('@/components/settings/connectedServices/account/useHomeCloudConsent');
+        const { renderHook } = await import('@/dev/testkit');
+        const { act } = await import('react-test-renderer');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        cloudAllowed = true;
+        const hook = await renderHook(() => useHomeCloudConsent(scope, ref, 'settings'));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().canWithdraw).toBe(true));
+            hiddenPermissions.add(replacement.permissionId);
+            await act(async () => { await hook.getCurrent().change('withdraw'); });
+            expect.soft(cloudAllowed).toBe(false);
+            expect.soft(hook.getCurrent().canWithdraw).toBe(false);
+            expect.soft(alert).toHaveBeenCalled();
+            expect(withdrawn).toEqual([]);
+            expect((await persistence.readBrokerCredential(ref))?.machinePermissions).toEqual(renewed?.machinePermissions);
+        } finally {
+            await hook.unmount();
+            hiddenPermissions.delete(replacement.permissionId);
+        }
+        await broker.computerPermissions.end(ref);
+        expect(withdrawn).toEqual([replacement.permissionId]);
+        expect(await persistence.readBrokerCredential(ref)).toHaveProperty('machinePermissions', []);
+
+        if (!saved) throw new Error('Reconnect did not commit its selection');
+        await expect(broker.settleReconnect({ ...ref, intent: 'reconnect', authenticationModeId: 'oauth',
+            credentialKind: 'oauth', expectedCredentialRevision: saved.credentialRevision,
+            expectedCredentialConfigurationRevision: null, expectedConfigurationRevision: 'test-attempt-configuration',
+            sourceCustody: { kind: 'host' }, stagedCredentials: { accessToken: 'reconnected-test-access', refreshToken: 'reconnected-test-refresh' },
+            displayName: 'Reconnected provider', scopes: [],
+        }, async () => ({ settings: {}, secrets: {} }))).resolves.toEqual({ status: 'connected', account: ref });
+        const imported = await persistence.readBrokerCredential(ref);
+        const current = imported?.machinePermissions?.[0]?.permission;
+        if (!imported || !current) throw new Error('Native reconnect did not keep its exact Broker entry and permission');
+        expect(current.permissionId).not.toBe(replacement.permissionId);
+        expect(permissions.get(current.permissionId)?.permission.entries).toEqual([{ entryDigest: imported.entryDigest }]);
+
+        brokerAvailable = false;
+        await expect(machineRevokeWithProviderCleanup(machineId, scope)).resolves.toMatchObject({
+            error: 'provider_cleanup_pending', machineRevoked: true, providerCleanup: 'pending',
+            permissionWithdrawalError: 'broker_operation_unavailable',
+        });
+        expect(removed).toBe(true);
+        expect(withdrawn).toEqual([replacement.permissionId]);
+        expect((await persistence.readBrokerCredential(ref))?.machinePermissions?.[0]?.permission).toEqual(current);
+
+        brokerAvailable = true;
+        hiddenPermissions.add(current.permissionId);
+        await expect(machineRevokeWithProviderCleanup(machineId, scope)).resolves.toMatchObject({
+            error: 'provider_cleanup_pending', machineRevoked: true, providerCleanup: 'pending',
+            permissionWithdrawalError: 'broker_permission_not_found',
+        });
+        expect(permissions.has(current.permissionId)).toBe(true);
+        expect(withdrawn).toEqual([replacement.permissionId]);
+        expect((await persistence.readBrokerCredential(ref))?.machinePermissions?.[0]?.permission).toEqual(current);
+
+        hiddenPermissions.delete(current.permissionId);
+        await expect(machineRevokeWithProviderCleanup(machineId, scope)).resolves.toEqual({
+            ok: true, machineAlreadyRevoked: true, providerCleanup: 'not_needed',
+        });
+        expect(withdrawn).toEqual([replacement.permissionId, current.permissionId]);
+        expect(await persistence.readBrokerCredential(ref)).toHaveProperty('machinePermissions', []);
     } finally { account.dispose(); answerKey?.fill(0); recipient.secretKey.fill(0); }
 });
+
 
 it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App registers the %s plugin', async plugin => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
@@ -346,7 +681,8 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
         ? Object.entries(social.connectedAccounts).map(([id, account]) => PluginConnectedAccountDescriptorContributionV2Schema.parse({ id, ...account.declaration }))
         : [definition] };
     const homeId = 'srv_hosted-auth-home';
-    const serverUrl = 'https://directory-home.test';
+    const serverUrl = 'https://api.happier.dev';
+    const typedSecret = 'fixture-client-secret';
     const accountId = 'directory-owner';
     const credentials = { token: createAccountTokenForTests(accountId) };
     const serverId = await homes.addHome({ name: 'Directory Home', serverUrl, accountId, credentials,
@@ -361,9 +697,11 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
     } });
     const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
     let enrollments = 0;
+    let homeReceivedTypedSecret = false;
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
             const url = new URL(String(input));
+            if ((await new Response(init?.body).text()).includes(typedSecret)) homeReceivedTypedSecret = true;
             if (url.pathname !== HOME_BROKER_ENTRIES_PATH_V1) {
                 return (await answerAttemptTransaction(url, init, transactions)) ?? homes.request(input, init);
             }
@@ -375,9 +713,11 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
                 context: createBrokerEntrySealContextV1(readBrokerEntryHeaderV1(submission.entry), keyId),
                 envelope: decodeBase64(submission.sealedSecret.ciphertext, 'base64url') });
             if (!opened) throw new Error('Could not open fixture enrollment');
-            const answerKey = decodeBase64(JSON.parse(new TextDecoder().decode(opened)).answerKey, 'base64url');
+            const material = JSON.parse(new TextDecoder().decode(opened));
+            const answerKey = decodeBase64(material.answerKey, 'base64url');
             opened.fill(0);
             try {
+                if (social) expect(material.configurationValues).toEqual({ clientSecret: typedSecret });
                 const authorizationUrl = new URL('/authorize', authorizationOrigin);
                 authorizationUrl.search = new URLSearchParams({ redirect_uri: callbackUrl,
                     state: BROKER_OAUTH_STATE_PLACEHOLDER_V1 }).toString();
@@ -428,7 +768,7 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
                 const control = await runtime.attempts.resolveConfigurationControlTarget({ attemptId });
                 if (!control) throw new Error('Expected Social application configuration');
                 const replacement = await runtime.configuration.replaceForControl({ ...control, expectedRevision: null,
-                    values: { clientId: 'public-client' }, secretValues: { clientSecret: 'fixture-secret' } });
+                    values: { clientId: 'public-client' }, secretValues: { clientSecret: typedSecret } });
                 if (replacement.status !== 'committed') throw new Error('Expected staged application configuration');
                 await runtime.attempts.continueConnect({ attemptId, expectedConfigurationRevision: replacement.snapshot.revision });
             }
@@ -438,6 +778,7 @@ it.each(['Social', 'non-Social'] as const)('starts Broker sign-in after the App 
                 authorizationUrl: expect.stringContaining(authorizationOrigin + '/authorize'),
                 brokerEntryDigest: expect.any(String) });
             expect(mode.begin).not.toHaveBeenCalled();
+            expect(homeReceivedTypedSecret).toBe(false);
         } finally { runtime.dispose(); }
     } finally {
         await scope.unwind();
@@ -535,11 +876,17 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
         fingerprint: 'published-member-pin', previous: null, storedSourceVersion: null };
     let saved: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | undefined;
     let enrollment: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse> | undefined;
-    let previousPermission: { permissionId: string; permissionDigest: string } | undefined;
     let stored: unknown;
     let puts = 0;
     let offered = false;
     let failedShare = false;
+    let permissionRequests = 0;
+    let preparationReads = 0;
+    const latestPermissions = new Map<string, Readonly<{
+        permission: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse>['permission'];
+        permissionId: string;
+        permissionDigest: string;
+    }>>();
     let awaiting: readonly (typeof expectedRecipient)[] = [];
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
@@ -554,13 +901,29 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
             }
             if (url.pathname.startsWith('/v1/kv')) return kv.handleFetch(input, init);
             if (url.pathname === HOME_BROKER_PERMISSIONS_PATH_V1 && init?.method === 'POST') {
-                enrollment = BrokerPermissionEnrollmentV1Schema.parse(await new Response(init.body).json());
-                if (previousPermission && !enrollment.permission.replaces) {
-                    const errorCode = 'broker_signer_unavailable';
-                    return Response.json({ ok: false, error: errorCode, errorCode, details: { previousPermission } }, { status: 403 });
-                }
-                return Response.json({ ok: true, permissionId: enrollment.permission.permissionId,
-                    permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) }, { status: 201 });
+                const request = await new Response(init.body).json();
+                const batch = Array.isArray(request.permissions) ? request.permissions : [request];
+                permissionRequests += 1;
+                const results = batch.map((submitted: unknown) => {
+                    enrollment = BrokerPermissionEnrollmentV1Schema.parse(submitted);
+                    const subject = enrollment.permission.subject;
+                    const latest = subject.kind === 'person' ? latestPermissions.get(subject.accountId) : undefined;
+                    if (latest && !enrollment.permission.replaces
+                        && latest.permission.subject.kind === 'person'
+                        && latest.permission.subject.signingPublicKey !== subject.signingPublicKey) {
+                        const errorCode = 'broker_signer_unavailable';
+                        return { status: 403, body: { ok: false, error: errorCode, errorCode,
+                            details: { previousPermission: { permissionId: latest.permissionId, permissionDigest: latest.permissionDigest } } } };
+                    }
+                    const permissionId = enrollment.permission.permissionId;
+                    const permissionDigest = computeBrokerPermissionDigestV1(enrollment.permission);
+                    if (subject.kind === 'person') latestPermissions.set(subject.accountId,
+                        { permission: enrollment.permission, permissionId, permissionDigest });
+                    return { status: 201, body: { ok: true, permissionId: enrollment.permission.permissionId,
+                        permissionDigest } };
+                });
+                return Array.isArray(request.permissions) ? Response.json({ ok: true, results })
+                    : Response.json(results[0]!.body, { status: results[0]!.status });
             }
             if (init?.method === 'POST' && url.pathname === (await import('@happier-dev/protocol/actions/homeDomainActionFamily')).homeDomainActionTransportV1('teams.credentials.list').path) {
                 expect(await new Response(init.body).json()).toMatchObject({ scope: 'custodian', projection: 'broker-permissions' });
@@ -574,6 +937,7 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
                 return Response.json({ error: 'broker_unavailable' }, { status: 503 });
             }
             if (url.pathname === materialPath && url.searchParams.get('view') === 'broker-permission-preparation') {
+                preparationReads += 1;
                 return Response.json({ resourceRevision: 17, sourceVersion, sourceMemberKey, recipients: awaiting, nextCursor: null });
             }
             if (url.pathname === materialPath && init?.method === 'PUT') {
@@ -650,25 +1014,47 @@ it('stores public enrollment and uses Broker recovery only for an explicit recip
             stored: { t: 'broker_permission', permission: enrollment?.permission, signature: enrollment?.signature },
         }]);
         if (!enrollment) throw new Error('Expected the first recipient enrollment');
-        previousPermission = { permissionId: enrollment.permission.permissionId,
+        const initialPermission = { t: 'broker_permission' as const, permission: enrollment.permission, signature: enrollment.signature };
+        awaiting = [
+            { ...expectedRecipient, storedSourceVersion: 'old-source-version', previous: initialPermission },
+            { ...expectedRecipient, accountId: 'unchanged-source-member', storedSourceVersion: sourceVersion,
+                previous: initialPermission },
+        ];
+        await broker.reconcilePermissions();
+        expect(puts).toBe(2);
+        expect(stored).toMatchObject([{ recipientAccountId: expectedRecipient.accountId, expectedStoredSourceVersion: 'old-source-version' }]);
+        const latestPermission = { permissionId: enrollment.permission.permissionId,
             permissionDigest: computeBrokerPermissionDigestV1(enrollment.permission) };
-        expectedRecipient.signingPublicKey = encodeBase64(
+        const changedMemberSigningKey = encodeBase64(
             await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(58))), 'base64url',
         );
+        awaiting = [{ ...expectedRecipient, signingPublicKey: changedMemberSigningKey,
+            storedSourceVersion: 'changed-source-version', previous: initialPermission }];
         await broker.reconcilePermissions();
         expect(enrollment?.permission.replaces).toBeUndefined();
-        expect(puts).toBe(1);
-        awaiting = [expectedRecipient, { ...expectedRecipient, accountId: 'another-new-recipient' }];
-        await broker.share({ source, teamId, resourceId, shareAgainForAccountId: expectedRecipient.accountId });
-        expect(enrollment?.permission.replaces).toEqual(previousPermission);
         expect(puts).toBe(2);
+        awaiting = [{ ...expectedRecipient, signingPublicKey: changedMemberSigningKey },
+            { ...expectedRecipient, accountId: 'another-new-recipient' }];
+        await broker.share({ source, teamId, resourceId, shareAgainForAccountId: expectedRecipient.accountId });
+        expect(enrollment?.permission.replaces).toEqual(latestPermission);
+        expect(puts).toBe(3);
         expect(await executeTeamCredentialShareAction({
             kind: 'delete', input: { resourceId, expectedRevision: 17 }, openRecord: async () => host,
             readResource: async () => { throw new Error('Unexpected read'); }, callHome: async () => ({ ok: true }),
         })).toEqual({ ok: true });
-        previousPermission = undefined;
         await broker.reconcilePermissions();
-        expect(puts).toBe(2);
+        expect(puts).toBe(3);
+
+        expect(await record(false)).toEqual({ id: resourceId });
+        for (const members of [2, 20]) {
+            awaiting = Array.from({ length: members }, (_, index) => ({ ...expectedRecipient, accountId: `new-member-${index}` }));
+            const before = { preparationReads, permissionRequests, puts };
+            await broker.share({ source, teamId, resourceId, selectedAccountIds: awaiting.map(member => member.accountId) });
+            expect.soft({ preparationReads: preparationReads - before.preparationReads,
+                permissionRequests: permissionRequests - before.permissionRequests, puts: puts - before.puts })
+                .toEqual({ preparationReads: 1, permissionRequests: 1, puts: 1 });
+            expect(stored).toHaveLength(members);
+        }
     } finally { account.dispose(); recipient.secretKey.fill(0); }
 });
 
@@ -688,6 +1074,8 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
     const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
     const { sealBrokerAnswerV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+    const { ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, SignedPlainBrokerSigningNominationV1Schema, verifyPlainBrokerSigningNominationV1 } =
+        await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
     const { HOME_BROKER_JOBS_PATH_V1 } = await import('@happier-dev/protocol/broker/brokerJobV1');
     const { BROKER_PERSON_JOB_ANSWER_KIND_V1, BrokerPersonJobInputV1Schema, BrokerPersonJobV1Schema, createBrokerPersonInputContextV1 } =
         await import('@happier-dev/protocol/broker/brokerPermissionV1');
@@ -741,11 +1129,14 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
     });
     memberSigningSeed.fill(0);
     if (!permission) throw new Error('Expected the member permission');
-    const stored = { t: 'broker_permission', permission: permission.enrollment.permission, signature: permission.enrollment.signature };
+    let memberPermission = permission;
     const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(ownerSecret)), 'base64url');
     let active = true;
     let privateReads = 0;
     let presses = 0;
+    let candidate = encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(77)), 'base64url');
+    const directoryRequests: string[] = [];
+    let candidateChanged = mode === 'plain';
     const operationId = 'c3bc4e9d-8282-4830-aabf-fdc92e4cfcdd';
     const sessionId = '91d318d8-cfd6-4016-a036-b9e13d5bba0d';
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeId, accountId: memberId, credentials,
@@ -753,13 +1144,29 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
             const url = new URL(String(target));
             if (url.pathname === materialPath && url.searchParams.get('view') === 'broker-permission') {
                 expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
-                return active ? Response.json({ account: ref, ownerSigningPublicKey, stored })
+                const { permission: shared, signature } = memberPermission.enrollment;
+                return active ? Response.json({ account: ref, ownerSigningPublicKey, stored: { t: 'broker_permission', permission: shared, signature } })
                     : Response.json({ error: 'resource_not_found' }, { status: 404 });
+            }
+            if (url.pathname === ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${credentials.token}`);
+                directoryRequests.push(init?.method ?? 'GET');
+                if (init?.method !== 'PUT') return Response.json({ signingPublicKey: candidate });
+                const nomination = SignedPlainBrokerSigningNominationV1Schema.parse(await new Response(init.body).json());
+                expect(nomination.statement).toMatchObject({ homeId, accountId: memberId, expectedPriorSigningPublicKey: candidate });
+                expect(await verifyPlainBrokerSigningNominationV1(nomination)).toBe(true);
+                if (candidateChanged) {
+                    candidateChanged = false;
+                    candidate = encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(78)), 'base64url');
+                    return Response.json({ error: 'plain_broker_signer_changed' }, { status: 409 });
+                }
+                candidate = nomination.statement.signingPublicKey;
+                return new Response(null, { status: 204 });
             }
             if (url.pathname === HOME_BROKER_JOBS_PATH_V1) {
                 presses += 1;
                 const job = BrokerPersonJobV1Schema.parse(await new Response(init?.body).json());
-                expect(job).toMatchObject({ teamId, resourceId, permission: permission.ref,
+                expect(job).toMatchObject({ teamId, resourceId, permission: memberPermission.ref,
                     press: { request: { operationId, requester: { accountId: memberId, sessionId }, entries: [{ entryDigest: entry.entryDigest }] } } });
                 const box = await openXWingBoxV1WithPortableKem({
                     envelope: decodeBase64(job.sealedInput.ciphertext, 'base64url'), recipient: wrapping,
@@ -768,7 +1175,7 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
                 if (!box) throw new Error('Expected the exact member input');
                 const opened = BrokerPersonJobInputV1Schema.parse(JSON.parse(new TextDecoder().decode(box)));
                 expect(opened.input).toEqual({ text: 'member input' });
-                return Response.json({ ok: true, result: { sealedAnswer: sealBrokerAnswerV1(
+                return Response.json({ ok: true, futureReceiptField: true, result: { sealedAnswer: sealBrokerAnswerV1(
                     decodeBase64(opened.answerKey, 'base64url'), operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1,
                     { posted: ref.accountId }, getRandomBytes,
                 ) } });
@@ -808,14 +1215,57 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
         await expect(service.runBrokerOperation(request)).resolves.toEqual({ kind: 'broker', result: { posted: ref.accountId } });
         if (plainKey) {
             await removeDeviceLocalStorageString(plainKey);
-            await expect(service.runBrokerOperation(request)).rejects.toMatchObject({ code: 'broker_signer_unavailable' });
+            const refusal = { code: 'plain_broker_signer_on_another_device', details: { recoveryAction: 'use_this_device' } };
+            await expect(service.runBrokerOperation(request)).rejects.toMatchObject(refusal);
+            expect(directoryRequests).toEqual([]);
+            const { useThisDeviceForPlainBrokerSigning } = await import('./connectedAccountBroker');
+            await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope))
+                .rejects.toMatchObject({ errorCode: 'plain_broker_signer_changed' });
+            expect(directoryRequests).toEqual(['GET', 'PUT']);
+            await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope)).resolves.toBeUndefined();
+            expect(directoryRequests).toEqual(['GET', 'PUT', 'GET', 'PUT']);
+            await expect(service.runBrokerOperation(request)).rejects.toMatchObject(refusal);
+            await expect(useThisDeviceForPlainBrokerSigning(accountLifetime.scope)).resolves.toBeUndefined();
+            expect(directoryRequests).toEqual(['GET', 'PUT', 'GET', 'PUT', 'GET']);
+
+            // On the person's screen: the refusal offers this device, the owner shares again, and the same button goes through.
+            candidate = encodeBase64(await deriveAccountMlDsa65PublicKey(new Uint8Array(32).fill(79)), 'base64url');
+            const { renderScreen } = await import('@/dev/testkit');
+            const { createActionInputForm } = await import('@/components/plugins/actions/actionInputForm');
+            const { ActionInputFormModal } = await import('@/components/plugins/actions/ActionInputFormModal');
+            const { projectPluginActionFailure } = await import('@/components/plugins/surfaces/actionFailure');
+            const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+            const form = createActionInputForm({
+                presentation: { title: 'Publish', description: null, inputHints: { fields: [] } },
+                submit: () => service.runBrokerOperation(request).then(() => ({ ok: true }), projectPluginActionFailure),
+            });
+            const onClose = vi.fn();
+            const setChrome = vi.fn();
+            const screen = await renderScreen(createElement(ActionInputFormModal, { form, onClose, setChrome }));
+            const publish = async () => {
+                const buttons = Children.toArray(setChrome.mock.lastCall?.[0].footer.props.children) as ReactElement<{ testID?: string; onPress: () => void }>[];
+                const submit = buttons.find(button => button.props.testID === 'plugin-contributed-action-form-submit');
+                await act(async () => { submit?.props.onPress(); });
+            };
+            await publish();
+            await vi.waitFor(() => expect(screen.findByTestId('plugin-contributed-action-form-recovery')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('errors.sharedAccountOtherDevice'));
+            await screen.pressByTestIdAsync('plugin-contributed-action-form-recovery');
+            await vi.waitFor(() => expect(readPresentationNotice()?.message).toBe(t('teams.credentials.share.askAgain')));
+            expect(onClose).not.toHaveBeenCalled();
+            const sharedAgain = await prepareInstalledBrokerPermission(owner, { brokerId, wrappingKey, entries: [entry],
+                subject: { kind: 'person', teamId, resourceId, accountId: memberId, signingPublicKey: candidate } });
+            if (!sharedAgain) throw new Error('Expected the account to be shared again');
+            memberPermission = sharedAgain;
+            await publish();
+            await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         }
         active = false;
         await expect(service.getBinding(SOCIAL_PURPOSE)).resolves.toBeNull();
         await expect(service.resolveSelection(SOCIAL_PURPOSE)).rejects.toMatchObject({ code: 'plugin_connected_account_binding_unavailable' });
         await expect(service.runBrokerOperation(request)).rejects.toMatchObject({ code: 'plugin_connected_account_binding_unavailable' });
         expect(privateReads).toBe(0);
-        expect(presses).toBe(1);
+        expect(presses).toBe(mode === 'plain' ? 2 : 1);
     } finally {
         if (plainKey) await removeDeviceLocalStorageString(plainKey);
         wrapping.secretKey.fill(0);

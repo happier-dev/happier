@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { clampPreviewLines, normalizeResultPreview } from './resultPreview';
+import { WORKFLOW_FINAL_REPORT_RESULT_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+
+import { clampPreviewLines, normalizeResultPreview, normalizeWorkflowRunResultPreview } from './resultPreview';
+
+describe('normalizeWorkflowRunResultPreview', () => {
+    it('reads a result that carries a report as that report, and other data as data', () => {
+        expect(normalizeWorkflowRunResultPreview({ [WORKFLOW_FINAL_REPORT_RESULT_V1]: '\n\nThe list is ready.', continuationRevision: 'b'.repeat(40) }))
+            .toEqual({ kind: 'text', display: 'The list is ready.' });
+        expect(normalizeWorkflowRunResultPreview({ [WORKFLOW_FINAL_REPORT_RESULT_V1]: { summary: 'Not settled' } })?.kind).toBe('json');
+    });
+});
 
 describe('normalizeResultPreview', () => {
     it('pretty-prints a JSON object payload with 2-space indent', () => {

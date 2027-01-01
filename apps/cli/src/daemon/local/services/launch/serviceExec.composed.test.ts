@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter, once } from 'node:events';
@@ -6,9 +8,8 @@ import { createServer } from 'node:http';
 import childProcessBoundary from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent,
     type MachineRpcAdmissionBoundary } from '@/api/machine/machineRpcAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -715,7 +716,7 @@ describe('admitted finite Compose command', () => {
                 custodyBinding: { serverId: 'finite-home', installationId: source.installationId },
                 resolveAccountId: async () => 'finite-owner', generateOperationId: () => `shell-operation-${++operationSequence}` });
             let current = true;
-            const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+            const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(31));
             const home = 'https://finite-home.invalid';
             const originalPost = axios.post;
             let admissionVerifications = 0;

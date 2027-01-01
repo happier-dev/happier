@@ -1026,6 +1026,61 @@ describe('Legend transcript renderer adapter', () => {
         expect(capturedLegendListProps.alignItemsAtEnd).toBe(true);
     });
 
+    it('keeps web standard-orientation Legend callbacks referentially stable when appending a row', async () => {
+        const { legendListRenderer } = await import('./legendListRenderer');
+        const Renderer = legendListRenderer.Component;
+        const frame = resolveMainTranscriptListShellFrame({
+            legendInitialScrollAtEnd: true,
+            nativeID: 'legend-main-stable-callbacks',
+            platformOS: 'web',
+        });
+        const keyExtractor = (item: { id: string }) => item.id;
+        const getItemType = (item: { id: string }) => item.id;
+        const getEstimatedItemSize = () => 64;
+        const getItemSizeVersion = (item: { id: string }) => item.id;
+        const renderItem = ({ item }: { item: { id: string } }) => React.createElement('Row', { id: item.id });
+
+        const screen = await renderScreen(
+            <Renderer
+                webDomObservation={mountedWebDomObservation}
+                data={[{ id: 'row-1' }, { id: 'row-2' }]}
+                dataKey="session-stable"
+                keyExtractor={keyExtractor}
+                getItemType={getItemType}
+                getEstimatedItemSize={getEstimatedItemSize}
+                getItemSizeVersion={getItemSizeVersion}
+                renderItem={renderItem}
+                frame={frame}
+            />,
+        );
+
+        const before = {
+            keyExtractor: capturedLegendListProps.keyExtractor,
+            getItemType: capturedLegendListProps.getItemType,
+            getEstimatedItemSize: capturedLegendListProps.getEstimatedItemSize,
+            getItemSizeVersion: capturedLegendListProps.getItemSizeVersion,
+        };
+
+        await screen.update(
+            <Renderer
+                webDomObservation={mountedWebDomObservation}
+                data={[{ id: 'row-1' }, { id: 'row-2' }, { id: 'row-3' }]}
+                dataKey="session-stable"
+                keyExtractor={keyExtractor}
+                getItemType={getItemType}
+                getEstimatedItemSize={getEstimatedItemSize}
+                getItemSizeVersion={getItemSizeVersion}
+                renderItem={renderItem}
+                frame={frame}
+            />,
+        );
+
+        expect(capturedLegendListProps.keyExtractor).toBe(before.keyExtractor);
+        expect(capturedLegendListProps.getItemType).toBe(before.getItemType);
+        expect(capturedLegendListProps.getEstimatedItemSize).toBe(before.getEstimatedItemSize);
+        expect(capturedLegendListProps.getItemSizeVersion).toBe(before.getItemSizeVersion);
+    });
+
     it('counts end room that is there when the list opens as layout, and keeps room that comes later as scroll space', async () => {
         const { legendListRenderer } = await import('./legendListRenderer');
         const Renderer = legendListRenderer.Component;
@@ -1100,6 +1155,11 @@ describe('Legend transcript renderer adapter', () => {
 
         await renderWith(resolveMainTranscriptListShellFrame({ nativeID: 'legend-main-native-id', platformOS: 'web' }));
         expect(capturedLegendListProps.alignItemsAtEnd).toBe(true);
+
+        // A conversation that begins with its Bot asks for the same, and still follows its end.
+        await renderWith(resolveMainTranscriptListShellFrame({ nativeID: 'legend-main-native-id', platformOS: 'web', shortContentAt: 'start' }));
+        expect(capturedLegendListProps.alignItemsAtEnd).toBe(false);
+        expect(capturedLegendListProps.maintainScrollAtEnd).not.toBe(false);
     });
 
     it('keeps edge slots unprojected on oldest-first frames (web standard space)', async () => {
@@ -1367,9 +1427,16 @@ describe('Legend transcript renderer adapter', () => {
         // after child layout effects. Size synthesis and held-intent settlement happen before the
         // shell is told the commit completed.
         expect(observationOrder).toEqual(['content-size', 'shell-commit']);
+        expect(onCommitLayoutEffect).toHaveBeenLastCalledWith(4200, null);
+        await act(async () => {
+            const identityHost = screen.tree.root.findByProps({ nativeID: 'legend-main-native-id' });
+            identityHost.props.onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 800, height: 600 }));
+        });
         const initialCommitCount = onCommitLayoutEffect.mock.calls.length;
         await screen.update(render('row-2', 2));
         expect(onCommitLayoutEffect.mock.calls.length).toBeGreaterThan(initialCommitCount);
+        expect(onCommitLayoutEffect).toHaveBeenLastCalledWith(4200, 600);
+        expect(onContentSizeChange).toHaveBeenCalledTimes(1);
         const viewport = screen.findAllByType(View).find((node) => node.props.nativeID === 'legend-main-native-id');
         expect(viewport?.findAllByType('LegendList' as never)).toHaveLength(1);
     });

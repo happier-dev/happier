@@ -1,3 +1,4 @@
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
@@ -17,10 +18,21 @@ vi.mock('react-native', async () => {
 });
 
 const { useWorkspacePresentation, useWorkspaceShellEnabled } = await import('./useWorkspaceShellEnabled');
+const { storage } = await import('@/sync/domains/state/storage');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+
+function openHome() {
+    const snapshot = getActiveServerSnapshot();
+    storage.getState().activateProfileScope({ serverId: snapshot.serverId, accountId: 'link-account' });
+    publishAppliedActiveServerSnapshot(snapshot);
+    storage.setState({ isDataReady: true });
+}
 
 afterEach(() => {
     standardCleanup();
     vi.unstubAllGlobals();
+    storage.setState({ isDataReady: false, homeAdmission: null });
     boundary.authenticated = true; boundary.pathname = '/settings/server/add'; boundary.width = 1440;
 });
 
@@ -58,4 +70,39 @@ describe('workspace route presentation owner', () => {
             const hook = await renderHook(useWorkspacePresentation);
             expect(hook.getCurrent()).toBe('entry');
         });
+
+    it.each(['/join/invitation', '/share/public-link', '/terminal/connect'])(
+        'opens the workspace under %s once its Home is ready', async pathname => {
+            boundary.pathname = pathname;
+            openHome();
+            const hook = await renderHook(useWorkspacePresentation);
+            expect(hook.getCurrent()).toBe('shell');
+
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(false); });
+            expect(hook.getCurrent()).toBe('entry');
+            await act(async () => { publishAppliedActiveServerRuntimeAvailability(true); });
+            expect(hook.getCurrent()).toBe('shell');
+
+            boundary.width = 390;
+            await hook.rerender();
+            expect(hook.getCurrent()).toBe('phone');
+
+            boundary.authenticated = false;
+            await hook.rerender();
+            expect(hook.getCurrent()).toBeNull();
+        });
+
+    it('keeps a link question on its own page when its Home did not open, and other public pages always', async () => {
+        openHome();
+        boundary.pathname = '/restore/manual';
+        const hook = await renderHook(useWorkspacePresentation);
+        expect(hook.getCurrent()).toBe('entry');
+
+        const { serverId, serverUrl, generation } = getActiveServerSnapshot();
+        storage.getState().setHomeAdmission({ target: { serverId, serverUrl, generation },
+            verdict: { kind: 'failed', code: 'restore_failed', retryable: true } });
+        boundary.pathname = '/share/public-link';
+        await hook.rerender();
+        expect(hook.getCurrent()).toBe('entry');
+    });
 });

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildSpawnedFirstTurnLocalId,
   buildSessionSpawnInitialInputLocalIdV1,
+  matchesSessionSpawnInitialInputLocalIdV1,
 } from './spawnedFirstTurn.js';
 import { deriveSessionCreationTagV1 } from '../creation/sessionCreationIdentityV1.js';
 
@@ -24,6 +25,8 @@ describe('buildSessionSpawnInitialInputLocalIdV1', () => {
     const first = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag });
     expect(first).toMatch(/^plugin-input-v1:[A-Za-z0-9_-]{43}$/u);
     expect(buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag })).toBe(first);
+    expect(matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag, localId: first })).toBe(true);
+    expect(matchesSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: 'legacy-session-tag', localId: first })).toBe(false);
     expect(buildSessionSpawnInitialInputLocalIdV1({
       sessionCreationTag: deriveSessionCreationTagV1({
         callerCreationNamespace: 'user',

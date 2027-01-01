@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -13,10 +13,17 @@ import type {
 
 import type { ScmBackendContext } from '../types.js';
 import {
+    createEmptyScmHostingProviderRegistry,
+    createRealGitScmBackendRuntimeServices,
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
     type GitScmCommandRunner,
 } from '../testkit/scmRuntime.test-support.js';
+import { getGitSnapshot } from '../repository.js';
+import { gitRemotePull, gitRemotePush } from './remoteOperations.js';
+import { gitRemotePublish } from './publishOperations.js';
+import { createGitPullRequestReadOperations } from './pullRequestReadOperations.js';
+import { createGitPullRequestOpenOrReuseOperation } from './pullRequestOpenOrReuseOperation.js';
 import { createGitPullRequestCheckoutOperations } from './pullRequestCheckoutOperations.js';
 import { createGithubRestAdapter } from '../../../scm-github/src/pullRequests/restAdapter.js';
 import { githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../../scm-github/src/adapter.js';
@@ -139,10 +146,7 @@ describe('git pull request checkout operations', () => {
         expect(git(['remote', 'get-url', 'origin'])).toBe('https://github.com/happier-dev/happier.git');
         expect(git(['branch', '--list'])).toBe('');
     });
-    it.each([
-        { isCrossRepository: false, upstream: 'origin/feature/scm-pr-7' },
-        { isCrossRepository: true, upstream: null },
-    ])('tracks the pull request branch only when it lives in this repository ($isCrossRepository)', async ({ isCrossRepository, upstream }) => {
+    it('tracks a same-repository branch', async () => {
         const remote = mkdtempSync(join(tmpdir(), 'happier-pr-checkout-remote-'));
         const workspace = mkdtempSync(join(tmpdir(), 'happier-pr-checkout-clone-'));
         const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -155,7 +159,7 @@ describe('git pull request checkout operations', () => {
         commit('feature');
         git(remote, ['update-ref', 'refs/pull/7/head', 'HEAD']);
         const operations = createGitPullRequestCheckoutOperations({
-            registry: createRegistry({ pullRequest: { ...pullRequest, isCrossRepository } }),
+            registry: createRegistry({ pullRequest: { ...pullRequest, isCrossRepository: false } }),
             readSnapshot: async () => createSnapshot(),
         });
 
@@ -165,7 +169,7 @@ describe('git pull request checkout operations', () => {
         }));
 
         expect(response).toMatchObject({ success: true, branch: 'feature/scm-pr-7' });
-        expect(git(workspace, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/feature/scm-pr-7']) || null).toBe(upstream);
+        expect(git(workspace, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/feature/scm-pr-7'])).toBe('origin/feature/scm-pr-7');
         expect(git(workspace, ['rev-parse', 'HEAD'])).toBe(git(remote, ['rev-parse', 'HEAD']));
     });
     it.each([
@@ -205,6 +209,179 @@ describe('git pull request checkout operations', () => {
         // origin is the other repository, so its branches never become this branch's upstream.
         expect(git(workspace, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/feature/scm-pr-7']))
             .toBe(forkRemote ? 'fork/feature/scm-pr-7' : '');
+    });
+    it.each(['checkout', 'worktree', 'free', 'same-tip', 'reopen-alias', 'routing', 'stale-tip', 'tracking-failure', 'gitlab-compose', 'deleted-fork'] as const)(
+        'checks out and keeps fork work on the fork (%s)', async (mode) => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-pr-fork-main-'));
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        try {
+            git(root, ['init', '-b', 'main', 'base']);
+            const upstream = join(root, 'base');
+            const fork = join(root, 'fork');
+            const checkout = join(root, 'checkout');
+            const commit = (cwd: string, message: string) => git(cwd, [
+                '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', message,
+            ]);
+            commit(upstream, 'base');
+            git(root, ['clone', '--bare', upstream, fork]);
+            git(root, ['clone', upstream, checkout]);
+            const personalMain = git(checkout, ['rev-parse', 'main']);
+            commit(upstream, 'fork work');
+            const prTip = git(upstream, ['rev-parse', 'HEAD']);
+            git(upstream, ['push', fork, 'HEAD:refs/heads/main']);
+            git(upstream, ['update-ref', 'refs/pull/7/head', prTip]);
+            const targetUrl = 'https://github.com/happier-dev/happier.git';
+            git(checkout, ['remote', 'set-url', 'origin', targetUrl]);
+            git(checkout, ['config', `url.${upstream}.insteadOf`, targetUrl]);
+            git(checkout, ['config', `url.${fork}.insteadOf`, 'https://github.com/octocat/happier.git']);
+            if (mode === 'free' || mode === 'deleted-fork') {
+                git(checkout, ['switch', '-c', 'personal']);
+                git(checkout, ['branch', '-D', 'main']);
+            }
+            if (mode === 'same-tip') {
+                git(checkout, ['fetch', 'origin']);
+                git(checkout, ['merge', '--ff-only', 'origin/main']);
+            }
+            if (mode === 'stale-tip') {
+                commit(upstream, 'newer fork work');
+                git(upstream, ['push', fork, 'HEAD:refs/heads/main']);
+            }
+            const actualContext = { ...context, cwd: checkout, detection: { ...context.detection, rootPath: checkout } };
+            const repoProvider = { ...provider, nameWithOwner: 'happier-dev/happier' };
+            const snapshot = createSnapshot({ provider: repoProvider });
+            const operations = createGitPullRequestCheckoutOperations({
+                registry: createRegistry({ branch: 'main', pullRequest: { ...pullRequest, provider: repoProvider,
+                    headBranch: 'main', headSha: prTip, isCrossRepository: true, headRepositoryNameWithOwner: 'octocat/happier' } }),
+                readSnapshot: async () => ({ ...snapshot, repo: { ...snapshot.repo, remotes: [{ name: 'origin', fetchUrl: upstream }] } }),
+            });
+            const deletedForkAdapter = mode === 'deleted-fork' ? createGithubRestAdapter({
+                resolveToken: async () => ({ kind: 'available', token: 'fixture-token' }),
+                fetcher: async () => new Response(JSON.stringify({
+                    number: 7, title: 'Deleted fork', html_url: pullRequest.url, state: 'open',
+                    base: { ref: 'main', sha: personalMain },
+                    head: { ref: 'main', sha: prTip, repo: null },
+                })),
+            }) : null;
+            const checkoutOperations = deletedForkAdapter ? createGitPullRequestCheckoutOperations({
+                registry: { getPullRequestCheckout: () => deletedForkAdapter },
+                readSnapshot: async () => snapshot,
+            }) : operations;
+            const checkoutPr = () => checkoutOperations.checkout({ context: actualContext, request: { prReference: { number: 7 } } });
+            const open = () => runWithRealGitScmRuntime(() => mode === 'worktree'
+                ? operations.prepareWorktree({ context: actualContext,
+                    request: { sourcePath: checkout, prReference: { number: 7 }, mode: 'worktree' } })
+                : checkoutPr());
+            if (mode === 'tracking-failure') {
+                const gitRuntime = createRealGitScmBackendRuntimeServices();
+                const failed = await runWithGitScmCommandRunner(async (command) =>
+                    command.args.some((arg) => arg.startsWith('--set-upstream-to='))
+                        ? { success: false, stdout: '', stderr: 'cannot lock config file', exitCode: 1 }
+                        : gitRuntime.runCommand(command), checkoutPr);
+                expect(failed.success).toBe(false);
+            }
+            const response = await open();
+            if (mode === 'deleted-fork') {
+                expect(response, JSON.stringify(response)).toMatchObject({ success: true, branch: 'pr-7/main' });
+                expect(git(checkout, ['rev-parse', 'HEAD'])).toBe(prTip);
+                expect(git(checkout, ['branch', '--list', 'main'])).toBe('');
+                expect(git(checkout, ['for-each-ref', '--format=%(upstream)', 'refs/heads/pr-7/main'])).toBe('');
+                expect(await open()).toMatchObject({ success: true, branch: 'pr-7/main' });
+                commit(checkout, 'unpublished work');
+                const before = git(checkout, ['ls-remote', '--heads', 'origin']);
+                await runWithRealGitScmRuntime(async () => {
+                    expect(await gitRemotePush({ context: actualContext, request: { remote: 'origin', branch: 'main' } }))
+                        .toMatchObject({ success: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+                    expect(await gitRemotePublish({ context: actualContext, request: {} }))
+                        .toMatchObject({ success: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' });
+                });
+                expect(git(checkout, ['ls-remote', '--heads', 'origin'])).toBe(before);
+                return;
+            }
+            expect(response, JSON.stringify(response)).toMatchObject({ success: true, branch: mode === 'free' ? 'main' : 'octocat/main' });
+            const target = ('targetPath' in response && response.targetPath) || checkout;
+            expect(git(target, ['rev-parse', 'HEAD'])).toBe(prTip);
+            if (mode !== 'free') expect(git(checkout, ['rev-parse', 'main'])).toBe(mode === 'same-tip' ? prTip : personalMain);
+            expect(git(target, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).toBe('refs/remotes/octocat/main');
+            if (mode === 'stale-tip') {
+                expect(git(checkout, ['rev-parse', 'refs/remotes/octocat/main'])).toBe(git(fork, ['rev-parse', 'main']));
+                return;
+            }
+            if (mode === 'same-tip' || mode === 'tracking-failure') return;
+            if (mode === 'reopen-alias') git(checkout, ['branch', '-D', 'main']);
+            if (mode === 'gitlab-compose') {
+                const buildCompareUrl = vi.fn(() => ({ kind: 'resolved' as const, url: 'https://gitlab.example/target/project/-/merge_requests/new' }));
+                const gitlab = { ...repoProvider, kind: 'gitlab' as const, id: 'scm.gitlab' };
+                const reads = createGitPullRequestReadOperations({
+                    registry: { ...createEmptyScmHostingProviderRegistry(), buildCompareUrl },
+                    readSnapshot: async () => ({ ...createSnapshot({ provider: gitlab }),
+                        branch: { ...snapshot.branch, head: 'octocat/main', upstream: 'octocat/main' } }),
+                });
+                await expect(runWithRealGitScmRuntime(() => reads.openCompose({ context: actualContext,
+                    request: { base: 'dev', head: 'octocat/main' } }))).resolves.toMatchObject({
+                    success: false, errorCode: 'FEATURE_UNSUPPORTED',
+                });
+                expect(buildCompareUrl).not.toHaveBeenCalled();
+                git(checkout, ['switch', 'main']);
+                const createPullRequest = vi.fn();
+                const writes = createGitPullRequestOpenOrReuseOperation({
+                    registry: { ...createEmptyScmHostingProviderRegistry(),
+                        getPullRequests: () => ({ getPullRequest: vi.fn(), listPullRequests: vi.fn(), createPullRequest }),
+                        buildCompareUrl },
+                    readSnapshot: async () => ({ ...createSnapshot({ provider: gitlab }),
+                        branch: { ...snapshot.branch, head: 'main', upstream: 'origin/main' } }),
+                });
+                await expect(runWithRealGitScmRuntime(() => writes.openOrReuse({ context: actualContext,
+                    request: { base: 'dev', head: 'octocat/main' } }))).resolves.toMatchObject({
+                    success: false, errorCode: 'FEATURE_UNSUPPORTED',
+                });
+                expect(createPullRequest).not.toHaveBeenCalled();
+                return;
+            }
+            commit(target, 'local follow-up');
+            expect(await open()).toMatchObject(response);
+            const followUp = git(target, ['rev-parse', 'HEAD']);
+            expect(followUp).not.toBe(prTip);
+
+            const targetContext = { ...actualContext, cwd: target, detection: { ...actualContext.detection, rootPath: target } };
+            if (mode === 'routing' || mode === 'free') {
+                const targetBefore = git(upstream, ['rev-parse', 'main']);
+                git(checkout, ['config', 'remote.origin.push', 'HEAD:refs/heads/main']);
+                const refused = { success: false, errorCode: 'REMOTE_UPSTREAM_REQUIRED' };
+                await runWithRealGitScmRuntime(async () => {
+                    await expect(gitRemotePush({ context: targetContext, request: { remote: 'origin' } })).resolves.toMatchObject(refused);
+                    await expect(gitRemotePush({ context: targetContext, request: {
+                        remote: 'origin', branch: 'main', pushMode: 'force_with_lease', expectedRemoteOid: targetBefore,
+                    } })).resolves.toMatchObject(refused);
+                    await expect(gitRemotePull({ context: targetContext, request: { remote: 'origin', branch: 'main' } })).resolves.toMatchObject(refused);
+                    git(checkout, ['remote', 'set-url', '--push', 'octocat', targetUrl]);
+                    await expect(gitRemotePush({ context: targetContext, request: { remote: 'octocat' } })).resolves.toMatchObject(refused);
+                    git(checkout, ['config', '--unset', 'remote.octocat.pushurl']);
+                    await expect(gitRemotePublish({ context: targetContext, request: { remote: 'octocat' } })).resolves.toMatchObject({ success: true });
+                    expect(git(fork, ['rev-parse', 'main'])).toBe(followUp);
+                    const contributor = join(root, 'contributor');
+                    git(root, ['clone', fork, contributor]);
+                    commit(contributor, 'upstream follow-up');
+                    git(contributor, ['push', 'origin', 'main']);
+                    await expect(gitRemotePull({ context: targetContext, request: {} })).resolves.toMatchObject({ success: true });
+                    expect(git(target, ['rev-parse', 'HEAD'])).toBe(git(contributor, ['rev-parse', 'HEAD']));
+                    git(checkout, ['remote', 'remove', 'octocat']);
+                    await expect(gitRemotePublish({ context: targetContext, request: { remote: 'origin' } })).resolves.toMatchObject(refused);
+                    await expect(gitRemotePush({ context: targetContext, request: {} })).resolves.toMatchObject(refused);
+                    await expect(gitRemotePull({ context: targetContext, request: {} })).resolves.toMatchObject(refused);
+                });
+                expect(git(upstream, ['rev-parse', 'main'])).toBe(targetBefore);
+                return;
+            }
+            const status = await runWithRealGitScmRuntime(() => getGitSnapshot({ context: targetContext }));
+            expect(status.snapshot?.pullRequestStatus?.headBranch, JSON.stringify(status.snapshot?.branch)).toBe('main');
+            await expect(runWithRealGitScmRuntime(() => gitRemotePush({ context: targetContext,
+                request: { remote: 'octocat', branch: 'main' } }))).resolves.toMatchObject({ success: true });
+            expect(git(fork, ['rev-parse', 'main'])).toBe(followUp);
+            expect(git(fork, ['branch', '--list', 'octocat/main'])).toBe('');
+            if (mode !== 'reopen-alias') expect(git(checkout, ['rev-parse', 'main'])).toBe(personalMain);
+        } finally {
+            rmSync(root, { force: true, recursive: true });
+        }
     });
     it('fetches adapter-owned checkout refs and switches to a matching local PR branch without force or stash', async () => {
         const runner = vi.fn<GitScmCommandRunner>()

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SavedSecretPasskeySourceV1Schema } from '../../account/settings/savedSecretPasskeySourceV1.js';
@@ -66,8 +67,8 @@ export const BrowserPasskeysApplyV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type BrowserPasskeysApplyV1 = z.infer<typeof BrowserPasskeysApplyV1Schema>;
 
-export const BrowserLoginSourcesResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const BrowserLoginSourcesResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   sources: z.array(z.strictObject({ ...BrowserLoginSourceV1Schema.shape, label: z.string() })),
   unsupported: z.array(z.strictObject({ browser: z.enum(['firefox', 'chromium', 'safari']),
     code: BrowserLoginImportFailureCodeV1Schema })),
-}));
+})));

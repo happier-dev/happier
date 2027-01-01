@@ -105,6 +105,16 @@ describe('action operation store', () => {
         expect(selectors.selectInbox(snapshot).map(entry => entry.operation.snapshot.operationId).sort())
             .toEqual(['direct-run', 'manual-child', 'other-action']);
         expect(selectors.selectInboxSummary(snapshot)).toEqual({ count: 3, hasAttention: true });
+        // A Run that tells its own ending gives no second entry. A start that never made a Run, and another Home's, keep theirs.
+        const own = { serverId: SERVER_ID, runIds: new Set(['direct-run', 'other-action']) };
+        expect(selectors.selectInbox(snapshot, own).map(entry => entry.operation.snapshot.operationId).sort()).toEqual(['manual-child', 'other-action']);
+        expect(selectors.selectInboxSummary(snapshot, own)).toEqual({ count: 2, hasAttention: true });
+        expect(selectors.selectInbox(snapshot, { ...own, serverId: 'home-b' })).toHaveLength(3);
+        // Two readers that know different Runs each keep their own stable result.
+        const [all, fewer] = [selectors.selectInbox(snapshot), selectors.selectInbox(snapshot, own)];
+        expect([selectors.selectInbox(snapshot), selectors.selectInbox(snapshot, own)]).toEqual([all, fewer]);
+        expect(selectors.selectInbox(snapshot)).toBe(all);
+        expect(selectors.selectInbox(snapshot, own)).toBe(fewer);
         expect(selectors.selectById(snapshot, operationAddress(scheduled.operationId))?.snapshot).toEqual(scheduled);
     });
 

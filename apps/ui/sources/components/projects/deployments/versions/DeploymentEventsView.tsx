@@ -25,12 +25,12 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
     incomplete?: boolean;
     onRetry?: () => void;
     onAdd?: () => void;
-    onOpenUse?: (use: EventUse) => void;
+    onOpenUse?: (use: EventUse, eventName: string) => void;
     onOpenTests?: () => void;
     /** The part this event was read from is gone from its page. */
     onPointAgain?: (event: DeploymentEventView) => void;
     onMakePartOfCode?: (event: DeploymentEventView) => void;
-    onUseInTest?: () => void;
+    onUseInTest?: (eventName: string) => void;
     onTellMe?: (event: DeploymentEventView) => void;
 }>) {
     const phone = useDeviceType() === 'phone';

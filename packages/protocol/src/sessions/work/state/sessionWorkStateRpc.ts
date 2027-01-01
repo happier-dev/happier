@@ -25,6 +25,7 @@ export type SessionWorkStateGetRequestV1 = z.infer<typeof SessionWorkStateGetReq
 
 export const SessionWorkStateGetResponseV1Schema = lazyZodSchema(() => z.looseObject({
     workState: z.nullable(SessionWorkStateV1Schema),
+    sessionTitle: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   }));
 export type SessionWorkStateGetResponseV1 = z.infer<typeof SessionWorkStateGetResponseV1Schema>;
 

@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -7,7 +10,6 @@ import axios from 'axios';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATS_ENABLE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { readDeploymentDatabaseSizesV1 } from '@happier-dev/deployments';
@@ -15,8 +17,10 @@ import { DatabaseStatsEnableInputV1Schema, type DatabaseWriteStatementInputV1 } 
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as workbenchPlugin from '@happier-dev/plugins-database-workbench';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+} from '@happier-dev/protocol/actions';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -146,7 +150,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                     sourceIntent: receipt.content.sourceIntent, manifestFingerprint: release.manifestFingerprint, configInputDigests: [],
                     physicalProjectName: 'native-database', toolVersion: '2.40.1', services: ['database'], profiles: [], bindings: [variable], images: [],
                     members: [{ machineId: 'machine-a', installationId: installation.installationId }] }) };
-                const publicKey = Buffer.from(installation.publicKey, 'base64url');
+                const publicKey = Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url');
                 // Production opens with the installed identity's own X-Wing seed; seal to that recipient.
                 const installationXWingPublicKey = Buffer.from(await readInstallationXWingPublicKey(installation,
                     statsSetup ? join(homeDir, 'stats-fixture-identity.json') : undefined), 'base64url');

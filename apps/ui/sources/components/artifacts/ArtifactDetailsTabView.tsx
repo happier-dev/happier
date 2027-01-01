@@ -62,8 +62,8 @@ function OpenedArtifact(props: ArtifactDetailsTabProps & Readonly<{ artifact: De
             actions={notFound || resource.bodyVersion === undefined ? undefined : <ArtifactVersionChoice artifactId={resource.artifactId} bodyVersion={resource.bodyVersion}
                 latestVersion={opened?.bodyVersion ?? artifact?.bodyVersion} home={props.lifetime?.scope} onChoose={choose} />}
             menuActions={notFound ? undefined : [{ id: 'page', title: t('artifacts.browser.openAsPage'), testID: 'artifact:tab.openAsPage',
-                onSelect: () => router.push(artifactViewRoute(resource.artifactId, { serverId: serverId ?? undefined, bodyVersion: resource.bodyVersion }) as never) }]} />
-        <ArtifactView artifactId={resource.artifactId} artifact={props.artifact} presentation="pane" besideSessionId={props.sessionId} bodyVersion={resource.bodyVersion}
+                onSelect: () => router.push(artifactViewRoute(resource.artifactId, { serverId: serverId ?? undefined, bodyVersion: resource.bodyVersion, filePosition: resource.filePosition }) as never) }]} />
+        <ArtifactView artifactId={resource.artifactId} artifact={props.artifact} presentation="pane" besideSessionId={props.sessionId} bodyVersion={resource.bodyVersion} filePosition={resource.filePosition}
             lifetime={props.lifetime} onChooseVersion={choose} onOpened={setOpened} onNotFound={setNotFound} onDeleted={props.onClose} />
     </View>;
 }

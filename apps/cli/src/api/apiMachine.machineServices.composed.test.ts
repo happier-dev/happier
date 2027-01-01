@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -38,7 +40,6 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { DeploymentContentV1Schema, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
@@ -441,7 +442,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
     const channel = custody === 'missing-grant' ? await createRequesterCurrentnessSocketHarness() : undefined;
     const target = { serverId: 'srv_generation_restart', machineId: 'machine' };
     const environmentId = 'environment', deploymentId = 'original-A', installationId = 'installation';
-    const key = nacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', session: 'generation-restart-terminal',
         provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const authorKey = nacl.box.keyPair();
@@ -450,7 +451,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
     const keyHoldingAccount = custody === 'full-key' || custody === 'substituted-grant';
     const credentialMaterial = keyHoldingAccount ? authorCredentials : { token, encryption: null };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId, createdAt: 1,
-        publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
+        publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     let client: ApiMachineClient | undefined;
     let mounted: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;

@@ -13,11 +13,11 @@ const nativePlatform = vi.hoisted(() => ({
 // React Native is the platform boundary. The public List adapter and the shared
 // row owner stay real, so these assertions observe the native frame that
 // actually carries a row's accessible name and description.
-vi.mock('react-native', () => ({
+vi.mock('react-native', async () => ({
+  ...(await import('../testing/nativeReactNative.testSupport.js')).nativeReactNativeTestStandIn,
   Platform: nativePlatform,
   // Native rows use the static reveal slot; the web easing is only initialized.
   Easing: { bezier: () => (t: number) => t },
-  StyleSheet: { hairlineWidth: 0.5 },
   I18nManager: { isRTL: false },
   FlatList: 'FlatList',
   Pressable: 'Pressable',

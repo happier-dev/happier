@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1 } from '../reviews/prepareReviewRoundV1.js';
+import { withArtifactExcerptV1 } from '../artifacts/artifactExcerptV1.js';
 import { materializeReviewDocumentEditionV1 } from '../reviews/reviewKindsV1.js';
 import { ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
@@ -21,6 +22,16 @@ import { readWorkflowActionFieldTextEncodingV1 } from '../workflows/workflowActi
 import { resolveActionCurrentSessionScopeFailure } from './executor/sessionListAccess.js';
 import { AutomationActionRunEvidenceV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
+
+it('materializes the saved Markdown edition created by the Artifacts editor', async () => {
+  const title = 'Release notes';
+  const markdown = '# Notes\n\nRestart the controller.  \n';
+  const revision = { headerVersion: 3, bodyVersion: 2 };
+  const subject = { kind: 'document' as const, artifactId: 'document', bodyVersion: revision.bodyVersion };
+  await expect(materializeReviewDocumentEditionV1(subject, {
+    id: subject.artifactId, header: withArtifactExcerptV1({ title }, markdown), body: markdown, revision,
+  })).resolves.toEqual({ ok: true, subject, edition: { ref: { kind: 'doc', artifactId: subject.artifactId }, revision, title, markdown } });
+});
 
 it('refuses a missing Document from the requester read before materializing a Review edition', async () => {
   const subject = { artifactId: 'document', bodyVersion: 2 };

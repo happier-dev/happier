@@ -39,7 +39,7 @@ async function readObservedReviewList({ scope, input }: Target, signal: AbortSig
     const items = [...first.value.items];
     let cursor: string | null = first.value.cursor;
     while (cursor && !signal.aborted) {
-        const next = await readReviewList(scope, { ...input, cursor }, signal);
+        const next: ReviewListReadResult = await readReviewList(scope, { ...input, cursor }, signal);
         if (next.kind === 'failed') return next;
         items.push(...next.value.items);
         cursor = next.value.cursor;

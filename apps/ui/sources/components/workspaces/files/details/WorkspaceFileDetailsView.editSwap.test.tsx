@@ -7,7 +7,6 @@ import { createSessionFilesViewFixture, fileViewSnapshot, prepareSessionFilesVie
 import { createSessionFileNativeTransferBoundary } from '@/components/sessions/files/sessionFileNativeTransferTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -86,8 +85,8 @@ beforeEach(async () => {
         serverIdentityId: 'srv_edit_swap', accountId: 'alice', machineId: 'm1', tokenEpoch: 0,
         actionId: 'daemon.filesystem.readFile', execute: input => {
             readInputs.push(input);
-            return transfer.rpc({ targetId: 'm1',
-                method: getActionSpec('daemon.filesystem.readFile').bindings!.rpcMethod!, payload: input });
+            const request = { targetId: 'm1', method: RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE, payload: input };
+            return workspaceRpc?.(request) ?? transfer.rpc(request);
         } });
     fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_edit_swap', machineCarrierOrigin: transfer.origin,
         // Private requester admission needs current Account provenance, not the legacy Home token default.
@@ -113,6 +112,222 @@ beforeEach(async () => {
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); portalBoundary?.restore(); restoreEngineLoader?.(); vi.unstubAllGlobals(); });
 
 describe('File page View → Edit swap', () => {
+    it.each(['fresh', 'retained'] as const)('recovers unsaved Project file text after reloading a %s preview', async scenario => {
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const { FileMarkdownEditorPanel } = await import('../file/editor/FileEditorPanel');
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { DestinationInstanceHost, useDestinationPaneScopeId } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { workspaceLayoutScopeKey } = await import('@/components/appShell/workspace/workspacePersistence');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { useProjectInitialResource } = await import('@/components/projects/detail/useProjectInitialResource');
+        const { buildProjectPaneScopeId } = await import('@/components/projects/detail/projectPaneScope');
+        const { readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { paneUiState, workspaceLayoutsState } = await import('@/sync/domains/state/filePaneUiState');
+        const { useActiveServerAccountScope } = await import('@/sync/domains/state/storage');
+        const path = 'kiln-notes.md';
+        const diskText = 'Kiln notes\n';
+        const unsaved = 'Kiln notes Unsaved words\n';
+        const project = { ...fixture.scope, id: 'editor-reload', createdAtMs: 1 };
+        const layoutKey = workspaceLayoutScopeKey({ serverId: project.serverId, accountId: 'alice', windowId: 'main' });
+        const previousLayout = workspaceLayoutsState.readStrict(layoutKey);
+        const previousLocation = window.location.href;
+        const previousHistoryState = window.history.state;
+        const pathname = `/projects/${project.id}/code`;
+        const address = `${pathname}?initialFile=${path}&serverId=${encodeURIComponent(project.serverId)}`;
+        const resourceScopeId = buildProjectPaneScopeId(project.id, project.serverId);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        const tabKey = `file:${path}`;
+        const paneIds = new Set<string>();
+        let paneScopeId = '';
+        let accountsAtFirstRender: (string | null)[] = [];
+        let navigation: DestinationNavigation | undefined;
+        function ProjectFile() {
+            const scopeId = useDestinationPaneScopeId(resourceScopeId);
+            const account = useActiveServerAccountScope(project.serverId);
+            const pane = useAppPaneScope(scopeId);
+            useProjectInitialResource(pane, project);
+            const [firstAccount] = React.useState(() => account?.accountId ?? null);
+            React.useLayoutEffect(() => { accountsAtFirstRender.push(firstAccount); }, [firstAccount]);
+            paneScopeId = scopeId;
+            paneIds.add(scopeId);
+            const file = pane.scopeState?.details.tabs.find(tab => tab.key === pane.scopeState?.details.activeTabKey);
+            return file?.kind === 'file' && file.key === tabKey ? <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope}
+                filePath={path} initialView={readWorkspaceFileLinkView(file.resource)} sessionIdForAugmentation={null} /> : null;
+        }
+        // Keep the address and device stores across an unmount, as the cold address harness does.
+        const mount = () => fixture.render(<ModalProvider><KeyboardShortcutProvider handlers={{}}>
+            <WorkspaceProvider enabled catalog={catalog}>{workspace => {
+                const state = workspace.state;
+                const tab = state.tabs[state.groups[state.focusedGroupId].activeTabId];
+                if (!workspace.active || tab?.target.kind !== 'project' || tab.target.params.workspaceRefId !== project.id) return null;
+                navigation = workspace.navigationForTab(tab.id);
+                return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target} pathname={pathname} visible focused
+                    navigation={navigation}><ProjectFile /></DestinationInstanceHost>;
+            }}</WorkspaceProvider>
+        </KeyboardShortcutProvider></ModalProvider>);
+        workspaceLayoutsState.remove(layoutKey);
+        transfer.setPayload(new TextEncoder().encode(diskText), path);
+        fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ entries: [
+            ScmWorkingEntrySchema.parse({ path, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
+        ] }));
+        scmDiff = '--- a/kiln-notes.md\n+++ b/kiln-notes.md\n@@ -1 +1 @@\n-Kiln\n+Kiln notes\n';
+        fixture.storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'raw' });
+        fixture.storage.setState({ isDataReady: true });
+        await act(async () => { window.history.replaceState(null, '', address); });
+        let screen: Awaited<ReturnType<typeof mount>> | undefined;
+        try {
+            screen = await mount();
+            const first = screen;
+            await vi.waitFor(() => expect(first.findByType(FilePageHeader).props.edit?.kind).toBe('edit'));
+            expect(accountsAtFirstRender).toEqual(['alice']);
+            const editedScopeId = paneScopeId;
+            await act(async () => { first.findByType(FilePageHeader).props.edit.onPress(); });
+            await vi.waitFor(() => expect(first.findByType(MonacoFallbackSurface).props.value).toBe(diskText));
+            await act(async () => { first.findByType(MonacoFallbackSurface).props.onChangeText(unsaved); });
+            await act(async () => { globalThis.dispatchEvent(new Event('pagehide')); });
+            const savedDraft = { accountId: 'alice', isEditingFile: true, editorOriginalHash: expect.any(String),
+                editorText: unsaved, view: { mode: 'edit' } };
+            expect(paneUiState.readOwn(editedScopeId)?.details.tabState[tabKey]).toMatchObject(savedDraft);
+            if (scenario === 'retained') await act(async () => { navigation!.persistDraftPreview!(); });
+            await first.unmount();
+            screen = undefined;
+            expect(window.location.pathname + window.location.search).toBe(address);
+            accountsAtFirstRender = [];
+            screen = await mount();
+            expect(accountsAtFirstRender).toEqual(['alice']);
+            expect(paneUiState.readOwn(editedScopeId)?.details.tabState[tabKey]).toMatchObject(savedDraft);
+            expect(paneScopeId, 'the cold address must reuse the pane that owns the device draft').toBe(editedScopeId);
+            expect(screen.findByType(FileMarkdownEditorPanel).props.value).toBe(unsaved);
+        } finally {
+            await screen?.unmount();
+            for (const id of paneIds) paneUiState.remove(id);
+            if (previousLayout === undefined) workspaceLayoutsState.remove(layoutKey);
+            else workspaceLayoutsState.set(layoutKey, previousLayout);
+            await act(async () => { window.history.replaceState(previousHistoryState, '', previousLocation); });
+        }
+    });
+
+    it.each(['unchanged', 'changed'] as const)('keeps a reopened draft editable offline and settles Save when the file is %s', async diskVersion => {
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createWorkspaceFileDetailsTab } = await import('@/components/appShell/panes/details/fileDetailsTab');
+        const { SessionDetailsPanel } = await import('@/components/sessions/panes/SessionDetailsPanel');
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { FilePageHeader } = await import('../file/FilePageHeader');
+        const { MonacoFallbackSurface } = await import('@/components/ui/code/editor/surfaces/MonacoFallbackSurface.web');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+        const { t } = await import('@/text');
+        const { createHash } = getVitestNodeBuiltin<typeof import('node:crypto')>('node:crypto');
+        const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+        const cleanTab = createWorkspaceFileDetailsTab('overview.md');
+        const draftTab = createWorkspaceFileDetailsTab(diskVersion === 'unchanged' ? 'notes.md' : 'notes.txt');
+        const original = 'Original notes\n';
+        const draft = 'My draft\n';
+        const newest = 'My draft with another line\n';
+        const scopeId = `session:offline-draft-${diskVersion}`;
+        let onDisk = original;
+        let online = true;
+        const offlineReads: string[] = [];
+        const writes: Array<{ expectedHash: string | null | undefined; text: string }> = [];
+        workspaceRpc = request => {
+            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.STAT_FILE) {
+                if (!online) {
+                    offlineReads.push(request.method);
+                    return { success: false, error: 'Machine unavailable' };
+                }
+                const { path } = request.payload as { path: string };
+                const text = path.endsWith(draftTab.resource.path) ? onDisk : 'Overview\n';
+                return request.method === RPC_METHODS.STAT_FILE
+                    ? { success: true, exists: true, kind: 'file', sizeBytes: Buffer.byteLength(text) }
+                    : { success: true, content: Buffer.from(text).toString('base64') };
+            }
+            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_WRITE_FILE) {
+                const { content, expectedHash } = request.payload as { content: string; expectedHash?: string | null };
+                const text = Buffer.from(content, 'base64').toString();
+                writes.push({ expectedHash, text });
+                if (expectedHash !== hash(onDisk)) return { success: false, error: 'File changed' };
+                onDisk = text;
+                return { success: true, hash: hash(text) };
+            }
+            return undefined;
+        };
+        const presence = async (active: boolean) => {
+            online = active;
+            const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+            await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' },
+                [{ ...machine, presenceProtocolVersion: 1, active, activeAt: Date.now() }]);
+        };
+        fixture.storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'raw', filesEditorAutoSave: false });
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function Scene() {
+            pane = useAppPaneScope(scopeId);
+            const details = pane.scopeState?.details;
+            const tab = details?.tabs.find(item => item.key === details.activeTabKey);
+            return tab ? <SessionDetailsPanel sessionId={fixture.session.id} routeServerId={fixture.scope.serverId}
+                scopeId={scopeId} destinationTab={tab} /> : null;
+        }
+        const screen = await fixture.render(<ModalProvider><KeyboardShortcutProvider handlers={{}}><Scene /></KeyboardShortcutProvider></ModalProvider>);
+        try {
+            const header = () => screen.findByType(FilePageHeader).props;
+            const editor = () => screen.findByType(MonacoFallbackSurface).props;
+            await act(async () => { pane.openDetailsTab(cleanTab, { intent: 'pinned' }); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Overview'));
+            await act(async () => { pane.openDetailsTab(draftTab, { intent: 'pinned' }); });
+            await vi.waitFor(() => expect(header().edit?.kind).toBe('edit'));
+            await act(async () => { header().edit.onPress(); });
+            await vi.waitFor(() => expect(editor().value).toBe(original));
+            await act(async () => { editor().onChangeText(draft); });
+            await act(async () => { globalThis.dispatchEvent(new Event('pagehide')); });
+            expect(paneUiState.readOwn(scopeId)?.details.tabState[draftTab.key]).toMatchObject({
+                editorText: draft, editorOriginalHash: hash(original), isEditingFile: true,
+            });
+
+            await act(async () => { await presence(false); });
+            await vi.waitFor(() => expect(screen.findByTestId('file-editor-notice-offline')).toBeTruthy());
+            await act(async () => { pane.setActiveDetailsTab(cleanTab.key); });
+            expect(pane.scopeState?.details.activeTabKey).toBe(cleanTab.key);
+            expect(screen.findAllByType(MonacoFallbackSurface)).toHaveLength(0);
+            expect(screen.getTextContent()).not.toContain('Overview');
+            expect(screen.findHostByTestId('file-details-unreachable')
+                ?? screen.findHostByTestId('file-details-scope-unavailable')).toBeTruthy();
+            expect(screen.findAllByType(FilePageHeader).some(node => node.props.edit?.kind === 'edit')).toBe(false);
+            await act(async () => { pane.setActiveDetailsTab(draftTab.key); });
+            expect(pane.scopeState?.details.activeTabKey).toBe(draftTab.key);
+            await vi.waitFor(() => expect(screen.findAllByType(MonacoFallbackSurface).map(node => node.props.value)).toEqual([draft]));
+            expect(editor().editable).toBe(true);
+            expect(screen.findHostByTestId('file-details-editor-warming')).toBeNull();
+            expect(screen.findHostByTestId('file-details-unreachable')).toBeNull();
+            expect(header().edit?.kind).toBe('save');
+            await act(async () => { header().edit.onPress(); });
+            await vi.waitFor(() => expect(header().editor?.status).toBe('saving'));
+            expect(screen.findAllByType(SurfaceFreshnessLine)
+                .filter(node => node.props.testID === 'file-editor-notice-offline')).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(t('files.editing.offlineSaving'));
+            expect(writes).toEqual([]);
+            await act(async () => { editor().onChangeText(newest); });
+
+            expect(offlineReads).toEqual([]);
+            if (diskVersion === 'changed') onDisk = 'Changes on disk\n';
+            await act(async () => { await presence(true); });
+            if (diskVersion === 'changed') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('file-editor-conflict-use-theirs')).toBeTruthy());
+                expect(writes).toEqual([]);
+                expect(editor().value).toBe(newest);
+            } else {
+                await vi.waitFor(() => expect(header().editor?.status).toBe('clean'));
+                expect(writes).toEqual([{ expectedHash: hash(original), text: newest }]);
+                expect(onDisk).toBe(newest);
+            }
+        } finally {
+            await screen.unmount();
+            paneUiState.remove(scopeId);
+        }
+    });
+
     it.each(['session', 'project'] as const)('hands a cold %s edit launch seed to the native editor while its engine is warming', async host => {
         const { FileEditorPanel } = await import('../file/editor/FileEditorPanel');
         const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
@@ -831,6 +1046,69 @@ describe('File page View → Edit swap', () => {
             expect(screen.findByType(SelectionActionBar).props.visible).toBe(false);
             expect(screen.findHostByTestId('file-page-toolbar')).not.toBeNull();
         } finally { await screen.unmount(); root.remove(); window.getSelection()?.removeAllRanges(); }
+    });
+
+    it.each([
+        ['View', 'src/retry.ts', 'export const attempts = 3;\n'],
+        ['Preview', 'README.md', '# Retry\n\nThe attempts stay at three.\n'],
+        ['Changes', 'src/retry.ts', 'export const attempts = 3;\n'],
+    ] as const)('ends the phone %s above the page toolbar and the tab bar, and makes that room once', async (view, path, text) => {
+        viewport.width = 390;
+        viewport.height = 844;
+        const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { PageBottomBarSeatProvider } = await import('@/components/ui/layout/useFloatingChromeClearance');
+        const { ComposerKeyboardFloatingInset } = await import('@/components/sessions/keyboardAvoidance/ComposerKeyboardFloatingInset');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        const { StyleSheet } = await import('react-native');
+        const tabBarHeight = 84;
+        const barHeight = 52;
+        transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode(text), name: path });
+        if (view === 'Changes') fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ entries: [
+            ScmWorkingEntrySchema.parse({ path, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
+        ] }));
+        if (view === 'Changes') scmDiff = 'diff --git a/src/retry.ts b/src/retry.ts\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1 +1 @@\n-export const attempts = 2;\n+export const attempts = 3;\n';
+        let openFind: (query: string) => void = () => {};
+        function PhoneFile() {
+            const [seed, setSeed] = React.useState<import('@/components/appShell/panes/fileFindSeedHandoff').FileFindSeed | null>(null);
+            openFind = (query) => setSeed({ query, options: { matchCase: false, regex: false }, target: { kind: 'file', path } });
+            return <ModalProvider><SessionCockpitBottomChromeHeightContext.Provider value={tabBarHeight}>
+                <PageBottomBarSeatProvider><SurfaceStateSizeProvider size="phone">
+                    <WorkspaceFileDetailsView scopeId={`project:phone-foot-${view}`} scope={fixture.scope} filePath={path}
+                        initialView={view === 'Changes' ? { view: 'changes' } : undefined} sessionIdForAugmentation={null}
+                        findSeed={seed} onFindSeedConsumed={() => setSeed(null)} />
+                </SurfaceStateSizeProvider></PageBottomBarSeatProvider>
+            </SessionCockpitBottomChromeHeightContext.Provider></ModalProvider>;
+        }
+        const screen = await fixture.render(<PhoneFile />);
+        // The room after the body's last line: what the scrolling surface's own content is padded by.
+        const room = () => screen.findAll((node) => typeof node.type === 'string'
+            && (node.props.testID ?? node.props['data-testid']) === 'file-details-scroll')
+            .flatMap((scroller) => scroller.findAll((node) => typeof node.type === 'string'))
+            .map((node) => [node.props.style, node.props.contentContainerStyle].map((style) => Number(StyleSheet.flatten(style)?.paddingBottom) || 0))
+            .flat().reduce((sum, value) => sum + value, 0);
+        const layout = async (testID: string, height: number) => {
+            let host = screen.findHostByTestId(testID);
+            while (host && typeof host.props.onLayout !== 'function') host = host.parent;
+            await act(async () => { host?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }); });
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(view === 'Preview' ? 'attempts stay' : 'attempts'));
+            await flushHookEffects({ cycles: 4 });
+            const bar = view === 'Changes' ? 'file-review-bar' : 'file-page-toolbar';
+            await vi.waitFor(() => expect(screen.findHostByTestId(bar)).not.toBeNull());
+            await layout(bar, view === 'Changes' ? tabBarHeight + barHeight : barHeight);
+            const covered = view === 'Changes' ? 0 : tabBarHeight + barHeight;
+            // The body's own inset (at most one page gutter) comes on top of what the bars cover, and nothing else does.
+            expect(room()).toBeGreaterThanOrEqual(covered);
+            expect(room()).toBeLessThanOrEqual(covered + 16);
+            if (view !== 'View') return;
+            // Find takes the toolbar's place and reaches higher: the body ends above it while it is open.
+            await act(async () => openFind('attempts'));
+            await flushHookEffects({ cycles: 2 });
+            await act(async () => { screen.findByType(ComposerKeyboardFloatingInset).props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 120 } } }); });
+            expect(room()).toBeGreaterThanOrEqual(tabBarHeight + 120);
+            expect(room()).toBeLessThanOrEqual(tabBarHeight + 120 + 16);
+        } finally { await screen.unmount(); }
     });
 
     it('seats the phone selection bar above the Edit key row, so Save stays reachable while lines are selected', async () => {

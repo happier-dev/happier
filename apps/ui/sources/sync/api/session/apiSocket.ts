@@ -1,3 +1,5 @@
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildAccountChangeRowsSocketAuthV1 } from '@happier-dev/protocol/changes';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
@@ -49,7 +51,7 @@ import {
     type SocketRpcAuthorizationContext,
 } from '@happier-dev/protocol/rpc';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveDesktopUiActionClientRpcMethod, type UiActionDispatchRequestV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import {
     SocketRpcAnsweringClientCandidatesV1Schema,
@@ -134,6 +136,8 @@ import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/
 import type { ScopedSocketClient, ScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { bindCurrentAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 const STATIC_EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS =
     process.env.EXPO_PUBLIC_HAPPIER_SOCKET_ACK_AUTH_SETTLE_TIMEOUT_MS;
@@ -396,7 +400,7 @@ export type BoundMachineRpcContent =
     | Readonly<{
         kind: 'ready';
         installationId: string | null;
-        installationPublicKey: string | null;
+        installationMlDsa65PublicKey: string | null;
         /** Read-admission sharing key parts: generation, mode and projected envelope identity. */
         bindingKey: readonly unknown[];
         readScope: readonly object[];
@@ -1052,7 +1056,7 @@ class ApiSocket {
         const shared = {
             kind: 'ready' as const,
             installationId: machine.installationId ?? null,
-            installationPublicKey: machine.installationPublicKey ?? null,
+            installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey ?? null,
             bindingKey: [config.generation, projected.usePlaintextParams ? 'plain' : 'e2ee',
                 machine.dataEncryptionKey ?? null, machine.keyBasis?.dataEncryptionKey ?? null],
             readScope: [controller, projected.capturedEncryption?.getMachineEncryptionContext(machineId) ?? machine],
@@ -1575,6 +1579,8 @@ class ApiSocket {
         const method = String(options?.method ?? 'GET').toUpperCase();
         const idempotentRead = isIdempotentServerRead(method, path);
         let credentialsToken: string;
+        let requestRouteKey: string;
+        let dedupeCarrier: HomeCarrier | null = null;
         type RequestResult = InFlightHttpRequestResult & Readonly<{ consumption?: Readonly<{ value: T }> }>;
         const dispatch = async (request: ServerResponseRequest): Promise<RequestResult> => consumeResponse
             ? await request(path, options, requestOptions, async response => ({ response, consumption: { value: await consumeResponse(response) } }))
@@ -1686,6 +1692,8 @@ class ApiSocket {
                     },
                 });
                 credentialsToken = config.credentials?.token ?? capturedToken;
+                requestRouteKey = JSON.stringify([capturedCarrier, capturedRuntimeOrigin ?? endpoint, capturedCertificate?.endpoint.leaseId]);
+                dedupeCarrier = capturedHomeCarrier;
                 issueRequest = async () => {
                     try {
                         const result = await dispatch(requestAtPreparedTarget);
@@ -1742,6 +1750,12 @@ class ApiSocket {
                     throw new StaleServerGenerationError();
                 }
                 credentialsToken = credentials.token;
+                requestRouteKey = JSON.stringify([
+                    afterCredentialRead.carrier,
+                    afterCredentialRead.runtimeOrigin ?? afterCredentialRead.serverUrl,
+                    getActiveServerCertificateEndpoint()?.endpoint.leaseId ?? config.certificateEndpoint?.endpoint.leaseId,
+                ]);
+                dedupeCarrier = getActiveServerHomeCarrier();
                 isCurrent = () => {
                     const current = getActiveServerSnapshot();
                     return current.generation === generation && current.serverId === serverId;
@@ -1770,16 +1784,15 @@ class ApiSocket {
             const requestKey = canDedupe
                 // Intentionally exclude `snapshot.generation` from the de-dupe key so concurrent callers still share
                 // a single in-flight fetch even if the active server generation changes while bootstrapping.
-                ? `${serverId ?? ''}:${method}:${url}:read:${requestOptions.recoveryRead ?? 'unbounded'}:tk:${getOrCreateTokenCacheKey(credentialsToken)}:ct:${config.certificateEndpoint?.endpoint.leaseId ?? ''}`
+                ? `${serverId ?? ''}:${method}:${url}:read:${requestOptions.recoveryRead ?? 'unbounded'}:tk:${getOrCreateTokenCacheKey(credentialsToken)}:route:${requestRouteKey}`
                 : null;
 
             let result: RequestResult;
             if (requestKey) {
-                const carrier = hasPreparedTarget ? config.homeCarrier : null;
                 let inFlightRequests = this.inFlightHttpRequestsByKey;
-                if (carrier) {
-                    inFlightRequests = this.inFlightHttpRequestsByCarrier.get(carrier) ?? new Map();
-                    this.inFlightHttpRequestsByCarrier.set(carrier, inFlightRequests);
+                if (dedupeCarrier) {
+                    inFlightRequests = this.inFlightHttpRequestsByCarrier.get(dedupeCarrier) ?? new Map();
+                    this.inFlightHttpRequestsByCarrier.set(dedupeCarrier, inFlightRequests);
                 }
                 const existing = inFlightRequests.get(requestKey);
                 if (existing) {
@@ -2515,7 +2528,7 @@ class ApiSocket {
                 // Only a machine-activity ephemeral can heal Machine reachability; stream and activity
                 // ephemerals arrive per token/heartbeat and are parsed by their own consumers.
                 if (machineRequestScope && (data as { type?: unknown } | null)?.type === 'machine-activity') {
-                    const update = EphemeralUpdateSchema.safeParse(data);
+                    const update = ephemeralReader.safeParse(data);
                     if (update.success && update.data.type === 'machine-activity'
                         && update.data.active === true && update.data.reconnected === true) {
                         clearMachineRequestReachabilityForMachine(machineRequestScope, update.data.id);
@@ -2658,7 +2671,7 @@ class ApiSocket {
             if (accepted.effect) context?.afterResponse?.(accepted.effect);
             return response;
         } catch (error) {
-            const forwardedCause = ActionFailureCauseV1Schema.safeParse(
+            const forwardedCause = ActionFailureCauseV1AnswerSchema.safeParse(
                 error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
             );
             const response = {

@@ -1,13 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
-import { AutomationV3RunMoveRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunUndoSkipRequestSchema } from './automationApiV3.js';
+import { createAutomationV3RunMoveRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunUndoSkipRequestSchema } from './automationApiV3.js';
 import { AUTOMATION_OCCURRENCE_ACTION_IDS, type AutomationOccurrenceActionId } from './occurrenceActionIds.js';
 export { AUTOMATION_OCCURRENCE_ACTION_IDS, type AutomationOccurrenceActionId } from './occurrenceActionIds.js';
 
 export const AutomationOccurrenceActionIdSchema = lazyZodSchema(() => z.enum(AUTOMATION_OCCURRENCE_ACTION_IDS));
 const run = lazyZodSchema(() => z.strictObject({ runId: z.string().check(z.trim(), z.minLength(1)) }));
 const redeliver = lazyZodSchema(() => z.strictObject({ ...run.shape, ...AutomationV3RunReplyHandoffRedeliverRequestSchema.shape }));
-const move = lazyZodSchema(() => z.strictObject({ ...run.shape, ...AutomationV3RunMoveRequestSchema.shape }));
+const move = lazyZodSchema(() => createAutomationV3RunMoveRequestSchema(run.shape));
 const undoSkip = lazyZodSchema(() => z.strictObject({ ...run.shape, ...AutomationV3RunUndoSkipRequestSchema.shape }));
 export const AutomationOccurrenceInputSchemas = {
   'automation.run.reply_handoff.retry': run,

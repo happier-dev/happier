@@ -7,6 +7,8 @@ import {
 } from '@happier-dev/protocol/machines/pools/v1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
@@ -101,6 +103,9 @@ describe('Session spawn first-dispatch placement origin', () => {
             if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1('role-overrides') } });
+            }
             if (pathname === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
             if (pathname === '/v1/machines/machine-a/access') return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
                 machineId: 'machine-a', custodian: { accountId: 'alice', displayName: 'Alice' },
@@ -161,6 +166,22 @@ describe('Session spawn first-dispatch placement origin', () => {
             organizationPlacement: { folderId: null, tagIds: [] } });
         if (expectedOrigin) expect(outgoing[0]?.params).toHaveProperty('placementOrigin', origin);
         else expect(outgoing[0]?.params).not.toHaveProperty('placementOrigin');
+    });
+
+    it('sends an authored work capacity on the first Machine dispatch', async () => {
+        await fetchAndApplyMachines({
+            credentials: { token }, encryption: null, machineDataKeys: new Map(),
+            request: async () => Response.json([{
+                ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+            }]),
+            applyMachines: (machines, replace) => getStorage().getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+            replace: true,
+        });
+        const input = { ...buildSpawnInput(serverId), startSettings: { coordinationWorkAtOnce: { limit: 3 } } };
+        const result = await createDefaultActionExecutor().execute('session.spawn_new', input, { surface: 'ui', serverId });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+        expect(outgoing).toHaveLength(1);
+        expect(outgoing[0]?.params).toHaveProperty('startSettings.coordinationWorkAtOnce.limit', 3);
     });
 
     it.each(['execute', 'prepare'] as const)('prepares omitted Agent and Machine through the real %s entry before daemon dispatch', async entry => {
@@ -226,6 +247,28 @@ describe('Session spawn first-dispatch placement origin', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
         expect(outgoing).toHaveLength(1);
         expect(outgoing[0]?.params).toMatchObject({ organizationPlacement: { folderId: 'section-a', tagIds: ['tag-a'] } });
+    });
+
+    it.each([true, false])('sends a start-scoped choice only when authored (%s)', async authored => {
+        await fetchAndApplyMachines({
+            credentials: { token }, encryption: null, machineDataKeys: new Map(),
+            request: async () => Response.json([{
+                ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
+                operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            }]),
+            applyMachines: (machines, replace) => getStorage().getState().applyMachines(machines, replace, { sourceServerId: serverId }),
+            replace: true,
+        });
+        const startSettings = { coordinationHelperQuietReport: { afterMinutes: 3 } };
+        const result = await createDefaultActionExecutor().execute('session.spawn_new', {
+            ...buildSpawnInput(serverId), ...(authored ? { startSettings } : { startSettings: {} }),
+        }, { surface: 'ui', serverId });
+
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success' } });
+        expect(outgoing).toHaveLength(1);
+        if (authored) expect(outgoing[0]?.params).toHaveProperty('startSettings', startSettings);
+        else expect(outgoing[0]?.params).not.toHaveProperty('startSettings');
     });
 
     it('returns a typed update requirement before dispatching a Saved Secret overlay to a V1 daemon', async () => {

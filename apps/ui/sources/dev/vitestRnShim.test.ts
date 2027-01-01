@@ -144,6 +144,13 @@ describe('vitestRnShim', () => {
         expect(loaded.Path).toBe(svg.Path);
     });
 
+    it('uses the canonical gesture-handler boundary for Node requires and Vitest imports', async () => {
+        const gestures = await import('react-native-gesture-handler');
+        const loaded = nodeRuntime.require('react-native-gesture-handler') as typeof gestures;
+        expect(loaded.Gesture).toBe(gestures.Gesture);
+        expect(loaded.GestureDetector).toBe(gestures.GestureDetector);
+    });
+
     it('shares the PostHog native boundary between Node requires and Vitest imports', async () => {
         const imported = await import('posthog-react-native');
         const posthogModule = nodeRuntime.require('posthog-react-native') as typeof import('./posthogReactNativeStub');

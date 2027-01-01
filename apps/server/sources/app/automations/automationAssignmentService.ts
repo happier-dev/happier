@@ -113,11 +113,11 @@ async function assertMachineAssignmentsCanBeWritten(params: {
         enabled: params.requestedEnabledByMachineId.get(machineId) ?? true }));
     const derived = await admitAutomationDeploymentAssignmentsInTx(params.tx, {
         accountId: params.accountId, actorAccountId: params.actorAccountId, authentication: params.authentication,
-        automationId: params.automationId, assignments,
+        automationId: params.automationId, templateCiphertext: params.templateCiphertext, assignments,
     });
     if (derived) return async tx => {
         await admitAutomationDeploymentAssignmentsInTx(tx, { accountId: params.accountId, actorAccountId: params.actorAccountId,
-            authentication: params.authentication, automationId: params.automationId, assignments });
+            authentication: params.authentication, automationId: params.automationId, templateCiphertext: params.templateCiphertext, assignments });
     };
     if (params.machineIds.length === 0) return async () => {};
 

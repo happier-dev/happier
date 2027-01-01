@@ -2,7 +2,7 @@ import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
+import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../strings/opaqueIdentifier.js';
 
 /**
  * Provider-native resume identity: the Agent's own conversation id, in its
@@ -37,3 +37,15 @@ export const AgentNativeResumeIdentityV1Schema = lazyZodSchema(() => z.strictObj
     vendorResumeId: NonBlankOpaqueIdentifierSchema.check(maxCodeUnits(512)),
   }));
 export type AgentNativeResumeIdentityV1 = z.infer<typeof AgentNativeResumeIdentityV1Schema>;
+
+/** 0.2 stored these conversation ids under the Agent's earlier name. */
+export const RELEASED_VENDOR_RESUME_ID_FIELDS_V1: Readonly<Record<string, string>> = Object.freeze({
+  antigravitySessionId: 'agySessionId',
+});
+
+/** The conversation id in an Agent's flat metadata field, or in the field 0.2 used for it. */
+export function readStoredVendorResumeIdV1(metadata: Readonly<Record<string, unknown>>, field: string): string | null {
+  const releasedField = RELEASED_VENDOR_RESUME_ID_FIELDS_V1[field];
+  return readNonBlankOpaqueIdentifier(metadata[field])
+    ?? (releasedField ? readNonBlankOpaqueIdentifier(metadata[releasedField]) : null);
+}

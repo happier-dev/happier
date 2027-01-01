@@ -42,12 +42,14 @@ describe('Session access operation contracts', () => {
     }
   });
 
-  it('distinguishes redacted inspection from a complete roster and rejects topology in inspection', () => {
+  it('distinguishes redacted inspection from a complete roster and retains exact effective permissions', () => {
     const inspection = {
       visibility: 'self', owner, primaryTeamId: null, grants: [],
       effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'team', teamId: 'team', requiredByTeamPolicy: true }], capabilities },
     };
-    expect(access.SessionAccessGrantsListResponseV1Schema?.safeParse(inspection).success).toBe(true);
+    expect(access.SessionAccessGrantsListResponseV1Schema.parse({
+      ...inspection, recipientAccess: { accountId: 'other', effectiveAccess: inspection.effectiveAccess },
+    })).toEqual(access.SessionAccessGrantsListResponseV1Schema.parse(inspection));
     expect(access.SessionAccessGrantsListResponseV1Schema.safeParse({ ...inspection, grants: [grantRow] }).success).toBe(false);
     expect(access.SessionAccessGrantsListResponseV1Schema.safeParse({
       ...inspection, visibility: 'complete', grants: [grantRow],

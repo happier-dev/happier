@@ -459,22 +459,39 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const automaticAvailable = props.presented !== false && props.isHomeAuthenticated === false
         && !props.returnedFromPasswordRecovery && !hasPendingDestination;
     const attemptedServices = React.useRef(new Set<string>());
+    const serviceHomeTarget = props.authEntryOptions.requestedHomeTarget ?? props.authEntryOptions.homeTarget;
     React.useEffect(() => {
         if (!automaticAvailable || !automaticService || automaticServiceAction?.execution.kind !== 'mtls'
             || welcomeAuthenticationRef.current || (stepId !== 'welcome' && stepId !== 'auth')
             || !props.onContinueWithAccountServiceProvider) return;
         const serviceKey = JSON.stringify([automaticService.endpointUrl, automaticService.serverIdentityId]);
         if (attemptedServices.current.has(serviceKey)) return;
-        attemptedServices.current.add(serviceKey);
-        void runWelcomeAuthenticationAction({
-            ...automaticServiceAction,
-            authority: { purpose: 'account_service', service: createVerifiedAccountServiceAuthority(automaticService) },
-            intendedHome: props.authEntryOptions.requestedHomeTarget ?? null,
-        }, props.onContinueWithAccountServiceProvider, undefined, true);
+        const controller = new AbortController();
+        void (async () => {
+            // Someone who signed out of this Home stays signed out until they choose a way in themselves.
+            const target = serviceHomeTarget ? resolveHomeAuthenticationTarget(serviceHomeTarget) : null;
+            const intent = target ? await TokenStorage.readHomeAutomaticSignInIntent({
+                serverUrl: target.canonicalServerUrl, serverId: target.serverId,
+            }) : 'eligible';
+            if (intent === 'signed_out' || intent === 'unavailable' || controller.signal.aborted
+                || welcomeAuthenticationRef.current || attemptedServices.current.has(serviceKey)) return;
+            attemptedServices.current.add(serviceKey);
+            await runWelcomeAuthenticationAction({
+                ...automaticServiceAction,
+                authority: { purpose: 'account_service', service: createVerifiedAccountServiceAuthority(automaticService) },
+                intendedHome: props.authEntryOptions.requestedHomeTarget ?? null,
+            }, props.onContinueWithAccountServiceProvider, undefined, true);
+        })();
+        return () => controller.abort();
     }, [automaticAvailable, automaticService, automaticServiceAction, props.authEntryOptions.requestedHomeTarget,
-        props.onContinueWithAccountServiceProvider, runWelcomeAuthenticationAction, stepId]);
+        props.onContinueWithAccountServiceProvider, runWelcomeAuthenticationAction, serviceHomeTarget, stepId]);
     const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
-    const automaticTarget = props.authEntryOptions.requestedHomeTarget;
+    const automaticTarget = props.authEntryOptions.requestedHomeTarget ?? (
+        automaticEntry?.execution.kind === 'oauth' && wizardPlatform === 'web'
+        && isSameServerUrl(activeServerSnapshot.serverUrl, readConfiguredServerUrlEnv())
+            ? props.authEntryOptions.homeTarget
+            : undefined
+    );
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
     const automaticEntryAvailable = automaticAvailable && authoritativeEntry && !automaticServiceAction

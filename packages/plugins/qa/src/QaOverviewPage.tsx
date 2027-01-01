@@ -1,20 +1,49 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactElement, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useMemo, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { useWindowDimensions, View } from 'react-native';
 import {
-    Action, applyCollectionConditionEdit, Badge, Button, Card, CheckStatusGlyph, Collection, CollectionToolbar, conditionModelFromFilter,
-    ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, Menu, PageHeader, Row, Select, Stack, SurfaceState, TaskStatusGlyph, Text, TextField,
+    Action, applyCollectionConditionEdit, Badge, Button, Card, Collection, CollectionToolbar, conditionModelFromFilter,
+    ContentInset, HAPPIER_PAGE_METRICS, HappierListOverflowFooter, Icon, Item, ItemGroup, leadHappierListRows, Menu, PageHeader, Row, Select, Stack, SurfaceState, Text, TextField,
     useCollectionConditionEditorLabels, useHappierCollection, usePluginTheme, usePluginTranslation, useSurfaceContext,
-    type CheckStatusKind, type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
+    type CollectionAnatomy, type CollectionConditionValueCountRequest, type CollectionFilter,
     type CollectionRowActions, type MenuItem,
 } from '@happier-dev/plugin-ui';
 import { isPluginUiAccessDeniedCode, projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/actionSettlement';
 
+import { AppFeaturePage } from './AppFeaturePage.js';
+import type { AppFeature, AppMap } from './appMap.js';
+import { featuresOf, type AppFeatureSay } from './appMapWords.js';
+import { AppMapView, type AppMapRead } from './AppMapView.js';
+import { QaViewSwitch, type QaView } from './QaViewSwitch.js';
+import type { AppPictures } from './AppPicture.js';
 import type { QaOverview, QaProject, QaVerdictRun } from './overview.js';
+import { StatusMark } from './QaStatusMark.js';
 import {
     compileQaTestMatch, countQaFilterValues, listQaFailures, listQaNeedsYou, listQaTests, QA_FILTER_REGISTRY, QA_SAVED_GROUP, QA_STATUSES,
     type QaFilter, type QaOpen, type QaStatus, type QaTest,
 } from './qaTests.js';
 import { ageWords, consentWords, failureWords, nameOf, needsYouWords, savedLabel, resultWords, statusWord, testCount, whereLabel, type QaTranslate } from './qaWords.js';
+
+/** "Your app" beside the list of tests: the pages of one Project's app, and what the person can do with them. */
+export type QaAppView = Readonly<{
+    view: QaView;
+    onViewChange: (view: QaView) => void;
+    /** The Projects a map can be shown for, and the one that is. */
+    projects: readonly QaProject[];
+    project: QaProject;
+    onProjectChange: (project: QaProject) => void;
+    featureName?: string | undefined;
+    onFeatureChange: (name: string | null) => void;
+    /** The last pages that were read, joined with the tests of this page. Missing before the first ones, which are only read once somebody looks. */
+    mapOf: ((tests: readonly QaTest[]) => AppMap) | undefined;
+    read: AppMapRead;
+    pictures: AppPictures;
+    onRetry: () => void;
+    /** Each one draws its control only when it is there. */
+    onMakeMap?: () => void;
+    onGoAgain?: () => void;
+    onMakeTest?: (feature: AppFeature) => void | Promise<void>;
+    onTryNow?: (feature: AppFeature) => void | Promise<void>;
+}>;
 
 export type QaOverviewPageProps = Readonly<{
     overview: QaOverview;
@@ -27,7 +56,12 @@ export type QaOverviewPageProps = Readonly<{
     onRetry: () => void;
     /** Opens a new Session with the person's sentence, in that Project's folder. */
     onTry: (sentence: string, project: QaProject | undefined) => Promise<void>;
+    /** Absent while no Project has a folder its app could be described in. */
+    app?: QaAppView;
 }>;
+
+/** The map is no list of tests, so the page's list stays empty behind it. */
+const noTest = () => false;
 
 type Grouping = 'project' | 'needsYou';
 
@@ -35,17 +69,7 @@ type Grouping = 'project' | 'needsYou';
 const NEW_TEST = 'qa:new-test';
 const SAVED_PLACE = 'qa:saved';
 
-const GLYPH: Readonly<Record<Exclude<QaStatus, 'not_set_up' | 'flaky'>, CheckStatusKind>> = {
-    waiting: 'waiting', failed: 'failed', running: 'running', stopped: 'cancelled', passed: 'passed', skipped: 'skipped', not_run: 'unknown',
-};
 const TONE: Partial<Record<QaStatus, 'danger' | 'attention'>> = { failed: 'danger', waiting: 'attention', flaky: 'attention' };
-
-/** The word beside it says the same, so the mark stays silent for a screen reader. */
-function StatusMark({ status }: Readonly<{ status?: QaStatus }>): ReactElement {
-    if (status === 'not_set_up') return <TaskStatusGlyph category="backlog" />;
-    if (status === 'flaky') return <Icon name="warning" size="small" tone="attention" />;
-    return <CheckStatusGlyph status={status === undefined ? 'unknown' : GLYPH[status]} />;
-}
 
 const RowActionsContext = createContext<Readonly<{ t: QaTranslate; onOpenRun: QaOverviewPageProps['onOpenRun'] }> | null>(null);
 
@@ -121,8 +145,8 @@ function NeedsYou({ waiting, red, readDone, phone, onOpenRun }: Readonly<{
     const all = [
         ...waiting.map(test => ({ id: `waiting.${test.key}`, status: 'waiting' as QaStatus, title: nameOf(t, test), reason: waitingWords(t, test),
             where: whereLabel(t, test), action: open, run: test.needsYou! as QaVerdictRun })),
-        ...red.rows.map(row => ({ id: `needsYou.${row.tests[0]!.key}`, status: row.outcome as QaStatus, ...needsYouWords(t, row),
-            where: whereLabel(t, row.tests[0]!), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
+        ...red.rows.map(row => ({ id: `needsYou.${row.key}`, status: row.outcome as QaStatus, ...needsYouWords(t, row),
+            where: row.project?.label ?? savedLabel(t), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
     ];
     const { rows, hidden } = leadHappierListRows(all, expanded);
     const title = t('plugins.qa.needs.title', 'Needs you');
@@ -193,10 +217,17 @@ function ReadNotices({ overview, onRetry }: Readonly<{ overview: QaOverview; onR
     return notices.length === 0 ? null : <ContentInset><Stack gap="xsmall">{notices}</Stack></ContentInset>;
 }
 
+/** Whether some of a Project's tests couldn't be read, so what stands behind its features may still change. */
+export function testsPartialIn(overview: QaOverview, project: QaProject): boolean {
+    const tests = overview.tests.get(project.key);
+    return tests?.error !== undefined || tests?.value?.truncated === true || (tests?.value?.issues.length ?? 0) > 0;
+}
+
 export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const t = usePluginTranslation();
     const { locale } = useSurfaceContext();
-    const { overview, onOpenTest, onOpenRun } = props;
+    const { overview, onOpenTest, onOpenRun, app } = props;
+    const inApp = app?.view === 'app';
     // The same width at which the list's toolbar folds.
     const phone = useWindowDimensions().width < HAPPIER_PAGE_METRICS.toolbarFoldBelowWidthPx;
     // Read once per mount: the list is not a clock.
@@ -208,7 +239,19 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const [choosingSuite, setChoosingSuite] = useState(false);
     const [valuePicker, setValuePicker] = useState<CollectionConditionValueCountRequest | null>(null);
 
+    // What is chosen on the map stays while one of its features is open.
+    const [appQuery, setAppQuery] = useState('');
+    const [only, setOnly] = useState<AppFeatureSay | null>(null);
+    const returnTo = useRef<{ projectKey: string; name: string } | undefined>(undefined);
+
     const tests = useMemo(() => listQaTests(overview), [overview]);
+    const mapOf = app?.mapOf;
+    const map = useMemo(() => mapOf?.(tests), [mapOf, tests]);
+    const feature = inApp && map ? featuresOf(map).find(({ page }) => page.name === app?.featureName) : undefined;
+    useEffect(() => {
+        if (feature) returnTo.current = { projectKey: feature.project.key, name: feature.page.name };
+        else if (!inApp) returnTo.current = undefined;
+    }, [feature, inApp]);
     const red = useMemo(() => listQaNeedsYou(overview, tests), [overview, tests]);
     const projects = overview.projects?.value;
     const settled = overview.library !== undefined && overview.projects !== undefined
@@ -275,7 +318,7 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     const model = useHappierCollection({
         items: tests,
         keyOf: test => test.key,
-        filter: matches,
+        filter: inApp ? noTest : matches,
         ...(groups ? { groups } : {}),
         openKey: null,
         onOpenChange: useCallback((key: string | null) => {
@@ -359,25 +402,36 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
     ];
     const startSuite = (id: string) => props.onNewSuite(projects?.find(project => project.key === id));
 
+    const openFailed = props.openFailed ? <ContentInset><SurfaceState kind="error" size="line" accessibilitySemantics="alert"
+        title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null;
+    const clock = { now, locale };
+    if (feature && app) return <AppFeaturePage key={feature.page.name} notice={openFailed} feature={feature} pictures={app.pictures} clock={clock} phone={phone}
+        onBack={() => app.onFeatureChange(null)} onOpenTest={onOpenTest} onOpenRun={onOpenRun}
+        {...(app.onMakeTest ? { onMakeTest: app.onMakeTest } : {})} {...(app.onTryNow ? { onTryNow: app.onTryNow } : {})} />;
+    const yourApp = t('plugins.qa.map.app', 'Your app');
+    const searchApp = t('plugins.qa.map.search', 'Search your app');
+    const showView = (view: QaView) => app?.onViewChange(view);
+    const chooseProject = (project: QaProject) => { setAppQuery(''); setOnly(null); returnTo.current = undefined; app?.onProjectChange(project); };
+
     return (
         <RowActionsContext.Provider value={rowActions}>
             <Collection
                 testID="qa.overview"
                 model={model}
                 anatomy={anatomy}
-                accessibilityLabel={t('plugins.qa.tests', 'Tests')}
-                title={t('plugins.qa.tests', 'Tests')}
+                accessibilityLabel={inApp ? yourApp : t('plugins.qa.tests', 'Tests')}
+                title={inApp ? yourApp : t('plugins.qa.tests', 'Tests')}
                 titleKind="section"
                 presentation="table"
                 detail="none"
                 scroll="page"
-                pageColumn={empty ? 'reading' : 'dashboard'}
+                pageColumn={empty && !app ? 'reading' : 'dashboard'}
                 minListWidth={420}
                 minDetailWidth={320}
                 preferredListRatio={1}
-                loading={loading}
+                loading={loading && !inApp}
                 useRowActions={useQaRowActions}
-                search={{
+                search={inApp ? { label: searchApp, placeholder: searchApp, value: appQuery, onValueChange: setAppQuery, testID: 'qa.map.search' } : {
                     label: t('plugins.qa.search', 'Search tests'), placeholder: t('plugins.qa.search', 'Search tests'),
                     value: query, onValueChange: setQuery, conditions, testID: 'qa.search',
                 }}
@@ -391,15 +445,15 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                             {...(composer || loading || phone ? {} : { actions: <Row gap="small" align="center">
                                 <Menu open={choosingSuite} onOpenChange={setChoosingSuite} trigger={newSuite} triggerAccessibilityLabel={newSuite}
                                     triggerAppearance="control" triggerSize="normal" items={suitePlaces} onSelect={startSuite} testID="qa.newSuite" />
-                                <Button icon={<Icon name="add" size="small" />} title={newTest} onPress={() => setAdding(true)} testID="qa.new" />
+                                <Button icon={<Icon name="add" size="small" />} title={newTest} onPress={() => { showView('tests'); setAdding(true); }} testID="qa.new" />
                             </Row> })}
                         />
-                        {props.openFailed ? <ContentInset><SurfaceState kind="error" size="line" accessibilitySemantics="alert"
-                            title={t('plugins.qa.failed.open', 'That page didn’t open. Try it again.')} testID="qa.openFailed" /></ContentInset> : null}
-                        <ReadNotices overview={overview} onRetry={props.onRetry} />
-                        {composer}
-                        {needsYou ? <NeedsYou waiting={waiting} red={red} readDone={readDone} phone={phone} onOpenRun={onOpenRun} /> : null}
-                        {empty ? null : <Stack style={{ paddingTop: !needsYou && composer === null ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
+                        {openFailed}
+                        {app ? <QaViewSwitch app={app} map={map} slots={inApp ? slots : undefined} onViewChange={showView} onProjectChange={chooseProject} /> : null}
+                        {inApp ? null : <ReadNotices overview={overview} onRetry={props.onRetry} />}
+                        {inApp ? null : composer}
+                        {needsYou && !inApp ? <NeedsYou waiting={waiting} red={red} readDone={readDone} phone={phone} onOpenRun={onOpenRun} /> : null}
+                        {empty || inApp ? null : <Stack style={{ paddingTop: !needsYou && composer === null ? 0 : HAPPIER_PAGE_METRICS.sectionGapPx - HAPPIER_PAGE_METRICS.sectionHeaderGapPx }}><ContentInset>
                             <CollectionToolbar slots={slots} sectionSwitch={<Row gap="small" align="center" style={{ flexGrow: 1 }}>
                                 {slots.title}{loading ? null : <Text variant="heading" tone="secondary" value={String(shown)} />}
                             </Row>}
@@ -413,7 +467,12 @@ export function QaOverviewPage(props: QaOverviewPageProps): ReactElement {
                         </ContentInset></Stack>}
                     </Stack>
                 )}
-                empty={empty ? null : (
+                empty={app && inApp ? (
+                    <AppMapView map={map} read={app.read} project={app.project.label} pictures={app.pictures} clock={clock} phone={phone}
+                        testsPartial={testsPartialIn(overview, app.project)} query={appQuery} only={only} onOnly={setOnly} returnTo={returnTo.current?.projectKey === app.project.key ? returnTo.current.name : undefined}
+                        onShowAll={() => { setAppQuery(''); setOnly(null); }} onOpen={({ page }) => app.onFeatureChange(page.name)} onRetry={app.onRetry}
+                        {...(app.onMakeMap ? { onMakeMap: app.onMakeMap } : {})} {...(app.onGoAgain ? { onGoAgain: app.onGoAgain } : {})} />
+                ) : empty ? null : (
                     <SurfaceState kind="empty" placement="start" testID="qa.noMatch"
                         title={t('plugins.qa.noMatch', 'No tests match')}
                         description={complete ? t('plugins.qa.noMatch.description', 'Change the search or the filters to see more.')

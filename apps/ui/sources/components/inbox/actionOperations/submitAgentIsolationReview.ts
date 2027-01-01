@@ -1,6 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { MachineAgentIsolationSetResultV1Schema, type MachineAgentIsolationSetInputV1, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { MachineElevatedNotAppliedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 as SET_ACTION_ID } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 
@@ -76,7 +76,7 @@ export async function submitAgentIsolationReview(
       ? { kind: 'review_changed' }
       : { kind: 'failed', errorCode: result.errorCode };
   }
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
   if (approval.success)
     return { kind: 'approval_requested', artifactId: approval.data.artifactId };
   const parsed = MachineAgentIsolationSetResultV1Schema.safeParse(

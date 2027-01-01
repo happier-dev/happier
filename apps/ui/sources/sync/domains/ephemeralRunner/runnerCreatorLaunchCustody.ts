@@ -810,9 +810,9 @@ export async function getOrCreateRunnerMaterializationRequest(input: Readonly<{
                 ? decodeBase64(stored.reviewed.machineContentKeyBase64Url, 'base64url')
                 : null,
         };
-        let projection: ReturnType<typeof assertRunnerMaterializationCurrentnessV1>;
+        let projection: Awaited<ReturnType<typeof assertRunnerMaterializationCurrentnessV1>>;
         try {
-            projection = assertRunnerMaterializationCurrentnessV1({ projection: input.projection, custody });
+            projection = await assertRunnerMaterializationCurrentnessV1({ projection: input.projection, custody });
         } catch {
             throw new RunnerCreatorLaunchCustodyUnavailableError();
         }

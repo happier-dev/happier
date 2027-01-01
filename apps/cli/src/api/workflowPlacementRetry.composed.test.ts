@@ -7,7 +7,7 @@ import { ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequestV2, sealExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -109,10 +109,10 @@ it('refuses the foreign computer named by an encrypted member’s Team Preset ac
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`;
     const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(61) } };
     const { default: nacl } = await import('tweetnacl');
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(62));
-    const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(62));
+    const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(63));
     const controllerAccess = { custodian: { accountId: custodianAccountId },
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') };
+        installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') };
     const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Team guest', choices: {} };
     const preset = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId, revision: 4, controller, teamAcquireDelegated: true,
         owner: { kind: 'team', teamId: 'company' }, contentEncryptionMode: 'plain', recipients: [],

@@ -9,7 +9,7 @@ import { ArtifactStoredKindV1Schema } from './artifactKindV1.js';
 import { CoordinationMessageRefV1Schema } from '../discussions/messageRefs.js';
 import { ArtifactIdScopeV1Schema } from './idScope.js';
 import { ApprovalTranscriptVisualPublicationV1Schema } from '../sessions/messages/transcriptObservationV1.js';
-import { ReviewRoundStartMetadataV1Schema, ReviewMetadataWriteV1Schema, type ReviewWorkflowLinkV1, type ReviewWorkflowLinkResultV1 } from '../reviews/reviewArtifactV1.js';
+import { ReviewCreateMetadataV1Schema, ReviewRoundStartMetadataV1Schema, ReviewMetadataWriteV1Schema, type ReviewWorkflowLinkV1, type ReviewWorkflowLinkResultV1 } from '../reviews/reviewArtifactV1.js';
 import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 import { ArtifactRecipientKeyEnvelopesV1Schema } from './artifactAccessV1.js';
 export { ArtifactIdScopeV1Schema, deriveAccountScopedArtifactIdV1, resolveAccountScopedArtifactIdV1, artifactIdScopeMatchesAccountV1, type ArtifactIdScopeV1 } from './idScope.js';
@@ -29,7 +29,7 @@ export function createArtifactCreateHttpInputV1Schema<const RequiresMemoryDecisi
         recipientKeyEnvelopes: z.optional(ArtifactRecipientKeyEnvelopesV1Schema),
         idScope: z.optional(ArtifactIdScopeV1Schema),
         kind: z.optional(ArtifactStoredKindV1Schema),
-        reviewMetadata: z.optional(ReviewRoundStartMetadataV1Schema),
+        reviewMetadata: z.optional(ReviewCreateMetadataV1Schema),
         approvalState: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalState),
         approvalSessionId: z.optional(ApprovalArtifactQueryHintsV1Schema.shape.approvalSessionId),
         header: z.string(),

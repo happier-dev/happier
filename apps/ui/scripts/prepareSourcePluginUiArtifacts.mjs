@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +6,7 @@ import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/
 import { buildUniversalPluginUiArtifacts } from '../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts.ts';
 import { discoverPluginUiArtifactsFromManifest, projectCollectionMigrationArtifactManifest } from '../../../packages/plugin-sdk/src/ui/build/manifestArtifactDiscovery.ts';
 import { generateBundledPluginUiArtifacts, readBundledPluginUiArtifactsRetainedInventory,
-  resolveBundledPluginUiArtifactsOutputPath, collectBundledPluginUiArtifactSources } from './generateBundledPluginUiArtifacts.mjs';
+  resolveBundledPluginUiArtifactsOutputPath, collectBundledPluginUiArtifactSources, readBundledPluginUiInventoryRows } from './generateBundledPluginUiArtifacts.mjs';
 import { createBundledPluginPublicationFailure } from '../../../scripts/workspaces/bundledPluginPublicationFailure.mjs';
 import { readWorkspacePackages, SOURCE_CONDITION } from '../../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { sourcePluginUiBuildOptions, SOURCE_PLUGIN_UI_IMPORT_CONDITIONS } from '../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs';
@@ -67,26 +67,43 @@ async function retainSourcePluginUiInputGraph({ repoRoot, directory, manifest, r
       { [directory]: manifest }, { [directory]: stage });
     if (graph.pluginFailures.length > 0) return;
     await writeJsonAtomic(join(stage, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD), record);
-    await rm(cacheRoot, { recursive: true, force: true });
-    await rename(stage, cacheRoot);
+    // What lies there is the same graph, or one that lacks a file: another preparation may be reading it, or put it there just now.
+    const replaced = `${stage}.old`;
+    await rename(cacheRoot, replaced).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    await rename(stage, cacheRoot).catch(error => { if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code)) throw error; });
+    await rm(replaced, { recursive: true, force: true });
   } finally {
     await rm(stage, { recursive: true, force: true });
+  }
+  // Only the exact sources find a graph again, so what no preparation used for a day goes when this plugin gets a new one.
+  // On 31 December 2026 one computer held 12,743 of them, 47 GB.
+  const cache = dirname(cacheRoot);
+  for (const name of await readdir(cache)) {
+    const kept = join(cache, name);
+    try {
+      if (Date.now() - (await stat(kept)).mtimeMs > 24 * 60 * 60_000) await rm(kept, { recursive: true, force: true });
+    } catch (error) {
+      console.error(`[source-ui] an unused Plugin UI graph stays: ${error.message}`);
+    }
   }
 }
 
 /** Reuse the universal UI artifact compiler and inventory owner without publishing
  * package dist or compiler projections. Callers publish a consumer-owned inventory
- * beside retained input roots, never the shared source-tree projection. A caller
- * supplying an input cache serializes its preparation against other writers. */
-export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+ * beside retained input roots, never the shared source-tree projection. Several
+ * preparations may share an input cache; only a lock around them compiles a graph once. */
+export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plugins, pluginDirectories, resolveSourceImport, sourceImportConditions: conditions = SOURCE_PLUGIN_UI_IMPORT_CONDITIONS, artifactOutputDirs = {}, retainedArtifactOutputDirs = {}, artifactStoreDir, inputCacheDir, outputPath = join(outputDir, 'inventory.js'), retainedInventoryPath = outputPath }) {
+  const retainedRows = pluginDirectories && artifactStoreDir && readBundledPluginUiInventoryRows(retainedInventoryPath);
+  const updatedPackages = retainedRows && new Set(pluginDirectories.map(directory => `@happier-dev/plugins-${directory}`));
+  if (retainedRows) plugins = plugins.filter(({ directory }) => updatedPackages.has(`@happier-dev/plugins-${directory}`));
   const artifactRoots = {};
   const pluginManifests = {};
   /** @type {Map<string, Awaited<ReturnType<typeof collectBundledPluginUiArtifactSources>>>} */
   const admittedPluginArtifacts = new Map();
   const outputDirs = { ...artifactOutputDirs };
   const compilationFailures = [];
-  const retainedInventory = readBundledPluginUiArtifactsRetainedInventory(retainedInventoryPath);
-  const producerInventory = readBundledPluginUiArtifactsRetainedInventory(resolveBundledPluginUiArtifactsOutputPath(repoRoot));
+  const retainedInventory = readBundledPluginUiArtifactsRetainedInventory(retainedInventoryPath, updatedPackages || undefined);
+  const producerInventory = readBundledPluginUiArtifactsRetainedInventory(resolveBundledPluginUiArtifactsOutputPath(repoRoot), updatedPackages || undefined);
   const retainedRoots = retainedInventory.roots;
   const producerRoots = producerInventory.roots;
   const retainedRecords = new Map();
@@ -206,6 +223,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
         const retained = await collectBundledPluginUiArtifactSources(repoRoot, [], { [directory]: root }, { [directory]: manifest });
         if (retained.pluginFailures.length > 0) continue;
         artifactRoots[directory] = root;
+        if (root === cacheRoot) await utimes(root, new Date(), new Date());
         retainedProtocolExternals = record.protocolExternals;
         break;
       }
@@ -249,7 +267,7 @@ export async function prepareSourcePluginUiArtifacts({ repoRoot, outputDir, plug
   const result = await generateBundledPluginUiArtifacts({
     repoRoot, outputPath, artifactRoots, artifactOutputDirs: outputDirs, artifactStoreDir,
     pluginManifests, compilationFailures, admittedPluginArtifacts, publicationMode: 'source',
-    retainedArtifactDirectories: new Set(Object.keys(retainedArtifactOutputDirs)),
+    retainedArtifactDirectories: new Set(Object.keys(retainedArtifactOutputDirs)), retainedRows, updatedPackages,
   });
   const publicationPackageInputs = new Map();
   const reusedInputRecords = [];

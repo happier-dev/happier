@@ -199,6 +199,7 @@ async function runHostedGraph(request, { env, read, resolveCommand, previous }) 
         if (recorded.node !== node.id || recorded.sourceSha !== request.sourceSha
             || recorded.version !== version || recorded.environment !== request.environment
             || recorded.controlSha !== run.controlSha || recorded.parentRunId !== request.resumeRunId
+            || (recorded.rehearsal ?? false) !== (request.rehearsal === true)
             || !isDeepStrictEqual(npmPublicationIdentity(recorded.npm), npmPublicationIdentity(request.npm))
             || !isDeepStrictEqual(recorded.delivery, delivery)) {
           throw new Error('[release] hosted node checkpoint does not match the admitted operation');
@@ -349,7 +350,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     output({ request: JSON.stringify(request), node: request.node });
     if (env.CLI_REQUEST_FILE) {
       const { node, sourceSha, version, environment, controlSha, parentRunId } = request;
-      writeFileSync(env.CLI_REQUEST_FILE, JSON.stringify({ node, sourceSha, version, environment, controlSha, parentRunId, npm: request.npm, delivery: request.delivery }));
+      writeFileSync(env.CLI_REQUEST_FILE, JSON.stringify({
+        node, sourceSha, version, environment, controlSha, parentRunId,
+        rehearsal: request.rehearsal === true, npm: request.npm, delivery: request.delivery,
+      }));
     }
     return;
   }

@@ -1,10 +1,12 @@
+import { DiscussionAddressV1Schema } from '../discussions/references.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
-import { WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
+import { WorkflowMetricGranularityV1Schema, WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
   WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
+import { WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
 import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 
 const name = z.string().check(z.minLength(1));
@@ -12,15 +14,28 @@ const measurement = { measure: name, unit: name, subject: name };
 export const WorkflowReadingBasisV1Schema = lazyZodSchema(() => z.strictObject(measurement));
 export type WorkflowReadingBasisV1 = z.infer<typeof WorkflowReadingBasisV1Schema>;
 
-/** Saved source operands, including connection references in the Action's declared input fields. */
-export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
+const bindingFields = () => ({
   action: asProtocolZod(PluginContributionIdentityV1Schema),
   inputs: z.record(z.string(), StrictJsonValueSchema),
   ...measurement,
-  granularity: z.union([z.enum(['hour', 'day', 'week']), z.number().check(z.int(), z.positive())]),
-  rangeInput: name,
+  granularity: WorkflowMetricGranularityV1Schema,
+});
+
+/** A source which can read an explicit historical range. */
+export const WorkflowRangedReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...bindingFields(), rangeInput: name,
 }).check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.rangeInput),
   { path: ['rangeInput'], message: 'A requested range must have its own Action input' })));
+type WorkflowRangedReadingBindingV1 = z.infer<typeof WorkflowRangedReadingBindingV1Schema>;
+
+/** Saved source operands which can be replayed for each look. */
+export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.union([
+  WorkflowRangedReadingBindingV1Schema,
+  z.strictObject({ ...bindingFields(), previousSampleInput: name })
+    .check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.previousSampleInput), {
+      path: ['previousSampleInput'], message: 'The previous sample comes from Workflow history',
+    })),
+]));
 export type WorkflowReadingBindingV1 = z.infer<typeof WorkflowReadingBindingV1Schema>;
 
 const readingMetadata = { ...measurement, period: WorkflowMetricPeriodV1Schema };
@@ -29,7 +44,8 @@ export const WorkflowReadingMetadataV1Schema = lazyZodSchema(() => z.strictObjec
 export const WorkflowReadingUnavailableReasonV1Schema = lazyZodSchema(() => z.union([
   WorkflowMetricSeriesUnavailableReasonV1Schema,
   z.enum(['unit_changed', 'measure_changed', 'subject_changed', 'estimate', 'missing_report',
-    'malformed_report', 'truncated_report', 'command_failed', 'revision_unavailable', 'report_unreadable']),
+    'malformed_report', 'truncated_report', 'command_failed', 'revision_unavailable', 'report_unreadable',
+    'previous_sample_required', 'comparison_unavailable', 'counter_reset', 'no_calls']),
 ]));
 
 const sampleCount = z.number().check(z.int(), z.nonnegative());
@@ -42,11 +58,13 @@ const reportedContext = {
 };
 
 /** A producer reports its measurement. The containing invocation owns custody and execution facts. */
+const nextLook = { nextSample: z.optional(StrictJsonValueSchema) };
+
 export const WorkflowReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('value'), ...readingMetadata, ...reportedContext, value: z.number(),
-    coverage: z.enum(['complete', 'partial']) }),
-  z.strictObject({ kind: z.literal('series'), ...readingMetadata, ...reportedContext, series: WorkflowMetricSeriesV1Schema }),
-  z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema }),
+    caseValues: z.optional(z.record(name, z.number())), coverage: z.enum(['complete', 'partial']) }),
+  z.strictObject({ kind: z.literal('series'), ...readingMetadata, ...reportedContext, ...nextLook, series: WorkflowMetricSeriesV1Schema }),
+  z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema, ...nextLook }),
 ]));
 export type WorkflowReadingV1 = z.infer<typeof WorkflowReadingV1Schema>;
 export const WorkflowReadingV1ProtocolSchema = projectZodProtocolSchema(WorkflowReadingV1Schema);
@@ -75,7 +93,7 @@ export const WorkflowAddressedReadingV1Schema = lazyZodSchema(() => z.extend(Wor
 export type WorkflowAddressedReadingV1 = z.infer<typeof WorkflowAddressedReadingV1Schema>;
 
 export function prepareWorkflowReadingInvocationV1(
-  binding: WorkflowReadingBindingV1,
+  binding: WorkflowRangedReadingBindingV1,
   range: z.infer<typeof WorkflowMetricPeriodV1Schema>,
 ) {
   return {
@@ -103,12 +121,23 @@ const publicCheckReading = {
   at: z.number().check(z.int(), z.nonnegative()),
   period: z.optional(WorkflowMetricPeriodV1Schema),
   outcome: z.enum(['good', 'crossed', 'failed']),
+  told: z.optional(z.boolean()),
 };
 export const WorkflowPublicCheckReadingV1Schema = lazyZodSchema(() => z.strictObject(publicCheckReading));
+export type WorkflowPublicCheckReadingV1 = z.infer<typeof WorkflowPublicCheckReadingV1Schema>;
+
+const WorkflowCheckToldNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  title: name,
+  body: z.optional(z.string()),
+  curve: z.optional(WorkflowMetricNoticeCurveV1Schema),
+}));
+export type WorkflowCheckToldNoticeV1 = z.infer<typeof WorkflowCheckToldNoticeV1Schema>;
 
 /** One settled view of a check, scoped to the Run that performed the look. */
 export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
   ...publicCheckReading,
+  /** A retained Inbox write, redacted to true where only public facts are visible. */
+  told: z.optional(z.union([z.boolean(), WorkflowCheckToldNoticeV1Schema])),
   value: z.optional(z.number()),
   limits: z.optional(z.array(z.number())),
   reason: z.optional(name),
@@ -124,3 +153,66 @@ export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type WorkflowCheckReadingV1 = z.infer<typeof WorkflowCheckReadingV1Schema>;
+
+/** A source selects scalar display fields. Null answered means the source could not establish the answer state. */
+export const WorkflowListReadingRowV1Schema = lazyZodSchema(() => z.strictObject({
+  id: name,
+  fields: z.record(name, z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  answered: z.nullable(z.boolean()),
+}));
+export type WorkflowListReadingRowV1 = z.infer<typeof WorkflowListReadingRowV1Schema>;
+
+export const WorkflowListReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('list'),
+  /** Stable identity of the selected list, including any membership filters. */
+  subject: name,
+  /** Whether an omitted row is known to be absent from the selected list. */
+  complete: z.boolean(),
+  rows: z.array(WorkflowListReadingRowV1Schema).check(z.refine(
+    rows => new Set(rows.map(row => row.id)).size === rows.length,
+    { message: 'A list reading has one entry per row id' },
+  )),
+}));
+export type WorkflowListReadingV1 = z.infer<typeof WorkflowListReadingV1Schema>;
+
+export const WorkflowAddressedListReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  reading: WorkflowListReadingV1Schema,
+  source: z.strictObject({
+    kind: z.literal('discussion'),
+    invocation: WorkflowAcceptedInvocationAddressV1Schema,
+    discussion: DiscussionAddressV1Schema,
+  }),
+}));
+export type WorkflowAddressedListReadingV1 = z.infer<typeof WorkflowAddressedListReadingV1Schema>;
+
+export type WorkflowListComparisonV1 =
+  | Readonly<{ kind: 'incomparable'; reason: 'subject_changed' }>
+  | Readonly<{
+    kind: 'compared';
+    newRows: readonly WorkflowListReadingRowV1[];
+    goneRows: readonly WorkflowListReadingRowV1[];
+    newUnansweredRows: readonly WorkflowListReadingRowV1[];
+  }>;
+
+export function compareWorkflowListReadingsV1(
+  prior: WorkflowAddressedListReadingV1,
+  current: WorkflowAddressedListReadingV1,
+): WorkflowListComparisonV1 {
+  if (prior.reading.subject !== current.reading.subject || prior.source.discussion.serverId !== current.source.discussion.serverId
+    || prior.source.discussion.discussionId !== current.source.discussion.discussionId) {
+    return { kind: 'incomparable', reason: 'subject_changed' };
+  }
+
+  const added = (before: WorkflowListReadingV1, after: WorkflowListReadingV1) => {
+    if (!before.complete) return [];
+    const known = new Set(before.rows.map(row => row.id));
+    return after.rows.filter(row => !known.has(row.id));
+  };
+  const newRows = added(prior.reading, current.reading);
+  return {
+    kind: 'compared',
+    newRows,
+    goneRows: added(current.reading, prior.reading),
+    newUnansweredRows: newRows.filter(row => row.answered === false),
+  };
+}

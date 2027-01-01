@@ -4,7 +4,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import { SessionInputHandoffResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { designMarkupApprovalInbox, readDesignHandoff, type DesignHandoff } from '../designMessages.js';
 import type { DesignMarkupStroke } from './designEditorParts.js';
@@ -31,6 +31,29 @@ function markupKey(device: DesignDraftDevice, scene: string): string {
 export function designFeedbackDraftKey(ref: CanvasNodeRefV1['ref'] | Readonly<{ serverId: string; checkoutId: string }>): string {
   const identity = 'artifactId' in ref ? [ref.serverId, ref.artifactId] : [ref.serverId, 'repo', ref.checkoutId];
   return `designFeedback:${JSON.stringify(identity)}`;
+}
+
+const ProposalAskDraftsSchema = z.record(z.string(), z.string());
+export type DesignProposalAskDrafts = z.infer<typeof ProposalAskDraftsSchema>;
+
+function proposalAskDraftKey(device: DesignDraftDevice) {
+  return `${device.key}:proposalAsk`;
+}
+
+export async function readDesignProposalAskDrafts(device: DesignDraftDevice) {
+  const result = await device.request({ operation: 'read', key: proposalAskDraftKey(device) });
+  if (result.status !== 'ready') throw new Error('Design draft unavailable');
+  return ProposalAskDraftsSchema.safeParse(result.value).data;
+}
+
+export async function writeDesignProposalAskDraft(device: DesignDraftDevice, proposalId: string, text: string) {
+  const result = await device.request({
+    operation: 'update',
+    key: proposalAskDraftKey(device),
+    initial: {},
+    ...(text ? { set: { [proposalId]: text } } : { unset: [proposalId] }),
+  });
+  if (result.status !== 'ready') throw new Error('Design draft unavailable');
 }
 
 export type DesignFeedbackDraftDevice = DesignDraftDevice & Readonly<{
@@ -197,6 +220,17 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
   function editDraft(scene: string, edit: MarkupEdit) {
     const entry = open(scene);
     if (entry.value.status !== 'ready') return;
+    if (edit === 'clear' && device) {
+      const previous = entry.value.draft;
+      publish(entry, { status: 'loading', draft: previous });
+      const finish = (saved: boolean) => {
+        const draft = saved ? EMPTY_DESIGN_MARKUP_DRAFT : entry.value.draft ?? previous;
+        publish(entry, { status: 'ready', draft });
+        if (!saved) onSaveFailure();
+      };
+      void persistMarkupEdit(device, scene, edit).then(result => finish(result.status === 'ready'), () => finish(false));
+      return;
+    }
     projectEdit(entry, edit);
     if (!device) return;
     void persistMarkupEdit(device, scene, edit).then(result => {

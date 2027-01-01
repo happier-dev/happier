@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -14,8 +14,15 @@ const run = createRunDirs({ runLabel: 'dbw-p1-discovery-census' });
 const actionAdmissionPath = bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1);
 const actionDispatchPath = `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`;
 
+let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>>;
+
+beforeAll(async () => {
+  const started = performance.now();
+  fixture = await startDatabaseWorkbenchInsightsFixture({ testDir: run.testDir('selected-target') });
+  console.info('F1 selected-target fixture ready', { elapsedMs: Math.round(performance.now() - started) });
+}, 0);
+
 it('F1 discovers the same selected target without scanning unrelated Home Machines and Sessions', async () => {
-  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir: run.testDir('selected-target') });
   try {
     const action = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) };
     const { machineId } = fixture.machine.target;

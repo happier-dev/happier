@@ -10,7 +10,7 @@ import { VersionsChoiceContent, type VersionsReach } from '@/components/projects
 import type { DeploymentPages } from '@/components/projects/deployments/versions/useDeploymentPages';
 import { createVisitorFlags } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
-export const NEW_CHANGE_STATES = ['test', 'test-app', 'flag', 'flag-app', 'flag-first', 'pages', 'pages-edit', 'pages-pictures', 'pages-uncounted', 'say', 'say-versions', 'say-flag', 'have', 'have-none', 'values', 'values-none'] as const;
+export const NEW_CHANGE_STATES = ['test', 'test-app', 'test-domain', 'flag', 'flag-app', 'flag-domain', 'flag-first', 'pages', 'pages-edit', 'pages-pictures', 'pages-uncounted', 'say', 'say-versions', 'say-flag', 'have', 'have-none', 'values', 'values-none'] as const;
 export type NewChangeSpecimenState = (typeof NEW_CHANGE_STATES)[number];
 
 const NOOP = () => {};
@@ -45,7 +45,7 @@ export function NewChangeSpecimen({ state }: Readonly<{ state: NewChangeSpecimen
     return (
         <View testID="visitor-versions-specimen" style={styles.root}>
             <NewChangeView key={state} first={state === 'flag-first'} kind={flag ? 'flag' : 'test'} pages={state === 'pages-uncounted' ? { ...PAGES, status: 'notCounted', pages: [] } : PAGES}
-                outOfReach={state.endsWith('app') ? 'app' : null} ready={none ? [] : readyChanges(flags, 'env-production')} values={none ? [] : manyValues(flags)}
+                outOfReach={state.endsWith('app') ? 'app' : state.endsWith('domain') ? 'noDomain' : null} onOpenDomains={NOOP} ready={none ? [] : readyChanges(flags, 'env-production')} values={none ? [] : manyValues(flags)}
                 designs={none ? [] : [{ id: 'design-1', title: 'Newsletter with a letter', pictureUris: [], updatedAt: Date.now() - 6 * 86_400_000 }, ...[3, 2].map((count) => ({ id: `design-${count}`, title: count === 3 ? 'Sign-up page, spring' : 'Product page on a table', pictureUris: FRAMES.slice(0, count), updatedAt: Date.now() - 7 * 86_400_000 }))]}
                 pictures={state.endsWith('pictures') || state === 'say' ? PICTURES : undefined} places={PLACES} placeId="env-production" onPlace={NOOP}
                 initialPath={state === 'say' || state === 'say-versions' ? '/newsletter' : null}

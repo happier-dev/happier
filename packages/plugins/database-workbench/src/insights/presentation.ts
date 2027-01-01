@@ -1,11 +1,23 @@
 import type { DatabaseFindingV1, DatabaseStatsObservationV1, DatabaseStatsReadV1, DatabaseStatsStatementV1 } from '@happier-dev/plugin-sdk/database';
 
+import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../ui/surface/pageSize.js';
+
 type StatementRead = Extract<DatabaseStatsReadV1, { group: 'statements' }>;
 
 /** Selecting a statement starts at the first page of that exact key. */
 export function selectDatabaseStatement(request: StatementRead, statementKey: string): StatementRead {
     return { ...request, selection: { ...request.selection,
         page: { ...request.selection.page, offset: 0 }, statementKey } };
+}
+
+export const STATEMENTS_BY_TOTAL_TIME: StatementRead = {
+    kind: 'stats.read',
+    group: 'statements',
+    selection: { page: { rows: WORKBENCH_DISPLAY_PAGE_ROWS, offset: 0 }, order: 'totalTime' },
+};
+
+export function statementByKey(statementKey: string): StatementRead {
+    return selectDatabaseStatement(STATEMENTS_BY_TOTAL_TIME, statementKey);
 }
 
 /** Mean time per call from cumulative counters; none before the first call. */

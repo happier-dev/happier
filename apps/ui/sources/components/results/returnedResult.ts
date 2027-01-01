@@ -8,6 +8,9 @@ import { t } from '@/text';
 /** Something that came back and can be looked at. A check of the whole report is a line of its own (`ResultCheckLine`). */
 export type ReturnedResultReference = Exclude<WorkerDeliverableReferenceV1, Readonly<{ kind: 'check_outcome' }>>;
 
+/** A finished round of a Review, which stands beside what was returned. Its own list says what it is and how it came out. */
+export type ReturnedReviewReference = Readonly<{ kind: 'review'; icon: IconName; title: string; fact: string | null }>;
+
 export type ReturnedResultPresentation = Readonly<{
     icon: IconName;
     title: string;
@@ -54,11 +57,17 @@ function describeNotKept(code: string): string {
         case 'artifact_source_transfer_failed': return t('sessionWork.cameBack.notKept.unreachable');
         case 'permission_denied':
         case 'requester_account_context_unavailable': return t('sessionWork.cameBack.notKept.somebodyElse');
+        case 'filesystem_identity_custody_unavailable': return t('sessionWork.cameBack.notKept.requesterCheckout');
         case 'artifact_encryption_material_unavailable':
         case 'account_encryption_mode_unavailable': return t('sessionWork.cameBack.notKept.locked');
         case 'download_too_large': return t('sessionWork.cameBack.notKept.tooLarge');
         default: return t('sessionWork.cameBack.notKept.other');
     }
+}
+
+/** The document itself is kept. Only its return couldn’t be recorded on it. */
+function describeNotListed(code: string): string {
+    return t(code === 'artifact_owner_mismatch' ? 'sessionWork.cameBack.notKept.notYours' : 'sessionWork.cameBack.notKept.notListed');
 }
 
 function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonly<{ title: string; repository: string }> | null }> {
@@ -71,25 +80,37 @@ function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonl
     }
 }
 
+/**
+ * A Workflow step's file without a kept entry. Its report can't say where the file is: the Run decides that after the
+ * answer. `settling`: not decided, or not known here. `not_kept`: the Run is done with the step and kept no entry.
+ */
+export type UnkeptStepFile = 'settling' | 'not_kept';
+
 /** What one returned thing says in the small What came back. Everything comes from the report itself: no read. */
-export function presentReturnedResult(reference: ReturnedResultReference): ReturnedResultPresentation {
+export function presentReturnedResult(reference: ReturnedResultReference | ReturnedReviewReference, stepFile?: UnkeptStepFile): ReturnedResultPresentation {
     switch (reference.kind) {
         case 'artifact':
         case 'screenshot': {
             const kind = reference.kind === 'screenshot' && !reference.mime ? 'picture' : readResultKind(reference.mime, reference.sourcePath);
             const label = t(`sessionWork.cameBack.kind.${kind}`);
             const title = reference.title ?? readPathTitle(reference.sourcePath);
-            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`), problem: null,
+            const refusal = reference.kind === 'artifact' && reference.bodyVersion !== undefined ? reference.notKept : undefined;
+            return { icon: KIND_ICONS[kind], title: title ?? label, fact: title ? label : null, open: t(`sessionWork.cameBack.open.${kind}`),
+                problem: refusal ? describeNotListed(refusal.code) : null,
                 kept: { artifactId: reference.artifactId, bodyVersion: reference.bodyVersion } };
         }
         case 'workspace_file': {
             const kind = readResultKind(undefined, reference.path);
-            // Neither a missing file nor one outside the worker's folder can be read there now.
-            const unreadable = reference.notKept?.code === 'ENOENT' || reference.notKept?.code === 'artifact_source_forbidden';
+            // Neither a missing file nor one outside the worker's folder can be read there now. Why a step's file was not
+            // kept isn't known here, mostly it was missing: it leads nowhere rather than to a page that fails.
+            const unreadable = stepFile === 'not_kept' || reference.notKept?.code === 'ENOENT' || reference.notKept?.code === 'artifact_source_forbidden';
             return { icon: KIND_ICONS[kind], title: reference.title ?? readPathTitle(reference.path) ?? reference.path,
-                fact: t('sessionWork.cameBack.onWorkersComputer'), open: unreadable ? null : t(`sessionWork.cameBack.open.${kind}`),
-                problem: reference.notKept ? describeNotKept(reference.notKept.code) : null };
+                fact: stepFile ? null : t('sessionWork.cameBack.onWorkersComputer'), open: unreadable ? null : t(`sessionWork.cameBack.open.${kind}`),
+                problem: stepFile === 'not_kept' ? t('sessionWork.cameBack.notKept.step')
+                    : reference.notKept ? describeNotKept(reference.notKept.code) : null };
         }
+        case 'review':
+            return { icon: reference.icon, title: reference.title, fact: reference.fact, open: t('reviewWalkthrough.detail.openReview'), problem: null };
         case 'pull_request': {
             const { host, pullRequest } = readAddress(reference.url);
             return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),

@@ -361,6 +361,19 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
+  it('offers the address that connected when the Home\'s own address only works on its machine', async () => {
+    const own = 'http://studio.localhost:19500';
+    const { screen } = await renderResult({
+      id: 'local-only-home', name: 'Studio', serverUrl: own, canonicalServerUrl: own, serverIdentityId: 'srv_local_only_result',
+      addressSelection: { serverIdentityId: 'srv_local_only_result', enteredUrl: 'https://studio.tailnet.example.ts.net:19520', canonicalServerUrl: own, useCanonical: false },
+    });
+    const address = screen.findAllByTestId('add-home.address').find((node) => typeof node.props.value === 'string');
+    expect(address?.props.value).toBe('https://studio.tailnet.example.ts.net:19520');
+    expect(address?.props.accessibilityLabel).toBe('Your Home’s address');
+    expect(screen.findAllByTestId('add-home.kept-address-note')).toHaveLength(0);
+    await screen.unmount();
+  });
+
   it('adds no note when the person did not keep another address', async () => {
     const { screen } = await renderResult({ id: 'plain-home', name: 'Studio', serverUrl: 'https://plain.example.test:53443' });
     expect(screen.findAllByTestId('add-home.kept-address-note')).toHaveLength(0);

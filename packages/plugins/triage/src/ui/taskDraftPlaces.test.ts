@@ -28,7 +28,7 @@ function windowRows(evidence: readonly Readonly<{ sourceInstanceId?: string; rep
 }
 
 describe('Session repository suggestions for the existing Where choices', () => {
-  it('defaults to the built-in task only after that source answered without a failure', () => {
+  it('defaults to the built-in task when its configured source row is known, despite transient window health', () => {
     const internal = { ...place, source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' };
     const snapshot = (health: TriageListLaneHealthV1): TriageListWindowSnapshotV1 => ({
       freshness: 'fresh', pending: 'idle', passes: 1, configuredSources: [],
@@ -40,11 +40,11 @@ describe('Session repository suggestions for the existing Where choices', () => 
     const places = [place, internal];
     const readable = snapshot({ kind: 'walkFinished' });
     expect(defaultTriageTaskDraftPlaceV1(places, undefined)).toBeUndefined();
-    expect(defaultTriageTaskDraftPlaceV1(places, snapshot({ kind: 'unavailable' }))).toBeUndefined();
-    expect(defaultTriageTaskDraftPlaceV1(places, snapshot({ kind: 'failed', failure: { class: 'transient', code: 'unreachable' } }))).toBeUndefined();
+    expect(defaultTriageTaskDraftPlaceV1(places, snapshot({ kind: 'unavailable' }))).toBe(internal);
+    expect(defaultTriageTaskDraftPlaceV1(places, snapshot({ kind: 'failed', failure: { class: 'transient', code: 'unreachable' } }))).toBe(internal);
     expect(defaultTriageTaskDraftPlaceV1(places, { ...readable,
       unreadableSources: [{ sourceInstanceId: instance, message: 'The read did not settle.' }],
-    })).toBeUndefined();
+    })).toBe(internal);
     expect(defaultTriageTaskDraftPlaceV1(places, readable)).toBe(internal);
   });
 

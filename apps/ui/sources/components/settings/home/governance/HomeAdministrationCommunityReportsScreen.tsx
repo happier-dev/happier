@@ -121,7 +121,7 @@ function CommunityReportPane(
   const [pending, setPending] = React.useState<DecisionOperation | null>(null);
   const inFlightRef = React.useRef(false);
   const canRequestDecision = context.mutationsAvailable && context.projection.capabilities.manageAccounts;
-  const { result: reportedListing, retry: retryReportedListing, refreshIfVersionChanged } = useCommunityReportListing(
+  const { result: reportedListing, retry: retryReportedListing, applyComparisonRead } = useCommunityReportListing(
     listingOpen || canRequestDecision ? lifetime : null, report.id, props.readAt,
   );
   // The exact report read admits the actor against this publisher through Home's moderation policy.
@@ -134,38 +134,39 @@ function CommunityReportPane(
     async (operation: DecisionOperation) => {
       if (inFlightRef.current) return;
       const listing = report.title || report.slug;
-      let reason: string | null | undefined;
-      if (operation === 'restrict') {
-        reason = await requestCommunityRestrictionReason(listing);
-      } else {
-        const prompt =
-          operation === 'restore'
-            ? {
-                title: t('homeGovernance.communityReports.restoreTitle', { listing }),
-                body: t('homeGovernance.communityReports.restoreBody'),
-              }
-            : operation === 'purge'
-              ? {
-                  title: t('homeGovernance.communityReports.purgeTitle', { listing }),
-                  body: t('homeGovernance.communityReports.purgeBody'),
-                }
-              : {
-                  title: t('homeGovernance.communityReports.dismissTitle'),
-                  body: t('homeGovernance.communityReports.dismissBody'),
-                };
-        reason = (await Modal.prompt(prompt.title, prompt.body, {
-          placeholder: t('homeGovernance.person.publicProfileReason'),
-          confirmText: decisionLabel(operation),
-        }))?.trim();
-      }
-      if (!reason) return;
-      // Bind the decision to the credential current when the reason was given.
+      let reason = '';
+      // The decision belongs to the Account that opened the question, not to one signed in while it was open.
       const target = await confirmForCapturedAccount(
         {
           captureDestructiveTarget: () =>
             context.captureDestructiveTarget?.() ?? null,
         },
-        async () => true,
+        async () => {
+          if (operation === 'restrict') {
+            reason = (await requestCommunityRestrictionReason(listing)) ?? '';
+          } else {
+            const prompt =
+              operation === 'restore'
+                ? {
+                    title: t('homeGovernance.communityReports.restoreTitle', { listing }),
+                    body: t('homeGovernance.communityReports.restoreBody'),
+                  }
+                : operation === 'purge'
+                  ? {
+                      title: t('homeGovernance.communityReports.purgeTitle', { listing }),
+                      body: t('homeGovernance.communityReports.purgeBody'),
+                    }
+                  : {
+                      title: t('homeGovernance.communityReports.dismissTitle'),
+                      body: t('homeGovernance.communityReports.dismissBody'),
+                    };
+            reason = (await Modal.prompt(prompt.title, prompt.body, {
+              placeholder: t('homeGovernance.person.publicProfileReason'),
+              confirmText: decisionLabel(operation),
+            }))?.trim() ?? '';
+          }
+          return reason !== '';
+        },
       );
       if (!target) return;
       const decision: CommunityIndexModerationDecision =
@@ -238,7 +239,7 @@ function CommunityReportPane(
         ) : null}
       </ItemGroup>
       {lifetime && listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id}
-        result={reportedListing} retry={retryReportedListing} refreshIfVersionChanged={refreshIfVersionChanged} /> : null}
+        result={reportedListing} retry={retryReportedListing} applyComparisonRead={applyComparisonRead} /> : null}
       <ItemGroup
         title={t('homeGovernance.communityReports.decision')}
         surface="none"

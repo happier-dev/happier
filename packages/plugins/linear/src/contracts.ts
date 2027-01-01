@@ -18,6 +18,7 @@ export const LINEAR_SORT_COLUMNS: ReadonlyMap<TriageListSortFieldV1, string> = n
 
 export const LINEAR_PLUGIN_ID = 'happier.linear';
 export const LINEAR_SOURCE_ID = 'linear-issues';
+export const LINEAR_ISSUE_COLLISION_SCOPE = 'linear';
 export const LINEAR_SERVICE_ID = 'linear-account';
 export const LINEAR_PURPOSE = 'linear-api';
 export const LINEAR_PERSONAL_KEY = 'personal-api-key';
@@ -61,6 +62,7 @@ export const LINEAR_EDIT_FIELDS = LINEAR_CREATE_FIELDS.filter((field) => field !
 
 // Triage cannot offer a label picker until Linear provides a directory of native label IDs.
 export const LINEAR_TRIAGE_TASK_FIELDS = {
+  requestedCreateIdCollisionScope: LINEAR_ISSUE_COLLISION_SCOPE,
   createFields: LINEAR_CREATE_FIELDS.filter(field => field !== 'labelIds'),
   editFields: LINEAR_EDIT_FIELDS.filter(field => field !== 'labelIds'),
 };
@@ -129,7 +131,7 @@ export const LinearDetailInputSchema = defineProtocolObject({
 export type LinearDetailInput = ReturnType<typeof LinearDetailInputSchema.parse>;
 // A comment also names who wrote it and when, so Activity can place it on the shared timeline.
 export const LinearDetailEntrySchema = defineProtocolObject({
-  id, title: text, body: text.optional(), author: text.optional(), atMs: defineProtocolNumber({ integer: true }).optional(),
+  id, title: text, body: text.optional(), author: text.optional(), byViewer: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(), atMs: defineProtocolNumber({ integer: true }).optional(),
 }, { policy: 'closed' });
 export const LinearDetailResultSchema = defineProtocolUnion([
   defineProtocolObject({

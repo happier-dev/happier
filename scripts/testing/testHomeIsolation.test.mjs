@@ -49,6 +49,38 @@ test('test Home clears an ambient Stack dependency root and runtime identity', (
   assert.equal(result.status, 0, result.stderr);
 });
 
+test('test Home clears inherited Session MCP inputs before tests can opt in', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { join } from 'node:path';
+    import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SESSION_MCP_REGISTRATION_ENV } from './apps/cli/src/mcp/runtime/sessionMcpEnvironment.ts';
+    import { createTestTempDirectory } from './scripts/testing/process/temporaryDirectories.mjs';
+    import { createTestHomeEnvironment, installTestHomeEnvironment } from './scripts/testing/testHomeEnvironment.mjs';
+    const fixture = createTestTempDirectory('happier-ambient-session-');
+    Object.assign(process.env, {
+      [SESSION_MCP_CONTEXT_FILE_ENV]: join(fixture.root, 'no-session.json'),
+      [SESSION_MCP_BEARER_ENV]: 'fixture-bearer',
+      [SESSION_MCP_REGISTRATION_ENV]: 'fixture-registration',
+    });
+    const configHome = createTestHomeEnvironment();
+    const sessionKeys = [SESSION_MCP_CONTEXT_FILE_ENV, SESSION_MCP_BEARER_ENV, SESSION_MCP_REGISTRATION_ENV];
+    try {
+      const configEnv = { ...process.env, ...configHome.env };
+      assert.equal(sessionKeys.some(key => Boolean(configEnv[key])), false, 'configuration inherited a Session');
+      const workerHome = installTestHomeEnvironment();
+      try {
+        // Left out, not empty: a real relay refuses an empty context file.
+        assert.equal(sessionKeys.some(key => key in process.env), false, 'worker inherited a Session');
+      } finally { workerHome.cleanup(); }
+    } finally {
+      configHome.cleanup();
+      fixture.cleanup();
+    }
+  `], { cwd: repoRoot, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
 test('an isolated user Home can be the native process working directory', () => {
   const home = createTestHomeEnvironment();
   try {
@@ -151,12 +183,18 @@ test('package harnesses isolate even a configuration import before worker setup'
   const sentinel = createTestTempDirectory('happier-home-sentinel-');
   const before = { ...process.env };
   try {
+    await import('./process/registerCliSourceRuntime.mjs');
+    const { workspacePackageSourcesPlugin } = await import('../../apps/cli/scripts/vitestWorkspacePackageResolution.ts');
     for (const config of configs) {
       process.env.HAPPIER_HOME_DIR = sentinel.root;
       const ctx = await createVitest('test', {
         config: resolve(repoRoot, config), root: dirname(resolve(repoRoot, config)),
         watch: false, include: [],
-      }, { resolve: { alias: [{ find: /^@\//u, replacement: `${resolve(repoRoot, 'apps/cli/src')}/` }] } });
+      }, {
+        // This fixture imports CLI source through harnesses that do not own its dependency graph.
+        plugins: [workspacePackageSourcesPlugin],
+        resolve: { alias: [{ find: /^@\//u, replacement: `${resolve(repoRoot, 'apps/cli/src')}/` }] },
+      });
       try {
         // Vitest installs config.env before loading setup-file dependencies.
         // Deliberately capture configuration before any worker setup/reload.

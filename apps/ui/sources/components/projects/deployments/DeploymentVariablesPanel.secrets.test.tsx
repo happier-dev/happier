@@ -132,6 +132,15 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
 }
 const prefix = 'project-deployments.environment.variable.API_KEY';
 
+it('invites only people who can change the variables to add one', async () => {
+  const member = await mount(false, undefined, undefined, undefined, undefined, { emptyVariables: true, teamMember: true });
+  expect(member.screen.getTextContent()).toContain('No variables yet');
+  expect(member.screen.getTextContent()).not.toContain('Add a secret or a plain value');
+  await home!.dispose();
+  const owner = await mount(false, undefined, undefined, undefined, undefined, { emptyVariables: true });
+  expect(owner.screen.getTextContent()).toContain('Add a secret or a plain value');
+});
+
 it('opens an empty Variables editor without loading the Saved Secret catalog', async () => {
   const { screen } = await mount(true, undefined, undefined, undefined, undefined, { emptyVariables: true });
   expect(screen.findByTestId('project-deployments.environment.variables.empty')).not.toBeNull();

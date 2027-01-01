@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     PLUGIN_UI_HOST_API_VERSION_V1,
     PLUGIN_UI_HOST_METHODS_V1,
+    isPluginUiHostMethodSupportedInVersionV1,
     type PluginUiHostApiWireEnvelopeV1,
 } from '@happier-dev/protocol/plugins/ui/client';
 
@@ -30,7 +31,7 @@ describe('W27-G Plugin SDK clientTransport performance contracts', () => {
                             kind: 'negotiated',
                             identity,
                             apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
-                            methods: [...PLUGIN_UI_HOST_METHODS_V1],
+                            methods: PLUGIN_UI_HOST_METHODS_V1.filter(method => isPluginUiHostMethodSupportedInVersionV1(method, PLUGIN_UI_HOST_API_VERSION_V1)),
                         });
                         return;
                     }

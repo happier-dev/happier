@@ -176,13 +176,15 @@ describe('Voice Action reference catalog', () => {
       const frame = (captureId: string, base64: string) => ({
         ...identity, status: 'captured', captureId, geometry, frame: { mimeType: 'image/png', base64 },
       });
+      let refusal = 'stale_capture';
       let inputStatus: 'dispatched' | 'verified' | 'interrupted' | 'failed' = 'dispatched';
       let pictureDenied = false;
       const input = vi.fn((_operands: unknown) => ({
         ...identity, status: inputStatus,
         ...(inputStatus === 'verified' ? { property: 'button_pressed' } : {}),
-        ...(inputStatus === 'interrupted' ? { completion: 'unknown' } : {}),
-        ...(inputStatus === 'failed' ? { code: 'stale_capture' } : {}),
+        ...(inputStatus === 'interrupted' ? (refusal === 'human_interrupted'
+          ? { completion: 'known', interruptionCause: refusal, code: 'text_partially_typed' } : { completion: 'unknown' }) : {}),
+        ...(inputStatus === 'failed' ? { code: refusal } : {}),
       }));
       const capture = vi.fn((_operands: unknown) => pictureDenied
         ? { ...identity, status: 'failed', code: 'capture_failed' } : frame('fresh', 'Cg=='));
@@ -241,9 +243,17 @@ describe('Voice Action reference catalog', () => {
       inputStatus = 'interrupted';
       expect(await call('interrupted', 'fresh')).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
       inputStatus = 'failed';
-      expect(await call('third', 'fresh')).toMatchObject({ ok: false, errorCode: 'stale_capture',
-        details: { explanation: expect.stringMatching(/^I haven't pressed or typed anything yet/) } });
+      // Earlier steps of this turn were sent, so a refusal speaks of its own step only.
+      const refused = await call('third', 'fresh');
+      expect(refused).toMatchObject({ ok: false, errorCode: 'stale_capture', details: { explanation: expect.stringMatching(/^That step didn't happen/) } });
       expect(feature.readComputerControlResult(share)).toMatchObject({ ok: true, value: { status: 'failed', code: 'stale_capture' } });
+      refusal = 'human_interrupted';
+      expect(await call('taken over', 'fresh')).toMatchObject({ ok: false, errorCode: 'human_interrupted',
+        details: { explanation: expect.stringMatching(/^I stopped, because you have control\. Anything I had already pressed or typed is still there\./) } });
+      // Taken over in the middle of one typing: part of it stands in the field.
+      inputStatus = 'interrupted';
+      expect(await call('taken over while typing', 'fresh')).toMatchObject({ ok: false, errorCode: 'human_interrupted',
+        details: { code: 'text_partially_typed' } });
       expect(capture).toHaveBeenCalledTimes(3);
       expect(attachImage).toHaveBeenCalledTimes(1);
       // Shared to look at only: nothing is pressed, and Voice can tell why.

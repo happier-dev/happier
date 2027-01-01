@@ -1004,9 +1004,21 @@ describe('the mounted Sentry issue detail body', () => {
 
     await expect(page.getByText('Some values are withheld')).resolves.toBeDefined();
     await expect(page.getByText(
-      '1 value(s) are withheld by Happier, including every frame’s local variables.'
-      + ' 1 sensitive value(s), such as event user fields and tag values, are shown here.',
+      'Withheld by Happier: 1. Local variables and device details are never shown.'
+      + ' Messages, file names, code, tags and user details appear as Sentry sent them.'
+      + ' Check them before you share this event.',
     )).resolves.toBeDefined();
+  });
+
+  it('never calls values withheld when the event only retains sensitive ones', async () => {
+    const harness = createHarness({
+      event: eventProjection({ sensitivePaths: ['user.email', 'tags', 'message'] }),
+    });
+    await mountDetail(harness);
+
+    const body = document.body.textContent ?? '';
+    expect(body).toContain('Some values may be sensitive');
+    expect(body).not.toMatch(/withheld/iu);
   });
 
   /**

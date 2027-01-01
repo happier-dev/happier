@@ -4,6 +4,7 @@ import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/pr
 export class SessionInputDispatchAdmissionError extends Error {
   readonly code: string;
   readonly retryable: boolean;
+  readonly localId?: string;
   /** Set only while the Home can't be reached: the prompt loop keeps the input waiting instead of blocking it. */
   readonly status?: 'preparation_pending';
 
@@ -17,10 +18,15 @@ export class SessionInputDispatchAdmissionError extends Error {
   }
 
   constructor(status: 'rejected' | 'held' | 'outcomeUnknown',
-    options?: ErrorOptions & Readonly<{ reason?: typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE; status?: 'preparation_pending' }>) {
+    options?: ErrorOptions & Readonly<{
+      reason?: typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE;
+      status?: 'preparation_pending';
+      localId?: string;
+    }>) {
     super('Session input is not currently admitted for provider dispatch', options);
     this.code = options?.reason ?? (status === 'rejected' ? 'session_input_rejected' : status === 'held' ? 'session_input_held' : 'session_input_admission_unavailable');
     this.retryable = status !== 'rejected';
     if (options?.status) this.status = options.status;
+    if (options?.localId) this.localId = options.localId;
   }
 }

@@ -15,6 +15,14 @@ function writeProgram({ inputs, blocks, alwaysAtEnd, onRunFailure }: WorkflowDef
 }
 
 /**
+ * Whether this step is a question the experiment asks in its own words: as a bare result it would ask for an ID or a code.
+ */
+export function isExperimentQuestion(definition: Pick<WorkflowDefinitionV1, 'starterOrigin'> | null | undefined, blockId: string | undefined): boolean {
+    return definition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        && (blockId === 'ask-me' || blockId === 'visitor-answer' || blockId === 'visitor-answer-next');
+}
+
+/**
  * Whether this is the experiments starter as it ships. A copy keeps the starter's origin after its steps or inputs were
  * changed; the experiment window knows nothing of those, so only the unchanged starter opens it.
  */

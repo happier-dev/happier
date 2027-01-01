@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isActionRefusedWithoutRequesterSignInV1, readRestrictedRequesterAccountRefusalV1 } from './restrictedMachineCredentialScope.js';
+import { isActionRefusedWithoutRequesterSignInV1, readRestrictedRequesterAccountRefusalV1, refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from './restrictedMachineCredentialScope.js';
 
 describe('a person\'s sign-in on a Machine that runs their work without it', () => {
   it('refuses with the reason the app and CLI explain', () => {
@@ -9,6 +9,11 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
     expect(refusal).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
     expect(refusal && isActionRefusedWithoutRequesterSignInV1(refusal)).toBe(true);
   });
+
+  it.each([['Agent', refuseAgentActionWithoutRequesterSignInV1().error], ['CLI', SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1]])(
+    'tells the %s which setting limits the person there and who can change it', (_caller, message) => {
+      expect(message).toMatch(/Account access.*Restricted.*owner.*Full/);
+    });
 
   const read = { restrictedTarget: true, requesterOperationRead: true, actionId: 'action.operations.get',
     accountId: 'member', custodianAccountId: 'owner' } as const;
@@ -20,6 +25,19 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
   it('still refuses the same read when it would carry the person\'s sign-in', () => {
     const refusal = readRestrictedRequesterAccountRefusalV1(read, 'account_credentials');
     expect(refusal && isActionRefusedWithoutRequesterSignInV1(refusal)).toBe(true);
+  });
+
+  it('lets a person see which reviewers a Restricted computer offers before a Review without a Session, never with their sign-in', () => {
+    const list = { restrictedTarget: true, authentication: { kind: 'account' }, accountEncryptionMode: 'plain',
+      accountId: 'member', custodianAccountId: 'owner', actionId: 'review.engines.list',
+      machineId: 'shared', target: { kind: 'machine', machineId: 'shared' } } as const;
+    expect(readRestrictedRequesterAccountRefusalV1(list, 'forwarded_context')).toBeNull();
+    expect(readRestrictedRequesterAccountRefusalV1({ ...list, accountEncryptionMode: 'e2ee' }, 'forwarded_context')).toBeNull();
+    expect(readRestrictedRequesterAccountRefusalV1(list, 'account_credentials')).not.toBeNull();
+    for (const refused of [{ ...list, target: { kind: 'machine', machineId: 'another' } } as const,
+      { ...list, actionId: 'agents.models.list' }]) {
+      expect(readRestrictedRequesterAccountRefusalV1(refused, 'forwarded_context')).not.toBeNull();
+    }
   });
 
   const managed = (actionId: string, authority?: 'creator_recovery') => ({ restrictedTarget: true, authentication: { kind: 'account' },

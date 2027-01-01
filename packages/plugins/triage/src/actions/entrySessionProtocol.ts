@@ -1,4 +1,4 @@
-import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
+import { TriageEntrySessionTakeV1Schema, TriageOutsideTakeRefusalRowV1Schema, TriageOutsideTaskTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
 export { TriageEntrySessionTakeV1Schema, TriageTakeTaskV1Schema } from './taskTakeProtocol.js';
 export type { TriageTakeTaskV1, TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 import { MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -7,17 +7,18 @@ import { ActionFailureCauseV1ProtocolSchema } from '@happier-dev/plugin-sdk/erro
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/plugin-sdk/contributions';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { ReviewFindingSeverityProtocolSchema } from '@happier-dev/plugin-sdk/reviews';
-import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema, SessionTargetV1Schema, SessionSpawnManagerV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { SessionInputForgeEvidenceV1Schema, SessionMessageSendResultV1ProtocolSchema, ActionSessionAddressV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/plugin-sdk/agents';
 import {
     defineProtocolArray,
+    InternalTaskBaseUnavailableV1ProtocolSchema,
+    InternalTaskStartAdmissionV1ProtocolSchema,
     defineProtocolJsonValue,
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
-    ProtocolActionApprovalRequestCreatedResultSchema,
     ProtocolLaunchProfileIdV2Schema,
     ProtocolWorkspaceAddressV1Schema,
     TodoOutsideTakeFailureV1ProtocolSchema,
@@ -37,6 +38,7 @@ import {
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
     TriagePullRequestReviewTargetV1Schema,
+    TriageEventPrepareReviewWorkspaceRequestV1Schema,
     TriageConfiguredSourceInstanceV1Schema,
     TriageReviewWorkspaceCurrentnessV1Schema,
     TriageReviewWorkspaceObservedRevisionV1Schema,
@@ -46,6 +48,7 @@ import {
     TriagePrepareReviewWorkspaceResultV1Schema,
     TriageVerifyReviewWorkspaceResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
+import { TriageFixIssueRefV1Schema } from '../composer/entryDetailLaunchInput.js';
 import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
 import { TriageEntrySessionLinkDisplayV1Schema } from './sessionLinksProtocol.js';
 import { TriageNewSessionFailureV1Schema } from '../ui/header/newSessionSeedCommand.js';
@@ -173,6 +176,7 @@ const settledSessionChoices = {
 };
 
 const newSessionSpawnMembers = {
+    fixCheckout: defineProtocolUnion([defineProtocolLiteral('unattended'), defineProtocolLiteral('pressed')]).optional(),
     executionTarget: TriageSessionExecutionTargetV1Schema,
     agentTarget: TriageAgentExecutionTargetV1Schema,
     ...settledSessionChoices,
@@ -360,6 +364,7 @@ const TriageStartEntrySessionDeliveryAttachmentV1Schema = defineProtocolObject({
     display: TriageEntrySessionLinkDisplayV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema,
     title: triageAttachmentFallbackTitle,
+    take: TriageOutsideTaskTakeV1Schema.optional(),
 }, { policy: 'closed' });
 
 export const TriageStartEntrySessionDeliveryV1Schema = defineProtocolObject({
@@ -444,6 +449,7 @@ const TriageStartEntrySessionPreparedReviewWorkspaceV1Schema = defineProtocolObj
 export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
     defineProtocolObject({
         phase: defineProtocolLiteral('creationPending'),
+        taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({
@@ -457,6 +463,7 @@ export const TriageStartEntrySessionResumeV1Schema = defineProtocolUnion([
         /** A genuinely unknown admission must resume through its identity owner. */
         delivery: triageSettledDeliveryOutcome.optional(),
         taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
+        taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
         takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
@@ -480,9 +487,13 @@ const startEntrySessionInputMembers = {
     entryRef: TriageEntryRefV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
     display: TriageEntrySessionLinkDisplayV1Schema,
+    /** Lead Session that owns the new Session's Work subtree. */
+    manager: SessionSpawnManagerV1Schema.optional(),
     destination: startEntrySessionInputDestination,
     /** Take work for this Session before anything is sent. */
     take: TriageEntrySessionTakeV1Schema.optional(),
+    /** The Take identity when it differs from the delivery identity or there is no delivery. */
+    takeKey: triageIdentifier.optional(),
     delivery: TriageStartEntrySessionDeliveryV1Schema.optional(),
     /** Explicit birth-planning intent; the canonical start owner owns its role/trigger recipe. */
     orchestrate: defineProtocolLiteral(true).optional(),
@@ -501,6 +512,8 @@ const startEntrySessionInputMembers = {
     resume: TriageStartEntrySessionResumeV1Schema.optional(),
     /** The approval an earlier press of this same start already asked for. */
     approvalArtifactId: triageIdentifier.optional(),
+    /** The Task base admitted before an approval replay. */
+    taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
 };
 type StartEntrySessionInputSchema = ReturnType<typeof defineProtocolObject<typeof startEntrySessionInputMembers, { readonly policy: 'closed' }>>;
 export interface TriageStartEntrySessionAuthoredInputV1 extends ProtocolSchemaInput<StartEntrySessionInputSchema> {}
@@ -531,7 +544,10 @@ const TriageStartEntrySessionReviewContextV1Schema = defineProtocolObject({
 export const TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 = 'entries/prepare-pull-request-review-v1';
 const TriagePrepareSelectedPullRequestReviewInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
-    request: TriageStartEntrySessionReviewWorkspaceRequestV1Schema,
+    request: defineProtocolUnion([
+        TriageStartEntrySessionReviewWorkspaceRequestV1Schema,
+        TriageEventPrepareReviewWorkspaceRequestV1Schema,
+    ]),
     prepareReviewWorkspaceSelection: TriageStartEntrySessionPrepareReviewWorkspaceSelectionV1Schema,
     expectedHeadSha: triageIdentifier,
     sessionId: SessionIdSchema,
@@ -597,6 +613,7 @@ const TriageSelectedPullRequestReviewInputMembersV1 = {
 export const TriageStartPullRequestReviewInputV1Schema = defineProtocolObject({
     ...TriageSelectedPullRequestReviewInputMembersV1,
     ...TriagePullRequestReviewChoiceMembersV1,
+    fixIssue: TriageFixIssueRefV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageStartPullRequestReviewInputV1 = ReturnType<
     typeof TriageStartPullRequestReviewInputV1Schema.parse
@@ -638,9 +655,13 @@ const triageEntrySessionDeliveryFailure = defineProtocolObject({
 export type TriageEntrySessionDeliveryFailureV1 = ReturnType<typeof triageEntrySessionDeliveryFailure.parse>;
 
 // The large outcomes have named types, so declaration output refers to them instead of repeating the send result in each.
+const outsideTakeRefusals = defineProtocolArray(TriageOutsideTakeRefusalRowV1Schema,
+    { maxItems: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }).optional();
+
 const startEntrySessionOpenedMembers = {
     v: defineProtocolLiteral(1),
     type: defineProtocolLiteral('opened'),
+    outsideTakeRefusals,
     linkTag: triageIdentifier.optional(),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
@@ -662,6 +683,7 @@ const startEntrySessionLinkedMembers = {
     v: defineProtocolLiteral(1),
     /** Linked and delivered; the batch owner retained final navigation. */
     type: defineProtocolLiteral('linked'),
+    outsideTakeRefusals,
     linkTag: triageIdentifier.optional(),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
@@ -690,7 +712,10 @@ const startEntrySessionLinkPendingMembers = {
     /** Linking or taking stopped the start before delivery. */
     ...emptySessionRestartMembers,
     type: defineProtocolLiteral('linkPending'),
+    taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
+    outsideTakeRefusals,
     takeRefusal: triageIdentifier.optional(),
+    baseUnavailable: InternalTaskBaseUnavailableV1ProtocolSchema.optional(),
     outsideTake: TodoOutsideTakeFailureV1ProtocolSchema.optional(),
     linkTag: triageIdentifier.optional(),
     takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
@@ -715,8 +740,13 @@ const startEntrySessionLinkPending: ProtocolComposableSchema<Readonly<TriageStar
 
 const startEntrySessionOpenPendingMembers = {
     v: defineProtocolLiteral(1),
-    /** Linked and delivered, but navigation failed. Retry re-opens. */
+    /** Linked, but delivery or navigation still needs a retry. */
     type: defineProtocolLiteral('openPending'),
+    outsideTakeRefusals,
+    taskReleaseFailures: defineProtocolArray(defineProtocolObject({
+        entryRef: TriageEntryRefV1Schema,
+        failure: TriageNewSessionFailureV1Schema,
+    }, { policy: 'closed' }), { maxItems: MAX_TRIAGE_LIST_WINDOW_ROWS_V1 }).optional(),
     linkTag: triageIdentifier.optional(),
     takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
@@ -741,7 +771,9 @@ const startEntrySessionCreationFailedMembers = {
     v: defineProtocolLiteral(1),
     type: defineProtocolLiteral('creationFailed'),
     committedSessionId: SessionIdSchema.optional(),
+    taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
     failureCode: defineProtocolString().optional(),
+    baseUnavailable: InternalTaskBaseUnavailableV1ProtocolSchema.optional(),
     failureCause: ActionFailureCauseV1ProtocolSchema.optional(),
     spawnFailure: defineProtocolJsonValue().optional(),
     /** The creator committed the Session. Retry its launch with the admitted workspace and the same key. */
@@ -785,12 +817,14 @@ const startEntrySessionResult = defineProtocolUnion([
             defineProtocolLiteral('accepted'),
             defineProtocolLiteral('unknown'),
         ]),
+        taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
         preparedReviewWorkspace: TriageStartEntrySessionPreparedReviewWorkspaceV1Schema.optional(),
     }, { policy: 'closed' }),
     startEntrySessionCreationFailed,
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         type: defineProtocolLiteral('workspacePreparationFailed'),
+        baseUnavailable: InternalTaskBaseUnavailableV1ProtocolSchema.optional(),
         failure: TriageNewSessionFailureV1Schema.optional(),
         reason: defineProtocolUnion([
             defineProtocolLiteral('refused'),
@@ -824,13 +858,15 @@ export function projectTriageTaskStartResumeV1(
     result: TriageStartEntrySessionLinkPendingV1 | TriageStartEntrySessionOpenPendingV1 | TriageStartEntrySessionLinkedV1,
 ) {
     return {
+        ...('taskStart' in result && result.taskStart !== undefined ? { taskStart: result.taskStart } : {}),
         ...('taskClaim' in result && result.taskClaim !== undefined ? { taskClaim: result.taskClaim } : {}),
         ...('takeExpectedVersion' in result && result.takeExpectedVersion !== undefined
             ? { takeExpectedVersion: result.takeExpectedVersion } : {}),
     };
 }
 
-export function readTriageEntryCreationFailureCodeV1(result: Pick<Extract<TriageStartEntrySessionResultV1, { type: 'creationFailed' }>, 'failureCode' | 'failureCause'>) {
+export function readTriageEntryCreationFailureCodeV1(result: Pick<Extract<TriageStartEntrySessionResultV1, { type: 'creationFailed' }>, 'failureCode' | 'failureCause' | 'baseUnavailable'>) {
+    if (result.baseUnavailable !== undefined) return result.failureCode;
     const cause = result.failureCause;
     return cause?.errorCode ?? (cause && 'nativeErrorCode' in cause ? cause.nativeErrorCode : undefined) ?? result.failureCode;
 }
@@ -839,10 +875,18 @@ export const TriageStartEntrySessionResultV1Schema: ProtocolComposableSchema<
     TriageStartEntrySessionAuthoredResultV1, TriageStartEntrySessionResultV1
 > = startEntrySessionResult;
 
+/** The approval receipt retains the Task admission that preceded native Session creation. */
+const startEntrySessionApprovalReceipt = defineProtocolObject({
+    kind: defineProtocolLiteral('approval_request_created'),
+    artifactId: triageIdentifier,
+    actionId: triageIdentifier,
+    taskStart: InternalTaskStartAdmissionV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+
 /** What the start Action answers: its verdict, or the approval that creating the Session waits for. */
 const startEntrySessionActionResult = defineProtocolUnion([
     startEntrySessionResult,
-    ProtocolActionApprovalRequestCreatedResultSchema,
+    startEntrySessionApprovalReceipt,
 ]);
 export type TriageStartEntrySessionActionAuthoredResultV1 = ProtocolSchemaInput<typeof startEntrySessionActionResult>;
 export type TriageStartEntrySessionActionResultV1 = ProtocolSchemaOutput<typeof startEntrySessionActionResult>;

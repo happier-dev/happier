@@ -92,7 +92,7 @@ export function registerNativeMemoryPressureShedder(shedder: NativeMemoryPressur
 
 /**
  * Installs the default native refreshable-cache shedders (`expo-image` decoded memory cache,
- * derived transcript list/turn caches, and the reloadable Mermaid WebView runtime script).
+ * derived transcript list/turn caches, and the reloadable Mermaid, PDF.js, CodeMirror, TipTap, Xterm, and Stream WebView runtime scripts).
  * Never drops drafts, transcript continuity, scroll position, or user state. No-op on web.
  */
 export function installDefaultNativeMemoryPressureShedders(): () => void {
@@ -131,6 +131,46 @@ export function installDefaultNativeMemoryPressureShedders(): () => void {
             shed: async () => {
                 const { clearLoadedMermaidWebViewRuntime } = await import('@/components/markdown/mermaidWebViewRuntime');
                 clearLoadedMermaidWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'pdfjs-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedPdfjsWebViewRuntime } = await import('@/components/ui/media/pdf/pdfjsWebViewRuntime');
+                clearLoadedPdfjsWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'codemirror-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedCodeMirrorWebViewRuntime } = await import('@/components/ui/code/editor/bridge/codemirrorWebViewRuntime');
+                clearLoadedCodeMirrorWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'tiptap-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+                clearLoadedTiptapWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'xterm-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedXtermWebViewRuntime } = await import('@/components/terminal/xterm/webview/xtermWebViewRuntime');
+                clearLoadedXtermWebViewRuntime();
+            },
+        }),
+        registerNativeMemoryPressureShedder({
+            id: 'stream-webview-runtime-script',
+            triggers: ['memory_warning', 'background'],
+            shed: async () => {
+                const { clearLoadedStreamWebViewSource } = await import('@/components/stream/renderers/webview/html');
+                clearLoadedStreamWebViewSource();
             },
         }),
     ];

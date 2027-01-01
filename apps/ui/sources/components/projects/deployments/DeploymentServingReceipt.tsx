@@ -29,6 +29,7 @@ import {
   deploymentDurationMs,
   deploymentReceiptAtMs,
   deploymentRevisionLabel,
+  deploymentServingOutageLabel,
 } from './deploymentPresentation';
 import type { useDeploymentReceipt } from './useDeploymentReads';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -78,7 +79,8 @@ export const DeploymentServingReceipt = React.memo(
       receipt: DeploymentServingReceiptValue | null;
       /** A newer deploy failed and this one still serves (lab `envFail`): its own word. */
       still: boolean;
-      down?: boolean;
+      /** What it runs is not up where it is reached: the version stays named, and the card never says it serves. */
+      outage?: 'stopped' | 'down' | null;
       /** The servers don't all run one release: what the Version cell says instead of any single one. `receipt` is null then. */
       noSingleVersion?: string | null;
       address: Readonly<{
@@ -128,6 +130,8 @@ export const DeploymentServingReceipt = React.memo(
     const { receipt } = props;
     const run = props.run ?? null;
     const noAddress = props.noAddress ?? null;
+    const servingLabel = props.outage ? deploymentServingOutageLabel(props.outage)
+      : props.still ? t('projects.deployments.overviewStatus.stillServing') : t('projects.deployments.servingNow');
     const address: typeof props.address = props.address ?? (noAddress ? {
       text: t('newApp.deploy.liveNoAddressRunning', { machine: noAddress.machine }),
       muted: true,
@@ -297,13 +301,12 @@ export const DeploymentServingReceipt = React.memo(
           <View style={styles.top}>
             {/* What leads the card changes in place with one cross-fade: the deploy while it is the news, then the
                 address it went live at (lab siaR3 Q8: the address takes the title). */}
-            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `${props.down ? 'down' : 'serving'}:${address?.text ?? ''}`}
+            <WordCrossFade wordKey={runLeads ? `${run.kind}:${run.title}` : `${props.outage ?? 'serving'}:${address?.text ?? ''}`}
               durationMs={motionTokens.durationMs.base} style={styles.topText}>
               {runLeads ? <RunTitle run={run} variant="heading" /> : (
                 <>
                   <Text variant="meta" style={styles.label}>
-                    {props.down ? t('projects.deployments.healthDown')
-                      : props.still ? t('projects.deployments.overviewStatus.stillServing') : t('projects.deployments.servingNow')}
+                    {servingLabel}
                   </Text>
                   {address ? (
                     <>
@@ -420,7 +423,7 @@ export const DeploymentServingReceipt = React.memo(
             ) : null}
             <HappierPressable
               accessibilityRole="button"
-              accessibilityLabel={t('projects.deployments.servingNow')}
+              accessibilityLabel={servingLabel}
               testID="project-deployments.environment.serving.receipt"
               disabled={!receipt}
               onPress={props.onOpenReceipt}
@@ -450,7 +453,7 @@ export const DeploymentServingReceipt = React.memo(
               // how it was built in one quiet line with its log, then its steps as tracks, never step names as commands.
               <View style={styles.receiptPart} testID="project-deployments.environment.serving.built">
                 <View style={styles.receiptLine}>
-                  {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"); there the
+                  {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NODE6-…"); there the
                       log stands beside the wrapped words, so no separator trails them. */}
                   {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
                     {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>

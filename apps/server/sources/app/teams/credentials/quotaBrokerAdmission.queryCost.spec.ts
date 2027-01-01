@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
@@ -10,7 +11,7 @@ import {
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
-import { verifyProviderBrokerQuotaRouteGrantSignatureV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { signProviderBrokerQuotaRouteGrantV4, verifyProviderBrokerQuotaRouteGrantSignatureV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -81,6 +82,7 @@ describe('quotaBrokerAdmission query cost', () => {
         });
         try {
             await openTeamCredentialQuotaBroker({
+                env: process.env,
                 actorAccountId: recipient.id,
                 request: {
                     v: 4,
@@ -108,6 +110,7 @@ describe('quotaBrokerAdmission query cost', () => {
             data: { enabled: false },
         });
         const disabledResult = await openTeamCredentialQuotaBroker({
+            env: process.env,
             actorAccountId: recipient.id,
             request: {
                 v: 4,
@@ -178,6 +181,7 @@ describe('quotaBrokerAdmission query cost', () => {
             }),
         } });
         const open = (actorAccountId: string) => openTeamCredentialQuotaBroker({
+            env: process.env,
             actorAccountId, request: { v: 4, resourceId: root.id, consumer: { kind: 'quota_read' } },
             readCurrentPresence: async () => { throw new Error('Plain quota needs no broker'); },
             nowMs, grantId: 'quota-local-pool-cost', signal: new AbortController().signal,
@@ -207,7 +211,7 @@ describe('quotaBrokerAdmission query cost', () => {
             operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: '1'.repeat(64) } },
             operationProtocolCapabilitiesRevision: 1,
         } });
-        const brokerKey = tweetnacl.sign.keyPair();
+        const brokerKey = routeGrantKeyFixture();
         const recipientKey = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const broker = await db.machine.create({ data: {
             id: 'quota-cost-broker', accountId: custodian.id, active: true, metadata: '{}',
@@ -216,7 +220,7 @@ describe('quotaBrokerAdmission query cost', () => {
                 providerBrokerIngress: { protocolVersions: [1, 4] },
             },
             operationProtocolCapabilitiesRevision: 1,
-            installationPublicKey: Uint8Array.from(brokerKey.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(brokerKey.publicKey),
             installationXWingPublicKey: Uint8Array.from(recipientKey.publicKey),
         } });
         const createPlacement = (id: string) => db.machinePool.create({ data: {
@@ -277,7 +281,7 @@ describe('quotaBrokerAdmission query cost', () => {
         } });
 
         const nowMs = Date.now();
-        const homeKey = tweetnacl.sign.keyPair();
+        const homeKey = routeGrantKeyFixture();
         const signingKey = { keyId: 'quota-cost', secretKey: homeKey.secretKey };
         const grantId = 'quota-placement-cost';
         const open = async (resourceId: string) => {
@@ -290,6 +294,7 @@ describe('quotaBrokerAdmission query cost', () => {
             } });
             try {
                 const { result, summary } = await captureSqlTelemetry(() => openTeamCredentialQuotaBroker({
+                    env: process.env,
                     actorAccountId: recipient.id,
                     request: { v: 4, resourceId, initiatorMachineId: initiator.id, consumer: { kind: 'quota_read' } },
                     readCurrentPresence: async ({ brokerMachineIds }) => {
@@ -316,12 +321,15 @@ describe('quotaBrokerAdmission query cost', () => {
         };
         const single = await open(sources[0]!.resourceId);
         const shared = await open(root.id);
-        const admit = (authority: typeof shared.authority) => admitTeamCredentialQuotaRead({
-            authenticatedBrokerAccountId: custodian.id, authority, signingSecretKey: homeKey.secretKey,
+        const admit = (authority: typeof shared.authority, env = process.env) => admitTeamCredentialQuotaRead({
+            authenticatedBrokerAccountId: custodian.id, authority, env,
             verifyAuthority: candidate => verifyProviderBrokerQuotaRouteGrantSignatureV4({
-                authority: candidate, nowMs, signingCapability: {
+                authority: candidate, nowMs, trustRoots: [{
+                    // The Home signs with a newer key by now and still accepts what the earlier one signed.
+                    keyId: 'quota-cost-next', publicKey: Buffer.from(routeGrantKeyFixture().publicKey).toString('base64url'), expiresAt: null,
+                }, {
                     keyId: signingKey.keyId, publicKey: Buffer.from(homeKey.publicKey).toString('base64url'), expiresAt: null,
-                },
+                }],
             }),
         });
         // The second call re-checks only the Team quota decision (SEC72): entitlement and the
@@ -345,6 +353,20 @@ describe('quotaBrokerAdmission query cost', () => {
         expect(sealed).not.toBeNull();
         expect(JSON.parse(Buffer.from(sealed!).toString('utf8'))).toEqual(sources.map(source => (
             expect.objectContaining({ resourceId: source.resourceId, source: source.binding }))));
+
+        const tamperedAdmission = Buffer.from(shared.authority.payload.sealedAdmission, 'base64');
+        tamperedAdmission[tamperedAdmission.length - 1] ^= 1;
+        const tamperedAuthority = signProviderBrokerQuotaRouteGrantV4({ signingKey, payload: {
+            ...shared.authority.payload, sealedAdmission: tamperedAdmission.toString('base64'),
+        } });
+        await expect(admit(tamperedAuthority)).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
+
+        // The seal follows the server's own secrets: a retained one still opens it, another one does not.
+        const rotatedKeyring = JSON.stringify({ active: { id: 'next', secret: 'quota-cost-next-secret' } });
+        await expect(admit(shared.authority, { ...process.env, HAPPIER_SERVER_AUTH_KEYRING: rotatedKeyring }))
+            .resolves.toMatchObject({ ok: true });
+        await expect(admit(shared.authority, { HAPPIER_SERVER_AUTH_KEYRING: rotatedKeyring }))
+            .resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
 
         await db.teamCredentialResource.update({
             where: { id: sources[1]!.resourceId }, data: { brokerPoolId: otherPlacement.id },

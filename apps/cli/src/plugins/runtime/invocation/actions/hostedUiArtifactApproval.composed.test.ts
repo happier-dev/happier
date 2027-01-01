@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -13,7 +14,6 @@ import { artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protoc
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../../../../../../../packages/plugins/design/src/actions/designActionIds';
 import { designActions, emptyWork } from '../../../../../../../packages/plugins/design/src/actions/designActions';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
@@ -98,7 +98,7 @@ describe('hosted own-Account UI Artifact effects', () => {
         });
         const surface = unattended ? 'agent' : 'ui';
         const accountId = shared ? 'guest' : 'owner';
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(13));
         const envelope = { v: 1 as const, requestId: 'save-work', target: { kind: 'machine' as const, machineId: 'account-host' },
             input: { action: { pluginId, localId }, input: {} } };
         const approvalContext: ActionExecutorContext = {

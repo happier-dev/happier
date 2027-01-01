@@ -30,15 +30,21 @@ export type BoardReportPdfInput = Readonly<{
 const NOBODY: readonly string[] = Object.freeze([]);
 
 /** Live reads of a mounted document whose first value has not arrived. */
-function hasUnreadData({ document, frozenByPath }: WidgetSnapshotCapture): boolean {
-    let reads = 0;
-    const pending: unknown[] = [document.root];
+function hasUnreadData({ document, frozenByPath, documentSourcePending }: WidgetSnapshotCapture): boolean {
+    if (documentSourcePending) return true;
+    const pending = [{ node: document.root, path: 'root' }];
     while (pending.length > 0) {
-        const node = pending.pop() as Readonly<{ kind: string }>;
-        if (isPluginDeclarativeDataNodeV1(node) && node.data.kind !== 'value') reads += 1;
-        if ('children' in node && Array.isArray(node.children)) pending.push(...node.children);
+        const { node, path } = pending.pop()!;
+        const record = node as Readonly<{ kind: string; path?: string; children?: unknown }>;
+        if (isPluginDeclarativeDataNodeV1(record) && record.data.kind !== 'value'
+            && !frozenByPath.has(typeof record.path === 'string' ? record.path : path)) return true;
+        if (Array.isArray(record.children)) {
+            for (const [index, child] of record.children.entries()) {
+                pending.push({ node: child, path: `${path}.children[${index}]` });
+            }
+        }
     }
-    return reads > frozenByPath.size;
+    return false;
 }
 
 const isThere = (shown: WidgetSnapshotCapture | null) => shown !== null && !(shown.readAuthorized && hasUnreadData(shown));
@@ -57,7 +63,7 @@ function readShownReport(input: BoardReportPdfInput): BoardReportSnapshotV1 | nu
     const asOf = new Date().toISOString();
     const widgets = input.widgets.map(({ ref, title, capture }): BoardReportSnapshotV1['widgets'][number] => {
         const shown = capture?.capture();
-        const preview = shown?.readAuthorized
+        const preview = shown?.readAuthorized && !hasUnreadData(shown)
             ? projectWidgetSnapshotPreviewV1({ document: shown.document, frozenByPath: shown.frozenByPath, asOf, provenance: [] }) : null;
         return preview ? { kind: 'snapshot', ref, title, preview } : { kind: 'failure', ref, title, errorCode: 'widget_definition_unavailable' };
     });

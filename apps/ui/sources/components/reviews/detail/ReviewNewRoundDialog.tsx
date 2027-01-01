@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -86,6 +87,8 @@ type ReviewNewRoundDialogProps = CustomModalInjectedProps &
     /** Who runs in the new round: reviewers, testers or both. */
     crew?: ReviewRoundCrew;
     pullRequest?: ReviewNewRoundPullRequest;
+    /** The saved version of the Document this round reads. */
+    subject?: ReviewDocumentSubjectV1;
   }>;
 
 function continuityLabel(reviewer: ReviewNewRoundReviewer): string | null {
@@ -123,7 +126,7 @@ export function ReviewNewRoundDialog(
   const title = !retried ? t('reviewWalkthrough.detail.newRound') : retried.length === 1
     ? t('reviewWalkthrough.detail.retryReviewer', { name: retried[0]! }) : t(REVIEW_CREW_WORDS.retry[crew], { count: retried.length });
   const unavailable = Boolean(props.reason);
-  const subtitle = t(!retried ? props.pullRequest && crew === 'reviewers' ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : REVIEW_CREW_WORDS.newRoundDescription[crew]
+  const subtitle = props.subject && !retried ? t('documentReview.newRound', { version: props.subject.bodyVersion }) : t(!retried ? props.pullRequest && crew === 'reviewers' ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : REVIEW_CREW_WORDS.newRoundDescription[crew]
     : REVIEW_CREW_WORDS[props.retryingEveryone && retried.length > 1 ? 'retryAllDescription'
       : retried.length === 1 ? 'retryOneDescription' : 'retryManyDescription'][crew]);
   const start = React.useCallback(async () => {
@@ -229,6 +232,7 @@ export function showReviewNewRoundDialog(
     reviewers: readonly ReviewNewRoundReviewer[];
     onStart: ReviewNewRoundStart;
     pullRequest?: ReviewNewRoundPullRequest;
+    subject?: ReviewDocumentSubjectV1;
   }>,
 ): void {
   Modal.show({ component: ReviewNewRoundDialog, props: input });

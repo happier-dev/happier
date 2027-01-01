@@ -55,6 +55,13 @@ export function useSessionWorkOpeners(params: Readonly<{
         return subagent ? readSubagentPreviewPress(subagent) ?? undefined : undefined;
     }, [agentActivity, readSubagentPreviewPress]);
 
+    const readWorkflowRunPress = React.useCallback((runId: string, title: string) => {
+        if (deviceType === 'phone' || !openDetailsTab) {
+            return () => router.push(createWorkflowRunRoute(runId, serverId) as never);
+        }
+        return () => { openDetailsTab(createWorkflowRunPeekDetailsTab({ runId, serverId, title }), { intent: 'preview' }); };
+    }, [deviceType, openDetailsTab, router, serverId]);
+
     const readItemPress = React.useCallback((item: WorkItem): (() => void) | null => {
         const target = item.open;
         switch (target.kind) {
@@ -65,11 +72,7 @@ export function useSessionWorkOpeners(params: Readonly<{
                 return () => { openDetailsTab(createSessionPeekDetailsTab({ sessionId: target.sessionId, title: item.title }),
                     { intent: 'preview' }); };
             case 'workflow_run':
-                if (deviceType === 'phone' || !openDetailsTab) {
-                    return () => router.push(createWorkflowRunRoute(target.runId, serverId) as never);
-                }
-                return () => { openDetailsTab(createWorkflowRunPeekDetailsTab({ runId: target.runId, serverId, title: item.title }),
-                    { intent: 'preview' }); };
+                return readWorkflowRunPress(target.runId, item.title);
             case 'action_operation':
                 return () => { openActionOperationDetail(target); };
             case 'agent_activity': {
@@ -78,7 +81,7 @@ export function useSessionWorkOpeners(params: Readonly<{
                 return subagent ? readSubagentPreviewPress(subagent) : null;
             }
         }
-    }, [deviceType, openDetailsTab, readSubagentPreviewPress, readParentRunPress, router, serverId, subagents]);
+    }, [deviceType, openDetailsTab, readSubagentPreviewPress, readParentRunPress, readWorkflowRunPress, router, serverId, subagents]);
     const canOpenItem = React.useCallback((item: WorkItem) => readItemPress(item) !== null, [readItemPress]);
     const openItem = React.useCallback((item: WorkItem) => { readItemPress(item)?.(); }, [readItemPress]);
 
@@ -86,5 +89,5 @@ export function useSessionWorkOpeners(params: Readonly<{
         const origin = resolveWorkItemContextActions(item).transcript;
         if (origin) router.push(buildScopedSessionRouteHref(origin) as never);
     }, [router]);
-    return { openItem, canOpenItem, readParentRunPress, showItemInTranscript, openSubagentPreview, readSubagentFullPress };
+    return { openItem, canOpenItem, readParentRunPress, readWorkflowRunPress, showItemInTranscript, openSubagentPreview, readSubagentFullPress };
 }

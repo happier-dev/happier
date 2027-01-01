@@ -1,3 +1,4 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 
@@ -95,7 +96,7 @@ import {
   commitActiveAccountSettingsSnapshot,
   resetActiveAccountSettingsSnapshotForTests,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 const env = process.env;
 
@@ -117,7 +118,6 @@ describe('callBuiltInHappierTool', () => {
     ensureCliActionPolicySettings.mockResolvedValue(undefined);
     resetActiveAccountSettingsSnapshotForTests();
     process.env = { ...env };
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     readDaemonPluginCatalog.mockResolvedValue({
       kind: 'unavailable',
       code: 'test_daemon_unavailable',
@@ -364,7 +364,7 @@ describe('callBuiltInHappierTool', () => {
         settingsVersion: 1,
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        scopeKey: resolveAccountSettingsScopeKey(credentials),
       });
     });
 
@@ -382,15 +382,15 @@ describe('callBuiltInHappierTool', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('uses the post-bootstrap provider decision instead of a stale raw environment snapshot', async () => {
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+  it('uses the Account policy published by bootstrap for the wrapped Action', async () => {
+    publishAccountActionSettings('token', {
       v: 1,
       actions: {
         'subagents.plan.start': { disabledSurfaces: ['cli'] },
       },
     });
     ensureCliActionPolicySettings.mockImplementationOnce(async () => {
-      delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
+      publishAccountActionSettings('token', { v: 1, actions: {} }, 2);
     });
 
     const result = await callBuiltInHappierTool({

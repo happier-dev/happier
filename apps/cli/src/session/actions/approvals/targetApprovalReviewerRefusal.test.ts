@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, expect, it } from 'vitest';
 import fastify from 'fastify';
 import {
@@ -47,7 +48,7 @@ async function startHome() {
   const machineReads: string[] = [];
   const features = FeaturesResponseSchema.parse({
     features: {},
-    capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_home' } },
   });
   app.get('/v1/features', async () => features);
   app.get('/v1/features/authenticated', async () => features);
@@ -200,7 +201,7 @@ function forwardedGuestBrowserAsk() {
       sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'guest-turn', via: 'action' },
       accountId: 'account-1', serverId: 'server-1', serverIdentityId: 'srv_home', target,
       actionId: 'browser.workspace.open', requestId: 'guest-browser-open', machineId: target.machineId,
-      externalActionInputSignature: 'a'.repeat(86), originalActionEnvelope: envelope,
+      externalActionInputSignature: 'a'.repeat(4412), originalActionEnvelope: envelope,
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed-root', binding: {
         accountId: 'account-1', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: target.machineId,

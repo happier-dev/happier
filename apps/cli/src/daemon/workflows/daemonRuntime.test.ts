@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -18,6 +20,12 @@ import { PluginAccountStorageMutationRequestV1Schema, PluginAccountStorageMutati
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
+import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -29,7 +37,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { API_TOKEN_FULL_GRANT_V1, ExecutionRunStartResponseSchema, freezeActionCompletionContractV1, getActionSpec,
+import { API_TOKEN_FULL_GRANT_V1, ExecutionRunStartResponseSchema, WorkflowActionOutputSchemasV1, freezeActionCompletionContractV1, getActionSpec,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
@@ -50,7 +58,9 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import { SessionMessageReplyCapabilityV1Schema, SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import { WorkflowRuntimeInterruption } from './coordinator';
+import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { SessionActivityChangedResponseSchema } from '@/daemon/sessions/sessionActivityChangedContract';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol';
@@ -2117,7 +2127,7 @@ describe('production daemon detached Workflow admission', () => {
     // Another person's Run without a sign-in still asks for its own Agent home; a chosen sign-in brings one.
     const runBindings = bobWorkflow ? { v: 2 as const, bindingsByServiceId: {} } : pool;
     let materializations = 0;
-    const fetchFixture: typeof fetch = async (url, options) => {
+    const fetchFixture: typeof fetchInstalledHome = async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path === '/session-activity-changed') return Response.json(SessionActivityChangedResponseSchema.parse({ ok: true }));
       if (path === '/connected-service-run/materialize') {
@@ -2214,6 +2224,11 @@ describe('production daemon detached Workflow admission', () => {
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
         content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }) }] } };
+      if (stoppedGuest && path === '/v4/connect/qualified/group') {
+        expect(requestOptions?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+        // This guest fixture names a pool with no saved account on the Home.
+        return { status: 404, data: { error: 'connect_group_not_found' } };
+      }
       return await readInstalledHome(url, requestOptions);
     });
     const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
@@ -3198,13 +3213,30 @@ describe('production daemon Workflow policy-only context preparation', () => {
 describe('production daemon Workflow plugin approval composition', () => {
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-  it.each(['person', 'person-without-session', 'missing', 'wrong', 'admitted'] as const)('binds the %s starter for an Agent-only plugin leaf across approval and coordinator reconstruction', async requester => {
+  it.each([
+    { requester: 'person' }, { requester: 'person-without-session' }, { requester: 'missing' },
+    { requester: 'wrong' }, { requester: 'admitted' },
+    { requester: 'person', originReadFailure: 502 }, { requester: 'person', originReadFailure: 503 },
+    { requester: 'person', originReadFailure: 504 }, { requester: 'person', originReadFailure: 'ECONNRESET' },
+    { requester: 'person', originReadFailure: 401 }, { requester: 'person', originReadFailure: 403 },
+    { requester: 'person', originReadFailure: 404 },
+  ] as const)('binds the starter for an Agent-only plugin leaf across approval and coordinator reconstruction ($requester, $originReadFailure)', async scenario => {
+    const { requester } = scenario;
+    let originReadFailure = 'originReadFailure' in scenario ? scenario.originReadFailure : undefined;
+    const originSessionUnavailable = originReadFailure === 401 || originReadFailure === 403 || originReadFailure === 404;
+    const originSessionId = 'c111111111111111111111111';
+    const { fetchSessionById } = await vi.importActual<typeof import('@/session/transport/http/sessionsHttp')>('@/session/transport/http/sessionsHttp');
+    mocks.fetchSessionById.mockImplementation(fetchSessionById);
     const accountId = 'workflow-plugin-owner';
     const machineId = 'workflow-plugin-machine';
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const pluginId = 'acme.workflow-approval';
     const localId = 'update';
     const actionId = `${pluginId}/actions/${localId}`;
+    // The full token still asks. For the admitted-effect case the person
+    // explicitly named both the Workflow start and the contributed Action.
+    const grant = requester === 'admitted' ? { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['workflow.run.start', actionId] } } : API_TOKEN_FULL_GRANT_V1;
     const credentialId = '8f250f0e-4f31-4f7d-8f68-61638b73b526';
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     let originalPrincipalRevoked = requester === 'admitted';
@@ -3237,11 +3269,15 @@ describe('production daemon Workflow plugin approval composition', () => {
     try {
       const readCalls = fixture.modulesByPluginId.get(pluginId)?.readCalls;
       if (typeof readCalls !== 'function') throw new Error('Missing physical plugin effect observation');
-      const settings = AccountSettingsSchema.parse(requester === 'admitted' ? {
-        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } },
-      } : {});
+      const settings = AccountSettingsSchema.parse({});
       vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: 'srv_workflow_plugin' } } })), { status: 200 }));
+      const originSession = V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({
+        id: originSessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: tmpdir() }),
+      }) });
+      let originReads = 0;
+      let sessionListReads = 0;
+      let approvalCreates = 0;
       const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
       const blocks = [{ kind: 'action' as const, id: 'update', actionId, input: { enabled: { kind: 'literal' as const, value: false } } },
         ...(requester === 'admitted' ? [{ kind: 'action' as const, id: 'update-again', actionId,
@@ -3254,11 +3290,11 @@ describe('production daemon Workflow plugin approval composition', () => {
             executionTarget: { kind: 'session' as const }, authoredWorkspace: { kind: 'inherit' as const }, actionInput: {}, actionContract: { inputSchema, outputSchema } })),
           source: { kind: 'inline' }, executionTarget: { kind: 'session' },
           workspaceTarget: { project: { machineId, directory: tmpdir(), checkoutRootPath: tmpdir() } },
-          origin: { kind: 'direct', ...(hasOriginSession ? { originSessionId: 'person-origin-session' } : {}),
+          origin: { kind: 'direct', ...(hasOriginSession ? { originSessionId: originSessionId } : {}),
             ...(requester === 'missing' ? {} : { authenticatedStarterV1: starter }) },
           authorization: { ...(requester === 'person' || requester === 'admitted' ? {
             externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-workflow-root', binding: {
-              serverIdentityId: 'srv_workflow_plugin', accountId, principalId: accountId, credentialId, grant: API_TOKEN_FULL_GRANT_V1,
+              serverIdentityId: 'srv_workflow_plugin', accountId, principalId: accountId, credentialId, grant, patSurface: 'api',
               custodianAccountId: accountId, machineId, installationId: 'workflow-installation', actionId: 'workflow.run.start',
               requestId: starter.requestRef, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
               admittedMachineRole: 'manage',
@@ -3271,6 +3307,16 @@ describe('production daemon Workflow plugin approval composition', () => {
       // Workflow composition, plugin loading, policy, approvals and codecs run.
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
+        if (path === '/v2/sessions') sessionListReads++;
+        if (path === `/v2/sessions/${originSessionId}`) {
+          originReads++;
+          if (originReadFailure === 'ECONNRESET') throw Object.assign(new Error('Connection reset'), { code: originReadFailure });
+          if (originReadFailure === 401) return { status: 401, data: { error: 'not_authenticated' } };
+          if (originReadFailure === 403) return { status: 403, data: { error: 'session_access_denied' } };
+          if (originReadFailure === 404) return { status: 404, data: { error: 'Session not found' } };
+          if (originReadFailure !== undefined) return { status: originReadFailure, data: 'Home unavailable' };
+          return { status: 200, data: originSession };
+        }
         if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -3296,6 +3342,7 @@ describe('production daemon Workflow plugin approval composition', () => {
         if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => artifacts.get(id) ?? null);
         if (!body || typeof body !== 'object') throw new Error('Invalid Artifact request');
         if (path === '/v1/artifacts' && 'id' in body && typeof body.id === 'string') {
+          approvalCreates++;
           artifacts.set(body.id, { ...body, id: body.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
           return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
@@ -3322,8 +3369,8 @@ describe('production daemon Workflow plugin approval composition', () => {
         if (request.method === 'POST' && path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
           authorityReads++;
           return { status: 200, data: { tokens: originalPrincipalRevoked ? [] : [{ tokenId: credentialId,
-            label: 'Workflow starter', displayPrefix: 'hap_v1_8f250f0e', createdAt: new Date(1).toISOString(), lastUsedAt: null,
-            expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
+            label: { content: { t: 'plain', v: 'Workflow starter' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_8f250f0e', createdAt: new Date(1).toISOString(), lastUsedAt: null,
+            expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant,
             parentTokenId: null, activeChildCount: 0, embedConfig: null }] } };
         }
         throw new Error(`Unexpected Workflow HTTP request ${path}`);
@@ -3342,13 +3389,61 @@ describe('production daemon Workflow plugin approval composition', () => {
         machineId, machineAdmissionTransport: unavailable, machineActionDirectTargetTransport: { machineId, invoke: unavailable },
         serverIdentityId: 'srv_workflow_plugin',
         installationIdentity: { installationId: 'workflow-installation', privateKey: installationKeys.secretKey } });
-      const claim = () => ({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope,
-        accountCurrentness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } });
-      const initial = coordinate()({ ...claim(), signal: observation.signal });
+      let attempt = 0;
+      const currentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+      const claim = () => ({ runId, attempt, expectedRevision: storage.run().revision, acceptedEnvelope,
+        accountCurrentness: currentness });
+      const activeLeaves = () => storage.rows().filter(row => row.index.parentRecordId !== null
+        && row.index.attempt === String(attempt));
+      let initial = coordinate()({ ...claim(), signal: observation.signal });
       coordinating = initial;
       void initial.catch(() => undefined);
+      if (originReadFailure !== undefined && !originSessionUnavailable) {
+        expect(await initial).toMatchObject({ state: 'interrupted', reason: 'server_unreachable' });
+        expect(approvalCreates).toBe(0);
+        expect(artifacts.size).toBe(0);
+        expect(readCalls()).toBe(0);
+        expect(originReads).toBe(1);
+        expect(sessionListReads).toBe(0);
+
+        // The automation worker persists the coordinator's parent Run outcome.
+        await storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+          expectedRevision: storage.run().revision, state: 'interrupted', checkpointEnvelope: storage.checkpointEnvelope()! });
+        const invocation = activeLeaves()[0];
+        if (!invocation) throw new Error('Missing interrupted invocation');
+        const owner = createWorkflowRunActionOwner({
+          resolveAccountId: async () => accountId,
+          storage: createWorkflowRunStorageClient({ token: credentials.token, serverHttpBaseUrl: home }),
+          definitions: { get: unavailable },
+          resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+          isAcceptedAuthorizationCurrent: runtime.isAcceptedAuthorizationCurrent,
+          observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+            runId, credentials, machineId, progress, getRun: unavailable,
+          }),
+        });
+        const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default' } as const;
+        const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+          actionId: 'workflow.run.invocations.get', input: { runId, invocationId: invocation.index.id }, context,
+        }));
+        const retry = details.invocation.recoveryAvailability?.retry;
+        if (retry?.kind !== 'available') throw new Error(`The interrupted invocation must offer Try again: ${JSON.stringify(retry)}`);
+        originReadFailure = undefined;
+        await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: {
+          runId, expectedRevision: storage.run().revision, invocation: { recordId: invocation.index.id },
+          causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' },
+        } })).resolves.toMatchObject({ disposition: 'accepted', run: { state: 'queued' } });
+        expect(authorityReads).toBe(1);
+        authorityReads = 0;
+        attempt = 1;
+        await storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+          expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+        initial = coordinate()({ ...claim(), signal: observation.signal });
+        coordinating = initial;
+        void initial.catch(() => undefined);
+      }
       if (requester === 'admitted') {
-        expect(await initial).toMatchObject({ state: 'succeeded' });
+        const admitted = await initial;
+        expect(admitted, JSON.stringify(admitted)).toMatchObject({ state: 'succeeded' });
         expect(authorityReads).toBe(0);
         expect(readCalls()).toBe(2);
         expect(artifacts.size).toBe(0);
@@ -3370,17 +3465,22 @@ describe('production daemon Workflow plugin approval composition', () => {
         return;
       }
       await vi.waitFor(() => {
-        expect(storage.rows().filter(row => row.index.parentRecordId !== null))
+        expect(activeLeaves())
           .toMatchObject([{ index: { lifecycle: 'waiting_for_approval' } }]);
         expect(artifacts.size).toBe(1);
       });
+      if (originSessionUnavailable) {
+        expect(originReads).toBe(1);
+        expect(sessionListReads).toBe(0);
+        expect(approvalCreates).toBe(1);
+      }
       expect(authorityReads).toBe(0);
       expect(readCalls()).toBe(0);
       // Losing this claim interrupts observation, not the admitted Action or its
       // durable approval. Reconstruct from that retained state after the decision.
       observation.abort();
       await expect(initial).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
-      expect(storage.rows().filter(row => row.index.parentRecordId !== null))
+      expect(activeLeaves())
         .toMatchObject([{ index: { lifecycle: 'waiting_for_approval' } }]);
       const artifactId = [...artifacts.keys()][0]!;
       const store = createCliApprovalsArtifactStore({ credentials });
@@ -3389,7 +3489,7 @@ describe('production daemon Workflow plugin approval composition', () => {
         replayPlacement: { serverId, machineId }, executionOriginV1: { serverId, serverIdentityId: 'srv_workflow_plugin', machineId,
           caller: { kind: 'workflowRun', runId, authenticatedStarterV1: starter },
           ...(hasOriginSession ? { actionRequestAttributionV1: { ...starter,
-            persona: { serverId, sessionId: 'person-origin-session' }, origin: null } } : {}) } });
+            persona: { serverId, sessionId: originSessionId }, origin: null } } : {}) } });
       if (!hasOriginSession) expect(approval?.executionOriginV1).not.toHaveProperty('actionRequestAttributionV1');
       expect(artifacts.size).toBe(1);
       expect(readCalls()).toBe(0);
@@ -3445,8 +3545,13 @@ describe('production daemon Workflow plugin approval composition', () => {
         expect(reclaimed, JSON.stringify({ reclaimed, authorityReads, effects: readCalls() })).toMatchObject({ state: 'succeeded' });
         expect(authorityReads).toBe(0);
         expect(readCalls()).toBe(1);
+        expect(approvalCreates).toBe(1);
         expect(artifacts.size).toBe(1);
-        expect(storage.rows().filter(row => row.index.parentRecordId !== null)).toMatchObject([{ index: { lifecycle: 'completed', attempt: '0' } }]);
+        if (originSessionUnavailable) {
+          expect(originReads).toBe(1);
+          expect(sessionListReads).toBe(0);
+        }
+        expect(activeLeaves()).toMatchObject([{ index: { lifecycle: 'completed' } }]);
       } finally { await daemon.dispose(); await removeTempDir(startupHome); }
     } finally {
       await drainObservation();
@@ -3488,10 +3593,51 @@ describe('workflow actual Session reuse metadata', () => {
     expect(refused).toMatchObject([{ reason: 'machine_mismatch', expected: { ids: ['machine-2'] }, observed: { ids: ['machine-1'] } }]);
   });
 
-  it.each(['remote', 'wrong-machine', 'missing-machine'] as const)
+  it.each(['remote', "a colleague's computer", "a colleague's computer with full access", "a colleague's computer with full access that refuses", 'remote-lent', 'remote-lent-source-refused', 'wrong-machine', 'missing-machine'] as const)
   ('executes a selected Session through production daemon composition using its own verified Machine (%s)', async scenario => {
     const accountId = 'account-1';
+    const reachable = scenario !== 'wrong-machine' && scenario !== 'missing-machine';
+    const refused = scenario === "a colleague's computer with full access that refuses";
     const machineId = 'coordinator-machine';
+    const sourceRefused = scenario === 'remote-lent-source-refused';
+    const needsRequesterContext = scenario === 'remote-lent' || sourceRefused;
+    const accountCredentials = (sub: string) => ({
+      token: `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`, encryption: null,
+    });
+    const scopedCredentials = needsRequesterContext ? accountCredentials(accountId) : credentials;
+    const sourceContext = 'Context from the requester attachment source';
+    if (needsRequesterContext) {
+      // Install an executable attachment fixture. Its callback is the
+      // external source boundary; the coordinator, owner and sender are real.
+      const attachment = definePlugin({
+        id: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+        composer: { attachments: { [TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId]: {
+          title: 'Entry', icon: 'error', cardinality: 'many', value: defineProtocolObject({}, { policy: 'closed' }),
+          runtime: {
+            async resolveForDispatch({ attachments }) {
+              return { attachments: attachments.map(({ instanceId }) => ({
+                instanceId, status: 'ready' as const, context: sourceContext,
+              })) };
+            },
+          },
+        } } },
+      });
+      const runtimeFixture = await createAuthoredAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController,
+        plugins: [{ manifest: attachment.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+          instantiateCommittedModule: () => ({ activate: attachment.activate }) }],
+        async resolveContributes(happyHomeDir) {
+          return createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'first_party',
+          }));
+        },
+        runtimeOptions: { scopedActionRuntime: {
+          credentials: sourceRefused ? accountCredentials('other-account') : scopedCredentials,
+          actionsSettingsProvider: createActionSettingsProvider(),
+        } },
+      });
+      onTestFinished(() => runtimeFixture.dispose());
+    }
     const participantMachineId = 'participant-machine';
     const directory = '/participant-only/checkout';
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
@@ -3502,7 +3648,7 @@ describe('workflow actual Session reuse metadata', () => {
       metadata: JSON.stringify({ path: directory, ...(scenario === 'missing-machine' ? {} : {
         machineId: scenario === 'wrong-machine' ? machineId : participantMachineId,
       }), runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
-      ...(scenario === 'remote' ? { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+      ...(reachable ? { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
         identity: { callerCreationNamespace: 'workflow-participant-test', creationKey: sessionId },
         recipe: { execution: { machineId: participantMachineId, directory: { kind: 'path', path: directory } },
           organization: { folderId: null, tagIds: [] },
@@ -3517,13 +3663,22 @@ describe('workflow actual Session reuse metadata', () => {
     const exactMachineRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
       expect(request.machineId).toBe(participantMachineId);
       expect(request.requireCurrentMachine).toBe(true);
+      if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION && refused) return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'This computer starts no Sessions now.' };
       if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION) return { type: 'success', sessionId };
       if (request.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE) return { status: 'success', sessionId };
       throw new Error(`Unexpected remote Session process request: ${request.method}`);
     });
     const conversation = { kind: 'existing_session' as const, sessionId, machineId: participantMachineId };
+    const attachments = needsRequesterContext ? [{
+      v: 1 as const, instanceId: 'attached-task', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: 'task',
+      value: {
+        v: 1, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') },
+        sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '00000000-0000-4000-8000-000000000001' },
+      },
+      presentation: { label: 'Task before dispatch', typeLabel: 'Task' },
+    }] : [];
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'opinion',
-      execution: { conversation }, document: { text: 'Give your opinion', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] };
+      execution: { conversation }, document: { text: 'Give your opinion', references: [], attachments }, input: [], result: { kind: 'text' } }] };
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
         startedBy: 'user', definition, authoredDefinition: definition, workDepth: 0, metadata: null, frozenChildren: {}, inputs: {}, machineId,
@@ -3540,11 +3695,22 @@ describe('workflow actual Session reuse metadata', () => {
       if (!String(url).endsWith('/v3/automations/runs/workflow-storage')) throw new Error(`Unexpected HTTP write: ${new URL(String(url)).pathname}`);
       return { status: 200, data: await storage.execute(body as WorkflowRunStorageTestkitOperation) };
     });
-    vi.spyOn(axios, 'get').mockImplementation(async url => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
       if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
         return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 1 }) };
       }
+      if (needsRequesterContext && path === `/v1/machines/${participantMachineId}`) return { status: 200, data: {
+        machine: MachinePublishedRowV1Schema.parse({
+          id: participantMachineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+          managedMachineRef: null, metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+          access: { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+        }),
+      } };
+      if (path === `/v1/machines/${participantMachineId}`) return { status: 200, data: { machine: { id: participantMachineId, kind: 'persistent', storageMode: 'plain', active: true, revokedAt: null, replacedByMachineId: null,
+        ...(scenario === 'remote' ? {} : { access: { custodian: { accountId: 'colleague', displayName: 'Colleague' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+          ...(scenario === "a colleague's computer" && config?.headers?.[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] && config.headers.Accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? { sessionStart: 'scoped' } : {}) } }) } } };
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: remoteSession } };
       if (path === `/v2/sessions/${sessionId}/messages/reply-capability`) return {
         status: 200, data: SessionMessageReplyCapabilityV1Schema.parse({ v: 1, protocolVersions: [1] }),
@@ -3567,7 +3733,7 @@ describe('workflow actual Session reuse metadata', () => {
       if (path.endsWith('/pending')) return { status: 200, data: { pending: [], version: 0 } };
       throw new Error(`Unexpected HTTP read: ${path}`);
     });
-    const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId });
+    const runtime = createProductionDaemonWorkflowRuntime({ credentials: scopedCredentials, accountId, machineOwnRuntime: true });
     const unavailable = async (): Promise<never> => { throw new Error('No fresh Session or coordinator native effect is authorized'); };
     const coordinate = runtime.createCoordinatorForMachine({ machineId,
       machineActionDirectTargetTransport: { machineId, invoke: unavailable },
@@ -3583,11 +3749,32 @@ describe('workflow actual Session reuse metadata', () => {
         binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
           sequence: row.index.sequence, parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
         envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope) }));
-      if (scenario === 'remote') {
+      if (sourceRefused) {
+        expect(admissions).toEqual([]);
+        expect(progress).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
+          reason: { code: 'attachment_unavailable', failureCause: expect.objectContaining({ errorCode: 'plugin_action_caller_unavailable' }) },
+        }) }));
+      } else if (refused) {
+        // The step ends before anything is sent: no message waits there and starts the Session later.
+        expect(outcome.state).not.toBe('succeeded');
+        expect(progress).toContainEqual(expect.objectContaining({ content: expect.objectContaining({ blockKind: 'step', reason: { code: 'SPAWN_FAILED' } }) }));
+        expect(admissions).toEqual([]);
+      } else if (reachable) {
         expect(outcome, JSON.stringify(progress)).toMatchObject({ state: 'succeeded' });
-        expect(exactMachineRpc).toHaveBeenCalled();
+        // A colleague's computer that starts it without the person's sign-in does so for the message, which the Home admits.
+        if (scenario === "a colleague's computer") expect(exactMachineRpc).not.toHaveBeenCalled();
+        else expect(exactMachineRpc).toHaveBeenCalled();
         expect(replacementAwareRpc).not.toHaveBeenCalled();
         expect(admissions).toMatchObject([{ sessionId, targetMachineId: participantMachineId, reply: { mode: 'wait' } }]);
+        if (needsRequesterContext) {
+          const content = admissions[0]?.content;
+          if (content?.t !== 'plain' || !content.v || typeof content.v !== 'object' || !('meta' in content.v)) {
+            throw new Error('Expected the Workflow to offer a plain Session input with metadata');
+          }
+          expect(readHappierStructuredInputV1FromMeta(content.v.meta)?.composerAttachments).toMatchObject([{
+            attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, presentation: { dispatchContext: sourceContext },
+          }]);
+        }
         expect(progress).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
           blockKind: 'step', result: 'Remote opinion', execution: expect.objectContaining({ kind: 'session', sessionId }),
           workspace: { descriptor: { machineId: participantMachineId, directory, checkoutRootPath: directory } },

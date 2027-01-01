@@ -1,3 +1,4 @@
+import { ASK_ME_APPROVAL_PROFILE_ID, parseApprovalProfileIdV1, readApprovalInvolvementChoiceV1, withApprovalInvolvementV1 } from '../approvalProfileIdV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
@@ -5,9 +6,10 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
-import { projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
+import { projectDiscussionModelParticipantLaunchV1, type DiscussionStoredParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { SessionDiscussionParticipantV1Schema } from '../../sessions/creation/sessionDiscussionParticipantV1.js';
 import { isApiTokenGrantRestrictedV1 } from '../../auth/apiTokenGrantSchemaV1.js';
+import { readSessionOriginAgentStartAdmissionV1 } from './agentStartAdmission.js';
 import { normalizeId, assignIfDefined } from './inputReading.js';
 import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
@@ -146,7 +148,11 @@ function prepareSessionSpawnCreationIdentity(
   ctx: ActionExecutorContext,
   discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
 ): Readonly<{ ok: true; creationKey: string; sessionCreationTag: string }> | ActionExecuteFailure {
-  const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  const workflowStartLeaf = binding?.workflowActionOrigin?.sessionStartLeaf;
+  // Away Workflow starts use the committed key even when the new Session fills a Discussion slot.
+  const creationKey = (!workflowStartLeaf ? discussionParticipant?.participantSlotId : undefined)
+    ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
   if (!creationKey) return invalidSpawnParameters;
 
   if (
@@ -162,8 +168,12 @@ function prepareSessionSpawnCreationIdentity(
     ? `:token:${ctx.externalActionCredential.credentialId}` : '';
   // The actual Home's Account/tag index already supplies Home scope. A local
   // server-profile alias or the current caller must not create another slot.
+  const runNamespace = ctx.sessionStartRunNamespace ?? (ctx.externalActionExecutionAuthorization?.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    ? readSessionOriginAgentStartAdmissionV1(ctx)?.sessionStartRunNamespace : undefined);
   const callerCreationNamespace = discussionParticipant
     ? JSON.stringify(['discussion-participant', discussionParticipant.discussionId])
+    : runNamespace
+    ? runNamespace
     : ctx.actionCaller?.kind === 'automationRun'
     ? `automation:${ctx.actionCaller.automationId}`
     : ctx.surface === 'plugin'
@@ -193,9 +203,9 @@ function prepareSessionSpawnCreationIdentity(
     : ctx.authority === 'present_user'
     ? PRESENT_USER_SESSION_CREATION_NAMESPACE
     : null;
-  const workflowCreationTag = !discussionParticipant && ctx.actionCaller?.kind === 'workflowRun' && normalizeId(ctx.serverId)
-    ? deriveWorkflowSessionCreationTag(normalizeId(ctx.serverId), ctx.actionCaller.runId, creationKey) : null;
-  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  const workflowCreationHome = normalizeId(workflowStartLeaf ? binding?.serverIdentityId : ctx.serverId);
+  const workflowCreationTag = (workflowStartLeaf || !discussionParticipant) && ctx.actionCaller?.kind === 'workflowRun' && workflowCreationHome
+    ? deriveWorkflowSessionCreationTag(workflowCreationHome, ctx.actionCaller.runId, creationKey) : null;
   const prepareIdentity = binding ? deriveDeploymentPrepareSessionCreationIdentityV1(binding) : null;
   // The receiving host verified the signed Start against the opened input. Its
   // first Pending message and Session birth share the identity Home admitted.
@@ -228,10 +238,10 @@ type SessionSpawnNewArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpa
 
 export function buildSessionSpawnNewArgs(
   data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
-    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
+    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext' | 'startSettings'>,
   ctx: ActionExecutorContext,
   legacyMetadataLabel?: string,
-  discussionParticipantLaunch?: DiscussionReservedParticipantLaunchV1,
+  discussionParticipantLaunch?: DiscussionStoredParticipantLaunchV1,
 ): Readonly<{ ok: true; args: SessionSpawnNewArgs }> | ActionExecuteFailure {
   const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
   const discussionParticipant = participant.success ? participant.data : null;
@@ -239,6 +249,7 @@ export function buildSessionSpawnNewArgs(
   if (!identity.ok) return identity;
   const { creationKey, sessionCreationTag } = identity;
   const selectsNewProject = selectsNewSessionProject(data);
+  const level = readApprovalInvolvementChoiceV1(data.startSettings);
   const args: Record<string, unknown> = {
     ...data,
     // Keep an implied Workflow start's approval policy out of the Session defaults input.
@@ -246,9 +257,14 @@ export function buildSessionSpawnNewArgs(
         && (ctx.workflowSessionUsesManagedApprovalDefaults
           || (selectsNewProject ? ctx.approvalProfileId == null || ctx.actionCaller?.kind !== 'workflowRun'
             : !normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined))
-        ? undefined
-        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
-    ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
+        // Another Project brings its own rules, and a starter's Ask me still goes on top of them.
+        ? selectsNewProject && level === undefined && parseApprovalProfileIdV1(ctx.approvalProfileId).askMe
+          ? ASK_ME_APPROVAL_PROFILE_ID : undefined
+        : data.approvalProfileId === undefined
+          // The level this start settled goes on top of the starter's rules, or comes off them.
+          ? withApprovalInvolvementV1(ctx.approvalProfileId, level)
+          : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
+    ...(!discussionParticipant && !ctx.sessionStartRunNamespace && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       && ctx.admittedSessionRolesV1?.startedCrewRow?.crewName === undefined
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,
@@ -279,6 +295,7 @@ export function buildSessionSpawnNewArgs(
     args.creationAuthorization = { token: ctx.externalActionExecutionAuthorization.token };
   }
   assignIfDefined(args, 'workDepth', ctx.agentStartWorkDepth);
+  assignIfDefined(args, 'environmentVariables', ctx.workflowSessionStartRuntime?.environmentVariables);
   if (discussionParticipant) {
     args.originKind = 'discussion';
     args.discussionParticipant = discussionParticipant;

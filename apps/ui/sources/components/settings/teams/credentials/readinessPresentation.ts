@@ -1,4 +1,4 @@
-import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialResourceCatalogEntryV1, TeamCredentialResourceReadinessV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
 import { t } from '@/text';
 import type { TeamCredentialResourceStatus } from '@/sync/domains/teams/teamCredentialResourceStatus';
@@ -32,6 +32,14 @@ export function resourceStateLabel(
         case 'policy_denied': return t('teams.credentials.forbidden');
         case 'limit_reached': return t('teams.credentials.limits.reached');
     }
+}
+
+/** The cause for one shared credential. Somebody still without its value reads it about themselves: the Team may have it. */
+export function resourceCauseLabel(resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1): string {
+    const { readiness } = resource;
+    return readiness.kind === 'source_unavailable' && isTeamCredentialShareAgainReason(readiness.reason)
+        && 'mayReceiveDirect' in resource && resource.mayReceiveDirect && resource.directMaterialState !== 'current'
+        ? t('teams.credentials.share.valueMissing') : resourceStateLabel(readiness);
 }
 
 /**

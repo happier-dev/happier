@@ -1,7 +1,7 @@
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { createTestIssuerKey } from './accountDirectorySigner.testkit';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -134,8 +134,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
     it.each(['relink', 'delete'] as const)('uses the issuer binding committed while Account admission waits (%s)', async operation => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const issuerServerIdentityId = `srv_${randomUUID()}`;
-        const initial = tweetnacl.sign.keyPair();
-        const replacement = tweetnacl.sign.keyPair();
+        const initial = createTestIssuerKey();
+        const replacement = createTestIssuerKey();
         const digest = (key: Uint8Array) => createHash('sha256').update(key).digest('hex');
         const initialId = digest(initial.publicKey), replacementId = digest(replacement.publicKey);
         await db.accountDirectoryLink.create({ data: { accountId: account.id, issuerServerIdentityId,

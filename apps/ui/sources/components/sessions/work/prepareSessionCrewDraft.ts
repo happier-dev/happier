@@ -42,6 +42,12 @@ export async function prepareSessionCrewDraft({ session, roles, title, opened, s
     const crew = opened && roster ? prepareCrewUpdateV1({ roster, crew: opened.crew, revision: opened.revision }).crew
         : projectSessionCrewDraft({ title, roles, session });
     if (readSessionCrewOrigin(roles)) return { draft: crew };
+    return await prepareUnsavedCrewCopy(crew, scope, signal);
+}
+
+/** An unsaved Crew without what only its author's computer and accounts have, and which of that it left. */
+export async function prepareUnsavedCrewCopy(crew: CrewArtifactV1, scope: ServerAccountScope, signal: AbortSignal):
+    Promise<Readonly<{ draft: PreparedPortableCrewDraft; portability: CrewDraftPortability }> | null> {
     const { copy, removed, omittedRoleRows } = await projectPortableCrewV1(crew, readCrewPublicationSources(scope, signal));
     if (signal.aborted) return null;
     return { draft: await preparePortableCrewDraft(copy, scope), portability: { removed, omittedRoleRows } };

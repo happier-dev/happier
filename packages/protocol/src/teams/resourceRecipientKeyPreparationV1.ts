@@ -181,8 +181,10 @@ export type AdmittedAccountSealRecipient =
   | Readonly<{ kind: 'legacy'; recipientAccountId: string; contentPublicKey: Uint8Array; contentPublicKeyFingerprint: string }>
   | Readonly<{ kind: 'unavailable'; reason: AccountRecipientEnvelopeUnavailableReason }>;
 
+export const ACCOUNT_RECIPIENT_KEY_UNAVAILABLE = 'recipient_key_unavailable';
+
 export class AccountRecipientKeyUnavailableError extends Error {
-  readonly code = 'recipient_key_unavailable';
+  readonly code = ACCOUNT_RECIPIENT_KEY_UNAVAILABLE;
 
   constructor(readonly reason: AccountRecipientEnvelopeUnavailableReason | 'update_required') {
     super('recipient_key_unavailable');

@@ -3,7 +3,7 @@ import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { isHostWrittenInput, readHostFollowInputMeta, readMessageDisplayText } from "@happier-dev/session-core/messages";
+import { isHostWrittenInput, isUnattributedHostInput, readHostFollowInput, readMessageDisplayText } from "@happier-dev/session-core/messages";
 
 import {
     runSessionMessagesPagePipeline,
@@ -104,7 +104,7 @@ function readAgentHistoryText(
     return null;
 }
 
-function buildHistoryRow(message: NormalizedMessage): SessionMessageHistoryRemoteRow | null {
+function buildHistoryRow(message: NormalizedMessage, ownerAccountId?: string): SessionMessageHistoryRemoteRow | null {
     const seq = normalizeFiniteInteger(message.seq);
     const createdAt = normalizeFiniteInteger(message.createdAt);
     if (seq === null || createdAt === null) return null;
@@ -117,11 +117,12 @@ function buildHistoryRow(message: NormalizedMessage): SessionMessageHistoryRemot
     } as const;
 
     if (message.role === 'user') {
+        if (isUnattributedHostInput(message, ownerAccountId)) return null;
         const text = readMessageDisplayText({ text: message.content.text, displayText: message.meta?.displayText });
         if (!text.trim()) return null;
-        const followInput = readHostFollowInputMeta(message.meta);
+        const followInput = readHostFollowInput(message, undefined, ownerAccountId);
         return { ...identity, role: 'user', text, ...(followInput ? { followInput } : {}),
-            ...(isHostWrittenInput(message) ? { hostWritten: true as const } : {}) };
+            ...(isHostWrittenInput(message, undefined, ownerAccountId) ? { hostWritten: true as const } : {}) };
     }
     if (message.role === 'agent') {
         const agentText = readAgentHistoryText(message.content);
@@ -152,6 +153,8 @@ function classifyHistoryPageFailure(error: unknown): 'unsupported' | 'error' {
 
 export async function fetchUserMessageHistoryPage(params: Readonly<{
     sessionId: string;
+    serverId?: string | null;
+    ownerAccountId?: string;
     beforeSeq?: number | null;
     limit?: number;
     sessionEncryptionMode?: SessionMessagesEncryptionMode;
@@ -190,6 +193,7 @@ export async function fetchUserMessageHistoryPage(params: Readonly<{
     try {
         const page = await runSessionMessagesPagePipeline({
             sessionId,
+            serverId: params.serverId,
             purpose: 'older',
             page: {
                 direction: 'older',
@@ -211,7 +215,7 @@ export async function fetchUserMessageHistoryPage(params: Readonly<{
 
         const rows: SessionMessageHistoryRemoteRow[] = [];
         for (const message of page.normalizedMessages) {
-            const row = buildHistoryRow(message);
+            const row = buildHistoryRow(message, params.ownerAccountId);
             if (row) rows.push(row);
         }
         rows.sort(compareHistoryRowsNewestFirst);

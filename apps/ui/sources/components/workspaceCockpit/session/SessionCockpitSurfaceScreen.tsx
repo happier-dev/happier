@@ -111,8 +111,6 @@ import { SessionServicesSurfaceScreen } from './SessionServicesSurfaceScreen';
 import { useSessionCockpitSurfaceNavigation } from './SessionCockpitSurfaceNavigation';
 import { PhoneWorkingCapsule } from '@/components/sessions/composer/phoneAsk/PhoneWorkingCapsule';
 import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
-import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
-import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { resolveSessionCockpitComposerRenderer } from './sessionCockpitComposerRenderer';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -224,11 +222,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const isPresented = sceneFocused && routePresented;
     const pane = useAppPaneScope(props.scopeId, selectCockpitPaneFacts);
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
-    // Phone Ask (P5 D-4): the Session screen keeps the one composer and seats it in the Ask sheet over the File page.
-    const phoneAsk = usePhoneAskSheet();
-    const phoneComposerDocked = usePhoneComposerDock();
-    const phoneAskComposerHost = phoneAsk !== null && props.surface === 'chat';
-    const askSheetOpen = phoneAskComposerHost && phoneAsk?.phase === 'open';
     const renderPhoneAskComposer = resolveSessionCockpitComposerRenderer(props.surface);
     const enclosingNavigation = usePluginSurfaceDestinationNavigationBinding();
     const openDetailsTabCount = useDetailsTabCount(props.scopeId);
@@ -530,8 +523,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const revealChatSurface = React.useCallback(() => {
         switchSurface('chat');
     }, [switchSurface]);
-    const openConnections = React.useCallback(() => switchSurface('connections'), [switchSurface]);
-    const hasConnections = mobileCatalog.some(entry => entry.id === 'connections');
     const openAutomations = React.useCallback(() => switchSurface('automations'), [switchSurface]);
     const hasAutomations = mobileCatalog.some(entry => entry.id === 'automations');
     // Escape closes the full Companion back to Chat, where the person came from (owner ruling 2026-11-09).
@@ -751,7 +742,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
-                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen || phoneComposerDocked : true}
+                surfaceSceneActive="layout"
                 routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
                 contentOverride={contentOverride}
                 headerAccessory={pageStrip}
@@ -765,14 +756,11 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             />
         </PluginSurfaceDestinationNavigationBindingProvider>
     ), [
-        askSheetOpen,
-        phoneComposerDocked,
         navigationPublication,
         pageStrip,
         renderPhoneAskComposer,
         headerSafeAreaTopMode,
         cockpit,
-        sceneFocused,
         props.initialAttachmentDrafts,
         props.jumpToSeq,
         props.jumpToSeqAtOrBefore,
@@ -911,7 +899,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                             serverId={servicesServerId}
                             pluginRuntime={pluginProjection}
                             onOpenAutomations={hasAutomations ? openAutomations : undefined}
-                            onOpenConnections={hasConnections ? openConnections : undefined}
                             onRevealComposer={revealChatSurface}
                         />
                     </React.Suspense>

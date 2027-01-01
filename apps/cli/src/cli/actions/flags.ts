@@ -36,3 +36,6 @@ export const ACTION_CLI_COMPILER_OWNED_FLAGS: readonly string[] = Object.freeze(
 export function sessionPlacementRefusal(flag: string): string {
   return `This command runs in a Session and uses that Session's Home, computer and Project. Run it again without ${flag}, or start a Session where it should run.`;
 }
+
+export const ACTION_CLI_MANAGED_ID_FLAG = '--managed-id';
+export const ACTION_CLI_MANAGED_CREATION_REQUEST_ID_FLAG = '--managed-creation-request-id';

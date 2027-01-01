@@ -14,11 +14,11 @@ import { installPublicShareViewerCommonModuleMocks } from './publicShareViewerTe
 vi.stubGlobal('expo', { EventEmitter: class {} });
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('public-share-home-visit');
-installPublicShareViewerCommonModuleMocks();
-vi.mock('expo-router', async () => {
+const routerDismissTo = vi.fn();
+installPublicShareViewerCommonModuleMocks({ router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ params: { token: 'tok-1' } }).module;
-});
+    return createExpoRouterMock({ params: { token: 'tok-1' }, router: { dismissTo: routerDismissTo } }).module;
+} });
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
 
 // Supply the transcript viewport boundary while retaining the real route and history source.
@@ -169,6 +169,23 @@ it.each([false, true])('opens the current Home from an open link prompt (problem
         expect(screen.findByTestId(action)).toBeNull();
         expect(screen.findByTestId('public-share-problem')).toBeNull();
         expect(screen.findByTestId('public-share-home-unavailable')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it.each(['Don’t open', 'the transcript’s Back'])('leaves a link for Home itself with %s, never back through the page Expo opened with its token', async (way) => {
+    respond.mockImplementation(url => url.pathname === sharePath && !url.searchParams.has('consent')
+        ? Response.json({ error: 'Consent required', requiresConsent: true, sessionId: 's1', owner }, { status: 403 }) : answer(url));
+    routerDismissTo.mockClear();
+    const screen = await renderScreen(viewer());
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('public-share-accept')).not.toBeNull());
+        if (way === 'Don’t open') await screen.pressByTestIdAsync('public-share-cancel');
+        else {
+            await screen.pressByTestIdAsync('public-share-accept');
+            await vi.waitFor(() => expect(screen.findByTestId('transcript')).not.toBeNull());
+            await screen.pressByTestIdAsync('share-header.back');
+        }
+        expect(routerDismissTo).toHaveBeenCalledWith('/');
     } finally { await screen.unmount(); }
 });
 

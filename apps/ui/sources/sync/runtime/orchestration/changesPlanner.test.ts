@@ -117,7 +117,7 @@ it('keeps reseal completion out of Usage refreshes on both Home ingress paths', 
 
 it('consumes preset acquisition wakes without refreshing managed inventory or Account documents', () => {
     const wake: ApiChangeEntry = { kind: 'account', entityId: 'preset-one', cursor: 1, changedAt: 0,
-        hint: { managedMachinePolicy: true, machineId: 'controller', presetAcquisition: true } };
+        hint: { managedMachinePolicy: true, machineId: 'controller', presetAcquisition: true, zzNewField: true } };
     const plan = planSyncActionsFromChanges([wake]);
     expect(changePlanner.plannedChangesAffectManagedMachineInventory(plan)).toBe(false);
     expect(plan.invalidate).toMatchObject({ settings: false, profile: false });
@@ -149,7 +149,7 @@ it('retains accounting for catalog, allowance and managed-policy inputs on mixed
     const catalogs = ['configurations', 'purposes'] as const;
     const irrelevant = [
         ...catalogs.map(key => row(buildConnectedAccountCatalogPhysicalKeyV1(key), { connectedAccountCatalog: true, key, revision: 5363 })),
-        row('fixture-managed-policy', { managedMachinePolicy: true, machineId: machine.entityId }),
+        row('fixture-managed-policy', { managedMachinePolicy: true, machineId: machine.entityId, zzNewField: true }),
         row(PROVIDER_ACCOUNT_USAGE_ACCOUNT_CHANGE_ENTITY_ID_V1),
         row('provider-account-usage-record:paug_v1_abcdefgh'),
         row(HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1),
@@ -1349,12 +1349,12 @@ describe('planSyncActionsFromChanges', () => {
         expect(planned.invalidate.settings).toBe(false);
         expect(planned.invalidate.profile).toBe(false);
     });
-    it.each([1, 2] as const)('plans exact SessionDraft materialization without broad Account invalidation (epoch %s)', (epoch) => {
+    it.each([1, 2] as const)('plans exact SessionDraft materialization from newer Home hints (epoch %s)', (epoch) => {
         const address = { kind: 'newSession', draftId: '00000000-0000-4000-8000-000000000001' } as const;
         const planned = planSyncActionsFromChanges([2, 4, 3].map((revision, index) => buildChange({
             cursor: index + 1,
             kind: 'account',
-            hint: { ...(epoch === 1 ? { v: 1, sessionDraft: true } : { v: 2, sessionDraftV2: true }), address, revision, status: 'present' },
+            hint: { ...(epoch === 1 ? { v: 1, sessionDraft: true } : { v: 2, sessionDraftV2: true }), address, revision, status: 'present', zzNewField: true },
         })));
 
         expect(planned.sessionDrafts).toEqual([{ address, revision: 4 }]);

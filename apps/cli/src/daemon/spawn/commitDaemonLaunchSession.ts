@@ -1,3 +1,4 @@
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { randomUUID } from 'node:crypto';
 
 import { applySessionLifecycle } from '@/agent/runtime/identity/metadata/sessionLifecycle';
@@ -69,6 +70,14 @@ import { readPublishableSessionProjectSourceId } from '@/session/metadata/sessio
 
 
 type SpawnError = Extract<SpawnSessionResult, { type: 'error' }>;
+
+function projectActionSpawnFailure(code: Parameters<typeof projectSpawnValidationFailure>[0], message: string | undefined,
+  cause: ReturnType<typeof readActionFailureCauseV1> | undefined): SpawnError {
+  const refusal = projectSpawnValidationFailure(code, message);
+  return cause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause: {
+    phase: 'client_start', failureReason: 'unknown', actionCause: cause,
+  } } } : refusal;
+}
 
 export type CommittedDaemonLaunchSession = Readonly<{
   sessionId: string;
@@ -156,7 +165,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   const offerBirthReceipt = (sessionId: string) => {
     const acceptance = options.projectSetupOperation?.operationAcceptance;
     if (acceptance?.actionId === 'session.spawn_new') {
-      acceptance.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId });
+      const { workerHasInitialInput, sessionCreationTag } = options;
+      acceptance.accept({
+        type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId,
+        ...(workerHasInitialInput && sessionCreationTag ? { initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag }) } : {}),
+      });
     }
   };
   const direct = options.transcriptStorage === 'direct';
@@ -193,11 +206,23 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const connectedSelection = connectedChoices?.connectedSelection;
     if (!authority) return refuse('home_authorization');
     if (!selection) return refuse('secret_selection');
-    for (const { name, ref } of listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider)) {
+    const originalProviderGrants = listRestrictedStartProviderSessionGrantsV1(authorization.binding.startProvider);
+    const keptProvider = scopedSessionReopen?.requester.startValues?.provider;
+    const providerGrants = keptProvider ? listRestrictedStartProviderSessionGrantsV1(keptProvider) : originalProviderGrants;
+    for (const { name, ref } of providerGrants) {
+      const original = originalProviderGrants.some(grant => grant.name === name && grant.ref === ref);
+      const existing = selection.find(grant => grant.name === name);
+      if (existing) {
+        // App starts already select the Provider's exact Saved Secret in their sealed launch picks.
+        if (keptProvider && existing.ref === ref) continue;
+        return refuse('secret_selection');
+      }
       const parsed = parseSavedSecretRefV1(ref);
       const picked = parsed.kind === 'shared_resource'
-        && authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId);
-      if (!picked || selection.some(item => item.name === name)) return refuse('secret_selection');
+        && (original ? authorization.binding.startSavedSecrets?.find(({ resourceId }) => resourceId === parsed.resourceId)
+          // Home serves the current grant for this exact Saved Secret and Session.
+          : { resourceId: parsed.resourceId, resourceRevision: 0 });
+      if (!picked) return refuse('secret_selection');
       selection.push({ name, ref, credential: { kind: 'savedSecret', ...picked } });
     }
     if (!connectedSelection) return refuse('connected_service_selection');
@@ -293,11 +318,15 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation,
+      metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation, manager: options.manager,
+      discussion: { discussionParticipant: options.discussionParticipant, discussionParticipantLaunch: options.discussionParticipantLaunch },
       onHttpRefusal: status => noteRefusal('birth', status),
-    }).catch(error => {
+    }).catch((error): Readonly<{ errorDetail: NonNullable<ReturnType<typeof readSessionCreationTerminalSpawnErrorDetail>> }>
+      | Readonly<{ publicationRefusal: SpawnError }> | null => {
       const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
       if (errorDetail) return { errorDetail };
+      const failure = parseActionExecuteFailure(error);
+      if (failure) return { publicationRefusal: projectActionSpawnFailure(failure.errorCode, failure.error, failure.failureCause) };
       const status = readHttpStatus(error);
       if (status === 401 || status === 403 || status === 404 || status === 409) {
         noteRefusal('birth', status);
@@ -307,6 +336,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     });
     if (!birth) return refuse('birth');
     if ('errorDetail' in birth) return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(birth.errorDetail) };
+    if ('publicationRefusal' in birth) return { ok: false, result: birth.publicationRefusal };
     if (!scopedSessionReopen) {
       const bindingWork = input.onCommitted?.({ sessionId: birth.sessionId, created: birth.created });
       offerBirthReceipt(birth.sessionId);
@@ -343,6 +373,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (scopedSessionReopen && authorization.binding.accountId !== authorization.binding.custodianAccountId) {
       const { readPreviouslyLentConnectedAccountRefusal } = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
       for (const { account, content } of grants.connectedServices.values()) {
+        if (content.brokerRental) continue;
         const blocked = readPreviouslyLentConnectedAccountRefusal(account, content.authenticationModeId, false);
         if (blocked) return { ok: false as const, result: projectSpawnValidationFailure(blocked, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE) };
       }
@@ -360,6 +391,10 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
     const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = admittedOptions;
+    const storedQuietInterval = existingSessionId === undefined ? undefined : snapshot.metadata.tellLeadWhenQuietAfterMs;
+    const quietInterval = typeof storedQuietInterval === 'number' ? storedQuietInterval
+      : storedQuietInterval === null ? null : requester?.tellLeadWhenQuietAfterMs;
+    if (quietInterval !== undefined) launchOptions.tellLeadWhenQuietAfterMs = quietInterval;
     if ((requester?.guestWorkKey || mayUsePreviouslyLentAccounts) && connectedServices.data) {
       // Only a later pick gives Automatic a meaning here. Resolve it to the loan for this launch.
       const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.data.bindingsByServiceId)
@@ -395,11 +430,13 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(admittedRunOwnAgents.length > 0 ? { admittedRunOwnAgents } : {}),
       attachPayload: { ...attach.attachPayload,
         restrictedSessionRuntime: buildRestrictedSessionRuntime({ sessionId: birth.sessionId, binding: authorization.binding,
-          projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
+          projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data,
+          discussion: requester?.startValues?.discussion }),
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
         snapshot: { ...snapshot, sessionCreationOutcome: creationOutcome,
           ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
           metadata: { ...keepSessionStartLimits(launchMetadata(reopenIdentity ?? birthIdentity), snapshot.metadata),
+            ...(quietInterval === undefined ? {} : { tellLeadWhenQuietAfterMs: quietInterval }),
             ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : copied ? { replaySeedV1: copied } : {}) } },
       },
       options: { ...launchOptions, existingSessionId: birth.sessionId,
@@ -442,11 +479,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       const failure = parseActionExecuteFailure(error);
       const code = failure?.errorCode ?? readActionErrorCodeV1(error);
       if (!code && !signal?.aborted) throw error;
-      const refusal = projectSpawnValidationFailure(code ?? 'cancelled', failure?.error);
-      const cause = failure?.failureCause ?? readActionFailureCauseV1(error);
-      return { ok: false, result: cause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause: {
-        phase: 'client_start', failureReason: 'unknown', actionCause: cause,
-      } } } : refusal };
+      return { ok: false, result: projectActionSpawnFailure(code ?? 'cancelled', failure?.error,
+        failure?.failureCause ?? readActionFailureCauseV1(error)) };
     }
   }
   const initialTriggers = prepared?.initialTriggers ?? options.initialTriggers;
@@ -670,6 +704,8 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     preparedFinalSessionId: _preparedFinalSessionId,
     initialTitle: _initialTitle,
     startProvenance: _startProvenance,
+    startSettingsApplied: _startSettingsApplied,
+    agentAccountSettings: _agentAccountSettings,
     authoringOrigin: _authoringOrigin,
     identity: _initialIdentity,
     memoryEnabled: _initialMemoryEnabled,
@@ -678,6 +714,8 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     promptStack: _initialPromptStack,
     manager: _manager,
     tellLeadWhenQuietAfterMs: _tellLeadWhenQuietAfterMs,
+    sessionMessageCollect: _sessionMessageCollect,
+    initialWorkCapacityLimit: _initialWorkCapacityLimit,
     initialSessionRolesV1: _initialSessionRolesV1,
     multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
     originKind: _originKind,

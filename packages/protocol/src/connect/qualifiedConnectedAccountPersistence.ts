@@ -72,6 +72,13 @@ export const QualifiedConnectedAccountRefJsonSchema = /* @__PURE__ */ (() => Qua
 
 export type QualifiedConnectedAccountRef = ReturnType<typeof QualifiedConnectedAccountRefSchema.parse>;
 
+/** What the personal binding owner actually selected, without opening credentials. */
+export const ReviewedConnectedAccountV1Schema = defineProtocolObject({
+  account: QualifiedConnectedAccountRefSchema,
+  ownerAccountId: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+export type ReviewedConnectedAccountV1 = ReturnType<typeof ReviewedConnectedAccountV1Schema.parse>;
+
 /** Source-owned usage without a provider identity must never merge across qualified Accounts. */
 export function buildQualifiedConnectedAccountLocalSubjectId(ref: QualifiedConnectedAccountRef): string {
   return JSON.stringify([ref.service.pluginId, ref.service.localId, ref.accountId]);

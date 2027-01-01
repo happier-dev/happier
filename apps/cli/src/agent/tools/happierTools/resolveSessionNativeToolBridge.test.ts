@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
@@ -8,8 +8,7 @@ import { isSessionAgentToolAvailable, resolveSessionNativeToolDescriptors } from
 import { Session } from 'node:inspector';
 import { HAPPIER_BUILT_IN_TOOL_NAMES } from './catalog';
 import { listBuiltInHappierTools } from './listBuiltInHappierTools';
-import { resolveActionsSettingsWithEnvironmentOverride } from '@/settings/actionsSettings';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { projectMcpToolInputJsonSchema } from '@/mcp/server/projectMcpToolInputJsonSchema';
 import { projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
@@ -17,26 +16,15 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { accountSettingsParse } from '@happier-dev/protocol';
 
-const originalActionsSettingsEnv = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-
-beforeEach(() => {
-  delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-});
-
-afterEach(() => {
-  if (originalActionsSettingsEnv === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-  else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = originalActionsSettingsEnv;
-});
-
 describe('isSessionAgentToolAvailable', () => {
-  it('isolates native tool environment overrides while preserving credential-scoped Account policy', async () => {
+  it('uses native tool settings supplied to each hosted Session', async () => {
     const read = (enabled: boolean) => runAddedHostedSession({
-      environment: { HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, actions: { 'session.title.set': { enabled } } }) },
+      environment: { HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, actions: { 'session.title.set': { enabled: !enabled } } }) },
       workingDirectory: '/session', end: () => {},
     }, async () => {
       await Promise.resolve();
       const accountSettings = accountSettingsParse({ actionsSettingsV1: { v: 1,
-        actions: { 'session.title.set': { enabled: false } } } });
+        actions: { 'session.title.set': { enabled } } } });
       return {
         native: isSessionAgentToolAvailable({ toolName: 'change_title', accountSettings }),
         account: createActionSettingsProvider({ scopeKey: 'owning-account', accountSettings })
@@ -44,14 +32,14 @@ describe('isSessionAgentToolAvailable', () => {
       };
     });
     expect(await Promise.all([read(false), read(true)])).toEqual([
-      { native: false, account: false }, { native: true, account: false },
+      { native: false, account: false }, { native: true, account: true },
     ]);
   });
 
   it('evaluates only the named tool, matching membership in the whole admitted catalog', async () => {
     const accountSettings = { actionsSettingsV1: { v: 1, actions: { 'session.title.set': { enabled: false } } } };
     const whole = (settings: Readonly<Record<string, unknown>>) => {
-      const actionsSettings = resolveActionsSettingsWithEnvironmentOverride(settings);
+      const actionsSettings = normalizeActionsSettingsV1(settings.actionsSettingsV1);
       return listBuiltInHappierTools({
         surface: 'agent', actionsSettings,
         isActionEnabled: id => isActionEnabledByActionsSettings(id, actionsSettings, { surface: 'agent', placement: null }),
@@ -346,20 +334,13 @@ describe('resolveSessionNativeToolDescriptors', () => {
     expect(tools.map((tool) => tool.name)).not.toContain('change_title');
   });
 
-  it('uses the environment action policy override for native presentation', () => {
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
-      v: 1,
-      actions: {
-        'memory.search': { toolExposureModes: { agent: 'discoverable_only' } },
-      },
-    });
-
+  it('uses the Account tool exposure policy for native presentation', () => {
     const tools = resolveSessionNativeToolDescriptors({
       accountSettings: {
         actionsSettingsV1: {
           v: 1,
           actions: {
-            'memory.search': { toolExposureModes: { agent: 'direct' } },
+            'memory.search': { toolExposureModes: { agent: 'discoverable_only' } },
           },
         },
       },

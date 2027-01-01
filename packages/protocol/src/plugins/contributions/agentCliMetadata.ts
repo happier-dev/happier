@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { resolveAgentCliOverrideEnvKey } from '../../agents/cliProgram.js';
+import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
 
 const NonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const UniqueNonEmptyStringsSchema = lazyZodSchema(() => z.array(NonEmptyStringSchema).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')));
@@ -162,6 +164,11 @@ export const PluginAgentCliLoginLaunchSchema = lazyZodSchema(() => z.strictObjec
   target: z.optional(z.enum(['provider_cli', 'agent_acp'])),
   args: z.array(z.string()),
   initialInput: z.optional(z.nullable(z.string())),
+  /** Apply the referenced authentication mode's Machine placement to this login. */
+  connectedAccountAuthentication: z.optional(z.strictObject({
+    service: asProtocolZod(PluginContributionIdentityV1Schema),
+    modeId: NonEmptyStringSchema,
+  })),
 }).check(z.superRefine((value, ctx) => {
   if (value.target === 'agent_acp' && value.args.length > 0) {
     ctx.addIssue({

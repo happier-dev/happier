@@ -1,5 +1,6 @@
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { Message } from "@happier-dev/session-core/messages";
+import { isChannelAnswerMessage } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
 import { isThinkingTranscriptMessage } from '@/components/sessions/transcript/thinking/isThinkingTranscriptMessage';
 import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
@@ -45,6 +46,8 @@ export type ChatListItem =
         thinkingGroupMessageIds?: readonly string[];
         /** Sidechain rows read their content from one list snapshot instead of the session message store. */
         thinkingGroupMessageBodies?: readonly string[];
+        /** An answer to somebody outside. Consecutive ones share a row, `thinkingGroupMessageIds` names them all. */
+        answerLetter?: true;
         /**
          * When rendering a forked transcript, committed messages can originate from ancestor sessions.
          * These rows should be treated as read-only context in the child session.
@@ -83,6 +86,7 @@ export type ChatListItem =
     }
     | {
         kind: 'pending-queue';
+        ownerAccountId?: string;
         id: string;
         pendingMessages: readonly PendingMessage[];
         /** Record-derived queue context shared by its anchored rows and measurement. */
@@ -147,6 +151,7 @@ export type ChatListItemsBuildCache = Readonly<{
     committedItems: readonly CommittedTranscriptItem[];
     openToolCallsGroupIndex: number | null;
     pendingMessagesRef: readonly PendingMessage[] | null | undefined;
+    ownerAccountId?: string;
     discardedMessagesRef: readonly DiscardedPendingMessage[] | null | undefined;
     pendingUserActionRequestsRef: readonly PendingPermissionRequest[] | null | undefined;
     computerUnreachable: boolean;
@@ -286,6 +291,7 @@ function appendCommittedTranscriptMessage(
         kind: 'message',
         id: resolveTranscriptMessageItemId(message),
         messageId: message.id,
+        ...(isChannelAnswerMessage(message) ? { answerLetter: true as const } : {}),
         ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
         createdAt: message.createdAt,
         seq: normalizeSeq(message.seq),
@@ -300,6 +306,7 @@ export function buildChatListItems(opts: {
     messageIdsOldestFirst: readonly string[];
     messagesById: Record<string, Message>;
     pendingMessages: readonly PendingMessage[];
+    ownerAccountId?: string;
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
     computerUnreachable?: boolean;
@@ -308,7 +315,7 @@ export function buildChatListItems(opts: {
     workflowRunStarts?: TranscriptWorkflowRunStarts;
 }): ChatListItem[] {
     const items: ChatListItem[] = [];
-    const visibleMessageIdsList = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts, opts.pendingMessages);
+    const visibleMessageIdsList = filterVisibleTranscriptMessageIds(opts.messageIdsOldestFirst, opts.messagesById, opts.workflowRunStarts, opts.pendingMessages, opts.ownerAccountId);
     const allMessagesVisible = visibleMessageIdsList.length === opts.messageIdsOldestFirst.length;
     const visibleMessageIds = allMessagesVisible ? null : new Set(visibleMessageIdsList);
 
@@ -342,6 +349,7 @@ export function buildChatListItemsCached(opts: {
     messageIdsOldestFirst: readonly string[];
     messagesById: Record<string, Message>;
     pendingMessages: readonly PendingMessage[];
+    ownerAccountId?: string;
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
     computerUnreachable?: boolean;
@@ -451,12 +459,13 @@ export function buildChatListItemsCached(opts: {
         openToolCallsGroupIndex = cursor.openToolCallsGroupIndex;
     }
 
-    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(nextIds, opts.messagesById, opts.workflowRunStarts, opts.pendingMessages);
+    const visibleMessageIdsOldestFirst = filterVisibleTranscriptMessageIds(nextIds, opts.messagesById, opts.workflowRunStarts, opts.pendingMessages, opts.ownerAccountId);
     if (
         canReuse &&
         cache != null &&
         areSameStringList(cache.visibleMessageIdsOldestFirst, visibleMessageIdsOldestFirst) &&
         areSameSourceList(cache.pendingMessagesRef, opts.pendingMessages) &&
+        cache.ownerAccountId === opts.ownerAccountId &&
         areSameSourceList(cache.discardedMessagesRef, opts.discardedMessages) &&
         areSameSourceList(cache.pendingUserActionRequestsRef, opts.pendingUserActionRequests) &&
         cache.computerUnreachable === (opts.computerUnreachable === true)
@@ -498,6 +507,7 @@ export function buildChatListItemsCached(opts: {
             committedItems,
             openToolCallsGroupIndex,
             pendingMessagesRef: opts.pendingMessages,
+            ownerAccountId: opts.ownerAccountId,
             discardedMessagesRef: opts.discardedMessages,
             pendingUserActionRequestsRef: opts.pendingUserActionRequests,
             computerUnreachable: opts.computerUnreachable === true,

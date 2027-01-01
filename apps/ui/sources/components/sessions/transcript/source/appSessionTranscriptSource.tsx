@@ -48,7 +48,6 @@ import { useSessionWaitingAnswerIds } from './waitingAnswers';
 import { useSessionPendingFirstRead, useSessionPendingMessagesRead } from './useSessionPendingMessagesRead';
 export { useTranscriptVisualContext } from './SessionTranscriptSourceContext';
 import type { SessionTranscriptSource, TranscriptHistoryState } from './types';
-import type { PendingAnswerSurface } from '@/activity/source/pendingNavigationRuntime';
 import type { SessionMessagesWindowState } from '@/sync/runtime/sessionMessagesWindowState';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { createAppSessionTranscriptActions } from './appSessionTranscriptActions';
@@ -173,7 +172,10 @@ function selectIntentionalRestartEvents(messages: readonly Message[]): readonly 
     if (isEmbedWindowContext()) return events;
     for (const message of messages) {
         if (message.kind === 'agent-event' && (message.event.type === 'connected-service-account-switch'
-            || message.event.type === 'connected-service-account-switch-attempt')) {
+            || message.event.type === 'connected-service-account-switch-attempt'
+            || message.event.type === 'connected-service-account-switch-deferral'
+            || message.event.type === 'connected-service-account-switch-deferral-superseded'
+            || message.event.type === 'connected-service-account-switch-deferral-completed')) {
             events.push({ event: message.event, createdAtMs: message.createdAt });
         }
     }
@@ -392,13 +394,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useForkSupportSource: () => useSessionForkSupportSource(sessionId, serverId),
         useAuthorship: () => useSessionMessageAuthorshipScope(sessionId, serverId),
         loadToolOutput: (target) => readSessionToolOutput({ ...target, sessionId }),
-        usePendingRequests: () => {
+        usePendingRequests: (enabled = true) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             const staysOpen = useRequestsStayOpen();
-            const activeServerId = useActiveServerSnapshot(Boolean(serverId)).serverId;
+            const activeServerId = useActiveServerSnapshot(Boolean(serverId) && enabled).serverId;
             const readsTranscript = useStorage(
-                (state) => shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
-                { sessions: [normalizedSessionId] },
+                (state) => enabled && shouldReadSourcePendingRequests(withRequestsHeldByAwayMachine(readScopedSession(state, sessionId, serverId, activeServerId), staysOpen)),
+                { sessions: enabled ? [normalizedSessionId] : EMPTY_IDS },
             );
             const selector = React.useMemo(() => {
                 let current: ReturnType<SessionTranscriptSource['usePendingRequests']> = EMPTY_PENDING;
@@ -406,6 +408,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 let previousTranscript: StorageState['sessionMessages'][string] | undefined;
                 let previousReadsTranscript = false;
                 return (state: StorageState) => {
+                    if (!enabled) return EMPTY_PENDING;
                     const stored = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
                     if (stored === previousSession
                         && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
@@ -419,9 +422,9 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, staysOpen]);
+            }, [activeServerId, enabled, staysOpen]);
             return useStorage(selector, {
-                sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
+                sessions: enabled ? [normalizedSessionId] : EMPTY_IDS, sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
         usePendingPermissionRequest: (requestId: string | null) => {
@@ -461,7 +464,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
-        usePendingUserActionRequest: (requestId: string | null) => {
+        usePendingUserActionRequest: (requestId: string | null, includeDeferredQuestions?: boolean) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             const staysOpen = useRequestsStayOpen();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
@@ -487,12 +490,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const next = session
-                        ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null).userActionRequests.find(request => request.id === requestId) ?? null
+                        ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null, { includeDeferredQuestions })
+                            .userActionRequests.find(request => request.id === requestId) ?? null
                         : null;
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, requestId, staysOpen]);
+            }, [activeServerId, includeDeferredQuestions, requestId, staysOpen]);
             return useStorage(selector, {
                 sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
@@ -540,7 +544,6 @@ type AppSourceProviderProps = Readonly<{
     navigation?: 'app' | 'none';
     /** A Run's transcript: nobody restarts the Session it runs in, whatever that Session is. */
     sessionRestart?: 'unavailable';
-    answerSurface?: PendingAnswerSurface;
     /** Already scoped request facts from the Inbox's transient read. These do not replace transcript history. */
     pendingPrompt?: Readonly<{ session: Session; requests: SessionPendingRequestLists }>;
     children: React.ReactNode;
@@ -549,7 +552,7 @@ type AppSourceProviderProps = Readonly<{
 export function AppSessionTranscriptSourceProvider(props: AppSourceProviderProps) {
     const promptSource = props.pendingPrompt === undefined ? 'storage' : 'snapshot';
     const historySource = props.loadOlder === undefined ? 'session' : 'supplied';
-    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${props.answerSurface ?? ''}:${promptSource}:${historySource}`} {...props} />;
+    return <AppSessionTranscriptSourceRoot key={`app:${props.serverId ?? ''}:${props.sessionId}:${props.readOnly === true ? 'readOnly' : 'live'}:${props.navigation ?? 'app'}:${props.sessionRestart ?? ''}:${promptSource}:${historySource}`} {...props} />;
 }
 
 /** Fork ancestry changes the dataset authority, while read-only snapshots retain their own source. */
@@ -649,13 +652,15 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                 useAgentStateSelection: <T,>(select: (state: Session['agentState']) => T) =>
                     select(usePendingPrompt()?.session.agentState ?? null),
                 useArchivedAt: () => usePendingPrompt()?.session.archivedAt ?? null,
-                usePendingRequests: () => usePendingPrompt()?.requests ?? EMPTY_PENDING,
+                usePendingRequests: (enabled = true) => {
+                    const prompt = usePendingPrompt();
+                    return enabled ? prompt?.requests ?? EMPTY_PENDING : EMPTY_PENDING;
+                },
                 usePendingPermissionRequest: (id) => usePendingPrompt()?.requests.permissionRequests.find(request => request.id === id) ?? null,
                 usePendingUserActionRequest: (id) => usePendingPrompt()?.requests.userActionRequests.find(request => request.id === id) ?? null,
             } satisfies Pick<SessionTranscriptSource, 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useArchivedAt'
                 | 'usePendingRequests' | 'usePendingPermissionRequest' | 'usePendingUserActionRequest'> : {}),
             ...(props.sessionRestart ? { useSessionRestart: () => props.sessionRestart } : {}),
-            ...(props.answerSurface ? { answerSurface: props.answerSurface } : {}),
             useInteraction: () => {
                 const supplied = React.useSyncExternalStore(subscribe, () => interaction, () => interaction);
                 const { machineAway, machineAwayUnread, machinePowerWord } = useMachineAwayFacts();

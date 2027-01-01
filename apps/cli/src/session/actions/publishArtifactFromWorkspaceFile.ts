@@ -1,6 +1,8 @@
+import { realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
 import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1, type ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -20,9 +22,30 @@ import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSour
 export type ArtifactSessionWorkspaceCaller = Readonly<{
   sessionId: string; machineId: string; directory: string; runId?: string; rootPath?: never;
   requiresManagedTarget?: boolean;
+  confineRunTo?: string;
+  admitLocalRead?: () => Promise<void>;
 }>;
 export type ArtifactWorkspaceCaller = ArtifactSessionWorkspaceCaller
-  | Readonly<{ rootPath: string; machineId: string; directory: string; sessionId?: never; runId?: never }>;
+  | Readonly<{ rootPath: string; machineId: string; directory: string; sessionId?: never; runId?: never; admitLocalRead?: () => Promise<void> }>;
+
+export type ResolveWorkspacePublishCaller = (
+  context: import('@happier-dev/protocol').ActionExecutorContext,
+  options?: Readonly<{
+    reviewedWorkspaceSessionId?: string;
+    hostedPreparation?: true;
+    hostedEffect?: true;
+    explicitWorkspace?: ArtifactWorkspaceCaller;
+    write?: boolean;
+  }>,
+) => Promise<ArtifactWorkspaceCaller | null>;
+
+export async function resolveConfinedArtifactRunDirectory(parent: string, directory: string, resolvePath: WorkspaceSource['realpath']) {
+  const forbidden = () => Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
+  const [parentPath, runPath] = await Promise.all([resolvePath(parent), resolvePath(directory)]).catch(() => { throw forbidden(); });
+  const inside = relative(parentPath, runPath);
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw forbidden();
+  return runPath;
+}
 
 type ArtifactWorkspaceDestination = Readonly<{
   caller: ArtifactSessionWorkspaceCaller;
@@ -130,22 +153,28 @@ export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFil
 
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {
   const forbidden = () => Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
-  if (params.path.split(/[\\/]/u).includes('..')) throw forbidden();
-  const authorized = validatePath(params.path, params.caller.directory, [],
-    { kind: 'restrictedRoots', roots: [params.caller.directory] });
-  if (!authorized.valid || !authorized.resolvedPath) throw forbidden();
+  const outsideFolder = () => createActionExecuteFailureError({ ok: false, errorCode: 'artifact_source_forbidden',
+    error: ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1 });
+  if (params.path.split(/[\\/]/u).includes('..')) throw outsideFolder();
+  if (workspace.kind === 'local' || (params.caller.sessionId && params.caller.confineRunTo)) await params.caller.admitLocalRead?.();
+  const directory = params.caller.sessionId && params.caller.confineRunTo
+    ? await resolveConfinedArtifactRunDirectory(params.caller.confineRunTo, params.caller.directory, realpath)
+    : params.caller.directory;
+  const authorized = validatePath(params.path, directory, [],
+    { kind: 'restrictedRoots', roots: [directory] });
+  if (!authorized.valid || !authorized.resolvedPath) throw outsideFolder();
   const sourcePath = authorized.resolvedPath;
-  const sourceRelativePath = relative(params.caller.directory, sourcePath);
+  const sourceRelativePath = relative(directory, sourcePath);
   // Realpath containment alone allows in-root symlinks. Publication refuses every link
   // component within the proven root rather than copying a link's mutable destination.
-  let componentPath = params.caller.directory;
+  let componentPath = directory;
   let sourceStats = await workspace.lstat(componentPath);
-  if (sourceStats.isSymbolicLink()) throw forbidden();
+  if (sourceStats.isSymbolicLink()) throw outsideFolder();
   for (const component of sourceRelativePath.split(sep).filter(Boolean)) {
     componentPath = join(componentPath, component);
     params.signal?.throwIfAborted();
     sourceStats = await workspace.lstat(componentPath);
-    if (sourceStats.isSymbolicLink()) throw forbidden();
+    if (sourceStats.isSymbolicLink()) throw outsideFolder();
   }
   if (sourceStats.isSymbolicLink() || (!sourceStats.isFile() && !sourceStats.isDirectory())) throw forbidden();
   const entrypoint = params.entrypoint ?? (sourceStats.isDirectory() ? params.folderEntrypoint : undefined);
@@ -164,7 +193,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
   try {
     const readFile = async (path: string) => {
       params.signal?.throwIfAborted();
-      const resolved = await resolveWorkspaceFileDownloadSource({ workingDirectory: params.caller.directory,
+      const resolved = await resolveWorkspaceFileDownloadSource({ workingDirectory: directory,
         path, asZip: false, confinedToWorkingDirectory: true });
       if (!resolved.success) {
         if (resolved.errorCode === 'not_found') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -206,7 +235,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
       const statList = await Promise.all(paths.map(path => workspace.lstat(path)));
       params.signal?.throwIfAborted();
       for (const stats of statList) {
-        if (stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) throw forbidden();
+        if (stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) throw outsideFolder();
       }
       const nested = await Promise.all(paths.map(async (path, index) => {
         const stats = statList[index]!;
@@ -255,6 +284,6 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   if (!returnPublication) return await store.create({ ...content, ...options });
   const { returned, projectKey } = returnPublication;
   const created = await store.create({ ...content, ...options, artifactId,
-    header: { ...content.header, returned, ...(projectKey ? { projectKey } : {}) } });
+    returned, ...(projectKey ? { filing: { projectKey } } : {}) });
   return { ...created, mime: content.header.mime };
 }

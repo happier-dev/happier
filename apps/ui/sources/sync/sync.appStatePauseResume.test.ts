@@ -254,7 +254,7 @@ describe('sync AppState pause/resume', () => {
     });
 
 
-    it('rearms only current-scope durable outbox sessions once without mounting a session route', async () => {
+    it('rearms only current-scope durable outbox sessions without mounting a session route, also while earlier queue reads hang', async () => {
         const { upsertAndActivateServer, getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { storage } = await import('./domains/state/storage');
         const { savePendingOutboxMessage } = await import('./domains/state/pendingOutboxPersistence');
@@ -295,26 +295,33 @@ describe('sync AppState pause/resume', () => {
         // Configured Home selection alone does not establish a serving runtime.
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         expect(getActiveServerAccountScope()).toEqual(activeScope);
-        let releaseReplay!: () => void;
-        const replayBarrier = new Promise<void>((resolve) => {
-            releaseReplay = resolve;
+        Object.assign(sync, { appliedServerTarget: getActiveServerSnapshot(), serverID: activeScope.accountId });
+        let releaseReads!: () => void;
+        const readBarrier = new Promise<void>((resolve) => {
+            releaseReads = resolve;
         });
-        const fetchPendingMessages = vi.spyOn(sync, 'fetchPendingMessages')
-            .mockImplementation(async () => replayBarrier);
-
-        const owner = sync as unknown as { rearmPendingOutboxForActiveScope(): Promise<void> };
-        const first = owner.rearmPendingOutboxForActiveScope();
-        const second = owner.rearmPendingOutboxForActiveScope();
+        const owner = sync as unknown as {
+            rearmPendingOutboxForActiveScope(): Promise<void>;
+            refreshPendingQueues(sessionId: string, recipients: readonly unknown[], scope?: ServerAccountScope): Promise<void>;
+            schedulePendingOutboxOperationRetry(row: { sessionId: string; localId: string }, wakeAfter?: Promise<void>): Promise<void> | undefined;
+        };
+        const reads = vi.spyOn(owner, 'refreshPendingQueues').mockImplementation(async () => readBarrier);
+        const wakes = vi.spyOn(owner, 'schedulePendingOutboxOperationRetry').mockResolvedValue(undefined);
+        const wokenRows = () => wakes.mock.calls.map(([row]) => `${row.sessionId}/${row.localId}`).sort();
         try {
-            expect(second).toBe(first);
-            // IndexedDB completes on a later task, not the next microtask.
-            await vi.waitFor(() => expect(fetchPendingMessages.mock.calls).toEqual([
-                ['session-a', activeScope],
-                ['session-b', activeScope],
+            await owner.rearmPendingOutboxForActiveScope();
+            expect(wokenRows()).toEqual(['session-a/local-a', 'session-b/local-b']);
+            expect(reads.mock.calls.map(([sessionId, , scope]) => [sessionId, scope])).toEqual(expect.arrayContaining([
+                ['session-a', activeScope], ['session-b', activeScope],
             ]));
+
+            // The first recovery's queue reads still hang. The next recovery wakes a row saved since then.
+            await save('session-c', 'local-c', activeScope);
+            wakes.mockClear();
+            await owner.rearmPendingOutboxForActiveScope();
+            expect(wokenRows()).toEqual(['session-a/local-a', 'session-b/local-b', 'session-c/local-c']);
         } finally {
-            releaseReplay();
-            await Promise.all([first, second]);
+            releaseReads();
         }
     });
 

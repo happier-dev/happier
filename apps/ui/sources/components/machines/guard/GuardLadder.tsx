@@ -27,7 +27,7 @@ const CANDIDATE_ICONS = { browser: 'globe', service: 'cube', session: 'chat' } a
  */
 export const GuardLadder = React.memo(function GuardLadder(props: Readonly<{
     ladder: MachineGuardLadderV1;
-    /** The sentence above the steps ("If leeroy-mbp ran short on memory right now, Happier would:"). */
+    /** The sentence above the steps ("If studio-mac ran short on memory right now, Happier would:"). */
     lead: React.ReactNode;
     /** Step switches are offered while the guard is on and the policy can change. */
     stepSwitches: Readonly<{ editable: boolean; onToggle: (rung: GuardRung, enabled: boolean) => void }> | null;

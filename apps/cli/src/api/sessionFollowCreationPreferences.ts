@@ -1,7 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import { SessionAutoFollowPreferencesResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
+import { sessionAutoFollowPreferencesAnswer, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -31,7 +31,7 @@ export function createSessionRunReportPolicyReader(input: Readonly<{
     if (scope && response.status === 403 && readRecord(response.data).error === 'present_user_required') {
       return DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy;
     }
-    const parsed = SessionAutoFollowPreferencesResponseSchema.safeParse(response.data);
+    const parsed = sessionAutoFollowPreferencesAnswer.safeParse(response.data);
     if (response.status !== 200 || !parsed.success || !parsed.data.runReportPolicy) throw unavailable();
     return parsed.data.runReportPolicy;
   };

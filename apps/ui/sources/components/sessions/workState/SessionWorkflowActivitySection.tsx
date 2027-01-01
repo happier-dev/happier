@@ -16,7 +16,9 @@ import { formatWorkflowRunStatusLabel } from '@/components/workflows/presentatio
 import {
     buildWorkflowActivityRows,
     computeWorkflowRunRollup,
+    orderWorkflowRowsByWork,
     resolveActiveWorkflowPhasePosition,
+    selectLiveWorkflowActivityRows,
 } from './sessionWorkflowActivityPresentation';
 import type { SessionWorkflowActivityState } from './useSessionWorkflowActivity';
 import type { SessionWorkflowRunHeadlineV1} from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
@@ -103,15 +105,17 @@ const SessionWorkflowRunPanel = React.memo<SessionWorkflowRunPanelProps>((props)
     }, [props.snapshot]);
 
     const allRows = React.useMemo<readonly WorkflowActivityRowViewModel[]>(
-        () => (props.snapshot ? buildWorkflowActivityRows(props.snapshot) : []),
+        () => (props.snapshot ? orderWorkflowRowsByWork(buildWorkflowActivityRows(props.snapshot)) : []),
         [props.snapshot],
     );
     const flowProjection = React.useMemo(
         () => (props.snapshot ? projectObservedWorkflowFlow(props.snapshot) : null),
         [props.snapshot],
     );
-    const visibleRows = allRows.slice(0, visibleRowCount);
-    const hiddenCount = allRows.length - visibleRows.length;
+    const { rows: visibleRows, hiddenCount } = React.useMemo(
+        () => selectLiveWorkflowActivityRows(allRows, visibleRowCount),
+        [allRows, visibleRowCount],
+    );
 
     const headerRollup = rollup ?? {
         total: props.runHeadline.totalAgents,

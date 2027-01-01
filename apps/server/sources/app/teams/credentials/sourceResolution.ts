@@ -1,8 +1,12 @@
+import { isBrokerTypedAccountModeV1 } from '@/app/deployments/privateBroker/privateBrokerTypedAccountMode';
 import type { ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
+import type { TeamCredentialSavedSecretSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
+import type { HostedDeploymentBrokerSavedSecretPin } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { QualifiedConnectedAccountSourceIdentity } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import type { QualifiedConnectedAccountGroupSourceSnapshot } from '@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository';
 
@@ -21,7 +25,20 @@ export function projectTeamCredentialSourceAuthentication(
         : {};
 }
 
+export function isSavedDeploymentShareDelivery(input: {
+    teamId: string | null;
+    brokerPlacement: unknown;
+    deliveryPolicy: { preferredAllowedModes: readonly string[] };
+    sessionUsePolicy: string;
+    requestPolicy: unknown;
+}): boolean {
+    const { preferredAllowedModes } = input.deliveryPolicy;
+    return input.teamId !== null && input.brokerPlacement === null && input.requestPolicy === null
+        && input.sessionUsePolicy === 'personal_allowed' && preferredAllowedModes.length === 1 && preferredAllowedModes[0] === 'brokered';
+}
+
 export type TeamCredentialResourceSourceCurrentness =
+    | Readonly<{ kind: 'saved_secret'; pin: HostedDeploymentBrokerSavedSecretPin }>
     | Readonly<{
         kind: "provider_connection";
         connectionId: string;
@@ -42,10 +59,12 @@ export type TeamCredentialResourceSourceResolution =
         status: "current";
         /** Opaque member attribution only when this source binding itself proves one exact member. */
         usageSourceMemberKey: string | null;
+        brokerHeldDirect?: true;
         directExportSupport: DirectExportSupport;
         directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
         requestPolicyCurrentness: TeamCredentialResourceSourceCurrentness;
         metadata:
+            | Readonly<{ kind: 'saved_secret' }>
             | Readonly<{
                 kind: "connected_account" | "connected_pool";
                 service: QualifiedConnectedAccountServiceRef;
@@ -68,7 +87,31 @@ export function projectTeamCredentialBrokerAccountSource(source: TeamCredentialR
     return {
         sourceMemberKey: source.usageSourceMemberKey,
         sourceVersion: source.requestPolicyCurrentness.identity.credentialRevision,
+        permissionVersionBound: source.brokerHeldDirect === true,
         credentialIncarnation: source.requestPolicyCurrentness.identity.incarnation,
+    };
+}
+
+export function projectTeamCredentialBrokerPersonSource(source: TeamCredentialResourceSourceResolution) {
+    if (source.status === 'current' && source.requestPolicyCurrentness.kind === 'saved_secret' && source.usageSourceMemberKey) {
+        return {
+            sourceMemberKey: source.usageSourceMemberKey,
+            sourceVersion: source.requestPolicyCurrentness.pin.entryDigest,
+            permissionVersionBound: true,
+            pin: source.requestPolicyCurrentness.pin,
+        };
+    }
+    return projectTeamCredentialBrokerAccountSource(source);
+}
+
+export function projectSavedSecretSourceResolution(
+    source: TeamCredentialSavedSecretSourceBindingV1, pin: HostedDeploymentBrokerSavedSecretPin | null,
+): TeamCredentialResourceSourceResolution {
+    if (!pin) return { status: 'unavailable', reason: 'source_changed' };
+    return {
+        status: 'current', directExportSupport: 'unsupported',
+        usageSourceMemberKey: projectTeamCredentialUsageSourceMemberKey(source),
+        requestPolicyCurrentness: { kind: 'saved_secret', pin }, metadata: { kind: 'saved_secret' },
     };
 }
 
@@ -86,6 +129,9 @@ type ConnectedPoolSourceBinding = Extract<
 
 /** Usage can attribute the exact admitted source without acquiring it again. */
 export function projectTeamCredentialUsageSourceMemberKey(source: TeamCredentialSourceBinding): string | null {
+    if (source.kind === 'saved_secret') return computeCanonicalDomainSeparatedDigest(
+        'happier.team-credential-saved-secret-member.v1', [source.resourceId],
+    );
     if (source.kind === "connected_pool") return null;
     return computeTeamCredentialSourceMemberKeyV1(source.kind === "connected_account" ? {
         kind: "connected_account",
@@ -107,6 +153,23 @@ export function readConnectedAccountSourceDirectExport(
     return source.providerPurpose === undefined ? current : null;
 }
 
+export function projectBrokerHeldTeamCredentialDirectSource(
+    source: ConnectedAccountSourceBinding,
+    identity: QualifiedConnectedAccountSourceIdentity,
+) {
+    if (source.providerPurpose !== undefined || identity.secretLocation !== 'broker'
+        || !isBrokerTypedAccountModeV1(source.target.account.service, identity.authenticationModeId)) return null;
+    return {
+        status: 'current' as const,
+        sourceMember: { kind: 'connected_account' as const, service: source.target.account.service,
+            connectedAccountId: source.target.account.accountId },
+        sourceCredentialIncarnation: identity.incarnation,
+        sourceVersion: identity.credentialRevision,
+        directExportSupport: 'supported' as const,
+        brokerHeld: true as const,
+    };
+}
+
 export function projectConnectedAccountSourceResolution(
     source: ConnectedAccountSourceBinding,
     current: QualifiedConnectedAccountSourceIdentity | null,
@@ -116,14 +179,14 @@ export function projectConnectedAccountSourceResolution(
         return { status: "unavailable", reason: "source_changed" };
     }
     const directExport = readConnectedAccountSourceDirectExport(source, current);
+    const brokerHeldDirect = projectBrokerHeldTeamCredentialDirectSource(source, current) !== null;
     return {
         status: "current",
         ...projectTeamCredentialSourceAuthentication(current.status),
-        directExportSupport: directExport === null || directExport.directExportContract === null
-            || directExport.contributionContractVersion === null
-            ? "unsupported"
-            : "supported",
-        ...(directExport?.directExportFailure ? { directExportFailure: directExport.directExportFailure } : {}),
+        ...(brokerHeldDirect ? { brokerHeldDirect: true as const } : {}),
+        directExportSupport: brokerHeldDirect || (directExport?.directExportContract != null
+            && directExport.contributionContractVersion !== null) ? "supported" : "unsupported",
+        ...(!brokerHeldDirect && directExport?.directExportFailure ? { directExportFailure: directExport.directExportFailure } : {}),
         requestPolicyCurrentness: { kind: "connected_account", identity: current },
         usageSourceMemberKey: projectTeamCredentialUsageSourceMemberKey(source),
         metadata: {

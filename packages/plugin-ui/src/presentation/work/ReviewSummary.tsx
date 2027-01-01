@@ -55,6 +55,8 @@ export function projectHappierReviewGlance(
     toDecide: (count: number) => string;
     /** A failed round's one cause in words, said once on the verdict's facts line under `failed` (lab detail-failed). */
     failedCause?: string | null;
+    /** A stopped round's sentence; omitted where the host's own state word says it (a Review list's row). */
+    stopped?: string;
     /** The total as a fact; omitted where the counts live elsewhere (the Review page's filter chips). */
     findingsCount?: (count: number) => string;
   }>,
@@ -66,13 +68,14 @@ export function projectHappierReviewGlance(
   if (state === 'running' && words.running) return review?.needsYou?.requestedVerdict
     ? { sentence: words.requestedFromYou, tone: 'attention', facts: [] }
     : { sentence: words.running, tone: 'quiet', facts: [], live: true };
-  const fact = review && round?.state !== 'failed' ? projectHappierReviewFact(review, words) : null;
+  const fact = review && round?.state !== 'failed' && round?.state !== 'cancelled' ? projectHappierReviewFact(review, words) : null;
   const facts = round?.summary ? [round.summary] : [];
   const total = review?.counts.total ?? 0;
   if (fact?.tone === 'attention') return { sentence: fact.label, tone: 'attention',
     facts: [...(words.findingsCount && total > 0 && total !== review?.counts.needsDecision ? [words.findingsCount(total)] : []), ...facts] };
   if (state === 'running') return null;
   if (state === 'failed') return { sentence: words.failed, tone: 'failed', facts: words.failedCause ? [words.failedCause] : [] };
+  if (state === 'cancelled') return words.stopped ? { sentence: words.stopped, tone: 'quiet', facts: [] } : null;
   if (!review) return round?.summary ? { sentence: round.summary, tone: 'quiet', facts: [] } : null;
   if (!fact) return null;
   return { sentence: fact.label, tone: 'quiet',

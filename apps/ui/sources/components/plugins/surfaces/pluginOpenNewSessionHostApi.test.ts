@@ -1,3 +1,4 @@
+import { createSideChatPresentation } from '@/components/sessions/sideChat/sideChatPresentation';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
 import { TriagePrepareReviewWorkspaceResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -7,6 +8,9 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 
 import { createPluginOpenNewSessionHostApiHandler, createPluginOpenSideChatHostApiHandler } from './pluginOpenNewSessionHostApi';
+
+const { showReview } = vi.hoisted(() => ({ showReview: vi.fn() }));
+vi.mock('@/modal', () => ({ Modal: { show: showReview, hide() {} } }));
 
 const triageCaller = { pluginId: 'happier.triage', contributionLocalId: 'triage-app' } as const;
 
@@ -76,6 +80,34 @@ const executeSelectedOperation = vi.fn(async () => ({
 } as const));
 
 describe('openNewSession Host API producer', () => {
+    it('opens the existing Review composer with the selected Project and Focus', async () => {
+        const openNewSession = vi.fn(async () => ({ kind: 'opened' as const, dataId: 'handoff-1', draftId: 'draft-1' }));
+        const handler = createPluginOpenNewSessionHostApiHandler({
+            ...triageCaller, accountLifetime, isCurrent: () => true, executeSelectedOperation, openNewSession,
+        });
+        const placement = { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-2', directory: '/ledger' };
+        const payload = { exploreApp: { workspaceId: 'project-2' }, prompt: 'Check the sale flow.', placement };
+
+        showReview.mockReturnValueOnce('review-sheet').mockReturnValueOnce('');
+        await expect(handler(request(payload))).resolves.toBeNull();
+        expect(showReview).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({
+                sessionId: null, serverId: 'server-a',
+                workspace: { machineId: 'machine-2', cwd: '/ledger', workspaceId: 'project-2' },
+                draft: expect.objectContaining({
+                    scope: 'repository', cwd: '/ledger', instructions: 'Check the sale flow.',
+                    steps: [expect.objectContaining({ kind: 'try', tryIt: expect.objectContaining({ exploreApp: true }) })],
+                }),
+            }),
+        }));
+        await expect(handler(request(payload))).resolves.toMatchObject({
+            code: 'unavailable', diagnostics: ['review_composer_unavailable'],
+        });
+        await expect(handler(request({ ...payload, placement: { ...placement, serverId: 'server-b' } })))
+            .resolves.toMatchObject({ code: 'unavailable' });
+        expect(openNewSession).not.toHaveBeenCalled();
+    });
+
     it.each([
         { kind: 'unavailable', reason: 'account' },
         { kind: 'unavailable', reason: 'scmResolver' },
@@ -266,10 +298,14 @@ it.each([
 it('pins an explicit Work independently of the currently published record', async () => {
     const current = { kind: 'design-work', id: 'another-work' };
     const selected = { kind: 'design-work', id: 'chosen-work' };
-    const open = vi.fn(async () => ({ status: 'applied' as const }));
+    const presentation = createSideChatPresentation(accountLifetime.scope.serverId, false);
+    const open = vi.fn(async (target: Parameters<typeof presentation.open>[0], record?: typeof selected) => {
+        presentation.open(target, record);
+        return { status: 'applied' as const };
+    });
     const handler = createPluginOpenSideChatHostApiHandler({
         ...triageCaller, accountLifetime, isCurrent: () => true, readRecordRef: () => current,
-        sideChat: { serverId: accountLifetime.scope.serverId, open, openDraft: () => false, toggleSwitcher() {} },
+        sideChat: { serverId: accountLifetime.scope.serverId, open, presentation, openDraft: () => false, toggleSwitcher() {} },
     });
     const target = { serverId: 'server-a', sessionId: 'refinement' };
     const present = (record?: typeof selected) => handler({

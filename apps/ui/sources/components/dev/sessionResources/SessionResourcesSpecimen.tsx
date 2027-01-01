@@ -5,6 +5,8 @@ import { StyleSheet } from 'react-native-unistyles';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { RIGHT_SIDEBAR_BUILTIN_TABS } from '@/components/appShell/rightSidebar/rightSidebarBuiltinTabs';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
+import { MachineCardsSpecimen } from '@/components/dev/machines/MachineCardsSpecimen';
+import { MachineProcessesSpecimen } from '@/components/dev/machines/MachineProcessesSpecimen';
 import { showProcessConfirmDialog } from '@/components/machines/processes/ProcessConfirmDialog';
 import { SessionAboutResourcesItem } from '@/components/sessions/info/SessionAboutResources';
 import { SessionResourcesBody, SessionResourcesUnreadPage } from '@/components/sessions/panes/resources/SessionResourcesView';
@@ -29,7 +31,7 @@ const noop = () => {};
 /**
  * Dev-only: the Session Resources body over wire-shaped fixtures (labs r3, r3b). Desktop draws the details pane at
  * `paneWidth` with its real header band and the pane's body context, as the Session's right panel does; a phone draws
- * the pushed page. `info-states` draws every value About's Resources row can say. Specimen frames, not acceptance frames.
+ * the pushed page. `machine-processes` draws the computer page's process rows, `machine-cards` Home's Processor, memory and vitals cards. `info-states` draws every value About's Resources row can say. Specimen frames, not acceptance frames.
  */
 export function SessionResourcesSpecimen(props: Readonly<{ scene: string; paneWidth: number; phone: boolean }>) {
   const scene = SESSION_RESOURCES_SPECIMEN_SCENES[props.scene] ?? SESSION_RESOURCES_SPECIMEN_SCENES['tab-live']!;
@@ -60,6 +62,8 @@ export function SessionResourcesSpecimen(props: Readonly<{ scene: string; paneWi
       memoryTotal={64 * 1024 ** 3} cores={32} detail={detail} failure={scene.failure} connection={scene.connection}
       active binding={null} onRetry={noop} processRef={processRef} onProcessRefChange={setProcessRef} />
   );
+  if (props.scene === 'machine-processes') return <MachineProcessesSpecimen />;
+  if (props.scene === 'machine-cards') return <MachineCardsSpecimen />;
   if (props.phone) return <View testID="session-resources-specimen" style={styles.phone}>{body}</View>;
   return (
     <View style={styles.canvas}>

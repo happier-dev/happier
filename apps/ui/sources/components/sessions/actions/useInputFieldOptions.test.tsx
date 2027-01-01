@@ -566,7 +566,7 @@ describe('qualified input field options scope', () => {
             credentialPrincipal: { kind: 'account', accountId: 'viewer', purpose: { consumer: {
                 pluginId: 'happier.deploy.vercel', localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
                 target: { kind: 'account', account: credentialRef } } };
-        const projected = { credentialRef, credentialPrincipal: draftInput.credentialPrincipal,
+        const projected = { serverId, credentialRef, credentialPrincipal: draftInput.credentialPrincipal,
             providerAccountId: 'team-a', providerIdentity: { providerAccountId: 'team-a' }, projectId: 'project-a', machineId: 'controller-a' };
         rpc.read.mockImplementation(async input => ({ actionId: platformActionId, fieldPath: platformField.path,
             optionsSourceId: 'plugin-input:happier.deploy.vercel/provider-environment',

@@ -69,12 +69,14 @@ import {
     type PrivateProvisionBrokerOperationCompletionV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledDeliveryV1Schema,
     type BrokerRentalScheduledCompletionV1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
+import { deriveBrokerRentalEventIdsV1, type BrokerRentalEventJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createHostedMachineMaterializer, readDeclaredHostedRetentionForProvider, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
@@ -143,6 +145,7 @@ import { emitHostedPresetWake, subscribeHostedPresetWake, type HostedPresetWakeH
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
     job: HostedPresetControllerJobCapability;
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
+    machinePoolId?: string | null;
     presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId' | 'privateProvision'> & Readonly<{
@@ -1575,8 +1578,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 considerRetry();
             }
         }));
-        if (stoppedFilesNotices.length > 0 && !input.signal.aborted) {
-            void reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices);
+        if (stoppedFilesNotices.length > 0 && !input.signal.aborted
+            && !await reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices)
+            && stoppedFilesNotices.some(({ deleteAt }) => leaseNow + input.retryDelayMs < deleteAt)) {
+            consider(now + input.retryDelayMs);
         }
         after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
     } while (after && !input.signal.aborted);
@@ -1590,7 +1595,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
 }> = {}): HostedPresetSandboxProvisioner {
     const env = options.env ?? process.env;
     const request = options.fetch ?? fetch;
-    return async ({ job, managed, presetContent, signal }) => {
+    return async ({ job, managed, machinePoolId, presetContent, signal }) => {
         if (job.privateProvision) throw new ManagedMachineError('automation_rearm_required');
         const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
             const row = await tx.managedMachine.findUnique({ where: { id: managed.id } });
@@ -1616,7 +1621,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef,
         });
         const restrictedServer = target.transport === 'ssh' && escrow !== undefined && escrow !== null;
-        if (restrictedServer && readPrivateDeploymentBrokerOrigin(env)) {
+        if (restrictedServer && isHappierCloudCredentialDeployment(env)) {
             throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
         }
         const { PLUGIN: plugin } = provider;
@@ -1639,7 +1644,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         let expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
         const provisioned = await runManagedMachineProviderSandboxProvision({
             plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
-            choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
+            choices: launch.choices, retention: managed.retention, machinePoolId: machinePoolId ?? job.poolId,
+            signal, fetch: request, requestId: job.requestId,
             ...(credentialRef.kind === 'home' && provider.supportsHostedComputeOwnership ? { homeCompute: { homeId: job.homeId, connectionId: account.resourceId } } : {}),
             ...policy,
             retainedResult: opened.nativeResult,
@@ -1695,9 +1701,9 @@ async function provisionScheduledBrokerRental(
     onError: (error: unknown) => void,
 ): Promise<string> {
     if (!job.scheduledBrokerRental) throw new ManagedMachineError('automation_rearm_required');
-    const { arm, scheduledFor } = job.scheduledBrokerRental;
+    const { arm, scheduledFor, event } = job.scheduledBrokerRental;
     const { homeId, requestId: runId, requesterAccountId: accountId, presetId } = job;
-    const { brokerId, permission, triggerId, triggerRevision } = arm;
+    const { brokerId } = arm;
     const actionId = MANAGED_ACQUIRE_ACTION_ID_V1;
     const recorded = await db.managedMachine.findUnique({
         where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: runId } },
@@ -1710,11 +1716,14 @@ async function provisionScheduledBrokerRental(
         const input = BrokerRentalStartV1Schema.safeParse(arm.input);
         if (!input.success || input.data.retention.kind !== 'scheduled-run') throw new ManagedMachineError('automation_rearm_required');
         const { entries, funding, retention: { durationMs } } = input.data;
-        const operationId = deriveBrokerScheduledJobOperationIdV1({
-            brokerId, homeId, accountId, permissionId: permission.permissionId, triggerId, triggerRevision, actionId, scheduledFor,
-        });
-        const occurrence = { v: 1, kind: 'schedule', brokerId, homeId,
-            ownerAccountId: accountId, permission, actionId, scheduledFor } satisfies BrokerScheduledJobV1['occurrence'];
+        const start = 'permission' in arm ? {
+            operationId: deriveBrokerScheduledJobOperationIdV1({ brokerId, homeId, accountId, permissionId: arm.permission.permissionId,
+                triggerId: arm.triggerId, triggerRevision: arm.triggerRevision, actionId, scheduledFor }),
+            authority: { occurrence: { v: 1, kind: 'schedule', brokerId, homeId,
+                ownerAccountId: accountId, permission: arm.permission, actionId, scheduledFor } satisfies BrokerScheduledJobV1['occurrence'] },
+        } : event && { operationId: deriveBrokerRentalEventIdsV1(event.occurrence).operationId, authority: event };
+        if (!start) throw new ManagedMachineError('automation_rearm_required');
+        const { operationId, authority } = start;
         const routed = await routeHomeBrokerRentalHold({ homeId, accountId, operationId, entries, funding,
             retention: { kind: 'run', endsAt: scheduledFor + durationMs } }, signal, {
             async admitInTx(tx, managedId) {
@@ -1724,7 +1733,7 @@ async function provisionScheduledBrokerRental(
             async submit(rentalRouting) {
                 await onAdmitted(rentalRouting.managedId);
                 signal.throwIfAborted();
-                const request = { occurrence, input: arm.input, rentalRouting } satisfies BrokerScheduledJobV1;
+                const request = { ...authority, input: arm.input, rentalRouting } satisfies BrokerScheduledJobV1 | BrokerRentalEventJobV1;
                 return submitPrivateBrokerRequestWithStatus(BROKER_JOBS_PATH_V1, request, BrokerJobSuccessV1Schema, signal);
             },
             async onDefiniteAbsenceInTx(tx, failedId) {
@@ -1761,7 +1770,7 @@ async function provisionScheduledBrokerRental(
         const retained = await assertHostedPresetRunStillQueuedInTx(tx, run);
         const result = await enrollHostedPresetSandboxInTx(tx, {
             job, managedId, nativeResource: { brokerManagedId: managedId }, scheduledBrokerRental: admittedDelivery,
-            installationPublicKey: decodeBase64(admittedDelivery.installationBinding.installationEd25519Pk, 'base64url'),
+            installationMlDsa65PublicKey: decodeBase64(admittedDelivery.installationBinding.installationMlDsa65Pk, 'base64url'),
         });
         const placement = StrictJsonValueSchema.safeParse(retained.admittedPresetPlacement).data;
         if (isJsonObject(placement) && placement.brokerRentalEndsAt !== admittedDelivery.endsAt) {
@@ -1835,7 +1844,7 @@ async function provisionPrivateHostedPreset(
         }
         return enrollHostedPresetSandboxInTx(tx, {
             job, managedId, nativeResource,
-            installationPublicKey: decodeBase64(receipt.installation.installationEd25519Pk, 'base64url'),
+            installationMlDsa65PublicKey: decodeBase64(receipt.installation.installationMlDsa65Pk, 'base64url'),
             privateProvision: { arm, scheduledFor, receipt },
         });
     });
@@ -1889,6 +1898,8 @@ export function startHostedPresetWorker(options: Readonly<{
     const inventoryEnabled = options.serverRole === 'all' || options.serverRole === 'worker';
     let inventoryNextAt = inventoryEnabled ? 0 : Number.POSITIVE_INFINITY;
     let inventoryPass: Promise<void> | null = null;
+    let rentalPass: Promise<void> | null = null;
+    let pendingRentalScope = { full: false, runIds: new Set<string>(), machineIds: new Set<string>() };
     const hearingSince = Date.now();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
     const onReadyPlacement = options.onReadyPlacement ?? prepareHostedRestrictedWorkflowReadyGrant;
@@ -2380,19 +2391,20 @@ export function startHostedPresetWorker(options: Readonly<{
     async function makeHostedComputerOnce(input: Readonly<{
         job: HostedPresetControllerJobCapability;
         managed: ManagedMachineV1;
+        machinePoolId?: string | null;
         presetContent?: Parameters<HostedPresetSandboxProvisioner>[0]['presetContent'];
         /** The computer signed in before, but its Happier never reported. */
         resume: boolean;
         assertCurrentInTx(tx: Tx): Promise<void>;
         signal: AbortSignal;
     }>): Promise<void> {
-        const { job, managed, presetContent, resume, assertCurrentInTx, signal } = input;
+        const { job, managed, machinePoolId, presetContent, resume, assertCurrentInTx, signal } = input;
         const { homeId } = job;
         const reservedLease = resume ? null : await readPendingHostedSandboxReservation(managed.id, clockNow);
         if (!managed.enrolledMachineId) {
             await inReadSnapshot(tx => assertHostedPlainGuestAccessInTx(tx, { job, managedId: managed.id }));
         }
-        const { nativeExecutor, service, close, ...provisioned } = await provisionSandbox({ job, managed, ...(presetContent ? { presetContent } : {}), signal });
+        const { nativeExecutor, service, close, ...provisioned } = await provisionSandbox({ job, managed, machinePoolId, ...(presetContent ? { presetContent } : {}), signal });
         try {
             if (signal.aborted) return;
             const enrollment = await inTx(async tx => {
@@ -2792,7 +2804,7 @@ export function startHostedPresetWorker(options: Readonly<{
         const expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
         await allocateHostedSandbox({
             ...policy, plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-            managedId, requestId, choices: launch.choices, retention, signal, fetch: options.fetch ?? fetch,
+            managedId, requestId, choices: launch.choices, retention, machinePoolId: row.machinePoolId, signal, fetch: options.fetch ?? fetch,
             ...(provider.supportsHostedComputeOwnership ? { homeCompute: { homeId, connectionId: account.resourceId } } : {}),
             recoverUnreportedSubmission: row.allocation === 'may-exist',
             bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
@@ -2896,8 +2908,8 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (isHomeProvidedMachine(row)) await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError, powering });
                 else await startClaimedMachine({ homeId, managedId, enrolledMachineId: row.enrolledMachineId, signal });
             }
-            await makeHostedComputer({ job, managed: projectManagedMachine(row), presetContent: readManagedOpaquePresetContent(row),
-                resume: row.enrolledMachineId !== null, signal, assertCurrentInTx: tx => assertHomeCreationPendingInTx(tx, homeId, managedId) });
+            await makeHostedComputer({ job, managed: projectManagedMachine(row), machinePoolId: row.machinePoolId,
+                presetContent: readManagedOpaquePresetContent(row), resume: row.enrolledMachineId !== null, signal, assertCurrentInTx: tx => assertHomeCreationPendingInTx(tx, homeId, managedId) });
         } catch (error) {
             if (signal.aborted) return;
             onError(error);
@@ -2923,6 +2935,25 @@ export function startHostedPresetWorker(options: Readonly<{
             return;
         }
         if (!row.enrolledMachineId) await fillPoolAfter(row, signal);
+    }
+
+    function startRentalPass(homeId: string): void {
+        if (rentalPass || controller.signal.aborted) return;
+        const { full, runIds, machineIds } = pendingRentalScope;
+        if (!full && runIds.size === 0 && machineIds.size === 0) return;
+        pendingRentalScope = { full: false, runIds: new Set(), machineIds: new Set() };
+        rentalPass = sweepHomeBrokerRentalLeases({
+            homeId, signal: controller.signal, now: clockNow(), hearingSince, retryDelayMs: recoveryDelayMs,
+            onSlotFreed: wakeForFreedSlot, onError, readRunEnds: readBrokerComputersOfEndedRuns,
+            ...(full ? {} : { scope: { runIds: [...runIds], machineIds: [...machineIds] } }),
+        }).then(considerLifecycleAt, error => {
+            onError(error);
+            considerLifecycleAt(Date.now() + recoveryDelayMs);
+        }).finally(() => {
+            rentalPass = null;
+            startRentalPass(homeId);
+            scheduleRecovery();
+        });
     }
 
     async function drain(): Promise<void> {
@@ -3029,12 +3060,15 @@ export function startHostedPresetWorker(options: Readonly<{
             for (const tryAt of await Promise.all(stoppedOrphanIds.map(id => reap(id)))) considerLifecycleAt(tryAt);
             if (machineIds.size > 0) considerLifecycleAt(await sweep([...machineIds]));
         }
-        if (scanLifecycle || stoppedIds.length > 0 || machineIds.size > 0) {
-            considerLifecycleAt(await sweepHomeBrokerRentalLeases({ homeId, signal: controller.signal,
-                now: clockNow(), hearingSince, retryDelayMs: recoveryDelayMs, onSlotFreed: wakeForFreedSlot, onError,
-                readRunEnds: readBrokerComputersOfEndedRuns,
-                ...(scanLifecycle ? {} : { scope: { runIds: stoppedIds, machineIds: [...machineIds] } }) }));
+        if (scanLifecycle) {
+            pendingRentalScope.full = true;
+            pendingRentalScope.runIds.clear();
+            pendingRentalScope.machineIds.clear();
+        } else if (!pendingRentalScope.full) {
+            for (const id of stoppedIds) pendingRentalScope.runIds.add(id);
+            for (const id of machineIds) pendingRentalScope.machineIds.add(id);
         }
+        startRentalPass(homeId);
         if (scanLifecycle || machineIds.size > 0) {
             const now = Date.now();
             const resets = await inReadSnapshot(tx => readHomeUsageLimitResetsInTx(tx, { homeId, after: resetsStartedUntil,
@@ -3045,7 +3079,7 @@ export function startHostedPresetWorker(options: Readonly<{
             for (const reset of resets) if (!due.includes(reset)) considerLifecycleAt(reset.resetAt);
             await startSleeping(due.map(({ row }) => ({ row, targets: [] })), async ids => considerLifecycleAt(await sweep(ids)));
         }
-        // After the sweep, so work accepted while a computer was being stopped finds it stopped and starts it again.
+        // After the hosted machine sweep, so work accepted while it was stopping finds it stopped.
         // Only new work asks: a computer that never takes its work isn't stopped and started for ever.
         const { recover, machineIds: acceptedWork } = pendingAcceptedWork;
         // Work for a computer that is being stopped or started is read again when that is done.
@@ -3115,8 +3149,8 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     async function settled(): Promise<void> {
-        while (active || inventoryPass || jobs.size > 0 || powering.size > 0) {
-            await Promise.all([active, inventoryPass, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
+        while (active || inventoryPass || rentalPass || jobs.size > 0 || powering.size > 0) {
+            await Promise.all([active, inventoryPass, rentalPass, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
         }
     }
 

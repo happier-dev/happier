@@ -132,6 +132,19 @@ it('keeps the filled Done of a sheet with no other action beside the note on a p
   expect(footer({ label: 'Create link', testID: 'create', onPress: vi.fn() })).toEqual(['column', 'stretch']);
 });
 
+it('keeps Cancel and the commit apart when a hand-off stacks them on a phone', () => {
+  const action = (testID: string) => ({ label: testID, testID, onPress: vi.fn() });
+  const mounted = mountThroughReactNativeWeb(surface(<publicUi.HappierShareSheet presentation="full" phone
+    handoffs={[action('copy')]} cancel={action('cancel')} primary={action('create')}>
+    <input aria-label="People" />
+  </publicUi.HappierShareSheet>));
+  try {
+    const group = mounted.container.querySelector<HTMLElement>('[data-testid="cancel"]')!.parentElement!;
+    expect(getComputedStyle(group).flexDirection).toBe('column');
+    expect(parseFloat(getComputedStyle(group).rowGap)).toBeGreaterThan(0);
+  } finally { mounted.unmount(); }
+});
+
 it('never draws closing as the primary act: Done is quiet and only the commit is filled', () => {
   const emphases: Record<string, string> = {};
   const Button = (props: { testID?: string; label: string; emphasis: string; onPress: () => void }) => {

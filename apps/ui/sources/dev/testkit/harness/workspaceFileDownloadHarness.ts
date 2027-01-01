@@ -64,6 +64,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     name?: string;
     bytes?: Uint8Array;
     files?: Map<string, Uint8Array>;
+    /** The file system refuses writes under this folder. */
+    readOnlyFolder?: string;
     /** Bytes emitted by the daemon when testing a mismatch with the prepared manifest. */
     servedDownloadBytes?: Uint8Array;
     advertisedDownloadSizeBytes?: number;
@@ -198,6 +200,9 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         const existing = options.files?.get(path);
         if (options.files && expected !== undefined && (existing ? contentHash(existing) : null) !== expected) {
             return { success: false as const, error: 'File changed', errorCode: existing && expected === null ? 'expected_file_absent' : 'hash_mismatch' };
+        }
+        if (options.readOnlyFolder && path.startsWith(options.readOnlyFolder)) {
+            return { success: false as const, error: 'Permission denied', errorCode: 'EACCES' };
         }
         options.files?.set(path, content);
         return { success: true as const, hash: contentHash(content) };
@@ -431,7 +436,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             serverIdentityId: 'srv_workspace_download', accountId, machineId: machine.id, actionId, tokenEpoch: 0,
             execute: (input, { target }) => owner.machineRPC(machine.id, actionId, createTargetedActionRpcRequestV1(input, target)),
         })));
-    const admittedMachineRow = { ...machineRow, installationPublicKey: actionBoundaries[0]!.machine.installationPublicKey };
+    const admittedMachineRow = { ...machineRow, installationMlDsa65PublicKey: actionBoundaries[0]!.machine.installationMlDsa65PublicKey };
     homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: admittedMachineRow } });
     homes.answer(serverId, '/v1/machines', { body: [admittedMachineRow] });
     homes.answer(serverId, '/v1/machines?includeRevoked=true', { body: [admittedMachineRow] });
@@ -449,8 +454,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             const request = DirectRouteGrantRequestV2Schema.parse(JSON.parse(String(init?.body)));
             const issuedAt = Date.now();
             const grant = SignedDirectRouteGrantV2Schema.parse({
-                payload: { v: 2, grantId: `workspace-download-grant-${nativeTunnelStarts.length}`, accountId, machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: issuedAt, exp: issuedAt + request.ttlMs, aud: 'happier-daemon-route-grant', endpointFingerprint: request.endpointFingerprint, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh },
-                signature: { keyId: 'workspace-download-key', alg: 'Ed25519', valueBase64Url: btoa(String.fromCharCode(...new Uint8Array(64).fill(4))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '') },
+                payload: { v: 2, grantId: `workspace-download-grant-${nativeTunnelStarts.length}`, accountId, machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: issuedAt, exp: issuedAt + request.ttlMs, aud: 'happier-daemon-route-grant', endpointFingerprint: request.endpointFingerprint, proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url, iroh: request.iroh },
+                signature: { keyId: 'workspace-download-key', alg: 'ml-dsa-65', valueBase64Url: btoa(String.fromCharCode(...new Uint8Array(3309).fill(4))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '') },
             });
             activeNativeGrantId = grant.payload.grantId;
             return json({ ok: true, grant });

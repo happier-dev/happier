@@ -642,7 +642,7 @@ describe("Manager listing (SQLite)", () => {
         const foreign = await fixture();
         await db.session.update({ where: { id: foreign.lead.id }, data: { active: true, latestTurnStatus: "failed" } });
         await db.sessionFollowEdge.create({ data: managerEdgeData(foreign.lead.id, lead.id) });
-        const expected = { total: primaries.length, working: 1, needsYou: 2, stalled: 0, archived: 0, finished: 3, attentionPrimary: 'permission_required' };
+        const expected = { total: primaries.length, working: 1, needsYou: 2, stalled: 0, archived: 0, finished: 1, attentionPrimary: 'permission_required' };
         const page = await list(owner.id, lead.id);
         expect(page?.sessions.find((row) => row.id === lead.id)?.managedSessions)
             .toEqual(expected);

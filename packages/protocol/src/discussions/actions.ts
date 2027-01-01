@@ -1,4 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
+import { SessionMutationEqualityBase64UrlSha256V1Schema } from '../sessions/mutations/sessionMutationEqualityV1.js';
 import { DiscussionCommentItemModeV1Schema } from './artifactCommentRecipientsV1.js';
 import { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResultV1Schema, DiscussionAttachmentRemovedV1Schema, DiscussionAttachmentSourcesV1Schema, type DiscussionAttachmentSourceV1 } from './attachments.js';
 export { DiscussionAttachmentReadInputV1Schema, DiscussionAttachmentReadResultV1Schema } from './attachments.js';
@@ -49,7 +51,7 @@ import {
   DiscussionParticipantPolicySetRequestV1Schema,
   DiscussionModelParticipantRefV1Schema,
   DiscussionParticipantsListResponseV1Schema,
-  DiscussionInviteResponseV1Schema,
+  DiscussionPreparedInviteResponseV1Schema,
   DiscussionOwnedSessionV1Schema,
   DiscussionRemoveParticipantResponseV1Schema,
   DiscussionReviewedAudienceV1Schema,
@@ -67,6 +69,7 @@ import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilte
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from './errors.js';
+import { WorkflowListReadingV1Schema } from '../workflows/workflowReadingV1.js';
 import { DiscussionMessageRefV1Schema } from './messageRefs.js';
 import {
   DiscussionAccessGrantSetRequestV1Schema,
@@ -146,7 +149,10 @@ const DiscussionTargetedGetInputV1Schema = lazyZodSchema(() => z.union([
 export const DiscussionPassInputV1Schema = DiscussionGetInputV1Schema;
 export type DiscussionPassInputV1 = z.infer<typeof DiscussionPassInputV1Schema>;
 
-export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+const DiscussionAskedRequestFieldV1Schema = z.enum(['question', 'authorAccountId', 'createdAt']);
+export type DiscussionAskedRequestFieldV1 = z.infer<typeof DiscussionAskedRequestFieldV1Schema>;
+
+export const DiscussionReadHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema,
   messageId: z.optional(DiscussionIdSchema),
   localId: z.optional(DiscussionLocalIdSchema),
@@ -154,6 +160,10 @@ export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   afterSeq: z.optional(SequenceSchema),
   throughSeq: z.optional(SequenceSchema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(DISCUSSION_MAX_PAGE_SIZE_V1))),
+}).check(requireValidReadingSelection));
+export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.extend(DiscussionReadHttpInputV1Schema, {
+  askedRequestFields: z.optional(z.array(DiscussionAskedRequestFieldV1Schema).check(z.minLength(1),
+    z.refine(fields => new Set(fields).size === fields.length))),
 }).check(requireValidReadingSelection));
 export type DiscussionReadInputV1 = z.infer<typeof DiscussionReadInputV1Schema>;
 const DiscussionTargetedReadInputV1Schema = lazyZodSchema(() => {
@@ -185,6 +195,8 @@ export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject(
   )),
   firstMessage: z.strictObject({
     localId: DiscussionActionLocalIdSchema,
+    reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
+    returnedEdition: DiscussionPostRequestV1Schema.shape.returnedEdition,
     content: DiscussionMessageContentV1Schema,
     mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
     mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,
@@ -207,6 +219,8 @@ export const DiscussionPostInputV1Schema = lazyZodSchema(() => z.strictObject({
   attachmentSources: z.optional(DiscussionAttachmentSourcesV1Schema),
   localId: DiscussionActionLocalIdSchema,
   reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
+  returnedEdition: DiscussionPostRequestV1Schema.shape.returnedEdition,
+  guestPassOnSource: DiscussionPostRequestV1Schema.shape.guestPassOnSource,
   content: DiscussionMessageContentV1Schema,
   mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
   mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,
@@ -326,6 +340,7 @@ const createDiscussionOpenedMessageV1Schema = () => z.strictObject({
   messageRef: DiscussionMessageRefV1Schema,
   /** `null` when this viewer could not open the row; never a plaintext guess. */
   content: z.nullable(DiscussionMessageContentV1Schema),
+  guestPassOnContentVersion: z.optional(SessionMutationEqualityBase64UrlSha256V1Schema),
   reactions: z.optional(z.array(OpenedDiscussionMessageReactionV1Schema)),
 }).check(
   z.superRefine(refineDiscussionAccountActor),
@@ -383,6 +398,7 @@ export const DiscussionReadResultV1Schema = lazyZodSchema(() => z.strictObject({
   hasMoreOlder: z.boolean(),
   messageSeq: SequenceSchema,
   incomplete: z.boolean(),
+  askedRequests: z.optional(WorkflowListReadingV1Schema),
 }));
 export type DiscussionReadResultV1 = z.infer<typeof DiscussionReadResultV1Schema>;
 
@@ -410,13 +426,22 @@ export const DiscussionReadStateResultV1Schema = lazyZodSchema(() => z.strictObj
 export type DiscussionReadStateResultV1 = z.infer<typeof DiscussionReadStateResultV1Schema>;
 
 /** The slot reservation and ordinary Session start remain distinguishable on uncertainty. */
-export const DiscussionInviteResultV1Schema = lazyZodSchema(() => z.extend(DiscussionInviteResponseV1Schema, {
+export const DiscussionInviteResultV1Schema = lazyZodSchema(() => z.extend(DiscussionPreparedInviteResponseV1Schema, {
   sessionStart: z.optional(SessionSpawnNewResultV1Schema),
 }).check(z.refine(value => value.sessionStart?.type !== 'success'
   || value.modelParticipant?.sessionId === value.sessionStart.sessionId, {
   path: ['modelParticipant', 'sessionId'], message: 'The Session start must match the reserved participant',
 })));
 export type DiscussionInviteResultV1 = z.infer<typeof DiscussionInviteResultV1Schema>;
+
+/** Home commits removal before the host tries to close the backing Session. */
+export const DiscussionRemoveParticipantResultV1Schema = lazyZodSchema(() => z.extend(DiscussionRemoveParticipantResponseV1Schema, {
+  sessionCleanupFailure: z.optional(z.strictObject({
+    step: z.enum(['stop', 'archive']),
+    failure: ActionExecuteFailureSchema,
+  })),
+}));
+export type DiscussionRemoveParticipantResultV1 = z.infer<typeof DiscussionRemoveParticipantResultV1Schema>;
 
 export const DiscussionPostActionInputV1Schema = lazyZodSchema(() => z.union([
   DiscussionPostInputV1Schema,
@@ -520,7 +545,7 @@ export interface DiscussionActionOutputSchemasV1 {
   readonly 'discussion.participants.list': typeof DiscussionParticipantsListResponseV1Schema;
   readonly 'discussion.candidates.list': typeof DiscussionCandidatesListResultV1Schema;
   readonly 'discussion.invite': typeof DiscussionInviteResultV1Schema;
-  readonly 'discussion.participant.remove': typeof DiscussionRemoveParticipantResponseV1Schema;
+  readonly 'discussion.participant.remove': typeof DiscussionRemoveParticipantResultV1Schema;
   readonly 'discussion.participant.policy.set': typeof DiscussionAccessGrantMutationResponseV1Schema;
   readonly 'discussion.leave': typeof DiscussionLeaveResponseV1Schema;
   readonly 'discussion.owner.transfer': typeof DiscussionAccessGrantMutationResponseV1Schema;
@@ -550,7 +575,7 @@ export const DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1: DiscussionActionOutputSchemasV
   'discussion.participants.list': DiscussionParticipantsListResponseV1Schema,
   'discussion.candidates.list': DiscussionCandidatesListResultV1Schema,
   'discussion.invite': DiscussionInviteResultV1Schema,
-  'discussion.participant.remove': DiscussionRemoveParticipantResponseV1Schema,
+  'discussion.participant.remove': DiscussionRemoveParticipantResultV1Schema,
   'discussion.participant.policy.set': DiscussionAccessGrantMutationResponseV1Schema,
   'discussion.leave': DiscussionLeaveResponseV1Schema,
   'discussion.owner.transfer': DiscussionAccessGrantMutationResponseV1Schema,

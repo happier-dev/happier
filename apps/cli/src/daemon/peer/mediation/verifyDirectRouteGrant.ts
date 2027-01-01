@@ -1,8 +1,8 @@
 import { SignedDirectRouteGrantV2Schema, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { verifyPeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { verifyPeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import type { AuthorizedPeerEndpointRouteKindV1, IrohPeerRouteBindingV2, PeerFlowKindV1, SignedDirectRouteGrantV2 } from '@happier-dev/protocol';
-
-import { findRouteGrantTrustRoot as findTrustRoot, isRouteGrantIssuedTooFarInFuture, verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from './verifyRouteGrantSignature';
+import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
+import { verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 
 export type DirectRouteGrantVerifyReasonCode =
     | 'grant_invalid'
@@ -28,7 +28,11 @@ export type DirectRouteGrantV2VerificationResult =
     | Readonly<{ valid: true; payload: SignedDirectRouteGrantV2['payload']; receipt: 'peer.route_grant.verified' }>
     | Readonly<{ valid: false; reasonCode: DirectRouteGrantV2VerifyReasonCode; receipt?: 'peer.route_grant.rejected' }>;
 
-export type { DirectRouteGrantTrustRoot } from './verifyRouteGrantSignature';
+export type { DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
+
+export function isRouteGrantIssuedTooFarInFuture(issuedAtMs: number, nowMs: number): boolean {
+    return issuedAtMs > nowMs + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS;
+}
 
 /** Full signed machine/1 initiator/target relationship expected for `iroh_peer` admissions. */
 export type DirectRouteGrantIrohExpectedBinding = IrohPeerRouteBindingV2;
@@ -93,16 +97,16 @@ export function verifyDirectRouteGrantV2(input: Readonly<{
     if (!parsed.success) return { valid: false, reasonCode: 'grant_invalid', receipt: 'peer.route_grant.rejected' };
 
     const grant = parsed.data;
-    const publicKey = findTrustRoot(input.trustRoots, grant.signature.keyId, input.nowMs);
-    if (!publicKey) return { valid: false, reasonCode: 'grant_unknown_key' };
+    const signed = verifyRouteGrantSignature({
+        signingInput: createDirectRouteGrantSigningInputV2(grant.payload), signature: grant.signature,
+        trustRoots: input.trustRoots, nowMs: input.nowMs,
+    });
+    if (!signed.valid) return { valid: false, reasonCode: `grant_${signed.reasonCode}` };
     if (grant.payload.exp !== null && input.nowMs >= grant.payload.exp) return { valid: false, reasonCode: 'grant_expired' };
     if (isRouteGrantIssuedTooFarInFuture(grant.payload.iat, input.nowMs)) return { valid: false, reasonCode: 'grant_not_yet_valid' };
 
     const bindingMismatch = matchesExpectedBinding(grant.payload, input.expected);
     if (bindingMismatch) return { valid: false, reasonCode: bindingMismatch };
-    if (!verifyRouteGrantSignature({ signingInput: createDirectRouteGrantSigningInputV2(grant.payload), signatureBase64Url: grant.signature.valueBase64Url, publicKey })) {
-        return { valid: false, reasonCode: 'grant_bad_signature' };
-    }
     const proofVerification = verifyPeerRouteEphemeralProofV2({ grant, proof: input.proof });
     if (!proofVerification.valid) return proofVerification;
     return { valid: true, payload: grant.payload, receipt: 'peer.route_grant.verified' };

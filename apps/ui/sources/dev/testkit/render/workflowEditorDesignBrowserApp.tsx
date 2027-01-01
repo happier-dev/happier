@@ -34,10 +34,10 @@ const catalog = resolveCompactAppDestinations({ pages: [], builtins: { workflows
 /** The owner's habit (EDITOR-FIDELITY): an Agent step continuing a Session, then a quiet Notify me. */
 const HABIT_SESSION_ID = 'cmv35zdl300n7m2tgnj0yd98z';
 const HABIT_MACHINE = createMachineFixture({ id: 'machine-habit', metadata: {
-    host: 'NLDW4-5-40-40', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/me/.happier', homeDir: '/home/me',
+    host: 'NODE4-5-40-40', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/me/.happier', homeDir: '/home/me',
 } });
 const HABIT_SESSION = createSessionFixture({ id: HABIT_SESSION_ID, metadata: {
-    path: '/tmp', host: 'NLDW4-5-40-40', homeDir: '/home/me', machineId: HABIT_MACHINE.id, summary: { text: 'Nightly quiet check', updatedAt: 1 },
+    path: '/tmp', host: 'NODE4-5-40-40', homeDir: '/home/me', machineId: HABIT_MACHINE.id, summary: { text: 'Nightly quiet check', updatedAt: 1 },
 } as never });
 const HABIT_AGENT_TARGET = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 
@@ -72,7 +72,7 @@ function Habit() {
     const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget>({ machineId: HABIT_MACHINE.id, directory: '/tmp' });
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
-    return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NLDW4-5-40-40"
+    return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NODE4-5-40-40"
         projectTarget={target} projectMachines={[HABIT_MACHINE]} onChangeProjectTarget={setTarget}
         selectedBlockId={selectedBlockId} onSelectBlock={selectBlock} onCustomizeBlock={selectBlock}
         view={view} onChangeView={setView} composerScope={host.composerScope} authoringFacts={host.authoringFacts}
@@ -81,7 +81,7 @@ function Habit() {
         triggersSummary="Every night at 02:00 · 1 more" saveStatus={{ kind: 'saved', savedAtMs: null }}
         triggersSection={<WorkflowTriggerSection testIDPrefix="workflow-editor" set={HABIT_TRIGGERS} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT}
             onChangeDraft={() => {}} status="ready" onRetry={() => {}} stepsUnsaved={false}
-            whereTarget={{ machineId: HABIT_MACHINE.id, directory: '/tmp' }} whereSummary="NLDW4-5-40-40 / /tmp" inputs={[]} />}
+            whereTarget={{ machineId: HABIT_MACHINE.id, directory: '/tmp' }} whereSummary="NODE4-5-40-40 / /tmp" inputs={[]} />}
         menuActions={[{ id: 'export', title: 'Export JSON', onSelect: () => {} }, { id: 'delete', title: 'Delete workflow', destructive: true, onSelect: () => {} }]}
         onEditWithAgent={() => {}} onTestRun={() => {}} onRunNow={() => {}} onSave={() => {}} />;
 }
@@ -136,7 +136,7 @@ function Release() {
     const [view, setView] = React.useState<WorkflowEditorView>('steps');
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget>({ machineId: HABIT_MACHINE.id, directory: '/home/me/src/happier' });
     const host = useWorkflowAuthoringHost({ projectTarget: target, serverId: 'home-a' });
-    return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NLDW4-5-40-40"
+    return <WorkflowEditorBody draftStore={useControlledWorkflowEditorDraftStore(draft)} onChange={setDraft} machineName="NODE4-5-40-40"
         projectTarget={target} projectMachines={[HABIT_MACHINE]} onChangeProjectTarget={setTarget}
         selectedBlockId={selectedBlockId} onSelectBlock={selectBlock} onCustomizeBlock={selectBlock}
         view={view} onChangeView={setView} composerScope={host.composerScope} authoringFacts={host.authoringFacts}

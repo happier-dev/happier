@@ -7,16 +7,15 @@ import type {
     ScmReviewWorkspaceSourceTip,
 } from '@happier-dev/plugin-sdk/scm';
 import {
-    parseScmRemoteUrl,
     hasForbiddenGitRefName,
     normalizeScmBranchSourceRef,
     normalizeWorktreeDisplayName,
     reviewBranchNameFor,
     SCM_OPERATION_ERROR_CODES,
     type ScmOperationErrorCode,
-    type ScmTransportIdentityV1,
 } from '@happier-dev/plugin-sdk/scm';
 
+import { sameGitRemoteTarget } from '../remote.js';
 import { getScmCommandIndeterminateErrorCode, normalizeCommitRef, runScmCommand } from '../runtime.js';
 import {
     inspectGitCheckoutIdentity,
@@ -27,6 +26,7 @@ import {
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { prepareForkCheckoutBranch, readPullRequestCloneUrl } from './pullRequestForkBranch.js';
 import { repairGitWorktreeAdminReference } from './repairGitWorktreeAdminReference.js';
 import { runGitRemoteCommand, runVerifiedGitFetch } from './connectedAccountPush.js';
 import { trackFetchedRemoteBranch, validateRemoteCheckoutRef } from './fetchRemoteCheckoutRef.js';
@@ -36,6 +36,7 @@ import {
     gitWorktreeNameForAttempt,
     isGitWorktreeAlreadyExistsFailure,
     runGitWorktreeAdd as runCanonicalGitWorktreeAdd,
+    waitForGitWorktreeSetup,
 } from './gitWorktreeAdd.js';
 import type { WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
@@ -48,12 +49,15 @@ type GitWorkspaceCheckoutCreationInput = Readonly<{
     baseRef: string | null;
     branchMode: 'new' | 'existing';
     preferredDisplayName?: string;
+    namedStartKey?: string;
+    signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>;
 
 type GitPreparedReviewWorkspaceInput = Readonly<{
     repoRoot: string;
     sourceTip: ScmReviewWorkspaceSourceTip;
+    targetRepository?: ScmReviewWorkspaceSourceTip['repository'];
     useConnectedAccount?: boolean;
     signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
@@ -139,8 +143,29 @@ function gitWorkspaceOperationError(
     return Object.assign(new Error(message), { errorCode });
 }
 
-function namedWorktreeConflict() {
-    return gitWorkspaceOperationError('The selected worktree branch or folder is already in use', SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE);
+function namedWorktreeConflict(effectAttempted = false) {
+    return Object.assign(
+        gitWorkspaceOperationError('The selected worktree branch or folder is already in use', SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE),
+        { effectAttempted },
+    );
+}
+
+// Git removes the private administration directory when it removes the checkout.
+function namedWorktreeStartRecordPath(identity: GitCheckoutIdentity): string {
+    const path = join(identity.gitDirPath, 'happier-session-creation-v1');
+    return readRepositoryFileSystem().commandPaths?.fromCommandPath(path) ?? path;
+}
+
+async function matchesNamedWorktreeStart(path: string, startKey: string): Promise<boolean> {
+    const files = readRepositoryFileSystem();
+    try {
+        const info = await files.lstat(path);
+        if (info.isSymbolicLink() || !info.isFile?.() || info.size !== startKey.length) return false;
+        return Buffer.from(await files.readFile(path)).toString('utf8') === startKey;
+    } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+        throw error;
+    }
 }
 
 async function runGitOrThrow(input: Readonly<{
@@ -200,10 +225,14 @@ export async function ensureGitWorkspaceCommit(repoRoot: string, ref: string, si
         || (/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/iu.test(ref) && await fetchMissingGitCommit(repoRoot, ref, signal));
 }
 
-async function hasGitWorktreeBranch(repoRoot: string, branchName: string): Promise<boolean> {
-    if (await readGitOrNull({ cwd: repoRoot,
+async function hasLocalGitWorktreeBranch(repoRoot: string, branchName: string): Promise<boolean> {
+    return await readGitOrNull({ cwd: repoRoot,
         args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/heads/${branchName}^{commit}`],
-    }) !== null) return true;
+    }) !== null;
+}
+
+async function hasGitWorktreeBranch(repoRoot: string, branchName: string): Promise<boolean> {
+    if (await hasLocalGitWorktreeBranch(repoRoot, branchName)) return true;
     // Without a local branch Git would resolve this name to the tag and detach HEAD.
     if (await readGitOrNull({ cwd: repoRoot,
         args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/tags/${branchName}`],
@@ -241,33 +270,7 @@ export async function readGitRevision(input: Readonly<{
     }
 }
 
-/** The port each transport implies when a remote names none. */
-const IMPLIED_TRANSPORT_PORTS: Readonly<Record<'https:' | 'ssh:', number>> = Object.freeze({
-    'https:': 443,
-    'ssh:': 22,
-});
-
-/**
- * The endpoint a remote actually reaches, with the transport's own default folded away so
- * `ssh://git@forge.example:22/team/repo` and `git@forge.example:team/repo` stay one target.
- * Any other port is a different deployment and must not compare equal.
- */
-function readRemoteEndpointPort(identity: ScmTransportIdentityV1): number | null {
-    if (identity.syntax === 'scp') return null;
-    return identity.port === IMPLIED_TRANSPORT_PORTS[identity.protocol] ? null : identity.port;
-}
-
-export function sameGitRemoteTarget(left: string, right: string): boolean {
-    if (left === right) return true;
-    const leftParsed = parseScmRemoteUrl(left);
-    const rightParsed = parseScmRemoteUrl(right);
-    return leftParsed !== null
-        && rightParsed !== null
-        && leftParsed.host === rightParsed.host
-        && readRemoteEndpointPort(leftParsed) === readRemoteEndpointPort(rightParsed)
-        && leftParsed.path === rightParsed.path;
-}
-
+/** Resolve the configured remote for a provider-identified repository. */
 async function resolveSourceTipRemote(input: Readonly<{
     repoRoot: string;
     cloneUrl: string;
@@ -507,6 +510,7 @@ async function addGitWorktree(input: Readonly<{
     branchMode: 'new' | 'existing';
     force?: boolean;
     noCheckout?: boolean;
+    signal?: AbortSignal;
 }>): Promise<WorktreeIncludeCopySummary | undefined> {
     await readRepositoryFileSystem().mkdir(dirname(input.targetPath), { recursive: true });
 
@@ -519,6 +523,7 @@ async function addGitWorktree(input: Readonly<{
         baseRef: input.baseRef,
         force: input.force,
         noCheckout: input.noCheckout,
+        signal: input.signal,
     });
     if (result.success) {
         return result.worktreeInclude;
@@ -550,6 +555,7 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
     branchName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<string> {
     const files = readRepositoryFileSystem();
@@ -566,6 +572,7 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
             baseRef: input.baseRef,
             branchMode: input.branchMode,
             noCheckout: true,
+            signal: input.signal,
         });
         const temporaryIdentity = await inspectGitCheckoutIdentity({ cwd: temporaryTargetPath });
         if (!temporaryIdentity) {
@@ -792,6 +799,8 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     baseRef: string | null;
     branchMode: 'new' | 'existing';
     requireNew?: true;
+    namedStartKey?: string;
+    signal?: AbortSignal;
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<Readonly<{
     targetPath: string;
@@ -810,7 +819,19 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
             branchName,
         });
     if (reusableIdentity) {
+        if (input.namedStartKey !== undefined) {
+            const files = readRepositoryFileSystem();
+            const authorizedPath = files.commandPaths?.toCommandPath(input.targetPath) ?? input.targetPath;
+            if (reusableIdentity.worktreePath !== authorizedPath || reusableIdentity.registeredWorktreePath !== authorizedPath) {
+                throw namedWorktreeConflict();
+            }
+            const recordPath = namedWorktreeStartRecordPath(reusableIdentity);
+            input.assertFilesystemPathAuthorized?.(recordPath);
+            if (!await matchesNamedWorktreeStart(recordPath, input.namedStartKey)) throw namedWorktreeConflict();
+            return { targetPath: input.targetPath, branchName, reused: true };
+        }
         if (input.requireNew) throw namedWorktreeConflict();
+        if (await waitForGitWorktreeSetup(input.targetPath, input.signal)) return await materializeGitWorkspaceCheckoutAtPath(input);
         return {
             targetPath: await reuseExistingGitWorktree({
                 targetIdentity: reusableIdentity,
@@ -827,12 +848,16 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         branchName,
     });
     if (input.requireNew && (branchRegistration.existingPath || branchRegistration.missingAtTarget
-        || await pathExists(input.targetPath))) {
+        || await pathExists(input.targetPath)
+        || (input.namedStartKey !== undefined && await hasLocalGitWorktreeBranch(input.repoRoot, branchName)))) {
         throw namedWorktreeConflict();
     }
     if (input.branchMode === 'existing' && branchRegistration.existingPath) {
         if (!observation.branchRegistration) {
             input.assertFilesystemPathAuthorized?.(branchRegistration.existingPath);
+        }
+        if (await waitForGitWorktreeSetup(branchRegistration.existingPath, input.signal)) {
+            return await materializeGitWorkspaceCheckoutAtPath(input);
         }
         return {
             targetPath: branchRegistration.existingPath,
@@ -859,6 +884,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
                 branchName,
                 baseRef: normalizedBaseRef,
                 branchMode: input.branchMode,
+                signal: input.signal,
                 assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
             }),
             branchName,
@@ -874,10 +900,19 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         baseRef: normalizedBaseRef,
         branchMode: input.branchMode,
         force: branchRegistration.missingAtTarget,
+        signal: input.signal,
     });
 
+    const targetPath = await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath });
+    if (input.namedStartKey !== undefined) {
+        const identity = await inspectReusableGitWorktree({ repoRoot: input.repoRoot, targetPath, branchName });
+        if (!identity) throw new Error('Named worktree registration could not be verified');
+        const recordPath = namedWorktreeStartRecordPath(identity);
+        input.assertFilesystemPathAuthorized?.(recordPath);
+        await readRepositoryFileSystem().writeExclusiveFile(recordPath, input.namedStartKey);
+    }
     return {
-        targetPath: await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath }),
+        targetPath,
         branchName,
         reused: false,
         ...(worktreeInclude ? { worktreeInclude } : {}),
@@ -919,31 +954,56 @@ export async function prepareGitReviewWorkspace(
     input: GitPreparedReviewWorkspaceInput,
 ): Promise<GitPreparedReviewWorkspaceResult> {
     const sourceBranch = resolveWorktreeBranchName(input.sourceTip.branch, 'existing');
-    const branchName = await isBranchHeldByUnusableFolder({
+    const target = input.sourceTip.fetchRef === `refs/heads/${sourceBranch}` ? input.targetRepository : undefined;
+    let branchName = !target && await isBranchHeldByUnusableFolder({
         repoRoot: input.repoRoot,
         branchName: sourceBranch,
         assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
     }) ? resolveWorktreeBranchName(reviewBranchNameFor(sourceBranch), 'existing') : sourceBranch;
     const observedHeadSha = input.sourceTip.sourceHeadSha.toLowerCase();
 
-    // Review preparation fetches and creates the branch before materialization.
-    // Check the same mutation targets before those earlier Git side effects.
-    await assertGitWorkspaceCheckoutMutationPathsAuthorized({
-        repoRoot: input.repoRoot,
-        targetPath: await resolveGitExistingBranchWorktreePath({
-            worktreesRoot: input.repoRoot,
+    async function authorizeBranch(branchName: string) {
+        await assertGitWorkspaceCheckoutMutationPathsAuthorized({
+            repoRoot: input.repoRoot,
+            targetPath: await resolveGitExistingBranchWorktreePath({
+                worktreesRoot: input.repoRoot,
+                branchName,
+                assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
+            }),
             branchName,
+            branchMode: 'existing',
             assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
-        }),
-        branchName,
-        branchMode: 'existing',
-        assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
-    });
+        });
+    }
 
-    const remoteName = await fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
+    const fetchSource = () => fetchVerifiedGitCommitRef({ repoRoot: input.repoRoot, cloneUrl: input.sourceTip.cloneUrl,
         ref: input.sourceTip.fetchRef, expectedCommitSha: input.sourceTip.sourceHeadSha,
         useConnectedAccount: input.useConnectedAccount, signal: input.signal });
-    if (!await branchExists({
+    let remoteName: string | undefined;
+    if (target) {
+        const cloneUrl = readPullRequestCloneUrl(target.deployment, target.repository);
+        if (!cloneUrl) throw gitWorkspaceOperationError('The selected review repository is invalid', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
+        const baseRemote = await resolveSourceTipRemote({ repoRoot: input.repoRoot, cloneUrl, signal: input.signal });
+        const prepared = await prepareForkCheckoutBranch({
+            cwd: input.repoRoot,
+            branch: sourceBranch,
+            repository: input.sourceTip.repository.repository,
+            source: { cloneUrl: input.sourceTip.cloneUrl, verify: fetchSource },
+            headSha: observedHeadSha,
+            baseRemote,
+            review: true,
+            authorizeBranch,
+        });
+        if (typeof prepared !== 'string') {
+            throw gitWorkspaceOperationError(prepared.error ?? 'Could not prepare the fork branch',
+                prepared.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
+        }
+        branchName = prepared;
+    } else {
+        await authorizeBranch(branchName);
+        remoteName = await fetchSource();
+    }
+    if (remoteName && !await branchExists({
         repoRoot: input.repoRoot,
         branchName,
         signal: input.signal,
@@ -1059,6 +1119,21 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
     reused: boolean;
     worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
+    if (input.namedStartKey !== undefined && input.branchMode === 'new') {
+        const branchName = resolveWorktreeBranchName(input.displayName, 'new');
+        try {
+            return await materializeGitWorkspaceCheckoutAtPath({
+                ...input,
+                targetPath: buildWorktreeTargetPath(input.worktreesRoot ?? input.repoRoot, branchName),
+                displayName: branchName,
+                requireNew: true,
+            });
+        } catch (error) {
+            if (isGitWorktreeAlreadyExistsFailure(error)) throw namedWorktreeConflict(true);
+            throw error;
+        }
+    }
+
     if (input.preferredDisplayName !== undefined && input.branchMode === 'new') {
         const preferredBranch = resolveWorktreeBranchName(input.preferredDisplayName, 'new');
         try {
@@ -1088,6 +1163,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
             displayName: branchName,
             baseRef: null,
             branchMode: 'existing',
+            signal: input.signal,
             assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
         });
     }
@@ -1105,6 +1181,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
                 displayName: candidateBranchName,
                 baseRef: normalizedBaseRef,
                 branchMode: input.branchMode,
+                signal: input.signal,
                 assertFilesystemPathAuthorized: input.assertFilesystemPathAuthorized,
             });
             return {

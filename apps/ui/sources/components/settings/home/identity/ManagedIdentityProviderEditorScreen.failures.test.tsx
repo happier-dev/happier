@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ManagedIdentityProviderErrorCodeV1Schema, ManagedIdentityProviderV1Schema, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import { BrokerOAuthStartErrorCodeV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { ManagedIdentityProviderErrorCodeV1Schema, ManagedIdentityProviderV1Schema, type ManagedIdentityProviderErrorCodeV1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -120,9 +121,12 @@ describe('managed provider failures through the real Action client', () => {
     });
 
     it('covers all managed provider refusals the validation route can emit', () => {
-        // These codes belong to provider update and removal. Validation can
+        // These codes belong to provider update, removal and the sign-in test. Validation can
         // emit every other managed-provider code through its declared boundary.
-        const lifecycleOnly = new Set(['identity_provider_issuer_immutable', 'identity_provider_in_use']);
+        const lifecycleOnly = new Set<ManagedIdentityProviderErrorCodeV1>([
+            'identity_provider_issuer_immutable', 'identity_provider_credential_required', 'identity_provider_in_use',
+            ...BrokerOAuthStartErrorCodeV1Schema.options,
+        ]);
         expect(new Set([
             ...settledValidationRefusals.map(refusal => refusal.code),
             validationConflict,
@@ -215,6 +219,49 @@ describe('managed provider failures through the real Action client', () => {
         ]);
         expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ revision: 5, securityRevision: 4 }), expect.objectContaining({ onApprovalFailed: expect.any(Function) }));
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
+    });
+
+    it('keeps Team binding and secret edits for retry if the Home Broker signer is unavailable', async () => {
+        const owner = { kind: 'team', teamId: 'team-1' } as const;
+        const entryDigest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+        const current = ManagedIdentityProviderV1Schema.parse({
+            ...provider(4),
+            owner,
+            brokerCredential: {
+                v: 1, owner, homeId: 'home-id', brokerId: 'private-id', entryDigest,
+                permission: { permissionId: '2ea589ea-5c45-47c7-ab55-22107e42d441', permissionDigest: entryDigest },
+                returnUrl: 'https://identity-home.example/oauth/provider-1/callback',
+                callbackUrl: 'https://private.example/v1/broker/oauth/callback',
+            },
+        });
+        harness.answer(serverId, updatePath, { status: 409, body: { error: 'identity_provider_credential_required' } });
+        const onSaved = vi.fn(() => ({ kind: 'completed' as const }));
+        const screen = await renderScreen(<ManagedOidcProviderEditorContent
+            scope={{ serverId, accountId: 'account-1' }} owner={owner}
+            provider={current} mutationsAvailable onSaved={onSaved}
+        />);
+        expect(screen.getTextContent()).toContain('identityAdministration.oidcSecretAgainForSettings');
+        expect(screen.getTextContent()).not.toContain('identityAdministration.secretRetain');
+        // The secret confirms the rules with it, so they are on screen without opening the advanced settings.
+        for (const rule of ['allowed-users', 'allowed-domains', 'groups-any', 'groups-all']) {
+            expect(screen.findByTestId(`identity-provider-${rule}`)).not.toBeNull();
+        }
+        await screen.pressByTestIdAsync('identity-provider-advanced-toggle');
+        expect(screen.findByTestId('identity-provider-store-refresh-token')).toBeNull();
+        const reentered = 'new-issuer-secret';
+        await act(async () => {
+            screen.changeTextByTestId('identity-provider-client-id', 'changed-client');
+            screen.changeTextByTestId('identity-provider-client-secret', reentered);
+        });
+
+        await screen.pressByTestIdAsync('identity-provider-save');
+
+        expect(screen.getTextContent()).toContain('identityAdministration.errorKeysOtherDevice');
+        expect(harness.requestsFor(updatePath)).toHaveLength(0);
+        expect(harness.requestsFor('/v1/identity/providers/secret/replace')).toHaveLength(0);
+        expect(onSaved).not.toHaveBeenCalled();
+        expect(screen.findByTestId('identity-provider-client-id')?.props.value).toBe('changed-client');
+        expect(screen.findByTestId('identity-provider-client-secret')?.props.value).toBe(reentered);
     });
 
     it('keeps the fields closed while a secret is being replaced and open again after a failure', async () => {

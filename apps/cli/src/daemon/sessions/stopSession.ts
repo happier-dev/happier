@@ -1,5 +1,6 @@
 import type { SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 
 import { logger } from '@/ui/logger';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -76,11 +77,12 @@ export type ExactTrackedRunnerStopWitness = Readonly<{
   processCommandHash?: string;
 }>;
 
-export type StopSessionOptions = SessionStopRequestDiagnostics & Readonly<{
-  lifecycleStateReason?: SessionLifecycleStateReason;
+export type StopSessionOptions = SessionStopRequestDiagnostics & SessionHostStopOptions & Readonly<{
   /** Captured authenticated metadata authority for this Stop; never transported. */
   metadataContext?: Pick<Parameters<typeof retireExactTerminalControlServiceability>[0],
     'credentials' | 'currentness' | 'resolveAuthorizationHeaders'>;
+  /** The bound Home reported physical deletion. Other Stops still consult its Session metadata. */
+  deletedFromBoundHome?: true;
   expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
   beforeSignalExactTrackedRunner?: (
     tracked: TrackedSession,
@@ -90,8 +92,6 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & Readonly<{
   keepsAutomaticRecovery?: true;
   /** `explicit_stop`: the caller says it recorded a person's Stop, not a Stop for a restart or cleanup. */
   stopIntent?: SessionStopIntent;
-  /** A person asked for this Stop without a hold, as from Processes. The Session says that its answer was stopped. */
-  stoppedByPerson?: true;
 }>;
 
 function isExactTrackedRunner(
@@ -134,11 +134,18 @@ async function forceKillTrackedRunner(params: Readonly<{
   try {
     if (params.expectedSession.startedBy === 'daemon' && params.expectedSession.childProcess?.pid === pid
       && !isTrackedChildStillLiveForPid(params.expectedSession, pid)) return false;
-    const result = await params.terminateTargets({ targets: [{ pid,
-      ...(processStartTimeMs === undefined ? {} : { start: { startTimeMs: processStartTimeMs } }) }], tree: params.tree, graceMs: 1 });
-    if (result.outcomes.some(outcome => outcome.outcome === 'refused' || outcome.outcome === 'survived')) return false;
+    // The runner's exit wait proves its death. Without a remainder owner, the
+    // terminator still has to verify descendant cleanup.
+    const result = await params.terminateTargets({
+      targets: [{ pid, ...(processStartTimeMs === undefined ? {} : { start: { startTimeMs: processStartTimeMs } }) }],
+      tree: params.tree,
+      ...(params.tree ? { graceMs: 1 } : { policy: 'kill', waitForExit: false }),
+    });
+    if (result.outcomes.some(outcome =>
+      outcome.outcome === 'refused' || (outcome.outcome === 'survived' && outcome.pid !== pid)
+    )) return false;
     logger.debug(
-      `[DAEMON RUN] Forced session runner termination for ${params.normalizedSessionId} (pid=${pid})`,
+      `[DAEMON RUN] Forced termination requested for session ${params.normalizedSessionId} (pid=${pid})`,
     );
     return true;
   } catch (error) {
@@ -368,6 +375,7 @@ export function createStopSession(params: Readonly<{
       return session.startedBy === 'daemon' && cancel ? [{ pid, session, cancel }] : [];
     });
     if (startupLaunches.length > 0 && startupLaunches.length === pidsToStop.length) {
+      let endPending = false;
       for (const { pid, session, cancel } of startupLaunches) {
         if (hasSettledHostedEnd(pid)) continue;
         if (!await claimSignalAuthority(pid)) {
@@ -381,6 +389,10 @@ export function createStopSession(params: Readonly<{
             return await cancel('requested_stop');
           });
           if (cancellation.status !== 'stopped' && !hasSettledHostedEnd(pid)) {
+            if (cancellation.reason === 'termination_requested') {
+              endPending = true;
+              continue;
+            }
             logWarning('[DAEMON RUN] Startup Stop incomplete', { sessionId: normalizedSessionId, reason: cancellation.reason });
             return incompleteStopSession('runner_signal_incomplete');
           }
@@ -391,7 +403,7 @@ export function createStopSession(params: Readonly<{
           });
         }
       }
-      return await retireAbsentRunnerServiceability();
+      return endPending ? { status: 'requested' } : await retireAbsentRunnerServiceability();
     }
 
     const readHostAttachmentInfo = params.readHostAttachmentInfo ?? readTerminalHostAttachmentInfo;
@@ -723,7 +735,10 @@ export function createStopSession(params: Readonly<{
       const livingHerdrPane = predecessorAttachmentInfo?.terminal.mode === 'herdr'
         && legacyRetirement?.status === 'incomplete' && legacyRetirement.reason === 'legacy_attachment';
       if (legacyRetirement && !livingHerdrPane) return legacyRetirement;
-      if (!isPidFallback && params.recoverStrandedTerminalControlServiceability) {
+      // A physically deleted row cannot supply recovery metadata. Still retire any
+      // locally known topology and, above, fence and stop any tracked runner.
+      const needsStrandedRecovery = !options?.deletedFromBoundHome || attachmentInfo || predecessorAttachmentInfo;
+      if (!isPidFallback && needsStrandedRecovery && params.recoverStrandedTerminalControlServiceability) {
         try {
           const recovered = await params.recoverStrandedTerminalControlServiceability({
             sessionId: normalizedSessionId,
@@ -809,6 +824,13 @@ export function createStopSession(params: Readonly<{
       const isSignalAuthorityCurrent = (): boolean => isCapturedTrackedRunnerCurrent(pid);
       try {
         if (!await observeStopPhase('signal_authority', () => claimSignalAuthority(pid))) continue;
+        const { lifecycleStateReason, endOpenRuns, hostStopping } = options ?? {};
+        const stop: SessionHostStopOptions = {
+          ...(lifecycleStateReason ? { lifecycleStateReason } : {}),
+          ...(stoppedByPerson ? { stoppedByPerson } : {}),
+          ...(endOpenRuns ? { endOpenRuns } : {}),
+          ...(hostStopping ? { hostStopping } : {}),
+        };
         const hosted = session.hostedSession;
         if (hosted) {
           // The session host ends this Session; a signal to its pid would end every hosted Session.
@@ -819,7 +841,7 @@ export function createStopSession(params: Readonly<{
           }
           const signal = AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs);
           const end = await observeStopPhase('signal_request', () =>
-            requestHostedStop(session, () => hosted.end(options?.lifecycleStateReason, stoppedByPerson, signal)));
+            requestHostedStop(session, () => hosted.end(stop, signal)));
           if (end.status !== 'termination_requested') {
             if ((end.status === 'host_unavailable' || end.status === 'not_hosted')
               && await hosted.waitForCommandEnd(signal)) {
@@ -874,13 +896,14 @@ export function createStopSession(params: Readonly<{
             ? { ...capturedRemainder, processFailure: tree.processFailure } : tree;
           delete session.ownerRemainderResult;
         }
-        if (options?.lifecycleStateReason || stoppedByPerson) {
+        if (lifecycleStateReason || stoppedByPerson || endOpenRuns || hostStopping) {
           // A signal carries no words, and a guest's own runner is the only process that can write them under the
           // Session key. A runner that never answers is stopped after the wait Stop already grants a runner.
           const { handOverLocalSessionStopReason } = await import('@/session/transport/rpc/localSessionRpcChannel');
+          const { lifecycleStateReason: reason, ...intent } = stop;
           const taken = await observeStopPhase('reason_handover', () => handOverLocalSessionStopReason({
             sessionId: session.happySessionId ?? normalizedSessionId, expectedHostPid: runner.pid,
-            ...(options?.lifecycleStateReason ? { reason: options.lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}),
+            ...(reason ? { reason } : {}), ...intent,
             signal: AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs),
           }));
           if (!taken) logger.debug(`[DAEMON RUN] Session ${normalizedSessionId} runner did not take its stop reason`);
@@ -935,7 +958,8 @@ export function createStopSession(params: Readonly<{
     for (const [pid, signal] of hostedStopSignals) {
       const hosted = hostedSessionForPid(pid)?.hosted;
       if (hosted && !await hosted.waitForCommandEnd(signal)) {
-        return incompleteStopSession('runner_exit_observer_unavailable');
+        // The live host has the request: its Session is ending, and the exit observer reports when it has.
+        return hosted.observesCommandEnd() ? { status: 'requested' } : incompleteStopSession('runner_exit_observer_unavailable');
       }
     }
     let runnersExited = await waitForStoppedRunnersExit();

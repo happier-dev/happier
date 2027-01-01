@@ -872,7 +872,7 @@ function createClient(
     const self = options?.accountEncryptionMode === undefined ? await apiTokens.self(options)
       : { accountEncryptionMode: options.accountEncryptionMode, embedConfig: undefined };
     const { accountEncryptionMode } = self;
-    // An Embed's children are its visitors. It makes them through `embed.createCredential`, which signs what they need.
+    // An Embed's children are its visitors. It makes them through `embed.createCredential`, which vouches for what they need.
     const signChild = accountEncryptionMode === 'e2ee' && self.embedConfig === null ? credential.encryption?.signChildToken : undefined;
     let label: ReturnType<typeof sealPrivateLabelV1>;
     if (accountEncryptionMode === 'plain') {
@@ -884,7 +884,7 @@ function createClient(
       const unavailable = () => new HappierTransportError('This API token cannot seal an encrypted child label.', {
         code: 'private_label_unavailable',
       });
-      // The Embed path carries the already-read parent mode; an ordinary token must be able to sign for its child.
+      // The Embed path carries the already-read parent mode; an ordinary token must be able to vouch for its child.
       // Both ask Home for a purpose-specific public recipient and receive no Account secrets.
       if (options?.accountEncryptionMode === undefined && !signChild) throw unavailable();
       const {
@@ -932,7 +932,7 @@ function createClient(
       return result.data;
     };
     if (!signChild) return await create();
-    // The new token carries its own secret and what this one signed, so its calls can be proven like this one's.
+    // The new token carries its own secret and what this one stated, so its calls can be proven like this one's.
     const { grant, expiresAt } = parsedInput;
     const signed = await signChild({ tokenId, grant, expiresAt, receivesSessionKeys: true });
     try {
@@ -943,7 +943,7 @@ function createClient(
       const { serverIdentityId, accountId, contentPublicKey } = credential.encryption!.pins;
       return { ...created, token: formatAccountApiTokenCredentialV1({ bearer: created.token,
         wrappingSecret: encodeBase64(signed.secret, 'base64url'), serverIdentityId, accountId, contentPublicKey,
-        permissionPublicKey: signed.permissionPublicKey, childStatement: signed.statement }) };
+        permissionKeyHash: signed.permissionKeyHash, childStatement: signed.statement }) };
     } finally {
       signed.secret.fill(0);
     }
@@ -1157,7 +1157,7 @@ function createClient(
       const getLimitedTokenCaller = encryption?.getLimitedTokenCaller;
       const sealLimitedInvocation = encryption && getLimitedTokenCaller
         ? async (address?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionTargetV1) => {
-          const { proofSecretKey, ...statement } = await getLimitedTokenCaller(
+          const { tokenSecret, ...statement } = await getLimitedTokenCaller(
             () => readEncryptionAccess(allowAfterClose, options.signal),
           );
           let sessionDataKey: Uint8Array | undefined;
@@ -1169,7 +1169,7 @@ function createClient(
               binding: { serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
                 credentialId: encryption.pins.tokenId, actionId, requestId: requestId!,
                 ...(address === undefined ? {} : { target: address }) },
-              input: requestInput, ...statement, proofSecretKey,
+              input: requestInput, ...statement, tokenSecret,
               projectMachineRuntimeDemand: (candidate, input, candidateTarget) => candidate === actionId
                 ? projectActionSpecMachineRuntimeDemand(actionSpec, input, candidateTarget) : undefined,
               ...(address?.kind === 'session' ? { readExactSessionDataKey: async (sessionId: string) => {
@@ -1189,7 +1189,7 @@ function createClient(
               material: sealed.material, binding: sealed.binding, request: { ...sealed.envelope, ...surfaceClaim },
             };
           } finally {
-            proofSecretKey.fill(0);
+            tokenSecret.fill(0);
             sessionDataKey?.fill(0);
           }
         }
@@ -1199,6 +1199,26 @@ function createClient(
           ? { success: true as const, data: effectiveTarget }
           : (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(effectiveTarget))
         : undefined;
+      // An explicit hosted selection may send its input to the Home. Keep
+      // untargeted contributed Actions on the existing encrypted path by default.
+      const apiKeyHosted = encryption && credential.broker && effectiveTarget === undefined && options.surface !== 'mcp'
+        ? await (async () => {
+          const { ACTION_INVOKE_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1 } =
+            await import('@happier-dev/protocol/actions/actionIds');
+          if (actionId === AGENT_MODELS_LIST_ACTION_ID_V1) {
+            const { AgentsModelsListInputSchema } = await import('@happier-dev/protocol/actions/specs/agentCatalog');
+            const selection = AgentsModelsListInputSchema.safeParse(requestInput);
+            return selection.success && selection.data.homeCloud !== undefined;
+          }
+          if (options.hosted !== true) return false;
+          if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+            const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+            return ActionInvokeInputSchema.safeParse(requestInput).success;
+          }
+          const { parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+          return parseQualifiedPluginActionId(actionId) !== null;
+        })()
+        : false;
       if (encryption && target && !target.success) {
         // Loaded only here: this module carries every Action id, and most calls name a target.
         const { isActionSpecReadActionIdV1, isWorkflowRunContentReadActionIdV1, isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -1209,7 +1229,7 @@ function createClient(
         if (sealedReviewRead && !protectedInvocation) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', { code: 'target_required', requestId });
         }
-        if (!protectedInvocation && !homeCatalog && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
+        if (!protectedInvocation && !homeCatalog && !apiKeyHosted && !isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
           });
@@ -1432,7 +1452,8 @@ function createClient(
                   : undefined;
                 const executorKeyPin = readExecutorKeyPinFromMachineContentV1({
                   machineId: selected.machineId, contentMode: 'e2ee',
-                  installationPublicKey: metadata?.success ? metadata.data.installationPublicKey : null,
+                  installationKeyFingerprint: metadata?.success ? metadata.data.installationKeyFingerprint : null,
+                  installationXWingKeyFingerprint: metadata?.success ? metadata.data.installationXWingKeyFingerprint : null,
                 }) ?? null;
                 if (executorKeyPin && recipient.sessionDataEncryptionKey) {
                   sessionDataKey = await openSessionDataKey(recipient.sessionDataEncryptionKey, material, options.signal).catch(error => {
@@ -1495,17 +1516,19 @@ function createClient(
       const transportBody = authorization
         ? { v: 1, machineId: authorization.binding.machineId, envelope, executionAuthorization: authorization }
         : linkedTranscript?.success ? { v: 1, machineId: linkedTranscript.data.machineId, envelope } : envelope;
+      const send = (json: string) => requestJson({
+        path: `v1/actions/${encodeURIComponent(actionId)}`,
+        method: 'POST',
+        body: json,
+        requestId,
+        signal: options.signal,
+        allowAfterClose,
+        protectedResponse: protectedInvocation !== undefined,
+      });
+      const originalJson = JSON.stringify(transportBody);
       let body: unknown;
       try {
-        body = await requestJson({
-          path: `v1/actions/${encodeURIComponent(actionId)}`,
-          method: 'POST',
-          body: JSON.stringify(transportBody),
-          requestId,
-          signal: options.signal,
-          allowAfterClose,
-          protectedResponse: protectedInvocation !== undefined,
-        });
+        body = await send(originalJson);
       } catch (error) {
         if (cachedMachineTargetKey && credential.encryption && shouldInvalidateMachineMaterial(error)) {
           credential.encryption.invalidateMachineMaterial(cachedMachineTargetKey);
@@ -1518,9 +1541,35 @@ function createClient(
       }
       const openedExecution = protectedInvocation
         ? (await loadExternalActionEncryption()).openExternalActionResponseV2({ ...protectedInvocation, envelope: body }) : undefined;
-      const externalActionResponse = protectedInvocation
+      let externalActionResponse = protectedInvocation
         ? (openedExecution ? { actionId, requestId, execution: openedExecution } : null)
         : (await loadExternalActionApi()).parseExternalActionResponseEnvelopeV1(body);
+      if (transportBody === requestBody && !effectiveTarget && options.surface !== 'mcp' && credential.broker
+        && externalActionResponse?.actionId === actionId && externalActionResponse.requestId === requestId
+        && !externalActionResponse.execution.ok && externalActionResponse.execution.errorCode === 'present_user_required'
+        && externalActionResponse.execution.details !== undefined) {
+        const [api, broker, { computeActionInputApprovalDigestV1 }] = await Promise.all([
+          loadExternalActionApi(),
+          import('@happier-dev/protocol/broker/brokerJobV1'),
+          import('@happier-dev/protocol/actions/actionInputApprovalDigestV1'),
+        ]);
+        const hint = broker.BrokerApiKeyPressDetailsV1Schema.safeParse(externalActionResponse.execution.details);
+        const original = api.ExternalActionRequestEnvelopeV1Schema.safeParse(JSON.parse(originalJson));
+        if (hint.success && original.success) {
+          const { accountId, serverIdentityId: homeId, tokenId } = credential.broker;
+          const press = broker.BrokerApiKeyPressV1Schema.safeParse({
+            tokenId,
+            request: { ...hint.data, v: 1, homeId, operationId: globalThis.crypto.randomUUID(),
+              requester: { accountId, sessionId: null }, actionId,
+              inputDigest: computeActionInputApprovalDigestV1(actionId, original.data.input) },
+          });
+          if (press.success) {
+            const apiKeyPress = await credential.broker.sign(press.data);
+            body = await send(JSON.stringify({ ...original.data, apiKeyPress }));
+            externalActionResponse = api.parseExternalActionResponseEnvelopeV1(body);
+          }
+        }
+      }
       if (
         !externalActionResponse
         || externalActionResponse.actionId !== actionId

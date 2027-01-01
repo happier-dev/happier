@@ -25,7 +25,7 @@ function socketBoundary() {
         onDisconnected: listener => { statusListeners.disconnected.add(listener); return () => { statusListeners.disconnected.delete(listener); }; },
     };
     const requests: unknown[] = [];
-    let respond = async (payload: unknown): Promise<SessionConsumptionReplaceAckV1> => ({ ok: true, ...SessionConsumptionReplaceV1Schema.parse(payload) });
+    let respond = async (payload: unknown): Promise<SessionConsumptionReplaceAckV1 & { futureHint?: boolean }> => ({ ok: true, ...SessionConsumptionReplaceV1Schema.parse(payload), futureHint: true });
     vi.spyOn(socket, 'emitWithAck').mockImplementation(async (_event, payload) => { requests.push(payload); return respond(payload); });
     cleanup.push(() => { socket.connected = false; socket.disconnect(); vi.restoreAllMocks(); });
     return { socket, transport, requests,
@@ -81,7 +81,7 @@ describe('managed Session consumption declaration', () => {
     it('reports typed refusal without repair or retry and ignores an ACK from a disposed transport', async () => {
         const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const boundary = socketBoundary();
-        boundary.respond(async () => ({ ok: false, error: 'not_allowed' }));
+        boundary.respond(async () => ({ ok: false, error: 'not_allowed', futureHint: true }));
         const repairs: string[][] = [];
         cleanup.push(registerSessionRealtimeTranscriptConsumer('session', 'home-a'));
         const detach = attachManagedSessionConsumptionSocket({ serverId: 'home-a', ...boundary,

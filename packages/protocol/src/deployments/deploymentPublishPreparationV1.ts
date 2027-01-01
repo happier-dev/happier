@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { DeploymentTargetRecommendationV1Schema } from './deploymentTargetRecommendationV1.js';
 import { RegistryAppMappingV1Schema } from '../registries/registryAppMappingV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -53,7 +54,7 @@ export const DeploymentPublishPrepareInputV1Schema = lazyZodSchema(() => z.stric
 export type DeploymentPublishPrepareInputV1 = z.infer<typeof DeploymentPublishPrepareInputV1Schema>;
 
 /** P45's unchanged descriptor keeps unresolved variables, domains and provenance visible. */
-export const DeploymentPublishPrepareResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const DeploymentPublishPrepareResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   kind: z.literal('prepared'), templateRef: DeploymentTemplateRefV1Schema,
   project: z.strictObject({ projectSourceId: z.optional(id), sourceRevision: z.optional(revision),
     newProject: z.optional(DeploymentNewProjectV1Schema), owner: ProjectSourceOwnerV1Schema }).check(z.refine(project =>
@@ -61,10 +62,10 @@ export const DeploymentPublishPrepareResultV1Schema = lazyZodSchema(() => z.stri
       && (project.projectSourceId === undefined ? project.sourceRevision === undefined : project.sourceRevision !== undefined),
       { message: 'Prepared Project selection retains its exact existing or intended owner.' })),
   machine: z.strictObject({ machineId: id, installationId: id }),
-  template: DeploymentTemplateV1Schema,
+  template: exactAnswerPart(DeploymentTemplateV1Schema),
   recommendation: z.optional(DeploymentTargetRecommendationV1Schema),
   creationDefaults: ResolvedDeploymentCreationDefaultsV1Schema,
   creationDefaultsBasis: DeploymentTemplateInstantiationReviewV1Schema.shape.creationDefaultsBasis,
   configurePreflight: z.optional(DeploymentConfigurePreflightV1Schema),
-}));
+})));
 export type DeploymentPublishPrepareResultV1 = z.infer<typeof DeploymentPublishPrepareResultV1Schema>;

@@ -8,6 +8,7 @@ import { SessionRuntimeConfiguration } from '@/configuration/sessionRuntimeConfi
 import type { TranscriptRecoveryCoordinator } from '@/api/session/recovery/TranscriptRecoveryCoordinator';
 import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import type { HostedSessionHttpTransport } from '@/utils/proxy/agents';
 import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings, SessionHostRequesterSettings } from './sessionHostRequesterSettings';
 
@@ -36,8 +37,9 @@ export type HostedSessionScope = {
   /** Recovery schedulers share this Session's admitted policy and lifetime. */
   transcriptRecoveryCoordinators?: Map<string, TranscriptRecoveryCoordinator>;
   termination: unknown;
-  /** A Stop came before `termination` was filled; it is carried out as soon as the runtime binds its Stop. */
-  endRequested?: true;
+  /** Stop cancels startup reads until the runtime binds its ordinary Stop. */
+  readonly startupStop: AbortController;
+  installedHomeConnection?: HomeReadConnection;
   /** Typed, redacted runner failure retained until this Session reports its end. */
   failureCause?: SessionRuntimeIssueV1['failureCause'];
   sessionId?: string;
@@ -97,7 +99,7 @@ export function runInHostedSessionScope<T>(
 ): T {
   if (hostedSessionScope.getStore()) return run();
   const environment = input.environment ?? process.env;
-  return hostedSessionScope.run({ environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: null }, run);
+  return hostedSessionScope.run({ environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: null, startupStop: new AbortController() }, run);
 }
 
 /**
@@ -110,7 +112,7 @@ export function runAddedHostedSession<T>(
     accountChangesCheckpoint?: SessionAccountChangesCheckpoint; onWorkChanged?: () => void }>,
   run: () => T,
 ): T {
-  return hostedSessionScope.run({ ...input, runtimeConfiguration: new SessionRuntimeConfiguration(input.environment), termination: null }, run);
+  return hostedSessionScope.run({ ...input, runtimeConfiguration: new SessionRuntimeConfiguration(input.environment), termination: null, startupStop: new AbortController() }, run);
 }
 
 /** Retain the registering Session when a transport invokes its callback from another async context. */

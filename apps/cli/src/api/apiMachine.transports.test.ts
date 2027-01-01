@@ -23,7 +23,7 @@ import { ApiMachineClient } from './apiMachine';
 import type { Machine } from './types';
 import { decryptLegacy, decodeBase64 } from './encryption';
 import { publishServerHttpRuntimeOrigin } from './client/serverHttpBaseUrl';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { createMachineLiveStreamRelayTerminator } from '@/daemon/peer/mediation/stream/relay';
 import { MACHINE_LIVE_STREAM_SOCKET_EVENT, createMachineLiveStreamRelayAuthorizationSigningInputV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -145,8 +145,8 @@ describe('ApiMachineClient transports', () => {
     try {
         await vi.waitFor(() => expect(socket.connect).toHaveBeenCalled());
         const hint = { type: 'machine-session-birth-published', sessionId: 'accepted-session' };
-        socket.trigger('ephemeral', { ...hint, sessionId: 'unrelated-session' });
-        socket.trigger('ephemeral', { ...hint, content: 'must-not-be-accepted' });
+        socket.trigger('ephemeral', { ...hint, sessionId: 'unrelated-session', newerHomeFact: true });
+        socket.trigger('ephemeral', { ...hint, sessionId: { invalid: true } });
         socket.trigger('ephemeral', hint);
         expect(recheck).toHaveBeenCalledExactlyOnceWith('publication');
         expect(onScopedSessionGrantPublished.mock.calls).toEqual([['unrelated-session'], ['accepted-session']]);
@@ -383,11 +383,13 @@ describe('ApiMachineClient transports', () => {
     }
   });
 
-  it('uses the strict machine terminal capture/finalize socket contract', async () => {
+  it.each([false, true])('reads terminal capture and finalize acknowledgements (additive: %s)', async (additive) => {
     const {
       MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1,
       MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1,
     } = await import('@happier-dev/protocol');
+    let extraAuthority = {};
+    const extraFields = additive ? { newerAnswer: true } : {};
     const machineSocket = createApiSessionSocketStub({
       connected: true,
       emitWithAck: vi.fn(async (event: string) => {
@@ -396,11 +398,12 @@ describe('ApiMachineClient transports', () => {
             v: 1,
             status: 'captured',
             sessionId: 's1',
-            authority: { kind: 'generation', publisherGeneration: '7' },
+            authority: { kind: 'generation', publisherGeneration: '7', ...extraAuthority },
+            ...extraFields,
           };
         }
         if (event === MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1) {
-          return { v: 1, status: 'closed', sessionId: 's1' };
+          return { v: 1, status: 'closed', sessionId: 's1', ...extraFields };
         }
         return { success: true, applied: true };
       }),
@@ -444,6 +447,10 @@ describe('ApiMachineClient transports', () => {
         authority: { kind: 'generation', publisherGeneration: '7' },
       },
     );
+    extraAuthority = { newRestriction: true };
+    await expect(client.captureMachineSessionTerminal('s1')).rejects.toMatchObject({
+      issues: [expect.objectContaining({ code: 'unrecognized_keys', path: ['authority'] })],
+    });
     await client.shutdown();
   });
 
@@ -961,7 +968,7 @@ describe('ApiMachineClient transports', () => {
           aud: 'happier-live-stream-relay-authorization' as const };
         expect(await relay.start({ v: 1, streamId, streamFamily: 'simulator', routeKind: 'server_relay',
           sourceMachineId: 'source', targetMachineId: 'viewer', authorization: { payload,
-            signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' } } })).toEqual({ ok: true, streamId });
+            signature: { keyId: 'home', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' } } })).toEqual({ ok: true, streamId });
       }
       for (const [streamId, sequence, age] of [['aged', 1, 35], ['fresh', 1, 0], ['aged', 2, 90], ['aged', 3, 20]] as const) {
         const stamp = 2_000 + sequence * 1_000;
@@ -1047,7 +1054,7 @@ describe('ApiMachineClient transports', () => {
     const client = new ApiMachineClient('fake-token', { id: 'source', encryptionMode: 'e2ee',
       encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0 });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     let captures = 0;
     const relay = createMachineLiveStreamRelayTerminator({ machineId: 'source', accountId: 'owner', sourceMachineInstallationId: 'installation',
       nowMs: Date.now, emitEnvelope() {}, resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
@@ -1068,7 +1075,7 @@ describe('ApiMachineClient transports', () => {
         sourceId: 'browser-source', sourceOccurrenceId: 'occurrence', sessionBrowserSessionId: 'session' } };
     const request = { protocolVersion: 1, machineId: 'source', startRequest: { v: 1, streamId: payload.streamId, streamFamily: payload.streamFamily,
       sourceId: payload.sourceId, routeKind: 'server_relay', sourceMachineId: 'source', targetMachineId: 'source', viewerSocketId: payload.viewerSocketId,
-      authorization: { payload, signature: { keyId: 'home', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+      authorization: { payload, signature: { keyId: 'home', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
         Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload)), keys.secretKey)).toString('base64url') } } } };
     const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
       authorization: access, sessionBrowserContent: sessionCodec };

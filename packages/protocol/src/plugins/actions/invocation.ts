@@ -26,6 +26,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1 } from '../../ac
 import type {
   PluginContributionIdentityV1,
 } from '../contributionIdentity.js';
+import { compilePluginActionInputJsonSchema } from './jsonSchemaCompiler.js';
 import { formatQualifiedPluginActionId } from './qualifiedActionId.js';
 export { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from './qualifiedActionId.js';
 import {
@@ -853,7 +854,7 @@ export function createPluginActionInvocation(params: Readonly<{
   }> | null = null;
   const prepareInputSchemas = () => {
     return preparedInput ??= Object.freeze({
-      inputValidator: compileSchema(params.inputSchema),
+      inputValidator: params.inputSchema === undefined ? null : compilePluginActionInputJsonSchema(params.inputSchema),
       inputParser: params.inputParser ?? rehydrateActionParser(params.inputSchema),
     });
   };
@@ -928,6 +929,8 @@ export function createPluginActionInvocation(params: Readonly<{
       if (!validates(inputValidator, normalizedInput)) {
         const issue = retainedAccountIssue();
         if (issue) return settled(invalidInputFromParserIssues([issue]));
+        // The parser didn't run on this input, so it can't be what disagrees with the schema.
+        if (options.inputAlreadyNormalized) return settled(invalidInput);
         return settled(inputParser ? inputSchemaProjectionMismatch : inputValidator
           ? invalidInputFromParserIssues(projectActionInputJsonSchemaIssues(inputValidator, normalizedInput)
             .map(issue => ({ ...issue, message: issue.message ?? invalidInput.message })))

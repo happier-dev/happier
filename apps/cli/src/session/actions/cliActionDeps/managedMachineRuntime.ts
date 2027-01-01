@@ -1,7 +1,8 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isManagedMachineStartedOnlyByOwnDevicesV1, resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -12,6 +13,8 @@ import type { RequesterAccountActionTransportContext } from '@/daemon/sessionEnc
 import { observeSessionSocketEvents } from '@/session/transport/socket/sessionSocketAgentState';
 import { waitForChange } from '@/utils/async/waitForChange';
 import type { StoredCredentials } from '@/persistence';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type CliManagedMachineRuntimeAccount = Readonly<{ token: string; credentials?: StoredCredentials | null; serverUrl: string }>;
 
@@ -81,7 +84,7 @@ export async function executeCliManagedMachineRuntimeDemand(request: ManagedMach
         onConnected: notify,
         onError: error => { failure = error; notify(); },
         onUpdate: raw => {
-            const parsed = UpdateContainerSchema.safeParse(raw);
+            const parsed = updateContainerAnswer.safeParse(raw);
             if (!parsed.success) return;
             const body = parsed.data.body;
             if (body.t === 'update-machine' && body.machineId === machineId
@@ -89,7 +92,7 @@ export async function executeCliManagedMachineRuntimeDemand(request: ManagedMach
                     || machineId !== undefined && body.entityIds.includes(machineId))) notify();
         },
         onEphemeral: raw => {
-            const parsed = EphemeralUpdateSchema.safeParse(raw);
+            const parsed = ephemeralReader.safeParse(raw);
             if (parsed.success && parsed.data.type === 'machine-activity' && parsed.data.id === machineId) notify();
         },
     });

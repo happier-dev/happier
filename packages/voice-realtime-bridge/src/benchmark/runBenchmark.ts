@@ -6,7 +6,7 @@ import type { Llm, Stt, Tts } from '../index.js';
 import { createVoiceRealtimeProvidersFromEnv, readVoiceBridgeSpeechRates } from '../serve.js';
 import { record } from '../adapters.js';
 import { corpus, expectedTools, terms } from './corpus.js';
-import { estimateBenchmarkModelCost, gates, runCorpus } from './measure.js';
+import { estimateBenchmarkModelCost, gates, hasMeasuredCorpusAudio, runCorpus } from './measure.js';
 
 type Scenario = typeof corpus[number];
 function deterministicProviders(scenario: Scenario, barge: boolean) {
@@ -80,8 +80,9 @@ async function main() {
   } });
   if (values['invoice-json'] || values['report-json']) {
     if (values.live || !values['invoice-json'] || !values['report-json']) throw new Error('benchmark_requires_invoice_and_completed_report');
-    const report = JSON.parse(await readFile(values['report-json'], 'utf8')) as Awaited<ReturnType<typeof runCorpus>> & { mode?: string };
-    if (report.mode !== 'live' || !Number.isFinite(report.sessionMinutes) || report.sessionMinutes <= 0 ||
+    const report = JSON.parse(await readFile(values['report-json'], 'utf8')) as Awaited<ReturnType<typeof runCorpus>>;
+    if (!hasMeasuredCorpusAudio(report.mode, report.usage) ||
+      !Number.isFinite(report.sessionMinutes) || report.sessionMinutes <= 0 ||
       !Array.isArray(report.failures) || report.failures.length) throw new Error('benchmark_requires_complete_live_report');
     const invoice = record(JSON.parse(await readFile(values['invoice-json'], 'utf8')));
     const perMinute = (key: string) => dollars(invoice[key]) / report.sessionMinutes;
@@ -94,9 +95,8 @@ async function main() {
   const rounds = positiveInteger(values.rounds);
   const timeoutMs = positiveInteger(values['scenario-timeout-ms']);
   if (!values.live) {
-    const report = await runCorpus({ audio: new Map(corpus.map(item => [item.id, Buffer.alloc(4800)])), providers: deterministicProviders,
+    return runCorpus({ audio: new Map(corpus.map(item => [item.id, Buffer.alloc(4800)])), providers: deterministicProviders,
       realtime: false, concurrency, rounds, timeoutMs });
-    return { mode: 'deterministic', ...report };
   }
 
   if (!values['wav-dir']) throw new Error('benchmark_requires_wav_dir');
@@ -128,7 +128,7 @@ async function main() {
       },
     }),
   });
-  return { mode: 'live', providers: { stt: 'deepgram', llm: llmProvider,
+  return { providers: { stt: 'deepgram', llm: llmProvider,
     llmTransport: nativeGemini ? 'gemini-native' : 'openai-compatible', model, tts: ttsProvider }, ...report };
 }
 

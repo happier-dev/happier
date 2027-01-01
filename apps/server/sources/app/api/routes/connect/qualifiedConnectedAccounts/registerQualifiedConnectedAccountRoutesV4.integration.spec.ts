@@ -30,6 +30,8 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
 import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 
+import { eventRouter } from '@/app/events/connectionEventRouter';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { db } from "@/storage/db";
 import { onDbClientQuery, prismaRuntime } from "@/storage/prisma";
 import * as prismaClientConstruction from "@/storage/prismaClientConstruction";
@@ -94,6 +96,69 @@ function createPoolActionExecutor(host: ConnectedServiceConfigurationActionHostV
 
 describe("qualified Connected Account V4 route family (integration)", () => {
     let harness: LightSqliteHarness;
+
+    it('announces explicit sign-in on the live Account wake after separate credential and health writes', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: 'none',
+        });
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const headers = { 'x-test-user-id': account.id };
+        const signInWakes: unknown[] = [];
+        const unsubscribe = eventRouter.onAccountChangeDelivery(account.id, delivery => {
+            signInWakes.push(UpdateContainerSchema.parse(delivery.payload).connectedAccountSignIns);
+        });
+        try {
+            await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+                const anotherComputer = 'daemon:another-computer';
+                const store = async (token: string, expectedCredentialRevision: string | null, operation?: 'reconnect' | 'renewal') => {
+                    const response = await app.inject({
+                        method: 'POST', url: '/v4/connect/qualified/credential', headers,
+                        payload: {
+                            ref, authenticationModeId: 'api-key', expectedCredentialRevision,
+                            ...(expectedCredentialRevision === null ? {} : { expectedConfigurationRevision: null }),
+                            content: { t: 'plain', v: { token } }, metadata: { scopes: [] },
+                            ...(operation === 'reconnect' ? { reconnect: {} } : {}),
+                            ...(operation === 'renewal' ? { refreshLeaseOwnerId: anotherComputer } : {}),
+                        },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(response.json()).credentialRevision;
+                };
+                const health = async (expectedCredentialRevision: string, status: 'needs_reauth' | 'connected') => {
+                    const response = await app.inject({
+                        method: 'PATCH', url: '/v4/connect/qualified/credential/health', headers,
+                        payload: {
+                            ref, expectedCredentialRevision, expectedConfigurationRevision: null,
+                            health: { v: 1, status, reconnectRequired: status === 'needs_reauth' },
+                        },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                };
+                let revision = await store('old-token', null);
+                expect(signInWakes).toEqual([undefined]);
+                const lease = await app.inject({
+                    method: 'POST', url: '/v4/connect/qualified/credential/refresh-lease', headers,
+                    payload: { ref, expectedCredentialRevision: revision, ownerId: anotherComputer, ttlMs: 30_000 },
+                });
+                expect(lease.statusCode, lease.body).toBe(200);
+                expect(lease.json()).toMatchObject({ acquired: true });
+                expect(signInWakes.every(wake => wake === undefined)).toBe(true);
+                signInWakes.length = 0;
+                revision = await store('ordinary-renewal', revision, 'renewal');
+                await health(revision, 'needs_reauth');
+                revision = await store('replacement-token', revision);
+                expect(signInWakes).toEqual([undefined, undefined, undefined]);
+                await health(revision, 'connected');
+                expect(signInWakes.at(-1)).toEqual([ref]);
+                await store('explicit-reconnect', revision, 'reconnect');
+                expect(signInWakes).toEqual([undefined, undefined, undefined, [ref], [ref]]);
+            });
+        } finally {
+            unsubscribe();
+        }
+    });
 
     it.each(['https://own.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'] as const)(
         'acquires existing hosted sign-in material according to custody at %s', async url => {

@@ -761,15 +761,22 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     expect(context.processor.onaudioprocess).toBeNull();
   });
 
-  it.each(['reconnect', 'end', 'mute', 'stop'] as const)('shows capture recovery and handles %s on the same call', async (next) => {
+  it.each(['reconnect', 'reconnect-empty', 'reconnect-partial', 'reconnect-endpoint', 'end', 'mute', 'stop'] as const)('shows capture recovery and handles %s on the same call', async (next) => {
     const { createDaemonSpeechStreamSender } = await import('./DaemonSpeechStreamSender');
     const { DaemonSpeechRelayDisconnectedError } = await import('./DaemonSpeechRelayDisconnectedError');
     const disconnected = createDeferred<void>();
+    const emptyReplacement = next === 'reconnect-empty';
+    const replacementEndpoint = next === 'reconnect-endpoint';
+    const lostCorrection = emptyReplacement || next === 'reconnect-partial' || replacementEndpoint;
+    const pendingWords = replacementEndpoint ? 'do not' : 'no, to Willow';
+    const onEndpointSignal = vi.fn();
+    const replacementAudioReceived = createDeferred<void>();
     const waiting = createDeferred<void>();
     const connected = createDeferred<void>();
     const replacement = createDeferred<void>();
     const admitReplacement = createDeferred<void>();
-    const firstChunk = createDeferred<void>();
+    const correctionHeard = createDeferred<void>();
+    const resumedAudioHeard = createDeferred<void>();
     const releaseCleanup = createDeferred<void>();
     const call = new AbortController();
     const sessionId = 'active-control-session';
@@ -784,6 +791,14 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     const owner = createLocalVoiceCaptureOwner({
       getSettings: () => storage.getState().settings,
       onCaptureStarted: confirmVoiceCaptureStarted,
+      onEndpointSignal,
+      onInterimTranscript: ({ transcript }) => {
+        if (transcript.endsWith(pendingWords)) correctionHeard.resolve();
+      },
+      onPartialTranscript: ({ transcript }) => {
+        if (!lostCorrection && transcript.endsWith('no, to Willow')) correctionHeard.resolve();
+        if (transcript.endsWith('please')) resumedAudioHeard.resolve();
+      },
       onCaptureError: surfaceRecoverableVoiceCaptureError,
     }, {
       createLiveMicSession: () => browser.micSession,
@@ -805,8 +820,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
                     ackSeq: -1, format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT };
                 },
                 chunk: async ({ streamId, generation, seq }) => {
-                  if (streamId === 'stream-1' && seq === 0) firstChunk.resolve();
-                  if (streamId === 'stream-1' && seq === 1) {
+                  if (streamId === 'stream-1' && seq === 2) {
                     await disconnected.promise;
                     throw new DaemonSpeechRelayDisconnectedError(signal => {
                       waiting.resolve();
@@ -816,13 +830,29 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
                       });
                     });
                   }
-                  return { ok: true, streamId, generation, ackSeq: seq,
-                    events: [{ type: 'partial', seq, text: streamId, confidence: null, isEndpoint: false }] };
+                  if (streamId === 'stream-2') replacementAudioReceived.resolve();
+                  return { ok: true, streamId, generation, ackSeq: seq, events: [
+                    ...(replacementEndpoint && streamId === 'stream-2' ? [
+                        { type: 'partial' as const, seq, text: 'continue', isEndpoint: true, confidence: null },
+                        { type: 'endpoint' as const, seq, transcript: 'continue', reason: 'vad' as const },
+                      ] : emptyReplacement && streamId === 'stream-2' ? []
+                      : next === 'reconnect-partial' && streamId === 'stream-2'
+                        ? [{ type: 'partial' as const, seq, text: 'please', isEndpoint: false, confidence: null }]
+                      : lostCorrection && streamId === 'stream-1' ? seq === 1
+                        ? [{ type: 'partial' as const, seq, text: pendingWords, isEndpoint: false, confidence: null }]
+                        : [{ type: 'endpoint' as const, seq, transcript: 'Send it to Cedar', reason: 'vad' as const }]
+                      : [{ type: 'endpoint' as const, seq, transcript: streamId === 'stream-2' ? 'please'
+                        : streamId === 'stream-3' ? 'Send it to Willow'
+                        : seq === 0 ? 'Send it to Cedar' : 'no, to Willow', reason: 'vad' as const }]),
+                  ] };
                 },
-                finish: async ({ streamId, generation, finalSeq }) =>
-                  DaemonVoiceInferenceSttStreamFinishResponseSchema.parse({
-                    ok: true, streamId, generation, ackSeq: finalSeq, finalText: '', events: [],
-                  }),
+                finish: async ({ streamId, generation, finalSeq }) => {
+                  const text = streamId === 'stream-3' ? 'Send it to Willow' : emptyReplacement ? '' : 'please';
+                  return DaemonVoiceInferenceSttStreamFinishResponseSchema.parse({
+                    ok: true, streamId, generation, ackSeq: finalSeq, finalText: text,
+                    events: [{ type: 'final', seq: finalSeq, text }],
+                  });
+                },
                 cancel: async ({ streamId, generation }) => {
                   if (next === 'reconnect' && streamId === 'stream-1') await releaseCleanup.promise;
                   return { ok: true, streamId, generation };
@@ -838,11 +868,12 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     try {
       voiceConversationRuntimeMachine.transitionToConnected({ controlSessionId: sessionId });
       await owner.startCapture({ sessionId, callSignal: call.signal, provider: 'local_neural',
-        localNeuralExecution: 'daemon', capturePurpose: 'conversation', handsFree: true });
+        localNeuralExecution: 'daemon', capturePurpose: 'conversation', handsFree: next === 'end' || next === 'mute' });
       expect(surface()).toBe('listening');
       const originalTrack = browser.micTrack;
       emitPcm();
-      await firstChunk.promise;
+      emitPcm();
+      await correctionHeard.promise;
       emitPcm();
       disconnected.resolve();
       await waiting.promise;
@@ -851,7 +882,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       expect(notices).toEqual([]);
       expect(starts).toBe(1);
 
-      if (next !== 'reconnect') {
+      if (next !== 'reconnect' && !lostCorrection) {
         if (next === 'end') {
           voiceConversationRuntimeMachine.transitionToEnding({ controlSessionId: sessionId });
           await owner.stopSession(sessionId);
@@ -861,7 +892,9 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
           await owner.setMuted({ sessionId, muted: true });
           expect(browser.micSession.isMuted()).toBe(true);
         } else {
-          await owner.stopCapture({ sessionId, provider: 'local_neural' });
+          const stopped = await owner.stopCapture({ sessionId, provider: 'local_neural' });
+          expect(stopped).toMatchObject({ text: '' });
+          expect(project().errorMessage).toBe('daemon_speech_relay_disconnected');
         }
         expect(surface()).not.toBe('reconnecting');
         expect(context.processor.onaudioprocess).toBeNull();
@@ -869,7 +902,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
         connected.resolve();
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(starts).toBe(1);
-        expect(notices).toEqual([]);
+        expect(notices).toEqual(next === 'end' ? [] : ['daemon_speech_relay_disconnected']);
         return;
       }
 
@@ -885,6 +918,26 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       expect(project().errorPresentation).toBe('notice');
       expect(project().errorRecoveryAction).toBe('none');
       expect(notices).toEqual(['voice_capture_recovered']);
+      onEndpointSignal.mockClear();
+      emitPcm();
+      if (replacementEndpoint) {
+        await vi.waitFor(() => expect(project().errorMessage).toBe('daemon_speech_relay_disconnected'));
+        expect(onEndpointSignal).not.toHaveBeenCalled();
+      } else if (lostCorrection) await replacementAudioReceived.promise;
+      else await resumedAudioHeard.promise;
+      const stopped = await owner.stopCapture({ sessionId, provider: 'local_neural' });
+      if (lostCorrection) {
+        expect(stopped).toMatchObject({ text: '' });
+        expect(project().errorMessage).toBe('daemon_speech_relay_disconnected');
+
+        await owner.startCapture({ sessionId, callSignal: call.signal, provider: 'local_neural',
+          localNeuralExecution: 'daemon', capturePurpose: 'conversation', handsFree: false });
+        emitPcm();
+        await expect(owner.stopCapture({ sessionId, provider: 'local_neural' }))
+          .resolves.toMatchObject({ text: 'Send it to Willow' });
+      } else {
+        expect(stopped).toMatchObject({ text: 'Send it to Cedar no, to Willow please' });
+      }
     } finally {
       unsubscribe();
       call.abort();

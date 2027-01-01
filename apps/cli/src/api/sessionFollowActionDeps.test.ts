@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -7,7 +9,6 @@ import {
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  verifyExternalActionMachineRequestV1,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol';
 import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -209,7 +210,7 @@ describe('Follow HTTP family adapter', () => {
     { operation: 'read', root: 'session.targets.resolve' },
     { operation: 'write', root: 'session.status.get' },
   ] as const)('keeps nested Follow $operation authorization bound to its declared effect ($root)', async ({ operation, root }) => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'source' };
     const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'execution-proof', binding: {
       serverIdentityId: 'home', accountId: 'account-1', custodianAccountId: 'account-1', installationId: 'installation-1',
@@ -220,7 +221,7 @@ describe('Follow HTTP family adapter', () => {
     app.get('/v2/sessions/:sourceSessionId/follows/followers', async request => {
       effect = request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
       expect(request.headers.authorization).toBeUndefined();
-      return { follows: [], sources: [], rules: [], coverage: 'complete', peopleCount: 0 };
+      return { follows: [], sources: [], rules: [], coverage: 'complete', peopleCount: 0, futureListField: true };
     });
     app.put('/v2/sessions/:destinationSessionId/follows/sessions/:sourceSessionId', async request => {
       effect = request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
@@ -323,7 +324,7 @@ describe('Follow HTTP family adapter', () => {
     await expect(deps.readSessionFollowRules!({ context: {}, serverId: 'home' })).resolves.toEqual({ kind: 'unavailable' });
   });
   it('reports the Home effective Voice set instead of claiming every requested inclusion', async () => {
-    app.put(SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions, async () => ({ changed: true, sessionIds: [] }));
+    app.put(SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions, async () => ({ changed: true, sessionIds: [], futureVoiceField: true }));
     const deps = createSessionFollowActionDeps({ token: 'account-token', serverId: 'home', serverHttpBaseUrl: 'http://follow.test' });
     const tracked = createSessionTrackedTargetCompatibilityDep({ serverId: 'home', replaceSessionVoiceInclusions: deps.replaceSessionVoiceInclusions });
     expect(await tracked.sessionTargetTrackedSet!({ sessionIds: ['policy-off-source'], context: {} }))
@@ -498,7 +499,7 @@ describe('Follow HTTP family adapter', () => {
     // The installed custodian holds a usable key: the refusal must not fall back to it.
     const deps = createSessionFollowActionDeps({ token: tokenOf('custodian'), credentials: { token: tokenOf('custodian'), encryption: material },
       serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'http://follow.test',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation-1' });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation-1' });
     await expect(deps.sessionFollowAction!({ context: { externalActionExecutionAuthorization: authorization, externalActionTarget: target },
       actionId: 'follow.get', serverId: 'home', input: { receiver: { kind: 'account' }, source: { kind: 'rule', ruleId: 'private' } },
     })).rejects.toMatchObject({ code });
@@ -536,11 +537,11 @@ describe('Follow HTTP family adapter', () => {
   it.each([{ kind: 'account' as const }, { kind: 'session' as const, sessionId: 'receiver' }])('composes following rows with only the exact $kind receiver rules', async receiver => {
     const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' as const } };
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
-    app.get('/v2/account/session-follows', async () => ({ follows: [] }));
-    app.get('/v2/sessions/:destinationSessionId/follows/sessions', async () => ({ sources: [] }));
+    app.get('/v2/account/session-follows', async () => ({ follows: [], futurePageField: 1 }));
+    app.get('/v2/sessions/:destinationSessionId/follows/sessions', async () => ({ sources: [], futurePageField: 1 }));
     app.get('/v2/account/session-follow-rules', async () => ({ rules: [
       { ruleId: 'personal', receiver: { kind: 'account' }, version: 0, content: { t: 'plain', v: definition } },
-      { ruleId: 'session', receiver: { kind: 'session', sessionId: 'receiver' }, version: 0, content: { t: 'plain', v: definition } },
+      { ruleId: 'session', receiver: { kind: 'session', sessionId: 'receiver', futureLabel: 'other field' }, version: 0, content: { t: 'plain', v: definition } },
       { ruleId: 'other-session', receiver: { kind: 'session', sessionId: 'other' }, version: 0, content: { t: 'plain', v: definition } },
     ] }));
     const deps = createSessionFollowActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
@@ -560,7 +561,7 @@ describe('Follow HTTP family adapter', () => {
       .resolves.toEqual({ ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' });
   });
   it.each([
-    { error: 'credential_scope_denied', unknownTransitFact: true },
+    { error: 'credential_scope_denied', requestId: 42 },
     { error: 'unknown_denial' },
   ])('keeps malformed or unknown 403s closed', async (payload) => {
     app.get('/v2/sessions/:sessionId/follows/sessions', async (_request, reply) => reply.code(403).send(payload));
@@ -579,7 +580,8 @@ describe('Follow HTTP family adapter', () => {
       expect(request.params).toEqual({ destinationSessionId: 'dest/one', sourceSessionId: 'src/two' });
       expect(request.body).toEqual({ policy: { preset: 'important' } });
       expect(request.headers.authorization).toBe('Bearer token');
-      return { changed: true, source: { sourceSessionId: 'src/two', destinationSessionId: 'dest/one', policy: { preset: 'important' }, deliveryState: 'eligible', hasPendingUpdates: false } };
+      return { changed: true, futureField: true, source: { sourceSessionId: 'src/two', destinationSessionId: 'dest/one',
+        policy: { preset: 'important', futureField: true }, deliveryState: 'eligible', hasPendingUpdates: false, futureField: true } };
     });
     const deps = createSessionFollowActionDeps({
       token: 'token',
@@ -587,7 +589,10 @@ describe('Follow HTTP family adapter', () => {
       serverHttpBaseUrl: 'http://follow.test',
       prepareSourceKeyAfterSet,
     });
-    await expect(deps.sessionFollowAction!({ context: {}, actionId: 'follow.set', serverId: 'home', input: { receiver: { kind: 'session', sessionId: 'dest/one' }, source: { kind: 'session', sessionId: 'src/two' }, policy: { preset: 'important' } } })).resolves.toMatchObject({ changed: true });
+    await expect(deps.sessionFollowAction!({ context: {}, actionId: 'follow.set', serverId: 'home', input: { receiver: { kind: 'session', sessionId: 'dest/one' }, source: { kind: 'session', sessionId: 'src/two' }, policy: { preset: 'important' } } })).resolves.toEqual({
+      changed: true, source: { sourceSessionId: 'src/two', destinationSessionId: 'dest/one',
+        policy: { preset: 'important' }, deliveryState: 'eligible', hasPendingUpdates: false },
+    });
     expect(prepareSourceKeyAfterSet).toHaveBeenCalledWith({
       sourceSessionId: 'src/two',
       destinationSessionId: 'dest/one',
@@ -595,7 +600,7 @@ describe('Follow HTTP family adapter', () => {
     });
   });
   it('lists what a given Session follows for a limited token without asking for the private rules', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'receiver' };
     const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ['receiver'], machines: [] } };
     const requests: string[] = [];
@@ -615,7 +620,7 @@ describe('Follow HTTP family adapter', () => {
     expect(requests).toEqual(['/v2/sessions/receiver/follows/sessions']);
   });
   it('uses the one-shot external execution authorization without disclosing the daemon bearer', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
       v: 1,
@@ -664,7 +669,7 @@ describe('Follow HTTP family adapter', () => {
     });
   });
   it('binds an external Follow authorization to the observed Home identity, not its local profile id', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
       v: 1,
@@ -698,7 +703,7 @@ describe('Follow HTTP family adapter', () => {
     expect(reached).toBe(1);
   });
   it('retains external invocation authority while preparing a committed Follow source key', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'destination' };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
       v: 1,
@@ -897,8 +902,9 @@ describe('Follow HTTP family adapter', () => {
       return createAccountEncryptionCurrentnessFixture({ mode: 'plain', contentKeyFingerprint: null });
     });
     app.get('/v2/account/session-follow-rules', async () => ({
-      rules: [rule],
+      rules: [{ ...rule, futureRuleDisplay: 'extra' }],
       encryptionMode: 'plain',
+      futurePageField: true,
     }));
 
     const deps = createSessionFollowActionDeps({

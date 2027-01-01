@@ -274,6 +274,7 @@ async function renderDatabase(
       firewallTable?: 'present' | 'absent';
     }>;
     connectConsumerUnlinked?: boolean;
+    connectConsumerHasExistingVariable?: boolean;
     deferConnectConsumer?: Promise<void>;
     moveDestination?: boolean;
     localMoveBackup?: boolean;
@@ -1070,7 +1071,12 @@ async function renderDatabase(
       environment: { ...detail.environment, id: 'environment-web', serverId: serverIdentityId, revision: 4,
         projectSourceId: input.connectAcrossProjects ? 'source-web' : detail.environment.projectSourceId,
         contentArtifactId: 'environment-web-artifact', runtimeTargetLinkId: input.connectConsumerUnlinked ? undefined : 'target-web' },
-      content: { ...detail.content, name: 'Shop web' },
+      content: { ...detail.content, name: 'Shop web', bindings: input.connectConsumerHasExistingVariable
+        ? [...detail.content.bindings,
+            { purpose: 'variable', name: 'DATABASE_URL', phase: 'runtime', source: { kind: 'value', value: 'existing-database' } },
+            { purpose: 'variable', name: 'APP_DATABASE_URL', phase: 'build', source: { kind: 'value', value: 'build-database' } },
+          ]
+        : detail.content.bindings },
       targetLinks: input.connectConsumerUnlinked ? [] : [createDeploymentTargetLinkHeaderV1({
         ...base.targetLinks[0]!.targetLink, id: 'target-web', environmentId: 'environment-web', contentArtifactId: 'target-web-artifact',
       })],
@@ -1166,7 +1172,7 @@ async function renderDatabase(
         demand={shown} lifetime={account.accountLifetime} serverId={serverId} accountId={account.accountId} />
         : Settings ? settingsOpen && <ListPresentationProvider value="page">
           <Settings controller={controller} detail={settingsDetail} demand={shown} lifetime={account.accountLifetime}
-            review={noReview} definitionDocument={{ document: '', changed: false, change() {} }}
+            review={noReview} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }}
             machineName={id => id} environmentTitle={() => null} />
         </ListPresentationProvider> : workbench ? <workbench.Host environment={workbench.environment}
           presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>
@@ -3719,6 +3725,46 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(serviceFor(databaseKey)).toBe('postgres');
       expect(databaseKey).toBe('postgres-3');
       expect(reviewed).toContain(databaseKey);
+    } finally { await view.dispose(); }
+  });
+
+  it('names an existing destination variable and preserves it when connecting with another name', async () => {
+    const view = await renderDatabase({
+      storedDefinition: true, connectConsumerHasExistingVariable: true, connectWorkflow: true,
+    });
+    const reviewButton = 'project-deployments.connect.review';
+    const setName = async (name: string) => {
+      await act(async () => {
+        changeTextTestInstance(view.screen.findHostByTestId('project-deployments.connect.variable')!, name);
+      });
+    };
+    try {
+      await view.settle(`${page}.connect`);
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      await view.settle('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await setName('APP_DATABASE_URL');
+      await waitForHomeGovernance(() => expect(view.screen.findByTestId(reviewButton)?.props.disabled).toBe(false));
+
+      await setName('DATABASE_URL');
+      await view.screen.pressByTestIdAsync(reviewButton);
+      expect(view.screen.findByTestId('project-deployments.connect.reviewCard')).toBeNull();
+      expect(view.screen.findByTestId(reviewButton)?.props.disabled).toBe(true);
+      const { t } = await import('@/text');
+      expect(view.screen.getTextContent()).toContain(`DATABASE_URL · ${t('projects.deployments.variableExists')}`);
+
+      await setName('APP_DATABASE_URL');
+      await view.screen.pressByTestIdAsync(reviewButton);
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.filter(effect => effect.actionId === 'workflow.run.start')).toHaveLength(1));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {
+        inputs: { connect: { bindings: { set: Array<{ name: string; phase: string }>; remove: unknown[] } } };
+      };
+      expect(started.inputs.connect.bindings.remove).toEqual([]);
+      expect(started.inputs.connect.bindings.set).toEqual([
+        expect.objectContaining({ name: 'APP_DATABASE_URL', phase: 'runtime' }),
+      ]);
     } finally { await view.dispose(); }
   });
 

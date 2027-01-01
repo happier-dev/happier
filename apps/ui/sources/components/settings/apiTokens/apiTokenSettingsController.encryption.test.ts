@@ -226,8 +226,8 @@ describe('trusted token UI encryption lifecycle', () => {
         const access = AccountApiTokenEncryptionAccessSchema.parse((body?.encryption as { access: unknown }).access);
         if (access.v !== 3) throw new Error('Expected a limited token key');
         const credential = parseAccountApiTokenCredentialV1(controller.getState().reveal!.token);
-        expect(credential).toMatchObject({ accountId: scope.accountId, permissionPublicKey: expect.any(String), wrappingSecret: expect.any(String) });
-        expect(verifyEmbedSessionRecipientBindingV2({ binding: access.embedSessionRecipientBinding, permissionPublicKey: credential!.permissionPublicKey!,
+        expect(credential).toMatchObject({ accountId: scope.accountId, permissionKeyHash: expect.any(String), wrappingSecret: expect.any(String) });
+        expect(await verifyEmbedSessionRecipientBindingV2({ binding: access.embedSessionRecipientBinding, permissionKeyHash: credential!.permissionKeyHash!,
             expected: { homeId: access.serverIdentityId, accountId: scope.accountId, tokenId: String(body!.tokenId) } }))
             .toMatchObject({ grant: embed ? { ...grant, followsApprovalSettings: true } : grant, expiresAt: body!.expiresAt, computers: [] });
         expect(body!.grant).toEqual(grant);
@@ -359,14 +359,13 @@ describe('trusted token UI encryption lifecycle', () => {
             const contentRoot = (await home.encryption!.copyCurrentAccountContentRoot())!;
             const { serverIdentityId: homeId } = await readHomeIdentity(home.scope.serverId);
             const expected = { homeId, accountId: home.scope.accountId, tokenId };
-            const key = encodeBase64(new Uint8Array(32).fill(8), 'base64url');
             const publicKey = encodeBase64(new Uint8Array(1216).fill(5), 'base64url');
             const signed = materializeApiTokenApprovalProfileGrantV1(base, first);
             const row = { tokenId, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_44444444',
                 createdAt: '2026-12-20T00:00:00.000Z', expiresAt: null, lastUsedAt: null, hasEncryptionAccess: true, hasUnattendedTeamAccess: false,
                 parentTokenId: null, activeChildCount: 0, embedConfig: null, embedSessionRecipient: { publicKey,
-                    binding: signEmbedSessionRecipientBindingV2({ contentRoot, payload: { v: 2, ...expected, recipientPublicKey: publicKey,
-                        proofPublicKey: key, grant: signed, expiresAt: null, computers: [] } }) } };
+                    binding: await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)), payload: { v: 2, ...expected, recipientPublicKey: publicKey,
+                        grant: signed, expiresAt: null, computers: [] } }) } };
             const second = await change({ kind: 'update', id: first.id, expectedRevision: first.revision,
                 profile: rules('session.message.send', 'session.transcript.get') });
             account.dispose();
@@ -377,8 +376,8 @@ describe('trusted token UI encryption lifecycle', () => {
                 home.controller.beginAccessEdit(tokenId);
                 await vi.waitFor(() => expect(home.controller.getState().accessEdit).toMatchObject({ pending: false, error: null }), { timeout: 30_000 });
                 return home.controller.getState().accessEdit!;
-            }, stated: () => verifyEmbedSessionRecipientBindingV2({ contentRoot, expected,
-                binding: (home.readRow(tokenId)!.embedSessionRecipient as { binding: string }).binding })?.grant };
+            }, stated: async () => (await verifyEmbedSessionRecipientBindingV2({ contentRoot, expected,
+                binding: (home.readRow(tokenId)!.embedSessionRecipient as { binding: string }).binding }))?.grant };
         }
         const readHomeIdentity = async (serverId: string) => {
             const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
@@ -390,7 +389,7 @@ describe('trusted token UI encryption lifecycle', () => {
             // The Home gave the token the new rules when its person saved the profile.
             expect(await open(own)).toMatchObject({ grant: own, signed: 'differs' });
             expect(await controller.saveAccessEdit()).toBe(true);
-            expect(stated()).toEqual(own);
+            expect(await stated()).toEqual(own);
             expect(readRow(tokenId)!.grant).toEqual(own);
             // Nothing is left to sign.
             expect(await open()).not.toHaveProperty('signed');
@@ -406,7 +405,7 @@ describe('trusted token UI encryption lifecycle', () => {
             const changed = { ...edit.grant, targets: { sessions: [], machines: ['laptop'] } };
             controller.setAccessEditGrant(changed);
             expect(await controller.saveAccessEdit()).toBe(true);
-            expect(stated()).toEqual({ ...own, targets: changed.targets });
+            expect(await stated()).toEqual({ ...own, targets: changed.targets });
             controller.retire();
         }, 180_000);
 
@@ -565,12 +564,12 @@ describe('trusted token UI encryption lifecycle', () => {
         const reveal = controller.getState().reveal;
         expect(reveal?.token).toMatch(/^hapc_v1_/);
         const parsed = parseAccountApiTokenCredentialV1(reveal!.token);
-        expect(parsed).not.toBeNull();
+        if (!parsed?.contentPublicKey) throw new Error('Expected the encrypted API token to identify its Account content key');
         expect(JSON.stringify(requests)).not.toContain(reveal!.token);
         expect(JSON.stringify(requests)).not.toContain(parsed!.wrappingSecret);
         const encryptionAccess = AccountApiTokenEncryptionAccessSchema.parse(Reflect.get(created!.body.encryption as object, 'access'));
-        const context = { serverIdentityId: parsed!.serverIdentityId, accountId: parsed!.accountId,
-            tokenId: String(created!.body.tokenId), contentPublicKey: parsed!.contentPublicKey };
+        const context = { serverIdentityId: parsed.serverIdentityId, accountId: parsed.accountId,
+            tokenId: String(created!.body.tokenId), contentPublicKey: parsed.contentPublicKey };
         const wrappingSecret = decodeBase64(parsed!.wrappingSecret, 'base64url');
         expect(encryptionAccess.v).toBe(accountScopedWriteV2At === undefined ? 1 : 2);
         if (encryptionAccess.v === 2) {

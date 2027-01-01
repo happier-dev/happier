@@ -218,3 +218,30 @@ export function spawnStoppableHttpDaemon(
     kill: () => killOwnedTestProcess(child),
   }
 }
+
+/** Publish an authenticated loopback listener without running a daemon lifecycle in the test. */
+export async function startDaemonControlFixture() {
+  const { createDaemonControlApp } = await import('@/daemon/controlServer')
+  const controlToken = 'fixture-control'
+  const app = createDaemonControlApp({
+    getChildren: () => [], machineId: 'fixture-machine',
+    stopSession: async () => ({ status: 'not_found' }),
+    spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+    requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken,
+  })
+  const address = await app.listen({ port: 0, host: '127.0.0.1' })
+  return {
+    httpPort: Number(new URL(address).port),
+    controlToken,
+    close: () => app.close(),
+    async fetchPing(init?: RequestInit): Promise<Response> {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/ping',
+        headers: Object.fromEntries(new Headers(init?.headers)),
+        payload: typeof init?.body === 'string' ? init.body : undefined,
+      })
+      return new Response(response.payload, { status: response.statusCode })
+    },
+  }
+}

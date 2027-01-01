@@ -13,7 +13,7 @@ import { createAccountDirectoryServiceKey, type AccountDirectorySession } from '
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { TokenStorage, isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveTerminalProvisioningMaterial } from '@/auth/terminal/resolveProvisioningMaterial';
-import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -30,7 +30,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshAccountHomeDirectory } from './refreshAccountHomeDirectory';
 import { provisionAuthenticatedHomeLink } from './provisionAuthenticatedHomeLink';
 import { enrollDirectoryHome, finalizeDirectoryHomeEntryIntent, type DirectoryHomeEnrollmentResult } from './enrollDirectoryHome';
-import type { HomeLoginContinuationResult } from './homeLoginApproval';
+import type { HomeLoginContinuationResult, PrepareEnrolledHomeCredential } from './homeLoginApproval';
 
 export type AccountPostAuthFailureCode =
     | { source: 'directory'; code: AccountDirectoryErrorCodeV1 }
@@ -198,6 +198,76 @@ async function validateHomeAccountMaterial(credentials: AuthCredentials, current
 
 type HomeRecoveryMaterial = Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
 
+function readHomeCurrentness(credentials: AuthCredentials, transport: HomeEnrollmentTransport, signal?: AbortSignal) {
+    const request = transport.createRequest({ credentials });
+    return fetchAccountEncryptionCurrentness(credentials, {
+        request: async (path, init) => {
+            const response = await request(path, { ...init, signal }, { includeAuth: false, retry: 'none' });
+            if (response.status === 408 || response.status === 429 || response.status >= 500) {
+                throw new HappyError('Account mode request unavailable', true, { status: response.status, kind: 'server' });
+            }
+            return response;
+        },
+    });
+}
+
+async function recoverHomeCredentials(
+    credentials: AuthCredentials,
+    currentness: Awaited<ReturnType<typeof readHomeCurrentness>>,
+    transport: HomeEnrollmentTransport,
+    descriptor: HomeEnrollmentTransport['descriptor'],
+    { secret, locator }: HomeRecoveryMaterial,
+    signal?: AbortSignal,
+): Promise<AuthCredentials | null> {
+    const accountId = parseToken(credentials.token);
+    const homeId = descriptor.homeServerIdentityId;
+    const material = { token: credentials.token, secret: encodeBase64(secret, 'base64url'),
+        ...(locator ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
+    try {
+        await validateHomeAccountMaterial(material, currentness);
+    } catch {
+        return null;
+    }
+    signal?.throwIfAborted();
+    const recovered = await authGetTokenAtEndpoint({
+        endpointUrl: transport.endpointUrl, canonicalServerUrl: descriptor.canonicalServerUrl,
+        serverIdentityId: homeId, serverId: homeId, ...homeTransportFields(transport),
+        expectedAccountId: accountId, requireExistingAccount: true, secret, ...(locator ? { locator } : {}), signal,
+    });
+    if (parseToken(recovered.token) !== accountId) return null;
+    const legacyContentKey = locator ? await readOriginalRecoveryContentKey({
+        request: (path, init, options) => transport.createRequest({ credentials: recovered })(path, { ...init, signal }, options),
+        homeId, accountId, locator, secret, assertCurrent: () => signal?.throwIfAborted(),
+    }) : undefined;
+    return { ...material, token: recovered.token, encryptionOffAtMs: Date.now(), ...(legacyContentKey ? { legacyContentKey } : {}) };
+}
+
+function prepareSameServiceHomeCredentials(input: AccountPostAuthInput): PrepareEnrolledHomeCredential {
+    return async ({ credentials, descriptor, transport }) => {
+        if (input.service.serverIdentityId !== descriptor.homeServerIdentityId
+            || !isTokenOnlyAuthCredentials(credentials)) return null;
+        const secret = input.session.takeKeyAuthSecret();
+        if (!secret) return null;
+        const clearSecret = () => secret.fill(0);
+        input.signal?.addEventListener('abort', clearSecret, { once: true });
+        try {
+            input.signal?.throwIfAborted();
+            const currentness = await readHomeCurrentness(credentials, transport, input.signal);
+            input.signal?.throwIfAborted();
+            if (currentness.mode === 'plain') return credentials;
+            return await recoverHomeCredentials(
+                credentials, currentness, transport, descriptor, { secret, locator: input.session.keyAuthLocator }, input.signal,
+            );
+        } catch {
+            // Adopt the bearer and let the existing material step handle refusal and retry.
+            return null;
+        } finally {
+            input.signal?.removeEventListener('abort', clearSecret);
+            clearSecret();
+        }
+    };
+}
+
 async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityId: string, selection: Selection, shouldCancel: () => boolean, suppliedRecovery?: HomeRecoveryMaterial, pairedCredentials?: AuthCredentials, expectedHomeAccountId?: string): Promise<AccountPostAuthResult> {
     // Set once the committed Home credential is read; every later material or
     // entry failure carries it so its retry stays bound to the same Account.
@@ -279,49 +349,20 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
         }
         const transport = transportResult.transport;
         try {
-            const request = transport.createRequest({ credentials });
-            const mode = await fetchAccountEncryptionCurrentness(credentials, {
-                request: async (path, init) => {
-                    const response = await request(path, { ...init, signal: input.signal }, { includeAuth: false, retry: 'none' });
-                    if (response.status === 408 || response.status === 429 || response.status >= 500) {
-                        throw new HappyError('Account mode request unavailable', true, { status: response.status, kind: 'server' });
-                    }
-                    return response;
-                },
-            });
+            const mode = await readHomeCurrentness(credentials, transport, input.signal);
             const accountCurrentAfterMode = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
             if (shouldCancel() || !accountCurrentAfterMode) return stopped(input);
             if (mode.mode === 'e2ee') {
                 if (pairedCredentials) credentials = pairedCredentials;
-                const secret = suppliedRecovery?.secret.slice() ?? (isTokenOnlyAuthCredentials(credentials) && input.service.serverIdentityId === homeServerIdentityId ? input.session.takeKeyAuthSecret() : null);
+                const secret = suppliedRecovery?.secret.slice();
                 if (secret) {
-                    const locator = (suppliedRecovery ?? { locator: input.session.keyAuthLocator }).locator?.slice();
+                    const locator = suppliedRecovery?.locator;
                     try {
-                        const materialCredentials = { token: credentials.token, secret: encodeBase64(secret, 'base64url'),
-                            ...(locator ? { recoveryLocator: encodeBase64(locator, 'base64url') } : {}) };
-                        try {
-                            await validateHomeAccountMaterial(materialCredentials, mode);
-                        } catch {
-                            return materialRequired('invalid_material');
-                        }
-                        const recovered = await authGetTokenAtEndpoint({
-                            endpointUrl: transport.endpointUrl,
-                            canonicalServerUrl: descriptor.canonicalServerUrl,
-                            serverIdentityId: homeServerIdentityId, serverId: homeServerIdentityId,
-                            ...homeTransportFields(transport),
-                            expectedAccountId: parseToken(credentials.token),
-                            secret, ...(locator ? { locator } : {}), signal: input.signal,
-                        });
+                        const recoveredCredentials = await recoverHomeCredentials(
+                            credentials, mode, transport, descriptor, { secret, locator }, input.signal,
+                        );
                         if (shouldCancel()) return stopped(input);
-                        if (parseToken(recovered.token) !== parseToken(credentials.token)) {
-                            return materialRequired('invalid_material');
-                        }
-                        const legacyContentKey = locator ? await readOriginalRecoveryContentKey({
-                            request: (path, init, options) => transport.createRequest({ credentials: recovered })(path, { ...init, signal: input.signal }, options),
-                            homeId: homeServerIdentityId, accountId: parseToken(recovered.token), locator, secret,
-                            assertCurrent: () => input.signal?.throwIfAborted(),
-                        }) : undefined;
-                        const recoveredCredentials = { ...materialCredentials, encryptionOffAtMs: Date.now(), token: recovered.token, ...(legacyContentKey ? { legacyContentKey } : {}) };
+                        if (!recoveredCredentials) return materialRequired('invalid_material');
                         const accountCurrent = await isHomeAccountCurrent(homeServerIdentityId, homeAccountId);
                         if (shouldCancel() || !accountCurrent) return stopped(input);
                         if (!await TokenStorage.setCredentialsForServerUrl(resolved.profile.serverUrl, { serverId: homeServerIdentityId }, recoveredCredentials)) {
@@ -371,7 +412,13 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
 
 async function completeEnrollment(input: AccountPostAuthInput, homeServerIdentityId: string, selection: Selection, result: DirectoryHomeEnrollmentResult, shouldCancel: () => boolean): Promise<AccountPostAuthResult> {
     if (shouldCancel() || result.kind === 'cancelled') return stopped(input);
-    if (result.kind === 'enrolled') return await completeMaterial(input, homeServerIdentityId, selection, shouldCancel);
+    if (result.kind === 'enrolled') {
+        if (result.preparedAccountId !== undefined) {
+            if (!await isHomeAccountCurrent(homeServerIdentityId, result.preparedAccountId)) return stopped(input);
+            return await finishEntry(input, homeServerIdentityId, selection, shouldCancel, result.preparedAccountId);
+        }
+        return await completeMaterial(input, homeServerIdentityId, selection, shouldCancel);
+    }
     if (result.kind === 'approval_required') return { kind: 'approval_required', homeServerIdentityId, expiresAtMs: result.expiresAtMs };
     if (result.kind === 'failed' && result.reason) {
         return failure('enroll', { source: 'home', code: 'failed', reason: result.reason },
@@ -449,6 +496,7 @@ async function runPostAuth(input: AccountPostAuthInput, stage: 'link' | 'refresh
     const result = await enrollDirectoryHome(input, {
         home: target.home,
         shouldCancel,
+        prepareCredential: prepareSameServiceHomeCredentials(input),
         complete,
         completeRetained,
     });

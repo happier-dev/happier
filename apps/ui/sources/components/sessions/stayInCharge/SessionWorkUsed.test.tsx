@@ -28,8 +28,12 @@ import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
+import { SessionCrewStopAll } from '../work/SessionCrewStopAll';
 import type { WorkSpendingJob } from '../work/sessionWorkTaskItems';
-import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
+import { describeWorkAgents } from '../work/workAgentsLine';
+import { groupWorkByState } from '../work/workProjection';
+import { WorkStopsProvider } from '../work/workStops';
+import { useSessionWorkUsed, useSessionWorkUsedBeneath, WorkUsed } from './SessionWorkUsed';
 import { SessionWorkUsedInHead } from './SessionWorkUsedInHead';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -37,6 +41,13 @@ vi.mock('socket.io-client', async (importOriginal) =>
 
 // The call that changes the job's Task in the Home.
 const editTask = vi.hoisted(() => vi.fn());
+const stop = vi.hoisted(() => vi.fn());
+vi.mock('@/components/sessions/actions/sessionActionExecution', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/sessions/actions/sessionActionExecution')>(), executeSessionLifecycleAction: stop,
+}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    spies: { confirm: vi.fn(async () => true) },
+}).module);
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => editTask,
 }));
@@ -53,21 +64,35 @@ const sum = { amount: 3_000_000, bound: 'at_least' as const };
 const nothing = { amount: null, bound: 'unknown' as const };
 const billed = (amount: number) => t('stayInCharge.usedBilled', { amount: formatUsageCost(amount, 'USD') });
 
-function WorkMenu({ scope, inHead = false, job }: Readonly<{ scope: ServerAccountScope; inHead?: boolean; job?: WorkSpendingJob | null }>) {
+function WorkMenu({ scope, inHead = false, job, showCrew }: Readonly<{
+    scope: ServerAccountScope; inHead?: boolean; job?: WorkSpendingJob | null; showCrew?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => React.ReactNode;
+}>) {
     const address = { sessionId: 'lead', serverId: scope.serverId };
+    const lifetime = React.useMemo(() => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }), [scope]);
     const agentActivity = useSessionAgentActivity(address);
     const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity, ownerMetadata: null });
     const { action, amount, page, close } = useSessionWorkUsed({
         sessionId: address.sessionId, agentId: 'claude', reportIds: sources.reportIds,
         recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true,
-        archivedReports: { coverageComplete: true, readingMembership: false }, scope, job,
+        archivedReports: { coverageComplete: true, readingMembership: false }, lifetime, job,
     });
     return <>
         {action ? <Pressable testID="work-used-action" onPress={action.onPress} /> : null}
         {inHead ? amount : null}
+        {showCrew?.(sources)}
         {page}
         {page ? <Pressable testID="work-used-close" onPress={close} /> : null}
     </>;
+}
+
+function WideWorkHead({ scope }: Readonly<{ scope: ServerAccountScope }>) {
+    const address = { sessionId: 'lead', serverId: scope.serverId };
+    const lifetime = React.useMemo(() => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }), [scope]);
+    const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity: useSessionAgentActivity(address), ownerMetadata: null });
+    return useSessionWorkUsedBeneath({
+        sessionId: 'lead', agentId: 'claude', reportIds: sources.reportIds, recordingPrivacyWithheld: false,
+        archivedReports: { coverageComplete: true, readingMembership: false }, lifetime, onSaveAsTasks: null,
+    });
 }
 
 const PRESENTED: SessionSurfaceHostPresence = {
@@ -85,7 +110,21 @@ function ChatWithWork({ scope }: Readonly<{ scope: ServerAccountScope }>) {
     </SessionWorkSourcesProvider></SessionSurfacePresenceProvider>;
 }
 
-async function setupHome({ rejectUsage = false, hasMoreSessions = false, background = false, payerBySession }: Readonly<{
+/** What a Home answers for an Agent that only reports a running total, whose beginning nobody saw: 6 million, then 15. */
+const runningTotal = {
+    v: 1,
+    totals: { eventCount: 2, tokens: { ...createEmptyUsageTokens(), total: 15_000_000 },
+        cost: { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, billingContext: 'unknown', costSource: 'none', currency: 'USD' } },
+    coverage: {
+        status: 'unknown', reasons: ['missing_baseline', 'unknown_token_categories', 'unattributed_model', 'unknown_source', 'incomplete_history', 'unpriced_tokens'],
+        sources: [{ source: 'acp-usage-update', path: 'runtime', status: 'unknown', captureKind: 'measured', asOfMs: 1_797_999_999_000, eventCount: 2 }],
+        missingDimensions: ['model', 'machine'], range: { endMs: 1_798_705_101_873, complete: false }, ranked: [],
+    },
+};
+
+async function setupHome({ rejectUsage = false, hasMoreSessions = false, background = false, payerBySession, usage }: Readonly<{
+    /** The Home's whole answer about usage, in place of a complete one. */
+    usage?: object;
     rejectUsage?: boolean;
     hasMoreSessions?: boolean;
     background?: boolean;
@@ -119,7 +158,7 @@ async function setupHome({ rejectUsage = false, hasMoreSessions = false, backgro
             v: 1,
             results: batch.queries.map(query => ({
                 query,
-                value: {
+                value: usage ?? {
                     v: 1,
                     totals: { eventCount: 1, tokens: { ...createEmptyUsageTokens(), total: 37 },
                         cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported' } },
@@ -280,11 +319,65 @@ describe('What it used', () => {
         }
     });
 
+    it('counts the helper, includes its usage and stops it', async () => {
+        const home = await setupHome();
+        stop.mockReset().mockResolvedValue({ success: true });
+        try {
+            const now = Date.now();
+            const lead = createSessionFixture({ id: 'lead', serverId: home.scope.serverId, active: true, activeAt: now,
+                latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+            const helper = createSessionFixture({ id: 'helper', serverId: home.scope.serverId, active: true, activeAt: now,
+                latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now, manager: { sessionId: 'lead' } });
+            installJob(home.scope, {
+                lead: { ...report('lead', 'Lead', null, null), active: true, activeAt: now, latestTurnStatus: 'in_progress' },
+                helper: { ...report('helper', 'Given helper', 'lead', null), active: true, activeAt: now, latestTurnStatus: 'in_progress' },
+            });
+            getStorage().setState({ sessions: { lead, helper } });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} inHead showCrew={sources => {
+                const { projection, leadStatus, operationBinding } = sources;
+                const line = describeWorkAgents({ projection, leadStatus, silentKeys: new Set(), stopped: false });
+                return <>
+                    {line ? <Pressable testID="work-agent-count" accessibilityLabel={t('stepIn.line.agents', { count: line.agents })} /> : null}
+                    <WorkStopsProvider sessionId="lead" binding={operationBinding} leadStatus={leadStatus}
+                        rows={new Map(projection.sessions.map(row => [row.key, row]))}>
+                        <SessionCrewStopAll sessionId="lead" serverId={home.scope.serverId} title="Lead"
+                            leadsCrew inner={[]} groups={groupWorkByState(projection)} leadStatus={leadStatus} />
+                    </WorkStopsProvider>
+                </>;
+            }} />);
+            expect(screen.findByTestId('work-agent-count')?.props.accessibilityLabel).toBe(t('stepIn.line.agents', { count: 2 }));
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.getTextContent()).toContain('Given helper');
+            expect(home.requests().flatMap(request => UsageAnalyticsQueryBatchRequestSchema.parse(request.input)
+                .queries.map(query => query.filters?.sessionIds))).toContainEqual(['helper', 'lead']);
+            await screen.pressByTestIdAsync('session-crew-stop-all');
+            await expect.poll(() => stop.mock.calls.map(([action, id]) => [action, id]))
+                .toEqual([['session.stop', 'lead'], ['session.stop', 'helper']]);
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
     it('says the amount where the job is named, and a press on it opens the page', async () => {
         const home = await setupHome();
         try {
             installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
             const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} inHead />);
+            await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
+            await screen.pressByTestIdAsync('session-work-used-amount');
+            await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it('says the amount over Work on the whole width, and a press shows what used it beneath', async () => {
+        const home = await setupHome();
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<WideWorkHead scope={home.scope} />);
             await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
             await screen.pressByTestIdAsync('session-work-used-amount');
             await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
@@ -361,7 +454,7 @@ describe('What it used', () => {
             installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
             const address = { ownerAccountId: home.scope.accountId, taskId: 'job' };
             // The Home's Task, as the live list tells it after each change.
-            let saved: WorkSpendingJob = { address, mine: true, limit: null, reached: false, held: false };
+            let saved: WorkSpendingJob = { address, title: 'Checkout', mine: true, limit: null, reached: false, held: false };
             const answers: (() => void)[] = [];
             editTask.mockReset().mockImplementation(async (_action: string, input: { fields: { workSpendingLimit?: WorkSpendingJob['limit']; hold?: null } }) => {
                 await new Promise<void>(resolve => answers.push(resolve));
@@ -428,6 +521,157 @@ describe('What it used', () => {
             await settle();
             expect(fields().at(-1)).toEqual({ workSpendingLimit: null });
             expect(screen.findByTestId('session-work-limit-set')).not.toBeNull();
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    /** Work's page of a job that its spending limit holds; `answer` is what the Home says to each Action. */
+    async function openHeldJob(answer: (action: string) => unknown) {
+        const home = await setupHome();
+        installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+        const held: WorkSpendingJob = { address: { ownerAccountId: home.scope.accountId, taskId: 'job' }, title: 'Checkout', mine: true, reached: true, held: true,
+            limit: { amount: '300000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } };
+        editTask.mockReset().mockImplementation(async (action: string) => answer(action));
+        const page = (job: WorkSpendingJob) => <WorkMenu scope={home.scope} job={job} />;
+        const screen = await renderScreenWithHappierUi(page(held));
+        await screen.pressByTestIdAsync('work-used-action');
+        await expect.poll(() => screen.findByTestId('session-work-limit-allow')).not.toBeNull();
+        return {
+            screen,
+            allow: () => screen.pressByTestIdAsync('session-work-limit-allow'),
+            show: (change: Partial<WorkSpendingJob>) => screen.update(page({ ...held, ...change })),
+            amount: () => screen.findByTestId('session-work-limit-amount')?.props.children,
+            sent: (action: string) => editTask.mock.calls.filter(call => call[0] === action).map(call => call[1]),
+            close: async () => { await screen.unmount(); await home.dispose(); },
+        };
+    }
+    const allowed = { ok: true, result: { status: 'applied', todo: { savedLeadSessionId: 'lead' }, clearedHold: { at: 4, by: { kind: 'person', accountId: 'me' } } } };
+    const arrived = { ok: true, result: { status: 'accepted', localId: 'note' } };
+    const NOTIFY = 'session-work-notify-lead:job';
+
+    it('tells the lead once the limit lets work go on, and offers another try only when that did not arrive', async () => {
+        let note: unknown = { ok: false, errorCode: 'session_input_unauthorized', error: 'refused' };
+        const work = await openHeldJob(action => action === 'session.message.send' ? note : allowed);
+        try {
+            await work.allow();
+            await expect.poll(() => work.screen.findByTestId(NOTIFY)).not.toBeNull();
+            const [message] = work.sent('session.message.send');
+            expect(message).toMatchObject({ sessionId: 'lead', reply: 'none', message: t('stayInCharge.allowNotice', { names: 'Checkout' }) });
+            await work.show({ held: false });
+            expect(work.screen.getTextContent()).toContain(t('stayInCharge.limitReached'));
+            note = arrived;
+            await work.screen.pressByTestIdAsync(NOTIFY);
+            await expect.poll(() => work.screen.findByTestId(NOTIFY)).toBeNull();
+            expect(work.sent('session.message.send')).toEqual([message, message]);
+            expect(work.sent('tasks.internal.edit').map(({ fields }) => fields)).toEqual([{ hold: null }]);
+        } finally {
+            await work.close();
+        }
+    });
+
+    it.each(['refused', 'uncertain'])('sends the lead nothing when the save is %s, and says so', async status => {
+        const work = await openHeldJob(action => action === 'session.message.send' ? arrived : { ok: true, result: { status, reason: 'task_version_conflict' } });
+        try {
+            await work.allow();
+            await expect.poll(() => work.screen.getTextContent()).toContain(t('session.planOutput.saveConflict'));
+            expect(work.sent('session.message.send')).toEqual([]);
+            expect(work.screen.findByTestId(NOTIFY)).toBeNull();
+            expect(work.screen.findByTestId('session-work-limit-allow')).not.toBeNull();
+        } finally {
+            await work.close();
+        }
+    });
+
+    it('offers Allow again when the job reaches its limit once more, with the amount unchanged', async () => {
+        const work = await openHeldJob(action => action === 'session.message.send' ? arrived : allowed);
+        try {
+            const amount = work.amount();
+            await work.allow();
+            await expect.poll(() => work.sent('session.message.send')).toHaveLength(1);
+            await work.show({ held: false });
+            expect(work.screen.findByTestId('session-work-limit-allow')).toBeNull();
+            expect(work.amount()).toBe(amount);
+            await work.show({});
+            expect(work.screen.getTextContent()).toContain(t('stayInCharge.limitPaused'));
+            expect(work.amount()).toBe(amount);
+            await work.allow();
+            await expect.poll(() => work.sent('session.message.send')).toHaveLength(2);
+            const [first, second] = work.sent('session.message.send');
+            expect(second.localId).not.toBe(first.localId);
+        } finally {
+            await work.close();
+        }
+    });
+
+    it.each(['tell', 'ask', 'pause'] as const)('says that a limit set to %s does not act while what counts against it is not certain', async response => {
+        const home = await setupHome({ usage: runningTotal });
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const job: WorkSpendingJob = { address: { ownerAccountId: home.scope.accountId, taskId: 'job' }, title: 'Checkout', mine: true, reached: false, held: false,
+                limit: { amount: '10000000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response } };
+            const amount = t('stayInCharge.limitUsedTokens', { amount: t('stayInCharge.usedOf', { used: '15 million', limit: '10 million' }) });
+            const says = { tell: t('stayInCharge.limitUndecidedTell', { amount }), ask: t('stayInCharge.limitUndecidedAsk', { amount }), pause: t('stayInCharge.limitUndecidedPause', { amount }) }[response];
+            const promises = { tell: t('stayInCharge.limitTellLine'), ask: t('stayInCharge.limitAskLine'), pause: t('stayInCharge.limitPauseLine') }[response];
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} job={job} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.getTextContent()).toContain(says);
+            expect(screen.getTextContent()).not.toContain(promises);
+            expect(screen.getTextContent()).not.toContain(t('stayInCharge.limitOver'));
+            expect(screen.findByTestId('session-work-limit-used')).toBeNull();
+            // The one who may not change it reads the same.
+            await screen.update(<WorkMenu scope={home.scope} job={{ ...job, mine: false }} />);
+            expect(screen.getTextContent()).toContain(says);
+            // A pause that is on holds the work, whatever is known about the usage now.
+            await screen.update(<WorkMenu scope={home.scope} job={{ ...job, reached: true, held: true }} />);
+            expect(screen.getTextContent()).not.toContain(says);
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitPaused'));
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it.each(['partial', 'complete'] as const)('shows zero usage only when the zero is complete (%s)', async status => {
+        const complete = status === 'complete';
+        const home = await setupHome({ usage: { ...runningTotal,
+            totals: { ...runningTotal.totals, eventCount: complete ? 1 : 0, tokens: { ...createEmptyUsageTokens(), total: 0 } },
+            coverage: { ...runningTotal.coverage, status, range: { complete }, reasons: complete ? [] : ['incomplete_history'],
+                sources: [], missingDimensions: [] } } });
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.findByTestId('session-work-used')).not.toBeNull();
+            const shown = screen.getTextContent(screen.findByTestId('session-work-used')!);
+            expect(shown.includes(`0 ${t('stayInCharge.usedUnit')}`)).toBe(complete);
+            expect(shown.includes(t('stayInCharge.usedMissing'))).toBe(!complete);
+            expect(screen.findByTestId('session-work-used-empty')).toBeNull();
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it('says that a limit with nothing counted does not act only once somebody has finished a turn', async () => {
+        const home = await setupHome({ usage: { ...runningTotal, totals: { ...runningTotal.totals, eventCount: 0, tokens: createEmptyUsageTokens() },
+            coverage: { ...runningTotal.coverage, status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [] } } });
+        try {
+            const lead = report('lead', 'Lead', null, null);
+            const helper = report('helper', 'Visible helper', 'lead', null);
+            const job: WorkSpendingJob = { address: { ownerAccountId: home.scope.accountId, taskId: 'job' }, title: 'Checkout', mine: true, reached: false, held: false,
+                limit: { amount: '100000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' } };
+            installJob(home.scope, { lead, helper: { ...helper, latestTurnStatus: 'in_progress' } });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} job={job} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.findByTestId('session-work-limit-used')).not.toBeNull();
+            expect(screen.findByTestId('session-work-limit-undecided')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('stayInCharge.limitPauseLine'));
+
+            await React.act(async () => installJob(home.scope, { lead, helper: { ...helper, latestTurnStatus: 'completed' } }));
+            await expect.poll(() => screen.getTextContent()).toContain(t('stayInCharge.limitUndecidedUnknown'));
+            expect(screen.getTextContent()).not.toContain(t('stayInCharge.limitPauseLine'));
             await screen.unmount();
         } finally {
             await home.dispose();

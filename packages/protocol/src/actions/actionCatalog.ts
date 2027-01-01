@@ -1,5 +1,7 @@
 import type { AutomationSubjectKindV1 } from '../automations/automationSubjectV1.js';
 import { MACHINES_COMMAND_RUN_ACTION_ID_V1, REPORTS_BOARD_DIGEST_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from './actionIdsBrowser.js';
+import { WorkflowBrowserSecretFillInputV1Schema } from '../browser/automation/v1.js';
 import { WorkflowMachineCommandOutputV1Schema } from '../workflows/commandOutputV1.js';
 import { ReportsBoardDigestDeliveryInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -332,6 +334,10 @@ export function resolveWorkflowActionInputV1(spec: ActionSpec): Readonly<Pick<Ac
     inputSchema: ReportsBoardDigestDeliveryInputV1Schema,
     inputHints: spec.inputHints && { ...spec.inputHints, fields: spec.inputHints.fields.filter(field => field.path !== 'pricing') },
   };
+  if (spec.id === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1) return {
+    inputSchema: WorkflowBrowserSecretFillInputV1Schema,
+    inputHints: undefined,
+  };
   if (spec.id !== SECRET_REQUEST_ACTION_ID_V1) return spec;
   const { inputSchema, inputHints } = resolveActionCatalogSurfaceProjection(spec, 'agent');
   return {
@@ -347,6 +353,7 @@ export function freezeWorkflowActionContractV1(
     inputHints?: InputHintsDescriptor<unknown> | null; retrySafe?: boolean }>,
 ): WorkflowActionAdmissionContractV1 | null {
   const inputSchema = definition.id === SECRET_REQUEST_ACTION_ID_V1 || definition.id === REPORTS_BOARD_DIGEST_ACTION_ID_V1
+    || definition.id === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
     ? zodSchemaToJsonSchemaObject(resolveWorkflowActionInputV1(getActionSpec(definition.id)).inputSchema, { target: 'draft-7', reused: 'ref' })
     : definition.inputSchema ?? {};
   const input = StrictJsonValueSchema.safeParse(inputSchema);

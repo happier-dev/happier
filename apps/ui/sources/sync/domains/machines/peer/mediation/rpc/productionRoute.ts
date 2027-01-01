@@ -1,6 +1,6 @@
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { SignedDirectRouteGrantV2Schema, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { createEphemeralPeerRouteProofHandleV2, type PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, SignedDirectRouteGrantV2Schema, type SignedDirectRouteGrantV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
+import type { EphemeralPeerRouteProofHandleV2, PeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { requestPeerMediationServerJsonForCredential } from '../peerMediationServerRequest';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
@@ -81,7 +81,7 @@ async function requestMachineRpcRouteGrantV2(input: Readonly<{
                 },
                 body: JSON.stringify({
                     v: 2,
-                    kind: 'ephemeral_ed25519',
+                    kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
                     ephemeralPublicKeyBase64Url: input.ephemeralPublicKeyBase64Url,
                     machineId: input.machineId,
                     flowKind: 'machine_rpc',
@@ -145,8 +145,10 @@ function resolveMachineRpcRouteAdmission(input: Readonly<{
 }>): Promise<OperationResult<Admission>> {
     const key = input.key ?? buildMachineRpcRouteAdmissionKey(input);
     return resolveMachineRpcDirectRouteGrant({ key, admit: async () => {
-        const proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: getRandomBytes });
+        let proofHandle: EphemeralPeerRouteProofHandleV2 | undefined;
         try {
+            const { createEphemeralPeerRouteProofHandleV2 } = await import('@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature');
+            proofHandle = createEphemeralPeerRouteProofHandleV2({ randomBytes: getRandomBytes });
             const result = await requestMachineRpcRouteGrantV2({ ...input, ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url });
             if (!result.ok) return result;
             return { ok: true, value: { grant: result.value, proof: proofHandle.sign(result.value) } };
@@ -154,7 +156,7 @@ function resolveMachineRpcRouteAdmission(input: Readonly<{
             if (error instanceof CredentialRequestRedirectError) throw error;
             return { ok: false, reasonCode: 'grant_invalid' };
         } finally {
-            proofHandle.dispose();
+            proofHandle?.dispose();
         }
     } });
 }

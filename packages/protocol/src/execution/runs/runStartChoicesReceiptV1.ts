@@ -4,10 +4,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PromptStackEntryV1Schema } from '../../prompts/library/promptStacksV1.js';
 import { SessionCapabilitySelectionV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
 import { RunStartEnvironmentSelectorV1Schema } from '../../workflows/workflowRunSignInsV1.js';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { readReviewEngineRunSelectionV1 } from '../../actions/executor/review/engineRunSelection.js';
 import { deriveExecutionRunIdFromActionRequestId } from './runPrimitives.js';
+import type { prepareBorrowedBackgroundRunModelV1 } from './borrowedPoolModelV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '../../reviews/reviewStart.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MachineInstallationKeyFingerprintV1Schema } from '../../machines/identity/installationKeySchemas.js';
 
 const choiceSchema = lazyZodSchema(() => z.strictObject({
   selector: RunStartEnvironmentSelectorV1Schema,
@@ -30,6 +34,19 @@ const reviewerChoiceSchema = lazyZodSchema(() => z.strictObject({
   start: z.optional(reviewStartSelectionSchema),
 }));
 const choicesSchema = lazyZodSchema(() => z.array(z.union([choiceSchema, reviewChoiceSchema, reviewerChoiceSchema])));
+const runStartRecipientSchema = lazyZodSchema(() => z.strictObject({
+  pin: z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    installationKeyFingerprint: MachineInstallationKeyFingerprintV1Schema,
+    installationXWingKeyFingerprint: MachineInstallationKeyFingerprintV1Schema,
+  }),
+  custodianAccountId: z.string().check(z.minLength(1)),
+}));
+const receiptWithRecipientSchema = lazyZodSchema(() => z.strictObject({
+  choices: choicesSchema,
+  recipient: runStartRecipientSchema,
+}));
+export type WorkflowRunStartRecipientV1 = z.infer<typeof runStartRecipientSchema>;
 type ReceiptChoice = z.infer<typeof choicesSchema>[number];
 type ReceiptScope = Parameters<typeof deriveRunStartChoicesReceiptKeyV1>[1];
 
@@ -38,10 +55,11 @@ export function sealRunStartChoicesReceiptV1(
   scope: ReceiptScope,
   choices: readonly ReceiptChoice[],
   randomBytes: (length: number) => Uint8Array,
+  recipient?: WorkflowRunStartRecipientV1,
 ): string {
   const key = deriveRunStartChoicesReceiptKeyV1(contentRoot, scope);
   try {
-    return encryptSecretStringV1(JSON.stringify(choices), key, randomBytes).c;
+    return encryptSecretStringV1(JSON.stringify(recipient ? { choices, recipient } : choices), key, randomBytes).c;
   } finally {
     key.fill(0);
   }
@@ -87,15 +105,54 @@ export function readReviewRoundStartSelectionV1(
   return { reviewer, start, input: { ...selection, ...start } };
 }
 
+type ReviewRoundStartSelection = NonNullable<ReturnType<typeof readReviewRoundStartSelectionV1>>;
+
+/** Carry a borrowed pool's model in the same reviewer selection used for an explicit change. */
+export async function prepareBorrowedReviewRoundModelV1(
+  selection: ReviewRoundStartSelection,
+  selectBorrowedModel: (input: ReviewRoundStartSelection['input']) => ReturnType<typeof prepareBorrowedBackgroundRunModelV1>,
+) {
+  const picked = await selectBorrowedModel(selection.input);
+  const { defaultsByAgentTargetKey } = picked;
+  if (!picked.input) return { selection, defaultsByAgentTargetKey };
+
+  const { connectedServices, connectedServicesDefaultServiceIds, teamCredentialModel } = picked.input;
+  if (Array.isArray(connectedServicesDefaultServiceIds) && connectedServicesDefaultServiceIds.length > 0) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: 'connected_service_run_materialization_failed',
+      error: `No stored connected-service default for '${connectedServicesDefaultServiceIds[0]}'`,
+      effectAttempted: false,
+    });
+  }
+  const { modelSelection: authoredModel, ...originalReviewer } = selection.reviewer;
+  const reviewer = ReviewReviewerChangeV1Schema.parse({
+    ...originalReviewer, connectedServices, teamCredentialModel, modelId: readRecord(teamCredentialModel).modelId,
+  });
+  const input = readReviewEngineRunSelectionV1(reviewer.engineId, reviewer);
+  if (!input) throw new Error('The borrowed Team model does not match the Review runner');
+  return { selection: { reviewer, start: selection.start, input: { ...input, ...selection.start } },
+    requestReviewer: reviewer, defaultsByAgentTargetKey };
+}
+
 export function openRunStartChoicesReceiptV1(
   contentRoot: Uint8Array,
   scope: ReceiptScope,
   receipt: string,
 ): ReceiptChoice[] | null {
+  const opened = openRunStartReceipt(contentRoot, scope, receipt);
+  return receiptWithRecipientSchema.safeParse(opened).data?.choices ?? choicesSchema.safeParse(opened).data ?? null;
+}
+
+export function readWorkflowRunStartRecipientV1(contentRoot: Uint8Array, scope: ReceiptScope, receipt: string) {
+  return receiptWithRecipientSchema.safeParse(openRunStartReceipt(contentRoot, scope, receipt)).data?.recipient ?? null;
+}
+
+function openRunStartReceipt(contentRoot: Uint8Array, scope: ReceiptScope, receipt: string): unknown {
   const key = deriveRunStartChoicesReceiptKeyV1(contentRoot, scope);
   try {
     const opened = decryptSecretStringV1({ t: 'enc-v1', c: receipt }, key);
-    return opened === null ? null : choicesSchema.safeParse(JSON.parse(opened)).data ?? null;
+    return opened === null ? null : JSON.parse(opened);
   } catch {
     return null;
   } finally {

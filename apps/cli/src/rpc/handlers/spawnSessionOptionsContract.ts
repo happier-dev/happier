@@ -1,7 +1,10 @@
-import { SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { SessionWorkCapacityLimitV1Schema } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+import { AdmittedAgentAccountSettingsV1Schema, SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
+import { SessionMessageCollectBirthV1Schema } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SpawnSessionTerminalSchema } from '@happier-dev/protocol/spawnSession';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -26,10 +29,10 @@ import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions
 import { SessionPromptStackV1IngressSchema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolSelectionOriginV1Schema, MachinePoolWorkerStartV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionManagedTargetPlacementV1Schema, SessionSpawnNewInputV2BaseSchema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
+import { LaunchProfileRevisionV1Schema } from '@happier-dev/protocol/profiles/launchProfileRevisionSchemaV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SpawnSessionExecutionAuthorizationSchema } from '@happier-dev/protocol/spawnSession';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -212,9 +215,13 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   sessionCreationTag: z.optional(SessionCreationTagV1Schema),
   sessionCreationCorrespondence: z.optional(SessionCreationCorrespondenceV1Schema),
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
+  poolWorkerStart: z.optional(MachinePoolWorkerStartV1Schema),
+  workerHasInitialInput: z.optional(z.literal(true)),
   managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
   initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
   startProvenance: z.optional(asHostProtocolZod(SessionStartProvenanceV1Schema)),
+  startSettingsApplied: z.optional(asHostProtocolZod(SessionStartSettingsV1Schema)),
+  agentAccountSettings: z.optional(asHostProtocolZod(AdmittedAgentAccountSettingsV1Schema)),
   authoringOrigin: z.optional(asHostProtocolZod(PluginUiNewSessionSeedOriginV1Schema)),
   identity: z.optional(asHostProtocolZod(SessionIdentityAdditionsV1Schema)),
   memoryEnabled: z.optional(z.boolean()),
@@ -226,6 +233,8 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   preparedFinalSessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
   manager: z.optional(SessionManagerV1Schema),
   tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
+  sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
+  initialWorkCapacityLimit: z.optional(z.nullable(SessionWorkCapacityLimitV1Schema)),
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
@@ -246,7 +255,8 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   permissionMode: z.optional(SpawnSessionPermissionModeSchema),
   ...AgentSessionToolPolicyShapeV1,
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
+  workflowTriggerAsk: z.optional(z.literal(true)),
   nativeSandbox: z.optional(z.enum(['on', 'off'])),
   permissionModeUpdatedAt: z.optional(z.number().check(z.int())),
   agentModeId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -305,6 +315,16 @@ export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnD
   }
   if (request.manager !== undefined && (request.existingSessionId || request.type === 'resume-session')) {
     ctx.issues.push({ code: "custom", path: ['manager'], message: 'The lead relation requires fresh Session creation', input: ctx.value });
+    return z.NEVER;
+  }
+  if (request.sessionMessageCollect !== undefined && !freshCreation) {
+    ctx.issues.push({ code: 'custom', path: ['sessionMessageCollect'],
+      message: 'Message collection requires fresh Session creation', input: ctx.value });
+    return z.NEVER;
+  }
+  if (request.initialWorkCapacityLimit !== undefined && !freshCreation) {
+    ctx.issues.push({ code: 'custom', path: ['initialWorkCapacityLimit'],
+      message: 'An initial work capacity requires a fresh Session', input: ctx.value });
     return z.NEVER;
   }
   if (request.tellLeadWhenQuietAfterMs !== undefined && (!freshCreation || !request.manager)) {
@@ -443,9 +463,13 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'sessionCreationTag',
   'sessionCreationCorrespondence',
   'placementOrigin',
+  'poolWorkerStart',
+  'workerHasInitialInput',
   'managedTargetPlacement',
   'initialTitle',
   'startProvenance',
+  'startSettingsApplied',
+  'agentAccountSettings',
   'authoringOrigin',
   'identity',
   'memoryEnabled',
@@ -457,6 +481,8 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'preparedFinalSessionId',
   'manager',
   'tellLeadWhenQuietAfterMs',
+  'sessionMessageCollect',
+  'initialWorkCapacityLimit',
   'initialSessionRolesV1',
   'primaryTeamId',
   'teamCredentialBindings',
@@ -476,6 +502,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'allowedTools',
   'unlistedTools',
   'workspaceWrites',
+  'workflowTriggerAsk',
   'nativeSandbox',
   'permissionModeUpdatedAt',
   'agentModeId',

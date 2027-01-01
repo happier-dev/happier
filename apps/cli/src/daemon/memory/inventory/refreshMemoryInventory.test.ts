@@ -64,6 +64,21 @@ describe('resolveMemoryInventoryScopes', () => {
 });
 
 describe('refreshMemoryInventoryOnce', () => {
+  it('distinguishes an empty transcript from an unknown frontier', async () => {
+    const { fetchSessionsPage } = createFetcher({ active: [{
+      sessions: [row('empty', { seq: 0 }), row('missing', { seq: undefined }),
+        row('negative', { seq: -1 }), row('fractional', { seq: 0.1 })],
+      hasNext: false,
+      nextCursor: null,
+    }] });
+    const result = await refreshMemoryInventoryOnce({
+      ...BASE, backfillPolicy: 'all_history', includeArchivedSessions: false, fetchSessionsPage,
+    });
+    expect([...result.observedSeqBySessionId]).toEqual([
+      ['empty', 0], ['missing', undefined], ['negative', undefined], ['fractional', undefined],
+    ]);
+  });
+
   it('selects a scale-shaped page with work linear in its rows', async () => {
     const count = 1_024;
     let identityReads = 0;

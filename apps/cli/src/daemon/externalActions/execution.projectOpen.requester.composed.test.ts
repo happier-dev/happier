@@ -1,3 +1,6 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
@@ -17,7 +20,6 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -153,7 +155,7 @@ it.each([
       new Headers(args[1]?.headers ?? (input instanceof Request ? input.headers : undefined)).get('Authorization') === `Bearer ${custodianCredentials.token}`
         ? custodianAccountId : 'requester' });
     if (url.pathname === '/v1/features/authenticated' || url.pathname === '/v1/features') return Response.json(
-      FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+      FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } }));
     try { return await homeFetch(...args); }
     catch (error) { transportFailures.push(String(error)); throw error; }
   });
@@ -173,7 +175,7 @@ it.each([
       machineId: 'machine', rootPath: h.cwd, createdAtMs: 1 } } } });
   }
   const initialRows = [...rows];
-  const installationPublicKey = Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64');
+  const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     if (path === '/v1/account/profile') return { status: 200, data: { id:
@@ -183,7 +185,7 @@ it.each([
     if (path === '/v1/machines') {
       const response = await homeRead('https://session-home.test/v1/machines/machine', args[1]);
       return { status: 200, data: [{ ...response.data.machine, active: true,
-        installationPublicKey }] };
+        installationMlDsa65PublicKey }] };
     }
     let response;
     try { response = await homeRead(...args); }
@@ -192,7 +194,7 @@ it.each([
       session: { ...response.data.session, metadata: JSON.stringify({ ...JSON.parse(response.data.session.metadata), permissionMode: 'default' }) } } };
     if (new URL(String(args[0])).pathname === '/v1/machines/machine') return { ...response, data: {
       ...response.data, machine: { ...response.data.machine, kind: 'persistent', active: true, revokedAt: null,
-        replacedByMachineId: null, installationPublicKey } } };
+        replacedByMachineId: null, installationMlDsa65PublicKey } } };
     return response;
   });
   vi.mocked(axios.post).mockImplementation(async (...args) => {
@@ -240,7 +242,7 @@ it.each([
     if (actionId === rootActionId) {
     if (!request.sessionActionOrigin || !request.sessionActionSource || !request.installationProof) throw new Error('Missing Agent Session root proof');
     expect(request.sessionActionOrigin.caller).toMatchObject({ kind: 'session', sessionId: h.sessionId });
-    expect(verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof: request.installationProof,
+    expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof: request.installationProof,
       payload: { version: 1, accountId: 'requester', ...request.sessionActionSource,
         externalActionOrigin: { homeId, actionId, requestId: request.envelope.requestId!,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: request.sessionActionOrigin } } })).toBe(true);

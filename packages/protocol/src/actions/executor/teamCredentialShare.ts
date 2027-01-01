@@ -220,7 +220,7 @@ async function execute(request: Input): Promise<unknown> {
     const next = statement && { statement, resourceId: home.resourceId,
       ...(home.teamId === null ? { accountGrants: home.accountGrants ?? [] } : {}),
       source: projectTeamCredentialShareSourceV1(home.source, share?.poolAccountIds),
-      ...(home.teamId !== null && home.source.kind === 'connected_account' && home.brokerPlacement === null
+      ...(home.teamId !== null && (home.source.kind === 'connected_account' || home.source.kind === 'saved_secret') && home.brokerPlacement === null
         && home.deliveryPolicy.preferredAllowedModes.includes('brokered') && includesLaterBrokerMembers(home)
         ? { alsoLaterMembers: true as const } : {}),
       routes: home.deliveryPolicy.preferredAllowedModes, unencryptedRecipients: share?.unencryptedRecipients ?? false };
@@ -252,8 +252,8 @@ async function execute(request: Input): Promise<unknown> {
   const resource = await request.readResource(resourceId);
   const sameSourceAndRoutes = sameStrictJsonValue(requestedRoutes, resource.deliveryPolicy.preferredAllowedModes)
     && (!custodian || sameStrictJsonValue(custodian.source, resource.source));
-  const hosted = resource.teamId !== null && resource.source?.kind === 'connected_account' && resource.brokerPlacement === null
-    && resource.deliveryPolicy.preferredAllowedModes.includes('brokered');
+  const hosted = resource.teamId !== null && (resource.source?.kind === 'connected_account' || resource.source?.kind === 'saved_secret')
+    && resource.brokerPlacement === null && resource.deliveryPolicy.preferredAllowedModes.includes('brokered');
   // Keep the existing fast paths unless this edit can affect the hosted share's audience.
   if (!share && accountGrants === undefined && (!changesLaterAudience || !hosted) && (!requestedRoutes || sameSourceAndRoutes)) {
     return await callHome();
@@ -295,7 +295,7 @@ async function execute(request: Input): Promise<unknown> {
     : recordedPool ? { ...recordedPool, accountIds: [...poolAccountIds!] } : recorded?.source;
   const routes = requestedRoutes ?? recorded?.routes;
   if (!statement || !source || !routes) return shareAgain(resourceId);
-  const laterMembers = resource.teamId !== null && source.kind === 'connected_account'
+  const laterMembers = resource.teamId !== null && (source.kind === 'connected_account' || source.kind === 'saved_secret')
     && (custodian ? custodian.brokerPlacement === null : resource.brokerPlacement === null) && routes.includes('brokered')
     && (changesLaterAudience && audience ? includesLaterBrokerMembers({
       allMembersAllowedRoutes: audience.allMembersAllowedRoutes === undefined && recorded?.alsoLaterMembers

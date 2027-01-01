@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { isServerIdFilesystemSafe, readStoredMachineRegistration, resolveMachineRegistrationPath,
   resolveRegisteredMachineId } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { buildMachineContentRootUpgradePathV1, readMachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -48,7 +48,7 @@ export async function pairRecoveryMachineFixture(params: Readonly<{
       && /^[a-z0-9_-]+$/i.test(body.error) ? body.error : 'unknown';
     throw new Error(`Signed Machine content-root read refused (${response.status}, ${error}, request ${requestId})`);
   }
-  const { slot } = MachineContentRootUpgradeStateV1Schema.parse(body);
+  const { slot } = readMachineContentRootUpgradeStateV1(body);
   if (slot?.phase !== 'ready' || !('source' in slot.acknowledgement) || slot.acknowledgement.source !== 'local-recovery') {
     const producerStatus = params.observeProducerStatus?.(path);
     throw new Error(`Signed Machine content-root acknowledgement unavailable (${slot?.phase ?? 'absent'}, read ${requestId}, producer ${producerStatus ?? 'not observed'})`);

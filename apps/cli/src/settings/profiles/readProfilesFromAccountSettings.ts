@@ -223,7 +223,7 @@ export async function readAccountLaunchProfiles(settings: unknown, credentials: 
     const observed = readSnapshot();
     const providerSettings = observed?.providerConnectionsCatalog?.status === 'ready'
       ? readProviderSettingsForCli(observed).settings : undefined;
-    return { ...readProfilesFromAccountSettings(source, artifacts, { lastUsedProfile }, catalog, providerSettings), artifactsById: artifacts };
+    return { ...readProfilesFromAccountSettings(source, artifacts, { lastUsedProfile }, catalog, providerSettings), artifactsById: artifacts, profileCatalog: catalog };
   };
   return await (operationContext ? runWithServerHttpBaseUrl(operationContext.serverHttpBaseUrl, read) : read());
 }

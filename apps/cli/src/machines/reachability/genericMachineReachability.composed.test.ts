@@ -399,7 +399,6 @@ describe('reviewed role Require', () => {
       settings = setActionApprovalOverride({ settings, actionId: action, surface, approvalRequired: true });
     }
     fixture.home.setActionsSettings(settings);
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
     api = await createGenericDefaultFactoryJourney(fixture);
   }, 120_000);
 
@@ -977,7 +976,6 @@ describe('single Home admission and metadata continuity', () => {
     const settings = setActionApprovalOverride({ settings: ActionsSettingsV1Schema.parse({ v: 1 }),
       actionId: 'machines.reachability.configure', surface: 'cli', approvalRequired: false });
     fixture.home.setActionsSettings(settings);
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
     api = await createGenericDefaultFactoryJourney(fixture);
   }, 120_000);
 

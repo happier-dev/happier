@@ -1,8 +1,4 @@
 import * as React from 'react';
-import { DATABASE_FINDING_EVENT_REF } from '@happier-dev/database-protocol';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -70,16 +66,15 @@ export function TriggerPluginEventRows(props: Readonly<{
     initialEventSeed?: PluginEventAutomationSetupSeed;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
     onEditSeedApplied?: React.ComponentProps<typeof PluginEventAutomationEditor>['onEditSeedApplied'];
+    /** Open trigger details can also show the approval choice from the sealed setup. */
+    showSavedApprovalChoice?: boolean;
     /**
      * The resting entry that opens the Event editor, drawn by a host that lays rows on its own label track
      * (the "When it runs" card); the editor, its seed read and its test stay here.
      */
-    /** `configured`: the trigger has a saved source (its sealed setup is read only when opened), so it isn't "Set up". */
-    renderEntry?: (entry: Readonly<{ detail: string | undefined; configured: boolean; onPress: () => void }>) => React.ReactNode;
+    renderEntry?: (entry: Readonly<{ detail: string | undefined; configured: boolean; onPress: () => void; defaultApprovalProfileId?: string | null }>) => React.ReactNode;
 }>) {
     const router = useRouter();
-    const activeLifetime = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
-    const account = usePluginSurfaceAccountEncryptionMode({ accountLifetime: props.accountLifetime ?? activeLifetime });
     const [inlineEditing, setInlineEditing] = React.useState(false);
     const editing = props.editing ?? inlineEditing;
     const setEditing = (next: boolean) => {
@@ -91,7 +86,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     const [retry, setRetry] = React.useState(0);
     const automationId = props.eventEdit?.automationId;
     const triggerId = props.eventEdit?.triggerId;
-    const needsSeed = editing && props.when.value === null
+    const needsSeed = (editing || props.showSavedApprovalChoice === true) && props.when.value === null
         && (props.initialEventEditSeed !== undefined || (automationId !== undefined && triggerId !== undefined));
     React.useEffect(() => {
         if (!needsSeed || props.initialEventEditSeed || !automationId || !triggerId) return;
@@ -110,10 +105,12 @@ export function TriggerPluginEventRows(props: Readonly<{
     const matchingSeedRead = seedRead.automationId === automationId && seedRead.triggerId === triggerId
         && (props.accountLifetime === undefined || seedRead.lifetime === props.accountLifetime)
         && seedRead.lifetime?.isCurrent() === true ? seedRead : null;
+    const seed = props.initialEventEditSeed ?? matchingSeedRead?.seed;
     const removal = formatAutomationSourceRemoval(props.when.sourceStatus);
     const sourceLabel = formatAutomationSourceSetupWarning(props.when.sourceSetupRequired)
         ?? removal?.label ?? props.when.value?.displayLabel
-        ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
+        ?? seed?.source.displayLabel
+        ?? props.when.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;
     const watcherMachineId = source === null ? props.when.watcherMachineId ?? null
@@ -142,8 +139,9 @@ export function TriggerPluginEventRows(props: Readonly<{
     return <>
         {editing ? needsSeed && readStatus !== 'ready' ? renderSeedRead() : <PluginEventAutomationEditor
                 automationId={automationId ?? 'trigger-draft'} clientId={triggerId ?? 'event-draft'}
-                value={props.when.value} seed={needsSeed ? props.initialEventEditSeed ?? matchingSeedRead?.seed ?? null : null} initialEventRef={eventRef ?? null}
+                value={props.when.value} seed={needsSeed ? seed ?? null : null} initialEventRef={eventRef ?? null}
                 authoringMachineId={props.initialEventSeed?.monitoringMachineId ?? props.machineId} serverId={props.serverId}
+                accountLifetime={props.accountLifetime}
                 initialSetupSeed={props.initialEventSeed}
                 onEditSeedApplied={props.onEditSeedApplied}
                 observationOnly={props.when.observationOnly}
@@ -154,15 +152,13 @@ export function TriggerPluginEventRows(props: Readonly<{
                 onComplete={(value, intent) => { props.onChange({ kind: 'pluginEvent', value, ...intent }); setEditing(false); }}
                 onCancel={() => setEditing(false)} /> : props.renderEntry ? props.renderEntry({
                     detail: sourceLabel ?? (configured ? t('automations.form.trigger.sourceConfigured') : undefined), configured,
+                    defaultApprovalProfileId: source === null ? seed?.defaultApprovalProfileId : source.defaultApprovalProfileId,
                     onPress: open }) : <Item testID={`${props.testID}-configure-event`}
                 title={t(props.when.value || props.eventEdit || props.initialEventEditSeed ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={open} />}
         {!editing && eventRef && readMachineServicesEventRoleId(eventRef) !== null ? <MachineWatchOffNotice testID={`${props.testID}-role-off`}
             serverId={props.accountLifetime?.scope.serverId ?? props.serverId} machineId={watcherMachineId} watches="events" /> : null}
-        {!editing && configured && account.status === 'ready' && account.mode === 'e2ee'
-            && eventRef && arePluginContributionIdentitiesEqual(eventRef, DATABASE_FINDING_EVENT_REF)
-            ? <SurfaceStateCard kind="empty" size="line" title={t('workflows.problem.databaseFindingRestartForTrigger')} /> : null}
         {/* The saved source is what gets checked, so an edited one offers this again once it is saved. */}
         {!editing && props.eventEdit && props.when.value === null && eventRef && isGithubChecksEventV1(eventRef)
             ? <TriggerCheckNowRow key={`${props.eventEdit.automationId}:${props.eventEdit.triggerId}`} testID={`${props.testID}-check-now`}

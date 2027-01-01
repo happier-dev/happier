@@ -1,7 +1,5 @@
-import { DOWNLOAD_TOTAL, LICENSE_URL } from '../../../data/downloads';
-import { NAMED_AGENTS } from '../../agentRoster';
 import { ALPHA_MODE, alphaCtaHTML } from '../../engines/alpha-shim.js';
-import { scenesHTML } from '../../home/html.js';
+import { scenesHTML, stampsHTML } from '../../home/html.js';
 
 // The calls to action in the hero and the closing dusk: rendered here while the alpha is not out, so they hold their space
 // from the first paint (home.js paints the same markup again; after launch it fills the slots with the visitor's downloads).
@@ -153,35 +151,7 @@ export const STYLE = `
   .shot { position: relative; overflow: hidden; aspect-ratio: var(--ar, 1.6); border-radius: inherit; }
   .shot img { position: absolute; max-width: none; height: auto; width: calc(100% / var(--cw, 1)); left: calc(-100% * var(--cx, 0) / var(--cw, 1)); top: calc(-100% * var(--cy, 0) / var(--ch, 1)); }
 
-  /* ── Proof: facts on a rule, straight under the hero ───────────────────────────────────────────────────────── */
-  .proof .page { padding-block: 40px 0; border-top: 0; }
-  .proof .ruled__in { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .tile-n { display: flex; flex-direction: column; gap: 4px; padding: 22px var(--gut) 24px; transition: background-color .2s; }
-  .tile-n:hover { background: var(--fill); }
-  .tile-n b { font-weight: 400; font-size: clamp(30px, 2.8vw, 40px); letter-spacing: -0.035em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  .tile-n span { font-size: 13.5px; color: var(--fg-2); }
-
-  /* ── The FAQ opens and closes smoothly (its look is home-scenes.css) ────────────────────────────────────────────── */
-  @media (prefers-reduced-motion: no-preference) {
-    @supports selector(::details-content) {
-      :root { interpolate-size: allow-keywords; }
-      .qa::details-content { height: 0; overflow: clip; opacity: 0; transition: height .4s var(--ease-out), opacity .3s, content-visibility .4s allow-discrete; }
-      .qa[open]::details-content { height: auto; opacity: 1; }
-    }
-  }
-
-  /* ── Dusk: the planet low on the horizon, the page rests on it ─────────────────────────────────────────── */
-  .dusk { position: relative; min-height: 92svh; display: grid; align-items: center; padding-block: 120px 160px; text-align: center; overflow: hidden; }
-  .dusk .stage { inset: 0; pointer-events: none; }
-  .dusk__inner { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; }
-  .dusk__inner::before { content: ""; position: absolute; left: 50%; top: 50%; width: min(980px, 120%); height: 150%; transform: translate(-50%, -50%); z-index: -1; pointer-events: none;
-    background: radial-gradient(50% 50% at 50% 50%, var(--frame-pool) 0%, color-mix(in srgb, var(--frame-pool) 70%, transparent) 45%, transparent 100%); }
-  .dusk .lede { margin-inline: auto; }
-
   /* ── Tablet and phone: recomposed ──────────────────────────────────────────────────────────────────────── */
-  @media (max-width: 1000px) {
-    .proof .ruled__in { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  }
   @media (max-width: 680px) {
     :root { --band: 88px; --frame-inset: 8px; --frame-top: 68px; }
     .frame { border-radius: 20px; }
@@ -189,10 +159,6 @@ export const STYLE = `
     .hero__copy { padding-top: clamp(24px, 5svh, 48px); }
     .hero h1 { margin-top: 18px; }
     .hero__sub { font-size: 16px; }
-    .proof .page { padding-top: 24px; }
-    .proof .ruled__in { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .tile-n:last-child { grid-column: 1 / -1; }
-    .dusk { padding-block: 96px 120px; }
   }
   /* Headline: "Run <agent>" keeps its fixed-height line; "Everywhere you go." carries the live site's vertical gradient. */
   #hero h1 { font-size: var(--fs-hero); margin-top: 14px; }
@@ -257,18 +223,6 @@ export const STYLE = `
   .dla__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 16px; font-size: 13px; color: var(--fg-3); }
   .dla__count { font-variant-numeric: tabular-nums; }
   .dlb > .dlb__go:only-child { padding: 0 20px; } /* a label without a mark or a menu (Join 0.3 Alpha) */
-  .dlmenu { position: fixed; z-index: 60; width: 292px; padding: 6px; border-radius: var(--r-2); --glass-fill: light-dark(rgba(255, 255, 255, 0.5), rgba(44, 42, 46, 0.46)); --glass-filter: blur(32px) saturate(1.6); transform-origin: var(--ox, 50%) var(--oy, 0%); animation: dlmenu-in .18s var(--ease-out); }
-  .dlmenu[hidden] { display: none; }
-  @keyframes dlmenu-in { from { opacity: 0; transform: scale(.97) translateY(-3px); } }
-  .dlmenu p { margin: 0; padding: 8px 10px 6px; font-size: 12.5px; line-height: 1.45; color: var(--fg-2); }
-  .dlmenu a { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px 10px; border-radius: var(--r-1); font-size: 13.5px; color: var(--fg); transition: background-color .15s; }
-  .dlmenu a:hover, .dlmenu a:focus-visible { background: var(--fill-2); }
-  .dlmenu a b { font-weight: 500; }
-  .dlmenu a small { margin-left: auto; font-size: 12.5px; color: var(--fg-2); white-space: nowrap; }
-  .dlmenu a i { flex: none; font-style: normal; font-size: 11.5px; font-weight: 500; color: var(--sun-ink); }
-  .dlmenu hr { height: 1px; margin: 5px 4px; border: 0; background: var(--line); }
-  .dlmenu a.dlmenu__foot { min-height: 34px; font-size: 12.5px; color: var(--fg-2); }
-
   :root { --fs-card: clamp(21px, 1.85vw, 27px); }
 
   @media (max-width: 680px) {
@@ -292,27 +246,15 @@ export const STYLE = `
     .dla__web { justify-self: center; height: 36px; }
     .dla__row > .dla__web:last-child:nth-child(3) { justify-self: center; }
     .dla__foot { flex-direction: column; gap: 2px; }
-    .dlmenu { width: min(292px, calc(100vw - 32px)); }
-  }
-
-  /* ── Reduced motion: nothing pinned. The framed hero is a page; the window sits in the frame below the words. ── */
-  @media (prefers-reduced-motion: reduce) {
-    .pull { height: auto; }
-    .pull__pin { position: relative; height: auto; min-height: 0; padding: var(--frame-top) var(--frame-inset) 0; }
-    .frame { position: relative; inset: auto; min-height: calc(100svh - var(--frame-top) - var(--frame-inset)); }
-    .hero__copy { position: relative; height: auto; padding-block: 120px 56px; }
-    .appstage { position: relative; visibility: visible; height: var(--rm-h, 420px); margin-top: clamp(200px, 30svh, 300px); }
-    .appwin, .appphone { opacity: 1; }
-    @media (max-width: 680px) { .appstage { --fw: calc(100vw - 16px); --dw: min(var(--fw) * var(--pair-dev), var(--pair-dev-max)); --dy: calc(var(--fw) * var(--pair-win) * var(--pair-drop) / 1.6029); height: var(--rm-h, calc(var(--dy) + var(--dw) / 0.4751 + 40px)); } .appwin { width: calc(var(--fw) * var(--pair-win)); left: calc(var(--fw) * var(--pair-left)); margin-left: 0; } .appphone { width: var(--dw); left: calc(var(--fw) * var(--pair-edge) - var(--dw)); top: var(--dy); } } /* the pair's own sizes before home.js measures them (layoutHero, phone width), so nothing moves when they mount */
-    @media (min-width: 681px) { .appstage { --fw: calc(100vw - 26px); --rw: calc(min(var(--fw) - 2 * clamp(40px, var(--fw) * 0.07, 110px), 1220px) / 1.0736); height: var(--rm-h, calc(var(--rw) / 1.6029 + 40px)); } .appwin { width: var(--rw); left: calc((var(--fw) - var(--rw) * 1.0736) / 2); margin-left: 0; } .appphone { width: calc(var(--rw) * 0.23); left: calc((var(--fw) + var(--rw) * 1.0736) / 2 - var(--rw) * 0.23); top: calc(var(--rw) * 0.0961); } } /* the same for the wide pair (layoutHero: the window and its phone overhang, 0.32 of the phone, centred together) */
-    *, *::before, *::after { transition-duration: .01ms !important; }
   }
 
 .hero h1 { font-size: clamp(40px, 4.6vw, 60px) !important; }
 `;
 
 // The opening, the proof, the scenes (home/html.js) and the closing dusk.
-export const HTML = `<div class="rails" aria-hidden="true"><i></i></div>
+// Reduced motion has a file of its own: a browser waits for it only when somebody asked for less motion.
+export const HTML = `<link rel="stylesheet" href="/r11/styles/home/still.css" media="(prefers-reduced-motion: reduce)">
+  <div class="rails" aria-hidden="true"><i></i></div>
   <!-- 1 · Hero: a framed sunrise; scrolling, the planet becomes the wallpaper and the real app rises in front of it -->
   <section class="pull" id="hero" data-sky="dawn" aria-labelledby="hero-h">
     <div class="pull__pin" id="pin">
@@ -333,15 +275,9 @@ export const HTML = `<div class="rails" aria-hidden="true"><i></i></div>
     </div>
   </section>
 
-  <!-- Proof. The download count starts from data/downloads.ts; pages/home.js replaces it with the live one. -->
-  <section class="s proof" aria-label="Happier in numbers">
-    <div class="page"><div class="flush"><div class="ruled"><div class="ruled__in">
-      <a class="tile-n" href="/agents"><b>${NAMED_AGENTS.length}</b><span>coding agents, one inbox</span></a>
-      <a class="tile-n" href="https://github.com/happier-dev/happier/releases" target="_blank" rel="noopener"><b>${DOWNLOAD_TOTAL.toLocaleString('en')}</b><span>downloads</span></a>
-      <a class="tile-n" href="${LICENSE_URL}" target="_blank" rel="noopener"><b>MIT</b><span>client apps</span></a>
-      <a class="tile-n" href="/security"><b>E2EE</b><span>on encrypted Accounts</span></a>
-    </div></div></div></div>
-  </section>
+  <!-- Happier in six stamps. The download count starts from data/downloads.ts; pages/home.js replaces it with the live one. -->
+  <link rel="stylesheet" href="/r11/styles/home/stamps.css">
+  <section class="proof" id="in-short" data-scene="stamps" aria-label="Happier in short">${stampsHTML()}</section>
   ${scenesHTML()}
   <!-- Closing: the same planet, low on the horizon, and the downloads once more -->
   <section class="dusk" id="dusk" data-sky="ember" aria-labelledby="dusk-h">${ALPHA_MODE ? '<span class="sc__at" id="get-started"></span><span class="sc__at" id="apps"></span>' : ''}

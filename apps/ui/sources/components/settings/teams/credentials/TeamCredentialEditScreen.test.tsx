@@ -431,7 +431,7 @@ it.each(['Bob', 'everyone', 'Share Again for Bob and Lee', 'Share Again failure'
     const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
     const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-    const { BrokerPermissionEnrollmentV1Schema, computeBrokerPermissionDigestV1, HOME_BROKER_PERMISSIONS_PATH_V1 } =
+    const { BrokerPersonPermissionBatchV1Schema, computeBrokerPermissionDigestV1, HOME_BROKER_PERMISSIONS_PATH_V1 } =
         await import('@happier-dev/protocol/broker/brokerPermissionV1');
     const { teamCredentialDirectMaterialPathV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
     const { prepareInstalledBrokerOAuthEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
@@ -531,9 +531,8 @@ it.each(['Bob', 'everyone', 'Share Again for Bob and Lee', 'Share Again failure'
                 dispatchKvFeedChanges({ credentials: hostedAccountCredentials, keys: [TEAM_CREDENTIAL_SHARES_KV_KEY_V1], cursor: 1 });
                 return { status: 503, body: { ok: false, errorCode: 'broker_unavailable', error: 'Broker unavailable' } };
             }
-            const { permission } = BrokerPermissionEnrollmentV1Schema.parse(input);
-            return { status: 201, body: { ok: true, permissionId: permission.permissionId,
-                permissionDigest: computeBrokerPermissionDigestV1(permission) } };
+            return { body: { ok: true, results: BrokerPersonPermissionBatchV1Schema.parse(input).permissions.map(({ permission }) => ({ status: 201,
+                body: { ok: true, permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) } })) } };
         } });
 
         if (shareAgain) {
@@ -541,8 +540,8 @@ it.each(['Bob', 'everyone', 'Share Again for Bob and Lee', 'Share Again failure'
             await vi.waitFor(() => expect(screen.findByTestId(recoveryId)?.props.disabled).toBe(false));
             await screen.pressByTestIdAsync(recoveryId);
             if (namedRecovery) {
-                await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1).map(request =>
-                    BrokerPermissionEnrollmentV1Schema.parse(request.input).permission.subject,
+                await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1).flatMap(request =>
+                    BrokerPersonPermissionBatchV1Schema.parse(request.input).permissions.map(item => item.permission.subject),
                 )).toMatchObject(recipients.map(({ accountId, signingPublicKey }) => ({
                     kind: 'person', teamId, resourceId, accountId, signingPublicKey,
                 }))));
@@ -573,8 +572,8 @@ it.each(['Bob', 'everyone', 'Share Again for Bob and Lee', 'Share Again failure'
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
         await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
-        await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1).map(request =>
-            BrokerPermissionEnrollmentV1Schema.parse(request.input).permission.subject,
+        await vi.waitFor(() => expect(harness.requestsFor(HOME_BROKER_PERMISSIONS_PATH_V1).flatMap(request =>
+            BrokerPersonPermissionBatchV1Schema.parse(request.input).permissions.map(item => item.permission.subject),
         ), JSON.stringify({ text: screen.getTextContent(), requests: harness.requests.map(({ method, path }) => [method, path]) })).toMatchObject((audience === 'Bob' ? recipients.slice(0, 1) : recipients).map(({ accountId }) => ({
             kind: 'person', teamId, resourceId, accountId,
         }))));

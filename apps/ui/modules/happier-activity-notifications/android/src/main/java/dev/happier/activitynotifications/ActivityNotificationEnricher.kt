@@ -109,7 +109,8 @@ object ActivityNotificationEnricher {
         extras.putString("title", preview.title)
         preview.body?.let { extras.putString("message", it) }
         preview.subtitle?.let { extras.putString("subtitle", it) }
-        data.put("serverId", prepared.serverId)
+        // Number Check taps open the sealed content with its original authenticated address.
+        if (!data.has("numberCheck")) data.put("serverId", prepared.serverId)
         preview.question?.let { data.put("questionAnswerV1", it) }
       }
     }

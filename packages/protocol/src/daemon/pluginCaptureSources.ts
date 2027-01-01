@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PluginLiveStreamReferenceV1Schema } from '../plugins/ui/liveStream.js';
@@ -18,8 +19,8 @@ export const DaemonPluginUiCaptureSourceDescriptorV1Schema = lazyZodSchema(() =>
   requiresApproval: z.boolean(),
 }));
 export type DaemonPluginUiCaptureSourceDescriptorV1 = z.infer<typeof DaemonPluginUiCaptureSourceDescriptorV1Schema>;
-export const DaemonPluginUiCaptureSourceReadResponseSchema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const DaemonPluginUiCaptureSourceReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ ok: z.literal(true), source: DaemonPluginUiCaptureSourceDescriptorV1Schema }),
   z.strictObject({ ok: z.literal(false), code: z.enum(['capture_source_denied', 'capture_source_unavailable', 'plugin_occurrence_stale', 'invalid_payload']) }),
-]));
+])));
 export type DaemonPluginUiCaptureSourceReadResponse = z.infer<typeof DaemonPluginUiCaptureSourceReadResponseSchema>;

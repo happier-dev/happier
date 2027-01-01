@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserOpenViewCommandV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { renderScreen } from '@/dev/testkit';
@@ -64,8 +65,8 @@ const runtime = installSessionPaneRuntimeTestHarness({ scopeId: 'project:shop',
 });
 
 const look = { versionId: 'a', us: true, names: ['Nora'], share: 10 };
-const checkout = (id: string, machineId: string, lastOpenedAtMs: number) => ({ id, serverId: runtime.serverId, machineId, rootPath: `/${id}`, createdAtMs: 1, lastOpenedAtMs,
-    source: { sourceId: 'site', role: 'original' as const } });
+const checkout = (id: string, machineId: string, lastOpenedAtMs: number): MachineWorkspaceRefV1 => ({ id, serverId: runtime.serverId, machineId, rootPath: `/${id}`, createdAtMs: 1, lastOpenedAtMs,
+    source: { sourceId: 'site', revision: 1 } });
 let phonePane: AppPaneScopeApi;
 
 /** The flag of an App page, which has no Browser, and the Project the person is taken to. */
@@ -91,7 +92,7 @@ async function openFlag(checkouts: readonly ReturnType<typeof checkout>[], onlin
         const onLook = useChangeOnPage(account, { ...page, look });
         return <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} us={null}
             pageChange={{ entries: [], ...(onChange && onLook ? { onChange, onLook } : {}) }} actions={createVisitorVersionActions()} nowMs={VISITOR_VERSIONS_NOW}
-            onBack={nothing} onSelectEnvironment={nothing} onOpenTest={nothing} />;
+            onBack={nothing} onSelectEnvironment={nothing} onOpenTest={nothing} onOpenApproval={nothing} />;
     }
     function App() {
         const href = React.useSyncExternalStore(listener => { route.listeners.add(listener); return () => { route.listeners.delete(listener); }; }, () => route.href);
@@ -156,13 +157,12 @@ it.each([1440, 390])('takes a flag in Insights to its page in the Project of a c
 
 it('stays on the flag and names the computer when every checkout is on one that is away', async () => {
     const { t } = await import('@/text');
-    const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
     const { screen } = await openFlag([checkout('laptop', 'away', 9)], { away: false });
     await screen.pressByTestIdAsync('visitor-flag.look');
     await act(async () => { await vi.waitFor(() => expect(modal.spies.alert).toHaveBeenCalledOnce()); });
-    const words = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'machine_offline', error: 'machine_offline' }, '');
-    expect(words).toBeTruthy();
-    expect(modal.spies.alert.mock.calls[0]?.slice(0, 2)).toEqual([t('pageEditor.notOpened'), words]);
+    expect(modal.spies.alert.mock.calls[0]?.slice(0, 2)).toEqual([
+        t('pageChanges.computerOffline', { computer: 'tester.local' }), t('pageChanges.computerOfflineBody'),
+    ]);
     expect(route.href).toBeNull();
     await screen.unmount();
 });

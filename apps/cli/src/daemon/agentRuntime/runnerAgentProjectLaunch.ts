@@ -8,6 +8,7 @@ import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
+import type { ProjectAgentLaunchPreparationInput } from '@/workspaces/projectSetup/projectAgentLaunch';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { createProjectAgentNativeLaunchOwner, type ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
@@ -102,6 +103,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     requester?: Pick<RequesterSessionRuntimeContext, 'bootstrap' | 'isCurrent'>;
     references?: Readonly<{ profileId?: string; secretReferenceOverlay?: SecretReferenceOverlayV1 }>;
     ingress?: RpcHandlerContext;
+    readAdmittedProjectPlacement?(): ProjectAgentLaunchPreparationInput['readAdmittedProjectPlacement'];
     /** Original startup/Run occurrence, retained by its existing lifecycle owner. */
     operation?: ProjectSetupOperationContext;
     /** The daemon's record of what people answered about setup in its Sessions. */
@@ -130,6 +132,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     /** The native invocation's already-qualified installed Account Agent.
      * This is not a substitute for unknown or unrecovered private birth. */
     resolveInstalledAccountRuntime?: (signal: AbortSignal) => Promise<ProjectFiniteActionRuntime | null>;
+    readInstalledHomeConnection?: () => Parameters<typeof createProjectAgentNativeLaunchOwner>[0]['homeConnection'];
 }>) {
     let owner: ReturnType<typeof createProjectAgentNativeLaunchOwner> | undefined;
     let readGitIdentity: (() => Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>) | undefined;
@@ -211,8 +214,9 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         }
         // A guest's Git identity: the repository's own or the one their start brought, never the Machine owner's.
         if (withoutProject) return { gitIdentity: await resolveLaunchGitIdentity({ person: input.scopedSession?.gitIdentity ?? null, isCustodian: false }) };
+        const installedAccount = !ingress.requesterSessionBootstrap && !authorization && !ingress.machineAdmission;
+        const readAdmittedProjectPlacement = installedAccount ? input.readAdmittedProjectPlacement?.() : undefined;
         if (!owner) {
-            const installedAccount = !ingress.requesterSessionBootstrap && !authorization && !ingress.machineAdmission;
             const runtime = await observe('runtime_resolution', () => installedAccount
                 ? input.resolveInstalledAccountRuntime?.(signal) ?? Promise.resolve(null) : input.resolveRuntime(ingress)).catch((error: unknown) => {
                 // The runtime builder's custody refusal (a grantee without requester custody) keeps its own code.
@@ -247,12 +251,14 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             if (!input.operation && input.executionRun) runSetup = retainRunSetup({ runId: input.executionRun.runId,
                 control: input.executionRun, signal: input.signal, runtime, ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
             const operation = input.operation ?? runSetup?.context;
+            const homeConnection = installedAccount && input.followsSessionTurns ? input.readInstalledHomeConnection?.() : undefined;
             owner = createProjectAgentNativeLaunchOwner({ runtime: { ...runtime, isCurrent: async () => {
                 await assertCurrent();
                 const current = !runtime.isCurrent || await observe('runtime_currentness', () => runtime.isCurrent!());
                 await assertCurrent();
                 return current;
             } }, ingress, cwd: input.cwd,
+                homeConnection,
                 ...(input.followsSessionTurns ? { allowMissingProjectInputsForAgent: true } : {}),
                 ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
@@ -272,7 +278,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                         // ambient settings source, or manufacture Session birth.
                         installedSecretOperation ??= runWithServerHttpBaseUrl(runtime.serverHttpBaseUrl, async () => {
                             const credentials = installedCredentials;
-                            const snapshot = await bootstrapAccountSettingsContext({ credentials, signal,
+                            const snapshot = await bootstrapAccountSettingsContext({ credentials, signal, homeConnection,
                                 mode: 'blocking', publication: 'invocation', honorAccountSettingsModeEnv: false });
                             await assertCurrent();
                             if (runtime.isCurrent && !await runtime.isCurrent()) return unavailable('project_requester_credentials_unavailable', 'requester_not_current');
@@ -333,7 +339,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                 },
             });
         }
-        const prepared = await observe('project_preparation', () => owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess));
+        const prepared = await observe('project_preparation', () =>
+            owner!.prepare(signal, cwd, environment, prepareMemberProjectAccess, readAdmittedProjectPlacement));
         return { ...prepared, gitIdentity: await resolveLaunchGitIdentity(readGitIdentity?.()) };
     };
     // One original occurrence owns one setup reservation and review producer.

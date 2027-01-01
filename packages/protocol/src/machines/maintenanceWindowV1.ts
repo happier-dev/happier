@@ -1,8 +1,12 @@
+import { BrokerPermissionPublicKeyV1Schema, BrokerPermissionRefV1Schema } from '../broker/brokerPermissionReferenceV1.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-export const MACHINE_MAINTENANCE_GET_ACTION_ID_V1 = 'machines.maintenance.get' as const;
-export const MACHINE_MAINTENANCE_SET_ACTION_ID_V1 = 'machines.maintenance.set' as const;
+export {
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+} from './maintenanceActionIdsV1.js';
 
 export const MAINTENANCE_WINDOW_WEEKDAYS_V1 = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type MaintenanceWindowWeekdayV1 = (typeof MAINTENANCE_WINDOW_WEEKDAYS_V1)[number];
@@ -160,12 +164,12 @@ export type MachineMaintenancePolicyModeV1 = z.infer<typeof MachineMaintenancePo
 export const MachineMaintenanceJobKindV1Schema = lazyZodSchema(() => z.enum(['reboot', 'osUpdates', 'happierUpdates', 'serviceRestart']));
 export type MachineMaintenanceJobKindV1 = z.infer<typeof MachineMaintenanceJobKindV1Schema>;
 
-export const MachineMaintenanceGrantsV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineMaintenanceGrantsV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   reboot: MachineMaintenancePolicyModeV1Schema,
   osUpdates: MachineMaintenancePolicyModeV1Schema,
   happierUpdates: MachineMaintenancePolicyModeV1Schema,
   serviceRestart: z.optional(MachineMaintenancePolicyModeV1Schema),
-}));
+})));
 export type MachineMaintenanceGrantsV1 = z.infer<typeof MachineMaintenanceGrantsV1Schema>;
 
 export const DEFAULT_MACHINE_MAINTENANCE_MODE_V1 = 'ask' satisfies MachineMaintenancePolicyModeV1;
@@ -176,10 +180,17 @@ export const DEFAULT_MACHINE_MAINTENANCE_GRANTS_V1: MachineMaintenanceGrantsV1 =
   happierUpdates: DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
 });
 
+const MachineRepairPermissionPinV1Schema = lazyZodSchema(() => z.extend(BrokerPermissionRefV1Schema, {
+  brokerId: z.string().check(z.minLength(1)),
+  receiptPublicKey: BrokerPermissionPublicKeyV1Schema,
+}));
+export type MachineRepairPermissionPinV1 = z.output<typeof MachineRepairPermissionPinV1Schema>;
+
 export const MachineMaintenancePolicyV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   window: z.nullable(MaintenanceWindowV1Schema),
   grants: MachineMaintenanceGrantsV1Schema,
+  repairPermission: z.optional(MachineRepairPermissionPinV1Schema),
 }));
 export const MACHINE_AUTOMATIC_RESTART_EVENT_V1 = 'machine-automatic-restart';
 
@@ -219,6 +230,7 @@ export const MachineMaintenanceSetInputV1Schema = lazyZodSchema(() => z.strictOb
   window: z.optional(z.nullable(MaintenanceWindowV1Schema)),
   includeServiceRestart: z.optional(z.literal(true)),
   grants: z.optional(z.partial(MachineMaintenanceGrantsV1Schema)),
+  repairPermission: z.optional(z.nullable(MachineRepairPermissionPinV1Schema)),
 }).check(z.refine(input => input.window !== undefined || Object.keys(input.grants ?? {}).length > 0)));
 export type MachineMaintenanceSetInputV1 = z.infer<typeof MachineMaintenanceSetInputV1Schema>;
 

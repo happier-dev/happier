@@ -447,6 +447,49 @@ function durablePushSetupParams(
 }
 
 describe('Plugin Event Automation setup orchestration', () => {
+    it('uses a sole linked account for the native connection and asks for a choice otherwise', async () => {
+        const { TriageConfiguredSourceInstanceV1Schema } = await import('@happier-dev/triage-protocol/v1');
+        const { buildAssignmentStartSource, readAssignmentSourcePresentation, resolveAssignmentSourceAccount } = await import('../assignment/assignmentStartSource');
+        const base = eligibleEvent();
+        const nativeService = GITHUB_CONNECTED_ACCOUNT_SERVICE;
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: { ...base.event, automation: { ...base.event.automation, source: {
+                ...base.event.automation.source, assignment: { connectedAccountInputPath: 'credentialRef',
+                    assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
+            } } },
+            setupAction: { ...base.setupAction, inputHints: { fields: [{
+                path: 'credentialRef', title: 'GitHub account', widget: 'select', required: true, connectedAccountOptions: true,
+            }] } },
+        });
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source: { pluginId: PLUGIN_ID, localId: 'triage' }, sourceInstanceId: '00000000-0000-4000-8000-000000000428' },
+            localInstanceKey: 'repository:42', configuration: { v: 1, token: 'provider-owned' },
+            binding: { source: 'native', purpose: 'github-use', service: nativeService },
+        });
+        const viewer = { ref: { service: nativeService, accountId: 'viewer' }, displayName: 'Octavia',
+            providerIdentity: { accountId: 'github-viewer' } };
+        const other = { ...viewer, ref: { ...viewer.ref, accountId: 'other' } };
+        const differentService = { ...other, ref: { ...other.ref, service: { ...nativeService, localId: 'different' } } };
+        const read = (profiles: Parameters<typeof resolveAssignmentSourceAccount>[1]) => buildAssignmentStartSource({
+            instance, sourceName: 'GitHub', selectedScope: { kind: 'repository', repository: 'acme/widgets', label: 'acme/widgets' },
+            account: resolveAssignmentSourceAccount(instance, profiles), editor: durablePushSetupParams(event),
+        });
+        expect(readAssignmentSourcePresentation(read([differentService]))).toMatchObject({
+            you: null, unavailable: { failure: { kind: 'connectedAccountRequired' },
+                remediation: { kind: 'selectAccount', service: nativeService }, remediationLabel: expect.any(String) },
+        });
+        const linked = read([viewer, differentService]);
+        expect(linked).toMatchObject({ kind: 'eligible', setup: {
+            profile: viewer,
+            initialSetupSeed: { connectedAccount: viewer.ref, setupInput: { repository: 'acme/widgets' } },
+        } });
+        expect(readAssignmentSourcePresentation(linked)).toMatchObject({ you: 'Octavia', computerLogin: true, unavailable: null });
+        expect(readAssignmentSourcePresentation(read([viewer, other]))).toMatchObject({
+            you: null, unavailable: { failure: { kind: 'connectedAccountRequired' } },
+        });
+    });
+
     it('collects source details without offering a field from an unavailable setup context', async () => {
         const base = durablePushEligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
@@ -1194,6 +1237,376 @@ describe('Plugin Event Automation setup orchestration', () => {
             routingPolicy: { kind: 'linearActorAllowListV1', allowedSenderIds: [allowed] },
         } })]);
     });
+    it('preserves the Home refusal for an assignment with complete bound setup', async () => {
+        const { createPluginWebhookEndpointHttpActionExecutor } = await import('@/sync/api/plugins/webhooks/endpointActions');
+        const { configureAssignmentSource } = await import('./assignmentAutomationActions');
+        const base = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base,
+            event: { ...base.event, automation: { ...base.event.automation, source: {
+                ...base.event.automation.source,
+                assignment: { connectedAccountInputPath: 'credentialRef',
+                    assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
+            } } },
+        });
+        const executeAction = createPluginWebhookEndpointHttpActionExecutor({
+            request: async () => Response.json({ error: 'route_unavailable' }, { status: 404 }),
+        });
+        const present: Parameters<typeof configureAssignmentSource>[0]['present'] = ({ form }) => form.cancel();
+        const result = await configureAssignmentSource({
+            ...durablePushSetupParams(event),
+            observationTransport: 'durablePush',
+            initialSetupSeed: { eventRef: event.event.identity, setupInput: { repository: 'acme/widgets' }, connectedAccount: ACCOUNT },
+            profile: { ref: ACCOUNT, displayName: 'Viewer', providerIdentity: { accountId: 'external-viewer' } },
+            present,
+            ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction }),
+        });
+        expect(result).toMatchObject({
+            kind: 'editor', viewer: { id: 'external-viewer' },
+            outcome: {
+                kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'route_unavailable',
+                failureCause: { errorCode: 'route_unavailable', httpStatus: 404 },
+            },
+        });
+    });
+
+    it.each([
+        'window', 'Home', 'rearm', 'unreadable', 'unticked', 'edited',
+        'answered alone', 'answered beside another source', 'moved project',
+    ] as const)('saves assignment sources through the %s path', async knows => {
+        const { renderHook, standardCleanup } = await import('@/dev/testkit');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { MachineAccessGrantsListResponseV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
+            await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+        const { createPluginWebhookEndpointHttpActionExecutor } = await import('@/sync/api/plugins/webhooks/endpointActions');
+        const { useAssignmentStart } = await import('../assignment/useAssignmentStart');
+        const { buildAssignmentStartSource, resolveAssignmentSourceAccount } = await import('../assignment/assignmentStartSource');
+        const { TriageConfiguredSourceInstanceV1Schema } = await import('@happier-dev/triage-protocol/v1');
+        const { readOrCreateAssignmentWorkflow } = await import('./readOrCreateAssignmentWorkflow');
+        const { loadAssignmentAutomation } = await import('./assignmentAutomationActions');
+
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        const previous = getAppliedActiveServerSnapshot();
+        const previousAvailable = isAppliedActiveServerRuntimeAvailable();
+        onTestFinished(async () => {
+            await standardCleanup();
+            await home.reset();
+            publishAppliedActiveServerSnapshot(previous, previousAvailable);
+        });
+        const serverUrl = 'https://assignment-setup.test';
+        const accountId = ACCOUNT.accountId;
+        const serverId = await home.addHome({ name: 'Assignment setup', serverUrl, accountId });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the signed-in Account');
+        const machine = createMachineFixture({ id: MACHINE_ID, accessClass: 'full', active: true, activeAt: Date.now() });
+        const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
+        home.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: row } });
+        home.answer(serverId, `GET /v1/machines/${machine.id}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
+            machineId: machine.id, custodian: row.access.custodian, access: row.access,
+            canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
+        }) });
+        await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+        let rejectWrite = false;
+        const automation = createWorkflowAutomationHttpBoundary();
+        automation.respondWith(method => method === 'PUT' && rejectWrite
+            ? Response.json({ error: 'automation_template_version_conflict' }, { status: 409 }) : undefined);
+        const answerAutomation = (route: string) => home.answer(serverId, route, { select: async (_input, request) => {
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected an Automation HTTP request');
+            const declared: unknown = JSON.parse(String(request.init?.body ?? 'null'));
+            if (declared && typeof declared === 'object' && 'triggerEventDeclarations' in declared) {
+                const { triggerEvents } = await response.json();
+                return { status: 200, body: { triggerEvents: triggerEvents.map((event: object) => ({ ...event, strangersCanWrite: true })) } };
+            }
+            if (route === 'POST /v3/automations' && response.ok) {
+                for (const id of automation.rows.keys()) {
+                    answerAutomation(`GET /v3/automations/${id}`);
+                    answerAutomation(`PUT /v3/automations/${id}`);
+                }
+            }
+            return { status: response.status, body: await response.json() };
+        } });
+        for (const route of ['POST /v3/automations/query', 'GET /v3/automations', 'POST /v3/automations']) answerAutomation(route);
+
+        home.answer(serverId, 'POST /v1/plugins/webhooks/endpoints/read', { body: {
+            webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,
+            contribution: { pluginId: PLUGIN_ID, localId: WEBHOOK_LOCAL_ID },
+            targetMaterialization: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID },
+            sourceInstanceId: 'repository:42', routing: 'accountEndpoint', readiness: 'ready',
+            publicUrl: 'https://assignment-setup.test/webhook', createdAt: 1,
+        } });
+        const webhookRequest = vi.fn(async () => Response.json({ error: 'route_unavailable' }, { status: 404 }));
+        const executeAction = createPluginWebhookEndpointHttpActionExecutor({ request: webhookRequest });
+        const answeredRestart = knows === 'answered alone' || knows === 'answered beside another source' || knows === 'moved project';
+        let privateRepository = knows !== 'window' && knows !== 'Home' && !answeredRestart;
+        let unavailableRepository: string | undefined;
+        const source = (id: string, sourceName: string, place: string, push: boolean) => {
+            const base = durablePushEligibleEvent();
+            const pluginId = push ? 'acme.linear' : PLUGIN_ID;
+            const eventRef = { ...base.event.identity, pluginId };
+            const actionRef = { ...base.setupAction.identity, pluginId };
+            const actionId = `${pluginId}/${actionRef.localId}`;
+            const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...base,
+                event: { ...base.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef,
+                    automation: { ...base.event.automation, source: { ...base.event.automation.source, setupActionRef: actionRef,
+                        ...(!push && knows !== 'Home' ? { strangersCanWrite: true } : {}),
+                        ...(push ? { webhookContributionRef: { pluginId, localId: WEBHOOK_LOCAL_ID } } : {}),
+                        assignment: { connectedAccountInputPath: 'credentialRef',
+                            assignee: { kind: 'filter', field: '/eventId', viewer: 'providerAccountId' } },
+                    } } },
+                setupAction: {
+                    ...base.setupAction, id: actionId, identity: actionRef,
+                    ...(push ? {
+                        inputSchema: { ...base.setupAction.inputSchema, properties: {
+                            credentialRef: base.setupAction.inputSchema?.properties?.credentialRef,
+                            teamId: { type: 'string' }, allowedActorIds: { type: 'array', items: { type: 'string' } },
+                        }, required: ['credentialRef', 'teamId', 'allowedActorIds'] },
+                        inputHints: { fields: [
+                            { path: 'credentialRef', title: 'Account', widget: 'select', required: true, connectedAccountOptions: true },
+                            { path: 'teamId', title: 'Team', widget: 'text', required: true },
+                        ] },
+                    } : {}),
+                },
+            });
+            setupSchemas.set(actionId, event.setupAction.inputSchema);
+            const params = durablePushSetupParams(event);
+            const origin = executionOrigin(MATERIALIZATION_ID, pluginId);
+            const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+                v: 1, instance: { source: { pluginId, localId: 'triage' }, sourceInstanceId: id },
+                localInstanceKey: `${sourceName}:42`, configuration: { v: 1, token: 'provider-owned' },
+                binding: { purpose: 'issues', account: ACCOUNT },
+            });
+            const dispatch = vi.fn<PluginContributedActionDispatch>(async () => {
+                if (unavailableRepository === id) return { ok: false, code: 'unavailable', reason: 'unavailable' };
+                return { ok: true, result: {
+                    v: 1, sourceInstanceId: `repository:${id}`, sourceContractVersion: 3,
+                    sourceConfig: { repositoryId: id }, displayLabel: place,
+                    ...(!push && privateRepository ? { strangersCanWrite: false } : {}),
+                    ...(push ? { webhookDelivery: 'required' } : {}),
+                } };
+            });
+            return { row: buildAssignmentStartSource({
+                instance, sourceName,
+                selectedScope: push ? { kind: 'team', teamId: 'team-42', allowedActorIds: ['viewer'], label: place }
+                    : { kind: 'repository', repository: place, label: place },
+                account: resolveAssignmentSourceAccount(instance, [{ ref: ACCOUNT, displayName: 'Viewer',
+                    providerIdentity: { accountId: 'external-viewer' } }]),
+                editor: {
+                    ...params, dispatch,
+                    resolveExecutionOrigin: () => ({ ...origin, machineTarget: { ...origin.machineTarget, serverId,
+                        profile: { ...origin.machineTarget.profile, id: serverId, serverUrl } } }),
+                    present: ({ form }) => form.cancel(),
+                    ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction }),
+                },
+            }), dispatch };
+        };
+        const githubId = '00000000-0000-4000-8000-000000000428';
+        const linearId = '00000000-0000-4000-8000-000000000429';
+        const github = source(githubId, 'GitHub', 'acme/widgets', false);
+        const linear = source(linearId, 'Linear', 'Engineering', true);
+        const otherId = '00000000-0000-4000-8000-000000000430';
+        const other = source(otherId, 'GitHub', 'acme/other', false);
+        const workflowTitle = 'Review assignments';
+        let project = { machineId: machine.id, directory: '/repo/project' };
+        let githubSource = github.row;
+        const open = () => renderHook(() => useAssignmentStart({
+            accountLifetime, workflowTitle,
+            sources: [githubSource, knows === 'unreadable' || knows === 'unticked' || answeredRestart ? other.row : linear.row],
+            computer: { machineId: machine.id, name: 'Watcher' },
+            project,
+            responders: [{ id: 'agent:happier.agent.codex/codex', name: 'Codex' }], defaultAtOnce: 1,
+        }));
+        const window = await open();
+        await waitForHomeGovernance(() => expect(window.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
+        expect(await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle })).toBeNull();
+        const choices = { on: true, atOnce: 2, responderId: 'agent:happier.agent.codex/codex', sources: { [githubId]: true, [linearId]: true } };
+        if (answeredRestart) {
+            const startBoth = knows === 'answered beside another source';
+            const selected = { ...choices, sources: { [githubId]: true, [otherId]: startBoth } };
+            const enabled = startBoth ? [{ enabled: true }, { enabled: true }] : [{ enabled: true }];
+            expect(await window.getCurrent().apply({
+                ...selected, approvals: { [githubId]: null, [otherId]: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+            })).toMatchObject({ kind: 'saved', set: { enabled: true, project, triggers: enabled } });
+            await window.unmount();
+            const started = await open();
+            await waitForHomeGovernance(() => expect(started.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: true }));
+            expect(await started.getCurrent().apply({ ...selected, on: false })).toMatchObject({
+                kind: 'saved', set: { enabled: false },
+            });
+            await started.unmount();
+
+            const savedProject = project;
+            if (knows === 'moved project') {
+                project = { ...project, directory: '/repo/moved' };
+                if (github.row.kind !== 'eligible') throw new Error('Expected the original Project source');
+                githubSource = { ...github.row, requiredProject: project };
+            } else {
+                githubSource = { id: githubId, sourceName: 'GitHub', place: 'acme/widgets', pluginId: PLUGIN_ID,
+                    kind: 'unavailable', failure: { kind: 'unavailable', reason: 'machine_offline' } };
+            }
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
+            if (startBoth) expect(reopened.getCurrent().sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: githubId, defaultApprovalProfileId: null }),
+                expect.objectContaining({ id: otherId, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID }),
+            ]));
+            expect(await reopened.getCurrent().apply(selected)).toMatchObject({
+                kind: 'saved', set: { enabled: true, project: savedProject, triggers: enabled },
+            });
+            await reopened.unmount();
+            return;
+        }
+        if (knows === 'rearm') {
+            const githubOnly = { ...choices, sources: { [githubId]: true, [linearId]: false } };
+            expect(await window.getCurrent().apply(githubOnly)).toMatchObject({
+                kind: 'saved', set: { enabled: true, triggers: [{ defaultApprovalProfileId: null }] },
+            });
+            await window.unmount();
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: true }));
+            expect(await reopened.getCurrent().apply({ ...githubOnly, on: false })).toMatchObject({
+                kind: 'saved', set: { enabled: false },
+            });
+            privateRepository = false;
+            expect(await reopened.getCurrent().apply(githubOnly)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
+            const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
+            if (!starter) throw new Error('Expected the Workflow created by Apply');
+            expect(await loadAssignmentAutomation(starter.workflow, { accountLifetime })).toMatchObject({ set: { enabled: false } });
+            expect(await reopened.getCurrent().apply({ ...githubOnly, approvals: { [githubId]: null } })).toMatchObject({
+                kind: 'saved', set: { enabled: true, triggers: [{ defaultApprovalProfileId: null }] },
+            });
+            expect(await reopened.getCurrent().apply({ ...githubOnly, on: false })).toMatchObject({ kind: 'saved' });
+            expect(await reopened.getCurrent().apply(githubOnly)).toMatchObject({ kind: 'saved', set: { enabled: true } });
+            await reopened.unmount();
+            return;
+        }
+        if (knows === 'unreadable' || knows === 'unticked' || knows === 'edited') {
+            const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { assignmentStartTriggerId, findAssignmentStartTrigger } = await import('../assignment/assignmentStartActions');
+            const selected = { ...choices, sources: { [githubId]: true, [otherId]: knows !== 'edited' } };
+            expect(await window.getCurrent().apply(selected)).toMatchObject({ kind: 'saved', set: { enabled: true } });
+            const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
+            if (!starter) throw new Error('Expected the saved Workflow');
+            const readSet = async () => (await loadAssignmentAutomation(starter.workflow, { accountLifetime })).set;
+            const saved = await readSet();
+            const githubTriggerId = findAssignmentStartTrigger(saved, assignmentStartTriggerId(starter.workflow, githubId))?.id;
+            const otherTriggerId = findAssignmentStartTrigger(saved, assignmentStartTriggerId(starter.workflow, otherId))?.id;
+            if (!githubTriggerId || (knows !== 'edited' && !otherTriggerId)) throw new Error('Expected the saved triggers');
+            await window.unmount();
+            const reopened = await open();
+            await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: true }));
+
+            if (knows === 'edited') {
+                const before = await readSet();
+                if (!before) throw new Error('Expected the saved Automation');
+                const { loadAssignmentSource } = await import('./assignmentAutomationActions');
+                const opened = await loadAssignmentSource(before.automationId, githubTriggerId, { accountLifetime });
+                if (!opened) throw new Error('Expected the saved Event definition');
+                const changed = {
+                    observationTransport: {
+                        kind: 'durablePush' as const, webhookEndpointId: WEBHOOK_ENDPOINT_ID,
+                        endpointMaterializationRef: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID },
+                        webhookRoutingSourceInstanceId: opened.definition.sourceInstanceId,
+                    },
+                    sourceConfig: { repositoryId: '42', credentialRef: { ...ACCOUNT, accountId: 'account-from-editor' } },
+                    filter: { v: 1 as const, all: [{ field: '/eventId', op: 'eq' as const, value: 'another-assignee' }] },
+                    maximumObservationAgeMs: 42_000,
+                };
+                await updateWorkflowTrigger({
+                    automationId: before.automationId, triggerId: githubTriggerId, expectedRevision: before.revision,
+                    patch: { trigger: {
+                        kind: 'pluginEvent', eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID }, sourceContractVersion: 3,
+                        sourceInstanceId: opened.definition.sourceInstanceId, displayLabel: opened.definition.displayLabel,
+                        defaultApprovalProfileId: null, strangersCanWrite: false, ...changed,
+                    } },
+                }, { accountLifetime, previousSet: before });
+                expect(await reopened.getCurrent().apply({ ...selected, on: false })).toMatchObject({ kind: 'saved', set: { enabled: false } });
+                privateRepository = false;
+                expect(await reopened.getCurrent().apply(selected)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
+                expect(await reopened.getCurrent().apply({ ...selected, approvals: { [githubId]: null } })).toMatchObject({
+                    kind: 'saved', set: { enabled: true, triggers: [{ id: githubTriggerId, enabled: true,
+                        observation: { kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID }, defaultApprovalProfileId: null }] },
+                });
+                const retained = await loadAssignmentSource(before.automationId, githubTriggerId, { accountLifetime });
+                expect(retained?.definition).toMatchObject({
+                    sourceConfig: changed.sourceConfig, filter: changed.filter,
+                    maximumObservationAgeMs: changed.maximumObservationAgeMs, defaultApprovalProfileId: null,
+                });
+                expect(retained?.definition).not.toHaveProperty('strangersCanWrite');
+            } else {
+                expect(await reopened.getCurrent().apply({ ...selected, on: false })).toMatchObject({ kind: 'saved', set: { enabled: false } });
+                const restart = { ...selected, sources: { ...selected.sources, [otherId]: knows === 'unreadable' } };
+                if (knows === 'unreadable') {
+                    unavailableRepository = otherId;
+                    const neither = { ...restart, sources: { [githubId]: false, [otherId]: true } };
+                    const before = await readSet();
+                    expect(await reopened.getCurrent().apply(neither)).toMatchObject({
+                        kind: 'partly', failures: [{ id: otherId }],
+                    });
+                    expect((await readSet())?.revision).toBe(before?.revision);
+                    expect(await reopened.getCurrent().apply(restart)).toMatchObject({
+                        kind: 'partly', set: { enabled: true }, failures: [{ id: otherId }],
+                        sources: [{ id: githubId, on: true }, { id: otherId, on: false }],
+                    });
+                } else {
+                    const writesBefore = automation.reconciles.length;
+                    rejectWrite = true;
+                    expect(await reopened.getCurrent().apply(restart)).toMatchObject({
+                        kind: 'partly', failures: [{ id: otherId }],
+                    });
+                    expect((await readSet())?.enabled).toBe(false);
+                    rejectWrite = false;
+                    expect(await reopened.getCurrent().apply(restart)).toMatchObject({ kind: 'saved', set: { enabled: true } });
+                    const writes = automation.reconciles.slice(writesBefore + 1).map(({ input }) => input);
+                    expect(writes.map(input => input.enabled)).toEqual([false, true]);
+                    expect(writes[0]?.triggers).toContainEqual(expect.objectContaining({ triggerId: otherTriggerId, enabled: false }));
+                }
+                expect(await readSet()).toMatchObject({ enabled: true, triggers: expect.arrayContaining([
+                    expect.objectContaining({ id: githubTriggerId, enabled: true }),
+                    expect.objectContaining({ id: otherTriggerId, enabled: false }),
+                ]) });
+            }
+            await reopened.unmount();
+            return;
+        }
+        // The Workflow exists after this press, but nothing starts anything before the person has answered.
+        expect(await window.getCurrent().apply(choices)).toEqual({ kind: 'strangerChoiceRequired', sourceIds: [githubId] });
+        expect(automation.rows.size).toBe(0);
+        const partial = await window.getCurrent().apply({ ...choices, approvals: { [githubId]: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } });
+        expect(partial).toMatchObject({ kind: 'partly', set: { enabled: true, maxActiveRuns: 2 },
+            failures: [{ id: linearId, failure: { reason: 'route_unavailable' } }],
+            sources: [{ id: githubId, on: true }, { id: linearId, on: false }] });
+        await window.unmount();
+
+        const reopened = await open();
+        await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({
+            state: { status: 'ready' }, on: true, atOnce: 2, responderId: choices.responderId,
+            sources: [{ id: githubId, on: true }, { id: linearId, on: false }],
+        }));
+        expect(await reopened.getCurrent().apply(choices)).toMatchObject({ kind: 'partly',
+            failures: [{ id: linearId, failure: { reason: 'route_unavailable' } }] });
+        expect(github.dispatch).toHaveBeenCalledTimes(2);
+        expect(linear.dispatch).toHaveBeenCalledTimes(3);
+        expect(webhookRequest).toHaveBeenCalledTimes(3);
+        const starter = await readOrCreateAssignmentWorkflow({ accountLifetime, title: workflowTitle });
+        if (!starter) throw new Error('Expected the Workflow created by Apply');
+        expect(await loadAssignmentAutomation(starter.workflow, { accountLifetime })).toMatchObject({
+            set: { maxActiveRuns: 2, triggers: [{ eventRef: { pluginId: PLUGIN_ID }, enabled: true, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID }] },
+        });
+        expect(automation.rows.size).toBe(1);
+        await reopened.unmount();
+    });
+
     it('leaves an unsupported webhook setup unavailable without invoking endpoint creation', async () => {
         const event = { ...durablePushEligibleEvent(), webhookEndpointSetup: undefined };
         const executeAction = vi.fn(async () => ({ webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1,

@@ -1,4 +1,6 @@
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
+import type { AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRefV1';
 
 /**
  * The agents an embed's creation can bind on its computer: the account's enabled agents, narrowed to
@@ -19,4 +21,11 @@ export function selectEmbedAgentOptions<TEntry extends Readonly<{ backendTargetK
         || installed.has(entry.catalogAgentId)
         || entry.backendTargetKey === selectedAgentTargetKey
     ));
+}
+
+/** The self-made agents whose environment uses a saved secret: a computer refuses every new chat with them. */
+export function readEmbedAgentIdsUsingSavedSecrets(definitions: AcpCatalogRecordV1['definitions']): ReadonlySet<string> {
+    return new Set(definitions
+        .filter((definition) => Object.values(definition.env).some((value) => listValueRefSecretIdsV1(value).length > 0))
+        .map((definition) => definition.id));
 }

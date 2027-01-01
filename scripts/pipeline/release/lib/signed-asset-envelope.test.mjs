@@ -40,17 +40,21 @@ test('creates a flat, signed checksum envelope that covers exactly the declared 
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
         MINISIGN_SECRET_KEY: keyPath,
         MINISIGN_PASSPHRASE: '',
+        MINISIGN2_SECRET_KEY: keyPath,
+        MINISIGN2_PASSPHRASE: '',
       },
     });
 
     assert.deepEqual((await readdir(assetsDir)).sort(), [
       'checksums-happier-ui-mobile-v1.2.3.txt',
       'checksums-happier-ui-mobile-v1.2.3.txt.minisig',
+      'checksums-happier-ui-mobile-v1.2.3.txt.minisig2',
       'happier-ui-mobile-v1.2.3.apk',
       'latest.json',
     ]);
     assert.equal(result.checksumsName, 'checksums-happier-ui-mobile-v1.2.3.txt');
     assert.equal(result.signatureName, 'checksums-happier-ui-mobile-v1.2.3.txt.minisig');
+    assert.equal(result.signature2Name, 'checksums-happier-ui-mobile-v1.2.3.txt.minisig2');
     assert.equal(
       await readFile(join(assetsDir, result.checksumsName), 'utf8'),
       [

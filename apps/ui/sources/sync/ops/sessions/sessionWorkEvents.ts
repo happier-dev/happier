@@ -73,6 +73,8 @@ export function recordSessionWorkEvent(input: SessionWorkEventInput & Readonly<{
  */
 export function recordHelperWorkEvent(input: Pick<SessionWorkEventInput, 'kind' | 'requestId'> & Readonly<{
     sessionId: string;
+    /** When the question was asked: a helper may ask again under the same number. */
+    requestCreatedAt?: number;
 }> & (Readonly<{ lifetime: ServerAccountScopeLifetime }> | Readonly<{ serverId?: string | null }>)): void {
     fireAndForget((async () => {
         const lifetime = 'lifetime' in input ? input.lifetime : captureActiveServerAccountScopeLifetime();
@@ -90,7 +92,7 @@ export function recordHelperWorkEvent(input: Pick<SessionWorkEventInput, 'kind' 
             lifetime, leadSessionId, kind: input.kind, requestId: input.requestId,
             helpers: [{ name: sessionNameInCrew(session, readSessionRolesV1(readSessionOwnerMetadataView(session)), serverId), sessionId: input.sessionId }],
             // Several messages to one helper while its lead stands at the same turn are one line in the lead's chat.
-            key: input.requestId ? `${input.kind}:${input.requestId}`
+            key: input.requestId ? `${input.kind}:${input.sessionId}:${input.requestId}:${input.requestCreatedAt ?? ''}`
                 : input.kind === 'wrote' ? `wrote:${accountId}:${input.sessionId}:${read(leadSessionId)?.latestTurnId ?? 'none'}` : undefined,
         });
     })(), { tag: 'recordHelperWorkEvent' });

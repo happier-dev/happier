@@ -58,8 +58,16 @@ import type { AccountActionTransport } from '@/sync/ops/actions/accountActionTra
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from './WorkflowInvocationReview';
 import { WorkflowReviewCard } from './WorkflowReviewCard';
 import { WorkflowEditorHostScreen } from '../screens/WorkflowEditorHostScreen';
+import { WorkflowEditorBody } from '../screens/WorkflowEditorBody';
 import { WorkflowRunScreen } from '../screens/WorkflowRunScreen';
+import { createWorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
+import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
+import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
+import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describeWorkflowOperationProblem } from '../presentation/workflowProblemPresentation';
@@ -88,9 +96,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 type PlanStartBoundary = Extract<Parameters<typeof createExternalActionAccountHttpBoundary>[0], { requesterInvocation?: 'required' }>;
 const refusedPlanStart = Symbol('refused Plan start');
 const startPlan = vi.fn<PlanStartBoundary['execute']>(async () => { throw new Error('offline_machine'); });
+const viewport = vi.hoisted((): { window?: Readonly<{ width: number; height: number; scale: number; fontScale: number }> } => ({}));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock();
+    const { useWindowDimensions } = await import('@/dev/reactNativeStub');
+    return createReactNativeWebMock({ useWindowDimensions: () => viewport.window ?? useWindowDimensions() });
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -169,18 +179,31 @@ afterEach(async () => {
     startPlan.mockImplementation(async () => { throw new Error('offline_machine'); });
     routerMock.spies.push.mockClear();
     routerMock.resetParams();
+    viewport.window = undefined;
 });
 afterAll(() => { vi.unstubAllGlobals(); });
 
-async function harness(options: Readonly<{ actionApproval?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
+async function harness(options: Readonly<{ editor?: 'canvas' | 'phone list'; onWorkspace?: (navigation: WorkspaceNavigationContextValue) => void; waitChoices?: readonly Readonly<{ id: string; label: string; requireNote?: boolean }>[]; textWait?: boolean; actionApproval?: boolean; imageResult?: boolean; endedRun?: boolean; humanAnswer?: boolean; emptyResult?: boolean; concurrentHolds?: boolean; runScreen?: boolean; inboxDetail?: boolean; reviewConversation?: boolean; paused?: boolean; runReadError?: 'history_not_readable' | 'encryption_setup_required'; compact?: boolean; access?: 'owner' | 'edit' | 'view'; wait?: boolean; fieldlessWait?: boolean; waitInputText?: string; richWait?: boolean; picturedWait?: boolean; exactRead?: 'pending' | 'failed'; confirmed?: boolean; plan?: boolean; admittedPlan?: boolean; planProposal?: boolean; existingPlan?: 'saved' | 'repo'; unrelatedProposal?: boolean; currentSource?: 'unchanged' | 'offline' | 'deleted'; planValidationUnavailable?: boolean; uncertainPriorEffects?: boolean; acknowledged?: boolean; ownedOrigin?: boolean }> = {}) {
     installShippedNativeFrameScheduler();
     // The real modal/composer schedules SDK frame work. Preserve the canonical
     // timer-backed scheduler rather than running a frame recursively in place.
-    const restorePlatform = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+    const restorePlatform = withPopoverWebGlobals({
+        frameScheduler: globalThis.requestAnimationFrame,
+        ...(options.onWorkspace ? { window: (() => {
+            const location = new URL('/workflows/new', 'http://localhost');
+            const setLocation = (state: unknown, _unused: string, href?: string | URL | null) => {
+                history.state = state;
+                if (href) location.href = new URL(href, location).href;
+            };
+            const history = { state: null as unknown, replaceState: setLocation, pushState: setLocation, go() {} };
+            return Object.assign(new EventTarget(), { location, history, setTimeout, clearTimeout });
+        })() } : {}),
+    });
     disposals.push(async () => { restorePlatform(); });
     await loadSyncSingletonForTests();
     const actorAccountId = options.access && options.access !== 'owner' ? 'review-integration-teammate' : accountId;
-    const resultContract = options.plan ? { kind: 'json', schema: { type: 'object', properties: { document: { type: 'string' } }, required: ['document'] } } : contract;
+    if (options.editor) viewport.window = options.editor === 'canvas' ? { width: 1440, height: 900, scale: 1, fontScale: 1 } : { width: 390, height: 844, scale: 1, fontScale: 1 };
+    const resultContract = options.textWait ? { kind: 'text' } : options.plan ? { kind: 'json', schema: { type: 'object', properties: { document: { type: 'string' } }, required: ['document'] } } : contract;
     const proposalBlockId = options.existingPlan && !options.unrelatedProposal ? 'review' : 'implement';
     const proposal = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
@@ -188,7 +211,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; imageResult
         document: { text: 'Implement the proposal', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
     if (!validateWorkflowDefinition(proposal).valid) throw new Error('Plan fixture must be semantically valid, not merely schema-shaped');
     const value = options.plan ? { document: 'Implement this exact reviewed plan.\nKeep the second paragraph.', ...(options.planProposal ? { proposal } : {}) } : originalValue;
-    const waitMetadata = { waitKind: 'Release decision', choices: options.picturedWait ? pictureChoices : [{ id: 'ship', label: 'Ship', requireNote: true }] };
+    const waitMetadata = { waitKind: 'Release decision', choices: options.waitChoices ?? (options.picturedWait ? pictureChoices : [{ id: 'ship', label: 'Ship', requireNote: true }]) };
     const imageRef = { kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } }, path: [], optional: true };
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: proposal.defaults, blocks: [
         ...(options.imageResult ? [{ kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] } }] : []),
@@ -209,6 +232,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; imageResult
     const projectedResultContract = reviewBlock.kind === 'wait' ? reviewBlock.result : resultContract;
     const origin = { kind: 'direct' as const, ...(options.ownedOrigin ? { originSessionId } : {}) };
     const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: accountId, origin, state: options.endedRun ? 'failed' : options.paused ? 'paused' : 'waiting_for_review', revision: 7, machineId: 'machine-a',
+        ...(options.onWorkspace ? { attentionRequired: true, invocationAttentionRequired: true, heldCount: 1 } : {}),
         availability: { pause: !options.endedRun, cancel: !options.endedRun } });
     const acceptedContext = {
         source: options.existingPlan === 'repo'
@@ -441,6 +465,25 @@ async function harness(options: Readonly<{ actionApproval?: boolean; imageResult
     const buffers: WorkflowInvocationReviewBuffers = { drafts: new Map(), readings: new Map() };
     const onSettled = vi.fn(); const onOpenDraft = vi.fn(); const onOpenRun = vi.fn();
     const current = () => true;
+    const editedDraft = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Nightly', definition: acceptedDefinition }));
+    const onSelectBlock = vi.fn();
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { workflows: true, inbox: false, friends: false, externalSessions: false } });
+    let editorTabId: string | undefined;
+    function renderEditor(draftStore: typeof editedDraft, onChange: (draft: ReturnType<typeof editedDraft.get>) => void) {
+        return <WorkflowEditorBody draftStore={draftStore} onChange={onChange} onSave={() => {}} onRunNow={() => {}}
+            machineName="Studio" testRunId={runId} selectedBlockId={null} onSelectBlock={onSelectBlock} onCustomizeBlock={() => {}}
+            view={options.editor === 'canvas' ? 'flow' : 'steps'} onChangeView={() => {}}
+            composerScope={{ kind: 'machine', machineId: 'machine-a', serverId: account.serverId, directory: '/repo', machineHomeDir: '/Users/me' }} />;
+    }
+    function DirtyEditor() {
+        const [draftStore] = React.useState(() => createWorkflowEditorReadable(editedDraft.get()));
+        const [dirty, setDirty] = React.useState(false);
+        useUnsavedDraftNavigationGuard({ navigation: null, isDirty: dirty, tag: 'test-run-editor' });
+        return renderEditor(draftStore, draft => {
+            draftStore.set(draft);
+            setDirty(true);
+        });
+    }
     const acknowledgeUncertainPriorEffects = options.acknowledged ? { recordId: heldId, contentRevision: '7' } : undefined;
     let observedOrigin: ReturnType<typeof useSession> = null;
     let modals: ReturnType<typeof useModal>['state']['modals'] = [];
@@ -455,6 +498,19 @@ async function harness(options: Readonly<{ actionApproval?: boolean; imageResult
         const [editorSeedId, setEditorSeedId] = React.useState<string | null>(null);
         if (options.inboxDetail) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider>
             <InboxItemDetail focus={{ kind: 'workflow_run', serverId: account.serverId, id: runId, invocationId: heldId }} onClose={() => {}} />
+        </AppPaneProvider></InjectedAuthProvider>;
+        if (options.editor) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider>
+            {options.onWorkspace ? <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+                options.onWorkspace?.(navigation);
+                const state = navigation.state;
+                const current = state.groups[state.focusedGroupId].activeTabId;
+                editorTabId ??= current;
+                const editor = state.tabs[editorTabId];
+                return editor ? <DestinationInstanceHost tabId={editor.id} ref={editor.target} pathname="/workflows/new"
+                    focused={current === editor.id} visible={current === editor.id} navigation={navigation.navigationForTab(editor.id)}>
+                    <DirtyEditor />
+                </DestinationInstanceHost> : null;
+            }}</WorkspaceProvider> : renderEditor(editedDraft, () => {})}
         </AppPaneProvider></InjectedAuthProvider>;
         if (options.runScreen) return <InjectedAuthProvider credentials={credentials}><AppPaneProvider><WorkflowRunScreen /></AppPaneProvider></InjectedAuthProvider>;
         if (editorSeedId !== null) return <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new', reviewedRunSeedId: editorSeedId }} /></AppPaneProvider>;
@@ -496,7 +552,7 @@ async function harness(options: Readonly<{ actionApproval?: boolean; imageResult
         await screen.unmount();
     });
     let mount = 0;
-    return { screen, detail, rows, run, readProgress, operations, events, proposal, boundary, onSettled, onOpenDraft, onOpenRun, planRunId,
+    return { screen, onSelectBlock, detail, rows, run, readProgress, operations, events, proposal, boundary, onSettled, onOpenDraft, onOpenRun, planRunId,
         arriveResult: async (id: string, result: typeof originalValue, revision: string) => {
             const row = rows.get(id)!;
             const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: binding(row.index),
@@ -569,6 +625,100 @@ describe('Review through the real Account Action owner and HTTP storage boundary
             await vi.waitFor(() => expect(h.rows.get(actionApprovalId)?.index.lifecycle).toBe('completed'));
             expect(h.readProgress().result).toEqual({ ...actionApprovalFacts, answer: { decision, revision: '7' } });
         });
+
+    describe('on the step that waits, in the editor', () => {
+        it('opens the waiting test Run and returns to the unsaved editor draft', async () => {
+            let navigation: WorkspaceNavigationContextValue | undefined;
+            const h = await harness({ editor: 'canvas', wait: true, onWorkspace: next => { navigation = next; } });
+            const needsYou = 'workflow-editor-test-run-bar-needs-you';
+            await vi.waitFor(() => expect(h.screen.findByTestId(needsYou)).not.toBeNull());
+            const before = navigation!.state;
+            const groupId = before.focusedGroupId;
+            const editor = before.tabs[before.groups[groupId].activeTabId];
+            await act(async () => { h.screen.changeTextByTestId('workflow-editor-name', 'Unsaved name'); });
+            expect(h.screen.findByTestId('workflow-editor-name')?.props.value).toBe('Unsaved name');
+
+            await h.screen.pressByTestIdAsync(needsYou);
+            const opened = navigation!.state;
+            expect(opened.tabs[opened.groups[opened.focusedGroupId].activeTabId].target).toMatchObject({
+                kind: 'workflowRun', params: { runId },
+            });
+            expect(opened.tabs[editor.id].target).toEqual(editor.target);
+            await act(async () => { navigation!.activateTab(groupId, editor.id); });
+            expect(h.screen.findByTestId('workflow-editor-name')?.props.value).toBe('Unsaved name');
+        });
+
+        const choices = [{ id: 'post', label: 'Post it' }, { id: 'hold', label: 'Hold for now', requireNote: true }];
+        const card = (h: Awaited<ReturnType<typeof harness>>) => {
+            const found = h.screen.findHostByTestId('workflow-editor-flow-node-review-body');
+            if (found === null) throw new Error('The waiting step has no answer on its Canvas card');
+            return found;
+        };
+        const settledWith = async (h: Awaited<ReturnType<typeof harness>>, id = heldId) => {
+            await vi.waitFor(() => expect(h.rows.get(id)?.index.lifecycle).toBe('completed'));
+            expect(h.events).toEqual(['invocations.complete_review']);
+            return h.readProgress();
+        };
+
+        it('answers with the pressed choice on the Canvas card, and the card itself stays unpressed', async () => {
+            const h = await harness({ editor: 'canvas', wait: true, fieldlessWait: true, richWait: true, waitChoices: choices });
+            await vi.waitFor(() => expect(card(h).findAll(node => node.props.testID === 'workflow-review-wait-choice-post').length).toBeGreaterThan(0));
+            // The answer stands beside the card's own press, never inside it.
+            expect(h.screen.findHostByTestId('workflow-editor-flow-node-review')!.findAll(node => node.props.testID === 'workflow-review')).toEqual([]);
+            expect(h.screen.findHostByTestId('workflow-review-wait-prompt')).not.toBeNull();
+            expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+            await h.screen.pressByTestIdAsync('workflow-review-wait-choice-post');
+            expect(await settledWith(h)).toMatchObject({ result: 'post', review: { decision: { kind: 'use_result', requestedFromContentRevision: '7' } } });
+            expect(h.onSelectBlock).not.toHaveBeenCalled();
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review')).toBeNull());
+        });
+
+        it('asks for the note a choice wants before it sends that choice', async () => {
+            const h = await harness({ editor: 'canvas', wait: true, fieldlessWait: true, richWait: true, waitChoices: choices });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-wait-choice-hold')).not.toBeNull());
+            await h.screen.pressByTestIdAsync('workflow-review-wait-choice-hold');
+            expect(h.rows.get(heldId)?.index.lifecycle).toBe('waiting_for_review');
+            await change(h.screen, 'workflow-review-wait-note', 'Until Monday');
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            expect(await settledWith(h)).toMatchObject({ result: 'hold', review: { decision: { kind: 'use_result', note: 'Until Monday' } } });
+        });
+
+        it('keeps the typed text through a failed send and sends it again', async () => {
+            const h = await harness({ editor: 'canvas', wait: true, textWait: true });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-editor')).not.toBeNull());
+            await change(h.screen, 'workflow-review-editor', 'Two weeks');
+            h.boundary.failSubmit = true;
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-action-error')).not.toBeNull());
+            expect(h.screen.findByTestId('workflow-review-editor')?.props.value).toBe('Two weeks');
+            h.boundary.failSubmit = false;
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            expect((await settledWith(h)).result).toBe('Two weeks');
+        });
+
+        it.each([['allow', 'workflow-review-use'], ['deny', 'workflow-review-stop-wait']] as const)('can %s an Action on the card that runs it', async (decision, button) => {
+            const h = await harness({ editor: 'canvas', actionApproval: true });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId(button)).not.toBeNull());
+            expect(card(h).findAll(node => node.props.testID === button).length).toBeGreaterThan(0);
+            await h.screen.pressByTestIdAsync(button);
+            expect((await settledWith(h, actionApprovalId)).result).toEqual({ ...actionApprovalFacts, answer: { decision, revision: '7' } });
+        });
+
+        it('shows the question without an answer to a person who may only look', async () => {
+            const h = await harness({ editor: 'canvas', access: 'view', wait: true, fieldlessWait: true, richWait: true, waitChoices: choices });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-wait-choice-post')).not.toBeNull());
+            await h.screen.pressByTestIdAsync('workflow-review-wait-choice-post').catch(() => {});
+            expect(h.screen.findHostByTestId('workflow-review-use')).toBeNull();
+            expect(h.operations.filter(operation => operation.operation === 'invocations.complete_review')).toEqual([]);
+        });
+
+        it('answers under the step card on a phone', async () => {
+            const h = await harness({ editor: 'phone list', wait: true, fieldlessWait: true, richWait: true, waitChoices: choices });
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-wait-choice-post')).not.toBeNull());
+            await h.screen.pressByTestIdAsync('workflow-review-wait-choice-post');
+            expect((await settledWith(h)).result).toBe('post');
+        });
+    });
 
     it('shows the scheduled Action details without decision buttons after the Run ends', async () => {
         const h = await harness({ actionApproval: true, endedRun: true });

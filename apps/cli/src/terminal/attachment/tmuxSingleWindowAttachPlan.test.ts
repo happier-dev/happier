@@ -23,6 +23,12 @@ describe('createTmuxSingleWindowAttachPlan', () => {
         'sleep 2147483647',
       ],
       linkWindowArgs: [
+        'set-option',
+        '-t',
+        'happy-attach-cm-session_1-1234-5678',
+        'status',
+        'off',
+        ';',
         'link-window',
         '-s',
         'happy:happy-123-claude',

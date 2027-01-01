@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
@@ -810,7 +811,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 ? { kind: "subscribedSep3415", subscription: { id: "sep3415-subscription", refreshBefore: expiry }, requiresMachineOnlySecret: true }
                 : { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" };
         };
-        const cleanupInstallationKeys = noExpiry ? tweetnacl.sign.keyPair() : undefined;
+        const cleanupInstallationKeys = noExpiry ? installationKeyPairFixture() : undefined;
         const cleanupPresence = cleanupInstallationKeys ? startTeamCredentialActionSocketPresence(app) : undefined;
         if (!cleanupPresence) app.decorate("forwardManagedPluginWebhookToMachine", forward);
         registerAutomationV3Routes(app);
@@ -825,7 +826,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             let fixtureFailure: unknown;
             const machine = cleanupInstallationKeys && cleanupPresence ? await (async () => {
                 await db.machine.update({ where: { id: MACHINE_ID }, data: {
-                    installationPublicKey: new Uint8Array(cleanupInstallationKeys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(cleanupInstallationKeys.publicKey),
                 } });
                 const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
                 const target = { accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID };
@@ -1218,9 +1219,9 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             })]);
             const firstRenewedExpiry = new Date(Date.now() + 120_000).toISOString();
             const refreshedExpiry = new Date(Date.now() + 3_600_000).toISOString();
-            const installationKeys = tweetnacl.sign.keyPair();
+            const installationKeys = installationKeyPairFixture();
             await db.machine.update({ where: { id: MACHINE_ID }, data: {
-                installationPublicKey: new Uint8Array(installationKeys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey),
             } });
             const socketApp = createAuthenticatedTestApp({ authentication: "real" });
             const presence = startTeamCredentialActionSocketPresence(socketApp);
@@ -1782,8 +1783,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
 
     it("keeps every readiness projection unconfirmed until a verified delivery proves the provider was configured", async () => {
         const accountId = await seedAccount();
-        const keyPair = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const keyPair = installationKeyPairFixture();
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const app = createAuthenticatedTestApp();
         registerPluginWebhookDaemonRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
         try {
@@ -2026,6 +2027,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const env: NodeJS.ProcessEnv = {
             HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
             HAPPIER_PUBLIC_SERVER_URL: PUBLIC_SERVER_URL, HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: "https://broker.example.test",
         };
         const github = await startGithubHomeApp(app, env, opaqueRouteId, secret);
         github.account = { type: "User", id: 25, login: "fixture-admin" };

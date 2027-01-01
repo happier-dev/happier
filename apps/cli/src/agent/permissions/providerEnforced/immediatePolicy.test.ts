@@ -13,7 +13,39 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 import { createHappierActionIngressExecutor } from '../happierActionPermission';
 import { readSessionToolConfinement } from '../permissionToolIdentifier';
-import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, sessionGrantCountsNow } from './immediatePolicy';
+import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, resolveSessionAnswer, sessionGrantCountsNow } from './immediatePolicy';
+
+it('uses ordinary Ask for a Role write in Full access and respects the current permission ceiling', () => {
+  const session = { readConfinement: () => undefined, readWorkspaceWrites: () => 'ask' as const,
+    isTitleDenied: () => false, isAlwaysAutoApproved: () => false,
+    acceptsListedToolApproval: false, readCallerSession: () => undefined };
+  const makeFacts = (toolName: string, currentMode: 'yolo' | 'read-only' | 'plan') => readToolPermissionFacts({
+    toolName, currentMode, readMcpToolContext: () => null,
+  });
+  const decides = (toolName: string, currentMode: 'yolo' | 'read-only' | 'plan') =>
+    resolveImmediateToolPermission({ toolName, toolInput: {}, session, facts: makeFacts(toolName, currentMode) });
+
+  expect(decides('Edit', 'yolo')).toBeNull();
+  expect(decides('Read', 'yolo')).toMatchObject({ decision: 'approved' });
+  expect(decides('Edit', 'read-only')).toMatchObject({ decision: 'denied' });
+  expect(decides('Edit', 'plan')).toMatchObject({ decision: 'denied' });
+  expect(resolveSessionAnswer({ toolName: 'Edit', toolInput: {}, facts: makeFacts('Edit', 'yolo'), recorded: new Set(['Edit']) }))
+    .toMatchObject({ decision: 'approved_for_session' });
+});
+
+it('approves classified shell reads while a Role asks about writes', () => {
+  const decide = (command: string) => {
+    const toolName = 'Bash';
+    const run = prepareRunToolPolicy({ permissionMode: 'default', workspaceWrites: 'ask', cwd: process.cwd() });
+    return resolveImmediateToolPermission({
+      toolName, toolInput: { command }, detachedRun: run,
+      facts: readToolPermissionFacts({ toolName, currentMode: 'default', run, readMcpToolContext: () => null }),
+    });
+  };
+  expect(decide('ls')).toMatchObject({ decision: 'approved' });
+  expect(decide('git status')).toMatchObject({ decision: 'approved' });
+  expect(decide('git add work.txt')).toBeNull();
+});
 
 it('judges a read-only Run\'s Git reads from the Run\'s own folder when an earlier Session answer covers the shell', () => {
   const runFolder = process.cwd();
@@ -72,6 +104,26 @@ it.each([['the turn', 'yolo', 'read-only'], ['the message', 'read-only', 'yolo']
     expect(decide(call, {}, 'read-only')).toMatchObject({ decision: 'denied' });
   }
   expect(ran).toEqual([]);
+});
+
+it('lets a read-only Session or background Run ask for its own step’s draft, and no helper Run of that Session', () => {
+  const toolName = 'mcp__happier__action_execute';
+  const draft = { actionId: 'workflow.run.invocations.publish_draft',
+    input: { runId: 'run', invocation: { recordId: 'step' }, expectedContentRevision: '1', value: 'One idea' } };
+  const run = prepareRunToolPolicy({ permissionMode: 'read-only' });
+  const session = { readConfinement: () => undefined, readWorkspaceWrites: () => 'deny' as const, isTitleDenied: () => false,
+    isAlwaysAutoApproved: () => false, acceptsListedToolApproval: false, readCallerSession: () => ({ sessionId: 'step-session', serverId: 'home' }) };
+  const decide = (caller: Pick<Parameters<typeof resolveImmediateToolPermission>[0], 'session' | 'detachedRun' | 'context'>, toolInput: unknown = draft) =>
+    resolveImmediateToolPermission({ toolName, toolInput, ...caller, facts: readToolPermissionFacts({ toolName, currentMode: 'read-only',
+      context: caller.context, run: caller.detachedRun, readMcpToolContext: () => null }) });
+
+  expect(decide({ session })).toMatchObject({ decision: 'approved' });
+  expect(decide({ detachedRun: run })).toMatchObject({ decision: 'approved' });
+  expect(decide({ session, context: { runToolPolicy: run } })).toMatchObject({ decision: 'denied' });
+  expect(decide({ detachedRun: run, context: { runToolPolicy: run } })).toMatchObject({ decision: 'denied' });
+  const review = { ...draft, actionId: 'workflow.run.invocations.complete_review' };
+  expect(decide({ session }, review)).toMatchObject({ decision: 'denied' });
+  expect(decide({ detachedRun: run }, review)).toMatchObject({ decision: 'denied' });
 });
 
 it.each([

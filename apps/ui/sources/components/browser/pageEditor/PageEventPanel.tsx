@@ -1,3 +1,5 @@
+import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import * as React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -12,12 +14,14 @@ import { publishPresentationNotice, retirePresentationNotice } from '@/component
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { PageEditorEntry, PageEditorEventRule, PageEditorOperationResult, PageEditorPart, PageEditorPartReference, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { isLocalishHostname } from '@/sync/domains/server/url/serverUrlClassification';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import type { FoundPagePart } from './findPagePart';
 import { eventTries, partKindWords, partSelector, partWords, type PageEditorScreen } from './pageEditorScreen';
-import { PanelNote, PanelSection } from './PageEditorPanel';
+import { PageCountFrame, PanelNote, PanelSection } from './PageEditorPanel';
 import { PageEditorVersions } from './PageEditorRow';
 
 type What = PageEditorEventRule['kind'];
@@ -36,9 +40,11 @@ export function eventCodeName(words: string, what: What): string {
 }
 
 /** Points at a part of the live page and says what visitors do there that counts. Nothing on the page changes. */
-export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, phone = false, counted, event, onFind = null, onCancel, onPublish }: Readonly<{
+export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, address, phone = false, counted, event, onFind = null, onCancel, onCheckAddress, onPublish }: Readonly<{
     screen: PageEditorScreen;
     path: string;
+    /** The page's whole address: a refusal names its site. */
+    address: string;
     phone?: boolean;
     /** What the pressed part sends already. */
     counted: (part: PageEditorPart) => Readonly<{ name: string; perWeek: number }> | null;
@@ -47,6 +53,8 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     /** Finds what the new event's name describes; null while the page can't be read. */
     onFind?: ((sentence: string, signal: AbortSignal) => Promise<FoundPagePart>) | null;
     onCancel: () => void;
+    /** Leads to where the Environment checks its addresses. */
+    onCheckAddress: () => void;
     onPublish: (name: string) => Promise<PageEditorOperationResult>;
 }>) {
     const { editor } = screen;
@@ -63,6 +71,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     const [pointing, setPointing] = React.useState<'place' | 'confirmation' | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [refused, setRefused] = React.useState<string | null>(null);
+    const [unchecked, setUnchecked] = React.useState(false);
     const seen = React.useRef<PageEditorPart | null>(null);
     const version = editor.activeVersionId;
     const sentence = event?.key ? undefined : event?.name?.trim();
@@ -137,26 +146,29 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         } else if (now.entryId) now.screen.editor.change({ kind: 'remove', id: now.entryId });
     }, [ruleKey]);
 
+    const versions = phone && editor.versions.length > 0 ? <View style={styles.versions}><PageEditorVersions editor={editor} fixed /></View> : null;
     if (!what || already) {
         const press = t(finding === 'looking' ? 'pageEditor.lookingFor' : finding === 'notFound' ? 'pageEditor.noneFits' : finding === 'failed' ? 'pageEditor.notDone' : 'pageEditor.countTitle');
         const looking = finding === 'looking' ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : null;
         return (
-            <ScrollView style={phone ? styles.fits : styles.fill}>
+            <PageCountFrame phone={phone} sheet={already !== null}><ScrollView style={phone && !already ? styles.fits : styles.fill}>
                 {already ? (
-                    <View testID="page-event.counted"><PanelNote icon="check" title={t('pageEditor.countedAlready')} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })} /></View>
+                    <View testID="page-event.counted">{versions}<PanelNote icon="check" title={t('pageEditor.countedAlready')} code={already.name} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })} /></View>
                 ) : phone ? <View testID="page-event.point" accessibilityLiveRegion="polite" style={styles.next}>{looking ?? <Icon name="cursor" size={16} color={theme.colors.text.primary} />}<Text variant="body" emphasis="medium" style={styles.title}>{finding && !looking ? t('pageEditor.noneFitsBody') : press}</Text></View>
                     : <View testID="page-event.point" accessibilityLiveRegion="polite">
                         <PanelNote icon={looking ? 'magnifying-glass' : 'cursor'} title={press} body={looking && sentence ? t('pageEditor.lookingForBody', { sentence }) : t(finding ? 'pageEditor.noneFitsBody' : 'pageEditor.countBody')}>{looking ? <View style={styles.looking}>{looking}</View> : null}</PanelNote>
                     </View>}
-            </ScrollView>
+            </ScrollView></PageCountFrame>
         );
     }
     const publish = async () => {
         setBusy(true);
         setRefused(null);
+        setUnchecked(false);
         try {
             const result = await onPublish(shownName.trim());
-            if (result.kind !== 'ok') setRefused(operationWords(result));
+            if (isAddressUnchecked(result)) setUnchecked(true);
+            else if (result.kind !== 'ok') setRefused(presentPageEditorOperationFailure(result));
         } finally { setBusy(false); }
     };
     const point = (next: 'place' | 'confirmation') => { editor.clearSelection(); setPointing(next); };
@@ -167,9 +179,9 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         { id: 'pageOpen', title: t('pageEditor.opened') },
     ];
     return (
-        <View testID="page-event.new" style={phone ? styles.fits : styles.fill}>
-            {phone && editor.versions.length > 0 ? <View style={styles.versions}><PageEditorVersions editor={editor} fixed /></View> : null}
-            <ScrollView style={phone ? styles.fits : styles.fill} keyboardShouldPersistTaps="handled">
+        <PageCountFrame phone={phone} sheet><View testID="page-event.new" style={styles.fill}>
+            {versions}
+            <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
                 <PanelSection first title={t('pageEditor.whatCounts')}>
                     <View accessibilityRole="radiogroup" accessibilityLabel={t('pageEditor.whatCounts')} style={styles.choices}>
                         {choices.map((choice) => (
@@ -211,13 +223,14 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
             </ScrollView>
             <View style={[styles.foot, phone ? styles.footPhone : null]}>
                 <View style={styles.note}><View style={styles.noteIcon}><Icon name="clock" size={14} color={theme.colors.text.secondary} /></View><Text variant="body" style={[styles.quiet, styles.words]}>{t('pageEditor.eventNote')}</Text></View>
+                {unchecked ? <View style={styles.unchecked}><AddressUnchecked testID="page-event.unchecked" address={address} onCheck={onCheckAddress} /></View> : null}
                 {refused ? <Text testID="page-event.refused" variant="body" style={styles.refused} accessibilityLiveRegion="polite">{refused}</Text> : null}
                 <View style={styles.actions}>
                     <View style={phone ? styles.half : null}><RoundButton testID="page-event.cancel" size={phone ? 'sheet' : 'normal'} display="ghost" title={t('common.cancel')} disabled={busy} onPress={onCancel} /></View>
                     <View style={phone ? styles.half : null}><RoundButton testID="page-event.publish" size={phone ? 'sheet' : 'normal'} title={t('pageEditor.publish')} disabled={!rule || !shownName.trim()} loading={busy} onPress={() => void publish()} /></View>
                 </View>
             </View>
-        </View>
+        </View></PageCountFrame>
     );
 });
 
@@ -239,13 +252,49 @@ function savedEvent(entry: PageEditorEntry | undefined): Readonly<{ code: string
         confirmation: rule.kind === 'submitConfirmed' ? { kind: 'text', tag: '', partName: null, target: rule.confirmation } : null };
 }
 
+/** The Home keeps a page as it is while a test on it runs. */
+function isTestRunning(result: PageEditorOperationResult): boolean {
+    return result.kind === 'changed' && readRecord(result.failure?.details).reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1;
+}
+
 export function operationWords(result: Exclude<PageEditorOperationResult, { kind: 'ok' }>): string {
     switch (result.kind) {
         case 'approvalNeeded': return t('pageEditor.waitsForApproval');
-        case 'changed': return t('pageEditor.changedMeanwhile');
-        case 'refused': return t('pageEditor.refused');
+        case 'changed': return t(isTestRunning(result) ? 'experimentVisitors.start.problems.test_running' : 'pageEditor.changedMeanwhile');
+        case 'refused': return t(result.failure?.errorCode === 'deployment_access_denied' ? 'pageEditor.refused' : 'pageEditor.unavailable');
         case 'unavailable': return t('pageEditor.unavailable');
     }
+}
+
+export function isAddressUnchecked(result: PageEditorOperationResult): boolean {
+    return result.kind === 'refused' && result.reason === 'addressNotChecked';
+}
+
+/** Nothing goes out to an address nobody checked: leads to where it is checked, or says what is needed when that check can never pass. */
+export function AddressUnchecked({ testID, address, onCheck }: Readonly<{ testID: string; address: string; onCheck: () => void }>) {
+    const site = new URL(address);
+    if (site.protocol !== 'https:' || isLocalishHostname(site.hostname)) return <NotPublished testID={testID} words={t('pageEditor.addressNotPublic', { address: site.origin })} />;
+    return <NotPublished testID={testID} words={t('pageEditor.addressUnchecked', { address: site.host })} action={{ testID: `${testID}.check`, title: t('pageEditor.checkAddress'), onPress: onCheck }} />;
+}
+
+/** Why it isn't out yet, beside the button that was pressed, with the one step that helps. */
+export function NotPublished({ testID, words, action }: Readonly<{ testID: string; words: string; action?: Readonly<{ testID: string; title: string; onPress: () => void }> }>) {
+    return (
+        <View testID={testID} accessibilityLiveRegion="polite" style={styles.notPublished}>
+            <Text variant="body" style={styles.title}>{words}</Text>
+            {action ? <RoundButton testID={action.testID} size="small" display="secondary" title={action.title} onPress={action.onPress} /> : null}
+        </View>
+    );
+}
+
+export function presentPageEditorOperationFailure(result: Exclude<PageEditorOperationResult, { kind: 'ok' }>): string | null {
+    const fallbackMessage = operationWords(result);
+    if ((result.kind === 'refused' || result.kind === 'changed') && result.failure
+        && result.failure.errorCode !== 'deployment_access_denied' && !isTestRunning(result)) {
+        alertActionExecutionFailure(result.failure, { title: t('pageEditor.notDone'), fallbackMessage, closedCodesOnly: true });
+        return null;
+    }
+    return fallbackMessage;
 }
 
 function tryWords(what: What): string {
@@ -280,11 +329,13 @@ function PlaceRow({ words, where, onRemove }: Readonly<{ words: string; where?: 
 
 const styles = StyleSheet.create((theme) => ({
     fill: { flex: 1 },
-    // A phone's sheet is as high as what it says, and what is longer scrolls.
+    // A phone's line is as high as what it says.
     fits: { flexGrow: 0, flexShrink: 1 },
     title: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     mean: { marginBottom: theme.space.s8 },
+    unchecked: { marginTop: theme.space.s10 },
+    notPublished: { alignItems: 'flex-start', gap: theme.space.s8, flexShrink: 1 },
     refused: { color: theme.colors.state.danger.textForeground },
     next: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8 },
     looking: { paddingTop: theme.space.s8 },

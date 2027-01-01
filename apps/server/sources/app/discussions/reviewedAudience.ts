@@ -3,6 +3,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { z } from 'zod/mini';
 import type { DiscussionAccessGrantsListResponseV1 } from '@happier-dev/protocol/discussions/access';
 import type { DiscussionAudiencePreviewV1 } from '@happier-dev/protocol/discussions/participants';
+import type { TaskAnchorContext } from '@/app/todos/taskGrantStorageAdapter';
 
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { artifactGrantContributionFacts, readArtifactHintSharedFactsInTx, resolveArtifactAudienceFromFacts, resolveArtifactOwnerFromFacts } from '@/app/artifacts/artifactGrantStorageAdapter';
@@ -12,6 +13,7 @@ import type { Tx } from '@/storage/inTx';
 import { resolveResourceGrantContributedAudienceLevelsFromFacts, type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { discussionGrantStorageAdapter, type DiscussionContext } from './access';
 import type { DiscussionRow } from './discussionRow';
+import { taskDiscussionId } from './taskDiscussionIdentity';
 
 const AudienceReceipt = z.strictObject({
     homeReadable: z.boolean(),
@@ -47,9 +49,22 @@ function collectiveScopes(facts: Pick<ResourceGrantAccessFacts, 'teamGrants' | '
     ];
 }
 
-async function readAudienceInTx(tx: Tx, context: DiscussionContext, row: DiscussionRow) {
+/** Task-granted Account identities are already visible to admitted Task readers. */
+export function taskDiscussionNamedReaderIds(audience: ReadonlySet<string>, facts: ResourceGrantAccessFacts | undefined): string[] {
+    return facts?.accountGrants.flatMap(({ accountId }) => audience.has(accountId) ? [accountId] : []) ?? [];
+}
+
+type AudienceContext = Pick<DiscussionContext, 'audienceAccountIds' | 'explicitGrantFacts' | 'storageMode' | 'taskAudienceGrantFacts'>;
+
+function taskAudienceContext(task: TaskAnchorContext): AudienceContext {
+    return { audienceAccountIds: task.audienceAccountIds, storageMode: task.access.encryptionMode,
+        taskAudienceGrantFacts: task.audienceGrantFacts };
+}
+
+async function readAudienceInTx(tx: Tx, context: AudienceContext, row?: DiscussionRow) {
     if (!context.audienceAccountIds) return null;
-    const direct = context.explicitGrantFacts ?? await discussionGrantStorageAdapter.readAccessFactsInTx(tx, row.id);
+    const direct = context.taskAudienceGrantFacts ?? context.explicitGrantFacts
+        ?? (row && await discussionGrantStorageAdapter.readAccessFactsInTx(tx, row.id));
     if (!direct?.encryptionMode) return null;
     const collectives = new Set<string>();
     const individualReaders = new Set([direct.ownerAccountId]);
@@ -62,7 +77,7 @@ async function readAudienceInTx(tx: Tx, context: DiscussionContext, row: Discuss
         }
     }
     includeGrants(direct);
-    if (row.anchorArtifactId !== null) {
+    if (row && row.anchorArtifactId !== null) {
         const [item] = await readArtifactHintSharedFactsInTx(tx, [row.anchorArtifactId]);
         const owner = item && resolveArtifactOwnerFromFacts(item);
         if (!item || !owner) return null;
@@ -77,7 +92,7 @@ async function readAudienceInTx(tx: Tx, context: DiscussionContext, row: Discuss
     // A collective covers its members now and later. Independently granted
     // readers still need to have been reviewed in their own right.
     const individualAccountIds = context.audienceAccountIds.filter(id => individualReaders.has(id) || !collectiveReaders.has(id));
-    const reviewLink = row.publicReviewArtifactId === null ? undefined
+    const reviewLink = !row || row.publicReviewArtifactId === null ? undefined
         : (await readOwnedReviewDiscussionLinksInTx(tx, {
             accountId: row.ownerAccountId, discussionIds: [row.id],
         })).get(row.id);
@@ -92,8 +107,30 @@ async function readAudienceInTx(tx: Tx, context: DiscussionContext, row: Discuss
 export async function projectDiscussionAudiencePreviewInTx(tx: Tx, context: DiscussionContext, row: DiscussionRow,
     accountId: string, actors: DiscussionAccessGrantsListResponseV1['accountActors'], sessionIds: string[], reviewedToken?: string):
     Promise<DiscussionAudiencePreviewV1> {
-    const current = await readAudienceInTx(tx, context, row);
-    const reviewLinkState = row.ownerAccountId === accountId ? current?.reviewLinkState : undefined;
+    return projectAudiencePreview({
+        discussionId: row.id, ownerAccountId: row.ownerAccountId, homeReadable: context.storageMode === 'plain',
+        current: await readAudienceInTx(tx, context, row),
+        visibleCollectives: context.explicitGrantFacts ? collectiveScopes(context.explicitGrantFacts) : [],
+    }, accountId, actors, sessionIds, reviewedToken);
+}
+
+export async function projectFirstTaskDiscussionAudiencePreviewInTx(tx: Tx, task: TaskAnchorContext, accountId: string,
+    actors: DiscussionAccessGrantsListResponseV1['accountActors'], reviewedToken?: string): Promise<DiscussionAudiencePreviewV1> {
+    return projectAudiencePreview({
+        discussionId: taskDiscussionId(task.row.id), ownerAccountId: task.address.ownerAccountId,
+        homeReadable: task.access.encryptionMode === 'plain', current: await readAudienceInTx(tx, taskAudienceContext(task)),
+        visibleCollectives: [],
+    }, accountId, actors, [], reviewedToken);
+}
+
+type CurrentAudience = Awaited<ReturnType<typeof readAudienceInTx>>;
+
+function projectAudiencePreview(input: Readonly<{
+    discussionId: string; ownerAccountId: string; homeReadable: boolean; current: CurrentAudience; visibleCollectives: readonly string[];
+}>, accountId: string, actors: DiscussionAccessGrantsListResponseV1['accountActors'], sessionIds: string[], reviewedToken?: string):
+    DiscussionAudiencePreviewV1 {
+    const { current } = input;
+    const reviewLinkState = input.ownerAccountId === accountId ? current?.reviewLinkState : undefined;
     const audience = new Set(current?.accountIds ?? []);
     const visibleActors = (actors ?? []).filter(actor => audience.has(actor.accountId));
     const knownAccountIds = new Set(visibleActors.map(actor => actor.accountId));
@@ -102,11 +139,12 @@ export async function projectDiscussionAudiencePreviewInTx(tx: Tx, context: Disc
         const name = actor.profile && resolveAccountDisplayLabelV1(actor.profile);
         return name ? [{ accountId: actor.accountId, name }] : [];
     });
-    const direct = new Set(context.explicitGrantFacts ? collectiveScopes(context.explicitGrantFacts) : []);
+    const namedReaderIds = new Set(namedReaders.map(reader => reader.accountId));
+    const direct = new Set(input.visibleCollectives);
     const knownCollectives = current?.collectives.filter(id => direct.has(id)) ?? [];
     const hiddenCollectives = current?.collectives.filter(id => !direct.has(id)) ?? [];
     return {
-        reviewedAudience: current ? encodeBase64(encryptString(sealPath(row.id, accountId), JSON.stringify({
+        reviewedAudience: current ? encodeBase64(encryptString(sealPath(input.discussionId, accountId), JSON.stringify({
             homeReadable: current.homeReadable,
             // One same-length entry per visible actor, regardless of how that actor reads.
             knownAccountScopes: [...knownAccountIds].map(id => (individualAccountIds.has(id) ? 'a:' : 'c:') + id),
@@ -117,12 +155,12 @@ export async function projectDiscussionAudiencePreviewInTx(tx: Tx, context: Disc
             reviewLinkDigest: reviewLinkDigests[current.reviewLinkState],
         } satisfies z.infer<typeof AudienceReceipt>))) : null,
         ...(reviewedToken !== undefined ? {
-            matchesReviewedAudience: current !== null && await allowsReviewedDiscussionAudienceInTx(tx, context, row, accountId, reviewedToken, [], current),
+            matchesReviewedAudience: allowsReviewedAudience(current, openReviewedAudience(input.discussionId, accountId, reviewedToken), []),
         } : {}),
-        homeReadable: context.storageMode === 'plain',
+        homeReadable: input.homeReadable,
         namedReaders,
         ...(reviewLinkState && reviewLinkState !== 'closed' ? { publicReviewReplies: reviewLinkState } : {}),
-        hasUnnamedReaders: audience.size > namedReaders.length,
+        hasUnnamedReaders: [...audience].some(id => id !== accountId && !namedReaderIds.has(id)),
         includesFutureTeamMembers: (current?.collectives.length ?? 0) > 0,
     };
 }
@@ -135,17 +173,29 @@ function hasNoUnreviewedMembers(current: readonly string[], known: readonly stri
     return hidden.length === 0 || digest(hidden) === reviewedHiddenDigest;
 }
 
-export async function allowsReviewedDiscussionAudienceInTx(tx: Tx, context: DiscussionContext, row: DiscussionRow,
-    accountId: string, token: string, addressedSessionIds: readonly string[],
-    currentAudience?: NonNullable<Awaited<ReturnType<typeof readAudienceInTx>>>): Promise<boolean> {
-    let reviewed: z.infer<typeof AudienceReceipt>;
+function openReviewedAudience(discussionId: string, accountId: string, token: string): z.infer<typeof AudienceReceipt> | null {
     try {
-        reviewed = AudienceReceipt.parse(JSON.parse(decryptString(sealPath(row.id, accountId), decodeBase64(token))));
+        return AudienceReceipt.parse(JSON.parse(decryptString(sealPath(discussionId, accountId), decodeBase64(token))));
     } catch {
-        return false;
+        return null;
     }
-    const current = currentAudience ?? await readAudienceInTx(tx, context, row);
-    if (!current || (current.homeReadable && !reviewed.homeReadable)) return false;
+}
+
+export async function allowsReviewedDiscussionAudienceInTx(tx: Tx, context: DiscussionContext, row: DiscussionRow,
+    accountId: string, token: string, addressedSessionIds: readonly string[]): Promise<boolean> {
+    const reviewed = openReviewedAudience(row.id, accountId, token);
+    return reviewed !== null && allowsReviewedAudience(await readAudienceInTx(tx, context, row), reviewed, addressedSessionIds);
+}
+
+export async function allowsReviewedFirstTaskDiscussionAudienceInTx(tx: Tx, task: TaskAnchorContext,
+    accountId: string, token: string, addressedSessionIds: readonly string[]): Promise<boolean> {
+    const reviewed = openReviewedAudience(taskDiscussionId(task.row.id), accountId, token);
+    return reviewed !== null && allowsReviewedAudience(await readAudienceInTx(tx, taskAudienceContext(task)), reviewed, addressedSessionIds);
+}
+
+function allowsReviewedAudience(current: CurrentAudience, reviewed: ReturnType<typeof openReviewedAudience>,
+    addressedSessionIds: readonly string[]): boolean {
+    if (!current || !reviewed || (current.homeReadable && !reviewed.homeReadable)) return false;
     if (current.reviewLinkState !== 'closed' && reviewLinkDigests[current.reviewLinkState] !== reviewed.reviewLinkDigest
         && (current.reviewLinkState === 'everyone' || reviewLinkDigests.everyone !== reviewed.reviewLinkDigest)) return false;
     const reviewedSessions = new Set(reviewed.sessionIds);

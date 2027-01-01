@@ -21,19 +21,13 @@ on:
         description: Build this v0.3 commit instead of the newest one
         type: string
         default: ''
-      package_run_id:
-        description: Try the package of this earlier run on Windows instead of building a new one
-        type: string
-        default: ''
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
   # The npm package carries the Session holder of every system. `release-npm.yml` builds them the same way.
   session-holders:
-    if: ${{ !inputs.package_run_id }}
     timeout-minutes: 30
     strategy:
       matrix:
@@ -70,7 +64,6 @@ jobs:
 
   smoke-test-linux:
     needs: [session-holders]
-    if: ${{ !inputs.package_run_id }}
     # The build and the pack alone take up to 110 minutes here.
     timeout-minutes: 180
     runs-on: ubuntu-24.04
@@ -135,10 +128,31 @@ jobs:
     - name: Stage the native archives of every system, as the npm release does
       run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/cli/scripts/stageManagedRuntimeArchives.mjs
 
+    # A full disk loses the machine without a message, like used-up memory. Here it holds the build, the package, its
+    # installation and the swap file.
+    - name: Free Linux runner disk space
+      run: |
+        df -h /
+        sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL
+        df -h /
+
+    # The compiler takes about 21 GB here (measured in run 53128918922), also with the limit above. GitHub lost one
+    # machine without swap and one with 10 GB of it.
+    - name: Add swap headroom for the native compiler peak
+      uses: ./.github/actions/add-swap
+      with:
+        size: 20G
+
     - name: CLI smoke (pipeline)
       env:
         TMPDIR: ${{ runner.temp }}
-      run: node scripts/pipeline/run.mjs smoke-cli
+      run: |
+        set -euo pipefail
+        source scripts/ci/watch-runner-memory.sh
+        (while :; do df -h --output=avail,target / | sed -n '2s/^/[disk] /p'; sleep 60 > /dev/null 2>&1; done) &
+        disk_watch_pid=$!
+        trap 'kill "$runner_memory_watch_pid" "$disk_watch_pid" 2>/dev/null || true' EXIT
+        node scripts/pipeline/run.mjs smoke-cli
 
     - name: Daemon integration against the installed CLI
       env:
@@ -211,7 +225,7 @@ jobs:
         name: cli-smoke-package
         path: ${{ runner.temp }}/happier-cli-smoke-pack-*/*.tgz
         if-no-files-found: error
-        retention-days: 2
+        retention-days: 1
 
   smoke-test-windows:
     # npm users on every system install the one package that Linux builds. Building it here as well took two hours.
@@ -254,8 +268,6 @@ jobs:
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
       with:
         name: cli-smoke-package
-        run-id: ${{ inputs.package_run_id || github.run_id }}
-        github-token: ${{ github.token }}
         path: ${{ runner.temp }}/cli-smoke-package
         merge-multiple: true
 
@@ -297,7 +309,6 @@ jobs:
 
   # The Agents' own processes, paths and Stop behave differently per system; the vendor is simulated.
   agent-engines:
-    if: ${{ !inputs.package_run_id }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -345,5 +356,24 @@ jobs:
 
     - name: Agent engine scenarios (Codex and two ACP Agents)
       run: pnpm --filter @happier-dev/cli exec vitest run --config vitest.inMemory.config.ts src/testkit/engines/codex.composed.test.ts src/testkit/engines/acp.composed.test.ts
+
+  # Anybody signed in to GitHub can download artifacts of a public repository. The package is no release.
+  remove-package:
+    needs: [smoke-test-linux, smoke-test-windows]
+    # A pull request from a fork has no right to delete; its package expires after a day.
+    if: ${{ always() && !github.event.pull_request.head.repo.fork }}
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+    - name: Delete the package
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACTS: repos/${{ github.repository }}/actions
+      run: |
+        set -euo pipefail
+        ids="$(gh api "$ARTIFACTS/runs/$GITHUB_RUN_ID/artifacts?name=cli-smoke-package" --jq '.artifacts[].id')"
+        for id in $ids; do gh api --method DELETE "$ARTIFACTS/artifacts/$id"; done
 
 # We don't need a smoke test for macOS because most contributors are developing on macOS.

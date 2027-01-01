@@ -16,6 +16,7 @@ export function renderIndexedBundledDeclaration(projection: Readonly<{
     inputSchema: { valuesByActionId: SchemaValues };
     resultSchema: { valuesByActionId: SchemaValues };
 }>): string;
+export function readBundledDeclarationUtf8Range(fd: number, offset: number, length: number): string;
 export function withIndexedBundledDeclaration<T>(path: string | URL, consume: (
     header: DeclarationSummary,
     readSection: (section: SchemaSection) => SchemaValues,

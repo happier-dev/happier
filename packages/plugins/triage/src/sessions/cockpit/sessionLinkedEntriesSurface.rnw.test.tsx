@@ -52,7 +52,7 @@ import { PluginUiHostApiSurfaceContextV1Schema } from '@happier-dev/protocol/plu
 import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import { createTriageReadSourceSessionLinksActionHandler } from '../../actions/sessionLinks.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
-import { testkitConfiguredInstance, testkitReadOnlySourceSnapshot } from '../testkit/entrySessionTestkit.test-support.js';
+import { createTestkitEntrySessionLinkWriter, readTestkitSourceSessionLinks, testkitConfiguredInstance, testkitReadOnlySourceSnapshot } from '../testkit/entrySessionTestkit.test-support.js';
 import { operationOffers } from '../testkit/sessionPullRequestOperations.test-support.js';
 
 /**
@@ -640,7 +640,8 @@ describe('expanded PR status from the exact linked source observation', () => {
         await expect(fixture.getByText('Completed PR 8')).resolves.toBeDefined();
         await expect(fixture.queryByText('Completed PR 7')).resolves.toBeUndefined();
         expect(reads).toBe(1);
-        expect(calls).toEqual([]);
+        // Each opened merged pull request only reads the Tasks, to find the one it finishes.
+        expect(calls).toEqual([7, 8].map(() => ({ action: 'tasks.internal.list', input: {} })));
     });
     it('keeps Project branch hints cold and links the detected URL only after exact Session choice', async () => {
         const url = 'https://github.com/acme/widgets/pull/42';
@@ -1405,6 +1406,38 @@ describe('the mounted Session cockpit', () => {
         expect(reads()).toBe(readsBefore);
         await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
         expect(document.body.textContent).toContain('reconnect-request');
+    });
+
+    it('shows the machine refusal for source relations and refreshes the mounted Session once reachable', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const instance = testkitConfiguredInstance();
+        const link = linkRow({ entryRef: { ...linkRow().entryRef, source: instance.instance.source } });
+        const writeLink = createTestkitEntrySessionLinkWriter(collections);
+        expect(await writeLink({ entryRef: link.entryRef, sessionId: SESSION_ID,
+            sourceInstanceId: instance.instance.sourceInstanceId,
+            display: { locator: { v: 1, displayPath: link.displayPathAtLink }, scopeLabel: instance.localInstanceKey },
+        })).toEqual({ status: 'linked' });
+
+        let reachable = false;
+        const readSourceLinks = () => readTestkitSourceSessionLinks({ v: 1, sessionId: SESSION_ID }, {
+            collections: { ...collections, sessionLinks: { ...collections.sessionLinks, query: async (input, options) => {
+                if (!reachable) throw new PluginError({ code: 'target_unavailable', details: { requestId: 'session-machine-request' } });
+                return collections.sessionLinks.query(input, options);
+            } } },
+        });
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [], hasMore: false } });
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID },
+            null, true, null, undefined, true, undefined, readSourceLinks);
+        const reason = 'example/repository: Happier could not reach a machine for these sources.';
+        expect(document.body.textContent).toContain(reason);
+        await openRow(fixture, `Details: ${instance.localInstanceKey}`);
+        expect(document.body.textContent).toContain('target_unavailable');
+        expect(document.body.textContent).toContain('session-machine-request');
+
+        reachable = true;
+        await openRow(fixture, 'Refresh');
+        await expect(fixture.getByText(link.displayPathAtLink)).resolves.toBeDefined();
+        await expect(fixture.queryByText(reason)).resolves.toBeUndefined();
     });
 
     it('refreshes a failed Channels read beside a readable issue link', async () => {

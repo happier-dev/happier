@@ -14,7 +14,7 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
-import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { readProjectManifestDocument } from '../workspaces/projectSetup/projectManifestDocument.js';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
@@ -74,7 +74,7 @@ describe('confirmation after a person’s own app press', () => {
     'notifications.push.test', 'notifications.push.tokens.list', 'notifications.sounds.preview',
     'notifications.webhooks.add', 'notifications.webhooks.list', 'notifications.webhooks.signingSecret.set',
     'notifications.webhooks.test', 'notifications.webhooks.update', 'plugin.webhook.delivery.movePending',
-    'plugin.webhook.delivery.replay', 'providers.connections.enable_detected', 'providers.connections.secrets.bind',
+    'plugin.webhook.delivery.replay', PROJECT_SETUP_SET_ACTION_ID_V1, 'providers.connections.enable_detected', 'providers.connections.secrets.bind',
     'remote_hosts.add', 'remote_hosts.cli.install_or_update', 'remote_hosts.connect', 'remote_hosts.credential.change',
     'remote_hosts.daemon.install_or_update', 'remote_hosts.daemon.restart', 'remote_hosts.daemon.start',
     'remote_hosts.duplicate', 'remote_hosts.edit', 'remote_hosts.relay.install_or_update', 'remote_hosts.relay.start',
@@ -225,6 +225,23 @@ describe('a mounted page changing the schedule of its own Action', () => {
 
   it.each([disable, reschedule, cloud])('uses the mounted press for the schedule change', input => {
     expect(route(input)).toBe(false);
+  });
+
+  it('uses the mounted press to update the display with a once schedule', () => {
+    const display = { name: 'Publish scheduled social post', description: 'Edited' };
+    expect(route({ ...reschedule, patch: { ...reschedule.patch, display } })).toBe(false);
+  });
+
+  it('keeps approval for display alone, display on Stop and display with executable changes', () => {
+    const display = { name: 'Publish scheduled social post', description: 'Edited' };
+    expect(route({ ...reschedule, patch: { display } })).toBe(true);
+    expect(route({ ...disable, patch: { ...disable.patch, display } })).toBe(true);
+    for (const patch of [
+      { inputs: { scheduledPostId: 'other-post' } },
+      { target: { kind: 'inline', definition: { version: 1, blocks: [] } } },
+      { actionApproval: 'automatic' },
+      { cloudGrowth: { jobKind: 'gsc_sync', siteId: 'site', gscProperty: 'sc-domain:example.test' } },
+    ]) expect(route({ ...reschedule, patch: { ...reschedule.patch, display, ...patch } })).toBe(true);
   });
 
   it('still asks for Agent, MCP, background and foreign HTML, and honors a saved Ask', () => {
@@ -531,6 +548,29 @@ it('reviews only explicit private Search Console enrollment as a Workflow update
   expect(requiresPresentUserExecutionAuthorityForActionInputV1(spec, ordinary)).toBe(false);
 });
 
+it('requires a person to authorize an Agent setting or clearing the schedule spending limit', () => {
+  const actionId = WORKFLOW_TRIGGER_UPDATE_ACTION_ID;
+  const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+  const agent = { surface: 'agent', authority: 'account_automation' } as const;
+  const person = { surface: 'ui', authority: 'present_user' } as const;
+  const spec = getActionSpec(actionId);
+  const scope = { automationId: 'schedule', triggerId: 'monthly', expectedRevision: 1 };
+  const limit = { basis: 'value_at_api_prices', unit: 'cost_usd', amount: '20',
+    period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response: 'pause' };
+  const route = (spendingLimit: unknown, context: typeof agent | typeof person, approvalReplay = false) =>
+    resolveActionApprovalRouting({ actionId, spec, settings, context, approvalReplay,
+      input: { ...scope, patch: { spendingLimit } } });
+  expect(route(undefined, agent).required).toBe(false);
+  for (const edit of [limit, null]) {
+    expect(route(edit, agent).required).toBe(true);
+    expect(route(edit, person).required).toBe(false);
+    expect(route(edit, agent, true).required).toBe(false);
+  }
+  const observation = spec.projectObservationInput?.({ ...scope, patch: { spendingLimit: limit } });
+  expect(observation).toMatchObject({ patch: { spendingLimit: { response: 'pause' } } });
+  expect(observation).not.toHaveProperty('patch.spendingLimit.amount');
+});
+
 it('saves deployment migration and backup settings directly unless the person explicitly chose Ask', () => {
   const actionId = 'deployments.environments.update';
   const spec = getActionSpec(actionId);
@@ -701,6 +741,20 @@ it('uses the selected contributed identity for Settings Ask, waiver and declarat
     settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [profileActionId]: ['agent'] } }) }).required).toBe(false);
   expect(resolveActionApprovalRouting({ ...args, defaultConfirmation: true,
     settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(true);
+});
+
+it.each([
+  'happier.analytics-views/actions/read-analytics-selection',
+  'happier.seo/actions/crawls/read-completed-series',
+])('lets a Workflow read %s and respects its own Ask setting', profileActionId => {
+  const actionId = 'action.invoke';
+  const args = { actionId, profileActionId, spec: getActionSpec(actionId),
+    context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } },
+    defaultSafety: 'safe', defaultConfirmation: false } as const;
+  expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({ v: 1 }) }).required).toBe(false);
+  expect(resolveActionApprovalRouting({ ...args, settings: normalizeActionsSettingsV1({ v: 1,
+    actions: { [profileActionId]: { approvalRequiredSurfaces: ['agent'] } },
+  }) }).required).toBe(true);
 });
 
 it.each([false, true])('honors a contributed UI confirmation exemption with explicit Ask=%s', ask => {
@@ -3443,6 +3497,16 @@ describe('isApprovalRequiredByActionsSettings', () => {
       }
     },
   );
+  it.each(['widgets.definition.create', 'widgets.definition.duplicate'] as const)(
+    'asks before an Agent adds a widget to the library with %s, unless Agents may do it', (actionId) => {
+      const spec = getActionSpec(actionId);
+      const context = { surface: 'agent', authority: 'account_automation' } as const;
+      const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context }).required).toBe(true);
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: waived, context }).required).toBe(false);
+    },
+  );
+
   it('keeps dangerous widget edits configurable while reversible UI defaults are direct', () => {
     const context = { surface: 'ui', authority: 'present_user' } as const;
     const confirmedByDefault = new Set<ActionId>([

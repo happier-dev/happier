@@ -6,7 +6,7 @@ import { freezePluginDeclarativeDataNodeV1, type PluginDeclarativeDataNodeV1 } f
 import { HostedDataViewReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { z } from 'zod';
 
-import { type HostedAnalyticsViewSource } from './hostedAnalyticsViewDefinition';
+import { hostedAnalyticsDigestRange, type HostedAnalyticsViewSource } from './hostedAnalyticsViewDefinition';
 import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
 import { hostedDataViewProjectionBytes, type HostedDataViewRunProjection } from './hostedDataViewEffect';
 import { openHostedDataViewRunProjection, sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
@@ -44,19 +44,24 @@ function displayChart(label: string, style: 'line' | 'bar', rows: ReadonlyArray<
 function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown, scheduledFor: number) {
     const { input, operation, measure } = definition;
     const { trend, breakdown, funnelRead } = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+    // The rows were read for the scheduled occurrence; the saved dates only give its length.
+    const occurrence = (saved: Readonly<{ since: number; until: number }>) => {
+        const { from, to } = hostedAnalyticsDigestRange(scheduledFor, saved);
+        return { since: from, until: to, observedAtMs: scheduledFor };
+    };
     if (operation === 'funnel' && measure === 'conversionFromStart') {
         const request = funnelRead.hostedInput.safeParse(input);
         const result = funnelRead.hostedResult.safeParse(projection);
         if (!request.success || !result.success || !request.data.bucketMs) return null;
         return displayChart('Conversion from start', 'line', projectNativeAnalyticsBucketChart(result.data.conversionBuckets ?? [],
-            bucket => bucket.conversionFromStart, scheduledFor, request.data.bucketMs).rows);
+            bucket => bucket.conversionFromStart, { ...occurrence(request.data), bucketMs: request.data.bucketMs }).rows);
     }
     if (operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {
         const request = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.safeParse(input);
         const result = TelemetryAnalyticsVisitMetricsV1Schema.safeParse(projection);
         if (!request.success || !result.success) return null;
         return displayChart(measure === 'visits' ? 'Visits' : 'Bounce rate', 'line',
-            projectNativeAnalyticsVisitChart(result.data, measure, scheduledFor, request.data.bucketMs).rows);
+            projectNativeAnalyticsVisitChart(result.data, measure, { ...occurrence(request.data), bucketMs: request.data.bucketMs }).rows);
     }
     if (measure !== 'events' && measure !== 'uniqueActors') return null;
     const label = measure === 'events' ? 'Events' : 'Unique actors';
@@ -65,7 +70,7 @@ function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown,
         const result = trend.result.safeParse(projection);
         if (!request.success || !result.success) return null;
         return displayChart(label, 'line', projectNativeAnalyticsBucketChart(result.data.buckets,
-            bucket => bucket[measure], scheduledFor, request.data.bucketMs).rows);
+            bucket => bucket[measure], { ...occurrence(request.data), bucketMs: request.data.bucketMs }, measure === 'events').rows);
     }
     if (operation === 'breakdown') {
         const result = breakdown.result.safeParse(projection);

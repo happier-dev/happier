@@ -1,6 +1,7 @@
 import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import { BrokerConnectedAccountCredentialV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { readHostedBrokerCredentialRefreshModes } from '@happier-dev/protocol/broker/hostedBrokerPluginDeclarations.generated';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { randomBytes } from "node:crypto";
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
@@ -95,6 +96,7 @@ export type QualifiedConnectedServiceCredentialMutationResult =
         status: "written";
         credentialRevision: string;
         configurationRevision: string | null;
+        signedIn?: true;
         /** Whether the source identity Team resolution reads changed beyond the credential revision. */
         sourceChange: AccountCredentialSourceChange;
     }>
@@ -617,6 +619,8 @@ export type QualifiedCredentialCreateMutationParams =
 
 export type QualifiedCredentialUpdateMutationParams =
     QualifiedCredentialMutationCommonParams & Readonly<{
+        /** Present-person first Allow is the only caller that moves an established sign-in to the Broker. */
+        transferToBroker?: true;
         expectedCredentialRevision: string;
         expectedConfigurationRevision: string | null;
         expectedLegacyCiphertext?: never;
@@ -1215,6 +1219,21 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     if (current && current.authenticationModeId !== params.authenticationModeId) {
         return { status: "authentication_mode_mismatch" };
     }
+    if ('transferToBroker' in params && params.transferToBroker) {
+        if (currentProjection?.presentation.kind !== 'oauth'
+            || currentProjection.presentation.secretLocation === 'broker'
+            || params.metadata.kind !== 'oauth' || params.metadata.secretLocation !== 'broker') {
+            return { status: 'broker_operation_unavailable' };
+        }
+        if (!readHostedBrokerCredentialRefreshModes(params.ref.service.pluginId, params.ref.service.localId)
+            .includes(params.authenticationModeId)) {
+            return { status: 'broker_operation_unavailable' };
+        }
+        if (current?.refreshLeaseExpiresAt && current.refreshLeaseExpiresAt > (params.now ?? new Date())) {
+            return { status: 'superseded', reason: 'concurrent_mutation',
+                credentialRevision: currentCredentialRevision, configurationRevision: currentConfigurationRevision };
+        }
+    }
     if (params.refreshLeaseOwnerId !== undefined) {
         const now = params.now ?? new Date();
         if (
@@ -1424,6 +1443,10 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
         status: "written",
         credentialRevision,
         configurationRevision: currentConfigurationRevision,
+        ...(params.reconnect && currentProjection?.status === 'connected'
+            && projectQualifiedConnectedAccountPublicAuthenticationModeId({
+                service: params.ref.service, authenticationModeId: current.authenticationModeId,
+            }) !== null ? { signedIn: true as const } : {}),
         sourceChange: isQualifiedConnectedAccountCredentialRotation({ current, metadata }) ? "credential_rotation" : "source",
     };
 }
@@ -1754,6 +1777,7 @@ export async function mutateQualifiedConnectedServiceCredential(
                     accountId: canonicalParams.accountId,
                     service: canonicalParams.ref.service,
                     reason: 'credential-replace',
+                    ...(result.signedIn ? { connectedAccountSignIn: canonicalParams.ref } : {}),
                     sourceChange: result.sourceChange,
                 });
             }
@@ -2443,6 +2467,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
     credentialIncarnation: string;
     label: string;
     secretLocation?: 'broker';
+    authenticationModeId: string | null;
     directExportSupport: "supported" | "unsupported";
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
@@ -2462,6 +2487,7 @@ export async function listQualifiedConnectedAccountSourceOffersInTx(
         return {
             ref: profile.ref,
             credentialIncarnation: incarnation,
+            authenticationModeId: profile.authenticationModeId,
             label,
             ...(profile.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
             directExportSupport,
@@ -2802,6 +2828,8 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
                 tx,
                 accountId: canonical.accountId,
                 service: canonical.ref.service,
+                ...(admitted.previousHealth?.status === "needs_reauth" && canonical.health.status === "connected"
+                    ? { connectedAccountSignIn: canonical.ref } : {}),
                 reason: 'credential-health',
             });
         }
@@ -2929,7 +2957,7 @@ export async function verifySelectedCredentialResealRevisionsInTx(
         select: {
             id: true, token: true, metadata: true, vendor: true, profileId: true,
             servicePluginId: true, serviceLocalId: true, qualifiedServiceDigest: true,
-            connectedAccountId: true, qualifiedIdentityDigest: true,
+            connectedAccountId: true, qualifiedIdentityDigest: true, authenticationModeId: true,
         },
     });
     for (const row of rows) {
@@ -2940,6 +2968,10 @@ export async function verifySelectedCredentialResealRevisionsInTx(
         });
         if (!content) return false;
         if (content.t === 'plain') continue;
+        // An ended sign-in has no current writer. Its encrypted row remains in the mode-switch inventory.
+        if (row.authenticationModeId !== null && projectQualifiedConnectedAccountPublicAuthenticationModeId({
+            service: ref.service, authenticationModeId: row.authenticationModeId,
+        }) === null) continue;
         if (metadata.credentialRevision === null
             || metadata.credentialRevision !== revisions.get(qualifiedConnectedAccountMigrationKey(ref))) return false;
         const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, accountId, fence, {
@@ -3270,6 +3302,9 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
             service: ref.service,
             authenticationModeId: credential.authenticationModeId,
         });
+    const health = authenticationModeId === null
+        ? { ...credential.health, v: 1 as const, status: "needs_reauth" as const, reconnectRequired: true }
+        : credential.health;
     return credential.revisionSemantics === "revisioned"
         ? {
             status: "resolved" as const,
@@ -3282,7 +3317,7 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
                 metadata: credential.metadata,
                 ...(credential.createdSavedSecretResourceIds ? { createdSavedSecretResourceIds: credential.createdSavedSecretResourceIds } : {}),
                 ...(credential.exportProjection ? { exportProjection: credential.exportProjection } : {}),
-                ...(credential.health ? { health: credential.health } : {}),
+                ...(health ? { health } : {}),
             },
         }
         : {
@@ -3295,7 +3330,7 @@ export async function readQualifiedConnectedServiceCredential(params: Readonly<{
                 content: credential.content,
                 metadata: credential.metadata,
                 ...(credential.exportProjection ? { exportProjection: credential.exportProjection } : {}),
-                ...(credential.health ? { health: credential.health } : {}),
+                ...(health ? { health } : {}),
             },
         };
 }

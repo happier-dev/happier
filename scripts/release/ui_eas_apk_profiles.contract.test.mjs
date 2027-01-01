@@ -36,7 +36,7 @@ test('production APK profiles keep arm64 and release shrinking enabled', () => {
   const eas = readEasJson();
   for (const profileName of ['production-apk', 'production-preview-apk', 'preview-apk']) {
     const env = eas.build[profileName].env;
-    assert.equal(env.HAPPIER_ANDROID_BUILD_ARCHS, 'arm64-v8a', profileName);
+    assert.equal(env.ORG_GRADLE_PROJECT_reactNativeArchitectures, 'arm64-v8a', profileName);
     assert.equal(env.HAPPIER_ANDROID_ENABLE_MINIFY, '1', profileName);
     assert.equal(env.HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES, '1', profileName);
     assert.match(env.HAPPIER_ANDROID_GRADLE_JVMARGS, /-Xmx4096m/, profileName);
@@ -56,10 +56,10 @@ test('Android release native modules inherit the app NDK and profile architectur
 });
 
 test('store Android profiles build an unminified ARM-only AAB', async (t) => {
-  const previous = process.env.HAPPIER_ANDROID_BUILD_ARCHS;
+  const previous = process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
   t.after(() => {
-    if (previous === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
-    else process.env.HAPPIER_ANDROID_BUILD_ARCHS = previous;
+    if (previous === undefined) delete process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
+    else process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures = previous;
   });
   const eas = readEasJson();
   const profileNames = ['production', 'preview', 'production-preview'];
@@ -69,8 +69,8 @@ test('store Android profiles build an unminified ARM-only AAB', async (t) => {
     if (profileName === 'production') assert.equal(profile.android?.resourceClass, 'large');
     assert.doesNotMatch(profile.android?.gradleCommand ?? '', /assembleRelease/, profileName);
     assert.equal(profile.env.HAPPIER_ANDROID_APK_ARCHS, undefined, profileName);
-    if (profile.env.HAPPIER_ANDROID_BUILD_ARCHS === undefined) delete process.env.HAPPIER_ANDROID_BUILD_ARCHS;
-    else process.env.HAPPIER_ANDROID_BUILD_ARCHS = profile.env.HAPPIER_ANDROID_BUILD_ARCHS;
+    if (profile.env.ORG_GRADLE_PROJECT_reactNativeArchitectures === undefined) delete process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
+    else process.env.ORG_GRADLE_PROJECT_reactNativeArchitectures = profile.env.ORG_GRADLE_PROJECT_reactNativeArchitectures;
     const config = architecturePlugin({ name: 'fixture', slug: 'fixture' });
     const result = await config.mods.android.gradleProperties({
       ...config,

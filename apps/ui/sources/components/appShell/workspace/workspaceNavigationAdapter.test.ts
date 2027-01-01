@@ -6,7 +6,7 @@ import {
 } from '../destinations/compactAppDestinationCatalog';
 import { createWorkspaceState, reduceWorkspaceState, selectWorkspaceVisibleGroup } from './workspaceState';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
-import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
+import { createWorkspaceNavigationAdapter, workspaceMoveTabOutcome, type WorkspaceMove } from './workspaceNavigationAdapter';
 import { createWorkspaceSplit } from './workspaceSplit';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { normalizeWorkspaceSingletonTabs } from './workspaceDestinationPolicy';
@@ -82,7 +82,7 @@ function harness(
   }> = [];
   const publications: Array<typeof state> = [];
   let id = 0;
-  const adapter = createWorkspaceNavigationAdapter({
+  const input = {
     getState: () => state,
     getCatalog: () => catalog,
     dispatch: (action) => {
@@ -99,11 +99,13 @@ function harness(
     ...(scope ? { getScope: () => scope } : {}),
     ...(recentSessionPreviewKeepCount === undefined ? {}
       : { getRecentSessionPreviewKeepCount: () => recentSessionPreviewKeepCount }),
-  });
+  } satisfies Parameters<typeof createWorkspaceNavigationAdapter>[0];
+  const adapter = createWorkspaceNavigationAdapter(input);
   const active = () =>
     state.tabs[state.groups[state.focusedGroupId].activeTabId];
   return {
     adapter,
+    moveTabOutcome: (tabId: string, move: WorkspaceMove) => workspaceMoveTabOutcome(input, tabId, move),
     catalog,
     commits,
     publications,
@@ -140,6 +142,9 @@ it('opens an addressed Window on its detail with one Back and Forward step in th
   expect(h.active().id).not.toBe(tabId);
   expect(h.adapter.canGoBack).toBe(true);
   expect(h.adapter.readBackTargetInTab(h.active().id, h.active().target)).toBeUndefined();
+  // Back leaves this tab, and its name is still known.
+  expect(h.adapter.readBackTarget(h.active().id, h.active().target)).toEqual(detail);
+  expect(h.adapter.readBackTarget(tabId, detail)).toBeUndefined();
 });
 
 it('steps back through Session pane layouts and keeps the original phone return', () => {
@@ -759,6 +764,37 @@ describe('workspace navigation adapter', () => {
     expect(h.active().target.params.mobileSurface).toBe('chat');
   });
 
+  it.each(['files', 'git', 'terminal'])('shows /%s, not the file the Session tab held, and keeps the side and bottom panes', leaf => {
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' });
+    h.adapter.initialize('/session/A1?serverId=home-a&details=file&path=README.md&right=terminal&bottom=terminal');
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toMatchObject({ kind: 'file', path: 'README.md' });
+    h.adapter.initialize(`/session/A1/${leaf}?serverId=home-a`);
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toBeUndefined();
+    expect(h.active().target.params).toMatchObject({ right: 'terminal', bottom: 'terminal' });
+    // An address that names a file still opens that file.
+    h.adapter.initialize('/session/A1?serverId=home-a&details=file&path=other.md');
+    expect(parseSessionPaneUrlState(h.active().target.params)?.details).toMatchObject({ kind: 'file', path: 'other.md' });
+  });
+
+  it('leaves the page a phone Session stood on when a link names a message, and keeps the side and bottom panes', () => {
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' });
+    const open = (path: string) => {
+      expect(h.adapter.openHref(path, { reuseExisting: true })).toBe(true);
+      return h.active().target.params;
+    };
+    const panes = { right: 'terminal', bottom: 'terminal' };
+    h.adapter.initialize('/session/A1?serverId=home-a&mobileSurface=browse&right=terminal&bottom=terminal');
+    expect(open('/session/A1?serverId=home-a')).toMatchObject({ mobileSurface: 'browse', ...panes });
+    const message = open('/session/A1?serverId=home-a&jumpSeq=7');
+    expect(message).toMatchObject({ jumpSeq: '7', ...panes });
+    expect(message.mobileSurface).toBeUndefined();
+    // A link that brings its own phone page keeps it.
+    expect(open('/session/A1?serverId=home-a&jumpSeq=8&mobileSurface=browse')).toMatchObject({ jumpSeq: '8', mobileSurface: 'browse', ...panes });
+    const nested = open('/session/A1/message/parent?serverId=home-a&jumpChildId=child');
+    expect(nested).toMatchObject({ jumpChildId: 'child' });
+    expect(nested.mobileSurface).toBeUndefined();
+  });
+
   it('keeps a phone Session in its retained tab when the cockpit URL selects a plugin surface', () => {
     const h = harness([], { serverId: 'home-a', accountId: 'alice' });
     h.adapter.initialize('/session/A1?serverId=home-a&mobileSurface=chat');
@@ -1187,6 +1223,17 @@ describe('workspace navigation adapter', () => {
         (tab) => tab.target.kind === 'project',
       ),
     ).toHaveLength(3);
+  });
+  it('keeps the Project Details strip for another file selection on the same page', () => {
+    const h = harness([], { serverId: 'home-a', accountId: 'account-a' });
+    h.adapter.openHref('/projects/wr_1/code?serverId=home-a&initialFile=src%2Fa.ts', { mode: 'newTab' });
+    const tabId = h.active().id;
+    const outcome = (href: string) => h.moveTabOutcome(tabId, navigation =>
+      navigation.openHref(href, { tabId }) !== false);
+
+    expect(outcome('/projects/wr_1/code?serverId=home-a&initialFile=src%2Fb.ts')).toBe('kept');
+    expect(outcome('/projects/wr_1/changes?serverId=home-a&initialFile=src%2Fb.ts')).toBe('departed');
+    expect(outcome('/projects/wr_2/code?serverId=home-a&initialFile=src%2Fb.ts')).toBe('departed');
   });
   it('shows the addressed page on a cold open although the Project is open elsewhere on another page', () => {
     const h = harness([], { serverId: 'home-a', accountId: 'account-a' });

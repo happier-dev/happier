@@ -314,7 +314,7 @@ const MachineOverviewDiskTile = React.memo(function MachineOverviewDiskTile(prop
 });
 
 /** Observe the existing owners projection where it is displayed; a process tick never redraws the vitals body. */
-const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus'> & Readonly<{
+export const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(props: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'processes' | 'processesStatus' | 'branches' | 'tree'> & Readonly<{
   online: boolean | null;
 }>) {
   const { online, ...presentation } = props;
@@ -326,7 +326,26 @@ const MachineOverviewProcesses = React.memo(function MachineOverviewProcesses(pr
     online,
     enabled: online === true,
   });
-  return <MachineUsingTheMost {...presentation} processes={processes.answer} processesStatus={processes.status} />;
+  // Opening an owner reads what it holds: the Processes tab's own tree, only while one is open.
+  const [open, setOpen] = React.useState<ReadonlySet<string>>(() => new Set());
+  const onOpenChange = React.useCallback((key: string, isOpen: boolean) => setOpen(current => {
+    const next = new Set(current);
+    if (isOpen) next.add(key);
+    else next.delete(key);
+    return next;
+  }), []);
+  const tree = useMachineProcesses({
+    serverId: props.serverId,
+    machineId: props.machineId,
+    scope: 'happier',
+    view: 'tree',
+    online,
+    enabled: online === true,
+    active: open.size > 0,
+  });
+  const branches = React.useMemo(() => ({ open, onOpenChange }), [onOpenChange, open]);
+  return <MachineUsingTheMost {...presentation} processes={processes.answer} processesStatus={processes.status}
+    branches={branches} tree={tree.answer} />;
 });
 
 /** The first sample cross-fades in over its reserved boxes; a retained Overview draws at once. */

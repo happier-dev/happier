@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import * as specs from './actionSpecs.js';
+import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
 import { actionSpecToActionDefinitionV1, projectActionDefinitionForExternalDiscovery } from './actionCatalog.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from './approvalProfiles.js';
 import { isApprovalRequiredByActionsSettings, resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
+import { readSessionApprovalConsentActionIdV1 } from './sessionApprovalConsentPolicyV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { createActionExecutorWithEmptyAutomationPort } from './executor/actionAutomationAdmission.testkit.js';
 import type { ActionExecutorDeps } from './actionExecutor.js';
@@ -32,6 +34,26 @@ describe('declaration-owned permission-changing disclosure', () => {
       input: { anchor: 'appearance.themeMode', value: 'dark' }, context: { surface: 'agent' },
       settings: { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } } }).required).toBe(false);
   });
+  it('asks a person to change a running Session using only its level', () => {
+    const actionId = 'session.approval_profile.set';
+    const input = { sessionId: 'session', serverId: 'home', expectedMetadataRevision: 1, approvalInvolvement: 'own' };
+    const spec = specs.getActionSpec(actionId);
+    expect(spec.inputSchema.safeParse(input).success).toBe(true);
+    const review = resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'agent', authority: 'account_automation' },
+      settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }) });
+    expect(review).toMatchObject({ required: true, deciderRequirement: 'person' });
+    expect(readSessionApprovalConsentActionIdV1({ ...review, actionId, actionArgs: input })).toBeNull();
+  });
+
+  it('names the level on a level-only running Session approval card', () => {
+    const review = describeApprovalRequestFields({ actionId: 'session.approval_profile.set', status: 'open',
+      actionArgs: { sessionId: 'session', serverId: 'home', expectedMetadataRevision: 1, approvalInvolvement: 'own' } });
+    expect(review.unrepresentable).toBeNull();
+    expect(review.rows).toContainEqual(expect.objectContaining({
+      kind: 'value', path: 'approvalInvolvement', title: 'Approval involvement', value: 'own',
+    }));
+  });
+
   it.each([
     ['session.approval_profile.set', { sessionId: 'session', serverId: 'home', expectedMetadataRevision: 1, approvalProfileId: null }],
     ['settings.set', { anchor: 'delegation.approvalReviewerEnabled', value: true }],
@@ -49,6 +71,15 @@ describe('declaration-owned permission-changing disclosure', () => {
     ['teams.policy.set', { v: 1, teamId: 'team', managedDefaults: { team: {}, groups: { group: { approvalProfileId: null } } } }],
     ['teams.policy.set', { v: 1, teamId: 'team',
       managedGroupDefaults: { teamGroupId: 'group', defaults: { approvalProfileId: 'permissive' } } }],
+    ['teams.policy.set', { v: 1, teamId: 'team',
+      managedSettings: { target: { kind: 'team' }, settings: { approvalInvolvement: 'own' }, expectedRevision: 0 } }],
+    ['teams.policy.set', { v: 1, teamId: 'team',
+      managedSettings: { target: { kind: 'group', groupId: 'group' }, settings: {}, expectedRevision: 0 } }],
+    // Resetting the level by its name, and a save whose settings hold it beside another name.
+    ['teams.policy.set', { v: 1, teamId: 'team',
+      managedSettings: { target: { kind: 'team' }, settings: {}, settingId: 'approvalInvolvement', expectedRevision: 0 } }],
+    ['teams.policy.set', { v: 1, teamId: 'team', managedSettings: { target: { kind: 'team' },
+      settings: { automaticFixRounds: { maxRounds: 2 }, approvalInvolvement: 'own' }, settingId: 'automaticFixRounds', expectedRevision: 0 } }],
     // These saves replace the stored defaults, so a profile that is left out is removed.
     ['home.policy.set', { expectedRevision: 1, sessionDefaults: null }],
     ['home.policy.set', { expectedRevision: 1, sessionDefaults: { modelByAgentTargetKey: {} } }],
@@ -82,6 +113,10 @@ describe('declaration-owned permission-changing disclosure', () => {
     ['session.approval_reviewer.set', { sessionId: 'session', enabled: false }],
     ['home.policy.set', { expectedRevision: 1, teamsVisibleToMembers: true }],
     ['teams.policy.set', { v: 1, teamId: 'team', admissionMode: 'invite_only' }],
+    ['teams.policy.set', { v: 1, teamId: 'team',
+      managedSettings: { target: { kind: 'team' }, settings: { automaticFixRounds: { maxRounds: 2 } }, settingId: 'automaticFixRounds', expectedRevision: 0 } }],
+    ['teams.policy.set', { v: 1, teamId: 'team',
+      managedSettings: { target: { kind: 'group', groupId: 'group' }, settings: {}, settingId: 'automaticFixRounds', expectedRevision: 0 } }],
   ] as const)('keeps %s %j on the ordinary agent waiver', (actionId, input) => {
     const spec = specs.getActionSpec(actionId);
     const parsed = spec.inputSchema.safeParse(input);

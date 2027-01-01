@@ -267,7 +267,7 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
           issuedAt: 100, expiresAt: 200, homeId: 'home-1', accountId: 'account-1', source,
           initiatorTokenEpoch: 0, initiator: { accountId: 'account-1', machineId: 'worker-1', endpointId: 'a'.repeat(64) },
           target: { custodianAccountId: 'account-1', machineId: 'hub-1', endpointId: 'b'.repeat(64) }, consumer, application },
-          signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.alloc(64).toString('base64url') } },
+          signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.alloc(3309).toString('base64url') } },
         target: { custodianAccountId: 'account-1', brokerMachineId: 'hub-1', endpointId: 'b'.repeat(64), endpointRevision: 1,
           endpoint: { endpointId: 'b'.repeat(64) } },
       };

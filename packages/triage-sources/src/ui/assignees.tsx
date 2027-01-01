@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Avatar, useAccountActorName, usePluginTranslation, type PropertyChoice, type PropertyChoiceDirectory } from '@happier-dev/plugin-ui';
-import { useHostPeopleDirectory } from '@happier-dev/plugin-ui/hostApi';
+import { useHostPeopleDirectory, type HostPeopleDirectory } from '@happier-dev/plugin-ui/hostApi';
 
 /** Reuse the Account display owner without a profile read; unrecognized source handles stay native. */
 export function useTriageSelfAssigneeLabel(accountId: string | undefined) {
@@ -14,7 +14,9 @@ type TriageAssigneeDirectory = Readonly<{
   state: PropertyChoiceDirectory;
   names?: ReadonlyMap<string, string>;
   gainingPeople?: ReadonlySet<string>;
-  giveTask?(accountId: string): Promise<string | null>;
+  readTaskAccessNote?(accountId: string): Promise<string | undefined>;
+  giveTask?: HostPeopleDirectory['giveTask'];
+  endTaskOfferAccess?: HostPeopleDirectory['endTaskOfferAccess'];
 }>;
 const NO_PEOPLE_NAMES: ReadonlyMap<string, string> = new Map();
 
@@ -45,6 +47,8 @@ export function useTriageAssigneeDirectory(input: Readonly<{
   // title keystroke while its picker is closed (round-9 P2 #2).
   const people = host?.people;
   const giveTask = host?.giveTask;
+  const readTaskAccessNote = host?.readTaskAccessNote;
+  const endTaskOfferAccess = host?.endTaskOfferAccess;
   const gainingPeople = React.useMemo(() => new Set(people?.filter(person => person.gainsAccess).map(person => person.accountId)), [people]);
   const choices = React.useMemo((): readonly PropertyChoice[] => people === undefined ? NO_PEOPLE_CHOICES
     : people.map(person => {
@@ -75,7 +79,9 @@ export function useTriageAssigneeDirectory(input: Readonly<{
   const happierDirectory = React.useMemo((): TriageAssigneeDirectory => hostMissing
     ? { choices: NO_PEOPLE_CHOICES, state: { status: 'unavailable',
       unavailableLabel: text('plugins.triage.tasks.assignees.noPeople', 'People can\u2019t be listed here') } }
-    : { choices, names, ...(giveTask === undefined ? {} : { gainingPeople, giveTask }), state: {
+    : { choices, names, gainingPeople, ...(giveTask === undefined ? {} : { giveTask }),
+      ...(readTaskAccessNote === undefined ? {} : { readTaskAccessNote }),
+      ...(endTaskOfferAccess === undefined ? {} : { endTaskOfferAccess }), state: {
       onOpen: () => setOpened(count => count + 1),
       ...(search === true ? { onSearchChange: setQuery } : {}),
       ...(continuation === undefined ? {} : { continuation }),
@@ -84,7 +90,7 @@ export function useTriageAssigneeDirectory(input: Readonly<{
           ...(retry === undefined ? {} : { retry }) }
         : { status: status === 'ready' ? 'ready' : 'loading' }),
     } },
-  [hostMissing, choices, names, gainingPeople, giveTask, status, retry, search, continuation, text]);
+  [hostMissing, endTaskOfferAccess, choices, names, gainingPeople, giveTask, readTaskAccessNote, status, retry, search, continuation, text]);
   if (!input.happier) return input.otherwise === undefined ? undefined : { choices: NO_PEOPLE_CHOICES, state: input.otherwise };
   return happierDirectory;
 }

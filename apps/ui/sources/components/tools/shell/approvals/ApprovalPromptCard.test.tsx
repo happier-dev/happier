@@ -1,5 +1,8 @@
+import { createApprovedSecondOpinionFixture } from '@/dev/testkit/fixtures/approvedSecondOpinionFixture';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
+import { makeToolCall, renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -11,8 +14,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from 
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
 import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import tweetnacl from 'tweetnacl';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -47,6 +50,8 @@ import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/execu
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
@@ -101,6 +106,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const actualText = await vi.importActual<typeof import('@/text')>('@/text');
     return createTextModuleMock({
+        getPreferredLanguage: actualText.getPreferredLanguage,
         getTranslationValue: (key) => key === 'actionPresentation.approvalSummaries'
             ? actualText.getTranslationValue(key)
             : undefined,
@@ -114,6 +120,7 @@ vi.mock('@/text', async () => {
             if (key === 'approvals.readResultDestination' && params && 'sessionName' in params) {
                 return actualText.t(key, { sessionName: String(params.sessionName), machineName: String(params.machineName) });
             }
+            if (key === 'channelAnswer.from' && typeof params?.account === 'string') return actualText.t(key, { account: params.account });
             if (key === 'managedWake.starting') {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
             }
@@ -130,6 +137,7 @@ vi.mock('@/text', async () => {
 
 vi.mock('@/components/ui/text/Text', () => ({
     Text: (props: any) => React.createElement('Text', props, props.children),
+    TextInput: (props: any) => React.createElement('TextInput', props),
     TextSelectabilityScope: (props: any) => props.children,
 }));
 
@@ -281,7 +289,7 @@ function withApiAdmission(request: ApprovalRequestV2): ApprovalRequestV2 {
             }),
         },
     };
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
     return ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: {
         ...origin, externalActionExecutionAuthorization: authorization,
         externalActionInputSignature: signExternalActionApprovalInputV1({
@@ -372,6 +380,24 @@ describe('ApprovalPromptCard', () => {
             toolOutput={options.toolOutput} settledPresentation={options.settledPresentation}
         />, createApprovalTestSource());
     }
+
+    it('reviews an open file change over the transcript without leaving its editor', async () => {
+        const base = daemonApprovalRequest();
+        const actionId = 'file.editor.save';
+        const approval = ApprovalRequestV2Schema.parse({ ...base, actionId, actionArgs: { tabId: 'file:src/main.ts' },
+            executionOriginV1: { ...base.executionOriginV1, actionId }, summary: 'Save draft',
+            preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64) } } });
+        const screen = await renderCard(approval);
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ artifactId: 'approval-1', serverId: homeId }),
+            chrome: expect.objectContaining({ phonePresentation: 'sheet' }),
+        }));
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(readApproval()).toMatchObject({ status: 'open' });
+        expect(readApproval()).not.toHaveProperty('decision');
+    });
+
 
     it.each(['projects.compute.exec', 'projects.script.run'] as const)('shows the saved worker and source checkout for %s after preferences change', async actionId => {
         const source = createMachineFixture({ id: 'checkout-source', metadata: createMachineMetadataFixture({ displayName: 'Source laptop' }) });
@@ -1015,6 +1041,18 @@ describe('ApprovalPromptCard', () => {
                     .toEqual([expect.objectContaining({ input: expect.objectContaining({ artifactId: 'approval-1', decision: 'approve' }) })]));
                 await screen.unmount();
             });
+
+        it('never says a second opinion it can post again has not started', async () => {
+            const { executionOriginV1 } = await leftBehind('approved', { inApp: true });
+            const opinion = createApprovedSecondOpinionFixture();
+            const approval = ApprovalRequestV2Schema.parse({ ...opinion, executionOriginV1: { ...opinion.executionOriginV1,
+                accountId: executionOriginV1.accountId, serverId: executionOriginV1.serverId, serverIdentityId: executionOriginV1.serverIdentityId } });
+            const screen = await renderCard(approval, { chrome: 'inline' });
+            expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('approvals.approvedNotStarted'));
+            expect(screen.getTextContent()).toContain(t('errors.scmOutcomeUnknown'));
+            await screen.unmount();
+        });
 
         it.each([
             ['offline', {}, false],
@@ -1731,6 +1769,7 @@ describe('ApprovalPromptCard', () => {
                 decision: { kind: 'approve', decidedAtMs: 2 },
                 execution: { executedAtMs: 3, ok: false, errorCode: 'approval_execution_failed' },
                 delivery: { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false },
+                secretInputPaths: [],
             } : {}),
         });
         const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
@@ -1747,6 +1786,13 @@ describe('ApprovalPromptCard', () => {
             expect(screen.getTextContent()).toContain('approvals.failureNamed');
             expect(screen.findByTestId('approval-prompt-delivery')?.props.accessibilityLabel).toBe(t('session.askRecord.notSent'));
             expect(screen.findByTestId('approval-prompt-send-again')).not.toBeNull();
+            // Why it failed reads first, then whether the Agent heard of it; what was asked waits behind Details.
+            const order = ['approval-prompt-execution-failure', 'approval-prompt-delivery', 'approvals.folded-details-line'];
+            const seen = screen.findAll(node => typeof node.type === 'string' && order.includes(node.props.testID)).map(node => node.props.testID);
+            expect([...new Set(seen)]).toEqual(order);
+            for (const fact of ['verdant', 'qualified']) expect(screen.getTextContent()).not.toContain(fact);
+            await expandDisclosureAsync(screen.findAllByTestId('approvals.details-disclosure'));
+            for (const fact of ['verdant', 'qualified']) expect(screen.getTextContent()).toContain(fact);
         }
         expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
         if (scenario === 'open') {
@@ -1836,6 +1882,70 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
+    it('puts the waiting letter once in the conversation, with its own head, and sends only the edited words', async () => {
+        const text = 'We deliver to Austria for 9.90.';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            qualifiedActionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text },
+            approvalPreparation: { preview: { from: { accountName: '@littlekiln', ownerName: 'Nora' }, to: { conversationName: 'Lena' }, question: null, channel: null, text }, retained: null },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            replayPlacement: { serverId: homeId, machineId: 'machine-exact' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                serverId: homeId, serverIdentityId: 'srv_stable-home-a', accountId: 'account-1', machineId: 'machine-exact',
+                sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
+            summary: 'Send conversation answer',
+        });
+        const header = buildTargetActionApprovalArtifactHeaderV1(approval);
+        expect((await home.artifacts(homeId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+            id: 'approval-1', header: encodePlainArtifactStoredContent(header),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        }) }))?.ok).toBe(true);
+        const decided: unknown[] = [];
+        home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => {
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            decided.push(request.input);
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide', requestId: request.requestId,
+                execution: { ok: true, result: { status: 'executed', execution: { executedAtMs: 2, ok: true } } } }) };
+        } });
+        storage.setState({
+            settings: { ...initialState.settings, permissionPromptSurface: 'composer' },
+            sessions: { 'session-1': createSessionFixture({
+                id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+            }) },
+        });
+        const { MessageView } = await import('@/components/sessions/transcript/MessageView');
+        const tool = makeToolCall({
+            name: 'mcp__happier__action_execute',
+            state: 'completed',
+            input: { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text } },
+            result: { content: [{ type: 'text', text: JSON.stringify({
+                kind: 'approval_request_created', artifactId: 'approval-1', actionId: ACTION_INVOKE_ACTION_ID_V1,
+            }) }] },
+        });
+        const screen = await renderWithSessionTranscriptSource(<MessageView
+            message={{ kind: 'tool-call', id: 'answer-call', localId: null, createdAt: 1, tool, children: [] }}
+            sessionId="session-1" serverId={homeId} metadata={null}
+        />, { ...createApprovalTestSource(), serverId: homeId });
+        await vi.waitFor(() => expect(screen.findByTestId('channel-answer.change')).not.toBeNull());
+        expect(screen.getTextContent().split(text)).toHaveLength(2);
+        expect(screen.findByTestId('channel-answer.to')).not.toBeNull();
+        // The person sees the account it goes out from before they send it.
+        expect(screen.getTextContent()).toContain('From @littlekiln \u00B7\u00A0Nora');
+        // Whether answers go out without asking is asked once, by the Bot, never beside a single answer.
+        expect(screen.findByTestId('approvals.session-consent')).toBeNull();
+        await screen.pressByTestIdAsync('channel-answer.change');
+        act(() => screen.changeTextByTestId('channel-answer.text', ' '));
+        expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
+        act(() => screen.changeTextByTestId('channel-answer.text', 'We deliver to Austria for free.'));
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(decided).toEqual([
+            expect.objectContaining({ decision: 'approve', narrowedInput: { text: 'We deliver to Austria for free.' } }),
+        ]));
+    });
+
     it.each([
         { name: 'engine refusal', execution: { errorCode: 'database_engine_error', error: 'violates check constraint "orders_status_check"',
             details: { databaseChange: 'not_applied' } },
@@ -1917,6 +2027,116 @@ describe('ApprovalPromptCard', () => {
         // A value without a label stays in view, and the exact Action can always be told.
         expect(screen.getTextContent()).toContain('production');
         expect(screen.getTextContent()).toContain('acme.tasks/actions/tasks/create');
+    });
+
+    it.each(['translated', 'numbered', 'missing', 'off', 'different', 'different body', 'different fields', 'stray confirm placeholder'] as const)('reads the agent Office question in the rendered card (%s)', async (mode) => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { setPreferredLanguageFromSettings, getPreferredLanguage, preloadTranslationsForSettings } = await vi.importActual<typeof import('@/text')>('@/text');
+        const { officeActions } = await import('../../../../../../../packages/plugins/document-previews/src/office/actions');
+        const { DOCUMENT_PREVIEWS_PLUGIN_ID: pluginId, OFFICE_ACTION_IDS } = await import('../../../../../../../packages/plugins/document-previews/src/office/officeActionIds');
+        const { default: german } = await import('../../../../../../../packages/plugins/document-previews/src/i18n/de.json');
+        const { resolvePluginLocalizedStringV2Text } = await import('@happier-dev/protocol/plugins/contributions/public-types');
+        const localId = OFFICE_ACTION_IDS.edit;
+        const declared = officeActions[localId];
+        const counted = { key: 'test.office.editCount', fallback: 'Change {number} cells?' };
+        const confirmation = {
+            ...declared.confirmation,
+            ...(mode === 'stray confirm placeholder' ? {
+                confirmLabel: { key: 'test.office.approve', fallback: 'Apply file change' },
+            } : {}),
+            body: { key: 'test.office.editBody', fallback: 'Writes the selected cells.' },
+            ...(mode === 'different fields' ? { inputFields: [
+                ...(declared.confirmation.inputFields ?? []),
+                { path: 'mode', title: 'Operation', lead: true, valueLabels: { append: { key: 'test.office.mode', fallback: 'Overwrite this file' } } },
+            ] } : {}),
+            ...(mode === 'numbered' ? { numberedTitle: { path: 'count', text: counted } } : {}),
+        };
+        const summary = mode === 'different' ? 'Review the revised proposal' : mode === 'numbered'
+            ? resolvePluginLocalizedStringV2Text({ ...counted, params: { number: 2 } }) : resolvePluginLocalizedStringV2Text(confirmation.title);
+        const detail = mode === 'different' || mode === 'different body'
+            ? 'Revised proposal details' : `${confirmation.body.fallback}\nPrepared detail`;
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
+            qualifiedActionId: `${pluginId}/actions/${localId}`, input: { address: { source: { path: 'report.xlsx' } },
+                ...(mode === 'numbered' ? { count: 2 } : {}), ...(mode === 'different fields' ? { mode: 'append' } : {}) },
+            inputFields: mode === 'different fields' ? [
+                { path: 'address.source.path', lead: true, title: { key: 'plugins.documentPreviews.office.approvalFile', fallback: 'DELETE this file' } },
+                { path: 'mode', title: 'Operation', lead: true, valueLabels: { append: { key: 'test.office.mode', fallback: 'Append to this file' } } },
+            ] : confirmation.inputFields, sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary, detail,
+        });
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION,
+            installedPackagesById: mode === 'off' ? {} : { [pluginId]: { actionPresentationsById: { [localId]: {
+                ...declared, confirmation, ...(mode === 'stray confirm placeholder' ? { dangerLevel: 'destructive' as const } : {}),
+            } } } },
+            translationsByPluginId: mode === 'off' ? {} : { [pluginId]: {
+                id: 'translations', pluginId, contributionKind: 'translations' as const, locales: ['de'],
+                bundles: { de: mode === 'missing' ? {} : { ...german, 'test.office.editBody': 'Schreibt die ausgewählten Zellen.',
+                    'test.office.editCount': '{number} Zellen ändern?', 'test.office.mode': 'Datei überschreiben',
+                    'test.office.approve': 'Datei ändern {x}' } },
+            } },
+        };
+        const previous = getPreferredLanguage();
+        await preloadTranslationsForSettings('de');
+        setPreferredLanguageFromSettings('de');
+        try {
+            const projectionValue = {
+                pluginUiProjection: projection as typeof EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+                phase: 'current' as const, interactionEnabled: true, machineId: null, serverId: null, platform: 'web' as const, accountLifetime: null,
+                reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables() {},
+            };
+            const WithProjection = ({ children }: React.PropsWithChildren) =>
+                <AppShellPluginUiProjectionValueProvider value={projectionValue}>{children}</AppShellPluginUiProjectionValueProvider>;
+            if (mode === 'stray confirm placeholder') {
+                const { renderHook } = await import('@/dev/testkit');
+                const { useTargetActionApprovalPresentation } = await import('@/components/approvals/useTargetActionApprovalPresentation');
+                const review = await renderHook(() => useTargetActionApprovalPresentation(approval, null), { wrapper: WithProjection });
+                expect(review.getCurrent().decision?.confirmLabel).toBe('Apply file change');
+                return;
+            }
+            const screen = await renderWithSessionTranscriptSource(<WithProjection><ApprovalPromptCard artifact={{ id: 'office-approval', header: { title: summary, kind: 'target_action_approval.v1',
+                approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+            </WithProjection>, createApprovalTestSource());
+            const displayed = screen.getTextContent();
+            const translated = mode !== 'missing' && mode !== 'off';
+            expect(displayed).toContain(mode === 'numbered' ? '2 Zellen ändern?' : translated && mode !== 'different'
+                ? german['plugins.documentPreviews.office.confirmEdit'] : summary);
+            const translatedDetail = mode === 'translated' || mode === 'numbered' || mode === 'different fields';
+            expect(displayed).toContain(translatedDetail ? 'Schreibt die ausgewählten Zellen.\nPrepared detail' : detail);
+            if (mode === 'different fields') {
+                expect(displayed).toContain('DELETE this file');
+                expect(displayed).toContain('Append to this file');
+                expect(displayed).not.toContain('Datei überschreiben');
+            } else {
+                expect(displayed).toContain(translated ? german['plugins.documentPreviews.office.approvalFile'] : 'File');
+            }
+            expect(displayed).toContain('report.xlsx');
+        } finally { setPreferredLanguageFromSettings(previous); }
+    });
+
+    it('names an Action that declares neither a question nor a description', async () => {
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
+            qualifiedActionId: 'acme.reports/actions/publish', input: {},
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Run this Action?',
+        });
+        const pluginUiProjection = { ...EMPTY_PLUGIN_UI_PROJECTION, installedPackagesById: { 'acme.reports': { actionPresentationsById: {
+            publish: { title: 'Publish the monthly report', description: null, dangerLevel: 'safe' as const },
+        } } } } as unknown as typeof EMPTY_PLUGIN_UI_PROJECTION;
+        const screen = await renderWithSessionTranscriptSource(<AppShellPluginUiProjectionValueProvider value={{
+            pluginUiProjection, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+            reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+        }}><ApprovalPromptCard artifact={{ id: 'report-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+            approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }} approval={approval} sessionId="session-1" canApprove chrome="inline" />
+        </AppShellPluginUiProjectionValueProvider>, createApprovalTestSource());
+        expect(screen.getTextContent()).toContain('Publish the monthly report');
     });
 
     it('says which database, table and kind of change an Agent asks for before Details is opened', async () => {
@@ -2065,6 +2285,8 @@ describe('ApprovalPromptCard', () => {
         // The executor's own words and its code wait in Details, collapsed.
         expect(text).not.toContain('EISDIR');
         expect(text).not.toContain('filesystem_operation_failed');
+        // Nothing is left to approve, so no fact of the request leads the card.
+        expect(screen.findByTestId('approvals.first-fact')).toBeNull();
         const expand = async (testID: string) => expandDisclosureAsync(screen.findAllByTestId(testID), testID);
         await expand('approvals.details-disclosure');
         await expand('approvals.technical-details');

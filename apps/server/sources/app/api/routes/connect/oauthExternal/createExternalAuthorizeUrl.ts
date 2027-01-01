@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { SupporterDiscordRecordBinding, SupporterGitHubAttempt } from "@/app/supporter/supporterLinkBindings";
 import { auth } from "@/app/auth/auth";
-import { isOAuthStateUnavailableError } from "@/app/auth/oauthStateErrors";
 import { generatePkceVerifier, pkceChallengeS256 } from "@/app/oauth/pkce";
 import { oauthStateAttemptKey } from "../connectRoutes.oauthStateAttempt";
 import type { OAuthFlowProvider } from "@/app/oauth/providers/types";
@@ -9,7 +8,7 @@ import type { ProviderReference } from "@/app/auth/providers/providerReference";
 import type { GitHubAppManagementAuthenticationV1 } from "@/app/integrations/github/githubManagedApp";
 import { db } from "@/storage/db";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { buildRedirectUrl, resolveOauthStateAttemptTtlMsFromEnv } from "./oauthExternalConfig";
+import { buildRedirectUrl, resolveDesktopOAuthReturnScheme, resolveOauthStateAttemptTtlMsFromEnv } from "./oauthExternalConfig";
 import type { TeamOAuthAdmissionSeed } from "./teamAdmissionStartBinding";
 import { resolveOAuthSecurityBinding } from "./oauthSecurityBinding";
 import { startBrokerOAuthBrowserAttempt } from "./brokerSignInBrowserAttempt";
@@ -57,6 +56,8 @@ type ExternalAuthorizeFlowParams =
           admission?: TeamOAuthAdmissionSeed;
           connectFinalization?: "credential_adoption_v1";
           webAppOAuthReturnUrl?: string | null;
+          desktopCallbackScheme?: string;
+          appReturnPath?: string;
       }>
     | Readonly<{
           flow: "connect";
@@ -97,7 +98,7 @@ type ExternalAuthorizeFlowParams =
           webAppOAuthReturnUrl?: string | null;
       }>;
 
-export type ExternalAuthorizeAttempt = Readonly<{ url: string; attemptId: string }>;
+export type ExternalAuthorizeAttempt = Readonly<{ url: string; attemptId: string; desktopAttemptId?: string }>;
 
 export async function createExternalAuthorizeAttempt(
     params: ExternalAuthorizeFlowParams,
@@ -113,6 +114,9 @@ export async function createExternalAuthorizeAttempt(
     const pkceCodeVerifier = generatePkceVerifier(64);
     const codeChallenge = pkceChallengeS256(pkceCodeVerifier);
     const nonce = randomBytes(32).toString("base64url");
+    const appScheme = resolveDesktopOAuthReturnScheme(
+        "desktopCallbackScheme" in params ? params.desktopCallbackScheme : undefined,
+    );
 
     // Both the provisioning (`auth`) and the authenticated (`connect`) Team start
     // seed the same admission authority and the same Team-owned connection.
@@ -143,20 +147,16 @@ export async function createExternalAuthorizeAttempt(
     for (let i = 0; i < 3; i++) {
         sid = randomKeyNaked(24);
         if (broker) {
-            let state: string;
-            try {
-                state = await createHomeOAuthStateToken(params, sid);
-            } catch (error) {
-                if (isOAuthStateUnavailableError(error)) return null;
-                throw error;
-            }
+            const state = await createHomeOAuthStateToken(params, sid);
             brokerAttempt = await startBrokerOAuthBrowserAttempt({
                 broker, sid, state, signal: signal ?? new AbortController().signal,
             });
         }
-        const desktopScheme = params.flow === "auth" ? params.desktopCallbackScheme : undefined;
-        const webAppOAuthReturnUrl = desktopScheme
-            ? buildRedirectUrl(`${desktopScheme}://oauth/${encodeURIComponent(params.providerId)}`, { desktopAttemptId: sid })
+        const appReturnPath = "appReturnPath" in params && params.appReturnPath
+            ? params.appReturnPath
+            : `oauth/${encodeURIComponent(params.providerId)}`;
+        const webAppOAuthReturnUrl = appScheme
+            ? buildRedirectUrl(`${appScheme}://${appReturnPath}`, params.flow === "auth" ? { desktopAttemptId: sid } : {})
             : params.webAppOAuthReturnUrl;
         const admission = teamAdmissionSeed?.kind === "team_jit_identity"
             ? { ...teamAdmissionSeed, authAttemptId: sid }
@@ -230,20 +230,9 @@ export async function createExternalAuthorizeAttempt(
         }
     }
     if (!sid) return null;
-    if (brokerAttempt) return { url: brokerAttempt.url, attemptId: sid };
-    const repeatKeyId = oauthStateAttemptKey(sid);
+    if (brokerAttempt) return { url: brokerAttempt.url, attemptId: sid, ...(appScheme && params.flow === "auth" ? { desktopAttemptId: sid } : {}) };
 
-    let state: string;
-    try {
-        state = await createHomeOAuthStateToken(params, sid);
-    } catch (error) {
-        if (isOAuthStateUnavailableError(error)) {
-            await db.repeatKey.delete({ where: { key: repeatKeyId } }).catch(() => undefined);
-            return null;
-        }
-        throw error;
-    }
-
+    const state = await createHomeOAuthStateToken(params, sid);
     const scope = params.provider.resolveScope({ env: params.env, flow: params.flow });
     const url = await params.provider.resolveAuthorizeUrl({
         env: params.env,
@@ -253,7 +242,7 @@ export async function createExternalAuthorizeAttempt(
         codeChallengeMethod: "S256",
         nonce,
     });
-    return { url, attemptId: sid };
+    return { url, attemptId: sid, ...(appScheme && params.flow === "auth" ? { desktopAttemptId: sid } : {}) };
 }
 
 function createHomeOAuthStateToken(params: ExternalAuthorizeFlowParams, sid: string): Promise<string> {

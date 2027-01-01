@@ -5,8 +5,6 @@ export type StressTestPeerMediationTopology = Readonly<{
   routeGrantSigning: Readonly<{
     keyId: string;
     privateKeySeedBase64Url: string;
-    publicKeyBase64Url: string;
-    expiresAt: string;
   }>;
 }>;
 

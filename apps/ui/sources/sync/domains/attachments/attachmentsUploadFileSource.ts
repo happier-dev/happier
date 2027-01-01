@@ -28,6 +28,7 @@ export type AttachmentFolderEntry = AttachmentFolderSourceEntryV1<AttachmentsUpl
 export type AttachmentUploadSource = AttachmentSourceV1<AttachmentsUploadFileSource>;
 
 export type AddWebAttachmentsOptions = Readonly<{
+    inline?: boolean;
     sources?: readonly AttachmentUploadSource[];
     pastedText?: Readonly<{
         number: number;

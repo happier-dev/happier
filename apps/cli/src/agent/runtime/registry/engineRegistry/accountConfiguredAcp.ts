@@ -27,7 +27,8 @@ import {
   projectConfiguredAcpLaunchFacts, projectConfiguredAcpLaunchMaterial,
   type AdmittedConfiguredAcpLaunch, type ConfiguredAcpLaunchFactsV1, type ConfiguredAcpLaunchMaterialV1,
 } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
-import { ensureAcpLaunchForSession } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
+import { ensureAcpLaunchForSession, type AcpLaunchDefinition, type AcpLaunchResolution } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
+import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { resolveAcpRuntimeLaunch } from '@/agent/acp/runtime/definition/launch';
 import type { AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
@@ -154,7 +155,11 @@ export async function resolveAccountConfiguredAcpLaunch(
   const assertAccountCurrent = source.assertCurrent;
   // This launch retains its selected definition; later catalog reads configure
   // the next launch without withdrawing this one's captured configuration.
-  type LaunchRequest = Parameters<PublicAcpHostLaunchResolver>[0] & Readonly<{ processEnv?: NodeJS.ProcessEnv }>;
+  type LaunchRequest = Parameters<PublicAcpHostLaunchResolver>[0] & Readonly<{
+    processEnv?: NodeJS.ProcessEnv;
+    resolveExecutable?: (selection: Readonly<{ accountId?: string; definition: AcpLaunchDefinition; cwd: string }>) =>
+      Promise<Readonly<{ spec: AgentCliLaunchSpec; resolved: Extract<AcpLaunchResolution, { kind: 'ready' }> }>>;
+  }>;
   const resolveLaunchMaterial = async (request: LaunchRequest) => {
     await assertAccountCurrent();
     const launchInputs = await source.prepareLaunch();
@@ -170,17 +175,21 @@ export async function resolveAccountConfiguredAcpLaunch(
         savedSecretResources: launchInputs.snapshot.savedSecretResources,
         savedSecretMaterializer: launchInputs.savedSecretMaterializer,
     });
-    const resolved = await ensureAcpLaunchForSession({
+    const selection = {
       accountId: launchInputs.accountId,
       definition: { id: configuredBackend.backendId, title: configuredBackend.title, launch: configuredBackend.launch },
-      platform: process.platform, arch: process.arch, env: processEnv,
-      cwd: request.cwd, launchEnv,
+      cwd: request.cwd,
+    };
+    const native = await request.resolveExecutable?.(selection);
+    const resolved = native?.resolved ?? await ensureAcpLaunchForSession({
+      ...selection, platform: process.platform, arch: process.arch, env: processEnv, launchEnv,
       settings: launchInputs.snapshot.settings, machineId: await readActiveMachineId() ?? '',
     });
     await assertAccountCurrent();
     return Object.freeze({
       material: projectConfiguredAcpLaunchMaterial(resolved, launchEnv),
       secretValues,
+      ...(native ? { nativeSpec: native.spec } : {}),
     });
   };
   const resolveHostLaunch: PublicAcpHostLaunchResolver = async (request) => {
@@ -191,7 +200,7 @@ export async function resolveAccountConfiguredAcpLaunch(
   };
   const facts = projectConfiguredAcpLaunchFacts(definitionId, configuredBackend);
   /** The daemon's admitted result: non-secret facts for the runner bootstrap and launch material it keeps. */
-  const admitLaunch = async (request: LaunchRequest): Promise<AdmittedConfiguredAcpLaunch> => ({
+  const admitLaunch = async (request: LaunchRequest): Promise<AdmittedConfiguredAcpLaunch & Readonly<{ nativeSpec?: AgentCliLaunchSpec }>> => ({
     facts, ...await resolveLaunchMaterial(request),
   });
   await assertAccountCurrent();
@@ -247,6 +256,7 @@ async function buildConfiguredAcpHostLaunch(
   const definition = normalizeConfiguredAcpDefinition({ backend, launch: { kind: 'ready', ...resolved }, launchEnv });
   const launch = await resolveAcpRuntimeLaunch({ definition, cwd: request.cwd, processEnv });
   return Object.freeze({
+    permissionIndependentLaunch: Object.freeze({ canReopen: backend.capabilities.supportsLoadSession === true }),
     command: launch.command, args: Object.freeze([...launch.args]), env: Object.freeze({ ...launch.env }),
     unsetEnv: Object.freeze([]),
     timeouts: Object.freeze({}),

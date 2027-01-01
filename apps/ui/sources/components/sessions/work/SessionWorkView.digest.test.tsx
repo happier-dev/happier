@@ -271,9 +271,11 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
       expect(work.screen.getTextContent()).toContain('Runbook published');
       expect(census.read().some(timer => timer.consumer === 'relative-time')).toBe(true);
       await work.setPresented(false);
-      const fires = census.readFires();
+      // The App's own background reads may retry meanwhile; the hidden page itself keeps no clock running.
+      const holdsRelativeTime = () => census.read().some(timer => timer.consumer === 'relative-time');
+      expect(holdsRelativeTime()).toBe(false);
       await act(async () => { vi.advanceTimersByTime(180_000); });
-      expect(census.readFires().timeout - fires.timeout).toBe(0);
+      expect(holdsRelativeTime()).toBe(false);
       // This pane also has Work rows using the shared clock; their other deadlines are not this leaf's demand.
       const deliveredAt = Date.now();
       await act(async () => { storage.getState().applyMessages('lead', [{

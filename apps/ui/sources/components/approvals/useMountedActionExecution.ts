@@ -1,10 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { resumeActionExecutionResult, type ActionApprovalContinuation } from './actionApprovalContinuation';
@@ -251,7 +252,7 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
             ...(operation?.reviewNativeSignInLaunch ? { reviewNativeSignInLaunch: operation.reviewNativeSignInLaunch } : {}),
         });
         if (!result.ok) return deliverToCaller(result);
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (!pending.success) return deliverToCaller(result);
         if (!invocationCurrent()) return deliver(() => retired(requestId), false);
         const settled = await resumeActionExecutionResult({ result, actionId, actionInput: capturedInput, scope: capturedScope,

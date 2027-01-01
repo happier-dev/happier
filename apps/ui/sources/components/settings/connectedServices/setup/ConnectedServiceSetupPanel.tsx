@@ -81,7 +81,7 @@ export type ConnectedServiceSetupPanelProps = Readonly<{
     initialMachineTarget?: MachineAdministrationTargetV1 | null;
     registry?: ConnectedServiceRegistrySnapshot;
     /** The enclosing page consumes this selected method's demand; the controller owns the choice. */
-    onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => void;
+    onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'], ownMachines?: boolean) => void;
     /** Consumer-scoped setup must finish on its captured controller. */
     targetLocked?: boolean;
     /** A use no agent signs in for leads with the service's declared default method (see the controller's panel intent). */
@@ -232,19 +232,20 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     const { features: homeFeatures } = useConnectedAccountHomeFeatures(accountScope?.serverId, props.target.kind === 'catalog');
     const selectionKey = JSON.stringify([accountScope ? serverAccountScopeKeySuffix(accountScope) : null, props.target]);
     const [method, setMethod] = React.useState<Readonly<{ key: string; id: string | null }>>({ key: selectionKey, id: null });
-    const selectedModeId = method.key === selectionKey ? method.id : null;
+    const selectedModeId = (method.key === selectionKey ? method.id : null) ?? (props.target.kind === 'reconnect' ? props.target.modeId ?? null : null);
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
-        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);
+        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']; ownMachines?: boolean }> | null>(null);
     const machineRequired = machineDemand?.key === selectionKey ? machineDemand.required : false;
     const machineAvailability = machineDemand?.key === selectionKey ? machineDemand.availability : undefined;
-    const reportMachineRequirement = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => setMachineDemand(current =>
-        current?.key === selectionKey && current.required === required && current.availability === availability
-            ? current : { key: selectionKey, required, availability }), [selectionKey]);
+    const ownMachines = machineDemand?.key === selectionKey ? machineDemand.ownMachines : undefined;
+    const reportMachineRequirement = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'], ownMachines?: boolean) => setMachineDemand(current =>
+        current?.key === selectionKey && current.required === required && current.availability === availability && current.ownMachines === ownMachines
+            ? current : { key: selectionKey, required, availability, ownMachines }), [selectionKey]);
     const selectMode = React.useCallback((id: string) => setMethod({ key: selectionKey, id }), [selectionKey]);
-    React.useLayoutEffect(() => props.onMachineRequirementChange?.(machineRequired, machineAvailability), [machineRequired, machineAvailability, props.onMachineRequirementChange]);
+    React.useLayoutEffect(() => props.onMachineRequirementChange?.(machineRequired, machineAvailability, ownMachines), [machineRequired, machineAvailability, ownMachines, props.onMachineRequirementChange]);
     const defaultTargetSelection = useMachineAdministrationTargetSelection(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
-        { enabled: props.targetSelection === undefined && machineRequired,
+        { enabled: props.targetSelection === undefined && machineRequired, ...(ownMachines ? { machines: 'own' as const } : {}),
             ...(props.initialMachineTarget !== undefined ? { initialTarget: props.initialMachineTarget } : {}) },
     );
     const targetSelection = props.targetSelection ?? defaultTargetSelection;

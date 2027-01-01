@@ -1,4 +1,6 @@
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { buildRunScopedExecutionPermissionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { AgentState } from '@happier-dev/session-core/state';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
@@ -34,7 +36,26 @@ function questionRequest(id: string, createdAt: number, questions: readonly unkn
     };
 }
 
-export function createQuestionAttentionFixture(now: number): ActivityAttentionSource {
+const helperRequestId = (runId: string) => buildRunScopedExecutionPermissionRequestId({ runId, controllerOccurrenceId: 'one', providerRequestId: 'question' });
+const pictureQuestion = {
+    id: 'pictures', selection: 'single', required: true, question: 'Which path should the pictures helper take?',
+    options: [{ id: 'direct', label: 'Direct' }, { id: 'scenic', label: 'Scenic' }],
+};
+const roundingQuestion = {
+    id: 'rounding', selection: 'single', required: true, question: 'Should sale prices be rounded?',
+    options: [
+        { id: 'round', label: 'Round to whole euros', description: 'The soup bowl costs 60 cents more.' },
+        { id: 'exact', label: 'Keep the exact 20% off', description: 'Every price ends in cents.' },
+    ],
+};
+
+/** The running helpers behind `helpers`, as their Session's Run list names them. */
+export const HELPER_QUESTION_RUNS = ([['winter-offer', 'run-pictures', 'Prepare the winter pictures'], ['winter-offer', 'run-prices', 'Check the sale prices'],
+    ['spring-catalogue', 'run-photos', 'Sort the photos']] as const).map(([sessionId, runId, title]) => ({ sessionId, run: ExecutionRunPublicStateSchema.parse({
+        runId, callId: runId, sidechainId: runId, status: 'running', startedAtMs: 1, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming', intent: 'delegate', display: { title } }) }));
+
+export function createQuestionAttentionFixture(now: number, helpers = false): ActivityAttentionSource {
     const active = (id: string, name: string, requests?: Requests, manager?: string) => {
         const session = createSessionFixture({
             id, serverId: QUESTION_FIXTURE_HOME, active: true, updatedAt: now, activeAt: now,
@@ -43,7 +64,17 @@ export function createQuestionAttentionFixture(now: number): ActivityAttentionSo
         });
         return session.metadata ? { ...session, metadata: { ...session.metadata, name } } : session;
     };
-    const sessions = [
+    const waits = { mode: 'wait', lasting: false } as const;
+    const sessions = helpers ? [
+        active('winter-offer', 'Winter offer', {
+            tax: questionRequest('tax', now - 12 * MINUTE, [taxQuestion], waits),
+            [helperRequestId('run-pictures')]: questionRequest('pictures', now - 8 * MINUTE, [pictureQuestion], waits),
+            [helperRequestId('run-prices')]: questionRequest('prices', now - 6 * MINUTE, [roundingQuestion], waits),
+        }),
+        active('spring-catalogue', 'Spring catalogue', {
+            [helperRequestId('run-photos')]: questionRequest('photos', now - 4 * MINUTE, [pictureQuestion], waits),
+        }),
+    ] : [
         active('checkout', 'Checkout redesign'),
         active('approval', 'Release checks', {
             release: { tool: 'Bash', createdAt: now - 2 * MINUTE, arguments: { command: 'pnpm test' } },

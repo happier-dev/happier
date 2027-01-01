@@ -57,6 +57,102 @@ export type ViewCheckCopy = Readonly<{
     /** The words after the number while nobody wrote their own. */
     messageWords: (params: Limit) => string;
     noAi: string;
+    /** The answer that starts a Workflow the person already has; `workflow` is its own name. */
+    runOwn: string;
+    ownOrder: (params: Readonly<{ workflow: string }>) => string;
+    /** Above its fields, each with where its value comes from. */
+    ownFields: string;
+    ownNoFields: string;
+    fromNumber: string;
+    fromLimit: string;
+    fromDay: string;
+    fromChart: string;
+    fixedValue: string;
+    /** Names every field that still needs a value. */
+    needsFields: (params: Readonly<{ fields: string }>) => string;
+    ownGone: string;
+    /** Under its name, in the picture of what arrives. */
+    ownReturns: string;
+    /** The same where the notice can't name its check. */
+    ownReturnsApart: string;
+    ownApart: (params: Readonly<{ workflow: string }>) => string;
+    /** Stands for its name where that can't be read. */
+    ownThing: string;
+    /** The one choice of everything that can run: a Workflow, a script, a prompt or something that starts by itself. */
+    ownWhich: string;
+    needsOwn: string;
+    ownScript: string;
+    scripts: string;
+    needsProject: string;
+    needsScript: string;
+    scriptGone: string;
+    promptGone: string;
+    promptsFailed: string;
+    /** What a check hands to a script: names in a variable of its environment. */
+    scriptGets: (params: Readonly<{ names: string; variable: string }>) => string;
+    /** Under it, while scripts ask before they run for an Agent. */
+    scriptAsks: string;
+    promptGets: string;
+    /** Stands where the Agent's words would be written. */
+    promptThen: string;
+    ownRunning: (params: Readonly<{ workflow: string }>) => string;
+    ownDone: (params: Readonly<{ workflow: string }>) => string;
+    ownStopped: (params: Readonly<{ workflow: string }>) => string;
+    seeReturned: string;
+    /** The two answers to "what happens then". */
+    tellMe: string;
+    lookInto: string;
+    /** Under the second one: what arrives when. */
+    lookOrder: string;
+    /** Where the notice can't name its check, what was found stands with the check instead. */
+    lookOrderApart: string;
+    /** What the Agent is told while nobody wrote it; `value` is the number the check read. */
+    lookPrompt: (params: Named & Readonly<{ value: string }>) => string;
+    lookPromptHome: (params: Named) => string;
+    startsWhenOn: (params: Readonly<{ computer: string }>) => string;
+    /** Under a crossing whose work had no computer: the person starts it, it doesn't start by itself. */
+    startOnceOn: (params: Readonly<{ computer: string }>) => string;
+    /** Its button was pressed and the Home has nothing left to start it from. */
+    startGone: string;
+    needsAgent: string;
+    /** The setting's row, with its line below. */
+    noNumber: string;
+    noNumberLine: string;
+    /** What became of it, on the check, its row and its notice. */
+    isLooking: (params: Readonly<{ agent: string }>) => string;
+    looked: (params: Readonly<{ agent: string }>) => string;
+    lookFailed: (params: Readonly<{ agent: string }>) => string;
+    improveOrder: string;
+    improveOrderApart: string;
+    /** What an experiment that starts from the check may do by itself; each choice has a line under it. */
+    howFar: string;
+    farSuggest: string;
+    farSuggestLine: string;
+    farVersions: string;
+    farVersionsLine: string;
+    farVisitors: string;
+    farVisitorsLine: string;
+    /** Why visitors can’t be chosen where the app was never put online. */
+    noVisitors: string;
+    whoSees: string;
+    /** How many of a hundred see a new version. */
+    visitorShare: (params: Readonly<{ share: number }>) => string;
+    /** Nobody named a number that must stay. */
+    nothingNamed: string;
+    experiment: string;
+    experimentLine: string;
+    setUp: string;
+    /** The window stays open while an Agent finds a way to measure it. */
+    askedAgent: string;
+    needsExperiment: string;
+    /** Under the number that went past its limit, while the experiment runs, waits, has ended or was stopped. */
+    isImproving: string;
+    improveAsks: string;
+    improved: string;
+    improveStopped: string;
+    seeFound: string;
+    /** In an Agent's place where the check names none. */
+    anAgent: string;
     settings: string;
     /** What the number is called where it is a token in a text. */
     value: string;
@@ -74,6 +170,12 @@ export type ViewCheckCopy = Readonly<{
     homeSealed: string;
     /** A browser can't give the approval a check of the Home needs. */
     homeNeedsApp: string;
+    /** The Home writes to a Telegram chat with the bot's token; without one, a computer can look and send instead. */
+    needsSecret: string;
+    computerCanSend: (params: Readonly<{ computer: string }>) => string;
+    letComputerLook: (params: Readonly<{ computer: string }>) => string;
+    /** The chosen places are ones the Home doesn't reach. */
+    computerSends: (params: Readonly<{ computer: string }>) => string;
     /** A check the Home makes is one the person approved; `limit` is the one that counts until then. */
     approveLimit: (params: Pick<Limit, 'limit'>) => string;
     approveRule: string;
@@ -107,7 +209,9 @@ export type ViewCheckCopy = Readonly<{
     /** The limit's own row, whose value stands beside it. */
     crosses: (params: Pick<Limit, 'side'>) => string;
     /** What happened, over the page: past its limit, and the day. */
-    pastOn: (params: Limit & Readonly<{ day: string }>) => string;
+    pastOn: (params: Readonly<{ value: string; day: string }>) => string;
+    /** `week` is the day an older week began; null for the last whole week. */
+    pastWeek: (params: Readonly<{ value: string; week: string | null }>) => string;
     firstLook: (params: Readonly<{ date: string }>) => string;
     latestLimit: (params: Limit) => string;
     /** A fact's label; its value is `toldCount`. */
@@ -143,6 +247,16 @@ export type ViewCheckCopy = Readonly<{
     /** `day` is "tomorrow" and the like, or null for today. */
     firstLookAt: (params: Readonly<{ day: string | null; time: string }>) => string;
     lastLookAt: (params: Readonly<{ time: string }>) => string;
+    /** The quiet line of "Check now" in a menu. */
+    usesNoAi: string;
+    /** On the check's own line while it looks because somebody asked, and right after. */
+    looking: string;
+    readNow: string;
+    checkNowFailed: string;
+    checkNowPaused: string;
+    /** `computer` is null where its name isn't known. */
+    checkNowOffline: (params: Readonly<{ computer: string | null }>) => string;
+    checkNowUnsupported: string;
     /** Written at the limit's line on the chart. */
     limitMark: (params: Limit) => string;
     /** After a change on the check's own page. */

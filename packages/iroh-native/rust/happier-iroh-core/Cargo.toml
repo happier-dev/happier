@@ -21,16 +21,18 @@ serde_json = "1"
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
 
 # Keep the native transport and relay protocol on one audited release line.
-# Native endpoints retain the platform features and select AWS-LC for hybrid
-# key exchange. Browser wasm keeps ring. Both use the same pinned Iroh release.
+# Native endpoints retain the platform features and select AWS-LC. Browser wasm
+# uses ring with ML-KEM. Both prefer hybrid key exchange on one pinned release.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-iroh = { version = "=1.1.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["metrics", "fast-apple-datapath", "portmapper", "tls-aws-lc-rs"] }
+# The Home HTTPS forwarder takes rustls' default group order, so the preference
+# is stated here and not only through Iroh.
 rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 # Read Iroh’s negotiated peer group without selecting a second crypto provider.
-noq = { version = "1.2", default-features = false, features = ["rustls"] }
+noq = { version = "1.7", default-features = false, features = ["rustls"] }
 # Test-fixture only (`test-relay-fixture`): the same pinned relay release the
 # deployment runs, used to serve one local plain-HTTP relay.
-iroh-relay = { version = "=1.1.0", features = ["server"], optional = true }
+iroh-relay = { version = "=1.7.0", features = ["server"], optional = true }
 # Only the native filesystem key store mints a fresh endpoint seed; a browser
 # endpoint always receives its persisted seed from the caller.
 getrandom = "=0.3.3"
@@ -49,8 +51,11 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "
 # The browser build carries no native TCP/loopback modules, so tokio's `net`
 # feature (and its mio dependency, which has no wasm32 backend) is excluded.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-iroh = { version = "=1.1.0", default-features = false, features = ["tls-ring"] }
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring-ml-kem"] }
 tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -1,4 +1,5 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { matchesQualifiedConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -16,6 +17,8 @@ import {
     runCoalescedConditionalHttpRequest,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
+
+const accountProfileAnswer = answerReader(AccountProfileSchema);
 
 const ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_ACCEPT = 'application/json;happier-account-profile-projection=connected-accounts-v1';
 const ACCOUNT_PROFILE_CONNECTED_ACCOUNTS_NAMESPACE = 'account-profile-connected-accounts';
@@ -68,7 +71,7 @@ async function readConnectedAccountProfile(account: LazyActionAccountContext,
             }
             return null;
         }
-        const parsed = AccountProfileSchema.parse(await response.json());
+        const parsed = accountProfileAnswer.parse(await response.json());
         const etag = response.headers?.get?.('etag')?.trim();
         writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
         return parsed;

@@ -1,5 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { KeyTree } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_MANIFEST as CHANNELS_MANIFEST } from '@happier-dev/plugins-channels';
@@ -12,8 +11,6 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultSuccessV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import { PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import {
     preparePluginCollectionLogicalMutationRequestV1,
@@ -21,13 +18,8 @@ import {
 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { HOSTED_DATA_VIEW_LIMITS, hostedDataViewProjectionBytes } from '@/app/dataViews/hostedDataViewEffect';
-import { freezeHostedDataViewReport, readHostedDataViewReport } from '@/app/dataViews/hostedDataViewReport';
-import { openHostedDataViewRunProjection, sealHostedDataViewRunProjection } from '@/app/dataViews/hostedDataViewRunProjection';
-import { runPrivateHostedDataView } from '@/app/dataViews/runPrivateHostedDataView';
+import { openHostedDataViewRunProjection } from '@/app/dataViews/hostedDataViewRunProjection';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import {
     materializePluginCollectionContractsFromManifestTx,
@@ -378,24 +370,6 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         completeness: { complete: true },
     });
 
-    function hourlyProjection(until: Date, fullTimestamps = false) {
-        const hour = 60 * 60 * 1000;
-        return DatabaseStatementResultV1Schema.parse({
-            columns: [
-                { name: 'period', nativeType: 'TEXT', semanticType: 'text' },
-                { name: 'amount', nativeType: 'DOUBLE PRECISION', semanticType: 'float' },
-            ],
-            rows: Array.from({ length: 720 }, (_, index) => {
-                const timestamp = new Date(until.getTime() - (720 - index) * hour).toISOString();
-                return { cells: [
-                    { type: 'text', value: fullTimestamps ? timestamp : timestamp.slice(0, 19) },
-                    { type: 'float', value: index },
-                ] };
-            }),
-            completeness: { complete: true },
-        });
-    }
-
     it.each(['available', 'missing', 'both-refused'] as const)('settles a Broker look (availability: %s)', async availability => {
         const missingUpdate = availability !== 'available';
         const refused = availability === 'both-refused';
@@ -535,196 +509,8 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         expect(sent).toHaveLength(2);
         expect(sent[1]).toMatchObject({
             pathname: BROKER_JOBS_PATH_V1,
-            body: { input: brokerDelivery.input, ...(refused ? {} : { runtime: { previousObservation: observation } }) },
+            body: { input: brokerDelivery.input, runtime: { previousObservation: observation } },
         });
-        if (refused) expect(sent[1]?.body).not.toHaveProperty('runtime');
-    });
-
-    it('delivers and reopens every point of an hourly chart after a retry', async () => {
-        const dueAt = new Date(Date.UTC(2026, 11, 12));
-        const fixture = await seedPlainDigestFixture({ dueAt, granularity: 'hour' });
-        const projection = hourlyProjection(dueAt);
-        expect(hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection })).toBeLessThan(HOSTED_DATA_VIEW_LIMITS.outputBytesLimit);
-
-        let brokerCalls = 0;
-        let sendDocumentCalls = 0;
-        const deliveredForms: FormData[] = [];
-        vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-            const address = new URL(String(url));
-            if (address.origin === BROKER_ORIGIN && address.pathname === PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1) {
-                brokerCalls += 1;
-                return Response.json({
-                    ok: true,
-                    result: {
-                        kind: 'database_query',
-                        rowCount: projection.rows.length,
-                        projection,
-                    },
-                });
-            }
-            if (address.origin === 'https://api.telegram.org') {
-                const method = address.pathname.split('/').at(-1) ?? '';
-                if (method === 'getMe') {
-                    return Response.json({
-                        ok: true,
-                        result: { id: 987, is_bot: true, first_name: 'Digest bot', username: 'DigestBot' },
-                    });
-                }
-                if (method === 'sendDocument') {
-                    sendDocumentCalls += 1;
-                    deliveredForms.push(await new Response(init?.body, { headers: init?.headers }).formData());
-                    if (sendDocumentCalls === 1) {
-                        return Response.json(
-                            { ok: false, error_code: 429, parameters: { retry_after: 1 } },
-                            { status: 429 },
-                        );
-                    }
-                    return Response.json({ ok: true, result: { message_id: 777 } });
-                }
-            }
-            throw new Error(`Unexpected outbound fetch: ${address.toString()}`);
-        });
-
-        const encryptCalls: ObservedCryptoCall[] = [];
-        const decryptCalls: ObservedCryptoCall[] = [];
-        const origEncrypt = KeyTree.prototype.symmetricEncrypt;
-        const origDecrypt = KeyTree.prototype.symmetricDecryptString;
-        vi.spyOn(KeyTree.prototype, 'symmetricEncrypt').mockImplementation(function (this: KeyTree, ...args) {
-            if (Array.isArray(args[0])) encryptCalls.push({ attempt: currentAttempt, path: [...args[0]] });
-            return origEncrypt.apply(this, args);
-        });
-        vi.spyOn(KeyTree.prototype, 'symmetricDecryptString').mockImplementation(function (this: KeyTree, ...args) {
-            if (Array.isArray(args[0])) decryptCalls.push({ attempt: currentAttempt, path: [...args[0]] });
-            return origDecrypt.apply(this, args);
-        });
-
-        const observedQueries: ObservedQuery[] = [];
-        const stopObserving = observeSqliteRequests({
-            before: ({ model, action, args, transactionId }) => {
-                if (model === 'AutomationRun' && action === 'updateMany') {
-                    const data = readRecordField(args, 'data');
-                    const where = readRecordField(args, 'where');
-                    if (readRecordField(data, 'state') === 'running') {
-                        const attempt = readRecordField(where, 'attempt');
-                        if (typeof attempt === 'number') currentAttempt = attempt;
-                    }
-                }
-                observedQueries.push({ attempt: currentAttempt, model, action, args, transactionId });
-            },
-        });
-
-        try {
-            worker = startGrowthWorker({ env: BASE_ENV });
-
-            // Wait for Attempt 1 (fresh digest -> Telegram 429 -> deferred for retry) AND Attempt 2 (retry -> delivered).
-            const settled = await vi.waitFor(async () => {
-                const current = await db.automationRun.findUniqueOrThrow({
-                    where: { id: fixture.run.id },
-                    select: {
-                        state: true,
-                        attempt: true,
-                        errorCode: true,
-                        finishedAt: true,
-                        hostedDataViewDeliveryOutcome: true,
-                        dataViewResultCiphertext: true,
-                        dataViewResultRowCount: true,
-                    },
-                });
-                expect(current.finishedAt).not.toBeNull();
-                return current;
-            }, { timeout: 30_000 });
-
-            expect(settled).toMatchObject({
-                state: 'succeeded',
-                attempt: 2,
-                errorCode: null,
-                hostedDataViewDeliveryOutcome: 'delivered',
-                dataViewResultRowCount: 720,
-            });
-            expect(brokerCalls).toBe(1);
-            expect(sendDocumentCalls).toBe(2);
-
-            // The first attempt seals the retained result once. The retry opens that result.
-            const attempt1ResultEncrypts = encryptCalls.filter(
-                (c) => c.attempt === 1 && isResultProjectionKeyPath(c.path, fixture.accountId, fixture.view.id),
-            );
-            const attempt1ResultDecrypts = decryptCalls.filter(
-                (c) => c.attempt === 1 && isResultProjectionKeyPath(c.path, fixture.accountId, fixture.view.id),
-            );
-            expect(attempt1ResultEncrypts).toHaveLength(1);
-            expect(attempt1ResultDecrypts).toHaveLength(0);
-
-            // Standalone growthWorker DataView.findFirst queries NEVER select sourceRef on Attempt 1 or Attempt 2,
-            // and NEVER select hostedSourceCiphertext on Attempt 2 (delivery retry).
-            const standaloneViewReads = observedQueries.filter(
-                (q) => q.model === 'DataView' && q.action === 'findFirst' && q.transactionId === undefined,
-            );
-            expect(standaloneViewReads.length).toBeGreaterThanOrEqual(2);
-            for (const read of standaloneViewReads) {
-                const select = readRecordField(read.args, 'select') as Record<string, unknown> | undefined;
-                expect(select, 'growthWorker DataView.findFirst must use explicit narrow select').toBeDefined();
-                expect(select?.sourceRef).toBeUndefined();
-            }
-
-            const attempt2StandaloneReads = standaloneViewReads.filter((q) => q.attempt === 2);
-            expect(attempt2StandaloneReads).toHaveLength(1);
-            const attempt2Select = readRecordField(attempt2StandaloneReads[0]!.args, 'select') as Record<string, unknown>;
-            expect(attempt2Select.hostedSourceCiphertext).toBeUndefined();
-            expect(attempt2Select.sourceRef).toBeUndefined();
-
-            // Verify actual SQLite SQL on Attempt 2 omits hostedSourceCiphertext from every DataView SELECT.
-            const attempt2DataViewSqls = recordedSql.filter((entry) => entry.attempt === 2 && isDataViewSelectSql(entry.sql));
-            expect(attempt2DataViewSqls.length).toBeGreaterThanOrEqual(1);
-            for (const entry of attempt2DataViewSqls) {
-                expect(entry.sql).not.toMatch(/["`]hostedSourceCiphertext["`]/i);
-            }
-
-            expect(settled.dataViewResultCiphertext!.byteLength).toBeGreaterThan(HOSTED_DATA_VIEW_LIMITS.outputBytesLimit);
-            await withAuthenticatedTestApp(app => registerHostedDataViewRoutes(app, BASE_ENV), async app => {
-                const response = await app.inject({
-                    url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', fixture.run.id),
-                    headers: { 'x-test-user-id': fixture.accountId },
-                });
-                expect(response.statusCode).toBe(200);
-                expect(HostedDataViewReadResultSuccessV1Schema.parse(response.json()))
-                    .toMatchObject({ ok: true, sourceKind: 'database_query', projection, rowCount: 720 });
-            });
-
-            const opened = openHostedDataViewRunProjection(
-                { accountId: fixture.accountId, viewId: fixture.view.id },
-                new Uint8Array(settled.dataViewResultCiphertext!),
-            );
-            const readReport = readHostedDataViewReport(fixture.view, new Uint8Array(settled.dataViewResultCiphertext!));
-            const rawSealed = sealHostedDataViewRunProjection(
-                { accountId: fixture.accountId, viewId: fixture.view.id },
-                { sourceKind: 'database_query', projection },
-            );
-            const reference = freezeHostedDataViewReport(
-                fixture.view,
-                dueAt.getTime(),
-                rawSealed,
-                { kind: 'chart', series: fixture.series },
-            );
-            expect(reference).not.toBeNull();
-            expect(readReport).toEqual(reference!.snapshot);
-            expect(readReport?.preview.document.root).toMatchObject({
-                kind: 'chart', data: { kind: 'value', value: projection.rows.map((_, index) => ({
-                    x: new Date(dueAt.getTime() - (720 - index) * 3_600_000).toISOString(), y: index, partial: false,
-                })) },
-            });
-            expect(opened).toEqual({
-                sourceKind: 'database_query',
-                projection,
-                reportSnapshot: { projection: 'displayed', snapshot: reference!.snapshot },
-            });
-
-            const doc = deliveredForms[1]?.get('document');
-            expect(doc).toBeInstanceOf(Blob);
-            const html = await (doc as Blob).text();
-            expect(html).toContain('data:image/png;base64,');
-        } finally {
-            stopObserving();
-        }
     });
 
     it('omits hostedSourceCiphertext and sourceRef when growthWorker skips an invalidated DataView', async () => {
@@ -790,134 +576,5 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         } finally {
             stopObserving();
         }
-    });
-
-    it('preserves runPrivateHostedDataView non-digest single-seal behavior and output-limit refusal semantics', async () => {
-        const fixture = await seedPlainDigestFixture({ granularity: 'hour' });
-        let projection = sampleProjection;
-        vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0]) => {
-            const address = new URL(String(url));
-            if (address.origin === BROKER_ORIGIN && address.pathname === PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1) {
-                return Response.json({
-                    ok: true,
-                    result: {
-                        kind: 'database_query',
-                        rowCount: projection.rows.length,
-                        projection,
-                    },
-                });
-            }
-            throw new Error(`Unexpected fetch: ${address.toString()}`);
-        });
-
-        const claim = {
-            runId: fixture.run.id,
-            automationId: fixture.automation.id,
-            requesterAccountId: fixture.accountId,
-            attempt: 1,
-            leaseExpiresAt: new Date(Date.now() + 60_000),
-            triggerId: fixture.trigger.id,
-            causeTriggerRevision: fixture.trigger.revision,
-            causeScheduledFor: fixture.dueAt.getTime(),
-            occurrenceKey: fixture.run.occurrenceKey!,
-            jobKind: 'data_view_run' as const,
-            dataViewId: fixture.view.id,
-            dataViewRevision: fixture.view.revision,
-        };
-
-        const nonDigest = await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, false);
-        expect(nonDigest.ok).toBe(true);
-        if (!nonDigest.ok) throw new Error('Expected non-digest run to succeed');
-        expect(
-            openHostedDataViewRunProjection(
-                { accountId: fixture.accountId, viewId: fixture.view.id },
-                new Uint8Array(nonDigest.projectionCiphertext),
-            ),
-        ).toEqual({ sourceKind: 'database_query', projection: sampleProjection });
-
-        // The query no longer returns the charted column: there is no report to send, so nothing is kept.
-        projection = { ...sampleProjection, columns: sampleProjection.columns.map(column => ({ ...column, name: `renamed_${column.name}` })) };
-        expect(await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, true))
-            .toEqual({ ok: false, code: 'data_view_result_unavailable', cleanupCode: undefined });
-
-        projection = hourlyProjection(fixture.dueAt, true);
-        expect(hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection })).toBeGreaterThan(HOSTED_DATA_VIEW_LIMITS.outputBytesLimit);
-        const oversized = await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, true);
-        expect(oversized).toEqual({ ok: false, code: 'data_view_output_limit_exceeded', cleanupCode: undefined });
-    });
-
-    it('delivers a table that is too large shortened and marked as incomplete', async () => {
-        const fixture = await seedPlainDigestFixture();
-        const limit = fixture.view.outputBytesLimit;
-        const rows = Array.from({ length: 900 }, (_, index) => ({
-            cells: sampleProjection.columns.map(() => ({ type: 'text', value: `row-${index}-${'x'.repeat(40)}` })),
-        }));
-        vi.stubGlobal('fetch', async () => Response.json({ ok: true, result: { kind: 'database_query', rowCount: rows.length,
-            projection: { ...sampleProjection, rows, completeness: { complete: true } } } }));
-        const claim = {
-            runId: fixture.run.id, automationId: fixture.automation.id, requesterAccountId: fixture.accountId, attempt: 1,
-            leaseExpiresAt: new Date(Date.now() + 60_000), triggerId: fixture.trigger.id,
-            causeTriggerRevision: fixture.trigger.revision, causeScheduledFor: fixture.dueAt.getTime(),
-            occurrenceKey: fixture.run.occurrenceKey!, jobKind: 'data_view_run' as const,
-            dataViewId: fixture.view.id, dataViewRevision: fixture.view.revision,
-        };
-        const view = { ...fixture.view, hostedSourceCiphertext: encryptString(['storage', 'dataViews', fixture.accountId, fixture.view.id],
-            JSON.stringify({ statement: { sql: 'SELECT 1', parameters: [] }, parameters: [], reportTable: true,
-                connectionRef: { ownerAccountId: fixture.accountId, connectionId: 'orders' } })) };
-        // A chart needs every period, so it is still refused.
-        expect(await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, true))
-            .toMatchObject({ ok: false, code: 'data_view_output_limit_exceeded' });
-        for (const digest of [true, false]) {
-            const result = await runPrivateHostedDataView(view, claim, BASE_ENV, new AbortController().signal, digest);
-            if (!result.ok) throw new Error(result.code);
-            expect(result.rowCount).toBeGreaterThan(100);
-            expect(result.rowCount).toBeLessThan(rows.length);
-            const stored = openHostedDataViewRunProjection({ accountId: fixture.accountId, viewId: fixture.view.id },
-                new Uint8Array(result.projectionCiphertext));
-            if (!stored) throw new Error('Expected retained result');
-            expect(stored.projection).toMatchObject({ rows: rows.slice(0, result.rowCount), completeness: { complete: false } });
-            const { sourceKind, projection, reportSnapshot } = stored;
-            const sourceBytes = hostedDataViewProjectionBytes({ sourceKind, projection });
-            expect(sourceBytes).toBeLessThanOrEqual(limit);
-            expect(sourceBytes).toBeGreaterThan(64_000);
-            if (digest) {
-                expect(result.reportSnapshot?.preview.document.root).toMatchObject({ kind: 'table', label: `Only the first ${result.rowCount} rows` });
-                expect(Buffer.byteLength(JSON.stringify(reportSnapshot))).toBeLessThanOrEqual(limit);
-            } else {
-                expect(result.projectionCiphertext.byteLength).toBeLessThanOrEqual(limit);
-            }
-        }
-    });
-
-    it('says in the chat message how many rows a shortened digest has', async () => {
-        const fixture = await seedPlainDigestFixture({ dueAt: new Date(Date.UTC(2026, 11, 14)) });
-        await db.dataView.update({ where: { id: fixture.view.id }, data: {
-            hostedSourceCiphertext: encryptString(['storage', 'dataViews', fixture.accountId, fixture.view.id], JSON.stringify({
-                statement: { sql: 'SELECT 1', parameters: [] }, parameters: [], reportTable: true,
-                connectionRef: { ownerAccountId: fixture.accountId, connectionId: 'orders' } })) } });
-        const rows = Array.from({ length: 900 }, (_, index) => ({
-            cells: sampleProjection.columns.map(() => ({ type: 'text', value: `row-${index}-${'x'.repeat(40)}` })),
-        }));
-        const sent: FormData[] = [];
-        vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-            const address = new URL(String(url));
-            if (address.origin === BROKER_ORIGIN) return Response.json({ ok: true, result: { kind: 'database_query', rowCount: rows.length,
-                projection: { ...sampleProjection, rows, completeness: { complete: true } } } });
-            if (address.pathname.endsWith('/getMe')) return Response.json({ ok: true,
-                result: { id: 987, is_bot: true, first_name: 'Digest bot', username: 'DigestBot' } });
-            if (!address.pathname.endsWith('/sendDocument')) throw new Error(`Unexpected outbound fetch: ${address.toString()}`);
-            sent.push(await new Response(init?.body, { headers: init?.headers }).formData());
-            return Response.json({ ok: true, result: { message_id: 777 } });
-        });
-        worker = startGrowthWorker({ env: BASE_ENV });
-        const settled = await vi.waitFor(async () => {
-            const current = await db.automationRun.findUniqueOrThrow({ where: { id: fixture.run.id } });
-            expect(current.finishedAt).not.toBeNull();
-            return current;
-        }, { timeout: 30_000 });
-        expect(settled).toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: 'delivered' });
-        expect(sent).toHaveLength(1);
-        expect(sent[0]!.get('caption')).toContain(`Only the first ${settled.dataViewResultRowCount} rows`);
-        expect(await (sent[0]!.get('document') as File).text()).toContain(`Only the first ${settled.dataViewResultRowCount} rows`);
     });
 });

@@ -1161,6 +1161,11 @@ author association: internal authors take Quick review; external or unknown
 authors wait for ordinary workflow approval before any workspace preparation,
 then take Standard review. Both compositions remain editable inputs. Stopping
 the hold performs no preparation. Each admitted head retains its captured scope.
+For GitHub and GitLab, installing the starter admits the selected Event’s
+repository and Connected Account against a configured Triage source, along
+with an eligible Project folder. Happier fills the folder when exactly one
+matches. When several match, the person picks the folder. The selected
+execution Computer supplies the current source declaration for preparation.
 Each lifecycle occurrence supplies its provider-owned `reviewTarget`: the exact
 entry reference, locator and comparison source. Preparation reobserves that
 target through the saved configured source and retains the saved Connected
@@ -1406,6 +1411,9 @@ Everyone lens consumes that fact for Owner rather than inferring ownership
 from authorship or source-specific fact ids. Older sources may omit it, and
 older snapshot readers safely drop the optional field under the existing
 additive-open/drop V1 contract. No stored task format changes.
+Beside it, Happier's own tasks name the assignee's Account in the optional
+`assigneeAccountId`, only so the list can draw that person's own face; an
+outside source has no such Account and its people are drawn from their name.
 
 For Happier tasks, an explicit assignment wins; otherwise the source projects
 the recorded creator, falling back to the owning Account for earlier records.
@@ -2087,6 +2095,15 @@ the thread, Bitbucket as a comment with a `parent`. The shared
 `readTriageReviewPublicationThreadsV1` finds the threads; when they cannot be
 read, no answer is sent. A GitLab note outside a discussion has no
 thread to answer in. No thread is resolved or reopened.
+
+Open review threads go through the App's Review walk from the source's Feedback:
+the source gives them to plugin-ui's `CommentWalk`, and the App draws it with
+`ReviewOneByOne`. The forge keeps their state and Happier stores no choice. A reply
+is the source's own comment create with the thread's id, after checking that the
+thread belongs to this pull request. What is to be fixed goes through Triage's
+`TriageCommentFixProvider`, the same delivery and start claim as failed checks: one
+`session.message.send` to the Session behind the pull request, or the choice of who
+gets it. An unknown delivery starts nobody else.
 
 Each finding shows the comment it posts, from the Protocol owner that builds the
 posted text (`buildReviewCommentPublicationPartsV1`). The step's one bar (the last

@@ -20,6 +20,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_ID,
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
+  GITHUB_UPLOADS_ORIGIN,
   isGithubConnectedAccountRef,
   tryReadGithubPositiveDecimal,
 } from './githubProviderContracts.js';
@@ -528,7 +529,7 @@ function createGithubApiClientWithAuthorization(
       });
     } catch (error) {
       context.signal.throwIfAborted();
-      throw correlateGithubTransportError(error, context.requestId);
+      throw correlateGithubTransportError(error, context.requestId, safeRead);
     }
     context.signal.throwIfAborted();
     return Object.freeze({
@@ -598,7 +599,7 @@ function createGithubApiClientWithAuthorization(
       } catch (error) {
         if (stream) await releaseStream(stream);
         signal.throwIfAborted();
-        throw correlateGithubTransportError(error, context.requestId);
+        throw correlateGithubTransportError(error, context.requestId, true);
       }
     },
     request(input): Promise<GithubApiResponseV1> {
@@ -718,6 +719,30 @@ export async function createGithubListedAccountApiClient(
   context: GithubHttpInvocationContextV1 & Pick<PluginInvocationContext, 'invocationId'>,
   credentialRef: ConnectedAccountRef,
 ): Promise<GithubApiMediaClientV1> {
+  return createGithubApiClientWithAuthorization(context,
+    await materializeListedGithubAuthorization(context, credentialRef, GITHUB_API_ORIGIN), credentialRef);
+}
+
+/** Uploads one picture that a comment may then show. The address of the picture is in the response. */
+export async function uploadGithubPicture(
+  context: GithubHttpInvocationContextV1,
+  credentialRef: ConnectedAccountRef,
+  picture: Readonly<{ repositoryId: string; name: string; contentType: string; bytes: Uint8Array }>,
+): Promise<GithubApiResponseV1> {
+  const authorization = await materializeListedGithubAuthorization(context, credentialRef, GITHUB_UPLOADS_ORIGIN);
+  const url = new URL('/user-attachments/assets', GITHUB_UPLOADS_ORIGIN);
+  url.search = new URLSearchParams({ name: picture.name, content_type: picture.contentType, repository_id: picture.repositoryId }).toString();
+  const { status, headers, body } = await context.services.http.request({ url: url.href, method: 'POST', redirect: 'error', body: picture.bytes,
+    headers: createGithubRequestHeaders({ authorization, userAgent: context.plugin.id, headers: { 'Content-Type': 'application/octet-stream' } }),
+  }, { signal: context.signal });
+  return { status, headers, body, ...(context.requestId === undefined ? {} : { requestId: context.requestId }) };
+}
+
+async function materializeListedGithubAuthorization(
+  context: GithubHttpInvocationContextV1,
+  credentialRef: ConnectedAccountRef,
+  origin: string,
+): Promise<string> {
   assertGithubCredentialRef(context, credentialRef);
   // The exact-bound-account materialization request is the shared forge rule, not a
   // GitHub one: building it here made this the fourth copy of one request shape, and the
@@ -728,7 +753,7 @@ export async function createGithubListedAccountApiClient(
     connectedAccounts: context.services.connectedAccounts,
     purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
     account: credentialRef,
-    origin: GITHUB_API_ORIGIN,
+    origin,
     signal: context.signal,
     ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
   });
@@ -736,7 +761,7 @@ export async function createGithubListedAccountApiClient(
     if (authorization.failure !== undefined) throw new TriageSourceAuthorizationErrorV1(authorization.failure);
     throw new PluginError(LISTED_ACCOUNT_AUTHORIZATION_REFUSALS[authorization.reason]);
   }
-  return createGithubApiClientWithAuthorization(context, authorization.authorization, credentialRef);
+  return authorization.authorization;
 }
 
 export function decodeGithubJsonResponse(response: GithubApiResponseV1): unknown {

@@ -12,6 +12,7 @@ import {
 import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBindingsPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachinePrivateNetworkObservationV1Schema, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -187,7 +188,9 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const destinationRecord = useDeploymentEnvironmentRecord(controller, selectedId, DEMAND);
   const { snapshot: destinationSnapshot, refresh: refreshDestination } = destinationRecord;
   const destinationDetail = reviewed?.destination ?? (destinationSnapshot.status === 'ready' ? destinationSnapshot.value : null);
-  const destinationReadFailed = destinationSnapshot.status === 'unavailable';
+  const destinationBindings = destinationDetail?.content?.bindings;
+  const destinationReadFailed = destinationSnapshot.status === 'unavailable'
+    || (destinationDetail !== null && !destinationBindings);
 
   const [exportKey, setExportKey] = React.useState<string>(existingExports[0]?.key ?? data.service);
   const [variable, setVariable] = React.useState('DATABASE_URL');
@@ -329,18 +332,23 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   }, [variable, source.environment.id, effectiveExportKey, directExport, credentialBindings, data.variables]);
 
   const { bindingPatch, bindingCollision } = React.useMemo(() => {
+    if (!destinationBindings) return { bindingPatch: null, bindingCollision: null };
+    const existing = new Map(destinationBindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding.source]));
     const set = [...referenceBindings, ...credentialBindings];
-    const parsed = DeploymentBindingsPatchV1Schema.safeParse({ set, remove: [] });
-    if (parsed.success) return { bindingPatch: parsed.data, bindingCollision: null };
     const seen = new Set<string>();
-    const duplicate = set.find((binding) => {
+    const conflict = set.find((binding) => {
       const identity = environmentSecretBindingIdentityV1(binding);
-      if (seen.has(identity)) return true;
+      const currentSource = existing.get(identity);
+      if (seen.has(identity) || (currentSource && !sameStrictJsonValue(currentSource, binding.source, {
+        omitUndefinedObjectMembers: true,
+      }))) return true;
       seen.add(identity);
       return false;
     });
-    return { bindingPatch: null, bindingCollision: duplicate?.name ?? null };
-  }, [referenceBindings, credentialBindings]);
+    if (conflict) return { bindingPatch: null, bindingCollision: conflict.name };
+    const parsed = DeploymentBindingsPatchV1Schema.safeParse({ set, remove: [] });
+    return { bindingPatch: parsed.success ? parsed.data : null, bindingCollision: null };
+  }, [destinationBindings, referenceBindings, credentialBindings]);
   const canReview = selectedId !== null
     && destinationRevision !== null
     && bindingPatch !== null

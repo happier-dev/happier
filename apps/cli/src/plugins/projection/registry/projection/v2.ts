@@ -709,6 +709,7 @@ export function buildAgentsById(
         const connectedServiceIds = agent.catalogEntry?.connectedServiceIds ?? [];
         const connectedAccounts = projectAgentConnectedAccounts(agent);
         const uiBehavior = projectAgentUiBehavior(agent);
+        const cli = agent.cliMetadata;
         agentsById[agent.id] = {
             id: agent.id,
             ...(agent.richDefinition?.definition.sessionModeDescriptor
@@ -734,7 +735,10 @@ export function buildAgentsById(
             ...(providerRequirements.success ? { providerRequirements: providerRequirements.data } : {}),
             providerOwnedEnvironmentKeys: [...readAgentProviderOwnedEnvironmentKeys(projectionDefinition)],
             ...(capabilities ? { capabilities } : {}),
-            ...(agent.cliMetadata ? { cli: agent.cliMetadata } : {}),
+            // Placement is daemon-local. Keep the existing login shape for older App readers.
+            ...(cli ? { cli: { ...cli, auth: { ...cli.auth,
+                loginLaunches: cli.auth.loginLaunches.map(({ connectedAccountAuthentication: _placement, ...launch }) => launch),
+            } } } : {}),
             ...(externalSessions ? { externalSessions } : {}),
             ...(uiBehavior ? { ui: uiBehavior } : {}),
         };

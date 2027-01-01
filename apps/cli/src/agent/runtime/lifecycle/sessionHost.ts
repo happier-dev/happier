@@ -1,4 +1,3 @@
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AsyncResource } from 'node:async_hooks';
 import type { EventEmitter } from 'node:events';
 
@@ -13,6 +12,7 @@ import {
   type SessionHostCommandEnd,
   type SessionHostLaunchRecordV1,
   type LocalSessionHostEndResult,
+  type SessionHostStopOptions,
 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectSessionLiveWorkItems, readSessionLiveWorkEligibility } from '@/agent/runtime/session/input/sessionLiveWorkEligibility';
 import { shareAccountUpdatesInThisProcess } from '@/api/session/accountUpdatesSocketSharing';
@@ -29,7 +29,7 @@ export { SESSION_HOST_READY_LINE } from '@/session/transport/rpc/localSessionRpc
 export type SessionHost = Readonly<{
   /** Same contract as the daemon's add call: resolves with the Session's exit code when it ends. */
   addSession(request: SessionHostAddRequest): Promise<SessionHostCommandEnd>;
-  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult;
+  endSession(trackingKey: string, stop?: SessionHostStopOptions): LocalSessionHostEndResult;
   /** This running Session's end, for a daemon that re-observes it after a restart. */
   watchSession(trackingKey: string): Promise<SessionHostCommandEnd> | null;
   /** Hand every Session to a newer host (see `LocalSessionHostAdmission.handOver`). */
@@ -115,6 +115,9 @@ export async function startSessionHost(params: Readonly<{
       logger.warn('[session-host] Ending a hand-over that could not save the last output of these Sessions', { trackingKeys: [...unsaved] });
       logger.flushSync();
     }
+    for (const { scope } of sessions.values()) {
+      if (scope) logger.flushSync(scope);
+    }
     (params.exit ?? ((exitCode: number) => process.exit(exitCode)))(code);
   };
   const disconnectIdleReclaim = (): void => {
@@ -128,6 +131,11 @@ export async function startSessionHost(params: Readonly<{
     onTerminate: async (event) => {
       closing = true;
       disconnectIdleReclaim();
+      // A starting Session binds Stop before it joins the process signal handler.
+      const ending = event.kind === 'signal' ? [...sessions.values()].map(({ scope, ended }) => {
+        if (scope) requestHostedSessionTermination(scope, event);
+        return ended;
+      }) : [];
       try {
         if (event.kind === 'account_access_revoked') {
           logger.infoFile('[session-host] Exiting after Account authentication refusal', { terminationKind: event.kind, statusCode: event.statusCode });
@@ -136,6 +144,7 @@ export async function startSessionHost(params: Readonly<{
       } finally {
         await retireEndpoint?.();
       }
+      await Promise.all(ending);
       if (event.kind === 'exit') await saveForHandover();
     },
   });
@@ -196,7 +205,7 @@ export async function startSessionHost(params: Readonly<{
     if (accountRevocation && sessions.size === 0) termination.requestTermination(accountRevocation.event);
   };
   const addSession = (request: SessionHostAddRequest): Promise<SessionHostCommandEnd> => {
-    if (closing) throw new SessionHostClosingError('The session host is ending');
+    if (closing || handoverRequested) throw new SessionHostClosingError('The session host is ending');
     if (sessions.has(request.trackingKey)) throw new Error('This Session is already hosted');
     disconnectIdleReclaim();
     let resolveEnded!: (end: SessionHostCommandEnd) => void;
@@ -214,7 +223,10 @@ export async function startSessionHost(params: Readonly<{
       httpTransport.retire();
       const failureCause = session.scope?.failureCause;
       // Process-wide async resources can outlive the Session that first used them.
-      if (session.scope) session.scope.termination = null;
+      if (session.scope) {
+        session.scope.termination = null;
+        logger.flushSync(session.scope);
+      }
       const reportEnd = (): void => {
         sessions.delete(request.trackingKey);
         const settledExitCode = accountRevocation && failureCause?.code === accountRevocation.event.kind
@@ -269,6 +281,11 @@ export async function startSessionHost(params: Readonly<{
             }
           };
           return true;
+        }).catch((error: unknown) => {
+          logger.warn('[session-host] Session command failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          end(1);
         });
       });
     })().then(() => end(0), (error: unknown) => {
@@ -279,11 +296,10 @@ export async function startSessionHost(params: Readonly<{
     });
     return session.ended;
   };
-  const endSession = (trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult => {
+  const endSession = (trackingKey: string, stop?: SessionHostStopOptions): LocalSessionHostEndResult => {
     const scope = sessions.get(trackingKey)?.scope;
     if (!scope) return { status: 'not_hosted' };
-    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM',
-      ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
+    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...stop });
     return { status: 'termination_requested' };
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;

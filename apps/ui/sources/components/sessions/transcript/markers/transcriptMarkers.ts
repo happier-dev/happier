@@ -1,10 +1,9 @@
-import type { Message, TranscriptAccountActor } from '@happier-dev/session-core/messages';
+import { readHostContinuationInput, type Message, type TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import { isSessionTurnEndNoticeIssueCode } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isSessionTurnEndNoticeIssueCode, SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
 import type { TranscriptMarker } from '@/components/sessions/chatListItems';
@@ -33,6 +32,7 @@ export type TranscriptTurnEndFact = Readonly<{
   /** The turn's host died mid-answer; `endSeq` is then its last prompt, the latest row known to be its own. */
   cutOff?: SessionRuntimeIssueV1;
   durationMs: number;
+  startedAtMs: number;
   endedAtMs: number;
 }>;
 
@@ -72,36 +72,58 @@ function failedWithUsageLimit(turn: SessionTurnV1): boolean {
 /**
  * Match answered pool continuations against adjacent turns, starting at the answer so a
  * successful move can also resolve the usage-limit failures from preceding moves.
+ * A recovered Cloud answer resolves the save failure on its exact vendor run.
  */
-export function projectRecoveredUsageLimitTurnIds(
+export function projectRecoveredTranscriptTurnIds(
   turns: readonly SessionTurnV1[] | null | undefined,
   messageIds: readonly string[],
   getMessageById: (id: string) => Message | undefined,
+  ownerAccountId?: string,
 ): ReadonlySet<string> | undefined {
-  if (!turns?.some(failedWithUsageLimit)) return;
+  if (!turns) return;
+  let hasUsageFailure = false;
+  let cloudFailures: Map<string, string> | undefined;
+  for (const turn of turns) {
+    if (failedWithUsageLimit(turn)) hasUsageFailure = true;
+    if (turn.status === 'failed' && turn.rollback?.state !== 'rolled_back' && turn.agentTurnId
+      && turn.lastRuntimeIssue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE) {
+      cloudFailures ??= new Map();
+      cloudFailures.set(turn.agentTurnId, turn.turnId);
+    }
+  }
+  if (!hasUsageFailure && !cloudFailures) return;
+
+  const recovered = new Set<string>();
 
   const interruptionBeforeContinuation = new Map<number, number>();
   let lastInterruption = -1;
   for (const id of messageIds) {
     const message = getMessageById(id);
-    if (message?.seq === undefined) continue;
+    // Cloud recovery stores a newly delivered answer as external; historical imports can also restore it.
+    if (cloudFailures && message?.kind === 'agent-text' && !message.isThinking && message.localId
+      && message.seq !== undefined
+      && (message.transcriptObservationProvenance?.source === 'external' || message.transcriptObservationProvenance?.source === 'history')) {
+      const turnId = cloudFailures.get(message.localId);
+      if (turnId) recovered.add(turnId);
+    }
+    if (!hasUsageFailure || message?.seq === undefined) continue;
     if (message.kind === 'user-text') {
-      if (isContinuationLocalId(message.localId)) interruptionBeforeContinuation.set(message.seq, lastInterruption);
+      if (readHostContinuationInput(message, ownerAccountId)) interruptionBeforeContinuation.set(message.seq, lastInterruption);
       else lastInterruption = message.seq;
     } else if (isStopRecord(message) || (message.kind === 'agent-event' && readSessionStopTranscriptRecordV1(message.event))) {
       lastInterruption = message.seq;
     }
   }
 
+  if (!hasUsageFailure) return recovered.size ? recovered : undefined;
   const ordered = [...turns].sort((a, b) => a.startedAt - b.startedAt || (readStartSeq(a) ?? 0) - (readStartSeq(b) ?? 0));
-  const recovered = new Set<string>();
   for (let i = ordered.length - 2; i >= 0; i--) {
     const failed = ordered[i]!;
     const next = ordered[i + 1]!;
     if (!failedWithUsageLimit(failed) || failed.rollback?.state === 'rolled_back' || next.rollback?.state === 'rolled_back') continue;
     const anchors = next.transcriptAnchors;
     const answered = next.status === 'completed' && anchors?.finalAssistantMessageSeq != null;
-    if (!answered && !recovered.has(next.turnId)) continue;
+    if (!answered && !(failedWithUsageLimit(next) && recovered.has(next.turnId))) continue;
     const start = anchors?.startUserMessageSeq;
     const end = failed.transcriptAnchors?.endSeqInclusive;
     if (start === undefined || end == null || end >= start || anchors?.userMessageSeqs?.some(seq => seq !== start)) continue;
@@ -133,8 +155,8 @@ export function projectTranscriptTurnEnds(
           ? 'stopped'
           : turn.status === 'failed' ? (failedWithUsageLimit(turn) && !isAgentsAtOnceLimitIssue(turn.lastRuntimeIssue) ? 'limited' : 'failed') : null;
     if (!outcome || typeof turn.terminalAt !== 'number') continue;
-    const durationMs = turn.terminalAt - turn.startedAt;
-    if (!Number.isFinite(durationMs) || durationMs < 0) continue;
+    const elapsedMs = turn.terminalAt - turn.startedAt;
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) continue;
     const anchors = turn.transcriptAnchors;
     const finalAssistantSeq = readSeq(anchors?.finalAssistantMessageSeq);
     const issue = turn.lastRuntimeIssue;
@@ -158,7 +180,8 @@ export function projectTranscriptTurnEnds(
       nextTurnStartSeq: null,
       outcome,
       ...(cutOff ? { cutOff } : {}),
-      durationMs,
+      durationMs: outcome === 'worked' ? turn.workedDurationMs ?? elapsedMs : elapsedMs,
+      startedAtMs: turn.startedAt,
       endedAtMs: turn.terminalAt,
     };
     facts.push(fact);
@@ -259,7 +282,7 @@ function lastRowsOfTurnsByTime(
   for (const fact of [...turnEnds].sort((left, right) => left.endedAtMs - right.endedAtMs)) {
     const after = previousEndedAtMs;
     const ofTurn = (row: (typeof rows)[number] | undefined) => row !== undefined
-      && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > after));
+      && (row.at >= fact.startedAtMs || (row.prompt && row.at > after));
     let row = findLast(rows, ({ at }) => at <= fact.endedAtMs);
     if (fact.outcome !== 'worked') {
       while (row?.prompt && ofTurn(rows[rows.indexOf(row) - 1])) row = rows[rows.indexOf(row) - 1];
@@ -285,7 +308,7 @@ function stopRecordsToldByLine(
     while (unfinished[nearest + 1] && Math.abs(unfinished[nearest + 1]!.endedAtMs - at) <= Math.abs(unfinished[nearest]!.endedAtMs - at)) nearest += 1;
     const turn = unfinished[nearest];
     // A record from before the turn began belongs to a turn the Home never recorded.
-    if (turn && at >= turn.endedAtMs - turn.durationMs && lines.has(turn.turnId)) told.add(index);
+    if (turn && at >= turn.startedAtMs && lines.has(turn.turnId)) told.add(index);
   }
   return told;
 }

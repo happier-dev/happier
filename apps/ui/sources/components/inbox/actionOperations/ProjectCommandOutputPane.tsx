@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -8,7 +9,6 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
@@ -66,7 +66,7 @@ export const ProjectCommandOutputPane = React.memo(
         }, { surface: 'ui', authority: 'present_user', serverId: props.operation.serverId,
           expectedAccountId: props.operation.snapshot.scope.accountId });
         if (!result.ok) Modal.alert(t('common.error'), result.errorCode);
-        else if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success)
+        else if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success)
           Modal.alert(t('approvals.title'), t('approvals.status.open'));
       } catch {
         Modal.alert(t('common.error'), t('errors.tryAgain'));

@@ -716,14 +716,14 @@ export function createMachineServicesRuntime(input: Readonly<{
         } finally { await lease.release(); }
     }
     async function ensureEnvironmentServices(scope?: EnvironmentServiceRecoveryScope): Promise<void> {
-        const failures = await readEnvironmentServices(scope?.environmentId);
-        const failure = failures.find(row => !scope || row.environmentId === scope.environmentId
+        const recovered = await readEnvironmentServices(scope?.environmentId);
+        const failure = recovered.find(row => row.failureCause && (!scope || row.environmentId === scope.environmentId
             && (!scope.serviceId || row.serviceId === scope.serviceId)
-            && (!scope.composeService || row.identity?.kind === 'deployment' && row.identity.composeService === scope.composeService));
+            && (!scope.composeService || row.identity?.kind === 'deployment' && row.identity.composeService === scope.composeService)))?.failureCause;
         // Selected operations require their own custody; native discovery still
         // requires the complete inventory before classifying unmanaged services.
-        if (failure) throw { ok: false, errorCode: failure.failureCause?.errorCode ?? 'service_unavailable',
-            error: 'Service restoration is unavailable', failureCause: failure.failureCause };
+        if (failure) throw { ok: false, errorCode: failure.errorCode ?? 'service_unavailable',
+            error: 'Service restoration is unavailable', failureCause: failure };
     }
     // History consumes admitted handles only: no restore, discovery, or second sampling clock.
     async function sampleUsage(automaticOnly?: boolean): Promise<readonly MachineServiceUsageV1[]> {

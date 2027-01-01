@@ -147,7 +147,7 @@ describe('Team credential external Provider API v1', () => {
         exp: 31_000,
         aud: 'happier-tcp-tunnel-relay-authorization' as const,
       },
-      signature: { keyId: 'key-1', alg: 'Ed25519' as const, valueBase64Url: 'AA' },
+      signature: { keyId: 'key-1', alg: 'ml-dsa-65' as const, valueBase64Url: 'AA' },
     };
     expect(TeamCredentialResourceTestAdmissionV1Schema.parse({
       v: 1,

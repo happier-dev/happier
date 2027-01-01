@@ -25,7 +25,7 @@ const HOME_B = createHome('srv_home_b', true);
 const HOME_C = createHome('srv_home_c', false);
 const ACCOUNT_SUBJECT = { accountId: 'account-1', encryptionMode: 'e2ee' } as const;
 const REQUESTER_PUBLIC_KEY = encodeBase64((await createHomeEnrollmentTokenRecipient(
-  'box-bundle', length => new Uint8Array(length).fill(7),
+  length => new Uint8Array(length).fill(7),
 )).publicKey, 'base64');
 
 function createHome(
@@ -68,7 +68,7 @@ function createAssertion(
     issuedAtMs: 1_700_000_000_000,
     expiresAtMs: 1_700_000_120_000,
     keyId: 'a'.repeat(64),
-    signatureBase64Url: 'A'.repeat(86),
+    signatureBase64Url: 'A'.repeat(4412),
     ...overrides,
   };
 }
@@ -82,6 +82,7 @@ function createEnrollmentHarness(options: Readonly<{
   const successfulRedemption: HomeLoginRedemptionResultV1 = {
     v: 1,
     homeServerIdentityId: HOME_B.homeServerIdentityId,
+    homeAccountId: 'home-account',
     sealedHomeTokenBase64Url: 'A'.repeat(43),
     issuedAtMs: 1_700_000_001_000,
     expiresAtMs: 1_700_000_121_000,
@@ -704,6 +705,7 @@ describe('Account Service deterministic domain operations', () => {
       v: 1,
       outcome: 'approval_required',
       homeServerIdentityId: HOME_B.homeServerIdentityId,
+      homeAccountId: 'home-account',
       approvalId: 'approval-b',
       deviceLabel: null,
       expiresAtMs: 1_700_000_120_000,
@@ -732,6 +734,7 @@ describe('Account Service deterministic domain operations', () => {
     const successfulRedemption: HomeLoginRedemptionResultV1 = {
       v: 1,
       homeServerIdentityId: HOME_B.homeServerIdentityId,
+      homeAccountId: 'home-account',
       sealedHomeTokenBase64Url: 'A'.repeat(43),
       issuedAtMs: 1_700_000_003_000,
       expiresAtMs: 1_700_000_123_000,
@@ -811,7 +814,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       adapters: {
         readHomeCredential,
         readAccountServiceCredential,
@@ -841,7 +844,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       shouldCancel,
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
@@ -868,7 +871,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       shouldCancel: () => cancelled,
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
@@ -892,7 +895,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       shouldCancel: () => true,
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
@@ -919,7 +922,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
         readAccountServiceCredential: vi.fn(async () => ({ token: 'directory-token' })),
@@ -942,7 +945,7 @@ describe('Account Service deterministic domain operations', () => {
       home: HOME_B,
       issuerServerIdentityId: 'srv_directory',
       issuerSigningKeyId: 'a'.repeat(64),
-      issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
+      issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
       adapters: {
         readHomeCredential: vi.fn(async () => ({ token: 'home-token' })),
         readAccountServiceCredential: vi.fn(async () => ({ token: 'directory-token' })),

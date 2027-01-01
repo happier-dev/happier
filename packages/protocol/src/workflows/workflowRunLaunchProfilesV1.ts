@@ -1,16 +1,19 @@
+import type { prepareWorkflowReplaySourceV1 } from '../actions/executor/workflowRunActions.js';
+import type { openRunStartChoicesReceiptV1 } from '../execution/runs/runStartChoicesReceiptV1.js';
 import type { WorkflowRunOriginSelectionV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
-import { readBackgroundRunAgentTargetV1 } from '../execution/runs/runPrimitives.js';
+import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1 } from '../execution/runs/runPrimitives.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import type { MaterializedWorkflowLeafV1 } from '../account/settings/admitAgentStartV1.js';
 import type { ReadKeptWorkflowSignInsV1 } from '../automations/automationArmedWorkflowMaterialV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
+import type { WorkflowTriggerContextV1 } from '../automations/automationWorkflowRecipeSchemaV2.js';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
 import { projectActionWorkflowSelectionInputV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { backendTargetKeysMatch, buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
-import { ReviewReviewerSelectionV1Schema } from '../reviews/reviewStart.js';
+import { readReviewEnginePresetIdV1, readReviewReviewerListsV1, ReviewReviewerSelectionV1Schema } from '../reviews/reviewStart.js';
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { readRoleEngineSessionModelSelectionV1 } from '../prompts/roles/roleArtifactV1.js';
@@ -19,11 +22,13 @@ import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.
 import type { ProviderConnectionId } from '../providers/ids.js';
 import { readSessionModelRefProviderConnectionId } from '../providers/selection/projection.js';
 import { PersonalSessionModelRefSchema, SessionModelSelectionSchema, type SessionModelSelection } from '../providers/selection/v2.js';
+import { TeamCredentialProviderModelSelectionV1Schema } from '../teams/credentials/providerModelSelectionV1.js';
+import { readAuthoredSessionModelSelection, type SessionTeamCredentialBindingIntentListV1 } from '../teams/credentials/sessionBindingIntentV1.js';
 import { projectSessionStartPresetV1 } from '../sessions/creation/resolveSessionStartV1.js';
-import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import type { RestrictedStartLaunchProfileV1, RestrictedWorkflowOwnAgentStartV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
-import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
-import { getBuiltInApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
+import { readBackgroundRunSignInNeedsV1, readWorkflowStepDefaultAccountAgentV1, type WorkflowPoolModelChoiceV1, type WorkflowSignInNeeds } from './workflowRunSignInsV1.js';
+import { getBuiltInApprovalProfileV1, parseApprovalProfileIdV1, resolveWorkflowApprovalProfileSelectionV1, workflowStepWritesIntoExistingSessionV1,
   type WorkflowApprovalProfileSelectionV1 } from '../actions/approvalProfiles.js';
 import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { readExternalActionRequesterAccountContentDemandV1 } from '../actions/actionSpecs.js';
@@ -38,8 +43,9 @@ import { readRecord } from '../inputs/inputRecords.js';
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
-import { readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
+import { readWorkflowFullReplayRequestV1, readWorkflowStartRunsV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
+import { readSessionWorkSuggestionRecipeV1, readWorkflowFixedReadActionAccountRefV1 } from './builtins/sessionWorkSuggestion.js';
 import { bindWorkflowLeafInputsV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
@@ -68,7 +74,10 @@ function resolveWorkflowActionStart(choice: Extract<WorkflowStartChoice, { kind:
 }
 
 function readEffectiveReviewRoster(input: Readonly<Record<string, unknown>>) {
-  return Array.isArray(input.reviewers) ? input.reviewers.map(readRecord) : [];
+  const reviewersFrom = (source: Readonly<Record<string, unknown>>) =>
+    Array.isArray(source.reviewers) ? source.reviewers.map(readRecord) : [];
+  return readReviewReviewerListsV1({ reviewers: reviewersFrom(input),
+    steps: Array.isArray(input.steps) ? input.steps.map(step => ({ reviewers: reviewersFrom(readRecord(step)) })) : undefined }).flat();
 }
 
 function readSavedReviewAgent(reviewer: Readonly<Record<string, unknown>>) {
@@ -105,13 +114,15 @@ function readWorkflowRunDefinitionChoicesV1(input: Readonly<{
       if (row.success) saved.set(artifactId, row.data.definition);
     } catch { /* The receiving materializer reports an unreadable definition. */ }
   }
+  const parsed = WorkflowRunSourceV1Schema.safeParse(input.request.source);
+  const source = parsed.data && readWorkflowRunMaterializationSourceV1(parsed.data);
+  const frozen = source?.kind === 'inline' ? source.frozenChildren : undefined;
   const read = (ref: string) => {
+    if (frozen !== undefined) return frozen[ref];
     const address = parseWorkflowDefinitionRefV1(ref);
     return address?.kind === 'artifact' ? saved.get(address.artifactId)
       : address?.kind === 'builtin' ? resolveBuiltinWorkflowDefinitionV1(address.id)?.definition : undefined;
   };
-  const parsed = WorkflowRunSourceV1Schema.safeParse(input.request.source);
-  const source = parsed.data && readWorkflowRunMaterializationSourceV1(parsed.data);
   if (source && readWorkflowFullReplayRequestV1(source)) return undefined;
   const root = source?.kind === 'saved' ? saved.get(source.definitionId)
     : source?.kind === 'catalog' ? read(source.workflow)
@@ -167,7 +178,8 @@ export function readWorkflowDefinitionApprovalProfileIdsV1(
       if (leaf.kind !== 'action' && leaf.kind !== 'step') continue;
       const selection = { admitted, step: leaf.execution?.approvalProfileId, workflow: definition.defaults.approvalProfileId };
       const add = ({ profileId }: WorkflowApprovalProfileSelectionV1) => {
-        if (profileId && !getBuiltInApprovalProfileV1(profileId)) ids.add(profileId);
+        const savedId = parseApprovalProfileIdV1(profileId).profileId;
+        if (savedId && !getBuiltInApprovalProfileV1(savedId)) ids.add(savedId);
       };
       add(resolveWorkflowApprovalProfileSelectionV1(selection));
       // A step can bind to an existing Session at admission; its authored policy can then override the trigger.
@@ -273,9 +285,19 @@ export function doesRestrictedWorkflowStepNeedRequesterAccountV1(
 
 /** Check known Action operands while the requester can still select a computer with Account access. */
 export function readRestrictedWorkflowActionRefusalV1(
-  input: (Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0] | { choices: WorkflowDefinitionChoices }) & { machineId: string; machineRole: MachineAccessRoleV1 | undefined },
+  input: (Readonly<{ request: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]['request']; savedSources?: readonly WorkflowRunSavedSourceV1[] }>
+    | { choices: WorkflowDefinitionChoices }) & { machineId: string; machineRole: MachineAccessRoleV1 | undefined },
 ): ActionExecuteFailure | undefined {
-  const choices = 'choices' in input ? input.choices : readWorkflowRunDefinitionChoicesV1(input);
+  if ('request' in input) {
+    const source = readRecord(input.request.source);
+    if ((source.kind === 'repo' || source.kind === 'catalog') && parseWorkflowDefinitionRefV1(source.workflow)?.kind === 'repo') {
+      return { ok: false, errorCode: 'requester_account_material_unavailable',
+        error: 'A Workflow file needs Full access to this computer. Save the Workflow to your Library, or choose a computer with Full access.',
+        effectAttempted: false };
+    }
+  }
+  const choices = 'choices' in input ? input.choices : input.savedSources
+    ? readWorkflowRunDefinitionChoicesV1({ request: input.request, savedSources: input.savedSources }) : undefined;
   if (!choices) return undefined;
   let refusal: ActionExecuteFailure | undefined;
   const target = { kind: 'machine' as const, machineId: input.machineId };
@@ -291,10 +313,66 @@ export function readRestrictedWorkflowActionRefusalV1(
   return refusal;
 }
 
+type AcceptedWorkflowStarts = Readonly<{
+  acceptedStarts: readonly MaterializedWorkflowLeafV1[];
+  override?: Readonly<{
+    selection: ResolveWorkflowStepSelectionV1Input;
+    executionTarget: NonNullable<WorkflowRunStartRequestV1['executionTarget']>;
+  }>;
+}>;
+
 /** The selections of new Sessions and detached Runs, drawn from the operands that start them. */
-export function readWorkflowRunLaunchSelectionsV1(input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0]): readonly WorkflowLaunchSelection[] {
+export function readWorkflowRunLaunchSelectionsV1(
+  input: Parameters<typeof readWorkflowRunDefinitionChoicesV1>[0] | AcceptedWorkflowStarts,
+): readonly WorkflowLaunchSelection[] {
+  if ('acceptedStarts' in input) {
+    const selections = input.acceptedStarts.map(({ facts }) => readSpawnLaunchFields(facts));
+    if (input.override) selections.push(readSpawnLaunchFields(resolveWorkflowStepSelectionV1({
+      ...input.override.selection, purpose: 'authoring',
+    }).selection));
+    return selections.filter(selection => selection.profileId || selection.secretReferenceOverlay);
+  }
   const choices = readWorkflowRunDefinitionChoicesV1(input);
   return choices ? readWorkflowDefinitionLaunchSelectionsV1(choices) : [];
+}
+
+type WorkflowReplayLaunchSource = Awaited<ReturnType<typeof prepareWorkflowReplaySourceV1>>;
+type WorkflowLaunchSources = Readonly<{
+  request: WorkflowSignInRequest;
+  savedSources: readonly WorkflowRunSavedSourceV1[];
+}>;
+
+export function readWorkflowReplayStartRequestV1(request: WorkflowSignInRequest, replay: WorkflowReplayLaunchSource): WorkflowSignInRequest {
+  const replacement = replay?.replacementReview;
+  const start = replacement ? { source: { kind: 'inline', definition: replacement.definition }, inputs: replacement.inputs } : request;
+  return replay?.roleOverrides === undefined ? start : { ...start, roleOverrides: replay.roleOverrides };
+}
+
+export function readWorkflowReplaySignInChoicesV1(sources: WorkflowLaunchSources, replay: WorkflowReplayLaunchSource) {
+  return replay?.signInChoices ?? { ...sources, request: readWorkflowReplayStartRequestV1(sources.request, replay) };
+}
+
+export function readWorkflowStartLaunchChoicesV1(input: WorkflowLaunchSources & Readonly<{
+  replay: WorkflowReplayLaunchSource;
+  originalChoices?: ReturnType<typeof openRunStartChoicesReceiptV1>;
+  reviewId?: string;
+  restricted: boolean;
+}>) {
+  const source = WorkflowRunSourceV1Schema.safeParse(input.request.source).data;
+  const replay = source && readWorkflowFullReplayRequestV1(source);
+  const review = input.originalChoices?.find(choice => 'reviewId' in choice);
+  const reviewId = input.reviewId ?? readWorkflowStartRunsV1(input.request)?.reviewId;
+  const originalReview = review?.reviewId === reviewId ? review : undefined;
+  const reuseOriginalChoices = Boolean(replay && !input.replay?.replacementReview);
+  // A frozen Restricted start can outlive a removed Preset if it has no secrets to reopen.
+  const frozenRestrictedStart = input.restricted && Boolean(input.replay?.signInChoices);
+  const selectedLaunches = replay && reuseOriginalChoices
+    ? (replay.intent !== 'another_round' || originalReview ? input.originalChoices ?? [] : [])
+      .filter(choice => 'selector' in choice)
+      .map(choice => ({ ...choice, allowMissingProfile: frozenRestrictedStart && Object.keys(choice.sources).length === 0 }))
+    : readWorkflowRunLaunchSelectionsV1({ ...input, request: readWorkflowReplayStartRequestV1(input.request, input.replay) })
+      .map(selector => ({ selector, sources: undefined, allowMissingProfile: false }));
+  return { selectedLaunches, reuseOriginalChoices, originalReview };
 }
 
 export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefinitionChoices): readonly WorkflowLaunchSelection[] {
@@ -315,13 +393,15 @@ export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefiniti
           if (request.kind === 'execution_run' || request.kind === 'spawn_new') add(readSpawnLaunchFields(request.facts));
         }
         if (start.knownFacts) add(readSpawnLaunchFields(start.knownFacts));
-      } else {
-        for (const reviewer of readEffectiveReviewRoster(start.effectiveInput)) {
-          add(reviewer.kind === 'engine' ? readSpawnLaunchFields({ ...reviewer, profileId: reviewer.launchProfileId })
-            : reviewer.kind === 'model' ? readSpawnLaunchFields(readRecord(reviewer.launch)) : readParticipantLaunch(readSavedReviewAgent(reviewer)));
-        }
       }
-    } else if (isExecutionRunStartActionIdV1(choice.actionId)) {
+      const fields = start.ok ? start.effectiveInput : choice.input;
+      for (const reviewer of readEffectiveReviewRoster(fields)) {
+        const profileId = readReviewEnginePresetIdV1({ launchProfileId: fields.launchProfileId }, { launchProfileId: reviewer.launchProfileId });
+        add(reviewer.kind === 'engine' ? readSpawnLaunchFields({ ...reviewer, profileId,
+          secretReferenceOverlay: reviewer.secretReferenceOverlay ?? fields.secretReferenceOverlay })
+          : reviewer.kind === 'model' ? readSpawnLaunchFields(readRecord(reviewer.launch)) : readParticipantLaunch(readSavedReviewAgent(reviewer)));
+      }
+    } else if (isExecutionRunStartActionIdV1(choice.actionId) || choice.actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1) {
       const { selection } = resolveWorkflowStepSelectionV1({ ...choice.selection, purpose: 'authoring' });
       const fields = projectActionWorkflowSelectionInputV1(choice.actionId, choice.input, selection);
       const launch = readSpawnLaunchFields({ ...fields, profileId: fields.presetId ?? fields.launchProfileId });
@@ -336,12 +416,15 @@ type WorkflowSignInRequest = Readonly<{
   source: unknown;
   inputs?: unknown;
   roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
+  executionTarget?: WorkflowRunStartRequestV1['executionTarget'];
 }>;
 
 type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
   startAgentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
   stepAgentDefinitionIds: ReadonlySet<string>;
+  restrictedOwnAgentStarts: readonly RestrictedWorkflowOwnAgentStartV1[];
   permissionDefaultAgentTargetKeys: ReadonlySet<string>;
+  poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
 }>;
 
 /** Use the same defaults when selecting what to lend and when freezing the Step. */
@@ -359,16 +442,15 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   request: WorkflowSignInRequest;
   savedSources: readonly WorkflowRunSavedSourceV1[];
   readChild?: (ref: string) => WorkflowDefinitionV1 | undefined;
-}> | Readonly<{
-  acceptedStarts: readonly MaterializedWorkflowLeafV1[];
-  override?: ResolveWorkflowStepSelectionV1Input;
-}>)): WorkflowRunSignInNeeds {
+}> | AcceptedWorkflowStarts)): WorkflowRunSignInNeeds {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const startAgentTargets = new Map<string, AgentExecutionTargetV1>();
   const stepAgentDefinitionIds = new Set<string>();
+  const restrictedOwnAgentStarts: RestrictedWorkflowOwnAgentStartV1[] = [];
   const permissionDefaultAgentTargetKeys = new Set<string>();
   const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
+  const poolModelChoices: WorkflowPoolModelChoiceV1[] = [];
   const providerConnectionIds = new Set<ProviderConnectionId>();
   const roleIds = new Set(input.originSelection?.roleIds);
   const addAgent = (target: AgentExecutionTargetV1, usesDefault: boolean, named?: ReadonlySet<string>) => {
@@ -389,25 +471,39 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     if (bindings.success) connectedServices.push(bindings.data);
   };
   const addSignIns = (target: unknown, model: unknown, connectedServices: unknown,
-    presetModel?: SessionModelSelection | null, named?: readonly string[]) => {
+    presetModel?: SessionModelSelection | null, named?: readonly string[], teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1,
+    presetServices?: ConnectedServiceBindingsV2) => {
     const agentTarget = AgentExecutionTargetV1Schema.safeParse(target).data;
-    const ref = SessionModelSelectionSchema.safeParse(model).data?.ref ?? PersonalSessionModelRefSchema.safeParse(model).data;
+    const modelSelection = SessionModelSelectionSchema.safeParse(model).data;
+    const ref = readAuthoredSessionModelSelection({ agentTarget, modelSelection, teamCredentialBindings })?.ref
+      ?? PersonalSessionModelRefSchema.safeParse(model).data;
     const provider = ref && readSessionModelRefProviderConnectionId(ref);
     const presetProvider = presetModel && readSessionModelRefProviderConnectionId(presetModel.ref);
     if (provider) providerConnectionIds.add(provider);
     if (presetProvider) providerConnectionIds.add(presetProvider);
-    if (agentTarget) addAgent(agentTarget, !!named?.length || !!readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices,
-      providerConnectionId: presetModel === undefined ? provider
-        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetProvider : undefined,
-    }), named?.length ? new Set(named) : undefined);
+    if (agentTarget) {
+      const modelRef = presetModel === undefined ? ref
+        : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetModel.ref : undefined;
+      const defaultServiceIds = named?.length ? new Set(named) : undefined;
+      const useAgentDefault = Boolean(readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices, modelRef }));
+      addAgent(agentTarget, !!defaultServiceIds || useAgentDefault, defaultServiceIds);
+      poolModelChoices.push({ agentTarget, modelRef, defaultServiceIds,
+        useAgentDefault: useAgentDefault && !presetServices,
+        connectedServices: connectedServices === null ? null : ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices).data ?? presetServices });
+    }
     addAccounts(connectedServices);
     return agentTarget;
   };
-  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, permissionDefaultAgentTargetKeys, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
+  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, restrictedOwnAgentStarts, permissionDefaultAgentTargetKeys,
+    connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey, poolModelChoices };
 
+  const addOwnAgentStart = (target: AgentExecutionTargetV1 | undefined, start: WorkflowLaunchSelection) => {
+    if (target?.definitionId) restrictedOwnAgentStarts.push({ ...start, definitionId: target.definitionId });
+  };
   if ('acceptedStarts' in input) {
-    for (const { facts } of input.acceptedStarts) {
-      addSignIns(facts.agentTarget, facts.modelSelection, facts.connectedServices, undefined, facts.connectedServicesDefaultServiceIds);
+    for (const { facts, runsAs } of input.acceptedStarts) {
+      const target = addSignIns(facts.agentTarget, facts.modelSelection, facts.connectedServices, undefined, facts.connectedServicesDefaultServiceIds);
+      if (runsAs.kind === 'session') addOwnAgentStart(target, readSpawnLaunchFields(facts));
     }
     if (!input.override) return needs;
   }
@@ -420,6 +516,8 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   });
   const addStart = (definition: WorkflowDefinitionV1 | undefined, start: Readonly<{
     agentTarget?: unknown; modelSelection?: unknown; connectedServices?: unknown; profileId?: unknown; roleId?: string;
+    teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
+    connectedServicesDefaultServiceIds?: readonly string[];
     presetFallback?: Readonly<{ agentTargetKey: string; modelSelection?: SessionModelSelection }>;
   }>, selectedRoleId?: string) => {
     const preset = typeof start.profileId === 'string' ? profiles.get(start.profileId) : undefined;
@@ -431,34 +529,46 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const target = !roleEngine && start.agentTarget ? start.agentTarget : targetKey && readTargetKey(targetKey);
     const model = roleEngine ? readRoleEngineSessionModelSelectionV1(roleEngine) : !role || role.ok ? start.modelSelection : undefined;
     const { preferredModelSelection = start.presetFallback?.modelSelection } = preset ?? {};
-    // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
-    const resolvedTarget = addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
-      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined);
     // The receiver resolves Preset accounts against the Agent's purposes.
+    let presetServices: ConnectedServiceBindingsV2 | undefined;
     if (start.connectedServices === undefined) for (const { purpose, choice } of preset?.connectedAccounts ?? []) {
       if (choice.account !== 'personal') continue;
       const { target } = choice;
       const service = target.kind === 'account' ? target.account.service : target.service;
       const selection = projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{ purpose, service, target, teamResource: null }]);
-      if (selection) connectedServices.push(selection);
+      if (!selection) continue;
+      connectedServices.push(selection);
+      presetServices = { v: 2, bindingsByServiceId: { ...presetServices?.bindingsByServiceId, ...selection.bindingsByServiceId } };
     }
-    return resolvedTarget;
+    // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
+    return addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
+      ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined,
+      start.connectedServicesDefaultServiceIds, start.teamCredentialBindings, presetServices);
   };
 
   const addParticipant = (definition: WorkflowDefinitionV1 | undefined, participant: NonNullable<ReturnType<typeof normalizeAuthoredExecutableParticipantSelectionV1>>) => {
-    if (participant.kind === 'model') addStart(definition, participant.launch);
-    if (participant.kind === 'agent') addStart(definition, participant.choice.kind === 'role' ? { roleId: participant.choice.roleId }
+    if (participant.kind === 'model') return addStart(definition, participant.launch);
+    if (participant.kind === 'agent') return addStart(definition, participant.choice.kind === 'role' ? { roleId: participant.choice.roleId }
       : { profileId: participant.choice.presetId, presetFallback: participant.presetEngineFallback });
   };
   const collect = (definition: WorkflowDefinitionV1 | undefined, choice: WorkflowStartChoice) => {
-    if (choice.kind === 'participant') return addParticipant(definition, choice.participant);
+    if (choice.kind === 'participant') {
+      const target = addParticipant(definition, choice.participant);
+      addOwnAgentStart(target, readParticipantLaunch(choice.participant) ?? {});
+      return;
+    }
     try {
       const engine = resolveWorkflowEngineSelectionV1(choice.selection);
       const roleId = engine && 'role' in engine ? engine.role : undefined;
       const authored = { ...choice.selection, purpose: 'authoring' as const };
+      const { step, defaults } = choice.selection;
+      const sessionTarget = step?.executionTarget ?? defaults.executionTarget;
+      const producerExecutionTarget = choice.selection.producerExecutionTarget
+        ?? ((step?.conversation ?? defaults.conversation)?.kind === 'from_step' && sessionTarget?.kind === 'session'
+          ? sessionTarget : undefined);
       let selected;
       try {
-        selected = resolveWorkflowStepSelectionV1({ ...choice.selection, roleSelection: roleSelection(definition) });
+        selected = resolveWorkflowStepSelectionV1({ ...choice.selection, producerExecutionTarget, roleSelection: roleSelection(definition) });
       } catch (error) {
         if (!roleId || !(error instanceof WorkflowStepSelectionErrorV1)) throw error;
         // A missing Role can still leave independent Action starts known.
@@ -468,6 +578,11 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
       if (choice.kind === 'step') {
         const target = addStart(definition, { ...selected.selection, roleId }, selectedRoleId);
         if (target?.definitionId) stepAgentDefinitionIds.add(target.definitionId);
+        const runTarget = 'request' in input ? input.request.executionTarget : input.override?.executionTarget;
+        const authoredTarget = choice.selection.step?.executionTarget
+          ?? (selected.role ? { kind: selected.role.runsAs.kind === 'session' ? 'session' : 'detached_run' } : undefined)
+          ?? runTarget ?? choice.selection.defaults.executionTarget;
+        if (authoredTarget?.kind !== 'detached_run') addOwnAgentStart(target, readSpawnLaunchFields(selected.selection));
         return;
       }
       const resolved = resolveWorkflowActionStart(choice, selected.selection);
@@ -475,13 +590,28 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
         if (request.kind !== 'spawn_new' && request.kind !== 'execution_run') continue;
         if (resolved.ok && request.kind === 'execution_run' && choice.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !roleId && !request.roleId) {
           const needs = readBackgroundRunSignInNeedsV1(resolved.effectiveInput);
-          const target = readBackgroundRunAgentTargetV1(resolved.effectiveInput)?.target;
-          if (target?.definitionId) addAgent(target, false);
+          const agent = readBackgroundRunAgentTargetV1(resolved.effectiveInput);
+          if (agent?.target.definitionId) addAgent(agent.target, false);
           needs.agentTargets.forEach((target, key) => addAgent(target, true, needs.defaultServiceIdsByAgentTargetKey?.get(key)));
           needs.providerConnectionIds.forEach(id => providerConnectionIds.add(id));
           connectedServices.push(...needs.connectedServices);
+          if (typeof resolved.effectiveInput.presetId === 'string') addStart(definition, request.facts);
+          else if (agent) {
+            const selection = readRunConnectedServiceSelectionV1(resolved.effectiveInput);
+            const { modelSelection, modelId, teamCredentialModel } = resolved.effectiveInput;
+            const modelRef = PersonalSessionModelRefSchema.safeParse(modelSelection).data
+              ?? (typeof modelId === 'string'
+                ? PersonalSessionModelRefSchema.safeParse({ agentTargetKey: agent.key, providerConnectionId: null, modelId }).data
+                : undefined);
+            if (selection.ok) poolModelChoices.push({ agentTarget: agent.target, connectedServices: selection.bindings,
+              defaultServiceIds: needs.defaultServiceIdsByAgentTargetKey?.get(agent.key), useAgentDefault: needs.agentTargets.has(agent.key),
+              modelRef, teamCredentialModel: TeamCredentialProviderModelSelectionV1Schema.safeParse(teamCredentialModel).data });
+          }
         } else {
           const target = addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);
+          if (request.kind === 'spawn_new') {
+            addOwnAgentStart(target, readSpawnLaunchFields({ ...(resolved.ok ? resolved.effectiveInput : undefined), ...request.facts }));
+          }
           if (target && request.kind === 'spawn_new' && isSessionSpawnNewActionIdV1(choice.actionId)
             && request.facts.permissionMode === undefined) permissionDefaultAgentTargetKeys.add(buildBackendTargetKeyV2(target));
         }
@@ -490,6 +620,16 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
         for (const reviewer of readEffectiveReviewRoster(resolved.effectiveInput)) {
           const saved = readSavedReviewAgent(reviewer);
           if (saved) addParticipant(definition, saved);
+          if (reviewer.kind === 'engine') {
+            const parsed = ReviewReviewerSelectionV1Schema.safeParse(reviewer).data;
+            if (parsed?.kind !== 'engine') continue;
+            const profileId = readReviewEnginePresetIdV1({ launchProfileId: resolved.effectiveInput.launchProfileId }, parsed);
+            const target = parsed.runnerAgentTarget ?? readTargetKey(parsed.engineId);
+            if (profileId !== undefined && (parsed.launchProfileId !== undefined || target?.kind === 'agent')) {
+              addStart(definition, { ...parsed, profileId, agentTarget: target,
+                roleId: parsed.roleId ?? (typeof resolved.effectiveInput.roleId === 'string' ? resolved.effectiveInput.roleId : undefined) });
+            }
+          }
         }
       } else if (!resolved.ok && resolved.knownFacts) addStart(definition, { ...resolved.knownFacts, roleId }, selectedRoleId);
     } catch (error) {
@@ -498,7 +638,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     }
   };
   if ('acceptedStarts' in input) {
-    if (input.override) collect(undefined, { kind: 'step', selection: input.override });
+    if (input.override) collect(undefined, { kind: 'step', selection: input.override.selection });
   } else {
     const root = readWorkflowRunDefinitionChoicesV1(input);
     if (root) visitWorkflowDefinitionStartChoicesV1({ ...root, read: input.readChild ?? root.read }, collect);
@@ -506,18 +646,35 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   return needs;
 }
 
+/** Accounts named by the saved schedule's approved fixed reads. */
+export function readArmedWorkflowFixedReadAccountsV1(source: WorkflowDefinitionV1 | undefined,
+  actionApprovals: WorkflowTriggerContextV1['actionApprovals'], triggerId: string | undefined) {
+  const recipe = source && readSessionWorkSuggestionRecipeV1(source);
+  if (!recipe?.sourceActionIds.length || !triggerId) return [];
+  const approved = actionApprovals?.find(approval => approval.triggerId === triggerId)?.operation;
+  const actions = new Set<string>(recipe.sourceActionIds);
+  return approved?.steps.flatMap(step => {
+    const account = step.binding === undefined && actions.has(step.actionId) && readWorkflowFixedReadActionAccountRefV1(step);
+    return account ? [account] : [];
+  }) ?? [];
+}
+
 /** A saved start reads the same choices from its retained copy. */
-export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy, roles, launchProfiles }: Readonly<{
-  definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown; roleOverrides?: WorkflowSignInRequest['roleOverrides'] }>;
+export function readArmedWorkflowSignInNeedsV1({ definition, triggerId, workflowCopy, roles, launchProfiles }: Readonly<{
+  definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown; roleOverrides?: WorkflowSignInRequest['roleOverrides'] }>
+    & Pick<WorkflowTriggerContextV1, 'actionApprovals'>;
+  triggerId?: string;
   workflowCopy?: ArmedWorkflowCopyV1;
   roles?: RequesterRolesV1;
   launchProfiles?: readonly RestrictedStartLaunchProfileV1[];
 }>): WorkflowRunSignInNeeds {
-  return readWorkflowRunSignInNeedsV1({
-    request: { source: workflowCopy?.target?.definition ?? definition.inlineDefinition, inputs: definition.inputs,
-      roleOverrides: definition.roleOverrides },
+  const source = workflowCopy?.target?.definition ?? definition.inlineDefinition;
+  const needs = readWorkflowRunSignInNeedsV1({
+    request: { source, inputs: definition.inputs, roleOverrides: definition.roleOverrides },
     savedSources: [], readChild: ref => workflowCopy?.children[ref]?.definition, roles, launchProfiles,
   });
+  const fixedReadAccounts = readArmedWorkflowFixedReadAccountsV1(source, definition.actionApprovals, triggerId);
+  return fixedReadAccounts.length ? { ...needs, fixedReadAccounts } : needs;
 }
 
 type StartContentProbe = Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0][number];

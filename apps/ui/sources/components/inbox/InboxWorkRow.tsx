@@ -27,6 +27,8 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
      */
     narrow?: boolean;
     wrapNoticeCopy?: true;
+    /** The row heads a card with a picture under it (a number's notice); `phone` takes the smaller title. */
+    cardHead?: HappierWorkSummaryProps['cardHead'];
     accessibilityLabel?: string; selected?: boolean; onPress: () => void; trailingAccessory?: React.ReactNode;
     /** Actions beneath the row's text, on its text column: a phone row's answer (lab coordination `P4-Ap`). */
     belowAccessory?: React.ReactNode;
@@ -58,14 +60,14 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
         checked={selecting ? selection.isSelected : undefined} hostFill={props.hostFill} controlRef={selection.pressableRef}
         onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
         onFocusChange={focused => { if (focused) selection.onFocus(); }}
-        onPress={onPress} trailingAccessory={props.trailingAccessory ? <InboxRowControls>{props.trailingAccessory}</InboxRowControls> : undefined} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
+        onPress={onPress} trailingAccessory={props.trailingAccessory ? <InboxRowControls trailing>{props.trailingAccessory}</InboxRowControls> : undefined} trailingMeta={density === 'page' && !props.narrow && !props.cardHead ? props.time : undefined}
         belowAccessory={props.belowAccessory ? <InboxRowControls>{props.belowAccessory}</InboxRowControls> : undefined} accessibilityActions={props.accessibilityActions}
         onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
         multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>
         <HappierWorkSummary testID={`${props.testID}.summary`} title={props.title} phase={props.phase ?? 'attention'}
-            mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={density === 'pane' && !props.narrow ? props.time : undefined}
+            mark={selecting ? <ListSelectionMark selected={selection.isSelected} /> : props.mark} facts={facts} factsTail={props.narrow ? props.time : undefined} byline={props.byline} trailingState={props.narrow ? null : status} trailingTime={(density === 'pane' || props.cardHead) && !props.narrow ? props.time : undefined}
             accessibilityLabel={label} accessibilityLiveRegion={props.accessibilityLiveRegion} density={density} attentionMark={false}
             titleLines={props.wrapNoticeCopy || (props.narrow && density === 'page') ? 2 : 1}
-            wrapFacts={props.wrapNoticeCopy} theme={theme} host={WORK_HOST} />
+            wrapFacts={props.wrapNoticeCopy} cardHead={props.cardHead} theme={theme} host={WORK_HOST} />
     </HappierWorkRowShell></WorkspaceDestinationRow>;
 });

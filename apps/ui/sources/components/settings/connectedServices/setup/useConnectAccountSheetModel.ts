@@ -3,6 +3,8 @@ import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readConnectedServiceCredentialKindRefusal } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { isConnectedAccountSignInRetired } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -34,6 +36,7 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
                 serviceKey: buildQualifiedPluginContributionKey(request.account.service),
                 accountId: request.account.accountId,
                 repair: resolveConnectedAccountRepair(request.failureCode),
+                ...(request.modeId ? { modeId: request.modeId } : {}),
                 ...resume,
             };
         }
@@ -41,10 +44,21 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
             ? { kind: 'service', serviceKey: buildQualifiedPluginContributionKey(request.service), ...resume }
             : { kind: 'catalog' };
     });
+    // A sign-in that no longer exists can't be repeated: its service opens on the ways that still work, as a new account.
+    const [retiredAccount, setRetiredAccount] = React.useState<QualifiedConnectedAccountProfileV4 | null>(null);
+    const repairing = useProfile(profile => chosenTarget.kind === 'reconnect'
+        ? (request.accountInventory ?? profile.connectedAccountsV4).find(account => account.ref.accountId === chosenTarget.accountId
+            && buildQualifiedPluginContributionKey(account.ref.service) === chosenTarget.serviceKey) ?? null
+        : null, request.accountInventory === undefined ? ['connectedAccountsV4'] : []);
+    if (repairing && isConnectedAccountSignInRetired(repairing)) {
+        setRetiredAccount(repairing);
+        setTarget({ kind: 'service', serviceKey: buildQualifiedPluginContributionKey(repairing.ref.service) });
+    }
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
-        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);
+        availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']; ownMachines?: boolean }> | null>(null);
     // A chosen service is the shown one, so its machine demand is read before the catalog resolves the target.
-    const chosenNeedsMachine = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) && machineDemand.required;
+    const chosenDemand = machineDemand?.key === JSON.stringify([viewer, chosenTarget]) ? machineDemand : null;
+    const chosenNeedsMachine = chosenDemand?.required === true;
     // Only a Machine publishes some services; without its answer the sheet has no method to show or to report a demand.
     const projectedRegistry = useProjectedConnectedServicesRegistry();
     const registry = purposeSetup.registry ?? request.registry;
@@ -53,6 +67,7 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const { indexModel, targetSelection } = useConnectedServicesIndex({
         agents: chosenNeedsMachine || chosenUnpublished || chosenTarget.kind === 'catalog' ? 'load' : 'cached', registry, accountInventory: request.accountInventory,
         targetSelection: request.targetSelection, initialMachineTarget: request.initialMachineTarget, machineChoices: true,
+        ownMachines: chosenDemand?.ownMachines,
         // A flow opened from the full catalog can go back to it after choosing a service.
         serviceKey: chosenTarget.kind !== 'catalog' && (request.service || request.account || request.purposeRequest)
             ? chosenTarget.serviceKey : undefined });
@@ -63,9 +78,9 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const demandKey = JSON.stringify([viewer, target]);
     const machineRequired = machineDemand?.key === demandKey ? machineDemand.required : false;
     const machineAvailability = machineDemand?.key === demandKey ? machineDemand.availability : undefined;
-    const onMachineRequirementChange = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => setMachineDemand(current =>
-        current?.key === demandKey && current.required === required && current.availability === availability
-            ? current : { key: demandKey, required, availability }), [demandKey]);
+    const onMachineRequirementChange = React.useCallback((required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'], ownMachines?: boolean) => setMachineDemand(current =>
+        current?.key === demandKey && current.required === required && current.availability === availability && current.ownMachines === ownMachines
+            ? current : { key: demandKey, required, availability, ownMachines }), [demandKey]);
     const selectedService = React.useMemo(() => target.kind === 'catalog' ? null : parseQualifiedPluginContributionKey(target.serviceKey), [target]);
     const services = React.useMemo(() => selectedService ? [selectedService]
         : request.service ? [request.service] : purposeSetup.declaration?.serviceRefs,
@@ -78,7 +93,8 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const savedAccounts = React.useMemo(() => serviceAccounts.filter(account =>
         readConnectedServiceCredentialKindRefusal(account.kind, request.credentialKinds, 'agent') === null),
         [serviceAccounts, request.credentialKinds]);
-    const opening = resolveConnectSheetOpening(selectedService ? { ...request, service: selectedService } : request,
+    const opening = resolveConnectSheetOpening({ ...request, ...(selectedService ? { service: selectedService } : {}),
+        ...(retiredAccount && request.intent === 'reconnect' ? { intent: 'add' as const } : {}) },
         { accounts: savedAccounts, services });
     const onSelected = (account: QualifiedConnectedAccountRef) => {
         if (request.purposeRequest) void purposeSetup.select({ kind: 'account', account });
@@ -89,7 +105,7 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         else onResult({ kind: 'connected', account, ...facts });
     };
     return { initialMode: opening.initialMode, offerSaved: opening.offerSaved, preselected: typeof opening.preselected === 'object' ? opening.preselected : null,
-        savedAccounts, serviceAccounts, catalog, target, setTarget, onSelected, onConnected, close, purposeSetup, machineRequired, machineAvailability, targetSelection, onMachineRequirementChange,
+        savedAccounts, serviceAccounts, retiredAccount, catalog, target, setTarget, onSelected, onConnected, close, purposeSetup, machineRequired, machineAvailability, targetSelection, onMachineRequirementChange,
         loading: purposeSetup.loading,
         unavailableReason: request.scope !== undefined && !areServerAccountScopesEqual(request.scope, viewer)
             ? 'account_scope_mismatch' as const : purposeSetup.unavailableReason };

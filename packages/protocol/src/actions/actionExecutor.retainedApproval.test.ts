@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { createActionExecutor } from './actionExecutor.js';
@@ -11,7 +12,7 @@ import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from './actionIds.js';
 import { materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import type { ActionExecutorContext } from './executor/types.js';
 
 it.each([false, true])('retains an admitted Session on another installation, or refuses unavailable requester confirmation (%s)', async requiresRequesterConfirmation => {
@@ -32,7 +33,7 @@ it.each([false, true])('retains an admitted Session on another installation, or 
       sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
         sourceTurnId: 'turn-1', callerPermissionMode: null, requestId: 'session-mcp', actionRequestAttributionV1: attribution },
     } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const context: ActionExecutorContext = {
       surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home', signal: controller.signal,
       runtimeAccountId: 'requester', expectedAccountId: 'requester', actionRequestId: 'session-mcp',

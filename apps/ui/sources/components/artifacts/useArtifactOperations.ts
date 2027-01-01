@@ -1,8 +1,10 @@
 import * as React from 'react';
+import { POWERPOINT_PRESENTATION_MIME } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
@@ -76,13 +78,28 @@ function sharesOneVersion(artifact: DecryptedArtifact): boolean {
 export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact): void {
     if (!canShareArtifact(target)) return;
     const header = target.rawHeader ?? target.header ?? {};
-    const projectKey = readArtifactAccessCapabilities(target).isOwner ? header.projectKey : undefined;
+    const projectKey = readArtifactAccessCapabilities(target).isOwner ? target.provenance?.projectKey : undefined;
+    const version = shown?.id === target.id && shown.bodyVersion !== undefined && shown.body && sharesOneVersion(shown)
+        ? { artifact: shown, body: shown.body, bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion }
+        : undefined;
+    const edition = version?.artifact ?? target;
+    const readPictureWarning = edition.body === undefined && header.mime === POWERPOINT_PRESENTATION_MIME
+        ? async (signal: AbortSignal) => {
+            const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+            try {
+                const artifact = await account.readArtifact(target.id, { signal, prepareRecipientKeys: false,
+                    ...(target.revision ? { revision: target.revision } : {}) });
+                return artifact?.provenance?.previousPictureMayRemain === true;
+            } finally { account.dispose(); }
+        } : undefined;
     showDocumentShareSheet({ artifactId: target.id, kind: typeof header.kind === 'string' ? header.kind : null,
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
         name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
-        ...(shown?.bodyVersion !== undefined && shown.body && sharesOneVersion(shown) ? { version: { artifact: shown, body: shown.body,
-            bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion } } : {}),
+        ...(header.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? { readDesignAlbum: true as const } : {}),
+        ...(edition.provenance?.previousPictureMayRemain ? { previousPictureMayRemain: true as const } : {}),
+        ...(readPictureWarning ? { readPictureWarning } : {}),
+        ...(version ? { version } : {}),
         ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),
         ...(typeof projectKey === 'string' ? { projectKey } : {}),
         ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });
@@ -111,6 +128,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
     const deletions = usePendingRows();
     const deleting = deletions.pending.size > 0;
+    const [accepting, setAccepting] = React.useState(false);
     const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
     const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor, shown?: DecryptedArtifact) => {
         if (scope) shareArtifactFrom(scope, { ...target, ...(target.bodyVersion !== undefined
@@ -136,6 +154,20 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     /** `acceptedVersions`: the versions accepted suggestions made, when the caller reads the Doc's threads. */
     const history = (acceptedVersions?: ReadonlySet<number>, compareFromBodyVersion?: number) => {
         if (artifact) openHistory(artifact, acceptedVersions, compareFromBodyVersion);
+    };
+    /** Accepts exactly this version. The Home keeps the first acceptance; a refusal or a lost reply says so in its own words. */
+    const accept = async (bodyVersion: number): Promise<ArtifactRevisionAcceptanceV1 | null> => {
+        if (!artifact || !client || accepting) return null;
+        setAccepting(true);
+        try {
+            const outcome = await client.acceptRevision({ artifactId: artifact.id, bodyVersion });
+            if (!mounted.isCurrent() || 'approvalId' in outcome) return null;
+            if (outcome.ok) return outcome.value;
+            alertActionFailure(presentArtifactActionFailure(outcome.failure, t('common.requestFailed')));
+            return null;
+        } finally {
+            if (mounted.isCurrent()) setAccepting(false);
+        }
     };
     const readRemovalArtifact = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> => {
         if (!scope) return null;
@@ -212,5 +244,5 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         }
     };
     const remove = async () => artifact ? removeArtifact(artifact) : null;
-    return { canRead, canEdit, canManage, canShare, deleting, deletingArtifactIds: deletions.pending, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
+    return { canRead, canEdit, canManage, canShare, accepting, accept, deleting, deletingArtifactIds: deletions.pending, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
 }

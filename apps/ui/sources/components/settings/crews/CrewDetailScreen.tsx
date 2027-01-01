@@ -12,6 +12,8 @@ import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifac
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { draftSourceHref } from '@/components/profiles/draftSource';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
@@ -20,7 +22,6 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useScopedAccountSettingObservation } from '@/sync/ops/account/useScopedAccountSettingObservation';
-import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -30,14 +31,14 @@ import { t } from '@/text';
 import { CrewEditor } from './CrewEditor';
 import { CREWS_COLLECTION_ROOT, crewRoute, crewSettingsHref } from './crewCollectionRoutes';
 import { readCrewOwnership } from './crewOwnerGroups';
-import { showCrewCopyTo } from './copyCrew';
+import { runCrewCopy, showCrewCopyTo } from './copyCrew';
 import { isCrewGone, type CrewEditorActions } from './crewEditorActions';
 import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
-import { CrewUsedBy } from './CrewUsedBy';
+import { PresetsUsedBy } from '@/components/settings/profiles/PresetsUsedBy';
 import { useCrewStoreUpdate } from './useCrewBrowse';
 import { useCrewDetail, useScopedCrewActions } from './useCrewCollection';
-import { useCrewDraftFromSession } from './useCrewDraftFromSession';
+import { useCrewDraftFromSource } from './useCrewDraftFromSource';
 import { useCrewRowEngines } from './useCrewRowEngines';
 import { readCrewDraft, readCrewUpdateSource } from './useOpenCrewDraft';
 import { useStartCrewSession } from './useStartCrewSession';
@@ -48,22 +49,23 @@ const NEW_CREW: CrewEditorInitial = {
     saved: null,
 };
 
-type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; fromSessionId?: string; crewUpdateId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
+type CrewDetailTarget = Readonly<{ crewId: string | null; crewDraftId?: string; fromSessionId?: string; fromRunId?: string; crewUpdateId?: string; serverId?: string; fromTeam?: TeamAddress | null }>;
 
 export function CrewDetailScreen(target: CrewDetailTarget) {
     const { api, scope, ready, execute, binding } = useScopedCrewActions(target.serverId);
     const start = useStartCrewSession({ binding, execute });
     const key = scope ? serverAccountScopeKeySuffix(scope) : 'unavailable';
-    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId, target.crewUpdateId, target.fromTeam?.teamId])}
+    return <ScopedCrewDetail key={JSON.stringify([key, target.crewId, target.crewDraftId, target.fromRunId, target.crewUpdateId, target.fromTeam?.teamId])}
         {...target} api={api} scope={scope} binding={binding} execute={execute} ready={ready} onStart={start} />;
 }
 
-function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, fromSessionId, crewUpdateId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
+function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, fromSessionId, fromRunId, crewUpdateId, serverId, fromTeam, ready, onStart }: CrewDetailTarget & Readonly<{
     api: CrewEditorActions; scope: ServerAccountScope | null; binding: ReturnType<typeof useScopedCrewActions>['binding'];
     execute: ReturnType<typeof useScopedCrewActions>['execute']; ready: boolean;
     onStart: (crewId: string) => void;
 }>) {
     const router = useRouter();
+    const copyAction = useMountedActionExecution(scope);
     const roles = useRoleCatalog(serverId, binding ?? undefined, !serverId || binding !== null);
     const { usesFocusedSettings, settings } = useScopedAccountSettingsValues(scope, ['workDepthLimit'], { requireAccepted: true });
     const depthRead = useScopedAccountSettingObservation(!usesFocusedSettings && settings === null ? binding : null, 'workDepthLimit');
@@ -72,10 +74,10 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, f
     const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
     const storeUpdate = useCrewStoreUpdate(opened?.ok && readCrewOwnership(opened.value).yours ? opened.value.storeCopy : undefined, scope);
     const [handed] = React.useState(() => crewDraftId && scope ? readCrewDraft(crewDraftId, scope) : null);
-    const restored = useCrewDraftFromSession({ sessionId: crewDraftId && !handed ? fromSessionId ?? null : null, scope, api, ready });
+    const restored = useCrewDraftFromSource({ sessionId: crewDraftId && !handed ? fromSessionId ?? null : null, runId: fromRunId ?? null, scope, api, ready });
     const seed = handed ?? (restored.status === 'ready' ? restored.draft : null);
     const [updatedFrom] = React.useState(() => crewUpdateId && scope ? readCrewUpdateSource(crewUpdateId, scope) : null);
-    const fromSession = seed?.fromSession ?? updatedFrom;
+    const madeFrom = seed?.madeFrom ?? updatedFrom ?? undefined;
     // A copied crew brings Roles that are saved with it; until then they are listed beside the saved ones.
     const roleEntries = React.useMemo(() => {
         const unsaved = seed?.roles?.filter(({ roleId }) => !roles.entries.some(entry => entry.roleId === roleId)) ?? [];
@@ -98,9 +100,9 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, f
     };
     const readable = opened?.ok ? opened : lastReadable;
     const initial = crewId !== null ? readable ? asEditorInitial(readable.value) : null
-        : crewDraftId ? seed && asUnsavedInitial(seed) : NEW_CREW;
+        : crewDraftId || fromRunId ? seed && asUnsavedInitial(seed) : NEW_CREW;
     const lost = restored.status === 'unavailable' ? restored : null;
-    if (crewDraftId && scope && !seed && (!fromSessionId || lost)) return <ItemList testID="settings.crews.detail">
+    if ((crewDraftId && !fromSessionId || lost) && scope && !seed) return <ItemList testID="settings.crews.detail">
         <SurfaceStateCard kind="error" title={lost?.title ?? t('crews.draftUnavailable')} reason={lost?.reason}
             action={lost ? { label: t('common.retry'), onPress: lost.retry } : { label: t('common.close'), onPress: close }}
             secondaryAction={lost ? { label: t('common.close'), onPress: close } : undefined} />
@@ -119,20 +121,21 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, f
                 addCreatedRoles(scope, [{ roleId: RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId, role }]);
             }
             return result;
-        }} onStart={onStart} onCopy={scope ? (crew, intent) => showCrewCopyTo({
-            scope, source: crew, anchor: intent?.anchor,
-            onCopied: id => router.replace(crewSettingsHref(crewRoute(id), serverId)),
-        }) : undefined} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
+        }} onStart={onStart} onCopy={scope ? (crew, to) => {
+            const onCopied = (id: string) => router.replace(crewSettingsHref(crewRoute(id), serverId));
+            if (to.kind === 'owner') return runCrewCopy({ crew, scope, owner: to.owner, action: copyAction, onCopied });
+            showCrewCopyTo({ scope, source: crew, anchor: to.anchor, onCopied });
+        } : undefined} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
             scope, artifactId, kind: 'crew.v1', kindLabel: t('crews.crew'),
             name: crew.name, description: crew.description, linkPath: crewRoute(artifactId),
         }) : undefined} resolveOpenRole={roleId => roles.entries.some(entry => entry.roleId === roleId)
             ? () => router.push(roleRoute(roleId) as never) : undefined}
         onOpenListing={source => router.push(buildStoreListingRoute({ type: 'registryItem', kind: 'crew', ...source }) as never)}
         storeUpdate={storeUpdate}
-        fromSession={fromSession ?? undefined}
+        madeFrom={madeFrom}
         portability={seed?.portability}
-        onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope?.serverId ?? serverId }) as never)}
-        usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
+        onOpenSource={source => router.push(draftSourceHref(source, scope?.serverId ?? serverId))}
+        usedBy={crewId !== null ? <PresetsUsedBy startsAs={{ kind: 'crew', crewId }} scope={scope} testID="crew.usedBy" /> : undefined}
         onCreated={createdId => {
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
         }} onClose={close} /> : null;

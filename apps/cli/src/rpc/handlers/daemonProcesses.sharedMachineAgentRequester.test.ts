@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -51,10 +51,10 @@ const tokenFor = (accountId: string) => `fixture.${Buffer.from(JSON.stringify({ 
 
 it('serves a switched member’s Agent Session on the owner’s shared Machine without opening the member’s Settings', async () => {
     const channel = await createRequesterCurrentnessSocketHarness();
-    const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(81));
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId, createdAt: 1,
-        publicKey: Buffer.from(receiver.publicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') });
+        publicKey: Buffer.from(receiver.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') });
     // Bob has switched to account-scoped writes. His content root never leaves his own Machines,
     // so Alice's Machine receives only his predecessor pair and cannot open his Settings.
     const bobSecret = new Uint8Array(32).fill(82);

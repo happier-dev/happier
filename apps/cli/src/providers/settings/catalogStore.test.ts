@@ -1,16 +1,15 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios, { AxiosError, CanceledError } from 'axios';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import * as dnsPromises from 'node:dns/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema,
@@ -173,7 +172,7 @@ it.each(['owner', 'other-account', 'signed owner', 'signed owner Automatic', 'si
   // The shipped CLI qualifies a resource ID here, before approval and before the writer.
   const prepareProviderActionInput = prepareCliProviderActionInput({ credentials, serverId: 'home', serverHttpBaseUrl: base, operationContext });
   let stored: ApprovalRequestV2 | null = null;
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), prepareProviderActionInput, providerActionExecute,
     actionAutomations: createActionAutomationPortV1({ accountId: 'requester', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
     approvalsCreate: async ({ request }) => {

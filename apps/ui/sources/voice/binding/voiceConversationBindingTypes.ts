@@ -1,3 +1,4 @@
+import type { VoiceConversationMemorySnapshot } from '@/voice/persistence/voiceTranscriptMemory';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -14,6 +15,10 @@ export type VoiceConversationTranscriptMode = 'native_session' | 'synthetic';
 export type VoiceConversationSelection =
     | Readonly<{ kind: 'new'; creationKey: string; authoredIntentKey?: string }>
     | Readonly<{ kind: 'continue'; conversationSessionAddress: SessionAddress }>;
+
+/** The selection after Voice looked up the last conversation; what it read stays in this App and is never part of a Start request. */
+export type ResolvedVoiceConversationSelection = VoiceConversationSelection
+    & Readonly<{ memorySnapshot?: VoiceConversationMemorySnapshot }>;
 
 export type VoiceSessionBinding = Readonly<{
     adapterId: string;

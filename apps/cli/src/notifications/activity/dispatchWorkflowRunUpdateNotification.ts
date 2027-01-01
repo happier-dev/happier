@@ -2,7 +2,7 @@ import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contribu
 import type { AccountSettings, WorkflowRunUpdateKindV1, WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol';
 import axios from '@/api/client/credentialAxios';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
-import { GetOtherAccountFollowResponseV1Schema, SessionFollowErrorResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
+import { getOtherAccountFollowAnswer, sessionFollowErrorAnswer } from '@happier-dev/protocol/sessions/follow/api';
 import type { NotificationChannelCatalogSnapshotV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 
@@ -86,8 +86,8 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
         const response = await axios.get(`${followSource.serverHttpBaseUrl}${route.path}`, {
           headers: { Authorization: `Bearer ${followSource.token}` }, validateStatus: () => true,
         });
-        const follow = response.status === 200 ? GetOtherAccountFollowResponseV1Schema.safeParse(response.data) : null;
-        const failure = SessionFollowErrorResponseSchema.safeParse(response.data);
+        const follow = response.status === 200 ? getOtherAccountFollowAnswer.safeParse(response.data) : null;
+        const failure = sessionFollowErrorAnswer.safeParse(response.data);
         const featureUnavailable = response.status === 404 && failure.success && failure.data.error === 'feature_unavailable';
         // A disabled Follow feature or an absent explicit policy permits the default report.
         return featureUnavailable || (follow?.success && follow.data.follow === null) ? event : null;

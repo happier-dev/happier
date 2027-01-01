@@ -2,7 +2,9 @@ import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
 import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
+import { sameOidcBrokerSignInBinding } from '@happier-dev/protocol/identity/oidcBrokerV1';
 import type { ManagedIdentityProviderOwnerV1, ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import { MANAGED_IDENTITY_PROVIDER_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/identity/providersActionIdsV1';
 
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
@@ -22,6 +24,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { readManagedOidcSecretService } from '@/sync/ops/connectedAccounts/managedOidcBrokerAdministration';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -33,7 +36,7 @@ import { HomeAdministrationSection } from '../governance/HomeAdministrationSecti
 import type { HomeAdministrationContext } from '../governance/homeAdministrationContext';
 import { homeAdministrationIdentityProviderPath, homeAdministrationSignInProvidersPath } from '../governance/homeAdministrationRoutes';
 import { useManagedIdentityProviderClient, useManagedIdentityProviders } from './useManagedIdentityProviders';
-import { managedIdentityProviderFailure, type ManagedIdentityProviderFailure } from './managedIdentityProviderClient';
+import { managedIdentityProviderFailure, type ManagedIdentityProviderActionOutput, type ManagedIdentityProviderFailure, type ManagedOidcCreate } from './managedIdentityProviderClient';
 import { ManagedOidcProviderFields, managedOidcValidationMessage, type ManagedOidcProviderInputRefs } from './ManagedOidcProviderFields';
 import {
     EMPTY_MANAGED_OIDC_PROVIDER_DRAFT,
@@ -75,8 +78,10 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     onRefreshRequested?: () => void;
     onSaved: (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => Promise<ManagedIdentityProviderSaveResult> | ManagedIdentityProviderSaveResult;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
+    createProvider?: ManagedOidcCreate;
     additionalDirty?: boolean;
-    additionalFields?: (editable: boolean) => React.ReactNode;
+    /** The page's own fields for who may sign in, in place of the ones under advanced settings. */
+    additionalFields?: (editable: boolean, created: ManagedIdentityProviderV1 | null) => React.ReactNode;
     testIdPrefix?: string;
     saveTestId?: string;
 }>) {
@@ -353,10 +358,11 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     }, [leave, mountedRef, props.onSaved, reportError, reportFailure, reportSaveApprovalFailure]);
 
     const replacementSecret = draft.clientSecret === appliedDraft?.clientSecret ? '' : draft.clientSecret;
-    const replaceProviderSecret = React.useCallback(async (id: string, expectedRevision: number): Promise<boolean> => {
+    const replaceProviderSecret = React.useCallback(async (current: ManagedIdentityProviderV1, expectedRevision: number): Promise<boolean> => {
         const secret = await client.execute('identity.providers.secret.replace', {
-            owner, id, expectedRevision, clientSecret: replacementSecret,
+            owner, id: current.id, expectedRevision, clientSecret: replacementSecret,
         }, {
+            currentProvider: current.kind === 'oidc' ? current : undefined,
             onApprovalSucceeded: async (savedProvider) => {
                 await finishSavedProvider(savedProvider);
             },
@@ -390,7 +396,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         setDraft({ ...committedDraft, clientSecret: replacementSecret });
         setBaseline(committedDraft);
         setAppliedDraft(committedDraft);
-        return await replaceProviderSecret(updated.id, updated.revision);
+        return await replaceProviderSecret(updated, updated.revision);
     }, [finishSavedProvider, mountedRef, replaceProviderSecret, replacementSecret]);
 
     const save = React.useCallback(async () => {
@@ -421,7 +427,9 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     config: managedOidcConfigFromDraft(draft),
                     clientSecret: draft.clientSecret,
                 } as const;
-                const created = await client.execute('identity.providers.create', createInput, {
+                const createProvider: ManagedOidcCreate = props.createProvider
+                    ?? ((providerClient, input, options) => providerClient.execute('identity.providers.create', input, options));
+                const created = await createProvider(client, createInput, {
                     onApprovalSucceeded: async (savedProvider) => {
                         await finishSavedProvider(savedProvider);
                     },
@@ -440,16 +448,29 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             }
             const expectedRevision = draftOrigin?.resourceId === provider.id ? draftOrigin.revision : provider.revision;
             if (JSON.stringify({ ...draft, clientSecret: '' }) !== JSON.stringify(appliedDraft && { ...appliedDraft, clientSecret: '' })) {
+                const config = managedOidcConfigFromDraft(draft, provider);
+                const reEnterSecret = replacementSecret && provider.kind === 'oidc' && provider.brokerCredential
+                    && !sameOidcBrokerSignInBinding(provider.config, config);
                 const updateInput = {
                     owner,
                     id: provider.id,
                     expectedRevision,
                     displayName: draft.displayName.trim(),
-                    config: managedOidcConfigFromDraft(draft, provider),
+                    config,
+                    ...(reEnterSecret ? { clientSecret: replacementSecret } : {}),
                 } as const;
-                const updated = await client.execute('identity.providers.update', updateInput, {
+                const completeUpdate = async (savedProvider: ManagedIdentityProviderActionOutput<typeof MANAGED_IDENTITY_PROVIDER_UPDATE_ACTION_ID_V1>) => {
+                    if (!reEnterSecret) return await continueAfterProviderUpdate(savedProvider);
+                    if (!mountedRef.current) return false;
+                    if (savedProvider.previousCredentialWithdrawal === 'unconfirmed') {
+                        Modal.alert(t('common.warning'), t('identityAdministration.oidcPreviousCredentialWithdrawalUnconfirmed'));
+                    }
+                    return await finishSavedProvider(savedProvider);
+                };
+                const updated = await client.execute(MANAGED_IDENTITY_PROVIDER_UPDATE_ACTION_ID_V1, updateInput, {
+                    currentProvider: provider.kind === 'oidc' ? provider : undefined,
                     onApprovalSucceeded: async (savedProvider) => {
-                        await continueAfterProviderUpdate(savedProvider);
+                        await completeUpdate(savedProvider);
                     },
                     onApprovalFailed: reportSaveApprovalFailure,
                 });
@@ -466,9 +487,9 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                     reportApprovalPending(updated.approval);
                     return false;
                 }
-                return await continueAfterProviderUpdate(updated.value);
+                return await completeUpdate(updated.value);
             }
-            if (replacementSecret) return await replaceProviderSecret(provider.id, expectedRevision);
+            if (replacementSecret) return await replaceProviderSecret(provider, expectedRevision);
             return await finishSavedProvider(provider);
         } catch {
             if (provider) {
@@ -481,7 +502,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
             if (operationInFlightRef.current === operationIdentity) operationInFlightRef.current = null;
             setSaving(false);
         }
-    }, [appliedDraft, client, commitPending, continueAfterProviderUpdate, draft, draftOrigin, finishSavedProvider, owner, props.onRefreshRequested, provider, replaceProviderSecret, replacementSecret, reportApprovalPending, reportError, reportFailure, reportSaveApprovalFailure]);
+    }, [appliedDraft, client, commitPending, continueAfterProviderUpdate, draft, draftOrigin, finishSavedProvider, mountedRef, owner, props.createProvider, props.onRefreshRequested, provider, replaceProviderSecret, replacementSecret, reportApprovalPending, reportError, reportFailure, reportSaveApprovalFailure]);
 
     useUnsavedChangesBeforeRemoveGuard({
         ignoreRef,
@@ -497,7 +518,19 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     if (props.loading) {
         return <ItemGroup><SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /></ItemGroup>;
     }
-    const callbackUrl = provider?.callbackUrl ?? null;
+    const savedInService = provider?.kind === 'oidc' && Boolean(provider.brokerCredential);
+    const secretService = !provider || savedInService ? readManagedOidcSecretService(props.scope, owner, draft.issuer) : undefined;
+    if (!provider && secretService === null) {
+        return <ItemGroup><SurfaceStateCard
+            testID={`${props.testIdPrefix ?? 'identity-provider'}-secret-service-missing`}
+            kind="warning"
+            size="line"
+            title={t('identityAdministration.oidcSecretServiceMissing')}
+            reason={t('identityAdministration.oidcSecretServiceMissingHint')}
+        /></ItemGroup>;
+    }
+    const secretInService = savedInService || Boolean(secretService);
+    const callbackUrl = secretService ? secretService.callbackUrl : provider?.callbackUrl ?? null;
     const validationSignIn = validationFailure?.code === 'team_authentication_required' && ownerTeamId !== null
         ? presentTeamSignInRequired({
             code: validationFailure.code,
@@ -537,20 +570,20 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                 announce="alert"
                 action={props.onRefreshRequested && refreshRetryable ? { label: t('common.retry'), onPress: props.onRefreshRequested, testID: `${props.testIdPrefix ?? 'identity-provider'}-refresh-retry`, loading: props.refreshing, disabled: props.refreshing } : null}
             /> : null}
-            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} advanced={advanced} editable={fieldsEditable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
-            {callbackUrl ? (
+            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} secretInService={secretInService} rulesOnPage={Boolean(props.additionalFields)} advanced={advanced} editable={fieldsEditable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
+            {callbackUrl || secretService ? (
                 <ItemGroup description={t('identityAdministration.callbackUrlHint')}>
                     <SettingRow
                         setting={settings.settings.callbackUrl}
                         testID={`${props.testIdPrefix ?? 'identity-provider'}-callback-url`}
-                        subtitle={callbackUrl}
+                        subtitle={callbackUrl ?? t('identityAdministration.oidcCallbackAfterIssuer')}
                         rightElement={<CopiedPill visible={copyFeedback.isCopied()} testID={`${props.testIdPrefix ?? 'identity-provider'}-callback-url-copied`} />}
-                        onPress={() => void copyCallbackUrl(callbackUrl)}
+                        onPress={callbackUrl ? () => void copyCallbackUrl(callbackUrl) : undefined}
                         showChevron={false}
                     />
                 </ItemGroup>
             ) : null}
-            {props.additionalFields?.(fieldsEditable)}
+            {props.additionalFields?.(fieldsEditable, createdProvider)}
             {revisionConflict && provider ? <ItemGroup description={t('identityAdministration.settingsChangedElsewhere')}>{draftOrigin?.resourceId !== provider.id || provider.revision > draftOrigin.revision ? <Item testID="identity-provider-reload-conflict" title={t('common.refresh')} onPress={reloadConflictedProvider} showChevron={false} /> : props.onRefreshRequested ? <Item testID="identity-provider-refresh-conflict" title={t('common.refresh')} onPress={props.onRefreshRequested} showChevron={false} /> : null}</ItemGroup> : null}
             <ItemGroup description={validationMessage ?? undefined}>
                 {validationRecovery}

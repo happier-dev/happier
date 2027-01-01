@@ -88,7 +88,7 @@ export function createExtensionBridgeActionHandler(
       return {
         allowed: false,
         code: 'runtime_action_disabled',
-        message: 'runtime_action_disabled:browser:browser_context_route_unavailable',
+        message: 'Sending pages to Happier is turned off.',
       };
     }
     if (!scope?.sessionBrowserPolicy) return { allowed: true };
@@ -315,18 +315,13 @@ export function createExtensionBridgeActionHandler(
           };
         } catch (error) {
           if (error instanceof ExtensionBridgeTransportError) {
-            const bridgeCode = error.code === 'group_exit' ? 'debugger_detached' : error.code;
-            const errorCode =
-              bridgeCode === 'permission_denied' || bridgeCode === 'user_revoked'
-                || bridgeCode === 'debugger_detached' || bridgeCode === 'url_scheme_blocked'
-                || bridgeCode === 'tab_not_found'
-                ? bridgeCode
-                : 'adapter_unavailable';
-            return {
-              status: 'failed',
-              errorCode,
-              message: error.message,
-            };
+            const code = error.code === 'group_exit' ? 'debugger_detached' : error.code;
+            const { message } = error;
+            if (code === 'permission_denied' || code === 'adapter_unavailable' || code === 'user_revoked'
+              || code === 'debugger_detached' || code === 'url_scheme_blocked' || code === 'tab_not_found') {
+              return { status: 'failed', errorCode: code, message };
+            }
+            return { ok: false, errorCode: code, error: message } satisfies ActionExecuteFailure;
           }
           return {
             status: 'failed',
@@ -353,13 +348,16 @@ export function createExtensionBridgeActionHandler(
             detachedCount,
           };
         } catch (error) {
-          const errorCode =
-            error instanceof ExtensionBridgeTransportError && error.code === 'permission_denied'
-              ? 'permission_denied'
-              : 'adapter_unavailable';
+          if (error instanceof ExtensionBridgeTransportError) {
+            const { code, message } = error;
+            if (code === 'permission_denied' || code === 'adapter_unavailable') {
+              return { status: 'failed', errorCode: code, message };
+            }
+            return { ok: false, errorCode: code, error: message } satisfies ActionExecuteFailure;
+          }
           return {
             status: 'failed',
-            errorCode,
+            errorCode: 'adapter_unavailable',
             message: error instanceof Error ? error.message : 'Failed to detach browser extension tabs.',
           };
         }

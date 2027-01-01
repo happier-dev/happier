@@ -13,14 +13,15 @@ import { teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialPayload
 import type { SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { MACHINE_CONTROL_TIMEOUT_MS } from '@happier-dev/iroh-native';
 import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
 import { createProviderBrokerRouteGrantSigningInputV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { afterAll, afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint, ConnectedServiceCredentialRevisionV1Schema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnectionIdSchema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -79,7 +80,7 @@ import { SignedProviderBrokerModelRouteGrantV1Schema } from '@happier-dev/protoc
 import { providerBrokerRouteGrantExpectedBindingV1 } from '@/daemon/peer/mediation/verifyProviderBrokerRouteGrantV1';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { spawnPublicInstalledProjectAgentSession } from '@/daemon/testkit/publicInstalledProjectAgentSpawn.testkit';
-import { resolveRequesterSessionExecutionIdentityForHost } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { requesterSessionCredentialPath, resolveRequesterSessionExecutionIdentityForHost } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
@@ -408,6 +409,36 @@ it.each(['before readiness', 'after readiness', 'replacement pid', 'replacement 
     }
   });
 
+it('ends a start whose hosted Session died before its open, also while its exit can\'t be recorded at the Home', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
+  const pid = 999_123_457;
+  h.trackedSessionsByKey.clear();
+  h.tracked.pid = pid;
+  h.tracked.sessionRunnerPid = pid;
+  h.tracked.runnerProcessIdentity = { pid, processStartTimeMs: 1 };
+  h.tracked.startedBy = 'daemon';
+  // A Session in a shared host has no child process of its own.
+  delete h.tracked.childProcess;
+  delete h.tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
+  h.trackedSessionsByKey.set(h.tracked.trackingKey, h.tracked);
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, options) => {
+    if (String(url).endsWith(`/v2/sessions/${h.sessionId}`)) throw new Error('Home unavailable');
+    return await get(url, options);
+  });
+  const caller = new AbortController();
+  const opened = h.daemon.awaitAgentSessionOpen({ sessionId: h.sessionId, timeoutMs: null, signal: caller.signal });
+  opened.catch(() => {});
+  try {
+    await h.daemon.onChildExited(pid, { reason: 'process-exited', code: 1, signal: null });
+    expect(h.trackedSessionsByKey.has(h.tracked.trackingKey)).toBe(true);
+    await expect(Promise.race([opened, new Promise(resolve => setTimeout(resolve, 5_000, 'still waiting'))]))
+      .resolves.toMatchObject({ status: 'runner_exited' });
+  } finally {
+    caller.abort();
+  }
+}, 60_000);
+
 it('reopens a guest Session with the restored broker revision when the runner retains the old revision', async () => {
   const timing = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
   const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -718,7 +749,9 @@ it('goes on with the person’s own model after the shared model it used was wit
 });
 
 
-it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as const)("reopens the %s's %s Team model with Restricted access from the retained start", async (person, deliveryMode) => {
+it.each([['guest', 'direct', 'restricted'], ['guest', 'brokered', 'restricted'], ['owner', 'direct', 'restricted'],
+  ['guest', 'direct', 'lowered'], ['guest', 'brokered', 'lowered'], ['guest', 'direct', 'lowered, then a daemon restart'],
+] as const)("reopens the %s's %s Team model with Restricted access from the retained start (%s)", async (person, deliveryMode, access) => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const tokenFor = (claims: object) => 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian', ...claims })).toString('base64url') + '.signature';
   const credentials = { token: tokenFor({}), encryption: null };
@@ -800,7 +833,9 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   const start = { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const, authentication: { kind: 'account' as const, tokenEpoch: 1 },
     accountEncryptionMode: 'e2ee' as const, accountId: attribution.accountId, custodianAccountId: 'custodian', serverIdentityId: homeServerIdentityId, machineId: 'machine',
     installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine' as const, machineId: 'machine' },
-    restrictedTarget: true as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [] } };
+    restrictedTarget: true as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [],
+    // Their access was Full when the Session began, so its start brought their sign-in.
+    ...(access === 'restricted' ? {} : { sealsRequesterSignIn: true as const }) } };
   const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({ ...h.tracked.spawnOptions!,
     teamCredentialBindings: [binding],
     modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 3,
@@ -815,6 +850,11 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   const reattached = buildTrackedSessionFromMarker({ marker, startedByFallback: 'reattached', spawnOptions: restored.spawnOptions });
   Object.assign(h.tracked, { requesterWorkAttributionV1: undefined, requesterSessionRuntimeContext: undefined,
     lentTeamModelMaterial: lent ? { grantRevision: 3, payload: lent } : undefined, scopedSessionRequester: reattached.scopedSessionRequester, spawnOptions: reattached.spawnOptions });
+  if (access !== 'restricted') {
+    // Lowering the access deletes the sign-in kept here.
+    await rm(requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId: h.sessionId, attribution: h.requester.bootstrap.attribution }), { force: true });
+    if (access === 'lowered') delete h.tracked.reattachedFromDiskMarker;
+  }
   const signedAs = (headers: unknown) => {
     const sent = AxiosHeaders.from(headers as never);
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };
@@ -910,6 +950,56 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     });
     recorded = binding;
     await expect(open()).resolves.toMatchObject({ ok: true, result: { providerBinding: { model: { id: 'team-model' } } } });
+  }
+  if (person === 'guest' && deliveryMode === 'brokered') {
+    // A real scoped report waits on the guest's account. By the time the
+    // scheduler wakes, a different turn completed and another turn started.
+    const requester = h.tracked.scopedSessionRequester!;
+    const startValues = { ...requester.startValues, automaticUsageLimitWait: true };
+    h.tracked.scopedSessionRequester = { ...requester, startValues };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const credentialRevision = ConnectedServiceCredentialRevisionV1Schema.parse('csr_abcdefghijklmnopqrstuv');
+    h.tracked.sessionGrantConnectedAccountAccess = new Map([[serviceId, {
+      profileId: 'guest-account', credentialRevision, expiresAtMs: Date.now() + 60_000,
+    }]]);
+    let nowMs = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+    const occurredAt = nowMs - 10_000;
+    const resetAtMs = nowMs + 1000;
+    const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', agentId: 'codex', occurredAt,
+    });
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    const readCompletedTurns = vi.fn(() => ({ status: 200, data: {
+      v: 1, sessionId: h.sessionId, latestTurnId: 'ongoing', updatedAt: occurredAt + 4,
+      turns: [
+        { turnId: 'completed', status: 'completed', startedAt: occurredAt + 1, updatedAt: occurredAt + 2, terminalAt: occurredAt + 2 },
+        { turnId: 'ongoing', status: 'in_progress', startedAt: occurredAt + 3, updatedAt: occurredAt + 4 },
+      ],
+    } }));
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      if (!String(url).endsWith('/v1/sessions/' + h.sessionId + '/turns')) return read(url, options);
+      expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
+      return readCompletedTurns();
+    });
+    const control = boundary.control!;
+    const result = await nativeFetch('http://127.0.0.1:' + boundary.port + '/connected-service-runtime-auth/failure', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-happier-daemon-token': control.controlToken },
+      body: JSON.stringify({ sessionId: h.sessionId, inputLocalId: 'interrupted-input', reportId: 'runtime-auth-report:retained-guest', classification: {
+        kind: 'usage_limit', quotaScope: 'account', serviceId, profileId: 'guest-account', groupId: null,
+        expectedCredentialRevision: credentialRevision, runtimeIssueFingerprint, resetsAtMs: resetAtMs, planType: null,
+        rateLimits: null, source: 'structured_provider_error',
+      } }),
+    });
+    const report = await result.json();
+    expect(report).toMatchObject({ ok: true, result: { status: 'recovery_retry_scheduled' } });
+    const scheduler = control.runtimeAuthRecoveryScheduler!;
+    nowMs = resetAtMs;
+    const wake = await scheduler.wake!({ sessionId: h.sessionId, reason: 'manual' });
+    expect(readCompletedTurns).toHaveBeenCalledOnce();
+    expect(wake).toEqual({ status: 'superseded' });
+    clock.mockRestore();
+    vi.mocked(axios.get).mockImplementation(read);
   }
   if (rotated && grant && replacement && replacementGrant) {
     storedGrants = [grant];
@@ -1184,7 +1274,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   let disconnectUpstream = false;
   let holdNextRefresh: (() => Promise<void>) | undefined;
   let daemonAccount: 'custodian' | 'requester' = 'custodian';
-  const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
+  const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(91)), secretKey: new Uint8Array(32).fill(91) };
   const signedBrokerResponse = (request: ProviderBrokerOpenRequestV1) => {
     if (!workerEndpoint || !brokerEndpoint) throw new Error('Missing native endpoints');
     const issuedAt = Date.now();
@@ -1197,8 +1287,8 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       consumer: request.consumer, application: request.application };
     return { ok: true as const, target: { custodianAccountId: 'source-owner', brokerMachineId: 'broker',
       endpointId: brokerEndpoint.endpointId, endpointRevision: 1, endpoint: brokerEndpoint },
-      authority: { payload, signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: Buffer.from(
-        tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey),
+      authority: { payload, signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: Buffer.from(
+        signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey),
       ).toString('base64url') } } };
   };
   const cleanup: Array<() => Promise<void>> = [];
@@ -1257,7 +1347,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
               initiator: { accountId: 'requester', machineId: 'machine', endpointId: 'a'.repeat(64) },
               target: { custodianAccountId: 'source-owner', machineId: 'broker', endpointId: 'b'.repeat(64) },
               consumer: request.consumer, application: request.application },
-              signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } } };
+              signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } } };
         },
         openTunnel: async request => {
           if (metadata === 'tunnel start failed' && brokerOpens === 1) {

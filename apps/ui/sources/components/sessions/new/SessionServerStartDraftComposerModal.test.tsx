@@ -14,9 +14,14 @@ import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFEREN
     type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SessionServerStartSpawnDraftV1Schema, type SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { createDeferred, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createDeferred, createLegacyAccountEncryptionCurrentnessFixture, createMachineFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineReadBatchResponseFixture, createPlainSharedMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { teamCredentialDisplayNameFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { encodeBase64 } from '@/encryption/base64';
 import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -45,7 +50,8 @@ import {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: key => key });
+    return createTextModuleMock({ translate: (key, params) => key === 'connectedServices.authChip.runsThrough'
+        ? `${key} ${String(params?.source)}` : key });
 });
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -90,6 +96,7 @@ const { APPROVAL_PROFILE_ACCOUNT_OPTION_ID, APPROVAL_PROFILE_INHERIT_OPTION_ID }
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { Item } = await import('@/components/ui/lists/Item');
 const { Modal } = await import('@/modal');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { createPluginActionInputSelectionHostApiHandler } = await import('@/components/plugins/surfaces/pluginActionInputSelectionHostApi');
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
@@ -139,17 +146,20 @@ afterEach(async () => {
 });
 
 describe('mounted Session server-start recipe composer', () => {
+    let home: Awaited<ReturnType<typeof network.addHome>>;
     let serverId: string;
     let serverAlias: string;
     let otherServerId: string;
     let foldersEnabled = true;
     let homeSequence = 0;
     let readAcpCatalog: (() => Promise<Response>) | undefined;
+    let answerTeamAccount: ((pathname: string, init?: RequestInit) => Response | null) | undefined;
     let profileRequests: ReturnType<typeof ProfileRowMutationV1Schema.parse>[];
     let refuseFirstPresetWrite: boolean;
     beforeEach(async () => {
         foldersEnabled = true;
         readAcpCatalog = undefined;
+        answerTeamAccount = undefined;
         profileRequests = [];
         refuseFirstPresetWrite = false;
         network.resetRequests();
@@ -169,6 +179,8 @@ describe('mounted Session server-start recipe composer', () => {
             const guardRevision = saved?.revision ?? 3;
             const transferControl = { status: 'absent' } as const;
             if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 && readAcpCatalog) return readAcpCatalog();
+            const teamAnswer = answerTeamAccount?.(url.pathname, init);
+            if (teamAnswer) return teamAnswer;
             if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
                 features: { sessions: { folders: { enabled: foldersEnabled } } },
             }));
@@ -222,7 +234,7 @@ describe('mounted Session server-start recipe composer', () => {
             ? { ok: true, result: { protocolVersion: 1, projection } }
             : { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
         homeSequence += 1;
-        const home = await network.addHome(`https://recipe-composer-${homeSequence}.example.test`, 'recipe-account');
+        home = await network.addHome(`https://recipe-composer-${homeSequence}.example.test`, 'recipe-account');
         const other = await network.addHome(`https://recipe-other-${homeSequence}.example.test`, 'other-account');
         profilesByOrigin.set(new URL(home.serverUrl).origin, AccountProfileSchema.parse({ id: home.accountId }));
         profilesByOrigin.set(new URL(other.serverUrl).origin, AccountProfileSchema.parse({ id: other.accountId }));
@@ -583,6 +595,94 @@ describe('mounted Session server-start recipe composer', () => {
             if (status === 'signedOut') await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('machineAgents.blockSignedOutShort'));
             else expect(screen.getTextContent()).not.toContain('machineAgents.blockSignedOutShort');
             expect(screen.findByTestId('new-session-agent-blocker.action') !== null).toBe(status === 'signedOut');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { name: "an encrypted person's reviewer on another person's computer brings it", encrypted: true, shared: true, then: 'use' },
+        { name: 'their own choice of no account brings none', encrypted: true, shared: true, then: 'none' },
+        { name: 'another Agent brings none', encrypted: true, shared: true, then: 'other-agent' },
+        { name: 'their own computer reads it itself', encrypted: true, shared: false, then: 'use' },
+        { name: 'a plain person keeps the general rule', encrypted: false, shared: true, then: 'use' },
+    ] as const)("a Team's account shown as the default: $name", async ({ encrypted, shared, then }) => {
+        const { projection, capabilities } = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+        const identity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const other = { pluginId: 'acme.recipe', localId: 'agent' };
+        const withAccounts = PluginProjectionV2Schema.parse({ ...projection, agentsById: {
+            codex: { ...projection.agentsById.codex, identity, connectedAccounts: [{ purpose: 'primary', service }] },
+            'acme.recipe/agent': { id: 'acme.recipe/agent', identity: other, title: 'Recipe Agent',
+                capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+        } });
+        const direct = { source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'direct', disclosedMember: { service, accountId: 'studio' } } as const;
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'team-codex', teamId: 'engineering',
+            displayName: teamCredentialDisplayNameFixture('Team Codex'), resourceRevision: 4, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: true, directMaterialState: 'current', sessionUsePolicy: 'personal_allowed', providerModels: [],
+            connectedServiceSelections: [direct], sourcePresentation: { kind: 'connected_service', service } });
+        const purpose = { consumer: identity, purpose: 'primary' };
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { folders: { enabled: true } },
+            teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } } },
+            capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false } } } });
+        const colleagueMachine = createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'colleague' });
+        answerTeamAccount = (pathname, init) => pathname === '/v1/features' || pathname === '/v1/features/authenticated' ? Response.json(features)
+            : encrypted && pathname === '/v1/account/encryption' ? Response.json({ mode: 'e2ee', updatedAt: 1 })
+            : encrypted && pathname === '/v1/account/encryption/currentness'
+                ? Response.json(createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7) }))
+            : encrypted && pathname === '/v1/machines' ? Response.json([colleagueMachine])
+            : encrypted && pathname === '/v1/machines/machine-1' ? Response.json({ machine: colleagueMachine })
+            : encrypted && pathname === '/v1/machines/read-batch' ? createMachineReadBatchResponseFixture(init?.body, () => colleagueMachine)
+            : encrypted && pathname === '/v2/account/settings' ? Response.json({ content: null, version: 0 })
+            : pathname === '/v1/teams/list' ? Response.json({ items: [teamSummaryFixture({ id: 'engineering' })], nextCursor: null })
+            : pathname === '/v1/teams/get' ? Response.json(teamSummaryFixture({ id: 'engineering', policy: teamPolicyFixture({ managedDefaults: { groups: {}, team: {
+                connectedServicesByAgentTargetKey: { 'agent:happier.agent.codex/codex': [{ purpose, service, target: null, teamResource: { teamId: 'engineering', selection: direct } }] },
+            } } }) }))
+            : pathname === '/v1/teams/credential-resources/entitled/discover' ? Response.json({ resources: [resource], nextCursor: null, failures: [] }) : null;
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        readAcpCatalog = async () => Response.json({ status: 'absent' });
+        network.setRpcAckResponder(async request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+            ? { ok: true, result: { protocolVersion: 1, projection: withAccounts } }
+            : request.method === RPC_METHODS.CAPABILITIES_DETECT ? { ok: true, result: capabilities }
+            : { ok: false, error: 'Not available in fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        if (encrypted) {
+            const secret = new Uint8Array(32).fill(7);
+            const credentials = { token: home.token, secret: encodeBase64(secret, 'base64url') };
+            await network.addHome(home.serverUrl, home.accountId, { credentials });
+            await disconnectActiveServerConnection();
+            await restoreConnectionToActiveServer(credentials);
+            await waitForHomeGovernance(() => expect(storage.getState().accountSettingsSyncStatus.state).toBe('synced'));
+        }
+        applyConnectedAccountCatalogSnapshot(fixtureAccountLifetime().scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } } }, true);
+        await act(async () => {
+            const machine = storage.getState().machines['machine-1']!;
+            storage.getState().applyMachines([{ ...machine, active: true, activeAt: Date.now(), isShared: shared, metadataVersion: machine.metadataVersion + 1 }], true, { sourceServerId: serverId });
+        });
+        const onResolve = vi.fn<(draft: SessionServerStartSpawnDraftV1 | null) => void>();
+        const existingDraft = SessionServerStartSpawnDraftV1Schema.parse({ executionTarget: { serverId, machineId: 'machine-1' }, primaryTeamId: 'engineering',
+            directory: { kind: 'path', path: '/repo' }, permissionMode: 'read-only', agentTarget: { kind: 'agent', identity } });
+        const screen = await renderScreen(<SessionServerStartDraftRecipeEditor seed={{ existingDraft }}
+            target={existingDraft.executionTarget} accountLifetime={fixtureAccountLifetime()} onResolve={onResolve} />);
+        try {
+            const model = () => screen.findByType(SessionServerStartDraftComposerBody).props.model;
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Team Codex');
+                expect(model().facts.connectedServices.sessionDefaults.onTeamAccount !== undefined).toBe(encrypted && shared);
+                expect(model().canSubmit).toBe(true);
+            });
+            if (then === 'none') await act(async () => model().changeField('connectedServices', null));
+            if (then === 'other-agent') await act(async () => model().changeFields({ agentTarget: { kind: 'agent', identity: other } }));
+            await flushHookEffects();
+            await screen.pressByTestIdAsync('participant-recipe.use');
+            const draft = onResolve.mock.calls[0]?.[0];
+            if (!draft) throw new Error('Expected the settled setup');
+            const goesAlong = encrypted && shared && then === 'use';
+            expect(draft.connectedServices?.bindingsByServiceId['happier.agent.codex/openai-codex']).toEqual(goesAlong ? direct : undefined);
+            expect(draft.teamCredentialBindings).toEqual(goesAlong ? [{ v: 1, slot: { kind: 'connected_service_purpose', purpose }, resourceId: 'team-codex',
+                teamId: 'engineering', expectedResourceRevision: 4, deliveryMode: 'direct' }] : undefined);
+            // What the start on that computer reads: the one account to bring, sealed for this start.
+            const launch = projectDiscussionModelParticipantLaunchV1(draft);
+            expect(readRestrictedSpawnTeamSelectionV1({ connectedServices: launch.connectedServices, teamCredentialBindings: launch.teamCredentialBindings,
+                modelSelection: launch.modelSelection })?.map(({ direct: grant }) => grant?.credential)).toEqual(goesAlong
+                ? [{ kind: 'teamCredential', teamId: 'engineering', resourceId: 'team-codex', resourceRevision: 4 }] : []);
         } finally { await screen.unmount(); }
     });
 

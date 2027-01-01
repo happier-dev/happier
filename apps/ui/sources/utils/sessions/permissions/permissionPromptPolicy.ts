@@ -1,4 +1,5 @@
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 
 export type PermissionPromptSurfaceSetting = 'composer' | 'transcript' | 'both';
@@ -13,7 +14,8 @@ export type ResolvedPermissionPromptSurface = 'composer' | 'transcript';
  *
  * A plan is read and answered whole in the conversation, so the message field stays free for changing it.
  */
-export function resolvePermissionPromptSurface(setting: unknown, toolName?: string): ResolvedPermissionPromptSurface {
+export function resolvePermissionPromptSurface(setting: unknown, toolName?: string, actionId?: string): ResolvedPermissionPromptSurface {
+    if (actionId === SEND_CHANNEL_ANSWER_ACTION_REF) return 'transcript';
     return setting === 'transcript' || (toolName !== undefined && normalizeToolNameForView(toolName) === 'ExitPlanMode') ? 'transcript' : 'composer';
 }
 

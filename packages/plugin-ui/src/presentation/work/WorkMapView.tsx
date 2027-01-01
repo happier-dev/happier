@@ -12,8 +12,10 @@ import { createWorkMapSpineMeasure, WORK_MAP_SPINE, type WorkMapSpineExtent } fr
 import { HAPPIER_ICON_BUTTON_SIZE } from '../interaction/iconButtonChrome.js';
 import { useHappierPrecisePointer } from '../interaction/precisePointer.js';
 import { useHappierTextPresentation } from '../text/Text.js';
+import { measureLongestWord } from './wordWidth.js';
 import { resolveHappierWorkStatusWordColor, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
 import {
+  HAPPIER_WORK_TEXT,
   resolveHappierWorkHost,
   useHappierWorkTheme,
   type HappierWorkHost,
@@ -58,6 +60,8 @@ export type HappierWorkMapNodePresentation = Readonly<{
   emphasis?: 'strong' | 'near' | 'back';
   /** In the graph: its name in softer ink, for what has not begun or is over. */
   quiet?: boolean;
+  /** In the graph: it lies on the quiet ground without an edge, beside the raised cards the view is about. */
+  inset?: boolean;
   /** A quieter card for something that does not happen (a refused hand-off): same anatomy, softer ink. */
   muted?: boolean;
   /** The Run went through this frame (a failure path, an end card): its edge is stronger. */
@@ -116,6 +120,11 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   /** Force lanes into a vertically ordered list when the host uses a phone layout. */
   /** The spine keeps its drawing width inside an authoring camera. Other maps fit their column. */
   layout?: 'map' | 'list' | 'intrinsic-spine' | 'graph';
+  /**
+   * How a graph takes its room. `scroll` (default) keeps every card at one width and moves sideways. `width` draws a few
+   * cards without groups whole inside the given width: each name over its state, lines with arrows, across or going down.
+   */
+  graphFit?: 'scroll' | 'width';
   /** Graph dependencies by declared node identity. Horizontal placement comes from the caller's columns. */
   edges?: readonly HappierWorkMapGraphEdge[];
   openGroupIds?: ReadonlySet<string>;
@@ -144,13 +153,22 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   /** The status slot, trailing the label (a `HappierWorkStatusWord`, a glyph). */
   renderStatus?: (node: TNode) => ReactNode;
   /** The node's mark (an Agent mark, an avatar, a glyph), leading the card. */
-  renderLeading?: (node: TNode) => ReactNode;
+  renderLeading?: (node: TNode, narrow?: boolean) => ReactNode;
   /** An inset decoration behind the contents of the row. It does not participate in row layout. */
   renderRowDecoration?: (node: TNode) => ReactNode;
   /** One quiet line under the label (engine · machine, "round 1 of up to 3"). */
   renderSubtitle?: (node: TNode) => ReactNode;
   /** The producer's grammar for this node; omitted means a card with its children down a rail. */
   presentNode?: (node: TNode) => HappierWorkMapNodePresentation;
+  /** In a graph drawn whole: what stands at the end of a card that declares an `insideHeight`, such as how much it holds. */
+  renderEnd?: (node: TNode) => ReactNode;
+  /** In a graph drawn whole: what an open card holds under its name, as tall as its `insideHeight`. */
+  renderInside?: (node: TNode) => ReactNode;
+  /**
+   * What a card holds under its row, inside its own edge: the question a step asks, with its answers. It stands beside
+   * the card's press and never inside it. `null` leaves the card its row alone.
+   */
+  renderCardBody?: (node: TNode) => ReactNode;
   /** Content a node owns below its row and above its children. */
   renderDetail?: (node: TNode) => ReactNode;
   /**
@@ -263,6 +281,13 @@ const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
   const { stroke: hairline, line: connector, elbow, elbowRadius } = resolveHappierTreeConnector(theme.colors.border, g.connectorGap);
+  const cardEdge = {
+    borderRadius: compact ? theme.radii.control : theme.radii.card,
+    borderWidth: CARD_BORDER_WIDTH,
+    borderColor: theme.colors.border,
+    // The app's card ground, so on dark a card stands off the map it lies on (lab `--wc-node`).
+    backgroundColor: theme.palette.sheet,
+  };
   return StyleSheet.create({
     container: { gap: g.stepGap },
     item: { gap: g.itemGap, minWidth: 0 },
@@ -274,11 +299,15 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
       paddingVertical: g.cardPaddingVertical ?? theme.spacing.small,
       paddingLeft: g.markX - g.mark / 2,
       paddingRight: g.cardPaddingRight,
-      borderRadius: compact ? theme.radii.control : theme.radii.card,
-      borderWidth: CARD_BORDER_WIDTH,
-      borderColor: theme.colors.border,
-      // The app's card ground, so on dark a card stands off the map it lies on (lab `--wc-node`).
-      backgroundColor: theme.palette.sheet,
+      ...cardEdge,
+    },
+    cardFrame: cardEdge,
+    // The frame draws the edge and the ground, so the row keeps the height it has alone.
+    cardRowInFrame: { minHeight: g.cardMinHeight - 2 * CARD_BORDER_WIDTH, borderWidth: 0, backgroundColor: 'transparent' },
+    // Under the name, past the mark, parted from the row by a hairline (lab `.wc-node .ask`).
+    cardBody: {
+      marginLeft: g.markX + g.mark / 2 + g.cardGap, marginRight: g.cardPaddingRight, marginBottom: theme.spacing.small,
+      paddingTop: theme.spacing.small, borderTopWidth: hairline, borderTopColor: theme.colors.border,
     },
     // A header's glyph centres on the same line as a card's mark, so the rail leaves from under it.
     headerRow: {
@@ -431,8 +460,8 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
   const g = spine ? SPINE_GEOMETRY : editing ? EDIT_GEOMETRY : GEOMETRY[density];
   // A lane card's name keeps its mark beside it while it has the width the narrowest lane gives a name beside
   // one mark (lab map-M1 wraps "Retry states and copy" there, QA-DESIGN-R2 M1). The width is measured in text:
-  // at a larger text size the name needs proportionally more before it drops under its mark. A full-width
-  // card keeps the lane floor, so one long word never clips beside an ordinal and Agent mark.
+  // at a larger text size the name needs proportionally more before it drops under its mark. Where
+  // its longest word needs more than that, it drops as well, so a word never clips beside an ordinal and Agent mark.
   const { metricScale } = useHappierTextPresentation({ ...(host.textScale === undefined ? {} : { textScale: host.textScale }) });
   const laneCardCopyFloor = (HAPPIER_WORK_MAP_LANE_MIN_WIDTH - (g.markX - g.mark / 2 + g.cardPaddingRight + 2 * CARD_BORDER_WIDTH)
     - g.mark - g.cardGap) * metricScale;
@@ -452,8 +481,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
   const lanesFit = (childNodeIds: readonly string[], availableWidth: number | null, gutter: number) => {
     if (availableWidth === null) return true;
     const laneWidth = (availableWidth - gutter * (childNodeIds.length - 1)) / childNodeIds.length;
-    const nestedInset = childNodeIds.reduce((widest, nodeId) => Math.max(widest, nestedInsetByNodeId.get(nodeId) ?? 0), 0);
-    return laneWidth >= HAPPIER_WORK_MAP_LANE_MIN_WIDTH + nestedInset;
+    return childNodeIds.every(nodeId => laneWidth >= (neededWidthByNodeId.get(nodeId) ?? HAPPIER_WORK_MAP_LANE_MIN_WIDTH));
   };
   // Reserve connector space for the actual remaining structure, not an arbitrary depth ceiling.
   // At extreme depth the hairlines can share a compact gutter; no level or edge disappears.
@@ -476,27 +504,36 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
     return levels;
   }, [props.map, props.presentNode]);
 
-  // The ordinary horizontal room a node's structure spends before its deepest card: each frame's
-  // padding and each rail indent along the widest path down.
-  const nestedInsetByNodeId = useMemo(() => {
-    const insets = new Map<string, number>();
+  // A name wraps between its words, never inside one, so its longest word is the least width it can have.
+  const wordWidthByNodeId = useMemo(() => {
+    const fontSize = HAPPIER_WORK_TEXT[compact ? 'mapLabelCompact' : 'mapLabel'].fontSize * metricScale;
+    return new Map(props.map.nodes.map(node => [node.nodeId, measureLongestWord(node.label, fontSize)]));
+  }, [compact, metricScale, props.map]);
+
+  // The narrowest a node still reads at: its own longest word and the lane floor, or its widest path down with
+  // each frame's padding and each rail indent along it.
+  const neededWidthByNodeId = useMemo(() => {
+    const needed = new Map<string, number>();
     const visit = (nodeId: string): number => {
-      const known = insets.get(nodeId);
+      const known = needed.get(nodeId);
       if (known !== undefined) return known;
       const node = props.map.nodesById.get(nodeId);
-      if (node === undefined) return 0;
-      insets.set(nodeId, 0);
+      if (node === undefined) return HAPPIER_WORK_MAP_LANE_MIN_WIDTH;
+      needed.set(nodeId, HAPPIER_WORK_MAP_LANE_MIN_WIDTH);
       const presentation = props.presentNode?.(node) ?? DEFAULT_PRESENTATION;
       const appearance = presentation.appearance ?? 'card';
-      const own = (appearance === 'frame' ? 2 * g.framePadding : 0)
-        + (appearance !== 'lane' && presentation.childLayout !== 'lanes' && node.childNodeIds.length > 0 ? g.railIndent : 0);
-      const inset = own + node.childNodeIds.reduce((widest, childNodeId) => Math.max(widest, visit(childNodeId)), 0);
-      insets.set(nodeId, inset);
-      return inset;
+      const padding = appearance === 'frame' ? 2 * g.framePadding : 0;
+      // Lanes inside a lane stack there, on a rail as well.
+      const indent = appearance !== 'lane' && node.childNodeIds.length > 0 ? g.railIndent : 0;
+      const own = Math.max(HAPPIER_WORK_MAP_LANE_MIN_WIDTH,
+        (wordWidthByNodeId.get(nodeId) ?? 0) + g.markX - g.mark / 2 + g.cardPaddingRight + 2 * CARD_BORDER_WIDTH);
+      const width = padding + node.childNodeIds.reduce((widest, childNodeId) => Math.max(widest, indent + visit(childNodeId)), own);
+      needed.set(nodeId, width);
+      return width;
     };
     for (const nodeId of props.map.nodesById.keys()) visit(nodeId);
-    return insets;
-  }, [g, props.map, props.presentNode]);
+    return needed;
+  }, [g, props.map, props.presentNode, wordWidthByNodeId]);
 
   /** The producer's grammar for a node, with a comparison's state tone over it. */
   const presentationFor = (node: TNode): HappierWorkMapNodePresentation => {
@@ -570,8 +607,9 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
         compressed={placement.compressed === true}
         copyRoom={copyRoom}
         // A frame on the spine is a card wide: its short heading keeps its fact beside it (lab `.wc-grp.err .eh`).
-        copyFloor={(appearance === 'card' && inLane) || (spine && appearance === 'frame')
-          ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH}
+        // Its longest word stays whole beside the mark, or the name drops under it.
+        copyFloor={Math.max(appearance === 'card' || (spine && appearance === 'frame')
+          ? laneCardCopyFloor : HAPPIER_WORK_MAP_LANE_MIN_WIDTH, appearance === 'card' ? wordWidthByNodeId.get(node.nodeId) ?? 0 : 0)}
         leadingGap={leadingGap}
         leadingMinWidth={appearance === 'card' ? g.mark : GLYPH_MIN_WIDTH}
         framePadding={placement.framePadding ?? 0}
@@ -599,6 +637,7 @@ function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierW
           </Text>
         )}
         detail={props.renderDetail?.(node)}
+        cardBody={props.renderCardBody?.(node) ?? null}
         children={placement.children ?? null}
         joinCaption={placement.joinCaption}
       />

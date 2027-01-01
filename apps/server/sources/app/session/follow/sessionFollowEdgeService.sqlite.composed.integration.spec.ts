@@ -36,6 +36,10 @@ import { decodeBase64 } from 'privacy-kit';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
+import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
+import { reconcileSessionPendingQueueState } from '@/app/session/pending/reconcileSessionPendingQueueState';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -292,7 +296,7 @@ describe('SessionFollowEdge service', () => {
                 credential: { attachedAt: manager.attachedAt.getTime(), relation: 'manager' } });
             const dataKey = await openGuestFollowFixtureGrant({
                 grant: carrier!, ...guestRuntime, sessionId: destinationSessionId,
-                installationPublicKey: keys.publicKey, destinationDataKey,
+                installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
             });
             expect(dataKey).toEqual(sourceDataKey);
             return { projection, dataKey: dataKey! };
@@ -396,6 +400,7 @@ describe('SessionFollowEdge service', () => {
         }));
         expect(await projectOriginal(localInputId)).toMatchObject({
             source: { id: sourceSessionId }, guestSourceKey: { installationId: publicRecipient.installationId },
+            terminalTurnFinishedAt: 2,
         });
         expect(await projectOriginal('unknown-input')).toBeNull();
 
@@ -404,7 +409,7 @@ describe('SessionFollowEdge service', () => {
         const carrier = cold!.guestSourceKey!;
         const open = (destinationId: string) => openGuestFollowFixtureGrant({
             grant: carrier, ...target, sessionId: destinationId,
-            installationPublicKey: keys.publicKey, destinationDataKey,
+            installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
         });
         expect(await open(destinationSessionId)).toEqual(sourceDataKey);
         expect(await open(randomUUID())).toBeNull();
@@ -608,6 +613,106 @@ describe('SessionFollowEdge service', () => {
             expect(await readLeadFinished()).toBeNull();
         });
     });
+
+    it.each(['withdrawn', 'blocked input', 'answered'] as const)(
+        'delivers exactly one worker Finished to its lead (%s)', async scenario => {
+            const owner = await createAccount();
+            const lead = await createSession(owner.id, { active: true, lastActiveAt: new Date() });
+            const worker = await createSession(owner.id, { active: true, lastActiveAt: new Date(),
+                originKind: 'session', originSessionId: lead.id });
+            const leadMachine = await placeSessionOnMachine(lead);
+            const workerMachine = await placeSessionOnMachine(worker);
+            expect(await setSessionManager({ accountId: owner.id, sessionId: worker.id, managerSessionId: lead.id,
+                expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+
+            const socket = createFakeSocket({ data: { authAuthority: 'present_user', clientType: 'session-scoped', sessionId: worker.id } });
+            const presence = createSessionPublisherPresence();
+            const binding = { accountId: owner.id, machineId: workerMachine.id, sessionId: worker.id };
+            expect(await presence.registerPublisher({ socket, binding,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            const transportSocket = socket as unknown as Parameters<typeof sessionUpdateHandler>[1];
+            sessionUpdateHandler(owner.id, transportSocket, { connectionType: 'session-scoped', socket: transportSocket,
+                userId: owner.id, sessionId: worker.id }, { presence, binding });
+            const publish = vi.spyOn(eventRouter, 'emitSessionBroadcast');
+            try {
+                const state = async (version: number, hasQuestion: boolean, hasNewSessionQuestionAnswer?: true) => {
+                    const ack = vi.fn();
+                    await getSocketHandler(socket, 'update-state')({
+                        sid: worker.id, expectedVersion: version,
+                        agentState: JSON.stringify({ requests: hasQuestion ? { question: { tool: 'AskUserQuestion' } } : {} }),
+                        activitySummaryV1: { pendingPermissionRequestCount: 0, pendingUserActionRequestCount: Number(hasQuestion),
+                            ...(hasNewSessionQuestionAnswer ? { hasNewSessionQuestionAnswer } : {}) },
+                    }, ack);
+                    expect(ack).toHaveBeenCalledWith(expect.objectContaining({ result: 'success' }));
+                };
+                const mutate = async (turnId: string, action: 'begin' | 'complete') => {
+                    expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: {
+                        v: 1, sessionId: worker.id, turnId, action, mutationId: randomUUID(), observedAt: Date.now(),
+                    } })).toMatchObject({ ok: true, didApply: true });
+                };
+                const originalTurnId = 'worker-turn';
+                const finishedTurns = () => publish.mock.calls.flatMap(([publication]) =>
+                    publication.sessionId === worker.id && publication.payload.body.t === 'session-finished'
+                        ? [publication.payload.body.turnId] : []);
+                if (scenario === 'blocked input') {
+                    await db.sessionPendingMessage.create({ data: {
+                        sessionId: worker.id, localId: randomUUID(), position: 0, deliveryState: 'blocked',
+                        requestedAction: { v: 1, kind: 'enqueue' },
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Queued message' } } },
+                    } });
+                    expect(await reconcileSessionPendingQueueState({
+                        sessionId: worker.id, pendingCount: worker.pendingCount,
+                        pendingBlockedCount: worker.pendingBlockedCount, pendingVersion: worker.pendingVersion,
+                    })).toMatchObject({ pendingCount: 1, pendingBlockedCount: 1 });
+                }
+                await mutate(originalTurnId, 'begin');
+                if (scenario !== 'blocked input') await state(0, true);
+                await mutate(originalTurnId, 'complete');
+
+                if (scenario !== 'blocked input') {
+                    expect(finishedTurns()).toEqual([]);
+                    // The host commits the answer for delivery before the next turn begins.
+                    await state(1, false, scenario === 'answered' ? true : undefined);
+                    if (scenario === 'answered') {
+                        expect(finishedTurns()).toEqual([]);
+                        await mutate('answer-turn', 'begin');
+                        await mutate('answer-turn', 'complete');
+                    }
+                    // A subsequent snapshot with no requests is not another settlement.
+                    await state(2, false);
+                }
+
+                const expectedTurnId = scenario === 'answered' ? 'answer-turn' : originalTurnId;
+                expect(finishedTurns()).toEqual([expectedTurnId]);
+                const sourceTurn = { id: expectedTurnId, status: 'completed' as const };
+                const routes = await observeSessionFollowSourceRoutes({ accountId: owner.id, sourceSessionId: worker.id, authentication,
+                    request: { v: 1, destinationSessionId: lead.id, sourceTurn } });
+                expect(routes).toMatchObject({ ok: true, routes: [{ relation: 'manager' }] });
+                if (!routes.ok || !('routes' in routes)) throw new Error('Expected the lead’s Finished route');
+                const manager = routes.routes.find(route => route.relation === 'manager');
+                if (!manager || manager.relation !== 'manager') throw new Error('Expected the lead’s manager relation');
+                const original = { sourceSessionId: worker.id, sourceTurn };
+                await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                    const enqueue = () => app.inject({ method: 'POST', url: `/v2/sessions/${lead.id}/pending`,
+                        headers: { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' },
+                        payload: {
+                            targetMachineId: leadMachine.id,
+                            localId: deriveSessionFollowInputLocalIdV1({ destinationSessionId: lead.id, original }),
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Worker finished' } } },
+                            requestedAction: { v: 1, kind: 'enqueue' },
+                            followDeliveryV1: { v: 1, delivery: 'wake', original, event: { kind: 'finished' } },
+                            followRelations: [{ relation: manager.relation, attachedAt: manager.attachedAt }],
+                        },
+                    });
+                    expect((await enqueue()).statusCode).toBe(200);
+                    expect((await enqueue()).statusCode).toBe(200);
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: lead.id } })).toBe(1);
+                });
+            } finally {
+                publish.mockRestore();
+            }
+        },
+    );
 
     it.each([false, true])('settles a queued report after Follow removal according to its remaining routes (manager: %s)', async hasManager => {
         const owner = await createAccount();

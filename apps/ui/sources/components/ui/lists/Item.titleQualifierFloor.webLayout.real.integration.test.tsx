@@ -38,7 +38,7 @@ const { Item } = await import('./Item');
 const { ListPresentationProvider } = await import('./listPresentation');
 
 const TITLE = 'sweep-a1-preview148-starter-app';
-const QUALIFIER = 'NLDW3-5-36-33 · eadc';
+const QUALIFIER = 'NODE3-5-36-33 · eadc';
 
 // LABPARITY-ACCEPT-B fix 1: in a narrow column the qualifier kept half the line and the name read "sweep-a1…".
 // The name keeps its width up to the title floor before its qualifier ellipsizes (owner choice "floor", 11-18).
@@ -77,7 +77,7 @@ it('keeps a qualified title at the title floor before its qualifier ellipsizes',
 });
 
 it('keeps a short Machine identifier whole beside a truncated Settings rail title', async () => {
-    const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+    const name = 'NODE3-5-36-32 Workshop Build Desk With An Extra Long Name';
     const qualifier = '5060';
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -114,7 +114,7 @@ it.each([
     const { MachineSummaryStrip } = await import('@/components/machines/summary/MachineSummaryStrip');
     const { MACHINE_SUMMARY_PREVIEW } = await import('@/components/machines/summary/machineSummaryPreview');
     const { collectionListStyles } = await import('./collection/CollectionList');
-    const name = 'NLDW3-5-36-32 Workshop Build Desk With An Extra Long Name';
+    const name = 'NODE3-5-36-32 Workshop Build Desk With An Extra Long Name';
     const identifiers = ['· 68d3', '· a249'];
     const metrics = ['cpu', 'memory', 'disk'] as const;
     const host = document.createElement('div');
@@ -162,7 +162,7 @@ it.each([
 it('keeps a title at the title floor before a quiet end fact ellipsizes', async () => {
     const { Text } = await import('react-native');
     const name = 'SWEEP-A1 DJ28 private registry preview';
-    const fact = 'NLDW3-5-36-33 · eadc · 2 environments';
+    const fact = 'NODE3-5-36-33 · eadc · 2 environments';
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);

@@ -57,6 +57,8 @@ vi.mock('@/hooks/session/files/useChangedFilesData', () => ({
         sessionCheckpointOverlap: 'unknown',
         allRepositoryChangedFiles: [],
         turnAttributedFiles: [],
+        turnCheckpointFiles: [],
+        turnAgentReportedFiles: [],
         turnRepositoryOnlyFiles: [],
         sessionAttributedFiles: [],
         repositoryOnlyFiles: [],

@@ -304,6 +304,7 @@ function deferred<T>() {
 function createHarness(params?: Readonly<{
   publishIntent?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['publishIntent'];
   requestProviderRefresh?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['requestProviderRefresh'];
+  prepareNativeModelPoolReconciliation?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['prepareNativeModelPoolReconciliation'];
   fencePromptAdmission?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['fencePromptAdmission'];
   clearPromptAdmission?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['clearPromptAdmission'];
   ownerScope?: typeof modelMutationScope;
@@ -377,6 +378,7 @@ function createHarness(params?: Readonly<{
       params?.checkCurrentPublisherAuthority ?? (async () => true),
     authorize,
     requestProviderRefresh: params?.requestProviderRefresh,
+    prepareNativeModelPoolReconciliation: params?.prepareNativeModelPoolReconciliation,
     publishIntent,
     applyRuntime,
     publishActive,
@@ -411,6 +413,50 @@ function createHarness(params?: Readonly<{
     },
   };
 }
+
+it.each(['inline', 'armed'] as const)('leaves the %s model input to the daemon replacement after pool reconciliation', async mode => {
+  const next = native('claude-pool-model');
+  const reconciling = createDeferred<void>();
+  const daemonReply = createDeferred<'accepted' | 'unchanged'>();
+  const harness = createHarness({
+    initial: native('openai-pool-model'),
+    prepareNativeModelPoolReconciliation: () => async () => {
+      reconciling.resolve();
+      return await daemonReply.promise;
+    },
+  });
+  const dispatched: string[] = [];
+  let readyForHandover = false;
+  try {
+    if (mode === 'armed') {
+      await expect(harness.coordinator.submit(next, { source: 'command', applyTiming: 'next_prompt' }))
+        .resolves.toMatchObject({ ok: true, status: 'armed' });
+    }
+    const selection = mode === 'armed' ? harness.coordinator.readArmedSelection() : next;
+    if (!selection) throw new Error('Pending picker choice was lost');
+    const input = harness.coordinator.submit(selection, {
+      source: 'prompt',
+      runWithActiveSelection: async transfer => {
+        await transfer({ abortSignal: new AbortController().signal, dispatch: async () => { dispatched.push('message'); } });
+      },
+      restartRuntime: { required: false, run: async () => { throw new Error('Restart belongs to the daemon'); }, handOverUnsentInput: async wait => {
+        readyForHandover = true;
+        await wait();
+      } },
+    });
+    expect(await Promise.race([input.then(() => 'dispatched'), reconciling.promise.then(() => 'reconciling')]))
+      .toBe('reconciling');
+    expect(readyForHandover).toBe(true);
+    expect(dispatched).toEqual([]);
+    daemonReply.resolve('accepted');
+    await expect(input).resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: next });
+    expect(dispatched).toEqual([]);
+    expect(harness.readCurrent()).toEqual(native('openai-pool-model'));
+  } finally {
+    daemonReply.resolve('accepted');
+    await harness.coordinator.dispose();
+  }
+});
 
 it.each([
   { code: 'provider_compatibility_unverified', status: 'apply_failed', rejected: true },

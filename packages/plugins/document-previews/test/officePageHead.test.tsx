@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happier-dev/plugin-sdk/ui';
 
-import type { OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
+import type { OfficeRemarks, OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
 import type { OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
@@ -17,11 +17,16 @@ const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format:
 const place = { format: 'xlsx', sheet: 'Prices', range: 'B4' } as const;
 // The viewer fixture encodes its single cell directly. The typing owner passes these bytes to Files.
 const workbook = (value: string) => new Uint8Array(Buffer.from(value, 'utf8'));
+const lost = { id: 2, author: 'Ada', date: null, text: 'Nobody finds my place.', reply: false, resolved: false };
 const roots = new Map<ReturnType<typeof createRoot>, HTMLElement>();
+
+function pageIs(width: 'wide' | 'narrow') {
+    window.matchMedia = vi.fn((query: string) => ({ matches: width === 'narrow' || !query.includes('max-width'), addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList);
+}
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    pageIs('wide');
 });
 
 afterEach(async () => {
@@ -32,15 +37,22 @@ afterEach(async () => {
 });
 
 type Waiting = { change: object | null; opened: Promise<void> };
-type Letter = Readonly<{ bytes: Uint8Array; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
+/** `review` is what the App answers about the kept letter's change. */
+type Letter = Readonly<{ bytes: Uint8Array; review?: object; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
 
 function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept = false) {
-    const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const,
+    const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const, inspectArtifactReview: true as const,
         ref: { kind: 'artifact', handle: 'kept-file' } as const } : file;
     let revision = 'rev1';
     let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
-    let select: ((selection: OfficeSelection) => void) | undefined;
+    let select: ((selection: OfficeSelection | null) => void) | undefined;
+    let comment: ((pressed: OfficeRemarks | null, allPlaceless: boolean) => void) | undefined;
+    let lostAll = false;
+    let changed: (() => void) | undefined;
+    let unreadable = false;
+    const review = letter?.review && Buffer.from(JSON.stringify(letter.review));
+    let at: OfficeSelection | null = null;
     const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
         expect(request.expectedRevision).toBe(revision);
         bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
@@ -48,8 +60,9 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
         return { status: 'saved', revision };
     });
     const host: OfficeDocumentOptions['host'] = {
-        statOpenableContent: async () => ({ status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision }),
-        readOpenableContent: async () => ({ status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } }),
+        statOpenableContent: async ref => unreadable ? { status: 'unavailable', errorCode: 'endpoint_offline' }
+            : { status: 'ready', sizeBytes: (ref.handle === 'review' && review || bytes).length, contentClass: 'binary', mimeType: 'application/octet-stream', revision },
+        readOpenableContent: async ({ ref }) => ({ status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(ref.handle === 'review' && review || bytes).toString('base64') } }),
         executeAction: async (_action, input) => {
             if (!waiting?.change) return { kind: 'no_review' };
             if (!(input && typeof input === 'object' && 'operation' in input)) return { kind: 'review', state: 'prepared', change: waiting.change };
@@ -64,22 +77,38 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
     const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => () => ({
         async open(content) { await waiting?.opened; value = Buffer.from(content).toString('utf8'); },
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
+        clearSelection() { at = null; select?.(null); },
+        onRemarks(listener) { comment = listener; return () => { comment = undefined; }; },
+        openRemarks() { comment?.({ rects: [], remarks: [], placeless: [lost] }, true); },
+        closeRemarks() { comment?.(null, lostAll); },
         find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
-        async read() { return { ok: true, input: 'text', typed: value, shown: value }; },
+        async read() { return { ok: true, input: letter ? 'lines' : 'text', typed: value, shown: value }; },
         async following() { return []; },
-        async edit(edit) { if (edit.kind === 'setCells') value = String(edit.cells[0]?.value); },
+        async edit(edit) { if (edit.kind === 'setCells') value = String(edit.cells[0]?.value); if (edit.kind === 'replaceText') value = edit.text; },
         async save() { return workbook(value); },
     });
     return {
         saveOpenableContent,
-        select: () => act(async () => { select?.({ kind: 'cells', place, rects: [] }); }),
+        /** Somebody else wrote the file. */
+        arrive: (text: string) => act(async () => { unreadable = false; bytes = workbook(text); revision = 'changed'; changed?.(); }),
+        /** Somebody else wrote it, and it can't be read from here. */
+        arriveUnreadable: () => act(async () => { unreadable = true; changed?.(); }),
+        select: () => act(async () => { at = { kind: 'cells', place, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }; select?.(at); }),
+        /** Somebody presses words that others commented. */
+        pressComment: (pressed: OfficeRemarks) => act(async () => { comment?.(pressed, false); }),
+        /** None of the letter's comments has a place to press. */
+        loseComments: () => act(async () => { lostAll = true; comment?.(null, lostAll); }),
+        /** The viewer goes back to the place it had in the edition before. */
+        returnToPlace: () => act(async () => { if (at) select?.(at); }),
+        /** The viewer names a pointed paragraph with the words it holds by now. */
+        selectParagraph: () => act(async () => { select?.({ kind: 'paragraph', place: { format: 'docx', paragraph: 0, text: value }, rects: [{ x: 20, y: 40, width: 90, height: 20 }] }); }),
         async open(head: Partial<RenderContext['hostApi']> = {}) {
             const container = document.body.appendChild(document.createElement('div'));
             const root = createRoot(container);
             roots.set(root, container);
             const element = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>('[data-testid="' + id + '"]');
-            await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
+            await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, watchFile(listener) { changed = listener; return () => { changed = undefined; }; }, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
                 surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
                 plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
                 hostApi: { ...host, ...head, async readResource() { throw new Error('Unexpected Resource read'); } } as RenderContext['hostApi'],
@@ -89,10 +118,10 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiti
                 element,
                 press: (id: string) => act(async () => { element(id)!.click(); }),
                 async type(text: string, id = 'office-typing-field') {
-                    const field = element<HTMLInputElement>(id);
+                    const field = element<HTMLInputElement | HTMLTextAreaElement>(id);
                     expect(field).not.toBeNull();
                     await act(async () => {
-                        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+                        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, text);
                         field!.dispatchEvent(new Event('input', { bubbles: true }));
                     });
                 },
@@ -168,6 +197,153 @@ it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the
     expect(reopened.element<HTMLInputElement>('office-typing-field')?.value).toBe('24');
 });
 
+it('shows a file without a Project address to read, without Edit and without asking about changes', async () => {
+    const executeAction = vi.fn(async () => ({ kind: 'no_review' }));
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const file = fileFixture(undefined, { bytes: workbook('12'), makeTrackedCopy: undefined,
+        file: { ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx', readOnlySnapshot: true } });
+    const page = await file.open({ setHead, executeAction, onHeadPress: async () => ({ dispose() {} }) });
+    await file.select();
+    expect(setHead.mock.calls.some(([head]) => head && 'edit' in head && head.edit)).toBe(false);
+    expect(page.element('office-edit')).toBeNull();
+    expect(page.element('office-add-to-message')).toBeNull();
+    expect(executeAction).not.toHaveBeenCalled();
+    await page.close();
+});
+
+it('says so where somebody types when the device has no room for the newest words, also after a refused save', async () => {
+    const lost = 'What you typed last is lost when you close this page.';
+    const file = fileFixture();
+    let room = true;
+    const page = await file.open({ deviceState: async () => room ? { status: 'ready', value: null } : { status: 'unavailable', reason: 'storage_unavailable' } });
+    await page.press('office-edit');
+    await file.select();
+    await page.type('19');
+    await act(async () => { await new Promise(done => setTimeout(done, 500)); });
+    expect(page.element('office-page')?.textContent).not.toContain(lost);
+
+    room = false;
+    await page.type('190');
+    await vi.waitFor(() => expect(page.element('office-typing-hint')?.textContent).toBe(lost));
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'unavailable' });
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain(lost));
+    expect(page.element('office-typing-refused')?.textContent).not.toContain('What you typed is kept.');
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'changed' });
+    await page.press('office-typing-try-again');
+    await vi.waitFor(() => expect(page.element('office-typing-changed')?.textContent).toContain(lost));
+});
+
+it('says why a save was refused, offers what helps first, and still names the words unsaved', async () => {
+    const file = fileFixture();
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, onHeadPress: async listener => { receive = listener; return { dispose() {} }; } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('19');
+    const answers = () => [...page.element('office-typing-refused')!.querySelectorAll('[role="button"], button')].map(button => button.textContent);
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'unavailable' });
+    await act(async () => { receive!({ press: 'save' }); });
+    await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain('can’t be reached right now'));
+    expect(answers()).toEqual(['Save a copy', 'Try again']);
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'asks', unsaved: true }));
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'refused', errorCode: 'permission_denied' });
+    await page.press('office-typing-try-again');
+    await vi.waitFor(() => expect(page.element('office-typing-refused')?.textContent).toContain('this computer doesn’t allow changes here'));
+    expect(answers()).toEqual(['Try again', 'Save a copy']);
+
+    file.saveOpenableContent.mockResolvedValueOnce({ status: 'saved', revision: 'workspace-file:1:' + 'a'.repeat(64), name: 'Prices (copy).xlsx', topFolder: true });
+    await page.press('office-typing-save-copy');
+    await vi.waitFor(() => expect(page.element('office-typing-copied')?.textContent).toContain('Saved as Prices (copy).xlsx in the Project’s top folder'));
+    expect(setHead.mock.lastCall?.[0]?.unsaved).toBeUndefined();
+});
+
+it("keeps Cancel and Save under the file on a narrow page, so the head has room for the file's name", async () => {
+    pageIs('narrow');
+    const file = fileFixture();
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, onHeadPress: async listener => { receive = listener; return { dispose() {} }; } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('19');
+    expect(setHead).toHaveBeenLastCalledWith({ mode: 'asks', unsaved: true });
+
+    await page.press('office-typing-save');
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(1);
+
+    await act(async () => { receive!({ press: 'edit' }); });
+    await file.select();
+    await page.type('20');
+    await page.press('office-typing-cancel');
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true }));
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(1);
+});
+
+it("opens the pointed place for typing from a phone's bar", async () => {
+    pageIs('narrow');
+    const file = fileFixture();
+    const page = await file.open({ setHead: async () => {}, onHeadPress: async () => ({ dispose() {} }) });
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    expect(page.element('office-type')?.getAttribute('aria-label')).toBe('Type');
+    expect(page.element('office-type')?.textContent).toBe('');
+    await page.press('office-type');
+    await vi.waitFor(() => expect(page.element<HTMLInputElement>('office-typing-field')?.value).toBe('12'));
+});
+
+it.each(['wide', 'narrow'] as const)('speaks of the change alone once it arrives, until somebody points again (%s)', async width => {
+    pageIs(width);
+    const waiting: Waiting = { opened: Promise.resolve(), change: null };
+    const file = fileFixture(undefined, undefined, waiting);
+    const page = await file.open();
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    waiting.change = {
+        changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+        changes: [{ place, label: 'Prices', before: 12, after: 13 }], consequences: [], notices: [],
+    };
+    await file.arrive('13');
+    await vi.waitFor(() => expect(page.element('office-change-card')).not.toBeNull());
+    await file.returnToPlace();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).toBeNull());
+    // A further correction starts by pointing.
+    await file.select();
+    await vi.waitFor(() => expect(page.element('office-add-to-message')).not.toBeNull());
+    expect(page.element('office-change-card')).not.toBeNull();
+});
+
+it.each(['wide', 'narrow'] as const)('leaves the field and its cursor alone while the paragraph it stands on changes (%s)', async width => {
+    pageIs(width);
+    const file = fileFixture(undefined, { bytes: workbook('Send us your order.'), makeTrackedCopy: undefined,
+        file: { source: { ...source, path: 'letter.docx' }, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'docx' } });
+    const page = await file.open();
+    await page.press('office-edit');
+    await file.selectParagraph();
+    const field = await vi.waitFor(() => {
+        const element = page.element<HTMLTextAreaElement>('office-typing-field');
+        expect(element?.value).toBe('Send us your order.');
+        return element!;
+    });
+    await page.type('Send us your order. Bye');
+    // After a pause in typing the viewer names the paragraph anew, with its new words.
+    await file.selectParagraph();
+    expect(page.element('office-typing-field')).toBe(field);
+    await page.type('Send us your order. Bye now');
+    expect(field.value).toBe('Send us your order. Bye now');
+    // In the letter itself, also on a phone; the answers stand under it there.
+    expect(field.closest('.office-document')).not.toBeNull();
+    expect(page.element('office-typing-seat')?.querySelector('textarea') ?? null).toBeNull();
+    if (width === 'narrow') expect(page.element('office-typing-seat')?.querySelector('[data-testid=office-typing-save]')).not.toBeNull();
+});
+
 it('keeps the local typing controls when the file host has no head methods', async () => {
     const file = fileFixture();
     const page = await file.open();
@@ -241,6 +417,25 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     await act(async () => { opened.resolve(); });
     await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing' })));
     expect(setHead.mock.calls.slice(0, -1).every(([head]) => head?.mode === 'view' && head.edit && head.find)).toBe(true);
+    expect(page.element('office-kept')?.textContent).toBe('As it was before');
+});
+
+it('shows the change that waits in a kept sheet once a computer can answer again', async () => {
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const;
+    const surface = createSurfaceContextFixture({ target: { kind: 'app' }, machineExecutionReady: false });
+    let publish: ((next: typeof surface) => void) | undefined;
+    const executeAction = vi.fn().mockRejectedValueOnce(Object.assign(new Error('The computer is away'), { code: 'machine_offline' }))
+        .mockResolvedValue({ kind: 'review', state: 'prepared', change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source,
+            before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+            changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [] } });
+    const page = await fileFixture(undefined, undefined, undefined, true).open({ executeAction,
+        context: async () => surface, async watchContext(listener: NonNullable<typeof publish>) { publish = listener; return { async dispose() {} }; },
+    } as Partial<RenderContext['hostApi']>);
+    await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
+    expect(page.element('office-change-card')).toBeNull();
+    await act(async () => { publish!({ ...surface, machineExecutionReady: true }); });
+    await vi.waitFor(() => expect(page.element('office-change-card')?.textContent).toContain('12'));
+    expect(executeAction).toHaveBeenCalledTimes(2);
 });
 
 it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {
@@ -250,7 +445,8 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
     const make = vi.fn<NonNullable<OfficeDocumentOptions['makeTrackedCopy']>>()
         .mockResolvedValueOnce({ code: 'could_not_load' }).mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
     const file = fileFixture(undefined, { bytes, makeTrackedCopy: make, file: {
-        source, ref: { kind: 'artifact', handle: 'now' }, beforeRef: { kind: 'artifact', handle: 'before' }, format: 'docx',
+        source, ref: { kind: 'artifact', handle: 'now' }, reviewRef: { kind: 'artifact', handle: 'review' }, format: 'docx',
+    }, review: { beforeRef: { kind: 'artifact', handle: 'before' },
         change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256, revision: 'rev0' },
             after: { sha256, revision: 'rev1' }, changes: [], consequences: [], notices: [] },
     } });
@@ -277,4 +473,79 @@ it("puts a letter's copy with tracked changes into the file's menu and says how 
     await act(async () => { saved.resolve({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' }); });
     await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Saved as Letter, with changes.docx'));
     expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ as: 'copy' }), expect.anything());
+});
+
+it("opens a letter's comments from the file's menu only while none of them has a place to press", async () => {
+    const bytes = new Uint8Array(await readFile(join(import.meta.dirname, 'office/fixtures/word-section-marks.docx')));
+    const letter = fileFixture(undefined, { bytes, makeTrackedCopy: undefined, file: { ...file, format: 'docx' } as OfficeDocumentOptions['file'] });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await letter.open({ setHead, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    await letter.selectParagraph();
+    expect(setHead.mock.calls.flatMap(([head]) => head?.mode === 'view' ? head.menu ?? [] : [])).toEqual([]);
+    await letter.loseComments();
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [{ id: 'word-comments', label: 'Comments' }] })));
+    await act(async () => { receive!({ press: 'menu', id: 'word-comments' }); });
+    const panel = page.element('office-remarks')!;
+    expect(panel.textContent).toContain('Nobody finds my place.');
+    expect(panel.querySelector('button')).toBeNull();
+    await act(async () => { panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(page.element('office-remarks')).toBeNull();
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [{ id: 'word-comments', label: 'Comments' }] })));
+});
+
+function commentedLetter(bytes: Uint8Array): Letter {
+    const source = { kind: 'artifact', artifactId: 'letter', revision: 'rev1' } as const;
+    return { bytes, makeTrackedCopy: vi.fn(), file: { format: 'docx', source, ref: { kind: 'artifact', handle: 'letter' }, reviewRef: { kind: 'artifact', handle: 'review' } },
+        review: { beforeRef: { kind: 'artifact', handle: 'before' }, change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source,
+            before: { sha256: 'a'.repeat(64), revision: 'rev0' }, after: { sha256: computeSha256HexDigest(bytes), revision: 'rev1' }, changes: [], consequences: [], notices: [] } } };
+}
+
+it.each(['wide', 'narrow'] as const)('reads the comments at the pressed words above the Word menu\'s own rows, and closes back to the bar (%s)', async width => {
+    pageIs(width);
+    const bytes = workbook('Every piece travels in paper.');
+    const letter = fileFixture(undefined, commentedLetter(bytes));
+    const page = await letter.open();
+    await letter.selectParagraph();
+    expect(page.element('office-remarks')).toBeNull();
+    const words = 'Is paper enough?\nThe mugs are heavy. '.repeat(20).trim();
+    await letter.pressComment({ rects: [{ x: 20, y: 40, width: 90, height: 20 }], remarks: [
+        { id: 0, author: 'Nora', date: '2026-03-05T09:00:00Z', text: words, reply: false, resolved: true },
+        { id: 1, author: 'Kim', date: null, text: 'Two layers.', reply: true, resolved: false },
+    ], placeless: [{ id: 2, author: 'Ada', date: null, text: 'Nobody finds my place.', reply: false, resolved: false }] });
+    const menu = page.element('office-remarks')!;
+    expect(menu.contains(document.activeElement)).toBe(true);
+    const [first, reply, placeless] = menu.querySelectorAll<HTMLElement>('[data-testid="office-remark-words"]');
+    expect(first!.textContent).toContain('Nora');
+    expect(first!.textContent).toContain('2026');
+    expect(first!.querySelector('p')!.textContent).toBe(words);
+    expect(reply!.textContent).toBe('KimTwo layers.');
+    expect(reply!.dataset.reply).toBe('true');
+    expect(first!.textContent).toContain('Resolved');
+    // It isn't about the pressed words, and says so.
+    expect(placeless!.previousElementSibling!.textContent).toBe('Not at a place in the text');
+    // Read only: nothing here answers or resolves, and only the menu's own row can be pressed.
+    expect([...menu.querySelectorAll('button')].map(button => button.dataset.testid)).toEqual(['office-remarks-row:word-copy']);
+    await act(async () => { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(page.element('office-remarks')).toBeNull();
+    expect(page.element('office-selection-bar')!.closest('[hidden]')).toBeNull();
+});
+
+it('leaves the comments open while a newer version of the letter cannot be read, and closes them when it is drawn', async () => {
+    const letter = fileFixture(undefined, commentedLetter(workbook('Every piece travels in paper.')));
+    const page = await letter.open();
+    await letter.pressComment({ rects: [{ x: 20, y: 40, width: 90, height: 20 }], placeless: [],
+        remarks: [{ id: 0, author: 'Nora', date: null, text: 'Is paper enough?', reply: false, resolved: false }] });
+    await letter.arriveUnreadable();
+    await vi.waitFor(() => expect(page.element('office-newer-not-shown')).not.toBeNull());
+    expect(page.element('office-remarks')?.textContent).toContain('Is paper enough?');
+
+    // They belong to the version that is gone; its words may no longer carry them.
+    await letter.arrive('Every piece travels in straw.');
+    await vi.waitFor(() => expect(page.element('office-newer-not-shown')).toBeNull());
+    expect(page.element('office-remarks')).toBeNull();
+    await vi.waitFor(() => expect(page.element('office-page')?.dataset.viewer).toBe('ready'));
 });

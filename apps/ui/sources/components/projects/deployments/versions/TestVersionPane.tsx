@@ -11,11 +11,13 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { RouteRemovalStepConsumer } from '@/utils/navigation/RouteRemovalStepConsumer';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { FIRST_LINE_DAY } from './TestLine';
 import { partRowWords, partVersionFigure, TEST_PART_CARDS, type TestPart, type TestPartKind } from './TestParts';
 import { measureFigure, measureOf, measureSuffix, type DeploymentTestReading } from './testReading';
+import { unversionedNote } from './unversionedNote';
 import { VersionPicture } from './VersionPicture';
 import { versionLetter, versionName, versionValueWords } from './versionWords';
 
@@ -44,8 +46,15 @@ function Rows({ title, rows, columns }: Readonly<{ title: string; rows: readonly
     );
 }
 
+const nameOf = (choice: DeploymentVersionChoiceView) => versionName(choice) || versionValueWords(choice) || t('visitorVersions.original');
+
+/** "B: Two columns"; today's version has no letter. */
+export function versionPaneTitle(choice: DeploymentVersionChoiceView, place: number): string {
+    return choice.original ? nameOf(choice) : `${versionLetter(place)}: ${nameOf(choice)}`;
+}
+
 /** One version, large, with its numbers below it. It stands beside the test, and is a page of its own where there is no room for both. */
-export const TestVersionPane = React.memo(function TestVersionPane({ choices, versionId, reading, over, replaced, parts, onSelect, onClose, onOpenProduct, keep }: Readonly<{
+export const TestVersionPane = React.memo(function TestVersionPane({ choices, versionId, reading, over, replaced, parts, onSelect, onClose, onOpenProduct, keep, inBar = false }: Readonly<{
     choices: readonly DeploymentVersionChoiceView[];
     versionId: string;
     /** Null before anything was counted. */
@@ -59,15 +68,17 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
     onOpenProduct?: () => void;
     /** The answer names this version, and somebody may keep it. */
     keep?: Readonly<{ title: string; busy: boolean; onPress: () => void }>;
+    /** As a page: the app bar already holds its name and Back. */
+    inBar?: boolean;
 }>) {
     const page = useHappierCollectionLayout()?.mode === 'stacked';
     const place = choices.findIndex((choice) => choice.id === versionId), choice = choices[place];
     if (!choice) return null;
     const original = choices.find((candidate) => candidate.original);
     const today = t(replaced ? 'visitorVersions.before' : 'visitorVersions.today'), letter = choice.original ? today : versionLetter(place);
-    const name = versionName(choice) || versionValueWords(choice.value) || t('visitorVersions.original');
     const main = reading && (over || reading.comparison.cohorts.length >= FIRST_LINE_DAY) ? reading.comparison.goals.find((goal) => goal.purpose === 'main') : undefined;
     const counted = main?.versions.find((version) => version.version === versionId);
+    const uncounted = reading && main ? unversionedNote(reading.comparison, main, over) : null;
     const kind = reading && main ? measureOf(reading, main.id).kind : 'rate';
     const figure = (value: number) => measureFigure(kind, main!.unit, value);
     const people = formatWithCachedNumberFormatter(counted?.n ?? 0), range = counted?.range;
@@ -81,19 +92,21 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
     };
     const columns = { before: choice.original ? '' : today, now: letter };
     const step = (by: number) => { const next = choices[place + by]; if (next) onSelect(next.id); };
-    const close = <IconButton testID="visitor-test.version.close" icon={page ? 'arrow-left' : 'x'} variant="plain" accessibilityLabel={t(page ? 'common.back' : 'common.close')} onPress={onClose} />;
+    const close = <IconButton testID="visitor-test.version.close" iconName={page ? 'arrow-left' : 'x'} variant="plain" accessibilityLabel={t(page ? 'common.back' : 'common.close')} onPress={onClose} />;
     return (
         <View style={styles.pane} testID="visitor-test.version-pane">
-            <View style={styles.head}>
+            {/* A page of its own: the browser's and the device's Back return to the test too. */}
+            {page ? <RouteRemovalStepConsumer active keepsPage consume={() => { onClose(); return true; }} /> : null}
+            {page && inBar ? null : <View style={styles.head}>
                 {page ? close : null}
-                <Text variant="label" emphasis="semiBold" style={[styles.strong, styles.words]} numberOfLines={1} accessibilityRole="header">{choice.original ? name : `${letter}: ${name}`}</Text>
+                <Text variant="label" emphasis="semiBold" style={[styles.strong, styles.words]} numberOfLines={1} accessibilityRole="header">{versionPaneTitle(choice, place)}</Text>
                 {page ? null : close}
-            </View>
+            </View>}
             <ItemList style={styles.scroll}>
                 <View style={styles.body}>
                     <View style={styles.steps}>
-                        <IconButton testID="visitor-test.version.previous" icon="arrow-left" variant="plain" disabled={place === 0} accessibilityLabel={t('visitorVersions.previousVersion')} onPress={() => step(-1)} />
-                        <IconButton testID="visitor-test.version.next" icon="arrow-right" variant="plain" disabled={place === choices.length - 1} accessibilityLabel={t('visitorVersions.nextVersion')} onPress={() => step(1)} />
+                        <IconButton testID="visitor-test.version.previous" iconName="arrow-left" variant="plain" disabled={place === 0} accessibilityLabel={t('visitorVersions.previousVersion')} onPress={() => step(-1)} />
+                        <IconButton testID="visitor-test.version.next" iconName="arrow-right" variant="plain" disabled={place === choices.length - 1} accessibilityLabel={t('visitorVersions.nextVersion')} onPress={() => step(1)} />
                     </View>
                     <VersionPicture version={choice} />
                     {choice.sentence ? <Text variant="label" style={styles.quiet}>{choice.sentence}</Text> : null}
@@ -105,7 +118,7 @@ export const TestVersionPane = React.memo(function TestVersionPane({ choices, ve
                             </View>
                             <Text variant="meta" style={styles.strong}>{basis}</Text>
                         </View>
-                    ) : <Text variant="body" style={styles.quiet}>{t(reading ? 'visitorVersions.firstNumbers' : 'visitorVersions.notStartedNumbers')}</Text>}
+                    ) : <Text variant="body" style={styles.quiet}>{uncounted?.text ?? t(reading ? 'visitorVersions.firstNumbers' : 'visitorVersions.notStartedNumbers')}</Text>}
                     {reading && main ? <>
                         <Rows title={t('visitorVersions.furtherGoals')} columns={columns} rows={reading.comparison.goals.filter((goal) => goal !== main).map((goal) => measured(goal))} />
                         <Rows title={t('visitorVersions.lineLimits')} columns={columns} rows={reading.comparison.limits.map((limit) => measured(limit, measureOf(reading, limit.id).kind === 'rate' ? t('visitorVersions.ofHundredVisitors') : undefined))} />

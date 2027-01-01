@@ -37,6 +37,7 @@ import type {
   ExecutionRunReviewRoundCustody,
   ExecutionRunStartResult,
   ExecutionRunState,
+  SavedDelegatedRunTask,
 } from './executionRunTypes';
 import type { ExecutionRunUserTranscriptDirective } from '@happier-dev/protocol';
 import type { ExecutionRunEnsureFailureDetails } from './ensureExecutionRun';
@@ -47,22 +48,27 @@ import type { stopExecutionRun } from './executionRunStop';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { DetachedWorkProof } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 
 import type { ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
-export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget'> &
+export type ExecutionRunIngressStartParams = Omit<ExecutionRunManagerStartParams, 'backendTarget' | 'usageLimitRecoveryPreference'> &
   Partial<Pick<ExecutionRunManagerStartParams, 'backendTarget'>>
   & Readonly<{ /** Saved Secrets the Run's Preset names; the start adds them to its overlay. */ presetSecretReferences?: Readonly<Record<string, string>> }>;
 type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = ExecutionRunIngressStartParams & RequestedBy;
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
   'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
+    /** Null identifies a parent that was admitted before a preference was carried. */
+    parentUsageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1 | null;
     /** The direct agent caller is the exact Session hosting this attached Run. */
     directLeadSessionCaller?: true;
+    saveAndTakeTask?: (runId: string) => Promise<void | SavedDelegatedRunTask>;
     appliedSessionSelection?: Extract<import('./runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>;
     heldCrewStart?: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunSetupV1;
     heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;
+    heldWorkflowPreset?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').RestrictedStartLaunchProfileV1;
   }>;
 
 type WithoutRunId<Input> = Input extends unknown ? Omit<Input, 'runId'> : never;
@@ -106,11 +112,13 @@ export interface ExecutionRunHostBridgeContract {
   projectReviewFindings(run: ExecutionRunState): Promise<import('@happier-dev/protocol/messages/structured/reviewFindingsV2').ReviewFindingsV2 | null>;
   getLatestToolResult(runId: string): unknown | null;
   waitForTerminal(runId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
+  observeRunWait?(runId: string, waiter: import('@happier-dev/protocol/sessions/relations/startedByV1').StartedByV1 | undefined): () => void;
   waitForRunStateChange(runId: string, signal?: AbortSignal): Promise<void>;
   waitForInputTurn(
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
+    onAttention?: (waiting: boolean) => Promise<void>,
   ): Promise<ExecutionRunInputTurnWaitResult>;
   rebindWorkflowInputPermissionRequestStore(runId: string, params: Readonly<{
     workflowRunId: string;
@@ -145,6 +153,7 @@ export interface ExecutionRunHostBridgeContract {
       structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
       causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
       effectiveCallerPermissionMode?: string;
+      senderLimits?: import('./executionRunHostRuntime').ExecutionRunNativeInputContext['senderLimits'];
       signal?: AbortSignal;
       /** State admitted for this call by the request scope reader. */
       admittedRun?: ExecutionRunState;
@@ -197,9 +206,9 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{ text: string; displayText?: string; localId: string }>,
   ): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
-  stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun>;
-  cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
-  dispose?(reason?: ExecutionRunHostDisposeReason): Promise<void>;
+  stop(runId: string, admittedRun?: ExecutionRunState, options?: Readonly<{ stoppedByPerson: boolean }>): ReturnType<typeof stopExecutionRun>;
+  cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string; stoppedByPerson?: boolean }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
+  dispose?(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void>;
   respondToPermissionRequest(
     runId: string,
     params: Readonly<{

@@ -5,7 +5,7 @@ import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/a
 import { DeploymentDataCreationReferenceV1Schema, type DeploymentDataCreationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { SecretReferenceOverlayV1Schema, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { SecretReferenceOverlayV1Schema, readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createSharedSavedSecretForOperation } from '@/settings/secrets/createSharedSavedSecretForOperation';
@@ -22,6 +22,7 @@ export function workflowServiceInvocation(context: ActionExecutorContext): Deplo
         && invocation?.purpose === 'invocation' && invocation.runId === runId) {
         return { runId, invocationId: invocation.invocationRecordId };
     }
+    return undefined;
 }
 
 export function requireWorkflowServiceInvocation(context: ActionExecutorContext): DeploymentDataCreationReferenceV1 {
@@ -46,7 +47,7 @@ export async function provisionRunDatabase(input: Readonly<{
     context: ActionExecutorContext;
     signal: AbortSignal;
     assertCurrent(): void | Promise<void>;
-}>) {
+}>): Promise<RunDatabaseStartOutput> {
     const operation = readRequesterSecretOperation(input.ingress, input.context);
     await operation.prepareSettings?.(input.signal);
     const snapshot = operation.readSnapshot();
@@ -108,7 +109,10 @@ export async function removeRunDatabaseSecret(secret: Awaited<ReturnType<typeof 
     if (error && error.errorCode !== 'not_found') throw new PluginError({ code: error.errorCode, message: 'Could not remove the Run database Secret.' });
 }
 
-export type RunDatabaseStartOutput = Pick<Awaited<ReturnType<typeof provisionRunDatabase>>, 'correlation' | 'environmentBindings'>;
+export type RunDatabaseStartOutput = Readonly<{
+    correlation: DeploymentDataCreationReferenceV1;
+    environmentBindings: SecretReferenceOverlayV1;
+}>;
 
 export function readRunDatabaseStartOutput(value: object): RunDatabaseStartOutput | undefined {
     const correlation = DeploymentDataCreationReferenceV1Schema.safeParse('correlation' in value ? value.correlation : undefined);

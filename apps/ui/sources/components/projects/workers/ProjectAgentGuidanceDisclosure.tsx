@@ -105,7 +105,8 @@ export function describeProjectAgentGuidance(
     } else if ('kind' in observation) {
       workerSummary = observation.kind === 'resolved'
         ? `${t('projectWorkers.destination')}: ${resolveMachineName(observation.machineId)}`
-        : t(observation.kind === 'start_preset' || observation.reason === 'empty' || observation.reason === 'no_available_machine'
+        : t(observation.kind === 'start_preset' || (observation.kind === 'unavailable'
+          && (observation.reason === 'empty' || observation.reason === 'no_available_machine'))
           ? 'projectWorkers.empty' : 'projectWorkers.statusUnavailable');
       if (observation.kind !== 'resolved') observationDetailLines.push(t('projectWorkers.emptyDetail'));
     } else {

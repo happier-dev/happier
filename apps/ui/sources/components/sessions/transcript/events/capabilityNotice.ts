@@ -13,6 +13,7 @@ export type CapabilityNoticePresentation = Readonly<{
   lines: readonly string[];
   href: string;
   linkLabel: string;
+  projectSetupRepair?: true;
   technicalDetails: readonly TechnicalDetailsLine[];
 }>;
 
@@ -70,7 +71,10 @@ export function describeCapabilityNotice(event: unknown): CapabilityNoticePresen
     { key: `${item.requestId}:id`, label: t('approvals.failureTechnicalLabels.requestId'), value: item.requestId },
   ] : []);
   if (first.kind === 'project_setup') {
-    return { lines, href: '/projects', linkLabel: t('projects.title'), technicalDetails };
+    return {
+      lines, href: '/projects', linkLabel: t('projects.title'), technicalDetails,
+      ...(isMissingProjectValue(first) ? { projectSetupRepair: true } : {}),
+    };
   }
   if (first.kind === 'git_identity') {
     return { lines, href: SETTINGS_ROUTES.sourceControl, linkLabel: t('settingsSourceControl.gitIdentity.title'), technicalDetails };

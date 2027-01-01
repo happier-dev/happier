@@ -91,8 +91,23 @@ export async function trackFetchedRemoteBranch(input: Readonly<{
     /** The local branch, when it is not called what the remote's is. */
     localBranch?: string;
     commitSha: string;
-}>): Promise<void> {
+    preserveNewerTip?: boolean;
+}>) {
     const git = (args: string[]) => runScmCommand({ bin: 'git', cwd: input.cwd, args, timeoutMs: 10_000, env: buildScmNonInteractiveEnv() });
-    const recorded = await git(['update-ref', `refs/remotes/${input.remoteName}/${input.branch}`, input.commitSha]);
-    if (recorded.success) await git(['branch', `--set-upstream-to=${input.remoteName}/${input.branch}`, '--', input.localBranch ?? input.branch]);
+    const trackingRef = `refs/remotes/${input.remoteName}/${input.branch}`;
+    const upstream = input.preserveNewerTip ? trackingRef : `${input.remoteName}/${input.branch}`;
+    const setUpstream = () => git(['branch', `--set-upstream-to=${upstream}`, '--', input.localBranch ?? input.branch]);
+    if (input.preserveNewerTip) {
+        const existing = await git(['rev-parse', '--verify', trackingRef]);
+        if (existing.success) {
+            const tip = existing.stdout.trim();
+            const containsFetched = await git(['merge-base', '--is-ancestor', input.commitSha, tip]);
+            if (containsFetched.success) return setUpstream();
+            if (containsFetched.exitCode !== 1) return containsFetched;
+        }
+        const recorded = await git(['update-ref', trackingRef, input.commitSha, existing.success ? existing.stdout.trim() : '']);
+        return recorded.success ? setUpstream() : recorded;
+    }
+    const recorded = await git(['update-ref', trackingRef, input.commitSha]);
+    return recorded.success ? setUpstream() : recorded;
 }

@@ -9,7 +9,7 @@ import type { SessionAwarenessPresentationFactsV1 } from '@happier-dev/protocol/
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { resolveFollowDeliveryV1, type InboxItemAttentionTypeV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import type { WorkflowInvocationLifecycleV1, WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, type WorkflowInvocationLifecycleV1, type WorkflowRunStateV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { classifyWorkerUpdateEventV1, composeExecutionRunWorkerUpdateHeadlineV1, composeSessionWorkerUpdateHeadlineV1, composeWorkflowRunWorkerUpdateHeadlineV1, type WorkerUpdateHeadlineFactsV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ActionOperationSnapshotV1, ActionOperationStateV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginWorkItemCategoryV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
@@ -139,6 +139,9 @@ type WorkflowFacts = Readonly<{
     workflowCustodyState?: WorkflowRunSummaryV1['workflowCustodyState'];
 }>;
 
+/** Where a worker stands, per kind: a Workflow Run keeps its own states apart from a Session's. */
+type WorkerUpdateStanding<Update = WorkerUpdateV1> = Update extends WorkerUpdateV1 ? Pick<Update, 'workerKind' | 'ownerState' | 'wake'> : never;
+
 export type WorkStatusInput =
     | Readonly<{ kind: 'task'; facts: Readonly<{
         category: PluginWorkItemCategoryV1 | null;
@@ -161,8 +164,8 @@ export type WorkStatusInput =
         word: string;
     }> }>
     | Readonly<{ kind: 'worker_update'; facts: Readonly<{
-        update: WorkerUpdateV1;
-        /** A needs-you notice the transcript has moved past: told in the past tense, no longer asking. */
+        update: WorkerUpdateStanding;
+        /** A needs-you notice the transcript has moved past, or whose ask is over: told in the past tense, no longer asking. */
         earlier?: boolean;
     }> }>
     | Readonly<{ kind: 'workflow_run'; facts: WorkflowFacts & Readonly<{
@@ -170,9 +173,10 @@ export type WorkStatusInput =
         cancelRequested?: boolean;
         viewerCanAct?: boolean;
         heldStep?: WorkflowRunSummaryV1['heldStep'];
+        startWaitReason?: WorkflowRunSummaryV1['startWaitReason'];
     }> }>
     | Readonly<{ kind: 'workflow_step'; facts: WorkflowFacts & Readonly<{ lifecycle: WorkStatusStepLifecycle; runStopPending?: boolean }> }>
-    | Readonly<{ kind: 'session'; facts: Readonly<{
+    | Readonly<{ kind: 'session'; describeArchivedStop?: boolean; facts: Readonly<{
         word: string;
         archiving?: boolean;
         awareness: SessionAwarenessPresentationFactsV1 & Pick<UiSessionAwarenessProjection, 'waitsForOwner'>;
@@ -458,7 +462,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             if (facts.state !== 'cancelled' && isWorkflowRunStopPending(facts)) return presentWorkflowStop(facts);
             // A stopped Run cannot still ask for a hold answer. A retained
             // attention window can lag the parent's terminal observation.
-            const status = presentWorkflow(facts.state, facts.state === 'waiting_for_review' && facts.inAttentionWindow === false
+            // Taken by its computer, but no step has begun: it waits there for a free place.
+            const state = facts.state === 'running' && facts.startWaitReason === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 ? 'waiting_for_capacity' : facts.state;
+            const status = presentWorkflow(state, facts.state === 'waiting_for_review' && facts.inAttentionWindow === false
                 ? DATE_WAIT : RUN_STATUS[facts.state], facts.state === 'cancelled'
                 ? { ...facts, inAttentionWindow: false } : facts);
             const outcome = facts.outcome === 'completed_with_failures' ? true : facts.outcome === 'not_set_up' ? false : undefined;
@@ -488,7 +494,9 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate,
                 currentRequest, currentRequestRef } = input.facts;
             const attentionType = input.facts.attentionType ?? null;
-            const status = readUiSessionAwarenessWorkStatus({ awareness: { ...awareness, viewer, archiving }, settled });
+            const status = readUiSessionAwarenessWorkStatus({
+                awareness: { ...awareness, viewer, archiving }, settled, describeArchivedStop: input.describeArchivedStop,
+            });
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
             // A retained report can belong to an earlier turn while the Session works or waits for its owner now.
             const activeWork = status.bucket === 'working' || awareness.waitsForOwner
@@ -504,7 +512,8 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
                 ...workStatus(status.state, {
                     bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
                     tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
-                }, word, attentionType),
+                }, input.describeArchivedStop && awareness.lifecycle === 'archived' && status.state === 'stopped'
+                    ? t('sessionWork.states.stopped') : word, attentionType),
                 ...outcome,
                 ...(hasCurrentRequest ? { hasCurrentRequest: true } : {}),
                 ...(awareness.turnRetry || awareness.waitsForOwner && !actionable ? { informativeWord: true } : {}),

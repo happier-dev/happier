@@ -2,19 +2,21 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SentenceChoice } from '@/components/workflows/sentence/SentenceChoice';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { GoalConditionFields, GoalConditionLine, type GoalConditionLineState } from './GoalConditionLines';
-import { describeGoalComparison, describeGoalSourceName, GOAL_COMPARATORS, readGoalTargetNumber, type GoalComparator } from './sessionGoalConditionViews';
+import { describeGoalComparison, describeGoalSourceName, describeGoalUnit, GOAL_COMPARATORS, readGoalTargetNumber, writeGoalAmount, type GoalComparator } from './sessionGoalConditionViews';
 
 export type SessionGoalConditionView = Readonly<{
     id: string;
@@ -71,20 +73,34 @@ export type SessionGoalConditionDraft = Readonly<{
         measures: Readonly<{ measure: string; subject: string }> | null;
         /** Chosen in this edit: only then does a reading say what is measured. */
         chosen?: true;
+        /** What the person knows the chosen number by. The Goal keeps only what it reads. */
+        called?: string;
     }>;
+    /** The round of a Review that answers it, in words. */
+    review?: ReviewRoundBindingV1;
 }>;
 
 export type SessionGoalReadingMeaning = Readonly<{ measure: string; subject: string; unit: string }>;
 export type SessionGoalScriptSource = Extract<WorkflowGoalMeasurementSourceV1, { kind: 'project_script' }>;
+export type SessionGoalCatalogSource = Extract<WorkflowGoalMeasurementSourceV1, { kind: 'reading' }>;
+export type SessionGoalReview = Readonly<{
+    id: string;
+    title: string;
+    /** Oldest first. */
+    rounds: readonly Readonly<{ ordinal: number; state: string }>[];
+}>;
+export type SessionGoalSavedNumber = Readonly<{ title: string; binding: SessionGoalCatalogSource['binding'] }>;
 
 const SCRIPT_ITEM = 'script:';
+const SAVED_NUMBER_ITEM = 'saved-number';
+const REVIEW_ITEM = 'review:';
 
 const SOURCE_WORDS = {
     command: 'goalControl.conditions.commandSays', reading: 'goalControl.conditions.serviceSays', project_script: 'goalControl.conditions.scriptSays',
 } as const;
 
-function describeSource(source: WorkflowGoalMeasurementSourceV1): string {
-    return t(SOURCE_WORDS[source.kind], { name: describeGoalSourceName(source) });
+function describeSource(source: WorkflowGoalMeasurementSourceV1, called?: string): string {
+    return t(SOURCE_WORDS[source.kind], { name: called ?? describeGoalSourceName(source) });
 }
 
 const PROOF_WORDS = {
@@ -273,10 +289,14 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     plain?: boolean;
     /** Scripts of this Session's project that report a number. */
     scripts?: readonly SessionGoalScriptSource[];
-    /** The script's last number and the way to read it; what it measures goes to the condition. */
+    /** Reviews started from this Session. */
+    reviews?: readonly SessionGoalReview[];
+    /** Opens the person's saved numbers; the chosen one comes back. */
+    pickSavedNumber?: (onPick: (number: SessionGoalSavedNumber) => void) => void;
+    /** The source's last number and the way to read it; what a script measures goes to the condition. */
     renderReading?: (request: Readonly<{
         conditionId: string;
-        source: SessionGoalScriptSource;
+        source: SessionGoalScriptSource | SessionGoalCatalogSource;
         unit: string;
         measures: Readonly<{ measure: string; subject: string }> | null;
         chosen: boolean;
@@ -285,12 +305,14 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     }>) => React.ReactNode;
 }>) {
     const { drafts, onChange } = props;
+    const [addedId, setAddedId] = React.useState<string | null>(null);
     const change = (id: string, patch: Partial<SessionGoalConditionDraft>) =>
         onChange(drafts.map(item => item.id === id ? { ...item, ...patch } : item));
     const add = () => {
         const taken = new Set(drafts.map(draft => draft.id));
         let next = drafts.length + 1;
         while (taken.has(`condition-${next}`)) next += 1;
+        setAddedId(`condition-${next}`);
         onChange([...drafts, { id: `condition-${next}`, name: '', target: '', proof: 'self' }]);
     };
     return (
@@ -302,9 +324,12 @@ export function SessionGoalConditionsEditor(props: Readonly<{
                         key={draft.id}
                         draft={draft}
                         autoFocus={props.focusId === draft.id}
+                        autoFocusName={addedId === draft.id}
                         disabled={props.disabled === true}
                         plain={props.plain === true}
                         scripts={props.scripts ?? []}
+                        reviews={props.reviews ?? []}
+                        pickSavedNumber={props.pickSavedNumber}
                         renderReading={props.renderReading}
                         onChange={patch => change(draft.id, patch)}
                         onRemove={() => onChange(drafts.filter(item => item.id !== draft.id))}
@@ -331,41 +356,63 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     );
 }
 
-function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, renderReading, onChange, onRemove }: Readonly<{
+function ConditionDraft({ draft, autoFocus, autoFocusName, disabled, plain, scripts, reviews, pickSavedNumber, renderReading, onChange, onRemove }: Readonly<{
     draft: SessionGoalConditionDraft;
     autoFocus: boolean;
+    autoFocusName: boolean;
     disabled: boolean;
     plain: boolean;
     scripts: readonly SessionGoalScriptSource[];
+    reviews: readonly SessionGoalReview[];
+    pickSavedNumber: React.ComponentProps<typeof SessionGoalConditionsEditor>['pickSavedNumber'];
     renderReading: React.ComponentProps<typeof SessionGoalConditionsEditor>['renderReading'];
     onChange: (patch: Partial<SessionGoalConditionDraft>) => void;
     onRemove: () => void;
 }>) {
     const { source } = draft;
+    const review = draft.review && reviews.find(({ id }) => id === draft.review!.reviewId);
+    const round = (ordinal: number) => t('reviewWalkthrough.detail.round', { round: ordinal });
     const testID = `session-goal-condition-edit-${draft.id}`;
-    const chosen = source ? describeSource(source.from) : t(PROOF_WORDS[draft.proof]);
-    const chosenId = !source ? draft.proof : source.from.kind === 'project_script' ? `${SCRIPT_ITEM}${describeGoalSourceName(source.from)}` : 'source';
-    const items = [
+    const chosen = draft.review ? t('goalControl.conditions.reviewSays', { name: review?.title ?? round(draft.review.roundOrdinal) })
+        : source ? describeSource(source.from, source.called) : t(PROOF_WORDS[draft.proof]);
+    const chosenId = draft.review ? `${REVIEW_ITEM}${draft.review.reviewId}` : !source ? draft.proof : source.from.kind === 'project_script' ? `${SCRIPT_ITEM}${describeGoalSourceName(source.from)}` : 'source';
+    const items: DropdownMenuItem[] = [
         // A second agent is chosen where Keep going is; a condition that already asks for one keeps it.
-        ...(['self', ...(draft.proof === 'independent' ? ['independent'] as const : []), 'person'] as const)
-            .map(id => ({ id: id as string, title: t(PROOF_WORDS[id]) })),
+        ...(['self', ...(draft.proof === 'independent' && !draft.review ? ['independent'] as const : []), 'person'] as const)
+            .map(id => ({ id, title: t(PROOF_WORDS[id]), testID: `${testID}-${id}` })),
         ...scripts.map(script => ({ id: `${SCRIPT_ITEM}${describeGoalSourceName(script)}`, title: describeSource(script) })),
+        ...reviews.map(({ id, title }) => ({ id: `${REVIEW_ITEM}${id}`, title: t('goalControl.conditions.reviewSays', { name: title }), testID: `${testID}-review-${id}` })),
     ];
     // What an agent chose, or a script the project no longer has, stays until somebody chooses another.
     if (!items.some(item => item.id === chosenId)) items.push({ id: chosenId, title: chosen });
+    if (pickSavedNumber) items.push({ id: SAVED_NUMBER_ITEM, title: t('goalControl.conditions.savedNumber'), testID: `${testID}-saved-number` });
+    const takeSavedNumber = ({ title, binding }: SessionGoalSavedNumber) => onChange({
+        proof: 'self', review: undefined,
+        source: { from: { kind: 'reading', binding }, comparator: source?.comparator ?? 'gte', unit: binding.unit,
+            measures: { measure: binding.measure, subject: binding.subject }, chosen: true, called: title },
+        // A number in another unit isn't the same number.
+        target: source && source.unit !== binding.unit ? '' : readGoalTargetNumber(draft.target) ?? '',
+        ...(draft.name.trim() ? {} : { name: title }),
+    });
     const choose = (id: string) => {
+        if (id === SAVED_NUMBER_ITEM) return pickSavedNumber?.(takeSavedNumber);
         if (id === chosenId) return;
         const script = scripts.find(candidate => `${SCRIPT_ITEM}${describeGoalSourceName(candidate)}` === id);
-        if (script) return onChange({ proof: 'self', source: { from: script, comparator: source?.comparator ?? 'lte', unit: source?.unit ?? '', measures: null, chosen: true },
-            ...(source ? {} : { target: readGoalTargetNumber(draft.target) ?? '' }) });
-        if (!isProof(id)) return;
+        if (script) return onChange({ proof: 'self', review: undefined, source: { from: script, comparator: source?.comparator ?? 'lte', unit: source?.from.kind === 'reading' ? '' : source?.unit ?? '', measures: null, chosen: true },
+            ...(source ? source.from.kind === 'reading' ? { target: '' } : {} : { target: readGoalTargetNumber(draft.target) ?? '' }) });
+        const picked = reviews.find(candidate => `${REVIEW_ITEM}${candidate.id}` === id);
+        const newest = picked?.rounds.at(-1);
+        if (!isProof(id) && !(picked && newest)) return;
         const number = source && readGoalTargetNumber(draft.target);
-        onChange({ proof: id, ...(source ? { source: undefined,
-            target: number ? describeGoalComparison(source.comparator, [number, source.unit.trim()].filter(Boolean).join(' ')) : '' } : {}) });
+        onChange({ ...(isProof(id) ? { proof: id, review: undefined } : { proof: 'independent', review: { reviewId: picked!.id, roundOrdinal: newest!.ordinal },
+            // Everybody in the Session reads the name, and not everybody can see this Review.
+            ...(draft.name.trim() ? {} : { name: t('detailsSurface.review.title') }) }), ...(source ? { source: undefined,
+            target: number ? describeGoalComparison(source.comparator, source.from.kind === 'reading' ? writeGoalAmount(number, source.unit)
+                : [number, source.unit.trim()].filter(Boolean).join(' ')) : '' } : {}) });
     };
     return (
         <View style={styles.draft}>
-            <GoalConditionFields testID={testID} name={draft.name} target={source ? null : draft.target} autoFocus={autoFocus} disabled={disabled} onChange={onChange} onRemove={onRemove} />
+            <GoalConditionFields testID={testID} name={draft.name} target={source ? null : draft.target} autoFocus={autoFocus} autoFocusName={autoFocusName} disabled={disabled} onChange={onChange} onRemove={onRemove} />
             {source ? (
                 <View style={styles.comparison}>
                     <SentenceChoice
@@ -401,25 +448,36 @@ function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, renderRead
                             accessibilityLabel={t('goalControl.conditions.unit')}
                             placeholder={t('goalControl.conditions.unit')}
                         />
-                    ) : <Text style={styles.quiet}>{source.unit}</Text>}
+                    ) : <Text style={styles.quiet}>{describeGoalUnit(source.unit)}</Text>}
                 </View>
             ) : null}
             {plain ? null : <View style={styles.source}>
                 <SentenceChoice
                     testID={`${testID}-proof`}
                     title={t('goalControl.conditions.whoSays')}
-                    label={source && draft.proof !== 'self' ? `${chosen}, ${t(PROOF_WORDS[draft.proof])}` : chosen}
+                    label={source && !draft.review && draft.proof !== 'self' ? `${chosen}, ${t(PROOF_WORDS[draft.proof])}` : chosen}
                     items={items}
                     selectedId={chosenId}
                     disabled={disabled}
                     onSelect={choose}
                 />
+                {draft.review && review && review.rounds.length > 1 ? (
+                    <SentenceChoice
+                        testID={`${testID}-round`}
+                        title={t('goalControl.conditions.whichRound')}
+                        label={round(draft.review.roundOrdinal)}
+                        items={review.rounds.map(({ ordinal, state }) => ({ id: String(ordinal), title: round(ordinal), subtitle: state, testID: `${testID}-round-${ordinal}` }))}
+                        selectedId={String(draft.review.roundOrdinal)}
+                        disabled={disabled}
+                        onSelect={ordinal => onChange({ review: { reviewId: review.id, roundOrdinal: Number(ordinal) } })}
+                    />
+                ) : null}
             </View>}
-            {!plain && source?.from.kind === 'project_script'
+            {!plain && source && source.from.kind !== 'command'
                 ? renderReading?.({ conditionId: draft.id, source: source.from, unit: source.unit.trim(), measures: source.measures, chosen: source.chosen === true, disabled,
                     onReading: ({ unit, ...measures }) => onChange({ source: { ...source, measures, unit: source.unit.trim() || unit }, ...(draft.name.trim() ? {} : { name: measures.measure }) }) }) : null}
             {source && (readGoalTargetNumber(draft.target) === null || !source.unit.trim())
-                ? <Text testID={`${testID}-number-needed`} style={styles.quiet}>{t('goalControl.conditions.numberNeeded')}</Text> : null}
+                ? <Text testID={`${testID}-number-needed`} style={styles.quiet}>{t(source.from.kind === 'project_script' ? 'goalControl.conditions.numberNeeded' : 'goalControl.conditions.numberMissing')}</Text> : null}
         </View>
     );
 }
@@ -460,7 +518,7 @@ const styles = StyleSheet.create((theme) => ({
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     link: { alignSelf: 'flex-start' },
     drafts: { gap: theme.space.s16 },
-    source: { flexDirection: 'row', minWidth: 0 },
+    source: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6, minWidth: 0 },
     draft: { gap: theme.space.s4, alignItems: 'stretch' },
     comparison: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6 },
     number: { width: 104 },

@@ -376,10 +376,12 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     })() : undefined;
     const polarSubscriptionId = polar?.subscriptionId;
     const retrySubscriptionId = await readHomePolarRefundRetrySubscriptionIdInTx(tx, account.accountId);
+    const retrySubscriptionLive = retrySubscriptionId !== undefined && provider.candidates.some(candidate =>
+        candidate.source === 'polar' && candidate.subscriptionId === retrySubscriptionId);
     return { status: "ok", result: {
         accountId: account.accountId,
         ...(polarSubscriptionId ? { polarSubscriptionId } : {}),
-        ...(retrySubscriptionId ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
+        ...(retrySubscriptionId && !retrySubscriptionLive ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
         manualGrant: manualGrant ? {

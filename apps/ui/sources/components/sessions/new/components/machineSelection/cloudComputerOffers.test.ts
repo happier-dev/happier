@@ -59,6 +59,14 @@ describe('cloud computer offers', () => {
             { title: t('cloudComputers.forTeam', { team: 'North' }), disabled: true }]);
     });
 
+    it('does not offer a Start when the Home explicitly reports native readiness false for a plain Account', () => {
+        const source = { ...acme, directTeamProviderSizes: ['small' as const] };
+        const options = build([source], { offer: { sizes: [], sources: [source], encrypted: false, encryptedStartReady: false } });
+        expect(options).toHaveLength(1);
+        expect(options[0]).toMatchObject({ disabled: true, unavailableText: t('session.startFailure.cause.provider_unavailable') });
+        expect(options[0]?.onSelect).toBeUndefined();
+    });
+
     it('keeps a phone line short and speaks of every computer when there are several', () => {
         expect(build([own], { compact: true })[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
         expect(build([own])[0]?.sectionNote).toContain(t('cloudComputers.operatorNote', { home: 'Studio' }));

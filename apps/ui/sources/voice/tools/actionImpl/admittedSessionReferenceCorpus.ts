@@ -1,7 +1,11 @@
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 
 import { readActiveRetainedSessionListReferenceCorpus } from '@/components/sessions/shell/sessionListPaneRetention';
-import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
+import {
+    listServerProfiles,
+    resolveServerProfileScopeId,
+    resolveServerProfileScopeIdForIdentifier,
+} from '@/sync/domains/server/serverProfiles';
 import {
     fetchSessionListQueryPageForHome,
     isSessionListQueryHomeOnline,
@@ -102,7 +106,8 @@ export async function acquireAdmittedSessionReferenceCorpusOptions(
     options?: Readonly<{ serverId?: string; signal?: AbortSignal }>,
 ): Promise<VoiceSessionCorpusOptions | null> {
     const retained = readAdmittedSessionReferenceCorpusOptions(state);
-    const serverId = options?.serverId;
+    const rawServerId = options?.serverId?.trim();
+    const serverId = rawServerId ? (resolveServerProfileScopeIdForIdentifier(rawServerId) || rawServerId) : undefined;
     const paneCorpus: VoiceSessionCorpusOptions | null = !serverId ? retained : retained?.knownServerIds?.includes(serverId) ? {
         knownServerIds: [serverId],
         coverage: 'incomplete',

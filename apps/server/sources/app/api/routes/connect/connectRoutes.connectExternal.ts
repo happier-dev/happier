@@ -17,7 +17,7 @@ import { OAUTH_NOT_CONFIGURED_ERROR } from "./oauthExternal/oauthExternalErrors"
 import { registerExternalConnectFinalizeRoute } from "./oauthExternal/registerExternalConnectFinalizeRoute";
 import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema, TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/externalOAuth';
 import { NotFoundSchema } from "../../schemas/notFoundSchema";
-import { resolveWebAppOAuthReturnUrlFromRequestHeaders } from "./oauthExternal/oauthExternalConfig";
+import { desktopCallbackSchemeQueryField, resolveWebAppOAuthReturnUrlFromRequestHeaders } from "./oauthExternal/oauthExternalConfig";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { PresentUserRequiredResponseSchema, requireOwnSignIn } from "../../utils/requirePresentUser";
 
@@ -37,6 +37,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
                 teamId: z.optional(z.string()),
                 connectionId: z.optional(z.string()),
                 origin: z.optional(z.enum(["home", "team"])),
+                desktopCallbackScheme: desktopCallbackSchemeQueryField,
             }),
             response: {
                 200: ExternalOAuthParamsResponseSchema,
@@ -100,6 +101,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
                     // callback must hand back a pending rather than complete the link
                     // itself: this start never offers the predecessor direct-connect path.
                     connectFinalization: "credential_adoption_v1",
+                    desktopCallbackScheme: request.query.desktopCallbackScheme,
                     ...(webAppOAuthReturnUrl ? { webAppOAuthReturnUrl } : {}),
                 }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
                 if (!attempt) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
@@ -118,6 +120,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
                 reference,
                 userId: request.userId,
                 connectFinalization: "credential_adoption_v1",
+                desktopCallbackScheme: request.query.desktopCallbackScheme,
                 ...(webAppOAuthReturnUrl ? { webAppOAuthReturnUrl } : {}),
             }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
             if (!url) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });

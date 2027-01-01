@@ -19,14 +19,21 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import type { ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 import { connectSessionTarget } from '@/subprocess/supervision/sessionTargetRelay';
-import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { computeWorkspaceSyncPolicyDigest, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
+import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { awaitSpawnedSessionId } from '@/session/services/awaitSpawnedSessionId';
 
 import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/sessionTargetWorkspaces';
 
-import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, projectSessionTargetLaunchFailure, restoreSessionTargetRelay } from './prepareSessionTargetPlacement';
+import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSessionTargetPlacement, prepareSessionTargetWorkspace, projectSessionTargetLaunchFailure, restoreSessionTargetRelay } from './prepareSessionTargetPlacement';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
@@ -119,7 +126,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = (sessionKey: string, retainedGitCheckoutPath?: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: source, targetRoot: source }, onSessionEnd() {},
-            projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository, protocol: 'https' },
+            projectFiles: { requesterAccountId: 'owner', selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository, protocol: 'https' },
                 branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry,
                 ...(retainedGitCheckoutPath ? { retainedGitCheckoutPath } : {}) } });
         const first = await launch('first-session');
@@ -186,7 +193,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = (sessionKey: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: source, targetRoot: source }, onSessionEnd() {},
-            projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository, protocol: 'https' },
+            projectFiles: { requesterAccountId: 'owner', selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository, protocol: 'https' },
                 branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry,
                 onManagedGitCheckout: path => recordedCheckouts.push(path) } });
         const first = await launch('first-session');
@@ -202,7 +209,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'empty', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: '/offline-laptop/project', targetRoot: '/g/empty-session' }, onSessionEnd() {},
-            projectFiles: { selection: { kind: 'none' }, activeServerDir: '/unused',
+            projectFiles: { requesterAccountId: 'owner', selection: { kind: 'none' }, activeServerDir: '/unused',
                 projectFilesSource: { target: { serverId: 'home', machineId: 'offline-laptop' }, directory: '/offline-laptop/project' } },
         });
         expect(launch.workspace).toEqual({ hostRoot: '/offline-laptop/project', targetRoot: '/g/empty-session' });
@@ -271,7 +278,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'kept', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/requested' }, onSessionEnd() {},
-            projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 ...(kind === 'sync' ? { selection: { kind, mode: 'keep_synced' as const } } : {}),
                 prepareSource: async () => ({ targetRootPath: targetWorkspace.rootPath, baseline: null, targetWorkspace, contentPolicyDigest }),
                 prepareSync: async () => ({ relationshipId: 'existing-sync', targetWorkspace, contentPolicyDigest }),
@@ -295,7 +302,7 @@ describe('Session placement on a managed target at spawn', () => {
         await expect(deliverSessionTargetLaunch({ target, sessionKey: 'policy', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: sourceWorkspace.rootPath }, onSessionEnd() {},
-            projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 selection: kind === 'sync' ? { kind, mode: 'keep_synced', contentPolicy } : { kind, contentPolicy },
                 prepareSource: inspect, prepareSync: inspect } })).rejects.toBe(refused);
     });
@@ -336,7 +343,7 @@ describe('Session placement on a managed target at spawn', () => {
             agent: null, agentCommand, materializedRoot: null, requestAuthMaterializedRoot: null,
             workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/guest/source' }, onSessionEnd() {},
             signal: cancellation.signal,
-            projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 prepareSource: async () => {
                     await vi.waitFor(() => expect(releaseCli).toBeDefined(), { timeout: 5000 });
                     if (outcome === 'refused') throw refusal;
@@ -370,7 +377,7 @@ describe('Session placement on a managed target at spawn', () => {
         await expect(deliverSessionTargetLaunch({ target, sessionKey: 'remote-source', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: sourceWorkspace.rootPath }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 projectFilesSource: { target: { serverId: 'home', machineId: 'original-machine' }, directory: sourceWorkspace.rootPath } } }))
             .rejects.toMatchObject({ code: 'workspace_source_operation_unavailable' });
     });
@@ -381,7 +388,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'home-folder', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: homedir(), targetRoot: '/g/home-folder' }, onSessionEnd: () => undefined,
-            projectFiles: { selection, activeServerDir: '/unused', resolveScmRegistry: async () => createScmBackendRegistry([]),
+            projectFiles: { requesterAccountId: 'owner', selection, activeServerDir: '/unused', resolveScmRegistry: async () => createScmBackendRegistry([]),
                 prepareSync: async () => { throw new Error('No files may leave'); } } });
         expect(launch.workspace).toEqual({ hostRoot: homedir(), targetRoot: '/g/home-folder' });
     });
@@ -401,7 +408,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'older', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: homedir(), targetRoot: homedir() }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: root, retainedCopyRoot: copied, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: root, retainedCopyRoot: copied, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
         expect(launch.workspace?.targetRoot).toBe(copied);
         expect(await readFile(join(copied, 'work.txt'), 'utf8')).toBe('older work');
     });
@@ -417,11 +424,31 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'reopened', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: root, targetRoot: root }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: root, selection: kind === 'sync' ? { kind, mode: 'keep_synced' } : { kind }, retainedCopyRoot: copied,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: root, selection: kind === 'sync' ? { kind, mode: 'keep_synced' } : { kind }, retainedCopyRoot: copied,
                 projectFilesSourceWorkspace: { serverId: 'home', machineId: 'source', workspaceId: 'source', rootPath: '/source/project' },
                 prepareSource: refused, prepareSync: refused, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
         expect(launch.workspace).toEqual({ hostRoot: '/source/project', targetRoot: copied });
         expect(await readFile(join(copied, 'work.txt'), 'utf8')).toBe('unsaved');
+    });
+
+    it('selects different finite copy folders for different admitted requesters of the same source', async () => {
+        // The guest filesystem boundary always reports a fresh directory. The test only observes
+        // destination selection, without creating, inspecting, or reading another person's copy.
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)),
+            exec: async () => ({ status: 0, stdout: 'copy', stderr: '' }) };
+        const source = { serverId: 'home', machineId: 'source', workspaceId: 'project', rootPath: '/source/project' };
+        const signal = new AbortController().signal;
+        const select = async (requesterAccountId: string, sessionKey: string) => {
+            const projectFiles = { requesterAccountId, activeServerDir: '/unused',
+                selection: { kind: 'copy_once' as const }, projectFilesSourceWorkspace: source,
+                prepareSource: async ({ targetRootPath }: { targetRootPath: string }) => ({ targetRootPath, baseline: null }) };
+            const placed = await prepareSessionTargetWorkspace({ target, sessionKey,
+                workspace: { hostRoot: source.rootPath, targetRoot: '/requested' }, projectFiles }, signal);
+            return placed.workspace.targetRoot;
+        };
+        const first = await select('first-person', 'first-start');
+        expect(await select('first-person', 'another-start')).toBe(first);
+        expect(await select('second-person', 'second-start')).not.toBe(first);
     });
 
     it('starts a new Session in the work a kept sandbox already holds for the same folder', async () => {
@@ -433,7 +460,7 @@ describe('Session placement on a managed target at spawn', () => {
         const start = async (sessionKey: string) => await deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/requested' }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: root, selection: { kind: 'copy_once' }, projectFilesSourceWorkspace: sourceWorkspace,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: root, selection: { kind: 'copy_once' }, projectFilesSourceWorkspace: sourceWorkspace,
                 prepareSource: async ({ targetRootPath }) => {
                     copies.push(sessionKey);
                     await mkdir(targetRootPath, { recursive: true });
@@ -446,6 +473,86 @@ describe('Session placement on a managed target at spawn', () => {
         expect(second.workspace).toEqual(first.workspace);
         expect(copies).toEqual(['first']);
         expect(await readFile(join(second.workspace.targetRoot, 'work.txt'), 'utf8')).toBe('edited in the sandbox');
+    });
+
+    it.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExecutable)('reports the retained copy and its local edits when an automatic start reuses it', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-kept-')); directories.push(root);
+        const sourceRoot = join(root, 'source'); await mkdir(sourceRoot);
+        runGit(sourceRoot, ['init', '-b', 'main']);
+        runGit(sourceRoot, ['config', 'user.name', 'Placement test']);
+        runGit(sourceRoot, ['config', 'user.email', 'placement@example.test']);
+        await writeFile(join(sourceRoot, 'work.txt'), 'original work');
+        runGit(sourceRoot, ['add', 'work.txt']);
+        runGit(sourceRoot, ['commit', '-m', 'Initial source']);
+        const sourceWorkspace = { serverId: 'home', machineId: 'source', workspaceId: 'source', rootPath: sourceRoot };
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home: root,
+            holderPath: holderExecutable!, helperPath: helperExecutable!, openChannel: openShellChannel,
+            exec: async (command: string, signal: AbortSignal) => ({ status: 0, ...await promisify(execFileCallback)('sh', ['-c', command], { signal }) }) };
+        const copies: string[] = [];
+        const start = async (sessionKey: string) => await deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/requested' }, onSessionEnd: () => undefined,
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: root, selection: { kind: 'copy_once' }, projectFilesSourceWorkspace: sourceWorkspace,
+                resolveScmRegistry: async () => createTestGitScmBackendRegistry(),
+                prepareSource: async ({ targetRootPath }) => {
+                    copies.push(sessionKey);
+                    await mkdir(dirname(targetRootPath), { recursive: true });
+                    runGit(root, ['clone', sourceRoot, targetRootPath]);
+                    return { targetRootPath, baseline: null };
+                } } });
+        const first = await start('first');
+        expect(first.retainedCopy).toBeUndefined();
+        const retainedRevision = runGit(first.workspace.targetRoot, ['rev-parse', 'HEAD']);
+        await writeFile(join(sourceRoot, 'new-source.txt'), 'new on the origin');
+        runGit(sourceRoot, ['add', 'new-source.txt']);
+        runGit(sourceRoot, ['commit', '-m', 'Advance source']);
+        const sourceRevision = runGit(sourceRoot, ['rev-parse', 'HEAD']);
+        expect(sourceRevision).not.toBe(retainedRevision);
+        await writeFile(join(first.workspace.targetRoot, 'work.txt'), 'edited in the sandbox');
+        const facts = { folder: first.workspace.targetRoot, revision: retainedRevision, localChangeCount: 1,
+            origin: null, seededAtMs: null, comparison: 'unknown' };
+        const machineId = 'retained-copy-machine';
+        const executionTarget = { serverId: 'home', machineId };
+        const creationKey = 'second';
+        const sessionId = 'retained-copy-session';
+        const spawnNonce = 'retained-copy-spawn';
+        const runtime = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'account' });
+        const control = createDaemonControlApp({ machineId, getChildren: () => [], controlToken: 'fixture-token',
+            onHappySessionWebhook: async () => undefined, requestShutdown() {}, stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async () => {
+                try {
+                    // This fixture stands in for the native Agent after the real guest placement has admitted it.
+                    const placed = await start(creationKey);
+                    expect(placed.workspace).toEqual(first.workspace);
+                    return { type: 'success', sessionId, retainedCopy: placed.retainedCopy };
+                } catch (error) { return projectSessionTargetLaunchFailure(error); }
+            },
+        });
+        const input = { executionTarget, creationKey, directory: { kind: 'path', path: sourceRoot },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const observe = () => runtime.runner.observe({
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: 'automatic-start', scope: { accountId: 'account', machineId },
+            input,
+            execute: async () => {
+                const response = await control.inject({ method: 'POST', url: '/spawn-session',
+                    headers: { 'x-happier-daemon-token': 'fixture-token' }, payload: { spawnNonce, directory: sourceRoot,
+                        sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }) } });
+                const settled = await awaitSpawnedSessionId({ result: response.json(), spawnNonce,
+                    resolveSpawnSessionByNonce: async () => { throw new Error('Start must return its terminal result'); } });
+                return completeSpawnActionResult(settled.type === 'error' ? projectSessionSpawnFailure(settled) : {
+                    type: 'success', disposition: 'rejoined', sessionId: settled.sessionId, executionTarget,
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+                    retainedCopy: settled.retainedCopy,
+                });
+            },
+        });
+        try {
+            await expect(observe()).resolves.toMatchObject({ ok: true,
+                result: { sessionId, retainedCopy: { ...facts, observedAtMs: expect.any(Number) } } });
+        } finally { await control.close(); }
+        expect(copies).toEqual(['first']);
+        expect(await readFile(join(first.workspace.targetRoot, 'work.txt'), 'utf8')).toBe('edited in the sandbox');
+        expect(runGit(first.workspace.targetRoot, ['rev-parse', 'HEAD'])).toBe(retainedRevision);
     });
 
     it('delivers the chosen project before launching and maps the Session to its materialized guest root', async () => {
@@ -467,7 +574,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'project', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot, targetRoot: hostRoot }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: root, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: root, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
         expect(launch.workspace?.targetRoot).toMatch(new RegExp(`^${home}/.happier/workspaces/`));
         expect(await readFile(join(launch.workspace!.targetRoot, 'uncommitted.txt'), 'utf8')).toBe('host sentinel');
     });
@@ -490,7 +597,7 @@ describe('Session placement on a managed target at spawn', () => {
         const start = () => deliverSessionTargetLaunch({ target, sessionKey: 'sync-project', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot, targetRoot: hostRoot }, onSessionEnd: () => undefined,
-            projectFiles: { selection: { kind: 'sync', mode: 'keep_both_in_sync' }, activeServerDir: root,
+            projectFiles: { requesterAccountId: 'owner', selection: { kind: 'sync', mode: 'keep_both_in_sync' }, activeServerDir: root,
                 resolveScmRegistry: async () => createScmBackendRegistry([]),
                 // The admitted endpoint transport is the boundary; real finite export runs above it.
                 prepareSync: async (input: Readonly<{ sourceRootPath: string; targetRootPath: string }>) => {
@@ -708,6 +815,38 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             } };
         return { guest, target, channels };
     }
+    it('reopens an implicit Git subfolder in the same recorded copy and directory', async () => {
+        const { target: fixtureTarget } = await localGuest();
+        const holderPath = resolveSessionHolderExecutablePath();
+        expect(holderPath).toBeTruthy();
+        const target = { ...fixtureTarget, holderPath: holderPath! };
+        const repository = await mkdtemp(join(tmpdir(), 'stl-repository-')); directories.push(repository);
+        const relativeDirectory = join('packages', 'a');
+        const directory = join(repository, relativeDirectory);
+        await mkdir(directory, { recursive: true });
+        runGit(repository, ['init', '-b', 'main']);
+        runGit(repository, ['config', 'user.name', 'Placement test']);
+        runGit(repository, ['config', 'user.email', 'placement@example.test']);
+        await writeFile(join(directory, 'tracked.txt'), 'from the repository');
+        runGit(repository, ['add', '.']);
+        runGit(repository, ['commit', '-m', 'Initial source']);
+        const signal = new AbortController().signal;
+        const open = async (retainedCopyRoot?: string) => {
+            const projectFiles = { requesterAccountId: 'owner', activeServerDir: repository,
+                resolveScmRegistry: async () => createTestGitScmBackendRegistry(), retainedCopyRoot };
+            return await prepareSessionTargetWorkspace({ target, sessionKey: 'same-session',
+                workspace: { hostRoot: directory, targetRoot: directory }, projectFiles }, signal);
+        };
+        const first = await open();
+        expect(first.workspace.hostRoot).toBe(await realpath(repository));
+        expect(first.directory).toBe(join(first.workspace.targetRoot, relativeDirectory));
+        await writeFile(join(first.directory, 'unsaved.txt'), 'only in the copy');
+        const reopened = await open(first.workspace.targetRoot);
+        expect(reopened.workspace).toEqual(first.workspace);
+        expect(reopened.directory).toBe(first.directory);
+        expect(await readFile(join(reopened.directory, 'unsaved.txt'), 'utf8')).toBe('only in the copy');
+    });
+
     async function agentHome() {
         const host = await mkdtemp(join(tmpdir(), 'stl-host-')); directories.push(host);
         const { mkdir: mkdirAsync, writeFile: writeFileAsync } = await import('node:fs/promises');
@@ -1017,7 +1156,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         const copyStarted = vi.fn();
         const launch = deliverSessionTargetLaunch({ ...base, sessionKey: 'spawn-5',
             onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: '/unused',
+            projectFiles: { requesterAccountId: 'owner', activeServerDir: '/unused',
                 projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/h' },
                 prepareSource: async () => {
                     copyStarted();
@@ -1181,6 +1320,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
                 return target.openChannel(argv);
             } },
             projectFiles: {
+                requesterAccountId: 'owner',
                 selection: { kind: 'copy_once' }, activeServerDir: '/unused', projectFilesSourceWorkspace: source,
                 prepareSource: async ({ targetRootPath, signal }) => {
                     workspaceSignal = signal;
@@ -1310,7 +1450,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             .rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
         // An Agent that can never run there is refused at once, not after the Project files were copied.
         await expect(deliverSessionTargetLaunch({ ...base, requestAuthMaterializedRoot: null, agentCommand: script,
-            projectFiles: { selection: { kind: 'copy_once' }, activeServerDir: '/unused',
+            projectFiles: { requesterAccountId: 'owner', selection: { kind: 'copy_once' }, activeServerDir: '/unused',
                 projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
                 prepareSource: async ({ signal }) => await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })) } }))
             .rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
@@ -1330,7 +1470,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             agent: leasedAgent('fixture', [], { id: 'fixture', title: 'Fixture', binaryName: 'fixture', knownUserBinDirSuffixes: null,
                 sourcePreferenceDefault: 'system-first', managedInstall: null, manualInstallKind: null, manualInstallRecipes: null,
                 acceptsJavaScriptFileOverride: true }, sessions),
-            projectFiles: { selection: { kind: 'copy_once' }, activeServerDir: '/unused',
+            projectFiles: { requesterAccountId: 'owner', selection: { kind: 'copy_once' }, activeServerDir: '/unused',
                 projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
                 prepareSource } })).rejects.toMatchObject({ code: 'agent_cli_target_unavailable' });
         expect(prepareSource).not.toHaveBeenCalled();
@@ -1504,6 +1644,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             workspace: { hostRoot: '/host/source', targetRoot: '/guest/source' },
             onSessionEnd: step => { ended.onSessionEnd(step); cleanupBound = true; },
             projectFiles: {
+                requesterAccountId: 'owner',
                 activeServerDir: '/unused',
                 projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' },
                 selection: { kind: 'sync', mode: 'keep_synced' },

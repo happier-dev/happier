@@ -14,6 +14,8 @@ import type {
 } from '@happier-dev/protocol/discussions/actions';
 import type {
     DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
+import type { DiscussionGuestPassOnSourceV1 } from '@happier-dev/protocol/discussions/equality';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     clearObservedDiscussionDraft, flushSessionDraft, getSessionDraftSnapshot, saveSessionDraftsForSend,
@@ -30,7 +32,7 @@ import type { DiscussionAttachmentRemovedV1 } from '@happier-dev/protocol/discus
 import { DISCUSSION_NOT_TRACKED_CODE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import type { DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
-import type { DiscussionAttentionQueryV1 } from '@happier-dev/protocol/discussions/api';
+import type { DiscussionAttentionQueryV1, DiscussionSessionAnswerV1 } from '@happier-dev/protocol/discussions/api';
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
@@ -39,6 +41,14 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { discussionAskedReplies, isOwnDiscussionPost, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
+
+export type DiscussionGuestPassOnSubmission = Readonly<{
+    ok: true;
+    serverId: string;
+    source: DiscussionGuestPassOnSourceV1;
+    request: Readonly<{ discussionId: string; localId: string; reviewedAudience: string;
+        content: DiscussionMessageContentV1; attachmentSources?: readonly PreparedAttachmentSource[] }>;
+}>;
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings' | 'mutateReaction'> & {
@@ -49,7 +59,7 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; expectedItemEncryptionMode?: DiscussionCreateInputV1['expectedItemEncryptionMode']; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext, recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome>;
+    post(input: Readonly<{ discussionId: string; localId: string; reviewedAudience?: string; guestPassOnSource?: DiscussionGuestPassOnSourceV1; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; sessionAnswer?: Omit<DiscussionSessionAnswerV1, 'serverId'>; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext, recoverCrew?: 'addressed' | readonly string[]): Promise<DiscussionPostOutcome>;
     rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -142,7 +152,7 @@ export type DiscussionRepositoryMutation = Readonly<{
     errorCode?: string;
     failureCause?: ActionFailureCauseV1;
     recovery?: DiscussionMutationRecovery;
-    /** A dismissed waiting reply may return to the box, so only explicit dismissal can replace this row. */
+    /** The submitted words are still held beside the editable draft. */
     heldComposer?: true;
     /** The people this refused message names who are not in the Discussion. */
     missingAccountIds?: readonly string[];
@@ -229,6 +239,12 @@ export function selectDiscussionListSearch(
     return items === list.items && incomplete === list.incomplete ? list : { ...list, items, incomplete };
 }
 
+type DiscussionLinkedHistory = Readonly<{
+    oldestSeq: number;
+    newestSeq: number;
+    hasMoreOlder: boolean;
+}>;
+
 export type DiscussionRepositoryThreadSnapshot = Readonly<{
     summary: DiscussionOpenedSummaryV1 | null;
     /** AccountChange revision admitted by the shared exact-summary reader. */
@@ -238,6 +254,8 @@ export type DiscussionRepositoryThreadSnapshot = Readonly<{
     /** The oldest ordinary history-page row; independently opened rows do not advance paging. */
     oldestHistorySeq?: number;
     newestHistorySeq?: number;
+    /** Coverage established by paging from a linked row outside ordinary history. */
+    linkedHistory?: Readonly<Record<string, DiscussionLinkedHistory>>;
     messageSeq: number;
     status: DiscussionRepositoryStatus;
     errorCode: string | null;
@@ -247,6 +265,29 @@ export type DiscussionRepositoryThreadSnapshot = Readonly<{
     hadContent?: true;
     incomplete: boolean;
 }>;
+
+function findLinkedHistory(thread: DiscussionRepositoryThreadSnapshot, messageId: string | undefined): DiscussionLinkedHistory | undefined {
+    if (!messageId || thread.oldestHistorySeq === undefined) return undefined;
+    const retained = thread.linkedHistory?.[messageId];
+    if (retained) return retained.oldestSeq < thread.oldestHistorySeq ? retained : undefined;
+    const linked = thread.messages.find(row => row.id === messageId);
+    if (!linked || linked.seq >= thread.oldestHistorySeq) return undefined;
+    return { oldestSeq: linked.seq, newestSeq: linked.seq, hasMoreOlder: linked.seq > 1 };
+}
+
+const NO_HISTORY_MESSAGES: readonly DiscussionOpenedMessageV1[] = [];
+
+export function selectDiscussionHistory(thread: DiscussionRepositoryThreadSnapshot | null | undefined, messageId: string | undefined) {
+    if (!thread) return { messages: NO_HISTORY_MESSAGES, hasMoreOlder: false, hasMoreNewer: false };
+    const linked = findLinkedHistory(thread, messageId);
+    const hasMoreNewer = linked !== undefined && linked.newestSeq + 1 < thread.oldestHistorySeq!;
+    const start = linked?.oldestSeq ?? thread.oldestHistorySeq;
+    const end = hasMoreNewer ? linked.newestSeq : undefined;
+    const messages = (start === undefined || (thread.messages[0]?.seq ?? start) >= start)
+        && (end === undefined || (thread.messages.at(-1)?.seq ?? end) <= end)
+        ? thread.messages : thread.messages.filter(row => (start === undefined || row.seq >= start) && (end === undefined || row.seq <= end));
+    return { messages, hasMoreOlder: linked?.hasMoreOlder ?? thread.hasMoreOlder, hasMoreNewer };
+}
 
 /**
  * Whether a query has any archived Discussion at all. `unknown` is the
@@ -838,7 +879,10 @@ export function createDiscussionRepository(options: Readonly<{
         const messages = summaryMessages.length > 0
             ? mergeDiscussionMessages(current?.messages ?? [], summaryMessages) : current?.messages;
         const root = firstMessage && messages?.find(message => message.id === firstMessage.id);
-        const candidate = root && root !== incoming.firstMessage ? { ...incoming, firstMessage: root } : incoming;
+        const publicReviewHasGuestReaders = incoming.publicReviewHasGuestReaders ?? current?.summary?.publicReviewHasGuestReaders;
+        const withRoot = root && root !== incoming.firstMessage ? { ...incoming, firstMessage: root } : incoming;
+        const candidate = publicReviewHasGuestReaders === incoming.publicReviewHasGuestReaders
+            ? withRoot : { ...withRoot, publicReviewHasGuestReaders };
         // One admitted summary can itself be unchanged (e.g. a deliberate warm
         // detail refresh). Preserve that fact here, never by comparing a whole
         // inventory again each time a changed row is patched.
@@ -1114,7 +1158,8 @@ export function createDiscussionRepository(options: Readonly<{
         // Snapshot recovery already refreshes retained rows in the exact batch.
         // Incremental refreshes still revisit content that can change in place.
         if (oldestHistorySeq !== undefined && !snapshotRecovery) {
-            const firstMutable = messages.find((row) => row.content === null || row.docEditProposalDispositionV1?.state === 'open');
+            const firstMutable = messages.find(row => row.seq >= oldestHistorySeq!
+                && (row.content === null || row.docEditProposalDispositionV1?.state === 'open'));
             if (firstMutable) afterSeq = firstMutable.seq - 1;
         }
         for (;;) {
@@ -1198,7 +1243,9 @@ export function createDiscussionRepository(options: Readonly<{
         if (changes?.appendedSeq === undefined || (retained.newestHistorySeq ?? 0) < changes.appendedSeq - 1) {
             const receivedIds = new Set(received.map(row => row.id));
             const requiresExactFallback = (row: DiscussionOpenedMessageV1) =>
-                !!row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq) === true;
+                !!row.addressingV1?.participantSessionIds.length || changes?.seqs.has(row.seq) === true
+                || (row.seq < (oldestHistorySeq ?? 0)
+                    && (row.content === null || row.docEditProposalDispositionV1?.state === 'open'));
             const originals = messages.filter(row => (snapshotRecovery || requiresExactFallback(row) || isGuestReviewMessage(row))
                 && !receivedIds.has(row.id) && row.id !== refreshedRootId);
             await readRetainedMessageBatch(discussionId, originals, signal, requiresExactFallback);
@@ -1342,10 +1389,12 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    const settleMessageRead = async (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
-        messages: readonly DiscussionOpenedMessageV1[];
-        messageSeq?: number;
-    }>>, reactionRead: ReturnType<typeof captureReactionRead>): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
+    const settleMessageRead = async <Page extends Readonly<{ messages: readonly DiscussionOpenedMessageV1[]; messageSeq?: number }>>(
+        discussionId: string,
+        outcome: DiscussionClientOutcome<Page>,
+        reactionRead: ReturnType<typeof captureReactionRead>,
+        pageFacts?: (current: DiscussionRepositoryThreadSnapshot, page: Page) => Partial<DiscussionRepositoryThreadSnapshot>,
+    ): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
@@ -1357,21 +1406,25 @@ export function createDiscussionRepository(options: Readonly<{
         const incomplete = messages.some(row => row.content === null);
         const root = outcome.value.messages.some(message => message.seq === 1) ? messages.find(message => message.seq === 1) : undefined;
         const summary = root && current.summary ? { ...current.summary, firstMessage: root } : current.summary;
-        updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq ?? current.messageSeq),
+        updateThread(discussionId, { ...current, ...pageFacts?.(current, outcome.value), summary, messages,
+            messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq ?? current.messageSeq),
             status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
         const correction = reactionRead.reconcile();
         if (correction) await correction;
         return outcome.value.messages;
     };
 
-    /** Isolated message demand shares the history owner without moving its paging cursors. */
-    const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
+    type MessagePage = Extract<Awaited<ReturnType<DiscussionRepositoryClient['read']>>, { kind: 'succeeded' }>['value'];
+
+    const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1],
+        signal?: AbortSignal, pageFacts?: (current: DiscussionRepositoryThreadSnapshot, page: MessagePage) => Partial<DiscussionRepositoryThreadSnapshot>,
+    ): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const operationEpoch = captureOperation(discussionId);
         const reactionRead = captureReactionRead(discussionId, signal);
         const outcome = await client.read(discussionId, query, signal);
         // A read that its caller gave up says nothing about the retained thread.
         if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return null;
-        return settleMessageRead(discussionId, outcome, reactionRead);
+        return settleMessageRead(discussionId, outcome, reactionRead, pageFacts);
     };
 
     const readExactMessage = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionOpenedMessageV1 | null> => {
@@ -1415,47 +1468,62 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
-    const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
-        const retained = snapshot.threads[discussionId] ?? emptyThread();
-        const operationEpoch = captureOperation(discussionId);
-        const beforeSeq = retained.oldestHistorySeq;
-        if (beforeSeq === undefined || !retained.hasMoreOlder) return;
-        updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
-        const reactionRead = captureReactionRead(discussionId, signal);
-        const outcome = await client.read(discussionId, { beforeSeq }, signal);
-        if (!isCurrentOperation(operationEpoch)) return;
-        if (outcome.kind !== 'succeeded') {
-            const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-            if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code, signInTeamOf(outcome));
-            else updateThread(discussionId, {
-                ...(snapshot.threads[discussionId] ?? retained),
-                status: statusForFailure(code),
-                errorCode: code,
-            });
-            return;
+    const settleLinkedHistory = (current: DiscussionRepositoryThreadSnapshot, messageId: string, linked: DiscussionLinkedHistory) => {
+        const linkedHistory = { ...current.linkedHistory };
+        // Through this point the bounded pages have joined the ordinary history.
+        if (linked.newestSeq + 1 >= current.oldestHistorySeq!) {
+            delete linkedHistory[messageId];
+            return linked.oldestSeq < current.oldestHistorySeq!
+                ? { linkedHistory, oldestHistorySeq: linked.oldestSeq, hasMoreOlder: linked.hasMoreOlder }
+                : { linkedHistory };
         }
-        const current = snapshot.threads[discussionId] ?? retained;
-        const merged = reactionRead.merge(current.messages, outcome.value.messages);
-        const incomplete = merged.some((row) => row.content === null);
-        updateThread(discussionId, {
-            ...current,
-            messages: merged,
-            hasMoreOlder: outcome.value.hasMoreOlder,
-            oldestHistorySeq: Math.min(current.oldestHistorySeq ?? beforeSeq, outcome.value.messages[0]?.seq ?? beforeSeq),
-            messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq),
-            status: incomplete ? 'locked' : 'ready',
-            errorCode: null,
-            incomplete,
+        linkedHistory[messageId] = linked;
+        return { linkedHistory };
+    };
+
+    const loadOlderMessages = async (discussionId: string, signal?: AbortSignal, messageId?: string): Promise<boolean> => {
+        const retained = snapshot.threads[discussionId] ?? emptyThread();
+        const linked = findLinkedHistory(retained, messageId);
+        const beforeSeq = linked?.oldestSeq ?? retained.oldestHistorySeq;
+        if (beforeSeq === undefined || !(linked?.hasMoreOlder ?? retained.hasMoreOlder)) return false;
+        updateThread(discussionId, { ...retained, status: 'loading', errorCode: null });
+        const page = await readMessagePage(discussionId, { beforeSeq }, signal, (current, page) => {
+            const oldestSeq = page.messages[0]?.seq ?? beforeSeq;
+            const currentLinked = linked && findLinkedHistory(current, messageId);
+            if (messageId && currentLinked) {
+                if (oldestSeq > currentLinked.oldestSeq) return {};
+                return settleLinkedHistory(current, messageId, { ...currentLinked, oldestSeq, hasMoreOlder: page.hasMoreOlder });
+            }
+            if (current.oldestHistorySeq !== undefined && oldestSeq > current.oldestHistorySeq) return {};
+            return { oldestHistorySeq: oldestSeq, hasMoreOlder: page.hasMoreOlder };
         });
-        const correction = reactionRead.reconcile();
-        if (correction) await correction;
+        return page !== null;
+    };
+
+    const loadNewerMessages = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<boolean> => {
+        const retained = snapshot.threads[discussionId];
+        if (!retained || retained.oldestHistorySeq === undefined) return false;
+        const throughSeq = retained.oldestHistorySeq;
+        const linked = findLinkedHistory(retained, messageId);
+        if (!linked || linked.newestSeq + 1 >= throughSeq) return false;
+        const page = await readMessagePage(discussionId, { afterSeq: linked.newestSeq, throughSeq }, signal, (current, page) => {
+            const currentLinked = findLinkedHistory(current, messageId);
+            if (!currentLinked) return {};
+            // Home walks past withheld rows, so an empty bounded page exhausts this interval too.
+            const newestSeq = Math.max(currentLinked.newestSeq, page.messages.at(-1)?.seq ?? throughSeq);
+            return settleLinkedHistory(current, messageId, { ...currentLinked, newestSeq });
+        });
+        return page !== null;
     };
 
     const recordMutation = (intent: MutationIntent, status: DiscussionMutationStatus, detail?: Pick<DiscussionRepositoryMutation, 'artifactId' | 'errorCode' | 'failureCause' | 'recovery' | 'missingAccountIds'>) => {
         const localId = mutationLocalId(intent);
         intents.set(localId, intent);
         const submission = intent.draftSubmission;
-        const attempt = detail?.recovery === 'dismiss' && intent.kind === 'post' && submission
+        const showsHeldComposer = intent.kind === 'create'
+            ? status === 'failed' || status === 'outcome_unknown' || status === 'approval_pending'
+            : detail?.recovery === 'dismiss';
+        const attempt = showsHeldComposer && submission
             ? getSessionDraftSnapshot(submission.scope, submission.address)?.localSupplement.discussionMutationAttempt : undefined;
         updateMutation(localId, {
             kind: intent.kind, localId,
@@ -1467,7 +1535,8 @@ export function createDiscussionRepository(options: Readonly<{
             ...(intent.mentionedAccountIds ? { mentionedAccountIds: intent.mentionedAccountIds } : {}),
             ...(intent.mentionedSessionIds ? { mentionedSessionIds: intent.mentionedSessionIds } : {}),
             draftSubmission: intent.draftSubmission,
-            ...(attempt?.kind === 'post' && attempt.localId === localId && attempt.heldComposer ? { heldComposer: true } : {}),
+            ...(attempt?.heldComposer && (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) === localId
+                ? { heldComposer: true } : {}),
             ...detail,
         });
     };
@@ -1648,14 +1717,16 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
 
+    const restoreHeldComposer = (intent: MutationIntent) => {
+        const { scope, address } = intent.draftSubmission;
+        releaseDiscussionDraftSubmission({ scope, address, localId: mutationLocalId(intent), keepAttempt: true });
+    };
+
     const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined,
         signal?: AbortSignal, retryOnReconnect = true) => {
         const waitForReconnect = retryOnReconnect && (isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted;
-        if (intent.kind === 'post') {
-            const { scope, address, keepComposerOnReconnect } = intent.draftSubmission;
-            if (keepComposerOnReconnect || !waitForReconnect) {
-                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
-            }
+        if (intent.kind === 'create' || intent.draftSubmission.keepComposerOnReconnect || !waitForReconnect) {
+            restoreHeldComposer(intent);
         }
         if (waitForReconnect) {
             retainReconnectAttempt(intent, true);
@@ -1669,10 +1740,36 @@ export function createDiscussionRepository(options: Readonly<{
         return reconcileRecordedIntent(intent, signal);
     };
 
+    const holdComposerForSend = (intent: MutationIntent, isCurrent: () => boolean) => {
+        const { scope, address } = intent.draftSubmission;
+        const localId = mutationLocalId(intent);
+        const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
+        if (!attempt || (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) !== localId) return null;
+        const reviewedAudience = intent.kind === 'post' ? intent.reviewedAudience : undefined;
+        setDiscussionDraftReconnect({ scope, address, localId, holdComposer: true,
+            retryOnReconnect: reviewedAudience === undefined && attempt.retryOnReconnect === true, reviewedAudience });
+        // The held submission, including its identity, is durable before Home can accept it.
+        return saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
+            projectActionFailureCauseV1(error, 'discussion.draft_persist')).then(persistenceFailure => {
+            if (!isCurrent()) return { kind: 'failed', errorCode: 'discussion_read_denied' } as const;
+            if (snapshot.mutations[localId]?.status !== 'sending') return { kind: 'checking' } as const;
+            if (!persistenceFailure) return null;
+            restoreHeldComposer(intent);
+            const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
+            recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
+            return failure;
+        });
+    };
+
     const executeCreate = async (initialIntent: CreateIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> => {
         let intent = initialIntent;
         const operationEpoch = accessLossEpoch;
         recordMutation(intent, 'sending');
+        const holding = holdComposerForSend(intent, () => operationEpoch === accessLossEpoch);
+        if (holding) {
+            const failure = await holding;
+            if (failure) return failure;
+        }
         const { settleAttachments: _settleAttachments, ...input } = intent;
         const outcome = await client.create({ ...input, onResolvedParticipants: participants => {
             // The front door owns resolution. Retain its concrete choice in the
@@ -1696,6 +1793,7 @@ export function createDiscussionRepository(options: Readonly<{
             return { kind: 'checking' };
         }
         retainReconnectAttempt(intent, false);
+        restoreHeldComposer(intent);
         // This proposed resource/participant set can be refused without losing
         // Account-wide access. Home retirement belongs to the lifetime owner.
         recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
@@ -1723,21 +1821,10 @@ export function createDiscussionRepository(options: Readonly<{
         recordMutation(intent, 'sending');
         const { scope, address } = intent.draftSubmission;
         const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
-        if (attempt?.kind === 'post' && attempt.localId === intent.localId) {
-            setDiscussionDraftReconnect({ scope, address, localId: intent.localId, holdComposer: true,
-                retryOnReconnect: intent.reviewedAudience === undefined && attempt.retryOnReconnect === true,
-                reviewedAudience: intent.reviewedAudience });
-            // The held submission, including its identity, is durable before Home can accept it.
-            const persistenceFailure = await saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
-                projectActionFailureCauseV1(error, 'discussion.draft_persist'));
-            if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
-            if (snapshot.mutations[intent.localId]?.status !== 'sending') return { kind: 'checking' };
-            if (persistenceFailure) {
-                const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
-                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
-                recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
-                return failure;
-            }
+        const holding = holdComposerForSend(intent, () => isCurrentOperation(operationEpoch));
+        if (holding) {
+            const failure = await holding;
+            if (failure) return failure;
         }
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
@@ -1782,7 +1869,7 @@ export function createDiscussionRepository(options: Readonly<{
         else {
             if (!refusedDestination) invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
             if (attempt?.retryOnReconnect !== true) {
-                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+                restoreHeldComposer(intent);
             }
             recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode),
                 ...(outcome.missingAccountIds ? { missingAccountIds: outcome.missingAccountIds } : {}) });
@@ -2457,6 +2544,7 @@ export function createDiscussionRepository(options: Readonly<{
             refreshMessages(discussionId, signal, refreshedRootId,
                 changedMessageSeqs ? { seqs: changedMessageSeqs, exactOnly: false } : undefined).then(() => undefined),
         loadOlderMessages,
+        loadNewerMessages,
         create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionCreateResultV1>> {
             return executeCreate({ kind: 'create', ...input }, signal);
         },
@@ -2464,8 +2552,22 @@ export function createDiscussionRepository(options: Readonly<{
             Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {
             return executePost({ kind: 'post', ...input }, signal, options?.waitForObservation);
         },
+        async passOnGuestComment(prepared: DiscussionGuestPassOnSubmission): Promise<{ ok: true } | { ok: false; errorCode: string }> {
+            if (!areServerProfileIdentifiersEquivalent(options.scope.serverId, prepared.serverId)) {
+                return { ok: false, errorCode: 'discussion_guest_pass_on_different_home' };
+            }
+            const { request, source } = prepared;
+            const operation = captureOperation(request.discussionId);
+            const outcome = await client.post({ ...request, guestPassOnSource: source }, undefined, readMutationKeyContext(request.discussionId));
+            if (!isCurrentOperation(operation)) return { ok: false, errorCode: 'discussion_read_denied' };
+            if (outcome.kind === 'failed') return { ok: false, errorCode: outcome.errorCode };
+            if (outcome.kind !== 'succeeded') return { ok: false, errorCode: 'outcome_unknown' };
+            completePost(request, outcome.value);
+            return { ok: true };
+        },
         /** A short answer that never stood in the composer: no draft to keep; the same `localId` asks for the same post again. */
-        async reply(input: Pick<PostIntent, 'discussionId' | 'localId' | 'content' | 'replyTarget'>, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {
+        async reply(input: Pick<PostIntent, 'discussionId' | 'localId' | 'content' | 'replyTarget'>
+            & Readonly<{ sessionAnswer?: Omit<DiscussionSessionAnswerV1, 'serverId'> }>, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> {
             const operation = captureOperation(input.discussionId);
             const outcome = await client.post({ ...input, publicReviewLink: snapshot.threads[input.discussionId]?.summary?.publicReviewLinkV1 },
                 signal, readMutationKeyContext(input.discussionId));
@@ -2560,12 +2662,13 @@ export function createDiscussionRepository(options: Readonly<{
             return true;
         },
         /**
-         * Drops a settled failure together with its retry identity. The V2
-         * draft owner still holds the text, so the next send is a fresh
-         * attempt under a new local id rather than a repeat of the refused one.
+         * Drops a settled failure together with its retry identity. The draft
+         * owner restores the refused text if the editor is still empty.
          */
         dismissFailure(localId: string) {
-            if (snapshot.mutations[localId]?.status !== 'failed') return false;
+            const mutation = snapshot.mutations[localId];
+            if (mutation?.status !== 'failed') return false;
+            if (mutation.kind === 'create') releaseDiscussionDraftSubmission({ ...mutation.draftSubmission, localId });
             updateMutation(localId, null);
             intents.delete(localId);
             return true;

@@ -7,7 +7,8 @@ import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/pro
 import type { ProviderBrokerModelRouteGrantPayloadV1, ProviderBrokerWatcherRouteGrantPayloadV1,
     SignedProviderBrokerModelRouteGrantV1, SignedProviderBrokerWatcherRouteGrantV1,
     SignedProviderBrokerRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { findRouteGrantTrustRoot, isRouteGrantIssuedTooFarInFuture, verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from './verifyRouteGrantSignature';
+import { verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
+import { isRouteGrantIssuedTooFarInFuture } from './verifyDirectRouteGrant';
 
 type ProviderBrokerModelRouteGrantExpectedBindingV1 = Pick<ProviderBrokerModelRouteGrantPayloadV1,
     'teamId' | 'resourceId' | 'sourceRevision' | 'brokerPlacementFingerprint' | 'initiator' | 'target' | 'consumer' | 'application' | 'connectedPool' | 'poolRequest'>;
@@ -84,11 +85,11 @@ export function verifyProviderBrokerRouteGrantV1(input: Readonly<{
     const parsed = SignedProviderBrokerRouteGrantV1Schema.safeParse(input.authority);
     if (!parsed.success) return { valid: false, reasonCode: 'grant_invalid' };
     const authority = parsed.data;
-    const publicKey = findRouteGrantTrustRoot(input.trustRoots, authority.signature.keyId, input.nowMs);
-    if (!publicKey) return { valid: false, reasonCode: 'grant_unknown_key' };
-    if (!verifyRouteGrantSignature({ signingInput: createProviderBrokerRouteGrantSigningInputV1(authority.payload), signatureBase64Url: authority.signature.valueBase64Url, publicKey })) {
-        return { valid: false, reasonCode: 'grant_bad_signature' };
-    }
+    const signed = verifyRouteGrantSignature({
+        signingInput: createProviderBrokerRouteGrantSigningInputV1(authority.payload), signature: authority.signature,
+        trustRoots: input.trustRoots, nowMs: input.nowMs,
+    });
+    if (!signed.valid) return { valid: false, reasonCode: `grant_${signed.reasonCode}` };
     if (input.enforceExpiry !== false && input.nowMs >= authority.payload.expiresAt) {
         return { valid: false, reasonCode: 'grant_expired' };
     }
@@ -153,11 +154,11 @@ export function verifyProviderBrokerRouteGrantV2(input: Readonly<{
     const parsed = SignedProviderBrokerRouteGrantV2Schema.safeParse(input.authority);
     if (!parsed.success) return { valid: false, reasonCode: 'grant_invalid' };
     const authority = parsed.data;
-    const publicKey = findRouteGrantTrustRoot(input.trustRoots, authority.signature.keyId, input.nowMs);
-    if (!publicKey) return { valid: false, reasonCode: 'grant_unknown_key' };
-    if (!verifyRouteGrantSignature({ signingInput: createProviderBrokerRouteGrantSigningInputV2(authority.payload), signatureBase64Url: authority.signature.valueBase64Url, publicKey })) {
-        return { valid: false, reasonCode: 'grant_bad_signature' };
-    }
+    const signed = verifyRouteGrantSignature({
+        signingInput: createProviderBrokerRouteGrantSigningInputV2(authority.payload), signature: authority.signature,
+        trustRoots: input.trustRoots, nowMs: input.nowMs,
+    });
+    if (!signed.valid) return { valid: false, reasonCode: `grant_${signed.reasonCode}` };
     if (input.enforceExpiry !== false && input.nowMs >= authority.payload.expiresAt) return { valid: false, reasonCode: 'grant_expired' };
     if (isRouteGrantIssuedTooFarInFuture(authority.payload.issuedAt, input.nowMs)) return { valid: false, reasonCode: 'grant_not_yet_valid' };
     if (!isDeepStrictEqual(providerBrokerRouteGrantExpectedBindingV2(authority), input.expected)) return { valid: false, reasonCode: 'grant_binding_mismatch' };
@@ -183,10 +184,11 @@ export function verifyProviderBrokerActionRouteGrantV3(input: Readonly<{
     const parsed = SignedProviderBrokerActionRouteGrantV3Schema.safeParse(input.authority);
     if (!parsed.success) return { valid: false, reasonCode: 'grant_invalid' };
     const authority = parsed.data;
-    const publicKey = findRouteGrantTrustRoot(input.trustRoots, authority.signature.keyId, input.nowMs);
-    if (!publicKey) return { valid: false, reasonCode: 'grant_unknown_key' };
-    if (!verifyRouteGrantSignature({ signingInput: createProviderBrokerActionRouteGrantSigningInputV3(authority.payload),
-        signatureBase64Url: authority.signature.valueBase64Url, publicKey })) return { valid: false, reasonCode: 'grant_bad_signature' };
+    const signed = verifyRouteGrantSignature({
+        signingInput: createProviderBrokerActionRouteGrantSigningInputV3(authority.payload), signature: authority.signature,
+        trustRoots: input.trustRoots, nowMs: input.nowMs,
+    });
+    if (!signed.valid) return { valid: false, reasonCode: `grant_${signed.reasonCode}` };
     if (input.enforceExpiry !== false && input.nowMs >= authority.payload.expiresAt) return { valid: false, reasonCode: 'grant_expired' };
     if (isRouteGrantIssuedTooFarInFuture(authority.payload.issuedAt, input.nowMs)) return { valid: false, reasonCode: 'grant_not_yet_valid' };
     if (input.expected && !isDeepStrictEqual(providerBrokerActionRouteGrantExpectedBindingV3(authority), input.expected)) return { valid: false, reasonCode: 'grant_binding_mismatch' };
@@ -203,10 +205,11 @@ export function verifyProviderBrokerQuotaRouteGrantV4(input: Readonly<{
     const parsed = SignedProviderBrokerQuotaRouteGrantV4Schema.safeParse(input.authority);
     if (!parsed.success) return { valid: false, reasonCode: 'grant_invalid' };
     const authority = parsed.data;
-    const publicKey = findRouteGrantTrustRoot(input.trustRoots, authority.signature.keyId, input.nowMs);
-    if (!publicKey) return { valid: false, reasonCode: 'grant_unknown_key' };
-    if (!verifyRouteGrantSignature({ signingInput: createProviderBrokerQuotaRouteGrantSigningInputV4(authority.payload),
-        signatureBase64Url: authority.signature.valueBase64Url, publicKey })) return { valid: false, reasonCode: 'grant_bad_signature' };
+    const signed = verifyRouteGrantSignature({
+        signingInput: createProviderBrokerQuotaRouteGrantSigningInputV4(authority.payload), signature: authority.signature,
+        trustRoots: input.trustRoots, nowMs: input.nowMs,
+    });
+    if (!signed.valid) return { valid: false, reasonCode: `grant_${signed.reasonCode}` };
     if (input.nowMs >= authority.payload.expiresAt) return { valid: false, reasonCode: 'grant_expired' };
     if (isRouteGrantIssuedTooFarInFuture(authority.payload.issuedAt, input.nowMs)) return { valid: false, reasonCode: 'grant_not_yet_valid' };
     if (input.authenticatedRemoteEndpointId !== authority.payload.initiator.endpointId) return { valid: false, reasonCode: 'transport_identity_mismatch' };

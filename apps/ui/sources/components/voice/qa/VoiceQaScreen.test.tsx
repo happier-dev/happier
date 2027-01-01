@@ -36,7 +36,6 @@ import {
   createSessionListRenderableSessionFixture,
   createSessionMessagesFixture,
   createMachineFixture,
-  createHydratedPlainMachineFixture,
   createDeferred,
   waitForTestEvent,
 } from '@/dev/testkit';
@@ -140,7 +139,12 @@ installDisconnectedServerSocketBoundary(socket => {
   });
 });
 
-async function prepareDaemonAudioQa(allowedPorts: number[] = []) {
+async function prepareDaemonAudioQa(allowedPorts: number[] = [], configuredMachineId?: string) {
+  const configuredMachine = configuredMachineId
+    ? createPlainMachineRowFixture({ id: configuredMachineId, accountId: 'voice-qa-account' })
+    : null;
+  const readMachine = (id: string) => configuredMachine?.id === id
+    ? configuredMachine : createPlainMachineRowFixture({ id, accountId: 'voice-qa-account' });
   await loadSyncSingletonForTests();
   const sessionHttp = createSessionMetadataHttpBoundary(() => homeSessions);
   const purposes = createConnectedPurposeCatalogHttpBoundary();
@@ -196,11 +200,13 @@ async function prepareDaemonAudioQa(allowedPorts: number[] = []) {
     if (currentness) return currentness;
     if (path === '/v2/account/settings') return Response.json({ version: 1,
       content: { t: 'plain', v: storage.getState().settings } });
-    if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
-      id => createPlainMachineRowFixture({ id, accountId: 'voice-qa-account' }));
-    if (path.startsWith('/v1/machines/')) return Response.json({ machine: createPlainMachineRowFixture({
-      id: decodeURIComponent(path.slice('/v1/machines/'.length)), accountId: 'voice-qa-account',
-    }) });
+    if (path === '/v1/machines' && configuredMachine) return Response.json([configuredMachine]);
+    if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+      return createMachineReadBatchResponseFixture(init.body, readMachine);
+    }
+    if (path.startsWith('/v1/machines/')) {
+      return Response.json({ machine: readMachine(decodeURIComponent(path.slice('/v1/machines/'.length))) });
+    }
     return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
   };
   const sessionReadResponse = createSessionReadBatchFetchBoundary(answerRequest);
@@ -1469,12 +1475,7 @@ describe('VoiceQaScreen', () => {
   });
 
   it('uses the configured transcription target after the user clears route overrides', async () => {
-    await prepareDaemonAudioQa();
-    await publishMachineInventoryForTest({ serverId: account!.home.id, accountId: 'voice-qa-account' }, [
-      createHydratedPlainMachineFixture({
-        id: 'configured-machine', accountId: 'voice-qa-account', machine: { activeAt: Date.now() },
-      }),
-    ]);
+    await prepareDaemonAudioQa([], 'configured-machine');
     const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } =
       await import('@/sync/domains/settings/voiceSettings');
     const settings = storage.getState().settings;
@@ -1513,9 +1514,10 @@ describe('VoiceQaScreen', () => {
     });
     expect(overrides().map(field => field.props.value)).toEqual(['', '', '']);
     await act(async () => { await screen.pressByTestIdAsync('voiceQa.recordedAudio.transcribe'); });
-    await waitForTestEvent(screen.tree.subscribe,
-      () => String(screen.findByTestId('voiceQa.recordedAudio.status')!.props.children),
-      status => status.includes('success'));
+    const status = await waitForTestEvent(screen.tree.subscribe,
+      () => screen.findByTestId('voiceQa.recordedAudio.status')!.props.children.at(-1),
+      status => status !== 'ready' && status !== 'running');
+    expect(status, String(screen.findByTestId('voiceQa.recordedAudio.result')?.props.children)).toBe('success');
     expect(transcribeRequests()).toMatchObject([{
       machineId: 'configured-machine', payload: { packId: 'sherpa-onnx-stt-en-v1' },
     }]);
@@ -1561,14 +1563,9 @@ describe('VoiceQaScreen', () => {
   });
 
   it('keeps the recorded-audio pack override out of settings while transcription is pending', async () => {
-    await prepareDaemonAudioQa();
+    await prepareDaemonAudioQa([], 'qa-configured-machine');
     let resolveTranscription!: (value: unknown) => void;
     heldTranscription = new Promise(resolve => { resolveTranscription = resolve; });
-    await publishMachineInventoryForTest({ serverId: account!.home.id, accountId: 'voice-qa-account' }, [
-      createHydratedPlainMachineFixture({
-        id: 'qa-configured-machine', accountId: 'voice-qa-account', machine: { activeAt: Date.now() },
-      }),
-    ]);
     storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
       ...storage.getState().settings.voice,
       executionMachine: { mode: 'fixed', machineId: 'qa-configured-machine', autoMachineId: null },

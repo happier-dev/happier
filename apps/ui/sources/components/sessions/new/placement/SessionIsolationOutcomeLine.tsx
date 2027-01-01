@@ -11,7 +11,6 @@ import { ManagedPresetMark } from '@/components/settings/machines/managed/useMan
 import { Text } from '@/components/ui/text/Text';
 import { HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
-import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { t } from '@/text';
 import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchApprovalNotice';
 import { bringsProjectFiles, ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
@@ -125,9 +124,6 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
           : outcome.reason === 'invalid' ? t('machineDetailPage.isolation.invalid')
             : t('machineDetailPage.isolation.unreadable', { machine: outcome.machine })}
         link={null} />;
-    case 'shared':
-      return <OutcomeRow testID={testID} glyph="users"
-        text={formatRequesterRunsOn(outcome.sharedMachine.owner, outcome.sharedMachine.machine)} link={null} />;
     case 'worktree':
       return <OutcomeRow testID={testID} glyph="git-branch" link={null} text={`${t(outcome.worktree.kind === 'new'
         ? 'newSession.checkout.newWorktree' : 'newSession.checkout.existingWorktree')} · ${outcome.worktree.name}`} />;
@@ -245,7 +241,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   link: { flexShrink: 0 },
   mark: { height: Typography.variant('meta').lineHeight, justifyContent: 'center' },
-  text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+  // A folder path has no spaces to wrap at: without the maximum it widens the line past a phone's edge.
+  text: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '100%' },
   ownLine: { flexBasis: '100%' },
   warning: {
     ...Typography.variant('meta'),

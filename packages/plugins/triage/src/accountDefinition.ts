@@ -4,7 +4,7 @@ import { createTriageRunConfiguredActionHandler } from './actions/configuredActi
 import { TRIAGE_PREPARE_REVIEW_WORKSPACE_ROLE_V1 } from './ui/detail/sourceSurface.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from './targetedContributions.js';
 import { readTriageActionTitleKeyV1, TRIAGE_SEEDED_ACTIONS_V1 } from './settings/actions.js';
-import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResultV1Schema } from './actions/configuredActionRunProtocol.js';
+import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1, TriageRunConfiguredActionDeclaredInputV1Schema, TriageRunConfiguredActionResultV1Schema } from './actions/configuredActionRunProtocol.js';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from './accountExecution.js';
 import { PluginSearchQueryV1Schema, PluginSearchResultV1Schema, PluginWorkItemTransitionInputV1Schema } from '@happier-dev/plugin-sdk';
@@ -14,6 +14,8 @@ import { createTriageAdministerSourceInstanceActionHandler } from './actions/adm
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema, TriageReadEntryDetailResultV1Schema } from './actions/entryDetailProtocol.js';
 import { createTriageListEntriesActionHandler } from './actions/listEntries.js';
 import { createTriageSearchEntriesActionHandler } from './actions/searchEntries.js';
+import { copyTriageJobToTrackerV1 } from './actions/copyJob.js';
+import { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1, TriageCopyJobInputV1Schema, TriageCopyJobResultV1Schema } from './actions/tasksProtocol.js';
 import { createTriageCreateTaskActionHandler, createTriageEditTaskActionHandler, createTriageTransitionTaskActionHandler, deleteTriageTask } from './actions/tasks.js';
 import { createTriageReadTaskOriginReviewActionHandler, createTriageSetTaskOriginReviewActionHandler } from './actions/taskReview.js';
 import { TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1, TriageReadTaskOriginReviewInputV1Schema, TriageReadTaskOriginReviewResultV1Schema, TriageSetTaskOriginReviewInputV1Schema, TriageSetTaskOriginReviewResultV1Schema } from './actions/taskReviewProtocol.js';
@@ -35,7 +37,7 @@ import { TRIAGE_SESSION_LINKS_RESOURCE_LOCAL_ID_V1, TRIAGE_SESSION_LINKS_RESOURC
 import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_RUNTIME } from './sessions/sessionPullRequestResource.js';
 import { TRIAGE_SESSION_PULL_REQUEST_INBOX_RESOURCE_LOCAL_ID_V1, TRIAGE_SESSION_PULL_REQUEST_INBOX_RESOURCE_RUNTIME } from './sessions/sessionPullRequestInbox.js';
 import { observeTriageSourceSessionLinks } from './sessions/sessionLinksObservation.js';
-import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReadPullRequestStatusInputV1Schema, TriageReobserveEntryInputV1Schema, TriageReobserveEntryResultV1Schema } from './actions/reobserveEntryProtocol.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReadPullRequestStatusInputV1Schema, TriageReobserveDispatchInputV1Schema, TriageReobserveDispatchResultV1Schema } from './actions/reobserveEntryProtocol.js';
 import { createTriageListPinnedEntriesActionHandler, createTriageSetEntryPinnedActionHandler } from './actions/userMarks.js';
 import { createTriageReadFixPullRequestsActionHandler, createTriageSetFixPullRequestActionHandler } from './actions/fixPullRequests.js';
 import { TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1, TRIAGE_SET_FIX_PULL_REQUEST_ACTION_LOCAL_ID_V1, TriageReadFixPullRequestsInputV1Schema, TriageReadFixPullRequestsResultV1Schema, TriageSetFixPullRequestInputV1Schema, TriageSetFixPullRequestResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -57,6 +59,7 @@ import { REVIEW_ACTIONS_V1 } from './reviews/contribution.js';
 export type TriageAccountActionSchemas = {
   readonly [TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1]: readonly [typeof PluginWorkItemTransitionInputV1Schema, typeof TriageTaskWriteResultV1Schema];
   readonly [TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1]: readonly [typeof TriageListEntriesInputV1Schema, typeof TriageListEntriesResultV1Schema];
+  readonly [TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1]: readonly [typeof TriageCopyJobInputV1Schema, typeof TriageCopyJobResultV1Schema];
   readonly [TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageCreateTaskActionInputV1Schema, typeof TriageCreateTaskActionResultV1Schema];
   readonly [TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: readonly [typeof TriageSetTaskOriginReviewInputV1Schema, typeof TriageSetTaskOriginReviewResultV1Schema];
   readonly [TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadTaskOriginReviewInputV1Schema, typeof TriageReadTaskOriginReviewResultV1Schema];
@@ -75,13 +78,13 @@ export type TriageAccountActionSchemas = {
   readonly [TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageLinkEntryToSessionInputV1Schema, typeof TriageLinkEntryToSessionActionResultV1Schema];
   readonly [TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadSourceSessionLinksInputV1Schema, typeof TriageReadSourceSessionLinksActionResultV1Schema];
   readonly [TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageVerifyExistingReviewWorkspaceInputV1Schema, typeof TriageVerifyExistingReviewWorkspaceResultV1Schema];
-  readonly [TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageRunConfiguredActionInputV1Schema, typeof TriageRunConfiguredActionResultV1Schema];
+  readonly [TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageRunConfiguredActionDeclaredInputV1Schema, typeof TriageRunConfiguredActionResultV1Schema];
   readonly [TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageUnlinkEntryFromSessionActionInputV1Schema, typeof TriageUnlinkEntryFromSessionActionResultV1Schema];
   readonly [TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1]: readonly [typeof TriageSourceAdministrationActionInputV1Schema, typeof TriageSourceAdministrationActionResultV1Schema];
   readonly [TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadConfiguredSourceInstancesInputV1Schema, typeof TriageReadConfiguredSourceInstancesResultV1Schema];
   readonly [TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadEntryDetailInputV1Schema, typeof TriageReadEntryDetailResultV1Schema];
   readonly [TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageResolveResourceActionInputV1Schema, typeof TriageResolveResourceActionResultV1Schema];
-  readonly [TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReobserveEntryInputV1Schema, typeof TriageReobserveEntryResultV1Schema];
+  readonly [TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReobserveDispatchInputV1Schema, typeof TriageReobserveDispatchResultV1Schema];
   readonly [TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadPullRequestStatusInputV1Schema, typeof TriagePullRequestStatusResultV1Schema];
   readonly [TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1]: readonly [typeof TriageReadSavedViewsInputV1Schema, typeof TriageReadSavedViewsResultV1Schema];
   readonly [TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1]: readonly [typeof TriageAdministerSavedViewInputV1Schema, typeof TriageAdministerSavedViewResultV1Schema];
@@ -193,7 +196,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
             ],
           },
         },
-        inputSchema: TriageRunConfiguredActionInputV1Schema,
+        inputSchema: TriageRunConfiguredActionDeclaredInputV1Schema,
         resultSchema: TriageRunConfiguredActionResultV1Schema,
         execution: {
           ...TRIAGE_DATA_ACTION_EXECUTION_V1,
@@ -242,6 +245,15 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         hostAccess: ['account-storage'],
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
         run: createTriageListEntriesActionHandler({ taskOnly: true }),
+      },
+[TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1]: {
+        title: { key: 'plugins.triage.tasks.copyJob', fallback: 'Copy job to tracker' },
+        description: 'Copies the reviewed job and its parts through the selected source.',
+        surfaces: ['ui', 'agent', 'plugin'], placementBindings: [], changesAccount: true,
+        inputSchema: TriageCopyJobInputV1Schema, resultSchema: TriageCopyJobResultV1Schema,
+        hostAccess: ['account-storage'],
+        execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
+        run: (input, context) => copyTriageJobToTrackerV1(TriageCopyJobInputV1Schema.parse(input), context),
       },
 [TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1]: {
         title: { key: 'plugins.triage.text.createATask', fallback: 'Create a task' },
@@ -623,8 +635,8 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         description: 'Reads the exact selected entry through its configured source. Pass lastKnownLocator from the selected list observation or resolved resource. For source Actions, use the current observation.outcome.locator on a present result. For a pull request Review, pass includeComparisonSource:true and use the returned comparisonSource as singleIntent.comparison in sessions/run-configured-v1.',
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         placementBindings: [],
-        inputSchema: TriageReobserveEntryInputV1Schema,
-        resultSchema: TriageReobserveEntryResultV1Schema,
+        inputSchema: TriageReobserveDispatchInputV1Schema,
+        resultSchema: TriageReobserveDispatchResultV1Schema,
         hostAccess: ['account-storage'],
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
         run: createTriageReobserveEntryActionHandler(),
@@ -676,7 +688,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         inputSchema: TriageAdministerSavedViewInputV1Schema,
         resultSchema: TriageAdministerSavedViewResultV1Schema,
         hostAccess: ['account-storage'],
-        execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
+        execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
         run: createTriageAdministerSavedViewActionHandler(),
       },
 [TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1]: {

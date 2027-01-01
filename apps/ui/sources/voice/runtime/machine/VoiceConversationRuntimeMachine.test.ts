@@ -152,6 +152,19 @@ describe('VoiceConversationRuntimeMachine', () => {
         expect(readPresentation().labelKey).toBe('voiceAssistant.label');
     });
 
+    it('keeps a listening hold visible while its capture producer rearms', async () => {
+        const machine = createVoiceConversationRuntimeMachine();
+        machine.transitionToListening({ controlSessionId: 's1' });
+        const captureReady = createDeferred<void>();
+        const rearming = machine.rearmListening({ controlSessionId: 's1', startListening: () => captureReady.promise });
+        expect(machine.getSnapshot().state).toBe('listening');
+        expect(deriveLocalVoiceSessionSnapshot('local_conversation', 'local', machine.getSnapshot()))
+            .toMatchObject({ status: 'connected', mode: 'listening' });
+        captureReady.resolve();
+        await rearming;
+        expect(machine.getSnapshot().state).toBe('listening');
+    });
+
     it('retiring input to connected cancels its pending listening attempt', async () => {
         const machine = createVoiceConversationRuntimeMachine();
         machine.transitionToConnected({ controlSessionId: 's1' });

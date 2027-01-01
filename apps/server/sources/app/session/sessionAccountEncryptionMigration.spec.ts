@@ -94,8 +94,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 items: rows.map((row) => ({
                     sessionId: row.id,
                     expectedMetadataLayoutVersion: 1,
-                    expectedMetadataVersion: row.metadataVersion,
-                    expectedAgentStateVersion: row.agentStateVersion,
                     expectedOwnerMetadata: encryptedSource,
                     ownerMetadata: plainTarget,
                 })),
@@ -145,10 +143,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                         items: rows.map((row) => ({
                             sessionId: row.id,
                             expectedMetadataLayoutVersion: 1 as const,
-                            expectedMetadataVersion:
-                                row.metadataVersion,
-                            expectedAgentStateVersion:
-                                row.agentStateVersion,
                             expectedOwnerMetadata:
                                 encryptedSource,
                             ownerMetadata: plainTarget,
@@ -175,9 +169,8 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 accountId: "account-1",
                 id: "active-session",
                 metadataLayoutVersion: 1,
-                metadataVersion: 4,
                 ownerMetadata: JSON.stringify(encryptedSource),
-                agentStateVersion: 7,
+                displayProjectionV1: undefined,
             }),
             data: expect.objectContaining({
                 ownerMetadata: JSON.stringify(plainTarget),
@@ -188,9 +181,8 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 accountId: "account-1",
                 id: "archived-session",
                 metadataLayoutVersion: 1,
-                metadataVersion: 5,
                 ownerMetadata: JSON.stringify(encryptedSource),
-                agentStateVersion: 8,
+                displayProjectionV1: undefined,
             }),
             data: expect.objectContaining({
                 ownerMetadata: JSON.stringify(plainTarget),
@@ -236,23 +228,27 @@ describe("migrateSessionAccountEncryptionInTx", () => {
         const baseItem = {
             sessionId: row.id,
             expectedMetadataLayoutVersion: 1 as const,
-            expectedMetadataVersion: row.metadataVersion,
-            expectedAgentStateVersion: row.agentStateVersion,
             expectedOwnerMetadata: encryptedSource,
             ownerMetadata: plainTarget,
         };
 
-        for (const items of [
-            [],
-            [baseItem, baseItem],
-            [{ ...baseItem, expectedMetadataVersion: 3 }],
-            [{
-                ...baseItem,
-                ownerMetadata: {
-                    t: "encrypted",
-                    c: "wrong-target-mode",
-                } as const,
-            }],
+        for (const { items, expected } of [
+            {
+                items: [],
+                expected: { status: "migration_incomplete", check: "sessions.census" },
+            },
+            {
+                items: [baseItem, baseItem],
+                expected: { status: "migration_incomplete", check: "sessions.census" },
+            },
+            {
+                items: [{ ...baseItem, expectedOwnerMetadata: { ...encryptedSource, c: encryptedSource.c.replace("WVR7", "XVR7") } }],
+                expected: { status: "migration_incomplete", check: "sessions.source-tuple" },
+            },
+            {
+                items: [{ ...baseItem, ownerMetadata: { t: "encrypted", c: "wrong-target-mode" } as const }],
+                expected: { status: "invalid_content" },
+            },
         ]) {
             const tx = createTx({ rows: [row] });
             const result =
@@ -267,14 +263,7 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                         },
                     });
 
-            expect(result).toEqual({
-                status:
-                    items.length === 1
-                    && items[0]?.ownerMetadata.t
-                        === "encrypted"
-                        ? "invalid_content"
-                        : "migration_incomplete",
-            });
+            expect(result).toEqual(expected);
             expect(tx.session.updateMany).not.toHaveBeenCalled();
         }
     });
@@ -355,10 +344,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                     items: [{
                         sessionId: row.id,
                         expectedMetadataLayoutVersion: 1,
-                        expectedMetadataVersion:
-                            row.metadataVersion,
-                        expectedAgentStateVersion:
-                            row.agentStateVersion,
                         expectedOwnerMetadata:
                             encryptedSource,
                         ownerMetadata: plainTarget,
@@ -390,10 +375,6 @@ describe("migrateSessionAccountEncryptionInTx", () => {
             items: [{
                 sessionId: targetRow.id,
                 expectedMetadataLayoutVersion: 1,
-                expectedMetadataVersion:
-                    targetRow.metadataVersion,
-                expectedAgentStateVersion:
-                    targetRow.agentStateVersion,
                 expectedOwnerMetadata:
                     encryptedSource,
                 ownerMetadata: plainTarget,

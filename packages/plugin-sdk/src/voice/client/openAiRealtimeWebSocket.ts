@@ -1,4 +1,5 @@
 /** @moduleRealm client */
+import { yieldToEventLoop } from '@happier-dev/protocol/crypto/yieldToEventLoop';
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { projectActionFailureCauseV1 } from '../../errors.js';
 import type {
@@ -115,12 +116,12 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
     target.addEventListener(type, listener);
     listeners.push(() => target.removeEventListener(type, listener));
   };
-  const sendJson = (value: VoiceRealtimeJsonValue): void => {
+  const sendEvent = (event: VoiceRealtimeJsonValue, waitForCapacity = false): boolean => {
     if (!socket || socket.readyState !== 1) throw providerError('voice_connection_not_open');
-    if (socket.bufferedAmount > maxBufferedAmountBytes) throw providerError('voice_connection_backpressure');
-    socket.send(JSON.stringify(value));
-  };
-  const sendControl = (event: VoiceRealtimeJsonValue): void => {
+    if (socket.bufferedAmount > maxBufferedAmountBytes) {
+      if (waitForCapacity) return false;
+      throw providerError('voice_connection_backpressure');
+    }
     const type = record(event)?.type;
     if (type === 'response.create') {
       waitingForResponse = true;
@@ -130,7 +131,21 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
       if (audioResponseId) stoppedAudioResponses.add(audioResponseId);
       discardPendingAudio = waitingForResponse;
     }
-    sendJson(event);
+    socket.send(JSON.stringify(event));
+    return true;
+  };
+  const sendBufferedEvents = async (events: Iterable<VoiceRealtimeJsonValue>, signal: AbortSignal): Promise<void> => {
+    for (const event of events) {
+      // React Native may leave bufferedAmount at zero during PCM replay.
+      const nativePcm = input.platform !== 'web' && record(event)?.type === 'input_audio_buffer.append';
+      for (;;) {
+        if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        const sent = sendEvent(event, true);
+        // Give the socket time to drain or let native Cancel reach the abort check.
+        if (!sent || nativePcm) await yieldToEventLoop();
+        if (sent) break;
+      }
+    }
   };
   const exceedsUtf8ByteLimit = (value: string, maxBytes: number): boolean => {
     // Each UTF-16 code unit encodes to 1..3 UTF-8 bytes (a surrogate pair is 2 code units -> 4 bytes <= 6).
@@ -138,22 +153,6 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
     if (value.length > maxBytes) return true;
     return textEncoder.encode(value).byteLength > maxBytes;
   };
-  const flushEarlyAudio = (): void => {
-    let sentCount = 0;
-    try {
-      for (; sentCount < earlyAudio.length; sentCount += 1) {
-        sendJson({ type: 'input_audio_buffer.append', audio: earlyAudio[sentCount]! });
-      }
-      earlyAudio.length = 0;
-      earlyAudioBytes = 0;
-    } catch (error) {
-      if (sentCount > 0) {
-        earlyAudio.splice(0, sentCount);
-      }
-      throw error;
-    }
-  };
-
   return Object.freeze({
     async open(handlers: OpenInput): Promise<void> {
       if (socket) throw new Error('voice_connection_already_started');
@@ -184,21 +183,28 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
         const aborted = () => settle(() => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
         cancelPendingOpen = aborted;
         handlers.signal.addEventListener('abort', aborted, { once: true });
-        listen(ws, 'open', () => settle(() => {
-          try {
-            opened = true;
-            sendJson(input.sessionUpdate);
+        listen(ws, 'open', () => {
+          function* openingEvents(): Iterable<VoiceRealtimeJsonValue> {
+            yield input.sessionUpdate;
             for (const turn of input.takeEarlierTurns?.() ?? []) {
-              sendJson(encodeOpenAiRealtimeTextTurn(turn));
+              yield encodeOpenAiRealtimeTextTurn(turn);
             }
             if (input.greetOnOpen) {
               input.onSyntheticResponseRequested?.();
-              sendControl({ type: 'response.create' });
+              yield { type: 'response.create' };
             }
-            flushEarlyAudio();
-            resolve();
-          } catch (error) { reject(error); }
-        }));
+            for (const audio of earlyAudio) {
+              yield { type: 'input_audio_buffer.append', audio };
+            }
+            earlyAudio.length = 0;
+            earlyAudioBytes = 0;
+            opened = true;
+          }
+          void sendBufferedEvents(openingEvents(), handlers.signal).then(
+            () => settle(resolve),
+            error => settle(() => reject(error)),
+          );
+        });
         listen(ws, 'error', () => {
           if (opened) {
             if (!closing) handlers.onRemoteClose(`${input.diagnosticPrefix}_websocket_error`);
@@ -298,11 +304,12 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
       });
     },
     async sendControl(event: VoiceRealtimeJsonValue): Promise<void> {
-      sendControl(event);
+      sendEvent(event);
     },
+    sendBufferedEvents,
     sendAudioChunk(base64Pcm16: string): void {
       if (!base64Pcm16) return;
-      if (opened) { sendJson({ type: 'input_audio_buffer.append', audio: base64Pcm16 }); return; }
+      if (opened) { sendEvent({ type: 'input_audio_buffer.append', audio: base64Pcm16 }); return; }
       const bytes = Math.ceil(base64Pcm16.length * 0.75);
       if (earlyAudioBytes + bytes > maxEarlyAudioBytes) throw providerError('voice_connection_backpressure');
       earlyAudio.push(base64Pcm16);

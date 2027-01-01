@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
+import { dependencyOutputAffectsComponent } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { observePidLiveness } from './pids.mjs';
 import { describeJsonOwnerLockOwner, readJsonOwnerLockSnapshot, isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from './jsonOwnerFileLock.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
@@ -63,6 +64,12 @@ function writerAdmitsReaders(lockPath) {
   return owner?.pid === admission.pid && owner.createdAtMs === admission.createdAtMs;
 }
 
+// A writer that names its one output, and a reader that names its component, pass each other when that output isn't read there:
+// the Server's database client was regenerated in 40 seconds, and the App stood still for six minutes (31 December 2026).
+function passesWriter(output, component) {
+  return Boolean(output && component) && !dependencyOutputAffectsComponent(output, component);
+}
+
 export function hasDependencyReadLock(lockPath, env) {
   return inheritedReader(lockPath, env) !== null;
 }
@@ -71,7 +78,7 @@ export function hasDependencyReadLock(lockPath, env) {
 // and drains it, or the reader sees the writer and withdraws before importing.
 // Readers never take an exclusive FIFO turn merely to register consumption.
 // Publication admission runs once here; inherited readers/writers retain it.
-export async function withDependencyReadLock({ lockPath, installDir, env, signal, wait = true, stableCheckout = false, onAdmit }, consume) {
+export async function withDependencyReadLock({ lockPath, installDir, env, signal, wait = true, stableCheckout = false, component, onAdmit }, consume) {
   if (inheritedDependencyWriter(lockPath, env)) return await consume(env);
   const inherited = inheritedReader(lockPath, env);
   if (inherited && (!stableCheckout || inherited.stableCheckout)) return await consume({ ...env, [custodyVariable]: inherited.env[custodyVariable] });
@@ -91,11 +98,12 @@ export async function withDependencyReadLock({ lockPath, installDir, env, signal
     for (;;) {
       signal?.throwIfAborted();
       const snapshot = observer.capture(readGate);
-      writeJsonAtomicSync(recordPath, { pid: process.pid, ...(generation ? { generation } : {}) });
+      writeJsonAtomicSync(recordPath, { pid: process.pid, ...(generation ? { generation } : {}), ...(component ? { component } : {}) });
       // A finite checkout build must enter before the writer's turn. The
       // writer can then drain those builds while ordinary readers still enter.
       if (!isJsonOwnerFileLockActive(lockPath, { staleAfterMs: DEPENDENCY_LOCK_STALE_AFTER_MS })
-        || (!stableCheckout && writerAdmitsReaders(lockPath))) break;
+        || (!stableCheckout && (writerAdmitsReaders(lockPath)
+          || passesWriter(readJsonOwnerLockSnapshot(lockPath).owner?.output, component)))) break;
       unlinkSync(recordPath);
       const owner = readJsonOwnerLockSnapshot(lockPath).owner;
       if (!wait) throw Object.assign(new Error(`Dependency refresh is busy with writer ${describeJsonOwnerLockOwner(owner)}`),
@@ -124,10 +132,15 @@ export async function withDependencyReadLock({ lockPath, installDir, env, signal
   }
 }
 
+function readerComponent(recordPath) {
+  try { return JSON.parse(readFileSync(recordPath, 'utf8')).component; }
+  catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+}
+
 // The writer already excludes new readers of the kind it is draining.
 // Filesystem departures wake this wait; the existing catch-up policy handles
 // a process that died without unlinking its immutable record.
-export async function waitForDependencyReaders({ lockPath, env, signal, wait = true, stableCheckoutOnly = false, reportBlockingReader }) {
+export async function waitForDependencyReaders({ lockPath, env, signal, wait = true, stableCheckoutOnly = false, output, reportBlockingReader }) {
   const directory = `${lockPath}.readers`;
   mkdirSync(directory, { recursive: true });
   const observer = createFileChangeObserver([directory]);
@@ -141,7 +154,7 @@ export async function waitForDependencyReaders({ lockPath, env, signal, wait = t
       const pid = Number(match[1]);
       if (observePidLiveness(pid).status === 'dead') {
         try { unlinkSync(join(directory, name)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      } else active.push({ name, pid });
+      } else if (!output || !passesWriter(output, readerComponent(join(directory, name)))) active.push({ name, pid });
     }
     return active.sort((a, b) => a.name.localeCompare(b.name));
   };

@@ -17,7 +17,7 @@ import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deploym
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import axios from '@/api/client/credentialAxios';
 import { readHomeGatewayPageError, readHttpStatus } from '@/api/client/httpStatusError';
-import { DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, type DeploymentCancelInputV1, DeploymentTargetLinkStorageInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, DeploymentEnvironmentCreateResultV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptResultV1, type DeploymentEnvironmentCreationReviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, isPreparedHostedDeploymentActionV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, type DeploymentTeardownInputV1 } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { DeploymentPromoteInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
@@ -33,7 +33,7 @@ import type { DeploymentBindingsSetStorageInputV1 } from '@happier-dev/protocol/
 import type { MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { isDeploymentPromoteActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalEnvironmentResultV1Schema, type DeploymentApprovalEnvironmentResultV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isDeploymentDomainNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -66,6 +66,10 @@ type DeploymentRequestObservers = Readonly<{
 }>;
 type ReceiptSuccess = Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
 type ReceiptAction = 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown';
+function isReceiptAction(actionId: DeploymentTransportActionIdV1): actionId is ReceiptAction {
+  return actionId === 'deployments.deploy' || actionId === 'deployments.rollback' || actionId === 'deployments.promote'
+    || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1;
+}
 export type DeploymentReceiptDispatchV1 = { [TAction in ReceiptAction]: Readonly<{
   actionId: TAction;
   input: TAction extends 'deployments.deploy' ? ReturnType<typeof DeploymentDeployInputV1Schema.parse>
@@ -142,6 +146,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     request: Readonly<{ method: string; path: string; body?: unknown }>): Readonly<Record<string, string>> | null
       | Promise<Readonly<Record<string, string>> | null>;
   openLinkArtifact?(artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<DeploymentArtifactDocumentV1 | null>;
+  requestVisitorVersionCandidates?: true;
   dispatchReceipt(request: DeploymentReceiptDispatchV1): Promise<DeploymentReceiptResultV1 | ActionExecuteFailure>;
   admitTeardown?(input: DeploymentTeardownInputV1, context: ActionExecutorContext,
     onSubject?: ObserveTeardownSubject): Promise<ActionExecuteFailure | null>;
@@ -310,6 +315,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     creationReview?: DeploymentStoragePreparation, approvalMetadata = false, observers?: DeploymentRequestObservers): Promise<DeploymentActionOutputV1 | DeploymentApprovalEnvironmentResultV1 | ActionExecuteFailure> {
     let issued = false;
     let method = 'POST';
+    let acceptsVisitorVersionCandidates = false;
     let preparedBindingArtifact: Pick<PreparedDeploymentBindingStorageV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'> | undefined;
     let preparedUpdateArtifact: typeof preparedBindingArtifact;
     let providerVariables: PreparedDeploymentBindingStorageV1['providerVariables'];
@@ -467,9 +473,12 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         if (!isRecord(body)) throw new TypeError('Home Environment mutation body must be an object');
         body = { ...body, referencedSavedSecretRevisions: creationReview.templateBindingCaptures };
       }
-      if (actionId === 'deployments.deploy' || actionId === 'deployments.rollback' || actionId === 'deployments.promote'
-        || actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && !('detachKeepRunning' in transportInput) && !('nothingDeployed' in transportInput)) {
+      const admitsReceipt = isReceiptAction(actionId) && (actionId !== DEPLOYMENT_TEARDOWN_ACTION_ID_V1
+        || !('detachKeepRunning' in transportInput) && !('nothingDeployed' in transportInput));
+      if (admitsReceipt) {
         const hosted = isPreparedHostedDeploymentActionV1(actionId, transportInput);
+        acceptsVisitorVersionCandidates = params.requestVisitorVersionCandidates === true
+          && !hosted && actionId !== DEPLOYMENT_TEARDOWN_ACTION_ID_V1;
         const actionOperationId = context.operationAcceptance?.operationId;
         if (!hosted && !actionOperationId) return failure('operation_unavailable');
         const approvalProfileId = !hosted && actionId === 'deployments.deploy' && context.approvalProfile?.resolution.status === 'available'
@@ -514,7 +523,9 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       issued = true;
       context.onTransportIssued?.();
       const response = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`,
-        method, headers, ...(body === undefined ? {} : { data: body }),
+        method, headers: acceptsVisitorVersionCandidates
+          ? { ...headers, Accept: DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1 } : headers,
+        ...(body === undefined ? {} : { data: body }),
         ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true }).catch(homeTransportFailure);
       const storageRefusal = method === 'GET' ? readHomeStorageRefusal(response) : readHomeStorageWriteRefusal(response, Boolean(providerVariables));
       if (storageRefusal) return withProviderEffect(storageRefusal);
@@ -542,6 +553,13 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       }
       if (!parsed.success) return failure(response.status === 404 || response.status === 405 || response.status === 501
         ? 'unsupported_action' : method === 'GET' ? 'invalid_action_output' : 'outcome_unknown');
+      // Home returns an accepted receipt separately from typed refusals before admission.
+      if (admitsReceipt && response.status >= 400 && 'ok' in parsed.data && !parsed.data.ok
+        && !('effectAttempted' in parsed.data && parsed.data.effectAttempted !== undefined)
+        && !isActionOutcomeUnknownErrorCodeV1('errorCode' in parsed.data ? parsed.data.errorCode : parsed.data.error)) {
+        const refusal = { ...parsed.data, effectAttempted: false as const };
+        return refusal;
+      }
       if (actionId === 'deployments.environments.get' && authorizationActionId === 'deployments.environments.update'
         && response.status !== 200 && 'ok' in parsed.data && parsed.data.ok) return failure('deployment_access_denied');
       if (method === 'GET') {
@@ -577,7 +595,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       if (providerVariables && 'ok' in parsed.data && !parsed.data.ok && 'error' in parsed.data)
         return withProviderEffect(failure(parsed.data.error));
       if (actionId === 'deployments.environments.update' && 'ok' in parsed.data && parsed.data.ok && (preparedUpdateArtifact || secretRecipients))
-        return { ...parsed.data, ...(preparedUpdateArtifact ? { preparedArtifact: preparedUpdateArtifact } : {}),
+        return { ...(preparedUpdateArtifact ? { preparedArtifact: preparedUpdateArtifact } : {}), ...parsed.data,
           ...(secretRecipients ? { secretRecipients } : {}) };
       if (telemetrySave?.success) {
         const saved = telemetrySave.data;
@@ -590,6 +608,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       }
       if (actionId !== 'deployments.bindings.set' || !('ok' in parsed.data) || !parsed.data.ok
         || !preparedBindingArtifact) return parsed.data;
+      const savedArtifact = 'preparedArtifact' in parsed.data
+        ? parsed.data.preparedArtifact ?? preparedBindingArtifact : preparedBindingArtifact;
       bindingsPersisted = true;
       if (completeProviderVariables) {
         context.signal?.throwIfAborted();
@@ -605,7 +625,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           // The activation spends the same admission and exactly the candidates just accepted by Home.
           const activationBody: DeploymentBindingsSetStorageInputV1 = {
             serverId: bindingsBody.serverId, environmentId: bindingsBody.environmentId, expectedRevision: parsed.data.revision,
-            ...preparedBindingArtifact, referencedSavedSecretRevisions: bindingsBody.referencedSavedSecretRevisions,
+            ...savedArtifact, referencedSavedSecretRevisions: bindingsBody.referencedSavedSecretRevisions,
             grants: [], targetLinkContent: { ...candidate, expectedTargetLinkRevision: candidate.expectedTargetLinkRevision + 1 },
             telemetrySyncAcknowledgement: completed.telemetrySyncAcknowledgement,
           };
@@ -626,7 +646,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
             return withProviderEffect(failure('outcome_unknown'));
         }
       }
-      return { ...parsed.data, preparedArtifact: preparedBindingArtifact, ...(secretRecipients ? { secretRecipients } : {}),
+      return { ...parsed.data, preparedArtifact: savedArtifact, ...(secretRecipients ? { secretRecipients } : {}),
         ...(providerVariables ? { providerVariables: normalizeProviderVariables(providerVariables, true) } : {}) };
     } catch (caught) {
       const error = caught instanceof HomeTransportFailure ? caught.transport : caught;
@@ -697,10 +717,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       },
     } : undefined;
     const result = await request(actionId, input, context, actionId, creationReview, false, observers);
-    if ('errorCode' in result || !('ok' in result) || !result.ok
-      || (actionId !== 'deployments.deploy' && actionId !== 'deployments.rollback' && actionId !== 'deployments.promote' && actionId !== 'deployments.teardown')) return result;
+    if ('errorCode' in result || !('ok' in result) || !result.ok || !isReceiptAction(actionId)) return result;
     if (!('deploymentRevision' in result)) return result;
-    const receipt = result;
+    const { visitorVersionCandidates, ...receipt } = result;
+    const admittedReceipt = visitorVersionCandidates?.length ? { ...receipt, visitorVersionCandidates } : receipt;
     operation?.update({
       ...(subjectLabel === undefined ? {} : { subjectLabel }),
       domainRef: { kind: 'deployment', serverId: input.serverId,
@@ -716,10 +736,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     const settled = await (actionId === 'deployments.teardown'
       ? params.dispatchReceipt({ actionId, input: DeploymentTeardownInputV1Schema.parse(input), receipt, context })
       : actionId === 'deployments.promote'
-        ? params.dispatchReceipt({ actionId, input: DeploymentPromoteInputV1Schema.parse(input), receipt, context })
+        ? params.dispatchReceipt({ actionId, input: DeploymentPromoteInputV1Schema.parse(input), receipt: admittedReceipt, context })
         : actionId === 'deployments.rollback'
-          ? params.dispatchReceipt({ actionId, input: DeploymentRollbackInputV1Schema.parse(input), receipt, context })
-          : params.dispatchReceipt({ actionId, input: DeploymentDeployInputV1Schema.parse(input), receipt, context }));
+          ? params.dispatchReceipt({ actionId, input: DeploymentRollbackInputV1Schema.parse(input), receipt: admittedReceipt, context })
+          : params.dispatchReceipt({ actionId, input: DeploymentDeployInputV1Schema.parse(input), receipt: admittedReceipt, context }));
     // Preserve the dispatch owner's typed details, including nested receipt recovery.
     if ('errorCode' in settled) return 'details' in settled && settled.details !== undefined
       ? settled : { ...settled, details: projectDeploymentFailureRecoveryV1({}, settled.errorCode) };

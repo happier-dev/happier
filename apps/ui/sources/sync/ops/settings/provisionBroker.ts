@@ -1,5 +1,5 @@
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     digestPrivateProvisionBrokerPublicKeyV1,
     PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1,
@@ -41,7 +41,7 @@ async function askProvisionBroker(account: BrokerAccount, path: string, init: Re
     }, { includeAuth: false });
     const body: unknown = await response.json();
     account.assertCurrent();
-    const failure = ActionExecuteFailureSchema.safeParse(body);
+    const failure = ActionExecuteFailureAnswerSchema.safeParse(body);
     if (failure.success) throw createActionExecuteFailureError(failure.data);
     return body;
 }

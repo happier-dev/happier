@@ -24,7 +24,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import {
   createProcessesAnswer,
   PROCESSES_FIXTURE_BYTES,
-} from '@/components/machines/processes/testkit/processesAnswerFixture';
+} from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 installDisconnectedServerSocketBoundary();
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
@@ -79,7 +79,7 @@ function machine(overrides: Partial<Machine> = {}): Machine {
     storageMode: 'plain',
     isShared: false,
     metadata: {
-      host: 'leeroy-mbp',
+      host: 'studio-mac',
       platform: 'darwin',
       happyCliVersion: '0.3.0',
       happyHomeDir: '/Users/leeroy/.happier',

@@ -40,13 +40,17 @@ const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-// The launcher gives these types a large place each, all others share a small one. Each has a loop of its own: Server's five
-// minutes don't wait for the App's half hour. They wait for their place in the order they came: with an hour's advance they
-// stood before tests that others had waited for since long before.
+// Each of these has a loop of its own: Server's five minutes don't wait for the App's half hour, and Protocol, which every
+// other package reads, doesn't wait for the round that all others share. The SDK builds half of the packages first, which
+// a slow worker did not manage in the time one package has there. The launcher gives the apps and the tests a large place.
+// They go before the runs that wait: what they find late, others have built upon. On 31 December 2026 five builds were red
+// for it while the readings waited 33 to 44 minutes, and with one hour's lead they still waited 31 to 70 the day after.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
-export const LARGE = [...APPS, 'packages/tests'];
+export const LARGE = [...APPS, 'packages/tests', 'packages/protocol', 'packages/sdk'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
-const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
+// Who builds needs these at one commit. So each reads that one first, and on its own newer ones until all have.
+const BUILT = ['apps/cli', 'packages/protocol', 'packages/sdk', undefined];
+const MEASURED = '--queue-first=always --env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
@@ -303,6 +307,28 @@ async function sourceRules({ entry, sha, tell, text }) {
   tell({ events });
 }
 
+/** The commit a loop of the types reads next. Once every loop of BUILT is through with the common one, `whole` says how it is. */
+export function nextCommit(entry, large, newest, source) {
+  if (!BUILT.includes(large)) return newest;
+  const loop = large ?? 'small';
+  const { round } = entry;
+  if (round && !(loop in round.red)) {
+    const own = Object.entries(entry.packages ?? {}).filter(([folder]) => large ? folder === large : folder.startsWith('packages/') && !LARGE.includes(folder));
+    const tried = own.filter(([, one]) => one.sha === round.sha || one.tried === round.sha);
+    if (own.length && tried.length === own.length) round.red[loop] = own.flatMap(([folder, one]) => {
+      const errors = Object.values(entry.failures).filter(failure => failure.folder === folder && !inTests(failure) && !borrowed(entry, failure)).length;
+      return one.sha !== round.sha ? [`${folder} not read`] : errors ? [`${folder} ${errors}`] : [];
+    });
+  }
+  if (round && Object.keys(round.red).length < BUILT.length) return loop in round.red ? newest : round.sha;
+  if (round) {
+    entry.whole = { ...round, red: Object.values(round.red).flat() };
+    if (!entry.whole.red.length) entry.clean = entry.whole;
+  }
+  entry.round = { sha: newest, source, red: {} };
+  return newest;
+}
+
 /** Reads the types of one large package (`large`) in a run on whichever worker has room, or of all others in one run. The launcher brings the packages and the database clients. */
 export async function types({ entry, sha, tell, large }) {
   const { source } = entry; // another loop may set it meanwhile
@@ -357,7 +383,8 @@ export async function types({ entry, sha, tell, large }) {
   const started = Date.now();
   if (large) {
     tell({ now: due });
-    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: MEASURED }));
+    // The launcher gives the apps a large place itself. The SDK first has packages built, two at a time.
+    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: large === 'packages/sdk' ? `--large ${MEASURED}` : MEASURED }));
   }
   const starts = [];
   const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,
@@ -391,7 +418,7 @@ export async function builds({ entry, sha, tell }) {
   readers.sort(([, a], [, b]) => (entry.builds[a].at ?? 0) - (entry.builds[b].at ?? 0));
   const now = [...own, ...readers.slice(0, READERS)];
   const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${now.map(([name]) => name).join(' ')}`,
-    { minutes: LONGEST, options: '--large --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+    { minutes: LONGEST, options: '--large --queue-first --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
   const said = run.output.split('\n');
   const ends = said.flatMap((line, at) => {
     const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
@@ -645,6 +672,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     return 'usual';
   };
   const large = file => Boolean(entry.open[file]?.large);
+  const atOnce = file => entry.open[file]?.atOnce ?? TESTS_AT_ONCE;
   const loopOf = file => large(file) ? 'large' : ['usual', 'node'].includes(kindOf(file)) ? 'ordinary' : kindOf(file);
   const mine = [...new Set([...waiting, ...failed])].filter(file => !busy.has(file) && !integrationNode(file) && (!only || only === loopOf(file)));
   // One that failed has no open entry: its failure says when it last ran, or it would come before all that wait.
@@ -658,12 +686,12 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
   const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => lastTry(a) - lastTry(b)).slice(0, repeated)];
   for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
-  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)}`).values()].flatMap(all => {
+  const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)} ${atOnce(file)}`).values()].flatMap(all => {
     const folder = folderOf(all[0]);
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const quickly = loopOf(all[0]) === 'ordinary';
-    const size = quickly ? TESTS_AT_ONCE : kind === 'database' ? all.length : INTEGRATION_AT_ONCE;
+    const size = quickly ? atOnce(all[0]) : kind === 'database' ? all.length : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, quickly, large: large(all[0]), setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {
@@ -672,8 +700,8 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     const node = `node --conditions=happier-source --import ./${posix.relative(folder, 'packages/cli-common/registerSourceRuntime.mjs')}`;
     return folder === 'apps/stack'
       ? `sh -c ${quote(`NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" exec ${node} scripts/test_ci.mjs "$@"`)} sh ${files}`
-      // The release programs load this package as it is built; GitHub builds it before these tests too.
-      : `sh -c ${quote(`node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/release-runtime >/dev/null 2>&1; exec ${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs "$@"`)} sh ${files}`;
+      // Release programs load this package as it is built; GitHub builds it before these tests too.
+      : `sh -c ${quote(`${group.some(file => /^scripts\/(pipeline|release)\//u.test(file)) ? 'node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/release-runtime >/dev/null 2>&1; ' : ''}exec ${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs "$@"`)} sh ${files}`;
   };
   const finish = (one, run) => {
     let { group } = one;
@@ -704,8 +732,6 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
       const healthy = code === 0 || kind === 'node' && code === 1 && reports.some(({ numFailedTests }) => numFailedTests > 0) || suites.some(suite => suite.status === 'failed') || suites.length > 0 && strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
-      // A copy of the sources has no built packages, no full Chrome and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
-      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev(?:-canonical-workspace)?\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found/u;
       // Vitest shortens the message in its report, not in what it prints: a block for each error, headed by the cases that had it.
       const blocks = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+\[\d+\/\d+\]⎯$/mu);
       const heads = (block, title) => lines(block).some(line => / FAIL {2}(?:\|[^|]*\| )?(.*)$/u.exec(line)?.[1].replaceAll(' > ', ' ') === title);
@@ -713,7 +739,7 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
         const cases = suite?.assertionResults ?? [];
-        const lacking = cases.filter(one => one.status === 'failed' && unbuilt.test(said(file, one)));
+        const lacking = cases.filter(one => one.status === 'failed' && UNBUILT.test(said(file, one)));
         for (const one of lacking) one.status = 'unbuilt';
         const red = cases.filter(({ status }) => status === 'failed');
         if (lacking.length && !red.length) suite.status = 'passed';
@@ -727,21 +753,26 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], SKIPPED, 'change'); continue; }
+        const outside = ended ? [] : [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
+        if (outside.length && !red.length && outside.every(text => UNBUILT.test(text))) { leave([file], LACKING, 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
         if (!unknown) {
           seen.add(file);
           if (suite.assertionResults.every(({ status }) => ['passed', 'failed'].includes(status))) { if (same(file)) delete entry.open[file]; }
           else leave([file], IN_PART, 'part');
         }
-        const outside = ended ? [] : [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from, text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
         }
       }
     }
-    // Ordinary tests that needed more memory or time than their run may use get a large run of their own in the other loop.
-    if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
+    // One file takes the memory or the time of all its run. So what such a run left comes again in smaller ones, and only a file
+    // that lacks memory alone gets a large run, in the other loop: on 1 January 2027 76 of the 207 there had only lacked time.
+    if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') {
+      if (one.group.length === 1 && code !== 124) entry.open[file].large = true;
+      else entry.open[file].atOnce = one.group.length > INTEGRATION_AT_ONCE ? INTEGRATION_AT_ONCE : 1;
+    }
     const next = leftOut.length && setups[setup + 1] && { ...one, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
     else leave(leftOut, LEFT_OUT, 'change');
@@ -767,9 +798,12 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
     while (one) {
       tell({ now: [one.folder] });
       const repeats = one.group.every(file => entry.open[file]?.reason === AGAIN);
-      const options = [one.large && '--large', repeats && '--queue-last'].filter(Boolean).join(' ');
+      // Some journeys start a container. The workers without Docker have few places.
+      const docker = ['core', 'database'].includes(one.kind);
+      // What nobody has run yet serves everybody: on 1 January 2027 such runs waited 139 and 88 minutes among the large ones.
+      const options = [docker && '--required-tools=docker', one.large && '--large', repeats ? '--queue-last' : one.large && '--queue-first'].filter(Boolean).join(' ');
       const run = await (one.kind === 'database'
-        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options: `--required-tools=docker ${options}` })
+        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options })
         : launch(sha, one.folder, command(one), { minutes: 45, options }));
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
@@ -932,11 +966,15 @@ const AGAIN = 'they run again, as each night or after a change beside them';
 const STACK_ONLY = 'needs the Node integration runner';
 const LEFT_OUT = 'the configuration leaves it out';
 const SKIPPED = 'skipped, no test of it ran';
+// A copy of the sources has no built packages, no full Chrome, no Git history and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
+const UNBUILT = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev(?:-canonical-workspace)?\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found|Missing DATABASE_URL for|preinstalled pinned managed browser is required|No such image: |Command failed: git rev-parse HEAD/u;
+const LACKING = 'needs something that the workers do not have';
 const NO_DATABASE = /the server terminated abnormally|terminating connection because of crash of another server process|the database system is (?:in recovery mode|not yet accepting connections|starting up|shutting down)/u;
 const IN_PART = 'ran in part, some of its cases did not run';
 const ELSEWHERE = {
   [STACK_ONLY]: 'GitHub runs them, workflow "CI — Tests", job "Stack Tests"',
   [LEFT_OUT]: 'they run where their package has a setup for them; the scripts in its package.json name it',
+  [LACKING]: 'GitHub runs them, workflow "CI — Tests"',
   [SKIPPED]: 'they run where the program, account, platform or switch is there that their own condition names',
   [IN_PART]: 'the other cases run where the program, platform or switch is there that their own condition names',
 };
@@ -988,10 +1026,12 @@ function apart(name, entry, newest) {
 }
 
 /** A line of LANDED-types.txt stays until the next reading of its package has ended, so the file says how old each one is. */
-export function lastChecked({ packages = {}, failures = {} } = {}) {
+export function lastChecked({ packages = {}, failures = {}, clean, whole } = {}) {
+  const at = ({ sha, source }) => `${sha}, made of ${source}`;
+  const build = `# last clean of ${CURRENT}, product code of apps/cli and all packages: ${clean ? at(clean) : 'none yet'}${whole?.red.length ? `. The newest that was read whole is not clean: ${at(whole)}, errors in ${whole.red.join(', ')}` : ''}\n`;
   const named = new Set([...LARGE, ...Object.values(failures).map(({ folder }) => folder)]);
   const own = Object.entries(packages).filter(([folder, one]) => named.has(folder) && one.sha).sort(([, a], [, b]) => (a.read ?? 0) - (b.read ?? 0));
-  return own.map(([folder, one]) => `# ${folder}: last checked ${clock(one.read ?? one.began)} at ${one.sha.slice(0, 11)}${one.reason ? `; ${one.reason}` : ''}\n`).join('');
+  return build + own.map(([folder, one]) => `# ${folder}: last checked ${clock(one.read ?? one.began)} at ${one.sha.slice(0, 11)}${one.reason ? `; ${one.reason}` : ''}\n`).join('');
 }
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
@@ -1185,9 +1225,9 @@ async function follow(folder) {
   const loops = { generated: () => remote('generated'), tests: () => Promise.all([...Object.keys(KINDS), ...Array(TEST_PLACES - 1).fill('ordinary')].map((only, i) => local('tests', options => tests({ ...options, only, busy }), () => git('rev-parse', NEWEST).trim(), `tests (${only}${i < Object.keys(KINDS).length ? '' : ` ${i}`})`))),
     // One that waits long for a place holds up no other.
     types: () => Promise.all([...LARGE, undefined, BUILD].map(large => local('types', options => large === BUILD ? builds(options) : types({ ...options, large }), () => {
-      const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
-      state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
-      return sha;
+      const newest = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
+      state.types.source = git('merge-base', NEWEST, newest).slice(0, 11);
+      return large === BUILD ? newest : nextCommit(state.types, large, newest, state.types.source);
     }, large === BUILD ? 'types (builds of the packages)' : large ? `types (${large})` : 'types (small packages)'))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {

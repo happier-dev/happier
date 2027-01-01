@@ -1024,12 +1024,12 @@ async function readPiLogFacts(filePath: string) {
   if (!remoteSessionId) return null;
   const createdAtMs = parseTimestampMs(`${hour}:${minute}:${second}.${millisecond}Z`);
   if (createdAtMs === null) return null;
-  const metadata = await lstat(filePath).catch((error: unknown) => {
+  const metadata = await lstat(filePath, { bigint: true }).catch((error: unknown) => {
     if (isMissingFile(error)) return null;
     throw error;
   });
   if (!metadata?.isFile()) return null;
-  return { remoteSessionId, createdAtMs, mtimeMs: metadata.mtimeMs, sizeBytes: metadata.size };
+  return { remoteSessionId, createdAtMs, mtimeMs: Number(metadata.mtimeNs / 1_000_000n), sizeBytes: Number(metadata.size) };
 }
 
 function projectPiLogCandidate(filePath: string, facts: NonNullable<Awaited<ReturnType<typeof readPiLogFacts>>>): AgentExternalSessionCandidate {

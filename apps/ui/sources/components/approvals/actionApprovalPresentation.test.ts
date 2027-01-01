@@ -31,7 +31,7 @@ describe('the shared Action approval presentation owner', () => {
             actionId: MACHINE_REMOVE_ACTION_ID_V1, actionArgs: { machineId: 'vps' },
         });
         expect(summary).toBe(t('machine.actions.removeMachineConfirmBody'));
-        expect(summary).toMatch(/service user.*administrator rule.*running apps.*stay on the computer/i);
+        expect(summary).toMatch(/running apps stay.*background service.*happier service uninstall/i);
     });
 
     it('translates the approval labels, choices and file size people read in German', async () => {
@@ -129,6 +129,20 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId, actionArgs, subject: 'Harbour Gateway', gatewayDestination: 'Studio computer' }).summary)
             .toBe('Move Harbour Gateway to Studio computer?');
     });
+    it.each([[1, { kind: 'connectedAccount', id: 'account-1' }], [2, undefined]])('titles a scheduled post for %i account(s) by an account only when it is the one', (count, subject) => {
+        const targets = Array.from({ length: count }, (_, index) => ({ scheduledPostId: `post-${index + 1}`,
+            account: { service: { pluginId: 'acme.example', localId: 'network' }, accountId: `account-${index + 1}` } }));
+        const reference = readActionApprovalSubject({ actionId: 'workflow.trigger.add', actionArgs: {
+            target: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [{ name: 'targets', valueType: 'json', required: true }],
+                blocks: [{ kind: 'action', id: 'publish', name: 'Publish', actionId: 'acme.example/actions/publish',
+                    input: { targets: { kind: 'input', name: 'targets' } } }] } },
+            display: { name: 'Publish a post', description: 'The roses are open.' }, inputs: { targets },
+            project: { machineId: 'machine-1', directory: '/workspace' },
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1795166538066 } },
+        } });
+        expect(reference).toEqual(subject === undefined ? undefined : expect.objectContaining(subject));
+    });
+
     it('names a reviewed document once, in its facts rather than the confirmation title', () => {
         const spec = getActionSpec('artifact.public_link.revoke');
         const actionArgs = spec.inputSchema.parse({ artifactId: 'release-notes', shareId: 'link-1' });
@@ -250,7 +264,7 @@ describe('the shared Action approval presentation owner', () => {
 
         expect(presentActionApproval({ actionId: 'action.invoke', actionArgs, preview, kind: 'confirmation' })).toEqual({
             title: 'Clear capture?',
-            summary: 'Removes recorded requests, traces and logs for this checkout.',
+            summary: t('approvals.fromPluginText', { text: 'Removes recorded requests, traces and logs for this checkout.' }),
             confirmLabel: 'Clear capture',
             destructive: true,
         });
@@ -436,7 +450,7 @@ describe('the shared Action approval presentation owner', () => {
             expect(confirmation.summary).toContain('requests waiting there can’t be answered');
             expect(confirmation.summary).toContain('Workflow triggers for these sessions stop');
         } else {
-            expect(confirmation.summary).toContain('ce Home peut lire le contenu de ton compte');
+            expect(confirmation.summary).toContain('ce Home peut lire le contenu de votre compte');
         }
         // A retained request keeps the localized consequence alongside its approval verb.
         expect(presentActionApproval({ actionId: 'settings.invoke', actionArgs }))
@@ -500,7 +514,7 @@ describe('the shared Action approval presentation owner', () => {
         }
     });
     it('names the person’s native confirmation by its Action while retaining the agent approval label', () => {
-        const input = { actionId: 'session.spawn_new', subject: 'NLDW6-3-11-20' } as const;
+        const input = { actionId: 'session.spawn_new', subject: 'NODE6-3-11-20' } as const;
         expect(presentActionApproval({ ...input, kind: 'confirmation' }).confirmLabel).toBe(getActionSpec(input.actionId).title);
         expect(presentActionApproval(input).confirmLabel).toBe(t('approvals.approve'));
         expect(presentActionApproval({ actionId: 'providers.connections.delete', kind: 'confirmation' }).confirmLabel)
@@ -516,16 +530,16 @@ describe('the shared Action approval presentation owner', () => {
     });
     it('names the operation-read Action before its Machine subject', () => {
         const spec = getActionSpec('action.operations.get');
-        const presentation = presentActionApproval({ actionId: spec.id, subject: 'NLDW6-3-11-20',
-            authoredTitle: 'NLDW6-3-11-20', actionArgs: {
+        const presentation = presentActionApproval({ actionId: spec.id, subject: 'NODE6-3-11-20',
+            authoredTitle: 'NODE6-3-11-20', actionArgs: {
                 serverId: 'home', machineId: 'machine', operationId: 'session-creation', waitForTerminal: true,
             } });
         expect(presentation.title).toContain(spec.title);
-        expect(presentation.title).toContain('NLDW6-3-11-20');
+        expect(presentation.title).toContain('NODE6-3-11-20');
     });
     it('names an unrecognized approval by its Action identifier when no authored title exists', () => {
         const actionId = 'example.plugin.action';
-        expect(presentActionApproval({ actionId, subject: 'NLDW6-3-11-20' }).title).toBe(actionId);
+        expect(presentActionApproval({ actionId, subject: 'NODE6-3-11-20' }).title).toBe(actionId);
     });
     it.each(['en', 'fr'] as const)('presents registry removal consequences and its specific verb in %s', async language => {
         await preloadTranslations(language);
@@ -650,14 +664,14 @@ describe('the shared Action approval presentation owner', () => {
         // The confirmation names where the Service runs through the same Machine reference reader as other Machine Actions.
         expect(readActionApprovalSubject({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs })).toEqual({ kind: 'machine', id: 'worker' });
         expect(readActionApprovalSubject({ actionId: 'localServices.actions.restartManaged', actionArgs: restartArgs })).toEqual({ kind: 'machine', id: 'worker' });
-        const stop = presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NLDW4-5-40-40' });
+        const stop = presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NODE4-5-40-40' });
         expect(stop).toMatchObject({ title: 'Stop httpPort?', confirmLabel: 'Stop' });
         expect(stop.destructive).toBeFalsy();
-        expect(stop.summary).toBe('This stops httpPort on NLDW4-5-40-40 now. Anything using its address loses its connection.');
-        const restart = presentActionApproval({ actionId: 'localServices.actions.restartManaged', actionArgs: restartArgs, subject: 'NLDW4-5-40-40' });
+        expect(stop.summary).toBe('This stops httpPort on NODE4-5-40-40 now. Anything using its address loses its connection.');
+        const restart = presentActionApproval({ actionId: 'localServices.actions.restartManaged', actionArgs: restartArgs, subject: 'NODE4-5-40-40' });
         expect(restart).toMatchObject({ title: 'Restart httpPort?', confirmLabel: 'Restart' });
         expect(restart.destructive).toBeFalsy();
-        expect(restart.summary).toContain('httpPort on NLDW4-5-40-40');
+        expect(restart.summary).toContain('httpPort on NODE4-5-40-40');
         // Without a known Machine the sentence stays true; without a declared name it says "this service".
         expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs }).summary)
             .toBe('This stops httpPort now. Anything using its address loses its connection.');
@@ -668,7 +682,7 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged' }).title).toBe('Stop a local service');
         await preloadTranslations('fr');
         setPreferredLanguageFromSettings('fr');
-        expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NLDW4-5-40-40' }))
+        expect(presentActionApproval({ actionId: 'localServices.actions.stopManaged', actionArgs: stopArgs, subject: 'NODE4-5-40-40' }))
             .toMatchObject({ title: 'Arrêter httpPort ?', confirmLabel: 'Arrêter' });
     });
     it('exposes literal reviewed file operands separately from their formatted approval description', () => {

@@ -2,18 +2,19 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 
 import { readPendingMessageMeta } from './pendingMessageUserText';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { userMessageBubbleContentPadding } from '@/components/sessions/transcript/UserMessageBubble';
 import { ComposerExpressionRow } from '@/components/sessions/transcript/composerAttachments/ComposerExpressionRow';
-import { ComposerAttachmentCutouts } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
-import { TranscriptComposerAttachmentDisplayContext, useMessageComposerAttachments, useMessageComposerExpressions } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
+import { ComposerAttachmentCutouts, ComposerAttachmentFallbackRow } from '@/components/sessions/transcript/composerAttachments/ComposerAttachmentFallbackRow';
+import { resolveMessageComposerAttachments, TranscriptComposerAttachmentDisplayContext, useMessageComposerExpressions, type RenderPostedComposerAttachment, type RenderTranscriptComposerAttachment, type TranscriptComposerAttachment } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { HomeSessionMessagePictures, readHomeSessionPictureUploadIds } from '@/components/sessions/media/HomeSessionMessagePictures';
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
 import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
-import { useMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
+import { resolveMessageStructuredReferences, useMessageStructuredReferences } from '@/components/sessions/transcript/references/messageStructuredReferences';
 import { numberMessagePictures, type MessageInlinePictures } from '@/components/sessions/transcript/references/useMessageInlineReferences';
 import { useTranscriptFileLinks } from '@/components/sessions/transcript/useTranscriptFileLinks';
 import type { AttachmentsMessageMetaV1 } from '@/sync/domains/attachments/attachmentsMessageMeta';
@@ -27,10 +28,41 @@ type PendingMessageMediaLinks = Readonly<{
     canPreviewMedia: boolean;
 }>;
 
-/** Whether a queued utterance carries media, so its bubble hands its bottom padding to the media part. */
-export function pendingMessageHasMedia(message: Pick<PendingMessage, 'rawRecord'>): boolean {
+type PendingMessageMediaSource = Pick<PendingMessage, 'text' | 'displayText' | 'rawRecord'>;
+
+const NO_ATTACHMENTS: readonly TranscriptComposerAttachment[] = Object.freeze([]);
+
+/** The prompt as sent, where inline reference tokens still stand. */
+function readPendingPrompt(message: PendingMessageMediaSource): string {
+    return String((message.displayText ?? message.text) ?? '');
+}
+
+function bindAttachmentDisplay(
+    renderPosted: RenderPostedComposerAttachment | undefined,
+    { sessionId, serverId, canOpenFiles }: Pick<PendingMessageMediaLinks, 'sessionId' | 'serverId' | 'canOpenFiles'>,
+): RenderTranscriptComposerAttachment | undefined {
+    return renderPosted && serverId ? instance => renderPosted(instance, { sessionId, serverId, canOpenFiles }) : undefined;
+}
+
+/** The attachments as the committed row reads them: one the person placed in the words keeps its chip there. */
+function readPendingAttachments(message: PendingMessageMediaSource, renderDisplay: RenderTranscriptComposerAttachment | undefined) {
     const meta = readPendingMessageMeta(message);
-    return readTranscriptAttachmentsMeta(meta) !== null || readTranscriptSessionMediaMeta(meta) !== null;
+    if (!readHappierStructuredInputV1FromMeta(meta)?.composerAttachments?.length) return NO_ATTACHMENTS;
+    const { inline } = resolveMessageStructuredReferences({ meta, text: readPendingPrompt(message) });
+    return resolveMessageComposerAttachments(meta, inline, renderDisplay);
+}
+
+/** Whether something stands under a queued utterance's words, so its bubble hands its bottom padding to that part. */
+export function pendingMessageHasMedia(message: PendingMessageMediaSource, renderPosted: RenderPostedComposerAttachment | undefined,
+    links: Pick<PendingMessageMediaLinks, 'sessionId' | 'serverId' | 'canOpenFiles'>): boolean {
+    const meta = readPendingMessageMeta(message);
+    return readTranscriptAttachmentsMeta(meta) !== null || readTranscriptSessionMediaMeta(meta) !== null
+        || readPendingAttachments(message, bindAttachmentDisplay(renderPosted, links)).some(standsInBubble);
+}
+
+/** A piece cut out of a file stands above the bubble instead. */
+function standsInBubble(attachment: TranscriptComposerAttachment): boolean {
+    return !attachment.inline && attachment.display?.content == null;
 }
 
 /**
@@ -49,10 +81,10 @@ export const PendingMessageMedia = React.memo(function PendingMessageMedia(props
     const expressions = useMessageComposerExpressions(props.part === 'files' ? meta : undefined);
     const renderPosted = React.useContext(TranscriptComposerAttachmentDisplayContext);
     const { canOpenFiles, serverId, sessionId } = props;
-    const renderCutout = React.useMemo(() => renderPosted && serverId ? (
-        (instance: Parameters<typeof renderPosted>[0]) => renderPosted(instance, { sessionId, serverId, canOpenFiles })
-    ) : undefined, [canOpenFiles, renderPosted, serverId, sessionId]);
-    const composerAttachments = useMessageComposerAttachments(props.part === 'pictures' && renderCutout ? meta : undefined, undefined, renderCutout);
+    const { displayText, rawRecord, text: messageText } = props.message;
+    const composerAttachments = React.useMemo(() => readPendingAttachments({ displayText, rawRecord, text: messageText },
+        bindAttachmentDisplay(renderPosted, { sessionId, serverId, canOpenFiles })),
+    [canOpenFiles, displayText, messageText, rawRecord, renderPosted, serverId, sessionId]);
     const homePictureRefs = props.part === 'pictures' && props.canPreviewMedia && props.message.source === 'server_pending'
         ? meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]
         : undefined;
@@ -62,9 +94,10 @@ export const PendingMessageMedia = React.memo(function PendingMessageMedia(props
             messageId={props.message.localId} uploadIds={homePictureUploadIds} />
         : null;
     const hasFiles = attachments !== null || sessionMedia !== null;
-    if (!hasFiles && !homePictures && expressions.length === 0 && composerAttachments.length === 0) return null;
-    // The prompt as sent, where inline reference tokens still stand; they number the pictures.
-    const text = String((props.message.displayText ?? props.message.text) ?? '');
+    const showsAttachments = composerAttachments.some(attachment => standsInBubble(attachment) === (props.part === 'files'));
+    if (!hasFiles && !homePictures && expressions.length === 0 && !showsAttachments) return null;
+    // Its tokens number the pictures.
+    const text = readPendingPrompt(props.message);
     const fileMedia = hasFiles
         ? <PendingMessageMediaContent {...props} meta={meta} text={text} attachments={attachments} sessionMedia={sessionMedia} />
         : null;
@@ -76,6 +109,7 @@ export const PendingMessageMedia = React.memo(function PendingMessageMedia(props
     return (
         <View style={styles.files}>
             {fileMedia}
+            <ComposerAttachmentFallbackRow messageId={props.message.id} attachments={composerAttachments} />
             <ComposerExpressionRow
                 sessionId={props.sessionId}
                 serverId={props.serverId}

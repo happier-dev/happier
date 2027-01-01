@@ -93,7 +93,7 @@ describe('Item titleMeta', () => {
     let metaMounts = 0;
     let metaUnmounts = 0;
     let selections = 0;
-    const title = 'leeroy-mbp · 5702';
+    const title = 'studio-mac · 5702';
     // PF-01's loaded Chromium trace: the name is 113px, the unpadded meta 166px,
     // and the 330px panel leaves a 298px text column. The audit held 34 Machines.
     const measuredTitle = 113;
@@ -200,7 +200,7 @@ describe('Item titleMeta', () => {
     const { Item } = await import('./Item');
     const { Text } = await import('@/components/ui/text/Text');
     const screen = await renderScreen(
-      <Item title={TITLE} titleLines={0} titleMeta={<Text testID="meta">NLDW3-5-36-33 · eadc</Text>} onPress={() => {}} />,
+      <Item title={TITLE} titleLines={0} titleMeta={<Text testID="meta">NODE3-5-36-33 · eadc</Text>} onPress={() => {}} />,
     );
     await layout(screen, { row: 300, meta: 150 });
     // The drawn title, not the hidden copy the row measures its natural width with.

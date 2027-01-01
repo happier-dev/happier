@@ -100,7 +100,7 @@ async function mountModel(canAct = true, selectedRowIds?: readonly string[], com
         const { binding } = useServerCredentialAccountScopeBinding(serverId);
         bound = binding !== null;
         return useReviewFindingsModel({ members, reviewerCount: 1,
-            record: { round: { reviewId, roundOrdinal: 1, state: 'completed', reviewerIds: ['first'], comparisonCapture }, comments },
+            record: { round: { reviewId, roundOrdinal: 1, startedAt: 1, state: 'completed', reviewerIds: ['first'], comparisonCapture }, comments },
             serverId, scope: binding?.scope ?? null, accountLifetime: binding, sessionId: null,
             canAct, pending: {}, selectedRowIds, onDecideComment: async () => false });
     });
@@ -169,20 +169,24 @@ it('retries the saved Session delivery after a lost reply and reads eligibility 
         });
         try {
             await act(async () => { expect(await Promise.all([send(), send()])).toEqual([false, false]); });
-            expect(posted).toHaveLength(1);
+            // The outbox may post the same message again as soon as the Home answers; the Home keeps one.
+            const expectOneMessage = () => {
+                expect(committed.size).toBe(1);
+                for (const post of posted) expect(post).toEqual(posted[0]);
+            };
+            expectOneMessage();
             expect(JSON.stringify(posted[0])).toContain(text);
             expect(JSON.stringify(posted[0])).not.toContain(root.body);
             expect(hook.getCurrent().failure?.errorCode).toBe('session_input_pending');
 
             serveComments([{ ...root, reviewTriageStatus: 'reject', serverRevision: 2 }]);
             await act(async () => { expect(await hook.getCurrent().implement.retryInSession?.()).toBe(target.id); });
-            expect(posted).toHaveLength(2);
-            expect(posted[1]).toEqual(posted[0]);
-            expect(committed.size).toBe(1);
+            expect(posted.length).toBeGreaterThanOrEqual(2);
+            expectOneMessage();
             expect(hook.getCurrent().implement.retryInSession).toBeNull();
 
             await act(async () => { expect(await send()).toBe(false); });
-            expect(posted).toHaveLength(2);
+            expectOneMessage();
 
             const revised = { ...root, body: 'Newly accepted version.', serverRevision: 3 };
             serveComments([revised]);
@@ -191,11 +195,10 @@ it('retries the saved Session delivery after a lost reply and reads eligibility 
                     text, rowIds: ['unmapped-visible-row'], destination: { kind: 'session', sessionId: target.id },
                 })).toBe(false);
             });
-            expect(posted).toHaveLength(2);
+            expectOneMessage();
             await act(async () => { expect(await hook.getCurrent().implement.runInSession(target.id)).toBe(true); });
-            expect(posted).toHaveLength(3);
             expect(committed.size).toBe(2);
-            expect(JSON.stringify(posted[2])).toContain(revised.body);
+            expect(JSON.stringify([...committed.values()][1])).toContain(revised.body);
         } finally { await hook.unmount(); }
     } finally { await connection.dispose(); }
 });

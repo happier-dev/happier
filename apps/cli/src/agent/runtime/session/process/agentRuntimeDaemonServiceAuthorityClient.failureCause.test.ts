@@ -24,7 +24,8 @@ const servers: Server[] = [];
 const processIdentityMock = vi.hoisted(() => vi.fn());
 const runnerIdentityMock = vi.hoisted(() => vi.fn());
 // Only OS process identity is substituted; daemon HTTP uses a real loopback server.
-vi.mock('@/daemon/processIdentity', () => ({
+vi.mock(import('@/daemon/processIdentity'), async (importOriginal) => ({
+  ...await importOriginal(),
   readProcessIdentityByPid: processIdentityMock,
 }));
 vi.mock(
@@ -53,7 +54,7 @@ afterEach(async () => {
 const reconnectRequired = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
 
 describe('daemon service refusal cause', () => {
-  it.each(['turn admission 400', 'unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal', 'shared sign-in ended', 'lent key gone', 'runner service preparation 500'] as const)(
+  it.each(['turn admission 400', 'unparsed 500', 'typed daemon result', 'connect refused', 'managed supervision connect refused', 'Team effort refusal', 'shared sign-in ended', 'lent key gone', 'runner service preparation 500'] as const)(
     'keeps the typed cause across the daemon boundary (%s)',
     async (scenario) => {
       const happyHomeDir = await mkdtemp(
@@ -131,10 +132,25 @@ describe('daemon service refusal cause', () => {
         capability: 'A'.repeat(43),
       });
       // A departed daemon leaves its published port refusing connections.
-      if (scenario === 'connect refused') {
+      if (scenario === 'connect refused' || scenario === 'managed supervision connect refused') {
         servers.splice(servers.indexOf(server), 1);
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+      if (scenario === 'managed supervision connect refused') {
+        const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+          authority, signal: new AbortController().signal,
+          createRequest: token => ({
+            v: 1, context: { token, sessionId: 'session-1' },
+            operation: { kind: 'managed_server.supervision.authorize', requestId: 'authorize-1',
+              contributionId: 'opencode', operationClaimId: 'claim-1', serverId: 'opencode',
+              executable: { kind: 'systemTool', id: 'opencode' }, environmentKeys: [] },
+          }),
+        });
+        expect(response).toMatchObject({ ok: false, error: {
+          failureCause: { phase: 'agent_runtime.daemon_connect', errorCode: 'ECONNREFUSED' },
+        } });
+        return;
       }
       if (scenario === 'turn admission 400') {
         const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({

@@ -313,6 +313,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     prepareServiceLaunchEnvironments?(
         input: import('../lifecycle/contributions/targetServiceLaunchEnvironments').ServiceLaunchEnvironmentHostInput,
         startContext?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext & Readonly<{ signal: AbortSignal }>,
+        onFindingContext?: (replace: import('@/daemon/local/services/databaseFindings/openWorktreeDatabaseFindingPublication').ReplaceFindingContext) => void,
     ): Promise<readonly import('../lifecycle/contributions/targetServiceLaunchEnvironments').PreparedServiceLaunchEnvironmentContribution[]>;
     secretSources?: import('../lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
     resolveDevicePools?(installationId: string): Promise<readonly import('@/daemon/devices/simulator/adapter').SimulatorPlatformPreviewAdapter[]>;
@@ -441,7 +442,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     resolveConnectedAccountPurposeBindingOwner?():
         Pick<
             StablePluginConnectedAccountsOwner,
-            'getBinding' | 'materialize' | 'watch' | 'listAccounts' | 'prepareOperationSelection'
+            'getBinding' | 'materialize' | 'watch' | 'listAccounts' | 'prepareOperationSelection' | 'listConfiguredAccounts' | 'materializeScmHostingAccount' | 'resolveCurrentSessionPurposeBindingSnapshot'
         > | null;
     /** Host-private credential-file custody shared by managed services and Agent launch. */
     resolveManagedServiceCredentialFileOwner?(): ManagedServiceCredentialFileOwner | null;
@@ -503,7 +504,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
             }> | null>;
         }>,
     ): PluginMcpSessionResolver | null;
-    projectMcpServerItems?(catalog: McpServerCatalogV1, projectRefusals?: ReadonlyMap<string, import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1>): Promise<readonly McpPluginItemV1[]>;
+    projectMcpServerItems?(catalog: McpServerCatalogV1, projectRefusals?: Pick<ReadonlyMap<string, unknown>, 'has'>): Promise<readonly McpPluginItemV1[]>;
     materializePluginMcpServers?(input: Readonly<{
         scope: PluginExecutionScopeV1; directory: string; servers: readonly ResolvedSessionMcpServer[]; signal?: AbortSignal;
         currentSession?: HostCurrentSessionUiServices;

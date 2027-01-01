@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -22,7 +24,6 @@ import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openTerminalProvisioningV3Response, sealTerminalProvisioningV3Response } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
@@ -463,7 +464,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const installationId = randomUUID();
         const candidate = managed ? tagMachineInstallationPairingCandidateV1({
             candidate: { v: 1, machineId, installationId,
-                installationEd25519Pk: encodeBase64Url(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65Pk: encodeBase64Url(installationKeyPairFixture().publicKey),
                 installationXWingPk: encodeBase64Url((await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)))).publicKey) },
             pairingSecret: secret, terminalPublicKey: terminal.publicKeyRaw,
         }) : undefined;
@@ -1421,9 +1422,9 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user" });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const installationKey = deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey;
+        const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(42)).publicKey;
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-            installationPublicKey: new Uint8Array(installationKey), metadata: "opaque", accessClass: "restricted" } });
+            installationMlDsa65PublicKey: new Uint8Array(installationKey), metadata: "opaque", accessClass: "restricted" } });
         const computer = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: account.id,
             admittedActionRequestId: randomUUID(), admittedInput: {}, enrolledMachineId: machineId, presetId: randomUUID(),
             launch: { contentEncryptionMode: "plain", content: { t: "plain", v: { funding: { kind: "home" } } }, recipients: [] },
@@ -1432,7 +1433,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const pairingSecret = new Uint8Array(randomBytes(32));
         const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(43));
         const candidate = tagMachineInstallationPairingCandidateV1({
-            candidate: { v: 1, installationId, machineId: randomUUID(), installationEd25519Pk: encodeBase64Url(installationKey),
+            candidate: { v: 1, installationId, machineId: randomUUID(), installationMlDsa65Pk: encodeBase64Url(installationKey),
                 installationXWingPk: encodeBase64Url(xwing) }, pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
         });
         const requested = await app.inject({ method: "POST", url: "/v1/auth/request", payload: { publicKey: terminal.publicKeyBase64,
@@ -1472,7 +1473,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             candidate: {
                 v: 1, installationId: "installation-paired", machineId: "machine-paired",
                 ...(pinSupport ? { supportsAccountSigningKeyPin: true as const } : {}),
-                installationEd25519Pk: encodeBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(42)).publicKey),
+                installationMlDsa65Pk: encodeBase64Url(installationKeyPairFixture(new Uint8Array(32).fill(42)).publicKey),
                 installationXWingPk: encodeBase64Url(xwing),
             },
             pairingSecret, terminalPublicKey: terminal.publicKeyRaw,
@@ -1514,17 +1515,17 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(foreign.statusCode, foreign.body).toBe(409);
         expect(foreign.json()).toEqual({ error: "installation_binding_invalid" });
 
-        const approverKey = deriveEd25519KeyPair(new Uint8Array(32).fill(44));
+        const approverKey = installationKeyPairFixture(new Uint8Array(32).fill(44));
         const approver = await signMachineInstallationBindingV1({
             payload: { ...payload!, machineId: "approver-machine", installationId: "approver-installation",
-                installationEd25519Pk: encodeBase64Url(approverKey.publicKey) },
+                installationMlDsa65Pk: encodeBase64Url(approverKey.publicKey) },
             recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
         });
         if (!approver) throw new Error("Expected the approving computer's signed binding");
         const binding = version === 1 ? await sign("machine-paired") : signMachineInstallationBindingV3({
             payload: payload!,
             approver,
-            approverEd25519SecretKey: approverKey.secretKey,
+            approverInstallationSecretKey: approverKey.secretKey, signMessage: signMachineInstallationMessage,
         });
         if (!pinSupport) {
             const incompatible = await respond(binding, seal(true));
@@ -1567,7 +1568,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const candidate = tagMachineInstallationPairingCandidateV1({
             candidate: {
                 v: 1, installationId: "installation-unenrolled", machineId: "machine-unenrolled",
-                installationEd25519Pk: encodeBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(52)).publicKey),
+                installationMlDsa65Pk: encodeBase64Url(installationKeyPairFixture(new Uint8Array(32).fill(52)).publicKey),
                 installationXWingPk: encodeBase64Url(xwing),
             },
             pairingSecret, terminalPublicKey: terminal.publicKeyRaw,

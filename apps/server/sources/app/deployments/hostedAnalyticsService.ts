@@ -5,13 +5,13 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/pro
 import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
-import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema, type VersionComparisonInputV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
+import { ANALYTICS_INGEST_LIMITS_V1, HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema, type VersionComparisonInputV1, type VersionComparisonResultV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readAnalyticsOverview, createAnalyticsEventNormalizer, createAnalyticsIngressBudget, createClickHouseAnalyticsStore,
     parseAnalyticsIngestBatch, readVersionAnalytics, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
-    TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
+    TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas, type FlagVersionComparisonInput, type FlagVersionComparisonResult } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
 import { readHostedAnalyticsEventsAllowanceInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
@@ -26,7 +26,7 @@ import { updateRowsFromValuesInTx } from '@/storage/updateRowsFromValues';
 import { log } from '@/utils/logging/log';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
-import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
+import { readDeploymentDomainAnalyticsOrigins, readDeploymentVersionPublications } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import {
     createHostedAnalyticsPartitionReads,
@@ -37,6 +37,11 @@ import {
 } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
 import { hostedAnalyticsInclusionOwnerKey, readHostedAnalyticsInclusionsInTx } from './hostedAnalyticsAdmission';
+
+type AdmittedVersionComparison<T> =
+    | { kind: 'finished'; result: T }
+    | { kind: 'pending'; cause: 'hosted_analytics_writes_pending' }
+    | { kind: 'unavailable'; cause: 'hosted_analytics_not_configured' | 'analytics_store_unavailable' };
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
@@ -485,7 +490,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             if (input.origin !== undefined) {
                 const { origins } = await readDeploymentDomainAnalyticsOrigins(tx, [environment.id]);
                 const allowed = origins.get(environment.id);
-                if (!allowed?.has(input.origin)) {
+                if (!allowed?.has(input.origin) && (await readDeploymentVersionPublications(tx, environment.id, input.origin)).length === 0) {
                     return { admitted: false as const, response: refuse(403, allowed?.size
                         ? 'origin_not_allowed' : 'analytics_origins_unverified') };
                 }
@@ -644,11 +649,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 });
                 if (!settled.ok) {
                     if (finalLimit) {
-                        const refusedEvents = fresh.map(claim => claim.event).filter(event => event.versionContext?.some(context => context.kind === 'test'));
-                        if (refusedEvents.length) {
-                            const { recordHostedVersionAllowanceGapInTx } = await import('./deploymentVersionService');
-                            await recordHostedVersionAllowanceGapInTx(tx, environmentId, refusedEvents);
-                        }
+                        const { recordHostedVersionAllowanceGapInTx } = await import('./deploymentVersionService');
+                        await recordHostedVersionAllowanceGapInTx(tx, environmentId, fresh.map(claim => claim.event));
                     }
                     return {
                         kind: 'limited',
@@ -729,8 +731,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                         admission = await claimAndCharge(waiting);
                         continue;
                     }
-                    // Record lost test evidence only when deciding the final refusal under the Environment lock.
-                    if (fresh.some(claim => claim.event.versionContext?.some(context => context.kind === 'test'))) {
+                    // Record lost version evidence only when deciding the final refusal under the Environment lock.
+                    if (fresh.some(claim => claim.event.versionContext?.length)) {
                         admission = await claimAndCharge(waiting, true);
                     }
                     break;
@@ -833,8 +835,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
     }
 
     async function queryHostedAnalytics(actorAccountId: string, authentication: DeploymentAuthentication,
-        operation: string, value: unknown, signal?: AbortSignal) {
+        operation: string, value: unknown, signal?: AbortSignal, admissionOnly?: true) {
         if (!store) return unavailable;
+        if (admissionOnly && (operation === 'export' || operation === 'deleteActor')) return refuse(400, 'invalid_analytics_query');
         const clickhouse = store;
         const reads = createHostedAnalyticsPartitionReads(clickhouse, signal);
 
@@ -859,6 +862,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                 return { ok: true as const, loaded, snapshotData };
             });
             if (!admitted.ok) return admitted.response;
+            if (admissionOnly) return { status: 200, body: { ok: true, result: { admitted: true } } };
             const { loaded, snapshotData } = admitted;
             const partition = hostedAnalyticsPartition(loaded.row.projectSourceId, loaded.row.id);
             return { status: 200, body: { ok: true, result: await execute({ ...input, partition }, loaded, snapshotData) } };
@@ -873,7 +877,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
                 owner: loaded.admission.owner, reference: loaded.row, access: 'read',
                 expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, open: readDeploymentEnvironmentArtifactV1,
-            }]);
+            }], authentication);
             return content;
         }
 
@@ -925,10 +929,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {
                         if (input.steps) return undefined;
-                        return readFunnelDefinition(tx, loaded);
-                    },
-                    async (input, _loaded, storedContent) => {
-                        if (input.steps) return { definition: null, ...await reads.funnel({ ...input, steps: input.steps }) };
+                        const storedContent = await readFunnelDefinition(tx, loaded);
                         if (!storedContent || !storedContent.ok) {
                             throw new HostedAnalyticsQueryRefusal(storedContent ? storedContent.error : 'deployment_content_unavailable');
                         }
@@ -937,6 +938,12 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                         const funnels = resolveDeploymentTelemetryFunnelsV1(definition);
                         const active = selectFunnel(funnels, input.funnelId);
                         if (!active && input.funnelId !== undefined) throw new HostedAnalyticsQueryRefusal('funnel_not_found');
+                        return { definition, funnels, active };
+                    },
+                    async (input, _loaded, selected) => {
+                        if (input.steps) return { definition: null, ...await reads.funnel({ ...input, steps: input.steps }) };
+                        if (!selected) throw new HostedAnalyticsQueryRefusal('deployment_content_unavailable');
+                        const { definition, funnels, active } = selected;
                         return active
                             ? { definition, activeFunnelId: active.id, funnels, ...await reads.funnel({ ...input, steps: active.steps }) }
                             : { definition, funnels, steps: [] };
@@ -950,12 +957,17 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }
     }
 
+    function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
+        input: FlagVersionComparisonInput, readAt: number, signal: AbortSignal): Promise<AdmittedVersionComparison<FlagVersionComparisonResult>>;
+    function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
+        input: VersionComparisonInputV1, readAt: number, signal: AbortSignal): Promise<AdmittedVersionComparison<VersionComparisonResultV1>>;
     async function readAdmittedVersionComparison(projectSourceId: string, environmentId: string,
-        input: VersionComparisonInputV1, readAt: number, signal: AbortSignal) {
+        input: VersionComparisonInputV1 | FlagVersionComparisonInput, readAt: number, signal: AbortSignal):
+        Promise<AdmittedVersionComparison<VersionComparisonResultV1 | FlagVersionComparisonResult>> {
         if (!store) return { kind: 'unavailable', cause: 'hosted_analytics_not_configured' } as const;
         const partition = hostedAnalyticsPartition(projectSourceId, environmentId);
         // A partial round uses the store's existing request budget for the entire snapshot, including queueing.
-        const partial = input.state === 'stopped';
+        const partial = 'state' in input && input.state === 'stopped';
         const readSignal = partial ? AbortSignal.any([signal, store.startReadDeadline()]) : signal;
         const read = async () => {
             // Join any claim admission already holding this Environment before sampling its pre-cutoff batches.

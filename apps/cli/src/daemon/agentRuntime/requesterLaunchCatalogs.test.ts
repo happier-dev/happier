@@ -13,7 +13,7 @@ import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accou
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
@@ -119,7 +119,7 @@ describe('Requester catalog launch bootstrap', () => {
         await vi.waitFor(() => expect(observation.captureLaunchCatalogRead('mcp')).toBeTypeOf('function'));
         expect(foreignBearer.captureLaunchCatalogRead('mcp')).toBeUndefined();
         await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
-          const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+          const scopeKey = resolveAccountSettingsScopeKey(credentials);
           const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
             snapshot: { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] },
             captureLaunchCatalogRead: observation.captureLaunchCatalogRead, isCurrent: async () => true });

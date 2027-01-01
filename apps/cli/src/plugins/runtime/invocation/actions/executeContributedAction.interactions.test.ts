@@ -51,7 +51,6 @@ async function fixture(options: Readonly<{
     const { abortRequests = false, bindSession = true, nestedInput, nestedTargeted = false, requireNestedApproval = false, approvalProfile,
         approvalTarget = nestedInput ?? 'scalar' } = options;
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     const accountSettings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: requireNestedApproval ? {
         [formatQualifiedPluginActionId(nestedTargeted ? { pluginId: 'example.parent-consent-source', localId: 'step' }
             : { pluginId: 'example.parent-consent', localId: approvalTarget })]: { approvalRequiredSurfaces: ['plugin'] },

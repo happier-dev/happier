@@ -65,7 +65,13 @@ export type PluginClientActionUi = Readonly<{
     openAutomationEvent: PluginUiHostApi['openAutomationEvent'];
     readSession: PluginUiHostApi['readSession'];
     revealSessionInput: PluginUiHostApi['revealSessionInput'];
-    readComposer: PluginUiHostApi['readComposer'];
+    readComposer(
+        ref: Parameters<PluginUiHostApi['readComposer']>[0],
+        options?: NonNullable<Parameters<PluginUiHostApi['readComposer']>[1]> & Readonly<{
+            /** Present the Session composer for a user-initiated client Action. */
+            presentSession?: Readonly<{ needsAttachmentComposition: boolean }>;
+        }>,
+    ): ReturnType<PluginUiHostApi['readComposer']>;
     applyComposer: PluginUiHostApi['applyComposer'];
 }>;
 
@@ -98,7 +104,10 @@ export type PluginAccountActionContext = Readonly<{
     invocationId?: PluginInvocationContext['invocationId'];
     /** Originating host request identity; separate from an independently admitted Action identity. */
     requestId?: PluginInvocationContext['requestId'];
+    admittedTaskStart?: PluginInvocationContext['admittedTaskStart'];
     caller?: PluginInvocationContext['caller'];
+    /** A field reader bound to the executing Workflow step’s admitted trigger event. */
+    readAcceptedWorkflowTriggerEventValue?: PluginInvocationContext['readAcceptedWorkflowTriggerEventValue'];
     signal: AbortSignal;
     /** Authenticated invoking Account, never derived from Action input. */
     accountScope?: Awaited<ReturnType<PluginClientActionUi['context']>>['accountScope'];

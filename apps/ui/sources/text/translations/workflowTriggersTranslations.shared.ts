@@ -1,4 +1,4 @@
-import { WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '@happier-dev/protocol/actions/specs/workflowInputHints';
+import { WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from '@happier-dev/protocol/workflows/workflowCopyV1';
 
 
 export type Count = { count: number };
@@ -11,6 +11,7 @@ export type WorkflowTriggersCopy = typeof en;
 
 export const en = {
     composerSentence: {
+        addRow: 'Add an automation',
         rejoinRun: 'Rejoin Run',
         runThisPrompt: 'Run this prompt',
         followUp: 'Follow up',
@@ -283,6 +284,9 @@ export const en = {
         saveFailed: 'Couldn’t save this. Your changes are still here.',
         mcpWebhookRemovalUnconfirmed: 'MCP webhook removal couldn’t be confirmed. The old subscription may still be active. Revoke it at the MCP provider.',
         githubWebhookRemovalUnconfirmed: 'The webhook couldn’t be deleted at GitHub. Delete it there in the repository’s settings, under Webhooks.',
+        webhookMayRemain: ({ provider }: { provider: string }) => `The webhook may still exist at ${provider}. Delete it there in the repository’s settings, under Webhooks.`,
+        triggerDeleted: 'The trigger is deleted.',
+        savedKeyErased: 'The saved key is erased.',
         brokerPermissionNotWithdrawn: 'Done. The old permission in Happier Cloud couldn’t be taken back from this device. Your Home no longer uses it.',
         gscAccessWithdrawalUnconfirmed: 'Couldn’t confirm that the old Search Console access has ended. You can remove it in your Google Account, but that also stops your other Search Console schedules.',
         gscAccessWithdrawn: 'To remove Happier from your Google account completely, open your Google account.',
@@ -638,7 +642,6 @@ export const en = {
         consent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved query and database login for “${title}” and run this Data View on schedule.`,
         sourceConsent: ({ title }: { title: string }) => `Allow Happier Cloud to read the saved analytics query for “${title}” and run this Data View on schedule.`,
         cloudReadableLogin: 'Save a Cloud-readable database login for this Data View, then try again.',
-        scheduleSavedNotRunning: "This schedule is saved, but it isn’t running yet. Retry to turn it on.",
     },
     custody: {
         rowTitle: "Unattended access",
@@ -664,7 +667,6 @@ export const en = {
         presetComputer: "This preset’s computer",
         presetComputerDescription: "The computer this preset uses keeps what this workflow needs, so it can run while you’re offline. Happier can’t read it.",
         savedWorkSettings: ({ date }: { date: string }) => `Uses your choices from ${date}`,
-        legacyTeamWorkSettings: "For a shared Project, later Team choices apply after you save again.",
         updateWorkSettings: "Update",
         keptStartContent: "Scheduled runs use the Skills, prompts and tool servers selected by each step and sealed to this computer when you save.",
         heldByHappier: "Held by Happier",
@@ -723,6 +725,8 @@ export const en = {
             brokerChanged: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again.",
             brokerUnavailable: "The service that starts this cloud computer didn’t confirm the workflow, so nothing was saved. Try again. If it happens again, the person who runs this Home may need to update that service.",
             brokerNotSetUp: "This Home isn’t set up to start a cloud computer for this workflow, so nothing was saved. Choose one of your own computers, or ask the person who runs this Home.",
+            scheduleNeedsEncryption: "On Happier Cloud, a schedule needs end-to-end encryption to keep its prompts, sign-ins and settings. Turn it on in your Account settings, then save again.",
+            savedSecretNeedsEncryption: "On Happier Cloud, saved secrets need end-to-end encryption. Turn it on in your Account settings, then save again.",
             savedKeyUnusable: "Happier couldn’t use a key or connected account this workflow needs. Connect it again, then run the workflow again.",
             presetManagedByOtherMember: "Another member’s computer creates the computers for this preset, so it can’t start workflows for you. Make your own in Where, or choose another computer.",
             presetManagedByOtherMemberNamed: ({ preset }: { preset: string }) => `Another member’s computer creates the computers for “${preset}”, so it can’t start workflows for you. Make your own in Where, or choose another computer.`,
@@ -753,6 +757,9 @@ export const en = {
         visibleTo: 'Visible to',
         visibleToDescription: ({ team }: { team: string }) => `Same for all triggers. ${team} can watch these runs and their step conversations.`,
         retargetFailed: 'Workflow saved · Trigger not updated',
+        retargetChanged: 'Workflow saved · The trigger now runs something else',
+        retargetUse: 'Use this workflow',
+        retargetKeep: 'Keep as is',
         editInWorkflows: 'Change this trigger in Workflows. It keeps running as it is.',
         title: 'Runs automatically',
         saveToInclude: 'Triggers run the saved workflow. Save to include your changes.',

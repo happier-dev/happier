@@ -57,10 +57,10 @@ export function createPreviewRelayDeliveryBoundary(input: Readonly<{
     // Socket.IO inventory/remote bytes are represented above; the coordinator is never mocked.
     const coordinator = createPeerTcpTunnelRelayCoordinator({ io: io as unknown as Server, config: { mode: 'memory' } });
     const bridge = createPeerTcpTunnelRelayBridge(io);
-    const signing = resolvePeerMediationGrantSigningConfig(input.env, Date.now());
+    const signing = resolvePeerMediationGrantSigningConfig(input.env);
     if (!signing.ok) throw new Error('Test signing configuration unavailable');
     const options = { io: bridge.io, coordinator, serverRoutedEnabled: true, allowedPorts: [5173, 45097],
-        relayAuthorizationTrustRoots: [{ keyId: signing.keyId, publicKeyBase64Url: signing.capability.publicKey }],
+        relayAuthorizationTrustRoots: signing.trustRoots,
     };
     registerPeerTcpTunnelRelaySocketHandler(input.custodianAccountId, machine, options);
     const createRelayTransport: PeerTcpTunnelRelayTransportFactory = ({ accountId }) => {

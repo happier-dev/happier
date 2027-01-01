@@ -1,14 +1,17 @@
 import { AccountErasureConsentV1Schema } from '../auth/accountErasureReviewBindingV1.js';
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, isCurrentUiContextActionId, isSupporterHomeActionIdV1, SESSION_PENDING_EDIT_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from './actionApprovalRequestCreatedResultV1.js';
+import { ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
 import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ApprovalExecutionOriginCallerV1Schema, ApprovalExecutionOriginV1Schema } from '../approvals/approvalRequestV1.js';
-import { ExternalActionTargetV1Schema } from './externalActionApi.js';
+import { ExternalActionApiTokenServerPrincipalV1Schema, ExternalActionTargetV1Schema } from './externalActionApi.js';
 import { withClientActionInput } from './clientActionInput.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -165,7 +168,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     authority: ActionRequiredAuthoritySchema,
     defaultSessionId: z.optional(z.string().check(z.minLength(1))),
     defaultSessionMachineId: z.optional(z.string().check(z.minLength(1))),
-    agentStartWorkspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+    agentStartWorkspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
     // Host provenance, never Action input. Nested owners recheck the grant and
     // keep their own approval policy; the root's bypass/signature is not delegated.
     actionCaller: z.optional(ApprovalExecutionOriginCallerV1Schema),
@@ -176,11 +179,13 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
     externalActionCredential: z.optional(z.strictObject({
       accountId: z.string().check(z.minLength(1)), principalId: z.string().check(z.minLength(1)), credentialId: z.string().check(z.minLength(1)),
+      parentTokenId: ExternalActionApiTokenServerPrincipalV1Schema.shape.parentTokenId,
       grant: ApiTokenGrantReadV1Schema,
     })),
     externalActionTarget: z.optional(ExternalActionTargetV1Schema),
     admittedHostReviewedChildren: z.optional(AdmittedHostReviewedChildrenV1Schema),
     accountErasureConsent: z.optional(AccountErasureConsentV1Schema),
+    approvalRequired: z.optional(z.literal(true)),
   }),
 }).check(z.superRefine((request, ctx) => {
   const spec = getActionSpec(request.actionId);
@@ -191,6 +196,9 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     || (!legacySupporter && resolveActionExecutionPlacementForInput(spec, input.data, request.context.actionCaller, request.context.surface) !== 'client'
       && !requiresRequesterAppReview(spec, input.data, request.context.actionCaller, request.context.surface))) {
     ctx.addIssue({ code: 'custom', message: 'Invalid client Action', path: ['input'] });
+  }
+  if (request.context.approvalRequired && !isFileEditorMutationActionId(request.actionId)) {
+    ctx.addIssue({ code: 'custom', message: 'approvalRequired belongs to a file editor mutation', path: ['context', 'approvalRequired'] });
   }
   if (request.context.accountErasureConsent && request.actionId !== ACCOUNT_DELETE_ACTION_ID_V1) {
     ctx.addIssue({ code: 'custom', message: 'Account erasure consent belongs to Account deletion', path: ['context', 'accountErasureConsent'] });
@@ -216,7 +224,8 @@ export function buildUiActionDispatchRequestV1(request: Readonly<{
   const { callerPermissionMode, causalPermissionAuthority, defaultSessionId, defaultSessionMachineId, sideChatUiRouteV1, ...hostContext } = request.context;
   // Only the executor's closed admission supplies these facts, never a caller's context projection.
   const context = { ...Object.fromEntries(Object.entries(hostContext)
-    .filter(([key]) => key !== 'admittedHostReviewedChildren' && Object.hasOwn(shape, key))),
+    .filter(([key]) => key !== 'admittedHostReviewedChildren' && Object.hasOwn(shape, key)
+      && (key !== 'approvalRequired' || isFileEditorMutationActionId(request.actionId)))),
     ...(defaultSessionId == null ? {} : { defaultSessionId }),
     ...(defaultSessionMachineId == null ? {} : { defaultSessionMachineId }),
     ...(sideChatUiRouteV1 && isCurrentUiContextActionId(request.actionId) ? { sideChatUiRouteV1 } : {}),
@@ -343,7 +352,7 @@ export function parseClientActionDispatchResult(actionId: ActionId, raw: unknown
   if (!parsed.success) return null;
   const execution = parsed.data.execution;
   if (!execution.ok) return execution;
-  const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+  const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(execution.result);
   if (approval.success) return { ...execution, result: approval.data };
   const output = getActionSpec(actionId).outputSchema?.safeParse(execution.result);
   return output?.success ? { ...execution, result: output.data } : null;

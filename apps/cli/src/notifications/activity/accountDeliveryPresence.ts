@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import axios from '@/api/client/credentialAxios';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -14,6 +15,8 @@ import {
 type Scope = Readonly<{ token: string; serverHttpBaseUrl: string }>;
 type PresenceReader = () => AccountActivityDeliveryPresenceV1 | undefined;
 const connectedByToken = new Map<string, Map<string, PresenceReader>>();
+
+const activityDeliveryPresenceAnswer = answerReader(AccountActivityDeliveryPresenceV1Schema);
 
 export function readAccountDeliveryPresence(scope: Scope): AccountActivityDeliveryPresenceV1 | undefined {
   if (connectedByToken.size === 0) return undefined;
@@ -84,7 +87,7 @@ export function createAccountDeliveryPresence(scope: Scope, onChange?: (presence
           validateStatus: () => true,
         });
         if (pending === request && response.status === 200) {
-          publish(AccountActivityDeliveryPresenceV1Schema.safeParse(response.data).data);
+          publish(activityDeliveryPresenceAnswer.safeParse(response.data).data);
         }
       } catch {
         // The incumbent read remains available on older Homes and after a failed observation.

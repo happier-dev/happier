@@ -59,6 +59,48 @@ describe('workflow prompt reference scope', () => {
         expect(options.find(option => option.id === JSON.stringify(answer))?.facts.type).toBe('text');
     });
 
+    it('keeps Boolean list results and numeric literals typed inside their nearest For each', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'item-values', blocks: [
+            { ...step('read'), result: buildWorkflowResultFieldsContract([
+                { name: 'flags', type: 'list', itemType: 'boolean', required: true },
+            ]) },
+            { kind: 'loop', id: 'flags', repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+                items: { kind: 'result', producer: { blockId: 'read', scope: { kind: 'current' } }, path: ['flags'] } },
+                body: [{ kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [step('flag')] }] },
+            { kind: 'loop', id: 'numbers', repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+                items: { kind: 'literal', value: [2, 9] } }, body: [step('number')] },
+            { kind: 'loop', id: 'mixed', repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+                items: { kind: 'literal', value: [2, true] } }, body: [step('unknown')] },
+        ] });
+        const reference = { kind: 'item', field: 'value' } as const;
+        const chooseItem = (blockId: string) => {
+            const option = listWorkflowConditionValueOptions(draft, blockId).find(candidate => candidate.id === JSON.stringify(reference));
+            expect(option?.facts).toEqual(resolveWorkflowConditionValueFacts(draft, reference, undefined, { blockId }));
+            return workflowConditionWithValue({
+                kind: 'compare', operator: 'gt', left: { kind: 'literal', value: 1 }, right: { kind: 'literal', value: 8 },
+            }, reference, option!.facts);
+        };
+        expect(chooseItem('flag')).toMatchObject({ operator: 'eq', right: { kind: 'literal', value: true } });
+        expect(chooseItem('number')).toMatchObject({ operator: 'gt', right: { kind: 'literal', value: 8 } });
+        expect(chooseItem('unknown')).toMatchObject({ operator: 'gt', right: { kind: 'literal', value: 8 } });
+    });
+
+    it('types an indexed or last item of a declared result list in Other path', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'indexed-items', blocks: [
+            { ...step('read'), result: buildWorkflowResultFieldsContract([
+                { name: 'flags', type: 'list', itemType: 'boolean', required: true },
+                { name: 'scores', type: 'list', itemType: 'number', required: true },
+            ]) },
+            step('consumer'),
+        ] });
+        const producer = { blockId: 'read', scope: { kind: 'current' } } as const;
+        for (const selector of [1, 'last']) {
+            expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['scores', selector] })).toEqual({ type: 'number' });
+            expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['flags', selector] })).toEqual({ type: 'boolean' });
+        }
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['scores', '*'] })).toEqual({ type: 'unknown' });
+    });
+
     it('types the whole completed Repeat result as a list', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'repeat-values', name: 'Report', blocks: [
             { kind: 'loop', id: 'repeat', name: 'Repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },

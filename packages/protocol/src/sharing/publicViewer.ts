@@ -24,3 +24,4 @@ export { deriveMessageReactionEqualityTokenV1 } from '../expressions/reactionEqu
 export { formatExpressionFallbackV1 } from '../expressions/expressionRefV1.js';
 export { DISCUSSION_QUICK_REACTIONS } from '../expressions/quickReactionsV1.js';
 export { MessageReactionV1Schema, messageReactionKey, type MessageReactionV1 } from '../expressions/reactionsV1.js';
+export { readPublicPageV1, type PublicPageBodyV1 } from '../artifacts/publicPageV1.js';

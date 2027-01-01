@@ -37,7 +37,7 @@ const payload = {
     protocol: 'openai-responses',
   },
 };
-const authority = { payload, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } };
+const authority = { payload, signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: 'A'.repeat(4412) } };
 
 describe('Provider broker authority V1', () => {
   it('retains sanitized source failure facts through both broker open and finite Action refusals', async () => {
@@ -298,7 +298,7 @@ describe('Provider broker authority V1', () => {
     ];
     for (const value of invalidPayloads) expect(ProviderBrokerRouteGrantPayloadV1Schema.safeParse(value).success).toBe(false);
     expect(SignedProviderBrokerRouteGrantV1Schema.safeParse({ ...authority, secret: 'x' }).success).toBe(false);
-    expect(SignedProviderBrokerRouteGrantV1Schema.safeParse({ ...authority, signature: { ...authority.signature, valueBase64Url: 'A'.repeat(85) } }).success).toBe(false);
+    expect(SignedProviderBrokerRouteGrantV1Schema.safeParse({ ...authority, signature: { ...authority.signature, valueBase64Url: 'A'.repeat(4411) } }).success).toBe(false);
     expect(IrohProviderBrokerHandshakeV1Schema.safeParse({ v: 1, kind: 'provider_broker', authority, port: 1234 }).success).toBe(false);
     expect(decodeProviderBrokerAuthorityV1('Bearer something')).toBeNull();
     expect(decodeProviderBrokerAuthorityV1(Buffer.from(JSON.stringify({ v: 1, kind: 'provider_broker', authority })).toString('base64url'))).toBeNull();

@@ -2,7 +2,7 @@ import type { PlannedKvAction } from '@/sync/runtime/orchestration/changesPlanne
 import type { PluginAccountDataObservationV1, PluginAccountDataChangeV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { buildTaskResourceChangeEntityIdV1, readTaskResourceChangeEntityIdV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
-import { ChangeEntrySchema, PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes';
+import { ChangeEntrySchema, safeParsePluginDomainChangeEntry } from '@happier-dev/protocol/changes';
 import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/changes/pluginDomain';
 import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 
@@ -10,7 +10,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -36,7 +36,13 @@ type ActivePluginCollectionChangeWatch = Readonly<{
     readBasis?: Readonly<{ owner: object; key: string }>;
     contractDigest?: string;
     indexSelection?: Readonly<{ indexId: string; prefixes: readonly string[] }>;
-}> & { lastObservedCursor: number | null; acquiringReads: number; pendingChangeCursor: number | null };
+}> & {
+    lastObservedCursor: number | null;
+    acquiringReads: number;
+    pendingInvalidation: number | 'reconnect' | null;
+    reconnectRevision: number;
+    notifiedReconnectRevision: number;
+};
 
 const activeWatches = new Set<ActivePluginCollectionChangeWatch>();
 
@@ -61,7 +67,8 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     indexSelection?: Readonly<{ indexId: string; prefixes: readonly string[] }>;
 }>): PluginCollectionChangeWatchV1 {
     const watch: ActivePluginCollectionChangeWatch = {
-        ...input, lastObservedCursor: input.acquisitionCursor ?? null, acquiringReads: 0, pendingChangeCursor: null,
+        ...input, lastObservedCursor: input.acquisitionCursor ?? null, acquiringReads: 0, pendingInvalidation: null,
+        reconnectRevision: 0, notifiedReconnectRevision: 0,
     };
     let disposed = false;
     let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -83,7 +90,13 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
     } else if (watch.collectionId !== undefined) {
         unsubscribeHome = subscribeHomeAccountChange(event => {
             // Secondary Homes have no local change cursor. Re-read on their socket wakes
-            // and reconnects. A Home with catch-up supplies the exact change below.
+            // and reconnects. On the primary Home the feed covers changes, and
+            // the reconnect only wakes a read the observation missed.
+            if (event.source === 'connected' && event.changesCatchUp) {
+                watch.reconnectRevision++;
+                if (watch.pendingInvalidation === 'reconnect') notifyWatches([watch]);
+                return;
+            }
             if ((event.source !== 'socket' && event.source !== 'connected') || event.changesCatchUp) return;
             if (event.changeKinds && !event.changeKinds.includes('pluginDomain')) return;
             if (event.entityIds && !event.entityIds.some(entityId => {
@@ -92,46 +105,104 @@ export function registerActivePluginCollectionChangeWatch(input: Readonly<{
                     && identity.pluginId === watch.pluginId && identity.collectionId === watch.collectionId);
             })) return;
             notifyWatches([watch]);
-        }, { serverIds: [watch.lifetime.scope.serverId] });
+        }, { serverIds: [watch.lifetime.scope.serverId],
+            reconnect: { readNotCurrent: () => true } });
     }
     retirement = input.lifetime.onRetire(dispose);
     if (!input.lifetime.isCurrent()) dispose();
     return Object.freeze({ dispose });
 }
 
-/** A successful first-page snapshot covers only its incumbent, bound selectors. */
-export function captureActivePluginCollectionReadBasis(input: Readonly<{
+type CollectionReadSelection =
+    | Readonly<{ rowId: string }>
+    | Readonly<{ readBasis: NonNullable<ActivePluginCollectionChangeWatch['readBasis']>; firstPage: boolean }>;
+
+type CollectionReadSettlement = number | 'complete' | 'reconnect';
+
+function settleWatchReadUnavailable(watch: ActivePluginCollectionChangeWatch, startedAt: number): void {
+    if (watch.reconnectRevision === startedAt) {
+        if (watch.pendingInvalidation === null) watch.pendingInvalidation = 'reconnect';
+        return;
+    }
+    // A socket can return before the failed request settles. Spend that wake
+    // once, including when several reads feed the same broad observation.
+    if (watch.notifiedReconnectRevision < watch.reconnectRevision) notifyWatches([watch]);
+}
+
+/** A first-page snapshot covers its exact selectors. Broad watches only receive invalidations. */
+export function captureActivePluginCollectionRead(input: Readonly<{
     pluginId: string;
     collectionId: string;
     lifetime: ActiveServerAccountScopeLifetime;
-    readBasis: Readonly<{ owner: object; key: string }>;
-}>): (changeCursor?: number) => void {
-    const watches = [...activeWatches].filter(watch => watch.pluginId === input.pluginId
-        && watch.collectionId === input.collectionId && watch.lifetime === input.lifetime
-        && watch.readBasis?.owner === input.readBasis.owner && watch.readBasis.key === input.readBasis.key);
-    const acquiring = new Set(watches.filter(watch => watch.lastObservedCursor === null));
-    for (const watch of acquiring) watch.acquiringReads++;
+}> & CollectionReadSelection): (result?: CollectionReadSettlement) => void {
+    const owner = readServerAccountScopeOwnerLifetime(input.lifetime);
+    const broadRevisions = new Map<ActivePluginCollectionChangeWatch, number>();
+    const watches = [...activeWatches].flatMap((watch): Readonly<{
+        watch: ActivePluginCollectionChangeWatch; startedAt: number; acquiring: boolean;
+    }>[] => {
+        if (watch.pluginId !== input.pluginId || watch.collectionId !== input.collectionId) return [];
+        const startedAt = watch.reconnectRevision;
+        if (watch.readBasis === undefined && watch.rowId === undefined) {
+            if (readServerAccountScopeOwnerLifetime(watch.lifetime) === owner) broadRevisions.set(watch, startedAt);
+            return [];
+        }
+        if (watch.lifetime !== input.lifetime) return [];
+        if ('rowId' in input) {
+            return watch.rowId === input.rowId ? [{ watch, startedAt, acquiring: false }] : [];
+        }
+        if (watch.readBasis?.owner !== input.readBasis.owner || watch.readBasis.key !== input.readBasis.key) return [];
+        const acquiring = input.firstPage && watch.lastObservedCursor === null;
+        if (acquiring) watch.acquiringReads++;
+        return [{ watch, startedAt, acquiring }];
+    });
     let settled = false;
-    return changeCursor => {
+    return result => {
         if (settled) return;
         settled = true;
-        for (const watch of watches) {
+        if (result === 'reconnect' && input.lifetime.isCurrent()) {
+            // Broad observers can mount while the opening read is in flight.
+            for (const watch of activeWatches) {
+                if (watch.pluginId === input.pluginId && watch.collectionId === input.collectionId
+                    && watch.readBasis === undefined && watch.rowId === undefined && watch.lifetime.isCurrent()
+                    && readServerAccountScopeOwnerLifetime(watch.lifetime) === owner) {
+                    settleWatchReadUnavailable(watch, broadRevisions.get(watch) ?? 0);
+                }
+            }
+        }
+        for (const { watch, startedAt, acquiring } of watches) {
             if (!activeWatches.has(watch) || !watch.lifetime.isCurrent()) continue;
-            if (changeCursor !== undefined) watch.lastObservedCursor = Math.max(watch.lastObservedCursor ?? 0, changeCursor);
-            if (acquiring.has(watch)) watch.acquiringReads--;
-            if ((watch.acquiringReads !== 0 && watch.lastObservedCursor === null) || watch.pendingChangeCursor === null) continue;
-            const pendingCursor = watch.pendingChangeCursor;
-            watch.pendingChangeCursor = null;
-            if (watch.lastObservedCursor !== null && pendingCursor <= watch.lastObservedCursor) continue;
-            watch.lastObservedCursor = pendingCursor;
-            notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor: pendingCursor }));
+            if (typeof result === 'number') watch.lastObservedCursor = Math.max(watch.lastObservedCursor ?? 0, result);
+            if (acquiring) watch.acquiringReads--;
+            if (result !== undefined && result !== 'reconnect' && watch.pendingInvalidation === 'reconnect') {
+                watch.pendingInvalidation = null;
+            }
+            if ((watch.acquiringReads === 0 || watch.lastObservedCursor !== null) && typeof watch.pendingInvalidation === 'number') {
+                const pendingCursor = watch.pendingInvalidation;
+                watch.pendingInvalidation = null;
+                if (watch.lastObservedCursor === null || pendingCursor > watch.lastObservedCursor) {
+                    watch.lastObservedCursor = pendingCursor;
+                    notifyWatches([watch], Object.freeze({ kind: 'changed', changeCursor: pendingCursor }));
+                    continue;
+                }
+            }
+            if (result === 'reconnect') settleWatchReadUnavailable(watch, startedAt);
         }
     };
+}
+
+export function settleActivePluginCollectionReadUnavailable(
+    settle: (result?: CollectionReadSettlement) => void,
+    outcome: Readonly<{ reason: string; currentnessReadRetryable?: true }>,
+): void {
+    settle(outcome.reason === 'transport-unavailable' || outcome.currentnessReadRetryable ? 'reconnect' : 'complete');
 }
 
 function notifyWatches(watches: Iterable<ActivePluginCollectionChangeWatch>, invalidation?: PluginCollectionInvalidation, change?: PluginAccountDataChangeV1): void {
     for (const watch of watches) {
         if (!activeWatches.has(watch) || !watch.lifetime.isCurrent()) continue;
+        // A feed change or reset satisfies the same pending read demand.
+        if (watch.pendingInvalidation === 'reconnect') watch.pendingInvalidation = null;
+        watch.notifiedReconnectRevision = watch.reconnectRevision;
         try {
             watch.onInvalidated(invalidation, change);
         } catch {
@@ -200,7 +271,7 @@ export function publishActivePluginCollectionChanges(
             }
             continue;
         }
-        const parsed = PluginDomainChangeEntrySchema.safeParse(rawChange);
+        const parsed = safeParsePluginDomainChangeEntry(rawChange);
         if (!parsed.success) continue;
         if (parsed.data.hint.pluginDomain === 'dataKv') {
             const { hint, cursor } = parsed.data;
@@ -235,7 +306,9 @@ export function publishActivePluginCollectionChanges(
                     // Let the pending initial snapshot establish whether this
                     // feed row precedes acquisition. A later fact is delivered
                     // once when that read settles, including read failure.
-                    watch.pendingChangeCursor = Math.max(watch.pendingChangeCursor ?? 0, parsed.data.cursor);
+                    watch.pendingInvalidation = Math.max(
+                        typeof watch.pendingInvalidation === 'number' ? watch.pendingInvalidation : 0, parsed.data.cursor,
+                    );
                 } else {
                     affected.set(watch, Math.max(affected.get(watch) ?? parsed.data.cursor, parsed.data.cursor));
                 }

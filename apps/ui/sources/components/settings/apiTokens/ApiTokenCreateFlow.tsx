@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierBodyEdgeContext, HappierDisclosureToggle, HappierRadioChoiceList, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
-import { API_TOKEN_FULL_GRANT_V1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -15,6 +16,7 @@ import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/Disclosure
 import { Item } from '@/components/ui/lists/Item';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { StepTransitionFrame } from '@/components/ui/motion';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -27,13 +29,15 @@ import { t } from '@/text';
 import { ApiTokenCreateProblem } from './ApiTokenCreateRecovery';
 import { ApiTokenExpiryField } from './ApiTokenExpiryChoiceItem';
 import { ApiTokenRevealBody, ApiTokenRevealDone, type ApiTokenRevealCopy } from './ApiTokenReveal';
-import { isEncryptedAccountAvailability, type ApiTokenSettingsController } from './apiTokenSettingsController';
+import { ApiTokenSavedCredentialField } from './ApiTokenSavedCredentialField';
+import { isEncryptedAccountAvailability, resolveApiTokenExpiryInstant, type ApiTokenSettingsController } from './apiTokenSettingsController';
 import { ApiTokenGrantApproveRow, ApiTokenGrantDeployApprovalRow, ApiTokenGrantLimitedRows, ApiTokenGrantPickerBody, ApiTokenGrantPickerDone,
     apiTokenGrantName, describeApiTokenGrantStep, doesApiTokenGrantPickerFill, type ApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
 import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, apiTokenGrantOffersDeployChoice, apiTokenGrantSendsMessages, areApiTokenGrantsEqual,
     isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
 import { useApiTokenGrantProfileLabel } from './grant/useApiTokenGrantCatalogs';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
+import { usePrivateSavedCredentials, type PrivateSavedCredential } from './usePrivateSavedCredentials';
 
 type AccessChoice = 'readOnly' | 'full' | 'limited';
 type GrantStep = Readonly<{ picker: ApiTokenGrantPicker; start: ApiTokenGrantV1 }>;
@@ -113,6 +117,21 @@ export function ApiTokenCreateFlow(props: Readonly<{
     // A Home that asks for the Team answer has it in view.
     const moreOpen = moreOpened ?? (moreOn || state.operationError === 'team_authentication_required');
 
+    // A saved credential is used by plugin Actions, so a token that can run none of them isn't offered one.
+    const { credentials } = usePrivateSavedCredentials();
+    const offersCredential = credentials.length > 0 && choice !== 'readOnly' && evaluateApiTokenGrantV1({
+        grant, actionId: ACTION_INVOKE_ACTION_ID_V1, surface: 'api', contributedActionAdmission: 'pre_open',
+    }).ok;
+    const [pickedCredential, setPickedCredential] = React.useState<PrivateSavedCredential | null>(null);
+    const credential = offersCredential ? credentials.find(row => row.key === pickedCredential?.key) ?? null : null;
+    const [sentCredential, setSentCredential] = React.useState<PrivateSavedCredential | null>(null);
+    const create = React.useCallback(() => {
+        setSentCredential(credential);
+        return controller.createToken(credential ? {
+            draft, expiresAt: resolveApiTokenExpiryInstant(draft.expiryPreset, Date.now()), privateCredential: credential.ref,
+        } : undefined);
+    }, [controller, credential, draft]);
+
     const canSubmit = draft.label.trim().length > 0 && !pending && !state.recoveryTokenId
         && (draft.access !== 'limited' || isApiTokenGrantDraftSendable(grant));
 
@@ -146,10 +165,10 @@ export function ApiTokenCreateFlow(props: Readonly<{
                 testID="settings-api-tokens-create-submit"
                 disabled={!canSubmit}
                 loading={pending}
-                action={() => controller.createToken()}
+                action={create}
             />
         </ModalCardFooterActions>
-    ), [actionsNote, canSubmit, controller, finishSteps, onClose, pending, picker, reducedMotion, reveal, styles, theme]);
+    ), [actionsNote, canSubmit, create, finishSteps, onClose, pending, picker, reducedMotion, reveal, styles, theme]);
 
     const step = picker === null ? null : describeApiTokenGrantStep(picker, name);
     const backRef = React.useRef(backStep);
@@ -211,6 +230,17 @@ export function ApiTokenCreateFlow(props: Readonly<{
                             copy={props.revealCopy}
                             accessory={props.revealAccessory}
                         />
+                        {state.createError && sentCredential ? (
+                            <HappierBodyEdgeContext.Provider value>
+                                <SurfaceStateCard
+                                    testID="settings-api-tokens-credential-not-connected"
+                                    kind="warning"
+                                    size="line"
+                                    title={t('apiTokenActions.credentialNotConnected', { name: sentCredential.name })}
+                                    accessibilitySemantics="alert"
+                                />
+                            </HappierBodyEdgeContext.Provider>
+                        ) : null}
                         {props.revealSteps}
                     </View>
                 ) : picker !== null ? (
@@ -236,7 +266,7 @@ export function ApiTokenCreateFlow(props: Readonly<{
                                     editable={!pending}
                                     onChangeText={(label) => setDraft({ ...draft, label })}
                                     returnKeyType="done"
-                                    onSubmitEditing={() => { if (canSubmit) void controller.createToken(); }}
+                                    onSubmitEditing={() => { if (canSubmit) void create(); }}
                                 />
                             </FieldItem>
                             <FieldItem label={t('settingsApiTokens.create.expiry')} style={styles.expiry}>
@@ -256,6 +286,9 @@ export function ApiTokenCreateFlow(props: Readonly<{
                                 options={options}
                             />
                         </FieldItem>
+                        {offersCredential ? (
+                            <ApiTokenSavedCredentialField credentials={credentials} value={credential} onChange={setPickedCredential} disabled={pending} />
+                        ) : null}
                         {/* Rows on the sheet's own edge, not on a section's inset. */}
                         <HappierBodyEdgeContext.Provider value>
                             <View>

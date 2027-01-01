@@ -16,7 +16,7 @@
  */
 
 import { buildMarkdownProseCss } from '../markdownEditorProseStyle';
-import { TIPTAP_WEBVIEW_BUNDLE_JS, TIPTAP_WEBVIEW_CSS } from './tiptapWebViewBundle.generated';
+import { TIPTAP_WEBVIEW_CSS } from './tiptapWebViewBundle.generated';
 
 /**
  * System font stacks the WebView can resolve without the bundled app fonts
@@ -52,6 +52,8 @@ export function buildTiptapWebViewHtml(params: Readonly<{
     maxChunkBytes: number;
     uiFontScale?: number;
     osFontScale?: number;
+    /** Offline TipTap runtime loaded from its packaged asset; empty fails closed to raw mode (D9). */
+    embeddedBundle?: string;
 }>): string {
     const themeJson = JSON.stringify(params.theme);
     const readOnly = params.readOnly ? 'true' : 'false';
@@ -86,7 +88,7 @@ export function buildTiptapWebViewHtml(params: Readonly<{
         uiFontScale: proseScale,
     });
 
-    const embeddedBundle = typeof TIPTAP_WEBVIEW_BUNDLE_JS === 'string' ? TIPTAP_WEBVIEW_BUNDLE_JS.trim() : '';
+    const embeddedBundle = typeof params.embeddedBundle === 'string' ? params.embeddedBundle.trim() : '';
     const hasEmbeddedBundle = embeddedBundle.length > 0;
     const proseMirrorCss = typeof TIPTAP_WEBVIEW_CSS === 'string' ? TIPTAP_WEBVIEW_CSS : '';
 

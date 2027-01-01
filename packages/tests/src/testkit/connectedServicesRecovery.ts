@@ -167,7 +167,8 @@ export const CLAUDE_CODE_E2E_OAUTH_SCOPE =
 type RecoveryTokenServerResponse = Readonly<{ status: number; body: unknown }>;
 
 export async function startConnectedServiceRecoveryTokenServer(params: Readonly<{
-  respond: (request: RecoveryTokenServerRequest) => RecoveryTokenServerResponse | Promise<RecoveryTokenServerResponse>;
+  respond: (request: RecoveryTokenServerRequest & Readonly<{ authorization: string | undefined }>) =>
+    RecoveryTokenServerResponse | Promise<RecoveryTokenServerResponse>;
 }>): Promise<ConnectedServiceRecoveryTokenServer> {
   const requests: RecoveryTokenServerRequest[] = [];
   const server = createServer((req, res) => {
@@ -186,7 +187,7 @@ export async function startConnectedServiceRecoveryTokenServer(params: Readonly<
       };
       requests.push(request);
       try {
-        const response = await params.respond(request);
+        const response = await params.respond({ ...request, authorization: req.headers.authorization });
         res.statusCode = response.status;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(response.body));
@@ -393,7 +394,7 @@ export async function startConnectedServiceRecoveryProxy(params: Readonly<{
 
 /** Stores a sign-in the way the App does. */
 export async function createConnectedServiceProfile(params: Readonly<{
-  fixture: ConnectedServiceCredentialFixture;
+  fixture: ConnectedServiceCredentialFixture | (Pick<ConnectedServiceCredentialFixture, 'serverBaseUrl' | 'auth'> & Readonly<{ accountMode: 'plain' }>);
   serviceId: ConnectedServiceId;
   profileId: string;
   providerEmail: string;
@@ -430,20 +431,21 @@ export async function createConnectedServiceProfile(params: Readonly<{
       expiresAtMs: String(expiresAt),
     } : { [params.apiKeyField ?? 'token']: params.apiKey },
   });
-  const contentRoot = params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret);
-  const content = sealQualifiedConnectedAccountContentEnvelope({
-    writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
-    kind: 'credential', accountMode: 'e2ee',
-    material: params.fixture.machineKey
-      ? {
-        type: 'dataKey',
-        machineKey: params.fixture.machineKey,
-        contentRoot,
-      }
-      : { type: 'legacy', secret: params.fixture.accountSecret, contentRoot },
-    payload,
-    randomBytes: (length) => randomBytes(length),
-  });
+  const fixture = params.fixture;
+  const content = 'accountMode' in fixture
+    ? sealQualifiedConnectedAccountContentEnvelope({ accountMode: fixture.accountMode, kind: 'credential', payload, randomBytes })
+    : await (async () => {
+      const contentRoot = fixture.contentRoot ?? deriveAccountContentRootV2(fixture.accountSecret);
+      return sealQualifiedConnectedAccountContentEnvelope({
+        writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: fixture.serverBaseUrl, token: fixture.auth.token }),
+        kind: 'credential', accountMode: 'e2ee',
+        material: fixture.machineKey
+          ? { type: 'dataKey', machineKey: fixture.machineKey, contentRoot }
+          : { type: 'legacy', secret: fixture.accountSecret, contentRoot },
+        payload,
+        randomBytes,
+      });
+    })();
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
     ref, authenticationModeId: params.apiKey === undefined ? 'oauth' : 'api-key', content,
     ...(params.expectedQualifiedCredentialRevision

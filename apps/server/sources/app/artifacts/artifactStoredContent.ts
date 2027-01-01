@@ -1,11 +1,19 @@
+import { stripArtifactVersionDetailsFromHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
+import { isDeepStrictEqual } from "node:util";
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactPrivateRevisionMetadataV1Schema, ArtifactPrivateRevisionMetadataV1StoredSchema, type ArtifactPrivateRevisionMetadataV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import {
+    buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1, joinPlainArtifactRevisionFrameV1,
+    readArtifactManagerFactsV1, readArtifactRevisionDetailsFrameV1, readBoundPlainArtifactRevisionFrameV1, type ArtifactRevisionDetailsFrameV1,
+    type PlainArtifactRevisionFrameV1,
+} from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
-import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { StoredJsonContentEnvelopeSchema, isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
@@ -36,12 +44,16 @@ type ArtifactContentField = "header" | "body" | "provenance";
 export type ArtifactStorageOwner = Readonly<{ owner: ArtifactOwnerV1; accountId?: never }>
     | Readonly<{ accountId: string; owner?: never }>;
 
+export const HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1 = [
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+] as const;
+
 export function isHostedDeploymentArtifactStoredKind(kind: string | null): boolean {
-    return kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
-        || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 || kind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1;
+    return kind !== null && HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1.includes(kind as typeof HOSTED_DEPLOYMENT_ARTIFACT_STORED_KINDS_V1[number]);
 }
 
-/** Private metadata follows Account mode and its independent key, never the public content key. */
 type ArtifactProvenanceModeParams = Readonly<{
     mode: EffectiveAccountEncryptionMode; artifactId: string; bodyVersion: number;
     provenance: Uint8Array | null | undefined; provenanceDataEncryptionKey: Uint8Array | null | undefined;
@@ -50,37 +62,40 @@ type ArtifactProvenanceModeParams = Readonly<{
 export function artifactProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams & Readonly<{
     accountRecipientAdmitted?: boolean;
 }>): boolean {
-    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1Schema, envelope =>
-        isLegacyEncryptedDataKeyEnvelopeV1(envelope) || (params.accountRecipientAdmitted === true
-            && readEncryptedDataKeyEnvelopeV1Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG));
+    const key = params.provenanceDataEncryptionKey;
+    if (key && !isLegacyEncryptedDataKeyEnvelopeV1(key) && !(params.accountRecipientAdmitted === true
+        && readEncryptedDataKeyEnvelopeV1Tag(key) === ENCRYPTED_DATA_KEY_OTHER_TAG)) return false;
+    return artifactStoredProvenanceMatchesAccountMode(params);
 }
 
-/** Persisted metadata projects known fields, but keeps the same mode and revision checks. */
 export function artifactStoredProvenanceMatchesAccountMode(params: ArtifactProvenanceModeParams): boolean {
-    return provenanceMatchesAccountMode(params, ArtifactPrivateRevisionMetadataV1StoredSchema,
-        envelope => readEncryptedDataKeyEnvelopeV1Tag(envelope) !== null);
+    const key = params.provenanceDataEncryptionKey;
+    if (key && (params.mode === 'plain' || readEncryptedDataKeyEnvelopeV1Tag(key) === null)) return false;
+    if (params.provenance == null) return true;
+    const frame = readArtifactRevisionDetailsFrameV1(params);
+    return frame !== undefined && frameMatchesMode(params, frame) && (params.mode === 'plain' || !frame.managers || !!key);
 }
 
-function provenanceMatchesAccountMode(params: ArtifactProvenanceModeParams,
-    schema: typeof ArtifactPrivateRevisionMetadataV1Schema, isAdmittedEnvelope: (bytes: Uint8Array) => boolean): boolean {
-    if (params.mode === "plain") {
-        if (params.provenanceDataEncryptionKey != null) return false;
-        if (params.provenance == null) return true;
-        return readBoundPlainArtifactProvenance(params, decodePlainArtifactStoredContent(params.provenance), schema) !== null;
+function frameMatchesMode(binding: Pick<ArtifactProvenanceModeParams, 'mode' | 'artifactId' | 'bodyVersion'>,
+    frame: ArtifactRevisionDetailsFrameV1): boolean {
+    if (binding.mode === 'plain') return readBoundPlainArtifactRevisionFrameV1(binding, frame) !== undefined;
+    try {
+        return [frame.managers, frame.readers].every(part => !part || (part.t === 'encrypted'
+            && readSessionDataKeyBundleV0(privacyKit.decodeBase64(part.c)).status === 'ready'));
+    } catch {
+        return false;
     }
-    if (params.provenanceDataEncryptionKey != null && !isAdmittedEnvelope(params.provenanceDataEncryptionKey)) return false;
-    return params.provenance == null || (params.provenanceDataEncryptionKey != null
-        && readSessionDataKeyBundleV0(params.provenance).status === "ready");
 }
 
-function readBoundPlainArtifactProvenance(
-    params: Pick<ArtifactProvenanceModeParams, 'artifactId' | 'bodyVersion'>,
-    value: unknown,
-    schema: typeof ArtifactPrivateRevisionMetadataV1Schema,
-): ArtifactPrivateRevisionMetadataV1 | null {
-    const parsed = schema.safeParse(value);
-    return parsed.success && parsed.data.artifactId === params.artifactId && parsed.data.bodyVersion === params.bodyVersion
-        ? parsed.data : null;
+function plainArtifactAttributionMatchesWriter(
+    actorAccountId: string,
+    { savedBy, checks, skillCreator }: Pick<ArtifactRevisionProvenanceV1, 'savedBy' | 'checks' | 'skillCreator'>,
+): boolean {
+    return [savedBy, checks?.by, skillCreator].every(author => !author || author.accountId === actorAccountId);
+}
+
+export function artifactRevisionFrameBytes(mode: EffectiveAccountEncryptionMode, frame: ArtifactRevisionDetailsFrameV1) {
+    return frame.managers || frame.readers ? privacyKit.decodeBase64(encodeArtifactRevisionDetailsFrameV1(mode, definedFacts(frame))) : null;
 }
 
 function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -120,8 +135,8 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     body: Uint8Array;
     dataEncryptionKey: Uint8Array;
     kind?: string | null;
-    /** Internal authority supplied by the Account notice writer. */
-    homeSealedNotice?: true;
+    /** Internal authority supplied by the Home's Account recipient sealer. */
+    homeSealedArtifact?: true;
     /** Set only after recipient admission or when comparing an exact retained owner envelope. */
     accountRecipientAdmitted?: boolean;
 }>): boolean {
@@ -134,13 +149,12 @@ export function artifactStoredContentMatchesAccountMode(params: Readonly<{
     }
     {
         const ownerTag = readEncryptedDataKeyEnvelopeV1Tag(params.dataEncryptionKey);
-        // The Home has no content root, so the notices it writes to a switched Account
-        // are wrapped OTHER to that Account's current PQ key (`writeAccountNotice`).
-        const homeSealedNotice = params.homeSealedNotice === true
+        const kind = readArtifactKindFromHintV1(decodeArtifactKindV1(params.kind).kindHint);
+        const homeSealedArtifact = params.homeSealedArtifact === true
             && ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG
-            && decodeArtifactKindV1(params.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1;
+            && (kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || kind === APPROVAL_ARTIFACT_KINDS_V1.builtIn);
         const currentAccount = ownerTag === ENCRYPTED_DATA_KEY_OTHER_TAG && params.accountRecipientAdmitted === true;
-        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedNotice && !currentAccount) return false;
+        if (ownerTag !== ENCRYPTED_DATA_KEY_LEGACY_TAG && ownerTag !== ENCRYPTED_DATA_KEY_SELF_TAG && !homeSealedArtifact && !currentAccount) return false;
     }
     return !isPlainStoredContent(params.header) && !isPlainStoredContent(params.body);
 }
@@ -172,6 +186,14 @@ export function storePlainArtifactDbBytes(params: PlainArtifactDbWrite): Uint8Ar
     }
 
     return sealPlainArtifactDbBytes(params);
+}
+
+/** Plain headers are frequently sent to other audiences; file the location only in version details. */
+export function stripPlainArtifactHeaderLocation(bytes: Uint8Array): Uint8Array {
+    const header = decodePlainArtifactStoredContent(bytes);
+    if (!header || typeof header !== 'object' || Array.isArray(header)
+        || !('returned' in header || 'projectKey' in header || 'projectSourceId' in header)) return bytes;
+    return privacyKit.decodeBase64(encodePlainArtifactStoredContent(stripArtifactVersionDetailsFromHeaderV1(header)));
 }
 
 function sealPlainArtifactDbBytes(params: PlainArtifactDbWrite): Uint8Array<ArrayBuffer> {
@@ -306,40 +328,97 @@ export function openArtifactStoredContentPair(params: ArtifactStorageOwner & Rea
     return body ? { header, body } : null;
 }
 
-/** Open and parse the stored plain envelope once for metadata that will be projected. */
-export function openPlainArtifactProvenance(params: ArtifactStorageOwner & Readonly<{
-    artifactId: string; bodyVersion: number; dataEncryptionKey: Uint8Array;
-    provenanceDataEncryptionKey: Uint8Array | null; content: Uint8Array;
-}>) {
-    if (params.provenanceDataEncryptionKey !== null) return null;
-    const opened = openArtifactStoredContentBytes({ ...params, mode: 'plain', field: 'provenance' });
-    if (!opened) return null;
-    const raw = decodePlainArtifactStoredContent(opened);
-    const metadata = readBoundPlainArtifactProvenance(params, raw, ArtifactPrivateRevisionMetadataV1StoredSchema);
-    // Keep the validated envelope's original fields for same-version writes.
-    return metadata ? { metadata, raw: raw as { provenance: Record<string, unknown> } } : null;
+/**
+ * The version details one save stores. The writer's own part is admitted; a managers' part the writer didn't or may not
+ * send stays the current one, untouched, with the version that sealed it.
+ */
+export function prepareArtifactRevisionDetailsWrite(input: ArtifactStorageOwner & Readonly<{
+    mode: EffectiveAccountEncryptionMode; artifactId: string; bodyVersion: number; dataEncryptionKey: Uint8Array;
+    actorAccountId: string; sameVersion: boolean; mayWriteManagers: boolean;
+    submitted?: Uint8Array; stored: Uint8Array | null;
+}>): { ok: true; provenance: Uint8Array<ArrayBuffer> | null } | { ok: false; error: 'invalid-params' | 'internal' } {
+    const submitted = input.submitted && readArtifactRevisionDetailsFrameV1({ mode: input.mode, provenance: input.submitted });
+    if (input.submitted && (!submitted || submitted.managers?.from !== undefined || !frameMatchesMode(input, submitted))) {
+        return { ok: false, error: 'invalid-params' };
+    }
+    const opened = input.stored
+        ? readArtifactStoredContentBytes({ ...input, field: 'provenance', content: input.stored }) : null;
+    if (opened === 'storage_key_unavailable') return { ok: false, error: 'internal' };
+    const storedVersion = input.sameVersion ? input.bodyVersion : input.bodyVersion - 1;
+    const stored = readArtifactRevisionDetailsFrameV1({ mode: input.mode, provenance: opened });
+    const sentManagers = input.mayWriteManagers ? submitted?.managers : undefined;
+
+    if (input.mode === 'e2ee') {
+        return { ok: true, provenance: artifactRevisionFrameBytes(input.mode, {
+            managers: sentManagers ?? keepManagers(stored?.managers, storedVersion, input.sameVersion),
+            readers: submitted?.readers ?? (input.sameVersion ? stored?.readers : undefined),
+        }) };
+    }
+
+    const current = stored && readBoundPlainArtifactRevisionFrameV1({ artifactId: input.artifactId, bodyVersion: storedVersion }, stored);
+    const keptManagers = keepManagers(current?.managers, storedVersion, input.sameVersion);
+    if (!submitted) return { ok: true, provenance: artifactRevisionFrameBytes(input.mode, { managers: keptManagers }) };
+    const plain = readBoundPlainArtifactRevisionFrameV1(input, submitted);
+    const facts = plain && joinPlainArtifactRevisionFrameV1(plain);
+    if (!facts) return { ok: false, error: 'invalid-params' };
+    const currentReaders = current?.readers?.v.facts;
+    // Split again: a private Project never stays in the part every reader receives.
+    const split = buildPlainArtifactRevisionFrameV1({ ...input, provenance: facts, writeManagers: sentManagers !== undefined });
+    const readers = split.readers?.v.facts;
+    const managers = split.managers?.v.facts;
+    const currentManagers = current?.managers && readArtifactManagerFactsV1(current.managers);
+
+    if (!input.sameVersion) {
+        const sameCreator = readers?.skillCreator !== undefined && isDeepStrictEqual(readers.skillCreator, currentReaders?.skillCreator);
+        if (!plainArtifactAttributionMatchesWriter(input.actorAccountId, {
+            savedBy: readers?.savedBy, checks: readers?.checks, skillCreator: sameCreator ? undefined : readers?.skillCreator,
+        })) return { ok: false, error: 'invalid-params' };
+        // The Session that made a skill is recorded once; a later save can't name another one for the same creator.
+        const { skillCreatorSession, ...sentFacts } = managers ?? {};
+        const creatorSession = sameCreator ? currentManagers?.skillCreatorSession : skillCreatorSession;
+        return { ok: true, provenance: artifactRevisionFrameBytes(input.mode, {
+            managers: managers ? managersPart(input, { ...sentFacts,
+                ...(creatorSession === undefined ? {} : { skillCreatorSession: creatorSession }) }) : keptManagers,
+            readers: split.readers,
+        }) };
+    }
+
+    // The version stays: who saved it, from where and what it restored don't change with its title.
+    const { checks, returned, projectKey, projectSourceId } = readers ?? {};
+    const sameChecks = isDeepStrictEqual(checks, currentReaders?.checks);
+    if (!sameChecks && !plainArtifactAttributionMatchesWriter(input.actorAccountId, { checks })) return { ok: false, error: 'invalid-params' };
+    const readerFacts = { ...currentReaders };
+    if (!sameChecks) readerFacts.checks = checks;
+    if (returned !== undefined) readerFacts.returned = returned;
+    if (submitted.readers || managers) Object.assign(readerFacts, { projectKey, projectSourceId });
+    const { projectKey: _key, projectSourceId: _source, checksSession: currentChecksSession, ...versionFacts } = currentManagers ?? {};
+    return { ok: true, provenance: artifactRevisionFrameBytes(input.mode, {
+        managers: managers ? managersPart(input, definedFacts({ ...versionFacts,
+            projectKey: managers.projectKey, projectSourceId: managers.projectSourceId,
+            checksSession: sameChecks ? currentChecksSession : managers.checksSession })) : keptManagers,
+        readers: hasDetailFacts(readerFacts) ? { t: 'plain', v: {
+            v: 1, artifactId: input.artifactId, bodyVersion: input.bodyVersion, part: 'readers', facts: definedFacts(readerFacts),
+        } } : undefined,
+    }) };
 }
 
-export function replacePlainArtifactVersionChecks(
-    owner: ArtifactOwnerV1,
-    row: Readonly<{ id: string; bodyVersion: number; dataEncryptionKey: Uint8Array;
-        provenance: Uint8Array | null; provenanceDataEncryptionKey: Uint8Array | null }>,
-    submitted: Uint8Array,
-) {
-    if (!row.provenance || row.provenanceDataEncryptionKey !== null) return { ok: false, error: 'invalid-params' } as const;
-    const binding = { artifactId: row.id, bodyVersion: row.bodyVersion };
-    const update = readBoundPlainArtifactProvenance(binding, decodePlainArtifactStoredContent(submitted), ArtifactPrivateRevisionMetadataV1Schema);
-    if (!update) return { ok: false, error: 'invalid-params' } as const;
-    const current = openPlainArtifactProvenance({
-        ...binding, owner, dataEncryptionKey: row.dataEncryptionKey,
-        provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance,
-    });
-    if (!current) return { ok: false, error: 'internal' } as const;
-    const { checks: _previousChecks, ...unchanged } = current.raw.provenance;
-    const { checks } = update.provenance;
-    return { ok: true, provenance: privacyKit.decodeBase64(encodePlainArtifactStoredContent({
-        ...current.raw, provenance: { ...unchanged, ...(checks === undefined ? {} : { checks }) },
-    })) } as const;
+type PlainManagers = NonNullable<PlainArtifactRevisionFrameV1['managers']>;
+
+function managersPart({ artifactId, bodyVersion }: Readonly<{ artifactId: string; bodyVersion: number }>,
+    facts: PlainManagers['v']['facts']): PlainManagers {
+    return { t: 'plain', v: { v: 1, artifactId, bodyVersion, part: 'managers', facts } };
+}
+
+function keepManagers<T extends { from?: number }>(part: T | undefined, storedVersion: number, sameVersion: boolean): T | undefined {
+    return !part || sameVersion || part.from !== undefined ? part : { ...part, from: storedVersion };
+}
+
+function definedFacts<T extends object>(facts: T): T {
+    return Object.fromEntries(Object.entries(facts).filter(([, value]) => value !== undefined)) as T;
+}
+
+function hasDetailFacts(facts?: object): boolean {
+    return Object.values(facts ?? {}).some(value => value !== undefined);
 }
 
 /** Open server at-rest private metadata and validate its Account mode and revision binding. */
@@ -390,18 +469,31 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
                 || row.provenanceDataEncryptionKey !== null) return refuse('invalid_stored_content');
             const teamId = destinations.get(artifactId)!;
             const owner = { kind: 'team' as const, teamId };
-            const openAndReseal = (field: ArtifactContentField, content: Uint8Array, bodyVersion?: number):
-                Uint8Array<ArrayBuffer> | 'invalid_stored_content' | 'storage_key_unavailable' => {
+            type Transferred = Uint8Array<ArrayBuffer> | 'invalid_stored_content' | 'storage_key_unavailable';
+            function openAndReseal(field: 'header' | 'body', content: Uint8Array): Transferred;
+            /** Details in a form this Home doesn't know go over as absent. */
+            function openAndReseal(field: 'provenance', content: Uint8Array, bodyVersion: number): Transferred | null;
+            function openAndReseal(field: ArtifactContentField, content: Uint8Array, bodyVersion?: number): Transferred | null {
                 const opened = readArtifactStoredContentBytes({ accountId, artifactId, field, content,
                     mode: 'plain', dataEncryptionKey: row.dataEncryptionKey });
                 if (opened === 'storage_key_unavailable' || opened === null) return opened ?? 'invalid_stored_content';
-                if (bodyVersion !== undefined && !artifactStoredProvenanceMatchesAccountMode({
-                    mode: 'plain', artifactId, bodyVersion, provenance: opened, provenanceDataEncryptionKey: null,
-                })) return 'invalid_stored_content';
+                let transferred = opened;
+                if (bodyVersion !== undefined) {
+                    const frame = readArtifactRevisionDetailsFrameV1({ mode: 'plain', provenance: opened });
+                    if (frame === undefined) return null;
+                    const details = readBoundPlainArtifactRevisionFrameV1({ artifactId, bodyVersion }, frame);
+                    if (!details) return 'invalid_stored_content';
+                    if (details.managers) {
+                        // The Team's managers don't learn which private Project the person kept it in.
+                        const { projectKey: _key, projectSourceId: _source, ...facts } = details.managers.v.facts;
+                        const managers = { ...details.managers, v: { ...details.managers.v, facts } };
+                        transferred = privacyKit.decodeBase64(encodeArtifactRevisionDetailsFrameV1('plain', { ...details, managers }));
+                    }
+                }
                 // Preserve past sealing when the default for new writes has since changed.
                 return serverSealed || !isPlainStoredContent(content)
-                    ? sealPlainArtifactDbBytes({ owner, artifactId, field, content: opened }) : opened;
-            };
+                    ? sealPlainArtifactDbBytes({ owner, artifactId, field, content: transferred }) : transferred;
+            }
             const header = openAndReseal('header', row.header);
             if (typeof header === 'string') return refuse(header);
             const revisions = [];
@@ -416,7 +508,7 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
             const [head, ...history] = revisions;
             if (!head) return refuse('invalid_stored_content');
             writes.push(async () => {
-                await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, artifactId, head.bodyVersion);
+                await eraseArtifactBlobRevisionsForTeamTransferInTx(tx, artifactId, row.bodyVersion, head.bodyVersion);
                 await tx.artifact.update({ where: { id: artifactId, accountId }, data: {
                     accountId: null, ownerTeamId: teamId, teamEncryptionMode: 'plain',
                     header, body: head.body, provenance: head.provenance, updatedAt,
@@ -432,6 +524,17 @@ export async function preparePlainArtifactTeamTransfersInTx(tx: Tx, accountId: s
 }
 
 /** The chosen head is stored on the parent. Blob files and their inventory rows are erased by the Account owner. */
-export async function eraseArtifactBlobRevisionsForTeamTransferInTx(tx: Tx, artifactId: string, headBodyVersion: number): Promise<void> {
+export async function eraseArtifactBlobRevisionsForTeamTransferInTx(
+    tx: Tx, artifactId: string, previousHeadBodyVersion: number, headBodyVersion: number,
+): Promise<void> {
+    const erased = await tx.artifactRevision.findMany({
+        where: { artifactId, blobId: { not: null }, bodyVersion: { not: headBodyVersion } },
+        select: { bodyVersion: true },
+    });
+    const versions = erased.map(row => row.bodyVersion);
+    if (previousHeadBodyVersion !== headBodyVersion) versions.push(previousHeadBodyVersion);
+    for (const chunk of portableQueryChunks({ values: versions, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevisionAcceptance.deleteMany({ where: { artifactId, bodyVersion: { in: [...chunk] } } });
+    }
     await tx.artifactRevision.deleteMany({ where: { artifactId, OR: [{ blobId: { not: null } }, { bodyVersion: headBodyVersion }] } });
 }

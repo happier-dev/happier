@@ -77,6 +77,19 @@ describe('resolveSessionViewHeaderProps external Agent status', () => {
     expect(resolveSessionViewHeaderProps({ ...base, session: { ...session, encryptionMode: 'e2ee' } }).subtitleState ?? '')
       .not.toContain(t('settingsAccount.notEndToEndEncrypted'));
   });
+  it('tells an encrypted Account that its Home can read a plain Session', () => {
+    const base = input();
+    const plainText = t('settingsAccount.notEndToEndEncrypted');
+    const plain = { ...base, session: { ...base.session, encryptionMode: 'plain' as const } };
+    const told = resolveSessionViewHeaderProps({ ...plain, accountEncrypted: true });
+    expect(told.subtitleState).toBe(plainText);
+    expect(told.subtitle).toBe(resolveSessionViewHeaderProps(plain).subtitle);
+    // An Account without encryption expects this of all its Sessions; an encrypted Session has nothing to tell.
+    expect(resolveSessionViewHeaderProps({ ...plain, accountEncrypted: false }).subtitleState).toBeUndefined();
+    expect(resolveSessionViewHeaderProps({
+      ...base, session: { ...base.session, encryptionMode: 'e2ee' }, accountEncrypted: true,
+    }).subtitleState).toBeUndefined();
+  });
   it('keeps Cloud navigation visible offline and distinguishes an accepted turn from a created thread', async () => {
     const offline = { ...input(runtime({
       state: 'unknown', labelKey: 'status.externalStatusUnknown', tone: 'muted',

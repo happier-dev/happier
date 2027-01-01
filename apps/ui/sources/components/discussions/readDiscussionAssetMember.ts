@@ -8,7 +8,7 @@ import {
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 
-import { readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
+import { readInstalledAssetPacks, readLoadedInstalledAssetPacks } from '@/components/store/catalog/storeAssetsInstalled';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -124,7 +124,18 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
     const cancellation = mergeAbortSignals([signal, retired.signal]);
     const options = { scope: lifetime, signal: cancellation.signal };
     try {
-        let installed: ReturnType<typeof readLoadedInstalledAssetPacks> | undefined;
+        let held: ReturnType<typeof readLoadedInstalledAssetPacks> | undefined;
+        let installed: ReturnType<typeof readInstalledAssetPacks> | undefined;
+        const packIds = references.filter(reference => !ArtifactCreateIdV1Schema.safeParse(reference.packId).success)
+            .map(reference => reference.packId);
+        const readInstalledMember = (packs: Awaited<ReturnType<typeof readInstalledAssetPacks>>, reference: RegistryAssetMessageReferenceV1) => {
+            for (const entry of packs) {
+                if (entry.publishedPackId !== reference.packId) continue;
+                const member = readRegistryAssetMemberBytesV1(entry.pack, reference);
+                if (member) return member;
+            }
+            return null;
+        };
         return await Promise.all(references.map(async reference => {
             try {
                 if (ArtifactCreateIdV1Schema.safeParse(reference.packId).success) {
@@ -141,17 +152,15 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
                         const result = await http.getJson(url);
                         if (!result.ok) throw new RegistryFetchErrorV1(result.status);
                         return { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt };
-                    }, { scope: lifetime, signal: shared }), shared), options).catch(error => {
+                    }, { scope: lifetime, signal: shared }), shared), options).catch(async error => {
                     // A publication answer always wins. The Account's copy is only an offline fallback.
                     const catalogUnavailable = error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable';
                     if (cancellation.signal.aborted || (!catalogUnavailable && !readServerUnreachableFetchCode(error))) return null;
-                    installed ??= readLoadedInstalledAssetPacks(lifetime, new Set(references.map(item => item.packId)));
-                    for (const entry of installed) {
-                        if (entry.publishedPackId !== reference.packId) continue;
-                        const member = readRegistryAssetMemberBytesV1(entry.pack, reference);
-                        if (member) return member;
-                    }
-                    return null;
+                    held ??= readLoadedInstalledAssetPacks(lifetime, new Set(packIds));
+                    const member = readInstalledMember(held, reference);
+                    if (member) return member;
+                    installed ??= readInstalledAssetPacks(cancellation.signal, undefined, packIds, lifetime);
+                    return readInstalledMember(await installed, reference);
                 });
             } catch {
                 // The authored label stays readable when this exact member cannot be opened.

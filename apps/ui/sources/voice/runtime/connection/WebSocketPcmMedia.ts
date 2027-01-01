@@ -25,6 +25,7 @@ type CanonicalMicPort = Readonly<{
   isMuted?(): boolean;
   getStream(): MediaStream | null;
   getAudioContext?(): AudioContext | null;
+  ensurePlaybackContext?(): AudioContext | null;
 }>;
 
 type OutputScheduler = Readonly<{
@@ -237,6 +238,7 @@ export function createWebSocketPcmMedia(input: Readonly<{
   output: Readonly<{ sampleRate: number }>;
   onInputChunk(base64Pcm16Le: string): void;
   onInputError?(error: WebPcmCaptureError): void;
+  onInputReady?(): void;
   onOutputLevel?(level: number): void;
   createCapture?: typeof createWebPcmCapture;
   createOutputScheduler?: CreateOutputScheduler;
@@ -244,6 +246,8 @@ export function createWebSocketPcmMedia(input: Readonly<{
   const createCapture = input.createCapture ?? createWebPcmCapture;
   const createOutputScheduler = input.createOutputScheduler ?? createDefaultOutputScheduler;
   let capture: WebPcmCapture | null = null;
+  let mediaSignal: AbortSignal | null = null;
+  let captureStart: Promise<void> | null = null;
   let playback: OutputScheduler | null = null;
   let stopped = false;
   let stopPromise: Promise<void> | null = null;
@@ -286,6 +290,8 @@ export function createWebSocketPcmMedia(input: Readonly<{
     const currentCapture = capture;
     const currentPlayback = playback;
     capture = null;
+    mediaSignal = null;
+    captureStart = null;
     playback = null;
     latestInputLevel = 0;
     stopPromise = (async () => {
@@ -301,12 +307,72 @@ export function createWebSocketPcmMedia(input: Readonly<{
     await stopPromise;
   };
 
+  const startCapture = async (signal: AbortSignal): Promise<void> => {
+    let captureFailure: Error | null = null;
+    const startingCapture = createCapture({
+      mic: {
+        reportsTrackEnd: input.mic.reportsTrackEnd,
+        ensureActive: input.mic.ensureActive ?? (async () => {}),
+        isMuted: input.mic.isMuted ?? (() => false),
+        getStream: input.mic.getStream,
+        getAudioContext: input.mic.getAudioContext,
+      },
+      format: { sampleRate: input.input.sampleRate, channels: 1, encoding: 'pcm16le' },
+      chunkMs: input.input.chunkMs,
+      maxChunkAgeMs: MAX_INPUT_AGE_MS,
+      fallback: 'allow_script_processor',
+      signal,
+      onError(error) {
+        if (capture !== startingCapture) return;
+        const failure = Object.assign(new Error(error), { code: error });
+        captureFailure = failure;
+        try {
+          input.onInputError?.(error);
+        } catch {
+          // Diagnostic observers must not retain capture or playback resources.
+        } finally {
+          failTerminal(failure);
+        }
+      },
+      onChunk({ bytes, level }) {
+        if (stopped || capture !== startingCapture) return;
+        latestInputLevel = Math.max(0, Math.min(1, level));
+        input.onInputChunk(encodePcm16LeBytesBase64(bytes));
+      },
+    });
+    capture = startingCapture;
+    try {
+      await startingCapture.start();
+      // Capture reports startup faults through onError, whose terminal cleanup
+      // retires capture before start settles. Preserve that typed failure.
+      if (captureFailure) throw captureFailure;
+      if (signal.aborted || stopped || capture !== startingCapture) {
+        throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      }
+      if (!startingCapture.isActive()) {
+        throw Object.assign(new Error('pcm_media_unavailable'), { code: 'pcm_media_unavailable' });
+      }
+      input.onInputReady?.();
+    } catch (error) {
+      if (capture === startingCapture) await stopMedia();
+      else if (stopPromise) await stopPromise;
+      throw error;
+    }
+  };
+
+  const startInput = async (): Promise<void> => {
+    const signal = mediaSignal;
+    if (!signal || signal.aborted) return;
+    captureStart ??= startCapture(signal);
+    await captureStart;
+  };
+
   const pcm = Object.freeze({
     async start(signal: AbortSignal): Promise<void> {
       if (stopPromise) await stopPromise;
       if (capture || playback) throw new Error('pcm_media_already_started');
       if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-      const context = input.mic.getAudioContext?.() ?? null;
+      const context = input.mic.ensurePlaybackContext?.() ?? input.mic.getAudioContext?.() ?? null;
       if (!context) throw Object.assign(new Error('pcm_media_unavailable'), { code: 'pcm_media_unavailable' });
       stopped = false;
       terminalError = null;
@@ -316,55 +382,8 @@ export function createWebSocketPcmMedia(input: Readonly<{
           code: 'pcm_output_focus_unsupported',
         });
       }
-      let captureFailure: Error | null = null;
-      const startingCapture = createCapture({
-        mic: {
-          reportsTrackEnd: input.mic.reportsTrackEnd,
-          ensureActive: input.mic.ensureActive ?? (async () => {}),
-          isMuted: input.mic.isMuted ?? (() => false),
-          getStream: input.mic.getStream,
-          getAudioContext: input.mic.getAudioContext,
-        },
-        format: { sampleRate: input.input.sampleRate, channels: 1, encoding: 'pcm16le' },
-        chunkMs: input.input.chunkMs,
-        maxChunkAgeMs: MAX_INPUT_AGE_MS,
-        fallback: 'allow_script_processor',
-        signal,
-        onError(error) {
-          if (capture !== startingCapture) return;
-          const failure = Object.assign(new Error(error), { code: error });
-          captureFailure = failure;
-          try {
-            input.onInputError?.(error);
-          } catch {
-            // Diagnostic observers must not retain capture or playback resources.
-          } finally {
-            failTerminal(failure);
-          }
-        },
-        onChunk({ bytes, level }) {
-          if (stopped || capture !== startingCapture) return;
-          latestInputLevel = Math.max(0, Math.min(1, level));
-          input.onInputChunk(encodePcm16LeBytesBase64(bytes));
-        },
-      });
-      capture = startingCapture;
-      try {
-        await startingCapture.start();
-        // Capture reports startup faults through onError, whose terminal cleanup
-        // retires capture before start settles. Preserve that typed failure.
-        if (captureFailure) throw captureFailure;
-        if (signal.aborted || stopped || capture !== startingCapture) {
-          throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-        }
-        if (!startingCapture.isActive()) {
-          throw Object.assign(new Error('pcm_media_unavailable'), { code: 'pcm_media_unavailable' });
-        }
-      } catch (error) {
-        if (capture === startingCapture) await stopMedia();
-        else if (stopPromise) await stopPromise;
-        throw error;
-      }
+      mediaSignal = signal;
+      if (input.mic.isMuted?.() !== true) await startInput();
     },
     async stop(): Promise<void> {
       await stopMedia();
@@ -393,6 +412,7 @@ export function createWebSocketPcmMedia(input: Readonly<{
 
   return Object.freeze({
     pcm,
+    startInput,
     enqueueOutput(base64Pcm16Le: string): boolean {
       const samples = decodePcm16LeBase64(base64Pcm16Le);
       if (!playback) return false;

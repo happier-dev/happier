@@ -12,6 +12,31 @@ export function isPlainTextSecretV1(name: string, value: ValueRefV1): boolean {
 
 const holdsSecret = (name: string, value: ValueRefV1) => listValueRefSecretIdsV1(value).length > 0 || isPlainTextSecretV1(name, value);
 
+export const START_AGENT_UNAVAILABLE_CODE = 'ACP_CATALOG_UNAVAILABLE';
+const START_AGENT_UNAVAILABLE_MESSAGE = 'The selected custom Agent is unavailable.';
+
+export const StartAgentUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  definitionId: z.string().check(z.minLength(1)),
+}));
+
+export const StartAgentUnavailableReasonV1Schema = lazyZodSchema(() => z.extend(StartAgentUnavailableDetailsV1Schema, {
+  code: z.literal(START_AGENT_UNAVAILABLE_CODE),
+}));
+
+export const StartAgentUnavailableFailureFieldsV1Schema = lazyZodSchema(() => z.strictObject({
+  errorCode: z.literal(START_AGENT_UNAVAILABLE_CODE),
+  error: z.literal(START_AGENT_UNAVAILABLE_MESSAGE),
+  details: StartAgentUnavailableDetailsV1Schema,
+  effectAttempted: z.literal(false),
+}));
+
+export function refuseStartAgentV1(definitionId: string) {
+  return {
+    ok: false, errorCode: START_AGENT_UNAVAILABLE_CODE, error: START_AGENT_UNAVAILABLE_MESSAGE,
+    details: { definitionId }, effectAttempted: false,
+  } as const;
+}
+
 /** A person's own Agent as it goes to another person's computer: how it starts, without a secret or a reference to one. */
 export const RestrictedStartAgentV1Schema = lazyZodSchema(() => AcpCatalogDefinitionV1Schema.check(z.refine(
   ({ env }) => !Object.entries(env).some(([name, value]) => holdsSecret(name, value)), 'Start values carry no secret value')));

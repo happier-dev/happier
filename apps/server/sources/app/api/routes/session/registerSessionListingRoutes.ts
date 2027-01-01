@@ -69,6 +69,7 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
 import { attachSessionPendingFromOthersInTx, loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
+import { readSessionManagerFinishedPersonRouteInTx } from "@/app/session/follow/sessionManagerService";
 import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from "@/app/session/follow/accountFollowRuleService";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { registerSessionFilteredListingRoute } from "./registerSessionFilteredListingRoute";
@@ -97,7 +98,7 @@ import { loadPendingActivationPublicationsInTx } from '@/app/session/pending/pub
 import { readPendingActivationTargetInTx } from '@/app/session/pending/pendingActivationAuthorization';
 import { resolveMachineAccessInTx } from '@/app/machines/machineAccess';
 import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmissionInTx } from "@/app/api/utils/apiTokenRouteAdmission";
-import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
+import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, readSessionLatestTurnHelpersOutInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx, readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
@@ -248,6 +249,7 @@ type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAcce
      */
     runtimeSnapshot?: boolean;
     finishedTurn?: boolean;
+    finishedPerson?: true;
     peerWake?: true;
     /** Internal evidence authority from the existing recipient projector, never a wire field. */
     onUsageStateAdmission?: (sessionId: string, admitted: boolean) => void;
@@ -314,6 +316,7 @@ type PostgresSessionDetailTurnJson = Readonly<{
     terminalAt: string | null;
     lastRuntimeIssueJson: string | null;
     transcriptAnchorsJson: string | null;
+    usageWaitsJson: string | null;
     rollbackState: string | null;
     rollbackReason: string | null;
     agentRollbackOrdinal: number | null;
@@ -673,6 +676,7 @@ LEFT JOIN LATERAL (
         'terminalAt', CAST(st."terminalAt" AS TEXT),
         'lastRuntimeIssueJson', st."lastRuntimeIssueJson",
         'transcriptAnchorsJson', st."transcriptAnchorsJson",
+        'usageWaitsJson', st."usageWaitsJson",
         'rollbackState', st."rollbackState",
         'rollbackReason', st."rollbackReason",
         'agentRollbackOrdinal', st."agentRollbackOrdinal",
@@ -872,6 +876,7 @@ function hydratePostgresTurnRow(raw: PostgresSessionDetailTurnJson): SessionTurn
         terminalAt: raw.terminalAt === null ? null : BigInt(raw.terminalAt),
         lastRuntimeIssueJson: raw.lastRuntimeIssueJson,
         transcriptAnchorsJson: raw.transcriptAnchorsJson,
+        usageWaitsJson: raw.usageWaitsJson,
         rollbackState: raw.rollbackState,
         rollbackReason: raw.rollbackReason,
         agentRollbackOrdinal: raw.agentRollbackOrdinal,
@@ -1420,6 +1425,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                         const detail = peerWake || computerMachineBinding
                             ? { ...session, ...(computerMachineBinding ? { computerMachineBinding } : {}), ...(peerWake ? { peerWake } : {}) }
                             : session;
+                        const offlineManager = input.finishedPerson && !omitViewer && owners.has(session.id)
+                            && await readSessionManagerFinishedPersonRouteInTx(tx, session.id) === 'offline';
                         // A runtime credential's record is admitted by its own subtree schema; every
                         // other record is the producer's validated record, emitted without a re-parse.
                         const payload = runtimeManagedSubtree
@@ -1428,6 +1435,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                                 ...(input.runtimeSnapshot ? {} : { acceptedTeamCredentialBinding: binding?.status === 'fulfilled' ? binding.value : null,
                                     primaryTeamId: teamContexts.get(session.id) ?? null }),
                                 ...(workflowOriginBindings ? { workflowOriginBound: workflowOriginBindings.has(session.id) } : {}),
+                                ...(offlineManager ? { finishedPersonRoute: 'offline_manager_pass_up' as const } : {}),
                                 ...(finishedTurnIds?.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
                                 ...(continuations?.has(session.id) ? { replacementContinuation: continuations.get(session.id) } : {}),
                                 pendingActivationAuthorization: activations.get(session.id), pendingExecutionRunIds: pendingRuns.get(session.id) ?? [],
@@ -1774,6 +1782,8 @@ export function registerSessionListingRoutes(app: Fastify) {
             querystring: z.optional(z.object({
                 accessProjectionVersion: z.optional(z.coerce.number().check(z.int(), z.positive())),
                 peerWake: z.optional(z.literal('1')),
+                finishedPerson: z.optional(z.literal('1')),
+                includeHelpersOut: z.optional(z.literal('1')),
                 projection: z.optional(z.union([
                     z.literal(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
                     z.literal(SESSION_DETAIL_FINISHED_TURN_PROJECTION),
@@ -1810,6 +1820,9 @@ export function registerSessionListingRoutes(app: Fastify) {
             storedContentCompatibility: readAccountStoredContentCompatibilityForHttpRequest(request),
         };
         const isStatusProjection = request.query?.projection === SESSION_DETAIL_STATUS_PROJECTION;
+        const includeHelpersOut = request.query?.includeHelpersOut === '1'
+            && !request.apiTokenPrincipal && !request.sessionRuntimePrincipal && !request.externalActionKeylessSessionStatusAdmitted
+            && request.headers[SESSION_DETAIL_EMBED_RECIPIENT_HEADER] !== '1';
         if (request.query?.projection === SESSION_BROWSER_POLICY_PROJECTION) {
             if (request.authTokenKind === "restricted_machine" || request.restrictedMachineSessionAdmission) {
                 return reply.code(403).send({ error: "credential_scope_denied" });
@@ -1927,11 +1940,24 @@ export function registerSessionListingRoutes(app: Fastify) {
             return sendJsonWithHttpEntityTag(request, reply,
                 projectSessionTurnWaitingCompatibility(result.body, input.storedContentCompatibility));
         }
-        const result = await readSessionDetail({ ...input, userId: request.userId,
+        const detailInput = { ...input, userId: request.userId,
             ...(request.query?.peerWake === '1' ? { peerWake: true as const } : {}),
+            ...(request.query?.finishedPerson === '1' ? { finishedPerson: true as const } : {}),
             ...(request.query?.projection === SESSION_DETAIL_FINISHED_TURN_PROJECTION
-                ? { runtimeSnapshot: true, finishedTurn: true }
-                : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true } : {}) });
+                ? { runtimeSnapshot: true as const, finishedTurn: true as const }
+                : request.query?.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION ? { runtimeSnapshot: true as const } : {}) };
+        const result = includeHelpersOut ? await captureReadSnapshot(async tx => {
+            const detail = await readSessionDetail(detailInput, tx);
+            if (detail.status !== 200 || !detail.body.session.latestTurnId) return detail;
+            const session = detail.body.session;
+            const helpersOut = await readSessionLatestTurnHelpersOutInTx(tx, [session]);
+            return {
+                status: 200 as const,
+                body: { ...detail.body, session: assembleProjectedSessionRecord({
+                    ...session, latestTurnHelpersOut: session.active ? helpersOut.get(session.id) ?? null : null,
+                }) },
+            };
+        }) : await readSessionDetail(detailInput);
         // readSessionDetails admitted this body with the same response schema.
         if (result.status === 200) {
             return sendJsonWithHttpEntityTag(

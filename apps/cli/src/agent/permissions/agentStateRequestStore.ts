@@ -1,9 +1,14 @@
+import { SESSION_PLAN_OFFER_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol';
+import { formatSessionPlanOfferText } from './sessionPlanOfferState';
 import { readWorkspaceWriteRefusalReasonV1, type WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
-import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { CHANGED_PLAN_OPENING, isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import type { SessionAnswerConsentOutcomeV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { AgentState } from '@/api/types';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { HAPPIER_ACTION_REQUEST_SOURCE, SESSION_NEEDS_YOU_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind } from '@/agent/permissions/requestKind';
@@ -172,13 +177,21 @@ export type AgentStateRequestStoreUnsubscribe = () => void;
 type RunPermissionRequestIdentity = NonNullable<ReturnType<typeof readRunScopedExecutionPermissionRequestIdentity>>;
 export type ExecutionRunRequestTurn = Readonly<{ occurrenceId: string; turnId: string }>;
 type RunRequestRetirement = Readonly<{ turn?: ExecutionRunRequestTurn }>;
-export type AgentStateResponseTargetRegistration = Readonly<{ application?: 'beforeCompletion' }>;
+type AgentStateQuestionDeferralHandler = (dispatch: Readonly<{
+    requestId: string;
+    responseTarget: AgentStateRequestResponseTarget;
+    request: AgentStateRequestEntry;
+}>) => Promise<boolean>;
+export type AgentStateResponseTargetRegistration = Readonly<{
+    application?: 'beforeCompletion';
+    appliesTo?: (requestId: string, request: AgentStateRequestEntry) => boolean;
+    onQuestionDeferred?: AgentStateQuestionDeferralHandler;
+}>;
 
 /** Session-owned delivery registrations shared by permission store views. */
 export class AgentStateResponseTargetDispatcher {
-    private readonly handlers = new Map<string, Readonly<{
+    private readonly handlers = new Map<string, AgentStateResponseTargetRegistration & Readonly<{
         handler: AgentStateResponseTargetHandler;
-        application?: 'beforeCompletion';
     }>>();
 
     register(kind: string, handler: AgentStateResponseTargetHandler,
@@ -195,9 +208,14 @@ export class AgentStateResponseTargetDispatcher {
         };
     }
 
-    readBeforeCompletionHandler(kind: string): AgentStateResponseTargetHandler | null {
+    readBeforeCompletionHandler(kind: string, requestId: string, request: AgentStateRequestEntry): AgentStateResponseTargetHandler | null {
         const registration = this.handlers.get(kind);
-        return registration?.application === 'beforeCompletion' ? registration.handler : null;
+        return registration?.application === 'beforeCompletion' && (registration.appliesTo?.(requestId, request) ?? true)
+            ? registration.handler : null;
+    }
+
+    readQuestionDeferralHandler(kind: string): AgentStateQuestionDeferralHandler | undefined {
+        return this.handlers.get(kind)?.onQuestionDeferred;
     }
 
     kinds(): IterableIterator<string> {
@@ -263,6 +281,7 @@ export type AgentStateOutstandingRequest = Readonly<{
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
+    deferred?: true;
     createdAt: number;
     mcpTool?: ResolvedMcpToolIdentityV1;
     /** Exact host turn that owns a source-mediated pending permission. */
@@ -293,7 +312,7 @@ type SessionLike = Readonly<{
     getArchivedAtSnapshot?: () => number | null | undefined;
     onArchivedAtChange?: (listener: (archivedAt: number | null) => void) => () => void;
     readSessionTurnsProjection?: () => Promise<SessionTurnsProjectionV1 | null>;
-    clearQuestionWaitTurn?: (sourceTurnIds: readonly string[]) => void | Promise<void>;
+    clearQuestionWaitTurn?: (sourceTurnIds: readonly string[], action?: 'complete' | 'cancel', cancellationReason?: 'user' | 'explicit_stop') => void | Promise<void>;
     getAgentStateResponseTargetDispatcher?: () => AgentStateResponseTargetDispatcher;
     captureSessionFollowRuleEvidence?: (event: FollowEventV1) => SessionFollowRuleSourceEvidenceV1 | null;
     notifySessionFollowRuleRequestCommitted?: (occurrence: Readonly<{
@@ -379,6 +398,7 @@ export type AgentStateRequestCompletion = Readonly<{
     status: string;
     answeredBy?: SessionQuestionHandlerV1;
     structuredAnswersV1?: StructuredQuestionAnswersV1;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
     secretAnsweredQuestionIds?: readonly string[];
     /** Only the bound before-completion runner can receive this reply. */
@@ -398,7 +418,7 @@ export type AgentStateRequestCompletion = Readonly<{
     isCurrent?: () => boolean;
     expectedQuestionOccurrence?: AgentStateOutstandingRequest;
     /** Answers the question of this creation time that a restarted Agent closed, instead of an open request. */
-    questionClosedByRestart?: Readonly<{ createdAt: number }>;
+    closedQuestionOccurrence?: Readonly<{ createdAt: number }>;
     /** A direct response claims this pending occurrence in the terminal CAS. */
     directResponse?: Readonly<{ occurrence: AgentStateOutstandingRequest; claim: PermissionResponseClaim }>;
     fallback?: Readonly<{
@@ -699,6 +719,63 @@ export class AgentStateRequestStore {
         this.observeSessionArchive();
     }
 
+    async publishSessionPlanOffer(
+        next: WaitingSessionPlanOfferV1,
+        { revisionOf, signal }: Readonly<{ revisionOf?: WaitingSessionPlanOfferV1['offer']; signal?: AbortSignal }>,
+    ): Promise<void> {
+        const target = this.target;
+        const previous = target.readState()?.waitingSessionPlanOfferV1;
+        const published = revisionOf ? {
+            ...next, offer: { ...next.offer, revisesOfferId: revisionOf.revisesOfferId ?? revisionOf.offerId },
+        } : next;
+        await this.writeSessionPlanOfferRow(published, { signal });
+        await target.updateState(state => ({ ...state, waitingSessionPlanOfferV1: published }));
+        if (previous) {
+            const status = previous.offer.status;
+            const settled = status === 'started' || status === 'declined';
+            await this.writeSessionPlanOfferRow({
+                ...previous,
+                offer: { ...previous.offer, status: settled ? status : 'replaced', replacedByOfferId: next.offer.offerId },
+            });
+        }
+    }
+
+    async updateSessionPlanOffer(expected: WaitingSessionPlanOfferV1, next: WaitingSessionPlanOfferV1): Promise<boolean> {
+        const target = this.target;
+        const current = target.readState()?.waitingSessionPlanOfferV1?.offer;
+        if (current?.offerId !== expected.offer.offerId || current.status !== expected.offer.status) return false;
+
+        // The response claim serializes changes to this slot. Give the existing journal
+        // custody of the card revision before ending the wait it represents.
+        await this.writeSessionPlanOfferRow(next, { settlement: true });
+        await target.updateState(state => ({
+            ...state, waitingSessionPlanOfferV1: next,
+        }));
+        return true;
+    }
+
+    private async writeSessionPlanOfferRow(
+        record: WaitingSessionPlanOfferV1,
+        options: Readonly<{ signal?: AbortSignal; settlement?: true }> = {},
+    ): Promise<void> {
+        const { signal, settlement } = options;
+        const write = this.session?.enqueueAgentMessageCommitted;
+        if (!write) throw new Error('plan_offer_transcript_unavailable');
+        const { offer, createdAt } = record;
+        const { trackerDestination: _trackerDestination, ...sharedPlan } = offer.plan;
+        const committed = await write.call(this.session, 'happier', {
+            type: 'message', message: formatSessionPlanOfferText(offer),
+        }, {
+            localId: offer.offerId, createdAt,
+            ...((offer.status === 'waiting' && !settlement) || offer.status === 'continuing' ? {} : { updatedAt: Math.max(Date.now(), createdAt + 1) }),
+            provenance: { kind: 'non_dependent', source: 'external' },
+            meta: { happier: { kind: SESSION_PLAN_OFFER_META_KIND_V1, payload: { ...offer, plan: sharedPlan } } },
+            ...(signal ? { admission: { signal, requireDelivery: true } } : { awaitDelivery: true }),
+            ...(settlement ? { retainOnPersistenceFailure: false } : {}),
+        });
+        if (!committed.persisted || (!settlement && !committed.delivered)) throw new Error('plan_offer_transcript_unavailable');
+    }
+
     updateSession(session: SessionLike): void {
         this.cancelPendingPublications();
         const nextTarget = createSessionPersistenceTarget(session);
@@ -980,6 +1057,41 @@ export class AgentStateRequestStore {
             try { listener(request); }
             catch (error) { logger.debug(`${this.logPrefix} Run request observer failed (non-fatal)`, error); }
         }
+    }
+
+    /** Put away the owner-held occurrence after its Agent wake has been admitted. */
+    async deferQuestion(expected: AgentStateOutstandingRequest): Promise<'applied' | 'not_found' | 'delivery_unavailable' | 'save_unavailable'> {
+        const { requestId } = expected;
+        const readOccurrence = (state: AgentState | null | undefined) => {
+            const pending = state?.requests?.[requestId];
+            if (!pending || this.isSessionArchived() || pending.createdAt !== expected.createdAt
+                || pending.turnId !== expected.turnId || !deepEqual(pending.currentHandler, expected.currentHandler)
+                || isAgentStateRequestCoveredByCompletedRequests({ requestId, request: pending,
+                    completedRequests: state?.completedRequests, options: this.declaredRequestCoverage })) return null;
+            return pending;
+        };
+        const request = readOccurrence(this.target.readState());
+        if (!request) return 'not_found';
+        if (request.deferred) return 'applied';
+        const responseTarget = expected.responseTarget;
+        const notify = responseTarget && this.responseTargetDispatcher.readQuestionDeferralHandler(responseTarget.kind);
+        if (!notify || !responseTarget || !await notify({ requestId, responseTarget, request }).catch(() => false)) {
+            return 'delivery_unavailable';
+        }
+        let written = false;
+        try {
+            await this.target.updateState(state => {
+                const pending = readOccurrence(state);
+                written = pending !== null;
+                if (!pending || pending.deferred) return state;
+                const requests = cloneStringKeyedRecordToNullProto<AgentStateRequestEntry>(state.requests);
+                requests[requestId] = { ...pending, deferred: true };
+                return { ...state, requests };
+            });
+        } catch {
+            return 'save_unavailable';
+        }
+        return written ? 'applied' : 'not_found';
     }
 
     /** Change custody of the same live question without settling its answer or waiters. */
@@ -1487,8 +1599,10 @@ export class AgentStateRequestStore {
         const toStoredCompletedEntry = bindToTranscriptSecretScope(prepareStoredCompletedEntry);
         if (!params.applicationAcknowledged && !params.directResponse) {
             const state = this.target.readState();
-            const responseTarget = readResponseTarget(state?.requests?.[params.requestId]?.responseTarget);
-            const apply = responseTarget && this.responseTargetDispatcher.readBeforeCompletionHandler(responseTarget.kind);
+            const request = state?.requests?.[params.requestId];
+            const responseTarget = readResponseTarget(request?.responseTarget);
+            const apply = request && responseTarget
+                && this.responseTargetDispatcher.readBeforeCompletionHandler(responseTarget.kind, params.requestId, request);
             if (state && apply) {
                 const acknowledged = { ...params,
                     extraCompletedFields: { ...params.extraCompletedFields, responseTarget: undefined } };
@@ -1590,9 +1704,9 @@ export class AgentStateRequestStore {
         let didCompleteRequest = false;
         const requests = cloneStringKeyedRecordToNullProto(currentState.requests);
         const completedRequests = cloneStringKeyedRecordToNullProto(currentState.completedRequests);
-        const closed = params.questionClosedByRestart ? completedRequests[params.requestId] : undefined;
-        if (params.questionClosedByRestart && (requests[params.requestId] || !isQuestionClosedByRestart(closed)
-            || closed?.createdAt !== params.questionClosedByRestart.createdAt)) return { state: currentState };
+        const closed = params.closedQuestionOccurrence ? completedRequests[params.requestId] : undefined;
+        if (params.closedQuestionOccurrence && (requests[params.requestId] || !isQuestionClosedForKeptAnswer(closed)
+            || closed?.createdAt !== params.closedQuestionOccurrence.createdAt)) return { state: currentState };
         const existing = (requests[params.requestId] ?? closed) as unknown;
         if (!existing && (!params.fallback || completedRequests[params.requestId])) {
             return { state: currentState };
@@ -1667,6 +1781,7 @@ export class AgentStateRequestStore {
         completedEntry.status = params.status;
         if (params.answeredBy) completedEntry.answeredBy = SessionQuestionHandlerV1Schema.parse(params.answeredBy);
         if (params.structuredAnswersV1) completedEntry.structuredAnswersV1 = params.structuredAnswersV1;
+        if (params.answerConsentOutcome !== undefined) completedEntry.answerConsentOutcome = params.answerConsentOutcome;
         if (params.answerDetails !== undefined) completedEntry.answerDetails = params.answerDetails;
         if (params.secretAnsweredQuestionIds) completedEntry.secretAnsweredQuestionIds = [...params.secretAnsweredQuestionIds];
         if (typeof params.decision === 'string') completedEntry.decision = params.decision;
@@ -1905,6 +2020,7 @@ export class AgentStateRequestStore {
     async cancelAllRequests(params: Readonly<{
         scope?: 'foreground';
         preserveQuestions?: boolean;
+        stoppedByPerson?: boolean;
         reason: string;
         decision?: string;
         requestIds: readonly string[];
@@ -1912,7 +2028,9 @@ export class AgentStateRequestStore {
         return await this.cancelSessionRequests(params);
     }
 
-    private async cancelSessionRequests(params: Parameters<AgentStateRequestStore['cancelRequests']>[0]): Promise<readonly AgentStateRequestCancellation[]> {
+    private async cancelSessionRequests(
+        params: Parameters<AgentStateRequestStore['cancelRequests']>[0] & Readonly<{ stoppedByPerson?: boolean }>,
+    ): Promise<readonly AgentStateRequestCancellation[]> {
         const canceled = await this.cancelRequests(params);
         if (!params.preserveQuestions && this.session?.clearQuestionWaitTurn) {
             // The completed occurrence retains the exact source Turn after a host
@@ -1922,7 +2040,7 @@ export class AgentStateRequestStore {
                 && typeof completedRequest.turnId === 'string'
                 && SessionQuestionContextV1Schema.safeParse(completedRequest.questionV1).data?.mode === 'wait'
                     ? [completedRequest.turnId] : []);
-            await this.session.clearQuestionWaitTurn(turnIds);
+            await this.session.clearQuestionWaitTurn(turnIds, 'cancel', params.stoppedByPerson ? 'user' : 'explicit_stop');
         }
         return canceled;
     }
@@ -1956,6 +2074,7 @@ export class AgentStateRequestStore {
         await this.cancelRequests({
             scope: { runId, turn },
             reason: turn ? 'Execution run turn stopped' : 'Execution run ended',
+            canceledCause: turn ? 'run_turn_stopped' : 'run_ended',
             decision: 'abort',
             requestIds: [],
         });
@@ -1965,6 +2084,7 @@ export class AgentStateRequestStore {
         scope?: 'foreground' | (Readonly<{ runId: string }> & RunRequestRetirement);
         preserveQuestions?: boolean;
         reason: string;
+        canceledCause?: AgentStateCompletedEntry['canceledCause'];
         decision?: string;
         requestIds: readonly string[];
         pluginId?: string;
@@ -2058,6 +2178,7 @@ export class AgentStateRequestStore {
                         entry.completedAt = now;
                         entry.status = 'canceled';
                         entry.reason = params.reason;
+                        if (params.canceledCause) entry.canceledCause = params.canceledCause;
                         if (typeof params.decision === 'string') {
                             entry.decision = params.decision;
                         }
@@ -2239,18 +2360,29 @@ export class AgentStateRequestStore {
         if (!publishDetached && !session?.enqueueAgentMessageCommitted) return;
         const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
         const completed = 'status' in request ? request : undefined;
-        const reason = completed?.status === 'denied' ? readWorkspaceWriteRefusalReasonV1(completed.reason) : undefined;
+        const planChanged = completed?.status === 'denied' && isNativePlanExit(tool) && isNativePlanRevisionFeedback(completed.nativeChoice?.feedback);
+        const reason: WorkspaceWriteRefusalReasonV1 | typeof CHANGED_PLAN_OPENING | undefined = completed?.status !== 'denied' ? undefined
+            // The others read that the plan was changed. The person's words stay in the private answer.
+            : planChanged ? CHANGED_PLAN_OPENING : readWorkspaceWriteRefusalReasonV1(completed.reason);
         const raisedQuestion = source === SESSION_NEEDS_YOU_REQUEST_SOURCE;
-        if ((!nativeChoices && !reason && !raisedQuestion) || typeof createdAt !== 'number') return;
+        const boundQuestion = !raisedQuestion && !nativeChoices && toolCallId === requestId && isStoredQuestion(request);
+        // Only a tool call in the main transcript's turn can carry a shared question offer.
+        if (boundQuestion && !turnId) return;
+        if ((!nativeChoices && !reason && !raisedQuestion && !boundQuestion) || typeof createdAt !== 'number') return;
         // A shared Run transcript can show why its visible call did not execute.
         const scopedRefusal = sidechainId && completed?.status === 'denied'
             && (reason || (toolCallId && completed.decision === 'denied'));
         if (!publishDetached && !scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
         const link = toolCallId && (turnId || scopedRefusal) ? { toolCallId, ...(turnId ? { turnId } : {}) } : {};
         const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
+        const questionFormV1 = !completed && boundQuestion
+            ? buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: tool, toolInput: request.arguments })
+                .questions.map(({ allowCustom, required, selection }) => ({ allowCustom, required, multiple: selection === 'multiple' }))
+            : undefined;
         const nativeChoice = completed?.nativeChoice;
+        const revision = request.revisesPlanRequestId ? { revisesPlanRequestId: request.revisesPlanRequestId } : {};
         const permission = completed ? {
-            id: requestId, status: completed.status, ...link,
+            id: requestId, status: completed.status, ...link, ...revision,
             ...(nativeChoices && nativeChoice ? {
                 nativeChoices,
                 nativeChoice: { requirementId: nativeChoice.requirementId, choiceId: nativeChoice.choiceId },
@@ -2258,13 +2390,14 @@ export class AgentStateRequestStore {
             ...(completed.decision ? { decision: completed.decision } : {}),
             ...(reason ? { reason } : {}),
         } : {
-            id: requestId, status: 'pending' as const, ...(source ? { source } : {}),
-            ...(turnId ? { turnId } : {}), ...link, ...(nativeChoices ? { nativeChoices } : {}),
+            id: requestId, status: 'pending' as const, ...(source && !boundQuestion ? { source } : {}),
+            ...(turnId ? { turnId } : {}), ...link, ...revision, ...(nativeChoices ? { nativeChoices } : {}),
+            ...(questionFormV1 ? { questionFormV1 } : {}),
         };
         const body: ACPMessageData = {
             type: 'tool-call', callId: requestId, id: localId, name: tool,
             ...(scopedRefusal ? { sidechainId } : {}),
-            input: completed ? {} : raisedQuestion
+            input: completed || boundQuestion ? {} : raisedQuestion
                 ? readOfferedQuestionInput(request.arguments)
                 : readOfferedToolInput(tool, request.arguments),
             permission,
@@ -2391,6 +2524,7 @@ export class AgentStateRequestStore {
                 const policies = contribution?.sourceSessionId === session.sessionId
                     ? contribution.requests?.find(candidate => candidate.requestId === requestId)?.policies : undefined;
                 return { isCurrent, ...(request.turnId ? { turnId: request.turnId } : {}),
+                    ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
                     ...(typeof request.createdAt === 'number' ? {
                         liveActivityRequest: {
                             sinceMs: request.createdAt,
@@ -2442,6 +2576,7 @@ type AgentStateRequestMetadata = Readonly<{
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
+    deferred?: true;
     source?: string;
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
@@ -2487,9 +2622,13 @@ export function isSameAgentStateCompletedGrant(
         allowedTools: completion.allowedTools, updatedPermissions: completion.updatedPermissions }));
 }
 
+export function hasUndeliveredSessionQuestionAnswer(entry: Readonly<{ status?: unknown; responseTarget?: unknown }>): boolean {
+    return entry.status === 'approved' && readResponseTarget(entry.responseTarget)?.kind === 'session_question_answer';
+}
+
 function prepareStoredCompletedEntry(entry: Record<string, unknown>): void {
     redactAgentStateRequestContent(entry);
-    if (entry.status === 'approved' && readResponseTarget(entry.responseTarget)?.kind === 'session_question_answer') {
+    if (hasUndeliveredSessionQuestionAnswer(entry)) {
         // Choose the ID format before first delivery; retained legacy completions are replayed as stored.
         entry.questionReplyByOccurrence = true;
     }
@@ -2525,10 +2664,13 @@ function matchesOutstandingRequestOccurrence(current: unknown, expected: AgentSt
 
 /** A new Agent process closes the questions of the one before it. Nobody answered or withdrew them. */
 export const AGENT_RUNTIME_REPLACED_REASON = 'agent_runtime_replaced';
+export const FOREGROUND_TURN_STOPPED_REASON = 'Foreground turn stopped';
 
-export function isQuestionClosedByRestart(completed: unknown): boolean {
+export function isQuestionClosedForKeptAnswer(completed: unknown): boolean {
     const entry = clonePlainObjectToNullProto(completed);
-    return entry?.status === 'canceled' && entry.reason === AGENT_RUNTIME_REPLACED_REASON && isStoredQuestion(entry);
+    return entry?.status === 'canceled'
+        && (entry.reason === AGENT_RUNTIME_REPLACED_REASON || entry.reason === FOREGROUND_TURN_STOPPED_REASON)
+        && isStoredQuestion(entry);
 }
 
 /** Compare occurrence custody across pending and completed request projections. */
@@ -2538,7 +2680,7 @@ export function isSameAgentStateRequestOccurrence(left: unknown, right: unknown)
     if (!first || !second) return false;
     const identity = (record: Record<string, unknown>) => {
         // Retirement lifetime does not mint a new occurrence; older stored rows omit it.
-        const { currentHandler: _currentHandler, lifetime: _lifetime, ...metadata } = readAgentStateRequestMetadata(record);
+        const { currentHandler: _currentHandler, lifetime: _lifetime, deferred: _deferred, ...metadata } = readAgentStateRequestMetadata(record);
         // A local occurrence keeps raw input; both sides take the stored form before comparison.
         const stored: Record<string, unknown> = {
             tool: record.tool, arguments: record.arguments, createdAt: record.createdAt,
@@ -2578,6 +2720,7 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
         ...(question.success ? { questionV1: question.data } : {}),
         ...(questionKind.success ? { questionKind: questionKind.data } : {}),
         ...(handler.success ? { currentHandler: handler.data } : {}),
+        ...(record.deferred === true ? { deferred: true as const } : {}),
         ...(typeof record.source === 'string' ? { source: record.source } : {}),
         ...(turnId.success ? { turnId: turnId.data } : {}),
         ...(record.lifetime === 'turn' || record.lifetime === 'occurrence' ? { lifetime: record.lifetime } : {}),

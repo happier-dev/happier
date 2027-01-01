@@ -1,3 +1,4 @@
+import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from './settingsDeclarationActionIdsV1.js';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
@@ -22,6 +23,7 @@ import { PET_ACTION_IDS_V1 } from './actionIdsPetsV1.js';
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SCM_COMMIT_CREATE_ACTION_ID_V1 = 'scm.commit.create' as const;
+export const SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1 = 'scm.commit.createForFiles' as const;
 export const SCM_CHANGE_DISCARD_ACTION_ID_V1 = 'scm.change.discard' as const;
 export const FRIENDS_REMOVE_ACTION_ID_V1 = 'friends.remove' as const;
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
@@ -30,6 +32,7 @@ export const EXECUTION_RUN_STREAM_READ_ACTION_ID_V1 = 'execution.run.stream.read
 export const EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1 = 'execution.run.stream.cancel' as const;
 export const EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1 = 'execution.run.cancel_turn' as const;
 export const EXECUTION_RUN_ACTION_ACTION_ID_V1 = 'execution.run.action' as const;
+export const EXECUTION_RUN_HANDOVER_ACTION_ID_V1 = 'execution.run.handover' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_SEND_ACTION_ID_V1 = 'execution.run.send' as const;
 export const EXECUTION_RUN_STOP_ACTION_ID_V1 = 'execution.run.stop' as const;
@@ -83,11 +86,11 @@ export {
 import {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
-} from '../machines/maintenanceWindowV1.js';
+} from '../machines/maintenanceActionIdsV1.js';
 export {
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
-} from '../machines/maintenanceWindowV1.js';
+} from '../machines/maintenanceActionIdsV1.js';
 export const BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'billing.checkout.open' as const;
 export const BILLING_PLAN_CHANGE_ACTION_ID_V1 = 'billing.plan.change' as const;
 export const BILLING_PLAN_CANCEL_ACTION_ID_V1 = 'billing.plan.cancel' as const;
@@ -185,6 +188,8 @@ export const SESSION_SUBAGENTS_CONTROL_ACTION_ID = 'sessions.subagents.control' 
 export const REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 = 'review.creation_audience.preview' as const;
 export const REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1 = 'review.publication.preview' as const;
 export const REVIEW_GET_ACTION_ID_V1 = 'review.get' as const;
+export const REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 = 'review.tryIt.compare.start' as const;
+export const REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1 = 'review.tryIt.compare.get' as const;
 /** Review reads that a Home route answers. Publication Preview is composed by the executor and has no route. */
 export const HOME_REVIEW_READ_ACTION_IDS_V1 = ['reviews.list', REVIEW_GET_ACTION_ID_V1, 'review.history.list',
   REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1] as const;
@@ -246,6 +251,17 @@ export function isReviewRecordWriteActionIdV1(actionId: string): actionId is typ
   return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
     || actionId === REVIEW_PREPARE_ROUND_ACTION_ID_V1 || actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
 }
+export function isReviewTryItComparisonActionIdV1(actionId: string): actionId is
+  typeof REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 | typeof REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1 {
+  return actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 || actionId === REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1;
+}
+
+export function isReviewTryItComparisonWorkflowEffectV1(root: string, effect: string): boolean {
+  return root === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 && effect === WORKFLOW_RUN_START_ACTION_ID_V1
+    || root === REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1
+      && (effect === WORKFLOW_RUN_GET_ACTION_ID_V1 || effect === 'workflow.run.invocations.list' || effect === 'workflow.run.invocations.get');
+}
+
 /** Both actions admit a child reviewer Run from a retained occurrence. */
 export function isReviewRunStartActionIdV1(actionId: string): boolean {
   return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1;
@@ -272,6 +288,7 @@ export const PATHS_LIST_RECENT_ACTION_ID_V1 = 'paths.list_recent' as const;
 export const SESSION_ACTIVITY_GET_ACTION_ID_V1 = 'session.activity.get' as const;
 export const SESSION_LIST_ACTION_ID_V1 = 'session.list' as const;
 export const SESSION_TARGET_TRACKED_SET_ACTION_ID_V1 = 'session.target.tracked.set' as const;
+export const SESSION_PLAN_OFFER_ACTION_ID_V1 = 'session.plan.offer' as const;
 export const SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 = 'session.needs_you.raise' as const;
 export const SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 = 'session.user_action.answer' as const;
 
@@ -295,6 +312,10 @@ export function isProjectSessionDefaultsPreparationReadActionIdV1(actionId: stri
 export function isSessionSpawnHomeDefaultsReadEffectV1(rootActionId: string, effectActionId: string): boolean {
   return rootActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && effectActionId === 'home.governance.get';
 }
+/** A Review that fixes takes its rounds from the defaults of the person's Team and Home. */
+export function isReviewStartDefaultsReadEffectV1(rootActionId: string, effectActionId: string): boolean {
+  return rootActionId === REVIEW_START_ACTION_ID_V1 && (effectActionId === 'teams.get' || effectActionId === 'home.governance.get');
+}
 export const SESSION_PERMISSION_RESPOND_ACTION_ID_V1 = 'session.permission.respond' as const;
 export const SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 = 'session.permission_mode.set' as const;
 export const SESSION_MODE_SET_ACTION_ID_V1 = 'session.mode.set' as const;
@@ -304,6 +325,7 @@ export function isAgentCurrentSessionPermissionActionIdV1(actionId: string): boo
     || actionId === 'session.approval_reviewer.set';
 }
 export const SESSION_STATUS_GET_ACTION_ID_V1 = 'session.status.get' as const;
+export const SESSION_WORK_STATE_GET_ACTION_ID_V1 = 'session.work_state.get' as const;
 /** These Session reads return private request or conversation content. */
 export function isWorkflowSessionContentReadActionIdV1(actionId: string): boolean {
   return actionId === SESSION_STATUS_GET_ACTION_ID_V1
@@ -324,6 +346,7 @@ export const EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1 = 'sessions.external.
 export const EXTERNAL_SESSION_LINK_ENSURE_ACTION_ID_V1 = 'sessions.external.link.ensure' as const;
 export const EXTERNAL_SESSION_CANDIDATE_DELETE_ACTION_ID_V1 = 'sessions.external.candidate.delete' as const;
 export const SCM_REMOTE_PUSH_ACTION_ID_V1 = 'scm.remote.push' as const;
+export const SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 = 'scm.pullRequest.openForFiles' as const;
 export const SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 = 'scm.pullRequest.openOrReuse' as const;
 /** Native publication results whose reported facts can be read by Prepare. */
 export function isScmPublicationActionIdV1(actionId: string): actionId is
@@ -365,6 +388,7 @@ export const MACHINE_LIST_ACTION_ID_V1 = 'machines.list' as const;
 export const WORKSPACE_FILES_EXEC_ACTION_ID_V1 = 'workspace.files.exec' as const;
 export const MACHINE_DETAIL_ACTION_ID_V1 = 'machines.detail' as const;
 export const SUBAGENTS_DELEGATE_START_ACTION_ID_V1 = 'subagents.delegate.start';
+export const SUBAGENTS_PLAN_START_ACTION_ID_V1 = 'subagents.plan.start';
 /** A verified new-Session invocation is accepted input before the Session exists. */
 export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeof SESSION_SPAWN_NEW_ACTION_ID_V1 {
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
@@ -376,6 +400,7 @@ export function isScopedSessionStartActionIdV1(actionId: string | undefined): bo
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
 export const SESSION_STOP_ACTION_ID_V1 = 'session.stop' as const;
 export const SESSION_MODEL_SET_ACTION_ID_V1 = 'session.model.set' as const;
+export const SESSION_BOT_SET_ACTION_ID_V1 = 'session.bot.set' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_EDIT_ACTION_ID_V1 = 'session.pending.edit' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
@@ -383,6 +408,14 @@ export const SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1 = 'session.pending.
 export const SESSION_PENDING_WITHDRAW_ACTION_ID_V1 = 'session.pending.withdraw' as const;
 export const SESSION_UPDATE_POST_ACTION_ID_V1 = 'session.update.post' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
+
+export function hasVersionedMachineActionAnswerV1(actionId: string): actionId is
+  | typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1
+  | typeof SESSION_STOP_ACTION_ID_V1 | typeof EXECUTION_RUN_START_ACTION_ID_V1 | typeof EXECUTION_RUN_GET_ACTION_ID_V1 {
+  return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+    || actionId === SESSION_STOP_ACTION_ID_V1 || actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    || actionId === EXECUTION_RUN_GET_ACTION_ID_V1;
+}
 
 /** Session Actions that Home may prepare on the recipient's own computer. */
 export function isHomeMcpRequesterMachineSessionActionIdV1(actionId: string): boolean {
@@ -512,7 +545,8 @@ import { MACHINE_STORAGE_ACTION_IDS } from './specs/storageActionIdsV1.js';
 import { MACHINE_RESOURCES_ACTION_IDS } from './specs/machineResourcesActionIdsV1.js';
 import { MACHINE_ROLES_ACTION_IDS } from './specs/machineRolesActionIdsV1.js';
 import { MACHINE_ISOLATION_ACTION_IDS } from './specs/machineIsolationActionIdsV1.js';
-import { MACHINE_SERVICE_ACTION_IDS } from '../local/services/actionIdsV1.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1, MACHINE_SERVICE_ACTION_IDS } from '../local/services/actionIdsV1.js';
+export { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 };
 import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
 import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from './specs/machine/agentIsolationActionIdsV1.js';
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '../machines/adminAccessActionIdsV1.js';
@@ -605,7 +639,9 @@ export const WORKFLOW_RUN_EDIT_ACTION_ID_V1 = 'workflow.run.edit' as const;
 export const WORKFLOW_RUN_START_ACTION_ID_V1 = 'workflow.run.start';
 export const WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 = 'workflow.run.locator_repair.search';
 export const WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 = 'workflow.run.locator_repair.accept';
+export const WORKFLOW_RUN_LIST_ACTION_ID_V1 = 'workflow.run.list';
 export const WORKFLOW_RUN_GET_ACTION_ID_V1 = 'workflow.run.get';
+export const WORKFLOW_RUN_UPDATE_ACTION_ID_V1 = 'workflow.run.update';
 export const WORKFLOW_RUN_RESUME_ACTION_ID_V1 = 'workflow.run.resume';
 export const WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 = 'workflow.run.invocations.retry';
 export const EXTERNAL_SESSION_STATUS_GET_ACTION_ID = 'sessions.external.status.get';
@@ -629,6 +665,7 @@ export const WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 = 'workflow.subjects.list';
 export const WORKFLOW_VALIDATE_ACTION_ID_V1 = 'workflow.validate' as const;
 export const WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 = 'workflow.run.summaries';
 export const WORKFLOW_RUN_CANCEL_ACTION_ID_V1 = 'workflow.run.cancel' as const;
+export const WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 = 'workflow.run.handover' as const;
 export const WORKFLOW_DEFINITION_LIST_ACTION_ID_V1 = 'workflow.definition.list' as const;
 export const WORKFLOW_DEFINITION_GET_ACTION_ID_V1 = 'workflow.definition.get' as const;
 export const WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 = 'workflow.definition.capture' as const;
@@ -643,7 +680,7 @@ export const WORKFLOW_ACTION_IDS_V1 = [
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, 'workflow.run.list', WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait',
   'workflow.run.read_state.set',
-  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, 'workflow.run.invocations.list',
+  WORKFLOW_RUN_EDIT_ACTION_ID_V1, 'workflow.run.pause', WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, 'workflow.run.invocations.list',
   'workflow.run.invocations.get', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, 'workflow.run.delete',
   'workflow.run.invocations.publish_draft', 'workflow.run.invocations.complete_review',
   WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1,
@@ -658,6 +695,7 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
   switch (actionId) {
     case WORKFLOW_RUN_GET_ACTION_ID_V1:
     case WORKFLOW_RUN_CANCEL_ACTION_ID_V1:
+    case WORKFLOW_RUN_UPDATE_ACTION_ID_V1:
     case 'workflow.run.invocations.list':
     case 'workflow.run.invocations.get':
     case 'workflow.run.read_state.set':
@@ -681,6 +719,7 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
 export const WORKFLOW_DANGER_ACTION_IDS: ReadonlySet<WorkflowActionIdV1> = new Set([
   WORKFLOW_STORE_ACTION_IDS_V1.apply, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
   'workflow.run.delete', 'workflow.definition.delete', WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1,
+  WORKFLOW_RUN_HANDOVER_ACTION_ID_V1,
   'workflow.trigger.add', 'workflow.trigger.update', 'workflow.trigger.remove',
   'workflow.trigger.run_now',
 ]);
@@ -701,13 +740,17 @@ export function isWorkflowRunActionIdV1(actionId: string): boolean {
   return actionId.startsWith('workflow.run.');
 }
 export function isWorkflowRunContentReadActionIdV1(actionId: string): boolean {
-  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === 'workflow.run.list'
+  return actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1
     || actionId === 'workflow.run.wait' || actionId === 'workflow.run.invocations.list';
 }
 
 /** The Home can perform this Account read without Machine placement or opening private Run content. */
 export function isWorkflowRunSummaryActionIdV1(actionId: string): actionId is typeof WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 {
   return actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1;
+}
+
+export function isWorkflowRunReadingActionIdV1(actionId: string): boolean {
+  return actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1 || isWorkflowRunSummaryActionIdV1(actionId);
 }
 export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTION_IDS_V1));
 
@@ -716,9 +759,11 @@ export const WorkflowActionIdV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_ACTI
  * These operations project existing CLI/daemon owners; they do not make
  * plugin authoring a second command dispatcher.
  */
+export const PLUGIN_INSTALL_ACTION_ID_V1 = 'plugins.install' as const;
+
 export const PLUGIN_DEV_LOOP_ACTION_IDS_V1 = [
   'plugins.scaffold',
-  'plugins.install',
+  PLUGIN_INSTALL_ACTION_ID_V1,
   'plugins.git.preview',
   'plugins.uninstall',
   'plugins.enable',
@@ -867,7 +912,8 @@ export const SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 = Object.freeze({
 
 export function readSessionActionOriginalTargetFramingV1(actionId: string): 'caller' | 'addressedSession' | undefined {
   if (actionId === 'session.board.item.upsert') return 'caller';
-  if (actionId === SESSION_MODEL_SET_ACTION_ID_V1
+  if (actionId === SETTINGS_GET_ACTION_ID_V1 || isSettingsDeclarationWriteActionIdV1(actionId)
+    || actionId === SESSION_MODEL_SET_ACTION_ID_V1
     || actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
     || actionId === SESSION_STOP_ACTION_ID_V1
     || actionId === 'session.archive'
@@ -1019,7 +1065,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   machine_agent_sign_in: ['machines.agents.signIn.start', 'machines.agents.signIn.status', 'machines.agents.signIn.cancel', 'machines.agents.signIn.restart'],
   machine_connection: ['homes.connect', 'homes.reconnect', ...Object.values(HOME_DEVICE_CERTIFICATE_ACTIONS.ids), ...HOME_CLIENT_SELECTION_ACTION_IDS, PERSONAL_HOME_CREATE_ACTION_ID_V1, 'machines.add.command', 'machines.add.local.start', MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1, 'machines.pairing.create', MACHINE_PAIRING_CANCEL_ACTION_ID_V1, ...MACHINE_PAGE_ACTION_IDS, MACHINE_ACTIVITY_LIST_ACTION_ID, ...MACHINE_TERMINAL_ACTION_IDS, ...MACHINE_ADD_SSH_ACTION_IDS, ...MACHINE_MANAGED_INSTALLATION_ACTION_IDS],
-  local_daemon_services: [...LOCAL_DAEMON_SERVICE_ACTION_IDS, ...MACHINE_SERVICE_ACTION_IDS],
+  local_daemon_services: [...LOCAL_DAEMON_SERVICE_ACTION_IDS, ...MACHINE_SERVICE_ACTION_IDS, LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1],
   machine_access: MACHINE_ACCESS_ACTION_IDS,
   machine_work_summary: MACHINE_WORK_SUMMARY_ACTION_IDS,
   machine_vitals: MACHINE_VITALS_ACTION_IDS,
@@ -1138,7 +1184,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1,
     SESSION_STATUS_CLEAR_ACTION_ID_V1,
     'session.coordinator.enable',
-    'session.bot.set',
+    SESSION_BOT_SET_ACTION_ID_V1,
   'session.bot.face.set',
     'session.memory.set',
     'session.approval_profile.set',
@@ -1178,6 +1224,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   collection_space_membership: ['collection.space.membership.set'],
   intent_start: [
     'review.start',
+    REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
     REVIEW_IMPORT_ACTION_ID_V1,
     REVIEW_PREPARE_ROUND_ACTION_ID_V1,
     REVIEW_SETTLE_ROUND_ACTION_ID_V1,
@@ -1186,12 +1233,12 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     REVIEW_APPLY_ACTION_ID_V1,
     'review.walkthrough',
     'review.explain_findings',
-    'subagents.plan.start',
+    SUBAGENTS_PLAN_START_ACTION_ID_V1,
     SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
     SIDE_QUESTION_START_ACTION_ID,
     'voice_agent.start',
   ],
-  review_reads: [...HOME_REVIEW_READ_ACTION_IDS_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1],
+  review_reads: [...HOME_REVIEW_READ_ACTION_IDS_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1],
   review_comments: [
     REVIEW_COMMENT_CREATE_ACTION_ID_V1,
     'reviews.comments.list',
@@ -1290,6 +1337,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.permission.remote.grants.list',
     'session.permission.remote.grants.revoke',
     SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+    SESSION_PLAN_OFFER_ACTION_ID_V1,
     SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1,
     'session.control.switch',
     'session.mode.set',
@@ -1600,6 +1648,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     SCM_CHANGE_DISCARD_ACTION_ID_V1,
     'scm.suggestion.apply',
     SCM_COMMIT_CREATE_ACTION_ID_V1,
+    SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1,
     'scm.commit.backout',
     'scm.commit.undoLast',
     'scm.log.list',
@@ -1635,6 +1684,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'scm.pullRequest.list',
     'scm.pullRequest.get',
     SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
+    SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1,
     'scm.pullRequest.openCompose',
     'scm.pullRequest.checkout',
     'scm.pullRequest.prepareWorktree',
@@ -1694,7 +1744,7 @@ export function isExecutionRunPreflightActionIdV1(actionId: string): boolean {
     || actionId === WORKFLOW_RUN_START_ACTION_ID_V1 || isIntentRunStartActionIdV1(actionId)
     || ((ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)
       && !isExecutionRunObservationActionIdV1(actionId)
-      && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && actionId !== 'execution.run.action');
+      && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1);
 }
 
 type ActionFamilyId = (typeof ACTION_ID_FAMILIES_V1)[keyof typeof ACTION_ID_FAMILIES_V1][number];
@@ -1722,7 +1772,7 @@ export function isScmActionIdV1(id: string): boolean {
 }
 
 const SCM_PERSON_NAMING_ACTION_IDS: ReadonlySet<string> = new Set<ActionFamilyId>([
-  SCM_COMMIT_CREATE_ACTION_ID_V1, 'scm.commit.backout', 'scm.branch.merge', 'scm.branch.rebase', 'scm.branch.operation.continue',
+  SCM_COMMIT_CREATE_ACTION_ID_V1, SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, 'scm.commit.backout', 'scm.branch.merge', 'scm.branch.rebase', 'scm.branch.operation.continue',
   'scm.branch.operation.skip', 'scm.stash.create', 'scm.diffSummary.commitPlan.accept', 'scm.diffSummary.commitPlan.includeHookChanges',
 ]);
 
@@ -1776,6 +1826,13 @@ export const RUNTIME_ACTION_IDS_V1 = [
 ] as const;
 
 export type ActionId = typeof ACTION_IDS[number];
+const BUILT_IN_ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
+
+/** Fast membership check for built-in host Action IDs without materializing ActionIdSchema. */
+export function isBuiltInActionId(id: string): id is ActionId {
+  return BUILT_IN_ACTION_ID_SET.has(id);
+}
+
 export const ActionIdSchema: z.ZodMiniEnum<{ [Id in ActionId]: Id }> = lazyZodSchema(() => {
   const schema = z.enum(ACTION_IDS);
   // Declarations carry an id-shaped reference, not a snapshot of host membership.
@@ -1808,7 +1865,7 @@ export function isCrewRowRunActionV1(actionId: string): actionId is 'execution.r
 
 /** Starts named after what they are for: each opens its Runs through a nested `execution.run.start`. */
 export function isIntentRunStartActionIdV1(value: string): boolean {
-  return value === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || value === 'subagents.plan.start' || value === 'voice_agent.start';
+  return value === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || value === SUBAGENTS_PLAN_START_ACTION_ID_V1 || value === 'voice_agent.start';
 }
 
 /** Run creation/recovery Actions that perform passive protocol preflight. */

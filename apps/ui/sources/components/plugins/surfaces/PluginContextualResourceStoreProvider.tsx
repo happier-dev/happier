@@ -498,12 +498,19 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
     target?: PluginUiHostApiSurfaceTargetV1;
     surfaceContext?: Extract<PluginResourceContextV1, { kind: 'surface' }>;
     createFallbackStore?: () => PluginUiResourceStore;
+    resourceIdOverrides?: ReadonlyMap<string, string>;
 }>): (PluginDeclaredResourceStore & Readonly<{
     reconcile(options?: Readonly<{ machineBindingsChanged?: boolean }>): void;
     hasDeclaredNamespace(): boolean;
     readNamespaceKey(): string;
     onDeclaredNamespaceAdmission(listener: () => void): () => void;
 }>) | null {
+    const readReference = (resource: PluginUiResourceReference) => {
+        const reference = readPluginSurfaceResourceReference(input.pluginId, resource);
+        if (!reference || reference.pluginId !== input.pluginId) return null;
+        const localId = input.resourceIdOverrides?.get(reference.localId);
+        return localId === undefined ? reference : { ...reference, localId };
+    };
     const readDeclaredRows = () => Object.values(input.resourcesById).filter(row => row.pluginId === input.pluginId);
     const readDeclarations = () => {
         const projection = readCurrentAppShellPluginUiProjection({ scope: input.accountLifetime.scope, declarationsOnly: true });
@@ -620,8 +627,8 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
     return Object.freeze({
         reconcile,
         requiresMachine(resource) {
-            const reference = readPluginSurfaceResourceReference(input.pluginId, resource);
-            return !reference || reference.pluginId !== input.pluginId
+            const reference = readReference(resource);
+            return !reference
                 || readDeclaredRows().find(row => row.id === reference.localId)?.execution?.target !== 'account';
         },
         hasDeclaredNamespace: () => hasDeclaredNamespace || namespaceIsComplete(),
@@ -636,8 +643,8 @@ export function createPluginDeclaredResourceStore(input: Omit<PluginContextualRe
         },
         getEntry(resource: PluginUiResourceReference, authoredInput?: PluginUiJsonValueV1) {
             if (disposed || !input.accountLifetime.isCurrent()) return fail('plugin_surface_retired');
-            const reference = readPluginSurfaceResourceReference(input.pluginId, resource);
-            if (!reference || reference.pluginId !== input.pluginId) return fail('plugin_resource_not_found');
+            const reference = readReference(resource);
+            if (!reference) return fail('plugin_resource_not_found');
             const declaredNamespace = hasDeclaredNamespace || namespaceIsComplete();
             // An Account Resource needs no Machine census; every other one waits for it.
             const declaration = readDeclarations().find(row => row.id === reference.localId

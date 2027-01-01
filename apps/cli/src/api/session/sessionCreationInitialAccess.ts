@@ -12,9 +12,12 @@ import { shareStatementAdmitsAudienceAccountV1 } from '@happier-dev/protocol/tea
 import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
 import { runSessionDataKeyPreparationPass } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 import type { PatchSessionDataKeyEnvelopesV1, SessionDataKeyEnvelopeItemV1, SessionDataKeyPreparationPassResult, OperationUpdateRequiredV1, SessionAccessErrorCodeV1, SessionInitialAccessDraftV1, SessionInitialAccessMaterializedV1 } from '@happier-dev/protocol';
-import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import axios from '@/api/client/credentialAxios';
+import { carryServerRetryAfter } from '@/api/client/classifyServerEndpointError';
+import { throwIfSessionOwedKeyHomeUnavailable } from '@/api/session/sessionOwedKeyHome';
+import { createHttpStatusError, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { setImmediate } from 'node:timers/promises';
 
 import { getRandomBytes } from '@/api/encryption';
@@ -77,6 +80,7 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
   isScopeCurrent?: () => boolean;
+  beforeRequest?: () => void;
 }>): Promise<SessionDataKeyPreparationPassResult> {
   const url = `${params.serverHttpBaseUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`;
   const accountId = readAccountIdFromToken(params.credentials.token);
@@ -89,17 +93,34 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
     validateStatus: () => true,
   };
-  const assertResponse = (status: number, payload: unknown) => {
-    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, payload);
+  const assertResponse = (response: Readonly<{ status: number; data: unknown; headers: unknown }>) => {
+    const { status, data } = response;
+    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, data);
     if (scopeDenial) throw new SessionInitialAccessEnvelopeHostError(scopeDenial.errorCode, status);
     if (status === 401 || status === 403) throw new SessionInitialAccessEnvelopeHostError('not_authenticated', status);
-    if (status !== 200) throw new SessionInitialAccessEnvelopeHostError('session_access_request_failed', status);
+    if (params.state === 'owed') {
+      const gateway = readHomeGatewayPageError(status, data);
+      if (gateway) throw carryServerRetryAfter(gateway, response);
+      const refusal = readServerRefusalCode(data);
+      if (status === 503 && refusal) throw createHttpStatusError(status, 'Session recipient key request refused', refusal);
+    }
+    if (status !== 200) {
+      const error = new SessionInitialAccessEnvelopeHostError('session_access_request_failed', status);
+      throw params.state === 'owed' ? carryServerRetryAfter(error, response) : error;
+    }
+  };
+  const readHomeIdentity = async () => {
+    params.beforeRequest?.();
+    const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl, signal: params.signal });
+    if (params.state === 'owed') throwIfSessionOwedKeyHomeUnavailable(snapshot);
+    return readServerIdentityIdFromFeaturesSnapshot(snapshot);
   };
   const result = await runSessionDataKeyPreparationPass<SessionDataKeyEnvelopeItemV1, PatchSessionDataKeyEnvelopesV1['entries'][number]>({
     fetchPage: async cursor => {
+      params.beforeRequest?.();
       const response = await axios.get<unknown>(url, { ...options,
         params: { state: params.state ?? 'action_required', ...(cursor ? { cursor } : {}) } });
-      assertResponse(response.status, response.data);
+      assertResponse(response);
       const page = SessionDataKeyEnvelopePageV1Schema.parse(response.data);
       return page.status === 'not_required' ? { items: [], nextCursor: null } : page;
     },
@@ -108,8 +129,7 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
       const key = await (openedKey ??= Promise.resolve(params.resolveSessionKey()));
       if (!key) return { entries: [], failedItemKeys: items.map(item => item.recipientAccountId) };
       const homeId = items.some(item => item.currentRecipient)
-        ? await (home ??= fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl, signal: params.signal })
-          .then(readServerIdentityIdFromFeaturesSnapshot)) : undefined;
+        ? await (home ??= readHomeIdentity()) : undefined;
       const entries: Array<PatchSessionDataKeyEnvelopesV1['entries'][number]> = [];
       const failedItemKeys: string[] = [];
       for (const item of items) {
@@ -130,8 +150,9 @@ export async function runSessionRecipientEnvelopePass(params: Readonly<{
       return { entries, failedItemKeys };
     },
     commitEntries: async entries => {
+      params.beforeRequest?.();
       const response = await axios.patch<unknown>(url, PatchSessionDataKeyEnvelopesV1Schema.parse({ entries }), options);
-      assertResponse(response.status, response.data);
+      assertResponse(response);
       return PatchSessionDataKeyEnvelopesResultV1Schema.parse(response.data).appliedCount;
     },
     settleOnEmptyFirstPage: params.state === 'owed',
@@ -273,7 +294,7 @@ export function readSessionTeamCredentialBindingUpdateRequiredError(body: unknow
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
   const { error, ...details } = body as Record<string, unknown>;
   if (error !== 'update_required') return null;
-  const parsed = OperationUpdateRequiredV1Schema.safeParse(details);
+  const parsed = OperationUpdateRequiredV1AnswerSchema.safeParse(details);
   if (
     !parsed.success
     || parsed.data.operation !== 'session.spawn_new'
@@ -297,7 +318,7 @@ export function readSessionTeamCredentialBindingRejectedError(
   status: number,
 ): SessionTeamCredentialBindingRejectedError | null {
   if (status !== 400 && status !== 403 && status !== 409 && status !== 503) return null;
-  if (!body || typeof body !== 'object' || !('error' in body) || Object.keys(body).length !== 1) return null;
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !('error' in body)) return null;
   const parsed = SessionTeamCredentialBindingRejectionV1Schema.safeParse(body.error);
   return parsed.success ? new SessionTeamCredentialBindingRejectedError(parsed.data) : null;
 }

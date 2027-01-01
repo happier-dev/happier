@@ -94,7 +94,7 @@ describe('session-core transcript hot-path performance & boundary contracts', ()
     expect(openMessage).toHaveBeenCalledTimes(0);
     expect(openAgentState).toHaveBeenCalledTimes(0);
 
-    // 2. Unrelated, spoofed body.t, and foreign-session frames must bypass UpdateContainerSchema.safeParse.
+    // 2. Unrelated, spoofed body.t, and foreign-session frames must bypass the shared update reader.
     let unrelatedSchemaReads = 0;
     const unrelatedFrames: readonly unknown[] = [
       {
@@ -183,7 +183,7 @@ describe('session-core transcript hot-path performance & boundary contracts', ()
     expect(openMessage).toHaveBeenCalledTimes(0);
     expect(openAgentState).toHaveBeenCalledTimes(0);
 
-    // 3. Malformed target-session frames MUST still reach canonical UpdateContainerSchema.safeParse and be rejected cleanly.
+    // 3. Malformed target-session frames must still reach the shared update reader and be rejected cleanly.
     let targetMalformedSchemaReads = 0;
     const malformedTargetFrames: readonly unknown[] = [
       {
@@ -243,7 +243,8 @@ describe('session-core transcript hot-path performance & boundary contracts', ()
     for (const frame of malformedTargetFrames) {
       await socket.onUpdate(frame);
     }
-    expect(targetMalformedSchemaReads).toBe(5);
+    // Malformed candidate frames fail both the canonical parse and the answer projection.
+    expect(targetMalformedSchemaReads).toBe(malformedTargetFrames.length * 2);
     expect(settled).toBe(false);
     expect(openMessage).toHaveBeenCalledTimes(0);
     expect(openAgentState).toHaveBeenCalledTimes(0);

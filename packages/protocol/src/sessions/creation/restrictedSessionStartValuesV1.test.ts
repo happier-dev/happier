@@ -1,3 +1,4 @@
+import { readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
@@ -14,7 +15,7 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 it('accepts private creation setup only in the sealed start', () => {
   const creationSetup = {
@@ -25,6 +26,29 @@ it('accepts private creation setup only in the sealed start', () => {
   expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ creationSetup }).success).toBe(false);
   expect(RestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
   expect(ReadableRestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
+});
+
+it('keeps an evaluated helper choice without a loan through retained sealed starts', () => {
+  const values = { sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:lead'] } };
+  expect(RestrictedSessionStartValuesV1Schema.parse(values)).toEqual(values);
+  expect(RetainedRestrictedSessionStartValuesV1Schema.parse(values)).toEqual(values);
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse(values).success).toBe(false);
+
+  const defaultsByAgentTargetKey = { 'agent:alternate': { v: 2, bindingsByServiceId: {} } };
+  for (const schema of [RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema]) {
+    expect(schema.safeParse({ defaultsByAgentTargetKey }).success).toBe(false);
+    expect(schema.safeParse({ ...values, defaultsByAgentTargetKey }).success).toBe(false);
+  }
+});
+
+it('takes an evaluated helper choice in a readable start only when the start says plain', () => {
+  const evaluated = { sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:lead'] } };
+  const plain = { ...evaluated, accountMode: 'plain' };
+  expect(ReadableRestrictedSessionStartValuesV1Schema.parse(plain)).toEqual(plain);
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ ...evaluated, accountMode: 'e2ee' }).success).toBe(false);
+  expect(RestrictedSessionStartValuesV1Schema.safeParse(plain).success).toBe(false);
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ ...plain,
+    defaultsByAgentTargetKey: { 'agent:alternate': { v: 2, bindingsByServiceId: {} } } }).success).toBe(false);
 });
 
 const shared = formatSharedSavedSecretRefV1('resource-1');
@@ -281,6 +305,30 @@ describe('start values for another person\'s Machine', () => {
 
   const prompt = (id: string, artifactId: string, required = false): PromptStackEntryV1 =>
     ({ id, ref: { kind: 'doc', artifactId }, enabled: true, placement: 'system_append', ...(required ? { required } : {}) });
+  it('keeps the review instructions out of both direct and Workflow Run start content', async () => {
+    const { reads, result } = prepare({
+      projectPrompts: { entries: [prompt('review-instructions', 'rules', true), prompt('handbook', 'notes')], designPrompt: null },
+      promptTexts: { rules: 'Leave review findings about stale links.', notes: 'Project handbook.' },
+      startProject: { project: { rows: { workspaceRefs: [folderRow] } }, missingSecrets: [] },
+      spawnInput: { directory: folder },
+    });
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const ports = { ...reads, readProjectKey: async () => null,
+      toolServers: () => ({ machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp: true, canStart: true, readCatalog: async () => null }),
+    };
+    const [session, direct, workflow] = await Promise.all([
+      result,
+      prepareRestrictedRunStartContentV1({ intent: 'review', cwd: folder.path }, 'machine-1', ports),
+      prepareRestrictedWorkflowStartContentV1([{ agentTarget: target, cwd: folder.path, leafPath: ['review'] }], 'machine-1', ports),
+    ]);
+    const prompts = { inheritedBlocks: ['Project handbook.'], sessionBlocks: [] };
+    expect(session).toMatchObject({ ok: true, startValues: { prompts: { ...prompts,
+      inheritedBlocks: ['Leave review findings about stale links.', 'Project handbook.'],
+    } } });
+    expect(direct.content?.prompts).toEqual(prompts);
+    expect(workflow.startContent).toMatchObject({ kind: 'workflow', steps: [{ content: { prompts } }] });
+  });
+
   it("brings the person's own prompts and this Session's instructions as text", async () => {
     await expect(prepare({ accountPrompts: [prompt('always', 'style'), prompt('old', 'deleted')], promptTexts: { style: 'Answer briefly.', task: 'Fix the login.' },
       spawnInput: { promptStack: [prompt('session.instructions', 'task', true)] } }).result).resolves.toEqual({ ok: true,
@@ -455,6 +503,7 @@ describe('start values for another person\'s Machine', () => {
   });
 
   it.each([
+    { road: 'picked', active: 'missing' }, { road: 'default', active: 'missing' },
     { road: 'picked', active: 'personal' }, { road: 'default', active: 'personal' },
     { road: 'picked', active: 'shared' }, { road: 'default', active: 'shared' },
     { road: 'picked', active: 'empty' }, { road: 'default', active: 'empty' },
@@ -470,7 +519,8 @@ describe('start values for another person\'s Machine', () => {
     const spawnInput = { agentTarget: target, ...(road === 'picked' ? { connectedServices } : {}) };
     const { reads } = prepare({ spawnInput, signInDefault: connectedServices });
     const readPoolMember = async () => active === 'personal' ? { kind: 'personal' as const, accountId: 'own-account' }
-      : active === 'shared' ? { kind: 'shared' as const, teamCredential } : null;
+      : active === 'shared' ? { kind: 'shared' as const, teamCredential, poolName: 'Night shift' }
+      : active === 'empty' ? { kind: 'empty' as const, poolName: 'Night shift' } : null;
     const resolvePoolTeamModel = async (choice: typeof teamCredential) => {
       expect(choice).toEqual(teamCredential);
       return { v: 2 as const, updatedAt: 0, ref };
@@ -484,9 +534,30 @@ describe('start values for another person\'s Machine', () => {
     } else if (active === 'personal') {
       expect(result).toMatchObject({ ok: true, connectedServices: { v: 2, bindingsByServiceId: {
         [serviceId]: { source: 'connected', selection: 'profile', profileId: 'own-account' } } } });
+    } else if (active === 'empty') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'no_eligible_member', details: { serviceId, poolName: 'Night shift' } });
     } else {
       expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable' });
     }
+  });
+
+  it('names the shared Pool when a personal Provider model is already selected', async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const spawnInput = {
+      agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      connectedServices: { v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId: 'night-shift' },
+      } },
+      modelSelection: { v: 1 as const, updatedAt: 0,
+        ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_personal', modelId: 'personal-model' } },
+    };
+    const { reads } = prepare({ spawnInput });
+    const resolvePoolTeamModel = vi.fn(async () => { throw new Error('The explicitly selected Provider owns this start'); });
+    await expect(prepareRestrictedSessionStartV1({ ...reads, spawnInput, resolvePoolTeamModel,
+      readPoolMember: async () => ({ kind: 'shared', poolName: 'Night Shift',
+        teamCredential: { teamId: 'team-sharing-with-requester', resourceId: 'colleague-account' } }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable',
+      error: expect.stringContaining('Night Shift'), effectAttempted: false, details: { serviceId, poolName: 'Night Shift' } });
   });
 
   it('sends a value the person marked as not secret', async () => {
@@ -528,6 +599,10 @@ describe('start values for another person\'s Machine', () => {
     expect(reads.readSkillArtifact.mock.calls).toEqual([['library'], ['deleted']]);
     expect(prepared.startSkills).toEqual([{ skillId: 'library', sourceFolderName: 'Release_Notes', files }]);
     expect(readStartSkillArtifactV1(prepared.startSkills![0]!)).toMatchObject({ header: { kind: 'prompt_bundle.v2', skillLock: { sourceFolderName: 'Release_Notes' } } });
+    // A Skill really called "skill" keeps that name on the other Machine.
+    const named = readStartSkillArtifactV1({ skillId: 'library', files: [{ path: 'SKILL.md', contentKind: 'utf8',
+      contentBase64: Buffer.from('---\nname: skill\n---\nSteps').toString('base64') }] });
+    expect(readSkillBundleContentV1(named)).toMatchObject({ agentName: 'skill' });
   });
 
   describe('Skills the person turned on by a rule', () => {

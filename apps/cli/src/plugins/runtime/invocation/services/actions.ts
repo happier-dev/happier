@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -25,6 +26,8 @@ import { isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/di
 import { readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { InternalTaskDeleteInputSchema } from '@happier-dev/protocol/actions';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionSpawnNewActionIdV1';
 import { INTERNAL_TASK_SOURCE_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
     AdmittedTargetedOperationExecutionOptions,
@@ -44,10 +47,11 @@ import type {
     PluginInvocationSurface,
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { isMountedScheduleChange } from '@happier-dev/protocol/actions/specs/workflows';
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1, readPersonsYesV1, readWorkflowTokenApprovalSurface } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -90,6 +94,8 @@ export type PluginActionsServiceSeed = Readonly<{
     plugin: Readonly<{ id: string; version: string }>;
     /** The host-stamped immediate contribution that owns this invocation. */
     contribution?: PluginInvocationContributionIdentity;
+    /** Invocation completion, independent of the caller's Stop signal. */
+    taskEditSettlementSignal?: AbortSignal;
     /** Exact process-local occurrence, projected only from host runtime ownership. */
     occurrenceId: string;
     /** Durable source custody, projected only from host runtime ownership. */
@@ -408,16 +414,20 @@ function resolveInvocationActionCaller(
 async function hasSavedAsk(actionId: ActionId, input: unknown, source: ActionExecutorContext | undefined,
     context: ActionExecutorContext, readApprovalScope: PluginActionsHostExecutor['readApprovalScope']): Promise<boolean> {
     if (!source?.actionsSettings) return false;
+    const credentialSurface = readWorkflowTokenApprovalSurface(source, 'saved_approval');
+    const pluginContext = { ...source, surface: 'plugin' as const };
+    const personsYes = credentialSurface ? readPersonsYesV1(pluginContext, actionId, input, undefined, 'saved_approval') : undefined;
     const { settings } = resolveProfiledActionsSettingsV1(source.actionsSettings, source.approvalProfileId, { actionId,
-        boundProfile: source.approvalProfile ?? null, context: source,
+        boundProfile: source.approvalProfile ?? null, context: source, credentialSurface,
+        ...(credentialSurface ? { credentialActionPolicy: source.externalActionCredential?.grant.actionPolicy } : {}),
         approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived });
     // Only a choice saved for one computer or Environment needs to know where this step runs.
     const scope = settings.scopedApprovalPreferences?.some(row => row.actionId === actionId)
         ? await readApprovalScope?.(actionId, input, context) : undefined;
     // The step's own call then gives that refusal, before anything ran.
     if (scope && 'ok' in scope) return true;
-    return ([source.surface, 'plugin'] as const).some(surface =>
-        readExplicitActionApprovalPreferenceV1(actionId, settings, { ...source, surface }, scope?.approvalScope) === true);
+    return readExplicitActionApprovalPreferenceV1(actionId, settings, pluginContext, scope?.approvalScope, personsYes) === true
+        || (!credentialSurface && readExplicitActionApprovalPreferenceV1(actionId, settings, source, scope?.approvalScope) === true);
 }
 
 function executorFailure(
@@ -810,17 +820,20 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ? { action: contributionRef, ...(input === undefined ? {} : { input }) }
             : input;
         const agentWitness = readAgentWitness();
-        const signal = composeActionSignal(params.seed.signal, options?.signal, agentWitness?.signal,
-            params.seed.approvalContext?.nativeRealtimeInput ? params.seed.approvalContext.signal : undefined);
+        // A canceled Copy can settle a known outcome against its existing Task version.
+        // All other Task edits and Actions keep the caller's cancellation signal.
+        const taskCopyEdit = canonicalActionId === INTERNAL_TASK_EDIT_ACTION_ID_V1 && params.seed.signal.aborted
+            ? readRecord(readRecord(input).trackerCopy).kind : undefined;
+        const settlementSignal = options?.signal === undefined && (taskCopyEdit === 'refused' || taskCopyEdit === 'bind')
+            ? params.seed.taskEditSettlementSignal : undefined;
+        const activeSeed = settlementSignal ? { ...params.seed, signal: settlementSignal } : params.seed;
+        const signal = composeActionSignal(activeSeed.signal, options?.signal, agentWitness?.signal,
+            !settlementSignal && params.seed.approvalContext?.nativeRealtimeInput ? params.seed.approvalContext.signal : undefined);
         const isExecutionRunStart = actionOrRef === 'execution.run.start';
         const beforeStartDetails = isExecutionRunStart
             ? withExecutionRunStartFailureDetails(undefined, 'noRunCreated')
             : undefined;
-        throwIfInactive(
-            params.seed,
-            signal,
-            beforeStartDetails,
-        );
+        throwIfInactive(activeSeed, signal, beforeStartDetails);
         const attribution = params.seed.readActiveTurnAdmissionWitness
             ? agentWitness?.actionRequestAttributionV1
             : params.seed.actionRequestAttributionV1 ?? params.seed.approvalContext?.actionRequestAttributionV1;
@@ -890,7 +903,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             actionCaller,
             parsedPluginInput.data,
         );
-        throwIfInactive(params.seed, signal);
+        throwIfInactive(activeSeed, signal);
         actionInvocationSequence += 1;
         const actionRequestId = params.seed.externalActionContext?.actionRequestId
             ?? (params.seed.approvalContext?.externalActionExecutionAuthorization ? params.seed.approvalContext.actionRequestId : undefined)
@@ -965,7 +978,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     && signal.reason === params.seed.signal.reason,
                 ...(signedInvocation ? { signedInvocation: true as const } : {}),
             }) ?? actionExecutor;
-        const invocationExecutor = retainsInput ? bindRetainedInvocation(signedRetainedInput) : actionExecutor;
+        const invocationExecutor = settlementSignal
+            ? params.actionExecutor.bindInvocation?.(settlementSignal) ?? params.actionExecutor
+            : retainsInput ? bindRetainedInvocation(signedRetainedInput) : actionExecutor;
         const executionRunWorkflowRunId = readWorkflowRunId();
         const pressedSend = claimSend?.(actionId, parsedPluginInput.data,
             (sessionAddress?.serverId ?? source?.serverId) ?? undefined);
@@ -1005,10 +1020,13 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 ? { workflowActionMachineTransport: source.workflowActionMachineTransport } : {}),
             ...(contributionRef && source?.retainBoardDigestSourceUsage
                 ? { retainBoardDigestSourceUsage: source.retainBoardDigestSourceUsage } : {}),
+            ...(source?.prepareNestedApprovalKeyEvidence
+                ? { prepareNestedApprovalKeyEvidence: source.prepareNestedApprovalKeyEvidence } : {}),
             ...(source?.signExternalActionApprovalInput
                 ? { signExternalActionApprovalInput: source.signExternalActionApprovalInput } : {}),
             ...(source?.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
             ...(source?.approvalProfileId !== undefined ? { approvalProfileId: source.approvalProfileId } : {}),
+            ...(source?.workflowTriggerAsk ? { workflowTriggerAsk: source.workflowTriggerAsk } : {}),
             ...(source?.approvalProfileTeamOrGroupDerived !== undefined
                 ? { approvalProfileTeamOrGroupDerived: source.approvalProfileTeamOrGroupDerived } : {}),
             ...(source?.causalPermissionAuthority !== undefined ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
@@ -1038,8 +1056,15 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.presentUserArtifactUpdate && actionId === ARTIFACT_UPDATE_ACTION_ID_V1
                 ? { presentUserArtifactUpdate: true as const } : {}),
             actionCaller,
+            ...(options?.refuseOnApprovalRequired === true ? { refuseOnApprovalRequired: true as const } : {}),
+            ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && options?.sessionStartBaseProvenance
+                ? { sessionStartBaseProvenance: options.sessionStartBaseProvenance } : {}),
+            ...(actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && options?.admittedTaskStart
+                ? { admittedTaskStart: options.admittedTaskStart } : {}),
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
+            ...(actionId === 'session.status.get' && options?.captureSessionAutomaticFixRounds
+                ? { captureSessionAutomaticFixRounds: options.captureSessionAutomaticFixRounds } : {}),
             ...(options?.cloudSocialPost && isSocialScheduledPostActionIdV1(actionId)
                 ? { cloudSocialPost: options.cloudSocialPost } : {}),
             ...(executionSurface === 'agent'
@@ -1100,8 +1125,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // The host stamps only its own signed, mounted Action after admitting the exact input.
         // For trigger enrollment that press also covers the future steps disclosed on the form.
         const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
-        const mountedTriggerAccountId = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
-            && readRecord(parsedPluginInput.data).actionApproval === 'automatic'
+        const triggerInput = readRecord(parsedPluginInput.data);
+        const mountedTriggerMutation = (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && triggerInput.actionApproval === 'automatic')
+            || (actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+            && isMountedScheduleChange(triggerInput));
+        const mountedTriggerAccountId = mountedTriggerMutation
             && source?.mountedHostedUiEffect && requesterBinding
             ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : null;
         const mountedTriggerParent = mountedTriggerAccountId && source && params.seed.contribution
@@ -1182,7 +1211,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             : undefined;
         // A contributed child's owner decides what a Stop returns. Its settled effect, such as an
         // accepted provider bill, is reported as it happened; retirement applies at the next call.
-        if (!contributionRef) throwIfInactive(params.seed, signal, inactiveStartDetails);
+        if (!contributionRef) throwIfInactive(activeSeed, signal, inactiveStartDetails);
         if (!result.ok) {
             if (canonicalActionId === 'action.invoke') {
                 const failure = projectContributedActionExecuteResult(result);
@@ -1191,7 +1220,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             throw failWorkflowApproval(executorFailure(actionId, result));
         }
 
-        const deferredApproval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const deferredApproval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (deferredApproval.success) {
             if (deferredApproval.data.actionId !== actionId) {
                 throw new PluginError({

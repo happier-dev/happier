@@ -1,14 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -30,7 +30,7 @@ import { createCliWorkflowRunStorage } from './workflowRunStorage';
 
 const home = 'https://requester-home.test';
 const machineId = 'host';
-const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
 const parent = { actionId: 'machines.setup.apply' as const, input: MachineSetupApplyInputV1Schema.parse({
   homeId: 'srv_home', machineId, targets: [{ homeId: 'srv_home', machineId,
     sources: [{ kind: 'direct', setup: {} }], desiredRevision: 0, recipePlans: [] }],
@@ -60,7 +60,7 @@ beforeEach(async () => {
   });
   vi.spyOn(installations, 'readCurrentMachineInstallation').mockResolvedValue({ machineId, identity: {
     version: 1, installationId: 'installation', createdAt: 1,
-    publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
+    publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
   } });
 });
 afterEach(async () => { await requester?.dispose(); requester = null; await channel.close(); vi.restoreAllMocks(); });

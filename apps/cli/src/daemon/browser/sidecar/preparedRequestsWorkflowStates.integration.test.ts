@@ -36,6 +36,9 @@ import { createInMemoryWorkflowCoordinatorStore } from '../../workflows/workflow
 import { createBrowserDiagnosticsDaemonStore } from '../diagnostics/store';
 import { createSidecarCdpDiagnosticsRuntime } from './diagnostics/runtime';
 import { writeReviewedHar } from '../diagnostics/saveHar';
+import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
+import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
+import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '../control/broker';
 import { createBrowserDaemonControlRoutes } from '../control/routes';
@@ -59,6 +62,11 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     const leaked: string[] = [];
     const profileVisits: string[] = [];
     const sealed = createServer((q, r) => {
+      if (q.url === '/missing-open' || q.url === '/missing-navigate') {
+        r.writeHead(404, { 'Content-Type': 'text/html' });
+        r.end('<!doctype html><link rel="icon" href="data:,"><body>' + q.url);
+        return;
+      }
       if (q.url?.startsWith('/profile/')) {
         const seed = /^\/profile\/seed\/(member|admin)$/.exec(q.url)?.[1];
         const user = /(?:^|; )suite_user=(member|admin)(?:;|$)/.exec(q.headers.cookie ?? '')?.[1] ?? 'signed out';
@@ -110,6 +118,9 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     })({ machineId: 'machine' });
     let beforeSaveRecording: (() => void) | undefined;
     let finishFilm: (() => Promise<{ kind: 'unavailable'; reason: 'capture_unavailable' }>) | undefined;
+    let discardFilm: () => Promise<void> = async () => {};
+    let keepPassedTestFilms = false;
+    const publishedFilms: boolean[] = [];
     let retainedRecording: Recording | undefined;
     let observeRecording = false;
     const start = async () => {
@@ -117,13 +128,19 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       if (!runtime.ok || !runtime.requestRules) throw new Error('Managed Chromium and its request rules are required');
       const broker = createBrowserDaemonControlBroker();
       broker.registerAdapter(runtime.adapter);
-      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules,
+      const automation = createBrowserAutomationDaemonService({
+        adapter: createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({
+          adapter: runtime.adapter, contextCapture: runtime.contextCapture,
+        }) }),
+        subscribeViewLifecycle: runtime.adapter.subscribeViewLifecycle,
+      });
+      const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules, automation: () => automation,
         saveReviewedHar: (review, context) => {
           beforeSaveRecording?.();
           return writeReviewedHar({ ...review, rootPath: root, signal: context.signal });
         } });
       return { runtime: { ...runtime, requestRules: runtime.requestRules }, execute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate: { isEnabled: () => true, refresh: async () => {} },
-        resolveRunFilmRecorder: () => finishFilm && (async () => ({ finish: finishFilm! })) }) };
+        resolveRunFilmRecorder: () => finishFilm && (async () => ({ finish: finishFilm!, discard: discardFilm })) }) };
     };
     let { runtime, execute } = await start();
     const rules = { v: 1, services: [{ id: 'outside', name: 'Payments', mode: 'answers', origins: [address], answers: [
@@ -182,7 +199,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     let verifyMiss = false;
     const agentInputs: string[] = [];
     const coordinator = (s: WorkflowCoordinatorStore = store, rootInvocationRecordId?: string, observeApproval?: NonNullable<Parameters<typeof createWorkflowCoordinator>[0]['action']>['observeApproval'], retainAnswerRecording?: (recording: Recording) => void) => createWorkflowCoordinator({
-      ...(finishFilm ? { publishTestFilm: async () => {} } : {}),
+      ...(finishFilm ? {
+        keepPassedTestFilms,
+        publishTestFilm: async ({ keep }) => { publishedFilms.push(keep); },
+      } : {}),
       store: s, rootInvocationRecordId, retainAnswerRecording, browserAccountId: approvalDeps ? 'account' : 'workflow-requester',
       onInvocationSettled: async ({ invocation }) => {
         if (verifyMiss && invocation.blockId === 'firstOpen') {
@@ -206,7 +226,10 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         ...(machineAdmission ? { machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
         ...(approvalDeps ? { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
           expectedAccountId: 'account', defaultSessionMachineId: 'machine' } : {}),
-        actionsSettings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }) }),
+        actionsSettings: setActionApprovalOverride({
+          settings: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(undefined), actionId: 'browser.view.open', surface: 'agent', approvalRequired: approvalDeps !== undefined }),
+          actionId: 'browser.navigate', surface: 'agent', approvalRequired: false,
+        }) }),
         observeRun: async () => { throw new Error('none'); } } });
     const childRef = randomUUID();
     const accept = async (definition: WorkflowDefinitionV1, child?: WorkflowDefinitionV1, sibling?: { id: string; definition: WorkflowDefinitionV1 }, sourceArtifactId?: string) => {
@@ -245,7 +268,12 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       beforeSaveRecording: (before: () => void) => { beforeSaveRecording = before; },
       observeRecording: () => { observeRecording = true; },
       recording: () => retainedRecording,
-      recordFilms: (finish: NonNullable<typeof finishFilm>) => { finishFilm = finish; },
+      publishedFilms,
+      recordFilms: (finish: NonNullable<typeof finishFilm>, discard: typeof discardFilm, keep = false) => {
+        finishFilm = finish;
+        discardFilm = discard;
+        keepPassedTestFilms = keep;
+      },
       beforeOpenView: (inspect: NonNullable<typeof beforeOpen>) => { beforeOpen = inspect; }, inspectOpenView: (inspect: NonNullable<typeof inspectView>) => { inspectView = inspect; }, requestMissing, missDuringNextList: (path = '/missing-image') => { missesOnList.push(path); }, readBody, expectMissBeforeQuestion: () => { verifyMiss = true; }, leaked, get execute() { return execute; }, get runtime() { return runtime; }, rules, open, set, wait, msg, leaf, sent, store, coordinator, accept, answer, def, rows, childRef, address,
       restart: async () => { await runtime.dispose?.(); ({ runtime, execute } = await start()); },
       close: async () => { await runtime.dispose?.(); await new Promise<void>(r => sealed.close(() => r())); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); } };
@@ -727,6 +755,41 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
     },
   );
 
+  it('loads Workflow 404 documents and keeps refused connection reasons in failed steps', async () => {
+    const t = await setup();
+    try {
+      const listener = createServer();
+      listener.listen(0, '127.0.0.1');
+      await once(listener, 'listening');
+      const refused = 'http://127.0.0.1:' + (listener.address() as AddressInfo).port;
+      await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+      const run = async (block: WorkflowActionLeafV1) => {
+        const store = createInMemoryWorkflowCoordinatorStore();
+        await t.coordinator(store).run({ ...await t.accept(t.def([block])), runId: randomUUID(), observesRunFromStart: true });
+        return store.list().find(row => row.blockId === block.id);
+      };
+      const open = (id: string, url: string, viewId?: string) => {
+        const input = t.open(id, viewId);
+        return t.leaf(id, 'browser.view.open', { ...input, target: { ...input.target, url } });
+      };
+      const navigate = (id: string, url: string) => t.leaf(id, 'browser.navigate', {
+        kind: 'navigate', commandId: id, browserSessionId: 'b', viewId: 'v', url,
+      });
+
+      expect(await run(open('missingOpen', t.address + '/missing-open'))).toMatchObject({ lifecycle: 'completed' });
+      await t.readBody('b', 'v', '/missing-open');
+      expect(await run(navigate('missingNavigate', t.address + '/missing-navigate'))).toMatchObject({ lifecycle: 'completed' });
+      await t.readBody('b', 'v', '/missing-navigate');
+
+      for (const step of [navigate('refusedNavigate', refused), open('refusedOpen', refused, 'refused-view')]) {
+        expect(await run(step)).toMatchObject({
+          lifecycle: 'failed',
+          failureCause: { phase: step.actionId, nativeErrorCode: 'net::ERR_CONNECTION_REFUSED' },
+        });
+      }
+    } finally { await t.close(); }
+  });
+
   it('refuses a named Browser already open without the suite answers', async () => {
     const t = await setup();
     try {
@@ -900,6 +963,73 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
       expect((await readFile(join(t.root, file), 'utf8')).includes(key)).toBe(false);
       recording?.dispose();
     } finally { diagnosticRuntime.dispose(); await t.close(); }
+  });
+
+  it('records one outside answer for a sized test and replays it in both Browsers', async () => {
+    const t = await setup();
+    try {
+      const file = 'sizes.har';
+      const url = t.address + '/record-sized';
+      const phone = { kind: 'custom', width: 390, height: 844 } as const;
+      const desktop = { kind: 'custom', width: 900, height: 700 } as const;
+      const open = t.leaf('open', 'browser.view.open', {
+        kind: 'openView', platform: 'web', engineOverride: 'managed',
+        target: { kind: 'externalUrl', targetId: 'page', url },
+      });
+      const child = t.def([
+        { ...open, input: { ...open.input, emulation: { kind: 'input', name: 'browser_size' } } },
+        automaticBrowserActions(t).list,
+      ], { purpose: 'test', inputs: [{ name: 'browser_size', valueType: 'json', required: false, default: phone }] });
+      const run = async (record: boolean, store: WorkflowCoordinatorStore, retain?: (recording: Recording) => void) => {
+        const service = { id: 'outside', name: 'Payments', origins: [t.address] };
+        const prepare = t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, {
+          rules: { v: 1, services: [record
+            ? { ...service, mode: 'passThrough', record: { file, expectedHash: 'absent' } }
+            : { ...service, mode: 'answers', recordingFile: file }] },
+        });
+        const suite = t.def([
+          { kind: 'group', id: 'setup', purpose: 'setup', body: [prepare] },
+          { kind: 'loop', id: 'sizes', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+            items: { kind: 'literal', value: [{ name: 'Phone', emulation: phone }, { name: 'Desktop', emulation: desktop }] } },
+            body: [{ kind: 'workflow', id: 'member', workflowRef: t.childRef,
+              input: { browser_size: { kind: 'item', field: 'value', path: ['emulation'] } } }],
+          },
+        ], { purpose: 'suite' });
+        const snapshot = await t.accept(suite, child, undefined, record ? randomUUID() : undefined);
+        return t.coordinator(store, undefined, undefined, retain).run({
+          ...snapshot, runId: randomUUID(), observesRunFromStart: true,
+        });
+      };
+      const opened: unknown[] = [];
+      const viewed = new Set<string>();
+      t.beforeOpenView(async input => {
+        if (input && typeof input === 'object' && 'emulation' in input) opened.push(input.emulation);
+      });
+      t.inspectOpenView(async (browserId, viewId) => {
+        await t.readBody(browserId, viewId, 'real service');
+        viewed.add(browserId);
+      });
+      const retained: Recording[] = [];
+      expect(await run(true, t.store, recording => retained.push(recording))).toMatchObject({ state: 'succeeded' });
+      expect(retained).toHaveLength(1);
+      try {
+        expect(await retained[0]?.finish()).toMatchObject({ status: 'saved', file });
+        const har = JSON.parse(await readFile(join(t.root, file), 'utf8'));
+        expect(har.log.entries.map((entry: { request: { url: string } }) => entry.request.url)).toContain(url);
+      } finally { retained[0]?.dispose(); }
+      expect(opened).toHaveLength(2);
+      expect(opened).toEqual(expect.arrayContaining([phone, desktop]));
+      expect(viewed.size).toBe(2);
+
+      opened.length = 0;
+      viewed.clear();
+      t.leaked.length = 0;
+      expect(await run(false, createInMemoryWorkflowCoordinatorStore())).toMatchObject({ state: 'succeeded' });
+      expect(opened).toHaveLength(2);
+      expect(opened).toEqual(expect.arrayContaining([phone, desktop]));
+      expect(viewed.size).toBe(2);
+      expect(t.leaked).not.toContain('/record-sized');
+    } finally { await t.close(); }
   });
 
   it.each(['saved', 'lost verdict', 'Stop at verdict', 'completed with failures', 'write conflict'] as const)(
@@ -1155,7 +1285,7 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
             await new Promise(resolve => setTimeout(resolve, 1_000));
             finishedFilms.push('film');
             return { kind: 'unavailable', reason: 'capture_unavailable' };
-          });
+          }, async () => {}, true);
         }
         const open = t.open();
         const target = (path: string) => ({ ...open.target, url: t.address + '/profile/' + path });
@@ -1251,6 +1381,78 @@ describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across W
         if (prepared) expect(t.leaked).toEqual([]);
       } finally { await t.close(); }
     });
+
+  it('discards each passing unwrapped test film before the next Browser opens', async () => {
+    const t = await setup();
+    try {
+      const browser = automaticBrowserActions(t);
+      const child = t.def([browser.open, browser.list], { purpose: 'test' });
+      const sibling = { id: randomUUID(), definition: child };
+      const definition = t.def([
+        { kind: 'workflow', id: 'first', workflowRef: t.childRef, input: {} },
+        { kind: 'workflow', id: 'second', workflowRef: sibling.id, input: {} },
+      ], { purpose: 'suite' });
+      const films: string[] = [];
+      t.recordFilms(async () => {
+        films.push('finish');
+        return { kind: 'unavailable', reason: 'capture_unavailable' };
+      }, async () => { films.push('discard'); });
+      let previousBrowser: string | undefined;
+      t.beforeOpenView(async () => {
+        if (previousBrowser) expect(t.runtime.adapter.listViews?.(previousBrowser)).toEqual([]);
+      });
+      t.inspectOpenView(async browserId => { previousBrowser = browserId; });
+      const accepted = await t.accept(definition, child, sibling);
+      const result = await t.coordinator().run({ ...accepted, runId: randomUUID(), observesRunFromStart: true });
+      expect(result.state).toBe('succeeded');
+      expect(films).toEqual(['discard', 'discard']);
+      expect(t.publishedFilms).toEqual([false, false]);
+    } finally { await t.close(); }
+  });
+
+  it.each(['passed', 'failed', 'kept', 'pending rules', 'wrapped after failure', 'resumed'] as const)(
+    'settles a Browser film with the test verdict (%s)', async scenario => {
+      const t = await setup();
+      try {
+        const browser = automaticBrowserActions(t);
+        const failure: WorkflowActionLeafV1 = { ...browser.open, id: 'failedOpen',
+          input: { ...browser.open.input, profileId: { kind: 'literal', value: 'film-missing-profile' } } };
+        const child = t.def([
+          ...(scenario === 'resumed' ? [t.wait] : []),
+          ...(scenario === 'pending rules' ? [browser.set] : []),
+          browser.open, browser.list,
+          ...(scenario === 'failed' ? [failure] : []),
+        ], { purpose: 'test' });
+        const wrapped = scenario === 'wrapped after failure';
+        const definition = wrapped ? t.def([{
+          kind: 'group', id: 'wrapper', body: [
+            { kind: 'workflow', id: 'member', workflowRef: t.childRef, input: {}, onFailure: { then: 'continue' } },
+          ], always: [failure],
+        }], { purpose: 'suite' }) : child;
+        const films: string[] = [];
+        t.recordFilms(async () => {
+          films.push('finish');
+          return { kind: 'unavailable', reason: 'capture_unavailable' };
+        }, async () => { films.push('discard'); }, scenario === 'kept');
+        const accepted = await t.accept(definition, wrapped ? child : undefined);
+        const run = { ...accepted, runId: randomUUID(), observesRunFromStart: true };
+        let result = await t.coordinator().run(run);
+        if (scenario === 'resumed') {
+          expect(result.state).toBe('waiting_for_review');
+          expect(films).toEqual([]);
+          expect(t.publishedFilms.splice(0)).toEqual([true]);
+          await t.answer();
+          result = await t.coordinator().run({ ...run, observesRunFromStart: false });
+        }
+        if (scenario === 'failed' || wrapped) {
+          expect(t.rows()).toContainEqual(['failedOpen', 'failed', 'profile_policy_denied']);
+        }
+        if (!wrapped) expect(result.state).toBe(scenario === 'failed' ? 'failed' : 'succeeded');
+        expect(films).toEqual([scenario === 'passed' ? 'discard' : 'finish']);
+        expect(t.publishedFilms).toEqual([scenario === 'failed' || wrapped || scenario === 'kept']);
+      } finally { await t.close(); }
+    },
+  );
 
   it('reports an occupied suite sign-in as Not set up for the competing saved test', async () => {
     const t = await setup();

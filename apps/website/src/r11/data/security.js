@@ -5,7 +5,7 @@
 //
 // What the page may say: the texts of the exact part come from ../../data/security.ts, whose head names the source of every claim. Read it before
 // you change a word. No certification, no audit and no hint of one. Post-quantum: "ready", for new Session keys, for an eligible recipient (never "verified": the check relies on what the Home says),
-// for enrolled Accounts, for native connections. Never "proof", "unbreakable" or "fully", never a year, and the limits stay in the same chapter. What a server can still read is as visible as what it can't. Plaintext is a mode a Home can offer, and the page says so.
+// for the proofs of Accounts and computers, for native connections. Never "proof", "unbreakable" or "fully", never a year, and the limits stay in the same chapter. What a server can still read is as visible as what it can't. Plaintext is a mode a Home can offer, and the page says so.
 import { GITHUB_REPO_URL, LICENSE_URL } from '../../data/downloads';
 import { SECURITY_DIAGRAM_CAPTION, SECURITY_DOCS_URL, SECURITY_HOPS, SECURITY_INVISIBLE, SECURITY_KEYS, SECURITY_NOTIFICATIONS, SECURITY_PAIRING, SECURITY_SELF_HOST, SECURITY_SOURCE, SECURITY_STORAGE, SECURITY_VISIBLE } from '../../data/security';
 import { PAGE_PROSE } from '../../data/pageProse';
@@ -21,6 +21,7 @@ import * as paper from '../scenes/security/paper.js';
 import * as seer from '../scenes/security/seer.js';
 import * as storks from '../scenes/security/storks.js';
 import * as wire from '../scenes/security/wire.js';
+import { mount as swissMount, show as swissShow } from '../home/scenes/swiss.js';
 
 const say = PAGE_PROSE.securityPage;
 const away = (href, text, cls = '') => `<a${cls ? ` class="${cls}"` : ''} href="${href}" target="_blank" rel="noreferrer">${text}</a>`;
@@ -29,26 +30,33 @@ const more = (links) => `<nav class="ed-more" aria-label="More about this">${lin
 const linked = (text, open) => text.replace('<1>', open).replace('</1>', '</a>');
 const entry = ({ title, body }) => `<b class="se-dt">${title}</b><span class="se-dd">${body}</span>`;
 
-/** What docs security/index.mdx adds to the list for encrypted Accounts: names and paths some features store readable. */
+/** Docs security/index.mdx has the one list for encrypted Accounts. This names the kinds and links to it. */
+const READABLE_LIST_URL = 'https://docs.happier.dev/security#what-the-server-can-see';
 const NAMES = {
-  title: 'Names and paths that some features need',
-  body: 'Device names and Team names. The email addresses, organisation identifiers and display names of connected AI accounts, and the names of account groups. The source and destination folders of Workspace Sync, and the names of shared folders. The machine identifier and project folder of a Review comment. Traffic from a private preview of a local service, while it passes through your Home.',
+  title: 'What some features need',
+  body: `Some features need names, email addresses, folder paths or messages your Home can read, also on an encrypted Account. ${away(READABLE_LIST_URL, 'Read the list →')}`,
 };
 
 /** What post-quantum covers and what it doesn't: [what, how, 'yes' | 'part' | 'no', the word for it]. Sources, row by row: whats-new.mdx "Native peer
- *  transport", self-hosting/iroh-relay.mdx "Transport encryption", security/encryption.mdx "Planned 0.3 encryption changes", docs/encryption.md. */
+ *  transport", self-hosting/iroh-relay.mdx "Transport encryption", security/encryption.mdx "Encryption changes in 0.3", docs/encryption.md. */
 const COVERED = [
   ['Keys to your own Sessions', 'Symmetric keys derived from your Account’s secret key, in the own-Account format.', 'yes', 'Ready'],
   ['Session keys for somebody you invite', 'X-Wing (X25519 with ML-KEM-768), for an eligible recipient. The check relies on what your Home says about that person’s Account.', 'yes', 'Ready, hybrid'],
-  ['Proofs that it is your Account', 'ML-DSA-65 for enrolled Accounts.', 'yes', 'Ready'],
+  ['Proofs that it is your Account', 'ML-DSA-65. An Account from 0.2 uses it after its first sign-in with 0.3.', 'yes', 'Ready'],
+  ['A password you set for an encrypted Account', 'Your device unlocks your secret key with it, using scrypt and AES-256-GCM. Your Home keeps only a locked copy it has no key to, so choose a long password.', 'yes', 'Ready'],
+  ['Proofs that it is your computer', 'ML-DSA-65, with a key that never leaves the computer. Temporary computers and permissions for connections between computers use it too.', 'yes', 'Ready'],
+  ['Staying signed in to your Home', 'HMAC-SHA-256, because only your Home makes and checks these tokens. A separate Account Service vouches for you with ML-DSA-65.', 'yes', 'Ready'],
+  ['Limited API tokens and Embeds', 'ML-DSA-65 for what you allow them, HMAC-SHA-256 for each call.', 'yes', 'Ready'],
+  ['Downloads, and updates on computers and servers', 'SLH-DSA, which is built on hashes alone, in minisign’s post-quantum format.', 'yes', 'Ready'],
   ['Connections between native apps, computers and Homes', 'X25519MLKEM768 over Iroh, directly or through a relay.', 'yes', 'Ready, hybrid'],
   ['Connections to a Home’s web address, and browsers', 'Over HTTPS it is hybrid when both sides offer it, in a browser or a native app. A browser over Iroh is classical. A private HTTP address isn’t encrypted on the way.', 'part', 'It depends'],
-  ['Other sign-ins, and services you connect', 'They use their own protections.', 'part', 'It depends'],
+  ['GitHub, a company sign-in, and services you connect', 'They use their own protections.', 'part', 'It depends'],
   ['The relay’s own outer connection', 'Classical. Native apps still run their hybrid handshake inside it.', 'no', 'Classical'],
   ['Copies of a key sealed with X25519 alone', 'They keep that protection, and so does a Session whose old key somebody kept.', 'no', 'Classical'],
   ['Older sign-ins somebody recorded', 'If a 0.2 device link or terminal sign-in carried your recovery key, breaking that recording gives them the keys made from it. Replacing your recovery key gives new writes fresh keys.', 'no', 'Classical'],
   ['A guest’s name and email for commits', 'Sealed to the computer that runs the Session, with X25519 alone.', 'no', 'Classical'],
-  ['Ed25519 signatures', 'Computers and limited API tokens sign with them. They aren’t post-quantum.', 'no', 'Classical'],
+  ['The first step of a new Account, and the way from 0.2', 'A new Account signs with Ed25519 for a few seconds, until its ML-DSA-65 key is in place. Sign-ins and computers from 0.2 use their old key once to hand over to the new one, and 0.2 gets its update with the older signature.', 'no', 'Classical, once'],
+  ['Signatures that depend on others', 'Updates of the phone app use RSA, and Iroh’s own identities use Ed25519. Web certificates, SSH keys and the app stores use what their makers offer.', 'no', 'Classical'],
 ];
 const TABLE = `<table class="se-cov"><thead><tr><th scope="col">What</th><th scope="col">How it is protected</th><th scope="col">Post-quantum</th></tr></thead><tbody>${COVERED.map(([what, how, is, word]) => `<tr data-is="${is}"><th scope="row">${what}</th><td>${how}</td><td><b>${word}</b></td></tr>`).join('')}</tbody></table>`;
 
@@ -82,6 +90,20 @@ export default {
     },
     {
       type: 'custom',
+      id: 'switzerland',
+      title: 'Looks like a chalet.<br>Built like a&nbsp;bunker.',
+      lede: 'Happier is developed in Switzerland, where even bunkers look like chalets. Easy to live in is what you see. What holds it is behind the&nbsp;front.',
+      html: `<div class="nsw-ed">${swissShow()}</div>${facts([
+        ['Developed in Switzerland', 'The people who build Happier work there, and Swiss law applies to its terms. The servers of Happier Cloud run in the European Union.'],
+        ['End-to-end encrypted', 'On an encrypted Account your sessions are locked on your device. Happier Cloud and a relay of your own work that way by default.'],
+        ['Post-quantum ready', 'New Session keys have post-quantum-ready encryption. <a href="#post-quantum-covered">What it covers, and what it doesn’t</a>.'],
+        ['Or a bunker of your own', 'A Personal Home stores your data unencrypted on its own computer, so that search works there. <a href="/features/self-hosting">How to run one</a>.'],
+      ])}`,
+      mount: swissMount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
       id: 'post-quantum',
       title: 'Copied today.<br>Read years&nbsp;later?',
       lede: 'Somebody can keep a locked box today and open it when the tools exist. For data it’s called “harvest now, decrypt later”, and the tool would be a large quantum computer.',
@@ -100,7 +122,7 @@ export default {
       lede: 'In the own-Account format, your devices protect the keys to your Sessions with symmetric keys derived from your Account’s secret key. A hybrid wrap for an eligible recipient combines X25519 and ML-KEM-768.',
       html: `${bytes.html}${facts([
         ['Under the hood.', `<span class="se-nb">AES-256-GCM</span> for content encrypted with a separate Session key. ${away(`${GITHUB_REPO_URL}/tree/main/packages/protocol/src/crypto`, 'Read the code →')}`],
-        ['Signed on your devices', 'Enrolled Accounts can use ML-DSA-65 for Account proofs. Other sign-in methods and network connections use their own protections.'],
+        ['Signed on your devices', 'Your Account and your computers prove who they are with ML-DSA-65. Other sign-in methods and the services you connect use their own protections.'],
         ['On the way', `When native Happier apps, computers and Homes connect over Iroh, they agree on their connection keys with X25519MLKEM768, directly or through a relay. ${away('https://docs.happier.dev/self-hosting/iroh-relay#transport-encryption', 'Transport encryption →')}`],
       ])}`,
       mount: bytes.mount,
@@ -112,7 +134,7 @@ export default {
       lede: 'One of them has been studied for decades, the other was made for quantum computers. X-Wing is designed so that the key stays protected as long as one of the two holds.',
       html: `${coconut.html}${facts([
         ['Two protections in a hybrid wrap', 'X-Wing combines a classical key exchange with a post-quantum one for an eligible recipient.'],
-        ['Where they come from', 'ML-KEM and ML-DSA are published NIST standards, FIPS 203 and 204. X-Wing, which joins ML-KEM with X25519, is an Internet-Draft; Happier uses draft 11.'],
+        ['Where they come from', 'ML-KEM, ML-DSA and SLH-DSA are published NIST standards, FIPS 203, 204 and 205. X-Wing, which joins ML-KEM with X25519, is an Internet-Draft; Happier uses draft 11.'],
       ])}`,
       mount: coconut.mount,
       bleed: true,
@@ -125,6 +147,8 @@ export default {
       html: `${TABLE}${facts([
         ['Existing Session keys', 'See the <a href="#architecture">storage policy</a> for what ordinary upgrades mean for existing Session keys and earlier key wraps.'],
         ['Who can read the content.', 'The computer that runs your agent can read what you send it for that work. Hosted services you turn on can process the data they receive, including Happier Voice and Always-On inbound payloads.'],
+        ['From 0.2 to 0.3', 'An Account that comes from 0.2 is covered once it has finished its encryption upgrade. Then the keys of your other encrypted items are, too.'],
+        ['What a Home still sees', 'Who shares with whom, and when. No lock on a key hides that. <a href="#what-we-see">What else we see</a>.'],
         ['Plaintext stays plaintext', 'When a Home stores Sessions in plaintext mode, its server can read them. No lock on a key changes that.'],
       ])}`,
     },
@@ -134,7 +158,7 @@ export default {
       title: 'We know when you wrote.<br>Not what you&nbsp;wrote.',
       lede: 'On an encrypted Account the relay still sees times, sizes and ids. Ask it anything.',
       html: `${seer.html}${facts([
-        ['What stays in the open', 'Account, device and session ids, timestamps, sizes, which side wrote, counters for unread and pending, and token counts and costs. <a href="#relay-ledger">Read the whole list</a>'],
+        ['What stays in the open', 'Account, device and session ids, timestamps, sizes, which side wrote, counters for unread and pending, and token counts and costs. <a href="#relay-ledger">See what the relay stores</a>'],
         ['Encrypted is the default', 'A fresh standalone relay requires end-to-end encrypted storage and refuses plaintext writes.'],
         ['Plaintext is a choice', 'A Home can offer plaintext mode. Then its server can read the transcript, and that is the point of the setting. <a href="#architecture">How the storage policy works</a>'],
       ])}`,
@@ -233,9 +257,10 @@ export default {
       id: 'faq',
       title: 'Security questions, answered plainly',
       items: [
-        ['What cryptographic primitives does Happier use?', 'Encrypted Accounts derive keys from a device-generated root secret through an HMAC-SHA-512 key tree. Sessions with a separate Session key use AES-256-GCM with a 32-byte random key and a fresh nonce per message. Happier 0.3 introduces symmetric own-Account key wrapping, X-Wing for eligible recipients, and ML-DSA-65 for proofs from enrolled Accounts.'],
+        ['What cryptographic primitives does Happier use?', 'Encrypted Accounts derive keys from a device-generated root secret through an HMAC-SHA-512 key tree. Sessions with a separate Session key use AES-256-GCM with a 32-byte random key and a fresh nonce per message. Happier 0.3 introduces symmetric own-Account key wrapping, X-Wing for eligible recipients, and ML-DSA-65 for the proofs of Accounts and computers. Where only the maker checks a token, it is HMAC-SHA-256. Downloads are signed with SLH-DSA.'],
         ['What is “harvest now, decrypt later”?', 'Somebody records encrypted data today, keeps it, and waits for a computer that can break the lock. A large quantum computer could break classical key exchanges such as X25519. Nobody knows when there will be one. That is why Happier protects Session keys with post-quantum-ready encryption before it is needed. <a href="#post-quantum">See how it works</a>.'],
-        ['Do I have to do anything for post-quantum encryption?', 'With a new encrypted Account, no: your app sets up the keys after you create it. If you come from 0.2, update Happier on your computers and sign in. A computer that doesn’t hold your key yet has to be paired again. New content can keep the older format until every computer of yours is ready, and Account Settings → Devices names the ones that aren’t.'],
+        ['Which older cryptography is still in use?', 'Little, and we name it. On 30 December 2026, the US standards institute NIST <a href="https://csrc.nist.gov/News/2026/accelerating-cryptographic-algorithm-transition" target="_blank" rel="noopener">deprecated smaller elliptic curves</a>, among them P-256 and Ed25519, without waiting for a quantum computer. Happier’s own signatures use ML-DSA-65, and its downloads SLH-DSA. What is left is mostly what others decide, such as RSA for updates of the phone app, a short first step for new Accounts and for everything that comes from 0.2, and a few copies sealed with X25519 alone. <a href="#post-quantum-covered">The table names them</a>.'],
+        ['Do I have to do anything for post-quantum encryption?', 'With a new encrypted Account, no: your app sets up the keys after you create it. If you come from 0.2, update Happier on your computers and sign in. A computer that doesn’t hold your key yet has to be paired again. New content can keep the older format until every computer you used in the 30 days before the upgrade is ready, and Account Settings → Devices names the ones that aren’t. A computer you hadn’t used for longer has to be paired once when it comes back.'],
         ['What about the Sessions I already have?', 'They stay readable. Messages you add to an existing Session use that Session’s existing key, and copies of a key sealed with X25519 alone keep that protection. Start a new Session to get a new key. Anybody who already kept a copy of an old key can still open what was encrypted with it.'],
         ['Can you promise that nobody will ever break it?', 'No, and nobody honestly can. Post-quantum ready means this: your own new Session keys are locked with symmetric keys, without a key exchange to record, and a copy for an eligible recipient has a post-quantum lock beside the classical one. <a href="#post-quantum-covered">What is covered, and what isn’t</a>.'],
         ['Can Happier recover my sessions if I lose all signed-in devices and my secret key?', 'Happier can’t, but a password you set for your Account still opens them. If that is gone too, encrypted sessions cannot be recovered by us or by anyone else. A relay or Home that could hand them back would be one that could read them. Re-pairing an existing Machine preserves its identity separately from device sign-out, and eligible Homes can add <a href="/plans#addons">Backup Vault</a> with customer-held recovery material.'],

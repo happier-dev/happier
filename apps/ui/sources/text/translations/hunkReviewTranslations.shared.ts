@@ -55,6 +55,8 @@ export type Labels = Readonly<{
   noTurnChanges: string;
   noChanges: string;
   showSession: string;
+  noSessionStart: string;
+  noSessionStartNext: (params: Readonly<{ turn: string | null; uncommitted: string }>) => string;
   discardNeeds: (params: Machine) => string;
   agentWriting: (params: Agent) => string;
   turn: (params: Turn) => string;
@@ -148,6 +150,10 @@ export const hunkReviewTranslations = {
     noTurnChanges: 'No changes from this turn in this file.',
     noChanges: 'No changes in this file.',
     showSession: 'Show this session',
+    noSessionStart: 'Happier has no saved state from the start of this session.',
+    noSessionStartNext: ({ turn, uncommitted }) => turn
+      ? `Choose “${turn}” or “${uncommitted}” to see changes.`
+      : `Choose “${uncommitted}” to see the current changes.`,
     discardNeeds: ({ machine }) => `Discard needs ${machine}`,
     agentWriting: ({ agent }) => `${agent} is writing this file`,
     turn: ({ turn }) => `turn ${turn}`,

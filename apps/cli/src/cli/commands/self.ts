@@ -27,6 +27,7 @@ import {
 import type { FirstPartyComponentId } from '@happier-dev/cli-common/firstPartyRuntime';
 import { cmd, createStepPrinter, fail } from '@happier-dev/cli-common/output';
 import {
+  compareVersions,
   doesVersionMatchReleaseRing,
   readCachedCliUpdateState,
   readNpmDistTagVersion,
@@ -256,6 +257,21 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     return eq ? eq.slice('--to='.length) : '';
   })();
 
+  const effective = (() => {
+    const raw = String(toArg ?? '').trim();
+    if (raw === 'latest') return { channel: 'stable' as const, targetVersion: undefined };
+    if (raw === 'next') return { channel: 'preview' as const, targetVersion: undefined };
+    const v = raw.startsWith('v') ? raw.slice(1) : raw;
+    return { channel, targetVersion: v || undefined };
+  })();
+  // Asked before anything is looked up, stopped or downloaded, for every kind of installation.
+  const downgrade = effective.targetVersion ? describeCliPayloadDowngrade({
+    installedVersion: configuration.currentCliVersion,
+    candidateVersion: effective.targetVersion,
+    explicitlyRequested: true,
+  }) : null;
+  if (downgrade?.keepInstalled) throw new Error(downgrade.message);
+
   const installSource = detectInstallSource(process.argv[1] ?? '');
   if (installSource === 'npm') {
     const pkgName = resolveUpdatePackageName();
@@ -277,14 +293,6 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     reportUpdaterAdmission({ admitted: false, code: 'cli_not_managed', message: `This Happier CLI was installed with Homebrew. Update it with: ${origin.updateCommand}` });
     return;
   }
-
-  const effective = (() => {
-    const raw = String(toArg ?? '').trim();
-    if (raw === 'latest') return { channel: 'stable' as const, targetVersion: undefined };
-    if (raw === 'next') return { channel: 'preview' as const, targetVersion: undefined };
-    const v = raw.startsWith('v') ? raw.slice(1) : raw;
-    return { channel, targetVersion: v || undefined };
-  })();
   const happierHomeDir = resolveCliHappyHomeDir(process.env, effective.channel);
   const processEnv = { ...process.env, HAPPIER_HOME_DIR: happierHomeDir };
 
@@ -522,6 +530,11 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
       installedRuntimeNodePath: installedPaths.binaryPath,
       commandPath: `${resolveManagedCliToolNameForRing(channel)} self migrate`,
     });
+  }
+  // The App converts what 0.2 kept in Account Settings, at its first opening.
+  if (componentId === 'happier-cli' && !managedGuest && promotion.previousVersionId
+    && compareVersions(promotion.previousVersionId, '0.3.0-0') < 0 && compareVersions(promotion.currentVersionId, '0.3.0-0') >= 0) {
+    console.log('Open the Happier App once to finish the upgrade, so your Presets and schedules go on.');
   }
 }
 

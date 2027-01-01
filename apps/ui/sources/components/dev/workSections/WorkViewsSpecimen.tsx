@@ -5,7 +5,8 @@ import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
-import { SessionWorkBoard } from '@/components/sessions/work/SessionWorkBoard';
+import { t } from '@/text';
+import { SessionWorkBoard, WorkAskingCauses } from '@/components/sessions/work/SessionWorkBoard';
 import { SessionWorkOverview } from '@/components/sessions/work/SessionWorkOverview';
 import { SessionWorkTimelineContent } from '@/components/sessions/work/SessionWorkTimeline';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
@@ -17,9 +18,10 @@ import { projectSessionWorkMap } from '@/components/sessions/work/workMapProduce
 import { WorkSelectionProvider } from '@/components/sessions/work/workSelection';
 import { useWorkShow } from '@/components/sessions/work/WorkShowFilter';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
-import { projectWork, type WorkProjection } from '@/components/sessions/work/workProjection';
+import { projectWork, type WorkManagedRunSource, type WorkProjection } from '@/components/sessions/work/workProjection';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 
 /**
@@ -52,28 +54,35 @@ const TURNS: Partial<Record<AgentActivityEntry['status'], 'in_progress' | 'compl
 
 /** A helper that one refused key stopped, with every other one of it. */
 const KEY_REFUSED = 'key-refused';
+/** A helper whose Agent isn't signed in on its computer. */
+const SIGNED_OUT = 'signed-out';
+/** One helper that asks for everything it has. */
+const PRICES_ASKED = 'Should sale prices be rounded to whole euros?';
 
-export function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead'): WorkProjection {
+export function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead', managedRuns: readonly WorkManagedRunSource[] = []): WorkProjection {
     const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail, managerSessionId: managerOf(index) }));
     return projectWork({
-        sessionId: 'lead', pieceSources, workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+        sessionId: 'lead', serverId: 'specimen-work-home', accountId: 'nora', pieceSources, workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
         reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail, managerSessionId }) => {
-            const refused = detail === KEY_REFUSED;
+            const signedOut = detail === SIGNED_OUT;
+            const refused = detail === KEY_REFUSED || signedOut;
             const turn = refused ? 'failed' as const : TURNS[status];
             return turn ? [{
                 sessionId: id, createdAt: at, managerSessionId, title, agentId, facts: [], ...(detail && !refused ? { activity: detail } : {}), atMs: at, stalled: false, archived: false,
-                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
+                statusFacts: { ...readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
                     id, active: true, activeAt: at,
                     ...(turn === 'needs_you'
                         ? { latestTurnStatus: undefined, updatedAt: at, hasPendingPermissionRequests: true, pendingRequestObservedAt: at }
                         : { latestTurnStatus: turn, latestTurnStatusObservedAt: at }),
                     ...(refused ? { viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }) } : {}),
-                }), NOW),
-                ...(refused ? { failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: at, code: 'team_credential',
+                }), NOW), ...(detail === PRICES_ASKED ? { currentRequestRef: { kind: 'question' as const, requestId: id }, currentRequest: { id, kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: at,
+                    arguments: { questions: [{ id: 'rounding', selection: 'single', required: true, question: detail, options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] }] } } } : {}) },
+                ...(signedOut ? { machineId: 'specimen-mini', failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: at, code: 'provider_endpoint_auth_required', agentId } }
+                    : refused ? { failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: at, code: 'team_credential',
                     teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: 'shop-key' } } } : {}),
             }] : [];
         }),
-        agentEntries: rows.filter(row => !TURNS[row.status] && row.detail !== KEY_REFUSED).map(({ id, title, status, at, detail }) => ({
+        agentEntries: rows.filter(row => !TURNS[row.status] && row.detail !== KEY_REFUSED && row.detail !== SIGNED_OUT).map(({ id, title, status, at, detail }) => ({
             id, kind: 'subagent', status, title, metaDetail: detail ?? null, startedAtMs: at, endedAtMs: status === 'failed' ? NOW - 60_000 : null,
             provenance: 'local', detailState: 'loaded', parentId: null, runId: null, sidechainId: null, subagentId: id,
             attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION,
@@ -127,6 +136,41 @@ const screensAnywhere = project([
     classification: { state, readiness: { ready: false, reason: 'blocker_not_terminal' } }, ...(state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
 }; }));
 
+/** The same screens where eight wait for one sign-in, four for one answer, seven for one full computer and five were refused by one key (lab s=7, `repair`). */
+const ASKED = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(0, 12));
+const NO_ROOM = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(12, 19));
+const WITHOUT_FORM = SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(19);
+const waits = project([...BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex',
+    REFUSED.has(index) ? 'failed' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, REFUSED.has(index) ? KEY_REFUSED : state === 'started' ? DOING[index % DOING.length] : undefined]),
+['Prices', 'claude', 'waiting', 4, PRICES_ASKED], ['Pictures', 'claude', 'failed', 6, SIGNED_OUT], ...WITHOUT_FORM.map((index): Fixture => [SCREEN_WORK[index]!.title, 'claude', 'succeeded', 5])], SCREEN_WORK.map((screen, index): WorkPieceSource => ({
+    ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title: screen.title, href: '/dev/work-sections', phase: { key: screen.part, title: screen.part },
+    classification: { state: screen.state === 'unstarted' ? 'started' : screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } },
+    ...(NO_ROOM.has(index) ? { workerRunId: `screen-run-${index}` } : ASKED.has(index) ? { workerKeys: [`session:work-${BEGUN.length + ([...ASKED].indexOf(index) < 8 ? 1 : 0)}`] }
+        : screen.state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }], workerKeys: [`session:work-${BEGUN.length + 2 + WITHOUT_FORM.indexOf(index)}`] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
+})), undefined, [...NO_ROOM].map(index => ({ title: SCREEN_WORK[index]!.title, word: 'Waits for Workshop Mini', machineName: 'Workshop Mini',
+    run: createWorkflowRunSummaryFixture({ id: `screen-run-${index}`, state: 'running', startWaitReason: 'machine_start_capacity', machineId: 'specimen-mini', origin: { kind: 'direct', originSessionId: 'lead' } }) })));
+
+/** Three parts of them where each piece counts its steps: two came from finished Runs, so the time still to go is known, and one is a Run at its third step (lab s=7, `c3`). */
+const COUNTED_DOING = ['Moving it', 'Testing it now', 'Reading it now'];
+const COUNTED = SCREEN_WORK.filter(({ part }) => part === 'Shared' || part === 'Account' || part === 'Checkout');
+const COUNTED_RUNS = [[10, 6, 4], [7, 1, 4], [5, null, 2]] as const;
+const countedRunOf = ({ title }: (typeof COUNTED)[number]) => ['Button', 'Sign in', 'Dialog'].indexOf(title);
+const COUNTED_BEGUN = COUNTED.filter(screen => screen.state !== 'unstarted' && countedRunOf(screen) < 0);
+const countedAnywhere = project(COUNTED_BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex', state === 'started' ? 'running' : 'succeeded', 2 + index,
+    state === 'started' ? COUNTED_DOING[index % 3] : undefined]), COUNTED.map((screen, index): WorkPieceSource => {
+    const run = countedRunOf(screen);
+    const worker = COUNTED_BEGUN.indexOf(screen);
+    return {
+        ref: { kind: 'task', ownerAccountId: 'nora', taskId: `counted-${index}` }, title: screen.title, href: '/dev/work-sections', phase: { key: screen.part, title: screen.part },
+        classification: { state: screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } },
+        ...(screen.state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'counted-3' }] }
+            : run >= 0 ? { workerRunId: `counted-run-${run}` } : { workerKeys: [`session:work-${worker}`] }),
+        ...(run < 0 && screen.state !== 'unstarted' ? { taskSteps: { completed: screen.state === 'completed' ? 3 : screen.state === 'ready_for_review' ? 2 : worker % 3, total: 3, children: [] } } : {}),
+    };
+}), undefined, COUNTED_RUNS.map(([from, until, completed], index) => ({ title: ['Button', 'Sign in', 'Dialog'][index]!, word: until === null ? 'Working' : 'Done',
+    run: createWorkflowRunSummaryFixture({ id: `counted-run-${index}`, state: until === null ? 'running' : 'succeeded', stepProgress: { completed, total: 4 }, origin: { kind: 'direct', originSessionId: 'lead' },
+        createdAt: new Date(NOW - from * 60_000).toISOString(), finishedAt: until === null ? null : new Date(NOW - until * 60_000).toISOString() }) })));
+
 /** Where they work (lab: its strip of computers over the Board). */
 const COMPUTERS = { 'specimen-laptop': ['Nora’s laptop', 'darwin'], 'specimen-shop': ['Shop computer', 'linux'], 'specimen-mini': ['Workshop Mini', 'darwin'] } as const;
 const COMPUTER_IDS = Object.keys(COMPUTERS);
@@ -144,11 +188,15 @@ const styles = StyleSheet.create(theme => ({
     root: { flex: 1, backgroundColor: theme.colors.surface.inset },
     content: { gap: theme.space.s24, padding: theme.space.s24, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start' },
     phone: { padding: 0 },
+    // The edges SessionWorkView gives its Board: 20 in a pane, 16 on a phone.
+    board: { gap: 18, marginHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx - theme.space.s16 },
+    flow: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
+    phoneEdge: { paddingHorizontal: theme.space.s16 - HAPPIER_WORK_PANE_METRICS.rowInsetPx },
     pane: { gap: theme.space.s16, width: 390, maxWidth: '100%', backgroundColor: theme.colors.surface.base, paddingHorizontal: HAPPIER_WORK_PANE_METRICS.contentInsetPx, paddingVertical: theme.space.s16 },
     count: { flex: 1, color: theme.colors.text.secondary },
     row: { flexDirection: 'row', alignItems: 'center', paddingBottom: theme.space.s12 },
     pageInset: { paddingHorizontal: theme.space.s24 },
-    page: { width: '100%', backgroundColor: theme.colors.surface.base, paddingVertical: theme.space.s16 },
+    page: { width: '100%', gap: theme.space.s16, backgroundColor: theme.colors.surface.base, paddingVertical: theme.space.s16 },
 }));
 
 const lead = { key: 'session:lead', title: 'Gift cards', agentId: 'claude', startedAtMs: NOW - 50 * 60_000 };
@@ -160,13 +208,13 @@ const member = (sessionId: string, minutes: number, agentId: string, endedAt: nu
     turns: [{ turnId: `${sessionId}-1`, agentId, initiator: null, status: 'completed' as const, startedAt: at(minutes), endedAt }],
     models: models.map(([modelId, observed]) => ({ modelId, agentId, observedAt: at(observed) })),
 });
-const message = (sender: string, recipient: string, minutes: number, returned = false) => ({
-    kind: 'delivered' as const, senderSessionId: sender, recipient: { sessionId: recipient, messageId: `${sender}-${minutes}`, seq: minutes }, observedAt: at(minutes), returned,
+const message = (sender: string, recipient: string, minutes: number, returned = false, messageKind?: 'ask' | 'answer' | 'report') => ({
+    kind: 'delivered' as const, senderSessionId: sender, recipient: { sessionId: recipient, messageId: `${sender}-${minutes}`, seq: minutes }, observedAt: at(minutes), returned, ...(messageKind ? { messageKind } : {}),
 });
 const told = { serverId: null, onRetry: noop, history: { kind: 'ready', pages: [{
     nextCursor: null,
     members: [member('lead', 50, 'claude'), member('work-1', 41, 'claude', null, [['claude-sonnet-5', 40], ['claude-opus-5', 28]]), member('work-0', 26, 'claude'), member('work-2', 24, 'codex'), member('work-4', 39, 'claude', at(9))],
-    exchanges: [message('work-1', 'work-2', 19), message('work-4', 'lead', 9, true), { kind: 'withheld' as const, sessionId: 'work-0' }],
+    exchanges: [message('work-1', 'lead', 30, false, 'report'), message('work-1', 'work-2', 23, false, 'ask'), message('work-2', 'work-1', 21, false, 'answer'), message('work-1', 'work-2', 19), message('work-4', 'lead', 9, true), { kind: 'withheld' as const, sessionId: 'work-0' }],
     personInputs: [{ locator: { sessionId: 'work-0', messageId: 'person-1', seq: 4 }, at: at(15) }],
 }] } satisfies SessionWorkTimelineHistory };
 /** Everybody on the 64 screens, begun one after the other. */
@@ -178,7 +226,7 @@ const crowd = { serverId: null, onRetry: noop, history: { kind: 'ready', pages: 
 const older = { serverId: null, onRetry: noop, history: { kind: 'older_home' } as const };
 
 /** The same job of Tasks as a Board, a List and a Map, for one choice of Show. */
-function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjection }>) {
+function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjection; /** The same numbers once more with new work held. */ paused?: boolean }>) {
     const { job = tasks } = props;
     const { show, filter, count } = useWorkShow(job, null, 'lead');
     const shown = filterWorkProjection(job, show);
@@ -190,13 +238,17 @@ function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjecti
         <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider checksAtRest rowKeys={new Set(job.pieces.map(({ key }) => key))}>
             <ScrollView style={styles.root} contentContainerStyle={[styles.content, props.phone ? styles.phone : null]}>
                 {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={job} size="page" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout="columns" onOpenItem={noop} /></View>}
-                <View style={styles.pane}>{props.phone ? <View style={styles.row}><Text variant="body" style={styles.count}>{count}</Text>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
-                <View style={styles.pane}><WorkPieceSection projection={job} onOpenItem={noop} /></View>
-                <View style={styles.pane}><SessionWorkMapView map={map} projection={shown} showFacts={false} testIDPrefix="specimen-map" onOpenItem={noop} /></View>
+                <View style={[styles.pane, props.phone ? styles.phoneEdge : null]}>{props.phone ? <View style={styles.row}><Text variant="body" style={styles.count}>{count}</Text>{filter}</View> : null}<View style={styles.board}><SessionWorkOverview projection={job} size="pane" onOpenItem={noop} asking={props.phone ? <WorkAskingCauses projection={job} onOpenItem={noop} /> : undefined} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View></View>
+                <View style={[styles.pane, props.phone ? styles.phoneEdge : null]}><WorkPieceSection projection={job} onOpenItem={noop} /></View>
+                {props.paused ? <View style={[styles.pane, props.phone ? styles.phoneEdge : null]}><View style={styles.board}><SessionWorkOverview projection={job} size="pane" pauseLabel={t('stepIn.newPaused', { count: 9 })} onOpenItem={noop} /></View></View> : null}
+                <View style={[styles.pane, props.phone ? styles.phoneEdge : null]}><View style={props.phone ? styles.flow : null}><SessionWorkMapView map={map} projection={shown} showFacts={false} testIDPrefix="specimen-map" onOpenItem={noop} /></View></View>
             </ScrollView>
         </WorkSelectionProvider></SessionWorkSourcesProvider>
     );
 }
+
+/** Each of them on a computer, as above. */
+const counted: WorkProjection = { ...countedAnywhere, sessions: countedAnywhere.sessions.map((item, index) => ({ ...item, machineId: COMPUTER_IDS[index % 3]! })) };
 
 /** The same screens under three who lead agents of their own (lab s=7, Map). */
 const LEADS = ['Screens', 'Tests', 'Review'];
@@ -216,10 +268,12 @@ function WorkMapSpecimen(props: Readonly<{ phone: boolean; job: WorkProjection }
         <SessionWorkMapView map={map} projection={shown} showFacts={!props.phone} agentsOnly={show === 'agents'} testIDPrefix="specimen-grouped-map" onOpenItem={noop} /></View>;
 }
 
-export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?: boolean; job?: boolean; map?: boolean }>) {
+export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?: boolean; job?: boolean; map?: boolean; waits?: boolean; steps?: boolean }>) {
     const phone = useWindowDimensions().width < 700;
     if (props.map) return <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>{[mapped, crews, screens].map((job, index) => <WorkMapSpecimen key={index} phone={phone} job={job} />)}</ScrollView>;
     if (props.pieces) return <WorkPiecesSpecimen phone={phone} />;
+    if (props.steps) return <WorkPiecesSpecimen phone={phone} job={counted} paused />;
+    if (props.waits) return <WorkPiecesSpecimen phone={phone} job={waits} />;
     if (props.job) return <WorkPiecesSpecimen phone={phone} job={screens} />;
     if (props.timeline) return (
         <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>
@@ -233,9 +287,9 @@ export function WorkViewsSpecimen(props: Readonly<{ timeline?: boolean; pieces?:
         <ScrollView style={styles.root} contentContainerStyle={[styles.content, phone ? styles.phone : null]}>
             {phone ? null : <View style={[styles.page, styles.pageInset]}><SessionWorkOverview projection={many} size="page" onOpenItem={noop} /><SessionWorkBoard projection={many} layout="columns" onOpenItem={noop} /></View>}
             {phone ? null : <View style={[styles.page, styles.pageInset]}><SessionWorkOverview projection={crews} size="page" onOpenItem={noop} /><SessionWorkBoard projection={crews} layout="columns" onOpenItem={noop} /></View>}
-            <View style={styles.pane}><SessionWorkBoard projection={few} layout="stacked" onOpenItem={noop} /></View>
-            <View style={styles.pane}><SessionWorkOverview projection={many} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={many} layout={phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
-            <View style={styles.pane}><SessionWorkOverview projection={crews} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={crews} layout={phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
+            <View style={[styles.pane, phone ? styles.phoneEdge : null]}><View style={styles.board}><SessionWorkBoard projection={few} layout="stacked" onOpenItem={noop} /></View></View>
+            <View style={[styles.pane, phone ? styles.phoneEdge : null]}><View style={styles.board}><SessionWorkOverview projection={many} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={many} layout={phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View></View>
+            <View style={[styles.pane, phone ? styles.phoneEdge : null]}><View style={styles.board}><SessionWorkOverview projection={crews} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={crews} layout={phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View></View>
         </ScrollView>
     );
 }

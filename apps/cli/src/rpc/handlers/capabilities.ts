@@ -1,4 +1,5 @@
 import type { CliProbeDependencies, CliProbeRequestContext } from '@/capabilities/probes/agentPreflight';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
@@ -612,7 +613,7 @@ export function registerCapabilitiesHandlers(
         attestTeamControllerArmingKey?: (
             scope: TeamControllerArmingScopeV1,
             signal: AbortSignal,
-        ) => Promise<Awaited<ReturnType<typeof attestTeamControllerArmingKeyV1>> | null>;
+        ) => Promise<Awaited<ReturnType<typeof attestTeamControllerArmingKeyV1>> | ActionExecuteFailure | null>;
         /**
          * Start building the service at registration. Only the Machine registrar asks: the daemon
          * builds it from its admitted registry lease. A Session host holds no lease, so a warm build
@@ -713,6 +714,9 @@ export function registerCapabilitiesHandlers(
             const origin = TeamControllerArmingKeyServerOriginV1Schema.safeParse(context?.authorization);
             const attestation = context && origin.success && await context.verifyMachineAdmissionCurrent?.()
                 ? await dependencies.attestTeamControllerArmingKey?.(origin.data.scope, context.signal) : null;
+            if (attestation && 'errorCode' in attestation) {
+                return { ok: false, error: { code: attestation.errorCode, message: attestation.error } };
+            }
             return attestation ? { ok: true, result: attestation } : {
                 ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN, message: 'Controller arming key unavailable' },
             };

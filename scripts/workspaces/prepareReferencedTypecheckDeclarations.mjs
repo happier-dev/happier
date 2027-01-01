@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { packageNameOfSpecifier } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -31,7 +31,9 @@ async function writeDeclarationProject(sources, packages, name) {
       .flatMap(([, [source]]) => source.startsWith(resolve(root, 'src')) && /^[^*]*\.tsx?$/u.test(source) ? [source] : []))].sort(),
     include: absolute(config?.include ?? ['src/**/*']), exclude: absolute([...config?.exclude ?? ['node_modules', 'dist'], ...TEST_FILES]),
     references: workspaceDependencies(manifest, packages).map(dependency => ({
-      path: resolve(packageDeclarationsDirectory(packages.get(dependency).root), 'tsconfig.json') })) });
+      path: resolve(packageDeclarationsDirectory(packages.get(dependency).root), 'tsconfig.json') })) })
+    // The same text in every checkout, so that what another one made from the same sources counts as made.
+    .replaceAll(`"${sources.repoRoot}`, `"${relative(directory, sources.repoRoot)}`);
   const project = resolve(directory, 'tsconfig.json');
   // The compiler takes a project for changed when this file was written again.
   if (await readFile(project, 'utf8').catch(() => '') !== contents) {
@@ -48,6 +50,26 @@ async function removeDeclarationsWithoutSource(repoRoot, directory) {
     const [, stem, kind] = /^(.*)\.d\.([cm]?)ts$/u.exec(path) ?? [];
     if (stem && !['ts', 'tsx'].some(extension => existsSync(join(repoRoot, `${stem}.${kind}${extension}`)))) await rm(join(directory, path));
   }
+}
+
+/** A run on a worker starts in an empty folder. There the launcher names an archive by the sources of all packages; whoever
+ * made more declarations than it holds puts them there. On 1 January 2027 making them took 160 to 316 seconds of each check. */
+async function withKeptDeclarations(repoRoot, packages, make) {
+  const archive = await readFile(join(repoRoot, '.git/declarations'), 'utf8').catch(() => '');
+  if (!archive) return await make();
+  const made = () => [...packages].map(([, { root }]) => relative(repoRoot, packageDeclarationsDirectory(root)))
+    .filter(directory => existsSync(join(repoRoot, directory, '.tsbuildinfo')));
+  const tar = async args => (await runCommand('tar', args, { cwd: repoRoot, stdio: 'ignore' })).status === 0;
+  if (!made().length && existsSync(archive) && !await tar(['-xzf', archive])) {
+    for (const [, { root }] of packages) await rm(packageDeclarationsDirectory(root), { recursive: true, force: true });
+  }
+  const before = made().length;
+  const result = await make();
+  if (result.ok && made().length > before) {
+    const own = `${archive}.${process.pid}`;
+    await (await tar(['-czf', own, ...made()]) ? rename(own, archive) : rm(own, { force: true }));
+  }
+  return result;
 }
 
 const workspaceDependencies = (manifest, packages) => Object.keys({ ...manifest.dependencies, ...manifest.devDependencies,
@@ -73,7 +95,7 @@ export async function prepareWorkspaceTypecheckDeclarations(directory, names, { 
   const cache = resolveTypecheckCacheDirectory(sources.repoRoot, '', 'packages');
   // The one source that Git leaves out. Without it the compiler would take what is in it for anything, and not say so.
   const policies = resolve(sources.repoRoot, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs');
-  return await withWorkspaceBundleLock(async () => {
+  return await withWorkspaceBundleLock(async () => await withKeptDeclarations(sources.repoRoot, made, async () => {
     if (existsSync(policies)) await runCommand(process.execPath, [policies], { cwd: sources.repoRoot, env, signal, stdio: 'ignore' });
     const projects = await Promise.all([...selected].map(name => writeDeclarationProject(sources, made, name)));
     await Promise.all([...selected].map(name => removeDeclarationsWithoutSource(sources.repoRoot, packageDeclarationsDirectory(made.get(name).root))));
@@ -87,7 +109,7 @@ export async function prepareWorkspaceTypecheckDeclarations(directory, names, { 
     const diagnostic = firstDeclarationDiagnostic(output, sources.repoRoot);
     process.stderr.write(output);
     return { ok: false, failure: { step: 'declaration-emission', status: result.exitCode ?? 1, ...(diagnostic ? { diagnostics: [diagnostic] } : {}) } };
-  }, { lockPath: resolve(cache, 'packages.lock'), signal, timeoutMs: null });
+  }), { lockPath: resolve(cache, 'packages.lock'), signal, timeoutMs: null });
 }
 
 function firstDeclarationDiagnostic(output, repoDir) {

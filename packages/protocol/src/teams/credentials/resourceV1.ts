@@ -1,3 +1,5 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import { TeamComputePermissionSourceV1Schema } from '../../machines/managed/homeComputeV1.js';
 import { ConnectedAccountDirectExportProjectionV1Schema } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -47,6 +49,7 @@ import { TeamCredentialUsageLimitDefinitionV1Schema } from './usageV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, TeamCredentialDeliveryPolicyV1Schema } from './deliveryV1.js';
 import {
   TeamCredentialConnectedAccountSourceBindingV1Schema,
+  TeamCredentialSavedSecretSourceBindingV1Schema,
   TeamCredentialSourceBindingV1Schema,
 } from './sourceBindingV1.js';
 
@@ -485,6 +488,7 @@ export const TeamCredentialResourceSourcePresentationV1Schema = lazyZodSchema(()
     /** Null for a provider the sharer set up by hand: it is current, but no plugin declares it. */
     provider: z.nullable(TeamCredentialProviderPresentationV1Schema),
   }),
+  z.strictObject({ kind: z.literal('saved_secret') }),
 ]));
 
 function teamCredentialBrokerTargetPresentationSchema() {
@@ -545,7 +549,7 @@ const sourceOwnerDisplayNameV1Schema = lazyZodSchema(() => z._default(
   z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(120))), null,
 ));
 
-export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialResourceSummaryV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   id: z.string(), teamId: z.nullable(z.string()), custodianAccountId: z.string(),
   /** Human label for the source owner; the stable Account id remains above. */
   sourceOwnerDisplayName: sourceOwnerDisplayNameV1Schema,
@@ -609,7 +613,7 @@ export const TeamCredentialResourceSummaryV1Schema = lazyZodSchema(() => z.stric
   if (value.sourcePresentation === null && value.readiness.kind === 'available') {
     context.addIssue({ code: 'custom', path: ['sourcePresentation'], message: 'An available resource must have a current source presentation' });
   }
-})));
+}))));
 
 /** Closed manager/source-owner projection; never use it for recipient discovery. */
 export const TeamCredentialResourceAdministrationV1Schema = TeamCredentialResourceSummaryV1Schema;
@@ -703,8 +707,9 @@ export const TeamCredentialResourcePageV1Schema = lazyZodSchema(() => z.strictOb
   brokerPermissionSources: z.optional(z.array(z.strictObject({
     id: z.string(),
     teamId: z.string(),
-    source: TeamCredentialConnectedAccountSourceBindingV1Schema,
+    source: z.union([TeamCredentialConnectedAccountSourceBindingV1Schema, TeamCredentialSavedSecretSourceBindingV1Schema]),
   }))),
+  teamComputePermissionSources: z.optional(z.array(TeamComputePermissionSourceV1Schema)),
   viewer: TeamCredentialViewerCapabilitiesV1Schema,
   nextCursor: z._default(z.nullable(TeamCredentialResourcesCursorSchema), null),
 }));
@@ -777,7 +782,7 @@ export const TeamCredentialErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'team_authentication_required', 'team_seat_required', 'team_authentication_policy_unavailable',
   'feature_disabled',
   'source_owner_required', 'source_replaced_or_missing', 'invalid_audience',
-  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'broker_operation_unavailable', 'broker_signer_unavailable', 'update_required', 'resource_corrupt',
+  'access_only_expiry_unavailable', 'disclosure_not_allowed', 'broker_unavailable', 'broker_operation_unavailable', 'broker_signer_unavailable', 'share_again_required', 'update_required', 'resource_corrupt',
   'resource_not_found', 'resource_forbidden', 'model_not_allowed',
   'member_not_eligible', 'session_policy_incompatible', 'team_context_required', 'team_visibility_required',
   'invalid_limit', 'limit_identity_immutable', 'subject_not_in_team',
@@ -805,11 +810,11 @@ export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z
 }));
 export type TeamCredentialResourceDiscoveryPageV1 = z.infer<typeof TeamCredentialResourceDiscoveryPageV1Schema>;
 
-export const TeamCredentialResourceErrorV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialResourceErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: TeamCredentialErrorCodeV1Schema,
   message: z.optional(z.string()),
   externalApiUnavailableReason: z.optional(TeamCredentialExternalApiUnavailableReasonV1Schema),
-}));
+})));
 
 /**
  * The status each refusal is served with, owned beside the vocabulary so the
@@ -823,6 +828,7 @@ export function teamCredentialErrorHttpStatusV1(code: TeamCredentialErrorCodeV1)
     case 'model_not_allowed':
     case 'member_not_eligible':
     case 'broker_signer_unavailable':
+    case 'share_again_required':
     case 'team_authentication_required':
     case 'team_seat_required':
       return 403;
@@ -864,6 +870,7 @@ export function resolveTeamResourceConnectedServiceSelectionV1(input: Readonly<{
   teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   services: readonly Readonly<{ pluginId: string; localId: string }>[];
+  retainMissingDirectSelectionForRefusal?: boolean;
 }>): TeamResourceConnectedServiceSelectionV2 | null {
   const source = input.resource.sourcePresentation;
   if (input.resource.teamId !== input.teamId || input.resource.id !== input.selection.resourceId
@@ -877,10 +884,12 @@ export function resolveTeamResourceConnectedServiceSelectionV1(input: Readonly<{
   if (input.resource.readiness.kind === 'available' && !source) return null;
   const offered = input.resource.connectedServiceSelections.find(selection =>
     areTeamResourceConnectedServiceSelectionsEqual(selection, input.selection));
-  // The entitled catalog deliberately omits choices for unavailable sources/corrupt resources.
-  // Absence preserves their diagnosis; an explicit changed choice never matches the old binding.
-  return offered ?? (input.resource.readiness.kind !== 'available' && input.resource.connectedServiceSelections.length === 0
-    ? input.selection : null);
+  // Home omits unusable choices. Retain the requested identity for a refusal only
+  // when Home has omitted the choice, and let an explicitly changed choice fail matching.
+  const unavailableSource = input.resource.readiness.kind !== 'available' && input.resource.connectedServiceSelections.length === 0;
+  const missingDirectSelection = input.retainMissingDirectSelectionForRefusal && input.selection.deliveryMode === 'direct'
+    && !input.resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'direct');
+  return offered ?? (unavailableSource || missingDirectSelection ? input.selection : null);
 }
 export type TeamCredentialResourcePageV1 = z.infer<typeof TeamCredentialResourcePageV1Schema>;
 export type TeamCredentialResourceListFilterV1 = z.infer<typeof TeamCredentialResourceListFilterV1Schema>;

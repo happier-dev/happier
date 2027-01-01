@@ -6,13 +6,15 @@ import { isAbsolute } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { inspectAgentProbeExecutable } from '@/capabilities/snapshots/cliVersionCache';
-import { probeResolvedAgentCliVersion, type RunResolvedAgentCliVersionCommand } from '@/capabilities/snapshots/cliSnapshot';
+import { probeResolvedAgentCliVersion, type AgentCliVersionLaunch, type RunResolvedAgentCliVersionCommand } from '@/capabilities/snapshots/cliSnapshot';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
-import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
+
+type VersionProbe = Readonly<{ launch: AgentCliVersionLaunch; runVersionCommand: RunResolvedAgentCliVersionCommand }>;
 
 type ReadinessOptionsForHost = Readonly<{
     processEnv?: Readonly<NodeJS.ProcessEnv>;
     runVersionCommand?: RunResolvedAgentCliVersionCommand;
+    resolveVersionProbe?(agentId: string): Promise<VersionProbe | null>;
     environment?: Readonly<Record<string, string>>;
 }>;
 
@@ -64,7 +66,7 @@ function resolveCurrentLaunchableAgentCli(agentId: string, processEnv: NodeJS.Pr
 type SortedEnvEntries = readonly [string, string | undefined][];
 
 async function readVersionObservationIdentity(
-    launch: AgentCliLaunchSpec,
+    launch: AgentCliVersionLaunch,
     sortedProcessEnv: SortedEnvEntries,
     sortedEnvironment: SortedEnvEntries,
 ) {
@@ -98,43 +100,49 @@ export function createPluginAgentCliReadinessService(
         ) {
             assertNotAborted(request.signal);
             const processEnv = params.processEnv ?? options?.processEnv ?? sessionProcessEnvironment();
-            const resolvedCandidates: Array<Readonly<{ agentId: string; launch: AgentCliLaunchSpec; canProbeVersion: boolean }>> = [];
+            const resolveVersionProbe = request.includeVersion === true ? options?.resolveVersionProbe : undefined;
+            const resolvedCandidates: Array<Readonly<{ agentId: string; probe?: VersionProbe }>> = [];
             for (const agentId of uniqueCandidates(request.candidates)) {
                 assertNotAborted(request.signal);
-                const launch = resolveCurrentLaunchableAgentCli(agentId, processEnv);
+                const resolved = resolveVersionProbe ? await resolveVersionProbe(agentId) : undefined;
+                const launch = resolveVersionProbe ? resolved?.launch : resolveCurrentLaunchableAgentCli(agentId, processEnv);
                 const observation = launch ? await inspectAgentProbeExecutable(launch.resolvedPath, launch) : null;
                 if (!launch || observation?.launcher === 'imageShim') {
                     versions.delete(agentId);
                     continue;
                 }
-                const canProbeVersion = observation?.launcher === null;
-                if (request.includeVersion === true && canProbeVersion && !options?.runVersionCommand) {
-                    throw new PluginError({
-                        code: 'plugin_exec_agent_cli_version_unavailable',
-                        message: 'Authorized Agent CLI version execution is unavailable',
-                    });
+                if (request.includeVersion === true && observation?.launcher === null) {
+                    const runVersionCommand = resolved?.runVersionCommand ?? options?.runVersionCommand;
+                    if (!runVersionCommand) {
+                        throw new PluginError({
+                            code: 'plugin_exec_agent_cli_version_unavailable',
+                            message: 'Authorized Agent CLI version execution is unavailable',
+                        });
+                    }
+                    resolvedCandidates.push({ agentId, probe: { launch, runVersionCommand } });
+                } else {
+                    resolvedCandidates.push({ agentId });
                 }
-                resolvedCandidates.push({ agentId, launch, canProbeVersion });
             }
             if (resolvedCandidates.length === 0) {
                 assertNotAborted(request.signal);
                 return Object.freeze({ launchable: Object.freeze([]) });
             }
-            if (request.includeVersion !== true || !options?.runVersionCommand) {
+            if (request.includeVersion !== true) {
                 assertNotAborted(request.signal);
                 return Object.freeze({
                     launchable: Object.freeze(resolvedCandidates.map(({ agentId }) => Object.freeze({ agentId }))),
                 });
             }
-            const runVersionCommand = options.runVersionCommand;
             const sortedProcessEnv = Object.entries(processEnv).sort();
-            const sortedEnvironment = Object.entries(options.environment ?? {}).sort();
-            const launchable = await Promise.all(resolvedCandidates.map(async ({ agentId, launch, canProbeVersion }) => {
+            const sortedEnvironment = Object.entries(options?.environment ?? {}).sort();
+            const launchable = await Promise.all(resolvedCandidates.map(async ({ agentId, probe }) => {
                 assertNotAborted(request.signal);
-                if (!canProbeVersion) {
+                if (!probe) {
                     versions.delete(agentId);
                     return Object.freeze({ agentId });
                 }
+                const { launch, runVersionCommand } = probe;
                 const identity = await readVersionObservationIdentity(launch, sortedProcessEnv, sortedEnvironment);
                 assertNotAborted(request.signal);
                 let version: string | null = null;

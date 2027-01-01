@@ -1,7 +1,39 @@
 import { describe, expect, it } from 'vitest';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
-import { readWorkSpendingJob } from './sessionWorkTaskItems';
+import { buildTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+
+import { projectSessionOutsideEntry, readWorkSpendingJob } from './sessionWorkTaskItems';
+
+describe('the outside issue already attached to this Session', () => {
+    const issue = { source: { pluginId: 'example.issues', localId: 'shop' }, kindId: 'issue',
+        collisionScope: 'shared', entryId: 'SHOP-12' } satisfies TriageEntryRefV1;
+    const sourceItemId = buildTriageEntryRouteSegmentV1(issue);
+    const ref = (id: string): BoardItemRefV1 => ({ kind: 'task', pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, qualifiedId: { serverId: 'home', id } });
+    const direct = (sessionId: string): PluginWorkItemV1 => ({
+        title: 'The issue', category: null, linkedSessions: [{ serverId: 'home', sessionId }], source: { tracker: 'shop' },
+    });
+    const task: PluginWorkItemV1 = { ...direct('worker'), source: undefined,
+        task: { address: { ownerAccountId: 'nora', taskId: 'saved' }, sourceItemId } };
+    const read = (entries: readonly (readonly [BoardItemRefV1, PluginWorkItemV1])[]) => projectSessionOutsideEntry({
+        refs: [], linkedRefs: entries.map(([ref]) => ref), complete: true, settled: true,
+        items: new Map(entries.map(([ref, item]) => [buildWorkBoardItemKeyV1(ref), item])),
+    }, 'worker', 'home');
+
+    it('recognizes the same outside address directly or through the linked Task', () => {
+        expect(read([[ref(sourceItemId), direct('worker')]])).toEqual(issue);
+        expect(read([[ref('saved'), task]])).toEqual(issue);
+        expect(read([[ref(sourceItemId), direct('worker')], [ref('saved'), task]])).toEqual(issue);
+    });
+
+    it('ignores another Session and leaves an ambiguous set unselected', () => {
+        expect(read([[ref(sourceItemId), direct('other')]])).toBeUndefined();
+        const other = buildTriageEntryRouteSegmentV1({ ...issue, entryId: 'SHOP-13' });
+        expect(read([[ref(sourceItemId), direct('worker')], [ref(other), direct('worker')]])).toBeUndefined();
+    });
+});
 
 const limit = { amount: '12000000', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'ask' } as const;
 

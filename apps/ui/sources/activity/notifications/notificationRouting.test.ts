@@ -3,6 +3,7 @@ import { buildActivityNotificationContent } from '../../../../cli/src/notificati
 
 import { isUnsafeNotificationServerUrl, parseNotificationTap } from './notificationRouting';
 import { buildGuardStopWarningPushDataV1, machineVitalsNotificationIdV1, MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import {
     ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1,
@@ -54,6 +55,21 @@ describe('activity remote alert taps', () => {
         expect(parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
             .toMatchObject({ kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'view-owner',
                 route: `/plugins/happier.analytics-views/saved-view-detail/saved-chart?serverId=${encodeURIComponent(home.id)}` });
+    });
+
+    it('opens the number check when a phone alert has no crossing', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://check-home.example.test', name: 'Check Home' });
+        const { data } = buildActivityNotificationContent({
+            topic: 'notify_me', message: 'A new reading', open: { kind: 'data_view', artifactId: 'chart', revision: 1 },
+            numberCheck: { automationId: 'automation-one', triggerId: AutomationTriggerIdSchema.parse('trigger-one') },
+        }, { readyIncludeMessageText: false });
+        expect(parseNotificationTap({
+            response: tapResponse({ ...data, serverId: home.id, accountId: 'owner' }),
+            defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        })?.command).toMatchObject({
+            kind: 'openNotice', serverId: home.id, accountId: 'owner',
+            route: `/monitoring/check?automation=automation-one&trigger=trigger-one&serverId=${encodeURIComponent(home.id)}`,
+        });
     });
 
     it('retains an external plugin button binding without creating a permission response', async () => {

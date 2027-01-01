@@ -6,8 +6,6 @@ import {
   type HappierFocusable,
 } from '@happier-dev/plugin-ui/presentation';
 
-import type { AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
-
 export type AgentInputChipPickerRovingFocus = Readonly<{
   tabIndexFor: (index: number) => -1 | 0;
   registerTarget: (index: number, target: HappierFocusable | null) => void;
@@ -16,14 +14,14 @@ export type AgentInputChipPickerRovingFocus = Readonly<{
 }>;
 
 /**
- * The Agent rail's keyboard (the split rail and the stacked strip): one Tab stop, on the Agent the picker shows,
+ * The keyboard of a composer picker's choices (the Agent rail and strip, the permission lists): one Tab stop, on the current one,
  * and the arrow keys, Home and End move focus along it. Moving focus shows nothing; Enter or Space presses the
  * focused option, through its own press. Key and tab-stop rules come from the shared roving owner; this binds them
- * to the rail's focus targets. Native has no keyboard path here, so its press behaviour is unchanged.
+ * to the list's focus targets. Native has no keyboard path here, so its press behaviour is unchanged.
  */
 export function useAgentInputChipPickerRovingFocus(
   params: Readonly<{
-    options: ReadonlyArray<AgentInputChipPickerOption>;
+    options: ReadonlyArray<Readonly<{ id: string; disabled?: boolean }>>;
     currentOptionId: string | null;
   }>,
 ): AgentInputChipPickerRovingFocus {

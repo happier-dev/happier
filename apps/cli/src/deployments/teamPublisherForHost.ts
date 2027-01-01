@@ -9,6 +9,12 @@ import { projectDeploymentFailure } from './deploymentFailure';
 
 type AccountMode = Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>['mode'];
 
+type DeploymentTeamPublisher = Readonly<{
+    content: Readonly<{ owner: ArtifactOwnerV1; savedBy: null }>;
+    artifacts: ReturnType<typeof createCredentialedAccountArtifactStore>;
+    requireCreation: () => Promise<void>;
+}>;
+
 const refuseEncryption = (error?: unknown): never => {
     throw createActionExecuteFailureError({ ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable', error), effectAttempted: false });
 };
@@ -28,7 +34,7 @@ export function readDeploymentTeamCustodian(context: ActionExecutorContext, owne
 
 /** New content is stored directly under the Team, so it needs no grant of its own. */
 export function createDeploymentTeamPublisher(context: ActionExecutorContext, owner: ArtifactOwnerV1,
-    custodian: StoredCredentials, mode: AccountMode) {
+    custodian: StoredCredentials, mode: AccountMode): DeploymentTeamPublisher {
     const binding = context.externalActionExecutionAuthorization?.binding;
     // An encrypted requester's content is never saved readable.
     if (mode === 'e2ee' ? !custodian.encryption : binding?.accountEncryptionMode !== 'plain') return refuseEncryption();
@@ -44,7 +50,7 @@ export function createDeploymentTeamPublisher(context: ActionExecutorContext, ow
  * A plain requester needs no key to save and share it here, so they keep saving it themselves.
  */
 export async function resolveDeploymentTeamPublisher(context: ActionExecutorContext, owner: ArtifactOwnerV1,
-    installed: StoredCredentials | undefined) {
+    installed: StoredCredentials | undefined): Promise<DeploymentTeamPublisher | undefined> {
     if (context.externalActionExecutionAuthorization?.binding.accountEncryptionMode === 'plain') return undefined;
     const custodian = readDeploymentTeamCustodian(context, owner, installed);
     if (!custodian) return undefined;

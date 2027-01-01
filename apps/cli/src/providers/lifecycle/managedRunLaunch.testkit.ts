@@ -14,7 +14,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createPluginReloadController, type PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSharedGatewayRegistryTestkit } from '@/plugins/runtime/sharedGatewayRegistry.testkit';
 import { retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
@@ -360,7 +360,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
     endpointSetFingerprint: resolution.record.endpointSetFingerprint, confirmedAt: 1 }] });
   const { catalog, defaults } = splitProviderSettingsV1(settings);
-  const snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: resolveAccountSettingsScopeKeyForToken('run-account'),
+  const snapshot: ActiveAccountSettingsSnapshot = { source: 'cache', scopeKey: resolveAccountSettingsScopeKey({ token: 'run-account' }),
     settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }), settingsVersion: 1,
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog }, loadedAtMs: 1, settingsSecretsReadKeys: [] };
   return { happyHomeDir, agentId, agentTargetKey, machineId, gateway, lease, snapshot, contributes, providerSettings: settings, record: resolution.record,

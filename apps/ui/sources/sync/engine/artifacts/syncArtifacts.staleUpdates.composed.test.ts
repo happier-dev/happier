@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes'
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption'
 import { Encryption } from '@/sync/encryption/encryption'
+import { readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1'
 import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope'
 import { decodeBase64 } from '@/encryption/base64'
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'
@@ -48,8 +49,8 @@ describe('applySocketArtifactUpdate stale guards', () => {
         const artifact = { id: 'a1', seq: 1, header: decodeBase64(await codec.encryptHeader({ title: 'Shared' }), 'base64'),
             headerVersion: 1, body: decodeBase64(await codec.encryptBody({ body: 'First' }), 'base64'), bodyVersion: 1,
             dataEncryptionKey: wrap(key), provenance: decodeBase64(await sealArtifactPrivateRevisionMetadata({
-                mode: 'e2ee', artifactId: 'a1', bodyVersion: 1, provenance: actor, dataKey: privateKey,
-            }), 'base64'), provenanceDataEncryptionKey: wrap(privateKey), createdAt: new Date(1), updatedAt: new Date(2) }
+                mode: 'e2ee', artifactId: 'a1', bodyVersion: 1, provenance: actor, dataKey: privateKey, contentDataKey: key,
+            })!, 'base64'), provenanceDataEncryptionKey: wrap(privateKey), createdAt: new Date(1), updatedAt: new Date(2) }
         const created = buildNewArtifactUpdate(artifact, 1, 'created')
         if (created.body.t !== 'new-artifact') throw new Error('Expected Artifact create event')
         const artifactDataKeys: ArtifactDataKeyCache = new Map()
@@ -60,10 +61,10 @@ describe('applySocketArtifactUpdate stale guards', () => {
 
         const nextActor = { savedBy: { kind: 'agent' as const, accountId: 'editor', sessionId: 'session-agent' } }
         const provenance = await sealArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId: 'a1', bodyVersion: 2,
-            provenance: nextActor, dataKey: privateKey })
+            provenance: nextActor, dataKey: privateKey, contentDataKey: key })
         const updated = buildUpdateArtifactUpdate('a1', 2, 'updated', undefined,
             { value: await codec.encryptBody({ body: 'Second' }), version: 2 },
-            { provenance: decodeBase64(provenance, 'base64'), provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey })
+            { provenance: decodeBase64(provenance!, 'base64'), provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey })
         if (updated.body.t !== 'update-artifact') throw new Error('Expected Artifact body event')
         await handleUpdateArtifactSocketUpdate({ ...updated.body, createdAt: updated.createdAt, encryption, artifactDataKeys,
             getExistingArtifact: () => loaded ?? undefined, updateArtifact: value => { loaded = value },
@@ -127,14 +128,15 @@ describe('applySocketArtifactUpdate stale guards', () => {
     })
 
     it('applies a newer body update when header is stale and leaves header fields unchanged', async () => {
-        const existingArtifact = buildArtifact({ provenance: { savedBy: { kind: 'person', accountId: 'owner' } } })
+        const existingArtifact = buildArtifact({ storageMode: 'plain',
+            owner: { kind: 'account', accountId: 'owner' }, provenance: { savedBy: { kind: 'person', accountId: 'owner' } } })
 
         const res = await applySocketArtifactUpdate({
             existingArtifact,
             createdAt: 1000,
             dataEncryptionKey: key,
             header: { version: 10, value: 'header-stale' },
-            body: { version: 21, value: await codec.encryptBody({ body: 'b' }) },
+            body: { version: 21, value: encodePlainArtifactStoredContent({ body: 'b' }) },
         })
 
         expect(res).not.toBe(existingArtifact)
@@ -143,29 +145,28 @@ describe('applySocketArtifactUpdate stale guards', () => {
         expect(res.body).toBe('b')
         expect(res.headerVersion).toBe(10)
         expect(res.bodyVersion).toBe(21)
-        expect(res.provenance).toBe(existingArtifact.provenance)
-        const withoutPrivateCustody = await applySocketArtifactUpdate({ existingArtifact: res, createdAt: 1001,
-            dataEncryptionKey: key, body: { version: 22, value: await codec.encryptBody({ body: 'c' }) }, provenance: null })
-        expect(withoutPrivateCustody.provenance).toBe(existingArtifact.provenance)
+        expect(res.provenance).toBeUndefined()
     })
 
-    it('keeps Team attribution tied to the opened body version when private custody is absent', async () => {
+    it('shows the plain Team version writer even when the submitted body names another Account', async () => {
         const existingArtifact = buildArtifact({
             owner: { kind: 'team', teamId: 'team' },
-            provenance: { savedBy: { kind: 'person', accountId: 'owner' } },
+            storageMode: 'plain',
+            provenance: { savedBy: { kind: 'person', accountId: 'previous-writer' } },
         })
         const savedBy = { kind: 'agent' as const, accountId: 'editor' }
         const updated = await applySocketArtifactUpdate({
-            existingArtifact, createdAt: 1000, dataEncryptionKey: key,
-            body: { version: 21, value: await codec.encryptBody({ body: 'Agent changes', savedBy }) },
+            existingArtifact, createdAt: 1000, dataEncryptionKey: null,
+            body: { version: 21, value: encodePlainArtifactStoredContent({
+                body: 'Agent changes', savedBy: { kind: 'person', accountId: 'foreign-account' },
+            }) },
+            provenance: await sealArtifactPrivateRevisionMetadata({
+                mode: 'plain', artifactId: 'a1', bodyVersion: 21, provenance: { savedBy },
+            }),
         })
-        expect(updated).toMatchObject({ bodyVersion: 21, body: 'Agent changes', bodySavedBy: savedBy })
-        expect(updated.provenance).toBeUndefined()
-        const legacy = await applySocketArtifactUpdate({
-            existingArtifact: updated, createdAt: 1001, dataEncryptionKey: key,
-            body: { version: 22, value: await codec.encryptBody({ body: 'Legacy changes' }) },
-        })
-        expect(legacy.bodySavedBy).toBeUndefined()
+        expect(updated).toMatchObject({ bodyVersion: 21, body: 'Agent changes', provenance: { savedBy } })
+        expect(updated).not.toHaveProperty('bodySavedBy')
+        expect(readArtifactRevisionDisplayAuthorV1(updated)).toEqual(savedBy)
     })
 
     it('returns existing artifact when no newer header/body fields are provided', async () => {

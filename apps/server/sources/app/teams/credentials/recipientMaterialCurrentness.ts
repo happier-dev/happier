@@ -4,7 +4,6 @@ import {
     readCurrentAccountResourceRecipientsInTx,
     type CurrentAccountResourceRecipient,
 } from "@/app/encryption/accountContentKeyAdmission";
-import { isAccountClassicalSealRetired } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import type { Tx } from "@/storage/inTx";
 
 type StoredRecipientBinding = Readonly<{
@@ -13,48 +12,30 @@ type StoredRecipientBinding = Readonly<{
 }>;
 
 type RecipientAccount = Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0]
-    & Parameters<typeof isAccountClassicalSealRetired>[0]
     & Readonly<{ id: string }>;
 
-type TeamDirectRecipientBinding =
+/** The one binding an Account's direct material is prepared for and read with. */
+export type TeamDirectRecipientBinding =
     | Readonly<{ format: "plain"; mode: "plain"; fingerprint: null }>
-    | Readonly<{ format: "encrypted"; mode: "e2ee"; fingerprint: string; publicKey: Uint8Array }>
     | Readonly<{ format: "encrypted-other"; mode: "e2ee"; fingerprint: string; current: CurrentAccountResourceRecipient }>;
-
-export type TeamDirectRecipientBindings = Readonly<{
-    write: TeamDirectRecipientBinding | null;
-    read: readonly TeamDirectRecipientBinding[];
-}>;
 
 /** Project the direct-material store against bindings from the admitted Account owner. */
 export async function readTeamCredentialRecipientBindingsInTx(
     tx: Tx,
     accounts: readonly RecipientAccount[],
-): Promise<ReadonlyMap<string, TeamDirectRecipientBindings>> {
+): Promise<ReadonlyMap<string, TeamDirectRecipientBinding>> {
     const currentById = await readCurrentAccountResourceRecipientsInTx(tx, accounts.filter(account => account.encryptionMode === "e2ee").map(account => account.id));
-    const result = new Map<string, TeamDirectRecipientBindings>();
+    const result = new Map<string, TeamDirectRecipientBinding>();
     for (const account of accounts) {
         const encryption = deriveAccountEncryptionCurrentnessFromRow(account);
         if (encryption.status !== "ready") continue;
-        const facts = encryption.currentness;
-        const mode = facts.encryptionMode;
+        const mode = encryption.currentness.encryptionMode;
         if (mode === "plain") {
-            const plain = { format: "plain", mode, fingerprint: null } as const;
-            result.set(account.id, { write: plain, read: [plain] });
+            result.set(account.id, { format: "plain", mode, fingerprint: null });
             continue;
         }
-        const legacy: TeamDirectRecipientBinding | null =
-            facts.contentPublicKey && facts.contentPublicKeyFingerprint && !isAccountClassicalSealRetired(account)
-                ? { format: "encrypted", mode, fingerprint: facts.contentPublicKeyFingerprint, publicKey: facts.contentPublicKey }
-                : null;
-        const current = currentById?.get(account.id);
-        const other: TeamDirectRecipientBinding | null = current
-            ? { format: "encrypted-other", mode, fingerprint: current.recipient.bindingFingerprint, current }
-            : null;
-        result.set(account.id, {
-            write: other,
-            read: [...(other ? [other] : []), ...(legacy ? [legacy] : [])],
-        });
+        const current = currentById.get(account.id);
+        if (current) result.set(account.id, { format: "encrypted-other", mode, fingerprint: current.recipient.bindingFingerprint, current });
     }
     return result;
 }

@@ -17,6 +17,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
@@ -158,6 +159,68 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(copy.split(legacyResult)).toHaveLength(2);
     });
 
+
+    it('shows the retained outcome on an old quiet notice after the Run was handed over', async () => {
+        const { serverId } = home;
+        const sessionId = '77e30d33-0f75-4e76-b3bc-70bae6381386';
+        const runId = 'run_ba8a23b2-c08e-43de-9541-7386ce1a4f76';
+        const update: WorkerUpdateV1 = {
+            v: 1, wake: 'quiet', headline: 'Background run is quiet',
+            result: 'No material progress for 600 seconds.', quietV1: { elapsedMs: 600_000 },
+            transcriptPointer: { kind: 'execution_run', sessionId, runId },
+            canInspect: true, workerKind: 'execution_run', workerId: runId, ownerState: 'running',
+        };
+        const source = createTestSessionTranscriptSource({
+            sessionId, serverId, messages: [workerMessage('13ghoyp12xh', update)],
+        });
+        const sources = {
+            sessionId, serverId, agentActivity: {
+                readExecutionRunEntry: (id: string) => id !== runId ? null : {
+                    id: `execution_run:${runId}`, kind: 'execution_run', status: 'succeeded', isActive: false,
+                    title: 'Check gift voucher prices', runId, attentionKinds: [], endedAtMs: 1798802225829,
+                },
+            },
+        } as unknown as SessionWorkSources;
+        screen = await renderWithSessionTranscriptSource(<SessionWorkSourcesProvider value={sources}>
+            <WorkerUpdateCard update={update} messageId="13ghoyp12xh" serverId={serverId} at={1798800980750} />
+        </SessionWorkSourcesProvider>, source);
+        expect(screen.findHostByTestId('worker-update-state')?.props.children).toBe('finished');
+        expect(screen.getTextContent()).not.toContain('It keeps working');
+    });
+
+    it.each([
+        { id: 'finished-step', latestTurnStatus: 'completed', active: false, outcome: 'finished' },
+        { id: 'failed-step', latestTurnStatus: 'failed', active: false, outcome: 'failed' },
+        { id: 'stopped-step', latestTurnStatus: 'cancelled', active: false, outcome: 'stopped' },
+        { id: 'running-step', latestTurnStatus: 'in_progress', active: true },
+        { id: 'resting-step', latestTurnStatus: null, active: false },
+    ] as const)('shows how the helper $id stands when an old quiet notice is reopened', async (entry) => {
+        const { serverId } = home;
+        const now = Date.now();
+        const worker = createSessionFixture({
+            id: entry.id, serverId, encryptionMode: 'plain', active: entry.active, activeAt: now,
+            latestTurnStatus: entry.latestTurnStatus, latestTurnStatusObservedAt: now,
+            metadata: { path: '/work', host: 'runner', ...(entry.id === 'stopped-step' ? { lifecycleState: 'stopped' } : {}) },
+        });
+        act(() => storage.setState({
+            sessionListRowsByServerId: { [serverId]: { [worker.id]: buildSessionListRenderableFromSession(worker) } },
+        }));
+
+        const card = await renderCard({
+            v: 1, workerKind: 'session', workerId: worker.id, ownerState: 'running', wake: 'quiet',
+            headline: 'Helper is quiet', quietV1: { elapsedMs: 600_000 }, canInspect: true,
+            transcriptPointer: { kind: 'session', sessionId: worker.id },
+        }, serverId);
+        const quietLine = 'Quiet for 10 minutes. It keeps working.';
+        if ('outcome' in entry && entry.outcome) {
+            expect(card.findHostByTestId('worker-update-state')?.props.children)
+                .toBe(t(`sessionWork.workerUpdate.state.${entry.outcome}`));
+            expect(card.getTextContent()).not.toContain(quietLine);
+        } else {
+            expect(card.getTextContent()).toContain(quietLine);
+        }
+    });
+
     async function renderMuteCards(workerIds: readonly string[], canMute = true) {
         const { serverId } = home;
         act(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', serverId, active: true })]));
@@ -250,6 +313,55 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         },
     );
 
+    it('shows a finished Workflow’s returned title and version in an openable row', async () => {
+        const artifactId = 'returned-page-address';
+        const finalResult = {
+            kind: 'happier.workflow-final-result.v1',
+            result: { kind: 'text', value: `Finished\nReturned cedar, version 2 (Artifact ${artifactId})` },
+            producerInvocation: { recordId: 'return-page' },
+            report: { summary: 'Finished', deliverables: [{ kind: 'artifact', artifactId, bodyVersion: 2, title: 'Returned cedar' }] },
+        } as const;
+        const update = composeWorkflowRunWorkerUpdateV1({
+            run: createWorkflowRunSummaryFixture({ state: 'succeeded', attentionRequired: false }),
+            finalResult: { ...finalResult, report: { ...finalResult.report, deliverables: [...finalResult.report.deliverables] } },
+        });
+        if (!update) throw new Error('Expected a finished Workflow worker update');
+        const { serverId } = getActiveServerSnapshot();
+        const navigate = vi.fn();
+        const card = await renderCard(update, serverId, navigate);
+        expect(card.getTextContent()).toContain('Returned cedar');
+        expect(card.getTextContent()).toContain(t('artifacts.browser.history.version', { n: 2 }));
+        expect(card.getTextContent()).not.toContain(artifactId);
+        await card.pressByTestIdAsync('worker-deliverable:0');
+        expect(navigate).toHaveBeenCalledWith(`/artifacts/${artifactId}?serverId=${encodeURIComponent(serverId)}&bodyVersion=2`);
+    });
+
+    it.each([
+        ['artifact_action_failed', 'sessionWork.cameBack.notKept.notListed'],
+        ['artifact_owner_mismatch', 'sessionWork.cameBack.notKept.notYours'],
+    ] as const)('opens a finished Workflow’s page with a return warning (%s)', async (code, messageKey) => {
+        const artifactId = 'returned-page-address';
+        const finalResult = {
+            kind: 'happier.workflow-final-result.v1',
+            result: { kind: 'text', value: `Finished\nReturned cedar, version 2 (Artifact ${artifactId}): It couldn’t be added to the results.` },
+            producerInvocation: { recordId: 'return-page' },
+            report: { summary: 'Finished', deliverables: [{ kind: 'artifact', artifactId, bodyVersion: 2, title: 'Returned cedar', notKept: { code } }] },
+        } as const;
+        const update = composeWorkflowRunWorkerUpdateV1({
+            run: createWorkflowRunSummaryFixture({ state: 'succeeded', attentionRequired: false }),
+            finalResult: { ...finalResult, report: { ...finalResult.report, deliverables: [...finalResult.report.deliverables] } },
+        });
+        if (!update) throw new Error('Expected a finished Workflow worker update');
+        const { serverId } = getActiveServerSnapshot();
+        const navigate = vi.fn();
+        const card = await renderCard(update, serverId, navigate);
+        expect(card.findByTestId('worker-deliverable:0:problem')?.props.children).toBe(t(messageKey));
+        expect(card.getTextContent()).toContain('Returned cedar');
+        expect(card.getTextContent()).not.toContain(artifactId);
+        await card.pressByTestIdAsync('worker-deliverable:0');
+        expect(navigate).toHaveBeenCalledWith(`/artifacts/${artifactId}?serverId=${encodeURIComponent(serverId)}&bodyVersion=2`);
+    });
+
     it('says why the Home refused to start a Workflow step, with the bare code only under Details', async () => {
         const code = 'home_refused_session_request';
         const update = composeWorkflowRunWorkerUpdateV1({
@@ -319,6 +431,14 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
             expect(card.getTextContent().split(wrote).length - 1).toBe(1);
         }
     });
+    it('says that the pool of a refused Run has no account to use', async () => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-pool', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'no_eligible_member',
+                source: 'unknown', occurredAt: 1000 } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe('This pool has no account that can be used. Add or reconnect an account in it, then try again.');
+    });
     it('explains a Run credential refusal even when it carries only the typed code', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-credential', ownerState: 'failed',
             wake: 'needs_you', headline: 'Background run failed', canInspect: true,
@@ -328,7 +448,7 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.permissionDenied'));
     });
     it.each([
-        ['model_not_allowed', 'session.pendingMessages.admissionRejected.modelNotGranted'],
+        ['model_not_allowed', 'session.startFailure.teamCredentialBinding.model_not_allowed'],
         ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
     ] as const)('says why the shared Team credential refused a Run: %s', async (reason, words) => {
         const code = 'session_team_credential_binding_rejected';
@@ -378,10 +498,23 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         const closed = await renderCard(reported(issue, false), getActiveServerSnapshot().serverId);
         expect(closed.findByTestId('worker-update-issue')?.props.children).toBe(t('errors.agentStoppedWithError'));
     });
-    it.each(['disabled', 'shared_connection_off', 'resource_forbidden'] as const)(
+    it('says that access to the shared model ended when the Run was forbidden', async () => {
+        const card = await renderCard(reported(teamRefusal('resource_forbidden')), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children)
+            .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+    });
+    it.each(['disabled', 'shared_connection_off'] as const)(
         'says that the shared credential refused, without a reason this reader isn’t told or that has no sentence: %s', async reason => {
         const card = await renderCard(reported(teamRefusal(reason)), getActiveServerSnapshot().serverId);
         expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('session.startFailure.cause.teamCredential'));
+    });
+    it('says that the program of the Agent ended, as the Run’s own page does', async () => {
+        const issue = failedRun({ code: 'agent_process_exit', source: 'agent_process_exit', agentId: 'opencode' });
+        const sentence = t('session.transcriptTurnEnd.programEnded', { agent: 'OpenCode' });
+        expect(presentExecutionRunFailure({ code: issue.code, runtimeIssueV1: issue })?.message).toBe(sentence);
+        const card = await renderCard(reported(issue), getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(sentence);
+        expect(card.getTextContent()).not.toContain(t('approvals.failureNoReason'));
     });
     it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',

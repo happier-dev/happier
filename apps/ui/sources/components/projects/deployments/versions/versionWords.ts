@@ -2,20 +2,37 @@ import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
 
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { joinList } from '@/utils/text/joinList';
 
-import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionTestView, DeploymentVersionView } from './deploymentVersionViews';
+import { hasNames } from './flagPlaces';
+import { hasPicturePlace } from './versionPictureBinding';
+
+/** Two to twelve as a word, as prose writes them. */
+export function countWord(count: number): string {
+    return t('visitorVersions.smallNumbers').split(' ')[count - 2] ?? formatWithCachedNumberFormatter(count);
+}
+
+export function sentenceStart(words: string): string {
+    return words.charAt(0).toLocaleUpperCase() + words.slice(1);
+}
 
 /** A, B, C for everything beside today's version. */
 export function versionLetter(index: number): string {
     return String.fromCharCode(64 + index);
 }
 
-/** A page's address is a file of its own at the Home and says nothing to anybody, so an unnamed page is only new. */
-export function versionValueWords(value: DeploymentVersionChoiceView['value']): string {
+/** An experiment calls what it makes in the code by its ID. */
+export function versionCodeIsId({ id, value }: Pick<DeploymentVersionChoiceView, 'id' | 'value'>): boolean {
+    return value.kind === 'branch' && value.name === id;
+}
+
+/** A page's address and an ID in the code say nothing to anybody, so without a name such a version is only new, or the original. */
+export function versionValueWords({ value, codeIsId, original }: Pick<DeploymentVersionChoiceView, 'value'> & Partial<Pick<DeploymentVersionChoiceView, 'codeIsId' | 'original'>>): string {
     switch (value.kind) {
         case 'text': return value.text;
         case 'number': return formatWithCachedNumberFormatter(value.number);
-        case 'branch': return value.name;
+        case 'branch': return !codeIsId ? value.name : t(original ? 'visitorVersions.original' : 'visitorVersions.newOne');
         case 'page': return t('visitorVersions.newOne');
     }
 }
@@ -23,14 +40,20 @@ export function versionValueWords(value: DeploymentVersionChoiceView['value']): 
 /** What a version is called: its own name, or its words where no picture already shows them. */
 export function versionName(version: DeploymentVersionChoiceView): string {
     if (version.name) return version.name;
-    if (!version.picture) return '';
+    if (!hasPicturePlace(version)) return '';
     if (version.original) return t('visitorVersions.original');
-    return versionValueWords(version.value);
+    return versionValueWords(version);
 }
 
 export function versionSpokenName(version: DeploymentVersionChoiceView, index: number): string {
-    const words = versionName(version) || versionValueWords(version.value);
+    const words = versionName(version) || versionValueWords(version);
     return `${version.original ? t('visitorVersions.today') : versionLetter(index)}. ${words}`;
+}
+
+/** A version in a sentence, away from its picture. Of several new ones without a name, its letter says which. */
+export function versionNameAlone(version: DeploymentVersionChoiceView, choices: readonly DeploymentVersionChoiceView[]): string {
+    const onlyNew = !version.name && !version.original && (version.codeIsId === true || version.value.kind === 'page');
+    return onlyNew && choices.filter((choice) => !choice.original).length > 1 ? versionSpokenName(version, choices.indexOf(version)) : versionName(version) || versionValueWords(version);
 }
 
 export function changeTitle(change: Pick<DeploymentChangeView, 'title' | 'key'>): string {
@@ -42,9 +65,9 @@ export function versionTestRuns(version: DeploymentVersionView): boolean {
     return state === 'running' || state === 'lastVisitors';
 }
 
-/** A test still holds the rule: it runs, or its result waits for somebody to choose. */
+/** A test holds the rule: it is planned, it runs, or its result waits for somebody to choose. */
 export function versionTestHolds(version: DeploymentVersionView): boolean {
-    return versionTestRuns(version) || version.test?.state === 'decide';
+    return versionTestRuns(version) || version.test?.state === 'planned' || version.test?.state === 'decide';
 }
 
 /** Off, while a test still decides for the people it runs on. */
@@ -62,9 +85,17 @@ export function whoWords(audience: DeploymentVersionView['audience']): string {
     return t(named > 0 ? 'visitorVersions.byName' : 'visitorVersions.nobody');
 }
 
+/** Going back to an earlier audience, as the button and the history both say it. */
+export function backWords(audience: DeploymentVersionView['audience']): string {
+    if (audience.share >= 100) return t('visitorVersions.backToEverybody');
+    if (audience.share > 0) return t('visitorVersions.backToShare', { count: audience.share });
+    if (hasNames(audience)) return t('visitorVersions.backToChosen');
+    return t(audience.us ? 'visitorVersions.backToUs' : 'visitorVersions.backToNobody');
+}
+
 /** Who gets the changed version, in the fewest words. */
 export function audienceWords(version: DeploymentVersionView): string {
-    if (versionTestHolds(version)) return t(version.off ? 'visitorVersions.offInTest' : 'visitorVersions.inTest');
+    if (versionTestHolds(version) && version.test?.state !== 'planned') return t(version.off ? 'visitorVersions.offInTest' : 'visitorVersions.inTest');
     return version.off ? t('visitorVersions.nobody') : whoWords(version.audience);
 }
 
@@ -78,6 +109,32 @@ export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<Deploymen
         case 'group': return rule.groupIds.map((id) => nameOf('groups', id)).join(', ');
         case 'share': return t('visitorVersions.ofHundred', { count: rule.percent });
         case 'everyone': return t(version.serving.rules.length > 1 ? 'visitorVersions.everybodyElse' : 'visitorVersions.everybody');
+    }
+}
+
+/** The groups of a test by name. An id says nothing to anybody, so without every name they are only groups of the app. */
+export function testGroupWords(ids: readonly string[], groups: DeploymentVersionView['audience']['groups']): string {
+    const names = ids.flatMap((id) => groups.find((group) => group.id === id)?.name ?? []);
+    return names.length === ids.length ? joinList(names) : t('visitorVersions.whyGroups');
+}
+
+/** Who takes part in a test, in one sentence. Null when everybody does. */
+export function takingPartWords({ participation = 100, groupIds = [] }: Pick<DeploymentVersionTestView, 'participation' | 'groupIds'>, groups: DeploymentVersionView['audience']['groups'] = []): string | null {
+    if (groupIds.length === 0) return participation < 100 ? t('visitorVersions.takePartOfHundred', { count: participation }) : null;
+    const group = testGroupWords(groupIds, groups);
+    return participation < 100 ? t('visitorVersions.takePartGroupOfHundred', { group, count: participation }) : t('visitorVersions.takePartGroup', { group });
+}
+
+/** Some visitors never come into the test: few or only some groups take part, or its rule doesn't reach everybody. */
+export function testLeavesSomeOut({ test, serving }: Pick<DeploymentVersionView, 'test' | 'serving'>): boolean {
+    if (test && takingPartWords(test) !== null) return true;
+    const rule = serving.rules.find((candidate) => candidate.id === serving.test?.ruleId);
+    switch (rule?.kind) {
+        case undefined: return false;
+        case 'share': return rule.percent < 100;
+        // Whoever gets a share of their own is asked first, unless the test goes on with that share.
+        case 'everyone': return serving.rules.some((candidate) => candidate.kind === 'share' && candidate.id !== serving.test?.continuedShareRuleId);
+        default: return true;
     }
 }
 

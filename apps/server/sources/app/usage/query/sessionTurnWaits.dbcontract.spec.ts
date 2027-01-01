@@ -141,7 +141,16 @@ describe('private Turn wait history in Usage', () => {
                 expect(JSON.stringify(shared)).not.toContain(approval.requestId);
             }
         });
-        expect(JSON.stringify(await readSessionTurns({ userId: owner.id, authentication, sessionId: session.id })))
-            .not.toContain('approval-1');
+        const readTranscriptTurns = (userId: string) => readSessionTurns({ userId, authentication, sessionId: session.id });
+        const exactTurn = await readSessionTurns({ userId: owner.id, authentication, sessionId: session.id, turnIds: ['approval'] });
+        for (const transcript of [exactTurn, await readTranscriptTurns(owner.id)]) {
+            expect(transcript).toMatchObject({ status: 200, body: { turns: expect.arrayContaining([
+                expect.objectContaining({ turnId: 'approval', workedDurationMs: 40 }),
+            ]) } });
+            expect(JSON.stringify(transcript)).not.toContain('approval-1');
+        }
+        const sharedTranscript = await readTranscriptTurns(recipient.id);
+        expect(sharedTranscript.status).toBe(200);
+        expect(JSON.stringify(sharedTranscript)).not.toContain('workedDurationMs');
     });
 });

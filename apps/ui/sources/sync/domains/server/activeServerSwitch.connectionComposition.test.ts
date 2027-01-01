@@ -34,7 +34,7 @@ describe('active focus transaction with the production connection manager and Sy
         vi.restoreAllMocks();
     });
 
-    it.each(['choosing it', 'adding its address'] as const)('opens the second Home by %s while the browser still carries the unreachable entry Home', async (entryPoint) => {
+    it('opens the second saved Home while the browser still carries the unreachable entry Home', async () => {
         vi.resetModules();
         const homeUrl = 'https://entry.example.test';
         const appUrl = new URL('https://app.example.test');
@@ -60,10 +60,8 @@ describe('active focus transaction with the production connection manager and Sy
             return null;
         });
 
-        const { setActiveServerAndSwitch, upsertActivateAndSwitchServer } = await import('./activeServerSwitch');
-        await expect(entryPoint === 'choosing it'
-            ? setActiveServerAndSwitch({ serverId: target.id, scope: 'tab' })
-            : upsertActivateAndSwitchServer({ serverUrl: target.serverUrl, source: 'manual', scope: 'tab' })).resolves.toBe('switched');
+        const { setActiveServerAndSwitch } = await import('./activeServerSwitch');
+        await expect(setActiveServerAndSwitch({ serverId: target.id, scope: 'tab' })).resolves.toBe('switched');
         expect(connection.getAppliedActiveServerId()).toBe(target.id);
         expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true);
         await expect(connection.switchConnectionToActiveServer()).resolves.toEqual({ token: target.token });

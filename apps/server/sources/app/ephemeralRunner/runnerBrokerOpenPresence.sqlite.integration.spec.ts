@@ -1,3 +1,5 @@
+import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { io as connectSocket, type Socket as ClientSocket } from 'socket.io-client';
 import type { Server } from 'socket.io';
@@ -10,8 +12,6 @@ import {
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
-import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -96,7 +96,6 @@ it('opens a reviewed Team provider when the exact Runner machine-runtime socket 
                 launchManifestCommitment: fixture.review.launchManifestCommitment,
                 creatorTokenEpoch: fixture.account.tokenEpoch,
             },
-            activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         }),
     });

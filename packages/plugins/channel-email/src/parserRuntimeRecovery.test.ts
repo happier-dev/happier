@@ -3,7 +3,7 @@ import { simpleParser } from 'mailparser';
 import { ConversationAuthenticatedObservationShellV1Schema } from '@happier-dev/channels-protocol/v1';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { SessionSendRequest } from '@happier-dev/plugin-sdk/sessions';
-import { createChannelsJourneyFixture } from '../../channels/src/testkit/channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from '../../channels/src/testkit/channelsJourney.js';
 import { EMAIL_CHANNEL_ACTION_IDS as ids } from './constants.js';
 import { createEmailTransportFixture as fixture, incoming, connection, delivery, thread } from '../testkit/emailTransportFixture.js';
 
@@ -16,11 +16,12 @@ describe('Email parser runtime recovery', () => {
     warn.mockClear();
     f = await fixture({ logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn(), diagnostic: vi.fn() } });
     admitted = [];
-    const sessions = { async get() { return {
+    const hostSessions = { async get() { return {
       async summary() { return { id: 'fixture-session', machineId: 'fixture-machine', state: 'idle',
         runtimeAvailability: { status: 'available' }, storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }; },
       async send(request: SessionSendRequest) { admitted.push(request); return { status: 'accepted', localId: `input-${admitted.length}` }; },
     }; } } as unknown as PluginServices['sessions'];
+    const sessions = { ...hostSessions, forChannelIngress: boundSessionIngressFixture(hostSessions.get) };
     journey = await createChannelsJourneyFixture({ provider: f.email, state: f.state,
       connection: { id: connection.connectionId }, binding: {}, sessions,
       actions: { async execute() { throw new Error('Unexpected host Action'); } } as unknown as PluginServices['actions'],

@@ -82,11 +82,9 @@ export function NextPendingNavigationHost() {
         const abort = () => finish(null);
         const read: InboxReader = (model) => {
             const excluding = options.excluding === undefined ? getFocusedSessionAddress() : options.excluding;
-            const onScreenSession = options.excludingAnsweredRequests?.address ?? excluding;
             const items = selectNextPendingInboxItems(model.items, {
                 excluding,
-                onScreenApprovalIds: onScreenSession ? readOpenApprovalIdsForSession(storage.getState(), onScreenSession) : undefined,
-                excludingItem: options.excludingItem,
+                onScreenApprovalIds: excluding ? readOpenApprovalIdsForSession(storage.getState(), excluding) : undefined,
             });
             if (model.isLoading && items.length === 0 && model.actionOperationEntries.length === 0) return;
             finish({ items, order: model.order, actionOperationEntries: model.actionOperationEntries, isComplete: model.isComplete, excluding });
@@ -115,14 +113,14 @@ export function NextPendingNavigationHost() {
         let targetRetirement: Readonly<{ dispose(): void }> | undefined;
         const isCurrent = () => mountedRef.current && !controller.signal.aborted && lifetime.isCurrent();
         const unavailable = (reason: PendingNavigationUnavailableReason): PendingNavigationResult => {
-            if (isCurrent() && !options.afterAnswer) publishPresentationNotice({ key: NOTICE_KEY, severity: 'warning', message: t('pendingNavigation.unavailableBody') });
+            if (isCurrent() && !options.afterSettle) publishPresentationNotice({ key: NOTICE_KEY, severity: 'warning', message: t('pendingNavigation.unavailableBody') });
             return { status: 'unavailable', reason };
         };
         try {
             if (!isCurrent()) return unavailable('scope_changed');
             if (!source.isDataReady) return unavailable('not_ready');
             const focusedSession = getFocusedSessionAddress();
-            if (focusedSession && !options.afterAnswer && !options.openItem
+            if (focusedSession && !options.afterSettle && !options.openItem
                 && (options.excluding === undefined || areSessionAddressesEqual(options.excluding, focusedSession))
                 && frame.bindings.get(focusedSession.serverId)?.isCurrent()
                 && landOnOffscreenWaitingPlan(focusedSession)) return { status: 'opened' };
@@ -135,7 +133,6 @@ export function NextPendingNavigationHost() {
                 inbox,
                 nowMs: Date.now(),
                 excluding: inbox.excluding,
-                excludingAnsweredRequests: options.excludingAnsweredRequests,
                 signal: controller.signal,
             });
             if (!isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
@@ -146,9 +143,9 @@ export function NextPendingNavigationHost() {
                 return { status: 'none' };
             }
             if (selected.kind === 'unavailable') return unavailable(selected.reason);
-            // A failed operation opens as a dialog and then counts as seen. An answer to something else must do
+            // A failed operation opens as a dialog and then counts as seen. A Settle of something else must do
             // neither, so that move ends at the list, where the failure still has its row.
-            if (selected.kind === 'operation' && options.afterAnswer) {
+            if (selected.kind === 'operation' && options.afterSettle) {
                 frameRef.current.router.push('/inbox');
                 return { status: 'none' };
             }

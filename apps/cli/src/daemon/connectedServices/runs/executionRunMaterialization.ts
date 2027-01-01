@@ -1,4 +1,11 @@
+import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
+import { ProtocolValidationError } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { refreshHeldRunBrokerCredential } from '../brokerMachineCredential';
+import { describePoolWithoutAccountV1 } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
+import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 
 import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
@@ -75,6 +82,7 @@ import {
 import {
     CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES,
     ConnectedServiceRunCurrentnessErrorCodeSchema,
+    EXECUTION_RUN_ACCOUNTS_CHANGED,
     type ConnectedServiceRunBroughtAgents,
     type ConnectedServiceRunBroughtAgentsReader,
     type ConnectedServiceRunMaterializationHandler,
@@ -103,13 +111,16 @@ type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     Parameters<typeof resolveConnectedServiceAuthForSpawn>[0],
     | 'agentId'
     | 'agentLaunchTarget'
+    | 'delivery'
     | 'connectedServicesBindingsRaw'
     | 'materializationKey'
     | 'sessionDirectory'
     | 'vendorResumeId'
     | 'allowQuotaExhaustedPoolLaunch'
     | 'admitTeamGroupMember'
+    | 'refuseSharedPoolMember'
     | 'resumeReachabilityRequired'
+    | 'reportOvertakenPool'
     | 'modelId'
     | 'resolveQualifiedPurposeBindingSnapshot'
     | 'signal'
@@ -124,6 +135,8 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
     /** Canonical tracked Session object, also used by the exact exit owner. */
     identity: object;
     parentSessionId: string | null;
+    requesterAccountId?: string;
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     teamCredentialBindings?: import('@happier-dev/protocol/teams').SessionTeamCredentialBindingIntentListV1;
     requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
     /**
@@ -252,6 +265,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
         agentId: CatalogAgentId;
         materializedRoot: string;
         parentSessionId: string | null;
+        recordedForTerminalCleanup?: true;
     }>) => (() => void | Promise<void>) | null | Promise<(() => void | Promise<void>) | null>;
     captureRunnerIdentity: (input: Readonly<{
         runnerPid: number;
@@ -455,6 +469,7 @@ export function createExecutionRunConnectedServicesBridge(
             skipFilesystem?: boolean;
             clearTerminalReceipt?: boolean;
             preserveRecovery?: boolean;
+            preserveRegisteredTargets?: boolean;
         }> = {},
     ): Promise<boolean> => {
         entry.cleanupPromise ??= (async () => {
@@ -463,7 +478,7 @@ export function createExecutionRunConnectedServicesBridge(
             entry.stopObservingMaterializationCancellation?.();
             entry.stopObservingMaterializationCancellation = undefined;
             entry.purposeBindingLease?.dispose();
-            if (entry.targetsMayBeRegistered) {
+            if (entry.targetsMayBeRegistered && !options.preserveRegisteredTargets) {
                 entry.targetsMayBeRegistered = false;
                 await deps.unregisterRunTargets(entry.runKey);
             }
@@ -545,6 +560,12 @@ export function createExecutionRunConnectedServicesBridge(
     const cleanupPriorRunKey = async (runKey: string): Promise<boolean> => {
         const previousEntry = retainedCleanupByRunKey.get(runKey);
         return previousEntry ? await cleanupEntry(previousEntry) : true;
+    };
+
+    const unregisterPreservedRecoveryTarget = async (entry: RunReleaseEntry | null | undefined): Promise<void> => {
+        if (!entry?.targetsMayBeRegistered) return;
+        entry.targetsMayBeRegistered = false;
+        await deps.unregisterRunTargets(entry.runKey);
     };
 
     const cleanupUnadmittedMaterialization = async (input: Readonly<{
@@ -703,19 +724,22 @@ export function createExecutionRunConnectedServicesBridge(
                 redactionLease = deps.createRedactionLease();
                 requestAuthCapability =
                     await deps.requestAuthRegistry.activate({
-                        subject: scopeConnectedAccountPurposeBindingLease({
-                            lease: purposeBindingLease,
-                            subjectId: purposeBindingLease.subjectId,
-                            ...(input.runner.parentSessionId ? { parentSessionId: input.runner.parentSessionId } : {}),
-                            uses: purposeSnapshot.requestAuthUses,
-                            ...(legacyConnectedServiceCatalogAgent
-                                ? {
-                                    legacyServiceKeyedCompatibility:
-                                        true as const,
-                                }
-                                : {}),
-                            registerRedaction: redactionLease.add,
-                        }),
+                        subject: {
+                            ...scopeConnectedAccountPurposeBindingLease({
+                                lease: purposeBindingLease,
+                                subjectId: purposeBindingLease.subjectId,
+                                ...(input.runner.parentSessionId ? { parentSessionId: input.runner.parentSessionId } : {}),
+                                uses: purposeSnapshot.requestAuthUses,
+                                ...(legacyConnectedServiceCatalogAgent
+                                    ? {
+                                        legacyServiceKeyedCompatibility:
+                                            true as const,
+                                    }
+                                    : {}),
+                                registerRedaction: redactionLease.add,
+                            }),
+                            readUsageLimitRecoveryPreference: () => input.runner.usageLimitRecoveryPreference,
+                        },
                         materializedRootDir: input.requestAuthMaterializedRoot,
                         materializationId: input.runKey,
                         httpPort: deps.resolveRequestAuthHttpPort(),
@@ -1043,7 +1067,7 @@ export function createExecutionRunConnectedServicesBridge(
             const nativeResumeId = input.recovery ? input.recovery.nativeResumeId
                 : (retainedRun?.state.resumeHandle?.kind === 'provider_session.v1'
                     ? retainedRun.state.resumeHandle.providerSessionId : null);
-            const recoveryEntry = input.recovery ? retainedCleanupByRunKey.get(runKey) : null;
+            const recoveryEntry = input.recovery ? retainedCleanupByRunKey.get(runKey) ?? null : null;
             if (input.recovery && (!recoveryEntry || recoveryEntry.activationId !== input.recovery.activationId
                 || recoveryEntry.runnerPid !== input.runnerPid || recoveryEntry.runnerIdentity !== runner.identity
                 || recoveryEntry.agentId !== agentId || !recoveryEntry.authorityActive || recoveryEntry.retiring || !recoveryEntry.isCurrent())) {
@@ -1051,7 +1075,12 @@ export function createExecutionRunConnectedServicesBridge(
             }
             // The existing materializer copies this Run's private state from its retained root
             // before promotion. Retire credentials/capabilities while keeping that checkpoint.
-            if (!(recoveryEntry ? await cleanupEntry(recoveryEntry, { skipFilesystem: true, preserveRecovery: true }) : await cleanupPriorRunKey(runKey))) {
+            if (!(recoveryEntry ? await cleanupEntry(recoveryEntry, {
+                skipFilesystem: true,
+                preserveRecovery: true,
+                preserveRegisteredTargets: true,
+            }) : await cleanupPriorRunKey(runKey))) {
+                await unregisterPreservedRecoveryTarget(recoveryEntry);
                 return blocked(
                     'Previous run materialization cleanup failed',
                 );
@@ -1112,9 +1141,16 @@ export function createExecutionRunConnectedServicesBridge(
                             connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, qualifiedPurposeBindingSnapshot: null };
                     } else resolved = await deps.resolveAuthForSpawn({
                         signal,
+                        reportOvertakenPool: true,
                         ...(memberLaunch ? { agentLaunchTarget: memberLaunch.target } : {}),
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
+                        delivery: {
+                            requesterAccountId: runner.lentConnectedAccounts || runner.requesterSessionBootstrap?.allowNativeAccountCredentials === false
+                                ? null : memberLaunch?.target.memberIdentity?.requester.accountId
+                                    ?? runner.requesterSessionBootstrap?.attribution.accountId ?? runner.requesterAccountId ?? null,
+                            ...(runner.parentSessionId ? { sessionId: runner.parentSessionId } : {}),
+                        },
                         ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts,
                             lentAccountsOwnMachine: runner.lentAccountsOwnMachine } : {}),
                         agentId,
@@ -1134,6 +1170,13 @@ export function createExecutionRunConnectedServicesBridge(
                                     });
                                     teamHandoff.selected = { selection, soleSelection };
                                     return { deferred: true } as const;
+                                },
+                            } : {}),
+                        ...(!input.recovery && !runner.lentConnectedAccounts && runner.lentAccountsOwnMachine === false
+                            && runner.requesterSessionBootstrap?.accountEncryptionMode === 'plain' ? {
+                                refuseSharedPoolMember: poolName => {
+                                    const refusal = createSharedPoolRunSignInRefusalV1(poolName);
+                                    throw new LentConnectedAccountsRefusedError(refusal.code, refusal.message, poolName);
                                 },
                             } : {}),
                         allowQuotaExhaustedPoolLaunch: true,
@@ -1189,7 +1232,8 @@ export function createExecutionRunConnectedServicesBridge(
                     if (error instanceof LentConnectedAccountsRefusedError || error instanceof ConnectedAccountOwnMachineRequiredError) {
                         logger.warn('[DAEMON RUN] Execution-run connected account refused', { runId: input.runId, agentId, errorCode: error.code });
                         return { ...blocked(error.message), failureCause: { code: error.code, phase: 'authentication',
-                            failureReason: 'authentication_required', retryable: false } };
+                            failureReason: 'authentication_required', retryable: false },
+                            ...(error instanceof LentConnectedAccountsRefusedError && error.poolName ? { poolName: error.poolName } : {}) };
                     }
                     if (error instanceof SessionTeamCredentialLaunchUnavailableError) {
                         return { ...blocked(error.message), failureCause: error.failureCause };
@@ -1212,10 +1256,16 @@ export function createExecutionRunConnectedServicesBridge(
                             : error instanceof Error ? error.message : null,
                     );
                     if (currentnessCode.success) {
+                        if (currentnessCode.data === EXECUTION_RUN_ACCOUNTS_CHANGED
+                            && (signal?.aborted || !runner.isCurrent() || !contributionLease.isCurrent())) {
+                            return blocked('Execution-run connected services authority is no longer current');
+                        }
                         logger.warn('[DAEMON RUN] Execution-run connected services currentness refused', {
                             runId: input.runId, agentId, errorCode: currentnessCode.data,
                         });
-                        return { ok: false, errorCode: currentnessCode.data, errorMessage: currentnessCode.data };
+                        return { ok: false, errorCode: currentnessCode.data, errorMessage: currentnessCode.data === EXECUTION_RUN_ACCOUNTS_CHANGED
+                            ? 'The connected account changed while this was starting, so nothing was started. Start it again.'
+                            : currentnessCode.data };
                     }
                     if (error instanceof ConnectedServiceSpawnModelUnavailableError) {
                         return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.modelUnavailable,
@@ -1272,7 +1322,8 @@ export function createExecutionRunConnectedServicesBridge(
                         error: safeResolutionFailure,
                     });
                     return error instanceof ConnectedServiceSpawnNoEligibleMemberError
-                        ? { ok: false, errorCode: error.code, errorMessage: safeResolutionFailure,
+                        ? { ok: false, errorCode: error.code,
+                            errorMessage: error.failureCause?.code === 'usage_limit' ? safeResolutionFailure : describePoolWithoutAccountV1(),
                             ...(error.failureCause ? { failureCause: error.failureCause } : {}) }
                         : { ...blocked(safeResolutionFailure), ...(uxDiagnostic ? { uxDiagnostic } : {}),
                             ...(failureCause ? { failureCause } : {}) };
@@ -1394,6 +1445,7 @@ export function createExecutionRunConnectedServicesBridge(
                         sessionDirectory: input.cwd,
                         ...(memberMaterial ? { agentLaunchMaterials: memberMaterial } : {}),
                     }, ...(signal ? [signal] as const : []));
+                    if (recoveryEntry) recoveryEntry.targetsMayBeRegistered = false;
                     signal?.throwIfAborted();
                     if (!entry.isCurrent()) throw new Error('execution_run_runner_retired');
 
@@ -1436,6 +1488,7 @@ export function createExecutionRunConnectedServicesBridge(
                             contributionLease,
                         });
                     }
+                    await unregisterPreservedRecoveryTarget(recoveryEntry);
                     return blocked(sanitizeConnectedServiceDiagnosticError(
                         error instanceof Error
                             ? error
@@ -1443,6 +1496,7 @@ export function createExecutionRunConnectedServicesBridge(
                     ));
                 }
             } finally {
+                await unregisterPreservedRecoveryTarget(recoveryEntry);
                 if (
                     pendingMaterializationByRunKey.get(runKey)
                     === pendingMaterialization
@@ -1483,6 +1537,32 @@ export function createExecutionRunConnectedServicesBridge(
             && retainedCleanupByRunKey.get(request.runId) === entry
             && entry.activationId === request.activationId && entry.runnerPid === request.runnerPid
             && runner?.identity === entry.runnerIdentity && runner.isCurrent() && entry.isCurrent());
+        // A held rental's sign-in can refresh here, but does not become a local Account registry target.
+        if (entry?.lent) {
+            if (!runner || !hasCurrentAuthority()) return { status: 'unavailable', reason: 'run_not_found' };
+            const requester = entry.requester;
+            const grant = requester?.credentials.heldWorkflowRun?.birth.brokerRefresh;
+            const selected = entry.selections?.get(request.serviceId);
+            if (!requester || !grant || selected?.kind !== 'profile' || request.selection.kind !== 'profile'
+                || selected.profileId !== request.selection.profileId || request.serviceId !== request.selection.serviceId
+                || selected.credentialRevision !== request.expectedCredentialRevision) return refused;
+            const account = grant.entries.find(pin => pin.account.accountId === selected.profileId
+                && buildQualifiedPluginContributionKey(pin.account.service) === request.serviceId)?.account;
+            if (!account) return refused;
+            try {
+                const credential = await refreshHeldRunBrokerCredential({ requester, account, attemptId: request.refreshAttemptId,
+                    refusedAccessTokenFingerprint: request.failingAccessTokenFingerprint, isCurrent: hasCurrentAuthority });
+                if (!hasCurrentAuthority()) return { status: 'unavailable', reason: 'run_not_found' };
+                const { accessToken, providerAccountId } = credential.values;
+                if (!accessToken) return { status: 'unavailable', reason: 'connected_account_credential_secret_unavailable' };
+                return { status: 'refreshed', result: { accessToken, providerAccountId: providerAccountId ?? null,
+                    credentialRevision: request.expectedCredentialRevision } };
+            } catch (error) {
+                if (!hasCurrentAuthority()) return { status: 'unavailable', reason: 'run_not_found' };
+                return { status: 'failed', reason: error instanceof BrokerConnectedAccountCredentialDeliveryError
+                    ? error.code : 'runtime_auth_refresh_failed' };
+            }
+        }
         const isCurrent = () => Boolean(entry && hasCurrentAuthority() && target
             && target.pid === request.runnerPid && target.agentId === entry.agentId && target.materializationKey === request.runId
             && deps.getRunRuntimeTarget?.(request.runId) === target);
@@ -1613,22 +1693,29 @@ export function createExecutionRunConnectedServicesBridge(
             const isCurrent = () => hasCurrentAuthority()
                 && deps.isRunRecoveryTargetCurrent?.(input.runId, target, selection.serviceId) === true;
             if (!isCurrent()) return { status: 'failed', reason: 'runtime_recovery_source_unavailable' };
+            const failingAccessTokenFingerprint = failure.failingAccessTokenFingerprint;
+            const classification = binding ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure;
             const result = await deps.recoverRuntimeFailure({ runId: input.runId, parentSessionId: runner.parentSessionId,
                 requesterSessionBootstrap: runner.requesterSessionBootstrap,
                 nativeResumeId: input.nativeResumeId, interruptedOriginId: input.interruptedOriginId, selection,
                 onRecoveryWaiting,
-                classification: binding ? applyConnectedServiceRuntimeAuthFailureSourceBinding(failure, binding) : failure, isCurrent, signal,
+                classification: classification.kind === 'usage_limit' && runner.usageLimitRecoveryPreference !== undefined
+                    ? { ...classification, usageLimitRecoveryPreference: runner.usageLimitRecoveryPreference }
+                    : classification,
+                isCurrent, signal,
                 refreshCredential: async () => {
                     if (!isCurrent() || !binding?.credentialRevision) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
                     const current = resolveCurrentRefreshSelection({ target, serviceId: selection.serviceId });
                     if (!current) return { status: 'unavailable', reason: 'runtime_recovery_stale' };
                     return await refreshRuntimeAuth({ runId: input.runId, runnerPid: input.runnerPid, activationId: input.activationId,
                         serviceId: selection.serviceId, selection: current.selection, expectedCredentialRevision: binding.credentialRevision,
+                        ...(failingAccessTokenFingerprint === undefined ? {} : { failingAccessTokenFingerprint }),
                         refreshAttemptId: `runtime-auth-failure:${input.interruptedOriginId}`, reason: 'runtime_auth_failure',
                     });
                 } });
             return isCurrent() ? result : { status: 'failed', reason: 'runtime_recovery_stale' };
         } catch (error) {
+            if (error instanceof ProtocolValidationError) return { status: 'failed', reason: error.code };
             return { status: 'failed', reason: CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES
                 .find(code => error instanceof Error && error.message === code) ?? 'runtime_recovery_failed' };
         }
@@ -1695,7 +1782,8 @@ export function createExecutionRunConnectedServicesBridge(
                     clearTerminalReceipt: false,
                 });
             }
-            const materializedRoot = input.materializedRoot ?? await deps.resolveRunMaterializedRoot({
+            const recordedRoot = parsed.data.materializedRoot;
+            const materializedRoot = recordedRoot ?? input.materializedRoot ?? await deps.resolveRunMaterializedRoot({
                 runKey: parsed.data.runKey,
                 agentId: parsed.data.agentId,
                 parentSessionId: input.sessionId,
@@ -1706,6 +1794,7 @@ export function createExecutionRunConnectedServicesBridge(
                 agentId: parsed.data.agentId,
                 materializedRoot,
                 parentSessionId: input.sessionId,
+                ...(recordedRoot ? { recordedForTerminalCleanup: true } : {}),
             });
             // A durable home has no disposable allocation to reclaim. The exact
             // terminal receipt is already validated, so its cleanup is complete.

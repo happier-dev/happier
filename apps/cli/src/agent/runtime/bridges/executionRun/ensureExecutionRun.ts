@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { NotifyExecutionRunPublicStateUpdate } from './publicState';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
@@ -16,7 +17,7 @@ import {
 import { createExecutionRunResumeMaterialization, resumeBackendControllerForResumableRun, type ExecutionRunResumeMaterializationHooks } from './resumeBackendController';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
-import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
+import type { ReadDetachedExecutionRunTranscriptPublisher, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
@@ -45,6 +46,7 @@ export type ExecutionRunEnsureResult =
 
 export async function ensureExecutionRun(args: Readonly<{
   runId: string;
+  readDetachedTranscriptPublisher?: ReadDetachedExecutionRunTranscriptPublisher;
   params: Readonly<{
     projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
     actionInvocation?: ExecutionRunState['actionInvocation'];
@@ -67,7 +69,7 @@ export async function ensureExecutionRun(args: Readonly<{
     backendId: string;
     backendTarget?: BackendTargetRefV1;
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     modelId?: string;
@@ -381,6 +383,7 @@ export async function ensureExecutionRun(args: Readonly<{
   const resumed = await resumeBackendControllerForResumableRun({
     runId: args.runId,
     run,
+    readDetachedTranscriptPublisher: args.readDetachedTranscriptPublisher,
     runs: args.runs,
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,

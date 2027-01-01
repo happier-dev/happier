@@ -3,7 +3,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import type { ComputerGrantStatusV1, ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createComputerControlClient, getComputerSessionProjection, publishComputerActionAnswer } from './computerControlClient';
+import { createComputerControlClient, getComputerSessionProjection, publishComputerActionAnswer, publishComputerStreamReceipt, subscribeToComputerSourceRetirement } from './computerControlClient';
 
 const target = { kind: 'window', displayId: ':73', pid: 42, windowId: 123 } as const;
 const selection = {
@@ -14,6 +14,19 @@ const unselected = { consentGranted: false, approvalDisplay: { machineDisplayNam
 const identity = { target, sourceId: selection.sourceId, targetLabel: selection.approvalDisplay.target.title };
 
 describe('computer Action-answer projection', () => {
+    it('reports target retirement from the computer stream and keeps a person close distinct', () => {
+        const scope = { machineId: 'machine', serverId: 'home', source: { kind: 'machine-person', personId: 'alice' } } as const;
+        const controller = new AbortController();
+        const reasons: unknown[] = [];
+        subscribeToComputerSourceRetirement(scope, selection.sourceId, controller.signal, reason => reasons.push(reason));
+
+        publishComputerStreamReceipt(scope, selection.sourceId, { terminal: true, reasonCode: 'target_not_found' });
+        expect(reasons).toEqual(['target_not_found']);
+        publishComputerActionAnswer(scope, 'computer.target.close', { ...identity, status: 'dispatched' });
+        expect(reasons).toEqual(['target_not_found', 'closed']);
+        controller.abort();
+    });
+
     it('publishes only changed answers and preserves unchanged selection facts across control changes', () => {
         const executor = createActionExecutor(createActionExecutorBoundaryFixture());
         const projection = getComputerSessionProjection({ machineId: 'machine', sessionId: 'stable-answer-facts' }, executor.execute);

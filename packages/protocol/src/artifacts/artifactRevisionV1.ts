@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -12,11 +13,11 @@ export function isArtifactReadHeaderVersionAvailableV1(current: number, requeste
 }
 
 /** Older Homes acknowledge only the versions; current Homes also return the write's persisted facts. */
-export const ArtifactRestoreHttpSuccessV1Schema = lazyZodSchema(() => z.object({
+export const ArtifactRestoreHttpSuccessV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   ...ArtifactRevisionV1Schema.shape,
   success: z.literal(true),
   persisted: z.optional(z.strictObject({
     seq: z.number().check(z.int(), z.nonnegative()),
     updatedAt: z.number().check(z.int(), z.nonnegative()),
   })),
-}));
+})));

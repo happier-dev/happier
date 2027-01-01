@@ -12,6 +12,7 @@ import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/regis
 import { updateArtifactTx, deleteArtifact } from '@/app/artifacts/artifactWriteService';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { inTx } from '@/storage/inTx';
+import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -51,6 +52,30 @@ describe('hosted Data View publication', () => {
         });
         return { authorization: `Bearer ${token}` };
     }
+
+    it('keeps a schedule whose target moved after it was selected for View retirement', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const oldTarget = randomUUID();
+        const newTarget = randomUUID();
+        const templateCiphertext = JSON.stringify({ kind: 'observationOnly', templateVersion: 1 });
+        const schedule = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Moved schedule', templateCiphertext, templateVersion: 1,
+            cloudJobKind: 'data_view_run', cloudDataViewId: oldTarget, cloudDataViewRevision: 1,
+        } });
+        const selected = await db.automation.findFirstOrThrow({
+            where: { accountId: owner.id, cloudJobKind: 'data_view_run', cloudDataViewId: oldTarget },
+            select: { id: true },
+        });
+        await db.automation.update({ where: { id: schedule.id }, data: { cloudDataViewId: newTarget } });
+
+        const retired = await inTx(tx => deleteAutomationTx(tx, {
+            accountId: owner.id, automationId: selected.id, hostedDataViewIds: [oldTarget],
+        }));
+        expect(retired).toBe(false);
+        expect(await db.automation.findUniqueOrThrow({ where: { id: schedule.id } })).toMatchObject({
+            cloudDataViewId: newTarget, deletedAt: null, enabled: true, templateCiphertext,
+        });
+    });
 
     it.each(['alert', 'digest'])('passes through the Cloud delivery consent refusal for a %s without publishing the View', async deliveryIntent => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
@@ -365,6 +390,54 @@ describe('hosted Data View publication', () => {
         expect(await publishHostedDataView(renewal)).toMatchObject({ ok: false, code: 'data_view_revision_conflict' });
         expect(await readHostedDataView({ actorAccountId: owner.id, id: first.id }))
             .toMatchObject({ ok: true, view: { revision: 2, status: 'active' } });
+    });
+
+    it.each([
+        { marker: 1, expected: { ok: true, revision: 1 } },
+        { marker: null, expected: { ok: false, code: 'data_view_revision_conflict' } },
+    ])('renews an invalidated hosted copy at the unchanged artifact revision only for a matching marker ($marker)', async ({ marker, expected }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const input = {
+            actorAccountId: owner.id, id: randomUUID(), viewArtifactId: artifact.id, viewRevision: 1,
+            source: { kind: 'analytics_view' as const, definition: { operation: 'trend', input: { metric: 'checkout' } } },
+            consent: { cloudMayReadSource: true },
+        };
+        expect(await publishHostedDataView(input)).toMatchObject({ ok: true, revision: 1 });
+        // Conversion records the unchanged revision. Saved Query invalidation leaves the marker unset.
+        await db.dataView.update({ where: { id: input.id }, data: { invalidatedAt: new Date(), invalidatedForViewRevision: marker } });
+
+        expect(await publishHostedDataView({ ...input, expectedRevision: 1 })).toMatchObject(expected);
+        expect(await readHostedDataView({ actorAccountId: owner.id, id: input.id }))
+            .toMatchObject({ ok: true, view: { revision: 1, status: expected.ok ? 'active' : 'invalidated' } });
+    });
+
+    it('advances a same-revision invalidation before the next artifact edit', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: 'fixture', headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'original' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const input = {
+            actorAccountId: owner.id, id: randomUUID(), viewArtifactId: artifact.id, viewRevision: 1,
+            source: { kind: 'analytics_view' as const, definition: { operation: 'trend', input: { metric: 'checkout' } } },
+            consent: { cloudMayReadSource: true },
+        };
+        expect(await publishHostedDataView(input)).toMatchObject({ ok: true, revision: 1 });
+        await db.dataView.update({ where: { id: input.id }, data: { invalidatedAt: new Date(), invalidatedForViewRevision: 1 } });
+
+        const invalidateForEdit = () => invalidateHostedDataView({ hostedDataViewId: input.id, viewRevision: 2, requesterAccountId: owner.id });
+        expect(await invalidateForEdit()).toEqual({ ok: true, status: 'invalidated' });
+        expect(await invalidateForEdit()).toEqual({ ok: true, status: 'already_invalidated' });
+        expect(await publishHostedDataView({ ...input, expectedRevision: 1 }))
+            .toEqual({ ok: false, code: 'data_view_revision_conflict' });
+
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: artifact.id,
+            body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Edited query' })),
+                expectedVersion: 1 } }))).toMatchObject({ ok: true });
+        expect(await publishHostedDataView({ ...input, expectedRevision: 1, viewRevision: 2 }))
+            .toEqual({ ok: true, id: input.id, revision: 2 });
     });
 
     it('serves Team metadata through the authenticated route without disclosing sealed source', async () => {

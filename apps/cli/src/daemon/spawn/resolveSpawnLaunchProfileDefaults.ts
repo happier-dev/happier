@@ -132,6 +132,7 @@ export async function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   effectiveBackendTarget?: BackendTargetRefV2;
   effectiveAgentTarget?: AgentExecutionTargetV1;
   rawSettings: Readonly<Record<string, unknown>> | null | undefined;
+  retainedSourceSettings?: Readonly<Record<string, unknown>> | null;
   artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>;
   profileCatalog?: ProfileCatalogSnapshotV1;
   profilesSnapshot?: AccountSettingsProfilesSnapshot;
@@ -144,6 +145,7 @@ export async function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   const builtIn = readBuiltInSessionPreset(profileId);
   const resolved = builtIn ? { ok: true as const, kind: 'slim' as const, profile: builtIn } : resolveCanonicalSpawnProfile({
     rawSettings: input.rawSettings,
+    retainedSourceSettings: input.retainedSourceSettings,
     profileId,
     artifactsById: input.artifactsById,
     profileCatalog: input.profileCatalog,

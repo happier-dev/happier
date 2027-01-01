@@ -291,6 +291,7 @@ function createAgentCatalogActionSpecs() {
   return Object.freeze([
   {
     id: 'machines.agents.signIn.start', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
+    originalExecution: { machineAdmission: 'requester_manage' },
     approvalPresentation: { retainInputOnSettlement: true },
     title: 'Sign in to an agent',
     description: 'Connect an accepted account, or open the agent native login on the selected machine.',
@@ -325,6 +326,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.signIn.cancel', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
+    originalExecution: { machineAdmission: 'requester_manage' },
     approvalPresentation: { retainInputOnSettlement: true },
     title: 'Cancel agent sign-in', sideEffectClass: 'write', changesAccount: true, safety: 'danger', placements: [],
     bindings: { mcpToolName: 'machines_agents_sign_in_cancel', voiceClientToolName: 'machines_agents_sign_in_cancel' },
@@ -339,6 +341,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.signIn.restart', executionPlacement: 'machine', approval: {result: 'none'}, approvalPolicy: { uiConfirmation: 'direct' },
+    originalExecution: { machineAdmission: 'requester_manage' },
     approvalPresentation: { retainInputOnSettlement: true },
     title: 'Restart agent sign-in', sideEffectClass: 'write', changesAccount: true, safety: 'danger', placements: [],
     bindings: { mcpToolName: 'machines_agents_sign_in_restart', voiceClientToolName: 'machines_agents_sign_in_restart' },

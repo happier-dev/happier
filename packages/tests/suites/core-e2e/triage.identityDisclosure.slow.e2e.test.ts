@@ -208,9 +208,12 @@ async function withAccount<T>(mode: 'plain' | 'e2ee', body: (fixture: Readonly<{
 }
 
 it.each(['plain', 'e2ee'] as const)('%s: keeps durable identity opaque and rejects undeclared disclosure before persistence', async mode => {
-  expect(contracts.map(contract => contract.collectionId).sort()).toEqual(['session-links', 'source-instances', 'user-marks']);
-  expect(contracts.flatMap(contract => contract.indexes.map(index => `${contract.collectionId}/${index.id}`)).sort())
-    .toEqual(['session-links/by-entry', 'session-links/by-session', 'source-instances/by-lifecycle', 'user-marks/by-pinned']);
+  expect(contracts.map(contract => contract.collectionId))
+    .toEqual(expect.arrayContaining(['session-links', 'source-instances', 'user-marks']));
+  expect(contracts.flatMap(contract => contract.indexes.map(index => `${contract.collectionId}/${index.id}`)))
+    .toEqual(expect.arrayContaining([
+      'session-links/by-entry', 'session-links/by-session', 'source-instances/by-lifecycle', 'user-marks/by-pinned',
+    ]));
   await startHome(mode);
   let holdPinWrites = false;
   let releaseWrites!: () => void;

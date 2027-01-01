@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -22,7 +22,6 @@ import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection
 import { unionPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import tweetnacl from 'tweetnacl';
 
 // The selected daemon's schema RPC is an external boundary; Action admission and dispatch stay real.
 const daemonRpc = vi.hoisted(() => vi.fn());
@@ -110,9 +109,9 @@ it.each([{ query: 'fix' }, { query: 'fix', limit: 3 }])('uses contributed page d
     const machineId = 'picker-machine';
     const serverIdentityId = 'srv_picker';
     const pages: unknown[] = [];
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'author' }),
-        active: true, installationId: 'picker-installation', installationPublicKey: encodeBase64(installation.publicKey) };
+        active: true, installationId: 'picker-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     const home = await serveActionHomes({ homes: [
         { key: 'addressed', serverUrl: 'https://plugin-picker-contribution.test', accountId: 'author', serverIdentityId, currentAccount: true },
         { key: 'focused', serverUrl: 'https://plugin-picker-contribution-other.test', accountId: 'other' },

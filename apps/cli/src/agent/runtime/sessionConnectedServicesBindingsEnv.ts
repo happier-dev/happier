@@ -30,3 +30,15 @@ export function parseSessionConnectedServicesBindingsJson(raw: string | null): C
         return null;
     }
 }
+
+/** A Direct credential chosen for the Agent's native sign-in is carried by the launch binding. */
+export function readDirectTeamSignInResourceId(
+    bindings: ConnectedServiceBindingsV2 | null,
+    declaredServiceIds: readonly string[],
+): string | undefined {
+    const resourceIds = new Set(declaredServiceIds.flatMap(serviceId => {
+        const binding = bindings?.bindingsByServiceId[serviceId];
+        return binding?.source === 'team_resource' && binding.deliveryMode === 'direct' ? [binding.resourceId] : [];
+    }));
+    return resourceIds.size === 1 ? resourceIds.values().next().value : undefined;
+}

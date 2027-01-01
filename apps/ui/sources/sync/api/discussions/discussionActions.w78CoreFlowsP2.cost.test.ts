@@ -93,6 +93,7 @@ describe('discussionActions W78 cost contracts', () => {
     maxOpenInFlight = 0;
     const { discussion } = makeSummaryAndFirstMessage();
     const adapter = createDiscussionActionAdapter({
+      accountE2eeCustody: 'absent',
       scope,
       accountMode: 'plain',
       encryption: null,
@@ -120,6 +121,7 @@ describe('discussionActions W78 cost contracts', () => {
       firstMessage,
     });
     const adapter = createDiscussionActionAdapter({
+      accountE2eeCustody: 'absent',
       scope,
       accountMode: 'plain',
       encryption: null,

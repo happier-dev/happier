@@ -43,6 +43,11 @@ describe('trigger row naming', () => {
         expect(describeTriggerTarget(target, () => 'Nightly review')).toBe('Nightly review');
         expect(describeTriggerTarget(undefined, () => null)).toBe('workflows.triggers.row.workflowUnavailable');
     });
+    it('names a repository workflow by its file until its title is known', () => {
+        const target = { kind: 'workflow' as const, ref: 'repo:.happier/workflows/nightly.yaml' };
+        expect(describeTriggerTarget(target, () => null)).toBe('nightly.yaml');
+        expect(describeTriggerTarget(target, () => 'Nightly suite')).toBe('Nightly suite');
+    });
     it('keeps an upkeep example named separately from its complete prompt through compact trigger editing', () => {
         const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'memory-upkeep-in-session')!;
         const selection = materializeWorkflowStarterExample(example, {

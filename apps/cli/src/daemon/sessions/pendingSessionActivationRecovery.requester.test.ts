@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { decodeStoredCredentials } from '@/persistence';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -10,7 +13,6 @@ import fastify, { type FastifyInstance } from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionInputMachineTargetV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -61,7 +63,7 @@ describe('requester pending reconnect through protected custody and the Home net
       serverId: attribution.serverId, machineId: attribution.machineId, installationId: attribution.installationId });
     expect(discovery).toEqual({ status: 'ready', bindings: [{ sessionId: target.sessionId, attribution }] });
     app = fastify();
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     let grant = true;
     let signedAdmissionAvailable = true;
     let pendingAuthorizationStatus: 'waiting' | 'failed' | null = 'waiting';
@@ -499,7 +501,7 @@ describe('first catalogue Bot prompt on the requester’s own computer', () => {
         purpose: { kind: 'requester_session_currentness'; sessionId: string };
         proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
       const valid = body.purpose.sessionId === catalogueTarget.sessionId
-        && verifyMachineInstallationProof({ publicKey: decodeBase64(installation.publicKey, 'base64url'), proof: body.proof,
+        && verifyMachineInstallationProof({ publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'), proof: body.proof,
           payload: { version: 1, accountId: catalogueTarget.accountId, machineId: catalogueTarget.machineId,
             installationId: catalogueTarget.installationId, rpcAdmission: { context: body.context, purpose: body.purpose } } });
       return valid ? { v: 1, ok: true } : reply.code(403).send({ error: 'access_denied' });

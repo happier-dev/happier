@@ -75,7 +75,7 @@ function props(
       { kind: 'crew', id: 'release' },
     ],
     selected: { kind: 'preset', id: 'code' },
-    composerFacts: [{ id: 'machine', label: 'Machine', value: 'leeroy-mbp' }],
+    composerFacts: [{ id: 'machine', label: 'Machine', value: 'studio-mac' }],
     onChoose: vi.fn(),
     onEditAll: vi.fn(),
     maxHeight: 640,
@@ -113,8 +113,7 @@ function sectionRowIds(
 // One list of what a new session starts as: Recent first, then each owner's rows, with the chosen row's details.
 describe('StartAsPicker', () => {
   it('says where each value of the chosen Preset comes from, a hand choice included, and leaves other rows as they are', async () => {
-    const setsFact = (value: string) => ({ sections: [{ id: 'sets', title: 'Sets', content: <StartAsFacts facts={[{ id: 'permission', label: 'Permission', value }]} /> }],
-      setsFactIds: ['permission'] });
+    const setsFact = (value: string) => ({ sections: [], startsWith: [{ id: 'permission', label: 'Permission', value }] });
     const review = row('preset', 'review', 'Review', { details: setsFact('Read only') });
     const release = row('preset', 'release', 'Release preset', { details: setsFact('Plan') });
     const screen = await renderScreen(<StartAsPicker {...props({
@@ -122,13 +121,19 @@ describe('StartAsPicker', () => {
       sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [review, release] } }],
       recent: [],
       selected: { kind: 'preset', id: 'review' },
-      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access', machine: 'leeroy-mbp' },
+      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access', machine: 'studio-mac' },
         { profileId: 'review', target: 'preset', permission: 'composer', placement: 'project' }, 'Review'),
     })} />);
     await pressRow(screen, 'start-as-row:preset:review:details');
     const start = screen.findByTestId('start-as-details.start');
     expect(start ? screen.getTextContent(start) : '').toMatch(
-      /Codex[\s\S]*From Review[\s\S]*Full access[\s\S]*Your choice[\s\S]*leeroy-mbp[\s\S]*From the project/);
+      /Codex[\s\S]*From Review[\s\S]*Full access[\s\S]*Your choice[\s\S]*studio-mac[\s\S]*From the project/);
+    // A Team's key pays, and it came with the model.
+    const line = (facts: ReturnType<typeof buildSessionStartFacts>) => facts.map(({ label, value, source }) => [label, value, source]);
+    expect(line(buildSessionStartFacts({}, { target: 'preset', model: 'composer' }, 'Review', { value: 'Harbor · Studio key', paidBy: true, withModel: true })))
+      .toEqual([[t('session.collaboration.discussion.controls.startPaidBy'), 'Harbor · Studio key', t('newSession.startAs.source.yours')]]);
+    expect(line(buildSessionStartFacts({}, { target: 'preset', model: 'composer' }, 'Review', { value: 'Work', source: 'account' })))
+      .toEqual([[t('connectedServices.authChip.popoverTitle'), 'Work', t('newSession.startAs.source.yourDefault')]]);
     // The Preset's own "Read only" doesn't apply here any more.
     expect(screen.getTextContent()).not.toContain('Read only');
     await screen.unmount();
@@ -142,9 +147,27 @@ describe('StartAsPicker', () => {
     })} />);
     await pressRow(other, 'start-as-row:preset:release:details');
     const otherDetails = other.getTextContent(other.findByTestId('start-as-details:preset:release')!);
-    expect(otherDetails).toContain('Plan');
+    // One you only look at is one list too: its own values, then what the composer adds.
+    expect(otherDetails).toMatch(new RegExp(`${t('newSession.startAs.startsWith')}[\\s\\S]*Plan[\\s\\S]*studio-mac`));
+    expect(otherDetails).not.toContain(t('newSession.startAs.fromComposer'));
     expect(otherDetails).not.toContain('Your choice');
     await other.unmount();
+  });
+
+  it('says only the value of a hand choice under "From your composer", and keeps a source with a name', async () => {
+    const plain = { ...work, details: { sections: [] } };
+    const screen = await renderScreen(<StartAsPicker {...props({
+      presentation: 'sheet',
+      sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [plain] } }],
+      recent: [],
+      selected: { kind: 'preset', id: 'work' },
+      startFacts: buildSessionStartFacts({ agent: 'Codex', permission: 'Full access' }, { target: 'project', permission: 'composer' }, null),
+    })} />);
+    const facts = screen.getTextContent(screen.findByTestId('start-as-chosen.facts')!);
+    expect(screen.getTextContent()).toContain(t('newSession.startAs.fromComposer'));
+    expect(facts).toMatch(/Codex[\s\S]*From the project[\s\S]*Full access/);
+    expect(facts).not.toContain(t('newSession.startAs.source.yours'));
+    await screen.unmount();
   });
 
   it('runs the personal-account recovery without replacing the selected Preset', async () => {
@@ -273,18 +296,18 @@ describe('StartAsPicker', () => {
     });
     const first = root();
     expect(first).toBeDefined();
-    expect(screen.getTextContent()).toContain('leeroy-mbp');
+    expect(screen.getTextContent()).toContain('studio-mac');
 
     await screen.update(<StartAsPicker {...p} composerFacts={[{ id: 'machine', label: 'Machine', value: 'linux-builder' }]} />);
     expect(screen.getTextContent()).toContain('linux-builder');
-    expect(screen.getTextContent()).not.toContain('leeroy-mbp');
+    expect(screen.getTextContent()).not.toContain('studio-mac');
     expect(root()).toBe(first);
     await screen.unmount();
   });
 
   it('on a phone sheet ends the list with what the chosen row starts with, and who is in a chosen Crew under its row', async () => {
     const crew = { ...releaseCrew, details: { sections: [{ id: 'who', title: 'Who’s in it', content: <StartAsFacts facts={[{ id: 'lead', label: 'Lead', value: 'Orchestrator' }]} /> }] } };
-    const own = { ...work, details: { sections: [], setsFactIds: ['permission'] } };
+    const own = { ...work, details: { sections: [], startsWith: [{ id: 'permission', label: 'Permission', value: 'Plan' }] } };
     const p = props({
       presentation: 'sheet', recent: [], selected: { kind: 'crew', id: 'release' },
       sections: [{ id: 'presets', title: 'Presets', source: { status: 'ready', rows: [own] } },

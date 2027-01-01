@@ -20,7 +20,7 @@ import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY } from '@/agent/run
 import type { Metadata } from '@/api/types';
 import { ConnectedServiceCredentialHttpClient } from '@/api/client/connectedServiceCredentialApi';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from './purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -96,7 +96,7 @@ it('keeps a cloud Session on its chosen pool from the start, past a refused acco
     const openSession = async (bindings: unknown, saved?: Readonly<Pick<Metadata, 'runtimeDescriptorV1'>>) => {
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, isCurrent: async () => true,
             snapshot: { settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, source: 'network', settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+                scopeKey: resolveAccountSettingsScopeKey({ token: token }),
                 // The person's saved choice for the cloud differs, so falling back to it shows.
                 connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({
                     v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'saved-default' } } }] }) } } } });

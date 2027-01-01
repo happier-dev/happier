@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from '../actions/externalActionMachineSignature.js';
 import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { resolveProjectActionMachineV1 } from '../actions/executor/projectActionPlacement.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../actions/actionSpecs.js';
@@ -24,6 +26,7 @@ import {
   requiresExactDaemonApprovalReplay,
   isMountedPluginBlockingApprovalEligibleForLiveClient,
   admitApprovalRequesterDecisionV1,
+  admitApprovalRequesterReplayV1,
   resolveApprovalRequesterConfirmationV1,
 } from './approvalRequestV1.js';
 
@@ -45,7 +48,7 @@ it.each(['matching', 'other-account', 'other-home', 'checking', 'human-required'
         ...(humanDecision ? { humanDecision } : {}), subjects: [], selectionStatus: 'ready', selected: [],
         consents: [], runs: [], results: [], notices: [] },
     });
-    expect(await admitApprovalRequesterDecisionV1({ request, context: { authority: 'account_automation',
+    expect(await admitApprovalRequesterReplayV1({ request, context: { authority: 'account_automation',
       runtimeAccountId: kind === 'other-account' ? 'other' : 'actor',
       serverId: kind === 'other-home' ? 'other' : 'home' } }))
       .toMatchObject(kind === 'matching' ? { ok: true } : { ok: false, errorCode: 'present_user_required' });
@@ -68,7 +71,7 @@ describe('starter-less signed Deployment Workflow approval', () => {
   const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
     createdBy: { surface: 'agent' }, requestedSurface: 'agent', actionId, actionArgs: {}, summary: 'Link the deployment',
     executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller, actionId, requestId, accountId,
-      serverId: 'profile', serverIdentityId, machineId: target.machineId, target, externalActionInputSignature: 'a'.repeat(86),
+      serverId: 'profile', serverIdentityId, machineId: target.machineId, target, externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: authorization },
   });
 
@@ -77,14 +80,14 @@ describe('starter-less signed Deployment Workflow approval', () => {
     ['another Account', 'present_user', 'other-account', false],
     ['a non-present owner', 'account_automation', accountId, false],
   ] as const)('admits the signed Ask decision only for a present owner (%s)', async (_name, authority, runtimeAccountId, admitted) => {
-    const decision = await admitApprovalRequesterDecisionV1({ request, context: { authority, runtimeAccountId, serverIdentityId } });
+    const decision = await admitApprovalRequesterDecisionV1({ request, context: { authority, runtimeAccountId, serverIdentityId }, decision: 'approve' });
     expect(decision).toMatchObject(admitted ? { ok: true } : { ok: false, errorCode: 'present_user_required' });
   });
 
   it('still refuses when requester confirmation is required', () => {
     const context: ActionExecutorContext = { authority: 'account_automation', actionCaller: caller, surface: 'agent',
       runtimeAccountId: accountId, serverIdentityId, actionRequestId: requestId, executionRunWorkflowRunId: runId,
-      externalActionExecutionAuthorization: authorization, signExternalActionApprovalInput: () => 'a'.repeat(86) };
+      externalActionExecutionAuthorization: authorization, signExternalActionApprovalInput: () => 'a'.repeat(4_412) };
     expect(resolveApprovalRequesterConfirmationV1({ context, actionId, input: {}, required: false }))
       .toMatchObject({ ok: true, requesterConfirmation: null });
     expect(resolveApprovalRequesterConfirmationV1({ context, actionId, input: {}, required: true }))
@@ -137,6 +140,10 @@ it.each(['absent', 'declared'] as const)('applies the target input disclosure ru
     v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
     createdBy: { surface: 'cli' }, requestedSurface: 'cli', qualifiedActionId: 'acme.alpha/actions/run', input,
     ...(paths === 'declared' ? { secretInputPaths: ['credential'] } : {}),
+    inputFields: [{ path: 'title', title: 'Title', editable: true }, { path: 'credential', title: 'Credential', editable: true }],
+    replayPlacement: { serverId: 'home', machineId: 'machine-1' },
+    executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: 'home',
+      accountId: 'actor', machineId: 'machine-1', actionId: 'action.invoke', requestId: 'request-1' },
     sourceCustody: { kind: 'development', registeredRootId: 'root-7' },
     policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'a'.repeat(64), summary: 'Run',
     automaticChecks: { phase: 'checking', humanApprovalRequired: true,
@@ -523,7 +530,6 @@ it('preserves an addressed Discussion cutoff through the canonical approval exec
   expect(ApprovalExecutionOriginV1Schema.safeParse({ ...origin, sessionInputSource: { ...context.sessionInputSource,
     discussionAddressing: { ...discussionAddressing, participantSessionId: 'other' } } }).success).toBe(false);
 });
-import { signExternalActionApprovalInputV1 } from '../actions/externalActionExecutionAuthorization.js';
 import tweetnacl from 'tweetnacl';
 import { sealExternalActionRequestV2 } from '../actions/externalActionEncryption.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
@@ -567,7 +573,7 @@ it.each(['projects.compute.exec', 'projects.service.relocate'] as const)('retain
     externalActionTarget: target, externalActionExecutionAuthorization: authorization, originalActionEnvelope: envelope,
     signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({ actionId: request.actionId,
       input: request.input, target: request.target, authorizationToken: request.authorization.token,
-      privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).secretKey }),
+      privateKey: installationKeyPairFixture(new Uint8Array(32).fill(13)).secretKey }),
   } });
   expect(captured?.originalActionEnvelope).toEqual(envelope);
   for (const changed of [
@@ -620,7 +626,7 @@ it('retains a PAT Workflow Run root separately from its leaf approval request id
   const origin = { v: 1, authority: 'account_automation', surface: 'api', caller, serverId: 'profile',
     serverIdentityId: 'srv_home', accountId: 'requester', principalId: 'principal', credentialId: 'credential',
     machineId: 'receiver', target, actionId: 'action.invoke', requestId: 'accepted-run/leaf/0',
-    externalActionInputSignature: 'a'.repeat(86), externalActionExecutionAuthorization: authorization };
+    externalActionInputSignature: 'a'.repeat(4_412), externalActionExecutionAuthorization: authorization };
   expect(ApprovalExecutionOriginV1Schema.parse(origin)).toEqual(origin);
   const { principalId: _principal, credentialId: _credential, grant: _grant, ...accountBinding } = authorization.binding;
   const accountAuthorization = { ...authorization, binding: { ...accountBinding,
@@ -629,7 +635,7 @@ it('retains a PAT Workflow Run root separately from its leaf approval request id
     credentialId: undefined, externalActionExecutionAuthorization: accountAuthorization,
     caller: { ...caller, authorization: { ...caller.authorization, principal: { kind: 'host' },
       externalActionExecutionAuthorization: accountAuthorization } } });
-  const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+  const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(17)).secretKey;
   expect(buildApprovalExecutionOriginV1({ actionId: 'action.invoke', input: {}, targetSessionId: null,
     context: { surface: 'agent', authority: 'account_automation', serverId: accountOrigin.serverId,
       serverIdentityId: accountOrigin.serverIdentityId, runtimeAccountId: accountOrigin.accountId,
@@ -663,10 +669,10 @@ it.each((['machines.setup.apply', 'deployments.teardown'] as const).flatMap(acti
   const caller = callerKind === 'workflowRun' ? workflowCaller : { kind: 'host' as const };
   const origin = { v: 1, authority: 'account_automation', surface: 'agent', caller, serverId: 'profile',
     serverIdentityId: 'srv_home', accountId: 'requester', machineId: 'receiver', actionId: binding.actionId,
-    requestId: binding.requestId, target, externalActionInputSignature: 'a'.repeat(86),
+    requestId: binding.requestId, target, externalActionInputSignature: 'a'.repeat(4_412),
     externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding } };
   expect(ApprovalExecutionOriginV1Schema.parse(origin)).toEqual(origin);
-  const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8)).secretKey;
+  const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(8)).secretKey;
   const prepared = buildApprovalExecutionOriginV1({ actionId: binding.actionId,
     input: actionId === 'deployments.teardown'
       ? { serverId: 'srv_home', environmentId: 'environment', expectedRevision: 1, targetLinkId: 'link',
@@ -701,9 +707,9 @@ it('retains genuine signed Account approval origins without replacing Session au
     actionId: 'machines.managed.acquire', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43), target };
   const ui = { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' }, serverId: 'local-profile',
     serverIdentityId: 'srv_home', accountId: 'requester', machineId: 'controller', actionId: 'machines.managed.acquire',
-    requestId: 'original-request', target, externalActionInputSignature: 'a'.repeat(86),
+    requestId: 'original-request', target, externalActionInputSignature: 'a'.repeat(4_412),
     externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding } } as const;
-  const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+  const signingKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey;
   const context = { serverId: 'local-profile', serverIdentityId: 'srv_home', runtimeAccountId: 'requester',
     actionRequestId: 'original-request', externalActionTarget: target,
     externalActionExecutionAuthorization: { v: 1 as const, token: 'home-signed', binding },
@@ -1713,7 +1719,7 @@ describe('ApprovalRequestV1Schema', () => {
         },
         actionId: 'session.list',
         requestId: 'request-1',
-        externalActionInputSignature: 'a'.repeat(86),
+        externalActionInputSignature: 'a'.repeat(4_412),
         externalActionExecutionAuthorization: {
           v: 1,
           token: 'home-signed-authorization',
@@ -1761,7 +1767,7 @@ describe('ApprovalRequestV1Schema', () => {
         target: { kind: 'session', sessionId: 'session-1' },
         actionId: 'session.title.set',
         requestId: 'request-1',
-        externalActionInputSignature: 'a'.repeat(86),
+        externalActionInputSignature: 'a'.repeat(4_412),
         externalActionExecutionAuthorization: {
           v: 1,
           token: 'home-signed-authorization',
@@ -2253,7 +2259,7 @@ describe('requiresExactDaemonApprovalReplay', () => {
     // External CLI ingress has API authority; the reviewed descriptive surface stays CLI.
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: {
       ...request.executionOriginV1, surface: 'api', machineId: target.machineId, target,
-      principalId: 'principal-1', credentialId: 'credential-1', externalActionInputSignature: 'a'.repeat(86),
+      principalId: 'principal-1', credentialId: 'credential-1', externalActionInputSignature: 'a'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed-authorization', binding: {
         serverIdentityId: 'stable-home', accountId: 'account-1', principalId: 'principal-1',
         credentialId: 'credential-1', machineId: target.machineId, custodianAccountId: 'account-1',
@@ -2280,7 +2286,7 @@ describe('requiresExactDaemonApprovalReplay', () => {
           serverId: 'profile', serverIdentityId: 'stable-home', accountId: 'account', machineId: target.machineId,
           sessionId: 'source', target, actionId, requestId: 'proposal-request', callerPermissionMode: null,
           sessionInputSource: { sourceSessionId: 'source', sourceTurnId: 'turn', via: 'action' },
-          externalActionInputSignature: 'a'.repeat(86), externalActionExecutionAuthorization: {
+          externalActionInputSignature: 'a'.repeat(4_412), externalActionExecutionAuthorization: {
             v: 1, token: 'signed-proposal-fixture', binding: { serverIdentityId: 'stable-home', accountId: 'account',
               authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId,
               custodianAccountId: 'account', installationId: 'installation', actionId, requestId: 'proposal-request',
@@ -2329,7 +2335,7 @@ describe('requiresExactDaemonApprovalReplay', () => {
       actionArgs: {}, summary: 'Create machine', decision: { kind: 'approve', decidedAtMs: 2 },
       executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
         serverId: 'profile', serverIdentityId: 'srv_home', accountId: 'requester', machineId: target.machineId,
-        actionId, requestId: 'reviewed-request', target, externalActionInputSignature: 'a'.repeat(86),
+        actionId, requestId: 'reviewed-request', target, externalActionInputSignature: 'a'.repeat(4_412),
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {
           accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 7 },
           serverIdentityId: 'srv_home', machineId: target.machineId, custodianAccountId: 'requester',
@@ -2475,7 +2481,7 @@ it('admits only unsigned mounted plugin Account/client blocking continuations to
   expect(requiresExactDaemonApprovalReplay(request)).toBe(false);
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: {
-    ...request.executionOriginV1, target, externalActionInputSignature: 'a'.repeat(86),
+    ...request.executionOriginV1, target, externalActionInputSignature: 'a'.repeat(4_412),
     externalActionExecutionAuthorization: { v: 1, token: 'signed-account-root', binding: {
       serverIdentityId: 'srv_home', accountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
       machineId: 'machine', custodianAccountId: 'alice', installationId: 'installation',
@@ -2491,7 +2497,7 @@ it('admits only unsigned mounted plugin Account/client blocking continuations to
     { executionOriginV1: { ...request.executionOriginV1, serverIdentityId: undefined } },
     { executionOriginV1: { ...request.executionOriginV1, sessionId: 'session', target: { kind: 'session', sessionId: 'session' } } },
     { executionOriginV1: { ...request.executionOriginV1, callerPermissionMode: 'default' } },
-    { executionOriginV1: { ...request.executionOriginV1, externalActionInputSignature: 'a'.repeat(86) } },
+    { executionOriginV1: { ...request.executionOriginV1, externalActionInputSignature: 'a'.repeat(4_412) } },
     { requestedSurface: 'agent', executionOriginV1: { ...request.executionOriginV1, surface: 'agent', caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } },
     { actionId: 'session.stop', actionArgs: { sessionId: 'session' }, executionOriginV1: { ...request.executionOriginV1, actionId: 'session.stop' } },
   ]) {

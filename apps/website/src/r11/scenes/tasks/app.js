@@ -50,6 +50,15 @@ export const PHONE = `<div class="jb-phone"><div class="aui" role="img" aria-lab
   ${group({ title: 'Then can start', rows: [row({ g: 'm:codex', title: 'Never take money twice' }), row({ g: 'm:claude', title: 'Give the money back' })] })}
   <div class="jb-sheet"><b>Who does it?</b><ul>${give(mark('claude', 19), 'Claude', 'Starts as soon as it can', true)}${give(mark('codex', 19), 'Codex', 'Starts as soon as it can')}${give(face('priya'), 'Priya', 'Gets a message, nothing starts')}${give(icon('chat', 19), 'Spring sale', 'A conversation you have open')}</ul></div></div></div>`;
 
+/** The same moment on the other side: what somebody sees who has been asked, with the blind that stays down unless they choose otherwise. */
+export const ASKED = `<div class="jb-phone jb-asked"><div class="aui" role="img" aria-label="Priya’s phone: Maya asks her to take the task Order email. She can add a line, choose On your own or Everybody can follow, let her Claude do it on her own computer, and press Not now or Take it.">
+  <p class="jb-phone__b"><b>9:41</b><i></i></p><p class="jb-crumb">${icon('chevR', 15)}<span>Tasks</span></p><b class="jb-phone__t">Order email</b>
+  <p class="jb-from">${face('maya')}<span><b>Maya</b> asks you</span></p>
+  <div class="jb-lap"><span><b>${face('priya')}A line for Maya</b><small>If you like</small></span></div>
+  <p class="jb-way"><b>${icon('lock', 14)}On your own</b><span>${icon('eye', 14)}Everybody can follow</span></p><p class="jb-sees">Maya sees that you’re on it, and then your result. Nothing else.</p>
+  <p class="jb-does">${mark('claude', 19)}<span><b>Your Claude does it</b><small>On your computer, you pay</small></span>${icon('chevR', 15)}</p>
+  <p class="jb-yes">${btn('Not now')}${btn('Take it', 'primary')}</p></div></div>`;
+
 /** Three small moments for the details. */
 export const REVIEW = `<div class="aui">${head({ mark: 'check', title: 'Order email', sub: 'New checkout, Build', more: false, pill: { tone: 'ok', text: 'Ready for review' } })}<div class="aui-body">${say('The email is ready in two languages. I sent both to myself, and the links work.')}${group({ title: 'Then can start', rows: [row({ g: 'm:claude', title: '“It’s on its way” email', meta: 'Waits for your yes' })] })}<span class="aui-acts">${btn('Ask for changes')}${btn('Accept', 'primary')}</span></div></div>`;
 export const UNSURE = `<div class="aui">${head({ mark: 'm:claude', title: 'New checkout', sub: 'Plan, 100 tasks', more: false })}<div class="aui-body">${notice({ title: 'Save not confirmed', text: 'The connection was lost before the reply came. Look before you save again.', acts: btn('Check save', 'primary') })}${notice({ tone: 'quiet', title: 'All 100 tasks saved', text: 'It had worked. They are there once.', acts: btn('Open saved tasks') })}</div></div>`;

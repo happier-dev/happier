@@ -1,5 +1,5 @@
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
+import { buildMachineContentRootUpgradePathV1, readMachineContentRootUpgradeStateV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { preparePendingMachineContentRootDeliveryV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1';
 import { runSessionDataKeyPreparationDetached } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass';
 
@@ -45,7 +45,7 @@ export async function deliverPendingMachineContentRoots(scope: DeliveryScope): P
             const pending = await request(path, { headers, signal }, { includeAuth: false });
             if (pending.status === 403 || pending.status === 409 || !scope.isCurrent() || signal?.aborted) return;
             if (!pending.ok) throw new Error(`Machine content-root request read failed (${pending.status})`);
-            const state = MachineContentRootUpgradeStateV1Schema.parse(await pending.json());
+            const state = readMachineContentRootUpgradeStateV1(await pending.json());
             const recoverySecret = decodeBase64(credentials.secret, 'base64url');
             try {
                 const operation = await preparePendingMachineContentRootDeliveryV1({

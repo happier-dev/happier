@@ -145,7 +145,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     surfaceId: string;
     hostAction: PluginSurfaceHostActionBinding;
     resolveContributedAction?: PluginSurfaceContributedActionDescriptorResolver;
-    readMountedActionMachineId?(occurrenceId?: string): string | undefined;
+    readMountedActionMachineId?(occurrenceId?: string, allowPending?: boolean): string | undefined;
     resolveMountedActionMachine?(action: PluginContributionIdentityV1, signal: AbortSignal):
         Promise<Readonly<{ machineId: string }> | Readonly<{ error: string; errorCode: string }> | undefined>;
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
@@ -328,6 +328,9 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 }
             }
             if (signal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted', effectAttempted: false };
+            const accountMachineId = declaration?.execution.target === 'account' && declaration.sessionTarget?.cardinality !== 'one'
+                ? hostContext?.executionRunTargetMachineId ?? input.readMountedActionMachineId?.(undefined, false)
+                : undefined;
             // The bound Database Workbench can reach the Environment controller before its Action catalog arrives.
             const qualifiedId = carrierTarget && contributed ? formatQualifiedPluginActionId(contributed) : undefined;
             const behavior = declaration ?? (qualifiedId && isDatabaseActionIdV1(qualifiedId) ? databaseActionMetadata[qualifiedId] : undefined);
@@ -348,6 +351,7 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 // and reads through this mount's Machine, as this plugin's own Account Actions do.
                 ...(foreignContribution ? { externalActionTarget: undefined,
                     ...(declaration?.execution.target === 'account' ? {} : { executionRunTargetMachineId: machineId }) } : {}),
+                ...(accountMachineId ? { executionRunTargetMachineId: accountMachineId } : {}),
                 ...(machineId ? { externalActionTarget: { kind: 'machine' as const, machineId } } : {}) };
             const isReview = !foreignContribution && reviewedInput !== undefined && behavior && 'confirmation' in behavior && behavior.confirmation && 'mountedReview' in behavior.confirmation && behavior.confirmation.mountedReview === 'exact_input';
             if (isReview && !sameStrictJsonValue(reviewedInput, preparation.input)) {
@@ -466,10 +470,13 @@ export function createPluginSurfaceActionControls(input: Readonly<{
                 } };
                 binding.publish({ kind: 'prepare', requestId });
             });
-            if (!preparation || !live(id, binding)) return;
+            // Withdrawing the control before it submitted resolved null. A submitted press outlives its
+            // control: the page may already show the new value and no longer draw this button.
+            if (!preparation || !current()) return;
             if (!isCurrentBinding()) {
-                binding.publish({ kind: 'settled', requestId,
-                    execution: { ok: false, errorCode: 'stale_surface', error: 'stale_surface' } });
+                const stale = { ok: false as const, errorCode: 'stale_surface', error: 'stale_surface' };
+                complete(stale);
+                if (live(id, binding)) binding.publish({ kind: 'settled', requestId, execution: stale });
                 return;
             }
             const execution = await execute(binding.action, preparation, executionSignal, requestId, reviewed);

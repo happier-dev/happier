@@ -1,14 +1,17 @@
-import { SessionMessageReplyReadResultV1Schema, SessionMessageReplyReadBatchResponseV1Schema,
-    SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionMessageReplyReadResultV1Reader, SessionMessageReplyReadBatchResponseV1Reader,
+    SessionMessageReplyWaitResultV1Reader, SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
     SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1,
     type SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessageV1, SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { sessionMessageReplyKey, type SessionMessageReplyKey } from '@/sync/domains/session/input/sessionMessageReplyKey';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
+
+const sessionMessageAnswer = answerReader(SessionMessageV1Schema);
 
 const UNAVAILABLE = Object.freeze({ v: 1, status: 'unavailable' } as const);
 
@@ -54,10 +57,10 @@ export function readSessionMessageReply(params: SessionMessageInputReadParams & 
         ? `/reply?wait=${SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1}&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}`
         : '/reply';
     return readOriginalInputProjection<SessionMessageReplyReadResultV1>(params, suffix, UNAVAILABLE, payload => {
-        const held = params.waitForSettlement ? SessionMessageReplyWaitResultV1Schema.safeParse(payload) : undefined;
+        const held = params.waitForSettlement ? SessionMessageReplyWaitResultV1Reader.safeParse(payload) : undefined;
         if (held?.success) return 'reply' in held.data ? held.data.reply : UNAVAILABLE;
         // A Home that serves the snapshot response can still have a committed answer.
-        const parsed = SessionMessageReplyReadResultV1Schema.safeParse(payload);
+        const parsed = SessionMessageReplyReadResultV1Reader.safeParse(payload);
         return parsed.success ? parsed.data : UNAVAILABLE;
     });
 }
@@ -66,7 +69,7 @@ export function readSessionMessageReply(params: SessionMessageInputReadParams & 
 export function readSessionMessageReplyInput(params: SessionMessageInputReadParams): Promise<SessionMessageV1 | null> {
     return readOriginalInputProjection<SessionMessageV1 | null>(params, '', null, payload => {
         const message = payload !== null && typeof payload === 'object' && 'message' in payload ? payload.message : undefined;
-        const parsed = SessionMessageV1Schema.safeParse(message);
+        const parsed = sessionMessageAnswer.safeParse(message);
         return parsed.success && parsed.data.localId === params.localId ? parsed.data : null;
     });
 }
@@ -107,7 +110,7 @@ export function readSessionMessageReplies(params: Readonly<{
                         if (!response.ok) return new Map<string, SessionMessageReplyReadResultV1>();
                         const payload: unknown = await response.json();
                         guard.check();
-                        const parsed = SessionMessageReplyReadBatchResponseV1Schema.safeParse(payload);
+                        const parsed = SessionMessageReplyReadBatchResponseV1Reader.safeParse(payload);
                         if (!parsed.success) return new Map<string, SessionMessageReplyReadResultV1>();
                         const allowed = new Set(requests.map(sessionMessageReplyKey));
                         return new Map(parsed.data.results.filter(row => allowed.has(sessionMessageReplyKey(row)))

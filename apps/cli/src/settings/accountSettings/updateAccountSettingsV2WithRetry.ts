@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { createHash, randomBytes as nodeRandomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -46,6 +47,8 @@ import {
   deriveSettingsSecretsKeyForCredentials,
   deriveSettingsSecretsReadKeysForCredentials,
 } from '@/settings/secrets/settingsSecretsKey';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export type { AccountSettingsMutationResult } from '@happier-dev/protocol';
 
@@ -500,7 +503,7 @@ function resolveAccountSettingsV2UpdateDeps(params: Readonly<{
         },
       );
     }
-    const parsed = AccountSettingsV2GetResponseSchema.safeParse(response.data);
+    const parsed = accountSettingsV2Answer.safeParse(response.data);
     if (!parsed.success) throw new Error('Failed to parse account settings v2 response');
     const baseline: AccountSettingsV2WriteBaseline = {
       content: parsed.data.content,

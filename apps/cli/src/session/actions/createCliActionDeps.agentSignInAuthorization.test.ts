@@ -62,12 +62,14 @@ describe('CLI admitted Machine sign-in lifecycle', () => {
   for (const [operation, method] of [['start', 'native'], ['cancel', 'native'], ['restart', 'native'], ['start', 'connected']] as const) {
     it(`retains the admitted requester through ${method} ${operation} effects`, async () => {
       const actionId = ACTION_ID_FAMILIES_V1.machine_agent_sign_in.find(id => id.endsWith(`.${operation}`))!;
+      const custodianAccountId = 'custodian';
+      const accountId = method === 'connected' ? custodianAccountId : 'requester';
       const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
         bypassApprovals: true,
         actionRequestId: 'sign-in-request', externalActionTarget: { kind: 'machine', machineId: 'target' },
         externalActionExecutionAuthorization: { v: 1, token: 'home-issued-token', binding: {
-          accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
-          machineId: 'target', custodianAccountId: 'custodian', installationId: 'target-install', actionId,
+          accountId, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home',
+          machineId: 'target', custodianAccountId, installationId: 'target-install', actionId,
           requestId: 'sign-in-request', requestEnvelopeDigest: 'a'.repeat(43),
           target: { kind: 'machine', machineId: 'target' },
         } },
@@ -79,7 +81,7 @@ describe('CLI admitted Machine sign-in lifecycle', () => {
       // terminal sequencing run through the real CLI dependency composition.
       vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async request => {
         const authorization = request.externalAction?.context.externalActionExecutionAuthorization;
-        if (authorization?.token !== 'home-issued-token'
+        if (authorization?.token !== 'home-issued-token' || authorization.binding.accountId !== accountId
           || request.externalAction?.effectActionId !== resolveMachineRpcExternalActionEffectV1(request.method, authorization.binding)) {
           throw Object.assign(new Error('Requester admission missing'), { code: 'not_authenticated' });
         }
@@ -106,7 +108,7 @@ describe('CLI admitted Machine sign-in lifecycle', () => {
         }
         throw new Error(`Unexpected Machine method: ${request.method}`);
       });
-      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
         expect(new URL(String(url)).pathname).toBe('/v1/features');
         return Response.json(FeaturesResponseSchema.parse({ features: { workflows: { enabled: true } }, capabilities: {} }));

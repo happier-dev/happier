@@ -1,5 +1,7 @@
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { DeploymentTeamPickerAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DEPLOYMENT_ROOT_ACTION_ROLES_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ROOT_ACTION_ROLES_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isManagedProvisionerOperationActionForRootV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
@@ -20,7 +22,7 @@ import type { Tx } from '@/storage/inTx';
 
 export type TeamCredentialActionDeclarationAdmission =
     | Readonly<{ ok: true; declaration: Readonly<{ version: string; manifestDigestSha256: PluginUiArtifactDigestV1 }>;
-        action: PluginActionContributionV2; manifest: ParsedPluginManifestV2; deploymentObservation: boolean }>
+        action: PluginActionContributionV2; manifest: ParsedPluginManifestV2; deploymentObservation: boolean; inspectOptionsRead: boolean }>
     | Readonly<{ ok: false; reason: ProviderBrokerActionDeclarationRefusalV3 }>;
 
 type TeamCredentialDeclarationRead = Readonly<{
@@ -33,7 +35,9 @@ type TeamCredentialDeclarationRead = Readonly<{
 type TeamCredentialDeclarationAdmissionInput = TeamCredentialDeclarationRead & Readonly<{
     rootActionId: string;
     admittedReviewedChildActionId?: string;
+    admittedInvokedActionId?: string;
     requireDeploymentObservation?: boolean;
+    teamPicker?: DeploymentTeamPickerAdmissionV1['teamPicker'];
     pluginVersion: string;
     source: TeamCredentialSourceBindingV1;
     /** Read before the Account lock. */
@@ -66,7 +70,7 @@ async function readCurrentPreparedDeclaration(tx: Tx, input: TeamCredentialDecla
 }
 
 function readConnectedService(source: TeamCredentialSourceBindingV1) {
-    if (source.kind === 'provider_connection') return null;
+    if (source.kind === 'provider_connection' || source.kind === 'saved_secret') return null;
     return source.kind === 'connected_account' ? source.target.account.service : source.target.service;
 }
 
@@ -102,15 +106,38 @@ export async function admitTeamCredentialDirectActionDeclarationInTx(tx: Tx, inp
 function isDeclaredOptionsReadAction(
     identity: Readonly<{ pluginId: string; localId: string }>,
     manifest: ParsedPluginManifestV2,
+    picker?: DeploymentTeamPickerAdmissionV1['teamPicker'],
+    invokedInspect?: PluginActionContributionV2,
 ): boolean {
     const action = manifest.contributes.actions.find(candidate => candidate.id === identity.localId);
     if (action?.readOnly !== true) return false;
+    let inputTypes = manifest.contributes.inputTypes ?? [];
+    if (picker) {
+        const parent = picker.purpose.consumer;
+        if (parent.pluginId !== identity.pluginId) return false;
+        const deploymentActions = new Set((manifest.contributes.deploymentTargets ?? [])
+            .flatMap(target => readDeploymentTargetActionRolesV1(target).map(role => role.action)));
+        if (!deploymentActions.has(parent.localId) && !manifest.contributes.actions.some(candidate =>
+            deploymentActions.has(candidate.id) && candidate.inputHints?.fields.some(field =>
+                field.createNew?.action.pluginId === parent.pluginId
+                && field.createNew.action.localId === parent.localId))) return false;
+        const field = manifest.contributes.actions.find(candidate => candidate.id === parent.localId)
+            ?.inputHints?.fields.find(candidate => candidate.path === picker.fieldPath);
+        const type = field?.inputType;
+        if (!type || !('pluginId' in type) || type.pluginId !== identity.pluginId) return false;
+        inputTypes = inputTypes.filter(candidate => candidate.id === type.localId);
+    } else if (invokedInspect) {
+        const inspectInputTypeIds = new Set(invokedInspect.inputHints?.fields.flatMap(({ inputType }) =>
+            inputType && 'pluginId' in inputType && inputType.pluginId === identity.pluginId ? [inputType.localId] : [],
+        ));
+        inputTypes = inputTypes.filter(candidate => inspectInputTypeIds.has(candidate.id));
+    }
     const referencedOptionResources = new Set(
-        (manifest.contributes.inputTypes ?? []).flatMap(type => {
+        inputTypes.flatMap(type => {
             const ref = type.options?.resource;
             if (!ref) return [];
-            if (typeof ref === 'string') return [ref];
-            return ref.pluginId === identity.pluginId ? [ref.localId] : [];
+            const resource = qualifyPluginContributionReferenceV1(ref, identity.pluginId);
+            return resource.pluginId === identity.pluginId ? [resource.localId] : [];
         }),
     );
     return (manifest.contributes.resources ?? []).some(resource =>
@@ -145,6 +172,23 @@ function isDeploymentTargetActionForRoot(
     );
 }
 
+function readDeclaredInvokedDeploymentInspectUse(
+    invokedActionId: string | undefined,
+    consumerActionId: string,
+    identity: Readonly<{ pluginId: string; localId: string }>,
+    manifest: ParsedPluginManifestV2,
+): 'inspect' | 'options' | undefined {
+    if (!invokedActionId) return undefined;
+    const invoked = parseQualifiedPluginActionId(invokedActionId);
+    if (!invoked || invoked.pluginId !== identity.pluginId || !isDeploymentTargetActionForRoot(
+        DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, undefined, invokedActionId, invoked, manifest,
+    )) return undefined;
+    const inspect = manifest.contributes.actions.find(candidate => candidate.id === invoked.localId);
+    if (!inspect || inspect.readOnly === false) return undefined;
+    if (invokedActionId === consumerActionId) return 'inspect';
+    return isDeclaredOptionsReadAction(identity, manifest, undefined, inspect) ? 'options' : undefined;
+}
+
 function isDeclaredOptionsReadActionForRoot(
     rootActionId: string,
     identity: Readonly<{ pluginId: string; localId: string }>,
@@ -174,11 +218,18 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
     const declaration = await readCurrentPreparedDeclaration(tx, input, identity.pluginId);
     if (!declaration) return { ok: false, reason: 'action_not_declared' };
     const deploymentObservation = input.requireDeploymentObservation === true;
-    const matchesDeclaration = deploymentObservation
-        ? isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
+    // Check resolves its declared input options under the same signed App Action.
+    const invokedInspectUse = input.rootActionId === ACTION_INVOKE_ACTION_ID_V1
+        && input.admittedReviewedChildActionId === undefined && !input.teamPicker && !deploymentObservation
+        ? readDeclaredInvokedDeploymentInspectUse(input.admittedInvokedActionId, input.consumer.actionId, identity, declaration.manifest)
+        : undefined;
+    const matchesDeclaration = input.teamPicker
+        ? isDeclaredOptionsReadAction(identity, declaration.manifest, input.teamPicker)
+        : deploymentObservation ? isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
             input.consumer.actionId, identity, declaration.manifest, 'observe')
         : input.rootActionId === input.consumer.actionId
             || (input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)
+            || invokedInspectUse !== undefined
             || isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
                 input.consumer.actionId, identity, declaration.manifest)
             || isDeclaredOptionsReadActionForRoot(input.rootActionId, identity, declaration.manifest)
@@ -201,5 +252,5 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
         return { ok: false, reason: 'source_not_declared' };
     }
     return { ok: true, declaration: { version: declaration.manifest.version, manifestDigestSha256: computePluginManifestDigestV2(declaration.manifest) },
-        action, manifest: declaration.manifest, deploymentObservation };
+        action, manifest: declaration.manifest, deploymentObservation, inspectOptionsRead: invokedInspectUse === 'options' };
 }

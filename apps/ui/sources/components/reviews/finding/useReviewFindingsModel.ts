@@ -12,7 +12,7 @@ import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/respo
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
-import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { isReviewFindingFixedV1, wasFixedReviewFindingFoundAgainV1, readReviewFindingFixCommitV1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { readReviewFindingFixCheckV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
@@ -21,6 +21,8 @@ import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFail
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { decodeLegacyReviewStartInput, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
+import { describeReviewFixesSoFar, reviewHandoverRecord, newReviewStartAttempt, readReviewStartFailure, settleReviewStartAttempt, type ReviewHandover, type ReviewStartAttempt } from '../handover/reviewHandover';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
@@ -49,16 +51,16 @@ import { describeReviewFollowUpFailure, type ReviewFollowUpAvailability } from '
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { isHomeUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isFailureOfHomeItself, isFailureToReachHome, isUncausedFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
 import { readPluginNewSessionSeedV1 } from '@/components/sessions/new/newSessionSeedComposer';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { filterVisibleMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
-import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments } from './reviewFindingRoots';
+import { buildReviewFindingTaskDraft, isOpenReviewFinding, projectReviewFindingRoots, projectReviewFindingThreadComments, readReviewFindingStanding } from './reviewFindingRoots';
 import type { FindingReviewers } from '../detail/useFindingReviewers';
 import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { reviewRosterOf, reviewRoundReviewerIdentity, reviewRoundReviewerName } from '../reviewRoundReviewers';
@@ -119,6 +121,10 @@ function findingAttribution(roundReviewerCount: number, reviewers: readonly Read
     return roundReviewerCount > 1 && reviewers.length > 0 ? { label: formatReviewerSet(reviewers.map(reviewer => reviewer.label)),
         backendIds: reviewers.map(reviewer => reviewer.backendId).filter(Boolean) } : null;
 }
+
+type ReviewHandoverSubject = Readonly<{
+    title: string; round: ReviewArtifactV1['rounds'][number]; rounds: ReviewArtifactV1['rounds']; firstWorkflowRunId: string | null;
+}>;
 
 type AnsweringRun = NonNullable<ReviewFindingAskContext['endedRun']>;
 const NO_ENDED_RUNS: ReadonlyMap<string, AnsweringRun> = new Map();
@@ -184,18 +190,19 @@ function waitingLabelOf(members: readonly ReviewFindingsMember[]): string {
         : t('runPage.review.waitingForAnswers');
 }
 
-/** The Home never got the action: its connection said so, or the request itself was turned away before one was open. */
-function missedHome(failure: ActionExecuteFailure | null): boolean {
-    return failure !== null && (isHomeUnreachableFailureCode(failure.errorCode)
-        || isFetchTransportFailure(failure.error, failure.failureCause?.errorClass === 'TypeError'));
-}
+type FindingChoice = ReviewFindingDecision | 'reopen';
+type LostChoices = Readonly<Record<string, Readonly<{ choice: FindingChoice; cause: ActionExecuteFailure | null }>>>;
+/** A choice on one finding that wasn't saved. `retry` makes the same choice again, unless its cause asks for something else. */
+export type ReviewUnsavedChoice = Readonly<{ failure: ActionExecuteFailure | null; retry: (() => void) | null }>;
+const NO_LOST_CHOICES: LostChoices = Object.freeze({});
+const NO_UNSAVED_CHOICES: ReadonlyMap<string, ReviewUnsavedChoice> = new Map();
 
 /** One decision, reviewer conversation, and verify-and-fix model for the Run and Review surfaces. */
 export function useReviewFindingsModel<const Member extends ReviewFindingsMember>(params: Readonly<{
     members: readonly Member[];
     /** The Review resource supplies sealed findings; it supplies no Session follow-up authority. */
     record?: Readonly<{ round: ReviewFindingRoundContextV1 & Pick<Parameters<typeof reviewRoundReviewerName>[0],
-        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'> & { reviewedHead?: string; comparisonId?: string };
+        'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds'> & { startedAt: number; reviewedHead?: string; comparisonId?: string };
         /** The Review's roster (`reviewRosterOf`), so a finding names its reviewer as every round does. */
         roster?: ReturnType<typeof reviewRosterOf>;
         /** Who held each reviewer's place, round by round. */
@@ -212,6 +219,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     sessionId: string | null;
     draftRunId?: string;
     reviewId?: string;
+    task?: import('@happier-dev/protocol/todos/taskResourceAddressV1').TaskResourceAddressV1;
     canAct: boolean;
     pending: Readonly<Record<string, ReviewTriageStatus>>;
     selectedRowIds?: readonly string[];
@@ -228,6 +236,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const { members, record, openedReviewers, reviewerCount, scope, accountLifetime, serverId, sessionId, draftRunId, canAct, pending, onDecideComment, onReplyComment } = params;
     const reviewId = params.reviewId ?? record?.round.reviewId;
     const recordReviewId = record?.round.reviewId;
+    const { task } = params;
+    const taskRoundOrdinal = task ? record?.round.roundOrdinal : undefined;
     const roundCapture = record?.round.comparisonCapture;
     const followUpExecution = useMountedActionExecution(scope);
     const canActRef = React.useRef(canAct);
@@ -308,6 +318,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         accountLifetime: ServerAccountScopeLifetime; reviewId: string; selection: string;
     }> & ReviewApplyPreview | null>(null);
     const [errorState, setError] = React.useState<string | ActionExecuteFailure | null>(null);
+    // Each stays with its finding until it is made again, made otherwise or the finding shows it.
+    const [lostChoices, setLostChoices] = React.useState(NO_LOST_CHOICES);
     const failure = typeof errorState === 'object' ? errorState : null;
     const changed = failure?.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1
         ? ReviewApplyFindingsChangedDetailsV1Schema.safeParse(failure.details).data : undefined;
@@ -322,11 +334,20 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setError(failure ?? fallback);
         return failure;
     }, []);
-    /** Once the Home answers again, "can't reach this Home" is no longer true; what it didn't keep is still undecided. */
+    const recordLostChoice = React.useCallback((rowId: string, choice: FindingChoice, error?: unknown) => {
+        const cause = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+        setLostChoices(current => ({ ...current, [rowId]: { choice, cause } }));
+    }, []);
+    const forgetLostChoice = React.useCallback((rowId: string) => setLostChoices(current => {
+        if (!(rowId in current)) return current;
+        const { [rowId]: _made, ...others } = current;
+        return others;
+    }), []);
+    /** Once the Home answers again, "can't reach this Home" is no longer true. */
     const dismissHomeUnreachable = React.useCallback(() => setError(current =>
-        typeof current === 'object' && missedHome(current) ? null : current), []);
+        typeof current === 'object' && isFailureToReachHome(current) ? null : current), []);
     const [isApplying, setIsApplying] = React.useState(false);
-    const sendingReview = React.useRef(false);
+    const implementationInteraction = React.useRef(false);
     const [pendingApply, setPendingApply] = React.useState<(Readonly<{
         accountLifetime: ServerAccountScopeLifetime; sessionId: string;
     }> & ({ kind: 'outbox'; localIds: readonly string[] }
@@ -399,51 +420,60 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     const decide = React.useCallback((rowId: string, decision: ReviewFindingDecision) => {
         if (!canActRef.current) return;
+        // A choice the person has made otherwise since is no longer theirs to make again.
+        const notSaved = (commentId: string, error?: unknown) => {
+            const later = pendingRef.current[commentId];
+            if (later === undefined || later === decision) recordLostChoice(rowId, decision, error);
+        };
         const root = rootById.get(rowId);
         if (root) {
             if (readReviewFindingDecision(root.reviewTriageStatus, root.state, pendingRef.current[root.id]) === decision) return;
             setError(null);
+            forgetLostChoice(rowId);
             fireAndForget(onDecideComment({ comment: root }, decision).then(saved => {
-                if (!saved) setError(t('runPage.review.couldNotSaveChoice'));
-            }).catch(error => { recordFailure(error); }), { tag: 'useReviewFindingsModel.decide' });
+                if (!saved) notSaved(root.id);
+            }).catch(error => { notSaved(root.id, error); }), { tag: 'useReviewFindingsModel.decide' });
             return;
         }
         const row = rowById.get(rowId);
         if (!row) return;
         setError(null);
+        forgetLostChoice(rowId);
         // A merged row's decision is recorded on every reviewer's comment for it.
         const decidedIds = new Set<string>();
         for (const source of row.sources) {
             if (!source.comment || sourceDecision(source, pendingRef.current) === decision) continue;
             if (decidedIds.has(source.comment.id)) continue;
-            decidedIds.add(source.comment.id);
+            const commentId = source.comment.id;
+            decidedIds.add(commentId);
             fireAndForget(
                 onDecideComment({ comment: source.comment, runId: source.member.runId }, decision).then((saved) => {
-                    if (!saved) setError(t('runPage.review.couldNotSaveChoice'));
-                }).catch(error => { recordFailure(error); }),
+                    if (!saved) notSaved(commentId);
+                }).catch(error => { notSaved(commentId, error); }),
                 { tag: 'useReviewFindingsModel.decide' },
             );
         }
-    }, [onDecideComment, recordFailure, rootById, rowById]);
+    }, [forgetLostChoice, onDecideComment, recordLostChoice, rootById, rowById]);
 
     const { onReopenComment, onUndoDecision } = params;
     const undoDecision = React.useCallback(async (rowId: string, expectedServerRevision: number): Promise<boolean> => {
         if (!canActRef.current || !onUndoDecision || !rootById.has(rowId)) return false;
         setError(null);
+        forgetLostChoice(rowId);
         try {
             return await onUndoDecision(rowId, expectedServerRevision);
         } catch (error) {
             recordFailure(error);
             return false;
         }
-    }, [onUndoDecision, recordFailure, rootById]);
+    }, [forgetLostChoice, onUndoDecision, recordFailure, rootById]);
     const reopen = React.useCallback((rowId: string) => {
         const root = rootById.get(rowId);
         if (!root || !canActRef.current || !onReopenComment) return;
         setError(null);
-        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordFailure(error); }), { tag: 'useReviewFindingsModel.reopen' });
-    }, [onReopenComment, recordFailure, rootById]);
-
+        forgetLostChoice(rowId);
+        fireAndForget(onReopenComment({ comment: root }).catch(error => { recordLostChoice(rowId, 'reopen', error); }), { tag: 'useReviewFindingsModel.reopen' });
+    }, [forgetLostChoice, onReopenComment, recordLostChoice, rootById]);
     const bulkDecide = React.useCallback(async (rowIds: readonly string[], decision: ReviewTriageStatus): Promise<ReviewFindingBulkDecisionResult> => {
         const ids = [...new Set(rowIds)];
         if (!canActRef.current || !params.onBulkDecideComments) return { updated: [], failed: ids };
@@ -628,6 +658,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         }
     }, [accountLifetime, followUpExecution.isCurrent, implementationSelection, isApplying, recordFailure, retryApply]);
 
+    const fixStart = React.useRef<(ReviewStartAttempt & Readonly<{ work: string; lifetime: ServerAccountScopeLifetime }>) | null>(null);
     const retryFirstTurn = React.useCallback(async ({ sessionId, localId }: Readonly<{
         sessionId: string;
         localId: string;
@@ -652,6 +683,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             }
             setPendingApply(current => current?.kind === 'firstTurn' && current.sessionId === sessionId
                 && current.localId === localId ? null : current);
+            if (fixStart.current?.sessionId === sessionId) fixStart.current = null;
             return sessionId;
         } catch (error) {
             if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
@@ -680,7 +712,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (edited && reviewIds.length !== 1) return false;
             if (reviewIds.length > 0) {
                 results = await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }), ...(edited ? { text: edited.text } : {}) }, operation)));
+                    { sessionId, reviewId, ...(taskRoundOrdinal ? { roundOrdinal: taskRoundOrdinal, task } : {}), ...(commentIds === undefined ? {} : { commentIds }), ...(edited ? { text: edited.text } : {}) }, operation)));
             } else {
                 // Legacy unbound runs have no Review resource yet; retain their admitted
                 // run-scoped input until the producer materializes a Review identity.
@@ -719,7 +751,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         } finally {
             setIsApplying(false);
         }
-    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, members, recordFailure, retryForSelection, reviewId, scope, commentIdsForRows]);
+    }, [acceptedCount, task, taskRoundOrdinal, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, members, recordFailure, retryForSelection, reviewId, scope, commentIdsForRows]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
     const withPreparedApply = React.useCallback(async <T>(
@@ -785,19 +817,33 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const pending = findPendingNewSessionFirstTurnBySource({ sourceKey, text, authorScope: lifetime.scope });
         if (pending) {
             const sessionId = await retryFirstTurn(pending);
-            if (sessionId) openStartedSession(sessionId);
+            if (sessionId) {
+                fixStart.current = null;
+                openStartedSession(sessionId);
+            }
             return sessionId !== null;
         }
+        const work = JSON.stringify([reviewId, taskRoundOrdinal, task, sourceKey, commentIds, text]);
+        const previous = fixStart.current?.work === work && fixStart.current.lifetime === lifetime && !fixStart.current.settled ? fixStart.current : null;
+        const submitted = taskRoundOrdinal ? previous ?? { ...newReviewStartAttempt(), work, lifetime } : null;
+        fixStart.current = submitted;
+        const settle = (outcome: Parameters<typeof settleReviewStartAttempt>[2]) => {
+            if (submitted && fixStart.current === submitted) {
+                fixStart.current = settleReviewStartAttempt(submitted, previous, outcome, true);
+            }
+        };
         setError(null);
         setIsApplying(true);
         try {
             const result = ReviewFindingsApplyResultV1Schema.parse(await followUpExecution.executeValue('review.apply', {
                 reviewId, commentIds, destination: 'newSession', text,
+                ...(submitted ? { creationKey: submitted.creationKey } : {}),
+                ...(taskRoundOrdinal ? { roundOrdinal: taskRoundOrdinal, task } : {}),
                 ...(executionTarget ? { executionTarget, directory: placement?.directory } : {}),
             }));
             if (result.status !== 'spawned' || !lifetime.isCurrent()) return false;
             let spawn = result.spawn;
-            if (spawn.type === 'pending' && spawn.operation) {
+            if (!taskRoundOrdinal && spawn.type === 'pending' && spawn.operation) {
                 const settled = await joinPendingSessionSpawn({
                     spawn, operation: spawn.operation,
                     executionTarget: executionTarget ?? { serverId: lifetime.scope.serverId, machineId: spawn.operation.machineId },
@@ -811,6 +857,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (spawn.type !== 'success') {
                 const failure = spawn.type === 'error' ? projectSessionSpawnNewRefusalFailureV1(spawn)
                     : { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown', details: spawn };
+                settle({ kind: 'failed', reason: failure.error, settled: spawn.type !== 'pending' });
                 recordFailure(failure, t('session.reviewFindings.errors.applyAcceptedFailed'));
                 return false;
             }
@@ -822,25 +869,43 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 setPendingApply({ kind: 'firstTurn', accountLifetime: lifetime, sessionId, localId: initialInput.localId });
             }
             if (initialInput.status === 'outcomeUnknown' || initialInput.status === 'rejected') {
+                settle({ kind: 'failed', reason: initialInput.code, settled: false, sessionId });
                 recordFailure({ ok: false, errorCode: initialInput.code, error: initialInput.code, details: initialInput },
                     t('session.reviewFindings.errors.applyAcceptedFailed'));
                 return false;
             }
             if (initialInput.status === 'notRequested') return false;
+            settle({ kind: 'given' });
             openStartedSession(sessionId);
             return true;
         } catch (error) {
-            if (followUpExecution.isCurrent()) recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            if (followUpExecution.isCurrent()) {
+                const failure = readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+                settle({ kind: 'failed', reason: failure?.error ?? 'action_outcome_unknown', ...readReviewStartFailure(failure, true) });
+                recordFailure(error, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            }
             return false;
         } finally {
             setIsApplying(false);
         }
-    }, [accountLifetime, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
+    }, [accountLifetime, task, taskRoundOrdinal, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
         followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, openStartedSession, prepareDraft, recordFailure, retryFirstTurn, reviewId]);
 
+    const chooseDestination = React.useCallback(async <T>(open: () => Promise<T>): Promise<T | null> => {
+        if (isApplying || implementationInteraction.current) return null;
+        implementationInteraction.current = true;
+        setIsApplying(true);
+        try {
+            return await open();
+        } finally {
+            implementationInteraction.current = false;
+            setIsApplying(false);
+        }
+    }, [isApplying]);
+
     const send = React.useCallback(async ({ text, rowIds, destination, preview }: SendReviewApply): Promise<boolean> => {
-        if (isApplying || sendingReview.current) return false;
-        sendingReview.current = true;
+        if (isApplying || implementationInteraction.current) return false;
+        implementationInteraction.current = true;
         try {
             const selection = implementationSelection(rowIds);
             const draft = preparedDraft.current;
@@ -854,7 +919,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (destination.kind === 'session') return await implementFixes(destination.sessionId, rowIds, { text, commentIds });
             return await sendInNewSession(text, rowIds, commentIds, previewed);
         } finally {
-            sendingReview.current = false;
+            implementationInteraction.current = false;
         }
     }, [accountLifetime, implementationSelection, implementFixes, isApplying, requestedCommentIds, reviewId, sendInNewSession]);
 
@@ -862,6 +927,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         (await withPreparedApply(destination === 'newSession' ? 'draft' : 'prompt', rowIds, async (result, lifetime, webWrite) => {
             if (destination === 'newSession') {
                 const { seed } = buildReviewApplyDraft(result, lifetime.scope, roundCapture);
+                if (reviewId && taskRoundOrdinal) {
+                    const opened = await openSessionAuthoringSeed({ seed, scope: lifetime.scope, accountLifetime: lifetime,
+                        isCurrent: followUpExecution.isCurrent, recordAssociation: reviewHandoverRecord(reviewId, taskRoundOrdinal),
+                        reviewHandover: { reviewId, roundOrdinal: taskRoundOrdinal, task } });
+                    return opened.kind === 'opened';
+                }
                 const opened = await openSessionAuthoringAction({ seed }, lifetime,
                     { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
                 return opened.kind === 'opened';
@@ -870,35 +941,38 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 executorOptions: { writeReservedClipboardText: webWrite.write },
             } : undefined);
             return true;
-        })) ?? false, [followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, roundCapture, withPreparedApply]);
+        })) ?? false, [reviewId, task, taskRoundOrdinal, followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, roundCapture, withPreparedApply]);
 
     const openingHandover = React.useRef(false);
-    const openHandoverDraft = React.useCallback(async ({ title, round, rounds, firstWorkflowRunId }: Readonly<{
-        title: string; round: ReviewArtifactV1['rounds'][number]; rounds: ReviewArtifactV1['rounds']; firstWorkflowRunId: string | null;
-    }>) => {
-        if (openingHandover.current || !canActRef.current || !reviewId || !scope || !accountLifetime?.isCurrent()) return;
+    const withHandover = React.useCallback(async ({ title, round, rounds, firstWorkflowRunId }: ReviewHandoverSubject, canGive: () => boolean,
+        consume: (handover: ReviewHandover, lifetime: ServerAccountScopeLifetime) => unknown) => {
+        if (openingHandover.current || !canGive() || !reviewId || !scope || !accountLifetime) return;
         openingHandover.current = true;
         setError(null);
         try {
-            // The draft starts from saved Review evidence, regardless of which finding pages the screen has read.
+            // The draft starts from saved Review evidence, regardless of which finding pages the screen has read. The
+            // fixed findings are only in the history.
             const [comments, firstRun] = await Promise.all([
-                followUpExecution.executeValue('reviews.comments.list', { reviewId, allPages: true }),
+                followUpExecution.executeValue('reviews.comments.list', { reviewId, includeHistory: true, allPages: true }),
                 firstWorkflowRunId ? followUpExecution.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
-                    { runId: firstWorkflowRunId, includeUsage: false }) : null,
+                    { runId: firstWorkflowRunId, includeUsage: false }).catch(() => null) : null,
             ]);
+            if (!canGive() || !followUpExecution.isCurrent()) return;
             const accepted = firstRun?.ok ? WorkflowRunGetResultV1Schema.safeParse(firstRun.result).data : undefined;
-            const ask = ReviewStartInputSchema.safeParse(decodeLegacyReviewStartInput(accepted?.acceptedContext.inputs.reviewInput)).data?.instructions;
+            const originalRequest = ReviewStartInputSchema.safeParse(
+                decodeLegacyReviewStartInput(accepted?.acceptedContext.inputs.reviewInput),
+            ).data?.instructions;
             const { items } = ReviewCommentListResponseV1Schema.parse(comments);
-            const { rows, unavailableFindings } = projectReviewFindingRoots(reviewId, items, round.ordinal);
+            const { rows, unavailableFindings } = projectReviewFindingRoots(reviewId,
+                items.filter(comment => !comment.tombstone && !comment.flags.redacted), round.ordinal);
+            const someUnavailable = unavailableFindings.some(({ state }) => !REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.some(ended => ended === state));
             const roundContext = { ...round, reviewId, roundOrdinal: round.ordinal };
-            const openFindings = rows.filter(({ comment }) => isOpenReviewFinding({
-                appearance: projectReviewFindingRoundStatusV1(comment, roundContext, rounds),
-                decision: readReviewFindingDecision(comment.reviewTriageStatus, comment.state),
-                fixed: isReviewFindingFixedV1(comment.state),
-            }))
-                .map(({ finding, comment }) => `- ${finding.title}${finding.filePath ? ` (${finding.filePath})` : ''}: ${readReviewFindingRevisedBodyV1(comment) ?? finding.summary}`);
+            const openFindings = rows.filter(({ comment }) => isOpenReviewFinding(readReviewFindingStanding(comment, roundContext, rounds)));
+            const tried = describeReviewFixesSoFar(reviewId, rounds, rows.filter(({ comment }) =>
+                readReviewFindingDecision(comment.reviewTriageStatus, comment.state) !== 'reject'));
+            const roster = reviewRosterOf(rounds);
             const checks = round.reviewerOutcomes?.flatMap(reviewer => [
-                `- ${reviewer.displayName ?? reviewer.reviewerId}: ${reviewer.outcome}`,
+                `- ${reviewRoundReviewerName(round, reviewer.reviewerId, roster)}: ${reviewer.outcome}`,
                 ...(reviewer.tryIt?.steps.map(step => {
                     const verification = step.verification ? ` (${step.verification})` : '';
                     const detail = step.observed ?? step.reason;
@@ -910,28 +984,43 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             const inPlaceCapture = source?.kind === 'workingTree' || source?.kind === 'session' ? capture : undefined;
             const prompt = [
                 `Continue the work from this saved Review: ${title}`,
-                ask && ask !== title ? `Original request:\n${ask}` : null,
                 `Review round ${round.ordinal}: ${round.state}${round.summary ? `\n${round.summary}` : ''}`,
                 source?.kind === 'branch' ? `Reviewed branch: ${source.head}` : null,
                 inPlaceCapture ? `Use the current branch in ${inPlaceCapture.input.cwd}.` : null,
                 round.reviewedHead ? `Reviewed commit: ${round.reviewedHead}` : null,
                 checks.length ? `Recorded checks:\n${checks.join('\n')}` : null,
-                openFindings.length ? `Open findings:\n${openFindings.join('\n')}` : null,
-                unavailableFindings.length ? 'Some saved findings could not be opened.' : null,
+                tried,
+                openFindings.length ? `Open findings:\n${openFindings.map(({ finding, comment }) =>
+                    `- ${finding.title}${finding.filePath ? ` (${finding.filePath})` : ''}: ${readReviewFindingRevisedBodyV1(comment) ?? finding.summary}`).join('\n')}` : null,
+                someUnavailable ? 'Some saved findings could not be opened.' : null,
             ].filter(Boolean).join('\n\n');
             const placement = inPlaceCapture ? {
                 ...buildProjectNewSessionSeed({ serverId: scope.serverId, machineId: inPlaceCapture.target.machineId, rootPath: inPlaceCapture.input.cwd }),
                 checkoutIntent: 'reuseWorkspace' as const,
             } : reviewedPlacementSeed(scope, undefined, capture);
-            const seed = { ...placement, prompt };
-            await openSessionAuthoringAction({ seed }, accountLifetime,
-                { executeAction: followUpExecution.execute, isCurrent: followUpExecution.isCurrent });
+            const directoryHint = !placement.placement && capture?.input.cwd
+                ? { kind: 'currentTarget' as const, directory: capture.input.cwd } : undefined;
+            await consume({ seed: { ...placement, placement: placement.placement ?? directoryHint, prompt }, openTitles: openFindings.map(({ finding }) => finding.title),
+                branch: source?.kind === 'branch' ? formatCodeCommitShortOid(source.head) : null,
+                ...(originalRequest ? { originalRequest } : {}) }, accountLifetime);
         } catch (error) {
-            if (followUpExecution.isCurrent()) recordFailure(error);
+            if (canGive() && followUpExecution.isCurrent()) recordFailure(error);
         } finally {
             openingHandover.current = false;
         }
     }, [accountLifetime, followUpExecution.execute, followUpExecution.executeValue, followUpExecution.isCurrent, recordFailure, reviewId, scope]);
+    const openHandoverDraft = React.useCallback((subject: ReviewHandoverSubject, canGive: () => boolean) => {
+        if (!reviewId) return;
+        return withHandover(subject, canGive, ({ seed, originalRequest }, lifetime) => {
+            const prompt = originalRequest && originalRequest !== subject.title
+                ? `${seed.prompt}\n\nOriginal request:\n${originalRequest}` : seed.prompt;
+            return openSessionAuthoringSeed({
+                seed: { ...seed, prompt }, scope: lifetime.scope, accountLifetime: lifetime, isCurrent: canGive,
+                recordAssociation: reviewHandoverRecord(reviewId, subject.round.ordinal),
+                ...(task ? { reviewHandover: { reviewId, roundOrdinal: subject.round.ordinal, task } } : {}),
+            });
+        });
+    }, [task, reviewId, withHandover]);
 
     const questions = React.useMemo(() => members.flatMap(member => member.questions
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);
@@ -1004,6 +1093,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(rowMembers, row.rowId),
             appearance,
+            foundAgain: wasFixedReviewFindingFoundAgainV1(row.comment, appearance === 'still_there', record.round.startedAt),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
             // The round that opens a fixed finding again names itself as the reason.
@@ -1035,6 +1125,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
             askContext: askContextOf(asked, row.rowId, draftRunId),
             appearance: noAppearance,
+            foundAgain: false,
             reworded: false,
             reopened: false,
         };
@@ -1062,6 +1153,19 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         return retained;
     }, [baseRowViews, canAct, pending, rootById, rowById]);
 
+    // The Home can have kept a choice whose reply was lost: a finding that shows the choice has nothing to say. A refusal
+    // with a cause of its own needs something else than the same again.
+    const unsavedChoiceByRowId = React.useMemo(() => {
+        const unsaved = rowViews.flatMap((row): readonly (readonly [string, ReviewUnsavedChoice])[] => {
+            const lost = lostChoices[row.rowId];
+            if (!lost || (lost.choice === 'reopen' ? !row.fixed : row.decision === lost.choice)) return [];
+            const { choice, cause } = lost;
+            return [[row.rowId, { failure: cause, retry: cause === null || isFailureToReachHome(cause) || isFailureOfHomeItself(cause) || isUncausedFailureCode(cause.errorCode)
+                ? () => choice === 'reopen' ? reopen(row.rowId) : decide(row.rowId, choice) : null }]];
+        });
+        return unsaved.length > 0 ? new Map(unsaved) : NO_UNSAVED_CHOICES;
+    }, [decide, lostChoices, reopen, rowViews]);
+
     const createTask = React.useCallback(async (rowIds: readonly string[]): Promise<boolean> => {
         if (!canActRef.current) return false;
         const draft = buildReviewFindingTaskDraft(baseRowViews, rowIds);
@@ -1087,6 +1191,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     return {
         rows: rowViews,
         openHandoverDraft,
+        withHandover,
         openedConversation,
         unavailableFindings,
         questions,
@@ -1106,8 +1211,15 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         askReviewers,
         setReplyToQuestion,
         implement: {
+            openPendingSession: fixStart.current?.lifetime === accountLifetime && fixStart.current?.sessionId
+                ? () => {
+                    const pending = fixStart.current;
+                    if (pending?.lifetime === accountLifetime && pending?.sessionId && pending.lifetime.isCurrent()) openStartedSession(pending.sessionId);
+                }
+                : null,
             count: acceptedCount,
             eligible: eligibleForImplementation,
+            chooseDestination,
             run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
             retryInSession: pendingApply && pendingApply.accountLifetime === accountLifetime
@@ -1126,8 +1238,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         approval: followUpExecution.approval,
         error,
         failure,
+        /** The choices that weren't saved, each at its finding. */
+        unsavedChoiceByRowId,
         /** The last action found no Home to answer it. */
-        failedToReachHome: missedHome(failure),
+        failedToReachHome: isFailureToReachHome(failure),
         dismissHomeUnreachable,
     };
 }

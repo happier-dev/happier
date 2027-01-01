@@ -632,6 +632,40 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
     });
 
+    it('announces a foreign shared change picked up by a shared-editor write', async () => {
+        const before = {
+            metadataLayoutVersion: 1,
+            metadata: sharedMetadataCiphertext('Before'),
+            metadataVersion: 4,
+            agentState: null,
+            agentStateVersion: 2,
+            encryptionMode: 'e2ee',
+            dataEncryptionKey: null,
+        };
+        fetchSessionByIdCompatMock.mockResolvedValueOnce(before).mockResolvedValue({
+            ...before,
+            metadata: encodeBase64(encrypt(SESSION_KEY, 'legacy', {
+                v: 1, summary: { text: 'Before', updatedAt: 1 },
+                modelChoiceByOwner: true,
+            })),
+            metadataVersion: 5,
+        });
+        patchSessionMetadataEnvelopeTupleMock.mockResolvedValueOnce({
+            code: 'session_metadata_version_conflict', metadataLayoutVersion: 1, sharedMetadata: { version: 5 },
+        }).mockResolvedValue({
+            success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 6 },
+        });
+        const client = createSharedEditorClient();
+        const announcements: unknown[] = [];
+        client.on('metadata-updated', () => announcements.push(client.getMetadataSnapshot()));
+
+        await client.updateMetadata(metadata => ({ ...metadata, summary: { text: 'After', updatedAt: 3 } }));
+
+        expect(announcements).toEqual([expect.objectContaining({
+            modelChoiceByOwner: true, summary: { text: 'After', updatedAt: 3 },
+        })]);
+    });
+
     it('refuses an owner-only field without reaching the server', async () => {
         fetchSessionByIdCompatMock.mockResolvedValue({
             metadataLayoutVersion: 1,

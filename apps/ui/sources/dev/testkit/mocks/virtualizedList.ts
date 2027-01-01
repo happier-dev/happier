@@ -87,6 +87,24 @@ export function createCapturingFlatListMock(
     };
 }
 
+/**
+ * A list that keeps its drawn rows, as Legend does: a row is drawn again only when its item or
+ * `extraData` changes, never for a new `renderItem` alone.
+ */
+export function createRowKeepingListMock() {
+    const { FlatList } = createCapturingFlatListMock().module;
+    const Row = React.memo(
+        (props: { item: unknown; index: number; extraData: unknown; renderItem: (row: { item: unknown; index: number }) => React.ReactNode }) =>
+            React.createElement(React.Fragment, null, props.renderItem({ item: props.item, index: props.index })),
+        (before, after) => before.item === after.item && before.index === after.index && Object.is(before.extraData, after.extraData),
+    );
+    return (props: any) => React.createElement(FlatList, {
+        ...props,
+        renderItem: ({ item, index }: { item: unknown; index: number }) =>
+            React.createElement(Row, { item, index, extraData: props.extraData, renderItem: props.renderItem }),
+    });
+}
+
 /** The same OS rendering boundary for a grouped list; real grouping/selection stay above it. */
 export function createCapturingSectionListMock(options: CapturingListMockOptions = {}) {
     const list = createCapturingFlatListMock({

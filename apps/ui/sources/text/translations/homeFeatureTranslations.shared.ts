@@ -58,11 +58,16 @@ export const en = {
         description: 'Scheduled and triggered agent work.',
     },
     workflows: {
+        group: 'Workflows',
         title: 'Workflows',
         description: 'Multi-step agent pipelines.',
         hostedEscrow: {
             title: 'Workflows for offline computers',
             description: 'Keep a person’s encrypted Workflows on this Home while their computers are offline.',
+        },
+        reviewOriginRun: {
+            title: 'Reviews started by a Workflow',
+            description: 'Shows at an experiment or a check which Reviews were started from it.',
         },
     },
     pets: {
@@ -789,22 +794,6 @@ export const en = {
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_MACHINE: {
             title: 'Live streams at once per machine',
             description: 'Most live streams through this Home one machine runs at once.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: {
-            title: 'Connection signing key ID',
-            description: 'Names the key that signs connections between machines. Without a signing key, these connections are off.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: {
-            title: 'Connection signing private key',
-            description: 'Private key that signs connections between machines.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: {
-            title: 'Connection signing public key',
-            description: 'Public key matching the signing key. When empty it comes from the private key.',
-        },
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: {
-            title: 'Signing key expiry',
-            description: 'When the signing key expires, as a timestamp in milliseconds.',
         },
         HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: {
             title: 'Find friends by username',

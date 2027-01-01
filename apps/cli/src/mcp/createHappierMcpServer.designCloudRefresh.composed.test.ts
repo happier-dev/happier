@@ -32,7 +32,7 @@ import { createMutableApiSessionClientFixture } from '@/testkit/backends/session
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { DESIGN_ACTION_IDS } from '../../../../packages/plugins/design/src/actions/designActionIds';
-import { designPreviewSources } from '../../../../packages/plugins/design/src/actions/designPreviewActions';
+import { designPreviewSources } from '../../../../packages/plugins/design/src/actions/designPreviewSources';
 import { DesignWorkV1Schema, DesignPreviewV1Schema } from '../../../../packages/plugins/design/src/artifacts/designWorkV1';
 import { PLUGIN_MANIFEST } from '../../../../packages/plugins/design/src/manifest';
 import { createHappierMcpServer } from './createHappierMcpServer';

@@ -542,7 +542,7 @@ describe('installRemoteFirstPartyComponent', () => {
     vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_TOKEN', 'fixture-token');
     let fetches = 0;
     const release = JSON.stringify({ assets: [
-      'checksums-happier-v1.2.3.txt', 'checksums-happier-v1.2.3.txt.minisig', 'happier-v1.2.3-linux-x64.tar.gz',
+      'checksums-happier-v1.2.3.txt', 'checksums-happier-v1.2.3.txt.minisig2', 'happier-v1.2.3-linux-x64.tar.gz',
     ].map(name => ({ name, browser_download_url: `https://releases.example.test/${name}` })) });
     const fetchImpl: typeof fetch = async () => {
       fetches++;

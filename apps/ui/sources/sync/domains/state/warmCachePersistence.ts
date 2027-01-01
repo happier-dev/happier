@@ -300,26 +300,29 @@ const ARTIFACT_INVENTORY_WARM_CACHE_PREFIX = 'artifact-inventory-warm-cache-v1';
 
 // Header-only projection: never persist content keys, key envelopes, bodies or
 // private revision provenance. Storage placement remains the warm-cache owner's.
-const ArtifactInventoryWarmCacheSchema = z.object({
+const ArtifactInventoryWarmCacheMetadataSchema = z.object({
     binding: z.string(),
     cursor: z.string().check(z.regex(/^\d+$/)),
-    artifacts: z.array(z.object({
-        id: z.string().check(z.minLength(1)),
-        kind: z.optional(z.nullable(ArtifactCoarseKindV1Schema)),
-        kindHint: z.optional(z.nullable(z.string())),
-        rawHeader: z.nullable(z.record(z.string(), z.unknown())),
-        isDecrypted: z.boolean(),
-        lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'key_not_held', 'plain_account', 'question_not_confirmed', 'decryption_failed', 'invalid_stored_content'])),
-        storageMode: z.enum(['plain', 'e2ee']),
-        access: z.optional(ArtifactCallerAccessV1Schema),
-        ownerAccountId: z.optional(z.string()),
-        owner: z.optional(ArtifactOwnerV1Schema),
-        canManageGrants: z.optional(z.boolean()),
-        canDelete: z.optional(z.boolean()),
-        headerVersion: z.number().check(z.int(), z.nonnegative()),
-        bodyVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
-        seq: z.number(), createdAt: z.number(), updatedAt: z.number(),
-    })),
+});
+const ArtifactInventoryWarmCacheRowSchema = z.object({
+    id: z.string().check(z.minLength(1)),
+    kind: z.optional(z.nullable(ArtifactCoarseKindV1Schema)),
+    kindHint: z.optional(z.nullable(z.string())),
+    rawHeader: z.nullable(z.record(z.string(), z.unknown())),
+    isDecrypted: z.boolean(),
+    lockedReason: z.optional(z.enum(['encryption_material_unavailable', 'key_not_held', 'plain_account', 'question_not_confirmed', 'decryption_failed', 'invalid_stored_content'])),
+    storageMode: z.enum(['plain', 'e2ee']),
+    access: z.optional(ArtifactCallerAccessV1Schema),
+    ownerAccountId: z.optional(z.string()),
+    owner: z.optional(ArtifactOwnerV1Schema),
+    canManageGrants: z.optional(z.boolean()),
+    canDelete: z.optional(z.boolean()),
+    headerVersion: z.number().check(z.int(), z.nonnegative()),
+    bodyVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
+    seq: z.number(), createdAt: z.number(), updatedAt: z.number(),
+});
+const ArtifactInventoryWarmCacheSchema = z.extend(ArtifactInventoryWarmCacheMetadataSchema, {
+    artifacts: z.array(ArtifactInventoryWarmCacheRowSchema),
 });
 export type ArtifactInventoryWarmCache = z.infer<typeof ArtifactInventoryWarmCacheSchema>;
 
@@ -333,10 +336,25 @@ export function loadArtifactInventoryWarmCache(serverId: string, accountId: stri
 
 export function saveArtifactInventoryWarmCache(serverId: string, accountId: string, entry: ArtifactInventoryWarmCache): void {
     const key = buildScopedKey(ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, serverId, accountId);
-    // The inventory producer can return this owner's already-admitted checkpoint.
-    // New carriers still cross schema admission; a failed write still reaches persistence to retry.
     const admitted = peekScopedRecord<ArtifactInventoryWarmCache>(key);
-    saveScopedRecord(key, entry === admitted ? entry : ArtifactInventoryWarmCacheSchema.parse(entry));
+    if (entry === admitted) {
+        saveScopedRecord(key, entry); // A failed write still reaches persistence to retry.
+        return;
+    }
+    if (!admitted || admitted.binding !== entry.binding || !Array.isArray(entry.artifacts)) {
+        saveScopedRecord(key, ArtifactInventoryWarmCacheSchema.parse(entry));
+        return;
+    }
+
+    const metadata = ArtifactInventoryWarmCacheMetadataSchema.parse(entry);
+    let artifacts = admitted.artifacts;
+    if (entry.artifacts !== artifacts) {
+        // The inventory producer replaces changed headers and retains immutable, admitted rows.
+        const admittedRows = new Set(artifacts);
+        artifacts = Array.from(entry.artifacts, (row) =>
+            admittedRows.has(row) ? row : ArtifactInventoryWarmCacheRowSchema.parse(row));
+    }
+    saveScopedRecord(key, { ...metadata, artifacts });
 }
 
 function forgetSessionListQueryWarmCache(serverId: string, accountId: string): void {
@@ -526,6 +544,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     workDisplay: zMini.optional(zMini.nullable(SessionWorkDisplayV1Schema)),
     workflowHeadline: zMini.optional(zMini.nullable(SessionWorkflowActivityHeadlineV1Schema)),
     guardState: zMini.optional(zMini.nullable(SessionGuardNoticeStateV1Schema)),
+    personExplicitStopAtMs: SessionOwnerDisplayV1Schema.shape.personExplicitStopAtMs,
     forkV1: SessionOwnerDisplayV1Schema.shape.forkV1,
     lifecycleState: z.optional(z.string()),
     sessionTurnProgressV1: SessionSharedDisplayV1Schema.shape.sessionTurnProgressV1,

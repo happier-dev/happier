@@ -94,29 +94,39 @@ export async function resolveDeploymentBrokerPreviewRows(input: Readonly<{
         else openedRows.set(row, entry);
     }
     if (openedRows.size === 0) return complete(cannotSign);
-    const job = await prepareInstalledBrokerPressForVerifiedEntries({
-        homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
-        encryptionMode: accountCurrentness.mode, isCurrent: account.accountLifetime.isCurrent, signal,
-    }, {
-        ...broker.pin, actionId: DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, entries: [...new Set(openedRows.values())],
-    }, verified => {
-        const candidates = [];
-        for (const [row, entry] of openedRows) {
-            if (verified.has(entry)) candidates.push(row.candidate);
-            else failRow(row, cannotSign);
+    // The Broker refuses a whole press for one entry that did not move to this device's key. Each former key gets its own.
+    const rowsByKey = new Map<string, [(typeof pending)[number], SelectedBrokerEntry][]>();
+    for (const [row, entry] of openedRows) {
+        const signedBy = entry.signedEntry.entry.ownerSigningPublicKey;
+        rowsByKey.set(signedBy, [...rowsByKey.get(signedBy) ?? [], [row, entry]]);
+    }
+    for (const keyRows of rowsByKey.values()) {
+        const job = await prepareInstalledBrokerPressForVerifiedEntries({
+            homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
+            encryptionMode: accountCurrentness.mode, isCurrent: account.accountLifetime.isCurrent, signal,
+        }, {
+            ...broker.pin, actionId: DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, entries: [...new Set(keyRows.map(([, entry]) => entry))],
+        }, verified => {
+            const candidates = [];
+            for (const [row, entry] of keyRows) {
+                if (verified.has(entry)) candidates.push(row.candidate);
+                else failRow(row, cannotSign);
+            }
+            if (candidates.length === 0) return undefined;
+            return projectNativeJsonValueForTransport(DeploymentNativePreviewBrokerInputV1Schema.parse({
+                kind: 'findPreview', repository, selector, candidates,
+            }));
+        });
+        account.assertCurrent();
+        const reply = job ? await input.submit(job) : cannotSign;
+        if (Array.isArray(reply)) {
+            for (const row of reply) {
+                const key = linkKey(row);
+                if (!('candidate' in row) && !settled.has(key)) settled.set(key, row);
+            }
+        } else {
+            for (const [row] of keyRows) if (!settled.has(linkKey(row))) failRow(row, reply);
         }
-        if (candidates.length === 0) return undefined;
-        return projectNativeJsonValueForTransport(DeploymentNativePreviewBrokerInputV1Schema.parse({
-            kind: 'findPreview', repository, selector, candidates,
-        }));
-    });
-    account.assertCurrent();
-    if (!job) return complete(cannotSign);
-    const reply = await input.submit(job);
-    if (!Array.isArray(reply)) return complete(reply);
-    for (const row of reply) {
-        const key = linkKey(row);
-        if (!('candidate' in row) && !settled.has(key)) settled.set(key, row);
     }
     return complete(unavailable);
 }

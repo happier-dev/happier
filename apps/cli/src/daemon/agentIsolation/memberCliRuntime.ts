@@ -294,7 +294,6 @@ async function readInstalledMutagenAgent(
         payload,
         agentPath: paths.agentPath,
         agentSha256: cached.agentSha256,
-        dev: agentStat.dev,
         ino: agentStat.ino,
         mtimeNs: agentStat.mtimeNs,
         size: agentStat.size,
@@ -313,7 +312,6 @@ async function readInstalledMutagenAgent(
       payload,
       agentPath: paths.agentPath,
       agentSha256: manifest.agentSha256,
-      dev: agentStat.dev,
       ino: agentStat.ino,
       mtimeNs: agentStat.mtimeNs,
       size: agentStat.size,
@@ -335,15 +333,16 @@ async function readInstalledPayload(
   }
   const binary = join(payload, basename(runtime.sourceCli));
   if (await realpath(binary) !== binary) throw new Error('Managed CLI executable must be part of its installed payload');
-  const { dev, ino, mtimeNs, size, mode } = await stat(binary, { bigint: true });
+  const { ino, mtimeNs, size, mode } = await stat(binary, { bigint: true });
   if ((mode & 0o170000n) !== 0o100000n || (mode & 0o111n) === 0n) throw new Error('Managed CLI is not executable');
   const mutagen = await readInstalledMutagenAgent(runtime.sourceMutagenInstallRoot, {
     ...(options?.useMutagenCache ? { useCache: true } : {}),
   });
+  // Device numbers can change across mounts and boots without changing the payload.
   const generationInput = mutagen
-    ? [payload, String(dev), String(ino), String(mtimeNs), String(size),
-        mutagen.payload, mutagen.agentSha256, String(mutagen.dev), String(mutagen.ino), String(mutagen.mtimeNs), String(mutagen.size)]
-    : [payload, String(dev), String(ino), String(mtimeNs), String(size)];
+    ? [payload, String(ino), String(mtimeNs), String(size),
+        mutagen.payload, mutagen.agentSha256, String(mutagen.ino), String(mutagen.mtimeNs), String(mutagen.size)]
+    : [payload, String(ino), String(mtimeNs), String(size)];
   const generation = createHash('sha256').update(JSON.stringify(generationInput)).digest('hex');
   return { payload, generation, mutagen };
 }

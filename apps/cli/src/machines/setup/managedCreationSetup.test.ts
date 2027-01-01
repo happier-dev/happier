@@ -48,6 +48,7 @@ async function runClaim(options: Readonly<{ ordinary?: boolean; controllerId?: s
       credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.invalid', isCurrent: async () => true,
       observeOperation: async () => { throw new Error('No setup was started'); } })
       // The executor leaves an unexpected failure to lease recovery; name it here instead of an empty event list.
+      .then(({ failure }) => failure)
       .catch((error: unknown) => { events.push(`threw ${String(error)}`); throw error; }) });
   return { events, managedReads };
 }

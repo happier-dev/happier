@@ -50,6 +50,7 @@ export async function readLegacyAuthSecretFromLocalStorage(page: LocalStorageRea
 
         const legacySecrets: Array<Readonly<{ key: string; secret: string }>> = [];
         let activeServerId: string | null = null;
+        let activeServerIdentityId: string | null = null;
 
         for (let index = 0; index < window.localStorage.length; index += 1) {
             const key = window.localStorage.key(index);
@@ -59,11 +60,16 @@ export async function readLegacyAuthSecretFromLocalStorage(page: LocalStorageRea
 
             if (key.includes('server-state-v1')) {
                 try {
-                    const parsed = JSON.parse(raw) as { activeServerId?: unknown };
+                    const parsed = JSON.parse(raw) as {
+                        activeServerId?: unknown;
+                        servers?: Record<string, { serverIdentityId?: unknown } | undefined>;
+                    };
                     const candidateActiveServerId =
                         typeof parsed?.activeServerId === 'string' ? parsed.activeServerId.trim() : '';
                     if (candidateActiveServerId) {
                         activeServerId = candidateActiveServerId;
+                        const identityId = parsed.servers?.[candidateActiveServerId]?.serverIdentityId;
+                        activeServerIdentityId = typeof identityId === 'string' && identityId.trim() ? identityId.trim() : null;
                     }
                 } catch {
                     // ignore malformed server state
@@ -89,13 +95,15 @@ export async function readLegacyAuthSecretFromLocalStorage(page: LocalStorageRea
         if (legacySecrets.length === 0) return null;
         if (!activeServerId) return legacySecrets[legacySecrets.length - 1]?.secret ?? null;
 
-        const expectedKeyFragment = `auth_credentials__srv_${activeServerId.toLowerCase()}`;
+        // The App stores a sign-in under the Home's identity once it knows it, and under the profile id before that.
+        const expectedKeys = [activeServerIdentityId, activeServerId]
+            .flatMap((id) => (id ? [`auth_credentials__srv_${id.toLowerCase()}`] : []));
         let unscopedSecret: string | null = null;
         // Playwright serializes this callback outside the source loader's scope.
         for (let index = legacySecrets.length - 1; index >= 0; index -= 1) {
             const entry = legacySecrets[index];
             if (!entry) continue;
-            if (entry.key.toLowerCase().includes(expectedKeyFragment)) return entry.secret;
+            if (expectedKeys.some((expected) => entry.key.toLowerCase().includes(expected))) return entry.secret;
             if (entry.key === 'auth_credentials') unscopedSecret ??= entry.secret;
         }
         return unscopedSecret;

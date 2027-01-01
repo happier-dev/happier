@@ -43,6 +43,7 @@ it('retries static search and keeps the Community refresh when returning to the 
         title: 'Quick Starter', publisher: { name: 'Ana' }, category: 'Community', description: 'Start a review',
     };
     let staticSearchAvailable = false;
+    let communityListingAvailable = true;
     let searchRequests = 0;
     let communityRequests = 0;
     vi.stubGlobal('fetch', async (url: string) => {
@@ -60,7 +61,9 @@ it('retries static search and keeps the Community refresh when returning to the 
                 pageSize: 2, featured: [], jobs: [], discoveryCopy: {},
             });
         }
+        if (url === '/r11/data/store/legacy.json') return new Response('', { status: 503 });
         if (url === listingUrl.href) {
+            if (!communityListingAvailable) return new Response('', { status: 503 });
             return Response.json({
                 status: 'live', summary: quick.summary, markdownDescription: 'Review changes',
                 galleryKeys: [], cover: null, creatorAccountId: null,
@@ -114,4 +117,17 @@ it('retries static search and keeps the Community refresh when returning to the 
         expect(retry()).toBeNull();
         expect(searchRequests).toBe(2);
     });
+
+    // A listing that can't load names the catalog it comes from, and none when the Store doesn't know it.
+    communityListingAvailable = false;
+    const failedSources = [];
+    for (const slug of [staticListing.slug, 'item-role-unlisted', 'item-community-quick']) {
+        document.querySelector('[data-sheet-body]')!.replaceChildren();
+        const oldURL = location.href;
+        history.pushState(null, '', `#${slug}`);
+        window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL, newURL: location.href }));
+        await vi.waitFor(() => expect(document.querySelector('[data-sheet][data-open] [data-retry-listing]')).not.toBeNull());
+        failedSources.push(document.querySelector('[data-crumb]')!.textContent);
+    }
+    expect(failedSources).toEqual(['Community npm', '', 'Happier Community']);
 });

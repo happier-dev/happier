@@ -103,15 +103,15 @@ describe('queued managed input native prerequisite', () => {
             },
         });
         // Every registered computer publishes its installation key; requests to it are sealed with that key.
-        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
         const machineRow = (id: string) => managed ? { ...createPlainMachineRowFixture({ id, accountId,
-            machine: createMachineFixture({ id, installationPublicKey,
+            machine: createMachineFixture({ id, installationMlDsa65PublicKey,
                 ...(power === 'cold-send-now' ? { active: false, activeAt: 0 } : { activeAt: Date.now() }) }) }),
             managedMachineRef: { homeId: 'srv_home_a', managedId: 'managed-a' },
             managedInputRuntime: ManagedMachineInputRuntimeV1Schema.parse({ nativeReady: power !== 'shared-native-unready' && observedPower === 'running',
                 wakeState: observedPower === 'stopped' ? 'asleep' : null }) }
             : createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({
-            id, installationPublicKey, active: true, activeAt: Date.now(),
+            id, installationMlDsa65PublicKey, active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, host: 'guest', homeDir: '/Users/lume' },
         }) });
         const wireSession = SessionCurrentProjectionRecordV1Schema.parse({

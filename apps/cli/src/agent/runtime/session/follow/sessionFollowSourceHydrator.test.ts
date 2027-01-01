@@ -180,9 +180,9 @@ describe('Session Follow source hydrator', () => {
             source: 'agent_session_error' as const, occurredAt: 1, sanitizedPreview: 'PRIVATE_OLD_SESSION_PREVIEW',
             failureCause: { code: 'provider_endpoint_unavailable' as const, phase: 'turn' as const, failureReason: 'unknown' as const,
               retryable: true, requestId: 'native-follow-request', providerErrorMessage: 'PRIVATE_OLD_SESSION_BODY' },
-          } }), latestTurnStatusObservedAt: 1,
+          } }), latestTurnStatusObservedAt: 99,
           latestReadyEventSeq: 9, latestReadyEventAt: 1, meaningfulActivityAt: 1, agentStateVersion: 0, pendingReviewRuns: 0,
-        }, messages: [{ seq: 2, localId: 'final-message', createdAt: 1, messageRole: 'agent' as const, content: mode === 'plain'
+        }, terminalTurnFinishedAt: 23, messages: [{ seq: 2, localId: 'final-message', createdAt: 1, messageRole: 'agent' as const, content: mode === 'plain'
           ? { t: 'plain' as const, v: payload } : { t: 'encrypted' as const, c: encryptSessionPayload({ ctx, payload }) } }], hasMore: false }));
         const hydrate = createSessionFollowSourceHydrator({ session: destinationSession,
           credentials: { token: 'token', encryption: null }, sourceMaterialResolver: material,
@@ -204,6 +204,7 @@ describe('Session Follow source hydrator', () => {
           });
           expect(JSON.stringify(result?.workerUpdate)).not.toContain('PRIVATE_OLD_SESSION_');
         }
+        expect(result?.finishedAtMs).toBe(23);
         expect(result?.workerUpdate?.truncated).not.toBe(true);
         expect(result?.observed.transcriptSeq).toBe(0);
         expect(result?.recentMessages).toEqual([]);

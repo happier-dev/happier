@@ -100,6 +100,24 @@ describe('readSessionAwarenessWorkStatusV1', () => {
     expect(readSessionAwarenessPresentationV1({ ...idle, viewer: { attention: { reasons: ['mentioned', 'unread'] } } })).toBe('mentioned');
   });
 
+  it('keeps a confirmed stop visible in Work for a readable archived Session', () => {
+    const awareness = projectSessionAwarenessV1({
+      sessionId: 'stopped-worker', nowMs: 2000, content: { mode: 'plain' }, pending: {},
+      lifecycle: { archivedAtMs: 1000, processTerminalState: 'stopped', latestTurnStatus: 'cancelled' },
+      runtime: { active: false, presence: 'offline' },
+      currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed', work: 'observed' },
+    });
+    expect(awareness.lifecycle).toBe('archived');
+    expect(readSessionAwarenessPresentationV1(awareness)).toBe('archived');
+    expect(readSessionAwarenessWorkStatusV1({ awareness, describeArchivedStop: true }))
+      .toMatchObject({ state: 'stopped', bucket: 'idle', tone: 'neutral' });
+    expect(readSessionAwarenessWorkStatusV1({ awareness })).toMatchObject({ state: 'archived' });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, encryption: 'locked' }, describeArchivedStop: true }))
+      .toMatchObject({ state: 'archived' });
+    expect(readSessionAwarenessWorkStatusV1({ awareness: { ...awareness, processTerminalState: undefined }, describeArchivedStop: true }))
+      .toMatchObject({ state: 'archived' });
+  });
+
   it('keeps a quiet Session waiting when the viewer explicitly keeps it in Needs you', () => {
     const awareness = { runtime: 'idle', operational: { primary: 'none' } } as const;
     expect(readSessionAwarenessPresentationV1({ ...awareness, viewer: { attention: { reasons: ['manual'] } } })).toBe('waiting');

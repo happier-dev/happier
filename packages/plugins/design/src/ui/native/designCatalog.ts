@@ -11,6 +11,7 @@ import { formatDesignMonthDay } from '../designIntlCache.js';
 import { isPersonalDesignLibraryHeader, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../../artifacts/designPackageV1.js';
 import type { DesignLayerTreeV1, DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import type { DesignFontFace } from '../../render/renderDesignFrame.js';
 import { designFrameViewports, frameIdsUnder } from '../editor/designWorkProjection.js';
 import { readableInk, specimenPalette, specimenTokens } from '../systems/designSystemsModel.js';
 import { say, sayCount } from '../designText.js';
@@ -21,6 +22,8 @@ export type DesignCatalogRow = Readonly<{
   id: string;
   title: string;
   projectKey?: string;
+  /** It is in no Project. Without this and `projectKey` nobody here can tell. */
+  withoutProject?: true;
   ownership: ArtifactOwnerGroupFacts;
   team: boolean;
   writable?: true;
@@ -75,13 +78,16 @@ export function readDesignCatalogPage(
     const binary = ArtifactDocumentV1Schema.shape.hasBinaryBody.safeParse(item.hasBinaryBody);
     const team = ArtifactDocumentV1Schema.shape.sharedWithTeamScope.safeParse(item.sharedWithTeamScope);
     const teamShared = team.success && team.data !== undefined;
-    const projectKey = typeof item.header.projectKey === 'string' ? item.header.projectKey : undefined;
+    // Absent for somebody who can only view it, and when the list couldn't open its details.
+    const filing = isRecord(item.filing) ? item.filing : undefined;
+    const projectKey = typeof filing?.projectKey === 'string' ? filing.projectKey : undefined;
     const publicAudience = kind === 'system' ? ArtifactDocumentV1Schema.shape.publicAudience.parse(item.publicAudience) : undefined;
     rows.push({
       kind,
       id: item.artifactId,
       title: item.header.title,
       ...(projectKey === undefined ? {} : { projectKey }),
+      ...(filing && projectKey === undefined ? { withoutProject: true as const } : {}),
       ownership: {
         teamId,
         teamName: ArtifactDocumentV1Schema.shape.ownerDisplayName.safeParse(item.ownerDisplayName).data,
@@ -90,7 +96,7 @@ export function readDesignCatalogPage(
       team: teamShared,
       ...(publicAudience === undefined ? {} : { publicAudience }),
       ...(access.success && hasResourceAccessLevelV1(access.data, 'edit') ? { writable: true as const } : {}),
-      ...(kind === 'system' && access.data === 'owner' && teamId === null && !teamShared && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
+      ...(kind === 'system' && access.data === 'owner' && teamId === null && !teamShared && filing && projectKey === undefined && isPersonalDesignLibraryHeader(item.header)
         ? { personalLibrary: true as const }
         : {}),
       ...(seq.success ? { seq: seq.data } : {}),
@@ -226,7 +232,11 @@ export type DesignWorkCover = Readonly<{
   modes: readonly DesignTokenModeV1[];
   /** The Work itself: a host that renders markup draws these frames live from it instead of their lines. */
   work?: DesignWorkV1;
-  media?: DesignWorkCoverMedia;
+  media?: Readonly<{
+    resolveAsset: (assetId: string) => string | null;
+    fonts: readonly DesignFontFace[];
+    release: () => void;
+  }>;
 }>;
 
 /** A cover shows the first frames side by side, as the library lab does; the count names the rest. */
@@ -276,13 +286,12 @@ export function designComponentCover(
 
 /**
  * A Work's cover from its stored frames, in page order: each frame at its viewport's proportions with its layers' lines,
- * and the Work with its media so a host that renders markup draws the same frames live.
+ * and the Work so a host that renders markup draws the same frames live.
  */
-export function designWorkCover(work: DesignWorkV1, media?: DesignWorkCoverMedia): DesignWorkCover {
+export function designWorkCover(work: DesignWorkV1): DesignWorkCover {
   const ids = work.roots.flatMap((root) => frameIdsUnder(work, root));
   return {
     work,
-    ...(media ? { media } : {}),
     frameCount: ids.length,
     modes: work.themeModes,
     frames: ids.slice(0, COVER_FRAMES).flatMap((id) => {

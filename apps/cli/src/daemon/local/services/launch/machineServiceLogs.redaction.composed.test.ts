@@ -1,5 +1,5 @@
 import { fakeDockerLogResponse } from './dockerLogBoundary.testkit';
-import { installationRecipientFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -121,7 +121,7 @@ it.each([
         const accountId = principal === 'owner' || principal === 'account_automation' ? 'owner' : 'member';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const actionId = 'machines.services.logs.read';
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(21));
         currentness = await createRequesterCurrentnessSocketHarness();
         vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;

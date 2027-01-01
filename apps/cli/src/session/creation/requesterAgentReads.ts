@@ -57,12 +57,13 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: resolved.source === 'personal' || sendable.has(ref) }] as const] : [];
     }));
   };
-  const readLaunchProfile = async (profileId: string) => {
+  const readLaunchProfile = async (profileId: string, onMissing?: () => void) => {
     const operationContext = await readOperation();
     const { readAccountLaunchProfiles, ProfileCatalogUnavailableError } = await import('@/settings/profiles/readProfilesFromAccountSettings');
     try {
       const snapshot = await readAccountLaunchProfiles(operationContext.readSnapshot()?.settings, credentials, signal, undefined, operationContext);
       const profile = snapshot.visibleProfiles.find(candidate => candidate.id === profileId);
+      if (!profile && snapshot.diagnostics.length === 0 && snapshot.opaqueProfiles.length === 0) onMissing?.();
       return profile && readAiLaunchProfileEnabledV1(profile, snapshot.enabledByProfileId)
         ? { ...profile, secretBindings: snapshot.secretBindingsByProfileId[profileId] ?? {} } : null;
     } catch (error) {
@@ -70,13 +71,22 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       throw error;
     }
   };
-  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'], crew?: Readonly<{ roleId?: string }>) => {
+  const readPreparedRunStartProfile = async (profileId: string, crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false) => {
+    let missingProfile = false;
+    const resolved = await prepareRestrictedStartLaunchProfileV1(profileId,
+      id => readLaunchProfile(id, () => { missingProfile = true; }), crew);
+    if (resolved?.ok === false && !(allowMissingProfile && missingProfile)) return resolved;
+    return resolved.ok ? resolved : undefined;
+  };
+  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'],
+    crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false,
+    readProfile = readPreparedRunStartProfile) => {
     const run = readRecord(input);
     const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
     if (!profileId && !secretReferenceOverlay) return null;
-    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile, crew) : undefined;
-    if (profile && !profile.ok) return profile;
+    const profile = profileId ? await readProfile(profileId, crew, allowMissingProfile) : undefined;
+    if (profile?.ok === false) return profile;
     const environmentVariables = SessionSpawnEnvironmentVariablesV2Schema.safeParse(run.environmentVariables).data;
     const selection = { profileId, secretReferenceOverlay, environmentVariables };
     const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async ({ ref, revision }) => {
@@ -128,5 +138,5 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       references: [...resourceIds].map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false })) }));
     return { definitions, secretRevisions: new Map(savedSecretResources.map(({ resourceId, revision }) => [resourceId, revision])) };
   };
-  return { readOperation, readAcpCatalog, readSavedSecretValues, readLaunchProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
+  return { readOperation, readAcpCatalog, readSavedSecretValues, readLaunchProfile, readPreparedRunStartProfile, prepareRunStartEnvironment, readAgentDefinition, readOwnAgentVersionSource };
 }

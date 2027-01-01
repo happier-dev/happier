@@ -18,8 +18,10 @@ import {
   readAgentRoutingIdForContributionIdentity,
 } from '@/plugins/projection/registry/agentRoutingIdentity';
 
-export function readDefaultSessionAgentTarget() {
-  const identity = readAgentCatalogSnapshot({ agentId: DEFAULT_AGENT_ID }).agentDefinitionsById.get(DEFAULT_AGENT_ID)?.identity;
+export function readDefaultSessionAgentTarget(
+  catalog: Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById'> = readAgentCatalogSnapshot({ agentId: DEFAULT_AGENT_ID }),
+) {
+  const identity = catalog.agentDefinitionsById.get(DEFAULT_AGENT_ID)?.identity;
   return identity ? listAgentExecutionTargetsV1(identity)[0] : undefined;
 }
 

@@ -2,6 +2,8 @@ import {
   SESSION_DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 as DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1,
   serializeCanonicalJsonForSessionMutationEqualityV1,
   deriveSessionMutationEqualityTagV1,
+  computeSessionMutationEqualityPlainDigestV1,
+  SessionMutationEqualityBase64UrlSha256V1Schema,
 } from '../sessions/mutations/sessionMutationEqualityV1.js';
 import {
   DiscussionMessageContentV1Schema,
@@ -11,10 +13,33 @@ import {
 } from './content.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from './replyTargets.js';
 import { DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from './participants.js';
+import { TaskResourceVersionV1Schema } from '../todos/taskResourceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { DiscussionAttachmentBindingsV1Schema, type DiscussionAttachmentBindingV1 } from './attachments.js';
 
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
+import { DiscussionIdSchema, DiscussionMessageIdSchema } from './references.js';
+import type { DiscussionMessageV1 } from './models.js';
+import { ArtifactCreateIdV1Schema } from '../artifacts/artifactIdV1.js';
+import { PrincipalRefV1Schema } from '../teams/principal.js';
+
 export { DISCUSSION_MUTATION_EQUALITY_HKDF_LABEL_V1 };
+
+export const DiscussionGuestPassOnSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionId: DiscussionIdSchema,
+  messageId: DiscussionMessageIdSchema,
+  contentVersion: SessionMutationEqualityBase64UrlSha256V1Schema,
+  answered: z.optional(z.strictObject({
+    messageId: DiscussionMessageIdSchema,
+    contentVersion: SessionMutationEqualityBase64UrlSha256V1Schema,
+  })),
+}));
+export type DiscussionGuestPassOnSourceV1 = z.infer<typeof DiscussionGuestPassOnSourceV1Schema>;
+
+export function computeDiscussionGuestPassOnContentVersionV1(content: DiscussionMessageV1['content']): string {
+  return computeSessionMutationEqualityPlainDigestV1(serializeCanonicalJsonForSessionMutationEqualityV1(content));
+}
 
 /**
  * Independent Discussion DEKs separate resources. A fixed resource namespace
@@ -33,12 +58,22 @@ export function deriveDiscussionMutationEqualityTagV1(params: Readonly<{
   });
 }
 
+/** The privately saved copy and the principals selected for access in the same Task post. */
+export const DiscussionReturnedEditionV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: ArtifactCreateIdV1Schema,
+  recipients: z.array(PrincipalRefV1Schema),
+  expectedTaskVersion: z.optional(TaskResourceVersionV1Schema),
+}));
+export type DiscussionReturnedEditionV1 = z.infer<typeof DiscussionReturnedEditionV1Schema>;
+
 export type DiscussionPostEqualityIntentV1 = Readonly<{
   content: DiscussionMessageContentV1;
   mentionedAccountIds: readonly string[];
   mentionedSessionIds?: readonly string[];
   replyTarget?: DiscussionReplyTargetV1;
   attachments?: readonly DiscussionAttachmentBindingV1[];
+  guestPassOnSource?: DiscussionGuestPassOnSourceV1;
+  returnedEdition?: DiscussionReturnedEditionV1;
 }>;
 
 export type DiscussionCreateEqualityIntentV1 = Readonly<{
@@ -50,6 +85,13 @@ export type DiscussionCreateEqualityIntentV1 = Readonly<{
 
 function normalizeMentionedIds(ids: readonly string[]): string[] {
   return Array.from(new Set(ids)).sort();
+}
+
+function normalizeReturnedEdition(edition: DiscussionReturnedEditionV1 | undefined) {
+  if (edition === undefined) return {};
+  const { artifactId, recipients } = edition;
+  // The Task version admits a new effect; it is not part of the authored post.
+  return { returnedEdition: { artifactId, recipients } };
 }
 
 function normalizeAttachments(bindings: readonly DiscussionAttachmentBindingV1[] | undefined) {
@@ -95,6 +137,7 @@ export function serializeDiscussionMutationEqualityIntentV1(
         localId: params.firstMessage.localId,
         content,
         ...normalizeAttachments(params.firstMessage.attachments),
+        ...normalizeReturnedEdition(params.firstMessage.returnedEdition),
         mentionedAccountIds: normalizeMentionedIds(params.firstMessage.mentionedAccountIds),
         ...(params.firstMessage.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.firstMessage.mentionedSessionIds) } : {}),
         ...(replyTarget === undefined ? {} : { replyTarget }),
@@ -106,7 +149,9 @@ export function serializeDiscussionMutationEqualityIntentV1(
     v: 1,
     kind: 'post',
     content,
+    ...(params.guestPassOnSource === undefined ? {} : { guestPassOnSource: DiscussionGuestPassOnSourceV1Schema.parse(params.guestPassOnSource) }),
     ...normalizeAttachments(params.attachments),
+    ...normalizeReturnedEdition(params.returnedEdition),
     mentionedAccountIds: normalizeMentionedIds(params.mentionedAccountIds),
     ...(params.mentionedSessionIds?.length ? { mentionedSessionIds: normalizeMentionedIds(params.mentionedSessionIds) } : {}),
     ...(params.replyTarget === undefined ? {} : { replyTarget: DiscussionReplyTargetV1Schema.parse(params.replyTarget) }),

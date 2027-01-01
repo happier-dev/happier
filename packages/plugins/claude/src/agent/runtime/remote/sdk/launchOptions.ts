@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { AgentSessionProviderBinding, AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { QueryOptions } from '../../../sdk/types.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
@@ -17,12 +18,13 @@ import type { ClaudeAgentSdkTurnOperationsParams } from './session.js';
 /** Turn and resumed control queries share every prefix-affecting launch decision. */
 export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOperationsParams, state: ClaudePermissionModeInput & Readonly<{
     skills: AgentSessionSkillDelivery | undefined;
-    workspaceWrites: 'allow' | 'deny';
+    workspaceWrites: RoleWorkspaceWritesV1;
     modelId: string | null;
     providerModel: AgentSessionProviderBinding['model'] | undefined;
     fallbackModel: string | null;
     effort: string | null;
     ultracode: boolean;
+    nativeUsageLimitWaiting?: false;
     hookPluginDir: string | null;
     mcpServers: ClaudeAgentSdkTurnOperationsParams['mcpServers'];
     skillOverrides: Readonly<Record<string, 'off'>>;
@@ -74,6 +76,7 @@ export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTur
             ...(state.onMcpElicitation ? { onMcpElicitation: state.onMcpElicitation } : {}),
             ...(state.getOAuthToken ? { getOAuthToken: state.getOAuthToken } : {}),
             ...advancedOptions,
+            nativeUsageLimitWaiting: state.nativeUsageLimitWaiting,
             ...(params.enableFileCheckpointing ? { enableFileCheckpointing: true } : {}),
             allowedTools: params.allowedTools, unlistedTools: params.unlistedTools,
             settingSources: params.unlistedTools === 'deny' && !state.hookPluginDir ? [] : params.settingSources,

@@ -6,17 +6,19 @@ import { HappierPressable, PieceMark, PiecePicture, type PiecePictureGroup, type
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
+import { useClaimedTaskGroups } from '@/components/work/status/useClaimedTaskGroups';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
+import { refusalWords } from './PlanTaskSave';
 import type { PlanVersionChange, PlanVersionPhase } from './planTaskSaveState';
 
 /** What goes on is only said for reassurance, so a long list opens on a press. */
 const SHOWN = 5;
 const MARK_PX = 16;
 
-type Task = Readonly<{ id: string; title: string }>;
+type Task = Readonly<{ id: string; title: string; agent?: React.ReactNode }>;
 
 function groupOf({ key, title, tasks }: PlanVersionPhase, several: boolean): PiecePictureGroup {
     // What falls away is drawn, but no longer counts.
@@ -35,15 +37,27 @@ function groupOf({ key, title, tasks }: PlanVersionPhase, several: boolean): Pie
 /** What the new version of a plan does to its saved job, laid over the job itself. */
 export function PlanVersionChangeView(props: Readonly<{
     change: PlanVersionChange;
+    serverId: string | null;
     onOpenTask: (taskId: string) => void;
+    renderNewTaskAgent: (taskId: string) => React.ReactNode;
     testID: string;
 }>) {
     const styles = stylesheet;
     const theme = useWorkTheme();
     const { change, onOpenTask, testID } = props;
-    const { picture } = change;
+    const claims = React.useMemo(() => change.picture.flatMap(phase => phase.tasks.flatMap(({ id, claim }) =>
+        claim ? [{ id, ...claim }] : [])), [change.picture]);
+    const live = useClaimedTaskGroups(props.serverId, claims);
+    const picture = React.useMemo(() => change.picture.map(phase => ({
+        ...phase, tasks: phase.tasks.map(task => {
+            const group = task.claim ? live.get(task.id) : undefined;
+            return group === undefined ? task : { ...task, state: group };
+        }),
+    })), [change.picture, live]);
     const groups = React.useMemo(() => picture.map(phase => groupOf(phase, picture.length > 1)), [picture]);
     const tasks = React.useMemo(() => new Map(picture.flatMap(phase => phase.tasks.map(task => [task.id, task] as const))), [picture]);
+    const stopped = change.goesOn.filter(({ id }) => tasks.get(id)?.state === 'stopped').length;
+    const allStopped = stopped > 0 && stopped === change.goesOn.length;
     const describe = React.useCallback((key: string) => {
         const task = tasks.get(key)!;
         return { title: task.title, state: task.state === 'new' ? t('session.planOutput.versionMarkNew')
@@ -53,7 +67,7 @@ export function PlanVersionChangeView(props: Readonly<{
     const open = React.useCallback((key: string) => { if (tasks.get(key)?.state !== 'new') onOpenTask(key); }, [onOpenTask, tasks]);
     const phases = new Set(change.added.map(task => task.phase));
     const [only] = phases;
-    const added = [...change.addedPhases.map((title, index) => ({ id: `phase-${index}`, title: t('session.planOutput.versionPhase', { name: title }) })), ...change.added];
+    const added = [...change.addedPhases.map((title, index) => ({ id: `phase-${index}`, title: t('session.planOutput.versionPhase', { name: title }) })), ...change.added.map(task => ({ ...task, agent: props.renderNewTaskAgent(task.id) }))];
     return (
         <View testID={testID} style={styles.page}>
             <Unchanged change={change} testID={`${testID}-note`} />
@@ -64,8 +78,9 @@ export function PlanVersionChangeView(props: Readonly<{
                     note={change.addedPhases.length === 0 && phases.size === 1 && only ? t('session.planOutput.versionAllIn', { name: only }) : undefined} />
                 <Part mark="gone" title={t('session.planOutput.versionGone', { count: change.gone.length })} tasks={change.gone} testID={`${testID}-gone`}
                     note={t('session.planOutput.versionNotBegun')} onOpen={onOpenTask} />
-                <Part mark="working" title={t('session.planOutput.versionStays', { count: change.goesOn.length })} tasks={change.goesOn} testID={`${testID}-stays`}
-                    note={t('session.planOutput.versionKept')} onOpen={onOpenTask} shown={SHOWN} />
+                <Part mark={allStopped ? 'stopped' : 'working'} title={t('session.planOutput.versionStays', { count: change.goesOn.length })}
+                    tasks={change.goesOn} testID={`${testID}-stays`} onOpen={onOpenTask} shown={SHOWN}
+                    note={allStopped ? describePieceGroup('stopped') : stopped === 0 ? t('session.planOutput.versionKept', { count: change.goesOn.length }) : undefined} />
             </View>
             {change.rearranged > 0 ? <Text style={styles.quiet}>{t('session.planOutput.versionRearranged', { count: change.rearranged })}</Text> : null}
         </View>
@@ -75,9 +90,9 @@ export function PlanVersionChangeView(props: Readonly<{
 /** The person pressed, and the job stayed as it was: why, and what the same press does now. */
 function Unchanged({ change, testID }: Readonly<{ change: PlanVersionChange; testID: string }>) {
     const styles = stylesheet;
-    const { readAgain, keeps } = change;
-    if (!readAgain && !keeps?.length) return null;
-    const words = keeps?.length ? keeps.map(({ title }) => t('session.planOutput.versionKeeps', { name: title })).join(' ')
+    const { readAgain, keeps, refused } = change;
+    if (!refused && !readAgain && !keeps?.length) return null;
+    const words = refused ? refusalWords(refused) : keeps?.length ? keeps.map(({ title }) => t('session.planOutput.versionKeeps', { name: title })).join(' ')
         : readAgain!.began.length === 0 ? t('session.planOutput.versionReadAgain')
         : t('session.planOutput.versionBegan', { names: joinList(readAgain!.began.map(name => t('session.planOutput.quotedTask', { name }))),
             began: readAgain!.began.length, count: change.gone.length, before: readAgain!.goneBefore });
@@ -112,9 +127,9 @@ function Part(props: Readonly<{
             </View>
             <View style={styles.names}>
                 {props.note ? <Text style={styles.quiet}>{props.note}</Text> : null}
-                {tasks.map(({ id, title }) => onOpen
+                {tasks.map(({ id, title, agent }) => onOpen
                     ? <HappierPressable key={id} accessibilityRole="link" onPress={() => onOpen(id)} style={styles.line}>{name(title)}</HappierPressable>
-                    : <View key={id} style={styles.line}>{name(title)}</View>)}
+                    : <View key={id} style={styles.line}>{name(title)}{agent}</View>)}
                 {more > 0 ? (
                     <HappierPressable testID={`${props.testID}-more`} accessibilityRole="button" expanded={false} onPress={() => setAll(true)} style={styles.line}>
                         <Text style={styles.quiet}>{t('session.planOutput.versionMore', { count: more })}</Text>

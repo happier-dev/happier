@@ -2,7 +2,7 @@ import { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/session
 import { resolveLastViewedSessionSeq } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { type SessionMessageObservationFactsV1} from '@happier-dev/protocol/sessions';
-import { type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { type SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { clearStoppedRuntimePresence, didSessionRuntimeObservationRecover, readSessionFullPublicationUpdatedAt, sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/readState/sessionViewer';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -70,6 +70,7 @@ import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection
 import { reconcileSessionLifecycleProjection } from '@/sync/domains/session/sessionLifecycleProjection';
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 import { notifyExecutionRunActivityFromUpdate } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/resultActivity';
 import { notifyTeamCredentialUsageChanged } from '@/sync/engine/teams/teamCredentialUsageChanges';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -172,7 +173,7 @@ function normalizeNonnegativeInt(value: unknown, fallback: number): number {
 
 type DurableMessageProjectionPatchPayload = Readonly<{
     updateData: ApiUpdateContainer;
-    rawMessage: SessionMessageObservationFactsV1 | SessionMessageV1 | undefined;
+    rawMessage: SessionMessageObservationFactsV1 | SessionMessagePageRowV1 | undefined;
     messageSeq: number | null;
 }>;
 
@@ -219,7 +220,7 @@ function describeAgentRequests(
             requestId, turnId: sourceTurnId, requestKind,
             ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
             ...(sameTurn && (requestCreatedAt === undefined || request.createdAt === requestCreatedAt)
-                ? { toolName: request.tool, toolArgs: request.arguments } : {}),
+                ? { toolName: request.tool, toolArgs: request.arguments, questionV1: request.questionV1 } : {}),
         };
     });
 }
@@ -1125,7 +1126,7 @@ function applyCacheOnlySessionUpdateProjectionPatch(params: Readonly<{
 function applyCacheOnlyDurableMessageProjectionPatch(params: Readonly<{
     address: SessionAddress;
     updateData: ApiUpdateContainer;
-    rawMessage: SessionMessageObservationFactsV1 | SessionMessageV1 | undefined;
+    rawMessage: SessionMessageObservationFactsV1 | SessionMessagePageRowV1 | undefined;
     messageSeq: number | null;
     shouldContinue?: () => boolean;
 }>): boolean {
@@ -2304,7 +2305,7 @@ export async function handleUpdateContainer(params: {
         let keyResolution = (machineUpdate.access === undefined && expectedAccountMode === undefined)
             || (!runnerTrust && encryption && !isPlainMachineDataKeyMarker(publishedDataEncryptionKey))
             ? { status: 'unavailable' as const }
-            : resolvePublishedMachineDataEncryptionKeyV1({
+            : await resolvePublishedMachineDataEncryptionKeyV1({
             machine: {
                 id: machineId,
                 kind: machineUpdate.kind,
@@ -2879,7 +2880,7 @@ export function handleEphemeralSocketUpdate(params: {
     } else if (updateData.type === 'scm-diff-summary-result-updated') {
         if (!shouldContinue()) return Promise.resolve();
         notifyScmDiffSummaryResultActivity(sourceServerId, updateData);
-    } else if (updateData.type === 'execution-run-updated') {
+    } else if (updateData.type === 'execution-run-updated' || updateData.type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1) {
         if (!shouldContinue()) return Promise.resolve();
         notifyExecutionRunActivityFromUpdate(sourceServerId, updateData);
     } else if (updateData.type === 'usage' || updateData.type === 'usage-sources-invalidated') {

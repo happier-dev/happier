@@ -116,7 +116,7 @@ describe('Environment start-first native generation', () => {
             let restoring = false;
             // Only the Caddy HTTP exchange is substituted; the native route
             // materializer, exact prior-material check and acknowledgement are real.
-            const routeOwner = createNativeCaddyRoutes({ machineId: 'machine', installationId: 'installation', privateKey: new Uint8Array(64),
+            const routeOwner = createNativeCaddyRoutes({ machineId: 'machine', installationId: 'installation',
                 async exchange(request) {
                     request.signal?.throwIfAborted();
                     if (request.method === 'GET') return { status: 200, etag: `"v${version}"`, value: { routes: structuredClone(nativeRoutes), errors: { routes: [] } } };

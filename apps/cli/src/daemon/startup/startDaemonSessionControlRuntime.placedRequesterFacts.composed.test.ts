@@ -12,6 +12,11 @@ import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/insta
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
+import { prepareSessionMcpNativeLaunch } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
+import { readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
+
 import { writeStoredCredentialsForServerId } from '@/persistence';
 
 import { AgentRuntimeDaemonServiceRequestV1Schema, type AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -343,6 +348,59 @@ async function createGuestSessionOnAnotherPersonsMachine() {
   };
   return { h, home, reads, expectRequesterReadsOnly, expectRefusedWithoutHomeRead };
 }
+
+it('starts native MCP placement for a Restricted member with no selected servers and refuses custodian placement', async () => {
+  const { h, reads } = await createGuestSessionOnAnotherPersonsMachine();
+  const bootstrap = h.requester.bootstrap;
+  // This is the tracked state after a signed Restricted birth without an Account sign-in.
+  const attribution = { ...bootstrap.attribution, serverId: HOME };
+  h.tracked.requesterSessionRuntimeContext = undefined;
+  h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId: HOME };
+  const readHome = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    const path = new URL(String(url)).pathname;
+    if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+      reads.push({ path, owner: 'custodian' });
+      throw new Error('A Restricted runner has no Account MCP catalog');
+    }
+    return await readHome(url, config);
+  });
+
+  expect(await h.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'selected_mcp' } })).toMatchObject({
+    ok: true, result: { facts: { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {} } },
+  });
+  const demand = { kind: 'admitted_facts.read', demand: { kind: 'session_native_mcp_requester' } } as const;
+  const readScopedRequester = async (signal?: AbortSignal) => {
+    const response = await h.dispatch(demand, undefined, signal);
+    return response.ok && response.result.kind === 'admitted_facts'
+      && response.result.facts.kind === 'session_native_mcp_requester' ? response.result.facts : null;
+  };
+  const place = (accountId: string) => {
+    const member = { ...deriveAgentIsolationMemberIdentity({ requester: { ...attribution, accountId },
+      homeServerIdentityId: HOME }), agentUid: 2404, agentGid: 2404 };
+    return prepareSessionMcpNativeLaunch({
+      launch: { agentIsolationMemberIdentity: member, agentIsolationRuntimeHome: member.home + '/runtime' },
+      isolationEnabled: true, readExecutionHome: () => HOME, signal: h.signal,
+      readScopedRequester,
+      readExecutionSource: () => readMcpExecutionSource({
+        credentials: WITHHELD_SESSION_CREDENTIALS, catalogCredentials: null,
+        sessionId: h.sessionId, machineId: attribution.machineId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+        accountSession: { serverId: bootstrap.attribution.serverId, homeServerIdentityId: HOME, isCurrent: () => true },
+        signal: h.signal,
+      }),
+    });
+  };
+  await expect(place('requester')).resolves.toMatchObject({
+    material: { identity: { agentUid: 2404 }, target: { memberIdentity: { requester: attribution } } },
+    source: { kind: 'requester', identity: { requester: attribution } },
+  });
+  expect(await readScopedRequester()).toEqual({
+    kind: 'session_native_mcp_requester', requester: attribution, homeServerIdentityId: HOME,
+  });
+  await expect(place('custodian')).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+  expect(await h.dispatch(demand, '0c51ed10-af53-4f91-a77e-462b16e22755')).toMatchObject(UNAVAILABLE);
+  expect(reads).toEqual([]);
+});
 
 it('reads the guest’s own Project prompt and refuses it once the Session belongs to another person', async () => {
   const { h, home, reads, expectRequesterReadsOnly, expectRefusedWithoutHomeRead } = await createGuestSessionOnAnotherPersonsMachine();

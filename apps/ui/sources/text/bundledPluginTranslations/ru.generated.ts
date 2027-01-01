@@ -122,6 +122,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "discord.automation.messageSource.setup.title": "Отслеживать канал Discord",
   "forgeCi.annotations.more": "Загрузить ещё аннотации",
   "forgeCi.artifacts.more": "Загрузить ещё артефакты",
+  "forgeCi.failure.handoffNote": "Агент получает эту сводку, журнал шага и аннотации.",
   "forgeCi.jobs.more": "Загрузить ещё задания",
   "forgeCi.log.copyLoaded": "Копировать загруженный журнал",
   "forgeCi.log.jumpLoadedEnd": "Перейти к концу загруженного журнала",
@@ -138,6 +139,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "forgeCi.state.refusedAs.machineLogin": "Happier использовал вход через {forge} CLI на этом компьютере: {login}.",
   "forgeCi.state.retry": "Повторить",
   "forgeCi.state.tryAgain": "Повторить попытку",
+  "forgeCi.status.waiting": "Ожидает",
+  "forgeCi.status.waitingForYou": "Ожидает вас",
   "machineBoat.presentation.compute": "Работающие вычисления",
   "machineBoat.presentation.description": "Песочницы с размещением в ЕС",
   "machineBoat.presentation.kind": "песочница",
@@ -639,6 +642,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.actions.read-series": "Прочитать ряды представления данных",
   "plugins.analytics-views.actions.update": "Обновить представление данных",
   "plugins.analytics-views.widget.description": "Результаты сохранённого запроса за выбранный период.",
+  "plugins.analyticsViews.category.direct": "Прямые заходы",
   "plugins.analyticsViews.page.asOf": "данные на {time}",
   "plugins.analyticsViews.page.askAgent": "Спросить агента",
   "plugins.analyticsViews.page.askPrompt": "Помоги мне разобраться в этом представлении данных.",
@@ -647,7 +651,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "Выберите представление данных на доске",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector находится на другом компьютере.",
   "plugins.analyticsViews.page.databaseQuery": "Запрос к базе данных",
-  "plugins.analyticsViews.page.databaseUnavailable": "Эта база данных недоступна. Проверьте её подключение и машину, затем повторите попытку.",
   "plugins.analyticsViews.page.deprecatedQuery": "Устаревший запрос",
   "plugins.analyticsViews.page.draftQuery": "Черновик запроса",
   "plugins.analyticsViews.page.editChart": "Изменить график",
@@ -1337,7 +1340,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "Вы получаете уведомление; агент не пробуждается.",
   "plugins.channels.prWatch.mode.off": "Выкл.",
   "plugins.channels.prWatch.mode.offDescription": "PR остаются связанными; ничего не отслеживается.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Также архивировать сессию",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Архивировать сессию, когда её PR сольют",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Только когда она простаивает и ничто не ждёт вас. Архивирование можно отменить.",
   "plugins.channels.prWatch.settings.defaultMode": "Режим по умолчанию",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Что агент может делать, когда отслеживаемый PR меняется. Каждая сессия может изменить это. Анализировать, Исправлять и Автоисправление могут возобновить архивированную сессию.",
@@ -2127,6 +2130,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.channelFile": "Файл канала",
   "plugins.channels.text.channels": "Каналы",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Подсказка без содержимого: заново прочитать достоверный список подключений провайдера.",
+  "plugins.channels.text.conversationAnswerText": "Ответ",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis": "Принимает сообщения и отправляет ответы на этом компьютере.",
   "plugins.channels.text.createBinding": "Привязать разговор",
   "plugins.channels.text.createChallenge": "Создать код",
@@ -2177,6 +2181,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.retryThisConversationPollQuestion": "Повторить опрос этой беседы?",
   "plugins.channels.text.saveBindingState": "Сохранить",
   "plugins.channels.text.send": "Отправить",
+  "plugins.channels.text.sendConversationAnswer": "Отправить ответ в беседу",
   "plugins.channels.text.setConversationBindingEnabledState": "Включить или выключить привязанный разговор",
   "plugins.channels.text.startConversation": "Начать беседу",
   "plugins.channels.text.startThisConversationQuestion": "Начать эту беседу?",
@@ -2307,6 +2312,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.actions.connections.save-for-team": "Сохранить подключение для команды",
   "plugins.database.actions.connections.share-read-only": "Дать команде доступ к подключению на чтение",
   "plugins.database.actions.connections.unshare": "Закрыть команде доступ к подключению",
+  "plugins.database.actions.queries.connection-placement": "Прочитать, на каком компьютере находится подключение сохранённого запроса",
   "plugins.database.actions.queries.delete": "Удалить сохранённый запрос",
   "plugins.database.actions.queries.deprecate": "Пометить версию запроса как устаревшую",
   "plugins.database.actions.queries.list": "Показать сохранённые запросы к базе данных",
@@ -2575,6 +2581,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.parameterType": "Тип параметра {placeholder}",
   "plugins.database.console.parameterValue": "Значение параметра {placeholder}",
   "plugins.database.console.parametersLead": "Параметры передаются отдельно от текста инструкции",
+  "plugins.database.console.parametersLine": "Строка {line}",
   "plugins.database.console.partial": "Показаны первые строки · всего {count}",
   "plugins.database.console.read": "Чтение",
   "plugins.database.console.readModeChooseWrite": "Эта инструкция изменяет базу данных. Выберите «Запись», чтобы выполнить её.",
@@ -2632,6 +2639,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_connection_share_grant_unfinished": "Подключение связано с сохранённым секретом. Настройка доступа команды не завершена. Поделитесь снова, чтобы продолжить.",
   "plugins.database.failure.database_connection_share_link_unfinished": "Секрет сохранён. Его ещё нужно связать с подключением. Поделитесь снова, чтобы продолжить.",
   "plugins.database.failure.database_connection_unavailable": "Подключение к базе данных недоступно, поэтому проверьте, что база запущена и доступна, и повторите попытку.",
+  "plugins.database.failure.database_connection_wrong_installation": "Это подключение сохранено в другой установке Happier CLI на этом компьютере. Используйте исходную установку или сохраните подключение заново.",
+  "plugins.database.failure.database_connection_wrong_machine": "Это подключение сохранено на другом компьютере. Выберите компьютер, на котором вы его сохранили.",
   "plugins.database.failure.database_editing_off": "Редактирование этой базы данных отключено, поэтому ничего не изменено.",
   "plugins.database.failure.database_not_an_editor": "Изменения могут вносить только редакторы этой базы данных, поэтому ничего не изменено.",
   "plugins.database.failure.database_outcome_unknown": "Workbench не смог подтвердить результат, поэтому проверьте изменения в базе перед повторной попыткой.",
@@ -2981,6 +2990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.deprecate": "Пометить версию {revision} как устаревшую",
   "plugins.database.savedQuery.deprecated": "Устарел",
   "plugins.database.savedQuery.draft": "Черновик",
+  "plugins.database.savedQuery.earlierRevisions": "Более ранние версии",
   "plugins.database.savedQuery.editDefaults": "Изменить значения параметров по умолчанию",
   "plugins.database.savedQuery.editViewChart": "Изменить график",
   "plugins.database.savedQuery.edited": "Изменён, не сохранён",
@@ -3400,6 +3410,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.failure.design_preview_source_unavailable": "Дизайн, на котором основан этот предпросмотр, больше недоступен.",
   "plugins.design.failure.design_renderer_unavailable": "На этой машине нельзя выполнить рендеринг дизайна.",
   "plugins.design.failure.design_repo_file_invalid": "Этот файл дизайна в репозитории не удаётся прочитать.",
+  "plugins.design.failure.design_repo_folder_taken": "В этой папке уже есть дизайн. Выберите другое имя.",
   "plugins.design.failure.design_source_approval_required": "Одобрите этот запрос, чтобы продолжить.",
   "plugins.design.failure.design_source_unavailable": "Выбранное изображение или папка недоступны на этой машине.",
   "plugins.design.failure.design_template_invalid_values": "Одно из значений в этих строках нельзя использовать.",
@@ -3532,6 +3543,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.1Page": "1 страница",
   "plugins.design.ui.1ParameterEveryFormatUpdates": "1 параметр · все форматы обновляются сразу",
   "plugins.design.ui.1Person": "1 человек",
+  "plugins.design.ui.1Picture": "1 фото",
   "plugins.design.ui.1PlacementInThisDesign": "1 размещение в этом дизайне устарело",
   "plugins.design.ui.1Reaction": "1 реакция",
   "plugins.design.ui.1Reference": "1 референс",
@@ -3560,6 +3572,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.aUrlAnImageOr": "URL, изображение или окно приложения. Настроенная сессия воссоздаст их как редактируемые фреймы.",
   "plugins.design.ui.aUrlImageOrApp": "URL, изображение или окно приложения, воссозданные как фреймы",
   "plugins.design.ui.aaLarge": "AA, крупный текст",
+  "plugins.design.ui.aboutTheOneTicked": "{name}, об одном отмеченном фото",
+  "plugins.design.ui.aboutThePhotos": "{name}, о фото",
+  "plugins.design.ui.aboutTheTicked": "{name}, об отмеченных фото ({number})",
   "plugins.design.ui.accept": "Принять",
   "plugins.design.ui.acceptTheModelLicenseIn": "Перед удалением фона примите лицензию модели в разделе «Локальные модели».",
   "plugins.design.ui.acceptingSavesRevision": "При принятии сохранится версия {value}",
@@ -3717,6 +3732,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.askTheAgentToAdd": " Попросите агента добавить их или подключите дизайн-систему.",
   "plugins.design.ui.askTheAgentToAdjust": "Попросите агента подправить окружающий макет или разблокируйте {name}, чтобы внести изменение.",
   "plugins.design.ui.askToUpdateIt": "Попросить об обновлении: {proposer}",
+  "plugins.design.ui.asksYou": "{name} спрашивает",
   "plugins.design.ui.assetRoles": "Роли ресурсов",
   "plugins.design.ui.assets": "Ресурсы",
   "plugins.design.ui.attachedExpressions": "Прикреплённые стикеры и GIF",
@@ -3877,7 +3893,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "Комментарий: {someone}, {where}",
   "plugins.design.ui.commentModeChanged": "Режим шифрования этого элемента изменился. Откройте его заново и начните новый комментарий. Ваш текст сохранён.",
   "plugins.design.ui.commentOnDesign": "Комментировать дизайн",
-  "plugins.design.ui.commentPostingNotConfirmed": "Публикация не подтверждена. Нажмите «Отправить» ещё раз. Ваше сообщение не будет опубликовано дважды.",
+  "plugins.design.ui.commentPostingNotConfirmed": "Публикация не подтверждена. Нажмите «{button}» ещё раз. Ваше сообщение не будет опубликовано дважды.",
   "plugins.design.ui.commentShort": "Коммент.",
   "plugins.design.ui.commentThread": "Ветка комментариев",
   "plugins.design.ui.comments": "Комментарии",
@@ -4068,6 +4084,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.editAltText": "Изменить альтернативный текст",
   "plugins.design.ui.editCss": "Изменить CSS",
   "plugins.design.ui.editFilters": "Изменить фильтры",
+  "plugins.design.ui.editPhotos": "Изменить",
   "plugins.design.ui.editRow": "Изменить строку {value}",
   "plugins.design.ui.editStrippedPreview": "Редактировать упрощённый предпросмотр",
   "plugins.design.ui.editStrippedPreviewFor": "Редактировать упрощённый предпросмотр: {file}",
@@ -4202,6 +4219,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF недоступен",
   "plugins.design.ui.giveAgentsInASense": "Дайте агентам в {name} чувство вкуса",
   "plugins.design.ui.goesOntoThePage": "Появится на вашей странице. Без релиза.",
+  "plugins.design.ui.goesToAgentInThisSession": "Отправляется в эту сессию (агент: {agent}) и всем, у кого есть к ней доступ. Новый дизайн не запрашивается.",
   "plugins.design.ui.goesToThisSessionAnd": "Отправляется в эту сессию и всем, у кого есть к ней доступ. Новый дизайн не запрашивается.",
   "plugins.design.ui.goesWithNextRelease": "Выйдет со следующим релизом.",
   "plugins.design.ui.googleFontsByName": "Google Fonts по названию",
@@ -4393,6 +4411,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.lines": "Линии",
   "plugins.design.ui.linkADesignSystemTo": "Подключите дизайн-систему, чтобы заливать её цветовыми токенами.",
   "plugins.design.ui.linkCards": "Карточки ссылок",
+  "plugins.design.ui.linkHasYourQuestion": "Ваш вопрос видит любой, у кого есть ссылка. Ответ появится здесь, на фото.",
   "plugins.design.ui.linkedDesignWorks": "Связанные работы Design",
   "plugins.design.ui.linkedFromTheImageStays": "По ссылке из {name}. Изображение остаётся в {name2}, указание автора следует за ним.",
   "plugins.design.ui.linkedTo": "Связано с: {title} · {name} {width}",
@@ -4464,6 +4483,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.moreRowsNeedAFix": "Ещё строк нужно исправить: {count}.",
   "plugins.design.ui.moreSpacious": "Просторнее",
   "plugins.design.ui.moreVariants": "Другие варианты",
+  "plugins.design.ui.moreWaysToStart": "Другие способы начать",
   "plugins.design.ui.moreWorkIsAvailable": "Доступны ещё работы.",
   "plugins.design.ui.moveDown": "Ниже",
   "plugins.design.ui.moveToAnotherProject": "Перенести в другой проект или отвязать",
@@ -4574,6 +4594,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "при извлечении",
   "plugins.design.ui.onThisHome": "в этом Home",
   "plugins.design.ui.oneFrameShownAtDesktop": "Один фрейм в ширине компьютера и телефона",
+  "plugins.design.ui.onePhotoIsGone": "Одного фото здесь больше нет",
   "plugins.design.ui.oneReferenceNeedsYou": "Одному референсу нужно Ваше участие",
   "plugins.design.ui.oneResponsiveFrameReadyTo": "Один адаптивный фрейм, готовый для набросков",
   "plugins.design.ui.oneSlide": "Один слайд",
@@ -4662,13 +4683,21 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.pdfIsRenderedOnA": "PDF создаётся на подключённой машине с управляемым Chromium.",
   "plugins.design.ui.pencil": "Карандаш",
   "plugins.design.ui.people": "Люди: {count}",
+  "plugins.design.ui.peopleHaveYourQuestion": "Ваш вопрос получен: {name}. Ответы появятся здесь, на фото.",
+  "plugins.design.ui.personHasThePhotos": "Теперь фото доступны: {name}. Ответ появится здесь, на фото.",
+  "plugins.design.ui.personHasYourQuestion": "Ваш вопрос получен: {name}. Ответ появится здесь, на фото.",
   "plugins.design.ui.phone": "Телефон",
+  "plugins.design.ui.photoTicked": "{title}, отмечено",
   "plugins.design.ui.photos": "Фото",
   "plugins.design.ui.photos2": "фото",
+  "plugins.design.ui.photosAreGone": "Фото, которых здесь больше нет: {count}",
+  "plugins.design.ui.photosAreShared": "Теперь фото может посмотреть любой, у кого есть ссылка. Его ответ появится здесь.",
+  "plugins.design.ui.photosNumberWords": "2,3,4,5,6,7,8,9,10",
   "plugins.design.ui.pickOneDesignSystemTo": "Выберите одну дизайн-систему для добавления.",
   "plugins.design.ui.pickOneWindowToRead": "Выберите одно окно для чтения.",
   "plugins.design.ui.pickPartsFromAtLeast": "Чтобы смешать, выберите части как минимум из двух вариантов.",
   "plugins.design.ui.pickingAGoogleFamilyAdds": "При выборе семейства Google оно добавляется в этот дизайн.",
+  "plugins.design.ui.pictures": "{count} фото",
   "plugins.design.ui.pinToLeftRail": "Закрепить слева",
   "plugins.design.ui.pinToRightRail": "Закрепить справа",
   "plugins.design.ui.placedComponentsStayLinkedTo": "Размещённые компоненты остаются связанными со своей библиотекой.",
@@ -4947,6 +4976,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.selectionColors": "Цвета выделения",
   "plugins.design.ui.send": "Отправить",
   "plugins.design.ui.sendThisThreadToThe": "Отправить эту ветку агенту",
+  "plugins.design.ui.sendTo": "Отправить: {name}",
   "plugins.design.ui.sendToSocial": "Отправить в Social",
   "plugins.design.ui.sending": "Отправка…",
   "plugins.design.ui.sendingToThisSession": "Отправка в эту сессию…",
@@ -4988,8 +5018,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.showToGuests": "Показать гостям",
   "plugins.design.ui.showTokensAs": "Показывать токены как",
   "plugins.design.ui.showWhen": "Показывать, когда",
+  "plugins.design.ui.showWholePhoto": "Показать фото целиком: {title}",
+  "plugins.design.ui.showsYou": "{name} показывает",
   "plugins.design.ui.sideBySide": "Рядом",
   "plugins.design.ui.signInToAHome": "Войдите в Home, чтобы использовать Design.",
+  "plugins.design.ui.signedInAnswer": "Вы вошли как {reader}. Ваш ответ останется с этими фото, и {name} может передать его дальше.",
   "plugins.design.ui.single": "По одному",
   "plugins.design.ui.singleOrBulk": "По одному или пакетно",
   "plugins.design.ui.size": "Размер",
@@ -5286,6 +5319,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.thisProjectCouldNotBe": "Не удалось связаться с этим проектом. Повторите попытку, когда его Home будет доступен.",
   "plugins.design.ui.thisProjectIsUnavailable": "Этот проект недоступен.",
   "plugins.design.ui.thisProjectsFiles": "Файлы этого проекта",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "Команда этого проекта требует входа её способом. Войдите на этом устройстве и откройте проект снова.",
   "plugins.design.ui.thisReferenceCannotBeRead": "Этот референс нельзя прочитать здесь.",
   "plugins.design.ui.thisReferenceCouldNotBe": "Не удалось прочитать этот референс.",
   "plugins.design.ui.thisRegistryCouldNotBe": "Не удалось связаться с этим реестром.",
@@ -5317,6 +5351,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "Токен: {name}",
   "plugins.design.ui.token2": "Токен",
   "plugins.design.ui.tokenName": "Имя токена",
+  "plugins.design.ui.tokenNameInUse": "Это имя уже используется.",
   "plugins.design.ui.tokenUnused": "Пока ни один слой его не использует.",
   "plugins.design.ui.tokenUsedBy": "Используется ({layers}, {frames}). Изменение перекрасит их.",
   "plugins.design.ui.tokenValue": "Значение {name}",
@@ -5431,8 +5466,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.window": "Окно",
   "plugins.design.ui.windowSeen": "окно просмотрено",
   "plugins.design.ui.with": "{design}; части: {parts}.",
+  "plugins.design.ui.withYourFillValues": "С заполненными вами значениями",
   "plugins.design.ui.work": "Дизайн",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Дизайны и дизайн-системы из всех ваших проектов и команд.",
   "plugins.design.ui.wrap": "Перенос",
+  "plugins.design.ui.writeAboutThem": "Напишите что-нибудь о них",
   "plugins.design.ui.you": "Вы",
   "plugins.design.ui.youCanStillDecideOn": "Вы по-прежнему можете принять решение по перечисленным здесь изменениям.",
   "plugins.design.ui.youDoNotHaveEdit": "У Вас нет права редактировать эту работу Design.",
@@ -5442,6 +5480,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.youRefined": "Вы доработали: {title}",
   "plugins.design.ui.youStartedKeepImproving": "Вы запустили дальнейшее улучшение",
   "plugins.design.ui.youStoppedKeepImprovingDuring": "Вы остановили улучшение в раунде {value}",
+  "plugins.design.ui.yourAnswer": "Ваш ответ",
   "plugins.design.ui.yourDesignIsUnchanged": "Ваш дизайн не изменён.",
   "plugins.design.ui.yourDesignPreferencesCouldNot": "Не удалось сохранить Ваши настройки Design.",
   "plugins.design.ui.yourDesignSystemsCouldNot": "Не удалось получить список Ваших дизайн-систем.",
@@ -5560,34 +5599,58 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.emptyDocument": "Нет содержимого для предпросмотра",
   "plugins.documentPreviews.epub": "EPUB",
   "plugins.documentPreviews.expand": "Развернуть {name}",
+  "plugins.documentPreviews.find.close": "Закрыть поиск",
+  "plugins.documentPreviews.find.count": "{index} из {total}",
+  "plugins.documentPreviews.find.first": "Показаны первые совпадения: {total}",
+  "plugins.documentPreviews.find.matchCase": "Учитывать регистр",
+  "plugins.documentPreviews.find.matches": "Совпадений: {total}",
+  "plugins.documentPreviews.find.next": "Следующее совпадение",
+  "plugins.documentPreviews.find.noMatches": "Ничего не найдено",
+  "plugins.documentPreviews.find.options": "Параметры поиска",
+  "plugins.documentPreviews.find.previous": "Предыдущее совпадение",
+  "plugins.documentPreviews.find.searching": "пока",
+  "plugins.documentPreviews.find.unavailable": "Поиск недоступен",
+  "plugins.documentPreviews.find.workbook": "Найти в книге",
   "plugins.documentPreviews.handoff": "Скачайте оригинал через меню файла.",
   "plugins.documentPreviews.limit": "Достигнут предел предпросмотра",
   "plugins.documentPreviews.noChapters": "Нет глав",
   "plugins.documentPreviews.office.approvalCell": "Ячейка",
   "plugins.documentPreviews.office.approvalDescription": "Описание изображения",
   "plugins.documentPreviews.office.approvalFile": "Файл",
+  "plugins.documentPreviews.office.approvalHeading": "Под заголовком",
+  "plugins.documentPreviews.office.approvalKeptFile": "Файл, сохранённый в Happier",
   "plugins.documentPreviews.office.approvalNow": "Сейчас",
+  "plugins.documentPreviews.office.approvalParagraph": "Абзац",
   "plugins.documentPreviews.office.approvalPicture": "Новое изображение",
-  "plugins.documentPreviews.office.approvalPlace": "Место",
+  "plugins.documentPreviews.office.approvalPictureNow": "Изображение на слайде",
+  "plugins.documentPreviews.office.approvalPictureSent": "изображение, отправленное с этим запросом",
+  "plugins.documentPreviews.office.approvalPlace": "Описание места",
   "plugins.documentPreviews.office.approvalReplaces": "Заменяет",
+  "plugins.documentPreviews.office.approvalSheet": "Лист",
+  "plugins.documentPreviews.office.approvalSlide": "Слайд",
   "plugins.documentPreviews.office.approvalText": "Новый текст",
   "plugins.documentPreviews.office.approvalValue": "Новое значение",
   "plugins.documentPreviews.office.confirmEdit": "Внести это изменение в файл?",
   "plugins.documentPreviews.office.edit": "Изменить файл Office",
+  "plugins.documentPreviews.office.editHelp": "Укажите место в файле, каждое новое значение или текст и то, что там сейчас: для ячейки в «was» — сохранённое значение или «=» и формулу; для абзаца или текста слайда — в «text» места. Меняйте за один вызов только один лист. В операциях абзацы и слайды считаются с 1. Для абзаца, текста слайда или изображения сначала прочитайте место и передайте «operationPlace» из ответа без изменений как место операции. Если файл изменился, сначала прочитайте место заново. Чтобы отменить или повторить прежнее изменение, отправьте место и нужное значение. «Оставить», «Отменить» и «Применить снова» — для человека у файла.",
   "plugins.documentPreviews.office.inspect": "Прочитать файл Office",
-  "plugins.documentPreviews.officePage.addToMessage": "Добавить в сообщение",
+  "plugins.documentPreviews.officePage.addToMessage": "В сообщение",
   "plugins.documentPreviews.officePage.allChanges": "Изменения: {count}",
+  "plugins.documentPreviews.officePage.anotherPicture": "Другое изображение",
   "plugins.documentPreviews.officePage.answerFirst": "Сначала оставьте или отмените последнее изменение",
   "plugins.documentPreviews.officePage.applyAgain": "Применить снова",
   "plugins.documentPreviews.officePage.before": "Было",
   "plugins.documentPreviews.officePage.cell": "{sheet}, {cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}, {from}–{to}",
   "plugins.documentPreviews.officePage.change": "Изменение",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Этот файл изменили после этой правки. Он показан таким, какой он сейчас.",
   "plugins.documentPreviews.officePage.checkAgain": "Проверить снова",
   "plugins.documentPreviews.officePage.clearSelection": "Снять выделение",
   "plugins.documentPreviews.officePage.copied": "Скопировано",
   "plugins.documentPreviews.officePage.copy": "Копировать",
   "plugins.documentPreviews.officePage.couldNotCheck": "Не удалось проверить, есть ли изменение в файле.",
+  "plugins.documentPreviews.officePage.croppedSame": "Обрезано под то же место.",
+  "plugins.documentPreviews.officePage.effectsGone": "Эффектов прежнего изображения на этом нет.",
   "plugins.documentPreviews.officePage.empty": "пусто",
   "plugins.documentPreviews.officePage.follows": "{name}: сейчас {after}, было {before}.",
   "plugins.documentPreviews.officePage.font": "На этом компьютере нет шрифта {font}, вместо него показан другой.",
@@ -5595,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "На этом компьютере нет шрифтов {fonts}, вместо них показаны другие.",
   "plugins.documentPreviews.officePage.fromBefore": "от прежнего",
   "plugins.documentPreviews.officePage.fromDevice": "С этого устройства",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "Откроется отдельное окно для изображений",
   "plugins.documentPreviews.officePage.fromFiles": "Из «Файлов»",
   "plugins.documentPreviews.officePage.isChanged": "С тех пор этот файл кто-то изменил. Отсюда отменить изменение нельзя.",
   "plugins.documentPreviews.officePage.isOriginal": "Файл такой же, как был. Изменения в нём нет.",
@@ -5603,31 +5667,46 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.keepAll": "Оставить все",
   "plugins.documentPreviews.officePage.kept": "Оставлено",
   "plugins.documentPreviews.officePage.leaveIt": "Оставить так",
+  "plugins.documentPreviews.officePage.mayRemain": "Прежнее изображение, возможно, осталось в этом файле.",
   "plugins.documentPreviews.officePage.moreRows": "и ещё строк: {count}",
+  "plugins.documentPreviews.officePage.newText": "Новый текст на слайде {number}",
   "plugins.documentPreviews.officePage.newWords": "Новый текст в этом абзаце",
+  "plugins.documentPreviews.officePage.newerNotShown": "Последнюю версию этого файла нельзя показать. Это предыдущая.",
   "plugins.documentPreviews.officePage.next": "Следующее изменение",
+  "plugins.documentPreviews.officePage.noAnswer": "Этот компьютер не ответил.",
   "plugins.documentPreviews.officePage.noMessage": "Сначала откройте сеанс, затем добавьте это в сообщение.",
   "plugins.documentPreviews.officePage.notAdded": "Не удалось добавить это в сообщение.",
+  "plugins.documentPreviews.officePage.notCopied": "Не удалось скопировать это здесь.",
+  "plugins.documentPreviews.officePage.notSentYet": "Изменение пока не удалось отправить.",
   "plugins.documentPreviews.officePage.notUndone": "Не получилось. Файл такой, каким вы видите его здесь.",
   "plugins.documentPreviews.officePage.ofChanges": "Изменение {number} из {count}",
   "plugins.documentPreviews.officePage.ok": "ОК",
   "plugins.documentPreviews.officePage.onSlide": "{slide}, «{text}»",
   "plugins.documentPreviews.officePage.ordinals": "Первый|Второй|Третий|Четвёртый|Пятый|Шестой|Седьмой|Восьмой|Девятый|Десятый",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere": "Остальные слайды как были.",
   "plugins.documentPreviews.officePage.paragraph": "Абзац",
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}: новый текст",
   "plugins.documentPreviews.officePage.paragraphNth": "{nth} абзац",
   "plugins.documentPreviews.officePage.paragraphNthUnder": "{nth} абзац в разделе «{heading}»",
   "plugins.documentPreviews.officePage.paragraphUnder": "Абзац в разделе «{heading}»",
   "plugins.documentPreviews.officePage.password": "Этот файл защищён паролем",
+  "plugins.documentPreviews.officePage.pictureBefore": "Прежнее изображение",
+  "plugins.documentPreviews.officePage.pictureKind": "Выберите изображение PNG, JPEG или GIF.",
+  "plugins.documentPreviews.officePage.pictureNotTaken": "Не удалось использовать это изображение. Слайд остался прежним.",
+  "plugins.documentPreviews.officePage.pictureShows": "Что на изображении",
+  "plugins.documentPreviews.officePage.pictureWaits": "{reason} Ваше изображение всё ещё здесь.",
   "plugins.documentPreviews.officePage.previous": "Предыдущее изменение",
   "plugins.documentPreviews.officePage.quickView": "Это упрощённый просмотр. Выбрать место здесь нельзя.",
   "plugins.documentPreviews.officePage.quote": "«{text}»",
   "plugins.documentPreviews.officePage.restAsWas": "Всё остальное как было.",
   "plugins.documentPreviews.officePage.selection": "Выбранное место",
   "plugins.documentPreviews.officePage.slideNamed": "Слайд {number}, {name}",
+  "plugins.documentPreviews.officePage.textIsNew": "Текст новый",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, логотип",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, изображение",
   "plugins.documentPreviews.officePage.undo": "Отменить",
   "plugins.documentPreviews.officePage.undoAll": "Отменить все",
+  "plugins.documentPreviews.officePage.undone": "Всё как было",
   "plugins.documentPreviews.officePage.viewerSlow": "Просмотр загружался слишком долго. Это упрощённый просмотр.",
   "plugins.documentPreviews.officePage.was": "было: {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "Этих слов ещё нет в файле.",
@@ -5663,13 +5742,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.kept": "Введённое вами не потеряно.",
   "plugins.documentPreviews.typing.leaveIt": "Оставить так",
   "plugins.documentPreviews.typing.makeIt": "Заменить на {value}",
+  "plugins.documentPreviews.typing.notKept": "Последнее введённое пропадёт, когда вы закроете эту страницу.",
   "plugins.documentPreviews.typing.notSaved": "Ваше изменение не сохранено",
   "plugins.documentPreviews.typing.nowOriginal": "Файл остался прежним. Вашего изменения в нём нет.",
   "plugins.documentPreviews.typing.nowUnknown": "Не удалось проверить, сохранилось ли ваше изменение.",
+  "plugins.documentPreviews.typing.readOnly": "Не сохранено: этот компьютер не разрешает здесь изменения",
   "plugins.documentPreviews.typing.save": "Сохранить",
   "plugins.documentPreviews.typing.saveCopy": "Сохранить копию",
   "plugins.documentPreviews.typing.savedBy": "Сохранено: {name}",
   "plugins.documentPreviews.typing.savedCopy": "Сохранено как {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Сохранено как {name} в главной папке проекта",
   "plugins.documentPreviews.typing.somebodySaved": "Сохранено кем-то другим",
   "plugins.documentPreviews.typing.tapPlace": "Коснитесь того, что хотите изменить.",
   "plugins.documentPreviews.typing.totalBecomes": "Итог станет {value}.",
@@ -5691,6 +5773,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.unavailable": "Предпросмотр недоступен",
   "plugins.documentPreviews.unsupported": "Документ не поддерживается",
   "plugins.documentPreviews.word": "Документ Word",
+  "plugins.documentPreviews.word.comments": "Комментарии",
   "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word.",
   "plugins.documentPreviews.word.copy": "Копия с исправлениями",
   "plugins.documentPreviews.word.copyFailed": "Не удалось создать копию. Этот файл остался как был.",
@@ -5705,6 +5788,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.word.letterChanged": "Ваше письмо изменилось после создания этой копии, поэтому ничего не сохранено. Копия осталась здесь.",
   "plugins.documentPreviews.word.noUndo": "Отменить нельзя: предыдущая версия больше не хранится.",
   "plugins.documentPreviews.word.olderMarks": "В Word «Принять все» примет и старые исправления. «Отклонить все» уберёт и то, что вставили раньше.",
+  "plugins.documentPreviews.word.placeless": "Без места в тексте",
+  "plugins.documentPreviews.word.resolved": "Решено",
   "plugins.documentPreviews.workbook": "Книга",
   "plugins.droid.text.factoryApiKey": "Ключ API Factory",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "Использовать свой аккаунт ElevenLabs",
@@ -5881,7 +5966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.invalid.description": "Откройте проверку снова из уведомления или из запуска на странице Actions.",
   "plugins.github.deploymentReview.loading": "Открываем проверку…",
   "plugins.github.deploymentReview.notEligible": "Вы не можете одобрить это окружение",
-  "plugins.github.deploymentReview.notEligible.description": "GitHub разрешает отвечать только назначенным рецензентам.",
+  "plugins.github.deploymentReview.notEligibleReviewers": "GitHub не разрешает этой учётной записи одобрить его. Рецензенты: {reviewers}",
   "plugins.github.deploymentReview.note": "GitHub решает, кто может одобрять. Запуск продолжится, как только один из рецензентов одобрит.",
   "plugins.github.deploymentReview.page.description": "Одобрите или отклоните развёртывание, которое ждёт вас.",
   "plugins.github.deploymentReview.page.title": "Проверка развёртывания",
@@ -5890,7 +5975,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.resolved": "Это развёртывание больше не ждёт проверки",
   "plugins.github.deploymentReview.resolved.description": "Кто-то уже ответил, или запуск пошёл дальше.",
   "plugins.github.deploymentReview.retry": "Повторить",
-  "plugins.github.deploymentReview.reviewers": "Кто может одобрить",
+  "plugins.github.deploymentReview.reviewers": "Рецензенты",
   "plugins.github.deploymentReview.stale": "Этот запуск заменила более новая попытка",
   "plugins.github.deploymentReview.stale.description": "Проверьте текущую попытку из запуска на GitHub или на странице Actions.",
   "plugins.github.deploymentReview.subject": "это развёртывание",
@@ -5900,6 +5985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.unreadable.description": "Ничего не было одобрено или отклонено.",
   "plugins.github.deploymentReview.viewRun": "Открыть запуск на GitHub",
   "plugins.github.deploymentReview.waitUntil": "Ждёт до",
+  "plugins.github.deploymentReview.waitingFor": "Ожидает развёртывания в {environments}",
   "plugins.github.deploymentReview.whoCanApprove": "Могут одобрить: {reviewers}",
   "plugins.github.hosting.repository.create.description": "Создаёт репозиторий на GitHub с выбранным владельцем, именем и уровнем видимости.",
   "plugins.github.hosting.repository.create.title": "Создать репозиторий GitHub",
@@ -8937,7 +9023,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.selection.selected": "выбранный случай",
   "plugins.sentry.ui.selectionIdentity": "Это {selection}.",
   "plugins.sentry.ui.selectionIdentityRecorded": "Это {selection}, записано {when}.",
-  "plugins.sentry.ui.sensitiveRetained.description": "Здесь показано {count} конфиденциальных значений, например поля пользователя события и значения тегов.",
+  "plugins.sentry.ui.sensitiveRetained": "Некоторые значения могут быть конфиденциальными",
+  "plugins.sentry.ui.sensitiveRetained.description": "Сообщения, имена файлов, код, теги и данные пользователя показаны так, как их отправил Sentry. Проверьте их, прежде чем делиться этим событием.",
   "plugins.sentry.ui.sentryNow": "Sentry сейчас",
   "plugins.sentry.ui.shortened": "Некоторые сведения сокращены",
   "plugins.sentry.ui.shortened.description": "Откройте проблему в Sentry, чтобы прочитать полный текст.",
@@ -8977,9 +9064,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.tagsUnreadable": "Не удалось прочитать тегов этой ошибки: {count}.",
   "plugins.sentry.ui.unknownFile": "неизвестный файл",
   "plugins.sentry.ui.valuesRedacted": "Sentry скрыл некоторые значения",
-  "plugins.sentry.ui.valuesRedacted.description": "Правила Sentry этой организации уже скрыли значений: {count}.",
+  "plugins.sentry.ui.valuesRedacted.description": "Скрыто правилами Sentry этой организации: {count}.",
   "plugins.sentry.ui.valuesWithheld": "Некоторые значения скрыты",
-  "plugins.sentry.ui.valuesWithheld.description": "Happier скрывает {count} значений, включая локальные переменные каждого кадра.",
+  "plugins.sentry.ui.valuesWithheld.description": "Скрыто в Happier: {count}. Локальные переменные и сведения об устройстве никогда не показываются.",
   "plugins.sentry.ui.walkStoppedShort": "Sentry предложил следующую страницу в форме, которую эта сборка не станет использовать, поэтому список заканчивается здесь.",
   "plugins.sentry.ui.write.archive": "Архивировать",
   "plugins.sentry.ui.write.archived": "Навсегда архивировано в Sentry",
@@ -9480,6 +9567,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.lookUpMetrics": "Узнать показатели",
   "plugins.seo.ui.low": "Низкая",
   "plugins.seo.ui.manyImpressionsCtrWellUnder": "Много показов, но CTR заметно ниже Вашего {siteCtr}. Дело в заголовке и сниппете.",
+  "plugins.seo.ui.manyImpressionsFewClicks": "Много показов, мало кликов. Дело в заголовке и сниппете.",
   "plugins.seo.ui.marketExample": "Например, 2840 и en для США на английском.",
   "plugins.seo.ui.measureAiMentions": "Измерить упоминания ИИ",
   "plugins.seo.ui.measuresOnePageTheSame": "Каждый раз измеряет одну страницу одинаково.",
@@ -9633,6 +9721,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.position3": "позиция {value}",
   "plugins.seo.ui.positionsAndClicksFromGoogle": "Позиции и клики из Google появятся после подключения Search Console.",
   "plugins.seo.ui.positionsClicksAndTargetPages": "Позиции, клики и целевые страницы принадлежат каждому сайту, а не списку.",
+  "plugins.seo.ui.post": "Пост",
   "plugins.seo.ui.present": "Есть",
   "plugins.seo.ui.previewTheCardOf": "Предпросмотр карточки {path}",
   "plugins.seo.ui.priorPeriodNotObserved": "не встречалось в предыдущие 28 дней",
@@ -9646,6 +9735,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.queue": "Очередь",
   "plugins.seo.ui.quoteYourPagesInAi": "Цитируют Ваши страницы в ответах ИИ со ссылкой.",
   "plugins.seo.ui.rankedByTheTimeEach": "По экономии времени.",
+  "plugins.seo.ui.rate": "Доля",
   "plugins.seo.ui.readFromThe1PageAlready": "По данным единственной уже обойдённой страницы. Проверка ссылок не требует новых запросов.",
   "plugins.seo.ui.readFromThePagesAlready": "По данным уже обойдённых страниц ({count}). Проверка ссылок не требует новых запросов.",
   "plugins.seo.ui.readingBotVisits": "Чтение визитов ботов",
@@ -9827,6 +9917,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.visits2": "визиты",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Визиты и конверсии, которые начались с одного из Ваших постов.",
   "plugins.seo.ui.visitsByPostAppearOnce": "Визиты по постам появятся, когда Social передаст ссылки публикаций в Analytics.",
+  "plugins.seo.ui.visitsColumn": "Визиты",
   "plugins.seo.ui.visitsFromAiAnswersAnd": "Визиты из ответов ИИ и ассистентов",
   "plugins.seo.ui.visitsFromPostsAndProfiles": "Визиты из постов и профилей",
   "plugins.seo.ui.volume": "Частота",
@@ -9924,6 +10015,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaigns.empty": "Кампаний пока нет",
   "plugins.social.campaigns.empty.description": "Добавляйте публикациям метку кампании при написании. Всё, что помечено вместе, появится здесь вместе с тем, что это принесло сайту.",
   "plugins.social.cancel.cleanup": "Публикация отменена. Не удалось отключить расписание в Автоматизациях.",
+  "plugins.social.cancel.cleanupApproval": "Публикация отменена и не выйдет. Отключение пустого расписания ждёт вашего подтверждения.",
   "plugins.social.column.campaign": "Кампания",
   "plugins.social.column.post": "Публикация",
   "plugins.social.column.reply": "Ответ",
@@ -10045,12 +10137,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.when.now": "Опубликовать сейчас",
   "plugins.social.compose.when.schedule": "Запланировать",
   "plugins.social.description": "Что публикуют ваши агенты, когда это выходит и что приходит в ответ.",
+  "plugins.social.detail.failed.accessReplaced": "Доступ, одобренный для этой публикации, заменён или удалён, поэтому ничего не отправлено. Выберите «Перенести…», чтобы отправить её с текущим доступом аккаунта.",
   "plugins.social.detail.failed.reason": "Выберите «Опубликовать сейчас», чтобы повторить попытку, или отмените публикацию.",
   "plugins.social.detail.partial": "Уже вышло",
   "plugins.social.detail.partial.description": "Эти части вышли. Опубликуйте остальное, когда будете готовы; ничего не отправится дважды.",
   "plugins.social.detail.partial.part": "Публикация {index}",
   "plugins.social.detail.performance": "Результаты",
   "plugins.social.detail.post.subtitle": "Одна публикация.",
+  "plugins.social.detail.previewOn": "Предпросмотр в {network}",
   "plugins.social.detail.replies": "Ответы",
   "plugins.social.detail.replies.allAnswered": "Вы ответили на все ответы.",
   "plugins.social.detail.replies.none": "Ответов пока нет.",
@@ -10059,6 +10153,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.detail.sender": "Отправляет {machine}; если она выключена, публикация ждёт вас.",
   "plugins.social.detail.thread": "Цепочка",
   "plugins.social.detail.thread.subtitle": "Цепочка, публикаций в ней: {count}.",
+  "plugins.social.detail.when": "{date}, {timeZone}.",
   "plugins.social.drafts": "Черновики",
   "plugins.social.drafts.delete": "Удалить черновик: {title}",
   "plugins.social.drafts.deleted": "Черновик удалён.",
@@ -10094,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.filter.state.scheduled": "Запланировано",
   "plugins.social.loading": "Чтение публикаций Social",
   "plugins.social.loadingAccounts": "Читаем данные подключённых аккаунтов",
+  "plugins.social.media.missing": "{file}, файл отсутствует",
   "plugins.social.metric.bookmarks": "Закладки",
   "plugins.social.metric.conversions": "Конверсии",
   "plugins.social.metric.impressions": "Показы",
@@ -10135,16 +10231,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "Запланирован 1 пост.",
   "plugins.social.posted.view": "Посмотреть посты",
   "plugins.social.posted.viewQueue": "Посмотреть очередь",
+  "plugins.social.publish.changedMeanwhile": "Публикация тем временем изменилась, поэтому сейчас ничего не отправлено. Просмотрите её и снова нажмите «{action}».",
   "plugins.social.publish.unconfirmed": "Соцсеть не подтвердила публикацию. Проверьте профиль, прежде чем пробовать снова.",
   "plugins.social.published": "Опубликовано",
   "plugins.social.published.empty": "Пока ничего не опубликовано",
   "plugins.social.published.empty.description": "Публикации, которые отправляют ваши агенты, попадают сюда вместе с показателями и ответами.",
   "plugins.social.published.likes": "лайков: {count}",
   "plugins.social.published.likesOne": "1 лайк",
+  "plugins.social.published.post": "Опубликовано",
   "plugins.social.published.replies": "Ответов: {count}",
   "plugins.social.published.repliesNew": "Ответов: {count}, новых: {waiting}",
   "plugins.social.published.repliesNewOne": "1 новый ответ",
   "plugins.social.published.repliesOne": "1 ответ",
+  "plugins.social.published.thread": "Опубликована цепочка, публикаций в ней: {count}",
+  "plugins.social.published.viewOn": "Открыть в {network}",
   "plugins.social.published.views": "Просмотров: {count}",
   "plugins.social.published.viewsOne": "1 просмотр",
   "plugins.social.queue": "Очередь",
@@ -10247,6 +10347,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.mediaMissing.reason.bare": "{file} перемещён или удалён",
   "plugins.social.state.missed": "Пропущено",
   "plugins.social.state.missed.reason": "{machine} была офлайн в {time}",
+  "plugins.social.state.missed.reason.unnamed": "Компьютер был офлайн в {time}",
   "plugins.social.state.notConfirmed": "Не подтверждено",
   "plugins.social.state.notConfirmed.claim": "Отправка была начата. Проверьте эту публикацию в соцсети.",
   "plugins.social.state.notConfirmed.reason": "{network} не ответила вовремя",
@@ -10264,7 +10365,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.calendarDateRangeDescription": "Показывает записи в очереди по запланированной дате, а опубликованные записи — по дате публикации. Передайте следующий курсор с тем же диапазоном.",
   "plugins.social.text.calendarRange": "Диапазон календаря",
   "plugins.social.text.cancelAScheduledSocialPost": "Отменить запланированную публикацию в соцсети",
-  "plugins.social.text.cancelTheScheduledPostQuestion": "Отменить запланированную публикацию?",
+  "plugins.social.text.cancelTheScheduledPostConsequence": "Она не выйдет.",
+  "plugins.social.text.cancelTheScheduledPostQuestion": "Убрать эту публикацию из расписания?",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore": "Убедитесь, что исходная отправка остановлена, прежде чем записывать проверенный результат.",
   "plugins.social.text.deleteASocialDraft": "Удалить черновик Social",
   "plugins.social.text.deleteThisDraftQuestion": "Удалить этот черновик?",
@@ -10297,6 +10399,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.readWhatNextPostsCanBuildOn": "Прочитать, на чём могут основываться посты следующей недели",
   "plugins.social.text.reconcileAScheduledSocialPost": "Сверить запланированную публикацию в соцсети",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion": "Записать проверенный результат публикации?",
+  "plugins.social.text.removeScheduledPost": "Убрать публикацию",
   "plugins.social.text.reply": "Ответить",
   "plugins.social.text.replyToASocialPost": "Ответить на публикацию в соцсети",
   "plugins.social.text.result": "Результат",
@@ -10333,6 +10436,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.actions.exceptions.get-v1": "Прочитать исключение Happier",
   "plugins.telemetry.actions.exceptions.list-instances-v1": "Найти исключения Happier",
   "plugins.telemetry.actions.exceptions.scan-v1": "Прочитать исключения Happier",
+  "plugins.telemetry.actions.funnel.read": "Показать воронку",
   "plugins.telemetry.actions.funnel.set": "Сохранить воронку продукта",
   "plugins.telemetry.capture.costNotReported": "Стоимость не указана",
   "plugins.telemetry.capture.endpoints": "Конечные точки",
@@ -10598,8 +10702,45 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.approval.configured.single": "Одна запись",
   "plugins.triage.approval.configured.start": "Начать новый сеанс",
   "plugins.triage.approval.configured.title": "Выполнить это действие разбора?",
+  "plugins.triage.cameBack.answer": "Ответ",
+  "plugins.triage.cameBack.comment": "Комментарий к задаче",
+  "plugins.triage.cameBack.commentLine": "Само ничего не публикуется. Скопируйте, измените, что нужно, и опубликуйте там.",
   "plugins.triage.cameBack.earlierCode": "Более раннее состояние кода",
   "plugins.triage.cameBack.title": "Что вернулось",
+  "plugins.triage.closing.afterAll": "Всё-таки закрыть",
+  "plugins.triage.closing.answer": "Исправлять нечего. Отправить этот ответ?",
+  "plugins.triage.closing.answerGoes": "Это появится в {issue} от вашего имени:",
+  "plugins.triage.closing.answerTo": "Исправлять нечего. Отправить это: {name}?",
+  "plugins.triage.closing.arrived": "Ваш комментарий дошёл",
+  "plugins.triage.closing.canChange": "можно изменить",
+  "plugins.triage.closing.closeUnknown": "Неизвестно, закрыта ли {issue}. «Повторить» сначала проверяет.",
+  "plugins.triage.closing.closing": "Закрывается…",
+  "plugins.triage.closing.commentAndClose": "Прокомментировать и закрыть {issue}",
+  "plugins.triage.closing.commentAndCloseIt": "Прокомментировать и закрыть",
+  "plugins.triage.closing.commentAndMove": "Прокомментировать и перевести в «{status}»",
+  "plugins.triage.closing.commentRefused": "{source} не принимает ваш комментарий",
+  "plugins.triage.closing.commentThere": "Ваш комментарий там.",
+  "plugins.triage.closing.commentUnknown": "Ваш комментарий может быть там, а может и нет. «Повторить» сначала проверяет, чтобы ничего не отправить дважды.",
+  "plugins.triage.closing.ifYouComment": "Если добавить комментарий, он появится там от вашего имени.",
+  "plugins.triage.closing.inYourName": "Это появится там от вашего имени:",
+  "plugins.triage.closing.leaveForNow": "Пока оставить",
+  "plugins.triage.closing.leaveOpen": "Оставить открытой",
+  "plugins.triage.closing.left": "Вы оставили {issue} открытой",
+  "plugins.triage.closing.look": "Проверяем…",
+  "plugins.triage.closing.lookAt": "Посмотреть {issue}",
+  "plugins.triage.closing.looking": "Проверяем {issue}",
+  "plugins.triage.closing.lookingClosed": "Закрыта ли она?",
+  "plugins.triage.closing.lookingFor": "Есть ли там ваш комментарий? Закрыта ли она?",
+  "plugins.triage.closing.maybeOpen": "{issue}, возможно, ещё открыта",
+  "plugins.triage.closing.maybeThere": "Неизвестно, есть ли там ваш комментарий.",
+  "plugins.triage.closing.moving": "Переводится…",
+  "plugins.triage.closing.notKnown": "пока неизвестно",
+  "plugins.triage.closing.onlyClosing": "Оставалось только закрыть. Это происходит сейчас.",
+  "plugins.triage.closing.posted": "отправлено",
+  "plugins.triage.closing.posting": "отправляется…",
+  "plugins.triage.closing.thisIssue": "эту задачу",
+  "plugins.triage.closing.tryAgain": "Повторить",
+  "plugins.triage.closing.unanswered": "{source} не отвечает, поэтому мы пока не знаем",
   "plugins.triage.comparison.choose": "Выбрать сравнение",
   "plugins.triage.comparison.empty": "Нет запросов на слияние для сравнения",
   "plugins.triage.comparison.search": "Поиск запросов на слияние",
@@ -10904,6 +11045,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.result.commentsMany": "На {forge} опубликовано комментариев: {count}.",
   "plugins.triage.publication.result.commentsOne": "На {forge} опубликован 1 комментарий.",
   "plugins.triage.publication.result.failed": "Не опубликовано комментариев: {count}.",
+  "plugins.triage.publication.result.none": "Ревью не опубликовано",
   "plugins.triage.publication.result.partial": "Ревью опубликовано частично",
   "plugins.triage.publication.result.published": "Ревью опубликовано",
   "plugins.triage.publication.result.summaryPublished": "Итог ревью опубликован.",
@@ -11031,7 +11173,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceFailure.collectionUpdateRequired": "Для этого подключения требуется обновление.",
   "plugins.triage.sourceFailure.connectedAccounts": "Подключённые аккаунты",
   "plugins.triage.sourceFailure.effectAttempted": "Действие предпринято",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub не нашёл этот элемент.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub не позволяет одобрить собственный пул-реквест или запросить в нём изменения. Оставьте комментарий или попросите другой аккаунт провести проверку.",
+  "plugins.triage.sourceFailure.github_server_error": "Не удалось прочитать данные из GitHub.",
   "plugins.triage.sourceFailure.phase": "Этап",
   "plugins.triage.sourceFailure.posthog/not-found": "Источник не смог найти эту запись.",
   "plugins.triage.sourceFailure.reason": "Причина",
@@ -11146,23 +11290,35 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceWrite.uncertain.description": "Проверьте там, прежде чем пробовать снова.",
   "plugins.triage.stands.accept": "Принять",
   "plugins.triage.stands.accepted": "Принято",
+  "plugins.triage.stands.alertClosed": "Оповещение закрыто",
+  "plugins.triage.stands.alertOpen": "Оповещение открыто",
   "plugins.triage.stands.and": "{first}, {second}",
   "plugins.triage.stands.by": "{name}",
   "plugins.triage.stands.byYou": "вами",
   "plugins.triage.stands.changesRequested": "Запрошены изменения",
+  "plugins.triage.stands.closeAlert": "Закрыть оповещение",
   "plugins.triage.stands.closeIssue": "Закрыть задачу",
+  "plugins.triage.stands.closeNamed": "Закрыть {issue}",
   "plugins.triage.stands.deploy": "Развернуть",
   "plugins.triage.stands.deployFailed": "Сбой развёртывания",
   "plugins.triage.stands.deployed": "Развёрнуто",
   "plugins.triage.stands.deploying": "Развёртывается",
+  "plugins.triage.stands.doneLeftOpen": "Работа над ней закончена.",
+  "plugins.triage.stands.fixedIn": "Исправлено в {url}.",
   "plugins.triage.stands.issueClosed": "Задача закрыта",
+  "plugins.triage.stands.issueOpen": "Задача открыта",
+  "plugins.triage.stands.issueStillOpen": "Задача всё ещё открыта",
   "plugins.triage.stands.label": "На каком этапе",
   "plugins.triage.stands.merge": "Слить",
+  "plugins.triage.stands.mergeLeftOpen": "Слияние её не закрыло.",
   "plugins.triage.stands.merged": "Слито",
   "plugins.triage.stands.merging": "Ожидает слияния",
+  "plugins.triage.stands.moveNamed": "Перевести {issue} в «{status}»",
+  "plugins.triage.stands.namedStillOpen": "{issue} всё ещё открыта",
   "plugins.triage.stands.notMerged": "Закрыто без слияния",
   "plugins.triage.stands.review": "Ревью",
   "plugins.triage.stands.reviewed": "Проверено",
+  "plugins.triage.stands.stillOpen": "Всё ещё открыта",
   "plugins.triage.stands.takenBack": "Отменено в {reference}",
   "plugins.triage.stands.waitsFor": "Ожидается {name}",
   "plugins.triage.status.abandoned": "Отменён",
@@ -11263,6 +11419,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.blocker.instruction": "Выберите запись из Prompt Library, прежде чем это действие сможет начать работу.",
   "plugins.triage.surface.actions.blocker.label": "Дайте этому действию название.",
   "plugins.triage.surface.actions.cancel": "Отмена",
+  "plugins.triage.surface.actions.changesDefaults": "С чего начинается просьба о правке. Это можно менять каждый раз.",
   "plugins.triage.surface.actions.close": "Готово",
   "plugins.triage.surface.actions.configure": "Настроить действия",
   "plugins.triage.surface.actions.conflict": "Ваши действия изменились в другом месте, поэтому здесь ничего не изменилось. Попробуйте снова.",
@@ -11289,11 +11446,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptMissing": "Промпта больше нет в библиотеке",
   "plugins.triage.surface.actions.field.promptNone": "Без промпта",
   "plugins.triage.surface.actions.field.promptRequiresSession": "Требуется существующий сеанс",
+  "plugins.triage.surface.actions.field.takesTask": "Берёт задачу",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "В задаче видно, кто над ней работает, и никто другой её не начнёт. Если выключено, сессия только привязывается.",
   "plugins.triage.surface.actions.field.workspaceMode": "Требуется",
   "plugins.triage.surface.actions.findSession": "Найти сессию…",
   "plugins.triage.surface.actions.fixDeploy": "Исправить это развёртывание",
   "plugins.triage.surface.actions.form.create": "Новое действие",
   "plugins.triage.surface.actions.form.update": "Изменить действие",
+  "plugins.triage.surface.actions.handoverDefaults": "Что следующий агент узнает первым. Это можно менять каждый раз.",
   "plugins.triage.surface.actions.investigateRun": "Исследовать этот запуск",
   "plugins.triage.surface.actions.linkOnly": "Только связать…",
   "plugins.triage.surface.actions.linkTask": "Связать с задачей…",
@@ -11325,15 +11485,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Действия обновлены",
   "plugins.triage.surface.actions.severalTasks": "Ничего не запущено: к этому относятся несколько ваших задач. Откройте нужную и запустите её там.",
   "plugins.triage.surface.actions.start": "Начать",
+  "plugins.triage.surface.actions.startByItself": "Запускать автоматически…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Когда вам назначают задачу",
   "plugins.triage.surface.actions.startNeedsTask": "В этом действии не указана задача, поэтому оно открывает редактор.",
   "plugins.triage.surface.actions.startUnavailable": "Happier сейчас не может связаться с вашей учётной записью, поэтому действие не запускается. Повторите попытку через минуту.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Окружения",
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Развёртывания",
   "plugins.triage.surface.actions.subject.errorIssue": "Группы ошибок",
+  "plugins.triage.surface.actions.subject.everything": "Всё",
   "plugins.triage.surface.actions.subject.issue": "Задачи",
   "plugins.triage.surface.actions.subject.other": "Всё остальное",
   "plugins.triage.surface.actions.subject.pullRequest": "Пул-реквесты",
   "plugins.triage.surface.actions.subject.workflowRun": "Запуски рабочих процессов",
+  "plugins.triage.surface.actions.takesTaskOnTasks": "Берёт задачу только для задач, не для pull request",
   "plugins.triage.surface.actions.title": "Действия",
   "plugins.triage.surface.actions.unavailable": "Happier сейчас не может связаться с вашим аккаунтом, поэтому действия нельзя изменить.",
   "plugins.triage.surface.actions.unknown": "Этого действия больше нет. Показаны действия, которые есть сейчас.",
@@ -11347,10 +11511,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automate": "Автоматизировать",
   "plugins.triage.surface.automateUnavailable": "Не удалось открыть автоматизации для этого pull request.",
   "plugins.triage.surface.bulk.action": "Действие",
+  "plugins.triage.surface.bulk.alreadyTaken": "Уже взято в работу",
   "plugins.triage.surface.bulk.cancel": "Остановить",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Для этого действия нужна новая рабочая копия. Выберите «Прикрепить к новой сессии», чтобы указать, где её создать.",
+  "plugins.triage.surface.bulk.card.oneSession": "Один агент, по очереди",
+  "plugins.triage.surface.bulk.card.organiseWithAgent": "Он объединит то, что связано",
+  "plugins.triage.surface.bulk.card.sessionPerEntry": "Чатов рядом: {count}",
+  "plugins.triage.surface.bulk.chosen": "Выбрано: {count}.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Это действие нужно проверить перед отправкой. Используйте «Прикрепить к новой сессии», чтобы подготовить запрос и записи до запуска.",
   "plugins.triage.surface.bulk.dispatch": "Ничего не запущено: этот экран не смог обратиться к запрошенным сессиям.",
+  "plugins.triage.surface.bulk.folderUnavailable": "Не удалось создать папку сеансов.",
+  "plugins.triage.surface.bulk.giveBackFailed": "Не удалось вернуть эту задачу.",
   "plugins.triage.surface.bulk.instructionMissing": "Для запуска этому действию нужна инструкция. Выберите запись из Prompt Library в разделе «Настроить действия».",
   "plugins.triage.surface.bulk.label": "Массовые действия",
   "plugins.triage.surface.bulk.newSession": "Прикрепить к новой сессии",
@@ -11359,6 +11529,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.noApplicableActions": "Ни одно из настроенных действий нельзя выполнить над выбранными записями.",
   "plugins.triage.surface.bulk.noEntriesAvailable": "Ни одну из выбранных записей сейчас нельзя запустить, поэтому ничего не запущено.",
   "plugins.triage.surface.bulk.oneSession": "Одна сессия для всех",
+  "plugins.triage.surface.bulk.organiseWithAgent": "Поручить организацию агенту",
   "plugins.triage.surface.bulk.pin": "Закрепить выбранное",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported": "Этому действию нужна рабочая область для ревью, подготовленная источником, поэтому ничего не запущено.",
   "plugins.triage.surface.bulk.profileMissing": "Набора настроек для этого действия больше нет, поэтому ничего не запущено. Выберите другой в «Настроить действия».",
@@ -11366,6 +11537,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.promptInvalid": "Промпт этого действия не содержит текста, поэтому ничего не запущено. Измените промпт и повторите попытку.",
   "plugins.triage.surface.bulk.promptMissing": "Промпта этого действия больше нет в библиотеке, поэтому ничего не запущено. Выберите другой в «Настроить действия».",
   "plugins.triage.surface.bulk.promptUnavailable": "Happier не смог прочитать промпт этого действия, поэтому ничего не запущено. Попробуйте ещё раз.",
+  "plugins.triage.surface.bulk.question": "Кто должен этим заняться?",
   "plugins.triage.surface.bulk.resolving": "Подготовка…",
   "plugins.triage.surface.bulk.retry": "Повторить",
   "plugins.triage.surface.bulk.reviewStartUnsupported": "Формальное ревью кода нельзя запустить здесь массово, поэтому ничего не запущено.",
@@ -11383,8 +11555,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.unusable.other": "не удалось использовать: {count}",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Каждому PR нужна своя рабочая область для проверки.",
   "plugins.triage.surface.bulk.starting": "Запуск {started} из {total}…",
+  "plugins.triage.surface.bulk.takenBy": "Взято в работу сессией {session}",
   "plugins.triage.surface.bulk.unpin": "Открепить выбранное",
   "plugins.triage.surface.bulk.updatingPins": "Обновление закреплений…",
+  "plugins.triage.surface.checkFix.agent": "Агент",
+  "plugins.triage.surface.checkFix.another": "Исправить с другим агентом…",
+  "plugins.triage.surface.checkFix.archived": "Сеанс этого изменения в архиве.",
+  "plugins.triage.surface.checkFix.atWork": "{agent} исправит то, что не прошло, после текущей работы.",
+  "plugins.triage.surface.checkFix.choose": "Выберите, кто исправит.",
+  "plugins.triage.surface.checkFix.chooseBecause": "{cause} Выберите, кто исправит.",
+  "plugins.triage.surface.checkFix.gone": "Сеанс этого изменения недоступен.",
+  "plugins.triage.surface.checkFix.noAction": "Для pull request не включено ни одного действия исправления.",
+  "plugins.triage.surface.checkFix.notOpened": "Не удалось открыть выбор, кто исправит. Повторите попытку.",
+  "plugins.triage.surface.checkFix.notShared": "У вас нет доступа к компьютеру этого изменения.",
+  "plugins.triage.surface.checkFix.notStarted": "Сообщение у {agent}, но работа не началась. Откройте сеанс, чтобы продолжить.",
+  "plugins.triage.surface.checkFix.notYours": "Вы не можете писать в сеанс этого изменения.",
+  "plugins.triage.surface.checkFix.refusedAgain": "{cause} Прошлая попытка могла дойти, поэтому больше никого не просили.",
+  "plugins.triage.surface.checkFix.sending": "Передаём, что не прошло…",
+  "plugins.triage.surface.checkFix.sent": "{agent} исправляет то, что не прошло. После этого проверки запустятся снова.",
+  "plugins.triage.surface.checkFix.unknown": "Неизвестно, дошло ли это до {agent}. Повтор никогда не отправит это дважды.",
+  "plugins.triage.surface.checkFix.unread": "Не удалось узнать, кто внёс это изменение.",
   "plugins.triage.surface.close": "Закрыть",
   "plugins.triage.surface.column.age": "Возраст",
   "plugins.triage.surface.column.agent": "Агент",
@@ -11412,6 +11602,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.activity.sessionWorked": "Работал над {title}",
   "plugins.triage.surface.detail.agent.action": "Нужно ваше внимание",
   "plugins.triage.surface.detail.agent.archived": "В архиве",
+  "plugins.triage.surface.detail.agent.asksYou": "Спрашивает вас",
   "plugins.triage.surface.detail.agent.failed": "Ошибка",
   "plugins.triage.surface.detail.agent.findings.one": "Находок: {count}",
   "plugins.triage.surface.detail.agent.findings.other": "Находок: {count}",
@@ -11421,12 +11612,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "Нужно ваше разрешение",
   "plugins.triage.surface.detail.agent.reading": "Читаем работу агента",
   "plugins.triage.surface.detail.agent.ready": "Завершено",
+  "plugins.triage.surface.detail.agent.returned": "Готово, можно посмотреть",
   "plugins.triage.surface.detail.agent.seeAll": "Показать все",
   "plugins.triage.surface.detail.agent.start": "Начать сессию",
   "plugins.triage.surface.detail.agent.tookOn": "Вы взяли это в Happier. В {source} этим никто не занят.",
   "plugins.triage.surface.detail.agent.work": "Работа {agent}",
   "plugins.triage.surface.detail.agent.workUnnamed": "Работа агента",
   "plugins.triage.surface.detail.agent.working": "Работает",
+  "plugins.triage.surface.detail.chooseJob": "Выберите работу",
   "plugins.triage.surface.detail.connection": "Подключение",
   "plugins.triage.surface.detail.entryAbsent": "Эта запись больше не существует на источнике.",
   "plugins.triage.surface.detail.entryIdentity": "Сведения о записи",
@@ -11471,6 +11664,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "Нет задач для связывания",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Не удалось прочитать связанные задачи.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Не удалось отвязать: {task}. Попробуйте ещё раз.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier не смог связаться ни с одним компьютером, чтобы это прочитать. Страница прочитает всё сама, как только компьютер вернётся.",
   "plugins.triage.surface.detail.moreActions": "Другие действия",
   "plugins.triage.surface.detail.mountError.description": "Happier не удалось открыть собственное представление источника для этой записи. Сводка выше — всё, что этот список уже о ней знает.",
   "plugins.triage.surface.detail.mountError.title": "Представление в виде этого источника недоступно",
@@ -11524,6 +11718,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.tab.session": "Сессия",
   "plugins.triage.surface.detail.tabs": "Сведения о записи",
   "plugins.triage.surface.detail.taskDeleted": "Вы не можете открыть эту задачу. Возможно, она удалена или вам не предоставлен доступ.",
+  "plugins.triage.surface.detail.trackerUnavailable": "Вы не можете открыть это в {source}",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed": "Вы не можете открыть это в его трекере",
   "plugins.triage.surface.detail.type": "Тип",
   "plugins.triage.surface.detail.via": "через {name}",
   "plugins.triage.surface.drop.linkSession": "Связать с сессией",
@@ -11678,7 +11874,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.checks": "Обязательные проверки",
   "plugins.triage.surface.merge.row.checks.allPassed.one": "Все проверки пройдены ({count})",
   "plugins.triage.surface.merge.row.checks.allPassed.other": "Все проверки пройдены ({count})",
+  "plugins.triage.surface.merge.row.checks.failedName": "«{name}» не пройдена",
   "plugins.triage.surface.merge.row.checks.failedNames": "Не пройдено: {names}",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one": "Остальные проверки пройдены ({count})",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other": "Остальные проверки пройдены ({count})",
   "plugins.triage.surface.merge.row.checks.passedOf": "Пройдено {passed} из {total}",
   "plugins.triage.surface.merge.row.checks.running.one": "{count} выполняется",
   "plugins.triage.surface.merge.row.checks.running.other": "{count} выполняется",
@@ -11694,15 +11893,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.review.approvedBy": "Одобрено: {names}",
   "plugins.triage.surface.merge.row.review.changes": "Запрошены изменения · ждём новое ревью",
   "plugins.triage.surface.merge.row.review.changesBy": "{names} запросил(а) изменения · ждём новое ревью",
+  "plugins.triage.surface.merge.row.review.notNeeded": "Одобрение не требуется",
   "plugins.triage.surface.merge.row.review.unknown": "{source} не сообщил решение по ревью",
   "plugins.triage.surface.merge.row.review.waiting": "Ждём ревью с одобрением",
   "plugins.triage.surface.merge.row.reviewRequired": "Требуется ревью",
   "plugins.triage.surface.merge.row.upToDate": "Актуально относительно {base}",
-  "plugins.triage.surface.merge.row.upToDate.detail": "{source} сообщает, что ветка актуальна",
   "plugins.triage.surface.merge.sourceFallback": "источник",
   "plugins.triage.surface.merge.sub.behind": "{source} не говорит, мешает ли это слиянию здесь, поэтому блокировкой это не показано. Слияние покажет ответ {source}.",
-  "plugins.triage.surface.merge.sub.blocked.one": "Слияние отклоняется, пока это не сделано.",
-  "plugins.triage.surface.merge.sub.blocked.other": "Слияние отклоняется, пока это не сделано.",
   "plugins.triage.surface.merge.sub.checking": "Сразу после пуша {source} заново определяет, можно ли слить.",
   "plugins.triage.surface.merge.sub.conflicts": "{source} не сможет выполнить слияние, пока конфликты не разрешены.",
   "plugins.triage.surface.merge.sub.draft": "Ревьюеры не приглашаются, а слияние невозможно, пока вы не отметите его готовым.",
@@ -11754,6 +11951,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.readingList": "Чтение PR и проблем",
   "plugins.triage.surface.refresh": "Обновить",
   "plugins.triage.surface.refreshing": "Обновление",
+  "plugins.triage.surface.reviewChooser.checkoutBehind": "Рабочая копия не на последнем коммите запроса на слияние.",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges": "В рабочей копии есть незакоммиченные изменения.",
   "plugins.triage.surface.reviewChooser.empty": "Для этой сессии нет доступных средств проверки.",
   "plugins.triage.surface.reviewChooser.engines": "Средства проверки кода",
   "plugins.triage.surface.reviewChooser.findingsOnly": "Только замечания",
@@ -11767,6 +11966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.partial": "Некоторые из выбранных движков проверки не запустились. Повторная попытка запустит только их, а уже идущие проверки останутся без изменений.",
   "plugins.triage.surface.reviewChooser.preparing": "Готовим код запроса на слияние и сессию. Это может занять минуту.",
   "plugins.triage.surface.reviewChooser.refused": "Запрос на слияние изменился или проверку не удалось запустить. Связанная сессия по-прежнему доступна.",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart": "{reason} Ничего не запущено.",
   "plugins.triage.surface.reviewChooser.required": "Перед запуском выберите хотя бы одно средство проверки.",
   "plugins.triage.surface.reviewChooser.starting": "Запуск проверки…",
   "plugins.triage.surface.reviewChooser.unknown": "Happier не смог подтвердить запуск проверки и не будет запускать её повторно.",
@@ -11841,6 +12041,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "Промпт этого действия не содержит текста, поэтому ничего не запущено. Измените промпт и повторите попытку.",
   "plugins.triage.surface.session.promptMissing": "Промпта этого действия больше нет в библиотеке, поэтому ничего не запущено. Выберите другой в «Настроить действия».",
   "plugins.triage.surface.session.promptUnavailable": "Happier не смог прочитать промпт этого действия, поэтому ничего не запущено. Попробуйте ещё раз.",
+  "plugins.triage.surface.session.pullRequestMoved": "В этом pull request появились новые коммиты, поэтому ничего не запущено. Запустите проверку ещё раз, чтобы проверить их.",
   "plugins.triage.surface.session.refusedArchived": "Ничего не отправлено: эта сессия в архиве. Выберите другую или начните новую.",
   "plugins.triage.surface.session.refusedMessage": "Ничего не отправлено: сессия не приняла сообщение. Нажмите кнопку, чтобы повторить попытку.",
   "plugins.triage.surface.session.refusedNoAccess": "Ничего не отправлено: вы не можете писать в эту сессию. Начните новую сессию на своём компьютере.",
@@ -11856,6 +12057,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier не найдёт рабочую копию этого репозитория, пока вы не выберете аккаунт для доступа к репозиториям. Выберите его и начните снова.",
   "plugins.triage.surface.session.resumeFailedIn": "Не удалось доставить в «{session}»: сеанс не возобновился. Отправьте снова, когда он будет запущен.",
   "plugins.triage.surface.session.review": "Проверить",
+  "plugins.triage.surface.session.reviewFolderMismatch": "Эта папка не является копией репозитория pull request, поэтому ничего не запущено. Выберите другую папку.",
   "plugins.triage.surface.session.reviewLinkPending": "Ссылка на пул-реквест ещё не прикреплена. Нажмите кнопку проверки ещё раз, чтобы прикрепить её.",
   "plugins.triage.surface.session.reviewStartUnsupported": "Формальному код-ревью нужно рабочее пространство, подготовленное из этого pull request, а ни один источник не умеет его готовить — поэтому ничего не запущено.",
   "plugins.triage.surface.session.selectedSessionName": "выбранный сеанс",
@@ -11957,6 +12159,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.assignees.readFailed": "Не удалось прочитать список людей",
   "plugins.triage.tasks.assignees.unlisted": "Здесь нельзя отобразить людей из этого источника",
   "plugins.triage.tasks.assignees.unnamed": "Кто-то",
+  "plugins.triage.tasks.assignment.cannotOpen": "Этот пользователь пока не может открыть задачу.",
+  "plugins.triage.tasks.assignment.granted": "Теперь {name} может редактировать эту задачу.",
+  "plugins.triage.tasks.assignment.grantedNotAssigned": "Теперь {name} может редактировать эту задачу, но она ещё не назначена этому пользователю.",
+  "plugins.triage.tasks.assignment.notAssigned": "Задача не назначена пользователю {name}.",
   "plugins.triage.tasks.audience": "Показать задачи",
   "plugins.triage.tasks.backlog": "Бэклог",
   "plugins.triage.tasks.body": "Заметки",
@@ -11970,10 +12176,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Задача",
   "plugins.triage.tasks.complete": "Отметить готовой",
   "plugins.triage.tasks.completed": "Готово",
+  "plugins.triage.tasks.copyJob": "Скопировать работу в трекер задач",
+  "plugins.triage.tasks.copyJob.homeAccess": "Этот сервер Happier может читать скопированные туда приватные материалы.",
   "plugins.triage.tasks.create": "Создать задачу",
   "plugins.triage.tasks.createAndAsk": "Создать и спросить",
   "plugins.triage.tasks.createAndStart": "Создать и запустить",
   "plugins.triage.tasks.description": "Ваша работа и помогающие вам агенты.",
+  "plugins.triage.tasks.draft.fieldsNotSaved": "Существующая задача сохранила эти поля: {fields}.",
   "plugins.triage.tasks.draft.fromSession": "Из сессии {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Не включать сообщение от {author}",
   "plugins.triage.tasks.draft.leftOut.few": "Не включено сообщений: {count}",
@@ -11981,6 +12190,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draft.leftOut.one": "Не включено сообщений: {count}",
   "plugins.triage.tasks.draft.leftOut.other": "Не включено сообщений: {count}",
   "plugins.triage.tasks.draft.linkSession": "Связать с этой сессией",
+  "plugins.triage.tasks.draft.notesNotSaved": "Заметки существующей задачи сохранены. Заметки из этого черновика не добавлены.",
   "plugins.triage.tasks.draft.notesPlaceholder": "Добавьте заметки или введите / для блоков…",
   "plugins.triage.tasks.draft.putBack": "Вернуть",
   "plugins.triage.tasks.draft.repository": "Репозиторий сессии: {repository}",
@@ -11993,7 +12203,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draftUnavailable": "Этот черновик задачи больше недоступен. Откройте его снова из сообщения или действия.",
   "plugins.triage.tasks.due.overdue": "Просрочена · {date}",
   "plugins.triage.tasks.due.today": "Сегодня",
+  "plugins.triage.tasks.earlier.pullRequest": "Открыть pull request",
+  "plugins.triage.tasks.earlier.session": "Открыть его сессию",
+  "plugins.triage.tasks.earlier.title": "Предыдущий результат",
   "plugins.triage.tasks.edit": "Изменить задачу",
+  "plugins.triage.tasks.editHowTested": "Изменить, как это проверить",
   "plugins.triage.tasks.editNotes": "Редактировать заметки",
   "plugins.triage.tasks.editShort": "Изменить",
   "plugins.triage.tasks.editText": "Изменить название и заметки",
@@ -12011,6 +12225,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.fields.discussion": "Обсуждение",
   "plugins.triage.tasks.fields.dueDate": "Срок",
   "plugins.triage.tasks.fields.estimate": "Оценка",
+  "plugins.triage.tasks.fields.howTested": "Как это проверить",
   "plugins.triage.tasks.fields.labelIds": "Метки",
   "plugins.triage.tasks.fields.parent": "Родительская задача",
   "plugins.triage.tasks.fields.priority": "Приоритет",
@@ -12026,25 +12241,60 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.firstRun.trackers.title": "Задачи из трекера",
   "plugins.triage.tasks.firstRun.trustLive": "Трекеры читаются в реальном времени.",
   "plugins.triage.tasks.fromDiscussion": "Из обсуждения {discussion}",
+  "plugins.triage.tasks.give.base.choose": "Выбрать ветку…",
+  "plugins.triage.tasks.give.base.none": "У «{name}» нет ветки, от которой можно продолжить. Ничего не отправлено.",
+  "plugins.triage.tasks.give.base.noneUnnamed": "У предыдущей задачи нет ветки, от которой можно продолжить. Ничего не отправлено.",
+  "plugins.triage.tasks.give.base.notHere": "Ветки, на которой строится эта задача, нет на том компьютере. Ничего не отправлено.",
+  "plugins.triage.tasks.give.base.useProject": "Начать с ветки проекта",
+  "plugins.triage.tasks.give.given": "Передано: {session}.",
+  "plugins.triage.tasks.give.handedOver": "Работу продолжит {session}.",
+  "plugins.triage.tasks.give.openUnused": "Открыть неиспользованную сессию",
+  "plugins.triage.tasks.give.refused.changed": "Задача за это время изменилась. Ничего не отправлено. Проверьте её и попробуйте ещё раз.",
+  "plugins.triage.tasks.give.refused.claimed": "Эту задачу уже кто-то взял. Ничего не отправлено.",
+  "plugins.triage.tasks.give.refused.other": "Не удалось передать задачу. Ничего не отправлено.",
+  "plugins.triage.tasks.give.refused.paused": "Новая работа по этой задаче приостановлена. Ничего не отправлено.",
+  "plugins.triage.tasks.give.refused.waiting": "Эта задача ещё ждёт другую. Ничего не отправлено.",
+  "plugins.triage.tasks.give.started": "{session}: работа началась.",
+  "plugins.triage.tasks.give.undo": "Отменить",
+  "plugins.triage.tasks.give.undoFailed": "Отмена не подтверждена. Попробуйте ещё раз.",
+  "plugins.triage.tasks.give.undoTooLate": "Работа уже продвинулась, отменить нельзя.",
+  "plugins.triage.tasks.give.undone": "Отменено. Задача снова свободна.",
+  "plugins.triage.tasks.handover.asked": "Что требовалось",
+  "plugins.triage.tasks.handover.branch": "Ветка: {branch}",
+  "plugins.triage.tasks.handover.cameBack": "Что получено",
+  "plugins.triage.tasks.handover.nothingOpen": "Ничего.",
+  "plugins.triage.tasks.handover.nothingYet": "Пока ничего.",
+  "plugins.triage.tasks.handover.open": "Осталось после ревью",
+  "plugins.triage.tasks.handover.press": "Передать…",
+  "plugins.triage.tasks.handover.returned": "Результат без отчёта.",
+  "plugins.triage.tasks.handover.session": "Сессия: {session}",
+  "plugins.triage.tasks.handover.version": "Возвращённая версия: {version}",
   "plugins.triage.tasks.hideDone": "Скрыть",
   "plugins.triage.tasks.hold.allow": "Разрешить новую работу",
+  "plugins.triage.tasks.hold.allowNotice": "Снова можно начинать новую работу: {names}.",
+  "plugins.triage.tasks.hold.allowNoticeFailed": "Новую работу можно начать, но уведомление для {lead} не доставлено.",
+  "plugins.triage.tasks.hold.limitReached": "Лимит достигнут",
+  "plugins.triage.tasks.hold.notifyLead": "Уведомить руководителя",
   "plugins.triage.tasks.hold.pause": "Приостановить новую работу",
   "plugins.triage.tasks.hold.reason": "Напишите почему",
   "plugins.triage.tasks.hold.running": "Агенты, которые уже работают, закончат.",
   "plugins.triage.tasks.hold.shared": "Те, кому вы дали только одну задачу, всё ещё могут её начать.",
   "plugins.triage.tasks.hold.startDisabled": "Новая работа приостановлена",
+  "plugins.triage.tasks.hold.theLead": "руководителя",
   "plugins.triage.tasks.hold.title": "Новая работа приостановлена",
   "plugins.triage.tasks.hold.with": "Приостановлено вместе с {title}",
   "plugins.triage.tasks.hold.working.one": "{count} ещё работает",
   "plugins.triage.tasks.hold.working.other": "Ещё работают: {count}",
   "plugins.triage.tasks.initialStatus.default": "По умолчанию",
   "plugins.triage.tasks.invalidField": "Проверьте это значение перед сохранением.",
+  "plugins.triage.tasks.investigateWords": "Разберись с этим и расскажи, что найдёшь.",
   "plugins.triage.tasks.job.accepted": "Вы приняли «{name}»",
   "plugins.triage.tasks.job.add": "Добавить",
   "plugins.triage.tasks.job.addNeed": "Добавить, что ей нужно",
   "plugins.triage.tasks.job.addNext": "Добавить, что идёт после",
   "plugins.triage.tasks.job.addPhase": "Добавить этап",
   "plugins.triage.tasks.job.addTask": "Добавить задачу",
+  "plugins.triage.tasks.job.addedNotLinked": "«{title}» добавлена, но «{name}» её пока не ждёт",
   "plugins.triage.tasks.job.answer": "Ответить",
   "plugins.triage.tasks.job.begins": "{agent} сейчас начинает «{name}».",
   "plugins.triage.tasks.job.canStart": "Можно начать",
@@ -12068,6 +12318,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.deleteJob": "Удалить работу",
   "plugins.triage.tasks.job.deletePhase": "Удалить этап",
   "plugins.triage.tasks.job.deleted": "«{name}»: удалено",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "Задача останется в вашем списке.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Задачи ({count}) останутся в вашем списке.",
   "plugins.triage.tasks.job.deletedTasks.one": "Задача этапа теперь прямо в работе.",
   "plugins.triage.tasks.job.deletedTasks.other": "Задачи этапа теперь прямо в работе: {count}.",
   "plugins.triage.tasks.job.directly": "Прямо в работе",
@@ -12086,20 +12338,40 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.filterMine": "Мои",
   "plugins.triage.tasks.job.filterPerson": "{name}",
   "plugins.triage.tasks.job.find": "Найти задачу",
+  "plugins.triage.tasks.job.findOrWrite": "Найдите задачу или напишите новую",
   "plugins.triage.tasks.job.flowDraw": "Протяните от точки одной задачи к другой, и та будет её ждать. Нажмите на линию, чтобы убрать её.",
   "plugins.triage.tasks.job.flowHint": "Нажмите на этап, чтобы увидеть его задачи и что чего ждёт.",
   "plugins.triage.tasks.job.heldBy.one": "этого ждёт: {count}",
   "plugins.triage.tasks.job.heldBy.other": "этого ждут: {count}",
+  "plugins.triage.tasks.job.insideFailed": "Не удалось загрузить задачи внутри",
+  "plugins.triage.tasks.job.insideReading": "Чтение задач внутри…",
   "plugins.triage.tasks.job.isDirect": "«{name}» теперь прямо в работе",
   "plugins.triage.tasks.job.isIn": "«{name}» теперь в этапе «{place}»",
+  "plugins.triage.tasks.job.missing.another": "Выбрать другой компьютер",
+  "plugins.triage.tasks.job.missing.asleep": "{name} спит",
+  "plugins.triage.tasks.job.missing.neededBy": "Это нужно для «{name}».",
+  "plugins.triage.tasks.job.missing.needs.one": "Это нужно {count} задаче.",
+  "plugins.triage.tasks.job.missing.needs.other": "Задач, которым это нужно: {count}.",
+  "plugins.triage.tasks.job.missing.offline": "{name} не в сети",
+  "plugins.triage.tasks.job.missing.one": "Не хватает одного",
+  "plugins.triage.tasks.job.missing.other": "Не хватает: {count}",
+  "plugins.triage.tasks.job.missing.runsThere": "Работа шла бы там.",
+  "plugins.triage.tasks.job.missing.untilAwake": "Ничего не начнётся, пока компьютер не проснётся.",
+  "plugins.triage.tasks.job.missing.untilBack": "Ничего не начнётся, пока компьютер не вернётся.",
+  "plugins.triage.tasks.job.missing.untilSettled": "Сейчас на этом компьютере ничего нельзя начать.",
+  "plugins.triage.tasks.job.missing.wake": "Разбудить",
+  "plugins.triage.tasks.job.missing.waking": "Просыпается",
   "plugins.triage.tasks.job.moreFor": "Ещё для «{name}»",
   "plugins.triage.tasks.job.moveAfter": "Поставить после «{name}»",
   "plugins.triage.tasks.job.moveBefore": "Поставить перед «{name}»",
   "plugins.triage.tasks.job.moveTitle": "Перенести в другой этап",
+  "plugins.triage.tasks.job.moveWhichIssue": "Несколько ваших задач связаны с этим issue. Какую перенести сюда?",
+  "plugins.triage.tasks.job.moveWhichPullRequest": "Несколько ваших задач связаны с этим pull request. Какую перенести сюда?",
   "plugins.triage.tasks.job.needs": "Нужно",
   "plugins.triage.tasks.job.needsNothing": "Ничего. Её можно начать сразу.",
   "plugins.triage.tasks.job.needsYou": "Нужны вы",
   "plugins.triage.tasks.job.newName": "Новое название",
+  "plugins.triage.tasks.job.newNamed": "Новая задача «{title}»",
   "plugins.triage.tasks.job.noneFound": "Нет подходящих задач.",
   "plugins.triage.tasks.job.noneLike": "Такой задачи нет",
   "plugins.triage.tasks.job.notMoved": "«{name}» не перемещено",
@@ -12110,6 +12382,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "Сейчас начать нечего. Другие задачи в работе, и когда они завершатся, можно будет начать следующие.",
   "plugins.triage.tasks.job.nothingHere": "Здесь пусто",
   "plugins.triage.tasks.job.onlyPlace": "Только место. Что чего ждёт, не меняется.",
+  "plugins.triage.tasks.job.openChat": "Открыть чат",
   "plugins.triage.tasks.job.orderStays": "Что чего ждёт, не меняется.",
   "plugins.triage.tasks.job.outsidePhases": "Без отдельного этапа",
   "plugins.triage.tasks.job.partOf": "Часть «{job}»",
@@ -12122,12 +12395,52 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.phaseName": "Название этапа",
   "plugins.triage.tasks.job.phases": "Этапы",
   "plugins.triage.tasks.job.placed": "«{name}»: место изменено",
+  "plugins.triage.tasks.job.recheck": "Проверить ещё раз",
   "plugins.triage.tasks.job.removeLine": "Убрать эту линию",
   "plugins.triage.tasks.job.rename": "Переименовать",
+  "plugins.triage.tasks.job.reuse": "Использовать снова…",
+  "plugins.triage.tasks.job.reuseAgain": "Указать заново",
+  "plugins.triage.tasks.job.reuseAlong": "Переносится",
+  "plugins.triage.tasks.job.reuseAtStart": "выбрать при запуске",
+  "plugins.triage.tasks.job.reuseDone": "Готово",
+  "plugins.triage.tasks.job.reuseFailure": "Не удалось сохранить или открыть рабочий процесс. Попробуйте ещё раз.",
+  "plugins.triage.tasks.job.reuseIssue.one": "Issue в {source}",
+  "plugins.triage.tasks.job.reuseIssue.other": "Issues в {source}",
+  "plugins.triage.tasks.job.reuseIssueStays.one": "{names} остаётся в этой работе",
+  "plugins.triage.tasks.job.reuseIssueStays.other": "{names} остаются в этой работе",
+  "plugins.triage.tasks.job.reuseKeep": "Сохранить",
+  "plugins.triage.tasks.job.reuseKept": "Сохранено в рабочих процессах. Видите только вы.",
+  "plugins.triage.tasks.job.reuseLeftOut.one": "Ожидания задач вне этого этапа не переносятся: {count}",
+  "plugins.triage.tasks.job.reuseLeftOut.other": "Ожидания задач вне этого этапа не переносятся: {count}",
+  "plugins.triage.tasks.job.reuseLooked": "Как проверяется результат",
+  "plugins.triage.tasks.job.reuseNotNow": "Не сейчас",
+  "plugins.triage.tasks.job.reuseNumber": "{name} {count}",
+  "plugins.triage.tasks.job.reusePeople": "Люди",
+  "plugins.triage.tasks.job.reusePeopleSee.one": "Увидит, когда вы поделитесь: {names}",
+  "plugins.triage.tasks.job.reusePeopleSee.other": "Увидят, когда вы поделитесь: {names}",
+  "plugins.triage.tasks.job.reusePrivacy": "Названия и проверки переносятся как есть. Проверьте, нет ли в них имён, цен или ключей.",
+  "plugins.triage.tasks.job.reuseProject": "Проект и его папка",
+  "plugins.triage.tasks.job.reuseProjectAny": "Любой ваш проект",
+  "plugins.triage.tasks.job.reuseStep": "Сохранить задачи",
+  "plugins.triage.tasks.job.reuseSub.one": "Та же задача ещё раз, для другого проекта или другого года.",
+  "plugins.triage.tasks.job.reuseSub.other": "Те же задачи ещё раз, для другого проекта или другого года.",
+  "plugins.triage.tasks.job.reuseTasks.one": "{count} задача, не начата",
+  "plugins.triage.tasks.job.reuseTasks.other": "Не начато задач: {count}",
+  "plugins.triage.tasks.job.reuseTested": "Как она проверяется",
+  "plugins.triage.tasks.job.reuseTestedEach": "Как проверяется каждая",
+  "plugins.triage.tasks.job.reuseTitle": "{phase}, на следующий раз",
+  "plugins.triage.tasks.job.reuseWaits.one": "Вместе с порядком: ждут другой задачи: {count}",
+  "plugins.triage.tasks.job.reuseWaits.other": "Вместе с порядком: ждут другой задачи: {count}",
+  "plugins.triage.tasks.job.reuseWaitsNone": "Ни одна не ждёт другой",
+  "plugins.triage.tasks.job.reuseWaitsNothing": "Она ничего не ждёт",
+  "plugins.triage.tasks.job.reuseWho": "Кто её делает",
+  "plugins.triage.tasks.job.reuseWhoMany": "Кто сколько делает",
   "plugins.triage.tasks.job.seeAll": "Показать все: {count}",
   "plugins.triage.tasks.job.showAll": "Показать все",
   "plugins.triage.tasks.job.standsHere": "{name}, сейчас здесь",
   "plugins.triage.tasks.job.startPhase": "Начать «{name}»",
+  "plugins.triage.tasks.job.startSome.one": "Начать {ready} из {count} задачи",
+  "plugins.triage.tasks.job.startSome.other": "Начать {ready} из {count} задач",
   "plugins.triage.tasks.job.startTasks.one": "Начать задачи: {count}",
   "plugins.triage.tasks.job.startTasks.other": "Начать задачи: {count}",
   "plugins.triage.tasks.job.startsNow": "«{name}» теперь можно начать.",
@@ -12147,6 +12460,32 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tasksStay": "Задачи останутся",
   "plugins.triage.tasks.job.then": "Затем можно начать",
   "plugins.triage.tasks.job.thenNothing": "Её ничего не ждёт.",
+  "plugins.triage.tasks.job.tracker.elsewhere": "«{title}» уже отправлено в другое место",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail": "Ответа оттуда ещё нет, поэтому вторая задача не создаётся.",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "Частей, уже отправленных в другое место: {count}",
+  "plugins.triage.tasks.job.tracker.making": "Создаётся задача для «{title}»",
+  "plugins.triage.tasks.job.tracker.makingParts": "Создаются задачи: {count}",
+  "plugins.triage.tasks.job.tracker.missing": "Для «{title}» ещё нет задачи в трекере",
+  "plugins.triage.tasks.job.tracker.missingParts": "Частей без задачи в трекере: {count}",
+  "plugins.triage.tasks.job.tracker.noAnswer": "Нет ответа",
+  "plugins.triage.tasks.job.tracker.noIssue": "Нет задачи",
+  "plugins.triage.tasks.job.tracker.open": "Открыть {place}",
+  "plugins.triage.tasks.job.tracker.others.one": "Другая уже там.",
+  "plugins.triage.tasks.job.tracker.others.other": "Остальные уже там ({count}).",
+  "plugins.triage.tasks.job.tracker.refused": "Отказ от {place}.",
+  "plugins.triage.tasks.job.tracker.refused.authentication": "Отказ от {place}: войдите там снова.",
+  "plugins.triage.tasks.job.tracker.refused.computer": "Запрос в {place} не отправлен: компьютер не подключён.",
+  "plugins.triage.tasks.job.tracker.refused.permission": "Отказ от {place}: вашей учётной записи нельзя создавать там задачи.",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit": "Отказ от {place}: слишком много сразу.",
+  "plugins.triage.tasks.job.tracker.send": "Отправить ещё раз",
+  "plugins.triage.tasks.job.tracker.sentDetail": "Ответа ещё нет, поэтому вторая задача не создаётся.",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "Частей, уже отправленных в {place}: {count}",
+  "plugins.triage.tasks.job.tracker.sentTo": "«{title}» уже отправлено в {place}",
+  "plugins.triage.tasks.job.tracker.unsure": "Для «{title}», возможно, уже есть задача",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "{place} не отвечает. Сначала проверьте там и отправьте ещё раз, только если задачи нет.",
+  "plugins.triage.tasks.job.tracker.unsureParts": "Части, для которых задача, возможно, уже есть: {count}",
+  "plugins.triage.tasks.job.tracker.waiting": "Ждёт вашего согласия",
+  "plugins.triage.tasks.job.tracker.waitingDetail": "До этого в {place} ничего не создаётся.",
   "plugins.triage.tasks.job.tryAgain": "Повторить",
   "plugins.triage.tasks.job.undo": "Отменить действие",
   "plugins.triage.tasks.job.view": "Вид",
@@ -12158,6 +12497,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.waitsForAnswer": "Ждёт вашего ответа",
   "plugins.triage.tasks.job.waitsForMore.one": "После «{name}» и ещё {count}",
   "plugins.triage.tasks.job.waitsForMore.other": "После «{name}» и ещё {count}",
+  "plugins.triage.tasks.job.waitsSourceCheck": "Ожидает проверки источника",
   "plugins.triage.tasks.job.waitsUnseen": "Ждёт того, что вам здесь не видно",
   "plugins.triage.tasks.job.working": "В работе",
   "plugins.triage.tasks.job.works": "{name} работает над этим",
@@ -12181,6 +12521,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.new": "Новая задача",
   "plugins.triage.tasks.newTaskHint": "новая задача",
   "plugins.triage.tasks.noCreateSource": "Добавьте в разделе «Источники» источник, поддерживающий создание задач.",
+  "plugins.triage.tasks.notAskedEncrypted": "Этот аккаунт не может открывать зашифрованные задачи.",
+  "plugins.triage.tasks.notes.empty": "Добавьте заметки…",
   "plugins.triage.tasks.order.after": "Переместить после",
   "plugins.triage.tasks.order.before": "Переместить перед",
   "plugins.triage.tasks.order.external": "Внешние задачи сохраняют порядок источника.",
@@ -12190,8 +12532,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.origin.label": "Из ошибки: {title}",
   "plugins.triage.tasks.origin.openFailed": "Не удалось открыть исходную ошибку. Попробуйте перейти по ссылке ещё раз.",
   "plugins.triage.tasks.origin.partial": "Задача создана, но связь с источником не подтверждена. Восстановите связь, не создавая новую задачу.",
+  "plugins.triage.tasks.origin.readFailed": "Не удалось прочитать, откуда это взято.",
   "plugins.triage.tasks.origin.repair": "Восстановить связь с источником",
-  "plugins.triage.tasks.origin.retry": "Повторить загрузку связи с источником",
+  "plugins.triage.tasks.origin.retry": "Повторить",
+  "plugins.triage.tasks.phaseCameBack.begun": "Этап «{name}» уже начался",
+  "plugins.triage.tasks.phaseCameBack.canStart": "Можно начать этап «{name}»",
+  "plugins.triage.tasks.phaseCameBack.done.one": "Единственная задача завершена",
+  "plugins.triage.tasks.phaseCameBack.done.other": "Завершены все задачи ({count})",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one": "Единственная задача завершена {date}",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other": "Завершены все задачи ({count}), последняя {date}",
+  "plugins.triage.tasks.phaseCameBack.edition": "{name} · Версия {version}",
+  "plugins.triage.tasks.phaseCameBack.settled": "Завершено: {done} · Отменено: {canceled}",
+  "plugins.triage.tasks.phaseCameBack.tasks.one": "Задач: {count}",
+  "plugins.triage.tasks.phaseCameBack.tasks.other": "Задач: {count}",
+  "plugins.triage.tasks.phaseCameBack.tried": "Что попробовали",
   "plugins.triage.tasks.progress.blocked": "Заблокирована",
   "plugins.triage.tasks.progress.blockedBy": "Заблокирована: {name}",
   "plugins.triage.tasks.progress.blockerUnavailable": "Блокирующая задача недоступна",
@@ -12199,6 +12553,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "Приостановлено",
   "plugins.triage.tasks.progress.subtask": "Подзадача",
   "plugins.triage.tasks.progress.subtasks": "Подзадач: {total}",
+  "plugins.triage.tasks.progress.subtasks.one": "Подзадач: 1",
   "plugins.triage.tasks.properties": "Свойства задачи",
   "plugins.triage.tasks.ready.hidden.one": "Не готово: {count} — {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "Не готово: {count} — {reasons}",
@@ -12222,6 +12577,22 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.hostLost": "Machine агента отключилась, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",
   "plugins.triage.tasks.released.runEnded": "Запуск агента завершился раньше времени, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",
   "plugins.triage.tasks.released.title": "Освобождена",
+  "plugins.triage.tasks.reopen": "Открыть снова",
+  "plugins.triage.tasks.reopen.below": "То, что вернулось, остаётся ниже.",
+  "plugins.triage.tasks.reopen.builtOnIt.one": "На этом построено задач: {count}. Она остаётся готовой, а начатое продолжается.",
+  "plugins.triage.tasks.reopen.builtOnIt.other": "На этом построено задач: {count}. Они остаются готовыми, а начатое продолжается.",
+  "plugins.triage.tasks.reopen.for": "Открыть снова для: {name}",
+  "plugins.triage.tasks.reopen.line": "Снова открыто: {words}",
+  "plugins.triage.tasks.reopen.missing": "Чего не хватает?",
+  "plugins.triage.tasks.reopen.notOpened": "Задача не открыта снова. Попробуйте ещё раз.",
+  "plugins.triage.tasks.reopen.notOpenedReason": "Задача не открыта снова. {reason}",
+  "plugins.triage.tasks.reopen.notSent": "Задача снова открыта, но ваше сообщение не отправлено. Попробуйте ещё раз.",
+  "plugins.triage.tasks.reopen.notSentReason": "Задача снова открыта, но ваше сообщение не отправлено. {reason}",
+  "plugins.triage.tasks.reopen.noteMissing": "Задача снова открыта. В активности не хватает только ваших слов.",
+  "plugins.triage.tasks.reopen.phase": "{phase}: этот этап тоже снова открыт.",
+  "plugins.triage.tasks.reopen.plain": "Открыть снова",
+  "plugins.triage.tasks.reopen.tooLate": "Агент уже прочитал это, поэтому задача остаётся открытой.",
+  "plugins.triage.tasks.reopen.unsure": "Неясно, открыта ли задача снова. Посмотрите её статус, прежде чем пробовать ещё раз.",
   "plugins.triage.tasks.reorder": "Переместить задачу",
   "plugins.triage.tasks.reportBack": "Сообщить результат в «{discussion}»",
   "plugins.triage.tasks.reportBackToADiscussion": "Сообщить результат в обсуждении",
@@ -12229,16 +12600,29 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.accepted": "Это принято.",
   "plugins.triage.tasks.returned.acceptedBy": "Принято: {name}.",
   "plugins.triage.tasks.returned.acceptedYou": "Вы это приняли.",
+  "plugins.triage.tasks.returned.askChange": "Нужна правка",
   "plugins.triage.tasks.returned.back": "Работа вернулась.",
   "plugins.triage.tasks.returned.by": "{agent} возвращает готовую работу.",
   "plugins.triage.tasks.returned.changed": "Пока вы читали, всё изменилось. Сначала посмотрите ещё раз.",
+  "plugins.triage.tasks.returned.from": "от {agent}",
   "plugins.triage.tasks.returned.last": "Это последняя задача в {phase}.",
   "plugins.triage.tasks.returned.look": "Посмотреть",
+  "plugins.triage.tasks.returned.mergeUnread": "Не удалось проверить, слита ли эта работа.",
   "plugins.triage.tasks.returned.merged": "Всё слито и ждёт только вашего принятия.",
+  "plugins.triage.tasks.returned.mergedNoCommit": "Всё слито, но работа вернулась без коммита для сравнения. Посмотрите изменения, прежде чем завершать.",
+  "plugins.triage.tasks.returned.mergedOther": "Всё слито, но коммиты изменились после того, как работа вернулась. Посмотрите изменения, прежде чем завершать.",
+  "plugins.triage.tasks.returned.mergedUnchecked": "Всё слито, но не удалось проверить, есть ли там эта работа. Посмотрите изменения, прежде чем завершать.",
   "plugins.triage.tasks.returned.newer": "Принята более ранняя версия. Эта новая.",
+  "plugins.triage.tasks.returned.notSent": "Не отправлено, и задача всё ещё ждёт вашего ответа. Попробуйте ещё раз.",
+  "plugins.triage.tasks.returned.notSentGone": "Не отправлено, и задача больше не ждёт вашего ответа. Верните статус «{status}», чтобы попробовать ещё раз.",
+  "plugins.triage.tasks.returned.notSentReason": "Не отправлено, и задача всё ещё ждёт вашего ответа. {reason}",
+  "plugins.triage.tasks.returned.noteMissing": "Отправлено. Не хватает только записи в разделе «Активность».",
   "plugins.triage.tasks.returned.seeChanges": "Посмотреть изменения",
+  "plugins.triage.tasks.returned.sendBack": "Вернуть",
+  "plugins.triage.tasks.returned.sendTo": "Отправить: {agent}",
+  "plugins.triage.tasks.returned.unsure": "Неясно, дошло ли сообщение. Загляните в сеанс, прежде чем отправлять снова.",
   "plugins.triage.tasks.returned.waitsForMerge": "Задача будет выполнена, когда пул-реквест сольют.",
-  "plugins.triage.tasks.review.addedAtSave": "Результат добавлен при сохранении как задачи",
+  "plugins.triage.tasks.returned.whatChange": "Что нужно изменить?",
   "plugins.triage.tasks.review.findings.one": "{count} замечание · решения принимаются в проверке",
   "plugins.triage.tasks.review.findings.other": "{count} замечаний · решения принимаются в проверке",
   "plugins.triage.tasks.review.origin": "Из проверки",
@@ -12253,6 +12637,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.sourcesUnavailable": "Источники задач недоступны",
   "plugins.triage.tasks.started": "В работе",
   "plugins.triage.tasks.statusDropUnavailable": "Этот статус требует выбора или недоступен. Используйте меню статуса задачи.",
+  "plugins.triage.tasks.steps.added": "{date}: Добавлена",
+  "plugins.triage.tasks.steps.agentReturned": "{date}: Агент вернул результат",
+  "plugins.triage.tasks.steps.agentTook": "{date}: Агент взял её",
+  "plugins.triage.tasks.steps.asked": "{date}: {name} просит взять её: {to}",
+  "plugins.triage.tasks.steps.askedYou": "{date}: {name} просит вас взять её",
+  "plugins.triage.tasks.steps.done": "{date}: Готово",
+  "plugins.triage.tasks.steps.doneBy": "{date}: В «Готово» перевёл: {name}",
+  "plugins.triage.tasks.steps.earlier": "Ещё {count} раньше",
+  "plugins.triage.tasks.steps.returned": "{date}: Результат вернул: {name}",
+  "plugins.triage.tasks.steps.took": "{date}: Взято: {name}",
+  "plugins.triage.tasks.steps.wasAsked": "{date}: Попросили взять её: {to}",
+  "plugins.triage.tasks.steps.youAdded": "{date}: Вы добавили её",
+  "plugins.triage.tasks.steps.youAsked": "{date}: Вы попросили взять её: {to}",
+  "plugins.triage.tasks.steps.youDone": "{date}: Вы перевели её в «Готово»",
+  "plugins.triage.tasks.steps.youMadeFrom": "{date}: Вы создали её из сообщений ({count})",
+  "plugins.triage.tasks.steps.youMadeFrom.one": "{date}: Вы создали её из сообщения",
+  "plugins.triage.tasks.steps.youSaved": "{date}: Вы сохранили её",
+  "plugins.triage.tasks.steps.youSavedWith": "{date}: Вы сохранили её вместе с «{job}»",
+  "plugins.triage.tasks.steps.youTook": "{date}: Вы взяли её",
+  "plugins.triage.tasks.steps.youWereAsked": "{date}: Вас попросили взять её",
   "plugins.triage.tasks.taskTitle": "Название",
   "plugins.triage.tasks.thisWeek": "На этой неделе",
   "plugins.triage.tasks.title": "Задачи",
@@ -12291,6 +12695,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.dependencyCycle": "Эти задачи ждали бы друг друга, и ни одна не могла бы начаться.",
   "plugins.triage.tasks.write.emptyField": "Пусто",
   "plugins.triage.tasks.write.failed": "Источник не смог сохранить изменение.",
+  "plugins.triage.tasks.write.failedAt": "{source}: не удалось сохранить изменение.",
+  "plugins.triage.tasks.write.failedPermission": "{source}: отказано. У аккаунта, с которым вы вошли, нет права это менять.",
+  "plugins.triage.tasks.write.failedSignIn": "{source}: отказано. Вход там больше не действует, войдите снова.",
+  "plugins.triage.tasks.write.failedWait": "{source} просит подождать. Повторите чуть позже.",
   "plugins.triage.tasks.write.graphChanged": "За это время что-то изменилось. Сначала посмотрите ещё раз.",
   "plugins.triage.tasks.write.jiraRichNotes": "Отредактируйте эти заметки в Jira, чтобы сохранить форматирование.",
   "plugins.triage.tasks.write.moving": "Переход в {status}…",
@@ -12308,7 +12716,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.unconfirmed": "Ещё не подтверждено",
   "plugins.triage.tasks.write.versionConflict": "Задача изменилась, пока вы её редактировали.",
   "plugins.triage.text.aNewTaskIsAddedOnThis": "Новая задача добавляется в этот Home под вашим владением.",
+  "plugins.triage.text.aTaskYouOwnHasAResult": "Агент возвращает результат по вашей задаче.",
   "plugins.triage.text.aTaskYouOwnIsReadyTo": "Задача, которой вы владеете, готова к началу, например после завершения блокирующей задачи.",
+  "plugins.triage.text.aTaskYouOwnIsTaken": "Агент начинает работу над вашей задачей.",
+  "plugins.triage.text.aTaskYouOwnWasCompleted": "Ваша задача соответствует условиям завершения.",
+  "plugins.triage.text.aTaskYouOwnWasReopened": "Ваша задача снова открывается для доработки после проверки.",
   "plugins.triage.text.account": "Аккаунт",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions": "Добавить, изменить, удалить, переупорядочить или восстановить действия",
   "plugins.triage.text.addSelectedOccurrenceToMessage": "Добавить выбранный случай в сообщение",
@@ -12395,10 +12807,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.text.targetState": "Целевое состояние",
   "plugins.triage.text.task": "Задача",
   "plugins.triage.text.taskBecomesReady": "Задача становится готовой",
+  "plugins.triage.text.taskChangesRequested": "Запрошены изменения в задаче",
+  "plugins.triage.text.taskCompleted": "Задача выполнена",
   "plugins.triage.text.taskCreated": "Задача создана",
   "plugins.triage.text.taskHomeAndAccount": "Home и аккаунт задачи",
   "plugins.triage.text.taskLabelsChanged": "Метки задачи изменены",
   "plugins.triage.text.taskOwner": "Владелец задачи",
+  "plugins.triage.text.taskReturned": "Получен результат по задаче",
+  "plugins.triage.text.taskStarted": "Работа над задачей начата",
   "plugins.triage.text.taskVersion": "Версия задачи",
   "plugins.triage.text.tasks": "Задачи",
   "plugins.triage.text.thisAddsATaskToThisHappier": "Добавляет задачу в этот аккаунт Happier.",
@@ -12577,4 +12993,1245 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "vercel.environment.unavailable": "Сведения о проекте Vercel недоступны",
   "vercel.environment.unknown": "Неизвестно",
   "vercel.environment.unlinked": "Проект Vercel не привязан"
+});
+export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record<string, readonly (readonly [number, number])[]>> =
+    Object.freeze({
+  "happier.agent.antigravity": [
+    [
+      92,
+      92
+    ],
+    [
+      676,
+      682
+    ]
+  ],
+  "happier.agent.claude": [
+    [
+      7,
+      7
+    ],
+    [
+      524,
+      524
+    ],
+    [
+      2219,
+      2236
+    ],
+    [
+      12858,
+      12864
+    ],
+    [
+      12877,
+      12937
+    ],
+    [
+      12979,
+      12982
+    ]
+  ],
+  "happier.agent.codebuddy": [
+    [
+      0,
+      0
+    ],
+    [
+      12851,
+      12851
+    ],
+    [
+      12865,
+      12866
+    ],
+    [
+      12938,
+      12938
+    ]
+  ],
+  "happier.agent.codex": [
+    [
+      8,
+      8
+    ],
+    [
+      526,
+      526
+    ],
+    [
+      2239,
+      2253
+    ],
+    [
+      12953,
+      12954
+    ]
+  ],
+  "happier.agent.copilot": [
+    [
+      9,
+      9
+    ]
+  ],
+  "happier.agent.cursor": [
+    [
+      630,
+      630
+    ],
+    [
+      2254,
+      2273
+    ]
+  ],
+  "happier.agent.devin": [
+    [
+      1,
+      1
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      5560,
+      5571
+    ],
+    [
+      12852,
+      12852
+    ],
+    [
+      12867,
+      12868
+    ],
+    [
+      12939,
+      12939
+    ]
+  ],
+  "happier.agent.droid": [
+    [
+      2,
+      2
+    ],
+    [
+      498,
+      508
+    ],
+    [
+      5789,
+      5789
+    ],
+    [
+      12853,
+      12853
+    ],
+    [
+      12869,
+      12870
+    ]
+  ],
+  "happier.agent.fx": [
+    [
+      3,
+      3
+    ],
+    [
+      540,
+      540
+    ],
+    [
+      12854,
+      12854
+    ],
+    [
+      12871,
+      12872
+    ]
+  ],
+  "happier.agent.gemini": [
+    [
+      10,
+      10
+    ],
+    [
+      5805,
+      5814
+    ]
+  ],
+  "happier.agent.grok": [
+    [
+      4,
+      4
+    ],
+    [
+      7215,
+      7217
+    ],
+    [
+      12855,
+      12855
+    ],
+    [
+      12873,
+      12874
+    ]
+  ],
+  "happier.agent.kimi": [
+    [
+      5,
+      5
+    ],
+    [
+      7332,
+      7334
+    ],
+    [
+      12856,
+      12856
+    ],
+    [
+      12875,
+      12876
+    ]
+  ],
+  "happier.agent.muse": [
+    [
+      6,
+      6
+    ],
+    [
+      591,
+      591
+    ],
+    [
+      8126,
+      8130
+    ],
+    [
+      12857,
+      12857
+    ]
+  ],
+  "happier.agent.ohmypi": [
+    [
+      592,
+      592
+    ],
+    [
+      12940,
+      12944
+    ]
+  ],
+  "happier.agent.pi": [
+    [
+      8151,
+      8151
+    ],
+    [
+      12945,
+      12952
+    ]
+  ],
+  "happier.analytics-views": [
+    [
+      509,
+      512
+    ],
+    [
+      631,
+      675
+    ]
+  ],
+  "happier.app-context": [
+    [
+      513,
+      514
+    ],
+    [
+      683,
+      690
+    ]
+  ],
+  "happier.channel.discord": [
+    [
+      11,
+      16
+    ],
+    [
+      111,
+      117
+    ],
+    [
+      515,
+      516
+    ],
+    [
+      1041,
+      1045
+    ],
+    [
+      1061,
+      1075
+    ]
+  ],
+  "happier.channel.email": [
+    [
+      17,
+      56
+    ],
+    [
+      517,
+      518
+    ],
+    [
+      1046,
+      1050
+    ],
+    [
+      1076,
+      1109
+    ]
+  ],
+  "happier.channel.slack": [
+    [
+      58,
+      62
+    ],
+    [
+      519,
+      520
+    ],
+    [
+      1051,
+      1055
+    ],
+    [
+      1110,
+      1138
+    ]
+  ],
+  "happier.channel.telegram": [
+    [
+      63,
+      89
+    ],
+    [
+      521,
+      522
+    ],
+    [
+      1056,
+      1060
+    ],
+    [
+      1139,
+      1154
+    ]
+  ],
+  "happier.channels": [
+    [
+      523,
+      523
+    ],
+    [
+      1155,
+      2218
+    ]
+  ],
+  "happier.database": [
+    [
+      2274,
+      3107
+    ]
+  ],
+  "happier.deploy.railway": [
+    [
+      527,
+      527
+    ],
+    [
+      3108,
+      3141
+    ],
+    [
+      8345,
+      8375
+    ]
+  ],
+  "happier.deploy.vercel": [
+    [
+      528,
+      528
+    ],
+    [
+      3142,
+      3195
+    ],
+    [
+      12983,
+      12990
+    ]
+  ],
+  "happier.design": [
+    [
+      529,
+      532
+    ],
+    [
+      3196,
+      5506
+    ]
+  ],
+  "happier.devcontainer": [
+    [
+      533,
+      534
+    ],
+    [
+      5507,
+      5559
+    ]
+  ],
+  "happier.dns.route53": [
+    [
+      535,
+      536
+    ],
+    [
+      5572,
+      5583
+    ]
+  ],
+  "happier.document-previews": [
+    [
+      537,
+      538
+    ],
+    [
+      5584,
+      5788
+    ]
+  ],
+  "happier.inspector": [
+    [
+      543,
+      543
+    ],
+    [
+      7218,
+      7272
+    ]
+  ],
+  "happier.jira": [
+    [
+      544,
+      544
+    ],
+    [
+      7273,
+      7331
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.linear": [
+    [
+      545,
+      545
+    ],
+    [
+      7335,
+      7406
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11062,
+      11062
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.machine.agent37": [
+    [
+      546,
+      547
+    ],
+    [
+      7407,
+      7419
+    ],
+    [
+      7680,
+      7691
+    ]
+  ],
+  "happier.machine.boat": [
+    [
+      139,
+      143
+    ],
+    [
+      548,
+      549
+    ],
+    [
+      7692,
+      7725
+    ]
+  ],
+  "happier.machine.coder": [
+    [
+      550,
+      551
+    ],
+    [
+      7420,
+      7420
+    ],
+    [
+      7726,
+      7755
+    ]
+  ],
+  "happier.machine.crabbox": [
+    [
+      144,
+      169
+    ],
+    [
+      552,
+      553
+    ],
+    [
+      7421,
+      7421
+    ],
+    [
+      7756,
+      7778
+    ]
+  ],
+  "happier.machine.cua": [
+    [
+      170,
+      188
+    ],
+    [
+      554,
+      555
+    ],
+    [
+      7422,
+      7447
+    ],
+    [
+      7779,
+      7808
+    ]
+  ],
+  "happier.machine.daytona": [
+    [
+      556,
+      557
+    ],
+    [
+      7448,
+      7462
+    ],
+    [
+      7809,
+      7823
+    ]
+  ],
+  "happier.machine.digitalocean": [
+    [
+      189,
+      195
+    ],
+    [
+      558,
+      559
+    ],
+    [
+      7463,
+      7474
+    ],
+    [
+      7824,
+      7841
+    ]
+  ],
+  "happier.machine.docker-sandboxes": [
+    [
+      196,
+      200
+    ],
+    [
+      560,
+      563
+    ],
+    [
+      7475,
+      7504
+    ],
+    [
+      7842,
+      7887
+    ]
+  ],
+  "happier.machine.e2b": [
+    [
+      564,
+      565
+    ],
+    [
+      7505,
+      7519
+    ],
+    [
+      7888,
+      7900
+    ]
+  ],
+  "happier.machine.fly": [
+    [
+      201,
+      229
+    ],
+    [
+      566,
+      567
+    ],
+    [
+      7520,
+      7533
+    ],
+    [
+      7901,
+      7922
+    ]
+  ],
+  "happier.machine.freestyle": [
+    [
+      568,
+      569
+    ],
+    [
+      7534,
+      7546
+    ],
+    [
+      7923,
+      7936
+    ]
+  ],
+  "happier.machine.hetzner": [
+    [
+      230,
+      239
+    ],
+    [
+      570,
+      571
+    ],
+    [
+      7547,
+      7558
+    ],
+    [
+      7937,
+      7953
+    ]
+  ],
+  "happier.machine.lima": [
+    [
+      240,
+      250
+    ],
+    [
+      572,
+      573
+    ],
+    [
+      7559,
+      7574
+    ],
+    [
+      7954,
+      7984
+    ]
+  ],
+  "happier.machine.lume": [
+    [
+      251,
+      283
+    ],
+    [
+      574,
+      575
+    ],
+    [
+      7575,
+      7586
+    ],
+    [
+      7985,
+      8003
+    ]
+  ],
+  "happier.machine.maritime": [
+    [
+      576,
+      577
+    ],
+    [
+      7587,
+      7608
+    ],
+    [
+      8004,
+      8021
+    ]
+  ],
+  "happier.machine.modal": [
+    [
+      284,
+      294
+    ],
+    [
+      578,
+      579
+    ],
+    [
+      7609,
+      7620
+    ],
+    [
+      8022,
+      8039
+    ]
+  ],
+  "happier.machine.railway": [
+    [
+      580,
+      581
+    ],
+    [
+      7621,
+      7634
+    ],
+    [
+      8040,
+      8055
+    ]
+  ],
+  "happier.machine.services": [
+    [
+      295,
+      437
+    ],
+    [
+      582,
+      583
+    ],
+    [
+      7635,
+      7649
+    ],
+    [
+      8056,
+      8089
+    ]
+  ],
+  "happier.machine.ssh": [
+    [
+      438,
+      439
+    ],
+    [
+      584,
+      585
+    ],
+    [
+      8090,
+      8093
+    ]
+  ],
+  "happier.machine.superserve": [
+    [
+      586,
+      587
+    ],
+    [
+      7650,
+      7662
+    ],
+    [
+      8094,
+      8106
+    ]
+  ],
+  "happier.machine.upstash-box": [
+    [
+      588,
+      589
+    ],
+    [
+      7663,
+      7676
+    ],
+    [
+      8107,
+      8118
+    ]
+  ],
+  "happier.machine.vercel": [
+    [
+      440,
+      487
+    ],
+    [
+      590,
+      590
+    ],
+    [
+      7677,
+      7679
+    ],
+    [
+      8119,
+      8125
+    ]
+  ],
+  "happier.posthog": [
+    [
+      596,
+      596
+    ],
+    [
+      8152,
+      8344
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.provider.cliproxyapi": [
+    [
+      488,
+      497
+    ],
+    [
+      525,
+      525
+    ],
+    [
+      2237,
+      2238
+    ]
+  ],
+  "happier.review.deepsec": [
+    [
+      93,
+      110
+    ]
+  ],
+  "happier.scm.forge.azure-devops": [
+    [
+      597,
+      599
+    ],
+    [
+      691,
+      883
+    ],
+    [
+      8376,
+      8380
+    ],
+    [
+      8410,
+      8449
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.bitbucket": [
+    [
+      600,
+      602
+    ],
+    [
+      884,
+      1040
+    ],
+    [
+      8381,
+      8383
+    ],
+    [
+      8450,
+      8479
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10865,
+      10865
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.github": [
+    [
+      57,
+      57
+    ],
+    [
+      91,
+      91
+    ],
+    [
+      118,
+      138
+    ],
+    [
+      603,
+      607
+    ],
+    [
+      5815,
+      6946
+    ],
+    [
+      8384,
+      8407
+    ],
+    [
+      8480,
+      8818
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10857,
+      10868
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11079
+    ],
+    [
+      11081,
+      11081
+    ],
+    [
+      11084,
+      11091
+    ],
+    [
+      11171,
+      11173
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.gitlab": [
+    [
+      608,
+      609
+    ],
+    [
+      6947,
+      7208
+    ],
+    [
+      8408,
+      8409
+    ],
+    [
+      8819,
+      8861
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11073
+    ],
+    [
+      11075,
+      11078
+    ],
+    [
+      11080,
+      11080
+    ],
+    [
+      11082,
+      11091
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.sentry": [
+    [
+      610,
+      610
+    ],
+    [
+      8862,
+      9070
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.seo": [
+    [
+      9071,
+      9935
+    ]
+  ],
+  "happier.social": [
+    [
+      611,
+      618
+    ],
+    [
+      9936,
+      10424
+    ]
+  ],
+  "happier.telemetry": [
+    [
+      619,
+      626
+    ],
+    [
+      10425,
+      10674
+    ],
+    [
+      10752,
+      10811
+    ]
+  ],
+  "happier.triage": [
+    [
+      627,
+      628
+    ],
+    [
+      10675,
+      10751
+    ],
+    [
+      10812,
+      10856
+    ],
+    [
+      10869,
+      11023
+    ],
+    [
+      11063,
+      11071
+    ],
+    [
+      11092,
+      11170
+    ],
+    [
+      11174,
+      11184
+    ],
+    [
+      11277,
+      11277
+    ],
+    [
+      11286,
+      12843
+    ]
+  ],
+  "happier.voice.elevenlabs": [
+    [
+      539,
+      539
+    ],
+    [
+      5790,
+      5804
+    ],
+    [
+      12955,
+      12971
+    ]
+  ],
+  "happier.voice.google": [
+    [
+      541,
+      542
+    ],
+    [
+      7209,
+      7214
+    ],
+    [
+      12972,
+      12973
+    ]
+  ],
+  "happier.voice.openai": [
+    [
+      593,
+      593
+    ],
+    [
+      8131,
+      8140
+    ],
+    [
+      12974,
+      12975
+    ]
+  ],
+  "happier.voice.openai-compat": [
+    [
+      594,
+      595
+    ],
+    [
+      8141,
+      8150
+    ],
+    [
+      12976,
+      12977
+    ]
+  ],
+  "happier.voice.xai": [
+    [
+      629,
+      629
+    ],
+    [
+      12844,
+      12850
+    ],
+    [
+      12978,
+      12978
+    ]
+  ]
 });

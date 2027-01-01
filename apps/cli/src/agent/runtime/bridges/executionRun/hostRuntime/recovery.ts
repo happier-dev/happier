@@ -143,13 +143,20 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     onTurnCompleted?: () => Promise<void>;
     onRecoveryProgress?: (event: RecoveryProgress) => void;
     signal: AbortSignal;
-}>): AgentSessionRuntime & Readonly<{ readRecoveryWaiting(): RecoveryWaiting | null }> {
+}>, send: (session: AgentSessionRuntime, ...args: Parameters<AgentSessionRuntime['send']>) => ReturnType<AgentSessionRuntime['send']> =
+    (session, ...args) => session.send(...args),
+): AgentSessionRuntime & Readonly<{
+    readRecoveryWaiting(): RecoveryWaiting | null;
+    retainOriginalTextForNextSend(text: string): void;
+}> {
     let session = params.session;
     let request = params.request;
     let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
     let subscription: ReturnType<AgentSessionRuntime['watch']> | null = null;
     let admittedSource: AgentSessionRuntime | null = null;
     let activeInput: AgentSessionSendRequest | null = null;
+    let activeOriginalText: string | null = null;
+    let originalTextForNextSend: string | undefined;
     let hasNativeWork = false;
     let activeInputReachedAgent = false;
     let nativeTurnId: string | null = null;
@@ -187,6 +194,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     const settle = async (event: TerminalTurn): Promise<void> => {
         const projected = project(event);
         activeInput = null;
+        activeOriginalText = null;
         nativeInputIds = [];
         continuing = false;
         if (event.kind === 'turn-complete') await params.onTurnCompleted?.().catch(() => undefined);
@@ -215,7 +223,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                 },
                 prepare: params.recover,
                 turnId: interrupted.delivery.turnId,
-                originalText: interrupted.input.text,
+                originalText: activeOriginalText ?? interrupted.input.text,
                 reachedAgent: nativeIdentity !== null && activeInputReachedAgent,
                 attempt,
                 onRecoveryProgress(event) {
@@ -255,7 +263,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     nativeTurnId = `${interrupted.delivery.turnId}:${attempt.continuationInputId}`;
                     nativeInputIds = [attempt.continuationInputId];
                     continuing = true;
-                    const sent = await session.send({
+                    const sent = await send(session, {
                         input: nativeIdentity === null ? interrupted.input : { text: input },
                         inputIds: [nativeInputIds[0]!],
                         delivery: { kind: 'newTurn', turnId: nativeTurnId },
@@ -374,6 +382,8 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
 
     return Object.freeze({
         readRecoveryWaiting: () => recovery?.readWaiting() ?? null,
+        // Called synchronously by the host just before it sends the enriched input.
+        retainOriginalTextForNextSend(text: string) { originalTextForNextSend = text; },
         get runtimeDescriptorV1() { return session.runtimeDescriptorV1; },
         get runtimeCapabilities() { return session.runtimeCapabilities; },
         get nativeGoalControlsSupported() { return session.nativeGoalControlsSupported; },
@@ -395,19 +405,22 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             },
         } : {}),
         async send(input: AgentSessionSendRequest, options?: Parameters<AgentSessionRuntime['send']>[1]) {
+            const originalText = originalTextForNextSend;
+            originalTextForNextSend = undefined;
             params.signal.throwIfAborted();
             if (identityFailure) return { status: 'rejected' as const, diagnostic: identityFailure, retryable: false };
             if (input.delivery.kind === 'steer') {
                 const turnId = activeInput?.delivery.turnId === input.delivery.turnId ? nativeTurnId : null;
-                return await session.send(turnId ? { ...input, delivery: { ...input.delivery, turnId } } : input, options);
+                return await send(session, turnId ? { ...input, delivery: { ...input.delivery, turnId } } : input, options);
             }
             activeInput = input;
+            activeOriginalText = originalText ?? null;
             activeInputReachedAgent = false;
             outwardAgentTurnId = undefined;
             nativeTurnId = input.delivery.turnId;
             nativeInputIds = input.inputIds;
             continuing = false;
-            return await session.send(input, options);
+            return await send(session, input, options);
         },
         ...(params.session.cancel ? {
             async cancel(input: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0], options?: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[1]) {

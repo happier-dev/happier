@@ -116,6 +116,9 @@ export function createManagedGitHubAppsClient(scope: ServerAccountScope): Manage
             const listed = await execute('identity.githubApps.list', { owner }, { signal });
             const app = listed.kind === 'succeeded' ? listed.value.registrations.find(row => row.id === registrationId) : undefined;
             if (!app) return connectedAccountBrokerFailure(listed.kind === 'failed' ? listed.failure.code : 'github_app_not_found');
+            if (app.broker && (shownApp.githubHost !== app.githubHost || shownApp.githubAppId !== app.githubAppId)) {
+                return connectedAccountBrokerFailure('revision_conflict');
+            }
             const { privateKey, clientSecret, webhookSecret } = secrets;
             // The service keeps the App as one entry, so a new key comes with every secret this App already had.
             if (!privateKey || (app.secretHealth.clientSecretConfigured && !clientSecret)

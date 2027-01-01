@@ -31,27 +31,29 @@ async function withTempDirAsync(fn) {
   }
 }
 
-test('stages exactly one platform bundle and refuses a torn archive', () => withTempDir((dir) => {
+for (const [version, suffixes] of [['0.2.13', ['.minisig']], ['0.3.0', ['.minisig', '.minisig2']]]) {
+test(`stages exactly one ${version} platform bundle and refuses a torn archive`, () => withTempDir((dir) => {
   const source = join(dir, 'src');
   mkdirSync(source);
   const archive = Buffer.from('archive-bytes');
   const sha = createHash('sha256').update(archive).digest('hex');
-  writeFileSync(join(source, 'happier-v0.2.13-linux-x64.tar.gz'), archive);
-  writeFileSync(join(source, 'happier-v0.2.13-linux-arm64.tar.gz'), 'other');
-  writeFileSync(join(source, 'checksums-happier-v0.2.13.txt'), `${sha}  happier-v0.2.13-linux-x64.tar.gz\n`);
-  writeFileSync(join(source, 'checksums-happier-v0.2.13.txt.minisig'), 'sig');
+  writeFileSync(join(source, `happier-v${version}-linux-x64.tar.gz`), archive);
+  writeFileSync(join(source, `happier-v${version}-linux-arm64.tar.gz`), 'other');
+  writeFileSync(join(source, `checksums-happier-v${version}.txt`), `${sha}  happier-v${version}-linux-x64.tar.gz\n`);
+  for (const suffix of suffixes) writeFileSync(join(source, `checksums-happier-v${version}.txt${suffix}`), 'sig');
 
   const bundle = stageCliReleaseAssets({ sourceDir: source, stageDir: join(dir, 'stage') });
-  assert.equal(bundle.version, '0.2.13');
+  assert.equal(bundle.version, version);
   assert.deepEqual(readdirSync(join(dir, 'stage')).sort(), [
-    'checksums-happier-v0.2.13.txt',
-    'checksums-happier-v0.2.13.txt.minisig',
-    'happier-v0.2.13-linux-x64.tar.gz',
+    `checksums-happier-v${version}.txt`,
+    ...suffixes.map((suffix) => `checksums-happier-v${version}.txt${suffix}`),
+    `happier-v${version}-linux-x64.tar.gz`,
   ]);
 
-  writeFileSync(join(source, 'happier-v0.2.13-linux-x64.tar.gz'), 'torn');
+  writeFileSync(join(source, `happier-v${version}-linux-x64.tar.gz`), 'torn');
   assert.throws(() => stageCliReleaseAssets({ sourceDir: source, stageDir: join(dir, 'stage2') }), /does not match/);
 }));
+}
 
 test('the spec channel follows the ring the CLI build belongs to', () => {
   assert.equal(resolveChannelForCliVersion('0.2.13'), 'stable');

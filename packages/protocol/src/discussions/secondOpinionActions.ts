@@ -6,7 +6,8 @@ import { DiscussionInitialAccountParticipantsV1Schema } from './participants.js'
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import type { AuthoredAgentParticipantSelectionV1 } from './executableParticipants.js';
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1 } from '../profiles/launchProfileRevisionV1.js';
-import { DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
+import { DiscussionModelParticipantLaunchV1Schema, modelParticipantLaunchesEqual, isDiscussionSealedParticipantLaunch,
+  type DiscussionSealedParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { actionInputRefinementMessage } from '../actions/executor/actionInputValidation.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -20,7 +21,9 @@ import {
   DiscussionSecondOpinionSourceV1Schema,
   DiscussionSecondOpinionReviewerV1Schema,
   DiscussionSecondOpinionPreviewV1Schema,
+  isDiscussionReviewerOnForeignMachineRefusedV1,
 } from './secondOpinion.js';
+import { PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 
 /** One retained draft supplies the same resource, quote and question identities on every retry. */
 export const DiscussionSecondOpinionRetryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -51,7 +54,10 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
   actionInputRefinementMessage('A reviewer question must contain text', ['question'])), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
   actionInputRefinementMessage('Ask requires at least one reviewer or person', ['reviewers'])), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
-  actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview']))));
+  actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview'])),
+  // Nobody is asked to approve a reviewer the preview already said can't start there.
+  z.refine(value => value.intent !== 'ask' || !value.confirmedPreview?.reviewers.some(isDiscussionReviewerOnForeignMachineRefusedV1),
+  actionInputRefinementMessage(PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE, ['reviewers']))));
 export type DiscussionSecondOpinionStartInputV1 = z.infer<typeof DiscussionSecondOpinionStartInputV1Schema>;
 
 /** The confirmed Discussion audience includes the people asked and the readers admitted alongside them. */
@@ -114,17 +120,22 @@ export function matchesDiscussionSecondOpinionReviewerLaunchV1(
 }
 
 export function readDiscussionSecondOpinionModelChildV1(rootInput: unknown, machineId: string, childInput: unknown,
-  method: string = RPC_METHODS.SESSION_SPAWN_NEW) {
+  method: string = RPC_METHODS.SESSION_SPAWN_NEW,
+  /** The place a preflight is for. Its folder alone doesn't tell two reviewers on one computer apart. */ participantSlotId?: string) {
   const root = DiscussionSecondOpinionStartInputV1Schema.safeParse(rootInput);
   if (!root.success || root.data.intent !== 'ask') return null;
   for (const reviewer of root.data.reviewers) {
   const { selection } = reviewer;
-  if (selection.kind === 'session' || !reviewer.participantSlotId) continue;
+  if (selection.kind === 'session' || !reviewer.participantSlotId
+    || participantSlotId !== undefined && reviewer.participantSlotId !== participantSlotId) continue;
   const placement = selection.kind === 'agent' ? selection.placement : selection.launch;
   const { executionTarget } = placement;
   if (executionTarget.machineId !== machineId) continue;
   /** The launch this reviewer's slot stored when the root invited it. */
-  const matchesLaunch = (stored: unknown) => matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
+  const matchesLaunch = (stored: unknown, submitted?: DiscussionSealedParticipantLaunchV1) =>
+    isDiscussionSealedParticipantLaunch(stored)
+      ? submitted !== undefined && modelParticipantLaunchesEqual(stored, submitted)
+      : submitted === undefined && matchesDiscussionSecondOpinionReviewerLaunchV1(selection, stored);
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
     const child = SessionCreationTargetPreparationRequestV1Schema.safeParse(childInput);
     if (needsSessionCreationDirectoryApprovalPreflightV1(placement) && child.success

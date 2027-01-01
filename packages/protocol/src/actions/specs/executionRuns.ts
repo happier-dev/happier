@@ -1,8 +1,9 @@
-import { SharedWorktreeChoiceV1Schema } from '../../execution/runs/startRequest.js';
+import { SharedRunWorktreePlacementV1Schema } from '../../execution/runs/startRequest.js';
 import { containsStartThatChangesAccount, startChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
+import { EXECUTION_RUN_HANDOVER_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
+import { RUN_START_APPROVAL_PRESENTATION } from './agentStartApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
 import { type ActionInputFieldHint } from '../actionInputHints.js';
@@ -42,6 +43,7 @@ import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '../../inputs/inputType
 
 import { readCrewRunRowSelectorV1 } from '../agentStartActions.js';
 import { CrewRowV1Schema } from '../../sessions/crews/crewArtifactV1.js';
+import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 
 export const BackendTargetKeyInputSchema = lazyZodSchema(() => z.union([BackendTargetKeySchema, BackendTargetKeyV2Schema]));
 
@@ -108,7 +110,8 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
 
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   display: ExecutionRunStartRequestBaseSchema.shape.display,
-  workspaceChoice: z.optional(SharedWorktreeChoiceV1Schema),
+  workspaceChoice: z.optional(SharedRunWorktreePlacementV1Schema),
+  taskId: z.optional(TaskResourceAddressV1Schema.shape.taskId),
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   backendTargetKeys: z.optional(IntentStartCommonSchema.shape.backendTargetKeys),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),
@@ -320,6 +323,11 @@ export const ExecutionRunStreamCancelInputSchema = lazyZodSchema(() => (<T exten
   streamId: z.string().check(z.minLength(1)),
 })));
 
+export const ExecutionRunHandoverInputSchema = lazyZodSchema(() => z.strictObject({
+  recipientSessionId: z.string().check(z.trim(), z.minLength(1)),
+  expectedRecipientSessionId: z.string().check(z.trim(), z.minLength(1)),
+}));
+
 export const ExecutionRunActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(ExecutionRunIdInputSchema, {
   actionId: z.string().check(z.minLength(1)),
   input: z.optional(StrictJsonValueSchema),
@@ -439,10 +447,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         && (readCrewRunRowSelectorV1('execution.run.start', request) !== undefined
           || request.intent === 'side_question' && readRecord(request.replay).kind === 'side_question.v1');
     },
-    approvalPresentation: { leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPresentation: { ...RUN_START_APPROVAL_PRESENTATION, leadInputPaths: ['display.title', 'instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Start execution run',
-    description: `Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget and put the task in instructions. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget, put the task in instructions and name it in display.title in two to four words, so that people can tell helpers apart. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
     placements: [],
     bindings: {
@@ -454,7 +462,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     sideEffectClass: 'write', changesAccount: startChangesAccount,
     examples: {
       mcp: {
-        argsExample: '{"intent":"delegate","backendTarget":{"kind":"backend","backendId":"codex","sourceKind":"built_in"},"instructions":"Summarize recent changes.","permissionMode":"read_only","retentionPolicy":"ephemeral","runClass":"bounded","ioMode":"request_response","waitForCompletion":true,"waitTimeoutSeconds":60}',
+        argsExample: '{"intent":"delegate","backendTarget":{"kind":"backend","backendId":"codex","sourceKind":"built_in"},"display":{"title":"Recent changes"},"instructions":"Summarize recent changes.","permissionMode":"read_only","retentionPolicy":"ephemeral","runClass":"bounded","ioMode":"request_response","waitForCompletion":true,"waitTimeoutSeconds":60}',
       },
       voice: {
         argsExample: '{"intent":"delegate","backendTarget":{"kind":"backend","backendId":"codex","sourceKind":"built_in"},"instructions":"Summarize recent changes.","permissionMode":"read_only","retentionPolicy":"ephemeral","runClass":"bounded","ioMode":"request_response"}',
@@ -481,12 +489,12 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'intent', title: 'Intent', description: 'Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations. To review code use review.start instead: it keeps the findings as a Review.', widget: 'select', required: true, options: EXECUTION_RUN_INTENT_OPTIONS },
         { path: 'presetId', title: 'Preset ID', widget: 'text' },
-        { path: 'backendTarget', title: 'Backend target (json)', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
+        { path: 'backendTarget', title: 'Agent target', description: 'Required unless supplied by the Preset.', widget: 'textarea' },
         { path: 'crewRowId', title: 'Crew row in the attached Session', widget: 'text' },
         { path: 'instructions', title: 'Instructions', widget: 'textarea' },
         {
           path: 'permissionMode',
-          title: 'Permission intent',
+          title: 'Permission mode',
           description: EXECUTION_RUN_ACTION_PERMISSION_MODE_DESCRIPTION,
           widget: 'select',
           options: EXECUTION_RUN_ACTION_PERMISSION_INPUTS.map((value) => ({ value, label: value })),
@@ -516,14 +524,14 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         },
         {
           path: 'configOptions',
-          title: 'Config options (e.g. reasoning effort)',
+          title: 'Configuration',
           description: 'Optional scalar overrides keyed by config-option ids, e.g. {"reasoning_effort":"high"}. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.',
           widget: 'json',
           optionsSourceId: 'agents.config_options.available',
         },
         {
           path: 'connectedServices',
-          title: 'Connected services (json)',
+          title: 'Connected services',
           description: 'Optional connected-services selection for the run backend. Accepts "native", a per-service string ("<service>" for its saved Account default, "<service>:group:<id>", "<service>:<profileId>", "<service>:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.',
           widget: 'textarea',
           optionsSourceId: 'sessions.spawn.connected_services.available',
@@ -626,7 +634,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
     machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Send to execution run',
-    description: 'Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. Recover an attached Run in recoverable_with_input with its exact Session and Run IDs, resume=true, and a fresh localInputId. Use session.message.send with a Run recipient for ordinary attached input.',
+    description: 'Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. To give a finished helper Run more work, send its Session and Run IDs, the message and resume=true: it goes on with what it already knows. Use session.message.send with a Run recipient for ordinary attached input.',
     safety: 'safe',
     placements: [],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_SEND, mcpToolName: 'execution_run_send' },
@@ -646,7 +654,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'runId', title: 'Run id', widget: 'select', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID, allowCustomValue: true, required: true },
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
-        { path: 'resume', title: 'Resume if needed', widget: 'boolean' },
+        { path: 'resume', title: 'Resume if needed', description: 'true is required for a finished Run.', widget: 'boolean' },
       ],
     },
     outputSchema: ExecutionRunSendResponseSchema,
@@ -895,7 +903,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       return action.data.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? 'own-account' : false;
     },
     title: 'Apply execution run action',
-    description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION} Send a Run's result to another Session of the same person: actionId ${EXECUTION_RUN_HANDOVER_ACTION_ID_V1}, input recipientSessionId and expectedRecipientSessionId (at first the Session that started the Run).`,
     safety: 'safe',
     placements: ['run_card'],
     bindings: { rpcMethod: SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, rpcMethodAliases: [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1], voiceClientToolName: 'actionExecutionRun', mcpToolName: 'execution_run_action' },

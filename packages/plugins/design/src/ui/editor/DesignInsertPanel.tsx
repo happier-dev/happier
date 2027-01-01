@@ -3,6 +3,7 @@ import { useFirstSeen } from './useFirstSeen.js';
  * The one Insert panel: docked beside the canvas on desktop, the same categories in a sheet on phone, and the media
  * categories alone while replacing an image. It only presents; the editor's insertion owner writes every choice.
  */
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { JSX } from 'react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 
@@ -52,8 +53,8 @@ type WorkMedia = Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'font
 /** This Work's own images, when the editor holds them. */
 type OwnMedia = Readonly<{ assets?: WorkMedia['assets'] | undefined }>;
 export type DesignInsertTemplate = Readonly<{ id: string; title: string; project: boolean }>;
-type DesignInsertTemplateChoice = Readonly<{ id: string; label: string; frameIds?: readonly string[] }>;
-export type DesignInsertTemplateWork = Readonly<{ work: DesignWorkV1; media?: WorkMedia }>;
+type DesignInsertTemplateChoice = Readonly<{ id: string; label: string; revision: ArtifactRevisionV1; frameIds?: readonly string[] }>;
+export type DesignInsertTemplateWork = Readonly<{ work: DesignWorkV1; revision: ArtifactRevisionV1; media?: WorkMedia }>;
 
 /** What the mount can list for this Work; an absent reader leaves its category out. */
 export type DesignInsertSources = Readonly<{
@@ -151,9 +152,10 @@ function Empty({ title, body, action }: { title: string; body?: ReactNode; actio
   return <div className="dci-empty" role="status"><b>{title}</b>{body ? <p>{body}</p> : null}{action}</div>;
 }
 
-function Failure({ message, retry }: { message: string; retry: () => void }) {
+/** `retry` is absent where trying again can't change the answer. */
+function Failure({ message, retry }: { message: string; retry: (() => void) | undefined }) {
   return <div className="dci-empty" role="alert"><p>{message}</p>
-    <button type="button" className="dce-btn secondary" onClick={retry}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button></div>;
+    {retry ? <button type="button" className="dce-btn secondary" onClick={retry}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button> : null}</div>;
 }
 
 function Waiting({ grid, count }: { grid: 'two' | 'three' | 'icons' | 'pages'; count: number }) {
@@ -322,7 +324,7 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
 
 /* ───────── templates ───────── */
 
-type OpenedTemplate = Readonly<{ work: DesignWorkV1; frameIds: readonly string[]; fonts: WorkMedia['fontFaces'] | undefined; resolveAsset: DesignImageResolver }>;
+type OpenedTemplate = Readonly<{ work: DesignWorkV1; revision: ArtifactRevisionV1; frameIds: readonly string[]; fonts: WorkMedia['fontFaces'] | undefined; resolveAsset: DesignImageResolver }>;
 
 function TemplatePreview({ opened, frameId }: { opened: OpenedTemplate; frameId: string | undefined }) {
   return frameId ? <span className="frame"><DesignFramePreview work={opened.work} frameId={frameId} modeId={opened.work.frames[frameId]?.modeId ?? null}
@@ -379,13 +381,13 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
     const signal = lifetime.current?.signal;
     if (!signal || (opened.has(id) && opened.get(id) !== 'failed')) return;
     const settle = (value: OpenedTemplate | 'failed') => { if (!signal.aborted) setOpened(current => new Map(current).set(id, value)); };
-    void templates.read(id, signal).then(({ work, media }) => settle({
-      work, fonts: media?.fontFaces, resolveAsset: designImageResolver(() => media?.assets),
+    void templates.read(id, signal).then(({ work, media, revision }) => settle({
+      work, revision, fonts: media?.fontFaces, resolveAsset: designImageResolver(() => media?.assets),
       frameIds: Object.keys(work.nodes).filter(nodeId => work.frames[nodeId] !== undefined),
     }), () => settle('failed'));
   };
-  const insert = (template: DesignInsertTemplate, label: string, key: string, frameIds?: readonly string[]) =>
-    place.run(key, label, () => onInsert({ id: template.id, label, ...(frameIds ? { frameIds } : {}) }));
+  const insert = (template: DesignInsertTemplate, preview: OpenedTemplate, label: string, key: string, frameIds?: readonly string[]) =>
+    place.run(key, label, () => onInsert({ id: template.id, label, revision: preview.revision, ...(frameIds ? { frameIds } : {}) }));
   // A design without frames has nothing to copy in, so it is no template once its read shows that.
   const usable = rows?.filter(row => { const value = opened.get(row.id); return !value || value === 'failed' || value.frameIds.length > 0; });
   const inProject = usable?.filter(row => row.project) ?? [];
@@ -403,13 +405,13 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
           <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.backToTemplates', 'Back to templates')} onClick={() => setOpenId(undefined)}><DesignIcon name="back" /></button>
           <b>{openRow.title}</b>
           <button type="button" className="dce-btn secondary" disabled={place.pending !== null}
-            onClick={() => insert(openRow, openRow.title, openRow.id)}>{say('plugins.design.ui.insertAll', 'Insert all {count}', { count: openWork.frameIds.length })}</button>
+            onClick={() => insert(openRow, openWork, openRow.title, openRow.id)}>{say('plugins.design.ui.insertAll', 'Insert all {count}', { count: openWork.frameIds.length })}</button>
         </div>
         <Section title={say('plugins.design.ui.frames3', 'Frames')} count={openWork.frameIds.length} grid="two">
           {openWork.frameIds.map(frameId => {
             const label = openWork.work.nodes[frameId]?.title || say('plugins.design.ui.frame', 'Frame');
             return <Tile key={frameId} label={label} shape="page" pending={place.pending === frameId} disabled={place.pending !== null}
-              onPress={() => insert(openRow, label, frameId, [frameId])}><TemplatePreview opened={openWork} frameId={frameId} /></Tile>;
+              onPress={() => insert(openRow, openWork, label, frameId, [frameId])}><TemplatePreview opened={openWork} frameId={frameId} /></Tile>;
           })}
         </Section>
       </div>
@@ -438,7 +440,7 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
                       onSeen={() => read(row.id)} onPress={() => {
                         if (value === 'failed') { read(row.id); return; }
                         if (work && work.frameIds.length > 1) setOpenId(row.id);
-                        else insert(row, row.title, row.id);
+                        else if (work) insert(row, work, row.title, row.id);
                       }} />;
                   })}
                 </Section>}

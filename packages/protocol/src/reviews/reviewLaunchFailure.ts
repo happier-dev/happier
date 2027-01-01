@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -9,13 +10,17 @@ export const ReviewLaunchFailureSchema = lazyZodSchema(() => z.strictObject({
 }));
 export type ReviewLaunchFailure = z.infer<typeof ReviewLaunchFailureSchema>;
 
-export const REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1 = 'review_fix_requires_workspace_writes';
-
-export const reviewFixRequiresWorkspaceWritesMessageV1 =
-  'Choose a Session or Role that can change files to implement the findings.';
+import {
+  REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1,
+  reviewFixRequiresWorkspaceWritesMessageV1,
+} from './reviewLaunchCopyV1.js';
+export {
+  REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1,
+  reviewFixRequiresWorkspaceWritesMessageV1,
+} from './reviewLaunchCopyV1.js';
 
 export function readReviewFixWorkspaceWriteRefusalV1(
-  workspaceWrites: 'allow' | 'deny' | undefined,
+  workspaceWrites: RoleWorkspaceWritesV1 | undefined,
 ): Readonly<{ code: typeof REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1; message: string }> | null {
   return workspaceWrites === 'deny'
     ? { code: REVIEW_FIX_REQUIRES_WORKSPACE_WRITES_CODE_V1, message: reviewFixRequiresWorkspaceWritesMessageV1 }

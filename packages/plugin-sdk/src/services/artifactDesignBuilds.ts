@@ -6,15 +6,18 @@ export {
     DesignBuildDecisionsV1Schema,
     DesignBuildFailedLookV1Schema,
     DesignBuildRepairV1Schema,
+    DesignBuildChangeV1Schema,
     type DesignBuildDecisionsV1,
     type DesignBuildFailedLookV1,
     type DesignBuildRepairV1,
+    type DesignBuildChangeV1,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 
 export type ArtifactDesignBuildAddress = Readonly<{ serverId: string; artifactId: string }>;
 export type ArtifactDesignBuildImageSource = SessionImageMediaReferenceV1 &
     Readonly<{ file: NonNullable<SessionImageMediaReferenceV1['file']> }>;
 export type ArtifactDesignBuildImage = ArtifactBlobReferenceV1 & Readonly<{ width: number; height: number }>;
+export type ArtifactDesignBuildPickedImage = Readonly<{ bytes: Uint8Array; width: number; height: number; mime: string }>;
 export type OpenedArtifactDesignBuild = Readonly<{
     number: number;
     createdAt: number;
@@ -41,7 +44,15 @@ export type ArtifactDesignBuildsService = Readonly<{
         reusableReferences?: (manifest: unknown) => readonly (ArtifactDesignBuildImage | undefined)[];
         manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[]) => JsonValue;
     }>): Promise<Readonly<{ number: number }>>;
+    savePicked?(input: Readonly<{
+        design: ArtifactDesignBuildAddress;
+        requestId: string;
+        images: readonly (ArtifactDesignBuildImage | ArtifactDesignBuildPickedImage)[];
+        manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[]) => JsonValue;
+    }>): Promise<Readonly<{ number: number }>>;
+    newestNumber?(design: ArtifactDesignBuildAddress): Promise<number | undefined>;
     list(design: ArtifactDesignBuildAddress): Promise<readonly OpenedArtifactDesignBuild[]>;
+    readPicture?(design: ArtifactDesignBuildAddress, reference: ArtifactBlobReferenceV1): Promise<Uint8Array>;
     read(design: ArtifactDesignBuildAddress, number: number,
         selectPicture?: (manifest: unknown) => ArtifactBlobReferenceV1,
         options?: Readonly<{ includeDecisions?: boolean; includeLaterBuilds?: boolean }>): Promise<OpenedArtifactDesignBuild & Readonly<{ picture?: Uint8Array }>>;

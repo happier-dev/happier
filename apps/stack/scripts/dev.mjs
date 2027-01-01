@@ -68,6 +68,7 @@ import { isDevServerRequested, resolveDevServerConnection } from './utils/dev/re
 import { observeRuntimePortOwnedByStackDevProxy, selectLocalServerPortCandidateForStack } from './utils/server/resolve_stack_server_port.mjs';
 import { createListenerOwnershipCommandScope } from './utils/server/listener_ownership.mjs';
 import {
+  createDirectExpoSourceAssetsReload,
   ensureDevExpoServer,
   inspectExpoMetroConfigState,
   resolveExpoDevHost,
@@ -1226,6 +1227,19 @@ async function main() {
     });
     reloadExecutors.push(serverReloadExecutor);
   }
+  if (startExpo && isDirectSourceRuntimeMode(baseEnv) && !watchEnabled) {
+    const expoSourceAssetsReload = createDirectExpoSourceAssetsReload({
+      uiDir,
+      repoDir,
+      stackBaseDir: autostart.baseDir,
+      env: baseEnv,
+      signal: startupAbort.signal,
+    });
+    if (expoSourceAssetsReload.descriptor.paths.length > 0) {
+      reloadDescriptors.push(expoSourceAssetsReload.descriptor);
+      reloadExecutors.push(expoSourceAssetsReload.executor);
+    }
+  }
   let servingSelection;
   let committedFollower;
   if (servingRevision && (serverReloadEnabled || daemonReloadEnabled)) {
@@ -1251,7 +1265,8 @@ async function main() {
     descriptors: reloadDescriptors,
     executors: reloadExecutors,
     debounceMs: 500,
-    gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 300_000 : 0,
+    // Every landing changes something the shared Home runs. With 5 minutes it was away 23 times in two hours.
+    gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 1_200_000 : 0,
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
     ...(committedWorktree ? {

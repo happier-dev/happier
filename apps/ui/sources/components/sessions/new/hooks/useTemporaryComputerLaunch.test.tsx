@@ -1,17 +1,15 @@
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import tweetnacl from 'tweetnacl';
 import { AIBackendProfileSchema, type SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
-import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
-import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@/encryption/base64';
 
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
@@ -52,8 +50,8 @@ const ACTIVATION_ID = '00000000-0000-4000-8000-000000000001';
 const LAUNCH_MANIFEST_COMMITMENT = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
 const AUTHORING_COMMITMENT = encodeBase64(new Uint8Array(32).fill(3), 'base64url');
 
-const activationKey = tweetnacl.sign.keyPair();
-const installationKey = tweetnacl.sign.keyPair();
+const activationKey = runnerActivationKeyFixture();
+const installationKey = installationKeyPairFixture();
 
 const activationBinding: RunnerActivationBindingV1 = {
     activationId: ACTIVATION_ID,
@@ -91,7 +89,7 @@ const activationClaim = signRunnerClaimV1({
         binding: activationBinding,
         installation: {
             installationId: 'runner-installation',
-            publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+            publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
             installationXWingPublicKey: runnerXWingPublicKey,
             proof: signMachineInstallationProof({
                 payload: {
@@ -113,8 +111,7 @@ const reviewedActivation: NonNullable<RunnerActivationProjectionV1['review']> = 
     authoringCommitment: AUTHORING_COMMITMENT,
     launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT,
     endpointFactsProof: {
-        activationSignature: activationClaim.signature,
-        installationSignature: activationClaim.signature,
+        installationSignature: 'A'.repeat(4_412),
     },
     agentTargetKey: 'agent:happier.agent.codex/codex',
     machineContentKeyBinding: null,
@@ -162,11 +159,9 @@ const reviewedReadiness: NonNullable<RunnerActivationProjectionV1['readiness']> 
                 target: { machineId: credentialSelectionBinding.brokerMachineId, endpointId: 'b'.repeat(64) },
             },
             claim: activationClaim,
-            activationSecretKey: activationKey.secretKey,
             installationSecretKey: installationKey.secretKey,
         }),
     },
-    activationSecretKey: activationKey.secretKey,
     installationSecretKey: installationKey.secretKey,
 });
 
@@ -792,7 +787,7 @@ describe('useTemporaryComputerLaunch', () => {
         const consent = signRunnerConsentV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true,
                 claim: activationClaim.payload, launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT },
-            activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
+            installationSecretKey: installationKey.secretKey,
         });
         const original = { ...projection('consented', { reviewed: true, ready: true }), consent };
         const activationId = '00000000-0000-4000-8000-000000000002';

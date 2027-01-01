@@ -1,7 +1,12 @@
 import * as React from 'react';
+import { WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { useAppShellPluginUiProjectionSubscription } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { readNativeTaskItemsForSessions } from '@/components/boards/model/readNativeTaskItemsForSessions';
 import { buildBotsRosterQueryHomes } from '@/components/sessions/bots/botsRosterQueryHomes';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { confirmBotPauseBatch, readBotPauseNames } from '@/components/sessions/work/useBotPause';
+import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -11,10 +16,18 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import { useStorage } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { listAllWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import type { SessionListBotRowsByServerId } from '@/sync/store/domains/sessionListBotSelection';
 import { t } from '@/text';
+import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+
+const ACTIVE_RUN_STATES = WORKFLOW_RUN_STATES_V1.filter(state => !isTerminalWorkflowRunState(state));
+
+function readAdmittedBotRuns(sessionId: string, accountLifetime: ServerAccountScopeLifetime, signal: AbortSignal) {
+  return listAllWorkflowRuns({ filter: { workSessionId: sessionId, states: ACTIVE_RUN_STATES }, accountLifetime, signal });
+}
 
 type WorkflowRunsBotPause = Readonly<{
   ownCount: number;
@@ -98,13 +111,36 @@ export function useWorkflowRunsBotPause(
     return previous.current;
   }, [addresses, rows]);
 
+  const appShell = useAppShellPluginUiProjectionSubscription();
   const [pending, setPending] = React.useState<'pause' | 'resume' | null>(null);
   const apply = useEventCallback(async (intent: 'pause' | 'resume') => {
     const ids = intent === 'pause' ? state.pauseIds : state.resumeIds;
     if (pending !== null || !lifetime?.isCurrent() || serverId === null || ids.length === 0) return;
-    const pausedAt = intent === 'pause' ? Date.now() : null;
     setPending(intent);
     try {
+      if (intent === 'pause') {
+        const controller = new AbortController();
+        const { signal } = controller;
+        const retirement = lifetime.onRetire(() => controller.abort());
+        try {
+          const tasks = readNativeTaskItemsForSessions({ appShell, lifetime, sessionIds: ids, signal }).catch(() => null);
+          const groups = await Promise.all(ids.map(async sessionId => ({
+            sessionId,
+            name: sessionDisplayTitle(rows?.[sessionId] ?? null, serverId) ?? t('session.untitled'),
+            preview: await readBotPauseNames({
+              sessionId, lifetime, signal,
+              runs: readAdmittedBotRuns(sessionId, lifetime, signal).catch(() => null),
+              tasks: tasks.then(items => items && { items, sessionId, scope: lifetime.scope }),
+            }),
+          })));
+          if (signal.aborted || !await confirmBotPauseBatch({
+            groups, signal, confirmText: t('workflows.destination.now.botsPauseAll'),
+          }) || !lifetime.isCurrent()) return;
+        } finally {
+          retirement.dispose();
+        }
+      }
+      const pausedAt = intent === 'pause' ? Date.now() : null;
       const results = await Promise.all(ids.map(sessionId =>
         sessionDisplayActions.setBotPausedAt(sessionId, pausedAt, { serverId }).catch(() => ({ ok: false }))));
       if (results.some(result => !result.ok)) {

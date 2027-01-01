@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { describe, expect, it, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -11,11 +13,10 @@ import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import tweetnacl from 'tweetnacl';
 import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 
@@ -33,7 +34,7 @@ function requesterApproval(family: 'built_in' | 'target') {
   const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
   const actionRequestAttributionV1 = { requestRef: 'bob-request', requester: { serverId: 'home', accountId: 'bob' },
     persona: { serverId: 'home', sessionId: 'original-manager' }, origin: null };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(39));
   const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'alice',
     defaultSessionId: 'bot-session', serverId: 'home', serverIdentityId: 'srv_home', actionRequestId: 'bot-request',
     actionCaller: caller, callerPermissionMode: 'yolo', causalPermissionAuthority, externalActionTarget: target,

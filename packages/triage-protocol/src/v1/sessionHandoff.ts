@@ -14,10 +14,13 @@ import {
 } from '@happier-dev/plugin-sdk/sessions';
 import { DatabaseInsightBriefBuildInputV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { AgentTargetKeyV2Schema } from '@happier-dev/plugin-sdk/agents';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { ForgeCiFailureSummaryV1Schema } from '../ci/v1/failureSummary.js';
 import { ForgeReleaseNotesContextV1Schema } from '../releases/v1/operations.js';
 import { TriageActionIdV1Schema, TriageActionSubjectV1Schema, TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema } from './identity.js';
+
+export { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/plugin-sdk/protocol';
 
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString();
@@ -57,7 +60,6 @@ export const TriageFailureSubjectV1Schema = defineProtocolUnion([
 ]);
 export type TriageFailureSubjectV1 = ReturnType<typeof TriageFailureSubjectV1Schema.parse>;
 
-export const TRIAGE_DEFAULT_FIX_ACTION_ID_V1 = 'fix';
 export const TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 = 'investigate';
 export const TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 = Object.freeze({
     pluginId: 'happier.triage', localId: 'actions/read-v1',
@@ -86,6 +88,16 @@ export const TriageReadSessionHandoffChoicesInputV1Schema = defineProtocolObject
     subject: TriageActionSubjectV1Schema.optional(),
     /** An issue Watch uses its admitted source's subjects for automatic delivery. */
     source: PluginContributionIdentityV1Schema.optional(),
+    /** An open Assignment window reads Fix placement for source-selected repositories. */
+    assignmentRepositories: defineProtocolArray(defineProtocolObject({
+        sourceId: TriageSourceInstanceIdV1Schema,
+        repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
+    }, closed)).optional(),
+    /** A start-only read. It never rereads source entries or placements. */
+    assignmentStart: defineProtocolObject({
+        machineId: text, directory: text, agentChoice: selectionMembers.agentChoice,
+        outgoingAction: PluginContributionIdentityV1Schema,
+    }, closed).optional(),
 }, closed);
 export type TriageReadSessionHandoffChoicesInputV1 = ReturnType<typeof TriageReadSessionHandoffChoicesInputV1Schema.parse>;
 
@@ -102,6 +114,18 @@ export const TriageSessionHandoffChoicesV1Schema = defineProtocolUnion([
             forSubject: defineProtocolLiteral(true).optional(),
         }, closed)),
         defaultActionId: TriageActionIdV1Schema.nullable(),
+        assignment: defineProtocolObject({
+            placements: defineProtocolArray(defineProtocolObject({
+                sourceId: TriageSourceInstanceIdV1Schema, serverId: text, machineId: text, directory: text,
+                checkout: defineProtocolUnion([
+                    defineProtocolLiteral('newWorktree'), defineProtocolLiteral('folder'), defineProtocolLiteral('ask'),
+                ]).optional(),
+                checkoutUnavailable: defineProtocolLiteral(true).optional(),
+            }, closed)),
+            responders: defineProtocolArray(defineProtocolObject({ id: AgentTargetKeyV2Schema, name: text, agentId: text.optional() }, closed)),
+            defaultResponderId: AgentTargetKeyV2Schema.optional(),
+            startDecision: defineProtocolObject({ agentId: text, mode: text, outgoingAllowed: bool.optional() }, closed).optional(),
+        }, closed).optional(),
     }, closed),
     defineProtocolObject({ v: defineProtocolLiteral(1), kind: defineProtocolLiteral('unavailable'),
         reason: defineProtocolUnion([defineProtocolLiteral('catalogUnavailable'), defineProtocolLiteral('sourceUnavailable')]),
@@ -157,6 +181,14 @@ export interface TriageSessionHandoffAuthoredInputV1 extends ProtocolSchemaInput
 export interface TriageSessionHandoffInputV1 extends ProtocolSchemaOutput<HandoffInputSchema> {}
 export const TriageSessionHandoffInputV1Schema: ProtocolComposableSchema<Readonly<TriageSessionHandoffAuthoredInputV1>, Readonly<TriageSessionHandoffInputV1>> =
     defineProtocolObject(handoffInputMembers, closed);
+
+const addressedEntry = defineProtocolObject({ kind: defineProtocolLiteral('entry'),
+    entry: defineProtocolObject({ entryRef: TriageEntryRefV1Schema,
+        /** The account the caller already reads this entry's source with. */
+        preferredAccount: QualifiedConnectedAccountRefSchema.optional() }, closed) }, closed);
+/** The same handoff from a caller that knows the entry, such as an event, but not the list connection that opens it. */
+export const TriageAddressedEntryHandoffInputV1Schema = defineProtocolObject({ ...handoffInputMembers,
+    context: addressedEntry, evidence: defineProtocolArray(addressedEntry, { minItems: 1 }) }, closed);
 
 /** Incumbent entry/bulk/Review execution phases, without claiming an Agent finished. */
 export const TriageConfiguredEntryExecutionStatusV1Schema = defineProtocolUnion([

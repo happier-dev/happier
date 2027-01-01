@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PublicProfileMutationResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { PublicProfileRefreshSkippedSchema } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 
@@ -49,7 +49,7 @@ export function startPublicProfileRefresh(params: Readonly<{
             nextAutomaticRunAfterMs = skipped.data.nextAutomaticRunAfterMs;
             return { status: 'suppressed', reason: nextAutomaticRunAfterMs === null ? 'not_published' : 'not_due' };
           }
-          if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+          if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
             return { status: 'suppressed', reason: 'approval_required' };
           }
           const mutation = PublicProfileMutationResultV1Schema.safeParse(result.result);

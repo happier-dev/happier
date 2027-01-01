@@ -158,6 +158,8 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   sessionSkills?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['sessionSkills'];
   /** An E2EE requester Account on another person's Machine; its Settings are withheld from this installation. */
   requesterEncryption?: 'e2ee';
+  /** False once the requester's sign-in is not on this computer. */
+  requesterSignInIsHere?: () => boolean;
   /** The requester's current Role override row; absent, the prompt-library read refuses. */
   requesterReviewerRole?: () => Readonly<{ revision: number; instructions: string }>;
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
@@ -266,7 +268,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
       ...(input.connectedAccountModels ? { managedProviderOperationAuthority: fixture.gateway.operationAuthority } : {}),
       ...(input.issuedRequester ? { resolveRequesterSessionRuntimeContext: async (sessionId: string) =>
-        requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null,
+        requester?.bootstrap.getBoundSessionId() === sessionId && input.requesterSignInIsHere?.() !== false ? requester : null,
         // This fixture lends its shared requester; cleanup above owns its disposal.
         releaseRequesterSessionRuntimeContext: async () => {} } : {
         resolveRequesterSessionRuntimeContext: undefined,

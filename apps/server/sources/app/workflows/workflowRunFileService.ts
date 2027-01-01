@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { openWorkflowInvocationFilmStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
-import type { WorkflowRunFilmUploadV1 } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { WorkflowRunReportFileIdV1Schema, type WorkflowRunFilmUploadV1 } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { checkWorkflowRunFileStorageBudgetInTx } from "@/app/artifacts/artifactStorageService";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { discardAccountPrivateFileCandidate, discardAfterRefusal, settleAccountPrivateFileUploadInTx,
     workflowRunFileUploadPrefix, writeAccountPrivateFileCandidate } from "@/storage/privateFiles/accountPrivateFileCustody";
 import { assertWorkflowStoredEnvelopeOuterForMode } from "./runs/storedContent";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { openPrivateBinaryContent, preparePrivateBinaryContent, readStagedPrivateBinaryStoredSize } from "@/storage/privateFiles/privateBinaryContent";
 import { readWorkflowRunOwnerCurrentnessInTx, readWorkflowRunWithKeyProjectionInTx, WorkflowRunAccessError, workflowRunKeyFactsSelect } from "./workflowRunAccess";
 
@@ -31,11 +31,59 @@ export async function readWorkflowRunFile(params: Readonly<{
             where: { id: params.fileId, runId: params.runId },
             select: { storageKey: true, encryptionMode: true },
         });
-        if (!file) throw new WorkflowRunAccessError("run_not_found");
+        if (!file || (WorkflowRunReportFileIdV1Schema.safeParse(params.fileId).success && params.actorAccountId !== keyCensus.ownerAccountId)) throw new WorkflowRunAccessError("run_not_found");
         if (file.encryptionMode !== keyCensus.encryptionMode) throw new WorkflowRunAccessError("content_unavailable");
         return { file, ownerAccountId: keyCensus.ownerAccountId };
     }, { transactionClass: "workflow-read-run-file" });
     return await openPrivateBinaryContent(workflowRunFileContentPath(ownerAccountId, params.runId, params.fileId), file);
+}
+
+export type StagedWorkflowRunFile = Readonly<{ tempPath: string; sizeBytes: number; sha256: string }>;
+
+type WorkflowRunFileUpload = Readonly<{ id: string; t: 'plain' | 'encrypted'; staged: StagedWorkflowRunFile }>;
+
+/** Film and report candidates settle through the same quota, fence and private-file custody. */
+export async function writeWorkflowRunInvocationFile<Result>(input: Readonly<{
+    accountId: string; runId: string; file?: WorkflowRunFileUpload;
+    acquirePublicationLocksInTx?: (tx: Tx) => Promise<void>;
+}>, commit: (tx: Tx, mode: 'plain' | 'e2ee', save: () => Promise<boolean>) => Promise<Result>, unavailable: Result): Promise<ResolvedTransactionResult<Result>> {
+    const { accountId, runId, file } = input;
+    const candidate = file ? {
+        ...preparePrivateBinaryContent(workflowRunFileContentPath(accountId, runId, file.id), { t: file.t, staged: file.staged }),
+        path: workflowRunFileStorageKey(file.id, randomUUID()), accountId,
+        writingReuseKey: `${workflowRunFileUploadPrefix}writing`, rejectedReuseKey: `${workflowRunFileUploadPrefix}rejected`,
+    } : undefined;
+    let committed = false;
+    try {
+        if (candidate) await writeAccountPrivateFileCandidate({ ...candidate, bytes: candidate.stored });
+        const result = await inTx<Result>(async tx => {
+            // inTx can retry. Only the successful transaction may own this candidate.
+            committed = false;
+            await input.acquirePublicationLocksInTx?.(tx);
+            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
+            if (fence.status !== 'ready') return unavailable;
+            const mode = fence.account.currentness.encryptionMode;
+            return await commit(tx, mode, async () => {
+                if (!file || !candidate) return true;
+                const settled = await settleAccountPrivateFileUploadInTx(tx, {
+                    accountId, file: { path: candidate.path }, writingReuseKey: candidate.writingReuseKey,
+                });
+                if (settled !== 'settled') return false;
+                await tx.workflowRunFile.create({ data: {
+                    id: file.id, runId, storageKey: candidate.path, encryptionMode: mode,
+                    storedSizeBytes: BigInt(candidate.stored.byteLength),
+                } });
+                committed = true;
+                return true;
+            });
+        }, { transactionClass: 'workflow-run-write-invocation-file' }).catch(error => {
+            committed = false;
+            throw error;
+        });
+        return result;
+    } finally {
+        if (candidate && !committed) await discardAfterRefusal(() => discardAccountPrivateFileCandidate(candidate));
+    }
 }
 
 type FilmUpload = Readonly<{
@@ -48,7 +96,7 @@ type FilmUpload = Readonly<{
 function readFilmUploadEnvelope({ upload, accountId, runId, invocationId }: FilmUpload) {
     const envelope = parseWorkflowStoredContentEnvelopeV1(upload.filmEnvelope);
     if (!envelope) return null;
-    const mode = envelope.t === 'plain' ? 'plain' : 'e2ee';
+    const mode: 'plain' | 'e2ee' = envelope.t === 'plain' ? 'plain' : 'e2ee';
     const binding = { v: 1, purpose: 'invocation_film', accountId, runId, recordId: invocationId } as const;
     assertWorkflowStoredEnvelopeOuterForMode({ raw: upload.filmEnvelope, mode, binding });
     if (upload.file && (upload.file.t === 'plain') !== (mode === 'plain')) return null;
@@ -88,9 +136,7 @@ export async function inspectWorkflowRunFilmUpload(input: FilmUpload): Promise<'
     return result === 'replayed' ? 'saved' : result;
 }
 
-export async function writeWorkflowRunFilm(input: FilmUpload, staged?: Readonly<{
-    tempPath: string; sizeBytes: number; sha256: string;
-}>): Promise<WorkflowRunFilmWriteResult> {
+export async function writeWorkflowRunFilm(input: FilmUpload, staged?: StagedWorkflowRunFile): Promise<WorkflowRunFilmWriteResult> {
     const { accountId, runId, invocationId, upload } = input;
     const { filmEnvelope, file } = upload;
     const parsed = readFilmUploadEnvelope(input);
@@ -108,38 +154,14 @@ export async function writeWorkflowRunFilm(input: FilmUpload, staged?: Readonly<
         } else if (file) return 'invalid_input';
     }
 
-    const candidate = file && staged ? {
-        ...preparePrivateBinaryContent(workflowRunFileContentPath(accountId, runId, file.id), { t: file.t, staged }),
-        path: workflowRunFileStorageKey(file.id, randomUUID()),
-        accountId,
-        writingReuseKey: `${workflowRunFileUploadPrefix}writing`,
-        rejectedReuseKey: `${workflowRunFileUploadPrefix}rejected`,
-    } : undefined;
-    let committed = false;
-    try {
-        if (candidate) await writeAccountPrivateFileCandidate({ ...candidate, bytes: candidate.stored });
-        const result = await inTx(async tx => {
-            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
-            if (fence.status !== 'ready') return 'storage_unavailable';
-            const check = await checkWorkflowRunFilmUploadInTx(tx, input, mode, fence.account.currentness.encryptionMode,
-                candidate?.stored.byteLength);
-            if (check !== 'admitted') return check;
-            if (file && candidate) {
-                const settled = await settleAccountPrivateFileUploadInTx(tx, {
-                    accountId, file: { path: candidate.path }, writingReuseKey: candidate.writingReuseKey,
-                });
-                if (settled !== 'settled') return 'storage_unavailable';
-                await tx.workflowRunFile.create({ data: {
-                    id: file.id, runId, storageKey: candidate.path, encryptionMode: mode,
-                    storedSizeBytes: BigInt(candidate.stored.byteLength),
-                } });
-            }
-            await tx.workflowRunInvocation.update({ where: { id: invocationId }, data: { filmEnvelope } });
-            return 'saved';
-        }, { transactionClass: 'workflow-run-write-film' });
-        committed = result === 'saved';
-        return result === 'replayed' ? 'saved' : result;
-    } finally {
-        if (candidate && !committed) await discardAfterRefusal(() => discardAccountPrivateFileCandidate(candidate));
-    }
+    return await writeWorkflowRunInvocationFile<WorkflowRunFilmWriteResult>({ accountId, runId,
+        ...(file && staged ? { file: { id: file.id, t: file.t, staged } } : {}),
+    }, async (tx, accountMode, save) => {
+        const check = await checkWorkflowRunFilmUploadInTx(tx, input, mode, accountMode,
+            file && readStagedPrivateBinaryStoredSize(file.t, file.storedSizeBytes));
+        if (check !== 'admitted') return check === 'replayed' ? 'saved' : check;
+        if (!await save()) return 'storage_unavailable';
+        await tx.workflowRunInvocation.update({ where: { id: invocationId }, data: { filmEnvelope } });
+        return 'saved';
+    }, 'storage_unavailable');
 }

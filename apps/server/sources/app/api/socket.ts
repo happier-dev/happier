@@ -3,11 +3,12 @@ import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/ac
 import { linkLegacyPairingToMachineInTx, readLegacyPairingId, recordAccountSignInLastSeen, restrictedSessionSignInId } from "@/app/auth/accountSignIns";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
-import { onShutdown } from "@/utils/process/shutdown";
+import { onShutdown, shutdownSignal } from "@/utils/process/shutdown";
 import { isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress';
 import { registerUiFocusSocketEvent } from '@/app/api/socket/registerUiFocusSocketEvent';
 import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
 import { publishSocketRoomJoin, registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
+import { registerMachinePoolPressurePresence } from '@/app/machines/machinePoolPressurePresence';
 import { Fastify } from "./types";
 import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
 import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, HOME_PUBLIC_ADDRESS_CHANGED_EVENT } from "@/app/events/socketRoomEmitter";
@@ -79,6 +80,7 @@ import { artifactUpdateHandler } from "./socket/artifactUpdateHandler";
 import { accessKeyHandler } from "./socket/accessKeyHandler";
 import { createServerRpcForwarder } from "./socket/serverRpcForwarder";
 import { createManagedPluginWebhookDispatcher } from "./socket/managedPluginWebhookDispatcher";
+import { createWorkflowRunRevisionDispatcher } from "./socket/workflowRunRevisionDispatcher";
 import { createAutomationReplyHandoffDaemonDispatcher } from "./socket/automationReplyHandoffDispatcher";
 import { createExternalActionDaemonDispatcher, resolveCurrentSessionMachineFromServer, resolveCurrentSessionPublisherFromServer, resolveCurrentSessionPublishersFromServer } from "./socket/externalActionDispatcher";
 import {
@@ -401,6 +403,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         onSessionAccessChanged: sessionId => {
             retireSessionConsumptionAfterAccessChange(io.sockets.sockets.values(), sessionId);
             app.retireSessionPreviewAccess?.(sessionId);
+            app.retireRemoteMcpSessionStreamAccess?.(sessionId);
         },
     });
     if (typeof app.addHook === "function") {
@@ -421,6 +424,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         io,
         config: shouldEnableRedisAdapter ? { enabled: true, instanceId } : { enabled: false },
     });
+    const machinePoolPressurePresence = registerMachinePoolPressurePresence(io, machineOwnershipRegistry.readOwner);
     const tunnelRelayCoordinator = createPeerTcpTunnelRelayCoordinator({
         io,
         config: shouldEnableRedisAdapter
@@ -440,6 +444,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         resolveServerIdentityId: () => getOrCreateServerIdentityId(process.env),
         createNonce: randomUUID,
     });
+    app.forwardWorkflowRunRevisionToMachine = createWorkflowRunRevisionDispatcher(io);
     app.forwardAutomationReplyHandoffToMachine =
         createAutomationReplyHandoffDaemonDispatcher({ io });
     const homeCloudPublisherHost = startHomeCloudPublisherHost(app, sessionPublisherPresence);
@@ -506,10 +511,7 @@ export function startSocket(app: Fastify, options: Readonly<{
     const peerMediationObservabilityStore = createPeerMediationObservabilityStore();
     const peerMediationObservabilityEmitter = createPeerMediationObservabilityEmitter(peerMediationObservabilityStore);
     app.peerMediationObservability = peerMediationObservabilityEmitter;
-    const tunnelRelayAuthorizationTrustRoots = peerMediationFeatureEnv.grantSigningKeys.map((key) => ({
-        keyId: key.keyId,
-        publicKeyBase64Url: key.publicKey,
-    }));
+    const tunnelRelayAuthorizationTrustRoots = peerMediationFeatureEnv.grantSigningKeys;
     const forwardLiveStreamViewerControl = shouldEnableRedisAdapter && serverRoutedLiveStreamEnabled
         ? registerMachineLiveStreamRelayViewerControls(io, {
             relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
@@ -1238,10 +1240,13 @@ export function startSocket(app: Fastify, options: Readonly<{
                     machineId: connection.machineId,
                     socketId: socket.id,
                 };
-                // A retiring predecessor must not mark its replacement offline.
-                // Release after the presence write, before notification work.
                 const releasePublisher = () => machineOwnershipRegistry.releaseOwner(publisher);
-                const disconnect = recordMachineDisconnect(publisher, () => machineOwnershipRegistry.isOwner(publisher), releasePublisher).catch(error => {
+                // The next Home restores the deadline from the last heartbeat.
+                // For other disconnects, only the current publisher can mark the Machine offline.
+                const settlement = shutdownSignal.aborted || reason === 'server shutting down'
+                    ? releasePublisher()
+                    : recordMachineDisconnect(publisher, () => machineOwnershipRegistry.isOwner(publisher), releasePublisher);
+                const disconnect = settlement.catch(error => {
                     log({ module: 'machine-presence', error }, 'Failed to publish Machine disconnect');
                 });
                 pendingMachineDisconnects.add(disconnect);
@@ -1440,6 +1445,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         // the observation's existing deadline remains its owner.
         if (connection.connectionType === 'machine-scoped'
             && (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === 'restricted-machine')) {
+            machinePoolPressurePresence.registerDaemon(socket, { accountId: userId, machineId: connection.machineId }, isMachineSocketCurrent);
             if (socket.connected) publishSocketRoomJoin(io, getMachineSocketRoom(userId, connection.machineId));
             try {
                 // The daemon says while connecting since when it is unused; a connection loss is no use of it.
@@ -1498,8 +1504,8 @@ export function startSocket(app: Fastify, options: Readonly<{
         humanPresence.close();
         await homeCloudPublisherHost.close();
         await io.close();
-        // Socket closure starts asynchronous presence writes. Finish them
-        // before the later database shutdown disconnects their transaction.
+        // Drain ownership releases and any presence writes already underway
+        // before the socket adapter and database close.
         await Promise.all(pendingMachineDisconnects);
         await tunnelRelayCoordinator.close();
         if (shouldEnableRedisAdapter) {

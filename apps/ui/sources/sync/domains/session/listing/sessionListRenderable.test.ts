@@ -930,7 +930,7 @@ describe('buildSessionListRenderableFromSession', () => {
             archivedAt: null,
             metadata: {
                 path: '/Users/leeroy/Documents/Development/happier/dev',
-                host: 'leeroy-mbp',
+                host: 'studio-mac',
                 homeDir: '/Users/leeroy',
             },
             metadataVersion: 1,

@@ -152,8 +152,11 @@ function readPluginGenerationState(isCurrent: (() => boolean) | undefined): Plug
 type NativePermissionPresentationContext = Readonly<{
     approvalInput?: PluginSessionApprovalRequest['subject']['input'];
     notePersonRefusal?: () => void;
+    notePermissionModeAfterPlan?: (mode: NonNullable<PluginSessionApprovalResult['permissionModeAfterPlan']>) => void;
     permissionContext?: HostSessionInteractionOptions['permissionContext'];
     buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
+    admitPlanRevision?: HostSessionInteractionOptions['admitPlanRevision'];
+    planExitChoiceId?: HostSessionInteractionOptions['planExitChoiceId'];
 }>;
 
 function defaultRequester(
@@ -233,6 +236,7 @@ async function presentBoundPermissionRequest(
     const acknowledgeDecisionApplication = createNativePermissionDecisionApplication({
         preparePermissionModeIntent: params.preparePermissionModeIntent,
         toolName,
+        ...(params.planExitChoiceId ? { planExitChoiceId: params.planExitChoiceId } : {}),
     });
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
     try {
@@ -245,7 +249,9 @@ async function presentBoundPermissionRequest(
                     ? { source: request.allowedPersistenceScopes?.includes('session') === true
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
-                ...(request.kind === 'approval' && toolCallId ? { toolCallId } : {}),
+                // Helper questions keep their occurrence ID and foreground behavior, without a main transcript binding.
+                ...((request.kind === 'approval' || (request.kind === 'questions' && !permissionContext?.sidechainId)) && toolCallId
+                    ? { toolCallId } : {}),
                 ...(request.kind === 'approval' && permissionContext?.sidechainId
                     ? { sidechainId: permissionContext.sidechainId } : {}),
                 ...(request.kind === 'approval' ? bindNativePermissionChoices({
@@ -262,8 +268,10 @@ async function presentBoundPermissionRequest(
                     ? { causalPermissionAuthority: permissionContext.causalPermissionAuthority }
                     : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
+                ...(params.admitPlanRevision ? { admitPlanRevision: params.admitPlanRevision } : {}),
                 ...(permissionContext?.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(permissionContext?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
+                ...(permissionContext?.hostPermissionIntent ? { hostPermissionIntent: true as const } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),
                 ...(permissionContext?.actionRequestAttributionV1
@@ -308,6 +316,7 @@ async function presentBoundPermissionRequest(
         if (decision === 'approved_for_session' && !canPersistSession) {
             return unavailable(request, request.requestId);
         }
+        if (result.permissionModeAfterPlan !== undefined) params.notePermissionModeAfterPlan?.(result.permissionModeAfterPlan);
         return Object.freeze({
             requestId: request.requestId,
             kind: 'approval',
@@ -425,17 +434,24 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
         // The Protocol settlement holds the public answer. Its presenter also
         // supplies the refusal's origin for this host-only approval call.
         let personRefused = false;
+        let permissionModeAfterPlan: PluginSessionApprovalResult['permissionModeAfterPlan'];
         const presentationContext: NativePermissionPresentationContext = {
             notePersonRefusal: () => { personRefused = true; },
+            notePermissionModeAfterPlan: mode => { permissionModeAfterPlan = mode; },
             ...(input?.success ? { approvalInput: input.data } : {}),
             ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
             ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
+            ...(options?.admitPlanRevision ? { admitPlanRevision: options.admitPlanRevision } : {}),
+            ...(options?.planExitChoiceId ? { planExitChoiceId: options.planExitChoiceId } : {}),
         };
         const result = await this.owner.request(envelope, {
             requester: options?.requester ?? this.requester,
             ...(options?.signal ? { signal: options.signal } : {}),
             presentationContext,
         }) as InteractionResult;
+        if (result.kind === 'approval' && result.status === 'approved' && permissionModeAfterPlan !== undefined) {
+            return Object.freeze({ ...result, permissionModeAfterPlan });
+        }
         if (result.status === 'unavailable'
             || (result.kind === 'approval' && result.status === 'declined' && isExecutionRunInteractionUnavailable(result.reasonCode))) {
             this.params.onUnavailable?.(request.kind === 'approval' ? request.subject.name : undefined);

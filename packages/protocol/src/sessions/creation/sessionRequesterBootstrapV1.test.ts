@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { DEFAULT_ACTIONS_SETTINGS_V1 } from '../../account/settings/accountSettings.js';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '../../providers/connections/connectionRowsV1.js';
@@ -20,6 +20,7 @@ import { joinExternalActionInvocationContentV1, sealExternalActionRequestV2, spl
 import { WorkflowApprovedOperationParentV1Schema } from '../../actions/approvedOperationV1.js';
 import { DeploymentChildRpcV1Schema } from '../../deployments/deploymentChildRpcV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
+import type { ActionsSettingsV1 } from '../../actions/actionSettings.js';
 import { admitPresentUserConfirmationV1, recordPresentUserApprovalV1 } from '../../actions/executor/approvalReview.js';
 import { createHostReviewedChildPortV1 } from '../../actions/executor/deploymentRoleChild.js';
 import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
@@ -27,7 +28,6 @@ import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from './sessio
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '../../rpc/socket.js';
 import { WorkspaceSyncCommittedCopyTargetV1Schema } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
 import { computeWorkspaceSyncPolicyDigest } from '../control/handoff/workspaceSyncSchemas.js';
-import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '../../crypto/xWingDraft11.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '../metadata/sessionMetadataEnvelopesV1.js';
@@ -55,9 +55,27 @@ describe('requester bootstrap installation confidentiality', () => {
     });
   });
 
+  it('opens the work key only for its exact attached Run start and installation', async () => {
+    const installed = installationKeyPairFixture();
+    const other = installationKeyPairFixture();
+    const guestWorkKey = tweetnacl.randomBytes(32);
+    const scope = { homeId: 'home', accountId: 'guest', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
+    const request = { sessionId: scope.sessionId, intent: 'delegate', instructions: 'Describe the change' };
+    const handoff = bootstrap.sealSessionRunStartWorkKeyV1({ ...scope, ...installationRecipientFixture(installed),
+      requestId: '2a5fba82-d860-4f0e-8e02-edce7ca39d93', request, guestWorkKey, randomBytes: tweetnacl.randomBytes,
+      executorKeyPin: { machineId: scope.machineId, ...installationKeyFingerprintsFixture(installed.publicKey) },
+    });
+    const installationXWing = installationXWingFixture(installed.secretKey);
+    expect(bootstrap.openSessionRunStartWorkKeyV1({ ...scope, handoff, request, installationXWing })).toEqual(guestWorkKey);
+    expect(bootstrap.openSessionRunStartWorkKeyV1({ ...scope, handoff, installationXWing,
+      request: { ...request, instructions: 'Describe something else' },
+    })).toBeNull();
+    expect(bootstrap.openSessionRunStartWorkKeyV1({ ...scope, handoff, request, installationXWing: installationXWingFixture(other.secretKey) })).toBeNull();
+  });
+
   it('carries a current-format API-token invocation and only its exact Session key to the pinned installation', () => {
-    const installed = tweetnacl.sign.keyPair();
-    const otherInstallation = tweetnacl.sign.keyPair();
+    const installed = installationKeyPairFixture();
+    const otherInstallation = installationKeyPairFixture();
     const secret = tweetnacl.randomBytes(32);
     const sessionDataKey = tweetnacl.randomBytes(32);
     const material = { type: 'contentRoot' as const, contentRoot: secret };
@@ -80,7 +98,7 @@ describe('requester bootstrap installation confidentiality', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
     });
     const executorKeyPin = { machineId: 'machine',
-      installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installed.publicKey) };
+      ...installationKeyFingerprintsFixture(installed.publicKey) };
     const seal = (root: typeof authorization, keys = installed, pin: typeof executorKeyPin | null = executorKeyPin) =>
       bootstrap.sealExternalActionApiTokenInvocationV1({ authorization: root, executorKeyPin: pin, ...installationRecipientFixture(keys),
         invocationSecret: secret, sessionDataKey, randomBytes: tweetnacl.randomBytes });
@@ -128,7 +146,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   describe('Account keys', () => {
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const recipient = { machineId: 'machine', installationId: 'installation', installationXWing: installationXWingFixture(installation.secretKey) };
     const key = () => encodeBase64(tweetnacl.randomBytes(32), 'base64');
     const keyed = [
@@ -238,7 +256,7 @@ describe('requester bootstrap installation confidentiality', () => {
     // An approval packs the sign-in again for the stored request; the computer cannot make that request's key anew.
     it.each(['this request', 'another request', 'another installation'] as const)('packs a stored request that carries a key sealed for %s, and only its own key opens', sealedFor => {
       const { requesterAccountContext: _context, ...stored } = sealAction('custodian', { token: 'fixture-bearer' });
-      const other = tweetnacl.sign.keyPair();
+      const other = installationKeyPairFixture();
       const authorization = sealedFor === 'this request' ? stored
         : sealedFor === 'another request' ? { ...stored, binding: { ...stored.binding, requestId: 'another-request' } }
           : { ...stored, invocationTransportKey: bootstrap.sealExternalActionRequesterAccountContextV1({ authorization: root('custodian'), purpose,
@@ -255,8 +273,8 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('carries a one-time Project Copy to the guest source (%s)', mode => {
-    const source = tweetnacl.sign.keyPair();
-    const receiver = tweetnacl.sign.keyPair();
+    const source = installationKeyPairFixture();
+    const receiver = installationKeyPairFixture();
     const sourceRoute = { machineId: 'source', installationId: 'source-installation' };
     const receivingInstallation = { machineId: 'receiver', ...installationRecipientAnswerFixture(receiver, 'receiver-installation') };
     const home = 'home';
@@ -301,7 +319,7 @@ describe('requester bootstrap installation confidentiality', () => {
     if (mode === 'e2ee') {
       expect(verifyRequesterAccountKeyProofV1({ ...opened.provenRequest, accepts: { contentRoot } })).toBe(true);
       const changed = { ...opened.provenRequest.request, receivingInstallation: { ...receivingInstallation,
-        ...installationRecipientAnswerFixture(tweetnacl.sign.keyPair(), receivingInstallation.installationId) } };
+        ...installationRecipientAnswerFixture(installationKeyPairFixture(), receivingInstallation.installationId) } };
       expect(verifyRequesterAccountKeyProofV1({ request: changed, proof: opened.provenRequest.proof, accepts: { contentRoot } })).toBe(false);
     } else {
       expect(opened.provenRequest.proof).toBeUndefined();
@@ -331,7 +349,7 @@ describe('requester bootstrap installation confidentiality', () => {
         contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) }, createdAtMs: 1, updatedAtMs: 1 },
       removeTargetCopy: { workspaceRefId: 'copy-ref', rootFingerprint: 'a'.repeat(64) },
     } });
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const route = { routing, request, machineId: 'worker', installationId: 'worker-install' };
     const project = { serverId: 'home', projectId: 'app' };
     const data = { project, organization: null, acceptedSetup: { kind: 'ready' as const },
@@ -398,7 +416,7 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(await port.invoke({ action: childActionId, role: 'delete', input: childInput })).toMatchObject({ ok: true });
   });
   it('refuses an encrypted Session requester without Account content material', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const target = { kind: 'machine', machineId: 'shared-machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'session-admission', binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -411,7 +429,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('seals only the saved Describe operand and the selected Machine facts to a foreign installation', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const target = { kind: 'machine' as const, machineId: 'selected' };
     const actionId = 'providers.connections.describe';
     const requestId = 'describe-saved';
@@ -479,7 +497,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('retains one private Session defaults selection under its exact requester admission (%s)', accountEncryptionMode => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const target = { kind: 'machine' as const, machineId: 'shared-machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'session-admission', binding: {
       accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -490,7 +508,7 @@ describe('requester bootstrap installation confidentiality', () => {
       memberDefaults: { approvalProfileId: 'member-profile' },
       projectDefaults: { approvalProfileId: 'project-profile' },
       primaryTeamId: 'linked-team',
-    }, managedPresetControllerAccess: { installationPublicKey: encodeBase64(receiver.publicKey, 'base64url'),
+    }, managedPresetControllerAccess: { installationMlDsa65PublicKey: encodeBase64(receiver.publicKey, 'base64url'),
       custodian: { accountId: 'custodian' } }, authoredChoices: { sessionPlacement: SessionPlacementSelectionV1Schema.parse({
       kind: 'machine', target: { serverId: 'home', machineId: target.machineId },
       configuredSandbox: { kind: 'sandbox', configuredSandboxId: 'project-sandbox', lifecycle: 'fresh',
@@ -595,7 +613,7 @@ describe('requester bootstrap installation confidentiality', () => {
     (['account', 'api'] as const).flatMap((requesterKind) =>
       [undefined, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.role, 'other_admitted_setup_role'].map((role) => ({ accountEncryptionMode, requesterKind, role })))))(
     'carries only a bound codec for an admitted shared setup child ($accountEncryptionMode/$requesterKind/$role)', ({ accountEncryptionMode, requesterKind, role }) => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const target = { kind: 'machine' as const, machineId: 'shared-machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-setup-leaf', binding: {
       accountId: 'requester', custodianAccountId: 'custodian', ...(requesterKind === 'account'
@@ -627,7 +645,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('opens a detached Run request with proofs for the current and preceding roots', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const target = { kind: 'machine' as const, machineId: 'runner' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-list', binding: {
       accountId: 'person', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -653,7 +671,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('refuses the plain start form for an encrypted guest', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const target = { kind: 'machine' as const, machineId: 'shared-machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-run', binding: {
       accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -680,7 +698,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('carries the Account proof of an own reviewed Setup leaf', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const target = { kind: 'machine' as const, machineId: 'own-machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'setup-leaf', binding: {
       accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'terminal', tokenEpoch: 1 },
@@ -701,7 +719,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it.each(['ui', 'voice', 'cli'] as const)('carries one native operation confirmation in the existing exact installation-sealed invocation (%s)', surface => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(11));
     const target = { kind: 'machine' as const, machineId: 'computer' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'confirmed-operation', binding: {
       accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -749,7 +767,7 @@ describe('requester bootstrap installation confidentiality', () => {
       reviewedParent: { actionId: 'action.invoke', input: {} } }).success).toBe(false);
   });
   it.each(['machines.managed.acquire', 'workflow.run.start'] as const)('opens a managed creation child only under its exact Home continuation and invocation digest (%s)', parentActionId => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'parent-home-proof', binding: {
       accountId: 'requester', custodianAccountId: 'company', authentication: { kind: 'account', tokenEpoch: 1 },
       serverIdentityId: 'srv_home', machineId: 'controller', installationId: 'controller-installation', accountEncryptionMode: 'e2ee',
@@ -799,7 +817,7 @@ describe('requester bootstrap installation confidentiality', () => {
         installationId: 'guest-installation', ciphertext: encodeBase64(new Uint8Array(100), 'base64url') } }).success).toBe(true);
   });
   it('continues the original Session birth tag only through its qualified installed guest', () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(21));
     const controller = { machineId: 'controller', installationId: 'controller-installation' };
     const actionId = 'session.spawn_new';
     const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-home-proof', binding: {
@@ -836,7 +854,7 @@ describe('requester bootstrap installation confidentiality', () => {
       managedContinuation: { ...authorization.binding.managedContinuation, expectedIntentRevision: 4 } } } })).toBeNull();
   });
   it.each(['home', 'computer'] as const)('opens a start on a new computer only for who manages it (%s)', managedBy => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(22));
     const caller = { machineId: 'caller', installationId: 'caller-installation' };
     const actionId = 'session.spawn_new';
     const selection = { kind: 'preset', homeId: 'srv_home', id: 'preset', revision: 1 };
@@ -872,7 +890,7 @@ describe('requester bootstrap installation confidentiality', () => {
   it.each((['plain', 'e2ee'] as const).flatMap(mode =>
     (['machines.managed.acquire', 'machines.managed.bootstrap.retry', 'machines.managed.inspect'] as const)
       .map(actionId => ({ mode, actionId }))))('retains signed source custody for an own-Account $mode guest during $actionId', ({ mode, actionId }) => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const target = { kind: 'machine' as const, machineId: 'guest' };
     const requestId = actionId === 'machines.managed.acquire' ? 'create' : 'recovery';
     const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-source-proof', binding: {
@@ -923,7 +941,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
   it.each(['machines.managed.acquire', 'machines.managed.credentials.install',
     'machines.services.list', 'machines.services.discovery', 'machines.services.detail'] as const)('refuses requester credential custody for foreign %s', actionId => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'managed-root', binding: {
       accountId: 'requester', custodianAccountId: 'company', authentication: { kind: 'account', tokenEpoch: 1 },
       serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation', accountEncryptionMode: 'plain',
@@ -942,7 +960,7 @@ describe('requester bootstrap installation confidentiality', () => {
     'machines.managed.cancel', 'machines.managed.setup.skip', 'machines.managed.resize',
     'machines.services.list', 'machines.services.discovery', 'machines.services.detail']
     .map(actionId => ({ accountEncryptionMode, actionId }))))('seals only an invocation codec for $actionId ($accountEncryptionMode)', ({ accountEncryptionMode, actionId }) => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(13));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-managed-root', binding: {
       accountId: 'requester', custodianAccountId: 'company', authentication: { kind: 'account', tokenEpoch: 1 },
       serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation', accountEncryptionMode,
@@ -985,7 +1003,7 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
   it.each(['machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove'] as const)('seals %s target Plan custody only to its exact native read and installed receiver', actionId => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(11));
     const sourceMachineId = actionId === 'machines.setup.remove' ? 'receiver' : 'controller';
     const sourceInstallationId = actionId === 'machines.setup.remove' ? 'receiver-installation' : 'controller-installation';
     const appOperands = actionId === 'machines.setup.remove' ? {} : { appChildren: [{
@@ -1038,7 +1056,7 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
   it('seals an original deployment root only for its exact referenced child job and installed receiver', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'deployment-root', binding: {
       accountId: 'bob', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
       serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation', accountEncryptionMode: 'plain',
@@ -1071,7 +1089,7 @@ describe('requester bootstrap installation confidentiality', () => {
       ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes })).toThrow();
   });
   it('keeps read-only builder preparation and first-deploy cleanup on their exact original deployment root', () => {
-    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(10));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'deployment-root', binding: {
       accountId: 'bob', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
       serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation', accountEncryptionMode: 'plain',
@@ -1097,7 +1115,7 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
   it('retains the reviewed second-opinion root when sealing exact public spawn custody to its selected installation', () => {
-    const recipient = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const recipient = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'opinion-root', binding: {
       accountId: 'bob', custodianAccountId: 'source-owner', authentication: { kind: 'account', tokenEpoch: 1 },
       serverIdentityId: 'home', machineId: 'source', installationId: 'source-installation', accountEncryptionMode: 'plain',
@@ -1122,8 +1140,8 @@ describe('requester bootstrap installation confidentiality', () => {
       ...installationRecipientFixture(recipient), randomBytes: tweetnacl.randomBytes })).toThrow();
   });
   it.each(['projects.script.run', 'localServices.launcher.start'] as const)('seals %s Sync preparation only to its named controller and exact request while retaining the worker root', actionId => {
-    const worker = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
-    const controller = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const worker = installationKeyPairFixture(new Uint8Array(32).fill(4));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(5));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'finite-root', binding: {
       accountId: 'bob', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
       serverIdentityId: 'home', machineId: 'worker', installationId: 'worker-installation', accountEncryptionMode: 'plain',
@@ -1162,7 +1180,7 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(typeof seal).toBe('function');
     expect(typeof open).toBe('function');
     if (typeof seal !== 'function' || typeof open !== 'function') throw new Error('Missing private preflight carrier');
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const sealed = seal({ request: preflight, installationId: 'installation',
       ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     expect(JSON.stringify(sealed)).not.toContain(request.requesterBootstrap.credentials.token);
@@ -1185,12 +1203,12 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(typeof seal).toBe('function');
     expect(typeof open).toBe('function');
     if (typeof seal !== 'function' || typeof open !== 'function') throw new Error('Missing private handoff carrier');
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const recipient = installationRecipientFixture(installation);
-    const executorKeyPin = { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) };
+    const executorKeyPin = { machineId: 'machine', ...installationKeyFingerprintsFixture(installation.publicKey) };
     const randomBytes = vi.fn(tweetnacl.randomBytes);
     expect(() => seal({ request: handoff, installationId: 'installation', ...recipient, executorKeyPin, randomBytes,
-      installationXWing: installationRecipientFixture(tweetnacl.sign.keyPair()).installationXWing }))
+      installationXWing: installationRecipientFixture(installationKeyPairFixture()).installationXWing }))
       .toThrow(expect.objectContaining({ errorCode: 'installation_key_mismatch', effectAttempted: false }));
     expect(randomBytes).not.toHaveBeenCalled();
     const sealed = seal({ request: handoff, installationId: 'installation', ...recipient, executorKeyPin, randomBytes });
@@ -1199,7 +1217,7 @@ describe('requester bootstrap installation confidentiality', () => {
       open({ request: value, machineId: 'machine', installationId, installationXWing: installationXWingFixture(installationPrivateKey) });
     expect(read(sealed)).toEqual(handoff);
     expect(read(sealed, 'replacement')).toBeNull();
-    expect(read(sealed, 'installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(read(sealed, 'installation', installationKeyPairFixture().secretKey)).toBeNull();
     expect(read({ ...sealed, input: { ...handoff.input, sessionId: 'different-session' } })).toBeNull();
     expect(read({ ...sealed, input: { ...handoff.input, sourceMachineId: 'different-source' } })).toBeNull();
     expect(SessionHandoffPrepareTargetRequestSchema.safeParse({ ...handoff.input, predecessorExtension: true }).success).toBe(true);
@@ -1212,7 +1230,7 @@ describe('requester bootstrap installation confidentiality', () => {
     const scoped = { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
       input: { executionTarget: { serverId: 'server', machineId: 'machine' }, scopeId: 'trigger-or-direct-run', automationId: 'automation', operation },
       requesterBootstrap: request.requesterBootstrap } as const;
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const sealed = bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request: scoped,
       installationId: 'installation', ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     expect(bootstrap.SessionRequesterBootstrapRpcRequestV1Schema.safeParse(sealed).success).toBe(true);
@@ -1228,11 +1246,11 @@ describe('requester bootstrap installation confidentiality', () => {
     // A schedule's own Workflow travels inside the same box, never beside it.
     const withWorkflow = { ...scoped, armedWorkflow: 'sealed-workflow' };
     const recipient = installationRecipientFixture(installation);
-    const executorKeyPin = { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) };
+    const executorKeyPin = { machineId: 'machine', ...installationKeyFingerprintsFixture(installation.publicKey) };
     const randomBytes = vi.fn(tweetnacl.randomBytes);
     for (const request of [scoped, withWorkflow]) {
       expect(() => bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request, installationId: 'installation',
-        ...recipient, executorKeyPin, randomBytes, installationXWing: installationRecipientFixture(tweetnacl.sign.keyPair()).installationXWing }))
+        ...recipient, executorKeyPin, randomBytes, installationXWing: installationRecipientFixture(installationKeyPairFixture()).installationXWing }))
         .toThrow(expect.objectContaining({ errorCode: 'installation_key_mismatch', effectAttempted: false }));
     }
     expect(randomBytes).not.toHaveBeenCalled();
@@ -1245,7 +1263,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('carries no requester sign-in bytes and opens only for the current exact installation and authored input', () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const sealed = bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request,
       installationId: 'installation', ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
     expect(bootstrap.SessionRequesterBootstrapRpcRequestV1Schema.safeParse(sealed).success).toBe(true);
@@ -1254,7 +1272,7 @@ describe('requester bootstrap installation confidentiality', () => {
       bootstrap.openSessionRequesterBootstrapRpcRequestV1({ request: value, machineId: 'machine', installationId, installationXWing: installationXWingFixture(installationPrivateKey) });
     expect(open(sealed)).toEqual(request);
     expect(open(sealed, 'replacement-installation')).toBeNull();
-    expect(open(sealed, 'installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(open(sealed, 'installation', installationKeyPairFixture().secretKey)).toBeNull();
     expect(open({ ...sealed, input: { ...request.input, directory: { kind: 'path', path: '/another' } } })).toBeNull();
     const ciphertext = sealed.requesterBootstrap.ciphertext;
     expect(open({ ...sealed, requesterBootstrap: { ...sealed.requesterBootstrap,
@@ -1264,7 +1282,7 @@ describe('requester bootstrap installation confidentiality', () => {
   const requesterPrompt = { inheritedBlocks: ['A selected prompt'], sessionBlocks: [] };
 
   it('seals the Run key beside the guest sign-in for the admitted installation only', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
     const otherInstallation = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
     const accountRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(6));
@@ -1308,6 +1326,39 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, workflowRunBirth: undefined })).toThrow();
     expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, credentials: { token: credentials.token } })).toThrow();
 
+    const guestReviewKey = { discussionId: 'selected-review', reviewDataKey: encodeBase64(runDataKey),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'review',
+        recipientPublicKey: accountRecipient.publicKey, kem, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) };
+
+    const { workflowRequesterConfirmation: _confirmedWorkflow, ...comparisonBinding } = authorization.binding;
+    const comparisonAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
+      ...comparisonBinding, actionId: 'review.tryIt.compare.start',
+    } });
+    const { deriveWorkflowReplacementId } = await import('../../workflows/workflowInvocationIdentityV1.js');
+    const { actionId, serverIdentityId, accountId, requestId } = comparisonAuthorization.binding;
+    const runId = deriveWorkflowReplacementId([actionId, serverIdentityId, accountId, requestId]);
+    const wrongRunId = deriveWorkflowReplacementId([actionId, serverIdentityId, accountId, 'another-request']);
+    // Reusing a real birth and Review on a different press or other Action cannot confer custody.
+    const comparisonBirth = { ...workflowRunBirth, runId, reviewKey: guestReviewKey };
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, workflowRunBirth: comparisonBirth })).toThrow();
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({
+      ...input, authorization: comparisonAuthorization, workflowRunBirth: { ...comparisonBirth, runId: wrongRunId },
+    })).toThrow('A comparison birth binds the Run of its signed request');
+    const ownerReviewKey = { ...guestReviewKey, dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'review', contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes,
+    })) };
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({
+      ...input, authorization: comparisonAuthorization, workflowRunBirth: comparisonBirth, reviewRunKey: ownerReviewKey,
+    })).toThrow();
+    const comparison = bootstrap.sealExternalActionRequesterAccountContextV1({
+      ...input, authorization: comparisonAuthorization, workflowRunBirth: comparisonBirth,
+    });
+    const reopened = bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
+      installationXWing: { recipient, kem }, authorization: comparison });
+    expect(reopened?.workflowRunBirth?.reviewKey?.discussionId).toBe('selected-review');
+    expect(reopened?.workflowRunBirth?.reviewKey?.dataEncryptionKey === guestReviewKey.dataEncryptionKey).toBe(true);
+    expect(JSON.stringify(comparison).includes(guestReviewKey.dataEncryptionKey)).toBe(false);
+
     // A Plain Account has no Run key. A start signed as Plain never takes a Run key.
     const plainStart = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization,
       binding: { ...authorization.binding, accountEncryptionMode: 'plain' } });
@@ -1319,7 +1370,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('seals the accounts lent to a background Run for the admitted installation only', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
     const start = (changed: object = {}) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
       accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'terminal', tokenEpoch: 0 },
@@ -1348,7 +1399,7 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('seals one Discussion key beside the guest sign-in only for a background Run the Home admitted', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
     const accountRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(6));
     const reviewDataKey = new Uint8Array(32).fill(8);
@@ -1391,7 +1442,7 @@ describe('requester bootstrap installation confidentiality', () => {
     { label: 'beside any other Action', changed: { actionId: 'secrets.request' }, admitted: false },
     { label: 'to the person\'s own computer', changed: { custodianAccountId: 'requester', accountEncryptionMode: 'plain' }, admitted: false },
   ])('carries the answer to a requested secret $label: $admitted', ({ changed, admitted }) => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const request = { authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root', binding: {
       accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
       serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
@@ -1417,7 +1468,7 @@ describe('requester bootstrap installation confidentiality', () => {
     { label: 'on the person\'s own computer', changed: { custodianAccountId: 'requester' }, admitted: false },
     { label: 'for an Action that is not about a Sync link', changed: { actionId: 'machines.managed.acquire' }, admitted: false },
   ])('carries the rows of one Sync link $label: $admitted', ({ changed, admitted }) => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const refs = ['source', 'target'].map(id => ({ id, serverId: 'home', machineId: id, rootPath: `/${id}`, createdAtMs: 1 }));
     const rows = { workspaceSyncRows: { workspaceRefs: refs } };
     const request = (actionId: string) => ({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root', binding: {
@@ -1428,18 +1479,24 @@ describe('requester bootstrap installation confidentiality', () => {
     const open = { machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
       installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true as const };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8) };
-    const sealCreate = () => bootstrap.sealExternalActionRequesterAccountContextV1({ ...request('workspace.sync.relationship.create'),
-      credentials: { token: 'bearer' }, purpose: { kind: 'external_action' }, transportMaterial: material, ...rows });
+    const creation = request('workspace.sync.relationship.create');
+    const createRows = { workspaceSyncRows: { ...rows.workspaceSyncRows, targetEndpointId: 'b'.repeat(64) } };
+    const sealCreate = () => bootstrap.sealExternalActionRequesterAccountContextV1({ ...creation,
+      credentials: { token: 'bearer' }, purpose: { kind: 'external_action' }, transportMaterial: material, ...createRows });
     const sealStop = () => bootstrap.sealManagedControllerActionCodecV1({ ...request('workspace.sync.relationship.terminate'),
       material, ...rows });
     if (!admitted) { expect(sealCreate).toThrow(); expect(sealStop).toThrow(); return; }
-    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: sealCreate(),
-      purpose: { kind: 'external_action' } })).toMatchObject(rows);
+    const sealed = sealCreate();
+    const purpose = { kind: 'external_action' as const };
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: sealed, purpose })).toMatchObject(createRows);
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: {
+      ...sealed, binding: { ...sealed.binding, requestEnvelopeDigest: 'b'.repeat(43) },
+    }, purpose })).toBeNull();
     expect(bootstrap.openManagedControllerActionCodecV1({ ...open, authorization: sealStop() })).toMatchObject(rows);
   });
 
   it('seals a Session birth to the installation X-Wing key and opens it only for its exact signed start', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
     const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
     const contentRoot = new Uint8Array(32).fill(6);
@@ -1462,6 +1519,13 @@ describe('requester bootstrap installation confidentiality', () => {
     const sealValues = (startValues: Parameters<typeof bootstrap.sealManagedControllerActionCodecV1>[0]['startValues']) =>
       bootstrap.sealManagedControllerActionCodecV1({ ...input, startValues, installationXWing: { publicKey: recipient.publicKey, kem } });
     expect(sealValues({})).toBeDefined();
+    expect(() => bootstrap.sealManagedControllerActionCodecV1({
+      ...input, installationXWing: { publicKey: recipient.publicKey, kem },
+      runSignIns: { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{
+        definition: { id: 'own', name: 'Own', title: 'Own', launch: { kind: 'command', command: 'own' },
+          env: {}, createdAt: 1, updatedAt: 1 },
+      }] },
+    })).toThrow();
     const own = (roleId: string) => ({ roleId, role: { name: roleId, instructions: [], runsAs: { kind: 'session' as const },
       workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true } });
     const change = (roleId: string) => ({ status: 'ready' as const, overrides: { [roleId]: { roleId, workspaceWrites: 'allow' as const } } });
@@ -1485,7 +1549,7 @@ describe('requester bootstrap installation confidentiality', () => {
   it('opens only the paired runner sign-ins and Reviewer Role for the addressed Review start', async () => {
     const homeId = 'srv_review_home';
     const accountId = 'requester';
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const documentEdition = {
       ref: { kind: 'doc' as const, artifactId: 'document', serverId: homeId },
       revision: { headerVersion: 3, bodyVersion: 2 },
@@ -1551,11 +1615,11 @@ describe('requester bootstrap installation confidentiality', () => {
       ...documentEdition, provenance: { savedBy: 'someone else' },
     } } }, documentStart)).toThrow();
     expect(open(withSealedBox('other-review', 'installation'))).toBeNull();
-    expect(open(withSealedBox('review-press', 'other-installation'), 'other-installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(open(withSealedBox('review-press', 'other-installation'), 'other-installation', installationKeyPairFixture().secretKey)).toBeNull();
   });
 
   it('recovers a bound Session from its Pending-only sealed bootstrap without a public launch recipe', () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const boundRequest = { ...request, requesterBootstrap: { ...request.requesterBootstrap,
       sessionId: 'offline-session', sessionCreationDisposition: 'created' as const } };
     const sealed = bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request: boundRequest,
@@ -1569,7 +1633,7 @@ describe('requester bootstrap installation confidentiality', () => {
     } : null).toEqual({ sessionId: 'offline-session', sessionCreationDisposition: 'created' });
     expect(open('another-machine')).toBeNull();
     expect(open('machine', 'replacement-installation')).toBeNull();
-    expect(open('machine', 'installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(open('machine', 'installation', installationKeyPairFixture().secretKey)).toBeNull();
     expect(JSON.stringify(sealed.requesterBootstrap).includes(request.requesterBootstrap.credentials.token)).toBe(false);
     const unbound = bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request,
       installationId: 'installation', ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes });
@@ -1578,17 +1642,18 @@ describe('requester bootstrap installation confidentiality', () => {
   });
 
   it('seals a request for an installed Machine only to the key that Machine publishes in its own content', () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const boundRequest = { ...request, requesterBootstrap: { ...request.requesterBootstrap,
       sessionId: 'offline-session', sessionCreationDisposition: 'created' as const } };
     const seal = (executorKeyPin?: ReturnType<typeof bootstrap.readExecutorKeyPinFromMachineContentV1>) =>
       bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request: boundRequest, installationId: 'installation',
         ...installationRecipientFixture(installation), randomBytes: tweetnacl.randomBytes, executorKeyPin });
     const pin = (key: Uint8Array | null) => bootstrap.readExecutorKeyPinFromMachineContentV1({ machineId: 'machine', contentMode: 'e2ee',
-      installationPublicKey: key && Buffer.from(key).toString('base64url') });
-    expect(() => seal(pin(tweetnacl.sign.keyPair().publicKey))).toThrow(expect.objectContaining({ errorCode: 'installation_key_mismatch' }));
-    expect(() => seal({ ...pin(installation.publicKey)!, installationXWingPublicKey:
-      installationRecipientAnswerFixture(tweetnacl.sign.keyPair()).installationXWingPublicKey })).toThrow(
+      installationKeyFingerprint: key && installationKeyFingerprintsFixture(key).installationKeyFingerprint,
+      installationXWingKeyFingerprint: installationKeyFingerprintsFixture(installation.publicKey).installationXWingKeyFingerprint });
+    expect(() => seal(pin(installationKeyPairFixture().publicKey))).toThrow(expect.objectContaining({ errorCode: 'installation_key_mismatch' }));
+    expect(() => seal({ ...pin(installation.publicKey)!, installationXWingKeyFingerprint:
+      installationKeyFingerprintsFixture(installationKeyPairFixture().publicKey).installationXWingKeyFingerprint })).toThrow(
       expect.objectContaining({ errorCode: 'installation_key_mismatch' }));
     expect(() => seal(pin(null))).toThrow(expect.objectContaining({ errorCode: 'installation_key_unbound' }));
     for (const sealed of [seal(pin(installation.publicKey)), seal()]) {
@@ -1610,10 +1675,26 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(project(false)).not.toHaveProperty('requesterPolicy.actionChoices');
   });
 
-  it('rejects malformed or small-order installation keys before sealing sensitive material', () => {
-    for (const installationPublicKey of [new Uint8Array(31), new Uint8Array(32)]) {
+  it('applies the choices for a Run change to an answer that carries one, before it leaves the requester', () => {
+    const project = (update: boolean, edit: ActionsSettingsV1['actions'][string]) => bootstrap.projectExternalActionRequesterInvocationV1({
+      actionId: 'workflow.run.invocations.complete_review', target: { kind: 'machine', machineId: 'machine' },
+      account: { accountId: 'guest' }, context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' } },
+      requesterPolicy: { requestId: 'answer', settingsVersion: 4, settingsWithheld: true,
+        input: { runId: 'run', invocation: { recordId: 'question' }, expectedContentRevision: '1', mode: 'use_result', value: 'yes',
+          ...(update ? { update: { requestId: 'edit', expectedRevision: 0, definition: { version: 1, blocks: [] } } } : {}) },
+        settings: { v: 1, actions: { 'workflow.run.update': edit },
+          approvalWaivedSurfaces: { 'workflow.run.invocations.complete_review': ['agent'] } } } });
+    const off = { disabledSurfaces: ['agent' as const] };
+    const ask = { approvalRequiredSurfaces: ['agent' as const] };
+    expect(project(true, off)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(project(true, ask)).toMatchObject({ requesterPolicy: { approvalRequired: true } });
+    for (const edit of [off, ask]) expect(project(false, edit)).toMatchObject({ requesterPolicy: { approvalRequired: false } });
+  });
+
+  it('rejects a key that is not the ML-DSA-65 key before sealing sensitive material', () => {
+    for (const installationMlDsa65PublicKey of [new Uint8Array(1_951), installationKeyPairFixture().ed25519PublicKey]) {
       expect(() => bootstrap.sealSessionRequesterBootstrapRpcRequestV1({ request, installationId: 'installation',
-        ...installationRecipientFixture(tweetnacl.sign.keyPair()), installationPublicKey, randomBytes: tweetnacl.randomBytes })).toThrow('invalid_installation_public_key');
+        ...installationRecipientFixture(installationKeyPairFixture()), installationMlDsa65PublicKey, randomBytes: tweetnacl.randomBytes })).toThrow('invalid_installation_public_key');
     }
   });
 });

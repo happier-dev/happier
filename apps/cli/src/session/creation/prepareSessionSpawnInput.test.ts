@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -17,9 +18,9 @@ import { resolveSessionSpawnManagedDefaults } from './resolveSessionSpawnManaged
 import { prepareSessionMemoryInheritance, prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, projectExternalActionProjectSessionDefaultsAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
+import { SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -31,7 +32,6 @@ import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountR
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readSessionCreationAccountSettingsContext } from './cliManagedSessionDefaultsContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -52,7 +52,7 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
     sessionId: 'parent-session', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
     savedSecretOperationContext: operation,
@@ -72,6 +72,54 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
 });
 
 it.each([
+  { start: 'provider', afterMinutes: null, caller: 'cli', hasSnapshot: true, source: 'member', expected: null },
+  { start: 'replay', afterMinutes: 7, caller: 'cli', hasSnapshot: true, source: 'member', expected: 7 },
+  { start: 'replay', afterMinutes: 7, caller: 'own agent', hasSnapshot: true, source: 'member', expected: 7 },
+  { start: 'provider', afterMinutes: undefined, caller: 'cli', hasSnapshot: true, source: 'default', expected: 2 },
+  { start: 'provider', afterMinutes: undefined, caller: 'cli', hasSnapshot: false, source: 'default', expected: 2 },
+  { start: 'replay', afterMinutes: 7, caller: 'another person through the agent', hasSnapshot: true, source: 'default', expected: 2 },
+] as const)('uses the captured Account Collect choice without reading settings for a $start start ($caller, $afterMinutes, snapshot=$hasSnapshot)', async ({
+  start, afterMinutes, caller, hasSnapshot, source, expected,
+}) => {
+  const accountId = 'starting-account';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+  const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+  const rawSettings = afterMinutes === undefined ? {} : { [SESSION_MESSAGE_COLLECT_SETTING_ID]: { afterMinutes } };
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    isCurrent: async () => true, snapshot: hasSnapshot ? { settings: accountSettingsParse(rawSettings), rawSettings,
+      settingsVersion: 3, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }) } : null });
+  const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('retained start must use its captured data'));
+  const request = vi.spyOn(axios, 'request').mockRejectedValue(new Error('retained start must use its captured data'));
+  const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('retained start must use its captured data'));
+  const prepare = createPrepareSessionSpawnInput({ credentials, token, mode: 'plain', ctx: null,
+    sessionId: '', ...home, savedSecretOperationContext: operation }, home, {
+    spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
+  });
+  const prepared = await prepare({ executionTarget: { serverId: home.serverId, machineId: 'machine' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    directory: { kind: 'path', path: '/repo' }, ...(start === 'provider' ? { configuration: {
+      providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-conversation' },
+      mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+    } } : { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'source', forkPoint: { type: 'latest' } } }) },
+  caller === 'cli' ? { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }
+    : { surface: 'agent', authority: 'account_automation', defaultSessionId: 'parent-session',
+      actionCaller: { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: {
+        requestRef: 'request',
+        requester: { serverId: home.serverId, accountId: caller === 'own agent' ? accountId : 'another-account' },
+        persona: { serverId: home.serverId, sessionId: 'parent-session' },
+        origin: null,
+      } });
+  expect(prepared.defaults.sessionMessageCollect).toMatchObject({ source, value: { afterMinutes: expected } });
+  expect(get).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it.each([
   { managedBy: 'another computer', managing: { machineId: 'machine', installationId: 'installation' }, asks: 'machine' },
   { managedBy: 'no computer', managing: undefined, asks: 'own-machine' },
   { managedBy: 'no computer, for a Crew member in a Discussion', managing: undefined, asks: 'own-machine', member: {
@@ -82,9 +130,9 @@ it.each([
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const controllerAccess = { custodian: { accountId: 'owner' },
-    installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url') };
+    installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   vi.spyOn(axios, 'post').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
@@ -116,7 +164,7 @@ it('starts a Crew row that names no Agent on the lead\'s Agent and Provider mode
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
     sessionId: 'lead', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
     savedSecretOperationContext: operation,
@@ -142,7 +190,7 @@ it('uses the Account Machine selector when a named Project has no placement and 
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
       isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
         loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+        scopeKey: resolveAccountSettingsScopeKey(credentials) } });
     vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
     const machine = (id: string) => ({ id, active: true, activeAt: Date.now(),
       managedMachineRef: null, revokedAt: null, replacedByMachineId: null });
@@ -191,7 +239,7 @@ it.each([true, false])('uses the receiving Machine catalog to prepare a contribu
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const deps = createCliActionDeps({ credentials, token: credentials.token, mode: 'plain',
     sessionId: '', ctx: null, serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl,
     serverIdentityId: home.serverId, savedSecretOperationContext: operation });
@@ -243,7 +291,7 @@ it('selects the requester’s Connected Account for an Agent declared only by th
   const operation = createInvocationSavedSecretOperationContextV1({ credentials: requester, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(requester.token) } });
+      scopeKey: resolveAccountSettingsScopeKey({ token: requester.token }) } });
   const deps = createCliActionDeps({ credentials: requester, token: requester.token, mode: 'plain',
     sessionId: '', ctx: null, ...home, serverIdentityId: home.serverId, savedSecretOperationContext: operation });
   const input = { executionTarget, agentTarget, directory: { kind: 'path' as const, path: '/repo' } };
@@ -262,13 +310,19 @@ it('selects the requester’s Connected Account for an Agent declared only by th
     .rejects.toMatchObject({ errorCode: 'connected_service_auth_ambiguous', effectAttempted: false });
 });
 
-it('admits ordinary Session creation at both wire boundaries without sending the captured Account snapshot', async () => {
+it.each([
+  { unreadableTeam: false, manager: undefined, rawSettings: {}, source: 'default', afterMinutes: 2 },
+  { unreadableTeam: false, manager: { sessionId: 'lead' }, rawSettings: { sessionMessageCollect: { afterMinutes: null } }, source: 'member', afterMinutes: null },
+  { unreadableTeam: true, manager: { sessionId: 'lead' }, rawSettings: { sessionMessageCollect: { afterMinutes: 7 } }, source: 'team', afterMinutes: null },
+])('carries the receiving Session’s $source collection choice without the Account snapshot (unreadable Team: $unreadableTeam)', async ({ unreadableTeam, manager, rawSettings, source, afterMinutes }) => {
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
-    isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 987654321,
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse(rawSettings), rawSettings: { ...rawSettings, usageLimitRecoveryPreference: 'wait' }, settingsVersion: 987654321,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
-  vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
+  vi.spyOn(axios, 'request').mockImplementation(async config =>
+    config.url?.endsWith('/v1/teams/get') ? { status: 404, data: { error: 'team_not_found' } }
+      : { status: 200, data: { homeDefaults: null } });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
     sessionId: '', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test', savedSecretOperationContext: operation,
   }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test' }, {
@@ -277,17 +331,26 @@ it('admits ordinary Session creation at both wire boundaries without sending the
   const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: 'machine' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    directory: { kind: 'path', path: '/repo' } }, context);
+    directory: { kind: 'path', path: '/repo' }, ...(manager ? { manager } : {}),
+    ...(unreadableTeam ? { primaryTeamId: 'unreadable-team' } : {}) }, context);
+  if (unreadableTeam) expect(prepared.defaults.context.readFailures?.team).toMatchObject({ errorCode: 'team_not_found' });
   expect(readSessionCreationAccountSettingsContext(prepared.defaults)?.settingsVersion).toBe(987654321);
 
   SessionSpawnNewActionInputV2Schema.parse(prepared.input);
-  const invocation = projectExternalActionRequesterInvocationV1({
+  const invocationInput = {
     actionId: 'session.spawn_new',
     context: { ...context, sessionCreationDefaults: prepared.defaults },
     account: { accountId: 'requester', serverId: 'home' },
-    target: { kind: 'machine', machineId: 'machine' },
+    target: { kind: 'machine' as const, machineId: 'machine' },
+  };
+  const invocation = projectExternalActionRequesterInvocationV1(invocationInput);
+  expect(invocation?.sessionCreationDefaults).toMatchObject({ multiProviderPool: null,
+    sessionMessageCollect: unreadableTeam
+      ? { status: 'unavailable', source }
+      : { status: 'available', source, value: { afterMinutes } },
   });
-  expect(invocation?.sessionCreationDefaults).toMatchObject({ multiProviderPool: null });
+  expect(invocation?.sessionCreationDefaults?.startSettingsApplied?.usageLimitRecoveryPreference?.usageLimitRecoveryDecision)
+    .toMatchObject(unreadableTeam ? { status: 'unavailable', source: 'team' } : { status: 'available', value: 'wait' });
   expect(readSessionCreationAccountSettingsContext(invocation?.sessionCreationDefaults)).toBeUndefined();
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
 });
@@ -302,7 +365,7 @@ it('preserves the CLI requester’s pool when the receiving Machine has no local
       legs: groupIds.map(groupId => ({ group: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId },
         fallback: { agentTarget, modelId: 'test-model' } })), models: [],
     }] }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const readDefaults = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   const inventory = { spawnConnectedServicesList: async () => { throw new Error('Pool admission uses its pinned groups'); } };
   const context = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
@@ -346,7 +409,7 @@ it('preserves the auth authoring refusal for a native Codex target with a Muse s
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+      scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   const listInventory = vi.fn(async () => ({ items: [{ serviceId: 'happier.agent.muse/muse-account',
     profiles: [{ profileId: 'muse-contributor' }] }] }));
@@ -370,7 +433,7 @@ it('preserves the auth authoring refusal for a native Codex target with a Muse s
 
 it.each(['machine', 'preset', 'unavailable-team', 'automatic', 'authored-model'] as const)('prepares public no-box defaults while preserving private preset custody (%s)', async placement => {
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const projectContext = { projectRef: { serverId: 'home', projectKey: 'private' }, sourceRef: { serverId: 'home', sourceId: 'selected' } };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
     accountId: 'requester', principalId: 'requester', credentialId: 'pat', grant: API_TOKEN_FULL_GRANT_V1,
@@ -491,7 +554,7 @@ it.each(['pat', 'daemon'] as const)('prepares no-Project creation without reques
 });
 
 it('inherits signed Account Home defaults without a Project selection or requester box', async () => {
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const token = 'machine-custodian-token';
   const target = { kind: 'machine', machineId: 'machine' } as const;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
@@ -509,7 +572,7 @@ it('inherits signed Account Home defaults without a Project selection or request
       target, installationId: 'installed', requestId: 'birth', method: String(config.method).toUpperCase(),
       path, body: config.data, publicKey: keys.publicKey,
       signature: String(config.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-    return { status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile', subagentsCrewId: 'home-list' } } };
+    return { status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile', subagentsCrewId: 'home-list', settings: { usageLimitRecoveryPreference: 'ask' } } } };
   });
   const prepare = createPrepareSessionSpawnInput({ credentials: { token, encryption: null }, token, mode: 'plain',
     sessionId: '', ctx: null, rawSession: {}, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -526,6 +589,7 @@ it('inherits signed Account Home defaults without a Project selection or request
   expect(prepared.defaults.unavailableDefaults ?? []).toEqual([]);
   expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
     .toMatchObject({ value: 'home-profile', source: 'home' });
+  expect(prepared.defaults.startSettingsApplied?.usageLimitRecoveryPreference).toMatchObject({ value: 'ask', source: 'home' });
   expect(await defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
 });
 
@@ -547,7 +611,7 @@ it('carries the native Session issuer’s inherited Project permission into sign
       sessionActionSource: { machineId: target.machineId, installationId: 'installed' },
       projectSessionDefaultsAdmission: { projectRef },
     } });
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const key = { kind: 'project-session-defaults', ...projectRef };
     const checkoutKey = { kind: 'workspace-ref', serverId: 'home', id: 'checkout' };
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {

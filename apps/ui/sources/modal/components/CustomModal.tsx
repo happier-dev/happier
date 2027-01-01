@@ -37,6 +37,8 @@ interface CustomModalProps {
     zIndexBase?: number;
     /** A top-placed card (`webPlacement: 'top'`): how many visible top-placed cards lie under it. */
     topPlacementDepth?: number;
+    /** It was shown on a phone layout before, so it stays centred when the window grows. */
+    shownOnPhone?: boolean;
     /** Hears the modal leave the screen once its exit has played, so its host drops it then. */
     onExited?: () => void;
 }
@@ -49,7 +51,7 @@ function isPromiseLikeDismissDecision(value: unknown): value is PromiseLike<bool
 }
 
 
-export function CustomModal({ config, onClose, showBackdrop = true, visible, zIndexBase, topPlacementDepth = 0, onExited }: CustomModalProps) {
+export function CustomModal({ config, onClose, showBackdrop = true, visible, zIndexBase, topPlacementDepth = 0, shownOnPhone = false, onExited }: CustomModalProps) {
     const routePresentation = React.useContext(ModalRoutePresentationContext);
     const suspended = routePresentation?.suspended === true;
     const Component = config.component;
@@ -59,7 +61,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
     const chromeOverrideRef = React.useRef<CustomModalChromeConfig | null | undefined>(undefined);
     const effectiveChrome = chromeOverride === undefined ? config.chrome : chromeOverride;
     const deviceType = useDeviceType();
-    const presentation = resolveCustomModalPresentation(effectiveChrome, deviceType, config.phonePresentation);
+    const presentation = resolveCustomModalPresentation(effectiveChrome, deviceType, config.phonePresentation, shownOnPhone);
     const chrome = presentation.card;
     const stepBack = chrome?.back;
     const goBack = useEventCallback(() => {
@@ -172,7 +174,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
 
     const { phoneSheet, phoneFullscreen } = presentation;
     // A card hung from its trigger closes like every popover (outside press, Escape, its own Done), so it draws no ×.
-    // A flow sheet keeps its head's × wherever it hangs (DESIGN.md "Flow surfaces").
+    // A flow sheet keeps its head's × wherever it hangs (DESIGN.md "Flow surfaces"), and so does a card that asks for it.
     const renderModal = (sharedDismiss: () => unknown) => {
         const frame = (style?: React.ComponentProps<typeof ModalCardFrame>['style'], closeButton = true) => <><ModalCardFrame
             contentReady={chrome?.contentReady}
@@ -203,7 +205,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             presentation={phoneFullscreen ? 'fullscreen' : phoneSheet ? 'sheet' : 'card'}
             safeAreaInsets={phoneFullscreen ? insets : undefined}
             sheetBottomInset={phoneSheet ? insets.bottom : undefined}
-            onClose={chrome && dismissible && (closeButton || chrome.header === 'question') ? sharedDismiss : undefined}
+            onClose={chrome && dismissible && (closeButton || chrome.header === 'question' || chrome.closeWhenAnchored === true) ? sharedDismiss : undefined}
             style={style}
         >
             {content}

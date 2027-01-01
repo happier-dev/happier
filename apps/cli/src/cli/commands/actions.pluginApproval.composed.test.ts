@@ -1,3 +1,5 @@
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -13,11 +15,10 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { handleActionsCommand } from './actions';
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); process.exitCode = undefined; });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); process.exitCode = undefined; });
 
 it('executes reversible plugin edits from CLI ingress and preserves declared and saved Ask', async () => {
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   const action = { pluginId: 'example.cli-approval', localId: 'edit' };
   const actionId = formatQualifiedPluginActionId(action);
   const declaredAskActionId = formatQualifiedPluginActionId({ ...action, localId: 'consequential-edit' });
@@ -84,8 +85,8 @@ it('executes reversible plugin edits from CLI ingress and preserves declared and
       .toMatchObject({ ok: false, error: { code: 'plugin_action_current_intent_rejected' } });
     expect(consequentialValue).toBe('before');
     expect(prompts).toBe(1);
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1,
-      actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }));
+    publishAccountActionSettings(credentials.token, { v: 1,
+      actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
     expect(await invoke('unapproved')).toMatchObject({ ok: false, error: { code: 'plugin_action_current_intent_rejected' } });
     expect(value).toBe('after');
     expect(prompts).toBe(2);

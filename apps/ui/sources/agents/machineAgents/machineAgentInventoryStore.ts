@@ -4,6 +4,8 @@ import { projectMachineAgent, reconcileMachineAgents, type MachineAgentCredentia
 import type { MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readInstalledMachineAgentInventory } from '@/sync/domains/capabilities/reach/installedMachineAgents';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { findMachineAgentForBackendTarget } from './machineAgentCatalog';
 
 export type MachineAgentsSnapshot = Readonly<{
     status: 'idle' | 'loading' | 'ready' | 'offline' | 'error';
@@ -32,6 +34,15 @@ export type MachineAgentInventoryObservation = Readonly<{
 }>;
 
 export const EMPTY_MACHINE_AGENTS: MachineAgentsSnapshot = Object.freeze({ status: 'idle', agents: Object.freeze([]), lastCheckedAt: null });
+
+/** A missing row is evidence of absence only after the inventory has answered. */
+export function readHeldMachineAgentTarget(snapshot: MachineAgentsSnapshot, target: BackendTargetRefV2Input):
+    | Readonly<{ kind: 'present'; agent: MachineAgent }>
+    | Readonly<{ kind: 'missing' | 'unresolved' }> {
+    const agent = findMachineAgentForBackendTarget(snapshot.agents, target);
+    if (agent) return { kind: 'present', agent };
+    return { kind: snapshot.status === 'ready' ? 'missing' : 'unresolved' };
+}
 
 export type HeldMachineAgentSummary = Readonly<{
     machineCount: number;

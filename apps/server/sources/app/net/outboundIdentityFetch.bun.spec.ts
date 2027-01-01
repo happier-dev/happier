@@ -64,7 +64,7 @@ describe("outbound peer-pinned fetch on Bun (the light server's runtime)", () =>
             ].join("\n"), "utf8");
 
             // Asynchronous: the issuer listens in this process and must keep serving.
-            const { stdout } = await promisify(execFile)(bunExecutable!, [fixturePath], { encoding: "utf8", timeout: 60_000 });
+            const { stdout } = await promisify(execFile)(bunExecutable!, ["--conditions=happier-source", fixturePath], { encoding: "utf8", timeout: 60_000 });
             const line = stdout.trim().split(/\r?\n/u).at(-1) ?? "";
             expect(JSON.parse(line)).toEqual({ body: "pinned-ok", closed: true });
         } finally {

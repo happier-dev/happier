@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'Plusieurs éléments correspondent',
     stoppedTests: ({ count }) => count === 1 ? '1 test s’est arrêté ici' : `${count} tests se sont arrêtés ici`,
     stoppedPlaces: ({ count }) => count === 1 ? 'Arrêté ici une fois' : `Arrêté ici à ${count} endroits`,
-    onlyShown: 'Concerne les étapes chargées jusqu’ici.',
+    onlyShown: 'Certains tests en échec n’ont pas pu être chargés. La réparation ne concerne que ceux affichés.',
+    moreToLoad: 'Tous les tests en échec ne sont pas encore chargés.',
+    testName: ({ name }) => `« ${name} »`,
+    moreTests: ({ count }) => `${count} de plus`,
     before: 'À l’enregistrement', now: 'Maintenant', nothingFits: 'Rien qui convienne',
     inContext: ({ context }) => `dans « ${context} »`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA cherche ce qui a changé', body: 'L’exécution est terminée. Seule cette partie utilise l’IA.' },
     found: {
         title: ({ name }) => `Utiliser plutôt « ${name} »`, titleUnnamed: 'QA a trouvé l’élément',
-        checksStay: 'Ce que le test vérifie ne change pas.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'Ce que le test vérifie ne change pas.' : `Ce que les ${count} tests vérifient ne change pas.`,
         partly: ({ count, total }) => `Trouvé pour ${count} arrêts sur ${total}. Les autres restent tels quels.`,
+        changes: ({ tests }) => `Accepter modifie cette étape dans ${tests}.`, changesTitle: 'Tests modifiés',
+        leftOut: ({ tests }) => `Laissé de côté : ${tests}.`, leftOutTitle: 'Tests laissés de côté',
+        notSearched: 'La recherche n’a pas porté dessus.', stepChanged: 'L’étape a été modifiée après l’exécution.', stepUnread: 'Le test n’a pas pu être lu.',
+        unread: 'Certains des tests modifiés n’ont pas pu être chargés et ne peuvent pas encore être nommés.',
     },
     nothing: {
         title: 'Rien sur cette page ne fait la même chose', body: 'L’élément a peut-être été retiré par erreur.',
@@ -40,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Seule la personne qui a lancé cette exécution peut la réparer.',
     offline: ({ machine }) => `${machine} est hors ligne. La réparation en a besoin.`,
     action: {
-        find: 'Chercher une réparation', again: 'Chercher à nouveau', accept: 'Accepter et relancer', saveRest: 'Enregistrer le reste',
+        find: 'Chercher une réparation', again: 'Chercher à nouveau', accept: 'Accepter et relancer',
+        acceptTests: ({ count }) => count === 1 ? 'Accepter et relancer le test' : `Accepter et relancer ${count} tests`,
+        saveRest: 'Enregistrer le reste',
         start: 'Démarrer la nouvelle exécution', openRun: 'Ouvrir la nouvelle exécution', openSearch: 'Ouvrir la recherche',
     },
     details: { title: 'Comment le test le trouve', before: 'Localisateur enregistré', now: 'Nouveau localisateur' },

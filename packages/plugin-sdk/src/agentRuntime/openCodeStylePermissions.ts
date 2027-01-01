@@ -23,7 +23,12 @@ export function resolveOpenCodeStylePermissions(
   workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'],
 ): Readonly<Record<string, Permission>> {
   const permissions = resolveAcpToolPermissionPolicy(permissionMode);
-  if (workspaceWrites !== 'deny') return permissions;
+  if (workspaceWrites === 'allow' || workspaceWrites === undefined) return permissions;
+  if (workspaceWrites === 'ask') {
+    const askPermissions = resolveAcpToolPermissionPolicy('default');
+    return Object.fromEntries(Object.entries(permissions).map(([name, action]) =>
+      [name, action === 'allow' ? askPermissions[name] ?? askPermissions['*']! : action]));
+  }
   // The last matching rule decides, so the catch-all comes first and denies: a shell, child Agent or later tool
   // stays denied under whatever name this version gives it. Tools that cannot change files keep the mode's answer.
   const readOnly = resolveAcpToolPermissionPolicy('read-only');

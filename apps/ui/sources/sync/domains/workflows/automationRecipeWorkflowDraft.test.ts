@@ -76,6 +76,12 @@ describe('legacy Automation recipe → shared Workflow draft', () => {
         expect(validateWorkflowEditorDraft(projection.draft).normalizedDefinition?.defaults.conversation)
             .toEqual({ kind: 'fresh', directory: { kind: 'managed' } });
     });
+    it('retains a devcontainer workspace through save and reopen projection', () => {
+        const projection = legacyDraft(spawnTarget({ directory: { kind: 'devcontainerWorkspace' } }));
+        expect(projection.project).toEqual({ machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' } });
+        expect(validateWorkflowEditorDraft(projection.draft).normalizedDefinition?.defaults.conversation)
+            .toEqual({ kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } });
+    });
     it('adapts a one-shot new-Session recipe into one valid canonical step', () => {
         const projection = legacyDraft(spawnTarget());
 

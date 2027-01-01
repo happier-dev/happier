@@ -10,11 +10,12 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerConnectedServiceCredentialRoutesV2 } from "../connect/connectedServicesV2/registerConnectedServiceCredentialRoutesV2";
-import { resolveLegacyQualifiedConnectedAccountService } from "../connect/qualifiedConnectedAccounts/identity";
+import { resolveLegacyQualifiedConnectedAccountService, resolveLegacyServiceAccountTokenIdentityFields } from "../connect/qualifiedConnectedAccounts/identity";
+import { mutateQualifiedConnectedServiceCredential } from "../connect/qualifiedConnectedAccounts/credentialRepository";
 import { accountRoutes } from "./accountRoutes";
 
 
-it("completes the selected re-seal only for the current root and every live selected revision", async () => {
+it("completes the selected re-seal with an ended Google sign-in only for the current root and every active revision", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-selected-reseal-" });
     try {
         const account = await db.account.create({
@@ -49,6 +50,27 @@ it("completes the selected re-seal only for the current root and every live sele
             const oldCredential = await storeCredential(1, null);
             expect(oldCredential.statusCode, oldCredential.body).toBe(200);
             const oldRevision = oldCredential.json<{ credentialRevision: string }>().credentialRevision;
+            const endedIdentity = { serviceId: "gemini", profileId: "ended-google" } as const;
+            const endedMode = resolveLegacyServiceAccountTokenIdentityFields({ ...endedIdentity, credentialKind: "oauth" });
+            const ended = await mutateQualifiedConnectedServiceCredential({
+                accountId: account.id, ref: { service: resolveLegacyQualifiedConnectedAccountService(endedIdentity.serviceId),
+                    accountId: endedMode.connectedAccountId },
+                expectedCredentialRevision: null, authenticationModeId: endedMode.authenticationModeId,
+                legacyIdentity: endedIdentity, metadata: { kind: "oauth", scopes: [] },
+                content: { t: "encrypted", c: sealConnectedServiceCredentialCiphertext({
+                    material, writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                    payload: { v: 1, ...endedIdentity, kind: "oauth", createdAt: 1, updatedAt: 1, expiresAt: null, token: null,
+                        oauth: { accessToken: "fixture-access", refreshToken: "fixture-refresh", idToken: null,
+                            scope: null, tokenType: null, providerAccountId: null, providerEmail: null } },
+                    randomBytes: tweetnacl.randomBytes,
+                }) },
+            });
+            expect(ended.status).toBe("written");
+            const readEnded = () => db.serviceAccountToken.findFirstOrThrow({
+                where: { accountId: account.id, vendor: endedIdentity.serviceId, profileId: endedIdentity.profileId },
+                select: { id: true, token: true },
+            });
+            const endedBefore = await readEnded();
             const complete = (expectedSettingsVersion: number, revision: string | null, root = accountXWingPk) => app.inject({
                 method: "POST", url: "/v1/account/encryption/reseal/complete", headers,
                 payload: { expectedSettingsVersion, accountXWingPk: root, credentials: revision === null ? [] : [{ ref, revision }] },
@@ -90,6 +112,7 @@ it("completes the selected re-seal only for the current root and every live sele
             const currentness = await app.inject({ method: "GET", url: "/v1/account/encryption/currentness", headers });
             expect(currentness.statusCode, currentness.body).toBe(200);
             expect(currentness.json()).toMatchObject({ accountScopedResealComplete: true });
+            expect(await readEnded()).toEqual(endedBefore);
             const changes = await db.accountChange.findMany({
                 where: { accountId: account.id, cursor: { gt: seq } },
                 select: { kind: true, entityId: true },

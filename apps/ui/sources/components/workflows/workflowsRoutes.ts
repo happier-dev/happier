@@ -7,6 +7,10 @@ export const WORKFLOWS_RUN_SETTINGS_ROUTE = '/workflows/settings';
 export const WORKFLOWS_LIBRARY_ROUTE = '/workflows';
 export const WORKFLOWS_EVENTS_ROUTE = '/workflows/events';
 export const WORKFLOWS_RUNS_ROUTE = '/workflows/runs';
+/** Runs, narrowed to one saved Workflow through the list's own Workflow filter. */
+export function createWorkflowRunsRoute(workflowId: string) {
+    return { pathname: WORKFLOWS_RUNS_ROUTE, params: { workflow: workflowId } } as const;
+}
 /** The library with New schedule open on one saved Data View. */
 export function createDataViewScheduleRoute(view: Readonly<{ artifactId: string; name: string }>) {
     return { pathname: WORKFLOWS_LIBRARY_ROUTE, params: { scheduleView: view.artifactId, scheduleViewName: view.name } } as const;
@@ -14,10 +18,6 @@ export function createDataViewScheduleRoute(view: Readonly<{ artifactId: string;
 /** An empty suite of one Project: Create writes its file into that Project's folder, where it also runs. */
 export function createProjectSuiteRoute(projectSourceId: string, serverId: string) {
     return { pathname: WORKFLOWS_NEW_ROUTE, params: { purpose: 'suite', serverId, projectSourceId } } as const;
-}
-/** One Workflow file of a Project's folder; the address holds no path, so it opens again after a reload. */
-export function createRepositoryWorkflowRoute(projectSourceId: string, workflow: string, serverId: string) {
-    return { pathname: WORKFLOWS_NEW_ROUTE, params: { serverId, projectSourceId, workflow } } as const;
 }
 /** One observed event, read in the main pane beside the column or pushed on a phone. */
 export function createWorkflowEventRoute(eventKey: string): `/workflows/events/${string}` {

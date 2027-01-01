@@ -26,6 +26,8 @@ export function describeTemporaryComputerLaunchFailure(error: unknown, fallback:
             case 'runner_artifact_identity_mismatch': return t('newSession.startTargetChanged');
             case 'credential_authentication_evidence_unavailable': return t('newSession.requesterCredentialsUnavailableBody');
             case 'not_found': return t('errors.actionTargetUnavailable');
+            case 'encryption_setup_required':
+                return resolveActionExecutionErrorMessage({ code: 'recipient_key_unavailable', details: { reason: error.serverCode } }, fallback);
         }
         return resolveActionExecutionErrorMessage({ code: error.serverCode, status: error.status }, fallback, { closedCodesOnly: true });
     }

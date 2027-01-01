@@ -133,7 +133,7 @@ export function createCliAgentStartContext(
           failureCause: appliedChildSelection?.status === 'unavailable' ? appliedChildSelection.failureCause : undefined,
         } as const;
       }
-      const readsRoles = !retainedCrewRun && (hasRoleBaseline || attachedReviewRoleId !== undefined);
+      const readsRoles = !context.sessionHelperAdmissionV1 && !retainedCrewRun && (hasRoleBaseline || attachedReviewRoleId !== undefined);
       const [roleSourceResult, settingsResult, agentInventoryResult] = await Promise.allSettled([
         readsRoles ? (async () => {
           if (heldWorkflow) return readRequesterRoleSourcesV1(heldWorkflow.birth.roles);
@@ -144,7 +144,7 @@ export function createCliAgentStartContext(
           return sessionRoleContext && !callingRun ? undefined : await measureActionStartPhaseV1(context, 'role_sources',
             () => (sessionRoleContext?.readRoleSources ?? readRoleSources)(context.signal));
         })() : undefined,
-        readsWorkPolicy ? measureActionStartPhaseV1(context, 'account_settings', async () => {
+        readsWorkPolicy && !context.sessionHelperAdmissionV1 ? measureActionStartPhaseV1(context, 'account_settings', async () => {
           if (requiresBoundStartPolicy) {
             if (params.readAgentStartPolicy) return await params.readAgentStartPolicy(context.signal);
             const { readCurrentRunnerAgentStartPolicyV1 } = await import("@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient");
@@ -188,7 +188,9 @@ export function createCliAgentStartContext(
       return refuse('caller_session_unavailable');
     }
     context.signal?.throwIfAborted();
-    if (requiresBoundStartPolicy && !settings) return refuse('requester_projection_unavailable');
+    if (requiresBoundStartPolicy && !context.sessionHelperAdmissionV1 && (!settings || 'sessionHelperAdmissionV1' in settings)) {
+      return refuse('requester_projection_unavailable');
+    }
     const accountRoleOverrides = heldWorkflow ? readRequesterRoleOverridesV1(heldWorkflow.birth.roles)
       : retainedCrewRun ? { status: 'ready' as const, overrides: {} }
       : readsRoles ? await readReadyAccountRoleOverrides(context.signal) : undefined;
@@ -204,10 +206,12 @@ export function createCliAgentStartContext(
       ...(useCallerAgentForRoles ? { useCallerAgentForRoles: true } : {}),
       workflowStepRoleDefaultEngine,
       turnDepth,
-      callerPermissionMode: context.callerPermissionMode ?? null, settings,
+      callerPermissionMode: context.callerPermissionMode ?? null,
+      settings: settings && 'workDepthLimit' in settings ? settings : null,
       accountRoleOverrides,
       roles: readsRoles || retainedCrewRun ? roles : {},
       ...(retainedCrewRun ? { retainedCrewRun: true } : {}),
+      ...(context.sessionHelperAdmissionV1 ? { usesBoundHelperAdmission: true } : {}),
       rolesLeftOut,
       attachedReviewRoleId,
       availableAgentTargetKeys: availableAgents?.items

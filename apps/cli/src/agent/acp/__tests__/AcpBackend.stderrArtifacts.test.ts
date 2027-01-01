@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { AcpBackend } from '../AcpBackend';
 import {
@@ -12,6 +12,7 @@ import {
   writeAcpTestAgentScript,
 } from '../testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { waitForProcessExit } from '@/testkit/process/spawn';
 
 function writeFakeAcpAgentScript(params: {
   dir: string;
@@ -180,6 +181,48 @@ describe('AcpBackend subprocess stderr artifacts', () => {
       });
     });
   }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('reports startup exit and stderr while a background child still holds the pipe', async () => {
+    await withTempDir('happier-acp-startup-stderr-', async (dir) => {
+      const pidFile = join(dir, 'background.pid');
+      const diagnostic = 'AFTERNOON-2 fixture exited deliberately';
+      const backend = new AcpBackend({
+        agentName: 'test',
+        cwd: dir,
+        command: '/bin/sh',
+        args: ['-c', [
+          'sleep 30 </dev/null >/dev/null &',
+          'printf "%s\\n" "$!" > "$1"',
+          'printf "%s\\n" "$2" >&2',
+          'exit 23',
+        ].join('\n'), 'acp-test', pidFile, diagnostic],
+        transportHandler: createAcpTestTransportHandler(),
+      });
+      let failure: unknown;
+      const startup = backend.startSession().catch(error => { failure = error; });
+      const readBackgroundPid = () => Number(readFileSync(pidFile, 'utf8'));
+
+      try {
+        await expect.poll(() => failure, { timeout: 2_000 }).toMatchObject({
+          code: 'agent_startup_transport_failed',
+          failureCause: {
+            providerErrorCode: 23,
+            providerErrorMessage: expect.stringContaining(diagnostic),
+          },
+        });
+        await expect(waitForProcessExit(readBackgroundPid(), { timeoutMs: 0 })).resolves.toBe(false);
+      } finally {
+        if (existsSync(pidFile)) {
+          const pid = readBackgroundPid();
+          if (pid > 0) {
+            try { process.kill(pid, 'SIGKILL'); } catch { /* The child already exited. */ }
+          }
+        }
+        await startup;
+        await backend.dispose();
+      }
+    });
+  });
 
   it('writes stderr to a bounded artifacts file', async () => {
     await withTempDir('happier-acp-stderr-artifacts-', async (dir) => {

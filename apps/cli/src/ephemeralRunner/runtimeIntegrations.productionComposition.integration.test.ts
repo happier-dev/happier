@@ -1,3 +1,5 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +19,6 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
-import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -354,7 +355,7 @@ describe('production Ephemeral Runner composition', () => {
     const activationFilePath = join(root, 'happier-runner.activation.json');
     const pluginRoot = join(root, 'sample-plugin');
     await installProviderAwareSamplePlugin({ happyHomeDir: root, pluginRoot });
-    const activationSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const activationSigningKey = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
     const artifactTarget = runnerArtifactTargetForPlatform({
       os: process.platform === 'win32' ? 'windows' : process.platform,
       arch: process.arch,
@@ -408,8 +409,8 @@ describe('production Ephemeral Runner composition', () => {
       agentId: pluginRuntime.selected.agentId,
     });
 
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
 
     const machineSocket = connectableSocket();
@@ -643,7 +644,7 @@ describe('production Ephemeral Runner composition', () => {
           consumer: { kind: 'session' as const, sessionId: 'session-1' },
           application: applicationBinding,
         },
-        signature: { alg: 'Ed25519' as const, keyId: 'home', valueBase64Url: 'A'.repeat(86) },
+        signature: { alg: 'ml-dsa-65' as const, keyId: 'home', valueBase64Url: 'A'.repeat(4412) },
       },
       target: {
         custodianAccountId: 'account-2',

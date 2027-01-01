@@ -431,7 +431,7 @@ export const providerPlanProjectionSelect = {
     plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true,
 } as const;
 
-type ProviderPlanProjection = Readonly<{
+export type ProviderPlanProjection = Readonly<{
     plan: string | null;
     planSource: string | null;
     planEndsAt: Date | null;

@@ -55,8 +55,8 @@ describe('formatRequesterDisclosureCopy', () => {
     const { t } = await import('@/text');
     expect(formatRequesterDisclosureCopy({ owner: 'Alice', machine: 'devbox', signIn: 'full' }).title)
       .toBe(t('machineRequester.runsOn', { owner: 'Alice', machine: 'devbox' }));
-    const unnamed = formatRequesterDisclosureCopy({ owner: null, machine: 'NLDW4-5-40-40', signIn: 'full' });
-    expect(unnamed.title).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NLDW4-5-40-40' }));
+    const unnamed = formatRequesterDisclosureCopy({ owner: null, machine: 'NODE4-5-40-40', signIn: 'full' });
+    expect(unnamed.title).toBe(t('machineRequester.runsOnSomeoneElses', { machine: 'NODE4-5-40-40' }));
     expect(`${unnamed.title} ${unnamed.description}`).not.toContain(t('shareSheet.person'));
   });
 });
@@ -116,6 +116,22 @@ describe('the notice about AI accounts that go along', () => {
       expect(notice.action).toBeUndefined();
     }
     expect(await said([])).toMatchObject({ message: plain.message });
+  });
+
+  // One start lends the accounts and then tells of the sign-in: the second telling took the names off the screen.
+  it('keeps the named accounts when the same start then tells of the sign-in, and tells plainly again after it was closed', async () => {
+    const { t } = await import('@/text');
+    const { presentRequesterMachineNotice } = await import('./requesterDisclosureNotice');
+    const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const machine = { serverId: 'home', serverIdentityId: 'srv-home', machineId: 'machine-1' };
+    const names = t('machineRequester.accountsGoAlong', { accounts: 'Claude Work', count: 1 });
+    await act(async () => presentRequesterMachineNotice({ ...machine, accountNames: ['Claude Work'] }));
+    await act(async () => presentRequesterMachineNotice({ ...machine, sendsSignIn: true }));
+    expect(readPresentationNotices().map(notice => notice.message)).toEqual([expect.stringContaining(names)]);
+    await act(async () => retirePresentationNotice());
+    await act(async () => presentRequesterMachineNotice({ ...machine, sendsSignIn: true }));
+    expect(readPresentationNotices().map(notice => notice.message)).toEqual([expect.not.stringContaining(names)]);
+    await act(async () => retirePresentationNotice());
   });
 });
 

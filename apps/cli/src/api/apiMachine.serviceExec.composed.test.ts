@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import '../../../ui/sources/dev/vitestSetup';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
@@ -19,8 +22,10 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_
     ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     parseExternalActionDaemonDispatchResult,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1,
-    verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
@@ -31,7 +36,7 @@ import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineOperati
     MachineUpdateOperationProtocolCapabilitiesRequestV1Schema, MachineUpdateOperationProtocolCapabilitiesResponseV1Schema,
 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor, useServerProfile } from '@/server/serverProfiles';
@@ -110,8 +115,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             signedHome = await createExternalActionHomeProcessForTests({
                 serverIdentityId: target.serverId, accountId: 'requester', machineId: target.machineId,
                 installationId: installation.installationId,
-                installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
-                installationXWingKeySignature: installationRecipientAnswerFixture(installation, installation.installationId).installationXWingKeySignature,
+                installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url'),
                 dispatch: async (packet, { signal }) => {
                     const manager: unknown = client && Reflect.get(client, 'rpcHandlerManager');
                     if (!(manager instanceof RpcHandlerManager)) throw new Error('Expected installed daemon RPC owner');
@@ -130,7 +134,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
         const machineRow = { id: target.machineId, kind: 'persistent', active: true,
             revokedAt: null, replacedByMachineId: null, installationId: installation.installationId,
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({}), operationProtocolCapabilitiesRevision: 0,
-            installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), storageMode: 'plain',
+            installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation), storageMode: 'plain',
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, access: { custodian: { accountId: 'requester', displayName: 'Requester' },
                 role: machineRole, resourceMode: 'plain', accessState: 'ready' } };
         let verifySignedHomeRequest: ((url: string, method: string, body: unknown, headers: AxiosHeaders) => boolean) | undefined;
@@ -162,7 +166,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             const admission = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
             const proof = MachineInstallationProofV1Schema.parse(body.proof);
             const ok = admission.actorAccountId === 'requester' && admission.custodianAccountId === 'requester'
-                && verifyMachineInstallationProof({ publicKey: installation.publicKey, proof, payload: {
+                && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation), proof, payload: {
                     version: 1, accountId: 'requester', machineId: target.machineId, installationId: installation.installationId,
                     rpcAdmission: { context: admission, method: String(body.method) },
                 } });
@@ -322,7 +326,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                         }
                         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === target.machineId
                             ? { ...createPlainMachineRowFixture({ id, accountId: 'requester' }), installationId: installation.installationId,
-                                installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64') } : null);
+                                installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation) } : null);
                         if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                         const admitted = createPlainAccountActionAdmissionHttpResponse(path);
                         if (admitted) return admitted;
@@ -371,7 +375,7 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                         && verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: effect,
                             target: resolvedTarget, installationId: installation.installationId, requestId: root.binding.requestId,
                             method: httpMethod, path: new URL(url).pathname, ...(body === undefined ? {} : { body }),
-                            publicKey: installation.publicKey, signature });
+                            publicKey: readInstallationMlDsa65PublicKey(installation), signature });
                 };
                 verifySignedHomeRequest = verifyHome;
                 const http = createServer((request, response) => {

@@ -10,6 +10,9 @@ export const SessionMessageSendResultV1ProtocolSchema: ProtocolComposableSchema<
     ProtocolSchemaOutput<typeof canonicalResult>
 > = canonicalResult;
 
+export { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+export { readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
+
 /** Named dependency of the canonical Session send result, for downstream declaration emit. */
 export type { ActionFailureCauseV1 as SessionMessageSendFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 

@@ -1,6 +1,7 @@
 import type { Message } from "@happier-dev/session-core/messages";
 import type { ActivitySequenceEventReferenceV1} from '@happier-dev/protocol/activity/eventIdentity';
 import type { AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { SessionFollowStalledOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -37,6 +38,7 @@ export type ActivityLocalNotificationEvent =
         requestKind: AgentRequestKind;
         toolName?: string;
         toolArgs?: unknown;
+        questionV1?: SessionQuestionContextV1;
     }>;
 
 type Listener = (event: ActivityLocalNotificationEvent) => void;
@@ -117,6 +119,7 @@ export function notifyActivityAgentRequest(params: Readonly<{
     requestKind: AgentRequestKind;
     toolName?: string;
     toolArgs?: unknown;
+    questionV1?: SessionQuestionContextV1;
 }>): void {
     const address = normalizeSessionAddress(params.address.serverId, params.address.sessionId);
     const requestId = typeof params.requestId === 'string' ? params.requestId.trim() : '';
@@ -135,6 +138,7 @@ export function notifyActivityAgentRequest(params: Readonly<{
         requestKind: params.requestKind,
         ...(params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}),
         ...(toolName ? { toolName, toolArgs: params.toolArgs } : {}),
+        ...(params.questionV1 ? { questionV1: params.questionV1 } : {}),
     };
 
     publish(event);

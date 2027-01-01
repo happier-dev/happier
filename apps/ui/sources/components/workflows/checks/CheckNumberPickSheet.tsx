@@ -1,12 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
-import { useSavedDataViews, type HostedDataViewSelection } from '@/components/workflows/triggers/useSavedDataViews';
+import { useSavedDataViews, type HostedDataViewSelection, type SavedReading, type SavedReadingPlace } from '@/components/workflows/triggers/useSavedDataViews';
+import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
@@ -16,13 +15,30 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { CheckDiscussionRows } from './CheckDiscussionRows';
+import { CheckEventRows } from './CheckEventRows';
+import { CheckScriptRows } from './CheckScriptRows';
+import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
+
 const n = 'projects.deployments.monitoring.metric' as const;
 const TEST_ID = 'check-number';
 
 type CheckNumberPickSheetProps = Readonly<{
     lifetime: ServerAccountScopeLifetime;
+}> & (Readonly<{
     onPick: (view: HostedDataViewSelection) => void;
-}>;
+    onPickScript: React.ComponentProps<typeof CheckScriptRows>['onPick'];
+    onPickDiscussion: React.ComponentProps<typeof CheckDiscussionRows>['onPick'];
+    onPickEvent: React.ComponentProps<typeof CheckEventRows>['onPick'];
+    onPickReading?: undefined;
+}> | Readonly<{
+    /** Only saved numbers that can be read for any period, with what reads them. */
+    onPickReading: (reading: SavedReading) => void;
+    onPick?: undefined;
+    onPickScript?: undefined;
+    onPickDiscussion?: undefined;
+    onPickEvent?: undefined;
+}>);
 
 /** "What should I look at?": the person's saved numbers; picking one goes on to its check. */
 export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): string {
@@ -32,11 +48,14 @@ export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): stri
 }
 
 export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomModalInjectedProps) {
-    const { lifetime, onClose, onPick, setChrome } = props;
-    const { theme } = useUnistyles();
+    const { lifetime, onClose, onPick, onPickReading, onPickScript, onPickDiscussion, onPickEvent, setChrome } = props;
     const gutter = useFlowSheetGutterPx();
-    const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime });
+    const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime, readings: onPickReading !== undefined });
     const [query, setQuery] = React.useState('');
+    const [scripts, setScripts] = React.useState(0);
+    const [discussions, setDiscussions] = React.useState(0);
+    const [events, setEvents] = React.useState(0);
+    const others = scripts + discussions + events;
     // Searching needs all of them, so the pages follow each other by themselves.
     React.useEffect(() => {
         if (!loading && !failed && (views === null || nextCursor)) loadPage(nextCursor);
@@ -53,29 +72,48 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
     const shown = (views ?? []).filter(({ title }) => title.toLocaleLowerCase().includes(wanted));
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
-            {views?.length === 0 && !nextCursor ? (
-                <SurfaceStateCard testID={`${TEST_ID}.empty`} kind="empty" size="line" title={t(`${n}.pickEmpty`)} />
+            {views?.length === 0 && !nextCursor && !wanted && others === 0 ? (
+                <CheckNothingToPick query="" />
             ) : (
                 <>
                     <CompactSearchField testID={`${TEST_ID}.search`} value={query} onChangeText={setQuery} placeholder={t(`${n}.pickSearch`)} />
                     {shown.length > 0 ? (
-                        <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
+                        <CheckSourceGroup>
                             {shown.map(view => (
-                                <Item key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} showChevron={false}
-                                    icon={<Icon name="chart-line" size={ICON_SIZE.md} color={theme.colors.text.secondary} />}
-                                    onPress={() => { onClose(); onPick(view); }} />
+                                <SavedNumberRow key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} serverId={lifetime.scope.serverId} place={view.place}
+                                    onPress={() => { onClose(); if (view.binding) onPickReading?.({ title: view.title, binding: view.binding }); onPick?.(view); }} />
                             ))}
-                        </ItemGroup>
-                    ) : views !== null && !loading && !failed ? (
-                        <SurfaceStateCard testID={`${TEST_ID}.no-match`} kind="empty" size="line" title={t('common.noMatches')} />
+                        </CheckSourceGroup>
+                    ) : views !== null && !loading && !failed && others === 0 ? (
+                        <CheckNothingToPick query={query.trim()} />
                     ) : null}
                 </>
             )}
-            {failed ? <SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
-                action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} />
+            {failed ? <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
+                action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} /></HappierBodyEdgeContext.Provider>
                 : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
+            {onPickEvent ? <CheckEventRows lifetime={lifetime} wanted={wanted} onCount={setEvents}
+                onPick={event => { onClose(); onPickEvent(event); }} /> : null}
+            {onPickScript ? <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
+                onPick={(source, once) => { onClose(); onPickScript(source, once); }} /> : null}
+            {onPickDiscussion ? <CheckDiscussionRows lifetime={lifetime} wanted={wanted} onCount={setDiscussions}
+                onPick={discussion => { onClose(); onPickDiscussion(discussion); }} /> : null}
         </View>
     );
+}
+
+/** Nothing is called what somebody looked for, or nothing was saved yet; it stands on the search field's edge. */
+export function CheckNothingToPick({ query }: Readonly<{ query: string }>) {
+    return <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.${query ? 'no-match' : 'empty'}`} kind="empty" size="line"
+        title={query ? t(`${n}.pickNone`, { query }) : t(`${n}.pickEmpty`)} /></HappierBodyEdgeContext.Provider>;
+}
+
+/** Two numbers can have the same name, so a number says where it is counted. */
+function SavedNumberRow({ serverId, place, ...row }: Pick<React.ComponentProps<typeof CheckSourceRow>, 'testID' | 'title' | 'onPress'> & Readonly<{ serverId: string; place?: SavedReadingPlace }>) {
+    const { name, settled } = useEnvironmentName(serverId, place?.environmentId ?? null);
+    const where = [name, place?.page].filter(Boolean).join(' · ');
+    // The line is there before the name is, so the rows below don't move.
+    return <CheckSourceRow {...row} icon="chart-line" subtitle={where || (place && !settled ? '\u00a0' : undefined)} />;
 }
 
 const styles = StyleSheet.create(theme => ({ body: { gap: theme.space.s12, paddingBottom: theme.space.s16 } }));

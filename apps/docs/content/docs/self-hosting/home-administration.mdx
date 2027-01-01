@@ -173,7 +173,10 @@ If an operator erases their Account, Home Activity loses their Purge entries and
 Owners and admins can administer Teams without gaining access to Team Sessions.
 Use **Invite people** to invite someone to a Team. **Who sees Teams** controls
 whether people outside Teams see them. **Defaults for members** sets the
-starting Machine and Agent options for new Sessions. Members can change them.
+starting Machine and Agent options for new Sessions, and
+[how agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development).
+Members can change them. Only a Team or an organization policy can fix one of the
+work settings.
 
 ### Team creation
 
@@ -291,8 +294,9 @@ and linked identities. Removing it checks whether anyone would lose their only
 usable way to sign in. SSO alone does not remove people who leave the company,
 grant Home roles or add anyone to a Team. Each Team can still connect its own
 company sign-in and directory from **Team → Authentication**; directory sync
-remains Team-scoped. SMTP belongs on **Email**. **Automatic Team membership from sign-in** and **Approved GitHub
-Enterprise hosts** are Home-level Team sign-in rules on this page.
+remains Team-scoped. SMTP belongs on **Email**. **Join Teams at first sign-in** and **Approved GitHub
+Enterprise hosts** are Home-level Team sign-in rules on this page; **Teams** below them opens the
+Home’s Teams, where each one sets its own sign-in.
 
 ## Billing, Plans and Economics
 
@@ -443,7 +447,8 @@ on it. They never see the key. Only the Home's owners can open this page.
   in **Inbox**. The totals count today's prices and the providers in this list: removing
   one or changing its price also changes what earlier use counts for.
 - **Key** can be replaced, not read. While the provider still has computers, the new
-  key must belong to the same provider account.
+  key must belong to the same provider account. If the sheet says that existing computers
+  keep their current key, keep the old key at the provider until these computers are gone.
 - **Remove** works once the provider has no computers left. It deletes the stored key
   and nothing at the provider.
 - **Running** shows whose computers are on, where, in which size, for how long, and what

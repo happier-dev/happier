@@ -223,6 +223,47 @@ describe('Session rungs on the approval-preference ladder', () => {
     expect(restricted).not.toHaveProperty('allowedInSession');
   });
 
+  it('does not project the same approval profile a second time to attribute Session Allow', () => {
+    const contributed = 'example.plugin/actions/deploy';
+    const settings = normalizeActionsSettingsV1({
+      v: 1,
+      approvalWaivedSurfaces: { [contributed]: ['agent'] },
+    });
+    let profileActionTableReads = 0;
+    const profile = {
+      ...teamAsk,
+      profile: {
+        ...teamAsk.profile!,
+        get actions() {
+          profileActionTableReads++;
+          return {};
+        },
+      },
+    } satisfies BoundApprovalProfileV1;
+    const decide = (consentActionId: string) => {
+      profileActionTableReads = 0;
+      const decision = resolveActionApprovalRouting({
+        actionId: 'action.invoke',
+        profileActionId: contributed,
+        spec: getActionSpec('action.invoke'),
+        settings,
+        defaultConfirmation: true,
+        context: {
+          ...agent,
+          approvalProfile: profile,
+          sessionApprovalConsents: consents({ ...always(), actionId: consentActionId }),
+        },
+      });
+      expect(decision).toMatchObject({ required: false });
+      expect(decision).not.toHaveProperty('allowedInSession');
+      return profileActionTableReads;
+    };
+
+    const readsWithUnrelatedConsent = decide('example.plugin/actions/other');
+    expect(readsWithUnrelatedConsent).toBeGreaterThan(0);
+    expect(decide(contributed)).toBe(readsWithUnrelatedConsent);
+  });
+
   it('never waives an agent approval-rule change, from a Session row (Q6) or an Account waiver (owner 2026-11-20)', () => {
     const policySet = 'actions.policy.set';
     const input = { actionId, audience: 'agent', mode: 'allowed' };

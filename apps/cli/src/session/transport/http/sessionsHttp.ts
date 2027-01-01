@@ -1,4 +1,5 @@
-import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { SessionTeamCredentialBindingMutationRejectionV1AnswerSchema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
 import { retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -31,7 +32,7 @@ import {
   type AdmittedSessionBrowserPolicyV1,
 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataActiveConflictV1Reader, SessionMetadataInactiveModelIntentPatchSuccessV1Reader, SessionMetadataInactiveModelIntentVersionConflictV1Reader, SessionMetadataTuplePatchSuccessV1Reader, SessionMetadataVersionConflictV1Reader } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -42,21 +43,20 @@ import { SessionListQueryResponseV1Schema, SessionCurrentProjectionRecordV1Schem
   type SessionRuntimeManagedSubtreeListResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
   type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { SessionListUnavailableQueryV1AnswerSchema, buildSessionListServerQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { ListSessionFollowSourcesResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { listSessionFollowSourcesAnswer, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingMetadataPatchV1, SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams';
 
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, HttpStatusError, isAuthenticationStatus, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import {
   buildCurrentAccountStoredContentCompatibilityHttpHeaders,
@@ -119,8 +119,8 @@ export async function readSessionManagerPolicy(params: Readonly<{ token: string;
     validateStatus: () => true,
   });
   const sources = response.status === 200
-    ? ListSessionFollowSourcesResponseSchema.shape.sources.safeParse(response.data?.sources) : null;
-  return sources?.data?.find(link => link.relation === 'manager')?.policy ?? null;
+    ? listSessionFollowSourcesAnswer.safeParse(response.data) : null;
+  return sources?.data?.sources.find(link => link.relation === 'manager')?.policy ?? null;
 }
 
 export async function setSessionManager(params: SessionManagerSetActionInputV1 & Readonly<{
@@ -205,7 +205,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   if (response.status === 404) return null;
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status < 200 || response.status >= 300) {
-    throwUnexpectedStatusError(resourcePath, response.status);
+    throwUnexpectedStatusError(resourcePath, response.status, response.data);
   }
   const parsed = answerReader(SessionTurnsProjectionV1Schema).safeParse(response.data);
   return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;
@@ -231,11 +231,12 @@ function encodeSessionIdPathSegment(sessionId: string): string {
 /** The one Session detail GET path: the reader requests it and callers that sign before reading sign it. */
 export function sessionDetailRequestPath(sessionId: string, accessProjectionVersion: 1 | undefined,
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION,
-  peerWakeVersion?: 1): string {
+  peerWakeVersion?: 1, finishedPerson?: true): string {
   const queryParams = [
     ...(accessProjectionVersion === 1 ? ['accessProjectionVersion=1'] : []),
     ...(projection ? [`projection=${projection}`] : []),
     ...(peerWakeVersion === 1 ? ['peerWake=1'] : []),
+    ...(finishedPerson ? ['finishedPerson=1'] : []),
   ];
   const query = queryParams.length > 0 ? `?${queryParams.join('&')}` : '';
   return `/v2/sessions/${encodeSessionIdPathSegment(sessionId)}${query}`;
@@ -363,7 +364,14 @@ const REQUEST_ORIGIN = {
   callSite: 'session/transport/http/sessionsHttp.ts#getSessionByIdResponse',
 } satisfies RequestOriginDeclaration;
 
-const sessionByIdInFlightRequests = new Map<string, Promise<SessionByIdHttpResponse>>();
+// Share only outstanding requests, never a completed Session snapshot.
+const sessionByIdInFlightRequests = new AsyncTtlCache<never>({ successTtlMs: 0, errorTtlMs: 0 });
+
+function sessionLookupCancelled(): Error {
+  const error = new Error('Session lookup was cancelled');
+  error.name = 'AbortError';
+  return error;
+}
 
 function buildSessionByIdInFlightKey(params: Readonly<{
   serverUrl: string;
@@ -396,9 +404,10 @@ async function getSessionByIdResponse(params: Readonly<{
   accessProjectionVersion: 1 | undefined;
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
   peerWakeVersion?: 1;
+  finishedPerson?: true;
 }>): Promise<SessionByIdHttpResponse> {
   const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
-  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection, params.peerWakeVersion);
+  const requestPath = sessionDetailRequestPath(params.sessionId, params.accessProjectionVersion, params.projection, params.peerWakeVersion, params.finishedPerson);
   const sessionDetailUrl = `${serverUrl}${requestPath}`;
   const resolvedAuthorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path: requestPath })
     ?? (params.resolveAuthorizationHeaders ? null : params.authorizationHeaders);
@@ -410,9 +419,7 @@ async function getSessionByIdResponse(params: Readonly<{
     ? null
     : Math.floor(params.deadlineAtMs - Date.now());
   if (params.signal?.aborted || (deadlineRemainingMs !== null && deadlineRemainingMs <= 0)) {
-    const error = new Error('Session lookup was cancelled');
-    error.name = 'AbortError';
-    throw error;
+    throw sessionLookupCancelled();
   }
   if (resolvedAuthorizationHeaders || deadlineRemainingMs !== null) {
     return await axios.get(sessionDetailUrl, {
@@ -437,10 +444,7 @@ async function getSessionByIdResponse(params: Readonly<{
     requestPurpose: resolveSessionSnapshotRequestPurpose(resolveSessionSnapshotRequestCoalescingReason(params.reason)),
     timeoutMs,
   });
-  const existing = sessionByIdInFlightRequests.get(key);
-  if (existing) return await raceWithAbort(existing, params.signal);
-
-  const promise = axios.get(sessionDetailUrl, {
+  return await sessionByIdInFlightRequests.runDedupe<SessionByIdHttpResponse>(key, ({ signal }) => axios.get(sessionDetailUrl, {
     headers: {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       Authorization: `Bearer ${params.token}`,
@@ -448,15 +452,13 @@ async function getSessionByIdResponse(params: Readonly<{
       'X-Happier-Request-Purpose': requestPurpose,
       ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
     },
+    signal,
     timeout: timeoutMs,
     validateStatus: () => true,
-  }).finally(() => {
-    if (sessionByIdInFlightRequests.get(key) === promise) {
-      sessionByIdInFlightRequests.delete(key);
-    }
+  }), { signal: params.signal }).catch((error: unknown) => {
+    if (params.signal?.aborted && error === params.signal.reason) throw sessionLookupCancelled();
+    throw error;
   });
-  sessionByIdInFlightRequests.set(key, promise);
-  return await raceWithAbort(promise, params.signal);
 }
 
 type SessionByIdRequest = Readonly<{
@@ -484,6 +486,7 @@ type SessionByIdRequest = Readonly<{
   /** The Session runner's snapshot reads only shared Session state. */
   projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION | typeof SESSION_DETAIL_FINISHED_TURN_PROJECTION;
   peerWakeVersion?: 1;
+  finishedPerson?: true;
   /** Another person's Session running here: its start signed this exact read, which returns the runner's snapshot. */
   sessionDetailProof?: Readonly<Record<string, string>>;
 }>;
@@ -523,9 +526,11 @@ async function readSessionByIdPayloadOnce(params: SessionByIdRequest, onHttpRefu
     }
   }
   if (response.status !== 200) {
-    const retryAfterMs = response.status === 429 || params.publisherOutagePollIntervalMs !== undefined
+    const gateway = readHomeGatewayPageError(response.status, response.data);
+    const retryAfterMs = gateway || response.status === 429 || params.publisherOutagePollIntervalMs !== undefined
       ? classifyServerEndpointError({ response }).retryAfterMs
       : undefined;
+    if (gateway) throw retryAfterMs === undefined ? gateway : Object.assign(gateway, { retryAfterMs });
     throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status, response.data, retryAfterMs);
   }
 
@@ -650,7 +655,7 @@ export async function lookupSessionsByTags(params: Readonly<{
     throwAuthenticationStatusError(response.status, response.data);
   }
   if (response.status !== 200) {
-    throwUnexpectedStatusError(path, response.status);
+    throwUnexpectedStatusError(path, response.status, response.data);
   }
   const parsed = parseAnswerOrThrow(
     SessionLookupByTagsResponseV2Schema,
@@ -936,7 +941,7 @@ export async function patchSessionMetadata(params: Readonly<{
   }
   if (response.status === 409) {
     const activeConflict =
-      SessionMetadataActiveConflictV1Schema.safeParse(response.data);
+      SessionMetadataActiveConflictV1Reader.safeParse(response.data);
     if (activeConflict.success) {
       return {
         success: false,
@@ -952,7 +957,7 @@ export async function patchSessionMetadata(params: Readonly<{
   const data = response.data;
   if (params.sessionExpectation) {
     const success =
-      SessionMetadataInactiveModelIntentPatchSuccessV1Schema.safeParse(data);
+      SessionMetadataInactiveModelIntentPatchSuccessV1Reader.safeParse(data);
     if (success.success) {
       return {
         success: true,
@@ -960,7 +965,7 @@ export async function patchSessionMetadata(params: Readonly<{
       };
     }
     const conflict =
-      SessionMetadataInactiveModelIntentVersionConflictV1Schema.safeParse(
+      SessionMetadataInactiveModelIntentVersionConflictV1Reader.safeParse(
         data,
       );
     if (conflict.success) {
@@ -1119,7 +1124,6 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     if (
       response.status === 409
       && body
-      && Object.keys(body).length === 2
       && body.error === 'Session metadata privacy upgrade required'
       && body?.code === 'metadata_privacy_upgrade_required'
     ) {
@@ -1142,7 +1146,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
   }
   if (response.status === 409) {
     const bindingRejection =
-      SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(body);
+      SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(body);
     if (bindingRejection.success) {
       return {
         success: false,
@@ -1157,7 +1161,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       };
     }
     const activeConflict =
-      SessionMetadataActiveConflictV1Schema.safeParse(body);
+      SessionMetadataActiveConflictV1Reader.safeParse(body);
     if (activeConflict.success) {
       return {
         success: false,
@@ -1177,7 +1181,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, 409);
     }
     const current =
-      answerReader(SessionMetadataVersionConflictV1Schema).safeParse(body);
+      SessionMetadataVersionConflictV1Reader.safeParse(body);
     if (!current.success) {
       throw new SessionDetailInvalidResponseError(
         'session_metadata_version_conflict_v1', current.error.issues,
@@ -1197,7 +1201,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status);
   }
 
-  const success = answerReader(SessionMetadataTuplePatchSuccessV1Schema).safeParse(body);
+  const success = SessionMetadataTuplePatchSuccessV1Reader.safeParse(body);
   if (!success.success) {
     throw new SessionDetailInvalidResponseError(
       'session_metadata_tuple_patch_success_v1', success.error.issues,
@@ -1263,7 +1267,7 @@ export type ApplySessionAgentTransitionCutoverHttpResult =
     }>
   | Readonly<{ ok: false; effect: 'unknown'; error: 'transport' }>;
 
-const SessionAgentTransitionCutoverSuccessSchema = lazyZodSchema(() => z.strictObject({
+const SessionAgentTransitionCutoverSuccessSchema = lazyZodSchema(() => z.object({
   success: z.literal(true),
   dividerSeq: z.number().check(z.int(), z.minimum(0)),
 }));
@@ -1321,7 +1325,7 @@ export async function validateSessionAgentTransitionTeamBindings(params: Readonl
   if (response.status === 200 && result && typeof result === 'object' && 'ok' in result && result.ok === true) {
     return { ok: true };
   }
-  const rejected = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(result);
+  const rejected = SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(result);
   return { ok: false, reason: rejected.success ? rejected.data.reason : 'resource_unavailable' };
 }
 
@@ -1403,7 +1407,7 @@ export async function applySessionAgentTransitionCutover(params: Readonly<{
       : { ok: false, effect: 'unknown', error: 'transport' };
   }
   if (response.status === 403 || response.status === 409) {
-    const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(response.data);
+    const refusal = SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(response.data);
     if (refusal.success) {
       return { ok: false, effect: 'none', error: refusal.data.code, reason: refusal.data.reason };
     }
@@ -1621,7 +1625,7 @@ const SESSION_READ_BATCH_UNSUPPORTED = 'session_read_batch_unsupported';
 
 export function isSessionReadBatchUnsupported(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('details' in error)) return false;
-  const details = OperationUpdateRequiredV1Schema.safeParse(error.details);
+  const details = OperationUpdateRequiredV1AnswerSchema.safeParse(error.details);
   return details.success && details.data.operation === 'session.detail'
     && details.data.component === 'server' && details.data.reason === SESSION_READ_BATCH_UNSUPPORTED;
 }
@@ -1805,7 +1809,7 @@ async function fetchSessionsQueryPagePayload(params: SessionListQueryHttpParams)
   );
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status === 404) {
-    const unavailable = SessionListUnavailableQueryV1Schema.safeParse(response.data);
+    const unavailable = SessionListUnavailableQueryV1AnswerSchema.safeParse(response.data);
     if (unavailable.success) {
       throw new SessionListQueryHttpError(unavailable.data.code, unavailable.data);
     }

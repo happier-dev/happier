@@ -1,7 +1,7 @@
 import { isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 import type { HostedWebArtifactBinaryClient, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -53,12 +53,13 @@ export function createHostedDesignWork(
     input: DesignWorkCreation & { media?: DesignParameterMedia },
     signal: AbortSignal,
 ): Promise<unknown> {
-    const { header, snapshot } = designWorkDocument(input);
-    if (!input.media) return executeAction('artifact.create', { header, body: snapshot }, { signal });
+    const { header, filing, snapshot } = designWorkDocument(input);
+    const metadata = { header, ...(filing === undefined ? {} : { filing }) };
+    if (!input.media) return executeAction('artifact.create', { ...metadata, body: snapshot }, { signal });
     const bytes = encodeDesignPackageV1({ snapshot, assets: [...input.media.assets.values()], fontFaces: input.media.fontFaces });
     const artifactId = globalThis.crypto.randomUUID();
     return binary.withStagedUpload({ artifactId, mime: DESIGN_PACKAGE_MIME_V1, bytes },
-        uploadHandle => executeAction('artifact.create', { artifactId, header, uploadHandle }, { signal }), { signal });
+        uploadHandle => executeAction('artifact.create', { artifactId, ...metadata, uploadHandle }, { signal }), { signal });
 }
 
 export async function createDesignSystemArtifact(

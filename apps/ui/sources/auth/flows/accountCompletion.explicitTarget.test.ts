@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { completeHomeQrRequest } from '@happier-dev/cli-common/homeEnrollment';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { openHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { createAccountCompletionTarget } from './accountCompletion';
@@ -22,7 +23,7 @@ const descriptor = HomeConnectionDescriptorV1Schema.parse({
 let target: HomeQrEnrollmentTarget;
 
 const qrSecret = new Uint8Array(32).fill(7);
-const keypair = tweetnacl.box.keyPair();
+const keypair = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
 const issuedAtMs = Date.now();
 const expiresAtMs = issuedAtMs + 60_000;
 

@@ -587,6 +587,8 @@ describe('resolveCompactAppDestinations', () => {
             ['reviews', { kind: 'rail', region: 'app' }],
             // The bulk composer's page: hidden, catalogued for its tab and title (BULK-COMPOSE-1117).
             ['sessions.compose', { kind: 'column', column: 'sessions' }],
+            // A folder's Work: hidden, catalogued for its tab.
+            ['sessions.folder', { kind: 'column', column: 'sessions' }],
             ['store.bots', { kind: 'column', column: 'plugins' }],
             ['plugins', { kind: 'rail', region: 'plugins' }],
             // The Machines page's rail door, drawn on the rail by its own footer control (plan 10 §4.2).
@@ -597,6 +599,7 @@ describe('resolveCompactAppDestinations', () => {
             ['bot-template', { kind: 'rail', region: 'account' }],
             ['team-setup', { kind: 'rail', region: 'account' }],
             ['changelog', { kind: 'rail', region: 'account' }],
+            ['runs', { kind: 'rail', region: 'account' }],
         ]);
         expect(destinations.find((destination) => destination.id === 'machines'))
             .toMatchObject({ column: 'machines', routePath: '/machines', activation: 'navigate', railControl: 'footer' });
@@ -615,7 +618,7 @@ describe('resolveCompactAppDestinations', () => {
             .toMatchObject({ routePath: '/reviews', activation: 'navigate', band: 'library', column: 'reviews' });
         // Feature-disabled built-ins are omitted, including the Bots roster.
         expect(ids(resolveCompactAppDestinations({ builtins: CORE_BUILTINS, pages: [] })))
-            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup', 'changelog']);
+            .toEqual(['sessions', 'sessionsLibrary', 'search', 'projects', 'deployments', 'monitoring', 'boards', 'artifacts', 'reviews', 'sessions.compose', 'sessions.folder', 'store.bots', 'plugins', 'machines', 'settings', 'personalize', 'captured-file', 'bot-template', 'team-setup', 'changelog', 'runs']);
         const everything = resolveCompactAppDestinations({ builtins: { ...ALL_BUILTINS, friends: true, discussions: true }, pages: [pageWith('notes', { requestedPlacement: { kind: 'rail' } })] });
         expect(everything.filter(destination => destination.placement.kind === 'rail')
             .map(destination => [destination.id, resolveAppRailBand(destination)])).toEqual([
@@ -624,7 +627,7 @@ describe('resolveCompactAppDestinations', () => {
             ['discussions', 'together'], ['friends', 'together'], ['bots', 'together'],
             ['deployments', 'library'], ['monitoring', 'library'], ['boards', 'library'], ['artifacts', 'library'], ['reviews', 'library'],
             ['plugins', 'plugins'], ['plugin:acme.notes:notes', 'plugins'],
-            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'], ['changelog', 'account'],
+            ['machines', 'account'], ['settings', 'account'], ['personalize', 'account'], ['captured-file', 'account'], ['bot-template', 'account'], ['team-setup', 'account'], ['changelog', 'account'], ['runs', 'account'],
         ]);
     });
 
@@ -748,7 +751,7 @@ describe('resolveCompactAppDestinations', () => {
         const plugins = destinations.filter((destination) => destination.placement.kind === 'rail' && destination.placement.region === 'plugins');
         expect(ids(plugins)).toEqual(['plugins', 'plugin:acme.eager:eager', 'plugin:acme.late:late']);
         const sessionsColumn = destinations.filter((destination) => destination.placement.kind === 'column' && destination.placement.column === 'sessions');
-        expect(ids(sessionsColumn)).toEqual(['sessions.compose', 'plugin:acme.prompts:prompts']);
+        expect(ids(sessionsColumn)).toEqual(['sessions.compose', 'sessions.folder', 'plugin:acme.prompts:prompts']);
     });
 });
 
@@ -765,6 +768,16 @@ describe('catalog destination instances', () => {
         // A tab resolves its glyph from its href, query included: the Compose tab draws the Compose glyph (live 11-18).
         expect(resolveCurrentAppDestination(catalog, '/session/compose?dataId=seed-1')?.icon).toBe('pencil-simple');
         expect(resolveCurrentAppDestination(catalog, '/session/compose#top')?.id).toBe('sessions.compose');
+    });
+
+    it('gives each folder of Sessions its own tab beside the Sessions column, and lists it nowhere', () => {
+        const href = '/session-folder/folder-a?serverId=home-a';
+        const ref = resolveDestinationRefFromHref(catalog, href);
+        expect(ref).toMatchObject({ kind: 'sessions.folder', params: { folderId: 'folder-a', serverId: 'home-a' } });
+        expect(hrefForDestinationRef(catalog, ref!)).toBe(href);
+        const folder = resolveCurrentAppDestination(catalog, href);
+        expect(folder).toMatchObject({ id: 'sessions.folder', icon: 'folder-open', placement: { kind: 'column', column: 'sessions' } });
+        expect(isCompactAppDestinationVisible(folder!)).toBe(false);
     });
 
     it('round-trips distinct session, project, workflow, settings, and qualified plugin page identities', () => {
@@ -926,7 +939,7 @@ describe('resolveCurrentAppDestination', () => {
     it('resolves claimed routes to their most specific destination and leaves unclaimed routes without one', () => {
         expect(at('/')).toBe('sessions');
         expect(at('/session/abc/files')).toBe('sessions');
-        expect(at('/runs')).toBeNull();
+        expect(at('/runs')).toBe('runs');
         expect(at('/new/pick/server')).toBeNull();
         expect(at('/workflows')).toBe('workflows');
         expect(at('/workflows/wf-1')).toBe('workflows');

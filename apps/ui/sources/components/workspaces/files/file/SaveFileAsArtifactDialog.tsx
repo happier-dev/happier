@@ -124,6 +124,9 @@ export function SaveFileAsArtifactDialog(props: SaveFileAsArtifactDialogProps) {
                         {props.sourceFacts ? <Text style={styles.sourceFacts} numberOfLines={1}>{props.sourceFacts}</Text> : null}
                     </View>
                 </View>
+                {model.previousPictureMayRemain ? (
+                    <Text testID="save-as-artifact-previous-picture" style={styles.hint}>{t('files.pane.page.previousPictureMayRemain')}</Text>
+                ) : null}
                 {model.sourceChanged ? (
                     // Said beside the file it is about: a whole sentence doesn't fit next to the buttons on a phone.
                     <Text testID="save-as-artifact-source-changed" accessibilityRole="alert" style={styles.changed}>{t('files.pane.page.artifactSourceChanged')}</Text>

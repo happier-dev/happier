@@ -16,12 +16,12 @@ import { fitActionResultPageV1 } from '@happier-dev/triage-sources/projection/ac
 import { fitActionResultTextV1 } from '@happier-dev/triage-sources/projection/actionResultText';
 import {
   LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_PURPOSE, LINEAR_SERVICE_ID, LINEAR_SORT_COLUMNS, LinearTeamSchema,
-  LINEAR_TRIAGE_TASK_FIELDS,
+  LINEAR_TRIAGE_TASK_FIELDS, LINEAR_ISSUE_COLLISION_SCOPE,
   readLinearConfiguration, linearIncludesTeam, linearConfiguredTeamUnits, LinearTeamCursorSchema, LinearContinuationSchema, LinearIssueSchema,
   LinearDetailInputSchema, LinearDetailResultSchema, LinearRelatedIssueSchema,
   type LinearConfiguration, type LinearIssue, type LinearDetailResult, type LinearDetailInput,
 } from './contracts.js';
-import { connection, record, linearFailure, LinearRequestError, failureFrom, requestLinearGraphql, LINEAR_ISSUE_FIELDS, LINEAR_PAGE_INFO, LINEAR_PAGE_SIZE } from './api.js';
+import { connection, record, linearFailure, LinearRequestError, failureFrom, requestLinearGraphql, LINEAR_ISSUE_NOT_FOUND, LINEAR_ISSUE_FIELDS, LINEAR_PAGE_INFO, LINEAR_PAGE_SIZE } from './api.js';
 
 export function admitLinearInstance(instance: TriageConfiguredSourceInstanceV1, localRef?: TriageSourceEntryLocalRefV1): Readonly<{ account: ConnectedAccountRef; configuration: LinearConfiguration }> {
   if (instance.instance.source.pluginId !== LINEAR_PLUGIN_ID || instance.instance.source.localId !== LINEAR_SOURCE_ID) throw linearFailure('instanceMismatch');
@@ -126,7 +126,9 @@ export async function listLinearInstances(input: unknown, context: LinearSourceC
   });
 }
 
-export function projectLinearIssue(issue: LinearIssue, currentViewer: string): Extract<TriageGetResultV1, { kind: 'present' }> {
+export function projectLinearIssue(issue: LinearIssue, currentViewer: string,
+  labels?: readonly Readonly<{ title: string }>[],
+): Extract<TriageGetResultV1, { kind: 'present' }> {
   let truncated = false;
   const text = (value: string, max = MAX_TRIAGE_TEXT_UTF8_BYTES_V1) => {
     const projection = projectTriageDisplayTextV1(value, max);
@@ -146,6 +148,12 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
   add('parent', 'Parent issue', issue.parent?.identifier);
   add('due', 'Due date', issue.dueDate);
   if (issue.estimate !== null) add('estimate', 'Estimate', String(issue.estimate));
+  if (labels !== undefined && labels.length > 0) {
+    const names = labels.map(({ title }) => title.trim()).filter(Boolean);
+    const value = text(names.join(', '), MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1);
+    facts.push({ id: 'labels', label: 'Labels', importance: 'supplementary',
+      value: value ? { kind: 'text', value } : { kind: 'detailOnly' } });
+  }
   const involvement: ('author' | 'assignee' | 'subscribed')[] = [];
   if (issue.creator?.id === currentViewer) involvement.push('author');
   if (issue.assignee?.id === currentViewer) involvement.push('assignee');
@@ -157,7 +165,7 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
   const completedAtMs = issue.completedAt == null ? NaN : Date.parse(issue.completedAt);
   const sourceUpdatedAtMs = Date.parse(issue.updatedAt);
   const observation = TriageGetResultV1Schema.parse({
-    kind: 'present', localRef: { kindId: 'issue', collisionScope: 'linear', entryId: issue.id },
+    kind: 'present', localRef: { kindId: 'issue', collisionScope: LINEAR_ISSUE_COLLISION_SCOPE, entryId: issue.id },
     locator: locator.success ? locator.data : { v: 1, displayPath: text(issue.identifier) || issue.id },
     snapshot: {
       v: 1, title: text(issue.title) || text(issue.identifier) || issue.id,
@@ -180,7 +188,7 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
 }
 
 export function linearEntryRef(entryId: string) {
-  return { source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID }, kindId: 'issue', collisionScope: 'linear', entryId };
+  return { source: { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_SOURCE_ID }, kindId: 'issue', collisionScope: LINEAR_ISSUE_COLLISION_SCOPE, entryId };
 }
 
 export function linearState(state: Readonly<{ type: string; name: string }>): Extract<TriageGetResultV1, { kind: 'present' }>['snapshot']['state'] {
@@ -251,13 +259,14 @@ export async function scanLinearSource(input: unknown, context: LinearSourceCont
 export async function readLinearIssue(
   input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>,
   context: LinearSourceContext,
-  includeDescription = false,
-  knownViewerId?: string,
+  options: Readonly<{ includeDescription?: boolean; viewerId?: string; exactRead?: boolean }> = {},
 ): Promise<Readonly<{ issue: LinearIssue; viewer: string }>> {
   const { account, configuration } = admitLinearInstance(input.instance, input.localRef);
-  const viewer = knownViewerId !== undefined && knownViewerId.length > 0 ? knownViewerId : await viewerId(context, account);
-  const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssue', query: `query LinearIssue($id: String!, $viewerId: ID!) { issue(id: $id) { ${LINEAR_ISSUE_FIELDS} ${includeDescription ? 'description' : ''} } }`, variables: { id: input.localRef.entryId, viewerId: viewer } });
-  if (data.issue === null) throw linearFailure('notFoundUnverified', 'unknown');
+  const viewer = options.viewerId ? options.viewerId : await viewerId(context, account);
+  const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssue',
+    query: `query LinearIssue($id: String!, $viewerId: ID!) { issue(id: $id) { ${LINEAR_ISSUE_FIELDS} ${options.includeDescription ? 'description' : ''} } }`,
+    variables: { id: input.localRef.entryId, viewerId: viewer }, exactIssueRead: options.exactRead === true });
+  if (data.issue === null) throw linearFailure(LINEAR_ISSUE_NOT_FOUND, options.exactRead ? 'permission' : 'unknown');
   const decoded = LinearIssueSchema.safeParse(data.issue);
   if (!decoded.success) throw linearFailure('responseInvalid');
   const issue = decoded.data;
@@ -268,14 +277,14 @@ export async function readLinearIssue(
 export async function getLinearEntry(input: unknown, context: LinearSourceContext): Promise<TriageGetResultV1> {
   const parsed = TriageGetInputV1Schema.parse(input);
   try {
-    const read = await readLinearIssue(parsed, context, true);
-    const observation = projectLinearIssue(read.issue, read.viewer);
+    const read = await readLinearIssue(parsed, context, { includeDescription: true, exactRead: true });
     const [children, blockedBy, states, labels] = await Promise.all([
       collectLinearDetail(parsed, 'children', context).catch(() => undefined),
       collectLinearDetail(parsed, 'blockedBy', context).catch(() => undefined),
       collectLinearDetail(parsed, 'transitions', context).catch(() => undefined),
       collectLinearDetail(parsed, 'labels', context).catch(() => undefined),
     ]);
+    const observation = projectLinearIssue(read.issue, read.viewer, labels);
     const taskFields = {
       title: read.issue.title,
       ...(read.issue.description === undefined ? {} : { body: read.issue.description ?? '' }),
@@ -334,12 +343,12 @@ export async function readLinearDetail(input: unknown, context: LinearSourceCont
       overview: 'description', labels: 'id name', children: 'id identifier title',
       blocks: 'type issue { id identifier title } relatedIssue { id identifier title }',
       blockedBy: 'type issue { id identifier title } relatedIssue { id identifier title }',
-      comments: 'id body createdAt user { name }', transitions: 'id name type',
+      comments: 'id body createdAt user { id name }', transitions: 'id name type',
     };
     const selection = parsed.section === 'overview' ? 'description priorityLabel dueDate estimate assignee { name } project { name } cycle { name number } parent { identifier }'
       : parsed.section === 'transitions' ? `team { id states(first: ${LINEAR_PAGE_SIZE}, after: $after) { nodes { ${selections.transitions} } ${LINEAR_PAGE_INFO} } }`
       : `${field}(first: ${LINEAR_PAGE_SIZE}, after: $after) { nodes { ${selections[parsed.section]} } ${LINEAR_PAGE_INFO} }`;
-    const data = await requestLinearGraphql({ context, account, operationName: 'LinearDetail', query: `query LinearDetail($id: String!${parsed.section === 'overview' ? '' : ', $after: String'}) { issue(id: $id) { id team { id } ${selection} } }`, variables: { id: parsed.localRef.entryId, ...(parsed.section === 'overview' ? {} : { after: parsed.after }) } });
+    const data = await requestLinearGraphql({ context, account, operationName: 'LinearDetail', query: `query LinearDetail($id: String!${parsed.section === 'overview' ? '' : ', $after: String'}) { issue(id: $id) { id team { id } ${selection} } ${parsed.section === 'comments' ? 'viewer { id }' : ''} }`, variables: { id: parsed.localRef.entryId, ...(parsed.section === 'overview' ? {} : { after: parsed.after }) } });
     const native = record(data.issue);
     const teamId = record(native.team).id;
     if (native.id !== parsed.localRef.entryId || typeof teamId !== 'string' || !linearIncludesTeam(configuration, teamId)) throw linearFailure('entryMismatch');
@@ -360,6 +369,8 @@ export async function readLinearDetail(input: unknown, context: LinearSourceCont
         && (typeof value === 'string' || typeof value === 'number') ? [{ id, title: label, body: String(value) }] : []);
       return fitActionResultTextV1(native.description ?? '', (description, truncated) => ({ kind: 'ready' as const, entries, description, ...(truncated ? { truncated: true as const } : {}) }));
     }
+    const viewer = parsed.section === 'comments' ? record(data.viewer).id : undefined;
+    if (parsed.section === 'comments' && (typeof viewer !== 'string' || viewer.length === 0)) throw linearFailure('responseInvalid');
     const page = connection(parsed.section === 'transitions' ? record(native.team).states : native[field]);
     const entries = page.nodes.flatMap((node) => {
       const row = record(node);
@@ -375,11 +386,13 @@ export async function readLinearDetail(input: unknown, context: LinearSourceCont
       if (typeof row.id !== 'string') throw linearFailure('responseInvalid');
       if (parsed.section === 'comments') {
         if (typeof row.body !== 'string' || typeof row.createdAt !== 'string') throw linearFailure('responseInvalid');
-        const user = row.user === null ? undefined : record(row.user).name;
+        const user = row.user == null ? undefined : record(row.user);
+        const byViewer = user === undefined ? false : typeof user.id === 'string' ? viewer === user.id : undefined;
         const atMs = Date.parse(row.createdAt);
         return [{
-          id: row.id, title: typeof user === 'string' ? user : 'Linear', body: row.body,
-          ...(typeof user === 'string' ? { author: user } : {}), ...(Number.isFinite(atMs) ? { atMs } : {}),
+          id: row.id, title: typeof user?.name === 'string' ? user.name : 'Linear', body: row.body,
+          ...(typeof user?.name === 'string' ? { author: user.name } : {}),
+          ...(byViewer === undefined ? {} : { byViewer }), ...(Number.isFinite(atMs) ? { atMs } : {}),
         }];
       }
       if (typeof row.name !== 'string') throw linearFailure('responseInvalid');

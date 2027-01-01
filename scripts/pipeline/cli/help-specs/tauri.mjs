@@ -21,8 +21,8 @@ const TAURI_RELEASE_ENVIRONMENTS = formatPublicReleaseChannelChoices({
 export const COMMAND_HELP_TAURI = {
   'tauri-validate-updater-pubkey': {
     summary: 'Validate that the Tauri updater public key matches the configured signing key.',
-    usage: 'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path <path> [--dry-run]',
-    options: ['--config-path <path>            Required.', '--dry-run'],
+    usage: 'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey (--environment <env> | --config-path <path>) [--dry-run]',
+    options: [`--environment <${TAURI_RELEASE_ENVIRONMENTS}>  Checks the config file this channel is built with.`, '--config-path <path>            Checks this file.', '--dry-run'],
     bullets: ['Run this when rotating signing keys or updating the updater config.'],
     examples: [
       'node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path apps/ui/src-tauri/tauri.conf.json',
@@ -59,12 +59,14 @@ export const COMMAND_HELP_TAURI = {
       '--ui-dir <dir>                    (default: apps/ui).',
       '--no-bundle                      Build candidate binaries without bundles.',
       '--bundle-only                    Bundle already-built candidate binaries.',
+      '--web-only                       Export the shared desktop web assets.',
+      '--prepared-web                   Use the downloaded web export with --no-bundle.',
       '--dry-run',
       '--secrets-source <auto|env|keychain>',
       '--keychain-service <name>          (default: happier/pipeline).',
       '--keychain-account <name>',
     ],
-    bullets: ['Requires TAURI_SIGNING_PRIVATE_KEY (and Apple signing/notarization secrets for macOS).'],
+    bullets: ['Signing requires TAURI_SIGNING_PRIVATE_KEY and uses Apple signing/notarization secrets on macOS.'],
     examples: ['node scripts/pipeline/run.mjs tauri-build-updater-artifacts --environment dev --build-version 0.1.0-dev.123 --ui-dir apps/ui'],
   },
 

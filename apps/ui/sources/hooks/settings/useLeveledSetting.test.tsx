@@ -1,5 +1,8 @@
 import { afterEach, expect, it } from 'vitest';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import type { LeveledSettingDescriptorV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { act, renderHook, standardCleanup, teamGroupFixture, teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -155,4 +158,80 @@ it('knows the name of a Group that chose the setting without the Team’s list, 
         expect(homes.requestsFor(path).map(({ input }) => input)).toEqual([expect.objectContaining({ teamId, groupId: 'shop' })]);
         expect(homes.requestsFor('/v1/teams/groups/list')).toHaveLength(0);
     } finally { await setting.unmount(); }
+});
+it('shows a Group’s own value of a declared setting beside what the Team fixed', async () => {
+    const accountId = 'account-settings';
+    const serverId = await homes.addHome({ name: 'Work Home', serverUrl: 'https://declared-team-fix.test',
+        accountId, currentAccount: true, accountEncryptionMode: 'plain', teamsEnabled: true });
+    const teamId = 'team-1';
+    const declaredId = 'example.first/settings/account/work/fields/summaries';
+    const descriptor: LeveledSettingDescriptorV1<string> = { defaultValue: 'show', scope: 'agent', settingsTargets: ['team', 'group'],
+        read: value => value === 'show' || value === 'hide' ? { ok: true, value } : { ok: false } };
+    homes.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: teamId, name: 'Review Team', managedDefaultsGroupIds: ['shop'],
+        policy: teamPolicyFixture({ managedDefaults: { team: { fixedSettings: { [declaredId]: 'hide' } }, groups: { shop: { settings: { [declaredId]: 'show' } } } } }),
+    }) });
+    homes.answer(serverId, '/v1/teams/groups/get', { body: teamGroupFixture({ id: 'shop', teamId, name: 'Online shop' }) });
+    const hook = await renderHook(() => ({
+        team: useLeveledSetting({ id: declaredId, descriptor }, { kind: 'team', serverId, teamId }),
+        group: useLeveledSetting({ id: declaredId, descriptor }, { kind: 'group', serverId, teamId, groupId: 'shop' }),
+    }));
+    try {
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ team: { status: 'ready' }, group: { status: 'ready' } }));
+        const { team, group } = hook.getCurrent();
+        expect(team).toMatchObject({ own: { state: 'chosen', value: 'hide' }, binding: { fixed: true } });
+        expect(group).toMatchObject({ own: { state: 'chosen', value: 'show' }, canEdit: false,
+            counts: { status: 'available', source: 'team', value: 'hide', lock: { organization: 'Review Team' } } });
+    } finally { await hook.unmount(); }
+});
+
+it('updates Me when its stored legacy mode changes and resets it with the modern choice', async () => {
+    const accountId = 'account-settings';
+    const serverUrl = 'https://limit-settings.test';
+    const serverId = await homes.addHome({ name: 'Work Home', serverUrl, accountId,
+        currentAccount: true, accountEncryptionMode: 'plain' });
+    const limit = USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+    const prompt = { resumePromptMode: 'custom', customResumePrompt: 'Continue the work' };
+    let version = 1;
+    let settings: Record<string, unknown> = { usageLimitRecoverySettingsV1: prompt };
+    homes.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: {
+        version, content: { t: 'plain', v: settings },
+    } }) });
+    homes.answer(serverId, 'POST /v2/account/settings', { select: raw => {
+        const update = AccountSettingsV2UpdateRequestSchema.parse(raw);
+        if (update.content?.t !== 'plain') throw new Error('Expected the Plain Account');
+        expect(update.expectedVersion).toBe(version);
+        settings = update.content.v;
+        return { body: { success: true, version: ++version } };
+    } });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: { settings: { [limit]: 'wait' } } } });
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: homes.request });
+    try {
+        retainAccountSettingsRawSnapshot({ serverId, accountId }, version, settings);
+        const hook = await renderHook(() => useLeveledSetting(limit, { kind: 'me' }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('ready'));
+        expect(hook.getCurrent().counts).toMatchObject({ source: 'home', value: 'wait' });
+
+        settings = { usageLimitRecoverySettingsV1: { ...prompt, mode: 'auto_wait' } };
+        await act(async () => { retainAccountSettingsRawSnapshot({ serverId, accountId }, ++version, settings); });
+        expect(hook.getCurrent().own).toEqual({ state: 'chosen', value: 'legacy_auto_wait' });
+        expect(hook.getCurrent().counts).toMatchObject({ source: 'member', value: 'legacy_auto_wait' });
+
+        await act(async () => { await hook.getCurrent().choose('ask'); });
+        expect(hook.getCurrent().counts).toMatchObject({ source: 'member', value: 'ask' });
+        expect(settings).toMatchObject({ [limit]: 'ask', usageLimitRecoverySettingsV1: { ...prompt, mode: 'auto_wait' } });
+
+        await act(async () => { await hook.getCurrent().reset(); });
+        expect(hook.getCurrent().own).toEqual({ state: 'unset' });
+        expect(hook.getCurrent().counts).toMatchObject({ source: 'home', value: 'wait' });
+        expect(settings).toMatchObject({ usageLimitRecoverySettingsV1: prompt });
+        expect(settings).not.toHaveProperty(limit);
+        expect(settings.usageLimitRecoverySettingsV1).not.toHaveProperty('mode');
+        const writes = homes.requestsFor('/v2/account/settings').filter(request => request.method === 'POST').length;
+        await act(async () => { await hook.getCurrent().reset(); });
+        expect(homes.requestsFor('/v2/account/settings').filter(request => request.method === 'POST')).toHaveLength(writes);
+        await hook.unmount();
+    } finally {
+        await connection.dispose();
+    }
 });

@@ -12,6 +12,10 @@ import { DiscussionSettingsResponseV1Schema, DiscussionSettingsV1Schema, Discuss
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createDiscussionParticipantLaunchSaltV1, type DiscussionStoredParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { sealFixtureDiscussionParticipantLaunch } from '@/app/discussions/participantLaunch.testkit';
+import { sealSessionStoredContent } from '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
 
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -466,7 +470,10 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             for (const id of ids) {
                 const exact = await app.inject({ method: 'GET', url: `/v1/discussions/${id}` });
                 expect(exact.statusCode).toBe(200);
-                expect(discussions.find(row => row.id === id)).toEqual(exact.json().discussion);
+                // Who reads as a guest is a fact of the detail read only.
+                const { publicReviewHasGuestReaders, ...summary } = exact.json().discussion;
+                expect(publicReviewHasGuestReaders).toBe(false);
+                expect(discussions.find(row => row.id === id)).toEqual(summary);
             }
             const refused = await app.inject({ method: 'GET', url: `/v1/discussions/${privateId}` });
             expect(refused.statusCode).toBe(404);
@@ -815,18 +822,19 @@ describe("Session discussion HTTP transport (SQLite)", () => {
     });
 
     it.each(["plain", "e2ee"] as const)("reserves three Crew members without exposing custody on a %s Discussion", async encryptionMode => {
-        const createAccount = async () => encryptionMode === "e2ee"
-            ? (await createRotatedE2eeAccount()).accountId
+        const owner = encryptionMode === "e2ee" ? await createRotatedE2eeAccount() : null;
+        const ownerId = owner?.accountId ?? (await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode } })).id;
+        const peerId = encryptionMode === "e2ee" ? (await createRotatedE2eeAccount()).accountId
             : (await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode } })).id;
-        const ownerId = await createAccount();
-        const peerId = await createAccount();
+        const dataKey = owner ? tweetnacl.randomBytes(32) : null;
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: ownerId } });
+        const writePolicy = admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
         await makeShareEligibleForTest(ownerId, [peerId]);
         const { app, actor } = createApp(ownerId);
         try {
             let envelopes = {};
-            if (encryptionMode === "e2ee") {
+            if (dataKey) {
                 const kem = await loadXWingDraft11();
-                const dataKey = tweetnacl.randomBytes(32);
                 const seal = async (accountId: string) => {
                     const recipient = await inReadSnapshot(tx => readAccountSealRecipientInTx(tx, accountId));
                     if (recipient.kind !== "other") throw new Error("Missing current recipient");
@@ -863,30 +871,38 @@ describe("Session discussion HTTP transport (SQLite)", () => {
                         name, agentIdentity: { pluginId: "happier.agent.claude", localId: "claude" },
                     },
                 } } as const;
-                const invite = (launch = participant.launch) => app.inject({
+                const discussionParticipant = { discussionId, participantSlotId: participant.participantSlotId };
+                const nameContent = dataKey ? sealSessionStoredContent({ mode: 'e2ee',
+                    ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' }, payload: { ...discussionParticipant, name } }) : null;
+                if (nameContent?.t === 'plain') throw new Error('Expected the Crew name to be encrypted');
+                const salt = createDiscussionParticipantLaunchSaltV1();
+                const prepare = (launch = participant.launch): DiscussionStoredParticipantLaunchV1 => owner
+                    ? sealFixtureDiscussionParticipantLaunch({ ...discussionParticipant, launch, writePolicy,
+                        material: { type: 'contentRoot', contentRoot: owner.rotatedRoot }, salt, name: nameContent ?? undefined })
+                    : launch;
+                const stored = prepare();
+                const invite = (launch = stored) => app.inject({
                     method: "POST", url: inviteUrl, payload: { participant: { ...participant, launch } },
                 });
                 const reserved = await invite();
                 expect(reserved.statusCode, reserved.body).toBe(200);
-                expect(reserved.json().modelParticipant).toMatchObject({ launch: participant.launch, sessionId: null });
+                expect(reserved.json().modelParticipant).toMatchObject({ launch: stored, sessionId: null });
                 const repeated = await invite();
                 expect(repeated.statusCode, repeated.body).toBe(200);
                 expect(repeated.json()).toMatchObject({ changed: false, modelParticipant: reserved.json().modelParticipant });
 
-                const otherRow = { ...participant.launch, crewRowId: crypto.randomUUID() };
+                const otherRow = prepare({ ...participant.launch, crewRowId: crypto.randomUUID() });
                 const conflict = await invite(otherRow);
                 expect(conflict.statusCode, conflict.body).toBe(409);
                 expect(conflict.json()).toMatchObject({ error: "discussion_idempotency_conflict" });
 
-                const discussionParticipant = { discussionId, participantSlotId: participant.participantSlotId };
-                const admitBirth = (launch: typeof participant.launch) => inReadSnapshot(tx =>
+                const admitBirth = (launch: DiscussionStoredParticipantLaunchV1) => inReadSnapshot(tx =>
                     readDiscussionParticipantBirthAdmissionInTx(tx, { accountId: ownerId, discussionParticipant, launch, authentication }));
-                expect(await admitBirth(participant.launch)).toEqual({ ok: true, value: {
-                    ...discussionParticipant, launch: participant.launch, sessionId: null,
-                } });
+                expect(await admitBirth(stored)).toEqual({ ok: true, value: { ...discussionParticipant, launch: stored, sessionId: null } });
                 expect(await admitBirth(otherRow)).toEqual({ ok: false, error: "discussion_idempotency_conflict" });
                 const { launch, ...shared } = reserved.json().modelParticipant;
-                return { ...shared, display: participant.launch.display };
+                return nameContent ? { ...shared, display: { agentIdentity: participant.launch.display.agentIdentity }, sealedName: nameContent.c }
+                    : { ...shared, display: participant.launch.display };
             }));
             expect(await db.session.count({ where: { accountId: ownerId } })).toBe(0);
             actor.accountId = peerId;
@@ -911,7 +927,8 @@ describe("Session discussion HTTP transport (SQLite)", () => {
             expect(ownRoster.statusCode, ownRoster.body).toBe(200);
             const ownRow = ownRoster.json().participants.find((row: { participant: typeof slot }) =>
                 row.participant.participantSlotId === slot.participantSlotId);
-            expect(ownRow).toMatchObject({ launch: { kind: 'crew_member', crewId }, crewInvitation: true });
+            expect(ownRow).toMatchObject({ launch: owner ? { kind: 'sealed', crewInvitation: true } : { kind: 'crew_member', crewId },
+                crewInvitation: true });
             const settingsUrl = `/v1/discussions/${discussionId}/settings?responderSlots=1`;
             const saved = await app.inject({ method: 'PUT', url: settingsUrl, headers: settingsAccept,
                 payload: { settings: { defaultResponder: slot } } });

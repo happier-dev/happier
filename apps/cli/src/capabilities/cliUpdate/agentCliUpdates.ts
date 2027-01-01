@@ -20,7 +20,7 @@ import { buildDetectContext } from '@/capabilities/context/buildDetectContext';
 import { invalidateCliSnapshots } from '@/capabilities/snapshots/cliSnapshot';
 import type { Capability, CapabilitiesDetectContextBuilder } from '@/capabilities/service';
 import type { CapabilitiesInvokeResponse, CapabilityDetectRequest } from '@/capabilities/types';
-import { invokeAgentCliInstall } from '@/packagedRuntime/managedTools/invokeAgentCliInstall';
+import { invokeAgentCliInstall, type AgentCliInstallInvocationResult } from '@/packagedRuntime/managedTools/invokeAgentCliInstall';
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 import { logger } from '@/ui/logger';
 import { fetchGitHubLatestRelease } from './githubReleaseLookup';
@@ -31,6 +31,10 @@ type InstalledCli = Readonly<{
   readOnly?: true;
   version: string | null;
 }>;
+
+type AgentCliUpdateResult = Extract<CapabilitiesInvokeResponse, { ok: true }>
+  | (Extract<CapabilitiesInvokeResponse, { ok: false }>
+    & Pick<Extract<AgentCliInstallInvocationResult, { ok: false }>, 'rateLimitResetAtMs'>);
 
 export type AgentCliUpdatesDeps = Readonly<{
   env?: NodeJS.ProcessEnv;
@@ -77,13 +81,13 @@ export function withAgentCliUpdateFacts(cap: Capability, agentId: string, deps: 
  * - detect: `installSource`, `updateSupported`, `updateCommand` for the executable the capability
  *   reports, plus `latestVersion` when `includeLatestVersion` is requested (cached per daemon for
  *   the installables update-check interval; exhausted GitHub limits wait until their reset).
- * - invoke `install` with `intent: 'update'`: updates that exact executable through the agent
- *   install owner and succeeds only when a fresh detect reports a different version.
+ * - update: privately updates that exact executable for the daemon job, then verifies it with
+ *   a fresh detect. This is not a public capability invocation.
  *
  * Every other request passes through unchanged. The variation between agents lives in their
  * manifest facts, never in an agent-id branch here.
  */
-export function withAgentCliUpdates(cap: Capability, agentId: string, deps: AgentCliUpdatesDeps = {}): Capability {
+export function withAgentCliUpdates(cap: Capability, agentId: string, deps: AgentCliUpdatesDeps = {}) {
   const env = deps.env ?? process.env;
   const nodePlatform = deps.nodePlatform ?? process.platform;
   const platform = resolvePlatformFromNodePlatform(nodePlatform);
@@ -167,7 +171,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     return readInstalledCli(await cap.detect({ request, context }));
   };
 
-  const update = async (params: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<CapabilitiesInvokeResponse> => {
+  const update = async (params: Readonly<{ allowVendorRecipeExecution?: boolean }>, signal = deps.signal): Promise<AgentCliUpdateResult> => {
     signal?.throwIfAborted();
     const runtimeSpec = resolveRuntimeSpec();
     const before = await detectFresh();
@@ -182,7 +186,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
         intent: 'update',
         updateTarget: { command: before.command, source: before.source },
         // Consent is explicit here: a vendor updater runs only after the person confirmed it.
-        allowVendorRecipeExecution: params?.allowVendorRecipeExecution === true,
+        allowVendorRecipeExecution: params.allowVendorRecipeExecution === true,
       },
       env,
       nodePlatform,
@@ -197,6 +201,7 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
         ok: false,
         error: { message: result.errorMessage, code: result.errorCode,
           ...(failureCause ? { failureCause } : {}) },
+        ...(result.rateLimitResetAtMs !== undefined ? { rateLimitResetAtMs: result.rateLimitResetAtMs } : {}),
         ...(result.logPath ? { logPath: result.logPath } : {}),
       };
     }
@@ -252,13 +257,5 @@ export function withAgentCliUpdates(cap: Capability, agentId: string, deps: Agen
     };
   };
 
-  const invoke: Capability['invoke'] = async (args) => {
-    if (args.method === 'install' && args.params?.intent === 'update') {
-      return await update(args.params, args.signal ?? deps.signal);
-    }
-    if (cap.invoke) return await cap.invoke(args);
-    return { ok: false, error: { message: `Unsupported method: ${args.method}`, code: 'unsupported-method' } };
-  };
-
-  return { ...cap, detect, invoke };
+  return { ...cap, detect, update };
 }

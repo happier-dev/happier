@@ -10,7 +10,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionContextIntentV1Schema, type SessionContextIntentV1 } from '../sessions/context/sessionContextV1.js';
 import { PromptDocArtifactRefV1Schema, type PromptDocArtifactRefV1 } from '../prompts/library/promptArtifactRefsV1.js';
 import { SessionVoicePreferenceV1Schema, type SessionVoicePreferenceV1 } from '../sessions/instructions/sessionVoicePreferenceV1Schema.js';
-import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
+import { ApprovalProfileIdV1Schema, ApprovalInvolvementV1Schema, withApprovalInvolvementV1, type ApprovalInvolvementV1 } from './approvalProfileIdV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { TranscriptToolCallsSchema, type TranscriptToolCalls } from '../sessions/metadata/transcriptToolCalls.js';
 import { SessionWorkCapacityLimitV1Schema } from '../sessions/work/workCapacityV1.js';
@@ -73,7 +73,11 @@ const SessionReviewedContextTargetV1Schema = lazyZodSchema(() => z.strictObject(
   expectedMetadataRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));
 export const SessionMemorySetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { enabled: z.boolean() })));
-export const SessionApprovalProfileSetInputV1Schema = lazyZodSchema(() => z.extend(SessionReviewedContextTargetV1Schema, { approvalProfileId: z.nullable(ApprovalProfileIdV1Schema) }));
+export const SessionApprovalProfileSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionReviewedContextTargetV1Schema.shape,
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
+  approvalInvolvement: z.optional(ApprovalInvolvementV1Schema),
+}).check(z.refine(input => input.approvalProfileId !== undefined || input.approvalInvolvement !== undefined)));
 export const SessionVoicePreferenceSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { preference: z.nullable(SessionVoicePreferenceV1Schema) })));
 export const SessionContextUpdateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { intent: SessionContextIntentV1Schema })));
 export const SessionInstructionsSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionReviewedContextTargetV1Schema, { ref: z.nullable(PromptDocArtifactRefV1Schema) })));
@@ -115,16 +119,18 @@ export const SessionStateFieldApprovalBasisV1Schema = lazyZodSchema(() => z.stri
 }));
 export type SessionStateFieldApprovalBasisV1 = z.infer<typeof SessionStateFieldApprovalBasisV1Schema>;
 
+/** A level alone keeps the running Session's profile; the field's owner puts Ask me on top of it or takes it off. */
+export type SessionApprovalInvolvementWrite = Readonly<{ level: ApprovalInvolvementV1 }>;
 export type SessionStateFieldActionValue =
   | Readonly<{ fieldId: 'display.title'; value: string }>
   | Readonly<{ fieldId: 'display.statusReason'; value: string | null }>
   | Readonly<{ fieldId: 'display.statusProgress'; value: SessionStatusProgressV1 | null | 'clear' }>
-  | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | SessionBotSettingsWriteV1 | null; expectedValue?: SessionBotV1 | null; botPausedAt?: number | null }>
+  | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | SessionBotSettingsWriteV1 | null; expectedValue?: SessionBotV1 | null; botPausedAt?: number | null; expectedMetadataRevision?: number }>
   | Readonly<{ fieldId: 'display.botFace'; value: SessionBotFaceV1 | null }>
   | Readonly<{ fieldId: 'view.transcriptToolCalls'; value: TranscriptToolCalls | null }>
   | Readonly<{ fieldId: 'intent.memoryEnabled'; value: boolean; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.workCapacityLimit'; value: number | null }>
-  | Readonly<{ fieldId: 'intent.approvalProfileId'; value: string | null; expectedMetadataRevision: number }>
+  | Readonly<{ fieldId: 'intent.approvalProfileId'; value: string | null | SessionApprovalInvolvementWrite; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.voicePreference'; value: SessionVoicePreferenceV1 | null; expectedMetadataRevision: number }>
   | Readonly<{ fieldId: 'intent.context'; value: SessionContextIntentV1; expectedMetadataRevision?: number }>;
 export type SessionStateFieldActionWrite = Readonly<{
@@ -173,7 +179,9 @@ export function resolveSessionStateFieldActionWrite(
 ): SessionStateFieldActionValue {
   if (actionId === 'session.approval_profile.set') {
     const request = input as AdmittedActionInputById['session.approval_profile.set'];
-    return { fieldId: 'intent.approvalProfileId', value: request.approvalProfileId, expectedMetadataRevision: request.expectedMetadataRevision };
+    return { fieldId: 'intent.approvalProfileId', expectedMetadataRevision: request.expectedMetadataRevision,
+      value: request.approvalProfileId === undefined && request.approvalInvolvement ? { level: request.approvalInvolvement }
+        : withApprovalInvolvementV1(request.approvalProfileId, request.approvalInvolvement) };
   }
   if (actionId === 'session.status.set_reason') {
     return { fieldId: 'display.statusReason', value: (input as AdmittedActionInputById['session.status.set_reason']).reason };
@@ -213,6 +221,7 @@ export function resolveSessionStateFieldActionWrite(
     return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId,
       value: request.settings ? { settings: request.settings } : request.bot,
       ...(request.expectedBot !== undefined ? { expectedValue: request.expectedBot } : {}),
+      ...(request.expectedMetadataRevision !== undefined ? { expectedMetadataRevision: request.expectedMetadataRevision } : {}),
       ...(writesSessionBotPauseV1(request) ? { botPausedAt: request.pausedAt ?? null } : {}) };
   }
   if (actionId === 'session.bot.face.set') {

@@ -52,6 +52,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import type { SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 
@@ -126,7 +127,7 @@ const populatedFleet = createHomeFleetWidgetFixture(NOW);
 const fleetInput = {};
 
 const SHOWCASE_SERVICES = { kind: 'ready', scope: 'app', rows: [], runningCount: 0,
-    degraded: [{ kind: 'offline', machineId: 'leeroy-mbp', machineName: 'leeroy-mbp' }], listedMachineCount: 0 } as const;
+    degraded: [{ kind: 'offline', machineId: 'studio-mac', machineName: 'studio-mac' }], listedMachineCount: 0 } as const;
 /** No machine yet: nothing to list and no machine to name. */
 const FIRST_RUN_SERVICES = { kind: 'ready', scope: 'app', rows: [], runningCount: 0, degraded: [], listedMachineCount: 0 } as const;
 
@@ -138,13 +139,15 @@ const noComposerSuggestions = async () => [];
  * (bound), `J` joining (installed) and `Jd` joining that joins after a few seconds (the run leaves; the Session takes
  * over); `Ip` Setup interrupted after install, `Iu` interrupted with no install fact. A controller does the work in
  * `R` running (Install Happier at 0:09), `F` failed (the provider's typed refusal: Retry, Change machine, Edit settings,
- * Cancel) and `D` ready (every stage done, the moment before the Session opens).
+ * Cancel) and `D` ready (every stage done, the moment before the Session opens). Setup steps on the joined machine: `Sr`
+ * running, `S` a step failed and `Si` the machine could not open them (Setup interrupted, Continue setup).
  */
-const CREATE_FRAMES = ['A', 'J', 'Jd', 'Ip', 'Iu', 'R', 'F', 'S', 'D'] as const;
+const CREATE_FRAMES = ['A', 'J', 'Jd', 'Ip', 'Iu', 'R', 'F', 'Sr', 'S', 'Si', 'D'] as const;
 export type HomeCreateFixtureFrame = typeof CREATE_FRAMES[number];
 export function isHomeCreateFixtureFrame(value: unknown): value is HomeCreateFixtureFrame {
     return CREATE_FRAMES.includes(value as HomeCreateFixtureFrame);
 }
+const SETUP_FAILURE = { S: 'setup_failed', Si: 'machine_setup_content_unavailable' } as const;
 const CREATE_PROMPT = 'Add a dark mode to the pricing page and open a PR';
 /**
  * The machine a `?create=` frame creates: Vercel, or `&provider=<pluginId/localId>` for any bundled provisioner (58d U8),
@@ -196,7 +199,8 @@ function useCreateFixtureRun(frame: HomeCreateFixtureFrame | null | undefined, h
     return React.useMemo(() => {
         if (!frame || !homeId) return null;
         const fixture = createFixture(providerKey);
-        const controlled = frame === 'R' || frame === 'F' || frame === 'S' || frame === 'D';
+        const settingUp = frame === 'Sr' || frame === 'S' || frame === 'Si';
+        const controlled = frame === 'R' || frame === 'F' || settingUp || frame === 'D';
         const selection = createManagedMachineSelectionDraft({ archiveEffect: 'keep',
             selection: { kind: 'preset', homeId, id: `${fixture.launch.provider.localId}-preset`, revision: 1 },
             receipt: { launch: fixture.launch, optionStatus: 'current', prerequisites: [],
@@ -212,16 +216,16 @@ function useCreateFixtureRun(frame: HomeCreateFixtureFrame | null | undefined, h
             retrySetup: NEVER_OPENS, continueWithoutSetup: NEVER_OPENS };
         const nowMs = Date.now();
         return presentNewSessionManagedRun({ selection, acquisition: null, retainedMachine, ...actions,
-            ...(controlled ? { progress: frame === 'D'
+            ...(controlled ? { progress: frame === 'D' || frame === 'Sr'
                 ? { kind: 'setup_pending' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}`, state: 'running' as const,
-                    machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'succeeded' as const } }
+                    machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: frame === 'D' ? 'succeeded' as const : 'running' as const } }
                 : frame === 'F' ? { kind: 'failed' as const, code: 'target_unavailable', managedId: row.id,
                     operation: createFixtureOperation('F', nowMs),
                     diagnosticDetail: describeManagedActionFailureDiagnostic('target_unavailable', undefined, 'req_7f3a',
                         { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: 'provider_unavailable', httpStatus: null }) }
                 // An optional setup stage failed on the joined machine: it can go on without it.
-                : frame === 'S' ? { kind: 'failed' as const, code: 'setup_failed', managedId: row.id,
-                    machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'failed' as const, errorCode: 'setup_failed' },
+                : settingUp ? { kind: 'failed' as const, code: SETUP_FAILURE[frame === 'Si' ? 'Si' : 'S'], managedId: row.id,
+                    machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'failed' as const, errorCode: SETUP_FAILURE[frame === 'Si' ? 'Si' : 'S'] },
                     retrySetupAvailable: true, continueWithoutSetupAvailable: true }
                 : { kind: 'acquiring' as const, managedId: row.id, operation: createFixtureOperation('R', nowMs) } }
             : joined ? { progress: { kind: 'ready' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}` } }
@@ -328,7 +332,8 @@ function ShowcaseCard(props: Readonly<{ id: string; testID: string; size?: Widge
 }
 
 export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: boolean; showcase?: boolean; voice?: VoiceSetupFixtureFrame | null; brief?: boolean; create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null; attention?: HomeAttentionFixtureScene }>) {
-    const attention = React.useMemo(() => props.attention ? createHomeAttentionFixture(props.attention, Date.now()) : null, [props.attention]);
+    const scope = useActiveServerAccountScope();
+    const attention = React.useMemo(() => props.attention ? createHomeAttentionFixture(props.attention, Date.now(), scope) : null, [props.attention, scope]);
     const { theme } = useUnistyles();
     const phone = !useIsTablet();
     const service = useJourneyAccountService();

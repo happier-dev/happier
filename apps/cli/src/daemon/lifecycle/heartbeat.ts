@@ -54,6 +54,7 @@ export async function collectEndedExecutionRunMarkers(
   reason?: Parameters<RetireRunnerOwnedState>[0],
   sessionRequestCredentials?: StoredCredentials,
   removeMemberReviewWork?: Parameters<typeof gcExecutionRunMarkers>[0]['removeMemberReviewWork'],
+  cleanupLostRunMaterialization?: Parameters<typeof gcExecutionRunMarkers>[0]['cleanupLostRunMaterialization'],
 ): Promise<void> {
   await gcExecutionRunMarkers({
     nowMs: Date.now(),
@@ -62,6 +63,7 @@ export async function collectEndedExecutionRunMarkers(
     expiredEphemeralRunsOnly: reason === 'expired_ephemeral_runs',
     sessionRequestCredentials,
     removeMemberReviewWork,
+    cleanupLostRunMaterialization,
     isPidAlive: isPidPresent,
     isPidSafeHappyProcess: async (pid) => {
       if (trackedSessionsForProcess(trackedSessionsByKey, pid).length > 0) return true;

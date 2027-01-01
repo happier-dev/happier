@@ -2,11 +2,12 @@ import { z } from '../../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../../../json/strictJsonValue.js';
+import { readWorkflowGoalReviewSourceV1 } from '../../../workflows/workflowGoalConditionsV1.js';
 import type { SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
 import { SessionWorkStateItemV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
 
 export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict' as const;
-export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open';
+export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open' as const;
 
 export function readSessionWorkStatePrimaryGoalV1(workState: SessionWorkStateV1 | null) {
   return workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter(item => item.kind === 'goal'), workState.primaryItemId) : null;
@@ -29,12 +30,17 @@ export function readCurrentSessionGoalConditionAnswersV1(goal: Pick<SessionWorkS
   return goal.conditionAnswers?.filter(answer => answer.revision === goal.revision);
 }
 
-export function areSessionGoalConditionsMetV1(goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditions' | 'conditionAnswers'>): boolean {
+export function areSessionGoalConditionsMetV1(
+  goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditions' | 'conditionAnswers'>,
+  metReviewConditionIds?: readonly string[],
+): boolean {
   if (!goal.conditions?.length) return true;
   const answers = readCurrentSessionGoalConditionAnswersV1(goal);
   const checks = new Map(answers?.filter(answer => 'invocation' in answer).map(answer => [answer.conditionId, answer]));
   const people = new Map(answers?.filter(answer => 'person' in answer).map(answer => [answer.conditionId, answer.person]));
   return goal.conditions.every(condition => {
+    // An addressed Review is assessed from a fresh read. A saved check cannot settle it.
+    if (readWorkflowGoalReviewSourceV1(condition)) return metReviewConditionIds?.includes(condition.id) ?? false;
     const check = checks.get(condition.id);
     if (condition.proof !== 'person') return check?.verdict === 'met';
     const person = people.get(condition.id);
@@ -65,6 +71,7 @@ export function readSessionGoalMutationRefusalV1(
   expectedRevision: string | null | undefined,
   request: Pick<SessionGoalSetRequestV1, 'status' | 'objective' | 'conditions' | 'conditionChangeReason'>,
   authenticatedPresentPerson = false,
+  metReviewConditionIds?: readonly string[],
 ): typeof SESSION_GOAL_REVISION_CONFLICT | typeof SESSION_GOAL_CONDITIONS_OPEN | 'invalid_parameters' | undefined {
   const goal = readSessionWorkStatePrimaryGoalV1(workState);
   if (expectedRevision !== undefined && (!goal || (goal.revision ?? null) !== expectedRevision)) {
@@ -79,7 +86,7 @@ export function readSessionGoalMutationRefusalV1(
     || (request.conditions !== undefined && !sameStrictJsonValue(request.conditions, goal.conditions ?? []))) {
     return SESSION_GOAL_REVISION_CONFLICT;
   }
-  return authenticatedPresentPerson || areSessionGoalConditionsMetV1(goal) ? undefined : SESSION_GOAL_CONDITIONS_OPEN;
+  return authenticatedPresentPerson || areSessionGoalConditionsMetV1(goal, metReviewConditionIds) ? undefined : SESSION_GOAL_CONDITIONS_OPEN;
 }
 
 /** An admitted completion can reuse a native Goal that the owner already settled. */

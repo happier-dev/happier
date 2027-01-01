@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
+import { isPluginUiHostMethodSupportedInVersionV1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_HOST_METHODS_V1, PluginUiActionControlEventV1Schema, PluginUiActionControlRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { createPluginUiHostApiClientFromTransport } from './clientTransport.js';
@@ -16,7 +16,9 @@ async function fixture(supported = true, holdPrepared = false) {
         send(message) {
             sent.push(message);
             if (message.kind === 'negotiate') receive?.({ wireVersion: 1, kind: 'negotiated', identity,
-                apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: supported ? PLUGIN_UI_HOST_METHODS_V1 : ['context'] });
+                apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: supported
+                    ? PLUGIN_UI_HOST_METHODS_V1.filter(method => isPluginUiHostMethodSupportedInVersionV1(method, PLUGIN_UI_HOST_API_VERSION_V1))
+                    : ['context'] });
             if (holdPrepared && message.kind === 'request' && message.method === 'actionControl'
                 && message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
                 && 'kind' in message.payload && message.payload.kind === 'prepared') { preparedRequest = message; return; }

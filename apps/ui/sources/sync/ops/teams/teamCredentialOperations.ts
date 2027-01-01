@@ -369,15 +369,13 @@ export async function listTeamCredentialSourceCandidates(params: Readonly<{
     address: Readonly<{ serverId: string; teamId: string | null }>;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialSourceCandidateListOutputV1>> {
-    const list = (brokerSources?: 'v1') => runTeamAction({
+    return runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.sources.list',
-        input: { teamId: params.address.teamId, ...(brokerSources ? { brokerSources } : {}) },
+        input: { teamId: params.address.teamId, brokerSources: 'v1' },
         parse: (value) => TeamCredentialSourceCandidateListOutputV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),
     });
-    const result = await list('v1');
-    return result.kind === 'failed' && result.failure.code === 'invalid_resource_input' ? await list() : result;
 }
 
 /** Exact source policy support, discovered by the Home through the broker owner. */

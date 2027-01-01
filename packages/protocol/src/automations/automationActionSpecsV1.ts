@@ -5,6 +5,7 @@ export { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdm
 import { AutomationSubjectV1Schema, AutomationSubjectContextV1Schema } from './automationSubjectV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
 import { asProtocolZod, projectZodProtocolSchema } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -81,6 +82,7 @@ export type { AutomationEventSourceStatusStateV1, AutomationEventSourceStatusCod
 export const AutomationEventSourceObservationTransportV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('checkpointedPull'),
+    observationStartsAt: z.optional(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
     watcherMaterializationRef: PluginMachineMaterializationRefV1Schema,
   }),
   z.strictObject({
@@ -101,6 +103,7 @@ export type AutomationEventSourceObservationTransportV1 = z.infer<
 export const AutomationEventSourceDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
   subject: z.optional(AutomationSubjectV1Schema),
+  filterPolicy: z.optional(z.literal('activePullRequest')),
   observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
   automationId: asProtocolZod(AutomationIdV1Schema),
   triggerId: AutomationTriggerIdSchema,
@@ -418,6 +421,8 @@ export const AutomationEventAdmitItemResultV1Schema = lazyZodSchema(() => z.disc
     kind: z.literal('skipped'),
     reason: z.enum(['filtered', 'beforeObservationStart', 'outsideFreshness', 'definitionRetired', 'occurrenceRejected', 'bot_paused', 'overlap_coalesced']),
     checkpointSafe: z.literal(true),
+    runId: z.optional(asProtocolZod(HostIdentifierV1Schema)),
+    rejoined: z.optional(z.literal(true)),
   }),
   zMini.extend(AutomationEventRefreshDefinitionStatusV1Schema, {
     checkpointSafe: z.literal(false),
@@ -437,7 +442,7 @@ export type AutomationEventAdmitResultV1 = z.infer<typeof AutomationEventAdmitRe
 export const AutomationEventAdmitContinuationV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('ready'),
-    accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
+    accountCurrentness: exactAnswerPart(AutomationAccountCurrentnessWitnessV1Schema),
   }),
   z.strictObject({
     kind: z.literal('stopped'),

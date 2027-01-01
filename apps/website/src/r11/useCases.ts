@@ -5162,6 +5162,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Pause the schedule until a date, skip one month, or stop the Bot. Each part stops on its own.',
             },
             {
+                q: 'Can I limit what it uses each month?',
+                a: 'Yes. Give the schedule a monthly limit in dollars or tokens, and see how much of it is used. When it is reached, the schedule pauses until the next month, or until you resume it. Work already under way still finishes, so it can end a little above.',
+            },
+            {
                 q: 'Does it need my computer to be on?',
                 a: 'It runs on the computer you choose. Pick one that stays on, or a cloud computer. If it is off when the report is due, the report waits and is made when it is back, for the right month. Or run it on another computer, or skip that month.',
             },
@@ -6544,7 +6548,7 @@ export const USE_CASES: UseCaseRecord[] = [
         eyebrow: 'USE CASE · OVERNIGHT RESEARCH',
         title: 'Try twelve ideas tonight. Read one answer tomorrow.',
         lede: 'You don’t know yet whether it can get better. Say what better would be and what mustn’t get worse, let agents try and measure until morning, and find out in spring why you dropped an idea in October.',
-        heroShot: { kind: 'demo', id: 'research/night', ar: 1.3, w: 460, alt: 'Five of twelve tries with their numbers; the best one recognises 76.4 birds in 100.' },
+        heroShot: { kind: 'demo', id: 'research/night', ar: 1.3, w: 460, alt: 'The number before and four of twelve tries; the best one recognises 76.4 birds in 100.' },
         heroCaption: 'Every try has a number, also the ones that didn’t help.',
         stepsEyebrow: 'SIX STEPS',
         stepsTitle: 'The last one out turns off the light. The work goes on.',

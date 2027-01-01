@@ -1,4 +1,5 @@
-import { SharedWorktreeChoiceV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
+import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
+import { SharedRunWorktreePlacementV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
 import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
@@ -16,8 +17,100 @@ import { SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_SUBAGENTS_GET_ACTION_ID, S
 import type { SubagentControlInput, SubagentReadOperand } from '../../specs/session/subagents.js';
 import { readLlmTaskPermissionModeV1 } from '../../../llm/tasks/llmTaskRunnerSelection.js';
 import { parseBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
+import { ConnectedServicesLaunchAuthError, parseConnectedServicesLaunchAuth, resolveConnectedServicesLaunchAuth } from '../../../connect/resolveConnectedServicesLaunchAuthV1.js';
+import { CONNECTED_SERVICE_SELECTION_VALID_FORMS, normalizeConnectedServiceSelectionInput } from '../../../connect/normalizeConnectedServiceSelectionInput.js';
+import { sanitizeDoctorDiagnosticText } from '../../../diagnostics/doctorSnapshot.js';
+import { buildAgentInventorySelectionArgs } from '../../../inputs/inputOptions.js';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actionExecutionResult.js';
+import { actionInputIssueFailure } from '../actionInputValidation.js';
 
 
+
+/** Resolve authored account shortcuts before Run admission records the launch choices. */
+export async function resolveSubagentConnectedServicesInput(
+  input: Readonly<Record<string, unknown>>,
+  context: ActionExecutorContext,
+  deps: ActionExecutorDeps,
+): Promise<{ ok: true; input: Readonly<Record<string, unknown>> } | ActionExecuteFailure> {
+  const valuesByTarget = readRecord(input.connectedServicesByBackendTargetKey);
+  const targetKeys = Array.isArray(input.backendTargetKeys)
+    ? input.backendTargetKeys.filter((value): value is string => typeof value === 'string') : [];
+  const blanket = input.connectedServices;
+  const blanketSelection = normalizeConnectedServiceSelectionInput(blanket);
+  const expected = CONNECTED_SERVICE_SELECTION_VALID_FORMS
+    + ' Short account names: "cs:<id>", "cs:profile:<id>", or "cs:group:<id>".';
+
+  const normalize = async (value: unknown, path: string[], target?: string): Promise<
+    { ok: true; value: unknown } | ActionExecuteFailure
+  > => {
+    const raw = typeof value === 'string' ? value.trim() : undefined;
+    const failure = (errorCode: string, reason: string) => {
+      const diagnostic = actionInputIssueFailure({ path, code: errorCode, expected,
+        message: sanitizeDoctorDiagnosticText(raw === undefined ? reason : `"${raw}": ${reason}`) });
+      return { ...diagnostic, errorCode, error: errorCode };
+    };
+    const existing = value === blanket ? blanketSelection : normalizeConnectedServiceSelectionInput(value);
+    if (existing.ok) return { ok: true, value };
+    if (!raw?.startsWith('cs:')) {
+      return failure('invalid_parameters', raw === 'default'
+        ? existing.error + ' Leave this field out to keep the lead’s account, or name the service, for example "openai-codex", to use its saved default.'
+        : existing.error);
+    }
+
+    let intent: ReturnType<typeof parseConnectedServicesLaunchAuth>;
+    try {
+      intent = parseConnectedServicesLaunchAuth(raw);
+    } catch {
+      return failure('invalid_parameters', existing.error);
+    }
+    if (intent.kind !== 'connected' || intent.serviceId) return failure('invalid_parameters', existing.error);
+    if (!target || !deps.spawnConnectedServicesList) {
+      return failure('connected_service_auth_unsupported', 'A short selector needs the selected Agent’s connected accounts.');
+    }
+    const selection = await buildAgentInventorySelectionArgs({ deps, actionId: null, input: { backendTargetKey: target } });
+    if ('ok' in selection) return selection;
+    let inventory: unknown;
+    try {
+      inventory = await deps.spawnConnectedServicesList({ ...selection, includeUnavailable: true, includeDefaults: false }, context);
+    } catch (error) {
+      const refused = parseActionExecuteFailure(error);
+      if (refused) return refused;
+      throw error;
+    }
+    const refused = parseActionExecuteFailure(inventory);
+    if (refused) return refused;
+    const supported = readRecord(inventory).supportedServiceIds;
+    const serviceIds = Array.isArray(supported) ? supported.filter((id): id is string => typeof id === 'string') : [];
+    try {
+      return { ok: true, value: resolveConnectedServicesLaunchAuth({ intent, inventory, supportedServiceIds: serviceIds }) };
+    } catch (error) {
+      if (error instanceof ConnectedServicesLaunchAuthError) return failure(error.code, error.message);
+      throw error;
+    }
+  };
+
+  const hasShortBlanket = !blanketSelection.ok && typeof blanket === 'string' && blanket.trim().startsWith('cs:');
+  if (!targetKeys.length || (!blanketSelection.ok && !hasShortBlanket)) {
+    const selection = await normalize(blanket, ['connectedServices']);
+    return selection.ok ? { ok: true, input } : selection;
+  }
+
+  // Resolve only the choice this target will use. An override may name a different account.
+  const projectedByTarget = { ...valuesByTarget };
+  for (const key of targetKeys) {
+    const override = Object.hasOwn(valuesByTarget, key);
+    const value = override ? valuesByTarget[key] : blanket;
+    if (value === undefined) continue;
+    const path = override ? ['connectedServicesByBackendTargetKey', key] : ['connectedServices'];
+    const selection = await normalize(value, path, key);
+    if (!selection.ok) return selection;
+    if (selection.value !== value) projectedByTarget[key] = selection.value;
+  }
+  const projected = { ...input };
+  if (hasShortBlanket) delete projected.connectedServices;
+  if (Object.keys(projectedByTarget).length) projected.connectedServicesByBackendTargetKey = projectedByTarget;
+  return { ok: true, input: projected };
+}
 
 export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'actionId' | 'data' | 'parsed' | 'ctx' | 'deps'> & Readonly<{
   startExecutionRunWithSelection: (sessionId: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[0], input: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[1], opts: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2], context: ActionExecutorContext) => ReturnType<NonNullable<ActionExecutorDeps['executionRunStart']>>;
@@ -165,10 +258,10 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             notifyParentOnCompletion,
             ...runIntentInput
           } = data;
-          const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
+          const { capabilitySelection, codingPromptBehaviorOverrides } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
           const workspaceChoice = intent === 'delegate' && data.workspaceChoice !== undefined
-            ? SharedWorktreeChoiceV1Schema.safeParse(data.workspaceChoice) : undefined;
+            ? SharedRunWorktreePlacementV1Schema.safeParse(data.workspaceChoice) : undefined;
           if (workspaceChoice && (!workspaceChoice.success || detached || (data.intent && data.intent !== 'delegate'))) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
@@ -177,6 +270,16 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
               const targetSelection = connectedSelections.selections.get(startKey)!;
               const connectedServices = targetSelection.bindings;
               const connectedServicesDefaultServiceIds = targetSelection.defaultServiceIds;
+              // Delegate launch choices already have their own fields. Only a named Task is delegate intent data.
+              const intentInput = data.intent && data.intent !== intent
+                ? undefined
+                : intent === 'voice_agent'
+                  ? data.intentInput
+                  : intent === 'plan'
+                    ? { ...runIntentInput, ...(backendTargetKey === undefined ? {} : { backendTargetKey }) }
+                    : typeof data.taskId === 'string' ? { taskId: data.taskId } : undefined;
+              const actionRequestId = executionRunDispatchOpts?.actionRequestId;
+              const attachedTaskStart = intent === 'delegate' && ctx.workStartPreferencesV1?.saveAsTasks === 'always';
               return startExecutionRunWithSelection(
                 sessionId,
                 {
@@ -185,6 +288,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                   intent: data.intent ?? intent,
                   ...(typeof data.roleId === 'string' ? { roleId: data.roleId } : {}),
                   ...(typeof data.launchProfileId === 'string' ? { launchProfileId: data.launchProfileId } : {}),
+                  ...(data.launchProfileRevision === undefined ? {} : { launchProfileRevision: data.launchProfileRevision }),
                   ...(data.workspaceWrites ? { workspaceWrites: data.workspaceWrites } : {}),
                   ...(machineTarget?.project ? { cwd: machineTarget.project.directory } : {}),
                   ...(data.roleId && data.backendTarget ? { backendTarget: data.backendTarget }
@@ -235,15 +339,12 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
                     : {}),
                   ...(data.presetSecretReferences ? { presetSecretReferences: data.presetSecretReferences } : {}),
                   ...(data.requiredMachineSecretNames ? { requiredMachineSecretNames: data.requiredMachineSecretNames } : {}),
-                  ...(!data.intent || data.intent === intent
-                    ? intent === 'voice_agent'
-                      // Voice owns a closed two-role input; generic launch fields are not its intent data.
-                      ? (data.intentInput !== undefined ? { intentInput: data.intentInput } : {})
-                      : { intentInput: { ...(intent === 'plan' ? runIntentInput : delegateIntentInput),
-                        ...(backendTargetKey === undefined ? {} : { backendTargetKey }) } }
-                    : {}),
+                  ...(intentInput === undefined ? {} : { intentInput }),
                 },
-                { ...executionRunDispatchOpts, ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
+                { ...executionRunDispatchOpts,
+                  ...(attachedTaskStart && index > 0 && actionRequestId
+                    ? { actionRequestId: JSON.stringify([actionRequestId, index]) } : {}),
+                  ...(ctx.agentStartWorkDepth !== undefined ? { workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: resolveWorkspaceWritesV1(executionRunDispatchOpts?.workspaceWrites, ctx.agentStartWorkspaceWrites), sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 } : {}) }, ctx,
               );
           };
           let producerStart: ReturnType<typeof startOne> | undefined;
@@ -252,6 +353,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
             startOne: async (key, index) => {
               if (!workspaceChoice?.success) return startOne(key, index);
+              if (workspaceChoice.data.kind === 'reuse_shared_worktree') return startOne(key, index, workspaceChoice.data);
               producerStart ??= startOne(startKeys[0]!, 0, workspaceChoice.data);
               const producer = await producerStart;
               if (index === 0) return producer;

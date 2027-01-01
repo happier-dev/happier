@@ -1,20 +1,14 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod/mini';
-import type { AGENT_SESSION_MCP_CONTEXT_FILE_ENV } from '@happier-dev/plugin-sdk/agents/runtime';
+import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpEnvironment';
 
-/** The SDK declares the name for the plugins; repeated here so that every `happier` start stays free of the SDK. */
-export const SESSION_MCP_CONTEXT_FILE_ENV: typeof AGENT_SESSION_MCP_CONTEXT_FILE_ENV = 'HAPPIER_SESSION_MCP_CONTEXT_FILE';
+export { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SESSION_MCP_REGISTRATION_ENV } from './sessionMcpEnvironment';
 
 /** Detection selects transport only. The Session MCP owner decides authority. */
 export function hasSessionMcpContext(): boolean {
   return Boolean(process.env[SESSION_MCP_CONTEXT_FILE_ENV]);
 }
-
-/** The relay's registration bearer, carried in its MCP client config env, never the Agent env. */
-export const SESSION_MCP_BEARER_ENV = 'HAPPIER_SESSION_MCP_BEARER';
-/** Routing identity only: the target holder still admits the relay by its Agent-tree proof. */
-export const SESSION_MCP_REGISTRATION_ENV = 'HAPPIER_SESSION_MCP_REGISTRATION_ID';
 
 /** Session tool metadata shared by the client and its owning host endpoint. */
 export const SESSION_MCP_TOOL_SOURCES_META_KEY = 'happier/tool-sources';

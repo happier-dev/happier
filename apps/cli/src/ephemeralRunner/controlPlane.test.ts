@@ -1,16 +1,15 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
+import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RunnerActivationBindingV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { RunnerClaimV1Schema, RunnerEndpointFactsV1Schema } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import type { RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
@@ -31,8 +30,8 @@ import { createEphemeralRunnerHttpControlConnection, EphemeralRunnerControlHttpE
 const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
 
 function fixture() {
-  const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+  const activation = runnerActivationKeyFixture(new Uint8Array(32).fill(13));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
   const authoringCommitment = encodeBase64(new Uint8Array(32).fill(23), 'base64url');
   const artifactTarget = runnerArtifactTargetForPlatform({
     os: process.platform === 'win32' ? 'windows' : process.platform,
@@ -60,7 +59,7 @@ function fixture() {
       version: 1 as const,
       installationId: 'installation-13',
       createdAt: 1,
-      publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'),
       privateKey: encodeBase64(installation.secretKey, 'base64url'),
     },
   };
@@ -155,6 +154,7 @@ describe('ephemeral Runner endpoint control plane', () => {
     const h = harness();
     const claims: Array<ReturnType<typeof RunnerClaimV1Schema.parse>> = [];
     const consents: unknown[] = [];
+    let activationKeyBytesAtClaim: number[] = [];
     let projectionReads = 0;
     let facts: RunnerEndpointFactsV1 | undefined;
     const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -172,6 +172,7 @@ describe('ephemeral Runner endpoint control plane', () => {
         if (path.endsWith('/claim')) {
           const claim = RunnerClaimV1Schema.parse(body);
           claims.push(claim);
+          activationKeyBytesAtClaim = [...f.activationSecretKey];
           return { claim };
         }
         if (path.endsWith('/facts')) facts = RunnerEndpointFactsV1Schema.parse(body);
@@ -189,7 +190,7 @@ describe('ephemeral Runner endpoint control plane', () => {
           return { status: 'pending', activation: { review: {
             ...sidecars, sealedLaunchManifest, authoringCommitment: f.binding.authoringCommitment,
             launchManifestCommitment: h.review.launchManifestCommitment, agentTargetKey,
-            endpointFactsProof: { activationSignature: facts.activationSignature, installationSignature: facts.installationSignature },
+            endpointFactsProof: { installationSignature: facts.installationSignature },
           } } };
         }
         return { status: init.method === 'DELETE' ? 'declined' : 'stored' };
@@ -205,6 +206,8 @@ describe('ephemeral Runner endpoint control plane', () => {
 
     h.settleTerminal({ status: 'completed' });
     await expect(controller.run()).resolves.toEqual({ status: 'completed' });
+    // Every statement after the claim is signed by the installation alone.
+    expect(activationKeyBytesAtClaim).toEqual(new Array(32).fill(0));
     expect(projectionReads).toBe(2);
     expect(claims).toHaveLength(1);
     expect(h.ui.reviewAndRequestConsent).toHaveBeenCalledOnce();
@@ -336,11 +339,10 @@ describe('ephemeral Runner endpoint control plane', () => {
     expect(h.events.filter((event) => event === 'decline')).toHaveLength(1);
   });
 
-  it.each(['classical', 'rotated', 'substituted'] as const)('publishes the challenged Runner facts to the %s Account recipient', async (kind) => {
+  it.each(['current', 'substituted'] as const)('publishes the challenged Runner facts to the %s Account recipient', async (kind) => {
     const f = fixture();
     const h = harness();
     const incumbent = tweetnacl.sign.keyPair();
-    const classical = tweetnacl.box.keyPair();
     const current = await createXWingDraft11Recipient(new Uint8Array(32).fill(54));
     const signingSeed = new Uint8Array(32).fill(55);
     const digest = encodeBase64(new Uint8Array(32).fill(56), 'base64url');
@@ -354,18 +356,13 @@ describe('ephemeral Runner endpoint control plane', () => {
     };
     const recipient = {
       mode: 'e2ee' as const, creatorAccountId: f.binding.creatorAccountId, accountSigningPublicKey: locator,
-      contentPublicKey: encodeBase64(classical.publicKey, 'base64url'),
-      contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-        accountSigningSecretKey: incumbent.secretKey, contentPublicKey: classical.publicKey,
-      }), 'base64url'),
-      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classical.publicKey),
-      ...(kind === 'classical' ? {} : { accountRecipient: {
+      accountRecipient: {
         recipientEd25519Pk: locator, signedXWingRecipient: { binding: proof,
           possessionSignature: encodeBase64(await signAccountMlDsa65(
             createAccountRecoveryRotationPossessionSigningInputV1(proof), signingSeed, tweetnacl.randomBytes,
           ), 'base64url'),
         },
-      } }),
+      },
     };
     const binding = { ...f.binding, endpointFactsRecipient: recipient };
     const controller = createEphemeralRunnerController({
@@ -387,13 +384,11 @@ describe('ephemeral Runner endpoint control plane', () => {
     expect(content?.t).toBe('encrypted');
     if (content?.t !== 'encrypted') throw new Error('Expected encrypted endpoint facts');
     const envelope = decodeBase64(content.c, 'base64url');
-    const opened = kind === 'classical'
-      ? openBoxBundleWithSecretKey({ bundle: envelope, recipientSecretKey: classical.secretKey })
-      : await openXWingBoxV1WithPortableKem({
-        envelope, recipient: current, purpose: 'runner-endpoint-facts',
-        context: new TextEncoder().encode(createCanonicalJsonSigningInput(binding)),
-      });
-    if (kind === 'rotated') expect(envelope[0]).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+    const opened = await openXWingBoxV1WithPortableKem({
+      envelope, recipient: current, purpose: 'runner-endpoint-facts',
+      context: new TextEncoder().encode(createCanonicalJsonSigningInput(binding)),
+    });
+    expect(envelope[0]).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     expect(opened).not.toBeNull();
     expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ directory: '/workspace/project' });
   });

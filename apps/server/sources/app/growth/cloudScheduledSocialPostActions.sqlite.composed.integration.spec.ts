@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, onTestFinished } from 'vitest';
 
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -19,7 +20,6 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { computeExternalActionRequestEnvelopeDigestV1, HAPPIER_CLOUD_PLANS_CONFIG_V1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createDaemonExternalActionContributedInvoker } from '../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker';
@@ -318,7 +318,7 @@ it.each([
                     },
                 });
             onTestFinished(() => runtime.dispose());
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const surface = operation === 'agent' || operation === 'mcp' ? operation : operation === 'background' ? 'plugin' : 'ui';
             const envelope = { v: 1 as const, requestId: randomUUID(), target: { kind: 'machine' as const, machineId: 'account-host' },
                 input: { action: { pluginId: social.manifest.id, localId }, input } };

@@ -5,6 +5,7 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import {
   hashProcessCommand,
+  keepSessionLaunchEnvironment,
   writeSessionMarker,
 } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
@@ -12,6 +13,8 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 
 export async function persistAcceptedSpawnMarker(params: Readonly<{
   trackedSession: TrackedSession;
+  respawnEnvironmentOwner?: Parameters<typeof keepSessionLaunchEnvironment>[0]['owner'];
+  explicitLaunchEnvironment?: Record<string, string>;
   deviceLocalSecretStorage: DeviceLocalSecretStorage;
   readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
   processPid?: number;
@@ -88,6 +91,8 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       })
     : undefined;
 
+  const requesterWorkAttributionV1 = trackedSession.requesterWorkAttributionV1
+    ?? trackedSession.spawnOptions.requesterWorkAttributionV1;
   const marker: Parameters<typeof writeSessionMarker>[0] = {
     trackingKey: trackedSession.trackingKey,
     pid: processPid,
@@ -111,8 +116,9 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       ? { materializedStateObservationBinding: trackedSession.materializedStateObservationBinding }
       : {}),
     ...(trackedSession.commandSecretCustody ? { commandSecretCustody: trackedSession.commandSecretCustody } : {}),
-    ...(trackedSession.spawnOptions.requesterWorkAttributionV1
-      ? { requesterWorkAttributionV1: trackedSession.spawnOptions.requesterWorkAttributionV1 } : {}),
+    ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+    ...(trackedSession.connectedAccountDelivery?.requesterAccountId === null
+      ? { brokerConnectedAccountDeliveryWithheld: true } : {}),
     ...(trackedSession.scopedSessionRequester ? { scopedSessionRequester: trackedSession.scopedSessionRequester } : {}),
     ...(trackedSession.agentRuntimeDaemonServiceAuthorityFilePath
       ? {
@@ -140,6 +146,12 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
       : {}),
   };
   await writeSessionMarker(marker);
+  if (canonicalSessionId && !trackedSession.scopedSessionRequester && params.respawnEnvironmentOwner && params.explicitLaunchEnvironment) {
+    await keepSessionLaunchEnvironment({
+      sessionId: canonicalSessionId, owner: params.respawnEnvironmentOwner,
+      environmentVariables: params.explicitLaunchEnvironment, deviceLocalSecretStorage: params.deviceLocalSecretStorage,
+    });
+  }
   if (marker.requesterWorkAttributionV1) {
     trackedSession.requesterWorkAttributionV1 = marker.requesterWorkAttributionV1;
   }

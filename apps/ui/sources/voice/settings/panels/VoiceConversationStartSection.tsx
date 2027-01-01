@@ -58,7 +58,9 @@ export function VoiceConversationStartSection(props: Readonly<{
           connectToTrigger={true}
           rowKind="item"
           popoverBoundaryRef={props.popoverBoundaryRef}
-          itemTrigger={{ title: t(SETTING.titleKey), showSelectedSubtitle: false }}
+          itemTrigger={{ title: t(SETTING.titleKey), showSelectedSubtitle: false,
+            // Its choices are sentences: under the label the field spans the row and shows them whole.
+            itemProps: { accessoryLayout: 'stacked' } }}
           items={[
             { id: 'continue', title: t('settingsVoice.local.conversation.rootSessionPolicy.continueTitle'),
               subtitle: t('settingsVoice.local.conversation.rootSessionPolicy.continueSubtitle') },

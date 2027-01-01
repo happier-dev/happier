@@ -3,7 +3,6 @@ import type { MachinePageTabParams } from './machinePageTabQuery';
 import type { MachineSubPageId } from './machineSubPages';
 import { machinePageTabQuery } from './machinePageTabQuery';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
-import type { ComputerTargetV1 } from '@happier-dev/protocol/computer/v1';
 import type { MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 
@@ -76,7 +75,6 @@ export function machinePageHref(input: Readonly<{
     page?: MachineSubPageId;
     /** The Agent the Agents page opens on. */
     agentId?: string;
-    voiceSummon?: ComputerTargetV1['kind'];
     arrival?: boolean;
 }>): `/settings/machines/${string}` | `/machines/${string}` {
     const path = `${machinesIndexHref(input.door)}/${encodeURIComponent(input.target.machineId)}${input.page ? `/${input.page}` : ''}` as const;
@@ -84,7 +82,6 @@ export function machinePageHref(input: Readonly<{
     const serverId = input.target.serverId?.trim();
     if (serverId) query.push(`serverId=${encodeURIComponent(serverId)}`);
     if (input.agentId) query.push(`agentId=${encodeURIComponent(input.agentId)}`);
-    if (input.voiceSummon) query.push(`voiceSummon=${input.voiceSummon}`);
     if (input.arrival) query.push('arrival=1');
     if (input.tab) {
         for (const [key, value] of Object.entries(machinePageTabQuery(input.tab))) query.push(`${key}=${encodeURIComponent(value)}`);

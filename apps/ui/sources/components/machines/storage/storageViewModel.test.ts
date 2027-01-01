@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { HappierStorageSummaryV1 } from '@happier-dev/protocol/storage/storageV1';
 
+import { t } from '@/text';
+
 import { describeStorageVerdict, storageReasonLabel, storageCategoryTitle } from './storageReasonPresentation';
 import { parseCustomScanTime, parseCustomStorageDays } from './storageTidyChoices';
 import {
     buildStorageRing,
     describeStorageCategoryTrailing,
+    describeStorageFailure,
     describeStorageSentence,
     formatStorageSize,
     isStorageCategoryPartial,
@@ -14,6 +17,15 @@ import {
     selectStorageTabView,
     storageVolumeName,
 } from './storageViewModel';
+
+it('explains a typed local-history refusal without displaying its internal diagnostics', () => {
+    expect(describeStorageFailure({
+        reason: 'request_failed', errorCode: 'agent_error', error: 'private fixture detail',
+    }, { closedCopyOnly: true })).toMatchObject({
+        reason: t('machineStorage.localHistory.sourceUnavailable'),
+        diagnosticCode: 'agent_error',
+    });
+});
 
 const GB = 1_000_000_000;
 type Category = HappierStorageSummaryV1['categories'][number];

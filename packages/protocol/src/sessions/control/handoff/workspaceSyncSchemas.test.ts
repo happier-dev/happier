@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../machines/identity/installationRecipientV1.testkit.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../../../crypto/base64.js';
 
 import { zodSchemaToJsonSchemaObject } from '../../../actions/actionInputJsonSchema.js';
@@ -26,6 +26,7 @@ import {
   WORKSPACE_SYNC_CONFLICT_PAGE_MAX_ITEMS,
   WorkspaceSyncEntryExpectationV1Schema,
   WorkspaceSyncLegacyStateInspectionV1Schema,
+  WorkspaceSyncStatusWatchResultV1Schema,
   WorkspaceSyncRelationshipV1Schema,
   WorkspaceSyncTargetBootstrapPrepareResultV1Schema,
   WorkspaceSyncTargetBootstrapPrepareV1Schema,
@@ -64,7 +65,7 @@ describe('workspace sync protocol schemas', () => {
   it('carries a nonblocking preserved-state diagnostic without implying a quarantine', () => {
     const preserved = { status: 'preserved', path: '/home/example/workspace-replication' };
     expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse(preserved)).toEqual(preserved);
-    expect(WorkspaceSyncLegacyStateInspectionV1Schema.safeParse({ ...preserved, quarantinePath: '/elsewhere' }).success).toBe(false);
+    expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse({ ...preserved, quarantinePath: '/elsewhere' })).toEqual(preserved);
   });
 
   it('preserves coincident cross-owner copy locators until target qualification while relationships stay graph-local', () => {
@@ -241,7 +242,8 @@ describe('workspace sync protocol schemas', () => {
       path: '/private/state/workspace-replication',
       reason: 'unrecognized_entries',
     })).toMatchObject({ status: 'legacy_workspace_sync_state_unknown' });
-    expect(WorkspaceSyncLegacyStateInspectionV1Schema.safeParse({ status: 'absent', cleanup: true }).success).toBe(false);
+    expect(WorkspaceSyncLegacyStateInspectionV1Schema.parse({ status: 'absent', cleanup: true })).toEqual({ status: 'absent' });
+    expect(WorkspaceSyncStatusWatchResultV1Schema.parse({ changed: false, snapshot: {} })).toEqual({ changed: false });
   });
 
   it('defines relationship runtime identity without mutable settings metadata', () => {
@@ -592,11 +594,14 @@ describe('workspace sync protocol schemas', () => {
       digest: 'a'.repeat(40),
       size: 5,
     })).toMatchObject({ status: 'text', text: 'hello' });
-    expect(ReadWorkspaceSyncFileResultV1Schema.safeParse({
+    expect(ReadWorkspaceSyncFileResultV1Schema.parse({
       status: 'binary',
       bytes: 'must-not-cross-the-status-boundary',
       digest: 'a'.repeat(40),
       size: 5,
+    })).toEqual({ status: 'binary', digest: 'a'.repeat(40), size: 5 });
+    expect(ReadWorkspaceSyncFileResultV1Schema.safeParse({
+      status: 'binary', digest: 'a'.repeat(40), size: -1,
     }).success).toBe(false);
   });
 
@@ -813,11 +818,11 @@ describe('workspace sync protocol schemas', () => {
     // Installation-sealed child routing returns the actual physical writer's
     // authenticated key for retained cleanup, not a filesystem path or grant.
     const physicalEndpoint = { machineId: 'physical-target-parent', installationId: 'target-parent-installation',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') };
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') };
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse({ ...result, physicalEndpoint }))
       .toEqual({ ...result, physicalEndpoint });
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.safeParse({ ...result,
-      physicalEndpoint: { ...physicalEndpoint, installationPublicKey: 'invalid' } }).success).toBe(false);
+      physicalEndpoint: { ...physicalEndpoint, installationMlDsa65PublicKey: 'invalid' } }).success).toBe(false);
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.safeParse({ ...result,
       physicalEndpoint: { ...physicalEndpoint, role: 'manage' } }).success).toBe(false);
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.safeParse({ ...result, rootPath: '/leaked/path' }).success).toBe(false);
@@ -973,18 +978,20 @@ describe('workspace sync protocol schemas', () => {
 
   it('retains the physical installation endpoint before preparation without changing chosen-target approval', () => {
     const physicalEndpoint = { machineId: 'physical-target-parent', installationId: 'target-parent-installation',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') };
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') };
     const approval = { v: 1, consequences: ['replace_nonempty_workspace_target'], serverId: 'srv_target_home',
       machineId: 'chosen-target-child', canonicalRoot: '/child/project', rootFingerprint: 'b'.repeat(64),
       operationId: 'target-workspace-operation' };
     for (const result of [{ type: 'not_required' }, { type: 'approval_required', approval }]) {
+      expect(HandoffTargetReplacementPreflightResultV1Schema.parse({ type: 'not_required', approval }))
+        .toEqual({ type: 'not_required' });
       // Ordinary preflight responses remain unchanged. The optional witness
       // addresses cleanup if a later preparation acknowledgement is lost.
       expect(HandoffTargetReplacementPreflightResultV1Schema.parse(result)).toEqual(result);
       expect(HandoffTargetReplacementPreflightResultV1Schema.parse({ ...result, physicalEndpoint }))
         .toEqual({ ...result, physicalEndpoint });
       expect(HandoffTargetReplacementPreflightResultV1Schema.safeParse({ ...result,
-        physicalEndpoint: { ...physicalEndpoint, installationPublicKey: 'invalid' } }).success).toBe(false);
+        physicalEndpoint: { ...physicalEndpoint, installationMlDsa65PublicKey: 'invalid' } }).success).toBe(false);
       expect(HandoffTargetReplacementPreflightResultV1Schema.safeParse({ ...result,
         physicalEndpoint: { ...physicalEndpoint, role: 'manage' } }).success).toBe(false);
       const targetWorkspace = { id: 'physical-target-row', serverId: approval.serverId,

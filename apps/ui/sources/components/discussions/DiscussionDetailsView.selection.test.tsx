@@ -93,6 +93,9 @@ const repositoryCreate = vi.hoisted(() =>
 const repositoryPost = vi.hoisted(() =>
   vi.fn(async () => ({ kind: 'failed', errorCode: 'test-stop' })),
 );
+const repositoryReply = vi.hoisted(() =>
+  vi.fn(async (): Promise<{ kind: string; errorCode?: string }> => ({ kind: 'failed', errorCode: 'discussion_read_denied' })),
+);
 const repositoryDismiss = vi.hoisted(() => vi.fn(() => true));
 const repositoryInviteMissing = vi.hoisted(() => vi.fn(async () => ({ kind: 'succeeded' })));
 const launchability = vi.hoisted(() => ({ current: true }));
@@ -380,6 +383,7 @@ vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', async (importOrig
       })),
       create: repositoryCreate,
       post: repositoryPost,
+      reply: repositoryReply,
       adoptPendingIntent: repositoryAdoptPendingIntent,
       dismissFailure: repositoryDismiss,
       inviteMissingAndRetry: repositoryInviteMissing,
@@ -487,7 +491,9 @@ vi.mock('@/components/discussions/DiscussionComposer', () => ({
     return null;
   },
 }));
-vi.mock('@/components/discussions/useDiscussionDraft', () => ({
+vi.mock('@/components/discussions/useDiscussionDraft', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/discussions/useDiscussionDraft')>()),
+  useDiscussionGuestPassOnDraft: () => ({ selection: null, flush: async () => {}, clear: () => {} }),
   // As the owner: a page that leaves the text to its composer reads none here.
   useDiscussionDraft: ({ composer }: { composer?: boolean }) => composer === false
     ? Object.create(draftState, { text: { value: '' }, mentions: { value: [] } })
@@ -718,6 +724,7 @@ describe('DiscussionDetailsView selection', () => {
     repositoryOptions.current = null;
     draftState.title = '';
     draftState.participants = [];
+    draftState.recipients = [];
     draftState.text = '';
     draftState.mentions = [];
     draftState.passage = null;
@@ -1169,6 +1176,61 @@ describe('DiscussionDetailsView selection', () => {
       messages[0] = parent;
       messages[1] = reply;
       snapshot.threads['discussion-a'].messages = messages;
+    }
+  });
+
+  it('points an answer that was given before to the earlier one, says what is newer and asks again once', async () => {
+    const thread = snapshot.threads['discussion-a'];
+    const original = thread.messages;
+    const agent = original[1]!;
+    const { messageRef: _ref, ...base } = agent;
+    const row = (id: string, seq: number, text: string, answers: string | null, change: object = {}) => openedMessage({ ...base, id, seq, createdAt: seq,
+      content: { v: 1, parts: [{ t: 'text', text }] }, ...(answers ? { replyTarget: { kind: 'message', messageId: answers } } : {}), ...change });
+    const asked = (id: string, seq: number, text: string, answers: string | null = null) => row(id, seq, text, answers, { producerV1: null });
+    const pointer = '[I answered that before](/discussions/discussion-a?messageId=q1)\n\nNothing newer has come in since then.';
+    const messages = [asked('q1', 3, 'Why did orders fall?'),
+      // Another Agent answered the same question later: its answer is not the one that is meant.
+      row('a1', 4, 'As many visitors as before. **Fewer** of them bought.', 'q1'),
+      row('a1-other', 5, 'I think it was the weather.', 'q1', { producerV1: { v: 1, kind: 'agent', sessionId: 'session-other' } }),
+      asked('q2', 6, 'Did fewer people come?'), row('a2', 7, pointer, 'q2'),
+      asked('q3', 8, 'And were there fewer visitors?'), row('a3', 9, pointer.replace('q1', 'q2'), 'q3'),
+      asked('q4', 10, 'Something else'), row('a4', 11, pointer.replace('q1', 'gone'), 'q4')];
+    thread.messages = [...original, ...messages] as typeof original;
+    const view = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} active />;
+    readParticipants.mockResolvedValue({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
+      ownerAccountId: 'viewer', access: 'owner', grants: [],
+      participants: [{ participant: { kind: 'session', sessionId: 'session-a' }, answerPolicy: 'when_addressed', createdAt: 1 }] }) });
+    try {
+      const screen = await renderScreen(view);
+      for (const id of ['a2', 'a3']) {
+        const quote = screen.findByTestId(`discussion-earlier-answer-${id}-quote.text`)?.props.children;
+        expect(quote).toBe('As many visitors as before. Fewer of them bought.');
+        expect(screen.findByTestId(`discussion-earlier-answer-${id}-newer`)?.props.children).toBe('Nothing newer has come in since then.');
+      }
+      // The earlier answer isn't here: the message stays readable as it was written.
+      expect(screen.findByTestId('discussion-earlier-answer-a4')).toBeNull();
+      await press(screen, 'discussion-earlier-answer-a2-quote');
+      expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('messageId=a1'));
+
+      await press(screen, 'discussion-earlier-answer-a2-look-again');
+      await press(screen, 'discussion-earlier-answer-a2-look-again');
+      expect(screen.findByTestId('discussion-earlier-answer-a2-look-again-failure')).not.toBeNull();
+      const sent = repositoryReply.mock.calls as unknown as Array<[Record<string, unknown>]>;
+      expect(sent).toHaveLength(2);
+      expect(sent[1]![0]).toEqual(sent[0]![0]);
+      expect(sent[0]![0]).toMatchObject({ discussionId: 'discussion-a', replyTarget: { kind: 'message', messageId: 'a2' },
+        content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'session-a' } }, { t: 'text' }] } });
+
+      thread.messages = [...thread.messages, asked('again', 12, 'Please look at this again.', 'a2')] as typeof original;
+      await screen.update(<DiscussionDetailsView {...view.props} />);
+      expect(screen.findByTestId('discussion-earlier-answer-a2-quote')).not.toBeNull();
+      expect(screen.findByTestId('discussion-earlier-answer-a2-look-again')).toBeNull();
+      // What was asked again quotes that answer by its words, never by its link.
+      expect(screen.findByTestId('discussion-reply-quote-again.text')?.props.children).toBe('I answered that before. Nothing newer has come in since then.');
+      expect(screen.findByTestId('discussion-earlier-answer-a3-look-again')).not.toBeNull();
+    } finally {
+      thread.messages = original;
+      repositoryReply.mockClear();
     }
   });
 
@@ -3057,6 +3119,63 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryRefreshDiscussion).toHaveBeenCalledWith('discussion-a');
   });
 
+  it('reads the people again with Try again when they could not be read either', async () => {
+    snapshot.threads['discussion-a'].status = 'offline';
+    draftState.recipients = [{ kind: 'account', accountId: 'mention-private-456' }] as never;
+    readParticipants.mockReset().mockResolvedValue({ kind: 'failed', errorCode: 'offline' });
+    const screen = await renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    const asked = readParticipants.mock.calls.length;
+    expect(asked).toBeGreaterThan(0);
+    await press(screen, 'session-discussion-freshness-action');
+    expect(readParticipants.mock.calls.length).toBe(asked + 1);
+  });
+
+  it('says in the People panel that the people could not be read, and reads them with Try again', async () => {
+    const { createDiscussionRightSidebarPanelsStore, DiscussionRightSidebarPanelsContext } = await import('./discussionRightSidebarPanels');
+    const store = createDiscussionRightSidebarPanelsStore();
+    function PublishedPeople() {
+      return <>{React.useSyncExternalStore(store.subscribe, store.read, store.read)?.discussionParticipants ?? null}</>;
+    }
+    const answer = await readParticipants();
+    readParticipants.mockReset().mockResolvedValue({ kind: 'failed', errorCode: 'server_error' });
+    const screen = await renderScreen(<DiscussionRightSidebarPanelsContext.Provider value={store}>
+      <DiscussionDetailsView active target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />
+      <PublishedPeople />
+    </DiscussionRightSidebarPanelsContext.Provider>);
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-roster-failed')).not.toBeNull());
+    readParticipants.mockReset().mockResolvedValue(answer);
+    await press(screen, 'discussion-roster-retry');
+    await vi.waitFor(() => expect(screen.findByTestId('discussion-participants-leave')).not.toBeNull());
+    expect(screen.findByTestId('discussion-roster-failed')).toBeNull();
+  });
+
+  it('opens the Invite of the page from To, only for somebody who may invite', async () => {
+    const capabilities = snapshot.threads['discussion-a'].summary.capabilities;
+    const before = capabilities.manageAccess;
+    const answer = await readParticipants();
+    readParticipants.mockReset().mockResolvedValue({ ...answer, value: { ...answer.value, participants: [] } });
+    draftState.recipients = [{ kind: 'account', accountId: 'mention-private-456' }] as never;
+    const inviteFromTo = () => (composerProps.current?.recipients as { onInviteAgent?: () => void } | undefined)?.onInviteAgent;
+    const render = () => renderScreen(<DiscussionDetailsView active
+      target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+    try {
+      capabilities.manageAccess = true;
+      const screen = await render();
+      await vi.waitFor(() => expect(inviteFromTo()).toBeTypeOf('function'));
+      expect(screen.findByTestId('discussion-invite-access')).toBeNull();
+      await act(async () => inviteFromTo()!());
+      expect(screen.findByTestId('discussion-invite-access')).not.toBeNull();
+      await screen.unmount();
+      capabilities.manageAccess = false;
+      await render();
+      await vi.waitFor(() => expect((composerProps.current?.recipients as { answers?: unknown } | undefined)?.answers).toBeTruthy());
+      expect(inviteFromTo()).toBeUndefined();
+    } finally {
+      capabilities.manageAccess = before;
+    }
+  });
+
   it('offers Close tab when access to the conversation is removed', async () => {
     const thread = snapshot.threads['discussion-a'];
     const previousStatus = thread.status;
@@ -3570,6 +3689,44 @@ describe('DiscussionDetailsView selection', () => {
     expect(repositoryPost).toHaveBeenLastCalledWith(expect.objectContaining({ reviewedAudience: 'seen-once' }));
   });
 
+  it('names apart who cannot open an encrypted Discussion, and still sends', async () => {
+    const summary = (readyCount: number, plain_account = 0, encryption_setup_required = 0) => ({ readyCount, pendingCount: 0,
+      unavailableCounts: { plain_account, encryption_setup_required, encryption_inconsistent: 0 } });
+    const grant = (principal: object, name: string, readiness?: object) => ({ principal, accessLevel: 'edit', createdByAccountId: 'viewer',
+      createdAt: 1, display: { name }, ...(readiness ? { readiness } : {}) });
+    const account = (id: string, readiness?: object) => grant({ kind: 'account', accountId: id }, id, readiness);
+    const answer = (names: readonly string[], grants: readonly object[]) => async (id: string, signal?: AbortSignal, includeAudience?: true) => {
+      const base = await readers('seen-once', names)(id, signal, includeAudience);
+      return { ...base, value: DiscussionParticipantsListResponseV1Schema.parse({ ...base.value, grants }) };
+    };
+    const shows = async (names: readonly string[], grants: readonly object[]) => {
+      readParticipants.mockReset().mockImplementation(answer(names, grants));
+      const screen = await renderScreen(<DiscussionDetailsView active
+        target={{ kind: 'discussion', address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+      await act(async () => { (composerProps.current?.onCarriesMaterialChange as (carries: boolean) => void)(true); });
+      const text = screen.getTextContent();
+      expect(composerProps.current?.isSendDisabled).toBe(false);
+      await screen.unmount();
+      return text;
+    };
+
+    const mixed = await shows(['Pasqual', 'nora_kiln'], [account('Pasqual', summary(1)), account('nora_kiln', summary(0, 1)),
+      grant({ kind: 'team', teamId: 'crew' }, 'Shop crew', summary(2, 0, 1))]);
+    expect(mixed).toContain('Visible to Pasqual and anyone who joins the Team later. nora_kiln can’t open this Discussion: their account isn’t encrypted. '
+      + 'Some people in Shop crew can’t open this Discussion until they finish encryption setup');
+    expect(mixed).not.toContain('Can’t open it');
+
+    // Nobody but the writer can read it by now.
+    expect(await shows(['nora_kiln'], [account('nora_kiln', summary(0, 1))]))
+      .toContain('Visible to only you. nora_kiln can’t open this Discussion: their account isn’t encrypted');
+    expect(await shows(['Pasqual'], [account('Pasqual', summary(1)), grant({ kind: 'team', teamId: 'crew' }, 'Shop crew', summary(2, 1))]))
+      .toContain('Visible to Pasqual. Some people in Shop crew can’t open this Discussion: their accounts aren’t encrypted');
+    // A key that is still on its way arrives by itself, and an older Home says nothing about it.
+    const waiting = await shows(['Pasqual', 'Lena'], [account('Pasqual', { ...summary(0), pendingCount: 1 }), account('Lena')]);
+    expect(waiting).toContain('Visible to Pasqual, Lena');
+    expect(waiting).not.toContain('can’t open');
+  });
+
   it('sends nothing to somebody added in between, and lets the same post go out once its readers were reviewed again', async () => {
     readParticipants.mockReset().mockImplementation(readers('seen-again', ['Pasqual', 'Lena']));
     failedPost('discussion_audience_changed', 'retry');
@@ -3766,13 +3923,14 @@ describe('DiscussionDetailsView selection', () => {
       },
     };
     draftState.text = 'Refused opener';
-    const screen = await renderScreen(
+    const renderNewDiscussion = () => (
       <DiscussionDetailsView
         target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' },
           ...(inSession ? { anchor: { kind: 'session', sessionId: 'session-a' } } : {}) }}
         active
-      />,
+      />
     );
+    const screen = await renderScreen(renderNewDiscussion());
 
     expect(composerProps.current?.disabled).toBe(false);
     expect(
@@ -3790,10 +3948,25 @@ describe('DiscussionDetailsView selection', () => {
       : inSession ? 'You can no longer post in this Session.' : 'Permission denied');
     expect(screen.findByTestId('session-discussion-mutation-retry')).toBeNull();
 
+    repositoryDismiss.mockImplementationOnce(() => {
+      snapshot.mutations = {};
+      return true;
+    });
     await press(screen, 'session-discussion-mutation-dismiss');
-    expect(draftState.releaseSubmittedAttempt).toHaveBeenCalledTimes(1);
-    expect(repositoryDismiss).toHaveBeenCalledWith('create-local-failed');
+    await screen.update(renderNewDiscussion());
+
     expect(composerProps.current?.value).toMatchObject({ text: 'Refused opener' });
+    expect(screen.findByTestId('session-discussion-create-failure')).toBeNull();
+    const content = { v: 1, parts: [{ t: 'text', text: 'Refused opener' }] };
+    await act(async () => {
+      (composerProps.current?.onSend as (content: unknown) => void)(content);
+    });
+    expect(repositoryCreate).toHaveBeenCalledTimes(1);
+    expect(repositoryCreate).toHaveBeenCalledWith(expect.objectContaining({
+      creationLocalId: expect.not.stringMatching(/^create-local-failed$/),
+      messageLocalId: expect.not.stringMatching(/^create-message-failed$/),
+      content: mode ? { kind: 'doc_passage_comment', passage: draftState.passage, content } : content,
+    }));
   });
 
   it.each([

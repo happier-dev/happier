@@ -1,15 +1,16 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DiscussionInviteResultV1Schema, DiscussionPostInputV1Schema, DiscussionPostResultV1Schema,
   type DiscussionCreateInputV1 } from '../../discussions/actions.js';
-import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
-import { DiscussionSecondOpinionPreviewResponseV1Schema, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
+import { DiscussionSecondOpinionStartInputV1Schema, projectConfirmedSecondOpinionParticipantsV1, readDiscussionSecondOpinionReviewerLaunchV1, type DiscussionSecondOpinionStartInputV1, type DiscussionSecondOpinionStartResultV1 } from '../../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionPreviewResponseV1Schema, isDiscussionReviewerOnForeignMachineRefusedV1, resolveDiscussionSecondOpinionSourceGrantsV1, type DiscussionSecondOpinionPreviewInputV1,
   type DiscussionSecondOpinionPreviewV1, type DiscussionSecondOpinionSourceV1 } from '../../discussions/secondOpinion.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { locateDocPassageV1 } from '../../artifacts/artifactPassageV1.js';
 import { DocReadResultV1Schema } from '../../artifacts/artifactCollaborationActionsV1.js';
-import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1AnswerSchema, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { createPqAccountForeignMachineFailure } from '../../sessions/creation/sessionMachineEncryptionAdmission.js';
 import type { DiscussionAddressV1 } from '../../discussions/references.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actionExecutionResult.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../../discussions/idsV1.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { isPresentUserHostInvocation } from '../invocationAuthority.js';
@@ -72,13 +73,21 @@ export function prepareAnchoredDiscussionCreateV1(input: Readonly<{
   });
 }
 
-/** Mentions create the ordinary U2 addressed occurrence for each person and for a single reviewer. The quote is their exact parent. */
+/** Several reviewers answer in one Workflow where the asker names a computer and folder for it. Without one, the question itself asks each of them. */
+export function readSecondOpinionWorkflowTargetV1(request: Pick<DiscussionSecondOpinionStartInputV1, 'reviewers' | 'project'>,
+  target: ActionExecutorContext['externalActionTarget']): ActionExecutorContext['externalActionTarget'] {
+  if (request.reviewers.length < 2) return undefined;
+  if (request.project) return { kind: 'machine', machineId: request.project.machineId, project: request.project };
+  return target?.kind === 'machine' && target.project ? target : undefined;
+}
+
+/** Mentions create the ordinary U2 addressed occurrence for each person and each reviewer. The quote is their exact parent. */
 export function prepareSecondOpinionQuestionV1(input: Readonly<{
-  discussionId: string; sessionId?: string; participants?: DiscussionCreateInputV1['participants'];
+  discussionId: string; sessionIds?: readonly string[]; participants?: DiscussionCreateInputV1['participants'];
   question: string; questionLocalId: string; quoteMessageId: string;
 }>) {
   const addressed = [...(input.participants ?? []),
-    ...(input.sessionId ? [{ kind: 'session' as const, sessionId: input.sessionId }] : [])];
+    ...(input.sessionIds ?? []).map(sessionId => ({ kind: 'session' as const, sessionId }))];
   return DiscussionPostInputV1Schema.parse({ discussionId: input.discussionId, localId: input.questionLocalId,
     content: { v: 1, parts: addressed.length === 0 ? [{ t: 'text', text: input.question }]
       : addressed.flatMap((participant, index) => [{ t: 'mention', participant },
@@ -125,6 +134,7 @@ function matchesConfirmedPreview(current: DiscussionSecondOpinionPreviewV1, conf
   if (!sameStrictJsonValue(current.source, confirmed.source) || current.reviewers.length !== confirmed.reviewers.length
     || !sameStrictJsonValue(current.discussionAudienceAccountIds, confirmed.discussionAudienceAccountIds)
     || !sameStrictJsonValue(current.additionalDiscussionAccountIds ?? [], confirmed.additionalDiscussionAccountIds ?? [])
+    || current.requesterAppStartsReviewers !== confirmed.requesterAppStartsReviewers
     || !sameStrictJsonValue(current.publisher, confirmed.publisher)
     || !current.missingDiscussionSourceAccountIds.every(id => confirmed.missingDiscussionSourceAccountIds.includes(id))) return false;
   return current.reviewers.every((reviewer, index) => {
@@ -142,16 +152,16 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
   executeDraftChild: (actionId: ActionId, input: unknown, context: ActionExecutorContext, draftDigest: string) => Promise<ActionExecuteResult>,
   sameHome: ActionHomeEquivalence): Promise<ActionExecuteResult> {
   const authored = DiscussionSecondOpinionStartInputV1Schema.parse(input);
-  const actualPublisher = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId
-    : context.surface === 'agent' ? context.defaultSessionId : undefined;
+  const replay = context.approvedActionReplay;
+  const appPublication = replay?.requesterAppStartsReviewers && replay.personDecision && replay.artifactId
+    && replay.origin?.caller.kind === 'session' && context.surface === 'ui' && isPresentUserHostInvocation(context)
+    ? { sessionId: replay.origin.caller.sessionId, artifactId: replay.artifactId } : undefined;
+  const actualPublisher = appPublication?.sessionId ?? (context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId
+    : context.surface === 'agent' ? context.defaultSessionId : undefined);
   if (authored.publisherSessionId !== undefined && authored.publisherSessionId !== actualPublisher) return failure('discussion_post_denied');
   const request = { ...authored, ...(actualPublisher ? { publisherSessionId: actualPublisher } : {}) };
   const draftDigest = request.intent === 'ask' ? computeActionInputApprovalDigestV1('discussion.second_opinion.start', request) : null;
-  const multiple = request.reviewers.length > 1;
-  const workflowContext = request.project ? { ...context, externalActionTarget: { kind: 'machine' as const,
-    machineId: request.project.machineId, project: request.project } } : context;
-  if (multiple && request.intent === 'ask' && (workflowContext.externalActionTarget?.kind !== 'machine'
-    || !workflowContext.externalActionTarget.project)) return failure('target_unavailable');
+  const workflowTarget = readSecondOpinionWorkflowTargetV1(request, context.externalActionTarget);
   const sourceServerId = request.source.kind === 'session' ? request.source.message.session.serverId : request.source.passage.ref.serverId;
   if (!context.serverId || !sourceServerId || !sameHome(sourceServerId, context.serverId) || request.reviewers.some(({ selection }) => !sameHome(
     selection.kind === 'session' ? selection.session.serverId
@@ -170,7 +180,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     const result = draftDigest
       ? await executeDraftChild(actionId, childInput, childContext, draftDigest)
       : await execute(actionId, childInput, childContext);
-    return result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success
+    return result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success
       ? failure('approval_required') : result;
   };
   const preview = async () => {
@@ -206,8 +216,10 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     if (!request.confirmedPreview || !matchesConfirmedPreview(current, request.confirmedPreview)) {
       return { ok: true, result: { status: 'preview_changed', preview: current, grantedAccountIds } };
     }
-    const grants = resolveDiscussionSecondOpinionSourceGrantsV1(current);
-    if (!grants.ok) return failure(grants.errorCode);
+    if (current.requesterAppStartsReviewers && !appPublication) return failure('present_user_required');
+    const grants = resolveDiscussionSecondOpinionSourceGrantsV1(current, replay?.personDecision === true);
+    if (!grants.ok) return current.reviewers.some(isDiscussionReviewerOnForeignMachineRefusedV1)
+      ? createPqAccountForeignMachineFailure() : failure(grants.errorCode);
     for (const accountId of grants.accountIds) {
       const grant = request.source.kind === 'session'
         ? await child('session.access.grant.set', { sessionId: request.source.message.session.sessionId,
@@ -217,17 +229,25 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
       if (!grant.ok) return pending(grant);
       grantedAccountIds.push(accountId);
     }
+    // The approved question can open a private Discussion without returning it to the asking Session.
+    const publicationContext: ActionExecutorContext = grants.publishWithoutSession ? {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' },
+      externalActionExecutionAuthorization: undefined, externalActionCredential: undefined, rpcSessionAuthorization: undefined,
+      approvalOrigin: undefined, discussionReplyReturn: undefined,
+    } : context;
+    const authoredPublicationContext = appPublication && !grants.publishWithoutSession
+      ? { ...publicationContext, approvedDiscussionSessionPublication: appPublication } : publicationContext;
     stage = 'create';
     const created = await child('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
       title: request.title, quote, selectedQuote: request.selectedQuote,
       creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
-      participants: projectConfirmedSecondOpinionParticipantsV1(request) }), context);
+      participants: projectConfirmedSecondOpinionParticipantsV1(request) }), authoredPublicationContext);
     if (!created.ok) return pending(created);
     const resource = DiscussionCreateResultV1Schema.safeParse(created.result);
     if (!resource.success || !sameHome(resource.data.serverId, context.serverId)) return pending('invalid_action_output');
     discussion = { serverId: resource.data.serverId, discussionId: resource.data.discussion.id };
     stage = 'invite';
-    if (actualPublisher && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {
+    if (actualPublisher && !grants.publishWithoutSession && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {
       const publisher = await child('discussion.invite', { discussionId: discussion.discussionId,
         participant: { kind: 'session', sessionId: actualPublisher }, answerPolicy: 'when_addressed' }, context);
       if (!publisher.ok) return pending(publisher);
@@ -239,16 +259,16 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
         ? { kind: 'session', sessionId: selected.selection.session.sessionId }
         : { ...selected.selection, ...(selected.selection.kind === 'model' ? { launch: readDiscussionSecondOpinionReviewerLaunchV1(selected.selection.launch) } : {}),
           participantSlotId: selected.participantSlotId },
-      answerPolicy: 'when_addressed' }, context);
+      answerPolicy: 'when_addressed' }, publicationContext);
     if (!invited.ok) return pending(onReviewerComputer(invited, selected.selection));
     let sessionId: string;
     if (selected.selection.kind === 'session') sessionId = selected.selection.session.sessionId;
     else {
       const reservation = DiscussionInviteResultV1Schema.safeParse(invited.result);
       const resultRecord = invited.result && typeof invited.result === 'object' ? invited.result as Record<string, unknown> : {};
-      const started = SessionSpawnNewResultV1Schema.safeParse(resultRecord.sessionStart);
+      const started = SessionSpawnNewResultV1AnswerSchema.safeParse(resultRecord.sessionStart);
       if (started.success && started.data.type === 'error') return pending(onReviewerComputer(projectSessionSpawnNewRefusalFailureV1(started.data), selected.selection));
-      if (!reservation.success || !started.success || started.data.type !== 'success' || !reservation.data.modelParticipant?.sessionId) {
+      if (!reservation.success || !started.success || !reservation.data.modelParticipant?.sessionId) {
         return pending('outcome_unknown');
       }
       sessionId = reservation.data.modelParticipant.sessionId;
@@ -256,16 +276,17 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     sessionIds.push(sessionId);
     }
     stage = 'ask';
-    // Several reviewers answer through Fresh opinions; the people asked beside them are addressed here.
+    // Reviewers in Fresh opinions get the question from that Workflow; everybody else asked is addressed here.
     const question = prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId, participants: request.participants,
-      ...(multiple ? {} : { sessionId: sessionIds[0] }), question: request.question,
+      ...(workflowTarget ? {} : { sessionIds }), question: request.question,
       questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
-    const asked = await child('discussion.post', question, context);
+    const asked = await child('discussion.post', question, authoredPublicationContext);
     if (!asked.ok) return pending(asked);
     const message = DiscussionPostResultV1Schema.safeParse(asked.result);
     if (!message.success || !sameStrictJsonValue(message.data.message.messageRef.discussion, discussion)) return pending('invalid_action_output');
-    if (multiple) {
+    if (workflowTarget) {
       stage = 'workflow';
+      const workflowContext = { ...context, externalActionTarget: workflowTarget };
       const runId = deriveWorkflowReplacementId(['discussion.second_opinion', discussion, request.retry.questionLocalId]);
       const workflowInput = { runId, source: { kind: 'catalog', workflow: 'builtin:fresh-opinions' },
         inputs: { question: request.question, participants: sessionIds.map(sessionId => ({ kind: 'session', session: { serverId: discussion!.serverId, sessionId } })) },

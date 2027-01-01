@@ -94,6 +94,44 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
   } finally { await screen.unmount(); }
 });
 
+it('says that a choice was not saved and makes it again, with the exception only in Technical details', async () => {
+  const reviewId = 'choice-lost';
+  const raw = 'Lost the reply while restarting';
+  const root = buildReviewCommentFixture({ id: 'lost-root', threadId: 'lost-root', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
+    findingIdentity: 'c'.repeat(64), finding: { id: 'lost-finding', title: 'Totals subtract', summary: 'Adds nothing', severity: 'high', category: 'correctness' } });
+  let writes = 0;
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/reviews/comments') return Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null });
+    if (path.startsWith('/v1/reviews/comments/')) {
+      writes += 1;
+      return Response.json({ error: raw, errorCode: 'action_failed' }, { status: 500 });
+    }
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Lost', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Lost' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} focusThreadId={root.id} />);
+  try {
+    const notice = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.diagnosticCode === 'action_failed');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:decision:defer')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:decision:defer');
+    await vi.waitFor(() => expect(notice()).toBeDefined());
+    expect(notice()!.props.title).toBe(t('runPage.review.couldNotSaveChoice'));
+    expect(notice()!.props.title).not.toBe('runPage.review.couldNotSaveChoice');
+    expect(notice()!.props.reason ?? '').not.toContain(raw);
+    const before = writes;
+    await screen.pressByTestIdAsync('review-findings:choice-retry');
+    await vi.waitFor(() => expect(writes).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(notice()).toBeDefined());
+  } finally { await screen.unmount(); }
+});
+
 it('offers to open a finding again on its page when a round found what the person had marked fixed', async () => {
   const reviewId = 'fixed-found-again';
   const base = buildReviewCommentFixture({ id: 'fixed-root', threadId: 'fixed-root', reviewId, accountId: 'alice', state: 'resolved',
@@ -117,6 +155,9 @@ it('offers to open a finding again on its page when a round found what the perso
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:decision:reopen')).not.toBeNull());
     expect(screen.findHostByTestId('review-detail:decision:accept')).toBeNull();
+    // It says what the person decided, as its row does.
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).toContain(t('session.reviewFindings.status.accept'));
     await screen.pressByTestIdAsync('review-detail:decision:reopen');
     await vi.waitFor(() => expect(sent.join()).toContain('"toState":"open"'));
   } finally { await screen.unmount(); }

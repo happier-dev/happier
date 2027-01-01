@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
@@ -7,7 +7,6 @@ import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protoc
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     computeExternalActionRequestEnvelopeDigestV1, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import nacl from 'tweetnacl';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionFixture, createExistingSessionDirectoryPreflightResult } from '@/dev/testkit';
@@ -264,7 +263,7 @@ describe('default Action original Home selection', () => {
                 provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
             expect(await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, { serverId: homeId }, { token })).toBe(true);
             const custodian = { accountId: 'alice', displayName: 'Alice' };
-            const installation = nacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const session = createSessionFixture({ id: 'bob-session', serverId: homeId, active: false,
                 metadata: { path: '/workspace/project', host: 'alice-host', machineId: 'alice-machine', flavor: 'codex', codexSessionId: 'native-session' } });
             const sessionWire = SessionCurrentProjectionRecordV1Schema.parse({ ...session,
@@ -277,7 +276,7 @@ describe('default Action original Home selection', () => {
             const confirm = vi.fn(async () => true);
             const confirmedSpawnRequests = new Set<string>();
             const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
-                installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+                installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 // A foreign direct spawn is admitted only for a classified Machine; this guest uses a full-access one.
                 accessClass: 'full' as const,
                 access: { custodian, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };

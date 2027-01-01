@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
   AgentSessionCompactRequest,
   AgentSessionCompactResult,
@@ -56,6 +57,10 @@ export type CodexAppServerEvent =
       skills: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>['skills'];
     }>)
   | (CodexAppServerEventBase & NativeCompactionObservation)
+  | (CodexAppServerEventBase & Omit<
+      Extract<AgentSessionRuntimeEvent, { kind: 'runtime-activity-snapshot' }>,
+      'sequence' | 'sessionId' | 'emittedAtMs'
+    >)
   | (CodexAppServerEventBase & Readonly<{
       kind: 'message-delta';
       turnId?: string;
@@ -87,6 +92,8 @@ export type CodexAppServerEvent =
       kind: 'turn-start';
       startedBy?: string;
     }>)
+  | (CodexAppServerTurnEventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-permission-observed' }>,
+      'kind' | 'runningPermissionMode' | 'selectedPermissionMode'>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-progress';
       retry?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry'];
@@ -95,6 +102,7 @@ export type CodexAppServerEvent =
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-complete';
       lengthStop?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
+      interruptedAnswerMessageIds?: string[];
     }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-failed';
@@ -173,6 +181,7 @@ export type CodexAppServerSendOptions = Readonly<{
   localInputIds?: readonly string[];
   turnId?: string;
   deliverAs?: 'steer' | 'followUp';
+  followsSessionPolicy?: true;
   modelId?: string;
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];
@@ -215,6 +224,8 @@ export type CodexAppServerSession = Readonly<{
   updateConfig?(update: Readonly<{
     modelId?: string;
     permissionMode?: string;
+    workspaceWrites?: RoleWorkspaceWritesV1;
+    activeSessionPolicyTurnId?: string;
     collaborationModeId?: string;
     configOption?: Readonly<Record<string, unknown>>;
   }>): Promise<void>;

@@ -1,7 +1,7 @@
 import type { StoredCredentials } from '@/persistence';
 import { SessionServerStartDispatchResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
 import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema,
+import { SessionSpawnNewResultV1AnswerSchema, SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema,
     readSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionStartTargetUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -26,7 +26,7 @@ import { createMachineSessionDirectTargetTransport } from './sessionServerStartL
 /** The reserved API consumes creation results while its delegate speaks Action vocabulary. */
 function projectActionFailure(failure: ActionExecuteFailure): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
     const cause = failure.failureCause ? { failureCause: failure.failureCause } : {};
-    const typed = SessionSpawnNewResultV1Schema.safeParse(failure.details);
+    const typed = SessionSpawnNewResultV1AnswerSchema.safeParse(failure.details);
     if (typed.success && typed.data.type === 'error') return { ...cause, ...typed.data };
     const unavailable = failure.errorCode === 'target_unavailable'
         ? readActionStartTargetUnavailableDetailsV1(failure.details) : undefined;

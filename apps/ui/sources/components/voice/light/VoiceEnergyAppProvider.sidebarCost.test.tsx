@@ -114,4 +114,66 @@ describe('Voice app provider navigation cost', () => {
         // responsive placement effects. The measured Voice budget above is zero.
         expect(sidebarCommits).toBeGreaterThan(coldSidebarCommits);
     });
+
+    it('skips VoiceEnergyAppProvider commits on unrelated voice settings and non-visual snapshot field updates', async () => {
+        let providerCommits = 0;
+        const stableChild = React.createElement(() => null);
+        await act(async () => {
+            tree = renderer.create(
+                <React.Profiler id="VoiceEnergyAppProvider" onRender={() => { providerCommits += 1; }}>
+                    <VoiceEnergyAppProvider>{stableChild}</VoiceEnergyAppProvider>
+                </React.Profiler>,
+            );
+        });
+        expect(providerCommits).toBe(1);
+        const commitsAfterMount = providerCommits;
+
+        // Unrelated voice setting mutations (ui, privacy) must NOT re-render VoiceEnergyAppProvider.
+        for (let i = 0; i < 3; i += 1) {
+            await act(async () => {
+                getStorage().setState((state) => ({
+                    settings: {
+                        ...state.settings,
+                        voice: {
+                            ...state.settings.voice,
+                            ui: {
+                                ...state.settings.voice.ui,
+                                activityFeedEnabled: !state.settings.voice.ui.activityFeedEnabled,
+                            },
+                            privacy: {
+                                ...state.settings.voice.privacy,
+                                shareFilePaths: !state.settings.voice.privacy.shareFilePaths,
+                            },
+                        },
+                    },
+                }));
+            });
+        }
+        // Non-visual snapshot field updates must NOT re-render VoiceEnergyAppProvider.
+        await act(async () => {
+            setVoiceSessionSnapshot({
+                adapterId: null,
+                sessionId: null,
+                status: 'disconnected',
+                mode: 'idle',
+                canStop: false,
+                hostedLeaseWarningMinutes: 2,
+                inputDeviceLabel: 'Built-in Mic',
+                errorMessage: 'transient',
+            });
+        });
+        expect(providerCommits).toBe(commitsAfterMount);
+
+        // Real visual lifecycle transition MUST commit immediately.
+        await act(async () => {
+            setVoiceSessionSnapshot({
+                adapterId: 'happier.voice.openai/realtime-openai',
+                sessionId: 'attempt-1',
+                status: 'connecting',
+                mode: 'idle',
+                canStop: true,
+            });
+        });
+        expect(providerCommits).toBe(commitsAfterMount + 1);
+    });
 });

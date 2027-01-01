@@ -7,6 +7,8 @@ export type PiecePictureMark = Readonly<{
   state: PieceGroup | 'unread' | 'new' | 'gone';
   /** Its step inside its group: pieces that can be done side by side share one. */
   step: number;
+  /** How far work on it is, of one: how full it is drawn while somebody works. Left out where nobody counted its steps. */
+  level?: number;
   /** Not a part of the job, only waited for: drawn round. */
   outside?: boolean;
   /** Not a piece at all: an agent, where nobody wrote a list of pieces. Drawn round, smaller and with more air. */
@@ -41,8 +43,11 @@ const MANY_PIECES = 100;
 const MANY_NARROW = { size: 14, gap: 4 } as const;
 /** An empty or tiny group still has room for its name. */
 const GROUP_COLUMNS_MIN = 3;
-/** With what its label takes from the gap beside it, the room of an ordinary name ("Understand"). */
+/** The room a group's name takes, by its length: a short one leaves its share to a long one ("Understand"). */
 const GROUP_NAME_PX = 72;
+const GROUP_NAME_MIN_PX = 56;
+const GROUP_NAME_MAX_PX = 84;
+const GROUP_NAME_LETTER_PX = 8.4;
 const ROW_GAP = 2.5;
 const ROW_MARK_MAX = 11.5;
 const ROW_MARK_MIN = 7;
@@ -50,6 +55,10 @@ const ROW_LINES = 3;
 export const PIECE_PICTURE_ROW_LABEL_PX = 112;
 export const PIECE_PICTURE_ROW_PADDING_PX = 7;
 export const PIECE_PICTURE_ROW_MIN_PX = 54;
+/** Each by itself (a folder's Sessions): large while they fill a line or two, and beyond that as large as any other piece. */
+const EACH_WIDE = { size: 38, gap: 13 } as const;
+const EACH_NARROW = { size: 23, gap: 8 } as const;
+const EACH_LINES = 2;
 const OPEN_COLUMNS = 10;
 const OPEN_GAP = 5;
 /** Beside a group's name. */
@@ -62,7 +71,7 @@ const OPEN_HEIGHT = 0.7;
 /** An opened group's marks beside the others'. */
 const OPEN_WEIGHT = 2;
 
-type Group = Readonly<{ key: string; marks: readonly PiecePictureMark[] }>;
+type Group = Readonly<{ key: string; title?: string; marks: readonly PiecePictureMark[] }>;
 
 /** A column fills from the ground: what is finished, then what moves, then what asks or can begin, and what waits on top. */
 const GROUND: Readonly<Record<PiecePictureMark['state'], number>> = {
@@ -130,12 +139,17 @@ function readAgentRows(groups: readonly Group[], width: number): number {
   return COLUMN_MAX;
 }
 
-/** The size of one column when no group is narrower than `room`: the wide groups give what the short ones lack. */
-function fitColumn(units: readonly number[], available: number, room: number, largest: number): number {
-  let wide = units;
+function readNameRoom({ title }: Group): number {
+  return title === undefined ? GROUP_NAME_PX : Math.min(GROUP_NAME_MAX_PX, Math.max(GROUP_NAME_MIN_PX, title.length * GROUP_NAME_LETTER_PX));
+}
+
+/** The size of one column when no group is narrower than its own of the `rooms`: the wide groups give what the short ones lack. */
+function fitColumn(units: readonly number[], available: number, rooms: readonly number[], largest: number): number {
+  let wide = units.map((_count, index) => index);
   for (;;) {
-    const unit = Math.min(largest, (available - room * (units.length - wide.length)) / Math.max(1, wide.reduce((sum, count) => sum + count, 0)));
-    const next = wide.filter(count => count * unit >= room);
+    const taken = rooms.reduce((sum, room, index) => wide.includes(index) ? sum : sum + room, 0);
+    const unit = Math.min(largest, (available - taken) / Math.max(1, wide.reduce((sum, index) => sum + units[index]!, 0)));
+    const next = wide.filter(index => units[index]! * unit >= rooms[index]!);
     if (next.length === wide.length || next.length === 0) return unit;
     wide = next;
   }
@@ -154,18 +168,25 @@ export function layoutPiecePicture(groups: readonly Group[], width: number, open
   // The opened group grows out of the others' room; without one every mark has the same size.
   const largest = openKey !== undefined ? OPEN_MARK_MAX : agents ? AGENT_MARK : MARK_MAX;
   // Many groups share the width before their names do: some of it always stays for the large ones.
-  const room = Math.min(GROUP_NAME_PX, available / Math.max(1, groups.length) * 0.87);
-  const unit = fitColumn(units, available, room, (largest + markGap) / (openKey === undefined ? 1 : OPEN_WEIGHT));
+  const names = groups.map(readNameRoom);
+  const share = Math.min(1, available * 0.87 / Math.max(1, names.reduce((sum, name) => sum + name, 0)));
+  const rooms = names.map(name => name * share);
+  const unit = fitColumn(units, available, rooms, (largest + markGap) / (openKey === undefined ? 1 : OPEN_WEIGHT));
   const pitches = groups.map((_group, index) => unit * weight(index));
   // Give up the gap first so dense columns keep room for the mark's outline.
   const gaps = pitches.map(pitch => agents ? Math.max(GAP, Math.min(markGap, pitch - AGENT_MARK)) : Math.min(GAP, Math.max(0, pitch - MARK_MIN)));
   const sizes = pitches.map((pitch, index) => pitch - gaps[index]!);
   const height = Math.max(1, ...columns.map((group, index) => Math.max(1, ...group.map(column => column.length)) * pitches[index]! - gaps[index]!));
+  // What the marks leave over goes to the names that need more to be read whole.
+  const drawn = units.map((count, index) => Math.max(rooms[index]!, unit * count));
+  const lacks = groups.map(({ title }, index) => Math.max(0, (title?.length ?? 0) * GROUP_NAME_LETTER_PX - drawn[index]!));
+  const spare = Math.max(0, available - drawn.reduce((sum, width) => sum + width, 0));
+  const given = Math.min(1, spare / Math.max(1, lacks.reduce((sum, lack) => sum + lack, 0)));
   const boxes: PiecePictureBox[] = [];
   const spans: PiecePictureSpan[] = [];
   let x = 0;
   columns.forEach((group, index) => {
-    const spanWidth = Math.max(room, unit * units[index]!);
+    const spanWidth = drawn[index]! + lacks[index]! * given;
     const size = sizes[index]!;
     spans.push({ key: groups[index]!.key, x, width: spanWidth, y: 0, height });
     group.forEach((column, at) => column.forEach((mark, row) => boxes.push({
@@ -208,9 +229,17 @@ export function layoutPiecePictureNarrow(group: Group, width: number): PiecePict
   return layOutLines(group, width, size, gap, Math.max(1, Math.floor((width + gap) / (size + gap))));
 }
 
-function layOutLines(group: Group, width: number, size: number, gap: number, columns: number): PiecePictureLayout {
+/** Marks that are no parts of one job: beside each other in the order they are given, so each keeps its place while it moves on. */
+export function layoutPiecePictureEach(group: Group, width: number, narrow: boolean): PiecePictureLayout {
+  const columnsOf = ({ size, gap }: Readonly<{ size: number; gap: number }>) => Math.max(1, Math.floor((width + gap) / (size + gap)));
+  const large = narrow ? EACH_NARROW : EACH_WIDE;
+  const { size, gap } = group.marks.length <= columnsOf(large) * EACH_LINES ? large : narrow ? PIECE_NARROW : { size: MARK_MAX, gap: GAP };
+  return layOutLines(group, width, size, gap, columnsOf({ size, gap }), group.marks);
+}
+
+function layOutLines(group: Group, width: number, size: number, gap: number, columns: number, marks: readonly PiecePictureMark[] = sortPieceSteps(group.marks).flat()): PiecePictureLayout {
   const pitch = size + gap;
-  const boxes = sortPieceSteps(group.marks).flat().map((mark, index) => ({
+  const boxes = marks.map((mark, index) => ({
     key: mark.key, mark, size, x: (index % columns) * pitch, y: Math.floor(index / columns) * pitch,
   }));
   const height = Math.max(1, Math.ceil(boxes.length / columns)) * pitch - gap;

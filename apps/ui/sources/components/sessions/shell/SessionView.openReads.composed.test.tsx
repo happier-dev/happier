@@ -908,8 +908,8 @@ it('shows a duration in a jumped historical window only when its closing anchor 
 });
 
 it.each([
-    { language: 'en', expected: 'Failed after 4s' },
-    { language: 'de', expected: 'Nach 4 s fehlgeschlagen' },
+    { language: 'en', expected: 'Worked for 4s' },
+    { language: 'de', expected: 'Gearbeitet: 4 s' },
 ])('shows a usage-limited turn’s failure duration in $language when the terminal row was absorbed by the reducer', async ({ language, expected }) => {
     await preloadTranslationsForSettings(language);
     setPreferredLanguageFromSettings(language);
@@ -1073,6 +1073,8 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         // composer corner, route hydration, the presented list and the Inbox summary).
         // Measured 113: the Work list's selection and stop providers below its sources, once each per hide and show;
         // nothing that reads them draws.
+        // 8ecc2f1f873 added WorkTasksPressProvider. It draws twice with SessionWorkSourcesProvider.
+        // SessionSurfacePaneUrlSync (ba4193031e5) also reads presence before its parent draws.
         expect(total, summary).toBeLessThan(118);
     } finally {
         await screen.unmount();

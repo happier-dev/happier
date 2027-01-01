@@ -46,8 +46,11 @@ describe('formatPermissionRequest privacy', () => {
     expect(spoken).not.toContain('private-');
   });
 
-  it('directs marked questions to the App in both Voice context and the spoken announcement', async () => {
-    const input = { questions: [{ id: 'marked', question: 'Enter the access phrase?', isSecret: true }] };
+  it.each([
+    { questions: [{ id: 'marked', question: 'Enter the access phrase?', isSecret: true }] },
+    { projectSecret: { name: 'SHOP_KEY', choiceId: 'give' }, questions: [{ id: 'key', question: 'Enter the access phrase?', selection: 'single',
+      options: [{ id: 'give', label: 'The key' }, { id: 'without', label: 'Go on without' }] }] },
+  ])('directs questions only the App form takes to the App in both Voice context and the spoken announcement (%j)', async input => {
     for (const presentation of ['ask', 'answer_current_turn'] as const) {
       const context = formatUserActionRequest('session', 'ask', 'AskUserQuestion', input, SHARE_ALL, presentation);
       expect(context).toMatch(/answer.*in the app/i);

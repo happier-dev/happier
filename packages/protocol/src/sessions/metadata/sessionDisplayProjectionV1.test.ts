@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from './sessionMetadataSchemasV1.js';
+import { buildSessionStopHoldV1 } from './sessionExplicitStopV1.js';
+import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema, SessionSharedMetadataV1Schema } from './sessionMetadataSchemasV1.js';
 import {
   projectSessionDisplayV1,
   SessionDisplayProjectionV1Schema,
@@ -24,6 +25,20 @@ describe('Session semantic display', () => {
     expect(Reflect.get(display.owner!, 'systemSessionKind')).toBe(kind);
     expect(display.shared).not.toHaveProperty('systemSessionKind');
     expect(display.owner).not.toHaveProperty('systemSessionV1');
+  });
+
+  it('keeps only the time of a person’s Stop in the owner display', () => {
+    const hold = buildSessionStopHoldV1({ rawSession: { id: 'helper' }, executionAuthority: 'present_user',
+      stopIntent: 'explicit_stop', requestId: 'private-stop', requestedAtMs: 42 });
+    if (hold.kind !== 'hold') throw new Error('Expected the person’s Stop to hold');
+    const display = (metadata: Parameters<typeof createSessionOwnerMetadataV1>[0]['metadata']) => {
+      const owner = createSessionOwnerMetadataV1({ metadata });
+      if (!owner.ok) throw new Error('Expected valid owner metadata');
+      return projectSessionDisplayV1({ sharedMetadata: { v: 1 }, ownerMetadata: owner.ownerMetadata });
+    };
+    expect(display({ sessionExplicitStopV1: hold.stop })).toEqual({ shared: { v: 1 }, owner: { v: 1, personExplicitStopAtMs: 42 } });
+    expect(display({ sessionExplicitStopV1: { ...hold.stop, managerSessionId: 'lead' } })).toEqual({ shared: { v: 1 }, owner: { v: 1 } });
+    expect(display({})).toEqual({ shared: { v: 1 }, owner: { v: 1 } });
   });
 
   it('projects the same admitted tuple into disjoint shared and compact owner facts', () => {

@@ -184,6 +184,7 @@ test("the webapp builder can compile the page editor preview using copied worksp
     "apps/ui/sources/sync/domains/browser/pageEdits",
     "packages/protocol/package.json",
     "packages/protocol/src",
+    "packages/visitor-script/package.json",
     "packages/visitor-script/src",
   ]) {
     assert.ok(includesSource(copiedSources, source), `webapp builder must copy ${source} before browser preparation`);
@@ -193,7 +194,7 @@ test("the webapp builder can compile the page editor preview using copied worksp
   }
   const modules = path.join(fixture, "node_modules/@happier-dev");
   fs.mkdirSync(modules, { recursive: true });
-  fs.symlinkSync(path.join(fixture, "packages/protocol"), path.join(modules, "protocol"), "junction");
+  for (const name of ["protocol", "visitor-script"]) fs.symlinkSync(path.join(fixture, "packages", name), path.join(modules, name), "junction");
   assert.equal(fs.existsSync(path.join(fixture, "packages/protocol/dist")), false);
 
   const uiPackageDir = path.join(fixture, "apps/ui");

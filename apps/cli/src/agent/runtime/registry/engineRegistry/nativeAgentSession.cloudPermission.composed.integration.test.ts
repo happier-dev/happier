@@ -37,7 +37,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
@@ -142,7 +142,7 @@ function startCloudSession(permissionMode: 'default' | 'yolo', text: string,
                     savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
                         isCurrent: async () => true,
                         snapshot: { settings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
-                            scopeKey: resolveAccountSettingsScopeKeyForToken(presentToken), connectedPurposeCatalog: {
+                            scopeKey: resolveAccountSettingsScopeKey({ token: presentToken }), connectedPurposeCatalog: {
                                 status: 'ready', revision: 1, record: { key: 'purposes',
                                     value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) },
                             } } }),

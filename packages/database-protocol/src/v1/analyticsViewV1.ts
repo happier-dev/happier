@@ -4,12 +4,14 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
     HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema,
-    type ProtocolComposableSchema, type ProtocolSchemaOutput,
+    WorkflowMetricPeriodV1ProtocolSchema, type WorkflowReadingBindingV1, type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DATABASE_PLUGIN_ID_V1 } from '../actionIdsDatabaseV1.js';
 import { SavedDatabaseQueryRefV1Schema, type SavedDatabaseQueryTrustStatusV1 } from '../savedDatabaseQueryV1.js';
+
+import { DatabaseSourcePlacementResultV1Schema } from './databaseSourcePlacementV1.js';
 
 const closed = { policy: 'closed' } as const;
 const id = defineProtocolString({ minLength: 1 });
@@ -23,15 +25,18 @@ const DatabaseQueryViewRefV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('database-query'), savedQuery: SavedDatabaseQueryRefV1Schema,
 }, closed);
 const analytics = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+export const ProductAnalyticsViewQueryV1Schema = defineProtocolUnion([
+    defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
+    defineProtocolObject({ operation: defineProtocolLiteral('overview'), input: analytics.overview.input }, closed),
+    defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
+    defineProtocolObject({ operation: defineProtocolLiteral('funnel'), input: analytics.funnelRead.hostedInput }, closed),
+]);
+export const PRODUCT_ANALYTICS_VIEW_COLLECTOR_ADMISSION_ACTION_V1 = { pluginId: 'happier.telemetry', localId: 'analytics/view-read-admission' } as const;
+
 const ProductAnalyticsViewRefV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('product-analytics'),
     collectorMachineId: id.optional(),
-    query: defineProtocolUnion([
-        defineProtocolObject({ operation: defineProtocolLiteral('trend'), input: analytics.trend.input }, closed),
-        defineProtocolObject({ operation: defineProtocolLiteral('overview'), input: analytics.overview.input }, closed),
-        defineProtocolObject({ operation: defineProtocolLiteral('breakdown'), input: analytics.breakdown.input }, closed),
-        defineProtocolObject({ operation: defineProtocolLiteral('funnel'), input: analytics.funnelRead.hostedInput }, closed),
-    ]),
+    query: ProductAnalyticsViewQueryV1Schema,
 }, closed);
 export const DataViewRefV1Schema = defineProtocolUnion([DatabaseQueryViewRefV1Schema, ProductAnalyticsViewRefV1Schema]);
 export type DataViewRefV1 = ProtocolSchemaOutput<typeof DataViewRefV1Schema>;
@@ -98,6 +103,21 @@ const ProductAnalyticsPresentationV1Schema = defineProtocolObject({
     ]),
 }, closed);
 
+export const ANALYTICS_SELECTION_READING_ACTION_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'read-analytics-selection' } as const;
+
+const ProductAnalyticsSelectionV1Schema = defineProtocolObject({
+    source: ProductAnalyticsViewRefV1Schema,
+    presentation: ProductAnalyticsPresentationV1Schema,
+}, closed);
+export type ProductAnalyticsSelectionV1 = ProtocolSchemaOutput<typeof ProductAnalyticsSelectionV1Schema>;
+
+const productAnalyticsRangeInput = 'range';
+export const ProductAnalyticsReadingInputV1Schema = defineProtocolObject({
+    selection: ProductAnalyticsSelectionV1Schema,
+    [productAnalyticsRangeInput]: WorkflowMetricPeriodV1ProtocolSchema,
+}, closed);
+export type ProductAnalyticsReadingInputV1 = ProtocolSchemaOutput<typeof ProductAnalyticsReadingInputV1Schema>;
+
 function analyticsViewSchema<const Fields extends Record<string, ProtocolComposableSchema<unknown, unknown>>>(fields: Fields) {
     return defineProtocolObject({
         ...fields,
@@ -158,14 +178,14 @@ export function canEditAnalyticsViewChartV1(access: unknown): boolean {
     return access === 'owner' || access === 'edit';
 }
 
-export function isDatabaseQueryAnalyticsViewV1<View extends AnalyticsViewDefinitionV1>(view: View): view is Extract<View, {
+export function isDatabaseQueryAnalyticsViewV1<View extends ReturnType<typeof resolveViewDefinition>>(view: View): view is Extract<View, {
     source: { kind: 'database-query' };
 }> {
     return view.source.kind === 'database-query';
 }
 
 /** Resolve the period of a View that can supply an alert series. */
-export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV1) {
+export function resolveAnalyticsViewAlertSeriesV1(view: ReturnType<typeof resolveViewDefinition>) {
     if (isDatabaseQueryAnalyticsViewV1(view)) {
         const series = view.presentation.series;
         return series === undefined
@@ -173,10 +193,35 @@ export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV
             : { ok: true, granularity: series.granularity } as const;
     }
     const { query } = view.source;
-    const bucketMs = query.operation === 'breakdown' ? undefined : query.input.bucketMs;
+    const bucketMs = productAnalyticsReadingBucketMs(query);
     return bucketMs === undefined
         ? { ok: false, code: 'series_unavailable' } as const
         : { ok: true, granularity: bucketMs } as const;
+}
+
+function productAnalyticsReadingBucketMs(query: ProductAnalyticsSelectionV1['source']['query']) {
+    switch (query.operation) {
+        case 'breakdown': return undefined;
+        case 'funnel': return query.input.bucketMs ?? query.input.comparisonBucketMs;
+        default: return query.input.bucketMs;
+    }
+}
+
+/** Pin the selected numeric chart while letting each look supply its period. */
+export function bindProductAnalyticsReadingV1(selection: ProductAnalyticsSelectionV1): WorkflowReadingBindingV1 | null {
+    const { source: { query }, presentation: { measure } } = selection;
+    const granularity = productAnalyticsReadingBucketMs(query);
+    if (granularity === undefined) return null;
+    resolveViewDefinition(selection);
+    return {
+        action: ANALYTICS_SELECTION_READING_ACTION_V1,
+        inputs: { selection },
+        measure,
+        unit: measure === 'bounceRate' || measure === 'conversionFromStart' ? 'ratio' : 'count',
+        subject: query.input.environmentId,
+        granularity,
+        rangeInput: productAnalyticsRangeInput,
+    };
 }
 
 /** Pin the exact displayed data at SQL publication and when signing or renewing delivery. */
@@ -213,6 +258,20 @@ export function encodeAnalyticsViewArtifact(definition: AnalyticsViewDefinitionI
     };
 }
 
+function openAnalyticsViewBody(body: string) {
+    return ViewArtifactBodyV1Schema.parse(JSON.parse(body));
+}
+
+/** The check offer only needs the opened View body; its authority is admitted on press. */
+export function canWatchAnalyticsViewBodyV1(body: unknown): boolean {
+    if (typeof body !== 'string') return false;
+    try {
+        return resolveAnalyticsViewAlertSeriesV1(resolveViewDefinition(openAnalyticsViewBody(body))).ok;
+    } catch {
+        return false;
+    }
+}
+
 export function openAnalyticsViewArtifact(artifact: OpenedArtifact | null): SavedAnalyticsViewV1 {
     if (!artifact || artifact.header.kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
         throw new PluginError({ code: 'analytics_view_not_found' });
@@ -220,7 +279,7 @@ export function openAnalyticsViewArtifact(artifact: OpenedArtifact | null): Save
     const title = AnalyticsViewTitleV1Schema.safeParse(artifact.header.title);
     if (!title.success || typeof artifact.body !== 'string') throw new PluginError({ code: 'analytics_view_invalid' });
     try {
-        const definition = ViewArtifactBodyV1Schema.parse(JSON.parse(artifact.body));
+        const definition = openAnalyticsViewBody(artifact.body);
         const { artifactId, ownerAccountId, access, publicAudience, sharedWithTeamScope, revision } = artifact;
         return { ...resolveViewDefinition(definition), v: definition.v, hostedDataViewId: definition.hostedDataViewId,
             title: title.data, artifactId, ownerAccountId, access, publicAudience, revision,
@@ -252,6 +311,18 @@ export const AnalyticsViewArtifactIdV1Schema = id;
 
 export const DATABASE_WORKBENCH_CHART_EDITOR_V1 = { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'saved-query-chart-editor' } as const;
 export const ANALYTICS_VIEW_DETAIL_SURFACE_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view-detail' } as const;
+export const ANALYTICS_VIEW_DETAIL_RESOURCE_ID_V1 = 'view-detail';
+export const ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1 = 'view-hosted-document';
+export const ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1 = 'view-hosted-detail';
+export const ANALYTICS_VIEW_SOURCE_PLACEMENT_ACTION_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'source-placement' } as const;
+export const AnalyticsViewSourcePlacementInputV1Schema = defineProtocolObject({
+    artifactId: AnalyticsViewArtifactIdV1Schema,
+    revision: artifactRevision.optional(),
+}, closed);
+export const AnalyticsViewSourcePlacementResultV1Schema = defineProtocolUnion([
+    DatabaseSourcePlacementResultV1Schema,
+    defineProtocolObject({ kind: defineProtocolLiteral('hosted') }, closed),
+]);
 export const DatabaseWorkbenchChartEditLaunchV1Schema = defineProtocolObject({
     editChartArtifactId: AnalyticsViewArtifactIdV1Schema,
 }, closed);
@@ -311,6 +382,12 @@ export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
     pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
 }, closed);
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
+
+export const AnalyticsViewReadAdmissionV1Schema = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('runnable'), requesterAccountId: id }, closed),
+    defineProtocolObject({ kind: defineProtocolLiteral('view-only'), refusal: id }, closed),
+]);
+export type AnalyticsViewReadAdmissionV1 = ProtocolSchemaOutput<typeof AnalyticsViewReadAdmissionV1Schema>;
 
 export const AnalyticsViewSourceEstimateV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('source-estimate'), cost: DatabaseStatementCostV1ProtocolSchema.optional(),

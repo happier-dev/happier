@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ApprovalInvolvementControl } from '@/components/sessions/agentInput/components/ApprovalInvolvementSection';
 import type { NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
 import type { ViewStyle } from 'react-native';
 import { Platform, Pressable, StyleSheet as RNStyleSheet, View } from 'react-native';
@@ -41,6 +42,7 @@ import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/
 import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
 import { NewSessionComposerCard } from '@/components/sessions/new/components/NewSessionComposerCard';
 import type { NewSessionComposerDocument } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
+import type { AgentInputChosenForStart } from '@/components/sessions/agentInput/definitions/agentInputChipInk';
 import type { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
 import type { NewSessionManagedMachineDraftModel } from '../hooks/newSessionScreenModelTypes';
 import { DOCKED_BAND_RAMP_HEIGHT } from './dockedBandGeometry';
@@ -115,6 +117,8 @@ export type NewSessionSimplePanelProps = Readonly<{
     permissionModeLock?: OrganizationPolicyLock | null;
     /** The source word for an inherited permission mode, shown on the picker's selected row only. */
     permissionModeAttribution?: string | null;
+    approvalInvolvement?: ApprovalInvolvementControl;
+    chosenForStart?: AgentInputChosenForStart;
     allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
     handlePermissionModeChange: React.ComponentProps<typeof AgentInput>['onPermissionModeChange'];
     modelMode: React.ComponentProps<typeof AgentInput>['modelMode'];
@@ -143,7 +147,7 @@ export type NewSessionSimplePanelProps = Readonly<{
      */
     renderComposerHeader?: (trailingActions: React.ReactNode) => React.ReactNode;
     composerPickerRequest?: Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>
-        | Readonly<{ kind: 'chip'; key: string; chipKey: string }>;
+        | (Readonly<{ kind: 'chip' }> & NonNullable<React.ComponentProps<typeof AgentInput>['openActionChipRequest']>);
     /** A seeded draft's first screen (its intro), above the composer: in the composer column when centred, in the page when bottom-anchored. */
     intro?: React.ReactNode;
     /** What the empty composer asks for; defaults to the ordinary session prompt. */

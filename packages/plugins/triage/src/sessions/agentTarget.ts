@@ -64,7 +64,7 @@ function readNonEmptyString(value: unknown): string | null {
 
 export async function readTriageAgentExecutionTargetV1(
     host: TriageAgentInventoryHostV1,
-    preferredAgentTargetKey: string,
+    preferredAgentTargetKey: string | undefined,
     options?: PluginCancellationOptions,
 ): Promise<TriageAgentExecutionTargetReadV1> {
     return (await readTriageInvestigationAgentV1(host, preferredAgentTargetKey, options)).selection;
@@ -73,14 +73,14 @@ export async function readTriageAgentExecutionTargetV1(
 /** Inventory owns the Account default key; the handoff consumes that decision. */
 export type TriageInvestigationAgentReadV1 = Readonly<{
     selection: TriageAgentExecutionTargetReadV1;
-    candidates: Array<{ targetKey: string; label: string }>;
+    candidates: Array<{ targetKey: string; label: string; agentId?: string }>;
     selected?: Readonly<{ targetKey: string; label: string }>;
 }>;
 
 export async function readTriageInvestigationAgentV1(
     host: TriageAgentInventoryHostV1, preferredAgentTargetKey?: string, options?: PluginCancellationOptions,
 ): Promise<TriageInvestigationAgentReadV1> {
-    const candidates: Array<{ targetKey: string; label: string }> = [];
+    const candidates: TriageInvestigationAgentReadV1["candidates"] = [];
     const unavailable = { selection: { status: 'unavailable' as const }, candidates };
     let result: unknown;
     try {
@@ -98,8 +98,11 @@ export async function readTriageInvestigationAgentV1(
         // Exactly the stored key. A prefix, a label or an `agentId` near-miss
         // resolves a DIFFERENT Agent, which is worse than resolving none.
         const key = AgentTargetKeyV2Schema.safeParse(item.targetKey);
-        if (item.enabled === true && key.success) candidates.push({ targetKey: key.data,
-            label: readNonEmptyString(item.label) ?? key.data });
+        if (item.enabled === true && key.success) {
+            const agentId = readNonEmptyString(item.agentId);
+            candidates.push({ targetKey: key.data, label: readNonEmptyString(item.label) ?? key.data,
+                ...(agentId ? { agentId } : {}) });
+        }
         if (wanted === undefined || readNonEmptyString(item.targetKey) !== wanted) continue;
         // A disabled backend is not a place to start a Session unattended.
         if (item.enabled !== true) continue;

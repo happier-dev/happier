@@ -1,3 +1,4 @@
+import { readAnsweredBeforeV1 } from './sessionInputPromptFramesV1.js';
 import { describe, expect, it } from 'vitest';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionIdSchema, DiscussionIdSchema } from '../idsV1.js';
@@ -255,6 +256,22 @@ describe('session input prompt context V1', () => {
     expect(rendered.endsWith('</session_follow>\n\nACTUAL_INPUT')).toBe(true);
   });
 
+  it('says that a followed Session waits for a person only while it does', () => {
+    const render = (primary: 'permission_required' | 'working') => renderSessionInputContextPromptV1({
+      sessionFollowUpdates: [{
+        v: 1, kind: 'session_follow_update', edge: { sourceSessionId: 'source', destinationSessionId: 'lead' },
+        reason: 'source_changed', deliveryIntent: 'context_only',
+        observed: { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 1, turn: null },
+        awareness: { v: 1, sessionId: 'source', title: 'Build the page', lifecycle: 'active', runtime: 'working', freshness: 'live',
+          operational: { primary, reasons: [primary] }, encryption: 'ready', availability: 'complete' },
+        recentMessages: [], truncated: false,
+      }],
+      transformedUserText: '',
+    });
+    expect(render('permission_required')).toContain("Build the page · active\nWaiting for a person's permission.");
+    expect(render('working')).not.toContain('permission');
+  });
+
   it('omits the block only for ordinary owner app and cli input', () => {
     expect(renderSessionInputContextBlockV1({
       provenance: { v: 1, kind: 'happierApp', actor: { kind: 'owner' } },
@@ -366,6 +383,24 @@ describe('session input prompt context V1', () => {
     // Only a returned answer is posted in the Discussion by itself.
     expect(rendered.includes('reply_delivery=')).toBe(mode === 'return');
     expect(block).not.toContain('reply_delivery=');
+  });
+
+  it('tells an Agent how to point a person to the answer it already gave, and reads that answer back', () => {
+    const render = (kind: 'person' | 'agent_session', mode: 'wait' | 'return' = 'return') => renderSessionInputContextBlockV1({
+      provenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+      discussionRequest: { discussionId: 'discussion-1', messageId: 'question-2', throughSeq: 4, sender: { kind } },
+      replyObligation: { mode, sessionId: 'answerer', requestLocalId: 'request' },
+    });
+    // What the Agent writes is what the prompt showed it, with the earlier request's id in place of ID.
+    const shown = /\[[^\]]+\]\([^)]+\)/u.exec(render('person'))![0];
+    const written = `${shown.replace('ID', 'question-1')}\n\nNothing newer has come in since then.\n`;
+    expect(readAnsweredBeforeV1(written, 'discussion-1')).toEqual({ requestMessageId: 'question-1', newer: 'Nothing newer has come in since then.' });
+    // An answer that only mentions the earlier one, or points into another Discussion, is an ordinary answer.
+    expect(readAnsweredBeforeV1(`As I said: ${written}`, 'discussion-1')).toBeNull();
+    expect(readAnsweredBeforeV1(written, 'discussion-2')).toBeNull();
+    // Another Agent, or an asker who waits for the answer, gets the answer itself.
+    expect(render('agent_session')).not.toContain('answered_before=');
+    expect(render('person', 'wait')).not.toContain('answered_before=');
   });
 
   it('preserves all escaped Discussion context facts beyond the former block cutoff', () => {
@@ -513,6 +548,24 @@ describe('session input prompt context V1', () => {
     for (let index = 1; index < markers.length; index += 1) {
       expect(rendered.indexOf(markers[index - 1]!)).toBeLessThan(rendered.indexOf(markers[index]!));
     }
+  });
+
+  it('gives the returning person the held reports in finish order across report types', () => {
+    const sessionId = SessionIdSchema.parse('worker-session');
+    const followedReport = { v: 1, workerKind: 'session', workerId: sessionId, wake: 'finished',
+      ownerState: 'settled', headline: 'SECOND_REPORT', canInspect: true } as const;
+    const returnedReply = { requestSessionId: sessionId, requestLocalId: PendingLocalIdSchema.parse('worker-input'),
+      outcome: 'answer', delivery: 'next_turn' } as const;
+    const context = {
+      transformedUserText: 'PERSON_CONTINUES', userTextPlacement: 'beforeContext' as const,
+      workerUpdates: [{ ...followedReport, finishedAtMs: 20 }], orderHeldReportsByFinish: true as const,
+      returnedAnswers: [
+        { reply: { ...returnedReply, finishedAtMs: 30 }, text: 'THIRD_REPORT' },
+        { reply: { ...returnedReply, finishedAtMs: 10 }, text: 'FIRST_REPORT' },
+      ],
+    };
+    expect(renderSessionInputContextPromptV1(context).match(/PERSON_CONTINUES|FIRST_REPORT|SECOND_REPORT|THIRD_REPORT/g))
+      .toEqual(['PERSON_CONTINUES', 'FIRST_REPORT', 'SECOND_REPORT', 'THIRD_REPORT']);
   });
 
   it('passes every block Happier adds through the inert-text transform, but never the user\'s own text', () => {

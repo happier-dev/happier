@@ -77,6 +77,10 @@ describe('stripMarkdown', () => {
       .toBe('Reply exactly PROBE_OK_2 from snake_case_name; this and that are emphasis.');
   });
 
+  it('tells a picture by its description and takes strikethrough marks off', () => {
+    expect(stripMarkdown('See ![The shop](shop.png) for ~~4.90~~ 5.90, `~~literal~~`')).toBe('See The shop for 4.90 5.90, ~~literal~~');
+  });
+
   it('does not confuse answer text with protected code or consume unmatched delimiters', () => {
     expect(stripMarkdown('\u00000\u0000 `a|b` and ``unclosed`'))
       .toBe('\u00000\u0000 a|b and ``unclosed`');

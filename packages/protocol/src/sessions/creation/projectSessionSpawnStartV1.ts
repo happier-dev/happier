@@ -1,6 +1,7 @@
 import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
+import type { AuthoredAgentParticipantSelectionV1 } from '../../discussions/executableParticipants.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import { isManagedSessionStartChoiceSourceV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
@@ -8,20 +9,26 @@ import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRo
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
 import { readSessionStartConnectedAccountLayersV1, type SessionSetupConnectedAccountsV1, type SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { APPROVAL_INVOLVEMENT_SETTING_ID, ASK_ME_APPROVAL_PROFILE_ID, parseApprovalProfileIdV1 } from '../../actions/approvalProfileIdV1.js';
+import type { AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionSpawnNewActionAuthoringInputV2 } from './sessionSpawnNewInputV2.js';
+import type { WorkStartPreferencesV1 } from '../workStartPreferencesV1.js';
 import { needsEnrolledSessionProjectFilesOpenV1 } from './sessionProjectFilesOpenV1.js';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
+  presetEngineFallback?: AuthoredAgentParticipantSelectionV1['presetEngineFallback'];
+  projectCheckout?: ReturnType<typeof import('./resolveSessionStartV1.js').readProjectLocalCheckoutChoiceV1> | null;
+  accountCheckout?: ReturnType<typeof import('./resolveSessionStartV1.js').readAccountLocalCheckoutChoiceV1> | null;
   presetSource?: 'project' | 'personal-project';
   row?: SessionStartRowV1;
   role?: ResolvedRoleV1;
   crewId?: string;
-  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; modelSelection?: SessionModelSelection; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1 }>;
+  parent?: Readonly<{ agentTarget?: PersistedBackendTargetRefV2; modelSelection?: SessionModelSelection; executionTarget?: SessionExecutionTargetV1; directory?: SessionDirectoryIntentV1; permissionMode?: AgentPermissionIntentV1; approvalProfileTeamOrGroupDerived?: boolean; approvalProfileId?: string | null }>;
 }>;
 export function readSessionStartSetupConnectedAccountsV1(
   input: Pick<SessionSpawnNewActionAuthoringInputV2, 'connectedServices' | 'connectedServicesAuthIntent' | 'useOwnAccountForPurpose'>,
@@ -97,9 +104,17 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
   }
   const preset = opened && projectSessionStartPresetV1(opened);
+  const fallback = facts.documents?.presetEngineFallback;
+  const fallbackTarget = fallback && routeTarget(parseBackendTargetKeyV2(fallback.agentTargetKey));
+  if (fallback && !fallbackTarget) {
+    return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason: 'selection_unavailable' as const } };
+  }
+  const fallbackConfiguration = fallback?.configuration;
+  const unset = { value: null, updatedAtMs: fallbackConfiguration?.mode.updatedAtMs ?? 0 };
   const place = input.discussionPlacementFallback;
   const prepared = prepareSessionStartV1({
     composer: {
+      settings: input.startSettings,
       target: authoredTarget,
       modelSelection: input.modelSelection ?? (input.modelSelectionInput !== undefined
         || input.configuration && (input.configuration.model.value !== null || input.configuration.model.selectionSource === 'explicit')
@@ -115,11 +130,19 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       checkout: input.checkoutCreationDraft === undefined ? undefined : input.checkoutCreationDraft ? 'create_worktree' : 'reuse_workspace',
     },
     preset,
+    fixCheckout: input.fixCheckout,
     presetSource: facts.documents?.presetSource,
     composerSources: facts.composerSources,
     row,
     role: role && { ok: true, selection: role },
-    parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },
+    parent: (parent || fallbackTarget) && {
+      target: fallbackTarget ?? (parent?.agentTarget && routeTarget(parent.agentTarget)),
+      modelSelection: fallback ? fallback.modelSelection : parent?.modelSelection,
+      configuration: fallbackConfiguration && { ...fallbackConfiguration, model: unset, permissionIntent: unset },
+      executionTarget: parent?.executionTarget, directory: parent?.directory,
+      approvalProfileId: parent?.approvalProfileId, approvalProfileTeamOrGroupDerived: parent?.approvalProfileTeamOrGroupDerived,
+      permissionCeiling: parent?.permissionMode,
+    },
     managed: facts.managed,
     nearerSettings: facts.nearerSettings,
     account: {
@@ -136,20 +159,31 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     setupConnectedAccounts: readSessionStartSetupConnectedAccountsV1(input, facts.documents),
   });
   if (!prepared.ok) return prepared;
-  return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> = {}) => {
+  return { ...prepared, complete: (completion: NonNullable<Parameters<typeof prepared.complete>[0]> & {
+    admittedInitialWorkStart?: Readonly<{ preferences?: WorkStartPreferencesV1 }>;
+  } = {}) => {
     const target = prepared.agentTarget ?? completion.selectedTarget?.target ?? completion.accountTarget?.target;
     const model = input.modelSelectionInput;
     const modelSelectionRef = model && target ? resolveSessionModelSelectionInputRefV1({
       agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId: model.providerConnectionId ?? null, modelId: model.modelId,
     }) : undefined;
+    const { admittedInitialWorkStart } = completion;
+    const hasAdmittedInput = admittedInitialWorkStart !== undefined || completion.admittedStartSettingsApplied !== undefined;
     const decision = prepared.complete({ setupConnectedServiceFacts: facts.setupConnectedServiceFacts,
-      ...completion, ...(model && modelSelectionRef !== undefined
+      projectCheckout: facts.documents?.projectCheckout, accountCheckout: facts.documents?.accountCheckout,
+      ...completion, readWorkStart: input.initialInput !== undefined && !hasAdmittedInput,
+      ...(model && modelSelectionRef !== undefined
       ? { modelSelection: modelSelectionRef ? { v: 1, ref: modelSelectionRef, updatedAt: model.updatedAt } : null }
       : {}) });
     if (!decision.ok) return decision;
     const { fields, connected } = decision;
     const { modelSelectionInput: _modelSelectionInput, useOwnAccountForPurpose: _ownAccount,
-      discussionPlacementFallback: _discussionPlacementFallback, ...authored } = input;
+      discussionPlacementFallback: _discussionPlacementFallback, fixCheckout, ...authored } = input;
+    const makeAutomaticWorktree = input.checkoutCreationDraft === undefined && fields.checkout === 'create_worktree'
+      && startsInAutomaticWorktree(input, fields.directory, input.sessionPlacement ?? fields.sessionPlacement);
+    if (fixCheckout && fields.checkout === 'create_worktree' && input.checkoutCreationDraft === undefined && !makeAutomaticWorktree) {
+      return { ok: false as const, refusal: { code: 'session_checkout_choice_unavailable' as const } };
+    }
     const automatic = model && modelSelectionRef === null && fields.modelSelection === null;
     const configuration = automatic ? {
       ...fields.configuration,
@@ -158,21 +192,33 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       options: fields.configuration?.options ?? {},
       model: { value: null, updatedAtMs: model.updatedAt, selectionSource: 'explicit' as const },
     } : fields.configuration;
+    const { initialInput } = authored;
+    const { workStartPreferencesV1 } = decision.managed;
     const selected: SessionSpawnNewActionAuthoringInputV2 = {
       ...authored,
+      ...(initialInput ? { initialInput: { ...initialInput,
+        workStartPreferencesV1: hasAdmittedInput
+          ? admittedInitialWorkStart ? admittedInitialWorkStart.preferences : initialInput.workStartPreferencesV1
+          : workStartPreferencesV1,
+      } } : {}),
       agentTarget: fields.agentTarget,
       executionTarget: fields.sessionPlacement?.kind === 'machine' ? fields.sessionPlacement.target : input.executionTarget,
       modelSelection: fields.modelSelection ?? undefined,
       configuration: configuration ?? undefined,
       permissionMode: fields.permissionMode,
       // An inherited profile stays with its source: a Team's may only tighten the member's own approvals.
-      approvalProfileId: isManagedSessionStartChoiceSourceV1(decision.managed.approvalProfileId.source) ? fields.approvalProfileId : undefined,
+      approvalProfileId: decision.managed.approvalProfileId.source !== 'parent'
+        && (isManagedSessionStartChoiceSourceV1(decision.managed.approvalProfileId.source)
+          || fields.approvalProfileId === ASK_ME_APPROVAL_PROFILE_ID && !decision.managed.approvalProfileId.teamOrGroupDerived)
+        ? fields.approvalProfileId : undefined,
+      // The computer that opens the Session may know a Team profile this one can't, so the level goes with the start.
+      ...(fields.approvalInvolvement && (fields.approvalInvolvement !== 'ask' || parseApprovalProfileIdV1(fields.approvalProfileId).askMe)
+        ? { startSettings: { ...input.startSettings, [APPROVAL_INVOLVEMENT_SETTING_ID]: fields.approvalInvolvement } } : {}),
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,
-      ...(input.checkoutCreationDraft === undefined && fields.checkout === 'create_worktree'
-        && startsInAutomaticWorktree(input, fields.directory, input.sessionPlacement ?? fields.sessionPlacement)
-        ? { checkoutCreationDraft: { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new', automatic: true } as const } : {}),
+      ...(makeAutomaticWorktree
+        ? { checkoutCreationDraft: { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new', automatic: true, ...(fixCheckout ? { required: true } : {}) } as const } : {}),
       sessionPlacement: fields.sessionPlacement ?? input.sessionPlacement,
       ...(crewId ? { crewId } : {}),
       ...(input.keepRunningAsBot && (input.crewId || crewId) ? {
@@ -187,6 +233,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       }) } : {}),
       ...(role && { roleId: role.roleId }),
     };
+    if (selected.approvalProfileId === undefined) delete selected.approvalProfileId;
     return { ...decision, input: selected };
   } };
 }

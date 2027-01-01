@@ -1,3 +1,4 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,7 +50,7 @@ async function writeActivationFile(
   seedByte: number,
   artifactSha256: string,
 ): Promise<void> {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seedByte));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(seedByte));
   await writeFile(activationFilePath, JSON.stringify({
     v: 1,
     home: {
@@ -85,7 +86,7 @@ describe('shipped Happier Runner composition', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-build-mismatch-'));
     roots.push(root);
     const activationFilePath = join(root, 'happier-runner.activation.json');
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(29));
     const target = currentRunnerArtifactTarget();
     await writeFile(activationFilePath, JSON.stringify({
       v: 1,
@@ -128,7 +129,7 @@ describe('shipped Happier Runner composition', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-composed-'));
     roots.push(root);
     const activationFilePath = join(root, 'happier-runner.activation.json');
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(31));
     const authoringCommitment = encodeBase64(new Uint8Array(32).fill(41), 'base64url');
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(43), 'base64url');
     const artifact = {
@@ -262,7 +263,7 @@ describe('shipped Happier Runner composition', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-external-missing-'));
     roots.push(root);
     const activationFilePath = join(root, 'happier-runner.activation.json');
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(47));
     const authoringCommitment = encodeBase64(new Uint8Array(32).fill(49), 'base64url');
     await writeFile(activationFilePath, JSON.stringify({
       v: 1,
@@ -377,7 +378,7 @@ describe('shipped Happier Runner composition', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-home-carrier-'));
     roots.push(root);
     const activationFilePath = join(root, 'happier-runner.activation.json');
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(53));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(53));
     const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(59));
     const authoringCommitment = encodeBase64(new Uint8Array(32).fill(61), 'base64url');
     const binding = {
@@ -436,7 +437,6 @@ describe('shipped Happier Runner composition', () => {
       },
       homeDirectory: activationHome,
       binding,
-      activationSecretKey: activationKey.secretKey,
       installation: {
         version: 1,
         installationId: 'installation-runner',

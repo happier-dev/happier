@@ -6,7 +6,7 @@ import type {
   AutomationRunLifecycleSource,
   AutomationV3WorkerAssignmentsResponse,
 } from '@happier-dev/protocol';
-import type { AutomationKeptStartClaimV1, AutomationV3WorkerWorkflowSnapshot, HostedRestrictedRunDeliveryV2 } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationKeptStartClaimV1, AutomationV3WorkerWorkflowAdmission, AutomationV3WorkerWorkflowSnapshot, HostedRestrictedRunDeliveryV2 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowRunMetricCheckSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -27,8 +27,12 @@ export type AutomationV3ClaimedRun = Readonly<{
   executionInputEnvelope: string | null;
   automationEvidenceEnvelope?: string | null;
   triggerDefinitionEnvelope?: string | null;
+  sharedChartCheckArtifactId?: string;
+  requiresSealedReportOnly?: true;
+  admittedSelectedSessionId?: string;
   /** Present only after the Run's one-time accepted-snapshot materialization. */
   workflowAcceptedSnapshotEnvelope?: string;
+  workflowAdmission?: AutomationV3WorkerWorkflowAdmission;
   machineAdmission?: SocketRpcMachineAdmissionContextV1;
   /** Immutable Run-owned cause consumed with the frozen execution recipe. */
   cause: AutomationRunCause;
@@ -118,6 +122,4 @@ export type AutomationWorkerAssignmentsResponse = Readonly<{
   settings: Readonly<{
     maxActiveRunsPerMachine: number;
   }>;
-  /** False skips startup legacy/managed-target backfill scans when the server proves 0 pending rows. */
-  legacyBackfillPending?: boolean;
 }>;

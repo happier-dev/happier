@@ -1,5 +1,5 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunGetResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { AutomationRunLifecycleSource, AutomationRunLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
@@ -42,7 +42,7 @@ export function createAutomationRunLifecycleObservers(deps: Readonly<{
               if (controller.signal.aborted) return;
               if (!executed.ok) throw Object.assign(new Error(executed.errorCode), { code: executed.errorCode });
               if (source.observation) {
-                const snapshot = ExecutionRunGetResponseSchema.parse(executed.result);
+                const snapshot = ExecutionRunGetResponseAnswerSchema.parse(executed.result);
                 if (snapshot.run.runId !== source.runId) throw new Error('execution_run_source_mismatch');
                 const outcome = readActionCompletionRunObservationV1(snapshot, source.observation);
                 // The host's event-backed wait owns pending output. A returned unresolved

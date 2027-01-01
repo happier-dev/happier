@@ -792,10 +792,9 @@ describe('Receipt → failed first deploy (R9 D2)', () => {
     { placement: 'machine', predecessor: true },
   ] as const)('says what the failure left ($placement, something served before: $predecessor)', async ({ placement, predecessor }) => {
     const base = createDeploymentReceiptDetailV1();
-    const sourceIntent = base.content.sourceIntent.kind === 'folder'
-      ? { kind: 'repository' as const, projectSourceId: 'source-app', sourceRevision: 1, sha: 'a'.repeat(40) }
-      : base.content.sourceIntent;
-    const content = placement === 'platform' ? { sourceIntent, sourceMethod: 'upload' as const, failure: { code: 'deployment_failed_unclassified', phase: 'build' as const },
+    const folder = { kind: 'folder' as const, workspaceId: 'site-folder' };
+    const content = placement === 'platform' ? { sourceIntent: { ...folder, manifestFingerprint: `sha256:${'a'.repeat(64)}`,
+      fileCount: 1, totalBytes: 12, excludedPaths: [] }, sourceMethod: 'upload' as const, failure: { code: 'deployment_failed_unclassified', phase: 'build' as const },
       machines: [], images: [], machineResults: [], steps: [],
       platform: { targetLinkRevision: 1, credentialPrincipal: { kind: 'account' as const, accountId: 'owner',
         purpose: { consumer: { pluginId: 'acme.platform', localId: 'inspect' }, purpose: 'deploy' },
@@ -806,7 +805,9 @@ describe('Receipt → failed first deploy (R9 D2)', () => {
       : DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: { code: 'deployment_failed_unclassified', phase: 'build' } });
     const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ state: 'failed',
       ...(predecessor ? { predecessorDeploymentId: 'incumbent' } : {}) }), content });
-    const detail = createDeploymentEnvironmentDetailV1();
+    const environment = createDeploymentEnvironmentDetailV1();
+    const detail = placement === 'platform' ? { ...environment, content: { ...environment.content, definition: folder } } : environment;
+    const deploy = vi.fn(async () => ({ ok: true as const, deploymentId: 'fresh' }));
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),
@@ -816,7 +817,7 @@ describe('Receipt → failed first deploy (R9 D2)', () => {
     const screen = await renderScreen(<AccountNoticeInvestigationBoundary><DeploymentReceiptDetail controller={controller}
       environmentId={detail.environment.id} deploymentId={receipt.deployment.id} environmentName="Production"
       demand={{ mounted: true, visible: true, focused: true }} accountId={scope.accountId} serverId={scope.serverId}
-      readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={null} phone={false} linkPath={null}
+      readLogs={null} onBack={() => {}} rollback={null} cancel={null} deploy={placement === 'platform' ? deploy : null} phone={placement === 'platform'} linkPath={null}
       review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} /></AccountNoticeInvestigationBoundary>);
     try {
       await act(async () => { await waitForTestEvent(screen.subscribe,
@@ -828,6 +829,11 @@ describe('Receipt → failed first deploy (R9 D2)', () => {
       else {
         expect(lines).toContain(t('projects.deployments.failureFirstDeploy'));
         expect(lines.some(line => line.includes(t('projects.deployments.aMachine')))).toBe(false);
+      }
+      if (placement === 'platform') {
+        await screen.pressByTestIdAsync('project-deployments.receipt.deployAgain');
+        expect(deploy).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id,
+          targetLinkId: detail.environment.runtimeTargetLinkId, requestKey: expect.any(String) });
       }
     } finally { await screen.unmount(); controller.retire(); }
   });
@@ -867,7 +873,7 @@ describe('Receipt → upload provenance', () => {
     const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit');
     storage.setState({ profileScope: { serverId: scope.serverId, accountId: scope.accountId } });
     storage.getState().applyMachines([createMachineFixture({ id: 'build-box', installationId: 'build-box-install',
-      metadata: createMachineMetadataFixture({ host: 'NLDW6-3-11-20' }) })], true,
+      metadata: createMachineMetadataFixture({ host: 'NODE6-3-11-20' }) })], true,
     { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     const controller = createDeploymentReadControllerV1({ scope, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
@@ -898,7 +904,7 @@ describe('Receipt → upload provenance', () => {
         // Where it was built is the receipt's own record, said as the deploy card says it (R9 D1).
         const section = screen.findAll(node => node.props.testID === prefix && node.props.title !== undefined)[0];
         expect(section?.props.description).toBe(location === 'controller'
-          ? t('projects.deployments.overviewStatus.builtOn', { platform: 'NLDW6‑3‑11‑20' }) : undefined);
+          ? t('projects.deployments.overviewStatus.builtOn', { platform: 'NODE6‑3‑11‑20' }) : undefined);
         if (location === 'controller') {
           expect(row(`${prefix}.image`)?.props.subtitle).toBe('container@sha256:recorded-pin');
           expect(row(`${prefix}.toolchain`)?.props.subtitle).toBe('wrangler recorded-version');

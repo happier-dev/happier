@@ -47,6 +47,7 @@ let cachedCanonicalSnapshot: VoiceSessionSnapshot = DEFAULT_SNAPSHOT;
 let runtimePreparation: VoiceSessionSnapshot | null = null;
 let activeAttemptId: string | null = null;
 let activeAttemptLifetime: AbortController | null = null;
+let deferredReplyStop: AbortController | null = null;
 let registeredVisualFeature: Promise<VoiceVisualFeatureRegistration | null> | null = null;
 let spokenActionConfirmation: SpokenActionConfirmation | null = null;
 let presentedAttemptId: string | null = null;
@@ -114,7 +115,7 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
     && previousActive
     && (snapshot.sessionId !== lastAttemptSnapshot.sessionId || snapshot.adapterId !== lastAttemptSnapshot.adapterId);
   if (active && (!previousActive || sessionChanged)) {
-    activeAttemptLifetime?.abort();
+    abortVoiceAttemptWork();
     activeAttemptLifetime = new AbortController();
     registeredVisualFeature = null;
     spokenActionConfirmation?.clear();
@@ -130,7 +131,7 @@ function reconcileAttemptId(snapshot: VoiceSessionSnapshot, binding?: VoiceSessi
     firstSuccessInputs = null;
     setEndedAttempt(null);
   } else if (!active) {
-    activeAttemptLifetime?.abort();
+    abortVoiceAttemptWork();
     activeAttemptLifetime = null;
     registeredVisualFeature = null;
     spokenActionConfirmation?.clear();
@@ -504,6 +505,18 @@ export async function readVoiceSharePictureDelivery(): Promise<Readonly<{ destin
   return { destination, seesPictures: !!(destination || visual?.helper) };
 }
 
+/**
+ * Stop only the reply on the attempt admitted by the caller. Reply ownership is
+ * decided by the caller before it enters this synchronous dispatch.
+ */
+export function interruptVoiceSessionReply(expectedAttemptId: string | null): Promise<boolean> {
+  const { adapterId, sessionId, status } = lastAttemptSnapshot;
+  const adapter = adapterId ? getVoiceAdapterRegistry().get(adapterId) : null;
+  if (!expectedAttemptId || activeAttemptId !== expectedAttemptId || activeAttemptLifetime?.signal.aborted
+    || status !== 'connected' || !adapter || !sessionId) return Promise.resolve(false);
+  return adapter.interrupt({ sessionId, replyOnly: true }).then(() => true);
+}
+
 /** Surfaces preparing work for this attempt share its optional registration. */
 export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemptId): typeof registeredVisualFeature {
   const attemptId = activeAttemptId;
@@ -514,26 +527,44 @@ export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemp
     signal: lifetime.signal,
     readAccountScope: () => lifetime.signal.aborted ? null : activeAttemptConversationContext?.accountScope ?? null,
     interruptReply: () => {
-      if (lifetime.signal.aborted || activeAttemptId !== attemptId) return;
-      const { adapterId, sessionId, mode } = lastAttemptSnapshot;
-      if (!adapterId || !sessionId || (mode !== 'thinking' && mode !== 'speaking')) return;
-      const adapter = getVoiceAdapterRegistry().get(adapterId);
-      if (adapter) fireAndForget(adapter.interrupt({ sessionId, replyOnly: true }), { tag: 'VoiceBrowser.interruptReply' });
+      const { mode } = lastAttemptSnapshot;
+      if (mode !== 'thinking' && mode !== 'speaking') return;
+      fireAndForget(interruptVoiceSessionReply(attemptId).then(() => undefined), { tag: 'VoiceBrowser.interruptReply' });
     },
   }).then(feature => lifetime.signal.aborted ? null : feature);
 }
 
+function stopDeferredVoiceReplies(): void {
+  const pending = deferredReplyStop;
+  deferredReplyStop = null;
+  pending?.abort();
+}
+
+function abortVoiceAttemptWork(): void {
+  activeAttemptLifetime?.abort();
+  stopDeferredVoiceReplies();
+}
+
+/** Deferred Session answers survive reply interruption and end on full Stop. */
+export function readVoiceSessionDeferredReplyStopSignal(controlSessionId: string): AbortSignal | undefined {
+  if (lastAttemptSnapshot.sessionId !== controlSessionId || !activeAttemptLifetime || activeAttemptLifetime.signal.aborted) {
+    return undefined;
+  }
+  return (deferredReplyStop ??= new AbortController()).signal;
+}
+
 /** Apply the requested Stop to the shared work belonging to this call. */
 export async function stopVoiceSessionSharedWork(control: 'stop' | DirectedVoiceVisualStop = 'stop'): Promise<void> {
+  if (control === 'stop') stopDeferredVoiceReplies();
   const attempt = getVoiceSessionAttemptId();
   const feature = await getRegisteredVoiceVisualFeature(attempt);
-  if (feature?.available && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork(control);
+  if (feature && getVoiceSessionAttemptId() === attempt) await feature.controlSharedWork(control);
 }
 
 /** End and provider replacement retire participation before the adapter settles physical cleanup. */
 export function retireVoiceSessionAttempt(adapterId: string | null, controlSessionId: string | null): void {
   if (lastAttemptSnapshot.adapterId === adapterId && lastAttemptSnapshot.sessionId === controlSessionId) {
-    activeAttemptLifetime?.abort();
+    abortVoiceAttemptWork();
   }
 }
 
@@ -618,7 +649,7 @@ export function subscribeToVoiceSessionSnapshot(listener: () => void): () => voi
 
 export function resetVoiceSessionStoreForTests(): void {
   runtimePreparation = null;
-  activeAttemptLifetime?.abort();
+  abortVoiceAttemptWork();
   activeAttemptLifetime = null;
   registeredVisualFeature = null;
   spokenActionConfirmation?.clear();

@@ -297,7 +297,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const builtReceipt = runningReceipt?.content?.platform?.observation.uploadProvenance ? runningReceipt
     : activeReceipt?.content.platform?.observation.uploadProvenance ? activeReceipt : null;
   const recordedBuilder = useDeploymentReceiptBuilderName(builtReceipt, props.serverId, props.platformTitle);
-  // A platform release is built, never run, by whoever built it: "NLDW6 builds main", "Vercel builds main".
+  // A platform release is built, never run, by whoever built it: "NODE6 builds main", "Vercel builds main".
   const builder = recordedBuilder ? { name: recordedBuilder.name, machine: false } : subject.builder;
   const servingMachineName = machineLabel ?? subject.builder?.name ?? t('projects.deployments.aMachine');
   const platformObs = runningReceipt?.content?.platform?.observation;

@@ -12,7 +12,7 @@ import fixtures from './approvalFieldLocalization.fixtures.json';
 const authoredGermanCognates = new Set(['Browser', 'Definition', 'Domain', 'Hostname', 'MCP server', 'Push', 'Start', 'Tool', 'Workflow']);
 
 const sameInGerman = new Set([
-    'Agent', 'App', 'Board', 'Branch', 'Commit', 'Controller', 'Home', 'ID', 'Name', 'Phase', 'Plugin', 'Port', 'Prompt',
+    'Agent', 'App', 'Board', 'Branch', 'Commit', 'Controller', 'Home', 'ID', 'Name', 'Person', 'Phase', 'Plugin', 'Port', 'Prompt',
     'Provider', 'Repository', 'Revision', 'Session', 'Skills', 'Standard', 'Status', 'Team', 'Terminal', 'Token', 'URL', 'Version', 'Website',
 ]);
 

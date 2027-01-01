@@ -75,9 +75,14 @@ from their secret manager before enabling new writes; when unset, the server con
 to write the legacy format for compatibility. Set `HAPPIER_SERVER_AUTH_KEYRING`
 separately for new signed tokens. Its active key ID signs new tokens and listed previous
 keys verify them during rotation. Light Homes retain both independent keyrings in
-server-state backups. The Account-token verifier accepts kid-less signatures by
-default. Once clients have migrated to keyed tokens, an operator can retire that
-verification path with `HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS=1` and an auth
+server-state backups. The Home is the only maker and checker of its sign-in tokens,
+external-Action tokens and OAuth state, so it signs them with HS256. Each kind has its
+own key, derived from the signing secret. The token header selects one checker and one
+key. Sign-in tokens made by Happier 0.2 use Ed25519 without a key ID; the Home reads
+them until their holder exchanges them. External-Action tokens and OAuth state are
+short-lived and have no reader for the earlier form. Tokens without a key ID are
+accepted by default. Once clients have migrated to keyed tokens, an operator can retire
+that verification path with `HAPPIER_SERVER_AUTH_RETIRE_LEGACY_TOKENS=1` and an auth
 keyring. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens that still need it
 and for two stable derivations that remain in use after the keyring cutover:
 
@@ -139,15 +144,31 @@ values or verify that a previous key is unused. Keep every previous storage key
 in the keyring and preserve the original `HANDY_MASTER_SECRET` for legacy sealed
 values and tokens. Removing a key makes values sealed with it unreadable.
 
-### Private deployment broker recovery (0.3 development)
+### Private Broker
 
-The private broker pilot uses a dedicated database and an isolated
+The private Broker uses a dedicated database and an isolated
 `SERVER_ROLE=worker` deployment. Only that worker holds the X-Wing private seed.
 The installed Account client seals Vercel tokens and hosted database logins to
 the public key before sending anything to Home. Home relays the envelope and
 signed requests using a submission token. The broker executes enrolled Vercel
-inspections, deployments and rollbacks, as well as scheduled SQL and native
-analytics Data Views.
+inspections, deployments and rollbacks, starts cloud computers, and runs
+scheduled SQL and native analytics Data Views.
+
+Run exactly one private service. It coordinates running work and sign-in renewal
+within its process. When you update it, stop the old process before you start
+the new one.
+
+Home can hold back a signed request or withdrawal and report a result it has not
+verified. Confirm an unacknowledged withdrawal at the provider. When a social
+provider fetches a picture from a URL, Home supplies that delivery URL outside the
+signed post input. The provider can receive a different picture from the one
+reviewed in the App. For media the Broker uploads itself, it verifies the bytes
+against the digest in the signed input.
+
+When a person shares only a credential's value with a Team member, the Broker seals
+it to the signing key it already pinned for that member from a permission by the same
+owner. Without such a pin, every value-only Share, including a second one to the same
+member, trusts the key that the Home supplies. A value-only Share request works once.
 
 For SSH repair, the Broker derives the login key with the existing rental
 receipt seed. The derivation is scoped to the Broker, Home, owner Account, and
@@ -163,96 +184,267 @@ login public key. The Broker applies the existing outgoing-address rule and
 pins the host before authenticating. A legacy personal enrolment keeps its
 Home key until the first verified Broker connection succeeds.
 
-#### Provision and enroll
+#### When an Account's signing key changes
 
-1. Provision the broker database on the isolation host. Give the worker its own
-   PostgreSQL login. Each Broker startup runs the credential and provisioning
-   schema bootstrap. The login needs `CONNECT` on the database, `USAGE` and
-   `CREATE` on the Broker schema, and ownership of the Broker tables (or the
-   rights of their owning role) for `ALTER TABLE` and the foreign key
-   references. Keep these rights for restarts. Once connected, ordinary requests
-   use `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the Broker tables.
-   The current startup path uses the same login for both.
-   Deny Home API and ordinary worker identities network and database access
-   to this store and its backups.
-   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL` only on the broker worker.
-2. Start the server binary with `SERVER_ROLE=worker` and
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER=1`. Set
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ID`, `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_ID`,
-   and `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE`. The file contains a
-   canonical unpadded base64url encoding of a 32-byte random X-Wing seed. Mount
-   it read-only for the broker service identity. Set
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT` for the worker's loopback listener.
-   Terminate HTTPS on the isolation host and allow private network access to
-   that HTTPS origin only for the broker submission services.
-3. Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS` on the worker to the
-   space-separated `homeId=token` entries. Use each Home's verified server
-   identity and a distinct base64url token from 32 random bytes. Replace any
-   existing bare tokens with Home-bound entries before updating the broker.
-   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN` and
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on the corresponding Home.
-   Use the private HTTPS origin without a path. Rotate service tokens
-   separately from the broker wrapping key and client Account signer.
-   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY`
-   to the operator's canonical base64url Account signing public key to let
-   their provider entries serve other Accounts. With the setting empty,
-   provider entries serve their owners only.
-   For signed rental Starts, set `rentalReceiptPublicKey` in the existing
-   `HAPPIER_CLOUD_BROKER_PIN_JSON` to the canonical unpadded base64url ML-DSA-65
-   public key. Use the same public pin JSON for the installed app build and the Broker
-   worker. The installed iOS, Android, and packaged Tauri desktop apps read the key
-   from their embedded pin. On desktop the plain Account's signing seed lies in the
-   OS-protected storage. Its commands are allowed only for the bundled app: adding a
-   remote address to `apps/ui/src-tauri/capabilities/default.json` would open the seeds
-   to that address.
-   On the worker, set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE`
-   to a file containing the separate canonical base64url 32-byte signing seed.
-   Startup checks that the pin names this Broker and that its public key matches
-   the seed. The worker serves without receipt signing if either setting is absent
-   or the pin omits `rentalReceiptPublicKey`.
-   For deployments also set `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker` on
-   that Home. Without it, new deployments use a key the person allowed this Home
-   to use.
-   To let the Broker make cloud computers, also set
-   `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the worker
-   with the same entry ids as on the Home. All entries must belong to the same
-   operator. The Home sends only an id. The Broker uses its own key for it.
-   The console's state and order apply to these starts too, but a provider
-   connected or a key replaced in the console reaches only the Home. Add a new
-   entry on the worker and restart it before you turn the entry on in the console.
-   When you replace a key, do the same with the new one before you revoke the old one.
-   This is all an encrypted Workflow with every device off needs. Steps 4 to 6 are
-   for deployments and Data Views.
-4. Verify the Account recovery public key, tenant and Project owner with the
-   operator channel. Run the same worker in one-shot mode by setting
-   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,
-   `target`, `accountRecoveryPublicKey`, the
-   signed Account PQ `enrollment`, and the operator-selected `proofLifetimeMs`.
-   The operator sends the package printed by this invocation to the installed
-   Account client through the trusted channel. Use the same package and broker
-   pin for the proof lifetime. The worker checks issuance and expiry against
-   its clock, so keep the worker and enrolled client clocks synchronized.
-   For a plaintext Account scheduling a Data View, verify the Account and
-   the installed app’s public key through that same operator channel. Set
-   `dataViewSigningPublicKey` in place of `accountRecoveryPublicKey` and
-   `enrollment`. The app keeps the signing seed in OS-protected storage,
-   scoped to the Home and Account. The key authorizes only the pinned Data
-   View target. A replacement device needs a new operator enrollment.
-5. Pin the exact Vercel Source, repository, provider project and Environment.
-   For a SQL View, pin the qualified connection and verified saved query
-   revision and content digest. For a native analytics View, set `binding.projectId`
-   to the Project Source ID and `target.environmentId` to the exact Environment
-   ID. `binding.accountId` identifies the Account that owns and arms the View.
-   Configure `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the isolated worker for
-   native analytics runs. Scheduled Data View delivery uses one Home’s
-   Analytics store. Configure that worker to accept submission tokens for
-   only that Home. The worker can accept multiple tokens for the same Home
-   during token rotation.
-6. Issue a replacement Vercel token or database login with the access needed
-   for the reviewed effect. Revoke the Home-readable credential at its
-   provider and remove the old Saved Secret. Enter the replacement through the
-   installed client's private enrollment. Keep old Home backups subject to
-   the handling required for their historical credential access.
+A new recovery key, and turning Account encryption on or off, change the key that
+the Broker checks. The old key signs one statement that names the Home, Broker,
+Account, both keys, the time, and the digests of the permissions the person kept.
+The Broker accepts it only from the old key and only if it is newer than the last
+one. In one transaction it seals the Account's entries again and moves the
+entries, rentals, permissions and the operator's right to the next key. The key that
+other people's permissions pin for this Account as a Team member moves too. From then
+on the old key signs nothing for them. An entry that the Broker can't open stays
+behind and is named, so that the person can connect it again.
+
+A permission stays usable if the statement names it and the next key signed its
+unchanged text. Every other live one is paused and refused with
+`broker_permission_unconfirmed`. Only the current key can allow it again, with a
+signature bound to the time of the last change. An earlier signature by a key that
+came back counts for nothing. Permissions that contain the former key, such as a
+scheduled cloud computer, need a new permission. Withdrawing a paused permission
+ends it for good. Standing permissions on a Team's or Home's entries stay in force,
+as when an administrator replaces their key. If a person replaces a key because
+somebody else may know it, they should open each Team or Home sign-in that they
+manage and remove permissions they don't recognize: the list shown during the
+change names only their own.
+
+The Broker keeps the last accepted statement for each Account and no list of old
+keys. The public Home route refuses the statement. It travels inside the request
+that replaces the recovery key or turns encryption on or off. The Home checks that
+it names the key that request commits, stores it in that transaction
+(`Account.brokerSignerChange`) and sends it right after. If the Broker can't be
+reached, the change stands and the Account's next Broker request sends the
+statement first. Until then encryption can't be turned on or off again. A new
+recovery key still can be made: if the App can't ask the Broker what it holds, the
+person may continue, and the old key signs a statement that keeps no permission.
+The Home stores it behind one that already waits. It sends them in order and stops
+at the first one the Broker hasn't decided. Until the Broker has the statement, the
+old key still signs for the sign-ins. If the old key holds nothing there, the
+Broker accepts the statement and changes nothing. A refusal is final: the Home
+deletes that statement and any behind it, returns the reason, and the sign-ins must be connected
+again. So must those that were connected on a device whose signing key isn't at
+hand, for example another computer of an Account without encryption. The earlier
+entry then stays with the Broker under its former key, so its access ends only at
+the provider. The App says so when the person removes such an account.
+
+#### Set up the private Broker
+
+1. **Create the database.** Use a dedicated PostgreSQL database on the isolation
+   host, with a login only the Broker uses:
+
+   ```sql
+   CREATE ROLE happier_broker LOGIN;
+   \password happier_broker
+   CREATE DATABASE happier_broker OWNER happier_broker;
+   ```
+
+   The Broker creates and updates its tables with this login at every start, so
+   it keeps `CONNECT` on the database, `USAGE` and `CREATE` on the schema, and
+   ownership of the tables. Deny the Home and its workers network and database
+   access to this store and its backups.
+2. **Create the secrets.** Make two independent seeds and one submission token
+   per Home. Each is 32 random bytes in unpadded base64url. Files stay readable
+   by the service identity only:
+
+   ```bash
+   umask 077
+   for name in wrapping.seed receipt.seed submit.token; do
+     openssl rand 32 | basenc --base64url | tr -d '=\n' > "$name"
+   done
+   ```
+
+   Derive the two public keys from a source checkout:
+
+   ```bash
+   node --conditions=happier-source \
+     --import ./packages/cli-common/registerSourceRuntime.mjs \
+     --input-type=module -e "
+   import { readFileSync } from 'node:fs';
+   import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+   import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+   const seed = file => Buffer.from(readFileSync(file, 'utf8').trim(), 'base64url');
+   const show = key => Buffer.from(key).toString('base64url');
+   console.log('wrappingKey.publicKey', show((await createXWingDraft11Recipient(seed(process.argv[1]))).publicKey));
+   console.log('rentalReceiptPublicKey', show(await deriveAccountMlDsa65PublicKey(seed(process.argv[2]))));
+   " /path/to/wrapping.seed /path/to/receipt.seed
+   ```
+3. **Read the Home's identity.** `GET /v1/features` on the Home returns its ID in
+   `capabilities.serverIdentity.serverIdentityId` and its address in
+   `capabilities.server.canonicalServerUrl`. The pin and the token entry use
+   exactly these values.
+4. **Write the public pin.** It holds no secrets:
+
+   ```json
+   {
+     "v": 1,
+     "homeOrigin": "https://home.example.com",
+     "homeId": "<serverIdentityId>",
+     "brokerId": "broker_main",
+     "wrappingKey": { "keyId": "wrapping_1", "publicKey": "<X-Wing public key>" },
+     "rentalReceiptPublicKey": "<ML-DSA-65 public key>",
+     "proofLifetimeMs": 55000,
+     "callbackUrl": "https://broker-callback.example.com/v1/broker/oauth/callback",
+     "appCallbackUrl": "https://app.example.com/oauth/connected-account/callback"
+   }
+   ```
+
+   `proofLifetimeMs`, `callbackUrl` and `appCallbackUrl` belong together: the app
+   ignores a pin with only some of them. Set the pin as
+   `HAPPIER_CLOUD_BROKER_PIN_JSON` when you build the native app and on the Broker.
+   The iOS, Android and packaged Tauri desktop apps read it from the installed
+   build. Compare the public pin in the built App with the deployment values
+   before installing it. Authenticated signing tests need an App that can access
+   its protected storage.
+   On desktop the plain Account's signing seed lies in the OS-protected storage. Its
+   commands are allowed only for the bundled app: adding a remote address to
+   `apps/ui/src-tauri/capabilities/default.json` would open the seeds to that address.
+5. **Configure the Broker.** Keep this environment file at mode 0600, outside the
+   Home's configuration and backups:
+
+   ```bash
+   SERVER_ROLE=worker
+   RUN_MIGRATIONS=0
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER=1
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL=postgresql://happier_broker:<password>@127.0.0.1:5432/happier_broker
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ID=broker_main
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_ID=wrapping_1
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE=/run/broker/wrapping.seed
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE=/run/broker/receipt.seed
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS=<serverIdentityId>=<submission token>
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT=3010
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PROOF_LIFETIME_MS=55000
+   HAPPIER_PRIVATE_BROKER_OAUTH_CALLBACK_URL=https://broker-callback.example.com/v1/broker/oauth/callback
+   HAPPIER_PRIVATE_BROKER_OAUTH_APP_CALLBACK_URL=https://app.example.com/oauth/connected-account/callback
+   HAPPIER_CLOUD_BROKER_PIN_JSON=<the pin on one line>
+   ```
+
+   - Match the IDs, proof lifetime and callback URLs to the pin. The lifetime is
+     the maximum duration of the relevant signed proofs, in milliseconds. Use a
+     positive integer and keep the Broker and App clocks synchronized. Set both
+     callback URLs with the lifetime to enable the configured OAuth apps.
+   - Register the Broker's HTTPS callback with the OAuth provider. The Broker
+     handles that callback and redirects the browser to the App callback. Serve
+     that second URL from the App's web origin. The Home submits signed requests
+     over its private Broker origin from step 8.
+   - `RUN_MIGRATIONS=0` keeps the image from preparing a Home database here.
+   - To offer sign-ins with the operator's own Google Search Console, Slack or
+     Discord app, set that app's credentials on the Broker too.
+   - Separate several `homeId=token` entries with spaces. Two tokens for one Home let
+     you rotate without a gap.
+   - Startup stops if the receipt seed doesn't match the pin. Without the seed file
+     or the pin's `rentalReceiptPublicKey`, the Broker runs without receipt signing.
+   - `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY` is the
+     operator's base64url Account signing public key. It lets their provider entries
+     serve other Accounts. Without it, provider entries serve their owners only.
+     When the operator's signing key changes through a signed change, the right goes
+     along and this value can stay. If the old key is lost, enter the new one here.
+6. **Start it under a supervisor.** With the [worker image](../apps/docs/content/docs/self-hosting/docker.mdx),
+   for example:
+
+   ```bash
+   docker run -d --name happier-broker --restart unless-stopped --network host \
+     --env-file /etc/happier/broker.env -v /etc/happier/broker:/run/broker:ro \
+     happier-server-worker
+   ```
+
+   The image runs as user ID 1000, which must be able to read the two seed files.
+   The Broker listens on `127.0.0.1` only. It is ready when the port answers;
+   a request without a token gets 403.
+7. **Put private HTTPS in front.** Terminate TLS on the isolation host with a
+   certificate for the exact Broker origin:
+
+   ```nginx
+   server {
+     listen 10.0.0.5:443 ssl;
+     server_name broker.internal.example.com;
+     ssl_certificate     /etc/happier/tls/broker.crt;
+     ssl_certificate_key /etc/happier/tls/broker.key;
+     client_max_body_size 100m;
+     location / {
+       proxy_pass http://127.0.0.1:3010;
+       proxy_buffering off;
+       proxy_read_timeout 1h;
+     }
+   }
+   ```
+
+   Only the Home's servers may reach this address. If a private authority issued the
+   certificate, set `NODE_EXTRA_CA_CERTS` to its certificate file on the Home.
+   The OAuth callback address is a different one: a person's browser opens it after
+   signing in at the provider, so it needs a publicly trusted certificate. Forward
+   only `GET /v1/broker/oauth/callback` and the paths below it to the Broker there.
+8. **Connect the Home.** Set these on every Home process, then restart it:
+
+   ```bash
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN=https://broker.internal.example.com
+   HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN=<submission token>
+   HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker
+   ```
+
+   The origin is HTTPS without a path or trailing slash. Without the custody setting,
+   a self-hosted Home's new deployments use a key the person allowed the Home to use.
+   After restarting, check `capabilities.serverRelease.version` in
+   `GET /v1/features` against the intended release and compare the Home ID and
+   canonical address with the pin. Verify the running service's deployment
+   configuration has the private Broker origin from this step.
+9. **Check it from the Home's host.** The first request must return 403, the second
+   200 with the pin's `brokerId`, `keyId` and `publicKey`. Keep the token out of the
+   command line:
+
+   ```bash
+   url=https://broker.internal.example.com/v1/private/managed-machines/key
+   curl -sS -o /dev/null -w '%{http_code}\n' -X POST "$url"
+   (umask 077; printf 'Authorization: Bearer %s' "$(cat submit.token)" > auth.header)
+   curl -sS -w '\n%{http_code}\n' -X POST -H @auth.header "$url"
+   rm auth.header
+   ```
+
+   With a private authority, add `--cacert`. Then connect an account in an installed
+   app that carries the pin. Restart the Broker and Home separately. After each
+   restart, repeat the token check and submit a fresh signed request through Home.
+
+#### Upgrade Happier Cloud to use the private Broker
+
+1. Configure the private Broker and verify its Home-bound submission token,
+   wrapping key and rental receipt public key.
+2. Release the installed App with the verified Cloud pin. Test a provider sign-in
+   and a signed operation from that App against the deployed Broker.
+3. Deploy the Home Server that requires Broker custody after the pinned App is
+   available. Repeat the smoke checks from step 9 and verify that Cloud refuses
+   readable credential writes when the private Broker is unavailable.
+
+#### Let the Broker make cloud computers
+
+In the installed app, connect the provider under **Cloud computers** in the Home's
+console. The app seals the key to the Broker, and the Home keeps only the signed
+entry without the key. Replace a key there too.
+
+If the Home's deployment environment sets the providers, the console can't change
+them. Then set `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the
+Broker as well, with the same entry IDs. The Home sends only an ID, and the Broker
+uses its own key for it. All entries must belong to the same operator. Give the
+Broker a new key and restart it before you revoke the old one.
+
+#### Move a credential to the Broker
+
+Issue a replacement Vercel token or database login with the access the work needs
+and enter it in the installed app. Revoke the Home-readable credential at its
+provider and remove the old Saved Secret. Treat old Home backups as copies of that
+earlier credential.
+
+An installed app without a pin for a self-hosted Home can use an operator package
+for one Vercel project:
+
+1. Verify the Account recovery public key, the tenant and the Project owner with the
+   person through a trusted channel.
+2. Write a JSON file with `binding`, `target`, `accountRecoveryPublicKey`, the signed
+   Account PQ `enrollment` and `proofLifetimeMs`. `target` pins the exact Project
+   Source and revision, repository, provider account, provider project and
+   Environment.
+3. Run the Broker command once with the same environment and
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` set to that file. It registers the
+   binding, prints the package and exits.
+4. Send the package through the same channel. The person pastes it into the app.
 
 #### Move GitHub webhook verification to the private broker
 
@@ -284,15 +476,24 @@ occurrence. After the cutover, reconnect through Connected Accounts and use
 Allow again on an existing Search Console schedule. A brokerless Home
 continues to use its existing Home credential flow.
 
-#### Re-arm a scheduled Data View
+#### Schedule a Data View on the private broker
 
-Open the View in the installed Account client and renew Cloud Schedule consent
-using the operator enrollment package. The signed arming binds the trigger,
-schedule, View revision and exact query. For a funnel, open the View with its
-concrete ordered steps before renewing. The broker runs the signed steps on
-the pinned analytics partition. A run with missing or stale arming reports
-`data_view_rearm_required`. Run matching Home and broker builds so they agree
-on the private analytics partition request.
+Save the schedule in the installed Account client. The signed permission binds
+the trigger, schedule, View revision and exact query. No operator package is
+involved. For a SQL View the client asks for the database connection string and
+stores it in the broker as a separate saved secret for that schedule. The login
+of the connection itself stays where it is. To let the Broker reach a database on a
+private network, set `HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST` there. A Product
+Analytics View needs `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the Broker and a
+broker that serves a single Home; on a shared broker the client refuses it when
+the schedule is saved. For a funnel, open the View with its concrete ordered
+steps before saving.
+
+The result for an encrypted Account leaves the broker sealed to that Account and
+opens in an App signed in to that Account. The Home sees neither the readings nor the row
+count. A run whose permission no longer matches reports
+`data_view_rearm_required`: open the schedule and save it again. Run matching
+Home and broker builds so they agree on the analytics partition request.
 
 A Broker check keeps its prior observation when it is approved again with the
 same View query and condition. The next look can process completed periods
@@ -305,10 +506,11 @@ available through rotation to continue observations recorded under it.
 
 An existing alert or digest can reuse its current Channels consent and published
 View revision. The installed client reviews the saved query, schedule and
-calculation before signing the broker arm. On crossing, a private alert writes to
+calculation before signing the permission. On crossing, a private alert writes to
 the requester's Inbox whether or not a Channel is chosen. A Channel delivery
-requires a current Channels grant. The phone alert opens the saved View. The
-Inbox can show the measured value, limit and signed threshold direction for a
+requires a current Channels grant. The phone alert opens the check at the period
+reported by its own alert, when available. A computer sends that period inside
+the encrypted push content for an encrypted Account. The Inbox can show the measured value, limit and signed threshold direction for a
 plain Account. A grouped notice leads with the newest reading and can include
 earlier readings that were past the limit.
 In 0.3 development, the Inbox body also stores up to twelve readings from the
@@ -321,11 +523,18 @@ and an ordinary Notify me notice start. Use matching 0.3 development builds:
 older clients accept the retained update notices and skip newly blocked Notify me
 notices.
 For an encrypted Account, the Home's Inbox and phone messages are neutral and
-the Home's notice has no curve. Turning encryption on removes recorded values,
-limits and failure details from past hosted check readings. The Broker
-sends the measured value only to the chosen chat. With current
-signed approval, the Broker also returns the Telegram alert Run projection for
-a plain Account. Older approvals for Telegram alerts need to be renewed for
+the Home's notice has no curve. When a Check sends shared notices to an accepted
+viewer, the Home learns when it crossed its limit and when it recovered, without
+receiving the value, the limit, or the Check's name.
+Turning encryption on removes recorded values,
+limits and failure details from past hosted check readings. Monitoring and
+the View still show each look's outcome and time. On either mode switch, the
+Home ends the saved approval and keeps the review it can convert. Open the
+check and save it again to resume. The App also sends the signed withdrawal
+when it can open the review and reach the Broker.
+With current signed approval, the Broker can return a sealed reading for
+an encrypted Account or the Telegram alert Run projection for a plain
+Account. Older approvals for Telegram alerts need to be renewed for
 that projection. A permanent Inbox refusal settles the Run. Successful Channel
 delivery counts as told. If nothing was delivered, the next check can report
 the crossing again.
@@ -353,25 +562,35 @@ reviewed Source and pinned repository to match the package.
 
 #### Recover from Strongbox
 
-1. Record each broker key ID and private seed in the operator-controlled offline
-   Strongbox vault. Store the database backups under separate access controls.
-   Keep the broker key material out of Home, its deployment configuration, and
-   its backups.
-2. Restore the broker database into an isolated recovery environment. Retrieve
-   the matching seed from Strongbox and mount it with read access limited to the
-   broker service identity. Verify the derived public key against the enrollment
-   record before accepting requests. Restore table ownership to the Broker
-   login or its owning role. On startup the Broker brings an older store up to
-   the current schema in place, keeping saved credentials, forms, and operation
-   results. Restart with the same schema rights and verify the restored data
-   before accepting traffic.
-3. Run a synthetic enrolled inspection and replay its signed operation. Confirm
-   that restoration preserves the binding and recorded settlement. Quarantine
-   any restored credential whose operation history could have been lost. The
-   operator must reconcile potentially consumed operations before resuming it.
-4. Distribute the replacement public key through the enrollment channel and
-   re-enroll protected credentials under the replacement key. Encrypted Workflows
-   that make cloud computers stay sealed to the old key until they are saved again.
+For a Home-only restore, keep the current Broker and its existing restore cutoff.
+Check the outstanding rentals and withdrawals before bringing Home back into service.
+
+1. **Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RESTORED_AT` first.** Keep traffic to the
+   restored Broker closed. Put the time of this restore in Unix epoch milliseconds
+   in the Broker worker's environment before starting it. Keep the same value on
+   subsequent restarts of this restored store. Existing signed approvals and
+   permissions must have been issued after that cutoff and the allowed clock skew
+   to pass the restore check.
+2. Restore the database in isolation. Retrieve the matching wrapping and rental
+   receipt seeds from the operator's offline Strongbox vault. Store the database
+   backups separately. Mount the seeds for the Broker service identity and compare
+   their public keys with the enrollment records. Restore table ownership to the
+   Broker role so startup can update its schema in place.
+3. Before allowing effects, reconcile credential withdrawals, sign-in renewals,
+   signer changes, uncertain provider operations and rented computers with records
+   that survived the restore and with the providers. Revoke withdrawn or superseded
+   credentials at the provider if the restored store predates their withdrawal or
+   key change. Ask the Account holder to reconnect under their current key where
+   necessary and approve standing permissions again. Keep the previous approvals
+   off even if the Home shows them as active. Check provider settlement before
+   authorizing any replacement operation. A backup can omit both the record of an
+   effect and the credential or signer change that followed it.
+4. Before reopening traffic, verify that an enrolled synthetic operation signed
+   before the restore is refused and that a fresh signed inspection through Home
+   succeeds after the cutoff and allowed clock skew.
+5. If rotating the wrapping key, distribute its replacement through enrollment
+   and re-enroll protected credentials. Encrypted Workflows that make cloud
+   computers stay sealed to the old key until they are saved again.
    Keep it readable by the worker with `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS`,
    space-separated `keyId=/path/to/seed` entries, as long as such Workflows exist. On a
    self-hosted Home a new key turns each person's Allow off at their next save, so tell
@@ -382,6 +601,7 @@ reviewed Source and pinned repository to match the package.
 
 **Development.** Re-enroll event permissions after a restore to resume their
 follow-ups. For providers that sign a delivery timestamp, the Broker refuses
-events signed before the permission was re-enrolled. GitHub signs the request
-body without a delivery timestamp, so a first-seen copy from before
-re-enrollment can still trigger the enrolled follow-up.
+events signed before the permission was re-enrolled. GitHub signs no delivery
+timestamp, but a signed push carries the time of that push, so the Broker
+refuses an older push too. For GitHub's other events, a first-seen copy from
+before re-enrollment can still trigger the enrolled follow-up.

@@ -346,6 +346,15 @@ describe('ConnectedAccountSetupController real ownership', () => {
         }, captureActiveServerAccountScopeLifetime());
     }
 
+    /** The Home serves connected services, so the Connect sheet lists the account's own service. */
+    function serveConnectedServices() {
+        resetServerFeaturesClientForTests();
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+            features: { connectedServices: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } } },
+        }) } });
+    }
+
     async function manualScreen() {
         const screen = await renderScreen(element(selection, service, 'manual'));
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), JSON.stringify({
@@ -1030,8 +1039,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const screen = await renderScreen(accountScreen());
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:sign-in-pending')).not.toBeNull());
-            await screen.pressByTestIdAsync('qualified-account-detail:sign-in-pending:continue');
-            expect(screen.findHostByTestId('connected-account-oauth:open')).not.toBeNull();
             pending = false;
             const reads = controlCommands.filter(command => command.operation === 'listPendingAttempts').length;
             platform.params = { ...service, accountId: second.ref.accountId };
@@ -1072,7 +1079,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
 
     async function focusedScreen(withAccountCredentials = false, configure = false) {
         platform.params = { ...description.service, accountId: 'account-1', ...(configure ? { configure: '1' } : {}) };
-        return renderScreen(<InjectedAuthProvider credentials={withAccountCredentials ? account.credentials : null}><ConnectedAccountServiceView /></InjectedAuthProvider>);
+        return renderScreen(<InjectedAuthProvider credentials={withAccountCredentials ? account.credentials : null}><ModalProvider><ConnectedAccountServiceView /></ModalProvider></InjectedAuthProvider>);
     }
 
     it.each([
@@ -1332,6 +1339,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             homeServerIdentityId: 'srv_connected_account_setup' }, source: 'manual' });
         account = await restoreServerAccountForTest({
             serverUrl: 'https://connected-account-setup.example.test', accountId: 'account-a',
+            additionalRequestOrigins: ['https://api-alpha.happier.dev'],
             request: async (url, init) => {
                 const parsed = new URL(String(url));
                 httpRequests.push(parsed);
@@ -1914,6 +1922,44 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says a direct API key needs encryption on Happier Cloud before an unencrypted Account sends it', async () => {
+        const declared = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.cursor/cursor-account']!.descriptor.authentication;
+        const modes = declared.modes.map(mode => PluginConnectedAccountAuthenticationModeV2Schema.parse(mode))
+            .filter(mode => mode.kind === 'manual' && mode.accountDirectSave);
+        expect(modes).toHaveLength(1);
+        const cloudOrigin = 'https://api-alpha.happier.dev';
+        const home = await adoptHomeProfile({ descriptor: { serverUrl: account.home.serverUrl, canonicalServerUrl: cloudOrigin,
+            homeServerIdentityId: 'srv_connected_account_setup' }, source: 'manual' });
+        expect(home).toMatchObject({ id: account.home.id, canonicalServerUrl: cloudOrigin });
+        const cursor = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
+        installDescription({ ...described, service: cursor, descriptor: { ...described.descriptor, id: cursor.localId,
+            authentication: { defaultModeId: modes[0]!.id, modes } } }, 'cursor');
+        const features = createRootLayoutFeaturesResponse({ features: { connectedServices: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } } } });
+        primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
+        const sent: string[] = [];
+        const previousHttp = handleHttp;
+        handleHttp = async (rawUrl, init) => {
+            const path = new URL(String(rawUrl)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (typeof init?.body === 'string' && init.body.includes('cloud-direct-key')) {
+                sent.push(path);
+                // The Home's own answer to a value it could read.
+                return Response.json({ error: 'broker_operation_unavailable' }, { status: 503 });
+            }
+            return previousHttp(rawUrl, init);
+        };
+        const screen = await renderScreen(element(selection, cursor));
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'cloud-direct-key'));
+            await screen.pressByTestIdAsync('connected-account-manual:submit');
+            await vi.waitFor(() => expect({ sent, explained: screen.getTextContent().includes(t('connectedServices.errors.signInNeedsEncryption')) })
+                .toEqual({ sent: [], explained: true }));
+            expect(onConnected).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
     it.each([
         'controller', 'controller stale reconnect', 'controller refreshed reconnect', 'controller multi-field reconnect',
         'controller late inventory reconnect', 'controller CAS reconnect', 'panel refreshed reconnect', 'sheet refreshed reconnect',
@@ -2428,6 +2474,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     async function installDeviceAttemptJourney() {
+        serveConnectedServices();
         const [{ captureLazyActionAccountContext }, { answerAttemptTransaction }, { createUiConnectedAccountAttemptTransactionApi },
             { createUiConnectedAccountContent }, { getRandomBytes }, {
                 createConnectedAccountAttemptTransactionAdapters, createConnectedAccountAuthenticationAttemptOwner,
@@ -2472,11 +2519,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 return opened.value;
             },
         });
+        const attemptIds: string[] = [];
         let attemptNumber = 0;
         let challengeNumber = 0;
         const createOwner = () => createConnectedAccountAuthenticationAttemptOwner({
             now: () => now,
-            createAttemptId: () => `device-attempt-${++attemptNumber}`,
+            createAttemptId: () => {
+                const id = `device-attempt-${++attemptNumber}-${crypto.randomUUID()}`;
+                attemptIds.push(id);
+                return id;
+            },
             createAccountId: () => 'new-device-account',
             oauth: transactions.oauth, attemptAddresses: transactions.address, deviceTransactions: transactions.device,
             accounts: {
@@ -2515,10 +2567,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
         async function open(accountId?: string) {
             if (!accountId) return renderScreen(element());
             platform.params = { ...service, accountId };
-            return renderScreen(<InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>);
+            return renderScreen(<InjectedAuthProvider credentials={account.credentials}><ModalProvider><ConnectedAccountServiceView /></ModalProvider></InjectedAuthProvider>);
         }
 
-        return { first: saved[0]!, second: saved[1]!, firstExpiry, records, open,
+        return { first: saved[0]!, second: saved[1]!, firstExpiry, records, attemptIds, open,
             reopenOwner() {
                 attempts.dispose();
                 attempts = createOwner();
@@ -2527,7 +2579,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     }
 
     it('restores a pending reconnect on its saved account and keeps a second account independent', async () => {
-        const { first, second, records, open, reopenOwner } = await installDeviceAttemptJourney();
+        const { first, second, records, attemptIds, open, reopenOwner } = await installDeviceAttemptJourney();
         const firstScreen = await open(first.ref.accountId);
         await pressReadyAction(firstScreen, 'qualified-account-detail:signed-out-banner:sign-in-again');
         await vi.waitFor(() => expect(firstScreen.getTextContent()).toContain('CODE-1'));
@@ -2544,11 +2596,11 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const reopened = await open(first.ref.accountId);
         await vi.waitFor(() => expect(reopened.findHostByTestId('qualified-account-detail:sign-in-pending:cancel')).not.toBeNull());
         await reopened.pressByTestIdAsync('qualified-account-detail:sign-in-pending:cancel');
-        await vi.waitFor(() => expect([...records.keys()]).toEqual(['device-attempt-2']));
+        await vi.waitFor(() => expect([...records.keys()]).toEqual([attemptIds[1]]));
     });
 
     it.each(['connect', 'reconnect'] as const)('reopens the original device code and gets a fresh code after expiry for %s', async intent => {
-        const { first, firstExpiry, records, open } = await installDeviceAttemptJourney();
+        const { first, firstExpiry, records, attemptIds, open } = await installDeviceAttemptJourney();
         const target = intent === 'reconnect' ? first.ref.accountId : undefined;
         const screen = await open(target);
         await pressReadyAction(screen, target
@@ -2567,10 +2619,13 @@ describe('ConnectedAccountSetupController real ownership', () => {
 
         const clock = vi.spyOn(Date, 'now').mockReturnValue(firstExpiry + 1);
         try {
+            // The Machine is still there a minute later.
+            const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+            await act(async () => publishMachineActivityForTest(Object.values(storage.getState().machines), { active: true, activeAt: firstExpiry + 1 }));
             await vi.waitFor(() => expect(reopened.findHostByTestId('connected-account-device:resume')).not.toBeNull(), { timeout: 2_500 });
             await reopened.pressByTestIdAsync('connected-account-device:resume');
             await vi.waitFor(() => expect(reopened.getTextContent()).toContain('CODE-2'));
-            expect([...records.keys()]).toEqual(['device-attempt-2']);
+            expect([...records.keys()]).toEqual([attemptIds[1]]);
             expect(authenticationCommands.filter(command => command.operation === begin.operation)).toEqual([begin, begin]);
         } finally {
             clock.mockRestore();
@@ -2579,6 +2634,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it('keeps a signed-out account page around its resumed reconnect and cancels only the flow', async () => {
+        serveConnectedServices();
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'existing' },
             status: 'needs_reauth', authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision,
             configurationReady: true, configurationRevision: null });
@@ -2596,23 +2652,20 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 callbackUrl: 'http://127.0.0.1:4000/auth/callback' };
         platform.params = { ...service, accountId: saved.ref.accountId };
         await installNativeConfigurationAttemptBoundary();
-        const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ModalProvider><ConnectedAccountServiceView /></ModalProvider></InjectedAuthProvider>);
         // A sign-in restored from an earlier visit waits as one collapsed row; its form opens on intent (lab A1).
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:sign-in-pending'), JSON.stringify({
             text: screen.getTextContent(), controlCommands, authenticationCommands,
         })).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-oauth:open')).toBeNull();
         await screen.pressByTestIdAsync('qualified-account-detail:sign-in-pending:continue');
-        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open'), screen.getTextContent()).not.toBeNull());
         expect(screen.findHostByTestId('qualified-account-detail:sign-in-pending')).toBeNull();
         expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
         const accountPage = screen.findHostByTestId('qualified-account-detail');
         expect(screen.findHostByTestId('qualified-account-detail:signed-out-banner')).not.toBeNull();
         expect(screen.findHostByTestId('qualified-account-detail:sign-in')).not.toBeNull();
-        const flow = screen.findHostByTestId('connected-account-oauth:open')!;
-        let parent = flow.parent;
-        while (parent && parent.props.title !== 'connectedServicesSettings.detailSignInTitle') parent = parent.parent;
-        expect(parent, 'the resumed flow belongs to the existing account Sign-in section').not.toBeNull();
+        expect(accountPage!.findAll(node => node.props.testID === 'connected-account-oauth:open'), 'the resumed flow opens in the sheet, not in the page').toHaveLength(0);
         expect(screen.findHostByTestId('connected-account:cancel')).toBeNull();
         await screen.pressByTestIdAsync('connected-account-setup:cancel');
         await vi.waitFor(() => expect(authenticationCommands).toContainEqual({ operation: 'cancel', attemptId: 'persisted-reconnect' }));
@@ -2633,12 +2686,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
         installDescription({ ...described, accounts: [saved] });
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
         handleControl = command => command.operation === 'listPendingAttempts'
-            ? { status: 'pendingAttempts', attempts: [{ attemptId: 'left-over', kind: 'manual', modeId: 'manual',
+            ? { status: 'pendingAttempts', attempts: [{ attemptId: 'collapsed-left-over', kind: 'manual', modeId: 'manual',
                 intent: 'reconnect', reconnectAccountId: saved.ref.accountId, phase: 'awaitingManual', createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
             : description;
         handleAuthentication = command => command.operation === 'cancel'
             ? { status: 'cancelled', attemptId: command.attemptId }
-            : { status: 'awaitingManual', attemptId: 'left-over' };
+            : { status: 'awaitingManual', attemptId: 'collapsed-left-over' };
         platform.params = { ...service, accountId: saved.ref.accountId };
         await installNativeConfigurationAttemptBoundary();
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ConnectedAccountServiceView /></InjectedAuthProvider>);
@@ -2647,7 +2700,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         })).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
         await screen.pressByTestIdAsync('qualified-account-detail:sign-in-pending:cancel');
-        await vi.waitFor(() => expect(authenticationCommands).toContainEqual({ operation: 'cancel', attemptId: 'left-over' }));
+        await vi.waitFor(() => expect(authenticationCommands).toContainEqual({ operation: 'cancel', attemptId: 'collapsed-left-over' }));
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:sign-in-pending')).toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
         expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
@@ -3108,6 +3161,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it('retires native reconnect replies when the detail machine changes', async () => {
+        serveConnectedServices();
         const targetAccount: QualifiedConnectedAccountProfileV4 = {
             ref: { service, accountId: 'account-1' }, status: 'connected', authenticationModeId: 'manual',
             revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [],
@@ -3119,17 +3173,17 @@ describe('ConnectedAccountSetupController real ownership', () => {
             createMachineFixture({ id: 'machine-second', activeAt: Date.now() }),
         ], true, { sourceServerId: getActiveServerSnapshot().serverId });
         const late = deferredReply();
-        handleAuthentication = command => command.operation === 'beginReconnect' ? late.promise
+        const next = deferredReply();
+        let begins = 0;
+        handleAuthentication = command => command.operation === 'beginReconnect' ? ++begins === 1 ? late.promise : next.promise
             : { status: 'cancelled', attemptId: 'old-machine-attempt' };
         const screen = await focusedScreen(true);
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:reconnect')).not.toBeNull());
         await screen.pressByTestIdAsync('qualified-account-detail:action:reconnect');
-        await vi.waitFor(() => expect(authenticationCommands.some(command => command.operation === 'beginReconnect')).toBe(true));
-        await act(async () => storage.getState().applySettings({ ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture({ [MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts]: {
-                serverIdentityId: account.home.serverIdentityId!, machineId: 'machine-second',
-            } }),
-        }, 2));
+        await vi.waitFor(() => expect(authenticationCommands.some(command => command.operation === 'beginReconnect'), screen.getTextContent()).toBe(true));
+        // The sign-in's Machine is chosen in its own sheet.
+        const sheetSelection = screen.findByType(ConnectedAccountSetupController).props.targetSelection as MachineAdministrationTargetSelectionV1;
+        await act(async () => sheetSelection.selectTarget({ ...sheetSelection.selectedTarget!, machineId: 'machine-second' }));
         await act(async () => late.resolve({ status: 'awaitingManual', attemptId: 'old-machine-attempt' }));
         expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
         expect(screen.findHostByTestId('connected-account-manual:token')).toBeNull();
@@ -3589,6 +3643,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it.each(['device', 'oauth'] as const)('resumes daemon-persisted %s authentication after remount without creating another attempt', async (kind) => {
+        const persistedId = `persisted-${kind}`;
         let persistedAttemptLive = kind === 'oauth';
         installDescription({ ...described, descriptor: { ...described.descriptor,
             authentication: { defaultModeId: kind, modes: [kind === 'device'
@@ -3596,7 +3651,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 : { id: kind, kind: 'oauthAuthorizationCode', callbackUrl: 'http://127.0.0.1:4000/auth/callback', pkce: 'required', outcomeReconciliation: 'none' }, ...authentication.modes] },
         } });
         handleControl = (command) => command.operation === 'listPendingAttempts'
-            ? { status: 'pendingAttempts', attempts: !persistedAttemptLive ? [] : [{ attemptId: 'persisted-attempt', kind, modeId: kind,
+            ? { status: 'pendingAttempts', attempts: !persistedAttemptLive ? [] : [{ attemptId: persistedId, kind, modeId: kind,
                 intent: 'connect', phase: kind === 'device' ? 'awaitingDeviceAuthorization' : 'awaitingOAuth',
                 createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }] }
             : description;
@@ -3609,9 +3664,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
             return command.operation === 'beginConnect' && command.modeId === 'manual'
             ? { status: 'awaitingManual', attemptId: 'other-method' }
             : kind === 'device'
-            ? { status: 'awaitingDeviceAuthorization', attemptId: 'persisted-attempt', verificationUri: 'https://provider.example/device',
+            ? { status: 'awaitingDeviceAuthorization', attemptId: persistedId, verificationUri: 'https://provider.example/device',
                 userCode: 'SAFE-CODE', expiresAtMs: Date.now() + 60_000, pollIntervalMs: 5_000 }
-            : { status: 'awaitingOAuth', attemptId: 'persisted-attempt', authorizationUrl: 'https://provider.example/authorize', callbackUrl: 'http://127.0.0.1:4000/auth/callback' };
+            : { status: 'awaitingOAuth', attemptId: persistedId, authorizationUrl: 'https://provider.example/authorize', callbackUrl: 'http://127.0.0.1:4000/auth/callback' };
         };
         await installNativeConfigurationAttemptBoundary();
         const testId = kind === 'device' ? 'connected-account-device:code' : 'connected-account-oauth:open';
@@ -3631,12 +3686,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
             await vi.waitFor(() => expect(second.findHostByTestId(testId), second.getTextContent()).not.toBeNull());
             expect(authenticationCommands).toEqual(kind === 'device' ? [
                 { operation: 'beginConnect', service, modeId: 'device' },
-                { operation: 'resumeDevice', attemptId: 'persisted-attempt' },
-            ] : Array.from({ length: 2 }, () => ({ operation: 'read', attemptId: 'persisted-attempt' })));
+                { operation: 'resumeDevice', attemptId: persistedId },
+            ] : Array.from({ length: 2 }, () => ({ operation: 'read', attemptId: persistedId })));
             if (kind === 'device') {
                 await second.pressByTestIdAsync('connected-account-setup:cancel');
                 await vi.waitFor(() => expect(authenticationCommands).toContainEqual({
-                    operation: 'cancel', attemptId: 'persisted-attempt',
+                    operation: 'cancel', attemptId: persistedId,
                 }));
             }
         } finally { await second.unmount(); }
@@ -4818,6 +4873,48 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: {
             source, scope: getActiveServerAccountScope(),
         } }));
+    });
+
+    it.each([1440, 390])('offers no Share for an account whose sign-in can never work again (%i px)', async width => {
+        const source = { kind: 'connected_account' as const, serverId: account.home.id, account: { service, accountId: 'account-1' } };
+        const detail = (authenticationModeId: string | null) => <OverlayPortalProvider>
+            <QualifiedAccountDetailView account={source.account} serviceLabel="Acme Work" status="needs_reauth" authenticationModeId={authenticationModeId}
+                presentation={{ primaryLabel: 'Work account', accessibilityLabel: 'Work account' }} shareSource={source} onDisconnect={async () => {}} />
+            <OverlayPortalHost />
+        </OverlayPortalProvider>;
+        const screen = await renderScreen(detail('oauth'), { createNodeMock: () => ({
+            // Host layout/ref measurement is absent from react-test-renderer.
+            offsetTop: 0,
+            offsetHeight: 120,
+            getBoundingClientRect: () => ({ x: 0, y: 60, left: 0, top: 60, width, height: 120, right: width, bottom: 180 }),
+            measureInWindow: (read: (x: number, y: number, width: number, height: number) => void) => read(0, 60, width, 120),
+        }) });
+        await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('qualified-account-detail'), 'onLayout', {
+            nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } },
+        }));
+        await screen.pressByTestIdAsync('qualified-account-detail:more');
+        // Signing in again repairs this one, so it can still be shared.
+        await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:share'), screen.getTextContent()).not.toBeNull());
+        await screen.update(detail(null));
+        expect(screen.findHostByTestId('qualified-account-detail:share')).toBeNull();
+        expect(screen.findHostByTestId('qualified-account-detail:menu:disconnect')).not.toBeNull();
+    });
+
+    it('offers the ways that still work for a kept sign-in even when no computer is there to describe the service', async () => {
+        const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
+            status: 'needs_reauth', authenticationModeId: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null,
+            configurationReady: false, configurationRevision: null });
+        installDescription({ ...described, accounts: [saved] });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
+        storage.getState().applyMachines([], true, { sourceServerId: getActiveServerSnapshot().serverId });
+        const show = vi.spyOn(Modal, 'show');
+        show.mockClear();
+        const screen = await focusedScreen(true);
+        const action = 'qualified-account-detail:signed-out-banner:sign-in-again';
+        await vi.waitFor(() => expect(screen.findHostByTestId(action), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync(action);
+        await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+        expect(authenticationCommands).toEqual([]);
     });
 
     it('silently retains a signed-out account and its Sign in again action when removal approval is canceled', async () => {

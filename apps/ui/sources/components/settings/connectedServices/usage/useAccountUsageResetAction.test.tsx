@@ -1,8 +1,7 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { createRootLayoutFeaturesResponse, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -83,7 +82,7 @@ it.each(['known Machine', 'no Machine', 'opened Session', 'approved reset from o
     const accountId = 'personal';
     const attempts: Array<{ serverId: string; machineId: string; input: unknown }> = [];
     const spends: string[] = [];
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const resetPath = `/v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}`;
     async function addResetHome(name: string) {
         const serverUrl = `https://${name}-reset-wallet.test`;
@@ -92,7 +91,7 @@ it.each(['known Machine', 'no Machine', 'opened Session', 'approved reset from o
         const serverId = await home.addHome({ name, serverUrl, serverIdentityId, accountId: homeAccountId, currentAccount: true });
         const machine = createHydratedPlainMachineFixture({ id: `${name}-machine`, accountId: homeAccountId, machine: {
             activeAt: now, presenceProtocolVersion: 1, installationId: `${name}-installation`,
-            installationPublicKey: encodeBase64(installation.publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         } });
         const row = createPlainMachineRowFixture({ id: machine.id, accountId: homeAccountId, machine });
         home.answer(serverId, '/v1/machines', { body: [row] });
@@ -309,10 +308,10 @@ it.each(['approve', 'bound-session', 'detail-with-bound-session', 'reject', 'dis
     const serverId = await home.addHome({ name: 'Reset Home', serverUrl, serverIdentityId: 'srv_reset_approval',
         accountId: 'reset-account', currentAccount: true });
     const artifacts = home.artifacts(serverId);
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const createResetMachine = (id: string) => createHydratedPlainMachineFixture({ id, accountId: 'reset-account', machine: {
         activeAt: Date.now(), presenceProtocolVersion: 1, installationId: `${id}-installation`,
-        installationPublicKey: encodeBase64(installation.publicKey),
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
     } });
     const machine = createResetMachine('selected-machine');
     const boundMachine = decision === 'bound-session' || decision === 'detail-with-bound-session'

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import { once } from 'node:events';
@@ -123,9 +123,7 @@ async function placeHostHolder(directory: string) {
 }
 
 describe('Session MCP through the native holder relay', () => {
-    // These fixtures compare their own admitted Account catalogs. An invoking
-    // agent's explicit CLI override must not replace both fixture policies.
-    beforeEach(() => { vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', ''); });
+
     afterEach(() => { vi.unstubAllEnvs(); });
 
     it.runIf(process.platform !== 'win32')('lets the fake vendor execute a Session Action from its real Agent tree', async () => {

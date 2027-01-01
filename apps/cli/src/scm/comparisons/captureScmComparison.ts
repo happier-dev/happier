@@ -29,6 +29,7 @@ import type { ScmDiffSummaryPromptFile } from '@/agent/runtime/bridges/execution
 import { assertReadableGitRepositoryCheckpointTrees, materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
 import { groupGitComparisonPatchSections } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { sourceBelongsToTurnEvidenceScope } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
 import { projectCapturedComparisonIndex } from './projectCapturedComparison';
 import { resolveComparisonScopeSegments, StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
 import type { StoredScmComparison, StoredScmComparisonReader } from './comparisonStorage';
@@ -317,8 +318,10 @@ export async function prepareCapturedScmComparisonInvestigation(requested: Reado
 }
 
 function promptFiles(comparison: ScmComparison): ScmDiffSummaryPromptFile[] {
+  const { source } = comparison;
+  const evidenceSource = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? source.kind : source.kind;
   return comparison.inventory.files.map((file) => ({ path: file.path, changeKind: file.changeKind,
-    source: comparison.source.kind, confidence: file.evidence.state === 'available'
+    source: evidenceSource, confidence: file.evidence.state === 'available'
       && comparison.inventory.state === 'complete' ? 'exact' : 'best_effort',
     ...(file.binary !== null ? { binary: file.binary } : {}), ...(file.evidence.unifiedDiff !== undefined ? { unifiedDiff: file.evidence.unifiedDiff } : {}),
     ...(file.evidence.state === 'unavailable' ? { description: file.evidence.reason } : {}) }));
@@ -693,6 +696,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
   let files: ComparisonFileEvidence[] = [];
   let attributionScope: ScmComparison['attributionScope'] = 'unknown';
   let freshness: ScmComparison['freshness'] = 'current';
+  let unavailableCode: ScmComparison['inventory']['unavailableCode'];
   const temporaryRefs: Array<{ checkpointRef: RepositoryCheckpointRef; expectedOid: string }> = [];
   let turnId = source.kind === 'turnCheckpoint' ? source.turnId ?? input.turnId : undefined;
   const receiptId = source.kind === 'turnCheckpoint' ? source.checkpointReceiptId ?? input.checkpointReceiptId : undefined;
@@ -726,7 +730,11 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         await recoverRepositoryCheckpointEvidence({ cwd: rootPath, scopeId, sessionId, readTranscriptPage: input.readTranscriptPage });
         initial = await readRepositoryCheckpointInitialEvidence({ cwd: rootPath, scopeId });
       }
-      if (!initial || initial.state !== 'available') throw new Error(initial?.reason ?? 'Initial pre-dispatch checkpoint is unavailable; inspect individual turns');
+      if (!initial || initial.state !== 'available') {
+        // No start was ever saved, and recovery found none. A capture that failed keeps its own reason.
+        if (!initial || initial.recoverable) unavailableCode = 'session_start_not_saved';
+        throw new Error(initial?.reason ?? 'Initial pre-dispatch checkpoint is unavailable; inspect individual turns');
+      }
       before = await revision(rootPath, initial.ref);
       if (before !== initial.commitSha) throw new Error('Initial checkpoint no longer matches its retained receipt');
       after = await snapshot();
@@ -750,7 +758,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         if (!commit) throw new Error('The triggering turn did not retain a checkpoint commit');
         ({ before, after } = await readCommitComparisonEndpoints(rootPath, commit, undefined, true));
       } else if (evidenceMode === 'agent_reported') {
-        const reported = turn.files.filter((file) => ['provider_native', 'provider_tool', 'canonical_diff_tool', 'canonical_patch_tool'].includes(file.source));
+        const reported = turn.files.filter((file) => sourceBelongsToTurnEvidenceScope(file.source, 'agent_reported'));
         evidenceIdentity = JSON.stringify([turn.provider, turn.seqRange, reported]);
         files = reported.map((file) => ({ path: file.filePath,
           ...(file.previousFilePath ? { previousPath: file.previousFilePath } : {}), changeKind: file.changeKind,
@@ -761,17 +769,25 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         reasons.push('Agent-reported tool fragments do not establish complete repository endpoints');
         reasons.push(...files.flatMap((file) => file.unavailableReason ? [`${file.path}: ${file.unavailableReason}`] : []));
         state = 'incomplete';
+      } else if (turnId && turn.toolFreeStartCommitSha) {
+        const { turnStart } = buildRepositoryCheckpointRefs({ scopeId, turnId });
+        if (!turnStart || await revision(rootPath, turnStart.ref) !== turn.toolFreeStartCommitSha) {
+          throw new Error('Tool-free turn no longer matches its retained opening checkpoint');
+        }
+        // The lifecycle proved the empty inventory without taking a final snapshot.
+        // Leave the endpoints absent so the comparison grants no restore authority.
+        evidenceIdentity = JSON.stringify(['tool-free', turn.toolFreeStartCommitSha]);
       } else {
-      if (!checkpoint || checkpoint.scopeId !== scopeId) throw new Error('Canonical turn checkpoint receipt is unavailable');
-      if (checkpoint.unavailableReason) throw new Error(`Canonical turn checkpoint is unavailable (${checkpoint.unavailableReason})`);
-      if (!checkpoint.startRef || !checkpoint.finalRef
-        || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.startRef })
-        || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.finalRef })) throw new Error('Canonical turn checkpoint endpoints are unavailable');
-      before = await revision(rootPath, checkpoint.startRef); after = await revision(rootPath, checkpoint.finalRef);
-      for (const [ref, oid] of [[checkpoint.startRef, before], [checkpoint.finalRef, after]] as const) {
-        const receipt = checkpoint.receipts.find((item) => item.ref === ref && item.commitSha);
-        if (!receipt || receipt.commitSha !== oid) throw new Error('Turn checkpoint object does not match its canonical receipt');
-      }
+        if (!checkpoint || checkpoint.scopeId !== scopeId) throw new Error('Canonical turn checkpoint receipt is unavailable');
+        if (checkpoint.unavailableReason) throw new Error(`Canonical turn checkpoint is unavailable (${checkpoint.unavailableReason})`);
+        if (!checkpoint.startRef || !checkpoint.finalRef
+          || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.startRef })
+          || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.finalRef })) throw new Error('Canonical turn checkpoint endpoints are unavailable');
+        before = await revision(rootPath, checkpoint.startRef); after = await revision(rootPath, checkpoint.finalRef);
+        for (const [ref, oid] of [[checkpoint.startRef, before], [checkpoint.finalRef, after]] as const) {
+          const receipt = checkpoint.receipts.find((item) => item.ref === ref && item.commitSha);
+          if (!receipt || receipt.commitSha !== oid) throw new Error('Turn checkpoint object does not match its canonical receipt');
+        }
       }
     } else if (source.kind === 'revisionRange') {
       before = await revision(rootPath, source.baseOid, rangeEnvironment);
@@ -841,6 +857,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     }
     reasons.push(error instanceof Error ? error.message : 'Comparison evidence is unavailable'); state = files.length ? 'incomplete' : 'unavailable';
   }
+  if (source.kind === 'turnCheckpoint' && state === 'unavailable') unavailableCode = 'turn_checkpoint_unavailable';
   const identity = { source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,
     ...((source.kind === 'session' || source.kind === 'turnCheckpoint') && sessionId ? { sessionId } : {}),
     turnId, checkpointReceiptId: receiptId, turnEvidenceMode: evidenceMode, evidenceIdentity };
@@ -851,7 +868,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     endpoints: { ...(before ? { before } : {}), ...(after ? { after } : {}) },
     ...(pullRequest ? { pullRequest } : {}),
     inventory: { state, ...(enumerationComplete === undefined ? {} : { enumerationComplete }),
-      files: inventoryFiles(id, files), reasons }, freshness, attributionScope });
+      files: inventoryFiles(id, files), reasons, ...(unavailableCode ? { unavailableCode } : {}) }, freshness, attributionScope });
   const metadata: ScmDiffSummaryMetadata = { source: capturedSource,
     sourceKey: comparison.id,
     ...(turnId ? { turnId } : {}), ...(receiptId ? { checkpointReceiptId: receiptId } : {}),

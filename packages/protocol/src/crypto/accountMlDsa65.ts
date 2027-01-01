@@ -5,27 +5,16 @@ import { encodeBase64 } from './base64.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65WireSizes.js';
 export { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65WireSizes.js';
 
-const ML_DSA_SEED_BYTES = 32;
-
 async function loadMlDsa65() {
   try {
-    const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js');
-    return ml_dsa65;
+    return await import('./mlDsa65.js');
   } catch {
     throw new AccountPqModuleLoadError();
   }
 }
 
-async function expandAccountSigningSeed(seed: Uint8Array) {
-  if (seed.length !== ML_DSA_SEED_BYTES) throw new RangeError('Invalid Account ML-DSA-65 seed length');
-  const mlDsa65 = await loadMlDsa65();
-  return { mlDsa65, ...mlDsa65.keygen(seed) };
-}
-
 export async function deriveAccountMlDsa65PublicKey(seed: Uint8Array): Promise<Uint8Array> {
-  const { publicKey, secretKey } = await expandAccountSigningSeed(seed);
-  secretKey.fill(0);
-  return publicKey;
+  return (await loadMlDsa65()).deriveMlDsa65PublicKey(seed);
 }
 
 export async function signAccountMlDsa65(
@@ -33,17 +22,7 @@ export async function signAccountMlDsa65(
   seed: Uint8Array,
   randomBytes: (length: number) => Uint8Array,
 ): Promise<Uint8Array> {
-  const { mlDsa65, secretKey } = await expandAccountSigningSeed(seed);
-  try {
-    const extraEntropy = randomBytes(32);
-    try {
-      return mlDsa65.sign(message, secretKey, { extraEntropy });
-    } finally {
-      extraEntropy.fill(0);
-    }
-  } finally {
-    secretKey.fill(0);
-  }
+  return (await loadMlDsa65()).signMlDsa65(message, seed, randomBytes);
 }
 
 /** Signs with the initial Account signing branch without retaining its derived seed. */
@@ -69,7 +48,7 @@ export async function verifyAccountMlDsa65(
   if (signature.length !== ACCOUNT_ML_DSA_65_SIGNATURE_BYTES || publicKey.length !== ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) {
     return false;
   }
-  return (await loadMlDsa65()).verify(signature, message, publicKey);
+  return (await loadMlDsa65()).verifyMlDsa65(message, signature, publicKey);
 }
 
 /** Signs an admitted statement only with the initial Account key already pinned by its authority. */

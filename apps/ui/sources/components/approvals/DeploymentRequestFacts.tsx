@@ -44,7 +44,7 @@ export const DeploymentRequestFacts = React.memo(function DeploymentRequestFacts
   [language, props.technical, request]);
   const shared = { serverId, technicalRows, card };
   switch (reading.kind) {
-    case 'review': return <DeploymentReviewApprovalFacts {...shared} approval={reading.approval} decided={props.decided}
+    case 'review': return <DeploymentReviewApprovalFacts {...shared} approval={reading.approval} actionId={request.actionId} decided={props.decided}
       testID={`${testID}.deployment-review`} />;
     case 'environmentUpdate': return <DeploymentEnvironmentUpdateApprovalFacts {...shared} approval={reading.approval}
       preview={request.preview} testID={`${testID}.environment-update`} />;

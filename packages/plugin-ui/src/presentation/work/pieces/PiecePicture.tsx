@@ -12,7 +12,7 @@ import type { HappierLayoutChangeEvent } from '../../portableTypes.js';
 import { HappierText } from '../../text/Text.js';
 import { useHappierWorkTheme, type HappierWorkTheme } from '../workTheme.js';
 import {
-  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
+  findPiecePictureBox, layoutPiecePictureBlock, layoutPiecePictureEach, layoutPiecePictureNarrow, layoutPiecePicture, layoutPiecePictureMini, layoutPiecePictureOpen, layoutPiecePictureRows, movePiecePictureFocus,
   PIECE_PICTURE_ROW_LABEL_PX,
   type PiecePictureBox, type PiecePictureLayout, type PiecePictureMark,
 } from './piecePictureLayout.js';
@@ -50,6 +50,8 @@ export type PiecePictureProps = Readonly<{
   chosenKeys?: ReadonlySet<string>;
   /** How named groups of pieces stand where it is narrow: a row each, pressed as a whole, or beside each other with their marks. */
   narrowGroups?: 'rows' | 'blocks';
+  /** The marks are no parts of one job (a folder's Sessions): larger, and in the order given. */
+  each?: boolean;
   emptyLabel: string;
   theme?: HappierWorkTheme;
   testID?: string;
@@ -59,7 +61,7 @@ export type PiecePictureProps = Readonly<{
 const NARROW_PX = 560;
 const CORNER = 0.24;
 const EDGE = 1.5;
-/** How full a mark is: empty while it waits, half while somebody works, nearly full when it came back. */
+/** How full a mark is: empty while it waits, half while somebody works and nobody counted its steps, nearly full when it came back. */
 const LEVEL: Partial<Record<PiecePictureMark['state'], number>> = { working: 0.45, needs_you: 0.42, ready_for_review: 0.74, done: 1 };
 
 const n = (value: number) => Number(value.toFixed(2));
@@ -128,7 +130,7 @@ const PieceMarks = memo(function PieceMarks(props: Readonly<{ layout: PiecePictu
       {...(dash === undefined ? {} : { strokeDasharray: dash })} />;
   };
   const fill = (state: PiecePictureMark['state'], color: string, opacity: number, level = 1, id = 'level') => {
-    const d = all(state, box => shape(box, 0, level));
+    const d = all(state, box => shape(box, 0, id === 'level' && state === 'working' ? box.mark.level ?? level : level));
     return d === '' ? null : <Path key={`${state}-${id}`} d={d} fill={color} fillOpacity={opacity} />;
   };
   const line = (state: PiecePictureMark['state'], opacity: number, draw = slash, color = colors.text) => {
@@ -235,14 +237,19 @@ export function PiecePicture(props: PiecePictureProps): ReactElement {
   const single = narrow ? opened ?? (untitled ? props.groups[0] : undefined) : undefined;
   const agents = props.groups.every(group => group.marks.every(mark => mark.agent === true)) && props.groups.some(group => group.marks.length > 0);
   const rows = narrow && single === undefined;
+  const each = props.each === true && untitled;
   const layout = useMemo(() => width === null || width <= 0 ? null
+    : each ? layoutPiecePictureEach(props.groups[0]!, width, narrow)
     : single !== undefined ? opened === undefined ? layoutPiecePictureNarrow(single, width) : layoutPiecePictureOpen(single, width)
       : rows ? layoutPiecePictureRows(props.groups, width) : layoutPiecePicture(props.groups, width, opened?.key),
-  [opened, props.groups, rows, single, width]);
+  [each, narrow, opened, props.groups, rows, single, width]);
   const blocks = (agents || props.narrowGroups === 'blocks') && rows && width !== null && width > 0;
   const blockWidth = width === null ? 0 : Math.floor((width - BLOCK_GAP * (BLOCKS_PER_LINE - 1)) / BLOCKS_PER_LINE);
+  // One or two groups leave room beside them: their names use it, the marks keep their size.
+  const perLine = Math.min(BLOCKS_PER_LINE, props.groups.length);
+  const nameWidth = width === null || perLine === 0 ? 0 : Math.floor((width - BLOCK_GAP * (perLine - 1)) / perLine);
   return <View style={{ alignSelf: 'stretch' }} onLayout={onLayout} testID={props.testID}>
-    {blocks && !agents ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: BLOCK_GAP, rowGap: 11 }}>{props.groups.map(group => <View key={group.key} style={{ width: blockWidth }}>
+    {blocks && !agents ? <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', columnGap: BLOCK_GAP, rowGap: 11 }}>{props.groups.map(group => <View key={group.key} style={{ width: nameWidth }}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginBottom: 4 }}>
         <HappierText variant="body" emphasis="semiBold" tone={group.progress === 'later' ? 'secondary' : 'neutral'} numberOfLines={1} accessibilityRole="header" style={{ flexShrink: 1 }}>{group.title}</HappierText>
         <HappierText variant="body" tone="secondary" tabularNumbers style={{ flexShrink: 0 }}>{group.summary}</HappierText>
@@ -365,17 +372,18 @@ const MINI_INK: Record<PiecePictureMark['state'], number> = {
 
 /** One piece by itself, in front of its name: the picture's own mark. */
 export const PieceMark = memo(function PieceMark(props: Readonly<{ state: PiecePictureMark['state']; size: number; /** An agent, not a piece. */ round?: boolean;
+  /** How far work on it is, of one. */ level?: number;
   /** The name of a group with nothing in it: the same mark, without its colour. */ quiet?: boolean; theme?: HappierWorkTheme }>): ReactElement {
   const { quiet = false, round = false, size, state } = props;
   const theme = useHappierWorkTheme(props.theme);
   const layout = useMemo((): PiecePictureLayout => ({
-    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0, ...(round ? { agent: true } : {}) } }],
-  }), [round, size, state]);
-  const level = quiet ? LEVEL[state] : undefined;
+    width: size, height: size, spans: [], boxes: [{ key: 'piece', x: 0, y: 0, size, mark: { key: 'piece', state, step: 0, ...(props.level === undefined ? {} : { level: props.level }), ...(round ? { agent: true } : {}) } }],
+  }), [props.level, round, size, state]);
+  const quietLevel = quiet ? LEVEL[state] : undefined;
   const box = layout.boxes[0]!;
-  return <Svg width={size} height={size} pointerEvents="none">{level === undefined ? <PieceMarks layout={layout} theme={theme} /> : <>
+  return <Svg width={size} height={size} pointerEvents="none">{quietLevel === undefined ? <PieceMarks layout={layout} theme={theme} /> : <>
     <Path d={shape(box, 0)} fill={theme.colors.text} fillOpacity={0.08} />
-    <Path d={shape(box, 0, level)} fill={theme.colors.text} fillOpacity={0.2} />
+    <Path d={shape(box, 0, quietLevel)} fill={theme.colors.text} fillOpacity={0.2} />
   </>}</Svg>;
 });
 

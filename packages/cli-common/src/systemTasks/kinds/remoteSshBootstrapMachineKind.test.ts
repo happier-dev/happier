@@ -51,7 +51,7 @@ it.each([
 ] as const)('uses the pinned $transport CLI for Restricted registration and daemon readiness (service fallback=$serviceFallback)', async ({ transport, serviceFallback }) => {
   const installation = {
     installationId: 'pinned-installation',
-    installationEd25519Pk: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
+    installationMlDsa65Pk: Buffer.alloc(1952, 7).toString('base64url'),
     installationXWingPk: Buffer.alloc(1216, 9).toString('base64url'),
   };
   const managedEnrollment = { homeId: HOME_TARGET.homeServerIdentityId, managedId: 'managed-sandbox', requestId: 'create-sandbox',
@@ -69,10 +69,10 @@ it.each([
       installationBinding: { v: 3 as const, ...signed, machineId: 'joined',
         approver: { v: 1 as const, ...signed, machineId: 'controller', installationId: 'installation',
           accountSignature: Buffer.alloc(3309, 8).toString('base64url') },
-        approverSignature: Buffer.alloc(64, 8).toString('base64url') } };
+        approverSignature: Buffer.alloc(3309, 8).toString('base64url') } };
     const prepareRegistration = async (observed: typeof installation) => {
       expect(observed.installationId).toBe(installation.installationId);
-      expect(observed.installationEd25519Pk).toBe(installation.installationEd25519Pk);
+      expect(observed.installationMlDsa65Pk).toBe(installation.installationMlDsa65Pk);
       phases.push('prepared');
       return registration;
     };

@@ -1,9 +1,11 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol/browser/requestRules/v1';
 import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
+import { logger } from '@/ui/logger';
+import { readApprovedWorkflowRecordingBrowser } from '../../workflows/workflowRecordingBrowser';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
@@ -279,8 +281,15 @@ async function executeBrowserControlAction(
     return invalidParametersResult;
   }
 
+  const opened = command.data;
+  const automatic = opened.kind === 'openView'
+    ? args.context.browserRequestRulesRun?.automaticBrowser
+      ?? readApprovedWorkflowRecordingBrowser(args.context, opened.browserSessionId, opened.commandId)
+    : undefined;
+  const noteFilmUnavailable = (reasonCode: string) => automatic?.film?.noteUnavailable?.(reasonCode);
   if ((command.data.kind === 'openView' || command.data.kind === 'setTarget')
     && command.data.engineOverride === 'embedded') {
+    noteFilmUnavailable('unsupported_command');
     return { v: 1, commandId: command.data.commandId, status: 'failed',
       error: { code: 'unsupported_command', message: 'Embedded pages open through browser.workspace.open.', retryable: false } };
   }
@@ -297,24 +306,34 @@ async function executeBrowserControlAction(
       const acceptance = args.context.operationAcceptance;
       // The capture caller uses the live view during this invocation. Early completion
       // would end the scope that owns the view before the caller can capture it.
-      if (!open.retireOnAbort && !args.context.browserRequestRulesRun?.automaticBrowser && acceptance?.actionId === args.actionId) {
+      if (!open.retireOnAbort && !automatic && acceptance?.actionId === args.actionId) {
         acceptance.accept(BrowserOpenViewInProgressV1Schema.parse({ v: 1, status: 'in_progress',
           phase: 'browser_runtime_provisioning', commandId: open.commandId,
           browserSessionId: open.browserSessionId, viewId: open.viewId, operationId: acceptance.operationId }));
       }
     } });
-    if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) return inactiveBrowserRoleFailure;
-    if (outcome === 'failed') return provisioningFailure();
+    if (outcome === MACHINE_ROLE_INACTIVE_ERROR_CODE) {
+      noteFilmUnavailable(outcome);
+      return inactiveBrowserRoleFailure;
+    }
+    if (outcome === 'failed') {
+      noteFilmUnavailable('browser_runtime_provisioning_failed');
+      return provisioningFailure();
+    }
     if (outcome === 'ready') {
       await input.featureGate.refresh();
-      if (!input.featureGate.isEnabled('browser.sidecar')) return browserRuntimeActionDisabledResult('browser_sidecar_disabled');
+      if (!input.featureGate.isEnabled('browser.sidecar')) {
+        noteFilmUnavailable('browser_sidecar_disabled');
+        return browserRuntimeActionDisabledResult('browser_sidecar_disabled');
+      }
       control = input.resolveControl?.();
     }
   }
-  if (!control) return browserRuntimeActionDisabledResult('browser_control_route_unavailable');
-
-  const opened = command.data;
-  const automatic = args.context.browserRequestRulesRun?.automaticBrowser;
+  if (!control) {
+    noteFilmUnavailable('browser_control_route_unavailable');
+    return browserRuntimeActionDisabledResult('browser_control_route_unavailable');
+  }
+  if (args.context.signal?.aborted) noteFilmUnavailable('browser_open_aborted');
   if (opened.kind !== 'openView' || !automatic || args.context.signal?.aborted) {
     const result = await control.dispatchCommand(opened, args.context);
     // Keep this known refusal readable by Apps whose Browser command code list predates it.
@@ -348,24 +367,53 @@ async function executeBrowserControlAction(
   };
   const pending = owner.dispatchCommand(opened, args.context).then(result => {
     const film = automatic.film;
-    if (!film || film.started || result.status !== 'dispatched' || !input.featureGate.isEnabled('browser.recording')) return result;
+    if (!film || film.started) return result;
+    if (result.status !== 'dispatched') {
+      noteFilmUnavailable(result.status === 'failed' ? result.error.code : 'browser_open_not_dispatched');
+      return result;
+    }
+    if (!input.featureGate.isEnabled('browser.recording')) {
+      noteFilmUnavailable('browser_recording_disabled');
+      return result;
+    }
     const view = result.events.find(event => event.kind === 'viewOpened' && event.viewId === opened.viewId);
-    if (!view || view.kind !== 'viewOpened' || view.adapterKind !== 'chromiumSidecar') return result;
+    if (!view || view.kind !== 'viewOpened') {
+      noteFilmUnavailable('browser_view_opened_event_missing');
+      return result;
+    }
+    if (view.adapterKind !== 'chromiumSidecar') {
+      noteFilmUnavailable('browser_recording_adapter_unsupported');
+      return result;
+    }
     const recorder = input.resolveRunFilmRecorder?.();
-    if (!recorder) return result;
+    if (!recorder) {
+      noteFilmUnavailable('browser_recording_route_unavailable');
+      return result;
+    }
     film.started = true;
     const handle = Promise.resolve().then(() => recorder({
       browserSessionId, viewId: view.viewId, profileId: opened.profileId,
       targetKind: view.target.kind, adapterKind: view.adapterKind, renderEngineKind: view.engineKind,
       captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: view.navigationGeneration ?? 0,
       mimeType: RECORDING_VIDEO_MIME_TYPE, retentionClass: 'preSend',
-    }, film.requesterAccountId)).catch(() => undefined);
-    film.retainFinish(async () => (await handle)?.finish() ?? { kind: 'unavailable', reason: 'capture_unavailable' });
+    }, film.requesterAccountId)).catch((error: unknown) => {
+      logger.warn('[recording] Run film start failed', {
+        browserSessionId, viewId: view.viewId, failureCause: projectActionFailureCauseV1(error, 'recording.capture_start'),
+      });
+      return undefined;
+    });
+    film.retainFinish({
+      finish: async onSourceStopped => (await handle)?.finish(onSourceStopped) ?? { kind: 'unavailable', reason: 'capture_unavailable' },
+      discard: async () => (await handle)?.discard(),
+    });
     return result;
   });
   automatic.pendingOpens.add(pending);
   try { return await pending; }
-  finally { automatic.pendingOpens.delete(pending); }
+  catch (error) {
+    noteFilmUnavailable('browser_open_failed');
+    throw error;
+  } finally { automatic.pendingOpens.delete(pending); }
 }
 
 async function executeBrowserContextAction(

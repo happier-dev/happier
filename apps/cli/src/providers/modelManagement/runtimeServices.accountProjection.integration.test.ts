@@ -13,7 +13,7 @@ import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderModelProjecti
 import { projectSelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { createProviderOperationLifetime } from '@/providers/operationLifetime';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { createProviderAccountOperationScope, createRuntimeProviderModelManagementServices } from './runtimeServices';
@@ -93,9 +93,9 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
       recipientContentPublicKeyFingerprint: 'requester-content-fingerprint',
     };
     let snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('run-account'),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'run-account' }),
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
-    const ambient = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('worker-b'),
+    const ambient = { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'worker-b' }),
       savedSecretCatalogState: 'ready' as const, savedSecretResources: [material('worker-b', 'b-private-probe')] };
     setActiveAccountSettingsSnapshot(ambient);
     const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: 'worker-b', encryption: null });
@@ -140,7 +140,7 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
     const createContext = (token = 'run-account') => {
       const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token,
         encryption },
-        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        snapshot: { ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: token }) },
         serverHttpBaseUrl: 'https://requester-projection.invalid', isCurrent: async () => true,
         machineAdmission: { actorAccountId: token, custodianAccountId: 'worker-b', role: 'use' } });
       return { getAccountSettingsSnapshot: savedSecretOperationContext.readSnapshot, savedSecretOperationContext,
@@ -339,7 +339,7 @@ it('explicit requester Refresh probes A managed source on B without B Account re
     } });
   try {
     const gateway = fixture.gateway!;
-    const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('worker-b'),
+    const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'worker-b' }),
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1,
         catalog: splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog } };
     setActiveAccountSettingsSnapshot(ambient);
@@ -644,7 +644,7 @@ it.each(['issued', 'missing'] as const)('projects requester A personal hub throu
     const snapshot = { ...fixture.snapshot, providerConnectionsCatalog: { status: 'ready' as const,
       revision: 2, catalog: splitProviderSettingsV1(settings).catalog } };
     let accountSnapshot = snapshot;
-    const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('worker-b') };
+    const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'worker-b' }) };
     setActiveAccountSettingsSnapshot(ambient);
     // The managed fixture already used this spy during registry setup.
     const ambientCredentials = vi.spyOn(persistence, 'readStoredCredentials')
@@ -881,7 +881,7 @@ it.each(['picker success', 'picker refusal', 'settings'] as const)(
           ...slow.legacyGrantFingerprints, confirmedAt: 1 }],
       });
       const credentials = { token: 'cold-provider-catalog', encryption: null };
-      const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials),
         providerConnectionsCatalog: { status: 'ready' as const, revision: 1,
           catalog: splitProviderSettingsV1(granted).catalog },
       };
@@ -1023,7 +1023,7 @@ it.each(['picker DNS', 'picker TCP', 'settings DNS'] as const)('delivers the hea
         ...slow.legacyGrantFingerprints, confirmedAt: 1 }],
     });
     const credentials = { token: 'cold-provider-catalog', encryption: null };
-    const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+    const snapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials),
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: splitProviderSettingsV1(granted).catalog },
     };
     setActiveAccountSettingsSnapshot(snapshot);
@@ -1270,7 +1270,7 @@ it.each([true, false])('G1 projects only the owning Account source and purpose w
       endpointSetFingerprint: ambientResolution.record.endpointSetFingerprint,
     }] });
     const { catalog, defaults } = splitProviderSettingsV1(admittedAmbientSettings);
-    const ambientSnapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('ambient-account'),
+    const ambientSnapshot = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'ambient-account' }),
       settings: AccountSettingsSchema.parse({ providerDefaultModelSelectionsByAgentTargetKeyV1: defaults }),
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
     };

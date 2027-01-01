@@ -69,12 +69,14 @@ export async function createArtifactShareHome({ homeId, ownerAccountId, currentn
         if (revision) return Response.json({ bodyVersion: Number(revision), body: bodies.get(`${id}:${revision}`), createdAt: 1, sizeBytes: 8 });
         const row = rows.get(id)!;
         if (init?.method !== 'POST') return Response.json(row);
+        const restored = /\/revisions\/(\d+)\/restore$/u.exec(path)?.[1];
+        const writtenBody = input.body ?? (restored ? bodies.get(`${id}:${restored}`) : undefined);
         // Each part keeps its own version, so a save of the header alone leaves the body where it was.
         const headerVersion = Number(row.headerVersion) + (input.header == null ? 0 : 1);
-        const bodyVersion = Number(row.bodyVersion) + (input.body == null ? 0 : 1);
-        const written = Object.fromEntries(['header', 'body', 'provenance', 'provenanceDataEncryptionKey'].flatMap(key => input[key] == null ? [] : [[key, input[key]]]));
-        rows.set(id, { ...row, ...written, headerVersion, bodyVersion, seq: Number(row.seq) + 1, updatedAt: Number(row.updatedAt) + 1 });
-        if (input.body != null) bodies.set(`${id}:${bodyVersion}`, input.body);
+        const bodyVersion = Number(row.bodyVersion) + (writtenBody == null ? 0 : 1);
+        const written = Object.fromEntries(['header', 'provenance', 'provenanceDataEncryptionKey'].flatMap(key => input[key] == null ? [] : [[key, input[key]]]));
+        rows.set(id, { ...row, ...written, ...(writtenBody == null ? {} : { body: writtenBody }), headerVersion, bodyVersion, seq: Number(row.seq) + 1, updatedAt: Number(row.updatedAt) + 1 });
+        if (writtenBody != null) bodies.set(`${id}:${bodyVersion}`, writtenBody);
         return Response.json({ success: true, headerVersion, bodyVersion });
     };
     const holders = (id: string) => [...held.keys()].filter(key => key.startsWith(`${id}:`)).map(key => key.slice(id.length + 1));

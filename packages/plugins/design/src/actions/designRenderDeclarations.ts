@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -29,7 +29,9 @@ const captureFields = {
     format: z.enum(['png', 'pdf']).optional(), destination: z.literal('artifact').optional(),
     pages: z.array(pdfPage).optional(), filledValues, reportUnavailable: z.literal(true).optional(),
 };
-const captureInput = z.union([artifactInput.extend({ ...captureFields, draftScene: DesignWorkV1Schema.optional() }), repoInput.extend(captureFields)])
+const captureInput = z.union([artifactInput.extend({
+    ...captureFields, draftScene: DesignWorkV1Schema.optional(), preferManaged: z.literal(true).optional(),
+}), repoInput.extend(captureFields)])
     .refine(input => input.pages === undefined || input.format === 'pdf')
     .refine(input => input.filledValues === undefined || input.format !== 'pdf')
     .refine(input => input.reportUnavailable === undefined || (input.format !== 'pdf' && input.destination === 'artifact'))
@@ -52,7 +54,8 @@ function workTarget(input: z.output<typeof renderTargetInput>) {
 export const renderInput = {
     [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, reportUnavailable, ...target }) => {
         const draftScene = 'draftScene' in target ? target.draftScene : undefined;
-        return { ...workTarget(target), destination, pages, filledValues, reportUnavailable, operation: format === 'pdf'
+        const preferManaged = 'preferManaged' in target ? target.preferManaged : undefined;
+        return { ...workTarget(target), destination, pages, filledValues, reportUnavailable, preferManaged, operation: format === 'pdf'
             ? { kind: 'pdf' } as const : { kind: 'screenshot', ...(draftScene ? { draftScene } : {}) } as const };
     }),
     [DESIGN_ACTION_IDS.stylesRead]: stylesInput.transform(({ nodeIds, properties, ...target }) =>

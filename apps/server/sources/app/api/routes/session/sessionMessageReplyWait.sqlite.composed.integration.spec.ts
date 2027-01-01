@@ -16,6 +16,7 @@ import { createSessionMessageFromPending } from '@/app/session/pending/pendingMe
 import { enqueuePendingMessage, discardPendingMessage } from '@/app/session/pending/pendingMessageService';
 import { bindSessionInputReplyAcceptedTurnInTx, readSessionMessageReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { expireSessionPublisherCandidates } from '@/app/presence/sessionPublisherPresence';
+import { preparePresenceTimeouts } from '@/app/presence/timeout';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { applySessionTurnMutation, clearSessionSourceRuntimeProjectionsInTx, updateSessionAgentState } from '@/app/session/sessionWriteService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -181,6 +182,43 @@ describe('held settled reply wait', () => {
         expect((await read()).json().progress).not.toHaveProperty('outcome');
         await db.session.update({ where: { id: session.id }, data: { latestTurnId: 'another-turn' } });
         expect((await read('?observe=publisher-loss')).json().progress).not.toHaveProperty('outcome');
+    });
+
+    it('keeps an accepted input waiting for its answer when the Session returns after a Home restart', async () => {
+        const open = openWaits();
+        const localId = 'held-through-home-restart';
+        const { account, session, url } = await waitingInput(localId);
+        const turnId = 'turn-through-home-restart';
+        const lastBeat = Date.now() - 150_000;
+        await db.session.update({ where: { id: session.id }, data: { active: true, lastActiveAt: new Date(lastBeat),
+            latestTurnId: turnId, latestTurnStatus: 'in_progress' } });
+        expect(await inTx(tx => bindSessionInputReplyAcceptedTurnInTx(tx, {
+            sessionId: session.id, localId, acceptedTurnId: turnId,
+        }))).toBe(true);
+        const app = createAuthenticatedTestApp();
+        registerSessionMessageRoutes(app);
+        await app.ready();
+        onTestFinished(() => app.close());
+        const read = (suffix: string) => app.inject({ method: 'GET', url: `${url}${suffix}`,
+            headers: { 'x-test-user-id': account.id } });
+        const held = read('?wait=settled&observe=publisher-loss');
+        await expectHeld(held, open);
+
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const deadlines = preparePresenceTimeouts();
+        try {
+            await deadlines.start();
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect((await read('?observe=publisher-loss')).json().progress).not.toHaveProperty('outcome');
+            await db.session.update({ where: { id: session.id }, data: { lastActiveAt: new Date() } });
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).active).toBe(true);
+        } finally {
+            await deadlines.stop();
+            vi.useRealTimers();
+        }
+        expect((await read('?observe=publisher-loss')).json().progress).not.toHaveProperty('outcome');
+        await expectHeld(held, open);
     });
 
     it('settles when its Session is archived or Home shuts down', async () => {

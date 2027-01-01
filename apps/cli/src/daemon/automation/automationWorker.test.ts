@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
+import { once } from 'node:events';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import os from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { realpathSync } from 'node:fs';
@@ -10,6 +12,8 @@ import {
   createWorkflowAccountRunActionOwner,
   FeaturesResponseSchema,
   materializeWorkflowAcceptedSnapshotV1,
+  openWorkflowProgressStoredEnvelopeV1,
+  parseWorkflowStoredContentEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   deriveWorkflowSessionInputLocalIdV2,
@@ -31,14 +35,14 @@ import { AUTOMATION_TEMPLATE_V02_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPT
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import { createAdmittedWorkflowSessionHost } from '@/daemon/workflows/workflowSessionStartup.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createWorkflowRunStorageTestkit, createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
-import type { Update } from '@/api/types';
+import { UpdateSchema, type Update } from '@/api/types';
 import { reloadConfiguration as reloadCapacityConfiguration } from '@/configuration';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -78,7 +82,7 @@ const { mockGet, mockPost, mockIsAxiosError, mockCreate, mockLifecycleGet, mockM
   mockDebug: vi.fn(),
 }));
 const migrationBoundary = vi.hoisted(() => ({ credentials: null as StoredCredentials | null,
-  list: vi.fn(), get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
+  get: vi.fn(), reconcile: vi.fn(), readCredentials: vi.fn() }));
 const freshSpawnBoundary = vi.hoisted(() => vi.fn());
 const socketIoBoundary = vi.hoisted(() => vi.fn());
 const heartbeatBoundary = vi.hoisted(() => ({ stalled: false, leaseExpiresAt: 0 }));
@@ -113,7 +117,7 @@ vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async importOrigina
   readActiveMachineId: async () => null,
 }));
 vi.mock('@/api/automations', async importOriginal => ({ ...await importOriginal<typeof import('@/api/automations')>(),
-  listAutomationDefinitions: migrationBoundary.list, listAutomationDefinitionDetails: migrationBoundary.list, getAutomationDefinition: migrationBoundary.get,
+  getAutomationDefinition: migrationBoundary.get,
   reconcileAutomationDefinition: migrationBoundary.reconcile }));
 
 // Only Home's Socket.IO transport is replaced; exact-Machine admission,
@@ -328,7 +332,6 @@ describe('automationWorker', () => {
         return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
       },
     }));
-    migrationBoundary.list.mockReset().mockResolvedValue({ automations: [], nextCursor: null });
     migrationBoundary.get.mockReset();
     migrationBoundary.reconcile.mockReset();
     // The canonical Action reads the Home's authenticated feature descriptor
@@ -416,26 +419,25 @@ describe('automationWorker', () => {
       if (++reports === 1) throw { response: { status: 503 } };
       return { data: { recorded: true } };
     });
-    const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+    const credentials = { token: 'custodian-token', encryption: null };
+    migrationBoundary.credentials = credentials;
+    const worker = startAutomationWorker({ token: credentials.token, credentials,
       machineId: 'machine-1', requesterHomeServerIdentityId: 'srv_guest_home', requesterWorkAttributionV1: {
         serverId: configuration.activeServerId, accountId: 'custodian', machineId: 'machine-1', installationId: 'installation' } });
     try {
-      await vi.waitFor(() => expect(mockPost.mock.calls.some(([url]) => String(url).endsWith('/runs/claim'))).toBe(true));
-      await settleRequestDispatch();
+      await worker.resume();
+      expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toHaveLength(1);
       mockPost.mockClear();
       worker.handleServerUpdate({ id: 'missing-guest-wake', seq: 1, createdAt: now, body: {
         t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'missing' },
         state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
       } } satisfies Update);
       await vi.advanceTimersByTimeAsync(0);
-      await settleRequestDispatch();
-      expect(reports).toBe(1);
+      // Custody reads use real filesystem I/O. Wait for each report without advancing the retry clock.
+      await waitForCondition(() => reports === 1);
       await vi.advanceTimersByTimeAsync(60_000);
-      // The retry reads requester custody from disk before sending its report.
-      await vi.waitFor(() => expect(reports).toBe(2));
-      await settleRequestDispatch();
+      await waitForCondition(() => reports === 2);
       await vi.advanceTimersByTimeAsync(60_000);
-      await settleRequestDispatch();
       expect(reports).toBe(2);
       expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toEqual([]);
     } finally {
@@ -1104,6 +1106,163 @@ describe('automationWorker', () => {
     } finally { inventory.dispose(); worker.stop(); releaseClaim?.(); }
   });
 
+  it.each(['already running', 'started after Stop'])('Stop again aborts only the running cleanup (%s)', async timing => {
+    const now = Date.now();
+    const runId = '00000000-0000-4000-8000-000000000075';
+    const machineId = 'machine-1';
+    const accountId = 'account-1';
+    const automationId = 'automation-cleanup';
+    const credentials = { token: 'token', encryption: null };
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    reloadCapacityConfiguration();
+    const witness = V3_CLAIM_CURRENTNESS;
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition: {
+        version: 1, defaults: {}, inputs: [],
+        blocks: [{ kind: 'action', id: 'body', actionId: 'machines.list', input: {} }],
+        alwaysAtEnd: ['cleanup-1', 'cleanup-2', 'cleanup-3'].map(id => ({
+          kind: 'action', id, actionId: 'machines.command.run', input: { command: { kind: 'literal', value: id } },
+        })),
+      },
+      context: { source: { kind: 'automation', automationId }, machineId, inputs: {},
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    });
+    if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: materialized.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed', hasCleanup: true,
+      origin: { kind: 'automation', automationId }, acceptedEnvelope });
+    mockGet.mockImplementation(async (url: string) => url.endsWith('/v1/account/encryption/currentness')
+      ? { status: 200, data: createAccountCurrentnessResponse(witness, now) }
+      : { data: { assignments: [{ machineId, automationId, nextClaimAt: now + 60_000, executionRecipeVersion: 2 }],
+          settings: { maxActiveRunsPerMachine: 1 } } });
+    let claimed = false;
+    mockPost.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      if (claimed) return { data: { run: null, automation: null, accountCurrentness: null } };
+      claimed = true;
+      return { data: { run: { id: runId, automationId, leaseExpiresAt: now + 30_000, attempt: 1, revision: 0,
+        recipeKind: 'workflow-v2', triggerId: null, triggerRetired: false, cause: { kind: 'manual', invokedAt: now },
+        executionInputEnvelope: '{}', automationEvidenceEnvelope: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope },
+        automation: { id: automationId, name: 'Cleanup', enabled: true }, accountCurrentness: witness } };
+    });
+    let bodyStarted = false;
+    const bodyRelease = createDeferred<void>();
+    const testFinished = new AbortController();
+    const signals = new Map<string, AbortSignal>();
+    const started: string[] = [];
+    const output = { exitCode: -1, stdout: 'partial output', stderr: '' };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      machinesList: async () => {
+        bodyStarted = true;
+        if (timing === 'started after Stop') await bodyRelease.promise;
+        return { items: [] };
+      },
+      machineCommandRun: async ({ command }, { signal }) => {
+        started.push(command);
+        if (command === 'cleanup-3') return { exitCode: 0, stdout: 'finished', stderr: '' };
+        if (!signal) throw new Error('Missing step signal');
+        signals.set(command, signal);
+        try {
+          await once(testFinished.signal, 'abort', { signal });
+        } catch {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'command_cancelled', error: 'Command cancelled', details: output });
+        }
+        throw new Error('Test ended before the command was stopped');
+      },
+    });
+    const actionContext: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo', bypassApprovals: true };
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: credentials.token, accountId, machineId, storage,
+      resolveControllerContext: async () => actionContext,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: { credentials, serverId: 'server-1',
+        machineAdmissionTransport: async () => { throw new Error('unexpected message'); },
+        resolveExistingSessionConversation: async () => null,
+        detachedRun: { actionExecutor: executor, buildActionContext: () => actionContext },
+        action: { executor, buildContext: async execution => ({ ...actionContext, signal: execution.signal,
+          externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } }),
+          observeRun: async () => { throw new Error('unexpected child Run'); } },
+      },
+    });
+    const result = createDeferred<Awaited<ReturnType<typeof coordinate>>>();
+    const recovered: string[] = [];
+    const worker = startCapacityAutomationWorker({ token: credentials.token, credentials, machineId,
+      recoverWorkflowRuns: async candidateRunId => {
+        if (candidateRunId) recovered.push(candidateRunId);
+      },
+      coordinateWorkflowRun: async claim => {
+        const outcome = await coordinate(claim);
+        result.resolve(outcome);
+        return outcome;
+      },
+    });
+    const wake = (seq: number, body: object) => UpdateSchema.parse({ id: String(seq), seq, createdAt: now,
+      body: { t: 'automation-run-updated', runId, automationId, state: 'running', scheduledAt: now,
+        startedAt: now, updatedAt: now, machineId, targetMachineId: machineId, attempt: 1, ...body } });
+    const first = wake(2, { workflowControl: 'cancel_requested' });
+    const second = wake(4, { workflowControl: 'cancel_requested', stopAgain: true });
+    try {
+      await worker.refreshAssignments();
+      worker.handleServerUpdate(wake(0, { workflowControl: 'cancel_requested', stopAgain: true }));
+      expect(recovered).toEqual([]);
+      worker.handleServerUpdate(wake(1, { state: 'queued', machineId: null }));
+      if (timing === 'started after Stop') await vi.waitFor(() => expect(bodyStarted).toBe(true));
+      else await vi.waitFor(() => expect(signals.has('cleanup-1')).toBe(true));
+      storage.requestControl('cancel_requested');
+      worker.handleServerUpdate(first);
+      if (timing === 'started after Stop') {
+        worker.handleServerUpdate(wake(3, { workflowControl: 'cancel_requested', stopAgain: true }));
+        bodyRelease.resolve();
+      }
+      await vi.waitFor(() => expect(signals.has('cleanup-1')).toBe(true));
+      worker.handleServerUpdate(first);
+      await worker.catchUp([runId]);
+      worker.handleServerUpdate(wake(3, {}));
+      expect(signals.get('cleanup-1')?.aborted).toBe(false);
+
+      worker.handleServerUpdate(second);
+      await vi.waitFor(() => expect(signals.get('cleanup-1')?.aborted).toBe(true));
+      await vi.waitFor(() => expect(signals.has('cleanup-2')).toBe(true));
+      worker.handleServerUpdate(second);
+      worker.handleServerUpdate(wake(5, { workflowControl: 'cancel_requested', stopAgain: true, attempt: 0 }));
+      expect(signals.get('cleanup-2')?.aborted).toBe(false);
+      worker.handleServerUpdate(wake(6, { workflowControl: 'cancel_requested', stopAgain: true }));
+      await vi.waitFor(() => expect(signals.get('cleanup-2')?.aborted).toBe(true));
+      await vi.waitFor(() => expect(storage.run().state).toBe('cancelled'));
+      expect(await result.promise).toMatchObject({ state: 'cancelled' });
+      expect(started).toEqual(['cleanup-1', 'cleanup-2', 'cleanup-3']);
+      expect(storage.calls.filter(call => call.operation === 'invocations.fact' && call.lifecycle === 'outcome_uncertain')).toEqual([]);
+      const facts = storage.rows().flatMap(({ index, contentEnvelope }) => {
+        const progress = openWorkflowProgressStoredEnvelopeV1({
+          mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
+            sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+        });
+        return progress.kind === 'available' ? [{ lifecycle: index.lifecycle, content: progress.content }] : [];
+      });
+      for (const blockId of ['cleanup-1', 'cleanup-2']) {
+        expect(facts.find(fact => fact.content.invocationPath.blockId === blockId), blockId).toMatchObject({
+          lifecycle: 'cancelled', content: { reason: { code: 'command_cancelled' }, execution: { kind: 'action', output }, result: output },
+        });
+      }
+    } finally {
+      bodyRelease.resolve();
+      testFinished.abort();
+      await worker.stop();
+    }
+  });
+
   it('skips recovery reads for owned Workflow progress and transfers a parked Run’s slot before assignment refresh returns', async () => {
     const now = Date.now();
     const runId = '00000000-0000-4000-8000-000000000052';
@@ -1251,8 +1410,6 @@ describe('automationWorker', () => {
       createdAt: now, updatedAt: now, workflowDefinitionId: null, scopeSessionId: null,
       templateCiphertext: kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
       assignments: [{ machineId: 'machine-1', enabled: true, priority: 0, updatedAt: now }], triggers: [] };
-    migrationBoundary.list.mockImplementation(async ({ legacySessionLifecycleSelections }: { legacySessionLifecycleSelections?: true }) =>
-      ({ automations: legacySessionLifecycleSelections ? [] : [row], nextCursor: null }));
     migrationBoundary.get.mockImplementation(async () => row);
     migrationBoundary.reconcile.mockImplementation(async ({ input }: { input: AutomationDefinitionReconcileRequest }) => {
       if (input.expectedTemplateVersion !== row.templateVersion) throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
@@ -1291,8 +1448,6 @@ describe('automationWorker', () => {
       expect(recipeAtClaim).toBeUndefined();
       expect(row.executionRecipe).toBeUndefined();
       expect(row.templateCiphertext).toBe(kind === 'ordinary' ? AUTOMATION_TEMPLATE_V02_PLAIN : AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED);
-      expect(migrationBoundary.list.mock.calls.filter(([request]) => !request.managedTargetUnindexed && !request.legacySessionLifecycleSelections
-        && !request.retainedPreviewEnrollments)).toHaveLength(0);
       expect(migrationBoundary.reconcile).not.toHaveBeenCalled();
       expect(row.id).toBe('automation-unread');
       expect(row.assignments[0]?.machineId).toBe('machine-1');
@@ -1300,31 +1455,6 @@ describe('automationWorker', () => {
     } finally {
       await worker.stop();
     }
-  });
-
-  it('only selects migration inventories at startup while the current assignments are Workflow recipes', async () => {
-    const now = Date.now();
-    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
-    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
-    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-current-workflow-inventory-${now}-${Math.random()}`);
-    reloadCapacityConfiguration();
-    mockGet.mockImplementation(async (url: string) => url.endsWith('/v1/account/encryption/currentness')
-      ? { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) }
-      : { data: { assignments: [{ machineId: 'machine-1', automationId: 'automation-current', nextClaimAt: now,
-        executionRecipeVersion: 2 }], settings: DEFAULT_WORKER_SETTINGS } });
-    mockPost.mockClear().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
-    const worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
-    try {
-      await worker.refreshAssignments();
-      await waitForCondition(() => mockPost.mock.calls.length > 0 && migrationBoundary.list.mock.calls.length >= 3);
-      expect(migrationBoundary.list.mock.calls).toEqual([
-        [{ token: 'token-1', legacySessionLifecycleSelections: true, signal: expect.any(AbortSignal) }],
-        [{ token: 'token-1', retainedPreviewEnrollments: true, signal: expect.any(AbortSignal) }],
-        [{ token: 'token-1', managedTargetUnindexed: true, signal: expect.any(AbortSignal) }],
-      ]);
-      expect(migrationBoundary.get.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
-      expect(migrationBoundary.reconcile.mock.calls.filter(([input]) => input.token === 'token-1')).toEqual([]);
-    } finally { await worker.stop(); }
   });
 
   afterEach(() => {
@@ -1690,7 +1820,7 @@ describe('automationWorker', () => {
         url.endsWith('/v2/account/settings') || url.endsWith('/v1/account/settings')).length;
       mockGet.mockClear().mockImplementation(async (url: string) => {
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-        if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS, legacyBackfillPending: false, runLifecycleSources: [] } };
+        if (url.endsWith('/worker/assignments')) return { data: { assignments, settings: DEFAULT_WORKER_SETTINGS, runLifecycleSources: [] } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
         throw createAxios404(url);
       });
@@ -1897,58 +2027,38 @@ describe('automationWorker', () => {
   });
 
   it('stays idle after an empty successful read until reconnect catch-up reads once', async () => {
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-automation-worker-${Date.now()}-${Math.random()}`);
+    reloadCapacityConfiguration();
+
+    mockGet.mockReset().mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+    mockPost.mockReset().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+
     vi.useFakeTimers();
-    try {
-      vi.spyOn(Math, 'random').mockReturnValue(1 - Number.EPSILON);
-      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
-      process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
-      process.env.HAPPIER_HOME_DIR = join(
-        os.tmpdir(),
-        `happier-automation-worker-${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`,
-      );
-
-      mockGet.mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
-
-      const { reloadConfiguration } = await import('@/configuration');
-      reloadConfiguration();
-
-      const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startConnectedAutomationWorker(startAutomationWorker, {
-        token: 'token-1',
+    const worker = startAutomationWorker({
+      token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
-        machineId: 'machine-1',
-        env: { NODE_ENV: 'test',
-          HAPPIER_AUTOMATION_ASSIGNMENT_REFRESH_MS: '5000',
-          HAPPIER_AUTOMATION_CLAIM_POLL_MS: '1000',
-        },
-      });
-
-      await settleRequestDispatch();
+      machineId: 'machine-1',
+      env: { NODE_ENV: 'test' },
+    });
+    try {
+      await worker.resume();
       expect(mockGet).toHaveBeenCalledTimes(1);
-      await settleRequestDispatch();
-      mockPost.mockClear();
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
-      // Advance the clock synchronously so each assertion measures only the timer
-      // boundary, then drain the request dispatch that the tick started.
-      vi.advanceTimersByTime(59_999);
-      await settleRequestDispatch();
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(mockGet).toHaveBeenCalledTimes(1);
-
-      vi.advanceTimersByTime(1);
-      await settleRequestDispatch();
-      expect(mockGet).toHaveBeenCalledTimes(1);
-      expect(mockPost).not.toHaveBeenCalled();
+      expect(mockPost).toHaveBeenCalledTimes(1);
 
       await worker.catchUp();
       expect(mockGet).toHaveBeenCalledTimes(2);
-      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(mockGet).toHaveBeenCalledTimes(2);
-      expect(mockPost).toHaveBeenCalledTimes(1);
-
-      worker.stop();
+      expect(mockPost).toHaveBeenCalledTimes(2);
     } finally {
+      await worker.stop();
       vi.useRealTimers();
     }
   });

@@ -74,6 +74,10 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           if (!sessionStart || bindInstalledAccountContact(sessionStart.credentials.token)) await dispatch(sessionStart);
         };
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
+        const scope = readHostedSessionScope();
+        if (scope && launch.account && credentials && release) {
+          scope.installedHomeConnection = accountCurrentness.installedHomeConnection(launch.account, credentials);
+        }
         try {
           await homeFeatures.run(configuration.activeServerId, resolveServerHttpBaseUrl(), () =>
             accountCurrentness.withProtectedCustody(async () => {
@@ -132,7 +136,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
       }),
       preloadTypedCommand: () => observeEventLoopOperation('typed_command_preload', async () => {
         const { preloadTypedCommand } = await import('@/terminal/lent/commandPreload');
-        await preloadTypedCommand();
+        await preloadTypedCommand('standby');
       }),
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);

@@ -103,6 +103,30 @@ describe('updateAccountSettingsV2WithRetry', () => {
     expect(submitted.remoteAlertPolicy).toEqual(supported ? deriveAccountRemoteAlertPolicyV1(raw) : undefined);
   });
 
+  it('writes the original Settings bytes apart from the edit after a Home adds an answer field', async () => {
+    const raw = {
+      schemaVersion: ACCOUNT_SETTINGS_SUPPORTED_SCHEMA_VERSION,
+      analyticsOptOut: false,
+      unknownFutureField: { ordering: ['second', 'first'], bytes: '  café  ' },
+    };
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 200,
+      data: { version: 7, content: { t: 'plain', v: raw }, futureAnswerFact: true },
+    });
+    const submit = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, version: 8 } });
+
+    const result = await updateAccountSettingsV2WithRetry({
+      credentials: createTokenOnlyCredentialsStub(),
+      deps: { resolveAccountEncryptionMode: resolvePlainAccountEncryptionMode },
+      mutation: { operations: [{ key: 'analyticsOptOut', op: 'set', value: true }] },
+    });
+
+    expect(result).toMatchObject({ status: 'applied', version: 8 });
+    const { content, expectedVersion } = AccountSettingsV2UpdateRequestSchema.parse(submit.mock.calls[0]?.[1]);
+    expect(expectedVersion).toBe(7);
+    expect(JSON.stringify(content)).toBe(JSON.stringify({ t: 'plain', v: { ...raw, analyticsOptOut: true } }));
+  });
+
   it.each(['unsupported', 'omitted', 'switched'] as const)('writes Settings under the Home policy for original recovery custody (%s)', async policy => {
     const accountScopedWriteV2At = policy === 'switched' ? 101 : undefined;
     const credentials = createLegacyCredentialsStub();

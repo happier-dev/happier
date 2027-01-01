@@ -15,7 +15,10 @@ import { WorkflowInputsEditor } from '../editor/WorkflowInputsEditor';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useWorkflowDeviceDraft, WORKFLOW_DEVICE_DRAFT_PREFIX, type WorkflowDeviceDraft } from './useWorkflowDeviceDraft';
+import {
+    hasMissingRecoveredActionInputs, restoreDeviceDraftActionInputs, useWorkflowDeviceDraft,
+    WORKFLOW_DEVICE_DRAFT_PREFIX, type WorkflowDeviceDraft,
+} from './useWorkflowDeviceDraft';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -115,6 +118,45 @@ it('omits nested plugin readings from a native backtest device draft', async () 
     expect(reopened.getCurrent().recovered?.snapshot.draft.blocks[0]).not.toHaveProperty('input.source');
 });
 
+it('restores unchanged private Action inputs and asks again for an edited input after remount', async () => {
+    const draft = deviceDraft('Review');
+    const savedValue = 'saved-private-input';
+    const editedValue = 'edited-private-input';
+    const unchangedValue = 'unchanged-private-input';
+    const literal = (value: string) => ({ kind: 'literal' as const, value });
+    const makeAction = (value: string) => ({
+        kind: 'action' as const, id: 'check', actionId: 'plugin.fixture.do_work',
+        input: { edited: literal(value), unchanged: literal(unchangedValue) },
+    });
+    const saved = { ...draft.snapshot.draft, blocks: [makeAction(savedValue)] };
+    const edited = { ...draft.snapshot.draft, blocks: [makeAction(editedValue)] };
+
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:private-inputs'));
+    editor.getCurrent().write({
+        ...draft, baseRevision: { headerVersion: 1, bodyVersion: 1 },
+        snapshot: { ...draft.snapshot, draft: edited },
+    }, saved);
+    const raw = getPersistenceStorage().getString(editor.getCurrent().key!);
+    expect(raw).toBeDefined();
+    for (const secret of [savedValue, editedValue, unchangedValue]) expect(raw).not.toContain(secret);
+    await editor.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:private-inputs'));
+    const recovered = restoreDeviceDraftActionInputs(reopened.getCurrent().recovered!, saved, true);
+    expect(recovered.snapshot.draft.blocks).toMatchObject([{ input: { unchanged: literal(unchangedValue) } }]);
+    expect.soft(recovered.snapshot.draft.blocks[0]).not.toHaveProperty('input.edited');
+    expect(hasMissingRecoveredActionInputs(recovered.snapshot.draft, recovered)).toBe(true);
+    expect(hasMissingRecoveredActionInputs(edited, recovered)).toBe(false);
+    reopened.getCurrent().write(recovered, saved);
+    await reopened.unmount();
+
+    const openedAgain = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:private-inputs'));
+    const recoveredAgain = restoreDeviceDraftActionInputs(openedAgain.getCurrent().recovered!, saved, true);
+    expect(recoveredAgain.snapshot.draft.blocks[0]).not.toHaveProperty('input.edited');
+    expect(hasMissingRecoveredActionInputs(recoveredAgain.snapshot.draft, recoveredAgain)).toBe(true);
+    await openedAgain.unmount();
+});
+
 it('keeps public JSON intact while omitting typed Workflow secrets', async () => {
     const draft = deviceDraft('Review');
     const privateValue = ['workflow', 'private', 'setup', 'fixture'].join('-');
@@ -164,6 +206,37 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
     expect(recovered?.snapshot.draft.onRunFailure?.[0]).toEqual({ ...action, execution: {}, input: { public: { ...action.input.public, path: [] } } });
     expect(recovered?.snapshot.triggers.rows[0]?.trigger).toBeNull();
     expect(recovered?.snapshot.incompleteTriggers.pending[0]?.eventSeed?.setupInput).toEqual({});
+    await reopened.unmount();
+});
+
+it('reopens a new private Event for source setup with its label filter intact', async () => {
+    const draft = deviceDraft('Labelled queue');
+    const privateValue = 'private-queue-source-fixture';
+    const eventRef = { pluginId: 'fixture.workflow-events', localId: 'labels-changed' };
+    const filter = { v: 1, all: [{ op: 'contains', field: '/labels', value: 'ship-it' }] };
+    const trigger = AutomationTriggerDefinitionInputSchema.parse({
+        kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'source', sourceContractVersion: 1,
+        sourceConfig: { token: privateValue }, displayLabel: 'Labels changed', filter, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+            machineId: 'machine-a', pluginId: eventRef.pluginId, materializationId: 'materialization',
+        } },
+    });
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
+    editor.getCurrent().write({ ...draft, snapshot: { ...draft.snapshot,
+        triggers: { ...draft.snapshot.triggers, rows: [{ identity: { clientId: 'queue' }, trigger, enabled: true }] },
+    } });
+    const raw = getPersistenceStorage().getString(editor.getCurrent().key!);
+    expect(raw).toBeDefined();
+    expect(raw).not.toContain(privateValue);
+    await editor.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
+    const snapshot = reopened.getCurrent().recovered?.snapshot;
+    expect(snapshot?.triggers.rows).toEqual([]);
+    expect(snapshot?.incompleteTriggers.pending).toEqual([{
+        clientId: 'queue', enabled: true, when: { kind: 'pluginEvent', value: null, eventRef },
+        eventSeed: { eventRef, setupInput: {}, initialFilter: filter },
+    }]);
     await reopened.unmount();
 });
 

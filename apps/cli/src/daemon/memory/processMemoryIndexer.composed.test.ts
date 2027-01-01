@@ -717,7 +717,7 @@ describe('Memory process placement composition', () => {
     const { FeaturesResponseSchema } = await import('@happier-dev/protocol');
     const { SavedSecretResourceMaterialsResponseV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
     const { setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const { resolveMemoryIndexPaths } = await import('./memoryIndexPaths');
     const { openSummaryShardIndexDb } = await import('./summaryShardIndexDb');
     const { DEFAULT_MEMORY_SETTINGS, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
@@ -790,7 +790,7 @@ describe('Memory process placement composition', () => {
       throw new Error(`Unexpected Memory-removal HTTP path: ${path}`);
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     await writeMemorySettingsToDisk({ ...DEFAULT_MEMORY_SETTINGS, enabled, deleteOnDisable: false });
     if (preempt) Object.assign(configuration, { isDaemonProcess: true });
     const workerParams = { credentials: { token, encryption: null }, machineId: 'machine-removal', sessionLaunchActivity };
@@ -937,7 +937,7 @@ describe('Memory process placement composition', () => {
     const { readAccountChangesCursor } = await import('@/persistence');
     const { buildSessionMetadataEnvelopeCreateFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
     const { sealSessionMessageContent } = await import('@/session/transport/encryption/sessionStoredContentCodec');
-    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const { setActiveAccountSettingsSnapshot, clearActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     const { DEFAULT_MEMORY_SETTINGS, writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
     const { createAccountEncryptionCurrentnessFixture, createCurrentSessionProjectionRecordFixture,
@@ -1004,7 +1004,7 @@ describe('Memory process placement composition', () => {
     vi.spyOn(processChannel, 'spawnBackgroundServiceProcessChannel').mockImplementation(boundary.spawnChannel);
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ features: {}, capabilities: {} }));
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }) });
     await writeMemorySettingsToDisk({ ...DEFAULT_MEMORY_SETTINGS, enabled: true, indexMode: 'deep', backfillPolicy: 'all_history',
       coveragePolicy: { type: 'full' }, hints: { ...DEFAULT_MEMORY_SETTINGS.hints, enabled: false },
       embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, mode: 'disabled' },
@@ -1455,7 +1455,7 @@ describe('Memory process placement composition', () => {
   it('starts a fresh child without rereading an unchanged full Session snapshot', async () => {
     const { createSessionRecordFixture, createCompactSessionListRowFixture, createAccountEncryptionCurrentnessFixture } = await import('@/testkit/backends/sessionFixtures');
     const { createTestMetadata } = await import('@/testkit/backends/sessionMetadata');
-    const session = createSessionRecordFixture({ id: 'unchanged-retained', seq: 1, createdAt: 1, updatedAt: 2,
+    let session = createSessionRecordFixture({ id: 'unchanged-retained', seq: 0, createdAt: 1, updatedAt: 2,
       encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'machine_1' })) });
     let transcriptReads = 0;
     await serveSessionDocuments(() => [session]);
@@ -1468,7 +1468,7 @@ describe('Memory process placement composition', () => {
       if (request.pathname === `/v1/sessions/${session.id}/messages`) {
         transcriptReads += 1;
         return { status: 200, data: {
-          messages: Number(request.searchParams.get('afterSeq')) === 0
+          messages: session.seq > 0 && Number(request.searchParams.get('afterSeq')) === 0
             ? [{ id: 'retained-row', seq: 1, createdAt: 1000, updatedAt: 1000, messageRole: 'user',
               content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'unchanged retained snapshot marker' } } } }]
             : [],
@@ -1491,6 +1491,9 @@ describe('Memory process placement composition', () => {
         return { sources: [], configuredSourceKeys: [], changes: [] };
       },
     }, { enabled: true, indexMode: 'deep', backfillPolicy: 'all_history', coveragePolicy: { type: 'full' } });
+    await connection.inventory();
+    expect(transcriptReads).toBe(0);
+    session = { ...session, seq: 1 };
     await connection.inventory();
     const initialReads = transcriptReads;
     await expireChildGrace();
@@ -2208,7 +2211,8 @@ describe('Memory process placement composition', () => {
     const readsBefore = sessionReads;
     const waiting = [connection.refresh(session.id), connection.refresh(session.id)];
     try {
-      await vi.waitFor(() => expect(sessionReads).toBe(readsBefore + 2));
+      // Wait until the updated Session has been observed while the first hint is held.
+      await vi.waitFor(() => expect(sessionReads).toBeGreaterThan(readsBefore));
       for (let turn = 0; turn < 20; turn++) await new Promise<void>(resolve => { setImmediate(resolve); });
       expect(prompts).toHaveLength(1);
     } finally { finish.resolve(); await Promise.all([first, ...waiting]); }

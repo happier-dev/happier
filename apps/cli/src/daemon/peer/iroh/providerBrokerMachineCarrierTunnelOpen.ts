@@ -23,7 +23,7 @@ import {
   providerBrokerRouteGrantExpectedBindingV2,
   verifyProviderBrokerRouteGrantV2,
 } from '../mediation/verifyProviderBrokerRouteGrantV1';
-import type { DirectRouteGrantTrustRoot } from '../mediation/verifyRouteGrantSignature';
+import type { DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 import type { DaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
 import {
   awaitMachineCarrierTunnelOpen,

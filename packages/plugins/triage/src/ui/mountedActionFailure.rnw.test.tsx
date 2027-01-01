@@ -18,7 +18,7 @@ import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralShare
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('keeps a raw inline action failure code under Details', async () => {
+it.each(['timeout', 'Something went wrong'])('keeps the inline fallback for a nonspecific host reason (%s)', async reason => {
   const fallback = 'This page could not be updated';
   let page!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
   await act(async () => {
@@ -27,7 +27,7 @@ it('keeps a raw inline action failure code under Details', async () => {
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
       surface: defineUiSurface(() => <ActionFailureDetails code="timeout" inline={{ fallback }} />),
       surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { presentActionFailure: async ({ failure }) => ({ reason: failure.errorCode, nextStep: null,
+      handlers: { presentActionFailure: async ({ failure }) => ({ reason, nextStep: null,
         technicalDetails: [{ key: 'code', label: 'Code', value: failure.errorCode }] }) },
     });
   });

@@ -6,9 +6,14 @@ import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/mana
 import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from '@/app/automations/automationStoredContentRead';
 import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { db } from '@/storage/db';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { inTx } from '@/storage/inTx';
+import { ensureAutomationEventCatalogStateTx } from '@/app/automations/automationEnabledTransition';
 
 import { isManagedGithubEndpointKey, livePluginWebhookConsumerWhereV1, revokePluginWebhookEndpointV1 } from './endpointStore';
-import { hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from './sep3415SubscriptionMetadata';
+import { retireHostedRepositoryWebhook } from './hostedRepositoryWebhook';
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } from './routingKind';
+import { hasManagedSep3415PrivateVerifier, hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from './sep3415SubscriptionMetadata';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
     'id' | 'automationId' | 'revision' | 'kind' | 'eventPluginId' | 'eventLocalId'
@@ -24,8 +29,9 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
     accountId: string;
     consumer: DeletedManagedWebhookConsumer;
     forward: ForwardManagedPluginWebhookOperation;
+    suspend?: true;
 }>): Promise<ManagedWebhookCleanupResult> {
-    const { consumer, accountId } = params;
+    const { consumer, accountId, suspend } = params;
     if (!consumer.webhookEndpointId) return { kind: 'retained' };
     try {
         const endpoint = await db.pluginWebhookEndpoint.findFirst({
@@ -33,14 +39,26 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
             select: {
                 id: true, revision: true, pluginId: true, webhookContributionId: true, ensureIdempotencyKey: true, sourceInstanceId: true,
                 providerRepositoryHookId: true, targetMachineId: true, targetMachineInstallationId: true,
-                targetMaterializationId: true, account: { select: { encryptionMode: true } }, routingPolicy: true,
+                targetMaterializationId: true, account: { select: { encryptionMode: true } }, routingPolicy: true, setupKind: true,
+                routeId: true, route: { select: { privateBrokerCredential: true } },
             },
         });
         if (!endpoint) return { kind: 'retained' };
+        if (endpoint.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND) {
+            return await retireHostedRepositoryWebhook(accountId, endpoint.id, new AbortController().signal);
+        }
         const managedSep3415 = isSep3415WebhookContributionV1(endpoint.pluginId, endpoint.webhookContributionId);
         if (!managedSep3415 && !isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)) return { kind: 'retained' };
+        if (suspend && (!managedSep3415 || endpoint.providerRepositoryHookId === null
+            || endpoint.account?.encryptionMode !== 'e2ee'
+            || !hasManagedSep3415PrivateVerifier(endpoint.id, endpoint.routeId, endpoint.route?.privateBrokerCredential))) {
+            return { kind: 'retained' };
+        }
         const remaining = livePluginWebhookConsumerWhereV1(accountId, endpoint.id);
-        const otherConsumer = await db.automationTrigger.findFirst({ where: remaining, select: { id: true } });
+        const otherConsumer = await db.automationTrigger.findFirst({
+            where: suspend ? { ...remaining, enabled: true, automation: { ...remaining.automation, enabled: true } } : remaining,
+            select: { id: true },
+        });
         const readBoundRemoval = () => {
             const binding = readAutomationTriggerDefinitionBinding({
                 automationId: consumer.automationId, triggerId: consumer.id, triggerRevision: consumer.revision,
@@ -63,7 +81,7 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         if (managedSep3415) {
             if (otherConsumer) return { kind: 'retained' };
             const operationId = `${endpoint.id}:remove:${endpoint.revision}`;
-            await revokePluginWebhookEndpointV1({
+            if (!suspend) await revokePluginWebhookEndpointV1({
                 accountId, webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision,
                 idempotencyKey: operationId,
             });
@@ -76,11 +94,21 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
                         operation: { ...bound.operands, kind: 'unsubscribeSep3415', operationId,
                             publicUrl: grant.callbackUrl, sourceInstanceId: endpoint.sourceInstanceId },
                     }).catch(() => undefined);
-                    if (result?.kind === 'removed') return { kind: 'removed' };
+                    if (result?.kind === 'removed') {
+                        if (suspend) await inTx(async tx => {
+                            const cleared = await tx.pluginWebhookEndpoint.updateMany({
+                                where: { id: endpoint.id, revision: endpoint.revision, providerRepositoryHookId: endpoint.providerRepositoryHookId },
+                                data: { providerRepositoryHookId: null, providerConfirmedAt: null, routingPolicy: getActivePrismaRuntime().DbNull },
+                            });
+                            if (cleared.count > 0) await ensureAutomationEventCatalogStateTx({ tx, accountId, projectionChanged: true });
+                        });
+                        return { kind: 'removed' };
+                    }
+                    if (suspend && result?.kind === 'unavailable') return result;
                 }
             }
             // An unconfirmed grant with no known deadline requires revocation at the provider.
-            if (hasStoredSep3415SubscriptionWithoutFiniteExpiry(endpoint.routingPolicy, endpoint.providerRepositoryHookId)) {
+            if (suspend || hasStoredSep3415SubscriptionWithoutFiniteExpiry(endpoint.routingPolicy, endpoint.providerRepositoryHookId)) {
                 return unavailable(MCP_WEBHOOK_REMOVAL_UNCONFIRMED);
             }
             return { kind: 'removed' };

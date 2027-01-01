@@ -14,7 +14,7 @@ export const MCP_EVENT_CALLBACK_ENDPOINT_ERROR = -32027;
 const id = z.string().min(1);
 const McpEventNoticeSchema = z.discriminatedUnion('name', [
     z.object({ name: z.literal('session.needs_you'), accountId: id, sessionId: id, turnId: id, requestId: id, occurredAt: z.number(),
-        /** An Agent may ask its next question under the same request ID in the same turn; only this tells them apart. */
+        /** Distinguishes questions or approvals that reuse a request ID in the same turn. */
         askedAt: z.number().optional(),
         /** Only for a question: the answer that names it can't reach a later one. */
         requestCreatedAt: z.number().optional() }).strict(),
@@ -23,12 +23,13 @@ const McpEventNoticeSchema = z.discriminatedUnion('name', [
     z.object({ name: z.literal('run.finished'), accountId: id, runId: id,
         outcome: z.enum(RUN_FINISHED_OUTCOMES), occurredAt: z.number() }).strict(),
     z.object({ name: z.literal('connections.removed'), tokenIds: z.array(id) }).strict(),
+    z.object({ name: z.literal('session.deleted'), sessionId: id }).strict(),
     /** One node now holds this webhook subscription, or nobody does (null): the others let go of it. */
     z.object({ name: z.literal('subscription.held'), subscriptionId: id, holderId: id.nullable() }).strict(),
 ]);
 
 export type McpEventNotice = z.infer<typeof McpEventNoticeSchema>;
-export type McpEventOccurrence = Exclude<McpEventNotice, { name: 'subscription.held' | 'connections.removed' }>;
+export type McpEventOccurrence = Exclude<McpEventNotice, { name: 'subscription.held' | 'connections.removed' | 'session.deleted' }>;
 
 /** Reuse the authenticated server-side adapter path; this event is never accepted from a client socket. */
 export function registerMcpEventNoticeHandler(io: Pick<Server, 'on' | 'off'>, receive: (notice: McpEventNotice) => void): () => void {

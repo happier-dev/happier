@@ -8,6 +8,7 @@ import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters
 import type { PageEditorSessionError } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionMessageComposerSubmission } from '@/sync/ops/actions/sessionMessageDelivery';
+import type { PageEditorSayBrowserContext } from './usePageEditorSay';
 
 type Sent = Readonly<{ input: unknown; files: readonly string[] }>;
 const home = vi.hoisted(() => ({ sent: [] as Sent[], answer: null as ActionExecuteResult | null }));
@@ -34,14 +35,14 @@ beforeEach(() => { home.sent = []; home.answer = { ok: true, result: { status: '
 afterEach(standardCleanup);
 
 const lifetime: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'requester' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-const browser = {
+const browser: PageEditorSayBrowserContext = {
     browserContextEnabled: true, privacyState: null,
     contextCapabilities: {
-        enabled: true, available: true, supportedAdapterKinds: ['chromiumSidecar' as const], supportedContextKinds: ['browserPageReference' as const],
+        enabled: true, available: true, supportedAdapterKinds: ['chromiumSidecar'], supportedContextKinds: ['browserPageReference'],
         screenshot: { supported: false, requiresAttachmentUploads: true }, text: { maxSelectionChars: 2048, maxSummaryChars: 8192 }, disabledReasons: [], policyDeniedReasons: [],
     },
     view: {
-        viewId: 'shop', navigationGeneration: 1, currentUrl: 'https://site.test/shop', title: 'Shop', faviconUrl: null, target: { kind: 'externalUrl' as const, url: 'https://site.test/shop' },
+        viewId: 'shop', navigationGeneration: 1, currentUrl: 'https://site.test/shop', title: 'Shop', faviconUrl: null, target: { kind: 'externalUrl', targetId: 'shop-target', url: 'https://site.test/shop' },
         adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }),
     },
 };
@@ -59,7 +60,7 @@ async function composer() {
     function Page() {
         const say = usePageEditorSay({ lifetime, draftIdentity, readBrowser: () => browser, newSession });
         pick = say.files?.addWebFiles;
-        return <PageEditorStage screen={usePageEditorScreen(page.useEditor())} say={{ agentId: 'codex', agentName: 'Codex', files: say.files, stop: null, openSession: null,
+        return <PageEditorStage screen={usePageEditorScreen(page.useEditor())} say={{ agentId: 'codex', agentName: 'Codex', files: say.files, stop: null, buildInCode: () => {},
             send: async (text) => { try { await say.session!.say(text, null); return true; } catch (error) { refusals.push(error as PageEditorSessionError); return false; } } }} />;
     }
     const screen = await renderScreen(<Page />);

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 
 import type { Socket } from "socket.io";
@@ -736,10 +737,10 @@ describe("Machine authority mutations on an established socket", () => {
         if (!ownerRecipient) throw new Error("Expected the owner's signed current recipient");
         const nextEnvelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey: nextKey,
             recipient: { kind: 'other', recipient: ownerRecipient.recipient }, randomBytes: tweetnacl.randomBytes });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: f.owner.machineId } });
         await db.machine.update({ where: { id: f.owner.machineId }, data: {
-            installationPublicKey: new Uint8Array(installation.publicKey),
+            installationPublicKey: new Uint8Array(installation.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: f.owner.accountId,
                 machineId: f.owner.machineId, installationId: installationId!, installation, currentRecipient }),
         } });

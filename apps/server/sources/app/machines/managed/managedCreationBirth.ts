@@ -1,6 +1,6 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -8,7 +8,7 @@ import type { Prisma } from '@prisma/client';
 import { admitsManagedTargetInTx, cancelManagedCreationInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
-import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
+import { readHeldRunStart, readManagedAdmissionState, readManagedBrokerRental, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
     type StoredManagedMachine, isCurrentMachineManagedEnrollment, ManagedMachineError, readManagedCurrentRequestId, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
@@ -101,15 +101,15 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
     const machine = await tx.machine.findUnique({
         where: { id: input.machineId },
         select: {
-            accountId: true, revokedAt: true, replacedByMachineId: true, installationId: true, installationPublicKey: true,
+            accountId: true, revokedAt: true, replacedByMachineId: true, installationId: true, installationMlDsa65PublicKey: true,
             managedResource: { select: { id: true, homeId: true, presetId: true, admittedInput: true,
                 custodianAccountId: true, archivedAt: true, allocation: true, creationState: true } },
         },
     });
-    if (!machine?.installationId || !machine.installationPublicKey || machine.revokedAt || machine.replacedByMachineId) return null;
+    if (!machine?.installationId || !machine.installationMlDsa65PublicKey || machine.revokedAt || machine.replacedByMachineId) return null;
     const payload = buildManagedSessionBirthProofPayloadV1({ accountId, machineId: input.machineId,
         installationId: machine.installationId, body: input.body });
-    if (!verifyMachineInstallationProof({ payload, proof: input.proof, publicKey: machine.installationPublicKey })) return null;
+    if (!verifyMachineInstallationProof({ payload, proof: input.proof, publicKey: machine.installationMlDsa65PublicKey })) return null;
     const row = machine.managedResource;
     const preset = row?.presetId && row.archivedAt === null && row.allocation === 'bound' && row.creationState === 'active'
         && isCurrentMachineManagedEnrollment(row, machine, await readCurrentServerIdentityId(process.env, tx)) ? row : null;
@@ -229,7 +229,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     cancelled?: boolean;
     onlyWorkflowBirth?: true;
     failedBeforeStart?: boolean;
-    refusedStart?: Readonly<{ homeId: string; publisherMachineId: string }>;
+    refusedStart?: Readonly<{ homeId: string; publisherMachineId: string; manualBrokerRental?: true }>;
 }>): Promise<true | void> {
     if (!input.managedId) return;
     // Serialize the admission write with birth and merge in any earlier controller update.
@@ -246,8 +246,13 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     if (input.onlyWorkflowBirth && !ownsWorkflowBirth) return;
     // The guest may report a refusal even if its attempted birth carried an incomplete controller binding.
     // Only the allocation's exact admitted Run, enrollment Account and signed guest can end this way.
-    if (input.refusedStart && (!ownsWorkflowBirth || row.homeId !== input.refusedStart.homeId
-        || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
+    const manualRental = input.refusedStart?.manualBrokerRental ? readManagedBrokerRental(admission) : undefined;
+    const ownsManualRental = input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
+        && row.admittedActionRequestId === input.source.source.runId && row.allocation === 'bound'
+        && manualRental?.press.request.operationId === input.source.source.runId
+        && manualRental.input.workflow !== undefined && manualRental.input.retention.kind === 'run';
+    if (input.refusedStart && (!(input.refusedStart.manualBrokerRental ? ownsManualRental : ownsWorkflowBirth)
+        || row.homeId !== input.refusedStart.homeId || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
     if (input.endedAt !== null && ownsWorkflowBirth) {
         if (input.cancelled && row.enrolledMachineId === null) {
             await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
@@ -268,7 +273,8 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
         const machineId = row.enrolledMachineId;
         afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
     }
-    const scope = admission.creationScopeRetention;
+    const scope = admission.creationScopeRetention ?? (ownsManualRental
+        ? { source: input.source, effect: 'stop' as const, endedAt: undefined } : undefined);
     const release = input.source.kind === 'session' && input.endedAt !== null
         && admission.acquisitionMode === 'resource-bound' && row.custodianAccountId !== input.accountId
         && !resourceBoundSessionEnded

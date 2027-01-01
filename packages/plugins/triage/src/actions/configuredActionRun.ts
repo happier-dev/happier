@@ -1,14 +1,22 @@
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { readSpawnSessionRefusalCode, SessionMessageSendResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+import { disconnectedSource, sourceResourceReadError, TRIAGE_ENTRY_ABSENT_V1 } from '../sourceResourceFailure.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { runTriageConfiguredActionV1, runTriageConfiguredHandoffV1, type TriageConfiguredActionRunRequestV1 } from '../sessions/configuredActionRun.js';
 import { readTriageEntrySessionFactsV1, readTriageRetainedEntrySessionFactsV1,
-    type TriageEntrySessionSourceFactsV1 } from '../sessions/readEntrySessionFacts.js';
+    type TriageEntrySessionFactsV1, type TriageEntrySessionSourceFactsV1 } from '../sessions/readEntrySessionFacts.js';
 import { createTriageConfiguredActionHost } from './configuredActionHost.js';
-import { indexTriageAdmittedSourcesV1 } from '../corpus/configuration/accountDataSources.js';
+import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
+import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
+import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
+import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
+import { connectionsOfSource } from './resolveResource.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryResultV1Schema } from './reobserveEntryProtocol.js';
 import {
+    TriageRunAddressedEntryActionInputV1Schema,
     TriageRunConfiguredActionResultV1Schema,
     TriageRunConfiguredActionInputV1Schema,
     type TriageLegacyRunConfiguredActionResultV1,
@@ -29,19 +37,107 @@ async function readConfiguredSourceContext(context: PluginAccountActionContext):
     } finally { observation.dispose(); }
 }
 
+/** An event names the entry. This Account's own list says which connection opens it. */
+async function openAddressedEntry(value: JsonValue | undefined, context: PluginAccountActionContext): Promise<unknown> {
+    const addressed = TriageRunAddressedEntryActionInputV1Schema.safeParse(value);
+    if (!addressed.success) return value;
+    const { v, handoff } = addressed.data;
+    const { entryRef, preferredAccount } = handoff.context.entry;
+    const options = { signal: context.signal };
+    const observation = context.services.targetedContributions.observeForSelf(
+        TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated() {} },
+    );
+    let connections: readonly string[];
+    try {
+        const sources = indexTriageAdmittedSourcesV1((await observation.readCurrent(options)).contributions);
+        const { rows } = await readActiveConfiguredSourceRows(bindCorpusCollections(requireTriageAccountStorage(context)).sourceInstances,
+            { ...options, accountDataSources: readAccountDataSourceRecordsV1(sources) });
+        const { preferred, others } = connectionsOfSource(rows, entryRef.source, preferredAccount);
+        // A known account decides: beside its own connections only the computer's login may open the entry, never another account.
+        const usable = preferred.length > 0 ? preferred
+            : preferredAccount ? others.filter(({ binding }) => !('account' in binding)) : others;
+        connections = usable.map(({ instance }) => instance.sourceInstanceId);
+    } finally { observation.dispose(); }
+    let sourceInstanceId = connections[0];
+    if (sourceInstanceId === undefined) throw new PluginError({
+        code: disconnectedSource().code, effectAttempted: false,
+        message: 'No connection in PRs & Issues can open this issue. Connect its repository there.',
+    });
+    if (connections.length > 1) {
+        const host = createTriageConfiguredActionHost(context);
+        for (const candidate of connections) {
+            const read = TriageReobserveEntryResultV1Schema.safeParse(await host.executeAction(
+                { pluginId: 'happier.triage', localId: TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 },
+                { v: 1, entryRef, sourceInstanceId: candidate }, options).catch(() => null));
+            context.signal.throwIfAborted();
+            if (read.success && read.data.kind === 'observed' && read.data.observation.outcome.kind === 'present') {
+                sourceInstanceId = candidate;
+                break;
+            }
+        }
+    }
+    return { v, handoff: { ...handoff, context: { kind: 'entry', entry: { entryRef, sourceInstanceId } },
+        evidence: handoff.evidence.map(({ kind, entry }) => ({ kind, entry: { entryRef: entry.entryRef, sourceInstanceId } })) } };
+}
+
 /** Portable transport of the configured owner, with optional ordinary UI authoring. */
 export function createTriageRunConfiguredActionHandler() {
     return async (value: JsonValue | undefined, context: PluginAccountActionContext): Promise<TriageRunConfiguredActionResultV1> => {
-        const input = TriageRunConfiguredActionInputV1Schema.parse(value);
+        const input = TriageRunConfiguredActionInputV1Schema.parse(await openAddressedEntry(value, context));
+        const backgroundSend = context.caller?.kind === 'automationRun' && input.handoff.delivery === 'send';
+        const settle = (result: TriageRunConfiguredActionResultV1): TriageRunConfiguredActionResultV1 => {
+            if (backgroundSend) {
+                const { handoff, result: start } = result;
+                if (start && 'deliveryFailure' in start && start.deliveryFailure) {
+                    const { diagnostic, failureCause } = start.deliveryFailure;
+                    // Giving the Take back or putting the empty Session away can fail beside the refusal.
+                    const cleanupCodes = [...('failure' in start && start.failure ? start.failure.codes : []),
+                        ...('cleanupFailure' in start && start.cleanupFailure ? start.cleanupFailure.codes : [])];
+                    throw new PluginError({
+                        code: failureCause?.errorCode ?? diagnostic.codes[0] ?? 'action_outcome_unknown',
+                        ...(failureCause === undefined ? {} : { failureCause }),
+                        ...(cleanupCodes.length > 0 ? { details: { cleanupCodes } } : {}),
+                    });
+                }
+                if (handoff.kind === 'sendResult') {
+                    const parsed = SessionMessageSendResultV1Schema.safeParse(handoff.result);
+                    if (!parsed.success) throw new PluginError({ code: 'action_outcome_unknown' });
+                    const receipt = parsed.data;
+                    if ('code' in receipt) {
+                        const failureCause = 'failureCause' in receipt ? receipt.failureCause : undefined;
+                        const code = failureCause?.errorCode ?? receipt.code;
+                        throw new PluginError({ code, ...(failureCause === undefined ? {} : { failureCause }) });
+                    }
+                    if ('startFailure' in receipt) throw new PluginError({ code: readSpawnSessionRefusalCode(receipt.startFailure) ?? 'action_outcome_unknown' });
+                } else {
+                    switch (handoff.kind) {
+                        case 'unavailable': {
+                            if (handoff.reason === 'evidenceInvalid' && result.failure !== undefined) {
+                                if (result.failure.source !== undefined) throw sourceResourceReadError(result.failure.source);
+                                if (result.failure.codes[0] === TRIAGE_ENTRY_ABSENT_V1.code) throw new PluginError(TRIAGE_ENTRY_ABSENT_V1);
+                            }
+                            const failureCause = start?.type === 'creationFailed' ? start.failureCause : undefined;
+                            throw new PluginError({ code: failureCause?.errorCode ?? handoff.detail?.cause ?? handoff.detail?.reason ?? handoff.reason,
+                                ...(failureCause === undefined ? {} : { failureCause }) });
+                        }
+                        case 'placement_choice_required': throw new PluginError({ code: handoff.reason });
+                        case 'selectionRequired': throw new PluginError({ code: handoff.kind, details: { fields: [...handoff.fields] } });
+                        case 'uncertain': throw new PluginError({ code: result.failure?.codes[0] ?? 'action_outcome_unknown' });
+                        default: throw new PluginError({ code: handoff.kind });
+                    }
+                }
+            }
+            return TriageRunConfiguredActionResultV1Schema.parse(result);
+        };
+        const finishHandoff = (handoff: TriageSessionHandoffResultV1) => settle({ v: 1, handoff,
+            ...(input.resumeStart === undefined ? {} : { recovery: input.resumeStart }) });
         const host = createTriageConfiguredActionHost(context);
         if (input.handoff.context.kind !== 'entries') {
-            const finish = (handoff: TriageSessionHandoffResultV1) => ({ v: 1 as const, handoff,
-                ...(input.resumeStart === undefined ? {} : { recovery: input.resumeStart }) });
-            if (context.signal.aborted) return finish({ kind: 'cancelled' });
+            if (context.signal.aborted) return finishHandoff({ kind: 'cancelled' });
             if (input.drafts !== undefined || input.reviewChoices !== undefined || input.resumeReview !== undefined || input.singleIntent !== undefined) {
-                return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
+                return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
             }
-            if (input.taskTake !== undefined && input.handoff.context.kind !== 'entry') return finish({ kind: 'unavailable', reason: 'scopeMismatch' });
+            if (input.taskTake !== undefined && input.handoff.context.kind !== 'entry') return finishHandoff({ kind: 'unavailable', reason: 'scopeMismatch' });
             const seenSelected = new Set<string>();
             const selected = [
                 ...(input.handoff.context.kind === 'entry' ? [input.handoff.context.entry] : []),
@@ -59,15 +155,24 @@ export function createTriageRunConfiguredActionHandler() {
                 const entries = await Promise.all(
                     selected.map((entry) => readTriageEntrySessionFactsV1(host, entry, targetedContributions, context.signal)),
                 );
-                return entries.every((facts) => facts !== null) ? entries : null;
+                const resolved: TriageEntrySessionFactsV1[] = [];
+                for (const facts of entries) {
+                    if (facts === null) continue;
+                    if ('codes' in facts) return facts;
+                    resolved.push(facts);
+                }
+                return resolved.length === entries.length ? resolved : null;
             };
             // Only the canonical Action front door supplies these exact targets.
             const resolved = context.sessionTargetsV1;
-            return TriageRunConfiguredActionResultV1Schema.parse(await runTriageConfiguredHandoffV1(host, input.handoff, {
+            const result = await runTriageConfiguredHandoffV1(host, input.handoff, {
                 entries: readEntries, signal: context.signal, ...(resolved?.targets.length === 1 ? { session: resolved.targets[0] } : {}),
                 ...(input.resumeStart === undefined ? {} : { resumeStart: input.resumeStart }),
                 ...(input.taskTake === undefined ? {} : { taskTake: input.taskTake }),
-            }));
+                caller: context.caller,
+                ...(backgroundSend ? { backgroundSend: true } : {}),
+            });
+            return settle(result);
         }
         if (input.taskTake !== undefined) return TriageRunConfiguredActionResultV1Schema.parse({
             v: 1, handoff: { kind: 'unavailable', reason: 'scopeMismatch' },
@@ -123,7 +228,7 @@ export function createTriageRunConfiguredActionHandler() {
         if (context.signal.aborted) return finish({ v: 1, status: 'cancelled' });
         for (let index = 0; index < selectedEntries.length; index += 1) {
             const facts = resolvedFacts[index] ?? null;
-            if (facts === null) { unavailableKeys.push(triageEntryRowKey(selectedEntries[index]!.entryRef)); continue; }
+            if (facts === null || 'codes' in facts) { unavailableKeys.push(triageEntryRowKey(selectedEntries[index]!.entryRef)); continue; }
             entries.push(facts);
         }
         if (!continuing && entries.length === 0) return finish({ v: 1, status: 'unavailable', reason: 'noEntriesAvailable', unavailableKeys });

@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { layout } from '@/components/ui/layout/layout';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { resolveFloatingTabBarSlotCount } from '@/components/ui/navigation/FloatingTabBarSurface';
 import { resolveTabBarMetrics } from '@/components/ui/navigation/tabBarMetrics';
@@ -141,7 +142,8 @@ export function useDetailPhoneBarPresentation<T extends PhoneMenuItem>(input: Re
         [fit.behindMore, folded, placements.effectivePlacements, placements.ordered],
     );
     // Only a folded bar has no tabs, so only there does More name the open item, unless the page's tabs on top show it.
-    const foldedActive = folded && !input.placement.topPages.some(item => item.id === input.activeId) ? behindMore.find(item => item.id === input.activeId)
+    // In the page's head it always does: beside the page's own ⋯ it would read as a second one.
+    const foldedActive = folded && (folded === 'head' || !input.placement.topPages.some(item => item.id === input.activeId)) ? behindMore.find(item => item.id === input.activeId)
         ?? input.items.find(item => item.id === input.activeId && item.phonePlacement === 'none') : undefined;
     // A retained item the phone does not offer (an unavailable Terminal still open) rides the bar the same way.
     const retained = folded || fit.visitor || input.placement.topPages.length > 0 ? undefined
@@ -334,17 +336,20 @@ export const DetailPhoneMoreMenu = React.memo(function DetailPhoneMoreMenu(props
         }
         props.onSelect(id);
     });
+    const inHead = React.useContext(CockpitBarFoldedContext) === 'head';
     const renderTrigger = React.useCallback(({ open: expanded, toggle }: Readonly<{ open: boolean; toggle: () => void }>) => (props.native
         ? <View collapsable={false} testID={props.nativeAnchorTestID} style={styles.nativeAnchor} />
+        : inHead ? <IconButton testID={`${prefix}-tab-more`} variant="plain" iconName={props.activeTrigger?.icon ?? 'dots-three'}
+            accessibilityLabel={props.activeTrigger?.title ?? t('common.more')} expanded={expanded} hasPopup="menu" onPress={toggle} />
         : <CockpitTabBarAction testID={`${prefix}-tab-more`} label={props.activeTrigger?.title ?? t('common.more')}
             // Folded into a page's own bar, More stands for the open tab: with labels on it names it, as a tab does.
             {...(props.activeTrigger === null ? {} : { visibleLabel: props.activeTrigger.name })}
             icon={props.activeTrigger?.icon ?? 'dots-three'} selected={props.activeTrigger !== null} expanded={expanded} onPress={toggle} />),
-        [prefix, props.activeTrigger, props.native, props.nativeAnchorTestID]);
+        [inHead, prefix, props.activeTrigger, props.native, props.nativeAnchorTestID]);
     // The page's operations read as their own group: a hairline sets them apart from the tabs (DESIGN-9 N46 menus).
     return <DropdownMenu open={open} onOpenChange={props.onOpenChange} items={items} categoryTitles={categoryTitles}
         separateCategories={pageActions.length > 0}
         selectedId={selectedId}
         onSelect={handleMenuSelect}
-        matchTriggerWidth={false} placement="top" maxHeightCap={sheetMaxHeight} trigger={renderTrigger} />;
+        matchTriggerWidth={false} placement={inHead ? 'bottom' : 'top'} maxHeightCap={sheetMaxHeight} trigger={renderTrigger} />;
 });

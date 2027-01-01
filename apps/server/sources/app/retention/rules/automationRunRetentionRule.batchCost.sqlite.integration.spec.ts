@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
@@ -203,5 +204,62 @@ describe('Automation run retention sweep batch SQL cost contract (SQLite integra
         expect(countTableVerb(summary, 'SELECT', 'AutomationRun')).toBeLessThanOrEqual(6);
         expect(countTableVerb(summary, 'DELETE', 'AutomationRun')).toBeLessThanOrEqual(2);
         expect(countTableVerb(summary, 'UPDATE', 'Account')).toBeLessThanOrEqual(5);
+    });
+
+    it('deletes only Runs that ended before the limit, not at it and not unfinished ones', async () => {
+        const now = new Date('2026-12-13T12:00:00.000Z');
+        const limit = now.getTime() - 24 * 60 * 60 * 1000;
+        for (const automationRunRetention of ['thirtyDays', 'keepForever'] as const) {
+            const owner = await db.account.create({
+                data: { publicKey: randomUUID(), encryptionMode: 'plain', automationRunRetention },
+                select: { id: true },
+            });
+            const add = (name: string, finishedAt: Date | null) => db.automationRun.create({
+                data: {
+                    id: `${automationRunRetention}-${name}`, accountId: owner.id, linkedAccountId: owner.id,
+                    originKind: 'direct', causeKind: null, state: 'succeeded', workflowCustodyState: 'settled',
+                    workflowAcceptedSnapshotEnvelope: '{}', scheduledAt: new Date(0), dueAt: new Date(0), finishedAt,
+                },
+                select: { id: true },
+            });
+            await add('before', new Date(limit - 1));
+            await add('at', new Date(limit));
+            await add('after', new Date(limit + 1));
+            await add('unfinished', null);
+        }
+
+        const { deleted } = await createAutomationRunRetentionRule().run({
+            policy: createPolicy(1), batchSize: 100, maxDeletesPerRulePerRun: 100, dryRun: false, now,
+        });
+
+        expect(deleted).toBe(2);
+        const kept = await db.automationRun.findMany({ select: { id: true }, orderBy: { id: 'asc' } });
+        expect(kept.map(run => run.id)).toEqual([
+            'keepForever-after', 'keepForever-at', 'keepForever-unfinished',
+            'thirtyDays-after', 'thirtyDays-at', 'thirtyDays-unfinished',
+        ]);
+    });
+
+    it('looks for expired Runs by age, not by reading every finished Run', async () => {
+        const prepare = vi.spyOn(DatabaseSync.prototype, 'prepare');
+        let queries: string[];
+        try {
+            await createAutomationRunRetentionRule().run({
+                policy: createPolicy(1), batchSize: 100, maxDeletesPerRulePerRun: 100, dryRun: false, now: new Date(),
+            });
+            queries = prepare.mock.calls.map(([sql]) => sql)
+                .filter(sql => /^\s*SELECT\b/i.test(sql) && sql.includes('`finishedAt` < ?'));
+        } finally {
+            prepare.mockRestore();
+        }
+        expect(queries).toHaveLength(1);
+        const connection = new DatabaseSync(harness!.dbPath, { readOnly: true });
+        try {
+            const plan = connection.prepare(`EXPLAIN QUERY PLAN ${queries[0]}`)
+                .all(...Array.from(queries[0]!.matchAll(/\?/g), () => null)).map(row => String(row.detail));
+            expect(plan[0]).toMatch(/SEARCH .*AutomationRun_state_finishedAt_idx \(state=\? AND finishedAt<\?\)/);
+        } finally {
+            connection.close();
+        }
     });
 });

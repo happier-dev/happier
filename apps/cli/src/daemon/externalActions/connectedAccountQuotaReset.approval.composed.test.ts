@@ -118,7 +118,7 @@ async function createConnectedResetFixture() {
   await writeStoredCredentialsForServerId(serverId, custodianCredentials);
   await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: home.installationId,
-    createdAt: 1, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
+    createdAt: 1, publicKey: Buffer.from(home.keys.secretKey.subarray(32)).toString('base64url'),
     privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
     xWingSeed: Buffer.from(installationXWingSeedFixture(home.keys.publicKey)).toString('base64url') }), { mode: 0o600 });
   const providerCalls = join(home.baseDir, 'fake-provider.log');

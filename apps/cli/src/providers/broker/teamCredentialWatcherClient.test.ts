@@ -36,7 +36,7 @@ describe('Team credential watcher reads', () => {
           source: { v: 1, kind: 'connected_account', target: { kind: 'account', account: { service, accountId: 'source' } },
             credentialIncarnation: 'current' },
         },
-        signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: Buffer.alloc(64).toString('base64url') },
+        signature: { alg: 'ml-dsa-65', keyId: 'home', valueBase64Url: Buffer.alloc(3309).toString('base64url') },
       },
       target: { custodianAccountId: 'custodian', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
         endpoint: { endpointId: 'b'.repeat(64) } },
@@ -47,7 +47,10 @@ describe('Team credential watcher reads', () => {
     const close = vi.fn(async () => {});
     const openTunnel = vi.fn<TeamCredentialWatcherTransport['openTunnel']>(async () => ({ localPort: 1234, localCapability: 'carrier-only', observedPath: 'direct',
       close, retire: close }));
-    const fetchImpl = vi.fn<typeof fetch>(async () => new Response('[]', { headers: { etag: 'v2' } }));
+    const fetchImpl = vi.fn<(
+      url: string | Request | URL,
+      init?: Parameters<typeof fetch>[1] | ConstructorParameters<typeof Request>[1],
+    ) => Promise<Response>>(async () => new Response('[]', { headers: { etag: 'v2' } }));
     const watcher = {
       caller: { pluginId: service.pluginId, contributionLocalId: backgroundServiceId, occurrenceId: 'occurrence',
         sourceCustody: { kind: 'managed', immutableGenerationId: 'generation', installSource: 'archive' },
@@ -114,7 +117,9 @@ describe('Team credential watcher reads', () => {
     expect(fetchImpl.mock.calls.at(-1)?.[0]).toBe('http://127.0.0.1:1234/v1/graphql');
     const graphQlRequest = fetchImpl.mock.calls.at(-1)?.[1];
     expect(graphQlRequest?.method).toBe('POST');
-    await expect(new Response(graphQlRequest?.body).json()).resolves.toEqual(checks);
+    const body = graphQlRequest?.body;
+    if (!(body instanceof Uint8Array)) throw new Error('Expected encoded GraphQL request bytes');
+    expect(JSON.parse(new TextDecoder().decode(body))).toEqual(checks);
 
     const previewPath = '/repos/acme/widget/pulls/12';
     const preview = { environmentId: 'template', pullRequestId: '1278945', pullRequestPath: previewPath };

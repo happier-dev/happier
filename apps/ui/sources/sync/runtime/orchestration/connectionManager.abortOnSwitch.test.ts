@@ -1781,6 +1781,40 @@ describe('switchConnectionToActiveServer', () => {
         ]));
     });
 
+    it('opens the Home by itself after the network drops again during the attempts that follow an outage', async () => {
+        const home = await addHomeWithFailedAdmission('dropped-again');
+        await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+        let opened = 0;
+        homes.answer(home.serverId, '/v1/auth/ping', { body: { ok: true } });
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', { select: () => ++opened <= 2
+            ? { dispatchThenFail: true } : { body: createAccountEncryptionCurrentnessFixtureForCredentials(home.credentials) } });
+
+        await vi.waitFor(() => expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true), { timeout: 10_000 });
+    }, 15_000);
+
+    it('opens the Home by itself when it answers after a Retry that failed', async () => {
+        const home = await addHomeWithFailedAdmission('retry-while-away');
+        await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+        await expect(connection.retryActiveServerConnection()).rejects.toThrow('Failed to fetch');
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(home.credentials),
+        });
+        homes.answer(home.serverId, '/v1/auth/ping', { body: { ok: true } });
+
+        await vi.waitFor(() => expect(connection.isAppliedActiveServerRuntimeAvailable()).toBe(true), { timeout: 10_000 });
+    }, 15_000);
+
+    it('waits longer between attempts while a Home answers its check but cannot be opened', async () => {
+        const home = await addHomeWithFailedAdmission('answers-only-its-check');
+        homes.answer(home.serverId, '/v1/auth/ping', { body: { ok: true } });
+        await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+        await new Promise(resolve => setTimeout(resolve, 6_000));
+
+        const attempts = homes.requestsFor('/v1/account/encryption/currentness').length;
+        expect(attempts).toBeGreaterThanOrEqual(3);
+        expect(attempts).toBeLessThanOrEqual(6);
+    }, 15_000);
+
     it('unlocks the saved Account view when Retry opens a Home whose cold restore failed', async () => {
         const home = await addHomeWithFailedAdmission('saved-view-retry');
         await saveAccountView(home);

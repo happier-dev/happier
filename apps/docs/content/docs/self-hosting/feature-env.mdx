@@ -4,9 +4,9 @@ description: Every HAPPIER_FEATURE_* variable the server reads, generated from t
 ---
 
 This is the complete list of environment variables the server reads to decide
-what it advertises and how much of it a client may use. There are **181**, of
+what it advertises and how much of it a client may use. There are **177**, of
 which **77** are on/off switches and the rest are limits, timeouts,
-policies and header names. **181** of them can also be set by a Home owner
+policies and header names. **177** of them can also be set by a Home owner
 in Home Administration; an explicit env value still wins there and is shown as fixed.
 
 - **Switches** (`…__ENABLED`) turn a capability on or off. When the capability
@@ -223,10 +223,6 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_RAW_PAYLOAD_BYTES` | Setting | int 1–8388608 | `262144` | Restart | Home settings or env | Largest raw payload in one frame, in bytes. |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__PREFERRED_ENCODING` | Setting | string | — | Restart | Home settings or env | Preferred frame encoding; must be one of the supported encodings, else the first supported one. |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__SUPPORTED_ENCODINGS` | Setting | list | — | Restart | Home settings or env | Frame encodings server-routed tunnels accept; unset uses the protocol defaults. |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT` | Setting | int ≥ 1 | — | Restart | Home settings or env | When the grant signing key expires, as epoch milliseconds. |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID` | Setting | string | — | Restart | Home settings or env | Id of the key that signs peer-mediation route grants. Peer mediation is off without a signing key. |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY` | Setting | string | secret | Restart | Home settings or env | Private key (base64url) that signs peer-mediation route grants. |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY` | Setting | string | — | Restart | Home settings or env | Public key (base64url) matching the grant signing key; derived from the private key when unset. |
 
 ### Pets
 

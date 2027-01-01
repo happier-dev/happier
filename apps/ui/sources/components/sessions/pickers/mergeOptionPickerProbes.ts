@@ -34,6 +34,9 @@ export function mergeOptionPickerProbes(
     const failureMessage = headlineProbe?.refreshErrorMessage;
     const failureCause = causeProbe?.failureCause;
     const diagnosticDetail = detailProbe?.diagnosticDetail;
+    // One source can reach a picker through two probes; each Team still asks once.
+    const teamSignIns = [...new Map(candidates.flatMap((candidate) => candidate.teamSignIns ?? [])
+        .map((signIn) => [signIn.teamId, signIn])).values()];
 
     const merged: OptionPickerProbeState = {
         phase,
@@ -42,6 +45,7 @@ export function mergeOptionPickerProbes(
         ...(failureMessage === undefined ? {} : { refreshErrorMessage: failureMessage }),
         ...(failureCause === undefined ? {} : { failureCause }),
         ...(diagnosticDetail === undefined ? {} : { diagnosticDetail }),
+        ...(teamSignIns.length > 0 ? { teamSignIns } : {}),
         ...(refreshFns.length > 0
             ? {
                 onRefresh: () => {
@@ -55,7 +59,7 @@ export function mergeOptionPickerProbes(
     };
 
     // If there's nothing to render, return undefined so consumers don't reserve space.
-    if (merged.phase === 'idle' && !merged.failed && typeof merged.onRefresh !== 'function') {
+    if (merged.phase === 'idle' && !merged.failed && !merged.teamSignIns && typeof merged.onRefresh !== 'function') {
         return undefined;
     }
 

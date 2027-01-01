@@ -1,3 +1,5 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { withAdmittedAgentSettings } from '@/plugins/runtime/agentPluginSettings';
 import { TranscriptRawAgentEventV1Schema, type TranscriptRawAgentEventV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -69,6 +71,7 @@ import {
 import { createExecutionRunPermissionHandler, resolveExecutionRunInputAuthority, type ExecutionRunPermissionResponder } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
 import { executionRunPermissionIntentV1 as normalizeExecutionRunPermissionMode } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { resolvePermissionPrivilegeOrdinal } from '@happier-dev/protocol/actions/permissionPrivilege';
 import {
     buildExecutionRunPermissionRequestEnvelope,
     resolveExecutionRunPermissionInteractionMode,
@@ -83,6 +86,7 @@ import { resolveAgentContributionQualifiedId } from '@/plugins/projection/regist
 import { resolveNativeAgentSessionStateSharingPolicy } from '@/agent/runtime/registry/engineRegistry/stateSharingPolicy';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { readRunnerDaemonMemberTranscriptFilesystem } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { updateRetainedExecutionRunAgent } from '@/daemon/executionRunRegistry';
 import { issueAgentNativeLaunchQualifierForHost, admitAgentNativeMcpPlacementForHost, bindAgentNativeProcessCustodyForHost, createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createNativeRunHappierMcpBridge } from './nativeRunHappierMcpBridge';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalContext';
@@ -288,7 +292,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     permissionMode: string;
-    workspaceWrites?: 'allow' | 'deny';
+    workspaceWrites?: RoleWorkspaceWritesV1;
+    workflowTriggerAsk?: true;
     start: ExecutionRunBackendStartContext;
     causalPermissionAuthority?: CreateCliExecutionRunBackendParams['causalPermissionAuthority'];
     reviewVerification?: CreateCliExecutionRunBackendParams['reviewVerification'];
@@ -460,7 +465,10 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 ...(!readActiveTurnAdmissionWitness && actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
             })
             : services;
-        return Object.freeze({ services: boundServices, currentSession });
+        const admission = params.start.agentAccountSettings;
+        if (!admission) return Object.freeze({ services: boundServices, currentSession });
+        return Object.freeze({ services: { ...boundServices, settings: withAdmittedAgentSettings(boundServices.settings,
+            { pluginId: params.lease.pluginId, localId: params.lease.localAgentId }, admission) }, currentSession });
     };
     const factory: NativeAgentExecutionRunContextLeaseFactory = async ({ services, signal, launchEnvironment, onInteractionUnavailable, readActiveTurnAdmissionWitness, actionRequestAttributionV1 }) => {
         const bound = await bindInvocationServices({
@@ -555,7 +563,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             const placement = await admitAgentNativeMcpPlacementForHost(bound.services.exec, signal);
             if (placement) {
                 happierBridge = await createNativeRunHappierMcpBridge({ services: bound.services, placement,
-                    signal, directory: params.directory, machineId: params.machineId,
+                    signal, directory: params.directory, machineId: params.machineId, runId,
                     mcpToolCallIdMetaKey: params.agent?.catalogEntry?.mcpToolCallIdMetaKey,
                     readCodeModeBridge: () => managedMcp?.bridge?.codeMode ? managedMcp.bridge : undefined,
                     settingsOperation: operationContext,
@@ -736,6 +744,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             const created = createNativeAgentInvocationContext({
                 lease: params.lease,
                 onToolNormalizationSource: params.onToolNormalizationSource,
+                workflowTriggerAsk: params.workflowTriggerAsk,
                 runId,
                 signal,
                 services: bound.services,
@@ -828,6 +837,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     text: renderSessionInputContextPromptV1({ transformedUserText: input.input.text }),
                 };
             }
+            const composerAttachments = params.runtimeRegistry?.composerAttachments;
+            const withRequesterAccount = params.start.withComposerAttachmentRequester;
             const resolved = await resolveStructuredInputProviderDispatchContext({
                 structuredInput,
                 ...(params.runtimeRegistry?.composerReferences
@@ -838,12 +849,15 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                         },
                     }
                     : {}),
-                ...(params.runtimeRegistry?.composerAttachments
+                ...(composerAttachments
                     ? {
                         composerAttachments: {
                             scope: { kind: 'execution_run', executionRunId: runId },
                             localId: input.localId,
-                            resolve: params.runtimeRegistry.composerAttachments.resolveForDispatch,
+                            resolve: (request) => composerAttachments.resolveForDispatch({
+                                ...request,
+                                ...(withRequesterAccount ? { withRequesterAccount } : {}),
+                            }),
                             signal: input.signal,
                         },
                     }
@@ -1052,9 +1066,7 @@ function rejectStructuredInputBeforeProviderEffect(error: unknown) {
         status: 'rejected' as const,
         inputResolutionFailed: true as const,
         diagnostic: Object.freeze({
-            code: typeof candidate?.code === 'string'
-                ? candidate.code
-                : 'session_structured_input_resolution_unavailable',
+            code: readExecutionRunErrorCode(error) ?? 'session_structured_input_resolution_unavailable',
             ...(typeof candidate?.message === 'string' ? { message: candidate.message } : {}),
             severity: 'error' as const,
         }),
@@ -1097,7 +1109,23 @@ export function buildLaunchEnvironment(
 }
 
 function markBackgroundTask(options: CreateCliExecutionRunBackendParams): Pick<AgentSessionOpenRequest, 'backgroundTask'> {
-    return options.start && readExecutionRunOwnTaskIdV1(options.start) ? { backgroundTask: true } : {};
+    const start = options.start;
+    if (!start) return {};
+    if (readExecutionRunOwnTaskIdV1(start)) return { backgroundTask: true };
+    // A comparison with investigation disabled asks for text. A separately admitted tool policy still needs proof.
+    if (start.intent === 'scm_diff_summary' && options.permissionMode === 'no_tools' && start.unlistedTools !== 'deny') {
+        return { backgroundTask: 'retained' };
+    }
+    return {};
+}
+
+function resolveNativeRunInputPermissionIntent(runMode: string, effectiveMode: string) {
+    const runIntent = normalizeExecutionRunPermissionMode(runMode);
+    const effectiveIntent = normalizeExecutionRunPermissionMode(effectiveMode);
+    // Equal privilege can still mean different native modes. Keep the Run's configured mode on a tie.
+    return resolvePermissionPrivilegeOrdinal(runIntent) === resolvePermissionPrivilegeOrdinal(effectiveIntent)
+        ? runIntent
+        : effectiveIntent;
 }
 
 /**
@@ -1132,6 +1160,7 @@ export function createNativeAgentInvocationContext(params: Readonly<{
     signal: AbortSignal;
     services: PluginServices;
     invokedAtMs: number;
+    workflowTriggerAsk?: true;
     protocolOptions?: Pick<
         Parameters<typeof createPublicAcpRuntimeProtocols>[0],
         'resolveHostLaunch' | 'transformAgentRequest' | 'runtimeDefinition' | 'readOnlyPermissionModeConfigOptionId'
@@ -1184,6 +1213,7 @@ export function createNativeAgentInvocationContext(params: Readonly<{
             agentId: params.lease.agentId,
             signal: params.signal,
             isCurrent: params.lease.isCurrent,
+            workflowTriggerAsk: params.workflowTriggerAsk,
             services,
             nativeLaunch,
             executionRunInputFiles: params.executionRunServices?.inputFiles,
@@ -1268,6 +1298,19 @@ function createReadRetainedRunInteraction(capabilities: AgentSessionCapabilities
 function keepsPartialExecutionRunResult(options: CreateCliExecutionRunBackendParams): boolean {
     return options.start?.runClass !== 'bounded' && !options.workflowActionContext?.readRunId();
 }
+
+function prependReviewPromptBlocks(input: AgentSessionInput, blocks: readonly string[]): AgentSessionInput {
+    if (!blocks.length) return input;
+    const { structuredInput } = input;
+    return {
+        ...input,
+        text: [...blocks, input.text].join('\n\n'),
+        ...(isRecord(structuredInput) && typeof structuredInput.instructions === 'string'
+            ? { structuredInput: { ...structuredInput, instructions: [...blocks, structuredInput.instructions].join('\n\n') } }
+            : {}),
+    };
+}
+
 
 export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     runtime: AgentRuntime;
@@ -1472,6 +1515,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         const prompts = readBroughtPromptSources(params.options.start?.broughtContent?.prompts);
         if (prompts?.status !== 'ready') return input;
         const blocks = [...prompts.inheritedBlocks, ...prompts.sessionBlocks];
+        if (params.options.start?.intent === 'review') return prependReviewPromptBlocks(input, blocks);
         return blocks.length ? { ...input, text: [input.text, ...blocks].join('\n\n') } : input;
     }
 
@@ -1900,10 +1944,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         opened: NativeRun,
         input: AgentSessionInput,
         options: Parameters<AgentExecutionRunRuntime['send']>[1],
-        steer?: ExecutionRunNativeInputContext,
+        { steer, retainedInputText = input.text }: Readonly<{
+            steer?: ExecutionRunNativeInputContext;
+            retainedInputText?: string;
+        }> = {},
     ): Promise<Awaited<ReturnType<AgentExecutionRunRuntime['send']>> & Readonly<{ retryable?: boolean }>> {
         if (!steer && (!recovery || options?.localInputId !== recovery.continuationInputId)) {
-            activeInputText = input.text;
+            activeInputText = retainedInputText;
             activeInputReachedAgent = false;
         }
         // The caller's current mode is host-private admission metadata. Only
@@ -1950,7 +1997,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             causalPermissionAuthority: authority.causalPermissionAuthority,
             callerPermissionMode: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode),
         }, { ...providerOptions, causalPermissionAuthority: authority.causalPermissionAuthority,
-            permissionIntent: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode) },
+            permissionIntent: resolveNativeRunInputPermissionIntent(params.options.permissionMode, authority.effectiveCallerPermissionMode) },
         steer ? 'steer' : 'newTurn');
         return result.status === 'admitted' ? result : {
             ...result, diagnostic: sanitizeNativeProviderDiagnostic(result.diagnostic, sanitizeProviderDiagnosticText),
@@ -2019,11 +2066,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ? (executionRunContextLease = { ...sessionLease, context: createNativeAgentInvocationContext({
                         lease: params.lease, onToolNormalizationSource: params.options.onToolNormalizationSource,
                         runId, signal: sessionLease.context.signal, services: sessionLease.context.services,
+                        workflowTriggerAsk: params.options.workflowTriggerAsk,
                         invokedAtMs: sessionLease.context.invokedAtMs,
                     }) }).context
                 : createNativeAgentInvocationContext({
                     lease: params.lease,
                     onToolNormalizationSource: params.options.onToolNormalizationSource,
+                    workflowTriggerAsk: params.options.workflowTriggerAsk,
                     runId,
                     signal,
                     services: params.bindInvocationServices
@@ -2037,7 +2086,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             try {
                 assertUsable();
                 const qualifier = context.executionRun.services.nativeLaunch;
-                if (processOwner && qualifier) bindAgentNativeProcessCustodyForHost(qualifier, processOwner);
+                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, {
+                    owner: processOwner,
+                    updateHeldAgent: (held, ended) => updateRetainedExecutionRunAgent(runId, held, ended),
+                });
             } catch (error) {
                 const lease = executionRunContextLease;
                 executionRunContextLease = null;
@@ -2058,7 +2110,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         assertUsable();
         if (nativeRuntimePromise) return await nativeRuntimePromise;
         nativeRuntimePromise = runWithSessionHolderScope(holderScope, async () => {
-            const context = savedReviewDocument === undefined ? await prepareNativeContext(request.launchEnvironment) : null;
+            const preparedContext = savedReviewDocument === undefined ? await prepareNativeContext(request.launchEnvironment) : null;
+            const context = preparedContext && params.options.nativeUsageLimitWaiting === false
+                ? Object.freeze({ ...preparedContext, executionRun: Object.freeze({ ...preparedContext.executionRun,
+                    services: Object.freeze({ ...preparedContext.executionRun.services,
+                        readNativeUsageLimitWaiting: () => false as const }),
+                }) })
+                : preparedContext;
             const initialActionAttribution = admittedInputMeta
                 ? admittedInputMeta.actionRequestAttributionV1
                 : params.options.actionRequestAttributionV1;
@@ -2080,7 +2138,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 ? turnInteraction.begin(request.localInputId) : null;
             const jobEnvironment = bounded && params.supportsResume && savedReviewDocument === undefined
                 ? await params.options.start?.prepareHeldChildJobEnvironment?.() : undefined;
+            const reviewBlocks = request.kind === 'create' && savedReviewDocument === undefined && params.options.start?.intent === 'review'
+                ? await params.options.readReviewProjectInstructions?.(inputSignal) : undefined;
             assertUsable();
+            const reviewInput = request.kind === 'create' && reviewBlocks?.length
+                ? prependReviewPromptBlocks(request.input, reviewBlocks) : undefined;
             const admittedRequest = {
                 ...request,
                 ...(jobEnvironment && Object.keys(jobEnvironment).length ? {
@@ -2090,7 +2152,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     },
                 } : {}),
                 ...(request.kind === 'create' ? {
-                    input: withRunSkillIndex(request.input, executionRunContextLease?.skillIndex),
+                    input: withRunSkillIndex(reviewInput ?? request.input, executionRunContextLease?.skillIndex),
                     ...(initialTurn ? { localInputId: initialTurn.inputId } : {}),
                 } : {}),
                 ...(executionRunContextLease?.mcpServers ? { mcpServers: executionRunContextLease.mcpServers } : {}),
@@ -2134,8 +2196,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     if (native?.memberIdentity) throw createExecutionRunCodedError(
                         'agent_isolation_unavailable', 'Current member launch material is unavailable');
                 }
+                const memberRequest = request.kind === 'create' && reviewInput ? { ...request, input: reviewInput } : request;
                 const member = placement
-                    ? await openMemberReview(invocation.services.exec, request, signal, params.options.start?.prepareMemberReviewWork, placement === true ? undefined : placement) : undefined;
+                    ? await openMemberReview(invocation.services.exec, memberRequest, signal, params.options.start?.prepareMemberReviewWork, placement === true ? undefined : placement) : undefined;
                 opened = { kind: 'finite', runtime: member ?? await directExecutionRuns!.open(admittedRequest, invocation) };
             } else {
                 throw createExecutionRunCodedError('review_import_unsupported', 'This reviewer cannot import saved results.');
@@ -2203,9 +2266,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         },
                     });
                 }
-                if (opened.kind === 'conversation' && request.kind === 'create') {
+                if (opened.kind === 'conversation' && admittedRequest.kind === 'create') {
                     inputSignal.throwIfAborted();
-                    const result = await sendNative(opened, withRunSkillIndex(request.input, executionRunContextLease?.skillIndex), { ...admittedInputMeta, signal: inputSignal });
+                    const retainedInputText = request.kind === 'create' && reviewInput
+                        ? withRunSkillIndex(request.input, executionRunContextLease?.skillIndex).text : admittedRequest.input.text;
+                    const result = await sendNative(opened, admittedRequest.input,
+                        { ...admittedInputMeta, signal: inputSignal }, { retainedInputText });
                     // A rejected account keeps its typed refusal below: the pool then tries the next one.
                     if (result.status !== 'admitted' && !rejectedStart) {
                         throw createExecutionRunDiagnosticError(
@@ -2324,7 +2390,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         },
         getRuntimeLifetimeSignal: () => signal,
         readActiveTurnAdmissionWitness,
-        async deliverInput(runtimeId, admittedInput, meta) {
+        async deliverInput(runtimeId, admittedInput, { readReviewProjectInstructions, ...meta }: ExecutionRunNativeInputContext = {}) {
             if (meta?.actionRequestAttributionV1) meta = { ...meta,
                 actionRequestAttributionV1: materializeActionRequestAttributionV1(meta.actionRequestAttributionV1) };
             assertUsable();
@@ -2393,6 +2459,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 return { status: 'admitted' as const };
             }
             const opened = await nativeRuntimePromise;
+            const retainedInputText = input.text;
+            if (readReviewProjectInstructions) {
+                input = prependReviewPromptBlocks(input, await readReviewProjectInstructions(signal));
+                assertUsable();
+            }
             admittedInputMeta = { ...meta, localInputId: localId };
             let result: Awaited<ReturnType<AgentExecutionRunRuntime['send']>>;
             try {
@@ -2403,7 +2474,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     ...(meta?.causalPermissionAuthority
                         ? { causalPermissionAuthority: meta.causalPermissionAuthority }
                         : {}),
-                });
+                }, { retainedInputText });
             } catch (error) {
                 logProviderFailure('send', readExecutionRunErrorCode(error) ?? 'agent_execution_run_send_failed');
                 throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
@@ -2435,7 +2506,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     const result = await sendNative(opened, input, {
                         signal, localInputId: localId,
                         ...(meta?.causalPermissionAuthority ? { causalPermissionAuthority: meta.causalPermissionAuthority } : {}),
-                    }, { ...meta, localId });
+                    }, { steer: { ...meta, localId } });
                     if (result.status === 'admitted') return { status: 'admitted' };
                     return { status: result.status,
                         diagnostic: result.diagnostic ?? { code: 'agent_execution_run_input_rejected', severity: 'error' },
@@ -2602,6 +2673,23 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     if (!sessions) {
         throw new Error(`Agent runtime '${params.lease.agentId}' does not support sessions`);
     }
+    function sendRunInput(
+        session: AgentSessionRuntime,
+        ...[request, options]: Parameters<AgentSessionRuntime['send']>
+    ): ReturnType<AgentSessionRuntime['send']> {
+        if (request.causalPermissionAuthority === undefined) return session.send(request, options);
+        const authority = resolveExecutionRunInputAuthority({
+            permissionMode: params.options.permissionMode,
+            causalPermissionAuthority: request.causalPermissionAuthority,
+        });
+        if (!authority.ok) return Promise.resolve({
+            status: 'rejected', retryable: false,
+            diagnostic: { code: authority.errorCode, message: authority.error, severity: 'error' },
+        });
+        return session.send(request, {
+            ...options, permissionIntent: resolveNativeRunInputPermissionIntent(params.options.permissionMode, authority.effectiveCallerPermissionMode),
+        });
+    }
     const supportsResume = params.sessionCapabilities.open.includes('resume');
     const processOwner = params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost();
     const requireResume = () => {
@@ -2633,6 +2721,19 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     const inputOutcomeListeners = new Set<(outcome: SessionProviderInputOutcome) => void>();
     const runtimeEventListeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
     let recoveringSession: ReturnType<typeof createRecoveringAgentSessionRuntime> | null = null;
+    const beforeReviewProviderSend = (
+        originalInput: AgentSessionInput,
+        providerInput: AgentSessionInput,
+        beforeSend?: () => void,
+    ): (() => void) | undefined => {
+        const session = recoveringSession;
+        if (!session || originalInput.text === providerInput.text) return beforeSend;
+        const retainedInputText = withRunSkillIndex(originalInput, skillIndex).text;
+        return () => {
+            beforeSend?.();
+            session.retainOriginalTextForNextSend(retainedInputText);
+        };
+    };
     let operations: ReturnType<typeof createNativeAgentSessionInteractionOperations> | null = null;
     let unsubscribeEvents: (() => void) | null = null;
     let disposeSessionContext: (() => Promise<void>) | null = null;
@@ -2694,7 +2795,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             try {
                 assertUsable();
                 const qualifier = sessionContext.context.session.services.nativeLaunch;
-                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, processOwner);
+                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, {
+                    owner: processOwner,
+                    updateHeldAgent: (held, ended) => updateRetainedExecutionRunAgent(runId, held, ended),
+                });
             } catch (error) {
                 await sessionContext.dispose();
                 throw error;
@@ -2799,11 +2903,12 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         },
                         ...(params.options.connectedServiceRuntimeTurnCompleted ? { onTurnCompleted: params.options.connectedServiceRuntimeTurnCompleted } : {}),
                         signal,
-                    });
+                    }, sendRunInput);
                     opened = recoveringSession;
                 }
+                const openedSession = opened;
                 operations = createNativeAgentSessionInteractionOperations({
-                    session: opened,
+                    session: openedSession,
                     sessionId: context.session.id,
                     cwd: params.options.cwd,
                     context,
@@ -2819,7 +2924,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     ...(request.configuration
                         ? { initialConfiguration: request.configuration }
                         : {}),
-                });
+                }, recoveringSession ? undefined : (...args) => sendRunInput(openedSession, ...args));
                 bindNativeRunSelfStartedTurns(operations, params.options);
                 // A successful native resume admitted this existing vendor id.
                 // Fresh sessions remain unknown until validated provider evidence.
@@ -3112,9 +3217,15 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     retainedTurnOutcome = null;
                     operations!.beginTurnLifecycle();
                     try {
-                        await operations!.sendTurnPrompt(withRunSkillIndex({ text: options.initialPrompt }, skillIndex).text, {
+                        const initialInput = { text: options.initialPrompt };
+                        const readInstructions = options.resumeRuntimeId ? undefined : params.options.readReviewProjectInstructions;
+                        const input = readInstructions
+                            ? prependReviewPromptBlocks(initialInput, await readInstructions(signal)) : initialInput;
+                        assertUsable();
+                        await operations!.sendTurnPrompt(withRunSkillIndex(input, skillIndex).text, {
                             turnId,
                             localId: pendingTurnInputId,
+                            onBeforeProviderSend: beforeReviewProviderSend(initialInput, input),
                             ...(params.options.causalPermissionAuthority
                                 ? { causalPermissionAuthority: params.options.causalPermissionAuthority }
                                 : {}),
@@ -3134,7 +3245,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             })();
             return await provisionPromise;
         },
-        async deliverInput(runtimeId, input, { voiceTurnImages, ...meta }: ExecutionRunNativeInputContext = {}) {
+        async deliverInput(runtimeId, input, { voiceTurnImages, readReviewProjectInstructions, ...meta }: ExecutionRunNativeInputContext = {}) {
             assertUsable();
             if (!provisionPromise || runtimeId !== runId) {
                 throw new Error(`Native Agent Session interaction '${runId}' is not provisioned for runtime '${runtimeId}'`);
@@ -3174,6 +3285,13 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             } catch (error) {
                 return rejectStructuredInputBeforeProviderEffect(error);
             }
+            const originalInput = resolvedInput;
+            const readInstructions = readReviewProjectInstructions ?? (inputOrdinal === 1 && transcriptOpenRequest?.kind === 'create'
+                ? params.options.readReviewProjectInstructions : undefined);
+            if (readInstructions) {
+                resolvedInput = prependReviewPromptBlocks(resolvedInput, await readInstructions(signal));
+                assertUsable();
+            }
             pendingTurnInputId = localId;
             pendingTurnIsHostPrompt = meta?.localId === undefined || meta.managedChildJobWake === true;
             pendingTurnAdmissionFailure = null;
@@ -3184,6 +3302,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                 await operations!.sendTurnPrompt(withRunSkillIndex(resolvedInput, skillIndex).text, {
                     ...meta,
                     localId,
+                    onBeforeProviderSend: beforeReviewProviderSend(originalInput, resolvedInput, meta.onBeforeProviderSend),
                     ...(resolvedInput.structuredInput === undefined ? {} : { structuredInput: resolvedInput.structuredInput }),
                     ...(resolvedInput.outputSchema === undefined ? {} : { outputSchema: resolvedInput.outputSchema }),
                     userMessageSeq,

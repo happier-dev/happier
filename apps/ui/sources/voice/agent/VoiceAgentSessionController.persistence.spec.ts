@@ -317,7 +317,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
         ...(machine.isShared ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'account-b' })
           : createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' })),
         managedMachineRef: machine.managedMachineRef ?? null,
-        ...(installation ? { installationId: installation.installationId, installationPublicKey: installation.installationPublicKey } : {}),
+        ...(installation ? { installationId: installation.installationId, installationMlDsa65PublicKey: installation.installationMlDsa65PublicKey } : {}),
         seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
         active: machine.active, activeAt: machine.activeAt, metadataVersion: machine.metadataVersion,
         daemonStateVersion: machine.daemonStateVersion,

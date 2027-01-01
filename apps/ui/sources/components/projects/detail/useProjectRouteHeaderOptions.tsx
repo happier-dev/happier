@@ -81,7 +81,8 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
             color: theme.colors.chrome.header.foreground,
         },
         headerShadowVisible: false,
-        ...(phoneBar ? {
+        // Without the bar its controls would stand in a row of their own.
+        ...(phoneBar && !params.ownBar ? {
         headerLeft: () => (
             <HappierPressable
                 testID={`${params.testIdPrefix}-back`}

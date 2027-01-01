@@ -1,3 +1,5 @@
+export { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId } from './databaseFindings.js';
+export type { DatabaseFindingEventSourceV1 } from './databaseFindings.js';
 export type { EventContribution } from '../events.js';
 export { AutomationDatabaseSubjectV1ProtocolSchema, projectAutomationDatabaseSubjectV1, automationSubjectKeyV1 } from './databaseSubjects.js';
 export type { AutomationDatabaseSubjectV1 } from './databaseSubjects.js';
@@ -55,6 +57,10 @@ export {
     projectPluginEventSourceConnectionStatusV1,
     readCurrentSourceDefinitions,
 } from '../eventAutomation.js';
+export {
+    TASK_LIFECYCLE_EVENTS_V1, TASK_RETURNED_EVENT_REF_V1, TaskLifecycleEventPayloadV1Schema,
+    TaskLifecycleFactsV1Schema, TaskSubjectIdentityV1Schema, type TaskLifecycleEventPayloadV1,
+} from './accountFacts.js';
 export { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from './accountFacts.js';
 export { buildTaskResourceChangeEntityIdV1, readTaskBlockerAddressV1, readTaskIdFromAccountKvKeyV1, readTaskResourceChangeEntityIdV1 } from './accountFacts.js';
 

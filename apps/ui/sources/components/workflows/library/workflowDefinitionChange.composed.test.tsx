@@ -1,7 +1,9 @@
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
-import { CurrentCursorResponseSchema, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { ChangesResponseSchema, CurrentCursorResponseSchema, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { t } from '@/text';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createArtifactBodyUpdateFixture, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -10,7 +12,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -198,4 +200,126 @@ it('one committed definition save publishes one fact and reads only that Artifac
         console.info('FIX273_F4_COUNTS', JSON.stringify({ ...saveCounts, unrelatedReads,
             unchangedSaveWrites: mutations().length - writesBefore, deleteWakes, deleteReads }));
     } finally { release(); await secondReader.unmount(); await hook.unmount(); }
+});
+
+it('keeps 100 saved Workflow children on reconnect and reads only the changed child from catch-up', async () => {
+    const accountId = 'flow-child-reconnect-account';
+    const definitionIds = Array.from({ length: 100 }, (_, index) =>
+        `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+    const changedId = definitionIds[46]!;
+    const childIds = new Set(definitionIds);
+    const childReads: string[] = [];
+    const feedResponses: { after: number; status: number; changedChild: boolean; rows: number }[] = [];
+    let trackReconnect = false;
+    let pausedFeed: Readonly<{ started: () => void; wait: Promise<void> }> | undefined;
+    const sockets: Socket[] = [];
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const currentness = createPlainAccountEncryptionCurrentnessFixture();
+    setSocketInitialCurrentnessBoundary(() => currentness);
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const restored = await restoreServerAccountForTest({
+        serverUrl: 'https://flow-child-reconnect.example.test', accountId,
+        configureSocket: port => { sockets.push(port); configureConnectedServerSocketBoundary(port); },
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            const path = url.pathname;
+            if (path === '/v2/changes' && pausedFeed) {
+                pausedFeed.started();
+                await pausedFeed.wait;
+            }
+            const id = path.slice('/v1/artifacts/'.length);
+            if ((init?.method ?? 'GET') === 'GET' && path.startsWith('/v1/artifacts/') && childIds.has(id)) childReads.push(id);
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+            if (path === '/v3/automations/query') return Response.json({ automations: [], nextCursor: null });
+            const response = await boundary.handle(path + url.search, init);
+            if (response && path === '/v2/changes' && trackReconnect) {
+                const page = ChangesResponseSchema.safeParse(await response.clone().json());
+                feedResponses.push({ after: Number(url.searchParams.get('after')), status: response.status,
+                    changedChild: page.success && page.data.changes.some(change => change.entityId === changedId),
+                    rows: page.success ? page.data.changes.length : 0 });
+            }
+            return response ?? createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    disposeHome = restored.dispose;
+    const { sync } = await import('@/sync/sync');
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { subscribeHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { useWorkflowFlowChildren } = await import('../flow/useWorkflowFlowChildren');
+    await sync.awaitBootstrapForegroundAcquisition();
+    const child = createWorkflowDefinitionFixture({ blocks: [
+        { kind: 'wait', id: 'before', document: { text: 'Before', references: [], attachments: [] } },
+    ] });
+    for (const definitionId of definitionIds) {
+        await createWorkflowDefinition({ definitionId, definition: child, metadata: { title: 'Called Workflow' } });
+    }
+    await sync.resumeSync('changes-catch-up');
+    const parent = createWorkflowDefinitionFixture({ blocks: definitionIds.map((workflowRef, index) =>
+        ({ kind: 'workflow', id: `call-${index}`, workflowRef, input: {} })) });
+    const hook = await renderHook(() => useWorkflowFlowChildren(parent, true));
+    let reconnects = 0;
+    let consumedChangedChild = false;
+    const release = subscribeHomeAccountChange(event => {
+        if (event.serverId !== restored.serverId) return;
+        if (event.source === 'connected' && event.changesCatchUp) reconnects++;
+        if (event.feedPageConsumed && event.workflowDefinitionsAffect && event.changedWorkflowDefinitionIds?.includes(changedId)) {
+            consumedChangedChild = true;
+        }
+    }, { reconnect: 'refresh' });
+    const socket = sockets.findLast(candidate => candidate.connected && candidate.listenersAny().length > 0);
+    if (!socket) throw new Error('Expected the Home socket');
+    const feedStarted = Promise.withResolvers<void>();
+    const resumeFeed = Promise.withResolvers<void>();
+    try {
+        await waitForHomeGovernance(() => expect(Object.keys(hook.getCurrent().children)).toHaveLength(100));
+        expect(childReads.toSorted()).toEqual(definitionIds);
+        const firstRead = hook.getCurrent().children;
+        childReads.length = 0;
+        const stored = boundary.read(changedId);
+        if (!stored || stored.bodyVersion == null) throw new Error('Expected a saved Workflow body');
+        const updated = createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'wait', id: 'after', document: { text: 'After', references: [], attachments: [] } },
+        ] });
+        const header = WorkflowDefinitionArtifactHeaderV1ReadSchema.parse(decodePlainArtifactStoredContent(stored.header));
+        const revision = { headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 };
+        trackReconnect = true;
+        pausedFeed = { started: feedStarted.resolve, wait: resumeFeed.promise };
+        await act(async () => {
+            socket.connected = false;
+            for (const listener of socket.listeners('disconnect')) listener('transport close');
+            const response = await boundary.handle(`/v1/artifacts/${changedId}`, { method: 'POST', body: JSON.stringify({
+                expectedHeaderVersion: stored.headerVersion, expectedBodyVersion: stored.bodyVersion,
+                header: encodePlainArtifactStoredContent({ ...header, revision }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: updated }) }),
+            }) });
+            expect(await response?.json()).toEqual({ success: true, ...revision });
+            socket.connect();
+            await feedStarted.promise;
+        });
+        expect(reconnects).toBeGreaterThan(0);
+        const beforeFeedReads = childReads.splice(0).length;
+        expect.soft(beforeFeedReads, 'exact child GETs before the change feed answers').toBe(0);
+        expect.soft(hook.getCurrent().children).toBe(firstRead);
+        await act(async () => {
+            resumeFeed.resolve();
+            await sync.resumeSync('changes-catch-up');
+        });
+        console.info('WORKFLOW_FLOW_RECONNECT_COUNTS', JSON.stringify({
+            children: definitionIds.length, beforeFeedReads, afterFeedReads: childReads.length, feedResponses, consumedChangedChild,
+        }));
+        await waitForHomeGovernance(() => expect(consumedChangedChild).toBe(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().children[changedId]?.blocks[0]?.id).toBe('after'));
+        expect(Object.keys(hook.getCurrent().children)).toHaveLength(100);
+        expect(hook.getCurrent().children[definitionIds[0]!]).toBe(firstRead[definitionIds[0]!]);
+        expect(hook.getCurrent().problem).toBeNull();
+        expect(childReads).toEqual([changedId]);
+    } finally {
+        resumeFeed.resolve();
+        release();
+        await hook.unmount();
+    }
 });

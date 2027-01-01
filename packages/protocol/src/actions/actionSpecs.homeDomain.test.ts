@@ -803,6 +803,24 @@ describe('Home and Teams Action family', () => {
     expect(readHomeDomainActionErrorV1({ error: 'not-a-domain-code' })).toBeNull();
   });
 
+  it('keeps the encryption refusal from a Saved Secret alongside the shared broker error code', () => {
+    expect(readHomeDomainActionErrorV1({
+      error: 'broker_operation_unavailable',
+      details: { reason: 'saved_secret_requires_encryption' },
+    })).toEqual({
+      code: 'broker_operation_unavailable',
+      details: { reason: 'saved_secret_requires_encryption' },
+    });
+    expect(readHomeDomainActionErrorV1({
+      error: 'broker_operation_unavailable',
+      message: 'A Team Credential operation is unavailable.',
+      futureDetail: true,
+    })).toEqual({
+      code: 'broker_operation_unavailable',
+      details: { error: 'broker_operation_unavailable', message: 'A Team Credential operation is unavailable.' },
+    });
+  });
+
   it('retains representative contributed-family codes in the parser return type', () => {
     expectTypeOf<ParsedHomeDomainActionErrorCodeV1>()
       .toEqualTypeOf<HomeDomainActionErrorCodeV1>();

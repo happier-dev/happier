@@ -96,10 +96,17 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
     downstream.once('close', () => onClose(downstream));
     outgoing.once('close', () => { if (!blackholed) onClose(outgoing); });
   });
-  await new Promise<void>((resolve, reject) => {
+  const listen = (port: number) => new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
   });
+  const unbind = () => new Promise<void>((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+  });
+  await listen(0);
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('TCP proxy did not bind a port');
   return {
@@ -109,6 +116,18 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
       for (const connection of connections) connection.close();
     },
     resume() { interrupted = false; },
+    /** Unbind the client endpoint so fresh TCP connections receive ECONNREFUSED. */
+    async refuse() {
+      interrupted = true;
+      const count = connections.size;
+      for (const connection of connections) connection.close();
+      await unbind();
+      return count;
+    },
+    async listenAgain() {
+      await listen(address.port);
+      interrupted = false;
+    },
     blackhole() {
       let count = 0;
       for (const connection of connections) if (connection.blackhole()) count++;
@@ -117,7 +136,7 @@ export async function startInterruptibleTcpProxy(upstreamUrl: string, { latencyM
     async close() {
       interrupted = true;
       for (const connection of connections) connection.close();
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      if (server.listening) await unbind();
     },
   };
 }

@@ -8,6 +8,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { stat } from 'node:fs/promises';
 import { createPiTerminalBridge, PiTerminalWriterOpenError } from '../terminal/bridge.js';
 import { piTerminalPresentation } from '../terminal/attachDescriptor.js';
+import { disposeFailedPiOpenResource } from '../failedOpenCleanup.js';
 import { isPluginError, PluginError, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PI_PROVIDER_SECRET_ENV_KEY } from '../../launchEnvironment.js';
 import { createSecureTempDirectorySync, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
@@ -68,7 +69,9 @@ import {
   readPiRuntimeRecordType,
   type PiRuntimeEvent,
 } from './events.js';
-import { classifyPiAgentEndBoundary, readPiAgentEndStopReason, supportsPiAgentSettled } from './lifecycle.js';
+import {
+  classifyPiAgentEndBoundary, readPiAgentEndStopReason, supportsPiAgentSettled, supportsPiExtensionCommandStartHook,
+} from './lifecycle.js';
 import {
   forkPiNativeTurn,
   PI_TURN_CHECKPOINT_RECORD_TYPE,
@@ -86,6 +89,7 @@ import {
 } from './turnRollback.js';
 import {
   buildPiProviderFailureLogEvidence,
+  projectSettledPiProviderFailure,
   readPiProviderFailureDiagnostic,
   readPiPromptRejectionDiagnostic,
   type PiProviderFailureDiagnostic,
@@ -96,7 +100,7 @@ import {
   resolvePiRequestAuthCompatibility,
 } from './requestAuthCompatibility.js';
 import type { PiPermissionMode, PiRpcImage, PiRpcStateData } from './types.js';
-import { readPiToolListRefusal, resolvePiConfiguredPermissionMode, resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
+import { buildPiToolsForPermissionMode, readPiToolListRefusal, resolvePiConfiguredPermissionMode, resolvePiEffectiveLaunchPermissionPolicy } from './permissions.js';
 import { createPiSessionModelsSource } from '../modelsSource.js';
 import { createPiSessionStatsUsageProjector, projectPiAssistantUsage } from './usage.js';
 import { AGENT_DEFINITION } from '../../definition.js';
@@ -242,7 +246,9 @@ type PiRuntimeOperationsParams = Readonly<{
   terminalWriterNotice?: string;
   publishTerminalWriterNotice?(message: string): Promise<void>;
   sessionOpenLifecycle?: PiSessionOpenLifecycle;
-  happierToolsExtension?: Readonly<{ extensionPath: string; configPath: string; nativeToolSelection?: readonly string[] | null }>;
+  happierToolsExtension?: Pick<PreparedPiHappierToolsExtension,
+    'extensionPath' | 'configPath' | 'setNativeToolSelection' | 'confirmNativeToolSelection'>
+    & Partial<Pick<PreparedPiHappierToolsExtension, 'nativeToolSelection' | 'nativeToolSelectionAwaitsStart'>>;
   mcpServersStrictMode?: boolean;
   mcpServerNames?: readonly string[];
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<void>;
@@ -259,6 +265,7 @@ type RuntimeEventPublisher = (event: PiRuntimeEvent) => void;
 type ActiveTurnState = Readonly<{
   turnId: string;
   agentTurnId: string | null;
+  confirmNativeTools?: () => void;
 }>;
 
 type PendingCompletion = Readonly<{
@@ -291,6 +298,12 @@ type PendingCancellation = {
   finalBoundaryAgentTurnId: string | null;
 };
 
+type PiNativeToolUpdate = Readonly<{
+  narrows: boolean;
+  apply?: () => Promise<void>;
+  confirm?: () => void;
+}>;
+
 type PiRuntimeTurnOperations = Readonly<{
   beginTurnLifecycle(turnId?: string): void;
   openSession(
@@ -307,7 +320,8 @@ type PiRuntimeTurnOperations = Readonly<{
     onAccepted?: () => void,
     images?: PiRpcImage[],
     signal?: AbortSignal,
-  ): Promise<void>;
+    prepareNativeTools?: () => PiNativeToolUpdate | undefined,
+  ): Promise<ReturnType<typeof diagnostic> | void>;
   steerInFlightTurn(request: AgentSessionSendRequest, message: string, images?: PiRpcImage[]): Promise<void>;
   waitForTurnCompletion(opts?: Readonly<Record<string, unknown>>): Promise<void>;
   subscribeRuntimeEvents(handler: PiConversationEventHandler, replayStartupEvents?: boolean): () => void;
@@ -610,7 +624,8 @@ function createRuntimeOperations(params: Readonly<{
   nativeModelServices?: ReadonlyMap<string, ConnectedAccountServiceKey>;
   subscribeRuntimeEvents: (handler: PiConversationEventHandler, replayStartupEvents?: boolean) => () => void;
   publishRuntimeEvent: RuntimeEventPublisher;
-  resolveProviderNativeCommand: (prompt: string) => Promise<boolean>;
+  resolveProviderNativeCommand: (prompt: string) => Promise<boolean | undefined>;
+  supportsExtensionCommandStartHook: Promise<boolean>;
   refreshCommands?: () => void;
   refreshModels?: () => void;
   observeUsage?: (promptCacheLastUseAtMs?: number) => void;
@@ -682,6 +697,7 @@ function createRuntimeOperations(params: Readonly<{
     turnId: string = randomUUID(),
     startedBy: 'host' | 'provider' = 'provider',
     startedAtMs: number = Date.now(),
+    confirmNativeTools?: () => void,
   ): ActiveTurnState {
     runtimeEventProjector.resetTurn();
     nativeMcpCalls.clear();
@@ -690,6 +706,7 @@ function createRuntimeOperations(params: Readonly<{
     const turn = Object.freeze({
       turnId,
       agentTurnId,
+      confirmNativeTools,
     });
     activeTurn = turn;
     joinHeldTurn = false;
@@ -759,11 +776,12 @@ function createRuntimeOperations(params: Readonly<{
     turnId?: string,
     startedBy: 'host' | 'provider' = 'provider',
     startedAtMs?: number,
+    confirmNativeTools?: () => void,
   ): ActiveTurnState {
-    if (!activeTurn) return beginTurn(agentTurnId, turnId, startedBy, startedAtMs);
+    if (!activeTurn) return beginTurn(agentTurnId, turnId, startedBy, startedAtMs, confirmNativeTools);
     if (agentTurnId && activeTurn.agentTurnId !== agentTurnId) {
       activeTurn = Object.freeze({
-        turnId: activeTurn.turnId,
+        ...activeTurn,
         agentTurnId,
       });
       params.publishRuntimeEvent({
@@ -811,7 +829,7 @@ function createRuntimeOperations(params: Readonly<{
       kind: 'turn-failed',
       turnId: turn.turnId,
       ...(agentTurnId ? { agentTurnId } : {}),
-      diagnostic: providerFailure ? projectPiRuntimeFailureDiagnostic(providerFailure.diagnostic)
+      diagnostic: providerFailure ? projectPiRuntimeFailureDiagnostic(projectSettledPiProviderFailure(providerFailure.diagnostic))
         : {
           ...diagnostic('pi_empty_provider_response', settledTurnFailure.message),
           details: { failureCause: {
@@ -947,6 +965,7 @@ function createRuntimeOperations(params: Readonly<{
     const agentTurnId = readPiProviderTurnId(record);
     if (type === 'turn_start' || type === 'agent_start') {
       readOrBeginTurn(agentTurnId, undefined, 'provider', observedAtMs);
+      if (!activeTurnStartObserved) activeTurn?.confirmNativeTools?.();
       activeTurnStartObserved = true;
       return;
     }
@@ -1147,6 +1166,22 @@ function createRuntimeOperations(params: Readonly<{
     }, result.error);
   }
 
+  function verifyIdle() {
+    if (activeTurn || pendingPromptAdmission || piCompactionInProgress) {
+      throw new PluginError({ code: 'provider_temporarily_unavailable', message: 'Pi is still working. Try again when it finishes.', retryable: true });
+    }
+  }
+
+  function verifyResumeIdentity(requestedId: string | null, observedId: string | null) {
+    if (requestedId && requestedId !== observedId) {
+      throw new PluginError({
+        code: 'agent_startup_invalid_state',
+        message: 'Pi did not confirm the requested native Session.',
+        retryable: false,
+      });
+    }
+  }
+
   const operations: RuntimeOperationsWithRecordHandler = {
     beginTurnLifecycle(turnId) {
       beginTurn(null, turnId);
@@ -1158,9 +1193,7 @@ function createRuntimeOperations(params: Readonly<{
       const requestedResumeSelector = readString(resume?.selector);
       const requestedProviderSessionId = readString(resume?.providerSessionId);
       if (sessionId) {
-        if (requestedProviderSessionId && requestedProviderSessionId !== sessionId) {
-          throw new Error(`Pi session mismatch (expected ${requestedProviderSessionId}, got ${sessionId})`);
-        }
+        verifyResumeIdentity(requestedProviderSessionId, sessionId);
         if (params.initialSessionId) {
           publishResumeIdentity({ isExistingResume: true, hasResumeEvidence: false });
         }
@@ -1176,6 +1209,8 @@ function createRuntimeOperations(params: Readonly<{
         ), 'provider session state');
         let openedState = stateBefore.data;
         let observedIdentity = readSessionIdentityFromState(openedState);
+        // A successful open of a path or prefix is not proof of the selected Session.
+        verifyResumeIdentity(requestedProviderSessionId, observedIdentity.sessionId);
         sessionId = observedIdentity.sessionId;
         const forkSourceId = params.forkSourceProviderSessionId;
         if (forkSourceId) {
@@ -1226,9 +1261,6 @@ function createRuntimeOperations(params: Readonly<{
           observedIdentity = readSessionIdentityFromState(openedState);
           sessionId = observedIdentity.sessionId;
         }
-        if (!sessionId && requestedResumeSelector && requestedProviderSessionId) {
-          sessionId = requestedProviderSessionId;
-        }
         if (!sessionId) {
           throw new Error('Pi did not return a session id');
         }
@@ -1251,13 +1283,16 @@ function createRuntimeOperations(params: Readonly<{
       onAccepted: () => void = () => undefined,
       images?: PiRpcImage[],
       signal?: AbortSignal,
-    ): Promise<void> {
+      prepareNativeTools?: () => PiNativeToolUpdate | undefined,
+    ): Promise<ReturnType<typeof diagnostic> | void> {
       // The version affects settlement as soon as Pi can answer the first prompt.
       if (typeof supportsAgentSettled !== 'boolean') await supportsAgentSettled;
       signal?.throwIfAborted();
       if (pendingPromptAdmission) {
         throw new Error('Pi prompt admission is already in progress');
       }
+      const configureNativeTools = prepareNativeTools?.();
+      if (configureNativeTools?.apply) verifyIdle();
       const admission: PendingPromptAdmission = {
         turnId,
         turnStartedAtMs: Date.now(),
@@ -1279,6 +1314,25 @@ function createRuntimeOperations(params: Readonly<{
       };
       pendingPromptAdmission = admission;
       const providerNativeCommand = params.resolveProviderNativeCommand(prompt);
+      if (configureNativeTools) {
+        let prepared = false;
+        try {
+          if (configureNativeTools.narrows && !await params.supportsExtensionCommandStartHook
+            && (await providerNativeCommand) !== false) {
+            return diagnostic('pi_permission_change_requires_restart',
+              'This Pi version cannot apply narrower tools before an extension command');
+          }
+          signal?.throwIfAborted();
+          await configureNativeTools.apply?.();
+          signal?.throwIfAborted();
+          prepared = true;
+        } finally {
+          if (!prepared) {
+            pendingPromptAdmission = null;
+            admission.bufferedRecords.dispose();
+          }
+        }
+      }
       let handledByExtension = false;
       try {
         // Pi answers after its extensions looked at the message, which can include asking the person,
@@ -1318,7 +1372,7 @@ function createRuntimeOperations(params: Readonly<{
       // A positive ACK admits the input. Lost output belongs to the exact turn's terminal.
       pendingPromptAdmission = null;
       admission.onAccepted();
-      readOrBeginTurn(null, admission.turnId, 'host', admission.turnStartedAtMs);
+      readOrBeginTurn(null, admission.turnId, 'host', admission.turnStartedAtMs, configureNativeTools?.confirm);
       if (admission.cancelledReason !== null && activeTurn?.turnId === admission.turnId) {
         admission.bufferedRecords.dispose();
         if (handledByExtension) {
@@ -1461,11 +1515,7 @@ function createRuntimeOperations(params: Readonly<{
       sessionFile = identity.sessionFile;
       return true;
     },
-    verifyTerminalHandoffIdle() {
-      if (activeTurn || pendingPromptAdmission || piCompactionInProgress) {
-        throw new PluginError({ code: 'provider_temporarily_unavailable', message: 'Pi is still working. Try again when it finishes.', retryable: true });
-      }
-    },
+    verifyTerminalHandoffIdle: verifyIdle,
     async updateSessionRuntimeConfig(update): Promise<readonly string[]> {
       const changed: string[] = [];
       const modelId = readString(update.model.value);
@@ -1563,6 +1613,7 @@ function createPiConversationRuntime(params: Readonly<{
   readModelImageInput(): Promise<AgentModelImageInput>;
   prepareRemoteInput?(): Promise<void>;
   publishTerminalWriterNotice?: PiRuntimeOperationsParams['publishTerminalWriterNotice'];
+  tools?: PiRuntimeOperationsParams['happierToolsExtension'];
   permissionMode?: PiPermissionMode;
   workspaceWrites?: PiRuntimeOperationsParams['workspaceWrites'];
   logger: PluginLoggerService;
@@ -1573,8 +1624,8 @@ function createPiConversationRuntime(params: Readonly<{
   readNativeModelService(): Promise<ConnectedAccountServiceKey | undefined>;
 }>): PiConversationRuntime {
   const launchPermissionPolicy = resolvePiEffectiveLaunchPermissionPolicy(params.permissionMode);
-  const readPermissionChangeRefusal = (configuration: NonNullable<Parameters<typeof resolvePiConfiguredPermissionMode>[0]>) => {
-    if (resolvePiEffectiveLaunchPermissionPolicy(resolvePiConfiguredPermissionMode(configuration)) === launchPermissionPolicy) {
+  const readPermissionChangeRefusal = (permissionMode?: PiPermissionMode) => {
+    if (resolvePiEffectiveLaunchPermissionPolicy(permissionMode) === launchPermissionPolicy) {
       return undefined;
     }
     return diagnostic('pi_permission_change_requires_restart', 'Pi permission changes require restarting the native runtime');
@@ -1619,11 +1670,22 @@ function createPiConversationRuntime(params: Readonly<{
         publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
         return { status: 'rejected', diagnostic: reason, retryable: false };
       }
-      if (options?.permissionIntent !== undefined) {
-        const refusal = readPermissionChangeRefusal({
+      const requestedMode = options?.permissionIntent === undefined ? params.permissionMode
+        : resolvePiConfiguredPermissionMode({
           permissionIntent: { value: options.permissionIntent, updatedAtMs: 0 },
           workspaceWrites: params.workspaceWrites,
         });
+      const tools = params.tools;
+      const selection = buildPiToolsForPermissionMode(requestedMode);
+      const setNativeToolSelection = tools?.setNativeToolSelection;
+      const changesRunTools = setNativeToolSelection && tools?.nativeToolSelection !== selection;
+      if (changesRunTools && request.delivery.kind === 'steer') {
+        const reason = diagnostic('pi_permission_change_requires_restart', 'Pi cannot change tools during an active turn');
+        publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: false }, publishCustody);
+        return { status: 'unsupported', diagnostic: reason, retryable: false };
+      }
+      if (!setNativeToolSelection && requestedMode !== params.permissionMode) {
+        const refusal = readPermissionChangeRefusal(requestedMode);
         if (refusal) {
           publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: refusal, retryable: false }, publishCustody);
           return { status: 'unsupported', diagnostic: refusal, retryable: false };
@@ -1652,7 +1714,7 @@ function createPiConversationRuntime(params: Readonly<{
         if (request.delivery.kind === 'steer') {
           await params.operations.steerInFlightTurn(request, prompt, images);
         } else {
-          await params.operations.sendTurnPrompt(
+          const refusal = await params.operations.sendTurnPrompt(
             prompt,
             request.delivery.turnId,
             request.delivery.kind === 'followUp' ? 'followUp' : undefined,
@@ -1662,7 +1724,20 @@ function createPiConversationRuntime(params: Readonly<{
             },
             images,
             options?.signal,
+            setNativeToolSelection ? () => {
+              const changesTools = tools?.nativeToolSelection !== selection;
+              if (!changesTools && !tools?.nativeToolSelectionAwaitsStart) return undefined;
+              return {
+                narrows: selection !== null,
+                ...(changesTools ? { apply: () => setNativeToolSelection(selection) } : {}),
+                ...(selection !== null ? { confirm: tools?.confirmNativeToolSelection } : {}),
+              };
+            } : undefined,
           );
+          if (refusal) {
+            publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: refusal, retryable: false }, publishCustody);
+            return { status: 'unsupported', diagnostic: refusal, retryable: false };
+          }
         }
         return { status: 'admitted' };
       } catch (error) {
@@ -1751,7 +1826,7 @@ function createPiConversationRuntime(params: Readonly<{
       }
       // Native tool restrictions are launch-only. Refuse the whole snapshot
       // before model/thinking effects so the host cannot retain unapplied intent.
-      const permissionRefusal = readPermissionChangeRefusal(update);
+      const permissionRefusal = readPermissionChangeRefusal(resolvePiConfiguredPermissionMode(update));
       if (permissionRefusal) return { status: 'unsupported', diagnostic: permissionRefusal };
       try {
         return { status: 'applied', changed: await params.operations.updateSessionRuntimeConfig(update) };
@@ -1876,6 +1951,7 @@ async function createPiConversationRuntimeOperations(
     const preparation = preparePiHappierToolsExtension({
       directory: params.cwd,
       permissionMode: params.permissionMode,
+      perTurnNativeTools: !happierSessionId,
       ...(params.nativeTurnFork ? { nativeTurnFork: params.nativeTurnFork } : {}),
     });
     ownedToolsExtension = sessionOpenLifecycle
@@ -2257,6 +2333,7 @@ async function createPiConversationRuntimeOperations(
     supportsAgentSettled: requiresLaunchVersion || launchVersion !== undefined
       ? supportsPiAgentSettled(launchVersion ?? '')
       : nativeVersionProbe.then(version => supportsPiAgentSettled(version ?? '')),
+    supportsExtensionCommandStartHook: nativeVersionProbe.then(version => supportsPiExtensionCommandStartHook(version ?? '')),
     forkSourceProviderSessionId: params.forkSourceProviderSessionId,
     ...(params.nativeTurnFork ? { nativeTurnFork: {
       extensionPath: happierToolsExtension.extensionPath,
@@ -2294,7 +2371,7 @@ async function createPiConversationRuntimeOperations(
       const name = readLeadingPiExtensionCommandName(prompt);
       if (name === null) return false;
       await refreshAvailableCommands();
-      return availableCommandsKnown && availableExtensionCommandNames.has(name);
+      return availableCommandsKnown ? availableExtensionCommandNames.has(name) : undefined;
     },
     refreshCommands: () => { void refreshAvailableCommands(); },
     observeAssistantUsage(record, turnId, observedAtMs) {
@@ -2451,6 +2528,7 @@ async function createPiConversationRuntimeOperations(
   const runtime = createPiConversationRuntime({
     operations,
     ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice } : {}),
+    ...(!happierSessionId ? { tools: happierToolsExtension } : {}),
     inputFiles: params.inputFiles,
     async readModelImageInput() {
       if (params.providerModelId !== undefined) return params.providerModelImageInput;
@@ -2495,7 +2573,7 @@ async function createPiConversationRuntimeOperations(
       if (mcpStartupFailure) throw mcpStartupFailure;
     } catch (error) {
       await reportStartupExit(error);
-      await runtime.dispose();
+      await disposeFailedPiOpenResource(params.logger, 'native_process', () => runtime.dispose());
       const missing = readPiMissingResumeDiagnostic(error, params.resumeSessionSelector);
       if (missing) throw new PluginError({ ...missing, retryable: false });
       throw error;
@@ -2543,8 +2621,8 @@ async function createPiConversationRuntimeOperations(
   };
   } finally {
     if (!runtimeOwnsResources) {
-      try { await ownedToolsExtension?.dispose(); }
-      finally { modelDiscoveryDirectory?.cleanup(); }
+      await disposeFailedPiOpenResource(params.logger, 'tool_bridge', () => ownedToolsExtension?.dispose());
+      await disposeFailedPiOpenResource(params.logger, 'model_discovery', () => modelDiscoveryDirectory?.cleanup());
     }
     ownedSessionOpenLifecycle?.dispose();
   }

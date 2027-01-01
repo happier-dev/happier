@@ -33,7 +33,9 @@ export function createExecutionRunReportArtifacts(args: Readonly<{
             const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
             const deps = createCliActionDeps({ ...session,
                 ...(credentials ? { token: credentials.token, credentials } : {}),
-                ...(cwd ? { admittedRunWorkspace: { runId: run.runId, directory: cwd } } : {}),
+                ...(cwd ? { admittedRunWorkspace: { runId: run.runId, directory: cwd,
+                    ...(run.reviewWorkMember ? { ownRunRunsAsMember: true } : {}),
+                } } : {}),
             });
             const context = {
                 actionCaller,

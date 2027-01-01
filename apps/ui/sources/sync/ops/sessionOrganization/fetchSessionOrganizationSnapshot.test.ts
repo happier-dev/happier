@@ -278,7 +278,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
         { blockedKind: 'future-kind', tail: 'short' },
         { blockedKind: 'future-kind', tail: 'cursor-gone' },
     ] as const)(
-        'refreshes later pin changes past a blocked $blockedKind page with a $tail tail without checkpointing over the gap',
+        'refreshes later pins after a $blockedKind change with a $tail tail and checkpoints only handled changes',
         async ({ blockedKind, tail }) => {
             const { SessionOrganizationSnapshotResponseSchema } = await import('@happier-dev/protocol/sessions/organization/snapshot');
             const { createEmbedEncryption } = await import('@/embed/encryption/createEmbedEncryption');
@@ -363,7 +363,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
                     }),
                     snapshotRefresh: async () => {
                         if (tail === 'short') throw new Error('A short tail needs no snapshot repair');
-                        // Even a completed known-domain read cannot acknowledge the unknown change.
+                        // An expired cursor is repaired from a fresh snapshot of the pins.
                         await fetchAndApplySessionOrganizationSnapshot({
                             credentials, serverId: 'server-a', requestAtEndpoint: request,
                         });
@@ -378,9 +378,14 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
                 expect(pins[buildSessionOrganizationSessionKey('server-a', 'garden')]).toMatchObject({
                     sortKey: 'b', listPinned: false, railPinned: true,
                 });
-                expect(pageCursors).toEqual(['0', '2']);
-                expect(checkpoints).toEqual(['1']);
-                expect(result).toEqual({ status: 'ok', nextCursor: '1', shouldPersistCursor: false });
+                const expected = blockedKind === 'session'
+                    ? { pages: ['0', '2'], checkpoints: ['1'], cursor: '1' }
+                    : tail === 'short'
+                        ? { pages: ['0', '2'], checkpoints: ['2', '3'], cursor: '3' }
+                        : { pages: ['0', '2', '4'], checkpoints: ['2', '4'], cursor: '4' };
+                expect(pageCursors).toEqual(expected.pages);
+                expect(checkpoints).toEqual(expected.checkpoints);
+                expect(result).toEqual({ status: 'ok', nextCursor: expected.cursor, shouldPersistCursor: false });
             } finally {
                 frame.dispose();
             }

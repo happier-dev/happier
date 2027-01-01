@@ -31,6 +31,7 @@ export async function settleWorkflowReviewRound(input: Readonly<{
   outcome: 'cancelled' | 'failed';
   readInvocations: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
   resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+  reviewAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   signal?: AbortSignal;
 }>): Promise<WorkflowReviewSettlementFailure | undefined> {
@@ -66,7 +67,8 @@ export async function settleWorkflowReviewRound(input: Readonly<{
         runs.push({ kind: 'execution', runId: nativeRunId, machineId: placement.machineId });
       }
     }
-    const services = await input.resolveReviewServices?.(context);
+    const services = await input.resolveReviewServices?.(input.reviewAuthorization
+      ? { ...context, externalActionExecutionAuthorization: input.reviewAuthorization } : context);
     if (!services?.records) throw Object.assign(new Error('review_record_unavailable'), { code: 'review_record_unavailable' });
     let reviewerOutcomes: ReviewReviewerOutcomeV1[] | undefined;
     // A step that failed after it made its round never answered with it; the round names this Run itself.

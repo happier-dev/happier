@@ -7,7 +7,7 @@ import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/prot
 import { parseWorkflowDocumentYamlIngressV1, readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1, WorkflowDocumentParseFailureV1Schema, type WorkflowDocumentAuthoredDetailsV1, type WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
-import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useOpenAppSection, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
@@ -20,14 +20,14 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { getRepositoryWorkflow, readRefusedRepositoryWorkflowYaml, listRepositoryWorkflows, updateRepositoryWorkflow, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { getRepositoryWorkflow, readRefusedRepositoryWorkflowYaml, listRepositoryWorkflows, withdrawRepositoryApprovals } from '@/sync/domains/workflows/workflowRepositoryActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowSuiteDraft } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
 import { showAddTestToSuite } from '../suite/AddTestToSuiteSheet';
-import { createRepositoryWorkflowRoute } from '../workflowsRoutes';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
-import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
+import { createRepositoryWorkflowEditorRoute, readRepositoryWorkflowEditorContext, readRepositoryWorkflowEditorSeed,
+    type RepositoryEditorSeed as Seed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useServerScopedMachine } from '@/sync/store/hooks';
@@ -43,13 +43,13 @@ import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDra
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkspaceLocalChangesBody } from '@/components/projects/scm/WorkspaceLocalChangesBody';
 import { saveRepositoryWorkflowEditorDefinition } from '../editor/saveWorkflowEditorDefinition';
-import { repositoryWorkflowTitle, resolveRepositoryWorkflowProblem } from '../presentation/repositoryWorkflowPresentation';
+import { repositoryWorkflowTitle, resolveRepositoryWorkflowProblem, resolveRepositoryWorkflowSaveProblem } from '../presentation/repositoryWorkflowPresentation';
 import { WorkflowStartDetailsBody } from '../run/WorkflowStartDetails';
 import { useWorkflowComposerStart } from '../run/useWorkflowComposerStart';
 import { useWorkflowRunComposerModal } from '../run/useWorkflowRunComposerModal';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
-import { draftForWorkflowTestStep, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
+import { draftForWorkflowTestStep, workflowEditorBlockIdForRunOccurrence, workflowEditorCallingBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { useWorkflowEditorHistory, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { useWorkflowDebugOccurrence } from '../editor/stepIo/useWorkflowDebugOccurrence';
 import { readWorkflowDocumentClipboard, reviewImportedWorkflowDocument, useCopyWorkflowDocument, workflowClipboardMenuActions } from '../editor/workflowEditorInterchange';
@@ -57,21 +57,22 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { WorkflowManualStartClause } from '../sentence/WorkflowSentenceView';
 import { describeWorkflowTriggerUnavailableSource } from '@/components/workflows/triggers/sessionTriggerGroups';
-import { RepositoryScheduleConsentNotice, showRepositoryWorkflowFileReview } from '../triggers/RepositoryScheduleConsentNotice';
+import { RepositoryScheduleConsentNotice } from '../triggers/RepositoryScheduleConsentNotice';
+import { describeWaitingRepositoryFiles, useRepositoryWorkflowApproval, type RepositoryWorkflowFile } from '../triggers/useRepositoryWorkflowApproval';
 import { useWorkflowTriggerEditing } from '../triggers/useWorkflowTriggerEditing';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { removeWorkflowTriggerRow, type WorkflowTriggerIncomplete } from '../triggers/workflowTriggerStarts';
-import type { WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
+import { projectWorkflowTriggerRows, type WorkflowTriggerSnapshot } from '../triggers/workflowTriggerDraft';
 import { describeWorkflowInputRepair } from '../presentation/workflowBlockedReasonText';
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
+import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
 import { RepositoryWorkflowSaveBuffers } from '../editor/RepositoryWorkflowSaveBuffers';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 
-type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
 type Document = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
 /** `digest: null`: nothing is written yet. */
 type Baseline = Omit<Document, 'document' | 'consent' | 'digest'> & Readonly<{ digest: string | null }> & Partial<Pick<Document, 'document' | 'consent'>>;
@@ -86,37 +87,91 @@ type RepositoryDraftSnapshot = Readonly<{ draft: WorkflowEditorDraft; authored: 
     triggers?: RepositoryTriggerSnapshot }>;
 const readDraftInputs = (draft: WorkflowEditorDraft) => draft.inputs;
 
-export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
+function repositoryDraftSnapshot(workflow: string, path: string, document: WorkflowDocumentV1): RepositoryDraftSnapshot {
+    return {
+        draft: buildWorkflowEditorDraftFromDefinition({
+            draftId: workflow, name: document.title ?? repositoryWorkflowTitle(path), definition: document.definition,
+        }),
+        authored: readWorkflowDocumentAuthoredDetailsV1(document),
+    };
+}
+
+/** The open file is "this file"; one it calls is named. */
+function describeEditorWaitingFiles(files: readonly RepositoryWorkflowFile[], open: string): string {
+    if (files.length !== 1 || files[0]!.workflow !== open) return describeWaitingRepositoryFiles(files);
+    return t(files[0]!.consent === 'changed_since_approved' ? 'workflows.destination.repository.scheduleChanged'
+        : 'workflows.destination.repository.scheduleReview');
+}
+
+type RepositoryEditorRouteProps = Readonly<{ lifetime: ServerAccountScopeLifetime; onOpenCollection: () => void }>;
+const EMPTY_SUITE = { tests: [] };
+
+type RepositoryEditorAddress = Readonly<{ project: Seed['project']; workflow?: string; contextId?: string }>;
+
+export function WorkflowRepositoryEditorRoute(props: Readonly<{ lifetime: ServerAccountScopeLifetime }>
+    & (Readonly<{ seedId: string }> | RepositoryEditorAddress)) {
+    const openSection = useOpenAppSection();
+    const onOpenCollection = () => openSection('/workflows', true);
+    return 'seedId' in props ? <LegacyRepositoryEditor {...props} onOpenCollection={onOpenCollection} />
+        : <AddressedRepositoryEditor {...props} onOpenCollection={onOpenCollection} />;
+}
+
+function LegacyRepositoryEditor(props: RepositoryEditorRouteProps & Readonly<{ seedId: string }>) {
     const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
-    if (!seed) return <SurfaceStateCard kind="empty" title={t('workflows.loadFailedTitle')} />;
+    if (!seed) return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" source="unsaved-copy"
+        onOpenCollection={props.onOpenCollection} />;
+    return <WorkflowRepositoryEditorWithLifetime key={props.seedId} seed={seed} {...props} />;
+}
+
+function AddressedRepositoryEditor(props: RepositoryEditorRouteProps & RepositoryEditorAddress) {
+    const { lifetime, contextId, workflow, project: { machineId, directory, workspaceRefId } } = props;
+    const { seed: context } = useWorkflowEditorDraftSeed(contextId ?? null, readRepositoryWorkflowEditorContext, lifetime);
+    const seed = React.useMemo((): Seed => ({
+        project: {
+            machineId, directory,
+            ...(workspaceRefId === undefined ? {} : { workspaceRefId }),
+            ...(context?.sessionPlacement === undefined ? {} : { sessionPlacement: context.sessionPlacement }),
+        },
+        workflow: workflow ?? '',
+        ...(workflow === undefined ? context?.newTest ? { newTest: context.newTest } : { newSuite: context?.newSuite ?? EMPTY_SUITE } : { debugRun: context?.debugRun }),
+    }), [machineId, directory, workspaceRefId, workflow, context]);
+    if (workflow === undefined && contextId !== undefined && context?.newSuite === undefined && context?.newTest === undefined) {
+        return <WorkflowMissingDefinitionState testID="workflow-detail-unavailable" source="unsaved-copy"
+            onOpenCollection={props.onOpenCollection} />;
+    }
+    return <WorkflowRepositoryEditorWithLifetime seed={seed} {...props} />;
+}
+
+function WorkflowRepositoryEditorWithLifetime(props: RepositoryEditorRouteProps & Readonly<{ seed: Seed }>) {
     return <WorkflowAccountLifetimeProvider value={props.lifetime}>
-        <WorkflowRepositoryEditor key={props.seedId} seed={seed} lifetime={props.lifetime} />
+        <WorkflowRepositoryEditor {...props} />
     </WorkflowAccountLifetimeProvider>;
 }
 
-/** What a new suite starts from: no file, and the tests it was opened with. */
-function newSuiteBaseline({ tests }: NonNullable<Seed['newSuite']>): Baseline {
-    return { workflow: '', path: '', digest: null, yaml: '', document: { kind: 'happier.workflow', version: 1,
-        definition: buildWorkflowDefinitionCandidate(createWorkflowSuiteDraft('', tests)) } };
+/** What a new file starts from: a suite with the tests it was opened with, or a test that isn't saved yet. */
+function newFileBaseline({ newSuite, newTest }: Seed): Baseline | null {
+    const document: WorkflowDocumentV1 | undefined = newTest?.document ?? (newSuite && { kind: 'happier.workflow', version: 1,
+        definition: buildWorkflowDefinitionCandidate(createWorkflowSuiteDraft('', newSuite.tests)) });
+    return document ? { workflow: '', path: '', digest: null, yaml: '', document } : null;
 }
 
-function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: Seed; lifetime: ServerAccountScopeLifetime }>) {
-    // A new suite has no file until its first Save names one; from then on this editor is that file's.
+function WorkflowRepositoryEditor({ seed: opened, lifetime, onOpenCollection }: RepositoryEditorRouteProps & Readonly<{ seed: Seed }>) {
+    // A new suite or test has no file until its first Save writes one; from then on this editor is that file's.
     const [createdFile, setCreatedFile] = React.useState<string | null>(null);
     const seed = React.useMemo((): Seed => createdFile === null ? opened : { project: opened.project, workflow: createdFile }, [createdFile, opened]);
-    const creating = seed.newSuite !== undefined;
+    const creating = seed.newSuite !== undefined || seed.newTest !== undefined;
     const router = useRouter();
     const navigation = useNavigation();
     const file = useWorkspaceFileOpener();
     const mounted = useMountedRef();
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
     const [visualAdoption, advanceVisualAdoption] = React.useReducer((value: number) => value + 1, 0);
-    const [baseline, setBaseline] = React.useState<Baseline | null>(() => opened.newSuite === undefined ? null : newSuiteBaseline(opened.newSuite));
+    const [baseline, setBaseline] = React.useState<Baseline | null>(() => newFileBaseline(opened));
     const [yaml, setYaml] = React.useState('');
     const [mode, setMode] = React.useState<'visual' | 'yaml'>('visual');
     const [visualSeed, setVisualSeed] = React.useState<WorkflowDocumentV1>();
-    const [visualDirty, setVisualDirty] = React.useState((opened.newSuite?.tests.length ?? 0) > 0);
-    const [failure, setFailure] = React.useState<ReturnType<typeof resolveRepositoryWorkflowProblem> | null>(null);
+    const [visualDirty, setVisualDirty] = React.useState((opened.newSuite?.tests.length ?? 0) > 0 || opened.newTest !== undefined);
+    const [failure, setFailure] = React.useState<ReturnType<typeof resolveRepositoryWorkflowSaveProblem> | null>(null);
     const [saved, setSaved] = React.useState(false);
     /** The start is open; `tests` when it was opened to choose a suite's tests. */
     const [run, setRun] = React.useState<boolean | 'tests'>(false);
@@ -145,12 +200,15 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
     const isCurrent = () => mounted.current && lifetime.isCurrent();
     // The triggers stay with the open file while it is shown as Steps or as YAML.
     const readInputs = React.useRef<(() => WorkflowEditorDraft['inputs']) | null>(null);
+    const discardSteps = React.useRef<((file: WorkflowDocumentV1) => void) | null>(null);
     const readTriggerInputs = React.useCallback(() => readInputs.current?.() ?? [], []);
     const triggers = useWorkflowTriggerEditing({ definitionId: creating || seed.project.workspaceRefId === undefined ? null : seed.workflow,
         sourceKey: opened.workflow, projectTarget: seed.project, accountLifetime: lifetime, readInputs: readTriggerInputs });
     const [triggerFailure, setTriggerFailure] = React.useState<string | null>(null);
     const yamlDirty = baseline !== null && yaml !== baseline.yaml;
-    const fileDirty = yamlDirty || (mode === 'visual' && visualDirty);
+    // A file deleted under this editor exists only here until it is saved again.
+    const fileGone = !creating && baseline?.digest === null;
+    const fileDirty = yamlDirty || fileGone || (mode === 'visual' && visualDirty);
     const dirty = fileDirty || triggers.dirty;
     React.useEffect(() => {
         // The adopted editor survives a same-Account credential refresh. Keep
@@ -190,10 +248,10 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
                     setSaved(false);
                 }
             }
-            setFailure(resolveRepositoryWorkflowProblem(error));
+            setFailure(resolveRepositoryWorkflowProblem(error, path));
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [attempt, creating, lifetime, seed]);
+    }, [attempt, creating, lifetime, path, seed]);
     /** Writes the file when its contents changed. `unchanged` leaves only its triggers to save. */
     const saveFile = async ({ readDraft, compareConflict }: SaveOptions): Promise<Readonly<{ kind: 'saved' | 'unchanged'; workflow: string }> | null> => {
         const unchanged = { kind: 'unchanged' as const, workflow: seed.workflow };
@@ -222,8 +280,9 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
             if (creating) {
                 const { rows } = await listRepositoryWorkflows({ project: seed.project, accountLifetime: lifetime });
                 const taken = new Set(rows.map(row => row.path.slice(row.path.lastIndexOf('/') + 1)));
-                workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(
-                    `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${workflowRepositoryFileName(authoredDocument?.title ?? '', taken)}`) });
+                const chosen = seed.newTest?.path;
+                workflow = formatWorkflowDefinitionRefV1({ kind: 'repo', path: WorkflowRepositoryPathV1Schema.parse(chosen && rows.every(row => row.path !== chosen) ? chosen
+                    : `${WORKFLOW_REPOSITORY_DIRECTORY_V1}/${workflowRepositoryFileName(authoredDocument?.title ?? '', taken)}`) });
                 if (!isCurrent()) return null;
             }
             const result = await saveRepositoryWorkflowEditorDefinition({ project: seed.project, workflow, accountLifetime: lifetime,
@@ -252,9 +311,11 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
             return { kind: 'saved', workflow };
         } catch (error) {
             if (isCurrent()) {
-                const problem = resolveRepositoryWorkflowProblem(error);
+                const problem = resolveRepositoryWorkflowSaveProblem(error, path, creating);
                 setFailure(problem);
-                if (problem.code === 'currentness_conflict' && !creating) {
+                // The next Save writes the deleted file again; there is nothing to compare with.
+                if (problem.fileDeleted) setBaseline(current => current && { ...current, digest: null });
+                else if (problem.code === 'currentness_conflict' && !creating) {
                     if (compareConflict) compareConflict();
                     else void compareYamlWithFile(value, { afterSaveConflict: true });
                 }
@@ -286,33 +347,21 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
     };
     // The address names the file as soon as nothing here is unsaved, so a reload opens it again.
     React.useEffect(() => {
-        if (createdFile === null || dirty || pending || !seed.project.workspaceRefId) return;
-        router.replace(createRepositoryWorkflowRoute(seed.project.workspaceRefId, createdFile, lifetime.scope.serverId) as never);
+        if (createdFile === null || dirty || pending) return;
+        router.replace(createRepositoryWorkflowEditorRoute({ project: seed.project, workflow: createdFile }, lifetime) as never);
         // eslint-disable-next-line react-hooks/exhaustive-deps -- once per created file; the router's identity is not a reason to go there again
     }, [createdFile, dirty, pending]);
     const [reviewing, setReviewing] = React.useState(false);
-    /** Shows the file as it is on disk now and takes the person's yes for exactly those contents. */
-    const reviewFile = async () => {
-        if (!isCurrent() || reviewing) return;
-        setReviewing(true);
-        try {
-            const file = await getRepositoryWorkflow({ ...seed, accountLifetime: lifetime });
-            if (!isCurrent()) return;
-            showRepositoryWorkflowFileReview({ file, accountLifetime: lifetime, onApprove: async () => {
-                // Saving a file unchanged writes nothing: it approves these contents, or refuses when they changed since.
-                const approved = await updateRepositoryWorkflow({ ...seed, accountLifetime: lifetime,
-                    expectedHash: file.digest, content: { yaml: file.yaml } });
-                if (!isCurrent()) return;
-                // Another version than the one open here is read again, unless that would drop unsaved steps.
-                if (approved.digest === baseline?.digest) setBaseline(current => current && { ...current, consent: approved.consent });
-                else if (!fileDirty) retry();
-            } });
-        } catch (error) {
-            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
-        } finally {
-            if (mounted.current) setReviewing(false);
-        }
-    };
+    const heldFile = React.useMemo(() => baseline?.document && baseline.consent !== undefined && baseline.digest !== null
+        ? { ...baseline, document: baseline.document, consent: baseline.consent, digest: baseline.digest } : undefined, [baseline]);
+    const startApproval = useRepositoryWorkflowApproval({ project: seed.project, workflow: heldFile?.workflow ?? null, held: heldFile, triggers: triggers.set,
+        accountLifetime: lifetime, onApproved: approved => {
+            const own = approved.find(file => file.workflow === seed.workflow);
+            if (own === undefined) return;
+            // Another version than the one open here is read again, unless that would drop unsaved steps.
+            if (own.digest === baseline?.digest) setBaseline(current => current && { ...current, consent: own.consent });
+            else if (!fileDirty) retry();
+        } });
     const withdrawApproval = async () => {
         const confirmed = await Modal.confirm(t('workflows.destination.repository.withdrawApprovalTitle'),
             t('workflows.destination.repository.withdrawApprovalMessage'),
@@ -336,10 +385,19 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
             <SurfaceFreshnessLine testID="workflow-repository-editor-schedule-unavailable" tone="warning"
                 reason={describeWorkflowTriggerUnavailableSource(triggers.set, machineName) ?? t('workflows.triggers.row.workflowUnavailable')} />
         </SurfaceFreshnessOnSheetProvider>
-        : baseline?.consent === undefined || baseline.consent === 'trusted' ? null
-        : <RepositoryScheduleConsentNotice testID="workflow-repository-editor-schedule-consent" consent={baseline.consent}
-            set={triggers.set} accountLifetime={lifetime} busy={reviewing} disabled={pending || !lifetime.isCurrent()}
-            onReview={() => { void reviewFile(); }} />;
+        : startApproval.approval?.state === 'waiting'
+        ? <RepositoryScheduleConsentNotice testID="workflow-repository-editor-schedule-consent"
+            reason={describeEditorWaitingFiles(startApproval.approval.files, seed.workflow)}
+            set={triggers.set} accountLifetime={lifetime} busy={reviewing || startApproval.busy} disabled={pending || !lifetime.isCurrent()}
+            onReview={startApproval.review} />
+        // Without a schedule, a file that is already approved has nothing to say about how it would start.
+        : startApproval.approval?.state === 'unreadable' && (triggers.set !== null || baseline?.consent !== 'trusted')
+        ? <SurfaceFreshnessOnSheetProvider>
+            <SurfaceFreshnessLine testID="workflow-repository-editor-schedule-unreadable" tone="warning" busy={startApproval.busy}
+                reason={startApproval.approval.message}
+                {...(startApproval.offline ? {} : { action: { testID: 'workflow-repository-editor-schedule-unreadable-retry',
+                    label: t('common.retry'), disabled: startApproval.busy, onPress: startApproval.retry } })} />
+        </SurfaceFreshnessOnSheetProvider> : null;
     useUnsavedDraftNavigationGuard({ navigation, isDirty: dirty || pending,
         ...(mode === 'yaml' ? { onSave: async () => (await save()).done } : {}), captureDecisionCurrentness: () => isCurrent,
         tag: 'WorkflowRepositoryEditor.beforeRemove' });
@@ -355,7 +413,22 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
     };
     const reload = async () => {
         if (fileDirty) {
-            if (!await Modal.confirm(t('common.discardChanges'), failure?.message ?? failure?.title ?? t('common.refresh'))) return;
+            // A file that can't be read leaves the edits alone.
+            const current = await readFile();
+            if (current === null) return;
+            if (discardSteps.current && 'document' in current && current.editability === undefined) {
+                // The open steps take the file's version as one change, so Undo brings the edits back.
+                discardSteps.current(current.document);
+                setBaseline(current);
+                setYaml(current.yaml);
+                setVisualSeed(undefined);
+                setSaved(false);
+                setFailure(null);
+                return;
+            }
+            // Nothing brings edited YAML back, or steps whose file no longer opens as steps.
+            if (!await Modal.confirm(t('common.discardChanges'), t('common.unsavedChangesWarning'),
+                { confirmText: t('common.discard'), cancelText: t('common.keepEditing'), destructive: true })) return;
         }
         if (!isCurrent()) return;
         setFailure(null);
@@ -416,7 +489,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
         }
         if (!isCurrent() || saving.current) return;
         const value = editor.current?.getValue() ?? yaml;
-        if (value === baseline.yaml && baseline.document) {
+        if (value === baseline.yaml && baseline.document && baseline.digest !== null) {
             reopenFileAs('visual');
             return;
         }
@@ -442,12 +515,21 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
         setFailure(null);
         setMode('visual');
     };
+    // The files it calls start with it: while one of them waits, the page doesn't say "Approved" about this one.
+    const calledApproval = heldFile?.consent === 'trusted' ? startApproval.approval : undefined;
+    const startConsent = calledApproval === undefined ? baseline?.consent
+        : calledApproval?.state === 'waiting' ? calledApproval.files.some(called => called.consent === 'changed_since_approved')
+            ? 'changed_since_approved' : 'review_required'
+        : calledApproval?.state === 'approved' || calledApproval?.state === 'unreadable' && scheduleNotice === null ? 'trusted'
+        : undefined;
     const notice = !authorized ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
-        : failure ? <SurfaceStateCard size="line" kind="error" title={failure.title} reason={failure.message}
-        action={creating ? undefined : { label: t('common.refresh'), onPress: () => { void reload(); } }} />
-        : baseline?.consent !== undefined ? <SurfaceStateCard kind={baseline.consent === 'trusted' ? 'success' : 'warning'} size="line"
-            title={saved && baseline.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
-                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status" /> : null;
+        : failure ? <SurfaceStateCard size="line" kind="error" title={failure.title}
+        reason={failure.fileChanged && mode === 'visual' ? t('workflows.destination.repository.refreshThenUndo') : failure.message}
+        action={creating || failure.fileDeleted ? undefined : { label: t('common.refresh'), onPress: () => { void reload(); } }} />
+        : calledApproval === null ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
+        : startConsent !== undefined ? <SurfaceStateCard kind={startConsent === 'trusted' ? 'success' : 'warning'} size="line"
+            title={saved && baseline?.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
+                : t(`workflows.destination.repository.${startConsent}`)} accessibilitySemantics="status" /> : null;
     // A rare step back from what the line calls approved, so it stays out of the page and in its menu.
     const withdrawActions: readonly PageHeaderMenuAction[] = authorized && !failure && baseline?.consent === 'trusted'
         ? [{ id: 'withdraw-approval', testID: 'workflow-repository-editor-withdraw-approval',
@@ -462,7 +544,7 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
                 action={{ label: t('workflows.destination.repository.yaml'), disabled, onPress: () => { void showYaml(); } }} />
         </>} machineName={machineName}
         pending={pending} authorized={authorized} dirty={dirty} fileDirty={fileDirty} setDirty={setVisualDirty} readFile={readFile}
-        triggers={triggers} startContext={startContext} triggerFailure={triggerFailure} readInputs={readInputs} scheduleNotice={scheduleNotice}
+        triggers={triggers} startContext={startContext} triggerFailure={triggerFailure} readInputs={readInputs} discardSteps={discardSteps} scheduleNotice={scheduleNotice}
         onSave={async (readDraft, compareConflict) => (await save({ readDraft, compareConflict })).file}
         onTestPreparationError={error => { if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error)); }}
         onShowYaml={showYaml}
@@ -514,8 +596,12 @@ function WorkflowRepositoryEditor({ seed: opened, lifetime }: Readonly<{ seed: S
                 }} />
                 : <CodeEditor ref={editor} key={attempt} resetKey={seed.workflow} value={yaml} language="yaml"
                     testID="workflow-repository-editor:yaml" readOnly={disabled} onChange={setYaml} />}
-        </View> : failure ? (file.canOpen && seed.project.workspaceRefId ? <RoundButton size="small" display="inverted"
-            title={t('common.edit')} onPress={() => openFile('edit')} /> : null)
+        </View> : failure ? <>
+            <RoundButton size="small" display="inverted" title={t('workflows.openCollection')}
+                onPress={onOpenCollection} testID="workflow-repository-editor:open-collection" />
+            {canOpenFile ? <RoundButton size="small" display="inverted"
+                title={t('common.edit')} onPress={() => openFile('edit')} /> : null}
+        </>
             : <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />}
     </View>;
 }
@@ -540,6 +626,8 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     startContext: React.ComponentProps<typeof WorkflowTriggerSection>['startContext'];
     triggerFailure: string | null;
     readInputs: React.RefObject<(() => WorkflowEditorDraft['inputs']) | null>;
+    /** Replaces the steps with the file's as one change that Undo takes back. */
+    discardSteps: React.RefObject<((file: WorkflowDocumentV1) => void) | null>;
     scheduleNotice: React.ReactNode;
     setDirty: (dirty: boolean) => void;
     onSave: (readDraft: ReadVisualDraft, compareConflict: () => void) => Promise<boolean>;
@@ -550,18 +638,13 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     readFile: ReadComparisonFile;
     menuActions: WorkflowEditorBodyProps['menuActions'];
 }>) {
-    const [openingSnapshot] = React.useState<RepositoryDraftSnapshot>(() => ({
-        draft: buildWorkflowEditorDraftFromDefinition({
-            draftId: props.seed.workflow, name: props.title, definition: props.document.definition,
-        }),
-        authored: readWorkflowDocumentAuthoredDetailsV1(props.document),
-    }));
+    const [openingSnapshot] = React.useState(() => repositoryDraftSnapshot(props.seed.workflow, props.baseline.path, props.document));
     const savedSnapshot = React.useRef(openingSnapshot);
     const [draftStore] = React.useState(() => createWorkflowEditorReadable(openingSnapshot.draft));
     const [authored, setAuthored] = React.useState(openingSnapshot.authored);
     const editable = props.authorized && props.baseline.editability === undefined && !props.pending;
     const { triggers } = props;
-    const creating = props.seed.newSuite !== undefined;
+    const creating = props.seed.newSuite !== undefined || props.seed.newTest !== undefined;
     const restore = useEventCallback((snapshot: RepositoryDraftSnapshot) => {
         draftStore.set(snapshot.draft);
         setAuthored(snapshot.authored);
@@ -582,11 +665,19 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const onChange = useEventCallback((draft: WorkflowEditorDraft, label: string = t('workflows.editor.history.edited'), committed?: boolean) => {
         change({ draft, authored }, label, committed);
     });
-    const { readInputs } = props;
+    const discardToFile = useEventCallback((file: WorkflowDocumentV1) => {
+        const snapshot = repositoryDraftSnapshot(props.seed.workflow, props.baseline.path, file);
+        savedSnapshot.current = snapshot;
+        history.record({ draft: draftStore.get(), authored }, snapshot, t('common.discardChanges'));
+        restore(snapshot);
+        setSelected(null);
+    });
+    const { readInputs, discardSteps } = props;
     React.useEffect(() => {
         readInputs.current = () => draftStore.get().inputs;
-        return () => { readInputs.current = null; };
-    }, [draftStore, readInputs]);
+        discardSteps.current = discardToFile;
+        return () => { readInputs.current = null; discardSteps.current = null; };
+    }, [discardSteps, discardToFile, draftStore, readInputs]);
     // Undo covers a trigger edit like any other, and leaves the triggers alone when it takes back a step.
     const changeTriggers = useEventCallback((next: ReturnType<typeof triggers.readDraft>,
         update?: Parameters<typeof triggers.updateIncomplete>[0]) => {
@@ -753,12 +844,17 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const debugRun = React.useMemo(() => debugRunSeed === undefined || debugOccurrence === null ? undefined
         : { ...debugRunSeed, ...debugOccurrence }, [debugRunSeed, debugOccurrence]);
     const debugBlockId = debugRun === undefined ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
+    const debugCallerId = debugRun === undefined ? null : workflowEditorCallingBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
+    const debugLocalId = debugBlockId ?? debugCallerId;
     const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
-        debugBlockId !== null && findWorkflowBlock(draft, debugBlockId) === null);
+        debugLocalId !== null && findWorkflowBlock(draft, debugLocalId) === null);
+    const debugStepName = debugRun?.stepLabel ?? debugRun?.fromOccurrencePath.blockId ?? '';
     return <RepositoryWorkflowSaveBuffers.Provider value={buffers}><WorkflowEditorBody accountLifetime={props.lifetime} draftStore={draftStore}
         commandsRef={commands} documentPresentation={{ editable }}
         description={authored.description}
         onChange={onChange} {...(editable ? { history: history.controls, onCommitChange: history.commit } : {})}
+        calledFileProblemSaid={props.scheduleNotice !== null
+            && projectWorkflowTriggerRows(triggers.set, triggers.draft).some(row => row.effectiveEnabled)}
         machineName={props.machineName} projectTarget={props.seed.project} repositoryWorkflowRef={creating ? null : props.seed.workflow} repositoryBranch={props.baseline.branch} {...(creating ? {} : { pinWorkflowId })}
         showNameField={creating} selectedBlockId={selected} onSelectBlock={setSelected} onCustomizeBlock={setSelected}
         view={view} onChangeView={setView} headerMeta={headerMeta}
@@ -783,9 +879,10 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
         savePending={props.pending} menuActions={menuActions} reviewNotice={debugRun !== undefined && (debugBlockId === null || debugBlockRemoved) ? <>
             {props.notice}
             <SurfaceStateCard size="line" kind="warning" testID={debugBlockRemoved ? 'workflow-repository-editor-debug-removed' : 'workflow-repository-editor-debug-child-step'}
-                title={debugBlockRemoved
-                    ? t('workflows.editor.removedBlock', { block: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })
-                    : t('workflows.run.failedStepOnlySentence', { step: debugRun.stepLabel ?? debugRun.fromOccurrencePath.blockId })} />
+                title={debugCallerId === null ? t('workflows.editor.removedBlock', { block: debugStepName })
+                    : t('workflows.run.failedStepOnlySentence', { step: debugStepName })}
+                reason={debugCallerId !== null && debugBlockRemoved
+                    ? t('workflows.editor.removedBlock', { block: debugRun.callingStepLabel ?? debugCallerId }) : undefined} />
         </> : props.notice}
         debugRun={debugRun} onBackToRun={props.onBackToRun}
         {...(debugRun === undefined ? {} : { onSelectDebugOccurrence: selectDebugOccurrence })}

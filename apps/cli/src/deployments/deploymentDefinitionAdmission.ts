@@ -15,6 +15,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { refuseDeploymentAuthorization } from './deploymentAuthorizationFailure';
+import { matchesDeploymentFolderDefinition } from './deploymentSourceAdmission';
 
 const refuse = (): never => { throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }); };
 
@@ -116,7 +117,11 @@ export function admitUseDeploymentDefinition(environment: DeploymentEnvironmentD
     // resolver the target owner used; Use may not override it.
     const sourceMethod = retained?.sourceMethod ?? (!content.platform ? undefined : approved.kind === 'stored' ? 'upload'
         : resolveDeploymentSourceMethodV1({ recorded: linkRow.content?.sourceMethod }));
-    if (!isDeepStrictEqual(content.sourceIntent, approved) || content.sourceMethod !== sourceMethod) return refuse();
+    const intent = content.sourceIntent;
+    const matchesDefinition = !retained && approved.kind === 'folder' && intent?.kind === 'folder'
+        ? matchesDeploymentFolderDefinition(approved, intent)
+        : isDeepStrictEqual(intent, approved);
+    if (!matchesDefinition || content.sourceMethod !== sourceMethod) return refuse();
     // The contributed target owner already proves its retained provider/config
     // identity. Stored upload is its native source method, not a caller override.
     if (content.platform) {

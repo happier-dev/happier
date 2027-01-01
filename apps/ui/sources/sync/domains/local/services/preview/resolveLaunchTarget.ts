@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { BrowserLocalServicePreviewTargetV1, BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import type { LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import {
@@ -8,7 +9,6 @@ import {
     type LocalServicePreviewResourceV1,
 } from '@happier-dev/protocol/local/services/preview/v1';
 import {
-    ActionApprovalRequestCreatedResultSchema,
     ActionExecuteFailureSchema,
     type ActionApprovalRequestCreatedResult,
     type ActionExecuteResult,
@@ -101,7 +101,7 @@ export async function resolveLocalServiceBrowserTarget(target: LocalServiceBrows
     })();
     const failure = ActionExecuteFailureSchema.safeParse(result);
     if (failure.success) return failure.data;
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result);
     if (approval.success) return approval.data;
     const response = DaemonLocalServicePreviewOpenOrCreateResponseV1Schema.safeParse(result);
     if (!response.success || !normalizeLocalServicePreviewSnapshotPayload(response.data.snapshot, target.machineId))

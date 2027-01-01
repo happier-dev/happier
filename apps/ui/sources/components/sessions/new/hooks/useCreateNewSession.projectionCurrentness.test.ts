@@ -186,7 +186,8 @@ installNewSessionScreenModelCommonModuleMocks({
 });
 const unservedReads = createUnservedHttpReadLedger();
 /** The Home keeps what the person was already told, so one press is asked once. */
-const accountKv = createAccountKvHttpFixture();
+const accountKvRows = new Map<string, import('@/sync/api/account/apiKv').KvItem>();
+const accountKv = createAccountKvHttpFixture({ rows: accountKvRows });
 // Use the browser's real asynchronous adapter beneath the pane transport fixture.
 vi.doUnmock('@/sync/domains/state/browserRecordStorage');
 const runtime = installSessionPaneRuntimeTestHarness({
@@ -550,6 +551,220 @@ async function createManagedDraft(archiveEffect: 'keep' | 'stop' | 'delete' = 'k
 }
 
 describe('shared guest Send through the screen action caller', () => {
+    it.each(['available', 'refused'] as const)('prepares the selected Task before guest Start when it is %s', async state => {
+        sharedGuestMachine = true;
+        const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
+        const { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2 } =
+            await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { deleteSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const text = 'Read the selected Task';
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const draftId = 'guest-start-task';
+        onTestFinished(() => deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } }).then(() => {}));
+        const notes = 'Guest-only Task notes';
+        const taskId = 'guest-task';
+        const source = INTERNAL_TASK_SOURCE_V1;
+        const entryRef = { source, ...internalTaskLocalRefV1(taskId, scope.accountId) };
+        const attachment = {
+            v: 1 as const, instanceId: 'selected-task', key: taskId, attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+            value: { v: 1 as const, entryRef, sourceInstance: { source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 } },
+            presentation: { label: 'Selected Task', typeLabel: 'Task' },
+        };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: text, selectedMachineId: 'm1', selectedPath: '/tmp', agentType: agentId, agentTarget,
+            selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null,
+            updatedAt: 1, composerAttachments: [attachment],
+        } });
+        const reads: string[] = [];
+        homePictureHttp = async url => {
+            if (url.pathname !== '/v1/tasks/account-a/guest-task') return null;
+            reads.push(url.pathname);
+            return state === 'refused'
+                ? Response.json({ error: 'task_not_found' }, { status: 404 })
+                : Response.json({ ownerAccountId: 'account-a', taskId, access: 'edit', encryptionMode: 'plain', version: 1,
+                    encryptedDataKey: null, content: { t: 'plain', v: {
+                        id: taskId, title: 'Selected Task', notes, done: false, state: 'started', createdAt: 1, updatedAt: 1,
+                    } } });
+        };
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: scope.accountId, machineId: 'm1',
+            custodian: { accountId: 'guest-owner', displayName: 'Guest owner' }, accessClass: 'restricted',
+            sessionStart: 'scoped', actionId: 'session.spawn_new', tokenEpoch: 0, requesterInvocation: 'optional',
+            execute: async input => {
+                spawnRequests.push(admitSessionSpawnNewActionInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input)));
+                return projectSessionSpawnNewActionResultV1(await spawnResult.promise);
+            },
+        });
+        const hook = await mount(await readCurrentProjection(), {
+            draftId, draftScope: scope, promptStore: createNewSessionPromptStore(text),
+            selectedMachine: createMachineFixture({ id: 'm1', isShared: true, access: {
+                custodian: { accountId: 'guest-owner', displayName: 'Guest owner' },
+                role: 'use', resourceMode: 'plain', accessState: 'ready',
+            } }),
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/tmp', prompt: text, agentTarget, connectedServices: null,
+                executionTarget: { kind: 'machine', target: { serverId: runtime.serverId, machineId: 'm1' } },
+            }),
+        }, params => params, true);
+        try {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            const settled = vi.fn();
+            const saved = readNewSessionDraftFromRepository({ scope, draftId })!;
+            await act(async () => { await startCreation(hook, {
+                initialInputStructuredInput: { v: 1, composerAttachments: [...saved.composerAttachments!] },
+                onAfterCreatedSettled: settled,
+            }); });
+            if (state === 'refused') {
+                expect(spawnRequests).toEqual([]);
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({ status: 'rejected', errorCode: 'task_not_found' }));
+                expect(hook.getCurrent().startFailureLine?.text).toBe('session.runtimeFailure.composerAttachmentUnreadable');
+                expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                    input: text, composerAttachments: [attachment],
+                });
+            } else {
+                expect(spawnRequests).toHaveLength(1);
+                expect(spawnRequests[0]?.initialInput).toMatchObject({ text, structuredInput: { composerAttachments: [{
+                    instanceId: attachment.instanceId, presentation: { dispatchContext: expect.stringContaining(notes) },
+                }] } });
+            }
+            expect(reads).toEqual(['/v1/tasks/account-a/guest-task']);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it.each(['accepted', 'refused'] as const)('presents a Restricted computer start while its first message settles as %s', async outcome => {
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const custodian = { accountId: 'guest-owner', displayName: 'Guest owner' };
+        const text = 'Plan the migration before delegating';
+        const draftId = 'restricted-first-turn';
+        const sessionId = 'restricted-created-session';
+        const address = { serverId: runtime.serverIdentityId, machineId: 'm1', operationId: 'restricted-start' };
+        const router = { push: vi.fn(), replace: vi.fn() };
+        const session = createSessionFixture({ id: sessionId, serverId: scope.serverId, active: false, encryptionMode: 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { writeNewSessionDraft, deleteSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { resolveSessionViewRuntimeDisplayState } = await import('@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState');
+        const { getPendingMessageVisualState, isLaunchOwnedPendingMessage } = await import('@/components/sessions/pending/pendingMessageVisualState');
+        const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { SessionSpawnNewMachineActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const terminal = createDeferred<SessionSpawnNewResultV1>();
+        let operationRead = false;
+        sharedGuestMachine = true;
+        const inputs = await readCurrentProjection();
+        let birthRequested = false;
+        let grantsPublished = false;
+        const boundary = { serverUrl: 'https://session-pane.test', serverIdentityId: runtime.serverIdentityId,
+            accountId: scope.accountId, machineId: address.machineId, custodian, accessClass: 'restricted' as const,
+            sessionStart: 'scoped' as const, tokenEpoch: 0 };
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ ...boundary,
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requesterInvocation: 'optional',
+            execute: input => {
+                expect(SessionSpawnNewMachineActionInputV2Schema.parse(input)).toMatchObject({
+                    observeSessionCommit: true, initialInput: { text },
+                });
+                birthRequested = true;
+                storage.getState().applySessions([session]);
+                return projectSessionSpawnNewActionResultV1({
+                    type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId, operation: address,
+                });
+            },
+        });
+        const operationHttp = await createExternalActionAccountHttpBoundary({ ...boundary,
+            actionId: 'action.operations.get', requesterInvocation: 'none',
+            execute: async input => {
+                expect(input).toMatchObject({ operationId: address.operationId, waitForTerminal: true });
+                expect(grantsPublished).toBe(true);
+                operationRead = true;
+                return { kind: 'found', operation: ActionOperationSnapshotV1Schema.parse({
+                    version: 1, operationId: address.operationId, revision: 2, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                    state: 'succeeded', scope: { accountId: scope.accountId, machineId: address.machineId },
+                    title: 'Start Session', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+                    result: projectSessionSpawnNewActionResultV1(await terminal.promise),
+                }) };
+            },
+        });
+        homePictureHttp = async (url, init) => {
+            if (birthRequested && url.pathname === `/v1/access-keys/${sessionId}/${address.machineId}` && init?.method === 'POST') {
+                return Response.json({ success: true });
+            }
+            if (birthRequested && url.pathname === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+                grantsPublished = true;
+                return Response.json({ ok: true, grants: [] });
+            }
+            if (birthRequested && url.pathname === `/v2/sessions/${sessionId}`) {
+                return Response.json(createPlainSessionByIdResponseFixture(session));
+            }
+            return operationHttp.handle(url, init);
+        };
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text } });
+        onTestFinished(() => deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } }).then(() => {}));
+        const machine = createMachineFixture({ ...managedActionHttp.machineProjection, isShared: true, access: managedActionHttp.machine.access });
+        const hook = await mount(inputs, {
+            router, draftId, draftScope: scope, selectedMachine: machine, promptStore: createNewSessionPromptStore(text),
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/tmp', prompt: text, agentTarget, connectedServices: null,
+                executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: address.machineId } },
+            }),
+        }, params => params, true);
+        let send: Promise<void> | undefined;
+        function readSessionPage() {
+            const state = storage.getState();
+            const pendingMessages = state.sessionPending[sessionId]?.messages ?? [];
+            const { inactiveUi } = resolveSessionViewRuntimeDisplayState({
+                session: state.sessions[sessionId]!, isSessionActive: false, isResumable: true,
+                isMachineReachable: true, machineReachability: 'reachable', allowInputWhileInactive: false,
+                localLaunchStarting: pendingMessages.some(message =>
+                    isLaunchOwnedPendingMessage(message) && message.pendingLaunch?.state === 'starting'),
+                externalOperationBlocksNewOperation: false, externalControlFooter: null, machineAccessRemoved: false,
+                machineListing: 'listed', machineName: custodian.displayName, providerName: 'Codex',
+            });
+            const items = projectPendingTranscriptItems({
+                items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages, ownerAccountId: scope.accountId,
+            });
+            const firstTurn = items.find(item => item.kind === 'pending-queue')?.pendingMessages[0];
+            return { status: inactiveUi.inactiveStatusTextKey, firstTurn };
+        }
+        try {
+            await act(async () => { send = startCreation(hook, {}); });
+            await vi.waitFor(() => expect(operationRead).toBe(true), { timeout: 8000 });
+            expect(readSessionPage()).toMatchObject({
+                status: 'newSession.startingSession', firstTurn: { text, pendingLaunch: { state: 'starting' } },
+            });
+            expect(router.replace).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`), expect.anything());
+            const localId = readSessionPage().firstTurn!.localId!;
+            await hook.unmount();
+            const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
+                launchError: { kind: 'launch_error' as const, code: 'provider_model_not_found', message: 'Model is unavailable' } };
+            terminal.resolve(outcome === 'accepted'
+                ? { type: 'success', disposition: 'created', sessionId,
+                    executionTarget: { serverId: address.serverId, machineId: address.machineId },
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId } }
+                : refusal);
+            await act(async () => { await send; });
+
+            const page = readSessionPage();
+            if (outcome === 'refused') {
+                expect(page.status).toBe('session.inactiveResumable');
+                expect(page.firstTurn).toMatchObject({ text, localId, pendingLaunch: { state: 'failed' } });
+                expect(getPendingMessageVisualState(page.firstTurn!).kind).toBe('launch_failed');
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe(text);
+            } else {
+                expect(page.firstTurn).toMatchObject({ text, localId, deliveryStatus: 'accepted' });
+            }
+        } finally {
+            terminal.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await send;
+            await hook.unmount();
+        }
+    });
+
     it('dispatches a brokered Team model without reading suppressed native Account defaults or passing settings', async () => {
         purposeRowForbidden = true;
         sharedGuestMachine = true;
@@ -626,11 +841,40 @@ describe('shared guest Send through the screen action caller', () => {
 });
 
 describe('useCreateNewSession (projection currentness admission)', () => {
+    it('keeps the first message in the Machine Session start request', async () => {
+        const text = 'Plan the migration before delegating';
+        const hook = await mount(await readCurrentProjection(), {
+            promptStore: createNewSessionPromptStore(text),
+            selectedMachine: createMachineFixture({
+                id: 'm1', storageMode: 'plain',
+            }),
+            managedDefaultsContext: {
+                memberDefaults: { settings: { coordinationBigWork: 'show_plan_first' } },
+                teamDefaults: { team: { fixedSettings: { coordinationSaveAsTasks: 'only_when_i_ask' } }, groups: {} },
+            },
+        });
+        try {
+            spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await act(async () => { await startCreation(hook, {}); });
+            expect(spawnRequests).toHaveLength(1);
+            expect(spawnRequests[0]?.initialInput).toMatchObject({ text });
+        } finally { await hook.unmount(); }
+    });
+
     it.each([
+        { mode: 'Task with a predecessor branch on Home', prompt: 'Start on this Task', retry: false, taskScenario: 'home-task-base' },
         { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
         { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },
+        { mode: 'Task composer retries an unanswered Take after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take' },
+        { mode: 'Task composer retries an unanswered Take after reload with edited words', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take-edited' },
+        { mode: 'Task composer keeps its draft when the Take is refused after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take-refused' },
+        { mode: 'Task composer keeps its draft when the Take reply is lost again after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take-unanswered' },
         { mode: 'Task text after reopening a lost Send reply', prompt: 'Describe the picture', retry: false, taskScenario: 'text-reopen' },
         { mode: 'Task before a first message sent once through overlapping retries', prompt: 'Start on this Task', retry: false, taskScenario: 'text-reopen-overlap' },
+        { mode: 'Task refusal followed by reopening its picture draft', prompt: 'Describe the picture', retry: false, taskScenario: 'refused-reopen' },
+        { mode: 'Task refusal when archive fails', prompt: 'Describe the picture', retry: false, taskScenario: 'archive-failed' },
+        { mode: 'Task refusal on a rejoined Session', prompt: 'Describe the picture', retry: false, taskScenario: 'rejoined' },
+        { mode: 'Task with an unknown first message outcome', prompt: 'Describe the picture', retry: false, taskScenario: 'send-unknown' },
         { mode: 'Task before picture only', prompt: '', retry: false, taskScenario: 'picture-only' },
         { mode: 'Task refusal keeps caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'refused' },
         { mode: 'Task gives back after picture Send rejection', prompt: 'Describe the picture', retry: false, taskScenario: 'send-refused' },
@@ -648,12 +892,23 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { mode: 'invalid picture on Start', prompt: '', retry: false, startRefusal: 'session_input_picture_invalid' },
         { mode: 'unavailable upload on Retry', prompt: '', retry: true, retryUploadRefused: true },
         { mode: 'unavailable upload on Retry after an unconfirmed Start', prompt: '', retry: true, retryUploadRefused: true, unresolvedStart: true },
-    ])('starts Cursor on Home with a picked picture and $mode', async ({ prompt, retry, conflict, missingOriginal, initialConflict,
+        ...(['inventory', 'retained', 'stored'] as const).flatMap(source =>
+            (['arrived', 'missing', 'unknown'] as const).map(receipt => ({
+                mode: `Task Machine replay from ${source} with receipt ${receipt}`,
+                prompt: 'Start on this Task', retry: false, taskScenario: `machine-${source}-${receipt}` as const,
+            }))),
+        ...(['accepted', 'unknown'] as const).map(receipt => ({
+            mode: `ordinary Task Machine start with ${receipt} Send`,
+            prompt: 'Start on this Task', retry: false, taskScenario: `machine-first-${receipt}` as const,
+        })),
+    ])('starts a Session for $mode', async ({ prompt, retry, conflict, missingOriginal, initialConflict,
         startRefusal, retryUploadRefused, unresolvedStart, taskScenario }) => {
         const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
         const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
-        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-        const { clearNewSessionAttachmentDrafts } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } =
+            await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { clearNewSessionAttachmentDrafts, newSessionAttachmentDraftKey } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { resolveNewSessionDraftAttachmentFlowId } = await import('../attachments/newSessionDraftAttachmentFlowId');
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const { SessionSpawnNewHomeActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
         const { HOME_PICTURE_UPLOAD_IDS_META_KEY } = await import('@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1');
@@ -669,7 +924,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } =
             await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
         const { deleteSessionDraft, getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        const sessionId = 'created-session';
+        const sessionReload = taskScenario?.startsWith('reload-take') === true;
+        const machineReplay = taskScenario?.startsWith('machine-') === true;
+        const editedPrompt = taskScenario === 'reload-take-edited' ? 'Start with these revised instructions.' : null;
+        const replayFailure = taskScenario === 'reload-take-refused' ? 'task_version_conflict'
+            : taskScenario === 'reload-take-unanswered' ? 'outcome_unknown' : null;
+        const sessionId = sessionReload || machineReplay ? `created-session-${taskScenario}` : 'created-session';
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         const address = { kind: 'session' as const, sessionId };
         const attachmentScope = resolveSessionAttachmentDraftScope({ ...scope, sessionId });
@@ -682,23 +942,67 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const takeRequestIds: string[] = [];
         let takeWrites = 0;
         let releasedTaskVersion: number | undefined;
+        const messageRefused = taskScenario === 'send-refused' || taskScenario === 'refused-reopen'
+            || taskScenario === 'archive-failed' || taskScenario === 'rejoined';
+        const shouldArchive = (messageRefused && taskScenario !== 'rejoined') || taskScenario === 'upload-retry';
+        const archives: string[] = [];
+        const replacementSessionId = 'replacement-session';
+        let createdSessionId = sessionId;
         let uploadRefused = taskScenario === 'upload-retry';
         let loseTakeReply = taskScenario === 'lost-reply';
-        const retries: Array<Readonly<{ localId: string; homePictureUploadIds: readonly string[] }>> = [];
+        const retries: Array<Readonly<{ sessionId: string; localId: string; homePictureUploadIds: readonly string[] }>> = [];
         const pendingText = new Map<string, unknown>();
         const sendRequests: string[] = [];
         const lostSend = createDeferred<void>();
+        let loseTakeBeforeWrite = sessionReload;
+        const taskId = sessionReload || machineReplay ? `task-${taskScenario}` : 'task-1';
+        const taskKey = `todo.${taskId}`;
         const overlappingTextRetries = taskScenario === 'text-reopen-overlap';
-        const textOnly = taskScenario === 'text-reopen' || overlappingTextRetries;
+        const retainedSession = taskScenario?.startsWith('machine-retained-') === true;
+        const storedAnswer = taskScenario?.startsWith('machine-stored-') === true;
+        const ordinaryStart = taskScenario?.startsWith('machine-first-') === true;
+        const receiptUnknown = taskScenario?.endsWith('-unknown') === true;
+        const receiptMissing = taskScenario?.endsWith('-missing') === true;
+        const textOnly = taskScenario === 'text-reopen' || overlappingTextRetries || sessionReload || machineReplay;
+        const receiptChecks: string[] = [];
+        let machineSessionVisible = retainedSession || ordinaryStart;
+        let replayLocalId: string | undefined;
         const retryUploads: unknown[] = [];
         const retiredUploads: string[] = [];
         let created = false;
         let initialLocalId: string | undefined;
         let initialReceiptReads = 0;
         homePictureHttp = async (url, init) => {
-            if (url.pathname === `/v2/sessions/${sessionId}` && created) {
+            if (machineReplay && machineSessionVisible) {
+                if (url.pathname === '/v2/sessions/lookup-by-tags' || url.pathname === `/v2/sessions/${sessionId}`) {
+                    const { session } = createPlainSessionByIdResponseFixture(createSessionFixture({
+                        id: sessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                        metadata: { path: '/tmp', host: 'test-machine', flavor: agentId, machineId: 'm1' },
+                    }));
+                    return url.pathname === '/v2/sessions/lookup-by-tags'
+                        ? Response.json({ sessions: retainedSession || storedAnswer || ordinaryStart ? [] : [session] })
+                        : Response.json({ session });
+                }
+                if (replayLocalId && url.pathname === buildSessionMessageByLocalIdPath(sessionId, replayLocalId)) {
+                    receiptChecks.push(replayLocalId);
+                    if (receiptUnknown) return new Response(null, { status: 403 });
+                    if (receiptMissing) return new Response(null, { status: 404 });
+                    return Response.json({ message: {
+                        id: 'existing-first-turn', seq: 1, localId: replayLocalId, messageRole: 'user',
+                        createdAt: 1, updatedAt: 1,
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: prompt } } },
+                    } });
+                }
+            }
+            if (url.pathname === `/v2/sessions/${sessionId}/archive` && init?.method === 'POST') {
+                archives.push(sessionId);
+                if (taskScenario === 'archive-failed') return Response.json({ code: 'session_inaccessible', error: 'Forbidden' }, { status: 403 });
+                return Response.json({ success: true, archivedAt: 123 });
+            }
+            if (created && url.pathname === `/v2/sessions/${createdSessionId}`) {
                 const session = createPlainSessionByIdResponseFixture(createSessionFixture({
-                    id: sessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                    id: createdSessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                    ...(sessionReload ? { pendingVersion: 0, pendingCount: 0 } : {}),
                     metadata: { path: '', host: '', flavor: 'cursor',
                         runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
                     },
@@ -708,12 +1012,22 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (textOnly && url.pathname === `/v2/sessions/${sessionId}/pending` && init?.method === 'POST') {
                 const { localId, content, requestedAction } = JSON.parse(String(init.body));
                 sendRequests.push(localId);
+                if (machineReplay) {
+                    if (ordinaryStart && receiptUnknown) {
+                        throw Object.assign(new Error('operation has timed out'), { name: 'ServerFetchConnectivityTimeoutError' });
+                    }
+                    return Response.json({ terminal: true, didWrite: true, requestedAction, message: { id: localId, localId, seq: 1 } });
+                }
                 const didWrite = !pendingText.has(localId);
                 if (didWrite) {
                     if (overlappingTextRetries) expect(taskEvents).toEqual(['create', 'take']);
+                    if (sessionReload) {
+                        expect(takeWrites).toBe(1);
+                        expect(content).toMatchObject({ t: 'plain', v: { content: { type: 'text', text: editedPrompt ?? prompt } } });
+                    }
                     pendingText.set(localId, content);
                 }
-                if (sendRequests.length === 1) {
+                if (sendRequests.length === 1 && !sessionReload) {
                     await lostSend.promise;
                     return new Response(null, { status: 502 });
                 }
@@ -762,8 +1076,23 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 retries.push(sent);
                 taskEvents.push('send');
                 const { localId } = sent;
-                const result = taskScenario === 'send-refused' && retries.length === 1
+                if (machineReplay) {
+                    sendRequests.push(localId);
+                    const result = ordinaryStart && receiptUnknown
+                        ? { status: 'outcomeUnknown', localId, code: 'outcome_unknown' }
+                        : { status: 'accepted', localId };
+                    return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+                        execution: { ok: true, result } });
+                }
+                if (sessionReload) {
+                    sendRequests.push(localId);
+                    expect(takeWrites).toBe(1);
+                    expect(request.input).toMatchObject({ message: editedPrompt ?? prompt });
+                    if (!pendingText.has(localId)) pendingText.set(localId, request.input);
+                }
+                const result = messageRefused && retries.length === 1
                     ? { status: 'rejected', code: 'session_input_storage_unavailable' }
+                    : taskScenario === 'send-unknown' ? { status: 'outcomeUnknown', localId, code: 'outcome_unknown' }
                     : taskScenario ? { status: 'accepted', localId }
                     : conflict || initialConflict
                     ? { status: 'rejected', code: 'session_input_idempotency_conflict' }
@@ -773,11 +1102,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
                     execution: { ok: true, result } });
             }
-            if (url.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_SPAWN_NEW_ACTION_ID_V1}` && init?.method === 'POST') {
+            if (!machineReplay && url.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_SPAWN_NEW_ACTION_ID_V1}` && init?.method === 'POST') {
                 const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
                 const start = SessionSpawnNewHomeActionInputV2Schema.parse(request.input);
                 received.push(start);
                 taskEvents.push('create');
+                if (created && shouldArchive) createdSessionId = replacementSessionId;
                 created = true;
                 if ((initialConflict || unresolvedStart) && start.creationKey) initialLocalId = buildSessionSpawnInitialInputLocalIdV1({
                     sessionCreationTag: deriveSessionCreationTagV1({
@@ -785,8 +1115,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     }),
                 });
                 return Response.json({ v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: request.requestId,
-                    execution: { ok: true, result: { type: 'success', disposition: 'created',
-                        sessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
+                    execution: { ok: true, result: { type: 'success', disposition: taskScenario === 'rejoined' ? 'rejoined' : 'created',
+                        sessionId: createdSessionId, executionTarget: { kind: 'home', homeId: runtime.serverIdentityId },
                         organizationPlacement: { sectionId: null, tagIds: [] },
                         initialInput: taskScenario ? { status: 'notRequested' } : initialConflict || unresolvedStart ? { status: 'outcomeUnknown', localId: initialLocalId, code: 'outcome_unknown' }
                             : retry ? { status: 'rejected', code: 'session_input_storage_unavailable' }
@@ -796,25 +1126,58 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         };
         const cursor = BUNDLED_CANONICAL_AGENT_DECLARATIONS.cursor;
         if (!cursor) throw new Error('Expected the bundled Cursor declaration');
-        const target = { kind: 'agent', identity: cursor.identity } as const;
+        const target = machineReplay ? agentTarget : { kind: 'agent', identity: cursor.identity } as const;
         function Notice() {
-            const { messages, discarded } = useSessionPendingMessages(sessionId);
+            const { messages, discarded } = useSessionPendingMessages(sessionId, undefined, scope);
             return React.createElement(PendingMessagesTranscriptBlock, { sessionId, serverId: runtime.serverId,
                 pendingMessages: messages, discardedMessages: discarded });
         }
         const promptStore = createNewSessionPromptStore(prompt);
         const draftId = globalThis.crypto.randomUUID();
+        const flowId = resolveNewSessionDraftAttachmentFlowId(draftId);
+        const sourceAddress = { kind: 'newSession' as const, draftId };
+        const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
+        const { requestTriageNewSessionAuthoringV1 } =
+            await import('../../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring');
+        const { TESTKIT_LINK_DISPLAY } =
+            await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
+        const { buildTriageEntryAttachmentDraftV1 } =
+            await import('../../../../../../../packages/plugins/triage/src/composer/mutationPlan');
+        const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/triage-protocol/v1');
+        async function openTaskDraft(entryId: string, expectedVersion: number, mode: 'instructions' | 'question', newDraftId?: string) {
+            const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, scope.accountId) };
+            const sourceInstance = { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 };
+            const attachment = buildTriageEntryAttachmentDraftV1({ entryRef, sourceInstance, presentation: { label: 'The Task' } });
+            if (!attachment) throw new Error('Expected the native Task attachment');
+            let openedId: string | undefined;
+            expect(await requestTriageNewSessionAuthoringV1({
+                version: () => ({ methods: ['openNewSession'] }),
+                openNewSession: async seed => {
+                    expect(seedAndOpenNewSession({
+                        scope, seed, pluginId: 'happier.triage', isCurrent: () => true,
+                        ...(newDraftId === undefined ? {} : { createDraftId: () => newDraftId }),
+                        navigateToNewSession: opened => { openedId = opened.draftId; },
+                    }).kind).toBe('opened');
+                },
+                selectActionInput: async () => { throw new Error('No preparation is requested'); },
+            }, {
+                entries: [], attachments: [attachment], linkEntry: { entryRef, sourceInstance, display: TESTKIT_LINK_DISPLAY },
+                take: { expectedVersion, ...(newDraftId === undefined ? {} : { replaceAttempt: { sessionId: 'earlier-session' } }) },
+                taskComposer: mode, promptText: null, profileId: null, agentTarget: target, permissionMode: 'default',
+                checkoutIntent: 'none', placement: null,
+            })).toEqual({ status: 'seeded' });
+            if (!openedId) throw new Error('Task draft did not open');
+            return openedId;
+        }
         writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
             input: prompt, selectedMachineId: null, selectedPath: '', agentType: 'cursor', agentTarget: target,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
         } });
+        let composerAttachmentEntriesById: import('@/sync/domains/plugins/ui/projection').PluginUiProjectionModel['composerAttachmentsById'] = {};
         if (taskScenario) {
-            const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
-            const { requestTriageNewSessionAuthoringV1 } =
-                await import('../../../../../../../packages/plugins/triage/src/sessions/newSessionAuthoring');
-            const { TESTKIT_LINK_DISPLAY } =
-                await import('../../../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support');
-            expect(await requestTriageNewSessionAuthoringV1({
+            if (taskScenario === 'refused-reopen' || sessionReload) {
+                expect(await openTaskDraft(taskId, 4, 'instructions', draftId)).toBe(draftId);
+            } else expect(await requestTriageNewSessionAuthoringV1({
                 version: () => ({ methods: ['openNewSession'] }),
                 openNewSession: async seed => {
                     expect(seedAndOpenNewSession({
@@ -827,14 +1190,13 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 entries: [],
                 linkEntry: {
                     entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' },
-                        kindId: 'task', collisionScope: 'personal', entryId: 'task-1' },
+                        kindId: 'task', collisionScope: 'personal', entryId: taskId },
                     display: TESTKIT_LINK_DISPLAY,
                 },
-                take: { expectedVersion: taskScenario === 'refused' ? 3 : 4, replaceAttempt: { sessionId: 'earlier-session' } },
+                take: { expectedVersion: 4, replaceAttempt: { sessionId: 'earlier-session' } },
                 promptText: 'Original Task instructions', profileId: null, agentTarget: target,
                 checkoutIntent: 'none', placement: null,
             })).toEqual({ status: 'seeded' });
-            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toMatchObject({
                 pluginId: 'happier.triage', intent: { beforeFirstMessage: true },
             });
@@ -844,6 +1206,24 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
             const { TRIAGE_PLUGIN } = await import('../../../../../../../packages/plugins/triage/src/definition');
+            if (sessionReload) {
+                const { PluginManifestV2Schema } = await import('@happier-dev/protocol/plugins/manifest/v2');
+                const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+                const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+                const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1: identity } =
+                    await import('../../../../../../../packages/plugins/triage/src/composer/attachmentValue');
+                const definition = PluginManifestV2Schema.parse(TRIAGE_PLUGIN.manifest).contributes.composerAttachments
+                    ?.find(declaration => declaration.id === identity.localId);
+                if (!definition) throw new Error('Expected the authored Triage composer attachment definition');
+                const id = `${identity.pluginId}/${identity.localId}`;
+                composerAttachmentEntriesById = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
+                    v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
+                    resourcesById: {}, settingsById: {}, diagnostics: [],
+                    familiesById: { composerAttachments: { family: 'composerAttachments', entriesById: {
+                        [id]: { id, pluginId: identity.pluginId, identity, occurrenceId: 'triage-generation-1', definition },
+                    } } },
+                })).composerAttachmentsById;
+            }
             const { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } =
                 await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
             const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
@@ -851,12 +1231,31 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             const accountLifetime = captureActiveServerAccountScopeLifetime();
             if (!accountLifetime) throw new Error('Expected the active composer Account');
             const rows = new Map<string, { key: string; version: number; value: unknown }>([
-                ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
-                    id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
+                [taskKey, { key: taskKey, version: 4, value: {
+                    id: taskId, title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
                     attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+                    ...(taskScenario === 'home-task-base' ? { blockedBy: ['predecessor'], planWorker: { baseFromTaskId: 'predecessor' } } : {}),
                 } }],
-                ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
+                ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: [taskId], completedOrder: [] } }],
+                ...(taskScenario === 'home-task-base' ? [['todo.predecessor', {
+                    key: 'todo.predecessor', version: 1, value: {
+                        id: 'predecessor', title: 'Earlier Task', done: false, state: 'ready_for_review',
+                        branch: 'earlier-work', createdAt: 1, updatedAt: 1,
+                    },
+                }] as const] : []),
             ]);
+            const { encodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+            const publishTaskRows = () => {
+                for (const [key, row] of rows) accountKvRows.set(key, {
+                    ...row, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: row.value }),
+                });
+            };
+            publishTaskRows();
+            const pictureHttp = homePictureHttp;
+            homePictureHttp = async (url, init) => url.pathname.startsWith('/v1/tasks/')
+                ? Response.json({ error: 'Not found', method: 'GET', path: url.pathname }, { status: 404 })
+                : pictureHttp?.(url, init) ?? null;
+            let firstTake = true;
             const port = {
                 read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
                 list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
@@ -866,15 +1265,16 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     if (errors.length) return { success: false as const, errors };
                     const results = updates.map(row => ({ ...row, version: row.version + 1 }));
                     for (const row of results) rows.set(row.key, row);
-                    const task = results.find(row => row.key === 'todo.task-1');
-                    if (task && (taskScenario === 'send-refused' || taskScenario === 'upload-retry')
+                    publishTaskRows();
+                    const task = results.find(row => row.key === taskKey);
+                    if (task && (messageRefused || taskScenario === 'upload-retry')
                         && !Object.hasOwn(task.value as object, 'attemptBinding')) {
                         releasedTaskVersion = task.version;
                         taskEvents.push('release');
                     } else if (task) {
                         takeWrites++;
                         taskEvents.push('take');
-                        expect(task.value).toMatchObject({ attemptBinding: { sessionId } });
+                        expect(task.value).toMatchObject({ attemptBinding: { sessionId: createdSessionId } });
                     }
                     return { success: true as const, results };
                 },
@@ -889,12 +1289,30 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                             }
                             return api.actions.register(id, async (value, context) => {
                                 if (context.requestId) takeRequestIds.push(context.requestId);
+                                if (loseTakeBeforeWrite) {
+                                    loseTakeBeforeWrite = false;
+                                    throw new PluginError({ code: 'outcome_unknown' });
+                                }
+                                if (replayFailure === 'outcome_unknown' && takeRequestIds.length === 2) {
+                                    throw new PluginError({ code: 'outcome_unknown' });
+                                }
+                                if (replayFailure === 'task_version_conflict') {
+                                    const task = rows.get(taskKey)!;
+                                    rows.set(taskKey, { ...task, version: task.version + 1 });
+                                }
                                 const execute = new Proxy(context.services.actions.execute, {
                                     apply(target, receiver, args: unknown[]) {
-                                        const [actionId, input] = args;
-                                        return actionId === 'tasks.internal.transition'
-                                            ? executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' })
-                                            : Reflect.apply(target, receiver, args);
+                                        const [actionId, input, options] = args;
+                                        if (actionId !== 'tasks.internal.transition') return Reflect.apply(target, receiver, args);
+                                        if (firstTake && taskScenario === 'refused') {
+                                            firstTake = false;
+                                            const row = rows.get(taskKey)!;
+                                            rows.set(row.key, { ...row, version: row.version + 1 });
+                                            publishTaskRows();
+                                        }
+                                        return executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {},
+                                            createId: () => 'unused', ...(options as { admittedTaskStart?: import('@happier-dev/protocol/actions/internalTaskActions').InternalTaskStartAdmissionV1 }),
+                                        });
                                     },
                                 });
                                 const result = await handler(value, { ...context, services: {
@@ -912,10 +1330,16 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             });
             onTestFinished(() => installed.dispose());
         }
-        const creation = await mount(null, { draftId, selectedMachineId: null, selectedMachine: null, selectedPath: '',
-            directoryKind: 'managed', agentType: 'cursor', staticAgentId: 'cursor', runtimeCarrierAgentId: 'cursor',
-            backendTarget: target, spawnBackendTarget: target,
-            promptStore, authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+        const onLaunchAttemptChange = vi.fn();
+        const creation = await mount(machineReplay ? await readCurrentProjection() : null, { draftId, onLaunchAttemptChange,
+            ...(machineReplay ? {} : { selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed' }),
+            ...(machineReplay ? { backendTarget: agentTarget, spawnBackendTarget: spawnTarget } : {
+                agentType: 'cursor', staticAgentId: 'cursor', runtimeCarrierAgentId: 'cursor', backendTarget: target, spawnBackendTarget: target,
+            }),
+            promptStore, authoringDraft: machineReplay ? buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/tmp', prompt, agentTarget: target, permissionMode: 'default', connectedServices: null,
+                executionTarget: { kind: 'machine', target: { serverId: runtime.serverId, machineId: 'm1' } },
+            }) : buildNewSessionAuthoringDraftFromResolvedInputs({
                 directory: '', directoryKind: 'managed', prompt, agentTarget: target, permissionMode: 'default',
                 providerEnvironment: { selection: { repository: 'https://github.com/example/photos' } },
                 connectedServices: null,
@@ -930,31 +1354,218 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const structuredInput = { v: 1 as const, mentions: [
             { kind: 'happier.session' as const, ref: 'session:source', token: '@source' },
         ] };
-        const composer = await renderHook(() => {
+        const reportTaskBaseSettlement = vi.fn();
+        const mountComposer = (composerDraftId: string, promptStore: ReturnType<typeof createNewSessionPromptStore>,
+            creationHook: typeof creation, showSeedAttachments = false) => renderHook(() => {
+            const draft = showSeedAttachments ? readNewSessionDraftFromRepository({ scope, draftId: composerDraftId }) : null;
             const document = useNewSessionComposerDocument({
-                draftId, draftScope: scope, promptStore, scopeKey: draftId,
-                persistedAttachments: [], composerAttachmentEntriesById: {},
+                draftId: composerDraftId, draftScope: scope, promptStore, scopeKey: composerDraftId,
+                persistedAttachments: draft?.composerAttachments ?? [],
+                persistedAttachmentSeeds: draft?.composerAttachmentSeeds,
+                composerAttachmentEntriesById,
                 canSubmitRef: React.useRef(true), isSubmitting: false,
             });
             const controller = useNewSessionAttachmentsController({
-                flowId: draftId, composerDocument: document,
+                flowId: resolveNewSessionDraftAttachmentFlowId(composerDraftId), composerDocument: document,
                 isCreating: false, promptStore, selectedProfileId: null, selectedMachineId: null,
                 targetServerId: runtime.serverId, hostedByHome: true, homePictureLimits: resolveAgentUiBehavior('cursor')?.cloud?.inputPictures,
-                handleCreateSession: opts => creation.getCurrent().handleCreateSession({
+                handleCreateSession: opts => creationHook.getCurrent().handleCreateSession({
                     ...opts,
                     ...(taskScenario === 'structured' ? { initialInputStructuredInput: structuredInput } : {}),
                     ...(taskScenario === 'caption' ? { initialInputReviewComments: reviewComments } : {}),
+                    ...(taskScenario === 'home-task-base' ? { onAfterCreatedSettled: reportTaskBaseSettlement } : {}),
                 }),
             });
             return { document, controller };
         }, { wrapper: runtime.Wrapper });
+        const composer = await mountComposer(draftId, promptStore, creation, sessionReload);
         let originalUnmounted = false;
+        const cleanUpDrafts = async () => {
+            await deleteSessionDraft({ scope, address });
+            await deleteSessionDraft({ scope, address: sourceAddress });
+        };
+        let testFailure: unknown;
         try {
+            if (machineReplay) {
+                const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+                const { useNewSessionBackgroundLaunchStatus } = await import('../components/useNewSessionBackgroundLaunchStatus');
+                const openSession = vi.fn();
+                const { Modal } = await import('@/modal');
+                const launchStatus = await renderHook(() => useNewSessionBackgroundLaunchStatus({
+                    openSession, openDraft: vi.fn(),
+                }), { wrapper: runtime.Wrapper });
+                try {
+                    const settle = vi.fn();
+                    const createdResult: Extract<SessionSpawnNewResultV1, { type: 'success' }> = {
+                        type: 'success', disposition: 'created', sessionId,
+                        executionTarget: { serverId: runtime.serverId, machineId: 'm1' },
+                        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+                    };
+                    spawnResult.resolve(retainedSession || ordinaryStart ? createdResult
+                        : { type: 'error', code: 'spawn_failed', retryable: true });
+                    const earlierPresses = ordinaryStart ? 0 : retainedSession ? 1 : 2;
+                    for (let press = 1; press <= earlierPresses; press++) {
+                        await act(async () => {
+                            await startCreation(creation, {
+                                onAfterCreatedSettled: settle,
+                                ...(retainedSession ? { afterCreated: async () => {
+                                    throw Object.assign(new Error('Computer temporarily unavailable before Send'), { rpcErrorCode: 'target_unavailable' });
+                                } } : {}),
+                            });
+                        });
+                        expect(spawnRequests).toHaveLength(press);
+                        expect(settle).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'rejected' }));
+                    }
+                    if (retainedSession) {
+                        expect(onLaunchAttemptChange).toHaveBeenLastCalledWith(expect.objectContaining({
+                            createdSessionId: sessionId, status: 'failed_retryable',
+                        }));
+                        expect(takeWrites).toBe(1);
+                        expect(sendRequests).toEqual([]);
+                    }
+                    if (!ordinaryStart) {
+                        const key = spawnRequests[0]?.creationKey;
+                        if (!key) throw new Error('Expected retained launch request');
+                        expect(spawnRequests.every(request => request.creationKey === key && request.initialInput === undefined)).toBe(true);
+                        replayLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                            callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey: key,
+                        }) });
+                        machineSessionVisible = true;
+                        if (storedAnswer) {
+                            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+                            const snapshot = ActionOperationSnapshotV1Schema.parse({
+                                version: 1, operationId: crypto.randomUUID(), requestId: key, revision: 1,
+                                actionId: 'session.spawn_new', state: 'succeeded',
+                                scope: { accountId: scope.accountId, machineId: 'm1' }, title: 'Start Session',
+                                createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
+                                result: projectSessionSpawnNewActionResultV1(createdResult),
+                            });
+                            actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [snapshot] });
+                        }
+                    }
+
+                    await act(async () => {
+                        const press = startCreation(creation, { onAfterCreatedSettled: settle });
+                        creation.getCurrent().handOffLaunchToBackground();
+                        await press;
+                    });
+
+                    expect(spawnRequests).toHaveLength(ordinaryStart || retainedSession ? 1 : 2);
+                    if (ordinaryStart) {
+                        expect(sendRequests.length).toBeGreaterThan(0);
+                        expect(new Set(sendRequests).size).toBe(1);
+                        replayLocalId = sendRequests[0];
+                    }
+                    if (receiptUnknown) {
+                        expect(launchStatus.getCurrent()?.text).toBe('newSession.initialInputNotConfirmedTitle');
+                        expect(getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage)
+                            .toMatchObject({ localId: replayLocalId, taskFirstTurn: {} });
+                        expect(settle).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'rejected', sessionId }));
+                    } else {
+                        expect(launchStatus.getCurrent()?.text).toMatch(/^(sessionDrafts.startedTitled|session.transcriptNavigation.sessionStarted)$/);
+                        expect(settle).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'accepted', sessionId }));
+                    }
+                    const retryRow = storage.getState().sessionPending[sessionId]?.messages
+                        .find(message => message.localId === replayLocalId && message.pendingLaunch?.state === 'unresolved');
+                    expect(Boolean(retryRow)).toBe(receiptUnknown);
+                    expect(receiptChecks).toEqual(ordinaryStart ? [] : [replayLocalId]);
+                    if (!ordinaryStart) expect(sendRequests).toEqual(receiptMissing ? [replayLocalId] : []);
+                    await act(async () => { launchStatus.getCurrent()?.action?.onPress(); });
+                    expect(openSession).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`));
+                    expect(takeWrites).toBe(1);
+                } finally {
+                    await launchStatus.unmount();
+                    newSessionBackgroundLaunches.resetForTests();
+                }
+                return;
+            }
+            if (sessionReload) {
+                const { captureSessionDraftCurrentness, flushSessionDraftLocally,
+                    getOrCreateSessionMessagingDraftMutationAttempt, reloadSessionDraftFromLocalPersistence,
+                    resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
+                    await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+                const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+                const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                const { submitAppSessionComposerMessage } = await import('../../transcript/source/appSessionTranscriptActions');
+                const { sync } = await import('@/sync/sync');
+                const taskChip = expect.objectContaining({ presentation: expect.objectContaining({ label: 'The Task' }) });
+                await vi.waitFor(() => expect(composer.getCurrent().document.captureSubmissionSnapshot()?.attachments)
+                    .toEqual([taskChip]));
+                await act(async () => { composer.getCurrent().controller.handleSend(); });
+                await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                expect(takeWrites).toBe(0);
+                expect(sendRequests).toEqual([]);
+
+                await flushSessionDraftLocally({ scope, address });
+                await composer.unmount();
+                await creation.unmount();
+                originalUnmounted = true;
+                storage.setState({ sessionPending: {}, sessionMessages: {} });
+                resetSessionDraftRepositoryForTests();
+                await retryActiveServerConnection();
+                await reloadSessionDraftFromLocalPersistence({ scope, address });
+
+                const retained = getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage;
+                expect(retained?.taskFirstTurn?.take).toBeDefined();
+                if (!retained) throw new Error('Expected the retained Task first message');
+                if (editedPrompt) writeExistingSessionDraft({ scope, sessionId, patch: { text: editedPrompt } });
+                const draft = getSessionComposerDraftSnapshot(scope, address);
+                expect(draft?.composer).toMatchObject({
+                    text: { value: editedPrompt ?? prompt },
+                    attachments: { value: [taskChip] },
+                });
+                const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
+                    intent: { kind: 'send', target: sessionId }, currentness: captureSessionDraftCurrentness({ scope, address }),
+                });
+                expect(attempt?.localId).toBe(retained.localId);
+                const accountLifetime = captureActiveServerAccountScopeLifetime();
+                if (!accountLifetime) throw new Error('Expected the reopened composer Account');
+                const route = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId: scope.serverId, forceRefresh: true, hydrateMessages: false,
+                });
+                if (route.kind !== 'available') throw new Error(`Session unavailable: ${route.kind}`);
+                const submit = () => submitAppSessionComposerMessage(createSyncBackedSubmitPort(sync), {
+                    sessionId, session: storage.getState().sessions[sessionId]!, serverId: scope.serverId, accountLifetime,
+                    text: editedPrompt ?? prompt, localId: attempt?.localId, configuredMode: 'agent_queue',
+                    resumeCapabilityOptions: { accountSettings: storage.getState().settings }, callerSurface: 'session_composer',
+                });
+                const result = await submit();
+
+                expect(takeRequestIds).toHaveLength(2);
+                expect(new Set(takeRequestIds).size).toBe(1);
+                if (replayFailure) {
+                    expect(result).toMatchObject({ type: 'rejected', persistence: 'none',
+                        errorCode: replayFailure === 'outcome_unknown' ? 'plugin_action_outcome_unknown' : replayFailure,
+                    });
+                    expect(takeWrites).toBe(0);
+                    expect(sendRequests).toEqual([]);
+                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe(prompt);
+                    if (replayFailure === 'task_version_conflict' && result.type === 'rejected') {
+                        const { alertComposerActionResultFailure } = await import('../../composer/alertComposerFailure');
+                        const alert = vi.fn<NonNullable<Parameters<typeof alertComposerActionResultFailure>[2]>>();
+                        alertComposerActionResultFailure(result, undefined, alert);
+                        const { t } = await import('@/text');
+                        const details = alert.mock.lastCall?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+                        expect(details).toBeDefined();
+                        details?.onPress?.();
+                        expect(alert.mock.lastCall?.[1]).toContain(replayFailure);
+                    }
+                }
+                if (replayFailure === 'task_version_conflict') return;
+                const delivered = replayFailure === 'outcome_unknown' ? await submit() : result;
+                expect(delivered, JSON.stringify({ delivered, taskEvents, sendRequests }))
+                    .toMatchObject({ type: 'success', localId: retained.localId });
+                expect(takeRequestIds).toHaveLength(replayFailure === 'outcome_unknown' ? 3 : 2);
+                expect(new Set(takeRequestIds).size).toBe(1);
+                expect(takeWrites).toBe(1);
+                expect(sendRequests).toEqual([retained.localId]);
+                expect([...pendingText.keys()]).toEqual([retained.localId]);
+                return;
+            }
             if (textOnly) {
-                const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
                 const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } =
                     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-                const sourceAddress = { kind: 'newSession' as const, draftId };
                 await act(async () => { creation.getCurrent().handleCreateSession(); });
                 await vi.waitFor(() => expect(pendingText.size).toBe(1));
                 await flushSessionDraftLocally({ scope, address: sourceAddress });
@@ -1006,9 +1617,20 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => { composer.getCurrent().controller.handleSend(); });
             if (taskScenario) {
                 const { Modal } = await import('@/modal');
-                const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-                if (taskScenario === 'structured') {
-                    await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ') ?? '').toContain('unsupported_operation'));
+                if (taskScenario === 'structured' || taskScenario === 'home-task-base') {
+                    if (taskScenario === 'structured') {
+                        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.lastCall?.join(' ') ?? '').toContain('unsupported_operation'));
+                    } else {
+                        await vi.waitFor(() => expect(reportTaskBaseSettlement).toHaveBeenCalled());
+                        expect(reportTaskBaseSettlement).toHaveBeenCalledWith(expect.objectContaining({
+                            status: 'rejected', errorCode: 'task_base_unavailable',
+                            failure: expect.objectContaining({ details: {
+                                status: 'refused', reason: 'task_base_unavailable',
+                                baseUnavailable: { predecessor: { ownerAccountId: scope.accountId, taskId: 'predecessor' },
+                                    choices: ['branch', 'default'] },
+                            } }),
+                        }));
+                    }
                     expect(received).toEqual([]);
                     expect(taskEvents).toEqual([]);
                     expect(takeRequestIds).toEqual([]);
@@ -1056,14 +1678,30 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     }
                     await act(async () => { composer.getCurrent().controller.handleSend(); });
                 }
-                if (taskScenario === 'send-refused' || taskScenario === 'upload-retry') {
+                if (taskScenario === 'send-unknown') {
                     await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
-                    const issuedSend = taskScenario === 'send-refused' ? ['send'] : [];
+                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                    expect(taskEvents).toEqual(['create', 'take', 'upload', 'send']);
+                    expect(archives).toEqual([]);
+                    return;
+                }
+                if (messageRefused || taskScenario === 'upload-retry') {
+                    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                    const issuedSend = messageRefused ? ['send'] : [];
                     expect(taskEvents).toEqual(['create', 'take', 'upload', ...issuedSend, 'release']);
                     expect(releasedTaskVersion).toBe(6);
                     expect(Modal.alert).toHaveBeenLastCalledWith('newSession.initialInputRejectedTitle',
-                        taskScenario === 'send-refused' ? 'session.pendingMessages.admissionRejected.storageUnavailable'
+                        messageRefused ? 'session.pendingMessages.admissionRejected.storageUnavailable'
                             : 'attachments.alerts.homePictureUploadUnavailable');
+                    if (taskScenario !== 'refused-reopen') expect(archives).toEqual(shouldArchive ? [sessionId] : []);
+                    if (taskScenario === 'archive-failed') {
+                        const { readPresentationNotices, retirePresentationNotice } =
+                            await import('@/components/sessions/presentation/presentationNotices');
+                        const notice = readPresentationNotices().find(notice => notice.key === `task-start-archive:${scope.serverId}:${sessionId}`);
+                        expect(notice).toMatchObject({ severity: 'warning', message: 'sessionInfo.failedToArchiveSession' });
+                        if (notice) retirePresentationNotice(notice.key);
+                    }
                     const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
                     expect(retainedDraft?.input).toContain(prompt);
                     expect(retainedDraft?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 6 } } } });
@@ -1073,12 +1711,67 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     expect(storage.getState().sessionPending[sessionId]?.messages
                         .find(message => message.localId === localId)).toBeUndefined();
                     expect(creation.params.router.replace).not.toHaveBeenCalled();
+                    expect(composer.getCurrent().controller.agentInputAttachments).toEqual([expect.objectContaining({ label: 'first.png' })]);
+                    if (taskScenario === 'archive-failed' || taskScenario === 'rejoined') return;
+                    expect(readPictureNames()).toEqual([]);
+                    await vi.waitFor(() => expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe(''));
+                    if (taskScenario === 'refused-reopen') {
+                        const { flushSessionDraftLocally, resetSessionDraftRepositoryForTests, listNewSessionDraftProjections,
+                            prepareLocalSessionDraftScope } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                        const { flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+                        await flushSessionDraftLocally({ scope, address: sourceAddress });
+                        await flushSessionDraftLocally({ scope, address });
+                        await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, scope));
+                        await flushAttachmentDraftsForKey(attachmentKey);
+                        await composer.unmount();
+                        await creation.unmount();
+                        originalUnmounted = true;
+                        resetSessionDraftRepositoryForTests();
+                        await prepareLocalSessionDraftScope(scope);
+                        const reopenedId = await openTaskDraft('task-1', 6, 'instructions');
+                        try {
+                            expect(reopenedId).toBe(draftId);
+                            expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId)).toEqual([draftId]);
+                            expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+                                input: sourceDocument?.text, agentTarget: target, composerAttachmentSeeds: retainedDraft?.composerAttachmentSeeds,
+                            });
+                            const reopened = await mountComposer(reopenedId, createNewSessionPromptStore(
+                                readNewSessionDraftFromRepository({ scope, draftId })?.input ?? '',
+                            ), creation, true);
+                            try {
+                                await vi.waitFor(() => expect(reopened.getCurrent().controller.agentInputAttachments)
+                                    .toEqual([expect.objectContaining({ label: 'first.png' })]));
+                                expect(reopened.getCurrent().document.readCurrentDocumentSnapshot()).toMatchObject({
+                                    text: sourceDocument?.text, references: sourceDocument?.references,
+                                    attachments: [expect.objectContaining({ presentation: expect.objectContaining({ label: 'The Task' }) })],
+                                });
+                            } finally {
+                                await reopened.unmount();
+                            }
+                            const otherId = await openTaskDraft('task-2', 4, 'question');
+                            try {
+                                expect(otherId).not.toBe(draftId);
+                                expect(readNewSessionDraftFromRepository({ scope, draftId: otherId })?.input).toBe('');
+                                expect(listNewSessionDraftProjections(scope).map(draft => draft.draftId).sort()).toEqual([draftId, otherId].sort());
+                            } finally {
+                                await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId: otherId } });
+                            }
+                            expect(archives).toEqual([sessionId]);
+                            expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value ?? '').toBe('');
+                            expect(readPictureNames()).toEqual([]);
+                        } finally {
+                            if (reopenedId !== draftId) await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId: reopenedId } });
+                        }
+                        return;
+                    }
                     uploadRefused = false;
-                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
                     await act(async () => { composer.getCurrent().controller.handleSend(); });
                     await vi.waitFor(() => expect(retries).toHaveLength(issuedSend.length + 1));
                     expect(taskEvents).toEqual(['create', 'take', 'upload', ...issuedSend, 'release', 'create', 'take', 'upload', 'send']);
                     expect(takeWrites).toBe(2);
+                    expect(retries.at(-1)).toMatchObject({ sessionId: replacementSessionId, message: prompt });
+                    expect(retries.at(-1)?.localId).not.toBe(localId);
+                    expect(archives).toEqual([sessionId]);
                     expect(received[1]).toMatchObject({ creationKey: expect.any(String) });
                     expect(SessionSpawnNewHomeActionInputV2Schema.parse(received[1]).creationKey).not.toBe(start.creationKey);
                     await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
@@ -1204,6 +1897,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
             expect(spawnRequests).toEqual([]);
+        } catch (error) {
+            testFailure = error;
+            throw error;
         } finally {
             lostSend.resolve();
             if (!originalUnmounted) {
@@ -1212,9 +1908,13 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             clearSessionAttachmentDrafts(attachmentScope);
             releaseAttachments();
-            await deleteSessionDraft({ scope, address });
-            clearNewSessionAttachmentDrafts(draftId, scope);
-            await deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } });
+            clearNewSessionAttachmentDrafts(flowId, scope);
+            try {
+                await cleanUpDrafts();
+            } catch (cleanupError) {
+                if (testFailure) throw new AggregateError([testFailure, cleanupError], 'Launch assertion and draft cleanup failed');
+                throw cleanupError;
+            }
         }
     });
 
@@ -1237,6 +1937,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
             await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
         const { resolveAttachmentSourceName } = await import('@/components/sessions/attachments/attachmentDraftPresentation');
+        const { selectComposerAttachmentDrafts } = await import('@/components/sessions/attachments/attachmentDraftModel');
         const { retainAttachmentDraftsForKey, flushAttachmentDraftsForKey } =
             await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
@@ -1363,14 +2064,19 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             }
             const second = await reopen();
             try {
-                await vi.waitFor(() => expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
-                    .toEqual(['first.png']));
+                // The replacement text no longer holds the first picture's chip, so the composer hides that picture.
+                // The lost Start still owns it and sends it again below.
+                await vi.waitFor(() => {
+                    expect(second.composer.getCurrent().attachmentDraftIds).toHaveLength(1);
+                    expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
+                        .toEqual(edited ? [] : ['first.png']);
+                });
                 if (edited) {
                     await act(async () => second.composer.getCurrent().addPickedAttachments([
                         { kind: 'web', file: new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1])], 'next.png', { type: 'image/png' }) },
                     ]));
                     expect(second.composer.getCurrent().agentInputAttachments.map(picture => picture.label))
-                        .toEqual(['first.png', 'next.png']);
+                        .toEqual(['next.png']);
                 }
                 await act(async () => second.composer.getCurrent().handleSend());
                 await vi.waitFor(() => expect(starts).toHaveLength(2));
@@ -1382,7 +2088,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     expect(readNewSessionDraftFromRepository({ scope, draftId })?.input ?? '')
                         .toEqual(edited ? expect.stringContaining(`${replacementPrompt} [next.png]`) : '');
                     expect(readOrdinaryNewSessionDraftId(scope)).toBe(edited ? draftId : null);
-                    expect(readSessionAttachmentDrafts(attachmentScope)
+                    // The Session's composer shows what the refused message carried: its text there has no chip.
+                    expect(selectComposerAttachmentDrafts(readSessionAttachmentDrafts(attachmentScope), [])
                         .map(draft => resolveAttachmentSourceName(draft.source))).toEqual(refused ? ['first.png'] : []);
                 });
             } finally { await second.close(); }
@@ -1624,7 +2331,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 dispatches: change === 'refresh' ? 1 : 0, attempt: null, creating: false,
             });
             expect(readSpawnAttemptCustodyState(scope)).toEqual({ status: 'missing' });
-            expect(settlements).toEqual([{ status: 'rejected' }]);
+            expect(settlements).toEqual([expect.objectContaining({ status: 'rejected' })]);
             // Said above the composer while it is still this Account's; after a sign-out only a dialog can.
             expect(alert.mock.calls.length > 0 || hook.getCurrent().startFailureLine !== null).toBe(true);
             expect(hook.params.promptStore.getPrompt()).toBe('Keep this launch draft');
@@ -1707,6 +2414,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { applyConnectedAccountCatalogSnapshot, getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
         const { useNewSessionConnectedServices } = await import('../modules/useNewSessionConnectedServices');
+        const { t } = await import('@/text');
         const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { buildNewSessionAuthoringDraftFromPersistedDraft } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
@@ -1774,7 +2482,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     input: draft.input, selectedMachineId: 'm1', agentType: draft.agentType, agentTarget,
                 });
                 expect(newSessionBackgroundLaunches.read()).toEqual({ starting: 0, latest: null });
-            } else expect(newSessionBackgroundLaunches.read()).toMatchObject({ starting: 0, latest: { kind: 'failed' } });
+            } else expect(newSessionBackgroundLaunches.read()).toMatchObject({ starting: 0, latest: { kind: 'failed', title: t('session.startFailure.title') } });
         } finally {
             instructionsCreateGate?.resolve();
             spawnOperationTerminal?.resolve();
@@ -2637,7 +3345,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (thrown instanceof TypeError) expect(progress).toMatchObject({ failureCause: { errorClass: 'TypeError' } });
         } finally { await hook.unmount(); }
     });
-    it.each(['sent here', 'reloaded while it installs', 'reloaded after a start straight from the preset',
+    it.each(['sent here', 'sent with the container project folder', 'reloaded while it installs', 'reloaded after a start straight from the preset',
         'reloaded when only the computer is known', 'reloaded with nothing installing', 'reloaded out of reach',
         'reloaded and its sign-in is refused'] as const)(
         'continues the Composer requester enrollment question through the real managed Action (%s)', async journey => {
@@ -2653,11 +3361,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const nacl = (await import('tweetnacl')).default;
         const ordinary = await createManagedDraft();
-        const installationPublicKey = encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url');
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
         const preset = createDelegatedManagedPresetFixture({ preset: { id: 'team-preset', homeId: runtime.serverIdentityId,
             revision: 1, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team' }, launch: ordinary.receipt.launch,
             controller: ordinary.receipt.controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
-            custodianAccountId: 'company', installationPublicKey, descriptor: { id: 'native', title: 'Compute', icon: 'server',
+            custodianAccountId: 'company', installationMlDsa65PublicKey, descriptor: { id: 'native', title: 'Compute', icon: 'server',
                 resourceKind: 'VM', schemaVersion: 1, launchSchema: { type: 'object', properties: {}, additionalProperties: false },
                 resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
                 billing: ordinary.receipt.billing, retention: ordinary.receipt.retentionCapabilities,
@@ -2703,7 +3411,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 id: preset.id, revision: preset.revision, contentEncryptionMode: preset.contentEncryptionMode,
             },
             controller: ordinary.receipt.controller,
-            controllerAccess: { custodian: { accountId: 'company' }, installationPublicKey },
+            controllerAccess: { custodian: { accountId: 'company' }, installationMlDsa65PublicKey },
             allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now',
             intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const admittedSnapshot = prepareManagedOpaquePresetReportV1({
@@ -2791,7 +3499,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 return await acquire.handle(url, init) ?? await listOperations.handle(url, init) ?? await getOperation.handle(url, init);
             }
             if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return Response.json({ kind: 'resolved', controller,
-                controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } } });
+                controllerAccess: { installationMlDsa65PublicKey, custodian: { accountId: 'company' } } });
             if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
             if (path === '/v1/auth/response') {
                 pairingApprovals.push(JSON.parse(String(init?.body)));
@@ -2825,9 +3533,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             else answer = response.answer.approved;
             return { ok: true, result: { ok: true, result: { ok: true } } };
         };
+        const requestsContainerFolder = journey === 'sent with the container project folder';
         const enrolled = vi.fn();
         let hook: Awaited<ReturnType<typeof mount>>;
-        if (journey !== 'sent here') {
+        if (journey !== 'sent here' && !requestsContainerFolder) {
             const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
             const { t } = await import('@/text');
             const acquisition = { requestId: 'sent-before-reload', selection: selection.selection, managedId: row.id,
@@ -2882,8 +3591,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         }
         hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, managedMachineAcquisition: null, selectedMachineId: null, selectedMachine: null,
-            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Do the submitted work',
-                agentTarget, connectedServices: null }),
+            ...(requestsContainerFolder ? { selectedPath: '', directoryKind: 'devcontainerWorkspace' as const } : {}),
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: requestsContainerFolder ? '' : '/tmp',
+                ...(requestsContainerFolder ? { directoryKind: 'devcontainerWorkspace' as const } : {}),
+                prompt: 'Do the submitted work', agentTarget, connectedServices: null,
+            }),
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async machineId => {
                 enrolled(machineId);
                 await hook.rerender({ ...hook.params, selectedMachineId: machineId, selectedMachine: createMachineFixture({ id: machineId }) });
@@ -2903,6 +3616,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             })).toHaveLength(1));
             expect(enrolled).toHaveBeenCalledWith('m1');
             expect(spawnRequests[0]?.executionTarget).toEqual({ serverId: runtime.serverId, machineId: 'm1' });
+            if (requestsContainerFolder) {
+                expect(spawnRequests[0]?.directory).toEqual({ kind: 'devcontainerWorkspace' });
+            }
             expect(pairingApprovals).toEqual([expect.objectContaining({ responseKind: 'tokenOnly' })]);
             expect(operationReads).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
                 managed: { homeId: row.homeId, managedId: row.id }, operationId: operation.operationId,
@@ -3380,7 +4096,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 await send;
             });
             expect(spawnRequests).toEqual([]);
-            expect(settlements).toEqual([{ status: 'rejected' }]);
+            expect(settlements).toEqual([expect.objectContaining({ status: 'rejected' })]);
             expect(attempts.map(attempt => attempt.status)).not.toContain('spawning');
             expect(hook.params.setIsCreating).not.toHaveBeenLastCalledWith(true);
             expect(hook.params.promptStore.getPrompt()).toBe('Keep this authored work');
@@ -4115,10 +4831,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             phase: 'rpc.admission.machine', errorCode: 'machine_unavailable', errorClass: 'Error', httpStatus: null,
         } },
         { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' },
-    ] satisfies SessionSpawnNewResultV1[])('creates authored Instructions before ordinary Send and retains the qualified reference after $type', async result => {
+    ] satisfies SessionSpawnNewResultV1[])('creates untitled Bot Instructions before ordinary Send and retains the qualified reference after $type', async result => {
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         const draftId = 'authored-instructions-ordinary-send';
-        const instructionsDraft = { title: 'Build helper remit', markdown: 'Preserve the project conventions.' };
+        const instructionsDraft = { title: '', markdown: 'Preserve the project conventions.' };
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');

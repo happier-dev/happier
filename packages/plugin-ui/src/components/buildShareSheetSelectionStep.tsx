@@ -41,9 +41,13 @@ export function ShareHelp<TRow extends ShareGrantRowModel>(props: Readonly<{
         return presentation?.help ? [{ label: presentation.label, text: presentation.help }] : [];
     });
     return <HappierShareHelp host={presentationHost} testID={props.testID} levels={lines}
-        noteIcon={props.markNote === false ? undefined : <props.host.Icon name="info" />}
+        plain={props.adapter.rosterOnly !== undefined}
+        noteIcon={props.markNote === false || props.adapter.rosterOnly ? undefined : <props.host.Icon name="info" />}
         note={[...(props.adapter.notes ?? []), ...(props.adapter.linkPath && !props.adapter.linkUrl ? [props.host.text('shareSheet.membersOnlyLink')] : [])].join(' ')} />;
 }
+
+/** A panel that only says who is in shows the people, so their faces are larger than an option's mark. */
+const ROSTER_FACE_SIZE_PX = 32;
 
 export type ShareSheetStepInput<TRow extends ShareGrantRowModel> = Readonly<{
     host: ShareSheetHost;
@@ -109,15 +113,26 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const helpInFooter = input.presentation === 'inline' && !adapterSections.leading?.length;
     // On a People tab the viewer's "you" sits beside their name, so the line under it says who they are (their handle).
     const markViewer = (principal: SharePrincipalPresentation) => input.tabbed === true && principal.viewer === true;
+    const rosterOnly = adapter.rosterOnly;
     const subtitle = (principal: SharePrincipalPresentation, row?: TRow, extra?: readonly (string | undefined)[]) =>
-        [principalKindLabel(principal, host), markViewer(principal) ? principal.handle : principal.secondaryLabel,
+        [principalKindLabel(principal, host), markViewer(principal) || (rosterOnly && principal.viewer) ? principal.handle : principal.secondaryLabel,
             ...(adapter.principalTags?.(principal, row) ?? []), ...(extra ?? [])].filter(Boolean).join(' · ');
+    // Where the panel only says who is in, the viewer is "You" and a part nobody can change here is said under the name.
+    const rosterName = (principal: SharePrincipalPresentation) => rosterOnly && principal.viewer === true
+        ? principal.secondaryLabel ?? principal.displayName : principal.displayName;
+    const rosterPart = (principal: SharePrincipalPresentation, part: string | undefined, row?: TRow) =>
+        [part, ...(adapter.principalTags?.(principal, row) ?? [])].filter(Boolean).join(' · ');
     const viewerMark = (principal: SharePrincipalPresentation) => markViewer(principal) ? { titleQualifier: host.text('homeGovernance.person.you') } : {};
     const accessiblePrincipal = (principal: SharePrincipalPresentation, row?: TRow) =>
         [principal.accessibilityLabel, ...(adapter.principalTags?.(principal, row) ?? []),
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
-    const visual = (principal: SharePrincipalPresentation) => () => <SharePrincipalVisual host={host} principal={principal}
-        testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
+    const person = rosterOnly ? { person: true as const } : {};
+    const visual = (principal: SharePrincipalPresentation) => () => {
+        const face = <SharePrincipalVisual host={host} principal={principal}
+            {...(rosterOnly ? { size: ROSTER_FACE_SIZE_PX } : {})} testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
+        // A row scales an icon that names a size in pixels to its own; composed, the face keeps the roster's.
+        return rosterOnly ? <>{face}</> : face;
+    };
     const excluded = new Set(model.grants.map(({ principal }) => principal.directoryKey ?? principal.key));
     if (model.owner) excluded.add(model.owner.principal.key);
 
@@ -126,9 +141,10 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const singleLevel = new Set(Object.values(levels).flatMap(level => level ? [level.label] : [])).size <= 1;
     const current: SelectionListOption[] = [];
     const upcoming: SelectionListOption[] = [];
-    if (model.owner) current.push({ id: model.owner.principal.key, label: model.owner.principal.displayName,
-        ...viewerMark(model.owner.principal), subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
-        icon: visual(model.owner.principal), rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> });
+    if (model.owner) current.push({ id: model.owner.principal.key, label: rosterName(model.owner.principal),
+        ...viewerMark(model.owner.principal), subtitle: rosterOnly ? rosterPart(model.owner.principal, host.text('shareSheet.owner')) : subtitle(model.owner.principal),
+        accessibilityLabel: accessiblePrincipal(model.owner.principal), icon: visual(model.owner.principal), ...person,
+        ...(rosterOnly ? {} : { rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> }) });
     for (const row of model.grants) {
     const removeOnRow = singleLevel && model.editable && row.removal.kind === 'allowed' && !adapter.renderGrantDetails;
     const removeLabel = adapter.removalLabels?.(row)?.request ?? host.text('shareSheet.remove');
@@ -136,20 +152,22 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     // A change that failed is not a held level: at rest the row offers its way back where the level would be.
     const retryOnRow = model.editable && failure?.retryable === true;
     const retryLabel = host.text('common.retry');
-    const described = subtitle(row.principal, row);
+    const saysPart = rosterOnly !== undefined && !model.editable;
+    const part = levels[row.level.value]?.label;
+    const described = saysPart ? rosterPart(row.principal, part, row) : subtitle(row.principal, row);
     (row.upcoming ? upcoming : current).push({
         id: row.principal.key, testID: `${idPrefix}${ns}-grant-${row.principal.key}`,
-        label: row.principal.displayName, ...viewerMark(row.principal),
-        subtitle: subtitle(row.principal, row, [failure?.message]),
+        label: rosterName(row.principal), ...viewerMark(row.principal),
+        subtitle: [described, failure?.message].filter(Boolean).join(' · '),
         ...(failure ? { subtitleContent: () => <ShareRowFailure host={host} described={described} message={failure.message} /> } : {}),
         // A domain tag or failure on a grant is the reason it behaves differently; it wraps rather than truncates on a phone.
         subtitleLines: 2,
         accessibilityLabel: accessiblePrincipal(row.principal, row),
-        icon: visual(row.principal),
+        icon: visual(row.principal), ...person,
         loading: row.operation.kind === 'saving' || row.operation.kind === 'removing',
         onSelect: () => input.onExpand(row.principal.key),
         rightAccessoryOutsidePressable: true,
-        rightAccessory: retryOnRow
+        ...(saysPart ? {} : { rightAccessory: retryOnRow
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={retryLabel} endsRow
                 testID={`${idPrefix}${ns}-retry:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${retryLabel}`}
@@ -162,7 +180,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
                 // Open the row so a removal that asks for confirmation shows it in place.
                 onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant, row.principal.key); }} />
             : () => <ShareLevelControl useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} editable={model.editable}
-                onExpand={() => input.onExpand(row.principal.key)} testID={`${idPrefix}${ns}-level:${row.principal.key}`} />,
+                onExpand={() => input.onExpand(row.principal.key)} testID={`${idPrefix}${ns}-level:${row.principal.key}`} /> }),
         expandedContentInset: 'text',
         ...(removeOnRow ? {} : { expandedContent: () => <ShareGrantRow useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} context={context}
             retryAtRest={retryOnRow} /> }),
@@ -246,12 +264,16 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     // access follows them instead of pushing them below the fold.
     const searching = !input.directoryKind && model.directory.query.trim().length > 0;
     const roster: SelectionListSectionDescriptor[] = [];
-    if (!input.directoryKind) {
+    // Whoever is chosen but not shared with yet stands above a directory too: the commit can be pressed from there.
+    const chosen: readonly SelectionListSectionDescriptor[] = upcoming.length > 0
+        ? [{ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming }] : [];
+    if (input.directoryKind) sections.push(...chosen);
+    else {
         // Last-good rows stay while the owner cannot be reached, but must not read as the current answer.
         // Last-good rows keep their heading on a People tab too: it is the only word saying they may be out of date.
         roster.push({ kind: 'static', id: 'current', ...(model.stale ? { title: host.text('shareSheet.whoHasAccessStale') }
-            : input.tabbed ? {} : { title: host.text('shareSheet.whoHasAccess') }), options: current });
-        if (upcoming.length > 0) roster.push({ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming });
+            : input.tabbed ? {} : { title: rosterOnly?.title ?? host.text('shareSheet.whoHasAccess') }), options: current });
+        roster.push(...chosen);
         roster.push(...adapterSections.afterAccess ?? []);
         const publicLink = adapter.publicLink;
         if (publicLink) roster.push({ kind: 'static', id: 'public-link', options: [{
@@ -281,7 +303,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         const failed = model.directory.sections.find((section) => section.kind === kind);
         if (failed?.status === 'error' && failed.error) failureOwner.set(failed.error.message, kind);
     }
-    if (model.editable) for (const kind of SHARE_DIRECTORY_KINDS) {
+    if (model.editable && !rosterOnly) for (const kind of SHARE_DIRECTORY_KINDS) {
         if (input.directoryKind && input.directoryKind !== kind) continue;
         const source = model.directory.sections.find((section) => section.kind === kind);
         if (!source) continue;
@@ -373,6 +395,6 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     if (handoffs.length) sections.push({ kind: 'static', id: 'handoffs', options: handoffs });
 
     return { id: shareSheetStepId(ns), // The field shows where the owner lists somebody to add, or the adapter answers it itself.
-        ...(model.editable && (model.directory.sections.length > 0 || adapter.searchPlaceholder) ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
+        ...(model.editable && !rosterOnly && (model.directory.sections.length > 0 || adapter.searchPlaceholder) ? { inputPlaceholder: adapter.searchPlaceholder ?? host.text('shareSheet.addPlaceholder') } : {}),
         autoFocusFirstOption: false, disableInputFilter: true, emptyStateLabel: host.text('common.noMatches'), sections, helpInFooter };
 }

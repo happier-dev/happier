@@ -26,9 +26,9 @@ export function readSkillArtifactContent(artifact: Pick<AccountArtifact, 'artifa
   let sourceFolderName: string | undefined;
   try { sourceFolderName = readSkillLockV1(artifact.header).sourceFolderName; }
   catch { return null; }
-  return { item: { ...frontmatter, name: frontmatter.name, description: frontmatter.description ?? '',
+  return { item: { ...frontmatter, name: content.agentName, description: frontmatter.description ?? '',
     ...(sourceFolderName ? { sourceFolderName } : {}),
-    skillId: artifact.artifactId, digest: content.digest, updatedAt: artifact.updatedAt }, body: content.body };
+    skillId: artifact.artifactId, digest: content.digest, updatedAt: artifact.updatedAt }, body: content.agentBody };
 }
 
 /** The one read a launch needs: an Account's library, or the copies a start on another person's Machine brought. */

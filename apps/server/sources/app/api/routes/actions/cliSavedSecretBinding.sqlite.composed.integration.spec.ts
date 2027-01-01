@@ -14,7 +14,7 @@ import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { withConfiguredDaemonTestHome } from '../../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createDaemonDeploymentActionDeps } from '../../../../../../cli/src/deployments/createDaemonDeploymentActionDeps';
-import { createS0DeploymentDaemonIngress, readS0ControllerCredentials } from '../../../../../../cli/src/deployments/deploymentDaemonIngress.composed.testkit';
+import { createS0DeploymentDaemonIngress, readS0ControllerCredentials, readS0Installation } from '../../../../../../cli/src/deployments/deploymentDaemonIngress.composed.testkit';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { adoptServerProfileHomeConnectionDescriptor } from '../../../../../../cli/src/server/serverProfiles';
 import { configuration } from '../../../../../../cli/src/configuration';
@@ -49,9 +49,8 @@ it('materializes a CLI Saved Secret binding through its own Account without daem
                 expectedProfileId: configuration.activeServerId, createIfMissing: true, observation: 'exact' });
             const credentials = readS0ControllerCredentials(home);
             await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
-            await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, createdAt: 1,
-                installationId: home.installationId, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
-                privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
+            await writeFile(configuration.installationIdentityFile, JSON.stringify({
+                ...readS0Installation(home),
                 xWingSeed: Buffer.from(installationXWingSeedFixture(home.keys.publicKey)).toString('base64url') }), { mode: 0o600 });
             const identity = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => home.serverId,
                 resolveHostIdentity: async () => ({ custodianAccountId: home.accountId, machineId: home.machineId,

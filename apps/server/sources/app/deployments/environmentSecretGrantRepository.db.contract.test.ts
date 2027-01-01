@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
@@ -63,7 +64,7 @@ describe('Environment installation grants and complete resource captures', () =>
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
         await db.machine.create({ data: { id: machineId, installationId,
-            installationPublicKey: new Uint8Array(nacl.box.keyPair().publicKey), accountId: owner.id, ...publishedMachine } });
+            installationMlDsa65PublicKey: new Uint8Array(nacl.box.keyPair().publicKey), accountId: owner.id, ...publishedMachine } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Repeated allocation', audience: [] }));
         if (!source.ok) throw new Error(source.error);
@@ -138,7 +139,7 @@ describe('Environment installation grants and complete resource captures', () =>
         const a = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         const b = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         await db.machine.createMany({ data: [a, b].map(machine => ({ id: machine.machineId,
-            installationId: machine.installationId, installationPublicKey: new Uint8Array(nacl.box.keyPair().publicKey),
+            installationId: machine.installationId, installationMlDsa65PublicKey: new Uint8Array(nacl.box.keyPair().publicKey),
             accountId: owner.id, ...publishedMachine })) });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Accepted grant custody', audience: [] }));
@@ -635,11 +636,11 @@ describe('Environment installation grants and complete resource captures', () =>
         const owner = await createEncryptionFixtureAccount(mode);
         const controller = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         const target = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
-        const installationKeys = [nacl.sign.keyPair(), nacl.sign.keyPair()];
+        const installationKeys = [installationKeyPairFixture(), installationKeyPairFixture()];
         await db.machine.createMany({ data: await Promise.all([controller, target].map(async (machine, index) => {
             const machineKey = nacl.randomBytes(32);
             return { id: machine.machineId,
-                installationId: machine.installationId, installationPublicKey: new Uint8Array(installationKeys[index]!.publicKey),
+                installationId: machine.installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeys[index]!.publicKey),
                 installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(installationKeys[index]!.secretKey)).xWingPublicKey),
                 accountId: owner.id, ...(mode === 'plain' ? publishedMachine : {
                     metadata: privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({ host: 'Binding custody', platform: 'linux',

@@ -1,5 +1,5 @@
 import { readBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2, type BackendTargetRefV2Input, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, listAgentExecutionTargetsV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { AcpCatalogRecordV1, AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import type { AgentId } from '@/agents/catalog/catalog';
@@ -53,6 +53,8 @@ export type ResolvedBackendCatalogEntry = Readonly<{
     subtitle: string | null;
     cliAuthBackgroundCheckSafe: boolean;
 }>;
+
+type CanonicalBackendCatalogEntry = ResolvedBackendCatalogEntry & Readonly<{ backendTarget: AgentExecutionTargetV1 }>;
 
 function isResolvedEntryEnabled(
     backendEnabledByTargetKey: Readonly<Record<string, boolean>> | null | undefined,
@@ -133,6 +135,17 @@ function buildCollapsedDiscoveredBackendIdSet(params: Readonly<{
     return collapsedBackendIds;
 }
 
+export function readConfiguredAgentCatalogEntryTitle(entry: ResolvedBackendCatalogEntry | null | undefined): string | undefined {
+    return entry?.kind === 'configuredBackend' ? entry.title : undefined;
+}
+
+export function readConfiguredAgentCatalogTitle(
+    entries: readonly ResolvedBackendCatalogEntry[],
+    targetKey: string | null | undefined,
+): string | undefined {
+    return targetKey ? readConfiguredAgentCatalogEntryTitle(entries.find(entry => entry.backendTargetKey === targetKey)) : undefined;
+}
+
 export function getResolvedBackendCatalogEntries(params: Readonly<{
     enabledAgentIds: readonly string[];
     acpCatalogSnapshot?: AcpCatalogSnapshotV1;
@@ -142,8 +155,8 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     collapseConfiguredBackendProviderSentinels?: boolean;
     discoveredBackendIds?: readonly string[];
     includeDisabled?: boolean;
-}> & MergedProjectionInputs): Array<ResolvedBackendCatalogEntry & { enabled: boolean }> {
-    const entriesByTargetKey = new Map<string, ResolvedBackendCatalogEntry>();
+}> & MergedProjectionInputs): Array<CanonicalBackendCatalogEntry & { enabled: boolean }> {
+    const entriesByTargetKey = new Map<string, CanonicalBackendCatalogEntry>();
     // The Account ACP row owns only user-configured backends. Bundled and
     // installed Agents come from their own catalog projections and remain
     // usable while that independent row is loading or unavailable.
@@ -339,7 +352,7 @@ function resolveProjectionIconAgentId(
 function createProjectedAgentTargetEntry(
     agentId: string,
     params: MergedProjectionInputs,
-): ResolvedBackendCatalogEntry | null {
+): CanonicalBackendCatalogEntry | null {
     try {
         return createBuiltInTargetEntry(agentId, params);
     } catch {
@@ -347,7 +360,7 @@ function createProjectedAgentTargetEntry(
     }
 }
 
-function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInputs): ResolvedBackendCatalogEntry | null {
+function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInputs): CanonicalBackendCatalogEntry | null {
     if (!agentId || agentId === LEGACY_COMPAT_PRIMARY_AGENT_ID) {
         return null;
     }
@@ -375,7 +388,7 @@ function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInput
         },
     });
     if (!agentTarget) return null;
-    const canonicalTarget: PersistedBackendTargetRefV2 = agentTarget;
+    const canonicalTarget = agentTarget;
     const usesPluginAgentSettingsBackend = settingsBackendId !== null;
     const backendTargetKey = formatBackendTargetKeyV2(canonicalTarget);
     const settingsBackendProjection = settingsBackendId
@@ -440,7 +453,7 @@ function createBuiltInTargetEntry(agentId: string, params: MergedProjectionInput
     };
 }
 
-function createDiscoveredTargetEntry(target: BackendTargetRefV2, params: MergedProjectionInputs): ResolvedBackendCatalogEntry | null {
+function createDiscoveredTargetEntry(target: BackendTargetRefV2, params: MergedProjectionInputs): CanonicalBackendCatalogEntry | null {
     // Only the ready Account catalog admits configured definitions. Preferences
     // and stale daemon backend ids cannot recreate a deleted definition.
     if (target.configuredBackendId) return null;

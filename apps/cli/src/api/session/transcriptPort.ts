@@ -15,6 +15,13 @@ export {
   type CommittedTranscriptUserMessageOptions,
 } from '@happier-dev/agent-session-host/transcriptPort';
 
+export class SessionTranscriptBirthUncommittedError extends Error {
+  constructor() {
+    super('Session transcript is unavailable before Home commits its start');
+    this.name = 'SessionTranscriptBirthUncommittedError';
+  }
+}
+
 export type TranscriptSessionPort = StreamTranscriptSessionPort & Readonly<{
   sendAgentSessionMediaCommitted?: (
     provider: ACPProvider,

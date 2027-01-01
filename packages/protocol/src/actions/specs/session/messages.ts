@@ -336,7 +336,7 @@ function createSessionMessageActionSpecs(): readonly [
     approvalPresentation: { leadInputPaths: ['message'], technicalInputPaths: ['reply', 'timeoutSeconds'] },
     title: 'Send a message to a Session',
     sideEffectClass: 'external', changesAccount: false,
-    description: 'Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. When the person names a Session, look up its sessionId in the Session list first. For an unnamed follow-up, omit it. Voice sends only what the person wants a Session to hear or do. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
+    description: 'Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. When the person names a Session, look up its sessionId in the Session list first. For an unnamed follow-up, omit it. Voice sends only what the person wants a Session to hear or do. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Use Steer now (requestedAction: {v: 1, kind: "steer_now"}) when the receiving Session would otherwise do wrong or useless work in the next few minutes. Between Sessions this starts a resting Session promptly. On a working Session, ordinary delivery rules and receiver mutes still apply. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },

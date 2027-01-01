@@ -1448,7 +1448,7 @@ describe('VoiceSessionRuntime', () => {
     expect(getVoiceSessionSnapshot()).toEqual(lifecycle.getSnapshot());
     expect(getVoiceSessionSnapshot()).toMatchObject({
       adapterId: ELEVENLABS_PROVIDER_ID, sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
-      status: 'connected', mode: 'idle', canStop: true,
+      status: 'connected', mode: 'listening', canStop: true,
     });
   });
 
@@ -1503,7 +1503,7 @@ describe('VoiceSessionRuntime', () => {
   it('updates the store when an adapter subscription fires', async () => {
     const { options, lifecycle } = await mountGeneratedElevenLabsRuntime();
     const { getVoiceSessionSnapshot } = await import('./voiceSessionStore');
-    expect(getVoiceSessionSnapshot().mode).toBe('idle');
+    expect(getVoiceSessionSnapshot().mode).toBe('listening');
     if (!options.onModeChange) throw new Error('Real generated provider did not subscribe to SDK mode events');
     await act(async () => {
       options.onModeChange?.({ mode: 'speaking' });
@@ -2289,7 +2289,7 @@ describe('VoiceSessionRuntime', () => {
       expect(sdk.endSession).toHaveBeenCalledOnce();
       expect(sdk.startSession).toHaveBeenCalledOnce();
       // Teardown keeps Stop while the canonical owner publishes Ending.
-      expect(getVoiceSessionSnapshot()).toEqual({ ...active, presentationState: 'ending' });
+      expect(getVoiceSessionSnapshot()).toEqual({ ...active, mode: 'idle', presentationState: 'ending' });
       await act(async () => {
         stopped.resolve();
         await stopped.promise;
@@ -2481,7 +2481,7 @@ describe('VoiceSessionRuntime', () => {
         adapterId: ELEVENLABS_PROVIDER_ID, sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, status: 'connected',
       });
       await act(async () => { oldOptions.onModeChange?.({ mode: 'speaking' }); });
-      expect(getVoiceSessionSnapshot().mode).toBe('idle');
+      expect(getVoiceSessionSnapshot().mode).toBe('listening');
       expect(getVoiceSessionLifecycleController()).toBe(freshController);
     } finally {
       oldStopDeferred.resolve();

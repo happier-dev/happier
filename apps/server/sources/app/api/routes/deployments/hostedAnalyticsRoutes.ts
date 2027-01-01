@@ -67,10 +67,10 @@ export function registerHostedAnalyticsRoutes(app: Fastify, env: NodeJS.ProcessE
             DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
         ] },
         preHandler: app.authenticate,
-        schema: { body: z.strictObject({ operation: z.string(), input: z.unknown() }) },
+        schema: { body: z.strictObject({ operation: z.string(), input: z.unknown(), admissionOnly: z.optional(z.literal(true)) }) },
     }, async (request, reply) => send(reply, await analytics.queryHostedAnalytics(
         request.userId, readTeamOperationAuthenticationFromRequest(request, env), request.body.operation, request.body.input,
-        createRequestAbortSignal(reply),
+        createRequestAbortSignal(reply), request.body.admissionOnly,
     )));
     return analytics;
 }

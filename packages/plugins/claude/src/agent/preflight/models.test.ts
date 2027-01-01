@@ -21,6 +21,7 @@ const PROBE_SPAWNS_PER_BINARY = 3;
 
 type ExecRunFixtureOutput = Readonly<{
     exitCode?: number | null;
+    requestedBy?: 'none' | 'timeout';
     stdout?: string;
     stderr?: string;
 }>;
@@ -48,7 +49,7 @@ function createExecRunFixture(params: ExecRunFixtureOutput & Readonly<{
             return {
                 termination: {
                     observed: { kind: 'exit' as const, exitCode: output.exitCode ?? 0 },
-                    requestedBy: { kind: 'none' as const },
+                    requestedBy: { kind: output.requestedBy ?? 'none' },
                 },
                 stdout: new TextEncoder().encode(output.stdout ?? ''),
                 stderr: new TextEncoder().encode(output.stderr ?? ''),
@@ -155,7 +156,7 @@ describe('probeClaudeSupportsEffortRaw', () => {
         }
     });
 
-    it('returns one fail-closed installed effort capability fact', async () => {
+    it('distinguishes a CLI without effort from a probe with no answer', async () => {
         const supported = createExecRunFixture({
             stdout: '  --effort <level>',
             executablePath: '/managed/effort/claude',
@@ -168,6 +169,12 @@ describe('probeClaudeSupportsEffortRaw', () => {
             exitCode: 2,
             stderr: 'bad install',
             executablePath: '/managed/broken/claude',
+        });
+        const timedOut = createExecRunFixture({
+            executablePath: '/managed/timed-out/claude',
+            respond: (args) => args[0] === '--help'
+                ? { requestedBy: 'timeout', stdout: '--effort <level> --system-prompt-snapshot <on|off> --append-system-prompt-file <path>' }
+                : {},
         });
 
         await expect(probeClaudeSupportsEffortRaw({
@@ -185,11 +192,17 @@ describe('probeClaudeSupportsEffortRaw', () => {
             cwd: '/workspace',
             timeoutMs: 2_500,
         })).resolves.toBe(false);
-        await expect(probeClaudeSupportsEffortRaw({
-            exec: failed.exec,
-            cwd: '/workspace',
-            timeoutMs: 2_500,
-        })).resolves.toBe(false);
+        for (const fixture of [failed, timedOut]) {
+            await expect(probeClaudeInstalledSupportRaw({
+                exec: fixture.exec,
+                cwd: '/workspace',
+                timeoutMs: 2_500,
+            })).resolves.toEqual({
+                supportsEffort: null,
+                supportsSystemPromptSnapshotOff: false,
+                supportsStartupInstructions: false,
+            });
+        }
 
         expect(supported.runs).toEqual([
             ['--help'],

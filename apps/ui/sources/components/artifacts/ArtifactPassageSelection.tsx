@@ -1,4 +1,5 @@
 import * as React from 'react';
+import Color from 'color';
 import {
   Platform,
   Pressable,
@@ -35,6 +36,7 @@ import { useArtifactActionsClient } from './artifactActionsClient';
 import type { DocPassageMarginLocation } from './docPassageMargin';
 import { ArtifactProseBody } from './ArtifactProseBody';
 import type { DocBodySegment, DocSuggestionPaint } from './docSuggestionPaint';
+import { planDocInlineCards } from './docInlineCards';
 
 type Revision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 type Selected = Readonly<{
@@ -47,6 +49,10 @@ type Selected = Readonly<{
 export type ArtifactMarginPassage = Readonly<{
   id: string;
   location: DocPassageMarginLocation;
+  /** What stands there: a comment thread, or a reader's finding (`settled` once the person left it as it is). */
+  mark?: 'thread' | 'finding' | 'settled';
+  /** Its card stands right under its paragraph, beside a margin as well, instead of in it or on its own page. */
+  inline?: boolean;
 }>;
 
 export type ArtifactPassageMargin = Readonly<{
@@ -58,6 +64,8 @@ export type ArtifactPassageMargin = Readonly<{
   /** An ambiguous native block opens the existing complete thread list, never its first thread. */
   onOpenThreadList?: () => void;
   renderCard: (id: string) => React.ReactNode;
+  /** `false`: every card hangs in the text, so no column is kept beside it. */
+  column?: boolean;
   /**
    * A changed thread waiting for the text it belongs to now: the next captured selection is handed to
    * it (the same capture a new comment uses) instead of starting a new comment.
@@ -118,6 +126,8 @@ export function ArtifactPassageSelection(
     itemEncryptionMode?: 'plain' | 'e2ee';
     revision: Revision | null;
     margin?: ArtifactPassageMargin;
+    /** Marks and cards stand in the text, but no passage can be taken from it. */
+    readOnly?: boolean;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
     /** The Account on the Home this Doc was opened on, when its link names one. */
     scope?: ServerAccountScope;
@@ -139,14 +149,31 @@ export function ArtifactPassageSelection(
  * draws, carrying the notice, Open version and Attach to new text. It comes after the text so the Doc
  * never moves down when threads arrive; the Comments list marks it Changed. Placed threads open as pages.
  */
-function ChangedPassageCards(props: Readonly<{ margin: ArtifactPassageMargin | undefined }>) {
-  const ids = (props.margin?.passages ?? []).filter((passage) => passage.location.state === 'detached').map((passage) => passage.id);
+const ChangedPassageCards = React.memo(function ChangedPassageCards(props: Readonly<{ margin: ArtifactPassageMargin | undefined; besideMargin?: boolean }>) {
+  const ids = (props.margin?.passages ?? []).filter((passage) => passage.location.state === 'detached' && (!props.besideMargin || passage.inline)).map((passage) => passage.id);
   if (ids.length === 0 || !props.margin) return null;
   return (
     <View testID="artifact:passage-changed" style={styles.changed}>
       {ids.map((id) => <React.Fragment key={id}>{props.margin?.renderCard(id)}</React.Fragment>)}
     </View>
   );
+});
+
+/** The cards that stand in the body, right under the paragraph they are about. */
+const InlinePassageCards = React.memo(function InlinePassageCards(props: Readonly<{ ids: readonly string[] | undefined; margin: ArtifactPassageMargin | undefined }>) {
+  const { margin } = props;
+  if (!props.ids || !margin) return null;
+  return (
+    <View testID="artifact:passage-inline" style={styles.inline}>
+      {props.ids.map((id) => <React.Fragment key={id}>{margin.renderCard(id)}</React.Fragment>)}
+    </View>
+  );
+});
+
+/** The placed passages whose cards stand in the body. A thread opens on its own, as before. */
+function inlinePlacements(passages: readonly ArtifactMarginPassage[] | undefined) {
+  return (passages ?? []).flatMap((passage) => passage.inline && passage.location.state !== 'detached'
+    ? [{ id: passage.id, range: passage.location.range }] : []);
 }
 
 function overlapsBlock(range: Readonly<{ start: number; end: number }>, block: MarkdownSourceRangeAction): boolean {
@@ -157,7 +184,7 @@ function overlapsBlock(range: Readonly<{ start: number; end: number }>, block: M
 function activatePassageThreads(ids: readonly string[], margin: ArtifactPassageMargin | undefined, shownInMargin: boolean): void {
   if (ids.length > 1) margin?.onOpenThreadList?.();
   else if (ids.length === 1) {
-    if (shownInMargin) margin?.onFocus(ids[0]!);
+    if (shownInMargin || margin?.passages.some((passage) => passage.id === ids[0] && passage.inline)) margin?.onFocus(ids[0]!);
     else margin?.onOpen(ids[0]!);
   }
 }
@@ -170,6 +197,7 @@ function NativePassageSelection(
     revision: Revision;
     scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
+    readOnly?: boolean;
     onRequestNativeSelection?: (request: ArtifactNativeSelectionRequest) => void;
   }>,
 ) {
@@ -184,13 +212,13 @@ function NativePassageSelection(
   }, [reportShown]);
   const placed = React.useMemo(
     () => (margin?.passages ?? []).flatMap((passage) =>
-      passage.location.state === 'detached' ? [] : [{ id: passage.id, range: passage.location.range }]),
+      passage.location.state === 'detached' ? [] : [{ id: passage.id, range: passage.location.range, mark: passage.mark }]),
     [margin?.passages],
   );
   const focusedId = margin?.focusedId ?? null;
   const marks = React.useMemo(
     () => placed.length === 0 ? undefined
-      : placed.map((passage) => ({ ...passage.range, current: passage.id === focusedId }))
+      : placed.filter((passage) => passage.mark !== 'settled').map((passage) => ({ ...passage.range, current: passage.id === focusedId }))
         .sort((left, right) => left.start - right.start),
     [focusedId, placed],
   );
@@ -210,7 +238,7 @@ function NativePassageSelection(
   const mounted = React.useRef(false);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const attaching = margin?.attach != null;
-  const selectionActions = React.useMemo<readonly MarkdownSelectionAction[] | undefined>(() => !client || !scope ? undefined : [{
+  const selectionActions = React.useMemo<readonly MarkdownSelectionAction[] | undefined>(() => props.readOnly || !client || !scope ? undefined : [{
     label: t(attaching ? 'artifacts.browser.passage.attachHere' : 'artifacts.browser.passage.comment'),
     onPress: (block, selection) => {
       const publish = (input: Readonly<{ renderedText: string; start: number; end: number }>): boolean => {
@@ -238,10 +266,20 @@ function NativePassageSelection(
           && input.renderedText.slice(input.start, input.end) === input.text
           && publish({ ...input, renderedText: input.renderedText }) });
     },
-  }], [artifactId, attaching, client, markdown, props.itemEncryptionMode, props.onRequestNativeSelection, revision, router, scope]);
+  }], [artifactId, attaching, client, markdown, props.itemEncryptionMode, props.onRequestNativeSelection, props.readOnly, revision, router, scope]);
+  const inline = React.useMemo(() => {
+    const plan = planDocInlineCards([{ kind: 'prose', start: 0, markdown }], inlinePlacements(margin?.passages));
+    return plan ? { ...plan, referencePrefix: markdownReferenceDefinitionPrefix(readMarkdownReferenceDefinitions(markdown)) } : null;
+  }, [margin?.passages, markdown]);
   return (
     <View>
-      <ArtifactProseBody
+      {inline ? inline.segments.map((segment, index) => (
+        <React.Fragment key={segment.start}>
+          <NativeBodyRun testID={index === 0 ? 'artifact:body' : undefined} segment={segment} referencePrefix={inline.referencePrefix}
+            marks={marks} selectionActions={selectionActions} onPressSourceRange={openPassage} sourceRangePressable={isMarked} />
+          <InlinePassageCards ids={inline.after.get(index)} margin={margin} />
+        </React.Fragment>
+      )) : <ArtifactProseBody
         testID="artifact:body"
         markdown={markdown}
         selectionActions={selectionActions}
@@ -249,10 +287,39 @@ function NativePassageSelection(
         findSourceRanges={marks}
         onPressSourceRange={marks ? openPassage : undefined}
         sourceRangePressable={isMarked}
-      />
+      />}
       <ChangedPassageCards margin={margin} />
     </View>
   );
+}
+
+/** One run of a Doc whose body carries cards: marks, presses and selections keep the whole Doc's source offsets. */
+function NativeBodyRun(props: Readonly<{
+  testID?: string;
+  segment: DocBodySegment;
+  referencePrefix: string;
+  marks: React.ComponentProps<typeof ArtifactProseBody>['findSourceRanges'];
+  selectionActions: readonly MarkdownSelectionAction[] | undefined;
+  onPressSourceRange: (block: MarkdownSourceRangeAction) => void;
+  sourceRangePressable: (block: MarkdownSourceRangeAction) => boolean;
+}>) {
+  const { segment, marks, selectionActions, onPressSourceRange, sourceRangePressable } = props;
+  const offset = segment.start - props.referencePrefix.length;
+  const end = segment.start + segment.markdown.length;
+  const ranges = React.useMemo(() => {
+    const inside = marks?.filter((mark) => mark.start < end && mark.end > segment.start)
+      .map((mark) => ({ ...mark, start: Math.max(mark.start, segment.start) - offset, end: Math.min(mark.end, end) - offset }));
+    return inside?.length ? inside : undefined;
+  }, [end, marks, offset, segment.start]);
+  const actions = React.useMemo(() => selectionActions?.map((action): MarkdownSelectionAction => ({
+    ...action, onPress: (block, selection) => action.onPress({ ...block, sourceStart: block.sourceStart + offset }, selection),
+  })), [offset, selectionActions]);
+  const press = React.useCallback((block: MarkdownSourceRangeAction) => onPressSourceRange({ ...block, sourceStart: block.sourceStart + offset }),
+    [offset, onPressSourceRange]);
+  const pressable = React.useCallback((block: MarkdownSourceRangeAction) => sourceRangePressable({ ...block, sourceStart: block.sourceStart + offset }),
+    [offset, sourceRangePressable]);
+  return <ArtifactProseBody testID={props.testID} markdown={props.referencePrefix + segment.markdown} selectionActions={actions}
+    sourceMarkKind="passage" findSourceRanges={ranges} onPressSourceRange={ranges ? press : undefined} sourceRangePressable={pressable} />;
 }
 
 type IndexedTextNodes = Readonly<{
@@ -321,25 +388,34 @@ function WebPassageSelection(
     revision: Revision;
     scope: ServerAccountScope | null;
     margin?: ArtifactPassageMargin;
+    readOnly?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
-  const { scope } = props;
+  const { scope, readOnly } = props;
   const client = useArtifactActionsClient(scope);
   const container = React.useRef<View>(null);
   // The body as read: one run of the Doc's own Markdown, or runs around each painted suggestion. Each run is
   // its own Markdown at its own source offset, so selections and passages map into the Doc exactly as before.
   const paint = props.margin?.paint ?? null;
-  const segments = React.useMemo<readonly DocBodySegment[]>(
+  const painted = React.useMemo<readonly DocBodySegment[]>(
     // A plan made for other text (the body moved on under it) is not used: the runs must be this body.
     () => paint && paint.segments.map((segment) => segment.markdown).join('') === props.markdown
       ? paint.segments : [{ kind: 'prose', start: 0, markdown: props.markdown }],
     [paint, props.markdown],
   );
-  // Only painted Docs split their reference scope. Keep the prefix out of their stored source offsets.
+  const [width, setWidth] = React.useState(0);
+  // A Doc's page takes the wide column (lab K1-A/R): the body keeps a reading measure on the left and
+  // the comments column stands beside it whatever its threads' state, so nothing moves when they arrive.
+  // Too narrow for both: no margin.
+  const wide = props.margin !== undefined && props.margin.column !== false && width >= MARGIN_MIN_FRAME_WIDTH;
+  const marginPassages = props.margin?.passages;
+  const inlineCards = React.useMemo(() => planDocInlineCards(painted, inlinePlacements(marginPassages)), [marginPassages, painted]);
+  const segments = inlineCards?.segments ?? painted;
+  // Only a body in several runs splits its reference scope. Keep the prefix out of their stored source offsets.
   const referencePrefix = React.useMemo(
-    () => segments === paint?.segments
+    () => segments === paint?.segments || segments.length > 1
       ? markdownReferenceDefinitionPrefix(readMarkdownReferenceDefinitions(props.markdown)) : '',
     [segments, paint, props.markdown],
   );
@@ -347,7 +423,6 @@ function WebPassageSelection(
   const segmentsRef = React.useRef(segments);
   segmentsRef.current = segments;
   const [selected, setSelected] = React.useState<Selected | null>(null);
-  const [width, setWidth] = React.useState(0);
   // Measure before the first paint: onLayout reports a frame later, which would paint the body at full
   // width once before the comments column takes its place beside it.
   const frame = React.useRef<View>(null);
@@ -363,10 +438,6 @@ function WebPassageSelection(
     ReadonlyMap<string, number>
   >(new Map());
   const margin = props.margin;
-  // A Doc's page takes the wide column (lab K1-A/R): the body keeps a reading measure on the left and
-  // the comments column stands beside it whatever its threads' state, so nothing moves when they arrive.
-  // Too narrow for both: no margin.
-  const wide = margin !== undefined && width >= MARGIN_MIN_FRAME_WIDTH;
   const reportShown = margin?.reportShown;
   React.useEffect(() => {
     reportShown?.(wide);
@@ -387,7 +458,7 @@ function WebPassageSelection(
 
   React.useEffect(() => {
     const element = container.current as unknown as HTMLElement | null;
-    if (!element || typeof document === 'undefined') return;
+    if (readOnly || !element || typeof document === 'undefined') return;
     const read = () => {
       const selection = document.getSelection();
       if (!selection || selection.isCollapsed || selection.rangeCount === 0)
@@ -432,7 +503,7 @@ function WebPassageSelection(
     };
     document.addEventListener('selectionchange', read);
     return () => document.removeEventListener('selectionchange', read);
-  }, [referencePrefix, segmentViews]);
+  }, [readOnly, referencePrefix, segmentViews]);
 
   // Where each placed passage is drawn: the Markdown owner maps its source range to the rendered
   // text, and the browser gives that text's line boxes. Re-measured when the body reflows.
@@ -496,9 +567,13 @@ function WebPassageSelection(
         ? null
         : new ResizeObserver(schedule);
     observer?.observe(element);
+    // A font that arrives late moves the words without resizing the body.
+    const fonts = (globalThis as { document?: Document }).document?.fonts;
+    fonts?.addEventListener?.('loadingdone', schedule);
     return () => {
       cancelAnimationFrame(frameRequest);
       observer?.disconnect();
+      fonts?.removeEventListener?.('loadingdone', schedule);
     };
   }, [passages, referencePrefix, segments, segmentViews, wide]);
 
@@ -569,7 +644,7 @@ function WebPassageSelection(
   const cards = React.useMemo(() => {
     if (!wide || !margin) return [];
     let floor = 0;
-    return margin.passages.map((passage) => {
+    return margin.passages.filter((passage) => !passage.inline).map((passage) => {
       const rects = marks.get(passage.id);
       const want = rects?.[0]?.top ?? floor;
       const top = Math.max(want, floor);
@@ -623,10 +698,14 @@ function WebPassageSelection(
                   width: rect.width,
                   height: rect.height,
                 },
-                revised
-                  ? { backgroundColor: theme.colors.diff.added.background }
-                  : { borderBottomColor: theme.colors.text.tertiary },
-                focused
+                passage.mark === 'finding'
+                  // A sentence somebody found something in is lit as with a marker: open in amber, rewritten in green.
+                  ? { backgroundColor: Color(revised ? theme.colors.state.success.border : theme.colors.state.warning.border).alpha(revised ? 0.2 : 0.28).rgb().string() }
+                  : revised
+                    ? { backgroundColor: theme.colors.diff.added.background }
+                    // Words the person left as they are read like the rest.
+                    : passage.mark === 'settled' ? null : { borderBottomColor: theme.colors.text.tertiary },
+                focused && passage.mark !== 'settled' && passage.mark !== 'finding'
                   ? {
                       backgroundColor: revised
                         ? theme.colors.diff.added.background
@@ -639,8 +718,8 @@ function WebPassageSelection(
           ));
         })}
         {segments.map((segment, index) => (
+          <React.Fragment key={`${segment.kind}:${segment.start}`}>
           <View
-            key={`${segment.kind}:${segment.start}`}
             ref={(view) => {
               if (view) segmentViews.current.set(index, view);
               else segmentViews.current.delete(index);
@@ -656,6 +735,8 @@ function WebPassageSelection(
               />
             )}
           </View>
+          <InlinePassageCards ids={inlineCards?.after.get(index)} margin={margin} />
+          </React.Fragment>
         ))}
         {selected && client && scope ? (
           <View
@@ -695,8 +776,8 @@ function WebPassageSelection(
             </FloatingOverlay>
           </View>
         ) : null}
+        <ChangedPassageCards margin={margin} besideMargin={wide} />
       </View>
-      {wide ? null : <ChangedPassageCards margin={margin} />}
       {wide && margin ? (
         <View
           testID="artifact:passage-margin"
@@ -780,6 +861,7 @@ const styles = StyleSheet.create((theme) => ({
   gutterInset: { left: 0 },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s32 },
   changed: { gap: theme.space.s12, marginTop: theme.space.s16 },
+  inline: { gap: theme.space.s12, marginTop: theme.space.s16, marginBottom: theme.space.s16 },
   frame: { position: 'relative' },
   body: { flex: 1, minWidth: 0 },
   margin: { width: DOC_PASSAGE_MARGIN_WIDTH, position: 'relative' },

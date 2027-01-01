@@ -1,6 +1,6 @@
 import { getSessionListFilterUnsupportedFieldsV1, normalizeSessionListFilterHomeIds, normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import { ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type SessionsLibraryTab, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
-import { FILE_VIEW_GET_ACTION_ID_V1, FILE_VIEW_SET_ACTION_ID_V1, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { type FileEditorApprovalReview, ScopeActionInputSchemas, type ScopeActionId, type ScopeActionInputById, type ScopeActionOutputById, type SessionsLibraryTab, type ShellColumn, type FileViewMode, type SettingsColumnFilterColumn, type SettingsColumnFilterV1 } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { FILE_VIEW_GET_ACTION_ID_V1, FILE_VIEW_SET_ACTION_ID_V1, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS, isWorkflowLibraryViewActionId, isWorkflowRunViewActionId, isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import type { SessionListFailure } from '@/sync/domains/session/listing/sessionListFailure';
 import type { EntityListFilterResultV1 } from '@happier-dev/protocol/collections/filter/entityListFilterV1';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
@@ -17,6 +17,9 @@ import type { WorkspaceSymbolSearchInput } from '@/components/appShell/search/wo
 import type { DiscussionListFilterV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { hashBinaryContent } from '@/sync/encryption/binaryContent';
+import type { LiveFileEditorReview } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type SessionListActionFilters = SessionListViewFilterEditTarget & Pick<SessionListViewFilterController,
   'filters' | 'resetFilters' | 'viewContext' | 'viewContextKey' | 'retentionScopeKey' | 'includeInactive'>;
@@ -100,6 +103,22 @@ function matchesFileActionAddress(owner: FileActionAddress, tabId: string): bool
   return owner.tabId === tabId || owner.legacyTabId === tabId;
 }
 
+type FileEditorResolution = FileEditorApprovalReview['resolution'];
+type FileEditorMutationId = Extract<ScopeActionId, 'file.editor.save' | 'file.editor.resolve'>;
+
+export type FileEditorReviewSnapshot = Readonly<{
+  path: string;
+  draft: string;
+  base: Readonly<{ text: string; hash: string }>;
+}>;
+
+type FileEditorReviewCommands = Readonly<{
+  read(resolution: FileEditorResolution): LiveFileEditorReview | null;
+  subscribe(listener: () => void): () => void;
+  execute(snapshot: LiveFileEditorReview, resolution: FileEditorResolution): Promise<unknown>;
+  refuseStale(): void;
+}>;
+
 export type FileEditorActionOwner = FileActionAddress & Readonly<{
   serverId: string | null;
   accountId: string | null;
@@ -109,6 +128,7 @@ export type FileEditorActionOwner = FileActionAddress & Readonly<{
     path: string;
     read(): Readonly<{ savedText: string | null; unsaved: boolean; text?: string | null }>;
   }>;
+  review?: FileEditorReviewCommands;
   save(): Promise<ScopeActionOutputById['file.editor.save']>;
   resolve(resolution: ScopeActionInputById['file.editor.resolve']['resolution']): Promise<ScopeActionOutputById['file.editor.resolve']>;
 }>;
@@ -265,6 +285,68 @@ function unavailable(errorCode: 'client_surface_unavailable' | 'client_control_u
   return { ok: false, errorCode, error: errorCode };
 }
 
+type FileEditorLookupContext = Pick<ActionExecutorContext, 'serverId' | 'runtimeAccountId'>;
+
+function selectFileEditorActionOwner(tabId: string | undefined, context?: FileEditorLookupContext): FileEditorActionOwner | null {
+  const owners = [...fileEditorOwners].map(owner => owner.read()).filter(owner =>
+    (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
+    && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
+  const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
+  // One file can be mounted twice. Two different files under one older pane id are ambiguous.
+  if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return null;
+  return named.filter(owner => owner.editing !== false).at(-1) ?? null;
+}
+
+function readFileEditorOperands(actionId: FileEditorMutationId, input: unknown): Readonly<{
+  tabId?: string; resolution?: FileEditorResolution;
+}> {
+  return ScopeActionInputSchemas[actionId].parse(input);
+}
+
+function draftDigest(draft: string): string {
+  return hashBinaryContent(new TextEncoder().encode(draft));
+}
+
+export function prepareFileEditorApproval(actionId: FileEditorMutationId, input: unknown, context: ActionExecutorContext) {
+  const { tabId, resolution } = readFileEditorOperands(actionId, input);
+  const owner = selectFileEditorActionOwner(tabId, context);
+  if (!owner || !context.runtimeAccountId || !context.serverId) return unavailable('client_surface_unavailable');
+  const snapshot = owner.review?.read(resolution);
+  if (!snapshot) return unavailable('client_control_unavailable');
+  const fileEditorReview: FileEditorApprovalReview = {
+    path: snapshot.path, baseHash: snapshot.base.hash, draftDigest: draftDigest(snapshot.draft),
+    ...(resolution ? { resolution } : {}),
+  };
+  return { actionArgs: { tabId: owner.tabId, ...(resolution ? { resolution } : {}) }, fileEditorReview };
+}
+
+function readMatchingFileEditorDraft(
+  owner: FileEditorActionOwner | null,
+  tabId: string | undefined,
+  resolution: FileEditorResolution,
+  review: FileEditorApprovalReview | undefined,
+) {
+  if (!review || !tabId || owner?.tabId !== tabId || review.resolution !== resolution) return null;
+  const snapshot = owner.review?.read(resolution);
+  return snapshot?.path === review.path && snapshot.base.hash === review.baseHash
+    && draftDigest(snapshot.draft) === review.draftDigest ? snapshot : null;
+}
+
+export function readFileEditorApprovalDraft(
+  actionId: FileEditorMutationId, input: unknown, context: FileEditorLookupContext, review: FileEditorApprovalReview | undefined,
+) {
+  const parsed = ScopeActionInputSchemas[actionId].safeParse(input);
+  if (!parsed.success) return { mounted: false, snapshot: null, subscribe: undefined };
+  const { tabId, resolution }: Readonly<{ tabId?: string; resolution?: FileEditorResolution }> = parsed.data;
+  const owner = selectFileEditorActionOwner(tabId, context);
+  return { mounted: Boolean(owner?.review), snapshot: readMatchingFileEditorDraft(owner, tabId, resolution, review),
+    subscribe: owner?.review?.subscribe };
+}
+
+function staleFileEditorApproval(): ActionExecuteFailure {
+  return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+}
+
 function readSessionListOwner(input: ScopeActionInputById['session.list.view.get']): SessionListScopeActionController | null {
   const view = input.view ?? { kind: 'global' };
   const viewContext = view.kind === 'team' ? { kind: 'team' as const, team: { serverId: view.serverId, teamId: view.teamId } } : view;
@@ -278,7 +360,7 @@ function readSessionListOwner(input: ScopeActionInputById['session.list.view.get
 }
 
 export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unknown,
-  context?: Pick<ActionExecutorContext, 'surface' | 'serverId' | 'runtimeAccountId'>,
+  context?: ActionExecutorContext,
   mountedOwner?: MountedScopeActionOwner): Promise<unknown> {
   // Persisted viewer intent belongs to the captured Account adapter, never a mounted view owner.
   if (actionId === 'file.view.preference.set') return unavailable('client_control_unavailable');
@@ -309,19 +391,20 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
     if (next.searchQuery !== undefined) owner.setSearchQuery!(next.searchQuery);
     return { ok: true };
   }
-  if (actionId === 'file.editor.save' || actionId === 'file.editor.resolve') {
-    const input = ScopeActionInputSchemas[actionId].parse(rawInput);
-    const owners = [...fileEditorOwners].map(owner => owner.read()).filter(owner =>
-      (!context?.serverId || areServerProfileIdentifiersEquivalent(owner.serverId, context.serverId))
-      && (!context?.runtimeAccountId || owner.accountId === context.runtimeAccountId));
-    const tabId = input.tabId;
-    const named = tabId ? owners.filter(owner => matchesFileActionAddress(owner, tabId)) : owners;
-    // One file can be mounted twice. Two different files under one older pane id are ambiguous.
-    if (tabId && new Set(named.map(owner => owner.tabId)).size > 1) return unavailable('client_surface_unavailable');
-    const owner = named.filter(owner => owner.editing !== false).at(-1);
+  if (isFileEditorMutationActionId(actionId)) {
+    const { tabId, resolution } = readFileEditorOperands(actionId, rawInput);
+    const owner = selectFileEditorActionOwner(tabId, context);
     if (!owner) return unavailable('client_surface_unavailable');
-    const result = actionId === 'file.editor.save' ? await owner.save()
-      : await owner.resolve(ScopeActionInputSchemas['file.editor.resolve'].parse(rawInput).resolution);
+    if (context?.approvedActionReplay) {
+      const snapshot = context.serverId && context.runtimeAccountId
+        ? readMatchingFileEditorDraft(owner, tabId, resolution, context.approvedActionReplay.fileEditorReview) : null;
+      if (!snapshot || !owner.review) {
+        owner.review?.refuseStale();
+        return staleFileEditorApproval();
+      }
+      return owner.review.execute(snapshot, resolution);
+    }
+    const result = resolution ? await owner.resolve(resolution) : await owner.save();
     // Nothing was written: an approval of it must not read as done.
     return result.status === 'unavailable' ? unavailable('client_control_unavailable') : result;
   }

@@ -95,6 +95,11 @@ test('each CI part runs one distinct Protocol shard and collectively covers ever
       assert.ok(executed.includes('peer-mediation'), 'transfers uses the peer-mediation build');
       assert.ok(executed.indexOf('peer-mediation') < executed.indexOf('transfers'));
     }
+    const desktopIndex = executed.indexOf('desktop');
+    if (desktopIndex >= 0) {
+      const irohBuildIndex = executed.indexOf('iroh-native:build');
+      assert.ok(irohBuildIndex >= 0 && irohBuildIndex < desktopIndex, 'Desktop preload consumes built Iroh exports');
+    }
     if (executed.includes('iroh-native:test')) {
       assert.ok(executed.includes('iroh-native:build'), 'Iroh publication consumes built Node exports');
     }

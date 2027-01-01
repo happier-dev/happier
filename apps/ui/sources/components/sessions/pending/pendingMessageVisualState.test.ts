@@ -20,8 +20,9 @@ import {
 } from './pendingMessageVisualState';
 import { INPUT_STOPPED_BEFORE_READ, PENDING_DELIVERY_BLOCKED_REASONS } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { buildSessionHostOnboardingInputV1 } from '@happier-dev/protocol/sessions';
-import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { isHostAuthoredInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isHostAuthoredInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -461,8 +462,7 @@ describe('getPendingMessageVisualState', () => {
         }));
         expect(deliveryBlockedPresentation).toMatchObject({
             statusLabelKey: 'session.askRecord.notSent',
-            message: scope === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
-                : `${t('session.accessWithdrawn')}${t('errors.sentenceEnd')} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${t('errors.sentenceEnd')}`,
+            message: t('session.startFailure.teamCredentialBinding.access_removed'),
         });
     });
 
@@ -508,6 +508,21 @@ describe('getPendingMessageVisualState', () => {
         const state = getPendingMessageVisualState(message, { session: { active: true, activeAt: 2 } });
         expect(state).toMatchObject({ kind: 'blocked', showSpinner: false });
         expect(state.deliveryBlockedPresentation?.message).toMatch(cause);
+        expect(state.deliveryMutationPolicy).toBeUndefined();
+    });
+
+    // Seen live 2027-01-01: the row blamed the provider, which never saw this message, and advised rewriting it.
+    it('says that a helper keeps its permission mode, not that the provider refused the text', () => {
+        const state = getPendingMessageVisualState(pendingMessage({
+            recipient: { kind: 'execution_run', runId: 'run-1' },
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'agent_session_error', code: 'execution_run_permission_intent_unsupported',
+            },
+        }), { session: { active: true, activeAt: 2 } });
+        expect(state.deliveryBlockedPresentation?.message).toMatch(/permission mode.+start a new agent/i);
         expect(state.deliveryMutationPolicy).toBeUndefined();
     });
 
@@ -871,7 +886,7 @@ describe('a new Bot\'s first-run seed while it is pending', () => {
         // DESIGN-ACCEPT-152 #5/#43: "Failed · Open a page in the Browser" was drawn as the person's own queued message.
         // The queued record carries host provenance but no Home authority yet, so the host-authored predicate alone says no.
         const meta = { [SESSION_MESSAGE_PROVENANCE_META_KEY]: buildTrustedHostSessionInputAdmissionV1('mcp').provenance };
-        expect(isHostAuthoredInputMeta(meta)).toBe(false);
+        expect(isHostAuthoredInput({ meta }, undefined, undefined)).toBe(false);
         const [row] = resolvePendingMessagesPresentation([pendingMessage({
             localId: 'approval-result:artifact-1',
             text: JSON.stringify({ actionId: 'browser.open', status: 'executed', execution: { executedAtMs: 1, ok: false, errorCode: 'browser_unavailable' } }),
@@ -885,15 +900,26 @@ describe('a new Bot\'s first-run seed while it is pending', () => {
 
     it('reads the continuation Happier sends after a limit as its own quiet line, and the same words typed by a person as theirs', () => {
         const text = 'Continue where you left off';
-        const [sent] = resolvePendingMessagesPresentation([pendingMessage({ localId: 'connected-service-continuation:0123', text })]).rows;
+        const [sent] = resolvePendingMessagesPresentation([pendingMessage({ localId: 'connected-service-continuation:0123', text, rawRecord: { meta: { sentFrom: 'cli', source: 'ui' } } })]).rows;
         const [typed] = resolvePendingMessagesPresentation([pendingMessage({ text })]).rows;
         expect([sent?.isHostInput, typed?.isHostInput]).toEqual([true, false]);
     });
 
     it('reads a waiting change of manager as Happier\u2019s own quiet line', () => {
-        const [row] = resolvePendingMessagesPresentation([pendingMessage({
-            localId: 'manager-notice:child:relation-2:detached', text: 'You were detached from your manager.' })]).rows;
+        const localId = deriveManagerNoticeLocalId({ sessionId: 'child', version: 'relation-2', managerSessionId: null });
+        const text = 'You were detached from your manager.';
+        const rawRecord = buildProtectedSessionInputTextRecordV1({ text, admission: buildTrustedHostSessionInputAdmissionV1('agent') });
+        const [row] = resolvePendingMessagesPresentation([pendingMessage({ localId, text, rawRecord })]).rows;
         expect(row?.isHostInput).toBe(true);
+    });
+
+    it.each([
+        { sentFrom: 'web', source: 'ui' },
+        { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: 'lead', via: 'mcp' } },
+    ])('keeps waiting messages with a notice id as ordinary inputs (%j)', (meta) => {
+        const localId = deriveManagerNoticeLocalId({ sessionId: 'child', version: 'relation-2', managerSessionId: null });
+        const [row] = resolvePendingMessagesPresentation([pendingMessage({ localId, rawRecord: { meta } })]).rows;
+        expect(row?.isHostInput).toBe(false);
     });
 
     it('leaves an ordinary message the person typed as their own', () => {

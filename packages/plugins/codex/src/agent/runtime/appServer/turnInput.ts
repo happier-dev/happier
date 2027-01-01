@@ -12,6 +12,8 @@ import {
     type AgentSessionInputFilesService,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { listCodexAppServerSkills, type CodexAppServerCatalogClient } from './catalog/index.js';
+
 type MetadataRecord = Record<string, unknown>;
 
 export type CodexAppServerTurnInputItem =
@@ -121,6 +123,41 @@ function readImageInputs(structuredInput: HappierStructuredInputV1 | null): Code
         }
     }
     return items;
+}
+
+export class CodexSteerSkillUnavailableError extends Error {}
+
+export async function expandCodexSteerSkills(
+    input: CodexAppServerTurnInputItem[],
+    { client, cwd, signal }: Readonly<{ client: CodexAppServerCatalogClient; cwd: string; signal?: AbortSignal }>,
+): Promise<CodexAppServerTurnInputItem[]> {
+    const mentions = input.filter(item => item.type === 'skill');
+
+    // Managed Codex expands native Skill items on turn/start. On turn/steer
+    // they reach the native user message but their bodies never reach the model.
+    try {
+        const { skills } = await listCodexAppServerSkills({ client, cwd });
+        const enabledByPath = new Map(skills.filter(skill => skill.enabled).map(skill => [skill.path, skill]));
+        const selected = new Map<string, { name: string; path: string }>();
+        for (const mention of mentions) {
+            // The input can contain legacy mention records. Only the running
+            // Codex catalog authorizes a path for the native file reader.
+            const skill = enabledByPath.get(mention.path);
+            if (!skill || skill.name !== mention.name) throw new CodexSteerSkillUnavailableError();
+            selected.set(skill.path, skill);
+        }
+        const skillText = await Promise.all([...selected.values()].map(async ({ name, path }) => {
+            const response = asRecord(await client.request('fs/readFile', { path }));
+            const encoded = readString(response?.dataBase64);
+            if (!encoded) throw new CodexSteerSkillUnavailableError();
+            const body = Buffer.from(encoded, 'base64').toString('utf8');
+            return { type: 'text' as const, text: `<skill>\n<name>${name}</name>\n<path>${path}</path>\n${body}\n</skill>` };
+        }));
+        return [...input.filter(item => item.type !== 'skill'), ...skillText];
+    } catch {
+        signal?.throwIfAborted();
+        throw new CodexSteerSkillUnavailableError();
+    }
 }
 
 export function buildCodexAppServerTurnInput(params: Readonly<{

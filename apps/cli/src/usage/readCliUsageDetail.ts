@@ -20,7 +20,7 @@ import type { UsageCoachRemedySession } from '@happier-dev/protocol/usage/coach/
 import { getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectUsageSessionEvidenceCoverage, type UsageHowYouWorkDetailInput } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { projectUsageActivitySourceStatus, readUsageAuthorityRefusalCode, type UsageAccountingSourceSnapshot, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/account/encryptionMode';
 import axios from '@/api/client/credentialAxios';
@@ -122,7 +122,7 @@ export async function readCliUsageDetail(input: Readonly<{
     };
     if (admitted && plans.length) {
         const readFailure = (error: unknown): WorkReadFailure => {
-            const requirement = OperationUpdateRequiredV1Schema.safeParse(
+            const requirement = OperationUpdateRequiredV1AnswerSchema.safeParse(
                 error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined);
             const code = error instanceof HttpStatusError && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
             const httpStatus = readHttpStatus(error) ?? undefined;

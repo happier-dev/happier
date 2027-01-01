@@ -3,6 +3,7 @@ import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfi
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { settleDeploymentsOnControllerOffline } from '@/app/deployments/deploymentService';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { db } from "@/storage/db";
@@ -166,7 +167,7 @@ export async function markManagedMachineOfflineInTx(tx: Tx, machineId: string): 
     return persistMachineOfflineInTx(tx, current);
 }
 
-/** Any known publisher withdrawal uses the same offline transition as deadline expiry. */
+/** Withdraw current socket presence, retaining an offline transition only when still active. */
 export async function recordMachineDisconnect(
     identity: Readonly<{ accountId: string; machineId: string }>,
     isCurrentPublisher: () => Promise<boolean>,
@@ -174,8 +175,14 @@ export async function recordMachineDisconnect(
 ): Promise<void> {
     const machine = await inTx(async tx => {
         const current = await lockMachinePresenceInTx(tx, identity.machineId);
-        if (!current || current.accountId !== identity.accountId || !current.active
+        if (!current || current.accountId !== identity.accountId
             || current.revokedAt || current.replacedByMachineId || !await isCurrentPublisher()) return null;
+        if (!current.active) {
+            // A confirmed stop can precede the socket timeout. Readers now need the new socket census.
+            const accountIds = await resolveCurrentMachineRecipientAccountIdsInTx(tx, current.id);
+            await markAccountsChanged(tx, { accountIds, kind: 'machine', entityId: current.id });
+            return null;
+        }
         return persistMachineOfflineInTx(tx, current);
     }).finally(releasePublisher);
     if (machine) await publishInactiveMachines([machine]);
@@ -492,6 +499,9 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
     let timer: NodeJS.Timeout | null = null;
     let deadline = Number.POSITIVE_INFINITY;
     let stopped = false;
+    // Sessions get the ordinary presence window to reconnect to this Home, like Machines:
+    // while the Home was away it could not hear them, so its absence is not their silence.
+    let reconnectBy = 0;
     let seedMachines: (() => Promise<void>) | undefined;
     const inFlight = new Set<Promise<void>>();
     const scheduleAt = (next: number): void => {
@@ -501,7 +511,8 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         timer = setTimeout(() => {
             timer = null;
             deadline = Number.POSITIVE_INFINITY;
-            return reconcile(runPresenceTimeoutTick(config).then(async cutoff => {
+            const sweep = Date.now() < reconnectBy ? Promise.resolve(undefined) : runPresenceTimeoutTick(config);
+            return reconcile(sweep.then(async cutoff => {
                 await retryHomePublisherRetirements().catch(error =>
                     retry(error, 'Home publisher retirement failed'));
                 await seed(cutoff);
@@ -515,7 +526,7 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         const next = await db.session.findFirst({ where: { active: true, archivedAt: null,
             ...(sweptThrough ? { lastActiveAt: { gt: sweptThrough } } : {}),
         }, orderBy: { lastActiveAt: 'asc' }, select: { lastActiveAt: true } });
-        if (next) scheduleAt(next.lastActiveAt.getTime() + config.sessionTimeoutMs);
+        if (next) scheduleAt(Math.max(next.lastActiveAt.getTime() + config.sessionTimeoutMs, reconnectBy));
     };
     const retry = (error: unknown, message: string): void => {
         warn({ module: 'presence-timeout', code: readDatabaseErrorCode(error), error }, message);
@@ -546,6 +557,7 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         async start(enrollMachines?: () => Promise<void>): Promise<void> {
             if (stopped) return;
             seedMachines = enrollMachines;
+            reconnectBy = machinePresenceStartupGraceEndsAt(Date.now(), config.sessionTimeoutMs);
             await reconcile(seed());
         },
         async stop(): Promise<void> {

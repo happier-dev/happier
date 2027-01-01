@@ -211,6 +211,74 @@ describe('SessionView (right pane auto-open)', () => {
         expect(screen.findHostByTestId('session-work-needs-you-prompts:session:worker')).not.toBeNull();
     });
 
+    it.each([true, false])('asks before the Bot in the message field pauses, and writes only when the person agrees (%s)', async agrees => {
+        const { Modal } = await import('@/modal');
+        const { sessionDisplayActions } = await import('@/sync/ops/sessions/sessionDisplayActions');
+        const { t } = await import('@/text');
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async () => agrees as never);
+        const write = vi.spyOn(sessionDisplayActions, 'setBotPausedAt').mockResolvedValue({ ok: true, result: null } as never);
+        try {
+            showComposerInstruments = true;
+            const session = storage.getState().sessions.s1!;
+            storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } }]);
+            const screen = await renderSessionView();
+            await screen.pressByTestIdAsync('session-work-state-status-badge');
+            await screen.pressByTestIdAsync('session-work-state-bot-toggle-pause');
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+            // This Home doesn't answer for the Bot's automations: the dialog says so, and Pause stays possible.
+            expect(confirm.mock.lastCall?.[2]?.facts).toContainEqual({ label: t('sessionWork.automationsPane.pausePreview.stops'),
+                value: t('sessionWork.automationsPane.pausePreview.unread') });
+            await act(async () => {});
+            expect(write.mock.calls).toEqual(agrees ? [['s1', expect.any(Number), { serverId: account.home.id }]] : []);
+        } finally {
+            confirm.mockRestore();
+            write.mockRestore();
+        }
+    });
+
+    it('opens a helper beside the chat from its name in the line above the message field', async () => {
+        const now = Date.now();
+        storage.getState().applySessions([createSessionFixture({ id: 'worker', serverId: account.home.id, manager: { sessionId: 's1' }, active: true, activeAt: now,
+            presence: 'online', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now, metadata: { path: '/work', host: 'laptop', name: 'Sale page' } })]);
+        const screen = await renderSessionView();
+        await screen.pressByTestIdAsync('session-work-line-name:session:worker');
+        expect(pane.scopeState?.details.isOpen).toBe(true);
+        expect(pane.scopeState?.details.tabs).toMatchObject([{ title: 'Sale page' }]);
+        expect(pane.scopeState?.right?.isOpen ?? false).toBe(false);
+    });
+
+    it('says after a Stop of the lead that a helper goes on, how many results wait, and offers to stop both', async () => {
+        const { t } = await import('@/text');
+        const now = Date.now();
+        const lead = { ...storage.getState().sessions.s1!, activeAt: now, presence: 'online' as const,
+            latestTurnStatus: 'cancelled' as const, latestTurnStatusObservedAt: now };
+        const worker = createSessionFixture({ id: 'worker', serverId: account.home.id, manager: { sessionId: 's1' }, active: true, activeAt: now,
+            presence: 'online', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+        storage.getState().applySessions([lead, worker]);
+        const screen = await renderSessionView();
+        const line = () => screen.findHostByTestId('session-work-line')?.props.accessibilityLabel as string | undefined;
+        const results = (count: number) => t('stepIn.line.results', { count });
+        expect(line()).toContain(t('sessionWork.strip.stillWorking', { count: 1 }));
+        expect(line()).not.toContain(results(1));
+        expect(screen.findHostByTestId('session-crew-stop-all')).not.toBeNull();
+
+        await act(async () => storage.getState().applySessions([{ ...lead, agentState: { heldContextCount: 2 }, agentStateVersion: lead.agentStateVersion + 1 }]));
+        expect(line()).toContain(t('sessionWork.strip.stillWorking', { count: 1 }));
+        expect(line()).toContain(results(2));
+        expect(screen.findAllHostsByTestId('session-work-line')).toHaveLength(1);
+
+        await act(async () => storage.getState().applySessions([{ ...worker, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now + 1 }]));
+        expect(line()).toContain(results(2));
+        expect(screen.findHostByTestId('session-crew-stop-all')).toBeNull();
+    });
+
+    it('says nothing about waiting results where the Session carries no agent state', async () => {
+        storage.getState().applySessions([{ ...storage.getState().sessions.s1!, latestTurnStatus: 'cancelled', agentState: null }]);
+        const screen = await renderSessionView();
+        expect(screen.findHostByTestId('session-work-line')).toBeNull();
+        expect(screen.findHostByTestId('session-crew-stop-all')).toBeNull();
+    });
+
     it('keeps URL pane sync enabled when multi-pane setting is unset', async () => {
         // A missing persisted preference is normalized by the real LocalSettings owner.
         const { uiMultiPanePanelsEnabled: _removed, ...saved } = storage.getState().localSettings;

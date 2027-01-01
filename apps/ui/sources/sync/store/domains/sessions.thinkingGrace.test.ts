@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '../../domains/state/storageTypes';
 
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { activatePendingQueueScope } from '../../engine/pending/pendingQueueV2.testHelpers';
@@ -38,6 +39,57 @@ function createHarness(_createSessionsDomain: unknown, createReducer: typeof imp
 }
 
 describe('sessions domain: thinking grace', () => {
+    it.each(['completed', 'cancelled', 'timeout'] as const)(
+        'keeps a send working across the previous turn echo until %s',
+        async (end) => {
+            vi.useFakeTimers();
+            try {
+                const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+                const deviceNow = Date.now();
+                const homeNow = deviceNow - 60_000;
+                const previousTurn = createSessionFixture({
+                    id: 's1', createdAt: homeNow - 10_000, updatedAt: homeNow,
+                    active: true, presence: 'online',
+                    thinking: false, thinkingAt: homeNow,
+                    latestTurnId: 'earlier-turn', latestTurnStatus: 'completed',
+                    latestTurnStatusObservedAt: homeNow, pendingCount: 0,
+                });
+                const domain = storage.getState();
+                const status = () => getSessionStatus(storage.getState().sessions.s1, Date.now()).state;
+                domain.applySessions([previousTurn]);
+                expect(status()).toBe('ready');
+
+                domain.markSessionOptimisticThinking('s1');
+                expect.soft(status()).toBe('thinking');
+                await vi.advanceTimersByTimeAsync(12_000);
+                domain.applySessions([{ ...previousTurn, seq: 2, updatedAt: homeNow + 12_000 }]);
+                expect(storage.getState().sessions.s1.optimisticThinkingAt).toBe(deviceNow);
+                expect(status()).toBe('thinking');
+
+                domain.applySessions([{
+                    ...previousTurn, seq: 3, updatedAt: homeNow + 12_000,
+                    latestTurnStatusObservedAt: homeNow + 12_000,
+                }]);
+                expect(status()).toBe('thinking');
+
+                if (end === 'timeout') {
+                    await vi.advanceTimersByTimeAsync(3_001);
+                } else {
+                    domain.applySessions([{
+                        ...previousTurn, seq: 4, updatedAt: homeNow + 12_000,
+                        latestTurnId: 'new-turn', latestTurnStatus: end,
+                        latestTurnStatusObservedAt: homeNow + 12_000,
+                    }]);
+                }
+                expect(storage.getState().sessions.s1.optimisticThinkingAt).toBeNull();
+                expect(status()).toBe('ready');
+            } finally {
+                storage.getState().clearSessionOptimisticThinking('s1');
+                vi.useRealTimers();
+            }
+        },
+    );
+
     it.each([
         { recency: 'creation', hasHistory: false },
         { recency: 'loaded history', hasHistory: true },

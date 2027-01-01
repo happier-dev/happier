@@ -70,6 +70,12 @@ export function useSideChatTitleRowClaims(enabled: boolean): Readonly<{ claim: (
     return { claim, claimant: enabled ? claims[claims.length - 1] ?? null : null };
 }
 
+/** While `away`, a page that is one tool from edge to edge (changing a live page) shows no launcher over its own bar. */
+export function useSideChatLauncherAway(away: boolean): void {
+    const claim = React.useContext(SideChatInFlowLauncherContext)?.claim;
+    React.useLayoutEffect(() => (claim && away ? claim({}) : undefined), [away, claim]);
+}
+
 /**
  * The free space between a phone title row's last control (the touch header control's square) and the launcher's
  * square that lets each reach a whole touch target without taking the other's (Settings search measured 40 px wide,

@@ -51,6 +51,8 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
     : claim;
   if (resumesHeldRun) return await input.run(workflow, bindHeldRunKey(credentials, { runId, ...kept }));
   if (!material) return saveRequired;
+  const firstScheduledStart = scheduled && workflow.acceptedEnvelope === undefined;
+  if (firstScheduledStart && !material.savedWorkSettings) return saveRequired;
   const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
   // `null` when the person's Account key changed since they saved it: their device seals the next copy.
   return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness,
@@ -62,15 +64,23 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
       // A step whose Session is no longer here says so itself; the others go on.
       const sessions = [session, ...named].filter(opened => typeof opened === 'object');
       const ownMachine = readAccountIdFromToken(input.home.token) === accountId;
-      let signIns = opened.signIns && readKeptSignInsForStart(opened.signIns, Date.now(), ownMachine);
-      const keptEnvironment = kept?.birth.signIns?.startEnvironments;
-      if (signIns && typeof keptEnvironment === 'string') {
-        signIns = { ...signIns, startEnvironments: keptEnvironment };
-      } else signIns = await sealKeptRunStartEnvironments(signIns, installationXWingSeed, { homeId, accountId, runId, installationId }, randomBytes);
+      let signIns = kept?.birth.signIns;
+      if (!kept && opened.signIns) {
+        // A step resolves its own pools when it starts.
+        const saved = readKeptSignInsForStart(opened.signIns, Date.now(), ownMachine);
+        signIns = await sealKeptRunStartEnvironments(saved, installationXWingSeed, { homeId, accountId, runId, installationId }, randomBytes);
+      }
       const start = { ...opened, signIns, ...(kept ? { recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: kept.birth.dataEncryptionKey })) } : {}) };
+      const keptWorkSettings = firstScheduledStart && material.savedWorkSettings
+        ? await (await import('@/session/actions/workflowMaterializationHost')).readRetainedWorkflowWorkSettings({
+          credentials, homeId, serverId: input.home.serverId, serverHttpBaseUrl: input.home.serverHttpBaseUrl,
+          saved: material.savedWorkSettings, signal: claim.signal,
+        })
+        : undefined;
       return await input.run(workflow.acceptedEnvelope === undefined
-        ? { ...workflow, restrictedFirstStart: { ...start, retainedTriggerId: triggerId } } : workflow,
+        ? { ...workflow, restrictedFirstStart: { ...start, retainedTriggerId: triggerId },
+          ...(keptWorkSettings ? { keptWorkSettings } : {}) } : workflow,
       bindRestrictedStartToCredentials(credentials, runId, start, sessions.length > 0 ? sessions : undefined));
     } }) ?? saveRequired;
 }

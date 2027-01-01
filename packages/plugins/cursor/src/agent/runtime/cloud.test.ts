@@ -1,11 +1,12 @@
 import { CURSOR_CLOUD_UI } from '../../ui/cloud.js';
 import { describe, expect, it, vi } from 'vitest';
-import { createCloudTranscriptObservation } from '../../../../../agent-session-host/src/cloudTranscriptObservation.js';
+import { createCloudTranscriptObservation, prepareCloudTranscriptProjection } from '../../../../../agent-session-host/src/cloudTranscriptObservation.js';
 import type { AgentSessionModesSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { createNativeAgentSessionOperations } from '../../../../../agent-session-host/src/nativeSessionOperations.js';
+import { createRuntimeTranscriptProjector, type RuntimeTranscriptProjectionSession } from '../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
 
 import { CURSOR_CLOUD_ACCOUNT_SERVICE } from '../cloudIdentity.js';
@@ -30,12 +31,16 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
 
   async function openFixture(
     outcome: 'success' | 'tools' | 'stalled' | 'failed-with-stream-error' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'held-stream' | 'reopened-stream' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
-    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool, streamWithoutProgress, finalText = 'I will check the project.Tests pass.' }:
+    { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume, pool, streamWithoutProgress, pullRequests, retainedText = 'Recovered final reply', finalText = 'I will check the project.Tests pass.' }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
         submitRefusal?: { path: string; status?: number; body: unknown; headers: Record<string, string> };
-        resume?: boolean; pool?: true; streamWithoutProgress?: true; finalText?: string } = {},
+        resume?: boolean; pool?: true; streamWithoutProgress?: true; retainedText?: string; finalText?: string;
+        pullRequests?: { first: readonly string[]; second: readonly string[] } } = {},
   ) {
+    const git = (urls: readonly string[] | undefined) => urls && {
+      branches: urls.map(prUrl => ({ prUrl })),
+    };
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
     const acceptedPrompts: string[] = [];
@@ -121,7 +126,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           : path.endsWith('/runs/run-one') && (outcome === 'unfinished' || outcome === 'cancel-raced' || outcome === 'held-stream') ? { ...run('run-one'), status: vendorRun.status, result: vendorRun.result }
           : path.endsWith('/runs/run-one') && outcome === 'failed-with-stream-error' ? { ...run('run-one'), status: 'ERROR' }
           : path.endsWith('/runs/run-one') && outcome === 'stalled' ? { ...run('run-one'), status: 'FINISHED', result: 'Recovered stalled reply' }
-          : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: 'Recovered final reply' } : undefined;
+          : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: retainedText, git: git(pullRequests?.second) } : undefined;
         if (!payload) throw new Error('Unexpected public vendor path ' + path);
         return { status: 200, finalUrl: request.url, headers: {}, body: json(payload) };
       },
@@ -185,7 +190,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           }
           const first = frame('assistant', { text: 'Hello 🌍' }, 'opaque~first');
           const remainder = after && outcome !== 'stalled' && outcome !== 'unfinished' ? frame('assistant', { text: ' again' }, 'opaque~second')
-            + frame('result', { runId: 'run-one', status: 'FINISHED', text: 'Hello 🌍 again' }, 'opaque~terminal')
+            + frame('result', { runId: 'run-one', status: 'FINISHED', text: 'Hello 🌍 again', git: git(pullRequests?.first) }, 'opaque~terminal')
             + frame('done', {}, 'opaque~terminal') : '';
           for (const byte of encoder.encode(status + first + remainder)) yield Uint8Array.of(byte);
           if (!after) await firstChunkObserved;
@@ -497,6 +502,37 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     } finally { await session.dispose(); }
   });
 
+  it('recovers a finished run whose only result is its pull requests, and still refuses an empty one', async () => {
+    const first = 'https://github.com/acme/project/pull/1';
+    const second = 'https://github.com/acme/project/pull/2';
+    for (const [urls, retainedText, expected] of [
+      [[first, second], '', [first, second].map(url => [
+        expect.stringMatching(/^cursor-pull-request:.+:run-two$/), `Agent pull requests\n${url}`,
+      ] as const)],
+      [[first], 'Done', [['run-two', 'Done'],
+        [expect.stringMatching(/^cursor-pull-request:/), `Agent pull requests\n${first}`]]],
+      [[], '', undefined],
+    ] as const) {
+      const { session, signal } = await openFixture('success', { resume: true, retainedText, pullRequests: { first: [], second: urls } });
+      const demand = { after: null, signal, retainedTurn: { turnId: 'earlier', agentTurnId: 'run-two' } };
+      try {
+        const read = await session.readCloudTranscript!(demand);
+        if (expected === undefined) {
+          expect(read.status).toBe('unavailable');
+          continue;
+        }
+        expect(read).toMatchObject({ status: 'replay', events: expected.map(([messageId, text]) => ({
+          kind: 'transcript-message-committed', role: 'assistant', messageId, text,
+        })) });
+        // Each read names the same rows, so the host stores them once.
+        const again = await session.readCloudTranscript!(demand);
+        const ids = (value: typeof read) => value.status === 'replay'
+          ? value.events.map(event => 'messageId' in event ? event.messageId : null) : null;
+        expect(ids(again)).toEqual(ids(read));
+      } finally { await session.dispose(); }
+    }
+  });
+
   it('leaves a refused key when checking a model update', async () => {
     const { session, refusedAccounts } = await openFixture('success', { pool: true });
     const update = {
@@ -745,6 +781,101 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     } finally {
       await session.dispose();
     }
+  });
+
+  it.each(['same publisher', 'reopened publisher', 'cold read'])('shows each pull request once (%s)', async publisher => {
+    const firstUrl = 'https://github.com/example/project/pull/12';
+    const newUrl = 'https://github.com/example/project/pull/27';
+    const cold = publisher === 'cold read';
+    const fixture = await openFixture('success', {
+      pullRequests: { first: cold ? [] : [firstUrl], second: [firstUrl, newUrl] },
+      ...(cold ? { retainedText: '' } : {}),
+    });
+    const rows = new Map<string, { sequence: number; text: string }>();
+    const lookedUpLocalIds: string[] = [];
+    const openTranscript = () => {
+      const transcript: RuntimeTranscriptProjectionSession = {
+        sessionId: 'session',
+        async readCommittedCloudReplySequence(localId) {
+          lookedUpLocalIds.push(localId);
+          return rows.get(localId)?.sequence;
+        },
+        async enqueueAgentMessageCommitted(_provider, body, { localId }) {
+          if (body.type !== 'message') throw new Error('Expected assistant text');
+          if (rows.has(localId)) throw new Error('An existing ID cannot be rewritten with a new observation time');
+          const sequence = rows.size + 1;
+          rows.set(localId, { sequence, text: body.message });
+          return { persisted: true, delivered: true, committedSequence: sequence };
+        },
+      };
+      prepareCloudTranscriptProjection({ session: transcript, provider: 'cursor' });
+      return transcript;
+    };
+    let transcript = openTranscript();
+    let project = createRuntimeTranscriptProjector();
+    const commit = async (events: readonly AgentSessionRuntimeEvent[]) => {
+      for (const event of events) {
+        if (event.kind === 'transcript-message-committed') {
+          await project({ session: transcript, provider: 'cursor', event, admission: { signal: fixture.signal, requireDelivery: true } });
+        }
+      }
+    };
+    const shownLinks = () => [...rows.values()].flatMap(({ text }) => text.split('\n').filter(line => line.startsWith('https://github.com/')));
+    try {
+      await expect(fixture.send('first', 'Open a pull request')).resolves.toEqual({ status: 'admitted' });
+      cloudProviderConformance.terminal(fixture.events, 'first', 'turn-complete');
+      await commit(fixture.events);
+      expect(shownLinks()).toEqual(cold ? [] : [firstUrl]);
+
+      if (cold) {
+        const previous = fixture.events.length;
+        await expect(fixture.send('second', 'Open two pull requests')).resolves.toEqual({ status: 'admitted' });
+        cloudProviderConformance.terminal(fixture.events, 'second', 'turn-complete');
+        const live = fixture.events.slice(previous);
+        const firstLink = live.find(event => event.kind === 'transcript-message-committed' && event.text.includes(firstUrl));
+        const started = live.find(event => event.kind === 'turn-start');
+        const identity = fixture.events.find(event => event.kind === 'provider-session-id');
+        if (!firstLink || !started?.agentTurnId || !identity) throw new Error('Expected the accepted run and its first link');
+        await commit([firstLink]);
+        expect(shownLinks()).toEqual([firstUrl]);
+        await fixture.session.dispose();
+        const reopened = await fixture.reopen(identity.providerSessionId);
+        transcript = openTranscript();
+        project = createRuntimeTranscriptProjector();
+        try {
+          const demand = { after: null, signal: fixture.signal, retainedTurn: { turnId: started.turnId, agentTurnId: started.agentTurnId } };
+          const read = await reopened.readCloudTranscript!(demand);
+          if (read.status !== 'replay') throw new Error('Expected a retained result');
+          await commit(read.events);
+        } finally { await reopened.dispose(); }
+      } else if (publisher === 'reopened publisher') {
+        const observedIdentity = fixture.events.find(event => event.kind === 'provider-session-id');
+        if (!observedIdentity) throw new Error('Expected the accepted Cursor Agent identity');
+        await fixture.session.dispose();
+        const reopened = await fixture.reopen(observedIdentity.providerSessionId);
+        transcript = openTranscript();
+        project = createRuntimeTranscriptProjector();
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = reopened.watch(event => events.push(event));
+        try {
+          await expect(reopened.send({ inputIds: ['second'], input: { text: 'Open another pull request' },
+            delivery: { kind: 'newTurn', turnId: 'second' } })).resolves.toEqual({ status: 'admitted' });
+          cloudProviderConformance.terminal(events, 'second', 'turn-complete');
+          await commit(events);
+        } finally {
+          subscription.dispose();
+          await reopened.dispose();
+        }
+      } else {
+        const previous = fixture.events.length;
+        await expect(fixture.send('second', 'Open another pull request')).resolves.toEqual({ status: 'admitted' });
+        cloudProviderConformance.terminal(fixture.events, 'second', 'turn-complete');
+        await commit(fixture.events.slice(previous));
+      }
+      expect(shownLinks()).toEqual([firstUrl, newUrl]);
+      expect(lookedUpLocalIds).not.toContain('run-one');
+      expect(lookedUpLocalIds).not.toContain('run-two');
+    } finally { await fixture.session.dispose(); }
   });
 
   it('takes up the accepted run on a reopened session and receives its answer through the stream', async () => {

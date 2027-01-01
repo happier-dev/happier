@@ -284,6 +284,8 @@ signed predecessor installation cohort. Existing Accounts start with all five
 fields unset. The incumbent Ed25519 public key remains the Account locator.
 The internal admission owner verifies the incumbent and possession signatures
 against the exact Home, Account and cohort under the Account mutation fence.
+A Plain Account with a recovery key fills the signing key alone and leaves the
+other four unset until it turns encryption on.
 Noble supplies pure, hedged ML-DSA-65 and loads on demand. Clients enroll with
 `PATCH /v1/account/encryption`. The Home activates the Account's current
 write policy after enrollment and reader readiness are complete.
@@ -348,11 +350,14 @@ fence. A request authenticated before rotation cannot commit under its retired
 epoch, even when the Settings version still matches. Composed Settings writes
 use the same check.
 
-After rotation, explicit browser password and recovery-key sign-in use the
-ordinary Home token to verify and open the signed recovery history. The client
-retains its original Account content key for existing identifiers and Directory
-labels. The successor X-Wing
-binding remains current for protected writes. With the protected writer active,
+After rotation, explicit browser password and recovery-key sign-in to an
+encrypted Account use the ordinary Home token to verify and open the signed
+recovery history. A Recovery Key sign-in to a Plain Account can defer this read
+until the device turns encryption on or opens the re-encrypted Account. If the
+history is unavailable when opening, the device keeps its sign-in and can retry.
+The client retains its original Account content key for existing identifiers
+and Directory labels. The successor X-Wing binding remains current for
+protected writes. With the protected writer active,
 Session grants, Discussion creation grants and shared resource envelope commits
 reject new classical envelopes addressed to a rotated Account.
 Recovery rotation persists the proof and encrypted history capsule together.

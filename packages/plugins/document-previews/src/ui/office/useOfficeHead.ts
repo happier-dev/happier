@@ -9,8 +9,9 @@ export function useOfficeHead(
     host: RenderContext['hostApi'],
     typing: OfficeTyping | null,
     state: OfficeTypingState | null,
-    /** `waits`: a change is to be kept or undone first. `opening`: the viewer starts, also with the next version of the same file. */
-    { waits, opening, computerAway, say }: Readonly<{ waits: boolean; opening: boolean; computerAway?: boolean; say: (text: string) => void }>,
+    /** `waits`: a change is to be kept or undone first. `opening`: the viewer starts, also with the next version of the same file.
+     *  `ownAnswers`: Cancel and Save stand under the file, so the head keeps its room for the file's name. */
+    { waits, opening, computerAway, ownAnswers, say }: Readonly<{ waits: boolean; ownAnswers?: boolean; opening: boolean; computerAway?: boolean; say: (text: string) => void }>,
     openFind?: () => void,
     menu?: Readonly<{ rows: NonNullable<HostedFileHead['menu']>; press(id: string): void }>,
 ): boolean {
@@ -21,17 +22,19 @@ export function useOfficeHead(
         : state.phase.kind === 'saving' ? 'saving'
         : state.phase.kind !== 'ready' && hasTypingSeat(state) ? 'asks'
         : state.editing ? 'editing' : 'view';
-    const unsaved = (mode === 'editing' || mode === 'saving') && !!state?.drafts.length;
+    // The words are in no file until they are saved, also while a card asks what to do with them.
+    const unsaved = (mode === 'editing' || mode === 'saving' || mode === 'asks') && !!state?.drafts.length;
     const canFind = mode === 'view' && openFind !== undefined;
     const canEdit = mode === 'view' && state !== null && !computerAway;
     const offered = mode === 'view' || mode === 'asks' ? rows : undefined;
-    const head = useMemo<HostedFileHead | null>(() => mode && {
-        mode,
+    const shown = ownAnswers && (mode === 'editing' || mode === 'saving') ? 'asks' : mode;
+    const head = useMemo<HostedFileHead | null>(() => shown && {
+        mode: shown,
         ...(canEdit ? { edit: true } : {}),
         ...(canFind ? { find: true } : {}),
         ...(unsaved ? { unsaved: true } : {}),
         ...(offered ? { menu: offered } : {}),
-    }, [canEdit, canFind, mode, offered, unsaved]);
+    }, [canEdit, canFind, offered, shown, unsaved]);
     const pressedEarly = useRef<'find' | 'edit' | null>(null);
     const run = useEffectEvent((press: 'find' | 'edit') => {
         if (press === 'find') { if (canFind) openFind?.(); return; }

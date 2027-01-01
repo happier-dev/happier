@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef } from '@happier-dev/seo-protocol/v1';
+import { bindSeoCompletedCrawlReadingV1, dataForSeoAccountRef, dataForSeoBrokenBacklinksRef } from '@happier-dev/seo-protocol/v1';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
@@ -3138,6 +3138,34 @@ describe('SEO backend with SQLite and HTTP', () => {
         expect(result).toEqual({ skipped: 'cloud_placement' });
         expect(searchRequests).toHaveLength(0);
         expect(sqlite.statements).toHaveLength(0);
+    });
+
+    it('keeps completed samples and a truncated tail for the selected Site through the Account Action without a Machine', async () => {
+        const baseUrl = 'https://docs.example/';
+        const day = 86_400_000;
+        const from = Date.UTC(2026, 11, 26);
+        const row = (id: string, startedAt: number, finishedAt: number, pagesTotal: number, truncated = false): GrowthRow => ({
+            kind: 'crawl', id, value: {
+                header: { servingUrl: baseUrl, trigger: 'manual', startedAt, finishedAt },
+                summary: { state: 'succeeded', pagesTotal, discovery: 'links', sitemapStatus: 'absent', truncated },
+            },
+        });
+        const { site, host } = await hostFixture(baseUrl, { cloudPlacement: true, cloudRows: [
+            row('prior', from + 10, from + 20, 15),
+            row('latest', from + day, from + day + 10, 4),
+            row('truncated', from + day + 20, from + day + 30, 2, true),
+            row('after', from + 2 * day, from + 2 * day + 10, 110),
+        ] });
+        const range = { from, to: from + 2 * day };
+        const actor = { surface: 'agent' as const, requesterAccount: { accountId: 'requester' } };
+        const binding = bindSeoCompletedCrawlReadingV1(site.id);
+        await expect(host.invokeAction(binding.action.localId, { ...binding.inputs, [binding.rangeInput]: range }, actor)).resolves.toMatchObject({
+            kind: 'series', subject: site.id, measure: 'pagesTotal', unit: 'count', period: range,
+            series: { periods: [
+                { period: { from: from + 10, to: from + 20 }, value: 15 },
+                { period: { from: from + day, to: from + day + 10 }, value: 4 },
+            ], truncatedTail: { from: from + day + 20, to: from + day + 30 } },
+        });
     });
 
     it('audits a Cloud crawl from retained site rows with no selected Machine', async () => {

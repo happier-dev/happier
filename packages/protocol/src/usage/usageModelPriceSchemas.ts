@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -43,6 +44,8 @@ export const UsageModelPriceCatalogSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), models: z.record(z.string().check(z.trim(), z.minLength(1)), UsageModelPriceEntrySchema),
   provenance: UsageModelPriceProvenanceSchema,
 }));
+export const UsageModelPriceCatalogAnswerSchema: typeof UsageModelPriceCatalogSchema =
+  createAnswerReadSchema(UsageModelPriceCatalogSchema);
 export type UsageModelPriceCatalog = z.infer<typeof UsageModelPriceCatalogSchema>;
 
 const retainedCatalogs = new WeakSet<UsageModelPriceCatalog>();
@@ -54,6 +57,38 @@ export function retainUsageModelPriceCatalog(catalog: UsageModelPriceCatalog): U
     Object.freeze(catalog.models);
     Object.freeze(catalog.provenance);
     Object.freeze(catalog);
+    retainedCatalogs.add(catalog);
+    return catalog;
+}
+
+/**
+ * Build an immutable retained catalog whose `models` record decodes and deep-freezes on first read,
+ * so importing a bundled snapshot pays zero expansion time or memory until a price is looked up.
+ */
+export function createLazyRetainedUsageModelPriceCatalog(
+    v: UsageModelPriceCatalog['v'],
+    provenance: UsageModelPriceProvenance,
+    loadModels: () => UsageModelPriceCatalog['models'],
+): UsageModelPriceCatalog {
+    let decoded: UsageModelPriceCatalog['models'] | null = null;
+    const frozenProvenance = Object.freeze({ ...provenance });
+    const catalog = Object.freeze(Object.defineProperties(
+        { v, provenance: frozenProvenance },
+        {
+            models: {
+                enumerable: true,
+                configurable: false,
+                get(): UsageModelPriceCatalog['models'] {
+                    if (decoded === null) {
+                        const loaded = loadModels();
+                        for (const tariff of Object.values(loaded)) Object.freeze(tariff);
+                        decoded = Object.freeze(loaded);
+                    }
+                    return decoded;
+                },
+            },
+        },
+    ) as UsageModelPriceCatalog);
     retainedCatalogs.add(catalog);
     return catalog;
 }

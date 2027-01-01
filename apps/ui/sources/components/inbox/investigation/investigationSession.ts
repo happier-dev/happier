@@ -18,7 +18,7 @@ import { createDiscussionClient } from '@/sync/api/discussions/discussionActions
 import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTranscriptActions';
 import { readSessionMessageReply } from '@/sync/api/session/sessionMessageReplyApi';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionPresentationRequestCompletionDetails } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -28,6 +28,7 @@ import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys }
 import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readRetainedSessionAnswerOutcome, readWaitingSessionAnswerMessage } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { serverFetch } from '@/sync/http/client';
+import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import {
     buildManualSessionCreationKey, executeManualSessionSpawnNewAction, readCommittedSessionSpawnNewActionResult,
@@ -150,6 +151,9 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
         const request = findAskedQuestion({ ...session, presence: session.presence ?? 0 }, source);
         return { session, request, completion: readSessionPresentationRequestCompletionDetails(session, occurrence) };
     };
+    /** An answer that was kept for this question and hasn't reached its computer yet. */
+    const readWaitingAnswer = (source: QuestionSource, request: Parameters<typeof readWaitingSessionAnswerMessage>[1]) =>
+        readWaitingSessionAnswerMessage(readRegisteredStorageState()?.sessionPending[source.sessionId]?.messages, request, scope);
     const readAddressed = (source: Extract<InvestigationReturn, { kind: 'addressed' }>) =>
         readSessionMessageReply({ scope, sessionId: source.sessionId, localId: source.requestLocalId, isCurrent: lifetime.isCurrent });
     const readDiscussionPost = (source: Extract<InvestigationReturn, { kind: 'discussion' }>) =>
@@ -203,9 +207,17 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const current = await readQuestion(source);
                 const name = current.session ? readSessionNameOnceRead(current.session, scope.serverId) : source.name;
                 const { completion, request } = current;
+                // Opened anew, the App may not have read what waits in this Session's queue. Sending checks it once more.
+                const queueKnown = request && !completion && await sync.fetchPendingMessages(source.sessionId, undefined, undefined,
+                    { reason: 'session_open', accountLifetime: lifetime }).then(() => {
+                    // Only a read that brought the whole queue leaves its snapshot; a refused one keeps just what was known here.
+                    const snapshot = readRegisteredStorageState()?.sessionPending[source.sessionId]?.mainSnapshot;
+                    return snapshot !== undefined && areServerAccountScopesEqual(snapshot.scope, scope);
+                }, () => false);
                 const outcome = completion?.status === 'approved' || completion?.status === 'denied'
                     ? questionAnswer(completion)
-                    : request && !questionSetExclusion(request) && !completion ? { status: 'ready' } as const
+                    : request && !questionSetExclusion(request) && !completion
+                        ? { status: readWaitingAnswer(source, request) ? 'waiting' : queueKnown ? 'ready' : 'unconfirmed' } as const
                         : goneQuestion(current) ?? { status: 'unconfirmed' } as const;
                 return { source: { ...source, name }, outcome };
             }
@@ -255,8 +267,7 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const address = { serverId: scope.serverId, sessionId: source.sessionId };
                 const requestKey = sessionQuestionAnswerKey(address, scope.accountId, request);
                 if (isPermissionAnswerUnconfirmed(requestKey)) return { status: 'unconfirmed' };
-                const pending = readRegisteredStorageState()?.sessionPending[source.sessionId];
-                const waiting = readWaitingSessionAnswerMessage(pending?.messages, request, scope);
+                const waiting = readWaitingAnswer(source, request);
                 if (waiting) {
                     if (waiting.localId) retainedAnswers.set(source.id, waiting.localId);
                     return { status: 'waiting' };
@@ -268,8 +279,8 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                     payload: buildQuestionFormAnswers(question.questions, answer.form), requestKey,
                     reportFailure: error => { cause = error; },
                     onAccepted: () => {
-                        if (lifetime.isCurrent()) markSessionPendingAnswer(address, source.requestId, undefined,
-                            { ...source.facts, accountId: scope.accountId, moveOn: false });
+                        if (lifetime.isCurrent()) markSessionPendingAnswer(address, source.requestId,
+                            { ...source.facts, accountId: scope.accountId });
                     },
                 });
                 if (outcome === 'sent') return { status: 'sent', at: Date.now() };

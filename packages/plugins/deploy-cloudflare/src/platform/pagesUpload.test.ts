@@ -28,7 +28,8 @@ function result(exitCode = 0): PluginProcessResult {
   return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(),
     stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' | 'editedBuild' | 'ignoredBuildUpdate' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
+async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' | 'editedBuild' | 'ignoredBuildUpdate' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0, recovery: 'ready' | 'absent' | 'duplicate' | 'failed' = 'ready') {
+  let accepted: { id: string; project_id: string; environment: string; url: string; latest_stage: object; deployment_trigger: object } | undefined;
   const extraAssets = Array.from({ length: missingAssetCount }, (_, index) => ({
     path: `asset-${index}.txt`, hash: index.toString(16).padStart(32, '0'), contentType: 'text/plain',
   }));
@@ -111,7 +112,25 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     if (path.endsWith('/upload-token')) value = { jwt: 'private-upload-jwt' };
     else if (path.endsWith('/check-missing')) value = mode === 'cached' ? [] : extraAssets.length ? extraAssets.map(asset => asset.hash) : ['pinned-vendor-hash'];
     else if (path.endsWith('/deployments') || path.endsWith('/deployment-exact')) {
-      if (mode === 'lostCreate' && request.method === 'POST') throw new Error('private-provider-detail');
+      if (mode === 'lostCreate' && request.method === 'POST') {
+        const form = await new Response(request.body ? Uint8Array.from(request.body).buffer : undefined, { headers: request.headers }).formData();
+        accepted = { id: 'deployment-exact', project_id: 'project-id', environment: 'production',
+          url: 'https://exact.pages.dev', latest_stage: recovery === 'failed' ? { name: 'build', status: 'failure' }
+            : { name: 'deploy', status: 'success' },
+          deployment_trigger: { metadata: { branch: 'main', commit_hash: input.sourceIntent.sha, commit_message: form.get('commit_message') } } };
+        throw new Error('private-provider-detail');
+      }
+      if (mode === 'lostCreate' && request.method === 'GET') {
+        if (!accepted) throw new Error('Expected the committed deployment');
+        const legacy = { ...accepted, id: 'legacy', deployment_trigger: {
+          metadata: { branch: 'main', commit_hash: input.sourceIntent.sha, commit_message: 'Original commit message' },
+        } };
+        const matches = recovery === 'absent' ? [] : recovery === 'duplicate'
+          ? [accepted, { ...accepted, id: 'duplicate' }] : [accepted];
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          success: true, result: [...matches, legacy], result_info: { page: 1, total_pages: 1 },
+        })) };
+      }
       if (mode === 'observeLost' && request.method === 'GET') throw new Error('private-provider-detail');
       value = { id: 'deployment-exact',
         environment: mode === 'preview' ? 'preview' : 'production',
@@ -242,6 +261,26 @@ it('settles a lost deployment response as unknown without replaying the write or
     expect(h.requests.filter(request => request.url.endsWith('/deployments'))).toHaveLength(1);
   } finally { await h.dispose(); }
 });
+
+it.each(['ready', 'absent', 'duplicate', 'failed'] as const)(
+  'reconciles a lost Pages upload answer when the marked deployment is %s', async recovery => {
+    const h = await fixture('lostCreate', undefined, 0, 0, recovery);
+    try {
+      await expect(h.invoke()).rejects.toMatchObject({ code: 'outcome_unknown' });
+      const { sourceMethod: _method, sourceIntent: _source, repositoryAccess: _access, ...common } = input;
+      const result = await h.kit.invokeAction('pages-observe', { ...common, operation: 'deploy',
+        credentialPrincipal: { ...common.credentialPrincipal,
+          purpose: { ...common.credentialPrincipal.purpose, consumer: { pluginId: entry.manifest.id, localId: 'pages-observe' } } },
+      }).catch((error: unknown) => error);
+      expect(result).toMatchObject(recovery === 'ready'
+        ? { state: 'succeeded', providerDeploymentId: 'deployment-exact', urls: ['https://exact.pages.dev'] }
+        : recovery === 'failed'
+          ? { state: 'failed', providerDeploymentId: 'deployment-exact', failureCause: { nativeErrorCode: 'build' } }
+          : { code: 'outcome_unknown' });
+      expect(h.requests.filter(request => new URL(request.url).pathname.endsWith('/deployments')).map(request => request.method))
+        .toEqual(['POST', 'GET']);
+    } finally { await h.dispose(); }
+  });
 
 it('settles a definitive asset rejection as failed before creating a deployment, retaining no provider content', async () => {
   const h = await fixture('assetRejected');

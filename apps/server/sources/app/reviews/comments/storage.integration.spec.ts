@@ -3,6 +3,7 @@ import { claimReviewCommentPublication } from "@/testkit/reviewCommentPublicatio
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import tweetnacl from "tweetnacl";
+import { signMachineInstallationMessage, signMachineInstallationStatement } from "@happier-dev/protocol/machines/identity/installationSignature";
 import * as privacyKit from "privacy-kit";
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 
@@ -161,7 +162,7 @@ function createSignedPrincipalHeader(params: Readonly<{
         ...(params.currentIntent ? { currentIntent: params.currentIntent } : {}),
         proof: {
             v: 1 as const,
-            alg: "ed25519-machine-installation-v1" as const,
+            alg: "ml-dsa-65-machine-installation-v1" as const,
             machineId: params.machineId,
             installationId: params.installationId,
             issuedAt: params.issuedAt ?? Date.now(),
@@ -193,7 +194,7 @@ function createSignedPrincipalHeader(params: Readonly<{
         ...header,
         proof: {
             ...header.proof,
-            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(signingInput, params.keyPair.secretKey)).toString("base64url"),
+            signatureBase64Url: signMachineInstallationStatement(signingInput, params.keyPair.secretKey, signMachineInstallationMessage),
         },
     });
 }
@@ -346,7 +347,7 @@ describe("review comment durable storage", () => {
                             machineId, installationId, keyPair, path: item.path, body: item.body }) };
                     });
                     const badHeader = JSON.parse(Buffer.from(submitted[0]!.principalHeader, 'base64url').toString('utf8'));
-                    badHeader.proof.signatureBase64Url = Buffer.alloc(tweetnacl.sign.signatureLength).toString('base64url');
+                    badHeader.proof.signatureBase64Url = signMachineInstallationStatement(new Uint8Array(1), keyPair.secretKey, signMachineInstallationMessage);
                     submitted.splice(1, 0, { ...submitted[0]!, principalHeader: encodePrincipalHeader(badHeader) });
                     // Observe the persistent-system boundary while running the real principal resolver and store.
                     const accountFindUnique = db.account.findUnique;

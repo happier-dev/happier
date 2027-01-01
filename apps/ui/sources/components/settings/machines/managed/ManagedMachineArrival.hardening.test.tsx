@@ -274,7 +274,7 @@ it.each(['eligible', 'already applied', 'non-Linux', 'Use access'] as const)('on
     activeAt: Date.now(), metadata: createMachineMetadataFixture({ platform: arrival === 'non-Linux' ? 'darwin' : 'linux' }),
     ...(arrival === 'Use access' ? { access: { custodian: { accountId: 'other-owner', displayName: 'Owner' },
       role: 'use', resourceMode: 'plain', accessState: 'ready' } } : {}),
-    installationId: installed.installationId, installationPublicKey: installed.installationPublicKey,
+    installationId: installed.installationId, installationMlDsa65PublicKey: installed.installationMlDsa65PublicKey,
   } });
 
   const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');

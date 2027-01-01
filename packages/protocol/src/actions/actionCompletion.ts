@@ -14,7 +14,7 @@ import { validateExecutionRunProfileResult } from '../execution/runs/resultContr
 import { normalizePluginJsonSchema } from '../plugins/actions/protocolComposableSchema.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
-import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
+import { isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, readActionErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { readActionFailureEnvelope } from './executor/actionFailureEnvelope.js';
 import type { ExecutionRunGetResponse } from '../execution/runs/responseSchemas.js';
 import { ExecutionRunUsageV1Schema, type ExecutionRunUsageV1 } from '../execution/runs/runPrimitives.js';
@@ -24,6 +24,7 @@ import { ScmDiffSummaryGenerateOutputSchema, type ScmDiffSummaryReviewRun } from
 import { ScmDiffSummaryResultErrorCodeSchema } from '../scm/diffSummaryResult.js';
 import { projectReviewQuestionSummaryV1, projectReviewRunReasonV1, ReviewPublicationEvidenceSchema, type ReviewPublicationMaterialization, ReviewReviewerOutcomeV1Schema, type ReviewReviewerOutcomeV1 } from '../reviews/reviewPublicationEvidence.js';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from './operations/v1.js';
+import { DeploymentExecutionFailureDetailsV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
 import type { DeploymentReceiptResultV1 } from '../deployments/deploymentActionsV1.js';
 import type { WorkflowRunWaitResultV1 } from '../workflows/actionsV1.js';
 import { isTerminalAutomationRunStateV3 } from '../automations/automationRunStateV3.js';
@@ -31,7 +32,7 @@ import { isTerminalAutomationRunStateV3 } from '../automations/automationRunStat
 import { projectSessionRuntimeIssueMetadataV1 } from '../sessions/control/runtimeIssueMetadataV1.js';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '../sessions/control/runtimeIssueV1.js';
 
-export type ActionCompletionRun = Readonly<{ key: string; runId: string; observation?: ExecutionRunOutputObservation }>;
+export type ActionCompletionRun = Readonly<{ key: string; runId: string; sessionId?: string; observation?: ExecutionRunOutputObservation }>;
 export type ActionCompletionLaunchFailure = Readonly<{ key: string; errorCode: string; runCreation: ExecutionRunStartRunCreation }>;
 export type ReviewRunMaterialization = ReviewPublicationMaterialization;
 
@@ -163,6 +164,8 @@ export type ExecutionRunCompletionDeclaration = Readonly<{
 
 type OperationCompletionDeclaration = Readonly<{
   awaits: 'action_operations';
+  /** Whether a direct response carries evidence of a terminal operation failure. */
+  terminalFailure?: (failure: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => boolean;
   /** Explicit producer evidence that no finite launch is required. Never readiness. */
   immediateResultSchema?: z.ZodMiniType;
   launched: (output: unknown, context?: ActionCompletionContextV1) => Readonly<{
@@ -195,6 +198,7 @@ export const ActionCompletionContractV1Schema = lazyZodSchema(() => z.strictObje
 export type ActionCompletionContractV1 = z.infer<typeof ActionCompletionContractV1Schema>;
 
 const ActionCompletionRunSchema = lazyZodSchema(() => z.strictObject({ key: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)),
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   observation: z.optional(ExecutionRunOutputObservationSchema),
 }));
 const ActionCompletionLaunchesSchema = lazyZodSchema(() => z.strictObject({
@@ -227,7 +231,7 @@ export type ActionCompletionStateV1 = z.infer<typeof ActionCompletionStateV1Sche
 export type ActionCompletionResult =
   | Readonly<{ kind: 'completed'; value: JsonValue }>
   | Readonly<{ kind: 'skipped'; errorCode: string; value?: JsonValue }>
-  | Readonly<{ kind: 'failed'; errorCode: string; error?: string; value?: JsonValue; failureCause?: ActionFailureCauseV1 }>
+  | Readonly<{ kind: 'failed'; errorCode: string; error?: string; value?: JsonValue; failureCause?: ActionFailureCauseV1; terminalFailure?: true }>
   | Readonly<{ kind: 'cancelled'; errorCode: 'cancelled'; value?: JsonValue }>
   | Readonly<{ kind: 'outcome_uncertain'; errorCode: 'outcome_uncertain'; value?: JsonValue }>;
 
@@ -308,12 +312,19 @@ export function projectSettledActionReadingV1(
     const selected = PluginContributionIdentityV1Schema.safeParse(context.input.action);
     if (!selected.success) return { result: value };
     const parsed = WorkflowReadingV1Schema.safeParse(value);
+    let reading: WorkflowAddressedReadingV1['reading'] = { kind: 'unavailable',
+      reason: value === undefined ? 'missing_report' : 'malformed_report' };
+    if (parsed.success) {
+      if (parsed.data.kind === 'value') reading = parsed.data;
+      else {
+        const { nextSample: _sample, ...measured } = parsed.data;
+        reading = measured;
+      }
+    }
     return {
       result: value,
       reading: {
-        reading: parsed.success ? parsed.data : {
-          kind: 'unavailable', reason: value === undefined ? 'missing_report' : 'malformed_report',
-        },
+        reading,
         source: { kind: 'catalog', invocation: context.invocation, action: selected.data },
       },
     };
@@ -355,13 +366,11 @@ export function prepareActionCompletionV1(
   | Readonly<{ kind: 'awaiting'; state: ActionCompletionStateV1 }> {
   if (!executed.ok) {
     const details = StrictJsonValueSchema.safeParse(executed.details);
-    const noEffectAttempted = declaration !== undefined
-      && executed.effectAttempted === false
-      && executed.errorCode !== 'action_failed'
-      && !isActionOutcomeUnknownErrorCodeV1(executed.errorCode);
+    const noEffectAttempted = declaration !== undefined && isActionRefusedBeforeEffectV1(executed);
     return { kind: 'failed', errorCode: executed.errorCode, error: executed.error, ...(details.success ? { value: details.data } : {}),
       ...(executed.failureCause === undefined ? {} : { failureCause: executed.failureCause }),
-      ...(noEffectAttempted ? { noRunsLaunched: true as const } : {}) };
+      ...(noEffectAttempted ? { noRunsLaunched: true as const } : {}),
+      ...(declaration?.awaits === 'action_operations' && declaration.terminalFailure?.(executed) ? { terminalFailure: true as const } : {}) };
   }
   let output: JsonValue;
   try {
@@ -676,6 +685,11 @@ export function createDeploymentDeployActionCompletionV1(resultSchema: z.ZodMini
   return {
     awaits: 'action_operations',
     immediateResultSchema: completedResultSchema,
+    terminalFailure: failure => {
+      const details = DeploymentExecutionFailureDetailsV1Schema.safeParse(failure.details);
+      return details.success && details.data.failure.code === failure.errorCode
+        && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode);
+    },
     terminalOutputSchema: lazyZodSchema(() => z.union([completedResultSchema, ActionOperationCompletionOutputV1Schema])),
     launched: output => {
       const pending = resultSchema.parse(output);

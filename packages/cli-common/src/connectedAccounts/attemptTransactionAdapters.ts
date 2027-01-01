@@ -130,6 +130,46 @@ const ConfigurationDraftSchema = z.strictObject({
   configuration: z.strictObject({ revision: z.string(), content: z.unknown() }),
 });
 
+function isPublicConfiguration(revision: string, content: unknown): boolean {
+  try {
+    const { secretValues } = parseConnectedAccountConfigurationRecordContent(content, revision, 'attempt');
+    return Object.keys(secretValues ?? {}).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function isPublicStagedConfiguration(snapshot: Readonly<{
+  expectedConfigurationRevision: string | null;
+  stagedAccountConfigurationContent?: unknown;
+}>): boolean {
+  return snapshot.stagedAccountConfigurationContent === undefined
+    || (snapshot.expectedConfigurationRevision !== null
+      && isPublicConfiguration(snapshot.expectedConfigurationRevision, snapshot.stagedAccountConfigurationContent));
+}
+
+/** The readable attempt shapes Cloud can keep without holding provider credentials. */
+export function isCloudSafePlainConnectedAccountAttemptContent(
+  kind: ConnectedAccountAttemptTransactionRecord['kind'],
+  content: unknown,
+): boolean {
+  if (content === null) return true;
+  if (kind === 'manual') {
+    const draft = ConnectedAccountManualAttemptDraftSchema.safeParse(content);
+    return draft.success && isPublicStagedConfiguration(draft.data.manual);
+  }
+  const draft = ConfigurationDraftSchema.safeParse(content);
+  if (draft.success) return isPublicConfiguration(draft.data.configuration.revision, draft.data.configuration.content);
+  if (kind === 'oauth') return false; // The OAuth continuation has a PKCE verifier.
+  const device = DevicePayloadSchema.safeParse(content);
+  if (!device.success) return false;
+  const { snapshot } = device.data;
+  const { preparedSettlement } = snapshot;
+  return Object.keys(snapshot.stagedCredentials).length === 0 && isPublicStagedConfiguration(snapshot)
+    && (preparedSettlement === undefined || (Object.keys(preparedSettlement.stagedCredentials).length === 0
+      && isPublicStagedConfiguration(preparedSettlement)));
+}
+
 function sameService(
   left: ConnectedAccountOAuthTransactionSnapshot['service'],
   right: ConnectedAccountOAuthTransactionSnapshot['service'],

@@ -41,3 +41,10 @@ test('pipeline run exposes tauri-validate-updater-pubkey', async () => {
   assert.equal(res.status, 0, `expected exit 0, got ${res.status} stderr=${res.stderr}`);
 });
 
+
+test('tauri-validate-updater-pubkey reads the config file of the channel that is built', () => {
+  for (const [environment, file] of [['alpha', 'tauri.alpha.conf.json'], ['preview', 'tauri.preview.conf.json'], ['publicdev', 'tauri.publicdev.conf.json'], ['production', 'tauri.conf.json']]) {
+    const res = run(['tauri-validate-updater-pubkey', '--environment', environment, '--dry-run']);
+    assert.ok(res.stdout.includes(`"--config-path" "${path.join('apps/ui/src-tauri', file)}"`), `${environment}: ${res.stdout}${res.stderr}`);
+  }
+});

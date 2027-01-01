@@ -1,3 +1,4 @@
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -9,7 +10,7 @@ import {
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAccountTokenForTests } from './lightSqliteHarness';
 import { createLightSqliteHarness, type LightSqliteSetupPhase } from './lightSqliteHarness';
 import { createMachineTerminalTokenForTests } from './machineTerminal.testkit';
@@ -76,10 +77,8 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
         };
         await db.account.create({ data: { id: options.accountId, encryptionMode: accountEncryptionMode } });
         await db.machine.create({ data: { id: options.machineId, accountId: options.accountId,
-            installationId: options.installationId, installationPublicKey: new Uint8Array(options.installationPublicKey),
-            installationXWingPublicKey: installationXWingPublicKeyFixture(options.installationPublicKey),
-            ...(options.installationXWingKeySignature
-                ? { installationXWingKeySignature: decodeBase64(options.installationXWingKeySignature, 'base64url') } : {}),
+            installationId: options.installationId, installationMlDsa65PublicKey: new Uint8Array(options.installationMlDsa65PublicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(options.installationMlDsa65PublicKey),
             metadata: machineStoredContent.metadata, dataEncryptionKey: decodeBase64(machineStoredContent.dataEncryptionKey),
             active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
@@ -110,8 +109,8 @@ export async function createExternalActionHomeForTests(options: ExternalActionHo
             const target = options.workspaceSyncTarget;
             await db.account.create({ data: { id: target.accountId, encryptionMode: 'plain' } });
             await db.machine.create({ data: { id: target.machineId, accountId: target.accountId,
-                installationId: target.installationId, installationPublicKey: new Uint8Array(target.installationPublicKey),
-                installationXWingPublicKey: installationXWingPublicKeyFixture(target.installationPublicKey),
+                installationId: target.installationId, installationMlDsa65PublicKey: new Uint8Array(target.installationMlDsa65PublicKey),
+                installationXWingPublicKey: installationXWingPublicKeyFixture(target.installationMlDsa65PublicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'Sync target', platform: 'linux', happyCliVersion: 'test',
                     homeDir: sqlite.baseDir, happyHomeDir: sqlite.baseDir }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: true, lastActiveAt: new Date(),

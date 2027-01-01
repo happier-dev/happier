@@ -18,6 +18,8 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { appendBoundedChildStderr, buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import { logger } from '@/ui/logger';
+import { readAfterHomeReconnect } from '@/api/client/retryHomeOperation';
+import { classifyPendingActivationSpawnResult } from '@/daemon/sessions/activatePendingInactiveSession';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 describe('native startup failure cause retention', () => {
@@ -150,6 +152,20 @@ describe('native startup failure cause retention', () => {
       code: issue.code, details: { v: 1, source: issue.source, failureCause: issue.failureCause } } });
     expect(replay.failureCause).toEqual(issue.failureCause);
   });
+  it.each([
+    [
+      'node:fs:483\n  const result = binding.open(\n                         ^\nError: ENOENT: no such file or directory, open \'/home/alice/missing.txt\'\n    at Object.openSync (node:fs:483:10)\nNode.js v22.14.0',
+      "Error: ENOENT: no such file or directory, open '[REDACTED_PATH]'",
+    ],
+    [
+      'Traceback (most recent call last):\n  File \'/home/alice/runner.py\', line 1, in <module>\n    open(\'missing\')\nFileNotFoundError: [Errno 2] No such file or directory: \'missing\'',
+      "FileNotFoundError: [Errno 2] No such file or directory: 'missing'",
+    ],
+    ['agent refused to start', 'agent refused to start'],
+    ['Usage limit reached.\nHttpError: 429', 'Usage limit reached.'],
+  ] as const)('projects the useful error line from multiline startup output', (message, expected) => {
+    expect(readNativeStartupFailureDetail(message).providerErrorMessage).toBe(expected);
+  });
   it.each(['\n', '\r\n', '\r', '\u2028', '\u2029'])('omits native multiline context after the first line (%j)', separator => {
     const firstLine = 'Native startup refused api_key=synthetic-private-token';
     const message = `${firstLine}${separator}PRIVATE_STDERR`;
@@ -273,4 +289,28 @@ it('keeps ordinary MCP runtime failures and retryable Home preparation on their 
     expect(readSessionPreparationFailureDiagnostic(new McpServerCatalogUnavailableError('redaction-sentinel'))).toEqual({
         originalCode: 'mcp_catalog_unavailable', contextSource: 'unknown', reason: 'unknown',
     });
+});
+
+it('leaves the first input waiting when the admitted runner loses its Home before registration', async () => {
+    const home = { read: () => ({ phase: 'online' } as const), subscribe: (listener: (state: { phase: 'shutting_down' }) => void) => {
+        listener({ phase: 'shutting_down' });
+        return () => {};
+    } };
+    const reset = Object.assign(new Error('Connection reset'), { code: 'ECONNRESET' });
+    const error = await readAfterHomeReconnect(home, new AbortController().signal, async () => { throw reset; })
+        .catch((cause: unknown) => cause);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const file = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+    try {
+        const exitCode = reportSessionRunnerFailure(error);
+        const capture = appendBoundedChildStderr({ head: '', tail: '' }, consoleError.mock.calls.flat().join('\n'));
+        const launch = buildChildExitBeforeWebhookFailure({ pid: 1234, code: exitCode, signal: null, failureCause: capture.failureCause });
+        expect(classifyPendingActivationSpawnResult(launch, 'session')).toEqual({ status: 'not-needed', reason: 'spawn-retryable' });
+        expect(launch.errorDetail.failureCause?.actionCause?.errorCode).toBe('ECONNRESET');
+    } finally {
+        consoleError.mockRestore();
+        file.mockRestore();
+        fatal.mockRestore();
+    }
 });

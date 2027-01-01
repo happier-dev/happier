@@ -66,7 +66,10 @@ export const ReviewRequestedReviewerV1Schema = lazyZodSchema(() => z.strictObjec
   id: z.string().check(z.minLength(1)),
   roundOrdinal: z.number().check(z.int(), z.positive()),
   ...ReviewRequestedReviewerInputV1Schema.shape,
+  requiredByPolicy: z.optional(z.literal(true)),
   needsAccess: z.boolean(),
+  /** This required request still has no verdict from an Account admitted to answer it in this round. */
+  awaitingRequiredResponse: z.optional(z.literal(true)),
   blockedReason: z.optional(z.literal('required_group_archived')),
 }));
 export type ReviewRequestedReviewerV1 = z.infer<typeof ReviewRequestedReviewerV1Schema>;
@@ -89,6 +92,7 @@ export const ReviewNeedsYouV1Schema = lazyZodSchema(() => z.strictObject({
   needsYou: z.boolean(),
   requestedVerdict: z.boolean(),
   pendingDecisions: z.boolean(),
+  continuationRequested: z.optional(z.boolean()),
   /** This round asks the reader. A person with Edit may give a verdict unasked; it adds them to the reviewers. */
   canSubmitVerdict: z.boolean(),
   /** Another person or group marked required still owes this round an answer. Said only when the reader isn't asked. */
@@ -120,23 +124,28 @@ export async function prepareReviewVerdictTransportInputV1(input: ReviewVerdictA
       accountId: context.accountId, revision: revision + 1, body }) };
 }
 
-type ReviewRequestProjectionInputV1 = Readonly<{
+type ReviewRequestProjectionRowV1 = Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[]; required?: boolean }>;
+type ReviewRequestProjectionInputV1<Request extends ReviewRequestProjectionRowV1 = ReviewRequestProjectionRowV1> = Readonly<{
   roundOrdinal: number;
   actorAccountId: string;
-  requests: readonly Readonly<{ roundOrdinal: number; eligibleAccountIds: readonly string[]; required?: boolean }>[];
+  requests: readonly Request[];
   verdicts: readonly Pick<ReviewVerdictV1, 'roundOrdinal' | 'accountId'>[];
 }>;
 type ReviewRequestStateV1 = Readonly<{ eligible: boolean; open: boolean; requiredOpen: boolean }>;
 
-export function projectReviewRequestStateV1(input: ReviewRequestProjectionInputV1): ReviewRequestStateV1 {
+export function projectReviewRequestStateV1<Request extends ReviewRequestProjectionRowV1>(
+  input: ReviewRequestProjectionInputV1<Request>,
+): ReviewRequestStateV1 & Readonly<{ requiredOpenRequests: readonly Request[] }> {
   const submitted = new Set(input.verdicts.filter(verdict => verdict.roundOrdinal === input.roundOrdinal).map(verdict => verdict.accountId));
   const requests = input.requests.filter(request => request.roundOrdinal === input.roundOrdinal);
-  const ownRequests = requests.filter(request => request.eligibleAccountIds.includes(input.actorAccountId));
-  const isOpen = (request: typeof requests[number]) => !request.eligibleAccountIds.some(accountId => submitted.has(accountId));
+  const openRequests = requests.filter(request => !request.eligibleAccountIds.some(accountId => submitted.has(accountId)));
+  const requiredOpenRequests = openRequests.filter(request => request.required === true);
+  const isOwnRequest = (request: Request) => request.eligibleAccountIds.includes(input.actorAccountId);
   return {
-    eligible: ownRequests.length > 0,
-    open: ownRequests.some(isOpen),
-    requiredOpen: requests.some(request => request.required === true && isOpen(request)),
+    eligible: requests.some(isOwnRequest),
+    open: openRequests.some(isOwnRequest),
+    requiredOpen: requiredOpenRequests.length > 0,
+    requiredOpenRequests,
   };
 }
 
@@ -147,6 +156,7 @@ export function projectReviewNeedsYouV1(input: Readonly<{
   canRead: boolean;
   canDecide: boolean;
   pendingDecisionCount: number;
+  continuationRequested?: boolean;
 }> & (Readonly<{ requestState: ReviewRequestStateV1 }> | ReviewRequestProjectionInputV1)): ReviewNeedsYouV1 {
   const requestState = input.canRead
     ? 'requestState' in input ? input.requestState : projectReviewRequestStateV1(input)
@@ -154,7 +164,8 @@ export function projectReviewNeedsYouV1(input: Readonly<{
   const requestedVerdict = requestState?.open === true;
   const pendingDecisions = input.canRead && input.canDecide && input.pendingDecisionCount > 0;
   return { reviewId: input.reviewId, roundOrdinal: input.roundOrdinal, reason: 'review_needs_you',
-    needsYou: requestedVerdict || pendingDecisions, requestedVerdict, pendingDecisions,
+    needsYou: requestedVerdict || pendingDecisions || input.continuationRequested === true, requestedVerdict, pendingDecisions,
+    ...(input.continuationRequested === true ? { continuationRequested: true } : {}),
     canSubmitVerdict: requestState?.eligible === true,
     ...(requestState?.requiredOpen && !requestedVerdict ? { waitingForRequiredPerson: true as const } : {}) };
 }
@@ -191,3 +202,82 @@ export const ReviewHumanActionStateV1Schema = lazyZodSchema(() => z.extend(Revie
   verdicts: z.array(ReviewOpenedVerdictV1Schema),
 }));
 export type ReviewHumanActionStateV1 = z.infer<typeof ReviewHumanActionStateV1Schema>;
+
+/** Server-stored handover state. The recipient is deliberately kept in the nullable metadata column. */
+export const ReviewHandoverStoredV1Schema = lazyZodSchema(() => z.strictObject({
+  roundOrdinal: z.number().check(z.int(), z.minimum(1)),
+  giverAccountId: z.string().check(z.minLength(1)),
+  note: StoredJsonContentEnvelopeSchema,
+}));
+export type ReviewHandoverStoredV1 = z.infer<typeof ReviewHandoverStoredV1Schema>;
+
+/** Readable routing facts. The sealed note is returned only to the admitted recipient. */
+export const ReviewHandoverFactV1Schema = lazyZodSchema(() => z.strictObject({
+  recipientAccountId: z.string().check(z.minLength(1)),
+  giverAccountId: z.string().check(z.minLength(1)),
+  roundOrdinal: z.number().check(z.int(), z.minimum(1)),
+  note: z.optional(StoredJsonContentEnvelopeSchema),
+}));
+export type ReviewHandoverFactV1 = z.infer<typeof ReviewHandoverFactV1Schema>;
+
+/**
+ * Projects a handover after Review access has already been admitted; only the recipient gets the note.
+ */
+export function projectReviewHandoverFactV1(input: Readonly<{
+  handoverRecipientAccountId: string | null;
+  handover: unknown;
+  readerAccountId: string;
+}>): ReviewHandoverFactV1 | undefined {
+  if (!input.handoverRecipientAccountId) return undefined;
+  const parsed = ReviewHandoverStoredV1Schema.safeParse(input.handover);
+  if (!parsed.success) return undefined;
+  const { note, ...facts } = parsed.data;
+  return {
+    ...facts,
+    recipientAccountId: input.handoverRecipientAccountId,
+    ...(input.readerAccountId === input.handoverRecipientAccountId ? { note } : {}),
+  };
+}
+
+/** Review-owned note content is bound to the exact handover and round before sealing. */
+export const ReviewHandoverNoteContentV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ReviewRoundBindingV1Schema.shape,
+  fromAccountId: z.string().check(z.minLength(1)),
+  toAccountId: z.string().check(z.minLength(1)),
+  message: z.string(),
+}));
+export type ReviewHandoverNoteContentV1 = z.infer<typeof ReviewHandoverNoteContentV1Schema>;
+
+export async function openReviewHandoverNoteContentV1(input: Readonly<{
+  content: StoredJsonContentEnvelope;
+  expected: Omit<ReviewHandoverNoteContentV1, 'message'>;
+  open: (content: StoredJsonContentEnvelope) => Promise<unknown>;
+}>): Promise<ReviewHandoverNoteContentV1> {
+  const parsed = ReviewHandoverNoteContentV1Schema.safeParse(await input.open(input.content));
+  if (!parsed.success || parsed.data.reviewId !== input.expected.reviewId
+    || parsed.data.roundOrdinal !== input.expected.roundOrdinal
+    || parsed.data.fromAccountId !== input.expected.fromAccountId
+    || parsed.data.toAccountId !== input.expected.toAccountId) {
+    throw Object.assign(new Error('review_handover_content_mismatch'), { code: 'review_handover_content_mismatch' as const });
+  }
+  return parsed.data;
+}
+
+/** A Task Ask points at the Review round without granting Review access. */
+export const ReviewHandoverTaskReferenceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ReviewRoundBindingV1Schema.shape,
+  noteId: z.optional(z.string().check(z.minLength(1))),
+}));
+export type ReviewHandoverTaskReferenceV1 = z.infer<typeof ReviewHandoverTaskReferenceV1Schema>;
+
+export const ReviewHandoverSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  recipientAccountId: z.nullable(z.string().check(z.minLength(1))),
+  roundOrdinal: z.optional(z.number().check(z.int(), z.minimum(1))),
+  note: z.optional(StoredJsonContentEnvelopeSchema),
+}));
+export type ReviewHandoverSetInputV1 = z.infer<typeof ReviewHandoverSetInputV1Schema>;
+
+export const ReviewHandoverSetResponseV1Schema = z.strictObject({
+  handover: z.nullable(ReviewHandoverFactV1Schema),
+});
+export type ReviewHandoverSetResponseV1 = z.infer<typeof ReviewHandoverSetResponseV1Schema>;

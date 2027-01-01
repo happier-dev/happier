@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -33,7 +34,7 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   ...TEAM_MODEL_ACCESS_FAILURE_REASONS_V1, TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
   'runner_authority_unavailable', 'runner_presence_unproven', 'no_token', 'shutdown',
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
-  'machine_isolation_policy_unreadable',
+  'machine_isolation_policy_unreadable', 'SOURCE_RUNTIME_RELOAD_REQUIRED',
   'malformed_response', 'rpc_method_unavailable', 'rpc_failed', 'no_eligible_member',
   'connected_service_auth_group_authority_group_missing',
   'connected_service_credential_reconnect_required', 'connected_service_credential_refresh_unavailable',
@@ -83,13 +84,13 @@ const PendingActivationAuthorizationBaseV1Schema = lazyZodSchema(() => z.object(
   admittedTarget: z.optional(SessionInputMachineTargetV1Schema),
 }));
 
-export const PendingActivationAuthorizationV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const PendingActivationAuthorizationV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('status', [
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PendingActivationAuthorizationBaseV1Schema, { status: z.literal('waiting') })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PendingActivationAuthorizationBaseV1Schema, {
     status: z.literal('failed'),
     failureCode: PendingActivationFailureCodeV1Schema,
   })),
-]));
+])));
 export type PendingActivationAuthorizationV1 = z.infer<typeof PendingActivationAuthorizationV1Schema>;
 
 export const PendingActivationFailureRequestV1Schema = lazyZodSchema(() => z.strictObject({

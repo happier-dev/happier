@@ -24,7 +24,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure } from '@hap
 import { projectActionOperationFailure } from '@/daemon/actionOperations/actionOperationFailure';
 import * as identityStore from '@/daemon/identity/store';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { openMachineSecretGrant } from './machineSecretGrant';
@@ -113,7 +113,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     };
     serveHomeIdentity(homeId);
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: mine.wire.installationId,
-        publicKey: mine.wire.publicKey, createdAt: 1,
+        publicKey: Buffer.from(ed25519.getPublicKey(mine.seed)).toString('base64url'), createdAt: 1,
         privateKey: Buffer.concat([mine.seed, ed25519.getPublicKey(mine.seed)]).toString('base64url') });
     vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -160,7 +160,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     });
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl, async isCurrent() { return true; },
         snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+            scopeKey: resolveAccountSettingsScopeKey({ token: token }) } });
     const accountArtifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: homeId });
     const prepare = createPrepareDeploymentBindingsForHost({ credentials, serverId: homeId, serverHttpBaseUrl, machineId: mine.wire.machineId,
         accountArtifacts, savedSecretOperationContext: operation,

@@ -332,7 +332,11 @@ export function resourceGrantAccessSqlPredicate(input: ResourceGrantSqlScope): R
 
 /** Index-driven recipient roots for resource inventories that also traverse descendants. */
 export function resourceGrantReceivedIdsSql(input: ResourceGrantSqlScope): ReturnType<typeof prismaRuntime.sql> {
-    return prismaRuntime.join(resourceGrantSqlArms(input, false).received, ' UNION ALL ');
+    return prismaRuntime.join(resourceGrantReceivedIdArmsSql(input), ' UNION ALL ');
+}
+
+export function resourceGrantReceivedIdArmsSql(input: ResourceGrantSqlScope): readonly ReturnType<typeof prismaRuntime.sql>[] {
+    return resourceGrantSqlArms(input, false).received;
 }
 
 /** Uncorrelated principal-index arms for a shared page, with optional Team provenance scope. */
@@ -698,20 +702,27 @@ export async function projectResourceGrantRecipientReadiness<Grant extends Reado
         .map(audience => audience.filter(accountId => accountId !== access.ownerAccountId));
     const accountIds = [...new Set(audiences.flat())];
     const recipients = new Map<string, ResourceRecipientCensusRowV1>();
+    // They haven't set up the current key, but the copy they hold in the older format still opens what is there.
+    const readsOlderCopy = new Set<string>();
     if (accountIds.length > 0) {
         const { projectedAccounts, envelopes } = await readRecipientFacts(accountIds);
         const byAccount = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
         const ownerDataEncryptionKey = new Uint8Array();
         for (const recipient of projectedAccounts) {
-            recipients.set(recipient.account.id, projectResourceRecipientCensusRow({ ...recipient, access,
-                ownerDataEncryptionKey, envelope: byAccount.get(recipient.account.id) }));
+            const envelope = byAccount.get(recipient.account.id);
+            const row = projectResourceRecipientCensusRow({ ...recipient, access, ownerDataEncryptionKey, envelope });
+            recipients.set(recipient.account.id, row);
+            if (!row.signedXWingRecipient && envelope && projectResourceRecipientEnvelope(recipient.account, envelope, recipient.readiness,
+                recipient.currentRecipient, access.ownerAccountId === null ? 'other' : undefined)) readsOlderCopy.add(recipient.account.id);
         }
     }
-    return grants.map((grant, index) => ({ ...grant, readiness: summarizeResourceRecipientReadinessV1(mode,
-        audiences[index]!.flatMap(accountId => {
+    return grants.map((grant, index) => {
+        const summary = summarizeResourceRecipientReadinessV1(mode, audiences[index]!.flatMap(accountId => {
             const recipient = recipients.get(accountId);
-            return recipient ? [recipient] : [];
-        })) }));
+            return recipient && !readsOlderCopy.has(accountId) ? [recipient] : [];
+        }));
+        return { ...grant, readiness: { ...summary, readyCount: summary.readyCount + audiences[index]!.filter(accountId => readsOlderCopy.has(accountId)).length } };
+    });
 }
 
 /** Address-free census policy shared by resource-specific response adapters. */

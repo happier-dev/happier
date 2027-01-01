@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { db } from '../../../../../server/sources/storage/db';
@@ -1864,11 +1865,9 @@ describe('mounted Usage page scope commands', () => {
             expect(retries()).toEqual(['usage-page.header.retry']);
             const dependency = t('usage.board.page.workAppearsWhenRead');
             expect(screen.getTextContent()).not.toContain(dependency);
-            const total = screen.findByTestId(`${ledger()!.props.testID}.conservation`)?.props.accessibilityLabel;
+            expect(notice()?.props.reason).toBe(t('usage.board.sources.coverageUnknown'));
             if (!noLinkedOutcomes) {
                 expect(ledger()!.props.slice.workSummary).toBeUndefined();
-                expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
-                expect(total).not.toContain(t('usage.board.page.notReadTitle'));
                 await openDetails();
                 expect(screen.getTextContent()).toContain(dependency);
                 return;
@@ -1876,7 +1875,6 @@ describe('mounted Usage page scope commands', () => {
             const missingTurn = t('usage.board.work.reason_missing_turn');
             const work: UsageQueryResultSlice['work'] = ledger()!.props.slice.work;
             expect(work?.allocations.map(row => row.reason)).toContain('missing_turn');
-            expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
             expect(screen.getTextContent()).not.toContain(missingTurn);
             await openDetails();
             expect(screen.getTextContent()).toContain(dependency);
@@ -3982,7 +3980,7 @@ describe('mounted Usage page scope commands', () => {
         const installation = await readOrCreateInstallationIdentity();
         const { id: machineId } = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: installation.installationId, active: true,
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+            installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),

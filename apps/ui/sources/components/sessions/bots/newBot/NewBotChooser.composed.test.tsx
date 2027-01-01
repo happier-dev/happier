@@ -9,7 +9,10 @@ import {
   deriveMarketplaceSourceId,
 } from '@happier-dev/protocol/marketplace';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
+import type { BotTemplateTryTarget } from '@/components/sessions/bots/templates/useBotTemplateTry';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
@@ -21,6 +24,25 @@ vi.mock('@/components/ui/popover/measure', () => ({
 vi.mock('@legendapp/list/react-native', async () =>
   (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock(),
 );
+/** A computer with an agent that is ready, and the Runs it answers. Both live outside the App. */
+const computer = vi.hoisted(() => ({ target: null as BotTemplateTryTarget | null, execute: null as ReturnType<typeof createUiActionExecutorBoundary>['execute'] | null }));
+// Which computer and agent are ready is read from a connected daemon; this test has none, so it names one.
+vi.mock('@/components/sessions/bots/templates/useBotTemplateTryTarget', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/components/sessions/bots/templates/useBotTemplateTryTarget')>();
+  return { ...original, useBotTemplateTryTarget: (...args: Parameters<typeof original.useBotTemplateTryTarget>) => {
+    const read = original.useBotTemplateTryTarget(...args);
+    return computer.target ?? read;
+  } };
+});
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+  return { ...original, createFrontDoorActionExecute: (...args: Parameters<typeof original.createFrontDoorActionExecute>) => {
+    const real = original.createFrontDoorActionExecute(...args);
+    const routed: typeof real = Object.assign((...call: Parameters<typeof real>) =>
+      computer.execute && call[0].startsWith('execution.run.') ? computer.execute(...call) : real(...call), real);
+    return routed;
+  } };
+});
 installPromptRegistriesCommonModuleMocks({
   router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/session/nested-session',
@@ -38,6 +60,7 @@ const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
 const botFeatures = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
 const { NewBotChooser } = await import('./NewBotChooser');
+const { createOwnWordsMatcher } = await import('./ownWordsBot');
 const { listBundledBotTemplates, readBundledBotTemplate } = await import('@happier-dev/plugins-bot-templates/catalog');
 const { BotTemplateRecipientContent } =
   await import('@/components/sessions/bots/templates/BotTemplateRecipientScreen');
@@ -184,7 +207,7 @@ it('opens exact templates and returns to the chooser list when the collection st
   ).toBe(false);
   // The templates that ship with Happier lead the list; one opens its exact shipped release.
   const shipped = listBundledBotTemplates();
-  expect(shipped).toHaveLength(10);
+  expect(shipped).toHaveLength(14);
   for (const { source } of shipped) {
     expect(screen.findByTestId(`new-bot.template.bundled.${source.contributionId}`)).not.toBeNull();
   }
@@ -249,6 +272,7 @@ async function renderChooserWithDrafts(
   width: number,
   prepareReceived?: (fixture: Awaited<ReturnType<typeof createPlainPromptLibraryCatalogHomeFixture>>) => void,
   handleRequest?: (path: string) => Promise<Response | null>,
+  chooser: Partial<React.ComponentProps<typeof NewBotChooser>> = {},
 ) {
   viewport(width);
   const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-drafts.test', {
@@ -282,7 +306,7 @@ async function renderChooserWithDrafts(
   const credentials = await TokenStorage.getCredentialsForServerUrl(fixture.home.serverUrl);
   const screen = await renderScreen(
     <InjectedAuthProvider credentials={credentials}>
-      <MainAppTabStateProvider><AppPaneProvider><NewBotChooser onClose={vi.fn()} /></AppPaneProvider></MainAppTabStateProvider>
+      <MainAppTabStateProvider><AppPaneProvider><NewBotChooser onClose={vi.fn()} {...chooser} /></AppPaneProvider></MainAppTabStateProvider>
     </InjectedAuthProvider>,
   );
   await measureChooser(screen, width);
@@ -316,7 +340,7 @@ it('switches the split chooser preview', async () => {
     });
   };
   const select = (selected: typeof release) => screen.pressByTestIdAsync(`new-bot.template.bundled.${selected.source.contributionId}`);
-  await expectPreview(release);
+  await expectPreview(templates[0]!);
   await select(release);
   await expectPreview(release);
   await select(spec);
@@ -341,6 +365,156 @@ it('previews a named template, and the Bot the person describes for any other wo
   await act(async () => { screen.changeTextByTestId('new-bot.search', ''); });
   expect(screen.findByTestId('new-bot.own-words')).toBeNull();
   expect(shownTemplate(screen)).toEqual(listBundledBotTemplates()[0]!.source);
+});
+
+it('leads with the everyday Bots, before the ones for building software', async () => {
+  const screen = await renderChooserWithDrafts(1000);
+  const order = screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+    && /^new-bot\.(bundled$|template\.bundled\.[a-z-]+$)/u.test(node.props.testID)).map(node => node.props.testID as string);
+  const seen = [...new Set(order)];
+  expect(seen.slice(0, 5)).toEqual(['customer-help', 'morning-summary', 'shop-watch', 'notes']
+    .map(id => `new-bot.template.bundled.${id}`).concat('new-bot.bundled'));
+  expect(seen).toHaveLength(15);
+});
+
+it('makes a Bot from the described job: like the matching template, with its own name and the words as first message', async () => {
+  const onClose = vi.fn();
+  const template = listBundledBotTemplates().find(({ source }) => source.contributionId === 'customer-help')!;
+  const words = '  Answer our customers\u2019 mail.  ';
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, {
+    onClose, matchOwnWords: createOwnWordsMatcher(listBundledBotTemplates(), 'en'),
+  });
+  const { listNewSessionDraftProjections, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
+  // The matching template stays in reach below the person's own Bot, though its name isn't in the words.
+  expect(screen.findByTestId('new-bot.template.bundled.customer-help')).not.toBeNull();
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
+  expect(shownTemplate(screen)).toEqual(template.source);
+  const header = screen.getTextContent(screen.findByTestId('bot-template-header')!);
+  expect(header).toContain(template.identity.name);
+  expect(header).toContain('botTemplates.ownWordsLike');
+  expect(screen.getTextContent(screen.findByTestId('bot-template-recipient')!)).toContain(words.trim());
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const before = new Set(listNewSessionDraftProjections(scope).map(draft => draft.draftId));
+  await screen.pressByTestIdAsync('bot-template-make-own');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const created = listNewSessionDraftProjections(scope).filter(draft => !before.has(draft.draftId));
+  expect(created).toHaveLength(1);
+  resetSessionDraftRepositoryForTests();
+  const reopened = readNewSessionDraftFromRepository({ scope, draftId: created[0]!.draftId });
+  expect(reopened).toMatchObject({
+    sessionName: template.identity.name, input: words.trim(),
+    initialSessionFacts: { bot: { kind: 'bot' }, botFace: template.identity.face },
+    botTemplate: { source: template.source },
+  });
+  expect(reopened?.botTemplate?.instructions).toContain(words.trim());
+  expect(reopened?.botTemplate?.instructions).toContain('session.board.item.upsert');
+  expect(reopened?.botTemplate?.instructions).toContain('session.needs_you.raise');
+});
+
+it('creates the short-form Bot from the trimmed sentence when no template matches', async () => {
+  const onClose = vi.fn();
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, {
+    onClose, matchOwnWords: createOwnWordsMatcher(listBundledBotTemplates(), 'en'),
+  });
+  const { router } = await import('expo-router');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const { resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+  const sentence = 'Find a cinema in the city.';
+  await act(async () => { screen.changeTextByTestId('new-bot.search', `  ${sentence}  `); });
+  await screen.pressByTestIdAsync('new-bot.own-words.make');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const route = vi.mocked(router.push).mock.lastCall?.[0];
+  const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
+  if (typeof draftId !== 'string') throw new Error('Expected navigation to the short-form Bot draft');
+  resetSessionDraftRepositoryForTests();
+  const reopened = readNewSessionDraftFromRepository({ scope, draftId });
+  expect(reopened).toMatchObject({
+    sessionName: 'Find a cinema', input: sentence,
+    initialSessionFacts: { bot: { kind: 'bot' } },
+  });
+  expect(reopened?.instructionsDraft?.markdown).toContain(sentence);
+  expect(reopened?.instructionsDraft?.markdown).toContain('session.board.item.upsert');
+  expect(reopened?.instructionsDraft?.markdown).toContain('session.needs_you.raise');
+});
+
+it("shows the described Bot's usage limit, retries its question, and keeps the words as the first message", async () => {
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const onClose = vi.fn();
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, { onClose });
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const started = { runId: 'run', callId: 'call', sidechainId: 'call' };
+  const limitedRun = { runId: 'limited-run', callId: 'limited-call', sidechainId: 'limited-call' };
+  const limit = {
+    code: 'usage_limit',
+    runtimeIssueV1: {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 2,
+      usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+    },
+  } satisfies ExecutionRunError;
+  const start = vi.fn<NonNullable<Parameters<typeof createUiActionExecutorBoundary>[0]['executionRunStart']>>(async () => started)
+    .mockResolvedValueOnce(limitedRun);
+  const run = { intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1, finishedAtMs: 2 } as const;
+  computer.target = { ...scope, machineId: 'computer', rootPath: '/shop', agentTargetKey: 'agent:happier.agent.claude/claude', agentName: 'Claude' };
+  computer.execute = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'computer' }),
+    executionRunStart: start,
+    executionRunWait: async (_sessionId, { runId }) => runId === limitedRun.runId
+      ? { ok: true, status: 'failed', result: { run: { ...run, ...limitedRun, status: 'failed', error: limit } } }
+      : { ok: true, status: 'succeeded', result: { run: { ...run, ...started, status: 'succeeded' }, latestToolResult: 'The one by the harbour.' } },
+  }), scope.accountId).execute;
+  onTestFinished(() => { computer.target = null; computer.execute = null; });
+  const words = 'Find a cinema in the city.';
+  await act(async () => { screen.changeTextByTestId('new-bot.search', 'Find a cin'); });
+  await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-try')).not.toBeNull());
+  // Nothing runs while the job is being described; whose agent answers stands there before the question.
+  expect(start).not.toHaveBeenCalled();
+  expect(screen.getTextContent(screen.findByTestId('new-bot.own-words.page')!)).toContain('botTemplates.tryRunsOnce');
+  await act(async () => { screen.changeTextByTestId('bot-template-try', 'Which one is open late?'); });
+  await screen.pressByTestIdAsync('bot-template-try-ask');
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-try-again')).not.toBeNull());
+  const exchangeText = () => screen.getTextContent(screen.findByTestId('bot-template-try-exchange')!);
+  expect(exchangeText()).toContain('session.usageLimitRecovery.banner.title');
+  expect(start).toHaveBeenCalledOnce();
+  await screen.pressByTestIdAsync('bot-template-try-again');
+  await waitForHomeGovernance(() => expect(exchangeText()).toContain('The one by the harbour.'));
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(start).toHaveBeenNthCalledWith(2, null, expect.objectContaining({ instructions: expect.stringContaining(words),
+    intentInput: { taskId: 'bot_template_try', input: { question: 'Which one is open late?' } }, permissionMode: 'read_only' }), expect.anything());
+  expect(onClose).not.toHaveBeenCalled();
+  await screen.pressByTestIdAsync('new-bot.own-words.make');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const { router } = await import('expo-router');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const route = vi.mocked(router.push).mock.lastCall?.[0];
+  const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
+  if (typeof draftId !== 'string') throw new Error('Expected navigation to the described Bot draft');
+  expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ sessionName: 'Find a cinema', input: words, initialSessionFacts: { bot: { kind: 'bot' } } });
+});
+
+it('carries the search sentence into the Ask Happier draft', async () => {
+  const onClose = vi.fn();
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, { onClose });
+  const { router } = await import('expo-router');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const words = '  How can I organise my notes?  ';
+  await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
+  await screen.pressByTestIdAsync('new-bot.ask');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const route = vi.mocked(router.push).mock.lastCall?.[0];
+  const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
+  if (typeof draftId !== 'string') throw new Error('Expected navigation to the Ask Happier draft');
+  expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+    sessionName: 'Happier', input: words.trim(),
+  });
 });
 
 it('offers Retry for an initial Shared with you failure, then opens the recovered template', async () => {

@@ -1,13 +1,13 @@
 import { selectTriageListSourcesV1 } from './listSort.js';
 import { isPluginError, readPluginErrorRequestIdV1, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
-import { createCoalescedScheduler } from '@happier-dev/plugin-sdk/async';
+import { createCoalescedScheduler, throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import type { CorpusQualifiedObservationV1 } from '../corpus/fold/qualify.js';
 import { sameTriageEntryReference, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { groupLaneObservationsFromWire } from './listWindowWire.js';
-import { readTriageLaneFailure } from './sourceHealth.js';
+import { isTriageSourceMachineOutage, readTriageLaneFailure } from './sourceHealth.js';
 import {
     createTriageRefreshCoordinator,
     triageRefreshPacingBlock,
@@ -40,7 +40,7 @@ import {
 } from './listWindow.js';
 import { retainTriageObservation, retainTriageProjectionArray, retainTriageProjectionValue } from './listWindowReconciliation.js';
 import { projectTriageEntrySearchText } from './entrySearch.js';
-import { isTriageSourceSortFallbackV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, isTriageSourceSortFallbackV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
 
@@ -406,6 +406,9 @@ export function createTriageListWindowStore(deps: ListWindowDependencies) {
             sourceMachineReadiness = readiness;
             for (const view of views()) view.setSourceMachineReadiness(readiness);
         },
+        getRow(key: string): TriageListRowV1 | null {
+            return allEntries.getRow(key) ?? tasks?.view.getRow(key) ?? null;
+        },
         publishObservation(...args: Parameters<TriageListWindowStoreV1['publishObservation']>) {
             const row = allEntries.publishObservation(...args);
             const taskRow = tasks?.view.publishObservation(...args);
@@ -463,6 +466,7 @@ function openListWindowScope(
     let window: TriageListWindowV1 | null = null;
     let error: TriageListWindowErrorV1 | null = null;
     let pending: TriageListWindowSnapshotV1['pending'] = 'idle';
+    let activeRosterRead: AbortController | null = null;
     let pendingTrigger: TriageRefreshTriggerV1 = 'view';
     let pendingSourceRefresh: Set<string> | undefined;
     let deferredMachineRecoveryPending = false;
@@ -667,6 +671,14 @@ function openListWindowScope(
         const availableSourceCount = acquisitionSources().filter((summary) => summary.available).length;
         return continuations.size > 0
             || availableSourceCount > windowsRequested * MAX_TRIAGE_LIST_WINDOW_ROWS_V1;
+    }
+
+    function taskSearchFrontier(): LaneContinuation | undefined {
+        if (lens.tasks === undefined || !lens.query.trim() || appending || appendFailed || pagingResetPending) return undefined;
+        const taskLane = lanes.get(INTERNAL_TASK_SOURCE_INSTANCE_ID_V1);
+        return taskLane?.lane.health.kind === 'partial' && taskLane.error === null
+            ? continuations.get(INTERNAL_TASK_SOURCE_INSTANCE_ID_V1)
+            : undefined;
     }
 
     /**
@@ -925,6 +937,7 @@ function openListWindowScope(
 
     async function enumerateConfiguredSources(
         censusLens: TriageListLensV1,
+        signal: AbortSignal,
         options?: Readonly<{ includeConfiguredScope?: boolean }>,
     ): Promise<Readonly<{
         configuredSources: TriageListEntriesResultV1['configuredSources'];
@@ -934,7 +947,8 @@ function openListWindowScope(
         const seenCursors = new Set<string>();
         let cursor: string | undefined;
         do {
-            const result = await deps.readEntries(configuredSourcePageInput(censusLens, cursor, options));
+            throwIfAborted(signal);
+            const result = await deps.readEntries(configuredSourcePageInput(censusLens, cursor, options), { signal });
             all.push(...result.configuredSources);
             if (result.configuredSourcesStatus === 'complete') {
                 if (result.configuredSourcesNextCursor !== undefined) {
@@ -1469,11 +1483,10 @@ function openListWindowScope(
     ): void {
         const previous = lanes.get(sourceInstanceId);
         if (previous !== undefined) {
+            if (!activeCycleIsAppend) continuations.delete(sourceInstanceId);
             lanes.set(sourceInstanceId, {
                 ...previous,
-                lane: previous.lane.health.kind === 'failed'
-                    ? Object.freeze({ ...previous.lane, health: { kind: 'unavailable' as const }, exhausted: false })
-                    : previous.lane.exhausted ? Object.freeze({ ...previous.lane, exhausted: false }) : previous.lane,
+                lane: Object.freeze({ ...previous.lane, health: { kind: 'unavailable' as const }, exhausted: false }),
                 observations: retainObservations(previous.observations, admitted),
                 error: laneError,
             });
@@ -1497,23 +1510,37 @@ function openListWindowScope(
         }
     }
 
-    function scheduleMachineDeferredRoster(): void {
-        if (rosterReadWhileResolving && !sourceMachineReadiness?.pending && sourceMachineReadiness?.ready !== false
-            && hasUnavailableMachineSources()) {
-            deferredMachineRecoveryPending = true;
-            scheduler.trigger();
-        }
+    function scheduleMachineDeferredRoster(recoveredFromOutage = false): void {
+        if (sourceMachineReadiness?.pending || sourceMachineReadiness?.ready === false) return;
+        const rosterDeferred = rosterReadWhileResolving && hasUnavailableMachineSources();
+        const readDeferred = recoveredFromOutage && sourceMachineReadiness?.ready === true
+            && configuredSources.some(source => source.available && isTriageSourceMachineOutage(lanes.get(source.sourceInstanceId)?.error?.code));
+        if (!rosterDeferred && !readDeferred) return;
+        deferredMachineRecoveryPending = true;
+        scheduler.trigger();
     }
 
     async function runCycle(): Promise<void> {
         if (!isCurrent()) return;
+        // Search uses the same mounted pages as Load more. Its text never
+        // travels with a read and changing it does not restart this walk.
+        const taskSearchPage = pendingSourceRefresh === undefined && !deferredMachineRecoveryPending
+            ? taskSearchFrontier() : undefined;
+        if (taskSearchPage !== undefined) {
+            windowsRequested += 1;
+            appending = true;
+        }
         let cycleWasAppend = appending && !pagingResetPending;
         activeCycleIsAppend = cycleWasAppend;
         activeCycleReplacesGeneration = generationReplacementPending && !cycleWasAppend;
         activeCycleAggregateFailed = false;
         activeCycleOmittedConfiguredScope = false;
         const trigger = pendingTrigger;
-        const sourceRefresh = pendingSourceRefresh;
+        // Keep the normal roster walk for a sorted merge or an unvisited
+        // roster slice. Otherwise only the built-in Tasks source needs a read.
+        const searchOnly = taskSearchPage !== undefined && lens.sort === undefined
+            && acquisitionSources().filter(summary => summary.available).length <= (windowsRequested - 1) * MAX_TRIAGE_LIST_WINDOW_ROWS_V1;
+        const sourceRefresh = searchOnly ? new Set([INTERNAL_TASK_SOURCE_INSTANCE_ID_V1]) : pendingSourceRefresh;
         pendingSourceRefresh = undefined;
         const isDeferredMachineRecovery = deferredMachineRecoveryPending
             && !pagingResetPending && sourceRefresh === undefined && !cycleWasAppend;
@@ -1521,29 +1548,31 @@ function openListWindowScope(
         // Each cycle consumes the demand that produced it. Demand arriving
         // while it runs is retained by the same coalesced scheduler.
         pendingTrigger = 'view';
+        // A Tasks roster omits sources without task kinds. The same scope
+        // and cancellation signal cover every page of this read.
+        const censusLens = lens;
+        const machineWasUnavailable = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
+        const taskScope = censusLens.tasks !== undefined;
+        const rosterRead = sourceRefresh !== undefined && configuredSourceTaskScope === taskScope
+            ? null : new AbortController();
+        activeRosterRead = rosterRead;
+        const isCurrentRoster = () => isCurrent() && !rosterRead?.signal.aborted && taskScope === (lens.tasks !== undefined);
         pending = window === null ? 'initial' : 'refresh';
         publish();
-
-        // A Tasks roster omits sources without task kinds. Give every page the
-        // same scope, and let setLens's queued replacement answer for a new scope.
-        const censusLens = lens;
-        const taskScope = censusLens.tasks !== undefined;
-        const isCurrentRoster = () => isCurrent() && taskScope === (lens.tasks !== undefined);
         let previouslyAvailableForDeferredRecovery: ReadonlySet<string> | undefined;
         let previousConfiguredSourcesById: ReadonlyMap<string, TriageListEntriesResultV1['configuredSources'][number]> | undefined;
         try {
             // Enumerating configured instances is a Collection read; it reaches no
             // provider, which is what lets a cold mount and the Composer picker
             // be visibly unsynchronized instead of falsely empty.
-            const reusesRoster = sourceRefresh !== undefined && configuredSourceTaskScope === taskScope;
-            if (!reusesRoster) {
-                const resolving = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
+            if (rosterRead !== null) {
                 if (isDeferredMachineRecovery) {
-                    previouslyAvailableForDeferredRecovery = new Set(
-                        configuredSources
-                            .filter((summary) => summary.available)
-                            .map((summary) => summary.sourceInstanceId),
-                    );
+                    const alreadyAvailable = configuredSources.filter(summary => summary.available);
+                    const healthy = alreadyAvailable.filter(summary => !isTriageSourceMachineOutage(lanes.get(summary.sourceInstanceId)?.error?.code));
+                    // Explicit field order needs every source's head for the aggregate merge.
+                    if (censusLens.sort === undefined || healthy.length === alreadyAvailable.length) {
+                        previouslyAvailableForDeferredRecovery = new Set(healthy.map(summary => summary.sourceInstanceId));
+                    }
                     previousConfiguredSourcesById = new Map(
                         configuredSources.map((summary) => [summary.sourceInstanceId, summary]),
                     );
@@ -1552,10 +1581,11 @@ function openListWindowScope(
                 activeCycleOmittedConfiguredScope = omitDeferredRecoveryScope;
                 const enumeration = await enumerateConfiguredSources(
                     censusLens,
+                    rosterRead.signal,
                     omitDeferredRecoveryScope ? { includeConfiguredScope: false } : undefined,
-                );
+                ).finally(() => { activeRosterRead = null; });
                 if (!isCurrentRoster()) return;
-                rosterReadWhileResolving = resolving;
+                rosterReadWhileResolving = machineWasUnavailable;
                 const configuredSourceChange = syncConfiguredSources(
                     enumeration.configuredSources,
                     enumeration.configuredSourcesStatus,
@@ -1596,7 +1626,7 @@ function openListWindowScope(
             const hadRosterError = error !== null;
             error = null;
             // A cold route can use a newly admitted roster while its list rows are pending.
-            if (!reusesRoster || hadRosterError) publish();
+            if (rosterRead !== null || hadRosterError) publish();
         } catch (cause) {
             if (!isCurrentRoster()) return;
             error = errorFrom(cause);
@@ -1681,6 +1711,8 @@ function openListWindowScope(
         }
         await request.settled;
         if (!isCurrent()) return;
+        // A read started during the outage can settle after readiness returns.
+        if (machineWasUnavailable && !isDeferredMachineRecovery) scheduleMachineDeferredRoster(true);
         const askedNobody = request.startedSourceInstanceIds.length === 0;
         if (
             activeCycleReplacesGeneration
@@ -1700,6 +1732,10 @@ function openListWindowScope(
         pending = 'idle';
         rebuild();
         publish();
+        const nextSearchPage = taskSearchFrontier();
+        if (nextSearchPage !== undefined && !pluginJsonValuesEqual(taskSearchPage, nextSearchPage)) {
+            scheduler.trigger();
+        }
     }
 
     const scheduler = createCoalescedScheduler({
@@ -1711,6 +1747,7 @@ function openListWindowScope(
         if (disposed) return;
         disposed = true;
         scheduler.dispose();
+        activeRosterRead?.abort();
         coordinator.cancel(runPass);
         listeners.clear();
         rowSubscriptions.clear();
@@ -1728,11 +1765,10 @@ function openListWindowScope(
         setSourceMachineReadiness(readiness) {
             if (sourceMachineReadiness?.pending === readiness.pending
                 && sourceMachineReadiness?.ready === readiness.ready) return;
+            const wasUnavailable = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
             sourceMachineReadiness = readiness;
             publish();
-            // The roster, not the surface's context publication, owns which
-            // reads were deferred by admission.
-            scheduleMachineDeferredRoster();
+            scheduleMachineDeferredRoster(wasUnavailable);
         },
         getRow(key) {
             return foldBaseline.entries.get(key)?.row ?? null;
@@ -1768,7 +1804,9 @@ function openListWindowScope(
                     entries.push({ ...entry,
                         ...(previousEntry?.groupTask === undefined ? {} : { groupTask: previousEntry.groupTask }),
                         ...(previousEntry?.job === undefined ? {} : { job: previousEntry.job }),
-                        ...(previousEntry?.jobTasks === undefined ? {} : { jobTasks: previousEntry.jobTasks }) });
+                        ...(previousEntry?.jobTasks === undefined ? {} : { jobTasks: previousEntry.jobTasks }),
+                        ...(previousEntry?.about === undefined ? {} : { about: previousEntry.about }),
+                        ...(previousEntry?.outsideWorkOutcome === undefined ? {} : { outsideWorkOutcome: previousEntry.outsideWorkOutcome }) });
                 }
                 lane.taskProjection = { ...taskProjection, entries };
             };
@@ -1829,9 +1867,10 @@ function openListWindowScope(
             pendingSourceRefresh = undefined;
             deferredMachineRecoveryPending = false;
             if (!isCurrent()) return Promise.resolve();
-            // Concurrent view consumers need the same read. Join before changing
-            // reset/trigger intent; manual Refresh still queues a fresh cycle.
+            // Passive view consumers share the read. An explicit Refresh
+            // cancels an unanswered roster before queuing the fresh cycle.
             if (trigger === 'view' && pending !== 'idle') return scheduler.flush({ ifRunning: 'join' });
+            if (trigger === 'manual') activeRosterRead?.abort();
             pagingResetPending = true;
             // Manual Refresh is the strongest intent in a coalesced cycle, so it
             // never loses to a view trigger that arrived first.
@@ -1880,6 +1919,7 @@ function openListWindowScope(
         },
         replaceReadTransport() {
             if (!isCurrent()) return;
+            activeRosterRead?.abort();
             deferredMachineRecoveryPending = false;
             resetPagingGeneration({ replacesGeneration: true });
             // A cycle already in flight may still settle its append bookkeeping
@@ -1896,7 +1936,14 @@ function openListWindowScope(
             // Text, facets, order and Smart policy project retained pages without
             // replacing their provider walk or its continuation.
             const acquisitionChanged = !sameAcquisitionLens(lens, next, configuredSources);
+            const previousQuery = lens.query.trim();
+            const nextQuery = next.query.trim();
+            const startsSearch = !previousQuery && Boolean(nextQuery);
+            // After the roster, search projects retained pages. While the
+            // roster is unanswered, a changed query needs a fresh read.
+            const replacesRosterForSearch = activeRosterRead !== null && nextQuery !== '' && nextQuery !== previousQuery;
             lens = next;
+            if (acquisitionChanged || replacesRosterForSearch) activeRosterRead?.abort();
             if (acquisitionChanged) {
                 coordinator.cancel(runPass);
                 // Invalidate admission before publishing the newly projected
@@ -1912,7 +1959,9 @@ function openListWindowScope(
             // A cold consumer binds its lens before any named page demand.
             // A failed initial demand still needs the reader's replacement;
             // only a never-demanded cold window stays passive.
-            if (acquisitionChanged && (window !== null || pending !== 'idle' || error !== null)) {
+            if (replacesRosterForSearch
+                || (acquisitionChanged && (window !== null || pending !== 'idle' || error !== null))
+                || (startsSearch && pending === 'idle' && taskSearchFrontier() !== undefined)) {
                 scheduler.trigger();
             }
         },

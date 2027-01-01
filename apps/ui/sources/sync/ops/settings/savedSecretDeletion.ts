@@ -87,7 +87,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
         const remove = async (context: ProfileAccountContext, accountMode: 'plain' | 'e2ee'): Promise<SavedSecretResourceDeleteResult> => {
             const confirmDeletion = params.confirmDeletion;
             let confirmation: Readonly<{ brokerWithdrawalUnavailable: boolean; accepted: Promise<boolean> }> | undefined;
-            const attempt = async (expectedRevision: number, expectedSettingsVersion?: number): Promise<SavedSecretResourceDeleteResult> => {
+            const attempt = async (expectedRevision: number, expectedSettingsVersion?: number, withdrawalRefused = false): Promise<SavedSecretResourceDeleteResult> => {
                 const captured = await captureSavedSecretReferenceStateInContext(context, accountMode, { expectedSettingsVersion });
                 if (!captured.ok) return captured;
                 const { baseline, catalogs, referenceCensus } = captured;
@@ -109,9 +109,9 @@ export async function deleteSavedSecretResource(params: Readonly<{
                 if (opaquePresetReferences.kind === 'unavailable') return { ok: false, reason: 'unavailable' };
                 const warning = opaquePresetReferences.warning;
                 const cloudRunsPresets = opaquePresetReferences.presetUses.filter(use => use.cloudRuns);
-                let brokerWithdrawalUnavailable = false;
+                let brokerWithdrawalUnavailable = withdrawalRefused;
                 let brokerWithdrawal: Awaited<ReturnType<typeof prepareDeploymentSavedSecretBrokerWithdrawal>> = null;
-                if (SavedSecretResourceMaterialSelectionV1Schema.safeParse({ resourceId: params.resourceId, expectedRevision }).success) {
+                if (!withdrawalRefused && SavedSecretResourceMaterialSelectionV1Schema.safeParse({ resourceId: params.resourceId, expectedRevision }).success) {
                     try {
                         const entry = await readOwnedDeploymentSavedSecretBrokerEntry(context, {
                             resourceId: params.resourceId, resourceRevision: expectedRevision, consent: null,
@@ -190,6 +190,10 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     await applySavedSecretCatalogDeletion(params.scope, outcome.value.resourceId, expectedRevision,
                         context.accountLifetime.isCurrent());
                     return { ok: true };
+                }
+                // The Broker holds the entry under a key that this device doesn't have: the person decides without the withdrawal.
+                if (brokerWithdrawal && ask && outcome.failure.code === 'broker_signer_unavailable') {
+                    return attempt(expectedRevision, expectedSettingsVersion, true);
                 }
                 const failure = projectSavedSecretResourceDeleteFailure(outcome.failure, undefined,
                     outcome.failure.code === 'resource_in_use' && accountMode === 'plain' ? readReferences() : []);

@@ -1,6 +1,6 @@
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import type { ActionSpec } from './actionSpecs.js';
-import { matchesConfidentialInputPath, readActionSecretInputPaths } from './actionInputHintsRuntime.js';
+import { matchesConfidentialInputPath, readActionSecretInputPaths, registerAuthoredActionInputHints } from './actionInputHintsRuntime.js';
 import { ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { WIDGET_INSTANCE_ACTION_IDS_V1 } from '../widgets/instanceIdsV1.js';
 import { ActionInputPathSchema, type ActionInputFieldHint, type ActionInputHints } from './actionInputHints.js';
@@ -267,6 +267,7 @@ function withDerivedHints<T extends Readonly<{ inputSchema: ActionSpec['inputSch
   readSessionTargetField: () => string | undefined = () => undefined,
 ): T {
   const projected = { ...spec };
+  registerAuthoredActionInputHints(projected, readAuthoredHints);
   Object.defineProperty(projected, 'inputHints', {
     configurable: true,
     enumerable: true,

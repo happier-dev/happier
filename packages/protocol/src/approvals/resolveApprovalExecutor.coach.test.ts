@@ -38,7 +38,7 @@ describe('Coach approval replay placement', () => {
       surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' },
       serverId: 'home', serverIdentityId: binding.serverIdentityId, runtimeAccountId: binding.accountId,
       actionRequestId: binding.requestId, externalActionTarget: target, originalActionEnvelope,
-      signExternalActionApprovalInput: () => 'a'.repeat(86),
+      signExternalActionApprovalInput: () => 'a'.repeat(4_412),
       externalActionCredential: { accountId: binding.accountId, credentialId: binding.credentialId,
         principalId: 'principal', grant: API_TOKEN_FULL_GRANT_V1 },
       externalActionExecutionAuthorization: { v: 1, token: 'home-signed', binding: {

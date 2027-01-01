@@ -1,11 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { expect, it, vi } from 'vitest';
+import { sealArtifactPrivateRevisionMetadata } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -130,7 +133,7 @@ async function liveTeamDeploymentFixture(otherRole: 'owner' | 'member', contentO
     } });
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: colleague.id, active: true, installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
         dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
@@ -191,20 +194,28 @@ export function deploymentAccountPurgeCases() {
         } });
         const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId, continuingMemberId, externalGuestId]));
         const authentication = createPresentUserSessionAccessAuthentication();
-        const seal = (id: string, key: Uint8Array) => sealAccountRecipientDataKey({
+        const seal = (id: string, key: Uint8Array, purpose: 'artifact' | 'artifact-provenance' = 'artifact') => sealAccountRecipientDataKey({
             recipient: { kind: 'other', recipient: recipients.get(id)!.recipient },
-            purpose: 'artifact', dataKey: key, randomBytes: nacl.randomBytes,
+            purpose, dataKey: key, randomBytes: nacl.randomBytes,
         });
         async function createTeamItem(kind?: string, share?: 'member' | 'guest') {
             const id = randomUUID();
             const key = nacl.randomBytes(32);
             const provenanceKey = nacl.randomBytes(32);
             const wrap = await seal(accountId, key);
-            const provenanceWrap = await seal(accountId, provenanceKey);
+            const provenanceWrap = await seal(accountId, provenanceKey, 'artifact-provenance');
+            const provenance = await sealArtifactPrivateRevisionMetadata({
+                artifactId: id, bodyVersion: 1, mode: 'e2ee',
+                provenance: { savedBy: { kind: 'agent', accountId, sessionId: 'creating-session' } },
+                sealReaders: async value => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, key))),
+                sealManagers: async value => privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, provenanceKey))),
+            });
+            if (provenance === null) throw new Error('Expected encrypted Team item revision details');
             expect(await createArtifact({ actorUserId: accountId, artifactId: id, kind,
                 owner: { kind: 'team', teamId: f.team.id },
                 header: new Uint8Array([1]), body: new Uint8Array([2]),
                 dataEncryptionKey: privacyKit.decodeBase64(wrap.encryptedDataKey),
+                provenance: privacyKit.decodeBase64(provenance),
                 provenanceDataEncryptionKey: privacyKit.decodeBase64(provenanceWrap.encryptedDataKey),
                 expectedOwnerContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint,
                 recipientKeyEnvelopes: share === 'member' ? [await seal(continuingMemberId, key)] : [],
@@ -642,16 +653,16 @@ export function deploymentAccountPurgeCases() {
         const grant = (createdByAccountId: string) => teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId });
         await db.projectSource.update({ where: { id: owner.source.id }, data: { owner: { kind: 'team', teamId: team.id } } });
         const environment = await db.deploymentEnvironment.update({ where: { id: owner.environment.id }, data: { deletedAt: null } });
-        const key = nacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const machineMetadata = {
             active: true,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         };
-        await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationPublicKey: new Uint8Array(key.publicKey) } });
+        await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationMlDsa65PublicKey: new Uint8Array(key.publicKey) } });
         const authorMachine = await db.machine.create({ data: { ...machineMetadata, id: randomUUID(), accountId: author.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         await db.machineGrant.create({ data: { machineId: authorMachine.id, ...grant(author.id) } });
         await db.machineGrant.create({ data: { machineId: owner.machine.id, ...grant(owner.account.id) } });
         await db.machineGrant.create({ data: { machineId: owner.machine.id, principalKind: 'account',

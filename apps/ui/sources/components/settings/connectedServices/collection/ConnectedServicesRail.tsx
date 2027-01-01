@@ -34,6 +34,7 @@ import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresen
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import { buildConnectedAccountSettingsRoute, buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { t } from '@/text';
@@ -70,7 +71,7 @@ import { NewPoolMenu, selectNewPoolServices } from './NewPoolMenu';
 import { ConnectedServicesAddMenu } from './ConnectedServicesAddMenu';
 import { connectedAccountColumnFacts, connectedServicesColumnAdapter } from './connectedServicesColumnAdapter';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
-import { isConnectedAccountSignedOut, presentConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
+import { isConnectedAccountSignedOut, isConnectedAccountSignInRetired, presentConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel, type SignedOutAccount } from '../account/connectedAccountCredentialStatusLabel';
 import type { ConnectedServiceCredentialHealthStatusV1, ConnectedServiceCredentialRefreshFailureKindV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { presentNewConnectedAccountDraftTitle } from '../setup/connectMoreBlocks';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -93,7 +94,7 @@ const RAIL_LIST_CONTENT_STYLE = { paddingBottom: 16 } as const;
 /** What an account row shows at its end: the tightest limit, a stale clock, or that it needs you. */
 export type ConnectedServicesRailAccountMeta =
     | Readonly<{ kind: 'usage'; tightestPct: number; stale: boolean }>
-    | Readonly<{ kind: 'signedOut'; statusReason?: ConnectedServiceCredentialRefreshFailureKindV1 }>
+    | Readonly<{ kind: 'signedOut'; statusReason?: ConnectedServiceCredentialRefreshFailureKindV1; account?: SignedOutAccount }>
     | Readonly<{ kind: 'key' }>
     | Readonly<{ kind: 'none' }>;
 
@@ -124,6 +125,8 @@ export type ConnectedServicesRailViewProps = Readonly<{
     onOpenPool: (sheet: ConnectedServicesIndexSheet, groupId: string) => void;
     /** The multi-provider pools, each its own entry (lab `multipool`): its name and the providers it switches between. */
     multiProviderPools?: readonly MultiProviderPoolEntry[];
+    /** Names of accounts other people lend, by share; a pool can be using one of them. */
+    sharedCredentialLabels?: Readonly<Record<string, string | null>>;
     onOpenMultiProviderPool?: (poolId: string) => void;
     /** "+" on Pools (a menu of services when there are several); absent when no service can hold one. */
     renderNewPool?: ((renderTrigger: (onPress: () => void) => React.ReactElement) => React.ReactNode) | null;
@@ -197,7 +200,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
     const {
         gateways, gatewaysLoading, gatewaysUnavailable, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
         multiProviderPools, onOpenIndex, onOpenMultiProviderPool, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, renderAccountMeta,
-        renderAddGateway, renderNewPool, renderNewSecret, secrets, settled,
+        renderAddGateway, renderNewPool, renderNewSecret, secrets, settled, sharedCredentialLabels,
     } = props;
     const multiProviderPoolDraft = selection.kind === 'multiProviderPoolDraft';
     const rows = React.useMemo(() => {
@@ -286,13 +289,18 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
             const drafting = sheet.serviceKey === draftAccountServiceKey;
             const open = (expandable || drafting) && isExpanded(sheet);
             // A folded service speaks for its accounts once: the strongest state they hold (P8 rollup).
-            const signedOut = sheet.accounts.filter(isSignedOut).length;
+            const signedOutAccounts = sheet.accounts.filter(isSignedOut);
+            const signedOut = signedOutAccounts.length;
+            // Several accounts say what most of them can still do: sign in again, unless none of them can.
+            const spokenFor = signedOutAccounts.find(account => account.kind !== 'qualified' || !isConnectedAccountSignInRetired(account.profile))
+                ?? signedOutAccounts[0];
+            const signOutPhrase = presentConnectedAccountSignedOut(spokenFor?.kind === 'qualified' ? spokenFor.profile : undefined).phrase;
             const rollup = !open && signedOut > 0 ? (
                 <CollectionStatusGlyph
                     status="signIn"
                     label={signedOut === 1
-                        ? presentConnectedAccountSignedOut().phrase
-                        : `${presentConnectedAccountSignedOut().phrase} (${signedOut})`}
+                        ? signOutPhrase
+                        : `${signOutPhrase} (${signedOut})`}
                     testID={`connected-services-rail:service-rollup:${sheet.serviceKey}`}
                 />
             ) : null;
@@ -422,7 +430,9 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
                 const active = pool.activeConnectedAccountId
                     ? sheet.accounts.find((account) => account.accountId === pool.activeConnectedAccountId) ?? null
                     : null;
-                const activeTitle = active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
+                const lent = pool.members.find((member) => 'memberKey' in member && member.memberKey === pool.activeTeamCredentialMemberKey);
+                const activeTitle = lent && 'memberKey' in lent ? sharedCredentialLabels?.[lent.teamCredential.resourceId]
+                    : active ? presentConnectedServicesIndexAccount(sheet, active, labelsByKey, present).title : null;
                 add(`pool:${sheet.serviceKey}:${pool.ref.groupId}`, selection => (
                     <CollectionNavigationRow
                         testID={`connected-services-rail:pool:${sheet.serviceKey}:${pool.ref.groupId}`}
@@ -565,7 +575,7 @@ export const ConnectedServicesRailView = React.memo(function ConnectedServicesRa
         gatewayDraft, gateways, gatewaysLoading, gatewaysUnavailable, labelsByKey, matchesFilter,
         model, narrowed, needle, npmProfilesVisible, onAddAccount, onAddGateway, onOpenAccount, onOpenGateway,
         multiProviderPoolDraft, multiProviderPools, onOpenIndex, onOpenMultiProviderPool, onOpenNpmProfiles, onOpenPool, onOpenSecret, onOpenService, present, renderAccountMeta,
-        renderAddGateway, renderNewPool, renderNewSecret, secretDraft, secrets, settled, theme, toggled,
+        renderAddGateway, renderNewPool, renderNewSecret, secretDraft, secrets, settled, sharedCredentialLabels, theme, toggled,
     ]);
     const renderRailRow = React.useCallback(({ item }: Readonly<{ item: RailRow }>) => item.render(selection), [selection]);
 
@@ -743,7 +753,10 @@ const LiveAccountMeta = React.memo(function LiveAccountMeta(props: Readonly<{
     sheet: ConnectedServicesIndexSheet;
     account: ConnectedServicesIndexAccount;
 }>) {
-    if (isSignedOut(props.account)) return <RailAccountMeta meta={{ kind: 'signedOut', statusReason: props.account.kind === 'qualified' ? props.account.profile.statusReason : undefined }} />;
+    if (isSignedOut(props.account)) {
+        const profile = props.account.kind === 'qualified' ? props.account.profile : undefined;
+        return <RailAccountMeta meta={{ kind: 'signedOut', statusReason: profile?.statusReason, account: profile }} />;
+    }
     if (props.account.kind !== 'qualified') return null;
     // A key's mode is its second line; its end stays quiet unless it reports a limit.
     return <QualifiedAccountMeta account={props.account} />;
@@ -768,7 +781,7 @@ export const RailAccountMeta = React.memo(function RailAccountMeta(props: Readon
     const { meta } = props;
     if (meta.kind === 'none') return null;
     if (meta.kind === 'signedOut') {
-        return <CollectionStatusGlyph status="signIn" label={resolveConnectedAccountCredentialStatusLabel('needs_reauth', meta.statusReason)} />;
+        return <CollectionStatusGlyph status="signIn" label={resolveConnectedAccountCredentialStatusLabel('needs_reauth', meta.statusReason, meta.account)} />;
     }
     if (meta.kind === 'key') return <Text style={styles.count}>{t('connectedServicesCollection.railKey')}</Text>;
     const tone = resolveQuotaTone(meta.tightestPct);
@@ -840,6 +853,11 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
     const selection = React.useMemo(() => resolveConnectedServicesSelection(pathname, params), [pathname, params]);
     const onDetail = selection.kind !== 'index';
     const accountGroupsEnabled = useFeatureEnabled('connectedServices.accountGroups');
+    const teamCredentialResourcesEnabled = useFeatureEnabled('teams.credentialResources', { scopeKind: 'spawn', serverId: scope?.serverId });
+    // The shares are read for a pool that uses one now.
+    const poolUsesLentAccount = indexModel.sheets.some((sheet) => sheet.pools.some((pool) => pool.activeTeamCredentialMemberKey));
+    const { displayNames: sharedCredentialLabels } = useHomeTeamCredentialModelCatalog({ serverId: scope?.serverId, machineId: null,
+        enabled: teamCredentialResourcesEnabled && poolUsesLentAccount });
     const newPoolServices = React.useMemo(() => selectNewPoolServices(indexModel), [indexModel]);
     const multiProviderPools = useMultiProviderPoolEntries(indexModel, true);
     // Saved Secrets, folded into Credentials: the overview's own reading and state (names and access only).
@@ -956,6 +974,7 @@ export const ConnectedServicesRail = React.memo(function ConnectedServicesRail()
             {...rowActions}
             secrets={secrets}
             multiProviderPools={multiProviderPools}
+            sharedCredentialLabels={sharedCredentialLabels}
             gateways={gateways ?? undefined}
             gatewaysLoading={gatewaysLoading}
             gatewaysUnavailable={gatewaysUnavailable}

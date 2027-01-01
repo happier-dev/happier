@@ -682,7 +682,7 @@ test('expoExec restores missing React Native Skia Android binaries before Expo A
   applyEnvOverrides(t, {
     PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
     OUTPUT_PATH: outputPath,
-    HAPPIER_ANDROID_BUILD_ARCHS: 'arm64-v8a',
+    ORG_GRADLE_PROJECT_reactNativeArchitectures: 'arm64-v8a',
     HAPPIER_STACK_ENV_FILE: null,
     HAPPIER_STACK_SKIA_RELEASE_BASE_URL: pathToFileURL(skiaAssetsDir).href,
   });

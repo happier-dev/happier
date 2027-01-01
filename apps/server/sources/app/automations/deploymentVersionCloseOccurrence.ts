@@ -8,6 +8,7 @@ import {
 import {
     DeploymentVersionCountedCloseRefusalV1Schema,
     DeploymentVersionHostedCountedPlanV1Schema,
+    DeploymentVersionStoredStepsV1Schema,
     type DeploymentVersionReadableItemV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
@@ -20,15 +21,19 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { emitAutomationScheduleWake } from './automationScheduleWake';
 
 type Address = Pick<AutomationCloudDeploymentVersionEffectTarget, 'environmentId' | 'key' | 'allocationRevision'>;
-export type HostedDeploymentVersionCloseAddress = Readonly<AutomationCloudDeploymentVersionEffectTarget & {
-    requesterAccountId: string;
-}>;
+type EffectAddress<Kind extends AutomationCloudDeploymentVersionEffectTarget['intent']['kind']> =
+    Readonly<AutomationCloudDeploymentVersionEffectTarget & {
+        requesterAccountId: string;
+        intent: Extract<AutomationCloudDeploymentVersionEffectTarget['intent'], { kind: Kind }>;
+    }>;
+export type HostedDeploymentVersionCloseAddress = EffectAddress<'close'>;
+export type HostedDeploymentVersionStepAddress = EffectAddress<'step'>;
 type ClosePlan = Pick<AutomationCloudDeploymentVersionEffectTarget, 'environmentId' | 'key' | 'expectedRevision'>
-    & Omit<AutomationCloudDeploymentVersionEffectTarget['intent'], 'kind'>;
+    & Omit<HostedDeploymentVersionCloseAddress['intent'], 'kind'>;
 
-function closeAutomationId({ environmentId, key, allocationRevision }: Address): string {
+function closeAutomationId({ environmentId, key, allocationRevision }: Address, kind?: 'step'): string {
     return createHash('sha256').update(JSON.stringify([
-        DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, environmentId, key, allocationRevision,
+        DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, environmentId, key, allocationRevision, ...(kind ? [kind] : []),
     ])).digest('hex');
 }
 
@@ -36,7 +41,9 @@ const morningTriggerSuffix = '_morning';
 const morningTriggerId = (address: Address) => closeAutomationId(address) + morningTriggerSuffix;
 
 export function readHostedDeploymentVersionOccurrenceKind(target: AutomationCloudDeploymentVersionEffectTarget,
-    triggerId: string, scheduledFor: number): 'morning' | 'close' | null {
+    triggerId: string, scheduledFor: number): 'morning' | 'close' | 'step' | null {
+    if (target.intent.kind === 'step') return triggerId === closeAutomationId(target, 'step')
+        && scheduledFor === target.intent.lookAtMs ? 'step' : null;
     if (triggerId === morningTriggerId(target)) return scheduledFor < target.intent.resultOnMs ? 'morning' : null;
     return scheduledFor === target.intent.resultOnMs ? 'close' : null;
 }
@@ -49,13 +56,15 @@ export async function hasHostedDeploymentVersionOccurrenceInTx(tx: Tx, address: 
 
 /** Only an opted-in, active round has a morning occurrence. A finished check can arm the next morning. */
 export async function setHostedDeploymentVersionMorningInTx(tx: Tx, address: Address,
-    resultOnMs: number, nowMs: number, requested: boolean): Promise<void> {
+    { enrollmentStartsAt, evidenceEndsAt: resultOnMs }: Pick<VersionComparisonInputV1, 'enrollmentStartsAt' | 'evidenceEndsAt'>,
+    nowMs: number, requested: boolean): Promise<void> {
     const id = morningTriggerId(address);
-    const morning = new Date(nowMs);
+    const morning = new Date(Math.max(nowMs, enrollmentStartsAt));
     morning.setUTCHours(8, 0, 0, 0);
-    if (morning.getTime() <= nowMs) morning.setUTCDate(morning.getUTCDate() + 1);
+    if (morning.getTime() <= nowMs || morning.getTime() < enrollmentStartsAt) morning.setUTCDate(morning.getUTCDate() + 1);
     const waiting = await tx.automationTrigger.findUnique({ where: { id }, select: { nextRunAt: true } });
-    if (requested && waiting?.nextRunAt != null && waiting.nextRunAt.getTime() < resultOnMs) return;
+    const next = waiting?.nextRunAt?.getTime();
+    if (requested && next !== undefined && next >= enrollmentStartsAt && next < resultOnMs) return;
     if (!requested || morning.getTime() >= resultOnMs) {
         const { count } = await tx.automationTrigger.updateMany({
             where: { id, nextRunAt: { not: null } },
@@ -111,14 +120,16 @@ export async function readHostedVersionClosesInTx(tx: Tx,
 }
 
 export function hasHostedVersionComparisonFilter({ goal, furtherGoals, limits }:
-    Pick<VersionComparisonInputV1, 'goal' | 'furtherGoals' | 'limits'>): boolean {
-    return Boolean(goal.step?.propertyFilter) || furtherGoals.some(measure => measure.step?.propertyFilter)
-        || limits.some(({ measure }) => measure.step?.propertyFilter);
+    Partial<Pick<VersionComparisonInputV1, 'goal' | 'furtherGoals' | 'limits'>>): boolean {
+    return Boolean(goal?.step?.propertyFilter || furtherGoals?.some(measure => measure.step?.propertyFilter)
+        || limits?.some(({ measure }) => measure.step?.propertyFilter));
 }
 
 /** Withdraw authored query operands under the same Account fence as the mode change. */
 export async function withdrawAccountFilteredVersionClosesInTx(tx: Tx, accountId: string): Promise<void> {
-    const withPlan = { countedPlan: { not: prismaRuntime.DbNull } };
+    const withPlan = { OR: [
+        { countedPlan: { not: prismaRuntime.DbNull } }, { steps: { not: prismaRuntime.DbNull } },
+    ] };
     const [owned, occurrences] = await Promise.all([
         tx.deploymentEnvironment.findMany({
             where: { projectSource: { owner: { equals: { kind: 'account', accountId } } }, versions: { some: withPlan } },
@@ -141,9 +152,20 @@ export async function withdrawAccountFilteredVersionClosesInTx(tx: Tx, accountId
     for (const ids of portableQueryChunks({ values: [...environmentIds], bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.deploymentVersion.findMany({
             where: { environmentId: { in: [...ids] }, ...withPlan },
-            select: { id: true, environmentId: true, key: true, countedPlan: true },
+            select: { id: true, environmentId: true, key: true, countedPlan: true, steps: true },
         });
-        for (const { id, environmentId, key, countedPlan } of rows) {
+        for (const { id, environmentId, key, countedPlan, steps: storedSteps } of rows) {
+            const steps = storedSteps === null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(storedSteps);
+            if (steps && hasHostedVersionComparisonFilter({ limits: steps.guards ?? [] })) {
+                const look = steps.look;
+                const address = look && { environmentId, key, allocationRevision: look.publishedRevision };
+                if (ownedIds.has(environmentId) || steps.requesterAccountId === accountId
+                    || (address && requestedIds.has(closeAutomationId(address, 'step')))) {
+                    await tx.deploymentVersion.update({ where: { id }, data: { steps: prismaRuntime.DbNull } });
+                    if (address) await cancelHostedDeploymentVersionCloseInTx(tx, address, 'step');
+                }
+            }
+            if (countedPlan === null) continue;
             const { comparison } = DeploymentVersionHostedCountedPlanV1Schema.parse(countedPlan);
             const address = { environmentId, key, allocationRevision: comparison.allocationRevision };
             if ((!ownedIds.has(environmentId) && !requestedIds.has(closeAutomationId(address)))
@@ -181,13 +203,49 @@ export async function scheduleHostedDeploymentVersionCloseInTx(
     afterTx(tx, emitAutomationScheduleWake);
 }
 
+export async function scheduleHostedDeploymentVersionStepInTx(tx: Tx, input: Readonly<Address & {
+    requesterAccountId: string; lookAtMs: number;
+}>): Promise<void> {
+    const { environmentId, key, allocationRevision, requesterAccountId, lookAtMs } = input;
+    const id = closeAutomationId(input, 'step');
+    const due = new Date(lookAtMs);
+    const target: AutomationCloudDeploymentVersionEffectTarget = {
+        jobKind: DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, environmentId, key, allocationRevision,
+        expectedRevision: allocationRevision, intent: { kind: 'step', lookAtMs },
+    };
+    await tx.automation.upsert({
+        where: { id },
+        create: { id, accountId: requesterAccountId, name: DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND,
+            templateCiphertext: '', cloudJobKind: DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND, cloudGrowthTarget: target },
+        update: { cloudGrowthTarget: target },
+    });
+    const schedule = { enabled: true, scheduledAt: due, nextRunAt: due, remainingOccurrences: 1 };
+    await tx.automationTrigger.upsert({
+        where: { id }, create: { id, automationId: id, kind: 'schedule', scheduleKind: 'once', ...schedule },
+        update: { ...schedule, revision: { increment: 1 } },
+    });
+    afterTx(tx, emitAutomationScheduleWake);
+}
+
 /** Stops future admission for this round. The record's CAS decides whether already-admitted work can close. */
-export async function cancelHostedDeploymentVersionCloseInTx(tx: Tx, address: Address): Promise<void> {
+export async function cancelHostedDeploymentVersionCloseInTx(tx: Tx, address: Address, kind?: 'step'): Promise<void> {
     const changed = await tx.automationTrigger.updateMany({
-        where: { automationId: closeAutomationId(address), kind: 'schedule', enabled: true, nextRunAt: { not: null } },
+        where: { automationId: closeAutomationId(address, kind), kind: 'schedule', enabled: true, nextRunAt: { not: null } },
         data: { enabled: false, nextRunAt: null, revision: { increment: 1 } },
     });
     if (changed.count > 0) afterTx(tx, emitAutomationScheduleWake);
+}
+
+export async function cancelHostedDeploymentVersionStepsForEnvironmentInTx(tx: Tx, environmentId: string): Promise<void> {
+    const rows = await tx.deploymentVersion.findMany({ where: { environmentId, steps: { not: prismaRuntime.DbNull } },
+        select: { key: true, steps: true } });
+    for (const row of rows) {
+        const look = DeploymentVersionStoredStepsV1Schema.parse(row.steps).look;
+        if (look?.nextLookAtMs != null) {
+            await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,
+                allocationRevision: look.publishedRevision }, 'step');
+        }
+    }
 }
 
 /** Edits the existing waiting occurrence. Once admitted, the Run retains the original target. */

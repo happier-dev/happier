@@ -19,9 +19,10 @@ import { decodeBase64 } from 'privacy-kit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createDiscussion } from './mutations';
-import { inviteDiscussionParticipant } from './accessService';
+import { inviteDiscussionParticipant, setDiscussionGrant } from './accessService';
 import { observePendingSessionFollowForDestinationInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { applySessionTurnMutation, createSessionMessage } from '@/app/session/sessionWriteService';
@@ -124,7 +125,7 @@ describe('External Discussion composer through the public Action and native repl
         await getSocketHandler(socket, 'session-runtime-activity-snapshot')({ sessionId, mutationId: crypto.randomUUID(), snapshot: { state: 'idle', activeCount: 0 } }, () => {});
         return { socket, machine };
     }
-    it.each(['final', 'explicit', 'profile-requires', 'settings-unavailable', 'second-input', 'automation'] as const)('carries the external mounted-composer Action producer through Follow and Pending to one protected reply (%s)', async answer => {
+    it.each(['final', 'explicit', 'profile-requires', 'settings-unavailable', 'second-input', 'automation', 'guest'] as const)('carries the external mounted-composer Action producer through Follow and Pending to one protected reply (%s)', async answer => {
         const control = externalManifest.contributes.composerControls.find(control => control.id === 'discussion-helper');
         expect(control, 'The actual external fixture must declare its Discussion composer entry').toBeDefined();
         if (!control || control.interaction.kind !== 'surface') throw new Error('The Discussion control has no declared renderer');
@@ -147,6 +148,11 @@ describe('External Discussion composer through the public Action and native repl
         if (!artifactModule.renderSurface) throw new Error('The declared entry has no renderSurface export');
         const nativeModule = { renderSurface: artifactModule.renderSurface } satisfies PluginReactNativeSurfaceModule;
         const { owner, discussionId } = await fixture();
+        // Somebody invited into the Discussion asks its Agent, whose Session and computer belong to the owner.
+        const asker = answer === 'guest' ? await db.account.create({ data: { encryptionMode: 'plain' } }) : owner;
+        if (answer === 'guest') await makeShareEligibleForTest(owner.id, asker.id);
+        if (answer === 'guest') expect(await setDiscussionGrant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { principal: { kind: 'account', accountId: asker.id }, accessLevel: 'edit' } })).toMatchObject({ ok: true });
         const receiver = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
             request: { participant: { kind: 'session', sessionId: receiver.id } } })).toMatchObject({ ok: true });
@@ -157,7 +163,7 @@ describe('External Discussion composer through the public Action and native repl
         // Only credential verification is replaced; the Action adapter uses real
         // loopback HTTP, strict routes, grants, codec and storage below it.
         app.decorate('authenticate', async (request: FastifyRequest) => {
-            request.userId = owner.id;
+            request.userId = request.headers.authorization === 'Bearer asker' ? asker.id : owner.id;
             request.authAuthority = narrowCredentialAuthority('present_user', request.headers[AUTHORITY_CEILING_HEADER_V1]);
             request.authTokenKind = 'account';
             request.authTokenLegacy = false;
@@ -184,7 +190,7 @@ describe('External Discussion composer through the public Action and native repl
             features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
             capabilities: { serverIdentity: { serverIdentityId: serverId } },
         }) };
-        const executor = createActionExecutor(createDiscussionActionDeps({ credentials: { token: 'fixture', encryption: null },
+        const executor = createActionExecutor(createDiscussionActionDeps({ credentials: { token: 'asker', encryption: null },
             serverId, serverHttpBaseUrl: origin, resolveServerFeaturesSnapshot: () => features }));
         const context = { serverId, surface: 'ui' as const, authority: 'present_user' as const,
             actionsSettings: normalizeActionsSettingsV1({ v: 1 }) };
@@ -199,13 +205,13 @@ describe('External Discussion composer through the public Action and native repl
         };
         let sent: Promise<unknown> | undefined;
         let input: ReturnType<typeof DiscussionPostInputV1Schema.parse> | undefined;
-        const screen = await renderScreen(React.createElement(MountedComposer, { serverId, accountId: owner.id, discussionId,
+        const screen = await renderScreen(React.createElement(MountedComposer, { serverId, accountId: asker.id, discussionId,
             onSend: content => {
                 input = DiscussionPostInputV1Schema.parse({ discussionId, localId: 'external-question', content });
                 sent = post(input);
             } }));
         let external: ReturnType<typeof createCanonicalPluginReactNativeHostApiAdapter> | undefined;
-        const composerHandlers = createComposerPresentationHostHandlers({ scope: { serverId, accountId: owner.id }, owner: {
+        const composerHandlers = createComposerPresentationHostHandlers({ scope: { serverId, accountId: asker.id }, owner: {
             identity: { pluginId: externalManifest.id, localId: control.id }, occurrenceId: 'external-review-v1', surfaceInstanceKey: 'external-review',
         }, publishComposerSnapshot: event => { external?.publishComposerSubscriptionEvent(event); } });
         const composerMethods = ['readDiscussionComposer', 'watchComposer', 'applyComposer', 'focusComposer',
@@ -293,7 +299,7 @@ describe('External Discussion composer through the public Action and native repl
             const question = DiscussionPostResultV1Schema.parse(questionPayload);
             const retry = await post(input);
             expect(retry).toMatchObject({ message: { id: question.message.id } });
-            expect(question.message).toMatchObject({ authorAccountId: owner.id, producerV1: null,
+            expect(question.message).toMatchObject({ authorAccountId: asker.id, producerV1: null,
                 content: scenario.content, addressingV1: { throughSeq: question.message.seq, participantSessionIds: [receiver.id] } });
             expect(await executor.execute('discussion.read', { discussionId, messageId: question.message.id }, context))
                 .toMatchObject({ ok: true, result: { messages: [{ content: scenario.content }] } });
@@ -364,7 +370,7 @@ describe('External Discussion composer through the public Action and native repl
             if (!meta || typeof meta !== 'object' || Array.isArray(meta)) throw new Error('Expected protected Pending metadata');
             const request = SessionInputRequestV1Schema.parse(readSessionInputRequest(meta, 'stored'));
             expect(request).toMatchObject({ discussionAddressing: discussion, actionRequestAttributionV1: {
-                requester: { serverId, accountId: owner.id }, persona: { serverId, sessionId: receiver.id },
+                requester: { serverId, accountId: asker.id }, persona: { serverId, sessionId: receiver.id },
             } });
             const receipt = SessionInputAdmissionReceiptV1Schema.parse(pending.inputAdmissionReceipt);
             expect(receipt).toMatchObject({ discussionAddressing: discussion });
@@ -474,7 +480,7 @@ describe('External Discussion composer through the public Action and native repl
             // Check that the real append ran and the injected loss occurred.
             await recover();
             expect(loseNextPublicationAck).toBe(false);
-            if (answer !== 'final' && answer !== 'explicit') {
+            if (answer !== 'final' && answer !== 'explicit' && answer !== 'guest') {
                 expect(await db.discussionMessage.findUnique({ where: { discussionId_localId: { discussionId, localId: answerLocalId } } })).toBeNull();
                 const approvals = await db.artifact.findMany({
                     where: { accountId: owner.id, kind: deriveArtifactStoredKindV1({ kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn }) },
@@ -491,11 +497,11 @@ describe('External Discussion composer through the public Action and native repl
                 producerV1: { kind: 'agent', sessionId: receiver.id, actionRequestAttributionV1: request.actionRequestAttributionV1 },
                 replyTargetV1: { kind: 'message', messageId: question.message.id },
                 addressingV1: { participantSessionIds: [] }, content: { t: 'plain', v: document(answerText) } });
-            expect(attempts).toHaveLength(answer === 'final' ? 1 : 0);
+            expect(attempts).toHaveLength(answer === 'explicit' ? 0 : 1);
             // Lost publisher ACK plus repeated native completion rejoins one row.
             expect(await applySessionTurnMutation({ actorUserId: owner.id, authentication, mutation: terminal })).toMatchObject({ ok: true });
             await recover();
-            expect(attempts).toHaveLength(answer === 'final' ? 1 : 0);
+            expect(attempts).toHaveLength(answer === 'explicit' ? 0 : 1);
             expect(await db.discussionMessage.count({ where: { discussionId, localId: answerLocalId } })).toBe(1);
             // Initial message, question, post-cutoff peer message and exactly
             // one reply; a retry with a different id must also be caught.
@@ -508,6 +514,11 @@ describe('External Discussion composer through the public Action and native repl
                 discussion: { serverId, discussionId }, messageId: posted.id } };
             expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: receiver.id, localId } } })).replyProgress)
                 .toMatchObject({ disposition: 'returned', discussion, returnedInputLocalId: answerLocalId, outcome });
+            expect(await executor.execute('discussion.read', { discussionId, messageId: posted.id }, context))
+                .toMatchObject({ ok: true, result: { messages: [{ content: document(answerText), replyTarget: { kind: 'message', messageId: question.message.id } }] } });
+            // Asking gives no way into the Session that answered.
+            if (answer === 'guest') expect((await app.inject({ method: 'GET', url: `/v1/sessions/${receiver.id}/messages`,
+                headers: { authorization: 'Bearer asker' } })).statusCode).toBe(404);
         } finally {
             restoreRpcBoundary?.();
             runtimeLifetime.abort();

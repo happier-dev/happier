@@ -1,17 +1,18 @@
-import axios from 'axios';
+import { encodeArtifactRevisionDetailsFrameV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import axios, { AxiosError } from 'axios';
 import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { bindHeldWorkflowRun } from '@/persistence';
-import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { requesterAccountEncryptionMode, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { bindRequesterReviewRunPorts } from './reviewComments';
+import { bindRequesterReviewRunPorts, createReviewRunCommentService } from './reviewComments';
 
 const reviewId = 'discussion-1';
 const dataEncryptionKey = 'discussion-key-wrapped-for-guest';
@@ -45,10 +46,10 @@ function serveHome() {
 
 describe('an encrypted guest’s Review on somebody else’s computer, which holds only the key of its Discussion', () => {
   it.each([
-    ['saved without an author note', {}, undefined],
-    ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }, undefined],
-    ['the guest’s Workflow received for its Review', {}, 'workflow'],
-  ] as const)('writes the next round to a Discussion %s, and sends no note of its own', async (_name, authorNote, custody) => {
+    ['saved without an author note', false, undefined],
+    ['the guest’s App saved with a private author note', true, undefined],
+    ['the guest’s Workflow received for its Review', false, 'workflow'],
+  ] as const)('writes the next round to a Discussion %s, and sends only details its readers can open', async (_name, hasAuthorNote, custody) => {
     const home = serveHome();
     const reviewDataKey = new Uint8Array(randomBytes(32));
     const credentials = { token: guestToken, encryption: null };
@@ -64,6 +65,12 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
       serverHttpBaseUrl, attribution: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation-1' },
     } } : { held: { credentials, serverHttpBaseUrl, machineId, reviewRunKey } })!;
     const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, reviewDataKey), 'base64');
+    const authorNote = hasAuthorNote ? {
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { managers: { t: 'encrypted',
+        c: encodeBase64(encryptWithDataKey({ v: 1, artifactId: reviewId, bodyVersion: 1, part: 'managers',
+          facts: { savedBySessionId: 'guest-author-session' } }, randomBytes(32)), 'base64') } }),
+      provenanceDataEncryptionKey: 'note-key-wrapped-for-guest',
+    } : {};
     // The guest's own device saved the Discussion with its first round.
     home.rows.set(reviewId, { id: reviewId, access: 'owner', ownerAccountId: 'guest', publicAudience: 'none', encryptionMode: 'e2ee', dataEncryptionKey,
       kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1,
@@ -76,7 +83,10 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
 
     expect((await reviewRecords.read(reviewId))?.rounds).toHaveLength(2);
     expect(home.mutations).toHaveLength(1);
-    expect(home.mutations[0]?.provenance).toBeUndefined();
+    const details = readArtifactRevisionDetailsFrameV1({ mode: 'e2ee', provenance: String(home.mutations[0]?.provenance) });
+    expect(details?.managers).toBeUndefined();
+    expect(details?.readers?.t === 'encrypted' && decryptWithDataKey(decodeBase64(details.readers.c, 'base64'), reviewDataKey))
+      .toMatchObject({ artifactId: reviewId, bodyVersion: 2, part: 'readers', facts: { savedBy: { accountId: 'guest' } } });
     expect(home.mutations[0]?.provenanceDataEncryptionKey).toBeUndefined();
     if (custody === 'workflow') {
       const wrongId = 'different-discussion';
@@ -84,6 +94,84 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
         header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: wrongId, title: 'Different Review' }) });
       await expect(reviewRecords.read(wrongId)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
     }
+  });
+
+  it.each(['link failure', 503] as const)('settles an ended guest round after %s with only its Discussion key', async (failure) => {
+    const home = serveHome();
+    const reviewDataKey = new Uint8Array(randomBytes(32));
+    const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, reviewDataKey));
+    const machineId = 'installed-machine';
+    const runId = 'guest-run';
+    const sessionId = 'guest-session';
+    const serverHttpBaseUrl = 'http://guest-home.test';
+    const requesterReviewPorts = bindRequesterReviewRunPorts({ held: {
+      credentials: { token: guestToken, encryption: null }, serverHttpBaseUrl, machineId,
+      reviewRunKey: { discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey },
+    } })!;
+    home.rows.set(reviewId, { id: reviewId, access: 'owner', ownerAccountId: 'guest', publicAudience: 'none',
+      encryptionMode: 'e2ee', dataEncryptionKey, kindHint: null, seq: 1, createdAt: 1, updatedAt: 1,
+      headerVersion: 1, bodyVersion: 1,
+      header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }),
+      body: seal({ body: JSON.stringify({ v: 1, rounds: [{
+        ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['reviewer'],
+        runs: [{ kind: 'execution', runId, machineId, sessionId }],
+      }] }) }),
+    });
+    let recovering = true;
+    let unavailableWrites = 0;
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    const write = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      expect(new URL(url).origin).toBe(serverHttpBaseUrl);
+      expect(config?.headers).toMatchObject({ Authorization: `Bearer ${guestToken}` });
+      if (recovering && failure === 'link failure') throw new AxiosError('Test Machine link is down', 'ECONNREFUSED');
+      return read(url, config);
+    });
+    vi.mocked(axios.post).mockImplementation(async (url, input, config) => {
+      expect(new URL(url).origin).toBe(serverHttpBaseUrl);
+      expect(config?.headers).toMatchObject({ Authorization: `Bearer ${guestToken}` });
+      if (recovering && failure === 503 && new URL(url).pathname === `/v1/artifacts/${reviewId}`) {
+        unavailableWrites++;
+        return { status: 503, data: 'Service Unavailable' };
+      }
+      return write(url, input, config);
+    });
+
+    const reviewComments = createReviewRunCommentService({
+      cwd: '/repo', scope: { workspace: { machineId, path: '/repo' } },
+      execute: async () => { throw new Error('The installed Account cannot write to the guest Review'); },
+    });
+    const resume = Promise.withResolvers<void>();
+    let delivery: Promise<void> | undefined;
+    const signal = new AbortController().signal;
+    const deliver = await reviewComments.settleRound({
+      runId, sessionId, callId: 'guest-call', sidechainId: 'guest-sidechain', depth: 0,
+      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, summary: 'Guest result',
+      latestToolResult: { reviewOutcome: 'complete', materialization: { kind: 'complete' } },
+      backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      intent: 'review', instructions: 'Review', permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      installedReviewCustody: 'refused', requesterReviewPorts,
+      intentInput: { reviewRoundSettlement: 'execution', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'reviewer' },
+    }, {
+      signal,
+      repeatUntilHomeAnswers: async (_id, exchange) => {
+        delivery = resume.promise.then(() => exchange(signal));
+        await delivery;
+      },
+    });
+    expect(home.mutations).toHaveLength(0);
+    expect(deliver).toBeTypeOf('function');
+    deliver?.();
+    if (failure === 503) expect(unavailableWrites).toBeGreaterThan(0);
+    recovering = false;
+    resume.resolve();
+    await delivery;
+    expect((await requesterReviewPorts.reviewRecords.read(reviewId))?.rounds[0]).toMatchObject({
+      state: 'completed', finishedAt: 2, summary: 'Guest result', runs: [{ kind: 'execution', runId, machineId, sessionId }],
+    });
+    expect(home.mutations).toHaveLength(1);
+    expect(home.mutations[0]?.body).not.toContain('Guest result');
   });
 
   it.each([

@@ -59,9 +59,8 @@ describe('AppShellTitleStrip window chrome', () => {
         expect(screen.findByTestId('desktop-window-controls-host')).toBeTruthy();
     });
 
-    it('reserves the trailing workspace span for one Windows controls host alongside Voice', async () => {
+    it('stands one Windows controls host alongside Voice, after the workspace tabs', async () => {
         const { View } = await import('react-native');
-        const { WorkspaceTitleBar } = await import('@/components/appShell/workspace/titleBar/WorkspaceTitleBar');
         desktopHostState.platform.mockReturnValue('windows');
         desktopHostState.invoke.mockImplementation(policy('custom-controls'));
         const screen = await renderScreen(<AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}}
@@ -70,11 +69,5 @@ describe('AppShellTitleStrip window chrome', () => {
         const trailing = screen.findByTestId('app-shell-title-strip-trailing');
         expect(trailing?.findAll((node) => node.props.testID === 'desktop-window-controls-host').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('desktop-window-controls-host')).toHaveLength(1);
-        const layout = (width: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
-        await act(async () => {
-            screen.findByTestId('app-shell-title-strip')?.props.onLayout(layout(800));
-            trailing?.props.onLayout(layout(148));
-        });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(630);
     });
 });

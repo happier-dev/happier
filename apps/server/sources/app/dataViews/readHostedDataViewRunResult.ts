@@ -1,4 +1,6 @@
-import { HostedDataViewReadResultSuccessV1Schema, type HostedDataViewReadResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HostedDataViewReadResultSuccessV1Schema, HostedDataViewSealedResultSuccessV1Schema, type HostedDataViewReadResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+
+import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { db } from '@/storage/db';
@@ -9,6 +11,8 @@ const unavailable = { ok: false, code: 'data_view_result_unavailable' } as const
 
 type HostedDataViewRunResultRow = Readonly<{
     state: string;
+    automationId: string;
+    triggerId: string | null;
     cloudDataViewId: string | null;
     cloudDataViewRevision: number | bigint | null;
     dataViewResultCiphertext: ArrayBufferView | ArrayBuffer | string | null;
@@ -30,11 +34,14 @@ function decodeRawBytes(value: ArrayBufferView | ArrayBuffer | string): Uint8Arr
 export async function readHostedDataViewRunResult(input: Readonly<{
     actorAccountId: string;
     runId: string;
+    includeReview?: boolean;
 }>): Promise<HostedDataViewReadResultV1> {
     const id = workflowRunSqlIdentifier;
     const rows = await db.$queryRaw<readonly HostedDataViewRunResultRow[]>(prismaRuntime.sql`
         SELECT
             r.${id('state')} AS ${id('state')},
+            r.${id('automationId')} AS ${id('automationId')},
+            r.${id('triggerId')} AS ${id('triggerId')},
             r.${id('cloudDataViewId')} AS ${id('cloudDataViewId')},
             r.${id('cloudDataViewRevision')} AS ${id('cloudDataViewRevision')},
             r.${id('dataViewResultCiphertext')} AS ${id('dataViewResultCiphertext')},
@@ -54,14 +61,32 @@ export async function readHostedDataViewRunResult(input: Readonly<{
     try {
         const stored = openHostedDataViewRunProjection(
             { accountId: input.actorAccountId, viewId: cloudDataViewId },
-            decodeRawBytes(dataViewResultCiphertext),
+            decodeRawBytes(dataViewResultCiphertext), true,
         );
         if (!stored) return unavailable;
+        const address = { ok: true, runId: input.runId, viewId: cloudDataViewId, viewRevision: Number(cloudDataViewRevision) };
+        if ('sealedProjection' in stored) {
+            const accountId = input.actorAccountId;
+            const [definition, view] = input.includeReview ? await Promise.all([
+                db.automation.findFirst({
+                    where: { id: run.automationId, accountId },
+                    select: { templateCiphertext: true },
+                }),
+                db.dataView.findFirst({ where: { id: cloudDataViewId, accountId }, select: { viewArtifactId: true } }),
+            ]) : [null, null];
+            const observation = definition && parseAutomationObservationOnlyDefinitionV1(definition.templateCiphertext);
+            const review = view && observation && observation.brokerDelivery && observation.brokerDeliveryReview
+                ? { artifactId: view.viewArtifactId, permission: observation.brokerDelivery.permission, sealedReview: observation.brokerDeliveryReview }
+                : undefined;
+            return HostedDataViewSealedResultSuccessV1Schema.safeParse({
+                ...address, automationId: run.automationId, triggerId: run.triggerId, sealedProjection: stored.sealedProjection,
+                ...(review ? { review } : {}),
+            }).data ?? unavailable;
+        }
         return HostedDataViewReadResultSuccessV1Schema.safeParse({
             sourceKind: stored.sourceKind, projection: stored.projection,
             ...(stored.sourceRevision === undefined ? {} : { sourceRevision: stored.sourceRevision }),
-            ok: true, runId: input.runId, viewId: cloudDataViewId,
-            viewRevision: Number(cloudDataViewRevision), rowCount: Number(dataViewResultRowCount),
+            ...address, rowCount: Number(dataViewResultRowCount),
         }).data ?? unavailable;
     } catch {
         return unavailable;

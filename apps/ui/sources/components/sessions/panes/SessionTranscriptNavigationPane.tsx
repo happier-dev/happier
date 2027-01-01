@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { getAgentCore } from '@/agents/catalog/catalog';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { TranscriptNavigationPanel } from '@/components/sessions/transcript/navigation/TranscriptNavigationPanel';
+import type { TranscriptNavigationFilter } from '@/components/sessions/transcript/navigation/transcriptNavigationFilters';
 import type { TranscriptNavigationSessionStart } from '@/components/sessions/transcript/navigation/TranscriptNavigationEntryList';
 import {
     awaitTranscriptNavigationJumpHandler,
@@ -152,7 +153,7 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
     const serverId = source.serverId ?? undefined;
     const machineName = useSessionMachineName(sessionId, serverId);
     const sessionStart = useSessionStart(sessionId, serverId, machineName);
-    const [loadingEarlier, setLoadingEarlier] = React.useState(false);
+    const [earlierStatus, setEarlierStatus] = React.useState<'idle' | 'loading' | 'error'>('idle');
 
     const handleEntryPress = React.useCallback((entry: TranscriptNavigationEntry): TranscriptNavigationEntryPressResult => {
         if (!onRevealTranscript) {
@@ -169,17 +170,27 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
         ));
     }, [onRevealTranscript, sessionId]);
 
-    // The outline and transcript can reach the session's start on different pages.
     const loadOlder = source.history.loadOlder;
-    const handleLoadEarlier = React.useCallback(() => {
-        if (loadingEarlier || !loadOlder) return;
-        if (!historyComplete) requestEarlierHistory();
-        setLoadingEarlier(true);
+    const handleLoadEarlier = React.useCallback((filter: TranscriptNavigationFilter) => {
+        if (earlierStatus === 'loading' || !loadOlder) return;
+        setEarlierStatus('loading');
+        // Questions, approvals, and errors need full rows. All can continue the outline directly.
+        const request = filter === 'all' && requestEarlierHistory
+            ? requestEarlierHistory(true).then((failure) => failure === 'error')
+            : loadOlder().then(async (result) => {
+                const settled = result.status === 'in_flight' && result.pending ? await result.pending : result;
+                return settled.status === 'retryable_error';
+            });
         fireAndForget(
-            loadOlder().finally(() => setLoadingEarlier(false)),
+            request.then((failed) => {
+                setEarlierStatus(failed ? 'error' : 'idle');
+            }, (error) => {
+                setEarlierStatus('error');
+                throw error;
+            }),
             { tag: 'SessionTranscriptNavigationPane.loadEarlier' },
         );
-    }, [historyComplete, loadOlder, loadingEarlier, requestEarlierHistory]);
+    }, [earlierStatus, loadOlder, requestEarlierHistory]);
 
     return (
         <View testID={`${testIDPrefix}-pane`} style={styles.pane}>
@@ -192,7 +203,8 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
                 historyComplete={historyComplete}
                 hasEarlierTranscript={hasEarlierTranscript}
                 onLoadEarlier={loadOlder ? handleLoadEarlier : undefined}
-                loadingEarlier={loadingEarlier}
+                loadingEarlier={earlierStatus === 'loading'}
+                loadEarlierFailed={earlierStatus === 'error'}
                 sessionStart={sessionStart}
                 onEntryPress={handleEntryPress}
                 onRequestClose={props.onRequestClose}

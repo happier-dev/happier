@@ -381,7 +381,6 @@ describe('shared empty automation event catalog economy', () => {
                     credentials,
                     actionsSettingsProvider: createActionSettingsProvider({
                         getAccountSettings: () => accountSettingsParse({}),
-                        allowEnvironmentOverride: false,
                     }),
                 },
             },
@@ -493,7 +492,6 @@ describe('shared empty automation event catalog economy', () => {
                     credentials,
                     actionsSettingsProvider: createActionSettingsProvider({
                         getAccountSettings: () => accountSettingsParse({}),
-                        allowEnvironmentOverride: false,
                     }),
                 },
             },
@@ -612,7 +610,6 @@ describe('shared empty automation event catalog economy', () => {
                     credentials,
                     actionsSettingsProvider: createActionSettingsProvider({
                         getAccountSettings: () => accountSettingsParse({}),
-                        allowEnvironmentOverride: false,
                     }),
                 },
             },

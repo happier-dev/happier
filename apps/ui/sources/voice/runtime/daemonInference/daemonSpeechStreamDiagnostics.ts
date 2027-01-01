@@ -191,7 +191,9 @@ export function createDaemonSpeechStreamDiagnostics(options?: Readonly<{
                 update: (current: DaemonSpeechStreamBinaryTunnelReceipt) => DaemonSpeechStreamBinaryTunnelReceipt,
             ): void => {
                 if (generation !== binaryTunnelReceiptGeneration || !lastBinaryTunnelReceipt) return;
-                lastBinaryTunnelReceipt = Object.freeze(update(lastBinaryTunnelReceipt));
+                const next = update(lastBinaryTunnelReceipt);
+                if (next === lastBinaryTunnelReceipt) return;
+                lastBinaryTunnelReceipt = Object.freeze(next);
                 publish();
             };
 
@@ -211,7 +213,11 @@ export function createDaemonSpeechStreamDiagnostics(options?: Readonly<{
                 recordRelayEvidence: (evidence): void => {
                     updateCurrentReceipt((current) => {
                         if (current.routeKind !== 'server_relay') return current;
-                        if (evidence.phase === 'plain') return { ...current, relayEvidence: 'plain_account' };
+                        if (evidence.phase === 'plain') {
+                            return current.relayEvidence === 'plain_account'
+                                ? current
+                                : { ...current, relayEvidence: 'plain_account' };
+                        }
                         const rank = {
                             pending: 0,
                             chunk_ack_authenticated: 1,
@@ -232,6 +238,12 @@ export function createDaemonSpeechStreamDiagnostics(options?: Readonly<{
                             && ackSeq >= -1
                             ? Math.max(current.maxAuthenticatedAckSeq ?? -1, ackSeq)
                             : current.maxAuthenticatedAckSeq;
+                        if (
+                            relayEvidence === current.relayEvidence
+                            && maxAuthenticatedAckSeq === current.maxAuthenticatedAckSeq
+                        ) {
+                            return current;
+                        }
                         return {
                             ...current,
                             relayEvidence,

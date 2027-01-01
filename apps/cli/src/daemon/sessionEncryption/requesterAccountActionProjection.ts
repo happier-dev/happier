@@ -7,6 +7,7 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
   type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
@@ -26,7 +27,7 @@ import { isAcceptedWorkflowRunAuthorization } from './acceptedWorkflowRunAuthori
 import { createAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, isWorkflowRunContentReadActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, isWorkflowRunContentReadActionIdV1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -75,7 +76,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { hasRestrictedProjectCopySourceV1, isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot,
   openRestrictedProjectCopySourceV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient } from './requesterAccountActionContext';
+import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient, settleRequesterActionCleanup } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -255,6 +256,7 @@ export type ExternalActionReceivingCustody =
       kind: 'account';
       admitPlainOwnAccount: (accountId: string) => Promise<void>;
       readInstalledAccountKeys: () => Promise<StoredCredentials | undefined>;
+      readOwnWorkflowRunCredentials?: (accountId: string) => StoredCredentials | undefined;
     }>
   | Readonly<{ kind: 'encrypted-runner' }>
   | Readonly<{ kind: 'plain-runner' }>;
@@ -915,7 +917,9 @@ async function projectAdmittedAccountCustody(
         | 'requester_projection_observation' | 'requester_projection_encryption_currentness') => {
         recordRequesterCurrentnessRefusal(phase === 'requester_projection_cancelled' ? 'local_abort_signal'
           : phase === 'requester_projection_custody' ? 'installation_custody' : 'observed_account_encryption_currentness');
-        if (parsed.data.binding.actionId === 'session.message.send') refused(phase);
+        // Orderly retirement checks the saved-secret context after the action has
+        // released custody. Preserve diagnostics for a live loss, not cleanup.
+        if (parsed.data.binding.actionId === 'session.message.send' && isCustodyLive()) refused(phase);
       };
       try {
         if (input.signal?.aborted) { diagnose('requester_projection_cancelled'); return false; }
@@ -2100,7 +2104,8 @@ async function prepareRequesterAccountActionContextWithCustody(
         ? copyStoredCredentialWithRecoveryHistory(retainedCredentials)
         : null;
     if (!credentials) return refused('requester_credentials_open');
-    const workflowRunId = root.data.binding.workflowRequesterConfirmation?.runId;
+    const workflowRunId = binding.actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1
+      ? readWorkflowStartRunIdV1(binding) : binding.workflowRequesterConfirmation?.runId;
     if (encoded?.workflowRunBirth && workflowRunId) {
       const { guestWorkKey: _storedKey, ...birth } = encoded.workflowRunBirth;
       bindHeldWorkflowRun(credentials, {
@@ -2206,7 +2211,7 @@ async function prepareRequesterAccountActionContextWithCustody(
           const prepared = await prepareAuthorization(context, signal, true);
           if (!prepared) throw createRequesterAccountContextRetiredError(false);
           return { authorization: prepared.authorization, dispose: custody.release };
-        } catch (error) { await custody.release(); throw error; }
+        } catch (error) { await settleRequesterActionCleanup('Requester preparation', custody.release); throw error; }
       };
       const machineSetupPreset = encoded?.machineSetupPreset ?? (runCustody
         ? runCustody.machineSetupPreset : undefined);
@@ -2220,7 +2225,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         ...(encoded?.reviewRunKey ? { reviewRunKey: encoded.reviewRunKey } : {}),
         ...(encoded?.secretAnswer ? { secretAnswer: encoded.secretAnswer } : {}),
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
-      if (!prepared) { await admitted.dispose(); return refused(phase); }
+      if (!prepared) { await settleRequesterActionCleanup('Requester preparation', admitted.dispose); return refused(phase); }
       const { mode } = admitted.accountEncryptionCurrentness;
       const recipientTransport = input.purpose.kind === 'external_action'
         && (root.data.invocationTransportKey && isPlainDeploymentReadInvocationTransportV1(binding)
@@ -2237,7 +2242,11 @@ async function prepareRequesterAccountActionContextWithCustody(
         } } : {}),
         actionsSettings: admitted.accountSettingsContext?.settings.actionsSettingsV1,
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) };
-    } catch (error) { await admitted.dispose(); rethrowRequesterHomeReadFailure(error); return refused(phase, error); }
+    } catch (error) {
+      await settleRequesterActionCleanup('Requester preparation', admitted.dispose);
+      rethrowRequesterHomeReadFailure(error);
+      throw error;
+    }
   } finally { if (!custodyTransferred) await custody?.release(); }
 }
 

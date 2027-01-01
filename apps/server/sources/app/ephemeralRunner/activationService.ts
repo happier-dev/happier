@@ -10,7 +10,7 @@ import { RunnerActivationProjectionV1Schema, type RunnerActivationProjectionV1 }
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { verifyRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { verifyRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { acquireSessionDraftLockInTx, readSessionDraftInTx } from '@/app/account/sessionDrafts/sessionDraftService';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -20,7 +20,6 @@ import { acquireRunnerActivationLockInTx } from './activationLock';
 import { closeEphemeralRunnerActivationInTx, PREMATERIALIZED_RUNNER_ACTIVATION_STATES } from './activationLifecycle';
 import {
     RUNNER_ACTIVATION_CURRENTNESS_SELECT,
-    isRunnerActivationRecipientCurrent,
     readRunnerCreatorCurrentnessInTx,
     reconcileRunnerActivationCurrentnessInTx,
     type RunnerCreatorCurrentness,
@@ -98,7 +97,7 @@ export function projectRunnerActivation(row: RunnerActivationProjectionRow, curr
     if (row.endpointFacts !== null) {
         if (current.status !== 'ready') {
             endpointFacts = { status: 'unavailable', reason: current.status };
-        } else if (!isRunnerActivationRecipientCurrent(row.endpointFactsRecipient, current.endpointFactsRecipient)) {
+        } else if (!pluginJsonValuesEqual(row.endpointFactsRecipient, current.endpointFactsRecipient)) {
             endpointFacts = { status: 'unavailable', reason: 'recipient_mismatch' };
         } else {
             const facts = verifyRunnerEndpointFactsV1({ endpointFacts: row.endpointFacts, claim: row.claim, expectedBinding: runnerActivationBinding(row) });
@@ -266,14 +265,7 @@ async function readCreatorActivation(creatorAccountId: string, identity: { id: s
         });
         if (!row) return null;
         const current = await readRunnerCreatorCurrentnessInTx(tx, creatorAccountId);
-        const reconciled = await reconcileRunnerActivationCurrentnessInTx(tx, row, current);
-        const projection = projectRunnerActivation(reconciled, current);
-        if (projection.state !== 'consented' || projection.readiness === null
-            || current.status !== 'ready' || current.endpointFactsRecipient.mode !== 'e2ee') return projection;
-        const accountRecipient = current.endpointFactsRecipient.accountRecipient;
-        if (accountRecipient?.signedXWingRecipient.binding.homeId !== projection.homeServerIdentityId
-            || (projection.endpointFactsRecipient.mode === 'e2ee' && projection.endpointFactsRecipient.accountRecipient)) return projection;
-        return { ...projection, accountRecipient };
+        return projectRunnerActivation(await reconcileRunnerActivationCurrentnessInTx(tx, row, current), current);
     });
 }
 

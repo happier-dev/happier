@@ -27,13 +27,15 @@ export type HandOverGood = Readonly<{
     picture?: React.ReactNode;
     /** The helpers, each of whom can be left where it is before the press. */
     helpers?: readonly Readonly<{ key: string; title: string; stays: boolean }>[];
+    /** They stay whatever the person chooses: their computer is off. */
+    fixed?: boolean;
     state: 'here' | 'moving' | 'over' | 'failed' | 'waiting';
     onTryAgain?: () => void;
 }>;
 
-const Card = React.memo(function Card({ good, onToggleHelper }: Readonly<{ good: HandOverGood; onToggleHelper?: (key: string) => void }>) {
+const Card = React.memo(function Card({ good, stacked, onToggleHelper }: Readonly<{ good: HandOverGood; stacked: boolean; onToggleHelper?: (key: string) => void }>) {
     const { theme } = useUnistyles();
-    return <View testID={`hand-over:${good.key}`} style={styles.card}>
+    return <View testID={`hand-over:${good.key}`} style={[styles.card, stacked ? styles.cardStacked : null]}>
         <View style={styles.cardIcon}>{good.attention ? <View style={styles.dot} />
             : <Icon name={good.icon} size={16} color={theme.colors.text.secondary} />}</View>
         <View style={styles.cardWords}>
@@ -42,9 +44,9 @@ const Card = React.memo(function Card({ good, onToggleHelper }: Readonly<{ good:
                 : good.line ? <Text style={[styles.cardLine, good.state === 'failed' ? styles.failed : null]}>{good.line}</Text> : null}
             {good.helpers ? <View style={styles.helpers}>{good.helpers.map(helper => <Pressable key={helper.key}
                 testID={`hand-over:helper:${helper.key}`} accessibilityRole="checkbox" accessibilityState={{ checked: !helper.stays }}
-                accessibilityLabel={helper.title} disabled={!onToggleHelper || good.state !== 'here'} onPress={() => onToggleHelper?.(helper.key)} hitSlop={6}
+                accessibilityLabel={helper.title} disabled={!onToggleHelper || good.fixed || good.state !== 'here'} onPress={() => onToggleHelper?.(helper.key)} hitSlop={6}
                 style={({ pressed }) => [styles.helper, helper.stays ? styles.helperStays : null, pressed ? styles.pressed : null]}>
-                <Text style={[styles.helperName, helper.stays ? styles.helperNameStays : null]}>{helper.title}</Text>
+                <Text numberOfLines={1} style={[styles.helperName, helper.stays ? styles.helperNameStays : null]}>{helper.title}</Text>
             </Pressable>)}</View> : null}
         </View>
         {good.state === 'moving' ? <ActivitySpinner size={14} />
@@ -77,16 +79,16 @@ function Seat({ over, index, travel, width, still, children }: Readonly<{
 
 /** A way to choose who leads from now on. */
 export function HandOverWay({ icon, title, line, selected, onPress, testID }: Readonly<{
-    icon: IconName; title: string; line: string; selected: boolean; onPress: () => void; testID: string;
+    icon: IconName; title: string; line?: string; selected: boolean; onPress: () => void; testID: string;
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
-    return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={`${title}, ${line}`} onPress={onPress}
+    return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={line ? `${title}, ${line}` : title} onPress={onPress}
         style={({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [styles.way, phone ? styles.wayPhone : null, hovered || pressed ? styles.wayHovered : null, selected ? (phone ? styles.wayPhoneSelected : styles.waySelected) : null]}>
         <Icon name={icon} size={17} color={selected ? theme.colors.text.primary : theme.colors.text.secondary} />
         <View style={styles.wayWords}>
             <Text style={[styles.wayTitle, selected ? styles.wayTitleSelected : null]}>{title}</Text>
-            <Text style={styles.wayLine}>{line}</Text>
+            {line ? <Text style={styles.wayLine}>{line}</Text> : null}
         </View>
     </Pressable>;
 }
@@ -116,15 +118,15 @@ export const HandOverBoard = React.memo(function HandOverBoard({ from, to, goods
     const cardWidth = stacked ? Math.round(width * 0.84) : Math.max(0, room / 2 - 24);
     const travel = stacked ? width - cardWidth : room / 2 + 24;
     const cards = width === 0 ? null : goods.map((good, index) => <Seat key={good.key} over={isOver(good)} index={index} travel={travel} width={cardWidth} still={still}>
-        <Card good={good} onToggleHelper={onToggleHelper} /></Seat>);
+        <Card good={good} stacked={stacked} onToggleHelper={onToggleHelper} /></Seat>);
     return <View testID="hand-over" onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))} style={styles.board}>
         <View style={[styles.heads, stacked ? styles.headsStacked : null]}><Head party={from} stacked={stacked} /><Head party={to} stacked={stacked} right /></View>
         {stacked ? <>{choice}<View style={styles.stack}>{cards}</View></>
             : <View style={[styles.box, beside ? styles.boxWithBeside : null]}>
                 <View style={[styles.frame, styles.frameLeft, from.past ? styles.frameEmpty : styles.frameHas]} />
                 <View style={[styles.frame, styles.frameRight, from.past ? styles.frameHas : styles.frameEmpty]} />
+                <View style={styles.cards}>{cards}</View>
                 {choice || beside ? <View style={styles.empty}>{choice}{beside ? <View style={styles.beside}>{beside}</View> : null}</View> : null}
-                {cards}
             </View>}
         <View style={styles.notes}>{notes.map(note => <View key={note.key} style={styles.note}>
             <Icon name="info" size={15} color={theme.colors.text.secondary} />
@@ -150,17 +152,19 @@ const styles = StyleSheet.create(theme => ({
     headWords: { flexShrink: 1, minWidth: 0 },
     headTitle: { ...Typography.variant('heading', 'semiBold'), fontSize: 18, lineHeight: 23, letterSpacing: -0.3, color: theme.colors.text.primary },
     headTitleStacked: { fontSize: 16 },
-    headLine: { ...Typography.variant('label', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
+    headLine: { ...Typography.variant('body', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
     alignRight: { textAlign: 'right' },
-    box: { gap: 8, marginTop: 2, padding: BOX_PADDING },
+    // Both sides stand in the flow, so the box is as high as the higher one.
+    box: { flexDirection: 'row', marginTop: 2, padding: BOX_PADDING },
+    cards: { width: '50%', gap: 8 },
     boxWithBeside: { minHeight: 320 },
     frame: { position: 'absolute', top: 0, bottom: 0, width: '50%', borderRadius: 18, borderWidth: 1.5 },
     frameLeft: { left: 0, marginRight: 14, right: '50%', width: 'auto' },
     frameRight: { right: 0, marginLeft: 14, left: '50%', width: 'auto' },
     frameHas: { backgroundColor: theme.colors.surface.inset, borderColor: 'transparent' },
     frameEmpty: { borderColor: theme.colors.border.default },
-    empty: { position: 'absolute', top: 16, bottom: BOX_PADDING, right: 6, left: '50%', marginLeft: 20, zIndex: 2, gap: 8 },
-    beside: { flex: 1, minHeight: 0, paddingHorizontal: 3 },
+    empty: { flex: 1, minWidth: 0, marginTop: 6, marginLeft: 20, marginRight: -4, zIndex: 2, gap: 8 },
+    beside: { flexGrow: 1, paddingHorizontal: 3 },
     besideBelow: { marginTop: 10 },
     way: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 9 },
     wayPhone: { minHeight: 48, marginBottom: 6, paddingHorizontal: 8, borderWidth: 1.5, borderColor: 'transparent', backgroundColor: theme.colors.surface.inset },
@@ -168,32 +172,33 @@ const styles = StyleSheet.create(theme => ({
     wayHovered: { backgroundColor: theme.colors.surface.hover },
     waySelected: { backgroundColor: theme.colors.surface.selected },
     wayWords: { flex: 1, minWidth: 0 },
-    wayTitle: { ...Typography.variant('label', 'medium'), lineHeight: 19, color: theme.colors.text.secondary },
+    wayTitle: { ...Typography.variant('body', 'medium'), lineHeight: 19, color: theme.colors.text.secondary },
     wayTitleSelected: { color: theme.colors.text.primary },
-    wayLine: { ...Typography.variant('meta', 'regular'), color: theme.colors.text.secondary },
+    wayLine: { ...Typography.variant('micro', 'regular'), lineHeight: 16, color: theme.colors.text.secondary },
     stack: { gap: 8, paddingVertical: 8 },
     card: {
         flexDirection: 'row', alignItems: 'flex-start', gap: 12, minHeight: 56, paddingHorizontal: 13, paddingTop: 9, paddingBottom: 10, borderRadius: 12,
-        borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[1]),
+        borderWidth: 1, borderColor: theme.colors.edge.default, backgroundColor: theme.colors.edge.cardFill, ...shadowLevelStyle(theme.colors.shadowLevels[1]),
     },
+    cardStacked: { minHeight: 52, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 9 },
     cardIcon: { width: 17, height: 19, alignItems: 'center', justifyContent: 'center' },
     dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: theme.colors.state.warning.foreground },
     cardWords: { flex: 1, minWidth: 0 },
-    cardTitle: { ...Typography.variant('label', 'semiBold'), lineHeight: 19, color: theme.colors.text.primary },
-    cardLine: { ...Typography.variant('label', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
+    cardTitle: { ...Typography.variant('body', 'semiBold'), lineHeight: 19, color: theme.colors.text.primary },
+    cardLine: { ...Typography.variant('body', 'regular'), lineHeight: 18, color: theme.colors.text.secondary },
     picture: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, paddingTop: 4 },
     // Many pieces go on in the next row instead of out of the card.
     pictureMarks: { flexShrink: 1 },
-    pictureLine: { ...Typography.variant('meta', 'regular'), color: theme.colors.text.secondary },
+    pictureLine: { ...Typography.variant('micro', 'regular'), color: theme.colors.text.secondary },
     failed: { color: theme.colors.state.danger.foreground },
-    again: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary },
+    again: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     helpers: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, paddingTop: 5 },
-    helper: { height: 24, justifyContent: 'center', paddingHorizontal: 9, borderRadius: 7, borderWidth: 1, borderColor: 'transparent', backgroundColor: theme.colors.surface.selected },
+    helper: { height: 24, maxWidth: '100%', justifyContent: 'center', paddingHorizontal: 9, borderRadius: 7, borderWidth: 1, borderColor: 'transparent', backgroundColor: theme.colors.surface.selected },
     helperStays: { backgroundColor: 'transparent', borderColor: theme.colors.border.default },
     helperName: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.primary },
-    helperNameStays: { color: theme.colors.text.secondary, textDecorationLine: 'line-through' },
+    helperNameStays: { color: theme.colors.text.tertiary, textDecorationLine: 'line-through' },
     pressed: { opacity: 0.6 },
     notes: { gap: 5, marginTop: 10 },
     note: { flexDirection: 'row', gap: 9, alignItems: 'flex-start' },
-    noteText: { ...Typography.variant('label', 'regular'), lineHeight: 18, color: theme.colors.text.secondary, flex: 1 },
+    noteText: { ...Typography.variant('body', 'regular'), lineHeight: 18, color: theme.colors.text.secondary, flex: 1 },
 }));

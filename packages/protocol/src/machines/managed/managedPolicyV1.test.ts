@@ -1,8 +1,13 @@
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../identity/installationRecipientV1.testkit.js';
+import { createManagedPolicyProofV1, createManagedPolicyCensusProofV1 } from './managedPolicySignature.js';
+import { verifyMachineInstallationProof } from '../identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
-import { verifyMachineInstallationProof } from '../identity/installationIdentity.js';
-import { createManagedPolicyProofV1, createManagedPolicyCensusProofV1, decodeManagedPolicyProofV1, encodeManagedPolicyProofV1, managedPolicyDigestV1,
-  ManagedMachinePolicyChangeHintV1Schema } from './managedPolicyV1.js';
+import {
+  decodeManagedPolicyProofV1,
+  encodeManagedPolicyProofV1,
+  managedPolicyDigestV1,
+  ManagedMachinePolicyChangeHintV1Schema,
+} from './managedPolicyV1.js';
 
 describe('managed host policy installation proof', () => {
   it('admits Account policy invalidation without inventing a Machine while retaining a strict bound hint', () => {
@@ -14,14 +19,14 @@ describe('managed host policy installation proof', () => {
     expect(ManagedMachinePolicyChangeHintV1Schema.safeParse({ ...accountHint, custodianAccountId: 'body-authority' }).success).toBe(false);
   });
   it('binds the automatic census to the actual Home and controller installation', () => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const payload = { version: 1 as const, machineId: 'controller', installationId: 'installation', accountId: 'custodian', managedPolicyCensus: { homeId: 'home' } };
     const proof = createManagedPolicyCensusProofV1({ homeId: 'home', controller: { machineId: 'controller', installationId: 'installation' }, custodianAccountId: 'custodian', privateKey: keys.secretKey });
     expect(verifyMachineInstallationProof({ payload, proof, publicKey: keys.publicKey })).toBe(true);
     expect(verifyMachineInstallationProof({ payload: { ...payload, managedPolicyCensus: { homeId: 'other-home' } }, proof, publicKey: keys.publicKey })).toBe(false);
   });
   it('binds exact native identity, accepted origin and HTTP bytes without a public Action envelope', () => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const correlation = { homeId: 'home', managedId: 'retained', expectedIntentRevision: 2,
       requestId: 'policy-request', controller: { machineId: 'controller', installationId: 'installation' } };
     const resource = { contributionRef: { pluginId: 'fixture.compute', localId: 'compute' }, schemaVersion: 1, value: { id: 'native' } };
@@ -42,7 +47,7 @@ describe('managed host policy installation proof', () => {
     }
   });
   it('binds canceled creation cleanup to the same exact controller, resource and HTTP proof', () => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const correlation = { homeId: 'home', managedId: 'canceled-purchase', expectedIntentRevision: 1,
       requestId: 'cleanup-request', controller: { machineId: 'controller', installationId: 'installation' } };
     const resource = { contributionRef: { pluginId: 'fixture.compute', localId: 'compute' }, schemaVersion: 1, value: { id: 'paid-native' } };
@@ -59,7 +64,7 @@ describe('managed host policy installation proof', () => {
       proof: carrier.proof, publicKey: keys.publicKey })).toBe(false);
   });
   it('binds exact pending native attachments for canceled cleanup without a fabricated Machine resource', () => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const correlation = { homeId: 'home', managedId: 'partial-purchase', expectedIntentRevision: 1,
       requestId: 'partial-cleanup', controller: { machineId: 'controller', installationId: 'installation' } };
     const nativeOperation = { contributionRef: { pluginId: 'fixture.compute', localId: 'compute' }, schemaVersion: 1,

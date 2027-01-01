@@ -36,6 +36,7 @@ import { useMountedPermissionDecision } from '@/components/sessions/composer/ses
 import { formatPermissionRequestDisplayHeadline } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { PermissionFooterCatalogChoice } from './PermissionFooterCatalogChoice';
 import { isOfferedPermissionChoice } from './offeredChoiceLayout';
+import { useProjectedPendingRequest } from '@/components/sessions/transcript/source/useProjectedPendingRequest';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
@@ -275,14 +276,14 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo((props) => (
     <NativePlanApprovalScope toolName={props.toolName} input={props.toolInput}
-        request={props.sessionId === undefined ? null : props.permission}>
+        request={props.sessionId === undefined || props.executionRun !== undefined ? null : props.permission}>
         <PermissionFooterAnswers {...props} />
     </NativePlanApprovalScope>
 ));
 
 /** A plan's own card answers it; every other request is answered here. */
 function PermissionFooterAnswers(props: PermissionFooterProps) {
-    return useNativePlanAnsweredByCard(props.permission.id) ? null : <PermissionFooterBody {...props} />;
+    return useNativePlanAnsweredByCard(props.executionRun === undefined ? props.permission.id : null) ? null : <PermissionFooterBody {...props} />;
 }
 
 const PermissionFooterBody = React.memo(({
@@ -310,9 +311,8 @@ const PermissionFooterBody = React.memo(({
             [permission.id],
         ),
     );
-    const projectedRequest = source.usePendingPermissionRequest
-        ? source.usePendingPermissionRequest(requestPending && executionRun === undefined ? permission.id : null)
-        : source.usePendingRequests().permissionRequests.find(request => request.id === permission.id) ?? null;
+    const projectedRequest = useProjectedPendingRequest(source, 'permission',
+        requestPending && executionRun === undefined ? permission.id : null);
     // A loaded request supersedes a retained transcript projection, including
     // clearing its source. Otherwise keep the request's projected scope.
     const requestSource = loadedRequest ? loadedRequest.source : permission.source;
@@ -886,7 +886,7 @@ const PermissionFooterBody = React.memo(({
         const replacement = planApproval.currentRequestId;
         return (
             <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
-                <Text accessibilityLiveRegion="polite">{t('session.planOutput.overtaken')}</Text>
+                <Text accessibilityLiveRegion="polite">{t(replacement ? 'session.planOutput.overtaken' : 'session.planOutput.closed')}</Text>
                 {planApproval.taskSave?.state.kind === 'saved' ? <OfferedPlanTasks save={planApproval.taskSave}
                     titles={planApproval.taskTitles} fromEarlierPlan /> : null}
                 {address && replacement ? <RoundButton size="small" title={t('session.planOutput.openCurrent')}

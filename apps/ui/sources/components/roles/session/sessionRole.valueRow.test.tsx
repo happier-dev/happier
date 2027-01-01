@@ -138,4 +138,20 @@ describe('Session Role value row (Work tab top row)', () => {
         expect.soft(handsOff.props.rightElement.props).toMatchObject({ value: true, disabled: true });
         expect(handsOff.props.subtitle).toBe('roles.session.handsOffSessionRestriction');
     });
+
+    it.each(['role', 'session'] as const)('says that it asks before changes when the %s asks', async source => {
+        setMetadata(source === 'role'
+            ? sessionRoles('builder', { builder: { roleId: 'builder', workspaceWrites: 'ask' } })
+            : { ...sessionRoles('builder'), workspaceWrites: 'ask' });
+        const screen = await renderScreen(<>
+            <SessionRoleValueRow sessionId="lead" testID="session-work-role" />
+            <SessionHandsOffRow sessionId="lead" roleId="builder" />
+        </>);
+
+        expect.soft(declared(screen, 'session-work-role', 'detail')!.props.detail)
+            .toBe('roles.builtInNames.builder ·\u00A0sessionWork.role.asks');
+        const handsOff = declared(screen, 'session-role.handsOff', 'rightElement')!;
+        expect.soft(handsOff.props.rightElement.props).toMatchObject({ value: false, disabled: false });
+        expect(handsOff.props.subtitle).toBe('roles.session.asksDescription');
+    });
 });

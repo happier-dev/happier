@@ -3,9 +3,10 @@ import { LocaleSwitcher } from '../../components/LocaleSwitcher';
 import { useI18n, useLocalePath } from '../../i18n';
 import { R11_FOOTER_COLUMNS, R11_FOOTER_LEGAL_LINKS, resolveSiteLink } from '../navigation';
 
-const BUILD_YEAR = new Date().getFullYear();
+/** Both come from the page's build (R11Layout), so what is served and what React puts there are the same, also after New Year. */
+export type R11FooterProps = { year: number; analyticsDetails: string };
 
-export function R11Footer() {
+export function R11Footer({ year, analyticsDetails }: R11FooterProps) {
     const { locale } = useI18n();
     const localeHref = useLocalePath();
 
@@ -46,8 +47,8 @@ export function R11Footer() {
 
                 <div className="site-foot__base">
                     <div className="legal">
-                        <span>© {BUILD_YEAR} Happier</span>
-                        <AnalyticsNotice />
+                        <span>© {year} Happier</span>
+                        <AnalyticsNotice details={analyticsDetails} />
                         {R11_FOOTER_LEGAL_LINKS.map((link) => (
                             <a key={link.label} href={link.href}>
                                 {link.label}

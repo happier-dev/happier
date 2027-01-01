@@ -1,14 +1,24 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { replaceTestDaemonWithoutStoppingSessions } from '../../src/testkit/daemon/daemon';
-import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { connectUiPersonActionClient, readUiBundledClaudeDeclaration } from '@happier-tests/ui-action-client';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 as usageLimitActions } from '@happier-dev/protocol/actions/actionIds';
+import {
+  EXECUTION_RUN_GET_ACTION_ID_V1,
+  EXECUTION_RUN_START_ACTION_ID_V1,
+  EXECUTION_RUN_STOP_ACTION_ID_V1,
+  EXECUTION_RUN_WAIT_ACTION_ID_V1,
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_STOP_ACTION_ID_V1,
+  SESSION_TURN_CANCEL_ACTION_ID_V1,
+  SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 as usageLimitActions,
+  type ActionId,
+} from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ConnectedAccountServiceKeyIngressSchema, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol';
 
@@ -17,6 +27,7 @@ import {
   CLAUDE_SUBSCRIPTION_SERVICE_ID,
   asRecord as record,
   createConnectedServiceProfile,
+  createQualifiedConnectedAccountGroup,
   readRuntimeAuthRecoveryIntent,
   readQualifiedConnectedServiceCredential,
   resolveQualifiedConnectedAccountServiceForLegacyServiceId,
@@ -38,6 +49,8 @@ import {
 } from '../../../../apps/cli/src/daemon/connectedServices/continuation/continuationResumePrompt';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
+import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
+import { describeNewerHomeRefusals } from '../../src/testkit/httpRequestRecordingProxy';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -63,6 +76,8 @@ import { connectedServiceRecoveryScopeKey } from '../../../../apps/cli/src/daemo
 // Only the Claude executable and OAuth service are boundary fixtures.
 const run = createRunDirs({ runLabel: 'core' });
 const providerAcceptTimeoutMs = 60_000;
+const limitPromptPrefix = 'CLAUDE_INTERRUPTED_WORK_';
+const poolId = 'claude-usage-limit-pool';
 
 describe('core e2e: Claude due usage-limit continuation', () => {
   let fixture: (StartedConnectedServicesClaudeDaemonFixture & Readonly<{
@@ -71,7 +86,10 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     contentRoot: Uint8Array;
   }>) | null = null;
   let journey: FinJourneyFixture | null = null;
+  /** One Home for the file: each case brings its own Account and computer. Only a case that changes how the Home answers, or cuts it off, starts its own. */
+  let sharedHome: FinJourneyFixture | null = null;
   let tokenServer: ConnectedServiceRecoveryTokenServer | null = null;
+  let newerHomeReplacement: Awaited<ReturnType<typeof replaceService>> | undefined;
   /** The five-hour limit the provider reports for the account; null answers that it can't be read. */
   let fiveHourLimit: Readonly<{ utilization: number; resets_at: string | null }> | null = null;
   let rpcSocket: SocketCollector | null = null;
@@ -80,8 +98,12 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     rpcSocket?.close();
     rpcSocket = null;
     try {
-      await journey?.stop();
+      try { await newerHomeReplacement?.stop(); } finally {
+        if (journey && journey === sharedHome) await journey.stopDaemons();
+        else await journey?.stop();
+      }
     } finally {
+      newerHomeReplacement = undefined;
       await tokenServer?.stop();
       fixture = null;
       journey = null;
@@ -90,7 +112,9 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     }
   }, 60_000);
 
-  type LimitFixtureOptions = { resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean; interruptibleHome?: boolean };
+  afterAll(async () => { await sharedHome?.stop(); }, 60_000);
+
+  type LimitFixtureOptions = { oneAccountPool?: boolean; resumePromptMode?: 'standard' | 'custom' | 'off'; resetDelayMs?: number; workflow?: boolean; interruptibleHome?: boolean; newerHome?: boolean };
   async function prepareLimitedDaemon(options: LimitFixtureOptions) {
     const testDir = run.testDir(`claude-usage-limit-${randomUUID()}`);
     tokenServer = await startConnectedServiceRecoveryTokenServer({
@@ -103,19 +127,51 @@ describe('core e2e: Claude due usage-limit continuation', () => {
         expires_in: 3600, token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       } }),
     });
-    journey = await startFinJourneyFixture({
+    let simulateNewerHome: boolean | 'socket-ack' = false;
+    const creationCases = [
+      ['organizationPlacement'],
+      ['launchWitness'],
+      ['organizationPlacement', 'launchWitness'],
+    ] as const;
+    let creationCase: typeof creationCases[number] | undefined;
+    const observedCreations: Array<{ sessionId: unknown; added: string[]; created: unknown }> = [];
+    const ownHome = options.newerHome === true || options.interruptibleHome === true;
+    journey = (ownHome ? null : sharedHome) ?? await startFinJourneyFixture({
       interruptibleHome: options.interruptibleHome,
       testDir,
+      ...(options.newerHome ? { requestObservation: {
+        simulateNewerHome: () => simulateNewerHome,
+        captureUpgradedMessages: true,
+        rewriteResponseBody: {
+          when: ({ method, path }) => creationCase !== undefined && method === 'POST' && path === '/v1/sessions',
+          rewrite: (_request, body) => {
+            const answer = record(JSON.parse(body));
+            if (!answer?.session) return body;
+            const added: string[] = [];
+            for (const key of creationCase ?? []) {
+              const section = record(answer[key]);
+              if (section) {
+                section.zzNewField = true;
+                added.push(key);
+              }
+            }
+            observedCreations.push({ sessionId: record(answer.session)?.id, added, created: answer.created });
+            return JSON.stringify(answer);
+          },
+        },
+      } } : {}),
       serverEnv: {
         // These cases read the Session many times a second while they wait.
         HAPPIER_API_RATE_LIMITS_ENABLED: '0',
-        ...(options.workflow ? { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } : {}),
+        HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
+        HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
         HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_GROUPS__ENABLED: '1',
         HAPPIER_FEATURE_CONNECTED_SERVICES_ACCOUNT_FALLBACK__ENABLED: '1',
       },
     });
-    const account = await journey.createAccount('claude', { enrollPqRecovery: true });
+    if (!ownHome) sharedHome = journey;
+    const account = await journey.createAccount(`claude-${randomUUID().slice(0, 8)}`, { enrollPqRecovery: true });
     const credentials = decodeStoredCredentials(account.uiCredentials);
     if (credentials?.encryption?.type !== 'dataKey' || !credentials.encryption.contentRoot) {
       throw new Error('Expected the enrolled Account content root');
@@ -152,6 +208,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: '1',
       HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
       HAPPIER_E2E_FAKE_CLAUDE_SCENARIO: fakeClaudeScenario,
+      ...(options.newerHome || options.oneAccountPool ? { HAPPIER_E2E_FAKE_CLAUDE_LIMIT_PROMPT_PREFIX: limitPromptPrefix } : {}),
       HAPPIER_E2E_FAKE_CLAUDE_RESET_DELAY_MS: String(options.resetDelayMs ?? 10000),
       HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL: `${fakeClaudeLogPath}.accept`,
       HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS: String(providerAcceptTimeoutMs),
@@ -189,16 +246,80 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
       providerAccountId: 'acct-claude-usage-limit', providerOrganizationId: 'org-claude-usage-limit', expiresAt: Date.now() + 3600_000,
     });
+    const groupId = options.oneAccountPool ? poolId : undefined;
+    if (groupId) {
+      await createQualifiedConnectedAccountGroup({
+        serverBaseUrl, authToken: token, legacyServiceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, groupId,
+        activeConnectedAccountId: 'work', memberConnectedAccountIds: ['work'], preTurnProbeMode: 'never',
+      });
+    }
     const enrolledFixture = fixture;
-    const spawnLimitedSession = () => spawnConnectedClaudeSession({ fixture: enrolledFixture, sessionId: randomUUID(), profileId: 'work' });
-    return { testDir, account, home: journey, enrolled, daemonEnv, fakeClaudeLogPath, spawnLimitedSession };
+    const spawnLimitedSession = (target = enrolledFixture) =>
+      spawnConnectedClaudeSession({ fixture: target, sessionId: randomUUID(), profileId: 'work', groupId });
+    if (options.newerHome) {
+      // Only the two named sections are changed in these birth receipts.
+      for (const sections of creationCases) {
+        const before = observedCreations.length;
+        creationCase = sections;
+        const id = await spawnLimitedSession();
+        creationCase = undefined;
+        expect(observedCreations.slice(before), sections.join(' + ')).toEqual([
+          { sessionId: id, added: [...sections], created: true },
+        ]);
+        const listed = await daemonControlPostJson<{ children?: Array<{ happySessionId?: string }> }>({
+          port: enrolledFixture.daemonPort, path: '/list', controlToken: enrolledFixture.controlToken, body: {},
+        });
+        expect(listed.data.children?.filter(child => child.happySessionId === id), sections.join(' + ')).toHaveLength(1);
+      }
+      console.info('Newer Home creation: original Session ID and one start in each of 3 cases');
+    }
+    return { testDir, account, home: journey, enrolled, daemonEnv, fakeClaudeLogPath, spawnLimitedSession,
+      enableNewerHome: (mode: true | 'socket-ack') => { simulateNewerHome = mode; } };
   }
 
   async function startLimitedSession(options: LimitFixtureOptions = {}): Promise<{ sessionId: string; initialPrompt: string; runnerPid: number }> {
     const prepared = await prepareLimitedDaemon(options);
     if (!fixture) throw new Error('Missing enrolled daemon');
-    const sessionId = await prepared.spawnLimitedSession();
-    const initialPrompt = `CLAUDE_INTERRUPTED_WORK_${randomUUID()}`;
+    if (options.newerHome) {
+      prepared.enableNewerHome('socket-ack');
+      newerHomeReplacement = await replaceService(prepared, 'graceful stop', { keepProviderProofPending: true });
+      fixture = { ...fixture, daemon: newerHomeReplacement, daemonPort: newerHomeReplacement.state.httpPort,
+        controlToken: newerHomeReplacement.state.controlToken };
+      expect(newerHomeReplacement.state.pid).not.toBe(prepared.enrolled.daemon.state.pid);
+      expect(prepared.home.requestProxy?.upgradedMessages().some(packet =>
+        /^43\d+\[/.test(packet) && packet.includes('"zzNewField":true')
+        && packet.includes('"v":1') && packet.includes('"result":"success"') && packet.includes('"revision":')),
+      'Fixture delivered an augmented readiness acknowledgement to the replacement computer').toBe(true);
+      console.info('Newer Home: restarted computer ready with additive socket acknowledgements');
+    }
+    const sessionId = await prepared.spawnLimitedSession(fixture);
+    if (options.newerHome) {
+      const execute = await prepared.account.executeFromEnrolledCli(prepared.enrolled);
+      const machineId = prepared.enrolled.target.machineId;
+      await exerciseNewerHomeSession(sessionId, (actionId, input) => execute(actionId, input, {
+        externalActionTarget: { kind: 'machine', machineId,
+          project: { machineId, directory: prepared.enrolled.workspaceDir } },
+      }), () => {
+        expect(prepared.home.requestProxy?.upgradedMessages().some(packet =>
+          /^43\d+\[/.test(packet) && packet.includes('"zzNewField":true')),
+        'Fixture delivered an augmented socket acknowledgement before the first reply').toBe(true);
+        prepared.enableNewerHome(true);
+      });
+    }
+    if (options.oneAccountPool) {
+      const siblingSessionId = await prepared.spawnLimitedSession(fixture);
+      await connectRpc();
+      for (const id of [sessionId, siblingSessionId]) {
+        const text = `Start a conversation on the same account ${randomUUID()}`;
+        expect(await callRpc(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, id, {
+          text, localId: randomUUID(), meta: { source: 'ui' },
+        })).toMatchObject({ ok: true });
+        await waitFor(async () => (await promptsEndingWith(text)).length === 1
+          && (await readSessionContent(id)).session.latestTurnStatus === 'completed',
+        { timeoutMs: providerAcceptTimeoutMs, context: 'Claude answers on the shared pool before the refusal' });
+      }
+    }
+    const initialPrompt = `${limitPromptPrefix}${randomUUID()}`;
     const initialLocalId = randomUUID();
     const { crypto } = await readSessionContent(sessionId);
     const initialAdmission = await enqueuePendingQueueV2({
@@ -213,7 +334,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     let seen: unknown = null;
     await waitFor(async () => {
       const { session, metadata } = await readSessionContent(sessionId);
-      const intent = await readIntent(sessionId);
+      const intent = await readIntent(sessionId, options.oneAccountPool ? poolId : null);
       const projection = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
       seen = {
         turn: session.latestTurnStatus, issue: session.lastRuntimeIssue, active: session.active,
@@ -233,10 +354,90 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     return { sessionId, initialPrompt, runnerPid: child.pid };
   }
 
-  async function readIntent(sessionId: string) {
+  async function exerciseNewerHomeSession(
+    sessionId: string,
+    execute: Awaited<ReturnType<Awaited<ReturnType<FinJourneyFixture['createAccount']>>['executeFromEnrolledCli']>>,
+    afterFirstReply: () => void,
+  ): Promise<void> {
+    async function sendAndReadReply(message: string) {
+      const before = (await fetchMessagesSince({
+        baseUrl: fixture!.serverBaseUrl, token: fixture!.auth.token, sessionId, afterSeq: 0,
+      })).at(-1)?.seq ?? 0;
+      const localId = randomUUID();
+      const send = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+        sessionId, message, localId, reply: 'none', requestedAction: { v: 1, kind: 'send_now' },
+      });
+      if (!send.ok) throw new Error(`Session send refused (${send.errorCode})`);
+      let submitted = false;
+      let reply = false;
+      let turnStatus: Awaited<ReturnType<typeof readSessionContent>>['session']['latestTurnStatus'] = null;
+      await waitFor(async () => {
+        const rows = await fetchMessagesSince({ baseUrl: fixture!.serverBaseUrl, token: fixture!.auth.token, sessionId, afterSeq: before });
+        const prompt = rows.find(row => row.localId === localId);
+        submitted = prompt !== undefined;
+        reply = prompt !== undefined && rows.some(row => row.seq > prompt.seq && row.messageRole === 'agent');
+        turnStatus = (await readSessionContent(sessionId)).session.latestTurnStatus;
+        return reply && turnStatus === 'completed';
+      }, { timeoutMs: 120_000, context: `Session received a reply to "${message}"` }).catch(async (cause: unknown) => {
+        const [prompts, issue] = await Promise.all([
+          promptsEndingWith(message).catch(() => []),
+          readSessionContent(sessionId).then(({ session }) => session.lastRuntimeIssue).catch(() => null),
+        ]);
+        const reason = issue && { code: issue.code, source: issue.source, phase: issue.failureCause?.phase };
+        throw new Error(`Session reply wait failed (submitted=${submitted}, providerReceivedPrompt=${prompts.length > 0}, reply=${reply}, turnStatus=${turnStatus}, issue=${JSON.stringify(reason)})`, { cause });
+      });
+    }
+    await sendAndReadReply('Answer in the newly created Session');
+    console.info('Newer Home: first reply after restarting the computer');
+    afterFirstReply();
+    const stop = await execute(SESSION_STOP_ACTION_ID_V1, { sessionId });
+    if (!stop.ok) throw new Error(`Session stop refused (${stop.errorCode})`);
+    await waitFor(async () => !(await readSessionContent(sessionId)).session.active,
+      { timeoutMs: 60_000, context: 'Session is inactive before waking by message' });
+    console.info('Newer Home: idle');
+    await sendAndReadReply('Wake the inactive Session and answer');
+    console.info('Newer Home: wake and reply');
+
+    const firstInputId = randomUUID();
+    const started = await execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+      sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      modelSelection: null, connectedServices: null, permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      localInputId: firstInputId, instructions: 'Reply from the background Run.',
+    });
+    if (!started.ok) throw new Error(`Run start refused (${started.errorCode})`);
+    const runId = record(started.result)?.runId;
+    if (typeof runId !== 'string') throw new Error('Run start answer is missing runId');
+    console.info('Newer Home: Run start');
+    const address = { sessionId, runId };
+    async function readRunReply(localInputId: string) {
+      const read = await execute(EXECUTION_RUN_GET_ACTION_ID_V1, { ...address, waitForInputId: localInputId });
+      if (!read.ok) throw new Error(`Run input wait refused: ${JSON.stringify(read)}`);
+      expect(read.result).toMatchObject({
+        run: { runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } } },
+      });
+    }
+    await readRunReply(firstInputId);
+    const localInputId = randomUUID();
+    const sent = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+      sessionId, message: 'Answer the second Run input.', localId: localInputId, reply: 'none',
+      recipient: { kind: 'execution_run', runId }, requestedAction: { v: 1, kind: 'send_now' },
+    });
+    if (!sent.ok) throw new Error(`Run send refused (${sent.errorCode})`);
+    await readRunReply(localInputId);
+    console.info('Newer Home: Run send and input wait');
+    const stopped = await execute(EXECUTION_RUN_STOP_ACTION_ID_V1, address);
+    if (!stopped.ok) throw new Error(`Run stop refused (${stopped.errorCode})`);
+    const waited = await execute(EXECUTION_RUN_WAIT_ACTION_ID_V1, { ...address, condition: 'terminal', timeoutSeconds: 30 });
+    if (!waited.ok) throw new Error(`Run terminal wait refused (${waited.errorCode})`);
+    expect(waited.result).toMatchObject({ ok: true, status: 'cancelled' });
+    console.info('Newer Home: Run stop and terminal wait');
+  }
+
+  async function readIntent(sessionId: string, groupId: string | null = null) {
     if (!fixture) throw new Error('Missing Claude fixture');
     return readRuntimeAuthRecoveryIntent({
-      fixture, sessionId, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work', groupId: null,
+      fixture, sessionId, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work', groupId,
     });
   }
 
@@ -266,10 +467,10 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       .map((line) => `${name}: ${line.slice(0, 300)}`)))).flat();
   }
 
-  async function recoveryDiagnostics(sessionId: string): Promise<string> {
+  async function recoveryDiagnostics(sessionId: string, groupId: string | null = null): Promise<string> {
     const { session, metadata } = await readSessionContent(sessionId);
     const issue = session.lastRuntimeIssue;
-    const intent = await readIntent(sessionId);
+    const intent = await readIntent(sessionId, groupId);
     const projection = SessionUsageLimitRecoveryV1Schema.safeParse(metadata?.sessionUsageLimitRecoveryV1);
     return JSON.stringify({
       latestTurnStatus: session.latestTurnStatus,
@@ -438,13 +639,33 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     return { revisionA: snapshotA.credentialRevision, revisionB };
   }
 
-  it('settles the exact due Claude attempt after the accepted provider turn', async () => {
-    const { sessionId } = await startLimitedSession({ resetDelayMs: 30_000 });
-    const waiting = await readIntent(sessionId);
-    expect(waiting?.attemptId).toBeTruthy();
-    await expectContinued(sessionId);
-    expect((await readIntent(sessionId))?.attemptId).toBe(waiting?.attemptId);
-  }, 360_000);
+  it('settles the exact due Claude attempt after the accepted provider turn on a newer Home', async () => {
+    const collectRefusals = async () => {
+      if (!fixture) return [];
+      const logDir = resolve(fixture.daemonHomeDir, 'logs');
+      const [logs, names] = await Promise.all([readDaemonDiagnostics(fixture.daemon), readdir(logDir).catch(() => [])]);
+      const runnerLogs = await Promise.all(names.filter(name => name.endsWith('.log'))
+        .map(name => readFile(resolve(logDir, name), 'utf8').catch(() => '')));
+      return [...new Set([...Object.values(logs), ...runnerLogs]
+        .flatMap(log => log === null ? [] : describeNewerHomeRefusals(log)))];
+    };
+    try {
+      const { sessionId } = await startLimitedSession({ resetDelayMs: 30_000, newerHome: true });
+      const waiting = await readIntent(sessionId);
+      expect(waiting?.attemptId).toBeTruthy();
+      console.info('Newer Home: usage-limit wait');
+      await expectContinued(sessionId);
+      expect((await readIntent(sessionId))?.attemptId).toBe(waiting?.attemptId);
+      console.info('Newer Home: usage-limit resume');
+      expect(await collectRefusals(), 'Background service refused newer Home answers').toEqual([]);
+      expect(journey?.requestProxy?.upgradedMessages().some(packet => packet.includes('"zzNewField":true')),
+        'Fixture delivered an augmented WebSocket update over the Home proxy').toBe(true);
+    } catch (cause) {
+      const refusals = await collectRefusals();
+      if (refusals.length) throw new Error(`Background service refused newer Home answers:\n${refusals.join('\n')}`, { cause });
+      throw cause;
+    }
+  }, 600_000);
 
   it('continues the incumbent failed turn on revision A after the same quota account rotates to B', async () => {
     const { sessionId, initialPrompt, runnerPid } = await startLimitedSession({ resetDelayMs: 30_000 });
@@ -485,6 +706,189 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     expect(resumed?.pid).not.toBe(runnerPid);
   }, 360_000);
 
+  async function readHomeWait(sessionId: string) {
+    const current = fixture!;
+    const response = await fetchJson(`${current.serverBaseUrl}${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(sessionId)}`, {
+      headers: { authorization: `Bearer ${current.auth.token}` },
+    });
+    expect(response.status).toBe(200);
+    return SessionUsageLimitWaitPageV1Schema.parse(response.data).waits[0];
+  }
+
+  // Queued messages can have context appended. A title request only quotes the text.
+  async function deliveredMessages(...messages: string[]) {
+    return (await providerEvents(fixture!.fakeClaudeLogPath)).flatMap(event =>
+      event.type === 'sdk_stdin' && typeof event.userText === 'string'
+        ? event.userText.split('\n').map(line => line.trim()).filter(line => messages.includes(line))
+        : []);
+  }
+
+  async function withPersonSessionAction(
+    sessionId: string,
+    run: (ui: Awaited<ReturnType<typeof connectUiPersonActionClient>>,
+      target: Parameters<Awaited<ReturnType<typeof connectUiPersonActionClient>>['executeConfirmed']>[2]) => Promise<void>,
+  ) {
+    const current = fixture!;
+    const machineId = (await readSessionContent(sessionId)).metadata?.machineId;
+    if (typeof machineId !== 'string' || !journey) throw new Error('Session has no Home or Computer');
+    const ui = await connectUiPersonActionClient({ serverUrl: journey.actionServerApiUrl, accountSecret: current.accountSecret });
+    try {
+      await run(ui, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: ui.serverId, serverIdentityId: journey.serverId, actionRequestId: randomUUID(),
+        externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: current.workspaceDir } },
+      });
+    } finally { await ui.close(); }
+  }
+
+  it('drains queued input when the person stops an already running direct-account Claude retry', async () => {
+    const { sessionId } = await startLimitedSession({ resetDelayMs: 30_000 });
+    const current = fixture!;
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const refusal = (await readSessionContent(sessionId)).session.latestTurnId;
+    expect(await readHomeWait(sessionId)).toMatchObject({ status: 'armed', dueAtMs: expect.any(Number) });
+    const messages = ['first', 'second'].map(label => ({
+      localId: randomUUID(), text: `Queued during a direct Claude limit ${label} ${randomUUID()}`,
+    }));
+    const texts = messages.map(({ text }) => text);
+    const { crypto } = await readSessionContent(sessionId);
+    for (const { localId, text } of messages) {
+      expect((await enqueuePendingQueueV2({
+        ...query, localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
+          role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+        } }),
+      })).status).toBe(200);
+    }
+    const ids = new Set<string>(messages.map(({ localId }) => localId));
+    const queue = async () => ((await listPendingQueueV2(query)).data.pending ?? [])
+      .filter(row => ids.has(row.localId))
+      .map(({ localId, status }) => ({ localId, status }));
+    expect(await queue()).toEqual(messages.map(({ localId }) => ({ localId, status: 'queued' })));
+
+    fiveHourLimit = { utilization: 30, resets_at: null };
+    await waitPastReset(sessionId);
+    let retryTurnId: string | null = null;
+    await waitFor(async () => {
+      const session = (await readSessionContent(sessionId)).session;
+      if (typeof session.latestTurnId !== 'string' || !session.latestTurnId || session.latestTurnId === refusal
+        || session.latestTurnStatus !== 'in_progress') return false;
+      if ((await readIntent(sessionId))?.status !== 'resumed_awaiting_proof'
+        || (await promptsEndingWith(USAGE_LIMIT_CONTINUATION_RESUME_PROMPT)).length !== 1) return false;
+      retryTurnId = session.latestTurnId;
+      return true;
+    }, { timeoutMs: providerAcceptTimeoutMs, context: 'Claude has received the retry and is holding its reply' });
+    expect((await providerEvents(current.fakeClaudeLogPath)).filter(event => event.type === 'sdk_continuation_accepted')).toEqual([]);
+    expect(await deliveredMessages(...texts)).toEqual([]);
+
+    await withPersonSessionAction(sessionId, async (ui, target) => {
+      expect(await ui.executeConfirmed(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId }, target)).toMatchObject({ ok: true });
+    });
+    await waitFor(async () => {
+      const response = await fetchJson(`${query.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+        headers: { authorization: `Bearer ${query.token}` },
+      });
+      expect(response.status).toBe(200);
+      const turn = SessionTurnsProjectionV1Schema.parse(response.data).turns.find(row => row.turnId === retryTurnId);
+      const wait = await readHomeWait(sessionId);
+      return turn?.status === 'cancelled' && wait?.status === 'cleared' && wait.dueAtMs === null;
+    }, { timeoutMs: providerAcceptTimeoutMs, context: 'Home commits the Stop and clears the usage-limit wait' });
+
+    await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
+    await waitFor(async () => (await deliveredMessages(...texts)).length >= messages.length
+      && (await readSessionContent(sessionId)).session.latestTurnStatus === 'completed',
+    { timeoutMs: providerAcceptTimeoutMs, context: 'Home releases both queued messages after Stop of a running retry' }).catch(async cause => {
+      throw new Error(JSON.stringify({
+        delivered: await deliveredMessages(...texts), pending: await queue(), wait: await readHomeWait(sessionId),
+      }), { cause });
+    });
+    expect(await deliveredMessages(...texts)).toEqual(texts);
+    expect(await queue()).toEqual([]);
+    expect(await readHomeWait(sessionId)).toMatchObject({ status: 'cleared', dueAtMs: null });
+  }, 360_000);
+
+  it.each(['continues', 'stops'] as const)('drains ordered input after a one-account Claude pool resets and the Session %s', async (outcome) => {
+    const { sessionId } = await startLimitedSession({ oneAccountPool: true, resetDelayMs: 70_000 });
+    const current = fixture!;
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const wait = await readHomeWait(sessionId);
+    if (wait?.status !== 'armed' || typeof wait.dueAtMs !== 'number') {
+      throw new Error(`Expected a scheduled Home wait, got ${JSON.stringify(wait)}`);
+    }
+    const dueAtMs = wait.dueAtMs;
+    expect(dueAtMs).toBeGreaterThan(Date.now());
+    const messages = ['first', 'second'].map(label => `Pool queue ${label} ${randomUUID()}`);
+    const { crypto } = await readSessionContent(sessionId);
+    const queue = async (text: string, localId: string) => {
+      expect((await enqueuePendingQueueV2({ ...query, localId, messageRole: 'user',
+        requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
+          role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+        } }),
+      })).status).toBe(200);
+    };
+    const refusal = (await readSessionContent(sessionId)).session.latestTurnId;
+    const firstId = randomUUID();
+    let secondId: string | undefined;
+    const queued = async () => ((await listPendingQueueV2(query)).data.pending ?? [])
+      .filter(row => row.localId === firstId || row.localId === secondId)
+      .map(({ localId, status }) => ({ localId, status }));
+    await queue(messages[0]!, firstId);
+    expect(await queued()).toEqual([{ localId: firstId, status: 'queued' }]);
+    expect(await deliveredMessages(...messages)).toEqual([]);
+    if (outcome === 'stops') {
+      await withPersonSessionAction(sessionId, async (ui, target) => {
+        expect(await ui.executeConfirmed(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId }, target)).toMatchObject({ ok: true });
+      });
+      await waitFor(async () => {
+        const { session } = await readSessionContent(sessionId);
+        const shownWait = await readHomeWait(sessionId);
+        return session.latestTurnId === refusal && session.latestTurnStatus === 'cancelled'
+          && shownWait?.status === 'cleared' && shownWait.dueAtMs === null;
+      }, { timeoutMs: providerAcceptTimeoutMs, context: 'Home cancels the exact refusal and clears the wait before reset' });
+      expect(Date.now()).toBeLessThan(dueAtMs);
+    } else {
+      secondId = randomUUID();
+      await queue(messages[1]!, secondId);
+    }
+    fiveHourLimit = { utilization: 30, resets_at: null };
+    await sleep(Math.max(0, dueAtMs - Date.now()));
+    if (outcome === 'stops') {
+      await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
+      await expectNoSyntheticAdmission(sessionId);
+      expect(await queued()).toEqual([{ localId: firstId, status: 'queued' }]);
+      expect(await deliveredMessages(...messages)).toEqual([]);
+      await withPersonSessionAction(sessionId, async ui => {
+        const send = await ui.submitSessionMessage(sessionId, messages[1]!);
+        expect(send).toMatchObject({ type: 'success', localId: expect.any(String) });
+        secondId = send.localId;
+      });
+    } else {
+      await waitFor(async () => {
+        const { session } = await readSessionContent(sessionId);
+        return session.latestTurnId !== refusal && session.latestTurnStatus === 'in_progress'
+          && (await deliveredMessages(USAGE_LIMIT_CONTINUATION_RESUME_PROMPT, GENERIC_CONTINUATION_RESUME_PROMPT)).length === 1;
+      }, { timeoutMs: providerAcceptTimeoutMs, context: 'Claude receives the pool retry before replying' }).catch(async cause => {
+        const events = await providerEvents(current.fakeClaudeLogPath);
+        const prompts = events.filter(event => event.type === 'sdk_stdin')
+          .map(({ userTextPreview }) => userTextPreview);
+        throw new Error(`Pool retry: ${await recoveryDiagnostics(sessionId, poolId)}; prompts=${JSON.stringify(prompts)}`, { cause });
+      });
+      expect(await readHomeWait(sessionId)).toMatchObject({ status: 'armed', dueAtMs });
+      expect(await deliveredMessages(...messages)).toEqual([]);
+      await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
+      await waitFor(async () => (await providerEvents(current.fakeClaudeLogPath)).some(event => event.type === 'sdk_continuation_accepted'),
+        { timeoutMs: providerAcceptTimeoutMs, context: 'Claude accepts the pool retry' });
+    }
+    await waitFor(async () => (await deliveredMessages(...messages)).length >= messages.length
+      && (await readSessionContent(sessionId)).session.latestTurnStatus === 'completed',
+    { timeoutMs: 25_000, context: 'Home releases the two waiting messages after the pool resets' }).catch(async (cause: unknown) => {
+      throw new Error(`Pool queue held; Home wait=${JSON.stringify(await readHomeWait(sessionId))}; recovery=${await recoveryDiagnostics(sessionId, poolId)}`, { cause });
+    });
+    expect(await deliveredMessages(...messages)).toEqual(messages);
+    const pending = (await listPendingQueueV2(query)).data.pending ?? [];
+    expect(pending.filter(row => row.localId === firstId || row.localId === secondId)).toEqual([]);
+    expect(await readHomeWait(sessionId)).toMatchObject({ status: 'cleared', dueAtMs: null });
+  }, 360_000);
+
   it('goes on after the reset while a blocked message of the person waits in the queue', async () => {
     const { sessionId, runnerPid } = await startLimitedSession({ resetDelayMs: 45_000 });
     const current = fixture!;
@@ -523,14 +927,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       providerAccountId: 'acct-claude-replacement', providerOrganizationId: 'org-claude-replacement', expiresAt: Date.now() + 3600_000,
     });
     const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
-    const readWait = async () => {
-      const response = await fetchJson(`${query.baseUrl}${SESSION_USAGE_LIMIT_WAITS_PATH_V1}?sessionId=${encodeURIComponent(sessionId)}`, {
-        headers: { authorization: `Bearer ${query.token}` },
-      });
-      expect(response.status).toBe(200);
-      return SessionUsageLimitWaitPageV1Schema.parse(response.data).waits[0];
-    };
-    expect(await readWait()).toMatchObject({ status: 'armed' });
+    expect(await readHomeWait(sessionId)).toMatchObject({ status: 'armed' });
     const { crypto, metadata } = await readSessionContent(sessionId);
     const machineId = metadata?.machineId;
     if (typeof machineId !== 'string') throw new Error('The Claude Session has no Machine');
@@ -545,7 +942,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       const stopped = await daemonControlPostJson({ port: current.daemonPort, controlToken: current.controlToken,
         path: '/stop-session', body: { sessionId } });
       expect(stopped.status).toBe(200);
-      await waitFor(async () => (await readWait())?.status === 'cleared',
+      await waitFor(async () => (await readHomeWait(sessionId))?.status === 'cleared',
         { timeoutMs: providerAcceptTimeoutMs, context: 'foreground Stop releases the wait' });
     }
     const choices = SessionConnectedServiceAuthSwitchOptionsResultSchema.parse(await callMachineRpc({
@@ -588,7 +985,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       { timeoutMs: providerAcceptTimeoutMs, context: 'Claude answers the queued user message' });
     expect(await delivered()).toEqual(state === 'waiting' ? [continuation, text] : [text]);
     expect((await listPendingQueueV2(query)).data.pending ?? []).toEqual([]);
-    expect(await readWait()).toMatchObject({ status: 'cleared', dueAtMs: null });
+    expect(await readHomeWait(sessionId)).toMatchObject({ status: 'cleared', dueAtMs: null });
   }, 420_000);
 
   it('goes on once through public CLI Check now when the account is free again before its reset', async () => {
@@ -659,6 +1056,55 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     expect((await readIntent(sessionId))?.attemptId).toBe(runtimeAuthRecoveryAttemptId);
   }, 360_000);
 
+  it('Cancel wait keeps the ordered queue quiet through the reset until Resume now', async () => {
+    fiveHourLimit = { utilization: 100, resets_at: new Date(Date.now() + 3600_000).toISOString() };
+    const { sessionId } = await startLimitedSession({ resetDelayMs: 45_000 });
+    const current = fixture!;
+    const query = { baseUrl: current.serverBaseUrl, token: current.auth.token, sessionId };
+    const { metadata, crypto } = await readSessionContent(sessionId);
+    const { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId, nextCheckAtMs } =
+      SessionUsageLimitRecoveryV1Schema.parse(metadata?.sessionUsageLimitRecoveryV1);
+    if (typeof nextCheckAtMs !== 'number') throw new Error('Expected a scheduled check');
+    const messages = [randomUUID(), randomUUID()].map(localId => ({ localId, text: `QUEUED_WORK_${localId}` }));
+    for (const { localId, text } of messages) {
+      expect((await enqueuePendingQueueV2({ ...query, localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+        ciphertext: encryptStoredSessionPayload({ ...crypto, payload: {
+          role: 'user', content: { type: 'text', text }, localId, meta: { source: 'ui', sentFrom: 'e2e' },
+        } }),
+      })).status).toBe(200);
+    }
+    const queue = async () => (await listPendingQueueV2({ ...query, includeDiscarded: true })).data.pending
+      ?.map(({ localId, status }) => ({ localId, status }));
+    const expectedQueue = messages.map(({ localId }) => ({ localId, status: 'queued' }));
+    const queuedPrompts = () => promptsEndingWith(...messages.map(({ text }) => text));
+    expect(await queue()).toEqual(expectedQueue);
+    expect(await queuedPrompts()).toEqual([]);
+    expect(Date.now()).toBeLessThan(nextCheckAtMs);
+
+    const cancelled = await runUsageLimitAction(sessionId, usageLimitActions.waitResumeCancel,
+      { issueFingerprint, armedAtMs, runtimeAuthRecoveryAttemptId }, 'cancel-wait-with-queue');
+    expect(cancelled).toMatchObject({ ok: true, data: { result: { ok: true, status: 'cancelled' } } });
+    await waitFor(async () => {
+      expect(await queuedPrompts(), 'Cancel wait must not submit queued input to Claude').toEqual([]);
+      expect(await queue(), 'Cancel wait must preserve both pending rows in order').toEqual(expectedQueue);
+      return Date.now() >= nextCheckAtMs;
+    }, { timeoutMs: 60_000, failFast: true, context: 'the ordered queue stays held through the cancelled check' });
+    await expectNoSyntheticAdmission(sessionId);
+    expect((await readIntent(sessionId))?.status).toBe('cancelled');
+
+    fiveHourLimit = { utilization: 0, resets_at: null };
+    await writeFile(`${current.fakeClaudeLogPath}.accept`, 'accept');
+    const resumed = await runUsageLimitAction(sessionId, usageLimitActions.waitResumeEnable,
+      { issueFingerprint, resumePromptMode: 'standard' }, 'resume-now-after-cancel');
+    expect(resumed).toMatchObject({ ok: true, data: { result: { ok: true, status: 'waiting' } } });
+    await waitFor(async () => (await queuedPrompts()).length >= messages.length,
+      { timeoutMs: providerAcceptTimeoutMs, context: 'Claude receives the queued messages after Resume now' })
+      .catch(async (cause: unknown) => {
+        throw new Error(`Queued delivery did not resume; recovery=${await recoveryDiagnostics(sessionId)}; queue=${JSON.stringify(await queue())}`, { cause });
+      });
+    expect(await queuedPrompts()).toEqual(messages.map(({ text }) => text));
+  }, 360_000);
+
   it('delivers fresh instructions sent after reset once the interrupted turn continues', async () => {
     const { sessionId, runnerPid } = await startLimitedSession({ resetDelayMs: 30_000 });
     const current = fixture!;
@@ -683,7 +1129,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
   type Replacement = 'graceful stop' | 'SIGKILL';
   type DetachedLimitFixture = Awaited<ReturnType<typeof prepareLimitedDaemon>>;
   async function replaceService({ testDir, home, enrolled, daemonEnv, fakeClaudeLogPath }: DetachedLimitFixture, stop: Replacement,
-    options: Readonly<{ offline?: true; original?: typeof enrolled.daemon }> = {}) {
+    options: Readonly<{ offline?: true; original?: typeof enrolled.daemon; keepProviderProofPending?: true }> = {}) {
     return await replaceTestDaemonWithoutStoppingSessions({
       testDir: resolve(testDir, options.original ? 'second-replacement' : 'replacement'), happyHomeDir: enrolled.homeDir,
       originalDaemon: options.original ?? enrolled.daemon, requireMachineControlReady: !options.offline,
@@ -691,7 +1137,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
       ...(stop === 'graceful stop' ? { shutdown: 'graceful' } : {}),
       afterOriginalDaemonExit: () => {
         if (options.offline) home.homeConnection?.interrupt();
-        return writeFile(fakeClaudeLogPath + '.accept', '');
+        if (!options.keepProviderProofPending) return writeFile(fakeClaudeLogPath + '.accept', '');
       },
       env: {
         ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',

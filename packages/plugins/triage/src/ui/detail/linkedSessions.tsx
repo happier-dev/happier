@@ -24,6 +24,8 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   busy: boolean;
   unavailable: boolean;
   failed: boolean;
+  /** Its finished work waits for the reader's look. */
+  returned: boolean;
   onSelect?: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => void;
   open: (sessionId: TriageLinkedSessionProjectionV1['sessionId']) => Promise<unknown>;
 }>) {
@@ -32,8 +34,9 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   const read = props.read ?? fallbackRead;
   // The agent's card (lab c7/t1 "Claude's work"): the shared Session card, in Triage's words for its state.
   const status = read.state === null ? null : describeTriageAgentStatusV1(read.state);
+  const returned = props.returned && status?.kind === 'ready';
   // An archived Session is history: it stays one press away, quieter than the work still in hand.
-  const archived = read.state !== null && (read.state.lifecycle === 'archived' || read.state.lifecycle === 'cancelled');
+  const archived = status?.kind === 'archived';
   const notice = props.failed
     ? <Status tone="danger" labelKey="plugins.triage.surface.detail.sessionOpenFailed" label="This Session could not be opened." />
     : props.unavailable
@@ -46,7 +49,9 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
       sessionId={props.sessionId}
       read={read}
       {...(props.lead === undefined ? {} : { lead: props.lead })}
-      status={status === null ? null : { label: text(status.labelKey, status.label, status.labelParams), tone: status.tone, live: status.live }}
+      status={status === null ? null : { label: returned
+        ? text('plugins.triage.surface.detail.agent.returned', 'Ready for you to look at')
+        : text(status.labelKey, status.label, status.labelParams), tone: status.tone, live: status.live, done: returned }}
       onOpen={() => { void props.open(props.sessionId); }}
       openBusy={props.busy}
       openDisabled={props.unavailable}
@@ -92,6 +97,8 @@ export function TriageLinkedSessions(props: Readonly<{
   labelled?: boolean;
   /** The detail's live reads of these Sessions, which place archived ones last. */
   states?: ReadonlyMap<string, SessionStateReadV1>;
+  /** The worker of a Task that is ready for review. */
+  returnedSessionId?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const { busySessionId, failedSessionId, open: openSession } = useLinkedSessionOpen();
@@ -99,10 +106,7 @@ export function TriageLinkedSessions(props: Readonly<{
   const ordered = React.useMemo(() => {
     const states = props.states;
     if (states === undefined) return props.sessions;
-    const isArchived = (session: TriageLinkedSessionProjectionV1) => {
-      const lifecycle = states.get(session.sessionId)?.state?.lifecycle;
-      return lifecycle === 'archived' || lifecycle === 'cancelled';
-    };
+    const isArchived = (session: TriageLinkedSessionProjectionV1) => states.get(session.sessionId)?.state?.lifecycle === 'archived';
     return [...props.sessions.filter((session) => !isArchived(session)), ...props.sessions.filter(isArchived)];
   }, [props.sessions, props.states]);
   // Sessions named after the same folder all read alike: the agent and when it worked here lead those cards.
@@ -135,6 +139,7 @@ export function TriageLinkedSessions(props: Readonly<{
             busy={busySessionId === session.sessionId}
             unavailable={busySessionId !== null && busySessionId !== session.sessionId}
             failed={failedSessionId === session.sessionId}
+            returned={props.returnedSessionId === session.sessionId}
             onSelect={props.onSelect}
             open={openSession}
           />

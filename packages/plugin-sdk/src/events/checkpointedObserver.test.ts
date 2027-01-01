@@ -626,6 +626,38 @@ describe('checkpointed observer ownership', () => {
         }
     });
 
+    it.each(['before a save', 'without a checkpoint'])('sends a restricted status only to its definitions %s and from the cache', async when => {
+        const f = fixture();
+        const first = definition();
+        const other = { ...first, triggerId: 'trigger-2' };
+        const addedLater = { ...first, triggerId: 'trigger-3' };
+        f.replace([first, other], false);
+        f.observe.mockResolvedValue({ observations: [], ...(when === 'before a save' ? { checkpoint: 'cursor-1' } : {}),
+            complete: true, nextEligibleAt: 60_000,
+            status: { state: 'attention', code: 'observation_gap', lastObservedAt: 900 },
+            selectStatusDefinition: member => member.triggerId === 'trigger-1' });
+        const reports = () => f.execute.mock.calls.filter(([id, input]) => id === 'automation.event.source.status.report' && input.kind === 'source')
+            .map(([, input]) => [input.triggerId, input.state, input.code, input.lastObservedAt]);
+        const running = runCheckpointedPluginEventObserverV1({ context: f.context, source: f.source, now: () => 1000,
+            sleep: (_delay, signal) => new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true })) });
+        try {
+            await vi.waitFor(() => expect(reports()).toHaveLength(2));
+            expect(f.save).toHaveBeenCalledTimes(when === 'before a save' ? 1 : 0);
+            // The source keeps its deadline, so the third trigger gets the kept status.
+            f.replace([first, other, addedLater]);
+            await vi.waitFor(() => expect(reports()).toHaveLength(3));
+            expect(f.observe).toHaveBeenCalledOnce();
+        } finally {
+            f.controller.abort();
+            await running;
+        }
+        expect(reports()).toEqual([
+            ['trigger-1', 'attention', 'observation_gap', 900],
+            ['trigger-2', 'observing', 'none', undefined],
+            ['trigger-3', 'observing', 'none', undefined],
+        ]);
+    });
+
     it('scans one native source once across pull and durable enrollments without borrowing assignment authority', async () => {
         const f = fixture();
         const pull = definition();

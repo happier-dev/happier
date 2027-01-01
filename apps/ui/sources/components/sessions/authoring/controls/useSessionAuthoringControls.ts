@@ -14,10 +14,6 @@ import {
     type ChipOptionInteraction,
 } from '@/components/sessions/agentInput/chipOptionInteraction';
 import {
-    resolveSessionModeChipPresentation,
-    type SessionModeChipPresentation,
-} from '@/components/sessions/agentInput/controls/resolveSessionModeChipPresentation';
-import {
     reportedModelSummary,
     type ReportedModelStatus,
 } from '@/components/sessions/modelPicker/reportedModelPresentation';
@@ -80,6 +76,7 @@ export type SessionAuthoringSessionModeChipControl = Readonly<{
 
 export type SessionAuthoringAppliedModelPresentation = Readonly<{
     optionValue: string;
+    label: string;
     status: ReportedModelStatus;
     summary: string;
 }>;
@@ -98,6 +95,8 @@ export type SessionAuthoringControlsInput = Readonly<{
     permissionMode?: PermissionMode | null;
     /** The currently applied mode when permissionMode is staged for the next message. */
     livePermissionMode?: PermissionMode;
+    /** What the answer under way still works with, where that is freer than the mode chosen since. */
+    runningPermissionMode?: PermissionMode;
     nativeSandbox?: Parameters<typeof describeEffectivePermissionMode>[0]['nativeSandbox'];
     /** An embed's allowed modes (`grant.permissionModes`); the options narrow to them. `null` = all. */
     allowedPermissionModes?: readonly PermissionMode[] | null;
@@ -124,6 +123,8 @@ export type SessionAuthoringControls = Readonly<{
     effectivePermissionPolicy: ReturnType<typeof describeEffectivePermissionMode>;
     effectivePermissionLabel: string;
     permissionChipLabel: string;
+    /** Set while the chosen mode waits for the next message: the chip's label shows a mode that doesn't apply yet. */
+    permissionFromNextMessageNote: string | null;
     effectiveModelPolicy: ReturnType<typeof describeEffectiveModelMode>;
     /** Null while the catalog has not answered and nothing retained names the model. */
     selectedModelLabel: string | null;
@@ -140,7 +141,6 @@ export type SessionAuthoringControls = Readonly<{
     sessionModeChipControl: SessionAuthoringSessionModeChipControl | null;
     sessionModePickerOptions: ReadonlyArray<AgentInputChipPickerOption>;
     shouldRenderSessionModeChip: boolean;
-    sessionModeChipPresentation: SessionModeChipPresentation | null;
     sessionModeChipInteraction: ChipOptionInteraction<string> | null;
 }>;
 
@@ -182,11 +182,12 @@ export function useSessionAuthoringControls(
             sessionModeDescriptor: input.sessionModeDescriptor,
             selectedMode: input.livePermissionMode ?? input.permissionMode ?? 'default',
             nextPromptMode: input.livePermissionMode === undefined ? undefined : input.permissionMode ?? undefined,
+            runningMode: input.runningPermissionMode,
             nativeSandbox: input.nativeSandbox,
             metadata: permissionMetadata,
             applyTiming: input.livePermissionMode === undefined ? sessionPermissionModeApplyTiming ?? 'immediate' : 'next_prompt',
         });
-    }, [permissionAgentId, input.livePermissionMode, input.permissionMode, input.nativeSandbox, input.sessionModeDescriptor, permissionMetadata, sessionPermissionModeApplyTiming]);
+    }, [permissionAgentId, input.livePermissionMode, input.runningPermissionMode, input.permissionMode, input.nativeSandbox, input.sessionModeDescriptor, permissionMetadata, sessionPermissionModeApplyTiming]);
     const permissionModeSelection = effectivePermissionPolicy.nextPromptMode ?? effectivePermissionPolicy.effectiveMode;
 
     const effectivePermissionLabel = React.useMemo(() => {
@@ -194,8 +195,13 @@ export function useSessionAuthoringControls(
     }, [permissionAgentId, effectivePermissionPolicy.effectiveMode, effectivePermissionPolicy.nativeModeLabel]);
 
     const permissionChipLabel = React.useMemo(() => {
-        return getPermissionModeBadgeLabelForAgentType(permissionAgentId, permissionModeSelection);
+        // An Agent without wording of its own (one somebody added themselves) still says which mode was picked.
+        return getPermissionModeBadgeLabelForAgentType(permissionAgentId, permissionModeSelection)
+            || (permissionModeSelection === 'default' ? '' : getPermissionModeLabelForAgentType(permissionAgentId, permissionModeSelection));
     }, [permissionAgentId, permissionModeSelection]);
+
+    const permissionFromNextMessageNote = effectivePermissionPolicy.nextPromptMode === undefined ? null
+        : t('agentInput.permissionMode.fromNextMessage', { mode: getPermissionModeLabelForAgentType(permissionAgentId, permissionModeSelection) });
 
     const effectiveModelPolicy = React.useMemo(() => {
         return describeEffectiveModelMode({
@@ -233,6 +239,7 @@ export function useSessionAuthoringControls(
             : resolveSessionModelLabel(agentId, composerOptionsInput, appliedModelId) ?? findBundledModelName(appliedModelId) ?? appliedModelId;
         return {
             optionValue: found?.value ?? appliedModelId,
+            label,
             status,
             summary: reportedModelSummary(status, label),
         };
@@ -359,10 +366,6 @@ export function useSessionAuthoringControls(
         });
     }, [sessionModePickerOptions.length, showModeDiscovery]);
 
-    const sessionModeChipPresentation = React.useMemo(() => {
-        return sessionModeChipControl ? resolveSessionModeChipPresentation(sessionModeChipControl) : null;
-    }, [sessionModeChipControl]);
-
     const sessionModeChipInteraction = React.useMemo(() => {
         if (!sessionModeChipControl) return null;
         const selectableOptionIds = sessionModePickerOptions.map((option) => option.id);
@@ -408,17 +411,25 @@ export function useSessionAuthoringControls(
         selectedModelForControls,
     ]);
 
+    const runningDefaultModelId = effectiveModelPolicy.selectedModelId === 'default'
+        && effectiveModelPolicy.appliedModelStatus === 'running'
+        ? effectiveModelPolicy.appliedModelId
+        : null;
+
     const selectedModelOptionControls = React.useMemo(() => {
-        const baseControls = canChangeConfigOption && selectedModelForControls?.modelOptions?.length
+        const configOptions = runningDefaultModelId
+            ? readObservedSessionModelOption(agentId, composerOptionsInput, runningDefaultModelId)?.modelOptions
+            : selectedModelForControls?.modelOptions;
+        const baseControls = canChangeConfigOption && configOptions?.length
             ? [...(computeAcpConfigOptionControlsFromOverride({
                 agentId,
-                configOptions: selectedModelForControls.modelOptions,
+                configOptions,
                 modelScope: {
-                    modelId: effectiveModelPolicy.selectedModelId,
+                    modelId: runningDefaultModelId ?? effectiveModelPolicy.selectedModelId,
                     activeMetadata: input.sessionActive === true ? composerOptionsInput : undefined,
                 },
                 overrides: acpConfigOptionOverridesOverride?.overrides ?? resolveSessionConfigOptionOverridesFromMetadata({
-                    metadata: composerOptionsInput, configOptions: selectedModelForControls.modelOptions,
+                    metadata: composerOptionsInput, configOptions,
                 }),
             }) ?? [])]
             : [];
@@ -437,6 +448,7 @@ export function useSessionAuthoringControls(
         canChangeModel,
         effectiveModelPolicy.selectedModelId,
         input.sessionActive,
+        runningDefaultModelId,
         selectedModelForControls,
         composerOptionsInput,
     ]);
@@ -465,6 +477,7 @@ export function useSessionAuthoringControls(
         effectivePermissionPolicy,
         effectivePermissionLabel,
         permissionChipLabel,
+        permissionFromNextMessageNote,
         effectiveModelPolicy,
         selectedModelLabel,
         appliedModelPresentation,
@@ -473,13 +486,13 @@ export function useSessionAuthoringControls(
         canEnterCustomModel,
         shouldShowModelOptionDescriptions,
         selectedModelForControls,
-        selectedModelOptionControls,
+        // CLI default uses the observed controls for its label, while editing follows the selection.
+        selectedModelOptionControls: runningDefaultModelId ? null : selectedModelOptionControls,
         selectedEffortLabel,
         acpConfigOptionControls,
         sessionModeChipControl,
         sessionModePickerOptions,
         shouldRenderSessionModeChip,
-        sessionModeChipPresentation,
         sessionModeChipInteraction,
     };
 }

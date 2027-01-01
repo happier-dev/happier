@@ -1,4 +1,6 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
+import type { ConnectedServiceAuthGroupSwitchResult } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 
 export type ConnectedServiceRecoveryPolicyActor = 'automatic' | 'manual';
 
@@ -82,6 +84,10 @@ export type ConnectedServiceRecoveryPolicyDecision<
       toProfileId: string | null;
       reason: ConnectedServiceRecoveryPolicyIssue<TServiceIdentity>['kind'];
       actor: ConnectedServiceRecoveryPolicyActor;
+    }>
+  | Readonly<{
+      action: 'hold_pool_account';
+      mode: 'ask' | 'wait';
     }>
   | Readonly<{
       action: 'wait_for_group_switch';
@@ -220,6 +226,37 @@ export function isConnectedServiceAccountRecoveryApplicable(
   return readConnectedServiceAccountRecoveryRefusal(issue) === null;
 }
 
+/** A refusal may hold this job without restricting the shared pool or a person's requested move. */
+export function readUsageLimitPoolHold(
+  issue: Readonly<{ kind: string; usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1 }>
+    & Pick<ConnectedServiceRuntimeFailureClassification, 'quotaScope'>,
+): 'ask' | 'wait' | null {
+  if (issue.kind !== 'usage_limit' || !isCredentialOwnedLimitScope({ kind: issue.kind, quotaScope: issue.quotaScope })) return null;
+  const preference = issue.usageLimitRecoveryPreference;
+  // A recorded choice that could not be applied holds the current account.
+  if (typeof preference === 'object') return 'ask';
+  return preference === 'ask' || preference === 'wait' ? preference : null;
+}
+
+export function resolveUsageLimitPoolHoldObservation(
+  hold: ReturnType<typeof readUsageLimitPoolHold>,
+  allowUnprovenUsageLimitRetry: boolean | undefined,
+): Readonly<{ replacementOnly?: true; currentAccountOnly?: true }> {
+  if (!hold) return {};
+  return hold === 'ask' && !allowUnprovenUsageLimitRetry ? { replacementOnly: true } : { currentAccountOnly: true };
+}
+
+export function readUsageLimitAskHoldGeneration(
+  hold: ReturnType<typeof readUsageLimitPoolHold>,
+  result: ConnectedServiceAuthGroupSwitchResult,
+): number | undefined {
+  if (hold === 'ask' && (result.status === 'stale_context'
+    || result.status === 'no_eligible_member' || result.status === 'quota_proof_unavailable')) {
+    return result.generation;
+  }
+  return undefined;
+}
+
 export function decideConnectedServiceRecovery<TServiceIdentity = string>(
   input: DecideConnectedServiceRecoveryInput<TServiceIdentity>,
 ): ConnectedServiceRecoveryPolicyDecision<TServiceIdentity> {
@@ -326,6 +363,10 @@ export function decideConnectedServiceRecovery<TServiceIdentity = string>(
       actor: input.actor,
     };
   }
+
+  const hold = input.actor === 'automatic' && input.selection?.kind === 'group'
+    ? readUsageLimitPoolHold(issue) : null;
+  if (hold) return { action: 'hold_pool_account', mode: hold };
 
   if (input.selection?.kind === 'group' && input.groupSwitch?.status === 'in_progress') {
     return {

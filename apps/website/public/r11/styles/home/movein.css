@@ -1,0 +1,11 @@
+/* A house on a truck. The street stands on the page's own ground. */
+.sc--movein { --frame: #fff3dd; --dark: #46506a; --door: #5b3a2c; --leaf: #6fae72; --lawn: #b9dba0; --road: #cfd3da; --dash: #fff; --puff: #cfd6de; }
+:root:not([data-theme="light"]) .sc--movein { --dark: #1c2238; --leaf: #2f6350; --lawn: #1f3a35; --road: #2c2f3a; --dash: #5a5f70; --puff: #4a4f60; }
+.mv { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: calc(8 * var(--u)); overflow-x: clip; }
+.mv .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.mv__lawn { fill: var(--lawn); } .mv__road { fill: var(--road); } .mv__dash { fill: none; stroke: var(--dash); stroke-width: 6; } .mv__wall { transition: fill .3s; } .mv__dim { fill: #17181f; opacity: 0; transition: opacity .25s; } .is-dim .mv__dim { opacity: .62; }
+.mv__say { position: absolute; z-index: 2; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: 0 -100%; margin: 0; padding: 9px 17px 11px; border-radius: 17px 17px 17px 4px; background: #fffaf0; color: #1c1a17; font-size: 18px; font-weight: 600; line-height: 1.3; white-space: nowrap; box-shadow: 0 1px 2px rgba(20, 24, 30, .25); opacity: 0; transform: translateY(8px) scale(.9); transform-origin: 0 100%; transition: opacity .16s, transform .28s cubic-bezier(.3, 1.6, .5, 1); } .mv__say.is-on { opacity: 1; transform: none; }
+.mv__do { padding: 24px 24px 0; text-align: center; } .mv__do p { max-width: 62ch; margin: 0 auto; min-height: 1.5em; font-size: 18px; line-height: 1.5; text-wrap: balance; }
+.mv__do div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 16px; } .mv__do button { min-height: 46px; padding: 0 20px; border-radius: 23px; font-size: 16px; font-weight: 500; color: var(--fg); background: var(--fill-2); transition: background-color .15s, transform .12s; }
+.mv__do button[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); } .mv__do button:active { transform: scale(.97); } .mv__do button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+@media (max-width: 819px) { .mv { --u: .8px; } .mv__do p { min-height: 4.5em; font-size: 17px; } .mv__do button { padding: 0 15px; } .mv__say { --x: -4 !important; } }

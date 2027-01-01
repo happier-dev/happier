@@ -14,9 +14,14 @@ class BundledAssetReadError extends Error {
         readonly code: 'bundled_asset_http_error' | 'bundled_asset_uri_missing' | 'bundled_asset_read_failed',
         readonly status?: number,
         cause?: unknown,
+        readonly goneFromAppServer = false,
     ) {
         super(code, { cause });
     }
+}
+
+export function isAppServerBundledAssetGone(error: unknown): boolean {
+    return error instanceof BundledAssetReadError && error.goneFromAppServer;
 }
 
 async function readLocalFileBytes(uri: string): Promise<Uint8Array | null> {
@@ -50,7 +55,12 @@ export async function readBundledAssetBytes(
             if (localBytes) return localBytes;
         }
         const response = await fetch(uri);
-        if (!response.ok) throw new BundledAssetReadError('bundled_asset_http_error', response.status);
+        if (!response.ok) {
+            // Use the URL of the server that answered, including after any redirect.
+            const goneFromAppServer = (response.status === 404 || response.status === 410)
+                && !!response.url && new URL(response.url).origin === globalThis.location?.origin;
+            throw new BundledAssetReadError('bundled_asset_http_error', response.status, undefined, goneFromAppServer);
+        }
         return new Uint8Array(await response.arrayBuffer());
     } catch (cause) {
         if (cause instanceof BundledAssetReadError) throw cause;

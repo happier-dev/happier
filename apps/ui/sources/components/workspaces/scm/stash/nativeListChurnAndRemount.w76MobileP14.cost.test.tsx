@@ -123,7 +123,10 @@ vi.mock("@/components/reviews/plugins/ReviewPluginContent", () => ({ ReviewFindi
 vi.mock("@/components/ui/code/blocks/CodeBlockViewFrame", () => ({ CodeBlockViewFrame: () => null }));
 vi.mock("@/components/ui/code/diff/DiffViewer", () => ({ DiffViewer: () => null }));
 vi.mock("@/components/ui/code/diff/reviewComments/DiffReviewCommentsViewer", () => ({ DiffReviewCommentsViewer: () => null }));
-vi.mock("@/agents/catalog/catalog", () => ({ hasAgentIconMark: () => false }));
+vi.mock("@/agents/catalog/catalog", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/agents/catalog/catalog")>(),
+    hasAgentIconMark: () => false,
+}));
 vi.mock("@/agents/registry/AgentIcon", () => ({ AgentIcon: () => null }));
 vi.mock("@/components/appShell/workspace/destinationRoute", () => ({
     Link: (props: Readonly<{ children?: React.ReactNode }>) => React.createElement("LinkMock", null, props.children),

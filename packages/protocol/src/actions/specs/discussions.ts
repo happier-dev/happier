@@ -5,11 +5,13 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { defineActionSpecs } from './definition.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, type DiscussionActionInputSchemasV1, type DiscussionActionOutputSchemasV1 } from '../../discussions/actions.js';
+import { readApprovalAgentReference } from '../actionApprovalValueReferences.js';
 import type { DiscussionActionIdV1 } from '../../discussions/actionIds.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../../discussions/api.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { isDiscussionTaskReturnLocalId, readDiscussionMessagePartsV1, readDiscussionReturnedEditions, readReturnedTaskEditionPart } from '../../discussions/content.js';
 import { SessionExecutionTargetV1Schema } from '../../sessions/creation/sessionExecutionTargetV1.js';
+import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { DISCUSSION_ARCHIVE_CLI_PROJECTION, DISCUSSION_CREATE_CLI_PROJECTION, DISCUSSION_GET_CLI_PROJECTION, DISCUSSION_LIST_CLI_PROJECTION, DISCUSSION_POST_CLI_PROJECTION, DISCUSSION_READ_CLI_PROJECTION, DISCUSSION_READ_STATE_SET_CLI_PROJECTION, DISCUSSION_RENAME_CLI_PROJECTION, DISCUSSION_RESTORE_CLI_PROJECTION } from './discussionCli.js';
 
 function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
@@ -54,10 +56,17 @@ function presentSecondOpinion(input: unknown, context?: ApprovalPresentationCont
   if (context?.settlement) return { question };
   const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
   const started = reviewers.flatMap<unknown>(({ selection }) => {
-    if (selection.kind === 'model') return [selection.launch];
-    if (selection.kind !== 'agent') return [];
-    const { executionTarget, directory } = selection.placement;
-    return [{ ...selection.choice, executionTarget, ...(directory.kind === 'path' ? { folderPath: directory.path } : {}) }];
+    if (selection.kind === 'session') return [];
+    const { executionTarget, directory } = selection.kind === 'model' ? selection.launch : selection.placement;
+    const place = { executionTarget, ...(directory.kind === 'path' ? { folderPath: directory.path } : { directory }) };
+    if (selection.kind === 'agent') {
+      const { choice } = selection;
+      return [{ ...(choice.kind === 'preset' ? { profileId: choice.presetId, startName: choice.presetName } : { roleId: choice.roleId }), ...place }];
+    }
+    const { executionTarget: _executionTarget, directory: _directory, title, ...launch } = selection.launch;
+    // A start from a saved Preset or Role carries that name as its title, so the title says something only without one.
+    const named = launch.profileId !== undefined || launch.roleId !== undefined;
+    return [{ ...launch, ...(title === undefined ? {} : named ? { startName: title } : { title }), ...place }];
   });
   const addedPeople = confirmedPreview?.additionalDiscussionAccountIds ?? [];
   const newReaders = confirmedPreview ? [...new Set([...confirmedPreview.missingDiscussionSourceAccountIds,
@@ -65,6 +74,8 @@ function presentSecondOpinion(input: unknown, context?: ApprovalPresentationCont
   const quote = selectedQuote ?? (source.kind === 'doc_passage' ? source.passage.quote : undefined);
   return { question, title,
     ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId }),
+    ...(confirmedPreview?.requesterAppStartsReviewers && confirmedPreview.publisher
+      ? { askingSession: confirmedPreview.publisher.sessionId } : {}),
     ...(quote !== undefined ? { quote } : {}),
     ...(sessions.length > 0 ? { reviewerSessions: sessions } : {}), ...(started.length > 0 ? { reviewers: started } : {}),
     ...(participants?.length ? { participants } : {}),
@@ -107,30 +118,40 @@ export type DiscussionActionSpecsV1 = readonly [
   DiscussionActionSpecV1<'discussion.access.grants.remove'>,
 ];
 
+/** A Doc or design a Discussion is about reads by its title. */
+function readAnchoredArtifact(value: unknown) {
+  const { artifactId } = readRecord(value);
+  return typeof artifactId === 'string' ? { kind: 'artifact' as const, id: artifactId } : undefined;
+}
+
 function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   const fromChannel = { op: 'eq', path: 'content.externalSource.kind', value: 'channel' } as const;
   // A message reads as its words; only a document proposal keeps the structured value row (audit F11).
-  const contentIsDocProposal = { op: 'eq', path: 'content.kind', value: 'doc_edit_proposal' } as const;
-  const contentIsCanvasComment = { op: 'eq', path: 'content.kind', value: 'canvas_node_comment' } as const;
-  const contentIsMessage = { op: 'not', predicate: contentIsDocProposal } as const;
-  const messageContentFields = (title: string) => [
-    { path: 'content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsMessage },
-    { path: 'content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsMessage },
-    { path: 'content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsMessage },
-    { path: 'content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsMessage },
-    // A comment on a design carries its message one level down.
-    { path: 'content.content.parts.[].text', title, widget: 'textarea', visibleWhen: contentIsCanvasComment },
-    { path: 'content.content.parts.[].participant', title: 'Mention', widget: 'json', visibleWhen: contentIsCanvasComment },
-    { path: 'content.content.parts.[].reference', title: 'Reference', widget: 'json', visibleWhen: contentIsCanvasComment },
-    { path: 'content.content.parts.[].attachment', title: 'Attachment', widget: 'json', visibleWhen: contentIsCanvasComment },
-    { path: 'content.proposal', title, widget: 'json', required: true, visibleWhen: contentIsDocProposal },
-  ] as const;
+  const messageContentFields = (title: string, content = 'content') => {
+    const contentIsDocProposal = { op: 'eq', path: `${content}.kind`, value: 'doc_edit_proposal' } as const;
+    const contentIsCanvasComment = { op: 'eq', path: `${content}.kind`, value: 'canvas_node_comment' } as const;
+    const contentIsMessage = { op: 'not', predicate: contentIsDocProposal } as const;
+    return [
+      { path: `${content}.parts.[].text`, title, widget: 'textarea', visibleWhen: contentIsMessage },
+      { path: `${content}.parts.[].participant`, title: 'Mention', widget: 'json', visibleWhen: contentIsMessage },
+      { path: `${content}.parts.[].reference`, title: 'Reference', widget: 'json', visibleWhen: contentIsMessage },
+      { path: `${content}.parts.[].attachment`, title: 'Attachment', widget: 'json', visibleWhen: contentIsMessage },
+      // A comment on a design carries its message one level down.
+      { path: `${content}.content.parts.[].text`, title, widget: 'textarea', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.content.parts.[].participant`, title: 'Mention', widget: 'json', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.content.parts.[].reference`, title: 'Reference', widget: 'json', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.content.parts.[].attachment`, title: 'Attachment', widget: 'json', visibleWhen: contentIsCanvasComment },
+      { path: `${content}.proposal`, title, widget: 'json', required: true, visibleWhen: contentIsDocProposal },
+    ] as const;
+  };
   return Object.freeze(defineActionSpecs([
   {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
-    description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. The source is an answer of an Agent in a Session, or a passage in a Doc; a message of a person cannot be the source. For an answer, messageId is the id of its item in session.transcript.get with the role assistant. A reviewer that starts a new Session also needs participantSlotId, an id you make up. retry holds three different ids you make up; keep all these ids when you repeat the call, so nothing is asked twice. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: (input: unknown) => readRecord(input).intent === 'ask', executionPlacement: 'account',
+    description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. The source is an answer of an Agent in a Session, or a passage in a Doc; a message of a person cannot be the source. For an answer, messageId is the id of its item in session.transcript.get with the role assistant. A reviewer that starts a new Session also needs participantSlotId, an id you make up. retry holds three different ids you make up; keep all these ids when you repeat the call, so nothing is asked twice. Several reviewers answer through the Fresh opinions Workflow when project names the computer and folder it runs in; without project, the question itself asks each of them.',
+    safety: 'danger', sideEffectClass: 'danger',
+    // Its preview only prepares the Ask, so it is refused together with it, before anybody is asked.
+    changesAccount: true, executionPlacement: 'account',
     safetyForInput: (input: unknown) => {
       const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].safeParse(input);
       return parsed.success && parsed.data.intent === 'preview' ? 'safe' as const : 'danger' as const;
@@ -152,12 +173,14 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
       { path: 'confirmedPreview', title: 'Confirmed access preview', widget: 'json' },
     ] },
     approvalPresentation: { projectInput: presentSecondOpinion, retainInputOnSettlement: true,
+      technicalInputPaths: ['reviewers.[].startName'],
       inputSchema: lazyZodSchema(() => {
         const { question, title, participants } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].shape;
         return z.strictObject({
           question,
           title: z.optional(title),
           sourceSession: z.optional(z.string()),
+          askingSession: z.optional(z.string()),
           sourceDoc: z.optional(z.string()),
           quote: z.optional(z.string()),
           reviewerSessions: z.optional(z.array(z.string())),
@@ -167,24 +190,35 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
           newReaders: participants,
         });
       }),
-      referenceForField: (path, value) => {
+      referenceForField: (path, value, _input, reviewer) => {
+        if (path === 'reviewers.[].agentTarget') return readApprovalAgentReference(value);
         if (path === 'reviewers.[].executionTarget') {
           const target = SessionExecutionTargetV1Schema.safeParse(value);
           if (target.success) return { kind: 'machine', id: target.data.machineId, serverId: target.data.serverId, unavailableWithoutName: true };
         }
         if (typeof value !== 'string') return undefined;
-        if (path === 'sourceSession' || path.startsWith('reviewerSessions')) return { kind: 'session', id: value };
+        if (path === 'reviewers.[].profileId') {
+          const { startName } = readRecord(reviewer);
+          return { kind: 'launchProfile', id: value, ...(typeof startName === 'string' && startName ? { displayName: startName } : {}) };
+        }
+        if (path === 'reviewers.[].roleId') return { kind: 'role', id: value };
+        if (path === 'sourceSession' || path === 'askingSession' || path.startsWith('reviewerSessions')) return { kind: 'session', id: value };
         return path === 'sourceDoc' ? { kind: 'artifact', id: value } : undefined;
       },
       inputHints: { fields: [
         { path: 'question', title: 'Question', widget: 'textarea' },
         { path: 'sourceSession', title: 'About an answer in', widget: 'text' },
+        { path: 'askingSession', title: 'Asked by', widget: 'text' },
         { path: 'sourceDoc', title: 'About a passage in', widget: 'text' },
         { path: 'quote', title: 'Passage', widget: 'textarea' },
         { path: 'reviewerSessions', title: 'Asks', widget: 'json' },
         { path: 'reviewers', title: 'Starts and asks', widget: 'json' },
         { path: 'reviewers.[].executionTarget', title: 'Computer', widget: 'text' },
-        { path: 'reviewers.[].folderPath', title: 'Folder path', widget: 'text' },
+        { path: 'reviewers.[].folderPath', title: 'Folder', widget: 'text' },
+        { path: 'reviewers.[].startName', title: 'Name', widget: 'text' },
+        { path: 'reviewers.[].profileId', title: 'Preset', widget: 'text' },
+        { path: 'reviewers.[].roleId', title: 'Role', widget: 'text' },
+        { path: 'reviewers.[].agentTarget', title: 'Agent', widget: 'json' },
         { path: 'participants', title: 'People asked', widget: 'json' },
         { path: 'addedPeople', title: 'Added to the Discussion', widget: 'json' },
         { path: 'newReaders', title: 'Can read the source from now on', widget: 'json' },
@@ -201,6 +235,14 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
     surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    approvalPresentation: {
+      technicalInputPaths: ['change.equalityToken', 'change.replacesEqualityToken', 'change.reaction.kind'],
+      inputHints: { fields: [
+        { path: 'discussionId', title: 'Discussion', widget: 'text' },
+        { path: 'messageId', title: 'Message', widget: 'text' },
+        { path: 'change', title: 'Change', widget: 'json' },
+      ] },
+    },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reaction.mutate'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.reaction.mutate'],
     outputFailures: [{ discriminant: 'ok', value: false, codeField: 'errorCode' }],
@@ -328,6 +370,11 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.attachment.remove'],
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.attachment.remove'],
+    approvalPresentation: { inputHints: { fields: [
+      { path: 'discussionId', title: 'Discussion', widget: 'text' },
+      { path: 'blobId', title: 'File', widget: 'text' },
+      { path: 'messageId', title: 'Message', widget: 'text' },
+    ] } },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'attachments', 'remove'],
       positionals: ['discussionId', 'messageId', 'blobId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
@@ -351,6 +398,26 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'title', title: 'Title', widget: 'text', required: true },
         { path: 'firstMessage', title: 'First message', widget: 'json', required: true },
       ],
+    },
+    approvalPresentation: {
+      technicalInputPaths: ['creationLocalId', 'replayOnly', 'expectedItemEncryptionMode', 'participants.[].kind', 'firstMessage.localId', 'firstMessage.reviewedAudience',
+        'anchor.kind', 'anchor.messageId', 'anchor.doc.revision', 'anchor.canvas.revision'],
+      referenceForField: (path, value) => path === 'participants.[].sessionId' || path === 'anchor.sessionId'
+        ? typeof value === 'string' ? { kind: 'session', id: value } : undefined
+        : path === 'participants.[].accountId' ? typeof value === 'string' ? { kind: 'account', id: value } : undefined
+        : path === 'anchor.doc.ref' || path === 'anchor.canvas.ref' ? readAnchoredArtifact(value) : undefined,
+      inputHints: { fields: [
+        { path: 'title', title: 'Title', widget: 'text' },
+        ...messageContentFields('Message', 'firstMessage.content'),
+        { path: 'firstMessage.mentionedAccountIds', title: 'Mentioned people', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'firstMessage.mentionedSessionIds', title: 'Mentioned Sessions', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'anchor', title: 'About', widget: 'json' },
+        { path: 'participants', title: 'Participants', widget: 'json' },
+        { path: 'participants.[].answerPolicy', title: 'How it takes part', widget: 'select', options: [
+          { value: 'when_mentioned', label: 'When mentioned', labelKey: 'botTemplates.roomWhenMentioned' },
+          { value: 'every_message', label: 'Every message', labelKey: 'botTemplates.roomEveryMessage' },
+        ] },
+      ] },
     },
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.create'],
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'],
@@ -421,7 +488,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
         { path: 'content.externalSource.senderDisplayName', title: 'From', widget: 'text', visibleWhen: fromChannel },
         { path: 'content.externalSource.conversationDisplayName', title: 'Conversation', widget: 'text', required: true, visibleWhen: fromChannel },
         ...messageContentFields('Message'),
-        { path: 'mentionedAccountIds', title: 'Mentioned Accounts', widget: 'text_list', listSeparator: 'comma' },
+        { path: 'mentionedAccountIds', title: 'Mentioned people', widget: 'text_list', listSeparator: 'comma' },
         { path: 'mentionedSessionIds', title: 'Mentioned Sessions', widget: 'text_list', listSeparator: 'comma' },
       ] },
     },
@@ -619,6 +686,15 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     bindings: { mcpToolName: 'discussion_invite', voiceClientToolName: 'discussion_invite' },
     serverTransport: { method: 'POST', path: DISCUSSION_HTTP_PATHS_V1.invite },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
+    approvalPresentation: {
+      technicalInputPaths: ['participant.kind', 'participant.participantSlotId', 'participant.choice.kind', 'participant.choice.presetName'],
+      // A new agent reads by the Preset or saved Role it starts as and the Machine it runs on.
+      referenceForField: (path, value, _input, parent) => typeof value !== 'string' ? undefined
+        : path === 'participant.choice.presetId' ? { kind: 'launchProfile', id: value }
+        : path === 'participant.choice.roleId' && ArtifactCreateIdV1Schema.safeParse(value).success ? { kind: 'artifact', id: value }
+        : path.startsWith('participant.') && path.endsWith('.executionTarget.machineId') ? { kind: 'machine', id: value,
+          ...(parent && typeof parent === 'object' && 'serverId' in parent && typeof parent.serverId === 'string' ? { serverId: parent.serverId } : {}) } : undefined,
+    },
     inputHints: { description: 'Invite the selected participant to the Discussion.', fields: [
       { path: 'discussionId', title: 'Discussion id', widget: 'text', required: true },
       { path: 'participant', title: 'Participant to invite', widget: 'json', required: true },
@@ -626,6 +702,11 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     ] },
     inputSchema: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.invite'],
     outputSchema: DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.invite'],
+    projectObservationOutput: output => {
+      const result = readRecord(output);
+      const { launchReservation, launch: _privateLaunch, ...participant } = readRecord(result.modelParticipant);
+      return launchReservation === undefined ? output : { ...result, modelParticipant: participant };
+    },
     cli: { acceptsServerId: true, commands: [{ path: ['discussions', 'invite'], positionals: ['discussionId'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
   {
@@ -710,7 +791,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.access.grants.set', executionPlacement: 'account', approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'optional', flow: 'deferred' },
-    title: 'Share a discussion',
+    title: 'Share Discussion',
     description: 'Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.',
     safety: 'danger', sideEffectClass: 'write', changesAccount: true, placements: [],
     bindings: { mcpToolName: 'discussion_access_grants_set', voiceClientToolName: 'discussion_access_grants_set' },

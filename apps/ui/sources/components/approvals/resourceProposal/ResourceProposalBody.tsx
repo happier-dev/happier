@@ -31,7 +31,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
-import { describeEndedOwner, describeProcessTitle } from '@/components/machines/processes/processOwnerIdentity';
+import { describeEndedOwner, describeProcessTitle, useProcessSessionTitles } from '@/components/machines/processes/processOwnerIdentity';
 
 import { ResourceProposalVolume } from './ResourceProposalVolume';
 import type {
@@ -74,11 +74,12 @@ function ownerKindTitle(owner: ProcessOwnerRefV1 | null | undefined): string | n
 /**
  * A process row in words: the checked process by name, what it belongs to (or, for Left behind, what ended)
  * and its command. The identity-pinned ref is never shown; without the checked row (an older daemon, or a
- * gone/refused target) the title falls back to the owner kind.
+ * gone/refused target) the title falls back to the owner. Stop ends the Session it names, so that Session is the title.
  */
 function describeProcessItem(
   row: ResourceProposalRow,
   actionId: ResourceProposalModel['actionId'],
+  sessionTitle: string | undefined,
 ): Readonly<{ title: string; details: readonly string[] }> {
   const process = row.facts?.process;
   const checked = process?.row;
@@ -87,10 +88,12 @@ function describeProcessItem(
     ? 'appGroup' in checked ? checked.name : describeProcessTitle(checked)
     : null;
   const leftBehind = actionId === 'machines.processes.leftBehind.cleanUp' || process?.level === 'left_behind';
-  const caption = leftBehind && owner ? describeEndedOwner(owner) : named ? ownerKindTitle(owner) : null;
+  const stopsSession = actionId === 'machines.processes.stop' && sessionTitle !== undefined;
+  const caption = leftBehind && owner ? describeEndedOwner(owner)
+    : stopsSession ? ownerKindTitle(owner) : named ? sessionTitle ?? ownerKindTitle(owner) : null;
   const command = checked && 'command' in checked ? checked.command?.trim() : null;
   return {
-    title: row.facts?.keptByGuard?.label ?? named ?? ownerKindTitle(owner) ?? t('resourceProposal.owner.other'),
+    title: row.facts?.keptByGuard?.label ?? (stopsSession ? sessionTitle : named) ?? sessionTitle ?? ownerKindTitle(owner) ?? t('resourceProposal.owner.other'),
     details: [caption, command].filter((line): line is string => Boolean(line)),
   };
 }
@@ -152,6 +155,8 @@ const ProposalRow = React.memo(function ProposalRow(
     /** Stopped: the process owner's Start again. */
     onStartAgain?: ((key: string) => unknown) | null;
     startAgainResult?: MachineProcessesStartAgainResultV1;
+    /** The Session the process belongs to, by its own title. */
+    sessionTitle?: string;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -190,17 +195,18 @@ const ProposalRow = React.memo(function ProposalRow(
     // Once per mount: the arrival is not replayed when facts or ticks change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const processItem = props.kind === 'processes' ? describeProcessItem(row, props.actionId) : null;
+  const processItem = props.kind === 'processes' ? describeProcessItem(row, props.actionId, props.sessionTitle) : null;
   const title = processItem?.title ?? lastSegment(row.item.path);
   const path = processItem
     ? processItem.details.join('\n')
     : formatPathRelativeToHome(row.item.path);
   const gone = row.facts?.status === 'gone';
   const bytes = row.facts?.bytes ?? null;
+  // An amount a process check didn't give is left out; a storage item keeps its column.
   const size = gone
     ? t('resourceProposal.gone')
     : bytes === null
-      ? '—'
+      ? props.kind === 'processes' ? null : '—'
       : formatMachineBytes(
           bytes,
           props.kind === 'storage' ? 'storage' : 'memory',
@@ -282,7 +288,7 @@ const ProposalRow = React.memo(function ProposalRow(
   const subtitle = [path, skippedReason ?? reasonText]
     .filter(Boolean)
     .join('\n');
-  const label = t('resourceProposal.itemLabel', {
+  const label = size === null ? `${title}, ${chip.label}` : t('resourceProposal.itemLabel', {
     title,
     size,
     verdict: chip.label,
@@ -503,16 +509,18 @@ function pileNote(controller: ResourceProposalController): string | null {
 }
 
 /** The admitted operands, shared with immediate reviews that have no retained selection controller. */
-export function ResourceProposalOperandFacts(props: Readonly<{ model: ResourceProposalModel; testID: string }>) {
+export function ResourceProposalOperandFacts(props: Readonly<{ model: ResourceProposalModel; serverId: string | null; testID: string }>) {
   const layout = useMachineTabCompactLayout();
   const rows = React.useMemo(() => describeResourceProposalRows(props.model, null, new Set<string>(), new Set<string>()), [props.model]);
   return <View testID={props.testID} style={styles.body} onLayout={layout.onLayout}>
-    <ResourceProposalItemRows model={props.model} rows={rows} compact={layout.compact} showNotIncluded />
+    <ResourceProposalItemRows model={props.model} serverId={props.serverId} rows={rows} compact={layout.compact} showNotIncluded />
   </View>;
 }
 
 function ResourceProposalItemRows(props: Readonly<{
   model: ResourceProposalModel;
+  /** The Home whose Sessions the rows name. */
+  serverId: string | null;
   rows: readonly ResourceProposalRow[];
   compact: boolean;
   showNotIncluded: boolean;
@@ -522,7 +530,11 @@ function ResourceProposalItemRows(props: Readonly<{
     'interactive' | 'arrive' | 'onToggle' | 'onConfirmKeep' | 'onRetry' | 'onStartAgain'> & Pick<ResourceProposalController, 'startAgainResults'>;
 }>) {
   const { theme } = useUnistyles();
-  const { model, rows, compact, controls } = props;
+  const { model, serverId, rows, compact, controls } = props;
+  const sessionTitles = useProcessSessionTitles(React.useMemo(() => rows.flatMap(({ item, facts }) => {
+    const owner = facts?.process?.owner ?? item.owner;
+    return serverId && owner?.kind === 'session' ? [{ rowId: item.key, sessionId: owner.sessionId, serverId }] : [];
+  }), [rows, serverId]));
   return <>
     <View accessibilityRole="list">
       {rows.map((row, index) => <ProposalRow key={row.item.key} kind={model.kind} actionId={model.actionId}
@@ -530,7 +542,7 @@ function ResourceProposalItemRows(props: Readonly<{
         interactive={controls?.interactive ?? false} arrive={controls?.arrive ?? false} compact={compact}
         showDivider={index < rows.length - 1 || props.showNotIncluded && model.notIncluded.length > 0}
         onToggle={controls?.onToggle} onConfirmKeep={controls?.onConfirmKeep} onRetry={controls?.onRetry}
-        onStartAgain={controls?.onStartAgain} startAgainResult={controls?.startAgainResults.get(row.item.key)} />)}
+        onStartAgain={controls?.onStartAgain} startAgainResult={controls?.startAgainResults.get(row.item.key)} sessionTitle={sessionTitles.get(row.item.key)} />)}
     </View>
     {props.showNotIncluded && model.notIncluded.length > 0 ? <View>
       <View style={styles.leftOutHead}>
@@ -711,7 +723,7 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
           {goal}
         </Text>
       ) : null}
-      <ResourceProposalItemRows model={model} rows={visibleRows} compact={compact}
+      <ResourceProposalItemRows model={model} serverId={serverId} rows={visibleRows} compact={compact}
         showNotIncluded={display.kind === 'ask'} outcomes={outcomes} retried={controller.retried}
         controls={{ interactive, arrive: props.arrive, onToggle: controller.toggle, onConfirmKeep: controller.confirmKeep,
           onRetry: controller.retryItem, onStartAgain: controller.startAgain, startAgainResults: controller.startAgainResults }} />

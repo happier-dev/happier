@@ -111,13 +111,13 @@ describe('approval Artifact request identity', () => {
       executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
         serverId: 'home', serverIdentityId: 'srv_home', accountId: 'account', machineId: target.machineId,
         actionId, requestId: envelope.requestId, target, originalActionEnvelope: envelope,
-        externalActionExecutionAuthorization: authorization, externalActionInputSignature: 'a'.repeat(86) } });
+        externalActionExecutionAuthorization: authorization, externalActionInputSignature: 'a'.repeat(4412) } });
     const created = await home.create(request);
     expect(created.request).toEqual(request);
     expect(await home.create(request)).toEqual(created);
     // The same request sent again later carries a new admission token and a signature over it.
     expect(await home.create({ ...request, executionOriginV1: { ...request.executionOriginV1,
-      externalActionExecutionAuthorization: { ...authorization, token: 'later-admission' }, externalActionInputSignature: 'b'.repeat(86) } })).toEqual(created);
+      externalActionExecutionAuthorization: { ...authorization, token: 'later-admission' }, externalActionInputSignature: 'b'.repeat(4412) } })).toEqual(created);
     expect(home.counts().writes).toBe(1);
     const stored = home.rows.get(created.artifactId)!;
     for (const nativeAdmission of [

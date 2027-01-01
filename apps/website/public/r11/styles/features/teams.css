@@ -390,9 +390,9 @@
 /* Hats: one setting on several levels, and the one on top counts */
 .ed--teams #settings-levels { --ground: #245c46; --ink: #fff; --ink-2: rgba(255, 255, 255, .84); --rule: rgba(255, 255, 255, .24); overflow: clip; margin-top: clamp(72px, 7vw, 112px); padding-block: clamp(76px, 7.4vw, 116px) clamp(64px, 6vw, 96px); background: var(--ground); color: var(--ink); }
 :root:not([data-theme="light"]) .ed--teams #settings-levels { --ground: #1c4a39; }
-.ed--teams #settings-levels :is(h2, .sc-facts b) { color: var(--ink); }
+.ed--teams #settings-levels :is(h2, .sc-facts b, .sc-facts a) { color: var(--ink); } .ed--teams #settings-levels .sc-facts a { text-decoration: underline; text-underline-offset: 3px; }
 .ed--teams #settings-levels :is(.ed-lede, .sc-facts) { color: var(--ink-2); }
-.ed--teams #settings-levels .sc-facts { border-color: var(--rule); }
+.ed--teams #settings-levels .sc-facts { border-color: var(--rule); } @media (min-width: 1000px) { .ed--teams #settings-levels .sc-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .ed--teams .ht :is(p, ol, ul) { margin: 0; padding: 0; list-style: none; } .ed--teams .ht b { font-weight: 500; }
 .ed--teams .ht ol { --head: 130px; --one: clamp(76px, 6vw, 112px); position: relative; display: flex; align-items: flex-end; justify-content: center; gap: clamp(20px, 4.2vw, 84px); height: 398px; padding-bottom: 54px; box-sizing: border-box; }
 .ed--teams .ht ol::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 54px; background: color-mix(in srgb, #000 12%, var(--ground)); }

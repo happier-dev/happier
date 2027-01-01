@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema,
@@ -26,7 +25,7 @@ const { createUiDeploymentActionDeps } = await import('@/sync/api/deployments/de
 const actionId = 'deployments.backups.restore';
 const serverIdentityId = 'srv_restore_ingress';
 const detail = createDeploymentEnvironmentDetailV1();
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(22));
 let serverId: string;
 let effects: unknown[];
 let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
@@ -38,7 +37,7 @@ beforeEach(async () => {
         serverIdentityId, accountId: 'owner', currentAccount: true });
     account = await captureLazyActionAccountContext(serverId);
     const machine = { ...createPlainMachineRowFixture({ id: 'runtime', accountId: 'owner' }),
-        installationId: 'installed', installationPublicKey: encodeBase64(installation.publicKey) };
+        installationId: 'installed', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, 'GET /v1/machines/runtime', { body: { machine } });
     homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, { body: {

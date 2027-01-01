@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { AutomationActionConsentTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
@@ -20,11 +21,11 @@ const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
 afterEach(() => { language.value = 'en'; });
 
 function cron(scheduleExpr: string) {
-    return { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null } } as const;
+    return { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: null } } as const;
 }
 
 function interval(everyMs: number) {
-    return { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs } } as const;
+    return { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs, timezone: null } } as const;
 }
 
 describe('formatTriggerSummary', () => {
@@ -42,6 +43,22 @@ describe('formatTriggerSummary', () => {
     it('names a Folder trigger by its event, never by its id, while the Machine catalog is not loaded (LAB-PARITY D8)', () => {
         const folder = { kind: 'pluginEvent' as const, eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' } };
         expect(formatTriggerSummary(folder, { projection: null, form: 'name' })).toBe('workflows.triggers.summary.folderFileArrivedName');
+    });
+
+    it.each([
+        ['happier.scm.forge.github', 'GitHub issue assigned', 'octo-org/example-app'],
+        ['happier.linear', 'Linear issue assigned', 'ENG · Engineering'],
+    ])('names the assignment and saved place for %s without a Machine catalog', (pluginId, title, displayLabel) => {
+        const summary = formatTriggerSummary({
+            kind: 'pluginEvent', eventRef: { pluginId, localId: 'automation/issue-assigned-v1' }, displayLabel,
+        }, { projection: null, form: 'name' });
+        expect(summary).toBe(`${title} · ${displayLabel}`);
+    });
+
+    it('names a check the Home runs, which no computer watches', () => {
+        const homeViewCheck = { automationId: 'check', triggerId: AutomationTriggerIdSchema.parse('trigger'), viewId: 'view', viewRevision: 1 };
+        expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            observationTransport: { kind: 'checkpointedPull' }, homeViewCheck })).toContain('Home view check reached');
     });
 
     it('names retained Health events without a Machine catalog or private source label', () => {
@@ -296,6 +313,34 @@ it('says the same sentence in collection rows and details, and keeps an unsayabl
     expect(formatTriggerSetSummary([{ ...cron('0 0 1 1 *'), enabled: false }])).toBe(`workflows.triggers.row.off · ${formatTriggerSummary(cron('0 0 1 1 *'))}`);
     expect(formatTriggerSummary(cron('*/5 * * * *'))).toContain('*/5 * * * *');
     expect(formatTriggerSetSummary([cron('*/5 * * * *')])).toBe('workflows.triggers.summary.schedule');
+});
+
+describe('one-time starts that are over', () => {
+    const now = Date.now();
+    const once = (id: number, state: Readonly<{ remainingOccurrences?: number; nextRunAt?: number | null }>) => ({ kind: 'schedule' as const, enabled: true,
+        schedule: { kind: 'once' as const, scheduledAt: now + id * 86_400_000 }, ...state });
+    const spent = once(-3, { remainingOccurrences: 0, nextRunAt: null });
+    const missed = once(-2, { remainingOccurrences: 1, nextRunAt: null });
+    const coming = [1, 2, 3, 4, 5].map(day => once(day, { remainingOccurrences: 1, nextRunAt: now + day * 86_400_000 }));
+    const daily = cron('0 2 * * *');
+
+    it('are no way the workflow starts any more', () => {
+        expect(formatTriggerSetSentence([spent, missed])).toBe(formatTriggerSetSentence([]));
+        expect(formatTriggerSetSentence([spent, daily, missed])).toBe(formatTriggerSetSentence([daily]));
+        // A date still being set has no answer from the Home yet, and one whose Run is due now still comes.
+        const due = once(-1, { remainingOccurrences: 1, nextRunAt: now - 86_400_000 });
+        for (const waiting of [once(1, {}), due]) expect(formatTriggerSetSentence([spent, waiting])).toBe(formatTriggerSummary(waiting));
+    });
+    it('give a row to what still comes, and say how they ended when nothing does', () => {
+        expect(formatTriggerSetSummary([spent, daily])).toBe(formatTriggerSetSummary([daily]));
+        expect(formatTriggerSetSummary([spent])).toBe('workflows.triggers.once.noMoreOccurrences');
+    });
+    it('leave two named starts on the page and count the others, while an authored name keeps them all', () => {
+        const two = formatTriggerSetSentence(coming.slice(0, 2));
+        expect(two).toContain(formatTriggerSummary(coming[0]!));
+        expect(formatTriggerSetSentence([spent, ...coming])).toBe(`workflows.triggers.summary.more(first=${two},count=3)`);
+        expect(formatTriggerSetSentence(coming, { form: 'clause' })).not.toContain('summary.more');
+    });
 });
 
 describe('formatTriggerResultDecides', () => {

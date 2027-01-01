@@ -11,7 +11,6 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -19,7 +18,7 @@ import type { CapturedFileReviewContext } from '@/utils/url/sessionFileDeepLink'
 
 export type FileReviewCommentsBinding = Readonly<{
     comments: readonly ReviewCommentV1[];
-    save: (draft: ReviewCommentDraft) => Promise<void>;
+    save: ReturnType<typeof useReviewCommentDraftWriter>;
     notice: React.ReactNode;
 }>;
 

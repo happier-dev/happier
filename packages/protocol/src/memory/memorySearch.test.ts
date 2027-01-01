@@ -11,7 +11,14 @@ import {
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 
 describe('memory_search_result.v1 schema', () => {
-  it('accepts native transcript hits with opaque locators and rejects fake sequence ranges', () => {
+  it('keeps the selected result when the opposite result’s fields are present', () => {
+    const success = { v: 1, ok: true, hits: [] };
+    const refusal = { v: 1, ok: false, errorCode: 'memory_disabled', error: 'Memory is disabled' };
+    expect(MemorySearchResultV1Schema.parse({ ...refusal, ...success })).toEqual(success);
+    expect(MemorySearchResultV1Schema.parse({ ...success, ...refusal })).toEqual(refusal);
+  });
+
+  it('accepts native transcript hits with opaque locators and drops sequence ranges', () => {
     const hit = {
       type: 'external_transcript',
       source: { type: 'external_transcript', agentId: 'claude', sourceKey: '/native/log.jsonl', nativeSessionId: 'native-1' },
@@ -19,7 +26,7 @@ describe('memory_search_result.v1 schema', () => {
       createdAtFromMs: 10, createdAtToMs: 20, summary: 'A native conversation', score: 0.5,
     };
     expect(MemorySearchResultV1Schema.safeParse({ v: 1, ok: true, hits: [hit] }).success).toBe(true);
-    expect(MemorySearchResultV1Schema.safeParse({ v: 1, ok: true, hits: [{ ...hit, seqFrom: 1 }] }).success).toBe(false);
+    expect(MemorySearchResultV1Schema.parse({ v: 1, ok: true, hits: [{ ...hit, seqFrom: 1 }] })).toEqual({ v: 1, ok: true, hits: [hit] });
   });
   const documentHit = {
     type: 'artifact',
@@ -38,7 +45,8 @@ describe('memory_search_result.v1 schema', () => {
     expect(parsed.success).toBe(true);
     if (!parsed.success || !parsed.data.ok) throw new Error('Expected success');
     expect(parsed.data.hits[0]).toEqual(documentHit);
-    expect(parsed.data.hits[0]).not.toHaveProperty('seqFrom');
+    expect(MemorySearchResultV1Schema.parse({ v: 1, ok: true, hits: [{ ...documentHit, seqFrom: 1, seqTo: 2 }] }))
+      .toEqual({ v: 1, ok: true, hits: [documentHit] });
   });
 
   it('rejects document hits with unqualified or malformed navigation facts', () => {
@@ -49,9 +57,7 @@ describe('memory_search_result.v1 schema', () => {
       { ...documentHit, factId: '' },
       { ...documentHit, location: { type: 'topic', title: '' } },
       { ...documentHit, location: { type: 'topic' } },
-      { ...documentHit, location: { type: 'topic', title: 'Engineering', artifactId: 'other' } },
       { ...documentHit, location: { type: 'section', title: 'Engineering' } },
-      { ...documentHit, seqFrom: 1, seqTo: 2 },
     ]) {
       expect(MemorySearchResultV1Schema.safeParse({ v: 1, ok: true, hits: [invalid] }).success).toBe(false);
     }
@@ -293,8 +299,8 @@ describe('MemorySearchQueryV1Schema', () => {
       project: { state: 'partial' }, documents: { state: 'partial' } })).toMatchObject({
       project: { state: 'partial' }, documents: { state: 'partial' },
     });
-    expect(MemorySearchResultV1Schema.safeParse({ v: 1, ok: true, hits: [],
-      project: { state: 'ready', projectKey: 'other' } }).success).toBe(false);
+    expect(MemorySearchResultV1Schema.parse({ v: 1, ok: true, hits: [],
+      project: { state: 'ready', projectKey: 'other' } })).toEqual({ v: 1, ok: true, hits: [], project: { state: 'ready' } });
   });
   it('validates paging and date filters rather than treating malformed filters as annotations', () => {
     const query = { v: 1, query: 'handoff', scope: { type: 'global' }, mode: 'deep' };

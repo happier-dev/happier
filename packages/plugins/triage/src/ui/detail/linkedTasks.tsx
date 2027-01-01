@@ -1,10 +1,11 @@
 import * as React from 'react';
 
 import { Button, Item, ItemGroup, Menu, Stack, Status, Step, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { presentTriageStatusWordV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { renderTriageAssigneeFace, useTriageAssigneeDirectory, useTriageAssigneeNames } from '@happier-dev/triage-sources/ui';
+import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
-import { internalTaskStateV1, type IssueLinkedTask } from '../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
+import { useIssueTaskStates } from '../useIssueTaskStates.js';
 import type { useDetailTaskLinks } from './useDetailTaskLinks.js';
 
 /**
@@ -13,6 +14,7 @@ import type { useDetailTaskLinks } from './useDetailTaskLinks.js';
  */
 export function TriageLinkedTasks(props: Readonly<{
   links: ReturnType<typeof useDetailTaskLinks>;
+  accountScope: Parameters<typeof useTriageAssigneeDirectory>[0]['scope'];
   choosing: boolean;
   onChoosingChange: (choosing: boolean) => void;
 }>): React.ReactElement | null {
@@ -20,37 +22,45 @@ export function TriageLinkedTasks(props: Readonly<{
   const { links, choosing } = props;
   const [query, setQuery] = React.useState('');
   const [last, setLast] = React.useState<Readonly<{ title: string; linking: boolean }> | null>(null);
+  const people = links.tasks.flatMap((task) => task.responsibleAccountId ?? []);
+  const names = useTriageAssigneeNames(undefined, useTriageAssigneeDirectory({
+    scope: props.accountScope, happier: people.length > 0, assignedIds: people,
+  }));
+  const offers = links.choices.filter((choice) => !choice.linked);
+  // Only an agent that has the Task now can change its word, and an offer's only while the person is choosing.
+  const { wordOf } = useIssueTaskStates(React.useMemo(() => [...links.tasks, ...(choosing ? links.choices : [])]
+    .flatMap(({ facts }) => (facts.atWork ? facts : [])), [links.tasks, links.choices, choosing]));
   const failed = links.failure !== null && last !== null;
   if (links.tasks.length === 0 && !choosing && !failed && !links.busy && !links.readFailed) return null;
   const heading = links.tasks.length > 1 ? text('plugins.triage.surface.detail.linkedTasks.many', 'Tasks')
     : text('plugins.triage.tasks.column.task', 'Task');
   const chooseLabel = text('plugins.triage.surface.detail.linkedTasks.choose', 'Choose a Task');
   const unlinkLabel = text('plugins.triage.surface.detail.fixPr.unlink', 'Unlink');
-  const stateOf = (state: IssueLinkedTask['state']) => presentTriageStatusWordV1(internalTaskStateV1(state).nativeLabel, text);
   const write = (address: TriageEntryRefV1, title: string, linking: boolean) => {
     setLast({ title, linking });
     void (linking ? links.link(address) : links.unlink(address));
   };
-  const offers = links.choices.filter((choice) => !choice.linked);
   return (
     <Step marker={{ kind: 'state', state: 'open', label: heading }} title={heading} testID="triage-story-linked-tasks">
       <Stack gap="small" align="stretch">
         {links.tasks.length === 0 ? null : (
           <ItemGroup accessibilityLabel={heading}>
-            {links.tasks.map((task) => (
-              <Item
+            {links.tasks.map((task) => {
+              const personId = task.responsibleAccountId;
+              const person = personId === undefined ? undefined : names?.get(personId) ?? undefined;
+              return <Item
                 key={triageEntryRowKey(task.address)}
+                {...(personId === undefined ? {} : { icon: renderTriageAssigneeFace(person ?? '', personId) })}
                 title={task.title}
-                subtitle={stateOf(task.state)}
+                subtitle={person === undefined ? wordOf(task.facts) : `${person} · ${wordOf(task.facts)}`}
                 accessibilityLabel={task.title}
                 onPress={() => { void links.openTask(task.address); }}
-                accessoryOutsidePressable
-                accessory={(
+                {...(task.taken ? {} : { accessoryOutsidePressable: true, accessory: (
                   <Button title={unlinkLabel} accessibilityLabel={`${unlinkLabel} ${task.title}`} variant="plain" size="small"
                     disabled={links.busy} onPress={() => { write(task.address, task.title, false); }} />
-                )}
-              />
-            ))}
+                ) })}
+              />;
+            })}
           </ItemGroup>
         )}
         {!links.readFailed ? null : (
@@ -76,7 +86,7 @@ export function TriageLinkedTasks(props: Readonly<{
               search={{ value: query, onValueChange: setQuery, when: 'long', placeholder: text('plugins.triage.tasks.search', 'Search tasks') }}
               items={offers.length === 0
                 ? [{ id: 'none', label: text('plugins.triage.surface.detail.linkedTasks.none', 'No Task to link'), disabled: true }]
-                : offers.map((offer) => ({ id: triageEntryRowKey(offer.address), label: offer.title, subtitle: stateOf(offer.state) }))}
+                : offers.map((offer) => ({ id: triageEntryRowKey(offer.address), label: offer.title, subtitle: wordOf(offer.facts) }))}
               onSelect={(id) => {
                 const offer = offers.find((candidate) => triageEntryRowKey(candidate.address) === id);
                 props.onChoosingChange(false);

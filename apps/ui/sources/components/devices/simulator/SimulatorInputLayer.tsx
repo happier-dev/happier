@@ -4,9 +4,8 @@ import type { SimulatorOrientationV1, SimulatorPreviewRectV1 } from '@happier-de
 
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 
-import { buildSimulatorPreviewControl } from '@/sync/domains/devices/simulator/control';
+import { buildSimulatorPreviewControl, supportsSimulatorPreviewTapButton } from '@/sync/domains/devices/simulator/control';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
-import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 
 import { simulatorStreamStyles } from './styles';
 
@@ -17,10 +16,6 @@ function resolveSourceAndStream(viewModel: SimulatorPreviewViewModel): Readonly<
     const streamId = viewModel.stream.streamId ?? viewModel.activeLease?.streamId;
     if (!sourceId || !streamId) return null;
     return { sourceId, streamId };
-}
-
-function supports(viewModel: SimulatorPreviewViewModel, kind: LiveStreamInputGesture['kind']): boolean {
-    return kind !== 'pointer' && kind !== 'wheel' && viewModel.controls.supportedInputKinds.includes(kind);
 }
 
 function resourceAllowsInput(viewModel: SimulatorPreviewViewModel): boolean {
@@ -49,8 +44,10 @@ export function SimulatorInputLayer(props: Readonly<{
 }>): React.ReactElement {
     const { viewModel, onSendControl } = props;
     const sourceAndStream = resolveSourceAndStream(viewModel);
-    const supportsKind = React.useCallback(
-        (kind: LiveStreamInputGesture['kind']) => supports(viewModel, kind),
+    const supportsKind = React.useCallback<React.ComponentProps<typeof LiveStreamInputLayer>['supports']>(
+        (kind, tapButton) => kind !== 'pointer' && kind !== 'wheel'
+            && viewModel.controls.supportedInputKinds.includes(kind)
+            && (kind !== 'tap' || supportsSimulatorPreviewTapButton(tapButton)),
         [viewModel],
     );
     const onGesture = React.useCallback((input: Readonly<{

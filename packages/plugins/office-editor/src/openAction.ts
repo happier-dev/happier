@@ -18,6 +18,13 @@ function readParentOrigin(value: string): string | undefined {
     return url?.origin === value ? value : undefined;
 }
 
+/** The owner's reason code for the log. Its message can hold an address, so it stays out. */
+function readReasonCode(error: unknown): string {
+    if (!(error instanceof Error)) return typeof error;
+    const code = 'rpcErrorCode' in error ? error.rpcErrorCode : 'code' in error ? error.code : undefined;
+    return typeof code === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,79}$/u.test(code) ? code : error.name;
+}
+
 export async function openOfficeDocument(input: OfficeEditorOpenInput, context: PluginInvocationContext): Promise<OfficeEditorOutcome> {
     const operation = context.operation;
     const requester = context.requesterAccount;
@@ -87,6 +94,7 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
     }).catch(error => {
         context.signal.throwIfAborted();
         if (isPluginError(error)) return refused(error.code);
+        context.services.logger.warn('Office editor route could not be opened', { reason: readReasonCode(error) });
         throw new PluginError({ code: 'office_editor_document_route_unavailable' });
     });
     if ('kind' in holder) return holder;

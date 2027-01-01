@@ -1,8 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
-import { act, createDeferred, renderScreen } from '@/dev/testkit';
+import { act, createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
+import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createElement } from 'react';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
@@ -11,12 +18,13 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, discussionTaskAudiencePathV1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { CoordinationMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { computeSessionMutationEqualityPlainDigestV1, serializeCanonicalJsonForSessionMutationEqualityV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { createDiscussionActionAdapter, createDiscussionClient, createDiscussionStoredContentCodec, readDiscussionAttentionPage, readDiscussionExactMessages } from './discussionActions';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
@@ -28,14 +36,14 @@ import { DiscussionAccessGrantsListResponseV1Schema, DiscussionRecipientKeyEnvel
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createE2eeAccountScopedStorageFixture, createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createUiTaskResourceCrypto } from '@/sync/encryption/taskResourceCrypto';
 import { sealDiscussionArtifactWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { hashBinaryContent, createBinaryContentEncryption, openBinaryContent } from '@/sync/encryption/binaryContent';
@@ -51,6 +59,8 @@ import { t } from '@/text';
 
 // Browser HTTP is this suite's platform boundary; native URI custody has its own real-sink tests.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
+    (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
 const recipientHome = 'srv_discussion_test';
@@ -125,8 +135,9 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
                     ...(body.firstMessage.replyTarget ? { replyTarget: body.firstMessage.replyTarget } : {}), createdAt: 10 };
                 const { content: _content, mentionedAccountIds: _mentions, discussionId: _discussion, replyTarget: _target, ...latestMessage } = firstMessage;
                 stored = DiscussionCreateResponseV1Schema.parse({
-                    discussion: { id, ownerAccountId: scope.accountId, encryptionMode: mode,
-                        anchor: body.anchor ?? null, access: 'owner', keyReadiness: true, dataEncryptionKey: body.dataEncryptionKey ?? null,
+                    discussion: { id, ownerAccountId: (body.anchor?.kind === 'task' && isInternalTaskReferenceV1(body.anchor.entry)
+                        ? internalTaskOwnerAccountIdV1(body.anchor.entry, scope.accountId) : null) ?? scope.accountId, encryptionMode: mode,
+                        anchor: body.anchor ?? null, access: body.anchor?.kind === 'task' ? 'comment' : 'owner', keyReadiness: true, dataEncryptionKey: body.dataEncryptionKey ?? null,
                         creationLocalId: body.creationLocalId, titleContent: body.titleContent,
                         latestMessage: { ...latestMessage, content: body.firstMessage.content },
                         messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
@@ -166,16 +177,110 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
 }
 
 async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome,
-    commented: Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null = null) {
+    commented: Readonly<{ dataKey: Uint8Array; ownerAccountId?: string }> | null = null,
+    resumeApprovedPublisher?: import('./discussionActions').ResumeApprovedDiscussionPublisher) {
     const secret = ownerSecret;
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-    return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
+    return createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
         openCommentedArtifact: async () => commented ? { mode: 'e2ee', ...commented } : null,
-        accountMode: mode, encryption, availability: 'available' });
+        accountMode: mode, encryption, availability: 'available', resumeApprovedPublisher });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
 
+it('relays the encrypted approved question to the asking Session under the original approval', async () => {
+    const network = await installSessionOpsNetworkBoundary();
+    const sessionId = 'asking-session';
+    const artifactId = 'existing-approval';
+    const transport = http('e2ee');
+    try {
+        const home = await network.addHome('https://discussion-approved-publication.test', scope.accountId, {
+            encryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(scope.accountId), secret: encodeBase64(ownerSecret, 'base64url') },
+        });
+        network.setHttpResponder(async url => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+            ? json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId }))) : null);
+        let resumeAvailable = false;
+        let running = false;
+        const execute = await adapter('e2ee', transport, home.id, recipientHome, null, async id => {
+            expect(id).toBe(sessionId);
+            running = resumeAvailable;
+            return running;
+        });
+        const app = { ...context, serverId: home.id };
+        expect(await execute({ actionId: 'discussion.create', input, context: app }))
+            .toMatchObject({ firstMessage: { messageRef: { messageId: 'committed-message' } } });
+        const approved = { ...app, approvedDiscussionSessionPublication: { sessionId, artifactId } };
+        const { RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');
+        const stopped = { ok: false, error: 'RPC method not available',
+            errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, effectAttempted: false } as const;
+        network.setRpcAckResponder(async call => {
+            if (!running) return stopped;
+            expect(call).toMatchObject({ targetId: sessionId, method: SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1,
+                payload: { request: { operation: 'create', sessionId,
+                    request: { creationLocalId: input.creationLocalId, titleContent: { t: 'encrypted' } } },
+                    approvedActionReplay: { artifactId } } });
+            return { ok: true, result: { v: 1, ok: true, value: transport.readStored() } };
+        });
+        const create = { actionId: 'discussion.create', input, context: approved } as const;
+        expect(await execute(create)).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        resumeAvailable = true;
+        expect(await execute({ actionId: 'discussion.post', input: { discussionId: createdId, localId: 'approved-question', content },
+            context: approved })).toMatchObject({ ok: false, errorCode: 'session_not_running', effectAttempted: false });
+        expect(await execute(create)).toMatchObject({ firstMessage: { messageRef: { messageId: 'committed-message' } } });
+        network.setRpcAckResponder(async call => {
+            expect(call).toMatchObject({ token: home.token, targetId: sessionId, method: SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1,
+                payload: { request: { v: 1, discussionId: createdId, sessionId,
+                    request: { localId: 'approved-question', content: { t: 'encrypted' } } }, approvedActionReplay: { artifactId } } });
+            const body = DiscussionPostRequestV1Schema.parse((call.payload as { request: { request: unknown } }).request.request);
+            const first = transport.readStored()!.firstMessage;
+            return { ok: true, result: { v: 1, ok: true, value: { message: { ...first, id: 'review-question', localId: body.localId,
+                seq: 2, content: body.content, producerV1: { v: 1, kind: 'agent', sessionId } }, messageSeq: 2 } } };
+        });
+        const posted = await execute({ actionId: 'discussion.post', input: { discussionId: createdId, localId: 'approved-question', content },
+            context: { ...app, approvedDiscussionSessionPublication: { sessionId, artifactId } } });
+        expect(posted).toMatchObject({ message: { messageRef: { messageId: 'review-question' }, content, producerV1: { kind: 'agent', sessionId } } });
+        expect(transport.posts).toHaveLength(0);
+    } finally { await network.dispose(); }
+});
+
+it('refuses a readable encrypted invite launch and hides it in the roster', async () => {
+    const participantSlotId = 'readable-launch-slot';
+    const launch = { executionTarget: { serverId: scope.serverId, machineId: 'other-machine' },
+        directory: { kind: 'path' as const, path: '/other-folder' },
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const envelope = { discussionId: createdId, ownerAccountId: scope.accountId, access: 'owner' as const, grants: [] };
+    let stored: unknown;
+    const calls: string[] = [];
+    const request = async (path: string, init?: RequestInit) => {
+        const url = new URL(path, 'https://home.invalid');
+        calls.push(`${init?.method ?? 'GET'} ${url.pathname}`);
+        if (url.pathname === `/v1/discussions/${createdId}/participants` && init?.method !== 'POST') {
+            return json({ ...envelope, participants: stored ? [stored] : [] });
+        }
+        if (url.pathname === `/v1/discussions/${createdId}/participants/invite`) {
+            stored = { participant: { kind: 'model', participantSlotId }, launch,
+                invitedByAccountId: scope.accountId, sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+            return json({ ...envelope, changed: true, modelParticipant: stored });
+        }
+        throw new Error(`Unexpected Discussion request ${init?.method ?? 'GET'} ${url.pathname}`);
+    };
+    const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'active', scope, accountMode: 'e2ee',
+        encryption: await Encryption.create(ownerSecret), availability: 'available', request,
+        resolveParticipantAccountStorage: async () => createE2eeAccountScopedStorageFixture({
+            token: createAccountTokenForTests(scope.accountId), secret: encodeBase64(ownerSecret, 'base64url'),
+        }) });
+    const invite = await execute({ actionId: 'discussion.invite', context, input: {
+        discussionId: createdId, participant: { kind: 'model', participantSlotId, launch },
+    } });
+    expect(invite).toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable' });
+    expect(calls.some(path => path.includes('/sessions'))).toBe(false);
+    const roster = await execute({ actionId: 'discussion.participants.list', context, input: { discussionId: createdId } });
+    expect(roster).toMatchObject({ participants: [{ display: {
+        agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+    }, launchUnavailable: true }] });
+    expect(roster).not.toHaveProperty('participants.0.launch');
+});
 it('seals and opens an E2EE post with the held envelope and keeps the cold summary fallback', async () => {
     const transport = http('e2ee');
     const owner = await adapter('e2ee', transport);
@@ -188,7 +293,7 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
         calls.push(`${init?.method} ${path}`);
         return transport.request(path, init);
     };
-    const options = { scope, request, encryption, availability: 'available' } as const;
+    const options = { accountE2eeCustody: 'absent', scope, request, encryption, availability: 'available' } as const;
     const send = async (localId: string, hold: boolean) => {
         const execute = createDiscussionActionAdapter({ ...options, ...(hold ? { mutationKeyContext: summary } : {}) });
         return execute({ actionId: 'discussion.reply', context, input: { discussionId: summary.id, localId, content,
@@ -199,6 +304,20 @@ it('seals and opens an E2EE post with the held envelope and keeps the cold summa
     expect(calls.splice(0)).toEqual([`POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
     expect(await send('cold', false)).toMatchObject({ message: { content, seq: 3 } });
     expect(calls).toEqual([`GET /v1/discussions/${createdId}`, `POST /v1/discussions/${createdId}/messages?slotNotice=1`]);
+});
+
+it.each(['plain', 'e2ee'] as const)('opens a guest comment with the exact source version (%s)', async mode => {
+    const transport = http(mode);
+    const execute = await adapter(mode, transport);
+    const guestContent = { ...content, publicReview: { name: 'Lea' } };
+    await execute({ actionId: 'discussion.create', input: { ...input, firstMessage: { ...input.firstMessage, content: guestContent } }, context });
+    const row = transport.messages[0]!;
+    const read = () => execute({ actionId: 'discussion.read', input: { discussionId: row.discussionId }, context });
+    const sourceVersion = computeSessionMutationEqualityPlainDigestV1(serializeCanonicalJsonForSessionMutationEqualityV1(row.content));
+    expect(await read()).toMatchObject({ messages: [{ id: row.id, content: guestContent, guestPassOnContentVersion: sourceVersion }] });
+    transport.messages[0] = { ...row, localId: null, authorAccountId: null, accountActor: null,
+        producerV1: { v: 1, kind: 'public_share_guest', shareId: 'review-share' } };
+    expect(await read()).toMatchObject({ messages: [{ id: row.id, content: guestContent, guestPassOnContentVersion: sourceVersion }] });
 });
 
 describe('Discussion key-opening demand', () => {
@@ -266,6 +385,37 @@ describe('Discussion key-opening demand', () => {
         expect(request.mock.calls.map(([path, init]) => `${init?.method} ${path}`)).toEqual([`GET /v1/discussions/${createdId}`]);
     });
 
+    it.each([
+        { reviewId: createdId, refused: true },
+        { reviewId: `task-discussion-external-${'a'.repeat(64)}`, refused: true },
+        { reviewId: 'task-discussion-task-cm0cqktrl000108l87z45fbpg', refused: true },
+        { reviewId: 'home-review-1', refused: false },
+    ])('admits a plain review according to its Discussion identity ($reviewId)', async ({ reviewId, refused }) => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const stored = transport.readStored()!;
+        transport.replaceStored({
+            discussion: { ...stored.discussion, id: reviewId,
+                publicReviewLinkV1: { artifactId: 'document-1', shareId: 'share-1', everyoneSeesComments: true } },
+            firstMessage: { ...stored.firstMessage, discussionId: reviewId },
+        });
+        const execute = createDiscussionActionAdapter({
+            scope, request: transport.request, encryption: await Encryption.create(ownerSecret),
+            availability: 'available', accountE2eeCustody: 'active',
+        });
+
+        const result = await execute({ actionId: 'discussion.post', context, input: { discussionId: reviewId, localId: 'reply', content } });
+
+        if (refused) {
+            expect(result).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+            expect(transport.posts).toHaveLength(0);
+        } else {
+            expect(result).toMatchObject({ message: { content } });
+            expect(transport.posts).toHaveLength(1);
+        }
+    });
+
     it('sends and reads an E2EE reaction using the admitted Discussion key without rereading before the write', async () => {
         const transport = http('e2ee');
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
@@ -289,7 +439,7 @@ describe('Discussion key-opening demand', () => {
                 equalityToken: body.equalityToken, encryptedPayload: body.encryptedPayload });
             return json({ facts });
         });
-        const execute = createDiscussionActionAdapter({ scope, availability: 'available', encryption, request, mutationKeyContext: stored.discussion });
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, availability: 'available', encryption, request, mutationKeyContext: stored.discussion });
         const executor = createActionExecutor({ discussionAction: execute });
         const intent = { discussionId: stored.discussion.id, messageId: stored.firstMessage.id, change: { operation: 'add', reaction } };
         await expect(executor.execute('discussion.reaction.mutate', intent, { ...context, authority: 'account_automation' }))
@@ -302,6 +452,35 @@ describe('Discussion key-opening demand', () => {
         const read = await execute({ actionId: 'discussion.read', context,
             input: { discussionId: stored.discussion.id, messageId: stored.firstMessage.id } });
         expect(read).toMatchObject({ messages: [{ reactions: [{ actorId: scope.accountId, reaction }] }] });
+    });
+
+    it('opens older asked requests for the reading Account through the first page’s message sequence', async () => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const { discussion, firstMessage } = transport.readStored()!;
+        const readerScope = { ...scope, accountId: 'discussion-guest' };
+        const messageSeq = DISCUSSION_DEFAULT_PAGE_SIZE_V1 + 1;
+        const older = { ...firstMessage, content: { t: 'plain', v: { v: 1, parts: [
+            { t: 'mention', participant: { kind: 'account', accountId: readerScope.accountId }, label: 'Reader' },
+            { t: 'text', text: '\n' }, { t: 'text', text: 'Question for the guest' },
+        ] } } };
+        const recent = Array.from({ length: DISCUSSION_DEFAULT_PAGE_SIZE_V1 }, (_, index) => {
+            const seq = index + 2;
+            return { ...firstMessage, seq, id: `recent-${seq}`, localId: `recent-${seq}` };
+        });
+        const guest = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: readerScope, encryption: null, availability: 'available',
+            request: async (path, init) => {
+                const url = new URL(path, 'https://home.invalid');
+                if (url.pathname !== `/v1/discussions/${discussion.id}/messages`) return transport.request(path, init);
+                if (!url.searchParams.has('beforeSeq')) return json({ messages: recent, messageSeq, hasMoreOlder: true });
+                expect(Object.fromEntries(url.searchParams)).toEqual({ beforeSeq: '2', throughSeq: String(messageSeq) });
+                return json({ messages: [older], messageSeq, hasMoreOlder: false });
+            } });
+        expect(await guest({ actionId: 'discussion.read', context, input: { discussionId: discussion.id, askedRequestFields: ['question'] } }))
+            .toMatchObject({ messageSeq, hasMoreOlder: false, messages: [], askedRequests: { kind: 'list', complete: true, rows: [
+                { id: firstMessage.id, fields: { question: 'Question for the guest' }, answered: false },
+            ] } });
     });
 
     it.each(['inline', 'portable'] as const)('keeps a Team pack reference encrypted and shows the sticker label to a Discussion guest (%s)', async (format) => {
@@ -329,7 +508,7 @@ describe('Discussion key-opening demand', () => {
         const guestEnvelope = await guestEncryption.encryptEncryptionKey(discussionKey, { suite: 'legacy', purpose: 'discussion' });
         if (!guestEnvelope) throw new Error('The guest must receive a Discussion key envelope');
         const row = { ...current.discussion, dataEncryptionKey: encodeBase64(guestEnvelope) };
-        const guest = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'guest' }, encryption: guestEncryption,
+        const guest = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...scope, accountId: 'guest' }, encryption: guestEncryption,
             availability: 'available', request: async (path, init) => path === `/v1/discussions/${createdId}`
                 ? json({ discussion: row }) : transport.request(path, init) });
         const { DiscussionReadResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
@@ -398,7 +577,7 @@ describe('Discussion key-opening demand', () => {
             encryptedTaskKey,
         };
         const row = { ...current.discussion, anchor: { kind: 'task', entry: anchorTask }, dataEncryptionKey: null, taskKey };
-        const recipient = createDiscussionActionAdapter({ scope: { ...scope, accountId: recipientAccountId }, encryption: recipientEncryption,
+        const recipient = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...scope, accountId: recipientAccountId }, encryption: recipientEncryption,
             availability: 'available', request: async (path, init) => {
                 const url = new URL(path, 'https://home.invalid');
                 if (url.pathname === '/v1/discussions') {
@@ -429,7 +608,7 @@ describe('Discussion key-opening demand', () => {
             anchor: { kind: 'doc', doc: { ref: { kind: 'doc', serverId: scope.serverId, artifactId },
                 revision: { headerVersion: 1, bodyVersion: 1 } } } };
         const keyContext = { encryptionMode: carrier.encryptionMode, keyReadiness: true, dataEncryptionKey: null, artifactKey: carrier.artifactKey };
-        const options = { scope, encryption, availability: 'available', accountMode: 'e2ee',
+        const options = { accountE2eeCustody: 'absent', scope, encryption, availability: 'available', accountMode: 'e2ee',
             request: async (path: string) => {
                 if (path === DISCUSSION_HTTP_PATHS_V1.readBatch) return json({ discussions: [carrier] });
                 if (path === DISCUSSION_HTTP_PATHS_V1.exactMessages) return json({
@@ -448,7 +627,7 @@ describe('Discussion key-opening demand', () => {
     });
 
     it.each(['database_transaction_timeout', 'database_transaction_conflict_exhausted'])('retains %s from a refused Discussion read', async error => {
-        const execute = createDiscussionActionAdapter({ scope, request: async () => json({ error }, 503),
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, request: async () => json({ error }, 503),
             accountMode: 'plain', encryption: null, availability: 'available' });
         expect(await execute({ actionId: 'discussion.get', input: { discussionId: createdId }, context }))
             .toMatchObject({ ok: false, errorCode: error });
@@ -456,7 +635,7 @@ describe('Discussion key-opening demand', () => {
     it('retains the busy cause when recipient preparation follows a committed Discussion create', async () => {
         const transport = http('e2ee');
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee',
             availability: 'available', request: (path, init) => path.endsWith('/data-key/recipients')
                 ? Promise.resolve(json({ error: 'database_transaction_timeout' }, 503)) : transport.request(path, init) });
         expect(await execute({ actionId: 'discussion.create', input: { ...input,
@@ -479,7 +658,7 @@ describe('Discussion key-opening demand', () => {
                     return worker.decryptDataKeyEnvelopeV1(request);
                 },
             }, routing: { mode: 'auto', minPayloadBytes: 0 } });
-            const run = createDiscussionActionAdapter({ scope, request: transport.request,
+            const run = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, request: transport.request,
                 accountMode: 'e2ee', encryption, availability: 'available' });
             const result = await run({ actionId, input: actionId === 'discussion.list' ? {} : { discussionId: createdId }, context });
             expect(result).toMatchObject(actionId === 'discussion.list'
@@ -596,7 +775,7 @@ describe('Discussion attachment byte transport', () => {
             return network(parsed.pathname + parsed.search, init);
         });
         const request = createServerFetchAtEndpoint({ endpointUrl: 'https://upload.test', credentials: null });
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
             availability: 'available', attachmentSources: prepared.sources,
             request: (path, init) => request(path, init, { retry: 'none' }) });
         try {
@@ -604,7 +783,7 @@ describe('Discussion attachment byte transport', () => {
             const result = await execute({ actionId: 'discussion.post', input: { discussionId: createdId, localId: 'two-web-files', content }, context });
             expect(result).toMatchObject({ message: { content } });
             expect(uploads).toHaveLength(2);
-            const retry = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
+            const retry = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
                 availability: 'available', request: (path, init) => request(path, init, { retry: 'none' }) });
             expect(await retry({ actionId: 'discussion.post', input: { discussionId: createdId, localId: 'two-web-files', content }, context }))
                 .toMatchObject({ message: { content, localId: 'two-web-files' } });
@@ -624,7 +803,7 @@ describe('Discussion attachment byte transport', () => {
         const reference = { blobId: 'e8eb80ae-7e18-4bbe-8c0e-c9d762787a86', mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashBinaryContent(bytes) };
         const content = binary ? { v: 1 as const, parts: [{ t: 'attachment' as const,
             attachment: { kind: 'file' as const, id: reference.blobId, name: 'data.bin', file: reference } }] } : input.firstMessage.content;
-        const execute = createDiscussionActionAdapter({ scope, accountMode: 'plain', encryption: null, availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, accountMode: 'plain', encryption: null, availability: 'available',
             assertCurrent: () => { if (!current) throw Object.assign(new Error('Account changed'), { code: 'action_account_scope_changed' }); },
             attachmentSources: binary ? [{ reference, source: { kind: 'memory', name: 'data.bin', bytes } }] : undefined,
             request: async (path, init) => {
@@ -652,7 +831,7 @@ describe('Discussion attachment byte transport', () => {
         const reference = { blobId: 'e8eb80ae-7e18-4bbe-8c0e-c9d762787a86', mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashBinaryContent(bytes) };
         const content = binary ? { v: 1 as const, parts: [{ t: 'attachment' as const,
             attachment: { kind: 'file' as const, id: reference.blobId, name: 'data.bin', file: reference } }] } : input.firstMessage.content;
-        const execute = createDiscussionActionAdapter({ scope, accountMode: 'plain', encryption: null, availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, accountMode: 'plain', encryption: null, availability: 'available',
             attachmentSources: binary ? [{ reference, source: { kind: 'memory', name: 'data.bin', bytes } }] : undefined,
             request: async (path, init) => {
                 if (init?.method !== 'POST') return transport.request(path, init);
@@ -690,7 +869,7 @@ describe('Discussion attachment byte transport', () => {
         let tamper = false;
         const secret = new Uint8Array(32).fill(7);
         const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: mode,
             availability: 'available', attachmentSources: [{ reference, source: { kind: 'memory', name: 'private.png', bytes } }],
             readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
             request: async (path, init) => {
@@ -732,6 +911,44 @@ describe('Discussion attachment byte transport', () => {
 });
 
 describe('Discussion UI Action adapter', () => {
+    it.each([
+        { ...context, surface: 'voice' as const },
+        { ...context, actionCaller: { kind: 'session' as const, sessionId: 'session-b', starterDepth: 0, turnDepth: 0 } },
+    ])('refuses a returned edition from $surface with caller $actionCaller', async caller => {
+        const transport = http('plain');
+        const execute = await adapter('plain', transport);
+        const returnedEdition = { artifactId: 'a90b9aa2-5596-470b-bacc-7745bc4ed6c4',
+            recipients: [{ kind: 'account' as const, accountId: 'account-b' }] };
+        expect(await execute({ actionId: 'discussion.create', context, input })).toMatchObject({ firstMessage: { content } });
+        const post = { discussionId: createdId, localId: 'ordinary-post', content };
+        expect(await execute({ actionId: 'discussion.post', context: caller, input: post })).toMatchObject({ message: { content } });
+        const denied = { ok: false, errorCode: 'discussion_post_denied' };
+        const editionPost = { ...post, localId: 'edition-post', returnedEdition };
+        const editionCreate = { ...input, creationLocalId: 'edition-create', firstMessage: { ...input.firstMessage, returnedEdition } };
+        const results = [
+            await execute({ actionId: 'discussion.post', context: caller, input: editionPost }),
+            await execute({ actionId: 'discussion.create', context: caller, input: editionCreate }),
+        ];
+        expect(results).toMatchObject([denied, denied]);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('names the Session answer a person posts, and no Action can name one (%s)', async mode => {
+        const transport = http(mode);
+        const execute = await adapter(mode, transport);
+        expect(await execute({ actionId: 'discussion.create', context, input })).toMatchObject({ firstMessage: { content } });
+        const sessionAnswer = { sessionId: 'reviewer', serverId: recipientHome, requestLocalId: 'question', acceptedTurnId: 'turn' };
+        const reply = { discussionId: createdId, localId: 'answer', content, replyTarget: { kind: 'message' as const, messageId: 'committed-message' } };
+        const personal = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, request: transport.request,
+            accountMode: mode, encryption: mode === 'e2ee' ? await Encryption.create(ownerSecret) : null, availability: 'available', sessionAnswer });
+        expect(await personal({ actionId: 'discussion.reply', context, input: reply })).toMatchObject({ message: { content } });
+        expect(transport.posts).toHaveLength(1);
+        expect(transport.posts[0]).toMatchObject({ localId: 'answer', sessionAnswer, content: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
+
+        await execute({ actionId: 'discussion.reply', context, input: { ...reply, localId: 'named-by-action', sessionAnswer } });
+        await execute({ actionId: 'discussion.reply', context, input: { ...reply, localId: 'ordinary' } });
+        for (const post of transport.posts.slice(1)) expect(post).not.toHaveProperty('sessionAnswer');
+    });
+
     it('returns portable references to plugins for an encrypted Design comment and its proposal', async () => {
         const homeId = 'srv_design_home';
         const transport = http('e2ee', false, false, homeId);
@@ -835,11 +1052,11 @@ describe('Discussion UI Action adapter', () => {
             const foreign = await Encryption.create(new Uint8Array(32).fill(92));
             const unopenableEnvelope = encodeBase64(await foreign.encryptEncryptionKey(new Uint8Array(32).fill(93),
                 { suite: 'legacy', purpose: 'discussion' }));
-            const read = createDiscussionActionAdapter({ scope, request: async (path, init) => {
+            const read = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, request: async (path, init) => {
                 const response = await transport.request(path, init);
                 const page = DiscussionListResponseV1Schema.parse(await response.json());
                 const row = page.discussions[0]!;
-                return json({ ...page, discussions: [row, { ...row, id: 'older-unreadable',
+                return json({ ...page, future: true, discussions: [{ ...row, future: true }, { ...row, id: 'older-unreadable',
                     dataEncryptionKey: unopenableEnvelope, ...(row.firstMessage ? { firstMessage: { ...row.firstMessage, discussionId: 'older-unreadable' } } : {}) }] });
             }, accountMode: 'e2ee', encryption, availability: 'available' });
             const readPage = (anchorDocArtifactId?: string) => read({ actionId: 'discussion.list', context,
@@ -940,7 +1157,7 @@ describe('Discussion UI Action adapter', () => {
         transport.replaceStored({ ...stored, discussion: { ...stored.discussion, participantAccounts, participantSessionIds: ['invited-session'] } });
         const paths: string[] = [];
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const read = createDiscussionActionAdapter({ scope, encryption, availability: 'available', request: (path, init) => {
+        const read = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, encryption, availability: 'available', request: (path, init) => {
             paths.push(path);
             return transport.request(path, init);
         } });
@@ -948,7 +1165,7 @@ describe('Discussion UI Action adapter', () => {
             discussions: [{ latestMessage: { content }, participantAccounts, participantSessionIds: ['invited-session'] }], incomplete: false,
         });
         expect(paths).toEqual(['/v1/discussions']);
-        const locked = createDiscussionActionAdapter({ scope, encryption: null, availability: 'available', request: transport.request });
+        const locked = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, encryption: null, availability: 'available', request: transport.request });
         expect(await locked({ actionId: 'discussion.list', input: {}, context })).toMatchObject({
             discussions: [{ title: null, latestMessage: { content: null } }], incomplete: true,
         });
@@ -965,7 +1182,7 @@ describe('Discussion UI Action adapter', () => {
         const preview = { source, sourceAudienceAccountIds: ['account-a'], sourceContentReady: true, reviewers: [],
             discussionAudienceAccountIds: ['account-a'], missingDiscussionSourceAccountIds: [],
             discussionDisclosure: { ok: true }, canGrantSource: true };
-        const execute = createDiscussionActionAdapter({ scope, encryption: null, availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, encryption: null, availability: 'available',
             request: async (path, init) => {
                 requests.push({ path, input: JSON.parse(String(init?.body)) });
                 return json({ ok: true, value: preview });
@@ -1008,7 +1225,7 @@ describe('Discussion UI Action adapter', () => {
     it('preserves owned Session lifecycle descriptors from archive through the opened result', async () => {
         const transport = http('plain');
         const ownedSessions = [{ discussionId: createdId, participantSlotId: 'model-slot', sessionId: 'owned-session' }];
-        const execute = createDiscussionActionAdapter({ scope, accountMode: 'plain', encryption: null,
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, accountMode: 'plain', encryption: null,
             availability: 'available', request: async (path, init) => path.endsWith('/archive')
                 ? json({ discussion: transport.readStored()!.discussion, ownedSessions }) : transport.request(path, init) });
         await execute({ actionId: 'discussion.create', input, context });
@@ -1127,7 +1344,7 @@ describe('Discussion UI Action adapter', () => {
         const committed = transport.readStored()!;
         const delivery = transport.creates[0]?.recipientKeyEnvelopes?.find(row => row.recipientAccountId === authorAccountId);
         expect(transport.creates[0]?.recipientKeyEnvelopes?.map(row => row.recipientAccountId)).toEqual(hiddenSourceAudience ? [] : [authorAccountId]);
-        const coldAuthor = createDiscussionActionAdapter({ scope: { ...scope, accountId: authorAccountId },
+        const coldAuthor = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...scope, accountId: authorAccountId },
             serverIdentityId: recipientHome, encryption: await Encryption.create(authorSecret), availability: 'available',
             request: async () => {
                 const authorKey = delivery?.encryptedDataKey ?? discussionDelivery;
@@ -1156,7 +1373,7 @@ describe('Discussion UI Action adapter', () => {
         let loseFirstCommit = true;
         const invitedRecipientPublications: string[] = [];
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee',
             availability: 'available', request: async (path, init) => {
                 if (path.endsWith('/participants/invite')) {
                     admitted.push('account-c');
@@ -1242,7 +1459,7 @@ describe('Discussion UI Action adapter', () => {
         const releaseCensus = createDeferred<void>();
         const commits: DiscussionRecipientKeyEnvelopeCommitInputV1[] = [];
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
-        const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee', availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee', availability: 'available',
             readShares: async () => testCase.chosen ? sharedWith(testCase.chosen) : null,
             request: async (path, init) => {
                 if (path === `/v1/discussions/${createdId}`) {
@@ -1306,7 +1523,7 @@ describe('Discussion UI Action adapter', () => {
             const sent: DiscussionRecipientKeyEnvelopeCommitInputV1[] = [];
             const titles: { id: string; titleContent: DiscussionCreateRequestV1['titleContent'] }[] = [];
             const encryption = await Encryption.create(ownerSecret);
-            const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee', availability: 'available',
+            const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, serverIdentityId: recipientHome, encryption, accountMode: 'e2ee', availability: 'available',
                 request: async (path, init) => {
                     const answered = await answer(path, init, transport);
                     if (answered) return answered;
@@ -1367,7 +1584,7 @@ describe('Discussion UI Action adapter', () => {
             }));
             const requests: string[] = [];
             const read = async (thread: typeof first) => {
-                const execute = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'account-b' }, serverIdentityId: recipientHome, encryption: readerEncryption,
+                const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...scope, accountId: 'account-b' }, serverIdentityId: recipientHome, encryption: readerEncryption,
                     accountMode: 'e2ee', availability: 'available', request: async path => {
                         requests.push(path);
                         const { id: _id, firstMessage, ...row } = thread!;
@@ -1446,7 +1663,7 @@ describe('Discussion UI Action adapter', () => {
         let revoked = false;
         // Only the Home HTTP boundary is replaced. The Action's binder and all
         // request/result schemas still run, without Account or Session keys.
-        const execute = createDiscussionActionAdapter({ scope, encryption: null, availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, encryption: null, availability: 'available',
             request: async (path, init) => {
                 if (path === `/v1/discussions/${createdId}`) return plainTransport.request(path, init);
                 if (path.endsWith('/leave')) return json({ discussionId: createdId, access: null, changed: true });
@@ -1480,7 +1697,7 @@ describe('Discussion UI Action adapter', () => {
             })) });
         // The server has a current caller envelope; this device cannot open it.
         // Management remains server-authorized independently of local content material.
-        const execute = createDiscussionActionAdapter({ scope, encryption: null, availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, encryption: null, availability: 'available',
             request: async (path, init) => {
                 if (path.endsWith('/participants/invite')) {
                     const { participant } = DiscussionInviteRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -1547,7 +1764,7 @@ describe('Discussion UI Action adapter', () => {
             recoverySecret: new Uint8Array(32).fill(8) });
         const successorEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: successor.verified },
             purpose: 'discussion', dataKey, randomBytes: getRandomBytes });
-        const execute = createDiscussionActionAdapter({ scope, encryption, serverIdentityId: recipientHome, availability: 'available',
+        const execute = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope, encryption, serverIdentityId: recipientHome, availability: 'available',
             request: async (path, init) => {
                 if (path.endsWith('/data-key/recipients')) return json({
                     discussionId: summary.id, ownerAccountId: scope.accountId, encryptionMode: 'e2ee', access: 'owner',
@@ -1657,4 +1874,167 @@ describe('Discussion UI Action adapter', () => {
         expect(b).toMatchObject({ firstMessage: { messageRef: { discussion: { serverId: 'home-b', discussionId: createdId } } } });
         expect(await second({ actionId: 'discussion.create', input, context })).toMatchObject({ errorCode: 'discussion_not_found' });
     });
+});
+
+it('retains the selected Task correction and its delivery ID after a lost response and reopening', async () => {
+    const { useTaskDiscussionCorrection } = await import('@/components/discussions/useTaskDiscussionCorrection');
+    const network = await installSessionOpsNetworkBoundary();
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    const delivery = http('plain', true);
+    const task = { ownerAccountId: 'task-owner', taskId: 'linked-task' };
+    const responsible = { accountId: 'task-responsible', name: 'Task Responsible' };
+    const prAuthor = 'outside-author';
+    const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
+    const audiencePath = discussionTaskAudiencePathV1(anchorTask);
+    const taskPath = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
+    const draftText = 'Please address these findings';
+    const chosen = 'Please address these findings\n\n- Repair the empty state';
+    const posted = vi.fn();
+    try {
+        await prepareSessionDraftPersistenceStorage();
+        const home = await network.addHome('https://discussion-task-correction.test', scope.accountId, { encryptionMode: 'plain' });
+        network.setHttpResponder(async (request, init) => {
+            const url = new URL(String(request));
+            const path = url.pathname + url.search;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/kv/bulk' && init?.method === 'POST') return json({ values: [] });
+            if (path === taskPath) return json({
+                ...task, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null, ownerDisplayName: 'Task Owner',
+                content: { t: 'plain', v: { ...createTodoItemV1({ id: task.taskId, title: 'Linked Task', owner: responsible.accountId }, 1), results: [{ artifactId: 'linked-review', bodyVersion: 1 }] } },
+            });
+            if (path === audiencePath) return json({ reviewedAudience: 'reviewed-audience', homeReadable: true,
+                hasUnnamedReaders: false, includesFutureTeamMembers: false, namedReaders: [
+                    { accountId: task.ownerAccountId, name: 'Task Owner' }, responsible,
+                ] });
+            if (url.pathname.startsWith('/v1/discussions')) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${home.token}`);
+                return delivery.request(path, init);
+            }
+            return null;
+        });
+        const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
+        const mount = (roundOrdinal = 1) => renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', roundOrdinal, lifetime: account.accountLifetime, onPosted: posted }));
+        try {
+            const first = await mount();
+            try {
+                await vi.waitFor(() => expect(first.getCurrent()).toMatchObject({ canPost: true, responsible,
+                    audience: { preview: { namedReaders: [{ accountId: task.ownerAccountId, name: 'Task Owner' }, responsible] } } }));
+                await act(async () => first.getCurrent().setText(draftText));
+                await act(async () => first.getCurrent().send(chosen));
+                expect(first.getCurrent(), JSON.stringify(network.httpRequests.map(({ method, url }) => [method, new URL(url).pathname]))).toMatchObject({
+                    text: draftText, errorCode: 'outcome_unknown', hasPendingDelivery: true, pendingText: chosen,
+                });
+                expect(delivery.creates).toHaveLength(1);
+                expect(delivery.creates[0]).toMatchObject({ anchor: { kind: 'task', entry: anchorTask }, firstMessage: {
+                    reviewedAudience: 'reviewed-audience', mentionedAccountIds: [responsible.accountId],
+                } });
+                expect(delivery.messages).toHaveLength(1);
+                expect(delivery.messages[0]?.authorAccountId).toBe(home.accountId);
+                expect(delivery.messages[0]?.mentionedAccountIds).not.toContain(prAuthor);
+                expect(delivery.messages[0]?.content).toMatchObject({ t: 'plain', v: { parts: expect.arrayContaining([
+                    { t: 'text', text: chosen },
+                ]) } });
+                expect(posted).not.toHaveBeenCalled();
+            } finally { await first.unmount(); }
+            resetSessionDraftRepositoryForTests();
+            const nextRound = await mount(2);
+            try {
+                await vi.waitFor(() => expect(nextRound.getCurrent()).toMatchObject({ canPost: true }));
+                expect(nextRound.getCurrent()).toMatchObject({ text: '', hasPendingDelivery: false, pendingText: null });
+            } finally { await nextRound.unmount(); }
+            const reopened = await mount();
+            try {
+                await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ text: draftText, hasPendingDelivery: true, pendingText: chosen }));
+            } finally { await reopened.unmount(); }
+            // The Review's own form sends it again, and lets go of the findings chosen for it.
+            const { ReviewRequestChangesPanel } = await import('@/components/reviews/detail/ReviewRequestChangesPanel');
+            const { createListMultiSelectionStore } = await import('@happier-dev/plugin-ui/components');
+            const selection = createListMultiSelectionStore({ scopeKey: 'linked-review', visibleOrderedKeys: ['empty-state'] });
+            selection.setSelectedKeys(['empty-state']);
+            const panel = await renderScreen(createElement(ReviewRequestChangesPanel, { lifetime: account.accountLifetime, reviewId: 'linked-review',
+                roundOrdinal: 1, task, selection, findings: new Map(), onClose: posted }));
+            try {
+                await vi.waitFor(() => expect(panel.getTextContent()).toContain(t('common.retry')));
+                await panel.pressByTestIdAsync('review-detail:task-correction:send');
+                await vi.waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+                expect(selection.getSnapshot()).toMatchObject({ isSelectionMode: false, count: 0 });
+                expect(panel.findByTestId('review-detail:task-correction:text')?.props.value).toBe('');
+                expect(delivery.creates).toHaveLength(1);
+                expect(delivery.posts).toHaveLength(0);
+                expect(delivery.messages).toHaveLength(1);
+            } finally { await panel.unmount(); }
+        } finally { account.dispose(); }
+    } finally {
+        await discardSessionDraftPersistenceWrites();
+        resetSessionDraftRepositoryForTests();
+        await clearBrowserRecords();
+        await network.dispose();
+    }
+});
+
+it.each(['view', 'edit'] as const)('keeps the Discussion correction local for a Task %s Account when the owner refuses', async access => {
+    const { useTaskDiscussionCorrection } = await import('@/components/discussions/useTaskDiscussionCorrection');
+    const network = await installSessionOpsNetworkBoundary();
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    const task = { ownerAccountId: 'task-owner', taskId: 'linked-task' };
+    const responsible = 'unshared-responsible';
+    const taskPath = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
+    const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
+    const audiencePath = discussionTaskAudiencePathV1(anchorTask);
+    const writes: string[] = [];
+    const wording = 'The second finding needs a correction';
+    try {
+        await prepareSessionDraftPersistenceStorage();
+        const home = await network.addHome(`https://discussion-task-${access}-refusal.test`, scope.accountId, { encryptionMode: 'plain' });
+        network.setHttpResponder(async (request, init) => {
+            const url = new URL(String(request));
+            const path = url.pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            if (path === '/v1/kv/bulk' && init?.method === 'POST') return json({ values: [] });
+            if (init?.method && init.method !== 'GET') writes.push(path);
+            if (path === taskPath) return json({
+                ...task, version: 1, access, encryptionMode: 'plain', encryptedDataKey: null, ownerDisplayName: 'Task Owner',
+                content: { t: 'plain', v: { ...createTodoItemV1({ id: task.taskId, title: 'Linked Task', owner: responsible }, 1), results: [{ artifactId: 'linked-review', bodyVersion: 1 }] } },
+            });
+            if (url.pathname + url.search === audiencePath) return access === 'view' ? json({ error: 'discussion_publication_read_only' }, 403)
+                : json({ reviewedAudience: 'reviewed-audience', homeReadable: true,
+                    hasUnnamedReaders: false, includesFutureTeamMembers: false, namedReaders: [
+                        { accountId: task.ownerAccountId, name: 'Task Owner' },
+                    ] });
+            if (path === '/v1/discussions') {
+                if (init?.method === 'POST') {
+                    const sent = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init.body)));
+                    expect(sent.firstMessage.mentionedAccountIds).toEqual([responsible]);
+                    return json({ error: 'discussion_task_share_required' }, 403);
+                }
+                return json({ discussions: [], nextCursor: null });
+            }
+            return null;
+        });
+        const { captureActionAccountTransport } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureActionAccountTransport({ serverId: home.id, accountId: home.accountId });
+        const opened = await renderHook(() => useTaskDiscussionCorrection({ task, reviewId: 'linked-review', roundOrdinal: 1, lifetime: account.accountLifetime }));
+        try {
+            await vi.waitFor(() => expect(opened.getCurrent()).toMatchObject({
+                sender: { accountId: task.ownerAccountId, name: 'Task Owner' }, canPost: access === 'edit',
+                ...(access === 'view' ? { errorCode: 'discussion_publication_read_only' } : {}),
+            }));
+            await act(async () => opened.getCurrent().setText(wording));
+            await act(async () => opened.getCurrent().send(wording));
+            expect(opened.getCurrent(), JSON.stringify(network.httpRequests.map(({ method, url }) => [method, new URL(url).pathname]))).toMatchObject({
+                text: wording, hasPendingDelivery: false,
+                errorCode: access === 'view' ? 'discussion_publication_read_only' : 'discussion_task_share_required',
+            });
+            expect(writes).toEqual(access === 'view' ? [] : ['/v1/discussions']);
+        } finally {
+            await opened.unmount();
+            account.dispose();
+        }
+    } finally {
+        await discardSessionDraftPersistenceWrites();
+        resetSessionDraftRepositoryForTests();
+        await clearBrowserRecords();
+        await network.dispose();
+    }
 });

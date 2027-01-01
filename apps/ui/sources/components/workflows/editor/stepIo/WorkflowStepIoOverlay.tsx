@@ -5,6 +5,7 @@ import {
   ScrollView,
   View,
   type LayoutChangeEvent,
+  type ViewStyle,
   type TextInput as NativeTextInput,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -23,6 +24,7 @@ import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/wor
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -33,10 +35,12 @@ import { InlineCode } from '@/components/ui/text/InlineCode';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { InlineTextField } from '@/components/ui/text/InlineTextField';
@@ -64,6 +68,7 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
+import { useRecordFromHereOffer, WorkflowRecordFromHereButton, type WorkflowRecordFromHereStart } from '../recordFromHere/WorkflowRecordFromHere';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../WorkflowBlockActionsMenu';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from '../WorkflowBlockSummary';
 import {
@@ -100,7 +105,7 @@ import {
   createWorkflowTestStepResultPlanner,
   resolveWorkflowStepOccurrencePath,
   workflowEditorBlockIdForRunOccurrence,
-  type WorkflowTestStepResultRead,
+  type WorkflowTestStepResultPlan,
 } from './workflowStepOccurrence';
 
 export type WorkflowStepIoCentreTab = 'step' | 'settings';
@@ -132,7 +137,7 @@ type WorkflowStepIoExpansion = Readonly<{ expanded: boolean; onChange: (expanded
 type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
 type WorkflowStepIoSettings = React.ReactNode | ((navigation: WorkflowStepIoNavigation) => React.ReactNode);
 
-const NO_RESULT_READS: readonly WorkflowTestStepResultRead[] = Object.freeze([]);
+
 const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
 
 function readBlockFacts(
@@ -182,6 +187,12 @@ export function WorkflowStepIoOverlay(
     onCommitChange?: () => void;
     onInsertPromptValue: (blockId: string, value: WorkflowValueReference, label: string) => void;
     editable: boolean;
+    /** One line under the step's kind: what a running Run still takes for it. */
+    stepNote?: React.ReactNode;
+    /** What a document that only reads still offers for the whole step (`WorkflowDocumentStepSlots.actions`). */
+    stepActions?: readonly WorkflowBlockAction[];
+    /** What an empty Output says instead of its own line (`WorkflowDocumentPresentation.outputNote`). */
+    outputNote?: string;
     compact: boolean;
     /** The control that opened it: focus returns here. */
     anchorRef: React.RefObject<View | null>;
@@ -215,6 +226,8 @@ export function WorkflowStepIoOverlay(
     }> | null;
     onTestStep?: (request: WorkflowTestStepRequest) => void;
     testStepPending?: boolean;
+    /** "Record from here" on a step of a test. */
+    recordFromHere?: WorkflowRecordFromHereStart;
     onClose: () => void;
     /** Opens another step in the overlay (its previous and next arrows). */
     onOpenBlock?: (blockId: string) => void;
@@ -230,6 +243,7 @@ export function WorkflowStepIoOverlay(
 ): React.ReactElement | null {
   const { draftStore, blockId, testIDPrefix } = props;
   const id = `${testIDPrefix}-step-io`;
+  const recordOffer = useRecordFromHereOffer(draftStore, blockId, props.recordFromHere);
   const position = useWorkflowEditorSelector(draftStore, (draft) => readStepPosition(draft, blockId));
   const facts = useWorkflowEditorSelector(draftStore, (draft) =>
     readBlockFacts(draft, blockId, props.authoringFacts),
@@ -242,12 +256,13 @@ export function WorkflowStepIoOverlay(
     [occurrencePath],
   );
   const occurrences = useWorkflowStepOccurrences({ runId: props.runId, definition: props.runDefinition, blockId, lifetime: props.runLifetime });
-  const [picked, setPicked] = React.useState<Readonly<{ runId: string | null; invocationId: string }> | null>(null);
+  const [picked, setPicked] = React.useState<Readonly<{ runId: string | null; pathKey: string }> | null>(null);
   const [runPickerOpen, setRunPickerOpen] = React.useState(false);
   const [outputFormat, setOutputFormat] = React.useState<WorkflowStepIoOutputFormat>('preview');
   const selectOutputResult = React.useCallback(() => setOutputFormat('result'), []);
-  const pickedId = picked?.runId === props.runId ? picked?.invocationId : undefined;
-  const found = occurrences.find(occurrence => occurrence.fact.id === pickedId) ?? occurrences[0];
+  // A retry replaces the attempt in the occurrence projection, so keep the selected item by path.
+  const pickedPathKey = picked?.runId === props.runId ? picked?.pathKey : undefined;
+  const found = occurrences.find(occurrence => occurrence.pathKey === pickedPathKey) ?? occurrences[0];
   const cut = props.debugCut && workflowEditorBlockIdForRunOccurrence(props.debugCut.fromOccurrencePath) === blockId
     ? props.debugCut : null;
   const cutPath = cut?.fromOccurrencePath;
@@ -302,22 +317,29 @@ export function WorkflowStepIoOverlay(
   const selectedSeed = !previousSource && invocationId && props.runId && props.canSeedRun
     ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
   const seed = retainedSource?.seed ?? selectedSeed;
+  // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
+  const sourceInputs = retainedSource
+    ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
+    : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
   // Without a Run that reached this step, its earlier results come from the last Run that has them.
   const resultReads = useWorkflowEditorSelector(draftStore, (draft) => {
-    if (!canTestStep || seed !== undefined) return null;
+    if (!canTestStep || (seed !== undefined && pins.length === 0)) return null;
     const planner = createWorkflowTestStepResultPlanner(draft, occurrence);
-    return planner.dynamic ? 'dynamic' : JSON.stringify(planner.plan().reads);
+    if (seed !== undefined) return JSON.stringify(planner.plan(sourceInputs, undefined, pins));
+    return planner.dynamic ? 'dynamic' : JSON.stringify(planner.plan());
   });
-  const neededResults = React.useMemo((): readonly WorkflowTestStepResultRead[] => resultReads === null || resultReads === 'dynamic'
-    ? NO_RESULT_READS : (JSON.parse(resultReads) as WorkflowTestStepResultRead[]).filter(({ occurrencePath }) =>
-      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, occurrencePath))), [pins, resultReads]);
+  const neededResults = React.useMemo((): WorkflowTestStepResultPlan | undefined => {
+    if (resultReads === null || resultReads === 'dynamic') return undefined;
+    const plan = JSON.parse(resultReads) as WorkflowTestStepResultPlan;
+    return { ...plan, reads: plan.reads.filter(({ occurrencePath }) =>
+      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, occurrencePath))) };
+  }, [pins, resultReads]);
   const recentRunIds = React.useMemo(() => [...new Set([...(props.runId === null ? [] : [props.runId]),
     ...props.runChoices.map(run => run.id)])], [props.runChoices, props.runId]);
-  const lastResults = useWorkflowTestStepResults({ enabled: neededResults.length > 0 && !sourceUnresolved,
+  const lastResults = useWorkflowTestStepResults({ enabled: Boolean(neededResults?.reads.length) && !sourceUnresolved,
     needed: neededResults, runIds: recentRunIds, retained: previousSource?.lastResults, lifetime: props.runLifetime });
   const testStepBusy = props.testStepPending === true || lastResults.searching || (sourceUnresolved && props.runHistory.failure === null);
-  const missingResults = neededResults.filter(({ occurrencePath, optional }) =>
-    !optional && !lastResults.results.some(result => sameStrictJsonValue(result.occurrencePath, occurrencePath)));
+  const missingResults = lastResults.missing;
   const [missingResultsAsked, setMissingResultsAsked] = React.useState(false);
   const [kind, name, label, runs, agentId] =
     facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [WorkflowBlockShownKind, string, string, string, string | null]);
@@ -351,6 +373,8 @@ export function WorkflowStepIoOverlay(
         props.onClose();
       },
     }))(removeWorkflowBlockAction(blockEdits, openBlock))]),
+    // What a document that only reads still offers for the step closes this page too: its row says what came of it.
+    ...(props.stepActions ?? []).map(action => ({ ...action, onSelect: () => { action.onSelect(); props.onClose(); } })),
   ];
 
   const editCodeInput = (index: number, reference?: WorkflowValueReference) => {
@@ -415,12 +439,10 @@ export function WorkflowStepIoOverlay(
         invocations={occurrences.map(candidate => candidate.fact)}
         selectedInvocationId={invocationId ?? null}
         onSelectInvocation={selectedId => {
-          if (cut === null) {
-            setPicked({ runId: props.runId, invocationId: selectedId });
-            return;
-          }
           const selected = occurrences.find(candidate => candidate.fact.id === selectedId);
-          if (selected) props.onSelectDebugOccurrence?.({ fromOccurrencePath: selected.path, sourceAttemptId: selectedId });
+          if (!selected) return;
+          if (cut === null) setPicked({ runId: props.runId, pathKey: selected.pathKey });
+          else props.onSelectDebugOccurrence?.({ fromOccurrencePath: selected.path, sourceAttemptId: selectedId });
         }}
         label={invocation => occurrences.find(candidate => candidate.fact.id === invocation.id)?.label ?? t('workflows.run.selectOccurrence')}
         blockKind={kind === 'waitDate' ? 'wait' : kind}
@@ -448,6 +470,7 @@ export function WorkflowStepIoOverlay(
       pins={pins}
       runSelectors={runSelectors}
       runSelectionIncomplete={props.runSelectionIncomplete}
+      emptyNote={props.outputNote}
       testIDPrefix={id}
     />
   );
@@ -460,13 +483,13 @@ export function WorkflowStepIoOverlay(
   const stepNumber = position === null ? null : (JSON.parse(position) as [number])[0];
   const [stepPosition, stepTotal, previousId, nextId] = position === null || props.onOpenBlock === undefined
     ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
-  const stepNames = (reads: readonly WorkflowTestStepResultRead[]) => joinList(reads.map(({ occurrencePath }) => {
-    const producer = findWorkflowBlock(draftStore.get(), occurrencePath.blockId);
-    return producer === null ? occurrencePath.blockId : workflowBlockReferenceLabel(producer);
+  const stepNames = (ids: readonly string[]) => joinList(ids.map(blockId => {
+    const producer = findWorkflowBlock(draftStore.get(), blockId);
+    return producer === null ? blockId : workflowBlockReferenceLabel(producer);
   }));
   const testStepNote = missingResults.length > 0
     ? missingResultsAsked && !lastResults.searching ? t('workflows.run.stepIo.testNeedsResult', { steps: stepNames(missingResults) }) : null
-    : lastResults.results.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(lastResults.results) }) : null;
+    : lastResults.results.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(lastResults.results.map(({ occurrencePath }) => occurrencePath.blockId)) }) : null;
   // The debugged occurrence says beside the name how it ended, in place of the retry it was configured with.
   const debuggedFact = cut === null ? undefined : occurrences.find(({ fact }) => fact.id === invocationId)?.fact;
   const failedAttempt = debuggedFact?.lifecycle === 'failed' ? debuggedFact.attempt : null;
@@ -520,6 +543,7 @@ export function WorkflowStepIoOverlay(
         ) : kindLine === null ? null : (
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
+        {props.stepNote ?? null}
         {sourceEdited ? <Text style={styles.kindLine}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
         {lastResults.unavailable ? (
           <SurfaceStateCard
@@ -543,10 +567,6 @@ export function WorkflowStepIoOverlay(
       setMissingResultsAsked(true);
       return;
     }
-    // A recorded occurrence supplies its accepted inputs even when this editor cannot attach a replay seed.
-    const sourceInputs = retainedSource
-      ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
-      : invocationId ? selectedDetail?.acceptedContext.inputs : undefined;
     const eventSourceRunId = props.useRecordedEventForTest
       ? retainedSource?.eventSourceRunId ?? (selectedDetail?.triggerEventValues?.length ? selectedDetail.run.id : undefined)
       : undefined;
@@ -563,13 +583,21 @@ export function WorkflowStepIoOverlay(
       ...(resultReads === 'dynamic' ? {
         resultSelection: { draft: draftStore.get(), runIds: recentRunIds, lifetime: props.runLifetime },
         lastResults: previousSource?.lastResults,
-      } : neededResults.length === 0 ? {} : { lastResults: lastResults.results }),
+      } : neededResults?.reads.length ? { lastResults: lastResults.results } : {}),
       ...(seed === undefined ? {} : { seed }),
       ...(sourceInputs === undefined ? {} : { sourceInputs }),
       ...(eventSourceRunId === undefined ? {} : { eventSourceRunId }),
       ...(sourceProject === undefined ? {} : { sourceProject }),
     });
   };
+  const recordButton = recordOffer === null ? null : (
+    <WorkflowRecordFromHereButton
+      offer={recordOffer}
+      size={props.compact ? 'normal' : 'small'}
+      onPress={() => props.recordFromHere?.onRecord(blockId)}
+      testID={`${id}-record`}
+    />
+  );
   const headerActions = (
     <>
       {stepPosition === null || phoneRerun ? null : (
@@ -613,6 +641,7 @@ export function WorkflowStepIoOverlay(
         />
       )}
       {cut === null || props.debugRerun == null ? null : <WorkflowDebugRerunButton rerun={props.debugRerun} testID={`${id}-debug-rerun`} />}
+      {props.compact ? null : recordButton}
       <WorkflowBlockActionsMenu blockLabel={label} actions={blockActions} testID={`${id}-actions`} />
     </>
   );
@@ -629,6 +658,7 @@ export function WorkflowStepIoOverlay(
       backLabel={workflowName.length > 0 ? workflowName : t('workflows.page.untitled')}
       header={header}
       headerActions={headerActions}
+      footer={props.compact && recordButton !== null ? <PagePinnedBar testID={`${id}-bar`}>{recordButton}</PagePinnedBar> : null}
       compactNonOutputNotice={canTestStep && sourceUnresolved && props.runHistory.failure !== null
         ? <WorkflowStepIoReadFailure failure={props.runHistory.failure} retry={props.runHistory.retry} />
         : null}
@@ -693,6 +723,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   header?: React.ReactNode;
   /** The subject's own actions: after its heading, or on a pushed page's Back line so a long name keeps its row. */
   headerActions?: React.ReactNode;
+  /** A phone's pinned bar under the open tab; it clears the bottom of the screen itself. */
+  footer?: React.ReactNode;
   /** Recovery for a shared action when the compact frame hides its usual Output notice. */
   compactNonOutputNotice?: React.ReactNode;
   /** A fixed heading's mark and the kind under its name, where the subject brings no `header` of its own. */
@@ -710,13 +742,18 @@ export function WorkflowStepIoFrame(props: Readonly<{
   settingsKind?: string;
   /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
   topInsetPx?: number;
+  /** A portalled host supplies its layer positioning and stacking. */
+  layerStyle?: ViewStyle;
 }>): React.ReactElement {
   const { testID: id, label, outputPane, onSelectOutputResult } = props;
+  const presented = useLayoutPresentationActive();
   const remembered = useWorkflowStepIoPaneWidths();
   // A phone's floating tab bar covers the surface's foot: the open tab ends above it.
   const chromeClearance = useFloatingChromeClearance();
   // A phone's step page hides the route header, so its Back line clears the status bar itself.
   const statusBarInset = useChromeSafeAreaInsets().top;
+  // The Side Chat launcher floats over the line's trailing corner there: the step's own controls end before it.
+  const launcherReservePx = useSideChatLauncherReservePx();
   const { theme } = useUnistyles();
   const [hostWidth, setHostWidth] = React.useState<number | null>(null);
   const [localExpanded, setLocalExpanded] = React.useState(false);
@@ -754,6 +791,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   );
 
   useEscapeLayer({
+    enabled: presented,
     priority: ESCAPE_LAYER_PRIORITIES.overlay,
     focusReturnRef: props.anchorRef,
     onEscape: () => {
@@ -764,8 +802,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const width = Math.round(event.nativeEvent.layout.width);
-    setHostWidth((current) => (current === width ? current : width));
-  }, []);
+    if (presented && width > 0) setHostWidth((current) => (current === width ? current : width));
+  }, [presented]);
 
   const centre =
     centreTab === 'step' && renderStepTab !== null
@@ -776,7 +814,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const header = (
     <>
     {pushed ? (
-      <View testID={`${id}-back-line`} style={[styles.backLine, props.compact ? [styles.headerCompact, { marginTop: statusBarInset }] : null]}>
+      <View testID={`${id}-back-line`} style={[styles.backLine, props.compact ? [styles.headerCompact, { marginTop: statusBarInset }] : null,
+        launcherReservePx > 0 ? { paddingRight: theme.space.s12 + launcherReservePx } : null]}>
         <View style={styles.backLabel}>
           <StepIoBack label={props.backLabel!} onPress={props.onClose} testID={`${id}-close`} />
         </View>
@@ -852,7 +891,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const showsCentre = !tabs || compactTab === 'step' || compactTab === 'settings';
   // Keep the active editor mounted as the frame crosses the column breakpoint.
   const body = (
-    <View style={tabs ? [styles.fill, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null] : styles.columns}>
+    <View style={tabs ? [styles.fill, chromeClearance > 0 && props.footer == null ? { paddingBottom: chromeClearance } : null] : styles.columns}>
       {tabs ? (
         <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
           <SegmentedTabBar<WorkflowStepIoTab>
@@ -931,7 +970,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const flush = tabs || expanded;
   return (
-    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null]} testID={id} onLayout={onLayout}>
+    <View style={[styles.layer, props.layerStyle, props.topInsetPx ? { top: props.topInsetPx } : null, presented ? null : { display: 'none' }]}
+      testID={id} onLayout={onLayout}>
       <FloatingScrim mode="dim" style={styles.fillAbsolute} />
       <Pressable
         style={styles.fillAbsolute}
@@ -966,6 +1006,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
                 {body}
               </WorkflowKindCardLabelTrack.Provider>
             </SidePaneInspectorSections>
+            {props.footer}
           </View>
         </FloatingOverlay>
       </View>

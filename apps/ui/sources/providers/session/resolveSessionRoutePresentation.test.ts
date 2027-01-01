@@ -248,6 +248,16 @@ describe('session route presentation', () => {
         const toNative = resolveSessionRoutePresentation({ phase: 'running', selection: null, appliedSelection: provider,
             transitionPending: true, sources: [source], native: { ...pool, connectedCount: 1 } });
         expect(presentArmedSessionRouteSource(toNative, pool)).toBe('Claude: Work pool');
+        // An account chosen during an answer is next as well; the send control keeps naming armed routes only.
+        const account = { ...pool, accountChanged: true };
+        const onAccount = resolveSessionRoutePresentation({ phase: 'running', selection: null, native: { ...pool, connectedCount: 1 },
+            appliedSelection: { agentTargetKey: 'agent:claude', providerConnectionId: null, modelId: 'opus' } });
+        expect(presentSessionRouteChip(onAccount, account)).toEqual({ label: t('connectedServices.authChip.nextVia', { source: 'Claude: Work pool' }) });
+        expect(presentArmedSessionRouteSource(onAccount, account)).toBeNull();
+        expect(presentSessionRouteChip(switching, account)).toEqual({ label: t('connectedServices.authChip.nextVia', { source: 'DeepSeek' }) });
+        const onProvider = resolveSessionRoutePresentation({ phase: 'running', selection: null, appliedSelection: provider,
+            sources: [source], native: { ...pool, connectedCount: 1 } });
+        expect(presentSessionRouteChip(onProvider, account)).toEqual({ label: t('connectedServices.authChip.runsThrough', { source: 'DeepSeek' }) });
         // The picker heading names a connected account or pool, and keeps its default for the Agent's own sign-in.
         expect(presentNativeRouteSourceLabel(pool)).toBe('Claude: Work pool');
         expect(presentNativeRouteSourceLabel({ label: 'Native', authSource: 'native' })).toBeNull();

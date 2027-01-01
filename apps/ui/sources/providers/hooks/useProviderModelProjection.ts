@@ -1,6 +1,7 @@
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import * as React from 'react';
+import { retainShownModelProjection } from './retainShownModelProjection';
 import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -73,10 +74,14 @@ function useProviderPickerMachineAccess(serverId: string | null | undefined, mac
         });
 }
 
-export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined,
+export function useProviderPickerMachineUsesAccountSources(serverId: string | null | undefined, machineId: string | null | undefined,
     restrictedOnly = false) {
-    const access = useProviderPickerMachineAccess(serverId, machineId);
+    const access = useProviderPickerMachineAccess(serverId, machineId, true);
     return access !== null && (!restrictedOnly || access !== 'full');
+}
+
+export function useProviderPickerMachineIsShared(serverId: string | null | undefined, machineId: string | null | undefined) {
+    return useProviderPickerMachineAccess(serverId, machineId) !== null;
 }
 
 export function useProviderModelProjection(query: Readonly<{
@@ -131,8 +136,9 @@ export function useProviderModelProjection(query: Readonly<{
     const exactRequesterSource = requesterPersonalProjection && !wholeRestrictedPicker;
     const sourceConnectionId = input.sourceConnectionId ?? (exactRequesterSource
         && providerSelection && !('source' in providerSelection) ? providerSelection.providerConnectionId ?? undefined : undefined);
+    // The Agent's own models are not this answer's: choosing one asks the sources nothing new.
     const requestedSelection = (exactRequesterSource && providerSelection?.providerConnectionId !== sourceConnectionId)
-        || ((observeSavedCatalogs || wholeRestrictedPicker) && providerSelection?.providerConnectionId === null)
+        || providerSelection?.providerConnectionId === null
         ? undefined : providerSelection;
     const requestedFavorites = exactRequesterSource
         ? input.favoriteSelections?.filter(ref => ref.providerConnectionId === sourceConnectionId)
@@ -204,15 +210,17 @@ export function useProviderModelProjection(query: Readonly<{
 
     useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, scopeKey);
     const error = stateMatchesScope ? state.error : null;
-    // Choosing a model of a connected account also asks for that account's list. Until it answers, the rows the
-    // model was picked from stay in view; `data` and `status` keep saying that this question has no answer yet.
-    const askedKey = modelProjectionScopeKey({ ...input, connectedServices: undefined, sourceConnectionId, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
-    const lastAnswerRef = React.useRef<{ askedKey: string; data: ProjectionSuccess } | null>(null);
-    if (!scopeEnabled || lastAnswerRef.current?.askedKey !== askedKey) lastAnswerRef.current = null;
-    if (scopeEnabled && display) lastAnswerRef.current = { askedKey, data: display };
-    const lastAnswer = lastAnswerRef.current?.data ?? null;
-    const shownData = display ?? (scopeEnabled && !error && lastAnswer && currentSelection
-        && projectionContainsVisibleSelection(lastAnswer, sessionModelSelectionKey(currentSelection)) ? lastAnswer : null);
+    // Choosing a model or a favorite can ask the same sources again. The rows on screen stay until each source
+    // answers; `data` and `status` keep saying that this question has no answer yet.
+    const askedKey = modelProjectionScopeKey({ ...input, connectedServices: undefined, sourceConnectionId, selectionKey: '', favoriteKeys: [], accountScopeKey, credentialKey });
+    const shownRef = React.useRef<{ askedKey: string; scopeKey: string; snapshot: typeof snapshot; data: ProjectionSuccess | null } | null>(null);
+    if (!scopeEnabled || shownRef.current?.askedKey !== askedKey) shownRef.current = null;
+    // The snapshot owner withdrew this answer with the sign-in or access it was read under.
+    if (!snapshot && shownRef.current?.snapshot && shownRef.current.scopeKey === scopeKey) shownRef.current = null;
+    if (scopeEnabled && (!shownRef.current || shownRef.current.snapshot !== snapshot || shownRef.current.scopeKey !== scopeKey)) {
+        shownRef.current = { askedKey, scopeKey, snapshot, data: retainShownModelProjection(shownRef.current?.data ?? null, display, data !== null) };
+    }
+    const shownData = shownRef.current?.data ?? null;
     const loading = active && scopeEnabled
         && (resolution.kind === 'resolving' || resolution.kind === 'bound')
         && (!ready || !stateMatchesScope || state.loading);
@@ -289,14 +297,13 @@ export function useProviderModelProjection(query: Readonly<{
                 : null;
             const saved = await describeProviderModels({
                 // Keep the refresh discriminator correlated with its required machine.
-                ...(forceRefresh && input.machineId && !wholeRestrictedPicker && !fullEncryptedGuestPicker
+                ...(forceRefresh && input.machineId && !requesterPersonalProjection && !fullEncryptedGuestPicker
                     ? { machineId: input.machineId, forceRefresh: true as const }
                     : input.machineId ? { machineId: input.machineId } : {}),
                 serverId: input.serverId,
                 agentTargetKey: input.agentTargetKey,
                 ...(input.mode ? { mode: input.mode } : {}),
-                ...(requestedSelection && !(fullEncryptedGuestPicker && requestedSelection.providerConnectionId === null)
-                    ? { currentSelection: requestedSelection } : {}),
+                ...(requestedSelection ? { currentSelection: requestedSelection } : {}),
                 ...(sourceConnectionId ? { sourceConnectionId } : {}),
                 ...(savedInput.connectedServices ? { connectedServices: savedInput.connectedServices } : {}),
                 ...(savedInput.includeSavedConnections ? { includeSavedConnections: true as const } : {}),
@@ -381,7 +388,7 @@ export function useProviderModelProjection(query: Readonly<{
         ready,
         input.agentTargetKey,
         scopeEnabled,
-        wholeRestrictedPicker,
+        requesterPersonalProjection,
         fullGuestPicker,
         sourceConnectionId,
         input.machineId,
@@ -461,9 +468,9 @@ export function useProviderModelProjection(query: Readonly<{
         data, error,
         /** Settled rows with completed source observations overlaid while the batch is pending. Display only. */
         shownData,
-        refreshFailures: display?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
+        refreshFailures: shownData?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
         combinedProjectionRequested,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
-    }), [data, shownData, display, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
+    }), [data, shownData, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
 }

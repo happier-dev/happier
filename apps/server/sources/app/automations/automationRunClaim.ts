@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { automationRunWithoutExecutionWhere } from './automationPersistenceSelect';
@@ -10,6 +11,11 @@ export function expectedRunTriggerCauseWhere(expectedTriggerKind?: AutomationTri
         ? { causeKind: "trigger" as const, causeTriggerKind: expectedTriggerKind }
         : {};
 }
+
+/** A Run stays taken after its claim is released. */
+export const automationRunTakenWhere = {
+    OR: [{ claimedAt: { not: null } }, { attempt: { gt: 0 } }],
+} satisfies Prisma.AutomationRunWhereInput;
 
 /** An attempt survives a release of the original claim. */
 export function hasAutomationRunBeenTaken(run: Readonly<{ claimedAt: Date | null; attempt: number }>): boolean {

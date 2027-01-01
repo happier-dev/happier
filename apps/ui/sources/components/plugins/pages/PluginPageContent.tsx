@@ -1,12 +1,11 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import { DefaultBackButton } from '@/components/navigation/Header';
 import { ownChromeHeaderLeft, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiSetUnsavedChangesRequestV1Schema, type PluginUiOpenPageMachinePickerRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { Platform, View } from 'react-native';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
-import { NativeDestinationIdentityContext, useDestinationInstanceIdentity, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
+import { NativeDestinationIdentityContext, useDestinationInstance, useDestinationInstanceIdentity, type OpenTemporaryWorkspacePage } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { useIsAppDestinationRootPath } from '@/components/appShell/destinations/useCompactAppDestinations';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -23,6 +22,7 @@ import {
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
+import { DetailPlaceBack } from '@/components/plugins/surfaces/pluginPageBar';
 import {
     PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
@@ -41,6 +41,7 @@ import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/bo
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { createPluginSurfaceLaunchAuthority, resolveSelectedPluginSurfaceLaunchAuthority } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import { isPluginSurfaceMachineBound, usePluginSurfaceExecutionOrigin } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
+import { useSavedViewExecutionPlacement } from '@/components/plugins/surfaces/useSavedViewExecutionPlacement';
 import { t } from '@/text';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginDetailNavigation } from './pluginDetailNavigation';
@@ -93,6 +94,8 @@ function PluginPageRouteActions(props: Readonly<{
     surfaceTarget?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['surfaceTarget'];
     contextualExecutionTarget?: React.ComponentProps<typeof PluginSurfacePlacementHost>['contextualExecutionTarget'];
     accountLifetime: PluginUiProjectionCurrentness['accountLifetime'];
+    automaticPlacement?: Parameters<typeof usePluginSurfaceExecutionOrigin>[0]['automaticPlacement'];
+    hostedSavedView: boolean;
     pagePicker: PluginOriginPagePicker;
     renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
@@ -100,7 +103,7 @@ function PluginPageRouteActions(props: Readonly<{
     itemOpen: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
-    const needsMachineExecution = !!props.page && isPluginSurfaceMachineBound({
+    const needsMachineExecution = !props.hostedSavedView && !!props.page && isPluginSurfaceMachineBound({
         pluginId: props.pluginId,
         surface: props.page.placement,
         projection: props.projection,
@@ -114,6 +117,7 @@ function PluginPageRouteActions(props: Readonly<{
         enabled: needsMachineExecution,
         includeMachineCandidates: !fixedMachine,
         contextualTarget: props.contextualExecutionTarget,
+        automaticPlacement: props.automaticPlacement,
         surfaceTarget: props.page?.placement.target.kind === 'project' ? props.surfaceTarget : undefined,
     });
     const actionAuthority = fixedMachine && needsMachineExecution
@@ -299,6 +303,11 @@ export function PluginPageContent(props: Readonly<{
     });
     // A companion opened from this page shows the page's own entity: its launch input and current location.
     const pageLaunchInput = props.joinedArtifact ? signedInLinkLaunchInput : launch?.input;
+    const viewPlacement = useSavedViewExecutionPlacement({
+        surface: page?.target.kind === 'app' && !props.joinedArtifact && props.contextualExecutionTarget === undefined
+            ? { pluginId: props.pluginId, localId: props.localId } : undefined,
+        subPath: props.subPath, launchInput: pageLaunchInput, account: accountLifetime, active: isVisible && pageIsLive,
+    });
     const surfaceInput = React.useMemo(() => ({
         ...(pageLaunchInput === undefined ? {} : { launchInput: pageLaunchInput }), subPath: props.subPath,
         ...(props.reviewContext ? { review: props.reviewContext } : {}),
@@ -472,7 +481,7 @@ export function PluginPageContent(props: Readonly<{
         () => resolvePluginPageHeaderActions(page),
         [page],
     );
-    const activePageForHeader = pageIsLive ? page : null;
+    const activePageForHeader = pageIsLive && !viewPlacement.errorCode ? page : null;
     // The page owns its picker and hands it to the Machine chip the bar mounts, outside the page's providers.
     const pageIdentity = JSON.stringify([accountLifetime?.scope?.serverId, accountLifetime?.scope?.accountId, props.pluginId, props.localId]);
     const pagePicker = usePluginMachineExecutionOriginPagePickerState(props.pluginId, pageIdentity);
@@ -521,6 +530,8 @@ export function PluginPageContent(props: Readonly<{
         surfaceTarget={props.projectContext?.target}
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
+        automaticPlacement={viewPlacement.target}
+        hostedSavedView={viewPlacement.hosted}
         headerActions={activePageForHeader && openSurface && pageHeaderActions.length > 0 && page?.headerStyle !== 'canvas' ? {
             actions: pageHeaderActions,
             page: activePageForHeader,
@@ -544,6 +555,8 @@ export function PluginPageContent(props: Readonly<{
         releaseChoices?.length,
         renderAccountReleaseChoice,
         props.contextualExecutionTarget,
+        viewPlacement.target,
+        viewPlacement.hosted,
         props.pluginId,
         props.projectContext?.target,
         phoneTitleChrome,
@@ -556,14 +569,21 @@ export function PluginPageContent(props: Readonly<{
     const hosted = useDestinationInstanceKey() !== null;
     // Back names and opens the list the entry stands in: Tasks and PRs & Issues are two views of one page.
     const { entryDismissHref } = props;
-    const backLabel = chromeTitle ?? undefined;
+    // Opened from somewhere else, Back returns there instead, so it says that name. Where the history doesn't know the
+    // place behind, a page that declared its list as the way back names that list; otherwise Back names nothing.
+    const instance = useDestinationInstance();
+    const canLeave = phoneEntry && router.canGoBack();
+    const origin = canLeave && instance ? instance.navigation?.readBackPlace?.(instance.ref) : undefined;
+    const returnsToPage = origin ? origin.target.kind === instance?.ref.kind : !canLeave || pageBackStep;
+    const backLabel = (returnsToPage ? chromeTitle : origin?.title) ?? undefined;
     const takeEntryBack = React.useCallback(() => {
         if (consumePageBack()) return;
         if (router.canGoBack()) router.back();
         else router.replace((entryDismissHref ?? rootPath) as Parameters<typeof router.replace>[0]);
     }, [consumePageBack, entryDismissHref, rootPath, router]);
-    const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={backLabel} onPress={takeEntryBack} />,
-        [backLabel, takeEntryBack]);
+    const [entryPlace, publishEntryPlace] = React.useState<React.ComponentProps<typeof DetailPlaceBack>['place'] | null>(null);
+    const headerFallbackLeft = React.useCallback(() => <DetailPlaceBack label={backLabel} press={takeEntryBack} place={entryPlace ?? []} />,
+        [backLabel, entryPlace, takeEntryBack]);
     // A phone's main screen opened from More, and not kept on the bar, leads back from its head: the same rule and the
     // same Back as the App's own such screens.
     const destinationBack = usePhoneDestinationBack('plugin-app-page:back');
@@ -621,7 +641,7 @@ export function PluginPageContent(props: Readonly<{
     const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId} picker={pagePicker}
         accountScope={accountLifetime?.scope ?? null} visible={isVisible}
         contextualTarget={props.contextualExecutionTarget ?? undefined}
-        demandProjection={props.subPath !== null && (!page || (!page.disabledReason && isPluginSurfaceMachineBound({
+        demandProjection={!viewPlacement.hosted && props.subPath !== null && (!page || (!page.disabledReason && isPluginSurfaceMachineBound({
             pluginId: props.pluginId, surface: page.placement, projection: projection.pluginUiProjection,
             contextualTarget: props.contextualExecutionTarget,
         })))}
@@ -704,7 +724,7 @@ export function PluginPageContent(props: Readonly<{
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges canvas={canvasPage}>
                     {renderAccountReleaseChoice()}
-                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
+                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation} publishPlace={phoneEntry ? publishEntryPlace : undefined}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}
@@ -715,11 +735,20 @@ export function PluginPageContent(props: Readonly<{
                         anchorRef={canvasAnchorRef} anchor={canvasAnchor} /> : null}
                     <PluginPageNavigationContext.Provider value={detailNavigation.projection}>
                     <PluginPageCanvasChromeContext.Provider value={canvasChrome}>
-                    <PluginSurfacePlacementHost
+                    {viewPlacement.errorCode ? <PluginSurfaceFallback
+                        testID="plugin-app-page-unavailable"
+                        subjectName={headerTitle}
+                        reasonCode={viewPlacement.errorCode}
+                        onRetry={viewPlacement.retry}
+                    /> : viewPlacement.pending ? <PluginSurfaceFallback
+                        testID="plugin-app-page-loading" state="loading"
+                    /> : <PluginSurfacePlacementHost
                         // Keeps the page's name and loading frame up while the host's code arrives, as the host itself does next.
                         codeFallback={<PluginSurfaceFallback testID="plugin-app-page-loading" state="loading" />}
                         placement={page.placement}
                         contextualExecutionTarget={props.contextualExecutionTarget}
+                        automaticPlacement={viewPlacement.target}
+                        hostedSavedView={viewPlacement.hosted}
                         projectContext={props.projectContext}
                         deploymentEnvironment={props.deploymentEnvironment}
                         isHostCurrent={props.isHostCurrent}
@@ -741,7 +770,7 @@ export function PluginPageContent(props: Readonly<{
                         webRecoveryAction={webRecoveryAction}
                         projectionInteractionEnabled={projection.phase === 'current'
                             && projection.interactionEnabled}
-                    />
+                    />}
                     </PluginPageCanvasChromeContext.Provider>
                     </PluginPageNavigationContext.Provider>
                     </PluginPageIdentityHeaderProvider>

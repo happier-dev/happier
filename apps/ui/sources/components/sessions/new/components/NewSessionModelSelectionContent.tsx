@@ -24,7 +24,7 @@ import {
     findSessionModelProjectionRow,
     type SessionModelProjectionGroup,
 } from '@/components/sessions/modelPicker/buildSessionModelPickerSections';
-import { SessionModelPicker } from '@/components/sessions/modelPicker/SessionModelPicker';
+import { SessionModelPicker, type SessionModelPickerProps } from '@/components/sessions/modelPicker/SessionModelPicker';
 import {
     sessionModelSelectionKey,
     sessionModelPickerValueFromRef,
@@ -91,6 +91,7 @@ export type NewSessionModelSelectionContentProps = Readonly<{
     providerProjectionResolving?: boolean;
     providerProjectionError?: ProviderErrorV1 | null;
     providerProjectionFailures?: readonly DaemonProviderModelProjectionRefreshFailureV1[];
+    pendingAccountSources?: SessionModelPickerProps['pendingAccountSources'];
     retryProviderProjection?: (() => Promise<void> | void) | null;
     providerProjectionApproval?: ProviderPendingApproval | null;
     combinedProjection?: React.ComponentProps<typeof SessionModelPicker>['combinedProjection'];
@@ -313,6 +314,7 @@ export function NewSessionModelSelectionContent(props: NewSessionModelSelectionC
             providerProjectionResolving={props.providerProjectionResolving}
             projectionError={props.providerProjectionError}
             projectionFailures={props.providerProjectionFailures}
+            pendingAccountSources={props.pendingAccountSources}
             retryProjection={props.retryProviderProjection}
             projectionApproval={props.providerProjectionApproval}
             combinedProjection={props.combinedProjection}

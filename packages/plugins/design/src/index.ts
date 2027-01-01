@@ -1,10 +1,12 @@
 export { PLUGIN_MANIFEST, manifest, activate, collectionMigrations } from './manifest.js';
 export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
-export { DesignPreviewListResultSchema } from './actions/designPreviewContracts.js';
+export { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from './actions/designPreviewContracts.js';
+export { readHomeDesignPreviewWorkArtifactId } from './actions/designPreviewSources.js';
 export { DesignProposalCreateResultSchema } from './actions/designProposalContracts.js';
 export { DESIGN_STUDIO_ID } from './ui/designPage.js';
 export { designStudioSystemCommentPath, designStudioSystemsPath, resolveDesignStudioArtifactPath } from './ui/designStudioRoutes.js';
 export { runDesignRenderAction, type DesignRenderEffects } from './actions/designRenderActions.js';
-export { prepareDesignLivePageRoundAttachment, type DesignLivePageVisitorTest, prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest, visitorTestImplementMessage } from './actions/designVisitorTest.js';
+export { prepareDesignLivePageRoundAttachment, type DesignLivePageVisitorTest, prepareDesignVisitorTestHandoff, visitorTestImplementMessage } from './actions/designVisitorTest.js';
+export { prepareSavedDesignVisitorTest } from './actions/designSavedVisitorTest.js';
 export { readDesignHandoff } from './ui/designMessages.js';
 export { compileSavedDesignCover } from './ui/native/compileDesignWorkCover.js';

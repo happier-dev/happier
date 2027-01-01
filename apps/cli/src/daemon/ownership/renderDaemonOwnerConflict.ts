@@ -34,8 +34,15 @@ function buildOwnerDetails(owner: CurrentDaemonOwner): string[] {
 export function renderDaemonOwnerConflict(params: Readonly<{
   intent: DaemonOwnerConflictIntent;
   owner: CurrentDaemonOwner;
+  reason?: 'protected-release-owner';
 }>): Readonly<{ title: string; lines: readonly string[] }> {
   const owner = params.owner;
+  if (params.reason === 'protected-release-owner') {
+    return {
+      title: `Happier ${owner.state.startedWithCliVersion} is running here and stays as it is. To use this version beside it, open a normal terminal, or choose another folder with HAPPIER_HOME_DIR.`,
+      lines: [],
+    };
+  }
   const details = buildOwnerDetails(owner);
 
   if (params.intent === 'session-autostart') {
@@ -47,15 +54,11 @@ export function renderDaemonOwnerConflict(params: Readonly<{
           : 'A different relay owner already owns this relay.',
       lines: [
         ...details,
+        'This command uses the one that is already running.',
         owner.serviceManaged
-          ? 'Happier will continue without switching it.'
+          ? `Use \`${readCliToolName()} doctor repair\` if you want to switch the background service to this installation.`
           : owner.serviceManaged === false
-            ? 'Happier will continue without starting another relay runtime.'
-            : 'Happier will continue without changing the current relay owner.',
-        owner.serviceManaged
-          ? `Use \`${readCliToolName()} service restart\` if you want to switch the background service to this installation.`
-          : owner.serviceManaged === false
-            ? `Use \`${readCliToolName()} daemon restart\` if you want to replace the current manual relay runtime.`
+            ? `Use \`${readCliToolName()} daemon restart --takeover\` if you want to replace it with this installation.`
             : 'Restart the current relay owner before trying to switch this invocation.',
       ],
     };

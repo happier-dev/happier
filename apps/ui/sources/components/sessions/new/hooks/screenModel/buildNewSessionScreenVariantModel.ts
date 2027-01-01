@@ -20,7 +20,7 @@ import type {
 import { presentNewSessionManagedRun } from './newSessionManagedRun';
 import { buildSessionIsolationProgressBadge } from './sessionIsolationProgressBadge';
 import { buildSessionAuthoringCredentialOperands } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
-import { credentialShareApprovalLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
+import { credentialShareApprovalLabel, teamModelPayerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveCapturedTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -61,8 +61,9 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         selection: getActionSpec('session.spawn_new').approvalPresentation?.teamCredentialSources?.(actionArgs),
         context: { serverId: params.creationReview.serverId, teamCredentialPresentation: params.creationReview.teamCredentialPresentation },
     }) : [];
-    // The signed and inline Start reviews describe the same selected sources.
-    const creationReviewSummary = [params.carriedOver, ...selectedSources.map(credentialShareApprovalLabel), params.creationReview?.inheritedConsequence]
+    const modelResourceId = actionArgs?.teamCredentialBindings?.find(({ slot }) => slot.kind === 'provider_model')?.resourceId;
+    // The signed and inline Start reviews describe the same selected sources; here the model's also says who pays.
+    const creationReviewSummary = [params.carriedOver, ...selectedSources.map((source) => source.resourceId === modelResourceId ? teamModelPayerLabel(source) : credentialShareApprovalLabel(source)), params.creationReview?.inheritedConsequence]
         .filter(Boolean).join(' ') || null;
     // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
     // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.

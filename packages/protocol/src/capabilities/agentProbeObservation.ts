@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AgentModelSearchRankSchema, ProviderModelDescriptorV1Schema } from '../models/descriptor.js';
 import { ProbedCatalogOptionSchema } from './probedCatalogOption.js';
@@ -37,10 +38,10 @@ export const AgentModelsProbeObservationSchema = lazyZodSchema(() => z.strictObj
   ...AgentProbeObservationFields,
   availableModels: z.readonly(z.array(AgentProbeModelSchema)),
   /** Requested, uncached native default observed alongside a complete model catalog. */
-  configuredDefaultModel: z.optional(z.strictObject({
+  configuredDefaultModel: z.optional(createAnswerReadSchema(z.strictObject({
     cwd: z.string().check(z.trim(), z.minLength(1)),
     modelId: NonBlankOpaqueIdentifierSchema,
-  })),
+  }))),
   supportsFreeform: z.boolean(),
   observedAt: z.optional(z.number().check(z.nonnegative())),
   refreshError: z.optional(z.boolean()),

@@ -1,22 +1,23 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
 import { packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, lstat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1, formatSavedSecretCatalogReferenceV1, sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1, verifyMachineInstallationProof } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, formatSavedSecretCatalogReferenceV1, sealEncryptedDataKeyEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   projectDeploymentPreparationAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, MachineConnectorSecretGrantInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -200,7 +201,7 @@ else if (args.includes('show')) {
           desiredRevision: review.desiredRevision, recipePlans: review.recipePlans }] });
       const publisherMachineId = 'remote-workflow-publisher';
       const publisherInstallationId = 'remote-workflow-publisher-installation';
-      const publisherKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+      const publisherKeys = installationKeyPairFixture(new Uint8Array(32).fill(43));
       expect(publisherMachineId).not.toBe(fixture.machine.id);
       const accountId = grantee ? 'grantee' : 'alice';
       const parent = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-setup-parent', binding: {

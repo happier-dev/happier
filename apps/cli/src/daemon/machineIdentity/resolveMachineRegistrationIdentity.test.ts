@@ -1,8 +1,8 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 function createJwt(sub: string): string {
@@ -68,6 +68,7 @@ describe('resolveMachineRegistrationIdentity', () => {
             const { resolveMachineRegistrationIdentity } = await import('./resolveMachineRegistrationIdentity');
 
             const identity = await resolveMachineRegistrationIdentity({
+                row: null,
                 machineId: 'machine-new',
                 token: createJwt('account-1'),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array([1, 2, 3])),
@@ -76,10 +77,11 @@ describe('resolveMachineRegistrationIdentity', () => {
             expect(identity).toEqual(expect.objectContaining({
                 installationId: expect.any(String),
                 installationPublicKey: expect.any(String),
+                installationMlDsa65PublicKey: expect.stringMatching(/^[A-Za-z0-9_-]{2603}$/u),
                 installationXWingPublicKey: expect.stringMatching(/^[A-Za-z0-9_-]{1622}$/u),
                 installationProof: expect.objectContaining({
                     version: 1,
-                    algorithm: 'ed25519',
+                    algorithm: 'ml-dsa-65',
                     signature: expect.any(String),
                 }),
                 replacesMachineId: 'machine-old',
@@ -89,13 +91,15 @@ describe('resolveMachineRegistrationIdentity', () => {
             }));
             expect(identity.payload).toHaveProperty('installationXWingPublicKey', identity.installationXWingPublicKey);
             expect(await resolveMachineRegistrationIdentity({
+                row: null,
                 machineId: 'machine-new', token: createJwt('account-1'),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array([1, 2, 3])),
-            })).toEqual(identity);
+            })).toEqual({ ...identity, installationProof: { ...identity.installationProof, signature: expect.any(String) } });
+            if (identity.installationProof.algorithm !== 'ml-dsa-65') throw new Error('Expected the ML-DSA-65 proof');
             expect(verifyMachineInstallationProof({
                 payload: identity.payload,
                 proof: identity.installationProof,
-                publicKey: identity.installationPublicKey,
+                publicKey: identity.installationMlDsa65PublicKey,
             })).toBe(true);
         } finally {
             rmSync(homeDir, { recursive: true, force: true });

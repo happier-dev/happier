@@ -37,21 +37,23 @@ export async function openWorkflowNavigationCustomizer(model: WorkflowNavigation
  * What the page navigation shows: the phone strip of pages placed on top, the page tabs, or nothing.
  * The one decision both the navigation and a row that holds it read, so an empty row never keeps its space.
  */
-function useWorkflowPageNavigationContent(navigation: ReturnType<typeof useWorkflowNavigation>, phone: boolean) {
+function useWorkflowPageNavigationContent(navigation: ReturnType<typeof useWorkflowNavigation>, phone: boolean, inPage = false) {
     const experience = useSetting('mobileWorkspaceExperienceV1');
     const { model } = navigation;
     const placement = useDetailPhonePlacement(model.items, workflowNavigationAddress(model.pageKind, 'phone'), model.pageKind);
-    if (phone && experience === 'cockpit') return placement.topPages.length ? { kind: 'strip' as const, topPages: placement.topPages } : null;
+    if (phone && !inPage && experience === 'cockpit') return placement.topPages.length ? { kind: 'strip' as const, topPages: placement.topPages } : null;
     if (navigation.pages.length <= 1) return null;
     return { kind: 'tabs' as const, pages: phone ? navigation.pages : navigation.placements.pinned };
 }
 
-export function useWorkflowPageNavigationShown(navigation: ReturnType<typeof useWorkflowNavigation>, phone: boolean): boolean {
-    return useWorkflowPageNavigationContent(navigation, phone) !== null;
+export function useWorkflowPageNavigationShown(navigation: ReturnType<typeof useWorkflowNavigation>, phone: boolean, inPage = false): boolean {
+    return useWorkflowPageNavigationContent(navigation, phone, inPage) !== null;
 }
 
 export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation(props: Readonly<{
     navigation: ReturnType<typeof useWorkflowNavigation>; phone: boolean; onSelect: (id: string) => void; testIDPrefix: string;
+    /** On a phone without its own bar the pages stand in the page. */
+    inPage?: boolean;
     /**
      * `band`: the editor's tool band carries the views as a compact segmented switch among its actions (lab
      * workflow-canvas-v2 `wc-eh`); `tabs` (default): the page's own row of tabs.
@@ -60,7 +62,7 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
 }>) {
     const { theme } = useUnistyles();
     const { model, placements } = props.navigation;
-    const content = useWorkflowPageNavigationContent(props.navigation, props.phone);
+    const content = useWorkflowPageNavigationContent(props.navigation, props.phone, props.inPage);
     if (content === null) return null;
     if (content.kind === 'strip') {
         const strip = <PhonePageStripView tabs={content.topPages.map(detailNavigationTab)}
@@ -68,7 +70,8 @@ export const WorkflowPageNavigation = React.memo(function WorkflowPageNavigation
         return model.pageKind === 'workflowEditor' ? <WorkflowEditorPhoneViewStrip>{strip}</WorkflowEditorPhoneViewStrip> : strip;
     }
     const tab = (item: WorkflowNavigationModel['items'][number]) => ({ id: item.id, label: item.title,
-        icon: <Icon name={item.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+        // Within a phone's page the words need the width.
+        ...(props.inPage ? {} : { icon: <Icon name={item.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }),
         disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined });
     const band = props.presentation === 'band';
     const visitor = band ? resolveNavigationVisitor(content.pages, placements.overflow, item => item.id === model.activeId) : null;

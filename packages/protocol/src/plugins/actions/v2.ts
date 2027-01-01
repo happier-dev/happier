@@ -19,7 +19,7 @@ import {
 import type { ActionDefinitionSlashV1 } from '../../actions/actionDefinitionV1.js';
 import { ActionContextualDefaultsSchema } from '../../actions/contextualDefaults.js';
 import { ActionReturnsContentV1Schema, ActionToolExposureSchema, type ActionExecutionPlacement } from '../../actions/metadata.js';
-import { InputPredicateSchema } from '../../inputs/inputPredicates.js';
+import { InputPredicateSchema, readInputPredicatePaths } from '../../inputs/inputPredicates.js';
 import { PluginSubjectProjectionV1Schema } from './subjectProjectionV1.js';
 export { PluginSubjectProjectionV1Schema, type PluginSubjectProjectionV1 } from './subjectProjectionV1.js';
 import { ActionOperationDeclarationV1Schema } from '../../actions/operations/v1.js';
@@ -31,7 +31,7 @@ import {
   type ActionInputWidget,
   type ActionInputHints,
 } from '../../actions/actionInputHints.js';
-import { declaresTraversableObjectInput, isExactOrNullableConnectedAccountSelectionInputLeaf, hasValidPurposeBindingInputLeaves, purposeBindingIdentityIssues, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
+import { declaresTraversableObjectInput, isExactOrNullableConnectedAccountSelectionInputLeaf, hasValidPurposeBindingInputLeaves, purposeBindingIdentityIssues, readConnectedAccountPurposeBindingSelectors, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
 export { hasValidPluginConnectedAccountPurposeBindingsV2, PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE, readRetainedAccountSelectionIssue, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
 import { PluginHostAccessRequestIdV2Schema, PluginOptionalStringSchema } from '../_shared.js';
 import {
@@ -253,6 +253,8 @@ export const PluginActionConfirmationInputFieldV2Schema = lazyZodSchema(() => z.
   title: PluginActionConfirmationTitleV2Schema,
   /** Stands above a folded question's Details line. It only lifts this field: every other one stays readable under Details. */
   lead: z.optional(z.literal(true)),
+  /** A person may replace this top-level operand when approving a retained daemon Action. */
+  editable: z.optional(z.literal(true)),
   /** An authored reading of exact string values. The admitted operand remains unchanged. */
   valueLabels: z.optional(z.record(z.string(), PluginActionConfirmationTitleV2Schema)),
   preview: z.optional(z.strictObject({
@@ -570,8 +572,35 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
         : 'Connected Account purposes must map to exactly one credential selection.' });
   }
   const traversableInputSchema = declaresTraversableObjectInput(inputSchema) ? inputSchema : undefined;
+  const immutableApprovalPaths = [
+    value.sessionTarget?.field,
+    typeof value.approvalScope !== 'object' ? undefined
+      : value.approvalScope.kind === 'artifact' ? value.approvalScope.field : value.approvalScope.identityField,
+    ...purposeBindings.flatMap(binding => readConnectedAccountPurposeBindingSelectors(binding).allPaths),
+    ...readInputPredicatePaths(value.readOnly),
+    ...readInputPredicatePaths(value.changesAccount),
+    ...readInputPredicatePaths(value.readsAccountContent),
+    ...(value.confirmationWhen && 'presentUserUi' in value.confirmationWhen
+      ? Object.values(value.confirmationWhen).flatMap(readInputPredicatePaths)
+      : readInputPredicatePaths(value.confirmationWhen)),
+    ...readInputPredicatePaths(value.confirmation?.variant?.when),
+  ];
   const checkConfirmationFields = (fields: readonly PluginActionConfirmationInputFieldV2[] | undefined, prefix: readonly string[]) => {
     fields?.forEach((field, index) => {
+      if (field.editable && (value.execution.target !== 'daemon' || value.approvalInputCustody === 'live_only'
+        || field.path.includes('.') || field.path.includes('[')
+        || immutableApprovalPaths.some(path => path?.split(/[.\[]/, 1)[0] === field.path)
+        || readActionSecretInputPaths(value, undefined, { includeInactive: true }).some(secret => {
+          const segments = secret.split('.');
+          return matchesConfidentialInputPath(segments, [field.path])
+            || matchesConfidentialInputPath(segments.slice(0, 1), [field.path]);
+        }))) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...prefix, 'inputFields', index, 'editable'],
+          message: 'Editable approval operands must be public top-level daemon inputs outside routing, credentials and policy.',
+        });
+      }
       const parent = field.path.split('.').slice(0, -1).join('.');
       for (const accountPath of field.preview?.accountPaths ?? []) {
         const leaves = traversableInputSchema && resolveDeclaredInputLeaves(traversableInputSchema, accountPath, 'review-field');

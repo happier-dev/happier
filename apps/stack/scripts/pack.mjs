@@ -1442,6 +1442,9 @@ async function validatePublicationApiGovernance({
   profileId,
   runCaptureImpl,
   sandboxPackDir,
+  sandboxRoot,
+  manifest,
+  parsePackageNameSegments,
   env,
 }) {
   const extractionRoot = await mkdtemp(join(tmpdir(), 'hstack-pack-api-governance-'));
@@ -1450,6 +1453,30 @@ async function validatePublicationApiGovernance({
       cwd: sandboxPackDir,
       env,
     });
+    // Give the compiler the independent packages an installed consumer
+    // resolves. Bundled declarations must still come from the tarball.
+    const { PUBLIC_SURFACE_PROGRAM_OPTIONS } = await import(
+      '../../../scripts/api-governance/publicDeclarationReport.mjs'
+    );
+    const bundledNames = new Set(readBundledDependencyNames(manifest));
+    // Types of a package that only the authors install stay out, so a public
+    // declaration that needs them still shows up here.
+    const declaredNames = collectExternalPackageDependencyNames(manifest);
+    const externalNames = new Set([
+      ...declaredNames,
+      ...[...declaredNames, ...PUBLIC_SURFACE_PROGRAM_OPTIONS.types]
+        .filter((name) => !name.startsWith('@')).map((name) => `@types/${name}`),
+    ]);
+    for (const name of externalNames) {
+      if (name === manifest.name || bundledNames.has(name)) continue;
+      const segments = parsePackageNameSegments(name);
+      const local = join(sandboxPackDir, 'node_modules', ...segments);
+      const source = await pathExists(local) ? local : join(sandboxRoot, 'node_modules', ...segments);
+      if (!(await pathExists(source))) continue;
+      const destination = join(extractionRoot, 'node_modules', ...segments);
+      await mkdir(dirname(destination), { recursive: true });
+      await linkExternalNodeModuleEntry(source, destination);
+    }
     const packageRoot = join(extractionRoot, 'package');
     const { renderApiGovernanceSummary } = await import('../../../scripts/api-governance/apiGovernance.mjs');
     const { runRepositoryApiGovernance } = await import(
@@ -1508,6 +1535,7 @@ async function validatePublicationTarball({
   tarPaths,
   runCaptureImpl,
   sandboxPackDir,
+  sandboxRoot,
   env,
   config,
   packageVersion,
@@ -1521,7 +1549,10 @@ async function validatePublicationTarball({
       throw new Error(`[pack] public tarball is missing required file: ${requiredFile}`);
     }
   }
-  const { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } = await loadWorkspaceRuntimeDependencies({ monorepoRoot });
+  const {
+    PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS,
+    parsePackageNameSegments,
+  } = await loadWorkspaceRuntimeDependencies({ monorepoRoot });
   for (const file of PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS[config.expectedPackageName] ?? []) {
     if (tarPaths.includes(`package/${file}`)) {
       throw new Error(`[pack] public tarball includes a CI-only governance record: ${file}`);
@@ -1591,6 +1622,9 @@ async function validatePublicationTarball({
       profileId: config.apiGovernance.profileId,
       runCaptureImpl,
       sandboxPackDir,
+      sandboxRoot,
+      manifest,
+      parsePackageNameSegments,
       env,
     });
     if (!isPlainRecord(report) || report.status !== 'current') {
@@ -1654,7 +1688,7 @@ export async function exportPackSandboxTarball({
     if (publicationConfig?.apiGovernance) {
       // Public-package lifecycle scripts are candidate preparation owners. Run
       // that graph exactly once, then govern and pack the resulting bytes
-      // without allowing either npm pack invocation to rebuild the candidate.
+      // without allowing npm pack to rebuild the candidate.
       // The Plugin UI prepared check reads Plugin SDK's generated compatibility
       // projection. Its source facts were just transformed into candidate
       // versions, so regenerate that canonical projection in the sandbox
@@ -1698,13 +1732,6 @@ export async function exportPackSandboxTarball({
     const packArgs = publicationConfig?.apiGovernance
       ? ['pack', '--ignore-scripts']
       : ['pack'];
-    await runCaptureImpl('npm', [...packArgs, '--dry-run'], {
-      cwd: sandboxPackDir,
-      env: {
-        ...env,
-        npm_config_dry_run: 'true',
-      },
-    });
     const tarballNameRaw = await runCaptureImpl('npm', packArgs, {
       cwd: sandboxPackDir,
       env: {
@@ -1747,6 +1774,7 @@ export async function exportPackSandboxTarball({
         tarPaths,
         runCaptureImpl,
         sandboxPackDir,
+        sandboxRoot,
         env,
         config: publicationConfig,
         packageVersion: String(packageVersion),

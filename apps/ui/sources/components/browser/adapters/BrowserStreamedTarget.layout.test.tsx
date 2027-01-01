@@ -32,7 +32,7 @@ import {
 /** A frame the player has drawn: a 1280×800 desktop page the agent's viewer sized, watched from a narrow pane. */
 function watchedRuntime(viewport = { width: 1280, height: 800, deviceScaleFactor: 1 }): BrowserStreamedSurfaceRuntime {
   return {
-    machineName: 'NLDW4',
+    machineName: 'NODE4',
     playerState: {
       phase: 'playing',
       selectedCodec: null,
@@ -108,7 +108,7 @@ it.each([false, true])('picks a press from the displayed page while scroll still
       screen.findHostByTestId('edit-press-input-capture')!.props.onKeyDown({ key, preventDefault: vi.fn(), stopPropagation: vi.fn() });
     });
     expect([layerBefore.props.onClipboardShortcut, layerBefore.props.onFileDrop]).toEqual([undefined, undefined]);
-    expect(pick.mock.calls).toEqual([[{ x: 320, y: 400 }]]);
+    expect(pick.mock.calls).toEqual([[{ x: 320, y: 400 }, { width: 1280, height: 800 }]]);
     expect(send).not.toHaveBeenCalled();
     expect(sendInput).not.toHaveBeenCalled();
 
@@ -144,7 +144,7 @@ describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
     expect(screen.findByTestId('stream-player')).not.toBeNull();
     expect(screen.findByTestId('stream-last-picture-note')).not.toBeNull();
     expect(screen.findByTestId('stream-chrome-ended')).toBeNull();
-    await screen.update(<BrowserStreamedTarget runtime={{ machineName: 'NLDW4', playerState: null, terminal: true }} chromeTabEnd={end} agentName="Agent" testID="stream" />);
+    await screen.update(<BrowserStreamedTarget runtime={{ machineName: 'NODE4', playerState: null, terminal: true }} chromeTabEnd={end} agentName="Agent" testID="stream" />);
     expect(screen.findByTestId('stream-chrome-ended')).not.toBeNull();
     expect(screen.getTextContent()).toContain(end.title);
     await screen.unmount();
@@ -163,7 +163,7 @@ describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
 
 it('asks the person to resume a stopped Session before using its Browser', async () => {
   const screen = await renderScreen(<BrowserStreamedTarget agentName="Agent" testID="stream" runtime={{
-    machineName: 'NLDW4',
+    machineName: 'NODE4',
     playerState: null,
     discoveryFailure: { ok: false, errorCode: 'session_not_running', error: 'Session is not running' },
   }} />);

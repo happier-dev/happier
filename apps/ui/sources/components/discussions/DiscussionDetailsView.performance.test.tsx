@@ -111,6 +111,133 @@ const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } 
 const { TranscriptListShell } = await import('@/components/sessions/transcript/viewport/shell/TranscriptListShell');
 const { Modal } = await import('@/modal');
 
+async function preparePagedItemDiscussion() {
+    const { DISCUSSION_DEFAULT_PAGE_SIZE_V1: pageSize } = await import('@happier-dev/protocol/discussions/api');
+    const { serverId, serverUrl, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const discussionId = 'committed-thread';
+    const anchor = { kind: 'task' as const, entry: { source: { pluginId: 'happier.triage', localId: 'internal' },
+        kindId: 'task', collisionScope: 'personal', entryId: 'paged-task' } };
+    expect((await client.create({ creationLocalId: 'paged-item', messageLocalId: 'root', title: 'Paged Task',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root comment' }] } })).kind).toBe('succeeded');
+    const count = 300;
+    const root = fixture.messages[0]!;
+    fixture.messages.push(...Array.from({ length: count - 1 }, (_, index) => {
+        const seq = index + 2;
+        return { ...root, id: `comment-${seq}`, seq, localId: `local-${seq}`,
+            content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: `Comment ${seq}` }] } } };
+    }));
+    const discussion = fixture.stored()!.discussion;
+    const latest = fixture.messages.at(-1)!;
+    Object.assign(discussion, { anchor, messageSeq: count, unreadCount: count, latestMessage: {
+        ...discussion.latestMessage, id: latest.id, seq: count, localId: latest.localId,
+    } });
+    const path = `/v1/discussions/${discussionId}/messages`;
+    const pages: { beforeSeq: number | null; messageId: string | null }[] = [];
+    homes.answer(serverId, `GET ${path}`, { select: (_input, request) => {
+        const query = new URL(request.url, serverUrl).searchParams;
+        const messageId = query.get('messageId');
+        const beforeSeq = query.has('beforeSeq') ? Number(query.get('beforeSeq')) : null;
+        const afterSeq = query.has('afterSeq') ? Number(query.get('afterSeq')) : null;
+        pages.push({ beforeSeq, messageId });
+        const messages = messageId !== null ? fixture.messages.filter(row => row.id === messageId)
+            : afterSeq !== null ? fixture.messages.filter(row => row.seq > afterSeq).slice(0, pageSize)
+                : fixture.messages.filter(row => beforeSeq === null || row.seq < beforeSeq).slice(-pageSize);
+        return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: count } };
+    } });
+    return { serverId, discussionId, anchor, count, pageSize, pages };
+}
+
+it('puts a head on each Item comment and keeps the ordinary Discussion grouped', async () => {
+    const { ItemDiscussionThread } = await import('./ItemDiscussionThread');
+    const { anchor, serverId, discussionId, count, pageSize } = await preparePagedItemDiscussion();
+    const first = `comment-${count - pageSize + 1}`;
+    const second = `comment-${count - pageSize + 2}`;
+    const hasHead = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+        expect(screen.findHostByTestId(`session-discussion-message-group-start-${id}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`session-discussion-message-face-person-${id}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`session-discussion-message-actor-${id}`)).not.toBeNull();
+        expect(screen.findHostByTestId(`session-discussion-message-timestamp-${id}`)).not.toBeNull();
+    };
+    const screen = await renderScreen(<AppPaneProvider><ItemDiscussionThread serverId={serverId} anchor={anchor.entry} /></AppPaneProvider>);
+    await vi.waitFor(() => hasHead(screen, first));
+    hasHead(screen, second);
+    await screen.unmount();
+    const ordinary = await renderScreen(<AppPaneProvider>
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active />
+    </AppPaneProvider>);
+    await vi.waitFor(() => hasHead(ordinary, first));
+    expect(ordinary.findHostByTestId(`session-discussion-message-group-continuation-${second}`)).not.toBeNull();
+    expect(ordinary.findHostByTestId(`session-discussion-message-actor-${second}`)).toBeNull();
+    await ordinary.unmount();
+});
+
+it('lays the Item comments and composer out in the page and loads one older page per press', async () => {
+    const { StyleSheet } = await import('react-native');
+    const { LegendList } = await import('@legendapp/list/react-native');
+    const { ItemDiscussionThread } = await import('./ItemDiscussionThread');
+    const { anchor, serverId, count, pageSize, pages } = await preparePagedItemDiscussion();
+    const screen = await renderScreen(<AppPaneProvider><ItemDiscussionThread serverId={serverId} anchor={anchor.entry} /></AppPaneProvider>);
+    const first = count - pageSize + 1;
+    const older = 'transcript.olderLoad.continue.action';
+    await vi.waitFor(() => expect(screen.findByTestId(older)).not.toBeNull());
+    expect(StyleSheet.flatten(screen.findHostByTestId('item-discussion-thread.timeline')?.props.style)?.height).toBeUndefined();
+    expect(screen.findHostByTestId('agent-content-layer')).toBeNull();
+    expect(screen.findAllByType(LegendList)).toHaveLength(0);
+    expect(screen.findByType(DiscussionComposer)).not.toBeNull();
+    for (let seq = first; seq <= count; seq++) {
+        expect(screen.findHostByTestId(`session-discussion-message-group-start-comment-${seq}`)).not.toBeNull();
+    }
+    expect(pages).toEqual([{ beforeSeq: null, messageId: null }]);
+    await screen.pressByTestIdAsync(older);
+    await vi.waitFor(() => expect(screen.findHostByTestId(`session-discussion-message-group-start-comment-${first - pageSize}`)).not.toBeNull());
+    await flushHookEffects();
+    expect(pages).toEqual([{ beforeSeq: null, messageId: null }, { beforeSeq: first, messageId: null }]);
+    await screen.unmount();
+});
+
+it('fetches an older linked Item comment directly and reveals it in the page', async () => {
+    const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+    const pageTop = 800;
+    const tracker = {
+        ...createNearViewportTracker({ initialViewportHeight: 0, quantum: 40 }),
+        measureSpan: async () => ({ top: pageTop }),
+        scrollToOffset: vi.fn(),
+    };
+    const { serverId, discussionId, pages } = await preparePagedItemDiscussion();
+    const messageId = 'comment-22';
+    const itemPresentation = { itemThread: true };
+    const screen = await renderScreen(<AppPaneProvider><PluginUiScrollActivityProvider tracker={tracker}>
+        <DiscussionDetailsView {...itemPresentation} active
+            target={{ kind: 'discussion', address: { serverId }, discussionId, messageId }} />
+    </PluginUiScrollActivityProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(tracker.scrollToOffset).toHaveBeenCalledExactlyOnceWith(pageTop));
+    expect(screen.findHostByTestId(`session-discussion-message-group-start-${messageId}`)).not.toBeNull();
+    expect(pages).toEqual([{ beforeSeq: null, messageId: null }, { beforeSeq: null, messageId }]);
+    await screen.unmount();
+});
+
+it('brings the composer to the person who presses Reply on an Item comment', async () => {
+    const { serverId, discussionId } = await preparePagedItemDiscussion();
+    const { registerLocalDraftComposerFocus } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    const { discussionDraftFocusKey } = await import('./useDiscussionDraft');
+    const screen = await renderScreen(<AppPaneProvider>
+        <DiscussionDetailsView itemThread active target={{ kind: 'discussion', address: { serverId }, discussionId }} />
+    </AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-message-group-start-comment-299')).not.toBeNull());
+    const { scope, draftAddress } = screen.findByType(DiscussionComposer).props;
+    const focusComposer = vi.fn(() => true);
+    const release = registerLocalDraftComposerFocus(discussionDraftFocusKey(scope, draftAddress), { isCurrent: () => true, focusComposer });
+    try {
+        const row = screen.root.findAll(node => node.props.message?.id === 'comment-299' && typeof node.props.onReply === 'function')[0]!;
+        await act(async () => { row.props.onReply('comment-299'); });
+        await vi.waitFor(() => expect(focusComposer).toHaveBeenCalledOnce());
+    } finally {
+        release();
+        await screen.unmount();
+    }
+});
+
 it.each(['gallery', 'failed preview'] as const)('saves the committed Item PNG from the %s', async surface => {
     const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
@@ -1474,6 +1601,16 @@ it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversa
             await open();
             await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
             await returned();
+            // The way back a covering page draws itself (a Task's "From …") opens the Discussion it covers.
+            await open();
+            const { createPluginSurfaceLocalHostHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers');
+            const taskPage = { pluginId: 'happier.triage', contributionId: 'tasks', surfaceId: 'task', placement: 'appSurface' as const,
+                platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+            await act(async () => {
+                expect(await createPluginSurfaceLocalHostHandlers({ surfaceContext: taskPage }).openResource!({ version: 1, requestId: 'back',
+                    surface: taskPage, method: 'openResource', payload: { kind: 'discussion', serverId, discussionId } })).toBeNull();
+            });
+            await returned();
         } else if (surface === 'standalone') {
             // Beside the thread the conversation closes from its own header, without opening a menu.
             await screen.pressByTestIdAsync('discussion-details-close');
@@ -1656,6 +1793,47 @@ it('resolves no pattern speakers for the retained messages outside the viewport 
     }
 });
 
+it('names every kind of message in Save as pattern on its first line', async () => {
+    const { t } = await import('@/text');
+    const { serverId, fixture, newMessage, repository } = await prepareLongDiscussion();
+    const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('counted', 'person-1') };
+    const agent = { v: 1 as const, kind: 'agent' as const, sessionId: 'counting-session' };
+    const text = (value: string) => ({ t: 'text' as const, text: value });
+    const returned = (words: string) => ({ producerV1: agent,
+        content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'triage_entry' as const, entry }, text('Count the orders'), text(`\n\n${words}`)] } } });
+    const before = 'Old passage';
+    const kinds = [
+        // A Task's result, by the headline its card leads with.
+        { row: returned('The delivery price is the reason. Orders over 10 kg fell by 31%.\n\nSee the table.'), line: 'The delivery price is the reason.' },
+        { row: returned('- Leeds\n- York'), line: 'Leeds York' },
+        // A posted version without words.
+        { row: { content: { t: 'plain' as const, v: { v: 1 as const, parts: [buildReturnedTaskEditionPart('762847e4-14cb-45c2-9e3a-06db902a417a', 'Sales report')] } } }, line: 'Sales report' },
+        { row: { content: { t: 'plain' as const, v: { v: 1 as const, parts: [text('## Prices\n\nWe raised **delivery** in March.')] } } },
+            line: 'Prices We raised delivery in March.' },
+        { row: { content: { t: 'plain' as const, v: { kind: 'doc_edit_proposal' as const, proposal: {
+            target: { ref: { kind: 'doc' as const, artifactId: 'doc', serverId }, revision: { headerVersion: 1, bodyVersion: 1 },
+                range: { start: 0, end: before.length }, quote: before },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, before, after: 'New passage', reason: 'Clearer' } } } },
+            line: `${t('artifacts.browser.proposal.title')} · Clearer` },
+    ];
+    fixture.messages.splice(1, fixture.messages.length - 1, ...kinds.map(({ row }, index) => ({ ...newMessage(index + 2), mentionedAccountIds: [], ...row })));
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(kinds.length + 1));
+        const menu = screen.find(node => node.props.triggerTestID === 'session-discussion-actions-menu' && Array.isArray(node.props.actions));
+        vi.stubGlobal('window', new EventTarget());
+        await act(async () => menu.props.actions.find((action: { id: string }) => action.id === 'save-as-pattern').onSelect());
+        const { DiscussionPatternCapturePanel } = await import('./DiscussionPatternCapturePanel');
+        // The page hands the sheet its lines; the sheet draws them as they are.
+        const { messages } = screen.find(node => node.type === DiscussionPatternCapturePanel).props as React.ComponentProps<typeof DiscussionPatternCapturePanel>;
+        const lines = messages?.slice(1).map(message => message.text);
+        expect(lines).toEqual(kinds.map(({ line }) => line));
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it('offers no Run again or Another round once the Discussion is archived, keeping Save as pattern', async () => {
     const { serverId, fixture, newMessage, repository, setArchived } = await prepareLongDiscussion();
     const root = fixture.messages[0]!;
@@ -1713,11 +1891,20 @@ it.each(['pending', 'failed'] as const)('shows readable cold-thread messages whe
 
 it.each(['inventory-page', 'catch-up', 'fallback'] as const)('mounts a cold private Post from %s before historical approval paging settles', async arrival => {
     const sockets: Socket[] = [];
-    const { serverId, serverIdentityId, repository, fixture, newMessage } = await prepareLongDiscussion(value => {
+    const { serverId, serverIdentityId, repository, fixture, newMessage, roster, setRoster, setParticipantSessionIds } = await prepareLongDiscussion(value => {
         sockets.push(value);
         configureConnectedServerSocketBoundary(value);
     });
     const sessionId = 'draft-participant';
+    if (arrival === 'inventory-page') {
+        const sessionIds = ['first-reviewer', sessionId];
+        setParticipantSessionIds(sessionIds);
+        setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: sessionIds.map((id, index) => ({
+            participant: { kind: 'model', participantSlotId: `reviewer-${index}` },
+            display: { agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, modelId: 'guestbed/fixture' },
+            sessionId: id, answerPolicy: 'drafts_for_approval', createdAt: index + 1,
+        })) }));
+    }
     const question = { ...newMessage(301), content: { t: 'plain' as const, v: { v: 1 as const, parts: [
         { t: 'mention' as const, participant: { kind: 'session' as const, sessionId } },
         { t: 'text' as const, text: 'Answer the root question privately.' },
@@ -1858,7 +2045,11 @@ it.each(['inventory-page', 'catch-up', 'fallback'] as const)('mounts a cold priv
         await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId,
             metadata: { path: '/repo', host: 'box', machineId: 'machine', flavor: 'codex', homeDir: '/home/a',
                 summary: { text: 'Release bot', updatedAt: 1 } } })]); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Release bot’s draft waits for you'));
+        const reviewerName = arrival === 'inventory-page' ? 'guestbed/fixture 2' : 'Release bot';
+        await vi.waitFor(() => {
+            const card = screen.findHostByTestId('session-discussion-waiting-approval')!;
+            expect(screen.getTextContent(card)).toContain(t('session.collaboration.discussion.home.draftWaitingNamed', { name: reviewerName }));
+        });
         expect(storage.getState().artifactInventoryKindsLoaded).not.toContain('approval_request.v1');
         expect(bodyReads.filter(ids => ids.includes(artifactId))).toEqual([[artifactId]]);
     } finally { releaseInventory.resolve(); await screen.unmount(); }
@@ -2005,8 +2196,8 @@ it('accepts a first message on the New Discussion page after saving its title go
 
         expect(fixture.stored()).toBeNull();
         expect(screen.getTextContent()).toContain(firstMessage);
-        expect(getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt)
-            .toMatchObject({ kind: 'create', retryOnReconnect: true });
+        await vi.waitFor(() => expect(getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt)
+            .toMatchObject({ kind: 'create', retryOnReconnect: true }));
     } finally {
         await screen.unmount();
     }
@@ -2162,15 +2353,23 @@ it.each([false, true])('opens the confirmed thread once and reports a device per
     await vi.waitFor(() => expect(screen.root.findByType(DiscussionComposer).props.disabled).toBe(false));
     expect(getSessionDraftSnapshot(scope, address)?.document).toMatchObject({ composer: { text: { value: 'A first question' } } });
     const originalPut = IDBObjectStore.prototype.put;
+    const originalDelete = IDBObjectStore.prototype.delete;
     let refused = false;
-    // IndexedDB is the real device persistence boundary; every draft and creation owner stays real.
-    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function(this: IDBObjectStore, value, key) {
-        if (failClear && fixture.stored() && typeof key === 'string' && key.startsWith('session-drafts-repository-v1:')
-            && typeof value === 'string' && value.includes(address.draftId) && !value.includes('discussionMutationAttempt')) {
+    // Fail writes of the cleared draft and deletion of that draft at the IndexedDB boundary.
+    const refuseClear = (key: unknown) => {
+        if (failClear && fixture.stored() && typeof key === 'string'
+            && key.startsWith('session-drafts-repository-v1:') && key.includes(address.draftId)) {
             refused = true;
-            throw new DOMException('Device storage is full', 'QuotaExceededError');
+            throw new DOMException('Device storage is unavailable', 'UnknownError');
         }
+    };
+    const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function(this: IDBObjectStore, value, key) {
+        if (typeof value === 'string' && !value.includes('discussionMutationAttempt')) refuseClear(key);
         return originalPut.call(this, value, key);
+    });
+    const remove = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function(this: IDBObjectStore, key) {
+        refuseClear(key);
+        return originalDelete.call(this, key);
     });
     try {
         await act(async () => screen.root.findByType(DiscussionComposer).props.onSend({ v: 1, parts: [{ t: 'text', text: 'A first question' }] }));
@@ -2195,6 +2394,7 @@ it.each([false, true])('opens the confirmed thread once and reports a device per
         }
     } finally {
         put.mockRestore();
+        remove.mockRestore();
         await flushSessionDraftLocally({ scope });
     }
 });
@@ -2529,8 +2729,9 @@ it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['rep
 });
 
 it.each([
-    ['two people', 1], ['two people and a failed read', 1], ['one person', 0], ['two people and an agent that is named already', 0],
+    ['two people', 1], ['two people and a failed read', 1], ['one person', 0], ['two people and an agent that is named already', 1],
 ] as const)('reads the participants of a Discussion with %s %i time(s) on opening and never again while the person writes', async (who, reads) => {
+    const { t } = await import('@/text');
     const { serverId, repository, roster, setRoster, setParticipantAccounts, setParticipantSessionIds, fixture, newMessage } = await prepareLongDiscussion();
     const path = '/v1/discussions/committed-thread/participants';
     const actors = roster.accountActors ?? [];
@@ -2549,6 +2750,9 @@ it.each([
     await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
     await flushHookEffects();
     expect(homes.requestsFor(path)).toHaveLength(reads);
+    const readableBy = t('session.collaboration.discussion.participants.invitedOnly');
+    if (reads === 1 && who !== 'two people and a failed read') expect(screen.getTextContent()).toContain(readableBy);
+    else expect(screen.getTextContent()).not.toContain(readableBy);
     const input = (): React.ComponentProps<typeof AgentInput> => screen.root.findByType(AgentInput).props;
     for (const text of ['D', 'Dr', 'Dra']) await act(async () => { input().onChangeText?.(text); });
     await screen.update(page());
@@ -2564,7 +2768,65 @@ it.each([
     await act(async () => { await repository.refreshMessages('committed-thread'); });
     await flushHookEffects();
     expect(homes.requestsFor(path)).toHaveLength(reads);
-    expect(invitationLines()).toBe(who === 'two people' ? 1 : 0);
+    expect(invitationLines()).toBe(who === 'two people' || who === 'two people and an agent that is named already' ? 1 : 0);
+    await screen.unmount();
+});
+
+it('names the invited Crew in the thread when its name arrives after the line', async () => {
+    const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    const { buildCrewArtifactHeaderV1 } = await import('@happier-dev/protocol/sessions/crews/crewArtifactV1');
+    const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { serverId, repository, roster, setRoster, fixture, newMessage } = await prepareLongDiscussion(undefined, { signedInActions: true });
+    const crew = { name: 'Shop crew', lead: { rowId: 'lead', as: 'session' as const, label: 'Lead', job: 'Run it' }, members: [] };
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+    store.replaceStoredRow({ id: 'shop', ownerAccountId: 'alice', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    const crewsRead = createDeferred<void>();
+    homes.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        await crewsRead.promise;
+        const { pathname, search } = new URL(request.url);
+        const response = await store.handle(pathname + search, { method: 'GET' });
+        return { status: response!.status, body: await response!.json() };
+    } });
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: [{
+        participant: { kind: 'model', participantSlotId: 'lead' }, invitedByAccountId: 'alice', sessionId: null,
+        launch: { kind: 'crew_member', crewId: 'shop', crewRowId: 'lead',
+            display: { name: 'Lead', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        answerPolicy: 'when_addressed', createdAt: 3, crewInvitation: true,
+    }] }));
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
+        await flushHookEffects();
+        fixture.messages.push(newMessage(301));
+        await act(async () => { await repository.refreshMessages('committed-thread'); });
+        const line = () => screen.getTextContent(screen.findByTestId('session-discussion-crew-invited-lead')!);
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-crew-invited-lead')).not.toBeNull());
+        expect(line()).not.toContain('Shop crew');
+        crewsRead.resolve();
+        await vi.waitFor(() => expect(line()).toContain('Shop crew'));
+    } finally { crewsRead.resolve(); await screen.unmount(); }
+});
+
+it('says on a phone how many take part and who can read it', async () => {
+    const { t } = await import('@/text');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { serverId, accountLifetime, roster, setParticipantAccounts } = await prepareLongDiscussion();
+    setParticipantAccounts((roster.accountActors ?? []).slice(0, 2));
+    const screen = await renderScreen(<PresentedDetailNavigationProvider><AppPaneProvider><SurfaceStateSizeProvider size="phone">
+        <DiscussionPaneHost discussionId="committed-thread" scope={accountLifetime.scope} phoneSurface="chat" onSurfaceChange={() => {}}
+            main={<DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />} />
+    </SurfaceStateSizeProvider></AppPaneProvider></PresentedDetailNavigationProvider>);
+    await vi.waitFor(() => {
+        const header = screen.findByTestId('session-discussion-header');
+        const words = header ? screen.getTextContent(header) : '';
+        expect(words).toContain(t('session.collaboration.discussion.participants.people', { count: 5 }));
+        expect(words).toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+        expect(screen.findByTestId('session-discussion-roster-faces')).not.toBeNull();
+    });
     await screen.unmount();
 });
 
@@ -2618,18 +2880,23 @@ it.each(['cold', 'warm', 'failed', 'standalone'] as const)('uses one grant proje
     </SurfaceStateSizeProvider></AppPaneProvider>);
     const invite = 'session-discussion-invite';
     const sheet = () => screen.root.findByType(ShareSheet).props as React.ComponentProps<typeof ShareSheet>;
+    // In a Discussion the window lists who can still join; who has access is its next step.
+    const openAccess = async () => {
+        await screen.pressByTestIdAsync(invite);
+        if (entry !== 'standalone') await screen.pressByTestIdAsync('discussion-invite-access');
+    };
     const expectRoster = () => expect(sheet().model.grants.map(row => row.principal.displayName)).toContain('Person 0');
     const rosterReads = () => homes.requestsFor(participantsPath).filter(request => request.method === 'GET').length;
     const grantReads = () => homes.requestsFor(grantsPath).filter(request => request.method === 'GET').length;
     await vi.waitFor(() => expect(screen.findByTestId(invite)).not.toBeNull());
 
     if (entry === 'warm') {
-        await screen.pressByTestIdAsync(invite);
+        await openAccess();
         await vi.waitFor(expectRoster);
         await screen.pressByTestIdAsync(invite);
     }
     const beforeOpen = rosterReads();
-    await screen.pressByTestIdAsync(invite);
+    await openAccess();
     if (entry === 'standalone') {
         await vi.waitFor(expectRoster);
         expect(rosterReads()).toBe(0);
@@ -2699,6 +2966,30 @@ it('shares the mounted roster across queries, refreshes one invalidation, and st
     console.info('Discussion roster cost', { queries: 4, queryReads, membershipReads, deniedSends });
     expect(await retainedSuggestions('@person', new AbortController().signal)).toEqual([]);
     expect({ queryReads, membershipReads, hasNewMember }).toEqual({ queryReads: 1, membershipReads: 0, hasNewMember: true });
+});
+
+it('explains why the Discussion did not add an ineligible Session', async () => {
+    const { serverId, repository, accountLifetime } = await prepareLongDiscussion();
+    const { DiscussionParticipantOperationLine } = await import('./DiscussionInviteSheet');
+    const { useDiscussionParticipantManagement } = await import('./useDiscussionParticipantManagement');
+    const discussionId = 'committed-thread';
+    const invitePath = `/v1/discussions/${discussionId}/participants/invite`;
+    homes.answer(serverId, `POST ${invitePath}`, { status: 400, body: { error: 'discussion_subject_ineligible' } });
+    const management = await renderHook(() => useDiscussionParticipantManagement({
+        accountLifetime, discussionId, repository, enabled: true, summary: null,
+    }));
+    try {
+        await act(async () => {
+            await management.getCurrent().inviteExecutable({ kind: 'session', session: { serverId, sessionId: 'old-session' } });
+        });
+        expect(homes.requestsFor(invitePath)).toHaveLength(1);
+        expect(management.getCurrent().operation).toMatchObject({ kind: 'failed', errorCode: 'discussion_subject_ineligible' });
+        const screen = await renderScreen(<DiscussionParticipantOperationLine management={management.getCurrent()} serverId={serverId} />);
+        try {
+            expect(screen.getTextContent()).toContain('This Session or Agent can’t join the Discussion. Choose another one.');
+            expect(screen.findByTestId('discussion-participants-retry')).toBeNull();
+        } finally { await screen.unmount(); }
+    } finally { await management.unmount(); }
 });
 
 it('presents a refused Session invitation during Send without an unknown delivery or Retry', async () => {
@@ -3991,6 +4282,31 @@ function taskReturnContent(taskId: string, ownerAccountId: string, title = taskR
     ] });
 }
 
+it('says what a person wants changed about a Task as one line, and the next message names its speaker again', async () => {
+    const { serverId, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { t } = await import('@/text');
+    const discussionId = 'committed-thread';
+    const text = (words: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text: words }] });
+    expect((await client.create({ creationLocalId: 'asked', messageLocalId: 'asked-root', title: 'Emails', content: text('First look') })).kind).toBe('succeeded');
+    expect((await client.post({ discussionId, localId: 'mine', content: { ...text('Say the date as well.\n\n[Version 1](/artifacts/mail?bodyVersion=1)'), taskChangeRequest: true } })).kind).toBe('succeeded');
+    expect((await client.post({ discussionId, localId: 'after', content: text('Thanks') })).kind).toBe('succeeded');
+    expect((await client.post({ discussionId, localId: 'theirs', content: { ...text('Shorter, please.'), taskChangeRequest: true } })).kind).toBe('succeeded');
+    Object.assign(fixture.messages.at(-1)!, { authorAccountId: 'person-0', accountActor: { v: 1, accountId: 'person-0', profile: null } });
+    const [, mine, after, theirs] = fixture.messages.map(message => message.id);
+    const screen = await renderScreen(<AppPaneProvider>
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    </AppPaneProvider>);
+    try {
+        const line = (id: string | undefined) => screen.findByTestId(`session-discussion-message-change-request-${id}`);
+        await vi.waitFor(() => { expect(line(mine)).not.toBeNull(); expect(line(theirs)).not.toBeNull(); });
+        expect(screen.getTextContent(line(mine)!)).toBe(t('session.collaboration.discussion.work.youAskedForChange', { words: 'Say the date as well. Version 1' }));
+        expect(screen.getTextContent(line(theirs)!)).toContain('Shorter, please.');
+        expect(screen.getTextContent(line(theirs)!)).not.toBe(t('session.collaboration.discussion.work.youAskedForChange', { words: 'Shorter, please.' }));
+        expect(screen.findByTestId(`session-discussion-message-actor-${mine}`)).toBeNull();
+        expect(screen.findByTestId(`session-discussion-message-actor-${after}`)).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('keeps only the latest declined Task return on its creator’s Discussion timeline', async () => {
     const { serverId, serverUrl, serverIdentityId, fixture, client, credentials } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { deriveDiscussionTaskReturnLocalIdV1 } = await import('@happier-dev/protocol/discussions/content');
@@ -4139,7 +4455,7 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         const { release, reviewedAudience, name, accountId } = audiences[audienceReads++]!;
         await release.promise;
         return { body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster, audiencePreview: {
-            reviewedAudience, namedReaders: [{ accountId, name }], homeReadable: true,
+            reviewedAudience, namedReaders: [{ accountId, name }], homeReadable: false,
             hasUnnamedReaders: false, includesFutureTeamMembers: false,
         } }) };
     } });
@@ -4191,7 +4507,8 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         await vi.waitFor(() => {
             expect(unavailable()).toBe(true);
             expect(fact('task')).toContain(taskResultTitle);
-            expect(fact('destination')).toContain(discussionTitle);
+            // The thread's own header says where this is; only a surface outside it names the place.
+            if (!card) expect(fact('destination')).toContain(discussionTitle);
             expect(screen.getTextContent()).toContain(taskResultWords);
             expect(audienceReads).toBe(1);
         });
@@ -4203,7 +4520,11 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
         for (const [index, audience] of audiences.entries()) {
             await act(async () => { audience.release.resolve(); });
             await vi.waitFor(() => {
-                expect(fact('readers')).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: audience.name }));
+                // In the thread the draft has one line under it until the Home refused because the readers changed.
+                if (card && index === 0) {
+                    expect(fact('private')).toContain(t('session.collaboration.discussion.draftReview.onlyYou'));
+                    expect(fact('destination') + fact('readers')).toBe('');
+                } else expect(fact('readers')).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: audience.name }));
                 expect(postControl()).not.toBeNull();
                 expect(unavailable()).toBe(false);
             });
@@ -4229,7 +4550,59 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
     }
 });
 
-it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply'] as const)(
+it('leaves a failed Post with its own draft when the next one takes its place', async () => {
+    const { serverId, serverIdentityId } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const drafts = [
+        { id: '11111111-1111-4111-8111-111111112940', text: 'The first answer.' },
+        { id: '11111111-1111-4111-8111-111111112941', text: 'The second answer.' },
+    ] as const;
+    const sessionId = 'delivery-agent';
+    for (const { id, text } of drafts) {
+        const request = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', discussionDraftReview: true, actionId: 'discussion.post', summary: 'Review the answer',
+            actionArgs: { discussionId: 'committed-thread', localId: id, content: { v: 1, parts: [{ t: 'text', text }] } },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                serverId, serverIdentityId, accountId: 'alice', sessionId, machineId: 'review-machine',
+                actionId: 'discussion.post', requestId: id },
+        });
+        homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ id, header: buildApprovalRequestArtifactHeaderV1(request),
+            title: request.summary, body: JSON.stringify(request), isDecrypted: true,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice'));
+    }
+    const refusal = { errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: true };
+    await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'approval.request.decide', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'none',
+        failure: result => result === refusal ? refusal : null, execute: () => refusal,
+    });
+    const { sync } = await import('@/sync/sync');
+    await sync.hydrateSessionApprovalArtifacts(serverId, drafts.map(draft => draft.id));
+    const prefix = 'session-discussion-waiting-approval';
+    const show = (approvalId: string) => <AppPaneProvider>
+        <DiscussionWaitingApprovalCard approvalId={approvalId} serverId={serverId} />
+    </AppPaneProvider>;
+    const screen = await renderScreen(show(drafts[0].id));
+    try {
+        await vi.waitFor(() => {
+            const post = screen.findHostByTestId(`${prefix}-approve`);
+            expect(post).not.toBeNull();
+            expect(post?.props.accessibilityState?.disabled).not.toBe(true);
+        });
+        await screen.pressByTestIdAsync(`${prefix}-approve`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+        await screen.update(show(drafts[1].id));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(drafts[1].text));
+        expect(screen.findByTestId(`${prefix}-failure`)).toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each(['post', 'reader holds no key', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview',
+    'post refused', 'post refused in the Session', 'post refused for good'] as const)(
     'reviews the Task’s named edition before deciding (%s)', async scenario => {
         const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
         const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
@@ -4262,7 +4635,7 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
         const request = ApprovalRequestV2Schema.parse({
             v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
             requestedSurface: 'agent', discussionDraftReview: true, actionId: 'discussion.post', summary: 'Review the result',
-            preview: { taskReturnEditions: editions },
+            ...(scenario === 'missing source preview' ? {} : { preview: { taskReturnEditions: editions } }),
             actionArgs: { discussionId, localId, content: { ...content, parts } },
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                 caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
@@ -4308,12 +4681,30 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
             } }) };
         } });
         const decisions: unknown[] = [];
-        const lost = { errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: true };
+        // The Home refuses the post once the copy is open: somebody joined meanwhile, or the Discussion was archived.
+        const postRefusal = !scenario.startsWith('post refused') ? null : scenario === 'post refused for good'
+            ? { errorCode: 'discussion_archived', error: 'discussion_archived', effectAttempted: false }
+            : { errorCode: 'discussion_audience_changed', error: 'discussion_audience_changed', effectAttempted: false };
+        // A failure without words of its own.
+        const lost = { errorCode: 'draft_answer_lost', error: 'draft_answer_lost', effectAttempted: true };
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'approval.request.decide', machineId: 'review-machine', tokenEpoch: 0, requesterInvocation: 'none',
-            failure: result => result === lost ? lost : null,
+            failure: result => result === lost ? lost : result === postRefusal ? postRefusal : null,
             execute: input => {
                 decisions.push(input);
+                if (scenario === 'post refused for good') {
+                    const execution = { ok: false as const, ...postRefusal!, executedAtMs: 3 };
+                    const settled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(ApprovalRequestV2Schema.parse({ ...request,
+                        status: 'executing', updatedAtMs: 2, decision: { kind: 'approve', decidedAtMs: 2 } }), execution), status: 'failed', updatedAtMs: 3, execution });
+                    store.replaceStoredRow(createPlainArtifactHttpFixture({ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(settled),
+                        title: settled.summary, body: JSON.stringify(settled), isDecrypted: true,
+                        headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 3 }, 'alice'));
+                    return postRefusal;
+                }
+                if (postRefusal && decisions.length === 1) {
+                    changed = true;
+                    return postRefusal;
+                }
                 const narrowed = getActionSpec('discussion.post').approvalNarrowing!.narrow(
                     request.actionArgs, (input as { narrowedInput?: unknown }).narrowedInput);
                 const post = DiscussionPostActionInputV1Schema.parse(narrowed);
@@ -4324,19 +4715,115 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
                 return scenario === 'lost reply' && decisions.length === 1 ? lost : { status: 'approved' };
             },
         });
-        const prefix = 'session-discussion-waiting-approval';
-        const screen = await renderScreen(<AppPaneProvider>
-            <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />
-        </AppPaneProvider>);
+        const { sync } = await import('@/sync/sync');
+        await sync.hydrateSessionApprovalArtifacts(serverId, [artifactId]);
+        if (scenario === 'reader holds no key') {
+            const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            homes.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+                secret: new Uint8Array(32).fill(25), homeId: serverIdentityId, accountId: 'alice' }) });
+            homes.answer(serverId, '/v1/user/person-0', { body: { user: { id: 'person-0', firstName: 'Pasqual', lastName: null, username: 'person-0', avatar: null, bio: null,
+                status: 'none', publicKey: null, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } } } });
+            const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+            invalidateAccountEncryptionModeCache({ serverId });
+        }
+        const { settleApprovalRequestReplayInputs } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
+        const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
+        const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+        const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+        const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const onPage = scenario === 'post refused for good';
+        const inSession = scenario === 'post refused in the Session';
+        const prefix = onPage ? 'approvals' : inSession ? 'approval-prompt' : 'session-discussion-waiting-approval';
+        const approve = onPage ? 'approvals.approve' : `${prefix}-approve`;
+        const draft = onPage ? 'approvals.discussion-draft' : inSession ? 'approval-prompt-discussion-draft' : `${prefix}-draft`;
+        const screen = await renderScreen(<AppPaneProvider>{onPage ? <ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />
+            : inSession ? <SessionTranscriptSourceProvider source={createTestSessionTranscriptSource({ sessionId, serverId,
+                interaction: { canSendMessages: true, canApprovePermissions: true },
+                actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } })}>
+                <ApprovalPromptCard artifact={{ id: artifactId, header: buildApprovalRequestArtifactHeaderV1(request), sourceServerId: serverId }} approval={request}
+                    sessionId={sessionId} canApprovePermissions chrome="inline" />
+            </SessionTranscriptSourceProvider>
+            : <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />}</AppPaneProvider>);
+        const copiesOpen = () => {
+            const line = screen.findByTestId(`${draft}-copies-open`);
+            return line ? screen.getTextContent(line) : null;
+        };
         try {
+            if (scenario === 'missing source preview') {
+                const { t } = await import('@/text');
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain(taskResultWords);
+                    expect(screen.findHostByTestId(`${prefix}-approve`)?.props.accessibilityState?.disabled).toBe(true);
+                    expect(screen.getTextContent()).toContain(t('approvals.cannotRun'));
+                });
+                expect(fixture.messages).toHaveLength(1);
+                expect(store.read(copyId)).toBeNull();
+                return;
+            }
             await vi.waitFor(() => {
-                expect(screen.findByTestId(`${prefix}-draft-edition-${copyId}`)).not.toBeNull();
+                expect(screen.findByTestId(`${draft}-edition-${copyId}`)).not.toBeNull();
                 expect(screen.getTextContent()).toContain(title);
                 expect(screen.getTextContent()).toContain(taskResultWords);
-                expect(screen.findHostByTestId(`${prefix}-approve`)?.props.accessibilityState?.disabled).not.toBe(true);
+                expect(screen.findHostByTestId(approve)?.props.accessibilityState?.disabled).not.toBe(true);
             });
+            expect(copiesOpen()).toBeNull();
+            if (scenario === 'reader holds no key') {
+                // The encrypted Account's copy stays closed to Pasqual until he finishes the setup: said before the answer, and no reason to stop it.
+                const { t } = await import('@/text');
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-draft-closed-to`)).not.toBeNull());
+                const said = screen.getTextContent(screen.findByTestId(`${prefix}-draft-closed-to`)!);
+                expect(said).toContain('Pasqual');
+                expect(said).toContain(t('shareSheet.tasks.readiness.setupRequired'));
+                const asked = homes.requestsFor('/v1/user/person-0').length;
+                await screen.pressByTestIdAsync(`${prefix}-approve`);
+                // This Home holds no encrypted documents, so the copy itself is shown in artifactEditionShare.modes.test.ts.
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                expect(screen.getTextContent(screen.findByTestId(`${prefix}-failure`)!)).not.toContain('Pasqual');
+                expect(homes.requestsFor('/v1/user/person-0')).toHaveLength(asked);
+                return;
+            }
+            const { t } = await import('@/text');
+            const lostPost = t('session.collaboration.discussion.draftReview.notArrived');
+            const failureText = () => screen.getTextContent(screen.findByTestId(`${prefix}-failure`)!);
+            if (scenario === 'lost reply') {
+                // The App writes a Decline into the request itself. Nothing was on its way, so it never says it didn't arrive.
+                homes.answer(serverId, `POST /v1/artifacts/${artifactId}`, { status: 500, body: { error: 'draft_answer_lost' } });
+                await screen.pressByTestIdAsync(`${prefix}-decline`);
+                await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                expect(failureText()).not.toContain(lostPost);
+                expect(decisions).toEqual([]);
+            }
             if (scenario === 'omit on older Home') await screen.pressByTestIdAsync(`${prefix}-draft-edition-${copyId}-omit`);
-            await screen.pressByTestIdAsync(`${prefix}-approve`);
+            await screen.pressByTestIdAsync(approve);
+            const alreadyOpen = t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title });
+            if (postRefusal) {
+                await vi.waitFor(() => expect(copiesOpen()).toBe(alreadyOpen));
+                expect(fixture.messages).toHaveLength(1);
+                // Who joined meanwhile hasn't been shown yet and gets nothing.
+                expect(store.readGrants(copyId).map(row => row.principal)).toEqual([originalGrant.principal]);
+                if (scenario === 'post refused for good') {
+                    await vi.waitFor(() => expect(screen.findByTestId(`${draft}-edition-${copyId}`)).toBeNull());
+                    expect(copiesOpen()).toBe(alreadyOpen);
+                    return;
+                }
+                expect(store.readPlainBody(artifactId)).toBe(JSON.stringify(request));
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain('Helena');
+                    expect(screen.getTextContent()).toContain(taskResultWords);
+                    expect(screen.findHostByTestId(approve)?.props.accessibilityState?.disabled).not.toBe(true);
+                });
+                expect(copiesOpen()).toBe(alreadyOpen);
+                await screen.pressByTestIdAsync(approve);
+                await vi.waitFor(() => {
+                    expect(fixture.messages.filter(message => message.localId === localId)).toHaveLength(1);
+                    expect(copiesOpen()).toBeNull();
+                });
+                expect(decisions).toHaveLength(2);
+                expect(store.readGrants(copyId).map(row => row.principal)).toEqual(expect.arrayContaining([originalGrant.principal, laterGrant.principal]));
+                expect(homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST'
+                    && (request.input as { id?: string } | null)?.id === copyId)).toHaveLength(1);
+                return;
+            }
             if (scenario === 'copy refused' || scenario === 'audience changed') {
                 await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
                 expect(screen.getTextContent()).toContain(taskResultWords);
@@ -4349,7 +4836,11 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
                     expect(screen.getTextContent(failure)).not.toContain('artifact_access_forbidden');
                     expect(screen.findByTestId(`${prefix}-failure-details-toggle`)).toBeNull();
                     expect(store.read(refusedCopyId)).toBeNull();
-                } else expect(store.read(copyId)).toBeNull();
+                    expect(copiesOpen()).toBe(alreadyOpen);
+                } else {
+                    expect(store.read(copyId)).toBeNull();
+                    expect(copiesOpen()).toBeNull();
+                }
                 if (scenario === 'audience changed') {
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Helena'));
                     await screen.pressByTestIdAsync(`${prefix}-approve`);
@@ -4360,7 +4851,8 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
                 await vi.waitFor(() => expect(decisions).toHaveLength(1));
                 expect(decisions[0]).toMatchObject({ narrowedInput: { reviewedAudience: 'shown' } });
                 if (scenario === 'lost reply') {
-                    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}-failure`)).not.toBeNull());
+                    await vi.waitFor(() => expect(failureText()).toContain(lostPost));
+                    expect(screen.findByTestId(`${prefix}-failure-details-toggle`)).toBeNull();
                     await screen.pressByTestIdAsync(`${prefix}-approve`);
                     await vi.waitFor(() => expect(decisions).toHaveLength(2));
                 }
@@ -4385,13 +4877,60 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
     },
 );
 
+/** The App with its Tasks plugin in place. A `resolve` stands for the plugin's own reader of picked Tasks. */
+async function tasksAppForTests(serverId: string, serverIdentityId: string,
+    resolve?: import('@happier-dev/plugin-sdk').PluginWorkItemsRuntime['resolve']) {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { createExternalWorkItemsPluginFixture } = await import('@/dev/testkit/fixtures/workItemsPlugin');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+    const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
+    const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Discussion Account');
+    const { pluginId } = INTERNAL_TASK_SOURCE_V1;
+    const installed = createExternalWorkItemsPluginFixture({});
+    const { version: pluginVersion } = installed.plugin.manifest;
+    const contributes = PluginContributesV2Schema.parse(installed.plugin.manifest.contributes);
+    const executionOrigin = { serverIdentityId,
+        materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
+    const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId: 'current',
+        definition: contributes.workItems[0]!, executionOrigin };
+    const composition = getInstalledPluginUiClientExecutableComposition();
+    if (resolve) {
+        const cache = createPluginReactNativeBundleCache();
+        const target = { ...installed.client, platform: 'web' as const };
+        const identity = { pluginId, contributionId: 'work-items', platform: target.platform, artifactId: target.artifactId,
+            artifactDigest: `sha256:${'a'.repeat(64)}` as const };
+        cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
+        const activate: typeof installed.activateClient = api => api.workItems.register('work-items', { ...installed.runtime, resolve });
+        expect(await composition.reconcile([{ pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId: source.occurrenceId,
+            hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
+            moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
+            backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return activate; } },
+        }])).toMatchObject([{ result: { ok: true } }]);
+    }
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
+    return {
+        wrap: (children: React.ReactNode) => <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, accountLifetime,
+            interactionEnabled: true, pluginBrowserProjection: null, phase: 'current', machineId: 'machine', serverId,
+            platform: 'web', clientExecutableActivation: { status: 'ready' },
+            reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+        }}>{children}</AppShellPluginUiProjectionValueProvider>,
+        unload: () => composition.reconcile([]),
+    };
+}
+
 it('shares Task reads across open and reopened Discussions with Details closed', async () => {
-    const { serverId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { buildTaskResourceChangeEntityIdV1, TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
     const { TaskResourceSelectionV1Schema } = await import('@happier-dev/protocol/todos/taskResourceV1');
     const { publishActivePluginCollectionChanges } = await import('@/sync/api/plugins/data/pluginCollectionChangeWatch');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { INTERNAL_TASK_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/internalTaskActionIdsV1');
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
     const { t } = await import('@/text');
     const first = 'committed-thread';
     const second = 'second-thread';
@@ -4401,13 +4940,14 @@ it('shares Task reads across open and reopened Discussions with Details closed',
     answerDiscussionThreadForTests(homes, serverId, { discussionId: second, loseCreate: false, loseFirstRejoin: false });
     expect((await create(second)).kind).toBe('succeeded');
 
-    const makeTask = (taskId: string, title: string, version: number, discussionId = first) => {
+    const makeTask = (taskId: string, title: string, version: number, discussionId = first, done = version > 1) => {
         const createdAt = fixture.messages[0]!.createdAt + 1;
         return { ownerAccountId: 'alice', taskId, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version,
             content: { t: 'plain', v: { id: taskId, title, notes: '> **Alice**\n> Can we check the receipt?',
-                done: version > 1, createdAt, updatedAt: createdAt + version, discussion: { serverId, discussionId } } } };
+                done, createdAt, updatedAt: createdAt + version, discussion: { serverId, discussionId } } } };
     };
-    const tasks = [makeTask('receipt', 'Check the receipt', 1), makeTask('invoice', 'Check the invoice', 1, second)];
+    const tasks = [makeTask('receipt', 'Check the receipt', 1), makeTask('invoice', 'Check the invoice', 1, second),
+        makeTask('stamps', 'Buy stamps', 1), makeTask('letter', 'Write the letter', 1)];
     const reads: Array<unknown> = [];
     homes.answer(serverId, 'GET /v1/tasks', { select: (_input, { url }) => {
         const query = new URL(url).searchParams.get('selection');
@@ -4419,14 +4959,20 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             : { tasks }) };
     } });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    // The Tasks plugin answers for picked Tasks from a whole list of its own.
+    const { wrap, unload } = await tasksAppForTests(serverId, serverIdentityId, async ({ itemIds }) => {
+        await scopedHomeActionExecutor(scope)(INTERNAL_TASK_LIST_ACTION_ID_V1, {}, { surface: 'ui', authority: 'present_user' });
+        return Object.fromEntries(itemIds.map(id => [id, { title: 'A Task', category: 'started' as const, linkedSessions: [],
+            page: { pageId: 'tasks', subPath: id } }]));
+    });
     const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
     function PaneControls() { pane.current = useAppPaneScope(`discussion:${first}`); return null; }
-    const show = (...ids: string[]) => <>{ids.map(id => <AppPaneProvider key={id}>
+    const show = (...ids: string[]) => wrap(<>{ids.map(id => <AppPaneProvider key={id}>
         {id === first && <PaneControls />}
         <DiscussionPaneHost discussionId={id} scope={scope} main={
             <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: id }} active standaloneSurface />
         } />
-    </AppPaneProvider>)}</>;
+    </AppPaneProvider>)}</>);
     const screen = await renderScreen(show(first));
     const row = (taskId: string) => screen.findByTestId(`session-discussion-made-task-${internalTaskLocalRefV1(taskId).entryId}`);
     const changed = (taskId: string, cursor: number) => publishActivePluginCollectionChanges([{
@@ -4439,6 +4985,13 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             expect(screen.getTextContent(row('receipt')!)).toContain('Check the receipt');
             expect(screen.getTextContent(row('receipt')!)).toContain(t('session.collaboration.discussion.work.youMadeFrom', { count: 1 }));
         });
+        approvalRouterPush.mockClear();
+        await vi.waitFor(async () => {
+            await screen.pressByTestIdAsync(`session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}-open`);
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(internalTaskLocalRefV1('receipt').entryId);
+        });
+        const receiptDone = `session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}-done`;
+        expect(screen.findByTestId(receiptDone)).toBeNull();
         expect(reads).toEqual([null]);
         expect(row('invoice')).toBeNull();
         expect(screen.findByTestId('discussion-details-tab')).toBeNull();
@@ -4461,20 +5014,68 @@ it('shares Task reads across open and reopened Discussions with Details closed',
             changed('receipt', 10);
         });
         await vi.waitFor(() => expect(screen.getTextContent(row('receipt')!)).toContain('Receipt checked'));
+        expect(screen.findByTestId(receiptDone)).not.toBeNull();
+        expect(screen.getTextContent(row('receipt')!)).toContain(t('workStatus.pieces.done'));
         expect(reads).toEqual([null, selected('receipt')]);
 
         await act(async () => {
+            tasks[0] = makeTask('receipt', 'Receipt opened again', 3, first, false);
+            changed('receipt', 11);
+        });
+        await vi.waitFor(() => expect(screen.getTextContent(row('receipt')!)).toContain('Receipt opened again'));
+        expect(screen.findByTestId(receiptDone)).toBeNull();
+        expect(reads).toEqual([null, selected('receipt'), selected('receipt')]);
+
+        await act(async () => {
             tasks.push(makeTask('follow-up', 'File the receipt', 1));
-            changed('follow-up', 11);
+            changed('follow-up', 12);
         });
         await vi.waitFor(() => expect(row('follow-up')).not.toBeNull());
-        expect(reads).toEqual([null, selected('receipt'), selected('follow-up')]);
+        expect(reads).toEqual([null, selected('receipt'), selected('receipt'), selected('follow-up')]);
 
         await screen.update(show());
         await screen.update(show(second));
         await vi.waitFor(() => expect(row('invoice')).not.toBeNull());
-        expect(reads).toEqual([null, selected('receipt'), selected('follow-up')]);
+        expect(reads).toEqual([null, selected('receipt'), selected('receipt'), selected('follow-up')]);
         expect(row('receipt')).toBeNull();
+    } finally {
+        await screen.unmount();
+        await unload();
+    }
+});
+
+it('shows a made Task with Details closed once the Home answers again after a failed first read', async () => {
+    const { serverId, serverIdentityId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const discussionId = 'committed-thread';
+    expect((await client.create({ creationLocalId: discussionId, messageLocalId: 'root', title: 'Receipts',
+        content: { v: 1, parts: [{ t: 'text', text: 'Can we check the receipt?' }] } })).kind).toBe('succeeded');
+    const createdAt = fixture.messages[0]!.createdAt + 1;
+    let answering = false;
+    let failed = 0;
+    homes.answer(serverId, 'GET /v1/tasks', { select: () => {
+        if (!answering) { failed += 1; return { status: 503, body: { error: 'unavailable' } }; }
+        return { body: TaskResourcesListResponseV1Schema.parse({ tasks: [{ ownerAccountId: 'alice', taskId: 'receipt', access: 'owner',
+            encryptionMode: 'plain', encryptedDataKey: null, version: 1, content: { t: 'plain', v: { id: 'receipt',
+                title: 'Check the receipt', notes: '> **Alice**\n> Can we check the receipt?', done: false, createdAt,
+                updatedAt: createdAt, discussion: { serverId, discussionId } } } }] }) };
+    } });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const { wrap } = await tasksAppForTests(serverId, serverIdentityId);
+    const screen = await renderScreen(wrap(<AppPaneProvider><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+    } /></AppPaneProvider>));
+    const row = () => screen.findByTestId(`session-discussion-made-task-${internalTaskLocalRefV1('receipt').entryId}`);
+    try {
+        await vi.waitFor(() => expect(failed).toBeGreaterThan(0));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Can we check the receipt?'));
+        expect(row()).toBeNull();
+        answering = true;
+        await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true }));
+        await vi.waitFor(() => expect(screen.getTextContent(row()!)).toContain('Check the receipt'));
+        expect(screen.findByTestId('discussion-details-tab')).toBeNull();
     } finally {
         await screen.unmount();
     }
@@ -4486,14 +5087,6 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
-    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { createExternalWorkItemsPluginFixture } = await import('@/dev/testkit/fixtures/workItemsPlugin');
-    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
-    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
-    const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
-    const { createPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
-    const { PluginContributesV2Schema } = await import('@happier-dev/protocol/plugins/contributions/v2');
-    const { buildTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
     const discussionId = 'committed-thread';
     const privateTitle = 'Review the cross-account report';
     const postedEditionId = '11111111-1111-4111-8111-111111112940';
@@ -4502,8 +5095,8 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     expect((await client.create({ creationLocalId: 'results', messageLocalId: 'results-root', title: 'Release discussion',
         content: { v: 1, parts: [{ t: 'text', text: 'What did the checks find?' }] } })).kind).toBe('succeeded');
     const entryFor = (id: string, owner: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
-    const openable = entryFor('receipt', 'alice');
-    const closed = entryFor('report', 'bob');
+    const linked = entryFor('carriers', 'bob');
+    const linkedTitle = 'Compare the carriers';
     if (populated) {
         fixture.messages.push(
             { ...fixture.messages[0]!, id: 'my-result', seq: 2, localId: 'task-return-receipt',
@@ -4520,40 +5113,21 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'I can ask the haulier.' }] } } },
         );
     }
+    homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', { body: await createWorkflowRunListStorageFixture({
+        definition: createWorkflowDefinitionFixture(), runs: [],
+    }) });
     homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: populated ? [{
-        taskId: 'report', ownerAccountId: 'bob', access: 'view', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
-        content: { t: 'plain', v: { id: 'report', title: privateTitle, done: true, createdAt: 1, updatedAt: 2,
+        taskId: 'receipt', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: 'receipt', title: taskResultTitle, done: true, createdAt: 1, updatedAt: 2 } },
+    }, {
+        taskId: 'carriers', ownerAccountId: 'bob', access: 'view', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: 'carriers', title: linkedTitle, done: true, createdAt: 1, updatedAt: 2,
             createdBy: 'bob', discussion: { serverId, discussionId } } },
     }] : [] }) });
     homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    if (!accountLifetime) throw new Error('Expected the signed-in Discussion Account');
-    const installed = createExternalWorkItemsPluginFixture({
-        [buildTriageEntryRouteSegmentV1(openable)]: { title: taskResultTitle, category: 'completed', linkedSessions: [],
-            page: { pageId: 'tasks', subPath: 'selected/receipt' } },
-    });
-    const { version: pluginVersion } = installed.plugin.manifest;
-    const pluginId = INTERNAL_TASK_SOURCE_V1.pluginId;
-    const contributes = PluginContributesV2Schema.parse(installed.plugin.manifest.contributes);
-    const executionOrigin = { serverIdentityId,
-        materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
-    const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId: 'current',
-        definition: contributes.workItems[0]!, executionOrigin };
-    const composition = getInstalledPluginUiClientExecutableComposition();
-    const cache = createPluginReactNativeBundleCache();
-    const target = { ...installed.client, platform: 'web' as const };
-    const identity = { pluginId, contributionId: 'work-items', platform: target.platform, artifactId: target.artifactId,
-        artifactDigest: `sha256:${'a'.repeat(64)}` as const };
-    cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
-    // The Work Items runtime is the installed provider boundary; the source resolver and navigation stay real.
-    expect(await composition.reconcile([{ pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId: source.occurrenceId,
-        hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
-        moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
-        backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return installed.activateClient; } },
-    }])).toMatchObject([{ result: { ok: true } }]);
+    const { wrap } = await tasksAppForTests(serverId, serverIdentityId);
     const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
     function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
-    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
     const { PluginDetailsActionNavigationContext } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
     // The pane beside the conversation takes the first open and refuses the second.
     const besides: unknown[] = [];
@@ -4561,15 +5135,11 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
         besides.push(request);
         return besides.length === 1 ? { ok: true as const } : { ok: false as const, code: 'unavailable' as const, reason: 'no_pane' };
     } };
-    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, accountLifetime,
-        interactionEnabled: true, pluginBrowserProjection: null, phase: 'current', machineId: 'machine', serverId,
-        platform: 'web', clientExecutableActivation: { status: 'ready' },
-        reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
-    }}><AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
+    const screen = await renderScreen(wrap(<AppPaneProvider><PaneControls /><DiscussionPaneHost discussionId={discussionId} scope={scope} main={
         <PluginDetailsActionNavigationContext.Provider value={beside}>
             <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
         </PluginDetailsActionNavigationContext.Provider>
-    } /></AppPaneProvider></AppShellPluginUiProjectionValueProvider>);
+    } /></AppPaneProvider>));
     try {
         await vi.waitFor(() => {
             expect(screen.getTextContent()).toContain('What did the checks find?');
@@ -4584,7 +5154,7 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
             expect(besides).toMatchObject([{ instanceKey: expect.stringContaining('receipt') }]);
             expect(approvalRouterPush).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync(`${ownCard}-open`);
-            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain('selected/receipt');
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(internalTaskLocalRefV1('receipt', 'alice').entryId);
             expect(screen.getTextContent(screen.findByTestId(ownCard)!)).toContain(taskResultTitle);
             expect(screen.getTextContent(screen.findByTestId(ownCard)!)).toContain(taskResultWords);
             expect(screen.findByTestId(otherCard)).not.toBeNull();
@@ -4605,21 +5175,85 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
         const resultsLabel = t('session.collaboration.discussion.work.results');
         const linkedLabel = t('session.collaboration.discussion.work.linked');
         if (populated) {
-            const row = `discussion-details-task-${closed.entryId}`;
+            const row = `discussion-details-task-${linked.entryId}`;
             await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
             expect(screen.getTextContent()).toContain(resultsLabel);
             expect(screen.getTextContent()).toContain(linkedLabel);
             expect(screen.findByTestId('discussion-details-result-other-result')).not.toBeNull();
-            expect(screen.getTextContent(screen.findHostByTestId(row)!)).toContain(privateTitle);
+            expect(screen.getTextContent(screen.findHostByTestId(row)!)).toContain(linkedTitle);
             expect(screen.getTextContent()).not.toContain('workStatus.');
-            expect(screen.findHostByTestId(row)?.props.onPress).toBeUndefined();
+            await screen.pressByTestIdAsync(row);
+            expect(JSON.stringify(approvalRouterPush.mock.lastCall)).toContain(linked.entryId);
         } else {
             expect(screen.getTextContent()).not.toContain(resultsLabel);
             expect(screen.getTextContent()).not.toContain(linkedLabel);
         }
     } finally {
         await screen.unmount();
-        await composition.reconcile([]);
+    }
+});
+
+it('names a Task’s comments after the Task, leads to it and claims no readers of its own', async () => {
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+    const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
+    const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { DiscussionRosterFaces, formatDiscussionRosterLine } = await import('./DiscussionParticipantsPopover');
+    const { t } = await import('@/text');
+    const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('fence') };
+    expect((await client.create({ creationLocalId: 'fence', messageLocalId: 'fence-root', title: defaultDiscussionTaskTitleV1(entry),
+        content: { v: 1, parts: [{ t: 'text', text: 'Sticks of two metres' }] } })).kind).toBe('succeeded');
+    fixture.stored()!.discussion.anchor = { kind: 'task', entry };
+    homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: [{
+        taskId: 'fence', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: 'fence', title: 'Order the fence', done: false, createdAt: 1, updatedAt: 1 } } }] }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const shell = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {} };
+    const grants = homes.requestsFor('/v1/tasks/alice/fence/grants').length;
+    homes.answer(serverId, 'GET /v1/tasks/alice/fence/grants', { body: { taskId: 'fence', ownerAccountId: 'alice', access: 'owner', grants: [] } });
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('task-readers');
+    const discussion = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />;
+    const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={shell}>{discussion}</AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Order the fence'));
+        expect(screen.getTextContent()).not.toContain(defaultDiscussionTaskTitleV1(entry));
+        expect(screen.getTextContent(screen.findHostByTestId('session-discussion-anchor')!)).toContain(t('sessionWork.cameBack.toTask.openTask'));
+        // The roster names only this person: who reads a Task's comments is in the Task's own sharing window.
+        await screen.pressByTestIdAsync('discussion-participants-toggle');
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+            taskId: 'fence', ownerAccountId: 'alice', scope }) }));
+        expect(screen.findHostByTestId('discussion-participants-done')).toBeNull();
+        const header = screen.getTextContent(screen.findHostByTestId('session-discussion-header')!);
+        expect(header).not.toContain(formatDiscussionRosterLine({ peopleCount: 1, agentCount: 0, inherited: false }));
+        expect(header).not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+        expect(screen.findAllByType(DiscussionRosterFaces)).toHaveLength(0);
+        // The general title never reaches the tab: the name this page gives it does.
+        const { readDiscussionTitle } = await import('@/sync/ops/discussions/useDiscussionRepositorySnapshot');
+        expect(readDiscussionTitle({ serverId, discussionId: 'committed-thread' })).toBeNull();
+    } finally {
+        show.mockRestore();
+        await screen.unmount();
+    }
+
+    // Beside its page the People tab is that same window.
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+    function PaneControls() { pane.current = useAppPaneScope('discussion:committed-thread'); return null; }
+    const page = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={shell}><PaneControls />
+        <DiscussionPaneHost discussionId="committed-thread" scope={scope} main={discussion} /></AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+    try {
+        await act(async () => { pane.current!.openRight({ tabId: 'discussionParticipants' }); });
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/tasks/alice/fence/grants').length).toBeGreaterThan(grants));
+        expect(page.findByTestId('discussion-participants-tab')).not.toBeNull();
+        expect(page.getTextContent()).not.toContain(t('session.collaboration.discussion.participants.privateNote'));
+    } finally {
+        await page.unmount();
     }
 });
 
@@ -4678,6 +5312,153 @@ it.each(['own', 'shared'])('uses the current worker’s agent mark in Discussion
                 entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: task.id }) }], undefined, scope);
         });
         await vi.waitFor(() => expect(agent()).toBe('claude'));
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it.each(['owner', 'Discussion-only invitee', 'inline item reader', 'deleted item', 'source link', 'public review'] as const)(
+    'shows the right People surface for %s', async viewer => {
+        const { serverId, scope, client, fixture, roster, setRoster } = await prepareDiscussionHome(undefined, { signedInActions: true });
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+        const { t } = await import('@/text');
+        const discussionId = 'committed-thread';
+        const path = `/v1/discussions/${discussionId}`;
+        const artifactId = '11111111-1111-4111-8111-111111112981';
+        const doc = { ref: { kind: 'doc' as const, artifactId, serverId }, revision: { headerVersion: 1, bodyVersion: 1 } };
+        expect((await client.create({ creationLocalId: 'doc-readers', messageLocalId: 'root', title: 'Read the report',
+            content: { v: 1, parts: [{ t: 'text', text: 'Check the totals' }] } })).kind).toBe('succeeded');
+        const discussion = fixture.stored()!.discussion;
+        const inline = viewer === 'inline item reader';
+        const itemComment = viewer === 'owner' || viewer === 'Discussion-only invitee' || inline;
+        const viewerOwnsDiscussion = viewer === 'owner' || viewer === 'deleted item' || viewer === 'source link';
+        const canOpenItem = viewer === 'owner' || inline;
+        const ownerAccountId = viewerOwnsDiscussion ? 'alice' : 'person-0';
+        const grantAccountId = viewerOwnsDiscussion ? 'person-0' : 'alice';
+        const access = viewerOwnsDiscussion ? 'owner' : 'edit';
+        const grants = inline ? [] : [{
+            ...roster.grants[0]!, principal: { kind: 'account' as const, accountId: grantAccountId },
+            createdByAccountId: ownerAccountId,
+        }];
+        homes.answer(serverId, `GET ${path}`, { body: { discussion: {
+            ...discussion, ownerAccountId, access, anchor: viewer === 'public review' ? null : { kind: 'doc', doc },
+            capabilities: { ...discussion.capabilities, manageAccess: viewerOwnsDiscussion },
+            commentedArtifactId: itemComment ? artifactId : null, publicReviewHasGuestReaders: viewer === 'public review',
+        } } });
+        setRoster({ ...roster, ownerAccountId, access, grants });
+        const grantsPath = `${path}/access/grants`;
+        if (viewer === 'owner') {
+            homes.answer(serverId, `GET ${grantsPath}`, { body: { discussionId, ownerAccountId, access, grants } });
+            homes.answer(serverId, `DELETE ${grantsPath}`, { select: input => {
+                expect(input).toEqual({ principal: grants[0]!.principal });
+                setRoster({ ...roster, ownerAccountId, access, grants: [] });
+                homes.answer(serverId, `GET ${grantsPath}`, { body: { discussionId, ownerAccountId, access, grants: [] } });
+                return { body: { discussionId, ownerAccountId, access, grants: [], changed: true } };
+            } });
+        }
+        if (canOpenItem) {
+            const artifacts = homes.artifacts(serverId);
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+                id: artifactId, rawHeader: { kind: 'text', title: 'The report' }, title: 'The report',
+                body: 'Totals', access: viewerOwnsDiscussion ? 'owner' : 'view', isDecrypted: true,
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }, ownerAccountId));
+            if (inline) artifacts.seedAccountGrant(artifactId, scope.accountId, 'view');
+        }
+        const share = vi.spyOn(Modal, 'show').mockReturnValue('artifact-readers');
+        const view = <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />;
+        const pane = { current: null as ReturnType<typeof useAppPaneScope> | null };
+        function PaneControls() { pane.current = useAppPaneScope(`discussion:${discussionId}`); return null; }
+        const screen = await renderScreen(<AppPaneProvider>{inline ? <><PaneControls />
+            <DiscussionPaneHost discussionId={discussionId} scope={scope} main={view} /></> : view}</AppPaneProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Check the totals'));
+            if (inline) await act(async () => { pane.current!.openRight({ tabId: 'discussionParticipants' }); });
+            else await screen.pressByTestIdAsync('discussion-participants-toggle');
+            const panel = () => screen.findByTestId(inline ? 'discussion-participants-tab' : 'discussion-participants-panel')!;
+            const note = itemComment ? t('shareSheet.documents.summary.commentReaders')
+                : viewer === 'public review' ? t('shareSheet.documents.summary.reviewReaders')
+                : t('session.collaboration.discussion.participants.privateNote');
+            await vi.waitFor(() => expect(screen.getTextContent(panel())).toContain(note));
+            if (grants.length > 0) {
+                expect(panel().findAllByProps({ testID: `discussion-participants-share:discussion-participants-grant-account:${grantAccountId}` }).length)
+                    .toBeGreaterThan(0);
+            }
+            if (canOpenItem) {
+                await vi.waitFor(() => expect(screen.findByTestId('discussion-item-sharing')).not.toBeNull());
+                await screen.pressByTestIdAsync('discussion-item-sharing');
+                expect(share).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ artifactId }) }));
+            } else {
+                expect(screen.findByTestId('discussion-item-sharing')).toBeNull();
+                expect(homes.requestsFor(`/v1/artifacts/${artifactId}/access/grants`)).toHaveLength(0);
+            }
+            if (itemComment || viewer === 'public review') {
+                expect(screen.getTextContent(screen.findByTestId('session-discussion-header')!))
+                    .not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+            }
+            if (viewer === 'owner') {
+                const controls = 'discussion-participants-share:discussion-participants';
+                await screen.pressByTestIdAsync(`${controls}-level:account:person-0`);
+                await screen.pressByTestIdAsync(`${controls}-remove:account:person-0`);
+                await vi.waitFor(() => expect(screen.getTextContent(panel())).not.toContain('Person 0'));
+                await screen.pressByTestIdAsync('discussion-participants-toggle');
+                await screen.pressByTestIdAsync('session-discussion-invite');
+                await screen.pressByTestIdAsync('discussion-invite-access');
+                expect(screen.getTextContent()).toContain('Who has access');
+                expect(screen.getTextContent()).not.toContain('Person 0');
+            }
+        } finally {
+            share.mockRestore();
+            await screen.unmount();
+        }
+    });
+
+it('keeps the Discussion page idle on a saved Doc body version while People is closed', async () => {
+    const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { sync } = await import('@/sync/sync');
+    const discussionId = 'committed-thread';
+    const artifactId = '11111111-1111-4111-8111-111111112982';
+    const title = 'The report';
+    const save = (body: string, version: number) => homes.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+        id: artifactId, rawHeader: { kind: 'text', title }, title, body, isDecrypted: true,
+        headerVersion: 1, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
+    }, 'alice'));
+    save('Totals', 1);
+    expect((await client.create({ creationLocalId: 'doc-body-save', messageLocalId: 'root', title: 'Read the report',
+        content: { v: 1, parts: [{ t: 'text', text: 'Check the totals' }] } })).kind).toBe('succeeded');
+    const doc = { ref: { kind: 'doc' as const, artifactId, serverId }, revision: { headerVersion: 1, bodyVersion: 1 } };
+    homes.answer(serverId, `GET /v1/discussions/${discussionId}`, { body: { discussion: {
+        ...fixture.stored()!.discussion, anchor: { kind: 'doc', doc }, commentedArtifactId: artifactId, publicReviewHasGuestReaders: false,
+    } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView active standaloneSurface
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Check the totals');
+            expect(storage.getState().artifacts[artifactId]?.bodyVersion).toBe(1);
+        });
+        expect(screen.findByTestId('discussion-participants-panel')).toBeNull();
+        const counter = counters.get('session-discussion-details')!;
+        const idle = { renders: 0, commits: 0 };
+        await vi.waitFor(async () => {
+            counter.reset();
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+            expect(counter.read()).toEqual(idle);
+        }, { timeout: 10_000 });
+        const list = screen.root.findByType(TranscriptListShell).props;
+        expect(list.onStartReached).toBeUndefined();
+        expect(list.onEndReached).toBeUndefined();
+        await act(async () => { list.onContentSizeChange?.(400, 180); });
+        counter.reset();
+        await act(async () => { list.onContentSizeChange?.(400, 220); });
+        await act(async () => { list.onContentSizeChange?.(400, 280); });
+        expect(counter.read()).toEqual(idle);
+        save('Updated totals', 2);
+        await act(async () => { await sync.refreshArtifactsByIds([artifactId]); });
+        expect(storage.getState().artifacts[artifactId]?.bodyVersion).toBe(2);
+        expect(counter.read()).toEqual(idle);
     } finally {
         await screen.unmount();
     }

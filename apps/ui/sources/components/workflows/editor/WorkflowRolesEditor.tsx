@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -10,22 +9,17 @@ import type { WorkflowDefinitionEditOpV1 } from '@happier-dev/protocol/workflows
 import { workflowUsedRoleIds } from '../run/WorkflowRunRoles';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { findRoleDisplayName, resolveRoleDisplayName, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-
-/** Text paints no colour of its own; role status lines read in primary ink in both themes. */
-const styles = StyleSheet.create((theme) => ({
-    primary: { color: theme.colors.text.primary },
-}));
 
 /** Definition-local role pins. No Settings write or per-run override is made here:
  * every edit is a draft change recorded by the editor's existing history owner. */
@@ -52,7 +46,7 @@ export function WorkflowRolesEditor(props: Readonly<{
     };
     return <View>
         {catalog.status === 'failed' ? <View>
-            <Text accessibilityRole="alert" style={styles.primary}>{t('roles.settings.loadFailed')}</Text>
+            <Item mode="info" showChevron={false} title={t('roles.settings.loadFailed')} />
             <RoundButton size="small" title={t('common.retry')} onPress={catalog.refresh} />
         </View> : null}
         {roleIds.map((roleId) => {
@@ -69,6 +63,7 @@ export function WorkflowRolesEditor(props: Readonly<{
             };
             const prefix = `${props.prefix}-role-${roleId}`;
             const inline = pin && 'name' in pin ? pin : null;
+            const name = findRoleDisplayName(roleId, roles, entry);
             const engine = effective.ok ? presentEngine(effective.selection.engine) : null;
             return <View key={roleId}>
                 {inline ? <>
@@ -98,7 +93,9 @@ export function WorkflowRolesEditor(props: Readonly<{
                             { id: 'background_run', label: describeRoleRunsAs('background_run') },
                         ]} testIDPrefix={`${prefix}-target`}
                         onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, authored.selection.runsAs) })} />
-                </> : <Text accessibilityRole="alert" style={styles.primary}>{`${inline?.name ?? roleId} · ${t(catalog.status === 'loading' ? 'common.loading' : 'roles.settings.engineUnavailable')}`}</Text>}
+                </> : <Item mode="info" showChevron={false} title={name === null
+                    ? resolveRoleDisplayName(roleId, roles, { ...catalog, entry: entry ?? null })
+                    : `${name} · ${t(catalog.status === 'loading' ? 'common.loading' : 'roles.settings.engineUnavailable')}`} />}
                 {pin && editable ? <RoundButton size="small" display="inverted" title={t(inline ? 'common.remove' : 'roles.session.reset')}
                     testID={`${prefix}-reset`} onPress={() => props.onEdit([{ kind: 'remove_role', roleId }])} /> : null}
             </View>;

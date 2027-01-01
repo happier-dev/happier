@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isDevRuntimeReloadIgnoredPath, readDevReloadWatchChangeSignatureAsync } from './watchSignature.mjs';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -289,6 +292,83 @@ export async function prepareDevExpoRestartWorkspace({ uiDir, stackBaseDir, env:
     projectDir: uiDir, env: preparationEnv, startup: true,
   }));
   signal?.throwIfAborted();
+}
+
+export function createDirectExpoSourceAssetsReload({
+  uiDir,
+  repoDir,
+  stackBaseDir,
+  env: baseEnv = process.env,
+  signal,
+  hasUsableLastGreen = hasUsableExpoWorkspaceLastGreen,
+  prepareSourceAssets,
+} = {}) {
+  const paths = getExpoStatePaths({ baseDir: stackBaseDir, kind: STACK_EXPO_STATE_KINDS.dev,
+    projectDir: uiDir, stateFileName: 'expo.state.json' });
+  const inventoryPath = getExpoDevPluginUiInventoryPath(paths.stateDir);
+  const env = { ...baseEnv, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath };
+  const watchedPaths = [
+    join(uiDir, 'scripts', 'sourceUiAssetPaths.mjs'),
+    join(uiDir, 'scripts', 'prepareSourceUiAssets.mjs'),
+    join(uiDir, 'scripts', 'prepareLocaleAssets.mjs'),
+    join(uiDir, 'scripts', 'generateShikiGrammarAssets.mjs'),
+    join(uiDir, 'scripts', 'generateDesignIllustrationsAsset.mjs'),
+    join(uiDir, 'scripts', 'prepareUiBrowserBundles.mjs'),
+    join(uiDir, 'sources', 'text', 'translations'),
+    join(uiDir, 'sources', 'text', 'bundledPluginTranslations'),
+    ...(repoDir ? [join(repoDir, 'packages', 'plugins', 'design', 'src', 'registry', 'illustrations.json')] : []),
+  ].filter(path => existsSync(path));
+  const ignoreSourceAssetOutput = (filePath) => {
+    const name = basename(String(filePath ?? ''));
+    return name === 'localeAssets.generated.js'
+      || name === 'localeAssets.generated.web.js'
+      || isDevRuntimeReloadIgnoredPath(filePath);
+  };
+  return {
+    descriptor: {
+      id: 'expo:source-assets',
+      target: 'expo',
+      paths: watchedPaths,
+      readSignatureAsync: () => readDevReloadWatchChangeSignatureAsync(watchedPaths, {
+        ignorePath: ignoreSourceAssetOutput,
+      }),
+    },
+    executor: {
+      target: 'expo',
+      async needsExplicitReload() {
+        return !(await hasUsableLastGreen({ projectDir: uiDir, env }));
+      },
+      async build() {
+        if (prepareSourceAssets) {
+          await prepareSourceAssets({ uiPackageDir: uiDir, env, signal, inventoryPath });
+          return { skipped: true };
+        }
+        await withExpoPreparationEnv(env, async (preparationEnv) => {
+          const [
+            { prepareUiSourcePluginInventory },
+            { resolveBundledPluginUiArtifactsInputPaths },
+            { UI_BROWSER_BUNDLE_PATHS },
+          ] = await Promise.all([
+            import(pathToFileURL(join(uiDir, 'scripts', 'ensureWorkspacePackagesBuilt.mjs')).href),
+            import(pathToFileURL(join(uiDir, 'scripts', 'generateBundledPluginUiArtifacts.mjs')).href),
+            import(pathToFileURL(join(uiDir, 'scripts', 'sourceUiAssetPaths.mjs')).href),
+          ]);
+          const inventoryInputs = resolveBundledPluginUiArtifactsInputPaths(inventoryPath);
+          const preparePlugins = !inventoryInputs?.length || inventoryInputs.some(path => !existsSync(path));
+          const prepareBrowserBundles = Object.values(UI_BROWSER_BUNDLE_PATHS)
+            .some(relativePath => !existsSync(join(uiDir, relativePath)));
+          await prepareUiSourcePluginInventory({
+            uiPackageDir: uiDir,
+            env: preparationEnv,
+            preparePlugins,
+            prepareBrowserBundles,
+            signal,
+          });
+        });
+        return { skipped: true };
+      },
+    },
+  };
 }
 
 function expoRestartFailure(error) {

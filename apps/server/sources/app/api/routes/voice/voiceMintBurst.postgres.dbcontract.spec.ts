@@ -28,7 +28,8 @@ it("admits and settles a hosted voice burst without replaying local writes", asy
         },
         onPostgresStatement({ query }) {
             if (/^INSERT INTO "public"\."VoiceSessionLease"/.test(query)) inserts++;
-            if (query.startsWith('UPDATE "public"."VoiceSessionLease" SET "attestedDurationSeconds"') && query.includes('"endedAt" = $3')) closes++;
+            const assigned = query.startsWith('UPDATE "public"."VoiceSessionLease" SET ') ? query.split(" WHERE ")[0]! : "";
+            if (assigned.includes('"endedAt" = ') && !assigned.includes('"providerConversationId" = ')) closes++;
             if (query.startsWith('UPDATE "public"."VoiceSessionLease" SET "providerId"')) settlements++;
         },
     });

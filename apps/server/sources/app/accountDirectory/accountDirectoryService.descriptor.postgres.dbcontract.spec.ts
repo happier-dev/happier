@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { createHomeCredentialDestinationDigestV1, encodeBase64 } from "@happier-dev/protocol";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 
 const fileBoundary = vi.hoisted(() => ({ observe: null as null | (() => Promise<void>) }));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -27,7 +27,7 @@ import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { inTx } from "@/storage/inTx";
 import { createHomeApprovalGate } from "@/app/api/routes/auth/homeApprovalGate";
-import { mintHomeLoginAssertion, accountDirectorySigningKeyMetadata, resolveAccountDirectorySigningKeyPair } from "./accountDirectorySigner";
+import { mintHomeLoginAssertion, accountDirectorySigningKeyMetadata } from "./accountDirectorySigner";
 import { redeemHomeLoginAssertion } from "./accountDirectoryService";
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
 
@@ -63,8 +63,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
         const metadata = accountDirectorySigningKeyMetadata(env);
         await db.accountDirectoryLink.create({ data: { accountId: account.id, issuerServerIdentityId: env.HAPPIER_SERVER_IDENTITY_ID,
             issuerSubjectId: account.id, issuerSigningKeyId: metadata.keyId,
-            issuerSigningPublicKey: new Uint8Array(resolveAccountDirectorySigningKeyPair(env).publicKey) } });
-        const client = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
+            issuerSigningPublicKey: new Uint8Array(Buffer.from(accountDirectorySigningKeyMetadata(env).publicKeyBase64Url, "base64url")) } });
+        const client = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
         const assertion = await mintHomeLoginAssertion({ issuerSubjectId: account.id, audienceHomeServerIdentityId: env.HAPPIER_SERVER_IDENTITY_ID,
             clientBoxPublicKeyBase64: encodeBase64(client.publicKey, "base64"), env,
             credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1({ v: 1,

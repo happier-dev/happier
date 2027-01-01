@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT } from './designMixActions.js';
-import { prepareDesignLivePageRoundAttachment, prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest } from './designVisitorTest.js';
+import { prepareDesignLivePageRoundAttachment, prepareDesignVisitorTestHandoff } from './designVisitorTest.js';
+import { prepareSavedDesignVisitorTest } from './designSavedVisitorTest.js';
 import { designImproveSetup } from '../ui/designImproveResults.js';
 import { readDesignStudioVisitorImprovement } from '../ui/designStudioRoutes.js';
 
@@ -30,6 +31,9 @@ it('sends the selected private Design revisions and the Environment to the exist
         const [send] = fixture.sends as readonly { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] }[];
         expect(send!.input.text).toContain('variant(');
         expect(send!.input.text).toContain(visitorTest.key);
+        for (const sdkContract of ['initialAnswer', 'reportOutcome', 'assigned', 'shown', 'couldnt_show']) {
+            expect.soft(send!.input.text).toContain(sdkContract);
+        }
         expect(send!.input.text).toContain('deployment.version.save');
         expect(send!.input.text).toContain(JSON.stringify(visitorTest.comparisonVersionId));
         expect(send!.input.text).not.toContain('empty rules list');

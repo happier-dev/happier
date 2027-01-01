@@ -6,6 +6,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 import { isCommittedMessageDiscarded } from '@/utils/sessions/discardedCommittedMessages';
 
 import type { TranscriptSelectionToolbarMessage } from './TranscriptSelectionToolbar';
+import { readWorkflowStepReportAt, readWorkflowStepReportWords } from '../workflowStep/workflowStepReport';
 import { resolveSelectableMessageText } from './resolveSelectableMessageText';
 import {
     shouldExcludeMessageFromTranscriptSelection,
@@ -14,12 +15,13 @@ import {
 
 export function resolveTranscriptSelectionToolbarMessages(
     messagesInOrder: ReadonlyArray<Message>,
-    metadata?: Metadata | null,
-    visibilityOptions?: TranscriptSelectionMessageVisibilityOptions | null,
-    sessionRestart?: 'unavailable',
+    metadata: Metadata | null | undefined,
+    visibilityOptions: TranscriptSelectionMessageVisibilityOptions | null | undefined,
+    sessionRestart: 'unavailable' | undefined,
+    ownerAccountId: string | undefined,
 ): ReadonlyArray<TranscriptSelectionToolbarMessage> {
     const selectableMessages: TranscriptSelectionToolbarMessage[] = [];
-    for (const message of messagesInOrder) {
+    for (const [index, message] of messagesInOrder.entries()) {
         if (message.kind !== 'user-text' && message.kind !== 'agent-text') continue;
         if (shouldExcludeMessageFromTranscriptSelection(message, visibilityOptions)) continue;
         if (message.kind === 'user-text' && isCommittedMessageDiscarded(metadata ?? null, message.localId ?? null)) continue;
@@ -27,6 +29,7 @@ export function resolveTranscriptSelectionToolbarMessages(
             message,
             isStructuredOnly: false,
             sessionRestart,
+            ownerAccountId,
         });
         if (!selectable) continue;
         const unsupportedContentMeta = readUnsupportedContentMeta(message.meta);
@@ -38,7 +41,8 @@ export function resolveTranscriptSelectionToolbarMessages(
                 debugInformationEnabled: visibilityOptions?.debugInformationEnabled === true,
             }) === 'diagnostic'
             && selectable.text.trim().length > 0;
-        const resolved = unsupportedContentMeta && !keepRawDiagnostic
+        const report = readWorkflowStepReportAt(messagesInOrder, index);
+        const resolved = report ? { ...selectable, text: readWorkflowStepReportWords(report) } : unsupportedContentMeta && !keepRawDiagnostic
             ? { ...selectable, text: resolveUnsupportedContentLabel(unsupportedContentMeta) }
             : selectable;
         selectableMessages.push({ id: message.id, ...resolved });

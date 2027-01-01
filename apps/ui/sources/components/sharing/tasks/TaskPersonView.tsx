@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -35,6 +37,7 @@ export type TaskPersonViewProps = Readonly<{
     /** The Task's own title, which the person's computer shows as what is worked on. */
     title: string;
     serverId: string;
+    owningTask?: TaskResourceAddressV1;
     face: (size: number) => React.ReactNode;
     viewerFace: (size: number) => React.ReactNode;
     agents: readonly Readonly<{ agentId: string; name: string }>[];
@@ -74,7 +77,7 @@ export type TaskPersonViewProps = Readonly<{
 export function TaskPersonView(props: TaskPersonViewProps) {
     const { person, name } = props;
     if (person.kind === 'returned') {
-        const card = <ReturnedCard person={person} name={name} face={props.face(20)} serverId={props.serverId} completion={props.completion} />;
+        const card = <ReturnedCard person={person} name={name} face={props.face(20)} serverId={props.serverId} owningTask={props.owningTask} completion={props.completion} />;
         return props.former ? <View style={styles.stack}>{card}{props.former}</View> : card;
     }
     // On the closed screen it stands instead of "Only you see how you do it", which may be untrue then.
@@ -113,6 +116,7 @@ function Asked(props: TaskPersonViewProps) {
     const ready = openAgentId !== null && state.kind === 'ready' ? state : null;
     const followers = ready ? props.followersOf(ready.preview) : null;
     const canTake = openAgentId === null || ready?.preview.take.kind === 'allowed';
+    const needsEdit = ready?.preview.take.kind === 'refused';
     const settle = React.useRef<(kind: 'take' | 'decline') => void>(() => {});
     settle.current = kind => {
         setPressed(kind); setFailed(false); setRefused(null);
@@ -129,11 +133,11 @@ function Asked(props: TaskPersonViewProps) {
     const { onSharing } = props.work;
     React.useLayoutEffect(() => {
         const failure = failed ? t('sessionWork.cameBack.person.notSaved') : refused ? readRefusal(refused)
-            : ready?.preview.take.kind === 'refused' ? t('sessionWork.cameBack.person.needsEdit') : null;
+            : needsEdit ? t('sessionWork.cameBack.person.needsEdit') : null;
         const shared = refused && 'session' in refused ? refused.session : null;
         onFoot(<AnswerFoot pressed={pressed} failure={failure} canTake={canTake} onPress={kind => settle.current(kind)}
             onSharing={shared ? () => onSharing(shared) : undefined} />);
-    }, [canTake, failed, onFoot, onSharing, pressed, ready, refused]);
+    }, [canTake, failed, needsEdit, onFoot, onSharing, pressed, refused]);
     React.useLayoutEffect(() => () => onFoot(null), [onFoot]);
     return <View testID="task-person:asked" style={styles.asked}>
         {byline}
@@ -183,7 +187,7 @@ function AnswerFoot({ pressed, failure, canTake, onPress, onSharing }: Readonly<
 
 /** The start only offers the person's own computers, so only the payer differs. A payer not known before the start isn't named. */
 function readWhereAndWhoPays(account: SessionStartPreview['account']): string {
-    if (account === null || account.kind === 'decidedAtStart') return t('sessionWork.cameBack.person.whereOnly');
+    if (account === null || account.kind === 'decidedAtStart' || account.kind === 'unavailable') return t('sessionWork.cameBack.person.whereOnly');
     if (account.kind !== 'teamKey') return t('sessionWork.cameBack.person.where');
     return account.teamName ? t('sessionWork.cameBack.person.whereTeamPays', { team: account.teamName }) : t('sessionWork.cameBack.person.whereOnly');
 }
@@ -253,18 +257,24 @@ function Working(props: TaskPersonViewProps & Readonly<{ person: Extract<PersonO
 
 /** They work on it, and how stays with them: the blinds are down, with what they said on them. */
 function OnIt({ person, name, locked, followed }: Readonly<{ person: Extract<PersonOnTask, { kind: 'waiting' | 'onIt' | 'mine' | 'givenBack' }>; name: string; locked?: SessionAddress; followed?: React.ReactNode }>) {
-    const { theme } = useUnistyles();
     const mine = person.kind === 'mine';
+    return <ClosedWork title={mine ? t('sessionWork.cameBack.person.youOnIt') : t('sessionWork.cameBack.person.onIt', { name })}
+        said={person.line} quiet={mine ? t('sessionWork.cameBack.person.onlyYouSee') : t('sessionWork.cameBack.person.onlyResult')} locked={locked} followed={followed} />;
+}
+
+/** Work that this reader can't see: who is on it, and what they get to know. */
+export function ClosedWork({ height = 252, title, said, quiet, locked, followed }: Readonly<{ height?: number; title: string; said?: string; quiet: string; locked?: SessionAddress; followed?: React.ReactNode }>) {
+    const { theme } = useUnistyles();
     return <View testID="task-person:on-it" style={styles.stack}>
-        <ClosedScreen height={252}>
+        <ClosedScreen height={height}>
             <View style={styles.said}>
-                <Text variant="body" emphasis="semiBold" style={styles.centered}>{mine ? t('sessionWork.cameBack.person.youOnIt') : t('sessionWork.cameBack.person.onIt', { name })}</Text>
-                {person.line ? <Text variant="lead" style={styles.centered}>{t('sessionWork.cameBack.person.said', { line: person.line })}</Text> : null}
+                <Text variant="body" emphasis="semiBold" style={styles.centered}>{title}</Text>
+                {said ? <Text variant="lead" style={styles.centered}>{t('sessionWork.cameBack.person.said', { line: said })}</Text> : null}
             </View>
         </ClosedScreen>
         {locked ? <TaskReadAlongLine locked={locked} /> : followed ? null : <View style={styles.byline}>
             <Icon name="lock" size={14} color={theme.colors.text.secondary} />
-            <Text variant="meta" style={styles.quiet}>{mine ? t('sessionWork.cameBack.person.onlyYouSee') : t('sessionWork.cameBack.person.onlyResult')}</Text>
+            <Text variant="meta" style={styles.quiet}>{quiet}</Text>
         </View>}
         {followed}
     </View>;
@@ -284,7 +294,7 @@ function NotTaken(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'waiti
 }
 
 /** What they brought back leads the Task: their words, the version they chose, and the one step that ends it. */
-function ReturnedCard(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'returned' }>; name: string; face: React.ReactNode; serverId: string; completion?: React.ReactNode }>) {
+function ReturnedCard(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'returned' }>; name: string; face: React.ReactNode; serverId: string; owningTask?: TaskResourceAddressV1; completion?: React.ReactNode }>) {
     const { person, name } = props;
     return <View testID="task-person:returned" style={styles.returned}>
         <View style={styles.from}>{props.face}
@@ -293,7 +303,7 @@ function ReturnedCard(props: Readonly<{ person: Extract<PersonOnTask, { kind: 'r
         </View>
         {person.words ? <Text variant="title" selectable>{person.words}</Text> : null}
         <ReturnedEdition testID="task-person:edition" serverId={props.serverId} artifactId={person.edition.artifactId}
-            bodyVersion={person.edition.bodyVersion} title={person.edition.title} />
+            bodyVersion={person.edition.bodyVersion} owningTask={props.owningTask} title={person.edition.title} />
         {props.completion ? <View style={styles.completion}>{props.completion}</View> : null}
     </View>;
 }

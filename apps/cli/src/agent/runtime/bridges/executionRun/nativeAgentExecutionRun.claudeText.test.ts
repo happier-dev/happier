@@ -720,7 +720,13 @@ it.each([
         scope: { kind: 'execution_run', executionRunId: runId },
         executionRun: { id: runId, services: { hooks: boundary.agentRuntime.sessionHooks,
             fileFollow: boundary.agentRuntime.transcripts.fileFollow, toolExecution: boundary.agentRuntime.toolExecution } },
-        services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+        services: {
+            exec,
+            logger: boundary.logger,
+            settings: boundary.settings,
+            storage: boundary.storage,
+            interactions: createUnavailablePluginServices().interactions,
+        },
         protocols: {}, signal: new AbortController().signal,
     } as unknown as AgentExecutionRunRuntimeContextV1;
     const host = createNativeAgentExecutionRunHostRuntime({ runtime, openRun: (runtime.sessions?.open as AgentConversationOpener | undefined),

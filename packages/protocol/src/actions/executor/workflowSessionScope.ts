@@ -155,9 +155,11 @@ export async function resolveActionWorkflowSessionScopeV1(
         structure.leaf.id, 'run', structure.frame.item, leaf.actionContract?.inputSchema)) : null;
     if (binding.inputName === undefined && !roster) return null;
     const value = binding.inputName === undefined ? undefined : structure.inputs[binding.inputName];
-    if (binding.inputName !== undefined && value === undefined
-      && structure.definition.inputs.some(field => field.name === binding.inputName && !field.required)) continue;
-    for (const selected of roster ?? [value]) {
+    const field = structure.definition.inputs.find(field => field.name === binding.inputName);
+    if (field && value === undefined && !field.required) continue;
+    const selections = roster ?? (field?.multiple ? Array.isArray(value) ? value : null : [value]);
+    if (!selections) return null;
+    for (const selected of selections) {
       const admitted = binding.targets.find(target => sameStrictJsonValue(target.address, selected));
       if (!admitted || !sameHome(admitted.address.serverId, context.serverId) || !deps.resolveSessionReference) return null;
       if (sessions.some(address => sameStrictJsonValue(address, admitted.address))) continue;

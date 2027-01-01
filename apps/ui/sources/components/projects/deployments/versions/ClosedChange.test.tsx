@@ -11,6 +11,8 @@ import { act, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { t } from '@/text';
+import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
@@ -29,7 +31,7 @@ afterEach(async () => {
 });
 
 /** Sam may deploy to Test only; Nora changes Production. */
-async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; asked: boolean; refuse?: boolean; names?: Promise<void> }) {
+async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; asked: boolean; refuse?: boolean; names?: Promise<void>; decisionAbout?: 'flag' | 'test' }) {
     const serverIdentityId = `srv_${(lens === 'tests' ? 'd' : 'e').repeat(32)}`;
     const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home',
         serverUrl: `https://closed-${lens}.test`, accountId: 'sam', accountEncryptionMode: 'plain' });
@@ -48,9 +50,14 @@ async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; as
         return { body: { ok: true, coverage: 'complete', nextCursor: null, items: environments.filter(({ id }) => !wanted || wanted.includes(id)) } };
     } });
     homes.answer(serverId, '/v1/deployments/environments/access', { body: { ok: true, items: [{ environmentId: 'production', read: true, deploy: false, askNames: ['Nora'] }] } });
+    const test = state.decisionAbout === 'test' ? {
+        id: 'gift-run', ruleId: 'everyone', shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+        round: 1, allocationRevision: 1, startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+        state: 'finished', keptVersionId: 'a', endedAtMs: 2,
+    } : null;
     homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { select: () => ({ body: { items: [
         { mayChange: true, revision: 1, changedAtMs: 1, production: false, lastAskedOnDay: null, key: 'gift-note', environmentId: 'test', environmentName: 'Test', content: null,
-            serving: { originalVersionId: 'a', versions: [{ id: 'a', value: { kind: 'text', text: 'Before' } }, { id: 'b', value: { kind: 'text', text: 'After' } }], rules: [], allowedOrigins: [], test: null } },
+            serving: { originalVersionId: 'a', versions: [{ id: 'a', value: { kind: 'text', text: 'Before' } }, { id: 'b', value: { kind: 'text', text: 'After' } }], rules: test ? [{ id: 'everyone', versionId: 'a', kind: 'everyone', off: false }] : [], allowedOrigins: [], test } },
         { mayChange: false, environmentId: 'production', ...(state.askable ? { askable: [{ key: 'gift-note', ...(state.asked ? { asked: true } : {}) }] } : {}) },
     ] } }) });
     homes.answer(serverId, ASK_PATH, { select: () => {
@@ -60,8 +67,20 @@ async function openClosed(lens: 'tests' | 'flags', state: { askable: boolean; as
         return { body: { status } };
     } });
     const path = (environmentId: string) => `environment/site/${environmentId}/${lens}/gift-note`;
+    let initialPath = path('production');
+    if (state.decisionAbout) {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            type: 'update', source: { kind: 'host', topic: 'deployment_version_answer' },
+            page: { kind: 'host', page: 'deployment_version_answer', versionKey: 'gift-note', deciderAccountId: 'nora',
+                environment: { serverId, projectSourceId: 'site', environmentId: 'test' } },
+        } });
+        const destination = resolveInboxItemPageRoute({ kind: 'notice', serverId, id: 'decision' }, { notice: header });
+        const insights = new URL(destination, 'https://happier.test').searchParams.get('deploymentInsights');
+        if (!insights) throw new Error('Expected the decision to link to Insights');
+        initialPath = insights;
+    }
     function Page() {
-        const [subPath, open] = React.useState(path('production'));
+        const [subPath, open] = React.useState(initialPath);
         return (
             <PluginSurfaceFocusEligibilityProvider active>
                 <DeploymentInsights lifetime={account.accountLifetime} placement="page" subPath={subPath} columnVisible open={open} />
@@ -128,6 +147,16 @@ it('waits for the name of the closed Environment before it says what is open the
         await shown(() => expect(screen.findByTestId('visitor-closed.ask')).not.toBeNull());
     } finally {
         arrive();
+        await close();
+    }
+});
+
+it.each(['flag', 'test'] as const)('opens the actual %s from a decision update', async (decisionAbout) => {
+    const { screen, close } = await openClosed('tests', { askable: false, asked: false, decisionAbout });
+    try {
+        await shown(() => expect(screen.findByTestId('visitor-flag.header') ?? screen.findByTestId('visitor-test.header')).not.toBeNull());
+        expect(screen.findByTestId(`visitor-${decisionAbout}.header`)).not.toBeNull();
+    } finally {
         await close();
     }
 });

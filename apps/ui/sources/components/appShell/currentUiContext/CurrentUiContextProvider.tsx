@@ -32,7 +32,8 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { CurrentUiContextCommandsProvider, CurrentUiContextWorkspaceCommandsBoundary, useCurrentUiContextCommandInventory } from './CurrentUiContextCommands';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
-import { useServerScopedMachine, useSessionDisplayNameSource, useSetting } from '@/sync/store/hooks';
+import type { Settings } from '@/sync/domains/settings/settings';
+import { useServerScopedMachine, useSessionDisplayNameSource, useSettingsSelector } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { projectParameterFreeRoute } from '@/track/parameterFreeRouteProjection';
@@ -115,6 +116,8 @@ type CurrentUiContextMountRecord = Readonly<{
     owner: CurrentUiContextMountOwner;
     enrichment: CurrentUiContextMountedEnrichment;
     projection: CurrentUiContextMountProjection;
+    defaultProjection: CurrentUiContextMountProjection;
+    hasForegroundCommands: boolean;
     retirement: LazyRetirement;
     semanticCommands: readonly Readonly<{
         id: string;
@@ -277,6 +280,11 @@ export function useCurrentUiContextMountLifecycleActive(): boolean {
     return React.useSyncExternalStore(subscribeToHostActivelyViewed, readCurrentUiContextMountLifecycleActive, () => true);
 }
 
+function readMountCommandMatchKey(command: CurrentUiContextMountedCommand, title: string) {
+    // Surface and Action declarations can match structurally. Host commands require identity.
+    return command.kind === 'openSurface' || command.kind === 'executeAction' ? title : command;
+}
+
 function createMountRecord(input: Readonly<{
     owner: CurrentUiContextMountOwner;
     enrichment: CurrentUiContextMountedEnrichment;
@@ -295,20 +303,20 @@ function createMountRecord(input: Readonly<{
         const hasPriorCommands = prior !== null && prior.projection.commands.length > 0;
         let sameEntity = false;
         let retained: Set<CurrentUiContextMountRecord['semanticCommands'][number]> | null = null;
-        let priorByTitle: Map<string, number[]> | null = null;
+        let priorByMatchKey: Map<string | CurrentUiContextMountedCommand, number[]> | null = null;
         if (hasPriorCommands) {
             const sameOwner = prior.owner === input.owner;
             sameEntity = sameOwner && sameStrictJsonValue(prior.enrichment.entity, input.enrichment.entity)
                 && sameStrictJsonValue(prior.enrichment.recordRef, input.enrichment.recordRef)
                 && sameStrictJsonValue(prior.enrichment.recordScope, input.enrichment.recordScope);
             retained = new Set();
-            priorByTitle = new Map();
+            priorByMatchKey = new Map();
             const priorDescriptors = prior.projection.commands;
             for (let index = 0; index < priorDescriptors.length; index += 1) {
-                const title = priorDescriptors[index]!.title;
-                const candidates = priorByTitle.get(title);
+                const key = readMountCommandMatchKey(prior.semanticCommands[index]!.command, priorDescriptors[index]!.title);
+                const candidates = priorByMatchKey.get(key);
                 if (candidates) candidates.push(index);
-                else priorByTitle.set(title, [index]);
+                else priorByMatchKey.set(key, [index]);
             }
         }
         const nextSemantic: Array<CurrentUiContextMountRecord['semanticCommands'][number]> = new Array(rawCommands.length);
@@ -316,8 +324,8 @@ function createMountRecord(input: Readonly<{
         for (let index = 0; index < rawCommands.length; index += 1) {
             const entry = rawCommands[index]!;
             let unchanged: CurrentUiContextMountRecord['semanticCommands'][number] | undefined;
-            if (priorByTitle !== null && retained !== null && prior !== null) {
-                const candidates = priorByTitle.get(entry.title);
+            if (priorByMatchKey !== null && retained !== null && prior !== null) {
+                const candidates = priorByMatchKey.get(readMountCommandMatchKey(entry.command, entry.title));
                 if (candidates) {
                     for (let c = 0; c < candidates.length; c += 1) {
                         const priorIndex = candidates[c]!;
@@ -372,10 +380,29 @@ function createMountRecord(input: Readonly<{
         ...(input.enrichment.detail === undefined ? {} : { detail: input.enrichment.detail }),
         commands: projectedCommands,
     });
+    let hasForegroundCommands = false;
+    let needsDefaultSelection = false;
+    for (let index = 0; index < semanticCommands.length; index += 1) {
+        const entry = semanticCommands[index]!;
+        if (entry.foreground !== undefined) {
+            hasForegroundCommands = true;
+            needsDefaultSelection = true;
+        } else if (entry.command.kind === 'hostReveal' || readSharedEffectKey(entry) !== undefined) {
+            needsDefaultSelection = true;
+        }
+    }
+    const defaultProjection: CurrentUiContextMountProjection = needsDefaultSelection
+        ? Object.freeze({
+            ...projection,
+            ...selectMountCommandsFrom(projectedCommands, semanticCommands, entry => entry.foreground === undefined),
+        })
+        : projection;
     return Object.freeze({
         owner: input.owner,
         enrichment: input.enrichment,
         projection,
+        defaultProjection,
+        hasForegroundCommands,
         retirement,
         semanticCommands,
     });
@@ -388,11 +415,15 @@ function readSharedEffectKey(entry: MountedCommandEntry): string | undefined {
 }
 
 /** Eligible presenters for the same qualified effect produce one descriptor. */
-function selectMountCommands(record: CurrentUiContextMountRecord, eligible: (entry: MountedCommandEntry, index: number) => boolean) {
+function selectMountCommandsFrom(
+    projectedCommands: NonNullable<CurrentUiContextMountProjection['commands']>,
+    semanticCommands: CurrentUiContextMountRecord['semanticCommands'],
+    eligible: (entry: MountedCommandEntry, index: number) => boolean,
+): Pick<CurrentUiContextMountProjection, 'commands' | 'revealableTargets'> {
     let effects: Set<string> | undefined;
     let revealableTargets: Array<CurrentUiContextMountProjection['commands'][number]> | undefined;
-    const commands = record.projection.commands.filter((descriptor, index) => {
-        const entry = record.semanticCommands[index]!;
+    const commands = projectedCommands.filter((descriptor, index) => {
+        const entry = semanticCommands[index]!;
         if (!eligible(entry, index)) return false;
         if (entry.command.kind === 'hostReveal') {
             (revealableTargets ??= []).push(descriptor);
@@ -405,15 +436,27 @@ function selectMountCommands(record: CurrentUiContextMountRecord, eligible: (ent
         effects.add(key);
         return true;
     });
-    return { commands, revealableTargets };
+    return {
+        commands: Object.freeze(commands),
+        ...(revealableTargets === undefined ? {} : { revealableTargets: Object.freeze(revealableTargets) }),
+    };
+}
+
+function selectMountCommands(record: CurrentUiContextMountRecord, eligible: (entry: MountedCommandEntry, index: number) => boolean) {
+    return selectMountCommandsFrom(record.projection.commands, record.semanticCommands, eligible);
 }
 
 /** The single composer admits only the actual foreground overlay's descriptors. Background pages stay withheld. */
 function currentMountProjection(record: CurrentUiContextMountRecord | null, area: string, modalId: string | null,
     modalVisible: boolean): CurrentUiContextMountProjection | null {
     if (!record) return null;
-    const foreground = record.semanticCommands.filter(entry => entry.foreground !== undefined
-        && (modalVisible ? modalId !== null && entry.foreground.modalId === modalId : entry.foreground.modalId === null));
+    if (!record.hasForegroundCommands && area !== 'modal' && area !== 'workspace') {
+        return record.defaultProjection;
+    }
+    const foreground = record.hasForegroundCommands
+        ? record.semanticCommands.filter(entry => entry.foreground !== undefined
+            && (modalVisible ? modalId !== null && entry.foreground.modalId === modalId : entry.foreground.modalId === null))
+        : EMPTY_SEMANTIC_COMMANDS;
     const authoredModal = area === 'modal' && modalId !== null && record.owner.modalId === modalId;
     if (authoredModal || foreground.length) {
         const recordScope = (authoredModal ? record.projection.recordScope : undefined)
@@ -437,10 +480,7 @@ function currentMountProjection(record: CurrentUiContextMountRecord | null, area
             ? { ...record.projection, ...inventory }
             : inventory.commands.length || inventory.revealableTargets?.length ? inventory : null;
     }
-    if (record.semanticCommands.every(entry => entry.foreground === undefined && entry.command.kind !== 'hostReveal' && readSharedEffectKey(entry) === undefined)) {
-        return record.projection;
-    }
-    return { ...record.projection, ...selectMountCommands(record, entry => entry.foreground === undefined) };
+    return record.defaultProjection;
 }
 
 /**
@@ -466,6 +506,17 @@ const selectSessionRunId = (params: Readonly<Record<string, string | string[] | 
     return runId?.trim() || null;
 };
 const ignoreRouteParams = () => null;
+
+const VOICE_PRIVACY_SETTING_KEYS = ['voice'] as const;
+
+function selectCurrentUiContextVoicePrivacy(settings: Settings) {
+    const privacy = readVoicePrivacySettings({ voice: settings.voice });
+    return {
+        shareSessionSummary: privacy.shareSessionSummary,
+        shareFilePaths: privacy.shareFilePaths,
+        shareDeviceInventory: privacy.shareDeviceInventory,
+    };
+}
 
 const selectFocusedDetailsWorkspace = (value: AppPaneContextValue) => hasActiveDetailsWorkspace(value.state);
 
@@ -582,11 +633,7 @@ function CurrentUiContextNavigationObserver(
     }, [machineIdentity]);
     const sessionActive = hasCurrentSessionRoute(focusedSessionId, sessionRouteId);
     const machineActive = isMachineRoute && machine !== null;
-    const voiceSettings = useSetting('voice');
-    const voicePrivacy = React.useMemo(
-        () => readVoicePrivacySettings({ voice: voiceSettings }),
-        [voiceSettings],
-    );
+    const voicePrivacy = useSettingsSelector(selectCurrentUiContextVoicePrivacy, VOICE_PRIVACY_SETTING_KEYS);
     const { pluginPageLabel, pluginRouteIdentity, settingsTitle, pluginSettingsPage } = props;
     const routeScreen = route.segments.join('/');
     React.useInsertionEffect(() => () => {

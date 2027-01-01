@@ -3,7 +3,7 @@ import type { Tx } from "@/storage/inTx";
 import type { AccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import { computeAccountPqEnrollmentPredecessorInstallationId } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
-import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { machineInstallationPublicKeysEqual } from "./installationProof";
 
 /**
  * The owner's persistent Full installations that may hold the Account's current content root once their own
@@ -30,6 +30,8 @@ type PredecessorInstallation = Readonly<{
     machineId: string;
     installationId: string;
     installationPublicKey: Uint8Array;
+    /** Null until the updated computer registers it; its socket needs it. */
+    installationMlDsa65PublicKey?: Uint8Array | null;
 }>;
 
 function readIncumbentPredecessorRows(
@@ -43,15 +45,17 @@ function readIncumbentPredecessorRows(
             installationId: { not: null }, installationPublicKey: { not: null },
             account: { status: "active", ...("id" in only ? {} : { encryptionMode: "e2ee" }), legacySignInsRevoked: false },
         },
-        select: { id: true, installationId: true, installationPublicKey: true, dataEncryptionKey: true },
+        select: { id: true, installationId: true, installationPublicKey: true, installationMlDsa65PublicKey: true, dataEncryptionKey: true },
     });
 }
 
 function readIncumbentPredecessor(
-    row: Readonly<{ id: string; installationId: string | null; installationPublicKey: Uint8Array | null }>,
+    row: Readonly<{ id: string; installationId: string | null; installationPublicKey: Uint8Array | null;
+        installationMlDsa65PublicKey?: Uint8Array | null }>,
 ): PredecessorInstallation | null {
     if (!row.installationId || row.installationPublicKey?.byteLength !== 32) return null;
-    return { machineId: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey };
+    return { machineId: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey,
+        installationMlDsa65PublicKey: row.installationMlDsa65PublicKey };
 }
 
 /** Enrollment freezes the recently used installations of an encrypted Account under its mutation fence. */
@@ -89,11 +93,12 @@ export async function readMachinePredecessorInstallationInTx(
 export async function readCurrentMachinePredecessorInstallationInTx(tx: Tx, input: Readonly<{
     machineId: string;
     credential: Readonly<{ userId: string; legacySignIn?: true; tokenEpoch?: number }>;
-    installation: Pick<VerifiedMachineInstallationIdentity, "installationId" | "installationPublicKey">;
+    installation: Pick<PredecessorInstallation, "installationId" | "installationPublicKey">;
 }>): Promise<PredecessorInstallation | null> {
     if (!input.credential.legacySignIn || !await auth.isSignedCredentialCurrent(tx, {
         accountId: input.credential.userId, tokenEpoch: input.credential.tokenEpoch, legacySignIn: true,
     })) return null;
     const row = await readMachinePredecessorInstallationInTx(tx, input.credential.userId, input.machineId);
-    return row && matchesMachineInstallationIdentity(row, input.installation) ? row : null;
+    return row?.installationId === input.installation.installationId
+        && machineInstallationPublicKeysEqual(row.installationPublicKey, input.installation.installationPublicKey) ? row : null;
 }

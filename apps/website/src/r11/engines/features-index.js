@@ -19,6 +19,9 @@ const A = 'lanes/features-a-people-agents.md', B = 'lanes/features-b-machines-in
 const PAGES = {
   agents:              { palette: 'aurora', sky: 'warm', brief: 'r9 page-data.js chapter "together"', related: ['sessions', 'bots', 'workflows'] },
   'agent-swarms':      { palette: 'indigo', sky: 'dawn', brief: 'Swarms and crews (.project/plans/2026-12-20-goal-directed-work COORDINATION.md, 2026-12-11-presets-and-crews)', related: ['agents', 'software-factory', 'decisions'] },
+  'orchestration':     { palette: 'glacier', sky: 'dawn', brief: 'Orchestration (.project/plans/2026-12-27-agents-at-work CONTRACT section 3, 01, 07, 16)', related: ['agent-swarms', 'agent-communication', 'workflows'] },
+  'agent-communication': { palette: 'daybreak', sky: 'blue', brief: 'Agents that ask (.project/plans/2026-12-27-agents-at-work/01, 02 U6h, 09)', related: ['agent-swarms', 'decisions', 'discussions'] },
+  notifications: { palette: 'glacier', sky: 'dawn', brief: 'Being told (.project/plans/2026-12-27-agents-at-work/09 U9, 16 U2; docs organize/attention-surfaces)', related: ['decisions', 'tell-me-when', 'mobile'] },
   sessions:            { palette: 'glacier', sky: 'warm', brief: 'R11 Sessions', related: ['agents', 'actions', 'boards'] },
   decisions:           { palette: 'orchid', sky: 'dawn', brief: 'Decisions and Inbox (.project/plans/2026-12-24-decisions-inbox)', related: ['sessions', 'actions', 'mobile'] },
   actions:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Actions & Approvals', related: ['workflows', 'cli-sdk', 'teams'] },
@@ -39,6 +42,7 @@ const PAGES = {
   desktop:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Desktop Companion', related: ['mobile', 'computer-use', 'voice'] },
   mobile:              { palette: 'lagoon', sky: 'dawn', brief: 'R11 Mobile Companion', related: ['desktop', 'voice', 'terminal'] },
   browser:             { palette: 'aurora', sky: 'blue', brief: `${D} § 2 (+ § 4 Browser extensions)`, related: ['computer-use', 'files', 'deployments'] },
+  simulators:          { palette: 'sand', sky: 'dawn', brief: 'Simulators, from anywhere (devices.simulator.* Actions)', related: ['app-testing', 'computer-use', 'mobile'] },
   terminal:            { palette: 'moss', sky: 'calm', brief: `${D} § 3`, related: ['files', 'computer-use', 'machines'] },
   files:               { palette: 'glacier', sky: 'calm', brief: `${D} § 7`, related: ['reviews', 'terminal', 'browser'] },
   search:              { palette: 'glacier', sky: 'calm', brief: 'R11 Search', related: ['files', 'terminal', 'agents'] },
@@ -53,9 +57,12 @@ const PAGES = {
   extensibility:       { palette: 'orchid', sky: 'dawn', brief: 'R11 Extensibility', related: ['plugins', 'cli-sdk', 'boards'] },
   'connect-your-assistant': { palette: 'glacier', sky: 'blue', brief: 'Connect an assistant (.project/plans/2026-12-12-mcp-assistant-connect)', related: ['cli-sdk', 'plugins', 'sessions'] },
   'cli-sdk':           { palette: 'aurora', sky: 'calm', brief: 'R11 CLI & SDK', related: ['plugins', 'workflows', 'agents'] },
+  'moving-in':         { palette: 'sand', sky: 'dawn', brief: 'Bring what you have (apps/docs/content/docs/sessions/browse-and-import-sessions.mdx)', related: ['agents', 'plugins', 'machines'] },
+  git:                 { palette: 'glacier', sky: 'calm', brief: 'Git (apps/docs/content/docs/code/git.mdx)', related: ['files', 'reviews', 'projects'] },
   profiles:            { palette: 'sand', sky: 'warm', brief: 'R11 Public Profiles', related: ['usage', 'boards', 'teams'] },
   deployments:         { palette: 'sand', sky: 'ember', brief: `${C} § 1 (+ § 3 App installation)`, related: ['servers', 'databases', 'monitoring'] },
   'app-testing':       { palette: 'aurora', sky: 'blue', brief: 'Application QA (.project/plans/2026-12-20-application-qa)', related: ['reviews', 'browser', 'workflows'] },
+  'app-map':           { palette: 'sand', sky: 'dawn', brief: 'What your app can do (.project/plans/2026-12-20-application-qa/PROPOSAL-APP-MAP.md)', related: ['app-testing', 'reviews', 'browser'] },
   servers:             { palette: 'moss', sky: 'blue', brief: `${C} § 2 + ${B} § 3`, related: ['machines', 'deployments', 'monitoring'] },
   databases:           { palette: 'lagoon', sky: 'calm', brief: `${C} § 4`, related: ['deployments', 'monitoring', 'secrets'] },
   monitoring:          { palette: 'daybreak', sky: 'ember', brief: `${C} § 5`, related: ['issues', 'telemetry', 'servers'] },
@@ -80,6 +87,7 @@ const PAGES = {
   // Featured doors
   'software-factory':  { label: 'Software factory', hint: 'From an issue to production, with a say at every step', icon: 'factory', palette: 'daybreak', sky: 'dawn', brief: `${A} § Software factory`, related: ['issues', 'workflows', 'reviews', 'deployments'] },
   community:           { label: 'Community', hint: 'Bring what you made, take what you need', icon: 'team', palette: 'daybreak', sky: 'warm', href: '/community' },
+  studies:             { label: 'What studies say', hint: 'One agent or a thousand? Ask or guess?', icon: 'flask', palette: 'glacier', sky: 'dawn', href: '/studies' },
   why:                 { label: 'Why Happier', hint: 'Reasons people switch and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
 };
 

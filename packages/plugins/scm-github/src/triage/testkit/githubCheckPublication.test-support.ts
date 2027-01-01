@@ -1,8 +1,9 @@
+import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import { expect } from 'vitest';
 
 import { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../__fixtures__/githubResponses.js';
 import { OBSERVED_HEAD, PULL_REQUEST_PATH, REPOSITORY_PATH, json, pullRequestBody } from './githubMutation.test-support.js';
-import { createStubGithubTransport, readRecordedJsonBody } from './githubTriage.test-support.js';
+import { createStubGithubTransport, readRecordedJsonBody, type RecordedGithubRequest, type StubHttpResponse } from './githubTriage.test-support.js';
 
 export function createGithubCheckPublicationFixture(options: Readonly<{
   headSha?: string;
@@ -10,6 +11,8 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   fork?: true;
   statusesUnavailable?: true;
   nextCommentPageUnavailable?: true;
+  /** What the selected connection answers when a picture is to be uploaded. */
+  materializeUpload?: () => Promise<ConnectedAccountMaterialization>;
 }> = {}) {
   let headSha = options.headSha ?? OBSERVED_HEAD;
   const statuses = new Map<string, Record<string, unknown>>();
@@ -19,6 +22,8 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
   let onTerminal: (() => void) | undefined;
   let holdTerminalResponse: Promise<void> | undefined;
   let terminalRefused = false;
+  const uploads: RecordedGithubRequest[] = [];
+  let answerUpload: ((number: number) => StubHttpResponse | undefined) | undefined;
   let nextId = 1;
   let nextStatusId = 91;
   const comments = new Map<string, string>();
@@ -30,8 +35,15 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
     owner: { login: 'contributor' }, full_name: 'contributor/fork', name: 'fork',
     clone_url: 'https://github.com/contributor/fork.git' };
   const stub = createStubGithubTransport({
+    ...(options.materializeUpload ? { materializeOrigin: origin =>
+      origin === 'https://uploads.github.com' ? options.materializeUpload!() : undefined } : {}),
     async respond(request) {
-      const { pathname, searchParams } = new URL(request.url);
+      const { origin, pathname, searchParams } = new URL(request.url);
+      if (origin === 'https://uploads.github.com') {
+        uploads.push(request);
+        return answerUpload?.(uploads.length)
+          ?? json({ url: `https://github.com/user-attachments/assets/picture-${uploads.length}` }, 201);
+      }
       const pullRequest = pullRequestBody({ headSha, state: options.state });
       if (pathname === REPOSITORY_PATH) return json(GITHUB_REPOSITORY_RESPONSE);
       if (pathname === PULL_REQUEST_PATH) return json(options.fork
@@ -92,7 +104,8 @@ export function createGithubCheckPublicationFixture(options: Readonly<{
       return undefined;
     },
   });
-  return { stub, writes, comments, statuses, setHead: (sha: string) => { headSha = sha; },
+  return { stub, writes, uploads, comments,
+    answerUploads: (answer: typeof answerUpload) => { answerUpload = answer; }, statuses, setHead: (sha: string) => { headSha = sha; },
     observePending: (onWrite: (() => void) | undefined) => { onPending = onWrite; },
     holdPending: (gate: Promise<void>) => { holdPendingRequest = gate; },
     observeTerminal: (onRequest: (() => void) | undefined) => { onTerminal = onRequest; },

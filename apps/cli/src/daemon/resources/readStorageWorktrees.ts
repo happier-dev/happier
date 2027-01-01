@@ -160,7 +160,7 @@ export async function readStorageWorktrees(input: Readonly<{
                 const status = await readChangeStatus(worktree.path);
                 if (status !== undefined) listedStatuses.set(worktree.path, status);
             });
-            const pullRequestStates = new Map<string, StorageWorktree['pullRequestState']>();
+            const pullRequests = new Map<string, Pick<StorageWorktree, 'pullRequestState' | 'pullRequestNumber'>>();
             const enriched = await runScmRoute<{ cwd: string }, BackendRuntimeWorktreesEnrichmentResponse>({
                 request: { cwd: repositoryRoot }, workingDirectory: repositoryRoot, registry,
                 onNonRepository: () => ({ success: false, worktrees: [] }),
@@ -187,7 +187,9 @@ export async function readStorageWorktrees(input: Readonly<{
                     // Missing hosting evidence stays unknown; it never discards the Git facts read above.
                     }).catch(() => undefined);
                     for (const { path, pullRequestStatus } of statuses ?? []) {
-                        pullRequestStates.set(path, readStorageWorktreePullRequestState(pullRequestStatus));
+                        const number = pullRequestStatus?.openPullRequest?.number;
+                        pullRequests.set(path, { pullRequestState: readStorageWorktreePullRequestState(pullRequestStatus),
+                            ...(number ? { pullRequestNumber: number } : {}) });
                     }
                     return { success: true, worktrees: facts, gitMissingWorktreePaths };
                 },
@@ -211,7 +213,7 @@ export async function readStorageWorktrees(input: Readonly<{
                 const branchKnown = !missing && (worktree.branch !== null || listedStatuses.has(worktree.path));
                 const entry: StorageWorktree = { path: worktree.path, repositoryRoot, isMain: worktree.isMain,
                     ...(branchKnown ? { worktreeBranch: worktree.branch } : {}),
-                    facts: facts && hidden ? { ...facts, changeCount: (facts.changeCount ?? 0) + hidden } : facts, pullRequestState: pullRequestStates.get(worktree.path),
+                    facts: facts && hidden ? { ...facts, changeCount: (facts.changeCount ?? 0) + hidden } : facts, ...pullRequests.get(worktree.path),
                     retentionSupported: snapshot.capabilities.worktreeRetention === true,
                     ...(fingerprint?.kind === 'available' ? { fingerprint: fingerprint.fingerprint } : {}),
                 };

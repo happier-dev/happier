@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,11 +21,11 @@ import {
   RELEASE_ARTIFACT_NAME,
   RELEASE_ARTIFACT_SHA256,
   RELEASE_ARTIFACT_TEXT,
-  SIGNATURE_FILE_ED,
-  SIGNATURE_FILE_PREHASHED,
+  SIGNATURE_FILE,
   UNRELATED_PUBLIC_KEY_FILE,
   replaceSignatureLine,
 } from './fixtures/minisignVectors.mjs';
+import { createMinisignTestSigner } from '../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 const ARTIFACT_BYTES = new TextEncoder().encode(RELEASE_ARTIFACT_TEXT);
 
@@ -33,7 +33,7 @@ const baseParams = Object.freeze({
   artifactName: RELEASE_ARTIFACT_NAME,
   artifactBytes: ARTIFACT_BYTES,
   checksumsText: CHECKSUMS_TEXT,
-  checksumsSignatureFile: SIGNATURE_FILE_ED,
+  checksumsSignatureFile: SIGNATURE_FILE,
   minisignPublicKeyFile: PUBLIC_KEY_FILE,
 });
 
@@ -42,7 +42,7 @@ test('the narrow cross-runtime entry exposes the whole verification decision', (
   assert.equal(typeof sha256HexOfBytes, 'function');
   assert.equal(typeof verifyMinisign, 'function');
   assert.equal(typeof lookupSha256, 'function');
-  assert.match(DEFAULT_MINISIGN_PUBLIC_KEY, /^RW/m);
+  assert.match(DEFAULT_MINISIGN_PUBLIC_KEY, /^U0/m);
 });
 
 test('sha256HexOfBytes matches the platform digest', () => {
@@ -62,19 +62,9 @@ test('a signed checksums file plus a matching artifact digest verifies', () => {
 test('the signed checksum identity carries exact Runner archive bounds', () => {
   const metadata = { sizeBytes: 17, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 11, mode: 0o755 }] };
   const checksumsText = `${RELEASE_ARTIFACT_SHA256}  ${RELEASE_ARTIFACT_NAME}\n# happier-artifact-v1 ${JSON.stringify({ name: RELEASE_ARTIFACT_NAME, ...metadata })}\n`;
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const keyId = Buffer.alloc(8, 3);
-  const signature = sign(null, Buffer.from(checksumsText), privateKey);
-  const trustedComment = Buffer.from('runner archive metadata');
-  const checksumsSignatureFile = [
-    'untrusted comment: fixture',
-    Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-    `trusted comment: ${trustedComment.toString()}`,
-    sign(null, Buffer.concat([signature, trustedComment]), privateKey).toString('base64'),
-  ].join('\n');
-  const minisignPublicKeyFile = `untrusted comment: fixture\n${Buffer.concat([
-    Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32),
-  ]).toString('base64')}`;
+  const signer = createMinisignTestSigner({ trustedComment: 'runner archive metadata' });
+  const checksumsSignatureFile = signer.sign(checksumsText);
+  const minisignPublicKeyFile = signer.publicKeyFile;
 
   assert.deepEqual(resolveVerifiedReleaseArtifactDigest({
     artifactName: RELEASE_ARTIFACT_NAME,
@@ -82,13 +72,6 @@ test('the signed checksum identity carries exact Runner archive bounds', () => {
     checksumsSignatureFile,
     minisignPublicKeyFile,
   }), { ok: true, artifactName: RELEASE_ARTIFACT_NAME, sha256: RELEASE_ARTIFACT_SHA256, archiveMetadata: metadata });
-});
-
-test('the prehashed ED checksums signature verifies through the same decision', () => {
-  assert.deepEqual(
-    verifyReleaseArtifactBytes({ ...baseParams, checksumsSignatureFile: SIGNATURE_FILE_PREHASHED }),
-    { ok: true, artifactName: RELEASE_ARTIFACT_NAME, sha256: RELEASE_ARTIFACT_SHA256 },
-  );
 });
 
 test('an unrelated signing key fails closed before any digest is trusted', () => {
@@ -115,7 +98,7 @@ test('a tampered signature file fails closed', () => {
   assert.deepEqual(
     verifyReleaseArtifactBytes({
       ...baseParams,
-      checksumsSignatureFile: replaceSignatureLine(SIGNATURE_FILE_ED, 2, 'trusted comment: attacker supplied'),
+      checksumsSignatureFile: replaceSignatureLine(SIGNATURE_FILE, 2, 'trusted comment: attacker supplied'),
     }),
     { ok: false, reason: 'checksums_signature_invalid' },
   );
@@ -220,29 +203,20 @@ test('empty or malformed platform hashes cannot verify', () => {
 function sourceSignedRunnerChecksums() {
   const metadata = { sizeBytes: 17, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 11, mode: 0o755 }] };
   const checksumsText = `${RELEASE_ARTIFACT_SHA256}  ${RELEASE_ARTIFACT_NAME}\n# happier-artifact-v1 ${JSON.stringify({ name: RELEASE_ARTIFACT_NAME, ...metadata })}\n`;
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  const keyId = Buffer.alloc(8, 9);
-  const signature = sign(null, Buffer.from(checksumsText), privateKey);
-  const trustedComment = Buffer.from('source runner fixture');
-  const checksumsSignatureFile = [
-    'untrusted comment: source fixture',
-    Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-    `trusted comment: ${trustedComment.toString()}`,
-    sign(null, Buffer.concat([signature, trustedComment]), privateKey).toString('base64'),
-  ].join('\n');
-  const publicKeyLine = Buffer.concat([
-    Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32),
-  ]).toString('base64');
+  const signer = createMinisignTestSigner({ keyIdByte: 9, trustedComment: 'source runner fixture' });
+  const checksumsSignatureFile = signer.sign(checksumsText);
+  const publicKeyLine = signer.publicKeyFile.split('\n')[1];
   return { checksumsText, checksumsSignatureFile, publicKeyLine, metadata };
 }
 
 test('a build without a valid compiled source public key trusts the fixed release key alone', () => {
   const { publicKeyLine } = sourceSignedRunnerChecksums();
-  const secretKeyLine = Buffer.concat([Buffer.from('EdScB2'), Buffer.alloc(152, 7)]).toString('base64');
+  const secretKeyLine = Buffer.concat([Buffer.from('SLScB2'), Buffer.alloc(152, 7)]).toString('base64');
   for (const compiled of [
     undefined, null, '', '   ', 42, { key: publicKeyLine }, 'not a key',
-    // A public-key-sized line that is not an Ed25519 minisign key.
+    // Public-key-sized lines that are not a minisign 2 key.
     Buffer.concat([Buffer.from('Xx'), Buffer.alloc(40, 1)]).toString('base64'),
+    Buffer.concat([Buffer.from('Ed'), Buffer.alloc(40, 1)]).toString('base64'),
     `untrusted comment: minisign encrypted secret key\n${secretKeyLine}\n`,
     secretKeyLine,
     // A secret-key comment never vouches for the line under it.

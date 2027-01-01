@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyPairFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
@@ -9,6 +9,7 @@ import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { registerDiscussionRoutes } from './registerDiscussionRoutes';
 import * as privateFiles from '@/storage/blob/files';
 import tweetnacl from 'tweetnacl';
+import { signMachineInstallationMessage, signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { encodeBase64, decodeBase64 } from 'privacy-kit';
 import { sealAesGcmPayloadWebCrypto, openAesGcmPayloadWebCrypto, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { frameSessionDataKeyBundleV0, readSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
@@ -20,7 +21,7 @@ import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { signDiscussionAttachmentAgentUploadV1, DiscussionAttachmentUploadRequestV1Schema, type DiscussionAttachmentUploadRequestV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { discussionAttachmentAgentSigningPayloadV1, DiscussionAttachmentUploadRequestV1Schema, type DiscussionAttachmentUploadRequestV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -288,11 +289,12 @@ export function discussionAttachmentContracts(): void {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
-        const signing = tweetnacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'agent-upload-host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey) } });
+            installationId: randomUUID(), installationPublicKey: new Uint8Array(signing.ed25519PublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey) } });
         await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
         const homeId = await getOrCreateServerIdentityId();
         let tokenKind: FastifyRequest['authTokenKind'] = credentialKind;
@@ -319,10 +321,10 @@ export function discussionAttachmentContracts(): void {
                         sha256: createHash('sha256').update(bytes).digest('hex') },
                 } }] } } };
         };
-        const signed = (metadata: Parameters<typeof signDiscussionAttachmentAgentUploadV1>[0]['metadata'], signedHomeId = homeId, signingKey = signing.secretKey) => {
+        const signed = (metadata: Parameters<typeof discussionAttachmentAgentSigningPayloadV1>[0]['metadata'], signedHomeId = homeId, signingKey = signing.secretKey) => {
             if (metadata.operation === 'encryption-conversion' || !metadata.agent) throw new Error('Expected agent publication');
-            const signature = signDiscussionAttachmentAgentUploadV1({ homeId: signedHomeId,
-                accountId: owner.id, metadata, privateKey: signingKey });
+            const signature = signMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId: signedHomeId,
+                accountId: owner.id, metadata }), signingKey, signMachineInstallationMessage);
             return DiscussionAttachmentUploadRequestV1Schema.parse({ ...metadata, agent: { ...metadata.agent, signature } });
         };
         const upload = (metadata: DiscussionAttachmentUploadRequestV1) => app.inject({ method: 'POST', url: '/v1/discussions/upload',
@@ -354,16 +356,22 @@ export function discussionAttachmentContracts(): void {
             tokenKind = credentialKind;
             // Terminal credentials identify an Account; the signed carrier must
             // independently prove custody of this exact Session and Machine.
-            const otherSigning = tweetnacl.sign.keyPair();
+            const otherSigning = installationKeyPairFixture();
             const otherMachine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
                 metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(otherSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(otherSigning.publicKey) } });
+                installationId: randomUUID(), installationPublicKey: new Uint8Array(otherSigning.ed25519PublicKey),
+                installationMlDsa65PublicKey: new Uint8Array(otherSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(otherSigning.publicKey) } });
             const otherCarrier = structuredClone(create);
             if (!otherCarrier.agent) throw new Error('Expected agent publication');
             otherCarrier.agent.machineId = otherMachine.id;
             otherCarrier.agent.installationId = otherMachine.installationId!;
             expect((await upload(signed(otherCarrier, homeId, otherSigning.secretKey))).statusCode).toBe(403);
             expect((await upload(signed(create, homeId, otherSigning.secretKey))).statusCode).toBe(403);
+            // The computer signed another author than the one this upload names.
+            const changedAuthor = signed(structuredClone(create));
+            if (changedAuthor.operation !== 'create' || !changedAuthor.agent) throw new Error('Expected agent publication');
+            changedAuthor.agent.publication.toolCallId = 'another-agent-create';
+            expect((await upload(changedAuthor)).statusCode).toBe(403);
             for (const withdrawal of [
                 { revokedAt: new Date() },
                 { replacedByMachineId: otherMachine.id },

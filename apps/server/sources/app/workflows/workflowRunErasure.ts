@@ -20,6 +20,7 @@ const RELEASED_PERSONAL_START = {
     causeSessionLifecyclePolicyKind: null, causeSessionLifecycleConfiguredCount: null, causeSourceSelectorId: null,
     occurrenceKey: null, observationReservationKey: null, legacyManualIdempotencyKey: null, occurrenceEvidenceEqualityTag: null,
     triggerEvidenceEnvelope: null, executionInputEnvelope: null, summaryCiphertext: null, errorMessage: null,
+    resultRecipientSessionId: null, resultRecipientEnvelope: null,
     replyContextEnvelope: null, replyHandoffActionPluginId: null, replyHandoffActionLocalId: null,
     replyHandoffTargetMachineId: null, replyHandoffTargetMachineInstallationId: null, replyHandoffTargetMaterializationId: null,
     replyHandoffId: null, replyHandoffState: 'none', replyHandoffAttempt: 0, replyHandoffDueAt: null,

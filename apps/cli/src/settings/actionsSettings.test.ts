@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { accountSettingsParse, isApprovalRequiredByActionsSettings } from '@happier-dev/protocol';
 import { clearActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from './accountSettings/activeAccountSettingsSnapshot';
 
-import { readActionsSettingsOverrideFromEnv, listDisabledActionIdsForSurface } from './actionsSettings';
+import { listDisabledActionIdsForSurface } from './actionsSettings';
 import { createActionSettingsProvider } from './actionsSettingsProvider';
 
-describe('actionsSettings (env)', () => {
+describe('actionsSettings', () => {
   it('reuses admitted policy on repeated reads and exposes a replacement immediately', () => {
     let settings: ReturnType<typeof accountSettingsParse> | null = accountSettingsParse({ actionsSettingsV1: { v: 1,
       actions: Object.fromEntries(Array.from({ length: 1000 }, (_, index) => [`unknown.action.${index}`, { enabled: false }])),
@@ -69,28 +69,6 @@ describe('actionsSettings (env)', () => {
       expect(provider.getAccountRoleOverrides()).toEqual({ status: 'unavailable', reason: 'scope-retired' });
     } finally { clearActiveAccountSettingsSnapshot(); resetActiveAccountSettingsSnapshotForTests(); }
   });
-  it('gives an explicit environment override precedence over live Account settings', () => {
-    const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
-      v: 1,
-      actions: { 'session.message.send': { enabled: false } },
-    });
-    try {
-      const provider = createActionSettingsProvider({
-        getAccountSettings: () => ({
-          actionsSettingsV1: {
-            v: 1,
-            actions: { 'session.message.send': { enabled: true } },
-          },
-        }) as any,
-      });
-      expect(provider.getActionsSettings().actions['session.message.send']?.enabled).toBe(false);
-    } finally {
-      if (previous === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previous;
-    }
-  });
-
   it('keeps credential-scoped Account disable and approval policy authoritative over a permissive environment', () => {
     const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
     process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
@@ -124,56 +102,15 @@ describe('actionsSettings (env)', () => {
     }
   });
 
-  it('keeps a valid environment sibling when another known Action override is malformed', () => {
-    const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+  it('derives disabled Action IDs for a specific surface', () => {
+    const accountSettings = accountSettingsParse({ actionsSettingsV1: {
       v: 1,
       actions: {
-        'session.message.send': { enabled: false },
-        'session.stop': { disabledSurfaces: 'api' },
+        'review.start': { enabled: true, disabledSurfaces: ['voice'] },
+        'subagents.plan.start': { enabled: false },
       },
-    });
-    try {
-      const settings = readActionsSettingsOverrideFromEnv();
-      expect(settings?.actions['session.message.send']?.enabled).toBe(false);
-      expect(settings?.actions['session.stop']?.enabled).toBe(false);
-    } finally {
-      if (previous === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previous;
-    }
-  });
-
-  it('preserves unknown Action policy rows for round-tripping', () => {
-    const prev = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
-      v: 1,
-      actions: {
-        'review.start': { enabled: false, disabledSurfaces: [], disabledPlacements: [] },
-        'unknown.action': { enabled: false, disabledSurfaces: [], disabledPlacements: [] },
-      },
-    });
-    try {
-      expect(readActionsSettingsOverrideFromEnv()?.actions['unknown.action']).toMatchObject({ enabled: false });
-    } finally {
-      if (prev === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = prev;
-    }
-  });
-
-  it('derives disabledActionIds for a specific surface', () => {
-    const prev = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
-      v: 1,
-      actions: {
-        'review.start': { enabled: true, disabledSurfaces: ['voice'], disabledPlacements: [] },
-        'subagents.plan.start': { enabled: false, disabledSurfaces: [], disabledPlacements: [] },
-      },
-    });
-    try {
-      expect(listDisabledActionIdsForSurface('voice')).toEqual(['review.start', 'subagents.plan.start']);
-    } finally {
-      if (prev === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = prev;
-    }
+    } });
+    const provider = createActionSettingsProvider({ accountSettings });
+    expect(listDisabledActionIdsForSurface('voice', provider)).toEqual(['review.start', 'subagents.plan.start']);
   });
 });

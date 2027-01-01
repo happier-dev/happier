@@ -1,11 +1,12 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { Server as SocketIoServer } from 'socket.io';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestSchema, AutomationV3RunMutationResponseSchema, accountSettingsParse, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -38,12 +39,12 @@ describe('signed root Action lifetime', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it.each(['cli', 'mcp'] as const)('admits managed Stop, Start and Delete at Home before local Ask on %s', async surface => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
     const machine = { id: 'machine-local', kind: 'persistent', active: true, installationId: 'installation-local',
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'account', displayName: 'Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const target = { kind: 'machine' as const, machineId: machine.id };
@@ -197,13 +198,17 @@ describe('signed root Action lifetime', () => {
     const address = upstream.address();
     if (!address || typeof address === 'string') throw new Error('Missing Account Home address');
     const endpoint = `http://127.0.0.1:${address.port}`;
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {},
-      approvalWaivedSurfaces: { 'machines.managed.power.set': ['mcp'] } }));
-    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
-      credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
-        encryption: null, credentialProvenance: 'stored_session' }, daemonControlTarget: null,
-      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { machines: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) } }));
+    const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    const { mcp } = runWithServerHttpBaseUrl(endpoint, () => {
+      publishAccountActionSettings(credentials.token, { v: 1, actions: {},
+        approvalWaivedSurfaces: { 'machines.managed.power.set': ['mcp'] } });
+      return createExternalMcpServer({
+        credentials, daemonControlTarget: null,
+        serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: { machines: { enabled: true } },
+          capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } }) },
+      });
+    });
     const client = new Client({ name: 'controllerless-power', version: '1' });
     const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
     await mcp.connect(serverTransport); await client.connect(clientTransport);
@@ -218,6 +223,7 @@ describe('signed root Action lifetime', () => {
       expect(paths).toContain('/v1/machines/managed/actions/get');
       expect(paths.some(path => path.startsWith('/v1/actions/'))).toBe(false);
     } finally {
+      resetActiveAccountSettingsSnapshotForTests();
       await client.close(); await mcp.close(); upstream.closeAllConnections();
       await new Promise<void>(resolve => upstream.close(() => resolve()));
     }

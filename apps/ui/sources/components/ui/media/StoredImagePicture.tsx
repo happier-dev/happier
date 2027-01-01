@@ -57,5 +57,5 @@ export function StoredImagePicture(props: Readonly<{
 }
 
 export const STORED_IMAGE_HOST: HappierStoredImageHost = Object.freeze({
-    renderImage: ({ uri, testID, onLoad }) => <StoredImagePicture uri={uri} testID={testID} onLoad={onLoad} />,
+    renderImage: ({ uri, testID, square, onLoad }) => <StoredImagePicture uri={uri} testID={testID} contentFit={square ? 'cover' : 'contain'} onLoad={onLoad} />,
 } satisfies HappierStoredImageHost);

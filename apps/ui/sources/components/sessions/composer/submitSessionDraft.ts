@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { HappyError } from '@/utils/errors/errors';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
@@ -10,6 +11,7 @@ import { captureSessionMessageAttachmentDrafts, isAttachmentTargetUploadCheckpoi
     recordAttachmentTargetUploadCheckpoint } from '@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { buildStructuredInputMetaOverrides } from '@/components/sessions/agentInput/structuredInputMentions';
+import { composerReferencesFromStructuredMentions } from '@/components/sessions/composer/composerScopeAdapters';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -18,16 +20,19 @@ import { readSessionComposerPresentationTargetAtAddress } from '@/components/ses
 import { createExistingSessionComposerDocumentOwner } from './existingSessionComposerDocumentOwner';
 import { captureSessionDraftCurrentness, clearSessionMessagingDraftMutationAttempt, saveSessionDraftsForSend,
     getOrCreateSessionMessagingDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { isSessionDraftAddressedElsewhere } from '@/sync/ops/sessionDrafts/isSessionDraftAddressedElsewhere';
 import { resolveAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { captureSessionComposerMessageAttachments } from './sessionComposerMessaging';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { readSessionComposerMessageAdmission, type AdmittedSessionComposerMessageResult } from './readSessionComposerMessageAdmission';
+import { readMissingComposerAttachmentReferenceIds } from './composerSubmissionCoordinator';
+import { selectComposerAttachmentDrafts } from '../attachments/attachmentDraftModel';
 
 export type SessionDraftSubmitResult = ActionExecuteFailure | Readonly<{ ok: true; result: AdmittedSessionComposerMessageResult }>;
 
 export function readSessionDraftSubmitResult(result: ActionExecuteResult): SessionDraftSubmitResult {
     if (!result.ok) return result;
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return { ok: false, errorCode: approval.data.kind, error: approval.data.kind, details: approval.data };
     const admission = readSessionComposerMessageAdmission(result.result);
     return admission.kind === 'accepted' ? { ok: true, result: admission.receipt }
@@ -113,9 +118,20 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
         const sourceComposerRef = { kind: 'session', sessionId: sessionTarget.sessionId } as const;
         const owner = createExistingSessionComposerDocumentOwner({ scope: sessionTarget, scopeLifetime: account.accountOnlyLifetime,
             ref: sourceComposerRef, isCurrent });
+        if (isSessionDraftAddressedElsewhere(sessionTarget, sessionTarget.sessionId)) {
+            return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', effectAttempted: false };
+        }
         const document = owner.read().document;
         const currentness = owner.captureCurrentness();
-        const drafts = getAttachmentDraftsSnapshotForKey(key);
+        const references = composerReferencesFromStructuredMentions({ text: document.text, mentions: document.structuredInputMentions });
+        const drafts = selectComposerAttachmentDrafts(getAttachmentDraftsSnapshotForKey(key), references);
+        const missingAttachmentReferenceIds = readMissingComposerAttachmentReferenceIds(
+            references,
+            [...document.composerAttachments.map(attachment => attachment.instanceId), ...drafts.map(draft => draft.id)],
+        );
+        if (missingAttachmentReferenceIds.length > 0) {
+            return { ok: false, errorCode: 'attachment_unavailable', error: 'attachment_unavailable', effectAttempted: false };
+        }
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope: sessionTarget, sessionId: sessionTarget.sessionId,
             currentness: captureSessionDraftCurrentness({ scope: sessionTarget, address: sourceComposerRef }),
             intent: { kind: 'send', target: sessionTarget.sessionId } });

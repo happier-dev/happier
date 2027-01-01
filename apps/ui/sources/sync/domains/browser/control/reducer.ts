@@ -118,6 +118,22 @@ function createViewFromOpenedEvent(event: Extract<BrowserEventV1, { kind: 'viewO
     };
 }
 
+function markViewUnavailable(state: BrowserControlState, view: BrowserControlViewState, reasonCode: string): BrowserControlState {
+    return {
+        ...state,
+        viewsById: {
+            ...state.viewsById,
+            [view.viewId]: {
+                ...view,
+                loadingState: 'failed',
+                lastError: reasonCode,
+                adapterRefreshStatus: 'error',
+                adapterRefreshError: reasonCode,
+            },
+        },
+    };
+}
+
 function resolveNextNavigationGeneration(
     view: BrowserControlViewState,
     nextUrl: string | null | undefined,
@@ -217,6 +233,7 @@ export function applyBrowserControlEvent(state: BrowserControlState, input: Brow
                 && event.target.kind !== 'streamedBrowser'
                 && (view.target.kind === 'streamedBrowser' || view.target.targetId === event.target.targetId);
             const sameStream = view?.browserSessionId === event.browserSessionId
+                && view.adapterRefreshError !== 'daemon_restarted'
                 && view.engineKind === 'streamedSurface' && event.engineKind === 'streamedSurface'
                 && (nativeRebind || (view.target.kind === 'streamedBrowser' && event.target.kind === 'streamedBrowser'
                     && view.target.targetId === event.target.targetId));
@@ -243,6 +260,10 @@ export function applyBrowserControlEvent(state: BrowserControlState, input: Brow
             };
         }
         case 'viewClosed': {
+            const view = state.viewsById[event.viewId];
+            if (event.reasonCode === 'daemon_restarted' && view) {
+                return markViewUnavailable(state, view, event.reasonCode);
+            }
             const viewsById = { ...state.viewsById };
             delete viewsById[event.viewId];
             return {
@@ -444,20 +465,7 @@ export function applyBrowserControlEvent(state: BrowserControlState, input: Brow
         case 'viewCrashed':
         case 'adapterUnavailable': {
             const view = state.viewsById[event.viewId];
-            if (!view) return state;
-            return {
-                ...state,
-                viewsById: {
-                    ...state.viewsById,
-                    [event.viewId]: {
-                        ...view,
-                        loadingState: 'failed',
-                        lastError: event.reasonCode,
-                        adapterRefreshStatus: 'error',
-                        adapterRefreshError: event.reasonCode,
-                    },
-                },
-            };
+            return view ? markViewUnavailable(state, view, event.reasonCode) : state;
         }
         case 'permissionRequested':
         case 'downloadRequested':

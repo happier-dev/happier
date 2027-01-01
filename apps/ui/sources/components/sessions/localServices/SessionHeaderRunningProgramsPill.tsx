@@ -107,7 +107,7 @@ export const SessionHeaderRunningProgramsPill = React.memo(function SessionHeade
         enabled: available && reachable,
         includePrograms: open,
     });
-    if (!available || !serverId || !machineId || (!open && !summary?.runningCount && !summary?.exitedCount)) return null;
+    if (!available || !serverId || !machineId || (!open && !summary?.runningCount && !summary?.exitedCount && !summary?.refreshUnavailable)) return null;
 
     return (
         <SessionHeaderRunningProgramsPillActive
@@ -331,6 +331,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             <SessionRunningProgramsPill
                 programs={programs}
                 summary={guest || !open || programs.length === 0 ? props.summary : null}
+                refreshUnavailable={props.summary?.refreshUnavailable}
                 guest={guest}
                 inventoryStatus={inventoryStatus}
                 hasUnlistedPrograms={hasUnlistedPrograms}

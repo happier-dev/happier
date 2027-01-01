@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { HttpService, PluginWebSocketClose, PluginWebSocketConnection } from '@happier-dev/cli-common/plugins/http';
 import { DISCORD_HOME_GATEWAY_CONTRIBUTION } from '@happier-dev/plugins-channel-discord/home-gateway';
 import { PLUGIN_MANIFEST as DISCORD_MANIFEST } from '@happier-dev/plugins-channel-discord/manifest';
@@ -157,6 +158,20 @@ describe('shared Home Discord Gateway', () => {
             stopObserving();
             await worker.stop();
             vi.useRealTimers();
+        }
+    });
+
+    it('never opens the Home bot on Happier Cloud, even with its values and a binding', async () => {
+        const { revoke } = await bindDirectMessages('144000000000000014');
+        const gateway = gatewayTransport();
+        const worker = startHomeDiscordGateway({
+            env: { ...env, HAPPIER_CANONICAL_SERVER_URL: HAPPIER_CLOUD_ORIGIN }, role: 'worker', http: gateway.http,
+        });
+        try {
+            expect(worker).toBeNull();
+        } finally {
+            await worker?.stop();
+            await revoke();
         }
     });
 

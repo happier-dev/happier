@@ -7,7 +7,8 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { StringListField } from '@/components/ui/forms/StringListField';
-import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { MultiSelectField } from '@/components/ui/forms/dropdown/MultiSelectField';
+import { renderValueFieldTrigger, ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -19,16 +20,21 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ExperimentBoldnessPicture } from './ExperimentBoldnessPicture';
+import { initialExperimentVisitorDraft, type ExperimentVisitorDraft } from './experimentVisitorDraft';
+import { ExperimentAnswerFields, ExperimentVisitorOptions } from './ExperimentVisitorFields';
+import { testDayWords } from '@/components/projects/deployments/versions/testNow';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
-import { describeExperimentAimTimes, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
+import { describeExperimentAimTimes, describeExperimentEndsAt, describeExperimentLimits, describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
 import {
-    EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
-    type ExperimentAfterRound, type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay, type ExperimentWhen,
+    answerExperimentFrom, EXPERIMENT_HOURS, isLowerBetter, listExperimentAims, listExperimentComparisonVersions, listExperimentEnds, readExperimentAim, readExperimentAimTimes, readExperimentNumber, readExperimentStartProblem,
+    type ExperimentAfterRound, type ExperimentAim, type ExperimentBoldness, type ExperimentComparator, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay, type ExperimentWhen, type ExperimentWhenEnough,
 } from './experimentStartDraft';
 
 const BOLDNESS: readonly ExperimentBoldness[] = ['careful', 'big_steps', 'from_scratch'];
 const WAYS: readonly ExperimentWay[] = ['keep_trying', 'compare', 'try_one_change'];
 const DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gte'];
+const STRICT_DIRECTIONS: readonly ExperimentComparator[] = ['lt', 'gt'];
+const WHEN_ENOUGH: readonly ExperimentWhenEnough[] = ['stop', 'go_on'];
 const AFTER_ROUND: readonly ExperimentAfterRound[] = ['continue', 'ask_me'];
 const WHEN: readonly ExperimentWhen[] = ['now', 'schedule'];
 type MeasuredBy = 'agent' | 'script';
@@ -41,8 +47,10 @@ export function ExperimentStartForm(props: Readonly<{
     draft: ExperimentStartDraft;
     onChange: (patch: Partial<ExperimentStartDraft>) => void;
     initialOptionsOpen?: boolean;
+    directionUnchosen?: boolean;
+    strictComparators?: boolean;
     place?: React.ReactNode;
-    /** Which agent does each part, as a field of the start's owner. */
+    /** Which agent does each part and what counts while they work, as fields of the start's owner. */
     agents?: React.ReactNode;
     /** It can also be saved with days on which it starts. */
     canSchedule?: boolean;
@@ -61,8 +69,14 @@ export function ExperimentStartForm(props: Readonly<{
         if (optionsOpen && !optionsWereOpen.current) revealInScrollSource(optionsRef.current, scrollSource, { reducedMotion, nearest: true });
         optionsWereOpen.current = optionsOpen;
     }, [optionsOpen, reducedMotion, scrollSource]);
+    const directions = props.strictComparators ? STRICT_DIRECTIONS : DIRECTIONS;
     const measuredBy: MeasuredBy = draft.measurement === null ? 'agent' : 'script';
     const open = subject.heading === null;
+    // The days are counted from when the window was opened.
+    const [nowMs] = React.useState(Date.now);
+    const byVisitors = draft.answerFrom === 'visitors';
+    const visitorDraft = React.useMemo(() => draft.visitors ?? initialExperimentVisitorDraft(nowMs), [draft.visitors, nowMs]);
+    const visitorFields = { draft: visitorDraft, nowMs, onChange: (patch: Partial<ExperimentVisitorDraft>) => onChange({ visitors: { ...visitorDraft, ...patch } }) };
     const unit = draft.unit.trim();
     const problem = readExperimentStartProblem(subject, draft);
     // The first of them is what the others are measured against.
@@ -77,7 +91,13 @@ export function ExperimentStartForm(props: Readonly<{
     };
     // A time that was agreed on elsewhere stays on offer beside the usual ones.
     const hourChoices = EXPERIMENT_HOURS.some((hours) => hours === draft.hours) ? EXPERIMENT_HOURS : [...EXPERIMENT_HOURS, draft.hours].sort((left, right) => left - right);
-    const ways = WAYS.filter((way) => way !== 'compare' || subject.versions.length > 1);
+    const ways = WAYS.filter((way) => way !== 'compare' || subject.versions.length > 1 || draft.way === 'compare');
+    const { today } = subject;
+    const elsewhere = subject.comparesIn === undefined ? undefined : t('experiments.compareElsewhere', { folder: subject.comparesIn });
+    const isChosen = (id: string) => draft.versions.includes(id);
+    // Many on offer are looked through in their own list, and only what was picked stands here.
+    const listed = today === undefined ? subject.versions : draft.versions.flatMap((id) => subject.versions.find((version) => version.id === id) ?? []);
+    const measuredBefore = subject.versions.some((version) => version.invocations !== undefined);
     return (
         <View style={styles.root}>
             {open ? (
@@ -89,21 +109,21 @@ export function ExperimentStartForm(props: Readonly<{
                     <FieldItem label={t('experiments.enoughTitle')} supportingText={draft.way === 'keep_trying' ? t('experiments.enoughFieldLine') : undefined}>
                         <View style={styles.enoughFields}>
                             <View style={styles.direction}>
-                                <ValueFieldSelect testID="experiment-start-direction" label={t('experiments.enoughTitle')} fill selectedId={isLowerBetter(draft.comparator) ? 'lt' : 'gte'}
-                                    items={DIRECTIONS.map((id) => ({ id, title: t(`experiments.comparators.${id}`) }))}
-                                    onSelect={(id) => { const next = DIRECTIONS.find((item) => item === id); if (next) onChange({ comparator: next }); }} />
+                                <ValueFieldSelect testID="experiment-start-direction" label={t('experiments.enoughTitle')} fill selectedId={props.directionUnchosen ? null : isLowerBetter(draft.comparator) ? 'lt' : directions[1]!}
+                                    items={directions.map((id) => ({ id, title: t(`experiments.comparators.${id}`) }))}
+                                    onSelect={(id) => { const next = directions.find((item) => item === id); if (next) onChange({ comparator: next }); }} />
                             </View>
                             <View style={styles.enoughNumber}>
                                 <FieldTextInput value={draft.goodEnough} onChangeText={(goodEnough) => onChange({ goodEnough })} accessibilityLabel={t('experiments.startEnoughLabel')}
                                     inputMode="decimal" placeholder="2" testID="experiment-start-enough" />
                             </View>
                             <View style={styles.unit}>
-                                <FieldTextInput value={draft.unit} onChangeText={(next) => onChange({ unit: next })} accessibilityLabel={t('experiments.unitLabel')}
+                                <FieldTextInput value={draft.unit} editable={!byVisitors} onChangeText={(next) => onChange({ unit: next })} accessibilityLabel={t('experiments.unitLabel')}
                                     placeholder={t('experiments.unitPlaceholder')} testID="experiment-start-unit" />
                             </View>
                         </View>
                     </FieldItem>
-                    <FieldItem label={t('experiments.measuredTitle')}>
+                    {byVisitors ? null : <FieldItem label={t('experiments.measuredTitle')}>
                         <View style={styles.group}>
                             <SelectionTiles minimumColumns={phone ? 1 : 2} maximumColumns={phone ? 1 : 2} density="compact" tileGap="tight" selectionMark="outline"
                                 accessibilityLabel={t('experiments.measuredTitle')} testIdPrefix="experiment-start-measured" value={measuredBy}
@@ -118,7 +138,7 @@ export function ExperimentStartForm(props: Readonly<{
                                 </FieldItem>
                             </>) : null}
                         </View>
-                    </FieldItem>
+                    </FieldItem>}
                 </>
             ) : (
                 <View style={[styles.enough, phone ? styles.enoughNear : null]}>
@@ -166,15 +186,25 @@ export function ExperimentStartForm(props: Readonly<{
                 </>
             ) : draft.way === 'compare' ? (
                 <>
-                <FieldItem label={t('experiments.compareTitle')} supportingText={problem === 'versions_missing' ? t('experiments.compareMissing') : t('experiments.compareLine')}>
+                <FieldItem label={t('experiments.compareTitle')} supportingText={elsewhere ? elsewhere : problem === 'versions_missing' ? t('experiments.compareMissing') : t('experiments.compareLine')}>
+                    <View style={styles.group}>
                     <SelectionTiles selectionMode="multiple" selectionMark="check" tileGap="tight" maximumColumns={1}
                         accessibilityLabel={t('experiments.compareTitle')} testIdPrefix="experiment-start-version" value={draft.versions}
-                        options={subject.versions.map((version) => ({ id: version.id, title: version.name }))} onChange={(versions) => onChange({ versions })} />
+                        options={listed.map((version) => ({ id: version.id, title: version.title ?? version.name, subtitle: version.detail }))} onChange={(versions) => onChange({ versions })} />
+                    {today === undefined ? null : (
+                        <MultiSelectField testID="experiment-start-add-version" optionTestIDPrefix="experiment-start-add-version" searchable menuChrome matchTriggerWidth
+                            title={t('experiments.compareTitle')} subtitle={() => t('experiments.compareLine')} emptySubtitle={t('experiments.compareLine')} searchPlaceholder={t('experiments.compareSearch')}
+                            candidates={subject.versions.map((version) => ({ id: version.id, title: version.title ?? version.name, subtitle: version.detail,
+                                ...(measuredBefore ? { category: version.invocations ? t('experiments.compareMeasured') : t('experiments.compareCommits') } : {}) }))}
+                            selectedIds={draft.versions} onCommit={(versions) => onChange({ versions })}
+                            renderTrigger={({ toggle, open }) => renderValueFieldTrigger(theme, { testID: 'experiment-start-add-version', label: t('experiments.compareTitle'), title: t('experiments.compareAdd'), open, onPress: toggle, fieldSpan: 'row' })} />
+                    )}
+                    </View>
                 </FieldItem>
                 {compared.length > 1 ? (
                     <FieldItem label={t('experiments.compareWith')}>
                         <ValueFieldSelect testID="experiment-start-baseline" label={t('experiments.compareWith')} fill selectedId={compared[0]!}
-                            items={subject.versions.filter(({ id }) => compared.includes(id)).map(({ id, name }) => ({ id, title: name }))}
+                            items={subject.versions.filter(({ id }) => compared.includes(id)).map(({ id, name, title, detail }) => ({ id, title: title ?? name, subtitle: detail }))}
                             onSelect={(baselineVersion) => onChange({ baselineVersion })} />
                     </FieldItem>
                 ) : null}
@@ -182,6 +212,11 @@ export function ExperimentStartForm(props: Readonly<{
             ) : (
                 <Text variant="reading" style={styles.centered}>{t('experiments.oneLine')}</Text>
             )}
+
+            {subject.visitors ? (
+                <ExperimentAnswerFields {...visitorFields} source={draft.answerFrom} away={subject.visitors.away}
+                    onSource={(answerFrom) => onChange(answerExperimentFrom(answerFrom, subject, visitorDraft))} />
+            ) : null}
 
             <FieldItem label={t('experiments.mustStay')} supportingText={t('experiments.mustStayLine')}>
                 <StringListField testID="experiment-start-stays" values={draft.mustStay} onChange={(mustStay) => onChange({ mustStay })}
@@ -193,35 +228,46 @@ export function ExperimentStartForm(props: Readonly<{
 
             <View ref={optionsRef}>
                 <HappierDisclosureToggle testID="experiment-start-options" size="body" labelEmphasis="strong" label={t('experiments.options')} open={optionsOpen} onPress={() => setOptionsOpen((current) => !current)}
-                    summary={draft.way === 'keep_trying' ? t('experiments.optionsSummary', { tries: draft.maxTries, time: describeExperimentTime(draft.hours) }) : t('experiments.optionsSummaryTime', { time: describeExperimentTime(draft.hours) })}
+                    summary={byVisitors ? optionsOpen ? undefined : t('experimentVisitors.start.summary', { rounds: visitorDraft.maxRounds, date: testDayWords(visitorDraft.endsAtMs) }) : optionsOpen ? undefined : describeExperimentLimits(draft, nowMs) ?? t(`experiments.ways.${draft.way}.title`)}
                     caret={disclosure.renderCaret(optionsOpen)} focusColor={disclosure.focusColor} />
                 {optionsOpen ? (
                 <View style={styles.options}>
-                    <FieldItem label={t('experiments.wayTitle')}>
+                    {byVisitors ? <ExperimentVisitorOptions {...visitorFields} place={subject.visitors?.place} /> : <>
+                    <FieldItem label={t('experiments.wayTitle')} supportingText={draft.way === 'compare' ? undefined : elsewhere}>
                         <ValueFieldSelect testID="experiment-start-way" label={t('experiments.wayTitle')} fill selectedId={draft.way}
                             items={ways.map((id) => ({ id, title: t(`experiments.ways.${id}.title`), subtitle: t(`experiments.ways.${id}.line`) }))}
-                            onSelect={(id) => { const next = ways.find((way) => way === id); if (next) onChange({ way: next }); }} />
+                            onSelect={(id) => {
+                                const next = ways.find((way) => way === id);
+                                if (next) onChange({ way: next, ...(next === 'compare' && today !== undefined && draft.versions.length === 0 ? { versions: [today], baselineVersion: today } : {}) });
+                            }} />
                     </FieldItem>
-                    <View style={styles.pair}>
-                        {draft.way === 'keep_trying' ? (
-                            <FieldItem label={t('experiments.triesTitle')} style={styles.half}>
+                    {draft.way === 'keep_trying' ? <>
+                        <View style={styles.pair}>
+                            <FieldItem label={t('experiments.triesLabel')} style={styles.half}>
                                 <FieldTextInput value={draft.maxTries} onChangeText={(maxTries) => onChange({ maxTries })} accessibilityLabel={t('experiments.triesTitle')}
                                     inputMode="numeric" error={problem === 'tries_missing' ? t('experiments.triesMissing') : null} testID="experiment-start-tries" />
                             </FieldItem>
-                        ) : null}
-                        <FieldItem label={t('experiments.timeTitle')} style={styles.half}>
-                            <ValueFieldSelect testID="experiment-start-time" label={t('experiments.timeTitle')} fill selectedId={String(draft.hours)}
-                                items={hourChoices.map((hours) => ({ id: String(hours), title: describeExperimentTime(hours) }))}
-                                onSelect={(id) => onChange({ hours: Number(id) })} />
+                            {draft.when === 'now' && draft.endsAtMs !== undefined ? <FieldItem label={t('experiments.endsByTitle')} style={styles.half}>
+                                <ValueFieldSelect testID="experiment-start-ends" label={t('experiments.endsByTitle')} fill selectedId={String(draft.endsAtMs)}
+                                    items={listExperimentEnds(draft.endsAtMs, problem === 'time_over' ? Date.now() : nowMs).map((atMs) => ({ id: String(atMs), title: describeExperimentEndsAt(atMs, nowMs) }))}
+                                    onSelect={(id) => onChange({ endsAtMs: Number(id) })} />
+                            </FieldItem> : <FieldItem label={t('experiments.timeTitle')} style={styles.half}>
+                                <ValueFieldSelect testID="experiment-start-time" label={t('experiments.timeTitle')} fill selectedId={String(draft.hours)}
+                                    items={hourChoices.map((hours) => ({ id: String(hours), title: describeExperimentTime(hours) }))}
+                                    onSelect={(id) => onChange({ hours: Number(id) })} />
+                            </FieldItem>}
+                        </View>
+                        <FieldItem label={t('experiments.whenEnoughTitle')}>
+                            <ValueFieldSelect testID="experiment-start-when-enough" label={t('experiments.whenEnoughTitle')} fill selectedId={draft.whenEnough}
+                                items={WHEN_ENOUGH.map((id) => ({ id, title: t(`experiments.whenEnough.${id}.title`), subtitle: t(`experiments.whenEnough.${id}.line`) }))}
+                                onSelect={(id) => { const next = WHEN_ENOUGH.find((item) => item === id); if (next) onChange({ whenEnough: next }); }} />
                         </FieldItem>
-                    </View>
-                    {draft.way === 'keep_trying' ? (
                         <FieldItem label={t('experiments.rounds.afterTitle')}>
                             <ValueFieldSelect testID="experiment-start-after" label={t('experiments.rounds.afterTitle')} fill selectedId={draft.afterRound}
                                 items={AFTER_ROUND.map((id) => ({ id, title: t(`experiments.rounds.after.${id}.title`), subtitle: t(`experiments.rounds.after.${id}.line`) }))}
                                 onSelect={(id) => { const next = AFTER_ROUND.find((item) => item === id); if (next) onChange({ afterRound: next }); }} />
                         </FieldItem>
-                    ) : null}
+                    </> : null}
                     {props.canSchedule && draft.measurement !== null ? (
                         <FieldItem label={t('experiments.rounds.whenTitle')}>
                             <ValueFieldSelect testID="experiment-start-when" label={t('experiments.rounds.whenTitle')} fill selectedId={draft.when}
@@ -229,7 +275,8 @@ export function ExperimentStartForm(props: Readonly<{
                                 onSelect={(id) => { const next = WHEN.find((item) => item === id); if (next) onChange({ when: next }); }} />
                         </FieldItem>
                     ) : null}
-                    {!open && draft.measurement ? (
+                    </>}
+                    {!open && !byVisitors && draft.measurement ? (
                         <FieldItem label={t('experiments.scriptLabel')}>
                             <Text variant="body" selectable style={styles.script}>{draft.measurement}</Text>
                         </FieldItem>

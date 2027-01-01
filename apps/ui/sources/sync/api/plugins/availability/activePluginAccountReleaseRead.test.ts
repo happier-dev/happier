@@ -71,6 +71,7 @@ describe('active Account immutable release reader', () => {
             captureRequestAuthority: async () => ({
                 request: async () => new Response(JSON.stringify({
                     error: 'plugin_release_not_found',
+                    futureRefusalField: true,
                 }), { status: 404 }),
             }),
         });

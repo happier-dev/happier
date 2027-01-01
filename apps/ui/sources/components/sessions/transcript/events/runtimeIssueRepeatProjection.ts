@@ -1,7 +1,13 @@
 import * as React from 'react';
 import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { buildRuntimeAuthSignInRecoveredLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
-import { readHostFollowInputMeta, type Message } from '@happier-dev/session-core/messages';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import {
+  buildRuntimeAuthRecoveryAttemptId,
+  buildRuntimeAuthRecoveryAttemptTransitionLocalId,
+  buildRuntimeAuthSignInRecoveredLocalId,
+  buildRuntimeAuthSignInReportId,
+} from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { readHostFollowInput, type Message } from '@happier-dev/session-core/messages';
 import { isPersonWroteFollowInput } from '@/sync/domains/session/input/hostAuthoredInput';
 import { isWithdrawnAssistantRow } from '@/sync/domains/messages/isWithdrawnAssistantRow';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
@@ -17,7 +23,8 @@ import {
 } from './runtimeIssueMessage';
 import { createSpokenTurnRepeatReader } from './spokenTurnRepeat';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { filterVisitorTranscriptMessageIds, isExhaustedPoolRetryEvent, isUsageLimitRetryEvent } from './visitorTranscriptRows';
+import { isUsageLimitedRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { endsUsageLimitWait, filterVisitorTranscriptMessageIds, isExhaustedPoolRetryEvent, isUsageLimitRetryEvent, isUsageLimitWaitEvent } from './visitorTranscriptRows';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { pendingDeliveryWaitsForOwnerInEmbed } from '@/components/sessions/pending/pendingMessageVisualState';
 
@@ -32,6 +39,7 @@ type CachedTranscriptVisibilityProjection = Readonly<{
   messageIdsOldestFirst: readonly string[];
   workflowRunStarts: TranscriptWorkflowRunStarts | undefined;
   pendingMessages: readonly PendingMessage[] | undefined;
+  ownerAccountId: string | undefined;
   visible: string[];
   counts: TranscriptRuntimeIssueRepeatCountByMessageId;
 }>;
@@ -75,8 +83,8 @@ function readRuntimeIssueRepeatKey(
   ]);
 }
 
-function isPersonWroteNotice(message: Message | undefined): boolean {
-  return message?.kind === 'user-text' && isPersonWroteFollowInput(readHostFollowInputMeta(message.meta));
+function isPersonWroteNotice(message: Message | undefined, ownerAccountId: string | undefined): boolean {
+  return message?.kind === 'user-text' && isPersonWroteFollowInput(readHostFollowInput(message, undefined, ownerAccountId));
 }
 
 /** The limit's own line and the card above the composer say that the Session waits, and until when. An embed has no card. */
@@ -84,18 +92,44 @@ function isUsageLimitRetryToldElsewhere(message: Message | undefined): boolean {
   return message?.kind === 'agent-event' && isUsageLimitRetryEvent(message.event) && !isExhaustedPoolRetryEvent(message.event);
 }
 
+/**
+ * One wait for a limit is one line, however many rows the computer wrote about it: the refused message's own line, or
+ * the latest wait where nothing was refused. The card above the composer says the rest. Returns the row that line replaces.
+ */
+function createUsageLimitLineReader() {
+  let line: Readonly<{ id: string; refused: boolean }> | null = null;
+  return (id: string, message: Message | undefined): string | null => {
+    if (!message) return null;
+    const refused = isUsageLimitedRuntimeIssue(readTextRuntimeIssue(message));
+    if (refused || (message.kind === 'agent-event' && isUsageLimitWaitEvent(message.event))) {
+      if (line?.refused && !refused) return id;
+      const replaced = line && !line.refused ? line.id : null;
+      line = { id, refused };
+      return replaced;
+    }
+    if (message.kind !== 'agent-event' || endsUsageLimitWait(message.event)) line = null;
+    return null;
+  };
+}
+
 function createRuntimeIssueRowReader() {
   const questionsByRecoveryId = new Map<string, string>();
   const questionsByAccount = new Map<string, string>();
-  return (message: Message | undefined): Readonly<{ repeatKey: string | null; recoveredQuestion?: string }> => {
+  const reconnectNoticeIds = new Set<string>();
+  return (message: Message | undefined): Readonly<{ repeatKey: string | null; replacedRow?: string }> => {
+    // The failed message's own row already names this account and leads to its sign-in.
+    if (message?.kind === 'agent-event' && message.event.type === 'connected-service-runtime-auth-recovery'
+      && message.event.status === 'cancelled'
+      && message.event.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+      && message.localId && reconnectNoticeIds.has(message.localId)) return { repeatKey: null, replacedRow: message.id };
     if (message?.kind === 'agent-event' && message.event.type === 'connected-service-runtime-auth-recovery'
       && message.event.status === 'recovered' && message.event.reason === 'sign_in_recovery_succeeded') {
       const accountKey = message.event.profileId ? connectedAccountKey(message.event) : null;
       const exact = message.localId ? questionsByRecoveryId.get(message.localId) : undefined;
-      const recoveredQuestion = exact ?? (accountKey ? questionsByAccount.get(accountKey) : undefined);
+      const replacedRow = exact ?? (accountKey ? questionsByAccount.get(accountKey) : undefined);
       if (message.localId) questionsByRecoveryId.delete(message.localId);
       if (accountKey) questionsByAccount.delete(accountKey);
-      return { repeatKey: null, recoveredQuestion };
+      return { repeatKey: null, replacedRow };
     }
 
     const issue = readTextRuntimeIssue(message);
@@ -104,6 +138,9 @@ function createRuntimeIssueRowReader() {
     const accountKey = isSignIn && account?.profileId ? connectedAccountKey(account) : null;
     if (message && isSignIn) {
       if (message.localId) questionsByRecoveryId.set(buildRuntimeAuthSignInRecoveredLocalId(message.localId), message.id);
+      if (message.localId && account) reconnectNoticeIds.add(buildRuntimeAuthRecoveryAttemptTransitionLocalId({
+        attemptId: buildRuntimeAuthRecoveryAttemptId(buildRuntimeAuthSignInReportId(message.localId)), transition: 'terminal',
+      }));
       if (accountKey) questionsByAccount.set(accountKey, message.id);
     }
     return { repeatKey: readRuntimeIssueRepeatKey(message, issue, isSignIn, accountKey) };
@@ -119,7 +156,8 @@ function collectHiddenTranscriptRows(
   visibleMessageIdsOldestFirst: readonly string[],
   messagesById: Readonly<Record<string, Message>>,
   embed: boolean,
-  workflowRunStarts?: TranscriptWorkflowRunStarts,
+  workflowRunStarts: TranscriptWorkflowRunStarts | undefined,
+  ownerAccountId: string | undefined,
 ): Readonly<{
   hidden: ReadonlySet<string>;
   counts: TranscriptRuntimeIssueRepeatCountByMessageId;
@@ -131,18 +169,22 @@ function collectHiddenTranscriptRows(
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
   const readRuntimeIssueRow = createRuntimeIssueRowReader();
+  const readUsageLimitLine = createUsageLimitLineReader();
   for (const messageId of visibleMessageIdsOldestFirst) {
     const message = messagesById[messageId];
     if (!embed && isUsageLimitRetryToldElsewhere(message)) {
       (hidden ??= new Set()).add(messageId);
       continue;
     }
-    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
+    const replacedLimitLine = embed ? null : readUsageLimitLine(messageId, message);
+    if (replacedLimitLine !== null) (hidden ??= new Set()).add(replacedLimitLine);
+    if (replacedLimitLine === messageId) continue;
+    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message, ownerAccountId)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
-    const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
-    if (recoveredQuestion !== undefined) (hidden ??= new Set()).add(recoveredQuestion);
+    const { repeatKey: key, replacedRow } = readRuntimeIssueRow(message);
+    if (replacedRow !== undefined) (hidden ??= new Set()).add(replacedRow);
     const spokenRepeat = readSpokenTurnRepeat(message);
     if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
     if (key !== null && key === previousKey && previousId !== null) {
@@ -165,6 +207,7 @@ function resolveTranscriptVisibilityProjection(
   messagesById: Readonly<Record<string, Message>>,
   workflowRunStarts?: TranscriptWorkflowRunStarts,
   pendingMessages?: readonly PendingMessage[] | null,
+  ownerAccountId?: string,
 ): CachedTranscriptVisibilityProjection {
   const embed = isEmbedWindowContext();
   const visitorPending = embed && pendingMessages?.length ? pendingMessages : undefined;
@@ -174,6 +217,7 @@ function resolveTranscriptVisibilityProjection(
     && cached.messageIdsOldestFirst === messageIdsOldestFirst
     && cached.workflowRunStarts === workflowRunStarts
     && cached.pendingMessages === visitorPending
+    && cached.ownerAccountId === ownerAccountId
   ) {
     return cached;
   }
@@ -201,6 +245,7 @@ function resolveTranscriptVisibilityProjection(
   let runLength = 0;
   const readSpokenTurnRepeat = createSpokenTurnRepeatReader();
   const readRuntimeIssueRow = createRuntimeIssueRowReader();
+  const readUsageLimitLine = createUsageLimitLineReader();
 
   for (let index = 0; index < candidateIds.length; index += 1) {
     const messageId = candidateIds[index]!;
@@ -213,12 +258,15 @@ function resolveTranscriptVisibilityProjection(
       (hidden ??= new Set()).add(messageId);
       continue;
     }
-    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message)
+    const replacedLimitLine = embed ? null : readUsageLimitLine(messageId, message);
+    if (replacedLimitLine !== null) (hidden ??= new Set()).add(replacedLimitLine);
+    if (replacedLimitLine === messageId) continue;
+    if (isWithdrawnAssistantRow(message) || isPersonWroteNotice(message, ownerAccountId)
       || isWorkflowRunNoticeRepresentedByStart(message, workflowRunStarts, messagesById)) {
       (hidden ??= new Set()).add(messageId);
     }
-    const { repeatKey: key, recoveredQuestion } = readRuntimeIssueRow(message);
-    if (recoveredQuestion !== undefined) (hidden ??= new Set()).add(recoveredQuestion);
+    const { repeatKey: key, replacedRow } = readRuntimeIssueRow(message);
+    if (replacedRow !== undefined) (hidden ??= new Set()).add(replacedRow);
     const spokenRepeat = readSpokenTurnRepeat(message);
     if (spokenRepeat !== null) (hidden ??= new Set()).add(spokenRepeat);
     if (key !== null && key === previousKey && previousId !== null) {
@@ -241,7 +289,7 @@ function resolveTranscriptVisibilityProjection(
       candidateIds,
       messagesById,
     );
-    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, embed, workflowRunStarts);
+    const runs = collectHiddenTranscriptRows(compactionVisible, messagesById, embed, workflowRunStarts, ownerAccountId);
     visible = runs
       ? compactionVisible.filter((messageId) => !runs.hidden.has(messageId))
       : compactionVisible;
@@ -257,6 +305,7 @@ function resolveTranscriptVisibilityProjection(
     messageIdsOldestFirst,
     workflowRunStarts,
     pendingMessages: visitorPending,
+    ownerAccountId,
     visible,
     counts: resolvedCounts,
   };
@@ -270,12 +319,14 @@ export function filterVisibleTranscriptMessageIds(
   messagesById: Readonly<Record<string, Message>>,
   workflowRunStarts?: TranscriptWorkflowRunStarts,
   pendingMessages?: readonly PendingMessage[] | null,
+  ownerAccountId?: string,
 ): string[] {
   return resolveTranscriptVisibilityProjection(
     messageIdsOldestFirst,
     messagesById,
     workflowRunStarts,
     pendingMessages,
+    ownerAccountId,
   ).visible;
 }
 
@@ -286,6 +337,7 @@ export function resolveTranscriptRuntimeIssueRepeatCountByMessageId(
     messagesById: Readonly<Record<string, Message>>;
     workflowRunStarts?: TranscriptWorkflowRunStarts;
     pendingMessages?: readonly PendingMessage[];
+    ownerAccountId?: string;
   }>,
 ): TranscriptRuntimeIssueRepeatCountByMessageId {
   return resolveTranscriptVisibilityProjection(
@@ -293,6 +345,7 @@ export function resolveTranscriptRuntimeIssueRepeatCountByMessageId(
     input.messagesById,
     input.workflowRunStarts,
     input.pendingMessages,
+    input.ownerAccountId,
   ).counts;
 }
 

@@ -26,6 +26,8 @@ const CLI_TARGETS = [
   ['windows', 'x64'],
 ];
 
+const signaturePaths = (path) => ({ signaturePath: `${path}.minisig`, signature2Path: `${path}.minisig2` });
+
 test('CLI publication requires complete optional matrices and seals component envelopes', async () => {
   const artifactsDir = await mkdtemp(join(tmpdir(), 'happier-optional-publication-'));
   const version = '1.2.3-preview.4';
@@ -42,7 +44,8 @@ test('CLI publication requires complete optional matrices and seals component en
     },
     signFile: async ({ path }) => {
       await writeFile(`${path}.minisig`, 'signature');
-      return `${path}.minisig`;
+      await writeFile(`${path}.minisig2`, 'signature');
+      return signaturePaths(path);
     },
   });
   try {
@@ -67,11 +70,11 @@ test('CLI publication requires complete optional matrices and seals component en
     assert.deepEqual(writes.map(({ product }) => product), [...products, 'happier']);
     for (const product of products) {
       assert.equal(writes.find((entry) => entry.product === product).artifacts.length, 7);
-      for (const suffix of ['', '.minisig']) {
+      for (const suffix of ['', '.minisig', '.minisig2']) {
         assert.ok(result.artifacts.some(({ name }) => name === `checksums-${product}-v${version}.txt${suffix}`));
       }
     }
-    assert.equal(result.artifacts.length, 7 + products.length * 9);
+    assert.equal(result.artifacts.length, 7 + products.length * 10);
   } finally {
     await rm(artifactsDir, { recursive: true, force: true });
   }
@@ -116,7 +119,8 @@ test('finalizePreparedBinaryArtifacts flattens generated channel manifests into 
     },
     signFile: async ({ path }) => {
       await writeFile(`${path}.minisig`, 'signature');
-      return `${path}.minisig`;
+      await writeFile(`${path}.minisig2`, 'signature');
+      return signaturePaths(path);
     },
   });
   try {
@@ -161,7 +165,7 @@ test('finalizePreparedBinaryArtifacts signs one complete native CLI artifact mat
       },
       signFile: async (input) => {
         signs.push(input);
-        return `${input.path}.minisig`;
+        return signaturePaths(input.path);
       },
     });
 
@@ -179,6 +183,7 @@ test('finalizePreparedBinaryArtifacts signs one complete native CLI artifact mat
     }]);
     assert.equal(result.artifacts.length, CLI_TARGETS.length + 2);
     assert.equal(result.signaturePath, join(artifactsDir, `checksums-happier-v${version}.txt.minisig`));
+    assert.equal(result.signature2Path, join(artifactsDir, `checksums-happier-v${version}.txt.minisig2`));
   } finally {
     await rm(artifactsDir, { recursive: true, force: true });
   }
@@ -201,7 +206,7 @@ test('finalizePreparedBinaryArtifacts signs the first publication-eligible Runne
         writes.push(input);
         return join(artifactsDir, `checksums-happier-runner-v${version}.txt`);
       },
-      signFile: async ({ path }) => `${path}.minisig`,
+      signFile: async ({ path }) => signaturePaths(path),
     });
 
     assert.deepEqual(
@@ -265,7 +270,7 @@ test('finalizePreparedBinaryArtifacts signs the complete CLI candidate envelope 
         writes.push(input);
         return join(artifactsDir, `checksums-happier-v${version}.txt`);
       },
-      signFile: async ({ path }) => `${path}.minisig`,
+      signFile: async ({ path }) => signaturePaths(path),
     });
 
     assert.deepEqual(
@@ -310,7 +315,7 @@ for (const { productId, manifestProduct, suffix } of [
           writes.push(input);
           return join(artifactsDir, `checksums-${manifestProduct}-v${version}.txt`);
         },
-        signFile: async ({ path }) => `${path}.minisig`,
+        signFile: async ({ path }) => signaturePaths(path),
       });
 
       assert.deepEqual(

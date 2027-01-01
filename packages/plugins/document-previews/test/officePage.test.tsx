@@ -1,13 +1,20 @@
 import { act, createElement } from 'react';
-import { readFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { initWasm, openPresentation } from '@betteroffice/pptx';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, revisionFromWorkspaceStat } from '@happier-dev/plugin-sdk/protocol';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
-import { PLUGIN_MANIFEST } from '../src/manifest.js';
+import { activate, manifest, PLUGIN_MANIFEST } from '../src/manifest.js';
+import { OfficeInspectResultSchema } from '../src/office/contracts.js';
+import { OFFICE_ACTION_IDS } from '../src/office/officeActionIds.js';
+import { pptxTyping } from '../src/office/typing/pptx.js';
 import { readOfficeFile } from '../src/office/page/readOfficeFile.js';
 import type { OfficeAdapter, OfficeSelection } from '../src/office/viewer/adapter.js';
 import { officeSurface } from '../src/ui/office/OfficePage.js';
@@ -21,10 +28,11 @@ vi.mock('@happier-dev/plugin-sdk/ui/client', async importOriginal => ({
     createPluginUiRenderContext: createHostedContext,
 }));
 
-async function openHostedPage(launchInput?: RenderContext['launchInput'], fail = false) {
+async function openHostedPage(launchInput?: RenderContext['launchInput'], fail = false, host: Partial<RenderContext['hostApi']> = {}) {
     const { openOffice } = await import('../src/ui/hosted-web/office-xlsx/entry.js');
     dom = new JSDOM('<main id="office"></main>');
     vi.stubGlobal('window', dom.window);
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
     vi.stubGlobal('document', dom.window.document);
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const controller = new AbortController();
@@ -35,6 +43,7 @@ async function openHostedPage(launchInput?: RenderContext['launchInput'], fail =
         plugin: { id: 'com.acme.fixture', version: '1' }, hostApi: {
             async readResource() { throw new Error('Unexpected Resource read'); },
             async watchContext(listener: (value: SurfaceContext) => void) { update = listener; return { async dispose() {} }; },
+            ...host,
         } as RenderContext['hostApi'],
     });
     await act(async () => { await openOffice(); });
@@ -72,13 +81,28 @@ it.each([
     finally { await page.close(); }
 });
 
+it('reads a file that has no Project address through its reference', async () => {
+    const ref = { kind: 'workspaceFile', handle: 'opaque' } as const;
+    const statOpenableContent = vi.fn(async () => ({ status: 'unavailable' as const }));
+    const page = await openHostedPage({ ...ref, ref, readOnlySnapshot: true }, false, { statOpenableContent });
+    try {
+        await vi.waitFor(() => expect(statOpenableContent).toHaveBeenCalledWith(ref, expect.anything()));
+        expect(document.querySelector('.office-page')).not.toBeNull();
+        expect(document.querySelector('[data-testid="document-preview-loading"]')).toBeNull();
+    } finally { await page.close(); }
+});
+
 const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
 const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx' } as const;
 
-it('routes workbooks and Word to their hosted viewers and keeps the existing Artifact and quick previews', () => {
+it('routes workbooks, Word and PowerPoint to their hosted viewers and preserves the quick previews', () => {
     const workspaceFile = { workspaceId: source.workspaceId, machineId: source.machineId, path: 'Prices.XLSM' };
     expect(readOfficeFile({ launchInput: { ref: file.ref, workspaceFile } })).toEqual({
         ...file, source: { ...workspaceFile, kind: 'workspaceFile' },
+    });
+    const deck = { ...workspaceFile, path: 'Slides.PPTX' };
+    expect(readOfficeFile({ launchInput: { ref: file.ref, workspaceFile: deck } })).toEqual({
+        ref: file.ref, source: { ...deck, kind: 'workspaceFile' }, format: 'pptx',
     });
     const viewers = PLUGIN_MANIFEST.contributes.openableContentViewers;
     for (const kind of ['project', 'session', 'app']) {
@@ -87,13 +111,35 @@ it('routes workbooks and Word to their hosted viewers and keeps the existing Art
     for (const kind of ['project', 'session', 'app']) {
         for (const format of ['docx', 'pptx', 'xlsx']) {
             const view = PLUGIN_MANIFEST.contributes.ui?.views.find(candidate => candidate.id === `${format}-${kind}-file`);
-            const hosted = kind !== 'app' && (format === 'xlsx' || format === 'docx');
-            expect(view).toMatchObject(hosted ? { renderer: `office-${format}`, fallbackRenderers: [format] }
+            const hosted = format === 'pptx' ? kind === 'app' ? 'office-pptx-kept' : 'office-pptx'
+                : format === 'xlsx' && kind === 'app' ? 'office-xlsx-kept'
+                : format === 'xlsx' || kind !== 'app' ? `office-${format}` : undefined;
+            expect(view).toMatchObject(hosted ? { renderer: hosted, fallbackRenderers: [format] }
                 : { renderer: kind === 'app' && format === 'docx' ? 'office-kept-word' : format });
         }
     }
     expect(viewers?.find(viewer => viewer.id === 'xlsx-app-file-viewer')?.mimeTypes).toContain('application/vnd.ms-excel.sheet.macroEnabled.12');
 });
+it('carries the exact kept deck warning in the hosted launch', () => {
+    const ref = { kind: 'artifact', handle: 'opaque' };
+    const source = { kind: 'artifact', artifactId: 'slides', revision: '2' };
+    const launchInput = { ref, source, format: 'pptx', writable: true };
+    expect(readOfficeFile({ launchInput: { ...launchInput, previousPictureMayRemain: true } })).toEqual({
+        ref, source, format: 'pptx', inspectArtifactReview: true, previousPictureMayRemain: true,
+    });
+    expect(readOfficeFile({ launchInput: { ...launchInput, previousPictureMayRemain: false } })).toEqual({
+        ref, source, format: 'pptx', inspectArtifactReview: true,
+    });
+});
+it('opens a kept workbook on the page that reviews its changes, and only asks about them where it can be changed', () => {
+    const ref = { kind: 'artifact', handle: 'opaque' };
+    const source = { kind: 'artifact', artifactId: 'prices', revision: '3' };
+    expect(readOfficeFile({ launchInput: { ref, source, format: 'xlsx', writable: true } })).toEqual({
+        ref, source, format: 'xlsx', inspectArtifactReview: true,
+    });
+    expect(readOfficeFile({ launchInput: { ref, source, format: 'xlsx', writable: false } })).toEqual({ ref, source, format: 'xlsx' });
+});
+
 const changeId = 'c0d0e0f0-1234-1234-1234-123456789012';
 const places = ['Prices', 'Other'].map(sheet => ({ format: 'xlsx' as const, sheet, range: 'B4' }));
 const sheetPart = 'xl/worksheets/sheet1.xml';
@@ -152,6 +198,7 @@ async function setup(input: 'text' | 'number' = 'text') {
         following,
         async edit(edit) {
             if (edit.kind === 'setCells') cell = String(edit.cells[0].value);
+            else cell = edit.text;
         },
         async save() { return workbookWithValue(cell); },
     }));
@@ -238,11 +285,13 @@ it('shows Before from the verified kept Word pair, then preserves Keep after His
             label: 'Paragraph 2', before: 'Earlier wording', after: 'Later wording' }],
         consequences: [], notices: [],
     };
-    const bound = readOfficeFile({ launchInput: { ref, source, beforeRef, change, writable: true } });
+    const reviewRef = { kind: 'artifact', handle: 'review' } as const;
+    const bound = readOfficeFile({ launchInput: { ref, source, reviewRef, writable: true } });
     if (!bound) throw new Error('Expected the mounted kept Word view');
     let trimmed = false;
     let kept = false;
     const edition = (handle: string) => handle === beforeRef.handle ? { bytes: before, revision: 'artifact:6:before' }
+        : handle === reviewRef.handle ? { bytes: strToU8(JSON.stringify({ change, beforeRef })), revision: 'review' }
         : { bytes: after, revision: 'artifact:7:after' };
     page.stat.mockImplementation(async ref => {
         if (trimmed && ref.handle === beforeRef.handle) return { status: 'unavailable', errorCode: 'artifact_revision_unavailable' };
@@ -325,6 +374,178 @@ it('keeps the workbook cells readable in the hosted quick preview when the inter
     });
 });
 
+it.each(['ready', 'failed'] as const)('opens the row of an edit at its place, and says when the file was changed after it, with the viewer %s', async viewer => {
+    const editions = { first: workbookWithValue('13'), second: workbookWithValue('14') };
+    for (const now of ['first', 'second'] as const) {
+        const page = await setup();
+        window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+        page.setBytes(editions[now]);
+        if (viewer === 'failed') page.open.mockRejectedValueOnce(Object.assign(new Error(), { code: 'worker_unavailable' }));
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        const surface = createSurfaceContextFixture({ colorScheme: 'light' });
+        const launchInput = { fileViewerPosition: { place: places[0], sha256: computeSha256HexDigest(editions.first) } };
+        const hostApi = { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'];
+        await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter, watchFile: page.options.watchFile })({
+            surface, launchInput, plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal, hostApi,
+        })));
+        await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe(viewer));
+        const said = () => container.querySelector('[data-testid="office-changed-since-edit"]')?.textContent ?? null;
+        expect(said()).toBe(now === 'first' ? null : 'This file was changed after this edit. You see it as it is now.');
+        expect(page.goTo.mock.calls).toEqual(viewer === 'ready' && now === 'first' ? [[places[0]]] : []);
+        if (viewer === 'ready' && now === 'first') {
+            // The file changes while it stays open: the person sees that happen, and the row they pressed was right.
+            page.setBytes(editions.second);
+            await page.changeFile();
+            await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+            expect(said()).toBeNull();
+            expect(page.goTo).toHaveBeenCalledTimes(1);
+        }
+    }
+});
+
+it('shows the picture before once while a change waits, and takes it away with the change', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const source = { kind: 'workspaceFile', workspaceId: 'ws1', machineId: 'machine1', path: 'open-day.pptx' } as const;
+    const picture = { ...change, source, changes: [{ place: { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' },
+        label: 'Slide 1, the picture', part: 'picture' as const, before: 'A plate', after: 'A plate' }] };
+    let waiting = true;
+    page.action.mockImplementation(async (_ref, input) => input && typeof input === 'object' && 'pictureBefore' in input
+        ? null : waiting ? { kind: 'review', state: 'prepared', change: picture } : { kind: 'no_review' });
+    let changed: (() => void) | undefined;
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0 }); return () => {}; } });
+    };
+    await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source, format: 'pptx' },
+        watchFile: listener => { changed = listener; return () => {}; } })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    const shown = (id: string) => container.querySelectorAll(`[data-testid="${id}"]`).length;
+    await settle(() => expect([shown('office-slide-before'), shown('office-change-card')]).toEqual([1, 1]));
+
+    // While its computer is off, what the picture shows can be read and not changed.
+    const words = () => container.querySelector<HTMLInputElement>('[data-testid="office-picture-description"]');
+    expect(words()?.readOnly).toBe(false);
+    page.stat.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'machine_offline' });
+    await act(async () => { changed?.(); });
+    await settle(() => expect(words()?.readOnly).toBe(true));
+
+    waiting = false;
+    await act(async () => { changed?.(); });
+    await settle(() => expect(shown('office-change-card')).toBe(0));
+    expect(shown('office-slide-before')).toBe(0);
+});
+
+it('says that the text of a slide is new and the other slides are not, for one change', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const source = { kind: 'workspaceFile', workspaceId: 'ws1', machineId: 'machine1', path: 'open-day.pptx' } as const;
+    const text = (slide: number) => ({ place: { format: 'pptx' as const, slide, shapeId: `slide:${slide}:256:shape:0` },
+        label: `Slide ${slide + 1}, the title`, before: 'Open day', after: 'Spring open day' });
+    const deck = page.loadAdapter;
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await deck();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One', 'Two'], current: 0 }); return () => {}; } });
+    };
+    const card = async (changes: ReturnType<typeof text>[]) => {
+        page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change: { ...change, source, changes } });
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source, format: 'pptx' } })({
+            surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+            plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+            hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+        })));
+        await settle(() => expect(container.querySelector('[data-testid="office-change-place"]')).not.toBeNull());
+        return container.querySelector('[data-testid="office-change-place"]')!.textContent;
+    };
+    expect(await card([text(0)])).toBe('The text is newThe other slides are as they were.');
+    expect(await card([text(0), text(1)])).not.toContain('The other slides');
+});
+
+it.each([
+    ['a phone', true, 'machine_unavailable', 'This computer didn’t answer.'],
+    ['a wide page', false, 'interaction_disabled', 'The change couldn’t be sent yet.'],
+] as const)('keeps the chosen picture on %s when it is turned away, says why, and saves it with Try again', async (_where, narrow, reason, sentence) => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: narrow, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    let answers = false;
+    const operationPlace = { format: 'pptx' as const, slideNumber: 1, shapeId: 'slide:0:256:shape:1', picture: '1' };
+    const edits: unknown[] = [];
+    page.action.mockImplementation(async (_ref, input) => {
+        const refusal = new PluginError({ code: 'unavailable', diagnostics: [{ code: `plugin_surface_contributed_action_unavailable:${reason}`, severity: 'error' }] });
+        if (input && typeof input === 'object' && 'address' in input && !('operations' in input)) {
+            if (!answers && narrow) throw refusal;
+            return { kind: 'inspected', address: input.address, picture: { description: '', replaceable: true }, operationPlace };
+        }
+        if (!input || typeof input !== 'object' || !('operations' in input)) return { kind: 'no_review' };
+        edits.push(input.operations);
+        if (!answers) throw refusal;
+        return { kind: 'edited', change };
+    });
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0 }); return () => {}; } });
+    };
+    await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source: { ...source, path: 'open-day.pptx' }, format: 'pptx' } })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln', checkout: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/home/nora/little-kiln' } } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    const control = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await settle(() => expect(control('office-page')?.dataset.viewer).toBe('ready'));
+    const place = { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' };
+    await page.select({ kind: 'picture', place, rects: [] });
+    const chooses = async (bytes: Uint8Array<ArrayBuffer>) => {
+        await act(async () => { control('office-another-picture')!.click(); });
+        // Each way says what comes next; on a wide page the bar stays above them, and a second press closes them.
+        expect(control('office-picture-from-device')?.querySelector('small')?.textContent).toBe('Its own window for pictures opens');
+        expect(control('office-picture-from-files')?.querySelector('small')?.textContent).toBe('little-kiln');
+        expect(control('office-another-picture') === null).toBe(narrow);
+        if (!narrow) {
+            await act(async () => { control('office-another-picture')!.click(); });
+            expect(control('office-picture-choice')).toBeNull();
+            await act(async () => { control('office-another-picture')!.click(); });
+        }
+        const input = control('office-picture-input') as HTMLInputElement;
+        Object.defineProperty(input, 'files', { configurable: true, value: [new File([bytes], 'new.png')] });
+        await act(async () => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });
+    };
+    // A file that is no picture: a phone keeps only Another picture beside the sentence, so both can be read.
+    await chooses(new TextEncoder().encode('no picture'));
+    await settle(() => expect(control('office-selection-status')).not.toBeNull());
+    expect(control('office-another-picture')).not.toBeNull();
+    expect([control('office-add-to-message') === null, control('office-picture-describe') === null]).toEqual([narrow, narrow]);
+
+    await chooses(new Uint8Array(await readFile(new URL('./office/fixtures/new.png', import.meta.url))));
+    await settle(() => expect(control('office-selection-status')?.textContent).toBe(`${sentence} Your picture is still here.`));
+    expect(control('office-picture-input')).toBeNull();
+    // A phone's bar holds the sentence and the one press that helps.
+    expect([control('office-add-to-message') === null, control('office-another-picture') === null]).toEqual([narrow, narrow]);
+
+    answers = true;
+    await act(async () => { control('office-picture-again')!.click(); });
+    await settle(() => expect(control('office-picture-again')).toBeNull());
+    expect(edits).toHaveLength(narrow ? 1 : 2);
+    for (const edit of edits) expect(edit).toEqual([{ kind: 'replacePicture', place: operationPlace, image: { kind: 'sent', base64: expect.any(String) } }]);
+    expect(container.textContent).not.toContain('still here');
+});
+
 it('copies the pointed cells as rows and columns, an empty cell included', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
@@ -343,6 +564,42 @@ it('copies the pointed cells as rows and columns, an empty cell included', async
     ] });
     await act(async () => { container.querySelector<HTMLElement>('[data-testid="office-copy"]')!.click(); });
     expect(writeClipboard).toHaveBeenCalledWith('€14\t4\n\t3');
+});
+
+it('copies the pointed picture where the App has a clipboard for one, and says so when it is refused', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const png = Buffer.from('iVBORw0KGgo=', 'base64');
+    const drawing = vi.fn(async () => new Blob([png], { type: 'image/png' }));
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0, drawing }); return () => {}; } });
+    };
+    const Surface = officeSurface({ loadAdapter, file: { ...file, source: { ...source, path: 'open-day.pptx' }, format: 'pptx' } });
+    const show = (writeClipboardImage?: PluginUiHostApi['writeClipboardImage']) => act(async () => root.render(Surface({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(), writeClipboardImage } as RenderContext['hostApi'],
+    })));
+    const copy = () => container.querySelector<HTMLElement>('[data-testid="office-copy"]');
+    const place = { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' };
+    await show();
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    await page.select({ kind: 'picture', place, rects: [] });
+    expect(container.querySelector('[data-testid="office-another-picture"]')).not.toBeNull();
+    expect(copy()).toBeNull();
+    const write = vi.fn<NonNullable<PluginUiHostApi['writeClipboardImage']>>().mockResolvedValue(undefined);
+    await show(write);
+    await act(async () => { copy()!.click(); });
+    expect(drawing).toHaveBeenCalledWith(place);
+    expect(write).toHaveBeenCalledWith(png.toString('base64'));
+    expect(container.textContent).toContain('Copied');
+    write.mockRejectedValueOnce(new Error('refused'));
+    await act(async () => { copy()!.click(); });
+    expect(container.textContent).toContain('Couldn’t copy this here.');
 });
 
 it('lists every place of a change and goes to the one that is chosen', async () => {
@@ -434,7 +691,7 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
                 readComposer: async () => ({ status: 'ready', snapshot: { revision: 1 } }) } as unknown as RenderContext['hostApi'],
         })));
         await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
-        await page.select({ kind: 'paragraph', place, rects: [], cells: [] });
+        await page.select({ kind: 'paragraph', place, rects: [{ x: 14, y: 20, width: 200, height: 48 }], cells: [] });
         await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="office-add-to-message"]')!.click(); });
         return container;
     };
@@ -462,8 +719,23 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     // The viewer names the place anew when it moves on the screen; only pointing at it again brings the bar back.
     await page.select({ kind: 'paragraph', place, rects: [], cells: [] });
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).toBeNull();
-    await act(async () => { wide.querySelector<HTMLElement>('.office-viewer')!.click(); });
+    // A deck's viewer keeps every click to itself.
+    const viewer = wide.querySelector<HTMLElement>('.office-viewer')!;
+    const part = viewer.appendChild(document.createElement('i'));
+    viewer.addEventListener('click', event => event.stopPropagation(), { capture: true, once: true });
+    await act(async () => { part.click(); });
+    part.remove();
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
+    // On a phone the message field takes the bar's room; the place keeps its frame until the message is sent.
+    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    applyComposer.mockClear();
+    const phone = await point({ ...kept, writable: true });
+    await settle(() => expect(message).toBeDefined());
+    await settle(() => expect(phone.querySelector('[data-testid="office-add-to-message"]')).toBeNull());
+    expect(phone.querySelector('.office-paragraph-frame')).not.toBeNull();
+    await act(async () => { message!({ attachments: [] }); });
+    await settle(() => expect(phone.querySelector('.office-paragraph-frame')).toBeNull());
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
     attach.mockClear();
     // Somebody who can't save the letter sends no copy of it anywhere.
     await point(kept);
@@ -491,8 +763,7 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     expect(later.textContent).toContain('Keep puts this into your letter, with the earlier changes in this copy.');
 });
 
-const docxodusAssets = process.env.HAPPIER_TEST_DOCXODUS_ASSET_DIRECTORY;
-it.skipIf(!docxodusAssets)('opens a kept Workspace Word change and reads its pair only to produce a separate tracked copy', async () => {
+it('opens a kept Workspace Word change and reads its pair only to produce a separate tracked copy', { timeout: 60_000 }, async () => {
     const page = await setup();
     const before = await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url));
     const parts = unzipSync(before);
@@ -504,7 +775,7 @@ it.skipIf(!docxodusAssets)('opens a kept Workspace Word change and reads its pai
     page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx', authorName: 'Change author' };
     // The page's requests for the runtime, answered from the installed package.
     vi.stubGlobal('fetch', async (url: URL) => new Response(await readFile(url)));
-    const runtime = pathToFileURL(`${docxodusAssets}/wasm/`);
+    const runtime = new URL('./wasm/', import.meta.resolve('docxodus/core'));
     const make = vi.fn(createTrackedCopy(runtime, () => import(/* @vite-ignore */ new URL('_framework/dotnet.js', runtime).href) as Promise<RuntimeLoader>));
     page.options.makeTrackedCopy = make;
     page.setBytes(saved);
@@ -561,10 +832,12 @@ it.each([false, true])('uses only mounted Artifact History refs for tracked copy
     const artifact = { kind: 'artifact', artifactId: 'letter', revision: 'edition-after' } as const;
     const afterRef = { kind: 'artifact', handle: 'opaque-after' } as const;
     const beforeRef = { kind: 'artifact', handle: 'opaque-before' } as const;
-    page.options.file = { source: artifact, ref: afterRef, beforeRef, authorName: 'Shown name', format: 'docx',
-        change: { changeId, source: artifact, before: { sha256: computeSha256HexDigest(before), revision: 'edition-before' },
-            after: { sha256: computeSha256HexDigest(after), revision: 'edition-after' },
-            changes: [], consequences: [], notices: ['tracked_marks_present'] } };
+    const reviewRef = { kind: 'artifact', handle: 'opaque-review' } as const;
+    page.options.file = { source: artifact, ref: afterRef, reviewRef, authorName: 'Shown name', format: 'docx' };
+    const review = strToU8(JSON.stringify({ beforeRef, change: { changeId, source: artifact,
+        before: { sha256: computeSha256HexDigest(before), revision: 'edition-before' },
+        after: { sha256: computeSha256HexDigest(after), revision: 'edition-after' },
+        changes: [], consequences: [], notices: ['tracked_marks_present'] } }));
     page.setBytes(after);
     page.action.mockRejectedValue(new Error('The computer is off'));
     page.options.watchFile = undefined;
@@ -574,24 +847,25 @@ it.each([false, true])('uses only mounted Artifact History refs for tracked copy
         .mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
     page.options.makeTrackedCopy = make;
     const priorBytes = wrongBefore ? Buffer.from(after) : before;
+    const held = (handle: string) => handle === beforeRef.handle ? priorBytes : handle === reviewRef.handle ? review : after;
     page.stat.mockImplementation(async ref => ({
-        status: 'ready', sizeBytes: ref.handle === beforeRef.handle ? priorBytes.length : after.length,
+        status: 'ready', sizeBytes: held(ref.handle).length,
         contentClass: 'binary', mimeType: 'application/octet-stream',
-        revision: ref.handle === beforeRef.handle ? 'edition-before' : 'edition-after',
+        revision: ref.handle === beforeRef.handle ? 'edition-before' : ref.handle === reviewRef.handle ? 'review' : 'edition-after',
     }));
     page.read.mockImplementation(async ({ ref, expectedRevision }) => ({
         status: 'ready', revision: expectedRevision,
-        content: { kind: 'base64', base64: Buffer.from(ref.handle === beforeRef.handle ? priorBytes : after).toString('base64') },
+        content: { kind: 'base64', base64: Buffer.from(held(ref.handle)).toString('base64') },
     }));
     page.save.mockResolvedValue({ status: 'saved', revision: 'copy-edition', name: 'Letter, with changes.docx' });
 
     await page.mount();
-    expect(page.view().trackedCopy).toMatchObject({ hadPriorRevisions: true });
-    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef]);
+    await settle(() => expect(page.view().trackedCopy).toMatchObject({ hadPriorRevisions: true }));
+    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, reviewRef]);
     expect(make).not.toHaveBeenCalled();
     const copied = await page.view().copyTrackedChanges();
     expect(page.action).not.toHaveBeenCalled();
-    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, beforeRef, afterRef]);
+    expect(page.read.mock.calls.map(([request]) => request.ref)).toEqual([afterRef, reviewRef, beforeRef, afterRef]);
     if (wrongBefore) {
         expect(copied).toEqual({ status: 'failed' });
         expect(make).not.toHaveBeenCalled();
@@ -613,6 +887,231 @@ it.each([false, true])('uses only mounted Artifact History refs for tracked copy
     }
 });
 
+/** A kept file as the App serves it: one ref for its newest version, one for what that version says about its change. */
+async function setupKept(format: 'xlsx' | 'docx' | 'pptx', options: { writable?: boolean } = {}) {
+    const page = await setup();
+    const ref = { kind: 'artifact', handle: 'kept' } as const;
+    const reviewRef = { kind: 'artifact', handle: 'kept-review' } as const;
+    const hash = (bytes: Uint8Array) => computeSha256HexDigest(bytes);
+    const versions = new Map<number, Uint8Array>();
+    let newest = 2;
+    let review: object = {};
+    let unreadable: Awaited<ReturnType<typeof page.stat>> | undefined;
+    const answer = (handle: string) => {
+        if (handle === reviewRef.handle) {
+            const bytes = strToU8(JSON.stringify(review));
+            return { bytes, revision: `review:${hash(bytes)}` };
+        }
+        const version = handle === ref.handle ? newest : Number(handle.replace('version-', ''));
+        const bytes = versions.get(version)!;
+        return { bytes, revision: `artifact:${version}:${hash(bytes)}` };
+    };
+    page.stat.mockImplementation(async asked => {
+        if (unreadable && asked.handle === ref.handle) return unreadable;
+        const { bytes, revision } = answer(asked.handle);
+        return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision };
+    });
+    page.read.mockImplementation(async request => {
+        const { bytes, revision } = answer(request.ref.handle);
+        return revision === request.expectedRevision
+            ? { status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } } : { status: 'changed' };
+    });
+    const source = { kind: 'artifact', artifactId: 'kept-file', revision: '2' } as const;
+    page.options.file = { ref, source, format, ...(format === 'docx' ? { reviewRef } : {}), ...(options.writable === false ? {} : { inspectArtifactReview: true as const }) };
+    return { ...page, ref, source,
+        hold(version: number, bytes: Uint8Array) { versions.set(version, bytes); },
+        /** What the App tells the page; `version` is what it reads then. */
+        async arrives(version: number, named: object = {}) { newest = version; review = named; unreadable = undefined; await page.notifyFile(); },
+        async cannotRead(result: NonNullable<typeof unreadable>) { unreadable = result; await page.notifyFile(); },
+        readable() { unreadable = undefined; },
+        revision: (version: number) => `artifact:${version}:${hash(versions.get(version)!)}`,
+        changeTo: (version: number, change: object = {}) => ({
+            changeId, source: { ...source, revision: String(version - 1) }, before: { revision: String(version - 1), sha256: hash(versions.get(version - 1)!) },
+            after: { sha256: hash(versions.get(version)!) }, changes: [], consequences: [], notices: [], ...change,
+        }),
+    };
+}
+
+it('keeps Undo of a kept file at work until its restored version is drawn in the same viewer', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbookWithValue('13'));
+    page.hold(3, workbook);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: { ...change, source: page.source } });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change: { ...change, source: page.source } });
+    await act(async () => { await page.view().undo(); });
+    // The computer has answered; the Home's new version reaches this App a moment later.
+    expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
+    expect(page.view().viewer).toEqual({ status: 'ready' });
+
+    await page.arrives(3);
+    await settle(() => expect(page.view().review).toBeNull());
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(3) });
+    expect(page.open).toHaveBeenLastCalledWith(workbook);
+    expect(page.loadAdapter).toHaveBeenCalledTimes(1);
+    expect(page.dispose).not.toHaveBeenCalled();
+    expect(page.view().source).toEqual({ ...page.source, revision: '3' });
+    expect(page.action.mock.lastCall?.[1]).toMatchObject({ source: { ...page.source, revision: '3' } });
+});
+
+it.each([
+    { status: 'unavailable', errorCode: 'endpoint_offline' }, { status: 'unavailable' },
+    // What a busy or failing Home answers, and a failure without a cause of its own.
+    { status: 'unavailable', errorCode: 'service_unavailable' }, { status: 'unavailable', errorCode: 'artifact_content_unavailable' },
+    { status: 'unavailable', errorCode: 'database_transaction_timeout' },
+    // The App decides who may still read: this is also the answer for a version that was replaced meanwhile.
+    { status: 'unavailable', errorCode: 'artifact_not_found' },
+    { status: 'unavailable', errorCode: 'action_failed' }, { status: 'tooLarge', sizeBytes: 900_000_000 }, { status: 'unsupported' },
+] as const)('keeps the drawn kept slide when its next version is $status ($errorCode), and opens that on Retry', async unreadable => {
+    const page = await setupKept('pptx', { writable: false });
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('14'));
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    const shown = page.view().content;
+    await page.cannotRead(unreadable);
+    await settle(() => expect(page.view().unshown).not.toBeNull());
+    expect(page.view().content).toBe(shown);
+    expect(page.view().viewer).toEqual({ status: 'ready' });
+    expect(page.open).toHaveBeenCalledTimes(1);
+    page.readable();
+    await page.arrives(3);
+    await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(3) }));
+    expect(page.view().unshown).toBeNull();
+    // A plain reader gets every version without a computer being asked.
+    expect(page.action).not.toHaveBeenCalled();
+});
+
+it('ends the page of a kept file whose ref the App has ended', async () => {
+    const page = await setupKept('pptx');
+    page.hold(2, workbook);
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    await page.cannotRead({ status: 'cancelled' });
+    await settle(() => expect(page.view().content).toEqual({ status: 'failed', code: 'cancelled' }));
+});
+
+it('says that a kept file’s newer version can’t be shown while words typed on the one before stay', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('14'));
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('mine'); });
+    await page.cannotRead({ status: 'tooLarge', sizeBytes: 900_000_000 });
+    await settle(() => expect(page.view().unshown).toMatchObject({ code: 'tooLarge' }));
+    expect(typing.get()).toMatchObject({ drafts: [{ typed: 'mine' }] });
+    expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(2) });
+    await page.arrives(3);
+    await settle(() => expect(page.view().unshown).toBeNull());
+    expect(typing.get()).toMatchObject({ drafts: [{ typed: 'mine' }] });
+});
+
+it('ends Undo when words typed meanwhile were the first to open the restored version', async () => {
+    const page = await setupKept('xlsx');
+    page.options.host.deviceState = async () => ({ status: 'unavailable', reason: 'storage_unavailable' });
+    page.hold(2, workbookWithValue('13'));
+    page.hold(3, workbook);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: { ...change, source: page.source } });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('12'); });
+    // This device couldn't keep the words, so nothing may take them off the page.
+    await settle(() => expect(typing.get()).toMatchObject({ onlyHere: true }));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change: { ...change, source: page.source } });
+    await act(async () => { await page.view().undo(); });
+    await page.arrives(3);
+    expect(page.view()).toMatchObject({ review: { busy: 'undo' }, content: { revision: page.revision(2) } });
+
+    // The restored file already says what was typed, so typing opens it itself.
+    page.save.mockResolvedValueOnce({ status: 'changed', latest: page.ref });
+    await act(async () => { await typing.save(); });
+    await settle(() => expect(page.view().content).toMatchObject({ revision: page.revision(3) }));
+    await settle(() => expect(page.view().review).toBeNull());
+    expect(typing.get().drafts).toEqual([]);
+});
+
+it('keeps the words typed in a kept file beside somebody else’s newer version, also while the page is hidden', async () => {
+    const page = await setupKept('xlsx');
+    page.hold(2, workbook);
+    page.hold(3, workbookWithValue('14'));
+    page.hold(4, workbookWithValue('15'));
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('mine'); });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    await page.arrives(3);
+    await page.arrives(4);
+    expect(typing.get()).toMatchObject({ drafts: [{ typed: 'mine' }] });
+    expect(page.view().content).toMatchObject({ revision: page.revision(2) });
+    page.save.mockImplementationOnce(async request => {
+        expect(request).toMatchObject({ ref: page.ref, expectedRevision: page.revision(2) });
+        return { status: 'changed', latest: page.ref, by: 'Sam' };
+    });
+    await act(async () => { await typing.save(); });
+    await settle(() => expect(typing.get()).toMatchObject({ phase: { kind: 'changed', reviewing: true, by: 'Sam', places: [{ draft: { typed: 'mine' }, now: '15' }] } }));
+});
+
+it('draws only the last of two versions that follow each other while the first is being read', async () => {
+    const page = await setupKept('pptx', { writable: false });
+    const last = workbookWithValue('14');
+    for (const [version, bytes] of [[2, workbook], [3, workbookWithValue('13')], [4, last]] as const) page.hold(version, bytes);
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    const late = Promise.withResolvers<void>();
+    const read = page.read.getMockImplementation()!;
+    page.read.mockImplementationOnce(async (request, options) => { await late.promise; return read(request, options); });
+    await page.arrives(3);
+    await page.arrives(4);
+    await act(async () => { late.resolve(); });
+    await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: page.revision(4) }));
+    expect(page.open.mock.calls.map(([bytes]) => bytes)).toEqual([workbook, last]);
+    expect(page.view().unshown).toBeNull();
+});
+
+it('takes the change of each kept letter with its version: after Keep its copy stays offered, a typed version has none', async () => {
+    const page = await setupKept('docx');
+    const letter = (words: string) => zipSync({ 'word/document.xml': strToU8(`<document>${words}</document>`) });
+    for (const [version, words] of [[2, 'First'], [3, 'Second'], [4, 'Typed'], [5, 'Fourth']] as const) page.hold(version, letter(words));
+    const copied = vi.fn<NonNullable<OfficeDocumentOptions['makeTrackedCopy']>>(async () => ({ bytes: strToU8('copy').buffer as ArrayBuffer }));
+    page.options.makeTrackedCopy = copied;
+    await page.mount();
+    await settle(() => expect(page.view().viewer).toEqual({ status: 'ready' }));
+    expect(page.action).not.toHaveBeenCalled();
+
+    const second = page.changeTo(3, { changes: [{ place: { format: 'docx', paragraph: 0, text: 'First' }, label: 'Paragraph 1', before: 'First', after: 'Second' }] });
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: second });
+    await page.arrives(3, { change: second, beforeRef: { kind: 'artifact', handle: 'version-2' } });
+    await settle(() => expect(page.view().review).toMatchObject({ state: 'prepared', change: { changes: [{ before: 'First' }] } }));
+    expect(page.action.mock.lastCall?.[1]).toMatchObject({ source: { ...page.source, revision: '3' }, changeId });
+    page.action.mockResolvedValueOnce({ kind: 'kept' });
+    await act(async () => { await page.view().keep(); });
+    expect(page.view().review).toBeNull();
+    expect(page.view().trackedCopy).not.toBeNull();
+    page.save.mockResolvedValueOnce({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' });
+    await act(async () => { await expect(page.view().copyTrackedChanges()).resolves.toMatchObject({ status: 'saved' }); });
+    expect(copied.mock.lastCall?.[0]).toMatchObject({ before: Uint8Array.from(letter('First')).buffer, after: Uint8Array.from(letter('Second')).buffer });
+
+    await page.arrives(4);
+    await settle(() => expect(page.view().content).toMatchObject({ revision: page.revision(4) }));
+    expect(page.view().review).toBeNull();
+    expect(page.view().trackedCopy).toBeNull();
+
+    // History no longer has the version before this change: that is said, and nothing offers to go back.
+    const fourth = page.changeTo(5);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change: fourth });
+    await page.arrives(5, { change: fourth, beforeFailure: 'earlier_version_gone' });
+    await settle(() => expect(page.view().review?.change?.notices).toContain('earlier_version_gone'));
+    expect(page.view().earlierVersionGone).toBe(true);
+    expect(page.view().trackedCopy).toBeNull();
+    expect(page.loadAdapter).toHaveBeenCalledTimes(1);
+});
+
 it('opens the preview and viewer from one returned body and follows a new edition only while open', async () => {
     const page = await setup();
     await page.mount();
@@ -629,6 +1128,170 @@ it('opens the preview and viewer from one returned body and follows a new editio
     expect(page.read).toHaveBeenCalledTimes(2);
     expect(page.dispose).toHaveBeenCalledTimes(1);
 });
+
+it.for([
+    { name: 'b.pptx', scenario: 'plain', pictureEdit: 'none', warning: undefined, rejectRecord: true },
+    { name: 'b.pptx', scenario: 'inspection unavailable', pictureEdit: 'none', warning: undefined, rejectRecord: true, rejectInspect: true },
+    { name: 'b.pptx', scenario: 'inspection in progress', pictureEdit: 'retained', warning: true, delayInspect: true },
+    { name: 'b.pptx', scenario: 'record refused once', pictureEdit: 'retained', warning: true, rejectRecord: true },
+    { name: 'a.pptx', scenario: 'clean replacement', pictureEdit: 'clean', warning: undefined },
+    { name: 'b.pptx', scenario: 'undone replacement', pictureEdit: 'undone', warning: undefined },
+] as const)(
+    'saves typed words in a Workspace deck with $scenario and preserves the picture outcome on reopen',
+    async (scenario, { onTestFinished }) => {
+        const { name, pictureEdit, warning } = scenario;
+        let rejectRecord = 'rejectRecord' in scenario;
+        let rejectInspect = 'rejectInspect' in scenario;
+        const delayedInspect = 'delayInspect' in scenario ? Promise.withResolvers<void>() : undefined;
+        const readyToSave = Promise.withResolvers<void>();
+        const effects: Array<'typedSave' | 'save'> = [];
+        let inspections = 0;
+        await initWasm();
+        const directory = await mkdtemp(join(tmpdir(), 'office-page-typed-picture-'));
+        onTestFinished(() => rm(directory, { recursive: true, force: true }));
+        const page = await setup();
+        const deckSource = { ...source, path: name };
+        page.options.file = { ...file, source: deckSource, format: 'pptx' };
+        const fixture = (path: string) => readFile(new URL('./office/fixtures/' + path, import.meta.url));
+        let bytes = new Uint8Array(await fixture(name));
+        const sha256 = () => computeSha256HexDigest(bytes);
+        const revision = () => revisionFromWorkspaceStat(bytes.length, sha256());
+        const person = { requesterAccount: { accountId: 'requester' }, surface: 'ui' } as const;
+        const kit = await createPluginTestkit({ manifest, module: { activate }, services: {
+            fs: { async getPluginDataDirectory() { return directory; } },
+            worktreeEnvironment: { async admitCheckout() { return {
+                async readFiles() { return [bytes]; },
+                async replaceFile(request: { expectedHash: string; bytes: Uint8Array }) {
+                    if (request.expectedHash !== sha256()) return { success: false, errorCode: 'hash_mismatch' };
+                    bytes = new Uint8Array(request.bytes);
+                    return { success: true, hash: sha256() };
+                },
+            }; } },
+        } as Parameters<typeof createPluginTestkit>[0]['services'] });
+        onTestFinished(() => kit.dispose());
+        const picture = { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' } as const;
+        if (pictureEdit !== 'none') {
+            const address = { v: 1, source: deckSource, place: picture, label: 'Picture', sha256: sha256() };
+            const inspected = OfficeInspectResultSchema.parse(await kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address }, person));
+            if (inspected.kind !== 'inspected' || !('picture' in inspected) || !inspected.operationPlace) throw new Error('Picture place unavailable');
+            await expect(kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+                changeId,
+                address,
+                operations: [{ kind: 'replacePicture', place: inspected.operationPlace,
+                    image: { kind: 'sent', base64: (await fixture('new.png')).toString('base64') } }],
+            }, person)).resolves.toMatchObject({ kind: 'edited' });
+        }
+        if (pictureEdit === 'undone') {
+            await expect(kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation: { kind: 'undo' } }, person))
+                .resolves.toMatchObject({ kind: 'undone' });
+        }
+        page.options.host = {
+            async statOpenableContent() {
+                return { status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', revision: revision() };
+            },
+            async readOpenableContent() {
+                return { status: 'ready', revision: revision(), content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } };
+            },
+            async saveOpenableContent(request) {
+                effects.push('save');
+                expect(request.expectedRevision).toBe(revision());
+                bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
+                return { status: 'saved', revision: revision() };
+            },
+            async executeAction(ref, input) {
+                const id = typeof ref === 'string' ? ref : ref.localId;
+                if (input && typeof input === 'object' && 'typedSave' in input) {
+                    expect(id).toBe(OFFICE_ACTION_IDS.settle);
+                    effects.push('typedSave');
+                    if (rejectRecord) {
+                        rejectRecord = false;
+                        throw new PluginError({ code: 'permission_denied' });
+                    }
+                }
+                if (id === OFFICE_ACTION_IDS.inspect) {
+                    inspections += 1;
+                    if (rejectInspect) {
+                        rejectInspect = false;
+                        throw new PluginError({ code: 'unavailable' });
+                    }
+                    if (delayedInspect && inspections === 1) {
+                        const result = await kit.invokeAction(id, input, person);
+                        await delayedInspect.promise;
+                        return result;
+                    }
+                }
+                return kit.invokeAction(id, input, person);
+            },
+        };
+        let deck: ReturnType<typeof openPresentation>;
+        const load = page.options.loadAdapter;
+        page.options.loadAdapter = async () => {
+            const create = await load();
+            return (...args) => ({
+                ...create(...args),
+                ...pptxTyping(() => ({
+                    async readContent(request) { return deck.readContent(request); },
+                    async validateEdits(request) { return deck.validateEdits(request); },
+                    async applyEdits(request) { return deck.applyEdits(request); },
+                    async handleAsync() { return { insertParagraphBreak: async (story, index) => deck.insertParagraphBreak(story, index) }; },
+                })),
+                async open(content) { deck?.dispose(); deck = openPresentation(content); },
+                async save() {
+                    const content = deck.save();
+                    readyToSave.resolve();
+                    return content;
+                },
+                dispose() { deck?.dispose(); },
+            });
+        };
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        if (!delayedInspect && !('rejectInspect' in scenario)) {
+            await act(async () => { await page.view().checkReview(); });
+            expect(page.view().review?.state).toBe(pictureEdit === 'retained' || pictureEdit === 'clean' ? 'prepared' : undefined);
+            expect(page.view().previousPictureMayRemain).toBe(warning);
+        }
+        const place = { ...picture, shapeId: 'slide:0:256:shape:0' };
+        const title = 'Title typed after replacing the picture';
+        const typing = page.view().typing!;
+        const before = revision();
+        await act(async () => { await typing.begin(place); typing.type(title); });
+        if (delayedInspect) {
+            let saving!: Promise<void>;
+            try {
+                await act(async () => { saving = typing.save(); await readyToSave.promise; });
+                expect(typing.get().phase.kind).toBe('saving');
+                expect([...effects]).toEqual([]);
+                expect(inspections).toBe(1);
+            } finally {
+                await act(async () => { delayedInspect.resolve(); await saving; });
+            }
+        } else {
+            await act(async () => { await typing.save(); });
+        }
+        if (warning && 'rejectRecord' in scenario) {
+            expect(typing.get()).toMatchObject({ phase: { kind: 'refused' }, drafts: [{ typed: title }] });
+            expect(effects).toEqual(['typedSave']);
+            expect(revision()).toBe(before);
+            await act(async () => { await typing.save(); });
+            expect(effects).toEqual(['typedSave', 'typedSave', 'save']);
+        } else {
+            expect(effects).toEqual(warning ? ['typedSave', 'save'] : ['save']);
+        }
+        expect(typing.get().phase.kind).toBe('saved');
+        await act(async () => { await page.view().checkReview(); });
+        expect.soft(page.view().previousPictureMayRemain).toBe(warning);
+        const other = { ...person, requesterAccount: { accountId: 'other-requester' } };
+        await expect(kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source: deckSource, observedSha256: sha256() }, other))
+            .resolves.toEqual({ kind: 'no_review' });
+        await page.close();
+        await page.mount();
+        await act(async () => { await page.view().checkReview(); });
+        expect.soft(page.view().previousPictureMayRemain).toBe(warning);
+        await act(async () => { await page.view().typing!.begin(place); });
+        expect(page.view().typing!.get().editing).toMatchObject({ editable: { shown: title } });
+    },
+);
 
 it('routes an outside revision to typing without reading or reopening over a draft', async () => {
     const page = await setup();
@@ -671,6 +1334,208 @@ it('uses the returned revision on the next typing Save and reads the saved value
     expect(reopened.get()).toMatchObject({ drafts: [], editing: { editable: { shown: '20' } } });
 });
 
+/** A device that keeps what the page writes, as the App's store does for one Account. */
+function deviceStore() {
+    const values = new Map<string, unknown>();
+    const deviceState = vi.fn<PluginUiHostApi['deviceState']>(async request => {
+        if (request.operation === 'write') values.set(request.key, structuredClone(request.value));
+        if (request.operation === 'remove') values.delete(request.key);
+        return { status: 'ready', value: request.operation === 'read' ? structuredClone(values.get(request.key)) as null ?? null : null };
+    });
+    return { values, deviceState, writes: () => deviceState.mock.calls.filter(([request]) => request.operation === 'write') };
+}
+
+const typedPlaces = {
+    xlsx: places[0],
+    docx: { format: 'docx', paragraph: 3, text: '12' },
+    pptx: { format: 'pptx', slide: 0, shapeId: 'title', text: '12' },
+} as const;
+
+it.each(['xlsx', 'docx', 'pptx'] as const)('gives typed words back to each new page of the same %s file until they are saved', async format => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.file = { ...file, format };
+    page.options.host.deviceState = device.deviceState;
+    const place = typedPlaces[format];
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const wide = await open();
+    await act(async () => { await wide.begin(place, 'Porcelain'); for (const text of ['m', 'mi', 'min', 'mine']) wide.type(text); });
+    expect(device.writes()).toEqual([]);
+    // The App replaces the page when the width crosses to a phone's, and again on the way back.
+    await page.close();
+    expect(device.writes()).toHaveLength(1);
+    const phone = await open();
+    await settle(() => expect(phone.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [{ place, label: 'Porcelain', typed: 'mine' }],
+        editing: { place, editable: { typed: 'mine' } } }));
+    await act(async () => { phone.type('mine too'); });
+    await page.close();
+    const again = await open();
+    await settle(() => expect(again.get().drafts).toMatchObject([{ typed: 'mine too' }]));
+
+    // The same words in a kept result or another file stay there.
+    await page.close();
+    page.options.file = { ...page.options.file, source: { ...source, path: 'other.xlsx' } };
+    const other = await open();
+    expect(other.get().drafts).toEqual([]);
+    await page.close();
+    page.options.file = { ...page.options.file, source };
+
+    const last = await open();
+    await settle(() => expect(last.get().drafts).toHaveLength(1));
+    await act(async () => { await last.save(); });
+    expect(page.save).toHaveBeenCalledOnce();
+    expect(last.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] });
+    await page.close();
+    expect(device.values.size).toBe(0);
+    expect((await open()).get().drafts).toEqual([]);
+});
+
+it('asks before words from an earlier version go over a newer one, and leaves nothing after the answer', async () => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const first = await open();
+    await act(async () => { await first.begin(places[0]); first.type('19'); });
+    await page.close();
+    page.setBytes(workbookWithValue('15'));
+    await page.changeFile(undefined, 'theirs');
+    for (const _page of ['wide', 'phone']) {
+        const typing = await open();
+        await settle(() => expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true,
+            places: [{ draft: { typed: '19' }, now: '15' }] }));
+        expect(page.save).not.toHaveBeenCalled();
+        await page.close();
+    }
+    const answered = await open();
+    await settle(() => expect(answered.get().phase.kind).toBe('changed'));
+    // A copy would hold somebody else's version without these words, also when the file changes once more.
+    expect(answered.get().noCopy).toBe(true);
+    page.setBytes(workbookWithValue('16'));
+    await page.changeFile(undefined, 'theirs again');
+    await settle(() => expect(answered.get().phase).toMatchObject({ reviewing: true, places: [{ draft: { typed: '19' }, now: '16' }] }));
+    expect(answered.get().noCopy).toBe(true);
+    await act(async () => { await answered.useLatest(); });
+    expect(device.values.size).toBe(0);
+    await page.close();
+
+});
+
+it.each([
+    { format: 'xlsx', typed: '21.0', written: '21' }, { format: 'docx', typed: 'Come on Tuesday', written: 'Come on Tuesday' },
+] as const)('asks nothing about words in a $format file whose save got through while its page went away', async ({ format, typed, written }) => {
+    const page = await setup(format === 'xlsx' ? 'number' : 'text');
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    page.options.file = { ...file, format };
+    const place = typedPlaces[format];
+    const load = page.options.loadAdapter;
+    page.options.loadAdapter = async () => {
+        const create = await load();
+        return (...input) => {
+            const adapter = create(...input);
+            const words = async () => { const read = await adapter.read!(place); return read.ok ? read.typed : ''; };
+            return format === 'docx' ? { ...adapter, paragraphs: async () => ['', '', '', await words()] }
+                : { ...adapter, read: async (...at) => { const read = await adapter.read!(...at); return read.ok ? { ...read, cellValue: Number(read.typed) } : read; } };
+        };
+    };
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const saving = await open();
+    await act(async () => { await saving.begin(place); saving.type(typed); });
+    await page.close();
+    expect(device.values.size).toBe(1);
+    page.setBytes(workbookWithValue(written));
+    await page.changeFile(undefined, 'mine-saved');
+    const after = await open();
+    await settle(() => expect(device.values.size).toBe(0));
+    expect(after.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [] });
+});
+
+it.each([
+    { what: 'also stand in another paragraph', now: ['None', '', '', '12'] },
+    { what: 'moved into their place', now: ['', '', '', 'None', '12'] },
+])('still asks about unsaved words of a letter when the same words $what', async ({ now }) => {
+    const page = await setup('text');
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    page.options.file = { ...file, format: 'docx' };
+    const load = page.options.loadAdapter;
+    page.options.loadAdapter = async () => {
+        const create = await load();
+        return (...input) => ({ ...create(...input), paragraphs: async () => now });
+    };
+    const open = async () => {
+        await page.mount();
+        await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+        return page.view().typing!;
+    };
+    const first = await open();
+    await act(async () => { await first.begin(typedPlaces.docx); first.type('None'); });
+    await page.close();
+    await page.changeFile(undefined, 'theirs');
+    const after = await open();
+    await settle(() => expect(after.get().phase).toMatchObject({ kind: 'changed', places: [{ draft: { typed: 'None' }, now: '12' }] }));
+    expect(device.values.size).toBe(1);
+});
+
+it.each(['cancel', 'saveCopy'] as const)('leaves no typed words on the device after %s', async answer => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    page.save.mockResolvedValue({ status: 'saved', revision: 'copy', name: 'copy.xlsx' });
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('19'); await new Promise(resolve => setTimeout(resolve, 500)); });
+    expect(device.values.size).toBe(1);
+    await act(async () => { await typing[answer](); });
+    expect(device.values.size).toBe(0);
+    await page.close();
+    expect(device.values.size).toBe(0);
+});
+
+it('says when the device has no room for the typed words', async () => {
+    const page = await setup();
+    page.options.host.deviceState = async () => ({ status: 'unavailable', reason: 'storage_unavailable' });
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    const typing = page.view().typing!;
+    await act(async () => { await typing.begin(places[0]); typing.type('19'); });
+    await settle(() => expect(typing.get()).toMatchObject({ onlyHere: true, drafts: [{ typed: '19' }] }));
+});
+
+it('keeps typed words out of other files when their own file can no longer be opened', async () => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    await act(async () => { await page.view().typing!.begin(places[0]); page.view().typing!.type('19'); });
+    await page.close();
+
+    page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'access_denied' });
+    await page.mount();
+    expect(page.view()).toMatchObject({ content: { status: 'failed', code: 'access_denied' }, typing: null });
+    await page.close();
+
+    page.options.file = { ...file, source: { ...source, path: 'my own prices.xlsx' } };
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    expect(page.view().typing!.get().drafts).toEqual([]);
+});
+
 it.each(['newer edition', 'own save'] as const)('handles notification of %s while reopening a typed save', async notice => {
     const page = await setup('number');
     await page.mount();
@@ -699,9 +1564,10 @@ it.each(['newer edition', 'own save'] as const)('handles notification of %s whil
         } else {
             await page.notifyFile();
         }
-        expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
-        expect(typing.get().phase.kind).toBe('saving');
-        expect(page.read).toHaveBeenCalledTimes(1);
+        // The save is answered; the page follows the file from here on, whatever is still being drawn.
+        await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: notice === 'newer edition' ? 'rev3' : result.revision }));
+        expect(typing.get().phase.kind).toBe('saved');
+        expect(page.read).toHaveBeenCalledTimes(notice === 'newer edition' ? 2 : 1);
     } finally {
         await act(async () => { releaseOpen.resolve(); await saved; });
         await act(async () => {
@@ -846,6 +1712,34 @@ it.each([['office_viewer_slow', 'took too long to load'], ['worker_unavailable',
         expect(container.querySelector('.office-note')).toBeNull();
     });
 
+it('says that the file can’t be shown when neither the viewer nor the simple view opens it, and Retry opens it', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    page.loadAdapter.mockRejectedValueOnce(new TypeError('Failed to fetch dynamically imported module'));
+    page.read.mockResolvedValue({ status: 'ready', revision: 'rev1',
+        content: { kind: 'base64', base64: Buffer.from(zipSync({ 'word/document.xml': strToU8('<w:document/>') })).toString('base64') } });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }),
+        plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal,
+        hostApi: { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'],
+    })));
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('failed'));
+    expect(container.querySelector('[data-testid="document-preview-loading"]')).toBeNull();
+    expect(container.querySelector('.office-note')).toBeNull();
+    const failed = container.querySelector('[data-testid="office-viewer-failed"]');
+    expect(failed?.textContent).toContain('Preview unavailable');
+    await act(async () => { [...container.querySelectorAll<HTMLElement>('[role=button], button')].find(button => button.textContent === 'Retry')!.click(); });
+    await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe('ready'));
+    expect(container.querySelector('[data-testid="office-viewer-failed"]')).toBeNull();
+});
+
 it.each(['access_denied', 'tooLarge', 'office_password'] as const)('surfaces %s before starting the adapter', async code => {
     const page = await setup();
     if (code === 'access_denied') page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: code });
@@ -878,37 +1772,121 @@ it('reconciles an unconfirmed Undo against the newly read bytes and permits expl
     page.action.mockRejectedValueOnce(Object.assign(new Error(), { code: 'reply_lost' }));
     page.action.mockResolvedValueOnce({ kind: 'review', state: 'original', change });
     await act(async () => { await page.view().undo(); });
-    expect(page.view().review).toMatchObject({ state: 'original', code: 'reply_lost', busy: false });
+    expect(page.view().review).toMatchObject({ state: 'original', code: 'reply_lost', busy: null });
     expect(page.action.mock.calls.map(([, input]) => input)).toEqual([
         expect.objectContaining({ source }), { changeId, operation: { kind: 'undo' } },
         expect.objectContaining({ source, changeId }),
     ]);
 });
 
-it('closes the acknowledged Undo review while the restored edition is still loading', async () => {
+it('shows Undo at work from the press until the restored edition is drawn', async () => {
     const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => root.render(officeSurface({ file: page.options.file, loadAdapter: page.loadAdapter })({
+        surface: createSurfaceContextFixture({ colorScheme: 'light' }), plugin: { id: 'com.acme.fixture', version: '1' },
+        signal: new AbortController().signal, hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>(),
+            async watchContext() { return { async dispose() {} }; } } as RenderContext['hostApi'],
+    })));
+    const find = (testId: string) => container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    await settle(() => expect(find('office-change-undo')).not.toBeNull());
+
+    const answered = Promise.withResolvers<{ kind: 'undone'; change: typeof change }>();
+    const drawn = Promise.withResolvers<void>();
+    page.action.mockImplementationOnce(() => answered.promise);
+    // Nobody watches this file: the page has to read it again by itself.
+    await page.changeFile();
+    page.open.mockImplementationOnce(() => drawn.promise);
+    const working = () => {
+        expect(find('office-change-undo')?.getAttribute('aria-busy')).toBe('true');
+        expect(find('office-change-keep')?.getAttribute('aria-busy')).not.toBe('true');
+    };
+    const actions = page.action.mock.calls.length;
+    await act(async () => { find('office-change-undo')!.click(); });
+    working();
+    await act(async () => { answered.resolve({ kind: 'undone', change }); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+    working();
+    await act(async () => { find('office-change-undo')!.click(); find('office-change-keep')!.click(); });
+    expect(page.action.mock.calls.slice(actions).filter(([, input]) => input && typeof input === 'object' && 'operation' in input)).toHaveLength(1);
+    await act(async () => { drawn.resolve(); });
+    await settle(() => expect(find('office-change-card')).toBeNull());
+});
+
+it('says that the change is undone only once the restored letter is drawn, also while other words wait unsaved', async () => {
+    const page = await setup('text');
+    page.options.file = { ...file, format: 'docx' };
+    page.options.host.deviceState = deviceStore().deviceState;
+    // Nobody watches this file: the page has to read it again by itself.
+    page.options.watchFile = undefined;
     page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
     await page.mount();
     await settle(() => expect(page.view().review?.state).toBe('prepared'));
-    let finishRead!: () => void;
-    page.stat.mockImplementationOnce(() => new Promise(resolve => {
-        finishRead = () => resolve({ status: 'ready', sizeBytes: workbook.length,
-            contentClass: 'binary', mimeType: 'application/octet-stream', revision: 'rev2' });
-    }));
+    await act(async () => { await page.view().typing!.begin(typedPlaces.docx); page.view().typing!.type('Unsaved'); });
+    const drawn = Promise.withResolvers<void>();
     page.action.mockResolvedValueOnce({ kind: 'undone', change });
+    await page.changeFile();
+    page.open.mockImplementationOnce(() => drawn.promise);
     let undo!: Promise<void>;
-    await act(async () => { undo = page.view().undo(); });
-    try {
-        expect(page.view().review).toBeNull();
-    } finally {
-        await act(async () => { finishRead(); await undo; });
-    }
+    act(() => { undo = page.view().undo(); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+    expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
+    await act(async () => { drawn.resolve(); await undo; });
+    expect(page.view().review).toBeNull();
+    expect(page.view().typing!.get().drafts).toMatchObject([{ typed: 'Unsaved' }]);
 });
 
-it('keeps the ready Word viewer visible until the newer edition is drawn', async () => {
+it('says that the change is undone only once the restored letter is drawn when Undo was pressed before the changed one stood there', async () => {
+    const page = await setup('text');
+    page.options.file = { ...file, format: 'docx' };
+    page.action.mockResolvedValueOnce({ kind: 'no_review' });
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    const changed = Promise.withResolvers<void>();
+    const restored = Promise.withResolvers<void>();
+    page.open.mockImplementationOnce(() => changed.promise).mockImplementationOnce(() => restored.promise);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.changeFile();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change });
+    let undo!: Promise<void>;
+    act(() => { undo = page.view().undo(); });
+    await page.changeFile(undefined, 'rev3');
+    await act(async () => { changed.resolve(); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(3));
+    expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
+    await act(async () => { restored.resolve(); await undo; });
+    expect(page.view().review).toBeNull();
+});
+
+it('offers Undo again by itself, without the old refusal, once the computer that refused it is back', async () => {
     const page = await setup();
-    page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx' };
-    page.setBytes(await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url)));
+    page.options.file = { ...file, format: 'docx' };
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    page.action.mockRejectedValueOnce(Object.assign(new Error('not ready'), { code: 'plugin_action_unavailable' }));
+    page.stat.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'machine_offline' });
+    await act(async () => { await page.view().undo(); });
+    expect(page.view()).toMatchObject({ computerAway: true, review: { state: 'prepared', code: 'plugin_action_unavailable' } });
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.notifyFile();
+    await settle(() => expect(page.view()).toMatchObject({ computerAway: false, review: { state: 'prepared', busy: null } }));
+    expect(page.view().review!.code).toBeUndefined();
+    page.action.mockResolvedValueOnce({ kind: 'undone', change }).mockResolvedValueOnce({ kind: 'no_review' });
+    await act(async () => { await page.view().undo(); });
+    await settle(() => expect(page.view().review).toBeNull());
+});
+
+it.each([
+    ['docx', 'word-section-marks.docx'], ['pptx', 'a.pptx'],
+] as const)('keeps the ready %s viewer visible until the newer edition is drawn', async (format, fixture) => {
+    const page = await setup();
+    page.options.file = { ...file, source: { ...source, path: fixture }, format };
+    page.setBytes(await readFile(new URL(`./office/fixtures/${fixture}`, import.meta.url)));
     await page.mount();
     await settle(() => expect(page.view().viewer.status).toBe('ready'));
 

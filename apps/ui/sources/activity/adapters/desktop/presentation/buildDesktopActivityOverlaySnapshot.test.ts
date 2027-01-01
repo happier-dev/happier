@@ -975,16 +975,17 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
     it.each([
         { selection: 'multiple', minSelections: 2 },
         { multiSelect: true },
+        { selection: 'single', projectSecret: { name: 'SHOP_KEY', choiceId: 'east' } },
         { selection: 'single' },
-    ])('offers inline answers only for single choices (%j)', (selection) => {
+    ])('offers inline answers only for single choices (%j)', ({ projectSecret, ...selection }: Record<string, unknown>) => {
         const session = createSessionFixture({
             id: 'asking-session', encryptionMode: 'plain', active: true, presence: 'online',
             pendingUserActionRequestCount: 1,
             agentState: { requests: { question: {
                 tool: 'AskUserQuestion', kind: 'user_action', createdAt: 950,
-                arguments: { questions: [{
+                arguments: { ...(projectSecret ? { projectSecret } : {}), questions: [{
                     question: 'Which regions?',
-                    options: [{ label: 'East' }, { label: 'West' }],
+                    options: [{ id: 'east', label: 'East' }, { id: 'west', label: 'West' }],
                     ...selection,
                 }] },
             } } },
@@ -1000,7 +1001,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         }).expanded.cards?.find(card => card.kind === 'user_question');
 
         expect(card?.actions?.at(-1)?.actionIdentifier).toBe(snapshot.userQuestions[0]?.openActionIdentifier);
-        if ('selection' in selection && selection.selection === 'single') {
+        if (selection.selection === 'single' && !projectSecret) {
             expect(card?.actions?.filter(action => action.actionIdentifier === 'session.user_action.answer'))
                 .toEqual(expect.arrayContaining([
                     expect.objectContaining({ label: 'East', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'East' }] }) }),

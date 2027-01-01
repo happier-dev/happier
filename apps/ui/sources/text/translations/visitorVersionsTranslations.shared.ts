@@ -1,4 +1,4 @@
-import { fillTranslation } from './fillTranslation';
+import { fillTranslation, type CountedTranslation } from './fillTranslation';
 
 /** Tests with visitors and feature flags in Insights (plans agents-at-work 14 and 15). */
 export type VisitorVersionsCopy = Readonly<{
@@ -54,6 +54,7 @@ export type VisitorVersionsCopy = Readonly<{
     everybodyElse: string;
     onlyBeforeStart: string;
     share: string;
+    shareTakingPart: string;
     ofHundred: string;
     byName: string;
     onlyUs: string;
@@ -100,7 +101,6 @@ export type VisitorVersionsCopy = Readonly<{
     closeOff: string;
     closeIncomplete: string;
     closeNone: string;
-    notCountedStart: string;
     turnOnInsights: string;
     noRight: string;
     noRightNothing: string;
@@ -113,6 +113,7 @@ export type VisitorVersionsCopy = Readonly<{
     turnOff: string;
     off: string;
     offLine: string;
+    offLineServer: string;
     giveTo: string;
     giveEverybody: string;
     giveNobody: string;
@@ -201,6 +202,8 @@ export type VisitorVersionsCopy = Readonly<{
     stayedTitle: string;
     factSeen: string;
     daysGone: string;
+    startsOn: string;
+    untilStart: string;
     justStarted: string;
     untilWithResult: string;
     lastVisitorsLine: string;
@@ -224,8 +227,11 @@ export type VisitorVersionsCopy = Readonly<{
     keptName: string;
     noDifference: string;
     stoppedRow: string;
-    oldInCode: string;
+    oldVersionInCode: string;
+    newVersionInCode: string;
+    newVersionsInCode: string;
     takeItOut: string;
+    takeThemOut: string;
     readyRow: string;
     stepDesigns: string;
     stepBuilt: string;
@@ -234,6 +240,10 @@ export type VisitorVersionsCopy = Readonly<{
     firstVisitors: string;
     afterLastDay: string;
     afterLastDayResults: string;
+    /** What comes back after a test, inside “visitors get …” and “everybody sees …”. */
+    backOriginal: string;
+    backToday: string;
+    backKept: string;
     clearlyBetter: string;
     clearlyBetterWhen: string;
     keptByResults: string;
@@ -277,6 +287,9 @@ export type VisitorVersionsCopy = Readonly<{
     asked: string;
     askThem: string;
     askedThem: string;
+    decidedNotice: string;
+    decidedNoticeUnnamed: string;
+    decidedNoticeBody: string;
     questionNotice: string;
     questionNoticeUnnamed: string;
     questionNoticeBody: string;
@@ -316,6 +329,130 @@ export type VisitorVersionsCopy = Readonly<{
     limitsBefore: string;
     limitVerdict: string;
     ofHundredVisitors: string;
+    goesOn: string;
+    backToShare: string;
+    backToEverybody: string;
+    backToUs: string;
+    backToChosen: string;
+    backToNobody: string;
+    histStepsEnded: string;
+    goesOnWhen: string;
+    whenMe: string;
+    whenDay: string;
+    whenLabel: string;
+    whenDayHint: string;
+    guardIf: string;
+    guardThenAll: string;
+    guardThenShare: string;
+    guardNone: string;
+    guardNamed: string;
+    guardNobody: string;
+    guardSawNone: string;
+    guardDidNone: string;
+    guardOld: string;
+    guardLabel: string;
+    guardErrors: string;
+    guardOnlyErrors: string;
+    guardFirst: string;
+    guardNothing: string;
+    guardNothingHint: string;
+    uncountedStays: string;
+    uncountedStaysAuto: string;
+    guardInsightsOff: string;
+    guardDays: CountedTranslation;
+    guardSince: string;
+    guardOnly: string;
+    guardCount: string;
+    guardShare: string;
+    guardNoNumber: string;
+    guardTooFew: string;
+    guardNotSeen: string;
+    guardGap: string;
+    guardAway: string;
+    guardStays: string;
+    guardLooks: string;
+    guardFirstLook: string;
+    guardAfterTest: string;
+    guardErrorsRose: string;
+    guardGotWorse: string;
+    guardBackAll: string;
+    guardBackShare: string;
+    guardLookInto: string;
+    guardHappened: string;
+    guardNew: string;
+    guardOldSide: string;
+    guardSaw: string;
+    guardDid: string;
+    guardWhy: string;
+    histGuard: string;
+    histGuardShare: string;
+    guardPrompt: string;
+    guardGapPrompt: string;
+    stepCheckAway: string;
+    guardNotice: string;
+    guardNoticeBody: string;
+    releaseGapChecking: string;
+    releaseGapNone: string;
+    releaseGapOne: string;
+    releaseGapTest: string;
+    releaseGapMany: CountedTranslation;
+    releaseGapLine: string;
+    releaseGapLineTest: string;
+    releaseGapUnknown: CountedTranslation;
+    releaseGapUnavailable: string;
+    unversionedGoal: CountedTranslation;
+    unversionedLimit: CountedTranslation;
+    unversionedAnswer: CountedTranslation<{ event: string }>;
+    unversionedAsk: string;
+    unversionedPrompt: string;
+    eventVersionPrompt: string;
+    asNow: string;
+    newNumber: string;
+    numberLess: string;
+    numberMore: string;
+    numberDraft: string;
+    smallNumbers: string;
+    twoWeeks: string;
+    tryTitle: string;
+    tryTitlePlain: string;
+    tryWhere: string;
+    tryWhereTest: string;
+    tryKeeps: string;
+    tryUsToo: string;
+    tryTheyToo: string;
+    tryAnswer: string;
+    tryHalf: string;
+    tryFew: string;
+    tryLetIn: string;
+    tryTestOnly: string;
+    tryNote: string;
+    moreThanNow: string;
+    fewerThanNow: string;
+    sameAsNow: string;
+    tryUncounted: string;
+    tryUncountedBody: string;
+    tryUncountedFlag: string;
+    tryElsewhere: string;
+    startNothing: string;
+    startNoRight: string;
+    canGoOne: string;
+    canGoLong: string;
+    canGoLongOne: string;
+    removeAll: string;
+    removeOne: string;
+    unchangedOne: string;
+    leftSince: string;
+    asItIsSince: string;
+    hasItSince: string;
+    showAllCount: string;
+    filterApp: string;
+    filterClear: string;
+    appWebsite: string;
+    appPhone: string;
+    appServer: string;
+    staysOnPurpose: string;
+    canGoShort: string;
+    unchangedShort: string;
     atMostHead: string;
     notShown: string;
     notShownBody: string;
@@ -421,6 +558,8 @@ export type VisitorVersionsCopy = Readonly<{
     lengthReading: string;
     lengthUnknown: string;
     lengthPick: string;
+    lengthFirst: string;
+    goalFirst: string;
     lengthLong: string;
     lengthDates: string;
     lengthShorter: string;
@@ -438,6 +577,9 @@ export type VisitorVersionsCopy = Readonly<{
     countInstead: string;
     lineWho: string;
     whoSentence: string;
+    takePartOfHundred: string;
+    takePartGroup: string;
+    takePartGroupOfHundred: string;
     allOfThem: string;
     spreadEven: string;
     spreadUneven: string;
@@ -535,7 +677,6 @@ export type VisitorVersionsCopy = Readonly<{
     appGroupsLine: string;
     appGroupsSetUp: string;
     tryWithVisitors: string;
-    unchangedBody: string;
     waitsForYou: string;
     whoChanged: string;
     whyAnybody: string;
@@ -624,13 +765,17 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
         visitorVersions: {
             ...copy,
             share: fillTranslation<{ percent: string }>(copy.share),
-            ofHundred: fillTranslation<{ count: number }>(copy.ofHundred),
+            shareTakingPart: fillTranslation<{ percent: string }>(copy.shareTakingPart),
+            ofHundred: fillTranslation<{ count: number | string }>(copy.ofHundred),
             startedAt: fillTranslation<{ when: string }>(copy.startedAt),
             runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
-            stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),
+            stoppedLine: fillTranslation<{ when: string; version: string }>(copy.stoppedLine),
             giveTo: fillTranslation<{ count: number }>(copy.giveTo),
             ask: fillTranslation<{ name: string }>(copy.ask),
             asked: fillTranslation<{ name: string }>(copy.asked),
+            decidedNotice: fillTranslation<{ name: string; change: string }>(copy.decidedNotice),
+            decidedNoticeUnnamed: fillTranslation<{ change: string }>(copy.decidedNoticeUnnamed),
+            decidedNoticeBody: copy.decidedNoticeBody,
             questionNotice: fillTranslation<{ name: string; change: string }>(copy.questionNotice),
             questionNoticeUnnamed: fillTranslation<{ change: string }>(copy.questionNoticeUnnamed),
             questionNoticeBody: fillTranslation<{ environment: string }>(copy.questionNoticeBody),
@@ -686,6 +831,9 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             startAndRun: fillTranslation<{ start: string; time: string }>(copy.startAndRun),
             countInstead: fillTranslation<{ goal: string }>(copy.countInstead),
             whoSentence: fillTranslation<{ who: string; part: string }>(copy.whoSentence),
+            takePartOfHundred: fillTranslation<{ count: number }>(copy.takePartOfHundred),
+            takePartGroup: fillTranslation<{ group: string }>(copy.takePartGroup),
+            takePartGroupOfHundred: fillTranslation<{ group: string; count: number }>(copy.takePartGroupOfHundred),
             atMostFewer: fillTranslation<{ value: string }>(copy.atMostFewer),
             atMostMore: fillTranslation<{ value: string }>(copy.atMostMore),
             atMostSlower: fillTranslation<{ value: string }>(copy.atMostSlower),
@@ -709,7 +857,7 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             partOfCodePrompt: fillTranslation<{ name: string; key: string; path: string }>(copy.partOfCodePrompt),
             offFor: fillTranslation<{ who: string }>(copy.offFor),
             offForLine: fillTranslation<{ who: string }>(copy.offForLine),
-            canGo: fillTranslation<{ count: number }>(copy.canGo),
+            canGo: fillTranslation<{ count: string }>(copy.canGo),
             quietFor: fillTranslation<{ days: number }>(copy.quietFor),
             keepNowTitle: fillTranslation<{ version: string }>(copy.keepNowTitle),
             keepNowBody: fillTranslation<{ version: string }>(copy.keepNowBody),
@@ -717,18 +865,19 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             pagesKeptTitle: fillTranslation<{ environment: string }>(copy.pagesKeptTitle),
             pagesKeptBody: fillTranslation<{ environment: string }>(copy.pagesKeptBody),
             draftPurpose: fillTranslation<{ environment: string }>(copy.draftPurpose),
-            unchanged: fillTranslation<{ count: number }>(copy.unchanged),
+            unchanged: fillTranslation<{ count: string }>(copy.unchanged),
             daysGone: fillTranslation<{ gone: string | number; all: string | number }>(copy.daysGone),
+            startsOn: fillTranslation<{ day: string }>(copy.startsOn),
             untilWithResult: fillTranslation<{ last: string }>(copy.untilWithResult),
-            lastVisitorsLine: fillTranslation<{ last: string; result: string }>(copy.lastVisitorsLine),
+            lastVisitorsLine: fillTranslation<{ last: string; result: string; version: string }>(copy.lastVisitorsLine),
             visitorsPerWeek: fillTranslation<{ count: string | number }>(copy.visitorsPerWeek),
             eachVisitors: fillTranslation<{ people: string }>(copy.eachVisitors),
             noTimeAnew: fillTranslation<{ end: string }>(copy.noTimeAnew),
             wholeEnds: fillTranslation<{ end: string }>(copy.wholeEnds),
-            overKeepsToEnd: fillTranslation<{ end: string }>(copy.overKeepsToEnd),
-            overKeepsVersions: fillTranslation<{ end: string }>(copy.overKeepsVersions),
-            afterLastDayToEnd: fillTranslation<{ last: string; end: string }>(copy.afterLastDayToEnd),
-            afterLastDayWhole: fillTranslation<{ last: string; end: string }>(copy.afterLastDayWhole),
+            overKeepsToEnd: fillTranslation<{ end: string; version: string }>(copy.overKeepsToEnd),
+            overKeepsVersions: fillTranslation<{ end: string; version: string }>(copy.overKeepsVersions),
+            afterLastDayToEnd: fillTranslation<{ last: string; end: string; version: string }>(copy.afterLastDayToEnd),
+            afterLastDayWhole: fillTranslation<{ last: string; end: string; version: string }>(copy.afterLastDayWhole),
             checksLimits: fillTranslation<{ limits: string }>(copy.checksLimits),
             descBetterLeast: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descBetterLeast),
             descCloseLeast: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descCloseLeast),
@@ -736,15 +885,28 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             eachVisitorsLeast: fillTranslation<{ people: string }>(copy.eachVisitorsLeast),
             keptName: fillTranslation<{ name: string }>(copy.keptName),
             peopleSoFar: fillTranslation<{ people: string }>(copy.peopleSoFar),
-            afterLastDay: fillTranslation<{ last: string }>(copy.afterLastDay),
-            afterLastDayResults: fillTranslation<{ last: string }>(copy.afterLastDayResults),
+            afterLastDay: fillTranslation<{ last: string; version: string }>(copy.afterLastDay),
+            afterLastDayResults: fillTranslation<{ last: string; version: string }>(copy.afterLastDayResults),
+            stopBody: fillTranslation<{ version: string }>(copy.stopBody),
+            stopHint: fillTranslation<{ version: string }>(copy.stopHint),
+            closePendingBody: fillTranslation<{ version: string }>(copy.closePendingBody),
+            closeAwayBody: fillTranslation<{ version: string }>(copy.closeAwayBody),
+            untilYouChoose: fillTranslation<{ version: string }>(copy.untilYouChoose),
+            knowEnd: fillTranslation<{ version: string }>(copy.knowEnd),
+            newGetToday: fillTranslation<{ version: string }>(copy.newGetToday),
+            youChooseBody: fillTranslation<{ version: string }>(copy.youChooseBody),
+            newUntilYouChoose: fillTranslation<{ version: string }>(copy.newUntilYouChoose),
+            closePendingNew: fillTranslation<{ version: string }>(copy.closePendingNew),
+            closeAwayNew: fillTranslation<{ version: string }>(copy.closeAwayNew),
+            overUntilYouChoose: fillTranslation<{ version: string }>(copy.overUntilYouChoose),
+            byResultsBody: fillTranslation<{ version: string }>(copy.byResultsBody),
             clearlyBetter: fillTranslation<{ version: string }>(copy.clearlyBetter),
             keptByResults: fillTranslation<{ version: string }>(copy.keptByResults),
             keptByResultsPlain: fillTranslation<{ version: string }>(copy.keptByResultsPlain),
             withinLimits: fillTranslation<{ limits: string }>(copy.withinLimits),
             moreAWeek: fillTranslation<{ count: string | number }>(copy.moreAWeek),
             moreIfItStays: fillTranslation<{ goal: string; count: string | number }>(copy.moreIfItStays),
-            stoppedAfter: fillTranslation<{ gone: string | number; all: string | number }>(copy.stoppedAfter),
+            stoppedAfter: fillTranslation<{ gone: string | number; all: string | number; version: string }>(copy.stoppedAfter),
             youChose: fillTranslation<{ version: string }>(copy.youChose),
             valueStays: fillTranslation<{ version: string }>(copy.valueStays),
             leftInCode: fillTranslation<{ count: string | number }>(copy.leftInCode),
@@ -782,6 +944,55 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             resultNoticeFew: fillTranslation<{ change: string }>(copy.resultNoticeFew),
             whyShare: fillTranslation<{ count: number }>(copy.whyShare),
             drawnTotal: fillTranslation<{ amount: string }>(copy.drawnTotal),
+            tryTitle: fillTranslation<{ goal: string }>(copy.tryTitle),
+            tryWhere: fillTranslation<{ environment: string; count: string }>(copy.tryWhere),
+            startNoRight: fillTranslation<{ environment: string }>(copy.startNoRight),
+            tryWhereTest: fillTranslation<{ environment: string }>(copy.tryWhereTest),
+            tryTheyToo: fillTranslation<{ who: string }>(copy.tryTheyToo),
+            tryAnswer: fillTranslation<{ time: string; goal: string }>(copy.tryAnswer),
+            tryHalf: fillTranslation<{ time: string }>(copy.tryHalf),
+            tryLetIn: fillTranslation<{ count: number }>(copy.tryLetIn),
+            tryTestOnly: fillTranslation<{ environment: string }>(copy.tryTestOnly),
+            moreThanNow: fillTranslation<{ count: number }>(copy.moreThanNow),
+            fewerThanNow: fillTranslation<{ count: number }>(copy.fewerThanNow),
+            removeAll: fillTranslation<{ count: string }>(copy.removeAll),
+            leftSince: fillTranslation<{ when: string }>(copy.leftSince),
+            asItIsSince: fillTranslation<{ when: string }>(copy.asItIsSince),
+            hasItSince: fillTranslation<{ when: string }>(copy.hasItSince),
+            showAllCount: fillTranslation<{ count: number }>(copy.showAllCount),
+            backToShare: fillTranslation<{ count: number }>(copy.backToShare),
+            unversionedPrompt: fillTranslation<{ event: string; test: string }>(copy.unversionedPrompt),
+            eventVersionPrompt: fillTranslation<{ capture: string; read: string; confirm: string; answer: string; context: string }>(copy.eventVersionPrompt),
+            releaseGapOne: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapOne),
+            releaseGapLine: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapLine),
+            releaseGapLineTest: fillTranslation<{ versions: string; flag: string }>(copy.releaseGapLineTest),
+            releaseGapTest: fillTranslation<{ flag: string }>(copy.releaseGapTest),
+            goesOnWhen: fillTranslation<{ when: string }>(copy.goesOnWhen),
+            guardIf: fillTranslation<{ what: string; then: string }>(copy.guardIf),
+            guardNamed: fillTranslation<{ name: string }>(copy.guardNamed),
+            guardSawNone: fillTranslation<{ people: string }>(copy.guardSawNone),
+            guardDidNone: fillTranslation<{ what: string; people: string }>(copy.guardDidNone),
+            guardThenAll: fillTranslation<{ old: string }>(copy.guardThenAll),
+            guardThenShare: fillTranslation<{ count: number }>(copy.guardThenShare),
+            guardNone: fillTranslation<{ what: string }>(copy.guardNone),
+            uncountedStays: fillTranslation<{ count: number }>(copy.uncountedStays),
+            uncountedStaysAuto: fillTranslation<{ count: number }>(copy.uncountedStaysAuto),
+            guardSince: fillTranslation<{ when: string }>(copy.guardSince),
+            guardCount: fillTranslation<{ count: string; people: string; oldCount: string; oldPeople: string }>(copy.guardCount),
+            guardShare: fillTranslation<{ value: string; people: string; old: string; oldPeople: string }>(copy.guardShare),
+            guardStays: fillTranslation<{ count: number }>(copy.guardStays),
+            guardLooks: fillTranslation<{ last: string; next: string }>(copy.guardLooks),
+            guardFirstLook: fillTranslation<{ next: string }>(copy.guardFirstLook),
+            guardGotWorse: fillTranslation<{ what: string }>(copy.guardGotWorse),
+            guardBackAll: fillTranslation<{ old: string; when: string }>(copy.guardBackAll),
+            guardBackShare: fillTranslation<{ count: number; when: string }>(copy.guardBackShare),
+            guardSaw: fillTranslation<{ count: string; people: string }>(copy.guardSaw),
+            guardDid: fillTranslation<{ what: string; count: string; people: string }>(copy.guardDid),
+            histGuardShare: fillTranslation<{ count: number }>(copy.histGuardShare),
+            guardPrompt: fillTranslation<{ flag: string; environment: string; what: string }>(copy.guardPrompt),
+            guardGapPrompt: fillTranslation<{ flag: string; environment: string }>(copy.guardGapPrompt),
+            stepCheckAway: fillTranslation<{ environment: string }>(copy.stepCheckAway),
+            guardNotice: fillTranslation<{ change: string }>(copy.guardNotice),
             countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
             countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
         },

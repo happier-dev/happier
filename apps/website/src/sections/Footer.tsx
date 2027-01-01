@@ -100,7 +100,7 @@ export function Footer({ isHome = true }: { isHome?: boolean } = {}) {
                             this spot and had never been mounted anywhere, so
                             the site was collecting with no reachable opt-out.
                         */}
-                        <AnalyticsNotice />
+                        <AnalyticsNotice details={PAGE_PROSE.analyticsNotice.p0} />
                         {/* The legal pages, from the same list as every R11 page's footer. */}
                         <span className="flex flex-wrap gap-x-4 gap-y-1.5">
                             {R11_FOOTER_LEGAL_LINKS.map((link) => (

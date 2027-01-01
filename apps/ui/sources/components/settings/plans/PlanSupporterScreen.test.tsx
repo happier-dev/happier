@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
-import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeInputV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_PROFILE_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
@@ -37,7 +37,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
-import { formatBackupVaultSubscription, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
+import { formatBackupVaultSubscription, formatMinorAmount, formatPlanDate, formatStorageBytes } from '@/components/plans/planSurfaceCopy';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { loadEffectiveHomeViewState, updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
@@ -909,6 +909,154 @@ describe('PlanSupporterScreen', () => {
             expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
             expect(sheet.getTextContent()).toContain(t('planSurface.manageOpenFailed'));
         } finally {
+            await sheet?.unmount();
+            await screen.unmount();
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('says the planned smaller Vault size and takes it back by keeping the present one', async () => {
+        const accountId = 'vault-planned-size';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const serverId = await homes.addHome({
+            name: 'Billing Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const free = freeOnCloud([]);
+        const small = { offerId: 'backup_vault:vault_100gb', storageBytes: 100_000_000_000, amountMinor: 500, currency: 'usd' };
+        const large = { offerId: 'backup_vault:vault_500gb', storageBytes: 500_000_000_000, amountMinor: 1500, currency: 'usd' };
+        const endsAt = Date.UTC(2027, 0, 30);
+        const renewing = { subscriptionId: 'sub_vault_planned', storageBytes: large.storageBytes, endsAt, renews: true };
+        let subscription: NonNullable<AccountPlanResponseV1['backupVaultSubscription']> = renewing;
+        homes.answer(serverId, '/v1/account/plan', { select: () => ({ body: {
+            ...free, backupVaultSubscription: subscription,
+            offers: { ...free.offers, billingReference: 'account', backupVault: [small, large] },
+        } }) });
+        homes.answer(serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+        let unconfirmed = true;
+        const ending = { ...renewing, renews: false };
+        const plannedSize = { nextStorageLimitBytes: small.storageBytes };
+        let endsBeforeChange = false;
+        let sizeChangesBeforeKeep = false;
+        const confirmation = createDeferred<boolean>();
+        homes.answer(serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { select: (input) => {
+            if (unconfirmed) return { status: 503, body: { error: 'plan_change_unconfirmed' } };
+            if (sizeChangesBeforeKeep) {
+                subscription = { ...renewing, storageBytes: small.storageBytes };
+                return { status: 409, body: { error: 'plan_changed' } };
+            }
+            if (endsBeforeChange) {
+                endsBeforeChange = false;
+                subscription = ending;
+            }
+            if (subscription.renews === false) {
+                if (!BillingPlanChangeInputV1Schema.parse(input).renewalShown) {
+                    return { status: 409, body: { error: 'plan_ending' } };
+                }
+                subscription = renewing;
+                return { body: { status: 'changed', vaultChange: 'resumed' } };
+            }
+            subscription = renewing;
+            return { body: { status: 'changed' } };
+        } });
+        const line = t('planSurface.vaultSheet.plannedLine', {
+            size: formatStorageBytes(small.storageBytes), date: formatPlanDate(endsAt), current: formatStorageBytes(large.storageBytes),
+        });
+        const publish = async (next: typeof subscription) => {
+            subscription = next;
+            await act(async () => { await refreshAccountPlan(); });
+        };
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+        let sheet: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const row = () => screen.getTextContent(screen.findByTestId('plan-add-on-vault')!);
+            await vi.waitFor(() => expect(row()).toContain(formatBackupVaultSubscription(renewing)));
+            sheet = await openVaultSheet(screen);
+            expect(sheet.getTextContent()).not.toContain(t('planSurface.vaultSheet.planned'));
+            // A smaller size the Home could not confirm yet is settled once the plan carries it as planned.
+            modal.confirm!.mockResolvedValueOnce(true);
+            await sheet.pressByTestIdAsync(`backup-vault-size:${small.offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-error')).toBeTruthy());
+
+            await publish({ ...renewing, nextStorageLimitBytes: small.storageBytes });
+            expect(row()).toContain(line);
+            expect(sheet.getTextContent()).toContain(line);
+            expect(sheet.findByTestId('backup-vault-error')).toBeNull();
+            expect(sheet.getTextContent(sheet.findByTestId(`backup-vault-size:${small.offerId}`)!)).toContain(t('planSurface.vaultSheet.planned'));
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+
+            const keep = t('planSurface.vaultSheet.keepSize', { size: formatStorageBytes(large.storageBytes) });
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            expect(sheet.getTextContent()).toContain(keep);
+            await sheet.pressByTestIdAsync(`backup-vault-size:${small.offerId}`);
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+
+            const confirmations = modal.confirm!.mock.calls.length;
+            modal.alert!.mockClear();
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-error')).toBeTruthy());
+            unconfirmed = false;
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(formatBackupVaultSubscription(renewing)));
+            expect(row()).toContain(formatBackupVaultSubscription(renewing));
+            expect(sheet.getTextContent()).not.toContain(line);
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+            expect(modal.confirm!.mock.calls).toHaveLength(confirmations);
+            expect(modal.alert).not.toHaveBeenCalled();
+            const requests = () => homes.requestsFor(BILLING_PLAN_CHANGE_PATH_V1).map(({ input }) => input);
+            const keepInput = { offerId: large.offerId, vaultSubscriptionId: renewing.subscriptionId };
+            expect.soft(requests()).toEqual([
+                { ...keepInput, offerId: small.offerId, renewalShown: true },
+                { ...keepInput, intervalChange: 'keep' },
+                { ...keepInput, intervalChange: 'keep' },
+            ]);
+
+            await publish({ ...renewing, ...plannedSize });
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            expect(sheet.getTextContent()).toContain(keep);
+            endsBeforeChange = true;
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(requests()).toHaveLength(4));
+            expect.soft(requests().at(-1)).toEqual({ ...keepInput, intervalChange: 'keep' });
+            expect(modal.confirm!.mock.calls).toHaveLength(confirmations);
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(t('planSurface.planEnding')));
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(ending));
+            expect(row()).toContain(formatBackupVaultSubscription(ending));
+            expect(sheet.getTextContent()).not.toContain(line);
+            expect(sheet.getTextContent()).toContain(t('planSurface.vaultSheet.renew', { price: `${formatMinorAmount(1500, 'usd')}${t('planSurface.perMonthShort')}` }));
+            expect(modal.alert).not.toHaveBeenCalled();
+
+            subscription = { ...ending, ...plannedSize };
+            modal.confirm!.mockImplementationOnce(() => confirmation.promise);
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(modal.confirm!.mock.calls).toHaveLength(confirmations + 1));
+            expect(modal.confirm!.mock.lastCall?.[1]).toContain(t('planSurface.vaultChangeNote'));
+            expect(requests()).toHaveLength(4);
+
+            await act(async () => confirmation.resolve(true));
+            await vi.waitFor(() => expect(sheet?.getTextContent()).toContain(formatBackupVaultSubscription(renewing)));
+            expect(requests().at(-1)).toEqual({ ...keepInput, renewalShown: true });
+
+            await publish({ ...renewing, ...plannedSize });
+            await sheet.pressByTestIdAsync(`backup-vault-size:${large.offerId}`);
+            sizeChangesBeforeKeep = true;
+            await sheet.pressByTestIdAsync('backup-vault-confirm');
+            await vi.waitFor(() => expect(sheet?.findByTestId('backup-vault-error')).toBeTruthy());
+            expect.soft(requests().at(-1)).toEqual({ ...keepInput, intervalChange: 'keep' });
+            expect(sheet.getTextContent()).toContain(formatBackupVaultSubscription(subscription));
+            expect(row()).toContain(formatBackupVaultSubscription(subscription));
+            expect(sheet.getTextContent()).not.toContain(line);
+            expect(sheet.findByTestId('backup-vault-confirm')).toBeNull();
+        } finally {
+            confirmation.resolve(false);
             await sheet?.unmount();
             await screen.unmount();
             binding.dispose();
@@ -2332,6 +2480,7 @@ describe('PlanSupporterScreen', () => {
         try {
             const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
             await vi.waitFor(() => expect(screen.findHostByTestId('plan-ladder-switch-interval')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t(interval === 'year' ? 'planInterval.keepYearly' : 'planInterval.keepMonthly'));
             const before = modal.show!.mock.calls.length;
             await screen.pressByTestIdAsync('plan-ladder-switch-interval');
             await vi.waitFor(() => expect(changeRequests).toEqual([
@@ -3120,6 +3269,7 @@ describe('PlanSupporterScreen', () => {
         ];
         if (ownBilling === 'additional-web') member.personalSubscriptions?.push(
             { id: 'pro', name: 'Happier Pro', source: 'polar', endsAt, renews: true, overdue: false },
+            { id: 'plus', name: 'Yearly Plus', source: 'polar', endsAt, renews: true, overdue: false, interval: 'year', nextInterval: 'month' },
         );
         homes.answer(serverId, '/v1/account/plan', { body: member });
         const signedIn = 'https://billing.example.test/personal-portal';
@@ -3140,6 +3290,7 @@ describe('PlanSupporterScreen', () => {
                 if (ownBilling === 'additional-web') {
                     expect(shown).toContain('Happier Pro');
                     expect(shown).toContain(t('planSurface.planRenewsOn', { date: formatPlanDate(endsAt) }));
+                    expect(shown).toContain(t('planInterval.monthlyFromLine', { date: formatPlanDate(endsAt), price: '$6.99' }));
                 }
                 openBrowser.mockClear();
                 await screen.pressByTestIdAsync('plan-manage-personal-web-entry');
@@ -3207,15 +3358,19 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
-    it.each(['effective', 'hidden'] as const)("offers to end the %s own web plan when the signed-in portal has no customer", async (visibility) => {
+    it.each(['effective', 'hidden'] as const)("offers to end, then to keep, the %s own web plan when the signed-in portal has no customer", async (visibility) => {
         const hidden = visibility === 'hidden';
         const manageRow = hidden ? 'plan-manage-personal-web-entry' : 'plan-manage';
         const endsAt = Date.UTC(2027, 0, 12);
         const member: AccountPlanResponseV1 = {
-            ...freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]),
+            ...freeOnCloud([
+                { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699), { ...price(6900), interval: 'year' }] },
+                { id: 'pro', name: 'Pro', limits: limits(365, 90, 1000), prices: [price(1900)] },
+            ]),
             plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
         };
         let cancelled = false;
+        let waiting: Partial<Pick<NonNullable<AccountPlanResponseV1['plan']>, 'interval' | 'nextInterval' | 'nextPlan'>> = {};
         let running = 'sub_shown';
         const withSubscription = (subscriptionId: string): AccountPlanResponseV1 => hidden
             ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, subscriptionId }] }
@@ -3224,6 +3379,7 @@ describe('PlanSupporterScreen', () => {
         if (hidden) {
             member.plan = { ...member.plan!, via: 'team', source: 'team' };
             member.personalSubscriptions = [{ id: 'entry', name: 'Entry', source: 'polar', endsAt, renews: true, overdue: false }];
+            member.offers!.plans.unshift({ id: 'entry', name: 'Entry', limits: limits(90, 10, 100), prices: [price(699)] });
         }
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -3237,8 +3393,8 @@ describe('PlanSupporterScreen', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => ({
             body: !cancelled ? withSubscription(running) : hidden
-                ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, subscriptionId: running, renews: false }] }
-                : { ...member, plan: { ...member.plan!, subscriptionId: running, renews: false } },
+                ? { ...member, personalSubscriptions: [{ ...member.personalSubscriptions![0]!, subscriptionId: running, renews: false, ...waiting }] }
+                : { ...member, plan: { ...member.plan!, subscriptionId: running, renews: false, ...waiting } },
         }) });
         homes.answer(serverId, `POST ${BILLING_PLAN_CANCEL_PATH_V1}`, { select: () => {
             // The subscription shown first is gone by the time its cancellation arrives.
@@ -3264,6 +3420,14 @@ describe('PlanSupporterScreen', () => {
                 accessibilityLiveRegion: 'polite',
             });
             expect(modal.confirm).not.toHaveBeenCalled();
+            if (!hidden) {
+                // Pressed in the header, the same line reads in the header: the page's foot is out of sight there.
+                const inHeader = () => texts(screen.findHostByTestId('plan-status-line')!).includes(t('planSurface.manageOpenFailed'));
+                expect(inHeader()).toBe(false);
+                await screen.pressByTestIdAsync('plan-manage-billing');
+                await vi.waitFor(() => expect(inHeader()).toBe(true));
+                expect(texts(screen.root).split(t('planSurface.manageOpenFailed'))).toHaveLength(2);
+            }
 
             homes.answer(serverId, 'POST /v1/billing/portal', { status: 404, body: { error: 'customer_not_found' } });
             modal.confirm!.mockResolvedValueOnce(false);
@@ -3302,11 +3466,90 @@ describe('PlanSupporterScreen', () => {
                 expect.objectContaining({ serverId, method: 'POST', input: { subscriptionId } })));
             expect(screen.findHostByTestId('plan-inline-error')).toBeNull();
 
-            // With nothing left to cancel, the same refusal says why instead of inviting another try.
+            waiting = { nextPlan: { planId: 'retired', interval: 'month' } };
+            await act(async () => refreshAccountPlan());
             await screen.pressByTestIdAsync(manageRow);
-            expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage'));
-            expect(texts(screen.root)).not.toContain(t('planSurface.manageOpenFailed'));
+            await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage')));
+            waiting = {};
+            await act(async () => refreshAccountPlan());
+            if (!hidden) {
+                await screen.pressByTestIdAsync('plan-ladder-move-free');
+                await vi.waitFor(() => expect(texts(screen.root)).toContain(t('planSurface.manageNoBillingPage')));
+            }
             expect(modal.confirm).toHaveBeenCalledTimes(3);
+
+            // Set to end, the same press offers to keep the plan, and closing it asks the Home for nothing.
+            const changes = () => homes.requestsFor('/v1/billing/plan-switch');
+            const offerId = hidden ? 'entry' : 'plus';
+            const date = formatPlanDate(endsAt);
+            modal.confirm!.mockResolvedValueOnce(false);
+            await screen.pressByTestIdAsync(manageRow);
+            await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(4));
+            expect(modal.confirm).toHaveBeenLastCalledWith(t('planSurface.keepPlanTitle', { plan: hidden ? 'Entry' : 'Plus' }),
+                `${t('planSurface.keepPlanBody')}\n\n${t('planSurface.planRenewsLine', { date, price: '$6.99' })}`,
+                { confirmText: t('planSurface.keepPlan'), cancelText: t('common.close') });
+            await flush();
+            expect(changes()).toHaveLength(0);
+
+            // Review exactly the term the Home will keep, and carry it through the Action.
+            const baseReview = { subscriptionId: 'sub_running', planId: offerId, interval: 'month', endsAt, renews: false };
+            const nextPlan = { planId: hidden ? 'plus' : 'pro', interval: 'month' } as const;
+            const pendingCases = [{
+                waiting: { nextPlan }, nextPlan,
+                line: t('homeGovernance.billing.person.thenPlan', {
+                    plan: [hidden ? 'Plus' : 'Pro', t('homeGovernance.billing.sheets.perMonth', { price: hidden ? '$6.99' : '$19' })].join(' · '),
+                }),
+            }, ...(!hidden ? [{
+                waiting: { nextInterval: 'year' } as const, nextPlan: { planId: 'plus', interval: 'year' } as const,
+                line: t('planInterval.renewsLine', { date, price: '$69' }),
+            }] : [])];
+            homes.answer(serverId, 'POST /v1/billing/plan-switch', { body: { status: 'changed' } });
+            for (const [index, pending] of pendingCases.entries()) {
+                waiting = pending.waiting;
+                await act(async () => refreshAccountPlan());
+                modal.confirm!.mockResolvedValueOnce(true);
+                await screen.pressByTestIdAsync(manageRow);
+                await vi.waitFor(() => expect(changes()).toHaveLength(index + 1));
+                expect(modal.confirm!.mock.calls.at(-1)?.[1]).toContain(pending.line);
+                expect(changes().at(-1)?.input).toEqual({ offerId, renewalShown: true,
+                    reviewedSource: { ...baseReview, nextPlan: pending.nextPlan } });
+            }
+            waiting = {};
+            await act(async () => refreshAccountPlan());
+
+            for (const [answer, message] of [
+                [{ status: 404, body: { error: 'plan_change_unavailable' } }, t('planSurface.keepPlanFailed')],
+                [{ status: 503, body: { error: 'plan_change_unconfirmed' } }, t('planSurface.planChangeUnconfirmed')],
+            ] as const) {
+                homes.answer(serverId, 'POST /v1/billing/plan-switch', answer);
+                modal.confirm!.mockResolvedValueOnce(true);
+                await screen.pressByTestIdAsync(manageRow);
+                await vi.waitFor(() => expect(texts(screen.root)).toContain(message));
+            }
+            // The unconfirmed change went through after all: its line leaves with the plan that renews again.
+            cancelled = false;
+            await act(async () => refreshAccountPlan());
+            await vi.waitFor(() => expect(screen.findHostByTestId('plan-inline-error')).toBeNull());
+
+            cancelled = true;
+            await act(async () => refreshAccountPlan());
+            homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: () => {
+                cancelled = false;
+                return { body: { status: 'changed' } };
+            } });
+            modal.confirm!.mockResolvedValueOnce(true);
+            await screen.pressByTestIdAsync(manageRow);
+            await vi.waitFor(() => {
+                const current = getAccountPlanEntry().data;
+                expect(hidden ? current?.personalSubscriptions?.[0]?.renews : current?.plan?.renews).toBe(true);
+            });
+            expect(screen.findHostByTestId('plan-inline-error')).toBeNull();
+            expect(changes()).toHaveLength(pendingCases.length + 3);
+            for (const change of changes()) expect(change).toMatchObject({ serverId, method: 'POST' });
+            expect(changes().slice(pendingCases.length).map(change => change.input)).toEqual(Array(3).fill({
+                offerId, renewalShown: true, reviewedSource: baseReview,
+            }));
+            expect(cancels()).toHaveLength(2);
             expect(openBrowser).not.toHaveBeenCalled();
             await screen.unmount();
         } finally {

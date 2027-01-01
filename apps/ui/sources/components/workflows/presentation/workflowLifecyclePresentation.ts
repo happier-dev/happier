@@ -20,9 +20,10 @@ import {
     WORK_STATUS_PILL_VARIANT,
     type WorkStatusPresentation,
 } from '@/components/work/status/resolveWorkStatusTone';
-import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
+import { isSkippedScheduleDate, readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
@@ -43,6 +44,7 @@ type WorkflowRunReplayAvailability = Readonly<{
     hasAcceptedContext: boolean;
     source?: NonNullable<WorkflowRunGetResultV1['acceptedContext']>['source'];
     testStep?: WorkflowRunGetResultV1['testStep'];
+    repeatExactly?: boolean;
     cancelRequested?: boolean;
     /**
      * The Run's Machine contact, when known. Run again repeats this Run on that Machine, so while it is unreachable
@@ -60,14 +62,23 @@ function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }
 
-/** The full Run page and inline band offer the same accepted replay. */
-export function canStartWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
-    return isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
+export type WorkflowRunReuseAvailability = Readonly<{
+    /** The terminal Run can open the reuse review, including a fresh private period. */
+    canOpenReuse: boolean;
+    /** The reuse review can offer the accepted Run as an exact repeat. */
+    canRepeatExactly: boolean;
+}>;
+
+export function resolveWorkflowRunReuseAvailability(
+    params: WorkflowRunReplayAvailability,
+): WorkflowRunReuseAvailability {
+    const canOpenReuse = isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
+    return { canOpenReuse, canRepeatExactly: canOpenReuse && params.repeatExactly !== false };
 }
 
 /** A Run in progress offers a replay only in its menu. */
 export function canStartRunningWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
-    return params.run.state === 'running' && canReplayWorkflowRun(params);
+    return params.repeatExactly !== false && params.run.state === 'running' && canReplayWorkflowRun(params);
 }
 
 /**
@@ -129,7 +140,7 @@ export function canStartWorkflowAnotherRound(params: WorkflowRunReplayAvailabili
     definition: Pick<WorkflowDefinitionV1, 'inputs'> | null;
     supportsAnotherRound?: boolean;
 }>): boolean {
-    return canStartWorkflowRunAgain(params)
+    return isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params)
         && (params.definition ? supportsWorkflowAnotherRoundV1(params.definition) : params.supportsAnotherRound === true);
 }
 
@@ -250,6 +261,11 @@ export function isWorkflowWaitForYouHold(
     return lifecycle === 'waiting_for_review' && context?.blockKind === 'wait';
 }
 
+/** A step whose own Session waits without a permission request asks the person a question, not for an approval. */
+export function isWorkflowQuestionHold(lifecycle: WorkflowInvocationLifecycleV1, progress: WorkflowProgressEnvelopeV1 | null | undefined): boolean {
+    return lifecycle === 'waiting_for_approval' && progress?.execution?.kind === 'session' && progress.sessionPermissionPending !== true;
+}
+
 export function resolveWorkflowInvocationWorkStatus(
     lifecycle: WorkflowInvocationLifecycleV1,
     context?: WorkflowInvocationLifecycleContext,
@@ -276,7 +292,7 @@ export function workflowLifecycleAwaitsDecision(lifecycle: WorkflowInvocationLif
 export function describeWorkflowInvocationLifecycle(
     lifecycle: WorkflowInvocationLifecycleV1,
     context?: WorkflowInvocationLifecycleContext,
-): WorkflowLifecyclePresentation {
+): WorkflowLifecyclePresentation & Pick<WorkflowRunStatePresentation, 'variant'> {
     const shape = WORKFLOW_LIFECYCLE_SHAPES[lifecycle];
     const status = resolveWorkflowInvocationWorkStatus(lifecycle, context);
     return {
@@ -333,16 +349,25 @@ const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
     outcome_uncertain: { marker: icon('question') },
 };
 
+type WorkflowPoolCapacityWait = NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>;
+
 /**
  * What a step row says when its outcome's owner knows more than its lifecycle: a reviewer's coverage, a test's
  * outcome. It replaces the lifecycle's word and mark everywhere the row is drawn.
  */
 export type WorkflowRecordedStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'> & Readonly<{
-    /** The whole sentence, for the opened step, when it says more than `label`. */
+    /** For the opened step's header, where `label` isn't the right length: the whole sentence, or the word alone when the cause stands below it. */
     detail?: string;
+    /** Why, where the word alone leaves it open: a step's row says `detail` beside its name and this on a line of its own. */
+    reason?: string;
     /** The mark alone doesn't say it, so a row that shows only marks says this one's word too. */
     named: boolean;
 }>;
+
+/** What fits beside a step's name when its row says the reason below it. */
+export function describeWorkflowStatusBesideName(status: WorkflowRecordedStatus | undefined): WorkflowRecordedStatus | undefined {
+    return status?.reason === undefined || status.detail === undefined ? status : { ...status, label: status.detail };
+}
 
 /** A Wait's date where it says more than the lifecycle: one only the date ends, and one its date ended. */
 export function describeWorkflowWaitDateStatus(
@@ -360,6 +385,52 @@ export function describeWorkflowWaitDateStatus(
     }
 }
 
+/** Two computers by name still fit one line of a phone. */
+const ROOM_WAIT_NAMES = 2;
+
+/** What this device knows of the computers a step waits for. */
+export type WorkflowRoomWaitMachines = Readonly<{ names: Readonly<Record<string, string>>; offlineIds: readonly string[] }>;
+const NO_ROOM_WAIT_MACHINES: WorkflowRoomWaitMachines = { names: {}, offlineIds: [] };
+
+/** Why the computers of a step's pool can't take it: "Studio is busy · Laptop reached its session limit". */
+export function describeWorkflowRoomWaitReason(wait: WorkflowPoolCapacityWait, machines: WorkflowRoomWaitMachines = NO_ROOM_WAIT_MACHINES): string {
+    const machineNames = machines.names;
+    // The Home sends the same word for a computer that is off.
+    const readCause = ({ machineId, reason }: WorkflowPoolCapacityWait['blockers'][number]) => reason === 'session_target_reached' ? 'sessionLimit'
+        : machines.offlineIds.includes(machineId) ? 'offline' : 'busy';
+    return (['busy', 'offline', 'sessionLimit'] as const).flatMap(key => {
+        const blocked = wait.blockers.filter(blocker => readCause(blocker) === key);
+        if (blocked.length === 0) return [];
+        const named = blocked.flatMap(({ machineId }) => machineNames[machineId] ?? []).slice(0, ROOM_WAIT_NAMES);
+        const more = blocked.length - named.length;
+        const names = named.length === 0 ? t('workflows.run.roomWait.unnamed', { count: more })
+            : joinList(more === 0 ? named : [...named, t('workflows.run.roomWait.more', { count: more })]);
+        return [t(`workflows.run.roomWait.${key}`, { names, count: blocked.length })];
+    }).join(' · ');
+}
+
+/** A step that waits for a computer of its pool. The Workflow's own limit keeps the lifecycle's word. */
+export function describeWorkflowRoomWaitStatus(
+    lifecycle: WorkflowInvocationLifecycleV1,
+    wait: WorkflowPoolCapacityWait | undefined,
+    machines?: WorkflowRoomWaitMachines,
+): WorkflowRecordedStatus | null {
+    if (lifecycle !== 'waiting_for_capacity' || wait === undefined) return null;
+    const title = t('workflows.run.roomWait.title');
+    const reason = describeWorkflowRoomWaitReason(wait, machines);
+    return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.waiting_for_capacity.marker, named: true,
+        label: `${title} · ${reason}`, detail: title, reason };
+}
+
+/** The computers those sentences name. */
+export function listWorkflowRoomWaitMachineIds(
+    invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'id' | 'lifecycle'>[],
+    progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined,
+): readonly string[] {
+    return invocations.flatMap(({ id, lifecycle }) => lifecycle !== 'waiting_for_capacity' ? []
+        : progressById?.get(id)?.poolCapacityWait?.blockers.map(blocker => blocker.machineId) ?? []);
+}
+
 export function describeWorkflowRunState(
     run: WorkflowRunStateV1 | WorkflowRunWorkStatusSummary,
     context?: WorkflowRunWorkStatusContext,
@@ -367,7 +438,7 @@ export function describeWorkflowRunState(
     const summary = typeof run === 'string' ? { state: run } : run;
     const facts = readWorkflowRunWorkStatusFacts(summary, context);
     const { state } = summary;
-    const shape = WORKFLOW_RUN_STATE_SHAPES[state];
+    const shape = WORKFLOW_RUN_STATE_SHAPES[isSkippedScheduleDate(summary) ? 'skipped' : state];
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts });
     return {
         state,

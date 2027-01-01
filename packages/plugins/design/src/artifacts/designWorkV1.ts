@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -77,13 +77,19 @@ export const DesignWorkV1Schema = z.strictObject({
 });
 export type DesignWorkV1 = z.infer<typeof DesignWorkV1Schema>;
 
+export function collectDesignFrameAssetIds(frame: Pick<DesignFrameV1, 'layerTree'>): string[] {
+    const ids = new Set<string>();
+    for (const node of Object.values(frame.layerTree.nodes)) {
+        if (node.kind === 'element' && node.assetId !== undefined) ids.add(node.assetId);
+    }
+    return [...ids];
+}
+
 /** Byte operands directly referenced by the Work's frames, defaults or registered font faces. */
 export function collectDesignSceneAssetIds(work: DesignWorkV1, fontFaces: readonly Readonly<{ assetId: string }>[] = []) {
     const assets = new Set(fontFaces.map(face => face.assetId));
-    for (const { layerTree } of Object.values(work.frames)) {
-        for (const node of Object.values(layerTree.nodes)) {
-            if (node.kind === 'element' && node.assetId !== undefined) assets.add(node.assetId);
-        }
+    for (const frame of Object.values(work.frames)) {
+        for (const id of collectDesignFrameAssetIds(frame)) assets.add(id);
     }
     for (const parameter of work.parameters ?? []) {
         if (parameter.kind === 'image' && parameter.defaultAssetId) assets.add(parameter.defaultAssetId);
@@ -99,6 +105,14 @@ export const DesignPreviewV1Schema = DesignWorkV1Schema.safeExtend({
     message: 'A frozen Design preview cannot contain source block provenance.',
 });
 export type DesignPreviewV1 = z.infer<typeof DesignPreviewV1Schema>;
+
+/** The frame a new design starts with. */
+export const DESIGN_STARTER_FRAME_ID = 'frame-1';
+
+/** Nobody has drawn in it or named it: both would advance its revision. */
+export function isUntouchedDesignStarterFrame(frame: DesignFrameV1): boolean {
+    return frame.frameId === DESIGN_STARTER_FRAME_ID && frame.frameRevision === 1 && frame.layerTree.roots.length === 0;
+}
 
 export function advanceDesignFrameRevisions(work: DesignWorkV1, bodyVersion: number, affected: (frame: DesignFrameV1) => boolean): DesignWorkV1 {
     return { ...work, frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
@@ -140,6 +154,7 @@ export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('duplicate'), ...addressed, ...position }),
     z.strictObject({ op: z.literal('replace_html'), ...addressed, html: z.string() }),
     z.strictObject({ op: z.literal('set_stylesheet'), stylesheet: z.string() }),
+    z.strictObject({ op: z.literal('set_frame_mode'), modeId: z.union([designId, z.null()]) }),
     z.strictObject({ op: z.literal('set_parameters'), parameters: DesignParametersV1Schema }),
     z.strictObject({ op: z.literal('rename_parameter'), from: DesignParameterKeyV1Schema, to: DesignParameterKeyV1Schema }),
     z.strictObject({ op: z.literal('make_token'), ...addressed, modeId: designId,
@@ -163,7 +178,7 @@ export function designImageBindingEdit(nodeId: string, assetId: string | undefin
 export const DesignLayerEditBatchV1Schema = z.array(DesignLayerEditV1Schema).min(1);
 
 export function designLayerEditUsesMode(edit: DesignLayerEditV1): boolean {
-    return edit.op === 'make_token' || edit.op === 'restore_token_binding';
+    return edit.op === 'set_frame_mode' || edit.op === 'make_token' || edit.op === 'restore_token_binding';
 }
 
 export function designLayerEditRemovesToken(edit: DesignLayerEditV1):
@@ -754,6 +769,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     const tree: DesignLayerTreeV1 = { roots: frame.layerTree.roots, nodes };
     let rootsCloned = false;
     let frameStyles = frame.styles;
+    let modeId = frame.modeId;
     let nextParameters = workParameters ? [...workParameters] : undefined;
     let parametersChanged = false;
     let frameStylesDirty = false;
@@ -938,6 +954,11 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 }
                 inverse.push(applyInlineStyleEdit(frameStyles, edit));
                 break;
+            case 'set_frame_mode':
+                if (edit.modeId !== null) modeFor(edit.modeId);
+                inverse.push([{ op: 'set_frame_mode', modeId: modeId ?? null }]);
+                modeId = edit.modeId ?? undefined;
+                break;
             case 'set_stylesheet': {
                 const parsed = DesignStylesheetV1Schema.safeParse(edit.stylesheet);
                 if (!parsed.success) invalidEdit('The stylesheet is invalid.');
@@ -1061,6 +1082,8 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         invalidEdit('The batch contains invalid layer properties.');
     }
     const replacement = { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: tree };
+    if (modeId === undefined) delete replacement.modeId;
+    else replacement.modeId = modeId;
     if (!allowLocked && (structuralChanged || operations.some(edit => edit.op === 'set_attributes' || edit.op === 'set_text'))) {
         assertDesignStylesheetPreservesLocks(frame, replacement);
     }
@@ -1124,23 +1147,32 @@ export function designLayerInversePassesLock(inverse: readonly DesignLayerEditV1
 
 /** Recover an ordinary layer inverse only when it can restore a single saved frame exactly. */
 export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: DesignWorkV1) {
+    return deriveObservedDesignLayerUndoSteps(previous, saved, { singleFrame: true })?.[0];
+}
+
+/** Recover a group only when every changed frame can be restored by layer edits. */
+export function deriveObservedDesignLayerUndoSteps(previous: DesignWorkV1, saved: DesignWorkV1,
+    options?: { singleFrame: true }) {
     const { frames: beforeFrames, assets: beforeAssets, ...beforeWork } = previous;
     const { frames: afterFrames, assets: afterAssets, ...afterWork } = saved;
     if (!pluginJsonValuesEqual(beforeWork, afterWork) || Object.keys(beforeFrames).length !== Object.keys(afterFrames).length) return;
     const changed = Object.keys(afterFrames).filter(id => !beforeFrames[id] || !sameDesignFrameContent(beforeFrames[id], afterFrames[id]));
-    const frameId = changed[0];
-    if (changed.length !== 1 || frameId === undefined || !beforeFrames[frameId]) return;
-    const before = beforeFrames[frameId];
-    const after = afterFrames[frameId]!;
-    const { layerTree: wanted } = before;
-    const { layerTree: current } = after;
+    if ((options?.singleFrame && changed.length !== 1) || changed.some(id => !beforeFrames[id])) return;
     const originalAssets = new Set(beforeAssets);
     if (!pluginJsonValuesEqual(afterAssets.filter(id => originalAssets.has(id)), beforeAssets)) return;
     if (afterAssets.length > beforeAssets.length) {
-        const used = new Set(Object.values(current.nodes).flatMap(node => node.kind === 'element' && node.assetId ? [node.assetId] : []));
+        const used = new Set(changed.flatMap(id => Object.values(afterFrames[id]!.layerTree.nodes)
+            .flatMap(node => node.kind === 'element' && node.assetId ? [node.assetId] : [])));
         if (afterAssets.some(id => !originalAssets.has(id) && !used.has(id))) return;
     }
 
+    const steps = changed.map(id => deriveObservedDesignFrameUndo(beforeFrames[id]!, afterFrames[id]!, saved));
+    if (steps.every(step => step !== undefined)) return steps;
+}
+
+function deriveObservedDesignFrameUndo(before: DesignFrameV1, after: DesignFrameV1, work: Pick<DesignWorkV1, 'assets' | 'themeModes'>) {
+    const { layerTree: wanted } = before;
+    const { layerTree: current } = after;
     const inverse: DesignLayerEditV1[] = [];
     function patchStyles(original: Record<string, string>, savedStyles: Record<string, string>,
         target: { op: 'set_frame_styles' } | { op: 'set_styles'; nodeId: string }) {
@@ -1174,6 +1206,7 @@ export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: Des
     if (!restoreChildren(null, wanted.roots, current.roots)) return;
     patchStyles(before.styles, after.styles, { op: 'set_frame_styles' });
     if (before.stylesheet !== after.stylesheet) inverse.push({ op: 'set_stylesheet', stylesheet: before.stylesheet });
+    if (before.modeId !== after.modeId) inverse.push({ op: 'set_frame_mode', modeId: before.modeId ?? null });
     for (const [nodeId, original] of Object.entries(wanted.nodes)) {
         const layer = current.nodes[nodeId];
         if (!layer || sameDesignLayer(original, layer)) continue;
@@ -1190,8 +1223,9 @@ export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: Des
     if (!inverse.length) return;
     const allowLocked = designLayerInversePassesLock(inverse, current);
     try {
-        const restored = editDesignWorkLayers(saved, frameId, inverse, after.frameRevision + 1, { allowLocked }).work.frames[frameId]!;
-        if (sameDesignFrameContent(before, restored)) return { frameId, inverse, allowLocked, frameRevision: after.frameRevision };
+        const modes = before.modeId !== after.modeId ? new Map(work.themeModes.map(mode => [mode.id, mode])) : undefined;
+        const { frame: restored } = applyDesignLayerEdits(after, inverse, after.frameRevision + 1, { allowLocked }, modes, work.assets);
+        if (sameDesignFrameContent(before, restored)) return { frameId: after.frameId, inverse, allowLocked, frameRevision: after.frameRevision };
     } catch (error) {
         if (!(error instanceof PluginError)) throw error;
     }

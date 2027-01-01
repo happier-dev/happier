@@ -10,6 +10,8 @@ import type { WorkflowResultField, WorkflowResultFieldType, WorkflowResultListIt
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { humanizeIdentifier } from '@/components/settings/home/governance/homeFeatureLabels';
 import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { describeBrowserSize } from '@/components/browser/browserSizePresentation';
+import { readWorkflowBrowserSizeV1, WORKFLOW_BROWSER_SIZE_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { t } from '@/text';
 import { en } from '@/text/translations/en';
 import { readOfflineTriggerEventName } from '@/components/workflows/triggers/readOfflineTriggerEventName';
@@ -31,6 +33,7 @@ export const metricSeriesSeasonalityLabels = {
 
 /** The same human field name reads an Action row, a child input and a reference. */
 export function formatWorkflowFieldLabel(name: string, title?: string): string {
+    if (name === WORKFLOW_BROWSER_SIZE_INPUT_V1) return t('workflowSuites.sizes.size');
     if (Object.hasOwn(en.workflows.page.fields, name)) {
         return t(`workflows.page.fields.${name as keyof typeof en.workflows.page.fields}`);
     }
@@ -88,6 +91,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
         }
         return scope.kind === 'previous_iteration' ? `${blockLabel(blockId)} · ${formatWorkflowReferenceScopeLabel(scope)}` : blockLabel(blockId);
     };
+    // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
+    const resultLabel = ({ producer, path }: Readonly<{ producer: Parameters<typeof producerLabel>[0]; path: readonly (string | number)[] }>) => (
+        path.length === 0 ? t('workflows.input.previousResult', { block: producerLabel(producer) }) : withPath(producerLabel(producer), path)
+    );
     switch (reference.kind) {
         case 'origin_session_id':
             return t('workflows.page.inspector.originSession');
@@ -103,13 +110,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return withPath(formatWorkflowTriggerEventLabel(reference.event, declaration?.title ?? null), reference.path);
         }
         case 'result':
-            // A field reads as its step and field ("Check the fix · Fixed", lab E1); the whole result keeps its noun.
-            return reference.path.length === 0
-                ? t('workflows.input.previousResult', { block: producerLabel(reference.producer) })
-                : withPath(producerLabel(reference.producer), reference.path);
+            return resultLabel(reference);
         case 'loop_trailing_count':
             return t('workflows.input.trailingCount', {
-                source: withPath(t('workflows.input.previousResult', { block: producerLabel(reference.producer) }), reference.path),
+                source: resultLabel(reference),
                 value: formatWorkflowLiteralValue(reference.equals),
             });
         case 'step_failure':
@@ -123,8 +127,10 @@ export function formatWorkflowValueReference(draft: WorkflowValuePresentationCon
             return withPath(t(`workflows.input.itemField.${reference.field}`), reference.path);
         case 'iteration':
             return t(`workflows.input.iterationField.${reference.field}`);
-        case 'session_context':
-            return t('workflows.input.sessionContext', { turns: reference.recentTurns });
+        case 'session_context': {
+            const label = t('workflows.input.sessionContext', { turns: reference.recentTurns });
+            return reference.session ? `${label} · ${formatWorkflowValueReference(draft, reference.session)}` : label;
+        }
         case 'session_context_field':
             switch (reference.field) {
                 case 'usage.tokensUsed': return t('workflows.input.tokensUsed');
@@ -156,20 +162,30 @@ export function formatWorkflowExecutionLiteral(value: JsonValue, fieldName: stri
         if (mode === 'read-only') return t('executionRuns.newRun.permissionModes.readOnly');
         if (mode === 'default') return t('executionRuns.newRun.permissionModes.default');
     }
+    if (fieldName === WORKFLOW_BROWSER_SIZE_INPUT_V1) {
+        const size = readWorkflowBrowserSizeV1(value);
+        if (size !== undefined) return describeBrowserSize(size).name;
+    }
     return null;
+}
+
+/** How a loop ended, in words; null for anything else. */
+export function formatWorkflowLoopOutcome(value: JsonValue): string | null {
+    const outcome = WorkflowLoopOutcomeV1Schema.safeParse(value);
+    if (!outcome.success) return null;
+    switch (outcome.data.kind) {
+        case 'stop_condition': return outcome.data.arm === undefined ? t('workflows.input.stopCondition')
+            : t('workflows.input.stopConditionArm', { arm: outcome.data.arm + 1 });
+        case 'exhausted': return t('workflows.input.roundLimit', { rounds: outcome.data.rounds });
+        case 'decision': return `${t('workflows.input.decision')} · ${outcome.data.value}${outcome.data.reason ? ` · ${outcome.data.reason}` : ''}`;
+        case 'time_limit': return t('experiments.endTime');
+    }
 }
 
 /** Literal data is readable too; typed loop outcomes never leak their wire objects. */
 function formatWorkflowLiteralValue(value: JsonValue): string {
-    const outcome = WorkflowLoopOutcomeV1Schema.safeParse(value);
-    if (outcome.success) {
-        switch (outcome.data.kind) {
-            case 'stop_condition': return outcome.data.arm === undefined ? t('workflows.input.stopCondition')
-                : t('workflows.input.stopConditionArm', { arm: outcome.data.arm + 1 });
-            case 'exhausted': return t('workflows.input.roundLimit', { rounds: outcome.data.rounds });
-            case 'decision': return `${t('workflows.input.decision')} · ${outcome.data.value}${outcome.data.reason ? ` · ${outcome.data.reason}` : ''}`;
-        }
-    }
+    const outcome = formatWorkflowLoopOutcome(value);
+    if (outcome !== null) return outcome;
     if (typeof value === 'string') return `“${value}”`;
     if (typeof value === 'boolean') return t(value ? 'common.yes' : 'common.no');
     if (value === null) return t('workflows.page.inspector.none');

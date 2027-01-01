@@ -40,6 +40,9 @@ export type ExternalTaskSourceOptions = Readonly<{
     findings?: boolean;
     versionedEdits?: boolean;
     taskParent?: typeof entryRef;
+    copyIssueByUuid?: boolean;
+    acceptsTaskBody?: boolean;
+    createOutcome?: (title: string) => 'refused' | 'uncertain' | undefined;
 }>;
 
 const requiredResolution = { id: 'resolution', label: 'Resolution', kind: 'choice',
@@ -61,7 +64,8 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
             ...(options.versionedEdits ? { versionedEdits: true } : {}),
             taskCapabilities: {
                 ...(options.completedScanSupport === false ? {} : { completedScan: true }),
-                createFields: options.declaresDiscussion ? ['title', 'discussion'] : ['title'],
+                ...(options.copyIssueByUuid ? { requestedCreateIdCollisionScope: entryRef.collisionScope } : {}),
+                createFields: ['title', ...(options.declaresDiscussion ? ['discussion'] : []), ...(options.acceptsTaskBody ? ['body'] : [])],
                 editFields: options.declaresDiscussion ? ['title', 'discussion'] : ['title'],
                 completingTransitionId: 'finish',
                 transitions: [{ id: 'begin', label: 'Begin', state: { presentation: 'active', nativeLabel: 'Started', stage: 'started' } },
@@ -79,6 +83,7 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
     } };
     const writes: { role: string; input: JsonValue }[] = [];
     const readRequests: string[] = [];
+    const created = new Map<string, typeof task>();
     let writeResult: TriageTaskWriteResultV1 | null = null;
     const definition = definePlugin<Readonly<Record<string, PluginActionDefinition>>>({
         id: source.pluginId, version: '0.0.0',
@@ -136,7 +141,14 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
                 dangerLevel: protocol.operations.get.declaration.dangerLevel,
                 inputSchema: protocol.operations.get.declaration.input.schema,
                 resultSchema: protocol.operations.get.declaration.resultSchema,
-                run: async () => {
+                run: async (raw: JsonValue) => {
+                    if (options.copyIssueByUuid) {
+                        const { localRef } = protocol.operations.get.declaration.input.schema.parse(raw);
+                        readRequests.push(localRef.entryId);
+                        const exact = created.get(localRef.entryId);
+                        if (!exact) throw new Error('Unknown issue UUID');
+                        return exact;
+                    }
                     readRequests.push('get');
                     return options.requiredTransitionField ? { ...task, snapshot: { ...task.snapshot,
                         taskCapabilities: descriptor.kinds.find(kind => kind.id === task.localRef.kindId)?.taskCapabilities,
@@ -166,6 +178,15 @@ export function createExternalTaskSource(options: ExternalTaskSourceOptions = {}
                         const input = protocol.operations.create.declaration.input.schema.parse(raw);
                         writes.push({ role: 'create', input });
                         if (writeResult) return writeResult;
+                        if (options.createOutcome) {
+                            const outcome = options.createOutcome(input.fields.title);
+                            if (outcome === 'refused') return { kind: 'refused', reason: 'providerRefused' };
+                            const entryId = input.requestedId ?? String(writes.length);
+                            const observation = { ...task, localRef: { ...task.localRef, entryId }, snapshot: { ...task.snapshot, title: input.fields.title } };
+                            created.set(entryId, observation);
+                            if (outcome === 'uncertain') return { kind: 'uncertain' };
+                            return { kind: 'applied', observation };
+                        }
                         task = { ...task, snapshot: { ...task.snapshot, title: input.fields.title } };
                         return { kind: 'applied', observation: task };
                     } },

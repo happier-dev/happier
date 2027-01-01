@@ -431,7 +431,7 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
     />
   );
   return <>{props.destination && !props.disabled && host?.renderDestinationRow
-    ? host.renderDestinationRow({ ...props.destination, children: row }) : row}</>;
+    ? host.renderDestinationRow({ ...props.destination, title, children: row }) : row}</>;
 }
 
 /**

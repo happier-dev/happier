@@ -93,6 +93,8 @@ let disconnect: (() => Promise<void>) | undefined;
 const events: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let directSendEntered = createDeferred<void>();
+let replyTimeoutOutcome: 'queued' | 'already queued' | 'blocked' | 'delivered';
+let readOriginalInput: ((signal: AbortSignal | null | undefined) => Promise<Response>) | undefined;
 const sessionSends: Array<Extract<ReturnType<typeof SessionSendMessageInputSchema.parse>, { message: string }> & { localId: string }> = [];
 type TurnReply = { assistantText: string; actions: VoiceAssistantAction[]; speechSegments?: string[] };
 let turnReplies: (index: number, message: string) => TurnReply = () => ({ assistantText: 'Done.', actions: [] });
@@ -236,6 +238,8 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     approvalArtifacts.clear();
     directSendEntered = createDeferred<void>();
     sessionSends.length = 0;
+    replyTimeoutOutcome = 'queued';
+    readOriginalInput = undefined;
     turnIndex = 0;
     rejectStart = false;
     handledHttpStatus = 200;
@@ -258,7 +262,15 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         sessionSends.push({ ...send, localId });
         if (conversationModeState.current === 'direct_session') directSendEntered.resolve();
         const admission = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
-        if (send.reply === 'wait') return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } };
+        if (send.reply === 'wait') return {
+          ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
+          details: {
+            admission: replyTimeoutOutcome === 'already queued' ? { status: 'alreadyAccepted', localId } : admission,
+            ...(replyTimeoutOutcome === 'blocked' ? { waitingBehindBlockedMessage: true } : {}),
+            ...(replyTimeoutOutcome === 'delivered' ? { inputMessageRef: { kind: 'session',
+              session: { serverId: account.homes.voice!.id, sessionId: send.sessionId }, messageId: 'harbour-input' } } : {}),
+          },
+        };
         return admission;
       },
       failure: outcome => ActionExecuteFailureSchema.safeParse(outcome).data ?? null,
@@ -330,6 +342,10 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         events.push(`settle:${decodeURIComponent(handled[1]!)}`);
         return Response.json(handledHttpStatus === 200 ? {} : { error: 'internal' }, { status: handledHttpStatus });
       }
+      const original = /^\/v2\/sessions\/s1\/messages\/by-local-id\/([^/]+)$/.exec(request.path);
+      if (original && decodeURIComponent(original[1]!) === sessionSends.at(-1)?.localId && readOriginalInput) {
+        return readOriginalInput(request.signal);
+      }
       if (/^\/v1\/sessions\/[^/]+\/messages$/.test(request.path)) return Response.json({ messages: [], hasMore: false });
       return sessionMetadata.handle(request.url, { method: request.method,
         ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) })
@@ -341,8 +357,12 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     const serverId = account.homes.voice!.id;
     // Sync hydrated the HTTP Machine row, including its Plain transport mode.
     // Replacing it with an unadmitted local seed loses that mode at Resume.
-    const machine = storage.getState().machineListByServerId[serverId]?.find(row => row.id === 'machine-1');
-    if (!machine) throw new Error('The Voice fixture did not hydrate its Machine');
+    // The Machine list arrives on its own; resume doesn't wait for it.
+    const machine = await vi.waitFor(() => {
+      const row = storage.getState().machineListByServerId[serverId]?.find(candidate => candidate.id === 'machine-1');
+      if (!row) throw new Error('The Voice fixture did not hydrate its Machine');
+      return row;
+    });
     const target = createSessionFixture({ id: 's1', serverId, active: true, presence: 'online', pendingVersion: 0, pendingCount: 0, metadata: {
       machineId: machine.id, path: '/workspace/s1', host: 'voice.test', flavor: 'claude',
       agentRuntimeCapabilitiesV1: { localControl: { supported: true } },
@@ -919,7 +939,13 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     expectNoSyntheticTranscript();
   });
 
-  it.each(['Local', 'direct service'] as const)('reports an admitted send with a pending reply through %s', async via => {
+  it.each([
+    { via: 'Local', outcome: 'queued' },
+    { via: 'Local', outcome: 'delivered' },
+    { via: 'direct service', outcome: 'already queued' },
+    { via: 'direct service', outcome: 'blocked' },
+  ] as const)('reports a reply timeout through $via when the input is $outcome', async ({ via, outcome }) => {
+    replyTimeoutOutcome = outcome;
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
     const { t } = await import('@/text');
     const serverId = account.homes.voice!.id;
@@ -928,8 +954,13 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     storage.getState().applySessions([target]);
     sessionMetadata.replaceSession(target.id);
     const input = { sessionTitle: 'Harbour', message: 'What failed?', reply: 'wait' as const };
-    const pending = `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
-    const failure = { ok: false, errorCode: 'session_reply_timeout', details: { admission: { status: 'accepted' } } };
+    const disposition = outcome === 'delivered' ? `${t('session.askRecord.sentTo')} Harbour`
+      : outcome === 'already queued' ? t('voiceSurface.sessionSendAlreadyQueued', { title: 'Harbour' })
+        : t('voiceSurface.sessionSendQueued', { title: 'Harbour' });
+    const blockedReason = outcome === 'blocked' ? `${t('voiceSurface.sessionSendBehindBlockedMessage')} ` : '';
+    const pending = `${disposition}. ${blockedReason}${t('session.askRecord.noAnswerYet')}`;
+    const failure = { ok: false, errorCode: 'session_reply_timeout',
+      details: { admission: { status: outcome === 'already queued' ? 'alreadyAccepted' : 'accepted' } } };
 
     if (via === 'direct service') {
       const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
@@ -968,6 +999,65 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       t('voiceSurface.sessionReplyAwaited', { title: 'Harbour' }), pending, 'Two plus two is four.',
     ]);
   });
+
+  it.each(['Stop before Ready', 'Stop during the Ready lookup', 'interrupt only the reply'] as const)(
+    'handles a timed-out Local answer after %s', async mode => {
+      const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
+      const { voiceHooks } = await import('@/voice/context/voiceHooks');
+      const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests, interruptVoiceSessionReply, getVoiceSessionAttemptId } =
+        await import('@/voice/session/voiceSessionStore');
+      const { getVoiceAdapterRegistry } = await import('@/voice/session/voiceAdapterRegistry');
+      const address = { serverId: account.homes.voice!.id, sessionId: 's1' };
+      const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        status: 'connected', mode: 'listening', canStop: true } as const;
+      const settings = storage.getState().settings;
+      storage.setState({ settings: { ...settings, voice: { ...settings.voice,
+        privacy: { ...settings.voice.privacy, shareRecentMessages: true } } } });
+      setVoiceSessionSnapshot(snapshot, null, { accountScope: { serverId: address.serverId, accountId: 'account-a' }, conversationScope: null });
+      const stop = () => getVoiceAdapterRegistry().get(snapshot.adapterId)!.interrupt({ sessionId: snapshot.sessionId });
+      turnReplies = (index, message) => {
+        if (index === 0) return { assistantText: '', actions: [{ t: 'sendSessionMessage',
+          args: { sessionTitle: null, reply: 'wait', message: 'What failed?' } }] };
+        expect(parseVoiceToolResultsFollowUp(message)).toMatchObject({
+          toolResults: [{ result: { ok: false, errorCode: 'session_reply_timeout', details: {
+            admission: { status: 'accepted', localId: sessionSends[0]?.localId },
+          } } }],
+        });
+        return { assistantText: '', actions: [] };
+      };
+      const readStarted = createDeferred<AbortSignal | null | undefined>();
+      const releaseRead = createDeferred<void>();
+      let ready: Promise<void> | undefined;
+      try {
+        await sendVoiceTextTurn({ sessionId: snapshot.sessionId, settings: storage.getState().settings,
+          userText: 'Ask this Session what failed.', playbackController: createVoicePlaybackController(), voiceAgentSessions });
+        expect(sessionSends).toMatchObject([{ sessionId: 's1', reply: 'wait', message: 'What failed?' }]);
+        const read = vi.fn(async (signal: AbortSignal | null | undefined) => {
+          readStarted.resolve(signal);
+          if (mode === 'Stop during the Ready lookup') await releaseRead.promise;
+          return Response.json({}, { status: 404 });
+        });
+        readOriginalInput = read;
+        if (mode === 'Stop before Ready') await stop();
+        if (mode === 'interrupt only the reply') expect(await interruptVoiceSessionReply(getVoiceSessionAttemptId())).toBe(true);
+        ready = voiceHooks.onReady(address, []);
+        if (mode === 'Stop during the Ready lookup') {
+          const signal = await Promise.race([readStarted.promise, ready.then(() => {
+            throw new Error('Ready finished without looking up the timed-out send');
+          })]);
+          await stop();
+          expect(signal?.aborted).toBe(true);
+          releaseRead.resolve();
+        }
+        await ready;
+        expect(read).toHaveBeenCalledTimes(mode === 'Stop before Ready' ? 0 : 1);
+      } finally {
+        releaseRead.resolve();
+        await ready;
+        resetVoiceSessionStoreForTests();
+      }
+    },
+  );
 
   it('normalizes sendSessionMessage preambles without creating synthetic tool transcript rows', async () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();

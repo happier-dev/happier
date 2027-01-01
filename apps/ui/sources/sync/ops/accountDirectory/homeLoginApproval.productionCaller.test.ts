@@ -92,14 +92,13 @@ describe('Directory enrollment production composition', () => {
 
     it('enrolls an Iroh-only Home using the transport-authenticated EndpointId destination', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `directory_enrollment_iroh_${Date.now()}_${Math.random()}`;
-        const runtimeSodium = (await import('@/encryption/libsodium.lib')).default;
         const { encodeBase64: runtimeEncodeBase64 } = await import('@/encryption/base64');
-        const { sealBoxBundle } = await import('@happier-dev/protocol/crypto/boxBundle');
+        const { createHomeEnrollmentTokenRecipient } = await import('@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient');
+        const { sealDirectoryHomeTokenForTest } = await import('./accountDirectoryTestFixtures');
         const { getRandomBytes } = await import('@/platform/cryptoRandom');
-        await runtimeSodium.ready;
         const now = Date.now();
         const endpointId = 'c'.repeat(64);
-        const keyPair = runtimeSodium.crypto_box_keypair();
+        const keyPair = await createHomeEnrollmentTokenRecipient(getRandomBytes);
         const descriptor = {
             v: 1 as const,
             homeServerIdentityId: 'srv_home_iroh_only',
@@ -118,16 +117,11 @@ describe('Directory enrollment production composition', () => {
             issuedAtMs: now - 1_000,
             expiresAtMs: now + 2 * 60_000,
             keyId: 'a'.repeat(64),
-            signatureBase64Url: 'A'.repeat(86),
+            signatureBase64Url: 'A'.repeat(4412),
         };
-        const sealedHomeTokenBase64Url = runtimeEncodeBase64(
-            sealBoxBundle({
-                plaintext: new TextEncoder().encode(JSON.stringify({ token: 'iroh-home-token' })),
-                recipientPublicKey: keyPair.publicKey,
-                randomBytes: getRandomBytes,
-            }),
-            'base64url',
-        );
+        const sealedToken = await sealDirectoryHomeTokenForTest({
+            assertion, homeAccountId: 'home-account', token: 'iroh-home-token',
+        });
         acquireIrohHomeRuntimeOriginMock.mockResolvedValue({
             leaseId: 'iroh-enrollment-lease',
             homeServerIdentityId: descriptor.homeServerIdentityId,
@@ -147,7 +141,7 @@ describe('Directory enrollment production composition', () => {
                 : HomeLoginRedemptionResultV1Schema.parse({
                     v: 1,
                     homeServerIdentityId: descriptor.homeServerIdentityId,
-                    sealedHomeTokenBase64Url,
+                    ...sealedToken,
                     issuedAtMs: now,
                     expiresAtMs: now + 2 * 60_000,
                 }),
@@ -168,7 +162,7 @@ describe('Directory enrollment production composition', () => {
                 createdAtMs: now,
                 updatedAtMs: now,
             },
-            clientSecretKey: keyPair.privateKey,
+            clientSecretKey: keyPair.secretKey,
             assertion,
         })).resolves.toEqual({
             kind: 'enrolled',
@@ -231,7 +225,7 @@ describe('Directory enrollment production composition', () => {
                     issuedAtMs: now - 1_000,
                     expiresAtMs: now + 2 * 60_000,
                     keyId: 'a'.repeat(64),
-                    signatureBase64Url: 'A'.repeat(86),
+                    signatureBase64Url: 'A'.repeat(4412),
                 };
             }),
         };
@@ -277,7 +271,7 @@ describe('Directory enrollment production composition', () => {
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
         });
@@ -438,7 +432,7 @@ describe('Directory enrollment production composition', () => {
         await TokenStorage.accountDirectoryAuthCredentials.set(target, { token: fixture.token });
         const session = new AccountDirectorySession(target, { capability: {
             version: 1, homeDirectory: true, homeEnrollment: true,
-            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
         } });
         endpointFetchMock.mockImplementationOnce(async (_path: string, init: RequestInit) => new Response(JSON.stringify({
                 v: 1 as const,
@@ -455,7 +449,7 @@ describe('Directory enrollment production composition', () => {
                 issuedAtMs: now - 1_000,
                 expiresAtMs: now + 2 * 60_000,
                 keyId: 'a'.repeat(64),
-                signatureBase64Url: 'A'.repeat(86),
+                signatureBase64Url: 'A'.repeat(4412),
             })));
         const { enrollDirectoryHome } = await import('./enrollDirectoryHome');
 
@@ -538,7 +532,7 @@ describe('Directory enrollment production composition', () => {
                 homeEnrollment: true,
                 homeLoginAssertion: {
                     keyId: 'a'.repeat(64),
-                    publicKeyBase64Url: 'A'.repeat(43),
+                    publicKeyBase64Url: 'A'.repeat(2603),
                 },
             },
         });

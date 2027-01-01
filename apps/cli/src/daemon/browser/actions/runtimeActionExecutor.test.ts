@@ -291,7 +291,7 @@ it.each([
   { actionKind: 'type', changed: false }, { actionKind: 'type', changed: true },
   { actionKind: 'click', changed: false }, { actionKind: 'click', changed: true },
 ] as const)('binds approved $actionKind to the listed page after navigation (changed while pending: $changed)', async ({ actionKind, changed }) => {
-  const path = await createRealAutomationPath('Submit');
+  const path = await createRealAutomationPath('Submit', undefined, undefined, actionKind === 'type' ? 'INPUT' : 'BUTTON');
   try {
     const broker = createBrowserDaemonControlBroker();
     broker.registerAdapter(path.control);
@@ -333,13 +333,14 @@ it.each([
 });
 
 async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate(),
-  beforePageCommand?: (method: string) => Promise<void>) {
+  beforePageCommand?: (method: string) => Promise<void>, tagName: 'BUTTON' | 'INPUT' = 'BUTTON') {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
-  const element = { id: 'submit', nodeType: 1, tagName: 'BUTTON', textContent: name, children: [], parentElement: null,
+  const element = { id: 'submit', nodeType: 1, tagName, type: tagName === 'INPUT' ? 'text' : undefined, textContent: name, children: [], parentElement: null,
     matches: (selector: string) => selector !== ':disabled', closest: () => null, getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
-    getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {}, focus: () => { document.activeElement = element; } };
-  const document = { activeElement: null as object | null, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
+    getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {},
+    contains: (node: unknown): boolean => node === element, focus: () => { document.activeElement = element; } };
+  const document = { activeElement: null as object | null, elementFromPoint: () => element, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
   // Chromium's page realm and screenshot persistence are the only mocked system boundaries.
   const boundary = { openPage: async () => ({ targetId: 'target_1', sessionId: 'session_1' }), dispatchBrowserCommand: async () => ({}),
     subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -350,7 +351,14 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
       if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
         const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', 'Element', `return ${String(input.params?.expression)};`)(document, { CSS: { escape: String } }, { escape: String }, () => ({ visibility: 'visible' }), class {});
+        if (input.params?.returnByValue === false && value === element) return { result: { objectId: 'input' } };
         return { result: { type: typeof value, value } };
+      }
+      if (input.method === 'Runtime.callFunctionOn' && input.params?.objectId === 'input') {
+        const check = Function('document', 'getComputedStyle', `return (${String(input.params.functionDeclaration)});`)(
+          document, () => ({ visibility: 'visible' }),
+        );
+        return { result: { value: check.call(element) } };
       }
       if (input.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test/welcome', title: 'Welcome' }] };
       if (input.method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: 'node_1', ignored: false, role: { type: 'role', value: 'button' }, name: { type: 'computedString', value: name } }] };
@@ -449,6 +457,57 @@ describe('daemon browser runtime action executor', () => {
       path.service.dispose();
       path.control.dispose();
     }
+  });
+
+  it.each([false, true])('applies the viewport before navigation and film start (CDP refusal: %s)', async (refused) => {
+    const lifecycle: Array<{ phase: string; width: unknown }> = [];
+    let width: unknown;
+    const control = createBrowserSidecarCdpControlAdapter({
+      browserSessionId: browserAutomationView.browserSessionId, sidecarId: 'sidecar',
+      transport: {
+        async openPage(open) {
+          const handle = { targetId: 'target', sessionId: 'tab-session' };
+          await open.beforeNavigate?.(handle, open);
+          lifecycle.push({ phase: 'navigate', width });
+          return handle;
+        },
+        async dispatchBrowserCommand() { return {}; },
+        async dispatchPageCommand({ method, params }) {
+          if (method === 'Emulation.setDeviceMetricsOverride') {
+            if (refused) throw new Error('device metrics refused');
+            width = params?.width;
+          }
+          return {};
+        },
+      },
+    });
+    const broker = createBrowserDaemonControlBroker();
+    broker.registerAdapter(control);
+    const execute = createBrowserDaemonRuntimeActionExecutor({
+      control: createBrowserDaemonControlRoutes({ broker }), featureGate: allowAllBrowserGate(),
+      resolveRunFilmRecorder: () => async () => {
+        lifecycle.push({ phase: 'film', width });
+        return { finish: async () => ({ kind: 'unavailable', reason: 'capture_unavailable' }), discard: async () => {} };
+      },
+    });
+    try {
+      const result = await execute(runtimeArgs({ actionId: 'browser.view.open',
+        input: { ...browserAutomationView, kind: 'openView', commandId: 'sized-open', platform: 'web',
+          engineOverride: 'managed', focus: false, emulation: { kind: 'custom', width: 1281, height: 799 },
+          target: { kind: 'externalUrl', targetId: 'website', url: 'https://example.test' } },
+        context: { browserRequestRulesRun: {
+          workspace: { directory: '/workspace', machineId: 'machine' }, retain: () => {},
+          automaticBrowser: { pendingOpens: new Set(), film: { requesterAccountId: 'requester', retainFinish: () => {} } },
+        } },
+      }));
+      if (refused) {
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+        expect(lifecycle).toEqual([]);
+      } else {
+        expect(result).toMatchObject({ status: 'dispatched' });
+        expect(lifecycle).toEqual([{ phase: 'navigate', width: 1281 }, { phase: 'film', width: 1281 }]);
+      }
+    } finally { control.dispose(); }
   });
 
   it.each(['extracted', 'stopped'] as const)('retires the capture page when its operation is %s', async (outcome) => {

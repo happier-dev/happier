@@ -1,9 +1,10 @@
+import { runnerActivationKeyFixture } from '../../ephemeralRunner/runnerActivationKey.testkit.js';
+import { signRunnerActivationStatementV1, signRunnerBrokerReadinessRequestV1, verifyRunnerBrokerReadinessRequestV1, signRunnerClaimV1 } from '../../ephemeralRunner/runnerStatements.js';
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../../machines/identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../../crypto/base64.js';
-import { signMachineInstallationProof } from '../../machines/identity/installationIdentity.js';
-import { signRunnerClaimV1 } from '../../ephemeralRunner/endpoint.js';
 import { IrohMachineHandshakeV1Schema } from '../../connectivity/iroh/machineHandshakeV1.js';
 import {
   createRunnerBrokerReadinessSigningInputV1,
@@ -12,16 +13,14 @@ import {
   RunnerBrokerReadinessResponseV1Schema,
   RunnerBrokerReadinessRequestV1Schema,
   TeamCredentialResourceReadinessV1Schema,
-  signRunnerBrokerReadinessRequestV1,
-  verifyRunnerBrokerReadinessRequestV1,
 } from './readinessV1.js';
 import { TeamCredentialUsageLimitMetricV1Schema } from './usageV1.js';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 function fixture() {
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
-  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(1));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
     homeServerIdentityId: 'srv_runner_broker_readiness',
@@ -42,7 +41,7 @@ function fixture() {
     binding,
     installation: {
       installationId: 'runner-installation',
-      publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
       installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
         payload: {
@@ -76,7 +75,6 @@ function fixture() {
   const request = signRunnerBrokerReadinessRequestV1({
     facts,
     claim,
-    activationSecretKey: activationKey.secretKey,
     installationSecretKey: installationKey.secretKey,
   });
   return { activationKey, binding, claim, facts, installationKey, request };
@@ -113,7 +111,7 @@ describe('Runner broker readiness protocol', () => {
       { ...request, url: 'http://127.0.0.1:1234' },
       { ...request, initiator: { ...request.initiator, accountId: 'caller-chosen' } },
       { ...request, target: { ...request.target, port: 1234 } },
-      { ...request, activationSignature: `${request.activationSignature}=` },
+      { ...request, installationSignature: `${request.installationSignature}=` },
     ]) expect(RunnerBrokerReadinessRequestV1Schema.safeParse(changed).success).toBe(false);
     expect(RunnerBrokerReadinessRequestV1Schema.safeParse({ ...request, kind: 'provider_broker' }).success).toBe(false);
     const signingInput = createRunnerBrokerReadinessSigningInputV1(request);
@@ -124,8 +122,8 @@ describe('Runner broker readiness protocol', () => {
     }));
   });
 
-  it('verifies both claim-derived keys and every expected request fact', () => {
-    const { binding, claim, facts, request } = fixture();
+  it('verifies the claimed installation key and every expected request fact', () => {
+    const { activationKey, binding, claim, facts, request } = fixture();
     const verify = (candidate: unknown, expectedFacts: unknown = facts, expectedBinding: unknown = binding) => (
       verifyRunnerBrokerReadinessRequestV1({
         request: candidate,
@@ -147,8 +145,8 @@ describe('Runner broker readiness protocol', () => {
       { initiator: { ...request.initiator, endpointId: 'c'.repeat(64) } },
       { target: { ...request.target, machineId: 'other-broker' } },
     ]) expect(verify({ ...request, ...patch })).toBeNull();
-    expect(verify({ ...request, activationSignature: request.installationSignature })).toBeNull();
-    expect(verify({ ...request, installationSignature: request.activationSignature })).toBeNull();
+    expect(verify({ ...request, installationSignature: signRunnerActivationStatementV1(
+      new TextEncoder().encode(createRunnerBrokerReadinessSigningInputV1(facts)), activationKey.secretKey) })).toBeNull();
     expect(verify(request, { ...facts, target: { ...facts.target, endpointId: 'c'.repeat(64) } })).toBeNull();
     expect(verify(request, facts, { ...binding, creatorTokenEpoch: 4 })).toBeNull();
     expect(verify(request, facts, { ...binding, sessionId: 'other-reserved-session' })).toBeNull();

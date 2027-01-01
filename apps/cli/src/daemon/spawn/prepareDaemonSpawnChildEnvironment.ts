@@ -1,3 +1,4 @@
+import { SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
 import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
@@ -53,6 +54,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     signal?: AbortSignal;
     providerToolPrerequisitesAdmitted?: import('./resolveSpawnChildEnvironment').AdmittedProviderToolPrerequisites;
     memberAgentCliLaunch?: import('@/plugins/runtime/exec/system/tools/agentCliBinding').MemberAgentCliLaunchContext;
+    suppliedDefinition?: import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp').SessionSuppliedAcpDefinition;
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
     readMachineResourcesPolicy?: MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
@@ -81,6 +83,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     managedPurpose?: PreparedManagedPurposeLaunch;
     /** The accounts the Session keeps when the Agent itself is not signed in with all of them. */
     retainedConnectedServices?: ConnectedServiceBindingsV2;
+    workflowConnectedServices?: ConnectedServiceBindingsV2;
     managedTarget?: Pick<ManagedSessionTarget, 'home' | 'holderPath' | 'openChannel' | 'lifetime'>;
     providerAgentTargetKey: string | null;
     providerDiagnosticRedactionLease: ProviderRedactionLease;
@@ -127,6 +130,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     const retainedConnectedServices = input.retainedConnectedServices ?? input.managedPurpose?.connectedServices;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
+        suppliedDefinition: input.suppliedDefinition,
         signal: input.signal,
         admittedAgentCliLaunch: input.admittedAgentCliLaunch,
         providerToolPrerequisitesAdmitted: input.providerToolPrerequisitesAdmitted,
@@ -134,7 +138,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
         options: input.options,
-        retainedConnectedServices,
+        retainedConnectedServices: input.workflowConnectedServices ?? retainedConnectedServices,
         ...(existingSessionMetadata ? { existingSessionMetadata } : {}),
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
@@ -299,6 +303,10 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         extraEnvForChild[HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY] =
             serializeInitialGoalForEnv(input.options.initialGoal);
     }
+    delete extraEnvForChild[SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY];
+    if (input.options.workflowTriggerAsk) {
+        extraEnvForChild[SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY] = '1';
+    }
     delete extraEnvForChild[HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY];
     if (input.options.persistedTakeoverAdmission) {
         extraEnvForChild[HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY] =
@@ -313,6 +321,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
             ...(spawnEnvironment.providerEnvKeys ?? []),
             ...(input.transientProfileEnvironmentNames ?? []),
             HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY,
+            SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY,
             HAPPIER_PERSISTED_TAKEOVER_ADMISSION_ENV_KEY,
             'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',
             'HAPPIER_SESSION_REQUESTER_SESSION_ID',
@@ -323,6 +332,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         modelSelection: _requestedModelSelection,
         providerBindingMetadataV1: _priorProviderBindingMetadataV1,
         connectedAccountProviderAdmissionV1: _priorConnectedAccountProviderAdmissionV1,
+        workflowConnectedServices: _priorWorkflowConnectedServices,
         ...trackedSpawnOptionsBase
     } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
@@ -330,6 +340,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         sessionEncryptionMode: input.sessionAttachPayload?.encryptionMode,
         // A respawn needs the model's account too, not only those the Agent signs in with.
         ...(retainedConnectedServices ? { connectedServices: retainedConnectedServices } : {}),
+        ...(input.workflowConnectedServices ? { workflowConnectedServices: input.workflowConnectedServices } : {}),
         // The protected attach is the accepted source, not the caller's old
         // pre-create intent. Keep all other purpose slots at their own owner.
         ...(input.sessionAttachPayload?.snapshot ? { teamCredentialBindings: [

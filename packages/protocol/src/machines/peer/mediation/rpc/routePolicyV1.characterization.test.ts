@@ -12,6 +12,15 @@ it('scoped Processes watch uses internal direct ephemeral Machine Use', () => {
   });
 });
 
+it('routes exact Session input recovery through the Machine custodian on Home', () => {
+  expect(resolveMachineRpcRoutePolicy(RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1)).toMatchObject({
+    routeClass: 'server_required',
+    rpcClassification: 'internal_only',
+    sharedMachineAccess: 'custodian_only',
+    scope: { accountRequired: true, machineRequired: true, serverRequired: true },
+  });
+});
+
 it('preserves every declared method and complete effective policy through declaration consolidation', () => {
   // Captured before removing the access overlays; includes duplicate rows and
   // all fields, so a lost method, custody fact or route distinction is visible.

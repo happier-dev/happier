@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SignedDirectRouteGrantV2Schema, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { verifyPeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { verifyPeerRouteEphemeralProofV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { mintFiniteAccountClientTransferHandshake } from './finiteTransferHandshake.js';
 
 describe('finite Account-client transfer admission', () => {
@@ -18,7 +18,7 @@ describe('finite Account-client transfer admission', () => {
           iroh: { ...binding.iroh!, target: { ...binding.iroh!.target, machineId: 'machine-other' } } } : binding;
         return SignedDirectRouteGrantV2Schema.parse({ payload: { ...admittedBinding, grantId: 'grant-one', accountId: 'account-one',
           iat: 1000, exp: 301000, aud: 'happier-daemon-route-grant', proofKind: kind },
-          signature: { alg: 'Ed25519', keyId: 'key-one', valueBase64Url: 'A'.repeat(86) } });
+          signature: { alg: 'ml-dsa-65', keyId: 'key-one', valueBase64Url: 'A'.repeat(4412) } });
       },
     });
     if (state !== 'ready') { await expect(pending).rejects.toThrow(state === 'denied' ? 'permission_denied'

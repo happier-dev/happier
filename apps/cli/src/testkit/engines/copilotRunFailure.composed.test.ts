@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol';
+import { workerDeliverableResultMaxLengthV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { reloadConfiguration } from '@/configuration';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
@@ -17,6 +19,55 @@ const refusal = 'Error: Could not connect to local model provider at http://127.
 const secret = 'fixture-provider-credential';
 const unreadable = presentExecutionRunFailure({ code: 'invalid_output' })?.message;
 const brokenJson = '{ "deliverables": ["' + 'unfinished JSON '.repeat(600);
+
+it('completes a plain delegated answer and sends it back to the Session', () => {
+  const answer = 'ACP_STUB_COMMAND_DONE';
+  return withRecordedCopilotEngine(() => [
+    { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer }, messageId: 'native-model-answer' } },
+    { stopReason: 'end_turn' },
+  ])(async engine => {
+    const run = await startRun(engine, 'Give a short answer in plain words.', {
+      bounded: true, attached: createRunParentSession(engine), delegatedByParent: true,
+    });
+    try {
+      await run.waitForRunTerminal();
+      expect(await run.readAppRun()).toMatchObject({ run: { status: 'succeeded' } });
+      expect((await run.takeParentWorkerUpdate())?.update).toMatchObject({ result: answer });
+    } finally { await run.dispose(); }
+  });
+});
+
+it('keeps the complete plain Delegate answer in the Run and marks the shorter result for its parent Agent', () => {
+  const answer = `${'Walk '.repeat(4_000)}\nLast detail from the Delegate.`;
+  return withRecordedCopilotEngine(() => [
+    { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: answer }, messageId: 'native-model-answer' } },
+    { stopReason: 'end_turn' },
+  ])(async engine => {
+    const parent = createRunParentSession(engine);
+    const run = await startRun(engine, 'Answer in plain words and keep the last detail.', {
+      bounded: true, attached: parent, delegatedByParent: true,
+    });
+    try {
+      await run.waitForRunTerminal();
+      const response = await run.readAppRun();
+      if (!('run' in response)) throw new Error('The App could not read the Run');
+      expect(response.run.status).toBe('succeeded');
+      const answerRows = run.readRunTranscriptSources().rows.flatMap(row => row.role === 'agent'
+        ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+      expect(answerRows.join('')).toContain(answer);
+      const update = (await run.takeParentWorkerUpdate())?.update;
+      expect(update).toMatchObject({
+        truncated: true,
+        transcriptPointer: { kind: 'execution_run', runId: response.run.runId },
+      });
+      expect(update?.result === answer.slice(0, workerDeliverableResultMaxLengthV1())).toBe(true);
+      if (!update) throw new Error('The parent Agent did not receive a worker update');
+      expect(renderWorkerUpdatePromptBlockV1(update)).toContain('truncated=true');
+      const readBack = response.latestToolResult as { truncated?: boolean } | undefined;
+      expect(readBack?.truncated).toBe(true);
+    } finally { await run.dispose(); }
+  });
+});
 
 describe('the reason a bounded Copilot Run failed', () => {
   it.each([
@@ -39,6 +90,7 @@ describe('the reason a bounded Copilot Run failed', () => {
         const run = await startRun(engine, 'Inspect the workspace and report back.', {
           bounded: true, attached: createRunParentSession(engine),
           delegatedByParent: true,
+          ...(reply ? { resultContract: { kind: 'json', schema: { type: 'object' } } } as const : {}),
         });
         try {
           await run.waitForRunTerminal();
@@ -214,24 +266,42 @@ describe('Copilot terminal provider notices', () => {
         } finally { await conversation.dispose(); }
       }));
 
-    it.each(surfaces)('keeps only the recovered answer in a $surface', ({ open }) =>
-      withRecordedCopilotEngine(() => [
-        ...attempts.slice(0, 2),
-        chunk('Walk29 whole ', 'recovered'), chunk('answer after recovery.', 'recovered'),
-        { stopReason: 'end_turn' },
-      ])(async engine => {
-        const conversation = await open(engine, 'Report what happened.');
-        try {
-          expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-          const answer = 'Walk29 whole answer after recovery.';
-          expect(answerText(conversation)).toBe(answer);
-          if ('readAppRun' in conversation) {
-            expect(await conversation.readAppRun()).toMatchObject({ run: { inputTurns: { last: {
-              state: 'completed', result: { kind: 'text', value: answer },
-            } } } });
-          }
-        } finally { await conversation.dispose(); }
-      }));
+    const recoveryAnswer = 'Walk29 whole answer after recovery.';
+    const withRecoveredAnswer = withRecordedCopilotEngine(() => [
+      ...attempts.slice(0, 2),
+      chunk('Walk29 whole ', 'recovered'), chunk('answer after recovery.', 'recovered'),
+      { stopReason: 'end_turn' },
+    ]);
+
+    it('keeps only the recovered answer in a Session', () => withRecoveredAnswer(async engine => {
+      const session = await openSession(engine, 'Report what happened.');
+      try {
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+        expect(answerText(session)).toBe(recoveryAnswer);
+      } finally { await session.dispose(); }
+    }));
+
+    it('keeps only the recovered answer in a kept Run', () => withRecoveredAnswer(async engine => {
+      const run = await startRun(engine, 'Report what happened.', { provedStarter: true });
+      try {
+        expect(await run.outcome()).toMatchObject({ status: 'completed' });
+        // A kept Run settles its result before its transcript row is stored.
+        const response = await vi.waitFor(async () => {
+          const read = await run.readAppTranscript();
+          expect(read.transcript?.messages).not.toHaveLength(0);
+          return read;
+        });
+        expect(response).toMatchObject({ run: { inputTurns: { last: {
+          state: 'completed', result: { kind: 'text', value: recoveryAnswer },
+        } } } });
+        expect(response.transcript?.messages).toHaveLength(1);
+        expect(response.transcript?.messages[0]).toMatchObject({
+          messageRole: 'agent', content: { t: 'plain', v: {
+            role: 'agent', content: { type: 'acp', data: { type: 'message', message: recoveryAnswer } },
+          } },
+        });
+      } finally { await run.dispose(); }
+    }));
 
     it('streams the draft and keeps it when stopped before the replacement arrives', () =>
       withRecordedCopilotEngine(() => attempts.slice(0, 2))(async engine => {

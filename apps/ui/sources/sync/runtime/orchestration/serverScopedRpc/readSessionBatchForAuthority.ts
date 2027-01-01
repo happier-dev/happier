@@ -5,7 +5,7 @@ import { SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION, SESSION_READ_BATCH_OWNE
     type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE, unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
-import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1AnswerSchema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import type { ServerAccountRequestAuthority } from './createServerRequestWithServerScope';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import { createScopedBatchResolutionSingleFlight, type ScopedBatchResolutionContext } from './scopedResolutionSingleFlight';
@@ -216,7 +216,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                     return null;
                 });
                 if (!response.ok) {
-                    const requirement = OperationUpdateRequiredV1Schema.safeParse(payload);
+                    const requirement = OperationUpdateRequiredV1AnswerSchema.safeParse(payload);
                     throw new SessionPartsHttpError(response.status, payload, requirement.success ? requirement.data
                         : response.status === 404 ? { kind: 'update_required', operation: 'session.detail', component: 'server',
                             reason: 'session_read_batch_unsupported' } : undefined);

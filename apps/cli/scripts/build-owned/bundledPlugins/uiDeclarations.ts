@@ -56,10 +56,15 @@ export function readPermissionModeMapping(pluginPackage: BundledPluginPackage): 
 }
 
 export function renderBundledPluginPresentationTs(pluginPackages: readonly BundledPluginPackage[]): string {
-  const lines = ['export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Readonly<{ displayName: PluginLocalizedStringV2; description?: PluginLocalizedStringV2 }>>> = Object.freeze({'];
+  const lines = ['export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Readonly<{ displayName: PluginLocalizedStringV2; description?: PluginLocalizedStringV2; assignmentEvents?: Readonly<Record<string, PluginLocalizedStringV2>> }>>> = Object.freeze({'];
   for (const plugin of pluginPackages) {
     const { displayName, description } = plugin.manifest;
-    lines.push(`  ${JSON.stringify(plugin.pluginId)}: Object.freeze(${renderJsonLiteral({ displayName, ...(description ? { description } : {}) })}),`);
+    const assignmentEvents = Object.fromEntries((plugin.manifest.contributes.events ?? []).flatMap(event =>
+      event.kind === 'event' && event.automation?.eligible === true && event.automation.source.assignment
+        ? [[event.id, event.title]] : []));
+    const presentation = { displayName, ...(description ? { description } : {}),
+      ...(Object.keys(assignmentEvents).length > 0 ? { assignmentEvents } : {}) };
+    lines.push(`  ${JSON.stringify(plugin.pluginId)}: Object.freeze(${renderJsonLiteral(presentation)}),`);
   }
   lines.push('});');
   return lines.join('\n');

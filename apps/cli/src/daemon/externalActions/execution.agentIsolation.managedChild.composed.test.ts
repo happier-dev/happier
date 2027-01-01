@@ -1,7 +1,7 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
@@ -112,7 +112,7 @@ it.each([
     const admission = { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
         installationId: target.installationId, role: 'manage' as const, encryptionMode: 'plain' as const };
     const row = { id: 'machine', kind: 'persistent', managedMachineRef: null, active: true, revokedAt: null, replacedByMachineId: null,
-        installationId: target.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'),
+        installationId: target.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(h.f.installation),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, storageMode: 'plain',
         access: { custodian: { accountId: 'requester', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const readHome = vi.mocked(axios.get).getMockImplementation();
@@ -304,7 +304,7 @@ it.each([true, false])('preserves Home Manage and signed enrollment input for fi
     });
     // The Home boundary models the signed UI Acquire parent on a different
     // controller installation; the enrolled guest receives its own admission.
-    const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(41));
     const controllerAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'controller-home-proof', binding: {
         serverIdentityId: homeId, accountId: 'requester', custodianAccountId: 'requester',
         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',

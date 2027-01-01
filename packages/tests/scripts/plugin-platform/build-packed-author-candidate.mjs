@@ -323,6 +323,7 @@ export async function importOwnedStandaloneCliMatrix(
   });
   const expectedChecksumsFileName = `checksums-happier-v${version}.txt`;
   const expectedSignatureFileName = `${expectedChecksumsFileName}.minisig`;
+  const expectedSignature2FileName = `${expectedChecksumsFileName}.minisig2`;
   const expectedDarwinEvidence = DARWIN_NATIVE_TARGETS.map((target) => ({
     target,
     fileName: `${target}.cli.json`,
@@ -333,6 +334,7 @@ export async function importOwnedStandaloneCliMatrix(
     ...expectedArchives.map((artifact) => artifact.fileName),
     expectedChecksumsFileName,
     expectedSignatureFileName,
+    expectedSignature2FileName,
     ...expectedDarwinEvidence.map(({ fileName }) => fileName),
   ]);
   const unexpectedEntries = actualEntries.filter((entry) => !allowedEntries.has(entry));
@@ -349,6 +351,7 @@ export async function importOwnedStandaloneCliMatrix(
     missingArchives.length > 0
     || !actualEntries.includes(expectedChecksumsFileName)
     || !actualEntries.includes(expectedSignatureFileName)
+    || !actualEntries.includes(expectedSignature2FileName)
     || missingDarwinEvidence.length > 0
   ) {
     fail(
@@ -455,10 +458,12 @@ export async function importOwnedStandaloneCliMatrix(
     fail('Native checksums artifact does not bind the exact seven-artifact release envelope');
   }
 
+  // `.minisig2` authenticates the matrix; `.minisig` travels along for the installers.
   const importedSignature = await importRegularFile(expectedSignatureFileName);
+  const importedSignature2 = await importRegularFile(expectedSignature2FileName);
   assertCandidateChecksumSignature({
     checksumsBytes,
-    signatureBytes: importedSignature.bytes,
+    signatureBytes: importedSignature2.bytes,
   }, {
     trustedMinisignPublicKey,
     verifyMinisignImpl,
@@ -468,6 +473,12 @@ export async function importOwnedStandaloneCliMatrix(
     fileName: expectedSignatureFileName,
     filePath: importedSignature.destinationPath,
     bytes: importedSignature.bytes,
+  });
+  const signature2 = createBoundFileRecord({
+    kind: 'minisign-signature',
+    fileName: expectedSignature2FileName,
+    filePath: importedSignature2.destinationPath,
+    bytes: importedSignature2.bytes,
   });
 
   const [selectedOs, selectedArch] = target.split('-');
@@ -487,6 +498,7 @@ export async function importOwnedStandaloneCliMatrix(
       bytes: checksumsBytes,
     }),
     signature,
+    signature2,
     notarization,
   };
 }
@@ -740,6 +752,7 @@ function createPortableCandidateManifest(candidate, runRoot) {
             })),
             checksums: portableBoundFile(candidate.standaloneCli.checksums),
             signature: portableBoundFile(candidate.standaloneCli.signature),
+            signature2: portableBoundFile(candidate.standaloneCli.signature2),
             notarization: candidate.standaloneCli.notarization.map((record) => ({
               target: record.target,
               evidence: portableBoundFile(record.evidence),
@@ -1024,6 +1037,7 @@ export async function buildPackedAuthorCandidate(
             archives: ownedStandaloneCliMatrix.archives,
             checksums: ownedStandaloneCliMatrix.checksums,
             signature: ownedStandaloneCliMatrix.signature,
+            signature2: ownedStandaloneCliMatrix.signature2,
             notarization: ownedStandaloneCliMatrix.notarization,
           },
           installers,

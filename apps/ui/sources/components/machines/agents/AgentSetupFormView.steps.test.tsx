@@ -329,6 +329,22 @@ describe('agent setup steps', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('shows the missing system library and the command that installs it beside Try again', async () => {
+    const onRetry = vi.fn();
+    const failure = { kind: 'failed', code: 'install_failed', stepId: cliStep, message: 'Raw loader output',
+      failureCause: { phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null, httpStatus: null,
+        nativeErrorCode: 'libatomic.so.1', nativeErrorReason: 'apt-get' } } as const;
+    const screen = await renderScreen(<AgentSetupFormView testID="setup"
+      agent={pi({ job: job([], failure) })} machineName="devbox" layout="compact" handlers={{ ...HANDLERS, onRetry }} />);
+    try {
+      expect(screen.getTextContent()).toContain('libatomic.so.1');
+      expect(screen.getTextContent()).toContain('sudo apt-get install -y libatomic1');
+      expect(screen.getTextContent()).not.toContain(failure.message);
+      await screen.pressByTestIdAsync('setup.retry');
+      expect(onRetry).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
   it.each([null, 'https://example.test/codex/setup'])('keeps installed Codex usable and shares manual update recovery (guide=%s)', async (guideUrl) => {
     const facts = MachineAgentInventoryItemSchema.parse({
       agentId: 'codex', title: 'Codex', installed: true, managed: false,

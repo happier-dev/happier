@@ -14,9 +14,12 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 
-import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
@@ -44,6 +47,7 @@ const network = vi.hoisted(() => ({ client: null as null | Record<string, unknow
 const sourceSessionReads = vi.hoisted(() => vi.fn());
 const transcriptProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }));
 const scrollToIndex = vi.hoisted(() => vi.fn());
+const scrollToEnd = vi.hoisted(() => vi.fn());
 type ComposerProps = Pick<Parameters<typeof import('./DiscussionComposer').DiscussionComposer>[0], 'onSend' | 'isSendDisabled'>;
 const composerProps = vi.hoisted(() => ({ current: null as ComposerProps | null }));
 const exactHomeBinding = { accountId: 'viewer', scope: { serverId: 'server-a', accountId: 'viewer' } };
@@ -96,18 +100,21 @@ vi.mock('@/keyboard/KeyboardShortcutProvider', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/keyboard/KeyboardShortcutProvider')>()),
   useKeyboardShortcutHandlers: () => true,
 }));
-vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {} } }));
-vi.mock('@/components/discussions/useDiscussionDraft', () => ({
+vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {},
+    getAccountEncryptionObservationBinding: () => null } }));
+vi.mock('@/components/discussions/useDiscussionDraft', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/discussions/useDiscussionDraft')>()),
+    useDiscussionGuestPassOnDraft: () => ({ selection: null, flush: async () => {}, clear: () => {} }),
     useDiscussionDraft: () => draftState,
     useDiscussionDraftComposerValue: () => draftState,
     useDiscussionDraftHasText: () => draftState.text.trim() !== '',
 }));
 vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: ComposerProps) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
-    TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
+    TranscriptListShell: (props: { ref?: React.Ref<unknown>; data: readonly unknown[]; footer?: React.ReactNode; renderItem: (input: { item: unknown }) => React.ReactNode }) => {
         transcriptProps.current = props;
-        React.useImperativeHandle(props.ref, () => ({ scrollToIndex }), []);
-        return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item })}</React.Fragment>)}</>;
+        React.useImperativeHandle(props.ref, () => ({ scrollToIndex, scrollToEnd }), []);
+        return <>{props.data.map((item, index) => <React.Fragment key={index}>{props.renderItem({ item })}</React.Fragment>)}{props.footer}</>;
     },
 }));
 
@@ -215,6 +222,7 @@ describe('DiscussionDetailsView visible read', () => {
         clearDiscussionRepositoryRegistryForTests();
         transcriptProps.current = null;
         scrollToIndex.mockClear();
+        scrollToEnd.mockReset();
         composerProps.current = null;
         draftState.title = '';
         draftState.text = '';
@@ -231,6 +239,29 @@ describe('DiscussionDetailsView visible read', () => {
         await homes.reset();
         resetSessionSurfaceVisibilityForTests();
         clearDiscussionRepositoryRegistryForTests();
+    });
+
+    it('shows a change request before the return and Done recorded together in item Activity', async () => {
+        const correction: DiscussionOpenedMessageV1 = {
+            ...message(1, true), createdAt: 20,
+            content: { v: 1, parts: [{ t: 'text', text: 'Please use larger letters.' }], taskChangeRequest: true },
+        };
+        installNetwork(() => [correction]);
+        const activity = {
+            rows: [
+                { id: 'returned', at: 30, content: <>Claude brought it back</> },
+                { id: 'done', at: 30, content: <>You moved it to Done</> },
+            ],
+            fallback: <>Claude brought it back. You moved it to Done.</>,
+        };
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active itemThread itemActivity={activity} />);
+        const order = ['Please use larger letters.', 'Claude brought it back', 'You moved it to Done'];
+        await vi.waitFor(() => {
+            const rendered = JSON.stringify(screen.tree.toJSON());
+            const positions = order.map(words => rendered.indexOf(words));
+            expect(positions.every(position => position >= 0)).toBe(true);
+            expect(positions).toEqual([...positions].sort((a, b) => a - b));
+        });
     });
 
     it('advances the private cursor from a focused standalone Discussion route without any primary Session surface', async () => {
@@ -259,9 +290,188 @@ describe('DiscussionDetailsView visible read', () => {
         expect(notice?.props.accessibilityLiveRegion).toBe('polite');
         expect(notice?.children.join('').trim().length).toBeGreaterThan(0);
         expect(JSON.stringify(notice?.children)).not.toContain(participantSessionId);
+        expect(notice?.children.join('')).toMatch(/^The agent is on hold/);
         expect(screen.findHostByTestId('session-discussion-message-content-message-2')).not.toBeNull();
         expect(screen.findHostByTestId(`session-discussion-participant-held-message-2-${participantSessionId}`)).toBeNull();
         expect(sourceSessionReads).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: 'a computer that keeps no sign-in of theirs', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, unreadable: true },
+        { name: 'a computer that keeps no sign-in of theirs, for Anna\'s own Session', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, own: false, unreadable: false },
+        { name: 'a computer with Full access', accessClass: 'full' as const, encryptionMode: 'e2ee' as const, unreadable: false },
+        { name: 'a Discussion that isn\'t encrypted', accessClass: 'restricted' as const, encryptionMode: 'plain' as const, unreadable: false },
+        { name: 'such a computer once its person sent the key along', accessClass: 'restricted' as const, encryptionMode: 'e2ee' as const, hasKey: true, unreadable: false },
+    ])('says whether a Session invited later can read the Discussion on $name (can\'t: $unreadable)', async ({ accessClass, encryptionMode, own = true, hasKey, unreadable }) => {
+        const participantSessionId = 'invitedlater';
+        const asked = { ...message(1, true), authorAccountId: 'viewer', localId: 'asked', participantDeliveryV1: [{ participantSessionId, disposition: 'pending' as const }] };
+        installNetwork(() => [asked]);
+        network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
+            ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ participant: { kind: 'session', sessionId: participantSessionId },
+                answerPolicy: 'when_mentioned', createdAt: 1, ...(hasKey ? { hasKey } : {}) }] }) });
+        const opened = { ...summary(1), encryptionMode, participantSessionIds: [participantSessionId] };
+        network.client!.get = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: opened } });
+        network.client!.list = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [opened], nextCursor: null, incomplete: false } });
+        const session = createSessionFixture({ id: participantSessionId, serverId: address.serverId, metadata: { path: '/repo', host: 'anna', machineId: 'anna-computer' },
+            access: createSessionAccessFixture(own ? 'owner' : 'edit'), ...(own ? {} : { owner: 'anna' }) });
+        const machine = createMachineFixture({ id: 'anna-computer', isShared: true, accessClass,
+            access: { role: 'use', custodian: { accountId: 'anna', displayName: '' }, resourceMode: 'e2ee', accessState: 'ready' } });
+        getStorage().setState(state => ({ sessions: { [session.id]: session },
+            machineListByServerId: { ...state.machineListByServerId, [address.serverId]: [machine] } }));
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        const notice = () => screen.findHostByTestId(`session-discussion-participant-pending-${asked.id}-${participantSessionId}`)?.children.join('') ?? '';
+        const [, reason] = t('session.collaboration.discussion.participantWithoutKey', { participant: '|' }).split('|') as [string, string];
+        await vi.waitFor(() => expect(notice()).not.toBe(''));
+        if (unreadable) await vi.waitFor(() => expect(notice()).toContain(reason));
+        else {
+            await flushHookEffects();
+            expect(notice()).not.toContain(reason);
+        }
+    });
+
+    /** The Home after the person's own Session finished its answer on somebody else's computer while no App was open. */
+    function answerWaits({ answerPolicy = 'drafts_for_approval', computer = 'restricted', reviewer = 'session', ownSession = true }: Readonly<{
+        answerPolicy?: 'drafts_for_approval' | 'when_addressed';
+        computer?: 'restricted' | 'full' | 'own';
+        reviewer?: 'session' | 'model';
+        ownSession?: boolean;
+    }> = {}) {
+        const sessionId = 'guest-reviewer', acceptedTurnId = 'finished-turn', answerText = 'The migration misses an index.';
+        const asked: DiscussionOpenedMessageV1 = { ...message(1, true), localId: 'asked', content: { v: 1, parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId } }, { t: 'text', text: ' Please review this.' }] }, addressingV1: { throughSeq: 1, participantSessionIds: [sessionId] } };
+        const discussion = { discussionId: 'discussion-a', messageId: asked.id, throughSeq: 1, participantSessionId: sessionId };
+        const requestLocalId = deriveDiscussionFollowInputLocalIdV1(discussion);
+        const home = { state: 'waiting' as 'waiting' | 'posted' | 'declined' };
+        const rows: DiscussionOpenedMessageV1[] = [asked];
+        const { post } = installNetwork(() => rows);
+        const participant = reviewer === 'model' ? {
+            participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId, invitedByAccountId: 'viewer',
+            launch: { executionTarget: { serverId: address.serverId, machineId: 'original-computer' }, directory: { kind: 'path', path: '/repo' },
+                title: 'Release reviewer', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } },
+        } : { participant: { kind: 'session', sessionId } };
+        network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
+            ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ ...participant, answerPolicy, createdAt: 1 }] }) });
+        const opened = () => ({ ...summary(rows.at(-1)!.seq), participantSessionIds: [sessionId] });
+        network.client!.get = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: opened() } });
+        network.client!.list = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [opened()], nextCursor: null, incomplete: false } });
+        post.mockImplementation(async input => {
+            home.state = 'posted';
+            const posted = { ...message(2, true), authorAccountId: 'viewer', localId: input.localId, content: input.content, replyTarget: input.replyTarget,
+                producerV1: { v: 1 as const, kind: 'agent' as const, sessionId } };
+            if (!rows.some(row => row.localId === input.localId)) rows.push(posted);
+            return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: posted, messageSeq: 2 } };
+        });
+        const session = createSessionFixture({ id: sessionId, serverId: address.serverId, encryptionMode: 'plain',
+            metadata: { path: '/repo', host: 'computer', machineId: 'computer',
+                summary: { text: 'Please review the migration', updatedAt: 1 } },
+            access: createSessionAccessFixture(ownSession ? 'owner' : 'edit'), ...(ownSession ? {} : { owner: 'alice' }) });
+        const machine = createMachineFixture({ id: 'computer', ...(computer === 'own' ? {} : { isShared: true, accessClass: computer,
+            access: { role: 'use' as const, custodian: { accountId: 'alice', displayName: '' }, resourceMode: 'plain' as const, accessState: 'ready' as const } }) });
+        getStorage().setState(state => ({ sessions: { [session.id]: session },
+            machineListByServerId: { ...state.machineListByServerId, [address.serverId]: [machine] } }));
+        const progress = () => ({ v: 1, mode: 'return', discussion, acceptedTurnId, ...(home.state === 'waiting'
+            ? { disposition: 'return_pending', outcome: { kind: 'answer', result: { sessionId, messageId: 'answer-row' } } }
+            : home.state === 'declined' ? { disposition: 'released', outcome: { kind: 'declined' } }
+            : { disposition: 'returned', outcome: { kind: 'answer', publicationRef: { kind: 'discussion',
+                discussion: { serverId: address.serverId, discussionId: 'discussion-a' }, messageId: 'message-2' } } }) });
+        const input = `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(requestLocalId)}`;
+        homes.answer(address.serverId, 'POST /v2/sessions/messages/replies/read-batch', { select: () => ({ body: { results: [{ sessionId, localId: requestLocalId,
+            reply: { v: 1, status: 'available', progress: progress(), ...(home.state === 'waiting' && answerPolicy === 'drafts_for_approval' ? { awaitsPersonReview: true } : {}) } }] } }) });
+        homes.answer(address.serverId, `POST ${input}/reply`, { select: () => {
+            home.state = 'declined';
+            return { body: { v: 1, ok: true, progress: progress() } };
+        } });
+        homes.answer(address.serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+        homes.answer(address.serverId, `GET ${input}`, { body: { message: { id: 'question-row', seq: 1, localId: requestLocalId, messageRole: 'user', createdAt: 1, updatedAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'message 1' } } }, acceptedTurnId,
+            turn: { turnId: acceptedTurnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2, startUserMessageSeq: 1, finalAssistantMessageSeq: 2 } } } } });
+        homes.answer(address.serverId, `GET /v1/sessions/${sessionId}/messages`, { body: { messages: [{ id: 'answer-row', seq: 2, localId: null, messageRole: 'agent', createdAt: 2, updatedAt: 2,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: answerText } } } } }], hasMore: false } });
+        return { post, home, asked, sessionId, requestLocalId, acceptedTurnId, answerText, readsReplies: () => homes.requestsFor('/v2/sessions/messages/replies/read-batch').length };
+    }
+    const waitingCard = 'session-discussion-waiting-approval';
+    async function openDiscussion() {
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await vi.waitFor(() => expect(viewableHumanMessages().length).toBeGreaterThan(0));
+        return screen;
+    }
+
+    it.each(['session', 'model'] as const)('shows the waiting answer of a %s reviewer on a Restricted computer and posts it once across reloads', async reviewer => {
+        const waiting = answerWaits({ reviewer });
+        const first = await openDiscussion();
+        await vi.waitFor(() => expect(first.findHostByTestId(waitingCard)).not.toBeNull());
+        expect(first.getTextContent()).toContain(waiting.answerText);
+        if (reviewer === 'model') {
+            await vi.waitFor(() => {
+                const card = first.findHostByTestId(waitingCard)!;
+                expect(first.getTextContent(card)).toContain(t('session.collaboration.discussion.home.draftWaitingNamed', { name: 'Release reviewer' }));
+            });
+        }
+        // Nothing was kept on the device that looked first: another one, or a reload, shows the same draft.
+        await first.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        expect(waiting.post).not.toHaveBeenCalled();
+        const second = await openDiscussion();
+        await vi.waitFor(() => expect(second.findHostByTestId(waitingCard)).not.toBeNull());
+
+        await second.pressByTestIdAsync(`${waitingCard}-approve`);
+
+        const { sessionId, requestLocalId, acceptedTurnId } = waiting;
+        expect(waiting.post).toHaveBeenCalledTimes(1);
+        expect(waiting.post.mock.calls[0]![0]).toMatchObject({ discussionId: 'discussion-a', content: { v: 1, parts: [{ t: 'text', text: waiting.answerText }] },
+            localId: deriveSessionMessageReplyReturnLocalIdV1({ sessionId, localId: requestLocalId, acceptedTurnId }),
+            replyTarget: { kind: 'message', messageId: waiting.asked.id }, sessionAnswer: { sessionId, requestLocalId, acceptedTurnId } });
+        await vi.waitFor(() => expect(second.findHostByTestId(waitingCard)).toBeNull());
+        await second.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const reloaded = await openDiscussion();
+        await flushHookEffects();
+        expect(reloaded.findHostByTestId(waitingCard)).toBeNull();
+        expect(waiting.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('declines the waiting answer of a model reviewer without posting, also after a reload', async () => {
+        const waiting = answerWaits({ reviewer: 'model' });
+        const screen = await openDiscussion();
+        await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${waitingCard}-decline`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).toBeNull());
+        expect(waiting.home.state).toBe('declined');
+        expect(homes.requests.find(request => request.method === 'POST' && request.path.endsWith('/reply'))?.input).toEqual({ kind: 'discussion_review',
+            discussionId: 'discussion-a', messageId: waiting.asked.id, acceptedTurnId: waiting.acceptedTurnId, decision: 'reject' });
+        await screen.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const reads = waiting.readsReplies();
+        const reloaded = await openDiscussion();
+        await vi.waitFor(() => expect(waiting.readsReplies()).toBeGreaterThan(reads));
+        await flushHookEffects();
+        expect(reloaded.findHostByTestId(waitingCard)).toBeNull();
+        expect(waiting.post).not.toHaveBeenCalled();
+    });
+
+    it('keeps the draft on screen when the Home refuses the post', async () => {
+        const waiting = answerWaits();
+        waiting.post.mockImplementation(async () => ({ kind: 'failed', errorCode: 'discussion_unavailable' }));
+        const screen = await openDiscussion();
+        await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${waitingCard}-approve`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${waitingCard}-failure`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(waiting.answerText);
+    });
+
+    it.each([
+        { name: 'their own computer', computer: 'own' as const },
+        { name: 'a computer with Full access', computer: 'full' as const },
+        { name: 'a Restricted computer that answers directly', answerPolicy: 'when_addressed' as const },
+        { name: 'a Restricted computer with a model Session owned by another person', reviewer: 'model' as const, ownSession: false },
+    ])('asks nothing more for a Session on $name', async ({ name: _name, ...setup }) => {
+        const waiting = answerWaits(setup);
+        const screen = await openDiscussion();
+        await flushHookEffects();
+        await flushHookEffects();
+        expect(waiting.readsReplies()).toBe(0);
+        expect(screen.findHostByTestId(waitingCard)).toBeNull();
     });
 
     it('shows an unaccepted ask and retries its committed identity', async () => {
@@ -273,7 +483,9 @@ describe('DiscussionDetailsView visible read', () => {
         const { post } = installNetwork(() => [pending, otherPending]);
         const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
         await vi.waitFor(() => expect(viewableHumanMessages()).toHaveLength(2));
-        expect(screen.findHostByTestId(`session-discussion-participant-pending-${pending.id}-${participantSessionId}`)).not.toBeNull();
+        // This reader can't be told the Session's name, so the sentence says who it is in plain words.
+        await vi.waitFor(() => expect(screen.findHostByTestId(`session-discussion-participant-pending-${pending.id}-${participantSessionId}`)
+            ?.children.join('')).toBe('Your request is waiting to reach the agent.'));
         expect.soft(screen.findByTestId(`session-discussion-delivery-retry-${otherPending.id}`)).toBeNull();
         const { readRegisteredDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepositoryRegistry');
         const repository = readRegisteredDiscussionRepository(exactHomeBinding.scope, address);
@@ -348,8 +560,7 @@ describe('DiscussionDetailsView visible read', () => {
         const text = JSON.stringify(screen.findHostByTestId(`session-discussion-participant-failed-${failed.id}-${participantSessionId}`)?.children);
         expect(text).toContain(t(reasonKey));
         // An unknown outcome may have been posted, so it is never called a failure.
-        const failedCopy = t('session.collaboration.discussion.participantReturnFailed', {
-            participant: t('session.collaboration.discussion.heldParticipant') });
+        const failedCopy = t('session.collaboration.discussion.participantReturnFailed', { participant: null });
         if (code === 'outcome_unknown') expect(text).not.toContain(failedCopy);
         else expect(text).toContain(failedCopy);
     });
@@ -390,9 +601,9 @@ describe('DiscussionDetailsView visible read', () => {
     });
 
     it.each([
-        { name: 'a recent message', focus: 30, shown: [28, 29, 30], reveals: [] },
-        { name: 'a message above the loaded page', focus: 5, shown: [5, 28, 29, 30], reveals: [0] },
-    ])('opens the conversation around $name', async ({ focus, shown, reveals }) => {
+        { name: 'a recent message', focus: 29, shown: [28, 29, 30], reveals: [1], older: 30 },
+        { name: 'a message above the loaded page', focus: 5, shown: [5], reveals: [], older: 5 },
+    ])('opens the conversation around $name', async ({ focus, shown, reveals, older }) => {
         const rows = Array.from({ length: 30 }, (_, index) => message(index + 1, true));
         installNetwork(() => rows);
         const page = (messages: readonly DiscussionOpenedMessageV1[], hasMoreOlder: boolean) => ({ kind: 'succeeded', value: {
@@ -408,8 +619,163 @@ describe('DiscussionDetailsView visible read', () => {
         await vi.waitFor(() => expect(shownSeqs()).toEqual(shown));
         expect(scrollToIndex.mock.calls.map(([input]) => input.index)).toEqual(reveals);
         await act(async () => { (transcriptProps.current!.onStartReached as () => void)(); });
-        await vi.waitFor(() => expect(shownSeqs()).toEqual(rows.map(row => row.seq)));
+        await vi.waitFor(() => expect(shownSeqs()).toEqual(rows.slice(0, older).map(row => row.seq)));
         expect(scrollToIndex).toHaveBeenCalledTimes(reveals.length);
+    });
+
+    const displayedHistorySeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: { seq: number } }).message.seq);
+    const reportHistoryGeometry = async (contentHeight: number) => {
+        await act(async () => {
+            (transcriptProps.current?.onLayout as ((event: unknown) => void) | undefined)
+                ?.({ nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 300 } } });
+            (transcriptProps.current?.onContentSizeChange as ((width: number, height: number) => void) | undefined)
+                ?.(400, contentHeight);
+        });
+    };
+    const reachHistoryEdge = async (edge: 'onStartReached' | 'onEndReached') => {
+        await act(async () => { (transcriptProps.current?.[edge] as (() => void) | undefined)?.(); });
+    };
+
+    it('fills an exactly fitting linked comment window before scrolling for newer pages', async () => {
+        const rows = Array.from({ length: 16 }, (_, index) => message(index + 1, true));
+        const firstNewerPage = createDeferred<void>();
+        installNetwork(() => rows, rows.length);
+        const read = vi.fn(async (_discussionId: string, input: { afterSeq?: number; beforeSeq?: number; throughSeq?: number; messageId?: string } = {}) => {
+            if (input.afterSeq === 3) await firstNewerPage.promise;
+            const readable = rows.filter(row => row.seq <= (input.throughSeq ?? rows.length));
+            const messages = input.messageId ? readable.filter(row => row.id === input.messageId)
+                : input.afterSeq !== undefined ? readable.filter(row => row.seq > input.afterSeq!).slice(0, 3)
+                : readable.filter(row => row.seq < (input.beforeSeq ?? Infinity)).slice(-3);
+            return { kind: 'succeeded' as const, value: {
+                v: 1, serverId: address.serverId, discussionId: 'discussion-a', messages,
+                hasMoreOlder: !input.messageId && (messages[0]?.seq ?? 1) > 1, messageSeq: readable.length, incomplete: false,
+            } };
+        });
+        network.client!.read = read;
+        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />);
+        await vi.waitFor(() => expect(displayedHistorySeqs()).toEqual([3]));
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(transcriptProps.current?.frame).toMatchObject({ rendererOptions: { shortContentAt: 'start' } });
+
+        await reportHistoryGeometry(300);
+        expect(read.mock.calls.map(([, query]) => query?.afterSeq).filter(seq => seq !== undefined)).toEqual([3]);
+        await reportHistoryGeometry(294);
+        await reachHistoryEdge('onEndReached');
+        await reachHistoryEdge('onStartReached');
+        expect(read).toHaveBeenCalledTimes(3);
+        await act(async () => { firstNewerPage.resolve(); });
+        expect(displayedHistorySeqs()).toEqual([3, 4, 5, 6]);
+        expect(read).toHaveBeenCalledTimes(3);
+
+        await act(async () => { (transcriptProps.current?.onCommitLayoutEffect as (() => void) | undefined)?.(); });
+        expect(displayedHistorySeqs()).toEqual([3, 4, 5, 6, 7, 8, 9]);
+        await reportHistoryGeometry(600);
+        expect(read).toHaveBeenCalledTimes(4);
+        for (const end of [12, 16]) {
+            await reachHistoryEdge('onEndReached');
+            expect(displayedHistorySeqs()).toEqual(rows.slice(2, end).map(row => row.seq));
+        }
+        expect(transcriptProps.current?.onEndReached).toBeUndefined();
+        await reachHistoryEdge('onStartReached');
+        expect(displayedHistorySeqs()).toEqual(rows.map(row => row.seq));
+        expect(scrollToIndex).not.toHaveBeenCalled();
+        expect(scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it.each(['Try again', 'the next scroll'])('waits for %s after an older fill fails', async (recovery) => {
+        const rows = [1, 2, 3, 4, 5].map(seq => message(seq, true));
+        installNetwork(() => rows, rows.length);
+        let olderAttempts = 0;
+        const read = vi.fn(async (_discussionId: string, input: { beforeSeq?: number } = {}) => {
+            if (input.beforeSeq !== undefined && ++olderAttempts === 1) {
+                return { kind: 'failed' as const, errorCode: 'discussion_read_failed' };
+            }
+            return { kind: 'succeeded' as const, value: {
+                v: 1, serverId: address.serverId, discussionId: 'discussion-a',
+                messages: input.beforeSeq === undefined ? rows.slice(3) : rows.slice(0, 3),
+                hasMoreOlder: input.beforeSeq === undefined, messageSeq: rows.length, incomplete: false,
+            } };
+        });
+        network.client!.read = read;
+        const screen = await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-4' }} active standaloneSurface />);
+        await vi.waitFor(() => expect(displayedHistorySeqs()).toEqual([4, 5]));
+        expect(scrollToIndex).toHaveBeenCalledTimes(1);
+
+        await reportHistoryGeometry(250);
+        expect(olderAttempts).toBe(1);
+        expect(displayedHistorySeqs()).toEqual([4, 5]);
+        await reportHistoryGeometry(270);
+        expect(olderAttempts).toBe(1);
+
+        if (recovery === 'Try again') {
+            await screen.pressByTestIdAsync('session-discussion-freshness-action');
+        } else {
+            await reachHistoryEdge('onStartReached');
+        }
+        expect(displayedHistorySeqs()).toEqual([1, 2, 3, 4, 5]);
+        expect(olderAttempts).toBe(2);
+        expect(scrollToIndex).toHaveBeenCalledTimes(1);
+        expect(scrollToEnd).not.toHaveBeenCalled();
+    });
+
+    it('jumps to the newest comments across a linked gap and opens the old comment again on a fresh visit', async () => {
+        const recent = [14, 15, 16].map(seq => message(seq, true));
+        installNetwork(() => recent, 16, null, [message(3, true)]);
+        const read = network.client!.read;
+        const linked = <DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />;
+        const shownSeqs = () => viewableHumanMessages().map(({ item }) => (item as { message: DiscussionOpenedMessageV1 }).message.seq);
+        const screen = await renderScreen(linked);
+        await vi.waitFor(() => expect(shownSeqs()).toEqual([3]));
+
+        const jump = transcriptProps.current?.jumpToBottom as { onPress: () => void } | null | undefined;
+        expect(jump?.onPress).toBeTypeOf('function');
+        scrollToEnd.mockImplementation(() => expect(shownSeqs()).toEqual([14, 15, 16]));
+        await act(async () => { jump!.onPress(); });
+        expect(shownSeqs()).toEqual([14, 15, 16]);
+        expect(transcriptProps.current?.onEndReached).toBeUndefined();
+        expect(scrollToEnd).toHaveBeenCalled();
+        expect(read).toHaveBeenCalledTimes(2);
+
+        await screen.unmount();
+        await renderScreen(linked);
+        await vi.waitFor(() => expect(shownSeqs()).toEqual([3]));
+    });
+
+    it.each(['sent', 'failed'] as const)('shows a new post at the newest end across a linked gap as it sends and when it is %s', async (outcome) => {
+        const recent = [14, 15, 16].map(seq => message(seq, true));
+        const { post } = installNetwork(() => recent, 16, null, [message(3, true)]);
+        const response = createDeferred<void>();
+        post.mockImplementationOnce(async ({ localId, content }) => {
+            await response.promise;
+            if (outcome === 'failed') return { kind: 'failed', errorCode: 'discussion_invalid_mention' };
+            const committed = { ...message(17, true), localId, content, authorAccountId: 'viewer' };
+            recent.push(committed);
+            return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: committed, messageSeq: 17 } };
+        });
+        const screen = await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-3' }} active standaloneSurface />);
+        const shownMessages = () => viewableHumanMessages().map(({ item }) => (item as { message: DiscussionOpenedMessageV1 }).message);
+        await vi.waitFor(() => expect(shownMessages().map(row => row.seq)).toEqual([3]));
+        const content = buildDiscussionContentFromPendingText({ previousText: '', pendingText: 'A new comment', mentions: [] });
+        try {
+            await act(async () => { composerProps.current!.onSend(content); });
+            await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+            const localId = post.mock.calls[0]![0].localId;
+            expect(shownMessages().map(row => row.id)).toEqual(['message-14', 'message-15', 'message-16', localId]);
+            expect(shownMessages().at(-1)?.content).toEqual(content);
+            expect(screen.findHostByTestId(`session-discussion-message-status-${localId}`)).not.toBeNull();
+            expect(scrollToEnd).toHaveBeenCalled();
+
+            await act(async () => { response.resolve(); });
+            if (outcome === 'failed') {
+                await vi.waitFor(() => expect(screen.findByTestId('session-discussion-mutation-dismiss')).not.toBeNull());
+                expect(shownMessages().at(-1)).toMatchObject({ id: localId, content });
+            } else {
+                await vi.waitFor(() => expect(shownMessages().at(-1)).toMatchObject({ id: 'message-17', content }));
+                expect(screen.findHostByTestId(`session-discussion-message-status-${localId}`)).toBeNull();
+            }
+        } finally {
+            await act(async () => { response.resolve(); });
+        }
     });
 
     it('names a readable Session in the waiting preview of a submitted post', async () => {

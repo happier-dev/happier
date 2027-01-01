@@ -2,9 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -13,14 +11,14 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readTelemetryCollectorKeyPinsV1 } from '@happier-dev/deployments/telemetry';
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -1582,7 +1580,7 @@ describe('deployment scoped read transport', () => {
         const beforeDetail = homes.requests.filter(request => request.path === '/v1/artifacts/read').length;
         expect(await transport.readEnvironment(scope, environmentHeader.id, options)).toEqual({ ok: true, value: {
             environment: environmentHeader, content: detail.content, targetLinks: targetLinks.map(targetLink => ({ targetLink })),
-            controller: controllerAvailability,
+            controller: controllerAvailability, contentStorageMode: mode,
         } });
         expect(homes.requests.filter(request => request.path === '/v1/artifacts/read').slice(beforeDetail).map(request => request.input))
             .toEqual([{ artifactIds: [environmentHeader.contentArtifactId] }]);
@@ -1964,17 +1962,18 @@ describe('deployment scoped read transport', () => {
         const scope = { serverId, accountId };
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-        const xWingKey = new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(19);
-        const deliveredKeys = foreign?.differentKey ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25)) : keys;
-        const installationPublicKey = encodeBase64(deliveredKeys.publicKey);
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(17));
+        const xWingKey = installationXWingPublicKeyFixture(keys.publicKey);
+        const deliveredKeys = foreign?.differentKey ? installationKeyPairFixture(new Uint8Array(32).fill(25)) : keys;
+        const installationMlDsa65PublicKey = encodeBase64(deliveredKeys.publicKey, 'base64url');
         const access = { custodian: { accountId: foreign ? 'computer-custodian' : accountId, displayName: 'Owner' }, resourceMode: 'e2ee', accessState: 'ready', role: 'manage' } as const;
-        const machine = createMachineFixture({ id: machineId, installationId, installationPublicKey, access, storageMode: 'e2ee' });
-        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId, machine }), access, installationId, installationPublicKey,
+        const machine = createMachineFixture({ id: machineId, installationId, installationMlDsa65PublicKey, access, storageMode: 'e2ee',
+            metadata: createMachineMetadataFixture(machineMetadataKeysFixture(keys.publicKey)) });
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId, machine }), access, installationId, installationMlDsa65PublicKey,
             installationXWingPublicKey: encodeBase64(xWingKey, 'base64url'),
             ...(!foreign ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
                 contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(11)),
-                target: { homeId, accountId, machineId, installationId, installationPublicKey: keys.publicKey,
+                target: { homeId, accountId, machineId, installationId, installationMlDsa65PublicKey: keys.publicKey,
                     installationXWingPublicKey: xWingKey }, randomBytes: nacl.randomBytes,
             }) } : {}),
         };
@@ -1988,12 +1987,13 @@ describe('deployment scoped read transport', () => {
         const runtimeLink = detail.targetLinks[0]!.targetLink;
         const artifactId = runtimeLink.contentArtifactId;
         const artifactStore = homes.artifacts(serverId);
-        const collector = { machineId, installationId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.publicKey) };
+        const collector = { machineId, installationId, ...installationKeyFingerprintsFixture(keys.publicKey) };
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
             header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
             body: JSON.stringify({ ...detail.content,
                 ...(foreign ? { telemetryCollector: { machineId: foreign.savedMachineId,
-                    installationKeyFingerprint: collector.installationKeyFingerprint } } : {}) }) });
+                    installationKeyFingerprint: collector.installationKeyFingerprint,
+                    installationXWingKeyFingerprint: collector.installationXWingKeyFingerprint } } : {}) }) });
         await account.createArtifactDocument({ artifactId,
             header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
                 ...(alreadyPinned ? { telemetryCollectorPin: { environmentId: environment.id, collector } } : {}) },
@@ -2164,6 +2164,7 @@ describe('deployment scoped read transport', () => {
             environment: detail.environment,
             content: detail.content,
             targetLinks: [],
+            contentStorageMode: 'plain',
         } });
         const isDeploymentOrArtifact = (request: Readonly<{ path: string }>) =>
             request.path.startsWith('/v1/deployments/') || request.path.startsWith('/v1/artifacts');
@@ -2185,6 +2186,7 @@ describe('deployment scoped read transport', () => {
             environment: detail.environment,
             content: detail.content,
             targetLinks: [],
+            contentStorageMode: 'plain',
         } });
         const fallbackRequests = homes.requests.slice(beforeFallback).filter(isDeploymentOrArtifact);
         expect(fallbackRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
@@ -2235,6 +2237,7 @@ describe('deployment scoped read transport', () => {
             environment: detail.environment,
             content: detail.content,
             targetLinks: [],
+            contentStorageMode: 'plain',
         } });
         const retryRequests = homes.requests.slice(beforeRetry).filter(isDeploymentOrArtifact);
         const envGets = retryRequests.filter(request => request.path.startsWith(envPath));

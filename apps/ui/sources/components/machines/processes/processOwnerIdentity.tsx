@@ -40,10 +40,12 @@ export function describeProcessTitle(
 /**
  * What a row also is beyond its title, so two "node" or "Test runner" rows stay tellable apart: the part that tells it
  * from its siblings first (its command as delivered, redacted on the machine, else its native name), then its role in
- * words when the title doesn't say it ("playwright-mcp · MCP server", "vitest run payments", "scripts/seed.js").
+ * words when the title doesn't say it ("playwright-mcp · MCP server", "vitest run payments", "scripts/seed.js"). A row
+ * that prints its command beside this (`printed`) already names the program with it.
  */
 export function describeProcessIdentity(
   row: Pick<ProcessRowV1, 'role' | 'name' | 'browserEngine' | 'displayName' | 'command'>,
+  printed?: string,
 ): string | null {
   if (row.browserEngine) return null;
   const title = describeProcessTitle(row);
@@ -52,7 +54,8 @@ export function describeProcessIdentity(
   const own = command && command !== row.name ? (title === row.name && command.startsWith(`${row.name} `)
     ? command.slice(row.name.length + 1) : command) : row.name;
   const role = row.role ? t(`machineProcesses.roles.${row.role}`) : null;
-  const parts = [own, role].filter((part): part is string => !!part && part !== title);
+  const printedProgram = printed?.trim().split(/\s/u)[0]?.replace(/^.*[\\/]/u, '');
+  const parts = [printedProgram === own ? null : own, role].filter((part): part is string => !!part && part !== title);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
@@ -166,13 +169,29 @@ export function describeEndedOwner(owner: ProcessOwnerRefV1): string {
   }
 }
 
-/** Every owner's title through one session-title subscription (the store owner batches the reads). */
+/** Sessions' titles by row, through one subscription; a Session hidden while the screen is shared is just a session. */
+export function useProcessSessionTitles(
+  sessions: readonly Readonly<{ rowId: string; sessionId: string; serverId: string }>[],
+): ReadonlyMap<string, string> {
+  const language = usePreferredLanguage();
+  const isSessionVisible = useSessionRecordingVisibility();
+  const titles = useSessionDisplayTitles(sessions);
+  return React.useMemo(() => {
+    const byRow = new Map<string, string>();
+    sessions.forEach((session, index) => {
+      const title = isSessionVisible(session) ? titles[index] : t('machineProcesses.owners.session');
+      if (title) byRow.set(session.rowId, title);
+    });
+    return byRow;
+  }, [language, sessions, titles, isSessionVisible]);
+}
+
+/** Every owner's title: a Session's own, else its kind and root process. */
 export function useProcessOwnerTitles(
   owners: readonly OwnerRowV1[] | undefined,
   serverId: string,
 ): ReadonlyMap<string, string> {
   const language = usePreferredLanguage();
-  const isSessionVisible = useSessionRecordingVisibility();
   const sessions = React.useMemo(
     () =>
       (owners ?? []).flatMap((owner) =>
@@ -182,18 +201,14 @@ export function useProcessOwnerTitles(
       ),
     [owners, serverId],
   );
-  const titles = useSessionDisplayTitles(sessions);
+  const sessionTitles = useProcessSessionTitles(sessions);
   return React.useMemo(() => {
-    const byRow = new Map<string, string>();
-    sessions.forEach((session, index) => {
-      const title = isSessionVisible(session) ? titles[index] : t('machineProcesses.owners.session');
-      if (title) byRow.set(session.rowId, title);
-    });
+    const byRow = new Map(sessionTitles);
     for (const owner of owners ?? [])
       if (!byRow.has(owner.rowId))
         byRow.set(owner.rowId, describeOwnerFallbackTitle(owner));
     return byRow;
-  }, [language, owners, sessions, titles, isSessionVisible]);
+  }, [language, owners, sessionTitles]);
 }
 
 const OWNER_ICONS: Readonly<
@@ -297,6 +312,8 @@ export function processGlyphName(role: ProcessRowV1['role']): IconName | null {
 export type ProcessOwnerStatus = Readonly<{
   text: string;
   color: string | null;
+  /** The session waits for the person: the row says only that (lab machine-surfaces-1204 b1, b2). */
+  needsYou: boolean;
 }>;
 
 /**
@@ -313,8 +330,11 @@ export function useProcessOwnerStatus(
     subscribeToTranscript: false,
   });
   if (!status || !status.shouldShowStatus) return null;
+  // As the session list's short word: which kind of request it is reads in the session.
+  const needsYou = status.statusLabelKey === 'status.actionRequired' || status.statusLabelKey === 'status.permissionRequired';
   return {
-    text: status.statusText,
+    text: needsYou ? t('inbox.needsYou') : status.statusText,
+    needsYou,
     color: status.tone === 'neutral' ? null : status.statusColor,
   };
 }

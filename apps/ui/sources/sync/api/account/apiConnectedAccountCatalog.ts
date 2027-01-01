@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -35,6 +36,7 @@ import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protoco
 export type ConnectedAccountCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 export type ConnectedAccountCatalogMutationResponseV1 = ReturnType<typeof ConnectedAccountCatalogRowMutationResponseV1Schema.parse>;
 const CONNECTED_ACCOUNT_CATALOG_CACHE_NAMESPACE = 'connected-account-catalog-v1';
+const connectedAccountCatalogRowReadResponseV1Answer = answerReader(ConnectedAccountCatalogRowReadResponseV1Schema);
 const rowReads = createScopedResolutionSingleFlight<ReturnType<typeof ConnectedAccountCatalogRowReadResponseV1Schema.parse>>();
 
 function resolveConnectedAccountCatalogConditionalScope(context: ConnectedAccountCatalogAccountContext) {
@@ -108,7 +110,7 @@ export async function readConnectedAccountCatalogRowInContext(context: Connected
                     throw new ConnectedAccountCatalogOperationError(response.status === 401 ? 'unauthorized'
                         : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
                 }
-                const next = ConnectedAccountCatalogRowReadResponseV1Schema.parse(await response.json());
+                const next = connectedAccountCatalogRowReadResponseV1Answer.parse(await response.json());
                 if (canWriteCache()) {
                     const etag = response.headers?.get?.('etag')?.trim();
                     writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: next } : null);

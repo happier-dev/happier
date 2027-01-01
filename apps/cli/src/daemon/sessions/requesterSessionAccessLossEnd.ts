@@ -1,4 +1,4 @@
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionHostStopOptions } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { MachineAccessLossCustodyResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { logger } from '@/ui/logger';
@@ -70,7 +70,7 @@ export function createRequesterSessionAccessLossEnd(
       signal: AbortSignal,
     ): Promise<boolean>;
     /** The ordinary Stop owner for this exact runner; it borrows requester authority only where it remains. */
-    stopSession(tracked: TrackedSession, reason: SessionLifecycleStateReason | undefined): Promise<StopSessionResult>;
+    stopSession(tracked: TrackedSession, stop: Pick<SessionHostStopOptions, 'lifecycleStateReason' | 'endOpenRuns'>): Promise<StopSessionResult>;
     /** Admitted turns outlive the access-loss RPC; only daemon shutdown cancels the wait. */
     lifetimeSignal: AbortSignal;
   }>,
@@ -131,7 +131,7 @@ export function createRequesterSessionAccessLossEnd(
     if (waited && !restricted && (await ports.isRequesterAccessCurrent(atBoundary, signal).catch(() => false))) return 'retained';
     if (signal.aborted) return incomplete(sessionId, 'stop', 'daemon_stopping');
     let result: StopSessionResult;
-    try { result = await ports.stopSession(atBoundary, restricted ? undefined : 'machine_access_withdrawn'); }
+    try { result = await ports.stopSession(atBoundary, restricted ? { endOpenRuns: true } : { lifecycleStateReason: 'machine_access_withdrawn' }); }
     catch (error) { return incomplete(sessionId, 'stop', readCauseCode(error)); }
     return isTerminalHostPhysicallyRetiredStopResult(result) || result.status === 'not_found'
       ? 'ended'

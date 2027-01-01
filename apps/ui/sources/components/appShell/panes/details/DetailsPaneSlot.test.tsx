@@ -420,6 +420,24 @@ describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane render
         expect(screen.findAllHostsByTestId('entry.header.rule')).toHaveLength(0);
     });
 
+    it('leaves Close and the way to the list to the pane of another list it is shown in', async () => {
+        const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
+        function Publisher() {
+            const binding = useDetailsPaneSlotBinding();
+            return <>{binding?.renderDetailsPane({ open: true, title: 'Entry #2481', children: React.createElement('ItemBody'), onClose() {}, testID: 'entry-pane' })}</>;
+        }
+        const tasks = { hideLabel: 'Hide Tasks', showLabel: 'Show Tasks', identity: { name: 'Tasks' } };
+        const screen = await renderScreen(<HappierListDetailLayout testID="inbox" minListWidth={400} minDetailWidth={440} preferredListRatio={0.6} list={null} detail={
+            <AppPaneProvider><DetailsPaneSlotHost mainColumn={tasks}><Publisher /></DetailsPaneSlotHost></AppPaneProvider>
+        } />);
+        const box = screen.findHostByTestId('inbox');
+        await act(async () => box?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1112, height: 850 } } }));
+        expect(screen.getTextContent()).toContain('Entry #2481');
+        expect(screen.findByTestId('entry-pane.header.close')).toBeNull();
+        expect(screen.findByTestId('pane-main-restore-chip')).toBeNull();
+        expect(screen.findByTestId('pane-main-restore-fallback')).toBeNull();
+    });
+
     it('hands the header separate facts, so the line wraps between them, and keeps an equal facts line local', async () => {
         let frames = 0;
         let refresh: () => void = () => {};

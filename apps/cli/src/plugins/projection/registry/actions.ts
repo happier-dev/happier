@@ -21,3 +21,16 @@ export function readResolvedActionContribution(
 ): ResolvedActionContribution | null {
     return registry.actionsById?.get(buildQualifiedPluginContributionKey(identity)) ?? null;
 }
+
+/** Bind Action resolution to the registry's admitted index and withdrawn identities. */
+export function bindResolvedActionContribution(
+    registry: Pick<ResolvedContributionRegistry, 'actionsById' | 'disabledActionIdentitiesByPluginId'>,
+): NonNullable<ResolvedContributionRegistry['resolveActionContribution']> {
+    const disabled = new Set(Object.values(registry.disabledActionIdentitiesByPluginId ?? {}).flat().map(buildQualifiedPluginContributionKey));
+    return (identity) => {
+        const key = buildQualifiedPluginContributionKey(identity);
+        const action = registry.actionsById?.get(key);
+        if (action) return { status: 'available', action };
+        return disabled.has(key) ? { status: 'unavailable', errorCode: 'plugin_disabled' } : { status: 'unknown' };
+    };
+}

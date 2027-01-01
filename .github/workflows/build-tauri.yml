@@ -410,15 +410,18 @@ jobs:
             --mode plan --resume-artifacts-json "$RESUME_ARTIFACTS" \
             --resume-finalized-artifacts-json "$RESUME_FINALIZED_ARTIFACTS" --github-output "$GITHUB_OUTPUT"
 
-  build:
-    name: Build desktop candidate (${{ matrix.platform_key }})
+  prepare_web:
+    name: Export desktop web assets
     if: ${{ !inputs.publication_only && !inputs.use_prepared && !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.build_needed == 'true' }}
     timeout-minutes: 180
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-22.04
     needs: [resolve_source]
     permissions:
       contents: read
-    env:
+    outputs:
+      # A rerun of one matrix job uses the original successful producer output.
+      attempt: ${{ github.run_attempt }}
+    env: &desktop_build_env
       HAPPIER_EMBEDDED_POLICY_ENV: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
       EXPO_UNSTABLE_WEB_MODAL: "1"
       EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON: '{"accountService":{"url":"https://api.happier.dev"},"home":{"url":"https://api.happier.dev","webappUrl":"https://cloud.happier.dev"},"personalHome":{"value":"offer"}}'
@@ -426,22 +429,14 @@ jobs:
       # env normalizer fills the EXPO_PUBLIC_* names apps/ui reads for the production identity.
       POSTHOG_API_KEY: ${{ vars.POSTHOG_API_KEY }}
       SENTRY_DSN: ${{ vars.SENTRY_DSN }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.resolve_source.outputs.build_matrix) }}
     steps:
-      - name: Checkout candidate source
+      - &desktop_candidate_checkout
+        name: Checkout candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.resolve_source.outputs.source_sha }}
           fetch-depth: 1
           persist-credentials: false
-
-      - name: Setup Xcode (pin) (macOS only)
-        if: runner.os == 'macOS'
-        uses: ./.github/actions/setup-xcode
-        with:
-          xcode_version: "26.2"
 
       - name: Enforce trusted refs for manual dispatch
         run: |
@@ -457,19 +452,21 @@ jobs:
               ;;
           esac
 
-      - name: Setup Node
+      - &desktop_node
+        name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
 
-      - name: Setup Bun
+      - &desktop_bun
+        name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           no-cache: ${{ !(github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')) }}
           bun-version-file: apps/stack/scripts/provision/.bun-version
 
-
-      - name: Free Linux runner disk space
+      - &desktop_linux_disk
+        name: Free Linux runner disk space
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
@@ -484,24 +481,95 @@ jobs:
           sudo apt-get clean
           df -h /
 
-      # This workflow can also build a pinned source from before the boundary was introduced.
-      - if: hashFiles('.github/actions/omit-fsl-workspaces/action.yml') != ''
+      # Candidate sources can predate the optional workspace filter.
+      - &desktop_omit_fsl
+        if: hashFiles('.github/actions/omit-fsl-workspaces/action.yml') != ''
         uses: ./.github/actions/omit-fsl-workspaces
+
+      # Preparation alone peaked between 13.7 and 16.2 GB on workers.
+      - name: Add swap headroom for the desktop export peak
+        uses: ./.github/actions/add-swap
+
       - name: Install dependencies
         env:
           npm_config_production: "false"
           # Desktop builds should not require installing backend/CLI workspaces (which can pull native deps
           # that are flaky on Windows runners). Keep installs focused on UI + shared packages.
-          HAPPIER_INSTALL_SCOPE: "ui,protocol,session-core,agents,cli-common,peer-mediation,release-runtime,transfers,connection-supervisor,audio-stream-native,iroh-native,sherpa-native,terminal-native"
+          HAPPIER_INSTALL_SCOPE: &desktop_install_scope "ui,protocol,session-core,agents,cli-common,peer-mediation,release-runtime,transfers,connection-supervisor,audio-stream-native,iroh-native,sherpa-native,terminal-native"
           # Use the public npm registry for dependency installation.
-          # that can break long cross-platform build workflows.
           npm_config_registry: https://registry.npmjs.org
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
 
-      - name: Build internal packages (protocol, agents)
-        run: pnpm run build:packages
+      - name: Prepare desktop web export
+        env:
+          APP_ENV: ${{ inputs.environment }}
+          BUILD_VERSION: ${{ needs.resolve_source.outputs.build_version }}
+        run: |
+          set -euo pipefail
+          node scripts/pipeline/run.mjs tauri-build-updater-artifacts \
+            --environment "${APP_ENV}" \
+            --build-version "${BUILD_VERSION}" \
+            --web-only \
+            --secrets-source env
+          du -sh apps/ui/dist
+
+      - name: Upload desktop web export
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ format('tauri-web-{0}-{1}-{2}-{3}', github.run_attempt, needs.resolve_source.outputs.source_sha, inputs.environment, needs.resolve_source.outputs.build_version) }}
+          path: apps/ui/dist
+          include-hidden-files: true
+          compression-level: 6
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    name: Build desktop candidate (${{ matrix.platform_key }})
+    if: ${{ !cancelled() && needs.prepare_web.result == 'success' }}
+    timeout-minutes: 180
+    runs-on: ${{ matrix.os }}
+    needs: [resolve_source, prepare_web]
+    permissions:
+      contents: read
+    env: *desktop_build_env
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve_source.outputs.build_matrix) }}
+    steps:
+      - *desktop_candidate_checkout
+
+      - name: Setup Xcode (pin) (macOS only)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-xcode
+        with:
+          xcode_version: "26.2"
+
+      - *desktop_node
+
+      - *desktop_bun
+
+      - *desktop_linux_disk
+
+      - *desktop_omit_fsl
+
+      - name: Install dependencies
+        env:
+          npm_config_production: "false"
+          HAPPIER_INSTALL_SCOPE: *desktop_install_scope
+          npm_config_registry: https://registry.npmjs.org
+          HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+          HAPPIER_UI_POSTINSTALL_DEPENDENCIES_ONLY: "1"
+        uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          args: --frozen-lockfile
+
+      - name: Download exact desktop web export
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ format('tauri-web-{0}-{1}-{2}-{3}', needs.prepare_web.outputs.attempt, needs.resolve_source.outputs.source_sha, inputs.environment, needs.resolve_source.outputs.build_version) }}
+          path: apps/ui/dist
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c
@@ -521,6 +589,7 @@ jobs:
           cargo test --locked --manifest-path apps/ui/src-tauri/Cargo.toml
           --test background_command_test --test build_support_test
           --test capture_permissions_test --test desktop_uninstall_test
+          --test updater_signature_test
 
       - name: Build desktop candidate binary
         env:
@@ -536,6 +605,7 @@ jobs:
             --tauri-target "${TAURI_TARGET}" \
             --ui-dir "apps/ui" \
             --no-bundle \
+            --prepared-web \
             --secrets-source env
 
       - name: Pack bounded desktop candidate
@@ -569,10 +639,10 @@ jobs:
 
   finalize:
     name: Finalize desktop artifacts (${{ matrix.platform_key }})
-    if: ${{ !inputs.publication_only && !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    if: ${{ !inputs.publication_only && !inputs.preparation_only && !cancelled() && needs.resolve_source.result == 'success' && needs.resolve_source.outputs.retry_version == '' && needs.resolve_source.outputs.finalize_needed == 'true' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.prepare_web.result == 'skipped')) }}
     timeout-minutes: 240
     runs-on: ${{ matrix.os }}
-    needs: [resolve_source, build]
+    needs: [resolve_source, prepare_web, build]
     permissions:
       contents: read
       actions: read
@@ -677,9 +747,10 @@ jobs:
             --ui-dir "apps/ui" \
             --candidate-dir "dist/tauri/candidate/${PLATFORM_KEY}"
 
-      - name: Validate updater public key (production)
-        if: inputs.environment == 'production'
-        run: node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --config-path apps/ui/src-tauri/tauri.conf.json
+      - name: Validate updater public key
+        env:
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+        run: node scripts/pipeline/run.mjs tauri-validate-updater-pubkey --environment "$RELEASE_ENVIRONMENT"
 
       - name: Check private signing availability
         id: signing
@@ -935,6 +1006,8 @@ jobs:
           UI_VERSION: ${{ needs.resolve_source.outputs.ui_version }}
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
+          MINISIGN2_SECRET_KEY: ${{ secrets.MINISIGN2_SECRET_KEY }}
+          MINISIGN2_PASSPHRASE: ${{ secrets.MINISIGN2_PASSPHRASE }}
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs tauri-prepare-assets \
@@ -1155,5 +1228,4 @@ jobs:
             --prerelease false \
             --notes="$RELEASE_MESSAGE" \
             --release-message="$RELEASE_MESSAGE" \
-            --repo "$GH_REPO" \
-            --public-key scripts/release/installers/happier-release.pub
+            --repo "$GH_REPO"

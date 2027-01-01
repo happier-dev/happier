@@ -147,7 +147,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
                     targetServerUrl: 'https://home.example', targetAccountId: 'account-a', token: 'token', encryption: null },
                 request: async () => jsonResponse({
                     success: true, metadataLayoutVersion: 1,
-                    sharedMetadata: { version: 4 }, agentState: { version: agentStateVersion },
+                    sharedMetadata: { version: 4, futureHint: true }, agentState: { version: agentStateVersion },
                 }, 200),
                 release: async () => {},
             },
@@ -623,7 +623,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
             },
         },
         {
-            name: 'response carrying private extras',
+            name: 'success with an undeclared field',
             body: {
                 success: true,
                 metadata: {
@@ -632,11 +632,11 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
                 },
             },
             expected: {
-                result: 'error',
-                message: 'Invalid Session metadata tuple response',
+                result: 'success',
+                version: 4,
             },
         },
-    ])('strictly parses the conditioned layout-0 $name', async ({ body, expected }) => {
+    ])('reads the conditioned layout-0 $name', async ({ body, expected }) => {
         resolveContextSpy.mockResolvedValue({
             scope: 'active',
             timeoutMs: 4000,
@@ -717,13 +717,13 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         expect(createSocketSpy).not.toHaveBeenCalled();
     });
 
-    it('strictly parses a version conflict without returning ciphertext', async () => {
+    it('reads a version conflict from a newer Home without returning undeclared fields', async () => {
         resolveContextSpy.mockResolvedValue({ scope: 'active', timeoutMs: 5000 });
         createResolvedRequestSpy.mockReturnValue(resolvedRequestSpy);
         resolvedRequestSpy.mockResolvedValue(jsonResponse({
             code: 'session_metadata_version_conflict',
             metadataLayoutVersion: 1,
-            sharedMetadata: { version: 8 },
+            sharedMetadata: { version: 8, futureHint: true },
         }, 409));
 
         const { emitSessionMetadataUpdateWithServerScope } =
@@ -834,8 +834,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
             body: {
                 success: true,
                 metadataLayoutVersion: 1,
-                sharedMetadata: { version: 4 },
-                ownerMetadata: { ciphertext: 'must-not-cross' },
+                sharedMetadata: { version: '4' },
             },
         },
         {
@@ -844,7 +843,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
             body: {
                 code: 'session_metadata_version_conflict',
                 metadataLayoutVersion: 1,
-                sharedMetadata: { version: 4, ciphertext: 'must-not-cross' },
+                sharedMetadata: { version: '4' },
             },
         },
         {
@@ -876,6 +875,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         resolvedRequestSpy.mockResolvedValue(jsonResponse({
             error: 'Session metadata privacy upgrade required',
             code: 'metadata_privacy_upgrade_required',
+            futureRefusalField: true,
         }, 409));
         const { emitSessionMetadataUpdateWithServerScope } =
             await import('./emitSessionMetadataUpdateWithServerScope');
@@ -903,15 +903,6 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
     });
 
     it.each([
-        {
-            name: 'privacy refusal with a private extra',
-            status: 409,
-            body: {
-                error: 'Session metadata privacy upgrade required',
-                code: 'metadata_privacy_upgrade_required',
-                privateOwnerField: 'must-not-be-accepted',
-            },
-        },
         {
             name: 'privacy refusal missing its canonical error',
             status: 409,

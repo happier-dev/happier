@@ -25,6 +25,14 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import {
   CHANNELS_PLUGIN_ID,
+  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
+  CHANNEL_INGRESS_SUPERVISOR_ID_V1,
+  READ_CHANNEL_ANSWER_ROUTE_ACTION_ID,
+  ReadChannelAnswerRouteInputV1Schema,
+  ReadChannelAnswerRouteResultV1Schema,
+  SEND_CHANNEL_ANSWER_ACTION_ID,
+  SendChannelAnswerInputV1Schema,
+  SendChannelAnswerResultV1Schema,
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
@@ -53,6 +61,7 @@ import {
 
 import { deliverConversationAutomationResultForInvocation } from './automationResultDelivery.js';
 import { startConversationForInvocation } from './conversationStart.js';
+import { prepareSessionAnswerForInvocation, prepareSessionAnswerRouteReadForInvocation, readSessionAnswerRouteForInvocation, sendSessionAnswerForInvocation } from './sessionAnswer.js';
 import { listConversationConnectionsForInvocation, listConversationBindingsForInvocation,
   readConversationIngressAttentionForInvocation, readConversationDeliveryAttentionForInvocation,
   readConversationDeliveryForInvocation, listConversationBindingAutomationTargetsForInvocation } from './readActions.js';
@@ -144,7 +153,7 @@ import { SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1, SESSION_PULL_REQUEST_RELAT
   observeSessionPullRequestRelationsAction, readSessionPullRequestRelationsForInvocation } from './sessionPullRequestRelations.js';
 import { writeSessionPullRequestRelationForInvocation } from './sessionPullRequestRelationWrite.js';
 import { SESSION_PULL_REQUEST_NOTIFICATION_CATEGORY_ID } from './sessionPullRequestNotifications.js';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
+import { SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID, SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 import { CHANNEL_FILE_ATTACHMENT } from './channelAttachment.js';
 import { CHANNEL_FILE_ATTACHMENT_RUNTIME } from './channelAttachmentRuntime.js';
 import { INBOUND_CONVERSATION_NOTIFICATION_CATEGORY_ID } from './inboundConversationNotice.js';
@@ -362,6 +371,8 @@ type ChannelsActionSchemas = {
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryAttention;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead;
+  readonly [READ_CHANNEL_ANSWER_ROUTE_ACTION_ID]: { readonly title: string; readonly inputSchema: typeof ReadChannelAnswerRouteInputV1Schema; readonly resultSchema: typeof ReadChannelAnswerRouteResultV1Schema; };
+  readonly [SEND_CHANNEL_ANSWER_ACTION_ID]: { readonly title: string; readonly inputSchema: typeof SendChannelAnswerInputV1Schema; readonly resultSchema: typeof SendChannelAnswerResultV1Schema; };
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCreate;
@@ -511,7 +522,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         reason: 'Read current Channel connection and binding state.',
         scope: { enabled: true },
       }, {
-        id: 'bound-session',
+        id: CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
         capability: 'sessions',
         reason: 'Observe bound Session transcript and Permission changes for Channel delivery, and place inbound attachments in bound Sessions.',
         scope: { access: ['read', 'write'] },
@@ -522,7 +533,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       [CHANNEL_STATE_COLLECTION_ID]: CHANNEL_STATE_COLLECTION,
       [CHANNEL_DELIVERIES_COLLECTION_ID]: CHANNEL_DELIVERIES_COLLECTION,
     },
-    settings: { 'pull-request-watch': SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION },
+    settings: { [SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID]: SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION },
     events: {
       [CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1]: {
         declaration: {
@@ -708,6 +719,38 @@ function createChannelsPlugin(): ChannelsPlugin {
         title: { key: 'plugins.channels.actions.delivery.read-v1', fallback: 'Read conversation delivery' }, description: 'Reads exact custody status and current recovery revision without message content.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryForInvocation,
       },
+      [READ_CHANNEL_ANSWER_ROUTE_ACTION_ID]: {
+        title: { key: 'plugins.channels.actions.readAnswerRoute', fallback: 'Read conversation answer route' },
+        description: 'Reads the exact sending account and audience of an answer from the calling Session.',
+        inputSchema: ReadChannelAnswerRouteInputV1Schema,
+        resultSchema: ReadChannelAnswerRouteResultV1Schema,
+        surfaces: ['agent'],
+        placementBindings: ['primary'],
+        dangerLevel: 'safe',
+        readOnly: true,
+        toolExposure: { agent: 'discoverable_only' },
+        hostAccess: ['account-storage', 'bound-session'],
+        prepareApproval: prepareSessionAnswerRouteReadForInvocation,
+        run: readSessionAnswerRouteForInvocation,
+      },
+      [SEND_CHANNEL_ANSWER_ACTION_ID]: {
+        title: { key: 'plugins.channels.text.sendConversationAnswer', fallback: 'Send conversation answer' },
+        description: 'Sends an answer in a conversation linked to the calling Session. Use the accepted Session input localId to reply to a specific incoming message.',
+        inputSchema: SendChannelAnswerInputV1Schema,
+        resultSchema: SendChannelAnswerResultV1Schema,
+        changesAccount: true,
+        surfaces: ['agent'],
+        placementBindings: ['primary'],
+        dangerLevel: 'writesRemote',
+        confirmation: {
+          title: { key: 'plugins.channels.text.sendConversationAnswer', fallback: 'Send conversation answer' },
+          confirmLabel: { key: 'plugins.channels.text.send', fallback: 'Send' },
+          inputFields: [{ path: 'text', title: { key: 'plugins.channels.text.conversationAnswerText', fallback: 'Answer' }, editable: true }],
+        },
+        hostAccess: ['account-storage', 'bound-session'],
+        prepareApproval: prepareSessionAnswerForInvocation,
+        run: sendSessionAnswerForInvocation,
+      },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart,
         changesAccount: true,
@@ -717,7 +760,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         placementBindings: ['primary'], dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false },
         confirmation: { title: { key: 'plugins.channels.text.startThisConversationQuestion', fallback: 'Start this conversation?' }, body: { key: 'plugins.channels.text.thisSendsToTheConfiguredAudienceAnd', fallback: 'This sends to the configured audience and routes replies to the selected Session.' }, confirmLabel: { key: 'plugins.channels.text.send', fallback: 'Send' } },
-        hostAccess: ['account-storage', 'bound-session'], run: startConversationForInvocation,
+        hostAccess: ['account-storage', CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1], run: startConversationForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead,
@@ -1226,7 +1269,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         title: 'Ingest authenticated provider observation',
         description: 'Ingests one authenticated observation from a conversation provider.',
         surfaces: ['plugin'],
-        hostAccess: ['account-storage'],
+        hostAccess: ['account-storage', CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1],
         run: ingestConversationProviderObservationForInvocation,
       },
       [CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionsList]: {
@@ -1277,14 +1320,14 @@ function createChannelsPlugin(): ChannelsPlugin {
     // the built-in Work intake role, on by default like today.
     machineRoles: {
       intake: { title: { key: 'plugins.channels.text.channels', fallback: 'Channels' }, description: { key: 'plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis', fallback: 'Takes in messages and sends replies on this computer.' }, partOf: 'intake',
-        backgroundServices: ['ingress-supervisor', 'outward-delivery-supervisor'] },
+        backgroundServices: [CHANNEL_INGRESS_SUPERVISOR_ID_V1, 'outward-delivery-supervisor'] },
     },
     // Socket services remain provider-owned. The core owns the two persisted
     // work families: checkpointed ingress and retained outward delivery.
     backgroundServices: [
       {
         declaration: {
-          id: 'ingress-supervisor',
+          id: CHANNEL_INGRESS_SUPERVISOR_ID_V1,
           title: 'Conversation ingress supervisor',
         },
         runner: runConversationIngressSupervisor,

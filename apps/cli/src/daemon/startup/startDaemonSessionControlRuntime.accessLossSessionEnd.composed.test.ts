@@ -148,16 +148,17 @@ it.each([
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'pressed' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', guestStop: 'for_a_restart' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick' },
-  { turn: 'running', encryptionMode: 'plain', scoped: true, renewal: 'pick', pickThroughMachine: true },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, renewal: 'pick', pickThroughMachine: true, workflowPick: 'running' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', pickThroughMachine: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', pickThroughMachine: true },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', pickThroughMachine: true, plainMachine: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', boundaryRefused: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', restartDuringPick: 'shutdown' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', restartDuringPick: 'handover' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', missingRunnerAdmission: true },
   { turn: 'idle', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', missingRunnerAdmission: true },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', missingWorkKey: true },
-  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'stopped' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'stopped', workflowPick: 'stopped' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'refused_sign_in' },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'stopped' },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'pick', afterEnd: 'refused_sign_in' },
@@ -172,10 +173,12 @@ it.each([
     { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
   ] as const : []),
 ] as const)(
-  'ends a guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick, pick through RPC $pickThroughMachine) without using their Account sign-in',
-  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick, pickThroughMachine }: Readonly<{
+  'ends a guest Session ($turn, $encryptionMode, plain Machine $plainMachine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses, guest Stop $guestStop, renewal $renewal, missing runner admission $missingRunnerAdmission, missing work key $missingWorkKey, boundary refused $boundaryRefused, stalls on Stop $stallsOnStop, after end $afterEnd, restart during pick $restartDuringPick, pick through RPC $pickThroughMachine, Workflow switch $workflowPick) without using their Account sign-in',
+  async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses, guestStop, renewal, stallsOnStop, missingRunnerAdmission, missingWorkKey, boundaryRefused, afterEnd, restartDuringPick, pickThroughMachine, plainMachine, workflowPick }: Readonly<{
+    workflowPick?: 'running' | 'stopped';
     restartDuringPick?: 'shutdown' | 'handover';
     pickThroughMachine?: boolean;
+    plainMachine?: true;
     missingRunnerAdmission?: boolean;
     boundaryRefused?: boolean;
     missingWorkKey?: boolean;
@@ -183,6 +186,7 @@ it.each([
     afterEnd?: 'stopped' | 'refused_sign_in';
     ownerPresses?: 'stop' | 'kill'; guestStop?: 'pressed' | 'for_a_restart'; renewal?: 'wake' | 'auth_failure' | 'pick';
     stallsOnStop?: boolean }>) => {
+    const machineMode = plainMachine ? 'plain' : encryptionMode;
     await withConfiguredDaemonTestHome(
       { prefix: 'access-loss-session-end-', ...(stallsOnStop ?
         { env: { HAPPIER_DAEMON_STOP_SESSION_WAIT_FOR_EXIT_MS: '300' } } : {}) },
@@ -360,9 +364,9 @@ it.each([
         const rpc = new RpcHandlerManager({
           scopePrefix: 'machine',
           localMachineId: 'machine',
-          ...(encryptionMode === 'e2ee'
-            ? { encryptionMode, encryptionKey: machineKey, encryptionVariant: 'dataKey' as const }
-            : { encryptionMode }),
+          ...(machineMode === 'e2ee'
+            ? { encryptionMode: machineMode, encryptionKey: machineKey, encryptionVariant: 'dataKey' as const }
+            : { encryptionMode: machineMode }),
           logger: () => {},
           authorizeRequest: (request, source) =>
             authorizeMachineRpcRequest(request, {
@@ -528,6 +532,10 @@ it.each([
                   [selection[0]!.serviceId]: { source: 'connected', selection: 'profile', profileId: 'work' },
                   [teamService]: teamBinding,
                 } } } : {}),
+                ...(workflowPick ? { workflowConnectedServices: { v: 2, bindingsByServiceId: {
+                  [selection[0]!.serviceId]: { source: 'connected', selection: 'group', groupId: 'guest-pool' },
+                  [teamService]: teamBinding,
+                } } } : {}),
                 backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } },
               deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(homeDir, 'fixture-secret.key') }),
             });
@@ -568,6 +576,11 @@ it.each([
               started.push(options.scopedSessionReopen!.waitingMessageId); return { type: 'success', sessionId }; } });
           if (renewal) {
             const tokens: (string | undefined)[] = [];
+            const reopenedWorkflowBindings: NonNullable<TrackedSession['spawnOptions']>['workflowConnectedServices'][] = [];
+            const expectedWorkflowBindings = { v: 2, bindingsByServiceId: {
+              [selection[0]!.serviceId]: { source: 'connected', selection: 'profile', profileId: 'backup' },
+              [teamService]: teamBinding,
+            } };
             const checkedWaitingInput = Promise.withResolvers<void>();
             const replacesWaitingPick = servesRestartAdmission && encryptionMode === 'plain' && !restartDuringPick && !pickThroughMachine;
             const winningProfile = replacesWaitingPick ? 'third' : 'backup';
@@ -585,6 +598,7 @@ it.each([
                 const read = await readScopedSessionGrants(sessionHome, session, reopen.requester, choices);
                 if (!read || !('grants' in read)) throw new Error('The renewed Session grant did not open');
                 tokens.push(read.grants.connectedServices.get(selection[0]!.serviceId)?.content.payload.values.token);
+                if (workflowPick) reopenedWorkflowBindings.push(options.workflowConnectedServices);
                 started.push(reopen.waitingMessageId);
                 return { type: 'success', sessionId };
               },
@@ -597,12 +611,12 @@ it.each([
               const admitted = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
                 authorization: { kind: 'session.write' as const, sessionId, authority: 'sessionOwner' as const },
                 machineAdmission: { ...admittedTarget, actorAccountId: 'guest', custodianAccountId: 'owner',
-                  role: 'use' as const, encryptionMode },
+                  role: 'use' as const, encryptionMode: machineMode },
               };
               const pickAsPerson = async () => {
                 const method = `machine:${RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_SWITCH}`;
                 const callId = '0123456789abcdef0123456789abcdef';
-                const content: SocketRpcContent = encryptionMode === 'e2ee' ? { mode: 'e2ee', cipher: {
+                const content: SocketRpcContent = machineMode === 'e2ee' ? { mode: 'e2ee', cipher: {
                   encryptRaw: async value => encodeBase64(encrypt(machineKey, 'dataKey', value)),
                   decryptRaw: async value => decrypt(machineKey, 'dataKey', decodeBase64(value)),
                 } } : { mode: 'plain' };
@@ -612,7 +626,7 @@ it.each([
                   params,
                   authorization: admitted.authorization,
                   machineAdmission: { machineId: 'machine', installationId: installation.installationId,
-                    actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use', encryptionMode },
+                    actorAccountId: 'guest', custodianAccountId: 'owner', role: 'use', encryptionMode: machineMode },
                   callerAuthority: admitted.callerAuthority,
                 }, undefined, 'authenticated_home_socket');
                 return content.mode === 'e2ee' && typeof result === 'string'
@@ -654,10 +668,11 @@ it.each([
                   ...admitted, authorization: { ...admitted.authorization, sessionId: missingId },
                 })).toEqual({ ok: false, errorCode: 'session_not_found' });
 
-                if (afterEnd === 'refused_sign_in') {
+                if (afterEnd === 'refused_sign_in' || workflowPick === 'stopped') {
                   hasNextMessage = true;
                   await recoverWaitingSessionStart(sessionId);
                   expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: ['vendor-2'] });
+                  if (workflowPick) expect(reopenedWorkflowBindings).toEqual([expectedWorkflowBindings]);
                 }
                 return;
               }
@@ -668,6 +683,9 @@ it.each([
                 expect(await runtime.switchScopedSessionConnectedAccount(pick, admitted))
                   .toEqual({ ok: false, errorCode: SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED });
                 return;
+              }
+              if (plainMachine) {
+                expect(await pickAsPerson()).toMatchObject({ ok: false, errorCode: 'profile_action_required' });
               }
               if (boundaryRefused) {
                 const refusal = readActionFailureEnvelope(await runtime.switchScopedSessionConnectedAccount(pick, admitted));
@@ -865,6 +883,7 @@ it.each([
             await checkedWaitingInput.promise;
             expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toBeUndefined();
             expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: [replacesWaitingPick ? 'vendor-3' : 'vendor-2'] });
+            if (workflowPick) expect(reopenedWorkflowBindings).toEqual([expectedWorkflowBindings]);
             if (renewal === 'pick') {
               const kept = await readKeptScopedSession(sessionId);
               expect(kept?.respawn.connectedServices).toMatchObject({ bindingsByServiceId: {

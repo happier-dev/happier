@@ -11,6 +11,7 @@ import { describeTeamItemsLockedAfter } from './teamArtifactCustodyText';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalReviewV1Schema, deploymentRevisionShortLabelV1, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import type { CliApprovalRequestedHandler } from '@/session/actions/approvals/deferredResult';
 import type { SessionControlJsonEnvelope } from '@/cli/output/jsonEnvelope';
@@ -154,7 +155,14 @@ export async function presentCliActionApproval(
   const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure);
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   const decidedInApp = options.appOnly || await needsMachineOwnerApproval(options);
-  const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal('stderr');
+  const projectSetupInput = options.actionId === PROJECT_SETUP_SET_ACTION_ID_V1 ? options.getInput?.() : undefined;
+  const projectSetupReview = options.actionId === PROJECT_SETUP_SET_ACTION_ID_V1
+    && !decidedInApp && (projectSetupInput === undefined || readRecord(readRecord(projectSetupInput).intent).kind === 'addVariableNames')
+    ? readRecord(await readPreview?.()) : null;
+  const projectSetupIntent = readRecord(readRecord(projectSetupReview?.actionArgs ?? projectSetupInput).intent).kind;
+  const asksToAddVariableNames = options.actionId === PROJECT_SETUP_SET_ACTION_ID_V1 && projectSetupIntent === 'addVariableNames';
+  const approveWithoutPrompt = options.approve === true && !asksToAddVariableNames;
+  const asksHere = !decidedInApp && !approveWithoutPrompt && isInteractiveTerminal('stderr');
   const pointToApp = () => {
     if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app${options.pendingMessage ? `. ${options.pendingMessage}` : ''}`);
   };
@@ -165,7 +173,7 @@ export async function presentCliActionApproval(
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));
   else {
-    if (!asksHere && (decidedInApp || options.approve !== true)) pointToApp();
+    if (!asksHere && (decidedInApp || !approveWithoutPrompt)) pointToApp();
     if (erasure.success) for (const { name, memberCount } of erasure.data.sharedEnvironments) {
       console.error(`${terminalText(name)} will be deleted. ${memberCount} other ${memberCount === 1 ? 'member will' : 'members will'} lose access.`);
     }
@@ -180,13 +188,17 @@ export async function presentCliActionApproval(
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }
   if (decidedInApp) return;
-  let approve = options.approve === true;
+  let approve = approveWithoutPrompt;
   if (!approve) {
     // Only a person at this terminal decides here. Without one, or when the
     // prompt fails, the request stays open for another surface to decide.
     if (!asksHere) return;
     try {
-      const prompt = await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput, options.readTargetName);
+      const prompt = asksToAddVariableNames
+        ? typeof projectSetupReview?.summary === 'string'
+          ? [...projectSetupReview.summary.split('\n').map(line => terminalText(line)), '', 'Approve this Action?'].join('\n')
+          : undefined
+        : await describeApprovalPrompt(options.actionId, signal, readPreview, options.getInput, options.readTargetName);
       if (!prompt) { pointToApp(); return; }
       // Settled elsewhere meanwhile: no question is left to ask.
       signal.throwIfAborted();

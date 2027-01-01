@@ -49,6 +49,22 @@ describe('applyTranscriptObservationMetadata', () => {
         expect(target.messageActionReference).toEqual(replacementReference);
     });
 
+    it('classifies an opaque reaction admission receipt without parsing each transcript row', () => {
+        const target = {};
+        applyTranscriptObservationMetadata(target, { inputAdmissionReceipt: { issuer: 'authenticatedAccount', eventKind: 'reaction' } });
+        expect(target).toEqual({ reactionWakeAdmitted: true });
+        for (const receipt of [
+            { issuer: 'authenticatedAccount', eventKind: 'other' },
+            { issuer: 'other', eventKind: 'reaction' },
+            null,
+            'reaction',
+        ]) {
+            const next = {};
+            applyTranscriptObservationMetadata(next, { inputAdmissionReceipt: receipt });
+            expect(next).toEqual({});
+        }
+    });
+
     it('keeps the compatibility adapter callable while using strict protocol classification', () => {
         expect(isRecoveredHistoryTranscriptObservation({
             transcriptObservationProvenance: { kind: 'non_dependent', source: 'history' },

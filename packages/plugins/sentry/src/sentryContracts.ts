@@ -5,9 +5,9 @@
 
 import { TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
 
-import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { SENTRY_ISSUE_SCAN_ACTION_ID, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
-export const SENTRY_PLUGIN_ID = 'happier.sentry';
+export { SENTRY_PLUGIN_ID, SENTRY_CONTRIBUTION_ID, SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT } from '@happier-dev/triage-protocol/v1';
 export const SENTRY_CONNECTED_ACCOUNT_ID = 'sentry-account';
 export const SENTRY_CONNECTED_ACCOUNT_PURPOSE = 'sentry-account-use';
 /**
@@ -27,7 +27,6 @@ export const SENTRY_CONNECTED_ACCOUNT_PURPOSE = 'sentry-account-use';
  */
 export const SENTRY_CLOUD_NETWORK_HOST_ACCESS_ID = 'sentry-cloud-api';
 export const SENTRY_ACCOUNT_NETWORK_HOST_ACCESS_ID = 'sentry-account-api';
-export const SENTRY_CONTRIBUTION_ID = 'sentry-issues';
 export const SENTRY_ENTRY_KIND_ID = 'error-issue';
 /** Reserved evidence identity pending the approved projection-size amendment. */
 export const SENTRY_EVIDENCE_REFERENCE_ID = 'sentry-evidence';
@@ -56,7 +55,7 @@ export const SENTRY_ACTION_IDS = Object.freeze({
   resetIssueEvent: 'automation/reset-issue-transition-v1',
   listInstances: 'sentry/list-instances',
   listScopeUnits: 'sentry/list-projects',
-  scan: 'sentry/scan-issues',
+  scan: SENTRY_ISSUE_SCAN_ACTION_ID,
   get: 'sentry/get-issue',
   resolve: 'sentry/resolve-issue',
   archive: 'sentry/archive-issue',
@@ -88,8 +87,6 @@ export function isSentryCloudRegion(value: unknown): value is SentryCloudRegionV
   return typeof value === 'string' && Object.hasOwn(SENTRY_CLOUD_REGION_ORIGINS, value);
 }
 
-/** `[SCHEMA]` the organization issues list caps `limit` at 100. */
-export const SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT = 100;
 /** `[SCHEMA]` `per_page` maximum on the organization listing. */
 export const SENTRY_ORGANIZATIONS_PAGE_SIZE = 100;
 /** Organization projects API documents a maximum `per_page` of 100. */

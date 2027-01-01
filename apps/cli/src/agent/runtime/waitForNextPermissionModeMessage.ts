@@ -1,4 +1,5 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import type {
   MessageBatch,
@@ -56,9 +57,21 @@ export function createSessionProviderInputConsumerSessionAdapter(
     ...(materializeNextPendingMessageSafely
       ? { materializeNextPendingMessageSafely: (materializeOpts) => materializeNextPendingMessageSafely.call(session, materializeOpts) }
       : {}),
+    ...(session.returnInputForPreparation
+      ? { returnInputForPreparation: (localId, claimUpdatedAt, signal) =>
+          session.returnInputForPreparation(localId, claimUpdatedAt, signal) }
+      : {}),
     getMetadataSnapshot: () => session.getMetadataSnapshot(),
     getPendingMessageEditHoldIds: () => session.getPendingMessageEditHoldIds?.() ?? null,
     getAgentStateSnapshot: () => session.getAgentStateSnapshot(),
+    publishCollectionDeadline: collectUntilMs => {
+      updateAgentStateBestEffort(session, state => {
+        if (state.collectUntilMs === collectUntilMs) return state;
+        if (collectUntilMs !== undefined) return { ...state, collectUntilMs };
+        const { collectUntilMs: _elapsedDeadline, ...remainingState } = state;
+        return remainingState;
+      }, '[INPUT-CONSUMER]', 'pending collection deadline');
+    },
     readSubagentLiveWork: () => hostSubagentStore.readLiveWork(session.sessionId),
     subscribeSubagentLiveWork: listener => hostSubagentStore.subscribeLiveWork(session.sessionId, listener),
     getPendingQueueState: () => session.getPendingQueueState(),
@@ -68,8 +81,10 @@ export function createSessionProviderInputConsumerSessionAdapter(
       session.shouldAttemptPendingMaterialization?.() ?? true,
     holdsOnlyUndispatchedProviderInput: localIds => session.holdsOnlyUndispatchedProviderInput?.(localIds) ?? false,
     hasPendingProviderInput: () => {
+      // A claim verifies the retained IDs at this pending version. A local count can survive a replacement.
       const state = session.getPendingQueueState?.();
-      return state?.known === true && state.pendingCount > 0;
+      return state?.known === true && state.pendingCount > 0
+        && session.hasOnlyRetainedPendingContext?.(state) !== true;
     },
     ...(session.reconcilePendingProviderInputCustodyBeforeMaterialization
       ? {

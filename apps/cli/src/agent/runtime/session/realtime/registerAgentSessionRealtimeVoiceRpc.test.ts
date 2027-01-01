@@ -158,6 +158,7 @@ function register(
     retirementSignal?: AbortSignal;
     resolveRetirementSignal?: () => AbortSignal | null;
     resolvePromptPreparation?: (input: Readonly<{ sessionId: string; signal?: AbortSignal }>) => Promise<VoicePromptPreparation>;
+    admitNativeInput?: Parameters<typeof registerAgentSessionRealtimeVoiceRpc>[0]['admitNativeInput'];
   }>,
 ) {
   const handlers = new Map<string, Handler>();
@@ -179,6 +180,7 @@ function register(
     isOccurrenceCurrent: options?.isOccurrenceCurrent ?? (() => true),
     resolveProviderOccurrenceId: () => 'provider-generation-1',
     ...(options?.resolvePromptPreparation ? { resolvePromptPreparation: options.resolvePromptPreparation } : {}),
+    ...(options?.admitNativeInput ? { admitNativeInput: options.admitNativeInput } : {}),
     resolveRetirementSignal: options?.resolveRetirementSignal
       ?? (() => options?.retirementSignal ?? null),
     resolveConversation: ({ runtime: candidate, provider }) => (
@@ -647,6 +649,30 @@ describe('Agent-session realtime Voice session RPC', () => {
       status: 'terminal',
       event: { kind: 'terminal', reason: 'error' },
     });
+  });
+
+  it('answers busy on a second device while the first one still talks, and starts there after the first ended', async () => {
+    const fixture = runtimeFixture();
+    let held = false;
+    const handlers = register(fixture.runtime, undefined, {
+      admitNativeInput: async () => {
+        if (held) throw new Error('native_input_already_held');
+        held = true;
+        return { dispose: async () => { held = false; } };
+      },
+    });
+    onTestFinished(() => handlers.dispose());
+    const start = (applicationAttemptId: string) => handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_START)!({
+      v: 1, provider: providerRef, applicationAttemptId, transport: { kind: 'webrtc', offerSdp: 'v=0\r\n' },
+    });
+    const first = start('phone');
+    await expect(start('desktop')).resolves.toEqual({ ok: true, status: 'busy' });
+    await expect(first).resolves.toMatchObject({ ok: true, status: 'started' });
+    await expect(start('desktop')).resolves.toEqual({ ok: true, status: 'busy' });
+    expect(fixture.handle.stop).not.toHaveBeenCalled();
+
+    await handlers.get(SESSION_RPC_METHODS.SESSION_AGENT_REALTIME_STOP)!({ v: 1, provider: providerRef, applicationAttemptId: 'phone' });
+    await expect(start('desktop')).resolves.toMatchObject({ ok: true, status: 'started' });
   });
 
   it('fences concurrent starts before the upstream start promise settles', async () => {

@@ -1,3 +1,4 @@
+import type { ReplaceFindingContext } from '../databaseFindings/openWorktreeDatabaseFindingPublication';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { DatabaseConnectionUrlError, parseDatabaseConnectionUrl } from '@happier-dev/databases';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -50,7 +51,8 @@ import { DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceNativePrer
     LocalServiceStartApprovalReviewV1Schema, type LocalServiceStartApprovalReviewV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { PROJECT_SERVICE_RESTART_START_ROLE, stopProjectManagedService, type PrepareRestartProjectManagedService, type RestartProjectManagedService } from '../actions/executor';
+import { PROJECT_SERVICE_RESTART_START_ROLE } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { stopProjectManagedService, type PrepareRestartProjectManagedService, type RestartProjectManagedService } from '../actions/executor';
 import { createProjectServiceDeclarationTargetIdV1, LocalServiceManagedServiceActionTargetV1Schema, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { SessionTerminalViewTargetV1Schema } from '@happier-dev/protocol/terminal';
 import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspaceSyncPreparation';
@@ -1098,6 +1100,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
             const spawnManagedService = current.runtime.terminalSessions.spawnManagedService;
             if (interactive && !spawnManagedService) throw new ServiceStartRefusal('terminal_unavailable');
             context.operationProgress?.update({ phase: 'starting', label: 'Starting service' });
+            const findingContexts: ReplaceFindingContext[] = [];
             const prepareServiceEnvironment = async (signal: AbortSignal, restoring = false) => {
                 const selection = current.declaration.selection;
                 const runtimeInputs = await prepareProjectWorktreeRuntime({ workspace: current.plan.workspace,
@@ -1129,7 +1132,7 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                             { ...context, machineAdmission: reviewInputs.ingress.machineAdmission,
                                 verifyMachineAdmissionCurrent: reviewInputs.ingress.verifyMachineAdmissionCurrent,
                                 callerInputAuthorization: reviewInputs.ingress.callerInputAuthorization,
-                                signal }),
+                                signal }, replace => findingContexts.push(replace)),
                     } } : {}),
                 });
                 if (preparedEnvironment.kind === 'refused') {
@@ -1255,6 +1258,11 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     return async () => { await prepared.releaseServiceEnvironment?.(); };
                 },
                 authorizeLaunch,
+                replaceFindingContext(start) {
+                    let updated = false;
+                    for (const replace of findingContexts) if (replace(start)) updated = true;
+                    return updated;
+                },
             });
             const currentTarget = { kind: 'managed_service' as const, managedServiceId: handle.instanceId,
                 machineId: handle.workspace.machineId, workspaceId: handle.workspace.id, cwd: handle.cwd, declaration: handle.declaration };
@@ -1276,9 +1284,11 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
     }
     const prepareRestartManagedService: PrepareRestartProjectManagedService = async (request, handle, execution) => {
         if (handle.kind !== 'workspace') return { status: 'denied', reasonCode: 'workspace_service_required' };
+        const approvedStart = execution.actionContext.nativeServiceStartApproval;
+        const expectedEffectDigest = request.expectedEffectDigest ?? approvedStart?.request.expectedEffectDigest;
         const start: DaemonLocalServiceLauncherStartRequestV1 = {
             ...buildProjectManagedServiceStartRequest(handle),
-            ...(request.expectedEffectDigest ? { expectedEffectDigest: request.expectedEffectDigest } : {}),
+            ...(expectedEffectDigest ? { expectedEffectDigest } : {}),
             ...(request.choice ? { choice: request.choice } : {}),
         };
         // Fresh source/effect/placement review precedes disruption. Stop never authorizes replacement.
@@ -1290,10 +1300,10 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                 ...(details && 'reviewedEffectDigest' in details && typeof details.reviewedEffectDigest === 'string'
                     ? { reviewedEffectDigest: details.reviewedEffectDigest } : {}) };
         }
-        const childInput = { ...start, expectedEffectDigest: preparedReview.reviewedEffectDigest };
-        const review = { ...preparedReview, request: childInput };
+        const review = approvedStart ?? { ...preparedReview,
+            request: { ...start, expectedEffectDigest: preparedReview.reviewedEffectDigest } };
         return { children: [{ action: 'localServices.launcher.start', role: PROJECT_SERVICE_RESTART_START_ROLE,
-            input: projectNativeJsonValueForTransport(childInput) }],
+            input: projectNativeJsonValueForTransport(review.request) }],
             approvalPreview: projectNativeJsonValueForTransport({ serviceStartReview: review }),
             prepareExecutionContext: async context => ({ ...context, nativeServiceStartApproval: review }) };
     };

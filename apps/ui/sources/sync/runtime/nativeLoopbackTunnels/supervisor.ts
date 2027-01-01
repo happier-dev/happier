@@ -12,6 +12,7 @@ import type {
     LoopbackTunnelRequest,
     LoopbackTunnelSupervisor,
     LoopbackTunnelSupervisorOptions,
+    RecoverLoopbackTunnelProbe,
 } from './types';
 
 const DEFAULT_FAILURE_CODES: Required<LoopbackTunnelFailureCodes> = {
@@ -301,7 +302,10 @@ export function createLoopbackTunnelSupervisor<
         store.removeReleasedLease(leaseId);
     }
 
-    async function verifyAcquiredTunnel(key: string, lease: Lease, request: Request, signal?: AbortSignal): Promise<Lease> {
+    async function verifyAcquiredTunnel(
+        key: string, lease: Lease, request: Request, signal?: AbortSignal,
+        recoverProbe?: RecoverLoopbackTunnelProbe<Request>,
+    ): Promise<Lease> {
         const acquired = store.getByKey(key);
         if (!acquired?.nativeTunnelId || acquired.lease.leaseId !== lease.leaseId || !lease.localUrl) {
             throw new Error(failureCodes.staleGeneration);
@@ -313,7 +317,18 @@ export function createLoopbackTunnelSupervisor<
                 && input.buildVerificationKey?.(acquired.request) === input.buildVerificationKey?.(request)) {
                 return acquired.lease;
             }
-            const result = await runBoundedProbe(lease.localUrl, request, signal);
+            let result = await runBoundedProbe(lease.localUrl, request, signal);
+            if (!result.ok && recoverProbe) {
+                // Keep this acquisition's reference through recovery. Its exchange
+                // can still commit after a probe deadline or admission cancellation.
+                const recovered = await recoverProbe(lease.localUrl, result);
+                if ('request' in recovered) {
+                    request = recovered.request;
+                    result = await runBoundedProbe(lease.localUrl, request, signal);
+                } else {
+                    result = recovered.failure;
+                }
+            }
             throwIfAborted(signal);
             assertNotRetiring(key);
             const current = store.getByKey(key);
@@ -387,7 +402,7 @@ export function createLoopbackTunnelSupervisor<
     }
 
     return {
-        async ensureTunnel(request, signal) {
+        async ensureTunnel(request, signal, recoverProbe) {
             throwIfAborted(signal);
             if (admissionClosed) throw new Error(failureCodes.disposed);
             if (store.isSuspended()) throw new Error(failureCodes.suspended);
@@ -399,7 +414,7 @@ export function createLoopbackTunnelSupervisor<
                 const lease = await waitForAcquisition(key, inFlight, reserved, signal);
                 assertNotRetiring(key);
                 if (reserved || store.retain(key)) {
-                    return input.buildVerificationKey ? await verifyAcquiredTunnel(key, lease, request, signal) : lease;
+                    return input.buildVerificationKey ? await verifyAcquiredTunnel(key, lease, request, signal, recoverProbe) : lease;
                 }
                 // Every other holder released it meanwhile: acquire it afresh below.
             }
@@ -577,7 +592,7 @@ export function createLoopbackTunnelSupervisor<
             void startPromise.then(forgetCompleted, forgetCompleted);
             const lease = await waitForAcquisition(key, acquisition, true, signal);
             assertNotRetiring(key);
-            return input.buildVerificationKey ? await verifyAcquiredTunnel(key, lease, request, signal) : lease;
+            return input.buildVerificationKey ? await verifyAcquiredTunnel(key, lease, request, signal, recoverProbe) : lease;
         },
         listTunnels: () => store.snapshot(),
         canUseTunnel(key, leaseId, localUrl) {

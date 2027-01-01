@@ -16,6 +16,8 @@ import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema } fr
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { createSessionPullRequestOperationsBinding } from '../sessions/testkit/sessionPullRequestOperations.test-support.js';
+import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sessions/sessionPullRequestResourceId.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 
@@ -71,6 +73,81 @@ it('settles an unavailable resource and offers its exact external URL', async ()
   expect(opened).toEqual([url]);
   expect(resolutions).toEqual([{ v: 1, resource: { kind: 'pullRequest', url } }]);
   expect(locations).toEqual([`resource/${encodeURIComponent(JSON.stringify({ kind: 'pullRequest', url }))}`]);
+});
+
+it('reads an open pull request again when its Session status changes, and only then', async () => {
+  const { collections, control } = createTestkitCorpusCollections();
+  const { configuredInstance, descriptor, getResult } = createTriageSourceV1Fixture();
+  if (getResult.kind !== 'present') throw new Error('Expected a present fixture');
+  const source = configuredInstance.instance.source;
+  control.sourceInstances.seed(toCorpusStoredValue({
+    instanceTag: 'a'.repeat(43), sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: configuredInstance,
+  }));
+  const resolveResource = createTriageResolveResourceActionHandler();
+  const reobserve = createTriageReobserveEntryActionHandler();
+  let title = 'Blocked by a conflict';
+  let sourceReads = 0;
+  // Only Account storage, hosted source contribution handles and source replies are supplied by the test.
+  const sourceContext = { services: {
+    storage: { account: { collection: () => collections.sourceInstances } },
+    targetedContributions: { observeForSelf: () => ({
+      readCurrent: async () => ({ contributions: [{ contributor: { pluginId: source.pluginId, contributionId: source.localId },
+        descriptor, operations: { resolveResource: 'resolve', get: 'get' } }] }),
+      dispose: () => {},
+    }) },
+    actions: { executeAdmittedTargetedOperation: async (operation: unknown) => {
+      if (operation === 'resolve') return { kind: 'resolved', localRef: getResult.localRef, locator: getResult.locator };
+      sourceReads += 1;
+      return { ...getResult, snapshot: { ...getResult.snapshot, title } };
+    } },
+  } };
+  const binding = createSessionPullRequestOperationsBinding();
+  if (binding.nativeStatus.kind !== 'current') throw new Error('Expected native status');
+  const native = binding.nativeStatus;
+  let version = 0;
+  let status: typeof native = native;
+  const digest = () => `sha256:${String(version).repeat(64)}`;
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'resource-follows', mountNonce: 'resource-1' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: createSurfaceContextFixture({ target: { kind: 'session', sessionId: 'session-1' },
+        mount: { kind: 'destination', destination: { pluginId: 'happier.triage', localId: 'resource-details' }, container: 'detailsTab', instanceKey: getResult.locator.webUrl! } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      launchInput: { resource: { kind: 'pullRequest', url: getResult.locator.webUrl! } },
+      handlers: {
+        readResource: () => ({ contentType: 'application/json', digest: digest(), bytes: new TextEncoder().encode(JSON.stringify({
+          kind: 'ready', sessionId: 'session-1', pullRequests: [{ ...binding, nativeStatus: status }] })) }),
+        watchResource: () => ({ digest: digest() }),
+        executeAction: async ({ action, input }) => {
+          const id = typeof action === 'string' ? action : action.localId;
+          const context = { ...sourceContext, signal: new AbortController().signal } as unknown as TriageDataActionContext;
+          if (id === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) return resolveResource(TriageResolveResourceActionInputV1Schema.parse(input), context);
+          if (id === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) return reobserve(TriageReobserveEntryInputV1Schema.parse(input), context);
+          throw new Error(`Unexpected action: ${id}`);
+        },
+      },
+    });
+  });
+  mounted.push(fixture);
+  expect(document.body.textContent).toContain('Blocked by a conflict');
+  const publish = async (next: typeof native) => {
+    status = next;
+    version += 1;
+    await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest()); });
+  };
+  const readsAtOpening = sourceReads;
+  // The same facts, checked again, are not a change.
+  await publish({ ...native, checkedAtMs: 200, value: { ...native.value, observedAtMs: 199 } });
+  expect(sourceReads).toBe(readsAtOpening);
+
+  title = 'Ready to merge';
+  await publish({ ...native, checkedAtMs: 300, value: { ...native.value, observedAtMs: 299,
+    branch: { head: 'topic', base: 'main', headRevision: 'b'.repeat(40) } } });
+  expect(sourceReads).toBe(readsAtOpening + 1);
+  expect(document.body.textContent).toContain('Ready to merge');
 });
 
 it('shows how to connect a repository and reads the PR after retry', async () => {

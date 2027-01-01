@@ -9,7 +9,7 @@ import {
 import { t } from '@/text';
 import { isTeamCredentialShareAgainReason, teamCredentialOwnerHandoffLabel, teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 
-import { presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
+import { isSessionSharedModelAccessRemoved, presentSessionTeamCredentialBindingRejection, readExecutionRunTeamCredentialRejection } from './sessionRuntimeIssuePresentation';
 
 export type SessionTeamCredentialDenialPresentation = Readonly<{
     kind: 'team-credential-denied';
@@ -18,6 +18,8 @@ export type SessionTeamCredentialDenialPresentation = Readonly<{
     resourceId: string | null;
     title: string;
     body?: string;
+    /** The refusal in one line, for a place that shows no second text: the title, and its reason where the title isn't one. */
+    line: string;
     actionLabel: string;
 }>;
 
@@ -53,7 +55,7 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         // Shared history keeps only the closed code, without the lender's own state.
         ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.code).data;
     // A refused message means this person can no longer use the credential, whoever manages it.
-    const bindingReason = reason === 'access_removed' || reason === 'resource_forbidden' ? 'access_removed'
+    const bindingReason = isSessionSharedModelAccessRemoved(issue.code, issue) ? 'access_removed'
         : reason === undefined
             ? readExecutionRunTeamCredentialRejection(issue.failureCause?.code, issue.failureCause?.providerErrorCode)?.reason
             : undefined;
@@ -73,14 +75,17 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         usageLimit?.remaining === undefined ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),
         usageLimit === null ? null : formatLimitResetUtc(usageLimit.resetsAtUtc),
     ].filter((part): part is string => Boolean(part));
+    const title = reconnect?.title ?? shareTitle ?? t(reason === 'broker_unavailable'
+        ? 'teams.credentials.sessionBrokerUnreachableTitle'
+        : 'teams.credentials.sessionDeniedTitle');
+    const body = details.join(' · ');
     return {
         kind: 'team-credential-denied',
         action: 'choose-model',
         resourceId,
-        title: reconnect?.title ?? shareTitle ?? t(reason === 'broker_unavailable'
-            ? 'teams.credentials.sessionBrokerUnreachableTitle'
-            : 'teams.credentials.sessionDeniedTitle'),
-        ...(details.length > 0 ? { body: details.join(' · ') } : {}),
+        title,
+        ...(body ? { body } : {}),
+        line: shareTitle || !body ? title : `${title} · ${body}`,
         actionLabel: t('session.providerBinding.chooseModelAction'),
     };
 }

@@ -13,6 +13,12 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import {
+  createConnectedAccountPurposePort,
+  type ConnectedAccountPurposePortSelection,
+} from '../../../../cli-common/src/connectedAccounts/purposeBinding.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol';
 import { createSensitiveDiagnosticTextRedactor } from '@happier-dev/protocol/bugs/reports/redaction';
 import { projectTargetActionFailure } from '../../../../cli-common/src/plugins/registration/actionFailureProjection.js';
@@ -27,6 +33,7 @@ import { GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_TRIAGE_ACTION_IDS } from './co
 import type { GitlabConnectedAccounts, GitlabHttpResponse } from './http/gitlabClient.js';
 import { createGitlabResponseHeaders } from './http/gitlabHeaders.js';
 import { getGitlabTriageEntry } from './sourceGet.js';
+import { listGitlabTriageInstances } from './sourceInstances.js';
 import { scanGitlabTriageSource } from './sourceScan.js';
 
 const NOW_MS = 1_764_000_000_000;
@@ -364,6 +371,35 @@ it('searches the exact self-managed base through Account activation without a Ma
   } finally { await plugin.dispose(); }
 });
 
+it('finds a namespaced GitLab project by its full path when project search has no match', async () => {
+  const seam = harness({
+    '/api/v4/projects?per_page=100&search=platform%2Fservices%2Fapp&search_namespaces=true': { body: [] },
+    '/api/v4/projects/platform%2Fservices%2Fapp': {
+      body: { id: 11, path_with_namespace: 'platform/services/app', name: 'App' },
+    },
+  });
+  const plugin = await createPluginTestkit({
+    manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      connectedAccounts: seam.connectedAccounts,
+      http: { request: async ({ url }) => {
+        const response = await seam.fetcher(url);
+        return { status: response.status, headers: {}, body: new TextEncoder().encode(await response.text()) };
+      } },
+    },
+  });
+  const draft = { v: 1, binding: { purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE, account: ACCOUNT },
+    localInstanceKey: 'https://gitlab.com', keyStability: 'locatorDerived',
+    configuration: { v: 1, token: '{"v":1}' }, locator: { v: 1, displayLabel: 'GitLab account' } };
+  try {
+    expect(await plugin.invokeAction('triage/list-gitlab-scope-units', {
+      v: 1, draft, query: 'platform/services/app',
+    }, { surface: 'agent', sessionId: 'directory-session' })).toMatchObject({
+      kind: 'page', status: 'complete',
+      units: [{ id: '11', label: 'platform/services/app', collisionScope: 'gitlab:aHR0cHM6Ly9naXRsYWIuY29t:11' }],
+    });
+  } finally { await plugin.dispose(); }
+});
+
 it('projects configured GitLab projects through its admitted Action without credential or provider reads', async () => {
   const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
   const selection = { kind: 'selected', unitIds: ['11', '22'] };
@@ -483,6 +519,114 @@ async function walkScan(
   }
   throw new Error('the walk never settled');
 }
+
+describe('GitLab source listing through the Connected Account purpose port', () => {
+  function connections() {
+    const descriptor = PLUGIN_MANIFEST.contributes.connectedAccountDescriptors.find(({ id }) => id === SERVICE.localId);
+    if (!descriptor) throw new Error('Expected GitLab account descriptor');
+    const { authentication } = descriptor;
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: OTHER_ACCOUNT,
+      authenticationModeId: 'self-hosted-personal-access-token',
+      status: 'connected',
+      revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+      configurationReady: true,
+      configurationRevision: null,
+      kind: 'token',
+      expiresAt: null,
+      displayName: 'New GitLab connection',
+      scopes: [],
+    });
+    const signal = new AbortController().signal;
+    const selection = {
+      purpose: { consumer: { pluginId: SERVICE.pluginId, localId: GITLAB_TRIAGE_ACTION_IDS.listInstances }, purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE },
+      serviceRefs: [SERVICE],
+      signal,
+    };
+    const seam = harness({});
+    const port = createConnectedAccountPurposePort({
+      available: true,
+      resolveService: async () => ({ service: SERVICE, authentication }),
+      listAccounts: async () => [
+        { ...profile, ref: ACCOUNT, status: 'needs_reauth', displayName: 'Old GitLab connection' },
+        profile,
+      ],
+      // Both accounts were configured for this exact path-bearing deployment.
+      resolveConnectedAccountEndpoints: async () => [{ base: SELF_MANAGED_BASE, origin: new URL(SELF_MANAGED_BASE).origin }],
+      materializeAccount: async () => { throw new Error('Listing must not acquire credentials'); },
+    });
+    const selected: ConnectedAccountPurposePortSelection = {
+      ...selection,
+      expectedAccount: ACCOUNT,
+      purposeBindings: { v: 1, bindings: [{ purpose: selection.purpose, target: { kind: 'account', account: ACCOUNT } }] },
+    };
+    return { port, selection, selected, seam, signal };
+  }
+
+  it('lists the replacement at the same deployment and attributes the signed-out account', async () => {
+    const { port, selection, seam, signal } = connections();
+    const result = await listGitlabTriageInstances({
+      connectedAccounts: {
+        ...seam.connectedAccounts,
+        listAccounts: async () => {
+          const listing = await port.listUnselectedConfiguredAccounts({
+            ...selection,
+            purposeBindings: { v: 1, bindings: [] },
+          });
+          if (listing === null) throw new Error('Expected unselected GitLab discovery');
+          return listing;
+        },
+      },
+      signal,
+    });
+    expect(result).toMatchObject({
+      kind: 'complete',
+      candidates: [{ binding: { account: OTHER_ACCOUNT }, localInstanceKey: SELF_MANAGED_BASE }],
+      failures: [{ binding: { account: ACCOUNT }, failure: { class: 'authentication', code: 'account-not-connected' } }],
+    });
+    expect(seam.materializeListedAccount).not.toHaveBeenCalled();
+  });
+
+  it('preserves the reconnect refusal for discovery scoped to the signed-out account', async () => {
+    const { port, selected, seam, signal } = connections();
+    const result = await listGitlabTriageInstances({
+      connectedAccounts: {
+        ...seam.connectedAccounts,
+        listAccounts: async () => (await port.bind(selected)).listAccounts(),
+      },
+      signal,
+    });
+    expect(result).toMatchObject({
+      kind: 'failed',
+      failure: { class: 'authentication', code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired },
+    });
+  });
+
+  it('asks for reconnection when the saved source is bound to the signed-out account', async () => {
+    const { port, selected, seam, signal } = connections();
+    const result = await scanGitlabTriageSource({
+      scan: {
+        v: 1,
+        instance: configuredInstance({ localInstanceKey: SELF_MANAGED_BASE }),
+        page: { kind: 'initial', limit: 32 },
+      },
+      connectedAccounts: {
+        ...seam.connectedAccounts,
+        listAccounts: async () => (await port.bind(selected)).listAccounts(),
+      },
+      fetcher: seam.fetcher,
+      signal,
+      nowMs: NOW_MS,
+    });
+    expect(result).toMatchObject({
+      kind: 'failed',
+      failure: { class: 'authentication', code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired },
+    });
+    expect(seam.materializeListedAccount).not.toHaveBeenCalled();
+    expect(seam.fetcher).not.toHaveBeenCalled();
+  });
+});
 
 describe('GitLab scan', () => {
   it('refuses a native credential binding before account or provider access', async () => {
@@ -1249,7 +1393,10 @@ describe('GitLab get', () => {
       kind: 'present', localRef, snapshot: { title: mergeRequestList[0]!.title },
     });
     routes[issuePath] = { body: { message: '404 Not found' }, status: 404 };
-    expect(await read(issueRef)).toMatchObject({ kind: 'unresolved', localRef: issueRef, failure: { code: 'item-unreadable' } });
+    expect(await read(issueRef)).toMatchObject({
+      kind: 'unresolved', localRef: issueRef,
+      failure: { class: 'permission', code: 'item-unreadable' },
+    });
     const itemRequests = seam.requested.map((url) => new URL(url).pathname)
       .filter(path => path === issuePath || path === mergeRequestPath);
     expect(itemRequests).toEqual([issuePath, mergeRequestPath, issuePath]);

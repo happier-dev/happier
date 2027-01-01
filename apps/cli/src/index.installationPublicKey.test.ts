@@ -25,6 +25,6 @@ it('exports only the persistent installation public facts for hosted bootstrap',
     return stdout.trim();
   };
   const first = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(await run('--format=installation')));
-  expect(await run()).toBe(first.installationEd25519Pk);
+  expect(await run()).toBe(first.installationMlDsa65Pk);
   expect(JSON.parse(await run('--format=installation'))).toEqual(first);
 }, 30_000);

@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -49,10 +52,9 @@ import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testk
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
-import { computeExternalActionRequestEnvelopeDigestV1, computeExternalActionMachineRpcParamsDigestV1, signExternalActionMachineRpcRequestV1, encodeReviewedActionChildHttpProofV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, computeExternalActionMachineRpcParamsDigestV1, encodeReviewedActionChildHttpProofV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, DeploymentDomainMutationResultV1Schema, deploymentDomainObservationProofPayloadV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
@@ -213,7 +215,7 @@ describe('reviewed create preparation authority', () => {
             { teamId: team.id, accountId: reader.accountId, role: 'member' },
             { teamId: team.id, accountId: requester.accountId, role: promoteRequester ? 'member' : 'admin' },
         ] });
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machineKey = nacl.randomBytes(32);
         const machineOwnerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
@@ -222,7 +224,7 @@ describe('reviewed create preparation authority', () => {
             active: true, metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' })
                 .encodeStored({ host: 'Team computer' }),
             dataEncryptionKey: machineOwnerEnvelope,
-            installationId, installationPublicKey: installation.publicKey, operationProtocolCapabilitiesRevision: 1,
+            installationId, installationMlDsa65PublicKey: installation.publicKey, operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 ownerShareAdmission: { protocolVersions: [1] } },
         } });
@@ -484,7 +486,7 @@ describe('reviewed create preparation authority', () => {
             { teamId: team.id, accountId: reader.accountId, role: 'member' },
             { teamId: otherTeam.id, accountId: requester.accountId, role: 'admin' },
         ] });
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machineKey = nacl.randomBytes(32);
         const machineOwnerEnvelope = 'retiredContent' in custodian ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
@@ -498,7 +500,7 @@ describe('reviewed create preparation authority', () => {
                     homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             }),
-            installationId, installationPublicKey: installation.publicKey, operationProtocolCapabilitiesRevision: 1,
+            installationId, installationMlDsa65PublicKey: installation.publicKey, operationProtocolCapabilitiesRevision: 1,
             installationXWingPublicKey: new Uint8Array((await machineSecretGrantTestKeys(installation.secretKey)).xWingPublicKey),
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 ownerShareAdmission: { protocolVersions: [1] } },
@@ -559,7 +561,7 @@ describe('reviewed create preparation authority', () => {
                     const bindingsAction = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
                     const channel = await createRequesterCurrentnessSocketHarness();
                     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
-                        installationId, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+                        installationId, publicKey: Buffer.from(installation.secretKey.slice(32)).toString('base64url'),
                         privateKey: Buffer.from(installation.secretKey).toString('base64url') });
                     const requesters: NonNullable<Awaited<ReturnType<typeof admitRequesterAccountActionContext>>>[] = [];
                     const addTarget = async (environmentId: string, target: { sourceKind: 'host'; hostTargetId: string; targetKind: string }
@@ -790,12 +792,12 @@ describe('reviewed create preparation authority', () => {
         });
         const [custodian, requester] = await Promise.all([createPlainAccount(), createPlainAccount()]);
         const owner = { kind: 'account' as const, accountId: requester.id };
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const { id: machineId } = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             active: true, metadata: encodePlainMachineStoredContent({ host: 'Shared Personal computer', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
-            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId, installationPublicKey: installation.publicKey,
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId, installationMlDsa65PublicKey: installation.publicKey,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
         await makeShareEligibleForTest(custodian.id, requester.id);
@@ -867,10 +869,10 @@ describe('reviewed create preparation authority', () => {
             requestKey: crypto.randomUUID(), name: 'Readable source',
             audience: [{ principal: { kind: 'account', accountId: actor.id }, level: 'view' }] }));
         if (!source.ok || !destination.ok) throw new Error('Expected Source fixtures');
-        const key = nacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
             metadata: encodePlainMachineStoredContent({ host: 'Create carrier', platform: 'linux', happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
-            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey) } });
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey) } });
         const artifact = async (accountId: string, kind = 'deployment-environment.v1', artifactId: string = crypto.randomUUID()) => {
             const created = await createArtifact({ actorUserId: accountId, artifactId,
                 kind: `v1:other:${kind}`,
@@ -1178,7 +1180,7 @@ describe('reviewed create preparation authority', () => {
         const { f, template, runtime, readPath } = await previewFixture();
         const builder = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
             metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const other = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
             metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey } });
         const environment = placement === 'template' ? template : await db.deploymentEnvironment.create({ data: {
@@ -1429,10 +1431,10 @@ describe('reviewed create preparation authority', () => {
     it.each(['create', 'deploy'] as const)('carries the verified %s root into signed remote preparation with a captured Domain fact', async rootKind => {
         const { f, template, runtime, authorization: createAuthorization, envelope: createEnvelope } = await previewFixture();
         await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
-        const builderKey = nacl.sign.keyPair();
+        const builderKey = installationKeyPairFixture();
         const builder = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
             metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey, active: true,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(builderKey.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(builderKey.publicKey) } });
         const child = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
             createdByAccountId: f.actor.id, protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
             controllerMachineId: f.machine.id, buildMachineId: builder.id, previewTemplateEnvironmentId: template.id,
@@ -1483,7 +1485,7 @@ describe('reviewed create preparation authority', () => {
         await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
             metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey, active: true,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const createPreview = async (pullRequestId: string) => {
             const child = await db.deploymentEnvironment.create({ data: { projectSourceId: f.destination.source.id,
                 createdByAccountId: f.actor.id, protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
@@ -2233,7 +2235,7 @@ describe('reviewed create preparation authority', () => {
         const controller = actionId === 'deployments.environments.create'
             ? await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
                 metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey,
-                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } }) : f.machine;
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } }) : f.machine;
         const provider = { pluginId: 'fixture.compute', localId: 'vm' };
         const provisioner = MachineProvisionerContributionV1Schema.parse({ id: provider.localId, title: 'VM', icon: 'machine',
             resourceKind: 'vm', schemaVersion: 1, platforms: ['linux'], prerequisites: [],
@@ -2843,11 +2845,11 @@ describe('reviewed create preparation authority', () => {
 
     it.each([false, true])('reads and publishes only the allocated template with a separate controller: %s', async separateController => {
         const f = await fixture();
-        const controllerKey = separateController ? nacl.sign.keyPair() : f.key;
+        const controllerKey = separateController ? installationKeyPairFixture() : f.key;
         const controller = separateController ? await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: f.actor.id, metadata: f.machine.metadata,
             dataEncryptionKey: f.machine.dataEncryptionKey, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(controllerKey.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(controllerKey.publicKey),
         } }) : f.machine;
         const newProject = { name: 'Template project', requestKey: crypto.randomUUID(),
             owner: { kind: 'account' as const, accountId: f.actor.id } };
@@ -3022,7 +3024,7 @@ describe('reviewed create preparation authority', () => {
                 expect((await reopen(foreign.contentArtifactId)).statusCode).not.toBe(200);
                 const replacement = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.actor.id,
                     metadata: f.machine.metadata, dataEncryptionKey: f.machine.dataEncryptionKey,
-                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+                    installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
                 await db.deploymentEnvironment.update({ where: { id: created.environmentId },
                     data: { controllerMachineId: replacement.id } });
                 const moved = await publish(scope.contentArtifactId);

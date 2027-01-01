@@ -93,6 +93,39 @@ describe('session discussion content', () => {
     }
     expect(readDiscussionChangeHintV1({ v: 1, discussions: true })).toBeNull();
   });
+  it('retains the guest attribution and original words in a private post body', () => {
+    const content = {
+      v: 1, parts: [{ t: 'text', text: 'Keep  the original spacing.' }],
+      forwardedGuest: { name: 'Lea', question: 'Which of these would you take again?' },
+    };
+    expect(DiscussionMessageContentV1Schema.safeParse(content).success).toBe(true);
+    expect(DiscussionMessageContentV1StoredSchema.parse(content)).toEqual(content);
+    expect(readDiscussionMentionedParticipantIdsV1(DiscussionMessageContentV1Schema.parse(content)))
+      .toEqual({ mentionedAccountIds: [], mentionedSessionIds: [] });
+    expect(DiscussionMessageContentV1Schema.safeParse({
+      ...content, forwardedGuest: { ...content.forwardedGuest, accountId: 'invented', shareToken: 'secret' },
+    }).success).toBe(false);
+  });
+
+  it('takes the guest message a post passes on, and refuses it when a Discussion is created', () => {
+    const post = { localId: 'pass-on-1', reviewedAudience: 'readers', mentionedAccountIds: [],
+      content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: 'These three.' }] } } };
+    const guestPassOnSource = { discussionId: 'link-review', messageId: 'guest-words', contentVersion: 'b'.repeat(43) };
+    expect(DiscussionPostRequestV1Schema.parse({ ...post, guestPassOnSource })).toMatchObject({ guestPassOnSource });
+    const create = { creationLocalId: 'create-1', titleContent: { t: 'plain' as const, v: { v: 1, title: 'New' } } };
+    expect(DiscussionCreateRequestV1Schema.safeParse({ ...create, firstMessage: post }).success).toBe(true);
+    expect(DiscussionCreateRequestV1Schema.safeParse({ ...create, firstMessage: { ...post, guestPassOnSource } }).success).toBe(false);
+  });
+
+  it('names the exact turn whose answer a person posts for their Session', () => {
+    const post = { localId: 'answer-1', mentionedAccountIds: [],
+      content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Looks good.' }] } } };
+    const sessionAnswer = { sessionId: 'reviewer', serverId: 'home', requestLocalId: 'question', acceptedTurnId: 'turn' };
+    expect(DiscussionPostRequestV1Schema.parse({ ...post, sessionAnswer })).toMatchObject({ sessionAnswer });
+    const { acceptedTurnId: _turn, ...withoutTurn } = sessionAnswer;
+    expect(DiscussionPostRequestV1Schema.safeParse({ ...post, sessionAnswer: withoutTurn }).success).toBe(false);
+  });
+
   it('admits attachment-only files and complete folder trees through strict writes and tolerant stored reads', () => {
     const file = { blobId: '00000000-0000-4000-8000-000000000001', mime: 'image/png', sizeBytes: 4, sha256: 'a'.repeat(64) };
     const attachment = { kind: 'folder', id: '00000000-0000-4000-8000-000000000002', name: 'Pictures',
@@ -620,6 +653,7 @@ describe('session discussion API schemas', () => {
       attachmentUpload: '/v1/discussions/attachments/uploads/:uploadId',
       read: '/v1/discussions/:discussionId/read',
       participants: '/v1/discussions/:discussionId/participants',
+      taskAudience: '/v1/discussions/task-audience',
       invite: '/v1/discussions/:discussionId/participants/invite',
       participant: '/v1/discussions/:discussionId/participants',
       participantPolicy: '/v1/discussions/:discussionId/participants/policy',
@@ -788,13 +822,13 @@ describe('session discussion API schemas', () => {
       message: { ...message, accountActor: undefined },
       messageSeq: 1,
     }).success).toBe(false);
-    expect(DiscussionPostResponseV1Schema.safeParse({
+    expect(DiscussionPostResponseV1Schema.parse({
       message: {
         ...message,
         accountActor: { v: 1, accountId: 'account-1', profile: null, email: 'private@example.test' },
       },
       messageSeq: 1,
-    }).success).toBe(false);
+    })).toEqual(value);
     expect(DiscussionPostResponseV1Schema.safeParse({
       message: {
         ...message,

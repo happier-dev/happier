@@ -196,9 +196,9 @@ describe('PluginHostedWebPane', () => {
         ));
         expect(statusRegions).toHaveLength(1);
         expect(statusRegions[0].findAll((node) => (
-            node.props.children === 'pluginRuntime.hostedWebUnavailableTitle'
+            node.props.children === 'pluginReactNative.unavailable'
         ))).not.toHaveLength(0);
-        expect(screen.getTextContent()).toContain('pluginRuntime.hostedWebUnavailableTitle');
+        expect(screen.getTextContent()).toContain('pluginReactNative.unavailable');
         expect(screen.getTextContent()).not.toContain('hosted_web_preview_unavailable');
     });
 
@@ -1566,7 +1566,7 @@ describe('PluginHostedWebPane', () => {
         expect(missing.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
         expect(malformed.findByTestId('plugin-hosted-web-unavailable')).toBeTruthy();
     });
-    it('keeps a retained hosted pane subscription alive across hide/reveal and closes it on real unmount', async () => {
+    async function openRetainedPane(suspendWhenHidden: boolean) {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const listeners = new Set<(event: MessageEvent) => void>();
         const postMessage = vi.fn();
@@ -1609,7 +1609,7 @@ describe('PluginHostedWebPane', () => {
             },
         };
         const pane = (active: boolean, title: string) => (
-            <RetainedPanelSurface isActive={active} mode="absolute-overlay">
+            <RetainedPanelSurface isActive={active} mode="absolute-overlay" suspendWhenHidden={suspendWhenHidden}>
                 <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
                     contributionId="hostedWeb:acme.preview:preview-web"
                     surfaceContext={sessionSurfaceContext}
@@ -1621,20 +1621,27 @@ describe('PluginHostedWebPane', () => {
             </RetainedPanelSurface>
         );
         let frameMounts = 0;
+        /** The address of each page the browser was given; a fresh start has its own. */
+        const documents = new Set<unknown>();
         const screen = await renderScreen(pane(true, 'initial'), {
             createNodeMock: node => {
                 if (node.type !== 'iframe') return null;
                 frameMounts += 1;
+                documents.add(node.props.src);
                 return { contentWindow: iframeSource };
             },
         });
         const identity = readFrameWireIdentity(screen);
-        const send = async (sequence: number, kind: 'ready' | 'hostApi', payload: unknown) => {
+        const send = async (sequence: number, kind: 'ready' | 'hostApi', payload: unknown, from = identity) => {
             await act(async () => browserWindow.dispatchEvent({
                 origin: 'https://preview.happier.test', source: iframeSource,
-                data: { version: 1, identity, sequence, kind, payload },
+                data: { version: 1, identity: from, sequence, kind, payload },
             } as MessageEvent));
         };
+        return { screen, pane, identity, send, postMessage, listeners, documents, frameMounts: () => frameMounts };
+    }
+    it('keeps a retained hosted pane subscription alive across hide/reveal and closes it on real unmount', async () => {
+        const { screen, pane, identity, send, postMessage, listeners, frameMounts } = await openRetainedPane(false);
         await send(1, 'ready', { ready: true });
         await send(2, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
         expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
@@ -1662,7 +1669,7 @@ describe('PluginHostedWebPane', () => {
         }));
         await screen.update(pane(true, 'revealed'));
         expect(readFrameWireIdentity(screen)).toEqual(identity);
-        expect(frameMounts).toBe(1);
+        expect(frameMounts()).toBe(1);
         expect(events()).toContainEqual(expect.objectContaining({
             subscriptionId: 'retained-context', event: expect.objectContaining({
                 surface: expect.objectContaining({ mountId: identity.instanceId, translations: { title: 'revealed' } }),
@@ -1673,6 +1680,26 @@ describe('PluginHostedWebPane', () => {
         postMessage.mockClear();
         await send(4, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
         expect(postMessage).not.toHaveBeenCalled();
+    });
+
+    it('starts a page anew when the tab that suspended it is shown again', async () => {
+        const { screen, pane, identity, send, postMessage, documents } = await openRetainedPane(true);
+        await send(1, 'ready', { ready: true });
+        await send(2, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity, apiRange: '^1.0.0' });
+        await screen.update(pane(false, 'another tab'));
+        await screen.update(pane(true, 'back'));
+
+        const shown = readFrameWireIdentity(screen);
+        expect(shown.mountNonce).not.toBe(identity.mountNonce);
+        postMessage.mockClear();
+        await send(1, 'ready', { ready: true }, shown);
+        await send(2, 'hostApi', { wireVersion: 1, kind: 'negotiate', identity: shown, apiRange: '^1.0.0' }, shown);
+        expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+            kind: 'result', payload: expect.objectContaining({ kind: 'negotiated' }),
+        }), 'https://preview.happier.test');
+        // Once: one page before, one after.
+        expect(documents.size).toBe(2);
+        await screen.unmount();
     });
 
     it('pushes a host context update into the real frame over the canonical wire (EU-8)', async () => {

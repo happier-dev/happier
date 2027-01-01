@@ -7,7 +7,13 @@ import { defineUiSurface, List, useListMultiSelectionController } from '@happier
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageBulkActionBar } from './BulkActionBar.js';
-import type { TriageBulkSessionsPhaseV1, TriageBulkSettledPhaseV1 } from '../../sessions/bulkEntrySessionsController.js';
+import { bindTodoClaimV1, createTodoItemV1, transitionTodoItemV1, type TodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { projectTriageBulkEntryOutcomesV1 } from './bulkSessionOutcome.js';
+import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
+import { internalTaskRef } from '../../internalTasks/source.js';
+import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
+import { isTriageBulkSessionOutcomeRetryableV1, readTriageBulkDestinationUnavailableReasonV1, type TriageBulkSessionsPhaseV1, type TriageBulkSettledPhaseV1 } from '../../sessions/bulkEntrySessionsController.js';
+import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../../settings/actions.js';
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -50,9 +56,14 @@ const refusedStart = (key: string): Result => ({ unit: { creationKey: key, entri
     phase: 'rpc.admission.execution', errorClass: 'Error', errorCode: 'RPC_FORBIDDEN', httpStatus: 403 } }, entries: [] } }) as unknown as Result;
 
 async function mountBar(phase: TriageBulkSessionsPhaseV1, keys: string[], options: {
+  openSurface?: (request: { view: unknown; subPath?: string }) => void;
   selected?: boolean; onTryTakeAgain?: () => void; onCancel?: () => void; onDismiss?: () => void;
+  handlers?: Parameters<typeof createPluginUiTestkit>[0]['handlers'];
+  actions?: React.ComponentProps<typeof TriageBulkActionBar>['actions'];
+  onRun?: React.ComponentProps<typeof TriageBulkActionBar>['onRun'];
 } = {}): Promise<void> {
-  const { selected = true, onTryTakeAgain, onCancel, onDismiss } = options;
+  const { selected = true, openSurface, onTryTakeAgain, onCancel, onDismiss, handlers, actions = [], onRun } = options;
+  const entries = keys.map(() => ({ entryRef: testkitEntryRef({ kindId: 'issue' }), workflowSubject: 'issue' as const, repository: null }));
   await act(async () => {
     fixture = await createPluginUiTestkit({ identity: { instanceId: 'bulk-bar', mountNonce: keys.join('-') },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
@@ -61,14 +72,16 @@ async function mountBar(phase: TriageBulkSessionsPhaseV1, keys: string[], option
         React.useEffect(() => { if (selected) store.setSelectedKeys(keys); }, [store]);
         return <List items={keys} keyForItem={item => item} accessibilityLabel="Tasks"
           selection={{ multiple: { store } }} renderItem={item => <List.Item title={item} />}
-          footer={<TriageBulkActionBar actions={[]} selectedWorkflowSubjects={() => []}
-            destinationUnavailableReason={() => null} selectedActionId={null}
+          footer={<TriageBulkActionBar actions={actions} selectedWorkflowSubjects={() => entries.map(({ workflowSubject }) => workflowSubject)}
+            destinationUnavailableReason={input => readTriageBulkDestinationUnavailableReasonV1({ ...input, entries })} selectedActionId={null}
             phase={phase}
             takeAgain={onTryTakeAgain === undefined ? undefined : { key: keys[0]!, onPress: onTryTakeAgain }}
-            retryable={false} onRun={() => undefined} onRetry={() => undefined} onCancel={onCancel ?? (() => undefined)}
+            retryable={phase.kind === 'settled' && phase.results.some(isTriageBulkSessionOutcomeRetryableV1)}
+            onRun={onRun ?? (() => undefined)} onRetry={() => undefined} onCancel={onCancel ?? (() => undefined)}
             onDismiss={onDismiss ?? (() => store.exit())} pins={{ busy: false, unavailableReason: null, onRun: () => undefined }} />} />;
-      }), surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { presentActionFailure: async ({ failure }) => ({ reason: 'Permission denied', nextStep: null, technicalDetails: [
+      }), surfaceContext: createSurfaceContextFixture({ accountScope: { accountId: 'me', serverId: 'home' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...handlers, openSurface, presentActionFailure: async ({ failure }) => ({ reason: 'Permission denied', nextStep: null, technicalDetails: [
         { key: 'cause', label: 'Cause code', value: failure.failureCause?.errorCode ?? '' }] }) },
     });
   });
@@ -132,4 +145,169 @@ it('counts only what happened for several, with the reason of the first refusal'
   await mountSettled([refusedStart('one'), refusedStart('two')]);
   await vi.waitFor(() => expect(document.body.textContent).toContain('2 not started: Permission denied'));
   expect(document.body.textContent).not.toMatch(/0 |RPC_FORBIDDEN/u);
+});
+
+function choiceStart(issue: string, tasks: readonly [string, string]): Result {
+  const unit = refusedStart(issue).unit;
+  const start = {
+    v: 1, type: 'linkPending', sessionId: 'empty', disposition: 'created', restartRequired: true,
+    outsideTake: { status: 'task_choices', choices: tasks.map(title => ({
+      task: { ownerAccountId: 'me', taskId: title.toLowerCase() }, title,
+    })) },
+  } as const;
+  return { unit, status: 'settled', outcome: {
+    start, entries: projectTriageBulkEntryOutcomesV1({ entries: unit.entries, start, secondaryLinks: [], compose: 'applied' }),
+  } };
+}
+
+it('opens the chosen Task when one issue has several Tasks', async () => {
+  const openSurface = vi.fn<(request: { view: unknown; subPath?: string }) => void>();
+  const keys = ['Issue A'];
+  await mountBar({
+    kind: 'settled', results: [choiceStart('Issue A', ['First', 'Second'])],
+    selectionKeys: keys, unavailableKeys: [], refusals: [],
+  }, keys, { openSurface });
+
+  expect(document.body.textContent).toContain('several of your Tasks');
+  expect(document.body.textContent).not.toContain('Try again');
+  expect(document.body.textContent).not.toContain('Somebody changed or took this task first');
+  await fixture!.getByRole('button', { name: 'First' });
+  await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'Second' })); });
+  const request = openSurface.mock.calls[0]?.[0];
+  expect(request?.view).toEqual(TRIAGE_TASK_DETAIL_DESTINATION_V1);
+  const lens = parseTriageRouteSubPathV1(request?.subPath);
+  expect(lens.selection).toEqual(internalTaskRef('second', 'me', 'me'));
+  expect(lens.filters.tasks).toBe('mine');
+});
+
+async function mountTaskChoice(todos: readonly TodoItemV1[], finishedSessionId?: string): Promise<void> {
+  await mountBar({
+    kind: 'settled', results: [choiceStart('Issue A', ['First', 'Second'])],
+    selectionKeys: ['Issue A'], unavailableKeys: [], refusals: [],
+  }, ['Issue A'], { handlers: {
+    executeAction: ({ action }) => {
+      expect(action).toBe('tasks.internal.list');
+      return JSON.parse(JSON.stringify({ status: 'ok', scope: { accountId: 'me', serverId: 'home' },
+        todos: todos.map(todo => ({ ...todo, version: 1 })), undoneOrder: [], completedOrder: [] }));
+    },
+    readSession: ({ sessionId }) => ({ sessionId, title: 'Fix', lifecycle: 'active', runtime: 'idle', operational: 'ready',
+      agent: { agentId: 'claude', displayName: 'Claude' }, ...(sessionId === finishedSessionId ? { settled: true } : {}),
+      workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [] }),
+  } });
+}
+
+it('tells Tasks with the same title apart by their state, agent and age', async () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  const task = (id: string) => createTodoItemV1({ id, title: 'Accept every postcode' }, now - 9 * day);
+  await mountTaskChoice([
+    bindTodoClaimV1(task('first'), { sessionId: 'worker' }, now - 2 * day),
+    transitionTodoItemV1(task('second'), 'completed', now - 5 * day),
+  ]);
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain('In progress · Claude · 2 days ago');
+    expect(document.body.textContent).toContain('Done · 5 days ago');
+  });
+});
+
+it('says a Task is ready for review once it was returned, not when the agent that has it ends a turn', async () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  const taken = (id: string, sessionId: string) => bindTodoClaimV1(
+    createTodoItemV1({ id, title: 'Accept every postcode' }, now - 9 * day), { sessionId }, now - 2 * day);
+  await mountTaskChoice([transitionTodoItemV1(taken('first', 'returned'), 'ready_for_review', now - 2 * day), taken('second', 'finished')], 'finished');
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain('Ready for review · Claude · 2 days ago');
+    expect(document.body.textContent).toContain('In progress · Claude · 2 days ago');
+  });
+});
+
+it('shows when each Task was created if state, agent and age are the same', async () => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const working = (id: string, createdAt: number) => bindTodoClaimV1(
+    createTodoItemV1({ id, title: 'Accept every postcode' }, createdAt), { sessionId: 'worker' }, now - 3 * hour);
+  await mountTaskChoice([working('first', now - 5 * hour), working('second', now - 4 * hour)]);
+  await vi.waitFor(() => expect(document.body.textContent).toContain('In progress · Claude · '));
+  const rows = [...document.querySelectorAll('[aria-label*=", In progress · Claude · "]')]
+    .map(row => row.getAttribute('aria-label')!.split(', ').slice(1).join(', '));
+  expect(rows).toHaveLength(2);
+  expect(new Set(rows).size).toBe(2);
+});
+
+it('keeps the started and left counts beside the issues that require a choice or were taken first', async () => {
+  const started: Result = {
+    unit: refusedStart('Running issue').unit, status: 'settled',
+    outcome: { start: { v: 1, type: 'linked', sessionId: 'running', disposition: 'created' }, entries: [] },
+  };
+  const lostUnit = refusedStart('Taken Task').unit;
+  const lost = { v: 1, type: 'linkPending', sessionId: 'lost', disposition: 'created', restartRequired: true,
+    failure: { codes: ['task_version_conflict'] } } as const;
+  await mountSettled([
+    started, choiceStart('Issue A', ['First', 'Second']), choiceStart('Issue B', ['Third', 'Fourth']),
+    { unit: lostUnit, status: 'settled', outcome: {
+      start: lost, entries: projectTriageBulkEntryOutcomesV1({
+        entries: lostUnit.entries, start: lost, secondaryLinks: [], compose: 'applied',
+      }),
+    } },
+  ]);
+
+  const text = document.body.textContent;
+  expect(text).toContain('1 started, 3 could not be used');
+  expect(text).toContain('Somebody changed or took this task first');
+  expect(text).toMatch(/Issue A.*several of your Tasks.*First.*Second.*Issue B.*several of your Tasks.*Third.*Fourth/su);
+});
+
+it('opens the one Session that started beside the issue somebody else has', async () => {
+  const taken = refusedStart('Stock count').unit.entries[0]!;
+  const free = refusedStart('Gift wrap').unit.entries[0]!;
+  const unit = { creationKey: 'all', entries: [taken, { ...free, entryRef: testkitEntryRef({ entryId: 'free' }) }] };
+  const start = { v: 1, type: 'linked', sessionId: 'both', disposition: 'created', finalOpen: 'deferred', delivery: 'accepted',
+    outsideTakeRefusals: [{ entryRef: taken.entryRef, refusal: {
+      status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'task' }, holder: { sessionId: 'other' },
+    } }],
+  } as const;
+  await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome: { start, entries: projectTriageBulkEntryOutcomesV1({
+    entries: unit.entries, start, secondaryLinks: ['created'], compose: 'notRequested',
+  }) } }], selectionKeys: ['Stock count', 'Gift wrap'], unavailableKeys: [], refusals: [] }, ['Stock count', 'Gift wrap']);
+  await vi.waitFor(() => expect(document.body.textContent).toMatch(/Started · Gift wrap.*Stock count.*Already taken/su));
+  await expect(fixture!.getByRole('button', { name: 'Open' })).resolves.toBeDefined();
+});
+
+it.each([
+  { path: 'one entry', readable: true }, { path: 'one entry', readable: false },
+  { path: 'grouped', readable: true }, { path: 'grouped', readable: false },
+])('names the refused issue and uses only a readable holder title ($path, $readable)', async ({ path, readable }) => {
+  const unit = refusedStart('Ticket 17').unit;
+  const refusal = { status: 'task_claimed', task: { ownerAccountId: 'owner', taskId: 'task' },
+    holder: { sessionId: 'private-holder' } } as const;
+  const start = { v: 1, type: 'linkPending', sessionId: 'empty', disposition: 'created',
+    ...(path === 'one entry' ? { outsideTake: refusal } : { outsideTakeRefusals: [{ entryRef: unit.entries[0]!.entryRef, refusal }] }),
+  } as const;
+  const outcome = { start, entries: projectTriageBulkEntryOutcomesV1({
+    entries: unit.entries, start, secondaryLinks: [], compose: 'notRequested',
+  }) };
+  await mountBar({ kind: 'settled', results: [{ unit, status: 'settled', outcome }],
+    selectionKeys: ['Ticket 17'], unavailableKeys: [], refusals: [] }, ['Ticket 17'], {
+    handlers: { readSession: async ({ sessionId }) => readable ? {
+      sessionId, title: 'Release fixes', lifecycle: 'active', runtime: 'idle', operational: 'ready',
+      workStatus: { state: 'ready', bucket: 'finished', tone: 'neutral', attentionType: null, word: 'Ready' },
+      pendingPermissions: [],
+    } : null },
+  });
+  const expected = readable ? 'Taken by Release fixes' : 'Already taken';
+  await vi.waitFor(() => expect(document.body.textContent).toContain(expected));
+  expect(document.body.textContent).toContain('Ticket 17');
+  expect(document.body.textContent).not.toContain('private-holder');
+  expect(document.body.textContent).not.toContain('Try again');
+});
+
+it('offers to start one or two Sessions for two issues before the person has chosen an action', async () => {
+  const onRun = vi.fn();
+  await mountBar({ kind: 'idle' }, ['one', 'two'], { actions: TRIAGE_DEFAULT_ACTIONS_V1, onRun });
+  const offered = [...document.querySelectorAll('button, [role="button"]')].map(button => button.getAttribute('aria-label') ?? button.textContent);
+  expect(offered).toEqual(expect.arrayContaining(['One session for all', 'A session each']));
+  await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'A session each' })); });
+  expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ destination: 'oneSessionPerEntry',
+    action: expect.objectContaining({ label: 'Fix' }) }));
 });

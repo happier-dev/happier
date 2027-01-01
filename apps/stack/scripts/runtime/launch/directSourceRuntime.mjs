@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { cp, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { cp, mkdtemp, readFile, rename, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -91,7 +91,8 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
 const PLUGIN_TOOLS = 'apps/cli/scripts/build-owned';
 
 /** The folder whose `assets/bundled-plugin-manifests` fit the source this daemon loads: the checkout's when they do, which
- * a schema edited or landed a moment ago prevents, else the Stack's own, which the generator writes when needed. That
+ * a schema edited or landed a moment ago prevents, else the Stack's own, which the generator writes when needed: also when
+ * the checkout's have changed since, because an old copy loads but lacks what was added after it. That
  * takes about three minutes, and the daemon that runs stays up meanwhile. */
 async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) {
   const checkout = join(repoDir, 'apps/cli');
@@ -107,12 +108,14 @@ async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, l
       try { return readBundledManifestFindings(root); } catch (error) { return [error.message]; }
     })));`;
   const made = `${output}.${process.pid}`;
+  const madeAt = new Date();
   try {
     const [stored, last] = JSON.parse(await runCapture(process.execPath,
       sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['-e', code] }), { cwd: repoDir, signal, env: nodeEnv }));
     if (!stored.length) return checkout;
     const behind = `the stored plugin manifests don't fit the source (${stored[0]}${stored.length > 1 ? `, ${stored.length - 1} more` : ''})`;
-    if (!last.length) {
+    const manifests = join(checkout, 'assets/bundled-plugin-manifests');
+    if (!last.length && readdirSync(manifests).every(name => statSync(join(manifests, name)).mtimeMs <= statSync(output).mtimeMs)) {
       logger.log(`[local] ${behind}; using this Stack's own`);
       return own;
     }
@@ -122,6 +125,8 @@ async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, l
       stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
     await rm(output, { recursive: true, force: true });
     await rename(made, output);
+    // Its sources were read from here on.
+    await utimes(output, madeAt, madeAt);
     return own;
   } catch (error) {
     signal?.throwIfAborted();
@@ -138,7 +143,8 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
   const manifests = { HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT: await preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) };
   // Source-runtime fixtures can omit the entire native source closure.
   if (existsSync(join(repoDir, PROCESS_CUSTODY_ROOT)) || existsSync(join(repoDir, IROH_NATIVE_ROOT, 'rust'))) {
-    const { prepareNativeCustody, prepareIrohNodeAddon } = await import('../../../../cli/scripts/prepareNativeCustody.ts');
+    const { prepareNativeCustody, prepareSessionTargetCustody, prepareIrohNodeAddon } =
+      await import('../../../../cli/scripts/prepareNativeCustody.ts');
     const { runCapture, redactFailureDiagnostic } = await import('../../utils/proc/proc.mjs');
     const { readSourceRuntimeIrohInputDigests } = await import('../../utils/fs/workspaceBuildInputs.mjs');
     const readIrohInputDigest = () => sourceRuntimeIrohInputDigest(readSourceRuntimeIrohInputDigests(repoDir));
@@ -157,6 +163,17 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
       });
     } catch (error) {
       throw new Error(describeFailure(error), { cause: error });
+    }
+    if (env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1') {
+      try {
+        signal?.throwIfAborted();
+        await prepareSessionTargetCustody(join(repoDir, 'apps/cli'), run, { env, log });
+        signal?.throwIfAborted();
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        // A missing musl toolchain only affects Sessions placed on an SSH target.
+        console.error(describeFailure(error));
+      }
     }
     try {
       await prepareIrohNodeAddon(join(repoDir, 'apps/cli'), run,
@@ -185,14 +202,46 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
   return { ...prepared, launch: { ...prepared.launch, env: { ...prepared.launch.env, ...manifests } } };
 }
 
+/** An edit made meanwhile can use a name it lost the import of. The Server starts with it and fails at the
+ * first request that needs it, so a serving Home is not replaced by one. The note `HAPPIER_STACK_NOTE`
+ * keeps a line about it until the names are back. A check that cannot run holds nothing up. */
+export async function refuseUndefinedServerNames({ repoDir, stackName, env, signal, logger = console }) {
+  const config = join(repoDir, 'apps/server/undefinedNames.oxlintrc.json');
+  const oxlint = join(repoDir, 'node_modules/oxlint/bin/oxlint');
+  if (!existsSync(config) || !existsSync(oxlint)) return;
+  const { runCaptureResult } = await import('../../utils/proc/proc.mjs');
+  const result = await runCaptureResult(process.execPath,
+    [oxlint, '--threads=4', '--format=unix', '-c', config, 'apps/server/sources'], { cwd: repoDir, env, signal });
+  signal?.throwIfAborted();
+  const found = result.out.split('\n').filter(line => /^\S+:\d+:\d+: /u.test(line));
+  if (!result.ok && !found.length) logger.warn(`[local] watch: could not look for undefined names: ${result.err || result.out}`);
+  const text = found.length ? `${found.slice(0, 5).map(line => line.replace(/ \[[^\]]*\]$/u, '')).join('\n')}${
+    found.length > 5 ? `\n(${found.length - 5} more)` : ''}` : null;
+  const note = String(env.HAPPIER_STACK_NOTE ?? '').trim();
+  try {
+    // Loaded here: the published package does not have the repository's own scripts.
+    if (note) (await import('../../../../../scripts/landed/ownLine.mjs')).writeOwnLine(resolve(repoDir, note),
+      `${stackName} (writes this line itself):`, text && `keeps its running Home; the next change tries again: ${text}`);
+  } catch (error) {
+    logger.error(`[local] watch: could not write the note: ${error.message}`);
+  }
+  if (text) {
+    throw Object.assign(new Error(`the running Home stays, the source has names nobody defines:\n${text}`),
+      { code: 'direct_source_undefined_names' });
+  }
+}
+
 const SQLITE_MIGRATIONS = 'apps/server/prisma/sqlite/migrations/';
+const SERVER_SCHEMA = 'apps/server/prisma/schema.prisma';
 const preparedDatabaseKeys = new Map();
 
 /** Direct mode builds no bundle, so nothing else deploys migrations or regenerates the Prisma
  * clients before the Home starts (the Node light server does not migrate itself). Deploy the
  * committed SQLite migrations through the canonical deploy and let the server's generator owner
  * refresh its clients: on the first start of this process, then only when the committed migrations
- * or the Prisma schema change. Uncommitted migration folders stay out, as in captured source. */
+ * or the Prisma schema change. Uncommitted migration folders stay out, as in captured source. The
+ * client is generated from the checkout's schema, so an uncommitted schema refuses the start: its
+ * client asks for columns the database lacks, and every Session then answers 500. */
 export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, dbProvider, env, signal }, {
   deployMigrations = async options => (await import('../../utils/server/infra/happy_server_infra.mjs'))
     .applyHappyServerMigrations(options),
@@ -203,9 +252,20 @@ export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, db
     throw Object.assign(new Error(`[direct-source] a direct Home needs SQLite; ${dbProvider} migrations are not deployed here`),
       { code: 'direct_source_database_unsupported' });
   }
-  const { readCommittedMigrationSelection } = await import('../../build/committed_migrations.mjs');
+  const [{ readCommittedMigrationSelection }, { gitBlobId }, { runCapture }] = await Promise.all([
+    import('../../build/committed_migrations.mjs'), import('../../build/source_revision.mjs'), import('../../utils/proc/proc.mjs')]);
   const selection = await readCommittedMigrationSelection({ repoDir });
-  const hash = createHash('sha256').update(await readFile(join(repoDir, 'apps/server/prisma/schema.prisma')));
+  const schema = await readFile(join(repoDir, SERVER_SCHEMA));
+  const committed = await runCapture('git', ['-C', repoDir, 'rev-parse', `${selection.revision}:${SERVER_SCHEMA}`], { signal });
+  if (gitBlobId(schema) !== committed.trim()) {
+    // The edit may have reached the installed client already: refresh it at the next start, also when the schema is back.
+    preparedDatabaseKeys.delete(repoDir);
+    const diff = await runCapture('git', ['-C', repoDir, 'diff', '--no-ext-diff', '-U0', selection.revision, '--', SERVER_SCHEMA], { signal });
+    const lines = diff.split('\n').filter(line => /^[+-](?![+-]{2} )/u.test(line));
+    throw Object.assign(new Error(`${SERVER_SCHEMA} has edits that are not landed; the Home starts again from this checkout once they are landed with their migration or taken out:\n${
+      lines.slice(0, 8).join('\n')}${lines.length > 8 ? `\n(${lines.length - 8} more lines)` : ''}`), { code: 'direct_source_schema_uncommitted' });
+  }
+  const hash = createHash('sha256').update(schema);
   for (const [path, { id }] of Object.entries(selection.tree).sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (path.startsWith(SQLITE_MIGRATIONS)) hash.update(`${path}\0${id}\0`);
   }

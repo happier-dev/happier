@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from './roleWorkspaceWritesV1.js';
 import type { RoleArtifactV1 } from './roleArtifactV1.js';
 import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { supportsAgentWorkspaceWriteDenial } from '../../plugins/contributions/agentSessionCapabilities.js';
@@ -67,7 +68,7 @@ For a convergence check, return continue | converged. Return converged only when
  * Roles Hands-off, so that alone is nobody's wish. Hands-off on a Role somebody made or switched is one (`refused`).
  */
 export function decidePickedReviewToolWritesV1(
-  role: Readonly<{ roleId: string; workspaceWrites?: 'allow' | 'deny' }> | undefined,
+  role: Readonly<{ roleId: string; workspaceWrites?: RoleWorkspaceWritesV1 }> | undefined,
   capabilities: Parameters<typeof supportsAgentWorkspaceWriteDenial>[0],
 ): 'as_role' | 'may_change_files' | 'refused' {
   if (supportsAgentWorkspaceWriteDenial(capabilities)) return 'as_role';

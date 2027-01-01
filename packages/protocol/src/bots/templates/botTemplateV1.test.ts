@@ -3,7 +3,8 @@ import { SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { BotTemplateArtifactV1Schema, BotTemplateContentV1Schema, BotTemplateContentV1AuthoringSchema, BotTemplateReleaseV1Schema,
-  projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1, readBotTemplateArtifactV1, readBotTemplateReleaseV1 } from './botTemplateV1.js';
+  projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1, projectBotTemplateReleaseV1, readBotTemplateArtifactV1, readBotTemplateReleaseV1 } from './botTemplateV1.js';
+import { prepareArtifactHeaderForBodyV1 } from '../../artifacts/artifactHeaderRestorationV1.js';
 import { withArtifactExcerptV1 } from '../../artifacts/artifactExcerptV1.js';
 import { botTemplateArtifactSharingAdapterV1 } from './botTemplateArtifactSharingV1.js';
 import { freezeWave2StoreArtifactContentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '../../artifacts/artifactSharingV1.js';
@@ -26,6 +27,26 @@ const draft = () => BotTemplateArtifactV1Schema.parse({ v: 1, state: 'draft',
 const metadata = { version: '1.0.0', releasedAtMs: 100, changelog: 'First release' };
 
 describe('Bot template release boundary', () => {
+  it('saves edits to a portable Team draft without opening grants or admitting private candidates', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const portable = { ...source, content: projectBotTemplateDraftPublicationV1(source).content,
+      candidates: { memoryRules: [], skills: [] } };
+    const current = { artifactId: 'team-draft', header: projectBotTemplateArtifactHeaderV1(portable),
+      owner: { kind: 'team' as const, teamId: 'garden-team' }, access: 'admin' as const };
+    const edited = { ...portable, content: { ...portable.content,
+      identity: { ...portable.content.identity, description: 'Updated gardening advice' } } };
+    const header = projectBotTemplateArtifactHeaderV1(edited);
+    const body = JSON.stringify(edited);
+
+    expect(prepareArtifactHeaderForBodyV1(header, body, { current, shared: true })).toEqual(header);
+    expect(getArtifactUseTargetV1({ ...current, header, body }).canShare).toBe(false);
+    expect(() => prepareArtifactHeaderForBodyV1(header, JSON.stringify({ ...edited, candidates: source.candidates }),
+      { current, shared: true })).toThrow('artifact_shared_content_forbidden');
+    expect(() => prepareArtifactHeaderForBodyV1(header, body,
+      { current: { ...current, owner: { kind: 'account', accountId: 'garden-owner' } }, shared: true }))
+      .toThrow('artifact_shared_content_forbidden');
+  });
   it('omits empty settings from authored content and keeps a chosen setting on release', () => {
     const source = draft();
     if (source.state !== 'draft') throw new Error('fixture must be a draft');
@@ -257,8 +278,11 @@ describe('Bot template release boundary', () => {
     const readWithExamples = (moreExamples: unknown) =>
       readBotTemplateReleaseV1({ ...release, content: { ...release.content, moreExamples } });
     expect(readWithExamples({ items }).content.moreExamples).toEqual({ items });
-    const withLabel = { label: 'Example label', items };
+    const withLabel = { label: 'Example label', caption: 'Who asks', items };
     expect(readWithExamples(withLabel).content.moreExamples).toEqual(withLabel);
+    const withSources = { items: [{ ...items[0], sources: [{ kind: 'shop', name: 'A page' }] }] };
+    expect(readWithExamples(withSources).content.moreExamples).toEqual(withSources);
+    expect(() => readWithExamples({ items: [{ ...items[0], sources: [{ kind: 'elsewhere', name: 'A page' }] }] })).toThrowError('invalid_request');
     expect(() => readWithExamples({ items, extra: true })).toThrowError('invalid_request');
     expect(() => readWithExamples({ items: [{ ...items[0], extra: true }] })).toThrowError('invalid_request');
   });

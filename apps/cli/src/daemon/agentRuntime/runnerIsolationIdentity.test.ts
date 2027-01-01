@@ -7,6 +7,7 @@ import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 
@@ -82,6 +83,73 @@ describe('runner isolation identity of a scoped Session', () => {
     });
     expect(await identity.resolve()).toEqual(installed ? { kind: 'isolated', requester, separationRequired: true } : unavailable);
   });
+});
+
+describe('runner isolation identity before a foreground Session birth', () => {
+  it.each(['same Session', 'another Session', 'previous installation', 'retired claim', 'receipt during launch', 'refusal during launch'] as const)(
+    'qualifies the native launch only for the current admitted birth and installation (%s)', async (scenario) => {
+      let homeAway = false;
+      const fixture = await createProjectSessionRuntimeFixture({
+        homeServerIdentityId: 'srv_local_native_home', storeTerminalSignIn: true,
+        readAdditionalHttpResponse: async url => {
+          if (homeAway && new URL(url).pathname.startsWith('/v2/sessions/')) {
+            throw Object.assign(new Error('Home is away'), { code: 'ECONNREFUSED' });
+          }
+          return undefined;
+        },
+      });
+      const credentials = fixture.storedTerminalSignIn!;
+      const { attribution: requester, homeServerIdentityId } = fixture.bootstrap;
+      const origin = { serverIdentityId: homeServerIdentityId!, machineId: requester.machineId };
+      let pending = true;
+      let refused = false;
+      const transitionsDuringLaunch = scenario === 'receipt during launch' || scenario === 'refusal during launch';
+      const originRead = Promise.withResolvers<void>();
+      const settlement = Promise.withResolvers<void>();
+      const source = {
+        accountSource: { kind: 'freshAccount' as const, origin,
+          hostAccountAgent: { ...requester, custodianAccountId: requester.accountId,
+            installationId: scenario === 'previous installation' ? 'installation-before-update' : requester.installationId } },
+        directory: fixture.directory,
+        isCurrent: () => !refused,
+      };
+      const tracked = {
+        trackingKey: legacyPidSessionTrackingKey(1), pid: 1, startedBy: 'terminal' as const, happySessionId: sessionId,
+        readPendingForegroundLaunch: (id: string) => pending
+          && id === (scenario === 'another Session' ? 'session-b' : sessionId) ? source : undefined,
+      };
+      const identity = createRunnerIsolationIdentity({
+        signal: fixture.signal, serverId: requester.serverId, serverBaseUrl: fixture.bootstrap.serverHttpBaseUrl,
+        machineId: requester.machineId, sessionId, credentials, custodianAccountId: requester.accountId,
+        tracked, origin, readOrigin: async () => {
+          originRead.resolve();
+          if (transitionsDuringLaunch) await settlement.promise;
+          return origin;
+        }, isCurrent: () => true,
+        releaseRuntime: async () => {},
+      });
+      homeAway = true;
+      if (scenario === 'retired claim') pending = false;
+      identity.prefetch();
+      const launching = identity.resolve();
+      if (transitionsDuringLaunch) {
+        await originRead.promise;
+        pending = false;
+        refused = scenario === 'refusal during launch';
+        settlement.resolve();
+      }
+      if (scenario === 'same Session' || scenario === 'receipt during launch') {
+        expect(await launching).toEqual({
+          kind: 'isolated', separationRequired: false, requester: { ...requester, serverId: origin.serverIdentityId },
+        });
+      } else if (scenario === 'previous installation' || scenario === 'refusal during launch') {
+        expect(await launching).toEqual(unavailable);
+      } else {
+        await expect(launching).rejects.toMatchObject({ code: 'project_requester_home_unavailable' });
+      }
+      pending = false;
+      await expect(identity.resolve()).rejects.toMatchObject({ code: 'project_requester_home_unavailable' });
+    });
 });
 
 describe('runner isolation identity requester custody', () => {

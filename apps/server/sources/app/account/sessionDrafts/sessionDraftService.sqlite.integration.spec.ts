@@ -360,7 +360,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         const directive = { v: 2 as const, items: addresses.map((address, index) => ({ address, expectedRevision: 0,
             content: { t: 'encrypted' as const, v: 2 as const, c: `discussion-ciphertext-${index}` } })) };
         expect(await inTx(tx => migrateNewSessionDraftsForAccountModeInTx(tx, { accountId: account.id, toMode: 'e2ee',
-            directive: { ...directive, items: directive.items.slice(0, 1) } }))).toEqual({ status: 'migration_incomplete' });
+            directive: { ...directive, items: directive.items.slice(0, 1) } }))).toMatchObject({ status: 'migration_incomplete' });
         expect(await inTx(tx => migrateNewSessionDraftsForAccountModeInTx(tx, { accountId: account.id, toMode: 'e2ee', directive })))
             .toMatchObject({ status: 'applied', records: expect.arrayContaining(addresses.map(address => expect.objectContaining({ address, revision: 1 }))) });
         expect(await inTx(tx => matchNewSessionDraftsAccountMigrationPostStateInTx(tx, { accountId: account.id, toMode: 'e2ee', directive })))
@@ -715,7 +715,7 @@ describe('sessionDraftService (SQLite integration)', () => {
             accountId: account.id,
             toMode: 'plain',
             directive: { items: [{ address: addressA, expectedRevision: 0, content: plainContent(addressA) }] },
-        }))).toEqual({ status: 'migration_incomplete' });
+        }))).toMatchObject({ status: 'migration_incomplete' });
         expect(await inTx((tx) => migrateNewSessionDraftsForAccountModeInTx(tx, {
             accountId: account.id,
             toMode: 'plain',
@@ -731,7 +731,7 @@ describe('sessionDraftService (SQLite integration)', () => {
                 { address: addressA, expectedRevision: 0, content: plainContent(addressB) },
                 { address: addressB, expectedRevision: 0, content: plainContent(addressB) },
             ] },
-        }))).toEqual({ status: 'migration_incomplete' });
+        }))).toMatchObject({ status: 'migration_incomplete' });
         expect(await readSessionDraft({ accountId: account.id, address: addressA }))
             .toMatchObject({ record: { revision: 0 } });
         expect(await readSessionDraft({ accountId: account.id, address: addressB }))

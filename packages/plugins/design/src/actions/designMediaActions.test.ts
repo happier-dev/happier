@@ -126,14 +126,17 @@ describe('Design media mutation', () => {
         { kind: 'design_work.v1', target: 'team', access: 'owner' },
         { kind: 'design_system.v1', target: 'team', access: 'owner' },
         { kind: 'design_work.v1', target: 'default', access: 'owner' },
-    ] as const)('copies a pinned $kind and its media to $target with $access source access', async ({ kind, target, access }) => {
+        { kind: 'design_work.v1', target: 'default', access: 'view' },
+        { kind: 'design_work.v1', target: 'default', access: 'owner', lostProject: true },
+    ] as const)('copies a pinned $kind and its media to $target with $access source access', async ({ kind, target, access, ...rest }) => {
+        const lostProject = 'lostProject' in rest;
         const artifactId = 'original';
         const revision = { headerVersion: 3, bodyVersion: 4 };
         const asset = createDesignPackageAssetV1('image/gif', new TextEncoder().encode('GIF89a'));
         const system = { v: 1, kind, designMarkdown: '# Shared Design System', tokenModes: [], provenance: [], specimens: [], assets: [asset.assetId] };
         const snapshot = kind === 'design_work.v1' ? { ...emptyWork, assets: [asset.assetId] } : system;
         const project = { projectKey: 'owners-project', projectSourceId: 'owners-source' };
-        const header = { kind, title: 'Shared', ...project };
+        const header = { kind, title: 'Shared' };
         const title = 'Design copy';
         const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [asset] });
         const execute = vi.fn(async (action: string, value: unknown, options?: { artifactBinaryTransfer?:
@@ -141,7 +144,7 @@ describe('Design media mutation', () => {
             if (action === 'artifact.get') {
                 expect(value).toEqual({ artifactId, revision });
                 options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
-                return { artifact: { artifactId, header, revision, access, body: {
+                return { artifact: { artifactId, header, provenance: project, revision, access, body: {
                     mime: DESIGN_PACKAGE_MIME_V1, blobId: 'f99bbb17-f144-49b6-9aa3-f7d8f490a0cf',
                     sizeBytes: bytes.length, sha256: computeSha256HexDigest(bytes),
                 } } };
@@ -151,13 +154,18 @@ describe('Design media mutation', () => {
                 if (!('uploadHandle' in destination) || !destination.uploadHandle || !destination.artifactId) throw new Error('Missing copy upload');
                 expect(destination.artifactId).not.toBe(artifactId);
                 expect(destination.owner).toEqual(target === 'team' ? teamOwner : undefined);
-                expect(destination.header).toEqual({ kind, title, ...(target === 'default' ? project : {}) });
+                expect(destination.header).toEqual({ kind, title });
+                expect(destination.filing).toEqual(target === 'default' && access === 'owner' && !lostProject ? project : undefined);
                 const copied = options?.artifactBinaryTransfer?.consume?.({ artifactId: destination.artifactId,
                     uploadHandle: destination.uploadHandle, expectedRevision: undefined });
                 const opened = decodeDesignPackageV1(copied!.bytes);
                 expect(JSON.parse(opened.snapshot)).toEqual(snapshot);
                 expect(opened.assets.get(asset.assetId)?.bytes).toEqual(asset.bytes);
                 return { artifactId: destination.artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+            }
+            if (action === 'projects.sources.read') {
+                expect(value).toEqual({ serverId: 'home', sourceId: 'owners-source' });
+                return lostProject ? { ok: false, error: 'source_unavailable' } : { ok: true, source: { id: 'owners-source' } };
             }
             throw new Error(`Unexpected Action: ${action}`);
         });
@@ -171,7 +179,8 @@ describe('Design media mutation', () => {
         expect(execute).not.toHaveBeenCalled();
         const result = await action.run(input, context);
         expect(result).toMatchObject({ artifactId: expect.any(String), revision: { headerVersion: 1, bodyVersion: 1 } });
-        expect(execute.mock.calls.map(([id]) => id)).toEqual(['artifact.get', 'artifact.create']);
+        expect(execute.mock.calls.map(([id]) => id)).toEqual(['artifact.get',
+            ...(target === 'default' && access === 'owner' ? ['projects.sources.read'] : []), 'artifact.create']);
     });
 
     it('saves uploaded media into the selected repo Work and refuses a caller basis that has since changed', async () => {

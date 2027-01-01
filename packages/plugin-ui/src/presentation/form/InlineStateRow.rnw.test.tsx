@@ -66,7 +66,7 @@ it('draws no second line when its title says it all', () => {
 
 it.each(['list', 'card'] as const)('keeps a wrapped action on its sentence edge: one wrapping row beside the mark holds both (%s)', placement => {
   const view = mountThroughReactNativeWeb(<HappierInlineStateRow theme={theme} testID="state" placement={placement}
-    leading={<span data-testid="mark" />} title="Daytona is not connected on NLDW6-3-11-20, so nothing can run there yet"
+    leading={<span data-testid="mark" />} title="Daytona is not connected on NODE6-3-11-20, so nothing can run there yet"
     subtitle="" action={{ label: 'Connect Daytona', onPress: () => {} }} />);
   onTestFinished(() => view.unmount());
   const title = view.container.querySelector<HTMLElement>('[data-testid="state:title"]')!;

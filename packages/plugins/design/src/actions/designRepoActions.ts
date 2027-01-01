@@ -1,7 +1,7 @@
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { createDesignImageAsset, decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema } from '../artifacts/designMediaImport.js';
 import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js';
@@ -73,7 +73,7 @@ const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, revision: designArtifactRevision.optional(), title: z.string().optional() }),
     z.strictObject({ ...repoWorkInput, title: z.string() }),
     z.strictObject({ ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, title: z.string().min(1),
-        bulk: DesignParameterBatchInputSchema.extend({ output: z.literal('per-row') }), workReadPreferences }),
+        bulk: DesignParameterBatchInputSchema, workReadPreferences }),
 ]);
 
 function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
@@ -128,7 +128,7 @@ export const designRepoActions = {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
             if ('pages' in value) return updateDesignRepoPages(checkout, value);
             if ('edit' in value) {
-                const readBreakpoints = (work: DesignWorkV1) => readWorkBreakpoints(context, '', { artifact: { header: {} }, work });
+                const readBreakpoints = (work: DesignWorkV1) => readWorkBreakpoints(context, '', { artifact: {}, work });
                 if ('source' in value) {
                     const { source, pickedImage, ...input } = value;
                     return editDesignRepoFrame(checkout, input, readBreakpoints, {
@@ -157,14 +157,16 @@ export const designRepoActions = {
         z.union([DesignRepoSaveResultSchema, DesignRepoBulkCreatedSchema]), async (input, context) => {
             const checkout = await admitDesignRepoCheckout(context, input.ref, 'write');
             if ('bulk' in input) {
-                const { work, media, repoTokenModes } = await openDesignRepoWork(checkout, input.ref, { repoSaveBasis: input.repoSaveBasis });
+                const { work, media, repoTokenModes, designSystemRef, repoSaveBasis } =
+                    await openDesignRepoWork(checkout, input.ref, { repoSaveBasis: input.repoSaveBasis });
                 const viewportId = input.bulk.viewportId;
                 const viewports = viewportId !== undefined && !work.viewports.some(viewport => viewport.id === viewportId)
                     ? designViewports(work, repoBreakpointProjection(work, input.workReadPreferences)) : undefined;
                 const rows = applyDesignParameters(designWorkWithEffectiveTokens(work, repoTokenModes), media, input.bulk, media?.assets, viewports);
-                return createDesignBulkRows(rows, input.title, async (row, title) => {
+                const create = async (row: typeof rows[number], title: string) => {
                     const ref = { ...input.ref, path: `${DESIGN_REPO_DIRECTORY}/${globalThis.crypto.randomUUID()}/${DESIGN_REPO_MANIFEST}` };
                     const saved = await copyDesignWorkToRepo(checkout, { ref, title,
+                        sourceSystem: { ref: designSystemRef, files: repoSaveBasis.systemFiles },
                         work: editDesignWithLinkedTokens(work, repoTokenModes, () => row).work,
                         ...(row.media ? { media: { assets: [...row.media.assets.values()], fontFaces: row.media.fontFaces } } : {}) })
                         .catch((error: unknown) => {
@@ -175,7 +177,12 @@ export const designRepoActions = {
                     return { pin: { ref, repoSaveBasis: saved.repoSaveBasis }, frames: row.frames.map(frame => ({
                         ...frame, frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision,
                     })) };
-                });
+                };
+                if (input.bulk.output === 'per-row') return createDesignBulkRows(rows, input.title, create);
+                const { pin, frames } = await create(rows[0]!, input.title);
+                const outcomes = input.bulk.destination === 'copy' && input.bulk.rows.length === 1
+                    ? [{ ...pin, title: input.title, rowIndex: 0, status: 'created' as const }] : [];
+                return { works: [{ ...pin, title: input.title, frames }], outcomes };
             }
             if ('source' in input) {
                 const opened = await openDesignWorkContent(context, input.source.artifactId, undefined, input.source.serverId, input.revision);

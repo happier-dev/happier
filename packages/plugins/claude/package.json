@@ -15,7 +15,11 @@
       "default": "./dist/agent/runtime/remote/sdk/forkAtMessageWorker.js"
     }
   },
+  "happier": {
+    "hostedBroker": { "pluginId": "happier.agent.claude", "entry": "./hosted-broker" }
+  },
   "exports": {
+    "./hosted-broker": { "happier-source": "./src/hostedBroker.ts", "types": "./dist/hostedBroker.d.ts", "default": "./dist/hostedBroker.js" },
     "./connected-account-service": {
       "happier-source": "./src/connectedAccounts/service.ts",
       "types": "./dist/connectedAccounts/service.d.ts",

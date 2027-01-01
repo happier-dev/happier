@@ -23,6 +23,19 @@ describe('neutral outcome funnel', () => {
       expect(mount.container.querySelectorAll('[role="listitem"]')).toHaveLength(5);
       expect(mount.container.querySelector<HTMLElement>('[data-testid="funnel-fill-0"]')!.style.width).toBe('50%');
       expect(mount.container.querySelector<HTMLElement>('[data-testid="funnel-fill-1"]')!.style.width).toBe('100%');
+      // 4 of 2 is no part of the step before it, so it says no share; none of 4 is 0%.
+      expect(row(1)!.textContent).not.toContain('%');
+      expect(row(2)!.textContent).toContain('0%');
+    } finally { mount.unmount(); }
+  });
+  it('says each step\u2019s share of the step before it, beside its count', () => {
+    const mount = mountThroughReactNativeWeb(<OutcomeFunnel theme={SURFACE_CONTEXT_THEME_FIXTURE} label="Sessions" testID="funnel"
+      steps={[{ id: 'all', label: 'Sessions', value: 40 }, { id: 'committed', label: 'Committed', value: 30 }, { id: 'merged', label: 'Merged', value: 15 }]} />);
+    try {
+      const text = (index: number) => mount.container.querySelector<HTMLElement>(`[data-testid="funnel-row-${index}"]`)!.textContent;
+      expect(text(0)).not.toContain('%');
+      expect(text(1)).toContain('75%');
+      expect(text(2)).toContain('50%');
     } finally { mount.unmount(); }
   });
 });

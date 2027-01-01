@@ -3,6 +3,7 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { TrackedSession } from '@/daemon/types';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -12,6 +13,7 @@ import { findTrackedSessionByRunnerPid, resolveTrackedSessionRunnerIdentity } fr
 import { keepsAccountContentClosed, readSessionAccountId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
 import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession, selectLentConnectedAccounts } from '../sessionGrants/lentConnectedAccounts';
+import { canPickScopedSessionConnectedAccount } from '@/daemon/spawn/scopedSessionLaunch';
 import { createScopedConnectedAccountGrantRefusal, type readScopedSessionGrants } from '@/daemon/spawn/readScopedSessionGrants';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
 import { readPendingRunReviewSignIns, takePendingRunTeamAccount } from './pendingRunTeamAccount';
@@ -82,6 +84,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const retained = runId === undefined ? { record: null } : await readRetainedRunStateForConnectedServices(runId);
     if ('failureCause' in retained) return retained;
     const record = retained.record;
+    const usageLimitRecoveryPreference = record?.state.launch?.usageLimitRecoveryPreference;
     if (runnerPid === process.pid && expectedParentSessionId === undefined && runId !== undefined) {
       const attribution = record?.requesterWorkAttributionV1;
       if (record?.state.runId === runId && record.state.sessionId === null) {
@@ -110,9 +113,10 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           || !requester.isCurrent() || (requester.bootstrap && !await requester.bootstrap.isCurrent()))) return null;
         const credentials = requester?.bootstrap?.credentials;
         const workflowStart = credentials?.heldWorkflowRun?.birth ?? (foreign ? credentials?.pressedWorkflowRun : undefined);
-        return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign,
+        return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign, usageLimitRecoveryPreference,
+          requesterAccountId: attribution?.accountId,
           ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          ...(workflowStart ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
+          ...(workflowStart && !requester?.bootstrap?.allowNativeAccountCredentials ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
             : requester && !requester.workflowRunId && (!requester.bootstrap || requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
               ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });
@@ -139,10 +143,15 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const sessionAccountId = readSessionAccountId(tracked);
     const requesterAccountId = runRequester?.requester.accountId ?? record?.requesterWorkAttributionV1?.accountId;
     const reviewRun = record?.state.intent === 'review' && runId && requesterAccountId && requesterAccountId === sessionAccountId;
+    const intentInput = record?.state.intentInput;
+    const reviewRound = ReviewRoundBindingV1Schema.safeParse(intentInput && typeof intentInput === 'object' && 'reviewRound' in intentInput
+      ? intentInput.reviewRound : undefined);
     const reviewSignIns = reviewRun && readPendingRunReviewSignIns({
       sessionId: parentSessionId, runId, requesterAccountId, hostPid: runnerPid,
+      reviewId: reviewRound.data?.reviewId,
     });
-    const restrictedReview = reviewRun && tracked.scopedSessionRequester?.start?.binding.restrictedTarget === true;
+    const restrictedReview = reviewRun && (record.state.attachedReviewUsesRunSignIns
+      ?? tracked.scopedSessionRequester?.start?.binding.restrictedTarget === true);
     const runTeamAccount = selectedDirectTeamAccount && record?.state.status === 'running'
       && requesterAccountId && requesterAccountId !== params.externalActionAccountId && runId
       ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })
@@ -152,7 +161,9 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       ? readSessionRunOwnAgent(tracked, sessionAccountId, ownAgentDefinitionId) : undefined;
     const scoped = tracked.scopedSessionRequester;
     const target = readBackendTargetKeyV2(record?.state.launch?.runnerAgentTarget ?? record?.state.backendTarget);
-    const defaults = scoped?.guestWorkKey && target ? scoped.startValues?.defaultsByAgentTargetKey?.[target] : undefined;
+    const defaults = scoped && canPickScopedSessionConnectedAccount(scoped) && scoped.startValues?.sessionHelperAdmissionV1 && target
+      && record?.state.admittedAccountId === scoped.attribution.accountId
+      ? scoped.startValues.defaultsByAgentTargetKey?.[target] : undefined;
     const named = defaults ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: defaults }) : null;
     const readSessionAccounts = createSessionLentConnectedAccountsReader(tracked);
     const readHelperGrants = params.readHelperGrants;
@@ -162,7 +173,8 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         && (runId === undefined || (currentRunner?.pid === runnerPid && runnerStartTimeMs !== undefined
           && processGenerationMatches(currentRunner.processStartTimeMs, runnerStartTimeMs)));
     };
-    return Object.freeze({ identity: tracked, parentSessionId,
+    return Object.freeze({ identity: tracked, parentSessionId, usageLimitRecoveryPreference,
+      requesterAccountId: requesterAccountId ?? sessionAccountId,
       ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
       lentAccountsOwnMachine: reviewSignIns || restrictedReview ? false : params.externalActionAccountId === undefined
         ? undefined

@@ -4,7 +4,7 @@ import { resolveLlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/ll
 import type { StoredCredentials } from '@/persistence';
 import type { runLlmTaskTextPrompt } from '@/agent/executionRuns/tasks/textPromptWithRunnerConfig';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 /**
  * The memory worker owns prompt construction and result consumption. Execution
@@ -36,7 +36,7 @@ export async function runMemoryHintsExecutionRun(params: Readonly<{
   )).runLlmTaskTextPrompt;
   const task = 'memory_hints';
   const account = params.choice === undefined && params.credentials ? getActiveAccountSettingsSnapshot() : null;
-  const backgroundDefault = account && params.credentials && account.scopeKey === resolveAccountSettingsScopeKeyForToken(params.credentials.token)
+  const backgroundDefault = account && params.credentials && account.scopeKey === resolveAccountSettingsScopeKey(params.credentials)
     ? account.settings.backgroundTasksDefaultRunnerV1 : undefined;
   const choice = resolveLlmTaskRunnerChoiceV1({ task, taskChoice: params.choice, backgroundDefault });
 

@@ -127,8 +127,7 @@ describe('Temporary computer Session initial access recovery', () => {
         try {
             const { createMaterializedRunnerProjectionFixture } = await import('@/dev/testkit/fixtures/runnerMaterializationFixtures');
             const { RunnerPreparedAuthoringV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/launchManifest');
-            const { signAccountContentKeyBindingV1 } = await import('@happier-dev/protocol/crypto/accountContentKeyBindingV1');
-            const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+            const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
             const { ephemeralRunnerActivationPathV1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
             const { PatchSessionDataKeyEnvelopesV1Schema } = await import('@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes');
             const { encodeBase64 } = await import('@/encryption/base64');
@@ -167,17 +166,13 @@ describe('Temporary computer Session initial access recovery', () => {
                 attachmentDestination: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads',
                     vcsIgnoreStrategy: 'git_info_exclude', vcsIgnoreWritesEnabled: true },
             });
-            const signing = tweetnacl.sign.keyPair();
+            const { projection: accountRecipient } = await makeSignedAccountResourceRecipient({
+                homeId: TARGET_HOME_ID, accountId: scope.accountId, recoverySecret: tweetnacl.randomBytes(32) });
             const projection = createMaterializedRunnerProjectionFixture({
                 scope, activationId, draftId, sessionId, machineId: 'temporary-machine', preparedAuthoring,
                 endpointFactsRecipient: {
                     mode: 'e2ee', creatorAccountId: scope.accountId,
-                    accountSigningPublicKey: encodeBase64(signing.publicKey, 'base64url'),
-                    contentPublicKey: encodeBase64(MANAGER_CONTENT_KEYS.publicKey, 'base64url'),
-                    contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-                        accountSigningSecretKey: signing.secretKey, contentPublicKey: MANAGER_CONTENT_KEYS.publicKey,
-                    }), 'base64url'),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(MANAGER_CONTENT_KEYS.publicKey),
+                    accountSigningPublicKey: accountRecipient.recipientEd25519Pk, accountRecipient,
                 },
             });
             await writePreparedRunnerCreatorLaunchCustody({ scope, activationId, preparedAuthoring,
@@ -402,8 +397,9 @@ describe('Session envelope exact Account transport', () => {
 
     it.each([
         { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
-        { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'session_data_key_envelope_request_failed' },
-    ])('preserves only a strict scope refusal: $code', async ({ payload, code }) => {
+        { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'credential_scope_denied' },
+        { payload: { error: 'credential_scope_denied', requestId: 42 }, code: 'session_data_key_envelope_request_failed' },
+    ])('preserves the typed scope refusal: $code', async ({ payload, code }) => {
         const env = await setup();
         const { createSessionDataKeyEnvelopeClient } = await import('./sessionDataKeyEnvelopesApi');
         env.request.mockImplementation(async () => Response.json(payload, { status: 403 }));

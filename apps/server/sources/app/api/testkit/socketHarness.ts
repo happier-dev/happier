@@ -32,6 +32,7 @@ export type FakeSocket = {
     handlers: Map<string, SocketHandler>;
     emit: ReturnType<typeof vi.fn>;
     on: (event: string, handler: SocketHandler) => void;
+    once: (event: string, handler: SocketHandler) => void;
     timeout: () => SocketTimeoutEmitter;
 };
 
@@ -51,6 +52,11 @@ export function createFakeSocket(overrides: FakeSocketOverrides = {}): FakeSocke
         emit: vi.fn(),
         on(event: string, handler: SocketHandler) {
             handlers.set(event, handler);
+        },
+        // A one-time listener joins the one already there, as on a real socket.
+        once(event: string, handler: SocketHandler) {
+            const earlier = handlers.get(event);
+            handlers.set(event, earlier ? (...args) => { void earlier(...args); return handler(...args); } : handler);
         },
         timeout() {
             return {

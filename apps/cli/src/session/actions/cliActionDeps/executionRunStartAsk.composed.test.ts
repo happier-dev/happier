@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -22,6 +23,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '../widgetA
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetInMemoryAccountSettingsContextForTests(); });
 
 const PROFILE_ID = 'asks-before-starts';
+const QUIET_PROFILE_ID = 'names-no-action';
 const RUN = { runId: 'run-1', callId: 'call-1', sidechainId: 'call-1' };
 const request = { intent: 'agent', instructions: 'Explain the captured comparison',
     backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
@@ -45,6 +47,9 @@ async function openRunHost(accountSettings: Parameters<typeof accountSettingsPar
         'execution.run.stop': { approvalRequiredSurfaces: ['mcp' as const] } } } };
     artifacts.seed(PROFILE_ID, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(profile)),
         encodePlainArtifactStoredContent({ body: JSON.stringify(profile) }));
+    const quiet = { kind: 'approval-profile.v1' as const, profile: { name: 'Names no Action', actions: {} } };
+    artifacts.seed(QUIET_PROFILE_ID, encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(quiet)),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(quiet) }));
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: base });
     vi.stubGlobal('fetch', async () => new Response(JSON.stringify(features), { status: 200, headers: { 'content-type': 'application/json' } }));
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
@@ -99,14 +104,20 @@ it.each<readonly [string, Partial<ActionExecutorContext>]>([
     } finally { await home.close(); }
 });
 
+const asksBeforeStarts = { surface: 'mcp', authority: 'present_user', approvalProfileId: PROFILE_ID } as const;
+// Ask me is about the person's Agents: a client outside Happier brings no Session profile.
+const asksOnTop = { surface: 'agent', authority: 'account_automation', approvalProfileTeamOrGroupDerived: true,
+    approvalProfileId: buildAskMeApprovalProfileIdV1(QUIET_PROFILE_ID) } as const;
 it.each([
-    { does: 'delivers a message to', actionId: 'execution.run.send', input: { message: 'Go on' }, call: 'sends' },
-    { does: 'stops', actionId: 'execution.run.stop', input: {}, call: 'stops' },
-] as const)('$does a running Run once its Ask is allowed', async ({ actionId, input, call }) => {
+    { does: 'delivers a message to', actionId: 'execution.run.send', input: { message: 'Go on' }, call: 'sends', under: 'its profile', caller: asksBeforeStarts },
+    { does: 'stops', actionId: 'execution.run.stop', input: {}, call: 'stops', under: 'its profile', caller: asksBeforeStarts },
+    { does: 'stops', actionId: 'execution.run.stop', input: {}, call: 'stops',
+        under: 'Ask me on top of a Team profile that names nothing', caller: asksOnTop },
+] as const)('$does a running Run once its Ask is allowed under $under', async ({ actionId, input, call, caller }) => {
     const home = await openRunHost();
     try {
         const asked = await home.run(execute => execute(actionId, { sessionId: null, runId: RUN.runId, ...input }, {
-            surface: 'mcp', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'run-call', approvalProfileId: PROFILE_ID }));
+            ...caller, actionCaller: { kind: 'host' }, actionRequestId: 'run-call' }));
         expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
         expect(home[call]).not.toHaveBeenCalled();
         const { artifactId } = (asked as { result: { artifactId: string } }).result;

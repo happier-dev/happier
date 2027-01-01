@@ -95,6 +95,15 @@ export async function writeClipboardStringSafeResult(value: string | ClipboardSt
         : CLIPBOARD_UNAVAILABLE;
 }
 
+/**
+ * Whether a page may offer to copy a picture. An address without https and an older browser have no clipboard for one.
+ * Native copies go through the `clipboard.write` Action, which carries text only, so a page doesn't get one there.
+ */
+export function canCopyImageFromUi(): boolean {
+    return Platform.OS === 'web' && typeof ClipboardItem !== 'undefined'
+        && typeof globalThis.navigator?.clipboard?.write === 'function';
+}
+
 /** A PNG (standard base64, no data-URI prefix) onto the system clipboard; false when the platform refuses. */
 export async function setClipboardImageSafe(base64Png: string): Promise<boolean> {
     try {

@@ -1,3 +1,4 @@
+import type { FileEditorReviewSnapshot } from '@/sync/ops/actions/scopeActionFamily';
 import * as React from 'react';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
@@ -84,6 +85,7 @@ import { describeApprovalRequestFields, resolveApprovalVisualPreview } from './a
 import { FieldValue } from '@/components/ui/lists/FieldRow';
 import { readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readApprovalDocEditProposal } from './actionApprovalReview';
+import { presentFileEditorApproval, type FileEditorApprovalPresentation } from './fileEditorApproval';
 import { HandoffTargetConsequencesCard, describeHandoffTargetApproval } from './HandoffTargetConsequencesCard';
 import { formatPathRelativeToHome } from '@/utils/sessions/sessionUtils';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -116,6 +118,8 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   onChooseComputerTarget?: () => void;
   handoffTarget?: React.ReactNode;
   resourceProposal?: React.ReactNode;
+  fileEditorDraft?: FileEditorReviewSnapshot | null;
+  settledReceiptV1?: StoredApprovalRequestV2['settledReceiptV1'];
   decided?: boolean;
   /** The host may place the consequence sentence in its own header or Request section. */
   summaryPlacement?: 'body' | 'host';
@@ -173,9 +177,11 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   const petImport = React.useMemo(() => readPetImportConfirmationV1(request), [request]);
   const handoff = React.useMemo(() => HandoffTargetReplacementApprovalV1Schema.safeParse(readRecord(preview).handoffTargetReplacementApproval), [preview]);
   const sourceMove = readRecord(readRecord(preview).moveToTeam);
-  const hasSourceMove = actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 && typeof sourceMove.teamId === 'string';
-  const generic = !hasSourceMove && !deploymentRequest && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport;
   const language = usePreferredLanguage();
+  const fileEditor = React.useMemo(() => presentFileEditorApproval({ actionId, actionArgs, preview, settledReceiptV1: props.settledReceiptV1 }),
+    [actionId, actionArgs, language, preview, props.settledReceiptV1]);
+  const hasSourceMove = actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 && typeof sourceMove.teamId === 'string';
+  const generic = !hasSourceMove && !deploymentRequest && !template && !command && !computer && !edit && !resource && !props.resourceProposal && !petImport && !fileEditor;
   const fields = React.useMemo(() => generic && props.fields === undefined ? describeApprovalRequestFields(request) : null, [generic, language, props.fields, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
   const accountErasure = React.useMemo(() => (actionId === ACCOUNT_DELETE_ACTION_ID_V1
@@ -191,6 +197,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {hasSourceMove ? <ProjectSourceMoveFacts review={sourceMove} serverId={serverId} /> : null}
     {repositoryReview ? <RepositoryWorkflowFileReview files={repositoryReview.files} /> : null}
     <ApprovalPreviewFacts request={request} preview={preview} serverId={serverId} />
+    {fileEditor ? <FileEditorDraftFacts presentation={fileEditor} draft={props.fileEditorDraft ?? null} testID={`${testID}.file-editor`} /> : null}
     {storeCancellations?.length ? <AttentionBanner testID={`${testID}.store-cancellation-warning`}
       title={t('settingsAccount.storeCancellationBillingContinues')} /> : null}
     {storeCancellations?.length ? <ItemGroup>{storeCancellations.map(cancellation => <Item
@@ -240,7 +247,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       sourceSessionId={actionId === SESSION_HANDOFF_ACTION_ID_V1 ? readNonEmptyString(readRecord(actionArgs).sessionId) ?? null : null}
       serverId={serverId} /> : null)}
     {props.resourceProposal ? props.resourceProposal : resource ? <ItemGroup title={readResourceProposalTitle(resource)} clipContent>
-      <ResourceProposalOperandFacts model={resource} testID={`${testID}.resource-proposal`} />
+      <ResourceProposalOperandFacts model={resource} serverId={serverId} testID={`${testID}.resource-proposal`} />
     </ItemGroup> : command ?
       <ProjectCommandApprovalFacts presentation={command} anatomy="page" technical={props.technical} testID={`${testID}.project-command`} />
     : edit ? <ItemGroup title={t('approvals.details')}><SectionContentRow>
@@ -254,6 +261,26 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {!hasSourceMove ? <ApprovalIncludedSteps preview={preview} serverId={serverId} testID={`${testID}.included-steps`}
       placement={deploymentRequest?.kind === 'environmentUpdate' && deploymentRequest.approval.previewTemplate !== undefined || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? 'technical' : 'section'} /> : null}
   </>;
+}
+
+/**
+ * The file and its change, as a repository change shows them. The text is only ever the live editor's, so without it
+ * the file is named and the decision says why there is nothing to approve.
+ */
+function FileEditorDraftFacts({ presentation, draft, testID }: Readonly<{
+  presentation: FileEditorApprovalPresentation; draft: FileEditorReviewSnapshot | null; testID: string;
+}>) {
+  const { change, path } = presentation;
+  if (!draft) return path ? <ItemGroup title={t('files.file')}>
+    <Item testID={`${testID}.path`} title={path} titleLines={0} mode="info" showChevron={false} />
+  </ItemGroup> : null;
+  const [before, after] = change.replaces === 'disk' ? [draft.base.text, draft.draft] : [draft.draft, draft.base.text];
+  return <ItemGroup title={change.title}>
+    <Item testID={`${testID}.path`} title={draft.path} titleLines={0} subtitle={change.direction} subtitleLines={0} mode="info" showChevron={false} />
+    <SectionContentRow testID={`${testID}.change`} continuesRow>
+      <DiffViewer mode="text" oldText={before} newText={after} filePath={draft.path} />
+    </SectionContentRow>
+  </ItemGroup>;
 }
 
 function ProjectSourceMoveFacts({ review, serverId }: Readonly<{

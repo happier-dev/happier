@@ -1057,8 +1057,10 @@ export function useFilePageCodeIntelligence(
   const openAiSettings = React.useCallback(() => {
     router.push(buildSettingHref('/settings/source-control', SOURCE_CONTROL_SETTINGS.settings.aiSuggestionsEnabled) as never);
   }, [router]);
-  const aiFooter = input.editing && controller
-    ? <><FileAiSuggestionStatus controller={controller} enabled={aiSettings.enabled} onOpenSettings={openAiSettings} /><FileNextEditAnnouncer controller={controller} /></> : null;
+  // One element while its facts hold: on a phone it rides in the memoized key row.
+  const aiFooter = React.useMemo(() => input.editing && controller
+    ? <><FileAiSuggestionStatus controller={controller} enabled={aiSettings.enabled} onOpenSettings={openAiSettings} /><FileNextEditAnnouncer controller={controller} /></> : null,
+  [input.editing, controller, aiSettings.enabled, openAiSettings]);
   return {
     controller,
     bindEditor,

@@ -122,6 +122,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "discord.automation.messageSource.setup.title": "Surveiller un salon Discord",
   "forgeCi.annotations.more": "Charger plus d’annotations",
   "forgeCi.artifacts.more": "Charger plus d’artefacts",
+  "forgeCi.failure.handoffNote": "L’agent reçoit ce résumé, le journal de l’étape et les annotations.",
   "forgeCi.jobs.more": "Charger plus de tâches",
   "forgeCi.log.copyLoaded": "Copier le journal chargé",
   "forgeCi.log.jumpLoadedEnd": "Aller à la fin du journal chargé",
@@ -138,6 +139,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "forgeCi.state.refusedAs.machineLogin": "Happier a utilisé la connexion {forge} CLI de cette machine : {login}.",
   "forgeCi.state.retry": "Réessayer",
   "forgeCi.state.tryAgain": "Réessayer",
+  "forgeCi.status.waiting": "En attente",
+  "forgeCi.status.waitingForYou": "T’attend",
   "machineBoat.presentation.compute": "Calcul en cours",
   "machineBoat.presentation.description": "Bacs à sable hébergés dans l’UE",
   "machineBoat.presentation.kind": "sandbox",
@@ -639,6 +642,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analytics-views.actions.read-series": "Consulter les séries d’une vue de données",
   "plugins.analytics-views.actions.update": "Mettre à jour une vue de données",
   "plugins.analytics-views.widget.description": "Les résultats d’une requête enregistrée, sur la période que tu choisis.",
+  "plugins.analyticsViews.category.direct": "Direct",
   "plugins.analyticsViews.page.asOf": "données de {time}",
   "plugins.analyticsViews.page.askAgent": "Demander à l’agent",
   "plugins.analyticsViews.page.askPrompt": "Aide-moi à comprendre cette vue de données.",
@@ -647,7 +651,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.choose": "Choisissez une vue de données sur un tableau",
   "plugins.analyticsViews.page.collectorElsewhere": "Le Collector se trouve sur un autre ordinateur.",
   "plugins.analyticsViews.page.databaseQuery": "Requête de base de données",
-  "plugins.analyticsViews.page.databaseUnavailable": "Cette base de données n’est pas disponible. Vérifie sa connexion et sa machine, puis réessaie.",
   "plugins.analyticsViews.page.deprecatedQuery": "Requête obsolète",
   "plugins.analyticsViews.page.draftQuery": "Requête en brouillon",
   "plugins.analyticsViews.page.editChart": "Modifier le graphique",
@@ -1337,7 +1340,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "Vous êtes notifié ; l’agent n’est pas réveillé.",
   "plugins.channels.prWatch.mode.off": "Désactivé",
   "plugins.channels.prWatch.mode.offDescription": "Les PR restent liées ; rien n’est suivi.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Archiver aussi la session",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Archiver la session quand sa PR est fusionnée",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Seulement quand elle est inactive et que rien ne vous attend. L’archivage peut être annulé.",
   "plugins.channels.prWatch.settings.defaultMode": "Mode par défaut",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Ce que l’agent peut faire quand une PR suivie change. Chaque session peut le modifier. Analyser, Corriger et Correction auto peuvent reprendre une session archivée.",
@@ -2127,6 +2130,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.channelFile": "Fichier du canal",
   "plugins.channels.text.channels": "Canaux",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Signal sans contenu indiquant de relire la liste de référence des connexions des fournisseurs.",
+  "plugins.channels.text.conversationAnswerText": "Réponse",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis": "Reçoit les messages et envoie les réponses sur cet ordinateur.",
   "plugins.channels.text.createBinding": "Lier la conversation",
   "plugins.channels.text.createChallenge": "Créer un code",
@@ -2177,6 +2181,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.text.retryThisConversationPollQuestion": "Réessayer d’interroger cette conversation ?",
   "plugins.channels.text.saveBindingState": "Enregistrer",
   "plugins.channels.text.send": "Envoyer",
+  "plugins.channels.text.sendConversationAnswer": "Envoyer la réponse à la conversation",
   "plugins.channels.text.setConversationBindingEnabledState": "Activer ou désactiver une conversation liée",
   "plugins.channels.text.startConversation": "Démarrer une conversation",
   "plugins.channels.text.startThisConversationQuestion": "Démarrer cette conversation ?",
@@ -2307,6 +2312,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.actions.connections.save-for-team": "Enregistrer la connexion pour l’équipe",
   "plugins.database.actions.connections.share-read-only": "Partager la connexion en lecture seule avec l’équipe",
   "plugins.database.actions.connections.unshare": "Arrêter de partager la connexion avec l’équipe",
+  "plugins.database.actions.queries.connection-placement": "Consulter l’ordinateur où se trouve la connexion d’une requête enregistrée",
   "plugins.database.actions.queries.delete": "Supprimer la requête enregistrée",
   "plugins.database.actions.queries.deprecate": "Marquer une version de la requête comme obsolète",
   "plugins.database.actions.queries.list": "Lister les requêtes enregistrées",
@@ -2575,6 +2581,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.console.parameterType": "Type de {placeholder}",
   "plugins.database.console.parameterValue": "Valeur de {placeholder}",
   "plugins.database.console.parametersLead": "Les paramètres sont envoyés séparément de l’instruction, sans y être insérés.",
+  "plugins.database.console.parametersLine": "Ligne {line}",
   "plugins.database.console.partial": "Les {count} premières lignes sont affichées",
   "plugins.database.console.read": "Lecture",
   "plugins.database.console.readModeChooseWrite": "Cette instruction modifie la base de données. Choisissez Écriture pour l’exécuter.",
@@ -2632,6 +2639,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_connection_share_grant_unfinished": "La connexion est liée au secret enregistré. L’accès de l’équipe est incomplet. Relance le partage pour continuer.",
   "plugins.database.failure.database_connection_share_link_unfinished": "Le secret est enregistré. Il reste à lier la connexion au secret. Relance le partage pour continuer.",
   "plugins.database.failure.database_connection_unavailable": "La connexion à la base est indisponible : vérifiez que la base fonctionne et qu’elle est accessible avant de réessayer.",
+  "plugins.database.failure.database_connection_wrong_installation": "Cette connexion est enregistrée dans une autre installation de la CLI Happier sur cet ordinateur. Utilise l’installation d’origine ou enregistre à nouveau la connexion.",
+  "plugins.database.failure.database_connection_wrong_machine": "Cette connexion est enregistrée sur un autre ordinateur. Choisis l’ordinateur sur lequel tu l’as enregistrée.",
   "plugins.database.failure.database_editing_off": "La modification est désactivée pour cette base de données, rien n’a donc été modifié.",
   "plugins.database.failure.database_not_an_editor": "Seuls les éditeurs de cette base de données peuvent la modifier, rien n’a donc été modifié.",
   "plugins.database.failure.database_outcome_unknown": "Workbench n’a pas pu confirmer le résultat : vérifiez les changements dans la base avant de réessayer.",
@@ -2981,6 +2990,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.deprecate": "Marquer la révision {revision} comme obsolète",
   "plugins.database.savedQuery.deprecated": "Obsolète",
   "plugins.database.savedQuery.draft": "Brouillon",
+  "plugins.database.savedQuery.earlierRevisions": "Révisions antérieures",
   "plugins.database.savedQuery.editDefaults": "Modifier les valeurs par défaut des paramètres",
   "plugins.database.savedQuery.editViewChart": "Modifier le graphique",
   "plugins.database.savedQuery.edited": "Modifiée, non enregistrée",
@@ -3400,6 +3410,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.failure.design_preview_source_unavailable": "Le design de cet aperçu n’est plus disponible.",
   "plugins.design.failure.design_renderer_unavailable": "Les designs ne peuvent pas être générés sur cette machine.",
   "plugins.design.failure.design_repo_file_invalid": "Ce fichier de design du dépôt ne peut pas être lu.",
+  "plugins.design.failure.design_repo_folder_taken": "Ce dossier contient déjà un design. Choisis un autre nom.",
   "plugins.design.failure.design_source_approval_required": "Approuve cette demande pour continuer.",
   "plugins.design.failure.design_source_unavailable": "L’image ou le dossier sélectionné n’est pas disponible sur cette machine.",
   "plugins.design.failure.design_template_invalid_values": "Une valeur de ces lignes ne peut pas être utilisée.",
@@ -3532,6 +3543,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.1Page": "1 page",
   "plugins.design.ui.1ParameterEveryFormatUpdates": "1 paramètre · chaque format se met à jour en direct",
   "plugins.design.ui.1Person": "1 personne",
+  "plugins.design.ui.1Picture": "1 image",
   "plugins.design.ui.1PlacementInThisDesign": "1 emplacement de ce design est en retard",
   "plugins.design.ui.1Reaction": "1 réaction",
   "plugins.design.ui.1Reference": "1 référence",
@@ -3560,6 +3572,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.aUrlAnImageOr": "Une URL, une image ou une fenêtre d’app. Ta session configurée la reconstruit en cadres modifiables.",
   "plugins.design.ui.aUrlImageOrApp": "Une URL, une image ou une fenêtre d’app, reconstruite en cadres",
   "plugins.design.ui.aaLarge": "AA grand texte",
+  "plugins.design.ui.aboutTheOneTicked": "{name}, à propos de celle qui est cochée",
+  "plugins.design.ui.aboutThePhotos": "{name}, à propos des photos",
+  "plugins.design.ui.aboutTheTicked": "{name}, à propos des {number} cochées",
   "plugins.design.ui.accept": "Accepter",
   "plugins.design.ui.acceptTheModelLicenseIn": "Accepte la licence du modèle dans « Modèles locaux » avant de supprimer des arrière-plans.",
   "plugins.design.ui.acceptingSavesRevision": "Accepter enregistre la version {value}",
@@ -3717,6 +3732,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.askTheAgentToAdd": " Demande à l’agent d’en ajouter, ou associe un système de design.",
   "plugins.design.ui.askTheAgentToAdjust": "Demande à l’agent d’ajuster la disposition autour, ou déverrouille {name} pour le modifier.",
   "plugins.design.ui.askToUpdateIt": "Demander à {proposer} de la mettre à jour",
+  "plugins.design.ui.asksYou": "{name} te demande",
   "plugins.design.ui.assetRoles": "Rôles des ressources",
   "plugins.design.ui.assets": "Ressources",
   "plugins.design.ui.attachedExpressions": "Autocollants et GIF joints",
@@ -3877,7 +3893,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.commentByOn": "Commentaire de {someone} sur {where}",
   "plugins.design.ui.commentModeChanged": "Le chiffrement de cet élément a changé. Rouvre-le et commence un nouveau commentaire ; ton texte est conservé.",
   "plugins.design.ui.commentOnDesign": "Commenter le design",
-  "plugins.design.ui.commentPostingNotConfirmed": "La publication n’a pas été confirmée. Appuie de nouveau sur Envoyer. Ton message ne sera pas publié deux fois.",
+  "plugins.design.ui.commentPostingNotConfirmed": "La publication n’a pas été confirmée. Appuie de nouveau sur « {button} ». Ton message ne sera pas publié deux fois.",
   "plugins.design.ui.commentShort": "Commenter",
   "plugins.design.ui.commentThread": "Fil de commentaires",
   "plugins.design.ui.comments": "Commentaires",
@@ -4068,6 +4084,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.editAltText": "Modifier le texte alternatif",
   "plugins.design.ui.editCss": "Modifier le CSS",
   "plugins.design.ui.editFilters": "Modifier les filtres",
+  "plugins.design.ui.editPhotos": "Modifier",
   "plugins.design.ui.editRow": "Modifier la ligne {value}",
   "plugins.design.ui.editStrippedPreview": "Modifier l’aperçu réduit",
   "plugins.design.ui.editStrippedPreviewFor": "Modifier l’aperçu réduit de {file}",
@@ -4202,6 +4219,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.gifUnavailable": " · GIF indisponible",
   "plugins.design.ui.giveAgentsInASense": "Donne du goût aux agents de {name}",
   "plugins.design.ui.goesOntoThePage": "Va sur votre page. Sans nouvelle version.",
+  "plugins.design.ui.goesToAgentInThisSession": "Est envoyé à {agent} dans cette session et à toutes les personnes avec qui elle est partagée. Cela ne demande pas de nouveau design.",
   "plugins.design.ui.goesToThisSessionAnd": "Est envoyé à cette session et à toutes les personnes avec qui elle est partagée. Cela ne demande pas de nouveau design.",
   "plugins.design.ui.goesWithNextRelease": "Part avec votre prochaine version.",
   "plugins.design.ui.googleFontsByName": "Google Fonts par nom",
@@ -4393,6 +4411,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.lines": "Lignes",
   "plugins.design.ui.linkADesignSystemTo": "Associe un système de design pour remplir avec ses tokens de couleur.",
   "plugins.design.ui.linkCards": "Cartes de lien",
+  "plugins.design.ui.linkHasYourQuestion": "Toute personne qui a le lien voit ta question. La réponse arrive ici, sur les photos.",
   "plugins.design.ui.linkedDesignWorks": "Travaux de design liés",
   "plugins.design.ui.linkedFromTheImageStays": "Lié depuis {name}. L’image reste sur {name2} et le crédit l’accompagne.",
   "plugins.design.ui.linkedTo": "Lié à {title} · {name} {width}",
@@ -4464,6 +4483,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.moreRowsNeedAFix": "{count} autres lignes sont à corriger.",
   "plugins.design.ui.moreSpacious": "Plus aéré",
   "plugins.design.ui.moreVariants": "Autres variantes",
+  "plugins.design.ui.moreWaysToStart": "Autres façons de commencer",
   "plugins.design.ui.moreWorkIsAvailable": "D’autres travaux sont disponibles.",
   "plugins.design.ui.moveDown": "Descendre",
   "plugins.design.ui.moveToAnotherProject": "Déplace vers un autre projet ou dissocie",
@@ -4574,6 +4594,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.onExtract": "à l’extraction",
   "plugins.design.ui.onThisHome": "sur ce Home",
   "plugins.design.ui.oneFrameShownAtDesktop": "Un cadre, montré en largeur ordinateur et téléphone",
+  "plugins.design.ui.onePhotoIsGone": "Une photo n’est plus ici",
   "plugins.design.ui.oneReferenceNeedsYou": "Une référence a besoin de toi",
   "plugins.design.ui.oneResponsiveFrameReadyTo": "Un cadre adaptatif, prêt à esquisser",
   "plugins.design.ui.oneSlide": "Une diapositive",
@@ -4662,13 +4683,21 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.pdfIsRenderedOnA": "Le PDF est généré sur une machine connectée avec Chromium géré.",
   "plugins.design.ui.pencil": "Crayon",
   "plugins.design.ui.people": "{count} personnes",
+  "plugins.design.ui.peopleHaveYourQuestion": "{name} ont ta question. Les réponses arrivent ici, sur les photos.",
+  "plugins.design.ui.personHasThePhotos": "Photos visibles maintenant par {name}. La réponse arrive ici, sur les photos.",
+  "plugins.design.ui.personHasYourQuestion": "{name} a ta question. La réponse arrive ici, sur les photos.",
   "plugins.design.ui.phone": "Téléphone",
+  "plugins.design.ui.photoTicked": "{title}, cochée",
   "plugins.design.ui.photos": "Photos",
   "plugins.design.ui.photos2": "photos",
+  "plugins.design.ui.photosAreGone": "{count} photos ne sont plus ici",
+  "plugins.design.ui.photosAreShared": "Toute personne qui a le lien peut maintenant voir les photos. Ce qu’elle écrit arrive ici.",
+  "plugins.design.ui.photosNumberWords": "deux,trois,quatre,cinq,six,sept,huit,neuf,dix",
   "plugins.design.ui.pickOneDesignSystemTo": "Choisis un système de design à ajouter.",
   "plugins.design.ui.pickOneWindowToRead": "Choisis une fenêtre à lire.",
   "plugins.design.ui.pickPartsFromAtLeast": "Choisis des parties d’au moins deux variantes pour les mélanger.",
   "plugins.design.ui.pickingAGoogleFamilyAdds": "Choisir une famille Google l’ajoute à ce design.",
+  "plugins.design.ui.pictures": "{count} images",
   "plugins.design.ui.pinToLeftRail": "Épingler au rail gauche",
   "plugins.design.ui.pinToRightRail": "Épingler au rail droit",
   "plugins.design.ui.placedComponentsStayLinkedTo": "Les composants placés restent liés à leur bibliothèque.",
@@ -4947,6 +4976,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.selectionColors": "Couleurs de la sélection",
   "plugins.design.ui.send": "Envoyer",
   "plugins.design.ui.sendThisThreadToThe": "Envoyer ce fil à l’agent",
+  "plugins.design.ui.sendTo": "Envoyer à {name}",
   "plugins.design.ui.sendToSocial": "Envoyer vers Social",
   "plugins.design.ui.sending": "Envoi…",
   "plugins.design.ui.sendingToThisSession": "Envoi à cette session…",
@@ -4988,8 +5018,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.showToGuests": "Montrer aux invités",
   "plugins.design.ui.showTokensAs": "Afficher les tokens en",
   "plugins.design.ui.showWhen": "Afficher quand",
+  "plugins.design.ui.showWholePhoto": "Voir la photo entière : {title}",
+  "plugins.design.ui.showsYou": "{name} te montre",
   "plugins.design.ui.sideBySide": "Côte à côte",
   "plugins.design.ui.signInToAHome": "Connecte-toi à un Home pour utiliser Design.",
+  "plugins.design.ui.signedInAnswer": "Tu es connecté en tant que {reader}. Ta réponse reste avec ces photos, et {name} peut la transmettre.",
   "plugins.design.ui.single": "Unique",
   "plugins.design.ui.singleOrBulk": "Unique ou en série",
   "plugins.design.ui.size": "Taille",
@@ -5286,6 +5319,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.thisProjectCouldNotBe": "Ce projet est injoignable. Réessaie quand son Home sera disponible.",
   "plugins.design.ui.thisProjectIsUnavailable": "Ce projet est indisponible.",
   "plugins.design.ui.thisProjectsFiles": "Les fichiers de ce projet",
+  "plugins.design.ui.thisProjectsTeamNeedsYou": "L’équipe de ce projet demande une connexion avec sa méthode. Connecte-toi sur cet appareil, puis rouvre-le.",
   "plugins.design.ui.thisReferenceCannotBeRead": "Cette référence ne peut pas être lue ici.",
   "plugins.design.ui.thisReferenceCouldNotBe": "Impossible de lire cette référence.",
   "plugins.design.ui.thisRegistryCouldNotBe": "Ce registre est injoignable.",
@@ -5317,6 +5351,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "Token de {name}",
   "plugins.design.ui.token2": "Token",
   "plugins.design.ui.tokenName": "Nom du token",
+  "plugins.design.ui.tokenNameInUse": "Ce nom est déjà utilisé.",
   "plugins.design.ui.tokenUnused": "Aucun calque ne l’utilise encore.",
   "plugins.design.ui.tokenUsedBy": "Utilisé par {layers} sur {frames}. Si tu le changes, ils sont repeints.",
   "plugins.design.ui.tokenValue": "Valeur de {name}",
@@ -5431,8 +5466,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.window": "Fenêtre",
   "plugins.design.ui.windowSeen": "fenêtre vue",
   "plugins.design.ui.with": "{design} avec {parts}.",
+  "plugins.design.ui.withYourFillValues": "Avec tes valeurs de remplissage",
   "plugins.design.ui.work": "Design",
+  "plugins.design.ui.worksAndDesignSystemsFrom": "Designs et systèmes de design de tous les projets et équipes dont tu fais partie.",
   "plugins.design.ui.wrap": "Retour à la ligne",
+  "plugins.design.ui.writeAboutThem": "Écris quelque chose à leur sujet",
   "plugins.design.ui.you": "Toi",
   "plugins.design.ui.youCanStillDecideOn": "Tu peux quand même te prononcer sur les modifications listées ici.",
   "plugins.design.ui.youDoNotHaveEdit": "Tu n’as pas l’accès en modification à ce travail de design.",
@@ -5442,6 +5480,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.youRefined": "Tu as affiné {title}",
   "plugins.design.ui.youStartedKeepImproving": "Tu as lancé « Continuer d’améliorer »",
   "plugins.design.ui.youStoppedKeepImprovingDuring": "Tu as arrêté « Continuer d’améliorer » pendant le tour {value}",
+  "plugins.design.ui.yourAnswer": "Ta réponse",
   "plugins.design.ui.yourDesignIsUnchanged": "Ton design est inchangé.",
   "plugins.design.ui.yourDesignPreferencesCouldNot": "Impossible d’enregistrer tes préférences Design.",
   "plugins.design.ui.yourDesignSystemsCouldNot": "Impossible de lister tes systèmes de design.",
@@ -5560,34 +5599,58 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.emptyDocument": "Aucun contenu à prévisualiser",
   "plugins.documentPreviews.epub": "EPUB",
   "plugins.documentPreviews.expand": "Développer {name}",
+  "plugins.documentPreviews.find.close": "Fermer la recherche",
+  "plugins.documentPreviews.find.count": "{index} sur {total}",
+  "plugins.documentPreviews.find.first": "Affichage des {total} premiers résultats",
+  "plugins.documentPreviews.find.matchCase": "Respecter la casse",
+  "plugins.documentPreviews.find.matches": "{total} résultats",
+  "plugins.documentPreviews.find.next": "Résultat suivant",
+  "plugins.documentPreviews.find.noMatches": "Aucun résultat",
+  "plugins.documentPreviews.find.options": "Options de recherche",
+  "plugins.documentPreviews.find.previous": "Résultat précédent",
+  "plugins.documentPreviews.find.searching": "jusqu’ici",
+  "plugins.documentPreviews.find.unavailable": "Recherche indisponible",
+  "plugins.documentPreviews.find.workbook": "Rechercher dans le classeur",
   "plugins.documentPreviews.handoff": "Utilisez le menu du fichier pour télécharger l’original.",
   "plugins.documentPreviews.limit": "Limite d’aperçu atteinte",
   "plugins.documentPreviews.noChapters": "Aucun chapitre",
   "plugins.documentPreviews.office.approvalCell": "Cellule",
   "plugins.documentPreviews.office.approvalDescription": "Description de l’image",
   "plugins.documentPreviews.office.approvalFile": "Fichier",
+  "plugins.documentPreviews.office.approvalHeading": "Sous le titre",
+  "plugins.documentPreviews.office.approvalKeptFile": "Fichier conservé dans Happier",
   "plugins.documentPreviews.office.approvalNow": "Actuellement",
+  "plugins.documentPreviews.office.approvalParagraph": "Paragraphe",
   "plugins.documentPreviews.office.approvalPicture": "Nouvelle image",
-  "plugins.documentPreviews.office.approvalPlace": "Emplacement",
+  "plugins.documentPreviews.office.approvalPictureNow": "Image sur la diapositive",
+  "plugins.documentPreviews.office.approvalPictureSent": "une image envoyée avec cette demande",
+  "plugins.documentPreviews.office.approvalPlace": "Décrit comme",
   "plugins.documentPreviews.office.approvalReplaces": "Remplace",
+  "plugins.documentPreviews.office.approvalSheet": "Feuille",
+  "plugins.documentPreviews.office.approvalSlide": "Diapositive",
   "plugins.documentPreviews.office.approvalText": "Nouveau texte",
   "plugins.documentPreviews.office.approvalValue": "Nouvelle valeur",
   "plugins.documentPreviews.office.confirmEdit": "Faire cette modification dans le fichier ?",
   "plugins.documentPreviews.office.edit": "Modifier un fichier Office",
+  "plugins.documentPreviews.office.editHelp": "Indiquez l’endroit dans le fichier, chaque nouvelle valeur ou nouveau texte et ce qui s’y trouve maintenant : pour une cellule dans « was », sa valeur enregistrée ou « = » et sa formule ; pour un paragraphe ou le texte d’une diapositive dans « text » de l’endroit. Modifiez une seule feuille par appel. Dans les opérations, les paragraphes et diapositives se comptent à partir de 1. Pour un paragraphe, le texte d’une diapositive ou une image, lisez d’abord l’endroit et donnez le « operationPlace » de la réponse, tel quel, comme endroit de l’opération. Si le fichier a changé, relisez d’abord l’endroit. Pour annuler ou refaire une modification, envoyez l’endroit et la valeur voulue. Conserver, Annuler et Appliquer à nouveau sont réservés à la personne devant le fichier.",
   "plugins.documentPreviews.office.inspect": "Lire un fichier Office",
   "plugins.documentPreviews.officePage.addToMessage": "Ajouter au message",
   "plugins.documentPreviews.officePage.allChanges": "{count} modifications",
+  "plugins.documentPreviews.officePage.anotherPicture": "Une autre image",
   "plugins.documentPreviews.officePage.answerFirst": "Gardez ou annulez d’abord le dernier changement",
   "plugins.documentPreviews.officePage.applyAgain": "Appliquer à nouveau",
   "plugins.documentPreviews.officePage.before": "Avant",
   "plugins.documentPreviews.officePage.cell": "{sheet}, {cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}, {from} à {to}",
   "plugins.documentPreviews.officePage.change": "Modification",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Ce fichier a été modifié après cette modification-ci. Il s’affiche tel qu’il est maintenant.",
   "plugins.documentPreviews.officePage.checkAgain": "Vérifier à nouveau",
   "plugins.documentPreviews.officePage.clearSelection": "Effacer la sélection",
   "plugins.documentPreviews.officePage.copied": "Copié",
   "plugins.documentPreviews.officePage.copy": "Copier",
   "plugins.documentPreviews.officePage.couldNotCheck": "Impossible de vérifier si la modification est dans le fichier.",
+  "plugins.documentPreviews.officePage.croppedSame": "Recadrée au même endroit.",
+  "plugins.documentPreviews.officePage.effectsGone": "Les effets de l’image d’avant ne sont pas sur celle-ci.",
   "plugins.documentPreviews.officePage.empty": "vide",
   "plugins.documentPreviews.officePage.follows": "{name} : {after} maintenant, {before} avant.",
   "plugins.documentPreviews.officePage.font": "{font} n’est pas sur cet ordinateur ; une autre police la remplace.",
@@ -5595,6 +5658,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.fonts": "{fonts} ne sont pas sur cet ordinateur ; d’autres polices les remplacent.",
   "plugins.documentPreviews.officePage.fromBefore": "de celle d’avant",
   "plugins.documentPreviews.officePage.fromDevice": "Depuis cet appareil",
+  "plugins.documentPreviews.officePage.fromDeviceWindow": "Une fenêtre dédiée aux images s’ouvre",
   "plugins.documentPreviews.officePage.fromFiles": "Depuis Fichiers",
   "plugins.documentPreviews.officePage.isChanged": "Quelqu’un a modifié ce fichier depuis. La modification ne peut pas être annulée d’ici.",
   "plugins.documentPreviews.officePage.isOriginal": "Le fichier est comme avant. La modification n’y est pas.",
@@ -5603,31 +5667,46 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.keepAll": "Tout conserver",
   "plugins.documentPreviews.officePage.kept": "Conservé",
   "plugins.documentPreviews.officePage.leaveIt": "Laisser ainsi",
+  "plugins.documentPreviews.officePage.mayRemain": "L’image précédente est peut-être encore dans ce fichier.",
   "plugins.documentPreviews.officePage.moreRows": "et {count} autres lignes",
+  "plugins.documentPreviews.officePage.newText": "Nouveau texte sur la diapositive {number}",
   "plugins.documentPreviews.officePage.newWords": "Nouveau texte dans ce paragraphe",
+  "plugins.documentPreviews.officePage.newerNotShown": "La dernière version de ce fichier ne peut pas être affichée. Voici la précédente.",
   "plugins.documentPreviews.officePage.next": "Modification suivante",
+  "plugins.documentPreviews.officePage.noAnswer": "Cet ordinateur n’a pas répondu.",
   "plugins.documentPreviews.officePage.noMessage": "Ouvrez d’abord une session, puis ajoutez ceci à votre message.",
   "plugins.documentPreviews.officePage.notAdded": "Impossible d’ajouter ceci à votre message.",
+  "plugins.documentPreviews.officePage.notCopied": "Impossible de copier ceci ici.",
+  "plugins.documentPreviews.officePage.notSentYet": "La modification n’a pas encore pu être envoyée.",
   "plugins.documentPreviews.officePage.notUndone": "Cela n’a pas fonctionné. Le fichier est tel que vous le voyez ici.",
   "plugins.documentPreviews.officePage.ofChanges": "{number} sur {count} modifications",
   "plugins.documentPreviews.officePage.ok": "OK",
   "plugins.documentPreviews.officePage.onSlide": "{slide}, « {text} »",
   "plugins.documentPreviews.officePage.ordinals": "premier|deuxième|troisième|quatrième|cinquième|sixième|septième|huitième|neuvième|dixième",
+  "plugins.documentPreviews.officePage.otherSlidesAsWere": "Les autres diapositives sont comme avant.",
   "plugins.documentPreviews.officePage.paragraph": "Le paragraphe",
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} est nouveau",
   "plugins.documentPreviews.officePage.paragraphNth": "Le {nth} paragraphe",
   "plugins.documentPreviews.officePage.paragraphNthUnder": "Le {nth} paragraphe sous « {heading} »",
   "plugins.documentPreviews.officePage.paragraphUnder": "Le paragraphe sous « {heading} »",
   "plugins.documentPreviews.officePage.password": "Ce fichier a un mot de passe",
+  "plugins.documentPreviews.officePage.pictureBefore": "L’image d’avant",
+  "plugins.documentPreviews.officePage.pictureKind": "Choisissez une image PNG, JPEG ou GIF.",
+  "plugins.documentPreviews.officePage.pictureNotTaken": "Impossible d’utiliser cette image. La diapositive est comme avant.",
+  "plugins.documentPreviews.officePage.pictureShows": "Ce que montre l’image",
+  "plugins.documentPreviews.officePage.pictureWaits": "{reason} Votre image est toujours là.",
   "plugins.documentPreviews.officePage.previous": "Modification précédente",
   "plugins.documentPreviews.officePage.quickView": "Ceci est un aperçu simple. On ne peut pas y sélectionner un endroit.",
   "plugins.documentPreviews.officePage.quote": "« {text} »",
   "plugins.documentPreviews.officePage.restAsWas": "Tout le reste est comme avant.",
   "plugins.documentPreviews.officePage.selection": "Endroit sélectionné",
   "plugins.documentPreviews.officePage.slideNamed": "Diapositive {number}, {name}",
+  "plugins.documentPreviews.officePage.textIsNew": "Le texte est nouveau",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, le logo",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, l’image",
   "plugins.documentPreviews.officePage.undo": "Annuler",
   "plugins.documentPreviews.officePage.undoAll": "Tout annuler",
+  "plugins.documentPreviews.officePage.undone": "Comme avant",
   "plugins.documentPreviews.officePage.viewerSlow": "L’affichage complet a mis trop de temps à se charger. Ceci est un aperçu simple.",
   "plugins.documentPreviews.officePage.was": "avant : {value}",
   "plugins.documentPreviews.officePage.wordsNotSaved": "Ces mots ne sont pas encore dans le fichier.",
@@ -5663,13 +5742,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.kept": "Ce que vous avez saisi est conservé.",
   "plugins.documentPreviews.typing.leaveIt": "Laisser ainsi",
   "plugins.documentPreviews.typing.makeIt": "Mettre {value}",
+  "plugins.documentPreviews.typing.notKept": "Votre dernière saisie sera perdue à la fermeture de cette page.",
   "plugins.documentPreviews.typing.notSaved": "Votre modification n’a pas été enregistrée",
   "plugins.documentPreviews.typing.nowOriginal": "Le fichier est comme avant. Votre modification n’y est pas.",
   "plugins.documentPreviews.typing.nowUnknown": "Impossible de vérifier si votre modification a été enregistrée.",
+  "plugins.documentPreviews.typing.readOnly": "Non enregistré : cet ordinateur n’autorise pas les modifications ici",
   "plugins.documentPreviews.typing.save": "Enregistrer",
   "plugins.documentPreviews.typing.saveCopy": "Enregistrer une copie",
   "plugins.documentPreviews.typing.savedBy": "{name} a enregistré ceci",
   "plugins.documentPreviews.typing.savedCopy": "Enregistré sous {name}",
+  "plugins.documentPreviews.typing.savedCopyTop": "Enregistré sous {name} dans le dossier principal du projet",
   "plugins.documentPreviews.typing.somebodySaved": "Enregistré par quelqu’un",
   "plugins.documentPreviews.typing.tapPlace": "Touchez ce que vous voulez modifier.",
   "plugins.documentPreviews.typing.totalBecomes": "Le total devient {value}.",
@@ -5691,6 +5773,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.unavailable": "Aperçu indisponible",
   "plugins.documentPreviews.unsupported": "Document non pris en charge",
   "plugins.documentPreviews.word": "Document Word",
+  "plugins.documentPreviews.word.comments": "Commentaires",
   "plugins.documentPreviews.word.contents": "Les numéros de page se mettront à jour à l’ouverture dans Word.",
   "plugins.documentPreviews.word.copy": "Copie avec suivi des modifications",
   "plugins.documentPreviews.word.copyFailed": "Impossible de créer la copie. Ce fichier est comme avant.",
@@ -5705,6 +5788,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.word.letterChanged": "Votre lettre a changé depuis la création de cette copie : rien n’a été enregistré. La copie est toujours là.",
   "plugins.documentPreviews.word.noUndo": "Pas d’annulation : la version précédente n’est plus conservée.",
   "plugins.documentPreviews.word.olderMarks": "Dans Word, « Accepter tout » accepte aussi les anciennes modifications. « Refuser tout » retire aussi ce qui avait été inséré avant.",
+  "plugins.documentPreviews.word.placeless": "Sans emplacement dans le texte",
+  "plugins.documentPreviews.word.resolved": "Résolu",
   "plugins.documentPreviews.workbook": "Classeur",
   "plugins.droid.text.factoryApiKey": "Clé API Factory",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount": "Utiliser ton propre compte ElevenLabs",
@@ -5881,7 +5966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.invalid.description": "Rouvre la revue depuis sa notification ou depuis l’exécution dans la page Actions.",
   "plugins.github.deploymentReview.loading": "Ouverture de la revue…",
   "plugins.github.deploymentReview.notEligible": "Tu ne peux pas approuver cet environnement",
-  "plugins.github.deploymentReview.notEligible.description": "GitHub ne laisse répondre que les relecteurs désignés.",
+  "plugins.github.deploymentReview.notEligibleReviewers": "GitHub ne permet pas à ce compte de l’approuver. Réviseurs : {reviewers}",
   "plugins.github.deploymentReview.note": "GitHub décide qui peut approuver. L’exécution continue dès qu’un relecteur approuve.",
   "plugins.github.deploymentReview.page.description": "Approuve ou rejette un déploiement qui t’attend.",
   "plugins.github.deploymentReview.page.title": "Revue de déploiement",
@@ -5890,7 +5975,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.resolved": "Ce déploiement n’attend plus de revue",
   "plugins.github.deploymentReview.resolved.description": "Quelqu’un a déjà répondu, ou l’exécution a continué.",
   "plugins.github.deploymentReview.retry": "Réessayer",
-  "plugins.github.deploymentReview.reviewers": "Qui peut approuver",
+  "plugins.github.deploymentReview.reviewers": "Relecteurs",
   "plugins.github.deploymentReview.stale": "Une tentative plus récente a remplacé cette exécution",
   "plugins.github.deploymentReview.stale.description": "Examine la tentative en cours depuis l’exécution sur GitHub ou la page Actions.",
   "plugins.github.deploymentReview.subject": "ce déploiement",
@@ -5900,6 +5985,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.deploymentReview.unreadable.description": "Rien n’a été approuvé ni rejeté.",
   "plugins.github.deploymentReview.viewRun": "Voir l’exécution sur GitHub",
   "plugins.github.deploymentReview.waitUntil": "Attend jusqu’à",
+  "plugins.github.deploymentReview.waitingFor": "En attente de déploiement vers {environments}",
   "plugins.github.deploymentReview.whoCanApprove": "{reviewers} peuvent approuver",
   "plugins.github.hosting.repository.create.description": "Crée un dépôt GitHub avec le propriétaire, le nom et la visibilité choisis.",
   "plugins.github.hosting.repository.create.title": "Créer un dépôt GitHub",
@@ -8937,7 +9023,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.selection.selected": "l’occurrence sélectionnée",
   "plugins.sentry.ui.selectionIdentity": "Il s’agit de {selection}.",
   "plugins.sentry.ui.selectionIdentityRecorded": "Il s’agit de {selection}, enregistré {when}.",
-  "plugins.sentry.ui.sensitiveRetained.description": "{count} valeurs sensibles, comme les champs utilisateur de l’événement et les valeurs de tag, sont affichées ici.",
+  "plugins.sentry.ui.sensitiveRetained": "Certaines valeurs peuvent être sensibles",
+  "plugins.sentry.ui.sensitiveRetained.description": "Les messages, noms de fichiers, code, tags et informations utilisateur apparaissent tels que Sentry les a envoyés. Vérifie-les avant de partager cet événement.",
   "plugins.sentry.ui.sentryNow": "Sentry maintenant",
   "plugins.sentry.ui.shortened": "Certains détails ont été raccourcis",
   "plugins.sentry.ui.shortened.description": "Ouvre l’anomalie dans Sentry pour lire le texte complet.",
@@ -8977,9 +9064,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.sentry.ui.tagsUnreadable": "{count} étiquette(s) de cette anomalie n’ont pas pu être lues.",
   "plugins.sentry.ui.unknownFile": "fichier inconnu",
   "plugins.sentry.ui.valuesRedacted": "Sentry a masqué certaines valeurs",
-  "plugins.sentry.ui.valuesRedacted.description": "Les règles Sentry de cette organisation ont déjà masqué {count} valeur(s).",
+  "plugins.sentry.ui.valuesRedacted.description": "Masquées par les règles Sentry de cette organisation : {count}.",
   "plugins.sentry.ui.valuesWithheld": "Certaines valeurs sont retenues",
-  "plugins.sentry.ui.valuesWithheld.description": "Happier retient {count} valeurs, dont les variables locales de chaque trame.",
+  "plugins.sentry.ui.valuesWithheld.description": "Retenues par Happier : {count}. Les variables locales et les détails de l’appareil ne sont jamais affichés.",
   "plugins.sentry.ui.walkStoppedShort": "Sentry a proposé la page suivante sous une forme que cette version ne suivra pas ; la liste s’arrête donc ici.",
   "plugins.sentry.ui.write.archive": "Archiver",
   "plugins.sentry.ui.write.archived": "Archivé définitivement dans Sentry",
@@ -9480,6 +9567,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.lookUpMetrics": "Consulter les mesures",
   "plugins.seo.ui.low": "Faible",
   "plugins.seo.ui.manyImpressionsCtrWellUnder": "Beaucoup d’impressions, mais un CTR bien inférieur à tes {siteCtr}. Le titre et l’extrait sont à corriger.",
+  "plugins.seo.ui.manyImpressionsFewClicks": "Beaucoup d’impressions, peu de clics. Le titre et l’extrait sont à corriger.",
   "plugins.seo.ui.marketExample": "Par exemple 2840 et en pour les États-Unis en anglais.",
   "plugins.seo.ui.measureAiMentions": "Mesurer les mentions par l’IA",
   "plugins.seo.ui.measuresOnePageTheSame": "Mesure une page de la même façon à chaque fois.",
@@ -9633,6 +9721,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.position3": "position {value}",
   "plugins.seo.ui.positionsAndClicksFromGoogle": "Les positions et les clics de Google apparaissent une fois Search Console connecté.",
   "plugins.seo.ui.positionsClicksAndTargetPages": "Les positions, les clics et les pages cibles appartiennent à chaque site, jamais à la liste.",
+  "plugins.seo.ui.post": "Publication",
   "plugins.seo.ui.present": "Présent",
   "plugins.seo.ui.previewTheCardOf": "Prévisualiser la carte de {path}",
   "plugins.seo.ui.priorPeriodNotObserved": "absent des 28 jours précédents",
@@ -9646,6 +9735,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.queue": "File d’attente",
   "plugins.seo.ui.quoteYourPagesInAi": "Citent tes pages dans les réponses IA, avec un lien.",
   "plugins.seo.ui.rankedByTheTimeEach": "Classées selon le temps gagné.",
+  "plugins.seo.ui.rate": "Taux",
   "plugins.seo.ui.readFromThe1PageAlready": "Lu à partir de la seule page déjà explorée. Vérifier les liens n’entraîne aucune nouvelle requête.",
   "plugins.seo.ui.readFromThePagesAlready": "Lu à partir de pages déjà explorées ({count}). Vérifier les liens n’entraîne aucune nouvelle requête.",
   "plugins.seo.ui.readingBotVisits": "Lecture des visites de robots",
@@ -9827,6 +9917,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.visits2": "visites",
   "plugins.seo.ui.visitsAndConversionsThatStarted": "Visites et conversions parties de l’une de tes publications.",
   "plugins.seo.ui.visitsByPostAppearOnce": "Les visites par publication apparaissent quand Social partage ses liens de publication avec Analytics.",
+  "plugins.seo.ui.visitsColumn": "Visites",
   "plugins.seo.ui.visitsFromAiAnswersAnd": "Visites depuis les réponses et assistants IA",
   "plugins.seo.ui.visitsFromPostsAndProfiles": "Visites depuis les publications et les profils",
   "plugins.seo.ui.volume": "Volume",
@@ -9924,6 +10015,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.campaigns.empty": "Aucune campagne pour l’instant",
   "plugins.social.campaigns.empty.description": "Donne un tag de campagne à tes publications quand tu les écris. Tout ce qui est tagué ensemble apparaît ici avec ce que cela a apporté au site.",
   "plugins.social.cancel.cleanup": "Publication annulée. La planification n’a pas pu être désactivée dans Automatisations.",
+  "plugins.social.cancel.cleanupApproval": "Publication annulée, elle ne partira pas. La désactivation de sa planification vide attend votre approbation.",
   "plugins.social.column.campaign": "Campagne",
   "plugins.social.column.post": "Publication",
   "plugins.social.column.reply": "Réponse",
@@ -10045,12 +10137,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.compose.when.now": "Publier maintenant",
   "plugins.social.compose.when.schedule": "Programmer",
   "plugins.social.description": "Ce que tes agents publient, quand cela part et ce qui revient.",
+  "plugins.social.detail.failed.accessReplaced": "L’accès approuvé pour cette publication a été remplacé ou retiré : rien n’a été envoyé. Choisissez « Reprogrammer… » pour l’envoyer avec l’accès actuel du compte.",
   "plugins.social.detail.failed.reason": "Choisissez « Publier maintenant » pour réessayer ou utilisez « Annuler la publication ».",
   "plugins.social.detail.partial": "Déjà parties",
   "plugins.social.detail.partial.description": "Celles-ci sont parties. Publie le reste quand tu es prêt ; rien n’est envoyé deux fois.",
   "plugins.social.detail.partial.part": "Publication {index}",
   "plugins.social.detail.performance": "Performances",
   "plugins.social.detail.post.subtitle": "Une seule publication.",
+  "plugins.social.detail.previewOn": "Aperçu sur {network}",
   "plugins.social.detail.replies": "Réponses",
   "plugins.social.detail.replies.allAnswered": "Tu as répondu à toutes les réponses.",
   "plugins.social.detail.replies.none": "Aucune réponse pour l’instant.",
@@ -10059,6 +10153,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.detail.sender": "{machine} l’envoie ; si elle est éteinte, la publication t’attend.",
   "plugins.social.detail.thread": "Fil",
   "plugins.social.detail.thread.subtitle": "Un fil de {count} publications.",
+  "plugins.social.detail.when": "{date}, {timeZone}.",
   "plugins.social.drafts": "Brouillons",
   "plugins.social.drafts.delete": "Supprimer le brouillon : {title}",
   "plugins.social.drafts.deleted": "Brouillon supprimé.",
@@ -10094,6 +10189,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.filter.state.scheduled": "Programmées",
   "plugins.social.loading": "Lecture des publications Social",
   "plugins.social.loadingAccounts": "Lecture des comptes connectés",
+  "plugins.social.media.missing": "{file}, introuvable",
   "plugins.social.metric.bookmarks": "Favoris",
   "plugins.social.metric.conversions": "Conversions",
   "plugins.social.metric.impressions": "Impressions",
@@ -10135,16 +10231,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "1 post planifié.",
   "plugins.social.posted.view": "Voir les posts",
   "plugins.social.posted.viewQueue": "Voir la file",
+  "plugins.social.publish.changedMeanwhile": "Cette publication a été modifiée entre-temps, donc rien n’a été envoyé cette fois. Regarde-la, puis appuie à nouveau sur « {action} ».",
   "plugins.social.publish.unconfirmed": "Le réseau n’a pas confirmé la publication. Vérifie le profil avant de réessayer.",
   "plugins.social.published": "Publiées",
   "plugins.social.published.empty": "Rien de publié pour l’instant",
   "plugins.social.published.empty.description": "Les publications envoyées par tes agents arrivent ici avec leurs chiffres et leurs réponses.",
   "plugins.social.published.likes": "{count} J’aime",
   "plugins.social.published.likesOne": "1 J’aime",
+  "plugins.social.published.post": "Publié",
   "plugins.social.published.replies": "{count} réponses",
   "plugins.social.published.repliesNew": "{count} réponses, nouvelles : {waiting}",
   "plugins.social.published.repliesNewOne": "1 nouvelle réponse",
   "plugins.social.published.repliesOne": "1 réponse",
+  "plugins.social.published.thread": "Fil en {count} parties publié",
+  "plugins.social.published.viewOn": "Voir sur {network}",
   "plugins.social.published.views": "{count} vues",
   "plugins.social.published.viewsOne": "1 vue",
   "plugins.social.queue": "File d’attente",
@@ -10247,6 +10347,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.state.mediaMissing.reason.bare": "{file} a été déplacé ou supprimé",
   "plugins.social.state.missed": "Manquée",
   "plugins.social.state.missed.reason": "{machine} était hors ligne à {time}",
+  "plugins.social.state.missed.reason.unnamed": "L’ordinateur était hors ligne à {time}",
   "plugins.social.state.notConfirmed": "Non confirmée",
   "plugins.social.state.notConfirmed.claim": "Un envoi a été lancé. Vérifie sur le réseau si cette publication y est.",
   "plugins.social.state.notConfirmed.reason": "{network} n’a pas répondu à temps",
@@ -10264,7 +10365,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.calendarDateRangeDescription": "Affiche les posts en attente par date planifiée et les posts publiés par date de publication. Transmets le curseur suivant avec la même période.",
   "plugins.social.text.calendarRange": "Période du calendrier",
   "plugins.social.text.cancelAScheduledSocialPost": "Annuler une publication planifiée sur les réseaux sociaux",
-  "plugins.social.text.cancelTheScheduledPostQuestion": "Annuler la publication planifiée ?",
+  "plugins.social.text.cancelTheScheduledPostConsequence": "Elle ne sera pas publiée.",
+  "plugins.social.text.cancelTheScheduledPostQuestion": "Retirer cette publication du planning ?",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore": "Confirme que l’envoi d’origine est arrêté avant d’enregistrer un résultat vérifié.",
   "plugins.social.text.deleteASocialDraft": "Supprimer un brouillon Social",
   "plugins.social.text.deleteThisDraftQuestion": "Supprimer ce brouillon ?",
@@ -10297,6 +10399,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.text.readWhatNextPostsCanBuildOn": "Lire ce sur quoi appuyer les posts sociaux de la semaine prochaine",
   "plugins.social.text.reconcileAScheduledSocialPost": "Régulariser une publication planifiée sur les réseaux sociaux",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion": "Enregistrer le résultat vérifié de la publication ?",
+  "plugins.social.text.removeScheduledPost": "Retirer la publication",
   "plugins.social.text.reply": "Répondre",
   "plugins.social.text.replyToASocialPost": "Répondre à une publication",
   "plugins.social.text.result": "Résultat",
@@ -10333,6 +10436,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.actions.exceptions.get-v1": "Consulter une exception Happier",
   "plugins.telemetry.actions.exceptions.list-instances-v1": "Rechercher des exceptions Happier",
   "plugins.telemetry.actions.exceptions.scan-v1": "Consulter les exceptions Happier",
+  "plugins.telemetry.actions.funnel.read": "Voir l’entonnoir",
   "plugins.telemetry.actions.funnel.set": "Enregistrer l’entonnoir de conversion du produit",
   "plugins.telemetry.capture.costNotReported": "Coût non communiqué",
   "plugins.telemetry.capture.endpoints": "Points de terminaison",
@@ -10598,8 +10702,45 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.approval.configured.single": "Une entrée",
   "plugins.triage.approval.configured.start": "Démarrer une nouvelle session",
   "plugins.triage.approval.configured.title": "Exécuter cette action de triage ?",
+  "plugins.triage.cameBack.answer": "La réponse",
+  "plugins.triage.cameBack.comment": "Un commentaire pour le ticket",
+  "plugins.triage.cameBack.commentLine": "Rien n’est publié tout seul. Copiez-le, modifiez ce que vous voulez et publiez-le là-bas.",
   "plugins.triage.cameBack.earlierCode": "Un état antérieur du code",
   "plugins.triage.cameBack.title": "Ce qui est revenu",
+  "plugins.triage.closing.afterAll": "Le fermer quand même",
+  "plugins.triage.closing.answer": "Rien à corriger. Envoyer cette réponse ?",
+  "plugins.triage.closing.answerGoes": "Ce serait publié dans {issue} en votre nom :",
+  "plugins.triage.closing.answerTo": "Rien à corriger. Envoyer ceci à {name} ?",
+  "plugins.triage.closing.arrived": "Votre commentaire est bien arrivé",
+  "plugins.triage.closing.canChange": "vous pouvez le modifier",
+  "plugins.triage.closing.closeUnknown": "On ne sait pas si {issue} est fermé. « Réessayer » vérifie d’abord.",
+  "plugins.triage.closing.closing": "Fermeture…",
+  "plugins.triage.closing.commentAndClose": "Commenter et fermer {issue}",
+  "plugins.triage.closing.commentAndCloseIt": "Commenter et fermer",
+  "plugins.triage.closing.commentAndMove": "Commenter et passer à {status}",
+  "plugins.triage.closing.commentRefused": "{source} n’a pas accepté votre commentaire",
+  "plugins.triage.closing.commentThere": "Votre commentaire y est.",
+  "plugins.triage.closing.commentUnknown": "Votre commentaire y est peut-être, ou pas. « Réessayer » vérifie d’abord, pour que rien ne soit envoyé deux fois.",
+  "plugins.triage.closing.ifYouComment": "Si vous ajoutez un commentaire, il y sera publié en votre nom.",
+  "plugins.triage.closing.inYourName": "Ceci y serait publié en votre nom :",
+  "plugins.triage.closing.leaveForNow": "Laisser pour l’instant",
+  "plugins.triage.closing.leaveOpen": "Laisser ouvert",
+  "plugins.triage.closing.left": "Vous avez laissé {issue} ouvert",
+  "plugins.triage.closing.look": "Vérification…",
+  "plugins.triage.closing.lookAt": "Voir {issue}",
+  "plugins.triage.closing.looking": "Vérification de {issue}",
+  "plugins.triage.closing.lookingClosed": "Est-il fermé ?",
+  "plugins.triage.closing.lookingFor": "Votre commentaire y est-il ? Est-il fermé ?",
+  "plugins.triage.closing.maybeOpen": "{issue} est peut-être encore ouvert",
+  "plugins.triage.closing.maybeThere": "On ne sait pas si votre commentaire y est.",
+  "plugins.triage.closing.moving": "Déplacement…",
+  "plugins.triage.closing.notKnown": "pas encore connu",
+  "plugins.triage.closing.onlyClosing": "Il ne manquait que la fermeture. Elle se fait maintenant.",
+  "plugins.triage.closing.posted": "envoyé",
+  "plugins.triage.closing.posting": "envoi…",
+  "plugins.triage.closing.thisIssue": "ce ticket",
+  "plugins.triage.closing.tryAgain": "Réessayer",
+  "plugins.triage.closing.unanswered": "{source} n’a pas répondu, on ne sait donc pas encore",
   "plugins.triage.comparison.choose": "Choisir une comparaison",
   "plugins.triage.comparison.empty": "Aucune pull request à comparer",
   "plugins.triage.comparison.search": "Rechercher des pull requests",
@@ -10904,6 +11045,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.publication.result.commentsMany": "{count} commentaires ont été publiés sur {forge}.",
   "plugins.triage.publication.result.commentsOne": "1 commentaire a été publié sur {forge}.",
   "plugins.triage.publication.result.failed": "Commentaires non publiés : {count}.",
+  "plugins.triage.publication.result.none": "Revue non publiée",
   "plugins.triage.publication.result.partial": "Revue partiellement publiée",
   "plugins.triage.publication.result.published": "Revue publiée",
   "plugins.triage.publication.result.summaryPublished": "Le résumé de la revue a été publié.",
@@ -11031,7 +11173,9 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceFailure.collectionUpdateRequired": "Cette connexion nécessite une mise à jour.",
   "plugins.triage.sourceFailure.connectedAccounts": "Comptes connectés",
   "plugins.triage.sourceFailure.effectAttempted": "Effet tenté",
+  "plugins.triage.sourceFailure.github_not_found": "GitHub n’a pas trouvé cet élément.",
   "plugins.triage.sourceFailure.github_review_own_pull_request": "GitHub ne permet pas d’approuver ta propre pull request ni d’y demander des modifications. Publie un commentaire ou demande une revue à un autre compte.",
+  "plugins.triage.sourceFailure.github_server_error": "Impossible de lire GitHub.",
   "plugins.triage.sourceFailure.phase": "Phase",
   "plugins.triage.sourceFailure.posthog/not-found": "La source n’a pas trouvé cette entrée.",
   "plugins.triage.sourceFailure.reason": "Raison",
@@ -11146,23 +11290,35 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.sourceWrite.uncertain.description": "Vérifiez-le là-bas avant de réessayer.",
   "plugins.triage.stands.accept": "Accepter",
   "plugins.triage.stands.accepted": "Accepté",
+  "plugins.triage.stands.alertClosed": "Alerte fermée",
+  "plugins.triage.stands.alertOpen": "Alerte ouverte",
   "plugins.triage.stands.and": "{first}, {second}",
   "plugins.triage.stands.by": "par {name}",
   "plugins.triage.stands.byYou": "par vous",
   "plugins.triage.stands.changesRequested": "Modifications demandées",
+  "plugins.triage.stands.closeAlert": "Fermer l’alerte",
   "plugins.triage.stands.closeIssue": "Fermer le ticket",
+  "plugins.triage.stands.closeNamed": "Fermer {issue}",
   "plugins.triage.stands.deploy": "Déployer",
   "plugins.triage.stands.deployFailed": "Échec du déploiement",
   "plugins.triage.stands.deployed": "Déployé",
   "plugins.triage.stands.deploying": "Déploiement en cours",
+  "plugins.triage.stands.doneLeftOpen": "Le travail est terminé.",
+  "plugins.triage.stands.fixedIn": "Corrigé dans {url}.",
   "plugins.triage.stands.issueClosed": "Ticket fermé",
+  "plugins.triage.stands.issueOpen": "Ticket ouvert",
+  "plugins.triage.stands.issueStillOpen": "Le ticket est toujours ouvert",
   "plugins.triage.stands.label": "Où ça en est",
   "plugins.triage.stands.merge": "Fusionner",
+  "plugins.triage.stands.mergeLeftOpen": "La fusion ne l’a pas fermé.",
   "plugins.triage.stands.merged": "Fusionnée",
   "plugins.triage.stands.merging": "En attente de fusion",
+  "plugins.triage.stands.moveNamed": "Passer {issue} à {status}",
+  "plugins.triage.stands.namedStillOpen": "{issue} est toujours ouvert",
   "plugins.triage.stands.notMerged": "Fermée sans fusion",
   "plugins.triage.stands.review": "Revue",
   "plugins.triage.stands.reviewed": "Revue faite",
+  "plugins.triage.stands.stillOpen": "Toujours ouvert",
   "plugins.triage.stands.takenBack": "Annulée dans {reference}",
   "plugins.triage.stands.waitsFor": "En attente de {name}",
   "plugins.triage.status.abandoned": "Abandonnée",
@@ -11263,6 +11419,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.blocker.instruction": "Choisis une entrée de la bibliothèque de prompts avant que cette action puisse commencer.",
   "plugins.triage.surface.actions.blocker.label": "Donne un nom à cette action.",
   "plugins.triage.surface.actions.cancel": "Annuler",
+  "plugins.triage.surface.actions.changesDefaults": "Le début d’une demande de modification. Vous pouvez toujours le modifier.",
   "plugins.triage.surface.actions.close": "Terminé",
   "plugins.triage.surface.actions.configure": "Configurer les actions",
   "plugins.triage.surface.actions.conflict": "Tes actions ont changé ailleurs, rien n’a donc été modifié ici. Réessaie.",
@@ -11289,11 +11446,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.field.promptMissing": "Ce prompt n’est plus dans ta bibliothèque",
   "plugins.triage.surface.actions.field.promptNone": "Aucun prompt",
   "plugins.triage.surface.actions.field.promptRequiresSession": "Nécessite une session existante",
+  "plugins.triage.surface.actions.field.takesTask": "Prend en charge la tâche",
+  "plugins.triage.surface.actions.field.takesTaskDetail": "L’issue montre qui y travaille, et personne d’autre ne la commence. Si l’option est désactivée, la session est seulement liée.",
   "plugins.triage.surface.actions.field.workspaceMode": "Elle nécessite",
   "plugins.triage.surface.actions.findSession": "Trouver une session…",
   "plugins.triage.surface.actions.fixDeploy": "Corriger ce déploiement",
   "plugins.triage.surface.actions.form.create": "Nouvelle action",
   "plugins.triage.surface.actions.form.update": "Modifier l’action",
+  "plugins.triage.surface.actions.handoverDefaults": "Ce que l’agent suivant apprend en premier. Vous pouvez toujours le modifier.",
   "plugins.triage.surface.actions.investigateRun": "Examiner cette exécution",
   "plugins.triage.surface.actions.linkOnly": "Associer seulement…",
   "plugins.triage.surface.actions.linkTask": "Associer à une tâche…",
@@ -11325,15 +11485,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.actions.settled": "Actions mises à jour",
   "plugins.triage.surface.actions.severalTasks": "Rien n’a été lancé : plusieurs de vos tâches portent là-dessus. Ouvrez celle à faire et lancez-la là.",
   "plugins.triage.surface.actions.start": "Démarrer",
+  "plugins.triage.surface.actions.startByItself": "Démarrer tout seul…",
+  "plugins.triage.surface.actions.startByItselfWhen": "Quand un ticket t’est confié",
   "plugins.triage.surface.actions.startNeedsTask": "Cette action ne précise aucune tâche, elle ouvre donc l’éditeur.",
   "plugins.triage.surface.actions.startUnavailable": "Happier ne peut pas joindre ton compte pour l’instant, cette action ne peut donc pas démarrer. Réessaie dans un instant.",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Environnements",
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Déploiements",
   "plugins.triage.surface.actions.subject.errorIssue": "Groupes d’erreurs",
+  "plugins.triage.surface.actions.subject.everything": "Tout",
   "plugins.triage.surface.actions.subject.issue": "Tickets",
   "plugins.triage.surface.actions.subject.other": "Tout le reste",
   "plugins.triage.surface.actions.subject.pullRequest": "Pull requests",
   "plugins.triage.surface.actions.subject.workflowRun": "Exécutions de workflows",
+  "plugins.triage.surface.actions.takesTaskOnTasks": "Prend en charge la tâche pour les issues et les tâches",
   "plugins.triage.surface.actions.title": "Actions",
   "plugins.triage.surface.actions.unavailable": "Happier ne peut pas joindre ton compte pour l’instant, les actions ne peuvent donc pas être modifiées.",
   "plugins.triage.surface.actions.unknown": "Cette action n’existe plus. Voici les actions que tu as maintenant.",
@@ -11347,10 +11511,16 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.automate": "Automatiser",
   "plugins.triage.surface.automateUnavailable": "Impossible d’ouvrir les automatisations de cette pull request.",
   "plugins.triage.surface.bulk.action": "Action",
+  "plugins.triage.surface.bulk.alreadyTaken": "Déjà pris en charge",
   "plugins.triage.surface.bulk.cancel": "Arrêter",
-  "plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring": "Cette action nécessite une nouvelle copie de travail. Utilise Ajouter à une nouvelle session pour choisir où la créer.",
+  "plugins.triage.surface.bulk.card.oneSession": "Un seul agent, l’un après l’autre",
+  "plugins.triage.surface.bulk.card.organiseWithAgent": "Il regroupe ce qui va ensemble",
+  "plugins.triage.surface.bulk.card.sessionPerEntry": "{count} chats, côte à côte",
+  "plugins.triage.surface.bulk.chosen": "{count} sélectionnés.",
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring": "Cette action doit être vérifiée avant l’envoi. Utilise Ajouter à une nouvelle session pour préparer le message et les éléments avant tout démarrage.",
   "plugins.triage.surface.bulk.dispatch": "Rien n’a été démarré : cet écran n’a pas pu atteindre les sessions demandées.",
+  "plugins.triage.surface.bulk.folderUnavailable": "Le dossier de sessions n’a pas pu être créé.",
+  "plugins.triage.surface.bulk.giveBackFailed": "Impossible de rendre cette tâche.",
   "plugins.triage.surface.bulk.instructionMissing": "Cette action a besoin d’une instruction avant de commencer. Choisis une entrée de la bibliothèque de prompts dans Configurer les actions.",
   "plugins.triage.surface.bulk.label": "Actions groupées",
   "plugins.triage.surface.bulk.newSession": "Joindre à Nouvelle session",
@@ -11359,6 +11529,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.noApplicableActions": "Aucune de tes actions configurées ne peut s’exécuter sur les entrées que tu as sélectionnées.",
   "plugins.triage.surface.bulk.noEntriesAvailable": "Aucune des entrées sélectionnées ne peut être démarrée pour l’instant, donc rien n’a été démarré.",
   "plugins.triage.surface.bulk.oneSession": "Une session pour tout",
+  "plugins.triage.surface.bulk.organiseWithAgent": "Confier l’organisation à un agent",
   "plugins.triage.surface.bulk.pin": "Épingler la sélection",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported": "Cette action nécessite un espace de revue préparé par la source, donc rien n’a été démarré.",
   "plugins.triage.surface.bulk.profileMissing": "Le préréglage de cette action n’existe plus, rien n’a donc été démarré. Choisis-en un autre dans Configurer les actions.",
@@ -11366,6 +11537,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.promptInvalid": "Le prompt de cette action ne contient aucun texte, donc rien n’a été démarré. Modifie-le avant de réessayer.",
   "plugins.triage.surface.bulk.promptMissing": "Le prompt de cette action n’existe plus dans ta bibliothèque, donc rien n’a été démarré. Choisis-en un autre dans Configurer les actions.",
   "plugins.triage.surface.bulk.promptUnavailable": "Happier n’a pas pu lire le prompt de cette action, donc rien n’a été démarré. Réessaie dans un instant.",
+  "plugins.triage.surface.bulk.question": "Qui doit s’en occuper ?",
   "plugins.triage.surface.bulk.resolving": "Préparation…",
   "plugins.triage.surface.bulk.retry": "Réessayer",
   "plugins.triage.surface.bulk.reviewStartUnsupported": "Une revue de code formelle ne peut pas être lancée en lot ici, donc rien n’a été démarré.",
@@ -11383,8 +11555,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.bulk.settled.unusable.other": "{count} inutilisables",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible": "Chaque PR nécessite son propre espace de revue.",
   "plugins.triage.surface.bulk.starting": "Démarrage de {started} sur {total}…",
+  "plugins.triage.surface.bulk.takenBy": "Pris en charge par {session}",
   "plugins.triage.surface.bulk.unpin": "Désépingler la sélection",
   "plugins.triage.surface.bulk.updatingPins": "Mise à jour des épingles…",
+  "plugins.triage.surface.checkFix.agent": "L’agent",
+  "plugins.triage.surface.checkFix.another": "Corriger avec un autre agent…",
+  "plugins.triage.surface.checkFix.archived": "La session concernée est archivée.",
+  "plugins.triage.surface.checkFix.atWork": "{agent} corrigera ce qui a échoué après sa tâche en cours.",
+  "plugins.triage.surface.checkFix.choose": "Choisissez qui corrige.",
+  "plugins.triage.surface.checkFix.chooseBecause": "{cause} Choisissez qui corrige.",
+  "plugins.triage.surface.checkFix.gone": "La session concernée est injoignable.",
+  "plugins.triage.surface.checkFix.noAction": "Aucune action de correction n’est activée pour les pull requests.",
+  "plugins.triage.surface.checkFix.notOpened": "Le choix de qui corrige n’a pas pu s’ouvrir. Réessayez.",
+  "plugins.triage.surface.checkFix.notShared": "L’ordinateur concerné n’est pas partagé avec vous.",
+  "plugins.triage.surface.checkFix.notStarted": "{agent} l’a reçu, mais n’a pas démarré. Ouvrez sa session pour continuer.",
+  "plugins.triage.surface.checkFix.notYours": "Vous ne pouvez pas écrire dans la session concernée.",
+  "plugins.triage.surface.checkFix.refusedAgain": "{cause} Un essai précédent est peut-être arrivé, donc personne d’autre n’a été sollicité.",
+  "plugins.triage.surface.checkFix.sending": "Transmission de ce qui a échoué…",
+  "plugins.triage.surface.checkFix.sent": "{agent} corrige ce qui a échoué. Les vérifications reprendront ensuite.",
+  "plugins.triage.surface.checkFix.unknown": "On ne sait pas si {agent} l’a reçu. Réessayer ne l’envoie jamais deux fois.",
+  "plugins.triage.surface.checkFix.unread": "Impossible de savoir qui a fait cette modification.",
   "plugins.triage.surface.close": "Fermer",
   "plugins.triage.surface.column.age": "Âge",
   "plugins.triage.surface.column.agent": "Agent",
@@ -11412,6 +11602,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.activity.sessionWorked": "A travaillé sur {title}",
   "plugins.triage.surface.detail.agent.action": "A besoin de ton attention",
   "plugins.triage.surface.detail.agent.archived": "Archivée",
+  "plugins.triage.surface.detail.agent.asksYou": "Vous pose une question",
   "plugins.triage.surface.detail.agent.failed": "Échec",
   "plugins.triage.surface.detail.agent.findings.one": "{count} constat",
   "plugins.triage.surface.detail.agent.findings.other": "{count} constats",
@@ -11421,12 +11612,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "A besoin de ton autorisation",
   "plugins.triage.surface.detail.agent.reading": "Lecture du travail de l’agent",
   "plugins.triage.surface.detail.agent.ready": "Terminé",
+  "plugins.triage.surface.detail.agent.returned": "Prêt, vous pouvez regarder",
   "plugins.triage.surface.detail.agent.seeAll": "Tout voir",
   "plugins.triage.surface.detail.agent.start": "Démarrer une session",
   "plugins.triage.surface.detail.agent.tookOn": "Vous vous en chargez dans Happier. Dans {source}, personne ne l’a.",
   "plugins.triage.surface.detail.agent.work": "Travail de {agent}",
   "plugins.triage.surface.detail.agent.workUnnamed": "Travail de l’agent",
   "plugins.triage.surface.detail.agent.working": "En cours",
+  "plugins.triage.surface.detail.chooseJob": "Choisir un travail",
   "plugins.triage.surface.detail.connection": "Connexion",
   "plugins.triage.surface.detail.entryAbsent": "Cette entrée n'est plus à l'origine.",
   "plugins.triage.surface.detail.entryIdentity": "Détails de l’élément",
@@ -11471,6 +11664,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.linkedTasks.none": "Aucune tâche à associer",
   "plugins.triage.surface.detail.linkedTasks.readFailed": "Les tâches associées n’ont pas pu être lues.",
   "plugins.triage.surface.detail.linkedTasks.unlinkFailed": "Impossible de dissocier {task}. Réessayez.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier n’a joint aucun ordinateur pour lire ceci. La page relit d’elle-même dès qu’un ordinateur est de retour.",
   "plugins.triage.surface.detail.moreActions": "Plus d’actions",
   "plugins.triage.surface.detail.mountError.description": "Happier n'a pas pu ouvrir la vue propre à la source pour cette entrée. Le résumé ci-dessus est tout ce que cette liste en sait déjà.",
   "plugins.triage.surface.detail.mountError.title": "La vue de détail de cette source n'est pas disponible",
@@ -11524,6 +11718,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.tab.session": "Session",
   "plugins.triage.surface.detail.tabs": "Détail de l'entrée",
   "plugins.triage.surface.detail.taskDeleted": "Vous ne pouvez pas ouvrir cette tâche. Elle a peut-être été supprimée ou n’est pas partagée avec vous.",
+  "plugins.triage.surface.detail.trackerUnavailable": "Vous ne pouvez pas ouvrir ceci dans {source}",
+  "plugins.triage.surface.detail.trackerUnavailableUnnamed": "Vous ne pouvez pas ouvrir ceci dans son outil de suivi",
   "plugins.triage.surface.detail.type": "Type",
   "plugins.triage.surface.detail.via": "via {name}",
   "plugins.triage.surface.drop.linkSession": "Lier la session",
@@ -11676,9 +11872,12 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.blocked": "Bloquée par {source}",
   "plugins.triage.surface.merge.row.blocked.detail": "{source} signale qu’elle ne peut pas encore être fusionnée, sans dire pourquoi",
   "plugins.triage.surface.merge.row.checks": "Vérifications requises",
-  "plugins.triage.surface.merge.row.checks.allPassed.one": "La vérification requise a réussi",
-  "plugins.triage.surface.merge.row.checks.allPassed.other": "Les {count} ont réussi",
+  "plugins.triage.surface.merge.row.checks.allPassed.one": "La vérification a réussi",
+  "plugins.triage.surface.merge.row.checks.allPassed.other": "Les {count} vérifications ont réussi",
+  "plugins.triage.surface.merge.row.checks.failedName": "« {name} » a échoué",
   "plugins.triage.surface.merge.row.checks.failedNames": "{names} en échec",
+  "plugins.triage.surface.merge.row.checks.othersPassed.one": "L’autre vérification a réussi",
+  "plugins.triage.surface.merge.row.checks.othersPassed.other": "Les {count} autres vérifications ont réussi",
   "plugins.triage.surface.merge.row.checks.passedOf": "{passed} sur {total} réussies",
   "plugins.triage.surface.merge.row.checks.running.one": "{count} en cours",
   "plugins.triage.surface.merge.row.checks.running.other": "{count} en cours",
@@ -11694,15 +11893,13 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.merge.row.review.approvedBy": "Approuvée par {names}",
   "plugins.triage.surface.merge.row.review.changes": "Des modifications ont été demandées · en attente d’une nouvelle revue",
   "plugins.triage.surface.merge.row.review.changesBy": "Modifications demandées par {names} · en attente d’une nouvelle revue",
+  "plugins.triage.surface.merge.row.review.notNeeded": "Aucune approbation nécessaire",
   "plugins.triage.surface.merge.row.review.unknown": "{source} n’a pas communiqué la décision de revue",
   "plugins.triage.surface.merge.row.review.waiting": "En attente d’une revue qui l’approuve",
   "plugins.triage.surface.merge.row.reviewRequired": "Revue requise",
   "plugins.triage.surface.merge.row.upToDate": "À jour avec {base}",
-  "plugins.triage.surface.merge.row.upToDate.detail": "{source} signale que la branche est à jour",
   "plugins.triage.surface.merge.sourceFallback": "la source",
   "plugins.triage.surface.merge.sub.behind": "{source} ne dit pas si cela bloque la fusion ici, ce n’est donc pas présenté comme un blocage. Fusionner affiche la réponse de {source}.",
-  "plugins.triage.surface.merge.sub.blocked.one": "La fusion est refusée tant que ce n’est pas fait.",
-  "plugins.triage.surface.merge.sub.blocked.other": "La fusion est refusée tant que ce n’est pas fait.",
   "plugins.triage.surface.merge.sub.checking": "Juste après un push, {source} recalcule si elle peut être fusionnée.",
   "plugins.triage.surface.merge.sub.conflicts": "{source} ne peut pas fusionner tant que les conflits ne sont pas résolus.",
   "plugins.triage.surface.merge.sub.draft": "Aucun relecteur n’est sollicité et la fusion est impossible tant que tu ne l’as pas marquée comme prête.",
@@ -11754,6 +11951,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.readingList": "Lecture des PR et des problèmes",
   "plugins.triage.surface.refresh": "Actualiser",
   "plugins.triage.surface.refreshing": "Mise à jour",
+  "plugins.triage.surface.reviewChooser.checkoutBehind": "La copie de travail ne correspond pas au dernier commit de la pull request.",
+  "plugins.triage.surface.reviewChooser.checkoutHasChanges": "La copie de travail contient des modifications non validées.",
   "plugins.triage.surface.reviewChooser.empty": "Aucun moteur de revue n’est disponible pour cette session.",
   "plugins.triage.surface.reviewChooser.engines": "Moteurs de revue",
   "plugins.triage.surface.reviewChooser.findingsOnly": "Constats uniquement",
@@ -11767,6 +11966,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.reviewChooser.partial": "Certains des moteurs de revue choisis n’ont pas démarré. Réessayer ne lance que ceux-là et laisse intactes les revues déjà en cours.",
   "plugins.triage.surface.reviewChooser.preparing": "Préparation du code de la pull request et d’une session. Cela peut prendre une minute.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request a changé ou la revue n’a pas pu démarrer. La session liée reste disponible.",
+  "plugins.triage.surface.reviewChooser.refusedBeforeStart": "{reason} Rien n’a été lancé.",
   "plugins.triage.surface.reviewChooser.required": "Choisis au moins un moteur de revue avant de commencer.",
   "plugins.triage.surface.reviewChooser.starting": "Démarrage de la revue…",
   "plugins.triage.surface.reviewChooser.unknown": "Happier n’a pas pu confirmer le démarrage de la revue et ne la relancera pas.",
@@ -11841,6 +12041,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.promptInvalid": "Le prompt de cette action ne contient aucun texte, donc rien n’a été démarré. Modifie-le avant de réessayer.",
   "plugins.triage.surface.session.promptMissing": "Le prompt de cette action n’existe plus dans ta bibliothèque, donc rien n’a été démarré. Choisis-en un autre dans Configurer les actions.",
   "plugins.triage.surface.session.promptUnavailable": "Happier n’a pas pu lire le prompt de cette action, donc rien n’a été démarré. Réessaie dans un instant.",
+  "plugins.triage.surface.session.pullRequestMoved": "Cette pull request a de nouveaux commits, rien n’a donc été lancé. Relancez la relecture pour les relire.",
   "plugins.triage.surface.session.refusedArchived": "Rien n’a été envoyé : cette session est archivée. Choisissez-en une autre ou démarrez une nouvelle session.",
   "plugins.triage.surface.session.refusedMessage": "Rien n’a été envoyé : la session n’a pas accepté votre message. Appuyez sur le bouton pour réessayer.",
   "plugins.triage.surface.session.refusedNoAccess": "Rien n’a été envoyé : vous ne pouvez pas écrire dans cette session. Démarrez plutôt une nouvelle session sur votre propre ordinateur.",
@@ -11856,6 +12057,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier ne peut pas trouver de copie de travail de ce dépôt tant que vous n’avez pas choisi de compte pour l’accès aux dépôts. Choisissez-en un, puis relancez.",
   "plugins.triage.surface.session.resumeFailedIn": "Impossible de livrer à {session} : elle n’a pas pu reprendre. Renvoyez-le une fois qu’elle tourne.",
   "plugins.triage.surface.session.review": "Relire",
+  "plugins.triage.surface.session.reviewFolderMismatch": "Ce dossier n’est pas une copie du dépôt de la pull request, rien n’a donc été lancé. Choisissez un autre dossier.",
   "plugins.triage.surface.session.reviewLinkPending": "Le lien de la demande de fusion n’est pas encore joint. Relancez l’action de revue pour le joindre.",
   "plugins.triage.surface.session.reviewStartUnsupported": "Une revue de code formelle a besoin d’un espace de travail préparé à partir de cette pull request, et aucune source configurée ne peut en préparer un — rien n’a donc été lancé.",
   "plugins.triage.surface.session.selectedSessionName": "la session sélectionnée",
@@ -11957,6 +12159,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.assignees.readFailed": "La liste des personnes n’a pas pu être lue",
   "plugins.triage.tasks.assignees.unlisted": "Les personnes de cette source ne peuvent pas être listées ici",
   "plugins.triage.tasks.assignees.unnamed": "Quelqu’un",
+  "plugins.triage.tasks.assignment.cannotOpen": "Cette personne ne peut pas encore ouvrir la tâche.",
+  "plugins.triage.tasks.assignment.granted": "{name} peut désormais modifier cette tâche.",
+  "plugins.triage.tasks.assignment.grantedNotAssigned": "{name} peut désormais modifier cette tâche, mais elle ne lui est pas encore attribuée.",
+  "plugins.triage.tasks.assignment.notAssigned": "La tâche n’a pas été attribuée à {name}.",
   "plugins.triage.tasks.audience": "Afficher les tâches",
   "plugins.triage.tasks.backlog": "À prévoir",
   "plugins.triage.tasks.body": "Notes",
@@ -11970,15 +12176,19 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Tâche",
   "plugins.triage.tasks.complete": "Marquer comme terminée",
   "plugins.triage.tasks.completed": "Terminé",
+  "plugins.triage.tasks.copyJob": "Copier le travail dans le gestionnaire de tickets",
+  "plugins.triage.tasks.copyJob.homeAccess": "Cette instance Happier peut lire le contenu privé copié à cet endroit.",
   "plugins.triage.tasks.create": "Créer une tâche",
   "plugins.triage.tasks.createAndAsk": "Créer et demander",
   "plugins.triage.tasks.createAndStart": "Créer et démarrer",
   "plugins.triage.tasks.description": "Votre travail et les agents à vos côtés.",
+  "plugins.triage.tasks.draft.fieldsNotSaved": "La tâche existante conserve ces champs : {fields}.",
   "plugins.triage.tasks.draft.fromSession": "Depuis {session}",
   "plugins.triage.tasks.draft.leaveOutQuote": "Laisser de côté le message de {author}",
   "plugins.triage.tasks.draft.leftOut.one": "{count} message laissé de côté",
   "plugins.triage.tasks.draft.leftOut.other": "{count} messages laissés de côté",
   "plugins.triage.tasks.draft.linkSession": "Lier cette session",
+  "plugins.triage.tasks.draft.notesNotSaved": "La tâche existante conserve ses notes. Les notes de ce brouillon n’ont pas été ajoutées.",
   "plugins.triage.tasks.draft.notesPlaceholder": "Ajouter des notes, ou tapez / pour les blocs…",
   "plugins.triage.tasks.draft.putBack": "Remettre",
   "plugins.triage.tasks.draft.repository": "Dépôt de la session : {repository}",
@@ -11991,7 +12201,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.draftUnavailable": "Ce brouillon de tâche n’est plus disponible. Ouvrez-le à nouveau depuis le message ou l’action.",
   "plugins.triage.tasks.due.overdue": "En retard · {date}",
   "plugins.triage.tasks.due.today": "Aujourd’hui",
+  "plugins.triage.tasks.earlier.pullRequest": "Ouvrir la pull request",
+  "plugins.triage.tasks.earlier.session": "Ouvrir sa session",
+  "plugins.triage.tasks.earlier.title": "Résultat précédent",
   "plugins.triage.tasks.edit": "Modifier la tâche",
+  "plugins.triage.tasks.editHowTested": "Modifier comment le tester",
   "plugins.triage.tasks.editNotes": "Modifier les notes",
   "plugins.triage.tasks.editShort": "Modifier",
   "plugins.triage.tasks.editText": "Modifier le titre et les notes",
@@ -12009,6 +12223,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.fields.discussion": "Discussion",
   "plugins.triage.tasks.fields.dueDate": "Échéance",
   "plugins.triage.tasks.fields.estimate": "Estimation",
+  "plugins.triage.tasks.fields.howTested": "Comment le tester",
   "plugins.triage.tasks.fields.labelIds": "Libellés",
   "plugins.triage.tasks.fields.parent": "Parent",
   "plugins.triage.tasks.fields.priority": "Priorité",
@@ -12024,25 +12239,60 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.firstRun.trackers.title": "Importer des tâches d’un tracker",
   "plugins.triage.tasks.firstRun.trustLive": "Les trackers sont lus en direct.",
   "plugins.triage.tasks.fromDiscussion": "Depuis {discussion}",
+  "plugins.triage.tasks.give.base.choose": "Choisir une branche…",
+  "plugins.triage.tasks.give.base.none": "« {name} » n’a aucune branche sur laquelle s’appuyer. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.base.noneUnnamed": "La tâche précédente n’a aucune branche sur laquelle s’appuyer. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.base.notHere": "La branche sur laquelle s’appuie cette tâche n’est pas sur cet ordinateur. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.base.useProject": "Partir de la branche du projet",
+  "plugins.triage.tasks.give.given": "Confiée à {session}.",
+  "plugins.triage.tasks.give.handedOver": "Transmise à {session}.",
+  "plugins.triage.tasks.give.openUnused": "Ouvrir la session inutilisée",
+  "plugins.triage.tasks.give.refused.changed": "Cette tâche a changé entre-temps. Rien n’a été envoyé. Relisez-la, puis réessayez.",
+  "plugins.triage.tasks.give.refused.claimed": "Quelqu’un d’autre a pris cette tâche avant. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.refused.other": "Cette tâche n’a pas pu être confiée. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.refused.paused": "Le nouveau travail est en pause sur cette tâche. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.refused.waiting": "Cette tâche en attend encore une autre. Rien n’a été envoyé.",
+  "plugins.triage.tasks.give.started": "{session} s’y est mis.",
+  "plugins.triage.tasks.give.undo": "Annuler",
+  "plugins.triage.tasks.give.undoFailed": "L’annulation n’a pas pu être confirmée. Réessayez.",
+  "plugins.triage.tasks.give.undoTooLate": "Le travail a avancé, ce n’est plus annulable.",
+  "plugins.triage.tasks.give.undone": "C’est annulé. La tâche est de nouveau libre.",
+  "plugins.triage.tasks.handover.asked": "Ce qui était demandé",
+  "plugins.triage.tasks.handover.branch": "Branche : {branch}",
+  "plugins.triage.tasks.handover.cameBack": "Ce qui est revenu",
+  "plugins.triage.tasks.handover.nothingOpen": "Rien.",
+  "plugins.triage.tasks.handover.nothingYet": "Rien pour l’instant.",
+  "plugins.triage.tasks.handover.open": "Encore ouvert après la revue",
+  "plugins.triage.tasks.handover.press": "Transmettre…",
+  "plugins.triage.tasks.handover.returned": "Un résultat, sans rapport.",
+  "plugins.triage.tasks.handover.session": "Sa session : {session}",
+  "plugins.triage.tasks.handover.version": "Version rendue : {version}",
   "plugins.triage.tasks.hideDone": "Masquer",
   "plugins.triage.tasks.hold.allow": "Autoriser le nouveau travail",
+  "plugins.triage.tasks.hold.allowNotice": "De nouvelles tâches peuvent à nouveau commencer : {names}.",
+  "plugins.triage.tasks.hold.allowNoticeFailed": "De nouvelles tâches peuvent commencer, mais {lead} n’a pas reçu l’information.",
+  "plugins.triage.tasks.hold.limitReached": "La limite est atteinte",
+  "plugins.triage.tasks.hold.notifyLead": "Prévenir le responsable",
   "plugins.triage.tasks.hold.pause": "Mettre le nouveau travail en pause",
   "plugins.triage.tasks.hold.reason": "Dire pourquoi",
   "plugins.triage.tasks.hold.running": "Les agents déjà au travail termineront.",
   "plugins.triage.tasks.hold.shared": "Les personnes à qui vous n’avez confié qu’une seule tâche peuvent encore la commencer.",
   "plugins.triage.tasks.hold.startDisabled": "Nouveau travail en pause",
+  "plugins.triage.tasks.hold.theLead": "le responsable",
   "plugins.triage.tasks.hold.title": "Nouveau travail en pause",
   "plugins.triage.tasks.hold.with": "En pause avec {title}",
   "plugins.triage.tasks.hold.working.one": "{count} travaille encore",
   "plugins.triage.tasks.hold.working.other": "{count} travaillent encore",
   "plugins.triage.tasks.initialStatus.default": "Par défaut",
   "plugins.triage.tasks.invalidField": "Vérifiez cette valeur avant d’enregistrer.",
+  "plugins.triage.tasks.investigateWords": "Regarde ça et dis-moi ce que tu trouves.",
   "plugins.triage.tasks.job.accepted": "Vous avez accepté « {name} »",
   "plugins.triage.tasks.job.add": "Ajouter",
   "plugins.triage.tasks.job.addNeed": "Ajouter ce dont elle a besoin",
   "plugins.triage.tasks.job.addNext": "Ajouter ce qui vient après",
   "plugins.triage.tasks.job.addPhase": "Ajouter une phase",
   "plugins.triage.tasks.job.addTask": "Ajouter une tâche",
+  "plugins.triage.tasks.job.addedNotLinked": "« {title} » a été ajoutée, mais « {name} » ne l’attend pas encore",
   "plugins.triage.tasks.job.answer": "Répondre",
   "plugins.triage.tasks.job.begins": "{agent} commence « {name} » maintenant.",
   "plugins.triage.tasks.job.canStart": "Peut commencer",
@@ -12066,6 +12316,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.deleteJob": "Supprimer le projet de travail",
   "plugins.triage.tasks.job.deletePhase": "Supprimer la phase",
   "plugins.triage.tasks.job.deleted": "« {name} » est supprimée",
+  "plugins.triage.tasks.job.deletedJobTasks.one": "Sa tâche reste dans votre liste.",
+  "plugins.triage.tasks.job.deletedJobTasks.other": "Ses {count} tâches restent dans votre liste.",
   "plugins.triage.tasks.job.deletedTasks.one": "Sa tâche est directement dans le projet.",
   "plugins.triage.tasks.job.deletedTasks.other": "Ses {count} tâches sont directement dans le projet.",
   "plugins.triage.tasks.job.directly": "Directement dans le projet",
@@ -12084,20 +12336,40 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.filterMine": "Les miennes",
   "plugins.triage.tasks.job.filterPerson": "De {name}",
   "plugins.triage.tasks.job.find": "Trouver une tâche",
+  "plugins.triage.tasks.job.findOrWrite": "Chercher une tâche ou en écrire une",
   "plugins.triage.tasks.job.flowDraw": "Faites glisser le point d’une tâche vers une autre : l’autre l’attendra. Appuyez sur une ligne pour la retirer.",
   "plugins.triage.tasks.job.flowHint": "Appuyez sur une phase pour voir ses tâches et ce qui attend quoi.",
   "plugins.triage.tasks.job.heldBy.one": "{count} l’attend",
   "plugins.triage.tasks.job.heldBy.other": "{count} l’attendent",
+  "plugins.triage.tasks.job.insideFailed": "Impossible de charger les tâches qu’elle contient",
+  "plugins.triage.tasks.job.insideReading": "Lecture des tâches qu’elle contient…",
   "plugins.triage.tasks.job.isDirect": "« {name} » est maintenant directement dans le projet",
   "plugins.triage.tasks.job.isIn": "« {name} » est maintenant dans {place}",
+  "plugins.triage.tasks.job.missing.another": "Utiliser un autre ordinateur",
+  "plugins.triage.tasks.job.missing.asleep": "{name} est en veille",
+  "plugins.triage.tasks.job.missing.neededBy": "« {name} » en a besoin.",
+  "plugins.triage.tasks.job.missing.needs.one": "{count} tâche en a besoin.",
+  "plugins.triage.tasks.job.missing.needs.other": "{count} tâches en ont besoin.",
+  "plugins.triage.tasks.job.missing.offline": "{name} est hors ligne",
+  "plugins.triage.tasks.job.missing.one": "Il manque une chose",
+  "plugins.triage.tasks.job.missing.other": "Il manque {count} choses",
+  "plugins.triage.tasks.job.missing.runsThere": "Le travail s’y ferait.",
+  "plugins.triage.tasks.job.missing.untilAwake": "Rien ne peut démarrer tant que l’ordinateur n’est pas réveillé.",
+  "plugins.triage.tasks.job.missing.untilBack": "Rien ne peut démarrer tant que l’ordinateur n’est pas revenu.",
+  "plugins.triage.tasks.job.missing.untilSettled": "Rien ne peut démarrer sur cet ordinateur pour le moment.",
+  "plugins.triage.tasks.job.missing.wake": "Le réveiller",
+  "plugins.triage.tasks.job.missing.waking": "Se réveille",
   "plugins.triage.tasks.job.moreFor": "Plus pour {name}",
   "plugins.triage.tasks.job.moveAfter": "Placer après {name}",
   "plugins.triage.tasks.job.moveBefore": "Placer avant {name}",
   "plugins.triage.tasks.job.moveTitle": "Déplacer vers une autre phase",
+  "plugins.triage.tasks.job.moveWhichIssue": "Plusieurs de vos tâches concernent cette issue. Laquelle déplacer ici ?",
+  "plugins.triage.tasks.job.moveWhichPullRequest": "Plusieurs de vos tâches concernent cette pull request. Laquelle déplacer ici ?",
   "plugins.triage.tasks.job.needs": "A besoin de",
   "plugins.triage.tasks.job.needsNothing": "Rien. Elle peut commencer seule.",
   "plugins.triage.tasks.job.needsYou": "A besoin de vous",
   "plugins.triage.tasks.job.newName": "Nouveau nom",
+  "plugins.triage.tasks.job.newNamed": "Nouvelle tâche « {title} »",
   "plugins.triage.tasks.job.noneFound": "Aucune tâche ne correspond.",
   "plugins.triage.tasks.job.noneLike": "Aucune tâche de ce genre",
   "plugins.triage.tasks.job.notMoved": "« {name} » n’a pas été déplacé",
@@ -12108,6 +12380,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.nothingFree": "Rien ne peut commencer pour l’instant. D’autres sont en cours, et la suite pourra commencer ensuite.",
   "plugins.triage.tasks.job.nothingHere": "Rien ici",
   "plugins.triage.tasks.job.onlyPlace": "Seulement sa place. Ce qui attend quoi ne change pas.",
+  "plugins.triage.tasks.job.openChat": "Ouvrir le chat",
   "plugins.triage.tasks.job.orderStays": "Ce qui attend quoi ne change pas.",
   "plugins.triage.tasks.job.outsidePhases": "Aucune phase",
   "plugins.triage.tasks.job.partOf": "Fait partie de {job}",
@@ -12120,12 +12393,52 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.phaseName": "Nom de la phase",
   "plugins.triage.tasks.job.phases": "Phases",
   "plugins.triage.tasks.job.placed": "« {name} » a été déplacée",
+  "plugins.triage.tasks.job.recheck": "Vérifier à nouveau",
   "plugins.triage.tasks.job.removeLine": "Supprimer ce lien",
   "plugins.triage.tasks.job.rename": "Renommer",
+  "plugins.triage.tasks.job.reuse": "Réutiliser…",
+  "plugins.triage.tasks.job.reuseAgain": "À indiquer de nouveau",
+  "plugins.triage.tasks.job.reuseAlong": "Ce qui suit",
+  "plugins.triage.tasks.job.reuseAtStart": "à choisir au démarrage",
+  "plugins.triage.tasks.job.reuseDone": "Terminé",
+  "plugins.triage.tasks.job.reuseFailure": "Impossible de conserver ou d’ouvrir le flux de travail. Réessayez.",
+  "plugins.triage.tasks.job.reuseIssue.one": "L’issue dans {source}",
+  "plugins.triage.tasks.job.reuseIssue.other": "Les issues dans {source}",
+  "plugins.triage.tasks.job.reuseIssueStays.one": "{names} reste avec ce travail",
+  "plugins.triage.tasks.job.reuseIssueStays.other": "{names} restent avec ce travail",
+  "plugins.triage.tasks.job.reuseKeep": "Garder",
+  "plugins.triage.tasks.job.reuseKept": "Gardé dans Flux de travail. Vous seul le voyez.",
+  "plugins.triage.tasks.job.reuseLeftOut.one": "{count} attente d’une tâche hors de cette phase n’est pas reprise",
+  "plugins.triage.tasks.job.reuseLeftOut.other": "{count} attentes de tâches hors de cette phase ne sont pas reprises",
+  "plugins.triage.tasks.job.reuseLooked": "Comment le résultat est vérifié",
+  "plugins.triage.tasks.job.reuseNotNow": "Pas maintenant",
+  "plugins.triage.tasks.job.reuseNumber": "{name} {count}",
+  "plugins.triage.tasks.job.reusePeople": "Les personnes",
+  "plugins.triage.tasks.job.reusePeopleSee.one": "{names} le voit quand vous le partagez",
+  "plugins.triage.tasks.job.reusePeopleSee.other": "{names} le voient quand vous le partagez",
+  "plugins.triage.tasks.job.reusePrivacy": "Les titres et les tests sont repris tels quels. Vérifiez s’ils contiennent des noms, des prix ou des clés.",
+  "plugins.triage.tasks.job.reuseProject": "Le projet et son dossier",
+  "plugins.triage.tasks.job.reuseProjectAny": "N’importe lequel de vos projets",
+  "plugins.triage.tasks.job.reuseStep": "Enregistrer les tâches",
+  "plugins.triage.tasks.job.reuseSub.one": "La même tâche, pour un autre projet ou une autre année.",
+  "plugins.triage.tasks.job.reuseSub.other": "Les mêmes tâches, pour un autre projet ou une autre année.",
+  "plugins.triage.tasks.job.reuseTasks.one": "{count} tâche, pas commencée",
+  "plugins.triage.tasks.job.reuseTasks.other": "{count} tâches, pas commencées",
+  "plugins.triage.tasks.job.reuseTested": "Comment elle est testée",
+  "plugins.triage.tasks.job.reuseTestedEach": "Comment chacune est testée",
+  "plugins.triage.tasks.job.reuseTitle": "{phase}, pour la prochaine fois",
+  "plugins.triage.tasks.job.reuseWaits.one": "Avec ce qui attend quoi : {count} d’entre elles en attend une autre",
+  "plugins.triage.tasks.job.reuseWaits.other": "Avec ce qui attend quoi : {count} d’entre elles en attendent une autre",
+  "plugins.triage.tasks.job.reuseWaitsNone": "Aucune n’en attend une autre",
+  "plugins.triage.tasks.job.reuseWaitsNothing": "Elle n’attend rien",
+  "plugins.triage.tasks.job.reuseWho": "Qui la fait",
+  "plugins.triage.tasks.job.reuseWhoMany": "Qui en fait combien",
   "plugins.triage.tasks.job.seeAll": "Voir les {count}",
   "plugins.triage.tasks.job.showAll": "Tout afficher",
   "plugins.triage.tasks.job.standsHere": "{name}, c’est sa place actuelle",
   "plugins.triage.tasks.job.startPhase": "Démarrer {name}",
+  "plugins.triage.tasks.job.startSome.one": "Démarrer {ready} sur {count} tâche",
+  "plugins.triage.tasks.job.startSome.other": "Démarrer {ready} sur {count} tâches",
   "plugins.triage.tasks.job.startTasks.one": "Démarrer {count} tâche",
   "plugins.triage.tasks.job.startTasks.other": "Démarrer {count} tâches",
   "plugins.triage.tasks.job.startsNow": "« {name} » peut commencer maintenant.",
@@ -12145,6 +12458,32 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tasksStay": "Ses tâches restent",
   "plugins.triage.tasks.job.then": "Peut commencer ensuite",
   "plugins.triage.tasks.job.thenNothing": "Rien ne l’attend.",
+  "plugins.triage.tasks.job.tracker.elsewhere": "« {title} » a déjà été envoyé ailleurs",
+  "plugins.triage.tasks.job.tracker.elsewhereDetail": "Aucune réponse n’est encore arrivée, donc aucun second ticket n’est créé.",
+  "plugins.triage.tasks.job.tracker.elsewhereParts": "{count} parties ont déjà été envoyées ailleurs",
+  "plugins.triage.tasks.job.tracker.making": "Création du ticket pour « {title} »",
+  "plugins.triage.tasks.job.tracker.makingParts": "Création de {count} tickets",
+  "plugins.triage.tasks.job.tracker.missing": "« {title} » n’a pas encore de ticket",
+  "plugins.triage.tasks.job.tracker.missingParts": "{count} parties n’ont pas encore de ticket",
+  "plugins.triage.tasks.job.tracker.noAnswer": "Pas de réponse",
+  "plugins.triage.tasks.job.tracker.noIssue": "Pas de ticket",
+  "plugins.triage.tasks.job.tracker.open": "Ouvrir {place}",
+  "plugins.triage.tasks.job.tracker.others.one": "L’autre est là.",
+  "plugins.triage.tasks.job.tracker.others.other": "Les {count} autres sont là.",
+  "plugins.triage.tasks.job.tracker.refused": "{place} l’a refusé.",
+  "plugins.triage.tasks.job.tracker.refused.authentication": "{place} l’a refusé : reconnectez-vous là-bas.",
+  "plugins.triage.tasks.job.tracker.refused.computer": "Rien n’a été demandé à {place} : votre ordinateur n’est pas connecté.",
+  "plugins.triage.tasks.job.tracker.refused.permission": "{place} l’a refusé : votre compte ne peut pas y créer de tickets.",
+  "plugins.triage.tasks.job.tracker.refused.rateLimit": "{place} l’a refusé : trop de tickets à la fois.",
+  "plugins.triage.tasks.job.tracker.send": "Renvoyer",
+  "plugins.triage.tasks.job.tracker.sentDetail": "Aucune réponse n’est encore arrivée, donc aucun second ticket n’est créé.",
+  "plugins.triage.tasks.job.tracker.sentPartsTo": "{count} parties ont déjà été envoyées à {place}",
+  "plugins.triage.tasks.job.tracker.sentTo": "« {title} » a déjà été envoyé à {place}",
+  "plugins.triage.tasks.job.tracker.unsure": "« {title} » a peut-être déjà un ticket",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "{place} n’a pas répondu. Regardez d’abord là-bas et ne renvoyez que s’il manque.",
+  "plugins.triage.tasks.job.tracker.unsureParts": "{count} parties ont peut-être déjà un ticket",
+  "plugins.triage.tasks.job.tracker.waiting": "En attente de votre accord",
+  "plugins.triage.tasks.job.tracker.waitingDetail": "Aucun ticket n’est créé dans {place} avant cela.",
   "plugins.triage.tasks.job.tryAgain": "Réessayer",
   "plugins.triage.tasks.job.undo": "Annuler l’action",
   "plugins.triage.tasks.job.view": "Vue",
@@ -12156,6 +12495,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.waitsForAnswer": "Attend ta réponse",
   "plugins.triage.tasks.job.waitsForMore.one": "Après « {name} » et {count} autre",
   "plugins.triage.tasks.job.waitsForMore.other": "Après « {name} » et {count} autres",
+  "plugins.triage.tasks.job.waitsSourceCheck": "En attente d’une vérification de la source",
   "plugins.triage.tasks.job.waitsUnseen": "Attend quelque chose que vous ne pouvez pas voir ici",
   "plugins.triage.tasks.job.working": "En cours",
   "plugins.triage.tasks.job.works": "{name} y travaille",
@@ -12179,6 +12519,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.new": "Nouvelle tâche",
   "plugins.triage.tasks.newTaskHint": "nouvelle tâche",
   "plugins.triage.tasks.noCreateSource": "Ajoutez dans Sources une source permettant de créer des tâches.",
+  "plugins.triage.tasks.notAskedEncrypted": "Ce compte ne peut pas ouvrir les tâches chiffrées.",
+  "plugins.triage.tasks.notes.empty": "Ajouter des notes…",
   "plugins.triage.tasks.order.after": "Déplacer après",
   "plugins.triage.tasks.order.before": "Déplacer avant",
   "plugins.triage.tasks.order.external": "Les tâches externes conservent l’ordre de leur source.",
@@ -12188,8 +12530,20 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.origin.label": "Depuis l’erreur : {title}",
   "plugins.triage.tasks.origin.openFailed": "L’erreur d’origine n’a pas pu être ouverte. Réessayez le lien.",
   "plugins.triage.tasks.origin.partial": "La tâche a été créée, mais son lien d’origine n’est pas confirmé. Réparez le lien sans créer une autre tâche.",
+  "plugins.triage.tasks.origin.readFailed": "Impossible de lire d’où cela vient.",
   "plugins.triage.tasks.origin.repair": "Réparer le lien d’origine",
-  "plugins.triage.tasks.origin.retry": "Réessayer le lien d’origine",
+  "plugins.triage.tasks.origin.retry": "Réessayer",
+  "plugins.triage.tasks.phaseCameBack.begun": "{name} a commencé",
+  "plugins.triage.tasks.phaseCameBack.canStart": "{name} peut commencer",
+  "plugins.triage.tasks.phaseCameBack.done.one": "Son unique tâche est terminée",
+  "plugins.triage.tasks.phaseCameBack.done.other": "Les {count} tâches sont terminées",
+  "plugins.triage.tasks.phaseCameBack.doneOn.one": "Son unique tâche a été terminée le {date}",
+  "plugins.triage.tasks.phaseCameBack.doneOn.other": "Les {count} tâches sont terminées, la dernière le {date}",
+  "plugins.triage.tasks.phaseCameBack.edition": "{name} · Version {version}",
+  "plugins.triage.tasks.phaseCameBack.settled": "{done} terminées · {canceled} annulées",
+  "plugins.triage.tasks.phaseCameBack.tasks.one": "{count} tâche",
+  "plugins.triage.tasks.phaseCameBack.tasks.other": "{count} tâches",
+  "plugins.triage.tasks.phaseCameBack.tried": "Ce qui a été essayé",
   "plugins.triage.tasks.progress.blocked": "Bloquée",
   "plugins.triage.tasks.progress.blockedBy": "Bloquée par {name}",
   "plugins.triage.tasks.progress.blockerUnavailable": "Dépendance indisponible",
@@ -12197,6 +12551,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.progress.paused": "En pause",
   "plugins.triage.tasks.progress.subtask": "Sous-tâche",
   "plugins.triage.tasks.progress.subtasks": "{total} sous-tâches",
+  "plugins.triage.tasks.progress.subtasks.one": "1 sous-tâche",
   "plugins.triage.tasks.properties": "Propriétés de la tâche",
   "plugins.triage.tasks.ready.hidden.one": "{count} pas prête : {reasons}",
   "plugins.triage.tasks.ready.hidden.other": "{count} pas prêtes : {reasons}",
@@ -12220,6 +12575,22 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.hostLost": "La Machine de l’agent s’est déconnectée : cette tâche peut être reprise. Rien de ce qu’il a déjà fait n’est perdu.",
   "plugins.triage.tasks.released.runEnded": "Le Run de l’agent s’est arrêté avant la fin : cette tâche peut être reprise. Rien de ce qu’il a déjà fait n’est perdu.",
   "plugins.triage.tasks.released.title": "Libérée",
+  "plugins.triage.tasks.reopen": "Rouvrir",
+  "plugins.triage.tasks.reopen.below": "Ce qui est revenu reste ci-dessous.",
+  "plugins.triage.tasks.reopen.builtOnIt.one": "{count} tâche s’appuie dessus. Elle reste terminée, et ce qui a commencé continue.",
+  "plugins.triage.tasks.reopen.builtOnIt.other": "{count} tâches s’appuient dessus. Elles restent terminées, et ce qui a commencé continue.",
+  "plugins.triage.tasks.reopen.for": "Rouvrir pour {name}",
+  "plugins.triage.tasks.reopen.line": "Rouverte : {words}",
+  "plugins.triage.tasks.reopen.missing": "Que manque-t-il ?",
+  "plugins.triage.tasks.reopen.notOpened": "Elle n’a pas été rouverte. Réessayez.",
+  "plugins.triage.tasks.reopen.notOpenedReason": "Elle n’a pas été rouverte. {reason}",
+  "plugins.triage.tasks.reopen.notSent": "La tâche est de nouveau ouverte, mais ton message n’a pas été envoyé. Réessaie.",
+  "plugins.triage.tasks.reopen.notSentReason": "La tâche est de nouveau ouverte, mais ton message n’a pas été envoyé. {reason}",
+  "plugins.triage.tasks.reopen.noteMissing": "Elle est rouverte. Seuls vos mots manquent dans l’activité.",
+  "plugins.triage.tasks.reopen.phase": "{phase} est rouverte aussi.",
+  "plugins.triage.tasks.reopen.plain": "Rouvrir",
+  "plugins.triage.tasks.reopen.tooLate": "L’agent l’a déjà lu, la tâche reste donc ouverte.",
+  "plugins.triage.tasks.reopen.unsure": "On ne sait pas si elle a été rouverte. Regardez son statut avant de réessayer.",
   "plugins.triage.tasks.reorder": "Déplacer la tâche",
   "plugins.triage.tasks.reportBack": "Rendre compte dans {discussion}",
   "plugins.triage.tasks.reportBackToADiscussion": "Rendre compte dans la discussion",
@@ -12227,16 +12598,29 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.returned.accepted": "Le résultat a été accepté.",
   "plugins.triage.tasks.returned.acceptedBy": "{name} l’a accepté.",
   "plugins.triage.tasks.returned.acceptedYou": "Tu l’as accepté.",
+  "plugins.triage.tasks.returned.askChange": "Faire modifier",
   "plugins.triage.tasks.returned.back": "C’est revenu.",
   "plugins.triage.tasks.returned.by": "{agent} l’a rapporté.",
   "plugins.triage.tasks.returned.changed": "Le résultat a changé pendant ta lecture. Regarde-le d’abord à nouveau.",
+  "plugins.triage.tasks.returned.from": "de {agent}",
   "plugins.triage.tasks.returned.last": "C’est la dernière de {phase}.",
   "plugins.triage.tasks.returned.look": "Voir",
+  "plugins.triage.tasks.returned.mergeUnread": "Impossible de vérifier si ce travail a été fusionné.",
   "plugins.triage.tasks.returned.merged": "C’est fusionné, il ne manque plus que ton accord.",
+  "plugins.triage.tasks.returned.mergedNoCommit": "C’est fusionné, mais ce travail est revenu sans commit à comparer. Regarde les changements avant de terminer.",
+  "plugins.triage.tasks.returned.mergedOther": "C’est fusionné, mais les commits ont changé après le retour de ce travail. Regarde les changements avant de terminer.",
+  "plugins.triage.tasks.returned.mergedUnchecked": "C’est fusionné, mais impossible de vérifier si ce travail s’y trouve. Regarde les changements avant de terminer.",
   "plugins.triage.tasks.returned.newer": "Une version précédente a été acceptée. Celle-ci est nouvelle.",
+  "plugins.triage.tasks.returned.notSent": "L’envoi n’a pas eu lieu et la tâche attend toujours ta réponse. Réessaie.",
+  "plugins.triage.tasks.returned.notSentGone": "L’envoi n’a pas eu lieu et la tâche n’attend plus ta réponse. Remets-la sur « {status} » pour réessayer.",
+  "plugins.triage.tasks.returned.notSentReason": "L’envoi n’a pas eu lieu et la tâche attend toujours ta réponse. {reason}",
+  "plugins.triage.tasks.returned.noteMissing": "C’est envoyé. Il ne manque que la note dans l’activité.",
   "plugins.triage.tasks.returned.seeChanges": "Voir les changements",
+  "plugins.triage.tasks.returned.sendBack": "Renvoyer",
+  "plugins.triage.tasks.returned.sendTo": "Envoyer à {agent}",
+  "plugins.triage.tasks.returned.unsure": "On ne sait pas si le message est arrivé. Regarde dans la session avant de le renvoyer.",
   "plugins.triage.tasks.returned.waitsForMerge": "Ce sera terminé une fois la pull request fusionnée.",
-  "plugins.triage.tasks.review.addedAtSave": "Résultat ajouté lors de l’enregistrement comme tâche",
+  "plugins.triage.tasks.returned.whatChange": "Que faut-il changer ?",
   "plugins.triage.tasks.review.findings.one": "{count} constat · les décisions restent dans la revue",
   "plugins.triage.tasks.review.findings.other": "{count} constats · les décisions restent dans la revue",
   "plugins.triage.tasks.review.origin": "Depuis la revue",
@@ -12251,6 +12635,26 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.sourcesUnavailable": "Les sources de tâches sont indisponibles",
   "plugins.triage.tasks.started": "En cours",
   "plugins.triage.tasks.statusDropUnavailable": "Ce statut nécessite un choix ou est indisponible. Utilisez le menu de statut de la tâche.",
+  "plugins.triage.tasks.steps.added": "{date}: Ajoutée",
+  "plugins.triage.tasks.steps.agentReturned": "{date}: Un agent l’a rapportée",
+  "plugins.triage.tasks.steps.agentTook": "{date}: Un agent l’a prise",
+  "plugins.triage.tasks.steps.asked": "{date}: {name} a demandé à {to} de la prendre",
+  "plugins.triage.tasks.steps.askedYou": "{date}: {name} t’a demandé de la prendre",
+  "plugins.triage.tasks.steps.done": "{date}: Terminée",
+  "plugins.triage.tasks.steps.doneBy": "{date}: {name} l’a marquée comme terminée",
+  "plugins.triage.tasks.steps.earlier": "{count} plus anciennes",
+  "plugins.triage.tasks.steps.returned": "{date}: {name} l’a rapportée",
+  "plugins.triage.tasks.steps.took": "{date}: {name} l’a prise",
+  "plugins.triage.tasks.steps.wasAsked": "{date}: On a demandé à {to} de la prendre",
+  "plugins.triage.tasks.steps.youAdded": "{date}: Tu l’as ajoutée",
+  "plugins.triage.tasks.steps.youAsked": "{date}: Tu as demandé à {to} de la prendre",
+  "plugins.triage.tasks.steps.youDone": "{date}: Tu l’as marquée comme terminée",
+  "plugins.triage.tasks.steps.youMadeFrom": "{date}: Tu l’as créée à partir de {count} messages",
+  "plugins.triage.tasks.steps.youMadeFrom.one": "{date}: Tu l’as créée à partir d’un message",
+  "plugins.triage.tasks.steps.youSaved": "{date}: Tu l’as enregistrée",
+  "plugins.triage.tasks.steps.youSavedWith": "{date}: Tu l’as enregistrée avec {job}",
+  "plugins.triage.tasks.steps.youTook": "{date}: Tu l’as prise",
+  "plugins.triage.tasks.steps.youWereAsked": "{date}: On t’a demandé de la prendre",
   "plugins.triage.tasks.taskTitle": "Titre",
   "plugins.triage.tasks.thisWeek": "Cette semaine",
   "plugins.triage.tasks.title": "Tâches",
@@ -12289,6 +12693,10 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.dependencyCycle": "Ces tâches s’attendraient l’une l’autre, et aucune ne pourrait commencer.",
   "plugins.triage.tasks.write.emptyField": "Vide",
   "plugins.triage.tasks.write.failed": "La source n’a pas pu enregistrer cette modification.",
+  "plugins.triage.tasks.write.failedAt": "{source} n’a pas pu enregistrer cette modification.",
+  "plugins.triage.tasks.write.failedPermission": "{source} a refusé. Le compte avec lequel vous êtes connecté n’a pas le droit de modifier cet élément.",
+  "plugins.triage.tasks.write.failedSignIn": "{source} a refusé. Votre connexion n’y est plus valable, reconnectez-vous.",
+  "plugins.triage.tasks.write.failedWait": "{source} nous demande d’attendre. Réessayez dans un instant.",
   "plugins.triage.tasks.write.graphChanged": "Quelque chose a changé entre-temps. Regardez-la d’abord à nouveau.",
   "plugins.triage.tasks.write.jiraRichNotes": "Modifiez ces notes dans Jira pour conserver leur mise en forme.",
   "plugins.triage.tasks.write.moving": "Passage à {status}…",
@@ -12306,7 +12714,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.write.unconfirmed": "Pas encore confirmé",
   "plugins.triage.tasks.write.versionConflict": "Cette tâche a été modifiée pendant que vous l’éditiez.",
   "plugins.triage.text.aNewTaskIsAddedOnThis": "Une nouvelle tâche qui t’appartient est ajoutée sur ce Home.",
+  "plugins.triage.text.aTaskYouOwnHasAResult": "Un agent renvoie le résultat d’une tâche qui vous appartient.",
   "plugins.triage.text.aTaskYouOwnIsReadyTo": "Une tâche qui t’appartient est prête à démarrer, par exemple après la fin d’un élément bloquant.",
+  "plugins.triage.text.aTaskYouOwnIsTaken": "Un agent commence une tâche qui vous appartient.",
+  "plugins.triage.text.aTaskYouOwnWasCompleted": "Une tâche qui vous appartient remplit ses conditions d’achèvement.",
+  "plugins.triage.text.aTaskYouOwnWasReopened": "Une tâche qui vous appartient est rouverte pour modification après sa revue.",
   "plugins.triage.text.account": "Compte",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions": "Ajouter, modifier, supprimer, réordonner ou rétablir des actions",
   "plugins.triage.text.addSelectedOccurrenceToMessage": "Ajouter l’occurrence sélectionnée au message",
@@ -12393,10 +12805,14 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.text.targetState": "État cible",
   "plugins.triage.text.task": "Tâche",
   "plugins.triage.text.taskBecomesReady": "La tâche devient prête",
+  "plugins.triage.text.taskChangesRequested": "Modifications demandées pour la tâche",
+  "plugins.triage.text.taskCompleted": "Tâche terminée",
   "plugins.triage.text.taskCreated": "Tâche créée",
   "plugins.triage.text.taskHomeAndAccount": "Home et compte de la tâche",
   "plugins.triage.text.taskLabelsChanged": "Libellés de la tâche modifiés",
   "plugins.triage.text.taskOwner": "Propriétaire de la tâche",
+  "plugins.triage.text.taskReturned": "Résultat de la tâche renvoyé",
+  "plugins.triage.text.taskStarted": "Tâche commencée",
   "plugins.triage.text.taskVersion": "Version de la tâche",
   "plugins.triage.text.tasks": "Tâches",
   "plugins.triage.text.thisAddsATaskToThisHappier": "Ajoute une tâche à ce compte Happier.",
@@ -12575,4 +12991,1245 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "vercel.environment.unavailable": "Les détails du projet Vercel ne sont pas disponibles",
   "vercel.environment.unknown": "Inconnu",
   "vercel.environment.unlinked": "Aucun projet Vercel lié"
+});
+export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record<string, readonly (readonly [number, number])[]>> =
+    Object.freeze({
+  "happier.agent.antigravity": [
+    [
+      92,
+      92
+    ],
+    [
+      676,
+      682
+    ]
+  ],
+  "happier.agent.claude": [
+    [
+      7,
+      7
+    ],
+    [
+      524,
+      524
+    ],
+    [
+      2219,
+      2236
+    ],
+    [
+      12856,
+      12862
+    ],
+    [
+      12875,
+      12935
+    ],
+    [
+      12977,
+      12980
+    ]
+  ],
+  "happier.agent.codebuddy": [
+    [
+      0,
+      0
+    ],
+    [
+      12849,
+      12849
+    ],
+    [
+      12863,
+      12864
+    ],
+    [
+      12936,
+      12936
+    ]
+  ],
+  "happier.agent.codex": [
+    [
+      8,
+      8
+    ],
+    [
+      526,
+      526
+    ],
+    [
+      2239,
+      2253
+    ],
+    [
+      12951,
+      12952
+    ]
+  ],
+  "happier.agent.copilot": [
+    [
+      9,
+      9
+    ]
+  ],
+  "happier.agent.cursor": [
+    [
+      630,
+      630
+    ],
+    [
+      2254,
+      2273
+    ]
+  ],
+  "happier.agent.devin": [
+    [
+      1,
+      1
+    ],
+    [
+      90,
+      90
+    ],
+    [
+      5560,
+      5571
+    ],
+    [
+      12850,
+      12850
+    ],
+    [
+      12865,
+      12866
+    ],
+    [
+      12937,
+      12937
+    ]
+  ],
+  "happier.agent.droid": [
+    [
+      2,
+      2
+    ],
+    [
+      498,
+      508
+    ],
+    [
+      5789,
+      5789
+    ],
+    [
+      12851,
+      12851
+    ],
+    [
+      12867,
+      12868
+    ]
+  ],
+  "happier.agent.fx": [
+    [
+      3,
+      3
+    ],
+    [
+      540,
+      540
+    ],
+    [
+      12852,
+      12852
+    ],
+    [
+      12869,
+      12870
+    ]
+  ],
+  "happier.agent.gemini": [
+    [
+      10,
+      10
+    ],
+    [
+      5805,
+      5814
+    ]
+  ],
+  "happier.agent.grok": [
+    [
+      4,
+      4
+    ],
+    [
+      7215,
+      7217
+    ],
+    [
+      12853,
+      12853
+    ],
+    [
+      12871,
+      12872
+    ]
+  ],
+  "happier.agent.kimi": [
+    [
+      5,
+      5
+    ],
+    [
+      7332,
+      7334
+    ],
+    [
+      12854,
+      12854
+    ],
+    [
+      12873,
+      12874
+    ]
+  ],
+  "happier.agent.muse": [
+    [
+      6,
+      6
+    ],
+    [
+      591,
+      591
+    ],
+    [
+      8126,
+      8130
+    ],
+    [
+      12855,
+      12855
+    ]
+  ],
+  "happier.agent.ohmypi": [
+    [
+      592,
+      592
+    ],
+    [
+      12938,
+      12942
+    ]
+  ],
+  "happier.agent.pi": [
+    [
+      8151,
+      8151
+    ],
+    [
+      12943,
+      12950
+    ]
+  ],
+  "happier.analytics-views": [
+    [
+      509,
+      512
+    ],
+    [
+      631,
+      675
+    ]
+  ],
+  "happier.app-context": [
+    [
+      513,
+      514
+    ],
+    [
+      683,
+      690
+    ]
+  ],
+  "happier.channel.discord": [
+    [
+      11,
+      16
+    ],
+    [
+      111,
+      117
+    ],
+    [
+      515,
+      516
+    ],
+    [
+      1041,
+      1045
+    ],
+    [
+      1061,
+      1075
+    ]
+  ],
+  "happier.channel.email": [
+    [
+      17,
+      56
+    ],
+    [
+      517,
+      518
+    ],
+    [
+      1046,
+      1050
+    ],
+    [
+      1076,
+      1109
+    ]
+  ],
+  "happier.channel.slack": [
+    [
+      58,
+      62
+    ],
+    [
+      519,
+      520
+    ],
+    [
+      1051,
+      1055
+    ],
+    [
+      1110,
+      1138
+    ]
+  ],
+  "happier.channel.telegram": [
+    [
+      63,
+      89
+    ],
+    [
+      521,
+      522
+    ],
+    [
+      1056,
+      1060
+    ],
+    [
+      1139,
+      1154
+    ]
+  ],
+  "happier.channels": [
+    [
+      523,
+      523
+    ],
+    [
+      1155,
+      2218
+    ]
+  ],
+  "happier.database": [
+    [
+      2274,
+      3107
+    ]
+  ],
+  "happier.deploy.railway": [
+    [
+      527,
+      527
+    ],
+    [
+      3108,
+      3141
+    ],
+    [
+      8345,
+      8375
+    ]
+  ],
+  "happier.deploy.vercel": [
+    [
+      528,
+      528
+    ],
+    [
+      3142,
+      3195
+    ],
+    [
+      12981,
+      12988
+    ]
+  ],
+  "happier.design": [
+    [
+      529,
+      532
+    ],
+    [
+      3196,
+      5506
+    ]
+  ],
+  "happier.devcontainer": [
+    [
+      533,
+      534
+    ],
+    [
+      5507,
+      5559
+    ]
+  ],
+  "happier.dns.route53": [
+    [
+      535,
+      536
+    ],
+    [
+      5572,
+      5583
+    ]
+  ],
+  "happier.document-previews": [
+    [
+      537,
+      538
+    ],
+    [
+      5584,
+      5788
+    ]
+  ],
+  "happier.inspector": [
+    [
+      543,
+      543
+    ],
+    [
+      7218,
+      7272
+    ]
+  ],
+  "happier.jira": [
+    [
+      544,
+      544
+    ],
+    [
+      7273,
+      7331
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.linear": [
+    [
+      545,
+      545
+    ],
+    [
+      7335,
+      7406
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11062,
+      11062
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.machine.agent37": [
+    [
+      546,
+      547
+    ],
+    [
+      7407,
+      7419
+    ],
+    [
+      7680,
+      7691
+    ]
+  ],
+  "happier.machine.boat": [
+    [
+      139,
+      143
+    ],
+    [
+      548,
+      549
+    ],
+    [
+      7692,
+      7725
+    ]
+  ],
+  "happier.machine.coder": [
+    [
+      550,
+      551
+    ],
+    [
+      7420,
+      7420
+    ],
+    [
+      7726,
+      7755
+    ]
+  ],
+  "happier.machine.crabbox": [
+    [
+      144,
+      169
+    ],
+    [
+      552,
+      553
+    ],
+    [
+      7421,
+      7421
+    ],
+    [
+      7756,
+      7778
+    ]
+  ],
+  "happier.machine.cua": [
+    [
+      170,
+      188
+    ],
+    [
+      554,
+      555
+    ],
+    [
+      7422,
+      7447
+    ],
+    [
+      7779,
+      7808
+    ]
+  ],
+  "happier.machine.daytona": [
+    [
+      556,
+      557
+    ],
+    [
+      7448,
+      7462
+    ],
+    [
+      7809,
+      7823
+    ]
+  ],
+  "happier.machine.digitalocean": [
+    [
+      189,
+      195
+    ],
+    [
+      558,
+      559
+    ],
+    [
+      7463,
+      7474
+    ],
+    [
+      7824,
+      7841
+    ]
+  ],
+  "happier.machine.docker-sandboxes": [
+    [
+      196,
+      200
+    ],
+    [
+      560,
+      563
+    ],
+    [
+      7475,
+      7504
+    ],
+    [
+      7842,
+      7887
+    ]
+  ],
+  "happier.machine.e2b": [
+    [
+      564,
+      565
+    ],
+    [
+      7505,
+      7519
+    ],
+    [
+      7888,
+      7900
+    ]
+  ],
+  "happier.machine.fly": [
+    [
+      201,
+      229
+    ],
+    [
+      566,
+      567
+    ],
+    [
+      7520,
+      7533
+    ],
+    [
+      7901,
+      7922
+    ]
+  ],
+  "happier.machine.freestyle": [
+    [
+      568,
+      569
+    ],
+    [
+      7534,
+      7546
+    ],
+    [
+      7923,
+      7936
+    ]
+  ],
+  "happier.machine.hetzner": [
+    [
+      230,
+      239
+    ],
+    [
+      570,
+      571
+    ],
+    [
+      7547,
+      7558
+    ],
+    [
+      7937,
+      7953
+    ]
+  ],
+  "happier.machine.lima": [
+    [
+      240,
+      250
+    ],
+    [
+      572,
+      573
+    ],
+    [
+      7559,
+      7574
+    ],
+    [
+      7954,
+      7984
+    ]
+  ],
+  "happier.machine.lume": [
+    [
+      251,
+      283
+    ],
+    [
+      574,
+      575
+    ],
+    [
+      7575,
+      7586
+    ],
+    [
+      7985,
+      8003
+    ]
+  ],
+  "happier.machine.maritime": [
+    [
+      576,
+      577
+    ],
+    [
+      7587,
+      7608
+    ],
+    [
+      8004,
+      8021
+    ]
+  ],
+  "happier.machine.modal": [
+    [
+      284,
+      294
+    ],
+    [
+      578,
+      579
+    ],
+    [
+      7609,
+      7620
+    ],
+    [
+      8022,
+      8039
+    ]
+  ],
+  "happier.machine.railway": [
+    [
+      580,
+      581
+    ],
+    [
+      7621,
+      7634
+    ],
+    [
+      8040,
+      8055
+    ]
+  ],
+  "happier.machine.services": [
+    [
+      295,
+      437
+    ],
+    [
+      582,
+      583
+    ],
+    [
+      7635,
+      7649
+    ],
+    [
+      8056,
+      8089
+    ]
+  ],
+  "happier.machine.ssh": [
+    [
+      438,
+      439
+    ],
+    [
+      584,
+      585
+    ],
+    [
+      8090,
+      8093
+    ]
+  ],
+  "happier.machine.superserve": [
+    [
+      586,
+      587
+    ],
+    [
+      7650,
+      7662
+    ],
+    [
+      8094,
+      8106
+    ]
+  ],
+  "happier.machine.upstash-box": [
+    [
+      588,
+      589
+    ],
+    [
+      7663,
+      7676
+    ],
+    [
+      8107,
+      8118
+    ]
+  ],
+  "happier.machine.vercel": [
+    [
+      440,
+      487
+    ],
+    [
+      590,
+      590
+    ],
+    [
+      7677,
+      7679
+    ],
+    [
+      8119,
+      8125
+    ]
+  ],
+  "happier.posthog": [
+    [
+      596,
+      596
+    ],
+    [
+      8152,
+      8344
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.provider.cliproxyapi": [
+    [
+      488,
+      497
+    ],
+    [
+      525,
+      525
+    ],
+    [
+      2237,
+      2238
+    ]
+  ],
+  "happier.review.deepsec": [
+    [
+      93,
+      110
+    ]
+  ],
+  "happier.scm.forge.azure-devops": [
+    [
+      597,
+      599
+    ],
+    [
+      691,
+      883
+    ],
+    [
+      8376,
+      8380
+    ],
+    [
+      8410,
+      8449
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.bitbucket": [
+    [
+      600,
+      602
+    ],
+    [
+      884,
+      1040
+    ],
+    [
+      8381,
+      8383
+    ],
+    [
+      8450,
+      8479
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10865,
+      10865
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.github": [
+    [
+      57,
+      57
+    ],
+    [
+      91,
+      91
+    ],
+    [
+      118,
+      138
+    ],
+    [
+      603,
+      607
+    ],
+    [
+      5815,
+      6946
+    ],
+    [
+      8384,
+      8407
+    ],
+    [
+      8480,
+      8818
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      10857,
+      10868
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11079
+    ],
+    [
+      11081,
+      11081
+    ],
+    [
+      11084,
+      11091
+    ],
+    [
+      11171,
+      11173
+    ],
+    [
+      11185,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.scm.forge.gitlab": [
+    [
+      608,
+      609
+    ],
+    [
+      6947,
+      7208
+    ],
+    [
+      8408,
+      8409
+    ],
+    [
+      8819,
+      8861
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11024,
+      11062
+    ],
+    [
+      11072,
+      11073
+    ],
+    [
+      11075,
+      11078
+    ],
+    [
+      11080,
+      11080
+    ],
+    [
+      11082,
+      11091
+    ],
+    [
+      11185,
+      11274
+    ],
+    [
+      11276,
+      11276
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.sentry": [
+    [
+      610,
+      610
+    ],
+    [
+      8862,
+      9070
+    ],
+    [
+      10752,
+      10811
+    ],
+    [
+      11185,
+      11276
+    ],
+    [
+      11281,
+      11285
+    ],
+    [
+      11319,
+      11404
+    ]
+  ],
+  "happier.seo": [
+    [
+      9071,
+      9935
+    ]
+  ],
+  "happier.social": [
+    [
+      611,
+      618
+    ],
+    [
+      9936,
+      10424
+    ]
+  ],
+  "happier.telemetry": [
+    [
+      619,
+      626
+    ],
+    [
+      10425,
+      10674
+    ],
+    [
+      10752,
+      10811
+    ]
+  ],
+  "happier.triage": [
+    [
+      627,
+      628
+    ],
+    [
+      10675,
+      10751
+    ],
+    [
+      10812,
+      10856
+    ],
+    [
+      10869,
+      11023
+    ],
+    [
+      11063,
+      11071
+    ],
+    [
+      11092,
+      11170
+    ],
+    [
+      11174,
+      11184
+    ],
+    [
+      11277,
+      11277
+    ],
+    [
+      11286,
+      12841
+    ]
+  ],
+  "happier.voice.elevenlabs": [
+    [
+      539,
+      539
+    ],
+    [
+      5790,
+      5804
+    ],
+    [
+      12953,
+      12969
+    ]
+  ],
+  "happier.voice.google": [
+    [
+      541,
+      542
+    ],
+    [
+      7209,
+      7214
+    ],
+    [
+      12970,
+      12971
+    ]
+  ],
+  "happier.voice.openai": [
+    [
+      593,
+      593
+    ],
+    [
+      8131,
+      8140
+    ],
+    [
+      12972,
+      12973
+    ]
+  ],
+  "happier.voice.openai-compat": [
+    [
+      594,
+      595
+    ],
+    [
+      8141,
+      8150
+    ],
+    [
+      12974,
+      12975
+    ]
+  ],
+  "happier.voice.xai": [
+    [
+      629,
+      629
+    ],
+    [
+      12842,
+      12848
+    ],
+    [
+      12976,
+      12976
+    ]
+  ]
 });

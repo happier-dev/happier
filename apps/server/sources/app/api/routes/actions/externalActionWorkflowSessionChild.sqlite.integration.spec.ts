@@ -1,23 +1,30 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
-    bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+    prepareExternalActionResponseEnvelopeV1, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { auth } from '@/app/auth/auth';
+import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { inTx } from '@/storage/inTx';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
-import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerExternalActionRoutes, type RegisterExternalActionRoutesDependencies } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
@@ -37,21 +44,31 @@ async function startSessionChildServer() {
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
     try {
         enableSchemaValidation(app); enableErrorHandlers(app); enableAuthentication(app);
-        registerExternalActionRoutes(app);
+        const deliveries: Parameters<NonNullable<RegisterExternalActionRoutesDependencies['dispatch']>>[0][] = [];
+        registerExternalActionRoutes(app, { dispatch: async request => {
+            deliveries.push(request);
+            return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId,
+                execution: { ok: true, result: { status: 'spawned', sessionId: 'away-session' } } }) };
+        } });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
-        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
-            metadata: encodePlainMachineStoredContent({ host: 'leaf', platform: 'linux', happyCliVersion: 'test',
-                homeDir: '/users/worker', happyHomeDir: '/users/worker/.happier' }),
-            dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
-            operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-            installationId: randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey) } });
+        const createMachine = async (accountId: string) => {
+            const keys = installationKeyPairFixture();
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId,
+                metadata: encodePlainMachineStoredContent({ host: 'leaf', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/users/worker', happyHomeDir: '/users/worker/.happier' }),
+                dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+                installationId: randomUUID(), installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey) } });
+            return { id: machine.id, installationId: machine.installationId!, keys };
+        };
+        const machine = await createMachine(account.id);
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({ where: { id: account.id },
             select: automationAccountCurrentnessSelect }));
         if (!currentness) throw new Error('workflow_test_account_currentness_unavailable');
         return { accountId: account.id, token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }),
-            machines: [{ id: machine.id, installationId: machine.installationId!, keys }],
+            machines: [machine], createMachine, deliveries,
             currentness, homeId: await getOrCreateServerIdentityId(),
             baseUrl: await app.listen({ host: '127.0.0.1', port: 0 }),
             claim: async (machineId: string) => {
@@ -149,4 +166,116 @@ it('admits the signed Session child only under its own active admitted Run and p
     await db.automationRun.update({ where: { id: runId }, data: { state: 'cancelled' } });
     expect(await hasCurrentExternalActionWorkflowOriginInTx(db, admitted.binding)).toBe(false);
     expect((await verify()).status).toBe(401);
+});
+
+it.each(['own', 'foreign'] as const)('admits a fresh Workflow Session only for its open invocation on the requester’s own receiver (%s lead)', async publisherKind => {
+    const requester = await server.createForeignAccount();
+    const otherOwner = await server.createForeignAccount();
+    const requesterOwnsPublisher = publisherKind === 'own';
+    const [publisher, receiver, foreign] = await Promise.all([
+        server.createMachine(requesterOwnsPublisher ? requester.accountId : otherOwner.accountId),
+        server.createMachine(requester.accountId), server.createMachine(otherOwner.accountId),
+    ]);
+    let token = requester.token;
+    if (!requesterOwnsPublisher) {
+        await makeShareEligibleForTest(otherOwner.accountId, requester.accountId);
+        await expect(inTx(tx => setMachineAccessGrantInTx(tx, {
+            machineId: publisher.id, actorAccountId: otherOwner.accountId, principal: { kind: 'account', accountId: requester.accountId },
+            level: 'admin', accessClass: 'full',
+        }))).resolves.toMatchObject({ kind: 'saved' });
+        const signInId = await inTx(tx => ensureOtherComputerSignInInTx(tx, requester.accountId, publisher.id));
+        token = await auth.createToken(requester.accountId, { otherComputer: { v: 1, machineId: publisher.id } }, {
+            signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
+        });
+    }
+    const deliveredBefore = server.deliveries.length;
+    const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+        where: { id: requester.accountId }, select: automationAccountCurrentnessSelect,
+    }));
+    if (!currentness) throw new Error('workflow_test_account_currentness_unavailable');
+    const runId: string = randomUUID();
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+        definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'leaf',
+            document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId: publisher.id, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    await admitWorkflowRun({ accountId: requester.accountId, machineId: publisher.id, runId,
+        accountCurrentness: currentness, origin: { kind: 'direct' },
+        acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'accepted_snapshot', accountId: requester.accountId, runId }, acceptedSnapshot: snapshot })) });
+    const claim = await claimAutomationRun({ accountId: requester.accountId, machineId: publisher.id, leaseDurationMs: 30_000, scope: 'workflow',
+        ...(requesterOwnsPublisher ? {} : { claimRequest: { machineInstallationId: publisher.installationId,
+            nonce: randomUUID(), expiresAt: new Date(Date.now() + 30_000) } }) });
+    expect(claim.run?.id).toBe(runId);
+    const invocationId = randomUUID();
+    const parentRecordId = randomUUID();
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: requester.accountId, runId, recordId: invocationId,
+            sequence: '1', parentRecordId, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'leaf', scope: [] }, blockKind: 'step',
+            attempt: '0', logicalInvocationRecordId: invocationId },
+    }));
+    await db.workflowRunInvocation.create({ data: { id: invocationId, runId, sequence: 1n,
+        parentRecordId, memberOrdinal: 0n, lifecycle: 'pending', contentEnvelope } });
+    const actionId = 'session.spawn_new';
+    const target = { kind: 'machine' as const, machineId: receiver.id };
+    const requestId = randomUUID();
+    const origin = { runId, requestId, sessionStartLeaf: { invocationId } };
+    const envelopeFor = (machineId: string): ExternalActionRequestEnvelopeV1 => ({ v: 1, requestId,
+        target: { kind: 'machine', machineId }, input: { directory: { kind: 'path', path: '/repo/away' },
+            agentTarget } });
+    const mint = (machineId = receiver.id, signedOrigin: { runId: string; requestId: string; sessionStartLeaf?: { invocationId: string } } = origin) => {
+        const envelope = envelopeFor(machineId);
+        const installationProof = signMachineInstallationProof({ privateKey: publisher.keys.secretKey, payload: {
+            version: 1, machineId: publisher.id, installationId: publisher.installationId, accountId: requester.accountId,
+            externalActionOrigin: { homeId: server.homeId, actionId, requestId: envelope.requestId!,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: signedOrigin } } });
+        return fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`, { method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ v: 1, machineId: publisher.id, envelope, workflowActionOrigin: signedOrigin, installationProof }) });
+    };
+    const response = await mint();
+    expect(response.status, await response.clone().text()).toBe(200);
+    const admitted = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
+    expect(admitted.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: requester.accountId,
+        machineId: receiver.id, installationId: receiver.installationId, workflowActionOrigin: origin,
+        workflowSessionStartAdmission: { publisherMachineId: publisher.id, requesterOwnsPublisher } });
+    const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
+    const body = { v: 1, ...('admittedMachineRole' in admitted.binding ? { admittedMachineRole: admitted.binding.admittedMachineRole } : {}) };
+    const verify = () => fetch(`${server.baseUrl}${path}`, { method: 'POST', body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: admitted.token,
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: admitted.token,
+                effectActionId: actionId, target, installationId: receiver.installationId,
+                requestId, privateKey: receiver.keys.secretKey, method: 'POST', path, body }) } });
+    expect((await verify()).status).toBe(200);
+    const relay = (executionAuthorization = admitted) => fetch(`${server.baseUrl}${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ v: 1, machineId: receiver.id, envelope: envelopeFor(receiver.id), executionAuthorization }),
+    });
+    const relayed = await relay();
+    expect(relayed.status, await relayed.clone().text()).toBe(200);
+    expect(server.deliveries.slice(deliveredBefore)).toEqual([expect.objectContaining({ actionId, envelope: envelopeFor(receiver.id),
+        principal: expect.objectContaining({ accountId: requester.accountId, authority: 'account_automation', workflowActionOrigin: origin }),
+        admittedMachine: expect.objectContaining({ machineId: receiver.id, installationId: receiver.installationId }),
+        executionAuthorization: admitted })]);
+    expect(await (await mint(foreign.id)).json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+    await db.machine.update({ where: { id: receiver.id }, data: { accessClass: 'restricted' } });
+    expect(await (await mint()).json()).toMatchObject({ error: 'invalid_request', code: 'target_unavailable' });
+    await db.machine.update({ where: { id: receiver.id }, data: { accessClass: 'full' } });
+    expect(await (await mint(receiver.id, { runId, requestId })).json()).toMatchObject({ error: 'credential_scope_denied' });
+    expect(await (await mint(receiver.id, { ...origin, sessionStartLeaf: { invocationId: randomUUID() } })).json())
+        .toMatchObject({ error: 'credential_scope_denied' });
+    await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { lifecycle: 'completed' } });
+    expect(await (await mint()).json()).toMatchObject({ error: 'credential_scope_denied' });
+    await db.workflowRunInvocation.update({ where: { id: invocationId }, data: { lifecycle: 'admitting' } });
+    await db.automationRun.update({ where: { id: runId }, data: { state: 'cancelled' } });
+    expect(await (await mint()).json()).toMatchObject({ error: 'credential_scope_denied' });
+    expect((await verify()).status).toBe(401);
+    expect(await (await relay()).json()).toMatchObject({ error: 'credential_scope_denied' });
+    expect(server.deliveries).toHaveLength(deliveredBefore + 1);
 });

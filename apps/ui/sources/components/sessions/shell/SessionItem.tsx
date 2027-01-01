@@ -71,7 +71,7 @@ import { createSessionListPresentationSource } from '@/sync/domains/session/list
 import { getSessionStatus, isUntitledSessionName, presentSessionAwarenessNowLineV1, readSessionNameOnceRead, type SessionStatus } from '@/utils/sessions/sessionUtils';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { HappierCollectionRowContentProps } from '@happier-dev/plugin-ui/presentation';
-import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { sessionDisplayTitle, sessionListDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { PinIcon, PinSlashIcon } from './sessionPinIcons';
 import { TagIcon } from './sessionTagIcons';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -94,7 +94,7 @@ import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRow
 import { SessionRowAgentsChip, SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
 import { SessionRowLineText } from './row/SessionRowLineText';
 import { countHeadlineLiveAgents } from '@/sync/domains/session/agentActivity/deriveAgentActivityCounts';
-import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionRowChangesStat, SessionRowPullRequestChip, describeSessionRowScm } from './row/SessionRowScmDetails';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
@@ -680,7 +680,7 @@ const SessionItemContent = React.memo(
         });
         // Until a Session has its own title, its tab, its header and this row name it alike: by the title owner's fallback.
         const sessionNameResolved = workflowOccurrence?.title
-            ?? (isUntitledSessionName(savedSessionName) ? sessionDisplayTitle(session, serverId) : savedSessionName);
+            ?? sessionListDisplayTitle(session, serverId, savedSessionName);
         const metadataUnavailable = 'metadataUnavailable' in session && session.metadataUnavailable === true;
         // An untitled Session's title is still coming only while its own turn runs; in any other state (waiting on its
         // person, finished, stopped, offline, only a background Run at work) it is settled and says its name.
@@ -1396,7 +1396,7 @@ const SessionItemContent = React.memo(
         const workingAgentCount = !rowLayout || rowLayout.hidden.includes('agents') || workflowOccurrence ? 0
             : countHeadlineLiveAgents('agentState' in resolvedSession
                 ? readSessionAgentActivityHeadlineFromMetadata(resolvedSessionMetadata) : resolvedSession.agentActivityHeadline,
-            () => readSessionRuntimeLostSinceMs(resolvedSession, Date.now()));
+            () => readSessionOwnWorkEnd(resolvedSession, Date.now()));
         const rowPresentation = resolveSessionRowPresentation({
             status: workStatus,
             endReason: endReasonKey ? t(endReasonKey) : null,

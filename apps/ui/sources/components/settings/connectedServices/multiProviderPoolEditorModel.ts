@@ -4,7 +4,7 @@ import { sameQualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/con
 import { formatProviderReasoningEffortLevelLabel, ProviderReasoningEffortLevelV1Schema } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
-import { isConnectedAccountSignedOut } from './account/connectedAccountCredentialStatusLabel';
+import { isConnectedAccountSignedOut, type SignedOutAccount } from './account/connectedAccountCredentialStatusLabel';
 import { projectIndexMeters } from './index/projectIndexMeters';
 import { projectPoolUsage, type PoolQuotaSnapshot } from './pools/derivePoolUsage';
 import type { PoolMemberUsage } from './pools/PoolMemberRow';
@@ -35,6 +35,8 @@ export type MultiProviderPoolLegMemberInput = Readonly<{
     identityLabel: string | null;
     enabled: boolean;
     credentialStatus: unknown;
+    /** What a signed-out account's words need; absent for an account of an older Home. */
+    signedOutAccount?: SignedOutAccount;
     quota: (Pick<PoolMemberQuota, 'loading' | 'failed'> & Readonly<{ snapshot: PoolQuotaSnapshot | null }>) | undefined;
 }>;
 
@@ -63,7 +65,7 @@ export function projectMultiProviderPoolLegUsage(input: Readonly<{
         members: input.members.map(member => {
             const state = usage.memberByAccountId[member.accountId];
             const memberUsage: PoolMemberUsage = !member.enabled ? { kind: 'off' }
-                : isConnectedAccountSignedOut(state?.credentialStatus) ? { kind: 'signedOut' }
+                : isConnectedAccountSignedOut(state?.credentialStatus) ? { kind: 'signedOut', account: member.signedOutAccount }
                 : member.quota?.snapshot ? { kind: 'meters', meters: projectIndexMeters(state?.reportedMeters ?? [], input.now).slice(0, 1) }
                 : member.quota?.loading ? { kind: 'loading' } : { kind: 'none' };
             return { accountId: member.accountId, title: member.title, identityLabel: member.identityLabel,

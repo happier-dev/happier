@@ -76,6 +76,11 @@ export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionI
     return parsed.success ? parsed.data : undefined;
 }
 
+export function readSessionInputSentWithLimitedAccess(receipt: SessionInputAdmissionReceiptV1 | undefined): true | undefined {
+    return receipt?.sentByEmbedVisitor || (receipt?.issuer === 'authenticatedAccount'
+        && receipt.sessionRelationship === 'owner' && receipt.callerInputConstraints) ? true : undefined;
+}
+
 /** Shared transcript readers receive attribution, never the native-only private rule proof. */
 export function projectSessionInputAdmissionReceipt(
     value: unknown,
@@ -88,11 +93,13 @@ export function projectSessionInputAdmissionReceipt(
     if (typeof value === 'object' && !Array.isArray(value)) {
         const record = value as Record<string, unknown>;
         if ('followSources' in record || 'followRelations' in record || 'verifiedPresentUser' in record
-            || 'embedVisitorMayStartComputer' in record || 'startAskedByOwner' in record) {
+            || 'embedVisitorMayStartComputer' in record || 'startAskedByOwner' in record || 'preparedFirstMessageState' in record
+            || 'mayWait' in record || 'collectionAccountId' in record) {
             // Only the current publisher receives the sender fact. Follow custody and
             // who may start a computer for an input remain private to Home even in that reply.
             const { followSources: _privateFollowSources, followRelations: _privateFollowRelations,
-                embedVisitorMayStartComputer: _privateEmbedChoice, startAskedByOwner: _privateStartAsk, verifiedPresentUser, ...attribution } = record;
+                embedVisitorMayStartComputer: _privateEmbedChoice, startAskedByOwner: _privateStartAsk,
+                preparedFirstMessageState: _privatePreparedBirth, mayWait: _privateMayWait, collectionAccountId: _privateCollectionAccountId, verifiedPresentUser, ...attribution } = record;
             if (options?.nativeAdmission && 'verifiedPresentUser' in record) {
                 publicReceipt = { ...attribution, verifiedPresentUser };
             } else if (record.issuer === 'authenticatedMachine' && 'verifiedPresentUser' in record) {
@@ -104,8 +111,9 @@ export function projectSessionInputAdmissionReceipt(
         }
     }
     const receipt = getStoredReceiptSchema().parse(publicReceipt);
-    if (!options?.nativeAdmission && receipt.issuer === 'authenticatedMachine' && receipt.startedWorkReturn !== undefined) {
-        const { startedWorkReturn: _privateStartedWorkReturn, ...attribution } = receipt;
+    if (!options?.nativeAdmission && receipt.issuer === 'authenticatedMachine'
+        && (receipt.startedWorkReturn !== undefined || receipt.sessionSpawnFirstInput !== undefined)) {
+        const { startedWorkReturn: _privateStartedWorkReturn, sessionSpawnFirstInput: _privateSessionSpawnFirstInput, ...attribution } = receipt;
         return { inputAdmissionReceipt: attribution };
     }
     return { inputAdmissionReceipt: receipt };

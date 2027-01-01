@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -12,7 +15,6 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
     ExternalActionRequestEnvelopeV1Schema, ExternalActionDaemonDispatchRequestSchema,
     createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindDiscussionActionHttpRequestV1, discussionActionHttpWireInputSchemaV1, type DiscussionActionIdV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -24,7 +26,7 @@ import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/
 import { buildItemSharesKvKeyV1, type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
@@ -85,6 +87,7 @@ import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
 // Runtime composition uses the CLI Vitest resolver, not the Server compiler's
@@ -797,10 +800,26 @@ describe('signed Account Discussion HTTP admission', () => {
                 expect(omittedTarget.statusCode, omittedTarget.body).toBe(401);
             }
             const forged = makeProof(body);
-            forged.proof = signMachineInstallationProof({ privateKey: tweetnacl.sign.keyPair().secretKey,
+            forged.proof = signMachineInstallationProof({ privateKey: installationKeyPairFixture().secretKey,
                 payload: buildSessionActionChildCreationProofPayloadV1({ machineAdmission, sourceExecution: forged.sourceExecution, body }) });
+            const own = makeProof(body), otherComputer = installationKeyPairFixture();
+            const fromOtherComputer = (installationId: string): SessionActionChildCreationProofV1['sourceExecution'] => {
+                const { method, requestId, params, externalActionExecution } = own.sourceExecution;
+                return { ...own.sourceExecution, externalActionExecution: { ...externalActionExecution, installationId,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: 'session.spawn_new', target: externalActionExecution.target, reviewedChild, installationId,
+                        method, requestId, ...(params === undefined ? {} : { params }), privateKey: otherComputer.secretKey }) } };
+            };
+            // Another computer's source execution, even when this computer signs the creation over it.
+            const foreignSource = fromOtherComputer(randomUUID());
+            const foreign = await send({ ...body, creationAuthorizationProof: { ...own, sourceExecution: foreignSource,
+                proof: signMachineInstallationProof({ privateKey: f.keyPair.secretKey,
+                    payload: buildSessionActionChildCreationProofPayloadV1({ machineAdmission, sourceExecution: foreignSource, body }) }) } });
+            expect(foreign.statusCode, foreign.body).toBe(400);
             for (const payload of [
                 { ...body, creationAuthorizationProof: forged },
+                // A source execution exchanged after the creation was signed.
+                { ...body, creationAuthorizationProof: { ...own, sourceExecution: fromOtherComputer(f.machine.installationId!) } },
                 { ...foreignOrigin, creationAuthorizationProof: makeProof(foreignOrigin) },
                 ...(workflowActionOrigin ? [{ ...body, originSessionId: 'cmvforeignparent',
                     creationAuthorizationProof: makeProof({ ...body, originSessionId: 'cmvforeignparent' }) }] : []),
@@ -976,6 +995,83 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
+    it('admits signed participant preparation only for the selected Discussion', async () => {
+        const f = await fixture(undefined, [], false, undefined, { accountScopedToken: true });
+        try {
+            const invite = await f.mint('discussion.invite', { discussionId,
+                participant: { kind: 'session', sessionId: 'invited-session' } }, true);
+            const list = await f.mint('discussion.participants.list', { discussionId });
+            const detail = bindDiscussionActionHttpRequestV1('discussion.get', { discussionId }).path;
+            const roster = bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId }).path;
+            for (const authorization of [invite, list]) {
+                expect(await f.verify(authorization, { method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 })).not.toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: detail, routeInput: { discussionId } })).not.toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: detail,
+                    routeInput: { discussionId: 'another-discussion' } })).toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path:
+                    bindDiscussionActionHttpRequestV1('discussion.get', { discussionId: 'another-discussion' }).path })).toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: '/v2/account/settings' })).toBeNull();
+            }
+            expect(await f.verify(invite, { method: 'GET', path: roster, routeInput: { discussionId } })).not.toBeNull();
+            expect(await f.verify(invite, { method: 'GET', path: `${roster}?extra=1`, routeInput: { discussionId } })).toBeNull();
+            expect(await f.verify(invite, { method: 'GET', path: roster,
+                routeInput: { discussionId: 'another-discussion' } })).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
+    it('admits a colleague-hosted reviewer only for the Session that signed the encrypted Account preview', async () => {
+        const f = await fixture();
+        try {
+            const { sourceSession, sourceExecution } = await createSignedDiscussionModelBirthFixture(f, true, true);
+            if (!sourceSession) throw new Error('Expected the signed asking Session');
+            const { authorization } = sourceExecution.externalActionExecution;
+            const homeId = authorization.binding.serverIdentityId;
+            const coworker = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await makeShareEligibleForTest(f.account.id, coworker.id);
+            const reviewerMachine = await db.machine.create({ data: { ...f.machine, id: randomUUID(),
+                accountId: coworker.id, installationId: randomUUID(), active: true,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1 } });
+            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: coworker.id, machineId: reviewerMachine.id,
+                principal: { kind: 'account', accountId: f.account.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            const sibling = await db.session.create({ data: { accountId: f.account.id, tag: randomUUID(),
+                encryptionMode: 'plain', metadata: '{}' } });
+            await db.accessKey.create({ data: { accountId: f.account.id, machineId: f.machine.id, sessionId: sibling.id, data: 'source' } });
+            for (const sessionId of [sourceSession.id, sibling.id]) {
+                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                    homeId, accountId: f.account.id, sessionId, machineId: f.machine.id, installationId: f.machine.installationId!,
+                } } });
+            }
+            const answer = await db.sessionMessage.create({ data: { sessionId: sourceSession.id, seq: 1, messageRole: 'agent',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Original source' } } } } });
+            const preview = (publisherSessionId: string) => {
+                const method = 'POST';
+                const path = DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1;
+                const body = { publisherSessionId, source: { kind: 'session', message: { kind: 'session',
+                    session: { serverId: homeId, sessionId: sourceSession.id }, messageId: answer.id } },
+                    reviewers: [{ participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+                        executionTarget: { serverId: homeId, machineId: reviewerMachine.id }, directory: { kind: 'path', path: '/review' },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                    } } }] };
+                return f.app.inject({ method, url: path, payload: JSON.stringify(body), headers: {
+                    'content-type': 'application/json', 'x-happier-account-stored-content-protocol': '2',
+                    ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: 'discussion.second_opinion.start',
+                        target: authorization.binding.target, installationId: f.machine.installationId!, method, path, body,
+                        privateKey: f.keyPair.secretKey }),
+                } });
+            };
+            const original = await preview(sourceSession.id);
+            expect(original.statusCode, original.body).toBe(200);
+            expect(original.json()).toMatchObject({ ok: true, value: { requesterAppStartsReviewers: true,
+                publisher: { sessionId: sourceSession.id }, reviewers: [{ disclosure: { ok: true } }] } });
+            const substituted = await preview(sibling.id);
+            expect(substituted.statusCode, substituted.body).toBe(200);
+            expect(substituted.json()).toMatchObject({ ok: true, value: {
+                reviewers: [{ disclosure: { ok: false, reason: 'destination_runtime_not_allowed' } }] } });
+            expect(substituted.json().value).not.toHaveProperty('requesterAppStartsReviewers');
+        } finally { await f.app.close(); }
+    });
+
     it('spends a Second opinion root only on its consumed preview and Discussion effects', async () => {
         const f = await fixture('discussion.second_opinion.start', ['cmv3sourceopinion']);
         const source = { kind: 'session' as const, message: { kind: 'session' as const,
@@ -1007,6 +1103,14 @@ describe('signed Account Discussion HTTP admission', () => {
                 expect(await f.verify(authorization, { ...request, method: 'DELETE', routeInput: c.wire }, c.effect), c.effect).toBeNull();
             }
             const detail = DISCUSSION_HTTP_PATHS_V1.discussion.replace(':discussionId', discussionId);
+            for (const effect of ['discussion.invite', 'discussion.participants.list']) {
+                expect(await f.verify(authorization, { method: 'GET', path: detail, routeInput: { discussionId } }, effect)).not.toBeNull();
+                expect(await f.verify(authorization, { method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 }, effect)).not.toBeNull();
+            }
+            const roster = bindDiscussionActionHttpRequestV1('discussion.participants.list', { discussionId }).path;
+            expect(await f.verify(authorization, { method: 'GET', path: roster, routeInput: { discussionId } }, 'discussion.invite')).not.toBeNull();
+            expect(await f.verify(authorization, { method: 'GET', path: roster,
+                routeInput: { discussionId: 'another-discussion' } }, 'discussion.invite')).toBeNull();
             for (const effect of ['discussion.rename', 'discussion.access.grants.set', 'discussion.reply', 'artifact.update', 'doc.edit.accept']) {
                 expect(await f.verify(authorization, { method: 'GET', path: detail }, effect), effect).toBeNull();
             }

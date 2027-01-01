@@ -101,7 +101,7 @@ test('promote-ui prepares OTA bytes without secrets and publishes only the bound
   const validateText = JSON.stringify(validate);
   const promoteText = JSON.stringify(promote);
 
-  assert.doesNotMatch(validateText, /EXPO_TOKEN|RELEASE_BOT_PRIVATE_KEY|MINISIGN_SECRET_KEY/);
+  assert.doesNotMatch(validateText, /EXPO_TOKEN|RELEASE_BOT_PRIVATE_KEY|MINISIGN2?_SECRET_KEY/);
   assert.match(validateText, /ota-update\.mjs/);
   assert.match(validateText, /--phase prepare/);
   assert.match(validateText, /actions\/upload-artifact@/);

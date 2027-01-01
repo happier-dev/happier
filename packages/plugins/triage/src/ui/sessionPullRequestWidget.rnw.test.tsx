@@ -9,9 +9,13 @@ import {
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { SessionPullRequestStatusResourceResultV1Schema } from '@happier-dev/triage-protocol/v1';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSurface } from './sessionPullRequestWidget.js';
+import { renderSurface as renderScmCard } from './scmPullRequestCard.js';
+import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
+import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
+import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sessions/sessionPullRequestResourceId.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createSessionPullRequestOperationGlanceBinding } from '../sessions/testkit/sessionPullRequestOperations.test-support.js';
 
@@ -68,7 +72,7 @@ afterEach(async () => {
 async function mountGlance(
   onAction: (call: { action: unknown; input: unknown }) => unknown,
   options: Readonly<{ resource?: unknown; handlers?: Record<string, unknown>;
-    launchInput?: JsonValue;
+    launchInput?: JsonValue; accountScope?: { serverId: string; accountId: string };
     render?: typeof renderSurface;
     onLatestSignal?(signal: AbortSignal | undefined): void }> = {},
 ) {
@@ -95,7 +99,7 @@ async function mountGlance(
     ...(options.launchInput === undefined ? {} : { launchInput: options.launchInput }),
     surfaceContext: createSurfaceContextFixture({
       target: { kind: 'session', sessionId: SESSION_ID, agentId: 'codex' },
-      accountScope: { serverId: 'home-1', accountId: 'viewer-1' },
+      accountScope: options.accountScope ?? { serverId: 'home-1', accountId: 'viewer-1' },
     }),
     adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: controls }),
     handlers: {
@@ -427,6 +431,103 @@ describe('Companion PR glance controls', () => {
     expect(watches).toBe(1);
   });
 
+  it.each([
+    { origin: 'pressed', surface: 'widget' },
+    { origin: 'observed', surface: 'widget' },
+    { origin: 'pressed', surface: 'card' },
+  ] as const)('settles the shared Task when a Session merge is $origin in the $surface', async ({ origin, surface }) => {
+    const binding = createSessionPullRequestOperationGlanceBinding('merge');
+    const headSha = 'a'.repeat(40);
+    const mergeCommitSha = 'b'.repeat(40);
+    let merged = false;
+    const graph = await graphFixture({ childOnly: true, linkedEvidence: {
+      readPullRequest: async () => ({ url: binding.link.url, state: merged ? 'merged' : 'open',
+        headBranch: 'topic', headSha, ...(merged ? { mergeCommitSha } : {}) }),
+      compareCommit: async () => undefined,
+      readDeployment: async () => undefined,
+    } });
+    try {
+      const attempt = { sessionId: SESSION_ID };
+      graph.rows.set('todo.old', { version: 3, value: { ...graph.readStored('old'), state: 'ready_for_review',
+        settledClaim: { attempt, expectedVersion: 2 },
+        handoff: { kind: 'mark_completed_on_merge', taskId: 'old', returnVersion: 3, attempt,
+          prRef: { url: binding.link.url, headSha } },
+      } });
+      const digest = () => `sha256:${(merged ? 'b' : 'a').repeat(64)}`;
+      const claim = vi.fn(async (input: unknown) => graph.invoke('tasks.internal.transition', input));
+      const fixture = await mountGlance(({ action, input }) => {
+        if (action === 'tasks.internal.list') return graph.invoke(action, input);
+        if (action === 'tasks.internal.transition') {
+          expect(input).toMatchObject({ taskId: 'old', ownerAccountId: 'account', scope: graph.viewer, expectedVersion: 3,
+            claim: { kind: 'merge' } });
+          return claim(input);
+        }
+        expect(action).toEqual({ pluginId: 'example.forge', localId: 'merge' });
+        merged = true;
+        return { kind: 'applied', outcome: { kind: 'applied', effect: 'changed',
+          confirmedState: { presentation: 'resolved', nativeLabel: 'Merged' }, confirmedEntryRef: null,
+          presentation: { title: 'Source confirms the merge', description: 'Merged', tone: 'secondary' } } };
+      }, {
+        accountScope: graph.viewer,
+        ...(surface === 'card' ? { render: renderScmCard, launchInput: { homeServerId: graph.viewer.serverId } } : {}),
+        handlers: {
+          readResource: () => ({ contentType: 'application/json', digest: digest(), bytes: new TextEncoder().encode(JSON.stringify({
+            kind: 'ready', sessionId: SESSION_ID, pullRequests: [{ ...binding, link: { ...binding.link, state: merged ? 'merged' : 'open' } }],
+          })) }),
+          watchResource: () => ({ digest: digest() }),
+        },
+      });
+      const merge = await fixture.findByRole('button', { name: 'Merge' });
+      expect(claim).not.toHaveBeenCalled();
+      if (origin === 'pressed') {
+        await act(async () => { await fixture.press(merge); });
+        await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Squash' })); });
+      } else {
+        merged = true;
+        await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest()); });
+      }
+      await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', handoff: { mergeCommitSha } }));
+      await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest()); });
+      expect(claim).toHaveBeenCalledTimes(1);
+    } finally { await graph.kit.dispose(); }
+  });
+
+  it.each([
+    { surface: 'widget', answer: 'other commits', found: { headSha: 'c'.repeat(40), mergeCommitSha: 'b'.repeat(40), containsReturnedHead: false },
+      says: 'It’s merged, but the commits were changed after this came back. Look at the changes before you finish it.' },
+    { surface: 'card', answer: 'no merge commit', found: { headSha: 'a'.repeat(40) },
+      says: 'It’s merged, but whether it holds this work couldn’t be checked. Look at the changes before you finish it.' },
+    { surface: 'widget', answer: 'nothing', found: undefined, says: 'Couldn’t check whether this work was merged.' },
+  ] as const)('says in the $surface why a merge with $answer left the Task open, and opens that Task', async ({ surface, found, says }) => {
+    const binding = createSessionPullRequestOperationGlanceBinding('merge');
+    const graph = await graphFixture({ childOnly: true, linkedEvidence: {
+      readPullRequest: async () => found === undefined ? undefined
+        : { url: binding.link.url, state: 'merged', headBranch: 'topic', ...found },
+      compareCommit: async () => undefined,
+      readDeployment: async () => undefined,
+    } });
+    try {
+      const attempt = { sessionId: SESSION_ID };
+      graph.rows.set('todo.old', { version: 3, value: { ...graph.readStored('old'), state: 'ready_for_review',
+        settledClaim: { attempt, expectedVersion: 2 },
+        handoff: { kind: 'mark_completed_on_merge', taskId: 'old', returnVersion: 3, attempt,
+          prRef: { url: binding.link.url, headSha: 'a'.repeat(40) } },
+      } });
+      const opened: unknown[] = [];
+      const fixture = await mountGlance(({ action, input }) => graph.invoke(action as 'tasks.internal.list', input), {
+        accountScope: graph.viewer,
+        resource: { kind: 'ready', sessionId: SESSION_ID, pullRequests: [{ ...binding, link: { ...binding.link, state: 'merged' } }] },
+        ...(surface === 'card' ? { render: renderScmCard, launchInput: { homeServerId: graph.viewer.serverId } } : {}),
+        handlers: { openSurface: (request: unknown) => { opened.push(request); } },
+      });
+      await vi.waitFor(() => expect(document.body.textContent).toContain(says));
+      expect(document.body.textContent).toContain('Existing task');
+      expect(document.body.textContent).not.toContain('Mark as done');
+      await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Open the Task' })); });
+      expect(opened).toEqual([expect.objectContaining({ view: TRIAGE_TASK_DETAIL_DESTINATION_V1, subPath: expect.stringContaining('old') })]);
+    } finally { await graph.kit.dispose(); }
+  });
+
   it.each(['provider', 'sessionInput'] as const)('opens the exact latest %s location with the mounted signal and cancels navigation on retirement', async kind => {
     const locations: unknown[] = [];
     const callerSignals: (AbortSignal | undefined)[] = [];
@@ -468,7 +569,10 @@ describe('Companion PR glance controls', () => {
   it('can unlink a merged pull request directly from Companion', async () => {
     const linked = snapshot.pullRequests[0]!;
     const calls: unknown[] = [];
-    const fixture = await mountGlance(({ input }) => {
+    const fixture = await mountGlance(({ action, input }) => {
+      if (action === 'tasks.internal.list') {
+        return { status: 'ok', scope: { serverId: 'home-1', accountId: 'viewer-1' }, todos: [], undoneOrder: [], completedOrder: [] };
+      }
       calls.push(input);
       return { kind: 'removed' };
     }, { resource: { ...snapshot, pullRequests: [{ ...linked,
@@ -510,10 +614,7 @@ describe('Companion PR glance controls', () => {
           sessionId: SESSION_ID,
           bindingId: 'binding-1',
           expectedRevision: 7,
-          policy: {
-            mode: 'address',
-            archiveAfterMerge: false,
-          },
+          policy: { mode: 'address' },
         },
       },
     ]);

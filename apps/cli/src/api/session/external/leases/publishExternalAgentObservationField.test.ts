@@ -19,7 +19,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createSessionNotificationContextFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { resolveGenericPushTextV1 } from '@happier-dev/protocol/push/encryptedPushContentV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -221,7 +221,7 @@ describe('publishExternalAgentObservationField', () => {
         });
         setActiveAccountSettingsSnapshot({
             source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: runWithServerHttpBaseUrl('https://external-home.example.test', () => resolveAccountSettingsScopeKeyForToken(externalToken)),
+            scopeKey: runWithServerHttpBaseUrl('https://external-home.example.test', () => resolveAccountSettingsScopeKey({ token: externalToken })),
             settings: accountSettingsParse({
                 attentionDeliveryPolicyV1: { v: 1, privacy: { defaultPreviewBehavior: previewBehavior } },
                 notificationsSettingsV1: { readyIncludeMessageText: accountIncludesReply },
@@ -296,7 +296,7 @@ describe('publishExternalAgentObservationField', () => {
         const incumbent = getActiveAccountSettingsSnapshot();
         if (!incumbent) throw new Error('Notification Account fixture retired');
         setActiveAccountSettingsSnapshot({ ...incumbent,
-            scopeKey: runWithServerHttpBaseUrl('https://external-home.example.test', () => resolveAccountSettingsScopeKeyForToken('different-account-token')) });
+            scopeKey: runWithServerHttpBaseUrl('https://external-home.example.test', () => resolveAccountSettingsScopeKey({ token: 'different-account-token' })) });
         await send('boundary-foreign-account', 5_000);
         expect(requests).toHaveLength(3);
         expect(expoSend).toHaveBeenCalledTimes(2);

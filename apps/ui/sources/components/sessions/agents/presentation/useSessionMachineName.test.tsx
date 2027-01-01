@@ -39,11 +39,11 @@ it('keeps a hyphenated Machine name on one line inside a sentence, so the line w
     const serverId = getActiveServerSnapshot().serverId;
     storage.getState().activateProfileScope({ serverId, accountId: 'account-1' });
     storage.getState().applySessions([createSessionFixture({
-        id: 'lead', metadata: { ...createSessionFixture().metadata!, host: 'NLDW4-5-40-40' },
+        id: 'lead', metadata: { ...createSessionFixture().metadata!, host: 'NODE4-5-40-40' },
     })]);
     const hook = await renderHook(() => useSessionMachineName('lead', serverId));
     const name = hook.getCurrent();
-    expect(visible(name)).toBe('NLDW4-5-40-40');
+    expect(visible(name)).toBe('NODE4-5-40-40');
     // No line-break opportunity after any hyphen inside the name.
     expect(name).not.toMatch(/-(?!\u2060)/);
 });

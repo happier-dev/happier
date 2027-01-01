@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, DeploymentReceiptResultV1Schema, DeploymentTargetLinkHeaderV1Schema, encodePlainArtifactStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, DeploymentReceiptResultV1Schema, DeploymentTargetLinkHeaderV1Schema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DeploymentStateV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { EnvironmentSecretLaunchAdmissionResultV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -105,7 +106,7 @@ async function seedFixture() {
     const account = await db.account.create({
         data: { encryptionMode: 'plain' },
     });
-    const keyPair = nacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const xWingKey = new Uint8Array((await machineSecretGrantTestKeys(keyPair.secretKey)).xWingPublicKey);
     const machineId = `machine-${randomUUID()}`;
     const installationId = `inst-${randomUUID()}`;
@@ -115,7 +116,7 @@ async function seedFixture() {
             accountId: account.id,
             metadata: '{}',
             installationId,
-            installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
             installationXWingPublicKey: xWingKey,
             active: true,
         },

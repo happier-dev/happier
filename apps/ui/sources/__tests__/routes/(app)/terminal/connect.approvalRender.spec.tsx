@@ -38,7 +38,6 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
 
 vi.mock('@/sync/domains/server/activeServerSwitch', () => ({
     normalizeServerUrl: (value: string) => String(value ?? '').trim().replace(/\/+$/, ''),
-    upsertActivateAndSwitchServer: vi.fn(async () => true),
 }));
 
 describe('TerminalConnectScreen approval render', () => {

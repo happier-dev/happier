@@ -48,7 +48,7 @@ import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modu
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { resolvePluginProjectScopeRefusalV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -111,10 +111,6 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         || params.pluginSettingsReadiness === undefined
         || params.pluginSettingsReadiness.ready;
     const machineAgents = params.machineAgents;
-    // A configured definition is a distinct inventory row, even when its Agent is shared.
-    const machineAgentsById = React.useMemo(() => Object.fromEntries(machineAgents.agents.map((agent) => [buildMachineAgentInventoryKey(agent), agent])), [machineAgents.agents]);
-    const getBackendEntryMachineAgent = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
-        findMachineAgentForBackendTargetKey(machineAgents.agents, entry.backendTargetKey), [machineAgents.agents]);
     const tmuxRequested = !machineRunsSessionsWithoutTerminalHost(params.selectedMachine?.metadata)
         && resolveTerminalHost({ settings: params.settings, machineId: params.selectedMachineId }) === 'tmux';
     const availabilitySettingsKeys = React.useMemo(() => getAgentUiSettingsKeys({
@@ -190,70 +186,10 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         selectedMachineCapabilitiesSnapshot,
     ]);
 
-    const selectedMachineStartsOnSend = isMachineStartedOnSend(params.selectedMachine, scope);
-    const selectedPresetEnvironment = React.useMemo(() =>
-        params.selectedProfile ? getProfileEnvironmentVariables(params.selectedProfile) : undefined, [params.selectedProfile]);
-    const isAgentSelectable = React.useCallback((agentId: AgentId): boolean => {
-        return isAgentSelectableForNewSession({
-            agentId,
-            machineAgentsById,
-            machineAgentsStatus: machineAgents.status,
-            machineStartsOnSend: selectedMachineStartsOnSend,
-            usesPresetProgram: usesPresetProgram(selectedPresetEnvironment, agentId),
-        });
-    }, [machineAgentsById, machineAgents.status, selectedMachineStartsOnSend, selectedPresetEnvironment]);
-
-    const hasPluginAgents = params.resolvedBackendEntries.some(entry => entry.agentCatalogEntry?.identity);
-    const accountAvailability = usePluginAccountAvailabilityReader(scope, undefined, { enabled: scope !== null && hasPluginAgents });
-    const hasProjectLimitedAgent = scope !== null && params.resolvedBackendEntries.some(entry => {
-        const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
-        return pluginId && accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope;
-    });
-    const acceptedProjectKey = useProjectAccountRows(rows => {
-        if (!params.projectDirectory || !params.selectedMachineId || rows?.coverage !== 'complete'
-            || !areServerAccountScopesEqual(rows.scope, scope)) return null;
-        const metadata = { machineId: params.selectedMachineId, path: params.projectDirectory };
-        const project = rows.sessionProjectKeyResolver?.(metadata, rows.scope.serverId)
-            ?? resolveSessionProjectKeyV1(metadata, rows.scope.serverId, rows.workspaceRefs, workspaceRefResolutionContextV1());
-        return project?.kind === 'resolved' ? project.projectKey.projectKey : null;
-    }, hasProjectLimitedAgent && !!params.projectDirectory);
-    const getBackendEntryPlacementAvailability = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
-        const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
-        const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
-        // Model preflight reports its scoped outcome in the detail. It can fail for reasons other
-        // than the executable, so the daemon's launch refusal still owns validation of this choice.
-        const hasPresetProgram = usesPresetProgram(selectedPresetEnvironment, entry.agentId);
-        const programSelection = hasPresetProgram ? { hasPresetProgram: true as const } : {};
-        const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
-            ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status,
-                machineStartsOnSend: selectedMachineStartsOnSend, usesPresetProgram: hasPresetProgram });
-        const machineAgent = getBackendEntryMachineAgent(entry);
-        // Cloud stands in for a missing Agent only when it could start with what the person already connected.
-        // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
-        const knownMissing = machineAgent && !machineAgent.installed && (!machineAgent.stale || selectedMachineStartsOnSend) && !machineAgent.unavailableReason;
-        // A Cloud that runs through the Agent on a Machine starts nothing without that Agent.
-        const needsLocalAgent = resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind === 'native';
-        const connectedForCloud = !needsLocalAgent && machineAgent?.signIn.connectedServices.some(service => service.connected) === true;
-        const startsInCloud = !params.startsOnNewComputer
-            && (needsLocalAgent ? machineAgent?.installed === true : !knownMissing || connectedForCloud);
-        const cloudPlacementAllowed = startsInCloud && params.offersCloudPlacement?.(entry)
-            && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
-        if (cloudPlacementAllowed) {
-            // An unanswered native probe should not send a Cloud-capable Agent into local setup.
-            // An Agent last seen installed stays here when one later answer is missed.
-            const knownLocal = hasPresetProgram || entry.kind === 'configuredBackend' || machineAgent?.installed;
-            // Without a connected account, the Machine's answer can still turn this into setup here.
-            if (machineRefusal !== null || !knownLocal) {
-                return { preferred: 'cloud', reason: null, ...programSelection, ...(connectedForCloud ? {} : { provisional: true as const }) } as const;
-            }
-        }
-        if (machineRefusal === null) return { preferred: 'machine', reason: null, ...programSelection } as const;
-        return { preferred: null, reason: machineRefusal, ...programSelection } as const;
-    }, [selectedMachineStartsOnSend, selectedPresetEnvironment, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.startsOnNewComputer, params.selectedMachineId]);
-    const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
-        getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
-    const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
-        getBackendEntryUnavailabilityReason(entry) === null, [getBackendEntryUnavailabilityReason]);
+    const {
+        selectedMachineStartsOnSend, machineAgentsById, getBackendEntryMachineAgent,
+        isAgentSelectable, getBackendEntryPlacementAvailability, getBackendEntryUnavailabilityReason, isBackendEntrySelectable,
+    } = useNewSessionMachineAgentAvailability(params, scope);
 
     const readPresenceMachines = React.useCallback(() => [params.selectedMachine], [params.selectedMachine]);
     const readReachability = React.useCallback((nowMs: number) => (
@@ -389,5 +325,88 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         selectedMachineIsWindows,
         windowsTerminalAvailable,
         onWindowsTerminalIntent,
+    };
+}
+
+/** Eligibility and placement of an Agent on the chosen computer, shared by New Session and plan steps. */
+export function useNewSessionMachineAgentAvailability(
+    params: Pick<Parameters<typeof useNewSessionAvailabilityState>[0],
+        'selectedMachineId' | 'selectedMachine' | 'projectDirectory' | 'machineAgents' | 'selectedProfile'
+        | 'resolvedBackendEntries' | 'offersCloudPlacement' | 'startsOnNewComputer'>,
+    scope: ServerAccountScope | null,
+) {
+    const { machineAgents } = params;
+    // A configured definition is a distinct inventory row, even when its Agent is shared.
+    const machineAgentsById = React.useMemo(() => Object.fromEntries(machineAgents.agents.map((agent) => [buildMachineAgentInventoryKey(agent), agent])), [machineAgents.agents]);
+    const getBackendEntryMachineAgent = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        findMachineAgentForBackendTargetKey(machineAgents.agents, entry.backendTargetKey), [machineAgents.agents]);
+    const selectedMachineStartsOnSend = isMachineStartedOnSend(params.selectedMachine, scope);
+    const selectedPresetEnvironment = React.useMemo(() =>
+        params.selectedProfile ? getProfileEnvironmentVariables(params.selectedProfile) : undefined, [params.selectedProfile]);
+    const isAgentSelectable = React.useCallback((agentId: AgentId): boolean => {
+        return isAgentSelectableForNewSession({
+            agentId,
+            machineAgentsById,
+            machineAgentsStatus: machineAgents.status,
+            machineStartsOnSend: selectedMachineStartsOnSend,
+            usesPresetProgram: usesPresetProgram(selectedPresetEnvironment, agentId),
+        });
+    }, [machineAgentsById, machineAgents.status, selectedMachineStartsOnSend, selectedPresetEnvironment]);
+
+    const hasPluginAgents = params.resolvedBackendEntries.some(entry => entry.agentCatalogEntry?.identity);
+    const accountAvailability = usePluginAccountAvailabilityReader(scope, undefined, { enabled: scope !== null && hasPluginAgents });
+    const hasProjectLimitedAgent = scope !== null && params.resolvedBackendEntries.some(entry => {
+        const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
+        return pluginId && accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope;
+    });
+    const acceptedProjectKey = useProjectAccountRows(rows => {
+        if (!params.projectDirectory || !params.selectedMachineId || rows?.coverage !== 'complete'
+            || !areServerAccountScopesEqual(rows.scope, scope)) return null;
+        const metadata = { machineId: params.selectedMachineId, path: params.projectDirectory };
+        const project = rows.sessionProjectKeyResolver?.(metadata, rows.scope.serverId)
+            ?? resolveSessionProjectKeyV1(metadata, rows.scope.serverId, rows.workspaceRefs, workspaceRefResolutionContextV1());
+        return project?.kind === 'resolved' ? project.projectKey.projectKey : null;
+    }, hasProjectLimitedAgent && !!params.projectDirectory);
+    const getBackendEntryPlacementAvailability = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
+        const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
+        const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
+        // Model preflight reports its scoped outcome in the detail. It can fail for reasons other
+        // than the executable, so the daemon's launch refusal still owns validation of this choice.
+        const hasPresetProgram = usesPresetProgram(selectedPresetEnvironment, entry.agentId);
+        const programSelection = hasPresetProgram ? { hasPresetProgram: true as const } : {};
+        const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
+            ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status,
+                machineStartsOnSend: selectedMachineStartsOnSend, usesPresetProgram: hasPresetProgram });
+        const machineAgent = getBackendEntryMachineAgent(entry);
+        // Cloud stands in for a missing Agent only when it could start with what the person already connected.
+        // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
+        const knownMissing = machineAgent && !machineAgent.installed && (!machineAgent.stale || selectedMachineStartsOnSend) && !machineAgent.unavailableReason;
+        // A Cloud that runs through the Agent on a Machine starts nothing without that Agent.
+        const needsLocalAgent = resolveAgentUiBehavior(entry.agentId, params.selectedMachineId).cloud?.readiness.kind === 'native';
+        const connectedForCloud = !needsLocalAgent && machineAgent?.signIn.connectedServices.some(service => service.connected) === true;
+        const startsInCloud = !params.startsOnNewComputer
+            && (needsLocalAgent ? machineAgent?.installed === true : !knownMissing || connectedForCloud);
+        const cloudPlacementAllowed = startsInCloud && params.offersCloudPlacement?.(entry)
+            && resolvePluginProjectScopeRefusalV1(projectScope, null) === null;
+        if (cloudPlacementAllowed) {
+            // An unanswered native probe should not send a Cloud-capable Agent into local setup.
+            // An Agent last seen installed stays here when one later answer is missed.
+            const knownLocal = hasPresetProgram || entry.kind === 'configuredBackend' || machineAgent?.installed;
+            // Without a connected account, the Machine's answer can still turn this into setup here.
+            if (machineRefusal !== null || !knownLocal) {
+                return { preferred: 'cloud', reason: null, ...programSelection, ...(connectedForCloud ? {} : { provisional: true as const }) } as const;
+            }
+        }
+        if (machineRefusal === null) return { preferred: 'machine', reason: null, ...programSelection } as const;
+        return { preferred: null, reason: machineRefusal, ...programSelection } as const;
+    }, [selectedMachineStartsOnSend, selectedPresetEnvironment, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.startsOnNewComputer, params.selectedMachineId]);
+    const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
+    const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
+        getBackendEntryUnavailabilityReason(entry) === null, [getBackendEntryUnavailabilityReason]);
+
+    return {
+        selectedMachineStartsOnSend, machineAgentsById, getBackendEntryMachineAgent, isAgentSelectable,
+        getBackendEntryPlacementAvailability, getBackendEntryUnavailabilityReason, isBackendEntrySelectable,
     };
 }

@@ -41,3 +41,15 @@ it('uses the Home connection sentence for an unreachable Account KV transport wi
     expect(errorMessage(new PluginError({ code: error.code, message: 'Preferences are unavailable for this Account.' }), '')).
         toBe('Preferences are unavailable for this Account.');
 });
+
+it.each(['en', 'ca', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'])('names the button that posts the comment again in %s', async language => {
+    const words = (await import(`../i18n/${language}.json`, { with: { type: 'json' } })).default as Record<string, string>;
+    expect(words['plugins.design.ui.commentPostingNotConfirmed']).toContain('{button}');
+});
+
+it('names the button of the place the comment was written in', async () => {
+    const lost = new PluginError({ code: 'action_outcome_unknown', message: 'The response was lost.' });
+    const signal = new AbortController().signal;
+    expect(await failureText(lost, 'Not posted.', undefined, signal, 'comment')).toContain('“Post comment”');
+    expect(await failureText(lost, 'Not posted.', undefined, signal, 'comment', 'Send')).toContain('“Send”');
+});

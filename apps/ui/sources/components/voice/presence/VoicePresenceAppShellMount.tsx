@@ -4,6 +4,7 @@ import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 
 import Animated, { FadeOut } from 'react-native-reanimated';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { resolvePetCompanionOverlayMetrics } from '@/components/pets/render/petCompanionDisplayMetrics';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
 import {
@@ -19,6 +20,7 @@ import {
 import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
+    type VoiceAttemptControlProjection,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { readDocumentFocusReturnRef, type FocusReturnRef } from '@/keyboard/focusReturn';
@@ -119,7 +121,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
 type VoiceVisibleFloatingPresenceProps = Readonly<{
     container: 'island' | 'orb';
     readAloud: VoiceReadAloud;
-    voice: ReturnType<typeof useVoiceAttemptControl>;
+    voice: VoiceAttemptControlProjection;
     phone: boolean;
     open: boolean;
     focusReturnRef?: FocusReturnRef;
@@ -237,6 +239,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                         {...(Platform.OS === 'web' && glanceShown ? { inert: true } : {})}
                         style={glanceShown ? styles.yielded : undefined}
                     >
+                    <PluginSurfaceFocusEligibilityProvider active={!glanceShown} presentationActive={!glanceShown}>
                     {orb ? (
                     <VoiceOrb
                         voice={voice}
@@ -260,6 +263,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                         shouldSuppressPress={render.shouldSuppressPress}
                     />
                     )}
+                    </PluginSurfaceFocusEligibilityProvider>
                     </View>
                 )}
             </VoicePresenceFloat>

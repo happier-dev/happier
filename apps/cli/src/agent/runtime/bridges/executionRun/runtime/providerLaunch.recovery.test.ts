@@ -15,7 +15,8 @@ import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { prepareProviderConnectionImportV1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { convertBackendTargetRefV2ToV1, parseBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { decodeScmDiffSummaryModelOverride, encodeScmDiffSummaryModelOverride, projectScmDiffSummaryModelSelector, readScmDiffSummaryRunnerChoice, SCM_DIFF_SUMMARY_SETTING_KEYS } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
 import { LlmTaskRunnerConfigV1WriteSchema } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
@@ -52,7 +53,7 @@ import * as persistence from '@/persistence';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 import { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } from '../../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents';
 
@@ -115,7 +116,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const nativeRequests: (AgentSessionOpenRequest | AgentExecutionRunOpenRequest)[] = [];
     const keyRef = formatSharedSavedSecretRefV1('app-provider-key');
     const credentials = { token: 'provider-recovery-test-account', encryption: null };
-    const scopeKey = options.appCredential ? resolveAccountSettingsScopeKeyForToken(credentials.token) : 'recovery-account';
+    const scopeKey = options.appCredential ? resolveAccountSettingsScopeKey(credentials) : 'recovery-account';
     const nativeTurnCredentials: boolean[] = [];
     const nativeInputs: string[][] = [];
     const acceptedNativeInputs: string[][] = [];
@@ -358,6 +359,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                     readHomeConnection: () => 1,
                     waitForHomeConnection: async () => {},
                     runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+                    returnInputForPreparation: async () => { throw new Error('Unexpected return for input preparation'); },
                     releaseUndeliveredInput(localId) {
                         const input = claimed.get(localId);
                         if (!input) return;
@@ -708,7 +710,7 @@ describe('admitted background Task transport', () => {
 });
 
 describe('real custom Provider Run recovery', () => {
-    it.each([false, true])('starts a native-model connected Run through the pinned daemon preparation (structured selection: %s)', async structured => {
+    it.each([false, true])('materializes a native-model Run’s Connected Service without pinned Provider preparation (structured selection: %s)', async structured => {
         const test = await createRecoveryFixture(true);
         const bindings = { v: 2 as const, bindingsByServiceId: {
             'happier.agent.claude/claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'synthetic-profile' },
@@ -731,7 +733,7 @@ describe('real custom Provider Run recovery', () => {
                 permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
             await test.bridge.waitForTerminal(started.runId);
             expect(test.bridge.getPublic(started.runId)?.error?.code).not.toBe('PLUGIN_DAEMON_RUNTIME_UNAVAILABLE');
-            expect(test.requests, JSON.stringify(test.bridge.getLatestToolResult(started.runId))).toContainEqual(expect.objectContaining({ runId: started.runId, connectedServices: bindings }));
+            expect(test.requests).toHaveLength(0);
             expect(materialize).toHaveBeenCalled();
             expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'succeeded' });
             expect(test.nativeRequests).toHaveLength(1);
@@ -1055,12 +1057,9 @@ describe('real custom Provider Run recovery', () => {
                 localInputId: 'recovery-input', resume: true };
             await expect(send({ ...request, resume: false })).resolves.toMatchObject({ ok: false });
             await expect(send({ ...request, sessionId: 'other-parent' })).resolves.toMatchObject({ ok: false });
-            await expect(send({ ...request, localInputId: undefined })).resolves.toMatchObject({
-                ok: false, errorCode: 'session_input_target_update_required',
-            });
             expect(test.nativeRequests).toHaveLength(1);
             const recovered = await send(request);
-            expect(recovered, JSON.stringify(recovered)).toMatchObject({ ok: true });
+            expect(recovered, JSON.stringify(recovered)).toMatchObject({ ok: true, runActivity: 'woken' });
             await test.bridge.waitForTerminal(started.runId);
             expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'succeeded',
                 inputTurns: { last: { state: 'completed', inputIds: ['recovery-input'] } } });
@@ -1069,6 +1068,45 @@ describe('real custom Provider Run recovery', () => {
                 && request.providerBinding.model.id === 'gpt-5')).toBe(true);
             expect(test.requests.filter(request => request.controllerOccurrenceId).map(request => request.runId))
                 .toEqual([started.runId, started.runId]);
+        } finally { await test.cleanup(); }
+    });
+
+    it('gives a finished helper more work once when the answer is lost and the same request arrives again', async () => {
+        const test = await createRecoveryFixture();
+        try {
+            const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
+                modelSelection: test.input.selection, instructions: 'Fail this first turn.', localInputId: 'first-input',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
+            await test.bridge.waitForTerminal(started.runId);
+            const host = createExecutionRunRpcActionExecutor({ manager: test.bridge,
+                context: { sessionId: 'parent', cwd: test.fixture.happyHomeDir }, policy: resolveExecutionRunPolicy(),
+                isExecutionRunsEnabled: () => true });
+            const client = createEncryptedRpcTestClient({ scopePrefix: 'parent', callerAuthority: 'present_user',
+                registerHandlers: rpc => registerExecutionRunActionRpcHandlers(rpc, { executor: host, defaultSessionId: 'parent' }) });
+            // The network between the lead and the computer: it delivers the request and loses the answer.
+            const deliver = client.manager.handleRequest.bind(client.manager);
+            let arrived: Parameters<typeof deliver> | undefined;
+            client.manager.handleRequest = async (...packet) => {
+                arrived = packet;
+                await deliver(...packet);
+                throw new Error('connection lost');
+            };
+            const lead = createActionExecutor({
+                detachedExecutionRunSend: (sessionId, request) =>
+                    client.call(SESSION_RPC_METHODS.EXECUTION_RUN_SEND, { ...request, sessionId }),
+            } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
+
+            const answer = await lead.execute('execution.run.send', { sessionId: 'parent', runId: started.runId,
+                message: 'One more thing.', resume: true }, { surface: 'cli', authority: 'present_user', defaultSessionId: 'parent' });
+            expect(answer.ok).toBe(false);
+            expect(arrived, JSON.stringify(answer)).toBeDefined();
+            await test.bridge.waitForTerminal(started.runId);
+            expect(test.nativeRequests.map(request => request.kind)).toEqual(['create', 'resume']);
+
+            if (!arrived) throw new Error('The request never arrived');
+            await deliver(...arrived);
+            await test.bridge.waitForTerminal(started.runId);
+            expect(test.nativeRequests.map(request => request.kind)).toEqual(['create', 'resume']);
         } finally { await test.cleanup(); }
     });
 });

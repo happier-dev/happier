@@ -12,6 +12,7 @@ function integerHeader(headers: Readonly<Record<string, string>>, name: string):
 }
 
 type ForgeRunState = Pick<ForgeCiRunV1, 'state'>;
+const isLiveRun = ({ state }: ForgeRunState): boolean => state.phase === 'queued' || state.phase === 'running';
 type ConditionalReadResult = Readonly<{ validator?: string } & (
   { kind: 'notModified' } | { kind: 'value'; value: ForgeRunState | Readonly<{ rows: readonly ForgeRunState[] }> }
 )>;
@@ -49,8 +50,8 @@ export async function withGithubReadCadence<T>(
       const running = readResult.kind === 'notModified'
         ? hadGithubConditionalRunningRead(cadenceClient, firstRequest)
         : 'rows' in readResult.value
-          ? readResult.value.rows.some(row => row.state.phase === 'running')
-          : readResult.value.state.phase === 'running';
+          ? readResult.value.rows.some(isLiveRun)
+          : isLiveRun(readResult.value);
       const validator = readResult.validator ?? (readResult.kind === 'notModified'
         ? readTriageResponseHeaderV1(firstRequest.headers ?? {}, 'if-none-match') : null);
       // A 304 proves the exact representation is unchanged. Carry only the

@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
   decodeBase64,
@@ -17,8 +18,6 @@ import {
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   encodeExternalActionResolvedTargetV1,
-  signExternalActionMachineRequestV1,
-  signExternalActionMachineRpcRequestV1,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
@@ -76,7 +75,7 @@ it('lets an approved Review apply read and deliver to another Session its own Ac
   const foreignAccount = await db.account.create({
     data: { encryptionMode: 'plain' },
   });
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const machine = await db.machine.create({
     data: {
       id: randomUUID(),
@@ -93,7 +92,7 @@ it('lets an approved Review apply read and deliver to another Session its own Ac
       ),
       active: true,
       installationId: randomUUID(),
-      installationPublicKey: new Uint8Array(keys.publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       operationProtocolCapabilities: {
         sessionInputAdmission: { protocolVersions: [1] },
       },

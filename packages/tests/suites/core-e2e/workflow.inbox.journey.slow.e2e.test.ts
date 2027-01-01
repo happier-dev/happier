@@ -15,8 +15,9 @@ import { ActionApprovalRequestCreatedResultSchema, projectExternalActionExecutio
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema,
-  WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema,
+  WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { connectUiPersonActionClient, mountUiInboxJourney } from '@happier-tests/ui-action-client';
 import { prepareAutomationsEverywhereDeployment } from '../../src/testkit/automationsEverywhereDeployment';
 import { startFinJourneyFixture } from '../../src/testkit/finJourney';
@@ -30,6 +31,112 @@ beforeAll(async () => {
     serverEnv: { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
 });
 afterAll(async () => { await fixture?.stop(); });
+
+it('shows a scheduled command failure in the Inbox and retries the interrupted Run', async () => {
+  if (!fixture) throw new Error('Inbox journey Home did not start');
+  const actor = await fixture.createAccount('scheduled-command-owner');
+  const machine = await fixture.enrollDaemon(actor, { env: { ...process.env,
+    HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+  const ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl, accountSecret: actor.auth.accountSigningSeed });
+  let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
+  const project = { machineId: machine.target.machineId, directory: machine.workspaceDir };
+  const act = async (actionId: ActionId, input: unknown) => {
+    const result = await ui.executeConfirmed(actionId, input, { surface: 'ui', authority: 'present_user',
+      actionCaller: { kind: 'host' }, serverId: ui.serverId, serverIdentityId: fixture!.serverId,
+      actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId, project } });
+    if (!result.ok) throw new Error(`${actionId}: ${result.errorCode}`);
+    return result.result;
+  };
+  try {
+    inbox = await mountUiInboxJourney();
+    const marker = join(machine.workspaceDir, 'recovery-marker');
+    const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(await act('workflow.trigger.add', {
+      project, executionTarget: { kind: 'session' },
+      display: { name: 'Scheduled Inbox command', description: null },
+      target: { kind: 'inline', definition: { version: 1, blocks: [{
+        kind: 'action', id: 'command', actionId: 'machines.command.run',
+        input: { command: { kind: 'literal', value: `test -f '${marker}' || exit 3` } },
+      }] } },
+      trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'interval', everyMs: 30_000, timezone: null, scheduleExpr: null } },
+    }));
+    if (!triggerId) throw new Error('Schedule identity unavailable');
+    const readHistory = async () => WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { triggerId })).runs;
+    await waitFor(async () => (await readHistory())[0]?.state === 'interrupted', {
+      timeoutMs: 120_000, context: 'The real coordinator records the scheduled command interruption', failFast: true,
+    });
+    const [interrupted] = await readHistory();
+    if (!interrupted) throw new Error('Missing first interrupted Run');
+    expect(interrupted).toMatchObject({ state: 'interrupted', errorCode: 'command_failed', failureUnseen: true, attentionRequired: true });
+    await waitFor(() => inbox?.getCurrent()?.items.some(item =>
+      item.focus.kind === 'workflow_run' && item.focus.id === interrupted.id) === true,
+    { context: 'The scheduled command failure reaches the mounted Inbox' });
+    await waitFor(async () => (await readHistory()).filter(row => row.state === 'interrupted').length >= 2, {
+      timeoutMs: 120_000, context: 'The next scheduled occurrence runs after the first interruption', failFast: true,
+    });
+    const [latest] = (await readHistory()).filter(row => row.state === 'interrupted' && row.id !== interrupted.id);
+    if (!latest) throw new Error('Missing second interrupted Run');
+    await inbox.unmount();
+    inbox = await mountUiInboxJourney();
+    const includesFailure = (runId: string) => inbox?.getCurrent()?.items.some(item =>
+      item.view === 'updates' && item.focus.kind === 'workflow_run' && item.focus.id === runId);
+    await waitFor(() => includesFailure(interrupted.id) === true && includesFailure(latest.id) === true,
+      { context: 'The Inbox reloads both failed occurrences after reopening' });
+    if (!interrupted.interruptedFailureAt) throw new Error('Inbox failure has no failure timestamp');
+    await act('workflow.run.read_state.set', { runId: interrupted.id, revision: interrupted.revision,
+      failedAt: interrupted.interruptedFailureAt });
+    const { run: seen } = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: interrupted.id }));
+    expect(seen).toMatchObject({ state: 'interrupted', failureUnseen: false, attentionRequired: false });
+    await waitFor(() => includesFailure(interrupted.id) === false, { context: 'The Inbox clears the acknowledged failure' });
+    const { invocationDetails } = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId: latest.id, includeContent: true,
+    }));
+    const failed = invocationDetails?.find(row => row.index.lifecycle === 'failed');
+    if (!failed) throw new Error('The failed command is missing from Run history');
+    const { invocation } = WorkflowInvocationGetResultV1Schema.parse(await act('workflow.run.invocations.get', {
+      runId: latest.id, invocationId: failed.index.id,
+    }));
+    const retry = invocation.recoveryAvailability?.retry;
+    if (retry?.kind !== 'available') throw new Error(`Retry unavailable: ${JSON.stringify(retry)}`);
+    await writeFile(marker, '');
+    await act('workflow.run.invocations.retry', { runId: latest.id, expectedRevision: latest.revision,
+      invocation: { recordId: failed.index.id }, causalInvocationIds: retry.causalInvocationIds,
+      conversation: 'fresh_agent', input: { kind: 'original' } });
+    expect(await act('workflow.run.wait', { runId: latest.id, conditions: ['terminal'] }))
+      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    const recovered = WorkflowRunGetResultV1Schema.parse(await act('workflow.run.get', { runId: latest.id }));
+    expect(recovered.run).toMatchObject({ state: 'succeeded', failureUnseen: false, attentionRequired: false });
+    await waitFor(() => includesFailure(latest.id) === false, { context: 'The Inbox clears the recovered failure' });
+    await act('workflow.trigger.remove', { automationId: set.automationId, triggerId });
+    const handled = WorkflowTriggerWriteResultV1Schema.parse(await act('workflow.trigger.add', {
+      project, executionTarget: { kind: 'session' },
+      display: { name: 'Handled Inbox command', description: null },
+      target: { kind: 'inline', definition: { version: 1, blocks: [{
+        kind: 'action', id: 'command', actionId: 'machines.command.run',
+        input: { command: { kind: 'literal', value: 'exit 7' } },
+        onFailure: { then: 'continue', steps: [{ kind: 'action', id: 'handled', actionId: 'machines.list', input: {} }] },
+      }] } },
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 15_000 } },
+    }));
+    if (!handled.triggerId) throw new Error('Handled schedule identity unavailable');
+    const handledHistory = async () => WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', {
+      triggerId: handled.triggerId,
+    })).runs;
+    await waitFor(async () => (await handledHistory())[0]?.state === 'succeeded', {
+      timeoutMs: 120_000, context: 'The handled command failure continues to success', failFast: true,
+    });
+    const [quiet] = await handledHistory();
+    if (!quiet) throw new Error('Handled Run is missing from history');
+    const quietInvocations = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
+      runId: quiet.id, includeContent: true,
+    }));
+    expect(quietInvocations.invocationDetails).toEqual(expect.arrayContaining([expect.objectContaining({
+      index: expect.objectContaining({ lifecycle: 'failed' }),
+      progress: expect.objectContaining({ reason: expect.objectContaining({ code: 'command_failed' }) }),
+    })]));
+    expect(quiet).toMatchObject({ state: 'succeeded', failureUnseen: false, attentionRequired: false });
+  } finally { try { await inbox?.unmount(); } finally { await ui.close(); } }
+}, 270_000);
 
 it('J7 Notify me removes a failed sender from real option discovery after attempted delivery', async () => {
   if (!fixture) throw new Error('Inbox journey Home did not start');

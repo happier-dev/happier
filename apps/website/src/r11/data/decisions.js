@@ -7,6 +7,7 @@
 // answerTogether,investigation}.en.ts), docs sessions/inbox-and-approvals, and, for decisions that are kept, packages/protocol
 // memory.decision.save, memory.update and memory.forget: what, why, who approved it, an optional end date, one scope, and Undo.
 import { facts } from '../scenes/markup.js';
+import * as bag from '../scenes/notifications/bag.js';
 import * as cement from '../scenes/decisions/cement.js';
 import * as cow from '../scenes/decisions/cow.js';
 import * as dinner from '../scenes/decisions/dinner.js';
@@ -25,7 +26,7 @@ export default {
   docs: 'https://docs.happier.dev',
 
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'notify'],
 
   hero: {
     layout: 'center',
@@ -196,6 +197,19 @@ export default {
           pic: { narrow: { r11: 'decisions/your-answers-phone', size: [780, 950], mcrop: [0, 0, 780, 950], alt: 'Four answers from today: three given by you, and Colour, given for you by your lead.' }, r11: 'decisions/your-answers', size: [1400, 900], crop: [0, 0, 1400, 900], alt: 'Four answers from today: three given by you, and Colour, given for you by your lead.' },
         },
       ],
+    },
+
+    {
+      type: 'custom',
+      id: 'to-read',
+      title: 'Some things you only<br>have to&nbsp;read.',
+      lede: 'Not everything in your Inbox is a question. When an agent has written something you should know, it marks that one message, and it waits for you under To read until you’ve read&nbsp;it.',
+      ...scene(bag, [
+        ['Always with a reason', '“Answers you”, “Finished” or “Changes something for you”. What fits none of the three can’t be marked.'],
+        ['Read means seen', 'It’s read when you’ve had that message in front of you. Opening the session isn’t enough.'],
+        ['Not done with it?', '“Needs attention” puts it back, on all your devices. It works for any message, also one no agent has marked.'],
+        ['Not worth it?', 'Say so. It goes away, and the agent hears it. Or choose “Only when I ask”, for one session or for all. <a href="/features/notifications">Everything about being told</a>'],
+      ]),
     },
 
     {

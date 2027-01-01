@@ -867,6 +867,29 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         }
     }, 60_000);
 
+    it('defers sizing an OS home registered as a data root until Storage opens', async () => {
+        const home = join(scratch, 'catalog-os-home');
+        const logs = join(home, 'logs');
+        await mkdir(logs, { recursive: true });
+        await writeFile(join(logs, 'owned.log'), Buffer.alloc(65536, 1));
+        await writeFile(join(home, 'personal-file'), Buffer.alloc(262144, 1));
+        const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+        const service = createStorageService({ machineId: 'machine', homeDir: home, activityLog,
+            resourcesPolicy: await createStoragePolicyFixture(), readVolumes: () => [],
+            catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(scratch, 'no-catalog-temp'),
+                readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }) } });
+        try {
+            await service.waitForWatchMeasurement(false, true);
+            const passive = await service.summary();
+            expect(passive.categories.find(category => category.categoryId === 'logs')?.size.allocatedBytes).toBeGreaterThan(0);
+            expect(passive.categories.find(category => category.categoryId === 'ownData')?.size).toMatchObject({ allocatedBytes: 0, atLeast: true });
+
+            await service.waitForWatchMeasurement(true, true);
+            const opened = await service.summary();
+            expect(opened.categories.find(category => category.categoryId === 'ownData')?.size.allocatedBytes).toBeGreaterThanOrEqual(262144);
+        } finally { service.dispose(); }
+    });
+
     it('lets a tile keep its last measurement and finishes the sizing an open Storage watch began', async () => {
         const home = join(scratch, 'watch-sizing');
         const logs = join(home, 'logs');
@@ -2527,6 +2550,54 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         } finally { service.dispose(); }
     });
 
+    it('lists only the viewer’s running Agents and names only PRs known to be merged', async () => {
+        const home = join(scratch, 'worktree-row-facts');
+        const repositoryRoot = join(home, 'repo');
+        const makeTree = (name: string) => {
+            const path = join(repositoryRoot, '.dev', 'worktree', name);
+            return { path, repositoryRoot, title: name, pullRequestState: null,
+                facts: { path, changeCount: 0, ahead: 0, upstream: 'origin/main', upstreamGone: false,
+                    headOid: 'a'.repeat(40), mergedIntoDefault: true } };
+        };
+        const merged = makeTree('merged');
+        const gitOnly = makeTree('git-only');
+        const active = makeTree('active');
+        const otherOnly = makeTree('other-only');
+        await Promise.all([merged, gitOnly, active, otherOnly].map(tree => mkdir(tree.path, { recursive: true })));
+        const actor = { accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), catalog: {
+            happyHomeDir: home, activeServerDir: home, tempRoot: join(scratch, 'worktree-row-facts-no-temp'),
+            readProjects: () => ({ status: 'ready', projects: [{ repositoryRoot }] }),
+            readInUsePaths: () => ({ reliable: true, paths: [] }),
+            readSessionDraftPresence: async () => ({ status: 'absent' }),
+            readWorktrees: () => [{ ...merged, pullRequestState: 'merged', pullRequestNumber: 309 },
+                { ...gitOnly, pullRequestState: 'closed', pullRequestNumber: 80 }, active, otherOnly],
+            readTrackedSessions: () => [
+                { sessionId: 'one', cwd: active.path, running: true, agentId: 'claude', requesterAccountId: 'owner' },
+                { sessionId: 'two', cwd: join(active.path, 'src'), running: true, agentId: 'codex', requesterAccountId: 'owner' },
+                { sessionId: 'three', cwd: active.path, running: true, agentId: 'claude', requesterAccountId: 'owner' },
+                { sessionId: 'former', cwd: active.path, running: false, agentId: 'pi', requesterAccountId: 'owner' },
+                { sessionId: 'unattributed', cwd: active.path, running: true, agentId: 'opencode' },
+                { sessionId: 'other', cwd: active.path, running: true, agentId: 'gemini', requesterAccountId: 'other' },
+                { sessionId: 'elsewhere', cwd: otherOnly.path, running: true, agentId: 'gemini', requesterAccountId: 'other' },
+            ],
+        }, readVolumes: () => [{ id: 'projects', label: 'Projects', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }] });
+        try {
+            await service.refresh();
+            const request = { machineId: 'machine' };
+            const page = await service.worktreesList(request, { actor });
+            const reason = (title: string) => page.items.find(row => row.title === title)?.reason;
+            expect(reason('merged')).toEqual({ code: 'merged_clean', detail: { number: 309 } });
+            expect(reason('git-only')).toEqual({ code: 'merged_clean' });
+            expect(reason('active')).toEqual({ code: 'in_use', runningAgentIds: ['claude', 'codex'] });
+            expect(reason('other-only')).toEqual({ code: 'in_use' });
+            expect(JSON.stringify(page)).not.toContain('requesterAccountId');
+            const other = await service.worktreesList(request, { actor: { ...actor, accountId: 'other' } });
+            expect(other.items.find(row => row.title === 'active')?.reason).toEqual({ code: 'in_use', runningAgentIds: ['gemini'] });
+        } finally { service.dispose(); }
+    });
+
     it('filters worktrees by canonical Project anchor without leaking private bindings', async () => {
         const home = join(scratch, 'project-filter-home');
         const firstRoot = join(scratch, 'project-first');
@@ -2592,7 +2663,8 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const category = await assertTotals(entries.map(entry => entry.size.allocatedBytes), 2);
             expect(category.size.freesBytes).toBe(entries.reduce((sum, entry) => sum + entry.size.freesBytes, 0));
             expect(category.size.sharedExtentsUnmeasured).toBe(entries.some(entry => entry.size.sharedExtentsUnmeasured));
-            expect((await service.categoryList('trash')).trashEntries).toEqual(entries);
+            expect((await service.categoryList('trash')).trashEntries).toEqual(
+                [...entries].sort((left, right) => left.entryId.localeCompare(right.entryId)));
             // A persisted partial payload measurement remains partial even when
             // a later full root measurement succeeds. The manifest is the size authority.
             const manifestPath = join((await store.roots())[0]!.path, entries[0]!.entryId, 'entry.json');

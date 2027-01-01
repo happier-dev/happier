@@ -23,13 +23,21 @@ export type PartialTranscriptRewind =
  * How one rewind ended. A refusal carries the owner's typed fact, never its prose: the Git checkpoint's status, or the
  * Session runtime's code (`null` when its answer was unreadable). A failure is the Action's typed failure.
  */
+export type OtherChangesTranscriptRewind = Readonly<{
+    kind: 'otherChangesInTurn';
+    skippedPaths: readonly string[];
+    rangePublicationFailure?: SessionRollbackRangePublicationFailure;
+    confirm: () => Promise<TranscriptRewindOutcome>;
+}>;
+
 export type TranscriptRewindOutcome =
     | Readonly<{ kind: 'done'; backupCheckpointRef?: string }>
     | Readonly<{ kind: 'approval' }>
     | Readonly<{ kind: 'refused'; checkpointStatus: CheckpointRollbackFailureStatus }>
     | Readonly<{ kind: 'refused'; code: string | null }>
     | Readonly<{ kind: 'failed'; failure: ActionExecuteFailure }>
-    | PartialTranscriptRewind;
+    | PartialTranscriptRewind
+    | OtherChangesTranscriptRewind;
 
 export type TranscriptRewindNotice = Readonly<{
     id: 'range' | 'files' | 'rewind';
@@ -60,7 +68,7 @@ function presentFilesNotRestored(outcome: PartialTranscriptRewind): TranscriptRe
 
 /** What a rewind that did not fully settle says, one notice per fact, each with its owner's reason and code. */
 export function presentUnsettledTranscriptRewind(
-    outcome: Extract<TranscriptRewindOutcome, { kind: 'refused' | 'failed' | 'partial' }>,
+    outcome: Exclude<TranscriptRewindOutcome, { kind: 'done' | 'approval' }>,
 ): readonly TranscriptRewindNotice[] {
     const title = t('session.rollback.rewind.refusedTitle');
     if (outcome.kind === 'refused') {
@@ -77,7 +85,7 @@ export function presentUnsettledTranscriptRewind(
             code: outcome.failure.errorCode,
         }];
     }
-    const files = presentFilesNotRestored(outcome);
+    const files = outcome.kind === 'partial' ? presentFilesNotRestored(outcome) : null;
     if (!outcome.rangePublicationFailure) return files ? [files] : [];
     // What the person must still put right (the files) leads; the unrecorded rewind only explains the transcript.
     return [...(files ? [files] : []), {

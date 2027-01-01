@@ -8,6 +8,7 @@ import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65.j
 import { AccountPqEnrollmentV1Schema } from '../../crypto/accountPqEnrollment.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_DRAFT11_CIPHERTEXT_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
@@ -106,27 +107,33 @@ export const MachineContentRootUpgradeOperationV1Schema = lazyZodSchema(() => z.
 export type MachineContentRootUpgradeOperationV1 = z.infer<typeof MachineContentRootUpgradeOperationV1Schema>;
 
 export const MachineContentRootUpgradeSlotV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
-    z.strictObject({ phase: z.literal('pending'), request: MachineContentRootUpgradeRequestOperationV1Schema }),
+    z.strictObject({ phase: z.literal('pending'), request: exactAnswerPart(MachineContentRootUpgradeRequestOperationV1Schema) }),
     z.strictObject({
         phase: z.literal('delivered'),
-        request: MachineContentRootUpgradeRequestOperationV1Schema,
-        sealed: MachineContentRootUpgradeSealedDeliveryV1Schema,
+        request: exactAnswerPart(MachineContentRootUpgradeRequestOperationV1Schema),
+        sealed: exactAnswerPart(MachineContentRootUpgradeSealedDeliveryV1Schema),
     }),
     z.strictObject({
         phase: z.literal('ready'),
-        request: MachineContentRootUpgradeRequestOperationV1Schema,
-        acknowledgement: z.union([MachineContentRootUpgradeDeliveryV1Schema, MachineContentRootUpgradeDirectAckV1Schema]),
+        request: exactAnswerPart(MachineContentRootUpgradeRequestOperationV1Schema),
+        acknowledgement: exactAnswerPart(z.union([MachineContentRootUpgradeDeliveryV1Schema, MachineContentRootUpgradeDirectAckV1Schema])),
         installationSignature: canonicalBytes(ED25519_SIGNATURE_BYTES),
     }),
 ]));
 export type MachineContentRootUpgradeSlotV1 = z.infer<typeof MachineContentRootUpgradeSlotV1Schema>;
 
 export const MachineContentRootUpgradeStateV1Schema = lazyZodSchema(() => z.strictObject({
-    enrollment: AccountPqCurrentBindingProofSchema,
+    enrollment: exactAnswerPart(AccountPqCurrentBindingProofSchema),
     slot: z.nullable(MachineContentRootUpgradeSlotV1Schema),
 }));
 
 export type MachineContentRootUpgradeStateV1 = z.infer<typeof MachineContentRootUpgradeStateV1Schema>;
+
+const machineContentRootUpgradeStateAnswer = answerReader(MachineContentRootUpgradeStateV1Schema);
+
+export function readMachineContentRootUpgradeStateV1(value: unknown): MachineContentRootUpgradeStateV1 {
+    return machineContentRootUpgradeStateAnswer.parse(value);
+}
 
 /** The wire request is also the authenticated context of the daemon-root BOX. */
 export function createMachineContentRootContextV1(request: MachineContentRootUpgradeRequestV1): Uint8Array {

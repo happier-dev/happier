@@ -163,6 +163,8 @@ export type AppShellPluginUiProjectionValue = Readonly<{
     /** Re-read Connected Account descriptors for the active Account scope. */
     reloadConnectedAccountProjection(): void;
     clientExecutableActivation: AppShellClientExecutableActivationState;
+    /** Whether the exact consumer's demand still needs an answer from this AppShell. */
+    isClientExecutableDemandPending?: (key: string) => boolean;
     reloadClientExecutables(): void;
     getVoiceProviderActivation?: (providerId: string) => Promise<void> | null;
 }>;
@@ -863,6 +865,14 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         && settledClientExecutableActivation?.request.basis === clientExecutableActivationBasis
         ? settledClientExecutableActivation.state
         : ESTABLISHING_CLIENT_EXECUTABLE_ACTIVATION;
+    const [consumerActivation, setConsumerActivation] = React.useState<Readonly<{
+        request: typeof clientExecutableActivationRequest;
+        pending: ReadonlySet<string>;
+    }> | null>(null);
+    const isClientExecutableDemandPending = React.useCallback((key: string) =>
+        consumerActivation?.request !== clientExecutableActivationRequest
+        || !consumerDemand.has(key) || consumerActivation.pending.has(key),
+    [clientExecutableActivationRequest, consumerActivation, consumerDemand]);
     const prepareExecutionOrigin = React.useCallback(async (pluginId: string) => {
         if (!accountLifetime?.isCurrent()) return null;
         const releaseAvailability = sync?.acquirePluginAccountAvailability?.(accountLifetime);
@@ -957,6 +967,11 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         // target adoption is independent of a retired request's preparation.
         const isCurrent = () => !cancelled
             && projectionPublication.getSnapshot().mountedActionProjections === basis.mountedActionProjections;
+        const publishPendingConsumerDemand = basis.consumerDemand.size > 0
+            ? (pending: ReadonlySet<string>) => {
+                if (isCurrent()) setConsumerActivation({ request, pending });
+            }
+            : undefined;
         void (async () => {
             const settlement = await settleAppShellPluginRuntimeUpdate({
                 isCancelled: () => !isCurrent(),
@@ -964,6 +979,7 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
                     projection: next,
                     mountedActionProjections: basis.mountedActionProjections,
                     consumerDemand: basis.consumerDemand,
+                    publishPendingConsumerDemand,
                     platform: basis.platform,
                     // Catalog authority is independent from executable
                     // interaction readiness. Keeping it here prevents a
@@ -978,6 +994,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
                 }),
             });
             if (!isCurrent() || settlement.status === 'cancelled') return;
+            // Also answer if reconciliation itself could not produce a target set.
+            setConsumerActivation(previous => basis.consumerDemand.size > 0 && previous?.request !== request
+                ? { request, pending: new Set<string>() } : previous);
             setSettledClientExecutableActivation({ request, state: settlement });
             if (basis.voiceProjectionAcquiring) return;
             for (const [providerId, activation] of voiceActivations) {
@@ -1038,10 +1057,11 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
         connectedAccountProjectionRevision,
         connectedAccountProjectionState,
         clientExecutableActivation,
+        isClientExecutableDemandPending,
         getVoiceProviderActivation,
         reloadClientExecutables,
         reloadConnectedAccountProjection,
-    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, establishingExecutionTargetsByPluginId, hasEstablishingMembers, interactionEnabled, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
+    }), [accountCensusPending, accountLifetime, getVoiceProviderActivation, clientExecutableActivation, connectedAccountProjectionRevision, connectedAccountProjectionState, destinationSurfacePlacements, establishingExecutionTargetsByPluginId, hasEstablishingMembers, interactionEnabled, isClientExecutableDemandPending, phase, platform, pluginBrowserProjection, pluginUiProjection, mountedActionProjections, projectionUnion.machineId, registrySourcesPending, registrySourcesPendingTargets, projectionUnion.serverId, reloadClientExecutables, reloadConnectedAccountProjection, unavailableReasonCode]);
     return (
         <AppShellPluginUiProjectionValueProvider value={value} declarationReady={declarationReady} publication={projectionPublication}>
             <PluginUiProjectionMachineObservers accountLifetime={accountLifetime} serverId={activeServer.serverId}

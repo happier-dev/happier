@@ -26,6 +26,7 @@ export async function listConversationConnectionsForInvocation(input: JsonValue,
   const request = ConversationConnectionListInputV1Schema.parse(input);
   const storage = requireChannelsAccountStorage(context);
   const page = await readConversationConnectionManagementPage({ ...request,
+    senderNames: { requesterDisplayName: context.requesterAccount?.displayName },
     collection: storage.collection(CHANNEL_STATE_COLLECTION), signal: context.signal });
   const connections = await projectConversationConnectionDeliveryAttention({
     deliveriesCollection: storage.collection(CHANNEL_DELIVERIES_COLLECTION), signal: context.signal,

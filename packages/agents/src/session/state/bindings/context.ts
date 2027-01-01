@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 import { BotTemplateDraftRefV1Schema, BotTemplateInstanceSchema, readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { withApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import {
   readSessionMemoryEnabledV1,
   writeSessionContextIntentV1ToMetadata,
@@ -68,6 +69,12 @@ export const sessionApprovalProfileBinding: SessionStateBinding<'intent.approval
   }),
   read: (metadata) => ({ value: z.nullable(ApprovalProfileIdV1Schema).parse(metadata.approvalProfileId ?? null), updatedAt: null }),
   write: (metadata, update) => {
+    if (update.value && typeof update.value === 'object') {
+      // The rules and where they come from stay; only Ask me goes on top of them or comes off.
+      const current = sessionApprovalProfileBinding.read(metadata).value;
+      const approvalProfileId = withApprovalInvolvementV1(current, update.value.level);
+      return current === approvalProfileId ? metadata : { ...metadata, approvalProfileId };
+    }
     const approvalProfileId = z.nullable(ApprovalProfileIdV1Schema).parse(update.value);
     return metadata.approvalProfileId === approvalProfileId && metadata.approvalProfileTeamOrGroupDerived !== true
       ? metadata : { ...metadata, approvalProfileId, approvalProfileTeamOrGroupDerived: false };

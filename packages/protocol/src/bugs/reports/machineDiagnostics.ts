@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { DoctorSnapshotSchema, type DoctorSnapshot } from '../../diagnostics/doctorSnapshot.js';
@@ -23,14 +24,14 @@ export const BugReportSessionDiagnosticsSchema = lazyZodSchema(() => z.object({
   })),
 }));
 export type BugReportSessionDiagnostics = z.infer<typeof BugReportSessionDiagnosticsSchema>;
-export const BugReportMachineDiagnosticsSnapshotSchema = lazyZodSchema(() => z.object({
+export const BugReportMachineDiagnosticsSnapshotSchema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   daemonState: z.nullable(z.object({ pid: z.number(), httpPort: z.number(), startedAt: z.number(), startedWithCliVersion: z.string(), hasControlToken: z.boolean(), daemonLogPath: z.nullable(z.string()), machineId: z.optional(z.string()) })),
   daemonLogs: z.array(z.object({ file: z.string(), path: z.string(), modifiedAt: z.string() })),
   doctorSnapshot: z.nullable(DoctorSnapshotSchema),
   runtime: z.object({ cwd: z.string(), platform: z.string(), nodeVersion: z.string() }),
   stackContext: z.nullable(z.object({ stackName: z.nullable(z.string()), stackEnvPath: z.nullable(z.string()), runtimeStatePath: z.nullable(z.string()), runtimeState: z.nullable(z.string()), logCandidates: z.array(z.string()) })),
   sessionDiagnostics: z.optional(BugReportSessionDiagnosticsSchema),
-}));
+})));
 
 // The same projection also reads a full reply from a daemon that ignored the scope.
 export const MachineDoctorDiagnosticsSnapshotSchema = lazyZodSchema(() =>

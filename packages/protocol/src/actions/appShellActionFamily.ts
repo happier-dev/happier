@@ -18,11 +18,16 @@ import { DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { DiscussionSelectionSourceV1Schema } from '../discussions/content.js';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '../discussions/replyTargets.js';
 import { DocEditProposalDispositionV1Schema } from '../discussions/docEditProposalDispositionV1.js';
-import { SessionQuestionContextV1Schema } from '../sessions/permissions/questionV1.js';
+import { SessionPermissionDecisionActorV1Schema } from '../sessions/permissions/v1.js';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '../sessions/permissions/questionV1.js';
+import { TurnIdSchema } from '../sessions/idsV1.js';
+import { SessionQuestionRequestCreatedAtSchema } from '../sessions/permissions/respondRpcParamsV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { AccountNoticeDismissActionInputV1Schema, AccountNoticeDismissActionResultV1Schema,
   AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
+import { WorkSuggestionNoticeFactsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { AttentionRemindAtV1Schema } from '../activity/attentionReminderV1.js';
+import { isOriginlessPrivateAccountWorkflowInvocationV1 } from './invocationAuthority.js';
 import { AutomationV3RunListResponseSchema } from '../automations/automationApiV3.js';
 import { SIDE_CHAT_ACTION_IDS } from './sideChatActionIds.js';
 import {
@@ -33,7 +38,7 @@ import { BrowserCaptureComposerContextV1Schema } from '../browser/context/compos
 export { mutateAccountNoticeArtifactV1 } from '../activity/accountNoticeDismissalV1.js';
 
 /** One host-enforced Account admission for private notices and headless Inbox reads. */
-export function readNoticeInboxAccountIdV1(context: ActionExecutorContext, intent: 'acknowledge' | 'read' = 'acknowledge'): string | null {
+export function readNoticeInboxAccountIdV1(context: ActionExecutorContext, intent: 'acknowledge' | 'read' | 'decisions' = 'acknowledge'): string | null {
   const accountId = context.expectedAccountId ?? context.runtimeAccountId;
   if (!accountId || context.externalActionCredential || context.rpcSessionAuthorization
     || context.runtimeAccountId && context.runtimeAccountId !== accountId) return null;
@@ -42,6 +47,10 @@ export function readNoticeInboxAccountIdV1(context: ActionExecutorContext, inten
   // CLI root is not an API credential or authority over a foreign custodian.
   if (binding && (!('authentication' in binding) || binding.accountId !== accountId
     || binding.custodianAccountId !== accountId)) return null;
+  if (intent === 'decisions') {
+    return context.runtimeAccountId === accountId && isOriginlessPrivateAccountWorkflowInvocationV1(context)
+      ? accountId : null;
+  }
   // Trusted plugins may read exact private evidence in their host-admitted
   // Account. This does not grant Inbox acknowledgement or producer writes.
   if (intent === 'read' && context.surface === 'plugin' && context.authority === 'account_automation'
@@ -89,6 +98,7 @@ const InboxReadItemSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workflow_run'), key: z.string(), runId: z.string() }),
   z.strictObject({ kind: z.literal('automation_run'), key: z.string(), runId: z.string() }),
   z.strictObject({ kind: z.literal('approval'), key: z.string(), artifactId: z.string() }),
+  z.strictObject({ kind: z.literal('task_return'), key: z.string(), serverId: z.string() }),
   z.strictObject({ kind: z.literal('stalled'), key: z.string(), serverId: z.string(), sessionId: z.string() }),
   z.strictObject({ kind: z.literal('landing'), key: z.string(), serverId: z.string(), sessionId: z.string(), pullRequestNumber: z.number(), pullRequestUrl: z.string().check(z.url()),
     pullRequestState: z.optional(z.enum(['open', 'merged', 'closed', 'unknown'])), pullRequestObservedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }),
@@ -115,12 +125,14 @@ const InboxCanonicalItemSchema = lazyZodSchema(() => z.strictObject({
   title: z.string(), context: z.nullable(z.string()), createdAt: z.number(), read: z.boolean(), pageRoute: z.string(),
   remindAt: z.optional(AttentionRemindAtV1Schema),
   expectedDuring: z.optional(InboxExpectedHealthOperationV1Schema),
+  suggestion: z.optional(WorkSuggestionNoticeFactsV1Schema),
   source: z.strictObject({ kind: z.string(), id: z.string(), serverId: z.string(), displayName: z.optional(z.nullable(z.string())) }),
   focus: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('session'), serverId: z.string(), id: z.string(), jumpSeq: z.optional(z.number()) }),
     z.strictObject({ kind: z.literal('approval'), serverId: z.string(), id: z.string() }),
     z.strictObject({ kind: z.literal('notice'), serverId: z.string(), id: z.string() }),
     z.strictObject({ kind: z.literal('managed_machine'), serverId: z.string(), id: z.string() }),
+    z.strictObject({ kind: z.literal('task_return'), serverId: z.string(), id: z.string() }),
     z.strictObject({ kind: z.literal('workflow_run'), serverId: z.string(), id: z.string(), invocationId: z.optional(z.string()) }),
     z.strictObject({ kind: z.literal('execution_run'), serverId: z.string(), id: z.string(),
       sessionId: z.optional(z.string()), machineId: z.optional(z.string()) })
@@ -143,6 +155,7 @@ export function projectInboxReadItemV1(item: z.infer<typeof InboxCanonicalItemSc
     pageRoute: item.pageRoute,
     ...(item.remindAt === undefined ? {} : { remindAt: item.remindAt }),
     ...(item.expectedDuring ? { expectedDuring: item.expectedDuring } : {}),
+    ...(item.suggestion ? { suggestion: item.suggestion } : {}),
     source: { kind: item.source.kind, id: item.source.id, serverId: item.source.serverId,
       ...(item.source.displayName === undefined ? {} : { displayName: item.source.displayName }) },
     ...(item.question ? { question: item.question } : {}),
@@ -243,6 +256,37 @@ const InboxAutomationAttentionInputSchema = lazyZodSchema(() => z.strictObject({
   projection: z.literal('automation_attention'), cursor: z.optional(z.string().check(z.minLength(1))),
 }));
 
+export const InboxDecisionsInputV1Schema = lazyZodSchema(() => z.strictObject({
+  projection: z.literal('decisions'),
+  sources: z.array(z.string().check(z.trim(), z.minLength(1))),
+}));
+export type InboxDecisionsInputV1 = z.infer<typeof InboxDecisionsInputV1Schema>;
+
+const InboxDecisionRowV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: z.string(), requestId: z.string(), at: z.nullable(z.number()),
+  turnId: z.optional(TurnIdSchema), requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
+  kind: z.enum(['question', 'approval']), status: z.enum(['pending', 'approved', 'denied', 'canceled']),
+  subject: z.optional(z.string()), answer: z.optional(z.string()),
+  answeredBy: z.optional(z.union([SessionQuestionHandlerV1Schema, SessionPermissionDecisionActorV1Schema])),
+}));
+export type InboxDecisionRowV1 = z.infer<typeof InboxDecisionRowV1Schema>;
+
+const InboxDecisionSourceV1Schema = lazyZodSchema(() => {
+  const shape = { sessionId: z.string(), rows: z.array(InboxDecisionRowV1Schema) };
+  return z.discriminatedUnion('status', [
+    z.strictObject({ ...shape, status: z.literal('read') }),
+    z.strictObject({ ...shape, status: z.literal('partial'), reason: z.string() }),
+    z.strictObject({ ...shape, status: z.literal('unavailable'), reason: z.string() }),
+  ]);
+});
+export type InboxDecisionSourceV1 = z.infer<typeof InboxDecisionSourceV1Schema>;
+
+export const InboxDecisionsResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.literal('decisions'),
+  sources: z.array(InboxDecisionSourceV1Schema),
+}));
+export type InboxDecisionsResultV1 = z.infer<typeof InboxDecisionsResultV1Schema>;
+
 export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenInputSchema,
   [SIDE_CHAT_ACTION_IDS.close]: SideChatTargetInputSchema,
@@ -250,7 +294,7 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.switch]: SideChatSwitchInputSchema,
   [SIDE_CHAT_ACTION_IDS.list]: SideChatListInputSchema,
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
-  'inbox.get': z.union([z.strictObject({}), InboxAutomationAttentionInputSchema]),
+  'inbox.get': z.union([z.strictObject({}), InboxAutomationAttentionInputSchema, InboxDecisionsInputV1Schema]),
   'inbox.mark_all_read': z.strictObject({ targets: z.array(lazyZodSchema(() => z.extend(InboxTargetSchema, {
     shownPosition: z.optional(InboxReadPositionV1Schema),
   }))) }),
@@ -294,7 +338,7 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
     readySessions: z.array(InboxTargetSchema),
     actionOperations: z.array(z.strictObject({ serverId: z.string(), operationId: z.string(), reason: z.string() })),
     isLoading: z.boolean(), refreshFailed: z.boolean(),
-  }), z.strictObject({ status: z.literal('automation_attention'), ...AutomationV3RunListResponseSchema.shape })]),
+  }), z.strictObject({ status: z.literal('automation_attention'), ...AutomationV3RunListResponseSchema.shape }), InboxDecisionsResultV1Schema]),
   'inbox.mark_all_read': z.strictObject({ results: z.array(lazyZodSchema(() => z.extend(InboxTargetSchema, {
     status: z.enum(['succeeded', 'failed', 'skipped', 'cancelled']),
     reasonCode: z.optional(z.string()),
@@ -379,6 +423,7 @@ function createAppShellActionSpecs() {
     inputSchema: AccountNoticeDismissActionInputV1Schema, outputSchema: AccountNoticeDismissActionResultV1Schema,
     inputHints: { description: 'Dismiss a notice from your Inbox while keeping its supporting information.', fields: [{ path: 'artifactId', title: 'Notice id', widget: 'text', required: true },
       { path: 'operation', title: 'Operation', widget: 'text' },
+      { path: 'reason', title: 'Reason', widget: 'text' },
       { path: 'expectedRevision', title: 'Displayed notice revision', widget: 'json' }] },
   },
   {
@@ -420,7 +465,9 @@ function createAppShellActionSpecs() {
   },
   {
     id: 'inbox.get', approval: {result: 'required'}, title: 'Read Inbox',
-    description: 'Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Never opens Inbox.',
+    executionPlacements: ['client', 'account'],
+    executionPlacementForInput: input => InboxDecisionsInputV1Schema.safeParse(input).success ? 'account' : 'client',
+    description: 'Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Set projection to decisions to read open and settled decisions for the step’s exact Sessions, including Bots’ Sessions. Home checks access to each for this Account. Never opens Inbox.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'client',
     placements: [], bindings: { mcpToolName: 'inbox_get', voiceClientToolName: 'inbox_get' },
     prompting: { voiceHotPath: true },
@@ -436,7 +483,8 @@ function createAppShellActionSpecs() {
       },
     },
     inputHints: { description: 'Read your Inbox and see which notices, approvals or Automation occurrences need attention.', fields: [
-      { path: 'projection', title: 'Source projection (automation_attention)', widget: 'text' },
+      { path: 'projection', title: 'Source projection (automation_attention or decisions)', widget: 'text' },
+      { path: 'sources', title: 'Sessions and Bots whose decisions are read', widget: 'json' },
       { path: 'cursor', title: 'Next Automation attention page cursor', widget: 'text' },
     ] },
   },

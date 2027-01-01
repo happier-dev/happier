@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { designId } from '../artifacts/designMarkup.js';
 import { convertFigmaImport, FigmaImportSource } from '../sources/figmaImport.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';

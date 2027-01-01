@@ -1,16 +1,16 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
-import { z } from 'zod/v4';
+import { ArtifactBlobReferenceV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
+import { z } from 'zod';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import type { DesignBuildChangeSource } from '../../actions/designBuildActions.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { projectDesignDiscussionMessage, type readDesignCanvasDiscussions } from '../../actions/designCommentActions.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
-import { designFrameViewports, type DesignViewport } from '../editor/designWorkProjection.js';
 import type { SavedDesignBuildRequest } from './savedDesignBuildHandoff.js';
-import { designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
+import { designBuiltScreen, designBuiltTop, designDrawingPlace, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltPictureReference, type DesignBuiltSide, type DesignBuiltVersion } from './designBuiltView.js';
 
 const ListedSchema = z.object({ builds: z.array(z.object({
     number: z.number(), createdAt: z.number(), bytes: z.number(),
@@ -33,7 +33,9 @@ const ReadSchema = z.object({
     decisionsIncomplete: z.literal(true).optional(),
     rightSinceIncomplete: z.literal(true).optional(),
 });
+const MatchedChangeSchema = z.object({ change: z.object({ number: z.number(), observationId: z.string() }).optional() });
 const PictureSchema = z.object({ picture: z.object({ data: z.string(), mime: z.string() }) });
+const PictureReferenceSchema = z.object(ArtifactBlobReferenceV1Schema.shape);
 
 type Size = Readonly<{ width: number; height: number }>;
 type Author = Readonly<{ kind: 'person' | 'agent'; accountId: string; sessionId?: string }>;
@@ -68,7 +70,7 @@ export type SavedDesignBuild = Readonly<{
 type Strokes = readonly (readonly Readonly<{ x: number; y: number }>[])[];
 
 /** A discussion about one picture of a saved build. */
-export type DesignBuiltThread = Readonly<{ id: string; number: number; viewId: string; side: DesignBuiltSide; strokes: Strokes; text: string; mine: boolean; cleared: boolean }>;
+export type DesignBuiltThread = Readonly<{ id: string; number: number; viewId: string; side: DesignBuiltSide; strokes: Strokes; text: string; mine: boolean; cleared: boolean; canClear?: boolean }>;
 
 type WithoutDesign<T> = T extends unknown ? Omit<T, 'designArtifactRef'> : never;
 /** What the agent that built it is asked: to repair, to look or build again, or what a person drew and said. */
@@ -78,10 +80,12 @@ export type DesignBuiltRequest = WithoutDesign<SavedDesignBuildRequest>;
 export type DesignBuiltActions = Readonly<{
     list(signal: AbortSignal): Promise<z.infer<typeof ListedSchema>['builds']>;
     read(number: number, signal: AbortSignal): Promise<SavedDesignBuild>;
-    picture(number: number, viewId: string, kind: 'reference' | 'built', signal: AbortSignal): Promise<Readonly<{ data: string; mime: string }>>;
+    picture(number: number, viewId: string, kind: 'reference' | 'built', signal: AbortSignal, reference?: DesignBuiltPictureReference): Promise<Readonly<{ data: string; mime: string }>>;
     delete?(number: number): Promise<void>;
     accept?(number: number, observationId: string, accepted: boolean): Promise<void>;
-    comment?(number: number, viewId: string, strokes: Strokes, text: string): Promise<void>;
+    recordChange?(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
+    findChange?(number: number, sourceInput: DesignBuildChangeSource, signal: AbortSignal): Promise<z.output<typeof MatchedChangeSchema>['change']>;
+    prepareComment?(number: number, viewId: string, strokes: Strokes, text: string): () => Promise<void>;
     clear?(threadId: string, cleared: boolean): Promise<void>;
     /** Names the Session that took it; nothing when it still waits for the person. */
     ask?(request: DesignBuiltRequest): Promise<string | undefined>;
@@ -89,12 +93,12 @@ export type DesignBuiltActions = Readonly<{
 
 type Execute = (id: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
 
-type BuiltDiscussion = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['builtThreads'][number];
-
 export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref'], may: Readonly<{
     mayDelete: boolean; mayAnswer: boolean;
+    readList?: (signal: AbortSignal) => Promise<unknown>;
     ask?: (request: SavedDesignBuildRequest) => Promise<string | undefined>;
-    comment?: Readonly<{ revision: () => ArtifactRevisionV1; posted: () => Promise<void>; cleared: (id: string, cleared: boolean) => void }>;
+    comment?: Readonly<{ revision: () => ArtifactRevisionV1; posted: () => Promise<void> }>;
+    clear?: DesignBuiltActions['clear'];
 }>): DesignBuiltActions {
     const { comment } = may;
     // What a person decided is carried out, also when the page closes.
@@ -103,57 +107,60 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         if (waiting && isPluginActionApprovalRequestCreated(result)) throw new Error(waiting);
     };
     const designArtifactRef = { kind: 'artifact' as const, serverId: ref.serverId, artifactId: ref.artifactId };
+    const decide = async (input: { number: number } & Record<string, JsonValue>, waiting?: string) => {
+        const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, ...input }, waiting);
+        // Somebody answered another observation in between; the Action reads their answer first.
+        try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
+    };
     return {
-        list: async (signal) => ListedSchema.parse(await execute(DESIGN_ACTION_IDS.builtList, { designArtifactRef }, { signal })).builds,
+        list: async (signal) => ListedSchema.parse(await (may.readList
+            ? may.readList(signal)
+            : execute(DESIGN_ACTION_IDS.builtList, { designArtifactRef }, { signal }))).builds,
         read: async (number, signal) => {
             const { manifest, ...said } = ReadSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number }, { signal }));
             return { ...manifest, ...said };
         },
-        picture: async (number, viewId, kind, signal) => PictureSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number, picture: { viewId, kind } }, { signal })).picture,
+        picture: async (number, viewId, kind, signal, reference) => PictureSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead,
+            { designArtifactRef, number, picture: { viewId, kind, ...(reference ? { reference } : {}) } }, { signal })).picture,
         ...(may.mayDelete ? { delete: (number) => carry(DESIGN_ACTION_IDS.builtDelete, { designArtifactRef, number }) } : {}),
-        ...(may.mayAnswer ? { accept: async (number, observationId, accepted) => {
-            const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number, observationId, accepted });
-            // Somebody answered another observation in between; the Action reads their answer first.
-            try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
-        } } : {}),
+        ...(may.mayAnswer ? {
+            accept: (number, observationId, accepted) => decide({ number, observationId, accepted }),
+            recordChange: (number, observationId, sessionId, inputId) =>
+                decide({ number, update: { kind: 'change', observationId, sessionId, inputId, at: Date.now() } },
+                    say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.')),
+            findChange: async (number, sourceInput, signal) =>
+                MatchedChangeSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number, sourceInput }, { signal })).change,
+        } : {}),
         ...(may.ask ? { ask: (request) => may.ask!({ ...request, designArtifactRef }) } : {}),
         ...(comment ? {
-            comment: async (number, viewId, strokes, text) => {
-                await carry(DESIGN_ACTION_IDS.commentsReply, {
+            prepareComment: (number, viewId, strokes, text) => {
+                const input: JsonValue = {
                     target: { v: 1, ref, baseRevision: comment.revision() },
                     build: { number, viewId, picture: 'built', strokes: strokes.map((line) => line.map(({ x, y }) => ({ x, y }))) },
                     localId: globalThis.crypto.randomUUID(), content: { v: 1, parts: [{ t: 'text', text }] },
-                }, say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
-                await comment.posted();
-            },
-            clear: async (discussionId, cleared) => {
-                await carry(cleared ? 'discussion.archive' : 'discussion.restore', { discussionId }, cleared
-                    ? say('plugins.design.ui.approveTheRequestToResolve', 'Approve the request to resolve this discussion.')
-                    : say('plugins.design.ui.approveTheRequestToReopen', 'Approve the request to reopen this discussion.'));
-                comment.cleared(discussionId, cleared);
+                };
+                return async () => {
+                    await carry(DESIGN_ACTION_IDS.commentsReply, input, say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
+                    await comment.posted();
+                };
             },
         } : {}),
+        ...(may.clear ? { clear: may.clear } : {}),
     };
 }
 
 const isConflict = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === 'artifact_design_build_decisions_conflict';
 
-export function projectDesignBuiltThread({ build, first, archived }: BuiltDiscussion, selfAccountId: string | null | undefined): DesignBuiltThread {
-    return {
-        id: first.discussionId, number: build.number, viewId: build.viewId, side: build.picture === 'reference' ? 'design' : 'built', strokes: build.strokes,
-        text: projectDesignDiscussionMessage(first, selfAccountId).comment?.text ?? '', mine: Boolean(selfAccountId) && first.authorAccountId === selfAccountId, cleared: archived,
-    };
-}
-
 type SourceInput = Readonly<{
+    initialNumber?: number;
     actions: DesignBuiltActions;
     work: () => DesignWorkV1;
-    viewports?: () => readonly DesignViewport[];
     /** The discussions about pictures, of every build. */
     threads?: () => readonly DesignBuiltThread[];
     accountId?: string;
     /** The Sessions that build and repair, as this person sees them. */
     session?: Readonly<{
+        findFirstBuild?(signal: AbortSignal): Promise<string | undefined>;
         read(id: string, signal: AbortSignal): Promise<Readonly<{ agent?: string; working: boolean }> | null>;
         watch(id: string, changed: () => void): void;
         open?(id: string): void;
@@ -171,13 +178,33 @@ type SourceInput = Readonly<{
 
 export type DesignBuiltSource = Readonly<{
     /** Nothing until the saved builds are known, or on a Home that keeps none. */
-    controls(build?: (frameId: string) => Promise<void>, onlyLook?: boolean): DesignBuiltControls | undefined;
+    controls(build?: (frameId: string) => Promise<void>, onlyLook?: boolean,
+        picture?: Pick<DesignBuiltControls, 'onAddPicture' | 'canAddCurrentPicture'>): DesignBuiltControls | undefined;
     refresh(): Promise<void>;
+    /** Recheck a first build when the person returns from the Composer or Session. */
+    findFirstBuild(): Promise<void>;
+    followFirstBuild(sessionId: string): void;
     /** The discussions about pictures changed. */
     commented(): void;
-    /** The proposal asked for from this page was accepted: the design is now as it was built. */
-    takenOver(number: number, observationId: string, designVersion: number): void;
+    /** Reserve the source input on the Built before requesting a change. */
+    recordChange(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
+    /** Answer the observation belonging to the accepted proposal's source input. */
+    takenOver(sourceInput: DesignBuildChangeSource, designVersion: number): Promise<boolean>;
 }>;
+
+export async function answerDesignBuildChange(actions: DesignBuiltActions, source: DesignBuildChangeSource,
+    signal: AbortSignal, newestNumber?: number): Promise<boolean> {
+    const { findChange, accept } = actions;
+    if (!findChange || !accept) return false;
+    const listed = newestNumber === undefined ? await actions.list(signal).catch(() => undefined) : undefined;
+    const number = newestNumber ?? listed?.reduce<number | undefined>((latest, build) =>
+        latest === undefined || build.number > latest ? build.number : latest, undefined);
+    if (number === undefined) return false;
+    const change = await findChange(number, source, signal).catch(() => undefined);
+    if (!change) return false;
+    // Unsaved, the observation stays open and can be answered again.
+    return accept(change.number, change.observationId, true).then(() => true, () => false);
+}
 
 const linePoints = (line: Strokes[number]): DesignBuiltDrawing[number] => line.map(({ x, y }) => [x, y] as const);
 
@@ -186,8 +213,11 @@ const AROUND_IT: DesignBuiltDrawing = [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]
 
 /** A picture as an address the page can show. */
 export function designBuiltPictures(actions: DesignBuiltActions): DesignBuiltControls['picture'] {
-    return async (number, viewId, side, stop) => {
-        const { data, mime } = await actions.picture(number, viewId, side === 'design' ? 'reference' : 'built', stop);
+    return async (number, viewId, side, stop, reference) => {
+        const kind = side === 'design' ? 'reference' : 'built';
+        const { data, mime } = await (reference
+            ? actions.picture(number, viewId, kind, stop, reference)
+            : actions.picture(number, viewId, kind, stop));
         return `data:${mime};base64,${data}`;
     };
 }
@@ -198,24 +228,49 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     let controls: DesignBuiltControls | undefined;
     const known = new Map<number, Pick<DesignBuiltVersion, 'designVersion' | 'added'> & Readonly<{ author: Author }>>();
     let highest = 0;
+    let requested = input.initialNumber;
     /** The Sessions that built, read once somebody looks at what was built. */
     let builders: readonly string[] = [];
     /** The newest build's records, and the Sessions they name. */
-    let latest: Readonly<{ number: number; build: SavedDesignBuild; opened: DesignBuiltOpened }> | undefined;
-    /** What this page just asked for, until that Session rests. */
-    let asking: Readonly<{ sessionId: string; anew: boolean }> | undefined;
+    let latest: Readonly<{ number: number; build: SavedDesignBuild }> | undefined;
+    /** The first builder, or what this page just asked of a Session on a numbered build. */
+    let asking: Readonly<{ sessionId: string; request?: DesignBuiltRequest }> | undefined;
+    let firstBuildLookup: Promise<void> | undefined;
     let own: Readonly<{ version: number; at: number }> | undefined;
     const sessions = new Map<string, Awaited<ReturnType<NonNullable<SourceInput['session']>['read']>>>();
     const works = (id: string | undefined) => id !== undefined && sessions.get(id)?.working === true;
     const follow = async (id: string) => {
-        if (!input.session || sessions.has(id)) return;
+        const session = input.session;
+        if (!session || sessions.has(id)) return;
         const look = async () => {
-            sessions.set(id, await input.session!.read(id, signal).catch(() => null));
-            if (asking?.sessionId === id && !works(id)) asking = undefined;
+            const next = await session.read(id, signal).catch(() => null);
+            if (signal.aborted) return;
+            const before = sessions.get(id);
+            const wasAsking = asking;
+            sessions.set(id, next);
+            if (asking?.request && asking.sessionId === id && !works(id)) asking = undefined;
+            if (Boolean(before?.working) !== Boolean(next?.working) || wasAsking !== asking) again();
+            else if (controls && before?.agent !== next?.agent) publish(controls.versions);
         };
         sessions.set(id, null);
-        input.session.watch(id, () => { void look().then(again); });
+        session.watch(id, () => { void look(); });
         await look();
+    };
+
+    const followFirstBuild = (sessionId: string) => {
+        if (highest || signal.aborted) return;
+        asking = { sessionId };
+        void follow(sessionId);
+        again();
+    };
+
+    const findFirstBuild = async () => {
+        const find = input.session?.findFirstBuild;
+        if (!find || !controls || highest || works(asking?.sessionId) || signal.aborted) return;
+        firstBuildLookup ??= find(signal).then(sessionId => {
+            if (sessionId && sessionId !== asking?.sessionId && !works(asking?.sessionId)) followFirstBuild(sessionId);
+        }, () => {}).finally(() => { firstBuildLookup = undefined; });
+        await firstBuildLookup;
     };
 
     const savedBy = (author: Author): Pick<DesignBuiltVersion, 'by'> => author.kind === 'agent'
@@ -225,9 +280,8 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     const read = async (number: number, stop: AbortSignal): Promise<DesignBuiltOpened> => {
         const build = await actions.read(number, stop);
         const { author, selection } = build;
-        await Promise.all([...new Set([...builders, author.sessionId, ...(build.repairs ?? []).map(({ sessionId }) => sessionId)])].flatMap((id) => id === undefined ? [] : [follow(id)]));
-        const project = () => projectSavedDesignBuild(build, input.work(), input.viewports?.(), input.threads?.().filter((thread) => thread.number === number), works);
-        if (number === controls?.versions[0]?.number) latest = { number, build, opened: project() };
+        for (const id of [...builders, ...repairSessions(build), author.sessionId]) if (id !== undefined) void follow(id);
+        if (number === controls?.versions[0]?.number) latest = { number, build };
         known.set(number, {
             ...known.get(number), author,
             ...(selection.kind === 'revision' ? { designVersion: selection.revision.bodyVersion } : {}),
@@ -235,7 +289,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             ...(build.pictureBy || author.kind === 'person' && build.views.some(({ built }) => built && !built.capture) ? { added: true } : {}),
         });
         publish(controls?.versions ?? []);
-        return project();
+        return projectSavedDesignBuild(build, input.threads?.().filter((thread) => thread.number === number), works);
     };
     const picture = designBuiltPictures(actions);
     /** The page follows `open`: a new one makes it read the version in view again. */
@@ -251,15 +305,19 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             await follow(sessionId);
             // It says so itself as soon as it starts.
             sessions.set(sessionId, { ...sessions.get(sessionId), working: true });
-            asking = { sessionId, anew: request.intent === 'build_again' };
+            asking = { sessionId, request };
         }
         again();
         return sessionId;
     };
     const drawn = (drawing: DesignBuiltDrawing, text: string) => ({ kind: 'drawing' as const, side: 'built' as const, drawing: drawing.map((line) => line.map(([x, y]) => [x, y] as const)), text });
-    const observed = (id: string) => latest?.opened.observations.find((item) => item.id === id);
+    const observed = async (number: number, id: string) => {
+        const build = latest?.number === number ? latest.build : await actions.read(number, signal);
+        const item = projectSavedDesignBuild(build).observations.find((observation) => observation.id === id);
+        return { build, item };
+    };
     const onRepair = actions.ask && (async (number: number, observationId: string) => {
-        const item = observed(observationId);
+        const { item } = await observed(number, observationId);
         if (!item) return;
         const { viewId, drawing } = item;
         // What was drawn is already kept with this build; it is only sent again.
@@ -268,21 +326,25 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     const onTryAgain = actions.ask && (async () => {
         if (!latest) return;
         const { number, build: { failedLook, views } } = latest;
-        await ask({ intent: 'try_again', number, viewId: (views.find(({ id }) => failedLook?.viewIds.includes(id)) ?? views[0]!).id });
+        const failed = new Set(failedLook?.viewIds);
+        const viewIds = views.filter(({ id }) => !failed.size || failed.has(id)).map(({ id }) => id);
+        const viewId = viewIds[0] ?? views[0]?.id;
+        if (viewId === undefined) return;
+        await ask({ intent: 'try_again', number, viewId, ...(viewIds.length > 1 ? { viewIds } : {}) });
     });
     const onChangeDesign = input.changeDesign && (async (number: number, observationId: string) => {
-        const item = observed(observationId), view = item && latest?.build.views.find(({ id }) => id === item.viewId);
+        const { build, item } = await observed(number, observationId);
+        const view = item && build.views.find(({ id }) => id === item.viewId);
         if (!item || !view) return;
-        const sessionId = latest?.build.author.sessionId;
+        const sessionId = build.author.sessionId;
         await input.changeDesign!({ number, observationId, frameId: view.frameId, text: [item.text, item.reason].filter(Boolean).join('. '), ...(sessionId === undefined ? {} : { sessionId }) });
     });
-    const onSay: DesignBuiltControls['onSay'] = (actions.comment || actions.ask) && (async (number, { viewId, drawing, text, to }) => {
-        if (to === 'agent') {
+    const prepareSay: DesignBuiltControls['prepareSay'] = (actions.prepareComment || actions.ask) && ((number, { viewId, drawing, text, to }) => {
+        if (to === 'agent') return async () => {
             await ask({ intent: 'tell_agent', number, viewId, feedback: drawn(drawing, text) });
-            return;
-        }
-        await actions.comment!(number, viewId, (drawing.length ? drawing : AROUND_IT).map((line) => line.map(([x, y]) => ({ x, y }))), text);
-        again();
+        };
+        const post = actions.prepareComment!(number, viewId, (drawing.length ? drawing : AROUND_IT).map((line) => line.map(([x, y]) => ({ x, y }))), text);
+        return async () => { await post(); again(); };
     });
     const onClearComment = actions.clear && (async (id: string, cleared: boolean) => { await actions.clear!(id, cleared); again(); });
     const onDelete = actions.delete && (async (number: number) => {
@@ -291,10 +353,15 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     });
     function publish(versions: readonly DesignBuiltVersion[]) {
         const newest = latest?.number === versions[0]?.number ? latest?.build : undefined;
-        const asked = newest && [...(asking ? [asking.sessionId] : []), ...repairSessions(newest)].find(works);
+        highest = Math.max(highest, ...versions.map(({ number }) => number));
+        const asked = newest ? [...(asking ? [asking.sessionId] : []), ...repairSessions(newest)].find(works)
+            : !highest && works(asking?.sessionId) ? asking?.sessionId : undefined;
+        const activeRequest = asking?.sessionId === asked ? asking?.request : undefined;
+        const feedback = activeRequest?.intent === 'repair' ? activeRequest.feedback : undefined;
+        const repair = feedback?.kind === 'observation' && activeRequest
+            ? { number: activeRequest.number, observationId: feedback.observationId } : undefined;
         const { failedLook } = newest ?? {};
         const { open: onOpen } = input.session ?? {};
-        highest = Math.max(highest, ...versions.map(({ number }) => number));
         controls = {
             versions: versions.map((version) => {
                 const { author, ...said } = known.get(version.number) ?? {};
@@ -302,14 +369,19 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             }), lastNumber: highest,
             open, picture, ...(onDelete ? { onDelete } : {}), ...(onFine ? { onFine } : {}), ...(onClearComment ? { onClearComment } : {}),
             ...(onRepair ? { onRepair } : {}), ...(onChangeDesign ? { onChangeDesign } : {}), ...(onTryAgain && failedLook ? { onTryAgain } : {}),
-            ...(onSay ? { onSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.comment ? ['design' as const] : [])] } : {}),
-            ...(asked ? { working: { agent: sessions.get(asked)?.agent ?? say('plugins.design.built.anAgent', 'An agent'), ...(asking?.anew && asking.sessionId === asked ? { anew: true } : {}), ...(onOpen ? { onOpen: () => onOpen(asked) } : {}) } }
+            ...(prepareSay ? { prepareSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.prepareComment ? ['design' as const] : [])] } : {}),
+            ...(asked ? { working: {
+                agent: sessions.get(asked)?.agent ?? say('plugins.design.built.anAgent', 'An agent'),
+                ...(activeRequest?.intent === 'build_again' ? { anew: true } : {}),
+                ...(repair ? { repair } : {}),
+                ...(onOpen ? { onOpen: () => onOpen(asked) } : {}),
+            } }
                 : failedLook ? { missed: { title: failedLook.title, reason: failedLook.reason } } : {}),
         };
         if (!signal.aborted) input.onChange();
     }
     return {
-        controls(build, onlyLook) {
+        controls(build, onlyLook, picture) {
             const { frames } = input.work();
             const frameId = Object.keys(frames)[0];
             const anew = actions.ask && input.pin && latest && latest.number === controls?.versions[0]?.number ? latest : undefined;
@@ -320,24 +392,47 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
                 if (sessionId) input.session?.open?.(sessionId);
             });
             // Nothing was built and nothing can be: there is no other side to turn to.
-            if (!controls || !controls.versions.length && !controls.lastNumber && !build) return;
+            if (!controls || !controls.versions.length && !controls.lastNumber && !build && !picture?.canAddCurrentPicture && !controls.working) return;
             return {
-                ...controls, ...(onlyLook ? { onlyLook } : {}), ...(build && frameId ? { onBuild: again ?? (() => build(frameId)) } : {}),
+                ...controls, ...picture, ...(onlyLook ? { onlyLook } : {}), ...(build && frameId ? { onBuild: again ?? (() => build(frameId)) } : {}),
                 ...(own && own.version === input.designVersion?.() ? { designChanged: { at: own.at, by: { name: '', you: true }, takenOver: true as const } } : {}),
             };
         },
         async refresh() {
             const listed = await actions.list(signal);
+            const number = requested;
+            requested = undefined;
+            // The kept list can omit the last build. Its exact read tells a deleted link from a number that never existed.
+            if (number !== undefined && number > highest && !listed.some(build => build.number >= number)) {
+                try {
+                    await actions.read(number, signal);
+                } catch (error) {
+                    if (isPluginError(error) && error.code === 'artifact_design_build_deleted') highest = Math.max(highest, number);
+                }
+            }
             builders = listed.flatMap(({ author }) => author?.sessionId ?? []);
             for (const { number, author, pictureBy } of listed) if (author) known.set(number, { ...known.get(number), author, ...(pictureBy ? { added: true } : {}) });
             if (asking && listed[0] && listed[0].number !== controls?.versions[0]?.number) asking = undefined;
+            const firstRead = !controls;
             publish(listed.map(({ number, createdAt, bytes }) => ({ number, createdAt, bytes })));
+            if (firstRead) await findFirstBuild();
         },
-        commented: again,
-        takenOver(number, observationId, version) {
+        findFirstBuild,
+        followFirstBuild,
+        commented() {
+            // Retiring a build leaves its Discussion as evidence that the number was assigned.
+            for (const { number } of input.threads?.() ?? []) highest = Math.max(highest, number);
+            again();
+        },
+        async recordChange(number, observationId, sessionId, inputId) {
+            if (!actions.recordChange) throw new PluginError({ code: 'artifact_content_unavailable' });
+            await actions.recordChange(number, observationId, sessionId, inputId);
+        },
+        async takenOver(sourceInput, version) {
+            if (!await answerDesignBuildChange(actions, sourceInput, signal, controls?.versions[0]?.number)) return false;
             own = { version, at: Date.now() };
-            // Unsaved, it stands there as open and can be answered again.
-            void actions.accept?.(number, observationId, true).catch(() => {}).then(again);
+            again();
+            return true;
         },
     };
 }
@@ -347,24 +442,25 @@ const repairSessions = (build: SavedDesignBuild) => [
     ...(build.repairs ?? []).map(({ sessionId }) => sessionId), ...(build.failedLook ? [build.failedLook.sessionId] : []), ...(build.author.sessionId !== undefined && build.observations?.some(({ next }) => next === 'repair') ? [build.author.sessionId] : []),
 ];
 
-export function projectSavedDesignBuild(build: SavedDesignBuild, work: DesignWorkV1 | undefined, viewports?: readonly DesignViewport[], threads?: readonly DesignBuiltThread[],
+function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly DesignBuiltThread[],
     works: (sessionId: string | undefined) => boolean = () => false): DesignBuiltOpened {
     const sent = (sessionId: string | undefined, rightSince: number | undefined) => rightSince !== undefined ? 'open' as const
         : works(sessionId) ? 'repairing' as const : build.failedLook ? 'repaired' as const : 'open' as const;
     const titles = new Set(build.views.map(({ frameId }) => frameId));
     return {
         pairs: build.views.map((view): DesignBuiltPair => {
-            const viewport = work?.frames[view.frameId] ? designFrameViewports(work, view.frameId, viewports).find(({ id }) => id === view.viewportId) : undefined;
-            const picture = view.reference ?? view.built;
-            // A design that no longer has this size still says how wide it was.
-            const screen = viewport ?? view.built?.measuredViewport ?? picture ?? { width: 1, height: 1 };
-            const size = viewport?.name ?? `${screen.width}`;
+            const screen = designBuiltScreen(view);
+            const size = `${screen.width}`;
             const { built } = view;
             const kind = built?.capture?.kind;
             return {
                 id: view.id, frameId: view.frameId, viewportId: view.viewportId, modeId: view.modeId,
                 label: view.label ?? (titles.size > 1 && view.frameTitle ? `${view.frameTitle}, ${size}` : size),
-                screen: { width: screen.width, height: screen.height },
+                screen,
+                references: {
+                    design: PictureReferenceSchema.safeParse(view.reference).data,
+                    built: PictureReferenceSchema.safeParse(built).data,
+                },
                 ...(view.reference ? { design: { width: view.reference.width, height: view.reference.height } } : {}),
                 ...(built ? { built: {
                     width: built.width, height: built.height, wholePage: built.wholePage ?? false,
@@ -392,8 +488,8 @@ export function projectSavedDesignBuild(build: SavedDesignBuild, work: DesignWor
                 state: sent(sessionId, rightSinceBuild), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
             }] : [])),
         ...(build.decisionsIncomplete || build.rightSinceIncomplete ? { answersMissing: true as const } : {}),
-        ...(threads?.length ? { comments: threads.map(({ id, viewId, strokes, text, mine, cleared }) => ({
-            id, viewId, text, mine, cleared, place: designDrawingPlace(strokes.map(linePoints)),
+        ...(threads?.length ? { comments: threads.map(({ id, viewId, strokes, text, mine, cleared, canClear }) => ({
+            id, viewId, text, mine, cleared, canClear, place: designDrawingPlace(strokes.map(linePoints)),
         })) } : {}),
     };
 }

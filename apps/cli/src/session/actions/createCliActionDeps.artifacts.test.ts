@@ -1,3 +1,15 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createAdmittedRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import type { CrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
@@ -7,7 +19,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -15,7 +27,7 @@ import { join, relative } from 'node:path';
 import { bindHostedSessionId, bindHostedSessionWorkspaceSource, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
-import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import { createActionExecutor, decideApprovalRequestTransition, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
@@ -24,12 +36,17 @@ import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { configuration } from '@/configuration';
+import { retainVerifiedExternalActionRequester, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 as SETUP_CHILD } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeArtifactRevisionDetailsFrameV1, openPlainArtifactRevisionDetailsV1, readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliArtifactActions } from './artifactActions';
@@ -38,23 +55,24 @@ import { createCliActionExecutor } from './createCliActionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createSessionRecordFixture, createCompactSessionListRowFixture, createCompactSessionListQueryResponseFixture, createSessionReadBatchResponseFixture } from '@/testkit/backends/sessionFixtures';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { cmdSessionActionsExecute } from '@/cli/commands/session/actions/execute';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
-import type { ActionId, ActionExecuteResult } from '@happier-dev/protocol';
+import type { ActionId, ActionExecuteResult, ApprovalRequestV2 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { emptyPromptLibraryRecordV1, loadPromptLibraryCatalogV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import tweetnacl from 'tweetnacl';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -125,6 +143,9 @@ it('routes a Home Workflow copy refresh through the Home Artifact store', async 
   }
 });
 
+const openCreatedDetails = (written: Readonly<Record<string, unknown>>) => openPlainArtifactRevisionDetailsV1({
+  artifactId: String(written.id), bodyVersion: 1, provenance: String(written.provenance) });
+
 describe('Account Artifact Actions through the real CLI host composition', () => {
   let root: string;
   const artifactId = '11111111-1111-4111-8111-111111111111';
@@ -140,7 +161,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     machineTransport.exact.mockReset();
     // Machine identity is persistent machine-local configuration, a system boundary.
-    await updateMachineRegistration(() => ({ machineId: 'local-machine' }));
+    await updateMachineRegistration(() => ({ machineId: 'local-machine', accountId: 'owner' }));
   });
   afterEach(async () => { clearActiveAccountSettingsSnapshot(); vi.restoreAllMocks(); vi.unstubAllGlobals(); await rm(root, { recursive: true, force: true }); });
   function deps(onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void) {
@@ -365,7 +386,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const machineId = 'local-machine';
     const installationId = 'installation';
     const target = { kind: 'machine' as const, machineId };
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
     const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
     const credentials = { token: tokenFor(accountId), encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
@@ -517,7 +538,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentPublicKey = encodeBase64(publicKey);
     const wrappingSecret = new Uint8Array(32).fill(7);
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
     const tokenId = '22222222-2222-4222-8222-222222222222';
     const accountId = 'setup-requester';
@@ -554,7 +575,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const stored = { id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
       header: encodeBase64(encryptWithDataKey(header, oldKey.dataKey)),
       body: encodeBase64(encryptWithDataKey({ body }, oldKey.dataKey)),
-      provenance: encodeBase64(encryptWithDataKey({ v: 1, artifactId, bodyVersion: 1, provenance }, oldKey.dataKey)),
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: { t: 'encrypted', c: encodeBase64(encryptWithDataKey(
+        { v: 1, artifactId, bodyVersion: 1, part: 'readers', facts: provenance }, oldKey.dataKey)) } }),
       dataEncryptionKey: oldKey.dataEncryptionKey, provenanceDataEncryptionKey: oldKey.dataEncryptionKey,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const assertSigned = (method: string, url: URL, headers: Record<string, string> | undefined,
@@ -614,7 +636,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const machineKey = new Uint8Array(32).fill(31);
     const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(5);
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
     const tokenId = '44444444-4444-4444-8444-444444444444';
     const serverIdentityId = 'srv_view-home';
@@ -688,7 +710,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const accountId = 'view-recipient';
     const serverIdentityId = 'srv_view-home';
     const home = 'https://view-home.test';
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const viewerCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
     const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId,
       accountSecret: viewerCredentials.encryption.secret });
@@ -795,7 +817,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
       ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation' });
     const executor = createActionExecutor(host);
     const run = (actionId: ActionId, input: unknown) => executor.execute(actionId, input, { surface: 'agent' as const,
       authority: 'account_automation' as const, approvedActionReplay: {},
@@ -947,7 +969,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(await executor.execute('inbox.get', {}, context)).toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
   });
   it('uses the captured Doc decision proof for read-only Artifact preparation and the encoded decision packet', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const accountId = 'doc-owner';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const target = { kind: 'machine' as const, machineId: 'executor-machine' };
@@ -1007,7 +1029,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
   });
   it('refuses reading or changing a Team-shared E2EE Doc for another person before reading it or asking anyone', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const aliceToken = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     const aliceContentKey = new Uint8Array(32).fill(17);
     const aliceCredentials: StoredCredentials = { token: aliceToken, encryption: { type: 'dataKey',
@@ -1046,8 +1068,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const row = { id: artifactId, ownerAccountId: 'bob', access: 'edit', encryptionMode: 'e2ee', publicAudience: 'none',
       header: encodeBase64(encryptWithDataKey({ kind: 'doc.v1', title: 'Shared Doc' }, contentKey.dataKey)),
       body: encodeBase64(encryptWithDataKey({ body: 'v1' }, contentKey.dataKey)),
-      provenance: encodeBase64(encryptWithDataKey({ v: 1, artifactId, bodyVersion: 1,
-        provenance: { savedBy: { kind: 'person', accountId: 'bob' } } }, contentKey.dataKey)),
+      provenance: encodeArtifactRevisionDetailsFrameV1('e2ee', { readers: { t: 'encrypted', c: encodeBase64(encryptWithDataKey(
+        { v: 1, artifactId, bodyVersion: 1, part: 'readers', facts: { savedBy: { kind: 'person', accountId: 'bob' } } }, contentKey.dataKey)) } }),
       dataEncryptionKey: contentKey.dataEncryptionKey, provenanceDataEncryptionKey: contentKey.dataEncryptionKey,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const readAuthorizations: Array<'alice-bearer' | 'requester-proof' | 'missing'> = [];
@@ -1089,7 +1111,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(readAuthorizations).toEqual([]);
   });
   it('keeps source grants and their reads under the original signed second-opinion invocation', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const accountId = 'source-owner';
     const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -1215,7 +1237,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain',
       ctx: null, serverId: 'crew-home', serverIdentityId: 'srv_crew-home', serverHttpBaseUrl: 'https://crew-token.test',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' }));
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation' }));
     const run = async (actionId: CrewActionIdV1, input: unknown) => {
       calls.length = 0;
       const requestId = `token-${actionId}`;
@@ -1353,7 +1375,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     }
     const host = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
       sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl: home,
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: installationId });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: installationId });
     const artifactAction = host.artifactAction;
     if (!artifactAction || !authorization) throw new Error('Expected the requester Artifact host and custody');
     const context = { surface: 'agent', authority: 'account_automation', approvedActionReplay: {},
@@ -1471,7 +1493,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'locked-delete', serverIdentityId: 'srv_locked', serverHttpBaseUrl: 'https://locked-delete.test',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' }));
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation' }));
     const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', bypassApprovals: true };
     const credential = { accountId: 'manager', principalId: 'token', credentialId: '33333333-3333-4333-8333-333333333333', grant: API_TOKEN_FULL_GRANT_V1 };
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
@@ -1541,7 +1563,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], promptLibraryCatalog,
-      scopeKey: runWithServerHttpBaseUrl(baseUrl, () => resolveAccountSettingsScopeKeyForToken(token)) });
+      scopeKey: runWithServerHttpBaseUrl(baseUrl, () => resolveAccountSettingsScopeKey({ token: token })) });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'template-delete', serverHttpBaseUrl: baseUrl }));
     expect(await executor.execute('artifact.delete', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
@@ -1600,7 +1622,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], promptLibraryCatalog,
-      scopeKey: runWithServerHttpBaseUrl('https://retained-guidance-deletion.test', () => resolveAccountSettingsScopeKeyForToken(token)) });
+      scopeKey: runWithServerHttpBaseUrl('https://retained-guidance-deletion.test', () => resolveAccountSettingsScopeKey({ token: token })) });
     const hostDeps = createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'retained-guidance-deletion',
       serverHttpBaseUrl: 'https://retained-guidance-deletion.test' });
@@ -1843,6 +1865,141 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(layout.items).toMatchObject([{ instance: copy('one', selectedSessionId) }, { instance: copy('two', 'B'), frameStyle: 'plain', size: 'full' }]);
     expect(layout.items).toHaveLength(2);
   });
+  const checkoutReadActions = ['artifact.publish_from_file', 'artifact.create', 'artifact.update', 'session.board.item.upsert'] as const;
+  const checkoutReadCases = [
+    ...checkoutReadActions.flatMap(actionId => (['guest', 'owner unnamed (isolation off)',
+      'owner unnamed (isolation on)', 'unknown other person'] as const).map(scenario => ({ actionId, scenario }))),
+    ...(['artifact.create', 'artifact.update'] as const).map(actionId => ({ actionId, scenario: 'recorded separate user' as const })),
+  ];
+  it.each(checkoutReadCases)(
+    'uses the admitted checkout for $actionId ($scenario)',
+    async ({ actionId, scenario }) => {
+      const directory = join(root, 'workspace');
+      await writeFile(join(directory, 'fixture.html'), '<h1>Test fixture</h1>');
+      const sessionId = 'c000000000000000000000001';
+      const machineId = 'local-machine';
+      const guest = 'fixture-guest';
+      const custodian = 'fixture-custodian';
+      const accountId = scenario === 'guest' || scenario === 'recorded separate user' ? guest : custodian;
+      await updateMachineRegistration(() => ({ machineId, accountId: custodian }));
+      if (scenario === 'recorded separate user') {
+        const trackingKey = legacyPidSessionTrackingKey(process.pid);
+        await writeSessionMarker({
+          trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
+          commandSecretCustody: { kind: 'member', accountId, stateRoot: root, requesterIdentity: {
+            kind: 'isolated', separationRequired: true, homeServerIdentityId: 'home', requester: { serverId: 'home', accountId, machineId, installationId: 'fixture-installation' },
+          } },
+        });
+        onTestFinished(() => removeSessionMarker(trackingKey));
+      }
+      const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+      const metadata = { machineId, path: directory };
+      http.get.mockImplementation(async (url: string) => {
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200,
+          data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        if (url.endsWith(`/v1/artifacts/${artifactId}`)) return { status: 200, data: {
+          id: artifactId, header: encodePlainArtifactStoredContent({ kind: 'html' }),
+          body: encodePlainArtifactStoredContent({ body: 'Test fixture' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+          ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        } };
+        throw new Error(`unexpected_get:${url}`);
+      });
+      http.post.mockImplementation(async (_url: string, wire: Record<string, unknown> | Buffer) => {
+        const input = readCarrierMutation(wire);
+        return { status: 200, data: { success: true, id: input.id ?? artifactId, headerVersion: 2, bodyVersion: 2 } };
+      });
+      const admitRequesterArtifactCheckout = vi.fn<NonNullable<Parameters<typeof createCliActionDeps>[0]['admitRequesterArtifactCheckout']>>(
+        async (_context, runsAsMember) => scenario === 'owner unnamed (isolation off)'
+          || (scenario === 'recorded separate user' && !runsAsMember) ? null : ({
+          errorCode: 'filesystem_identity_custody_unavailable',
+          error: 'Requester-bound filesystem IO is unavailable on this Machine',
+          details: { reason: 'requester_identity_unavailable' },
+        }));
+      const host = createCliActionDeps({ token, credentials: { token, encryption: null },
+        sessionId, mode: 'plain', ctx: null, getCurrentSessionMetadata: () => metadata,
+        rawSession: { ...metadata, metadata: JSON.stringify(metadata) }, admitRequesterArtifactCheckout,
+      });
+      const context = {
+        surface: 'agent', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        defaultSessionId: sessionId, authority: 'account_automation', runtimeAccountId: accountId,
+        bypassApprovals: true, presentUserConfirmation: { actionId },
+        actionRequestAttributionV1: { requestRef: 'workspace-read',
+          requester: accountId === guest ? { serverId: 'home', accountId } : null,
+          ...(scenario === 'unknown other person' ? { fromAnotherPerson: true as const } : {}),
+          persona: { serverId: 'home', sessionId }, origin: null },
+      } satisfies ActionExecutorContext;
+      const path = 'fixture.html';
+      const result = await (async () => {
+        const executor = workspaceArtifactExecutor(host);
+        switch (actionId) {
+          case 'artifact.publish_from_file': return executor.execute(actionId, { path }, context);
+          case 'artifact.create': return executor.execute(actionId, { artifactId, header: { kind: 'html' }, uploadPath: path }, context);
+          case 'artifact.update': return executor.execute(actionId, {
+            artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'html' }, uploadPath: path,
+          }, context);
+          case 'session.board.item.upsert': return host.sessionBoardPrepareItem!({ context, input: { sessionId, itemId: 'page',
+            expectedItemRevision: null, destination: 'transcript', item: { v: 1, title: 'Test page', frame: 'card',
+              height: { mode: 'auto', fallback: 'regular' }, source: { kind: 'hostedHtml', publicationSource: { path } } },
+          } });
+        }
+      })();
+      if (scenario === 'owner unnamed (isolation on)' || scenario === 'owner unnamed (isolation off)') {
+        expect(admitRequesterArtifactCheckout).not.toHaveBeenCalled();
+        if (actionId === 'session.board.item.upsert') {
+          expect(result, JSON.stringify(result)).toMatchObject({ item: { source: { kind: 'hostedHtml', source: { entrypoint: 'index.html' } } } });
+        } else {
+          expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+          expect(http.post).toHaveBeenCalled();
+        }
+      } else {
+        const code = scenario === 'unknown other person' && actionId !== 'session.board.item.upsert'
+          ? 'permission_denied' : 'filesystem_identity_custody_unavailable';
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: code });
+        expect(http.post).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('uses the Workflow Run context when refusing a guest workspace Action read', async () => {
+    const directory = join(root, 'workspace');
+    await writeFile(join(directory, 'result.txt'), 'guest bytes');
+    const machineId = 'local-machine';
+    const guest = 'fixture-guest';
+    const actionId = 'artifact.publish_from_file' as const;
+    const token = `header.${Buffer.from(JSON.stringify({ sub: guest })).toString('base64url')}.signature`;
+    await updateMachineRegistration(() => ({ machineId, accountId: 'fixture-custodian' }));
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null },
+      sessionId: 'session', mode: 'plain', ctx: null,
+      getCurrentSessionMetadata: () => ({ machineId, path: directory }),
+      rawSession: { machineId, path: directory, metadata: JSON.stringify({ machineId, path: directory }) } });
+    const executor = workspaceArtifactExecutor(host);
+    const input = { path: 'result.txt', workspace: { machineId, rootPath: directory } };
+    const context = {
+      surface: 'agent' as const, authority: 'account_automation' as const,
+      runtimeAccountId: guest, bypassApprovals: true,
+      actionRequestAttributionV1: { requestRef: 'guest-workflow-action', requester: { serverId: 'home', accountId: guest },
+        persona: { serverId: 'home', sessionId: 'session' }, origin: null },
+      presentUserConfirmation: { actionId },
+    };
+    const expectRefusal = (result: unknown, error: string) => {
+      expect(result).toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+        error, details: { reason: 'requester_identity_unavailable' } });
+    };
+    await expectRefusal(await executor.execute(actionId, input, {
+      ...context, actionCaller: { kind: 'workflowRun' as const, runId: 'workflow-run', authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } }, runtimeRunId: 'workflow-run',
+    }), "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.");
+    await expectRefusal(await executor.execute(actionId, input, {
+      ...context, actionCaller: { kind: 'host' as const },
+    }), 'Requester-bound filesystem IO is unavailable on this Machine');
+    await expectRefusal(await executor.execute(actionId, { path: 'result.txt' }, {
+      ...context, actionCaller: { kind: 'workflowRun' as const, runId: 'workflow-run', authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } },
+      defaultSessionId: 'session', runtimeRunId: 'workflow-run',
+    }), 'Requester-bound filesystem IO is unavailable on this Machine');
+    expect(http.post).not.toHaveBeenCalled();
+  });
   it('prepares a host-selected Session board publication from its mapped Machine workspace', async () => {
     await writeFile(join(root, 'workspace', 'document.html'), '<h1>Machine workspace</h1>');
     const sessionId = 'c000000000000000000000001';
@@ -1858,7 +2015,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
           machineId: metadata.machineId, path: metadata.path, metadata: JSON.stringify(metadata) }) } }));
     const host = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null });
-    const prepared = await host.sessionBoardPrepareItem!({ context: { defaultSessionId: sessionId, actionCaller: { kind: 'host' } },
+    const prepared = await host.sessionBoardPrepareItem!({ context: { defaultSessionId: sessionId, runtimeAccountId: 'owner', actionCaller: { kind: 'host' } },
       input: { sessionId, itemId: 'page', expectedItemRevision: null, destination: 'transcript', item: {
         v: 1, title: 'Machine workspace', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
         source: { kind: 'hostedHtml', publicationSource: { path: 'document.html' } },
@@ -1883,7 +2040,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = workspaceArtifactExecutor(deps());
     const context = { surface: 'cli' as const,
-      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'session' };
+      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'session', runtimeAccountId: 'owner' };
     await expect(executor.execute('artifact.create', { artifactId, header: { kind: 'html' }, body: '<h1>Private HTML</h1>' },
       { ...context, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } },
         automationNotices: [{ code: 'action_automations_not_checked', reason: ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 }] });
@@ -1936,9 +2093,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const blob = ArtifactBlobWriteV1Schema.parse(publication.blob);
     if (!blob.content || blob.content.t !== 'plain') throw new Error('Expected plaintext publication blob');
     expect(JSON.parse(Buffer.from(blob.content.v, 'base64').toString('utf8'))).toEqual(bundle);
-    expect(decodePlainArtifactStoredContent(String(publication.provenance))).toMatchObject({ provenance: { source: {
+    expect(openCreatedDetails(publication)).toMatchObject({ source: {
       sessionId: 'session', machineId: 'local-machine', path: 'site',
-    } } });
+    } });
     http.post.mockClear();
     await expect(executor.execute('artifact.publish_from_file', { path: 'site', entrypoint: '../index.html' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
@@ -2045,7 +2202,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       const serverHttpBaseUrl = 'https://cli-public-link.test';
       const sessionId = 'c000000000000000000000001';
       const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
-        serverIdentity: { serverIdentityId },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId },
       } });
       vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
         const path = new URL(String(url)).pathname;
@@ -2269,7 +2426,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const serverIdentityId = 'srv_cli-export-home';
     const serverHttpBaseUrl = 'https://cli-export.test';
     const metadata = JSON.stringify({ machineId, path: join(root, 'workspace') });
-    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } });
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId } } });
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
@@ -2508,7 +2665,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = workspaceArtifactExecutor(deps());
     const caller = { surface: 'cli' as const,
-      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'session' };
+      actionCaller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'session', runtimeAccountId: 'owner' };
     await expect(executor.execute('artifact.create', { artifactId, header: {}, uploadPath: 'image.png', mime: 'image/png' },
       { ...caller, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toMatchObject({ ok: true });
     expect(row.blob).toMatchObject({ content: { t: 'plain', v: bytes.toString('base64') } });
@@ -2517,7 +2674,8 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       .resolves.toMatchObject({ ok: true });
     http.post.mockClear();
     await expect(executor.execute('artifact.create', { header: {}, uploadPath: '../private.png' },
-      { ...caller, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+      { ...caller, presentUserConfirmation: { actionId: 'artifact.create' } })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden',
+      error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' });
     expect(http.post).not.toHaveBeenCalled();
   });
 
@@ -2546,11 +2704,365 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(bodies).toEqual([{ body: 'run bytes' }, { body: 'session bytes' }]);
   });
 
+  it.each([
+    { mode: 'plain', replay: 'save' },
+    { mode: 'e2ee', replay: 'save' },
+    { mode: 'e2ee', replay: 'models' },
+    { mode: 'e2ee', replay: 'off' },
+    { mode: 'e2ee', replay: 'no app choices' },
+  ] as const)('applies the guest’s Action policy at approved replay ($mode, $replay)', async ({ mode, replay }) => {
+    const accountId = `guest-${crypto.randomUUID()}`;
+    const custodianAccountId = 'owner';
+    const machineId = 'local-machine';
+    const installation = await readOrCreateInstallationIdentity();
+    const { installationId } = installation;
+    const serverIdentityId = 'srv_guest-publication';
+    const serverHttpBaseUrl = 'https://guest-publication.test';
+    const sessionId = crypto.randomUUID();
+    const actionId = 'artifact.publish_from_file' as const;
+    const target = { kind: 'machine' as const, machineId };
+    const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+    const secret = new Uint8Array(32).fill(46);
+    const credentials = { token: tokenFor(accountId), encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
+    const installed = { token: tokenFor(custodianAccountId), encryption: null };
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId, accountSecret: secret });
+    const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'guest-save', binding: {
+      accountId, custodianAccountId, machineId, installationId, serverIdentityId, accountEncryptionMode: mode,
+      actionId, authentication: { kind: 'account', tokenEpoch: 1 }, target, requestId: 'save',
+      requestEnvelopeDigest: 'd'.repeat(43), sessionActionSource: { machineId, installationId },
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: 'default', causalPermissionAuthority: null, requestId: 'save' },
+    } };
+    const directory = join(root, 'workspace');
+    const outside = join(root, 'workspace-owner');
+    await mkdir(outside);
+    await writeFile(join(directory, 'result.txt'), 'guest workspace bytes');
+    await writeFile(join(outside, 'result.txt'), 'owner workspace bytes');
+    await symlink(join(outside, 'result.txt'), join(directory, 'outside.txt'), 'file');
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ features: {}, capabilities: {} })));
+    const rows = new Map<string, ReturnType<typeof readCarrierMutation>>();
+    const actor = (config?: { headers?: Record<string, string> }) =>
+      config?.headers?.Authorization === `Bearer ${credentials.token}` ? accountId : custodianAccountId;
+    let sharedDocument: Readonly<{ header: string; body: string; provenance: string }> | undefined;
+    let sharedUpdate: ReturnType<typeof readCarrierMutation> | undefined;
+    const readStoredRow = (id: string) => {
+      if (id === 'owner-document' && sharedDocument) return { id, ownerAccountId: custodianAccountId, access: 'edit',
+        encryptionMode: mode, publicAudience: 'none', ...sharedDocument, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        provenanceDataEncryptionKey: null, kindHint: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      const row = rows.get(id);
+      if (!row) return null;
+      const { header, body, dataEncryptionKey, provenance, provenanceDataEncryptionKey } = row;
+      return { id, ownerAccountId: accountId, access: 'owner', encryptionMode: mode, publicAudience: 'none',
+        header, body, dataEncryptionKey: dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        ...(provenance === undefined ? {} : { provenance, provenanceDataEncryptionKey }),
+        kindHint: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    };
+    http.get.mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+      const path = new URL(url).pathname;
+      const isGuest = actor(config) === accountId;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: isGuest ? mode : 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: isGuest ? accountId : custodianAccountId } };
+      if (path === `/v2/sessions/${sessionId}` && isGuest) return { status: 200, data: V2SessionByIdResponseSchema.parse({
+        session: createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+          metadata: JSON.stringify({ machineId, path: directory }) }),
+      }) };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture(
+        isGuest && mode === 'e2ee' ? { mode, ...recipient } : { mode: 'plain' }) };
+      if (path.includes('/blobs/')) {
+        const row = isGuest ? rows.get(path.split('/')[3] ?? '') : null;
+        return row ? { status: 200, data: row.blob } : { status: 404, data: {} };
+      }
+      if (path.endsWith('/access/recipients') && isGuest) {
+        const id = path.split('/')[3] ?? '';
+        const row = readStoredRow(id);
+        return row ? { status: 200, data: { artifactId: id, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
+          dataEncryptionKey: row.dataEncryptionKey ?? null, callerDataEncryptionKey: row.dataEncryptionKey ?? null,
+          provenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
+          callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null, recipients: [] } } : { status: 404, data: {} };
+      }
+      const row = isGuest ? readStoredRow(path.split('/')[3] ?? '') : null;
+      return row ? { status: 200, data: row } : { status: 404, data: {} };
+    });
+    http.post.mockImplementation(async (url: string, value: unknown, config?: { headers?: Record<string, string> }) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts/read') return artifactReadResponse(value, id => actor(config) === accountId ? readStoredRow(id) : null);
+      expect(actor(config)).toBe(accountId);
+      const row = readCarrierMutation(value);
+      if (row.artifactId === 'owner-document' || path.startsWith('/v1/artifacts/owner-document')) {
+        sharedUpdate = row;
+        return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+      }
+      expect(path).toBe('/v1/artifacts');
+      expect(typeof row.id).toBe('string');
+      rows.set(String(row.id), row);
+      return { status: 200, data: { id: row.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    const opened = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId,
+      bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true, getBoundSessionId: () => sessionId,
+        attribution: { serverId: 'home', accountId, machineId, installationId } } });
+    if (!opened) throw new Error('Requester custody did not open');
+    const trackingKey = legacyPidSessionTrackingKey(process.pid);
+    const placement = { trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon' as const,
+      requesterWorkAttributionV1: { serverId: 'home', accountId, machineId, installationId } };
+    const persistPlacement = (launchDirectory: string, managed = false) => writeSessionMarker({ ...placement,
+      respawn: { version: 1, directory: launchDirectory,
+        ...(managed ? { managedTargetPlacement: { managedId: 'managed-workspace', workspaceRoot: launchDirectory } } : {}) } });
+    await persistPlacement(directory);
+    onTestFinished(() => removeSessionMarker(trackingKey));
+
+    let isolationPolicy: HostAgentIsolationLaunchSnapshot | undefined = { enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] };
+    const createHost = () => {
+      const filesystem = createFilesystemEffectAdmission({ readAgentIsolation: () => isolationPolicy,
+        resolveHomeServerIdentityId: async () => serverIdentityId,
+        resolveHostIdentity: async () => ({ custodianAccountId, machineId, installationId }) });
+      return createCliActionDeps({ token: installed.token, credentials: installed, sessionId, mode: 'plain', ctx: null,
+        serverId: 'home', serverIdentityId, serverHttpBaseUrl, admitRequesterArtifactCheckout: filesystem.admitRequesterCheckout,
+        rawSession: { machineId, path: outside, metadata: JSON.stringify({ machineId, path: outside }) } });
+    };
+    const host = createHost();
+    const caller = authorization.binding.sessionActionOrigin!.caller;
+    if (caller.kind !== 'session') throw new Error('Expected Session caller');
+    const admittedAuthorization = retainVerifiedExternalActionRequester({ authorization: opened, isCurrent: async () => true });
+    const context: ActionExecutorContext = { surface: 'agent', actionCaller: caller, defaultSessionId: sessionId,
+      externalActionExecutionAuthorization: admittedAuthorization, externalActionTarget: target, runtimeAccountId: accountId };
+    const publish = async (input: { path: string; workspace?: { machineId: string; rootPath: string } },
+      effectContext = context, receiver = host) => {
+      const prepared = await receiver.prepareArtifactWorkspacePublication!(input, effectContext);
+      if (!prepared) throw new Error('Expected the receiving Machine to prepare the guest’s save');
+      if ('ok' in prepared) return prepared;
+      return receiver.artifactAction!({ actionId, input: prepared.input, context: prepared.context });
+    };
+    await expect(publish({ path: 'result.txt' }, { ...context, externalActionExecutionAuthorization: authorization }))
+      .resolves.toMatchObject({ ok: false, errorCode: mode === 'plain'
+        ? 'requester_account_context_unavailable' : 'artifact_encryption_material_unavailable' });
+    const metadata = JSON.stringify({ machineId, path: directory });
+    const guest = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId, serverHttpBaseUrl, rawSession: { machineId, path: directory, metadata } });
+    const verifyReopened = async (saved: unknown) => {
+      const reopened = ArtifactActionOutputSchemasV1[actionId].safeParse(saved);
+      expect(reopened.success, JSON.stringify(saved)).toBe(true);
+      if (!reopened.success) throw reopened.error;
+      const { artifactId } = reopened.data;
+      const get = (readHost: typeof host, runtimeAccountId: string) => readHost.artifactAction!({
+        actionId: 'artifact.get', input: { artifactId }, context: { surface: 'agent', runtimeAccountId } });
+      const opened = await get(guest, accountId);
+      const savedBy = { kind: 'agent', accountId, sessionId };
+      expect(opened).toMatchObject({ artifact: { body: 'guest workspace bytes', provenance: { savedBy } } });
+      for (const key of ['returned', 'projectKey', 'projectSourceId']) expect(opened).not.toHaveProperty(['artifact', 'header', key]);
+      if (mode === 'plain') {
+        const provenance = String(rows.get(artifactId)?.provenance);
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId, bodyVersion: 1, provenance })).toMatchObject({ savedBy });
+        // Somebody the guest shares this file with receives this part: no Session, workspace or private Project.
+        const readers = readArtifactRevisionDetailsFrameV1({ mode, provenance })?.readers;
+        expect(readers?.t === 'plain' && readers.v.facts).toEqual({ savedBy: { kind: 'agent', accountId } });
+      }
+      expect(await get(host, custodianAccountId)).toMatchObject({ artifact: null });
+    };
+    for (const workspace of [undefined, { machineId, rootPath: directory + '/' }]) {
+      await verifyReopened(await publish({ path: 'result.txt', ...(workspace ? { workspace } : {}) }));
+    }
+    if (mode === 'plain') {
+      const artifactId = [...rows.keys()][0]!;
+      const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = authorization.binding;
+      const exportAuthorization: ExternalActionExecutionAuthorizationV1 = { ...authorization, binding: { ...binding,
+        actionId: 'artifact.export', authentication: { kind: 'terminal', tokenEpoch: 1 } } };
+      await expect(guest.artifactAction!({ actionId: 'artifact.export', input: { artifactId, path: 'own-export.txt' }, context: {
+        surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, typedTerminalCommand: true,
+        serverId: 'home', serverIdentityId, defaultSessionId: sessionId, runtimeAccountId: accountId,
+        externalActionExecutionAuthorization: exportAuthorization,
+      } })).resolves.toMatchObject({ artifactId, path: 'own-export.txt' });
+      await expect(readFile(join(directory, 'own-export.txt'), 'utf8')).resolves.toBe('guest workspace bytes');
+    }
+    if (mode === 'plain') {
+      // The guest may edit this document of the computer's owner. Home shows an editor only the readers' part.
+      sharedDocument = { header: encodePlainArtifactStoredContent({ title: 'Owner document' }),
+        body: encodePlainArtifactStoredContent({ body: 'owner text' }), provenance: encodeArtifactRevisionDetailsFrameV1('plain',
+          { readers: { t: 'plain', v: { v: 1, artifactId: 'owner-document', bodyVersion: 1, part: 'readers',
+            facts: { savedBy: { kind: 'person', accountId: custodianAccountId } } } } }) };
+      const updated = await host.artifactAction!({ actionId: 'artifact.update', input: { artifactId: 'owner-document',
+        expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Owner document' }, uploadPath: 'result.txt' }, context });
+      expect(updated, JSON.stringify({ updated, posts: http.post.mock.calls.map(([url]) => url) })).toMatchObject({ artifactId: 'owner-document' });
+      const details = readArtifactRevisionDetailsFrameV1({ mode, provenance: String(sharedUpdate?.provenance) });
+      expect(details?.managers).toBeUndefined();
+      expect(details?.readers?.t === 'plain' && details.readers.v.facts).toEqual({ savedBy: { kind: 'agent', accountId } });
+      expect(JSON.stringify(details)).not.toContain(sessionId);
+    }
+    const outsideFolder = 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.';
+    for (const workspace of [{ machineId, rootPath: outside }, { machineId: 'another-machine', rootPath: directory }]) {
+      await expect(publish({ path: 'result.txt', workspace })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: outsideFolder });
+    }
+    await expect(publish({ path: 'result.txt' }, { ...context, defaultSessionId: 'owners-session' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+    await expect(publish({ path: 'outside.txt' })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: outsideFolder });
+    for (const policy of [
+      { enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective', platform: 'linux', agentUser: 'fixture-agent' }, workspaceRoots: [] },
+      undefined,
+    ] as const) {
+      isolationPolicy = policy;
+      await expect(publish({ path: 'unread-fixture.txt' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
+    }
+    isolationPolicy = { enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] };
+    await persistPlacement(directory, true);
+    await expect(publish({ path: 'result.txt' }, context, createHost()))
+      .resolves.toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    await removeSessionMarker(trackingKey);
+    await expect(publish({ path: 'result.txt' })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+    await expect(host.artifactAction!({ actionId, input: { path: 'result.txt' }, context }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden' });
+    await expect(host.artifactAction!({ actionId: 'artifact.export',
+      input: { artifactId: [...rows.keys()][0]!, path: 'export.txt' }, context }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden' });
+    expect(rows.size).toBe(2);
+    await persistPlacement(directory);
+    const installationKey = {
+      publicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url'),
+      secretKey: Buffer.from(installation.privateKey, 'base64url'),
+    };
+    const channel = mode === 'e2ee' ? await createRequesterCurrentnessSocketHarness() : undefined;
+    onTestFinished(async () => { await channel?.close(); });
+    let approval: ApprovalRequestV2 | null = null;
+    const approvedActionId = replay === 'models' ? 'agents.models.list' : actionId;
+    const approvalRoot = { ...authorization, binding: { ...authorization.binding, actionId: approvedActionId } };
+    const offeredModels = { items: [{ modelId: 'fixture-model', label: 'Fixture model' }] };
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [approvedActionId]: { approvalRequiredSurfaces: ['agent'] } } });
+    if (mode === 'e2ee' && replay !== 'no app choices') {
+      rememberRequesterActionChoices(accountId, { settingsVersion: 1, settings });
+    }
+    const createExecutor = (decidingAccount: string): ReturnType<typeof createActionExecutor> => createActionExecutor({
+      ...createHost(),
+      // The native Agent inventory probe is outside the replay executor.
+      agentsModelsList: async () => offeredModels,
+      // Represent the Account-scoped approval store and compare-and-set at the persistence boundary.
+      approvalsCreate: async ({ request }) => {
+        approval = ApprovalRequestV2Schema.parse(structuredClone(request));
+        return { artifactId: 'publication-approval' };
+      },
+      approvalsGet: async () => decidingAccount === accountId ? structuredClone(approval) : null,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        if (!approval) throw new Error('No approval to update');
+        const next = ApprovalRequestV2Schema.parse(structuredClone(request));
+        const transition = decideApprovalRequestTransition(approval, next, { expectedStatus });
+        if (!transition.ok) return transition;
+        approval = next;
+        return { ok: true };
+      },
+      // The proposal uses the original Session's Ask. Replay may now have different choices or none.
+      readActionsSettings: ctx => ctx.actionsSettings ?? settings,
+      isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
+        accountId, machineId, serverId: 'home',
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
+        resolveTarget: async ({ target }) => target ?? null,
+        isAccountCurrent: async () => true,
+        listAccountApiTokens: async () => ({ tokens: [] }),
+        externalActionMachinePublicKey: installationKey.publicKey,
+        verifyExternalExecutionAuthorization: async ({ authorization: retained }) =>
+          retained.token === authorization.token && retained.binding.accountId === accountId,
+        isSessionCallerCurrent: ({ caller }) => caller.sessionId === sessionId,
+        resolveCurrentPermissionMode: async () => 'default',
+      }),
+      prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({
+        machineId, serverId: 'home', serverBaseUrl: serverHttpBaseUrl, installedAccountId: custodianAccountId,
+        receivingCustody: testAccountActionCustody, daemonWorkSignal: new AbortController().signal,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
+        // Restore the signed Session's Account ports across the retained custody boundary.
+        prepareRequesterAccountContext: async ({ authorization: retained }) => {
+          const isCurrent = async () => true;
+          const bootstrap = { credentials, serverHttpBaseUrl, isCurrent, getBoundSessionId: () => sessionId,
+            attribution: { serverId: 'home', accountId, machineId, installationId } };
+          const authorization = await projectRequesterAccountActionAuthorization({
+            authorization: retained, serverIdentityId, bootstrap,
+          });
+          if (!authorization) return null;
+          if (mode === 'plain') return { authorization, actionsSettings: settings, executor: createExecutor(accountId), dispose: async () => {} };
+          const observation = acquireRequesterAccountEncryptionCurrentness({
+            accountId, token: credentials.token, serverBaseUrl: serverHttpBaseUrl,
+          });
+          onTestFinished(() => observation.dispose());
+          const currentness = await observation.readWitness();
+          await channel?.settleTransport();
+          const requester = createAdmittedRequesterAccountActionContext({
+            authorization, currentness, observation, accountSettingsContext: null, onRetire: () => observation.dispose(),
+            input: { credentials, serverIdentityId, serverHttpBaseUrl, isCurrent },
+            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({
+              credentials, snapshot: null, serverHttpBaseUrl, isCurrent, settingsWithheld: true,
+            }),
+          });
+          return { authorization: requester.authorization, dispose: requester.dispose, executor: createExecutor(accountId) };
+        },
+      }),
+    });
+    const openedApprovalRoot = approvedActionId === actionId ? admittedAuthorization
+      : await projectRequesterAccountActionAuthorization({ authorization: approvalRoot, serverIdentityId,
+        bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true, getBoundSessionId: () => sessionId,
+          attribution: { serverId: 'home', accountId, machineId, installationId } } });
+    if (!openedApprovalRoot) throw new Error('Requester custody did not open for the proposed Action');
+    const proposedInput = approvedActionId === actionId ? { path: 'result.txt' }
+      : { machineId, agentId: 'claude' };
+    const proposed = await createExecutor(accountId).execute(approvedActionId, proposedInput, {
+      ...context, externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({
+        authorization: openedApprovalRoot, isCurrent: async () => true,
+      }), authority: 'account_automation', serverId: 'home', serverIdentityId,
+      defaultSessionMachineId: machineId, actionRequestId: 'save', callerPermissionMode: 'default',
+      sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn', via: 'action' },
+      signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({
+        authorizationToken: args.authorization.token, actionId: args.actionId, target: args.target,
+        input: args.input, privateKey: installationKey.secretKey,
+      }),
+    });
+    expect(proposed, JSON.stringify(proposed)).toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'publication-approval' } });
+    expect(approval).toMatchObject({ status: 'open',
+      actionArgs: approvedActionId === actionId ? { workspace: { machineId, rootPath: directory } } : proposedInput });
+    expect(rows.size).toBe(2);
+
+    if (approvedActionId === actionId) await persistPlacement(outside);
+    const decision = { artifactId: 'publication-approval', decision: 'approve' };
+    const decider = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home', serverIdentityId, defaultSessionMachineId: machineId } as const;
+    await expect(createExecutor(custodianAccountId).execute('approval.request.decide', decision,
+      { ...decider, runtimeAccountId: custodianAccountId })).resolves.toMatchObject({ ok: false, errorCode: 'approval_not_found' });
+    expect(approval).toMatchObject({ status: 'open' });
+    if (approvedActionId === actionId) {
+      const unedited = ApprovalRequestV2Schema.parse(structuredClone(approval));
+      approval = ApprovalRequestV2Schema.parse({ ...unedited, actionArgs: { path: 'edited-fixture.txt',
+        workspace: { machineId, rootPath: directory } } });
+      await expect(createExecutor(accountId).execute('approval.request.decide', decision, { ...decider, runtimeAccountId: accountId }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
+      expect(rows.size).toBe(2);
+      approval = structuredClone(unedited);
+    }
+    if (replay === 'off') {
+      rememberRequesterActionChoices(accountId, { settingsVersion: 2, settings: normalizeActionsSettingsV1({
+        v: 1, actions: { [approvedActionId]: { disabledSurfaces: ['agent'] } },
+      }) });
+    }
+    const approved = await createExecutor(accountId).execute('approval.request.decide', decision, { ...decider, runtimeAccountId: accountId });
+    const settled = ApprovalRequestV2Schema.parse(approval);
+    if (replay === 'off' || replay === 'no app choices') {
+      expect(settled.execution).toMatchObject({
+        ok: false, effectAttempted: false, errorCode: 'action_disabled',
+        failureCause: { phase: 'action.policy', nativeErrorReason: 'disabled_by_settings' },
+      });
+      expect(rows.size).toBe(2);
+      return;
+    }
+    expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    if (settled.status !== 'executed' || !settled.execution?.ok) throw new Error('Expected the approved Action to succeed');
+    if (approvedActionId === actionId) {
+      await verifyReopened(settled.execution.result);
+      expect(rows.size).toBe(3);
+    } else {
+      expect(settled.execution.result).toMatchObject(offeredModels);
+      expect(rows.size).toBe(2);
+    }
+  });
+
   it('refuses a guest’s admitted Run workspace outside their Session directory', async () => {
     const runDirectory = join(root, 'outside-session');
     await mkdir(runDirectory);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
-    const host = createCliActionDeps({ token, credentials: { token, encryption: null, requesterSessionCredentialScope: {
+    const host = createCliActionDeps({ token, admitRequesterArtifactCheckout: async () => null, credentials: { token, encryption: null, requesterSessionCredentialScope: {
       serverId: 'home', serverHttpBaseUrl: 'http://home', requesterSession: {
         sessionId: 'session', attribution: { serverId: 'home', accountId: 'guest', machineId: 'local-machine', installationId: 'install' },
         machineAdmission: { custodianAccountId: 'owner' },
@@ -2586,10 +3098,10 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const written = readCarrierMutation(http.post.mock.calls[0]?.[1]);
     expect(decodePlainArtifactStoredContent(String(written.header))).not.toHaveProperty('source');
     expect(decodePlainArtifactStoredContent(String(written.body))).toEqual({ body: 'result' });
-    expect(decodePlainArtifactStoredContent(String(written.provenance))).toMatchObject({ provenance: {
+    expect(openCreatedDetails(written)).toMatchObject({
       savedBy: { kind: 'agent', accountId: 'owner', sessionId: 'session' },
       source: { sessionId: 'session', runId: 'run', machineId: 'local-machine', path: 'result.txt' },
-    } });
+    });
     http.post.mockClear();
     await expect(executor.execute('artifact.publish_from_file', { path: 'result.txt', sessionId: 'foreign' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
@@ -2735,7 +3247,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         expect(method).toBe(getActionSpec('artifact.publish_from_file').bindings?.rpcMethod);
         const request = TargetedActionRpcRequestV1Schema.parse(input);
         expect(request.target).toMatchObject({ kind: 'machine', machineId: 'other-machine' });
-        await updateMachineRegistration(() => ({ machineId: 'other-machine' }));
+        await updateMachineRegistration(() => ({ machineId: 'other-machine', accountId: 'owner' }));
         return await remote.artifactAction!({ actionId: 'artifact.publish_from_file', input: request.input,
           context: { surface: 'rpc', runtimeAccountId: 'owner', externalActionTarget: request.target,
             ...(request.defaultSessionId ? { defaultSessionId: request.defaultSessionId } : {}) } });
@@ -2752,10 +3264,9 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
         .resolves.toMatchObject({ artifactId: expect.any(String) });
       const written = readCarrierMutation(http.post.mock.calls[0]?.[1]);
       expect(decodePlainArtifactStoredContent(String(written.body))).toEqual({ body: 'Selected Machine bytes' });
-      expect(decodePlainArtifactStoredContent(String(written.provenance))).toMatchObject({ provenance: {
-        source: { machineId: 'other-machine', rootPath: selectedRoot, path: 'result.txt' },
-      } });
-      expect(decodePlainArtifactStoredContent(String(written.provenance))).not.toHaveProperty('provenance.source.sessionId');
+      const details = openCreatedDetails(written);
+      expect(details).toMatchObject({ source: { machineId: 'other-machine', rootPath: selectedRoot, path: 'result.txt' } });
+      expect(details).not.toHaveProperty('source.sessionId');
   });
   it.each(['transport refusal', 'returned refusal', 'quota refusal'] as const)(
     'projects a remote workspace publication %s at the public Agent Action boundary',
@@ -2795,6 +3306,28 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       }
     },
   );
+
+  it.each([
+    { reply: 'returned', error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.', shown: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' },
+    { reply: 'thrown', error: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.', shown: 'Only files inside the working folder can be saved, and not through a link. Copy the file into that folder and save it from there.' },
+    { reply: 'returned', error: 'Private Machine refusal text', shown: 'artifact_source_forbidden' },
+    { reply: 'thrown', error: 'Private Machine refusal text', shown: 'artifact_source_forbidden' },
+  ])('says why another computer refused a file only in the known sentence ($reply, $shown)', async ({ reply, error, shown }) => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'session', mode: 'plain', ctx: null,
+      rawSession: { machineId: 'local-machine', path: join(root, 'workspace') } });
+    http.get.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    // A handler answers with its Action result, or its exception arrives serialized without `ok`.
+    machineTransport.exact.mockResolvedValueOnce({ ...(reply === 'returned' ? { ok: false } : {}), errorCode: 'artifact_source_forbidden', error,
+      details: { path: '/private/elsewhere' } });
+    const result = await host.artifactAction!({ actionId: 'artifact.publish_from_file', input: {
+      path: 'result.txt', workspace: { machineId: 'other-machine', rootPath: join(root, 'selected-workspace') },
+    }, context: { surface: 'agent', actionRequestId: 'forwarded-save', runtimeAccountId: 'owner',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: 'session', presentUserConfirmation: { actionId: 'artifact.publish_from_file' } } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'artifact_source_forbidden', error: shown });
+    expect(result).not.toHaveProperty('details');
+  });
 
   it('refuses a received workspace publication when local Machine authority is unavailable instead of forwarding again', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;

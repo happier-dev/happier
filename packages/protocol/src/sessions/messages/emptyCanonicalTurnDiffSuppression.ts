@@ -1,4 +1,4 @@
-import { hasCanonicalTurnDiffEvidence, isCanonicalTurnDiffPayload } from './canonicalTurnDiffTool.js';
+import { hasCanonicalTurnDiffEvidence } from './canonicalTurnDiffTool.js';
 
 export type EmptyCanonicalTurnDiffSuppressionState = Readonly<{
   suppressedEmptyCanonicalTurnDiffCallIds: Set<string>;
@@ -37,5 +37,5 @@ export function shouldSuppressEmptyCanonicalTurnDiffToolResult(
     if (consumedCallIds) consumedCallIds.add(callId);
     else state.suppressedEmptyCanonicalTurnDiffCallIds.delete(callId);
   }
-  return (known || isCanonicalTurnDiffPayload(output)) && !hasCanonicalTurnDiffEvidence(output);
+  return known && !hasCanonicalTurnDiffEvidence(output);
 }

@@ -2,11 +2,13 @@ import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '..
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 import { isPluginError, readPluginErrorRequestIdV1, type LoggerService, type PluginCancellationOptions, type TargetedContributionSnapshot } from '@happier-dev/plugin-sdk';
+import { readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { AdmittedTargetedOperationExecutionHandle } from '@happier-dev/plugin-sdk/actions';
 import {
     TriageListScopeUnitsResultV1Schema,
     TriageSourceFailureV1Schema,
     projectTriageDisplayTextV1,
+    type TriageConfiguredSourceInstanceV1,
     type TriageListScopeUnitsInputV1,
     type TriageListScopeUnitsResultV1,
     type TriageScanInputV1,
@@ -69,6 +71,14 @@ import {
 /** The admitted V1 source contribution shape this target observes at its own point. */
 export type TriageAdmittedSourceV1 =
     NonNullable<(typeof TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1)['__targetedContribution']>;
+
+export function triageConfiguredScopeDraft(configured: TriageConfiguredSourceInstanceV1): TriageListScopeUnitsInputV1['draft'] {
+    return {
+        v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+        configuration: configured.configuration,
+        ...(configured.locator === undefined ? {} : { locator: configured.locator }),
+    };
+}
 
 /** Keep admission diagnostics beside the contributions that share their snapshot. */
 export type TriageSourceSnapshotV1 = Pick<TargetedContributionSnapshot<TriageAdmittedSourceV1>,
@@ -253,11 +263,7 @@ export async function assembleTriageListPass(
             try {
                 // Decode only retained source-owned bytes. No fabricated discovery
                 // locator/stability, provider directory read or aggregate token parser.
-                const result = await deps.executeScopeUnits!(operation, { v: 1, mode: 'configured', draft: {
-                    v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
-                    configuration: configured.configuration,
-                    ...(configured.locator === undefined ? {} : { locator: configured.locator }),
-                } }, options);
+                const result = await deps.executeScopeUnits!(operation, { v: 1, mode: 'configured', draft: triageConfiguredScopeDraft(configured) }, options);
                 const parsed = TriageListScopeUnitsResultV1Schema.safeParse(result);
                 projection = parsed.success ? parsed.data : { kind: 'failed',
                     failure: { class: 'unsupportedContract', code: 'scope_projection_invalid' } };
@@ -478,7 +484,7 @@ export async function assembleTriageListPass(
             if (!refKeys.has(keyOf(entryRef))) { refs.push(entryRef); refKeys.add(keyOf(entryRef)); }
         }
         const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
-        const statusFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'claim' | 'hasEarlierWork' | 'savedJobLeadSessionId'>>();
+        const statusFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'claim' | 'hasEarlierWork' | 'savedJobLeadSessionId' | 'about' | 'outsideWorkOutcome'>>();
         const groupTasks = new Set<string>();
         const jobFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'job' | 'jobTasks'>>();
         if (loadedTaskList !== null) {
@@ -487,7 +493,7 @@ export async function assembleTriageListPass(
             for (const [task, { task: job, ...jobTasks }] of projectInternalTaskJobsV1(loadedTaskList)) {
                 const jobRef = refOf(job);
                 jobFactsByEntry.set(keyOf(refOf(task)), { job: jobRef });
-                jobFactsByEntry.set(keyOf(jobRef), { jobTasks: { ...jobTasks, sessionIds: [...jobTasks.sessionIds] } });
+                jobFactsByEntry.set(keyOf(jobRef), { jobTasks: { ...jobTasks, claims: [...jobTasks.claims] } });
             }
         }
         if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {
@@ -500,7 +506,13 @@ export async function assembleTriageListPass(
                 ? { attemptBinding: task.attemptBinding, version: task.version,
                     ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) }
                 : undefined;
-            if (claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined) statusFactsByEntry.set(key, {
+            const about = task.about;
+            const acceptance = about === undefined ? undefined : readTodoReturnAcceptanceV1(task);
+            const outsideWorkOutcome = acceptance?.pullRequest === 'merged' ? 'merged'
+                : acceptance?.by === undefined ? undefined : 'accepted';
+            if (claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined || about !== undefined) statusFactsByEntry.set(key, {
+                ...(about === undefined ? {} : { about }),
+                ...(outsideWorkOutcome === undefined ? {} : { outsideWorkOutcome }),
                 ...(claim === undefined ? {} : { claim }), ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
                 ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
             });

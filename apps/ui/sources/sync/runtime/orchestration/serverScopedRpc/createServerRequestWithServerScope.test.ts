@@ -6,7 +6,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createBrowserResponse } from '@/dev/testkit/fixtures/browserResponse';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
@@ -23,14 +23,18 @@ vi.mock('socket.io-client', async importOriginal =>
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
-const credentials = new Map<string, { token: string }>();
+const credentialRollbacks: Array<() => Promise<void>> = [];
+
+async function storeCredentials(home: { id: string; serverUrl: string }, token: string) {
+    const write = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: home.id }, { token });
+    if (!write) throw new Error('Test Home credentials could not be stored');
+    credentialRollbacks.push(() => write.rollback());
+}
 const requests: Array<{ url: string; init: RequestInit }> = [];
-let activeHome: Awaited<ReturnType<typeof upsertAndActivateServer>>;
+let activeHome: Awaited<ReturnType<typeof upsertServerProfile>>;
 
 beforeEach(async () => {
-    credentials.clear();
     requests.length = 0;
-    vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url) => credentials.get(url) ?? null);
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
         if (url.pathname === '/v1/auth/ping') return Response.json({});
@@ -50,15 +54,17 @@ beforeEach(async () => {
         requests.push({ url: url.href, init: init ?? {} });
         return new Response(null, { status: 200 });
     });
-    activeHome = await upsertAndActivateServer({ serverUrl: 'https://active.example', name: 'Active' });
+    activeHome = await upsertServerProfile({ serverUrl: 'https://active.example', name: 'Active' });
     const activeCredentials = { token: createAccountTokenForTests('active-account') };
-    credentials.set(activeHome.serverUrl, activeCredentials);
+    await storeCredentials(activeHome, activeCredentials.token);
+    await setActiveServer({ serverId: activeHome.id });
     await restoreConnectionToActiveServer(activeCredentials);
     requests.length = 0;
 });
 
 afterEach(async () => {
     await disconnectActiveServerConnection();
+    for (const rollback of credentialRollbacks.splice(0).reverse()) await rollback();
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     await resetServerReachabilitySupervisors();
     const { stopAllEndpointSupervisorsForTests } = await import('@/sync/runtime/connectivity/endpointSupervisorPool');
@@ -70,7 +76,7 @@ afterEach(async () => {
 async function addHome(url: string, accountId: string) {
     const home = await upsertServerProfile({ serverUrl: url, name: accountId });
     const token = createAccountTokenForTests(accountId);
-    credentials.set(home.serverUrl, { token });
+    await storeCredentials(home, token);
     return { ...home, token };
 }
 const noActiveFallback = async () => { throw new Error('must not substitute focused Home authority'); };
@@ -156,9 +162,9 @@ describe('createServerRequestWithServerScope', () => {
 
     it('keeps a same-Home request bound to the captured Account after stored credentials change', async () => {
         const accountAToken = createAccountTokenForTests('account-a');
-        credentials.set(activeHome.serverUrl, { token: accountAToken });
+        await storeCredentials(activeHome, accountAToken);
         const authority = await captureServerRequestAuthorityForServerAccountScope({ scope: { serverId: activeHome.id, accountId: 'account-a' }, activeRequest: noActiveFallback });
-        credentials.set(activeHome.serverUrl, { token: createAccountTokenForTests('account-b') });
+        await storeCredentials(activeHome, createAccountTokenForTests('account-b'));
         try { expect((await authority.request('/v1/sessions/history/messages', { method: 'GET' })).status).toBe(200); }
         finally { await authority.release(); }
         const sent = requests.find(({ url }) => url.endsWith('/v1/sessions/history/messages'));

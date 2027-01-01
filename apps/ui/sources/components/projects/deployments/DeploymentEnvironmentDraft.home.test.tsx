@@ -12,7 +12,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { lookedAfterByChoiceId } from '@happier-dev/plugin-ui/components';
+import { LookedAfterByField, lookedAfterByChoiceId } from '@happier-dev/plugin-ui/components';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -93,8 +93,9 @@ const REPOSITORY = {
   protocol: 'https',
 } as const;
 
-async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void>; custody?: 'broker'; signed?: 'available' | 'refused' }> = {}) {
-  const suffix = options.signed ? `signed-${options.signed}` : options.custody ? `broker-${machines.length}` : options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
+async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void>; custody?: 'broker'; signed?: 'available' | 'refused';
+  team?: 'manager' | 'member' }> = {}) {
+  const suffix = options.team ? `team-${options.team}-${options.custody ?? 'home'}-${machines.length}-${Platform.OS}` : options.signed ? `signed-${options.signed}` : options.custody ? `broker-${machines.length}` : options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
   const homeOrigin = `https://deploy-from-home-${suffix}.test`;
   const homeId = `srv_${(options.signed === 'available' ? '8' : options.signed ? '9' : '7').repeat(32)}`;
   const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: homeOrigin, accountId: 'alice',
@@ -111,8 +112,9 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   }
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
-  const pluginId = `com.example.home-draft-${suffix}`;
-  const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: options.create, emptyChoices: options.fresh });
+  const pluginId = options.team ? 'happier.deploy.vercel' : `com.example.home-draft-${suffix}`;
+  const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: options.create, emptyChoices: options.fresh,
+    ...(options.team ? { betaTargetKind: 'vercel' } : {}) });
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
     accountLifetime: account.accountLifetime, publishProjection: true });
@@ -129,8 +131,8 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
   homes.answer(serverId, 'GET /v1/projects/sources/source-app', { select: () => {
     sourceReads += 1;
-    return { body: { ok: true, canManage: true, source: {
-      id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+    return { body: { ok: true, canManage: options.team !== 'member', source: {
+      id: 'source-app', revision: 3, name: 'App', owner: options.team ? { kind: 'team', teamId: 'team-acme' } : { kind: 'account', accountId: 'alice' }, audience: [],
       createdByAccountId: 'alice', repository: REPOSITORY, defaultRef: options.pasted ? 'previous-default' : 'main',
     } } };
   } });
@@ -143,7 +145,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
   };
   homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: { resources: [savedKey] } });
-  let hostedBrokerEntry;
+  let hostedBrokerEntry: unknown;
   if (options.signed) {
     const custody = bindUiBrokerAccount(account);
     if (custody.kind !== 'bound') throw new Error(`Action custody is ${custody.kind}`);
@@ -267,6 +269,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   const actions = createDeploymentActions(account.accountLifetime, 'source-app');
   const deploy = vi.spyOn(actions, 'deploy');
   const frames: DeploymentDraftFrame[] = [];
+  const saved = vi.fn();
   const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
   const screen = await renderScreen(options.fresh ? <NewAppScreen serverId={serverId} onClose={() => {}} /> : options.discard ? (
     <NewAppDeploySteps serverId={serverId} lifetime={account.accountLifetime}
@@ -281,7 +284,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   ) : (
     <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app" phone={false} platformAvailable
       initialTargetKey={`${pluginId}/beta`} actions={actions}
-      steps={steps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+      steps={steps} onApprovalRequested={() => {}} onSaved={saved} onDiscard={() => {}} />
   ));
   const frame = () => frames[frames.length - 1]!;
   const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
@@ -292,7 +295,7 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
     account.dispose();
     storage.setState(previous);
   };
-  return { screen, frame, settle, editor, checks, optionReads, created, linked, deployed, deploy, provider, pluginId, sourceWrites,
+  return { screen, frame, settle, editor, checks, optionReads, created, saved, linked, deployed, deploy, provider, pluginId, sourceWrites,
     scope: account.accountLifetime.scope,
     get sourceReads() { return sourceReads; }, dispose };
 }
@@ -584,4 +587,70 @@ it('keeps an answering Machine as the place a platform deploys from, with the Ho
   } finally {
     await view.dispose();
   }
+});
+
+const deploysFrom = (view: Awaited<ReturnType<typeof openDraft>>) => view.screen.findAllByType(LookedAfterByField)
+  .find(node => node.props.testID === 'project-deployments.draft.deploysFrom');
+const homeCanRead = (view: Awaited<ReturnType<typeof openDraft>>) => view.screen.findHostByTestId('project-deployments.draft.homeCanRead');
+
+it('creates a Team Environment without a Machine only after the person chose the Home, then links it from the Environment', async () => {
+  const originalPlatform = Platform.OS;
+  Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+  const { Modal } = await import('@/modal');
+  const sheet = vi.spyOn(Modal, 'show').mockReturnValue('sheet');
+  const view = await openDraft([], { team: 'manager', custody: 'broker' });
+  try {
+    // Nothing is chosen for the Team: the place asks, and its platform isn't checked before the Environment exists.
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    expect(view.editor()).toBeUndefined();
+    await act(async () => view.frame().press());
+    await view.settle(() => expect(view.frame().step).toBe('configure'));
+    await view.settle(() => expect(deploysFrom(view)?.props.value).toBeNull());
+    expect(homeCanRead(view)).toBeNull();
+    expect(view.frame().primary.disabled).toBe(true);
+    expect(view.screen.findHostByTestId('project-deployments.platform.place')).toBeNull();
+
+    await act(async () => deploysFrom(view)!.props.onChange({ kind: 'home' }));
+    expect(homeCanRead(view)).not.toBeNull();
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    await act(async () => view.frame().press());
+    await view.settle(() => expect(view.saved, view.screen.getTextContent()).toHaveBeenCalledWith('home-env', expect.objectContaining({ projectSourceId: 'source-app' })));
+    expect(view.created).toHaveLength(1);
+    expect(DeploymentHostedEnvironmentCreateInputV1Schema.parse(view.created[0])).toMatchObject({ projectSourceId: 'source-app', controllerMachineId: null,
+      intendedPlatform: { pluginId: view.pluginId, localId: 'beta' } });
+    expect(view.checks).toEqual([]);
+    expect(view.linked).toEqual([]);
+    expect(sheet.mock.calls.at(-1)?.[0].props).toMatchObject({ initialTargetKey: `${view.pluginId}/beta`,
+      environment: { id: 'home-env', revision: 1, projectSourceId: 'source-app', controllerMachineId: null } });
+  } finally {
+    await view.dispose();
+    sheet.mockRestore();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+  }
+});
+
+it('creates nothing for a Team where this device could not link the platform afterwards', async () => {
+  const view = await openDraft([], { team: 'manager', custody: 'broker' });
+  try {
+    await view.settle(() => expect(view.frame().primary.disabled, view.screen.getTextContent()).toBe(false));
+    await act(async () => view.frame().press());
+    await view.settle(() => expect(deploysFrom(view)).toBeDefined());
+    await act(async () => deploysFrom(view)!.props.onChange({ kind: 'home' }));
+    await view.settle(() => expect(view.frame().waitingFor).toBe(t('projects.deployments.platformLink.brokerPilot.nativeOnly')));
+    expect(view.frame().primary.disabled).toBe(true);
+    expect(view.created).toEqual([]);
+  } finally { await view.dispose(); }
+});
+
+it.each([
+  { who: 'a member who does not manage the Project', team: 'member', custody: 'broker' },
+  { who: 'a manager on a Home that only keeps tokens itself', team: 'manager', custody: undefined },
+] as const)('offers $who of a Team no deploys without a Machine', async ({ team, custody }) => {
+  const view = await openDraft(['runtime'], { team, custody });
+  try {
+    await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId, view.screen.getTextContent()).toBe('runtime'));
+    await act(async () => view.frame().press());
+    expect(deploysFrom(view)).toBeUndefined();
+    expect(homeCanRead(view)).toBeNull();
+  } finally { await view.dispose(); }
 });

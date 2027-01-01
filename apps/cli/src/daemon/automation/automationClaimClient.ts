@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
@@ -11,6 +12,11 @@ import type {
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
 import { AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import {
+  AutomationV3WorkerSharedChartCheckNoticeRequestSchema,
+  automationSharedChartCheckNoticeHttpPath,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PRESSED_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -35,6 +41,9 @@ function authHeaders(token: string): Record<string, string> {
   };
 }
 
+const automationExecutionRunLifecycleSourcesResponseAnswer = answerReader(AutomationExecutionRunLifecycleSourcesResponseSchema);
+const automationV3WorkerExactAssignmentsResponseAnswer = answerReader(AutomationV3WorkerExactAssignmentsResponseSchema);
+const automationV3WorkerAssignmentsResponseAnswer = answerReader(AutomationV3WorkerAssignmentsResponseSchema);
 export type AutomationClaimClient = ReturnType<typeof createAutomationClaimClient>;
 
 export type AutomationLeaseRenewalProgress = Readonly<{
@@ -67,7 +76,6 @@ function toWorkerAssignmentResponseFromV3(
     ...(response.hasAdditionalAssignmentResidency === undefined ? {} : { hasAdditionalAssignmentResidency: response.hasAdditionalAssignmentResidency }),
     ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,
-    ...(response.legacyBackfillPending === undefined ? {} : { legacyBackfillPending: response.legacyBackfillPending }),
   };
 }
 
@@ -122,6 +130,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         }),
         recipeKind: response.run.recipeKind,
       executionInputEnvelope: response.run.executionInputEnvelope,
+      ...(response.run.workflowAdmission === undefined ? {} : { workflowAdmission: response.run.workflowAdmission }),
       ...(response.run.machineAdmission ? { machineAdmission: response.run.machineAdmission } : {}),
       ...(response.run.workflowAcceptedSnapshotEnvelope === undefined ? {} : {
         workflowAcceptedSnapshotEnvelope: response.run.workflowAcceptedSnapshotEnvelope,
@@ -129,9 +138,12 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.run.automationEvidenceEnvelope !== undefined
         ? { automationEvidenceEnvelope: response.run.automationEvidenceEnvelope }
         : {}),
+      ...(response.run.admittedSelectedSessionId === undefined ? {} : { admittedSelectedSessionId: response.run.admittedSelectedSessionId }),
       ...(response.run.triggerDefinitionEnvelope !== undefined
         ? { triggerDefinitionEnvelope: response.run.triggerDefinitionEnvelope }
         : {}),
+      ...(response.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: response.run.sharedChartCheckArtifactId } : {}),
+      ...(response.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
       triggerId: response.run.triggerId,
       ...(response.run.subject === undefined ? {} : { subject: response.run.subject }),
       cause: response.run.cause,
@@ -182,7 +194,7 @@ export function createAutomationClaimClient(params: {
   async function readAssignments(baseUrl: string, query: Readonly<{
     machineId: string;
     automationId?: string;
-    includeLegacyBackfillPending?: boolean;
+    includeLegacyBackfillPending?: false;
     includeRunLifecycleSources?: true;
     includeAdditionalAssignmentResidency?: true;
   }>, signal?: AbortSignal) {
@@ -202,7 +214,7 @@ export function createAutomationClaimClient(params: {
     signal?.throwIfAborted();
     try {
       const result = await axios.get(`${baseUrl}${path}`, { headers, params: { machineId }, signal, timeout: 15_000 });
-      return AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources;
+      return automationExecutionRunLifecycleSourcesResponseAnswer.parse(result.data).sources;
     } catch (error) {
       // Supported older servers lack this additive source endpoint.
       if (axios.isAxiosError(error) && error.response?.status === 404) return [];
@@ -216,9 +228,20 @@ export function createAutomationClaimClient(params: {
     },
     async fetchAssignment(machineId: string, automationId: string, signal: AbortSignal) {
       const response = await readAssignments(readBaseUrl(), { machineId, automationId }, signal);
-      return AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data).assignments.find(
+      return automationV3WorkerExactAssignmentsResponseAnswer.parse(response.data).assignments.find(
         row => row.automationId === automationId && row.machineId === machineId,
       );
+    },
+    async tellSharedChartCheckRecipients(input: Readonly<{
+      machineId: string; runId: string; attempt: number; kind: SharedChartCheckOccurrenceKindV1; signal?: AbortSignal;
+    }>): Promise<void> {
+      input.signal?.throwIfAborted();
+      const path = automationSharedChartCheckNoticeHttpPath(input.runId);
+      const body = AutomationV3WorkerSharedChartCheckNoticeRequestSchema.parse({
+        machineId: input.machineId, attempt: input.attempt, kind: input.kind,
+      });
+      const headers = await workerHeaders({ method: 'POST', path, body });
+      await axios.post(`${readBaseUrl()}${path}`, body, { headers, signal: input.signal, timeout: 0 });
     },
     async reportRequesterCustodyUnavailable(input: Readonly<{ machineId: string; runId: string }>): Promise<void> {
       const path = `/v3/automations/runs/${encodeURIComponent(input.runId)}/requester-custody-unavailable`;
@@ -227,18 +250,19 @@ export function createAutomationClaimClient(params: {
     },
     async fetchAssignments(
       machineId: string,
-      options?: Readonly<{ signal?: AbortSignal; includeLegacyBackfillPending?: boolean }>,
+      options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AutomationWorkerAssignmentsResponse> {
-      const { signal, includeLegacyBackfillPending } = options ?? {};
+      const { signal } = options ?? {};
       signal?.throwIfAborted();
       const baseUrl = readBaseUrl();
       const response = await readAssignments(baseUrl, {
         machineId,
         includeRunLifecycleSources: true,
         includeAdditionalAssignmentResidency: true,
-        ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }),
+        // Home still runs the legacy probe when this option is omitted.
+        includeLegacyBackfillPending: false,
       }, signal);
-      const projection = AutomationV3WorkerAssignmentsResponseSchema.parse(response.data);
+      const projection = automationV3WorkerAssignmentsResponseAnswer.parse(response.data);
       const runLifecycleSources = projection.runLifecycleSources ?? await readRunLifecycleSources(baseUrl, machineId, signal);
       signal?.throwIfAborted();
       return { ...toWorkerAssignmentResponseFromV3(projection), runLifecycleSources };
@@ -251,7 +275,7 @@ export function createAutomationClaimClient(params: {
       const response = await axios.post<unknown>(`${baseUrl}${path}`, body, {
         headers: await workerHeaders({ method: 'POST', path, body }), signal, timeout: 15_000,
       });
-      if (!AutomationExecutionRunLifecycleReportResponseSchema.parse(response.data).consumed) throw new Error('run_source_admission_ineligible');
+      if (!answerReader(AutomationExecutionRunLifecycleReportResponseSchema).parse(response.data).consumed) throw new Error('run_source_admission_ineligible');
     },
 
     async claimRun(paramsClaim: AutomationV3WorkerClaimRequest & { leaseDurationMs: number }): Promise<AutomationClaimRunResponse> {
@@ -273,7 +297,7 @@ export function createAutomationClaimClient(params: {
         if (!isAmbiguousAutomationClaimTransportFailure(error)) throw error;
         return await postClaim();
       });
-      return toWorkerClaimResponse(AutomationV3WorkerClaimResponseSchema.parse(response.data));
+      return toWorkerClaimResponse(answerReader(AutomationV3WorkerClaimResponseSchema).parse(response.data));
     },
 
     async heartbeatRun(paramsHeartbeat: {
@@ -342,7 +366,7 @@ export function createAutomationClaimClient(params: {
         progress = { ...progress, stage: 'response_decode', stageStartedAtMs: decodeStartedAtMs,
           httpDurationMs: decodeStartedAtMs - httpStartedAtMs };
         observeProgress();
-        const { leaseExpiresAt } = AutomationV3WorkerHeartbeatResponseSchema.parse(response.data);
+        const { leaseExpiresAt } = answerReader(AutomationV3WorkerHeartbeatResponseSchema).parse(response.data);
         remainingBudgetMs();
         if (leaseExpiresAt === null) throw new Error('automation_claim_lease_unavailable');
         return leaseExpiresAt;
@@ -377,7 +401,7 @@ export function createAutomationClaimClient(params: {
       const response = await axios.post(`${baseUrl}${path}`, body, {
         headers: await workerHeaders({ method: 'POST', path, body }), timeout: 15_000,
       });
-      return AutomationV3WorkerStartResponseSchema.parse(response.data).accountCurrentness;
+      return answerReader(AutomationV3WorkerStartResponseSchema).parse(response.data).accountCurrentness;
     },
 
     async succeedRun(paramsSucceed: {
@@ -444,6 +468,7 @@ export function createAutomationClaimClient(params: {
       producedSessionId?: string | null;
       errorCode: string;
       terminalState?: 'skipped';
+      spendingLimitPausedUntil?: number;
       pressedWorkflowRun?: boolean;
       /** Current private failure envelope. */
       errorDetailEnvelope: string | null;
@@ -465,6 +490,8 @@ export function createAutomationClaimClient(params: {
         ...(paramsFail.producedSessionId === undefined ? {} : { producedSessionId: paramsFail.producedSessionId }),
         errorCode: paramsFail.errorCode,
         ...(paramsFail.terminalState !== undefined ? { terminalState: paramsFail.terminalState } : {}),
+        ...(paramsFail.spendingLimitPausedUntil !== undefined
+          ? { spendingLimitPausedUntil: paramsFail.spendingLimitPausedUntil } : {}),
         errorDetailEnvelope: paramsFail.errorDetailEnvelope,
       };
       await axios.post(

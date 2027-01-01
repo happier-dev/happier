@@ -14,11 +14,14 @@ const isCliDistIntegrityProbe = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE ===
 
 async function initializeCliHomeReleaseRing(): Promise<boolean> {
   try {
-    const [{ setHappyHomeReleaseRing }, { readCliProcessReleaseRing }] = await Promise.all([
+    const [{ setHappyHomeReleaseRing }, { readCliProcessReleaseRing }, { discardForeignAlphaRuntimeContext }] = await Promise.all([
       import('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'),
       import('./cli/runtime/publicReleaseChannel'),
+      import('./configuration/resolveCliHappyHomeDir'),
     ]);
-    setHappyHomeReleaseRing(readCliProcessReleaseRing());
+    const ring = readCliProcessReleaseRing();
+    discardForeignAlphaRuntimeContext(process.env, ring);
+    setHappyHomeReleaseRing(ring);
     return true;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
@@ -36,17 +39,18 @@ function runProgram(): void {
       if (args.length !== 2 && !fullInstallation) throw new Error('installation_public_key_arguments_invalid');
       const { readOrCreateInstallationIdentity } = await import('./daemon/identity/store');
       const installation = await readOrCreateInstallationIdentity();
+      const { readInstallationMlDsa65PublicKey } = await import('./daemon/identity/readInstallationMlDsa65PublicKey');
       if (fullInstallation) {
         const { readInstallationXWingPublicKey } = await import('./daemon/identity/readInstallationXWingPublicKey');
         const { MachineInstallationPublicFactsV1Schema } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
         const facts = MachineInstallationPublicFactsV1Schema.parse({
           installationId: installation.installationId,
-          installationEd25519Pk: installation.publicKey,
+          installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
           installationXWingPk: await readInstallationXWingPublicKey(installation),
         });
         process.stdout.write(`${JSON.stringify(facts)}\n`);
       } else {
-        process.stdout.write(`${installation.publicKey}\n`);
+        process.stdout.write(`${readInstallationMlDsa65PublicKey(installation)}\n`);
       }
     })().catch(() => { process.stderr.write('installation_public_key_unavailable\n'); process.exitCode = 1; });
   } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'effect-internal') {

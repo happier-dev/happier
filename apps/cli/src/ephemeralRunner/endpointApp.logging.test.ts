@@ -1,10 +1,10 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -49,7 +49,7 @@ describe('ephemeral Runner logging custody', () => {
     }
     foreignDirectory.path = wrapper;
     const activationFilePath = join(root, 'happier-runner.activation.json');
-    const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
+    const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(71));
     const authoringCommitment = encodeBase64(new Uint8Array(32).fill(73), 'base64url');
     const artifactTarget = runnerArtifactTargetForPlatform({
       os: process.platform === 'win32' ? 'windows' : process.platform,

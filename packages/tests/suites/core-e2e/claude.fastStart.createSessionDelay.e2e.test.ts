@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
-import { currentSessionContentHeaders, fetchMessagesSince, fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
+import { currentSessionContentHeaders, fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
 import {
@@ -16,7 +16,13 @@ import {
   fakeClaudeFixturePath,
   waitForFakeClaudeInvocation,
 } from '../../src/testkit/fakeClaude';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import {
+  fetchEncryptedTranscriptMessagesPage,
+  MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
+} from '../../../../apps/cli/src/session/replay/fetchEncryptedTranscriptMessages';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { readDaemonDiagnostics, startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRecordingProxy';
@@ -57,7 +63,7 @@ describe('core e2e: foreground Claude attachment', () => {
     await mkdir(cliHome, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
 
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'legacy' });
+    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'dataKey' });
 
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeLog = resolve(join(testDir, 'fake-claude.jsonl'));
@@ -131,6 +137,7 @@ describe('core e2e: foreground Claude attachment', () => {
   it.each([
     { mode: 'e2ee', recovery: 'lost-receipt' },
     { mode: 'plain', recovery: 'second-outage' },
+    { mode: 'plain', recovery: 'refused-unread-inventory' },
     { mode: 'e2ee', recovery: 'end' },
     { mode: 'e2ee', recovery: 'first-start-online' },
     { mode: 'e2ee', recovery: 'acp' },
@@ -141,6 +148,7 @@ describe('core e2e: foreground Claude attachment', () => {
     await mkdir(workspaceDir);
     await mkdir(cliHome);
     const acp = recovery === 'acp';
+    const unreadInventory = recovery === 'refused-unread-inventory';
     const gemini = join(testDir, 'gemini');
     if (acp) {
       const fixture = fileURLToPath(new URL('../../fixtures/acp-stub-provider/acp-stub-provider.mjs', import.meta.url));
@@ -176,6 +184,12 @@ describe('core e2e: foreground Claude attachment', () => {
     const recorder = await startHttpRequestRecordingProxy({
       targetBaseUrl: home,
       captureRequestBody: isSessionCreate,
+      ...(unreadInventory ? { rewriteResponseBody: {
+        when: request => request.method === 'GET'
+          && request.path === '/v1/account/entity-rows/prompt-library',
+        statusCode: 503,
+        rewrite: () => JSON.stringify({ error: 'unavailable' }),
+      } } : {}),
       beforeForwardResponse(request) {
         if (recovery === 'lost-receipt' && !lostReceipt && isSessionCreate(request)
           && request.statusCode !== null && request.statusCode >= 200 && request.statusCode < 300) {
@@ -193,7 +207,7 @@ describe('core e2e: foreground Claude attachment', () => {
     };
     const account = mode === 'plain'
       ? { auth: await createTestAuth(home, { allowPlain: true }), mode: 'tokenOnly' as const }
-      : { auth: await createTestAuth(home), mode: 'legacy' as const };
+      : { auth: await createTestAuth(home), mode: 'dataKey' as const };
     const { auth } = account;
     await seedCliAuthForTestAccount({ cliHome, serverUrl: proxy.baseUrl, ...account });
     const env: NodeJS.ProcessEnv = {
@@ -220,6 +234,15 @@ describe('core e2e: foreground Claude attachment', () => {
       testDir, happyHomeDir: cliHome, env, cliLaunchSpec: cli,
       requireMachineControlReady: !firstStartOnline,
     });
+    if (!firstStartOnline && !unreadInventory) {
+      const readFromHome = (path: string) => recorder.entries().some(request => request.method === 'GET'
+        && request.path === path && request.statusCode === 200 && request.endedAtMs !== null);
+      await waitFor(() => readFromHome('/v1/account/entity-rows/prompt-library')
+        && (acp || readFromHome('/v1/account/plugin-settings/happier.agent.claude')), {
+        timeoutMs: 30_000,
+        context: 'Home has answered the daemon’s Account prompt inventory and Claude settings reads before transport is cut',
+      });
+    }
     if (!firstStartOnline) proxy.interrupt();
     const { spawn } = await import('@homebridge/node-pty-prebuilt-multiarch');
     const terminal = spawn(cli.command, [...cli.args, acp ? 'gemini' : 'claude', ...(firstStartOnline ? [] : ['--auth', 'native'])], {
@@ -234,11 +257,38 @@ describe('core e2e: foreground Claude attachment', () => {
     terminal.onData(chunk => { screen += chunk; });
     terminal.onExit(event => { exitCode = event.exitCode; });
     onTestFinished(() => { if (exitCode === undefined) terminal.kill(); });
-    const terminalReady = acp ? 'Logs only: this terminal cannot send prompts.' : 'Try "refactor <filepath>"';
-    await waitFor(() => exitCode !== undefined || screen.includes(terminalReady), {
-      timeoutMs: 90_000,
-      context: 'the first native terminal prompt opens',
-    });
+    const readStartupPhases = async () => {
+      const logsDir = join(cliHome, 'logs');
+      const logs = await readdir(logsDir).catch(() => []);
+      const phaseTails = await Promise.all(logs.filter(name => name.endsWith('.log') && !name.endsWith('-daemon.log'))
+        .map(async name => {
+          const content = await readFile(join(logsDir, name), 'utf8').catch(() => '');
+          return content.split('\n').filter(line => line.includes('Startup phase'));
+        }));
+      return phaseTails.flat();
+    };
+    try {
+      // Ink holds the logs-only frame in CI. The foreground Host records this phase
+      // after opening the Agent and preparing its terminal presentation.
+      await waitFor(async () => exitCode !== undefined || (acp
+        ? (await readStartupPhases()).some(line => line.includes('[Gemini] Startup phase {"phase":"startup_presentation"'))
+        : screen.includes('Try "refactor <filepath>"')), {
+        timeoutMs: 90_000,
+        context: 'the foreground Agent opens and is ready to present or reports a refusal',
+      });
+    } catch (error) {
+      const diagnostics = await readDaemonDiagnostics(daemon);
+      const phaseTails = (await readStartupPhases()).slice(-4);
+      throw new Error(`The terminal did not settle: ${screen}
+Startup phases: ${phaseTails.filter(Boolean).join('\n') || 'no Host startup phase recorded'}
+${diagnostics.internal ?? diagnostics.stderr ?? ''}`, { cause: error });
+    }
+    if (unreadInventory) {
+      expect(exitCode).toBe(1);
+      expect(screen).toMatch(/preparation_pending.*unavailable|context_source_unavailable: Account prompt inventory could not be (?:reached|read)/s);
+      expect((await fetchSessionsV2(home, auth.token, { limit: 2 })).sessions).toHaveLength(0);
+      return;
+    }
     if (exitCode !== undefined) {
       const diagnostics = await readDaemonDiagnostics(daemon);
       throw new Error(`The terminal exited before local input (exit ${exitCode}): ${screen}
@@ -299,10 +349,8 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
       });
     }
 
-    const credentials = {
-      token: auth.token,
-      encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: auth.accountSigningSeed },
-    };
+    const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials(account));
+    if (!credentials) throw new Error('Home outage fixture credentials could not be decoded');
     const transcript = async (id: string) => {
       const { crypto } = await openSessionForRead({
         rawSession: await fetchSessionV2(home, auth.token, id),
@@ -310,12 +358,25 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
         credentials,
       });
       if (!crypto) throw new Error('Expected the Session transcript to be readable');
-      return (await fetchMessagesSince({ baseUrl: home, token: auth.token, sessionId: id, afterSeq: 0 }))
-        .map(row => JSON.stringify(openSessionMessageContent({ ...crypto, content: row.content })) ?? '');
+      return await runWithServerHttpBaseUrl(home, async () => {
+        const transcript: string[] = [];
+        let afterSeq: number | null = 0;
+        while (afterSeq !== null) {
+          const page: Awaited<ReturnType<typeof fetchEncryptedTranscriptMessagesPage>> = await fetchEncryptedTranscriptMessagesPage({
+            token: auth.token, sessionId: id, afterSeq, limit: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
+          });
+          transcript.push(...page.messages.map(row =>
+            JSON.stringify(openSessionMessageContent({ ...crypto,
+              content: row.content as Parameters<typeof openSessionMessageContent>[0]['content'] })) ?? ''));
+          afterSeq = page.nextAfterSeq;
+        }
+        return transcript;
+      });
     };
     if (acp) {
       await sendUserMessage({
         fixture: { serverBaseUrl: home, auth, accountSecret: auth.accountSigningSeed },
+        credentials,
         sessionId,
         text: 'Send a reply after reconnect',
       });
@@ -349,6 +410,7 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
     } else {
       await sendUserMessage({
         fixture: { serverBaseUrl: home, auth, accountSecret: auth.accountSigningSeed },
+        credentials,
         sessionId,
         text: third,
       });

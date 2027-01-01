@@ -323,7 +323,7 @@ export function renderPublicApiComparisonSummary(analysis) {
 
 /** @param {string[]} args @param {string | undefined} cwd */
 function git(args, cwd) {
-  const result = spawnSync('git', args, { encoding: 'utf8', cwd });
+  const result = spawnSync('git', args, { encoding: 'utf8', cwd, maxBuffer: Infinity });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(String(result.stderr || result.stdout || '').trim());
   return String(result.stdout ?? '');

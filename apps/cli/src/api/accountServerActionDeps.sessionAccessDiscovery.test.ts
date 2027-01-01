@@ -19,8 +19,8 @@ describe('Session access discovery HTTP adapter', () => {
   afterEach(async () => { restore(); await app.close(); });
 
   it.each([
-    { name: 'strict refusal', payload: { error: 'credential_scope_denied', requestId: 'refused-request' }, requestId: 'refused-request' },
-    { name: 'extended refusal', payload: { error: 'credential_scope_denied', requestId: 'refused-request', unknown: true }, requestId: undefined },
+    { name: 'scope refusal', payload: { error: 'credential_scope_denied', requestId: 'refused-request' }, requestId: 'refused-request' },
+    { name: 'extended refusal', payload: { error: 'credential_scope_denied', requestId: 'refused-request', unknown: true }, requestId: 'refused-request' },
   ])('preserves the typed Home scope refusal and validates its metadata ($name)', async ({ payload, requestId }) => {
     app.post('/v2/sessions/access-candidates/inspect', async (_request, reply) => reply.code(403).send(payload));
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({

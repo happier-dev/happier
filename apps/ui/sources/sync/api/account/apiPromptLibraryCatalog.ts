@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -29,6 +30,11 @@ import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/sa
 import { createScopedResolutionSingleFlight, type ScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
+
+const promptRowsListAnswer = answerReader(PromptLibraryRowsListResponseV1Schema);
+const promptRowReadAnswer = answerReader(PromptLibraryRowReadResponseV1Schema);
+const promptRowMutationAnswer = answerReader(PromptLibraryRowMutationResponseV1Schema);
+const promptRowsInitializationAnswer = answerReader(PromptLibraryRowsInitializationResponseV1Schema);
 
 export type PromptLibraryAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 export type PromptLibraryRowMutationResponseV1 = ReturnType<typeof PromptLibraryRowMutationResponseV1Schema.parse>;
@@ -148,7 +154,7 @@ function readCatalogResource<T>(context: PromptLibraryAccountContext, path: stri
 }
 function readRows(context: PromptLibraryAccountContext, signal?: AbortSignal, keys?: readonly PromptLibraryCatalogKeyV1[]) {
     const path = keys ? `${PROMPT_LIBRARY_ROWS_ROUTE_V1}?keys=${encodeURIComponent(keys.join(','))}` : PROMPT_LIBRARY_ROWS_ROUTE_V1;
-    return readCatalogResource(context, path, PromptLibraryRowsListResponseV1Schema.parse, catalogReads, signal);
+    return readCatalogResource(context, path, promptRowsListAnswer.parse, catalogReads, signal);
 }
 async function readPromptLibraryRetainedSource(context: PromptLibraryAccountContext, mode: 'plain' | 'e2ee', signal?: AbortSignal) {
     const source = await readCurrentAccountSettingsRawSnapshot(context.accountLifetime.scope, {
@@ -232,7 +238,7 @@ export type PromptLibraryRecordWriteInput = Readonly<{ record: PromptLibraryReco
 export async function readPromptLibraryRowInContext(context: PromptLibraryAccountContext, key: PromptLibraryCatalogKeyV1,
     signal?: AbortSignal) {
     return readCatalogResource(context, `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${encodeURIComponent(key)}`,
-        PromptLibraryRowReadResponseV1Schema.parse, rowReads, signal);
+        promptRowReadAnswer.parse, rowReads, signal);
 }
 
 type PromptLibraryCatalogRowsReadOptions = Readonly<{ signal?: AbortSignal; activateMissing?: true }>;
@@ -352,7 +358,7 @@ async function initializePromptLibraryRecordsInContext(context: PromptLibraryAcc
     } catch (error) {
         throw new PromptLibraryRowOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error);
     } finally { invalidatePromptLibraryReads(context); }
-    const parsed = PromptLibraryRowsInitializationResponseV1Schema.safeParse(await response.json().catch(() => null));
+    const parsed = promptRowsInitializationAnswer.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new PromptLibraryRowOperationError(response.ok ? 'outcome_unknown' : `prompt_library_row_http_${response.status}`);
     return parsed.data;
 }
@@ -382,7 +388,7 @@ export function writePromptLibraryRecordInContext(context: PromptLibraryAccountC
         } catch (error) {
             throw new PromptLibraryRowOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error);
         } finally { invalidatePromptLibraryReads(context); }
-        const parsed = PromptLibraryRowMutationResponseV1Schema.safeParse(await response.json().catch(() => null));
+        const parsed = promptRowMutationAnswer.safeParse(await response.json().catch(() => null));
         if (!parsed.success) throw new PromptLibraryRowOperationError(response.ok ? 'outcome_unknown' : `prompt_library_row_http_${response.status}`);
         return parsed.data;
     })();

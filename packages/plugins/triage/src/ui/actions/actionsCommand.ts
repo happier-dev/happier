@@ -148,6 +148,7 @@ export function readTriageActionsProjectionV1(
     availability: TriageReadActionsResultV1['availability'];
     actions: TriageReadActionsResultV1['actions'];
     shippedFix?: true;
+    taskDefaults?: TriageReadActionsResultV1['taskDefaults'];
   }>,
 ): TriageActionsReadV1 {
   if (projection.availability === 'unavailable') {
@@ -156,6 +157,7 @@ export function readTriageActionsProjectionV1(
   return { kind: projection.availability,
     ...(projection.shippedFix ? { shippedFix: true as const } : {}), value: { v: 1,
     actions: appendMissingTriageDefaultActionsV1(projection.actions),
+    ...(projection.taskDefaults === undefined ? {} : { taskDefaults: projection.taskDefaults }),
   } };
 }
 
@@ -166,6 +168,7 @@ export type TriageActionEditorDraftV1 = Readonly<{
   appliesTo: readonly TriageActionV1['appliesTo'][number][];
   profileId: string | null;
   workspaceMode: TriageActionV1['workspaceMode'];
+  takesTask?: boolean | undefined;
   /** Writer-owned seed state; never projected onto the mutation wire. */
   hasSeededFallbackInstruction: boolean;
   target: TriageActionMutableTargetV1;
@@ -181,6 +184,7 @@ function draftWire(draft: TriageActionEditorDraftV1): Omit<
     appliesTo: [...draft.appliesTo],
     profileId: draft.profileId,
     workspaceMode: draft.workspaceMode,
+    ...(draft.takesTask === undefined ? {} : { takesTask: draft.takesTask }),
     target: draft.target.kind === 'reviewStart'
       ? {
         kind: 'reviewStart',

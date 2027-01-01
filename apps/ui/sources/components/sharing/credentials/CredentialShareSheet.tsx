@@ -63,6 +63,8 @@ function createCredentialShareAdapter(
   accounts: string | null,
   /** Using it through the holding machine gives members nothing, so that level says why. */
   ownLoginOnly: boolean,
+  /** People who get the value only when the sharer shares it with them, as the Home counts them. */
+  waitingPeople: ReadonlyMap<string, number>,
   details: React.RefObject<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>,
 ): ShareSheetAdapter {
   const ownLogin = credentialBrokeredSourceUseMessage(sharedAccountService(source));
@@ -80,6 +82,12 @@ function createCredentialShareAdapter(
       edit: { label: t('shareSheet.credentials.levels.giveValue'), help: t('shareSheet.credentials.help.value') },
     },
     showsLevelLock: (row) => row.level.kind === 'locked',
+    // A row this sheet wrote nothing for says why without being opened.
+    principalTags: (principal, row) => {
+      if (row?.level.kind === 'locked' && row.level.unchosen && row.operation.kind === 'idle') return [row.level.reason.message];
+      const count = row?.level.value === 'edit' ? waitingPeople.get(principal.key) ?? 0 : 0;
+      return count > 0 ? [t('teams.credentials.share.valueWaiting', { count })] : [];
+    },
     renderGrantDetails: (row, context) => details.current?.(row, context) ?? null,
   };
 }
@@ -192,7 +200,7 @@ function CredentialShareModal(
     // Accounts somebody shared with this person stay in the Pool but aren't theirs to share.
     borrowed > 0 ? `${t('teams.credentials.create.poolAccounts', { count: borrowed })}: ${t('teams.credentials.share.accountBorrowed')}` : null,
   ].filter(Boolean).join('\n');
-  const adapter = React.useMemo(() => createCredentialShareAdapter(source, accountNames, ownLoginOnly, details), [accountNames, ownLoginOnly, source]);
+  const adapter = React.useMemo(() => createCredentialShareAdapter(source, accountNames, ownLoginOnly, controller.waitingPeople, details), [accountNames, controller.waitingPeople, ownLoginOnly, source]);
   const directoryRef = React.useRef(directory);
   directoryRef.current = directory;
   const actions = React.useMemo<ShareSheetActions>(() => ({

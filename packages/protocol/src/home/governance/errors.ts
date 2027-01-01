@@ -39,6 +39,9 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   /** The submitted policy is structurally or referentially unusable. */
   'home_policy_invalid',
   'managed_default_machine_not_member_usable',
+  'setting_declaration_unavailable',
+  'setting_target_mismatch',
+  'invalid_setting_value',
   /**
    * The patch lets anyone create an account and did not carry
    * `confirmWidening: true`. Nothing was written; confirm and resend.
@@ -182,6 +185,9 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   invalid_home_input: 400,
   home_policy_invalid: 400,
   managed_default_machine_not_member_usable: 400,
+  setting_declaration_unavailable: 400,
+  setting_target_mismatch: 400,
+  invalid_setting_value: 400,
   invalid_home_cursor: 400,
   home_billing_invalid_plan: 400,
   home_billing_invalid_meter: 400,

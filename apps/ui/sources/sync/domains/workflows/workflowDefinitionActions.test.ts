@@ -62,6 +62,35 @@ beforeEach(async () => {
 afterEach(async () => { await home.reset(); storage.setState(previous); publishAppliedActiveServerSnapshot(applied, available); });
 
 describe('workflow definition Action client through Account Artifact storage', () => {
+    it('reopens the same assignment Workflow after concurrent enable, editing and recreation', async () => {
+        const { readOrCreateAssignmentWorkflow } = await import('@/components/automations/editor/readOrCreateAssignmentWorkflow');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the signed-in Account');
+        const options = { accountLifetime, title: 'Fix issues given to me' };
+        await expect(readOrCreateAssignmentWorkflow(options)).resolves.toBeNull();
+        expect(home.requestsFor('/v1/artifacts').filter(request => request.method === 'POST')).toHaveLength(0);
+
+        const create = () => readOrCreateAssignmentWorkflow({ ...options, create: true });
+        const [first, second] = await Promise.all([create(), create()]);
+        if (!first) throw new Error('Expected a saved assignment Workflow');
+        expect(second).toEqual(first);
+        const saved = await getWorkflowDefinition({ definitionId: first.workflow });
+        expect(saved.metadata.title).toBe(options.title);
+        const editedTitle = 'My agent fixes assigned issues';
+        await updateWorkflowDefinition({
+            definitionId: first.workflow, expectedRevision: saved.revision,
+            definition: saved.definition, metadata: { ...saved.metadata, title: editedTitle },
+        });
+        await expect(create()).resolves.toEqual(first);
+        expect((await getWorkflowDefinition({ definitionId: first.workflow })).metadata.title).toBe(editedTitle);
+
+        await deleteWorkflowDefinition({ definitionId: first.workflow, confirmed: true });
+        await expect(readOrCreateAssignmentWorkflow(options)).resolves.toBeNull();
+        await expect(create()).resolves.toEqual(first);
+        expect((await getWorkflowDefinition({ definitionId: first.workflow })).metadata.title).toBe(options.title);
+    });
+
     it('sends a Team destination on the ordinary Workflow create Action', async () => {
         const owner = { kind: 'team', teamId: 'release-team' } as const;
         home.answer(serverId, 'POST /v1/artifacts', { select: input => {

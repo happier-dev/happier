@@ -1047,7 +1047,8 @@ export function useNewSessionComposerDocument(params: Readonly<{
     );
     const attachmentRowItems = React.useMemo(() => projectComposerAttachmentRowItems({
         attachments: [...attachmentViews, ...pendingAttachmentViews].filter(view => params.headAttachmentKey === undefined
-            || view.key !== params.headAttachmentKey || view.availability.status !== 'ready'),
+            || view.key !== params.headAttachmentKey
+            || (attachmentReadiness.status === 'unavailable' && view.availability.status !== 'ready')),
         // Mirrors this scope's `ComposerSnapshotV1.state.editable`: readiness
         // only gates submit, so an unavailable pending seed remains removable.
         ...(isNewSessionComposerEditable({
@@ -1067,6 +1068,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
         composerPluginPresentation.resolveAttachmentInteraction,
         params.composerAttachmentEntriesById,
         params.headAttachmentKey,
+        attachmentReadiness.status,
         removeAttachment,
     ]);
 

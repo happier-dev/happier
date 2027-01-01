@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, flushHookEffects, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { installPromptStacksCommonModuleMocks } from '@/components/settings/prompts/stacks/promptStacksScreenTestHelpers';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -42,6 +43,8 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { ProjectContextBody } = await import('./ProjectContextBody');
+const { useProjectContext } = await import('./useProjectContext');
+const { useReviewLeaveKind } = await import('@/components/reviews/oneByOne/useReviewLeaveKind');
 const { ProjectMemoryBody } = await import('../memory/ProjectMemoryBody');
 const { PromptStackDocumentMenu } = await import('@/components/settings/prompts/stacks/PromptStackDocumentMenu');
 const baseline = storage.getState();
@@ -63,6 +66,10 @@ const entry = (id: string, artifactId: string) => ({ id, ref: { kind: 'doc' as c
 const artifact = (id: string, kind: string, title: string) => ({ id, title, headerVersion: 1, bodyVersion: 1, ownerAccountId: scope.accountId,
     access: 'owner' as const, header: { kind, title }, body: null, createdAt: 1, updatedAt: 1, seq: 1, isDecrypted: true as const });
 
+const leftFinding = { rowId: 'finding', decision: 'reject', fixed: false, finding: {
+    id: 'finding', title: 'Mixed spelling in internal notes', summary: 'Two spellings', severity: 'nit', category: 'style',
+} } as const;
+
 describe('ProjectContextBody', () => {
     beforeEach(({ signal }) => {
         caseSignal = signal;
@@ -76,6 +83,244 @@ describe('ProjectContextBody', () => {
                 value: { promptStack: [entry('memory-entry', 'memory-1'), entry('guide-entry', 'guide-1'), entry('gone-entry', 'gone-1')] } }],
             revisionsByPhysicalKey: {} });
         storage.getState().applyArtifacts([artifact('memory-1', 'memory_doc.v1', 'Project memory'), artifact('guide-1', 'prompt_doc.v2', 'API style guide')]);
+    });
+
+    it('appends to the designated review document, preserving a concurrent edit and ignoring a repeated line', async () => {
+        const serverUrl = 'https://project-review-instructions.test';
+        const serverId = await homes.addHome({ name: 'Project review instructions', serverUrl, accountId: scope.accountId });
+        const capturedScope = { serverId, accountId: scope.accountId };
+        storage.setState({ settingsScope: capturedScope, profileScope: capturedScope });
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 2 });
+        const project = { ...workspaceRef, serverId };
+        const target = entry(REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, 'designated-doc');
+        storage.getState().activateProjectAccountRowsScope(capturedScope);
+        storage.getState().applyProjectAccountRowsForScope(capturedScope, {
+            scope: capturedScope, status: 'ready', coverage: 'complete', workspaceRefs: [project], relationships: [],
+            organizations: [{ key: { kind: 'project-organization', serverId, projectKey: project.projectKey }, revision: 1,
+                value: { promptStack: [entry('other-context', 'same-title'), target] } }], revisionsByPhysicalKey: {},
+        });
+        const artifacts = homes.artifacts(serverId);
+        const promptBody = (markdown: string) => encodePlainArtifactStoredContent({
+            body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }),
+        });
+        for (const [id, title, markdown] of [
+            ['same-title', 'Review instructions', 'Unrelated context'],
+            ['designated-doc', 'Renamed instructions', 'Original line.'],
+        ]) {
+            artifacts.replaceStoredRow({ id, ownerAccountId: scope.accountId, access: 'owner',
+                encryptionMode: 'plain', publicAudience: 'none', header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title }),
+                body: promptBody(markdown), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1, seq: 1 });
+        }
+        const { withUiPromptLibraryArtifactStore } = await import('@/sync/ops/promptLibrary/promptLibraryArtifactStore');
+        const { readPromptDocInLibrary } = await import('@happier-dev/protocol/prompts/library/promptLibraryActionOperations');
+        const read = (artifactId: string) => withUiPromptLibraryArtifactStore(
+            store => readPromptDocInLibrary({ store, artifactId }), { serverId, expectedAccountId: scope.accountId },
+        );
+        await expect(read('designated-doc')).resolves.toMatchObject({ ok: true, markdown: 'Original line.' });
+        artifacts.beforeNextUpdate(async () => {
+            const row = artifacts.read('designated-doc');
+            if (!row) throw new Error('Review instructions fixture disappeared');
+            artifacts.replaceStoredRow({ ...row, body: promptBody('Original line.\nOther author.'), bodyVersion: 2, seq: 2 });
+        });
+
+        const hook = await renderHook(() => useProjectContext(project, { reviewInstructions: true }));
+        await settled(() => expect(hook.getCurrent().reviewInstructions).toMatchObject({ layer: 'personal', status: 'ready' }));
+        const instructions = hook.getCurrent().reviewInstructions;
+        if (instructions?.status !== 'ready') throw new Error('Project review instructions are unavailable');
+        await act(async () => {
+            await expect(instructions.append('  Leave spelling in internal notes.  ')).resolves.toEqual({ kind: 'saved' });
+            await expect(instructions.append('Leave spelling in internal notes.')).resolves.toEqual({ kind: 'saved' });
+        });
+        await expect(read('designated-doc')).resolves.toMatchObject({ ok: true, title: 'Renamed instructions',
+            markdown: 'Original line.\nOther author.\nLeave spelling in internal notes.', revision: { bodyVersion: 3 } });
+        await expect(read('same-title')).resolves.toMatchObject({ ok: true, markdown: 'Unrelated context', revision: { bodyVersion: 1 } });
+
+        const row = leftFinding;
+        const card = await renderHook(input => useReviewLeaveKind(input), {
+            initialProps: { workspaceRef: project, row } as Parameters<typeof useReviewLeaveKind>[0],
+        });
+        await settled(() => expect(card.getCurrent()).toMatchObject({ status: 'ready', offered: true, layer: 'personal' }));
+        const preview = card.getCurrent();
+        if (preview.status !== 'ready') throw new Error('Review instructions are unavailable');
+        await act(async () => preview.setDraft('Leave punctuation in internal notes.'));
+        const edited = card.getCurrent();
+        if (edited.status !== 'ready') throw new Error('Edited review instructions are unavailable');
+        await act(async () => {
+            const first = edited.save();
+            expect(edited.save()).toBe(first);
+            await expect(first).resolves.toEqual({ kind: 'saved' });
+        });
+        expect(card.getCurrent()).toMatchObject({ status: 'saved', layer: 'personal' });
+        await expect(read('designated-doc')).resolves.toMatchObject({
+            ok: true, markdown: 'Original line.\nOther author.\nLeave spelling in internal notes.\nLeave punctuation in internal notes.',
+            revision: { bodyVersion: 4 },
+        });
+        expect(await card.rerender({ workspaceRef: null, row })).toMatchObject({ status: 'unavailable', offered: false });
+        expect(await card.rerender({ workspaceRef: project, row: { ...row, fixed: true } })).toMatchObject({ status: 'unavailable', offered: false });
+        const document = artifacts.read('designated-doc');
+        if (!document) throw new Error('Review instructions fixture disappeared');
+        artifacts.replaceStoredRow({ ...document, ownerAccountId: 'another-account' });
+        artifacts.seedAccountGrant(document.id, scope.accountId, 'view');
+        await card.rerender({ workspaceRef: project, row });
+        await settled(() => expect(card.getCurrent()).toMatchObject({ status: 'refused', offered: false,
+            layer: 'personal', refusal: { errorCode: 'artifact_access_forbidden' } }));
+    });
+
+    it('sends a finding back to Project Context when the designated entry is switched off', async () => {
+        const target = { ...entry(REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, 'guide-1'), enabled: false };
+        storage.getState().applyProjectAccountRowsForScope(scope, {
+            scope, status: 'ready', coverage: 'complete', workspaceRefs: [workspaceRef], relationships: [], revisionsByPhysicalKey: {},
+            organizations: [{ key: { kind: 'project-organization', serverId: scope.serverId, projectKey: workspaceRef.projectKey },
+                revision: 4, value: { promptStack: [target] } }],
+        });
+        const hook = await renderHook(() => useReviewLeaveKind({ workspaceRef, row: leftFinding }));
+        expect(hook.getCurrent()).toMatchObject({
+            status: 'refused', offered: false, layer: 'personal',
+            refusal: { errorCode: 'review_instructions_off' },
+            contextHref: `/projects/${workspaceRef.id}/context?serverId=${encodeURIComponent(scope.serverId)}`,
+        });
+        expect(hook.getCurrent()).not.toHaveProperty('save');
+    });
+
+    it.each(['a winning entry', 'an empty slot'] as const)(
+        'reopens the Source after a refused first attach and retries with %s',
+        async reopened => {
+            const serverUrl = 'https://project-review-source-conflict.test';
+            const serverId = await homes.addHome({ name: 'Project review Source', serverUrl, accountId: scope.accountId });
+            const capturedScope = { serverId, accountId: scope.accountId };
+            const settings = { ...settingsDefaults, actionsSettingsV1: { v: 1 as const, actions: {},
+                approvalWaivedSurfaces: { 'projects.sources.update': ['ui' as const] } } };
+            storage.setState({ settings, settingsScope: capturedScope, profileScope: capturedScope });
+            homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 8 } });
+            publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 2 });
+            let source: ProjectSourceV1 = { id: 'review-source', revision: 1, name: 'Shared review', audience: [],
+                owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId };
+            const artifacts = homes.artifacts(serverId);
+            const winningId = 'winning-doc';
+            const winningEntry = entry(REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, winningId);
+            homes.answer(serverId, `/v1/projects/sources/${source.id}`, { select: (input, request) => {
+                if (request.init?.method !== 'PATCH') return { body: { ok: true, source, canManage: true } };
+                const { expectedRevision, patch } = ProjectSourcesUpdateInputV1Schema.parse(input);
+                if (source.revision === 1) {
+                    source = { ...source, revision: 2, name: 'Updated by a second manager' };
+                    if (reopened === 'a winning entry') {
+                        source = { ...source, attachments: [{ purpose: 'context', entry: winningEntry }] };
+                        artifacts.replaceStoredRow({ id: winningId, ownerAccountId: scope.accountId, access: 'owner',
+                            encryptionMode: 'plain', publicAudience: 'none',
+                            header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Review instructions' }),
+                            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Concurrent first line.',
+                                createdAtMs: 1, updatedAtMs: 1 }) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                            headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1, seq: 1 });
+                    }
+                    return { status: 409, body: { ok: false, error: 'source_conflict', current: source } };
+                }
+                if (expectedRevision !== source.revision) {
+                    return { status: 409, body: { ok: false, error: 'source_conflict', current: source } };
+                }
+                if (patch.attachment?.kind !== 'attach') throw new Error('Expected to attach the Review instructions');
+                source = { ...source, revision: source.revision + 1, attachments: [patch.attachment.attachment] };
+                return { body: { ok: true, source, canManage: true } };
+            } });
+            const project = { ...workspaceRef, serverId, source: { sourceId: source.id, revision: 1 } };
+            const hook = await renderHook(() => useReviewLeaveKind({ workspaceRef: project, row: leftFinding }));
+            await settled(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', offered: true, layer: 'shared' }));
+            const initial = hook.getCurrent();
+            if (initial.status !== 'ready') throw new Error('Review instructions are unavailable');
+            await act(async () => initial.setDraft('Leave isolated spelling suggestions.'));
+            const first = hook.getCurrent();
+            if (first.status !== 'ready') throw new Error('The review draft is unavailable');
+            await act(async () => {
+                await expect(first.save()).resolves.toEqual({ kind: 'refused', errorCode: 'source_conflict' });
+            });
+            await settled(() => expect(hook.getCurrent()).toMatchObject({ status: 'refused', offered: true }));
+            const retry = hook.getCurrent();
+            if (retry.status !== 'refused' || !retry.offered) throw new Error('The refused draft cannot be retried');
+            if (reopened === 'a winning entry') {
+                await act(async () => {
+                    await expect(retry.save()).resolves.toEqual({ kind: 'saved' });
+                });
+                expect(artifacts.list()).toHaveLength(2);
+                expect(JSON.parse(artifacts.readPlainBody(winningId) ?? 'null')).toMatchObject({
+                    markdown: 'Concurrent first line.\nLeave isolated spelling suggestions.',
+                });
+                return;
+            }
+            const [pending] = artifacts.list();
+            if (!pending) throw new Error('The first attempt did not create an Artifact');
+            await act(async () => retry.setDraft('Leave punctuation suggestions in internal notes.'));
+            const edited = hook.getCurrent();
+            if (edited.status !== 'ready') throw new Error('The edited instruction is unavailable');
+            await act(async () => {
+                await expect(edited.save()).resolves.toEqual({ kind: 'saved' });
+            });
+            expect(artifacts.list().map(artifact => artifact.id)).toEqual([pending.id]);
+            expect(source.attachments).toEqual([{ purpose: 'context',
+                entry: entry(REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, pending.id) }]);
+            expect(JSON.parse(artifacts.readPlainBody(pending.id) ?? 'null')).toMatchObject({
+                markdown: 'Leave punctuation suggestions in internal notes.',
+            });
+        },
+    );
+
+    it.each(['attach succeeds', 'attach conflicts'] as const)('preserves the designated Project document when %s', async outcome => {
+        const serverUrl = 'https://project-review-create.test';
+        const serverId = await homes.addHome({ name: 'Project review creation', serverUrl, accountId: scope.accountId });
+        const capturedScope = { serverId, accountId: scope.accountId };
+        const settings = { ...settingsDefaults, actionsSettingsV1: { v: 1 as const, actions: {},
+            approvalWaivedSurfaces: { 'projects.context.update': ['ui' as const] } } };
+        storage.setState({ settings, settingsScope: capturedScope, profileScope: capturedScope });
+        homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 8 } });
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 2 });
+        const project = { ...workspaceRef, serverId };
+        const key = { kind: 'project-organization' as const, serverId, projectKey: project.projectKey };
+        const value = { promptStack: [] };
+        let row: ProjectAccountRowV1 = { key, revision: 1, content: { t: 'plain', v: { key, value } } };
+        storage.getState().activateProjectAccountRowsScope(capturedScope);
+        storage.getState().applyProjectAccountRowsForScope(capturedScope, {
+            scope: capturedScope, status: 'ready', coverage: 'complete', workspaceRefs: [project], relationships: [],
+            organizations: [{ key, revision: 1, value }], revisionsByPhysicalKey: {},
+        });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: () => ({ body: { status: 'present', row } }) });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
+            const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations;
+            if (mutation?.key.kind !== 'project-organization') throw new Error('Expected a Project organization mutation');
+            expect(mutation.key).toEqual(key);
+            expect(mutation.expectedRevision).toBe(1);
+            if (outcome === 'attach conflicts') {
+                const artifactId = 'winning-doc';
+                homes.artifacts(serverId).replaceStoredRow({ id: artifactId, ownerAccountId: scope.accountId, access: 'owner',
+                    encryptionMode: 'plain', publicAudience: 'none',
+                    header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Review instructions' }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Concurrent first line.',
+                        createdAtMs: 1, updatedAtMs: 1 }) }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, createdAt: 1, updatedAt: 1, seq: 1 });
+                row = { key, revision: 2, content: { t: 'plain', v: { key, value: {
+                    promptStack: [entry(REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, artifactId)],
+                } } } };
+                return { body: { status: 'conflict', key, revision: 2 } };
+            }
+            row = { key, revision: 2, content: mutation.content };
+            return { body: { status: 'updated', rows: [row], cursor: 2 } };
+        } });
+        const hook = await renderHook(() => useProjectContext(project, { reviewInstructions: true }));
+        const instructions = hook.getCurrent().reviewInstructions;
+        if (instructions?.status !== 'ready') throw new Error('New Project review instructions are unavailable');
+        await act(async () => {
+            await expect(instructions.append('Leave isolated spelling suggestions.')).resolves.toEqual(
+                outcome === 'attach succeeds' ? { kind: 'saved' } : { kind: 'refused', errorCode: 'project_context_conflict' },
+            );
+        });
+        const storedArtifacts = homes.artifacts(serverId).list();
+        expect(storedArtifacts).toHaveLength(outcome === 'attach succeeds' ? 1 : 2);
+        const artifactId = outcome === 'attach succeeds' ? storedArtifacts[0]!.id : 'winning-doc';
+        expect(row.content).toMatchObject({ t: 'plain', v: { key, value: {
+            promptStack: [entry(REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, artifactId)],
+        } } });
+        const body = homes.artifacts(serverId).readPlainBody(artifactId);
+        expect(JSON.parse(body ?? 'null')).toMatchObject({
+            markdown: outcome === 'attach succeeds' ? 'Leave isolated spelling suggestions.' : 'Concurrent first line.',
+        });
     });
 
     it('offers remember before the Project has a memory document', async () => {
@@ -411,14 +656,37 @@ describe('ProjectContextBody', () => {
             return { screen, serverId };
         }
 
+        it('points to ordinary Context when Artifact creation cannot grant the Source audience', async () => {
+            const { serverId } = await attachOwnedDocument({});
+            const target = { ...workspaceRef, serverId, source: { sourceId: 'audience-source', revision: 1 } };
+            const hook = await renderHook(() => useReviewLeaveKind({ workspaceRef: target, row: leftFinding }));
+            await settled(() => expect(hook.getCurrent()).toMatchObject({
+                status: 'refused', offered: false, layer: 'shared',
+                refusal: { errorCode: 'review_instructions_source_audience_unavailable' },
+                contextHref: `/projects/${target.id}/context?serverId=${encodeURIComponent(serverId)}`,
+            }));
+            expect(homes.artifacts(serverId).list().map(artifact => artifact.id)).toEqual(['audience-doc']);
+        });
+
         it('keeps a teammate’s retained Context reachable without offering to add more personal documents', async () => {
-            const { screen } = await attachOwnedDocument({ asTeammate: true });
+            const { screen, serverId } = await attachOwnedDocument({ asTeammate: true });
+            const target = { ...workspaceRef, serverId, source: { sourceId: 'audience-source', revision: 1 } };
+            const hook = await renderHook(() => ({
+                context: useProjectContext(target),
+                leave: useReviewLeaveKind({ workspaceRef: target, row: leftFinding }),
+            }));
             await settled(() => {
                 expect(screen.findByTestId('project-context.shared.empty')).toBeTruthy();
                 expect(screen.findAllByTestId('project-context.personal.retained-guide')
                     .some(node => node.props.title === 'API style guide' && typeof node.props.onPress === 'function')).toBe(true);
             });
             expect(screen.findByTestId('project-context.personal.add')).toBeNull();
+            await settled(() => {
+                const { context, leave } = hook.getCurrent();
+                expect(context.shared).toMatchObject({ status: 'ready', canManage: false });
+                expect(context.personal).toMatchObject({ status: 'ready' });
+                expect(leave).toMatchObject({ status: 'unavailable', offered: false });
+            });
         });
 
         it.each([

@@ -30,7 +30,7 @@ import {
 } from './index.js';
 
 describe('compatibility protocol contracts', () => {
-  it('accepts only the strict operation-scoped organization update requirement', () => {
+  it('retains the operation-scoped organization update requirement', () => {
     const result = {
       error: 'client-upgrade-required',
       requirement: { v: 1, kind: 'session-organization', minimumProtocolVersion: 2 },
@@ -39,9 +39,9 @@ describe('compatibility protocol contracts', () => {
     expect(AnyClientUpgradeRequiredV1Schema.safeParse({
       ...result, requirement: { ...result.requirement, minimumProtocolVersion: 1 },
     }).success).toBe(false);
-    expect(AnyClientUpgradeRequiredV1Schema.safeParse({
+    expect(AnyClientUpgradeRequiredV1Schema.parse({
       ...result, requirement: { ...result.requirement, ignored: true },
-    }).success).toBe(false);
+    })).toEqual(result);
   });
   it('owns independent session capability thresholds without a combined declaration protocol', () => {
     expect(SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY).toBe(2);

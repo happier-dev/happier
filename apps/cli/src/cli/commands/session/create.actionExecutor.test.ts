@@ -1,6 +1,7 @@
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol';
+import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import axios from '@/api/client/credentialAxios';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
@@ -87,6 +88,27 @@ function sessionSpawnSuccess(sessionId: string) {
 }
 
 describe('happier session create (action executor)', () => {
+  it('names the committed Session and unsent message when its launch wait expires', async () => {
+    execute.mockResolvedValueOnce(completeSpawnActionResult({
+      type: 'error',
+      code: 'spawn_failed',
+      retryable: true,
+      sessionId: 'sess-held',
+      launchError: { kind: 'launch_error', code: 'SESSION_WEBHOOK_TIMEOUT', message: 'Session startup timed out' },
+    }));
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['create', '--path', '/tmp', '--message', 'Hello', '--wait', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }),
+      });
+      expect(output.json()).toMatchObject({ ok: false, error: {
+        code: 'spawn_failed',
+        sessionId: 'sess-held',
+        message: expect.stringMatching(/Your message was not sent.*The Session sess-held exists/),
+      } });
+    } finally { output.restore(); }
+  });
+
   it.each([
     { status: 'accepted', localId: 'initial-input' },
     { status: 'rejected', code: 'session_input_storage_unavailable' },
@@ -246,18 +268,19 @@ describe('happier session create (action executor)', () => {
     const localId = 'initial-input';
     const initialInput = { status: 'accepted', localId } as const;
     const firstReply = { kind: 'final_text', text: 'First line\nSecond line' } as const;
-    const boundary = await openSessionMcpBoundary(false, {
-      execute: async actionId => {
+    const actionExecutor: NonNullable<Parameters<typeof openSessionMcpBoundary>[1]> = {
+      execute: async (actionId, _input, _context) => {
         if (actionId === 'session.spawn_new') {
           const success = sessionSpawnSuccess(sessionId);
-          return { ...success, result: { ...success.result, initialInput } };
+          return completeSpawnActionResult({ ...success.result, initialInput });
         }
         if (actionId === 'session.input.result.get') {
           return { ok: true, result: { ok: true, sessionId, localId, result: firstReply } };
         }
         throw new Error(`Unexpected Action ${actionId}`);
       },
-    });
+    };
+    const boundary = await openSessionMcpBoundary(false, actionExecutor);
     const output = mode === 'json' ? captureConsoleJsonOutput() : captureStdout();
     try {
       await handleSessionCommand(['create', '--path', '/tmp', '--prompt', 'Hello', '--wait',

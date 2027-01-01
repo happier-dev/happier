@@ -1,3 +1,5 @@
+import { McpServerCatalogRowMutationResponseV1AnswerSchema } from '@happier-dev/protocol/mcp/servers/catalogSchemasV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
@@ -15,7 +17,6 @@ import {
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowReadResponseV1Schema,
     McpServerCatalogRowMutationV1Schema,
-    McpServerCatalogRowMutationResponseV1Schema,
     sealMcpServerCatalogContentV1,
     listMcpServerCatalogSavedSecretRefsV1,
     type McpServerCatalogV1,
@@ -70,6 +71,7 @@ function resolveMcpServerCatalogConditionalScope(params: Readonly<{
     });
 }
 
+const mcpServerCatalogRowReadResponseV1Answer = answerReader(McpServerCatalogRowReadResponseV1Schema);
 /** Transport-only inventory read: conversion and secret census must not activate a source. */
 export async function fetchMcpServerCatalogRowV1(input: Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
@@ -89,7 +91,7 @@ export async function fetchMcpServerCatalogRowV1(input: Readonly<{
         if (!response.ok) throw new McpServerCatalogOperationError(response.status === 401 ? 'unauthorized'
             : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
             await homeDomainReadResponseError(response, 'MCP catalog migration census is unavailable'));
-        const result = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+        const result = mcpServerCatalogRowReadResponseV1Answer.parse(await response.json());
         input.assertCurrent?.();
         return result;
     }
@@ -122,7 +124,7 @@ export async function fetchMcpServerCatalogRowV1(input: Readonly<{
                 : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
                 await homeDomainReadResponseError(response, 'MCP catalog migration census is unavailable'));
         }
-        const parsed = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+        const parsed = mcpServerCatalogRowReadResponseV1Answer.parse(await response.json());
         if (isRequestCurrent()) {
             const etag = response.headers?.get?.('etag')?.trim();
             writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);
@@ -262,7 +264,7 @@ export async function writeMcpServerCatalogInContext(context: McpServerCatalogAc
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mutation) }, { retry: 'none' });
     } catch (error) { throw new McpServerCatalogOperationError(classifyHttpMutationRequestFailure({ error, issued: true, signal }), error); }
     finally { if (cacheScope) invalidateConditionalHttpCacheForScope(cacheScope); }
-    const parsed = McpServerCatalogRowMutationResponseV1Schema.safeParse(await response.json().catch(() => null));
+    const parsed = McpServerCatalogRowMutationResponseV1AnswerSchema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new McpServerCatalogOperationError(response.ok ? 'outcome_unknown' : `mcp_catalog_http_${response.status}`);
     if (parsed.data.status === 'updated') {
         try { applyAcknowledgedMcpServerCatalog(context.accountLifetime.scope, input.catalog,

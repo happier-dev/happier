@@ -7,7 +7,7 @@ import { sealSavedSecretResourceStoredContentV1, type SavedSecretResourceContent
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { importCliSavedSecretPasskeysForOperation } from './browserProfileLogins';
 
 // Home HTTP and Machine RPC are system boundaries; admission and resource crypto stay real.
@@ -23,7 +23,7 @@ describe('CLI admitted passkey activation', () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const keys = tweetnacl.box.keyPair();
     const credentials = { token, encryption: mode === 'plain' ? null : { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     let current = true;
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://passkey-home.example',
       snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,

@@ -189,6 +189,7 @@ describe('active Account Availability intent setter', () => {
     it('preserves an intent revision conflict for the present-user selection owner', async () => {
         const request = vi.fn(async () => new Response(JSON.stringify({
             error: 'plugin_intent_revision_conflict',
+            futureRefusalField: true,
         }), { status: 409 }));
         const setter = createActivePluginAccountAvailabilityIntentSetter({
             captureLifetime: () => lifetime,

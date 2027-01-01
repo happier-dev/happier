@@ -1,3 +1,5 @@
+import type { AnalyticsClient, AnalyticsVersionContext, AnalyticsVersionOutcome } from './index.js';
+
 type Consent = 'allowed' | 'refused' | 'unknown';
 type Pin = Readonly<{
     testId: string;
@@ -151,6 +153,15 @@ function answerPins(answer: DeploymentVersionAnswer): Pin[] {
     });
 }
 
+function nextPinExpiry(answer: DeploymentVersionAnswer | undefined): number {
+    let next = Infinity;
+    for (const { assignment, retainedPin } of answer?.versions ?? []) {
+        const untilMs = (assignment ?? retainedPin)?.untilMs;
+        if (untilMs != null && untilMs < next) next = untilMs;
+    }
+    return next;
+}
+
 function readValue(value: Value | undefined): string | number | undefined {
     switch (value?.kind) {
         case 'branch': return value.name;
@@ -219,49 +230,109 @@ export function createDeploymentVersions(options: Readonly<{
     endpoint: string;
     fetch?: typeof globalThis.fetch;
     initialAnswer?: DeploymentVersionAnswer;
+    analytics?: Pick<AnalyticsClient, 'capture'>;
 }>) {
     const storageKey = `happier-versions:${options.endpoint}`;
     const team = createBrowserTeamProof(options);
     let answer = team.needsAnswer ? undefined : readAnswer(options.initialAnswer);
+    let expiresAt = nextPinExpiry(answer);
     let hydrated = answer !== undefined;
     let hydrationView: object | undefined;
     let currentVisit: Visit | undefined;
-    function readStored(): { visitorId?: string; pins?: Pin[] } {
+    let answeredVisit: Visit | undefined;
+    let trackedAnswer = false;
+    let cachedAnswer: DeploymentVersionAnswer | undefined;
+    let cachedContext: AnalyticsVersionContext[] = [];
+    function readStored(nowMs: number): { visitorId?: string; pins?: Pin[] } {
+        let saved: unknown;
         try {
-            const saved = globalThis.localStorage?.getItem(storageKey);
-            return saved ? JSON.parse(saved) ?? {} : {};
+            const raw = globalThis.localStorage?.getItem(storageKey);
+            if (raw) saved = JSON.parse(raw);
         } catch {
             return {};
         }
+        if (!isRecord(saved) || !isIdentifier(saved.visitorId)) return {};
+        const visitorId = saved.visitorId;
+        if (!Array.isArray(saved.pins)) return { visitorId };
+        const pins = saved.pins.filter(pin => isPin(pin) && pinIsLive(pin, nowMs));
+        if (pins.length !== saved.pins.length) {
+            try {
+                globalThis.localStorage?.setItem(storageKey, JSON.stringify({ visitorId, pins }));
+            } catch {
+                // Use the live pins for this page even if storage is unavailable.
+            }
+        }
+        return { visitorId, pins };
     }
     function remember(allow: boolean) {
         try {
             if (allow && answer?.visitorId) {
-                const nowMs = Date.now();
                 globalThis.localStorage?.setItem(storageKey, JSON.stringify({
-                    visitorId: answer.visitorId, pins: answerPins(answer).filter(pin => pinIsLive(pin, nowMs)),
+                    visitorId: answer.visitorId, pins: answerPins(answer),
                 }));
             } else if (!allow) globalThis.localStorage?.removeItem(storageKey);
         } catch {
             // Access to local storage is optional, including in browsers.
         }
     }
-    function removeExpiredStoredPins(nowMs: number) {
-        const stored = readStored();
-        if (!isIdentifier(stored.visitorId) || !Array.isArray(stored.pins)) return;
-        const pins = stored.pins.filter(pin => isPin(pin) && pinIsLive(pin, nowMs));
-        if (pins.length === stored.pins.length) return;
-        try {
-            globalThis.localStorage?.setItem(storageKey, JSON.stringify({ visitorId: stored.visitorId, pins }));
-        } catch {
-            // Access to local storage is optional, including in browsers.
+    function expireAnswer() {
+        if (expiresAt === Infinity) return;
+        const nowMs = Date.now();
+        if (nowMs < expiresAt) return;
+        answer = withoutExpiredVersions(answer, nowMs);
+        expiresAt = nextPinExpiry(answer);
+        readStored(nowMs);
+    }
+    function setAnswer(result: DeploymentVersionAnswer | undefined, visit: Visit, allow: boolean) {
+        answer = withoutExpiredVersions(result, Date.now());
+        expiresAt = nextPinExpiry(answer);
+        if (trackedAnswer !== allow) cachedAnswer = undefined;
+        answeredVisit = visit;
+        trackedAnswer = allow;
+        remember(allow);
+        return answer;
+    }
+
+    function readVersionContext(): readonly AnalyticsVersionContext[] {
+        expireAnswer();
+        if (!answer || answeredVisit !== currentVisit || currentVisit?.signal?.aborted) return [];
+        if (answer !== cachedAnswer) {
+            cachedAnswer = answer;
+            const visitorId = trackedAnswer ? answer.visitorId : undefined;
+            cachedContext = answer.versions.map<AnalyticsVersionContext>(({ key, revision, versionId, assignment, retainedPin }) => {
+                const pin = assignment ?? retainedPin;
+                if (trackedAnswer && pin?.round !== undefined && pin.versionId === versionId) {
+                    return { kind: 'test', testId: pin.testId, round: pin.round, allocationRevision: pin.allocationRevision,
+                        visitorId: pin.visitorId, version: versionId };
+                }
+                const flag = { kind: 'flag' as const, key, revision, version: versionId };
+                return visitorId ? { ...flag, visitorId, outcome: 'assigned' } : flag;
+            });
         }
+        return cachedContext;
     }
     return {
+        readVersionContext,
+        /** Report the result of applying the current choice. Loading or looking up a choice does not report a display. */
+        reportOutcome(key: string, outcome: AnalyticsVersionOutcome) {
+            if (!options.analytics || !trackedAnswer) return;
+            const context = readVersionContext();
+            const targetIndex = answer?.versions.findIndex(version => version.key === key) ?? -1;
+            const target = context[targetIndex];
+            if (!target?.visitorId) return;
+            options.analytics.capture('$version', undefined, {
+                versionContext: context.map((entry, index) => index === targetIndex ? { ...target, outcome } : entry),
+            });
+        },
         clearVisitor() {
             answer = undefined;
+            expiresAt = Infinity;
             hydrated = false;
             currentVisit = undefined;
+            answeredVisit = undefined;
+            cachedAnswer = undefined;
+            cachedContext = [];
+            trackedAnswer = false;
             remember(false);
         },
         async load(visit: Visit): Promise<DeploymentVersionAnswer | undefined> {
@@ -275,17 +346,17 @@ export function createDeploymentVersions(options: Readonly<{
             if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
                 if (hydrated) hydrationView = visit.view;
                 hydrated = false;
-                answer = withoutExpiredVersions(answer, Date.now());
-                remember(allow);
-                return answer;
+                return setAnswer(answer, visit, allow);
             }
             hydrated = false;
             hydrationView = undefined;
-            const previous = answer;
+            const nowMs = Date.now();
+            const previous = withoutExpiredVersions(answer, nowMs);
             answer = undefined;
+            expiresAt = Infinity;
             if (!allow) remember(allow);
             if (visit.signal?.aborted) return undefined;
-            const stored = allow ? readStored() : {};
+            const stored = allow ? readStored(nowMs) : {};
             const previousPins = previous && answerPins(previous);
             const result = await requestAnswer(options, visit, {
                 path: visit.path, consent: teamProof ? 'refused' : visit.consent,
@@ -294,21 +365,12 @@ export function createDeploymentVersions(options: Readonly<{
                 pins: allow ? visit.pins ?? previousPins ?? stored.pins ?? [] : [],
             });
             if (currentVisit !== visit || visit.signal?.aborted || !result) return undefined;
-            answer = withoutExpiredVersions(result, Date.now());
-            remember(allow);
-            return answer;
+            return setAnswer(result, visit, allow);
         },
         variant<T>(key: string, original?: T): string | number | T | undefined {
+            expireAnswer();
             if (currentVisit?.signal?.aborted) return original;
-            const version = answer?.versions.find(version => version.key === key);
-            const pin = version?.assignment ?? version?.retainedPin;
-            const nowMs = Date.now();
-            if (pin && !pinIsLive(pin, nowMs)) {
-                answer = withoutExpiredVersions(answer, nowMs);
-                removeExpiredStoredPins(nowMs);
-                return original;
-            }
-            return readValue(version?.value) ?? original;
+            return readValue(answer?.versions.find(version => version.key === key)?.value) ?? original;
         },
     };
 }

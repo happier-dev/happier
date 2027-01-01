@@ -10,7 +10,7 @@ import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 import { acquireSavedSecretMaterializerForOperation } from './savedSecretCatalogRead';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -31,7 +31,7 @@ describe('external Saved Secret operation acquisition', () => {
     const ref = 'happier:shared-secret:v1:selected';
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
       savedSecretResources: Array.from({ length: 51 }, (_, index) => ({
         resourceId: index === 0 ? 'selected' : `unselected-${index}`, ownerAccountId: 'owner', relationship: 'recipient' as const,
         displayName: 'Vault field', kind: 'password' as const, encryptionMode: 'plain' as const,
@@ -103,7 +103,7 @@ describe('external Saved Secret operation acquisition', () => {
       const ref = 'happier:shared-secret:v1:vault';
       const snapshot: ActiveAccountSettingsSnapshot = {
         source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+        scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
         savedSecretResources: [{ resourceId: 'vault', ownerAccountId: 'bob', relationship: 'owner', displayName: 'Vault field',
           kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
           storedContent: { t: 'plain', v: { v: 2, name: 'Vault field', kind: 'password',
@@ -150,7 +150,7 @@ describe('external Saved Secret operation acquisition', () => {
         content: { v: 1, name: 'Inline field', kind: 'password', value: 'admitted-inline-value' },
         randomBytes: length => new Uint8Array(length).fill(10) }) };
     const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettingsParse({}),
-      settingsVersion: 1, loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [],
+      settingsVersion: 1, loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [],
       savedSecretCatalogState: 'ready', savedSecretResources: [resource, inlineResource] };
     operationContext = createInvocationSavedSecretOperationContextV1({ snapshot, credentials: { token, encryption: null },
       serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true, secretSources: fixture.host });
@@ -182,7 +182,7 @@ describe('external Saved Secret operation acquisition', () => {
     const fixture = await createSecretSourceHostFixture({ runtime: { async acquire() { return { ok: true, value: 'read-by-the-daemon' }; } } });
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
       savedSecretResources: [{ resourceId: 'selected', ownerAccountId: 'owner', relationship: 'owner',
         displayName: 'Vault field', kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
         storedContent: { t: 'plain', v: { v: 2, name: 'Vault field', kind: 'password',
@@ -210,7 +210,7 @@ describe('external Saved Secret operation acquisition', () => {
     } } });
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
       savedSecretResources: [{ resourceId: 'selected', ownerAccountId: 'owner', relationship: 'owner',
         displayName: 'Vault field', kind: 'password', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
         storedContent: { t: 'plain', v: { v: 2, name: 'Vault field', kind: 'password',

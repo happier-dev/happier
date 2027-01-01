@@ -62,6 +62,7 @@ function fixture() {
   const events: string[] = [];
   // The reason each Session's own exit write carried (the session host process boundary).
   const recorded = new Map<string, unknown>();
+  const stopHandoffs = new Map<string, unknown>();
   const accessRestored = new Set<string>();
   let lost = false;
   // A person's own Sync link is stored under the Home's identity, everything else under the local profile name.
@@ -116,7 +117,9 @@ function fixture() {
       hostedSession: hostedSessionFixture({
         // The session host process ends this Session; its runner's single exit write
         // carries the reason the host's Stop named, and it reports its exit.
-        end: async (lifecycleStateReason) => {
+        end: async (stop) => {
+          stopHandoffs.set(sessionId, stop);
+          const lifecycleStateReason = stop?.lifecycleStateReason;
           events.push(`end:${sessionId}`);
           if (lifecycleStateReason) recorded.set(sessionId, lifecycleStateReason);
           tracked.delete(session.trackingKey);
@@ -165,9 +168,9 @@ function fixture() {
     },
     isRequesterAccessCurrent: async (session) =>
       accessRestored.has(session.requesterWorkAttributionV1!.accountId),
-    stopSession: (session, lifecycleStateReason) =>
+    stopSession: (session, stop) =>
       stopSession(session.happySessionId!, {
-        lifecycleStateReason,
+        ...stop,
         expectedTrackedRunner: { tracked: session },
       }),
     lifetimeSignal: lifetime.signal,
@@ -265,6 +268,7 @@ function fixture() {
     setHomeIdentity: (value: string | null) => { homeIdentity = value; },
     storeAgentSignIn,
     recorded,
+    stopHandoffs,
     withdraw,
     census: () => call({ kind: 'requesters' }),
     finishTurn,
@@ -343,6 +347,9 @@ describe('a guest whose access becomes Restricted', () => {
   it.each(['host', 'hostScoped'] as const)('lets a running turn finish with its sign-in and deletes the others at once (%s)', async (start) => {
     const f = (current = fixture());
     f[start]('working', 'guest');
+    const ordinary = f.host('ordinary', 'owner');
+    await f.stop(ordinary);
+    expect(f.stopHandoffs.get('ordinary') ?? {}).not.toHaveProperty('endOpenRuns');
     f.startTurn('working');
     const [working, stopped, agent] = [await f.storeSignIn('working', 'guest'), await f.storeSignIn('stopped', 'guest'), await f.storeAgentSignIn('guest')];
     const outcome = f.restrict('guest');
@@ -350,8 +357,10 @@ describe('a guest whose access becomes Restricted', () => {
     expect([f.running(), await working(), await agent.kept()]).toEqual([['working'], true, true]);
     // The Home still admits them, but Restricted: that keeps no sign-in here.
     f.accessRestored.add('guest');
+    expect(f.stopHandoffs.has('working')).toBe(false);
     f.finishTurn('working');
     expect(await outcome).toEqual({ kind: 'settled' });
+    expect(f.stopHandoffs.get('working')).toEqual({ endOpenRuns: true });
     expect([f.running(), await working(), await agent.kept()]).toEqual([[], false, false]);
   });
 

@@ -15,6 +15,10 @@ import type { ComputerSelectionHolder } from './requester';
 export const computerTargetKey = computerTargetKeyV1;
 
 export type ComputerCaptureSource = ReturnType<typeof createComputerCaptureSource>;
+export type ComputerTargetLossReason = 'target_not_found' | 'target_mismatch';
+export function isComputerTargetLossReason(code: string | null | undefined): code is ComputerTargetLossReason {
+  return code === 'target_not_found' || code === 'target_mismatch';
+}
 
 // Native refusal codes are open strings; publish only content-free capture causes.
 function captureFailureReason(error: unknown): string {
@@ -61,6 +65,24 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   let driver: ReturnType<typeof createManagedComputerDriver> | null = null;
   const getDriver = () => driver ??= input.createDriver?.()
     ?? createManagedComputerDriver({ displayId: input.target.displayId, executablePath: input.executablePath, environment: input.environment, provider });
+  /**
+   * A driver program can end by itself. The read that notices says so; the next one starts a new program.
+   * While input is going, or after input without a known end, the old program stays here: a new one could
+   * repeat a click, and choosing a window waits until the old one is gone.
+   */
+  async function readDriver<T>(read: (native: Awaited<ReturnType<typeof createManagedComputerDriver>>) => Promise<T>): Promise<T> {
+    const current = getDriver();
+    try {
+      return await read(await current);
+    } catch (error) {
+      if (control.getAdmissionFailure('human') === undefined && driver === current
+        && readActionErrorCodeV1(error) === 'driver_unavailable') {
+        driver = null;
+        void current.then(native => native.close()).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
   type Capture = Awaited<ReturnType<Awaited<ReturnType<typeof createManagedComputerDriver>>['capture']>> & Readonly<{ provider: ComputerProviderIdV1 }>;
   let latest: Pick<Capture, 'png' | 'geometry'> | null = null;
   let modelCaptureId: string | null = null;
@@ -79,7 +101,8 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
   let timer: ReturnType<typeof setTimeout> | null = null;
   let framePending: Promise<void> | null = null;
   type Viewer = { fps: number | undefined; paused: boolean; ready: boolean; nextFrameAt: number;
-    nowMs(): number; emit(png: Uint8Array, original: Buffer): void; emitStatus(status: string): void; fail(reason: string): void };
+    nowMs(): number; emit(png: Uint8Array, original: Buffer, encodeBase64: (useOriginal: boolean) => string): void;
+    clearLastFrame(): void; emitStatus(status: string): void; fail(reason: string): void };
   const viewers = new Set<Viewer>();
   let lastPublishedStatus: string | undefined;
 
@@ -92,16 +115,32 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     const serialized = JSON.stringify(status());
     if (serialized === lastPublishedStatus) return;
     lastPublishedStatus = serialized;
-    for (const viewer of viewers) viewer.emitStatus(serialized);
+    if (viewers.size === 0) return;
+    const payloadBase64 = Buffer.from(serialized).toString('base64');
+    for (const viewer of viewers) viewer.emitStatus(payloadBase64);
   }
 
   function publish(capture: Pick<Capture, 'png' | 'geometry' | 'nativeGeometry'>): void {
     latest = capture;
     let frame: Uint8Array | undefined;
+    let frameBase64: string | undefined;
+    let originalBase64: string | undefined;
+    const encodeBase64 = (useOriginal: boolean): string => {
+      if (useOriginal) {
+        return originalBase64 ??= capture.png.toString('base64');
+      }
+      if (frameBase64 === undefined) {
+        const bytes = frame!;
+        frameBase64 = bytes === capture.png
+          ? (originalBase64 ??= capture.png.toString('base64'))
+          : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+      }
+      return frameBase64;
+    };
     for (const viewer of viewers) {
       if (viewer.paused || !viewer.ready || viewer.nowMs() < viewer.nextFrameAt) continue;
       frame ??= capture.nativeGeometry ? withComputerPngNativeGeometry(capture.png, capture.nativeGeometry) : capture.png;
-      viewer.emit(frame, capture.png);
+      viewer.emit(frame, capture.png, encodeBase64);
     }
   }
   async function observe(requestedBy: 'agent' | 'human' = 'agent', signal?: AbortSignal): Promise<Capture> {
@@ -110,13 +149,15 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     if (requestedBy === 'agent') { agentCaptures += 1; publishStatus(); }
     try {
       const epoch = control.getStatus().controlEpoch;
-      const native = await getDriver();
-      signal?.throwIfAborted();
-      const { capture, binding } = await native.prepareCapture(input.target, { signal });
-      signal?.throwIfAborted();
-      if (closed) throw new Error('capture_source_unavailable');
-      if (!control.observe(epoch)) throw new ComputerDriverError('stale_capture');
-      native.bindCapture(binding);
+      const capture = await readDriver(async native => {
+        signal?.throwIfAborted();
+        const prepared = await native.prepareCapture(input.target, { signal });
+        signal?.throwIfAborted();
+        if (closed) throw new Error('capture_source_unavailable');
+        if (!control.observe(epoch)) throw new ComputerDriverError('stale_capture');
+        native.bindCapture(prepared.binding);
+        return prepared.capture;
+      });
       modelCaptureId = capture.captureId;
       modelCapture = { geometry: capture.geometry, accessibility: capture.accessibility };
       publish(capture);
@@ -127,7 +168,9 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     // Stream startup and acknowledged demand join the same native frame read.
     framePending ??= (async () => {
       if (closed) throw new Error('capture_source_unavailable');
-      const frame = await (await getDriver()).captureFrame(input.target);
+      const readFrame = () => readDriver(native => native.captureFrame(input.target));
+      // When the driver program ended by itself, the picture goes on with the new one.
+      const frame = await readFrame().catch(error => driver || closed ? Promise.reject(error) : readFrame());
       if (closed) throw new Error('capture_source_unavailable');
       publish(frame);
     })().finally(() => { framePending = null; });
@@ -219,34 +262,48 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       const captureAdapter = createSimulatorFrameProducerCaptureAdapter({ sourceId, sourceCodecs: ['image.frame.v1'], producer: {
         async start({ emitFrame, fail, getPayloadByteLimit, reportInputFailure }) {
           failInput = reportInputFailure;
+          let lastEmittedPng: Uint8Array | null = null;
           const activeViewer: Viewer = { fps: startInput.caps.maxFramesPerSecond, paused: false, ready: true, nextFrameAt: 0,
             nowMs: startInput.nowMs,
-            emit(png, original) {
+            clearLastFrame() { lastEmittedPng = null; },
+            emit(png, original, encodeBase64) {
               if (this.fps === undefined) this.ready = false;
               else this.nextFrameAt = this.nowMs() + 1000 / this.fps;
               const frame = { codecId: 'image.frame.v1', keyframe: true } as const;
               const limit = png === original ? undefined : getPayloadByteLimit(frame);
-              emitFrame({ ...frame, payload: limit !== undefined && png.byteLength > limit ? original : png });
-            }, emitStatus(serialized) {
-              emitFrame({ codecId: 'image.frame.v1', payloadKind: 'metadata', payload: Buffer.from(serialized) });
+              const useOriginal = limit !== undefined && png.byteLength > limit;
+              const payloadBytes = useOriginal ? original : png;
+              // Skip identical static frames only on FPS-paced viewers; uncapped viewers are strictly ack-paced.
+              if (this.fps !== undefined && lastEmittedPng !== null
+                && lastEmittedPng.byteLength === payloadBytes.byteLength
+                && Buffer.compare(lastEmittedPng, payloadBytes) === 0) {
+                return;
+              }
+              lastEmittedPng = payloadBytes;
+              emitFrame({ ...frame, payload: encodeBase64(useOriginal) });
+            }, emitStatus(payloadBase64) {
+              emitFrame({ codecId: 'image.frame.v1', payloadKind: 'metadata', payload: payloadBase64 });
             }, fail };
           viewer = activeViewer;
           viewers.add(activeViewer);
           try { await observeFrame(); } catch (error) { viewers.delete(activeViewer); throw { reasonCode: captureFailureReason(error) }; }
-          activeViewer.emitStatus(JSON.stringify(status()));
-          if (recordingStatus) activeViewer.emitStatus(JSON.stringify({ ...status(), recording: recordingStatus }));
+          activeViewer.emitStatus(Buffer.from(JSON.stringify(status())).toString('base64'));
+          if (recordingStatus) activeViewer.emitStatus(Buffer.from(JSON.stringify({ ...status(), recording: recordingStatus })).toString('base64'));
           schedule();
           return {
             stop() { stopped = true; viewers.delete(activeViewer); if (!viewers.size && timer) { clearTimeout(timer); timer = null; } },
             pause() { activeViewer.paused = true; return { ok: true } as const; },
-            resume() { activeViewer.paused = false; activeViewer.ready = true; schedule(); return { ok: true } as const; },
-            requestKeyframe() { activeViewer.ready = true; schedule(); return { ok: true } as const; },
+            resume() { lastEmittedPng = null; activeViewer.paused = false; activeViewer.ready = true; schedule(); return { ok: true } as const; },
+            requestKeyframe() { lastEmittedPng = null; activeViewer.ready = true; schedule(); return { ok: true } as const; },
           };
         },
       } });
       const result = await captureAdapter.start({ ...startInput, offerFrame(frame) {
         const offered = startInput.offerFrame(frame);
-        if (!offered.ok && offered.reasonCode === 'backpressure_window_exhausted' && viewer) viewer.ready = false;
+        if (!offered.ok && offered.reasonCode === 'backpressure_window_exhausted' && viewer) {
+          viewer.ready = false;
+          viewer.clearLastFrame();
+        }
         return offered;
       } });
       if (!result.ok) return result;
@@ -310,10 +367,23 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
       // installed driver. Keep its proven selection and authoritative uncertain
       // status readable until admitted target selection retires the process.
       if (control.getStatus().uncertain) return { target: input.target, title, ...(appName ? { appName } : {}) };
-      const target = (await (await getDriver()).listTargets()).find(entry =>
+      const target = (await readDriver(native => native.listTargets())).find(entry =>
         computerTargetKey(entry.target) === computerTargetKey(input.target));
-      if (target) { title = target.title ?? ''; appName = target.appName; }
-      return target;
+      if (target) {
+        title = target.title ?? '';
+        appName = target.appName;
+        return target;
+      }
+      const { target: shared } = input;
+      if (shared.kind !== 'window') return;
+      try {
+        await readDriver(native => native.probeWindow(shared));
+      } catch (error) {
+        const reason = readActionErrorCodeV1(error);
+        if (isComputerTargetLossReason(reason)) throw error;
+        return;
+      }
+      return { target: input.target, title, ...(appName ? { appName } : {}) };
     },
     consentGranted: () => consentGranted,
     grantConsent: () => { consentGranted = true; },
@@ -346,15 +416,16 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
         && recordingStatus.status === recording.status)) return;
       recordingStatus = recording;
       // Preserve the plain control status for readers whose strict schema predates recording fields.
-      const serialized = JSON.stringify({ ...status(), recording, ...(failure ? { recordingFailure: failure } : {}) });
-      for (const viewer of viewers) viewer.emitStatus(serialized);
+      if (viewers.size === 0) return;
+      const payloadBase64 = Buffer.from(JSON.stringify({ ...status(), recording, ...(failure ? { recordingFailure: failure } : {}) })).toString('base64');
+      for (const viewer of viewers) viewer.emitStatus(payloadBase64);
     },
     async readStatus(): Promise<ComputerControlStatusResponseV1> {
       // Retired/quarantined sources cannot read fresh OS grants. Their control
       // fact remains readable without starting or reviving a native process.
       if (closed || control.getStatus().uncertain) return status();
       try {
-        const grants = await (await getDriver()).checkPermissions();
+        const grants = await readDriver(native => native.checkPermissions());
         return { ...status(), grants };
       } catch (error) {
         if (control.getStatus().uncertain) return status();
@@ -363,11 +434,11 @@ export function createComputerCaptureSource({ previousInputControl, ...input }: 
     },
     interrupt: () => control.takeOver(),
     handBack: () => control.handBack(),
-    async close() {
+    async close(reason?: ComputerTargetLossReason) {
       closed = true;
       if (timer) clearTimeout(timer);
       timer = null;
-      for (const viewer of viewers) viewer.fail('capture_stopped');
+      for (const viewer of viewers) viewer.fail(reason ?? 'capture_stopped');
       viewers.clear();
       const outcome = await control.close();
       // Failed initialization already closes its transport in the native boundary.

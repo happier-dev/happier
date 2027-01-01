@@ -7,18 +7,26 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { createMachineDataEncryptionKeyV1, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import type { ArtifactPublicLinkActionIdV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import type { ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { deriveArtifactStoredKindV1, PROMPT_DOC_ARTIFACT_KIND_V2, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { workflowPublicLinkCopyIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import { deriveArtifactStoredKindV1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, PROMPT_BUNDLE_ARTIFACT_KIND_V2, PROMPT_DOC_ARTIFACT_KIND_V2, ROLE_ARTIFACT_KIND_V1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { buildWorkBoardArtifactHeaderV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { buildWorkBoardWidgetKeyV1, createWorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { artifactPublicCopyIdentityV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
+import { openPublicShareDataKeyV1, readPublicPageV1 } from '@happier-dev/protocol/sharing/public-viewer';
+import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import tweetnacl from 'tweetnacl';
 
+import { resolveArtifactQueryHintsFeature } from '@/app/features/artifactQueryHintsFeature';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -96,7 +104,7 @@ it('shares and refreshes the portable Workflow link through the signed CLI and H
         await inHome(() => owner.create(source));
         const sourceMaterial = { ...source, ownerAccountId: f.account.id, access: 'owner' as const,
             encryptionMode: 'plain' as const, dataKey: null, revision };
-        const identity = workflowPublicLinkCopyIdentityV1(sourceMaterial);
+        const identity = artifactPublicCopyIdentityV1(sourceMaterial, WORKFLOW_PUBLICATION_INDEXED_KIND_V1);
         const sourceInput = { artifactId: source.artifactId };
         const first: Request[] = [];
         const signedCreate = await runSigned('artifact.public_link.create', sourceInput, first).catch(() => undefined);
@@ -323,9 +331,10 @@ it('creates and reads back the private Workflow copy on an encrypted Account', a
         const signed = createAccountArtifactStore({ ...common, accountContent: { accountId: f.account.id, encryption } });
         await runWithServerHttpBaseUrl(f.origin, async () => {
             await owner.create(source);
+            await db.artifact.update({ where: { id: source.artifactId }, data: { kind: null } });
             const material = await owner.readKeyholdingContent(source.artifactId);
             if (!material) throw new Error('Encrypted source is unavailable');
-            const identity = workflowPublicLinkCopyIdentityV1(material);
+            const identity = artifactPublicCopyIdentityV1(material, WORKFLOW_PUBLICATION_INDEXED_KIND_V1);
             const result = await signed.publicLinks({ actionId, input }, () => {},
                 proof => f.headers(root, { ...proof, effectActionId: actionId }));
             expect(result).toMatchObject({ publicShare: { subject: { id: identity.artifactId } } });
@@ -336,3 +345,283 @@ it('creates and reads back the private Workflow copy on an encrypted Account', a
         await f.app.close();
     }
 });
+
+const privateSource = (artifactId: string, of: string, text: string) => {
+    const title = 'Shareable title';
+    const sourceSessionRef = { serverId: 'private-home', sessionId: 'private-session' };
+    const session = { kind: 'session' as const, qualifiedId: { serverId: 'private-home', id: 'private-session' } };
+    const machine = { kind: 'machine' as const, qualifiedId: { serverId: 'private-home', id: 'private-machine' } };
+    const task = { kind: 'task' as const, pluginId: 'private-plugin', qualifiedId: { serverId: 'private-home', id: 'private-task' } };
+    const facet = (header: Readonly<Record<string, unknown>>, value: unknown, visible: readonly string[], hidden: readonly string[]) => ({
+        artifactId, title, header, body: JSON.stringify(value), visible, hidden,
+    });
+    switch (of) {
+        case 'board': {
+            const ref = { surface: { serverId: 'private-home', accountId: 'private-account',
+                owner: { kind: 'workBoard' as const, boardId: artifactId } }, instanceId: 'private-widget' };
+            const board = {
+                ...createWorkBoardV1({ id: artifactId, name: title }),
+                source: { picked: [session, machine, task] },
+                widgets: [{ kind: 'widget' as const, ref, instance: { v: 1 as const, id: ref.instanceId, displayName: text,
+                    definition: { kind: 'builtin' as const, id: 'changes' }, bindings: { name: { kind: 'value' as const, value: 'private-widget-input' } } },
+                    size: 'full' as const }],
+                positionsByItemRef: { [buildWorkBoardWidgetKeyV1(ref)]: { x: 12, y: 24 } },
+            };
+            return facet(buildWorkBoardArtifactHeaderV1(board), board, [text, '"size":"full"', '"position":{"x":12,"y":24}'],
+                ['private-home', 'private-account', 'private-session', 'private-machine', 'private-task', 'private-widget']);
+        }
+        case 'role': {
+            const role = { name: title, instructions: [{ kind: 'inline', id: 'private-instruction', scope: 'session', text }],
+                engine: { agentTargetKey: 'agent:claude', modelId: 'private-model' }, runsAs: { kind: 'session' },
+                workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+            return facet({ kind: ROLE_ARTIFACT_KIND_V1, name: title }, role, [text], ['private-instruction', 'private-model', 'agent:claude', 'workspaceWrites']);
+        }
+        case 'launch_profile':
+            return facet({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profileId: 'private-profile', name: title }, {
+                kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
+                profile: { v: 2, id: 'private-profile', name: title, description: text, createdAt: 1, updatedAt: 1 },
+                secretBindings: { TOKEN: 'happier:shared-secret:v1:private-secret' },
+            }, [text], ['private-profile', 'private-secret', 'secretBindings']);
+        case 'prompt_bundle': {
+            const file = (path: string, content: string) => ({ path, contentKind: 'utf8', contentBase64: Buffer.from(content).toString('base64') });
+            const second = file('script.sh', 'private-second-file');
+            return facet({ kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, v: 1, title, bundleSchemaId: 'skills.skill_md_v1', folderId: 'private-folder' },
+                { v: 1, entries: [file('SKILL.md', `---\nname: qa-skill\nmetadata: private-skill-frontmatter\n---\n${text}`), second], createdAtMs: 17, updatedAtMs: 23 },
+                [text, second.path], ['private-folder', 'bundleSchemaId', 'createdAtMs', second.contentBase64,
+                    'private-second-file', 'private-skill-frontmatter', 'qa-skill']);
+        }
+        case 'memory': {
+            const fact = (id: string, value: string) => ({ id, text: value, sourceSessionRef, createdAtMs: 17 });
+            return facet({ kind: MEMORY_DOC_ARTIFACT_KIND_V1, v: 1, title }, {
+                v: 1, index: [], topics: [{ title: 'Topic title', summary: 'Topic summary', facts: [{ ...fact('private-fact', text),
+                    supersedes: 'private-archived', decision: { reason: 'private-reason', sourceMessageRef: { kind: 'session', session: sourceSessionRef, messageId: 'private-message' },
+                        approvedBy: { accountId: 'private-account', atMs: 10 } } },
+                { ...fact('private-expired', 'private-expired-text'), expiresAtMs: 20 }] },
+                { title: 'archive', summary: 'private-history', facts: [fact('private-archived', 'private-old-text')] }],
+            }, [text, 'Topic title', 'Topic summary'], ['private-home', 'private-session', 'private-account', 'private-fact', 'private-message',
+                'private-reason', 'private-history', 'private-expired', 'private-archived', 'private-old-text', 'createdAtMs']);
+        }
+        case 'other':
+            return facet({ kind: 'client-extension.v1', title, description: text, ownerHint: 'private-account' },
+                { content: 'private-body' }, [text], ['private-account', 'private-body']);
+        default:
+            return facet({ v: 1, kind: PROMPT_DOC_ARTIFACT_KIND_V2, title, folderId: 'private-folder', tags: ['private-tag'], favorite: true },
+                { v: 1, markdown: text, createdAtMs: 17, updatedAtMs: 23 }, [text], ['private-folder', 'private-tag', 'favorite', 'createdAtMs', 'updatedAtMs']);
+    }
+};
+
+it.each(['plain', 'e2ee'] as const)('opens only published fields of structured Artifacts on a %s Home', async mode => {
+    const f = await createReviewedChildAuthorizationFixture({ artifactReads: true, publicShares: true });
+    try {
+        const recoverySecret = randomBytes(32);
+        const content = tweetnacl.box.keyPair();
+        const encryption = mode === 'plain' ? null : { type: 'dataKey' as const, publicKey: content.publicKey,
+            machineKey: content.secretKey, contentRoot: deriveAccountContentRootV2(recoverySecret) };
+        if (encryption) {
+            await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: mode,
+                ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+            await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
+        }
+        const headers = { authorization: `Bearer ${f.presentUserToken}` };
+        const owner = createAccountArtifactStore({ credentials: { token: f.presentUserToken, encryption },
+            resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                features: FeaturesResponseSchema.parse({ ...resolveArtifactQueryHintsFeature(), capabilities: {} }) }),
+            getAccountEncryptionMode: async () => mode, serverIdentityId: await getOrCreateServerIdentityId() });
+        await runWithServerHttpBaseUrl(f.origin, async () => {
+            for (const kind of ['prompt', 'board', 'role', 'launch_profile', 'prompt_bundle', 'memory', 'other']) {
+                const artifactId = randomUUID();
+                const source = privateSource(artifactId, kind, 'First public instructions');
+                await owner.create({ artifactId, header: source.header, body: source.body });
+                const issued: ArtifactPublicLinkIssuedV1[] = [];
+                const published = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(await owner.publicLinks({
+                    actionId: 'artifact.public_link.create', input: { artifactId, commentMode: 'off' },
+                }, link => { issued.push(link); }));
+                const guestUrl = new URL(issued[0]!.url);
+                const openGuest = async () => {
+                    const response = await f.app.inject({ url: `${sharePath}/${issued[0]!.lookupId}/content`, headers: { host: guestUrl.host } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const wire = StoredContentPublicShareReadResponseV1Schema.parse(response.json());
+                    if (wire.content.kind !== 'artifact') throw new Error('Expected Artifact content');
+                    const key = wire.encryptionMode === 'e2ee'
+                        ? openPublicShareDataKeyV1({ encryptedDataKey: wire.encryptedDataKey!, secret: issued[0]!.secret }) : null;
+                    const open = async (value: string) => {
+                        if (!key) return decodePlainArtifactStoredContent(value);
+                        const decoded = await openSessionDataKeyBundleV0(decodeBase64(value), key);
+                        if (decoded.status !== 'authenticated') throw new Error('Guest could not open copy');
+                        return decoded.value;
+                    };
+                    const openedHeader = await open(wire.content.header);
+                    const guestHeader = key ? openArtifactSealedHeaderV1(openedHeader, wire.subject.id)?.header : openedHeader;
+                    const value = await open(wire.content.body);
+                    if (!value || typeof value !== 'object' || !('body' in value)) throw new Error('Expected Artifact body');
+                    return { header: guestHeader, body: value.body, version: wire.content.bodyVersion };
+                };
+                const opened = await openGuest();
+                const projection = readPublicPageV1(opened.header, opened.body);
+                expect.soft(projection?.sharedAtMs, kind).toBeGreaterThan(0);
+                expect.soft(projection, kind).toMatchObject({ of: kind, title: source.title });
+                expect.soft(opened.header, kind).toMatchObject({ kind: 'public-page.v1', v: 1, title: source.title });
+                for (const visibleValue of source.visible) expect.soft(JSON.stringify(projection), kind).toContain(visibleValue);
+                for (const privateValue of source.hidden) expect.soft(JSON.stringify(opened), kind).not.toContain(privateValue);
+                const rawRequest = await f.app.inject({ method: 'POST', url: sharePath, headers, payload: {
+                    subject: { kind: 'artifact', id: artifactId }, lookupId: randomUUID(), commentMode: 'off',
+                    keyDerivation: 'fragment_v1', ...(mode === 'e2ee' ? { encryptedDataKey: 'YQ==' } : {}),
+                } });
+                expect.soft(rawRequest.json(), kind).toMatchObject({ error: 'artifact_kind_not_shareable' });
+                const shareId = published.publicShare.id;
+                const guestPath = `${sharePath}/${issued[0]!.lookupId}/content`;
+                await db.publicSessionShare.update({ where: { id: shareId }, data: { artifactId, workflowSourceArtifactId: null } });
+                try {
+                    expect.soft((await f.app.inject({ url: guestPath, headers: { host: guestUrl.host } })).statusCode, kind).toBe(404);
+                } finally {
+                    await db.publicSessionShare.update({ where: { id: shareId }, data: {
+                        artifactId: published.publicShare.subject.id, workflowSourceArtifactId: artifactId,
+                    } });
+                }
+                const next = privateSource(artifactId, kind, 'Second public instructions');
+                expect(await owner.update({ artifactId, header: next.header, body: next.body, expectedRevision: revision }), kind).toMatchObject({ ok: true });
+                await expect(owner.publicLinks({ actionId: 'artifact.public_link.update', input: { artifactId, shareId, refreshContent: true } }, () => {}))
+                    .resolves.toMatchObject({ publicShare: { id: shareId } });
+                const refreshed = await openGuest();
+                expect(readPublicPageV1(refreshed.header, refreshed.body)?.sharedAtMs).toBeGreaterThan(projection?.sharedAtMs ?? 0);
+                await owner.publicLinks({ actionId: 'artifact.public_link.update', input: { artifactId, shareId, refreshContent: true } }, () => {});
+                const unchanged = await openGuest();
+                expect(unchanged).toEqual(refreshed);
+                const reopened = JSON.stringify(refreshed);
+                expect(reopened).toContain('Second public instructions');
+                expect(reopened).not.toContain('First public instructions');
+                for (const privateValue of next.hidden) expect.soft(reopened, kind).not.toContain(privateValue);
+                expect(await owner.delete(artifactId)).toMatchObject({ ok: true });
+                expect((await f.app.inject({ url: guestPath, headers: { host: guestUrl.host } })).statusCode).toBe(404);
+            }
+        });
+    } finally {
+        await f.app.close();
+    }
+});
+
+it.each(['prompt', 'prompt_bundle'] as const)('shares an unclassified encrypted %s through Home', async kind => {
+    await withPublicationOwner('e2ee', async ({ owner, open }) => {
+        const source = privateSource(randomUUID(), kind, 'Text from an older client');
+        await owner.create(source);
+        await db.artifact.update({ where: { id: source.artifactId }, data: { kind: null } });
+        const link = await open(source.artifactId);
+        expect(link.content.kind).toBe('artifact');
+    });
+});
+
+it.each(['plain', 'e2ee'] as const)('projects the linked copy into the %s delete warning', async mode => {
+    await withPublicationOwner(mode, async ({ f, owner, headers, open }) => {
+        const source = privateSource(randomUUID(), 'prompt', 'Open link');
+        await owner.create(source);
+        await open(source.artifactId);
+        const read = await f.app.inject({ url: artifactPath(source.artifactId), headers });
+        expect(read.statusCode).toBe(200);
+        expect(read.json(), 'source marked for the linked-copy delete warning').toMatchObject({ hasOpenLinkedPublication: true });
+    });
+});
+
+it.each(['plain', 'e2ee'] as const)('removes open and revoked public copies when deleting on a %s Home', async mode => {
+    await withPublicationOwner(mode, async ({ owner, open }) => {
+        for (const [kind, revoke] of [['prompt', false], ['prompt_bundle', true]] as const) {
+            const source = privateSource(randomUUID(), kind, 'Content to delete');
+            await owner.create(source);
+            const link = await open(source.artifactId);
+            if (revoke) {
+                const share = await db.publicSessionShare.findUniqueOrThrow({ where: { artifactId: link.subject.id } });
+                await owner.publicLinks({ actionId: 'artifact.public_link.revoke', input: {
+                    artifactId: link.subject.id, shareId: share.id,
+                } }, () => {});
+                expect(await db.publicSessionShare.count({ where: { id: share.id } })).toBe(0);
+            }
+            expect(await owner.delete(source.artifactId)).toMatchObject({ ok: true });
+            expect.soft(await db.artifact.count({ where: { id: link.subject.id } }), kind).toBe(0);
+            expect(await db.artifact.count({ where: { id: source.artifactId } })).toBe(0);
+        }
+    });
+});
+
+it('preserves the source deletion when physical removal of the public copy fails', async () => {
+    await withPublicationOwner('plain', async ({ owner, open }) => {
+        const source = privateSource(randomUUID(), 'prompt', 'Content to delete');
+        await owner.create(source);
+        const link = await open(source.artifactId);
+        const copyId = link.subject.id;
+        // The derived public copy ID is a UUID. The trigger fails only its physical removal.
+        expect(copyId).toMatch(/^[a-f0-9-]+$/);
+        await db.$executeRawUnsafe(`
+            CREATE TRIGGER fail_public_copy_removal BEFORE DELETE ON "Artifact"
+            WHEN OLD.id = '${copyId}'
+            BEGIN SELECT RAISE(ABORT, 'fixture public copy removal failure'); END
+        `);
+        try {
+            expect(await owner.delete(source.artifactId)).toMatchObject({ ok: true });
+            expect(await db.artifact.count({ where: { id: source.artifactId } })).toBe(0);
+            expect(await db.artifact.findUnique({ where: { id: copyId }, select: { deletedAt: true } }),
+                'failed physical removal leaves the copy retired').toMatchObject({ deletedAt: expect.any(Date) });
+        } finally {
+            await db.$executeRawUnsafe('DROP TRIGGER fail_public_copy_removal');
+        }
+    });
+});
+
+it('publishes explicit text for free kinds and excludes unknown structured content', async () => {
+    await withPublicationOwner('plain', async ({ owner, open }) => {
+        for (const [kind, mime, body, sections] of [
+            ['note', 'text/plain', 'Note body', [{ kind: 'text', markdown: 'Note body' }]],
+            ['report', 'Text/Markdown; charset=utf-8', '# Report body', [{ kind: 'text', markdown: '# Report body' }]],
+            ['extension.v1', 'application/json', '{"owner":"private-owner","input":"private-input"}', []],
+        ] as const) {
+            const artifactId = randomUUID();
+            await owner.create({ artifactId, header: { kind, mime, title: 'Published title', description: 'Public description',
+                ownerHint: 'private-header' }, body });
+            const { content } = await open(artifactId);
+            if (content.kind !== 'artifact') throw new Error('Expected Artifact content');
+            const header = decodePlainArtifactStoredContent(content.header);
+            const value = decodePlainArtifactStoredContent(content.body);
+            if (!value || typeof value !== 'object' || !('body' in value)) throw new Error('Expected Artifact body');
+            const page = readPublicPageV1(header, value.body);
+            expect.soft(page, kind).toMatchObject({ of: 'other', title: 'Published title', description: 'Public description', sections });
+            expect(JSON.stringify({ header, value })).not.toContain('private-');
+        }
+    });
+});
+
+async function withPublicationOwner(
+    mode: 'plain' | 'e2ee',
+    run: (input: {
+        f: Awaited<ReturnType<typeof createReviewedChildAuthorizationFixture>>;
+        owner: ReturnType<typeof createAccountArtifactStore>;
+        headers: { authorization: string };
+        open: (artifactId: string) => Promise<ReturnType<typeof StoredContentPublicShareReadResponseV1Schema.parse>>;
+    }) => Promise<void>,
+) {
+    const f = await createReviewedChildAuthorizationFixture({ artifactReads: true, publicShares: true });
+    try {
+        const recoverySecret = randomBytes(32);
+        const content = tweetnacl.box.keyPair();
+        const encryption = mode === 'plain' ? null : { type: 'dataKey' as const, publicKey: content.publicKey,
+            machineKey: content.secretKey, contentRoot: deriveAccountContentRootV2(recoverySecret) };
+        if (encryption) {
+            await db.account.update({ where: { id: f.account.id }, data: { encryptionMode: mode,
+                ...createSignedAccountContentBinding(content.publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) } });
+            await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
+        }
+        const headers = { authorization: `Bearer ${f.presentUserToken}` };
+        const owner = createAccountArtifactStore({ credentials: { token: f.presentUserToken, encryption },
+            resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                features: FeaturesResponseSchema.parse({ ...resolveArtifactQueryHintsFeature(), capabilities: {} }) }),
+            getAccountEncryptionMode: async () => mode, serverIdentityId: await getOrCreateServerIdentityId() });
+        const open = async (artifactId: string) => {
+            const issued: ArtifactPublicLinkIssuedV1[] = [];
+            await owner.publicLinks({ actionId: 'artifact.public_link.create', input: { artifactId, commentMode: 'off' } }, link => { issued.push(link); });
+            const link = issued[0]!;
+            const response = await f.app.inject({ url: `${sharePath}/${link.lookupId}/content`, headers: { host: new URL(link.url).host } });
+            expect(response.statusCode, response.body).toBe(200);
+            return StoredContentPublicShareReadResponseV1Schema.parse(response.json());
+        };
+        await runWithServerHttpBaseUrl(f.origin, () => run({ f, owner, headers, open }));
+    } finally {
+        await f.app.close();
+    }
+}

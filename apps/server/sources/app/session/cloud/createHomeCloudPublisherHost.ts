@@ -1,3 +1,4 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
@@ -27,7 +28,7 @@ export function createHomeCloudPublisherHost(
     const lifetime = new AbortController();
     const active = new Map<string, Publisher>();
     const stops = new WeakMap<Publisher, Promise<SessionStopResult>>();
-    const opening = new Set<Promise<void>>();
+    const opening = new Map<Promise<void>, HomeSessionRuntimePlacement>();
     const unsubscribePending = replyChanges.onSessionInputReplyChange(change => {
         if (change === null) {
             for (const publisher of active.values()) publisher.wakePending();
@@ -62,6 +63,10 @@ export function createHomeCloudPublisherHost(
                 features: { isEnabled: featureId => isFeatureId(featureId) && isServerFeatureEnabledForRequest(featureId, env) },
                 signal: lifetime.signal,
                 openSignal: input.openSignal ?? lifetime.signal,
+                isStopping(authority) {
+                    const publisher = active.get(sessionId);
+                    return publisher?.authority === authority && stops.has(publisher);
+                },
                 onRuntimeEnded(recoverReply) {
                     void registration.then(async publisher => {
                         await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
@@ -78,7 +83,7 @@ export function createHomeCloudPublisherHost(
 
     const openPublisher: OpenHomeCloudPublisher = input => {
         const pending = open(input);
-        opening.add(pending);
+        opening.set(pending, input.placement);
         return pending.finally(() => opening.delete(pending));
     };
 
@@ -105,15 +110,17 @@ export function createHomeCloudPublisherHost(
     }
 
     function beginCancellation(publisher: Publisher, requester: HomeCloudRequester, signal: AbortSignal,
-        scope: 'turn' | 'session', waitForStart = false) {
+        scope: 'turn' | 'session', options?: Parameters<Publisher['opened']['runtime']['cancelTurn']>[1]) {
         const { opened } = publisher;
-        const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
+        // A lifecycle Stop needs the vendor's reply before it can retire the publisher.
+        const dispatched = opened.canObserveStopDispatch && !options?.settleOnProviderAcceptance
+            ? Promise.withResolvers<void>() : undefined;
         let providerStopAccepted = false;
         let reply: 'acknowledged' | 'answered' | undefined;
         const cancellation = opened.runAdmittedEffect(requester, signal, async () => {
             const turnId = opened.runtime.readActiveTurnId();
             try {
-                await opened.runtime.cancelTurn('user', { waitForStart });
+                await opened.runtime.cancelTurn('user', options);
             } catch (error) {
                 const late = reply === 'acknowledged';
                 reply = 'answered';
@@ -163,7 +170,10 @@ export function createHomeCloudPublisherHost(
         const { opened } = publisher;
         const { sessionId } = publisher.authority;
         // Closing the Session would lose a person's Stop that still waits for its turn to start.
-        const cancellation = beginCancellation(publisher, requester, publisher.signal, 'session', stop !== undefined);
+        const cancellation = beginCancellation(publisher, requester, publisher.signal, 'session', {
+            waitForStart: stop !== undefined,
+            settleOnProviderAcceptance: !stop && opened.stopTargetsRun,
+        });
         await cancellation.dispatched;
         await opened.publishTurnProgress(null);
         await opened.publication.drain().catch(params.reportCleanupFailure);
@@ -213,7 +223,7 @@ export function createHomeCloudPublisherHost(
                 const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: placement.accountId });
                 if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
                 const runtime = metadata.ownerEnvelope.v.runtime;
-                if (!metadata.runningTurnId || !runtime?.cloudBrokerStartOperationId || runtime.cloudStopAcceptedTurnId === metadata.runningTurnId) {
+                if (!metadata.runningTurnId || runtime?.cloudStopAcceptedTurnId === metadata.runningTurnId) {
                     return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
                 }
                 await takeUpRunningHomeCloudTurns({
@@ -279,14 +289,24 @@ export function createHomeCloudPublisherHost(
             requester: HomeCloudRequester;
             signal?: AbortSignal;
         }>): Promise<SessionCloudTranscriptObservationResultV1> {
-            const publisher = await readActive(input.placement, input.signal);
+            const { placement, signal } = input;
+            if (!readLocalPublisher(placement) && !signal?.aborted) {
+                // Reachability can be published while the admitted native Open is still settling.
+                const pending = [];
+                for (const [registration, target] of opening) {
+                    if (target.sessionId === placement.sessionId && target.homeId === placement.homeId
+                        && target.accountId === placement.accountId) pending.push(registration);
+                }
+                if (pending.length) await raceWithAbort(Promise.allSettled(pending), signal);
+            }
+            const publisher = await readActive(placement, signal);
             if (!publisher) return { status: 'unavailable', code: 'target_unavailable' };
             return await publisher.opened.observeAdmittedTranscript(input.requester, input.signal ?? publisher.signal);
         },
         async close() {
             unsubscribePending();
             lifetime.abort();
-            await Promise.allSettled(opening);
+            await Promise.allSettled(opening.keys());
             await Promise.all([...active.values()].map(publisher =>
                 release(publisher, publisher.authority.publisherGeneration.toString()).catch(params.reportCleanupFailure)));
         },

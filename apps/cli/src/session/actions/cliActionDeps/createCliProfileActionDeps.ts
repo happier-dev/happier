@@ -240,6 +240,7 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
     })();
     const execute = createProfileActionExecuteV1({
       operations: resolveOperations,
+      readSourceSettings: async () => (await (await resolveStore()).readSourceSnapshot()).raw,
       read: async ({ id }) => {
         const addressed = await (await resolveStore()).readProfile(id);
         return addressed ?? (await resolveOperations()).read({ id });

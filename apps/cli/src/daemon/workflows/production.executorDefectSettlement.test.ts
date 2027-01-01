@@ -20,10 +20,14 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isWorkflowActionApprovalInvocationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeClaimedRun, type ClaimableRunPayload } from '@/daemon/automation/automationRunExecutor';
 import type { WorkflowActionExecutor } from './coordinator';
 import type { EnrolledRunAdmission } from './heldWorkflowAction';
 import { createProductionWorkflowRunCoordinator } from './production';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
 const accountId = 'account-fin-defect';
@@ -140,6 +144,68 @@ function makeCoordinator(params: Readonly<{
 }
 
 describe('Workflow code/finish production execution and deterministic executor defect settlement', () => {
+  it('offers Retry after a Task plan write commits but loses its reply, and saves only one plan', async () => {
+    const runId = '00000000-0000-4000-8000-00000000f013';
+    const actionId = INTERNAL_TASK_CREATE_ACTION_ID_V1;
+    const { acceptedEnvelope } = await materializeWorkflow({ runId, blocks: [{ kind: 'action', id: 'save-plan',
+      actionId, input: { plan: { kind: 'literal', value: { kind: 'workflow', title: 'Release checklist',
+        tasks: [{ id: 'check', title: 'Check the logs' }] } } } }] });
+    const rows = new Map<string, { key: string; version: number; value: unknown }>();
+    let commits = 0;
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => rows.get(key) ?? { version: -1, value: null },
+      list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        const saved = mutations.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of saved) rows.set(row.key, row);
+        commits += 1;
+        if (commits === 1) throw new Error('transport disconnected after commit');
+        return { success: true, results: saved };
+      },
+    };
+    const executor = createActionExecutor({
+      internalTaskAction: async ({ input, context }) => {
+        const admitted = context.workflowPlanSave;
+        if (!admitted) throw new Error('Missing admitted plan origin');
+        return await executeInternalTaskAction({ actionId, input, scope: { serverId: 'server-fin-defect',
+          accountId: admitted.requesterAccountId }, workflowPlanOrigin: admitted.origin, port,
+          requireCurrent() {}, createId: () => { throw new Error('Expected stable Task IDs'); } });
+      },
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const coordinate = makeCoordinator({ storage, executor, action: { buildContext: async () => ({
+      surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+    }) } });
+    const claim = (attempt: number) => coordinate({ runId, attempt, expectedRevision: storage.run().revision,
+      acceptedEnvelope, accountCurrentness: encryption.witness });
+    expect(await claim(0)).toMatchObject({ state: 'interrupted', reason: 'task_storage_unavailable' });
+    const failed = storage.rows().find(row => row.index.lifecycle === 'failed' && row.index.parentRecordId !== null);
+    if (!failed) throw new Error('Missing failed Task plan invocation');
+    const owner = createWorkflowAccountRunActionOwner({
+      storage, resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      definitions: { get: async () => { throw new Error('Expected an admitted Workflow'); } },
+      normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('Plain account does not need keys'); },
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
+    const detail = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+      actionId: 'workflow.run.invocations.get', input: { runId, invocationId: failed.index.id }, context,
+    })).invocation;
+    const retry = detail.recoveryAvailability?.retry;
+    if (retry?.kind !== 'available') throw new Error(`Retry unavailable: ${retry?.reason ?? 'missing'}`);
+    await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context,
+      input: { runId, expectedRevision: storage.run().revision, invocation: { recordId: failed.index.id },
+        causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' } },
+    })).resolves.toMatchObject({ disposition: 'accepted' });
+    await storage.execute({ operation: 'transition', runId, parentAttempt: 1, state: 'claimed',
+      expectedRevision: storage.run().revision, checkpointEnvelope: storage.checkpointEnvelope()! });
+    expect(await claim(1)).toMatchObject({ state: 'succeeded' });
+    expect(commits).toBe(1);
+    expect([...rows.keys()].filter(key => key.startsWith('todo.') && key !== 'todo.index')).toHaveLength(2);
+  });
+
   it('runs a plain Code step on a Full computer carrying a guest Run', async () => {
     const runId = '00000000-0000-4000-8000-00000000f009';
     const { acceptedEnvelope } = await materializeWorkflow({
@@ -211,7 +277,11 @@ describe('Workflow code/finish production execution and deterministic executor d
     expect(storage.rows().filter(row => isWorkflowActionApprovalInvocationV1(row.index))).toHaveLength(1);
   });
 
-  it('keeps the computer owner’s MCP catalog out of a pressed Code step', async () => {
+  it.each([
+    ['search', `tools.search({ source: 'fixture' })`],
+    ['describe', `tools.describe({ source: 'fixture', tool: 'owner_tool' })`],
+    ['call', `tools.call({ source: 'fixture', tool: 'owner_tool', args: {} })`],
+  ])('reports MCP unavailability for %s in a pressed Code step', async (_operation, expression) => {
     const runId = '00000000-0000-4000-8000-00000000f010';
     const ownerOnlyTool = { source: 'fixture', name: 'owner_tool', description: 'Owner tool' };
     const openOwnerBroker = vi.fn(async () => ({
@@ -222,7 +292,7 @@ describe('Workflow code/finish production execution and deterministic executor d
     }));
     const { acceptedEnvelope } = await materializeWorkflow({
       runId,
-      blocks: [{ kind: 'code', id: 'list-tools', code: 'return { count: (await tools.search({ source: "fixture" })).tools.length };',
+      blocks: [{ kind: 'code', id: 'list-tools', code: `return await ${expression};`,
         timeoutMs: 10_000, input: [] }],
       finalOutput: { kind: 'result', producer: { blockId: 'list-tools', scope: { kind: 'current' } }, path: [] },
     });
@@ -242,8 +312,9 @@ describe('Workflow code/finish production execution and deterministic executor d
       },
     });
 
-    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
-      accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'succeeded', finalOutput: { count: 0 } });
+    const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: encryption.witness });
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'failed', reason: 'mcp_broker_unavailable' });
     expect(openOwnerBroker).not.toHaveBeenCalled();
   });
 
@@ -269,6 +340,40 @@ describe('Workflow code/finish production execution and deterministic executor d
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
       accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'failed', reason: 'credential_scope_denied' });
     expect(storage.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+  });
+
+  it('reads helpers under each selected lead for an originless scheduled Run', async () => {
+    const sessionList = vi.fn<NonNullable<Parameters<typeof createActionExecutor>[0]['sessionList']>>(async () => ({
+      view: 'awareness', projectionVersion: 1, sessions: [], nextCursor: null,
+      hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }));
+    const executor = createActionExecutor({ sessionList });
+    const automationCause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerId: 'schedule', triggerRevision: 1, triggerKind: 'schedule',
+      occurrenceKey: 'A'.repeat(43), occurredAt: 400, evidence: { scheduledFor: 400 },
+    });
+    const context = buildWorkflowActionContext({
+      runId: 'daily-brief', automationId: 'morning', automationCause, visibleTeamId: null,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
+    });
+    expect(context.sessionListAccess).toBeUndefined();
+    for (const underSessionId of ['project-one-lead', 'project-two-lead']) {
+      const result = await executor.execute('session.list', { underSessionId, view: 'awareness' }, context);
+      expect(result.ok, JSON.stringify({ result, reads: sessionList.mock.calls.length })).toBe(true);
+    }
+    await expect(executor.execute('session.list', { view: 'awareness' }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    await expect(executor.execute('session.list', { underSessionId: 'other-lead', view: 'awareness' },
+      { ...context, defaultSessionId: 'scheduling-session' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    const teamContext = buildWorkflowActionContext({
+      runId: 'team-brief', automationId: 'morning', automationCause, visibleTeamId: 'team',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
+    });
+    await expect(executor.execute('session.list', { underSessionId: 'other-lead', view: 'awareness' }, teamContext))
+      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    expect(sessionList.mock.calls.map(([request]) => request.query?.underSessionId))
+      .toEqual(['project-one-lead', 'project-two-lead']);
   });
 
   it('refuses an unsigned Code step Session list on a Full computer carrying a guest Run', async () => {

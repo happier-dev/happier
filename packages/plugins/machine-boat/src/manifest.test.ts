@@ -158,6 +158,17 @@ describe('Boat machine provisioner contract', () => {
     expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);
   });
   it.each([
+    { state: 'error', observedFacts: {} },
+    { state: 'cancelled', observedFacts: {} },
+    { state: 'error', observedFacts: { health: 'degraded' } },
+  ])('reports an exact failed sandbox as present without allowing bootstrap ($state, $observedFacts)', async ({ state, observedFacts }) => {
+    const runtime = await activated(false, 0, undefined, undefined, state, observedFacts);
+    const input = { resource: { sandboxId: 'bx_23456789' } };
+    await expect(runtime.handlers.get('bootstrap')!(input, runtime.context)).rejects.toMatchObject({ code: 'native_resource_unavailable' });
+    const observed = MachineProvisionerObservationV1Schema.parse(await runtime.handlers.get('inspect')!(input, runtime.context));
+    expect(observed).toMatchObject({ availability: 'present', power: 'unknown', reason: 'native_resource_failed' });
+  });
+  it.each([
     { status: 403, code: 'unauthorized', kind: 'rejected', httpStatusClass: '4xx' },
     { status: 429, code: 'limit_reached', kind: 'rejected', httpStatusClass: '4xx' },
     { status: 503, code: 'service_error', kind: 'pending', httpStatusClass: '5xx' },

@@ -740,7 +740,7 @@ describe('P8c Machine mode-compliance 18-case matrix & projection cost contracts
             const hostFactsSelect = requireOpeningSelect(hostFactsMeasure.machineSelects);
             expect(hostFactsSelect).not.toHaveProperty('presenceTransitions');
             expect(hostFactsSelect).not.toHaveProperty('runnerContentKeyBinding');
-            expect(hostFactsSelect).not.toHaveProperty('installationPublicKey');
+            expect(hostFactsSelect).not.toHaveProperty('installationMlDsa65PublicKey');
             expect(hostFactsSelect).not.toHaveProperty('operationProtocolCapabilities');
             expect(hostFactsSelect).not.toHaveProperty('deploymentAppDeploymentId');
 
@@ -756,7 +756,7 @@ describe('P8c Machine mode-compliance 18-case matrix & projection cost contracts
             const apiTokenSelect = requireOpeningSelect(apiTokenMeasure.machineSelects);
             expect(apiTokenSelect).toHaveProperty('runnerContentKeyBinding', true);
             expect(apiTokenSelect).not.toHaveProperty('presenceTransitions');
-            expect(apiTokenSelect).not.toHaveProperty('installationPublicKey');
+            expect(apiTokenSelect).not.toHaveProperty('installationMlDsa65PublicKey');
             expect(apiTokenSelect).not.toHaveProperty('operationProtocolCapabilities');
 
             // 5. actionBootstrap: 0 large TextDecoder, 0 large encodeBase64, omits presenceTransitions & deploymentAppDeploymentId.

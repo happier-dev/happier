@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 
@@ -238,10 +239,10 @@ export type DaemonLocalServicePreviewSnapshotRequestV1 = z.infer<
   typeof DaemonLocalServicePreviewSnapshotRequestV1Schema
 >;
 
-export const DaemonLocalServicePreviewSnapshotResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DaemonLocalServicePreviewSnapshotResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     protocolVersion: z.literal(1),
     snapshot: LocalServicePreviewSnapshotV1Schema,
-  }));
+  })));
 export type DaemonLocalServicePreviewSnapshotResponseV1 = z.infer<
   typeof DaemonLocalServicePreviewSnapshotResponseV1Schema
 >;

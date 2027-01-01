@@ -200,6 +200,25 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         expect(client.readQuestionWaitTurnId?.()).toBeNull();
     });
 
+    it('settles an old offer wait while preserving the later question wait', async () => {
+        const { client } = createHome();
+        const latestTurnId = 'later-question-turn';
+        client.observeHostTurnFacts({ turnId: latestTurnId, facts: { initiator: 'user', workDepth: 0 } });
+        client.setSessionRuntimeControls({ cancelActiveTurn: async () => {
+            client.observeHostTurnFacts({ turnId: latestTurnId, facts: null });
+        } });
+        await expect(client.prepareQuestionTurnYield(latestTurnId)?.()).resolves.toBe(true);
+
+        await client.clearQuestionWaitTurn(['old-offer-turn'], 'complete');
+
+        expect(client.readQuestionWaitTurnId()).toBe(latestTurnId);
+        const journal = await loadSessionClientDurableMutationOutbox(client.sessionId);
+        const settlements = journal.flatMap(entry =>
+            entry.kind === 'session_turn_mutation' ? [entry.payload] : []);
+        expect(settlements).toContainEqual(expect.objectContaining({ action: 'complete', turnId: 'old-offer-turn' }));
+        expect(settlements).not.toContainEqual(expect.objectContaining({ turnId: latestTurnId }));
+    });
+
     it('durably cancels the exact yielded turn on explicit question withdrawal', async () => {
         const { client } = createHome();
         client.observeHostTurnFacts({ turnId: 'explicit-stop-question-turn', facts: { initiator: 'user', workDepth: 0 } });

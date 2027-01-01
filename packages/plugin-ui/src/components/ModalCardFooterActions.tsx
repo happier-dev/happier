@@ -9,6 +9,7 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 import type { PluginActionExecution } from '../actionSettlement/index.public.js';
 import { ActionFailure } from './ActionFailure.js';
 import { Button, PluginUiPhoneSheetActionContext } from './Button.js';
+import { Icon, type IconName } from './Icon.js';
 import { Text } from './Text.js';
 import { usePluginUiSurfaceBridge } from './surfaceBridge.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -22,6 +23,8 @@ export type ModalCardFooterActionsProps = Readonly<{
    * short lines (a cost over "Cancel any time") stack beside the actions and join into one line on a phone sheet.
    */
   note?: HappierModalCardFooterNote | null;
+  /** Leads a quiet note that says what the flow keeps to (a lock before what stays private). A refusal has no mark. */
+  noteIcon?: IconName;
   /** Keep a settled Action's reason and details beside the primary action. */
   failure?: Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
   noteTone?: 'secondary' | 'danger';
@@ -47,11 +50,16 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
   const bridge = usePluginUiSurfaceBridge();
   const refusal = props.failure !== undefined || props.noteTone === 'danger';
   const noteLines = resolveHappierModalCardFooterNoteLines(props.note, phoneSheet);
+  const noteIcon = refusal ? undefined : props.noteIcon;
+  const lines = noteLines.map((line) => <Text key={line} variant="meta" tone={refusal ? 'danger' : 'muted'}
+    {...(noteLines.length > 1 ? { numberOfLines: 1 } : {})}>{line}</Text>);
   const note = props.failure || noteLines.length > 0 ? <View testID={props.noteTestID} role={refusal ? 'alert' : undefined}
     accessibilityLiveRegion={refusal ? 'assertive' : undefined} aria-live={refusal ? 'assertive' : undefined}>
     {props.failure ? <ActionFailure execution={props.failure} />
-      : noteLines.map((line) => <Text key={line} variant="meta" tone={refusal ? 'danger' : 'muted'}
-        {...(noteLines.length > 1 ? { numberOfLines: 1 } : {})}>{line}</Text>)}
+      : noteIcon === undefined ? lines : <View style={[NOTE_ROW, phoneSheet ? NOTE_ROW_CENTERED : null, { gap: theme.spacing.small }]}>
+        <Icon name={noteIcon} size="small" tone="secondary" />
+        <View style={NOTE_LINES}>{lines}</View>
+      </View>}
   </View> : null;
   const { bordered = false, ...cancel } = props.cancel ?? {};
   const actions = <PluginUiPhoneSheetActionContext.Provider value={phoneSheet}><HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.spacing.small} phoneCancel={bordered}
@@ -67,6 +75,11 @@ export function ModalCardFooterActions(props: ModalCardFooterActionsProps) {
   useEffect(() => () => footerSlot?.(null), [footerSlot]);
   return footerSlot ? null : footer;
 }
+
+const NOTE_ROW = { flexDirection: 'row', alignItems: 'center' } as const;
+// A phone's note stands over actions as wide as the sheet.
+const NOTE_ROW_CENTERED = { justifyContent: 'center' } as const;
+const NOTE_LINES = { flexShrink: 1, minWidth: 0 } as const;
 
 /**
  * A sheet frame that plugin-ui draws itself (a hosted guest's `HostedFlowSheet`) says here whether it is a phone's

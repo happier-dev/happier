@@ -1,10 +1,11 @@
 import { isExactApiTokenSessionSnapshotV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { ACCOUNT_RECIPIENT_KEY_UNAVAILABLE } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ExternalActionPreOpenFailureCodeSchema, isExternalActionMachineKeyRefusalCode, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
-import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, readMachineAvailabilityDiagnosticV1, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -25,7 +26,7 @@ import { projectExternalActionHandoffAdmissionV1, projectExternalActionPendingRe
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
-    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1,
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, readExternalActionReviewApplyEnvelopeReviewIdV1,
     projectExternalActionSessionBatchEnvelopeOperandsV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -44,7 +45,7 @@ import { verifyCurrentExternalActionPrincipal, hasCurrentExternalActionSessionSo
     readCurrentExternalActionHandoffBindingInTx,
     resolveExternalActionExecutionMachineAdmissionInTx, readAdmittedFiniteOperationPrincipal,
     projectExternalActionMachineAdmissionRefusalCause,
-    projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
+    projectExternalActionMintInput, admitReviewApplyTask, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -469,6 +470,7 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
                     retainDisconnectedDiagnostic: true,
                     callerAuthority: params.callerAuthority,
                     sessionActionOrigin: params.sessionActionOrigin,
+                    sessionActionSource: params.sessionActionSource,
                     executionBinding: params.executionBinding,
                     workflowAdmission: params.workflowAdmission,
                     managedCreationAdmission: params.managedCreationAdmission,
@@ -723,7 +725,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
     return async (request, options = {}): Promise<ExternalActionDaemonDispatchResult> => {
         const requesterContext = {
             callerAuthority: request.principal.authority,
-            ...('sessionActionOrigin' in request.principal ? { sessionActionOrigin: request.principal.sessionActionOrigin } : {}),
+            ...('sessionActionOrigin' in request.principal ? { sessionActionOrigin: request.principal.sessionActionOrigin,
+                sessionActionSource: request.sessionActionSource } : {}),
         } satisfies MachineOperationRequesterContext;
         const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(request.actionId, request.envelope);
         const actionSpec = findActionSpec(request.actionId);
@@ -801,6 +804,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         let projectSourceSetupRead: ExternalActionExecutionAuthorizationV1['binding']['projectSourceSetupRead'];
         let reviewDocumentSubject: ExternalActionExecutionAuthorizationV1['binding']['reviewDocumentSubject'];
         let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationV1['binding']['gitHubAppCloneSelection'];
+        let reviewApplyReviewId: string | undefined;
         let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
         let sessionBatchOperands: ReturnType<typeof projectExternalActionSessionBatchEnvelopeOperandsV1> = {};
         let teamCredentialResourceId: string | undefined;
@@ -829,6 +833,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 projectSourceSetupRead = readExternalActionProjectSourceSetupEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
                 reviewDocumentSubject = readExternalActionReviewDocumentSubjectEnvelopeV1({ actionId: request.actionId, envelope: request.envelope });
                 gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({ actionId: request.actionId, envelope: request.envelope });
+                reviewApplyReviewId = readExternalActionReviewApplyEnvelopeReviewIdV1({ actionId: request.actionId, envelope: request.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 sessionBatchOperands = projectExternalActionSessionBatchEnvelopeOperandsV1({ actionId: request.actionId, envelope: request.envelope });
                 teamCredentialResourceId = projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: request.actionId, envelope: request.envelope });
@@ -947,6 +952,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
                 ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                 ...discussionOperands,
+                ...await admitReviewApplyTask(request.principal, reviewApplyReviewId),
                 ...sessionBatchOperands,
                 ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
                 ...(handoffAdmission ? { handoffAdmission } : {}),
@@ -1235,10 +1241,14 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             if (!wake.value) return invalidEncryptedRequest();
             finiteWake = wake.value;
             if (finiteWake.kind === 'submitted-unknown') return { kind: 'submitted_unknown', cause: { reason: 'managed_wake_unconfirmed' } };
-            if (finiteWake.kind === 'unavailable') return createPlacementError({ code: 'target_unavailable',
-                refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId,
-                failureCause: projectManagedFiniteWakeFailureCause(finiteWake),
-            });
+            if (finiteWake.kind === 'unavailable') {
+                const failureCause = projectManagedFiniteWakeFailureCause(finiteWake);
+                return createPlacementError({ code: 'target_unavailable',
+                    refusalBranch: 'finite_wake_unavailable', requestId: request.envelope.requestId, machineId, failureCause,
+                    // Named only when the wake itself was refused. Admission already read the computer's power.
+                    machineAvailabilityDiagnostic: failureCause && capturedMachineAdmission?.disconnectedDiagnostic,
+                });
+            }
         }
         const accountTransportOwner = readAccountActionTransportOwner(currentAuthorization, request.envelope, runnerAdmission);
         if (accountTransportOwner !== null && request.envelope.v === 2) {
@@ -1397,10 +1407,18 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             }, request.envelope.requestId);
             if (recovered.kind === 'ready' && recovered.value?.ok) forwarded = { kind: 'ready', value: recovered.value };
         }
-        if (forwarded.kind === 'failed' || !forwarded.value.ok) {
-            // Read only plaintext transport diagnostics, never an encrypted Action result or RPC prose.
-            const diagnostic = forwarded.kind === 'ready' && 'machineAvailabilityDiagnostic' in forwarded.value
-                ? forwarded.value.machineAvailabilityDiagnostic : undefined;
+        const result = forwarded.kind === 'ready' && forwarded.value.ok && !(apiTokenStop && capturedStop)
+            ? parseDaemonResponse(forwarded.value.result, {
+                v: request.envelope.v,
+                actionId: request.actionId,
+                ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
+            }) : null;
+        const shutdownRefusal = result?.kind === 'invalid_request' && 'machineAvailabilityDiagnostic' in result
+            ? readMachineAvailabilityDiagnosticV1(result.machineAvailabilityDiagnostic) : undefined;
+        if (forwarded.kind === 'failed' || !forwarded.value.ok || shutdownRefusal) {
+            // Read only plaintext admission and transport diagnostics.
+            const diagnostic = shutdownRefusal ?? (forwarded.kind === 'ready' && !forwarded.value.ok && 'machineAvailabilityDiagnostic' in forwarded.value
+                ? readMachineAvailabilityDiagnosticV1(forwarded.value.machineAvailabilityDiagnostic) : undefined);
             if (managedAdmission && !submittedUnknown && diagnostic) {
                 return acknowledgeUnavailableAcquire(managedAdmission.machine.id, diagnostic);
             }
@@ -1418,7 +1436,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     requestId: request.envelope.requestId, machineId, actionId: request.actionId,
                     ...(refusal?.success ? { relayCode: refusal.data } : {}),
                     ...(cause?.success ? { failureCause: cause.data } : {}),
-                    machineAvailabilityDiagnostic: diagnostic,
+                    machineAvailabilityDiagnostic: request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+                        && diagnostic?.reason === 'machine_offline' ? { ...diagnostic, machineId } : diagnostic,
                     ...(forwarded.kind === 'failed' ? { phaseFailure: forwarded } : {}),
                 });
         }
@@ -1428,11 +1447,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 acknowledgement: forwarded.value.transportAcknowledgement, computerAnswered: true });
             return answerApiTokenStop(apiTokenStop.params, forwarded.value.result);
         }
-        const result = parseDaemonResponse(forwarded.value.result, {
-            v: request.envelope.v,
-            actionId: request.actionId,
-            ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
-        });
         if (result?.kind === 'invalid_request' && result.errorCode === 'invalid_encrypted_envelope') {
             // The unknown cause carries `kind` and no reason; only a known cause names the daemon's closed reason.
             const refusalReason = result.failureCause && !('kind' in result.failureCause)
@@ -1446,11 +1460,18 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         }
         const rpcFailure = !result && forwarded.value.result && typeof forwarded.value.result === 'object'
             ? forwarded.value.result : null;
-        const ownRefusal = ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED, ACCOUNT_MODE_DOWNGRADE_UNVERIFIED] as const)
-            .find(code => rpcFailure && Reflect.get(rpcFailure, 'errorCode') === code);
+        const rpcFailureCode: unknown = rpcFailure && Reflect.get(rpcFailure, 'errorCode');
+        const ownRefusal = isExternalActionMachineKeyRefusalCode(rpcFailureCode) ? rpcFailureCode
+            : ([MACHINE_SHARE_SYNC_PENDING, MACHINE_OWNER_SHARE_REQUIRED, ACCOUNT_MODE_DOWNGRADE_UNVERIFIED] as const)
+                .find(code => code === rpcFailureCode);
         if (ownRefusal && rpcFailure && Reflect.get(rpcFailure, 'effectAttempted') === false) {
+            const details: unknown = Reflect.get(rpcFailure, 'details');
+            const failureCause: ActionFailureCauseV1 | undefined = ownRefusal === ACCOUNT_RECIPIENT_KEY_UNAVAILABLE
+                && details && typeof details === 'object' && 'reason' in details && details.reason === 'encryption_setup_required'
+                ? { phase: 'dispatch', errorClass: 'RpcError', httpStatus: null,
+                    errorCode: ownRefusal, nativeErrorReason: details.reason } : undefined;
             return createPlacementError({ code: ownRefusal, refusalBranch: 'daemon_authorization_refused',
-                requestId: request.envelope.requestId, machineId });
+                requestId: request.envelope.requestId, machineId, failureCause });
         }
         const rpcRefusal = rpcFailure
             ? ExternalActionSubmittedUnknownCauseV1Schema.safeParse({ reason: 'daemon_rpc_refused',

@@ -49,7 +49,7 @@ export type SyncMemoryHintsSettings = Readonly<{
 export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   sessionIds: readonly string[];
   allowInitialBackfillWhenUninitializedSessionIds?: readonly string[];
-  initialCursorSeqBySessionId?: ReadonlyMap<string, number>;
+  initialCursorSeqBySessionId?: ReadonlyMap<string, number | undefined>;
   forceSnapshotSessionIds?: readonly string[];
   tier1: SummaryShardIndexDbHandle;
   settings: SyncMemoryHintsSettings;

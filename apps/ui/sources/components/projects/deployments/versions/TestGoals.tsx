@@ -13,6 +13,7 @@ import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { measureFigure, measureOf, measureTitle, versionBeside, type DeploymentTestReading, type TestMeasure } from './testReading';
 import { FIRST_LINE_DAY, TestLine } from './TestLine';
 import { VersionBadge } from './VersionBadge';
+import { unversionedNote } from './unversionedNote';
 import { VersionNotes } from './VersionNotes';
 import { versionLetter } from './versionWords';
 
@@ -30,7 +31,7 @@ function besideWords(kind: TestMeasure['kind'], unit: string, difference: number
 }
 
 /** One number after the other: press it, and what stands below shows it, every version beside today's. */
-export const TestGoals = React.memo(function TestGoals({ reading, grouped, group, onGroup, choices, over, winnerId, days, day, spokenDay, replaced }: Readonly<{
+export const TestGoals = React.memo(function TestGoals({ reading, grouped, group, onGroup, choices, over, winnerId, days, day, spokenDay, replaced, onAskAboutEvent }: Readonly<{
     reading: DeploymentTestReading;
     /** The same numbers for phones or computers; null while they are read or when nobody can say. */
     grouped: DeploymentTestReading | null;
@@ -45,6 +46,8 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
     day: (atMs: number) => string;
     spokenDay: (atMs: number) => string;
     replaced: boolean;
+    /** Lets an agent look at how this measure's event is sent. */
+    onAskAboutEvent?: (measureId: string) => void;
 }>) {
     const { theme } = useUnistyles();
     const phone = useDeviceType() === 'phone';
@@ -77,6 +80,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
         return [t(group === 'phones' ? 'visitorVersions.phonesWere' : 'visitorVersions.computersWere', words),
             range && (range.lower > 0 || range.upper < 0) ? '' : t('visitorVersions.groupChance'), t('visitorVersions.groupNoAnswer')].filter(Boolean).join(' ');
     })();
+    const uncounted = unversionedNote(reading.comparison, chosen, over, onAskAboutEvent);
     const tabs = goals.map((goal) => {
         const selected = goal === chosen;
         const label = measureOf(reading, goal.id).title;
@@ -134,6 +138,7 @@ export const TestGoals = React.memo(function TestGoals({ reading, grouped, group
                     </View>
                 ) : null}
             </View>
+            {uncounted ? <View style={styles.note}><VersionNotes notes={[uncounted]} /></View> : null}
             {note ? <View style={styles.note}><VersionNotes notes={[{ id: 'group', icon: 'eye', text: note }]} /></View> : null}
         </View>
     );

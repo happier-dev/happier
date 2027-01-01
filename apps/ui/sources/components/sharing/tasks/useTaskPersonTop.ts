@@ -147,7 +147,7 @@ export function useTaskPersonTop(props: TaskPersonTopProps) {
             });
         };
     }, [askIdentity, takeAndDeliver]);
-    const offeredBy = asked && canEdit && lifetime && takeAndDeliver ? observed.accountId : null;
+    const offeredBy = asked && props.group !== true && canEdit && lifetime && takeAndDeliver ? observed.accountId : null;
     const { choices, agentId } = useAskedAgents(asked && lifetime ? lifetime.scope : null);
     const { openWork, leftOut, pendingAsker, leaveClaim } = useTaskOpenWork({
         taskRef: stableTask, askIdentity, offeredBy, version, availability, takeAndDeliver: completeTake,
@@ -156,7 +156,7 @@ export function useTaskPersonTop(props: TaskPersonTopProps) {
     const person = pendingAsker === null ? observed : { kind: 'asked' as const, accountId: pendingAsker };
     const workerAccountId = observed?.kind === 'working' ? observed.accountId : undefined;
     const mine = observed?.kind === 'working' && observed.mine;
-    const worker = useTaskWorker({ scope: stableTask.scope, claim: props.claim,
+    const worker = useTaskWorker({ scope: stableTask.scope, claim: workerAccountId === undefined ? undefined : props.claim,
         responsibleAccountId: workerAccountId });
 
     const ownedSession = mine && 'session' in worker ? worker.session : null;

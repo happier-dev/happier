@@ -11,6 +11,7 @@ function waitForDecodedFrame(video: HTMLVideoElement, signals: readonly AbortSig
         const seeks = video.seeking || (timeSeconds !== undefined && video.currentTime !== timeSeconds);
         let seekCompleted = !seeks;
         let presenting = false;
+        let primedAt = 0;
         let settled = false;
         let animationFrame: number | undefined;
         const cleanup = () => {
@@ -24,6 +25,15 @@ function waitForDecodedFrame(video: HTMLVideoElement, signals: readonly AbortSig
         const presented = () => {
             video.pause();
             if (ownerDocument.visibilityState === 'hidden') { presenting = false; return; }
+            if (video.currentTime < primedAt) {
+                // The requested time was past the last picture, so playing started again at
+                // the beginning. Settle on the end: the last picture is the one that was asked for.
+                presenting = false;
+                primedAt = 0;
+                seekCompleted = false;
+                video.currentTime = video.duration;
+                return;
+            }
             cleanup();
             resolve();
         };
@@ -33,6 +43,7 @@ function waitForDecodedFrame(video: HTMLVideoElement, signals: readonly AbortSig
         const prime = () => {
             // A paused same-time seek need not submit a frame. Prime this player
             // silently; readVideoFrame restores its transport and mute state.
+            primedAt = video.currentTime;
             void video.play().then(() => {
                 if (settled) return restorePlayback?.();
                 paint();

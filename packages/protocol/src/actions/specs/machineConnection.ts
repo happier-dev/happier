@@ -137,7 +137,7 @@ export const MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS = {
   'machines.remove': lazyZodSchema(() => z.union([
     z.strictObject({ status: z.enum(machineRemovalRetirementStatuses) }),
     z.strictObject({ ok: z.literal(true), machineAlreadyRevoked: z.boolean(), providerCleanup: z.enum(['complete', 'not_needed']) }),
-    z.strictObject({ ok: z.literal(false), status: z.number().check(z.int()), error: z.string(), machineRevoked: z.literal(true), providerCleanup: z.literal('pending'), retryable: z.boolean() }),
+    z.strictObject({ ok: z.literal(false), status: z.number().check(z.int()), error: z.string(), machineRevoked: z.literal(true), providerCleanup: z.literal('pending'), retryable: z.boolean(), permissionWithdrawalError: z.optional(z.string()) }),
     z.strictObject({ ok: z.literal(false), status: z.number().check(z.int()), error: z.string() }),
   ])),
   'machines.capabilities.install': MachineCapabilityInstallOutputSchema,

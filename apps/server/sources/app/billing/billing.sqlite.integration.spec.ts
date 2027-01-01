@@ -1,4 +1,5 @@
-import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
@@ -30,9 +31,23 @@ import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks
 import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { readOperatorEconomicsAnalysis } from "@/app/economics/operatorEconomicsAnalysis";
 import { buildOperatorEconomicsGroupCsv } from "@/app/economics/operatorEconomicsCsv";
-import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
+import { readHostedAccountLimitsInTx, setManagedServerEnrollmentInTx } from "@/app/plans/accountPlanEntitlement";
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from "@happier-dev/protocol/machines/managed/repairActionIdsV1";
+import { executeManagedRepairAction } from "@/app/machines/managed/managedRepairActions";
+import { prepareSignedManagedRepairSetupFixture } from "@/app/machines/managed/managedRepairSetup.testkit";
+import { stopLocalMachinePresenceTimeout } from "@/app/presence/timeout";
+import { managedRepairMonitorSubject } from "@/app/workers/homeMonitorStorage";
+import { publishHomeMonitorWake } from "@/app/workers/homeMonitorWake";
+import { startHomeMonitorWorker } from "@/app/workers/homeMonitorWorker";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, BILLING_PLAN_CANCEL_PATH_V1, BillingPlanCancelResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+
+const ssh = vi.hoisted(() => ({ command: vi.fn(), remote: vi.fn() }));
+vi.mock("@happier-dev/cli-common/ssh", async importOriginal => ({
+    ...await importOriginal<typeof import("@happier-dev/cli-common/ssh")>(),
+    runOpenSshCommand: ssh.command,
+    runOpenSshRemoteCommand: ssh.remote,
+}));
 
 const { emitUpdate } = vi.hoisted(() => ({ emitUpdate: vi.fn() }));
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
@@ -277,6 +292,59 @@ describe("Polar billing end to end on a real database", () => {
             expect(sub.cancel_at_period_end).toBe(true);
         } finally {
             await app.close();
+        }
+    });
+
+    it.each(["plan", "interval"] as const)("reviews the pending %s before resuming an ending plan", async pending => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const polar = createFakePolar();
+        const monthly = randomUUID();
+        const future = randomUUID();
+        const target = pending === "plan" ? { planId: "pro", interval: "month" } : { planId: "plus", interval: "year" };
+        const targetPrice = { interval: target.interval, amountMinor: 1900, currency: "usd", polarProductId: future };
+        const plusPrice = { ...PLUS.prices[0], polarProductId: monthly };
+        const sub = subscription(account.id, "plus", {
+            product_id: monthly, recurring_interval_count: 1, pending_update: { product_id: future },
+        });
+        polar.state.subscriptions.push(sub);
+        const app = await buildApp({ ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: JSON.stringify({
+            v: 1, graceDays: 0, supporter: null, teams: null, plans: [
+                { ...PLUS, prices: pending === "plan" ? [plusPrice] : [plusPrice, targetPrice] },
+                ...(pending === "plan" ? [{ ...PLUS, id: "pro", name: "Pro", prices: [targetPrice] }] : []),
+            ],
+        }) }, polar.fetchImpl);
+        const headers = { "x-test-user-id": account.id };
+        const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers, payload });
+        try {
+            expect((await post("/v1/billing/refresh", {})).statusCode).toBe(200);
+            expect((await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: sub.id })).json()).toEqual({ status: "scheduled" });
+            const shown = AccountPlanResponseV1Schema.parse((await app.inject({ url: "/v1/account/plan", headers })).json()).plan;
+            expect(shown).toMatchObject({ id: "plus", renews: false, subscriptionId: sub.id });
+            expect.soft(shown).toMatchObject(pending === "plan" ? { nextPlan: target } : { nextInterval: target.interval });
+            const reviewedSource = { subscriptionId: sub.id, planId: "plus", interval: "month", endsAt: shown?.endsAt, renews: false };
+            const oldReview = await post("/v1/billing/plan-switch", { offerId: "plus", renewalShown: true, reviewedSource });
+            expect.soft(oldReview.statusCode, oldReview.body).toBe(409);
+            expect(sub.cancel_at_period_end).toBe(true);
+
+            const resume = (nextPlan: object) => post("/v1/billing/plan-switch", {
+                offerId: "plus", renewalShown: true, reviewedSource: { ...reviewedSource, nextPlan },
+            });
+            const stale = await resume({ planId: "plus", interval: "month" });
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: "plan_changed" });
+            expect(polar.state.unitMutations.map(({ body }) => body)).toEqual([{ cancel_at_period_end: true }]);
+
+            const kept = await resume(target);
+            expect(kept.statusCode, kept.body).toBe(200);
+            expect(kept.json()).toEqual({ status: "changed" });
+            expect(polar.state.unitMutations.map(({ body }) => body)).toEqual([
+                { cancel_at_period_end: true }, { cancel_at_period_end: false },
+            ]);
+            expect(sub.pending_update).toEqual({ product_id: future });
+            expect(sub.cancel_at_period_end).toBe(false);
+        } finally {
+            await app.close();
+            await db.supporterRecord.deleteMany({ where: { accountId: account.id } });
         }
     });
 
@@ -2272,18 +2340,29 @@ describe("Polar billing end to end on a real database", () => {
         }
     });
 
-    it("reports an accepted plan cancellation when the plan cannot be re-read, and a second press settles it without asking Polar again", async () => {
+    it.each(["provider unavailable", "newer snapshot"] as const)("keeps the latest confirmed plan after cancellation (%s)", async scenario => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const fake = createFakePolar();
         const productId = randomUUID();
         const paid = subscription(account.id, PLUS.id, { product_id: productId });
         fake.state.subscriptions.push(paid);
+        const acceptedAtPolar = Promise.withResolvers<void>();
+        const releaseResponse = Promise.withResolvers<void>();
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const response = await fake.fetchImpl(input, init);
+            if (scenario === "newer snapshot" && init?.method === "PATCH") {
+                acceptedAtPolar.resolve();
+                await releaseResponse.promise;
+                fake.state.failing = true;
+            }
+            return response;
+        };
         const app = await buildApp({
             ...CLOUD_ENV,
             HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null, plans: [
                 { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId: productId }] },
             ] }),
-        }, fake.fetchImpl);
+        }, fetchImpl);
         const post = (url: string, payload: object = {}) => app.inject({ method: "POST", url, headers: { "x-test-user-id": account.id }, payload });
         const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
             method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": account.id },
@@ -2291,15 +2370,33 @@ describe("Polar billing end to end on a real database", () => {
         try {
             expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
 
+            const termEnd = Date.parse(String(paid.current_period_end));
+            if (scenario === "newer snapshot") {
+                const pending = post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
+                try {
+                    await acceptedAtPolar.promise;
+                    paid.cancel_at_period_end = false;
+                    expect((await post("/v1/billing/refresh")).statusCode).toBe(200);
+                } finally {
+                    releaseResponse.resolve();
+                    expect((await pending).json()).toEqual({ status: "scheduled" });
+                }
+                expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: true, endsAt: termEnd });
+                return;
+            }
+
             fake.state.failAfterCancel = true;
             const accepted = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(accepted.json()).toEqual({ status: "scheduled" });
             expect(paid.cancel_at_period_end).toBe(true);
-            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: true });
+            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: false, endsAt: termEnd });
+            await expect(inTx(tx => readProviderPlanCandidatesInTx(tx, account.id, new Date())))
+                .resolves.toMatchObject({ hasSnapshot: true, verified: false });
 
             fake.state.failAfterCancel = false;
             fake.state.failing = false;
+            expect(await readPlan()).toMatchObject({ id: PLUS.id, renews: false, endsAt: termEnd });
             const repeated = await post(BILLING_PLAN_CANCEL_PATH_V1, { subscriptionId: paid.id });
             expect(repeated.statusCode, repeated.body).toBe(200);
             expect(repeated.json()).toEqual({ status: "scheduled" });
@@ -2978,6 +3075,152 @@ describe("Polar billing end to end on a real database", () => {
         expect(due).toContain(account.id);
         await reconcileBillingForRef(account.id, { env, polar, now: () => afterExpiry });
         expect(addOn.status).toBe("canceled");
+    });
+
+    it.each([
+        { name: "expiry", initialUnits: 1, remainingUnits: 0 },
+        { name: "reduction still fits", initialUnits: 3, remainingUnits: 2 },
+        { name: "repurchase", initialUnits: 1, remainingUnits: 0, repurchase: true },
+        { name: "in flight", initialUnits: 1, remainingUnits: 0, inFlight: true },
+    ])("checks paid repair capacity at SSH admission ($name)", async ({ initialUnits, remainingUnits, repurchase, inFlight }) => {
+        const now = new Date();
+        now.setUTCHours(22, 30, 0, 0);
+        const endsAt = new Date(now.getTime() + 60_000);
+        const afterExpiry = new Date(endsAt.getTime() + 60_000);
+        const managedSku = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, plans: [ENTRY, PLUS], teams: null, supporter: null,
+                alwaysOn: { planId: PLUS.id, managedServers: { polarProductId: managedSku, amountMinor: 400 },
+                    serverMonitors: { polarProductId: randomUUID(), amountMinor: 900 } },
+            }),
+        };
+        const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.planGrant.create({ data: {
+            accountId, planId: PLUS.id, source: "manual", startsAt: new Date(now.getTime() - DAY_MS),
+            endsAt: new Date(now.getTime() + DAY_MS),
+        } });
+        const fake = createFakePolar();
+        const addOn = subscription(accountId, "managed-servers", {
+            product_id: managedSku, units: initialUnits, current_period_end: endsAt.toISOString(), cancel_at_period_end: true,
+            started_at: new Date(now.getTime() - DAY_MS).toISOString(),
+        });
+        fake.state.subscriptions.push(addOn);
+        const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
+        const app = await buildApp(env, fake.fetchImpl);
+        const readPlan = async () => {
+            const response = await app.inject({ url: "/v1/account/plan", headers: { "x-test-user-id": accountId } });
+            expect(response.statusCode, response.body).toBe(200);
+            return AccountPlanResponseV1Schema.parse(response.json());
+        };
+        const machines = Array.from({ length: remainingUnits ? 2 : 1 }, () => ({
+            machineId: randomUUID(), installationId: randomUUID(), keys: installationKeyPairFixture(randomBytes(32)),
+        }));
+        const requestFor = (machineId: string) => ({ actorAccountId: accountId, machineId, signal: new AbortController().signal });
+        const setup = async ({ machineId, installationId, keys }: typeof machines[number]) => {
+            const finish = await prepareSignedManagedRepairSetupFixture({ ...requestFor(machineId), address: "1.1.1.1", port: 2222 },
+                { accountId, installationId, privateKey: keys.secretKey });
+            const installed = await finish();
+            expect(installed, JSON.stringify(installed)).toMatchObject({ ok: true });
+        };
+        const readChecks = () => db.automationTrigger.findMany({
+            where: { automation: { accountId }, subjectKind: managedRepairMonitorSubject },
+            select: { scheduledAt: true, enabled: true },
+        });
+        const readRepair = (machineId: string) => executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.get, requestFor(machineId));
+        const sshResult = { status: 0, stdout: `BOOTED_AT=${now.getTime() - 3_600_000}\n`, stderr: "" };
+        const heldStatus = Promise.withResolvers<typeof sshResult>();
+        let admittedSignal: AbortSignal | undefined;
+        let worker: ReturnType<typeof startHomeMonitorWorker> | undefined;
+        vi.stubEnv("HAPPIER_HOME_MONITOR_WORKER_ENABLED", "true");
+        vi.stubEnv("HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS", "45000");
+        vi.useFakeTimers({ toFake: ["Date"], now: now.getTime() });
+        try {
+            await reconcileBillingForRef(accountId, { env, polar, now: () => now });
+            expect((await readPlan()).offers?.alwaysOn?.managedServers).toMatchObject({ included: 0, addOnUnits: initialUnits });
+            ssh.command.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
+            ssh.remote.mockResolvedValue(sshResult);
+            for (const machine of machines) {
+                const { machineId, installationId, keys } = machine;
+                await db.machine.create({ data: {
+                    id: machineId, accountId, metadata: "{}", installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
+                    active: true, lastActiveAt: new Date(now.getTime() - 700_000),
+                    maintenancePolicyV1: { v: 1, window: { v: 1,
+                        schedule: { kind: "daily", timeZone: "UTC", startTime: "22:00", endTime: "02:00" } },
+                        grants: { reboot: "ask", serviceRestart: "automatic", osUpdates: "ask", happierUpdates: "ask" } },
+                } });
+                expect(await inTx(tx => setManagedServerEnrollmentInTx(tx, accountId, { machineIds: [machineId], enabled: true }))).toBeNull();
+                await setup(machine);
+            }
+            ssh.remote.mockClear();
+            worker = startHomeMonitorWorker({ now: Date.now, arm: () => () => {} });
+            await worker.settled();
+            const enabled = { enabled: true, scheduledAt: expect.any(Date) };
+            expect(await readChecks()).toEqual(machines.map(() => enabled));
+            expect(ssh.remote).not.toHaveBeenCalled();
+
+            vi.setSystemTime(afterExpiry);
+            if (inFlight) {
+                ssh.remote.mockImplementationOnce(({ signal }: { signal: AbortSignal }) => {
+                    admittedSignal = signal;
+                    return heldStatus.promise;
+                });
+                publishHomeMonitorWake();
+                await vi.waitFor(() => expect(admittedSignal).toBeDefined());
+            }
+            if (remainingUnits) {
+                Object.assign(addOn, { units: remainingUnits, cancel_at_period_end: false,
+                    current_period_end: new Date(now.getTime() + DAY_MS).toISOString() });
+            } else {
+                Object.assign(addOn, { status: "canceled", ended_at: endsAt.toISOString() });
+            }
+            await reconcileBillingForRef(accountId, { env, polar, now: () => afterExpiry });
+            expect((await readPlan()).offers?.alwaysOn?.managedServers).toMatchObject({ included: 0, addOnUnits: remainingUnits });
+            for (const { machineId } of machines) {
+                expect.soft(await readRepair(machineId)).toEqual(remainingUnits
+                    ? { ok: true, value: { state: "ready" } }
+                    : { ok: false, error: "management_off" });
+            }
+            if (inFlight) {
+                expect.soft(admittedSignal?.aborted).toBe(false);
+                heldStatus.resolve(sshResult);
+            }
+            publishHomeMonitorWake();
+            await worker.settled();
+            const commands = () => ssh.remote.mock.calls.map(([input]) => input.remoteCommand[0]);
+            if (remainingUnits) {
+                expect(commands().sort()).toEqual(["restart", "restart", "status", "status"]);
+            } else {
+                expect.soft(commands()).toEqual(inFlight ? ["status", "restart"] : []);
+            }
+
+            if (repurchase) {
+                fake.state.subscriptions.push(subscription(accountId, "managed-servers-repurchased", {
+                    product_id: managedSku, units: 1, current_period_end: new Date(now.getTime() + DAY_MS).toISOString(),
+                }));
+                await reconcileBillingForRef(accountId, { env, polar, now: () => afterExpiry });
+                expect((await readPlan()).offers?.alwaysOn?.managedServers?.addOnUnits).toBe(1);
+                const [check] = await readChecks();
+                expect(check).toEqual(enabled);
+                expect.soft(await readRepair(machines[0]!.machineId)).toEqual({ ok: true, value: { state: "ready" } });
+                ssh.remote.mockClear();
+                vi.setSystemTime(check!.scheduledAt!);
+                publishHomeMonitorWake();
+                await worker.settled();
+                expect.soft(commands()).toEqual(["status", "restart"]);
+            }
+        } finally {
+            heldStatus.resolve(sshResult);
+            await worker?.stop();
+            await stopLocalMachinePresenceTimeout();
+            await db.automationTrigger.updateMany({ where: { automation: { accountId } }, data: { enabled: false, scheduledAt: null } });
+            vi.useRealTimers();
+            vi.unstubAllEnvs();
+            ssh.command.mockReset();
+            ssh.remote.mockReset();
+            await app.close();
+        }
     });
 
     it("handles duplicate add-on checkouts, revokes add-ons when Pro lapses, keeps Polar HTTP outside the capacity lock, and ignores yearly product tags", async () => {

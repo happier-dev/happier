@@ -6,6 +6,7 @@ import { z } from 'zod/mini';
 import { createOutboundFetch } from '@/app/net/outboundIdentityFetch';
 import { vendorIdentityEndpointNetworkPolicy } from '@/app/net/outboundIdentityNetworkPolicy';
 import { readHomeDiscordAppConfiguration } from '@/app/plugins/webhooks/homeDiscordApp';
+import { readHomeSlackInstallationRefusal } from '@/app/plugins/webhooks/homeSlackApp';
 import { ensureDiscordGatewayWebhookRouteV1 } from '@/app/plugins/webhooks/routeStore';
 import { discordProviderInstallationIdV1 } from '@/app/plugins/webhooks/routingKind';
 import { issueSharedInstallationAuthorizationV1 } from '@/app/plugins/webhooks/sharedInstallationAuthorization';
@@ -29,6 +30,7 @@ export function registerDiscordSharedInstallationOAuthRoutes(app: Fastify, optio
         provider: 'discord',
         installPath: DISCORD_HOME_BOT_INSTALL_PATH_V1,
         ask: PluginWebhookDiscordInstallationTargetV1Schema,
+        readRefusal: readHomeSlackInstallationRefusal,
         readConfig: readInstallationConfig,
         identity: ({ applicationId, routeId }) => ({ applicationId, routeId }),
         visit: ({ config, redirectUri, state, ask: target }) => ({

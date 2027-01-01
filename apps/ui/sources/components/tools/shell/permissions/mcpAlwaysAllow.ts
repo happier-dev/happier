@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { NativePermissionChoiceV1Schema, type NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { HappyError } from '@/utils/errors/errors';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 
@@ -56,7 +56,7 @@ export function createMcpAlwaysAllowController(input: McpAlwaysAllowInput, recei
                     serverId: identity.item.serverId, tools: { [identity.tool]: 'allow' } });
                 if (!receipt.ok) { publish({ status: 'save_failed', answered: true, errorCode: receipt.errorCode ?? 'mcp_catalog_operation_failed',
                     ...(followUp ? { followUp } : {}) }); return; }
-                if (ActionApprovalRequestCreatedResultSchema.safeParse(receipt.result).success) {
+                if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(receipt.result).success) {
                     publish({ status: 'save_failed', answered: true, errorCode: 'approval_request_created', ...(followUp ? { followUp } : {}) }); return;
                 }
                 if (!followUp && !MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.tools.set'].safeParse(receipt.result).success) {

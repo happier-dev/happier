@@ -26,9 +26,9 @@ export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boole
     || TEST_INBOX_NOT_SET_UP_CODES_V1.some(inboxCode => inboxCode === code)
     || SUITE_DATABASE_NOT_SET_UP_CODES_V1.some(databaseCode => databaseCode === code);
 }
-export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
+import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE } from './workflowCopyV1.js';
+export { WORKFLOW_PR_HEAD_UNAVAILABLE_V1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE } from './workflowCopyV1.js';
 export const WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER = 'placement_preset_managed_by_other_member';
-export const PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE = 'project_files_clone_source_unavailable';
 
 export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   AUTOMATION_EVENT_WATCHER_NOT_CURRENT,
@@ -50,6 +50,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'workflow_interaction_capacity_exceeded',
   'continuation_unavailable',
   'review_reviewer_retry_unavailable',
+  'workflow_seed_cut_invalid',
   'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
   // Home's arm refusals on an unattended trigger save: renew the arm, or bring its controller online.
   'automation_rearm_required', 'automation_controller_online_required', 'terms_acceptance_required',
@@ -75,7 +76,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'placement_cannot_install_setup_apps',
   // This Home has no capacity set for scheduled database queries.
   'hosted_sql_concurrency_unavailable',
-  'custody_pending', 'requester_custody_unavailable',
+  'custody_pending', 'requester_custody_unavailable', 'computer_owner_encryption_disabled',
   'access_denied',
   PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE,
   'github_webhook_home_unreachable',

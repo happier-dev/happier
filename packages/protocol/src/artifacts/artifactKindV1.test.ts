@@ -82,6 +82,10 @@ describe('Artifact exact kind hints', () => {
     expect(deriveArtifactKindWriteItemV1({ artifactId: 'a', header: { kind: 'approval_request.v1' }, headerVersion: 1, storedKindClassified: true })).toBeUndefined();
     expect(deriveArtifactKindWriteItemV1({ artifactId: 'a', header: { kind: 'approval_request.v1' }, headerVersion: 1 })).toBeDefined();
   });
+  it('does not label a row that only its own header calls a kind every writer stores', () => {
+    for (const kind of ['approval_session_consents.v1', 'crew.v1'])
+      expect(deriveArtifactKindWriteItemV1({ artifactId: 'a', header: { kind, sessionId: 's1' }, headerVersion: 1 })).toBeUndefined();
+  });
   it('writes framed labels in order and stops on a refused or malformed batch', async () => {
     const items = [{ artifactId: 'a', kind: 'v1:other:', expectedHeaderVersion: 1 }];
     const answer = (data: unknown, status = 200) => async () => ({ status, data });

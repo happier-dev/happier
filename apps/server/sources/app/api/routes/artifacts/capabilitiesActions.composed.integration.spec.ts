@@ -1,3 +1,6 @@
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
@@ -8,7 +11,6 @@ import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import tweetnacl from 'tweetnacl';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { io as ioClient, type Socket } from 'socket.io-client';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
@@ -20,9 +22,7 @@ import {
     decodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
-    encodeBase64,
 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineUpdateStateRequestSchema, MachineUpdateStateResponseSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { parseMachinePublishedDaemonStateV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
@@ -812,14 +812,14 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         const runtimeRegistry = runtimeLease.registry;
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationProof = signMachineInstallationProof({
-            payload: { version: 1, installationId, machineId, accountId }, privateKey: installation.secretKey,
+            payload: { version: 1, ...machineRegistrationKeys(installation), installationId, machineId, accountId }, privateKey: installation.secretKey,
         });
         const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
         const registration = await app.inject({ method: 'POST', url: '/v1/machines', headers: {
             authorization: `Bearer ${machineToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        }, payload: { id: machineId, installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+        }, payload: { id: machineId, installationId, ...machineRegistrationKeys(installation),
             installationProof, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             metadata: encodePlainMachineStoredContent({ host: 'registry-seam', platform: process.platform, arch: process.arch,
                 homeDir: root, happyHomeDir: root, happyCliVersion: '0.3.0' }),
@@ -869,7 +869,9 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         });
         const machineSocket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
             reconnection: false, auth: { token: machineToken, clientType: 'machine-scoped', machineId, installationId,
-                installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationProof,
+                installationProof: signMachineInstallationProof({
+                    payload: { version: 1, installationId, machineId, accountId }, privateKey: installation.secretKey,
+                }),
                 ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             },
         });
@@ -1317,16 +1319,16 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             return Response.json(value);
         });
         const machineId = randomUUID(), installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const credentials = { token, encryption: null } as const;
-        const installationProof = signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId },
+        const installationProof = signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installation), machineId, installationId, accountId },
             privateKey: installation.secretKey });
         let machineSocket: Socket | undefined;
         try {
             const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             const registered = await app.inject({ method: 'POST', url: '/v1/machines', headers: {
                 authorization: `Bearer ${machineToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            }, payload: { id: machineId, installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+            }, payload: { id: machineId, installationId, ...machineRegistrationKeys(installation),
                 installationProof, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 metadata: encodePlainMachineStoredContent({ host: 'registry-update-seam', platform: process.platform,
                     arch: process.arch, homeDir: tmpdir(), happyCliVersion: '0.3.0' }),
@@ -1353,7 +1355,9 @@ fs.writeFileSync(path.join(process.env.UV_TOOL_BIN_DIR,'fast-agent-acp'),'#!/bin
             });
             machineSocket = ioClient(origin, { path: '/v1/updates/', transports: ['websocket'], autoConnect: false,
                 reconnection: false, auth: { token: machineToken, clientType: 'machine-scoped', machineId, installationId,
-                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationProof,
+                    installationProof: signMachineInstallationProof({
+                        payload: { version: 1, installationId, machineId, accountId }, privateKey: installation.secretKey,
+                    }),
                     ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
                 },
             });

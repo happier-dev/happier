@@ -8,6 +8,9 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1, inboxNo
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { StoredCredentials } from '@/persistence';
+import { readInboxDecisions } from './inboxDecisions';
 
 const NOTICE_ARTIFACT_KINDS = [ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1] as const;
 
@@ -15,6 +18,8 @@ const NOTICE_ARTIFACT_KINDS = [ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ART
 export function createCliInboxReadAction(params: Readonly<{
   store: Pick<ReturnType<typeof createAccountArtifactStore>, 'list' | 'readBodies' | 'read' | 'update'>;
   readAutomationAttention?: (query: Readonly<{ cursor?: string; signal?: AbortSignal }>) => Promise<AutomationV3RunListResponse>;
+  credentials?: StoredCredentials;
+  serverHttpBaseUrl?: string;
   accountId: string; serverId: string; isCurrent?: () => boolean | Promise<boolean>;
 }>): NonNullable<ActionExecutorDeps['appShellAction']> {
   return async ({ actionId, input, context }) => {
@@ -44,6 +49,15 @@ export function createCliInboxReadAction(params: Readonly<{
     };
     if (!await current()) return { ok: false, errorCode: 'credential_scope_retired', error: 'credential_scope_retired' };
     const read = AppShellActionInputSchemas['inbox.get'].parse(input);
+    if ('projection' in read && read.projection === 'decisions') {
+      if (!params.credentials) return { status: 'unavailable' };
+      const credentials = params.credentials;
+      const result = await runWithServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), () => readInboxDecisions({
+        credentials, sources: read.sources, signal: context.signal,
+      }));
+      if (!await current()) return { ok: false, errorCode: 'credential_scope_retired', error: 'credential_scope_retired' };
+      return result;
+    }
     if ('projection' in read) {
       if (!params.readAutomationAttention) return { status: 'unavailable' };
       const page = await params.readAutomationAttention({ cursor: read.cursor, signal: context.signal });

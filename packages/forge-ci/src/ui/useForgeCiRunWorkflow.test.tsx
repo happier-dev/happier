@@ -66,6 +66,34 @@ describe('the shared selected-workflow controller', () => {
       reads.retire();
     }
   });
+  it('takes the Project branch when it is known only after the page opened, and keeps a typed one', async () => {
+    const repository = createForgeCiConformanceVectorsV1().github.run.ref.repository;
+    const actionRefs = Object.fromEntries(Object.keys(ForgeCiActionInputSchemasV1).map(key => [key, { pluginId: 'fixture.forge', localId: key }])) as Record<ForgeCiOperationIdV1, PluginContributionRef>;
+    const adapter = createForgeCiAdapterV1({ actionRefs, invoke: async (_action, input) => (
+      { kind: 'value', value: { workflowId: '42', ref: (input as { ref: string }).ref, revision: 'a'.repeat(40), dispatchable: true, inputs: [] } }) });
+    const reads = createForgeCiReadsV1({ adapter, scopeKey: 'late-branch' });
+    let fixture: PluginUiTestkit | undefined;
+    let model!: ReturnType<typeof useForgeCiRunWorkflowV1>;
+    let setBranch!: React.Dispatch<React.SetStateAction<string>>;
+    function Body() {
+      const [branch, changeBranch] = React.useState('');
+      setBranch = changeBranch;
+      model = useForgeCiRunWorkflowV1({ ci: { reads, adapter, actionRefs, about: { forgeName: 'GitHub' }, account: null }, repository, workflowId: '42', initialRef: branch, onStarted: () => {} });
+      return <Text value={model.current?.ref ?? 'no definition'} />;
+    }
+    try {
+      await act(async () => { fixture = await createPluginUiTestkit({ identity: { instanceId: 'late-branch', mountNonce: 'late-branch' }, authorPlugin: { id: 'fixture.forge', version: '0.0.0' }, surface: defineUiSurface(() => <Body />), surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter() }); });
+      await fixture!.getByText('no definition');
+      await act(async () => { setBranch('main'); });
+      await fixture!.getByText('main');
+      await act(async () => { model.setRef('release'); });
+      await act(async () => { setBranch('other'); });
+      await fixture!.getByText('release');
+    } finally {
+      await act(async () => { await fixture?.dispose(); });
+      reads.retire();
+    }
+  });
   it('admits repository environment choices on demand and exposes explicit continuation without rereading the definition', async () => {
     const repository = createForgeCiConformanceVectorsV1().github.run.ref.repository;
     const actionRefs = Object.fromEntries(Object.keys(ForgeCiActionInputSchemasV1).map(key => [key, { pluginId: 'fixture.forge', localId: key }])) as Record<ForgeCiOperationIdV1, PluginContributionRef>;

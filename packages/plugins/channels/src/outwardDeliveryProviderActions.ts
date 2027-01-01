@@ -94,6 +94,7 @@ async function prepareConversationOutwardDeliveryProviderActionInvocation(input:
     stateCollection: input.stateCollection,
     signal: input.signal,
     obligation: input.record.obligation,
+    operation: input.operation,
     ...(input.admittedConnectionRow === undefined ? {} : { admittedConnectionRow: input.admittedConnectionRow }),
     ...(input.admittedBindingRow === undefined ? {} : { admittedBindingRow: input.admittedBindingRow }),
   });

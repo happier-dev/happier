@@ -321,6 +321,24 @@ describe('workflow.definition.capture through the public Action owner', () => {
       expect(await capture({ discussion, ...selection })).toMatchObject({ ok: true, result: { status: 'ready', unresolved: [] } });
     }
   });
+  it('keeps the unverified guest with the text supplied to captured Workflow inputs', async () => {
+    const forwarded = DiscussionOpenedMessageV1Schema.parse({ ...question, authorAccountId: 'poster', content: {
+      v: 1, parts: [{ t: 'text', text: 'Compare the proposals' }],
+      forwardedGuest: { name: ' Lea\r\n& QA' },
+    } });
+    const result = await harness([forwarded, answer])({ discussion, messageIds: ['question', 'answer'],
+      choices: [{ messageId: 'question', role: 'input', perRun: false }] }, 'agent');
+    expect(result).toMatchObject({ ok: true, result: { status: 'ready' } });
+    if (!result.ok) throw new Error(result.errorCode);
+    const draft = WorkflowDefinitionCaptureResultV1Schema.parse(result.result);
+    const promptInput = draft.inputs.question as string;
+    const [text, guest] = promptInput.split('\n');
+    expect(guest).toContain('Lea & QA');
+    expect(guest).toContain('unverified');
+    expect(text).toBe('Compare the proposals');
+    expect(draft.definition?.inputs.find(input => input.name === 'question')?.default).toBe(promptInput);
+  });
+
   it('reads only the selected committed messages and pins every later read to the first frontier', async () => {
     const unrelated = Array.from({ length: 1_000 }, (_, index) => message(`unrelated-${index}`, index + 4, 'UNRELATED_PRIVATE_SENTINEL'));
     const capture = harness([question, answer, review, ...unrelated]);

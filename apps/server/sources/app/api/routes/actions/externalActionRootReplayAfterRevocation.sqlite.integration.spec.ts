@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import type { Server } from 'socket.io';
 import {
@@ -65,7 +65,7 @@ it("refuses a retained Bot-template root replayed after the presenter's Machine 
       }),
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
       installationId: crypto.randomUUID(),
-      installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: {
         externalActionExecutionAuthorization: { protocolVersions: [1] },

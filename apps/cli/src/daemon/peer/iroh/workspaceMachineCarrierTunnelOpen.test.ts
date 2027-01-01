@@ -1,9 +1,10 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createFiniteTransferRecipient } from '@happier-dev/transfers/node';
 import { IrohError } from '@happier-dev/iroh-native/node';
 
@@ -62,7 +63,7 @@ function base64url(bytes: Uint8Array): string {
 
 /** Two Machines with the real transfer listeners, admission route and grant checks; only the native stream is replaced. */
 async function twoMachines(homeId = 'home-1') {
-  const signingKeyPair = tweetnacl.sign.keyPair();
+  const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(106)), secretKey: new Uint8Array(32).fill(106) };
   const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
   const copyingEndpointId = 'a'.repeat(64);
   const sourceEndpointId = 'b'.repeat(64);
@@ -82,18 +83,18 @@ async function twoMachines(homeId = 'home-1') {
   const grants: string[] = [];
   const tunnels: { close(): Promise<void> }[] = [];
   const sourceEndpoint = { protocolVersions: [1], endpointId: sourceEndpointId, directAddresses: ['10.0.0.2:7777'] };
-  const mintGrant = async (accountId: string, { kind, ttlMs: _ttlMs, ...binding }: Extract<DirectRouteGrantRequestV2, { kind: 'ephemeral_ed25519' }>) => {
+  const mintGrant = async (accountId: string, { kind, ttlMs: _ttlMs, ...binding }: Extract<DirectRouteGrantRequestV2, { kind: 'ephemeral_ml_dsa_65' }>) => {
     const grantId = `grant-${accountId}-${grants.length}`;
     grants.push(grantId);
     const payload = { ...binding, grantId, accountId, iat: clock.nowMs - 1_000, exp: clock.nowMs + 299_000,
       aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-    return { payload, signature: { keyId: 'key-1', alg: 'Ed25519' as const, valueBase64Url: base64url(tweetnacl.sign.detached(
+    return { payload, signature: { keyId: 'key-1', alg: 'ml-dsa-65' as const, valueBase64Url: base64url(signMlDsa65(
       Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey)) } };
   };
   const admitCopy = async (ephemeralPublicKeyBase64Url: string) => ({
     endpoint: sourceEndpoint,
     grant: await mintGrant('source-account', {
-      v: 2, kind: 'ephemeral_ed25519', machineId: 'machine-source', routeKind: 'iroh_peer', flowKind: 'bounded_transfer',
+      v: 2, kind: 'ephemeral_ml_dsa_65', machineId: 'machine-source', routeKind: 'iroh_peer', flowKind: 'bounded_transfer',
       endpointFingerprint: sourceEndpointId, ttlMs: 300_000, scope: { kind: 'bounded_transfer', mode: 'carrier' }, ephemeralPublicKeyBase64Url,
       iroh: { initiator: { kind: 'machine', machineId: 'machine-copying', endpointId: copyingEndpointId },
         target: { machineId: 'machine-source', endpointId: sourceEndpointId }, operationKind: 'finite_transfer' },
@@ -133,7 +134,7 @@ async function twoMachines(homeId = 'home-1') {
 
 describe('createWorkspaceMachineCarrierTunnelOpen', () => {
   it('opens a reverse seed with the admitted writer account and refuses another account at ingress', async () => {
-    const signingKeyPair = tweetnacl.sign.keyPair();
+    const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(105)), secretKey: new Uint8Array(32).fill(105) };
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
     const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
@@ -204,7 +205,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
           iat: 1_000,
           exp: 301_000,
           aud: 'happier-daemon-route-grant' as const,
-          proofKind: 'ephemeral_ed25519' as const,
+          proofKind: 'ephemeral_ml_dsa_65' as const,
           ephemeralPublicKeyBase64Url,
           iroh: {
             initiator: { kind: 'machine' as const, machineId: 'machine-source', endpointId: localEndpointId },
@@ -214,8 +215,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         };
         return { endpoint, grant: { payload, signature: {
           keyId: 'key-1',
-          alg: 'Ed25519' as const,
-          valueBase64Url: base64url(tweetnacl.sign.detached(
+          alg: 'ml-dsa-65' as const,
+          valueBase64Url: base64url(signMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
             signingKeyPair.secretKey,
           )),
@@ -314,7 +315,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       const source = await readOrCreateInstallationIdentity(join(directory, 'source-installation.json'));
       const receiverXWing = await readInstallationXWingPublicKey(receiver);
       const sourceRecipient = { machineId: 'machine-source', installationId: source.installationId,
-        installationPublicKey: source.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(
+        installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(source), installationXWingPublicKey: await readInstallationXWingPublicKey(
           source, join(directory, 'source-installation.json')) };
       const accountId = 'source-account';
       const receiverMachineId = 'machine-copying';
@@ -347,7 +348,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         delegation, delegateSigningSeed, randomBytes,
         scope: { homeId, accountId, automationId: scope.automationId, templateVersion: scope.templateVersion,
           armingGrantId: scope.armingGrantId, runId, automationRunId: runId, managedId, machineId: receiverMachineId,
-          installationId: receiver.installationId, installationEd25519Pk: receiver.publicKey, installationXWingPk: receiverXWing },
+          installationId: receiver.installationId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(receiver), installationXWingPk: receiverXWing },
       });
       if (!binding) throw new Error('Expected the hosted installation binding');
 
@@ -360,7 +361,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       const hostedEndpoint = { endpointId: copyingEndpointId };
       const ordinaryRead = () => readExpectedMachineEndpoint({
         id: receiverMachineId, accountMode: 'e2ee', access: undefined,
-        installation: { installationId: receiver.installationId, installationPublicKey: receiver.publicKey,
+        installation: { installationId: receiver.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(receiver),
           installationXWingPublicKey: receiverXWing },
         opened: { encryptionMode: 'e2ee', daemonState: { status: 'running', peerMediation: { iroh: {
           endpoint: hostedEndpoint, endpointProof: createMachineEndpointProof(
@@ -524,7 +525,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
   });
 
   it('uses current capability authority despite stale diagnostic state and returns only the native tunnel lifecycle', async () => {
-    const signingKeyPair = tweetnacl.sign.keyPair();
+    const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(104)), secretKey: new Uint8Array(32).fill(104) };
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
     const target = {
@@ -552,8 +553,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         payload,
         signature: {
           keyId: 'key-1',
-          alg: 'Ed25519' as const,
-          valueBase64Url: base64url(tweetnacl.sign.detached(
+          alg: 'ml-dsa-65' as const,
+          valueBase64Url: base64url(signMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
             signingKeyPair.secretKey,
           )),
@@ -650,7 +651,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
   });
 
   it('consumes server-returned targetEndpoint from POST /route-grants to avoid a 2nd readTargetMachine GET', async () => {
-    const signingKeyPair = tweetnacl.sign.keyPair();
+    const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(103)), secretKey: new Uint8Array(32).fill(103) };
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
     const target = {
@@ -677,8 +678,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
           payload,
           signature: {
             keyId: 'key-1',
-            alg: 'Ed25519' as const,
-            valueBase64Url: base64url(tweetnacl.sign.detached(
+            alg: 'ml-dsa-65' as const,
+            valueBase64Url: base64url(signMlDsa65(
               Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
               signingKeyPair.secretKey,
             )),
@@ -720,7 +721,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
 
   function createDialFixture(openTunnel: () => Promise<unknown>, relayUrls?: readonly string[],
     expectedRemoteEndpointId?: string | null, retainedCustodianAccountId?: string) {
-    const signingKeyPair = tweetnacl.sign.keyPair();
+    const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
     const target = {
@@ -741,8 +742,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       return {
         payload,
         signature: {
-          keyId: 'key-1', alg: 'Ed25519' as const,
-          valueBase64Url: base64url(tweetnacl.sign.detached(
+          keyId: 'key-1', alg: 'ml-dsa-65' as const,
+          valueBase64Url: base64url(signMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
             signingKeyPair.secretKey,
           )),
@@ -774,6 +775,25 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     await expect(open({ operationId: 'operation-dial', sourceMachineId: 'machine-source',
       targetMachineId: 'machine-target', flow: 'workspace_sync', targetCustodianAccountId })).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
     expect(openTunnel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { matching: true, expectedTargetEndpointId: 'b'.repeat(64) },
+    { matching: false, expectedTargetEndpointId: 'c'.repeat(64) },
+  ])('uses the requester’s prepared endpoint before dialing (matches: $matching)', async ({ matching, expectedTargetEndpointId }) => {
+    const openTunnel = vi.fn(async () => ({
+      localPort: 48123, localCapability: 'd'.repeat(64), remoteEndpointId: 'b'.repeat(64),
+      observedPath: 'direct' as const, close: async () => undefined,
+    }));
+    const { open } = createDialFixture(openTunnel, undefined, null);
+    const opened = open({ operationId: 'operation-dial', sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target', flow: 'workspace_sync', expectedTargetEndpointId });
+    if (matching) {
+      await expect(opened).resolves.toMatchObject({ localPort: 48123 });
+    } else {
+      await expect(opened).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+      expect(openTunnel).not.toHaveBeenCalled();
+    }
   });
 
   it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {
@@ -920,7 +940,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
   });
 
   it.each(['current', 'withdrawn', 'replaced'] as const)('rechecks capability authority after minting and fences the signed target EndpointId (%s)', async (currentness) => {
-    const signingKeyPair = tweetnacl.sign.keyPair();
+    const signingKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
     const targetEndpointId = 'b'.repeat(64);
     let readCount = 0;
     const readTargetMachine = vi.fn(async () => ({
@@ -942,8 +962,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       return {
         payload,
         signature: {
-          keyId: 'key-current', alg: 'Ed25519' as const,
-          valueBase64Url: base64url(tweetnacl.sign.detached(
+          keyId: 'key-current', alg: 'ml-dsa-65' as const,
+          valueBase64Url: base64url(signMlDsa65(
             Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
             signingKeyPair.secretKey,
           )),

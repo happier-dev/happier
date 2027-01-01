@@ -1,3 +1,5 @@
+import { signExternalActionMachineRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionSpawnNewApiInputSchema } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -48,7 +50,6 @@ import {
     getActionSpec,
     bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
     encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
@@ -212,7 +213,7 @@ describe("external Action server-to-daemon request carrier", () => {
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const installationId = randomUUID();
         await db.machine.create({ data: {
-            id: machineId, accountId: owner.id, installationId, installationPublicKey: nacl.sign.keyPair().publicKey,
+            id: machineId, accountId: owner.id, installationId, installationMlDsa65PublicKey: nacl.sign.keyPair().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'services', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/services', happyHomeDir: '/home/services/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -321,12 +322,12 @@ describe("external Action server-to-daemon request carrier", () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
         const installationId = randomUUID();
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         await db.machine.create({ data: {
             id: machineId,
             accountId: owner.id,
             installationId,
-            installationPublicKey: installation.publicKey,
+            installationMlDsa65PublicKey: installation.publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'approval-owner', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/approval-owner', happyHomeDir: '/home/approval-owner/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -493,10 +494,10 @@ describe("external Action server-to-daemon request carrier", () => {
     it.each(['account', 'terminal'] as const)('relays opaque Machine-targeted Session input for an original %s credential and checks the resolved Session', async (kind) => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const other = await db.account.create({ data: { publicKey: `qa7-other-${kind}` } });
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(42));
         const installationId = 'qa7-installation';
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-            installationPublicKey: installation.publicKey, metadata: 'opaque', active: true,
+            installationMlDsa65PublicKey: installation.publicKey, metadata: 'opaque', active: true,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
                 externalActionExecutionAuthorization: { protocolVersions: [1] },
                 sessionInputAdmission: { protocolVersions: [1, 2] },

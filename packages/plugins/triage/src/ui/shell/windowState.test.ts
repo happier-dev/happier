@@ -816,7 +816,7 @@ describe('resolveTriageListShellState', () => {
 describe('readTriageListReadFailureNotice', () => {
   it.each(['unavailable', 'plugin_action_failed', 'plugin.mounted-caller:unavailable'])('localizes a diagnostic token instead of presenting %s as the explanation', (message) => {
     const notice = readTriageListReadFailureNotice({ kind: 'sourcesUnreachable', message, retryable: true },
-      (key, fallback) => key === 'plugins.triage.surface.sourcesUnreachable.description' ? 'Localized recovery explanation' : fallback);
+      (key, fallback) => key === 'plugins.triage.surface.sourcesUnreachable.reason' ? 'Localized recovery explanation' : fallback);
     expect(notice.description).toBe('Localized recovery explanation');
   });
 
@@ -835,6 +835,6 @@ describe('readTriageListReadFailureNotice', () => {
 
   it('keeps the general explanation when the failure carried no words', () => {
     const notice = readTriageListReadFailureNotice({ kind: 'sourcesUnreachable', message: ' ', retryable: true });
-    expect(notice.description).toContain('Refresh tries again');
+    expect(notice.description).toBe('Happier could not reach a machine for these sources.');
   });
 });

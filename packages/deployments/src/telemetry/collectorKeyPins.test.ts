@@ -1,3 +1,4 @@
+import { installationKeyFingerprintsFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -8,8 +9,6 @@ import { prepareRuntimeLinkCollectorPinHeaderV1 } from './collectorKeyPins.js';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import tweetnacl from 'tweetnacl';
 import { prepareSourceTelemetryCollectorGrantV1, readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1 } from './export.js';
 
@@ -147,16 +146,16 @@ describe('Environment collector key pins', () => {
   it('replaces an old pin with the current installation verified by the owner device', () => {
     const row = environment('shared');
     const link = createDeploymentTargetLinkHeaderV1({ environmentId: row.header.id });
-    const recipient = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const recipient = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const contentRoot = new Uint8Array(32).fill(7);
-    const xWing = new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES).fill(8);
+    const xWing = installationXWingPublicKeyFixture(recipient.publicKey);
     const identity = { homeId: 'home', accountId: 'owner', machineId: 'current-machine', installationId: 'current-installation' };
     const machine = {
       id: identity.machineId, installationId: identity.installationId,
-      installationPublicKey: encodeBase64(recipient.publicKey),
+      installationMlDsa65PublicKey: encodeBase64(recipient.publicKey, 'base64url'),
       installationXWingPublicKey: encodeBase64(xWing, 'base64url'),
       installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-        contentRoot, target: { ...identity, installationPublicKey: recipient.publicKey, installationXWingPublicKey: xWing },
+        contentRoot, target: { ...identity, installationMlDsa65PublicKey: recipient.publicKey, installationXWingPublicKey: xWing },
         randomBytes: tweetnacl.randomBytes,
       }),
     };
@@ -172,7 +171,7 @@ describe('Environment collector key pins', () => {
     expect(changed).toEqual({ ...artifact.header,
       telemetryCollectorPin: { environmentId: row.header.id, collector: {
         machineId: identity.machineId, installationId: identity.installationId,
-        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(recipient.publicKey),
+        ...installationKeyFingerprintsFixture(recipient.publicKey),
       } } });
     expect(prepareRuntimeLinkCollectorPinHeaderV1({ ...options,
       machine: { ...machine, installationKeySelfBindingV1: undefined } })).toBeUndefined();

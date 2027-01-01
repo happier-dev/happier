@@ -339,8 +339,6 @@ describe("W69-SERVER-P9 Scale-to-500k SQL N+1, Set-Wise CASE Updates, P2029 Clif
             items: sessionIds.map((sessionId) => ({
                 sessionId,
                 expectedMetadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-                expectedMetadataVersion: 1,
-                expectedAgentStateVersion: 0,
                 expectedOwnerMetadata: encryptedSource,
                 ownerMetadata: plainTarget,
             })),

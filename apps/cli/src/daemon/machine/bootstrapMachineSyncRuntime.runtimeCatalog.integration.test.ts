@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import fastify from 'fastify';
@@ -122,7 +124,7 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { isSessionRunnerActive } from '../sessions/isSessionRunnerActive';
 import type { TrackedSession } from '../types';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from 'zod/mini';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -1113,6 +1115,15 @@ describe('bootstrapMachineSyncRuntime', () => {
                             await followChanged(hint);
                             expect(scopedFollowReads).toHaveLength(2);
                             expect(scopedDispatches).toHaveLength(1);
+
+                            // Full access came back, but no App has brought their sign-in again: the kept start still serves this Session.
+                            requesterMachineAccess = true;
+                            for (const [index, state] of (['unavailable', 'retired'] as const).entries()) {
+                                requesterState = state;
+                                await followChanged(hint);
+                                expect(scopedFollowReads, state).toHaveLength(3 + index);
+                                expect(scopedDispatches, state).toHaveLength(2 + index);
+                            }
                             return;
                         }
                         if (daemonAttempt === 0) {
@@ -2791,7 +2802,7 @@ describe('bootstrapMachineSyncRuntime', () => {
                 },
                 signature: {
                     keyId: 'relay-key-1',
-                    alg: 'Ed25519',
+                    alg: 'ml-dsa-65',
                     valueBase64Url: 'signature',
                 },
             },
@@ -2961,8 +2972,8 @@ describe('bootstrapMachineSyncRuntime', () => {
                         },
                         signature: {
                             keyId: 'grant-key-1',
-                            alg: 'Ed25519',
-                            valueBase64Url: Buffer.from(new Uint8Array(64).fill(1)).toString('base64url'),
+                            alg: 'ml-dsa-65',
+                            valueBase64Url: Buffer.from(new Uint8Array(3309).fill(1)).toString('base64url'),
                         },
                     },
                 },
@@ -3116,15 +3127,15 @@ describe('bootstrapMachineSyncRuntime', () => {
         const accountId = 'account_1';
         const restricted = keyKind === 'installationSignature';
         const bindInstallation = async (identity: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>) => {
-            const installationPublicKey = Buffer.from(identity.publicKey, 'base64url');
+            const installationPublicKey = Buffer.from(readInstallationMlDsa65PublicKey(identity), 'base64url');
             const recipient = await createXWingDraft11Recipient(randomBytes(32));
             return {
                 installationId: identity.installationId,
-                installationPublicKey: installationPublicKey.toString('base64'),
+                installationMlDsa65PublicKey: installationPublicKey.toString('base64url'),
                 installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url'),
                 installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, restricted: true,
                     target: { homeId, accountId, machineId: machine.id, installationId: identity.installationId,
-                        installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
+                        installationMlDsa65PublicKey: installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
             };
         };
         const installation = restricted ? await bindInstallation(await readOrCreateInstallationIdentity()) : undefined;
@@ -3238,11 +3249,11 @@ describe('bootstrapMachineSyncRuntime', () => {
                     scope: { kind: 'tcp_tunnel', tunnelId: 'tcp-1', allowedPorts: [3000] },
                     iat: 1000, exp: 301000, aud: 'happier-daemon-route-grant', endpointFingerprint: 'a'.repeat(64),
                     iroh: { initiator: { kind: 'account_client', endpointId: 'b'.repeat(64) }, target: { machineId: 'machine-1', endpointId: 'a'.repeat(64) }, operationKind: 'tcp_tunnel' },
-                    proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: 'A'.repeat(43),
+                    proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: 'A'.repeat(2603),
                 },
-                signature: { keyId: 'key-1', alg: 'Ed25519', valueBase64Url: 'A'.repeat(86) },
+                signature: { keyId: 'key-1', alg: 'ml-dsa-65', valueBase64Url: 'A'.repeat(4412) },
             },
-            proof: { v: 2, kind: 'ephemeral_ed25519', signedGrantDigestBase64Url: 'A'.repeat(43), nonceBase64Url: 'A'.repeat(22), signatureBase64Url: 'A'.repeat(86) },
+            proof: { v: 2, kind: 'ephemeral_ml_dsa_65', signedGrantDigestBase64Url: 'A'.repeat(43), nonceBase64Url: 'A'.repeat(22), signatureBase64Url: 'A'.repeat(4412) },
         });
         await expect(admission.resolveApplicationTarget({ handshake: tcpHandshake, authenticatedRemoteEndpointId: 'b'.repeat(64), signal: new AbortController().signal }))
             .resolves.toEqual({ port: 46012 });
@@ -3818,7 +3829,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: 'machine-k5',
                 installationId: installation.installationId, accountId: 'machine-owner', rpcAdmission: {
                     context: body.context, method: body.method, custodySubjectAccountId: body.custodySubjectAccountId,
-                } }, proof: body.proof, publicKey: installation.publicKey })).toBe(true);
+                } }, proof: body.proof, publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
             return { v: 1, ok: true };
         });
         app.patch('/v2/sessions/startup-orphan', async request => {

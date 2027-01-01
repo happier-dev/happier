@@ -15,6 +15,8 @@ import {
     type AccountEncryptionMigrationScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
+
 export type AccountEncryptionMigrationPrivateLabelCandidate = AccountEncryptionMigratePrivateLabelSourceV1;
 
 function privateLabelBinding(
@@ -54,9 +56,8 @@ function migrationItem(
     };
 }
 
-function unavailable(): never {
-    throw new Error('private_label_migration_unavailable');
-}
+/** A saved Home's name has no row to delete, so it keeps the general error. */
+const NAMED_ITEM_KINDS = { account_api_token: 'apiToken', machine_pool: 'machinePool', account_directory_home: null } as const;
 
 async function openSourceLabel(
     params: Readonly<{
@@ -67,22 +68,25 @@ async function openSourceLabel(
     }>,
 ): Promise<string> {
     const binding = privateLabelBinding(params.candidate);
+    const unavailable = (): never => {
+        const error = new Error('private_label_migration_unavailable');
+        const kind = NAMED_ITEM_KINDS[params.candidate.entity];
+        throw kind ? new AccountEncryptionMigrationItemReadError({ kind }, error) : error;
+    };
     if (params.candidate.label.content.t === 'plain') {
         const value = openPrivateLabelV1({ binding, label: params.candidate.label,
             readPolicy: { kind: 'account-owned', contentEncryptionMode: params.fromMode } });
         return value === null ? unavailable() : value;
     }
-    if (!params.candidate.label.recipientEnvelope) {
-        unavailable();
-    }
-    if (!params.sourceEncryption) unavailable();
+    if (!params.sourceEncryption) throw new Error('private_label_migration_unavailable');
+    if (!params.candidate.label.recipientEnvelope) return unavailable();
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const dataKey = await params.sourceEncryption.decryptEncryptionKey(
         params.candidate.label.recipientEnvelope.encryptedDataKey,
         { ...params.scope.scope, dataKeyPurpose: 'private-label', workClass: 'interactive' },
     );
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
-    if (!dataKey) unavailable();
+    if (!dataKey) return unavailable();
     try {
         const value = openPrivateLabelV1({ binding, label: params.candidate.label, dataKey,
             readPolicy: { kind: 'account-owned', contentEncryptionMode: params.fromMode } });

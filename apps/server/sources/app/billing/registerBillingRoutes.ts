@@ -32,7 +32,9 @@ import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
 import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
-import { recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund } from './revenueLedger';
+import {
+    recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund, type RevenueCatSubscriptionIdentity,
+} from './revenueLedger';
 import { claimReferralCode, issueCustomerReferralCode } from './accountReferralAttribution';
 import { AffonsoReferralUnavailableError, createAffonsoReferralValidator } from './affonsoReferral';
 import { readNativeReferralOffers, resolveAppleReferralReward, resolveNativeReferralOffer } from './nativeReferralOffers';
@@ -163,12 +165,13 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const reconcile: BillingReconcile = async (ref, request, options) =>
         await reconcileBillingForRef(ref, {
             polar, revenueCat, supporterRefund: options?.supporterRefund, storeReceiptCorrected: options?.storeReceiptCorrected,
-            env: deps.env ?? await readRequestHomeEnv(request),
+            correctionSubscription: options?.correctionSubscription, env: deps.env ?? await readRequestHomeEnv(request),
+            markUnverifiedOnProviderError: options?.markUnverifiedOnProviderError,
         }, options?.transferFrom);
 
-    registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
+    registerPolarSessions(app, deps.env, polar, async (accountId, request, markUnverifiedOnProviderError) => {
         try {
-            await reconcile(accountId, request);
+            await reconcile(accountId, request, { markUnverifiedOnProviderError });
         } catch (error) {
             // A failed readback leaves the billing change to be verified later.
             log({ module: "billing", level: isProviderError(error) ? "warn" : "error" }, "Plan change verification deferred",
@@ -255,7 +258,9 @@ type BillingReconcile = (ref: string, request: object, options?: Readonly<{
     transferFrom?: readonly string[];
     supporterRefund?: RevenueCatSupporterRefund;
     storeReceiptCorrected?: boolean;
-}>) => Promise<unknown>;
+    correctionSubscription?: RevenueCatSubscriptionIdentity;
+    markUnverifiedOnProviderError?: boolean;
+}>) => ReturnType<typeof reconcileBillingForRef>;
 
 /** RevenueCat sends a configured Authorization header with the event. */
 function registerRevenueCatWebhookRoute(
@@ -277,7 +282,8 @@ function registerRevenueCatWebhookRoute(
                 const destinations = [...new Set(transferred_to?.filter(isBillingRef))];
                 const [destination] = destinations;
                 if (destination && destinations.length === 1) {
-                    await reconcile(destination, request, { transferFrom: sources });
+                    const result = await reconcile(destination, request, { transferFrom: sources });
+                    if (result.transferReceiptPending) return reply.code(502).send({ error: "provider_unavailable" });
                 } else {
                     await Promise.all([...new Set([...sources, ...destinations])].map((ref) => reconcile(ref, request)));
                 }
@@ -300,7 +306,11 @@ function registerRevenueCatWebhookRoute(
                         await schedulePlayReferralCredits(deps.revenueCat, config, referrers, new Date());
                     }
                 }
-                if (storeReceiptCorrected) await reconcile(app_user_id, request, options);
+                if (storeReceiptCorrected) {
+                    const correction = effect?.correctionSubscription
+                        ? { correctionSubscription: effect.correctionSubscription } : {};
+                    await reconcile(app_user_id, request, { ...options, ...correction });
+                }
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;
@@ -321,7 +331,7 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
     env?: NodeJS.ProcessEnv;
     secret: string;
     reconcile: (ref: string, request: object, paidCheckout?: PaidPolarCheckout, paidOrder?: PolarPaidOrderNotice) => Promise<unknown>;
-    reconcileTeam: BillingReconcile;
+    reconcileTeam: (ref: string, request: object) => ReturnType<typeof reconcileTeamBilling>;
     readCheckout: (ref: string, checkoutId: string) => ReturnType<typeof readPolarCheckoutForCustomer>;
     readOrder: (id: string) => Promise<PolarOrder>;
     removeRevokedReferralCredits: (orderId: string) => Promise<void>;

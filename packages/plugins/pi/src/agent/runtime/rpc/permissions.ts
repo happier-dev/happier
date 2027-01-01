@@ -18,7 +18,9 @@ export function readPiToolListRefusal(configuration?: AgentSessionOpenRequest['c
 export function resolvePiConfiguredPermissionMode(
   configuration?: Pick<NonNullable<AgentSessionOpenRequest['configuration']>, 'permissionIntent' | 'workspaceWrites'>,
 ): PiPermissionMode | undefined {
-  return configuration?.workspaceWrites === 'deny' ? 'read-only' : configuration?.permissionIntent.value ?? undefined;
+  // Pi has no native approval callback. Keep its non-writing catalog when a Role requires an answer.
+  const ceiling = configuration?.workspaceWrites;
+  return ceiling === 'deny' || ceiling === 'ask' ? 'read-only' : configuration?.permissionIntent.value ?? undefined;
 }
 
 type PiPermissionIntent = 'default' | 'read-only' | 'safe-yolo' | 'yolo' | 'plan';
@@ -55,9 +57,8 @@ export function resolvePiEffectiveLaunchPermissionPolicy(
     : 'read-only-tools';
 }
 
-// Restricted Pi permissions are launch-time-only via the tools allowlist.
-// There is no mid-session ask/respond flow, so unrecognized modes must resolve
-// read-only instead of inheriting Pi's unrestricted native tool catalog.
+// The tools allowlist enforces restricted Pi permissions. There is no native
+// ask/respond flow, so unrecognized modes resolve to the read-only loadout.
 export function resolvePiToolsForPermissionMode(permissionMode?: PiPermissionMode): PiPermissionModeResolutionV1 {
   const resolvedIntent = normalizePermissionMode(permissionMode);
   if (resolvedIntent) {

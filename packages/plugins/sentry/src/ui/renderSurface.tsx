@@ -35,6 +35,7 @@ import {
   Divider,
   EmptyState,
   ErrorState,
+  HappierBodyEdgeContext,
   Item,
   ItemGroup,
   List,
@@ -354,6 +355,10 @@ function SelectedEventRefreshNotice({
  * sensitive values that ARE on screen. A notice that spoke only of provider scrubbing
  * rendered nothing at all for an occurrence whose locals were withheld and whose event
  * user fields were retained, which is the case where saying nothing misleads most.
+ *
+ * The title names the strongest of them that is true here, so an event from which nothing
+ * was withheld never says so. The retained values carry no number: `sensitivePaths` names
+ * kinds of field (a file name, the tags), most of which another tab shows.
  */
 function RedactionNotice({
   projection,
@@ -375,25 +380,26 @@ function RedactionNotice({
 
   const title = providerScrubbed > 0
     ? text('plugins.sentry.ui.valuesRedacted', 'Sentry redacted some values')
-    : pluginWithheld > 0 || sensitivePaths > 0
+    : pluginWithheld > 0
       ? text('plugins.sentry.ui.valuesWithheld', 'Some values are withheld')
-      : text('plugins.sentry.ui.shortened', 'Some details were shortened');
+      : sensitivePaths > 0
+        ? text('plugins.sentry.ui.sensitiveRetained', 'Some values may be sensitive')
+        : text('plugins.sentry.ui.shortened', 'Some details were shortened');
 
   const description = [
     providerScrubbed === 0 ? null : text(
       'plugins.sentry.ui.valuesRedacted.description',
-      '{count} value(s) were already scrubbed by this organization’s own Sentry rules.',
+      'Hidden by this organization’s Sentry rules: {count}.',
       { count: providerScrubbed },
     ),
     pluginWithheld === 0 ? null : text(
       'plugins.sentry.ui.valuesWithheld.description',
-      '{count} value(s) are withheld by Happier, including every frame’s local variables.',
+      'Withheld by Happier: {count}. Local variables and device details are never shown.',
       { count: pluginWithheld },
     ),
     sensitivePaths === 0 ? null : text(
       'plugins.sentry.ui.sensitiveRetained.description',
-      '{count} sensitive value(s), such as event user fields and tag values, are shown here.',
-      { count: sensitivePaths },
+      'Messages, file names, code, tags and user details appear as Sentry sent them. Check them before you share this event.',
     ),
     !disclosure.truncated ? null : text(
       'plugins.sentry.ui.shortened.description',
@@ -1550,6 +1556,8 @@ function StackTracePanel({
   );
 
   return (
+    // The trace reads as the tab's own text, so its notices, headings and frames stand on the title's edge.
+    <HappierBodyEdgeContext.Provider value>
     <List
       accessibilityLabel="Stack Trace"
       accessibilityLabelKey="plugins.sentry.ui.tab.stackTrace"
@@ -1628,7 +1636,6 @@ function StackTracePanel({
                 : text('plugins.sentry.ui.showFrameContext', 'Show code')}
               accessibilityRole="button"
               accessibilityExpanded={expanded}
-              selected={expanded}
               onPress={() => {
                 setExpandedFrames((current) => {
                   const next = new Set(current);
@@ -1663,6 +1670,7 @@ function StackTracePanel({
         </Stack>
       )}
     />
+    </HappierBodyEdgeContext.Provider>
   );
 }
 

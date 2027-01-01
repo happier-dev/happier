@@ -1,5 +1,6 @@
 import {
     renderSessionInputContextPromptV1 as canonicalRender,
+    renderTaskVerificationInstructionV1 as canonicalRenderTaskVerificationInstruction,
     readSessionInputForgeEvidenceV1 as canonicalRead,
     SessionInputForgeEvidenceV1Schema as canonicalEvidenceSchema,
 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -35,3 +36,6 @@ export const renderSessionInputContextPromptV1: (input: Readonly<{
     transformedUserText: string;
     forgeEvidence?: SessionInputForgeEvidenceV1;
 }>) => string = canonicalRender;
+
+/** Projects the Protocol-owned Task verification instruction for plugin consumers. */
+export const renderTaskVerificationInstructionV1: (howTested: string | undefined) => string | undefined = canonicalRenderTaskVerificationInstruction;

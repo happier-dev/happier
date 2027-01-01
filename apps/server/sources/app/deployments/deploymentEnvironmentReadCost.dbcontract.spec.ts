@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { decodeBase64 } from 'privacy-kit';
@@ -63,10 +64,10 @@ it('reads target placement once after admitting the Environment and checks curre
     const [environmentArtifact, linkArtifact] = await Promise.all([
         writeArtifact('deployment-environment.v1'), writeArtifact('deployment-target-link.v1'),
     ]);
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: owner.id, metadata: '{}',
-        installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         installationXWingPublicKey: installationXWingPublicKey(),
     } });
     const environment = await db.deploymentEnvironment.create({ data: {
@@ -162,7 +163,7 @@ it('reads target placement once after admitting the Environment and checks curre
         const cleanup = await read(owner.id, true);
         if (!cleanup.ok) throw new Error(cleanup.error);
         expect([...cleanup.retainedTargetLinkCleanupCompleteIds!].sort()).toEqual(
-            retained.filter((_, index) => index !== 1).map(row => row.id).sort());
+            [link, managed, ...retained.filter((_, index) => index !== 1)].map(row => row.id).sort());
         costs.cleanupReceipts = [statementsFrom('Deployment'), 1];
 
         selects.length = 0;
@@ -215,7 +216,7 @@ it('reads target placement once after admitting the Environment and checks curre
         expect(await run(tx => readEnvironmentSecretLaunchAdmissionInTx(tx, owner.id, {
             kind: 'clientBindings', serverId, environmentId: environment.id, expectedRevision: environment.revision,
         }))).toMatchObject({ ok: true, bindingPreparation: { runtimeInstallations: [
-            { machineId: machine.id, installationId: machine.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            { machineId: machine.id, installationId: machine.installationId, mlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 xWingPublicKey: Buffer.from(installationXWingPublicKey()).toString('base64url') },
         ] } });
         costs.bindingKeyReads = [statementsFrom('Machine'), 2];
@@ -292,11 +293,11 @@ it('narrows accepted and registry Environment reads without dropping saved secre
     const [environmentArtifact, linkArtifact] = await Promise.all([
         writeArtifact('deployment-environment.v1'), writeArtifact('deployment-target-link.v1'),
     ]);
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const originalInstallationId = randomUUID();
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: owner.id, metadata: '{}',
-        installationId: originalInstallationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: originalInstallationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         installationXWingPublicKey: installationXWingPublicKey(),
     } });
     const secretId = randomUUID();

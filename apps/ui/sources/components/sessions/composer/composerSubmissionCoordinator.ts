@@ -93,6 +93,7 @@ export type ComposerSubmissionResult =
         status: 'blocked';
         reason: 'attachmentUnavailable' | 'mediaContentUnavailable' | 'scopeMismatch';
         snapshot: ComposerSubmissionSnapshot;
+        missingAttachmentReferenceIds?: readonly string[];
     }>
     | Readonly<Extract<ComposerSubmissionAdmissionOutcome, { status: 'rejected' }> & {
         snapshot: ComposerSubmissionSnapshot;
@@ -108,6 +109,21 @@ export type ComposerSubmissionFieldCurrentness = Readonly<{
     /** Current references that still name an exact token in `reconciledText`. */
     reconciledReferences: readonly ComposerMentionRef[];
 }>;
+
+export function readMissingComposerAttachmentReferenceIds(
+    references: readonly ComposerMentionRef[],
+    availableAttachmentIds: readonly string[],
+): readonly string[] {
+    const available = new Set(availableAttachmentIds);
+    const missing = new Set<string>();
+    for (const reference of references) {
+        const identity = parseMentionRefV1(reference.ref);
+        if (identity?.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 && !available.has(identity.opaque)) {
+            missing.add(identity.opaque);
+        }
+    }
+    return [...missing];
+}
 
 /** Typed attachment ranges have custody; literal token text never acquires it. */
 function dropOrphanComposerAttachmentReferences<Snapshot extends Readonly<{
@@ -361,6 +377,8 @@ export async function submitComposerSnapshot(input: Readonly<{
     additionalSendableContent?: boolean;
     /** Upload drafts live beside plugin attachment views in their scope's transfer owner. */
     attachmentDraftIds?: readonly string[];
+    /** Draft ids actually held by this composer, including ids intentionally omitted from cleanup. */
+    heldAttachmentDraftIds?: readonly string[];
     /** The captured message leaves the box when it is sent, and comes back unless it was handed over. */
     submitted?: Readonly<{ hold: () => void; restore: (errorCode?: string) => void }>;
     /** Clears through the owner token associated with the exact captured snapshot. */
@@ -373,6 +391,13 @@ export async function submitComposerSnapshot(input: Readonly<{
 
     const captured = captureComposerSubmissionSnapshot(capturedSnapshot);
     if (!captured) return { status: 'unavailable', reason: 'invalidSnapshot' };
+    const missingAttachmentReferenceIds = readMissingComposerAttachmentReferenceIds(
+        captured.references,
+        [...captured.attachments.map(attachment => attachment.instanceId), ...(input.heldAttachmentDraftIds ?? input.attachmentDraftIds ?? [])],
+    );
+    if (missingAttachmentReferenceIds.length > 0) {
+        return { status: 'blocked', reason: 'attachmentUnavailable', snapshot: captured, missingAttachmentReferenceIds };
+    }
     const snapshot = prepareComposerSubmissionSnapshot(captured, input.attachmentDraftIds);
     if (!capturedSnapshot.state.submittable) {
         // A document that is not submittable because an attachment is not ready

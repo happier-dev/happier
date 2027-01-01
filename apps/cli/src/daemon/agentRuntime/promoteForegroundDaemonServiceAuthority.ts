@@ -78,6 +78,7 @@ function resolveRetainedAgentCurrentnessProof(
 
 export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
   spawnOptions?: SpawnSessionOptions;
+  readPendingForegroundLaunch?: TrackedSession['readPendingForegroundLaunch'];
   requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
   happyHomeDir: string;
@@ -88,8 +89,6 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
   canonicalSessionId: string;
   foregroundPid: number;
   authorityFilePath: string;
-  retainedAgent: AgentSessionRunnerBindingV1;
-  runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
   runnerManagedDependencyRetentionV1?:
     RunnerManagedDependencyRetentionV1;
   capabilityDigest: string;
@@ -106,7 +105,16 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     requiredAgentSessionRunnerFactoryLocalAgentId?: string,
     retainedManifestAuthority?: 'external' | 'bundled_first_party',
   ) => Promise<boolean>;
-}>): Promise<boolean> {
+} & (
+  | { retainedAgent: AgentSessionRunnerBindingV1; runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity; joinedHttpPort?: never }
+  | {
+      joinedHttpPort: number;
+      retainedAgent?: never;
+      runner?: never;
+      connectedServiceRuntimeRegistry: import('../connectedServices/runtimeRegistry/registry').ConnectedServiceRuntimeRegistry;
+      connectedServiceRuntimeTarget?: import('./foregroundAdmissionContract').ForegroundAgentRuntimeJoinRequestV1['connectedServiceRuntimeTarget'];
+    }
+)>): Promise<boolean> {
   const tracked =
     trackedSessionForSingleSessionProcess(input.trackedSessions, input.foregroundPid)
     ?? [...input.trackedSessions.values()].find((candidate) =>
@@ -116,7 +124,6 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
         || candidate.sessionRunnerPid === input.foregroundPid
       )
     );
-  const runner = input.runner;
   const requester = input.requesterSessionRuntimeContext;
   const isRequesterCurrent = async () => {
     try {
@@ -133,12 +140,32 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     !tracked
     || tracked.startedBy === 'daemon'
     || tracked.happySessionId !== input.canonicalSessionId
-    || runner.pid !== input.foregroundPid
     || !runnerIdentity
-    || !processIdentityMatches(runnerIdentity, runner)
+    || runnerIdentity.pid !== input.foregroundPid
+    || runnerIdentity.processStartTimeMs === undefined
+    || runnerIdentity.processCommandHash === undefined
+    || (input.joinedHttpPort !== undefined && (tracked.requesterSessionRuntimeContext || tracked.requesterWorkAttributionV1))
   ) {
     return false;
   }
+
+  // A local claim supplies a reference to the private document, never a new Agent selection.
+  const joined = input.joinedHttpPort === undefined ? null
+    : await readAgentRuntimeDaemonServiceAuthorityForVerifiedMarker({
+        happyHomeDir: input.happyHomeDir,
+        publicReleaseRing: input.publicReleaseRing,
+        path: input.authorityFilePath,
+        sessionId: input.canonicalSessionId,
+        runner: {
+          pid: runnerIdentity.pid,
+          processStartTimeMs: runnerIdentity.processStartTimeMs,
+          processCommandHash: runnerIdentity.processCommandHash,
+        },
+      });
+  if (input.joinedHttpPort !== undefined && joined?.httpPort !== input.joinedHttpPort) return false;
+  const runner = input.runner ?? joined?.runner;
+  const retainedAgent = input.retainedAgent ?? joined?.retainedAgent;
+  if (!runner || !retainedAgent || !processIdentityMatches(runnerIdentity, runner)) return false;
 
   const paths = resolvePluginStorePaths({
     happyHomeDir: input.happyHomeDir,
@@ -163,7 +190,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
           : {}),
       }));
   const generationCurrentnessProof =
-    resolveRetainedAgentCurrentnessProof(input.retainedAgent);
+    resolveRetainedAgentCurrentnessProof(retainedAgent);
   const runnerManagedDependencyRetentionV1 =
     mergeRunnerManagedDependencyRetentionV1(
       input.runnerManagedDependencyRetentionV1,
@@ -183,7 +210,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       !document
       || !isDeepStrictEqual(
         document.retainedAgent,
-        input.retainedAgent,
+        retainedAgent,
       )
       || !verifyPrivateBearer({
         provided: document.capability,
@@ -194,10 +221,10 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
         && JSON.stringify(document) !== JSON.stringify(expectedDocument)
       )
       || (
-        input.retainedAgent.sourceCustody.kind === 'managed'
+        retainedAgent.sourceCustody.kind === 'managed'
         && !await readPluginImmutableGenerationIntegrityCurrentness(
-          input.retainedAgent.pluginId,
-          input.retainedAgent.sourceCustody.immutableGenerationId,
+          retainedAgent.pluginId,
+          retainedAgent.sourceCustody.immutableGenerationId,
           generationCurrentnessProof
             .requiredAgentSessionRunnerFactoryLocalAgentId,
           generationCurrentnessProof.retainedManifestAuthority,
@@ -205,7 +232,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       )
       || await readCurrentPluginHardRevocationRevision({
         paths,
-        pluginId: input.retainedAgent.pluginId,
+        pluginId: retainedAgent.pluginId,
       }) !== document.pluginHardRevocationRevision
     ) {
       return null;
@@ -233,13 +260,13 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       authorityFilePath: input.authorityFilePath,
       ...(includeCustody
         ? {
-            sourceCustody: input.retainedAgent.sourceCustody,
+            sourceCustody: retainedAgent.sourceCustody,
             retention: runnerManagedDependencyRetentionV1,
           }
         : {}),
     }).catch(() => false);
   };
-  const expectedAuthority = await readExactCurrentAuthority();
+  const expectedAuthority = await readExactCurrentAuthority(joined ?? undefined);
   if (!expectedAuthority) {
     await removeStaleAuthority();
     return false;
@@ -291,8 +318,8 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
   )({
     paths,
       immutableGenerationIds: [
-      ...(input.retainedAgent.sourceCustody.kind === 'managed'
-        ? [input.retainedAgent.sourceCustody.immutableGenerationId]
+      ...(retainedAgent.sourceCustody.kind === 'managed'
+        ? [retainedAgent.sourceCustody.immutableGenerationId]
         : []),
       ...runnerManagedDependencyRetentionV1.sourceCustodies.flatMap(
         (custody) => custody.kind === 'managed'
@@ -313,7 +340,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       sessionId: input.canonicalSessionId,
       processCommandHash: runner.processCommandHash,
       processStartTimeMs: runner.processStartTimeMs,
-      sourceCustody: input.retainedAgent.sourceCustody,
+      sourceCustody: retainedAgent.sourceCustody,
       retention: runnerManagedDependencyRetentionV1,
       respawn: input.spawnOptions
         ? buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(input.spawnOptions) ?? undefined
@@ -345,7 +372,7 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     input.authorityFilePath;
   tracked.agentRuntimeDaemonServiceCapabilityHash =
     input.capabilityDigest;
-  tracked.runnerAgentSourceCustodyV1 = input.retainedAgent.sourceCustody;
+  tracked.runnerAgentSourceCustodyV1 = retainedAgent.sourceCustody;
   if (input.materializedStateObservationBinding) {
     tracked.materializedStateObservationBinding = input.materializedStateObservationBinding;
   } else {
@@ -383,11 +410,23 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
     await removeStaleAuthority();
     return false;
   }
-  if (input.spawnOptions) tracked.spawnOptions = input.spawnOptions;
+  if (input.spawnOptions) {
+    tracked.spawnOptions = input.spawnOptions;
+    tracked.agentAccountSettings = input.spawnOptions.agentAccountSettings;
+  }
+  tracked.readPendingForegroundLaunch = input.readPendingForegroundLaunch;
   tracked.commandSecretCustody = input.invocationContext.commandSecretCustody;
   if (requester) {
     tracked.requesterSessionRuntimeContext = requester;
     tracked.requesterWorkAttributionV1 = requester.bootstrap.attribution;
+  }
+  if (input.joinedHttpPort !== undefined && input.connectedServiceRuntimeTarget) {
+    input.connectedServiceRuntimeRegistry.registerTarget({
+      ...input.connectedServiceRuntimeTarget,
+      agentId: retainedAgent.agentId,
+      pid: input.foregroundPid,
+      sessionId: input.canonicalSessionId,
+    });
   }
   return true;
 }

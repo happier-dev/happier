@@ -1,5 +1,5 @@
 import { BotTemplateReleaseSourceV2Schema, BotTemplateSourceSessionRefV1Schema, type BotTemplateReleaseSourceV2,
-    type BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+    type BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
 
 /** Carries only the portable release address; opening material never belongs in route state. */
 export function buildBotTemplateRecipientRoute(source: BotTemplateReleaseSourceV2, serverId: string, sessionRef?: BotTemplateSourceSessionRefV1) {

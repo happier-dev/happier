@@ -1,5 +1,7 @@
 import { createClaudeConnectedServiceRuntimeAuthAdapter, readClaudeSignInFailure } from './failure.js';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPE } from '../native/scopes.js';
@@ -15,6 +17,21 @@ describe('canonical Claude failure evidence', () => {
       selection: { kind: 'profile', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'selected' },
       error: failure,
     })).toBeNull();
+  });
+
+  it('classifies a connected Anthropic API-key refusal for the selected Account service', () => {
+    const serviceId = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
+    const failure = readClaudeSignInFailure({
+      type: 'result', is_error: true, errors: ['Invalid API key'],
+    }, true);
+    expect(createClaudeConnectedServiceRuntimeAuthAdapter().classifyRuntimeAuthFailure({
+      target: { agentId: 'claude' },
+      selection: { kind: 'profile', serviceId, profileId: 'selected' },
+      error: failure,
+    })).toMatchObject({
+      kind: 'auth_expired', limitCategory: 'auth_invalid',
+      serviceId, profileId: 'selected', groupId: null,
+    });
   });
 
   it.each([

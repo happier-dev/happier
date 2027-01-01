@@ -76,6 +76,7 @@ it('waits for the continuation and reports incomplete membership when that page 
             } };
         } });
         const scope = { serverId, accountId: home.accountId(serverId) };
+        const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const reports = await renderHook(() => {
             const address = { serverId, sessionId: 'lead' };
             const archivedReports = useSessionArchivedReports({ ...address, enabled: true });
@@ -83,7 +84,7 @@ it('waits for the continuation and reports incomplete membership when that page 
             const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity, ownerMetadata: null });
             const { action } = useSessionWorkUsed({
                 sessionId: address.sessionId, agentId: 'claude', reportIds: sources.reportIds,
-                recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true, archivedReports, scope,
+                recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true, archivedReports, lifetime,
             });
             return { archivedReports, action, reportIds: sources.reportIds };
         });

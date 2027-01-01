@@ -1,7 +1,9 @@
 import { getActionSpec } from './actionSpecs.js';
 import { bindHomeDomainHttpRequestV1 } from './homeDomainHttpBinding.js';
 import type { MachineAccessHttpActionId } from './specs/machine/access.js';
-import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
+import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1,
+  MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_LEAVE_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
+import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader } from '../machines/machineAccessV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
 /** Transport comes exclusively from the declared Action row, with Home consumed by the host. */
@@ -14,6 +16,20 @@ export function bindMachineAccessActionHttpRequestV1(actionId: Exclude<MachineAc
       ...(includeGrantAccessClass === true ? { includeGrantAccessClass: '1' } : {}),
       ...(Array.isArray(requesterAccountIds) ? { requesterAccountIds: requesterAccountIds.length ? requesterAccountIds : '' } : {}) };
   })), input });
+}
+
+/** Client reader for the HTTP answer. Action spec outputs also validate Home's own results. */
+export function machineAccessHttpAnswerReaderV1(actionId: MachineAccessHttpActionId) {
+  switch (actionId) {
+    case MACHINE_ACCESS_GRANTS_LIST_ACTION_ID_V1:
+      return MachineAccessGrantsListResultV1Reader;
+    case MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1:
+    case MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1:
+    case MACHINE_ACCESS_LEAVE_ACTION_ID_V1:
+      return MachineAccessMutationResultV1Reader;
+    default:
+      return getActionSpec(actionId).outputSchema;
+  }
 }
 
 /** Grant Set may read the same Machine for its review or to settle key readiness. */

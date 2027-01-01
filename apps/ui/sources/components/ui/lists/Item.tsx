@@ -59,12 +59,13 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { buildActionRowAccessibilityLabel } from './actionRowAccessibility';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
 import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
-import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, usePhoneBodyRow, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, SIDE_PANE_ROW_GLYPH_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, usePhoneBodyRow, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
 import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
@@ -74,6 +75,7 @@ import {
     HAPPIER_COLLECTION_LIST_METRICS,
     type HappierCollectionRowRole,
     HappierPageRowFieldLayoutContext,
+    type HappierPageRowFieldLayout,
     HAPPIER_META_COLUMN_STYLE,
     resolveHappierItemBehavior,
     resolveHappierPageRowFieldMaxWidth,
@@ -511,6 +513,8 @@ const SIDE_PANE_LEADING_COLUMN_STYLE = {
     minHeight: 0,
     marginRight: SIDE_PANE_ROW_GLYPH_GAP_PX,
 } as const;
+/** A side pane's glyph starts on the text edge and may reach into the gap; the titles keep the column's edge. */
+const SIDE_PANE_GLYPH_START_STYLE = { alignItems: 'flex-start' } as const;
 /** An identity mark (drawn at `rowIdentityMarkPx`) overhangs the side pane's glyph box evenly, on the same axis. */
 const SIDE_PANE_IDENTITY_MARK_OVERHANG_PX = (PAGE_LIST_METRICS.rowIdentityMarkPx - SIDE_PANE_ROW_GLYPH_BOX_PX) / 2;
 const PAGE_IDENTITY_MARK_SIDE_PANE_STYLE = {
@@ -983,6 +987,13 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'flex-start',
     },
 }));
+
+/** Gives the row's accessory its placement; only a row with an accessory follows the device type. */
+function RowFieldLayoutScope({ layout, children }: Readonly<{ layout: HappierPageRowFieldLayout; children: React.ReactNode }>) {
+    const fillsRow = useDeviceType(layout.stacked) === 'phone' && layout.stacked;
+    const value = React.useMemo(() => fillsRow ? { ...layout, fillsRow } : layout, [fillsRow, layout]);
+    return <HappierPageRowFieldLayoutContext.Provider value={value}>{children}</HappierPageRowFieldLayoutContext.Provider>;
+}
 
 function ItemRow(props: ItemProps & Readonly<{
     /** How far this row reaches past its bare section's content (the `Item` wrapper's bleed); its hairline stops there. */
@@ -1659,7 +1670,9 @@ function ItemRow(props: ItemProps & Readonly<{
         ? [pageRowStyles ? styles.pageContainer : null, pageRowStyles?.box ?? null, pageSheetInsetStyle]
         : null;
     const stackedContainerStyle = fieldCardBare ? [styles.fieldCardRow, styles.fieldCardBare]
-        : fieldCardField ? styles.fieldCardRow : fieldCardRows ? styles.fieldCardInlineRow
+        : fieldCardField ? styles.fieldCardRow
+        // Buttons too wide to stand beside a card row's words move beneath them there too, never past the card's edge.
+        : fieldCardRows ? [styles.fieldCardInlineRow, stackAccessory ? styles.pageContainerStacked : null]
         : stackAccessory ? styles.pageContainerStacked : null;
     // A form card's rows keep the card's own vertical rhythm (FieldCardRowsContext), whatever the page density.
     const containerPadding = fieldCardBare ? styles.fieldCardBare
@@ -1788,12 +1801,28 @@ function ItemRow(props: ItemProps & Readonly<{
     const labelScaledIconBoxStyle = iconLabelScale > 1 && icon != null && leftElement == null
         ? { minWidth: resolveHappierIconBesideLabelPx(resolvedIconBoxSize, iconLabelScale) }
         : null;
+    // A page navigation row's glyph is a landmark, not a status: one family, one size and the
+    // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
+    // status glyphs on non-navigation rows keep their own colour.
+    const pageNavigationIconColor = isPageRow && showAccessory ? theme.colors.text.secondary : undefined;
+    // A side pane draws every row's glyph at one size; a mark the row does not size keeps its place in the box.
+    const sidePaneGlyphRow = sidePaneTextEdge && (isPageRow || (isCompact && !isMenuRow && !isCatalogRow && !inCollectionColumn));
+    const rowGlyphPx = sidePaneGlyphRow ? SIDE_PANE_ROW_GLYPH_PX : resolvedIconGlyphSize;
+    const resizedIcon = React.useMemo(() => resizeItemIconForDensity(icon, rowGlyphPx, pageNavigationIconColor),
+        [icon, pageNavigationIconColor, rowGlyphPx]);
+    // The row's glyph stands beside its title, so it grows with the text scale and its box grows with it; an
+    // identity mark (`leftElement`) and the trailing controls keep their size (UI SYSTEM ORCH 2026-12-22 14:04).
+    const sizedIcon = React.useMemo(() => (resizedIcon == null ? resizedIcon
+        : <IconLabelScaleProvider value={iconLabelScale}>{resizedIcon}</IconLabelScaleProvider>), [iconLabelScale, resizedIcon]);
+    const glyphStartStyle = sidePaneGlyphRow && leftElement == null && resizedIcon !== icon
+        ? SIDE_PANE_GLYPH_START_STYLE : null;
     // Tight title-only rows align the mark and label on the same centre line.
     const iconContainerStyle = [
         iconContainerBaseStyle,
         labelScaledIconBoxStyle,
         isTight && !hasSubtitleContent ? null : ICON_LABEL_OPTICAL_NUDGE_STYLE,
         disabledPartFade,
+        glyphStartStyle,
     ];
     const resolvedIconMarginRight = isMenuRow
         ? MENU_ROW_METRICS.iconMarginRightPx
@@ -1802,16 +1831,6 @@ function ItemRow(props: ItemProps & Readonly<{
     const treeStep = resolvedIconBoxSize + resolvedIconMarginRight;
     const treeConnector = resolveHappierTreeConnector(theme.colors.border.default);
     const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * treeStep : treeIndentPx ?? 0;
-    // A page navigation row's glyph is a landmark, not a status: one family, one size and the
-    // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
-    // status glyphs on non-navigation rows keep their own colour.
-    const pageNavigationIconColor = isPageRow && showAccessory ? theme.colors.text.secondary : undefined;
-    // The row's glyph stands beside its title, so it grows with the text scale and its box grows with it; an
-    // identity mark (`leftElement`) and the trailing controls keep their size (UI SYSTEM ORCH 2026-12-22 14:04).
-    const sizedIcon = React.useMemo(() => {
-        const resized = resizeItemIconForDensity(icon, resolvedIconGlyphSize, pageNavigationIconColor);
-        return resized == null ? resized : <IconLabelScaleProvider value={iconLabelScale}>{resized}</IconLabelScaleProvider>;
-    }, [icon, iconLabelScale, pageNavigationIconColor, resolvedIconGlyphSize]);
     const subtitleSizeStyle = pageRowStyles
         ? pageRowStyles.subtitle
         : catalogGeometry ? styles.subtitleCatalog
@@ -1887,12 +1906,12 @@ function ItemRow(props: ItemProps & Readonly<{
         // A stacked control is never measured, but its field still needs to know it spans the row.
         if (!measuresRowWidth) return (
             <View style={stackAccessory ? styles.accessoryMeasureStacked : styles.accessoryInline}>
-                <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{named}</HappierPageRowFieldLayoutContext.Provider>
+                <RowFieldLayoutScope layout={fieldLayout}>{named}</RowFieldLayoutScope>
             </View>
         );
         return (
             <View onLayout={handleAccessoryLayout} style={stackAccessory ? styles.accessoryMeasureStacked : styles.accessoryMeasure}>
-                <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{named}</HappierPageRowFieldLayoutContext.Provider>
+                <RowFieldLayoutScope layout={fieldLayout}>{named}</RowFieldLayoutScope>
             </View>
         );
     }, [accessoryAccessibleName, factsYielded, handleAccessoryLayout, handleFactsLayout, isAccessoryHovered, isHovered, isPageRow, measuresRowWidth, rightElement, rightElementYields, fieldLayout, stackAccessory]);
@@ -2023,8 +2042,9 @@ function ItemRow(props: ItemProps & Readonly<{
         || (Boolean(bottomElement) && bottomElementOutsidePressable));
     const fillMargins = ruleOutsideFill ? readHorizontalMargins(pressableStyle) : NO_MARGINS;
     // A bare section's row bleeds into the margin; its rule still stops on the content's trailing edge (TH-VISUAL-ACCEPT-16 D2).
-    const listRule = listRuleShown ? <HappierListRowRule startPx={listRuleStartPx + fillMargins.start}
-        endPx={Math.max(fillMargins.end, rowBleedPx)} color={theme.colors.border.divider} /> : null;
+    const listRuleWithin = (margins: typeof fillMargins) => listRuleShown ? <HappierListRowRule startPx={listRuleStartPx + margins.start}
+        endPx={Math.max(margins.end, rowBleedPx)} color={theme.colors.border.divider} /> : null;
+    const listRule = listRuleWithin(fillMargins);
     const dividerNode = listRuleRow ? listRule : (sharedItemBehavior.dividerVisible ? (
         <HappierDivider
             color={flatDividerColor ?? theme.colors.border.default}
@@ -2131,7 +2151,10 @@ function ItemRow(props: ItemProps & Readonly<{
                         {/* A no-break space: a leading plain space collapses at the start of its own text box. */}
                         {line == null ? String(columnTitleMeta) : `\u00A0· ${columnTitleMeta}`}
                     </Text>
-                ) : columnTitleMeta}
+                ) : <>
+                    {line == null ? null : <Text style={[styles.subtitle, subtitleSizeStyle, subtitleInkStyle]}>{'\u00A0·\u00A0'}</Text>}
+                    {columnTitleMeta}
+                </>}
             </View>
         );
         return (
@@ -2393,7 +2416,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 <Text style={[styles.detail, detailSizeStyle, detailFigures, styles.detailMeasure]} numberOfLines={1} onLayout={handleDetailLayout}
                     aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{detail}</Text>
             ) : null}
-            {/* The label's natural line includes its qualifier ("NLDW3-5-36-33  3ca2"), so a detail beside it
+            {/* The label's natural line includes its qualifier ("NODE3-5-36-33  3ca2"), so a detail beside it
                 never cuts the part that tells two same-named rows apart. */}
             {measuresTitle && titleQualifier ? (
                 <View style={[styles.inlineMarkRow, styles.detailMeasure]} onLayout={handleTitleMeasureLayout}
@@ -2545,6 +2568,11 @@ function ItemRow(props: ItemProps & Readonly<{
     const bottom = bottomElement ? <View style={[{ paddingHorizontal: rowEdgePx, paddingLeft: bottomPaddingLeft, paddingBottom: PAGE_LIST_METRICS.rowPaddingVerticalPx }, disabledPartFade]}>{treeBelow}{bottomElement}</View> : null;
     // The row's own activation covers the row alone; its bottom content and divider follow it as siblings.
     const bottomBelowPressable = Boolean(bottom && bottomElementOutsidePressable && isInteractive);
+    // The rule overlays the foot of the frame around it: a row drawn as siblings keeps it in its own last frame, or it
+    // falls to the foot of the page the row stands on.
+    const siblingFoot = listRuleRow
+        ? bottom ? <View>{bottom}{listRule}</View> : null
+        : <>{bottom}{dividerNode}</>;
     const treeIndentNode = React.useMemo(() => {
         if (!treeGuide && !treeHasChildren) return treeStartPx ? <View style={{ width: treeStartPx }} /> : null;
         // Each level is one tree step; a line runs under its parent's glyph centre and turns into this row's glyph.
@@ -2814,9 +2842,10 @@ function ItemRow(props: ItemProps & Readonly<{
                     </View> : null}
                     {isWeb && flatRow && resolveHappierFocusRingVisible(isSplitPrimaryFocused)
                         ? <FlatRowFocusRing color={theme.colors.border.focus} /> : null}
+                    {/* This frame has the fill's margins itself. */}
+                    {bottom ? null : listRuleWithin(NO_MARGINS)}
                 </View>
-                {bottom}
-                {dividerNode}
+                {siblingFoot}
             </>
         );
     }
@@ -2896,7 +2925,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 ) : content}
             </ListOptionPressable>
         );
-        return bottomBelowPressable ? <>{pressable}{bottom}{dividerNode}</> : pressable;
+        return bottomBelowPressable ? <>{pressable}{siblingFoot}</> : pressable;
     }
 
     return (

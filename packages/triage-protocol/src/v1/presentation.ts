@@ -355,8 +355,28 @@ export const TRIAGE_SOURCE_FAILURE_COPY_V1: Readonly<Record<TriageSourceFailureV
     unknown: 'The provider could not be read.',
 });
 
+/** Why a Task was not given, in the words of the Task's own refusal. Nothing was sent in any of them. */
+const TASK_TAKE_REFUSAL_COPY: Readonly<Record<string, Readonly<{ key: string; title: string }>>> = Object.freeze({
+  task_claimed: { key: 'claimed', title: 'Someone else took this task first. Nothing was sent.' },
+  on_hold: { key: 'paused', title: 'New work is paused on this task. Nothing was sent.' },
+  task_not_ready: { key: 'waiting', title: 'This task still waits for another one. Nothing was sent.' },
+  task_version_conflict: { key: 'changed', title: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.' },
+});
+
+export function readTaskTakeRefusalCopyV1(code: string): Readonly<{ labelKey: string; label: string }> | undefined {
+  if (code === 'task_review_pending') return { labelKey: 'plugins.triage.status.readyForReview', label: 'Ready for review' };
+  if (code === 'task_access_forbidden' || code === 'task_access_denied') {
+    return { labelKey: 'plugins.triage.internal.sharedViewOnly', label: 'Shared with you · View only' };
+  }
+  if (code === 'task_not_found') {
+    return { labelKey: 'plugins.triage.internal.noLongerShared', label: 'This task isn’t shared with you anymore' };
+  }
+  const words = Object.hasOwn(TASK_TAKE_REFUSAL_COPY, code) ? TASK_TAKE_REFUSAL_COPY[code] : undefined;
+  return words === undefined ? undefined : { labelKey: `plugins.triage.tasks.give.refused.${words.key}`, label: words.title };
+}
+
 export function describeTriageSourceFailureV1(
-    failure: TriageSourceFailureV1 | null,
+    failure: (Pick<TriageSourceFailureV1, 'code'> & Partial<Pick<TriageSourceFailureV1, 'class'>>) | null,
     fallback: string,
     translate?: (key: string, fallback?: string) => string,
     /** Explicit opt-in for a source Action without a client translator; existing localized callers stay unchanged. */

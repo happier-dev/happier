@@ -88,8 +88,10 @@ describe('Claude JSONL projection', () => {
             message: { content: [{ type: 'thinking', thinking: '  ' }] } }, itemCount: 0, matchingItemIndex: null },
         { name: 'withheld meta text', query: 'private', lineValue: { type: 'user', uuid: 'meta', isMeta: true,
             message: { content: 'private context' } }, itemCount: 0, matchingItemIndex: null },
-        { name: 'unknown row', query: 'unsupported', lineValue: { type: 'future-record' },
+        { name: 'unknown row', query: 'unsupported', lineValue: { type: 'future-record', message: { content: 'private' } },
             itemCount: 1, matchingItemIndex: 0 },
+        { name: 'unknown bookkeeping', query: 'unsupported', lineValue: { type: 'future-record' },
+            itemCount: 0, matchingItemIndex: null },
     ])('keeps the transcript count and text semantics for $name', ({ query, lineValue, itemCount, matchingItemIndex }) => {
         const params = { fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42, lineValue };
         const full = projectClaudeJsonlLineRecord(params);
@@ -128,6 +130,9 @@ describe('Claude JSONL projection', () => {
         { type: 'session-owner', accountUuid: 'qa-account', sessionId: 'qa-native-session' },
         { type: 'call-started', sessionId: 'qa-native-session', timestamp: '2026-12-24T02:00:00.000Z', toolUseId: 'toolu_1', name: 'Bash', input: { command: 'ls' }, promptUuid: 'p1', lastRowUuid: 'r1' },
         { type: 'file-history-delta', messageId: 'm1', snapshotMessageId: 'm0', timestamp: '2026-12-24T14:45:17.342Z', trackingPath: 'plan.md', backup: {} },
+        // Claude Code 2.1.358, one short answer: three unsupported-content messages around it.
+        { type: 'derived-from', v: 1, sessionId: 'qa-native-session', sessions: [{ type: 'session', id: 'earlier', via: 'start', started: '2027-01-01T08:55:47.237Z' }] },
+        { type: 'data-flow-records', v: 1, sessionId: 'qa-native-session', snapshot: true, records: [{ tool_name: 'Read', event_id: 'e1', plugin_id: 'p1' }] },
     ])('recognizes observed native bookkeeping without losing transcript continuity: $type', lineValue => {
         expect(projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42, lineValue }))
             .toEqual({ disposition: 'known_non_transcript', items: [] });
@@ -665,8 +670,13 @@ describe('Claude JSONL record disposition', () => {
     });
 
     it.each([
-        { type: 'not-a-real-claude-record', sessionId: 's1', privateContent: 'do not disclose' },
+        { type: 'not-a-real-claude-record', sessionId: 's1', message: { content: 'do not disclose' } },
+        { type: 'not-a-real-claude-record', sessionId: 's1', content: 'do not disclose' },
+        // A row the conversation hangs on can hold speech in a field we don't know.
+        { type: 'not-a-real-claude-record', uuid: 'row-2', parentUuid: 'row-1', privateContent: 'do not disclose' },
+        { type: 'not-a-real-claude-record', uuid: 'row-1', parentUuid: null, privateContent: 'do not disclose' },
         { type: 'assistant', uuid: 'assistant-9', message: 7 },
+        { type: 'assistant', uuid: 'no-message' },
         { type: 'assistant', uuid: 'missing-content', message: {} },
         null,
     ])('represents an unsupported native record with a safe visible fallback: %j', record => {
@@ -677,6 +687,37 @@ describe('Claude JSONL record disposition', () => {
             raw: { role: 'agent', content: { type: 'acp', data: { type: 'message',
                 message: 'Agent emitted an unsupported content block.' } } } });
         expect(JSON.stringify(projected.items)).not.toContain('do not disclose');
+    });
+
+    it.each([
+        // Written by Claude Code 2.1.358 and on no list: field names from real files, values made up.
+        { type: 'data-flow-incomplete', v: 1, sessionId: 's1', codes: ['c1'], agentId: 'a1' },
+        { type: 'fork-context-ref', agentId: 'a1', parentSessionId: 's0', parentLastUuid: 'u1', contextLength: 3 },
+        { type: 'not-a-real-claude-record', sessionId: 's1', privateState: 'do not disclose' },
+    ])('logs an unknown record without a message and shows nothing: $type', record => {
+        const log: unknown[][] = [];
+        const projected = projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue: record,
+            logger: { debug: (...entry: unknown[]) => { log.push(entry); } } });
+        expect(projected).toEqual({ disposition: 'known_non_transcript', items: [] });
+        expect(log).toEqual([[expect.any(String), { type: record.type, shown: false }]]);
+    });
+
+    it('logs the type of a record or block whose loss it shows, never its content', () => {
+        const log: unknown[][] = [];
+        const logger = { debug: (...entry: unknown[]) => { log.push(entry); } };
+        const record = (lineValue: unknown) => projectClaudeJsonlLineRecord({
+            fileRelPath: 'session.jsonl', lineStartOffsetBytes: 0, lineValue, logger });
+        expect(record({ type: 'not-a-real-claude-record', message: { content: 'do not disclose' } }).items).toHaveLength(1);
+        expect(record({ type: 'assistant', uuid: 'a', message: { content: [
+            { type: 'text', text: 'do not disclose' }, { type: 'future_block', data: 'do not disclose' }, { type: 'tool_use', name: 'Read' },
+        ] } }).items).toHaveLength(3);
+        expect(record({ type: 'assistant', uuid: 'b', message: { content: [{ type: 'text', text: 'do not disclose' }] } }).disposition).toBe('mapped');
+        expect(record({ type: 'ai-title', aiTitle: 'do not disclose' }).disposition).toBe('known_non_transcript');
+        expect(log.map(entry => entry[1])).toEqual([
+            { type: 'not-a-real-claude-record', shown: true },
+            { type: 'assistant', shown: true, blocks: ['future_block', 'tool_use'] },
+        ]);
+        expect(JSON.stringify(log)).not.toContain('do not disclose');
     });
 });
 

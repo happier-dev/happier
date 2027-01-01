@@ -1,5 +1,6 @@
+import { resolveWorkspaceWritesV1 } from '../../../prompts/roles/roleWorkspaceWritesV1.js';
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
-import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
+import { createExecutionRunMessageInputId, DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
 import { resolveWaitingExecutionRunLaunchOrigin, separateHostLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
@@ -8,7 +9,7 @@ import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionP
 import { normalizeActionExecutorThrownError, completeActionResult, completeExecutionRunServiceActionResult } from '../resultProjection.js';
 import { readFailureEnvelopeDetails } from '../actionFailureEnvelope.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
-import { readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
+import { ExecutionRunGetResponseAnswerSchema, readExecutionRunStartRunCreation, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import type { ExecutionRunCallOptions } from '../executionRuns.js';
@@ -135,7 +136,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             };
           }
           let rawStartResult: unknown;
-          if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts, workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
+          if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts, workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext, workspaceWrites: resolveWorkspaceWritesV1(dispatchOpts?.workspaceWrites, ctx.agentStartWorkspaceWrites), sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
           let startResult: ActionExecuteResult;
           try {
             dispatchFacts.executionRunStartDispatched = true;
@@ -314,12 +315,17 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             secretReferenceOverlay: false,
           });
           if (!capability.ok) return capability;
+          // Made before the request travels, so a repeat of it cannot start the work twice. A held or
+          // observed turn belongs to its caller, who must name the input.
+          const localInputId = detachedInput.localInputId ?? (detachedInput.resume === true
+            && opts?.permissionRequestStore === undefined && opts?.workflowObservationSink === undefined
+            ? createExecutionRunMessageInputId() : undefined);
           const res = await deps.detachedExecutionRunSend(sessionId, {
             runId: detachedInput.runId,
             message: detachedInput.message,
             delivery: detachedInput.delivery ?? DEFAULT_EXECUTION_RUN_SEND_DELIVERY,
             ...(detachedInput.resume === true ? { resume: true } : {}),
-            ...(detachedInput.localInputId ? { localInputId: detachedInput.localInputId } : {}),
+            ...(localInputId ? { localInputId } : {}),
             ...(detachedInput.resultContract ? { resultContract: detachedInput.resultContract } : {}),
             ...(detachedInput.structuredInput ? { structuredInput: detachedInput.structuredInput } : {}),
           }, capability.opts);
@@ -417,7 +423,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             }
             if (ctx.agentStartWorkDepth !== undefined) dispatchOpts = { ...dispatchOpts,
               workDepth: ctx.agentStartWorkDepth, agentStartContext: ctx.agentStartContext,
-              workspaceWrites: ctx.agentStartWorkspaceWrites, sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
+              workspaceWrites: resolveWorkspaceWritesV1(dispatchOpts?.workspaceWrites, ctx.agentStartWorkspaceWrites), sessionAgentSpawnPolicyV1: ctx.sessionAgentSpawnPolicyV1 };
           }
           const res = await deps.executionRunEnsureOrStart(sessionId, {
             ...(data.runId ? { runId: data.runId } : {}),
@@ -576,7 +582,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           if ('nativeChoice' in request) {
             const current = await inv.executeFollowUp('execution.run.get', { sessionId: null, runId: request.runId }, ctx);
             if (!current.ok) return current;
-            const run = ExecutionRunGetResponseSchema.safeParse(current.result);
+            const run = ExecutionRunGetResponseAnswerSchema.safeParse(current.result);
             if (!run.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
             const occurrence = run.data.run.attention?.requests?.find(candidate => candidate.requestId === request.requestId);
             followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices ?? undefined, request.nativeChoice);

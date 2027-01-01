@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 
@@ -6,12 +7,15 @@ import type { ProfilesListProps } from '@/components/profiles/ProfilesList';
 import { useDescribePresetTeam } from '@/components/profiles/usePresetOwnerGroups';
 import { CREWS_COLLECTION_ROOT, crewSettingsHref, newCrewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { PROFILES_COLLECTION_ROOT } from '@/components/settings/profiles/profileCollectionRoutes';
+import type { IssueReviewerControls } from '@/components/sessions/new/starters/issueReviewers';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { useActionsThatGoAheadUnderAskMe } from '@/components/settings/levels/useActionsThatGoAheadUnderAskMe';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
@@ -20,6 +24,7 @@ import { StartAsPicker } from './StartAsPicker';
 import { readLastUsedCrewId } from './readLastUsedCrewId';
 import { buildSessionStartFacts } from './sessionStartFacts';
 import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsFolder, type StartAsListRow, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
+import { useIssueReviewersQuestion } from './useIssueReviewersQuestion';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
@@ -47,6 +52,8 @@ type Props = Readonly<{
   crewSelection?: NewSessionCrewSelection;
   /** Puts a way of working's request into the message; absent where there is no message, and no ways are listed. */
   onUseRequest?: (request: string) => void;
+  /** Who plans from the attached issue; absent where this start takes none. */
+  issueReviewers?: IssueReviewerControls;
   useOwnAccount?: () => void;
 }>;
 
@@ -128,19 +135,23 @@ export function NewSessionStartAsContent(props: Props) {
   const folderName = useStartFolderName(props.serverId, props.folder ?? null);
   const folder = props.folder === undefined ? null : folderName;
   const composerFacts = React.useMemo((): StartAsFact[] => [
+    ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
     ...(props.machineName ? [{ id: 'machine', label: t('newSession.startAs.machine'), value: props.machineName }] : []),
     ...(folder ? [{ id: 'folder', label: t('newSession.wizardSection.folder'), ...folder }] : []),
-    ...(props.permissionLabel ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: props.permissionLabel }] : []),
   ], [folder, props.machineName, props.permissionLabel]);
 
   const { readStartSetup, machineName } = props;
+  const goesAhead = useActionsThatGoAheadUnderAskMe(account.kind === 'bound' ? account.scope : null);
   const startFacts = React.useMemo(() => {
     const start = readStartSetup?.();
     if (!start) return undefined;
     const preset = start.provenance?.profileId ? presets.profileById.get(start.provenance.profileId) : undefined;
-    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder },
-      start.provenance, preset ? getProfileDisplayName(preset) : null);
-  }, [folder, machineName, presets.profileById, readStartSetup]);
+    const { source, value } = start.involvement;
+    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder,
+      involvement: { value: approvalInvolvementTitle(value), source: source === 'request' ? 'composer' : source === 'crew-row' ? 'row' : source },
+      goesAhead: value === 'ask' ? goesAhead : null },
+      start.provenance, preset ? getProfileDisplayName(preset) : null, start.account, props.serverId);
+  }, [folder, goesAhead, machineName, presets.profileById, props.serverId, readStartSetup]);
 
   const onChoose = useEventCallback((row: StartAsListRow) => {
     if (row.kind === 'way') ways?.use(row.id);
@@ -157,7 +168,27 @@ export function NewSessionStartAsContent(props: Props) {
     else router.push(PROFILES_COLLECTION_ROOT);
   });
 
-  return (
+  const reviewers = useIssueReviewersQuestion({
+    controls: props.issueReviewers, accountLifetime: roleSelection?.accountLifetime, serverId: props.serverId,
+    machineId: profilesListProps.machineId, directory: props.folder?.path, maxHeight: props.maxHeight,
+  });
+  const crewRow = crewSelection?.value ? (
+    <Item
+      title={t('newSession.crewStart.keepRunningAsBot')}
+      subtitle={t('newSession.crewStart.botDescription')}
+      showChevron={false}
+      rightElement={(
+        <Switch
+          testID="new-session-crew-bot"
+          value={crewSelection.keepRunningAsBot}
+          accessibilityLabel={t('newSession.crewStart.keepRunningAsBot')}
+          onValueChange={crewSelection.onKeepRunningAsBotChange}
+        />
+      )}
+    />
+  ) : null;
+
+  const picker = (
     <StartAsPicker
       sections={sections}
       recent={recent}
@@ -169,28 +200,23 @@ export function NewSessionStartAsContent(props: Props) {
       editAllLabel={crewSelection?.value ? t('newSession.crewStart.editCrews') : undefined}
       pagination={crews.pagination}
       useOwnAccount={props.useOwnAccount}
-      pinnedRow={crewSelection?.value ? (
-        <Item
-          title={t('newSession.crewStart.keepRunningAsBot')}
-          subtitle={t('newSession.crewStart.botDescription')}
-          showChevron={false}
-          rightElement={(
-            <Switch
-              testID="new-session-crew-bot"
-              value={crewSelection.keepRunningAsBot}
-              accessibilityLabel={t('newSession.crewStart.keepRunningAsBot')}
-              onValueChange={crewSelection.onKeepRunningAsBotChange}
-            />
-          )}
-        />
-      ) : undefined}
+      pinnedRow={crewRow || reviewers.row ? <>{crewRow}{reviewers.row}</> : undefined}
       maxHeight={props.maxHeight}
       presentation={props.presentation}
       inline={props.inline}
       onRequestClose={requestClose}
     />
   );
+  // The list stays mounted under the reviewers' step, so its search and place are there on Back.
+  return props.issueReviewers ? (
+    <View>
+      <View style={reviewers.step ? HIDDEN_UNDER_STEP : undefined}>{picker}</View>
+      {reviewers.step}
+    </View>
+  ) : picker;
 }
+
+const HIDDEN_UNDER_STEP = Object.freeze({ display: 'none' as const });
 
 /** The Project's winning default Preset, tagged; one this person can't open stays listed and says why. */
 function projectPresetRows(

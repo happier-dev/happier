@@ -23,7 +23,7 @@ export function describeStartComputer(runsOn: SessionStartPreview['runsOn']): Fa
 /** "Paid by" only where the payer is known (a Team's key); otherwise what the start runs through. */
 export function describeStartAccount(account: NonNullable<SessionStartPreview['account']>): Fact {
     const through = (value: string | null): Fact => ({ label: t('connectedServices.authChip.popoverTitle'),
-        value: value ?? t('session.collaboration.discussion.controls.startDecidedLater') });
+        value: value ?? t('common.unavailable') });
     switch (account.kind) {
         case 'teamKey': return account.teamName && account.keyName ? { label: t('session.collaboration.discussion.controls.startPaidBy'),
             value: t('session.collaboration.discussion.controls.startTeamKey', { team: account.teamName, key: account.keyName }) } : through(null);
@@ -32,7 +32,8 @@ export function describeStartAccount(account: NonNullable<SessionStartPreview['a
         case 'accountGroup': return through(account.groupName && t('session.collaboration.discussion.controls.startAccountGroup', { name: account.groupName }));
         case 'connectedAccount': return through(account.accountName);
         case 'providerConnection': return through(account.connectionName);
-        case 'decidedAtStart': return through(null);
+        case 'unavailable': return through(null);
+        case 'decidedAtStart': return through(t('session.collaboration.discussion.controls.startDecidedLater'));
     }
 }
 

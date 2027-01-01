@@ -9,7 +9,7 @@ import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { writeCredentialsLegacy, writeCredentialsTokenOnlyForServerId } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -63,7 +63,7 @@ beforeEach(async () => {
   envScope.patch({ HAPPIER_SERVER_URL: 'http://confidential-fill.test', HAPPIER_HOME_DIR: home,
     HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
   reloadConfiguration();
-  scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+  scopeKey = resolveAccountSettingsScopeKey({ token: token });
   await writeCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
   // Only the Home's HTTP answer is substituted; admission, decryption and materialization stay real.
   vi.spyOn(axios, 'get').mockImplementation(async url => {

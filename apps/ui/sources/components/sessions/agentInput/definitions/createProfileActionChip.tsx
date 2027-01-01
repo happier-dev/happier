@@ -3,9 +3,10 @@ import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import type { IconName } from '@/components/ui/icons/Icon';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from './agentInputChipIconMetrics';
+import { AgentInputChipInkIcon, agentInputChipInkStyles } from './agentInputChipInk';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
 export function createProfileActionChip(params: Readonly<{
@@ -14,6 +15,8 @@ export function createProfileActionChip(params: Readonly<{
     profileIconColor?: string;
     accessibilityLabel?: string;
     profileLabel: string | null;
+    /** The person chose it for this start: it stands in ink. */
+    chosen?: boolean;
     tint: string;
     showLabel: boolean;
     chipStyle: (pressed: boolean) => any;
@@ -35,9 +38,9 @@ export function createProfileActionChip(params: Readonly<{
         >
             {typeof params.profileIcon === 'function'
                 ? <View style={AGENT_INPUT_CHIP_ICON_STYLE}>{params.profileIcon(AGENT_INPUT_CHIP_ICON_SIZE_PX)}</View>
-                : <Icon name={params.profileIcon} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={params.profileIconColor ?? params.tint} style={AGENT_INPUT_CHIP_ICON_STYLE} />}
+                : <AgentInputChipInkIcon name={params.profileIcon} ink={params.chosen === true && !params.profileIconColor} tint={params.profileIconColor ?? params.tint} />}
             {params.showLabel ? (
-                <Text style={params.textStyle}>
+                <Text style={[params.textStyle, params.chosen ? agentInputChipInkStyles.label : null]}>
                     {label}
                 </Text>
             ) : null}

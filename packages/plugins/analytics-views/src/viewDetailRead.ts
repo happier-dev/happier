@@ -28,6 +28,7 @@ const detailProjection = {
         return {
             page: readAnalyticsViewPage('page' in contentValue ? contentValue.page : undefined, document.root),
             detail: AnalyticsViewDetailSchema.parse(contentValue.detail),
+            watchable: 'watchable' in contentValue && contentValue.watchable === true,
             canEditChart: 'canEditChart' in contentValue && contentValue.canEditChart === true,
             queryFailed: 'failureCode' in contentValue && contentValue.failureCode === databaseViewQueryFailure.code,
         };

@@ -60,7 +60,8 @@ export async function prepareDiscussionParticipantMentions(input: Readonly<{
             if (participant.sessionId) { sessions.set(slot, participant.sessionId); continue; }
             // Naming a member that only reads never starts it: it would read and stay silent.
             if (!discussionParticipantCanAnswerV1(participant.answerPolicy)) return refuse('discussion_participant_reads_only');
-            if (!('launch' in participant)) return refuse('discussion_participant_start_requires_inviter');
+            if (!('launch' in participant)) return refuse(participant.launchUnavailable
+                ? 'discussion_participant_launch_unavailable' : 'discussion_participant_start_requires_inviter');
             toLaunch.push(participant);
         }
         for (const { participant: { participantSlotId: slot }, launch, answerPolicy } of toLaunch) {

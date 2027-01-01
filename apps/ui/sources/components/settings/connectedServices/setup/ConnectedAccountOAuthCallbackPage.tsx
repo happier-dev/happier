@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import type { NavigationProp } from 'expo-router/build/react-navigation/native/index';
 
-import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol';
+import { CONNECTED_SERVICE_ERROR_CODES } from '@happier-dev/protocol/connect/connectedServiceErrors';
 import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAuth } from '@/auth/context/AuthContext';

@@ -55,6 +55,32 @@ async function startAdding(screen: Awaited<ReturnType<typeof renderScreen>>, inp
     await act(async () => { input.props.onFocus(); });
 }
 
+describe('ShareSheet that only says who is in', () => {
+    const viewer = { ...presentSharePrincipal({ ref: { kind: 'account', accountId: 'nora' }, name: 'Nora', viewerAccountId: 'nora' }) };
+    const sam = presentSharePrincipal({ ref: { kind: 'account', accountId: 'sam' }, name: 'Sam', username: 'sam-k' });
+    const people = (editable: boolean): ShareSheetModel => ({ ...model, editable, owner: { principal: viewer },
+        directory: { query: '', sections: [{ kind: 'account', title: 'People', candidates: [], status: 'idle', resolved: true,
+            cursor: null, hasMore: false, loadingMore: false, resolveCandidates: async () => [] }] },
+        grants: [{ grant: sam.ref, principal: sam, level: { kind: 'editable', value: 'edit', options: ['view', 'edit'] },
+            removal: { kind: 'allowed' }, operation: { kind: 'idle' } }] });
+    const roster: ShareSheetAdapter = { ...adapter, levels: { view: { label: 'Can read' }, edit: { label: 'Can post' } }, rosterOnly: { title: 'In this discussion' }, notes: ['Only invited people can read this.'] };
+
+    it.each([true, false])('has no field to add with, and only who may change a part gets its choice (manager: %s)', async (editable) => {
+        const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={people(editable)} actions={actions}
+            adapter={roster} presentation="inline" testID="people" />);
+        const text = screen.getTextContent();
+        expect(text).toContain('In this discussion');
+        expect(text).toContain('Only invited people can read this.');
+        expect(text).not.toContain(t('shareSheet.whoHasAccess'));
+        expect(text).toContain(t('shareSheet.you'));
+        expect(text).not.toContain('Nora');
+        expect(screen.findAll(node => /-search$|-browse:/.test(String(node.props?.testID)))).toHaveLength(0);
+        expect(screen.findByTestId(`people:document-share-level:${sam.key}`) !== null).toBe(editable);
+        expect(text).toContain('Can post');
+        await screen.unmount();
+    });
+});
+
 describe('ShareSheet full presentation', () => {
     it('keeps private identifiers out of a document recipient’s Technical details', async () => {
         const code = 'database_transaction_timeout';
@@ -980,6 +1006,24 @@ describe('ShareSheet full presentation', () => {
             await headScreen.pressByTestIdAsync('document-share-copy-link');
             expect(writeClipboard).toHaveBeenCalledWith('https://app.example/share/artifact/key');
         });
+    });
+
+    it('shows whoever is chosen but not shared with yet while browsing for the next person', async () => {
+        const nora = presentSharePrincipal({ ref: { kind: 'account', accountId: 'nora' }, name: 'Nora', username: 'nora-k' });
+        const staged = (chosen: boolean): ShareSheetModel => ({ ...model, draft: true, revision: chosen ? 1 : 0,
+            grants: chosen ? [{ grant: nora.ref, principal: nora, level: { kind: 'editable', value: 'view', options: ['view'] },
+                removal: { kind: 'allowed' }, operation: { kind: 'idle' }, upcoming: true }] : [],
+            directory: { query: '', sections: [{ kind: 'account', title: 'People', status: 'idle', cursor: null, hasMore: false,
+                loadingMore: false, resolveCandidates: async () => [{ principal: nora, addition: { kind: 'allowed' }, operation: { kind: 'idle' } }],
+                candidates: [] }] } });
+        const sheet = (chosen: boolean) => <ShareSheet host={SHARE_SHEET_HOST} model={staged(chosen)} actions={actions}
+            adapter={adapter} presentation="full" testID="document-share-editor" openDirectoryRequest="account" />;
+        const screen = await renderScreen(sheet(false));
+        expect(screen.findByTestId(`document-share-grant-${nora.key}`)).toBeNull();
+        await screen.update(sheet(true));
+        expect(screen.findByTestId('document-share-editor:list:header:leading:back-chip')).not.toBeNull();
+        expect(screen.findByTestId(`document-share-grant-${nora.key}`)).not.toBeNull();
+        await screen.unmount();
     });
 
     it('retains an adapter before-grant disclosure when browsing a pushed directory step', async () => {

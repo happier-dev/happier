@@ -108,13 +108,10 @@ describe('TeamCredentialDirectMaterialClient', () => {
   });
 
   it('opens a recipient-bound E2EE tuple on first use without exposing a plain fallback', async () => {
-    const recipientSecretKey = new Uint8Array(32).fill(7);
-    const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSecretKey).publicKey;
-    const stored = createTeamCredentialDirectMaterialStoredV1({
-      payload,
-      recipientMode: 'e2ee',
-      recipientContentPublicKey,
-      randomBytes: tweetnacl.randomBytes,
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+    const kem = await loadXWingDraft11();
+    const stored = createTeamCredentialDirectMaterialOtherV1({
+      payload, recipientPublicKey: recipient.publicKey, kem, randomBytes: tweetnacl.randomBytes,
     });
     const client = createTeamCredentialDirectMaterialClient({
       fetchCurrent: async () => ({
@@ -132,43 +129,12 @@ describe('TeamCredentialDirectMaterialClient', () => {
           sourceVersion: 'source-version-1',
         },
       }),
-      readRecipientEncryptionMaterial: async () => ({ mode: 'e2ee', secretKeyOrSeed: recipientSecretKey }),
+      readRecipientEncryptionMaterial: async () => ({ mode: 'e2ee', other: { recipient, kem } }),
     });
 
     await expect(client.open({ resourceId: 'resource-1', ...use })).resolves.toEqual({
       ok: true, payload, admittedResource: { displayName: 'Acme service', teamId: payload.teamId },
     });
-  });
-
-  it('opens a classical Team envelope only with the requester’s retained classical custody', async () => {
-    const legacyContentKey = new Uint8Array(32).fill(7);
-    const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey;
-    const stored = createTeamCredentialDirectMaterialStoredV1({
-      payload, recipientMode: 'e2ee', recipientContentPublicKey, randomBytes: tweetnacl.randomBytes,
-    });
-    const read = {
-      status: 'ready' as const, recipientMode: 'e2ee' as const, stored,
-      expected: { ...payload, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) },
-    };
-    vi.mocked(fetchTeamCredentialDirectMaterial).mockResolvedValueOnce(read).mockResolvedValueOnce(read);
-    const recoveryLocator = new Uint8Array(32).fill(28);
-    const rotatedOnly = createRequesterTeamCredentialDirectMaterialClient({
-      credentials: { token: 'token', encryption: {
-        type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(27), recoveryLocator,
-      } },
-      serverHttpBaseUrl: 'https://home.test',
-      readAccountEncryptionMode: async () => 'e2ee',
-    });
-    const retainedClassical = createRequesterTeamCredentialDirectMaterialClient({
-      credentials: { token: 'token', encryption: {
-        type: 'legacy', secret: new Uint8Array(32).fill(29), recoveryLocator, legacyContentKey,
-      } },
-      serverHttpBaseUrl: 'https://home.test',
-      readAccountEncryptionMode: async () => 'e2ee',
-    });
-    const input = { ...use, resourceId: payload.resourceId, teamId: payload.teamId };
-    await expect(retainedClassical.open(input)).resolves.toEqual({ ok: true, payload });
-    await expect(rotatedOnly.open(input)).resolves.toEqual({ ok: false, reason: 'recipient_binding_changed' });
   });
 
   it('opens the current Team Direct tuple with rotated-only requester custody', async () => {
@@ -181,7 +147,8 @@ describe('TeamCredentialDirectMaterialClient', () => {
       status: 'ready' as const, recipientMode: 'e2ee' as const, stored,
       expected: { ...payload, sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) },
     };
-    vi.mocked(fetchTeamCredentialDirectMaterial).mockResolvedValueOnce(read).mockResolvedValueOnce(read);
+    vi.mocked(fetchTeamCredentialDirectMaterial).mockResolvedValueOnce(read).mockResolvedValueOnce(read)
+      .mockResolvedValueOnce({ status: 'unavailable', reason: 'recipient_binding_changed' });
     const makeClient = (root: Uint8Array) => createRequesterTeamCredentialDirectMaterialClient({
       credentials: { token: 'token', encryption: {
         type: 'rotatedContent', contentRoot: root, recoveryLocator: new Uint8Array(32).fill(28),
@@ -192,6 +159,7 @@ describe('TeamCredentialDirectMaterialClient', () => {
     const input = { ...use, resourceId: payload.resourceId, teamId: payload.teamId };
     await expect(makeClient(contentRoot).open(input)).resolves.toEqual({ ok: true, payload });
     await expect(makeClient(new Uint8Array(32).fill(29)).open(input)).resolves.toEqual({ ok: false, reason: 'invalid_material' });
+    await expect(makeClient(contentRoot).open(input)).resolves.toEqual({ ok: false, reason: 'recipient_binding_changed' });
   });
 
   it('fails closed before disclosure when currentness changes or E2EE material is unavailable', async () => {

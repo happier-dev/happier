@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
+import { DevcontainerChildProjectionV1Schema, readDevcontainerWorkspaceFolderV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
+import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
@@ -23,7 +25,7 @@ type CreateSessionCheckout = (input: Readonly<{
   displayName: string;
   baseRef: string | null;
   branchMode: 'new' | 'existing';
-  preferredDisplayName?: string;
+  namedStartKey?: string;
   signal?: AbortSignal;
 }>) => Promise<SessionCheckoutCreationResult>;
 
@@ -35,7 +37,7 @@ async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheck
       displayName: input.displayName,
       baseRef: input.baseRef,
       branchMode: input.branchMode,
-      preferredDisplayName: input.preferredDisplayName,
+      namedStartKey: input.namedStartKey,
     },
   });
   const result = resolved
@@ -73,6 +75,8 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   activeServerDir?: string;
   /** Already admitted requester placement; predicting a path does not materialize it. */
   managedWorkspaceRoot?: string;
+  /** Snapshot of the enrolled Machine receiving the preparation. */
+  readMachineMetadataSnapshot?: () => MachineMetadataFieldReadV1;
   signal?: AbortSignal;
   /** Test seam; production always delegates through the canonical SCM owner. */
   createCheckout?: CreateSessionCheckout;
@@ -82,18 +86,34 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   onDirectoryPreflightRefused?: (diagnostic: DirectoryPreflightRefusal) => void;
 }>): Promise<SessionCreationTargetPreparationResultV1> {
   const request = SessionCreationTargetPreparationRequestV1Schema.parse(input.request);
+  let preparedDirectoryIntent = request.directory;
+  let devcontainerWorkspaceUnavailable = false;
+  if (preparedDirectoryIntent.kind === 'devcontainerWorkspace') {
+    // A requester's private workspace takes precedence over the container owner's folder.
+    const snapshot = input.managedWorkspaceRoot ? undefined : input.readMachineMetadataSnapshot?.();
+    const child = snapshot?.status === 'ready'
+      ? DevcontainerChildProjectionV1Schema.safeParse(snapshot.metadata.devcontainerChild)
+      : undefined;
+    const workspaceFolder = readDevcontainerWorkspaceFolderV1(child?.data);
+    if (workspaceFolder) {
+      preparedDirectoryIntent = { kind: 'path', path: workspaceFolder };
+    } else {
+      preparedDirectoryIntent = { kind: 'managed' };
+      devcontainerWorkspaceUnavailable = !input.managedWorkspaceRoot;
+    }
+  }
   const invalidDirectory = (branch: DirectoryPreflightRefusal['branch'], directory?: string) => {
     try {
       (input.onDirectoryPreflightRefused ?? recordDirectoryPreflightRefusal)({
-        branch, directoryKind: request.directory.kind,
-        ...(request.directory.kind === 'path' ? { requestedDirectory: request.directory.path } : {}),
+        branch, directoryKind: preparedDirectoryIntent.kind,
+        ...(preparedDirectoryIntent.kind === 'path' ? { requestedDirectory: preparedDirectoryIntent.path } : {}),
         ...(directory ? { directory } : {}),
         ...(process.geteuid ? { effectiveUid: process.geteuid() } : {}),
       });
     } catch { /* File diagnostics never replace the original refusal. */ }
     return { ok: false as const, code: 'invalid_directory' as const };
   };
-  if (request.directory.kind === 'managed') {
+  if (preparedDirectoryIntent.kind === 'managed') {
     if (!request.sessionCreationTag) return invalidDirectory('managed_tag');
     const target = input.managedWorkspaceRoot
       ? predictManagedSessionCreationDirectory({ root: input.managedWorkspaceRoot,
@@ -103,9 +123,10 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       });
     return SessionCreationTargetPreparationResultV1Schema.parse({
       ok: true, directory: target.directory, directoryKind: 'managed', directoryCreationRequired: false, checkout: null,
+      ...(devcontainerWorkspaceUnavailable ? { devcontainerWorkspaceUnavailable: true } : {}),
     });
   }
-  const canonicalSource = resolveCanonicalAbsolutePath(request.directory.path, {
+  const canonicalSource = resolveCanonicalAbsolutePath(preparedDirectoryIntent.path, {
     env: input.env,
     platform: input.platform,
   });
@@ -135,21 +156,21 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   };
   const draft = request.checkoutCreationDraft;
   if (!draft) return await prepareFolderItself();
-  const folderItself = draft.automatic ? await prepareFolderItself() : undefined;
+  const folderItself = draft.automatic && !draft.required ? await prepareFolderItself() : undefined;
   if (folderItself && (!folderItself.ok || folderItself.directoryCreationRequired)) return folderItself;
 
   input.signal?.throwIfAborted();
-  // The plain name is available only to a new checkout. SCM can reopen the
-  // suffixed name for this Start if it has already prepared it.
   const startsNewWorktree = draft.branchMode !== 'existing';
+  const startKey = startsNewWorktree
+    ? createHash('sha256').update(request.sessionCreationTag ?? randomUUID()).digest('hex')
+    : undefined;
   let checkoutResult: SessionCheckoutCreationResult;
   try {
     const createCheckout = input.createCheckout ?? (request => createSessionCheckoutWithScm(request, input.scmRegistry));
     checkoutResult = await createCheckout({
       sourceDirectory: canonicalSource.path,
-      displayName: startsNewWorktree ? `${draft.displayName}-${createHash('sha256')
-        .update(request.sessionCreationTag ?? randomUUID()).digest('hex').slice(0, 8)}` : draft.displayName,
-      ...(startsNewWorktree && !draft.automatic ? { preferredDisplayName: draft.displayName } : {}),
+      displayName: draft.automatic && startKey ? `${draft.displayName}-${startKey.slice(0, 8)}` : draft.displayName,
+      ...(!draft.automatic && startKey ? { namedStartKey: startKey } : {}),
       baseRef: draft.baseRef ?? null,
       branchMode: draft.branchMode ?? 'new',
       signal: input.signal,
@@ -159,6 +180,12 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     // Refused before anything was made: a repository without a commit has nothing a worktree could start from.
     const refUnavailable = error instanceof Error && 'code' in error && error.code === 'ref_unavailable';
     if (folderItself && refUnavailable) return folderItself;
+    if (error instanceof Error && 'errorCode' in error && error.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE) {
+      throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
+        effectAttempted: 'effectAttempted' in error ? error.effectAttempted : undefined,
+        failureCause: readActionFailureCauseV1({ phase: 'session.target_preparation',
+          errorClass: 'Error', errorCode: error.errorCode, httpStatus: null }) });
+    }
     throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
       failureCause: projectActionFailureCauseV1(error, 'session.target_preparation', { allowUnknownErrorCode: refUnavailable }) });
   }

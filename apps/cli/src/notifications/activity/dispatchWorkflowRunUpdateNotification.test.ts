@@ -6,9 +6,9 @@ import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from './dispatchWorkflowRunUpdateNotification';
 
 describe('createWorkflowRunCommittedNotificationHandler', () => {
-  it.each([['disabled', 404, 'feature_unavailable', true], ['unavailable', 503, 'internal', false]] as const)(
-    'keeps implicit Workflow notifications separate from %s Follow support', async (_kind, status, error, delivers) => {
-      const transport = vi.spyOn(axios, 'get').mockResolvedValue({ status, data: { error } });
+  it.each([['absent', 200, { follow: null }, true], ['disabled', 404, { error: 'feature_unavailable' }, true], ['unavailable', 503, { error: 'internal' }, false]] as const)(
+    'keeps implicit Workflow notifications separate from %s Follow support', async (_kind, status, body, delivers) => {
+      const transport = vi.spyOn(axios, 'get').mockResolvedValue({ status, data: { ...body, futureNotificationField: true } });
       const sendToAllDevicesAsync = vi.fn(async () => true);
       const channel = NotificationChannelRecordV1Schema.parse({ v: 1, kind: 'expo_push', id: 'push', enabled: true, topics: {} });
       try {

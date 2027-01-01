@@ -25,6 +25,7 @@ export type SessionInPaneProps = Readonly<{
     active: boolean;
     /** Whether the pane offers the Session's composer. */
     composer: boolean;
+    transcriptViewport?: SessionViewEmbeddedPresentation['transcriptViewport'];
     /** Focus inside the pane. Defaults to active. */
     focused?: boolean;
     /** Whether the mounted pane is currently visible/presented. Defaults to true. */
@@ -80,6 +81,7 @@ function ActiveSessionInPane(props: SessionInPaneProps) {
         composer: props.composer ? 'auto' : 'none',
         composerControls: 'session',
         panePlacement: placement,
+        transcriptViewport: props.transcriptViewport,
         modelPicker: true,
         readOnlyNotice: placement === 'sideChat' ? 'readOnly' : 'openSession',
         composerKeyboardLayout: placement === 'sideChat'
@@ -88,7 +90,7 @@ function ActiveSessionInPane(props: SessionInPaneProps) {
         repliesBanner: props.repliesBanner,
         ...(props.composerStrip === undefined ? {} : { composerStrip: props.composerStrip }),
         ...(props.composerPlaceholder === undefined ? {} : { composerPlaceholder: props.composerPlaceholder }),
-    }), [placement, props.composer, props.composerPlaceholder, props.keyboardLiftSuppressed, props.repliesBanner, props.composerStrip]);
+    }), [placement, props.composer, props.composerPlaceholder, props.keyboardLiftSuppressed, props.repliesBanner, props.composerStrip, props.transcriptViewport]);
     const body = (
         <View testID={`session-in-pane:${props.sessionId}`} style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             <SessionView

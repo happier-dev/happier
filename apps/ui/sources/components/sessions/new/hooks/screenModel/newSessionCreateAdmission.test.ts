@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+
+import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionProjectFilesRequirement, resolveNewSessionTargetRequirement } from './newSessionCreateAdmission';
 
 describe('resolveNewSessionCreateAdmission', () => {
     it('explains the first blocking requirement and advances the reason as it becomes ready', () => {
@@ -17,6 +19,34 @@ describe('resolveNewSessionCreateAdmission', () => {
         expect(resolveNewSessionCreateAdmission(requirements.map(requirement => ({ ...requirement, ready: true })))).toEqual({
             canCreate: true, disabledReason: null,
         });
+    });
+});
+
+describe('resolveNewSessionProjectFilesRequirement', () => {
+    const reason = 'Choose your own computer or start without a copy.';
+    const machine = (id: string, accountId?: string) => createMachineFixture({ id, ...(accountId
+        ? { access: { custodian: { accountId, displayName: accountId }, role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) });
+    const laptop = machine('laptop');
+    const studio = machine('studio', 'owner');
+    const from = (source: string) => ({ target: { serverId: 'home', machineId: source }, directory: '/work/app' });
+    const copyOnce = { kind: 'copy_once' as const };
+    const refusal = { ready: false, reason, wrapText: true };
+    const ready = { ready: true, reason: null };
+
+    it.each([
+        ['a member copies from their own computer to a shared one', 'member', studio, laptop, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, refusal],
+        ['a member keeps the shared copy in sync with their own computer', 'member', studio, laptop,
+            { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const }, projectFilesSource: from('laptop') }, refusal],
+        ['the owner copies between their computers', 'owner', studio, laptop, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
+        ['a member copies between two of their own computers', 'member', machine('desktop', 'member'), laptop, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
+        ['both computers belong to the same other person', 'member', studio, machine('rack', 'owner'), { projectFiles: copyOnce, projectFilesSource: from('rack') }, ready],
+        ['a member starts in a folder of the shared computer', 'member', studio, studio, { projectFiles: copyOnce, projectFilesSource: from('studio') }, ready],
+        ['the source computer has not arrived yet', 'member', studio, null, { projectFiles: copyOnce, projectFilesSource: from('laptop') }, ready],
+        ['a member starts without a copy', 'member', studio, null, {}, ready],
+        ['a member chose no folder', 'member', studio, laptop, { projectFiles: { kind: 'none' as const }, projectFilesSource: from('laptop') }, ready],
+    ])('%s', (_case, accountId, target, source, files, expected) => {
+        expect(resolveNewSessionProjectFilesRequirement({ accountId, target, sourceCustodianAccountId: source === null ? null : source.access?.custodian.accountId, reason,
+            placement: { kind: 'machine', target: { serverId: 'home', machineId: target.id }, ...files } })).toEqual(expected);
     });
 });
 

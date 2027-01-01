@@ -2,7 +2,7 @@ import type { AnalyticsBreakdownDimensionV1, AnalyticsEventV1, AnalyticsFilterV1
     TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { AnalyticsVisitMetrics } from './visits.js';
 import type { BotTrafficQuery, BotTrafficRow } from './botTraffic.js';
-import type { VersionComparisonQuery, VersionComparisonResultV1 } from './versionComparison.js';
+import type { ScopedVersionComparisonQuery, ScopedVersionComparisonResult, VersionComparisonResultV1 } from './versionComparison.js';
 import type { VersionBreakdownQuery, VersionWayQuery } from './versionComparisonQuery.js';
 import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
@@ -77,7 +77,7 @@ export interface AnalyticsStore {
         Partial<Record<OverviewBreakdownKind, Result<'breakdown'>>>
     >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
-    queryVersionComparison(input: VersionComparisonQuery): Promise<VersionComparisonResultV1>;
+    queryVersionComparison<T extends ScopedVersionComparisonQuery>(input: T): Promise<ScopedVersionComparisonResult<T>>;
     queryVersionBreakdown(input: VersionBreakdownQuery): Promise<VersionDetailResult>;
     queryVersionWay(input: VersionWayQuery): Promise<VersionDetailResult>;
     queryGoalRate(input: GoalRateQuery): Promise<Result<'goalRate'>>;

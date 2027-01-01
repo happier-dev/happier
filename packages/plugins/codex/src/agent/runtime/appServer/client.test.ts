@@ -728,6 +728,43 @@ describe('createCodexAppServerClient', () => {
         } finally { await client.dispose(); }
     });
 
+    it.each(['unavailable', 'unreadable', 'method missing'] as const)(
+        'handles a %s Codex approval requirements read without a reviewer lookup', async firstReply => {
+            const method = 'configRequirements/read';
+            let reads = 0;
+            const capture = createCapturingExec({ async request(name) {
+                if (name !== method) return {};
+                if (++reads !== 1) return { requirements: { allowedApprovalPolicies: ['never'] } };
+                if (firstReply === 'unreadable') return { requirements: { allowedApprovalPolicies: 'never' } };
+                throw createJsonRpcApplicationError({ method, code: firstReply === 'method missing' ? -32601 : -32603 });
+            } });
+            const client = await createCodexNativeAppServerClient({
+                exec: capture.exec, processEnv: {}, transport: { kind: 'daemonProxy' },
+            });
+            try {
+                await expect(client.requiresManualCommandApproval?.()).resolves.toBe(firstReply !== 'method missing');
+                await expect(client.allowsOnRequestApproval?.()).resolves.toBe(firstReply === 'method missing');
+                await expect(client.requiresManualCommandApproval?.()).resolves.toBe(false);
+                expect(reads).toBe(firstReply === 'method missing' ? 1 : 2);
+            } finally { await client.dispose(); }
+        },
+    );
+
+    it.each([
+        ['absent', { allowedApprovalsReviewers: ['user'] }],
+        ['contains on-request', { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['on-request', 'untrusted'] }],
+        ['excludes on-request', { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['untrusted'] }],
+    ] as const)('reads the managed on-request policy when it is %s', async (_label, requirements) => {
+        const capture = createCapturingExec({ async request(method) {
+            if (method === 'configRequirements/read') return { requirements };
+            return {};
+        } });
+        const client = await createCodexNativeAppServerClient({ exec: capture.exec, processEnv: {}, transport: { kind: 'daemonProxy' } });
+        try {
+            await expect(client.allowsOnRequestApproval?.()).resolves.toBe(_label !== 'excludes on-request');
+        } finally { await client.dispose(); }
+    });
+
     it.each([true, false])('reads the daemon’s own SQLite store when native config exposes it (%s)', async configured => {
         const sqliteHome = join(osBoundary.home, 'native-store');
         const capture = createCapturingExec({ async request(method): Promise<JsonValue> {

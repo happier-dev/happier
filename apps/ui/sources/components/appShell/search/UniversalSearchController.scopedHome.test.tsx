@@ -86,7 +86,7 @@ vi.mock('expo-router', async () => {
 
 const network = await installSessionOpsNetworkBoundary();
 // Machine Actions (`daemon.filesystem.listFiles`) travel through the Home to the Machine's daemon; both need the installation key the Home publishes.
-const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
 let machineActionRelay: Awaited<ReturnType<typeof createServedMachineActionRelay>> | null = null;
 const selectedHomes = createHomeGovernanceHarness();
 let concurrentFixtureStarted = false;
@@ -259,7 +259,7 @@ async function prepareControllerFixture() {
             accountId: serverId === HOME_A ? 'account-a' : 'account-1',
             ...(serverId === HOME_B ? { machine } : {}),
         }),
-            active: machine.active, activeAt: machine.activeAt, installationPublicKey,
+            active: machine.active, activeAt: machine.activeAt, installationMlDsa65PublicKey,
         }] : []);
         if (url.pathname.startsWith('/v1/actions/') && machineActionRelay) {
             return machineActionRelay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -268,7 +268,7 @@ async function prepareControllerFixture() {
             const rowFor = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: serverId === HOME_A ? 'account-a' : 'account-1',
                 ...(serverId === HOME_B && machine?.id === id ? { machine } : {}),
             }),
-                ...(machine ? { installationPublicKey } : {}) });
+                ...(machine ? { installationMlDsa65PublicKey } : {}) });
             if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, rowFor);
             const exact = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname);
             if (exact && (init?.method ?? 'GET') === 'GET') return Response.json({ machine: rowFor(decodeURIComponent(exact[1]!)) });

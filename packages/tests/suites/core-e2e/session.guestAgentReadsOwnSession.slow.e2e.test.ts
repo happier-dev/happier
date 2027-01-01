@@ -40,8 +40,8 @@ it("lets a guest's Agent read the guest's other Session on somebody else's compu
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false, scenario: 'session-mcp-tool' });
   const machine = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } })).toMatchObject({ kind: 'saved' });
 
   /** The person starts a Session on that computer and sends one message. */
   const start = (person: Person, message: string) => person.withPersonActionClient(async execute => {

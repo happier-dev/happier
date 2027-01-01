@@ -1,4 +1,4 @@
-import { SessionQuestionHandoverMessageV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { readSessionQuestionHandoverTargetV1, type SessionQuestionHandoverTargetV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
 import { listSessionAddressesForSessionIdFromLocalState, type SessionAddressLookupQueryState, type SessionAddressLookupState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -146,12 +146,7 @@ export function createSessionRouteServerScope(
     };
 }
 
-export type SessionQuestionHandoverRoute = SessionAddress & Readonly<{
-    requestId: string;
-    turnId?: string;
-    requestCreatedAt: number;
-    handoverLocalId: string;
-}>;
+export type SessionQuestionHandoverRoute = SessionQuestionHandoverTargetV1;
 
 export function buildSessionQuestionHandoverHref(target: SessionQuestionHandoverRoute): string {
     const { sessionId, serverId, requestId, turnId, requestCreatedAt, handoverLocalId } = target;
@@ -160,27 +155,25 @@ export function buildSessionQuestionHandoverHref(target: SessionQuestionHandover
 
 /** A Session route's exact question and the private message's claim. Session access is decided at the Home. */
 export function readSessionQuestionHandoverRoute(params: SessionRouteServerScopeParams): SessionQuestionHandoverRoute | null {
-    const serverId = readSessionRouteServerId(params);
-    const sessionId = normalizeRouteParam(params.id);
-    const requestId = normalizeRouteParam(params.requestId);
-    const turnId = normalizeRouteParam(params.turnId) ?? undefined;
-    const createdAt = normalizeRouteParam(params.requestCreatedAt);
-    const message = SessionQuestionHandoverMessageV1Schema.safeParse({ localId: normalizeRouteParam(params.handoverLocalId) });
-    if (!serverId || !sessionId || !requestId || createdAt === null || !message.success) return null;
-    const requestCreatedAt = Number(createdAt);
-    if (!Number.isSafeInteger(requestCreatedAt) || requestCreatedAt < 0) return null;
-    return { serverId, sessionId, requestId, turnId, requestCreatedAt, handoverLocalId: message.data.localId };
+    return readSessionQuestionHandoverTargetV1({
+        serverId: readSessionRouteServerId(params),
+        id: normalizeRouteParam(params.id),
+        requestId: normalizeRouteParam(params.requestId),
+        turnId: normalizeRouteParam(params.turnId),
+        requestCreatedAt: normalizeRouteParam(params.requestCreatedAt),
+        handoverLocalId: normalizeRouteParam(params.handoverLocalId),
+    });
 }
 
 export function readSessionQuestionHandoverClaim(
     route: SessionQuestionHandoverRoute | null,
     address: Readonly<{ serverId?: string | null; sessionId?: string | null }>,
-    request: Readonly<{ id: string; turnId?: string; createdAt: number | null }> | undefined,
+    request: Readonly<{ id: string; turnId?: string; createdAt: number | null; createdAtIsTranscriptOnly?: true }> | undefined,
 ): Readonly<{ createdAt: number; handoverLocalId: string }> | undefined {
     // Shared readers can identify the pending question by its transcript ID and turn.
     // The asking computer checks the claimed timestamp even when the shared form does not have it.
     return route && route.sessionId === address.sessionId && areServerProfileIdentifiersEquivalent(route.serverId, address.serverId)
         && request?.id === route.requestId && request.turnId === route.turnId
-        && (request.createdAt === null || request.createdAt === route.requestCreatedAt)
+        && (request.createdAtIsTranscriptOnly === true || request.createdAt === null || request.createdAt === route.requestCreatedAt)
         ? { createdAt: route.requestCreatedAt, handoverLocalId: route.handoverLocalId } : undefined;
 }

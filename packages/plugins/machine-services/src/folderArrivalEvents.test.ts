@@ -854,9 +854,11 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(gap.checkpoint?.value.files).toHaveProperty(['offline.txt']);
             expect(gap.checkpoint?.value.files).not.toHaveProperty(['live.txt']);
             await reattached.save({ ...args, checkpoint: gap.checkpoint! });
-            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
-            const arrival = await reattached.observe(args);
-            expect(arrival.observations).toMatchObject([{ payload: { relativePath: 'live.txt' } }]);
+            const arrival = await vi.waitFor(async () => {
+                const next = await reattached.observe(args);
+                expect(next.observations).toMatchObject([{ payload: { relativePath: 'live.txt' } }]);
+                return next;
+            });
             await reattached.save({ ...args, checkpoint: arrival.checkpoint! });
             expect((await reattached.observe(args)).observations).toEqual([]);
         } finally {
@@ -899,6 +901,101 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect((await adapter.observe(args)).observations).toEqual([]);
         } finally {
             sub.dispose();
+        }
+    });
+
+    it.each(['grows', 'keeps its size'] as const)('announces a file that %s while its notifications are late only once it is complete', async change => {
+        const directoryPath = await makeTempWatchDir();
+        const path = join(directoryPath, 'invoice.pdf');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath, 1_000);
+        const reported = Promise.withResolvers<void>();
+        const late: Array<() => void> = [];
+        // The real watcher: its first notification arrives, every later one is held back.
+        const watchWithLateNotifications = ((directory: string, callback: (event: string, filename: string | null) => void) =>
+            watch(directory, (event, filename) => {
+                if (late.length > 0) { late.push(() => callback(event, filename)); return; }
+                late.push(() => {});
+                callback(event, filename);
+                reported.resolve();
+            })) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchWithLateNotifications);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        // Ends the running interval and lets the real file reads behind it finish.
+        const endInterval = async () => { await vi.advanceTimersByTimeAsync(1_000); await delay(50); };
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            writeFileSync(path, 'part 1');
+            await reported.promise;
+            await delay(50);
+            for (const text of ['part 2', 'part 3']) {
+                if (change === 'grows') await appendFile(path, text);
+                else await writeFile(path, text);
+                await endInterval();
+                expect(wake).not.toHaveBeenCalled();
+                expect((await adapter.observe(args)).observations).toEqual([]);
+            }
+            // A trigger added while the file settles did not see it arrive.
+            const added = { ...definition, triggerId: 'folder-trig-2' };
+            await adapter.retire!({ context, definitions: [definition, added] });
+
+            await endInterval();
+            expect(wake).toHaveBeenCalledTimes(1);
+            const arrival = await adapter.observe(args);
+            expect(arrival.observations).toMatchObject([{ payload: {
+                relativePath: 'invoice.pdf', sizeBytes: change === 'grows' ? 18 : 6,
+            } }]);
+            expect([definition, added].map(member => arrival.observations[0]!.selectDefinition!(member))).toEqual([true, false]);
+            await adapter.save({ ...args, checkpoint: arrival.checkpoint! });
+            expect(vi.getTimerCount()).toBe(0);
+
+            for (const deliver of late) deliver();
+            await endInterval();
+            expect((await adapter.observe(args)).observations).toEqual([]);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            sub.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('stops waiting for a file that is still being written when the watch ends', async () => {
+        const directoryPath = await makeTempWatchDir();
+        const path = join(directoryPath, 'invoice.pdf');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath, 1_000);
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, ((_path: string, callback: (event: string, filename: string) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            await writeFile(path, 'part 1');
+            watcher.emit('change', 'rename', 'invoice.pdf');
+            await delay(50);
+            await appendFile(path, 'part 2');
+            await vi.advanceTimersByTimeAsync(1_000);
+            await delay(50);
+            expect(vi.getTimerCount()).toBe(1);
+
+            sub.dispose();
+            expect(vi.getTimerCount()).toBe(0);
+            await delay(50);
+            expect(wake).not.toHaveBeenCalled();
+        } finally {
+            sub.dispose();
+            vi.useRealTimers();
         }
     });
 
@@ -990,7 +1087,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         try {
             const recovered = await restarted.observe(args);
             expect(recovered.observations).toEqual([]);
-            expect(recovered.status?.code).toBe(eligible ? 'observation_gap' : undefined);
+            expect(recovered.status?.code).toBe('observation_gap');
             expect(Object.keys(recovered.checkpoint!.value.files).sort()).toEqual(
                 eligible ? [filename, offlineName].sort() : [],
             );
@@ -999,10 +1096,11 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    /** A saved empty baseline, one file missed while stopped, and the real runner against a Home that records reports. */
+    /** A saved empty baseline, a time without a watch, and the real runner against a Home that records reports. */
     async function setupMissedFile(
         reportGap: (file: string) => void | Promise<void> = () => {},
         watchDirectory: typeof watch = watch,
+        whileStopped: 'file arrived' | 'file came and went' | 'nothing changed' = 'file arrived',
     ) {
         const dir = await makeTempWatchDir();
         const { context: storageContext, store } = createMemoryStorageContext();
@@ -1018,27 +1116,57 @@ describe('settled machine-local folder file-arrival observer', () => {
             watcher.dispose();
         }
         const missedPath = join(dir, 'missed.pdf');
-        await writeFile(missedPath, 'arrived offline');
+        if (whileStopped !== 'nothing changed') await writeFile(missedPath, 'arrived offline');
+        if (whileStopped === 'file came and went') await unlink(missedPath);
 
         const confirmed: string[] = [];
+        const sentGaps: { triggerId: string; revision: number; at: number }[] = [];
+        const gaps: typeof sentGaps = [];
+        const observing: string[] = [];
+        const admissions: { file: string; triggers: string[] }[] = [];
+        let definitions = [definition];
+        let revision = 1;
+        let invalidate = () => {};
+        const setDefinitions = (next: typeof definitions) => {
+            definitions = next;
+            revision += 1;
+            invalidate();
+        };
         const startObserver = () => {
             const controller = new AbortController();
             const context = {
                 ...storageContext, signal: controller.signal, plugin: { id: pluginId },
                 services: {
                     ...storageContext.services,
-                    events: { host: { subscribe: () => ({ dispose() {} }) } },
+                    events: { host: { subscribe(_input: unknown, handler: (event: unknown) => void) {
+                        invalidate = () => handler({ payload: {} });
+                        return { dispose() {} };
+                    } } },
                     actions: {
                         ...storageContext.services.actions,
-                        async execute(id: string, input: { kind?: string; knownRevision?: string; code?: string }) {
+                        async execute(id: string, input: {
+                            kind?: string; knownRevision?: string; code?: string; triggerId: string; triggerRevision: number; lastObservedAt: number;
+                        }) {
                             if (id === 'automation.event.sources.list') {
-                                return input.knownRevision === '1' ? { kind: 'unchanged', revision: '1' }
-                                    : { kind: 'page', revision: '1', definitions: [definition], nextCursor: null };
+                                return input.knownRevision === String(revision) ? { kind: 'unchanged', revision: String(revision) }
+                                    : { kind: 'page', revision: String(revision), definitions, nextCursor: null };
+                            }
+                            if (id === 'automation.event.admit') {
+                                const arrival = AutomationEventAdmitInputV1Schema.parse(input);
+                                admissions.push({ file: (arrival.payload as { relativePath: string }).relativePath,
+                                    triggers: arrival.definitions.map(({ triggerId }) => triggerId) });
+                                return { results: arrival.definitions.map(() => ({ kind: 'admitted', runId: 'run-1', checkpointSafe: true })) };
                             }
                             if (id !== 'automation.event.source.status.report') throw new Error(`Unexpected action ${id}`);
                             if (input.kind !== 'source') return {};
-                            if (input.code === 'observation_gap') await reportGap(missedPath);
+                            const gap = { triggerId: input.triggerId, revision: input.triggerRevision, at: input.lastObservedAt };
+                            if (input.code === 'observation_gap') {
+                                sentGaps.push(gap);
+                                await reportGap(missedPath);
+                                gaps.push(gap);
+                            }
                             if (input.code !== undefined) confirmed.push(input.code);
+                            if (input.code === 'none') observing.push(input.triggerId);
                             return {};
                         },
                     },
@@ -1054,10 +1182,183 @@ describe('settled machine-local folder file-arrival observer', () => {
             return { async stop() { controller.abort(); await running; } };
         };
         const savedFiles = () => Object.keys(([...store.values()][0]!.value as { files: Record<string, unknown> }).files);
-        return { storageContext, confirmed, startObserver, savedFiles };
+        return { dir, storageContext, store, definition, setDefinitions, confirmed, sentGaps, gaps, observing, admissions, startObserver, savedFiles };
     }
 
-    it('reports an unexpected native watcher close to Home', async () => {
+    it.each(['nothing changed', 'file came and went', 'file arrived'] as const)(
+        'tells once about the time without a watch when %s, and again after the next restart',
+        async whileStopped => {
+            const { confirmed, gaps, observing, admissions, startObserver, savedFiles } = await setupMissedFile(undefined, watch, whileStopped);
+            const startedAt = Date.now();
+            const first = startObserver();
+            try {
+                await vi.waitFor(() => expect(observing).toHaveLength(1));
+                expect(gaps).toEqual([{ triggerId: 'folder-trig-1', revision: 1, at: expect.any(Number) }]);
+                expect(gaps[0]!.at).toBeGreaterThanOrEqual(startedAt);
+                expect(gaps[0]!.at).toBeLessThanOrEqual(Date.now());
+                expect(savedFiles()).toEqual(whileStopped === 'file arrived' ? ['missed.pdf'] : []);
+            } finally {
+                await first.stop();
+            }
+            const second = startObserver();
+            try {
+                await vi.waitFor(() => expect(observing).toHaveLength(2));
+                expect(gaps).toHaveLength(2);
+                expect(gaps[1]!.at).toBeGreaterThan(gaps[0]!.at);
+            } finally {
+                await second.stop();
+            }
+            expect(admissions).toEqual([]);
+            expect(confirmed).toEqual(['observation_gap', 'none', 'observation_gap', 'none']);
+        },
+    );
+
+    it('sends a refused report again with the same time when nothing in the folder changed', async () => {
+        let refused = false;
+        const { sentGaps, gaps, observing, startObserver } = await setupMissedFile(() => {
+            if (refused) return;
+            refused = true;
+            throw new Error('Home temporarily refused the gap report');
+        }, watch, 'nothing changed');
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(observing).toHaveLength(1));
+        } finally {
+            await observer.stop();
+        }
+        expect(sentGaps).toHaveLength(2);
+        expect(sentGaps[1]).toEqual(sentGaps[0]);
+        expect(gaps).toHaveLength(1);
+    });
+
+    it('stays quiet on a first start and when its trigger is turned off and on, then tells about a lost watch', async () => {
+        const watchers: FSWatcher[] = [];
+        const closed: FSWatcher[] = [];
+        const watchDirectory = ((...args: Parameters<typeof watch>) => {
+            const watcher = watch(...args);
+            watchers.push(watcher);
+            watcher.on('close', () => closed.push(watcher));
+            return watcher;
+        }) as typeof watch;
+        const { store, definition, setDefinitions, gaps, observing, startObserver } = await setupMissedFile(undefined, watchDirectory, 'nothing changed');
+        store.clear();
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(observing).toHaveLength(1));
+            setDefinitions([]);
+            await vi.waitFor(() => expect(closed).toEqual([watchers[0]]));
+            setDefinitions([definition]);
+            await vi.waitFor(() => expect(observing).toHaveLength(2));
+            expect(watchers).toHaveLength(2);
+            expect(gaps).toEqual([]);
+
+            watchers[1]!.close();
+            await vi.waitFor(() => expect(observing).toHaveLength(3));
+            expect(watchers).toHaveLength(3);
+            expect(gaps).toHaveLength(1);
+        } finally {
+            await observer.stop();
+        }
+    });
+
+    it('tells every trigger of the folder once, but not one added after the gap', async () => {
+        const { definition, setDefinitions, gaps, observing, startObserver } = await setupMissedFile(undefined, watch, 'nothing changed');
+        const second = { ...definition, triggerId: 'folder-trig-2' };
+        const addedLater = { ...definition, triggerId: 'folder-trig-3' };
+        setDefinitions([definition, second]);
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(observing).toEqual(['folder-trig-1', 'folder-trig-2']));
+            setDefinitions([definition, second, addedLater]);
+            await vi.waitFor(() => expect(observing).toContain('folder-trig-3'));
+        } finally {
+            await observer.stop();
+        }
+        expect(gaps.map(gap => gap.triggerId)).toEqual(['folder-trig-1', 'folder-trig-2']);
+    });
+
+    it.each(['Home refused the report', 'saving the baseline failed'])(
+        'keeps a waiting gap from a trigger that was added after it, when %s',
+        async cause => {
+            let beforeRetry = () => {};
+            let failed = false;
+            const failOnce = () => {
+                if (failed) return;
+                failed = true;
+                beforeRetry();
+                throw new Error(cause);
+            };
+            const { dir, storageContext, definition, setDefinitions, gaps, observing, admissions, startObserver } = await setupMissedFile(
+                () => { if (cause === 'Home refused the report') failOnce(); }, watch, 'nothing changed');
+            const added = { ...definition, triggerId: 'folder-trig-2' };
+            const addedLater = { ...definition, triggerId: 'folder-trig-3' };
+            beforeRetry = () => setDefinitions([definition, added]);
+            if (cause === 'saving the baseline failed') {
+                vi.spyOn(storageContext.services.storage.daemon, 'set').mockImplementationOnce(async () => failOnce());
+            }
+            const observer = startObserver();
+            try {
+                await vi.waitFor(() => expect(observing).toEqual(expect.arrayContaining(['folder-trig-1', 'folder-trig-2'])));
+                expect(failed).toBe(true);
+                setDefinitions([definition, added, addedLater]);
+                await vi.waitFor(() => expect(observing).toContain('folder-trig-3'));
+                expect(gaps.length).toBeGreaterThan(0);
+                expect([...new Set(gaps.map(gap => gap.triggerId))]).toEqual(['folder-trig-1']);
+                // Home keeps one row for each time.
+                expect(new Set(gaps.map(gap => gap.at)).size).toBe(1);
+
+                await writeFile(join(dir, 'live.pdf'), 'arrived while watched');
+                await vi.waitFor(() => expect(admissions).toEqual([
+                    { file: 'live.pdf', triggers: ['folder-trig-1', 'folder-trig-2', 'folder-trig-3'] },
+                ]));
+            } finally {
+                await observer.stop();
+            }
+        },
+    );
+
+    it('still tells a trigger that was edited while its gap report was waiting', async () => {
+        let beforeRetry = () => {};
+        let refused = false;
+        const { definition, setDefinitions, sentGaps, gaps, observing, startObserver } = await setupMissedFile(() => {
+            if (refused) return;
+            refused = true;
+            beforeRetry();
+            throw new Error('Home temporarily refused the gap report');
+        }, watch, 'nothing changed');
+        beforeRetry = () => setDefinitions([{ ...definition, triggerRevision: 2 }]);
+        const observer = startObserver();
+        try {
+            await vi.waitFor(() => expect(observing).toHaveLength(1));
+        } finally {
+            await observer.stop();
+        }
+        expect(gaps).toEqual([{ triggerId: 'folder-trig-1', revision: 2, at: sentGaps[0]!.at }]);
+    });
+
+    it('drops a trigger from a waiting gap when it was turned off and on meanwhile', async () => {
+        const { storageContext: context, definition } = await setupMissedFile(undefined, watch, 'nothing changed');
+        const other = { ...definition, triggerId: 'folder-trig-2' };
+        const definitions = [definition, other];
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const subscription = adapter.subscribeWake!(async () => {});
+        const args = { context, definition, definitions, source: adapter.decode(definition)!, isCurrent: async () => true };
+        const retire = (next: typeof definitions) =>
+            adapter.retire!({ context, definitions: next, revision: '1', isCurrent: async () => true });
+        try {
+            const gap = await adapter.observe(args);
+            expect(definitions.map(gap.selectStatusDefinition!)).toEqual([true, true]);
+            await retire([other]);
+            await retire(definitions);
+            const waiting = await adapter.observe(args);
+            expect(waiting.status).toEqual(gap.status);
+            expect(definitions.map(waiting.selectStatusDefinition!)).toEqual([false, true]);
+        } finally {
+            subscription.dispose();
+        }
+    });
+
+    it('reports an unexpected native watcher close to Home as one more gap', async () => {
         let capturedWatcher: FSWatcher | undefined;
         const watchDirectory = ((...args: Parameters<typeof watch>) => {
             capturedWatcher = watch(...args);
@@ -1066,15 +1367,15 @@ describe('settled machine-local folder file-arrival observer', () => {
         const { confirmed, startObserver, savedFiles } = await setupMissedFile(undefined, watchDirectory);
         const observer = startObserver();
         try {
-            await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
+            await vi.waitFor(() => expect(confirmed).toEqual(['observation_gap', 'none']));
+            expect(savedFiles()).toEqual(['missed.pdf']);
             const closedWatcher = capturedWatcher!;
             closedWatcher.close();
-            await vi.waitFor(() => expect(confirmed).toContain('watcher_error'));
+            await vi.waitFor(() => expect(confirmed).toEqual(['observation_gap', 'none', 'observation_gap', 'none']));
             expect(capturedWatcher).not.toBe(closedWatcher);
         } finally {
             await observer.stop();
         }
-        expect(confirmed.filter(code => code === 'watcher_error')).toHaveLength(1);
     });
 
     it('reports a refused gap again before saving the recovered folder baseline', async () => {
@@ -1143,7 +1444,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         try {
             await vi.waitFor(() => expect(save.mock.calls.length).toBeGreaterThan(1));
             await vi.waitFor(() => expect(savedFiles()).toEqual(['missed.pdf']));
-            expect(confirmed.at(-1)).toBe('observation_gap');
+            expect(confirmed.filter(code => code !== 'none').at(-1)).toBe('observation_gap');
         } finally {
             await observer.stop();
         }
@@ -1180,7 +1481,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             }
             const reconnected = await adapter.observe(args);
             expect(reconnected.observations).toEqual([]);
-            expect(reconnected.status?.code).toBe(change === 'removed' ? 'watcher_error' : 'observation_gap');
+            expect(reconnected.status?.code).toBe('observation_gap');
             await adapter.save({ ...args, checkpoint: reconnected.checkpoint! });
 
             wake.mockClear();
@@ -1194,7 +1495,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('does not report a downtime gap when no new file remains in the retained directory snapshot', async () => {
+    it('reports a downtime gap without an Event when no new file remains in the retained directory snapshot', async () => {
         const dir = await makeTempWatchDir();
         await writeFile(join(dir, 'existing.pdf'), 'original');
         // Give the current file a creation timestamp distinct from its change timestamp where supported.
@@ -1246,7 +1547,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(reconnectResult.status).toBeUndefined();
+            expect(reconnectResult.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(reconnectResult.observations).toHaveLength(0);
             expect(reconnectResult.complete).toBe(true);
             expect(reconnectResult.nextEligibleAt).toBeNull();
@@ -1291,7 +1592,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it.each([1, 2])('reports one downtime observation_gap only for %i newly found files, not another restart or metadata edit', async missed => {
+    it.each([1, 2])('reports one downtime observation_gap for %i newly found files and one for the next restart after a metadata edit', async missed => {
         const directoryPath = await makeTempWatchDir();
         await writeFile(join(directoryPath, 'pre-watch.txt'), 'already here');
         const { context } = createMemoryStorageContext();
@@ -1324,7 +1625,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         try {
             const unchanged = await again.observe(args);
             expect(unchanged.observations).toEqual([]);
-            expect(unchanged.status).toBeUndefined();
+            expect(unchanged.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             await again.save({ ...args, checkpoint: unchanged.checkpoint! });
         } finally { againSubscription.dispose(); }
     });
@@ -1357,6 +1658,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(observed.nextEligibleAt).toBeNull();
             await adapter.save({ ...args, checkpoint: observed.checkpoint! });
             expect((await adapter.observe(args)).status?.code).not.toBe('observation_gap');
+            wake.mockClear();
 
             await writeFile(join(dir, 'identified.pdf'), 'arrived');
             watcher.emit('change', 'rename', 'identified.pdf');
@@ -1365,7 +1667,7 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(overlappingGap.status).toBeUndefined(); // The named pending live arrival still settles through its watcher.
             expect(overlappingGap.checkpoint?.value.files).not.toHaveProperty(['identified.pdf']);
             if (overlappingGap.checkpoint) await adapter.save({ ...args, checkpoint: overlappingGap.checkpoint });
-            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(3));
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
             const arrived = await adapter.observe(args);
             expect(arrived.observations).toMatchObject([{ payload: { relativePath: 'identified.pdf' } }]);
         } finally {
@@ -1373,7 +1675,7 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('handles FSWatcher error events without crashing and surfaces degraded watcher status on next observation', async () => {
+    it('handles FSWatcher error events without crashing and reports each lost watch on the next observation', async () => {
         const dir = await makeTempWatchDir();
         const { context } = createMemoryStorageContext();
         const def = makeDefinition(dir, 50);
@@ -1421,12 +1723,13 @@ describe('settled machine-local folder file-arrival observer', () => {
                 source: decoded,
                 isCurrent: async () => true,
             });
-            expect(afterError.status).toEqual({ state: 'attention', code: 'watcher_error' });
+            expect(afterError.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(afterError.observations).toHaveLength(0);
+            const args = { context, definition: def, definitions: [def], source: decoded, isCurrent: async () => true };
+            await adapter.save({ ...args, checkpoint: afterError.checkpoint! });
 
             capturedWatcher!.emit('error', new Error('watch failed again'));
             await writeFile(join(dir, 'missed.pdf'), 'arrived between watcher handles');
-            const args = { context, definition: def, definitions: [def], source: decoded, isCurrent: async () => true };
             const recovered = await adapter.observe(args);
             expect(recovered.status).toEqual({ state: 'attention', code: 'observation_gap', lastObservedAt: expect.any(Number) });
             expect(recovered.observations).toEqual([]);

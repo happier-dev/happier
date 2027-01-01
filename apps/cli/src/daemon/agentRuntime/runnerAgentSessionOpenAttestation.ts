@@ -39,7 +39,9 @@ const DEFAULT_OPEN_ATTESTATION_TIMEOUT_MS = 15_000;
 function hasObservedRunnerExited(tracked: TrackedSession): boolean {
   const exitCode = tracked.childProcess?.exitCode;
   const signalCode = tracked.childProcess?.signalCode;
-  return typeof exitCode === 'number' || typeof signalCode === 'string';
+  // A hosted Session has no child process of its own. The exit owner marks its end before it settles
+  // the exit, and keeps the Session tracked while that settlement can't finish.
+  return typeof exitCode === 'number' || typeof signalCode === 'string' || tracked.reportMarkerCustody?.retiring === true;
 }
 
 type SessionOpenAttestationPhase = Extract<

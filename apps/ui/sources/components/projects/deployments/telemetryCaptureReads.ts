@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import {
   DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
@@ -71,7 +72,7 @@ import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Sc
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/deployment-protocol/v1';
 import { decodeDeploymentReceiptHistoryPageV1, type DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
@@ -484,7 +485,7 @@ export function createTelemetryCaptureReads(
       const project = { serverId: environment.scope.serverId, machineId: environment.collectorMachineId,
         projectId: environment.worktree.projectId };
       const result = await call(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled });
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result);
       if (approval.success) return { kind: 'approval_pending', artifactId: approval.data.artifactId };
       return { kind: 'configured', enabled: settle(DatabaseCaptureConfigureResultV1Schema.safeParse(result)).enabled };
     },

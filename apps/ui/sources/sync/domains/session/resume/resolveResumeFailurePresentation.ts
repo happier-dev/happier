@@ -1,8 +1,9 @@
+import { isDirectSharedSignInWaitCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isSessionNativeConversationUnreachable, isSessionSharedModelAccessRemoved, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isMachineAgentStartRefusalCode, type MachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { resolveSessionSpawnNewConnectedAccountFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
@@ -15,7 +16,7 @@ import { teamCredentialReconnectPresentation } from '@/components/settings/teams
 import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
-    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' }
+    | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; teamCredential?: SessionRuntimeTeamCredentialDenialDetailsV1; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' | 'choose_account' | 'choose_model' }
     /** A Team requires another sign-in; the Team is named when the refusal names it. */
     | { kind: 'alert'; message: string; errorCode: 'team_authentication_required'; reasonCode?: undefined; recovery: 'team_sign_in'; signInTeamId: string | null }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }
@@ -48,13 +49,18 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     }
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
         ? Reflect.get(result.details, 'errorDetail') : undefined));
-    if (detail?.kind === 'launch_error' && detail.teamCredential) {
-        const reconnect = teamCredentialReconnectPresentation(detail.teamCredential.reasonCode);
-        if (reconnect) return { kind: 'alert', errorCode: detail.code, message: reconnect.message, teamCredential: detail.teamCredential };
-    }
+    const launchError = detail?.kind === 'launch_error' ? detail : null;
     const requesterResumeCause = result.failureCause?.phase === 'session.message.requester_resume'
         ? result.failureCause.errorCode : null;
     const cause = readSpawnSessionRefusalCode(detail) ?? requesterResumeCause ?? undefined;
+    if (isSessionSharedModelAccessRemoved(cause ?? errorCode, launchError)) {
+        return { kind: 'alert', errorCode: cause ?? errorCode,
+            message: presentSessionTeamCredentialBindingRejection('access_removed'), recovery: 'choose_model' };
+    }
+    if (detail?.kind === 'launch_error' && detail.teamCredential) {
+        const reconnect = teamCredentialReconnectPresentation(detail.teamCredential.reasonCode);
+        if (reconnect) return { kind: 'alert', errorCode: detail.code, message: reconnect.message, teamCredential: detail.teamCredential, recovery: 'choose_model' };
+    }
     // The Agent can no longer reopen this conversation: Resume cannot recover it, Continue from its transcript can.
     if (isSessionNativeConversationUnreachable(detail ?? cause ?? errorCode)) return { kind: 'alert', message: t('session.resumeConversationUnavailable'),
         errorCode: errorCode || cause,
@@ -108,7 +114,8 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     if (ownerCode && sharedModel) return { kind: 'alert', errorCode: ownerCode, message: sharedModel };
     const causeMessage = presentSessionStartupFailureCause(ownerCode, undefined, runtimeCause);
     if (ownerCode && causeMessage) return { kind: 'alert', errorCode: ownerCode,
-        message: t('errors.errorWithCode', { message: causeMessage, code: ownerCode }) };
+        message: isDirectSharedSignInWaitCodeV1(ownerCode) ? causeMessage
+            : t('errors.errorWithCode', { message: causeMessage, code: ownerCode }) };
     if (detail?.kind === 'launch_error') {
         return { kind: 'alert', errorCode: ownerCode,
             message: redactBugReportSensitiveText(detail.message).trim() || fallbackMessage };

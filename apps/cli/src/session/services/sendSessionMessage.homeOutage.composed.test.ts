@@ -40,11 +40,11 @@ it.each([
       reachable = false;
     }
     if (reachable) return;
-    if (request.url === `${inputPath}/reply` || (held && isMessagesRead)) interruptedRead.resolve();
+    if (request.url.split('?')[0] === `${inputPath}/reply` || (held && isMessagesRead)) interruptedRead.resolve();
     await reply.code(503).send({ error: 'unavailable' });
   });
   home.addHook('onResponse', async (request, reply) => {
-    if (deadline && inputMaterialized && request.url === `${inputPath}/reply` && reply.statusCode === 200) {
+    if (deadline && inputMaterialized && request.url.split('?')[0] === `${inputPath}/reply` && reply.statusCode === 200) {
       awaitingReply.resolve();
     }
   });

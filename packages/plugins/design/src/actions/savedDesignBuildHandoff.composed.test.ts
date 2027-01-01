@@ -1,11 +1,12 @@
 import { expect, it } from 'vitest';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
 import { DesignBuildManifestV1Schema, type DesignBuildSaveInputV1Schema } from '../artifacts/designBuildManifestV1.js';
+import { createDesignBuiltSource, designBuiltActions } from '../ui/built/designBuiltSource.js';
 import { createSavedDesignBuildHandoff } from '../ui/built/savedDesignBuildHandoff.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designBuildActions } from './designBuildActions.js';
@@ -99,6 +100,47 @@ async function fixture({ legacyPersonSave = false, includeSource = false, viewer
     return Object.assign(f, { first });
 }
 
+it('retries every retained view from a failed look saved after the newest Built', async () => {
+    const f = await fixture({ saveSecond: false });
+    try {
+        const failedLook = { title: 'The app did not start', reason: 'Connection refused', viewIds: [mobile.id, desktop.id, 'retired'] };
+        const failedViews = [mobile, desktop, { ...desktop, id: 'retired' }].map(({ built: _built, ...view }) =>
+            ({ ...view, missing: { built: failedLook.reason } }));
+        await expect(f.invoke(DESIGN_ACTION_IDS.builtSave, {
+            ...f.first, requestId: '3a2eb97c-be3e-4547-bf38-86f6f006cd3d',
+            views: failedViews, observations: [], failedLook,
+        }, { surface: 'agent', sessionId: session.sessionId })).resolves.toEqual({ number: 1, failedLook });
+
+        const { signal } = new AbortController();
+        const executeAction = (id: string, value: Parameters<typeof f.invoke>[1]) => f.invoke(id, value);
+        const handoff = createSavedDesignBuildHandoff({
+            executeAction, openNewSession: async () => { throw new Error('Expected the original Session'); },
+        });
+        const source = createDesignBuiltSource({
+            actions: designBuiltActions(executeAction, designArtifactRef, {
+                mayDelete: false, mayAnswer: true,
+                async ask(request) {
+                    const result = await handoff(request, { signal });
+                    return result.kind === 'existing' ? result.handoff.session?.sessionId : undefined;
+                },
+            }),
+            signal, onChange() {}, work: () => f.rows.get(designArtifactRef.artifactId)!,
+        });
+        await source.refresh();
+        await source.controls()!.open(1, signal);
+        await source.controls()!.onTryAgain!();
+
+        const [send] = f.sends;
+        expect(send?.session).toEqual(session);
+        const [attachment] = (await f.resolveAttachment(send!.input.attachments![0]!)).attachments;
+        expect(attachment?.status).toBe('ready');
+        const context = JSON.parse(attachment!.context!);
+        expect.soft(context.savedBuild).toMatchObject({ intent: 'try_again', number: 1, viewIds: [desktop.id, mobile.id] });
+        expect.soft(attachment?.instruction).toMatch(/desktop.*mobile/u);
+        expect(attachment?.instruction).not.toContain('retired');
+    } finally { await f.dispose(); }
+});
+
 it('delivers the old pair and its observation to the Session of a person-authored save', async () => {
     const f = await fixture();
     try {
@@ -162,6 +204,8 @@ it('carries a person’s answer into the next Built using continuity read by the
 
         expect(instruction).toMatch(/built\/list[^.]*built\/read/u);
         expect(instruction).toMatch(/continuity[^.]*unchanged/u);
+        expect(designBuildActions[DESIGN_ACTION_IDS.builtAddPicture].inputSchema)
+            .toHaveProperty('properties.pickedPicture.properties.mime');
         expect(designBuildActions[DESIGN_ACTION_IDS.builtSave].inputSchema)
             .toHaveProperty('properties.observations.items.properties.continuity.description', expect.stringContaining('built/read'));
     } finally { await f.dispose(); }

@@ -1,3 +1,5 @@
+import { BrokerOAuthStartError } from "@/app/api/routes/connect/oauthExternal/brokerSignInBrowserAttempt";
+import type { OidcBrokerCredentialV1 } from "@happier-dev/protocol/identity/oidcBrokerV1";
 import type { OidcProviderConfig } from "@/app/auth/providers/managed/identityProviderDocuments";
 import {
     createIdentityProviderInstanceInTx,
@@ -11,6 +13,7 @@ import {
     setIdentityProviderInstanceEnabledInTx,
     updateIdentityProviderInstanceInTx,
 } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import { withdrawHomeBrokerCredential } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import {
     resolveOAuthRuntimeByIdInTx,
     resolveRuntimeInTx,
@@ -40,6 +43,7 @@ import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdminist
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "./homeCapabilities";
 import { readHomeIdentityMethodWithdrawalBlockerInTx } from "@/app/teams/identity/homeIdentityMethodWithdrawal";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { readHomeGovernancePolicyInTx, resolveTeamProviderKindPolicy } from "./governancePolicy";
 
 async function canManageHomeAuthenticationInTx(tx: Tx, actorAccountId: string): Promise<boolean> {
@@ -176,8 +180,10 @@ export async function createHomeManagedOidcProvider(input: Readonly<{
     actorAccountId: string;
     owner?: ProviderCatalogContext;
     displayName: string;
-    config: Omit<OidcProviderConfig, "v" | "kind">;
-    clientSecret: string;
+    config: Omit<OidcProviderConfig, "v" | "kind" | "brokerCredential">;
+    clientSecret?: string;
+    brokerCredential?: OidcBrokerCredentialV1;
+    brokerProviderId?: string;
 }> & Partial<TeamOperationAuthenticationContext>) {
     return await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
@@ -188,9 +194,12 @@ export async function createHomeManagedOidcProvider(input: Readonly<{
             owner,
             kind: "oidc",
             displayName: input.displayName,
-            config: { v: 1, kind: "oidc", ...input.config },
-            secrets: { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            config: { v: 1, kind: "oidc", ...input.config,
+                ...(input.brokerCredential ? { brokerCredential: input.brokerCredential } : {}) },
+            secrets: input.clientSecret === undefined ? null : { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            ...(input.brokerProviderId ? { brokerProviderId: input.brokerProviderId } : {}),
             createdByAccountId: input.actorAccountId,
+            ...(input.brokerCredential ? { env: await readHomeConfigEnvInTx(tx, input.env) } : {}),
         });
         if (result.status === "created") {
             await publishCommittedHomeProviderMutationInTx(tx, owner, result.instance.id, true, {
@@ -209,8 +218,9 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
     expectedRevision: number;
     displayName?: string;
     config?: unknown;
+    brokerReplacement?: Readonly<{ credential: OidcBrokerCredentialV1; signal: AbortSignal }>;
 }> & Partial<TeamOperationAuthenticationContext>) {
-    return await inTx(async (tx) => {
+    const result = await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input, input.config === undefined ? "content" : "exclusive");
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
@@ -224,6 +234,7 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
             expectedRevision: input.expectedRevision,
             ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
             ...(input.config === undefined ? {} : { config: input.config }),
+            ...(input.brokerReplacement ? { brokerCredential: input.brokerReplacement.credential } : {}),
         });
         await publishCommittedHomeProviderMutationInTx(tx, owner, input.id, result.status === "applied", {
             actorAccountId: input.actorAccountId,
@@ -231,6 +242,12 @@ export async function updateHomeManagedIdentityProvider(input: Readonly<{
         });
         return result;
     }, { isolationLevel: "Serializable" /* Provider configuration participates in Home-policy and final-login viability admission. */ });
+    if (result.status !== "applied") return result;
+    const { previousBrokerCredential, instance } = result;
+    // The new entry is already current. An unconfirmed withdrawal must be reported with the saved provider.
+    const unconfirmed = input.brokerReplacement && previousBrokerCredential
+        && !await withdrawHomeBrokerCredential(previousBrokerCredential, input.brokerReplacement.signal);
+    return { status: result.status, instance, ...(unconfirmed ? { previousCredentialWithdrawal: "unconfirmed" as const } : {}) };
 }
 
 export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
@@ -238,9 +255,11 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
     owner?: ProviderCatalogContext;
     id: string;
     expectedRevision: number;
-    clientSecret: string;
+    clientSecret?: string;
+    brokerCredential?: OidcBrokerCredentialV1;
+    signal?: AbortSignal;
 }> & Partial<TeamOperationAuthenticationContext>) {
-    return await inTx(async (tx) => {
+    const result = await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
@@ -252,7 +271,8 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
             id: input.id,
             owner,
             expectedRevision: input.expectedRevision,
-            secrets: { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            secrets: input.clientSecret === undefined ? null : { v: 1, kind: "oidc", clientSecret: input.clientSecret },
+            ...(input.brokerCredential ? { brokerCredential: input.brokerCredential } : {}),
         });
         await publishCommittedHomeProviderMutationInTx(tx, owner, input.id, result.status === "applied", {
             actorAccountId: input.actorAccountId,
@@ -260,6 +280,10 @@ export async function replaceHomeManagedIdentityProviderSecret(input: Readonly<{
         });
         return result;
     }, { isolationLevel: "Serializable" /* Provider secret revision participates in current runtime and final-login viability admission. */ });
+    if (result.status === "applied" && result.previousBrokerCredential) {
+        await withdrawHomeBrokerCredential(result.previousBrokerCredential, input.signal ?? new AbortController().signal);
+    }
+    return result;
 }
 
 export async function setHomeManagedIdentityProviderEnabled(input: Readonly<{
@@ -449,6 +473,7 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
     id: string;
     expectedRevision: number;
     expectedSecurityRevision: number;
+    desktopCallbackScheme?: string;
 }> & TeamOperationAuthenticationContext) {
     const env = input.env ?? process.env;
     const selected = await inTx(async (tx) => {
@@ -476,10 +501,11 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
     });
     if (selected.status !== "selected") return selected;
     try {
-        if (!selected.runtime.provider.validateConfiguration) {
-            return { status: "provider_unavailable" as const };
+        const { provider } = selected.runtime;
+        if (!provider.brokerSignIn) {
+            if (!provider.validateConfiguration) return { status: "provider_unavailable" as const };
+            await provider.validateConfiguration({ env });
         }
-        await selected.runtime.provider.validateConfiguration?.({ env });
         const attempt = await createExternalAuthorizeAttempt({
             flow: "connect",
             providerId: input.id,
@@ -488,11 +514,20 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
             env,
             userId: input.actorAccountId,
             purpose: "identity_connection_test",
+            desktopCallbackScheme: input.desktopCallbackScheme,
         });
         return attempt
             ? { status: "started" as const, attempt }
             : { status: "test_unavailable" as const };
     } catch (error) {
+        if (error instanceof BrokerOAuthStartError) {
+            switch (error.message) {
+                case "broker_not_configured":
+                case "broker_operation_unavailable":
+                case "broker_operation_outcome_uncertain":
+                    return { status: error.message } as const;
+            }
+        }
         return { status: "validation_failed" as const, error };
     }
 }
@@ -582,12 +617,29 @@ export async function deleteHomeManagedIdentityProvider(input: Readonly<{
     owner?: ProviderCatalogContext;
     id: string;
     expectedRevision: number;
+    signal?: AbortSignal;
 }> & Partial<TeamOperationAuthenticationContext>) {
+    const owner = providerOwner(input);
+    if (owner.kind === "team") {
+        const preflight = await preflightDeleteHomeManagedIdentityProvider(input);
+        if (preflight.status === "ready") {
+            if (!preflight.canRemove) {
+                return { status: "blocked" as const, identityCount: preflight.identityCount, connectionCount: preflight.connectionCount };
+            }
+            const config = preflight.instance.config;
+            if (config.kind === "oidc" && config.brokerCredential
+                && (!input.signal || !await withdrawHomeBrokerCredential(config.brokerCredential, input.signal))) {
+                return { status: "broker_operation_unavailable" as const };
+            }
+        } else if (preflight.status !== "unreadable") {
+            return preflight;
+        }
+    }
+
     return await inTx(async (tx) => {
         await acquireHomeProviderMutationAdmissionInTx(tx, input);
         const denied = await authorizeProviderOwnerInTx(tx, input);
         if (denied) return denied;
-        const owner = providerOwner(input);
         // Named before it is gone, so Activity can still say which provider was removed.
         const removing = await tx.identityProviderInstance.findUnique({
             where: { id: input.id },

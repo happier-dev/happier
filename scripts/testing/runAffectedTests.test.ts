@@ -4,33 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, cp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { addCoreJourneys, CORE_JOURNEYS, planAffectedTestCommands, selectAffectedTests, selectGraphUnitTests } from './runAffectedTests.ts';
-
-test('selected journey tests run under the runner that owns their suite', () => {
-  const commands = planAffectedTestCommands({
-    journeyFiles: [
-      'packages/tests/suites/core-e2e/session.open.e2e.test.ts',
-      'packages/tests/suites/core-e2e/session.handoff.slow.e2e.test.ts',
-      'packages/tests/suites/ui-e2e/session.subroutes.spec.ts',
-      'packages/tests/suites/contracts/actions.test.ts',
-    ],
-    unitFiles: [],
-  });
-
-  assert.deepEqual(commands.map(({ id, args }) => [id, args]), [
-    ['core-e2e fast', ['--dir', 'packages/tests', 'run', 'test:core:fast',
-      'suites/contracts/actions.test.ts', 'suites/core-e2e/session.open.e2e.test.ts']],
-    ['core-e2e slow', ['--dir', 'packages/tests', 'exec', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
-      '--config', 'vitest.core.slow.config.ts', 'suites/core-e2e/session.handoff.slow.e2e.test.ts']],
-    ['ui-e2e', ['--dir', 'packages/tests', 'run', 'test:ui:e2e', 'suites/ui-e2e/session.subroutes.spec.ts']],
-  ]);
-});
-
-test('owner unit tests go through the root unit lane and an empty selection runs nothing', () => {
-  assert.deepEqual(planAffectedTestCommands({ journeyFiles: [], unitFiles: [] }), []);
-  const [unit] = planAffectedTestCommands({ journeyFiles: [], unitFiles: ['apps/server/sources/a.spec.ts'] });
-  assert.deepEqual(unit, { id: 'owner unit', rootUnitFiles: ['apps/server/sources/a.spec.ts'], args: [] });
-});
+import { addCoreJourneys, CORE_JOURNEYS, selectAffectedTests, selectGraphUnitTests } from './runAffectedTests.ts';
 
 test('CI adds the core journeys to every product change and to nothing else', async () => {
   const selected = ['packages/tests/suites/ui-e2e/session.subroutes.spec.ts', CORE_JOURNEYS[0]];
@@ -58,7 +32,6 @@ test('sandbox journeys reach the installed provisioner and managed ingress acros
     ]) {
       const selection = await select(owner);
       assert.deepEqual(selection.journeyFiles, [sandbox], owner);
-      assert.equal(planAffectedTestCommands(selection)[0]?.id, 'core-e2e slow');
     }
     const unrelated = await select('packages/plugins/devcontainer/src/machine/provider.test.ts');
     assert.deepEqual(unrelated.journeyFiles, []);
@@ -83,7 +56,6 @@ test('the Can-use member journey is selected for the signed Send and Machine acc
     ]) {
       const selection = await selectAffectedTests(root, [owner], { journeysOnly: true });
       assert.deepEqual(selection.journeyFiles, [member], owner);
-      assert.equal(planAffectedTestCommands(selection)[0]?.id, 'core-e2e slow');
     }
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -125,14 +97,7 @@ test('Workbench journeys reach the dynamically loaded UI, daemon and collector',
     ] as const) {
       assert.deepEqual((await select(owner)).journeyFiles.sort(), [...expected].sort(), owner);
     }
-    const managedCommands = planAffectedTestCommands(await select('packages/plugins/deployment-supabase/src/data/database.ts'));
-    assert.deepEqual(managedCommands.filter(command => command.args.includes(managed.slice('packages/tests/'.length)))
-      .map(command => command.id), ['core-e2e slow']);
-    const commands = planAffectedTestCommands(await select('apps/cli/src/deployments/deploymentTelemetryJourney.composed.testkit.ts'));
-    const db = commands.find(command => command.id === 'native deployment telemetry');
-    assert.deepEqual(db?.args, ['run', 'test:db-contract:postgres:docker', '--contract-workspace', 'cli',
-      '--contract-file', 'src/deployments/deploymentComposeJourney.composed.integration.spec.ts']);
-    assert.equal(db?.env?.HAPPIER_RUN_DBW_TELEMETRY_F14, '1');
+    assert.ok((await select('apps/cli/src/deployments/deploymentTelemetryJourney.composed.testkit.ts')).journeyFiles.includes(nativeTelemetry));
     assert.deepEqual((await select('packages/plugins/database-workbench/src/actions.test.ts')).journeyFiles, []);
     assert.deepEqual((await select('packages/plugins/database-workbench/README.md')).journeyFiles, []);
   } finally {
@@ -174,7 +139,7 @@ test('journeys share one environment graph and a broken sibling cannot hide affe
   try {
     await mkdir(suite, { recursive: true });
     await cp('packages/tests/fixtures/cli-backends', join(dir, 'fixtures/cli-backends'), { recursive: true });
-    await writeFile(join(dir, 'vitest.core.config.ts'), `
+    await writeFile(join(dir, 'vitest.agents.config.ts'), `
       import { appendFileSync } from 'node:fs';
       export default { test: { environment: 'journey', resolveSnapshotPath(file, ext) {
         if (file.endsWith('unreadable.test.ts')) throw new Error('unreadable snapshot path');
@@ -245,23 +210,6 @@ test('Cursor plugin change selects its stub scenarios and unrelated docs select 
   }
 });
 
-test('provider journey commands use selected scenarios and stub-only presets', () => {
-  const commands = planAffectedTestCommands({ journeyFiles: [], unitFiles: [],
-    agentFiles: ['packages/tests/suites/agents/acpStubProvider.lifecycle.test.ts'],
-    providerMatrix: [{ preset: 'codex_acp_stub', tier: 'smoke', scenarios: ['acp_stub_usage_update'] }],
-  });
-  assert.deepEqual(commands.map(command => command.args), [
-    ['--dir', 'packages/tests', 'run', 'test:agents', 'suites/agents/acpStubProvider.lifecycle.test.ts'],
-    ['--dir', 'packages/tests', 'run', 'test:agents', 'suites/agents/provider.matrix.test.ts'],
-  ]);
-  for (const command of commands) {
-    assert.equal(command.env?.HAPPIER_E2E_PROVIDER_CODEX_ACP_STUB, '1');
-    assert.equal(command.env?.HAPPIER_E2E_PROVIDER_CODEX, '0');
-    assert.equal(command.env?.HAPPIER_E2E_PROVIDER_CURSOR_ACP_STUB, '0');
-  }
-  assert.equal(commands[1].env?.HAPPIER_E2E_PROVIDER_SCENARIOS, 'acp_stub_usage_update');
-});
-
 test('unit selection follows the real import graph out of the changed folder, and unknown inputs widen to the package', async () => {
   const root = await mkdtemp(join(tmpdir(), 'affected-unit-graph-'));
   try {
@@ -325,7 +273,7 @@ test('first-open browser journey reaches UI and Home auth changes across spawned
   try {
     const spec = 'packages/tests/suites/ui-e2e/firstOpen.browser.spec.ts';
     const webSetup = 'packages/tests/suites/ui-e2e/setup.onboardingWizard.web.spec.ts';
-    const config = 'packages/tests/vitest.core.config.ts';
+    const config = 'packages/tests/vitest.agents.config.ts';
     await mkdir(join(root, spec, '..'), { recursive: true });
     await writeFile(join(root, spec), 'export {};');
     await writeFile(join(root, webSetup), 'export {};');

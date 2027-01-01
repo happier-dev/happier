@@ -1,4 +1,5 @@
 import { buildTrustedHostSessionInputAdmissionV1, PluginSessionInputSourceV1Schema, SessionInputCausalPermissionAuthorityV1Schema, SessionInputRequestV1Schema, SessionInputRequestV2Schema, SessionInputWorkflowV2Schema, SessionInputSourceSessionV1Schema, SessionMessageProvenanceV2Schema, requiresAuthenticatedMachineAdmissionForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -253,6 +254,7 @@ export function buildWorkflowSessionInputAdmissionV2(
     sourceAuthority?: SessionInputSourceAuthorityV1;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
     approvalProfileId?: string | null;
+    usageLimitRecoveryPreference?: SessionInputRequestV2['usageLimitRecoveryPreference'];
   }> = {},
 ): Readonly<{
   provenance: SessionMessageProvenanceV2;
@@ -278,6 +280,7 @@ export function buildWorkflowSessionInputAdmissionV2(
       ...(options.sourceAuthority ? { sourceAuthority: options.sourceAuthority } : {}),
       ...(options.actionRequestAttributionV1 ? { actionRequestAttributionV1: options.actionRequestAttributionV1 } : {}),
       ...(options.approvalProfileId !== undefined ? { approvalProfileId: options.approvalProfileId } : {}),
+      ...(options.usageLimitRecoveryPreference !== undefined ? { usageLimitRecoveryPreference: options.usageLimitRecoveryPreference } : {}),
       workflow,
       permission: options.requestedPermissionCeiling
         ? { requestedPermissionCeiling: options.requestedPermissionCeiling }
@@ -292,7 +295,8 @@ export function buildCausalSessionInputAdmissionV1(params: Readonly<{
   sourceTurnId: string;
   sourceInputId?: string;
   discussionAddressing?: SessionInputRequestV1['discussionAddressing'];
-  callerDepth: number;
+  /** Left out where the asking Session can't be read: the message then runs one level below its own Session. */
+  callerDepth?: number;
   via: 'action' | 'mcp';
   causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -317,7 +321,7 @@ export function buildCausalSessionInputAdmissionV1(params: Readonly<{
       kind: 'happierSession',
       sourceSessionId: sourceSession.sourceSessionId,
       via: sourceSession.via,
-      callerDepth: params.callerDepth,
+      ...(params.callerDepth === undefined ? {} : { callerDepth: params.callerDepth }),
     }),
     request: SessionInputRequestV1Schema.parse({
       v: 1,
@@ -390,7 +394,9 @@ export function buildSessionSpawnInitialInputAdmissionForLocalIdV1(params: Reado
   callerSurface?: keyof ActionSurfaces | null;
   callerAuthority?: ActionExecutorContext['authority'];
   localId: string;
+  awaitReply?: true;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
 }>): Readonly<{
   localId: string;
   executionAuthority?: 'present_user';
@@ -417,9 +423,16 @@ export function buildSessionSpawnInitialInputAdmissionForLocalIdV1(params: Reado
   return Object.freeze({
     localId,
     ...(originalPresentUser ? { executionAuthority: 'present_user' as const } : {}),
-    inputAdmission: params.actionRequestAttributionV1
-      ? { ...inputAdmission, request: { ...inputAdmission.request,
-          actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) } }
-      : inputAdmission,
+    inputAdmission: {
+      ...inputAdmission,
+      request: {
+        ...inputAdmission.request,
+        ...(params.actionRequestAttributionV1
+          ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(params.actionRequestAttributionV1) } : {}),
+        ...(params.awaitReply ? { replyIntent: { mode: 'wait' as const } } : {}),
+        ...(params.usageLimitRecoveryPreference !== undefined
+          ? { usageLimitRecoveryPreference: params.usageLimitRecoveryPreference } : {}),
+      },
+    },
   });
 }

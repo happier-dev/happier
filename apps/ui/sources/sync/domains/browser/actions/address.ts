@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveLocalServiceBrowserTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
@@ -62,7 +63,7 @@ export async function resolveBrowserAddressTarget(input: Readonly<{
     if (targets === undefined && rows === undefined && facts?.localServiceAddressScope) {
         const response = await input.execute({ actionId: 'localServices.launcher.snapshot',
             input: facts.localServiceAddressScope, context: input.context });
-        if (ActionExecuteFailureSchema.safeParse(response).success || ActionApprovalRequestCreatedResultSchema.safeParse(response).success) {
+        if (ActionExecuteFailureSchema.safeParse(response).success || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response).success) {
             return { status: 'failed', result: response };
         }
         const snapshot = LocalServiceLauncherSnapshotV1Schema.safeParse(response);

@@ -82,10 +82,10 @@ Inspect session status with a best-effort live refresh:
 happier session status <session-id-or-prefix> --live --json
 ```
 
-Create/load a session by tag:
+Create a session with a title. Use the Session ID returned in the JSON output for later commands; the title is not a lookup key.
 
 ```bash
-happier session create --tag <tag> --json
+happier session create --title "<title>" --json
 ```
 
 Send a message to a session:

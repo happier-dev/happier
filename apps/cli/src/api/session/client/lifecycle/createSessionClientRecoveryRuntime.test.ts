@@ -133,6 +133,32 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
     expect(after).toEqual(['349', '0', '0', '0']);
   });
 
+  it.each([
+    { name: 'ordinary Session rows', hint: { workflowOriginUnchangedSinceCursor: 349 }, workflowWake: false },
+    { name: 'delivery before first connect', hint: { kind: 'workflow-run-delivery' }, workflowWake: true },
+    { name: 'a Home without the Workflow hint', hint: {}, workflowWake: true },
+  ])('replays $name from the authenticated pre-birth checkpoint', async ({ hint, workflowWake }) => {
+    const origin = 'http://home.example.test';
+    const invalidateFollow = vi.fn<(workflowOriginMayHaveChanged?: boolean) => void>();
+    axiosGetMock.mockResolvedValue({
+      status: 200,
+      data: { changes: [{ cursor: 350, kind: 'session', entityId: 's1', changedAt: 1, hint }], nextCursor: 350 },
+    });
+    await runAddedHostedSession({ environment: { HAPPY_ENABLE_V2_CHANGES: '1' }, workingDirectory: '/workspace', end: () => {},
+      accountChangesCheckpoint: { accountId: 'account-1', sessionId: 's1', serverHttpBaseUrl: origin, after: 349 },
+    }, async () => {
+      const runtime = createSessionClientRecoveryRuntime({
+        mode: 'plain', ctx: null, token: 'token', sessionId: 's1', serverUrl: origin,
+        authenticatedAccountId: 'account-1', getClosed: () => false, getSessionConnectionSupervisor: () => null,
+        getLastObservedMessageSeq: () => 0, handleUpdate: () => {}, syncSessionSnapshotFromServer: async () => true,
+        applyPendingQueueState: () => {}, onSessionFollowInvalidated: invalidateFollow,
+      });
+      await expect(runtime.syncChangesOnConnect({ reason: 'connect' })).resolves.toBe(false);
+      expect(invalidateFollow.mock.calls.map(([workflowOriginMayHaveChanged]) => workflowOriginMayHaveChanged !== false))
+        .toEqual([workflowWake]);
+    });
+  });
+
   it('uses the reset cursor after Home refuses a pre-birth checkpoint from an older feed', async () => {
     const origin = 'http://home.example.test';
     const after: Array<string | null> = [];
@@ -142,6 +168,7 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
         ? { status: 410, data: { error: 'cursor-gone', currentCursor: 5 } }
         : { status: 200, data: { changes: [], nextCursor: 6 } };
     });
+    const invalidateFollow = vi.fn<(workflowOriginMayHaveChanged?: boolean) => void>();
     await runAddedHostedSession({ environment: { HAPPY_ENABLE_V2_CHANGES: '1' }, workingDirectory: '/workspace', end: () => {},
       accountChangesCheckpoint: { accountId: 'account-1', sessionId: 's1', serverHttpBaseUrl: origin, after: 349 },
     }, async () => {
@@ -149,9 +176,10 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
         mode: 'plain', ctx: null, token: 'token', sessionId: 's1', serverUrl: origin,
         authenticatedAccountId: 'account-1', getClosed: () => false, getSessionConnectionSupervisor: () => null,
         getLastObservedMessageSeq: () => 0, handleUpdate: () => {}, syncSessionSnapshotFromServer: async () => true,
-        applyPendingQueueState: () => {},
+        applyPendingQueueState: () => {}, onSessionFollowInvalidated: invalidateFollow,
       });
       await runtime.syncChangesOnConnect({ reason: 'connect' });
+      expect(invalidateFollow.mock.calls).toEqual([[]]);
       await runtime.syncChangesOnConnect({ reason: 'live' });
     });
     expect(after).toEqual(['349', '5']);

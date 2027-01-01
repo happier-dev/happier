@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { BrokerWithdrawalReceiptV1Schema, SignedBrokerWithdrawalV1Schema } from '../../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -34,12 +35,12 @@ import { NotificationChannelCatalogMutationV1Schema } from './notificationChanne
 import { PromptLibraryRowMutationV1Schema } from '../../prompts/library/promptLibrarySchemasV1.js';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '../../connect/qualifiedConnectedAccountCredentialMutationV4.js';
 
-import { GrantIdSchema, SharedSavedSecretCreateInputV1Schema } from './sharedSavedSecretCreateInputV1.js';
+import { GrantIdSchema, SharedSavedSecretCreateActionInputV1Schema, SharedSavedSecretCreateInputV1Schema } from './sharedSavedSecretCreateInputV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1, type SharedSavedSecretHomeActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export const SharedSavedSecretActionIdV1Schema = lazyZodSchema(() => z.enum(SHARED_SAVED_SECRET_ACTION_IDS_V1));
 
-export { SharedSavedSecretCreateInputV1Schema, type SharedSavedSecretCreateInputV1 } from './sharedSavedSecretCreateInputV1.js';
+export { SharedSavedSecretCreateActionInputV1Schema, SharedSavedSecretCreateInputV1Schema, type CloudSessionBrokerCredentialTransferV1, type SharedSavedSecretCreateInputV1 } from './sharedSavedSecretCreateInputV1.js';
 const SharedResourceReferenceSchema = lazyZodSchema(() => z.string().check(z.refine(value => {
   try { return parseSavedSecretRefV1(value).kind === 'shared_resource'; } catch { return false; }
 }, 'Expected a shared Saved Secret resource reference')));
@@ -398,10 +399,10 @@ export function projectSharedSavedSecretRecipientsV1(census: Readonly<{ resource
   })) };
 }
 
-export const SharedSavedSecretListOutputV1Schema = lazyZodSchema(() => z.strictObject({
+export const SharedSavedSecretListOutputV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   resources: z.array(SavedSecretCatalogResultV1Schema),
   nextCursor: z.optional(z.nullable(ResourceIdSchema)),
-}));
+})));
 
 /** Source identities for equivalent reference rewrites owned by the promotion transaction. */
 export const SavedSecretPersonalPromotionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
@@ -621,6 +622,9 @@ export const SavedSecretResourceActionErrorCodeV1Schema = lazyZodSchema(() => z.
 export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.union([SavedSecretBackupRekeyRequiredV1Schema, z.strictObject({
   error: SavedSecretResourceActionErrorCodeV1Schema,
 }), z.strictObject({
+  error: z.literal('broker_operation_unavailable'),
+  details: z.strictObject({ reason: z.literal('saved_secret_requires_encryption') }),
+}), z.strictObject({
   error: z.literal('managed_resources_review_required'),
   resources: z.array(ManagedResourceDependencyV1Schema),
 })]));
@@ -648,7 +652,7 @@ export const SHARED_SAVED_SECRET_ACTION_METHODS_V1 = {
 export const SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListInputV1Schema,
   'secrets.shared.hostedCredentials.list': SharedHostedCredentialListInputV1Schema,
-  'secrets.shared.create': SharedSavedSecretCreateInputV1Schema,
+  'secrets.shared.create': SharedSavedSecretCreateActionInputV1Schema,
   'secrets.shared.promote': SharedSavedSecretPromoteInputV1Schema,
   'secrets.shared.grants.set': SharedSavedSecretGrantsSetInputV1Schema,
   'secrets.shared.update': SharedSavedSecretUpdateInputV1Schema,

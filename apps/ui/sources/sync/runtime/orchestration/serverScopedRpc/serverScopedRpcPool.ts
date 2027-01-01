@@ -35,9 +35,8 @@ function machineRowTimeoutError() {
 
 type MachineInstallationTransportIdentity = Readonly<{
     installationId?: string | null;
-    installationPublicKey?: string | null;
+    installationMlDsa65PublicKey?: string | null;
     installationXWingPublicKey?: string | null;
-    installationXWingKeySignature?: string | null;
     accessClass?: MachineAccessClassV1;
     /** Whose Machine this is, for deliveries that depend on it. */
     access?: AccessibleMachineAccessV1;
@@ -56,7 +55,7 @@ function normalizeId(raw: unknown): string {
 
 type MachineTransportSelection = Readonly<{
     machine: Parameters<typeof resolvePublishedMachineDataEncryptionKeyV1>[0]['machine']
-        & Pick<MachineInstallationTransportIdentity, 'installationId' | 'installationPublicKey' | 'installationXWingPublicKey' | 'installationXWingKeySignature' | 'accessClass'>;
+        & Pick<MachineInstallationTransportIdentity, 'installationId' | 'installationMlDsa65PublicKey' | 'installationXWingPublicKey' | 'accessClass'>;
     identity: MachineEncryptionContextInput;
     selectedContext?: MachineEncryptionContext;
     metadataVersion?: number;
@@ -156,9 +155,8 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
                 id?: unknown;
                 kind?: 'persistent' | 'ephemeral_session_runner';
                 installationId?: string | null;
-                installationPublicKey?: string | null;
+                installationMlDsa65PublicKey?: string | null;
                 installationXWingPublicKey?: string | null;
-                installationXWingKeySignature?: string | null;
                 dataEncryptionKey?: unknown;
                 runnerContentKeyBinding?: unknown;
                 access?: unknown;
@@ -192,9 +190,8 @@ async function fetchMachineTransport(params: HomeTransportFields & Readonly<{
         const selected: MachineTransportSelection = {
             machine: {
                 id: params.machineId, kind: machine?.kind, installationId: machine?.installationId,
-                installationPublicKey: machine?.installationPublicKey,
+                installationMlDsa65PublicKey: machine?.installationMlDsa65PublicKey,
                 installationXWingPublicKey: machine?.installationXWingPublicKey,
-                installationXWingKeySignature: machine?.installationXWingKeySignature,
                 dataEncryptionKey: published, runnerContentKeyBinding: machine?.runnerContentKeyBinding,
                 access: machine?.access, accessClass: readMachineIdentityFields({ accessClass: machine.accessClass }).accessClass,
             },
@@ -290,13 +287,15 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
     const expectedAccountMode = params.expectedAccountMode ?? (evidence.machine.access === undefined ? await params.readAccountMode?.() : undefined);
     throwIfAborted(params.signal);
     if (!isEvidenceCurrent() || !isLocalReadCurrent()) return null;
-    const resolution = resolvePublishedMachineDataEncryptionKeyV1({
+    const resolution = await resolvePublishedMachineDataEncryptionKeyV1({
         ...evidence,
         ...(params.accountId ? { viewerAccountId: params.accountId } : {}),
         ...(expectedAccountMode ? { expectedAccountMode } : {}),
         ...(params.expectedRunnerBinding ? { expectedRunnerBinding: params.expectedRunnerBinding } : {}),
         ...(params.trustedMachineKind ? { trustedMachineKind: params.trustedMachineKind } : {}),
     });
+    throwIfAborted(params.signal);
+    if (!isEvidenceCurrent() || !isLocalReadCurrent()) return null;
     if (resolution.status === 'unavailable') {
         return null;
     }
@@ -316,9 +315,8 @@ export async function resolveScopedMachineTransport(params: HomeTransportFields 
         isCurrent: () => isEvidenceCurrent() && localContext?.isCurrent() !== false,
     };
     const installation = { readScope: evidence.identity, installationId: evidence.machine.installationId ?? null,
-        installationPublicKey: evidence.machine.installationPublicKey ?? null,
+        installationMlDsa65PublicKey: evidence.machine.installationMlDsa65PublicKey ?? null,
         installationXWingPublicKey: evidence.machine.installationXWingPublicKey,
-        installationXWingKeySignature: evidence.machine.installationXWingKeySignature,
         accessClass: evidence.machine.accessClass,
         access: AccessibleMachineAccessStoredReadV1Schema.safeParse(evidence.machine.access).data,
         machineKind: evidence.machine.kind };

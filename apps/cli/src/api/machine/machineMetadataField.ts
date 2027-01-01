@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import {
   MachineUpdateMetadataResponseSchema,
@@ -9,6 +10,8 @@ import { MachineMetadataSchema, type Machine } from '../types';
 import { MachineContentKeyUnavailableError } from './machineDataEncryptionKey';
 import { prepareMachineMetadataPublication } from './machineMetadataPublication';
 import { createMachineContentCodec, type MachineContentCodec } from './machineStoredContent';
+
+const machineMetadataUpdateAnswer = answerReader(MachineUpdateMetadataResponseSchema);
 
 export type MachineMetadataFieldClientDependencies = Readonly<{
   machineId: string;
@@ -59,7 +62,7 @@ export function createMachineMetadataFieldPort(dependencies: MachineMetadataFiel
       const request: MachineUpdateMetadataRequest = { machineId: dependencies.machineId,
         metadata: codec.encodeStored(published), expectedVersion: input.expectedMetadataVersion,
         expectedDataEncryptionKey };
-      const parsed = MachineUpdateMetadataResponseSchema.safeParse(await dependencies.updateMetadata(request));
+      const parsed = machineMetadataUpdateAnswer.safeParse(await dependencies.updateMetadata(request));
       if (!parsed.success) return { status: 'outcomeUnknown' };
       const answer = parsed.data;
       // A success ACK is verified with this invocation's captured codec below;

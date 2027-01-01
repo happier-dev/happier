@@ -4,24 +4,32 @@ import type { ScmActionId } from '@happier-dev/protocol';
 import { ScmFileAtRevisionRequestSchema, ScmFileAtRevisionResponseSchema } from '@happier-dev/protocol/scm/fileAtRevision';
 import { ScmWorktreeCreateResponseSchema, ScmWorktreeRemoveResponseSchema,
   SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol/scm/worktrees';
-import { ScmCommitCreateResponseSchema } from '@happier-dev/protocol/scm';
+import { ScmCommitCreateRequestSchema, parseScmPatchPaths, ScmCommitCreateResponseSchema, ScmDiffCommitResponseSchema, ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import { ScmPullRequestOpenOrReuseResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { FilesystemMutationOutputSchema, FilesystemWriteFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import type { ScmRepositoryFilesPullRequestPartialV1, ScmRepositoryFilesPullRequestResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ScmRepositoryFileContentV1, ScmRepositoryFilesCurrentBranchInputV1 } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
+import { authorizeFilesystemPathWithinRoot } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { checkFileWriteExpectation } from '@/rpc/handlers/fileSystem/commitGuardedFileReplace';
+import { readInlineFilesystemWriteLimit, type WriteFileHandlerDeps } from '@/rpc/handlers/fileSystem/writeFileForRpc';
+import { hashWorkspaceFile } from '@/scm/workspace/workspaceExportPackaging/hashWorkspaceFile';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { currentWorkspaceSource, workspacePathApi } from '@/workspaces/source/workspaceSource';
 
 export type RepositoryFilesPullRequestHost = Readonly<{
+  checkCommitIdentity?(cwd: string): Promise<string | null>;
   executeScm(actionId: ScmActionId, input: unknown): Promise<unknown>;
   writeFile(input: Readonly<{ rootPath: string; path: string; content: string; expectedHash?: string | null }>): Promise<unknown>;
   deleteFile(input: Readonly<{ rootPath: string; path: string; recursive: false }>): Promise<unknown>;
 }>;
-export type RepositoryFilesPullRequestInput<TContent extends string | null = string | null> = Readonly<{
+export type RepositoryFilesPullRequestInput<TContent extends ScmRepositoryFileContentV1 = string | null> = Readonly<{
   cwd: string; baseCommit: string; baseBranch: string; branchName: string; title: string;
   files: readonly Readonly<{ path: string; content: TContent }>[];
 }>;
-export type RepositoryFilesPullRequestReview<TContent extends string | null = string | null> = Omit<RepositoryFilesPullRequestInput<TContent>, 'files'> & Readonly<{
+export type RepositoryFilesPullRequestReview<TContent extends ScmRepositoryFileContentV1 = string | null> = Omit<RepositoryFilesPullRequestInput<TContent>, 'files'> & Readonly<{
   files: readonly Readonly<{ path: string; before: string | null; content: TContent; expectedHash: string | null }>[];
 }>;
 type Worktree = Readonly<{ path: string; branchName: string }>;
@@ -31,7 +39,7 @@ export type RepositoryFilesPullRequestResult = ScmRepositoryFilesPullRequestResu
 const PREPARE_BASE_FILE_READ_CONCURRENCY = 4;
 const OPEN_WORKTREE_FILE_WRITE_CONCURRENCY = 4;
 
-function hasConcurrentSafePaths(files: readonly Readonly<{ path: string }>[]): boolean {
+export function hasConcurrentSafePaths(files: readonly Readonly<{ path: string }>[]): boolean {
   const normalizedPaths = new Set<string>();
   for (const file of files) {
     const rawSegments = file.path.replace(/\\/g, '/').split('/');
@@ -56,12 +64,32 @@ function hasConcurrentSafePaths(files: readonly Readonly<{ path: string }>[]): b
   return true;
 }
 
+function repositoryFileBytes(content: Exclude<ScmRepositoryFileContentV1, null>): Buffer {
+  return typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content.base64, 'base64');
+}
+
+function repositoryFileContentHash(content: ScmRepositoryFileContentV1): string | null {
+  return content === null ? null : createHash('sha256').update(repositoryFileBytes(content)).digest('hex');
+}
+
+function repositoryFileReadRequest(cwd: string, commit: string, path: string) {
+  return ScmFileAtRevisionRequestSchema.parse({ cwd, path, selector: { commit } });
+}
+
+async function readRepositoryFileAtRevision(request: ReturnType<typeof repositoryFileReadRequest>, host: RepositoryFilesPullRequestHost) {
+  const read = ScmFileAtRevisionResponseSchema.parse(await host.executeScm('scm.file.read', request));
+  if (!read.success && read.errorCode !== 'not_found') {
+    throw Object.assign(new Error(read.error ?? read.errorCode), { code: read.errorCode });
+  }
+  return read.success ? Buffer.from(read.contentBase64, 'base64') : null;
+}
+
 /** Captures immutable before/after bytes for the caller's ordinary exact-input review. */
-export async function prepareRepositoryFilesPullRequest<TContent extends string | null>(input: RepositoryFilesPullRequestInput<TContent>,
+export async function prepareRepositoryFilesPullRequest<TContent extends ScmRepositoryFileContentV1>(input: RepositoryFilesPullRequestInput<TContent>,
   host: RepositoryFilesPullRequestHost): Promise<RepositoryFilesPullRequestReview<TContent>> {
   const requests = input.files.map((file) => ({
     file,
-    request: ScmFileAtRevisionRequestSchema.parse({ cwd: input.cwd, path: file.path, selector: { commit: input.baseCommit } }),
+    request: repositoryFileReadRequest(input.cwd, input.baseCommit, file.path),
   }));
   const files = new Array<RepositoryFilesPullRequestReview<TContent>['files'][number]>(requests.length);
   if (requests.length === 0) return { ...input, files };
@@ -78,11 +106,7 @@ export async function prepareRepositoryFilesPullRequest<TContent extends string 
       nextIndex = index + 1;
       const { file, request } = requests[index]!;
       try {
-        const read = ScmFileAtRevisionResponseSchema.parse(await host.executeScm('scm.file.read', request));
-        if (!read.success && read.errorCode !== 'not_found') {
-          throw Object.assign(new Error(read.error ?? read.errorCode), { code: read.errorCode });
-        }
-        const bytes = read.success ? Buffer.from(read.contentBase64, 'base64') : null;
+        const bytes = await readRepositoryFileAtRevision(request, host);
         files[index] = {
           path: request.path,
           content: file.content,
@@ -105,8 +129,9 @@ export async function prepareRepositoryFilesPullRequest<TContent extends string 
 }
 
 /** SCM owns the worktree, scoped commit, push and PR. The caller owns admission and review. */
-export async function openRepositoryFilesPullRequest(review: RepositoryFilesPullRequestReview,
-  host: RepositoryFilesPullRequestHost, continuation?: RepositoryFilesPullRequestPartial): Promise<RepositoryFilesPullRequestResult> {
+export async function openRepositoryFilesPullRequest(review: RepositoryFilesPullRequestReview<ScmRepositoryFileContentV1>,
+  host: RepositoryFilesPullRequestHost, continuation?: Pick<RepositoryFilesPullRequestPartial, 'worktree' | 'headCommit' | 'writtenPaths' | 'pullRequest'>,
+  options?: Readonly<{ requireFreshWorktree: true; reportLeftover(path: string): void }>): Promise<RepositoryFilesPullRequestResult> {
   let worktree: Worktree | undefined;
   let headCommit = continuation?.headCommit;
   let pullRequest = continuation?.pullRequest;
@@ -123,6 +148,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
       if (!created.success) return partial(created.errorCode ?? 'COMMAND_FAILED');
       worktree = { path: created.worktreePath, branchName: created.branchName };
       reused = created.reused;
+      if (options?.requireFreshWorktree && reused && !continuation) return partial('CONFLICTING_WORKTREE');
       // A public continuation cannot grant an arbitrary filesystem destination.
       if (continuation?.worktree && (continuation.worktree.path !== worktree.path
         || continuation.worktree.branchName !== worktree.branchName)) return partial('CONFLICTING_WORKTREE');
@@ -130,10 +156,15 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
     if (headCommit) {
       const status = ScmStatusSnapshotResponseSchema.parse(await host.executeScm('scm.status.snapshot', { cwd: worktree.path }));
       if (!status.success || status.snapshot?.branch.headOid !== headCommit) return partial('COMMIT_HEAD_CHANGED');
-      const captured = await prepareRepositoryFilesPullRequest({ ...review, cwd: worktree.path, baseCommit: headCommit }, host);
-      if (captured.files.some(file => file.before !== file.content)) return partial('FILE_CHANGED');
+      if (!options) {
+        const captured = await prepareRepositoryFilesPullRequest({ ...review, cwd: worktree.path, baseCommit: headCommit }, host);
+        if (captured.files.some(file => file.expectedHash !== repositoryFileContentHash(file.content))) return partial('FILE_CHANGED');
+      }
     }
     if (!headCommit) {
+      stage = 'commit';
+      const identityError = await host.checkCommitIdentity?.(worktree.path);
+      if (identityError) return partial(identityError);
       stage = 'write';
       if (review.files.length > 0) {
         const worktreePath = worktree.path;
@@ -167,7 +198,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
             try {
               if (file.content === null) {
                 // Only the owned worktree at the reviewed immutable base is changed.
-                if (file.before !== null && !writtenPaths.has(file.path)) {
+                if (file.expectedHash !== null && !writtenPaths.has(file.path)) {
                   const removed = FilesystemMutationOutputSchema.parse(await host.deleteFile({ rootPath: worktreePath,
                     path: file.path, recursive: false }));
                   if (!removed.success) {
@@ -178,11 +209,12 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
               } else {
                 // Git can materialize bytes different from the reviewed blob (such as CRLF).
                 // The owned checkout supplies the base; retries of our own writes use exact bytes.
+                const bytes = repositoryFileBytes(file.content);
                 const expectation = writtenPaths.has(file.path)
-                  ? { expectedHash: createHash('sha256').update(file.content, 'utf8').digest('hex') }
+                  ? { expectedHash: createHash('sha256').update(bytes).digest('hex') }
                   : file.expectedHash === null ? { expectedHash: null } : {};
                 const written = FilesystemWriteFileOutputSchema.parse(await host.writeFile({ rootPath: worktreePath,
-                  path: file.path, content: Buffer.from(file.content, 'utf8').toString('base64'), ...expectation }));
+                  path: file.path, content: bytes.toString('base64'), ...expectation }));
                 if (!written.success) {
                   recordFailure(index, written.errorCode ?? 'file_replace_failed');
                   return;
@@ -215,6 +247,25 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
     }
     if (!pullRequest) {
       stage = 'pullRequest';
+      // A caller-supplied continuation attests no effects on its own. Check the
+      // published commit against the exact base and files approved for this Action.
+      if (options) {
+        const [history, changes, captured] = await Promise.all([
+          host.executeScm('scm.log.list', { cwd: worktree.path, limit: 1, revisionRange: {
+            kind: 'revisionRange', baseOid: review.baseCommit, headOid: headCommit,
+          } }).then(value => ScmLogListResponseSchema.parse(value)),
+          host.executeScm('scm.diff.commit', { cwd: worktree.path, commit: headCommit })
+            .then(value => ScmDiffCommitResponseSchema.parse(value)),
+          prepareRepositoryFilesPullRequest({ ...review, cwd: worktree.path, baseCommit: headCommit }, host),
+        ]);
+        if (!history.success || history.revisionRange?.graphRelation !== 'forward'
+          || !history.revisionRange.historyComplete || history.revisionRange.totalCount !== 1
+          || history.entries?.[0]?.sha !== headCommit) return partial('COMMIT_HEAD_CHANGED');
+        const approved = new Set(review.files.map(file => file.path));
+        const changed = parseScmPatchPaths(changes.diff ?? '');
+        if (!changes.success || changed.length === 0 || changed.some(path => !approved.has(path))
+          || captured.files.some(file => file.expectedHash !== repositoryFileContentHash(file.content))) return partial('FILE_CHANGED');
+      }
       // openOrReuse already owns branch publication and exact head/base reuse.
       const opened = ScmPullRequestOpenOrReuseResponseSchema.parse(await host.executeScm('scm.pullRequest.openOrReuse', {
         cwd: worktree.path, base: review.baseBranch, head: worktree.branchName, title: review.title,
@@ -229,6 +280,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
         cwd: review.cwd, worktreePath: worktree.path, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
       }));
       if (!removed.success) {
+        options?.reportLeftover(worktree.path);
         logger.warnLocalFile('[SCM] Repository files pull request worktree cleanup failed', {
           step: 'scm_worktree_remove',
           failureCause: projectActionFailureCauseV1(
@@ -238,6 +290,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
         });
       }
     } catch (error) {
+      options?.reportLeftover(worktree.path);
       logger.warnLocalFile('[SCM] Repository files pull request worktree cleanup failed', {
         step: 'scm_worktree_remove',
         failureCause: projectActionFailureCauseV1(error, 'scm.pull_request.cleanup'),
@@ -246,5 +299,123 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
     return { kind: 'pullRequest', pullRequest, headCommit, branchName: worktree.branchName };
   } catch (error) {
     return partial(error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'invalid_action_output');
+  }
+}
+
+/** Preflight the entire reviewed list before invoking any of the existing guarded effects. */
+export async function commitRepositoryFilesOnCurrentBranch(
+  request: ScmRepositoryFilesCurrentBranchInputV1,
+  host: RepositoryFilesPullRequestHost,
+  filesystem: WriteFileHandlerDeps,
+  signal?: AbortSignal,
+): Promise<RepositoryFilesPullRequestPartial | { kind: 'commit'; branchName: string; headCommit: string }> {
+  const writtenPaths: string[] = [];
+  let stage: 'write' | 'commit' = 'write';
+  const refused = (errorCode: string, headCommit?: string): RepositoryFilesPullRequestPartial => ({
+    kind: 'partial', stage, errorCode, writtenPaths, ...(headCommit ? { headCommit } : {}),
+  });
+  const { cwd, baseCommit, baseBranch, files, title } = request;
+  const source = currentWorkspaceSource();
+  const api = workspacePathApi(cwd);
+  try {
+    const includesRemoval = files.some(({ content }) => content === null);
+    const status = ScmStatusSnapshotResponseSchema.parse(await host.executeScm('scm.status.snapshot', {
+      cwd, operationStateVersion: 1, ...(includesRemoval ? {} : { detail: 'summary' }),
+    }));
+    if (!status.success) return refused(status.errorCode ?? 'COMMAND_FAILED');
+    const snapshot = status.snapshot;
+    if (!snapshot?.repo.rootPath || !canonicalAbsolutePathsEqual(
+      await source.realpath(snapshot.repo.rootPath), await source.realpath(cwd),
+    )) return refused('INVALID_PATH');
+    if (snapshot.repo.mode !== '.git') return refused('FEATURE_UNSUPPORTED');
+    if (snapshot.branch.detached || snapshot.branch.head !== baseBranch || snapshot.branch.headOid !== baseCommit) {
+      return refused('COMMIT_HEAD_CHANGED');
+    }
+    if (snapshot.hasConflicts || snapshot.operationState) return refused('BRANCH_OPERATION_IN_PROGRESS');
+
+    const changedPaths = new Set(snapshot.entries.flatMap(entry =>
+      entry.previousPath ? [entry.path.toLowerCase(), entry.previousPath.toLowerCase()] : [entry.path.toLowerCase()]));
+    const commitPaths: string[] = [];
+    const prepared: Array<{
+      path: string; destPath: string; expectedHash: string | null; bytes: Buffer | null;
+    }> = [];
+    for (const { path, expectedHash, content } of files) {
+      signal?.throwIfAborted();
+      const resolved = authorizeFilesystemPathWithinRoot({ rootPath: cwd, targetPath: path,
+        defaultDirectory: filesystem.workingDirectory, accessPolicy: filesystem.accessPolicy });
+      if (!resolved.valid) return refused(resolved.errorCode);
+      // A scoped Git commit can accept directory pathspecs. The reviewed operands
+      // are regular files and may never resolve to a different entry through links.
+      let ancestor = cwd;
+      const segments = path.split('/');
+      for (const [index, segment] of segments.entries()) {
+        ancestor = api.join(ancestor, segment);
+        const stat = await source.lstat(ancestor).catch(error => {
+          if (readActionErrorCodeV1(error) === 'ENOENT') return null;
+          throw error;
+        });
+        if (!stat) break;
+        if (index === segments.length - 1 ? !stat.isFile() : !stat.isDirectory()) return refused('INVALID_PATH');
+      }
+      const bytes = content === null ? null : repositoryFileBytes(content);
+      if (bytes && bytes.byteLength > readInlineFilesystemWriteLimit()) return refused('too_large');
+      if (source.kind === 'local') checkFileWriteExpectation(resolved.resolvedPath, expectedHash);
+      else {
+        const observed = await hashWorkspaceFile({ filePath: resolved.resolvedPath }).then(
+          digest => digest.slice('sha256:'.length),
+          error => {
+            if (readActionErrorCodeV1(error) === 'ENOENT') return null;
+            throw error;
+          },
+        );
+        if (observed !== expectedHash) {
+          return refused(expectedHash === null ? 'expected_file_absent' : observed === null ? 'expected_file_missing' : 'hash_mismatch');
+        }
+      }
+      const needsWrite = (bytes === null ? null : createHash('sha256').update(bytes).digest('hex')) !== expectedHash;
+      if (bytes === null || !needsWrite) {
+        if (bytes === null && changedPaths.has(path.toLowerCase())) return refused('FILE_CHANGED');
+        const baseBytes = await readRepositoryFileAtRevision(repositoryFileReadRequest(cwd, baseCommit, path), host);
+        if (bytes === null) {
+          if (!baseBytes || createHash('sha256').update(baseBytes).digest('hex') !== expectedHash) return refused('FILE_CHANGED');
+        } else if (baseBytes?.equals(bytes)) {
+          continue;
+        }
+      }
+      commitPaths.push(path);
+      if (needsWrite) prepared.push({ path, destPath: resolved.resolvedPath, expectedHash, bytes });
+    }
+    if (!commitPaths.length) {
+      stage = 'commit';
+      return refused('COMMIT_EMPTY');
+    }
+    const commit = ScmCommitCreateRequestSchema.safeParse({
+      cwd, message: title, expectedHeadOid: baseCommit, expectedRef: `refs/heads/${baseBranch}`,
+      scope: { kind: 'paths', include: commitPaths },
+    });
+    if (!commit.success) return refused('INVALID_REQUEST');
+
+    stage = 'commit';
+    const identityError = await host.checkCommitIdentity?.(cwd);
+    if (identityError) return refused(identityError);
+    stage = 'write';
+    for (const { path, destPath, expectedHash, bytes } of prepared) {
+      signal?.throwIfAborted();
+      const result = bytes === null
+        ? await source.replaceFile({ destPath, expectation: expectedHash, source: { kind: 'absent' } })
+        : FilesystemWriteFileOutputSchema.parse(await host.writeFile({ rootPath: cwd, path,
+          expectedHash, content: bytes.toString('base64') }));
+      if (!result.success) return refused(result.errorCode ?? 'file_replace_failed');
+      writtenPaths.push(path);
+    }
+
+    stage = 'commit';
+    const committed = ScmCommitCreateResponseSchema.parse(await host.executeScm('scm.commit.create', commit.data));
+    const headCommit = committed.publication?.state === 'published' ? committed.publication.candidateOid : undefined;
+    if (!committed.success) return refused(committed.errorCode ?? 'COMMAND_FAILED', headCommit);
+    if (!headCommit) return refused('COMMAND_OUTCOME_UNKNOWN');
+    return { kind: 'commit', branchName: baseBranch, headCommit };
+  } catch (error) {
+    return refused(readActionErrorCodeV1(error) ?? 'invalid_action_output');
   }
 }

@@ -19,6 +19,7 @@ export type PageChangesCopy = Readonly<{
     valueBodyReady: string;
     notInApp: string;
     noAddress: string;
+    noDomain: string;
     whichPage: string;
     whichPageEdit: string;
     searchPage: string;

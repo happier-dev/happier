@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { randomBytes } from 'node:crypto';
 import {
   appendFile,
@@ -17,6 +18,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildExternalSessionStatusDemandReplaceV1,
   buildConnectedServiceCredentialRecord,
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   decideExternalSessionTranscriptRefreshApplicationV1,
   EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
   ExternalSessionTranscriptInvalidationV1Schema,
@@ -26,6 +29,12 @@ import {
   type ExternalAgentObservationSnapshotV1,
   type ExternalSessionTranscriptInvalidationV1,
 } from '@happier-dev/protocol';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { resolvePublishedMachineEncryptionContext } from '../../../../apps/cli/src/api/machine/machineDataEncryptionKey';
+import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
+import type { TestAuth } from '../../src/testkit/auth';
+import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import {
   replaceTestDaemonWithoutStoppingSessions,
@@ -65,6 +74,7 @@ import {
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import {
   createDataKeyRpcClient,
+  createTestAccountMachineRpcClient,
   createEncryptedRpcClient,
   unwrapDataKeyRpcResult,
 } from '../../src/testkit/syntheticAgent/rpcClient';
@@ -73,12 +83,13 @@ import { fetchJson } from '../../src/testkit/http';
 import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
 
 const PLUGIN_ID = 'acme.external-session-live';
-const AGENT_ID = 'fixture-agent';
+const AGENT_LOCAL_ID = 'fixture-agent';
+const AGENT_ID = buildQualifiedPluginContributionKey({ pluginId: PLUGIN_ID, localId: AGENT_LOCAL_ID });
 const REMOTE_SESSION_ID = 'fixture-live-remote';
 const SOURCE = Object.freeze({ kind: 'fixtureLive' });
 const EXPECTED_OBSERVATION_IDENTITY = Object.freeze({
   pluginId: PLUGIN_ID,
-  agentId: AGENT_ID,
+  agentId: AGENT_LOCAL_ID,
   sourceKind: SOURCE.kind,
 });
 const suiteDbProvider = resolveTestDbProvider(process.env, {
@@ -133,6 +144,7 @@ async function writeConnectedCodexCredential(params: Readonly<{
   serverBaseUrl: string;
   token: string;
   machineKey: Uint8Array;
+  expectedCredentialRevision: string | null;
 }>): Promise<string> {
   const now = Date.now();
   const record = buildConnectedServiceCredentialRecord({
@@ -175,6 +187,7 @@ async function writeConnectedCodexCredential(params: Readonly<{
       },
       body: JSON.stringify({
         sealed: { format: 'account_scoped_v1', ciphertext },
+        expectedCredentialRevision: params.expectedCredentialRevision,
         metadata: {
           kind: 'oauth',
           providerEmail: oauth.providerEmail,
@@ -210,7 +223,6 @@ async function requestConnectedCodexStatusReconciliation(params: Readonly<{
       machineId: params.machineId,
       sessionId: params.sessionId,
       agentId: 'codex',
-      providerId: 'codex',
       remoteSessionId: params.remoteSessionId,
       source: {
         kind: 'codexHome',
@@ -254,6 +266,44 @@ function readTranscriptInvalidations(
     );
     return parsed.success ? [parsed.data] : [];
   });
+}
+
+async function readPublishedMachineRpcKey(params: Readonly<{
+  serverUrl: string;
+  auth: TestAuth;
+  token: string;
+  machineId: string;
+}>): Promise<Uint8Array> {
+  const { serverUrl, auth, token, machineId } = params;
+  const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({
+    auth: { ...auth, token },
+    mode: 'dataKey',
+  }));
+  if (!credentials) throw new Error('Expected the signed-in test Account credentials');
+
+  const response = await fetchJson<{ machine?: unknown }>(`${serverUrl}/v1/machines/${encodeURIComponent(machineId)}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+      ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+    },
+  });
+  if (response.status !== 200) {
+    throw new Error(`Machine RPC bootstrap failed (${response.status})`);
+  }
+  const machine = MachinePublishedRowV1Schema.parse(response.data?.machine);
+  const context = await resolvePublishedMachineEncryptionContext({
+    credentials,
+    machineId,
+    expectedAccountMode: 'e2ee',
+    access: machine.access,
+    publishedDataEncryptionKey: machine.dataEncryptionKey,
+    installationId: machine.installationId,
+  });
+  if (context.encryptionMode !== 'e2ee' || context.encryptionVariant !== 'dataKey') {
+    throw new Error('Expected a data-key Machine RPC context');
+  }
+  return context.encryptionKey;
 }
 
 async function callRawEncryptedMachineRpc(params: Readonly<{
@@ -391,7 +441,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
     await writeInstrumentedExternalSessionLivePlugin({
       pluginRoot,
       pluginId: PLUGIN_ID,
-      agentId: AGENT_ID,
+      agentId: AGENT_LOCAL_ID,
       generation: 'generation-one',
       observationStatus: 'waiting',
       markerPath,
@@ -411,6 +461,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       testDir,
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
+      requireMachineControlReady: true,
     });
     await applyTrustedLocalPluginFixture({
       daemonPort: daemon.state.httpPort,
@@ -418,6 +469,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       pluginRoot,
       pluginId: PLUGIN_ID,
       interactionId: 'external-session-live-install',
+      awaitAccountAdmission: true,
     });
 
     const socketA = createUserScopedSocketCollector(
@@ -430,7 +482,12 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       timeoutMs: 20_000,
       context: 'account A live socket connected',
     });
-    const rpcA = createDataKeyRpcClient(socketA, accounts.accountA.machineKey);
+    const rpcA = createDataKeyRpcClient(socketA, await readPublishedMachineRpcKey({
+      serverUrl: server.baseUrl,
+      auth: accounts.accountA.auth,
+      token: seededA.token,
+      machineId: seededA.machineId,
+    }));
     const linkedA = await ensureLinkedPassiveExternalSession({
       machineId: seededA.machineId,
       agentId: AGENT_ID,
@@ -459,7 +516,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       if (
         snapshot?.status !== 'waiting'
         || snapshot.qualifiedLinkIdentity.agent.pluginId !== PLUGIN_ID
-        || snapshot.qualifiedLinkIdentity.agent.localId !== AGENT_ID
+        || snapshot.qualifiedLinkIdentity.agent.localId !== AGENT_LOCAL_ID
         || snapshot.qualifiedLinkIdentity.source.kind !== SOURCE.kind
         || typeof snapshot.observedAtMs !== 'number'
       ) {
@@ -509,7 +566,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
     await writeInstrumentedExternalSessionLivePlugin({
       pluginRoot,
       pluginId: PLUGIN_ID,
-      agentId: AGENT_ID,
+      agentId: AGENT_LOCAL_ID,
       generation: 'generation-two',
       observationStatus: 'working',
       markerPath,
@@ -614,7 +671,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       if (
         snapshot?.status !== 'working'
         || snapshot.qualifiedLinkIdentity.agent.pluginId !== PLUGIN_ID
-        || snapshot.qualifiedLinkIdentity.agent.localId !== AGENT_ID
+        || snapshot.qualifiedLinkIdentity.agent.localId !== AGENT_LOCAL_ID
         || snapshot.qualifiedLinkIdentity.source.kind !== SOURCE.kind
         || typeof snapshot.observedAtMs !== 'number'
         || snapshot.observedAtMs < reloadRequestedAtMs
@@ -712,12 +769,19 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       timeoutMs: 30_000,
       context: 'generation-two observers are fully retired before account rotation',
     });
-    await expect(readExternalSessionLiveObservationSnapshot({
+    const accountAObservationAfterStop = await readExternalSessionLiveObservationSnapshot({
       serverBaseUrl: server.baseUrl,
       token: accounts.accountA.auth.token,
       sessionId: linkedA.sessionId,
       machineKey: accounts.accountA.machineKey,
-    })).resolves.toEqual(accountAObservationAfterReloadPulse);
+    });
+    // The same status can be published once more before the daemon stops.
+    expect(accountAObservationAfterStop).toEqual({
+      // It was assigned inside the wait above, which TypeScript doesn't follow.
+      ...(accountAObservationAfterReloadPulse as ExternalAgentObservationSnapshotV1),
+      observedAtMs: expect.any(Number),
+      expiresAtMs: expect.any(Number),
+    });
     socketA.close();
     sockets.splice(sockets.indexOf(socketA), 1);
 
@@ -730,6 +794,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       testDir,
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
+      requireMachineControlReady: true,
     });
     const socketB = createUserScopedSocketCollector(
       server.baseUrl,
@@ -741,7 +806,12 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       timeoutMs: 20_000,
       context: 'account B live socket connected',
     });
-    const rpcB = createDataKeyRpcClient(socketB, accounts.accountB.machineKey);
+    const rpcB = createDataKeyRpcClient(socketB, await readPublishedMachineRpcKey({
+      serverUrl: server.baseUrl,
+      auth: accounts.accountB.auth,
+      token: seededB.token,
+      machineId: seededB.machineId,
+    }));
     const linkedB = await ensureLinkedPassiveExternalSession({
       machineId: seededB.machineId,
       agentId: AGENT_ID,
@@ -791,7 +861,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       if (
         snapshot?.status !== 'working'
         || snapshot.qualifiedLinkIdentity.agent.pluginId !== PLUGIN_ID
-        || snapshot.qualifiedLinkIdentity.agent.localId !== AGENT_ID
+        || snapshot.qualifiedLinkIdentity.agent.localId !== AGENT_LOCAL_ID
         || snapshot.qualifiedLinkIdentity.source.kind !== SOURCE.kind
         || typeof snapshot.observedAtMs !== 'number'
       ) {
@@ -842,7 +912,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       token: accounts.accountA.auth.token,
       sessionId: linkedA.sessionId,
       machineKey: accounts.accountA.machineKey,
-    })).resolves.toEqual(accountAObservationAfterReloadPulse);
+    })).resolves.toEqual(accountAObservationAfterStop);
 
     const steadyStateEvents =
       await readExternalSessionLiveLifecycleMarkerEvents(markerPath);
@@ -911,6 +981,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       serverBaseUrl: server.baseUrl,
       token: accountA.auth.token,
       machineKey: accountA.machineKey,
+      expectedCredentialRevision: null,
     });
     const initialCredentialRevision = credentialRevision;
 
@@ -956,6 +1027,10 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       HAPPIER_WEBAPP_URL: server.baseUrl,
       HAPPIER_DISABLE_CAFFEINATE: '1',
       HAPPIER_VARIANT: 'dev',
+      // Exercise credential removal and restoration with the synthetic Account
+      // credential. It cannot be refreshed or queried against the vendor.
+      HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0',
+      HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '0',
     };
     daemon = await startTestDaemon({
       testDir,
@@ -963,17 +1038,11 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       env: daemonEnv,
     });
 
-    const socket = createUserScopedSocketCollector(
-      server.baseUrl,
-      accountA.auth.token,
-    );
-    sockets.push(socket);
-    socket.connect();
-    await waitFor(() => socket.isConnected(), {
-      timeoutMs: 20_000,
-      context: 'credential-removal account socket connected',
+    const rpc = createTestAccountMachineRpcClient({
+      auth: accountA.auth,
+      token: seeded.token,
+      serverUrl: server.baseUrl,
     });
-    const rpc = createDataKeyRpcClient(socket, accountA.machineKey);
     const linkedSession = await ensureLinkedPassiveExternalSession({
       machineId: seeded.machineId,
       agentId: 'codex',
@@ -992,6 +1061,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       serverBaseUrl: server.baseUrl,
       token: accountA.auth.token,
       machineKey: accountA.machineKey,
+      expectedCredentialRevision: credentialRevision,
     });
     expect(credentialRevision).not.toBe(initialCredentialRevision);
     const credentialRotationCompletedAtMs = Date.now();
@@ -1096,6 +1166,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       serverBaseUrl: server.baseUrl,
       token: accountA.auth.token,
       machineKey: accountA.machineKey,
+      expectedCredentialRevision: null,
     });
     expect(credentialRevision).toMatch(/^csr_/);
     expect(credentialRevision).not.toBe(initialCredentialRevision);
@@ -1162,7 +1233,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
     await writeInstrumentedExternalSessionLivePlugin({
       pluginRoot,
       pluginId: PLUGIN_ID,
-      agentId: AGENT_ID,
+      agentId: AGENT_LOCAL_ID,
       generation: 'qa-st6-generation',
       observationStatus: 'working',
       markerPath,
@@ -1182,6 +1253,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       testDir,
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
+      requireMachineControlReady: true,
     });
     await applyTrustedLocalPluginFixture({
       daemonPort: daemon.state.httpPort,
@@ -1189,6 +1261,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       pluginRoot,
       pluginId: PLUGIN_ID,
       interactionId: 'external-session-qa-st6-install',
+      awaitAccountAdmission: true,
     });
 
     const uiSocket = createUserScopedSocketCollector(
@@ -1201,7 +1274,12 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       timeoutMs: 20_000,
       context: 'QA-ST-6 isolated UI socket connected',
     });
-    const rpc = createDataKeyRpcClient(uiSocket, accountA.machineKey);
+    const rpc = createDataKeyRpcClient(uiSocket, await readPublishedMachineRpcKey({
+      serverUrl: server.baseUrl,
+      auth: accountA.auth,
+      token: seeded.token,
+      machineId: seeded.machineId,
+    }));
     const durable = await ensureLinkedPassiveExternalSession({
       machineId: seeded.machineId,
       agentId: AGENT_ID,
@@ -1360,6 +1438,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
       originalDaemon: daemon,
+      requireMachineControlReady: true,
     });
     retiredDaemon = daemon;
     daemon = replacementState;
@@ -1403,10 +1482,12 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       generation: 'qa-st6-generation',
     }));
 
-    const rpcAfterReplacement = createDataKeyRpcClient(
-      uiSocket,
-      accountA.machineKey,
-    );
+    const rpcAfterReplacement = createDataKeyRpcClient(uiSocket, await readPublishedMachineRpcKey({
+      serverUrl: server.baseUrl,
+      auth: accountA.auth,
+      token: seeded.token,
+      machineId: seeded.machineId,
+    }));
     expect(asRecord(unwrapDataKeyRpcResult(
       await rpcAfterReplacement.call(
         `${seeded.machineId}:`
@@ -1706,7 +1787,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
     await writeInstrumentedExternalSessionLivePlugin({
       pluginRoot,
       pluginId: PLUGIN_ID,
-      agentId: AGENT_ID,
+      agentId: AGENT_LOCAL_ID,
       generation: 'j9-generation',
       observationStatus: 'working',
       markerPath,
@@ -1728,6 +1809,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       testDir,
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
+      requireMachineControlReady: true,
     });
     await applyTrustedLocalPluginFixture({
       daemonPort: daemon.state.httpPort,
@@ -1735,6 +1817,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       pluginRoot,
       pluginId: PLUGIN_ID,
       interactionId: 'external-session-j9-install',
+      awaitAccountAdmission: true,
     });
 
     const ownerSocket = createUserScopedSocketCollector(
@@ -1756,10 +1839,13 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       },
     );
 
-    const ownerRpc = createDataKeyRpcClient(
-      ownerSocket,
-      accounts.accountA.machineKey,
-    );
+    const ownerMachineKey = await readPublishedMachineRpcKey({
+      serverUrl: server.baseUrl,
+      auth: accounts.accountA.auth,
+      token: seeded.token,
+      machineId: seeded.machineId,
+    });
+    const ownerRpc = createDataKeyRpcClient(ownerSocket, ownerMachineKey);
     const linked = await ensureLinkedPassiveExternalSession({
       machineId: seeded.machineId,
       agentId: AGENT_ID,
@@ -1843,6 +1929,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       testDir,
       happyHomeDir: daemonHomeDir,
       env: daemonEnv,
+      requireMachineControlReady: true,
     });
     await waitFor(async () => (
       await readExternalSessionLiveLifecycleMarkerEvents(markerPath)
@@ -1869,10 +1956,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
           'J9 fresh owner client re-authenticated and outsider remained connected',
       },
     );
-    const reconnectedOwnerRpc = createDataKeyRpcClient(
-      reconnectedOwnerSocket,
-      accounts.accountA.machineKey,
-    );
+    const reconnectedOwnerRpc = createDataKeyRpcClient(reconnectedOwnerSocket, ownerMachineKey);
 
     const reconnectAttachEnvelope = await reconnectedOwnerRpc.call(
       `${seeded.machineId}:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_ATTACH}`,
@@ -1928,7 +2012,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
 
     const firstSecureRead = await callRawEncryptedMachineRpc({
       socket: reconnectedOwnerSocket,
-      machineKey: accounts.accountA.machineKey,
+      machineKey: ownerMachineKey,
       method:
         `${seeded.machineId}:`
         + RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER,
@@ -2003,7 +2087,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
     }
     const currentSecureRead = await callRawEncryptedMachineRpc({
       socket: reconnectedOwnerSocket,
-      machineKey: accounts.accountA.machineKey,
+      machineKey: ownerMachineKey,
       method:
         `${seeded.machineId}:`
         + RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER,

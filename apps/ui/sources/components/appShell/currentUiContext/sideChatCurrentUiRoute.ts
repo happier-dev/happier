@@ -54,13 +54,13 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
     recordPin?: SideChatCurrentUiRouteV1['recordPin'];
     preserveExistingRecordPin?: boolean;
     reclaim?: boolean;
-    reconnectFromRendererId?: string;
+    reconnectFromRenderers?: ReadonlySet<string>;
     isCallerCurrent?: () => boolean;
 }>): Promise<SideChatRouteClaimResult> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     const rendererId = readSideChatRendererId();
-    const { reconnectFromRendererId } = input;
-    const replacingRenderer = input.reclaim === true || reconnectFromRendererId !== undefined;
+    const { reconnectFromRenderers } = input;
+    const replacingRenderer = input.reclaim === true || reconnectFromRenderers !== undefined;
     if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input) || (replacingRenderer && !rendererId)) {
         return { status: 'unavailable', reason: 'route_claim_unavailable' };
     }
@@ -77,7 +77,7 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
                 return metadata;
             }
             if (previous?.rendererId !== rendererId && (
-                reconnectFromRendererId !== undefined ? previous?.rendererId !== reconnectFromRendererId : previous && !replacingRenderer
+                reconnectFromRenderers !== undefined ? (!previous?.rendererId || !reconnectFromRenderers.has(previous.rendererId)) : previous && !replacingRenderer
             )) {
                 result = { status: 'unavailable', reason: 'route_claim_refused' };
                 return metadata;

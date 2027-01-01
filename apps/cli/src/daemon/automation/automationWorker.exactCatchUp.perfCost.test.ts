@@ -125,7 +125,6 @@ describe('#67a: automationWorker exact catchUp foreign-scope selectivity', () =>
         res.end(JSON.stringify({
           assignments: [],
           settings: { maxActiveRunsPerMachine: 3 },
-          legacyBackfillPending: false,
         }));
         return;
       }
@@ -326,7 +325,6 @@ describe('#67a: automationWorker exact catchUp foreign-scope selectivity', () =>
         res.end(JSON.stringify({
           assignments: [],
           settings: { maxActiveRunsPerMachine: 3 },
-          legacyBackfillPending: false,
         }));
         return;
       }

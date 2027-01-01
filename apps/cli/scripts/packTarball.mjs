@@ -1057,6 +1057,16 @@ export async function packTarball(options = {}) {
         packageRoot: snapshotRoot,
         mode: staging.mode,
       });
+      const registryGenerator = resolve(sourceRepoRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts');
+      if (fs.existsSync(registryGenerator)) {
+        const publication = spawnSync(process.execPath, [
+          '--conditions=happier-source', '--experimental-strip-types',
+          '--import', resolve(sourceRepoRoot, 'packages/cli-common/registerSourceRuntime.mjs'),
+          registryGenerator, '--packaged-registry-root', snapshotRoot,
+        ], { cwd: sourceRepoRoot, env: heldLockEnv, stdio: 'inherit' });
+        if (publication.error) throw publication.error;
+        if (publication.status !== 0) throw new Error('[pack-tarball] Could not publish the bundled contribution registry');
+      }
       await assertInputCurrentness({ packageRoot });
     }, {
       startDir: packageRoot,

@@ -12,9 +12,13 @@ import {
 } from './apiPairingAuth';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 
 const endpointFetchMock = vi.hoisted(() => vi.fn());
-const requestedPublicKey = encodeBase64(new Uint8Array(32).fill(8));
+const requestedPublicKey = encodeBase64(
+    (await createHomeEnrollmentTokenRecipient(length => new Uint8Array(length).fill(8))).publicKey,
+    'base64',
+);
 const bindingProof = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
 
 const homes = createHomeGovernanceHarness();

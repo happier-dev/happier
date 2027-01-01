@@ -8,7 +8,9 @@ import { readDeploymentInsightsPath } from '@/components/projects/deployments/de
 import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { reviewTriageRouteV1 } from '@happier-dev/triage-protocol/v1';
 
-import { createInboxItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
+import { readAccountNoticeListItems } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+
+import { createInboxItemRoute, createInboxNoticeListItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
 
 describe('Home-qualified Inbox focus', () => {
     it('opens Review attention on the canonical Review Artifact in the notice Home', () => {
@@ -33,6 +35,14 @@ describe('Home-qualified Inbox focus', () => {
         expect(resolveInboxItemPageRoute(focus, { notice })).toBe(href);
     });
 
+    it.each(['noticed', 'recovered'] as const)('opens a shared Check %s notice on its Chart without a Run or value', event => {
+        const { header } = createAccountNoticeArtifactFixture({ header: { page: undefined, type: 'update' } });
+        const notice = { ...header, source: { kind: 'host', topic: 'shared_chart_check', event, occurredAtMs: 42,
+            chartRef: { artifactId: 'chart-17' } } } as const;
+        const route = resolveInboxItemPageRoute({ kind: 'notice', serverId: 'chart-home', id: 'notice' }, { notice });
+        expect(route).toBe('/plugins/happier.analytics-views/saved-view-detail/chart-17?serverId=chart-home');
+    });
+
     it('opens the saved round on the authorizing Home, Environment and version key', () => {
         const source = { kind: 'host', topic: 'deployment_version_result' } as const;
         const page = { kind: 'host', page: 'deployment_version_result', versionKey: 'offer%/new', round: 2,
@@ -47,6 +57,10 @@ describe('Home-qualified Inbox focus', () => {
             kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'tests',
             key: 'offer%/new', round: 2,
         });
+        // A step of a flag that went back by itself has no test to open.
+        const back = createAccountNoticeArtifactFixture({ header: { source: { ...source, warning: 'stepGuardRestored' }, page, type: 'update' } }).header;
+        expect(readDeploymentInsightsPath(new URL(resolveInboxItemPageRoute(focus, { notice: back }), 'https://happier.test').searchParams.get('deploymentInsights') ?? ''))
+            .toEqual({ kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'flags', key: 'offer%/new' });
         expect(resolveInboxItemPageRoute({ ...focus, serverId: 'other-home' }, { notice: header })).toContain('/inbox?item=');
         expect(AccountNoticeArtifactBodyV1Schema.safeParse({ v: 1, source, type: 'decision', resolved: false,
             page: { ...page, round: 0 } }).success).toBe(false);
@@ -64,6 +78,22 @@ describe('Home-qualified Inbox focus', () => {
         expect(url.searchParams.get('serverId')).toBe('home');
         expect(readDeploymentInsightsPath(url.searchParams.get('deploymentInsights') ?? '')).toEqual({
             kind: 'environment', projectSourceId: 'source', environmentId: 'production', lens: 'flags', key: 'offer%/new',
+        });
+        expect(resolveInboxItemPageRoute({ ...focus, serverId: 'other-home' }, { notice: header })).toContain('/inbox?item=');
+    });
+
+    it('links the asker to their own change on the correct Home', () => {
+        const { header } = createAccountNoticeArtifactFixture({ header: {
+            source: { kind: 'host', topic: 'deployment_version_answer' }, type: 'update',
+            page: { kind: 'host', page: 'deployment_version_answer', versionKey: 'offer%/new', deciderAccountId: 'nora',
+                environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'test-env' } },
+        } });
+        const focus = { kind: 'notice', serverId: 'home', id: 'notice-1' } as const;
+        const url = new URL(resolveInboxItemPageRoute(focus, { notice: header }), 'https://happier.test');
+        expect(url.pathname).toBe('/deployments/source');
+        expect(url.searchParams.get('serverId')).toBe('home');
+        expect(readDeploymentInsightsPath(url.searchParams.get('deploymentInsights') ?? '')).toEqual({
+            kind: 'environment', projectSourceId: 'source', environmentId: 'test-env', lens: 'tests', key: 'offer%/new',
         });
         expect(resolveInboxItemPageRoute({ ...focus, serverId: 'other-home' }, { notice: header })).toContain('/inbox?item=');
     });
@@ -142,6 +172,22 @@ describe('Home-qualified Inbox focus', () => {
         expect(resolveInboxItemPageRoute(focus))
             .toBe('/workflows/runs/same-run?target=occurrence&automationId=same-automation&serverId=home-b');
     });
+    it('opens a private list notice in the Inbox and its exact original Discussion item', () => {
+        const source = { kind: 'host', topic: 'notify_me', actionRequestId: 'request-1' } as const;
+        const listItem = { id: 'target/row', fields: { question: 'Private request' }, answered: false, open: {
+            kind: 'discussion', discussion: { serverId: 'original:home', discussionId: 'source/thread' }, messageId: 'target/row',
+        } } as const;
+        const artifact = createAccountNoticeArtifactFixture({ header: { source, page: undefined }, body: JSON.stringify({
+            v: 1, source, type: 'update', resolved: false, listItems: [listItem],
+        }) });
+        expect(resolveInboxNoticePageRoute(artifact.id, artifact.header, 'notice-home')).toContain('/inbox?item=');
+        expect(readAccountNoticeListItems(artifact, 'different-account')).toBeUndefined();
+        const items = readAccountNoticeListItems(artifact, artifact.ownerAccountId);
+        expect(items).toEqual([listItem]);
+        const itemRoute = createInboxNoticeListItemRoute(items![0]!);
+        const focus = readInboxItemFocus(itemRoute.params.item)!;
+        expect(resolveInboxItemPageRoute(focus)).toBe('/discussions/source%2Fthread?serverId=original%3Ahome&messageId=target%2Frow');
+    });
     it('opens the same qualified committed Discussion root as the Doc', () => {
         const focus = { kind: 'discussion', serverId: 'saved-home', id: 'same-thread', messageId: 'saved-root' } as const;
         const route = createInboxItemRoute(focus);
@@ -158,6 +204,14 @@ describe('Home-qualified Inbox focus', () => {
         const url = new URL(route, 'https://happier.test');
         expect(url.pathname).toBe('/discussions/thread');
         expect(Object.fromEntries(url.searchParams)).toEqual({ serverId: 'home', messageId: 'reply', canvasArtifactId: 'studio-kit' });
+    });
+    it('opens a Task comment at that exact comment on its Task', () => {
+        const entry = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
+            collisionScope: 'personal', entryId: 'paint' };
+        const focus = { kind: 'discussion', serverId: 'home', id: 'thread', messageId: 'reply/1' } as const;
+        const url = new URL(resolveInboxItemPageRoute(focus, { discussionAnchor: { kind: 'task', entry } }), 'https://happier.test');
+        expect(url.pathname).toMatch(/^\/plugins\/happier\.triage\//);
+        expect(url.searchParams.get('commentId')).toBe('reply/1');
     });
     it('round-trips an existing positive source jumpSeq anchor without inventing an anchor for missing context', () => {
         const focus = { kind: 'session', serverId: 'home-a', id: 'session-a', jumpSeq: 18 } as const;

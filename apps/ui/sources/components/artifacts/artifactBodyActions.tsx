@@ -8,6 +8,7 @@ export type ArtifactBodyActions = Readonly<{
   /** `null`: the body has no download of its own (a page is saved from the row). */
   download: (() => void) | null;
   downloading: boolean;
+  previousPictureMayRemain?: true;
 }>;
 
 type Publish = (actions: ArtifactBodyActions | null) => void;

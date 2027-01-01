@@ -104,6 +104,8 @@ it.each([
           catalog = mutation.content.v;
           revision++;
           response.end(JSON.stringify({ status: 'updated', revision, cursor: revision }));
+        } else if (request.method === 'GET' && request.url === '/v1/account/plugin-settings/happier.agent.codex') {
+          response.end(JSON.stringify({ status: 'absent' }));
         } else {
           const history = emptyAccountSettingsHistoryCaptureResponse(request.url ?? '');
           if (!history) throw new Error(`Unexpected catalog boundary: ${request.method} ${request.url}`);

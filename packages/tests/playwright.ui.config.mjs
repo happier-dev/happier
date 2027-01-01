@@ -54,6 +54,8 @@ export default defineConfig({
   // class transform runs before TypeScript declaration erasure on CLI classes.
   build: { external: ['**/apps/cli/src/**'] },
   testDir: 'suites/ui-e2e',
+  // Live probes are standalone scripts with their own command-line arguments.
+  testIgnore: '**/live/**',
   globalSetup: './src/testkit/uiE2e/globalSetup.ts',
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
@@ -63,9 +65,7 @@ export default defineConfig({
     ? [
         ['list'],
         ['html', { open: 'never', outputFolder: htmlReportDir }],
-        ...(process.env.GITHUB_STEP_SUMMARY
-          ? [[fileURLToPath(new URL('./scripts/playwrightCiFlakeSummary.mjs', import.meta.url))]]
-          : []),
+        [fileURLToPath(new URL('./scripts/playwrightCiFlakeSummary.mjs', import.meta.url))],
       ]
     : [['list'], ['html', { outputFolder: htmlReportDir }]],
   outputDir,

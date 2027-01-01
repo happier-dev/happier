@@ -62,7 +62,6 @@ function bootstrap(accountSettings: AccountSettings | null = null, session: Para
     overrides: { getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }) },
 }), admittedBootstrapTurn('offline-child-bootstrap')), scriptRunnerEnabled = false) {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
     return resolveRunnerMcpServers({
         session,
         credentials: { token: 'offline-session-fixture', encryption: null },

@@ -19,12 +19,13 @@ function summary(readiness: AccountRecipientEnvelopeReadiness): ResourceRecipien
 /**
  * Whether these people could open something this Account encrypts, by principal key, before it is shared with
  * anybody: the Home's own answer per person, in the shape a roster gives later. Nothing is asked for an Account that
- * doesn't encrypt, and somebody the Home doesn't answer for stays unknown.
+ * doesn't encrypt, and somebody the Home doesn't answer for stays unknown. An answer holds as long as `asOf` stays the
+ * same: what the list of people was read as, for a surface that reads it again.
  */
-export function useShareRecipientReadiness(scope: ServerAccountScope, people: readonly Pick<SharePrincipalPresentation, 'key' | 'ref'>[]): Readiness {
+export function useShareRecipientReadiness(scope: ServerAccountScope, people: readonly Pick<SharePrincipalPresentation, 'key' | 'ref'>[], asOf?: unknown): Readiness {
     const { serverId, accountId } = scope;
-    const [read, setRead] = React.useState<Readonly<{ serverId: string; accountId: string; readiness: Readiness }> | null>(null);
-    const known = read?.serverId === serverId && read.accountId === accountId ? read.readiness : UNKNOWN;
+    const [read, setRead] = React.useState<Readonly<{ serverId: string; accountId: string; asOf: unknown; readiness: Readiness }> | null>(null);
+    const known = read?.serverId === serverId && read.accountId === accountId && read.asOf === asOf ? read.readiness : UNKNOWN;
     const missing = JSON.stringify(people.flatMap(({ key, ref }) =>
         ref.kind === 'account' && ref.accountId !== accountId && !known.has(key) ? [[key, ref.accountId]] : []));
     React.useEffect(() => {
@@ -37,10 +38,10 @@ export function useShareRecipientReadiness(scope: ServerAccountScope, people: re
             if (!answers || abort.signal.aborted) return;
             const found = answers.flatMap((answer, index) => answer.status === 'fulfilled' && answer.value
                 ? [[asked[index]![0], summary(answer.value)] as const] : []);
-            if (found.length > 0) setRead(previous => ({ ...own, readiness: new Map([
-                ...(previous?.serverId === serverId && previous.accountId === accountId ? previous.readiness : []), ...found]) }));
+            if (found.length > 0) setRead(previous => ({ ...own, asOf, readiness: new Map([
+                ...(previous?.serverId === serverId && previous.accountId === accountId && previous.asOf === asOf ? previous.readiness : []), ...found]) }));
         })().catch(() => {});
         return () => abort.abort();
-    }, [serverId, accountId, missing]);
+    }, [serverId, accountId, asOf, missing]);
     return known;
 }

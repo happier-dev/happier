@@ -20,7 +20,10 @@ export function useForgeCiRunWorkflowV1(options: Readonly<{
   onStarted: (runId: string) => void;
 }>) {
   const { ci, repository, workflowId, initialRef, onStarted } = options;
-  const [ref, setRef] = useState(initialRef);
+  const [chosenRef, setRef] = useState(initialRef === '' ? null : initialRef);
+  // A phone opens the page before the Project's branch is known; the first known one fills the untouched field.
+  if (chosenRef === null && initialRef !== '') setRef(initialRef);
+  const ref = chosenRef ?? '';
   const [draft, setDraft] = useState<ForgeCiTriggerDraftV1 | null>(null);
   const [sending, setSending] = useState(false);
   const inFlight = useRef(false);

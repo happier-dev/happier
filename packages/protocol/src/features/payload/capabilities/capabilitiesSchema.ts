@@ -1,3 +1,4 @@
+import { answerReader } from '../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { AccountStoredContentCompatibilityServerRequirementsV1Schema } from '../../../clientCompatibility/accountStoredContentCompatibilityV1.js';
@@ -91,6 +92,17 @@ import { AccountDirectoryCapabilitiesSchema } from './accountDirectoryCapabiliti
 import { HomeSearchCapabilitiesSchema } from './homeSearchCapabilities.js';
 import { TeamCredentialCapabilitiesSchema } from './teamCredentialCapabilities.js';
 
+function optionalMachineCapabilityAnswer<T extends z.ZodMiniType>(schema: T) {
+  const reader = answerReader(schema);
+  return z.optional(z.transform((value: unknown) => {
+    const read = reader.safeParse(value);
+    return read.success ? read.data : undefined;
+  }));
+}
+
+const machineOperationCapabilityAnswer = optionalMachineCapabilityAnswer(MachineOperationProtocolCapabilityV1Schema);
+const machineSessionSpawnCapabilityAnswer = optionalMachineCapabilityAnswer(MachineSessionSpawnProtocolCapabilityV1Schema);
+
 export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   // Representation negotiation only: the change feed remains available with query cursors.
   changes: z.catch(z.optional(z.object({
@@ -127,16 +139,15 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   machines: z._default(z.optional(z
     .object({
       // Accepted operation representation, not a product/native-readiness gate.
-      requesterExecutionIsolation: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      ownerShareAdmission: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      connectedAccountAuthentication: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      scmComparisonIndexPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      scmStatusSnapshotPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      filesystemDirectoryPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      guardActivityViewerDay: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      poolSelectionBatch: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      poolSessionPlacement: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
-      sessionSpawn: z.catch(z.optional(MachineSessionSpawnProtocolCapabilityV1Schema), undefined),
+      requesterExecutionIsolation: machineOperationCapabilityAnswer,
+      ownerShareAdmission: machineOperationCapabilityAnswer,
+      connectedAccountAuthentication: machineOperationCapabilityAnswer,
+      scmComparisonIndexPaging: machineOperationCapabilityAnswer,
+      scmStatusSnapshotPaging: machineOperationCapabilityAnswer,
+      filesystemDirectoryPaging: machineOperationCapabilityAnswer,
+      guardActivityViewerDay: machineOperationCapabilityAnswer,
+      poolSelectionBatch: machineOperationCapabilityAnswer,
+      sessionSpawn: machineSessionSpawnCapabilityAnswer,
       transfer: z._default(z.optional(MachineTransferCapabilitiesSchema), DEFAULT_MACHINE_TRANSFER_CAPABILITIES),
       tunnel: z._default(z.optional(MachineTunnelCapabilitiesSchema), DEFAULT_MACHINE_TUNNEL_CAPABILITIES),
       liveStream: z._default(z.optional(MachineLiveStreamCapabilitiesSchema), DEFAULT_MACHINE_LIVE_STREAM_CAPABILITIES),

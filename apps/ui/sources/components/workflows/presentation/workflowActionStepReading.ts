@@ -1,14 +1,20 @@
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeBrowserAutomationLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { BrowserCheckOutcomeV1Schema, BrowserCheckPayloadV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import {
   describeActionResultFields, describeApprovalActionFields, readApprovalChoiceLabels, type ApprovalActionFieldRow,
 } from '@/components/approvals/approvalFieldValues';
+import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { describeSessionInputHeldCause } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import {
@@ -69,6 +75,20 @@ function readCheck(input: unknown, result: unknown): WorkflowCheckReading | null
   }
 }
 
+/**
+ * Where the message a step sent stands, in words: the step ends once the message is handed over, answered or not.
+ * `null` for a reply, a note or any other receipt, which keep their own reading.
+ */
+function readSentMessage(input: unknown, result: unknown): string | null {
+  const receipt = SessionMessageSendResultV1Schema.safeParse(result).data;
+  if (receipt?.status === 'held') {
+    const cause = receipt.failureCause;
+    return describeSessionInputHeldCause(cause && 'errorCode' in cause ? cause.errorCode : undefined);
+  }
+  if (receipt?.status !== 'accepted' && receipt?.status !== 'alreadyAccepted') return null;
+  return isRecord(input) && (input.reply === 'wait' || input.kind === 'notice') ? null : t('workflows.run.messageHandedOver');
+}
+
 /** A field's words where its Action's owner reads it as words; `null` where only its exact value is left to show. */
 function readRowText(row: ValueRow): string | null {
   // An id whose name isn't known here is a reference, not an answer.
@@ -94,6 +114,8 @@ const rowLines = (side: string, row: ValueRow, source: unknown): readonly Techni
 export function readWorkflowActionStep(params: Readonly<{
   execution: WorkflowProgressEnvelopeV1['execution'] | undefined;
   result: JsonValue | undefined;
+  /** What the Account calls a checkout; without it, one reads as its folder. */
+  nameCheckout?: (address: WorkspaceAddressV1) => string;
 }>): WorkflowActionStepReading | null {
   const { execution, result } = params;
   if (execution?.kind !== 'action' || findActionSpec(execution.actionId) === undefined) return null;
@@ -101,6 +123,7 @@ export function readWorkflowActionStep(params: Readonly<{
   const given = describeApprovalActionFields({ actionId, actionArgs: input, status: 'executed' });
   if (given.unrepresentable || given.rows.some(row => row.kind !== 'value')) return null;
   const check = readCheck(input, result);
+  const sent = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? readSentMessage(input, result) : null;
   const inputRows: WorkflowResultReadingRow[] = [];
   const technicalLines: TechnicalDetailsLine[] = [];
 
@@ -110,17 +133,21 @@ export function readWorkflowActionStep(params: Readonly<{
     for (const row of describeActionResultFields({ actionId, actionArgs: input, result })?.rows ?? []) {
       if (row.kind !== 'value' || (row.path === 'check' && check !== null)) continue;
       const value = result[row.path] as JsonValue;
-      if (row.technical || row.reference || holdsNestedRecord(value)) technicalLines.push(...rowLines('result', row, result));
+      if (sent !== null || row.technical || row.reference || holdsNestedRecord(value)) technicalLines.push(...rowLines('result', row, result));
       else kept[row.path] = value;
     }
-    readable = Object.keys(kept).length === 0 ? undefined : kept;
+    readable = sent ?? (Object.keys(kept).length === 0 ? undefined : kept);
   }
   for (const row of given.rows) {
     if (row.kind !== 'value' || row.valueFormat === 'confidential') continue;
-    const text = readRowText(row);
-    if (text === null) technicalLines.push(...rowLines('input', row, input));
+    const script = actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && row.path === 'selection' && isRecord(input)
+      ? readProjectScriptName(input.selection) : null;
+    const checkout = isRecord(input) ? WorkspaceAddressV1Schema.safeParse(input[row.path]).data : undefined;
+    const text = script ?? (checkout ? params.nameCheckout?.(checkout) ?? checkout.rootPath : readRowText(row));
+    // A checkout's exact address stays beside its name.
+    if (text === null || checkout) technicalLines.push(...rowLines('input', row, input));
     // The check's own words already say what the step was given.
-    else if (check === null) inputRows.push({ key: row.path, label: row.title, text });
+    if (text !== null && check === null) inputRows.push({ key: row.path, label: row.title, text });
   }
   return { check, result: readable, inputRows, technicalLines };
 }

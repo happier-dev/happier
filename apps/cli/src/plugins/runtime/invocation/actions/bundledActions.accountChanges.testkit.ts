@@ -79,7 +79,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
       + ' connection/prepare-v1 connection/retest-v1 binding/read-v1 binding/batch-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
     'database-workbench': 'rows/export-download statement/run statement/explain edits/apply activity/cancel stats/enable insights/findings/dismiss',
     design: 'screenshot guide',
-    'document-previews': OFFICE_ACTION_IDS.edit,
+    'document-previews': `${OFFICE_ACTION_IDS.edit} ${OFFICE_ACTION_IDS.settle}`,
     devcontainer: 'prepare-build prepare-destroy acquire bootstrap resize power destroy rebuild exec stream put-file',
     'machine-lima': 'prepare-build prepare-destroy acquire bootstrap resize power destroy exec stream put-file',
     'machine-lume': 'prepare-build prepare-destroy acquire bootstrap power destroy',
@@ -98,7 +98,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
       + ' github/inspect-principal',
     'scm-gitlab': 'triage/prepare-gitlab-review-workspace',
     sentry: 'sentry/list-instances sentry/list-projects sentry/read-issue sentry/list-issue-events sentry/read-event sentry/list-tag-values'
-      + ' sentry/get-issue automation/setup-issue-transition-v1',
+      + ' automation/setup-issue-transition-v1',
     'seo-dataforseo': 'keywords/metrics keywords/ideas serp/top backlinks/summary keywords/gap backlinks/broken',
     seo: 'search/sync cwv/sync cwv/crux-sync cwv/lab-run deploy-impact/learn crawls/run gsc/sync',
     social: 'write-weekly-learnings media/prepare',

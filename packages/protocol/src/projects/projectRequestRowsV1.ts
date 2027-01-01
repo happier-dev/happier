@@ -7,7 +7,10 @@ import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machi
 import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1, PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
+import { readOfficeEditorActionMachineAdmissionV1 } from '../actions/officeEditorActionMetadata.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '../artifacts/artifactDesignBuildActionIdsV1.js';
+import { CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
 import type { ProjectTrustRevocationListRowV1 } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
@@ -18,42 +21,70 @@ import { OpenProjectResultV1Schema, type OpenProjectResultV1 } from './openProje
 import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1, type StartProjectV1 } from './projectAccountRowsV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
-import { WorkflowRepositoryRunReviewV1Schema } from '../workflows/actionsV1.js';
+import { WorkflowRepositoryRunReviewV1Schema, type WorkflowRepositoryRunReviewV1 } from '../workflows/actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1, readAcceptedProjectSetupV1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
 
-/**
- * Another person's computer can't open an encrypted person's Project rows. Their own device sends the
- * folders they have on that computer, with those Projects' saved setup, inside the sealed request. It saves what an Open changed.
- */
-export function readsProjectRequestRowsV1(actionId: string, input: unknown): boolean {
+type ProjectRequestRowsScopeV1 = Readonly<{ kind: 'projects' } | { kind: 'checkouts'; workspaceIds: readonly string[] }>;
+
+const officeCheckout = z.object({ kind: z.literal('workspaceFile'), machineId: z.string().check(z.minLength(1)), workspaceId: z.string().check(z.minLength(1)) });
+const designCheckout = z.object({ machineId: CanvasDesignIdV1Schema, workspaceId: CanvasDesignIdV1Schema });
+
+/** The initiating device sends only the Project data the Action uses, inside the request for the admitted computer. */
+export function readProjectRequestRowsScopeV1(actionId: string, input: unknown, machineId: string): ProjectRequestRowsScopeV1 | undefined {
   if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
-    // Databases are those of the person's own Projects there.
     const invoked = ActionInvokeInputSchema.safeParse(input);
-    return invoked.success && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(invoked.data.action)) === 'use';
+    if (!invoked.success) return undefined;
+    const { action, input: operands } = invoked.data;
+    if (readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(action)) === 'use') return { kind: 'projects' };
+    if (readOfficeEditorActionMachineAdmissionV1(action) === 'use') {
+      const checkout = officeCheckout.safeParse(readRecord(operands).source);
+      return checkout.success && checkout.data.machineId === machineId
+        ? { kind: 'checkouts', workspaceIds: [checkout.data.workspaceId] } : undefined;
+    }
+    if (action.pluginId !== DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId) return undefined;
+    const args = readRecord(operands);
+    // A transfer already has an admitted checkout. Its chunk and close requests need no rows.
+    if (args.assetChunk || args.assetTransferClose) return undefined;
+    const { fromProject, onCheckout } = DESIGN_REPO_LIST_LOCAL_IDS_V1;
+    const addresses = action.localId === fromProject || action.localId === onCheckout
+      ? [args] : [args.ref, args.target].map(readRecord).filter(address => address.kind === 'repo');
+    const source = readRecord(args.source);
+    if (source.kind === 'repo-folder') addresses.push(source);
+    addresses.push(readRecord(readRecord(args.checkout).workspace));
+    const workspaceIds = new Set<string>();
+    for (const address of addresses) {
+      const checkout = designCheckout.safeParse(address);
+      if (checkout.success && checkout.data.machineId === machineId) workspaceIds.add(checkout.data.workspaceId);
+    }
+    return workspaceIds.size ? { kind: 'checkouts', workspaceIds: [...workspaceIds] } : undefined;
   }
-  return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
+  const needsProjects = isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
     || actionId === 'localServices.launcher.start' || actionId === 'localServices.actions.restartManaged' || actionId === 'execution.run.start'
     || isWorkflowProjectTrustReadActionIdV1(actionId) || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
     || isProjectCheckoutRemovalActionIdV1(actionId)
     // These deploy from the person's own checkout there.
     || isDeploymentRolloutActionIdV1(actionId);
+  return needsProjects ? { kind: 'projects' } : undefined;
 }
 
 /** Only this computer's folders, without the names the person gave them, and what a start in those Projects uses. */
 export function selectProjectRequestRowsV1(rows: Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   organizations: readonly Readonly<{ key: Extract<ProjectAccountRowKeyV1, { kind: 'project-organization' }>; value: ProjectAccountOrganizationV1 }>[];
-}>, machineId: string): ProjectRequestRowsV1 {
-  const here = rows.workspaceRefs.filter(ref => resolveWorkspaceSyncExecutionMachineIdV1(ref) === machineId);
+}>, machineId: string, checkoutIds?: readonly string[]): ProjectRequestRowsV1 {
+  const here = rows.workspaceRefs.filter(ref => resolveWorkspaceSyncExecutionMachineIdV1(ref) === machineId
+    && (checkoutIds === undefined || checkoutIds.includes(ref.id)));
+  const workspaceRefs = here.map(({ lastOpenedAtMs: _recency, label: _label, ...ref }) => ProjectAccountWorkspaceRefV1Schema.parse(ref));
+  if (checkoutIds !== undefined) return { workspaceRefs };
   const setups = rows.organizations.flatMap(({ key, value: { setupSelection, setupContent, environmentBindings } }) =>
     (setupSelection || setupContent || environmentBindings) && here.map(projectWorkspaceRefV1).some(project =>
       project.serverId === key.serverId && project.projectKey === key.projectKey) ? [{ key, value: {
         ...(setupSelection ? { setupSelection } : {}), ...(setupContent ? { setupContent } : {}),
         ...(environmentBindings ? { environmentBindings } : {}) } }] : []);
-  return { workspaceRefs: here.map(({ lastOpenedAtMs: _recency, label: _label, ...ref }) => ProjectAccountWorkspaceRefV1Schema.parse(ref)),
+  return { workspaceRefs,
     ...(setups.length ? { setups } : {}) };
 }
 
@@ -73,10 +104,18 @@ export type ProjectRequestV1 = Readonly<{ actionId: string; input: unknown; work
 
 /** The Workflow files another computer shows the person before it starts them, each with the digest of the text they see. */
 export function readReviewedWorkflowFilesV1(refused: ActionExecuteResult): Readonly<Record<string, string>> | null {
-  const review = z.object({ review: z.object({ preview: z.object({ hostReviewedContent: z.object({ repositoryWorkflowReview: z.object({
-    files: WorkflowRepositoryRunReviewV1Schema.shape.files }) }) }) }) }).safeParse(refused.ok ? null : refused.details);
-  return review.success ? Object.fromEntries(review.data.review.preview.hostReviewedContent.repositoryWorkflowReview.files
-    .map(({ path, yaml }) => [path, computeSha256HexDigest(yaml)])) : null;
+  const details = readRecord(refused.ok ? null : refused.details);
+  const files = readRepositoryWorkflowReviewFilesV1(readRecord(details.review).preview);
+  return files ? Object.fromEntries(files.map(({ path, yaml }) => [path, computeSha256HexDigest(yaml)])) : null;
+}
+
+export function readRepositoryWorkflowReviewFilesV1(preview: unknown): WorkflowRepositoryRunReviewV1['files'] | null {
+  const repository = readRecord(readRecord(readRecord(preview).hostReviewedContent).repositoryWorkflowReview);
+  return WorkflowRepositoryRunReviewV1Schema.shape.files.safeParse(repository.files).data ?? null;
+}
+
+export function hasAgreedWorkflowFilesV1(saved: Readonly<Record<string, string>>, reviewed: Readonly<Record<string, string>>): boolean {
+  return Object.entries(reviewed).every(([path, digest]) => saved[path] === digest);
 }
 
 /** Adds the person's yes to the Workflow files of this start, or else their saved yes to the one file this request names. Without it that computer asks them. */

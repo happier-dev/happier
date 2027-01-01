@@ -149,9 +149,12 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
             }
             return confirmPublication();
         }
+        // Saved Query invalidation has no View revision marker and still requires a newer View.
         if (existing && (existing.invalidatedAt === null
             || (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision)
-            || input.viewRevision <= existing.revision)) return { ok: false, code: 'data_view_revision_conflict' };
+            || input.viewRevision < (existing.invalidatedForViewRevision ?? existing.revision + 1))) {
+            return { ok: false, code: 'data_view_revision_conflict' };
+        }
         if (!existing && input.expectedRevision !== undefined) return { ok: false, code: 'data_view_revision_conflict' };
         const id = input.id;
         const data = {
@@ -177,7 +180,8 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
         };
         if (existing) {
             const changed = await tx.dataView.updateMany({ where: { id, accountId: input.actorAccountId,
-                revision: existing.revision, invalidatedAt: { not: null } }, data });
+                revision: existing.revision, invalidatedAt: { not: null },
+                invalidatedForViewRevision: existing.invalidatedForViewRevision }, data });
             if (changed.count !== 1) return { ok: false, code: 'data_view_revision_conflict' };
         } else {
             await tx.dataView.create({ data: { id, ...data } });

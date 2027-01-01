@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof, verifyMachineInstallationProof as verifyProtocolMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 
-import tweetnacl from 'tweetnacl';
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -8,8 +9,6 @@ import {
   encodeBase64 as encodeProtocolBase64,
   encodePlainMachineStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER,
-  signMachineInstallationProof,
-  verifyMachineInstallationProof as verifyProtocolMachineInstallationProof,
   type MachineInstallationProofPayloadV1,
   type MachineInstallationProofV1,
 } from '@happier-dev/protocol';
@@ -29,7 +28,7 @@ export type MachineIdentityRow = {
   operationProtocolCapabilities?: unknown | null;
   operationProtocolCapabilitiesRevision?: number | null;
   installationId?: string | null;
-  installationPublicKey?: string | null;
+  installationMlDsa65PublicKey?: string | null;
   contentPublicKeyFingerprint?: string | null;
   replacedByMachineId?: string | null;
   replacedAt?: number | null;
@@ -40,7 +39,10 @@ export type MachineIdentityRow = {
 
 export type MachineInstallationIdentityFixture = {
   installationId: string;
+  /** ML-DSA-65, which checks what the computer signs. */
   publicKeyBase64: string;
+  /** Ed25519, by which a computer stays named. */
+  ed25519PublicKeyBase64: string;
   privateKeyBase64: string;
 };
 
@@ -52,6 +54,8 @@ export type MachineInstallationProofInput = {
   replacementReason?: string | null;
   contentPublicKeyFingerprint?: string | null;
   accountId?: string | null;
+  /** Both public keys, which a registration names and its proof signs. */
+  registrationKeys?: Readonly<{ installationPublicKey: string; installationMlDsa65PublicKey: string }>;
 };
 
 export type MachineInstallationProofFixture = MachineInstallationProofV1;
@@ -98,18 +102,25 @@ function buildMachineInstallationProofPayload(
       ? { contentPublicKeyFingerprint: params.contentPublicKeyFingerprint }
       : null),
     ...(params.accountId ? { accountId: params.accountId } : null),
+    ...params.registrationKeys,
   };
 }
 
 export function createMachineInstallationIdentityFixture(
   overrides?: Partial<Pick<MachineInstallationIdentityFixture, 'installationId'>>,
 ): MachineInstallationIdentityFixture {
-  const keyPair = tweetnacl.sign.keyPair();
+  const keyPair = installationKeyPairFixture();
   return {
     installationId: overrides?.installationId ?? randomUUID(),
     publicKeyBase64: encodeBase64(keyPair.publicKey),
+    ed25519PublicKeyBase64: encodeBase64(keyPair.ed25519PublicKey),
     privateKeyBase64: encodeBase64(keyPair.secretKey),
   };
+}
+
+/** The two public keys a registration names in its body and in its signed proof. */
+export function machineRegistrationKeys(installation: MachineInstallationIdentityFixture) {
+  return { installationPublicKey: installation.ed25519PublicKeyBase64, installationMlDsa65PublicKey: installation.publicKeyBase64 };
 }
 
 export function buildMachineInstallationProof(params: MachineInstallationProofInput): MachineInstallationProofFixture {
@@ -167,7 +178,8 @@ export async function registerMachineIdentity(params: Readonly<{
   if (params.contentPublicKeySig !== undefined) body.contentPublicKeySig = params.contentPublicKeySig;
   if (installation) {
     body.installationId = installation.installationId;
-    body.installationPublicKey = installation.publicKeyBase64;
+    const registrationKeys = machineRegistrationKeys(installation);
+    Object.assign(body, registrationKeys);
     body.installationProof = buildMachineInstallationProof({
       installationId: installation.installationId,
       machineId,
@@ -176,6 +188,7 @@ export async function registerMachineIdentity(params: Readonly<{
       replacementReason: params.replacementReason ?? null,
       contentPublicKeyFingerprint,
       accountId,
+      registrationKeys,
     });
   }
   if (params.replacesMachineId !== undefined) body.replacesMachineId = params.replacesMachineId;

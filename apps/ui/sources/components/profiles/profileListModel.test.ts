@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ProfileCompatibilitySummary } from '@/sync/domains/profiles/profileCompatibility';
 import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
-import { buildProfilesListGroups, getProfileBackendSubtitle, getProfileFacts, getProfileSubtitle, type ProfileListStrings } from '@/components/profiles/profileListModel';
+import { buildProfilesListGroups, getProfileBackendSubtitle, getProfileFacts, getProfileStartTargetTitle, getProfileSubtitle, type ProfileListStrings } from '@/components/profiles/profileListModel';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import type { AgentId } from '@/agents/catalog/catalog';
 import { installProfilesCommonModuleMocks } from './profilesTestHelpers';
@@ -40,6 +41,22 @@ describe('profileListModel', () => {
             compatibilityByTargetKey: params.compatibilityByTargetKey,
         };
     }
+
+    it('names a Preset’s Crew and fixed Machine from the supplied catalogs, including unavailable states', () => {
+        const profile = {
+            startsAs: { kind: 'crew' as const, crewId: 'crew-1' },
+            placement: { fixed: { serverId: 'server-1', machineId: 'machine-1' } },
+        };
+        const base = {
+            crewNamesById: new Map([['crew-1', 'Release crew']]), crewCatalogPending: false,
+            machineNamesById: { 'machine-1': 'Build box' }, unavailableLabel: 'Unavailable', loadingLabel: 'Loading',
+        } as const;
+        expect(getProfileStartTargetTitle(profile, base)).toBe(joinHappierFacts('Release crew', 'Build box'));
+        expect(getProfileStartTargetTitle({ ...profile, startsAs: { kind: 'crew', crewId: 'gone' } },
+            { ...base, machineNamesById: {} })).toBe(joinHappierFacts('Unavailable', 'Unavailable'));
+        expect(getProfileStartTargetTitle({ ...profile, startsAs: { kind: 'crew', crewId: 'gone' } },
+            { ...base, crewCatalogPending: true, machineNamesById: {} })).toBe(joinHappierFacts('Loading', 'Unavailable'));
+    });
 
     it('builds backend subtitle for enabled compatible agents', () => {
         const profile = buildProfile({

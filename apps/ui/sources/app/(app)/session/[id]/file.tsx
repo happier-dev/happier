@@ -8,6 +8,7 @@ import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { parseSessionFileDeepLinkAnchor, readWorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/details/fileDetailsTab';
 import { SessionFileDetailsView } from '@/components/sessions/files/views/SessionFileDetailsView';
+import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { shouldRedirectDetailsRouteToPanes } from '@/components/ui/panels/shouldRedirectDetailsRouteToPanes';
@@ -126,7 +127,7 @@ export function FileScreen() {
     }
     if (shouldRedirect) return null;
     if (shouldUseDetailsScreen) return null;
-    return <SessionFileDetailsView sessionId={sessionId} serverId={routeScope.serverId} scopeId={scopeId} filePath={filePath} deepLinkAnchor={deepLinkAnchor} initialView={initialView} />;
+    return <PageBottomBarSeatProvider><SessionFileDetailsView sessionId={sessionId} serverId={routeScope.serverId} scopeId={scopeId} filePath={filePath} deepLinkAnchor={deepLinkAnchor} initialView={initialView} /></PageBottomBarSeatProvider>;
 }
 
 export { FileScreen as WorkspaceRouteBody };

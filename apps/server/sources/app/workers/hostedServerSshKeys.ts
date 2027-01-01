@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
 import { BROKER_SSH_CUSTODY_UNVERIFIED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { deriveEd25519SigningSeed } from '@/app/crypto/derivedEd25519SigningKey';
-import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
 
@@ -23,7 +23,7 @@ const SERVER_HOST_PURPOSE = 'happier.managed-server.ssh-host.v1';
  * it as long as that key is still among its previous ones, or is its master secret.
  */
 export function deriveHostedServerSshKeys(env: NodeJS.ProcessEnv, managedId: string) {
-    if (isPrivateDeploymentBrokerConfigured(env)) throw new ManagedMachineError(BROKER_SSH_CUSTODY_UNVERIFIED);
+    if (readDeploymentCredentialCustody(env) === 'broker') throw new ManagedMachineError(BROKER_SSH_CUSTODY_UNVERIFIED);
     const master = readLegacyServerMasterSecret(env);
     const derive = (purpose: string) => {
         const domain = `${purpose}:${managedId}`;

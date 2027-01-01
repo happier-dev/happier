@@ -330,6 +330,7 @@
   "plugins.triage.publication.rejected.changed": "Tę próbę pominięto, ponieważ pull request się zmienił",
   "plugins.triage.publication.result.published": "Przegląd opublikowany",
   "plugins.triage.publication.result.partial": "Przegląd częściowo opublikowany",
+  "plugins.triage.publication.result.none": "Przegląd nieopublikowany",
   "plugins.triage.publication.result.unknown": "Wynik publikacji nieznany",
   "plugins.triage.publication.result.unreadable": "Wynik publikacji jest nieczytelny",
   "plugins.triage.publication.result.commentsOne": "Opublikowano 1 komentarz w serwisie {forge}.",

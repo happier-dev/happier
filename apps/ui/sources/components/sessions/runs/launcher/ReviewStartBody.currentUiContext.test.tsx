@@ -10,6 +10,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { Item } from '@/components/ui/lists/Item';
 import { Switch } from '@/components/ui/forms/Switch';
+import { ReviewStartOptions } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartBranchBase } from '@/components/reviews/start/ReviewStartBranchBase';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -182,4 +183,20 @@ it('edits the mounted Review controls through semantic commands and the existing
     expect(await executor.execute(ACTION_ID_FAMILIES_V1.current_ui_context[1], {
         commandId: roster.id, input: { id: codexKey },
     }, { surface: 'agent' })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+});
+
+it('offers an agent fixing and reviewing again only where the sheet offers it', async () => {
+    home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://review-then-command.test', accountId: 'account-a' }],
+        route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+    const server = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    const options = (improvable: boolean) => <ReviewStartOptions then="report" onThenChange={() => {}} improvable={improvable}
+        walkthrough={false} onWalkthroughChange={null} />;
+    const then = () => readCurrentUiContextActionReader({ surface: 'agent' })!.readCurrentUiContext()!.commands
+        .find(row => row.description?.startsWith('review.start.then'))?.description;
+    const screen = await renderMountedCurrentUiContext(options(true));
+    expect(then()).toContain('"improve"');
+    await screen.update(options(false));
+    expect(then()).toContain('"fix"');
+    expect(then()).not.toContain('improve');
 });

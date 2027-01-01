@@ -21,6 +21,7 @@ import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { createSessionHandoffTargetSpawnNonce } from '@/session/shared/spawnNonce';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { isDiscussionSealedParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionHandoffPrepareTargetResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
@@ -29,8 +30,11 @@ import {
     awaitSpawnedSessionId,
     type SpawnSessionNonceResolver,
 } from '@/session/services/awaitSpawnedSessionId';
-import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SpawnDaemonSessionRequestSchema, PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
+import { normalizeDaemonBackendTargetV2Input } from '@/daemon/backendTargetRouting';
+import { readAdmittedAgentCatalogSnapshotForRequest, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { projectUnavailableAgentResumeLaunchError } from '@/plugins/projection/registry/builtIn/enablement';
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
 import { startSessionWithOwnRequester } from '@/session/actions/lifecycle/requesterSessionLifecycle';
 import { readProvenSessionRequesterRequestV1, SessionRequesterBootstrapRpcRequestV1Schema, openSessionRequesterBootstrapRpcRequestV1,
@@ -705,6 +709,7 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                     ...directTransport,
                     ...(request.ingress ? { prepare: createMachineSessionTargetPreparation({
                         requesterContext: request.ingress, readRequesterWorkspaceScope: params.readRequesterWorkspaceScope,
+                        readMachineMetadataSnapshot: directTransport.readMachineMetadataSnapshot,
                     }) } : {}),
                     spawnedSession: { ...directTransport.spawnedSession, spawn: async (input, context) => {
                         if (requester && (!input || typeof input !== 'object'
@@ -817,13 +822,40 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         providerSafe: boolean,
         context?: RpcHandlerContext,
     ): Promise<unknown> => {
-        const parsed = SpawnDaemonSessionRequestSchema.safeParse(input);
+        let parsed = SpawnDaemonSessionRequestSchema.safeParse(input);
+        if (!parsed.success && parsed.error.issues.length === 1 && parsed.error.issues[0]?.path[0] === 'backendTarget'
+            && input && typeof input === 'object' && Reflect.get(input, 'type') === 'resume-session'
+            && Reflect.get(input, 'agentTarget') === undefined) {
+            const target = normalizeDaemonBackendTargetV2Input(Reflect.get(input, 'backendTarget'));
+            if (target?.sourceKind === 'built_in') {
+                const unavailableAgents = readCurrentContributionRegistry().unavailableAgentPluginsByBackendId;
+                if (unavailableAgents && Object.hasOwn(unavailableAgents, target.backendId)) {
+                    const unavailable = unavailableAgents[target.backendId];
+                    // A legacy resume can reach the daemon before Home plugin admission has recovered.
+                    const current = await readAdmittedAgentCatalogSnapshotForRequest({
+                        pluginId: unavailable.pluginId, signal: context?.signal,
+                    });
+                    const refusals = current?.unavailableAgentPluginsByBackendId;
+                    if (refusals && Object.hasOwn(refusals, target.backendId)) {
+                        const errorDetail = projectUnavailableAgentResumeLaunchError(refusals[target.backendId]);
+                        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                            errorMessage: errorDetail.message, errorDetail };
+                    }
+                    if (current) parsed = SpawnDaemonSessionRequestSchema.safeParse(input);
+                }
+            }
+        }
         if (!parsed.success) {
             return {
                 type: 'error',
                 errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                 errorMessage: 'Invalid session spawn request',
             };
+        }
+        const reopensExistingSession = parsed.data.type === 'resume-session' || parsed.data.existingSessionId !== undefined;
+        // Only the receiving Session Start Action can admit a sealed Discussion launch.
+        if (!reopensExistingSession && isDiscussionSealedParticipantLaunch(parsed.data.discussionParticipantLaunch)) {
+            return projectSpawnValidationFailure('discussion_participant_launch_unavailable', 'Start this Agent from the Discussion.');
         }
         const binding = context?.callerInputAuthorization?.binding;
         if (binding?.handoffContinuation && (providerSafe || !binding.handoffAdmission
@@ -939,12 +971,16 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         // person signed in here starts or resumes a Session as their own click does, without it.
         const brought = resumeContext?.requesterSessionBootstrap;
         if (brought && await startsOnInstalledSignIn(installed, brought)) resumeContext = { ...resumeContext!, requesterSessionBootstrap: undefined };
-        const lent = admittedSpawnData.type === 'resume-session' ? undefined : resumeContext?.requesterSessionBootstrap;
+        const carried = resumeContext?.requesterSessionBootstrap;
+        const lent = admittedSpawnData.type === 'resume-session' ? undefined : carried;
+        // A Run's custody ends with the Run, so another person's Session that it wakes opens on the custody kept for that Session.
+        const opensKeptCustody = foreignResume || admission && admittedSpawnData.type === 'resume-session'
+            && carried && !carried.allowNativeAccountCredentials && carried.getBoundSessionId() !== parsed.data.sessionId;
         const response = lent ? await runWithServerHttpBaseUrl(lent.serverHttpBaseUrl, () => startSessionWithOwnRequester<unknown>({
             parent: lent, context: resumeContext, isCurrent: () => lent.isCurrent(),
             unavailable: () => projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable'),
             start: own => params.spawnLifecycleHandler(admittedSpawnData, { ...resumeContext, requesterSessionBootstrap: own }) }))
-            : foreignResume && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
+            : opensKeptCustody && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
             parsed.data.sessionId!, params.requesterSessionRuntime, params.spawnLifecycleHandler, (reason, custodyRefusal) => ({
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                 errorMessage: REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[reason],
@@ -974,7 +1010,7 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         // Resume and seeded-row attach preserve an existing Session identity.
         // Their creator already owns birth settlement; this RPC only launches
         // its runner and must not require a second fresh-create outcome.
-        if (providerSafe || parsed.data.type === 'resume-session' || parsed.data.existingSessionId) {
+        if (providerSafe || reopensExistingSession) {
             return response;
         }
         return await settlePrimaryFreshSpawn(response);

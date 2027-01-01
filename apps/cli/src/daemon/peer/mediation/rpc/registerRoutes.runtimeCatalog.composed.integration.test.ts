@@ -1,6 +1,6 @@
 import fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import axios from 'axios';
 import { join } from 'node:path';
 
@@ -76,7 +76,7 @@ vi.mock('@/daemon/identity/store', async importOriginal => ({
 }));
 
 function installPeerMachineBoundary() {
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+    const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(21)), secretKey: new Uint8Array(32).fill(21) };
     installationStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
         publicKey: toBase64Url(key.publicKey), privateKey: toBase64Url(key.secretKey) };
     const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'account_1' } });
@@ -91,7 +91,7 @@ function installPeerMachineBoundary() {
     } };
 }
 
-const serverKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const serverKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
 
 function toBase64Url(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString('base64url');
@@ -112,9 +112,7 @@ function createGrant(input: Readonly<{
     ephemeralSecretKey: Uint8Array;
 }> {
     const method = input.method ?? RPC_METHODS.DAEMON_MEMORY_STATUS;
-    const ephemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(
-        new Uint8Array(32).fill(input.ephemeralSeed ?? 8),
-    );
+    const ephemeralKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(input.ephemeralSeed ?? 8)), secretKey: new Uint8Array(32).fill(input.ephemeralSeed ?? 8) };
     const payload: DirectRouteGrantPayloadV2 = {
         v: 2,
         grantId: input.grantId ?? 'grant_rpc_v2',
@@ -135,7 +133,7 @@ function createGrant(input: Readonly<{
         exp: input.exp ?? 3_000,
         aud: 'happier-daemon-route-grant',
         endpointFingerprint: 'endpoint_1',
-        proofKind: 'ephemeral_ed25519',
+        proofKind: 'ephemeral_ml_dsa_65',
         ephemeralPublicKeyBase64Url: toBase64Url(ephemeralKeyPair.publicKey),
     };
     return {
@@ -143,8 +141,8 @@ function createGrant(input: Readonly<{
             payload,
             signature: {
                 keyId: 'server_key_1',
-                alg: 'Ed25519',
-                valueBase64Url: toBase64Url(tweetnacl.sign.detached(
+                alg: 'ml-dsa-65',
+                valueBase64Url: toBase64Url(signMlDsa65(
                     Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'),
                     serverKeyPair.secretKey,
                 )),
@@ -163,10 +161,10 @@ function createProof(input: Readonly<{
     const nonce = new Uint8Array(16).fill(input.nonceByte);
     return {
         v: 2,
-        kind: 'ephemeral_ed25519',
+        kind: 'ephemeral_ml_dsa_65',
         signedGrantDigestBase64Url: toBase64Url(digest),
         nonceBase64Url: toBase64Url(nonce),
-        signatureBase64Url: toBase64Url(tweetnacl.sign.detached(
+        signatureBase64Url: toBase64Url(signMlDsa65(
             createPeerRouteProofSigningInputV2({ digest, nonce }),
             input.ephemeralSecretKey,
         )),
@@ -452,7 +450,7 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
                                 routeKind: 'server_relay', sourceMachineId: 'machine_1', targetMachineId: 'viewer', streamId,
                                 streamFamily: 'browser.streamed', sourceId, iat: 1_000, exp: 61_000,
                                 aud: 'happier-live-stream-relay-authorization' },
-                                signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } } } } }),
+                                signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } } } } }),
             })).json();
             expect(response).toMatchObject({ ok: true, result: { protocolVersion: 1,
                 result: callerAuthority === 'present_user' ? { ok: true, streamId } : { ok: false } } });
@@ -557,7 +555,7 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
             proof: createProof({ ...signed, nonceByte: 1 }) });
         try {
             const invalid = { ...request, grant: { ...signed.grant, signature: { ...signed.grant.signature,
-                valueBase64Url: Buffer.alloc(64).toString('base64url') } } };
+                valueBase64Url: Buffer.alloc(3309).toString('base64url') } } };
             for (let index = 0; index < 6; index++) {
                 expect((await app.inject({ method: 'POST', url: PEER_MACHINE_RPC_DIRECT_PATH_V2, payload: invalid })).json())
                     .toMatchObject({ ok: false, reasonCode: 'grant_bad_signature' });
@@ -689,7 +687,7 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
         const validProof = createProof({ ...signed, nonceByte: 1 });
         const invalidProof: PeerRouteEphemeralProofV2 = {
             ...validProof,
-            signatureBase64Url: toBase64Url(new Uint8Array(64).fill(99)),
+            signatureBase64Url: toBase64Url(new Uint8Array(3309).fill(99)),
         };
 
         expect((await app.inject({
@@ -1036,7 +1034,7 @@ describe('registerPeerMediationMachineRpcDirectRoutes V2 grant admission', () =>
             sourceCustody: typeof sourceCustody;
         }>) => {
             const method = RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE;
-            const ephemeralKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(nonceByte));
+            const ephemeralKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(nonceByte)), secretKey: new Uint8Array(32).fill(nonceByte) };
             const minted = mintDirectRouteGrantV2({
                 accountId: 'account_1',
                 machineId: 'machine_1',

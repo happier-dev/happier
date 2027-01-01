@@ -1,15 +1,21 @@
 import * as React from 'react';
 
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { AllResults } from '@/components/results/AllResultsScreen';
+import type { ListedReview } from '@/components/results/useListedReviews';
 import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
 import { t } from '@/text';
 
 /** Dev-only: the real All results table over fixtures. */
-export const ALL_RESULTS_SPECIMEN_STATES = ['rows', 'empty', 'loading', 'failed', 'stale', 'partial', 'otherHome'] as const;
+export const ALL_RESULTS_SPECIMEN_STATES = ['rows', 'empty', 'loading', 'failed', 'stale', 'partial', 'otherHome', 'reviewed', 'onlyReviews'] as const;
 export type AllResultsSpecimenState = typeof ALL_RESULTS_SPECIMEN_STATES[number];
 
 const HOUR = 3_600_000;
 const NOW = Date.now();
+
+const accepted = (displayName: string | null, actor: 'person' | 'session' = 'person') => [{ bodyVersion: 1, acceptedAt: NOW - HOUR, acceptedBy: { bodyVersion: 1, displayName }, actor: { kind: actor } }];
+/** Whether somebody accepted each of them; the last row's Home doesn't say. */
+const ACCEPTANCE: Readonly<Record<string, ReturnType<typeof accepted>>> = { r1: [], r2: accepted(null), r3: accepted(null), r4: accepted('Sam') };
 
 function row(id: string, title: string | null, mime: string, path: string, bodyVersion: number, ageMs: number, excerpt?: string): ReturnedResultRow {
     const at = NOW - ageMs;
@@ -18,7 +24,7 @@ function row(id: string, title: string | null, mime: string, path: string, bodyV
         returned: { v: 1, at, by: { kind: 'session', id: 'specimen-s1' } },
         artifact: {
             id, title, header: { title, mime, excerpt }, rawHeader: { title, mime, excerpt }, body: null, headerVersion: 1, bodyVersion, seq: 1,
-            createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner',
+            createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner', ...(ACCEPTANCE[id] ? { acceptedVersions: ACCEPTANCE[id] } : {}),
             provenance: { savedBy: { kind: 'agent', accountId: 'specimen', sessionId: 'specimen-s1' }, source: { sessionId: 'specimen-s1', machineId: 'specimen-m1', path, sha: 'specimen' } },
         },
     };
@@ -32,8 +38,27 @@ const ROWS: readonly ReturnedResultRow[] = [
     row('r5', null, 'text/markdown', 'notes/what-changed.md', 1, 72 * HOUR, '# What changed\n\n- New prices for twelve products\n- The oil jug has a larger photo\n- Delivery text is shorter'),
 ];
 
+function review(id: string, title: string, round: string | null, outcome: string, ageMs: number): ListedReview {
+    return { key: `review:${id}:1`, serverId: 'specimen', reference: { kind: 'review', icon: 'git-diff', title, fact: null }, kind: t('detailsSurface.review.title'), round, outcome, ordinal: 1, state: 'completed',
+        at: NOW - ageMs, sessionId: 'specimen-s1', route: reviewViewRoute(id, { serverId: 'specimen' }) };
+}
+
+const REVIEWS = {
+    rounds: [
+        review('v1', '#418 Show the delivery price before checkout · shop/web', t('reviewWalkthrough.detail.round', { round: 2 }), t('reviewWalkthrough.detail.glanceToDecide', { count: 3 }), 4 * HOUR),
+        review('v2', 'free-delivery · shop', null, t('reviewWalkthrough.detail.glanceNoFindings'), 28 * HOUR),
+    ],
+    // The letter was reviewed as it is; the sale page has another version since.
+    outcomes: new Map([
+        ['r1', { bodyVersion: 1, outcome: t('reviewWalkthrough.detail.glanceNoFindings'), at: NOW, reviewAddress: { reviewId: 'v3', roundOrdinal: 1 } }],
+        ['r3', { bodyVersion: 1, outcome: t('reviewWalkthrough.detail.glanceToDecide', { count: 2 }), at: NOW, reviewAddress: { reviewId: 'v4', roundOrdinal: 1 } }],
+    ]),
+    more: null,
+};
+
 export function AllResultsSpecimen({ state }: Readonly<{ state: AllResultsSpecimenState }>): React.ReactElement {
-    return <AllResults rows={state === 'rows' || state === 'stale' || state === 'partial' ? ROWS : []}
+    return <AllResults rows={state === 'rows' || state === 'reviewed' || state === 'stale' || state === 'partial' ? ROWS : []}
+        reviews={state === 'reviewed' || state === 'onlyReviews' ? REVIEWS : undefined}
         purpose={t('sessionWork.allResults.inProject', { project: 'shop' })} onRetry={() => {}}
         state={state === 'loading' || state === 'partial' ? 'reading' : state === 'failed' || state === 'stale' ? 'failed' : state === 'otherHome' ? 'otherHome' : 'ready'} />;
 }

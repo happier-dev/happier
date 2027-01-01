@@ -100,6 +100,7 @@ async function createRole(role: RoleArtifactV1 = ownRole): Promise<string> {
     const result = await roleActions.create(role);
     expect(result).toMatchObject({ ok: true });
     if (!result.ok) throw new Error(result.error);
+    invalidateRoleCatalog();
     return RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId;
 }
 function storedRole(id = roleId): RoleArtifactV1 {
@@ -540,8 +541,14 @@ describe('Settings › Roles detail', () => {
     });
     it('keeps an existing override when saving another built-in field', async () => {
         const screen = await renderRole('orchestrator');
-        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:yes');
         await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ secondOpinion: 'encouraged', workspaceWrites: 'allow' }));
+    });
+    it('lists the presets that start as this role, Happier’s own included, and opens one', async () => {
+        const screen = await renderRole('assistant');
+        await screen.pressByTestIdAsync('settings.roles.detail.usedBy.builtin:work');
+        expect(router.push).toHaveBeenCalledWith('/settings/profiles/builtin%3Awork');
+        expect((await renderRole('orchestrator')).findByTestId('settings.roles.detail.usedBy.builtin:work')).toBeNull();
     });
     it('names the crews that use your role, which deleting it would leave without one', async () => {
         const unused = await createRole({ ...ownRole, name: 'Unused builder' });
@@ -558,7 +565,7 @@ describe('Settings › Roles detail', () => {
         const screen = await renderRole('orchestrator');
         await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.orchestrator')).toBeTruthy());
         const readsBeforeOverride = roleListReads;
-        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:yes');
         await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ workspaceWrites: 'allow' }));
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
         expect(roleListReads).toBe(readsBeforeOverride);
@@ -602,9 +609,17 @@ describe('Settings › Roles detail', () => {
     it('writes the own role against its read revision and preserves other fields', async () => {
         const screen = await renderRole();
         const before = home.artifacts.read(roleId)!;
-        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(true); });
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:never');
         await vi.waitFor(() => expect(storedRole()).toEqual({ ...ownRole, workspaceWrites: 'deny' }));
         expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before.bodyVersion! + 1);
+    });
+    it('keeps a role on After asking and shows it when the role is opened again', async () => {
+        const screen = await renderRole();
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:ask');
+        await vi.waitFor(() => expect(storedRole().workspaceWrites).toBe('ask'));
+        const reopened = await renderRole();
+        const chosen = (id: string) => reopened.findByTestId(`settings.roles.detail.changesFiles:${id}`)?.props.accessibilityState?.checked;
+        await vi.waitFor(() => expect([chosen('never'), chosen('ask'), chosen('yes')]).toEqual([false, true, false]));
     });
     it.each(['view', 'edit'] as const)('edits shared %s instructions through the permitted writer and resets overrides', async access => {
         const id = await sharedRole(access);
@@ -847,6 +862,20 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
     });
+    it('waits for a name, then creates the role with how it runs as chosen on the same page', async () => {
+        const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
+        expect(screen.findHostByTestId('settings.roles.draft.create')?.props.accessibilityState?.disabled).toBe(true);
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Payments reviewer'); });
+        await screen.pressByTestIdAsync('settings.roles.draft.changesFiles:never');
+        await screen.pressByTestIdAsync('settings.roles.draft.secondOpinion:encouraged');
+        await screen.pressByTestIdAsync('settings.roles.draft.create');
+        const created = await vi.waitFor(() => {
+            const row = home.artifacts.list().find(row => row.id !== roleId);
+            expect(row).toBeTruthy();
+            return row!;
+        });
+        expect(storedRole(created.id)).toMatchObject({ name: 'Payments reviewer', workspaceWrites: 'deny', secondOpinion: 'encouraged' });
+    });
     it('names the unreachable Home and keeps the instructions draft when a write loses its connection', async () => {
         const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
         const screen = await renderRole();
@@ -916,6 +945,7 @@ describe('Settings › Roles detail', () => {
             pathname="/settings/roles/new" focused visible navigation={navigation}><NewRoleRoute /></DestinationInstanceHost>);
         await vi.waitFor(() => expect(screen.findHostByTestId('settings.roles.draft.owner.trigger')?.props.accessibilityLabel)
             .toContain('Release Team'));
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Release reviewer'); });
         await screen.pressByTestIdAsync('settings.roles.draft.create');
         await vi.waitFor(() => expect(home.artifacts.list().find(row => row.id !== roleId)?.owner).toEqual(teamOwner));
         await vi.waitFor(() => expect(vi.mocked(router.replace).mock.lastCall?.[0]).toBe(teamSharedKindPath(address, 'roles')));

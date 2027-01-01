@@ -49,6 +49,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'roleSelection'
         | 'crewSelection'
         | 'onUseRequest'
+        | 'issueReviewers'
         | 'useOwnAccountForThisStart'
         | 'openStartAs'
         | 'closeStartAs'
@@ -125,6 +126,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'providerModelProjectionResolving'
         | 'providerModelProjectionError'
         | 'providerModelProjectionFailures'
+        | 'pendingProviderAccountSources'
         | 'providerCombinedProjection'
         | 'providerCombinedProjectionRequested'
         | 'retryProviderModelProjection'
@@ -138,6 +140,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'permissionModeLock'
         | 'allowedPermissionModes'
         | 'permissionModeAttribution'
+        | 'approvalInvolvement'
         | 'handlePermissionModeChange'
     > & Readonly<{
         selectedBackendTargetKey: string;

@@ -75,7 +75,7 @@ it('publishes one batched Artifact change for all unprepared recipients during A
                 }] },
             });
             // A key for somebody without access stops the whole conversion.
-            expect(await convert([preparedKey, outsiderKey])).toEqual({ status: 'migration_incomplete' });
+            expect(await convert([preparedKey, outsiderKey])).toMatchObject({ status: 'migration_incomplete' });
             expect(await convert([preparedKey])).toEqual({ status: 'applied' });
             await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
         });

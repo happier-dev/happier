@@ -1,3 +1,4 @@
+import type { InboxStepRun } from '@/activity/presentation/buildInboxSessionPresentation';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionAttentionOptions } from '@/sync/domains/session/attention/sessionAttention';
 
@@ -39,6 +40,7 @@ export function createActivityOverviewSummaryProjector(
     let needsYouCount = 0;
     // Entries holding the current soonest boundary; only losing one of them needs a rescan.
     let boundary: { ms: number | null; holders: number } = { ms: null, holders: 0 };
+    const stepRuns = new Map<string, InboxStepRun>();
     let nowMs = Date.now();
     const count = (facts: ActivitySummaryFacts, sign: 1 | -1) => {
         if (facts.attention) totalAttentionCount += sign;
@@ -60,7 +62,9 @@ export function createActivityOverviewSummaryProjector(
             return facts;
         },
         isSame: areActivitySummaryFactsEqual,
-        onChange: (_key, previous, next) => {
+        onChange: (key, previous, next) => {
+            if (next?.stepRun) stepRuns.set(key, next.stepRun);
+            else stepRuns.delete(key);
             if (previous) {
                 count(previous, -1);
                 if (previous.nextAttentionBoundaryMs !== null && previous.nextAttentionBoundaryMs === boundary.ms) {
@@ -95,7 +99,7 @@ export function createActivityOverviewSummaryProjector(
             }
             if (published && !changed && published.isDataReady === source.isDataReady) return published;
             published = { isDataReady: source.isDataReady, totalAttentionCount, inboxContentCount, inboxNeedsYouCount,
-                nextAttentionBoundaryMs: boundary.ms, workingCount, needsYouCount };
+                ...(stepRuns.size > 0 ? { stepRuns: [...stepRuns.values()] } : {}), nextAttentionBoundaryMs: boundary.ms, workingCount, needsYouCount };
             return published;
         },
         observeUnchangedSource: state => table.observeUnchangedSource(state),

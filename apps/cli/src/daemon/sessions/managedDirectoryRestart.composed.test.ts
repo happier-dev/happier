@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
@@ -6,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterAll, beforeAll, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../../server/sources/storage/db';
@@ -56,7 +56,7 @@ it('refuses a shared editor asserting fresh creation with a different stored Ses
   const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
   const editorToken = await auth.createToken(editor.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
   const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-    installationId: randomUUID(), active: true, installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+    installationId: randomUUID(), active: true, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
     metadata: encodePlainMachineStoredContent({ host: 'binding-target', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/binding-target', happyHomeDir: '/home/binding-target/.happier' }),
     dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -137,7 +137,7 @@ it.each(process.platform === 'win32' ? ['ordinary', 'unbound'] as const : ['ordi
   const granteeToken = await auth.createToken(grantee.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
   const createMachine = (host: string) => db.machine.create({ data: {
     id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
-    installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+    installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
     metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
       homeDir: `/home/${host}`, happyHomeDir: `/home/${host}/.happier` }),
     dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

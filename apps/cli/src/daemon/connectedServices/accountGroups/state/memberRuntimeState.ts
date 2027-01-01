@@ -61,6 +61,7 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
   policy: ConnectedServiceAuthGroupPolicyV2;
   nowMs: number;
   authenticatedProbe?: boolean;
+  refutedUsageLimit?: Readonly<{ providerLimitId?: string | null }>;
 }>): ConnectedServiceAuthGroupMemberRuntimeState | null {
   const state = params.state;
   const quotaSnapshot = params.quotaSnapshot;
@@ -83,14 +84,17 @@ export function reconcileMemberRuntimeStateWithFreshQuotaEvidence(params: Readon
   const matchingQuotaMeters = (quotaSnapshot.meters ?? []).filter(meter => isQuotaMeter(meter)
     && (!failureLimitId || meter.providerLimitId === failureLimitId));
   // Included quota must prove headroom on the refused window. Provider credits can pay for spent usage allowances.
+  const refutedUsageLimit = params.refutedUsageLimit;
+  const matchingRefutation = refutedUsageLimit && (failureLimitId || null) === (refutedUsageLimit.providerLimitId?.trim() || null);
   const quotaUsable = lastFailureWasUsage
-    ? !capturedDuringCooldown && !quotaSnapshot.exhausted && (
+    ? (!capturedDuringCooldown || matchingRefutation) && !quotaSnapshot.exhausted && (
       metersProveRemainingQuota(matchingQuotaMeters) || resolveConnectedServiceAuthGroupQuotaUsability(quotaSnapshot) === 'credits_only'
     )
     : (noFailureKind || (lastFailureWasRate && quotaRetryAtMs !== null))
       && (quotaRetryAtMs === null || quotaSnapshot.capturedAtMs >= quotaRetryAtMs)
       && snapshotProvesQuotaUsable(quotaSnapshot);
-  const rateUsable = (lastFailureWasRate || noFailureKind || (lastFailureWasUsage && hasRateBlocker))
+  if (refutedUsageLimit && (!lastFailureWasUsage || !matchingRefutation || !quotaUsable)) return state;
+  const rateUsable = !refutedUsageLimit && (lastFailureWasRate || noFailureKind || (lastFailureWasUsage && hasRateBlocker))
     && snapshotProvesRateLimitUsable(quotaSnapshot);
   if (
     params.authenticatedProbe

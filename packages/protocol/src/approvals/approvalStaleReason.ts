@@ -15,6 +15,8 @@ export const ApprovalStaleReasonSchema = z.enum([
   'directory_approval_missing', 'directory_changed', 'live_invocation_unavailable',
   // The request predates recording the start's Profile version; only a new request can show what will run.
   'launch_profile_unrecorded',
+  // An update changed what the Action takes after the person was asked.
+  'input_outdated',
 ]);
 export type ApprovalStaleReason = z.infer<typeof ApprovalStaleReasonSchema>;
 export type ReportApprovalOriginStale = (reason: ApprovalStaleReason, failureCause?: ActionFailureCauseV1) => void;
@@ -25,6 +27,7 @@ export function buildApprovalOriginFailure(reason: ApprovalStaleReason, failureC
   const errorCode = reason === 'live_invocation_unavailable' ? 'approval_origin_unavailable' : 'approval_stale';
   const error = reason === 'credential_not_current'
     ? 'The API token that requested this Action is no longer valid. Start it again as yourself.'
+    : reason === 'input_outdated' ? 'This request is from before an update, so nothing ran. Ask again.'
     : reason === 'proposal_key_evidence_unavailable' ? 'Ask the Agent to make the request again.'
     : errorCode;
   return { ok: false, errorCode, error, details: { reason }, ...(failureCause ? { failureCause } : {}) };

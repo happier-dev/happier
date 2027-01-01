@@ -154,6 +154,45 @@ describe('VoiceRealtimeConnection implementations', () => {
     expect(connection.state()).toBe('closed');
   });
 
+  it('lets native Cancel interrupt a kept recording even when its socket always reports zero buffered bytes', async () => {
+    const socket = new XaiVoiceWebSocket('wss://example.test');
+    const driver = createOpenAiRealtimeWebSocketDriver({
+      auth: { kind: 'bearer_token', placement: 'authorization_header', value: 'test-token' },
+      endpoint: socket.url, platform: 'ios', model: null, conversationId: null,
+      sessionUpdate: { type: 'session.update' }, diagnosticPrefix: 'openai',
+      createWebSocket: () => socket,
+    });
+    const abort = new AbortController();
+    const sent: string[] = [];
+    let cancelled: Promise<void> | undefined;
+    socket.send = (value) => {
+      const { type } = JSON.parse(value);
+      sent.push(type);
+      if (type === 'input_audio_buffer.append' && !cancelled) {
+        cancelled = new Promise(resolve => setTimeout(() => { abort.abort(); resolve(); }, 0));
+      }
+    };
+    await driver.open({ signal: abort.signal, onControl: () => {}, onTransport: () => {}, onRemoteClose: () => {} });
+    function* replay(): Generator<VoiceRealtimeJsonValue> {
+      const audio = 'A'.repeat(1_280);
+      for (let frame = 0; frame < 6_000; frame++) yield { type: 'input_audio_buffer.append', audio };
+      yield { type: 'input_audio_buffer.commit' };
+    }
+    try {
+      const result = await driver.sendBufferedEvents(replay(), abort.signal).then(
+        () => 'completed',
+        (error: unknown) => error instanceof Error ? error.name : error,
+      );
+      await cancelled;
+      expect({ result, frames: sent.filter(type => type === 'input_audio_buffer.append').length,
+        commits: sent.filter(type => type === 'input_audio_buffer.commit').length }).toEqual({
+        result: 'AbortError', frames: 1, commits: 0,
+      });
+    } finally {
+      await driver.close({ code: 'user_stop' });
+    }
+  });
+
   it.each([
     ['voice_provider_token_limit', 'voice_provider_token_limit', true],
     ['voice_provider_token_limit', 'voice_provider_token_limit', false],

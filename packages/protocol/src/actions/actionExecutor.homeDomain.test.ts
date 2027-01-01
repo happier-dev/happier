@@ -1068,7 +1068,7 @@ describe('createActionExecutor (Home governance and Teams)', () => {
           credentialId: 'credential-1', grant: API_TOKEN_FULL_GRANT_V1 },
         externalActionTarget: authorization.binding.target,
         externalActionExecutionAuthorization: authorization,
-        signExternalActionApprovalInput: () => 'a'.repeat(86),
+        signExternalActionApprovalInput: () => 'a'.repeat(4_412),
       } : {}),
     })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(effectOrigins).toEqual([]);

@@ -1,19 +1,22 @@
-import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { SessionInputEnqueueResultV1Schema, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionReplyReturnFailureDetailsV1, readSessionReplyTimeoutFailureDetailsV1, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
-import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
+import {
+  describeQueuedSessionSend, describeSessionReplyTimeout, describeSessionSendResumeFailure, readSessionReplyTimeoutDisposition,
+} from '@/sync/ops/actions/sessionReplyTimeoutPresentation';
 import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { splitVoiceApprovalAsk, isVoiceShareUseApprovalId } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -91,11 +94,8 @@ function readSendPresentation(body: Record<string, unknown>) {
   };
 }
 
-export function readSessionSendReplyTimeoutAdmission(result: unknown) {
-  const failure = record(result);
-  if (failure?.ok !== false || failure.errorCode !== 'session_reply_timeout') return undefined;
-  const admission = SessionInputEnqueueResultV1Schema.safeParse(record(failure.details)?.admission).data;
-  return admission?.status === 'accepted' ? admission : undefined;
+function readReplyFailureReceipt(result: unknown) {
+  return readSessionReplyTimeoutFailureDetailsV1(result) ?? readSessionReplyReturnFailureDetailsV1(result);
 }
 
 export function readDeliveredAnswerSessionAddress(result: unknown): SessionAddress | undefined {
@@ -115,7 +115,7 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   const envelope = record(result);
   if (envelope?.ok !== true) return null;
   const { body, ask } = readOwnerOutput(envelope);
-  const request = ActionApprovalRequestCreatedResultSchema.safeParse(body);
+  const request = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(body);
   if (!request.success) return null;
   const shareUse = isVoiceShareUseApprovalId(request.data.artifactId);
   if (browserOnly && !request.data.browserForm && !shareUse) return null;
@@ -125,13 +125,21 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
+function readTurnStopContinuingHelpers(body: Record<string, unknown>): number | undefined {
+  if (body.requested !== true) return undefined;
+  const count = body.continuingHelperCount;
+  return typeof count === 'number' && count > 0 ? count : undefined;
+}
+
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
-  if (readSessionSendReplyTimeoutAdmission(result)) return 'told';
+  if (readReplyFailureReceipt(result)) return 'told';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
-  const sent = readSendPresentation(record(record(body.execution)?.result) ?? body).result;
+  const execution = body.execution;
+  if (readTurnStopContinuingHelpers(body) !== undefined || readReplyFailureReceipt(execution)) return 'told';
+  const sent = readSendPresentation(record(record(execution)?.result) ?? body).result;
   if (!sent) return readGitReport(result)?.worked === true ? 'told' : undefined;
   if ('kind' in sent) {
     return sent.results.some(({ result }) => !result.ok || result.result.status === 'held' || sendReadoutEndsTurn(result.result))
@@ -173,10 +181,14 @@ function describeHeldMessage(message: Extract<SessionMessageSendResultV1, { stat
   return failureMessage ?? queued;
 }
 
-function describeResumeFailure(errorDetail: unknown): string {
-  const fallback = t('session.resumeFailed');
-  const failure = resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, fallback);
-  return 'message' in failure ? failure.message : fallback;
+function describeReplyFailure(result: unknown): string | undefined {
+  const timeout = readSessionReplyTimeoutDisposition(result);
+  if (timeout) {
+    const title = record(record(result)?.details)?.title;
+    return describeSessionReplyTimeout(timeout, typeof title === 'string' ? title : undefined);
+  }
+  const receipt = readSessionReplyReturnFailureDetailsV1(result);
+  return receipt && describeSessionSend(receipt.admission, undefined);
 }
 
 function describeSessionSend(
@@ -188,22 +200,15 @@ function describeSessionSend(
   const nameRecipient = (text: string) => includeRecipient ? `${title}: ${text}` : text;
   switch (message.status) {
     case 'accepted':
-    case 'alreadyAccepted': {
-      const queued = message.status === 'accepted'
-        ? t('voiceSurface.sessionSendQueued', { title })
-        : t('voiceSurface.sessionSendAlreadyQueued', { title });
-      const admission = blocked ? [title && `${queued}.`, t('voiceSurface.sessionSendBehindBlockedMessage')].filter(Boolean).join(' ') : queued;
-      return 'startFailure' in message
-        ? `${admission}${blocked ? ' ' : '. '}${describeResumeFailure(message.startFailure)}`
-        : admission;
-    }
+    case 'alreadyAccepted':
+      return describeQueuedSessionSend(message, title, blocked);
     case 'held': return nameRecipient(describeHeldMessage(message));
     case 'rejected': return nameRecipient(describeUnsentMessage(message.code));
     case 'outcomeUnknown': return nameRecipient(describeUnconfirmedMessage());
     case 'cancelled': return nameRecipient(t('voiceSurface.actionCanceled'));
     case 'failed':
       return message.code === 'session_input_turn_failed' ? nameRecipient(describeSessionLastTurnFailure(message.runtimeIssueV1))
-        : `${describeSessionSend(message.admissionResult, title)}. ${describeResumeFailure(message.errorDetail)}`;
+        : `${describeSessionSend(message.admissionResult, title)}. ${describeSessionSendResumeFailure(message.errorDetail)}`;
     case 'replied': {
       const { outcome } = message;
       if (outcome.kind === 'answer' && 'text' in outcome && outcome.text.trim()) return nameRecipient(outcome.text);
@@ -271,11 +276,17 @@ export function resolveSpokenActionOutcome(
     return t('voiceSurface.approvalAnsweredEarly');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
-  let send: ReturnType<typeof readSendPresentation> | undefined;
-  if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    if (readSessionSendReplyTimeoutAdmission(entry.result)) {
-      return `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+  const actionId = resolveVoiceExecutionSpec(entry.t, entry.args)?.id;
+  if (envelope?.ok === true && actionId === SESSION_TURN_CANCEL_ACTION_ID_V1) {
+    const count = readTurnStopContinuingHelpers(readOwnerOutput(envelope).body);
+    if (count !== undefined) {
+      return `${t('sessionWork.states.stopped')}. ${t('sessionWork.strip.stillWorking', { count })}.`;
     }
+  }
+  let send: ReturnType<typeof readSendPresentation> | undefined;
+  if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    const replyFailure = describeReplyFailure(entry.result);
+    if (replyFailure) return replyFailure;
     // No answer follows these, so they are said whether or not Voice waited for one.
     if (isVoiceSendRecipientQuestion(entry.result)) {
       return `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
@@ -329,7 +340,9 @@ export function resolveSpokenActionOutcome(
   if (openRequest) return openRequest;
   const { body } = readOwnerOutput(envelope);
   if (owner === VOICE_WATCH_START_ACTION_ID_V1) {
-    if (body.notificationTold === true) return { kind: 'delegated_reply' };
+    // Exact playback settled this readout. False records interruption; an
+    // absent value leaves the readout for the ordinary model fallback.
+    if (typeof body.notificationTold === 'boolean') return { kind: 'delegated_reply' };
     const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
     return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall, body.watchingInCall);
   }
@@ -380,6 +393,8 @@ export function resolveSpokenActionOutcome(
   }
   if (body.status === 'not_sent') return t('voicePresence.browserWork.notSent');
   // The yes is given; what counts now is how the start or the message itself ended.
+  const replyFailure = describeReplyFailure(body.execution);
+  if (replyFailure) return replyFailure;
   const executed = record(body.execution)?.result;
   const executedBody = record(executed);
   const executedId = SessionSpawnNewActionResultV1Schema.safeParse(executed).success ? SESSION_SPAWN_NEW_ACTION_ID_V1
@@ -390,5 +405,7 @@ export function resolveSpokenActionOutcome(
   const status = ApprovalRequestStatusSchema.safeParse(body.status);
   if (!status.success) return unknown;
   const decision = t(`approvals.status.${status.data}`);
-  return typeof body.title === 'string' ? `${decision}: ${body.title}` : decision;
+  const named = typeof body.title === 'string' ? `${decision}: ${body.title}` : decision;
+  const reason = status.data === 'failed' ? resolveActionExecutionFailureMessage(body.execution, '') : null;
+  return reason ? `${named}. ${reason}` : named;
 }

@@ -726,7 +726,7 @@ it.each(['forked', 'copied'] as const)('updates once after deleting and republis
         await invoke(ids.put, { blockId: 'hero', title: 'Hero', createSystem: { title: 'Fork', forkFrom: ref('system') },
             fromWork: { ref: ref('source'), frameId: 'frame', nodeId: original.roots[0] } });
     } else {
-        seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 9, layerTree: original }] });
+        seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 4, layerTree: original }] });
         await designActions[DESIGN_ACTION_IDS.duplicate].run({ ref: ref('system'), title: 'Copy', destination: 'personal' }, context);
     }
     await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
@@ -741,7 +741,7 @@ it.each(['forked', 'copied'] as const)('updates once after deleting and republis
     const placement = () => projectDesignLibraryPlacements(readWork('target'), library);
     const refresh = (bodyVersion: number) => invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
         frameId: 'frame', nodeId, systemRef: ref(systemId), systemBodyVersion: bodyVersion });
-    const initialRevision = origin === 'forked' ? 1 : 9;
+    const initialRevision = 1;
     let library = await list();
     const initialBody = rows.get(systemId)!.body;
     expect.soft(placement()).toMatchObject({

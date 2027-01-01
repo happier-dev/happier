@@ -1,3 +1,4 @@
+import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import fastify from 'fastify';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -40,7 +41,6 @@ import { computeAccountPqEnrollmentPredecessorInstallationId, createAccountPqEnr
   createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { readRecipientMachineExecutorKeyPin } from './externalActionExecutionAuthorization';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
@@ -246,13 +246,35 @@ it.each(['plain', 'e2ee'] as const)('uses the %s Account mode when a Machine pub
   expect(machineRead).toHaveBeenCalledTimes(1);
 });
 
-it('publishes the registered installation key in the first encrypted Machine row', async () => {
+it("adds the ML-DSA-65 key to a 0.2 computer's row once with the old proof, then starts with the new proof only", async () => {
+  const f = await fixture();
+  const home = await createTempDir('happier-machine-first-start-');
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+  onTestFinished(async () => { env.restore(); reloadConfiguration(); await removeTempDir(home); });
+  env.patch({ HAPPIER_HOME_DIR: home });
+  reloadConfiguration();
+  const identity = await readOrCreateInstallationIdentity();
+  const installationPublicKey = Buffer.from(identity.publicKey, 'base64url').toString('base64');
+  f.publish({ installationId: identity.installationId, installationPublicKey });
+  const start = () => f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }));
+  await start();
+  const { installationMlDsa65PublicKey } = f.registration() as { installationMlDsa65PublicKey: string };
+  const named = { installationId: identity.installationId, installationPublicKey: identity.publicKey, installationMlDsa65PublicKey };
+  expect(f.registration()).toMatchObject({ ...named, installationProof: { algorithm: 'ed25519' } });
+  f.publish({ installationMlDsa65PublicKey });
+  await start();
+  expect(f.registration()).toMatchObject({ ...named, installationProof: { algorithm: 'ml-dsa-65' } });
+});
+
+it('publishes the registered installation keys in the first encrypted Machine row', async () => {
   const f = await fixture();
   f.markUnregistered();
   const machine = await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata }));
-  expect(f.registration()).toMatchObject({ installationPublicKey: expect.any(String) });
+  expect(f.registration()).toMatchObject({ installationPublicKey: expect.any(String), installationMlDsa65PublicKey: expect.any(String) });
+  const { installationMlDsa65PublicKey, installationXWingPublicKey } = f.registration() as Record<string, string>;
   expect(machine.metadata).toMatchObject({ ...f.metadata,
-    installationPublicKey: (f.registration() as { installationPublicKey: string }).installationPublicKey });
+    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(installationMlDsa65PublicKey!, 'base64url')),
+    installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(installationXWingPublicKey!, 'base64url')) });
 });
 
 it.each([
@@ -268,10 +290,10 @@ it.each([
   expect(f.registration()).toMatchObject({ installationId: expect.any(String), installationPublicKey: expect.any(String),
     installationXWingPublicKey: expect.any(String), installationKeySelfBindingV1: expect.any(String) });
   const registration = f.registration() as {
-    installationId: string; installationPublicKey: string; installationXWingPublicKey: string; installationKeySelfBindingV1: string;
+    installationId: string; installationMlDsa65PublicKey: string; installationXWingPublicKey: string; installationKeySelfBindingV1: string;
   };
   const expected = { homeId: f.homeId, accountId: f.accountId, machineId: 'machine', installationId: registration.installationId,
-    installationPublicKey: Buffer.from(registration.installationPublicKey, 'base64url'),
+    installationMlDsa65PublicKey: Buffer.from(registration.installationMlDsa65PublicKey, 'base64url'),
     installationXWingPublicKey: Buffer.from(registration.installationXWingPublicKey, 'base64url') };
   const binding = registration.installationKeySelfBindingV1;
   const contentRoot = deriveAccountContentRootV2(f.secret);
@@ -289,10 +311,10 @@ it('names a new computer\'s key when it signs in, before its daemon starts', asy
   f.markUnregistered();
   const machineId = await registerTerminalEnrollmentMachine({ token: f.token, encryption: { type: 'legacy', secret: f.secret } }, f.serverBaseUrl,
     undefined, undefined, { pairingMachineId: 'machine' });
-  const { installationId, installationPublicKey, installationXWingPublicKey, installationKeySelfBindingV1 } = f.registration() as Record<string, string>;
+  const { installationId, installationMlDsa65PublicKey, installationXWingPublicKey, installationKeySelfBindingV1 } = f.registration() as Record<string, string>;
   expect(verifyMachineInstallationKeySelfBindingV1({ binding: installationKeySelfBindingV1, contentRoot: deriveAccountContentRootV2(f.secret),
     expected: { homeId: f.homeId, accountId: f.accountId, machineId, installationId: installationId!,
-      installationPublicKey: Buffer.from(installationPublicKey!, 'base64url'),
+      installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey!, 'base64url'),
       installationXWingPublicKey: Buffer.from(installationXWingPublicKey!, 'base64url') } })).toBe(true);
 });
 
@@ -319,13 +341,14 @@ it('uses the admitted local root and its raw pin for fresh Full Machine registra
 async function startAndReadPin(f: Awaited<ReturnType<typeof fixture>>, daemon: StoredCredentials, sender: StoredCredentials) {
   const api = await ApiClient.create(daemon);
   await f.run(() => api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata, publishInstallationKeySelfBinding: true }));
-  const { installationId, installationPublicKey, installationXWingPublicKey, installationKeySelfBindingV1 } = f.registration() as Record<string, string>;
-  const publicKey = Buffer.from(installationPublicKey!, 'base64url');
-  f.publish({ installationId, installationPublicKey: publicKey.toString('base64'), installationXWingPublicKey,
+  const { installationId, installationMlDsa65PublicKey, installationXWingPublicKey, installationKeySelfBindingV1 } = f.registration() as Record<string, string>;
+  const publicKey = Buffer.from(installationMlDsa65PublicKey!, 'base64url');
+  f.publish({ installationId, installationMlDsa65PublicKey, installationXWingPublicKey,
     ...(installationKeySelfBindingV1 ? { installationKeySelfBindingV1 } : {}) });
   const pin = await readRecipientMachineExecutorKeyPin({ credentials: sender, machineId: 'machine', serverHttpBaseUrl: f.serverBaseUrl,
     readRow: () => f.run(() => readPublishedMachineRow('machine', sender)), readHomeId: () => f.homeId });
-  return { pin, published: { machineId: 'machine', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey), installationXWingPublicKey }, installationKeySelfBindingV1 };
+  return { pin, published: { machineId: 'machine', ...computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: publicKey,
+    installationXWingPublicKey: Buffer.from(installationXWingPublicKey!, 'base64url') }) }, installationXWingPublicKey, installationKeySelfBindingV1 };
 }
 
 it('pins the source of a scheduled copy using the Account root held by a paired computer', async () => {
@@ -338,14 +361,14 @@ it('pins the source of a scheduled copy using the Account root held by a paired 
     type: 'dataKey', machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
     contentRoot: deriveAccountContentRootV2(f.secret),
   } };
-  const { published, installationKeySelfBindingV1 } = await startAndReadPin(f, credentials, credentials);
+  const { installationXWingPublicKey, installationKeySelfBindingV1 } = await startAndReadPin(f, credentials, credentials);
   expect(installationKeySelfBindingV1).toBeTypeOf('string');
   const api = await ApiClient.create(credentials);
   const machine = await f.run(() => api.machineSyncClient({ id: 'receiver', encryptionMode: 'e2ee', encryptionKey: machineKey,
     encryptionVariant: 'dataKey', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
   undefined, { resolveCurrentServerIdentityId: () => f.homeId }));
   await expect(machine.readOwnScheduledProjectFilesSource({ machineId: 'machine', homeId: f.homeId, accountId: f.accountId, credentials }))
-    .resolves.toMatchObject({ machineId: 'machine', installationXWingPublicKey: published.installationXWingPublicKey });
+    .resolves.toMatchObject({ machineId: 'machine', installationXWingPublicKey });
 }, 90_000);
 
 it('accepts a 0.2 computer for sign-in hand-over once the person\'s own device gave it the Account key and it started again', async () => {
@@ -418,12 +441,12 @@ it('confirms its key as a Full computer by itself once the person signed in on a
   f.markUnregistered();
   const credentials: StoredCredentials = { token: f.token, encryption: { type: 'legacy', secret: f.secret } };
   await startAndReadPin(f, credentials, credentials);
-  const made = f.registration() as { installationId: string; installationPublicKey: string; installationXWingPublicKey: string };
-  const installationPublicKey = Buffer.from(made.installationPublicKey, 'base64url');
-  f.publish({ installationId: made.installationId, installationPublicKey: installationPublicKey.toString('base64'),
+  const made = f.registration() as { installationId: string; installationMlDsa65PublicKey: string; installationXWingPublicKey: string };
+  const installationMlDsa65PublicKey = Buffer.from(made.installationMlDsa65PublicKey, 'base64url');
+  f.publish({ installationId: made.installationId, installationMlDsa65PublicKey: made.installationMlDsa65PublicKey,
     installationXWingPublicKey: made.installationXWingPublicKey, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
       contentRoot: deriveAccountContentRootV2(f.secret), randomBytes: length => new Uint8Array(randomBytes(length)), restricted: true,
-      target: { homeId: f.homeId, accountId: f.accountId, machineId: 'machine', installationId: made.installationId, installationPublicKey,
+      target: { homeId: f.homeId, accountId: f.accountId, machineId: 'machine', installationId: made.installationId, installationMlDsa65PublicKey,
         installationXWingPublicKey: Buffer.from(made.installationXWingPublicKey, 'base64url') } }) });
 
   const started = await startAndReadPin(f, credentials, credentials);

@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../../actions/externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
-import tweetnacl from 'tweetnacl';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../../actions/externalActionExecutionAuthorization.js';
 
 import * as protocol from './managedConfigurationV1.js';
 import { sealManagedMachinePresetContentV1, openManagedMachinePresetContentV1, createManagedMachinePresetAcquireOverrideV1, replaceManagedMachinePresetLaunchNameV1 } from './managedMachinePresetContentV1.js';
@@ -70,7 +70,7 @@ describe('managed preset executable selection', () => {
       launchName: launch.name, reviewedFacts: { ...facts, reviewedEffectDigest: 'b'.repeat(64) } })).toBeNull();
     expect(request).not.toHaveProperty('reviewedFacts');
     expect(request).not.toHaveProperty('enrollmentIdentity');
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const approval = { authorizationToken: 'original-acquisition', actionId: 'machines.managed.acquire',
       target: { kind: 'machine' as const, machineId: 'controller' }, input: request };
     const signature = signExternalActionApprovalInputV1({ ...approval, privateKey: key.secretKey });

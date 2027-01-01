@@ -10,6 +10,9 @@ import type { ApprovalProfileV1 } from '@happier-dev/protocol/actions';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactChangeResultV1Schema } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { buildAskMeApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { approvalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { t } from '@/text';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
@@ -59,6 +62,20 @@ describe('approval profile Account data', () => {
             await hook.rerender();
             await vi.waitFor(() => expect(hook.getCurrent().profiles).toContainEqual(profile));
         } finally { await hook.unmount(); }
+    });
+    it('reads and names the saved profile under Ask me, as a choice and beside one', async () => {
+        const profile = { id: 'artifact-team', name: 'Team rules' } as const;
+        account = await createSecretSettingsTestHarness({ mode: 'plain' });
+        account.artifacts.replaceStoredRow(plainProfileArtifact(profile, account.scope.accountId));
+        const reference = buildAskMeApprovalProfileIdV1(profile.id);
+        const alsoNamed = [reference];
+        for (const chosen of [reference, undefined]) {
+            const hook = await renderHook(() => useApprovalProfiles(chosen, undefined, { demand: false, alsoNamed }));
+            try {
+                await vi.waitFor(() => expect(approvalProfileTitle(reference, hook.getCurrent().displayProfiles))
+                    .toBe(`${t('leveledSettings.involvement.ask')} · Team rules`));
+            } finally { await hook.unmount(); }
+        }
     });
     it('opens the held Artifact catalog on demand and reuses it for warm reads and unrelated Artifact pushes', async () => {
         const profile = { id: 'artifact-demand', name: 'Demanded profile' } as const;

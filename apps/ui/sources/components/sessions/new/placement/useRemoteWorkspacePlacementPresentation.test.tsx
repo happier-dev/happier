@@ -89,6 +89,7 @@ function createPlacement(): ManagedProjectPlacementModel {
         projectFiles: undefined,
         select: vi.fn(),
         selectCopyOption: vi.fn(),
+        selectOnMachine: vi.fn(),
         selectAgent: vi.fn(),
     };
 }
@@ -138,7 +139,7 @@ describe('useRemoteWorkspacePlacementPresentation', () => {
         const hook = await renderHook(
             (props: Readonly<{ placement: ManagedProjectPlacementModel; controller: string }>) =>
                 useRemoteWorkspacePlacementPresentation(props.placement, props.controller),
-            { initialProps: { placement, controller: 'NLDW3-5-36-33' } },
+            { initialProps: { placement, controller: 'NODE3-5-36-33' } },
         );
         try {
             const first = hook.getCurrent();
@@ -148,7 +149,7 @@ describe('useRemoteWorkspacePlacementPresentation', () => {
             expect(first.chipLabel).toBe('qa-rws-workspace');
             expect(first.outcome).toMatchObject({
                 workspaceName: 'qa-rws-workspace',
-                controllerName: 'NLDW3-5-36-33',
+                controllerName: 'NODE3-5-36-33',
                 providerTitle: 'Coder',
                 providerPluginId: 'happier.machine.coder',
                 isSsh: false,
@@ -157,14 +158,14 @@ describe('useRemoteWorkspacePlacementPresentation', () => {
             expect(first.popover).toMatchObject({
                 workspaceName: 'qa-rws-workspace',
                 projectName: 'qa-rws-repo',
-                controllerName: 'NLDW3-5-36-33',
+                controllerName: 'NODE3-5-36-33',
                 providerTitle: 'Coder',
                 providerPluginId: 'happier.machine.coder',
                 isSsh: false,
                 providerGlyph: 'terminal',
             });
 
-            await hook.rerender({ placement, controller: 'NLDW3-5-36-33' });
+            await hook.rerender({ placement, controller: 'NODE3-5-36-33' });
             expect(hook.getCurrent()).toBe(first);
             expect(hook.getCurrent().outcome).toBe(first.outcome);
             expect(hook.getCurrent().popover).toBe(first.popover);
@@ -180,7 +181,7 @@ describe('useRemoteWorkspacePlacementPresentation', () => {
         };
         const placement = createPlacement();
         const hook = await renderHook(
-            () => useRemoteWorkspacePlacementPresentation(placement, 'NLDW3-5-36-33'),
+            () => useRemoteWorkspacePlacementPresentation(placement, 'NODE3-5-36-33'),
         );
         try {
             expect(hook.getCurrent().outcome).toMatchObject({

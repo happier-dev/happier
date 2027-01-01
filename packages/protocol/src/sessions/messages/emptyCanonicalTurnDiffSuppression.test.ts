@@ -6,6 +6,19 @@ import {
 } from './emptyCanonicalTurnDiffSuppression.js';
 
 describe('empty canonical turn diff sequence suppression', () => {
+  it.each([
+    { canonicalToolName: 'Diff' },
+    { v: 2, protocol: 'acp', provider: 'codex', rawToolName: 'RepositoryCheckpointDiff', canonicalToolName: 'Diff' },
+  ])('keeps completion results unless their call was suppressed (%j)', metadata => {
+    const state = createEmptyCanonicalTurnDiffSuppressionState();
+    const completion = { status: 'completed', _happier: metadata };
+
+    rememberSuppressedEmptyCanonicalTurnDiffCallId(state, 'hidden-diff');
+
+    expect(shouldSuppressEmptyCanonicalTurnDiffToolResult(state, 'visible-diff', completion)).toBe(false);
+    expect(shouldSuppressEmptyCanonicalTurnDiffToolResult(state, 'hidden-diff', completion)).toBe(true);
+  });
+
   it('refreshes an existing id and consumes its result once', () => {
     const state = createEmptyCanonicalTurnDiffSuppressionState();
     for (let i = 0; i < 256; i++) rememberSuppressedEmptyCanonicalTurnDiffCallId(state, `call-${i}`);

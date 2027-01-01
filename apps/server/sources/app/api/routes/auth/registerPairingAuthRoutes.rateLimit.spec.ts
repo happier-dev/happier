@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { createFakeRouteApp, getRouteEntry } from "../../testkit/routeHarness";
+import { registerPairingAuthRoutes } from "./registerPairingAuthRoutes";
 
 describe("pairing auth routes rate limits", () => {
-    it("registers all pairing endpoints with an explicit rate limit", async () => {
-        const { registerPairingAuthRoutes } = await import("./registerPairingAuthRoutes");
+    it("registers all pairing endpoints with an explicit rate limit", () => {
         const app = createFakeRouteApp();
         registerPairingAuthRoutes(app as any);
 

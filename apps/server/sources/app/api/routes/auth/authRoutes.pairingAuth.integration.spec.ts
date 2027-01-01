@@ -10,7 +10,7 @@ import {
     deriveHomeQrRendezvousVerifierV2,
     verifyHomeQrBindingProofV2,
 } from "@happier-dev/protocol";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -33,7 +33,7 @@ function createTestApp() {
 }
 
 async function createPairingRequester() {
-    const { publicKey } = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes);
+    const { publicKey } = await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes);
     return { publicKeyRaw: publicKey, publicKeyBase64: privacyKit.encodeBase64(publicKey) };
 }
 
@@ -822,7 +822,6 @@ describe("authRoutes (pairing auth) (integration)", () => {
         await app.ready();
 
         const reverse = await createHomeQrReverseInviteV2({
-            recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
             home: {
                 v: 1,
                 homeServerIdentityId: localHomeServerIdentityId,
@@ -868,7 +867,6 @@ describe("authRoutes (pairing auth) (integration)", () => {
         await app.ready();
 
         const reverse = await createHomeQrReverseInviteV2({
-            recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
             home: {
                 v: 1,
                 homeServerIdentityId: localHomeServerIdentityId,
@@ -1023,7 +1021,6 @@ describe("authRoutes (pairing auth) (integration)", () => {
         await app.ready();
 
         const reverse = await createHomeQrReverseInviteV2({
-            recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
             home: {
                 v: 1,
                 homeServerIdentityId: localHomeServerIdentityId,

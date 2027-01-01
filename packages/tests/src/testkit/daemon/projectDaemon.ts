@@ -591,10 +591,10 @@ export async function startProjectDaemonFixture(params: Readonly<{
           /** What a command typed on this computer runs with. */
           cliEnv: env, cliServerId: enrollment.serverId, target: { serverId, machineId: enrollment.machineId },
           /** A callback runs while the daemon is down after a crash. A graceful restart keeps running Agents. */
-          async restart(whileOff?: (() => Promise<void>) | 'graceful') {
+          async restart(whileOff?: (() => Promise<void>) | 'graceful', afterGracefulStopAccepted?: () => Promise<void>) {
             if (options.preserveRuntimeOnRestart || whileOff) {
               daemon = await replaceTestDaemonWithoutStoppingSessions({ ...daemonOptions, originalDaemon: daemon,
-                ...(whileOff === 'graceful' ? { shutdown: whileOff } : whileOff ? { afterOriginalDaemonExit: whileOff } : {}) });
+                ...(whileOff === 'graceful' ? { shutdown: whileOff, afterGracefulStopAccepted } : whileOff ? { afterOriginalDaemonExit: whileOff } : {}) });
             } else {
               await daemon.stop();
               daemon = await launch();

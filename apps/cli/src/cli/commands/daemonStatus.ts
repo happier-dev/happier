@@ -212,6 +212,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       let serverUrl: string;
       let accountLabel: string | null = null;
       let accountId: string | null = null;
+      let machineRpcRefusal: string | undefined;
       if (lightCtx && !hasStoredCreds) {
         serverUrl = lightCtx.publicServerUrl || lightCtx.serverUrl;
       } else {
@@ -228,6 +229,18 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
         const readiness = await resolveActiveServerAuthReadiness().catch(() => null);
         accountLabel = readiness?.accountLabel ?? null;
         accountId = readiness?.credentials?.token ? readAccountIdFromToken(readiness.credentials.token) : null;
+        if (inspection.machineControlReady === false && readiness) {
+          const [{ readUnregisteredHomeCompatibility }, { resolveServerHttpBaseUrl }, { OLDER_HOME_MESSAGE }] = await Promise.all([
+            import('@/daemon/homeRouteStatus'),
+            import('@/api/client/serverHttpBaseUrl'),
+            import('@/features/serverFeaturesClient'),
+          ]);
+          const reason = await readUnregisteredHomeCompatibility({
+            serverUrl: resolveServerHttpBaseUrl(), authenticated: readiness.authenticated,
+            homeRoute, signInRefusal: readiness.machineRegistrationReason,
+          });
+          if (reason) machineRpcRefusal = OLDER_HOME_MESSAGE;
+        }
       }
       console.log(chalk.green('✓ Daemon is running'));
       console.log(`  Configured Home: ${formatRelayAccountIdentity({
@@ -248,7 +261,7 @@ export async function handleDaemonStatusCommand(args: readonly string[]): Promis
       console.log(`  Machine RPCs: ${inspection.machineControlReady === true
         ? chalk.green('registered')
         : inspection.machineControlReady === false
-          ? chalk.red(unregisteredMachineMessage)
+          ? chalk.red(machineRpcRefusal ?? unregisteredMachineMessage)
           : chalk.gray('(unknown — readiness unconfirmed)')}`);
     } else if (inspection.status === 'starting') {
       console.log(chalk.yellow('processPresent' in inspection && inspection.processPresent && homeRoute?.carrier === null && routeStatus

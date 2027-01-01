@@ -19,7 +19,7 @@ import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.
 import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/agentSessionStartupInstructionsV1.js';
 import { SessionAuthoringTerminalV1Schema, SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionCreationTagV1Schema, deriveSessionCreationTagV1, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
-import { SessionOrganizationPlacementV1Schema } from './sessionSpawnNewResultV1.js';
+import { SessionOrganizationPlacementV1Schema } from './sessionOrganizationPlacementV1.js';
 import { AdmittedPresetSecretBindingsV1Schema, SecretReferenceOverlayV1Schema } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionDirectoryIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
@@ -71,6 +71,7 @@ export const SESSION_CONTENT_ROOT_UPGRADE_COMMAND = 'happier auth recovery-key l
 export const SessionLaunchHeaderV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.optional(z.string().check(z.minLength(1), z.maxLength(191))),
     installationId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(191))),
+    preparedFirstMessage: z.optional(z.literal(true)),
     profileDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/))),
 }));
 export type SessionLaunchHeaderV1 = z.infer<typeof SessionLaunchHeaderV1Schema>;

@@ -5,6 +5,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -27,10 +28,6 @@ describe('Home route issuance consumed by the production workspace carrier', () 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-route-carrier-', initAuth: true, env: {
             HAPPIER_MANAGED_RELAY_PURPOSE: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: undefined,
             HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED: 'true',
             HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED: 'true',
         } });
@@ -52,7 +49,7 @@ describe('Home route issuance consumed by the production workspace carrier', () 
             return { machineId: machine.id, installationId: machine.installationId!, custodianAccountId: account.id, endpointId };
         }));
         const [writer, physicalTarget] = [identities[0]!, identities[1]!];
-        const carrierPublicKey = Buffer.alloc(32, 3).toString('base64url');
+        const carrierPublicKey = Buffer.from(deriveMlDsa65PublicKey(new Uint8Array(32).fill(3))).toString('base64url');
         const sourceMachineAdmission = { ...writer, actorAccountId: writer.custodianAccountId,
             encryptionMode: 'plain' as const, role: 'manage' as const };
         const admitted = { writer: sourceMachineAdmission, physicalTarget, sourceMachineAdmission, carrierPublicKey };

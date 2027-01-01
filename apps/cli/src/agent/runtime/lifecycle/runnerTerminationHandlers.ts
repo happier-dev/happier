@@ -67,7 +67,8 @@ function writeRunnerTerminationSessionExitReport(params: Readonly<{
 }
 
 type SessionRegistration = Readonly<{
-  terminate: (event: RunnerTerminationEvent) => void;
+  /** `processEnds`: the process itself was told to end, so this Session cannot get a replacement in it. */
+  terminate: (event: RunnerTerminationEvent, processEnds?: boolean) => void;
   shouldTerminateOnUnhandledRejection?: (reason: unknown) => boolean;
 }>;
 
@@ -121,8 +122,8 @@ function attachProcessTerminationHost(processLike: ProcessLike): ProcessTerminat
     if (!scope?.end && sessions.size === 1) return sessions.values().next().value ?? null;
     return null;
   };
-  const onSigterm = () => { for (const session of [...sessions]) session.terminate({ kind: 'signal', signal: 'SIGTERM' }); };
-  const onSigint = () => { for (const session of [...sessions]) session.terminate({ kind: 'signal', signal: 'SIGINT' }); };
+  const onSigterm = () => { for (const session of [...sessions]) session.terminate({ kind: 'signal', signal: 'SIGTERM' }, true); };
+  const onSigint = () => { for (const session of [...sessions]) session.terminate({ kind: 'signal', signal: 'SIGINT' }, true); };
   const onUnhandledRejection = (reason: unknown) => {
     const event = { kind: 'unhandledRejection', reason } as const;
     const scope = readHostedSessionScope();
@@ -201,14 +202,14 @@ export function bindHostedSessionStop(stop: () => Promise<void>, processLifecycl
     });
   } } satisfies SessionRegistration;
   scope.termination = registration;
-  if (scope.failureCause || scope.endRequested) registration.terminate();
+  if (scope.failureCause || scope.startupStop.signal.aborted) registration.terminate();
 }
 
 /** Request termination of the Session whose scope this is (a host's per-Session Stop); before its runtime bound a Stop, the scope keeps the request. */
 export function requestHostedSessionTermination(scope: HostedSessionScope, event: RunnerTerminationEvent): void {
   const registration = scope.termination as SessionRegistration | null;
   if (registration) registration.terminate(event);
-  else scope.endRequested = true;
+  else scope.startupStop.abort();
 }
 
 export function registerRunnerTerminationHandlers(params: Readonly<{
@@ -243,7 +244,7 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
   const ownsProcessLifecycle = params.processLifecycleOwnership !== 'caller';
   const sessionScope = ownsProcessLifecycle ? readHostedSessionScope() : undefined;
 
-  const terminate = (event: RunnerTerminationEvent) => {
+  const terminate = (event: RunnerTerminationEvent, processEnds = false) => {
     if (terminated) return;
     terminated = true;
 
@@ -276,7 +277,8 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
       });
     // A hosted exit lets the daemon start a replacement in this process.
     // Wait until the old command has closed its Session before reporting that exit.
-    const completion = sessionScope?.end ? terminationWork : new Promise<void>((resolve) => {
+    // When the process itself ends there is no replacement here: its Home may already be gone, so the grace applies.
+    const completion = sessionScope?.end && !processEnds ? terminationWork : new Promise<void>((resolve) => {
       const timer = setTimeout(() => resolve(), terminationTimeoutMs);
       terminationWork.finally(() => {
         clearTimeout(timer);
@@ -298,12 +300,12 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
   };
 
   const registration: SessionRegistration = {
-    terminate(event) {
+    terminate(event, processEnds) {
       if (event.kind === 'account_access_revoked' && params.onInstalledAccountAccessLost) {
         if (!terminated) params.onInstalledAccountAccessLost();
         return;
       }
-      terminate(event);
+      terminate(event, processEnds);
     },
     ...(params.shouldTerminateOnUnhandledRejection
       ? { shouldTerminateOnUnhandledRejection: params.shouldTerminateOnUnhandledRejection }
@@ -315,7 +317,7 @@ export function registerRunnerTerminationHandlers(params: Readonly<{
   }
 
   return {
-    requestTermination: terminate,
+    requestTermination: (event) => terminate(event),
     whenTerminated,
     dispose: () => {
       if (!ownsProcessLifecycle || terminated) return;

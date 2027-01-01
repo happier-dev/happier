@@ -1,7 +1,7 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
-import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildSessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -113,7 +113,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     const credentials: persistence.StoredCredentials = { token, encryption: null, credentialProvenance: 'stored_session' };
     const parentSessionId = 'c1234567890123456789012345';
     const machineId = 'machine-1';
-    const installation = guest ? nacl.sign.keyPair() : undefined;
+    const installation = guest ? installationKeyPairFixture() : undefined;
     const serverHttpBaseUrl = 'http://fixture.invalid';
     const scopedCredentials = persistence.bindRequesterSessionCredentialScope(credentials, { serverId: 'home', serverHttpBaseUrl });
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
@@ -156,14 +156,16 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     // Authentication/persistence and HTTP are system boundaries. RPC dispatch,
     // owner-envelope opening and Agent fork resolution stay real.
     const installedSignIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-    vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
+    await machineRegistration.updateMachineRegistration(registration => ({
+      ...registration, machineId, accountId: 'fixture-account', confirmedByServer: true,
+    }));
     vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: persistence.SUPPORTED_SCHEMA_VERSION,
       onboardingCompleted: true, machineId });
     vi.stubGlobal('fetch', vi.fn(async value => {
       const url = String(value);
       if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) return Response.json({ features: {}, capabilities: {
         encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: mode },
-        serverIdentity: { serverIdentityId: 'srv_fixture' },
+        ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_fixture' },
       } });
       if (new URL(url).pathname === '/v1/account/profile') return Response.json({ id: 'fixture-account' });
       if (url.endsWith(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
@@ -186,7 +188,7 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
           ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 }) };
       if (installation && path === `/v1/machines/${machineId}`) return { status: 200, data: {
         machine: { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-          installationId: 'installation', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+          installationId: 'installation', installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
           storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, managedMachineRef: null,
           metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
           metadataVersion: 1, daemonState: null, daemonStateVersion: 0,

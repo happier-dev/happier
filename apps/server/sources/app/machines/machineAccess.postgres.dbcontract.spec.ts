@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -172,7 +173,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({ data: { ...machineData, id: machineId, accountId: owner.id, installationId,
-            installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey),
             installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(randomBytes(32))).publicKey),
         } });
         await db.machineGrant.create({ data: {

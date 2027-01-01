@@ -1,10 +1,10 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
 import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance, readLocallyRenamedTextParameter } from './designBlocks.js';
-import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
+import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue, remapDesignFrameLink } from './designMarkup.js';
 import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
@@ -33,9 +33,18 @@ export const DesignParameterBatchInputSchema = z.strictObject({
     frameIds: z.array(designId).min(1).optional(),
     viewportId: z.optional(designId),
     output: z.enum(['single-work', 'per-row']).optional(),
+    destination: z.literal('copy').optional(),
 });
 
-type DesignParameterBatchInput = z.input<typeof DesignParameterBatchInputSchema>;
+export type DesignParameterBatchInput = z.input<typeof DesignParameterBatchInputSchema>;
+export function designParameterBatchUpdatesWork(batch: {
+    rows: readonly unknown[];
+    output?: DesignParameterBatchInput['output'];
+    destination?: DesignParameterBatchInput['destination'];
+}) {
+    return batch.rows.length === 1 && batch.output !== 'per-row' && batch.destination !== 'copy';
+}
+
 type ParameterRow = z.infer<typeof parameterRow>;
 export type DesignParameterMedia = Readonly<{
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
@@ -133,7 +142,7 @@ function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>,
     const implicit = `--param-${key}`;
     return {
         kind: 'style', property: parameter.token ?? implicit, placementScoped: parameter.token === implicit,
-        replaceText: parameter.token === undefined && parameter.kind !== 'color',
+        replaceText: isContentParameter(parameter),
         value: `${value}${parameter.kind === 'range' ? parameter.unit ?? '' : ''}`,
     };
 }
@@ -271,7 +280,7 @@ function placementParameterTargets(work: DesignWorkV1, frameId: string, rootId: 
     return { fields, tree, locks, baseline: base?.tree };
 }
 
-function isPlacementContentParameter(parameter: PlacementParameter): boolean {
+function isContentParameter(parameter: DesignParameterV1): boolean {
     return parameter.kind === 'text' || parameter.kind === 'image'
         || ((parameter.kind === 'enum' || parameter.kind === 'range') && parameter.token === undefined);
 }
@@ -279,7 +288,7 @@ function isPlacementContentParameter(parameter: PlacementParameter): boolean {
 function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof placementParameterTargets>>,
     baseline: DesignLayerTreeV1, parameter: PlacementParameter, nodeId: string, layer: DesignElement,
     original: DesignElement | undefined) {
-    if (!original || isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter))) return;
+    if (!original || isDesignLayerEditLocked(placement.locks.get(nodeId), isContentParameter(parameter))) return;
     if (parameter.kind === 'image') {
         const operations: DesignLayerEditV1[] = [];
         const attributes: Record<string, string | null> = layer.assetId === original.assetId ? {} : designMediaAttributionPatch(layer, readDesignMediaAttribution(original));
@@ -287,7 +296,7 @@ function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof pl
         if (layer.attributes.alt !== original.attributes.alt) attributes.alt = original.attributes.alt ?? null;
         if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId, attributes });
         if (operations.length > 0) return { operations };
-    } else if (isPlacementContentParameter(parameter)) {
+    } else if (isContentParameter(parameter)) {
         const textChildren = (tree: DesignLayerTreeV1, element: DesignElement) => element.children.flatMap((id, index) => {
             const child = tree.nodes[id];
             return child?.kind === 'text' ? [{ id, index, text: child.text }] : [];
@@ -347,7 +356,7 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
     const { parameter } = field;
     if (operations.length && (parameter.kind === 'text' || parameter.kind === 'boolean') && parameter.defaultValue !== undefined) {
         const originalValues = new Set(field.targets
-            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter)))
+            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), isContentParameter(parameter)))
             .map(([, , original]) => original && readPlacementValue(baseline, original, parameter)));
         const [original] = originalValues;
         if (originalValues.size === 1 && (typeof original === 'string' || typeof original === 'boolean')) {
@@ -378,7 +387,7 @@ export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: st
     if (!placement) return [];
     const { baseline } = placement;
     return [...placement.fields.values()].flatMap(({ parameter, targets }) => {
-        const content = isPlacementContentParameter(parameter);
+        const content = isContentParameter(parameter);
         const layer = targets.find(([id]) => !isDesignLayerEditLocked(placement.locks.get(id), content))?.[1];
         if (!layer) return [];
         const actual = readPlacementValue(placement.tree, layer, parameter);
@@ -409,7 +418,7 @@ export function retainDesignPlacementFillDefaults(tree: DesignLayerTreeV1, param
     for (const [id, layer] of Object.entries(tree.nodes)) {
         const key = designBlockParameterKey(layer);
         const candidate = key === undefined ? undefined : candidates.get(key);
-        if (!candidate || layer.kind !== 'element' || isDesignLayerEditLocked(locks.get(id), isPlacementContentParameter(candidate.parameter))) continue;
+        if (!candidate || layer.kind !== 'element' || isDesignLayerEditLocked(locks.get(id), isContentParameter(candidate.parameter))) continue;
         const { parameter, prior } = candidate;
         const value = scalar(readPlacementValue(tree, layer, parameter));
         const previous = retained.get(parameter.key);
@@ -533,7 +542,7 @@ function selectTemplateParameters(parameters: readonly DesignParameterV1[], fram
         if (!bound && !global && otherBindings.has(parameter.key)) continue;
         retained.add(parameter.key);
         if (!bound || global || bound.some(({ frame, nodeId }) => !isDesignLayerEditLocked(
-            frame.locks.get(nodeId), parameter.kind === 'text' || parameter.kind === 'image',
+            frame.locks.get(nodeId), isContentParameter(parameter),
         ))) applicable.add(parameter.key);
     }
     return {
@@ -613,7 +622,7 @@ function readFrameBindingBaselines(plan: TemplateFramePlan, keys: ReadonlySet<st
 }
 
 function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typeof resolveRow>, rowIndex: number,
-    frameIds: ReadonlyMap<string, string>, baselines: ReturnType<typeof readFrameBindingBaselines>): DesignFrameV1 {
+    copiedFrameIds: ReadonlyMap<string, string> | undefined, baselines: ReturnType<typeof readFrameBindingBaselines>): DesignFrameV1 {
     const { source, locks, activeNodeIds } = plan;
     const nodes: DesignLayerTreeV1['nodes'] = { ...source.layerTree.nodes };
     const tree: DesignLayerTreeV1 = { roots: [...source.layerTree.roots], nodes };
@@ -621,7 +630,7 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
     const frame: DesignFrameV1 = {
         ...source,
         frameId,
-        frameRevision: 1,
+        frameRevision: copiedFrameIds ? 1 : source.frameRevision,
         ...(row.modeId !== undefined ? { modeId: row.modeId } : {}),
         styles,
         layerTree: tree,
@@ -644,10 +653,8 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
             return cloned;
         };
 
-        const link = original.attributes[DESIGN_TARGET_ATTRIBUTE];
-        const destination = link === undefined ? undefined : frameIds.get(link);
-        if (destination !== undefined) {
-            mutable().attributes[DESIGN_TARGET_ATTRIBUTE] = destination;
+        if (copiedFrameIds && original.attributes[DESIGN_TARGET_ATTRIBUTE] !== undefined) {
+            remapDesignFrameLink(mutable().attributes, copiedFrameIds);
         }
 
         const key = designBlockParameterKey(original);
@@ -686,7 +693,7 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
     return frame;
 }
 
-function planBulkPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>) {
+function planPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>) {
     return Object.entries(frame.layerTree.nodes).flatMap(([rootId, layer]) => {
         if (!readDesignBlockProvenance(layer)) return [];
         const baseline = readDesignBlockBaseline(layer);
@@ -707,9 +714,8 @@ function planBulkPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap
     });
 }
 
-/** Bulk rows are new placements, so each copy can keep its own fields and later Inspector edits. */
-function copyBulkPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof planBulkPlacementFields>,
-    declarations: ReadonlyMap<string, DesignParameterV1>, filled: ReadonlyMap<string, DesignParameterV1>,
+function copyPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof planPlacementFields>,
+    declarations: ReadonlyMap<string, DesignParameterV1>, filled: ReadonlyMap<string, DesignParameterV1> | undefined,
     copiedKeys: Set<string>, copiedFields: DesignParameterV1[]) {
     if (!plans.length) return frame;
     const roots = new Map(plans.map(({ rootId }) => [rootId, globalThis.crypto.randomUUID()]));
@@ -733,15 +739,26 @@ function copyBulkPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof 
         }
         const keys = Object.keys(copies);
         for (const key of keys) copiedKeys.add(key);
-        copiedFields.push(...copyDesignLayerParameters(keys.map(key => filled.get(key) ?? declarations.get(key)!), copies));
+        copiedFields.push(...copyDesignLayerParameters(keys.map(key => filled?.get(key) ?? declarations.get(key)!), copies));
     }
     return copy;
+}
+
+/** Inserting an existing placement again gives it independent fields for Inspector edits and Fill. */
+export function copyCollidingDesignPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>,
+    target: ReadonlyMap<string, DesignParameterV1>) {
+    const plans = planPlacementFields(frame, declarations).filter(({ scoped, aliases }) =>
+        scoped.some(key => target.has(key)) || [...aliases.values()].some(({ key }) => target.has(key)));
+    const copiedKeys = new Set<string>();
+    const copiedFields: DesignParameterV1[] = [];
+    const copy = copyPlacementFields(frame, plans, declarations, undefined, copiedKeys, copiedFields);
+    return { frame: copy, copiedFields, copiedKeys };
 }
 
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
 export function applyDesignParameters(work: DesignWorkV1, media: DesignParameterMedia | undefined,
     input: DesignParameterBatchInput, existingAssets: DesignParameterAssets | undefined = media?.assets,
-    projectedViewports?: readonly DesignWorkV1['viewports'][number][]): DesignParameterWork[] {
+    projectedViewports?: readonly DesignWorkV1['viewports'][number][], { inPlace = false } = {}): DesignParameterWork[] {
     const { rows, frameIds, viewportId: selectedViewportId, output } = DesignParameterBatchInputSchema.parse(input);
     const selected = frameIds === undefined ? Object.keys(work.frames) : [...new Set(frameIds)];
     if (!selected.length || selected.some(id => !Object.hasOwn(work.frames, id))) {
@@ -755,7 +772,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             invalidValue(0, 'viewportId', 'Select a size available on the selected frames.');
         }
     }
-    const outputViewports = viewport && !work.viewports.some(candidate => candidate.id === viewport.id)
+    const outputViewports = !inPlace && viewport && !work.viewports.some(candidate => candidate.id === viewport.id)
         ? [...work.viewports, viewport] : work.viewports;
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
     const modes = new Set(work.themeModes.map(mode => mode.id));
@@ -769,13 +786,19 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const group = !perRow && rows.length > 1;
     const retainedFields = new Map(retained.map(parameter => [parameter.key, parameter]));
     const bulkPlacements = group && retained.length ? new Map([...framePlans].map(([id, plan]) =>
-        [id, planBulkPlacementFields(plan.source, retainedFields)] as const)) : undefined;
+        [id, planPlacementFields(plan.source, retainedFields)] as const)) : undefined;
     const copiedKeys = new Set<string>();
     const copiedFields: DesignParameterV1[] = [];
     const outputWorks: DesignParameterWork[] = [];
     function newWork(title?: string): DesignParameterWork {
-        const generated = { title, work: { ...work, viewports: outputViewports, assets: [...work.assets], roots: [], nodes: {}, frames: {},
-            ...(work.parameters ? { parameters: retained } : {}) }, media, frames: [] };
+        const generated: DesignParameterWork = {
+            title, media, frames: [],
+            work: { ...work, viewports: outputViewports, assets: [...work.assets],
+                roots: inPlace ? work.roots : [],
+                nodes: inPlace ? work.nodes : {},
+                frames: inPlace ? { ...work.frames } : {},
+                ...(work.parameters ? { parameters: inPlace ? work.parameters : retained } : {}) },
+        };
         outputWorks.push(generated);
         return generated;
     }
@@ -785,7 +808,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
         const result = combined ?? newWork(row.title);
         // Reopened, a Work made from one row shows its own values in Fill, not the template's.
         if (!group && work.parameters) {
-            result.work.parameters = retained.map(parameter => resolved.filled.get(parameter.key) ?? parameter);
+            result.work.parameters = (inPlace ? work.parameters : retained).map(parameter => resolved.filled.get(parameter.key) ?? parameter);
         }
         if (resolved.added.size > 0) {
             const assets = new Map(result.media?.assets);
@@ -793,25 +816,30 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             result.media = { assets, fontFaces: result.media?.fontFaces ?? [] };
             result.work.assets = [...new Set([...result.work.assets, ...resolved.added.keys()])];
         }
-        const ids = new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
-        const children = [...ids.values()];
-        if (group) {
-            const groupId = globalThis.crypto.randomUUID();
-            result.work.roots.push(groupId);
-            result.work.nodes[groupId] = { kind: 'variant', title: row.title ?? `Item ${rowIndex + 1}`, children };
-        } else {
-            result.work.roots.push(...children);
+        const copiedFrameIds = inPlace ? undefined : new Map(selected.map(id => [id, globalThis.crypto.randomUUID()]));
+        if (copiedFrameIds) {
+            const children = [...copiedFrameIds.values()];
+            if (group) {
+                const groupId = globalThis.crypto.randomUUID();
+                result.work.roots.push(groupId);
+                result.work.nodes[groupId] = { kind: 'variant', title: row.title ?? `Item ${rowIndex + 1}`, children };
+            } else {
+                result.work.roots.push(...children);
+            }
         }
-        for (const [sourceFrameId, frameId] of ids) {
-            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids, frameBaselines.get(sourceFrameId)!);
+        for (const sourceFrameId of selected) {
+            const frameId = copiedFrameIds?.get(sourceFrameId) ?? sourceFrameId;
+            let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, copiedFrameIds, frameBaselines.get(sourceFrameId)!);
             const placements = bulkPlacements?.get(sourceFrameId);
             if (placements?.length) {
-                frame = copyBulkPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
+                frame = copyPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
             }
-            if (viewport) frame.viewportId = viewport.id;
+            if (!inPlace && viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;
             result.work.frames[frameId] = frame;
-            result.work.nodes[frameId] = { kind: 'frame', title: work.nodes[sourceFrameId]!.title, children: [] };
+            if (copiedFrameIds) {
+                result.work.nodes[frameId] = { kind: 'frame', title: work.nodes[sourceFrameId]!.title, children: [] };
+            }
             result.frames.push({ rowIndex, sourceFrameId, frameId, frameRevision,
                 ...(viewportId === undefined ? {} : { viewportId }), ...(modeId === undefined ? {} : { modeId }) });
         }
@@ -828,4 +856,12 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
         combined.work.parameters = includeDesignParameterControllers([...retained, ...copiedFields], selected);
     }
     return outputWorks;
+}
+
+/** The Work with these frames filled under their own ids, before a new design is made of it: what Fill shows. */
+export function fillDesignFrames(work: DesignWorkV1, media: DesignParameterMedia | undefined,
+    values: DesignParameterBatchInput['rows'][number]['values'], frameIds?: readonly string[]): DesignParameterWork {
+    const [filled] = applyDesignParameters(work, media, { rows: [{ values }], ...(frameIds ? { frameIds: [...frameIds] } : {}) },
+        undefined, undefined, { inPlace: true });
+    return filled!;
 }

@@ -17,6 +17,8 @@ import { forgeCiRunLabelV1, forgeCiRunNumberFactV1 } from './ForgeCiRows.js';
 export type ForgeCiRunAnatomyOptionsV1 = Readonly<{
   /** Workflow display names by workflow id, when the host has them; runs carry only the workflow reference. */
   workflowNames?: ReadonlyMap<string, string>;
+  /** The forge lets this person answer what the run waits for. Absent or false, the row says only that it waits. */
+  waitsForViewer?: (run: ForgeCiRunV1) => boolean;
 }>;
 
 /**
@@ -66,6 +68,7 @@ export function ForgeCiRunTimeV1({
  */
 export function useForgeCiRunAnatomyV1({
   workflowNames,
+  waitsForViewer,
 }: ForgeCiRunAnatomyOptionsV1 = {}): CollectionAnatomy<ForgeCiRunV1> {
   const t = usePluginTranslation();
   return useMemo<CollectionAnatomy<ForgeCiRunV1>>(() => {
@@ -73,12 +76,13 @@ export function useForgeCiRunAnatomyV1({
       run.workflow === undefined
         ? null
         : (workflowNames?.get(run.workflow.id) ?? null);
+    const statusOf = (run: ForgeCiRunV1) => presentForgeCiStatusV1(run.state, waitsForViewer?.(run));
     return {
       // A runs list is activity in time order, not a catalog: its line 2 is the run's facts, so it keeps item rows
       // (one column, ruled groups, labs a2/a9) rather than the catalog directory a described Collection defaults to.
       rowRole: 'item',
       glyph: (run) => {
-        const status = presentForgeCiStatusV1(run.state);
+        const status = statusOf(run);
         return (
           <CheckStatusGlyph
             status={status.kind}
@@ -92,7 +96,7 @@ export function useForgeCiRunAnatomyV1({
           .filter(Boolean)
           .join(' · '),
       reason: (run) => {
-        const status = presentForgeCiStatusV1(run.state);
+        const status = statusOf(run);
         // Healthy and moving runs stay quiet; a failure, a cancellation or a wait says so in its own word, in the
         // state's own tone (lab a2: a rose failure, an amber wait, a quiet cancellation).
         return status.kind === 'failed' ||
@@ -103,7 +107,7 @@ export function useForgeCiRunAnatomyV1({
       },
       titleMeta: (run) => <ForgeCiRunTimeV1 run={run} />,
       accessibilityLabel: (run) => {
-        const status = presentForgeCiStatusV1(run.state);
+        const status = statusOf(run);
         return `${run.title ?? forgeCiRunLabelV1(run, name(run))}, ${t(status.wordKey, status.word)}`;
       },
       testID: (run) => `forge-ci.run.${run.ref.runId}`,
@@ -112,5 +116,5 @@ export function useForgeCiRunAnatomyV1({
         titleMeta: t('forgeCi.run.columnTime', 'Time'),
       },
     };
-  }, [t, workflowNames]);
+  }, [t, workflowNames, waitsForViewer]);
 }

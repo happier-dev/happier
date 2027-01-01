@@ -26,6 +26,7 @@ import { readArmedWorkflowRunMaterialV1, sealRestrictedWorkflowRunDeliveryV1, us
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { deriveBrokerRentalEventIdsV1, type BrokerRentalEventProofV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     AccountArmedWorkflowGrantV1Schema,
     HostedRestrictedRunDeliveryV2Schema,
@@ -33,7 +34,7 @@ import {
     type AccountArmedWorkflowGrantV1,
     type ArmedWorkflowRunFrozenInputsV1,
     type AutomationArmingGrantV1,
-    type AutomationScheduledBrokerRentalArmV1,
+    type AutomationBrokerRentalArmV1,
     type AutomationCloudDataViewTarget,
     type AutomationDefinitionDetail,
     type HostedRestrictedRunDeliveryV2,
@@ -41,7 +42,7 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { TeamControllerArmingInstallationReadRequestV1, TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -73,11 +74,13 @@ import type { Prisma } from '@prisma/client';
 import { AutomationTriggerInstallationOccurrenceV1Schema } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 
 import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountCurrentness';
-import { hasExplicitAutomationRunTarget, readAdmittedPrivateProvisionPress, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { hasExplicitAutomationRunTarget, readAdmittedBrokerRentalEvent, readAdmittedPrivateProvisionPress, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { AutomationValidationError } from './automationValidation';
+import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
+import { disableAutomationInTx } from './automationCrudService';
 import { isAutomationKeptStartGrant, prepareAutomationKeptStartGrantInTx } from './automationKeptStart';
 
 async function readGrantAccountBindingInTx(
@@ -243,13 +246,16 @@ function hostedEscrowStoragePath(fields: Omit<HostedEscrowArm, 'sealedContent'>)
 
 const HOSTED_ARM_KEY_BYTES = 32;
 
-function readHostedWorkflowArmRefusal(arm: HostedEscrowArm | HostedEscrowRequest) {
-    return !arm.hostedDelivery && isHappierCloudCredentialDeployment() ? 'broker_operation_unavailable' as const : undefined;
+function readHomeReadableWorkflowArmRefusal(arm: AutomationArmingGrantV1 | HostedEscrowArm) {
+    const homeReadable = arm.issuerMode === 'kept_start'
+        ? arm.keptMaterial.mode === 'plain'
+        : arm.issuerMode === 'hosted_escrow' && !arm.hostedDelivery;
+    return homeReadable && isHappierCloudCredentialDeployment() ? 'broker_operation_unavailable' as const : undefined;
 }
 
 async function useHostedEscrowContent<T>(arm: HostedEscrowArm,
     use: (plaintext: Uint8Array, key: Uint8Array) => T | Promise<T>): Promise<T | null> {
-    const refusal = readHostedWorkflowArmRefusal(arm);
+    const refusal = readHomeReadableWorkflowArmRefusal(arm);
     if (refusal) throw new ManagedMachineError(refusal);
     const { sealedContent, ...fields } = arm;
     let opened: Uint8Array;
@@ -350,8 +356,8 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
         if (!current) return { kind: 'view_changed' };
         const { brokerDelivery, brokerDeliveryReview } = input.observation;
         if (view.sourceKind !== 'broker_delivery') return { kind: 'unavailable' };
-        if (brokerDeliveryReview === undefined) return undefined;
-        return { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview };
+        if (!brokerDelivery.input || brokerDeliveryReview === undefined) return undefined;
+        return { kind: 'broker_delivery', target, brokerDelivery: { ...brokerDelivery, input: brokerDelivery.input }, brokerDeliveryReview };
     }
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
     if (!current && (binding || await isHostedDataViewDeliveryInTx(tx, input))) return { kind: 'view_changed' };
@@ -668,14 +674,14 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<AccountArmedWorkflowGrantV1> {
     const { accountId, automationId, grant } = input;
+    const refusal = readHomeReadableWorkflowArmRefusal(grant);
+    if (refusal) throw new AutomationValidationError(refusal);
     if (grant.issuerMode === 'kept_start') return prepareAutomationKeptStartGrantInTx(tx, { ...input, grant });
     // A Home without a storage sealing keyring holds nothing; it publishes the same fact as `workflows.hostedEscrow`.
     if (grant.issuerMode === 'hosted_escrow') {
         if (grant.hostedDelivery && readDeploymentCredentialCustody() === 'broker') {
             throw new AutomationValidationError('automation_rearm_required');
         }
-        const refusal = readHostedWorkflowArmRefusal(grant);
-        if (refusal) throw new AutomationValidationError(refusal);
         if (!hasActiveServerSealingKey()) throw new AutomationValidationError('automation_hosted_escrow_not_supported');
     }
     const delivery = grant.issuerMode === 'hosted_escrow' ? grant.hostedDelivery : undefined;
@@ -901,19 +907,54 @@ export async function loadAutomationArmingReadbacks(
         : { kind: 'device', scope: teamIds.has(id) ? 'team' : 'own' }]));
 }
 
-/** The caller holds the exclusive Account fence used by arming and erasure. */
+/** The migration replay compares the same retained definition written at withdrawal. */
+export function retireSavedBrokerCheckInput(templateCiphertext: string): string {
+    const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
+    const pin = observation?.brokerDelivery;
+    if (!observation || !pin?.input) return templateCiphertext;
+    return createCanonicalJsonSigningInput({
+        ...observation,
+        brokerDelivery: { brokerId: pin.brokerId, permission: pin.permission },
+    });
+}
+
+/**
+ * The caller holds the exclusive Account fence used by arming and erasure.
+ * `confirmedBrokerPermissions` are the digests the person kept when a new signing key takes over what the Broker holds.
+ * Their saved checks go on. The others are switched off and keep their sealed input, so they work again once allowed.
+ */
 export async function withdrawHostedEscrowArmsInTx(
-    tx: Tx, accountId: string, now: Date, scope: 'hosted_escrow' | 'account_change',
+    tx: Tx, accountId: string, now: Date, scope: 'hosted_escrow' | 'account_change', confirmedBrokerPermissions?: ReadonlySet<string>,
 ): Promise<void> {
     const where = heldStartArmsWhere(accountId, scope);
     const arms = await tx.automation.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
-    if (arms.length === 0) return;
-    await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
-        accountId,
-        automationIds: arms.map(arm => arm.id),
-        now,
+    if (arms.length > 0) {
+        await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
+            accountId,
+            automationIds: arms.map(arm => arm.id),
+            now,
+        });
+        await tx.automation.updateMany({ where, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+    }
+    if (scope !== 'account_change') return;
+
+    const checks = await tx.automation.findMany({
+        where: { accountId, deletedAt: null, cloudJobKind: 'data_view_run' },
+        select: { id: true, templateCiphertext: true },
+        orderBy: { id: 'asc' },
     });
-    await tx.automation.updateMany({ where, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+    for (const check of checks) {
+        if (confirmedBrokerPermissions) {
+            const pin = parseAutomationObservationOnlyDefinitionV1(check.templateCiphertext)?.brokerDelivery;
+            if (!pin?.input || confirmedBrokerPermissions.has(pin.permission.permissionDigest)) continue;
+        } else {
+            const templateCiphertext = retireSavedBrokerCheckInput(check.templateCiphertext);
+            if (templateCiphertext === check.templateCiphertext) continue;
+            await tx.automation.update({ where: { id: check.id }, data: { templateCiphertext } });
+        }
+        await disableAutomationInTx(tx, { accountId, automationId: check.id });
+        await invalidateCloudAutomationRunsInTx(tx, { accountId, automationId: check.id, now });
+    }
 }
 
 export type AutomationArmingRunPinV1 = Readonly<{
@@ -967,7 +1008,10 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 export type PrivateProvisionStart = PrivateProvisionBrokerOccurrenceV1 & Readonly<{ press?: PrivateProvisionBrokerPressV1 }>;
 export type ScheduledBrokerRentalStart = Readonly<{
-    arm: AutomationScheduledBrokerRentalArmV1;
+    arm: AutomationBrokerRentalArmV1;
+    event?: BrokerRentalEventProofV1;
+    /** Also the id of the Broker permission that starts it. */
+    armingGrantId: string;
     scheduledFor: number;
     automationId: string;
     templateVersion: number;
@@ -1042,22 +1086,27 @@ export async function readArmedWorkflowStartForRunInTx(
         const arm = grant.brokerArm;
         if (!arm) {
             const rental = grant.brokerRental;
-            const scheduledFor = run.causeScheduledFor?.getTime();
+            const event = 'permission' in rental ? undefined : readAdmittedBrokerRentalEvent(run.admittedPresetPlacement);
+            const scheduledFor = event?.occurrence.verifiedAt ?? run.causeScheduledFor?.getTime();
             const placement = readAutomationRunPresetPlacement(run);
             if (!firstStart || placedTarget || !placement || placement.controllerMachineId
                 || placement.homeId !== grant.homeId || placement.presetId !== rental.presetId
                 || grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
-                || run.causeKind !== 'trigger' || run.causeTriggerKind !== 'schedule'
-                || run.triggerId !== rental.triggerId || run.causeTriggerRevision !== rental.triggerRevision || scheduledFor === undefined
-                || derivePrivateProvisionBrokerIdsV1({ homeId: grant.homeId, accountId,
-                    armId: rental.permission.permissionId }, scheduledFor).runId !== runId) return rearmRequired;
+                || run.causeKind !== 'trigger' || run.triggerId !== rental.triggerId || scheduledFor === undefined) return rearmRequired;
+            const expectedRunId = 'permission' in rental
+                ? run.causeTriggerKind === 'schedule' && run.causeTriggerRevision === rental.triggerRevision
+                    ? derivePrivateProvisionBrokerIdsV1({ homeId: grant.homeId, accountId,
+                        armId: rental.permission.permissionId }, scheduledFor).runId : undefined
+                : event && run.causeTriggerKind === 'pluginEvent' && event.occurrence.permission.permissionId === grant.armingGrantId
+                    ? deriveBrokerRentalEventIdsV1(event.occurrence).runId : undefined;
+            if (runId !== expectedRunId) return rearmRequired;
             const { renterSigningPublicKey: accountSigningPublicKey, renterEncryptionPublicKey } = BrokerRentalStartV1Schema.parse(rental.input);
             const account = await readCurrentAccountPqBindingInTx(tx, accountId);
             if (!account || account.binding.mlDsa65Pk !== accountSigningPublicKey
                 || account.binding.xWingDraft11Pk !== renterEncryptionPublicKey) {
                 return rearmRequired;
             }
-            return { ...privateStartRequired, scheduledBrokerRental: { arm: rental, scheduledFor,
+            return { ...privateStartRequired, scheduledBrokerRental: { arm: rental, armingGrantId: grant.armingGrantId, scheduledFor, ...(event ? { event } : {}),
                 automationId: grant.automationId, templateVersion: grant.templateVersion,
                 resources: grant.resources, accountSigningPublicKey } };
         }
@@ -1228,12 +1277,12 @@ export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: 
     const guest = await tx.machine.findFirst({
         where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
             ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
-        select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+        select: { installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true },
     });
     const accountSigning = await readCurrentAccountPqBindingInTx(tx, target.accountId);
-    if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
+    if (!guest?.installationMlDsa65PublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
     const installation = { homeId: target.homeId, accountId: target.accountId, machineId: target.machineId,
-        installationId: target.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+        installationId: target.installationId, installationMlDsa65Pk: encodeBase64(guest.installationMlDsa65PublicKey, 'base64url'),
         installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
     const scope = { automationId: arm.automationId, templateVersion: arm.templateVersion,
         armingGrantId: arm.armingGrantId, runId: target.runId, managedId: target.managedId };
@@ -1252,7 +1301,7 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
     job: HostedPresetControllerJobCapability;
     placement: Omit<HostedPlacementPinV1, 'nativeResource'>;
     verifiedInstallation: Pick<HostedRestrictedRunGrantOriginScopeV1,
-        'machineId' | 'installationId' | 'installationEd25519Pk' | 'installationXWingPk'>;
+        'machineId' | 'installationId' | 'installationMlDsa65Pk' | 'installationXWingPk'>;
 }>) {
     const { job, placement, verifiedInstallation } = input;
     if (!job.hostedEscrowArmingGrantId || placement.accountId !== job.requesterAccountId
@@ -1271,7 +1320,7 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
         templateVersion: placement.templateVersion, armingGrantId: grant.armingGrantId,
         runId: placement.runId, automationRunId: placement.automationRunId, managedId: placement.managedId,
         machineId: verifiedInstallation.machineId, installationId: verifiedInstallation.installationId,
-        installationEd25519Pk: verifiedInstallation.installationEd25519Pk, installationXWingPk: verifiedInstallation.installationXWingPk,
+        installationMlDsa65Pk: verifiedInstallation.installationMlDsa65Pk, installationXWingPk: verifiedInstallation.installationXWingPk,
     });
     if (!scope.success) return null;
 
@@ -1300,7 +1349,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         const managed = await tx.managedMachine.findUnique({
             where: { id: managedId },
             select: { presetId: true, admittedInput: true, enrolledMachine: { select: {
-                id: true, installationId: true, accessClass: true, installationPublicKey: true, installationXWingPublicKey: true,
+                id: true, installationId: true, accessClass: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
             } } },
         });
         const guest = managed?.enrolledMachine;
@@ -1312,7 +1361,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         const { presetId } = managed;
         if (!presetId || placement.automationRunId !== runId
             || guest.id !== machineId || guest.installationId !== installationId
-            || !guest.installationPublicKey || !guest.installationXWingPublicKey) {
+            || !guest.installationMlDsa65PublicKey || !guest.installationXWingPublicKey) {
             throw new ManagedMachineError('automation_rearm_required');
         }
 
@@ -1333,7 +1382,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
             armingGrantId: grant.armingGrantId, runId, automationRunId: runId, managedId, machineId, installationId };
         const originScope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse({
             ...scope,
-            installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(guest.installationMlDsa65PublicKey, 'base64url'),
             installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url'),
         });
         if (!originScope.success) throw new ManagedMachineError('automation_rearm_required');
@@ -1566,12 +1615,12 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
     const guest = await tx.machine.findFirst({
         where: { id: grant.machineId, accountId: grant.accountId, installationId: grant.installationId,
             ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
-        select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+        select: { installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true },
     });
     const accountSigning = await readCurrentAccountPqBindingInTx(tx, grant.accountId);
-    if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
+    if (!guest?.installationMlDsa65PublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
     const installation = { homeId: grant.homeId, accountId: grant.accountId, machineId: grant.machineId,
-        installationId: grant.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+        installationId: grant.installationId, installationMlDsa65Pk: encodeBase64(guest.installationMlDsa65PublicKey, 'base64url'),
         installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
     const scope = { automationId: arm.grant.automationId, templateVersion: arm.grant.templateVersion,
         armingGrantId: arm.grant.armingGrantId, runId: run.id, managedId: allocation.id };

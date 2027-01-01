@@ -74,7 +74,7 @@ it.each([
         } });
     machine = createHydratedPlainMachineFixture({ id: machine.id, accountId: 'alice', machine: {
         ...machine, installationId: listBoundary.machine.installationId,
-        installationPublicKey: listBoundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
     } });
     const row = () => createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'alice', role, machine });
     const home = await serveActionHomes({ homes: [{ key: 'member', serverUrl, serverIdentityId, accountId: 'bob', currentAccount: true,
@@ -197,7 +197,7 @@ it.each(['recipient_encryption_incompatible', 'recipient_access_refused', 'recip
             actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list, failure: () => failure });
         const readable = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice', machine: {
             isShared: true, activeAt: Date.now(), installationId: boundary.machine.installationId,
-            installationPublicKey: boundary.machine.installationPublicKey,
+            installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
             access: { role: 'use', resourceMode: 'plain', accessState: 'ready', custodian: { accountId: 'alice', displayName: 'Alice' } },
         } });
         const machine = { ...readable, metadata: null, daemonState: null, availability: { kind: 'locked' as const, reason } };
@@ -234,7 +234,7 @@ it('says how many terminals are open only while the list is this reader\'s own c
         machineId, actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials', execute: list, failure: () => null });
     const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'bob', machine: {
         activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
     } });
     const home = await serveActionHomes({ homes: [{ key: 'owner', serverUrl, serverIdentityId,
         accountId: 'bob', currentAccount: true }], route: async request => await boundary.handle(request.url, {
@@ -278,7 +278,7 @@ it.each([
         failure: result => (result as { ok?: unknown }).ok === false ? result as { errorCode: string; error: string } : null });
     const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'bob', machine: {
         activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
     } });
     const home = await serveActionHomes({ homes: [{ key: 'owner', serverUrl, serverIdentityId,
         accountId: 'bob', currentAccount: true }], route: async request => await boundary.handle(request.url, {

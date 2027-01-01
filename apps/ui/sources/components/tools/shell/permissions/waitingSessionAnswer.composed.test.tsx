@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -307,7 +309,9 @@ describe('an answer the Home keeps until the computer is back', () => {
         const reason = t('session.sharing.permissionApprovalsDisabledReadOnly');
 
         // The question stands in its own row alone; the composer has no second, disabled form of it.
-        for (const words of ['Which build?', waits, reason]) expect(text('page-row:question').split(words), words).toHaveLength(2);
+        // It waits for an answer, and whoever can steer may give it; only the permission takes an approval.
+        expect(text('page-row:question')).not.toContain(waits);
+        for (const words of ['Which build?', t('session.sharing.questionWaitsForAnswer'), t('session.sharing.questionAnswerReadOnly')]) expect(text('page-row:question').split(words), words).toHaveLength(2);
         expect(page.findByTestId('user-action-prompt-card')).toBeNull();
         // The permission stands above the composer; its row only names the wait.
         expect(text('page-row:permission')).toContain(waits);
@@ -358,6 +362,52 @@ describe('an answer the Home keeps until the computer is back', () => {
                 messageRole: 'user', authorAccountId: 'alice', requestedAction: { v: 3, kind: 'respond_to_agent' }, status: 'queued',
                 content: { t: 'plain', v: { id, turnId: 'turn-1', ...answer } } }));
             await publish(homeKeeps);
+        });
+
+        it('keeps the chosen answer on the question through the reconnect before delivery', async () => {
+            const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+            const { AskUserQuestionView } = await import('@/components/tools/renderers/workflow/AskUserQuestionView');
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const { sync } = await import('@/sync/sync');
+            const serverId = home.homes.a!.id;
+            const permission = { id: 'question', turnId: 'turn-1', requestCreatedAt: 1, kind: 'user_action' as const };
+            const running = makeToolCall({ name: QUESTION.tool, input: QUESTION_INPUT, state: 'running',
+                permission: { ...permission, status: 'pending' } });
+            const interrupted = { ...running, state: 'error' as const, completedAt: 3,
+                permission: { ...permission, status: 'canceled' as const } };
+            const page = (tool: typeof running) => <AppPaneProvider>
+                <AppSessionTranscriptSourceProvider sessionId={SESSION_ID} serverId={serverId}>
+                    <AskUserQuestionView {...makeToolViewProps(tool, { sessionId: SESSION_ID, serverId })} />
+                </AppSessionTranscriptSourceProvider>
+            </AppPaneProvider>;
+            const screen = await renderScreen(page(running));
+            const expectWaiting = () => {
+                expect(screen.getTextContent()).toContain('Internal track');
+                expect(screen.getTextContent()).toContain(waits());
+                expect(screen.findByTestId('ask-user-question.withdrawn')).toBeNull();
+            };
+            await vi.waitFor(expectWaiting);
+
+            // The computer reconnects and publishes the interrupted call before consuming the Home's queued answer.
+            machinesReply = Promise.resolve(Response.json([createPlainMachineRowFixture({ id: 'cloud', accountId: 'alice',
+                machine: createAnsweredMachineFixture({ id: 'cloud', active: true, activeAt: Date.now() }) })]));
+            await act(() => sync.refreshMachines());
+            const session = storage.getState().sessions[SESSION_ID]!;
+            await act(async () => storage.getState().applySessions([{ ...session,
+                agentState: AgentStateSchema.parse({ requests: { permission: PERMISSION } }) }]));
+            await screen.update(page(running));
+            expectWaiting();
+            await screen.update(page(interrupted));
+            expectWaiting();
+
+            // The same occurrence records the answer, then the Home removes the queued copy.
+            await screen.update(page({ ...running, state: 'completed', completedAt: 4, permission: { ...permission,
+                status: 'approved', questionAnswer: { answers: { 'Which build?': ['Internal track'] } } } }));
+            homeKeeps = homeKeeps.filter(row => row.position !== 1);
+            await act(() => publish(homeKeeps));
+            expect(screen.getTextContent()).toContain('Internal track');
+            expect(screen.getTextContent()).not.toContain(waits());
+            await screen.unmount();
         });
 
         it.each(KEPT)('keeps the unsent answer to the %s on its call once the agent stopped waiting, and says so once', async (id, answer) => {
@@ -546,6 +596,15 @@ describe('an answer the Home keeps until the computer is back', () => {
             }
         });
 
+        it('says before an answer that it waits for a resume once its computer was shut down', async () => {
+            await goInactive({ metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier', lifecycleState: 'stopped' } } as unknown as SessionInput);
+            const screen = await render('question');
+            await choose(screen);
+            expect(choices(screen)).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(t('session.pendingMessages.answerWaitsForResume'));
+            expect(screen.getTextContent()).not.toContain(waits());
+        });
+
         it.each([
             ['its process ended on a computer that is reachable', {}, true],
             ['a person stopped it', { metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier',
@@ -562,6 +621,23 @@ describe('an answer the Home keeps until the computer is back', () => {
                 expect(screen.getTextContent(), card).not.toContain(waits());
                 await screen.unmount();
             }
+        });
+
+        it.each([
+            ['a person stopped the Session', { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 2 } }, true],
+            ['its computer was shut down', { lifecycleState: 'stopped' }, false],
+            ['its computer was shut down and is on again', { lifecycleState: 'stopped' }, true],
+        ])('waits for a resume, not for its computer, when after the answer was kept %s', async (_why, ended, online) => {
+            await goInactive({ metadata: { machineId: 'cloud', path: '/work', host: 'cloud', homeDir: '/home/happier', ...ended } } as unknown as SessionInput, online);
+            homeKeeps = [{ localId: '1'.repeat(32), position: 1, createdAt: 2, updatedAt: 2, messageRole: 'user', authorAccountId: 'alice', status: 'queued',
+                requestedAction: { v: 3, kind: 'respond_to_agent' }, content: { t: 'plain', v: { id: 'question', turnId: 'turn-1', approved: true,
+                    requestCreatedAt: 1, answers: { 'Which build?': ['Internal track'] } } } }];
+            await publish(homeKeeps);
+            const screen = await render('question');
+            await settle();
+            expect(screen.getTextContent()).toContain('Internal track');
+            expect(screen.getTextContent()).toContain(t('session.pendingMessages.answerWaitsForResume'));
+            expect(screen.getTextContent()).not.toContain(waits());
         });
 
         const LOST = { latestTurnId: 'turn-1', latestTurnStatus: 'failed', lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed',
@@ -734,7 +810,10 @@ describe('an answer the Home keeps until the computer is back', () => {
 
             it('promises no wait for an answer that starts the Session, also while only the list knows the Session', async () => {
                 const row = await renderRow({ question: QUESTION }, false);
-                expect(row.getTextContent()).toContain('Internal track');
+                await vi.waitFor(async () => {
+                    await settle();
+                    expect(readText(row.findByTestId('ask-user-question.option:0:0'))).toContain('Internal track');
+                });
                 expect(row.getTextContent()).not.toContain(resumes());
             });
 
@@ -802,7 +881,7 @@ describe('an answer the Home keeps until the computer is back', () => {
         it.each([
             ['permission', { level: 'edit', approveRuntimePermissions: false }, notGranted],
             ['question', { level: 'view', approveRuntimePermissions: false, submitAgentInput: false },
-                () => t('session.sharing.permissionApprovalsDisabledReadOnly')],
+                () => t('session.sharing.questionAnswerReadOnly')],
         ] as const)('keeps a %s closed for a person without the right, who reads that', async (card, { level, ...capabilities }, reason) => {
             const access = createSessionFixture({}).access!;
             await goInactive({ access: { ...access, level, capabilities: { ...access.capabilities, ...capabilities } } } as SessionInput);
@@ -886,7 +965,7 @@ describe('an answer the Home keeps until the computer is back', () => {
             const serverId = home.homes.a!.id;
             const item = { key: 'worker', title: 'Builder', agentId: null, status: { word: 'Question' } } as unknown as React.ComponentProps<typeof WorkNeedsYouCard>['item'];
             const card = await renderScreen(<AppPaneProvider><WorkNeedsYouCard item={item} onOpen={() => {}} sessionId={SESSION_ID} serverId={serverId} /></AppPaneProvider>);
-            await settle();
+            await vi.waitFor(() => expect(card.findHostByTestId('ask-user-question.option:0:0')).not.toBeNull());
             await choose(card);
             expect(choices(card)).toHaveLength(3);
             expect(card.getTextContent()).toContain(waits());
@@ -952,12 +1031,10 @@ describe('an answer the Home keeps until the computer is back', () => {
         const asleep = { state: 'asleep', nativeReady: false, wakeState: 'asleep' } as const;
         const wakes = t('session.pendingMessages.answerWakesComputer');
         const waits = t('session.pendingMessages.answerWaitsForSleepingComputer');
-        const nextStep = t('tools.askUserQuestion.hintNextStep');
 
         await machine(false, { ...asleep, asleepWake: 'onSend' });
         const screen = await render(card);
         expect(screen.getTextContent()).toContain(wakes);
-        expect(screen.getTextContent()).not.toContain(nextStep);
         expect(buttons(screen).length).toBeGreaterThan(0);
 
         // Its owner switched that off, only its managing computer can start it, or an older Home doesn't say.
@@ -965,14 +1042,12 @@ describe('an answer the Home keeps until the computer is back', () => {
             await machine(false, { ...asleep, wakeState: asleepWake === 'waitsForController' ? 'asleep' : null, ...(asleepWake ? { asleepWake } : {}) });
             expect(screen.getTextContent()).toContain(waits);
             expect(screen.getTextContent()).not.toContain(wakes);
-            expect(screen.getTextContent()).not.toContain(nextStep);
         }
 
-        // Awake again: neither line stands, and the agent does pick the answer up at its next step.
+        // Awake again: neither line stands.
         await machine(true, { state: null, nativeReady: true, wakeState: null });
         expect(screen.getTextContent()).not.toContain(waits);
         expect(screen.getTextContent()).not.toContain(wakes);
-        if (card === 'question') expect(screen.getTextContent()).toContain(nextStep);
 
         // Answered: only the kept answer speaks.
         await machine(false, { ...asleep, asleepWake: 'onSend' });
@@ -1040,18 +1115,26 @@ describe('an answer the Home keeps until the computer is back', () => {
                 viewer: createSessionViewerFixture({ remainingNativeRequestCountsV1: { permission: 1, userAction: 1, sharedActionConfirmation: 0,
                     pendingVersion: 2, agentStateVersion: 0 } }) }],
             ['question', 'whose process was lost', { encryptionMode: 'plain', ...LOST }],
-        ] as const)('shows the %s %s as it will stand, and takes no answer yet', async (card: Card, _where, session) => {
+        ] as const)('takes no answer to the %s %s until the first read settles', async (card: Card, _where, session) => {
             queueReply = createDeferred<Response>();
             await open(session);
             const screen = await render(card);
             await vi.waitFor(async () => { await settle(); expect(queueReads).toBe(1); });
             expect(answerable(screen)).toEqual([]);
             expect(screen.getTextContent()).toContain(card === 'question' ? 'Which build?' : 'Allow once');
-            const held = { words: screen.getTextContent(), shape: shape(screen) };
+            const heldPermission = card === 'permission' ? { words: screen.getTextContent(), shape: shape(screen) } : null;
+            if (card === 'question') {
+                expect(screen.findByTestId('ask-user-question.answer-loading')).toBeTruthy();
+                expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
+            }
 
             await act(async () => queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: [] })));
             await vi.waitFor(async () => { await settle(); expect(answerable(screen).length).toBeGreaterThan(0); });
-            expect({ words: screen.getTextContent(), shape: shape(screen) }).toEqual(held);
+            if (heldPermission) {
+                expect({ words: screen.getTextContent(), shape: shape(screen) }).toEqual(heldPermission);
+            } else {
+                expect(screen.findByTestId('ask-user-question.answer-loading')).toBeNull();
+            }
 
             // Read once, it never closes again, whatever is read later.
             queueReply = createDeferred<Response>();
@@ -1063,6 +1146,48 @@ describe('an answer the Home keeps until the computer is back', () => {
                 queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: [] }));
                 await later;
             });
+            await screen.unmount();
+        });
+
+        it.each(['transcript', 'composer'] as const)('shows only loading for a kept question in the %s on a second tab until the Home returns its answer', async (placement) => {
+            const { sync } = await import('@/sync/sync');
+            await act(() => sync.refreshMachines());
+            queueReply = createDeferred<Response>();
+            await open({ active: false, encryptionMode: 'plain', pendingCount: 1 });
+            const answer = SessionUserActionAnswerRpcParamsV1Schema.parse({
+                id: 'question', turnId: QUESTION.turnId, requestCreatedAt: QUESTION.createdAt, approved: true,
+                answers: { 'Which build?': ['Internal track'] },
+            });
+            homeKeeps = [{
+                localId: 'c'.repeat(32), position: 0, createdAt: 2, updatedAt: 2, messageRole: 'user',
+                authorAccountId: 'alice', requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION, status: 'queued',
+                content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: answer }),
+            }];
+            if (placement === 'composer') await import('@/components/tools/shell/views/ToolInlineBody');
+            const screen = placement === 'composer' ? await renderPage() : await render('question');
+            await vi.waitFor(() => expect(queueReads).toBe(1));
+            const hasControl = (testID: string) => screen.findByTestId(testID) !== null;
+            expect(hasControl('ask-user-question.submit')).toBe(false);
+            expect(hasControl('ask-user-question.option:0:0')).toBe(false);
+            if (placement === 'composer') {
+                const composer = screen.findByTestId('page-composer')!;
+                expect(composer.findAllByProps({ testID: 'ask-user-question.answer-loading' }).length).toBeGreaterThan(0);
+                expect(readText(composer)).toContain('Which build?');
+            } else {
+                expect(hasControl('ask-user-question.answer-loading')).toBe(true);
+                expect(screen.getTextContent()).toContain('Which build?');
+            }
+
+            await act(() => queueReply!.resolve(Response.json({ pendingVersion: homeVersion, pending: homeKeeps })));
+            const questionText = () => placement === 'composer'
+                ? readText(screen.findByTestId('page-row:question')) : screen.getTextContent();
+            await vi.waitFor(() => expect(questionText()).toContain(t('session.pendingMessages.answerWaitsForComputer')));
+            expect(hasControl('ask-user-question.answer-loading')).toBe(false);
+            expect(hasControl('ask-user-question.submit')).toBe(false);
+            expect(hasControl('ask-user-question.option:0:0')).toBe(false);
+            expect(questionText()).toContain('Internal track');
+            expect(questionText()).not.toContain('Sideload');
+            if (placement === 'composer') expect(readText(screen.findByTestId('page-composer'))).not.toContain('Which build?');
             await screen.unmount();
         });
 

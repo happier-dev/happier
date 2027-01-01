@@ -1,6 +1,7 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import {
     buildSessionMessagesPath,
-    SessionMessagesPageV1Schema,
     SessionMessageSelectionAbsentV1Schema,
     type SessionMessagesPageV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
@@ -14,6 +15,8 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { log } from '@/log';
 import { readTranscriptExecutionRunToolFields } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
+
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 export type HostedTranscriptExport = Readonly<{
     sessionId: string;
@@ -162,7 +165,7 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
                 if (response.status === 404 && SessionMessageSelectionAbsentV1Schema.safeParse(await response.json().catch(() => null)).success) continue;
                 throw new Error(`Could not read transcript selection (HTTP ${response.status})`);
             }
-            const exact = SessionMessagesPageV1Schema.parse(await response.json());
+            const exact = sessionMessagesPageAnswer.parse(await response.json());
             if (exact.selectedMessageSeq !== messageSeq) {
                 throw new Error('This Home cannot read exact transcript selections');
             }

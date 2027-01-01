@@ -41,4 +41,19 @@ describe('describeWorkAgents (lab agents-at-work, story 12)', () => {
         expect(line?.working).toBe(false);
         expect(facts(line)).toEqual([['silent', 1], ['stopped', 2], ['back', 1]]);
     });
+
+    it('says after a Stop that helpers go on, and once how many results wait for the next message', () => {
+        const going = [helper('email', WORKING), helper('tests', WORKING)];
+        const stopped = describeLine(going, { leadStatus: READY, turnStopped: true });
+        expect(stopped).toMatchObject({ goesOnAfterStop: true });
+        expect(facts(stopped)).toEqual([['working', 2]]);
+        expect(stopped?.facts[0]?.text).not.toBe(describeLine(going, { leadStatus: READY })?.facts[0]?.text);
+
+        const both = describeLine([helper('page', READY, true), helper('email', WORKING)], { leadStatus: READY, turnStopped: true, heldResults: 1 });
+        expect(facts(both)).toEqual([['working', 1], ['results', 1]]);
+        // Everyone is back: the line stays for what waits, and there is nobody to stop.
+        const waiting = describeLine([helper('page', READY, true), helper('email', READY, true)], { leadStatus: READY, turnStopped: true, heldResults: 2 });
+        expect(facts(waiting)).toEqual([['results', 2]]);
+        expect(waiting?.goesOnAfterStop).toBe(false);
+    });
 });

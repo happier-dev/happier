@@ -5,6 +5,8 @@ import {
   MachinePoolErrorV1Schema,
   MachinePoolPriorityTierV1Schema,
   MachinePoolRoutingViewV1Schema,
+  MachinePoolResolveActionInputV1Schema,
+  MachinePoolResolveInputV1Schema,
   MachinePoolResolveResultV1Schema,
   MachinePoolSelectionOriginV1Schema,
 } from './v1.js';
@@ -88,7 +90,7 @@ describe('Machine Pool V1 schemas', () => {
         preset: { id: 'preset-id', revision: 3, contentEncryptionMode: 'e2ee' as const },
         controller: { machineId: 'controller-machine', installationId: 'controller-installation' },
         controllerAccess: {
-          installationPublicKey: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
+          installationMlDsa65PublicKey: 'A'.repeat(2_603),
           custodian: { accountId: 'owner-account' },
         },
         retention: { kind: 'until-delete' as const },
@@ -105,5 +107,30 @@ describe('Machine Pool V1 schemas', () => {
       provisioner: { id: 'private' },
       reviewedFacts: { launch: 'private' },
     } }).success).toBe(false);
+  });
+
+  it('accepts automatic Session placement and carries only typed capacity blockers', () => {
+    const poolId = '11111111-1111-4111-8111-111111111111';
+    const request = { poolId, requestKey: 'worker-1', purpose: 'workflow', startOrigin: 'automatic' };
+    expect(MachinePoolResolveActionInputV1Schema.parse(request)).toEqual(request);
+    expect(MachinePoolResolveInputV1Schema.parse(request)).toEqual(request);
+    expect(MachinePoolResolveInputV1Schema.safeParse({ ...request, startOrigin: 'timer' }).success).toBe(false);
+    expect(MachinePoolResolveInputV1Schema.safeParse({ ...request, averageCpuBusyPercent: 80 }).success).toBe(false);
+
+    const wait = {
+      kind: 'waiting_for_capacity', poolId, blockers: [
+        { machineId: 'studio', reason: 'machine_busy' },
+        { machineId: 'rental', reason: 'session_target_reached' },
+      ],
+    };
+    expect(MachinePoolResolveResultV1Schema.parse(wait)).toEqual(wait);
+    expect(MachinePoolResolveResultV1Schema.safeParse({ ...wait, blockers: [] }).success).toBe(false);
+    expect(MachinePoolResolveResultV1Schema.parse({ ...wait, blockers: [
+      { ...wait.blockers[0], averageCpuBusyPercent: 80 },
+      wait.blockers[1],
+    ] })).toEqual(wait);
+    expect(MachinePoolResolveResultV1Schema.safeParse({ ...wait, blockers: [
+      { ...wait.blockers[0], reason: 'unknown' },
+    ] }).success).toBe(false);
   });
 });

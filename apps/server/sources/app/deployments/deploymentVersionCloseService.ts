@@ -1,7 +1,8 @@
 import { readHostedDeploymentVersionOccurrenceKind } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { CLOUD_AUTOMATION_LEASE_MS, settleCloudAutomationRun, type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import type { DeploymentVersionCountedResultV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { DeploymentVersionEvidenceChangedError, readAdmittedDeploymentVersionClose, prepareAdmittedDeploymentVersionCloseInTx } from './deploymentVersionService';
+import { DeploymentVersionEvidenceChangedError, readAdmittedDeploymentVersionClose, prepareAdmittedDeploymentVersionCloseInTx,
+    readAdmittedDeploymentVersionStep, prepareAdmittedDeploymentVersionStepInTx } from './deploymentVersionService';
 import { createHostedAnalyticsService } from './hostedAnalyticsService';
 
 type CloseClaim = Extract<CloudAutomationClaim, { jobKind: 'deployment_version_effect' }>;
@@ -10,9 +11,23 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
     { workerId, signal }: Readonly<{ workerId: string; signal: AbortSignal }>): Promise<void> {
     const { runId, attempt, requesterAccountId, target } = claim;
     const { environmentId } = target;
-    const address = { ...target, requesterAccountId };
     const settlement = { workerId, runId, attempt };
     if (signal.aborted) return;
+    if (target.intent.kind === 'step') {
+        const address = { ...target, requesterAccountId, intent: target.intent };
+        const now = Date.now();
+        const admitted = await readAdmittedDeploymentVersionStep(address, now);
+        const reading = admitted && await createHostedAnalyticsService(process.env).readAdmittedVersionComparison(
+            admitted.projectSourceId, environmentId, admitted.comparison, now, signal);
+        if (signal.aborted) return;
+        const result = reading?.kind === 'finished' ? reading.result : undefined;
+        await settleCloudAutomationRun({ ...settlement, outcome: { kind: 'succeeded' }, deploymentVersionClose: {
+            writesNotice: !!result?.limits.some(limit => limit.judgment === 'worse'),
+            prepare: tx => admitted ? prepareAdmittedDeploymentVersionStepInTx(tx, address, admitted.steps, result, now) : Promise.resolve(null),
+        } });
+        return;
+    }
+    const address = { ...target, requesterAccountId, intent: target.intent };
     const admitted = await readAdmittedDeploymentVersionClose(address);
     if (!admitted) {
         await settleCloudAutomationRun({ ...settlement, outcome: { kind: 'succeeded' }, deploymentVersionClose: { writesNotice: false, prepare: async () => null } });
@@ -28,7 +43,7 @@ export async function executeHostedDeploymentVersionClose(claim: CloseClaim,
     const analytics = createHostedAnalyticsService(process.env);
     const reading = await analytics.readAdmittedVersionComparison(projectSourceId, environmentId, plan.comparison, now, signal);
     if (signal.aborted) return;
-    if (reading.kind === 'pending') {
+    if (reading.kind === 'pending' || (reading.kind === 'unavailable' && reading.cause === 'analytics_store_unavailable')) {
         await settleCloudAutomationRun({
             ...settlement, outcome: { kind: 'retry', dueAt: Date.now() + CLOUD_AUTOMATION_LEASE_MS, errorCode: reading.cause },
         });

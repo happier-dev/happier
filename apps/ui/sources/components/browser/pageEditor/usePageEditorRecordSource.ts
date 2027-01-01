@@ -1,13 +1,14 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { useMemo } from 'react';
+import { projectDeploymentReceiptUrlFactsV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
     DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
-import { DeploymentPageEditRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
+import { DeploymentPageEditRevisionV1AnswerSchema } from '@happier-dev/protocol/deployments/deploymentPageEditsV1';
 import { deploymentPageFileContentType, deploymentPageFileName } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import {
     DeploymentVersionListResultV1Schema, DeploymentVersionWriteResultV1Schema,
@@ -52,7 +53,7 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         if (!lifetime.isCurrent() || input.environmentId !== environmentId) return stale;
         const response = await execute(id, { ...input, serverId }, context);
         if (!response.ok) return response;
-        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+        const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
         if (approval.success) return ok(approval.data);
         const receipt = DeploymentVersionWriteResultV1Schema.safeParse(response.result);
         return receipt.success && receipt.data.environmentId === environmentId && receipt.data.key === input.key
@@ -65,6 +66,17 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
             const row = result.result.find((item): item is DeploymentVersionReadableItemV1 => item.mayChange && item.key === key);
             if (!row && result.result.some(item => !item.mayChange)) return failed('deployment_access_denied');
             return ok(row ?? null);
+        },
+        readComparisonAddress: async () => {
+            const controller = new AbortController();
+            const retirement = lifetime.onRetire(() => controller.abort());
+            try {
+                const result = await transport.readEnvironmentNames(scope, { environmentId }, { signal: controller.signal });
+                if (!result.ok) return { ...failed(result.failure.code), ...result.failure };
+                const row = result.value.items.find(item => item.id === environmentId);
+                return row ? ok({ environmentName: row.name, production: row.protection === 'production' })
+                    : failed('deployment_content_unavailable');
+            } finally { retirement.dispose(); }
         },
         prepareDraft: async (_environmentId, draft) => {
             if (!lifetime.isCurrent()) return stale;
@@ -110,19 +122,37 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         const retirement = lifetime.onRetire(() => controller.abort());
         try {
             let cursor: string | undefined;
+            let incomplete = false;
+            const unchecked = () => incomplete ? failed('deployment_content_unavailable')
+                : { ok: false as const, reason: 'addressNotChecked' as const };
+            const origin = pages[0]!.origin;
             do {
                 const domains = await transport.listDomains(scope, environmentId, { cursor }, { signal: controller.signal });
                 if (!domains.ok) return { ...failed(domains.failure.code), ...domains.failure };
-                const domain = domains.value.items.find(({ content }) => {
+                incomplete ||= domains.value.coverage === 'partial';
+                const domain = domains.value.items.find(({ domain, content }) => {
+                    if (domain.state !== 'active' || domain.deletedAtMs != null) return false;
                     const address = readDeploymentDomainServingUrlV1(content);
-                    return address !== null && new URL(address).origin === pages[0]!.origin;
+                    return address !== null && new URL(address).origin === origin;
                 });
                 if (domain) {
                     return ok(preparePageEditorServing({ ...input, pages, current, domainId: domain.domain.id }));
                 }
                 cursor = domains.value.nextCursor ?? undefined;
             } while (cursor !== undefined);
-            return failed('deployment_access_denied');
+            if (!origin.startsWith('https://')) return unchecked();
+            const options = { signal: controller.signal };
+            const detail = await transport.readEnvironment(scope, environmentId, options);
+            if (!detail.ok) return detail.failure.code === 'not_found' ? unchecked() : { ...failed(detail.failure.code), ...detail.failure };
+            const target = selectDeploymentRuntimeTargetLinkV1(detail.value);
+            if (detail.value.environment.purpose !== 'standard' || target?.source.kind !== 'plugin'
+                || target.targetKind === 'ownServer' || !target.activeDeploymentId) return unchecked();
+            const receipt = await transport.readReceipt(scope, environmentId, target.activeDeploymentId, options);
+            if (!receipt.ok) return receipt.failure.code === 'not_found' ? unchecked() : { ...failed(receipt.failure.code), ...receipt.failure };
+            const { deployment, content } = receipt.value;
+            return deployment.state === 'succeeded' && content
+                && projectDeploymentReceiptUrlFactsV1(content).builtInUrls?.some(url => new URL(url).origin === origin)
+                ? ok(preparePageEditorServing({ ...input, pages, current, deploymentId: deployment.id })) : unchecked();
         } finally {
             retirement.dispose();
         }
@@ -165,7 +195,7 @@ function createSource(lifetime: ServerAccountScopeLifetime, projectSourceId: str
         const revisions = new Map(await Promise.all([...files].map(async ([url, assetScope]) => {
             const response = await fetch(url, { signal, credentials: 'omit', redirect: 'error' });
             if (!response.ok) throw new Error('deployment_content_unavailable');
-            const revision = DeploymentPageEditRevisionV1Schema.parse(await response.json());
+            const revision = DeploymentPageEditRevisionV1AnswerSchema.parse(await response.json());
             return [url, { assetScope, revision }] as const;
         })));
         if (signal.aborted || !lifetime.isCurrent()) return undefined;

@@ -80,14 +80,14 @@ function readMessages(value: unknown) {
   return { messages, nextCursor: typeof nextCursor === 'string' ? nextCursor : null };
 }
 
-function readFactoryResults(value: Record<string, unknown>, sessionId: string): Array<{ id: string; text: string }> {
-  const results: Array<{ id: string; text: string }> = [];
+function readFactoryResults(value: Record<string, unknown>, sessionId: string, turnId?: string) {
+  const results: Array<{ id: string; text: string; turnId?: string }> = [];
   if (Array.isArray(value.artifacts)) {
     for (const artifact of value.artifacts) {
       if (!isRecord(artifact) || artifact.kind !== 'pull_request' || !identifier(artifact.id) || !identifier(artifact.url)) continue;
       const url = URL.parse(artifact.url);
       if (url?.protocol !== 'https:' || url.username || url.password) continue;
-      results.push({ id: `factory-review:${artifact.id}`, text: `Factory reported a pull request: <${url.href}>` });
+      results.push({ id: `factory-review:${artifact.id}`, text: `Factory reported a pull request: <${url.href}>`, turnId });
     }
   }
   if (Array.isArray(value.tags) && value.tags.some((tag: unknown) => isRecord(tag) && tag.name === 'mission-v2'
@@ -389,14 +389,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         for (const { id, role, text, createdAt } of messages) {
           if (role === 'assistant' && text) append(id, text, ownsReply(createdAt) ? observedTurn?.turnId : undefined);
         }
-        for (const result of readFactoryResults(status, sessionId)) append(result.id, result.text);
+        for (const result of readFactoryResults(status, sessionId, observedTurn?.turnId)) append(result.id, result.text, result.turnId);
         for (const prompt of elicitations) {
           if (!isRecord(prompt) || !identifier(prompt.requestId)) continue;
           append(`factory-input:${prompt.requestId}`, 'Factory is waiting for input. Open Factory to respond.');
-        }
-        if (!held && status.status !== 'idle') {
-          append(`factory-status:${turn?.messageId ?? sessionId}:${status.status}`,
-            status.status === 'pending' ? 'Factory queued this turn.' : 'Factory is running this turn.');
         }
         if (unfinishedTurn) {
           // After an answer given in Factory, its idle status can again be an old one.

@@ -79,6 +79,20 @@ export function deriveActionRequestActorV1(context: ActionExecutorContext, actio
   }, actionId);
 }
 
+type RequesterIdentity = Pick<ActionRequestAttributionV1, 'requester' | 'fromAnotherPerson'>;
+
+/** The live and incoming causes must name the same person, including the Home they belong to. */
+export function sameActionRequestPersonV1(
+  left: RequesterIdentity | undefined,
+  right: RequesterIdentity | undefined,
+  implicitOwner?: NonNullable<RequesterIdentity['requester']>,
+): boolean {
+  const previous = left?.requester ?? (left?.fromAnotherPerson ? undefined : implicitOwner);
+  const requested = right?.requester ?? (right?.fromAnotherPerson ? undefined : implicitOwner);
+  return previous?.serverId === requested?.serverId && previous?.accountId === requested?.accountId
+    && left?.fromAnotherPerson === right?.fromAnotherPerson;
+}
+
 /** Whether a cause is another person's than this Account's, by name or because Home says so without one. */
 export function isFromAnotherPersonV1(cause: ActionRequestAttributionV1 | undefined, accountId: string | null | undefined): boolean {
   return Boolean(cause?.fromAnotherPerson || cause?.requester && cause.requester.accountId !== accountId);
@@ -125,6 +139,11 @@ const OTHER_PERSON_COMMIT_NAME_ERROR_V1 = `${OTHER_PERSON_COMMIT_NAME_CAUSE_V1} 
 const OTHER_PERSON_OWNER_APP_CAUSE_V1 = 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent.';
 const OTHER_PERSON_OWNER_APP_ERROR_V1 = `${OTHER_PERSON_OWNER_APP_CAUSE_V1} Ask the Session owner to send this request. An ordinary message in the Session is enough.${ASKED_ANEW_V1}`;
 
+const OTHER_PERSON_RUN_STEPS_CAUSE_V1 = 'An agent changes the steps of a running Workflow only for the person it was started for.';
+const OTHER_PERSON_RUN_STEPS_ERROR_V1 = `${OTHER_PERSON_RUN_STEPS_CAUSE_V1} Tell the person who asked that they can make the change themselves if they may edit this Workflow: open the run in Happier and choose \u201cChange steps in this Run\u201d. Otherwise ask the Session owner to send this request as an ordinary message in the Session.${ASKED_ANEW_V1}`;
+/** The App changes the steps under the editor's own access; an agent of somebody else's Account can't. */
+export const RUN_STEPS_CHANGE_REFUSAL_V1 = { ok: false as const, errorCode: 'permission_denied', error: OTHER_PERSON_RUN_STEPS_ERROR_V1 };
+
 /** Work that acts in the owner's open App runs only for the owner. */
 export const OWNER_APP_REFUSAL_V1 = { ok: false as const, errorCode: 'client_not_available', error: OTHER_PERSON_OWNER_APP_ERROR_V1 };
 
@@ -134,11 +153,13 @@ export function readOwnerAppRefusalV1(context: RequesterContext | undefined) {
 }
 
 export const ACCOUNT_CHANGE_REFUSAL_V1 = {
-  ok: false, errorCode: 'permission_denied', error: OTHER_PERSON_ACCOUNT_ERROR_V1,
+  ok: false, errorCode: 'permission_denied', error: OTHER_PERSON_ACCOUNT_ERROR_V1, effectAttempted: false,
 } as const;
 
 /** Another person's work never reaches what belongs to the executing Account outside this Session. Nobody is asked: only its owner can send this. */
-export function readAccountChangeRefusalV1(context: RequesterContext | undefined): { ok: false; errorCode: string; error: string } | null {
+export function readAccountChangeRefusalV1(context: RequesterContext | undefined): {
+  ok: false; errorCode: string; error: string; effectAttempted?: false;
+} | null {
   return isUnapprovedWorkForAnotherPersonV1(context) ? ACCOUNT_CHANGE_REFUSAL_V1 : null;
 }
 
@@ -154,16 +175,22 @@ const OTHER_PERSON_MACHINE_REACH_CAUSE_V1 = 'For everyone but the Session owner,
 /** Why another person's turn reaches no computer beside the Session's own. An Ask made for them is theirs to decide, so the owner has nothing to approve. */
 export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = `${OTHER_PERSON_MACHINE_REACH_CAUSE_V1} Ask them to send this request.${ASKED_ANEW_V1}`;
 
+/** A guest's Workflow without a Session has no folder of its own on a computer where people have separate users. */
+export const GUEST_WORKFLOW_FILE_SAVE_ERROR_V1 = "A guest's Workflow can't save files from this workspace in an Action step. Ask the computer's owner to save the file.";
+
 const OTHER_PERSON_CAUSES_V1 = new Map<unknown, string>([
   [OTHER_PERSON_ACCOUNT_ERROR_V1, OTHER_PERSON_ACCOUNT_CAUSE_V1],
   [OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1, OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1],
   [OTHER_PERSON_COMMIT_NAME_ERROR_V1, OTHER_PERSON_COMMIT_NAME_CAUSE_V1],
   [OTHER_PERSON_MACHINE_REACH_ERROR_V1, OTHER_PERSON_MACHINE_REACH_CAUSE_V1],
   [OTHER_PERSON_OWNER_APP_ERROR_V1, OTHER_PERSON_OWNER_APP_CAUSE_V1],
+  [OTHER_PERSON_RUN_STEPS_ERROR_V1, OTHER_PERSON_RUN_STEPS_CAUSE_V1],
 ]);
 
 /** The refusal speaks to the Agent; this is what a view shows a person, usually the owner. Null: the failure is another one. */
 export function readOtherPersonRefusalForViewV1(error: unknown): string | null {
+  // Already written for the person, and it names what to do next.
+  if (error === GUEST_WORKFLOW_FILE_SAVE_ERROR_V1) return GUEST_WORKFLOW_FILE_SAVE_ERROR_V1;
   const cause = OTHER_PERSON_CAUSES_V1.get(error);
   return cause ? `${cause} The Session owner can start this themselves.` : null;
 }

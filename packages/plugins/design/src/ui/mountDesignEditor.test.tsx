@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createArtifactPublicLinkOwnerReviewActionsV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -32,10 +33,11 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
 import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, RegistryAssetPackPayloadV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
@@ -43,16 +45,22 @@ import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
+import { designBuildActions } from '../actions/designBuildActions.js';
+import { designCommentActions } from '../actions/designCommentActions.js';
+import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 import { designExportActions } from '../actions/designExportActions.js';
 import { designMediaActions } from '../actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { createDesignAssetPackArtifactInput } from '../artifacts/designAssetPack.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
+import { DESIGN_DETAILS_ID, DESIGN_STUDIO_ID } from './designPage.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
 import { mountDesignEditor as mountHostedDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { readDesignSocialDraft } from './designStudioRoutes.js';
@@ -713,7 +721,8 @@ describe('hosted Design editor mounted observation', () => {
     });
 
 
-    it('edits typed parameters on only the selected Library placement and undoes the layer edit', async () => {
+    it.each(['ordinary', 'peer edits placement', 'peer edits sibling'] as const)(
+        'edits typed Library placement parameters with %s', async scenario => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -748,8 +757,14 @@ describe('hosted Design editor mounted observation', () => {
         let packageBytes = encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [initialImage] });
         let opened: DesignArtifactEditorOpened = { artifactId: 'work', revision, title: 'Pricing', work: source, canEdit: true,
             media: decodeDesignPackageV1(packageBytes) };
-        const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], assets: [initialImage.assetId], blocks: [block] };
-        const statuses: string[] = [];
+        const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [initialImage.assetId], blocks: [block] };
+        const status = vi.fn<NonNullable<DesignEditorMountInput['onStatus']>>();
+        const versions = new Map([[1, source]]);
+        const peerFrameId = scenario === 'peer edits sibling' ? 'checkout' : frameId;
+        const peerText = Object.entries(scenario === 'peer edits sibling'
+            ? source.frames[peerFrameId]!.layerTree.nodes : first.layerTree.nodes)
+            .find(([, node]) => node.kind === 'text' && (scenario === 'peer edits sibling' || node.text === 'Default headline'))!;
+        let refuseFirstEdit = scenario !== 'ordinary';
         const boundary = { signal: lifetime.signal, accountScope: { serverId: 'home', accountId: 'owner' },
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
@@ -763,10 +778,12 @@ describe('hosted Design editor mounted observation', () => {
                 }
                 if (id !== 'artifact.update') throw new Error(id);
                 const update = value as { uploadHandle: string; expectedRevision: typeof opened.revision };
+                expect(update.expectedRevision).toEqual(opened.revision);
                 packageBytes = options!.artifactBinaryTransfer!.consume!({ artifactId: 'work', ...update })!.bytes;
                 const media = decodeDesignPackageV1(packageBytes);
                 opened = { ...opened, work: DesignWorkV1Schema.parse(JSON.parse(media.snapshot)), media,
                     revision: { ...opened.revision, bodyVersion: opened.revision.bodyVersion + 1 } };
+                versions.set(opened.revision.bodyVersion, opened.work);
                 return { artifactId: 'work', revision: opened.revision };
             } } } } as unknown as PluginAccountActionContext;
         let detach: (() => void) | undefined;
@@ -777,12 +794,24 @@ describe('hosted Design editor mounted observation', () => {
             vi.unstubAllGlobals();
         });
         await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
-            opened, reopen: async () => opened, onStatus: message => { statuses.push(message); },
+            opened, reopen: async () => opened, onStatus: status,
             editorOptions: { initialSelection: { frameId, layerId: first.layerTree.roots[0]! } },
             async executeAction(id, value) {
                 if (id === 'discussion.list') return emptyDiscussions;
                 if (id === DESIGN_BLOCK_ACTION_IDS.list) return designBlockActions[id].run(value, boundary);
-                if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(value, boundary);
+                if (id === DESIGN_ACTION_IDS.edit) {
+                    if (refuseFirstEdit) {
+                        refuseFirstEdit = false;
+                        await designActions[id].run({
+                            ref: { serverId: 'home', artifactId: 'work' },
+                            expectedRevision: opened.revision, frameId: peerFrameId, mutationId: 'peer-library-text',
+                            expectedFrameRevision: opened.work.frames[peerFrameId]!.frameRevision,
+                            operations: [{ op: 'set_text', nodeId: peerText[0], text: 'Peer text' }],
+                        }, boundary);
+                        throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+                    }
+                    return designActions[id].run(value, boundary);
+                }
                 throw new Error(id);
             },
         }); });
@@ -799,6 +828,29 @@ describe('hosted Design editor mounted observation', () => {
         const nodes = () => opened.work.frames[frameId]!.layerTree.nodes;
         const textByCopy = (copy: string) => Object.entries(nodes()).filter(([id]) => id.startsWith(`${copy}-`))
             .flatMap(([, node]) => node.kind === 'text' ? [node.text] : []);
+        if (scenario !== 'ordinary') {
+            const retry = () => {
+                const action = status.mock.lastCall?.[1];
+                expect(action?.label).toBe('Retry');
+                return act(async () => action!.run());
+            };
+            expect(opened.revision.bodyVersion).toBe(2);
+            await retry();
+            if (scenario === 'peer edits placement') {
+                expect(textByCopy('first')).toContain('Peer text');
+                expect(opened.revision.bodyVersion).toBe(2);
+                expect(status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+                await retry();
+            } else {
+                expect(opened.work.frames[peerFrameId]!.layerTree.nodes[peerText[0]]).toMatchObject({ text: 'Peer text' });
+            }
+            expect(textByCopy('first')).toContain('Local headline');
+            expect(opened.revision.bodyVersion).toBe(3);
+            expect(versions.get(2)!.frames[peerFrameId]!.layerTree.nodes[peerText[0]]).toMatchObject({ text: 'Peer text' });
+            await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')?.click(); });
+            expect(textByCopy('first')).toContain('Local headline');
+            return;
+        }
         expect(textByCopy('first')).toContain('Local headline');
         expect(textByCopy('second')).toContain('Default headline');
         await act(async () => parameters!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show badge"]')!.click());
@@ -837,7 +889,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(stylesByCopy('first')).toContain('none');
         expect(imageByCopy('first')).toMatchObject({ assetId: initialImage.assetId });
         expect(textByCopy('first')).toContain('Local headline');
-        expect(statuses.filter(Boolean)).toEqual([]);
+        expect(status.mock.calls.map(([message]) => message).filter(Boolean)).toEqual([]);
     });
 
     it('shows a refused library update in Studio and reports removed parameters after retry', async () => {
@@ -1460,8 +1512,6 @@ describe('hosted Design editor mounted observation', () => {
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, 'Green cover illustration');
                 field.dispatchEvent(new Event('input', { bubbles: true }));
             });
-            // Hosted frames block native submit before React receives it.
-            field.form!.addEventListener('submit', event => { event.preventDefault(); event.stopImmediatePropagation(); }, { capture: true });
             await click('Apply alt text');
             expect(persisted.frames[frameId]!.layerTree.nodes[imageId]).toMatchObject({ attributes: { alt: 'Green cover illustration' } });
         } else {
@@ -2119,7 +2169,13 @@ describe('hosted Design editor mounted observation', () => {
         expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
     });
 
-    it.each([['its answer', true], ['another proposal on the same frame', false]] as const)('asks whoever built it to change the design and then accepts %s', async (_accepted, answers) => {
+    it.each([
+        ['its answer', 'direct'],
+        ['an unrelated newer proposal by that Session on the same frame first', 'unrelated'],
+        ['a reworded proposal in the same Discussion', 'reworded'],
+    ] as const)('asks whoever built it to change the design and then accepts %s', async (_accepted, variant) => {
+        const answers = variant !== 'unrelated';
+        const reworded = variant === 'reworded';
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -2130,36 +2186,77 @@ describe('hosted Design editor mounted observation', () => {
         const revision = { headerVersion: 1, bodyVersion: 1 }, saved = { headerVersion: 1, bodyVersion: 2 };
         const ref = { serverId: 'home', artifactId: 'work' };
         const operations = DesignLayerEditBatchV1Schema.parse([{ op: 'set_styles', nodeId, styles: { color: '#8b0000' } }]);
-        // The same Session proposed something else on this frame before it was asked.
-        const proposed = (discussionId: string, createdAt: number, sessionId = 'make') => ({ id: `${discussionId}-1`, seq: 1, discussionId, createdAt, localId: null, authorAccountId: 'me', accountActor: null,
-            producerV1: { v: 1, kind: 'agent', sessionId }, mentionedAccountIds: [],
+        const otherOperations = DesignLayerEditBatchV1Schema.parse([{ op: 'set_styles', nodeId, styles: { color: '#008b00' } }]);
+        // One Session makes several proposals on the same frame from different inputs.
+        const proposed = (discussionId: string, createdAt: number, sourceInputId: string,
+            baseRevision = revision, frameRevision = frame.frameRevision) => ({ id: `${discussionId}-1`, seq: 1, discussionId, createdAt, localId: null, authorAccountId: 'me', accountActor: null,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'make', sourceSession: { sourceSessionId: 'make', sourceTurnId: 'turn-' + createdAt, sourceInputId, via: 'mcp' } }, mentionedAccountIds: [],
             messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` }, docEditProposalDispositionV1: { state: 'open' },
-            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations, target: { v: 1, ref, baseRevision: revision,
-                frameId: frame.frameId, frameRevision: frame.frameRevision, nodeId } } } });
-        const earlier = proposed('earlier', 1), answer = proposed('answer', 2), other = proposed('other', 3, 'another');
+            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations: discussionId === 'other' ? otherOperations : operations, target: { v: 1, ref, baseRevision,
+                frameId: frame.frameId, frameRevision, nodeId } } } });
+        const earlier = proposed('earlier', 1, 'earlier-input'), other = proposed('other', 2, 'other-input');
+        const sessionInputCaller = { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_ACTION_IDS.mixHandoff };
+        let answer: ReturnType<typeof proposed>;
+        let sentInputId: string;
         const decided = new Set<string>();
+        const openSideChat = vi.fn(async () => {});
         let listed = [earlier];
+        let reply: (typeof answer & { replyTarget: { kind: 'message'; messageId: string } }) | undefined;
         let changed = () => {};
         let persisted = { work, revision };
         const decisions: Record<string, unknown> = {};
+        let record: { sessionId: string; inputId: string; observationId: string } | undefined;
         const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
-            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed.filter(item => !decided.has(item.discussionId)).map(item => ({
-                firstMessage: item, id: item.discussionId, ownerAccountId: 'me', encryptionMode: 'plain', title: 'Proposal',
-                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
-                creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
-                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
-                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
-                latestMessage: { id: item.id, seq: 1, localId: null, authorAccountId: 'me', accountActor: null, producerV1: item.producerV1, createdAt: item.createdAt },
-            })) };
-            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId: input.discussionId, messages: listed.filter(item => item.discussionId === input.discussionId), hasMoreOlder: false, messageSeq: 1, incomplete: false };
-            if (id === 'session.input.handoff') { listed = answers ? [answer, earlier] : [other, answer, earlier]; return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } }; }
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed.filter(item => !decided.has(item.discussionId)).map(item => {
+                const latest = reply?.discussionId === item.discussionId ? reply : item;
+                return {
+                    firstMessage: item, id: item.discussionId, ownerAccountId: 'me', encryptionMode: 'plain', title: 'Proposal',
+                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                    creationLocalId: null, messageSeq: latest.seq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                    recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                        restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                    latestMessage: { id: latest.id, seq: latest.seq, localId: null, authorAccountId: 'me', accountActor: null, producerV1: latest.producerV1, createdAt: latest.createdAt },
+                    newestOpenCanvasProposal: latest,
+                };
+            }) };
+            if (id === 'discussion.read') {
+                const rows = (reply ? [...listed, reply] : listed).filter(item => item.discussionId === input.discussionId);
+                const messages = rows.filter(item => item.seq > (input.afterSeq ?? 0) && item.seq <= (input.throughSeq ?? Infinity));
+                return { v: 1, serverId: 'home', discussionId: input.discussionId, messages, hasMoreOlder: false, messageSeq: rows.at(-1)?.seq ?? 0, incomplete: false };
+            }
+            if (id === 'session.input.handoff') {
+                const localId = derivePluginSessionInputLocalIdV1({
+                    caller: sessionInputCaller, sessionId: 'make', idempotencyKey: input.idempotencyKey,
+                });
+                if (input.input.text !== 'Make the red darker.') {
+                    sentInputId = localId;
+                    answer = proposed('answer', 3, localId);
+                    listed = answers ? [answer, earlier] : [other, earlier];
+                } else {
+                    const proposedReply = proposed(answer.discussionId, 4, localId);
+                    reply = { ...proposedReply, id: 'answer-2', seq: 2, messageRef: { ...answer.messageRef, messageId: 'answer-2' },
+                        replyTarget: { kind: 'message', messageId: answer.id } };
+                }
+                return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId } };
+            }
             if (id === DESIGN_ACTION_IDS.proposalsDecide) {
-                persisted = { work: editDesignWorkLayers(work, frame.frameId, operations, 2).work, revision: saved };
-                decided.add(input.proposalRef.discussion.discussionId);
-                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision: saved } };
+                const decidedProposal = (reply ? [...listed, reply] : listed).find(item => item.id === input.proposalRef.messageId)!;
+                const acceptedRevision = { ...saved, bodyVersion: persisted.revision.bodyVersion + 1 };
+                persisted = { work: editDesignWorkLayers(persisted.work, frame.frameId, decidedProposal.content.proposal.operations, acceptedRevision.bodyVersion).work, revision: acceptedRevision };
+                decided.add(decidedProposal.discussionId);
+                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision } };
             }
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 1, createdAt: 1, bytes: 10 }] };
-            if (id === DESIGN_ACTION_IDS.builtAccept) { decisions[input.observationId] = { state: 'accepted', fromBuild: 1 }; return {}; }
+            if (id === DESIGN_ACTION_IDS.builtAccept) {
+                if (input.update) record = input.update;
+                else decisions[input.observationId] = { state: 'accepted', fromBuild: 1 };
+                return {};
+            }
+            if (id === DESIGN_ACTION_IDS.builtRead && input.sourceInput) {
+                const { sourceSessionId, sourceInputId } = input.sourceInput;
+                return record && record.sessionId === sourceSessionId && record.inputId === sourceInputId
+                    ? { change: { number: 1, observationId: record.observationId } } : {};
+            }
             if (id === DESIGN_ACTION_IDS.builtRead) return input.picture ? { picture: { data: 'AA==', mime: 'image/png' } } : { decisions: { ...decisions }, manifest: {
                 v: 1, design: ref, author: { kind: 'agent', accountId: 'me', sessionId: 'make' }, selection: { kind: 'revision', revision },
                 views: [{ id: 'desktop', frameId: frame.frameId, viewportId: 'desktop', modeId: 'light', label: 'Desktop',
@@ -2171,7 +2268,8 @@ describe('hosted Design editor mounted observation', () => {
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', selfAccountId: 'me', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
-            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {} } as never, onImplement: async () => {},
+            refinement: reworded, sessionInputCaller,
+            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openSideChat } as never, onImplement: async () => {},
             reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...persisted }), onStatus() {},
             watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
         }); });
@@ -2189,16 +2287,40 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => changed());
         await settle();
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        if (reworded) {
+            await press('Ask for another change');
+            const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Make the red darker.');
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await press('Send');
+            expect(executeAction.mock.calls.filter(([id]) => id === 'session.input.handoff')).toHaveLength(2);
+            expect(openSideChat).toHaveBeenCalledOnce();
+            await act(async () => changed());
+            await settle();
+        }
         await press('Accept');
+        if (reworded) expect(executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)?.[1]).toMatchObject({
+            proposalRef: { discussion: { discussionId: answer.discussionId }, messageId: 'answer-2' },
+        });
         expect(decided.has(answers ? 'answer' : 'other')).toBe(true);
         await press('Built 1');
-        const page = host.querySelector('section[aria-label="Built 1"]')!;
+        const openedBuilt = () => host.querySelector('section[aria-label="Built 1"]')!;
         if (!answers) {
             expect(decisions).toEqual({});
-            expect(page.textContent).not.toContain('As you wanted it');
+            expect(openedBuilt().textContent).not.toContain('As you wanted it');
             expect(button('Build again')).toBeDefined();
-            return;
+            await press('Design');
+            listed = [proposed('answer', 3, sentInputId, persisted.revision, persisted.work.frames[frame.frameId]!.frameRevision), other, earlier];
+            await act(async () => changed());
+            await settle();
+            await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+            await press('Accept');
+            expect(decided.has('answer')).toBe(true);
+            await press('Built 1');
         }
+        const page = openedBuilt();
         expect(page.querySelector('[role=heading]')?.textContent).toBe('As you wanted it');
         expect(page.textContent).toContain('You changed the design');
         expect(button('Build again')).toBeUndefined();
@@ -2680,6 +2802,55 @@ describe('hosted Design editor mounted observation', () => {
         expect(reads).toEqual([{ discussionId }, { discussionId }, { discussionId }, { discussionId }, { discussionId, afterSeq: 3 }]);
     });
 
+    it('removes a guest comment when its exact review read returns empty', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 0,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
+        const row = { id: 'c1', seq: 4, mine: false, createdAt: 1, hidden: false, author: 'guest' as const,
+            content: { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche' } } } };
+        let comments = [row];
+        let publishChange: ((messageSeqs?: readonly number[]) => void) | undefined;
+        const read = vi.fn(async ({ messageSeq }: { messageSeq?: number }) => ({
+            discussionId: 'review', nextBeforeSeq: null,
+            comments: comments.filter(comment => messageSeq === undefined || messageSeq === comment.seq),
+        }));
+        const review = createArtifactPublicLinkOwnerReviewActionsV1({ read,
+            reply: async () => { throw new Error('Unexpected reply'); },
+            moderate: async () => { throw new Error('Unexpected moderation'); },
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', canEdit: true,
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work },
+            executeAction: async (id, input, options) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 2 }] };
+                if (id === 'artifact.public_link.list') return { publicShares: [share] };
+                if (id === 'artifact.public_link.comments.list') return review({ actionId: id, input, signal: options?.signal });
+                throw new Error(id);
+            },
+            watchDiscussion: async (_id, listener) => { publishChange = listener; return { dispose() {} }; },
+            onStatus: message => { host.dataset.status = message; },
+        }); });
+        await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
+
+        comments = [];
+        await act(async () => publishChange!([4]));
+        expect(read).toHaveBeenCalledWith({ artifactId: 'preview-1', shareId: 'share-1', messageSeq: 4 }, expect.anything());
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Jules Roche');
+    });
+
     it.each([null, 'review'])('reads the first guest comment and allows owner replies and moderation with initial review ID %s', async (initialDiscussionId) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -2690,13 +2861,13 @@ describe('hosted Design editor mounted observation', () => {
         const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 3,
             isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
         const approval = { kind: 'unicode', emoji: '👍' } as const;
-        const guest = { id: 'c1', createdAt: 1, hidden: false, author: 'guest', guestActorId: 'guest:jules', email: 'jules@example.test', content: { v: 1,
+        const guest = { id: 'c1', seq: 1, createdAt: 1, hidden: false, author: 'guest', guestActorId: 'guest:jules', email: 'jules@example.test', content: { v: 1,
             parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } } },
             reactions: [
                 { actorId: 'guest:jules', equalityToken: 'A'.repeat(43), reaction: approval, mine: false },
                 { actorId: 'mika', equalityToken: 'B'.repeat(42) + 'A', reaction: approval, mine: true },
             ] };
-        const otherGuest = { ...guest, id: 'c2', guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
+        const otherGuest = { ...guest, id: 'c2', seq: 2, guestActorId: 'guest:another', createdAt: 2, content: { ...guest.content,
             publicReview: { ...guest.content.publicReview, name: 'Another guest' } },
             reactions: [{ ...guest.reactions[1], reaction: { kind: 'unicode', emoji: '🔥' } }] };
         let comments: unknown[] = [];
@@ -2841,6 +3012,27 @@ describe('hosted Design editor mounted observation', () => {
         // Guests' comments follow the order of everybody's: the newest thread first.
         expect([...host.querySelectorAll('.dce-cms .dce-cm b')].map(name => name.textContent)).toEqual(['Another guest', 'Jules Roche']);
         expect(host.querySelector('.dce-railhead [role=tab][aria-selected=true]')?.textContent).toBe('Comments 2');
+        const callsBeforeUnrelatedSequence = executeAction.mock.calls.length;
+        reviewReads.set(99, Promise.resolve([]));
+        await act(async () => pushReviewChange?.([99]));
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
+        expect(executeAction.mock.calls.slice(callsBeforeUnrelatedSequence).map(([id, input]) => [id, input])).toEqual([
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1', messageSeq: 99 }],
+        ]);
+        reviewReads.clear();
+        comments = [otherGuest];
+        const callsBeforeDeletedSequence = executeAction.mock.calls.length;
+        reviewReads.set(1, Promise.resolve([]));
+        await act(async () => pushReviewChange?.([1]));
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Jules Roche');
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Another guest');
+        expect(executeAction.mock.calls.slice(callsBeforeDeletedSequence).map(([id, input]) => [id, input])).toEqual([
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1', messageSeq: 1 }],
+            ['artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1' }],
+        ]);
+        reviewReads.clear();
+        comments = [guest, otherGuest];
+        await act(async () => pushReviewChange?.());
         const chosenState = () => [...host.querySelectorAll('.dce-cms [aria-label="Discussion state"] button.on')].map(button => button.textContent);
         expect(chosenState()).toEqual(['Open 2']);
         const pin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')].find(button => button.getAttribute('aria-label')?.includes('Jules Roche'));
@@ -3207,7 +3399,7 @@ describe('hosted Design editor mounted observation', () => {
         }
     });
 
-    it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {
+    it.each(['Home available', 'Home refused'] as const)('shows and addresses Cloud guest reviews with %s', async home => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3221,6 +3413,7 @@ describe('hosted Design editor mounted observation', () => {
         const presentFailure = vi.fn(async () => signInNotice);
         const watchedDiscussionIds: string[] = [];
         let cloudSignedIn = false;
+        const homeRefusal = new PluginError({ code: 'design_content_unavailable' });
         let hidden = false;
         let reply: string | undefined;
         const notices: string[] = [];
@@ -3242,6 +3435,7 @@ describe('hosted Design editor mounted observation', () => {
             }
             if (id === 'artifact.public_link.comments.list') {
                 if (cloud) expect(value).toEqual(cloudComment);
+                else if (cloudSignedIn && home === 'Home refused') throw homeRefusal;
                 return { discussionId: cloud ? 'cloud-discussion' : 'home-discussion', nextBeforeSeq: null, comments: [
                     { id: 'guest-comment', createdAt: 1, hidden: cloud && hidden, author: 'guest',
                         content: content(cloud ? 'Cloud guest' : 'Home guest', cloud ? 'Review the Cloud preview.' : 'Review the Home preview.') },
@@ -3285,6 +3479,10 @@ describe('hosted Design editor mounted observation', () => {
         await open('Layers');
         cloudSignedIn = true;
         await open('Comments');
+        if (home === 'Home refused') {
+            expect(notices).toContain('Comments on the preview link could not be read.');
+            expect(host.querySelector('.dce-cms')?.textContent).toContain('Review the Home preview.');
+        }
         const cloudRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
             .find(row => row.textContent?.includes('Review the Cloud preview.'));
         expect(cloudRow).toBeDefined();
@@ -3819,40 +4017,59 @@ describe('hosted Studio parity', () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         const lifetime = new AbortController();
-        const work = createPricingWork();
-        const revision = { headerVersion: 2, bodyVersion: 3 };
+        const oldWork = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(oldWork, frameId, 'Start a Team');
+        const textId = oldWork.frames[frameId]!.layerTree.nodes[layerId]!.children[0]!;
+        const work = editDesignWorkLayers(oldWork, frameId, [{ op: 'set_text', nodeId: textId, text: 'Start a Company' }], 2).work;
+        const revision = { headerVersion: 2, bodyVersion: 2 };
+        const oldCode = '<main>Start a Team</main>';
+        const newCode = '<main>Start a Company</main>';
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        const onImplement = vi.fn(async () => {});
         const ref = { serverId: 'home', artifactId: 'work' };
         const prior = { headerVersion: 2, bodyVersion: 1 };
         let refuseRestore = chrome === 'studio';
-        const executeAction = vi.fn(async (id: string) => {
+        let restored = false;
+        const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'artifact.revisions.list') return { artifactId: 'work', retentionCount: 10,
                 historyWriters: [{ bodyVersion: 1, displayName: 'Bob' }],
-                revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
-            if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
+                revisions: [{ bodyVersion: 2, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: Date.UTC(2026, 11, 24, 12, 5), sizeBytes: 100 }] };
+            if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work: oldWork };
             if (id === DESIGN_ACTION_IDS.restore) {
                 if (refuseRestore) throw new PluginError({
                     code: 'version_mismatch',
                     message: 'The Work has changed.',
                     details: { expectedRevision: revision, actualRevision: { ...revision, bodyVersion: 4 } },
                 });
+                restored = true;
                 return { revision: { headerVersion: 2, bodyVersion: 4 } };
             }
-            if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
+            if (id === DESIGN_ACTION_IDS.exportCode) {
+                const selected = (value as { revision?: typeof revision }).revision;
+                return { code: selected?.bodyVersion === prior.bodyVersion || restored && selected?.bodyVersion === 4 ? oldCode : newCode };
+            }
             return emptyDiscussions;
         });
         const opened = { artifactId: 'work', revision, title: 'Pricing', work, canEdit: true };
-        const reopen = vi.fn(async () => ({ ...opened, revision: { headerVersion: 2, bodyVersion: 4 } }));
+        const reopen = vi.fn(async () => ({ ...opened, work: restored ? oldWork : work, revision: { headerVersion: 2, bodyVersion: 4 } }));
         const openWorkShare = vi.fn(async () => undefined);
         const onStatus = vi.fn();
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome, opened, reopen,
-            openWorkShare, onStatus, editorOptions: { initialSelection: { frameId: 'pricing-page',
-                layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } },
+            openWorkShare, onStatus, onImplement, editorOptions: { initialSelection: { frameId, layerId } },
         }); });
         const button = (label: string, parent: ParentNode = host) => [...parent.querySelectorAll('button')]
             .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        const exportDialog = () => host.querySelector('[role=dialog][aria-label=Export]')!;
+        const expectCode = (code: string, bodyVersion: number) => {
+            expect(exportDialog().querySelector('pre')?.textContent).toBe(code);
+            expect(exportDialog().querySelector('[aria-label="Code facts"]')?.textContent).toContain(`version ${bodyVersion}`);
+        };
+        const showExport = () => act(async () => button('Export / Code').click());
         if (chrome === 'touch') {
             const more = () => button('More', host.querySelector('[aria-label=Selection]')!);
             await act(async () => more().click());
@@ -3862,12 +4079,16 @@ describe('hosted Studio parity', () => {
             await act(async () => more().click());
             await act(async () => button('Export / Code', menu()).click());
             expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode, expect.objectContaining({ ref }), expect.anything());
-            await act(async () => button('Close', host.querySelector('[role=dialog][aria-label=Export]')!).click());
+            expectCode(newCode, 2);
+            await act(async () => button('Close', exportDialog()).click());
+            await act(async () => more().click());
+            await act(async () => button('Version history', menu()).click());
+        } else {
+            await act(async () => button('Pricing: rename or link to a Project').click());
+            await act(async () => button('Version history').click());
         }
-        await act(async () => button('Pricing: rename or link to a Project').click());
-        await act(async () => button('Version history').click());
         expect(executeAction).toHaveBeenCalledWith('artifact.revisions.list', { artifactId: 'work', projection: 'headers' }, expect.anything());
-        const history = host.querySelector('[role=dialog][aria-label=History]')!;
+        let history = host.querySelector('[role=dialog][aria-label=History]')!;
         // On a desk the versions stand in the Inspector's rail and the open one is handled over the canvas.
         if (chrome === 'studio') expect(history.closest('.dce-rail.r')).not.toBeNull();
         const version1 = () => history.querySelector<HTMLButtonElement>('button[data-version="1"]')!;
@@ -3883,9 +4104,38 @@ describe('hosted Studio parity', () => {
         const retainedCanvas = () => canvas.querySelector('[aria-label="Historical version 1"]');
         expect(retainedCanvas()?.querySelector('.dpc-host')?.shadowRoot?.textContent).toContain('Start a Team');
         expect(history.querySelector('.dpc-preview')).toBeNull();
+        if (chrome === 'studio') {
+            await showExport();
+            expectCode(oldCode, 1);
+            await act(async () => button('Copy', exportDialog()).click());
+            expect(writeText).toHaveBeenLastCalledWith(oldCode);
+            const format = (name: string) => [...exportDialog().querySelectorAll<HTMLButtonElement>('button')]
+                .find(({ textContent }) => textContent?.startsWith(name))!;
+            await act(async () => format('Image').click());
+            expect(exportDialog().textContent).toContain('Version 1');
+            expect(exportDialog().textContent).not.toContain('Current version');
+            await act(async () => format('Code').click());
+            await act(async () => button('Build this', exportDialog()).click());
+            expect(onImplement).toHaveBeenLastCalledWith(expect.objectContaining({ revision: prior, work: oldWork }), frameId);
+            expect(retainedCanvas()).not.toBeNull();
+        }
         await act(async () => (chrome === 'studio' ? button('Back to current', retainedCanvas()!) : button('Current', history)).click());
         expect(retainedCanvas()).toBeNull();
-        expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Team');
+        expect(host.querySelector('[data-dce-placement]')?.shadowRoot?.textContent).toContain('Start a Company');
+        if (chrome === 'studio') {
+            await showExport();
+            expectCode(newCode, 2);
+            await showExport();
+            await act(async () => version1().click());
+            await act(async () => button('Close History').click());
+            expect(retainedCanvas()).toBeNull();
+            await showExport();
+            expectCode(newCode, 2);
+            await showExport();
+            await act(async () => button('Pricing: rename or link to a Project').click());
+            await act(async () => button('Version history').click());
+            history = host.querySelector('[role=dialog][aria-label=History]')!;
+        }
         await act(async () => version1().click());
         await act(async () => button('Restore this version', chrome === 'studio' ? retainedCanvas()! : history).click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
@@ -3902,6 +4152,10 @@ describe('hosted Studio parity', () => {
         }
         expect(reopen).toHaveBeenCalledTimes(chrome === 'studio' ? 2 : 1);
         expect(host.querySelector('[role=dialog][aria-label=History]')).toBeNull();
+        if (chrome === 'studio') {
+            await showExport();
+            expectCode(oldCode, 4);
+        }
     });
 
     it.each([['Bob', 'Saved by agent session for Bob'], [null, 'Saved by agent session']])(
@@ -4244,7 +4498,7 @@ describe('hosted Studio parity', () => {
             expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(2);
-            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press “Post comment” again. Your message won’t be posted twice.');
             await act(async () => detach?.());
             openedRevision = nextRevision;
             await mount();
@@ -4302,7 +4556,7 @@ describe('hosted Studio parity', () => {
             storeReply = true;
             await postComment(current);
             storeReply = false;
-            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+            expect(onStatus).toHaveBeenLastCalledWith('Posting wasn’t confirmed. Press “Post comment” again. Your message won’t be posted twice.');
             const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
             const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
@@ -4617,34 +4871,453 @@ describe('Studio tools on a brand-new Work', () => {
         const lifetime = new AbortController();
         const work = createPricingWork();
         const frameId = Object.keys(work.frames)[0]!;
-        const stored = () => ({ blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width: 1440, height: 900 });
+        const stored = () => ({ blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64) });
+        const size = { width: 1440, height: 900 };
+        const views = ['desktop', 'mobile'].map(viewportId => ({
+            id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId, reference: stored(), built: stored(),
+        }));
         const built: unknown[] = [];
+        const readSession = vi.fn(async () => null);
+        const watchSession = vi.fn(async () => ({ dispose() {} }));
+        const previous = [2, 1].map(number => ({ number, createdAt: number, bytes: 10,
+            author: { kind: 'agent', accountId: 'owner', sessionId: `build-${number}` } }));
+        let listed = previous;
+        let changeSavedBuilds: (() => void) | undefined;
+        const summary = () => ({
+            bytes: new TextEncoder().encode(JSON.stringify({ builds: listed.map(({ number, createdAt, bytes }) => ({ number, createdAt, bytes })) })),
+            contentType: 'application/json', digest: 'sha256:test',
+        });
+        const readResource = vi.fn(async () => summary());
+        const watchResource = vi.fn<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['watchResource']>(async (resource, changed) => {
+            if (typeof resource === 'object' && 'hostRead' in resource && resource.hostRead === 'artifact.get'
+                && 'includeDesignBuilds' in resource.input) {
+                changeSavedBuilds = () => changed({ version: 1, subscriptionId: 'builds', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}` });
+            }
+            return { dispose() {}, subscriptionId: 'builds' };
+        });
         const executeAction = vi.fn(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: Date.now(), bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }] };
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: listed };
             if (id !== DESIGN_ACTION_IDS.builtRead) return {};
             built.push(input.picture ?? input.number);
             if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
             return { manifest: { v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'me' },
                 selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
-                views: ['desktop', 'mobile'].map(viewportId => ({ id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId,
-                    reference: stored(), built: { ...stored(), capture: { kind: 'browser' } } })),
+                views: views.map(view => ({ ...view,
+                    reference: { ...view.reference, ...size }, built: { ...view.built, ...size, capture: { kind: 'browser' } } })),
                 observations: [{ id: 'colour', number: 1, viewId: 'desktop', text: 'The shop has a fifth colour' }] } };
         });
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Mug', work, canEdit: true };
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            hostApi: { publishCurrentUiContext() {}, readSession, watchSession, readResource, watchResource } as never,
             selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} }); });
         const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
         await settle();
-        expect(built).toEqual([]);
-        await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Built 2')!.click());
+        expect.soft(built).toEqual([]);
+        expect.soft({
+            fullLists: executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.builtList).length,
+            sessionReads: readSession.mock.calls.length, sessionWatches: watchSession.mock.calls.length,
+            buildSummaryWatches: watchResource.mock.calls.length, buildSummaryReads: readResource.mock.calls.length,
+        }).toEqual({ fullLists: 0, sessionReads: 0, sessionWatches: 0, buildSummaryWatches: 1, buildSummaryReads: 1 });
+        listed = [{ number: 3, createdAt: 3, bytes: 10, author: { kind: 'agent', accountId: 'owner', sessionId: 'build-3' } }, ...previous];
+        await act(async () => { changeSavedBuilds?.(); });
         await settle();
-        const page = host.querySelector('section[aria-label="Built 2"]')!;
+        const versions = [...host.querySelectorAll('button')].map(button => button.textContent);
+        expect.soft(versions).toContain('Built 3');
+        expect.soft(readResource).toHaveBeenCalledTimes(2);
+        await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent === 'Built 3')!.click());
+        await settle();
+        const page = host.querySelector(`section[aria-label="Built 3"]`)!;
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is left');
         expect(page.textContent).toContain('The shop has a fifth colour');
-        expect(built).toEqual([2, { viewId: 'desktop', kind: 'reference' }, { viewId: 'desktop', kind: 'built' }]);
+        const desktop = views[0]!;
+        expect(built).toEqual([3,
+            { viewId: desktop.id, kind: 'reference', reference: desktop.reference },
+            { viewId: desktop.id, kind: 'built', reference: desktop.built },
+        ]);
+    });
+
+    it('opens the historical Built breakpoint and uses the edited breakpoint only for today’s design', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const original = createPricingWork();
+        const frameId = Object.keys(original.frames)[0]!;
+        const stored = (width: number, height: number) => ({
+            blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 3, sha256: 'a'.repeat(64), width, height,
+        });
+        const executeAction = async (id: string, input: Readonly<Record<string, unknown>>) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: 2, bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }] };
+            if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            if (input.picture) return { picture: { data: 'AA==', mime: 'image/png' } };
+            return { manifest: {
+                v: 1, design: { serverId: 'home', artifactId: 'work' }, author: { kind: 'person', accountId: 'me' },
+                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+                views: [
+                    { id: 'desktop', frameId, viewportId: 'desktop', modeId: 'light', label: 'Original desktop',
+                        reference: stored(1440, 2000), built: { ...stored(2880, 4000), measuredViewport: { width: 1440, height: 900 } } },
+                    { id: 'mobile', frameId, viewportId: 'mobile', modeId: 'light', label: 'Original phone',
+                        reference: stored(390, 844), built: stored(390, 844) },
+                ],
+            } };
+        };
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const mount = async (work: typeof original, bodyVersion: number) => {
+            const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion }, title: 'Mug', work, canEdit: true };
+            await act(async () => {
+                detach?.();
+                detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home',
+                    chrome: 'studio', selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} });
+            });
+            await settle();
+        };
+        const press = async (name: string, scope: ParentNode = host) => {
+            const button = [...scope.querySelectorAll('button')].find(item => item.textContent?.trim() === name);
+            expect(button, name).toBeDefined();
+            await act(async () => button!.click());
+            await settle();
+        };
+        const page = (number: number) => host.querySelector(`section[aria-label="Built ${number}"]`)!;
+        const expectScreen = (number: number, ratio: number) => {
+            const section = page(number);
+            expect(section.querySelector('[aria-label="Size"] [aria-checked="true"]')?.textContent).toBe('Original desktop');
+            const picture = section.querySelector<HTMLElement>('[role="figure"][aria-label="Design"]')?.lastElementChild;
+            expect(picture).toBeDefined();
+            const style = getComputedStyle(picture!);
+            const [width, height] = style.aspectRatio.split('/').map(Number);
+            expect(width! / (height ?? 1), picture!.getAttribute('style') ?? '').toBeCloseTo(ratio);
+        };
+
+        await mount(original, 1);
+        await press('Built 2');
+        expectScreen(2, 1440 / 900);
+
+        const edited = { ...original, viewports: original.viewports.map((viewport) => viewport.id === 'desktop'
+            ? { ...viewport, name: 'Edited desktop', width: 1200, height: 600 }
+            : viewport) };
+        await mount(edited, 2);
+        await press('Built 2');
+        await press('Built 2', host.querySelector('[aria-label="Design or built"]')!);
+        const previous = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+            .find(item => item.querySelector('b')?.textContent === 'Built 1');
+        expect(previous).toBeDefined();
+        await act(async () => previous!.click());
+        await settle();
+        expectScreen(1, 1440 / 900);
+
+        await press('Built 2', page(1));
+        expectScreen(2, 1440 / 900);
+        await press('See today’s design', page(2));
+        expectScreen(2, 1200 / 600);
+        await press('The one it was built from', page(2));
+        expectScreen(2, 1440 / 900);
+    });
+
+    it.each([
+        { reader: 'comment-only reader', switchAudience: false },
+        { reader: 'editor changing audience', switchAudience: true },
+    ])('retries a saved comment on an older Built as $reader and reopens its picture from Details', async ({ switchAudience }) => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const lifetime = new AbortController();
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const work = createPricingWork();
+        const frameId = Object.keys(work.frames)[0]!;
+        const stored = { blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 32, sha256: 'a'.repeat(64), width: 1440, height: 900 };
+        const manifest = { v: 1, design: ref, author: { kind: 'person', accountId: 'owner' },
+            selection: { kind: 'revision', revision },
+            views: ['desktop', 'mobile'].map(viewportId => ({ id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId,
+                reference: stored, built: { ...stored, capture: { kind: 'browser' } } })),
+        };
+        let versions = [2, 1];
+        const summaries = () => ({ builds: versions.map(number => ({ number, createdAt: number, bytes: 32 })) });
+        const discussions = publishedDiscussions(ref.serverId, 'reviewer');
+        let committed: { input: unknown; result: ReturnType<typeof discussions.create>; id: string | undefined } | undefined;
+        const discussionService = async (id: string, value: unknown) => {
+            if (id === 'discussion.list') return DiscussionListQueryV1Schema.parse(value).state === 'archived' ? emptyDiscussions : discussions.list(ref.artifactId);
+            if (id !== 'discussion.create') throw new Error(id);
+            const { replayOnly, ...input } = DiscussionCreateInputV1Schema.parse(value);
+            if (replayOnly && committed && input.creationLocalId === committed.id) {
+                expect(input).toEqual(committed.input);
+                return committed.result;
+            }
+            if (replayOnly) throw new PluginError({ code: 'discussion_creation_required' });
+            const result = discussions.create(input, null);
+            if (!committed) {
+                committed = { input, result, id: input.creationLocalId };
+                throw new Error('The saved comment response was lost.');
+            }
+            return result;
+        };
+        // The Home services are replaced in memory. The mounted editor runs the public comment Action and its real anchor validation.
+        const context = { signal: lifetime.signal, accountScope: { serverId: ref.serverId, accountId: 'reviewer' },
+            services: { actions: { execute: discussionService }, designBuilds: {
+                async read(_ref: unknown, number: number) { return { number, createdAt: number, bytes: 32, manifest }; },
+            } } } as unknown as PluginAccountActionContext;
+        const executeAction = async (id: string, input: JsonValue) => {
+            if (id === DESIGN_ACTION_IDS.builtList) return summaries();
+            if (id === DESIGN_ACTION_IDS.builtRead) return input && typeof input === 'object' && 'picture' in input
+                ? { picture: { data: 'AA==', mime: 'image/png' } } : { manifest };
+            if (id === DESIGN_ACTION_IDS.commentsReply) return designCommentActions[DESIGN_ACTION_IDS.commentsReply].run(input, context);
+            return discussionService(id, input);
+        };
+        let page: HTMLElement | undefined;
+        let pageLifetime: AbortController | undefined;
+        let studioRoute: { launchInput?: JsonValue; subPath?: string } | undefined;
+        const openSurface: PluginUiHostApi['openSurface'] = async (target, launchInput, options) => {
+            if (target !== DESIGN_STUDIO_ID) throw new Error('Expected to open the saved Work in Studio');
+            studioRoute = { launchInput, subPath: options?.subPath };
+        };
+        onTestFinished(async () => {
+            await act(async () => { pageLifetime?.abort(); lifetime.abort(); });
+            page?.remove();
+            vi.unstubAllGlobals();
+        });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const mount = async (accountId: string, route: { launchInput?: JsonValue; subPath?: string }, details = false) => {
+            await act(async () => pageLifetime?.abort());
+            page?.remove();
+            const host = document.createElement('main');
+            host.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+            document.body.append(host);
+            page = host;
+            pageLifetime = new AbortController();
+            const artifact = { artifactId: ref.artifactId, header: { kind: work.kind, title: 'Pricing' },
+                body: JSON.stringify(work), revision, access: switchAudience && accountId === 'reviewer' ? 'edit' : 'view', ownerAccountId: 'owner', seq: 1, createdAt: 1, updatedAt: 1 };
+            await act(() => mountDesignPageFixture({
+                surface: createSurfaceContextFixture({
+                    accountScope: { serverId: ref.serverId, accountId },
+                    target: details ? { kind: 'session', sessionId: 'session' } : { kind: 'app' },
+                    mount: details ? { kind: 'destination', destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_DETAILS_ID }, container: 'detailsTab' } : { kind: 'page' },
+                }),
+                ...route,
+                signal: pageLifetime!.signal,
+                hostApi: {
+                    openSurface,
+                    async readResource(resource: Parameters<PluginUiHostApi['readResource']>[0]) {
+                        expect(resource).toEqual({ hostRead: 'artifact.get', input: { artifactId: ref.artifactId, includeDesignBuilds: true } });
+                        return { contentType: 'application/json', digest: 'sha256:example',
+                            bytes: new TextEncoder().encode(JSON.stringify(summaries())) };
+                    },
+                    async executeAction(id: string, input: JsonValue) {
+                        if (id === 'artifact.get') return { artifact };
+                        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                        return executeAction(id, input);
+                    },
+                },
+            }));
+            await settle();
+            return host;
+        };
+        const button = (scope: ParentNode, name: string) => [...scope.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name);
+        const press = async (scope: ParentNode, name: string) => {
+            const control = button(scope, name);
+            expect(control, name).toBeDefined();
+            await act(async () => control!.click());
+            await settle();
+        };
+        const editor = await mount('reviewer', { subPath: `work/${ref.artifactId}` });
+        await press(editor, 'Built 2');
+        await press(editor, 'Built 2');
+        const older = [...editor.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')]
+            .find(item => item.querySelector('b')?.textContent === 'Built 1')!;
+        await act(async () => older.click());
+        await settle();
+        const built = editor.querySelector('section[aria-label="Built 1"]')!;
+        await press(built, 'mobile');
+        await press(built, 'Draw on it');
+        const ink = built.querySelector<SVGSVGElement>('.dce-builtink.on')!;
+        vi.spyOn(ink, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 900));
+        const pointer = (kind: string, x: number, y: number) => act(async () => {
+            ink.dispatchEvent(new MouseEvent(kind, { bubbles: true, clientX: x, clientY: y }));
+        });
+        await pointer('pointerdown', 720, 90);
+        await pointer('pointermove', 864, 180);
+        await pointer('pointerup', 864, 180);
+        if (switchAudience) await press(built, 'Comment on design');
+        else expect(button(built, 'Repair')).toBeUndefined();
+        await act(async () => type(built.querySelector('textarea'), 'The basket covers the price'));
+        await press(built, 'Comment');
+        expect(discussions.list(ref.artifactId).discussions).toHaveLength(1);
+        expect(built.querySelector('textarea')?.value).toBe('The basket covers the price');
+        if (switchAudience) {
+            await press(built, 'Tell the agent');
+            expect(button(built, 'Repair')).toBeDefined();
+            await press(built, 'Comment on design');
+        }
+        await press(built, 'Comment');
+        expect(discussions.list(ref.artifactId).discussions).toHaveLength(1);
+        expect(discussions.list(ref.artifactId).discussions).toMatchObject([{ firstMessage: { content: { canvasBuildPicture: {
+            number: 1, viewId: 'mobile', picture: 'built', strokes: [[{ x: 0.5, y: 0.1 }, { x: 0.6, y: 0.2 }]],
+        } } } }]);
+
+        const openSaved = async () => {
+            studioRoute = undefined;
+            const details = await mount('reader', { launchInput: { artifactId: ref.artifactId } }, true);
+            expect(details.querySelector('.dce-pin')).toBeNull();
+            await press(details, 'Layers');
+            const commentsTab = [...details.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(item => item.textContent?.startsWith('Comments'))!;
+            await act(async () => commentsTab.click());
+            await settle();
+            const link = [...details.querySelectorAll<HTMLButtonElement>('.dce-cms [role=link]')]
+                .find(item => item.textContent?.includes('on Built 1'));
+            expect(link?.textContent).toContain('The basket covers the price');
+            await act(async () => link!.click());
+            expect(studioRoute).toBeDefined();
+            return mount('reader', studioRoute!);
+        };
+        const reopened = await openSaved();
+        const restored = reopened.querySelector('section[aria-label="Built 1"]')!;
+        expect(restored.querySelector('.said')?.textContent).toContain('The basket covers the price');
+        expect(restored.querySelector('[aria-label="Comment: The basket covers the price"]')).toBeTruthy();
+        expect(button(restored, 'Draw on it')).toBeDefined();
+        await press(reopened, 'Design');
+        expect(reopened.querySelector('.dce-pin')).toBeNull();
+
+        versions = [];
+        const afterDelete = await openSaved();
+        expect(afterDelete.querySelector('section[aria-label="Built 1"]')?.textContent).toContain('Built 1 was deleted');
+    });
+
+    it.each(['an older Built', 'Nothing built yet'])('adds a picture from %s and keeps every size when the Built opens', async (start) => {
+        const existing = start === 'an older Built';
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = {
+            ...createPricingWork(),
+            viewports: [{ id: 'desk', name: 'Desk', width: 1100, height: 660 }, { id: 'mobile', name: 'Phone', width: 390, height: 800 }],
+        };
+        const frameId = Object.keys(work.frames)[0]!;
+        const designArtifactRef = { serverId: 'home', artifactId: 'work' };
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
+        const bytes = Uint8Array.from(atob(png), char => char.charCodeAt(0));
+        const retained = (number: number) => ({
+            blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: bytes.length, sha256: 'a'.repeat(64), width: 300 * number, height: 600,
+        });
+        const records = new Map((existing ? [1, 2] : []).map(number => [number, {
+            v: 1, design: designArtifactRef, author: { kind: 'person', accountId: 'me' },
+            selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: number } },
+            views: [
+                { id: 'phone', frameId, viewportId: 'mobile', modeId: 'light', label: `Phone ${number}`,
+                    reference: retained(number), built: retained(number) },
+                { id: 'tall', frameId, viewportId: 'tall', modeId: 'light', label: `Tall ${number}`,
+                    reference: retained(number + 2), built: retained(number + 2) },
+            ],
+        }]));
+        const pickedFile = new File([Uint8Array.of(255, 216, 255)], 'picked.jpg', { type: 'image/jpeg' });
+        const pngBlob = new Blob([bytes], { type: 'image/png' });
+        Object.defineProperty(pngBlob, 'arrayBuffer', { value: async () => bytes.buffer });
+        const decodePicked = vi.fn(async () => ({ width: 320, height: 160, close() {} }));
+        vi.stubGlobal('createImageBitmap', decodePicked);
+        const createElement = document.createElement.bind(document);
+        const createElementSpy = vi.spyOn(document, 'createElement').mockImplementation((tag, options) => {
+            const element = createElement(tag, options);
+            if (tag === 'img') Object.defineProperty(element, 'decode', { value: async () => {} });
+            return element;
+        });
+        const drawImage = vi.fn();
+        const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage, fillRect() {} } as unknown as CanvasRenderingContext2D);
+        const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done, mime) {
+            expect(mime).toBe('image/png');
+            done(pngBlob);
+        });
+        const designBuilds = {
+            async read(_design: unknown, number: number, selectPicture?: (manifest: unknown) => unknown) {
+                const manifest = records.get(number);
+                selectPicture?.(manifest);
+                return { number, createdAt: number, bytes: 42, manifest, ...(selectPicture ? { picture: bytes } : {}) };
+            },
+            async savePicked(input: { manifest(author: unknown, images: unknown[]): unknown; images: unknown[] }) {
+                type Record = typeof records extends Map<number, infer M> ? M : never;
+                type Picture = Record['views'][0]['reference'];
+                const pictures = (input.images as (Picture | { bytes: Uint8Array; width: number; height: number })[]).map(image => {
+                    if (!('bytes' in image)) return image;
+                    expect(image.bytes).toEqual(bytes);
+                    return { ...retained(1), width: image.width, height: image.height };
+                });
+                const number = records.size + 1;
+                records.set(number, input.manifest({ kind: 'person', accountId: 'me' }, pictures) as Record);
+                return { number };
+            },
+        };
+        const executeAction = vi.fn(async (id: string, input: JsonValue) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.builtList) return { builds: [...records.keys()].reverse().map(number => ({ number, createdAt: number, bytes: 42 })) };
+            if (id === DESIGN_ACTION_IDS.builtAddPicture || id === DESIGN_ACTION_IDS.builtRead) {
+                const action = designBuildActions[id];
+                return action.run(input, { services: { designBuilds }, signal: lifetime.signal } as unknown as PluginAccountActionContext);
+            }
+            return {};
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); createElementSpy.mockRestore(); getContext.mockRestore(); toBlob.mockRestore(); vi.unstubAllGlobals(); });
+        const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 3 }, title: 'Mug', work, canEdit: true };
+        const mount = () => mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'touch',
+            editorOptions: { initialBuilt: 1 }, selfAccountId: 'me', opened, reopen: async () => opened, onStatus() {} });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        await act(async () => { detach = mount(); });
+        await settle();
+        const page = (number: number) => host.querySelector<HTMLElement>(`section[aria-label="Built ${number}"]`)!;
+        const button = (parent: Element, words: string) => [...parent.querySelectorAll('button')]
+            .find(item => item.textContent?.trim() === words)!;
+        async function pickPicture(container: Element, picker: HTMLInputElement) {
+            const addPicture = [...container.querySelectorAll('button')]
+                .find(item => item.textContent?.trim().startsWith('Add a picture'));
+            expect(addPicture).toBeDefined();
+            const openPicker = vi.spyOn(picker, 'click');
+            await act(async () => addPicture!.click());
+            expect(openPicker).toHaveBeenCalledOnce();
+            Object.defineProperty(picker, 'files', { value: [pickedFile] });
+            await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+            await settle();
+        }
+
+        if (existing) {
+            await act(async () => button(page(1), 'Tall 1').click());
+            expect(page(1).querySelector('.dce-propbar input[type="file"]')).toBeNull();
+            const versions = host.querySelector<HTMLButtonElement>('.dce-builtswitch button[aria-haspopup="dialog"]')!;
+            await act(async () => versions.click());
+            const sheet = host.querySelector('[role="dialog"][aria-label="What was built"]')!;
+            await pickPicture(sheet, host.querySelector<HTMLInputElement>('.dce-builtswitch input[type="file"]')!);
+            const prior = records.get(1)!;
+            expect(records.get(3)).toMatchObject({ pictureBy: 'person', selection: prior.selection,
+                views: [prior.views[0], { label: 'Tall 1', reference: prior.views[1]!.reference,
+                    built: { mime: 'image/png', width: 320, height: 160 } }] });
+            expect(page(3)).not.toBeNull();
+            expect(toBlob).toHaveBeenCalledTimes(1);
+            expect(decodePicked).toHaveBeenCalledOnce();
+        } else {
+            const empty = host.querySelector('.dce-builtempty')!;
+            expect(empty.textContent).toContain('Nothing built yet');
+            await pickPicture(empty, empty.querySelector('input[type="file"]')!);
+            const first = records.get(1)!;
+            expect(first.views).toMatchObject([
+                { id: 'desk', reference: { width: 1100, height: 660 } },
+                { id: 'mobile', reference: { width: 390, height: 800 }, built: { width: 320, height: 160 } },
+            ]);
+            expect(first.views[0]).not.toHaveProperty('built');
+            await act(async () => button(page(1), 'Desk').click());
+            const missing = page(1).querySelector('[aria-label="No picture of this size yet"]')!;
+            expect(missing.textContent).toContain('You added one from a phone.');
+            await pickPicture(missing, missing.querySelector('input[type="file"]')!);
+            expect(records.get(2)).toMatchObject({ selection: first.selection, views: [
+                { id: 'desk', reference: first.views[0]!.reference, built: { width: 320, height: 160 } },
+                first.views[1],
+            ] });
+            expect(page(2)).not.toBeNull();
+            expect(page(2).querySelector('[aria-label="No picture of this size yet"]')).toBeNull();
+            expect(decodePicked).toHaveBeenCalledTimes(2);
+            expect(toBlob.mock.contexts.filter(canvas => (canvas as HTMLCanvasElement).width === 320)).toHaveLength(2);
+        }
     });
 
     it('repairs in the Session that built it, and offers a new one when that Session is gone', async () => {
@@ -4656,18 +5329,24 @@ describe('Studio tools on a brand-new Work', () => {
         const frameId = Object.keys(work.frames)[0]!;
         let gone = true;
         const offline = new PluginError({ code: 'target_unavailable', effectAttempted: false });
-        const presentFailure = vi.fn(async () => 'The computer is offline.');
+        const refusedOpen = new PluginError({ code: 'forbidden', effectAttempted: false });
+        const openSideChat = vi.fn(async (_address: unknown) => {}).mockRejectedValueOnce(refusedOpen);
+        const presentFailure = vi.fn(async (error: unknown) => error === refusedOpen ? 'The Session is private.' : 'The computer is offline.');
         let offlineBeforeRead = false;
         const repairs: unknown[] = [];
+        let releaseAfterRepair: (() => void) | undefined;
+        let pendingRead: Promise<void> | undefined;
         const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 2, createdAt: 2, bytes: 10 }, { number: 1, createdAt: 1, bytes: 10 }] };
             if (id === DESIGN_ACTION_IDS.mixHandoff) {
                 if (gone) throw new PluginError({ code: 'session_target_unavailable' });
                 repairs.push({ kind: 'repair', sessionId: 'make', at: input.repairAt, observationId: 'price' });
+                pendingRead = new Promise<void>(resolve => { releaseAfterRepair = resolve; });
                 return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } };
             }
             if (id !== DESIGN_ACTION_IDS.builtRead) return {};
+            if (!input.picture && input.number === 2 && pendingRead) await pendingRead;
             if (offlineBeforeRead && input.projection === 'manifest') {
                 offlineBeforeRead = false;
                 throw offline;
@@ -4686,7 +5365,7 @@ describe('Studio tools on a brand-new Work', () => {
         const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             selfAccountId: 'me', opened, reopen: async () => opened, onStatus, presentFailure,
-            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openNewSession } as never }); });
+            hostApi: { readSession: async () => ({ workStatus: { bucket: 'working' } }), watchSession: async () => {}, publishCurrentUiContext() {}, openNewSession, openSideChat } as never }); });
         const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
         const press = async (name: string) => { await act(async () => [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === name)!.click()); await settle(); };
         await settle();
@@ -4708,8 +5387,18 @@ describe('Studio tools on a brand-new Work', () => {
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.mixHandoff).at(-1)![1]).toMatchObject({ sessionId: 'make', savedBuild: {
             intent: 'repair', number: 2, viewId: 'desktop', designArtifactRef: { serverId: 'home', artifactId: 'work' }, feedback: { kind: 'observation', observationId: 'price' } } });
         const page = host.querySelector('section[aria-label="Built 2"]')!;
+        expect(page.querySelector('[role=status]')?.textContent).toContain('is repairing it');
+        expect(page.querySelector('li')?.textContent).toContain('Being repaired');
+        await act(async () => releaseAfterRepair?.());
+        await settle();
         expect(page.querySelector('[role=heading]')?.textContent).toBe('One thing is being repaired');
         expect(page.textContent).toContain('Being repaired');
+        await press('See it work');
+        expect(openSideChat).toHaveBeenLastCalledWith({ kind: 'existing', serverId: 'home', sessionId: 'make' }, { signal: expect.any(AbortSignal) });
+        expect(presentFailure).toHaveBeenLastCalledWith(refusedOpen, expect.any(AbortSignal));
+        expect(onStatus).toHaveBeenLastCalledWith('The Session is private.');
+        await press('See it work');
+        expect(openSideChat).toHaveBeenCalledTimes(2);
         expect([...page.querySelectorAll('button')].some(item => item.textContent === 'Repair')).toBe(false);
 
         // An older one has no Repair; what is drawn on it goes out with that older picture, to the Session that built it.
@@ -4775,6 +5464,492 @@ describe('Studio tools on a brand-new Work', () => {
         expect(studio.head().work.viewports.map(view => view.width)).toEqual([...work.viewports.map(view => view.width), 1024]);
     });
 
+
+    async function checkoutStudioFixture(image?: ReturnType<typeof createDesignPackageAssetV1>, template?: Uint8Array) {
+        const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { openLocalWorktreeCheckout } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout');
+        const { OS_USER_FILESYSTEM_ACCESS_POLICY } = await import('../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy');
+        const { decodeDesignRepoManifest, encodeDesignRepoFrame } = await import('../artifacts/designRepoFormat.js');
+        const { copyDesignWorkToRepo } = await import('../actions/designRepoWork.js');
+        const { DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
+        const { readRepoDesignEditor } = await import('./repoDesignEditor.js');
+        const design = await import('../manifest.js');
+        const directory = await mkdtemp(resolve(tmpdir(), 'happier-design-studio-checkout-'));
+        const lifetime = new AbortController();
+        onTestFinished(async () => { lifetime.abort(); await rm(directory, { recursive: true, force: true }); });
+        const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!disk) throw new Error('Temporary checkout could not be opened.');
+        const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+            return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+        } };
+        const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/pricing/work.json' } as const;
+        const frameId = 'pricing-page';
+        const siblingId = 'checkout';
+        const work = createPricingWork();
+        work.frames[frameId]!.layerTree = importDesignHtml('<h1 data-node-id="pricing-title">Pricing</h1>');
+        work.frames[siblingId]!.layerTree = importDesignHtml('<h1 data-node-id="checkout-title">Checkout</h1>');
+        if (image) work.assets = [image.assetId];
+        await copyDesignWorkToRepo(checkout, { ref, title: 'Pricing', work, ...(image ? { media: { assets: [image] } } : {}) });
+        const editFrameFile = async (id: string, layerTree: ReturnType<typeof importDesignHtml>) => {
+            const manifest = decodeDesignRepoManifest(await readFile(resolve(directory, ref.path))).value;
+            const path = resolve(directory, ref.path, '..', manifest.frames[id]!.file);
+            await writeFile(path, encodeDesignRepoFrame({ ...work.frames[id]!, layerTree }).html);
+        };
+
+        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: { admitCheckout: async () => checkout, readDotenv: async () => undefined, listDotenv: async () => undefined },
+        } });
+        onTestFinished(() => daemon.dispose());
+        const copies = new Map<string, DesignArtifactEditorOpened>();
+        const accountId = 'designer';
+        const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            actions: { async execute(id, value, options) {
+                if (typeof id !== 'string') return daemon.invokeAction(id.localId, value, { surface: 'plugin', requesterAccount: { accountId } });
+                if (id === 'artifact.get' && template) {
+                    const work = DesignWorkV1Schema.parse(JSON.parse(decodeDesignPackageV1(template).snapshot));
+                    options?.artifactBinaryTransfer?.opened?.('template', template);
+                    return { artifact: { artifactId: 'template', header: { kind: work.kind, title: 'Launch kit' }, access: 'owner',
+                        body: { mime: DESIGN_PACKAGE_MIME_V1 }, revision: { headerVersion: 1, bodyVersion: 1 } } };
+                }
+                if (id !== 'artifact.create' || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error(String(id));
+                const artifactId = typeof value.artifactId === 'string' ? value.artifactId : 'copy';
+                const upload = typeof value.uploadHandle === 'string'
+                    ? options?.artifactBinaryTransfer?.consume?.({ artifactId, uploadHandle: value.uploadHandle }) : undefined;
+                const media = upload && decodeDesignPackageV1(upload.bytes);
+                const snapshot = media?.snapshot ?? value.body;
+                if (typeof snapshot !== 'string') throw new Error('Expected the saved copy body.');
+                const revision = { headerVersion: 1, bodyVersion: 1 };
+                copies.set(artifactId, { artifactId, revision, title: 'Pricing', work: DesignWorkV1Schema.parse(JSON.parse(snapshot)), media });
+                return { artifactId, revision };
+            } } as PluginAccountActionContext['services']['actions'],
+            storage: { account: { kv: { async get() { return null; } } } } as PluginAccountActionContext['services']['storage'],
+        } });
+        onTestFinished(() => account.dispose());
+        const invoke = (id: string, value: JsonValue, surface: 'ui' | 'agent' = 'ui') => account.invokeAction(
+            id, value, { surface, accountScope: { serverId: 'home', accountId } },
+        );
+        const open = () => readRepoDesignEditor(invoke, ref, lifetime.signal);
+        const opened = await open();
+        const read = async () => DesignRepoWorkReadResultSchema.parse(
+            await invoke(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
+        );
+        return { ref, opened, open, read, invoke, editFrameFile, frameId, siblingId, copies };
+    }
+
+    const checkoutPictures = [
+        Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0)),
+        Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='), char => char.charCodeAt(0)),
+    ];
+
+    const checkoutLayer = (host: HTMLElement, frameId: string, selector: string) =>
+        [...host.querySelectorAll(`[data-dce-placement^="${frameId}:"]`)]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(selector)).find(Boolean)!;
+
+    const typeCheckoutHeading = (heading: HTMLElement, text: string) => act(async () => {
+        heading.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+        expect(heading.getAttribute('contenteditable')).toBe('plaintext-only');
+        heading.textContent = text;
+        heading.dispatchEvent(new FocusEvent('blur'));
+    });
+
+    it.each(['same frame', 'changed sibling', 'unchanged sibling'] as const)('keeps waiting checkout text safe after adopting an Agent edit (%s)', async target => {
+        const { ref, opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture();
+        const reading = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        onTestFinished(() => release.resolve());
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        let held = false;
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        const studio = await mountBlank({ opened, onStatus: status, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read && !held) {
+                held = true;
+                reading.resolve();
+                await release.promise;
+            }
+            return invoke(id, value);
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        const frame = opened.work.frames[frameId]!;
+        const heading = frame.layerTree.nodes[frame.layerTree.roots[0]!];
+        if (heading?.kind !== 'element') throw new Error('Expected the pricing heading.');
+        const input = { ref, frameId, repoSaveBasis: opened.repoSaveBasis, expectedFrameRevision: frame.frameRevision,
+            mutationId: 'agent-pricing', operations: [{ op: 'set_text', nodeId: heading.children[0]!, text: 'Agent pricing' }] };
+        const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
+        await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
+        await reading.promise;
+        const editedId = target === 'same frame' ? frameId : siblingId;
+        const headingElement = () => checkoutLayer(studio.host, editedId, 'h1[data-sc-layer]');
+        await typeCheckoutHeading(headingElement(), 'Local checkout');
+        if (target === 'changed sibling') {
+            const peer = structuredClone(opened.work.frames[siblingId]!.layerTree);
+            const text = Object.values(peer.nodes).find(node => node.kind === 'text')!;
+            text.text = 'Peer checkout';
+            await editFrameFile(siblingId, peer);
+        }
+        await act(async () => release.resolve());
+
+        const stored = async (id: string) => Object.values((await read()).work.frames[id]!.layerTree.nodes)
+            .find(node => node.kind === 'text');
+        await studio.settle();
+        expect(await stored(frameId)).toMatchObject({ text: 'Agent pricing' });
+        if (target === 'unchanged sibling') {
+            await vi.waitFor(async () => expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' }));
+            return;
+        }
+        await vi.waitFor(async () => {
+            if (!studio.button('Refresh')) expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
+        });
+        const peerText = target === 'same frame' ? 'Agent pricing' : 'Peer checkout';
+        expect(await stored(editedId)).toMatchObject({ text: peerText });
+        await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+        expect(headingElement().textContent).toBe('Local checkout');
+        await act(async () => studio.button('Refresh').click());
+        expect(await stored(editedId)).toMatchObject({ text: peerText });
+        await vi.waitFor(() => expect(headingElement().textContent).toBe(peerText));
+        await act(async () => studio.button('Undo').click());
+        expect(headingElement().textContent).toBe('Local checkout');
+        expect(await stored(editedId)).toMatchObject({ text: peerText });
+        const save = status.mock.lastCall?.[1];
+        expect(save?.label).toBe('Save draft');
+        await act(async () => save!.run());
+        expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
+    });
+
+    it.each(['font', 'Reset picture'] as const)('keeps the inserted template’s %s in an offline checkout recovery copy', async choice => {
+        const work = createPricingWork();
+        const sourceFrame = 'pricing-page';
+        const frame = work.frames[sourceFrame]!;
+        const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
+        const face = { family: 'Recovery Serif', assetId: font.assetId };
+        const registeredFonts = Object.assign(new Set<{ family: string; source: ArrayBuffer }>(), {
+            addEventListener() {}, removeEventListener() {},
+        });
+        if (choice === 'font') {
+            const previous = Object.getOwnPropertyDescriptor(document, 'fonts');
+            const originalFontFace = globalThis.FontFace;
+            Object.defineProperty(document, 'fonts', { configurable: true, value: registeredFonts });
+            vi.stubGlobal('FontFace', class {
+                constructor(readonly family: string, readonly source: ArrayBuffer) {}
+                async load() { return this; }
+            });
+            onTestFinished(() => {
+                if (previous) Object.defineProperty(document, 'fonts', previous);
+                else Reflect.deleteProperty(document, 'fonts');
+                vi.stubGlobal('FontFace', originalFontFace);
+            });
+        }
+        const original = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const active = createDesignPackageAssetV1('image/png', checkoutPictures[1]!);
+        if (choice === 'font') {
+            frame.layerTree = importDesignHtml('<h1 style="font-family: Recovery Serif">Template headline</h1>');
+            work.assets = [font.assetId];
+        } else {
+            const placed = placeDesignBlock({ id: 'hero', revision: 1, title: 'Hero',
+                parameters: [{ key: 'photo', kind: 'image', label: 'Photo', required: false }],
+                layerTree: { roots: ['photo'], nodes: { photo: { kind: 'element', namespace: 'html', tag: 'img', children: [],
+                    attributes: { alt: 'Template picture', 'data-design-param': 'photo' }, styles: {}, assetId: original.assetId } } },
+            }, 'library', id => 'placed-' + id);
+            const id = placed.layerTree.roots[0]!;
+            const layer = placed.layerTree.nodes[id]!;
+            if (layer.kind !== 'element') throw new Error('Expected the placed picture.');
+            frame.layerTree = { ...placed.layerTree, nodes: { [id]: { ...layer, assetId: active.assetId } } };
+            work.parameters = placed.parameters;
+            work.assets = [original.assetId, active.assetId];
+        }
+        const template = encodeDesignPackageV1({ snapshot: JSON.stringify(work),
+            assets: choice === 'font' ? [font] : [original, active], fontFaces: choice === 'font' ? [face] : [] });
+        const { open, read, invoke, editFrameFile, frameId, siblingId, copies } = await checkoutStudioFixture(choice === 'font' ? undefined : active, template);
+        if (choice === 'Reset picture') {
+            const tree = importDesignHtml('<img alt="Already loaded">');
+            const layer = tree.nodes[tree.roots[0]!]!;
+            if (layer.kind !== 'element') throw new Error('Expected a picture.');
+            layer.assetId = active.assetId;
+            await editFrameFile(frameId, tree);
+        }
+        const opened = await open();
+        let offline = false;
+        const placement = Promise.withResolvers<unknown>();
+        const studio = await mountBlank({ opened, readTemplate: async () => ({ work, revision: { headerVersion: 1, bodyVersion: 1 } }), executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === 'artifact.list') return { items: [{ artifactId: 'template', access: 'owner', filing: {}, header: { kind: work.kind, title: 'Launch kit' } }], nextCursor: null };
+            if (offline && (id === DESIGN_ACTION_IDS.edit || id === DESIGN_ACTION_IDS.read)) {
+                throw new PluginError({ code: 'source_unavailable', message: 'Checkout is offline.' });
+            }
+            const result = invoke(id, value);
+            if (id === DESIGN_ACTION_IDS.frame) void result.then(placement.resolve, placement.resolve);
+            return result;
+        } });
+        const panel = await openInsertPanel(studio.host, 'templates');
+        await act(async () => (await vi.waitFor(() => insertChoice(panel, 'Launch kit'))).click());
+        const insert = [...panel.querySelectorAll('button')].find(button => button.textContent?.trim() === `Insert all ${Object.keys(work.frames).length}`)!;
+        await act(async () => insert.click());
+        const receipt = await placement.promise;
+        expect(receipt).toMatchObject({ frameIds: expect.any(Array) });
+        const saved = await read();
+        await vi.waitFor(() => expect([...studio.host.querySelectorAll('[data-dce-placement]')].some(node =>
+            Object.keys(saved.work.frames).filter(id => !opened.work.frames[id]).some(id =>
+                node.getAttribute('data-dce-placement')?.startsWith(id + ':')))).toBe(true));
+        const inserted = Object.keys(saved.work.frames).filter(id => !opened.work.frames[id]);
+        expect(inserted, studio.host.dataset.status).toHaveLength(Object.keys(work.frames).length);
+        const required = choice === 'font' ? font : original;
+        expect(saved.media?.assets).toContainEqual(expect.objectContaining({ assetId: required.assetId }));
+        if (choice === 'font') {
+            const headline = inserted.map(id => checkoutLayer(studio.host, id, 'h1')).find(node => node?.textContent === 'Template headline');
+            expect(headline).toBeDefined();
+            expect.soft([...registeredFonts].find(registered => registered.family === face.family)?.source)
+                .toEqual(font.bytes.slice().buffer);
+        }
+        offline = true;
+        await typeCheckoutHeading(checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]'), 'Offline draft');
+        await vi.waitFor(() => expect(studio.button('Save copy to Happier Home')).toBeDefined());
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(copies.size).toBe(1));
+        const copy = [...copies.values()][0]!;
+        expect(copy.media?.assets.get(required.assetId)?.bytes).toEqual(required.bytes);
+        if (choice === 'font') expect(copy.media?.fontFaces).toContainEqual(face);
+        else {
+            const { planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+            const id = inserted.find(id => Object.values(copy.work.frames[id]!.layerTree.nodes)
+                .some(node => node.kind === 'element' && node.assetId === active.assetId))!;
+            const root = copy.work.frames[id]!.layerTree.roots[0]!;
+            const plan = planDesignPlacementParameterReset(copy.work, id, root, work.parameters![0]!.key);
+            expect(plan.operations).toContainEqual(expect.objectContaining({ op: 'set_asset', assetId: original.assetId }));
+        }
+    });
+
+    it('retries the read after a committed checkout picture Undo', async () => {
+        const [bytes, replacement] = checkoutPictures;
+        const old = createDesignPackageAssetV1('image/png', bytes!);
+        const next = createDesignPackageAssetV1('image/png', replacement!);
+        const { ref, open, read, invoke, editFrameFile, frameId } = await checkoutStudioFixture(old);
+        const tree = importDesignHtml('<img data-node-id="photo" alt="Photo">');
+        const layer = tree.nodes[tree.roots[0]!]!;
+        if (layer.kind !== 'element') throw new Error('Expected a picture.');
+        layer.assetId = old.assetId;
+        await editFrameFile(frameId, tree);
+        const opened = await open();
+        const nodeId = opened.work.frames[frameId]!.layerTree.roots[0]!;
+        const status = vi.fn<DesignEditorMountInput['onStatus']>();
+        let receive!: Parameters<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>[0];
+        let failRead = false;
+        let edits = 0;
+        let editOutcome: unknown;
+        const studio = await mountBlank({ opened, onStatus: status, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.edit) {
+                edits++;
+                const result = invoke(id, value);
+                void result.then(value => { editOutcome = value; }, error => { editOutcome = error; });
+                return result;
+            }
+            if (id === DESIGN_ACTION_IDS.read && failRead) {
+                failRead = false;
+                throw new PluginError({ code: 'network_error', message: 'Checkout could not be opened.' });
+            }
+            return invoke(id, value);
+        }, hostApi: { publishCurrentUiContext() {}, openSideChat: async () => {},
+            watchCurrentUiAction: async listener => { receive = listener; return { dispose() {} }; },
+        } });
+        const input = { ref, frameId, repoSaveBasis: opened.repoSaveBasis, expectedFrameRevision: opened.work.frames[frameId]!.frameRevision,
+            mutationId: 'agent-picture', operations: [{ op: 'set_asset', nodeId, assetId: next.assetId }],
+            image: { mime: next.mime, data: btoa(String.fromCharCode(...next.bytes)) } };
+        const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
+        await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
+        await studio.settle();
+        const stored = async () => (await read()).work.frames[frameId]!.layerTree.nodes[nodeId];
+        const shown = () => (checkoutLayer(studio.host, frameId, `img[data-sc-layer="${nodeId}"]`) as HTMLImageElement).src;
+        const data = (asset: typeof old) => `data:image/png;base64,${btoa(String.fromCharCode(...asset.bytes))}`;
+        await vi.waitFor(() => expect(shown()).toBe(data(next)));
+        failRead = true;
+        await act(async () => studio.button('Undo').click());
+        await vi.waitFor(() => expect(editOutcome, JSON.stringify(status.mock.calls)).toBeDefined());
+        expect(editOutcome).toMatchObject({ frameRevision: expect.any(Number) });
+        expect(await stored()).toMatchObject({ assetId: old.assetId });
+        await vi.waitFor(() => expect(status.mock.lastCall?.[1]?.label).toBe('Retry'));
+        const retry = status.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(edits).toBe(1);
+        expect(shown()).toBe(data(old));
+        await act(async () => studio.button('Redo').click());
+        await vi.waitFor(async () => expect(await stored()).toMatchObject({ assetId: next.assetId }));
+        await vi.waitFor(() => expect(shown()).toBe(data(next)));
+        expect(edits).toBe(2);
+    });
+
+    it.each(['direct Retry', 'Refresh after a peer changes the heading', 'Refresh after a peer changes the footer'] as const)(
+        'recovers the waiting checkout edit after a failed New page read (%s)', async recovery => {
+        const { DesignRepoPagesResultSchema, DesignRepoWorkReadResultSchema } = await import('../actions/designRepoContracts.js');
+        const image = createDesignPackageAssetV1('image/png', checkoutPictures[0]!);
+        const { open, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture(image);
+        const siblingTree = (heading: string, footer: string) => importDesignHtml(
+            `<h1 data-node-id="checkout-title">${heading}</h1><p data-node-id="checkout-footer">${footer}</p>`,
+        );
+        await editFrameFile(siblingId, siblingTree('Checkout', 'Footer'));
+        const opened = await open();
+        expect(opened.media?.assets.has(image.assetId) ?? false).toBe(false);
+        const tree = importDesignHtml('<img alt="Collaborator picture">');
+        const picture = tree.nodes[tree.roots[0]!]!;
+        if (picture.kind !== 'element') throw new Error('Expected a picture layer.');
+        picture.assetId = image.assetId;
+        const reading = Promise.withResolvers<void>();
+        const failRead = Promise.withResolvers<void>();
+        onTestFinished(() => failRead.resolve());
+        const pageWrites: unknown[] = [];
+        const siblingWrites: unknown[] = [];
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        const refusal = new PluginError({ code: 'network_error', message: 'Checkout read failed.' });
+        let sceneReads = 0;
+        let pageBasis: typeof opened.repoSaveBasis | undefined;
+        let recoveryBasis: typeof opened.repoSaveBasis | undefined;
+        const studio = await mountBlank({ opened, onStatus, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.pages) {
+                pageWrites.push(value);
+                const result = await invoke(id, value);
+                pageBasis = DesignRepoPagesResultSchema.parse(result).repoSaveBasis;
+                return result;
+            }
+            if (id === DESIGN_ACTION_IDS.read && pageBasis) {
+                if (++sceneReads === 1) {
+                    reading.resolve();
+                    await failRead.promise;
+                    throw refusal;
+                }
+                const result = await invoke(id, value);
+                recoveryBasis = DesignRepoWorkReadResultSchema.parse(result).repoSaveBasis;
+                return result;
+            }
+            if (id === DESIGN_ACTION_IDS.edit) siblingWrites.push(value);
+            return invoke(id, value);
+        } });
+        // A collaborator bound an existing checkout asset by editing just the frame file.
+        await editFrameFile(frameId, tree);
+        await act(async () => studio.button('New page').click());
+        await vi.waitFor(() => expect(pageBasis).toBeDefined());
+        await reading.promise;
+        const sibling = () => checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]');
+        await typeCheckoutHeading(sibling(), 'Waiting sibling edit');
+        expect(siblingWrites).toHaveLength(0);
+        await act(async () => failRead.resolve());
+        await studio.settle();
+        expect(siblingWrites).toHaveLength(0);
+        const overlaps = recovery === 'Refresh after a peer changes the heading';
+        const storedSibling = async () => Object.values((await read()).work.frames[siblingId]!.layerTree.nodes);
+        if (recovery !== 'direct Retry') {
+            const peerTree = structuredClone(opened.work.frames[siblingId]!.layerTree);
+            const node = Object.values(peerTree.nodes).find(node => node.kind === 'text' && node.text === (overlaps ? 'Checkout' : 'Footer'));
+            if (node?.kind !== 'text') throw new Error('Expected the peer’s text layer.');
+            node.text = overlaps ? 'Peer checkout' : 'Peer footer';
+            await editFrameFile(siblingId, peerTree);
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: node.text }));
+            await act(async () => studio.host.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
+            const refresh = studio.button('Refresh checkout');
+            expect(refresh.disabled).toBe(false);
+            const priorStatus = onStatus.mock.calls.length;
+            await act(async () => refresh.click());
+            await act(async () => vi.waitFor(() => expect(onStatus.mock.calls.length).toBeGreaterThan(priorStatus)));
+            expect(siblingWrites).toHaveLength(0);
+        }
+        const retry = onStatus.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+
+        expect(pageWrites).toHaveLength(1);
+        if (overlaps) {
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer checkout' }));
+            expect(siblingWrites).toHaveLength(0);
+            await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
+            await act(async () => studio.button('Refresh').click());
+            await vi.waitFor(() => expect(sibling().textContent).toBe('Peer checkout'));
+            await act(async () => studio.button('Undo').click());
+            expect(sibling().textContent).toBe('Waiting sibling edit');
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer checkout' }));
+            const save = onStatus.mock.lastCall?.[1];
+            expect(save?.label).toBe('Save draft');
+            await act(async () => save!.run());
+            expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Waiting sibling edit' }));
+            return;
+        }
+        expect(sceneReads).toBe(recovery === 'direct Retry' ? 2 : 3);
+        expect(siblingWrites).toEqual([expect.objectContaining({ frameId: siblingId, repoSaveBasis: recoveryBasis })]);
+        if (recovery === 'direct Retry') expect(recoveryBasis).toMatchObject(pageBasis!);
+        else expect(await storedSibling()).toContainEqual(expect.objectContaining({ text: 'Peer footer' }));
+        const saved = await read();
+        expect(saved.work.roots).toHaveLength(opened.work.roots.length + 1);
+        expect(Object.values(saved.work.frames[siblingId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ kind: 'text', text: 'Waiting sibling edit' }),
+        );
+        expect(Object.values(saved.work.frames[frameId]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ tag: 'img', assetId: image.assetId }),
+        );
+        expect(saved.media?.assets).toContainEqual(expect.objectContaining({ assetId: image.assetId }));
+    });
+
+    it.each([
+        { count: 1, refused: 1 },
+        { count: 2, refused: 1 },
+        { count: 2, refused: 2 },
+    ])('rescues $count checkout pictures and saves the draft once when write $refused is refused', async ({ count, refused }) => {
+        const { ref, opened, read, invoke, frameId, copies } = await checkoutStudioFixture();
+        const onStatus = vi.fn<DesignEditorMountInput['onStatus']>();
+        let reopened: Awaited<ReturnType<typeof mountBlank>> | undefined;
+        const openWork = async (id: string) => {
+            reopened = await mountBlank({ opened: copies.get(id)!, executeAction: async (action, value) =>
+                action === 'discussion.list' ? emptyDiscussions : invoke(action, value) });
+        };
+        const refusal = new PluginError({ code: 'version_mismatch', message: 'Checkout edit refused.' });
+        let placementAttempts = 0;
+        const studio = await mountBlank({ opened, onStatus, openWork, executeAction: async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.edit && ++placementAttempts === refused) throw refusal;
+            return invoke(id, value);
+        } });
+        const bytes = checkoutPictures.slice(0, count);
+        const files = bytes.map((picture, index) => {
+            const file = new File([picture], `picture-${index}.png`, { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => picture.buffer });
+            return file;
+        });
+        const panel = await openInsertPanel(studio.host, 'uploads');
+        if (count > 1) await act(async () => insertChoice(panel, 'Import assets').click());
+        const chooser = studio.host.querySelector<HTMLInputElement>(count > 1
+            ? 'input[aria-label="Import assets"]' : 'input[aria-label="Insert image"]')!;
+        Object.defineProperty(chooser, 'files', { configurable: true, value: files });
+        await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+        if (count > 1) await act(async () => studio.button('Import into design').click());
+        await act(async () => vi.waitFor(() => expect(placementAttempts).toBe(refused)));
+        await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeTruthy());
+        const expected = bytes.map(picture => createDesignPackageAssetV1('image/png', picture).assetId);
+        expect((await read()).work.assets).toEqual(expected.slice(0, refused - 1));
+        await act(async () => studio.button('Save copy to Happier Home').click());
+        await vi.waitFor(() => expect(onStatus.mock.lastCall?.[1]?.label).toBe('Open'));
+        await act(async () => onStatus.mock.lastCall![1]!.run());
+
+        const images = (work: typeof opened.work) => Object.values(work.frames[frameId]!.layerTree.nodes)
+            .flatMap(layer => layer.kind === 'element' && layer.tag === 'img' ? [layer.assetId] : []);
+        const copy = [...copies.values()][0]!;
+        expect(images(copy.work)).toEqual(expected);
+        expect(expected.map(id => copy.media?.assets.get(id)?.bytes)).toEqual(bytes);
+        const drawn = [...reopened!.host.querySelectorAll(`[data-dce-placement^="${frameId}:"]`)]
+            .flatMap(placement => [...placement.shadowRoot?.querySelectorAll<HTMLImageElement>('img') ?? []].map(img => img.src));
+        for (const picture of bytes) expect(drawn).toContain(`data:image/png;base64,${btoa(String.fromCharCode(...picture))}`);
+
+        await act(async () => studio.button('Refresh').click());
+        await vi.waitFor(() => expect(studio.host.querySelector('.dce-repo-notice [role=alert]')).toBeNull());
+        await act(async () => studio.button('Undo').click());
+        const saveDraft = onStatus.mock.lastCall?.[1];
+        expect(saveDraft?.label).toBe('Save draft');
+        await act(async () => saveDraft!.run());
+        expect(placementAttempts).toBe(refused);
+        const saved = await read();
+        expect(images(saved.work)).toEqual(expected);
+        expect(saved.media?.assets.map(asset => asset.assetId).sort()).toEqual([...expected].sort());
+        expect(saved.ref).toEqual(ref);
+    });
 
     it.each(['page', 'viewport'] as const)('draws a checkout picture first seen in a %s receipt', async mutation => {
         const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
@@ -5066,6 +6241,7 @@ describe('Studio tools on a brand-new Work', () => {
 
     it.each([
         { family: 'Playfair Display', outcome: 'adopted', style: '"Playfair Display", serif' },
+        { family: 'Playfair Display', outcome: 'reopen-failed', style: '"Playfair Display", serif' },
         { family: 'Barlow', outcome: 'adopted', style: '"Barlow"' },
         { family: 'Barlow', outcome: 'refused', style: 'system-ui, sans-serif' },
         { family: 'Brand Serif', outcome: 'adopted', style: '"Brand Serif"' },
@@ -5083,7 +6259,15 @@ describe('Studio tools on a brand-new Work', () => {
             title: 'Untitled design', work: pricing, canEdit: true, media };
         let head = opened;
         const held = Promise.withResolvers<void>();
-        const reopen = vi.fn(async () => head);
+        let failedReads = outcome === 'reopen-failed' ? 2 : 0;
+        const reopen = vi.fn(async () => {
+            if (failedReads > 0) {
+                failedReads--;
+                throw new PluginError({ code: 'action_failed', message: 'Font reopen failed.' });
+            }
+            return head;
+        });
+        const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
         const system = { artifactId: 'brand-kit', revision: { headerVersion: 3, bodyVersion: 9 } };
         const brand = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 9));
         const brandBytes = encodeDesignPackageV1({
@@ -5094,7 +6278,7 @@ describe('Studio tools on a brand-new Work', () => {
         const fromSystem = family === 'Brand Serif';
         const readProjectLibrary = vi.fn(async () => system.artifactId);
         const studio = await mountBlank({
-            opened, reopen, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
+            opened, reopen, onStatus, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
             ...(fromSystem ? { readProjectLibrary, binary: {
                 withStagedUpload: async () => { throw new Error('Artifact binary upload is owned by the daemon action'); },
                 read: async (target) => {
@@ -5169,6 +6353,16 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => held.resolve());
         await studio.settle();
         expect(reopen).toHaveBeenCalled();
+        if (outcome === 'reopen-failed') {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                expect(layerFamily()).toBe('system-ui, sans-serif');
+                const retry = onStatus.mock.lastCall?.[1];
+                expect(retry?.label).toBe('Retry');
+                await act(async () => retry!.run());
+            }
+            await studio.settle();
+            expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)).toHaveLength(1);
+        }
         expect(layerFamily()).toBe(style);
         expect(head.work.frames['pricing-page']!.layerTree.nodes[otherLayer]).toEqual(pricing.frames['pricing-page']!.layerTree.nodes[otherLayer]);
     });
@@ -5222,10 +6416,10 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
-        mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ blank = false, duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, beforePersist, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+        blank?: boolean; mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
-        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; beforePersist?: () => void; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         fill?: boolean; browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -5268,6 +6462,11 @@ describe('Studio editing commands', () => {
         }
         if (orderedPadding === 'frame') frame.styles = { ...frame.styles, 'padding-left': '10px', padding: '30px' };
         if (sameLayersInCheckout) work.frames.checkout!.layerTree = structuredClone(tree);
+        if (blank) {
+            work.roots = [];
+            work.nodes = {};
+            work.frames = {};
+        }
         let packageBytes = image ? encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image] }) : undefined;
         const opened: DesignArtifactEditorOpened = {
             artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true,
@@ -5290,7 +6489,8 @@ describe('Studio editing commands', () => {
         const persist = vi.fn();
         // The registered own-Account Action, run against the Artifact boundary: what the mounted press reaches.
         const artifactBoundary = { signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'owner' },
-            services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+            services: { storage: { account: { kv: { async get() { return null; } } } },
+                actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                 if (id === 'artifact.get') {
                     const request = value as { artifactId: string; revision?: typeof head.revision };
@@ -5309,6 +6509,7 @@ describe('Studio editing commands', () => {
                         body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(saved.work), revision: saved.revision } };
                 }
                 if (id !== 'artifact.update') throw new Error(id);
+                beforePersist?.();
                 const destination = value as { uploadHandle?: string; expectedRevision: typeof head.revision; body: string };
                 expect(destination.expectedRevision).toEqual(head.revision);
                 packageBytes = destination.uploadHandle
@@ -5324,7 +6525,7 @@ describe('Studio editing commands', () => {
         const executeAction = vi.fn(async (id: string, value: JsonValue, options?: Pick<PluginUiActionExecutionOptions, 'signal' | 'externalActionTarget'>) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (template && id === 'artifact.list') return { items: [
-                { artifactId: 'template', header: { kind: template.kind, title: 'Launch kit' } },
+                { artifactId: 'template', access: 'owner', filing: {}, header: { kind: template.kind, title: 'Launch kit' } },
             ], nextCursor: null };
             if (id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, artifactBoundary);
             if (id === 'projects.list' && handoffs) return { v: 1, items: [], coverage: 'complete', truncated: false };
@@ -5398,7 +6599,7 @@ describe('Studio editing commands', () => {
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
             opened: head, reopen, onStatus: status,
-            ...(template ? { readTemplate: async () => ({ work: template }) } : {}),
+            ...(template ? { readTemplate: async () => ({ work: template, revision: { headerVersion: 1, bodyVersion: 1 } }) } : {}),
             ...(observeSaves ? {
                 sessionId: 'side-chat', accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
                 watchRevision: async (_artifactId, listener) => { revisionListener = listener; return { dispose() {} }; },
@@ -5957,6 +7158,111 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
     });
 
+    it('reuses the acknowledged first page when the first frame needs a Retry', async () => {
+        const f = await studio({ blank: true, observeSaves: 'plain' });
+        const run = f.executeAction.getMockImplementation()!;
+        let refuseFrame = true;
+        f.executeAction.mockImplementation(async (id, value, options) => {
+            if (id === DESIGN_ACTION_IDS.frame && refuseFrame) {
+                refuseFrame = false;
+                throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+            }
+            return run(id, value, options);
+        });
+        expect(f.scene().roots).toEqual([]);
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Frame"]')!.click());
+        await act(async () => {
+            const canvas = f.host.querySelector('.dce-canvas')!;
+            for (const type of ['pointerdown', 'pointerup']) {
+                const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: 300, clientY: 300, button: 0 });
+                Object.defineProperty(event, 'pointerId', { value: 1 });
+                canvas.dispatchEvent(event);
+            }
+        });
+        expect(f.persist).toHaveBeenCalledOnce();
+        const pageId = f.scene().roots[0]!;
+        expect(f.scene().nodes[pageId]?.children).toEqual([]);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await f.reload();
+        const scene = f.scene();
+        expect(scene.roots).toEqual([pageId]);
+        const frameIds = Object.keys(scene.frames);
+        expect(frameIds).toHaveLength(1);
+        expect(scene.nodes[pageId]!.children).toEqual(frameIds);
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect((await f.historical({ headerVersion: 1, bodyVersion: 2 })).work.roots).toEqual([pageId]);
+        expect((await f.historical({ headerVersion: 1, bodyVersion: 3 })).work.roots).toEqual([pageId]);
+    });
+
+    it('keeps the peer version on an ordinary Retry until Studio warns about replacement', async () => {
+        const beforePersist = vi.fn().mockImplementationOnce(() => {
+            throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+        });
+        const f = await studio({ device: true, observeSaves: 'plain', beforePersist });
+        const id = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const textId = (f.nodes()[id] as { children: string[] }).children[0]!;
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockImplementationOnce(async () => {
+            await f.saveObservedText(textId, 'Peer headline', { kind: 'person', accountId: 'collaborator' });
+            return read();
+        });
+        const headline = [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        await act(async () => {
+            headline.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(headline.getAttribute('contenteditable')).toBe('plaintext-only');
+            headline.textContent = 'Local headline';
+            headline.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.waitingEditCount()).toBe(1);
+        expect(f.status.mock.lastCall?.[0]).not.toContain('Retry replaces the other version');
+        const retry = () => {
+            const action = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(action?.label).toBe('Retry');
+            return act(async () => action!.run());
+        };
+        await retry();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Peer headline' });
+        expect(f.waitingEditCount()).toBe(1);
+        expect(f.status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+        await retry();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local headline' });
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local headline' });
+        expect((await f.historical({ headerVersion: 1, bodyVersion: 2 })).work.frames[f.frameId]!.layerTree.nodes[textId])
+            .toMatchObject({ text: 'Peer headline' });
+    });
+
+    it('retries opening a committed cutout without running inference again', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const cutout = createDesignPackageAssetV1('image/png', png);
+        const infer = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: png } }));
+        const f = await studio({ image: source, infer, observeSaves: 'plain' });
+        const button = (label: string) => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        await act(async () => button('Style').click());
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => button('Remove background').click());
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+        expect(f.media()?.assets.get(cutout.assetId)?.bytes).toEqual(png);
+        await act(async () => button('Remove background').click());
+        expect(infer).toHaveBeenCalledOnce();
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(infer).toHaveBeenCalledOnce();
+        expect(f.persist).toHaveBeenCalledOnce();
+        const shown = () => [...f.host.querySelectorAll('[data-dce-placement]')].map(placement =>
+            placement.shadowRoot?.querySelector<HTMLImageElement>(`img[data-sc-layer="${f.layerId}"]`)).find(Boolean)?.src;
+        expect(shown()).toMatch(/^data:image\/png;base64,/u);
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: source.assetId });
+    });
+
     it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
         const first = Promise.withResolvers<void>();
         const started = vi.fn();
@@ -6197,6 +7503,55 @@ describe('Studio editing commands', () => {
         await f.reload();
         expect(f.nodes()[textId]).toMatchObject({ text: 'Newer text' });
         expect(layer().textContent).toBe('Newer text');
+    });
+
+    it.each(['peer changed the heading', 'only our subtitle saved'] as const)(
+        'retries the saved subtitle before sending the queued heading when %s', async scenario => {
+        const firstSend = Promise.withResolvers<void>();
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true, device: true,
+            beforeEdit: () => firstSend.promise });
+        const headline = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const subhead = layerIdByName(f.scene(), f.frameId, 'Subhead');
+        const textNode = (id: string) => (f.nodes()[id] as { children: string[] }).children[0]!;
+        const headlineText = textNode(headline);
+        const subheadText = textNode(subhead);
+        await f.saveObservedText(subheadText, 'Other frame', undefined, 'checkout');
+        f.reopen.mockImplementationOnce(async () => {
+            if (scenario === 'peer changed the heading') await f.saveObservedText(headlineText, 'Peer heading');
+            throw new PluginError({ code: 'design_content_unavailable' });
+        });
+        const type = (id: string, value: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+            layer.textContent = value;
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        const retry = () => {
+            const action = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(action?.label).toBe('Retry');
+            return act(async () => action!.run());
+        };
+        await type(subhead, 'Local subtitle');
+        await type(headline, 'Local heading');
+        await act(async () => firstSend.resolve());
+        expect(f.nodes()[subheadText]).toMatchObject({ text: 'Local subtitle' });
+        expect(f.waitingEditCount()).toBe(1);
+
+        await retry();
+        if (scenario === 'peer changed the heading') {
+            expect(f.nodes()[headlineText]).toMatchObject({ text: 'Peer heading' });
+            expect(f.waitingEditCount()).toBe(1);
+            expect(f.persist).toHaveBeenCalledTimes(3);
+            expect(f.status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+            await retry();
+        }
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.nodes()[headlineText]).toMatchObject({ text: 'Local heading' });
+        expect(f.nodes()[subheadText]).toMatchObject({ text: 'Local subtitle' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[subheadText]).toMatchObject({ text: 'Other frame' });
     });
 
     it('reopens a saved rebased Undo and offers its Redo after Retry', async () => {
@@ -7048,11 +8403,21 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
-    it.each([3, 2])('finishes a three-file import when file %i fails before saving', async (failedFile) => {
+    it.each([3, 2, 'after the first save'] as const)('finishes a three-file import after a failure (%s)', async (failure) => {
+        const needsReopen = failure === 'after the first save';
+        const failedFile = needsReopen ? 1 : failure;
         let attempts = 0;
-        const f = await studio({ beforeEdit: async () => {
-            if (++attempts === failedFile) throw new PluginError({ code: 'action_failed' });
-        } });
+        const f = await studio(needsReopen ? { observeSaves: 'plain', sameLayersInCheckout: true } : {
+            beforeEdit: async () => {
+                if (++attempts === failedFile) throw new PluginError({ code: 'action_failed' });
+            },
+        });
+        if (needsReopen) {
+            const otherText = layerIdByName(f.scene(), 'checkout', 'Headline');
+            const text = (f.scene().frames.checkout!.layerTree.nodes[otherText] as { children: string[] }).children[0]!;
+            await f.saveObservedText(text, 'Other frame', undefined, 'checkout');
+            f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        }
         const panel = await openInsertPanel(f.host, 'uploads');
         await act(async () => insertChoice(panel, 'Import assets').click());
 
@@ -7077,12 +8442,13 @@ describe('Studio editing commands', () => {
             return tree?.nodes[tree.roots[0]!]!.attributes.alt;
         });
         expect(attempted()).toEqual(names.slice(0, failedFile));
-        expect(placed()).toEqual(names.slice(0, failedFile - 1));
+        const savedCount = needsReopen ? failedFile : failedFile - 1;
+        expect(placed()).toEqual(names.slice(0, savedCount));
         const retry = f.status.mock.lastCall![1] as { label: string; run(): Promise<void> };
         expect(retry.label).toBe('Retry');
         await act(async () => retry.run());
 
-        expect(attempted()).toEqual([...names.slice(0, failedFile), ...names.slice(failedFile - 1)]);
+        expect(attempted()).toEqual([...names.slice(0, failedFile), ...names.slice(savedCount)]);
         expect(placed()).toEqual(names);
         expect(f.host.querySelector('[aria-label="Import preview"]')).toBeNull();
 
@@ -7973,6 +9339,93 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(2);
     });
 
+    it('adds the remaining canvas drop after a saved picture cannot reopen', async () => {
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-test-image',
+            revokeObjectURL: () => {},
+        }));
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const sibling = layerIdByName(f.scene(), 'checkout', 'Headline');
+        const text = (f.scene().frames.checkout!.layerTree.nodes[sibling] as { children: string[] }).children[0]!;
+        await f.saveObservedText(text, 'New sibling text', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        const files = ['first.png', 'second.png'].map(name => {
+            const file = new File([new Uint8Array(png)], name, { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => new Uint8Array(png).buffer });
+            return file;
+        });
+
+        const canvas = f.host.querySelector<HTMLElement>('.dce-canvas')!;
+        const world = canvas.querySelector<HTMLElement>('.dce-world')!;
+        const frame = world.querySelector(`[data-dce-placement^="${f.frameId}:"]`)!.closest<HTMLElement>('.dce-fr')!;
+        const [, translateX, translateY, scale] = world.style.transform.match(/^translate3d\(([^,]+)px, ([^,]+)px, 0px\) scale\(([^)]+)\)$/)!;
+        const box = canvas.getBoundingClientRect();
+        const drop = new MouseEvent('drop', {
+            bubbles: true, cancelable: true,
+            clientX: Math.round(box.x + Number(translateX) + (parseFloat(frame.style.left) + 40) * Number(scale)),
+            clientY: Math.round(box.y + Number(translateY) + (parseFloat(frame.style.top) + 40) * Number(scale)),
+        });
+        Object.defineProperty(drop, 'dataTransfer', { value: { files } });
+        await act(async () => { canvas.dispatchEvent(drop); });
+
+        const pictures = () => Object.values(f.nodes()).flatMap(node => node.kind === 'element' && node.tag === 'img' ? [node.attributes.alt] : []);
+        expect(f.writes()).toHaveLength(1);
+        expect(pictures()).toEqual(['first.png']);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await vi.waitFor(() => expect(pictures()).toEqual(['first.png', 'second.png']));
+        expect(f.writes()).toHaveLength(2);
+        await f.reload();
+        expect(pictures()).toEqual(['first.png', 'second.png']);
+    });
+
+    it('keeps Redo when a grouped picture drop was undone but its reopen failed', async () => {
+        vi.stubGlobal('Image', class {
+            src = '';
+            naturalWidth = 1;
+            naturalHeight = 1;
+            async decode() {}
+        });
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const before = f.scene();
+        const canvas = f.host.querySelector<HTMLElement>('.dce-canvas')!;
+        const box = canvas.getBoundingClientRect();
+        const drop = new MouseEvent('drop', {
+            bubbles: true, cancelable: true, clientX: box.left - 10000, clientY: box.top - 10000,
+        });
+        const other = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'), char => char.charCodeAt(0));
+        const files = [png, other].map((image, index) => {
+            const bytes = new Uint8Array(image);
+            const file = new File([bytes], `image-${index}.png`, { type: 'image/png' });
+            Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+            return file;
+        });
+        Object.defineProperty(drop, 'dataTransfer', { value: { files } });
+        await act(async () => canvas.dispatchEvent(drop));
+
+        const added = () => Object.keys(f.scene().frames).filter(id => !before.frames[id]);
+        await act(async () => vi.waitFor(() => expect(added(), String(f.status.mock.lastCall?.[0])).toHaveLength(2)));
+        const addedFrames = added();
+        expect(f.scene().assets).toHaveLength(before.assets.length + 2);
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const restores = () => f.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.restore).length;
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => band('Undo').click());
+        expect(restores()).toBe(1);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(restores()).toBe(1);
+        expect(f.scene().assets).toEqual(before.assets);
+        expect(band('Redo').disabled).toBe(false);
+        await act(async () => band('Redo').click());
+        expect(restores()).toBe(2);
+        await f.reload();
+        expect(Object.keys(f.scene().frames)).toEqual(expect.arrayContaining(addedFrames));
+        expect(f.scene().assets).toHaveLength(before.assets.length + 2);
+    });
+
     it('keeps an offline picture available to Retry before the following layer edit', async () => {
         const f = await studio({ device: true });
         f.conflict(offline());
@@ -8061,6 +9514,105 @@ describe('Studio editing commands', () => {
         expect(Array.from(f.media()?.assets.get(asset.assetId)?.bytes ?? [])).toEqual(Array.from(bytes));
     });
 
+    it.each(['place directly', 'keep original', 'editable layers', 'replace image'] as const)(
+        'places a saved Library illustration with its attribution when choosing %s', async choice => {
+            const svg = (body: string) => Uint8Array.from(
+                new TextEncoder().encode(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">${body}</svg>`),
+            );
+            const circle = '<circle cx="10" cy="10" r="9" fill="red"/>';
+            const wrapped = svg(`<switch>${circle}</switch>`);
+            const author = { text: 'Mina Chen', url: 'https://example.com/mina' };
+            const licence = { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' };
+            const saved = createDesignAssetPackArtifactInput({ name: 'Studio illustrations', itemType: 'illustration', author, licence,
+                items: [
+                    { label: 'Red circle', mime: 'image/svg+xml', bytes: svg(circle) },
+                    { label: 'Wrapped circle', mime: 'image/svg+xml', bytes: wrapped },
+                    { label: 'Green polygon', mime: 'image/svg+xml', bytes: svg('<polygon points="0,0 20,0 10,20" fill="green" paint-order="stroke"/>') },
+                ],
+            });
+            if (!('body' in saved)) throw new Error('Expected an inline Asset Pack');
+            const pack = RegistryAssetPackPayloadV1Schema.parse(JSON.parse(saved.body));
+            const source = { sourceId: 'happier.packs', kind: pack.itemType, name: 'Library', delivery: 'copied', offline: true } as const;
+            type Browse = NonNullable<NonNullable<Parameters<typeof studio>[0]>['browseMedia']>;
+            // Supply the installed pack through the hosted browse boundary, using the bytes the pack serializer wrote.
+            const browseMedia = (async (request: Parameters<Browse>[0]): ReturnType<Browse> => {
+                if (request.op === 'sources') return { kind: 'sources', sources: request.kinds.includes(source.kind) ? [source] : [] };
+                if (request.op === 'search') return { kind: 'results', items: pack.items.map(item => ({
+                    itemRef: item.id, label: item.label, collection: 'local-pack',
+                })), collections: [{ id: 'local-pack', title: 'Studio illustrations', own: true }] };
+                const member = pack.items.find(item => item.id === request.itemRef);
+                return member ? { kind: 'bytes', mediaType: member.mediaType, contentBase64: member.contentBase64,
+                    rights: pack.rights!, credit: pack.credit! } : { kind: 'refused', code: 'pack_asset_unavailable' };
+            }) as Browse;
+            const replacing = choice === 'replace image';
+            const f = await studio({ browseMedia, ...(replacing ? { image: createDesignPackageAssetV1('image/png', png) } : {}) });
+            const artwork = () => f.host.querySelector<HTMLElement>('[aria-label="Import preview"]');
+            const target = layerIdByName(f.scene(), f.frameId, 'Tiers');
+            const chooseLayer = (name: string) => [...f.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+                .find(row => row.querySelector('.t')?.textContent === name)!.click();
+            if (replacing) {
+                await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')].find(tab => tab.textContent === 'Style')!.click());
+                await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+            } else {
+                await act(async () => chooseLayer('Tiers'));
+            }
+            const place = async (label: string) => {
+                const panel = await openInsertPanel(f.host, 'illustrations');
+                const tile = await vi.waitFor(() => insertChoice(panel, label));
+                await act(async () => tile.click());
+            };
+            const credit = {
+                'data-design-credit': author.text, 'data-design-credit-url': author.url,
+                'data-design-rights': licence.label, 'data-design-rights-url': licence.termsUrl,
+                'data-design-media-provider': source.sourceId,
+            };
+            const byName = (name: string) => Object.entries(f.nodes()).find(([, node]) =>
+                node.kind === 'element' && node.attributes['data-name'] === name);
+            if (choice === 'place directly') {
+                await place('Red circle');
+                expect(artwork()).toBeNull();
+                const direct = byName('Red circle')?.[1];
+                expect(direct).toMatchObject({ namespace: 'svg', tag: 'svg', attributes: credit, styles: { width: '320px' } });
+                if (direct?.kind !== 'element') throw new Error('Expected the editable red circle');
+                expect(direct.children.map(id => f.nodes()[id])).toContainEqual(expect.objectContaining({ tag: 'circle', attributes: expect.objectContaining({ fill: 'red' }) }));
+                return;
+            }
+            const before = structuredClone(f.nodes());
+            const polygon = choice === 'editable layers';
+            await place(polygon ? 'Green polygon' : 'Wrapped circle');
+            if (replacing) {
+                expect(artwork()).toBeNull();
+                expect(Object.keys(f.nodes())).toEqual(Object.keys(before));
+                expect(f.nodes()[f.layerId]).toMatchObject({ tag: 'img', styles: (before[f.layerId] as { styles: unknown }).styles });
+            } else {
+                const preview = artwork();
+                expect(preview).not.toBeNull();
+                expect(preview!.querySelector('details')?.textContent).toContain(polygon ? 'paint-order' : '<switch>');
+                expect(f.nodes()).toEqual(before);
+                if (!polygon) await act(async () => preview!.closest('[role="dialog"]')!.querySelector<HTMLInputElement>('input[value="keep-original"]')!.click());
+                const submit = [...artwork()!.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
+                await act(async () => submit.click());
+            }
+            await f.reload();
+            const assetId = createDesignPackageAssetV1('image/svg+xml', wrapped).assetId;
+            const [placedId, placed] = replacing ? [f.layerId, f.nodes()[f.layerId]] : polygon ? byName('Green polygon') ?? []
+                : Object.entries(f.nodes()).find(([, node]) => node.kind === 'element' && node.assetId === assetId) ?? [];
+            expect(placed).toMatchObject({ attributes: credit });
+            if (!replacing) expect(f.nodes()[target]).toMatchObject({ children: expect.arrayContaining([placedId]) });
+            if (polygon) {
+                if (placed?.kind !== 'element') throw new Error('Expected the reviewed editable polygon');
+                expect(placed).toMatchObject({ tag: 'svg' });
+                expect(placed.children.map(id => f.nodes()[id])).toContainEqual(expect.objectContaining({ tag: 'polygon' }));
+            } else {
+                expect(placed).toMatchObject({ tag: 'img', assetId, ...(replacing ? {} : { styles: { width: '320px' } }) });
+                expect(Array.from(f.media()?.assets.get(assetId)?.bytes ?? [])).toEqual(Array.from(wrapped));
+                const drawn = [...f.host.querySelectorAll('[data-dce-placement]')]
+                    .map(placement => placement.shadowRoot?.querySelector(`img[data-sc-layer="${placedId}"]`)).find(Boolean);
+                expect(drawn?.getAttribute('src')).toContain('data:image/svg+xml;base64,');
+            }
+        },
+    );
+
     it('inserts a chosen SVG File through the sanitizer and the layer edit Action', async () => {
         const f = await studio();
         const svg = '<svg viewBox="0 0 10 10"><circle r="4"/></svg>';
@@ -8087,6 +9639,43 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map(), [imageFile(Uint8Array.of(1, 2, 3))]); });
         expect(f.writes()).toHaveLength(1);
         expect(f.status).toHaveBeenLastCalledWith('The image does not match its file type.');
+    });
+
+    it.each(['unchanged', 'changed by a colleague'] as const)(
+      'reopens a saved picture replacement with the picture %s', async picture => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const original = createDesignPackageAssetV1('image/gif', gif);
+        const replacement = createDesignPackageAssetV1('image/png', png);
+        vi.stubGlobal('URL', Object.assign(class extends URL {}, {
+            createObjectURL: () => 'blob:design-test-image',
+            revokeObjectURL: () => {},
+        }));
+        const f = await studio({ image: original, observeSaves: 'plain', sameLayersInCheckout: true });
+        const otherText = layerIdByName(f.scene(), 'checkout', 'Headline');
+        const text = (f.scene().frames.checkout!.layerTree.nodes[otherText] as { children: string[] }).children[0]!;
+        await f.saveObservedText(text, 'Other frame', undefined, 'checkout');
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+            .find(tab => tab.textContent === 'Style')!.click());
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="Replace image"]')!.click());
+        const picker = f.host.querySelector<HTMLInputElement>('.dci input[aria-label="Replace image file"]')!;
+        Object.defineProperty(picker, 'files', { configurable: true, value: [imageFile(png)] });
+        await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); });
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+        if (picture === 'changed by a colleague') {
+            await f.saveObservedEdit([{ op: 'set_asset', nodeId: f.layerId, assetId: original.assetId }]);
+        }
+        await act(async () => retry!.run());
+        expect(f.writes()).toHaveLength(1);
+        if (picture === 'unchanged') {
+            expect(f.nodes()[f.layerId]).toMatchObject({ assetId: replacement.assetId });
+            await act(async () => { f.key('z', { ctrlKey: true }); });
+        }
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: original.assetId });
+        await f.reload();
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: original.assetId });
     });
 
     it('replaces image bytes and layer in one Work write and replays the acknowledged swap', async () => {
@@ -8127,9 +9716,13 @@ describe('Studio editing commands', () => {
         expect(drawnImage()?.src).toMatch(/^data:image\/gif;base64,/u);
         await act(async () => { f.key('y', { ctrlKey: true }); });
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(replaced);
+        f.status.mockClear();
         await select(Uint8Array.of(1, 2, 3));
         expect(f.persist).toHaveBeenCalledTimes(3);
         expect(f.scene().frames[f.frameId]!.layerTree).toEqual(replaced);
+        // The picker stays open for another choice and says why this one was refused.
+        expect(f.host.querySelector('.dci [role=alert]')?.textContent).toBe('The image does not match its file type.');
+        expect(f.status).not.toHaveBeenCalled();
     });
 
     it('replaces a content-only image from a source in one Undo step, swapping its credit and keeping everything else', async () => {
@@ -8299,7 +9892,8 @@ describe('Studio editing commands', () => {
                     return { ref, title: 'Pricing', work, repoSaveBasis, diagnostics: [] };
                 }
                 expect(action.localId).toBe(DESIGN_ACTION_IDS.repoSave);
-                expect(value).toMatchObject({ ref, repoSaveBasis, title: 'Launch' });
+                expect(value).toMatchObject({ ref, repoSaveBasis });
+                expect(value).not.toHaveProperty('title');
                 return save();
             } } },
         } as unknown as PluginAccountActionContext;
@@ -8357,14 +9951,14 @@ describe('Studio editing commands', () => {
         expect(executeAction).toHaveBeenCalledWith(
             DESIGN_ACTION_IDS.templateApply, expect.objectContaining({ ref, repoSaveBasis }), expect.anything(),
         );
-        expect(statuses.at(-1)).toBe('Updated Launch.');
+        expect(statuses.at(-1)).toBe('Updated Pricing.');
         expect(save).toHaveBeenCalledOnce();
     });
 
 });
 
 describe('Studio Inspector token saves', () => {
-    it.each(['queued colours', 'recovered draft'] as const)('preserves the rest of the mode after %s', async scenario => {
+    it.each(['queued colours', 'recovered draft', 'adding a name taken since the draft'] as const)('preserves the rest of the mode after %s', async scenario => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const { mkdtemp, rm } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -8427,10 +10021,12 @@ describe('Studio Inspector token saves', () => {
             await execute(DESIGN_ACTION_IDS.read, { ref, includeAssets: 'scene' }),
         );
         const tokenWrites: ReturnType<typeof invoke>[] = [];
+        let sceneReads = 0;
         const executeAction = async (id: string, value: JsonValue) => {
             if (id.startsWith('discussion.')) return emptyDiscussions;
+            if (id === DESIGN_ACTION_IDS.read) sceneReads++;
             const write = invoke(id, value);
-            if (id !== DESIGN_ACTION_IDS.setTokens) return write;
+            if (id !== DESIGN_ACTION_IDS.setTokens && id !== DESIGN_ACTION_IDS.modes) return write;
             tokenWrites.push(write);
             if (scenario === 'queued colours' && tokenWrites.length === 1) {
                 const result = await write;
@@ -8497,7 +10093,41 @@ describe('Studio Inspector token saves', () => {
             await press('Undo');
             expect(layer('headline')?.textContent).toBe('Local draft headline');
             await press('Tokens');
-            await changeColour('--primary', '#112233');
+            if (scenario === 'recovered draft') {
+                await changeColour('--primary', '#112233');
+            } else {
+                const readsBeforeAdd = sceneReads;
+                await press('Add a colour token');
+                const name = host.querySelector<HTMLInputElement>('input[aria-label="Token name"]')!;
+                const typeName = (value: string) => act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, value);
+                    name.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                await typeName('team');
+                expect(button('Add token')?.disabled).toBe(false);
+                await press('Add token');
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(tokenWrites.length > 0 || button('Add token')?.disabled).toBe(true);
+                });
+                await act(async () => { await Promise.all(tokenWrites); });
+                const restored = (await read()).work;
+                expect(lightTokens(restored)).toMatchObject({ '--sc-team': '#654321' });
+                expect(button('Add token')?.disabled).toBe(true);
+                const explanation = host.querySelector('.dce-tokform [role="alert"]');
+                expect(explanation?.textContent).toBe('This name is already in use.');
+                expect(name.getAttribute('aria-describedby')).toBe(explanation?.id);
+                expect(tokenWrites).toHaveLength(0);
+                await typeName('fresh');
+                expect(button('Add token')?.disabled).toBe(false);
+                expect(host.querySelector('.dce-tokform [role="alert"]')).toBeNull();
+                await press('Add token');
+                await act(async () => {
+                    await vi.waitFor(() => expect(tokenWrites).toHaveLength(1));
+                    await Promise.all(tokenWrites);
+                });
+                expect(sceneReads).toBe(readsBeforeAdd);
+            }
         }
 
         await act(async () => {
@@ -8505,10 +10135,12 @@ describe('Studio Inspector token saves', () => {
             await Promise.allSettled(tokenWrites);
         });
         const saved = (await read()).work;
-        expect(lightTokens(saved)).toMatchObject(scenario === 'queued colours'
-            ? { '--sc-primary': '#112233', '--sc-accent': '#445566' }
-            : { '--sc-primary': '#112233', '--sc-team': '#654321' });
-        if (scenario === 'recovered draft') {
+        expect(lightTokens(saved)).toMatchObject({
+            'queued colours': { '--sc-primary': '#112233', '--sc-accent': '#445566' },
+            'recovered draft': { '--sc-primary': '#112233', '--sc-team': '#654321' },
+            'adding a name taken since the draft': { '--sc-team': '#654321', '--sc-fresh': '#808080' },
+        }[scenario]);
+        if (scenario !== 'queued colours') {
             expect(saved.frames[frameId]?.layerTree.nodes.badge).toMatchObject({ styles: { color: 'var(--sc-team)' } });
             expect(layer('headline')?.textContent).toBe('Local draft headline');
         }

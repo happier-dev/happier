@@ -183,7 +183,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
     return (
         <MarkdownSourceMarkKindContext.Provider value={props.sourceMarkKind}>
         <MarkdownCodeFenceStreamingModeContext.Provider value={props.streamingMode}>
-        <MarkdownWorkspaceFileLinksContext.Provider value={props.workspaceFileLinks === true}>
+        <MarkdownWorkspaceFileLinksContext.Provider value={props.workspaceFileLinks}>
         <View
             testID={props.testID}
             {...(isAssistantProfile ? ASSISTANT_TEXT_SURFACE_DATA_SET : EMPTY_DATA_SET)}

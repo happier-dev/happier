@@ -1,6 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -9,16 +11,14 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
 import {
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import {
     computeEnvironmentSecretLaunchAdmissionDigestV1,
     EnvironmentSecretLaunchAdmissionBodyV1Schema,
 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -82,7 +82,7 @@ describe('External Action backup HTTP guard order, batching, and contributed rec
     }
 
     async function createInstalledMachine(accountId: string) {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const metadata = encodePlainMachineStoredContent(
             MachinePublishedMetadataV1Schema.parse({
                 host: 'GuardOrderHost',
@@ -102,7 +102,7 @@ describe('External Action backup HTTP guard order, batching, and contributed rec
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 active: true,
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 installationXWingPublicKey: new Uint8Array(
                     (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
                 ),

@@ -9,16 +9,16 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealXWingBoxV1, type XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { createRunnerEndpointFactsBoxContextV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { signRunnerClaimV1, signRunnerConsentV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import type { RunnerClaimV1, RunnerEndpointFactsContentV1, RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import type { RunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import type { RunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import type { RunnerEndpointDeclineResponseV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
+import { deriveCliMachineInstallationMlDsa65PublicKey, signCliMachineInstallationMessage, signCliMlDsa65Message } from '@/api/encryption/native25519';
 import type { PluginRegistryProfileRequirement, PluginResourceSelection } from '@/plugins/daemon/changeContract';
 import { logger } from '@/ui/logger';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
@@ -177,7 +177,6 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     /** Activation-local home; auth transport identity must never fall back to persistent CLI state. */
     homeDirectory: string;
     binding: RunnerActivationBindingV1;
-    activationSecretKey: Uint8Array;
     installation: MachineInstallationIdentityV1;
     signal: AbortSignal;
   }>): Promise<EphemeralRunnerControlPlaneConnection<Manifest>>;
@@ -207,8 +206,7 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     manifest: Manifest;
     launchManifestCommitment: string;
     refreshProjection: boolean;
-    /** Process-local signing custody; the callee must not retain either key. */
-    activationSecretKey: Uint8Array;
+    /** Process-local signing custody; the callee must not retain the key. */
     installationSecretKey: Uint8Array;
     homeDirectory: string;
     preparation: Preparation;
@@ -580,7 +578,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           home: input.home,
           homeDirectory: input.localState.homeDirectory,
           binding: input.activation.binding,
-          activationSecretKey: input.activation.activationSecretKey,
           installation: input.installation,
           signal: lifetime.signal,
         });
@@ -600,7 +597,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             installationXWingPublicKey,
           },
           privateKey: input.installation.privateKey,
-        });
+        }, signCliMachineInstallationMessage);
         claim = signRunnerClaimV1({
           payload: {
             v: 1,
@@ -609,13 +606,17 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             installation: {
               installationId: input.installation.installationId,
               publicKey: input.installation.publicKey,
+              mlDsa65PublicKey: encodeBase64(deriveCliMachineInstallationMlDsa65PublicKey(installationPrivateKey), 'base64url'),
               proof: installationProof,
               installationXWingPublicKey,
             },
             protocolEpoch: 1,
           },
           activationSecretKey: input.activation.activationSecretKey,
-        });
+        }, signCliMlDsa65Message);
+        // The activation key signs the claim only. Every later statement is signed
+        // by the installation the claim names.
+        input.activation.activationSecretKey.fill(0);
         // A claim request can commit at the Home even when its response is lost.
         // Retain the exact locally signed claim before crossing that boundary so
         // Stop can race it through the canonical activation close operation.
@@ -677,25 +678,18 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             const plaintext = new TextEncoder().encode(JSON.stringify(factsContent));
             try {
               const random = (length: number) => new Uint8Array(randomBytes(length));
-              let envelope: Uint8Array;
-              if (recipient.accountRecipient) {
-                const admitted = await resolveVerifiedResourceRecipientV1({
-                  signedXWingRecipient: recipient.accountRecipient.signedXWingRecipient,
-                  recipientEd25519Pk: recipient.accountSigningPublicKey,
-                  accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
-                });
-                if (!admitted || recipient.accountRecipient.recipientEd25519Pk !== recipient.accountSigningPublicKey) {
-                  throw new Error('runner_creator_recipient_mismatch');
-                }
-                envelope = sealXWingBoxV1({
-                  plaintext, recipientPublicKey: admitted.publicKey, randomBytes: random, purpose: 'runner-endpoint-facts',
-                  context: createRunnerEndpointFactsBoxContextV1(binding), kem: await loadXWingDraft11(),
-                });
-              } else {
-                envelope = sealBoxBundle({
-                  plaintext, recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64url'), randomBytes: random,
-                });
+              const admitted = await resolveVerifiedResourceRecipientV1({
+                signedXWingRecipient: recipient.accountRecipient.signedXWingRecipient,
+                recipientEd25519Pk: recipient.accountSigningPublicKey,
+                accountId: binding.creatorAccountId, homeId: binding.homeServerIdentityId,
+              });
+              if (!admitted || recipient.accountRecipient.recipientEd25519Pk !== recipient.accountSigningPublicKey) {
+                throw new Error('runner_creator_recipient_mismatch');
               }
+              const envelope = sealXWingBoxV1({
+                plaintext, recipientPublicKey: admitted.publicKey, randomBytes: random, purpose: 'runner-endpoint-facts',
+                context: createRunnerEndpointFactsBoxContextV1(binding), kem: await loadXWingDraft11(),
+              });
               content = { t: 'encrypted', c: encodeBase64(envelope, 'base64url') };
             } finally {
               plaintext.fill(0);
@@ -708,9 +702,8 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               claim: claim.payload,
               content,
             },
-            activationSecretKey: input.activation.activationSecretKey,
             installationSecretKey: installationPrivateKey,
-          });
+          }, signCliMachineInstallationMessage);
         } finally {
           installationPrivateKey.fill(0);
         }
@@ -816,9 +809,8 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               claim: claim.payload,
               launchManifestCommitment: review.launchManifestCommitment,
             },
-            activationSecretKey: input.activation.activationSecretKey,
             installationSecretKey: consentInstallationKey,
-          });
+          }, signCliMachineInstallationMessage);
         } finally {
           consentInstallationKey.fill(0);
         }
@@ -915,7 +907,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
                 manifest: review.manifest,
                 launchManifestCommitment: review.launchManifestCommitment,
                 refreshProjection,
-                activationSecretKey: input.activation.activationSecretKey,
                 installationSecretKey: readinessInstallationKey,
                 homeDirectory: input.localState.homeDirectory,
                 preparation,

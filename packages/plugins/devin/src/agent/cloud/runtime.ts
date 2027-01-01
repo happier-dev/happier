@@ -122,18 +122,6 @@ const providerFailure = (error: unknown) => isPluginError(error)
     ? issue(error.code, error.message)
     : issue('devin_cloud_observation_unavailable', 'Devin Cloud could not be reached.');
 
-function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState> | Readonly<{ kind: 'terminal' } & TurnEnd>): string {
-    const status = (session.statusDetail ?? session.status).replace(/[^a-z_]/gi, '');
-    const pullRequests = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
-    const provenance = `${encodeURIComponent(organizationId)} / ${encodeURIComponent(session.sessionId)}`;
-    return [
-        ...('message' in state ? [state.message] : []),
-        `Devin reported ${status || 'an unknown status'} for ${provenance}.`,
-        `${session.acusConsumed} ACUs consumed, as reported by Devin.`,
-        ...pullRequests.map(url => `Pull request <${url}>`),
-    ].join('\n\n');
-}
-
 const describePause = (reason: string | null) => `Devin paused this Session${reason ? `: ${reason.replaceAll('_', ' ')}` : ''}.`;
 
 function readSessionState(session: RestSession) {
@@ -290,8 +278,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         // A new Session has only this prompt, so its end is this turn's end.
                         if (!followsUp && state.kind === 'terminal' && !(state.outcome === 'paused' && state.reason === null)) {
                             activeTurn.end = state;
-                            await leaveUsedUpKey(activeTurn, state, account, signal);
-                            emit(describeTurnEnd(id, state));
+                            // Publish a successful end through the reader so the host saves the reply first.
+                            if (state.outcome !== 'complete') {
+                                await leaveUsedUpKey(activeTurn, state, account, signal);
+                                emit(describeTurnEnd(id, state));
+                            }
                         }
                     } catch (error) {
                         const unsent = turn.readUnsentPrompt(error);
@@ -396,7 +387,17 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             : idle && replies?.phase === 'later-prompt' ? { kind: 'pending' } as const
                             : observed;
                         const end = observedTurn && observedTurn === activeTurn ? observedTurn.end ?? (state.kind === 'terminal' ? state : null) : null;
-                        const text = renderVendorResult(session, environment.organizationId, state);
+                        const resultMessages: Array<{ text: string; turnId?: string }> = [];
+                        if (state.kind === 'waiting' || state.kind === 'action-needed'
+                            || (state.kind === 'terminal' && state.outcome === 'paused' && end)) {
+                            resultMessages.push({ text: state.message });
+                        }
+                        if (state.kind !== 'pending') {
+                            const pullRequestUrls = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
+                            resultMessages.push(...pullRequestUrls.map(url => ({
+                                text: `<${url}>`, turnId: observedTurn?.id,
+                            })));
+                        }
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
                         // Happier sends through the API and already holds what it sent, also from before this runtime opened.
                         const events = [...history.messages.filter(message => message.source === 'devin' || !message.throughApi).map(message => ({
@@ -408,17 +409,14 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })),
-                        // While Devin works its state and usage change with every reading; only a result is worth a message.
-                        // A pause is one only for the turn it ends without an answer.
-                        ...(state.kind === 'pending' || (state.kind === 'terminal' && state.outcome === 'used-up')
-                            || (state.kind === 'terminal' && state.outcome === 'stopped') || (paused && (answered || !end)) ? [] : [{
+                        ...resultMessages.map(({ text, turnId }) => ({
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
-                                role: 'assistant', text,
+                                role: 'assistant', text, ...(turnId ? { turnId } : {}),
                             }),
                             emittedAtMs,
-                        }])];
+                        }))];
                         if (end && observedTurn && !observedTurn.end) {
                             observedTurn.end = end;
                             await leaveUsedUpKey(observedTurn, end, account, signal);
@@ -435,9 +433,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         };
                     } catch (error) {
                         const left = await leaveRefusedKey(error, account, signal, true);
+                        // A successful vendor end still needs a history read before the host can settle the turn.
                         return turn.readingFailed(error, left
                             ? issue('connected_account_refused', 'Devin declined this key. The next reading uses the current key of the pool.')
-                            : providerFailure(error), observedTurn && observedTurn === activeTurn && !observedTurn.end ? {
+                            : providerFailure(error), observedTurn && observedTurn === activeTurn
+                                && (!observedTurn.end || observedTurn.end.outcome === 'complete') ? {
                                 turnId: observedTurn.id,
                                 finish: () => { activeTurn = null; },
                             } : undefined, signal);

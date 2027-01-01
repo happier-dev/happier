@@ -49,7 +49,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { deleteTeamCredentialResource, getTeamCredentialResource, listTeamCredentialSourceResources, setTeamCredentialAudience, updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
+import { deleteTeamCredentialResource, getTeamCredentialPreparation, getTeamCredentialResource, listTeamCredentialSourceResources, setTeamCredentialAudience, updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -137,7 +137,11 @@ function brokerMemberShare(row: TeamShareRow) {
     if (row.principal.ref.kind !== 'team' || row.phase.kind !== 'shared') return null;
     const candidate = row.phase.shared.offer?.candidate.candidate;
     if (candidate?.secretLocation !== 'broker' || candidate.source.kind !== 'connected_account') return null;
-    return { source: candidate.source, teamId: row.principal.ref.teamId, resourceId: row.phase.shared.resourceId };
+    const { resourceId, revision, routes, audience } = row.phase.shared;
+    // A share with chosen Groups or members keeps its level on the audience the sheet shows.
+    const givesValue = routes ? routes.includes('direct') : audience?.value === 'edit';
+    return { source: candidate.source, teamId: row.principal.ref.teamId, resourceId,
+        ...(givesValue ? { giveValue: { resourceRevision: revision } } : {}) };
 }
 
 function accountGrantRowKey(resourceId: string, accountId: string): string {
@@ -218,6 +222,9 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
     const { phase } = row;
     const base = { grant: row.principal.ref, principal: row.principal };
     const loading: ShareUiReason = { code: 'resolving', message: t('common.loading') };
+    // Before a write, only a row opened on a saved offer has a level to name.
+    const withoutWrite = (reason: ShareUiReason): ShareGrantRowModel['level'] => row.held === null
+        ? { ...lockedUse(reason), unchosen: true } : lockedUse(reason);
     // A held offer is withdrawn only once its row has opened on it; forgetting the row would not withdraw it.
     // Its reason is the level's own, so the row says it once, with its way out on the same line.
     const removal: ShareGrantRowModel['removal'] = row.confirmingRemove ? { kind: 'confirming', consequences: [] }
@@ -226,9 +233,9 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
             : { kind: 'allowed' };
     switch (phase.kind) {
         case 'resolving':
-            return { ...base, level: lockedUse(loading), removal, operation: { kind: 'saving' } };
+            return { ...base, level: withoutWrite(loading), removal, operation: { kind: 'saving' } };
         case 'placement':
-            return { ...base, level: lockedUse({ code: 'credential_placement_required', message: t('shareSheet.credentials.reasons.choosePlacement') }), removal, operation: { kind: 'idle' } };
+            return { ...base, level: withoutWrite({ code: 'credential_placement_required', message: t('shareSheet.credentials.reasons.choosePlacement') }), removal, operation: { kind: 'idle' } };
         case 'level':
             return { ...base, level: { kind: 'editable', value: 'view', unchosen: true, options: ['view', 'edit'],
                 blocked: blockedLevels(phase.offer, ownLoginOnly, row.members) },
@@ -243,7 +250,7 @@ function rowModel(row: TeamShareRow, ownLoginOnly: boolean): ShareGrantRowModel 
                 operation: { kind: 'saving' },
             };
         case 'refused':
-            return { ...base, level: lockedUse(phase.reason), removal, operation: { kind: 'idle' } };
+            return { ...base, level: withoutWrite(phase.reason), removal, operation: { kind: 'idle' } };
         case 'failed':
             return { ...base, level: lockedUse({ code: 'credential_offer_failed', message: phase.message }, phase.routes), removal,
                 operation: { kind: 'error', error: { code: 'credential_offer_failed', message: phase.message, retryable: true } } };
@@ -605,9 +612,21 @@ export function useCredentialTeamShareController(input: Readonly<{
                 } } }];
             })));
         };
+        const finishShare = async (resourceRevision: number) => {
+            const candidate = offer?.candidate.candidate;
+            if (address && change.saving === 'level' && change.widening
+                && candidate?.secretLocation === 'broker' && candidate.source.kind === 'connected_account') {
+                const failure = await submitTeamCredentialBrokerShare({
+                    scope, source: candidate.source, teamId: address.teamId, resourceId: shared.resourceId,
+                    giveValue: { resourceRevision },
+                });
+                if (failure) { refused(failure.code, credentialFailureMessage(failure)); return; }
+            }
+            saved(resourceRevision);
+        };
         try {
             const handlers = {
-                onApprovalSucceeded: ({ revision }: { revision: number }) => saved(revision),
+                onApprovalSucceeded: ({ revision }: { revision: number }) => finishShare(revision),
                 onApprovalFailed: (code: string) => refused(code, credentialApprovalFailureMessage(code)),
             };
             const common = { scope, resourceId: shared.resourceId, expectedRevision: shared.revision, handlers,
@@ -654,7 +673,7 @@ export function useCredentialTeamShareController(input: Readonly<{
                 } } : {}),
             });
             if (outcome.kind === 'failed') { refused(outcome.failure.code, credentialFailureMessage(outcome.failure)); return; }
-            saved(outcome.value.revision);
+            await finishShare(outcome.value.revision);
         } catch (cause) {
             // The row stays saving until its approval settles through the handlers above.
             if (isTeamActionApprovalPendingError(cause)) { requestApproval(cause.registration); return; }
@@ -894,6 +913,25 @@ export function useCredentialTeamShareController(input: Readonly<{
             ? [[row.principal.key, row.phase.saving === null] as const] : []
     )), [rows]);
 
+    // The Home counts who still has to get the value. Each finished change on a row asks it again.
+    const valueShares = JSON.stringify([...rows.values()].flatMap((row) => {
+        const share = row.phase.kind === 'shared' && row.phase.saving === null ? brokerMemberShare(row) : null;
+        return share?.giveValue ? [[row.principal.key, share.teamId, share.resourceId, share.giveValue.resourceRevision]] : [];
+    }));
+    const [waitingPeople, setWaitingPeople] = React.useState<ReadonlyMap<string, number>>(() => new Map());
+    React.useEffect(() => {
+        const abort = new AbortController();
+        for (const [key, teamId, resourceId] of JSON.parse(valueShares) as readonly (readonly [string, string, string, number])[]) {
+            void getTeamCredentialPreparation({ scope, teamId, resourceId, signal: abort.signal }).catch(() => null).then((outcome) => {
+                if (abort.signal.aborted) return;
+                // An unread count says nothing rather than an old number.
+                const count = outcome?.kind === 'succeeded' ? outcome.value.counts.pending : 0;
+                setWaitingPeople((current) => (current.get(key) ?? 0) === count ? current : new Map(current).set(key, count));
+            });
+        }
+        return () => abort.abort();
+    }, [scope, valueShares]);
+
     const managedAccounts = React.useMemo(() => new Map([...rows.values()].flatMap((row) => {
         if (row.phase.kind !== 'shared' || !row.phase.shared.accountShare?.capabilities.manageLimits) return [];
         const { resourceId, revision } = row.phase.shared;
@@ -927,6 +965,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         placementRows,
         audienceDrafts,
         brokerMemberShares,
+        waitingPeople,
         chooseMember,
         removeMember,
         chooseEveryone,
@@ -941,7 +980,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         remove,
         retry,
         setConfirmingRemove,
-    }), [add, audienceDrafts, brokerMemberShares, chooseEveryone, chooseMember, choosePlacement, grants, managedAccounts, openRowRequest, placementRows, readableCopies, remove, removeMember, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel, setReadableCopies]);
+    }), [add, audienceDrafts, brokerMemberShares, chooseEveryone, chooseMember, choosePlacement, grants, managedAccounts, openRowRequest, placementRows, readableCopies, remove, removeMember, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel, setReadableCopies, waitingPeople]);
 }
 
 const NO_PROVIDER_MACHINES: readonly ProviderSettingsMachineRowV1[] = Object.freeze([]);

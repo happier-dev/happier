@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 
 import { t } from '@/text';
@@ -44,7 +45,7 @@ import { resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDispl
 import { useProjectMachineDisplays } from './useProjectMachineDisplays';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionApprovalRequestCreatedResult,
+import { isActionApprovalDeclinedErrorCode, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed } from './detail/projectRouteState';
@@ -218,7 +219,7 @@ export function useProjectsListModel() {
         }, { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId,
             expectedAccountId: lifetime.scope.accountId });
         if (lifetime.isCurrent()) {
-            const approval = result.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+            const approval = result.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result) : null;
             if (approval?.success) setProjectActionApproval({ request: approval.data, isCurrent: lifetime.isCurrent });
         }
         return result;

@@ -1,5 +1,5 @@
 import React from 'react';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
     ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowV1Schema,
@@ -22,6 +22,7 @@ import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/drop
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -36,6 +37,7 @@ import { useOpenCrewDraft } from './useOpenCrewDraft';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
+beforeEach(() => stubBrowserEventWindowForTests('https://app.happier.test'));
 afterEach(async () => { navigation.push.mockReset(); await standardCleanup(); });
 
 const CREW: CrewArtifactV1 = {
@@ -502,8 +504,10 @@ it.each([
     expect(f.crewWrites()).toBe(0);
 
     if (reason === 'server_restarting') {
-        await connect('connecting');
-        expect(f.text()).toContain(t(noticeKey));
+        await vi.waitFor(async () => {
+            await connect('connecting');
+            expect(f.text()).toContain(t(noticeKey));
+        });
         expect(f.find('crew.name')).toBeFalsy();
     }
 
@@ -561,20 +565,19 @@ it('lets a row take the preset a copied crew brings, and names its engine before
         await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
         await screen.pressByTestIdAsync(id);
     };
-    // Closed the facts end the title's line; open, where the title is the name's field, they stand beside it.
+    // The closed row's facts end its title's line; the open row leaves them to its Setup.
     const meta = () => {
         const heading = screen.findAllByType(Item).find(item => item.props.testID === row)?.props;
-        return String(heading?.titleMeta ?? heading?.detail ?? '');
+        return String(heading?.titleMeta ?? '');
     };
     const field = () => String(screen.findByTestId(`${row}.setup.trigger`)?.props.accessibilityLabel ?? '');
 
-    await press(row);
     // With no Setup it says whose Agent it will start on: here the lead's, which is the Account's own.
-    expect(meta()).toBe('Claude');
+    await vi.waitFor(() => expect(meta()).toBe('Claude'));
+    await press(row);
     await press(`${row}.setup.trigger`);
     await press(`${row}.setup:preset:${presetId}`);
     await vi.waitFor(() => expect(field()).toMatch(/^Setup: Careful release.*copied-engine/));
-    expect(meta()).toMatch(/copied-engine.*Careful release/);
     expect(f.presets).toEqual([]);
 
     await press('crew.create');

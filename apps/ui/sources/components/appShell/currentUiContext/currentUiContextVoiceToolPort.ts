@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { BaseModalConfig } from '@/modal/types';
@@ -11,7 +12,7 @@ import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugin
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
@@ -598,7 +599,7 @@ export function createCurrentUiContextVoiceToolPort(
                 if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
                     const caller = (request.context ?? input.hostAction?.context)?.actionCaller;
                     const sessionId = caller?.kind === 'session' ? caller.sessionId : null;
-                    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+                    const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
                     if (!(pending.success && scope && sessionId && isPinnedCurrentUiContributedChildActionV1(
                         CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, ACTION_INVOKE_ACTION_ID_V1, context?.sideChatUiRouteV1))) {
                         const event = { action: action.localId, input: admittedInput, result: outcome.result };

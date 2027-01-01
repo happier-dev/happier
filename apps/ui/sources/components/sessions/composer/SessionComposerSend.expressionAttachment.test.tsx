@@ -14,14 +14,13 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { MINIMUM_CLI_PENDING_QUEUE_V2_VERSION } from '@/utils/system/versionUtils';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PluginManifestV2Schema } from '@happier-dev/protocol';
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -40,6 +39,8 @@ import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessio
 import { writeSessionDraftValue } from '@/dev/testkit/sessionDraftRepositoryTestkit';
 import { resolveMessageComposerExpressions } from '../transcript/composerAttachments/messageComposerAttachments';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
+import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 (globalThis as { __DEV__?: boolean }).__DEV__ = false;
@@ -82,9 +83,9 @@ vi.mock('@/components/sessions/agentInput', () => ({
 }));
 
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
 const machine = { ...createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }),
-    installationId: 'expression-test-installation', installationPublicKey: encodeBase64(installation.publicKey),
+    installationId: 'expression-test-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
     operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
     operationProtocolCapabilitiesRevision: 1,
 };
@@ -165,10 +166,19 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 const { sync } = await import('@/sync/sync');
 const { SessionView } = await import('../shell/SessionView');
 
-async function prepareMainComposer() {
+function seedReviewPrompt() {
+    promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+        id: promptDocId, title: 'My review', headerVersion: 1, bodyVersion: 1, isDecrypted: true,
+        rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'My review' },
+        body: JSON.stringify({ v: 1, markdown: 'Review $ARGUMENTS for regressions.', createdAtMs: 1, updatedAtMs: 1 }),
+        seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'account-a'));
+}
+
+async function prepareMainComposer(sessionId = 's1') {
     const scope = runtime.accountScope;
     if (!scope) throw new Error('Expected the restored Account');
-    storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
+    storage.getState().applySessions([sessionId, 's2'].map(id => createSessionFixture({
         id, serverId: runtime.serverId, active: true,
         pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
         metadata: {
@@ -181,12 +191,12 @@ async function prepareMainComposer() {
         access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
     })], true, { sourceServerId: runtime.serverId });
     await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
-    expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
+    expect((await sync.ensureSessionVisibleForMessageRoute(sessionId, {
         serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
     })).kind).toBe('available');
     storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
     const openSession = () => renderScreen(
-        <SessionView id="s1" routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
+        <SessionView id={sessionId} routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
         { wrapper: runtime.Wrapper },
     );
     return { scope, openSession };
@@ -227,6 +237,120 @@ describe('Main Session composer send', () => {
         } finally {
             refuseSend = false;
             await screen.unmount();
+        }
+    });
+
+    it('uses the Task first-turn row as the only retry notice while it is visible', async () => {
+        const { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } = await import('../new/modules/newSessionDraftLifecycle');
+        const { projectSettledNewSessionFirstTurn } = await import('../new/navigation/presentCreatedNewSession');
+        const { useSessionPendingMessages } = await import('@/sync/store/hooks');
+        const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
+        const sessionId = 'task-live-replay';
+        const { scope } = await prepareMainComposer(sessionId);
+        const text = 'Carry the Task forward';
+        const localId = 'task-live-replay-first-turn';
+        expect(preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
+            scope, sessionId, draftText: text, messageLocalId: localId, taskFirstTurn: {},
+        })).toBe(true);
+        projectSettledNewSessionFirstTurn({ authorScope: scope, sessionId, localId, text }, null);
+        function PendingTranscript() {
+            const { messages, discarded } = useSessionPendingMessages(sessionId, undefined, scope);
+            return <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={runtime.serverId}
+                pendingMessages={messages} discardedMessages={discarded} />;
+        }
+        const screen = await renderScreen(<>
+            <SessionView id={sessionId} routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />
+            <PendingTranscript />
+        </>, {
+            wrapper: runtime.Wrapper,
+            createNodeMock: () => Object.assign(new EventTarget(), {
+                getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 400, 100),
+                scrollTop: 0, scrollLeft: 0,
+            }),
+        });
+        try {
+            expect(screen.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy();
+            expect(screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)?.props.cardNotice).toBeUndefined();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['committed', 'queued', 'edited'] as const)(
+        'shows a reloaded Task first turn once and settles it when the exact message arrives (%s)', async (arrival) => {
+        const sessionId = `task-first-turn-${arrival}`;
+        const { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } = await import('../new/modules/newSessionDraftLifecycle');
+        const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
+            await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { useSessionPendingMessages } = await import('@/sync/store/hooks');
+        const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
+        const { scope } = await prepareMainComposer(sessionId);
+        const text = 'Carry the reloaded Task forward';
+        const localId = `task-first-send-${arrival}`;
+        const address = { kind: 'session' as const, sessionId };
+        expect(preserveCreatedSessionDraftAfterUnacceptedFirstTurn({ scope, sessionId,
+            draftText: text, messageLocalId: localId, taskFirstTurn: {} })).toBe(true);
+        const edited = arrival === 'edited' ? 'Keep my later edit' : text;
+        if (edited !== text) writeExistingSessionDraft({ scope, sessionId, patch: { text: edited } });
+        await flushSessionDraftLocally({ scope, address });
+        resetSessionDraftRepositoryForTests();
+        await reloadSessionDraftFromLocalPersistence({ scope, address });
+        function PendingTranscript() {
+            const { messages, discarded } = useSessionPendingMessages(sessionId, undefined, scope);
+            return <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={runtime.serverId}
+                pendingMessages={messages} discardedMessages={discarded} />;
+        }
+        const screen = await renderScreen(<>
+            <SessionView id={sessionId} routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />
+            <PendingTranscript />
+        </>, {
+            wrapper: runtime.Wrapper,
+            createNodeMock: () => Object.assign(new EventTarget(), {
+                getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 400, 100),
+                scrollTop: 0, scrollLeft: 0,
+            }),
+        });
+        const composerText = () => {
+            const value = screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)?.props.value;
+            return typeof value === 'string' ? value : value?.getPrompt();
+        };
+        try {
+            const bubbleCount = screen.findAllHostsByTestId(`pendingMessages.message:${localId}`)
+                .filter(row => row.props.accessibilityLabel === text).length;
+            expect(Number(composerText() === edited) + bubbleCount).toBe(1);
+            const arrived = (id: string, seq: number) => act(async () => {
+                if (arrival === 'queued') {
+                    storage.getState().upsertPendingMessage(sessionId, {
+                        id, localId: id, text, createdAt: seq, updatedAt: seq,
+                        source: 'server_pending', deliveryStatus: 'queued', messageRole: 'user', authorAccountId: scope.accountId,
+                        localAuthorScope: scope,
+                        rawRecord: { role: 'user', content: { type: 'text', text } },
+                    });
+                } else {
+                    const socket = [...sockets].find(candidate => candidate.connected
+                        && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
+                    if (!socket) throw new Error('Expected the active Home socket');
+                    deliverServerSocketUpdate(socket, { id: `${id}-echo`, seq, createdAt: seq,
+                        body: { t: 'new-message', sid: sessionId, delivery: 'full', message: {
+                            id, seq, localId: id, sidechainId: null, createdAt: seq, updatedAt: seq,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+                        } },
+                    });
+                }
+            });
+            await arrived('another-task-send', 2);
+            expect(composerText()).toBe(edited);
+            await arrived(localId, 3);
+            await vi.waitFor(() => {
+                expect(composerText()).toBe(arrival === 'edited' ? edited : '');
+                expect(getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage).toBeUndefined();
+            });
+        } finally {
+            await screen.unmount();
+            storage.setState({ sessionPending: {}, sessionMessages: {} });
+            resetSessionDraftRepositoryForTests();
         }
     });
 
@@ -285,12 +409,7 @@ describe('Main Session composer send', () => {
     it('sends the expanded text of a custom slash invocation', async () => {
         submitted.length = 0;
         modalMock.alert.mockClear();
-        promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
-            id: promptDocId, title: 'My review', headerVersion: 1, bodyVersion: 1, isDecrypted: true,
-            rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'My review' },
-            body: JSON.stringify({ v: 1, markdown: 'Review $ARGUMENTS for regressions.', createdAtMs: 1, updatedAtMs: 1 }),
-            seq: 1, createdAt: 1, updatedAt: 1,
-        }, 'account-a'));
+        seedReviewPrompt();
         const { openSession } = await prepareMainComposer();
         const screen = await openSession();
         const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
@@ -301,6 +420,73 @@ describe('Main Session composer send', () => {
                 actions: [...actionPaths], requests: [...promptPaths], notices: modalMock.alert.mock.calls,
             })).toHaveLength(1));
             expect(submitted[0]).toMatchObject({ sessionId: 's1', message: 'Review parser for regressions.' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([false, true])('alerts and preserves a draft containing a missing attachment chip (with prose: %s)', async (withProse) => {
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        const ref = buildMentionRefV1('attachment', 'missing-upload');
+        const tokenText = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const before = withProse ? 'See ' : '';
+        const after = withProse ? ' please' : '';
+        const text = before + tokenText + after;
+        let screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        try {
+            await act(async () => {
+                (input().props.onChangeText as (text: string) => void)(text);
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText, label: 'missing.png', start: before.length, end: before.length + tokenText.length,
+                }]);
+            });
+            await screen.unmount();
+            screen = await openSession();
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toHaveLength(0);
+            const value = input().props.value;
+            expect(typeof value === 'string' ? value : value.getPrompt()).toBe(text);
+            expect(modalMock.alert.mock.calls.at(-1)).toEqual([
+                'composerReferences.attachmentNotAvailableHere',
+                'composerReferences.attachmentNotAvailableHereDetail',
+            ]);
+            if (withProse) {
+                await act(async () => (input().props.onChangeText as (text: string) => void)(before + after));
+                await act(async () => (input().props.onSend as () => void)());
+                await vi.waitFor(() => expect(submitted).toHaveLength(1));
+                expect(submitted[0]).toMatchObject({ message: 'See  please' });
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('alerts before a slash invocation when its attachment chip is missing', async () => {
+        seedReviewPrompt();
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        const ref = buildMentionRefV1('attachment', 'missing-slash-upload');
+        const tokenText = formatInlineReferenceTokenV1({ label: 'missing.png', ref });
+        const text = `/my-review parser ${tokenText}`;
+        const screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        try {
+            await act(async () => {
+                (input().props.onChangeText as (value: string) => void)(text);
+                writeSessionDraftValue(scope, 's1', 'structuredInput.mentions', [{
+                    kind: MENTION_KIND_V1.file, ref, tokenText, label: 'missing.png', start: text.indexOf(tokenText), end: text.length,
+                }]);
+            });
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toHaveLength(0);
+            const value = input().props.value;
+            expect(typeof value === 'string' ? value : value.getPrompt()).toBe(text);
         } finally {
             await screen.unmount();
         }

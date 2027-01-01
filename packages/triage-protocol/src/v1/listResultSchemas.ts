@@ -8,13 +8,26 @@ import {
     defineProtocolNumber,
     defineProtocolObject,
     defineProtocolUnion,
+    defineProtocolJsonValue,
     type ProtocolComposableSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
-import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from './constants.js';
+import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1 } from './bounds.js';
+import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from './constants.js';
 import { defineTriageSingleLineStringV1 } from './strings.js';
 import { TriageListSortV1Schema, TriageListSortFieldsV1Schema } from './sorting.js';
 import type { createTriageListSourceSchemasV1 } from './listSourceSchemas.js';
+import { TriageListScopeUnitsResultV1Schema, TriageSourceScopeUnitDescriptorV1Schema } from './scopeSelection.js';
+
+export const TRIAGE_LIST_ENTRIES_ACTION_REF_V1 = Object.freeze({
+    pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+    localId: 'entries/list-v1',
+});
+
+export const TriageListConfiguredScopeProjectionV1Schema = defineProtocolObject({
+    unit: TriageSourceScopeUnitDescriptorV1Schema,
+    projection: TriageListScopeUnitsResultV1Schema,
+}, { policy: 'closed' });
 
 type TriageListResultSourceSchemasV1 = Pick<ReturnType<typeof createTriageListSourceSchemasV1>,
     'TriageEntryLocatorV1Schema' | 'TriageEntryRepositoryRefV1Schema'
@@ -298,4 +311,30 @@ export function createTriageListResultSchemasV1<TScope, TTaskProjection>(
         { policy: 'closed' },
     );
     return { TriageLaneContinuationV1Schema, TriageProjectedObservationV1Schema, TriageListEntriesResultV1Schema };
+}
+
+
+/** Read the list Action's source directory and visible rows; the other list fields belong to the plugin page. */
+export function createTriageListSourceDirectoryReaderV1(sourceSchemas: TriageListResultSourceSchemasV1) {
+    const fieldBytes = MAX_TRIAGE_TEXT_UTF8_BYTES_V1;
+    const observation = defineProtocolObject(projectedObservationFields(sourceSchemas), { policy: 'closed' });
+    const directory = defineProtocolObject({
+        v: defineProtocolLiteral(1),
+        configuredSources: defineProtocolArray(defineProtocolObject(
+            configuredSourceFields(fieldBytes, TriageListConfiguredScopeProjectionV1Schema, sourceSchemas),
+            { policy: 'closed' },
+        )),
+        configuredSourcesNextCursor: ProtocolCollectionOpaqueCursorV1Schema.optional(),
+        window: defineProtocolJsonValue().optional(),
+    }, { policy: 'additive-open/drop' });
+    const window = defineProtocolObject({
+        rows: defineProtocolArray(defineProtocolObject(listRowFields(fieldBytes, observation), { policy: 'closed' })),
+    }, { policy: 'additive-open/drop' });
+    return {
+        parse(response: unknown) {
+            const { window: rawWindow, ...sources } = directory.parse(response);
+            const read = window.safeParse(rawWindow);
+            return { ...sources, rows: read.success ? read.data.rows : [] };
+        },
+    };
 }

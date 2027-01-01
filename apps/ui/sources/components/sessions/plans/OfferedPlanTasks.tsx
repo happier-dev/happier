@@ -4,19 +4,25 @@ import { useOptionalSessionTranscriptSource } from '@/components/sessions/transc
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import type { PlanCardProps } from './PlanCard';
+import { PlanTaskChoices } from './PlanTaskChoices';
 import { PlanTaskSave } from './PlanTaskSave';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
-function useOpenPage(href: string | null): (() => void) | undefined {
+/** Opens a page from where the plan stands. */
+export function usePlanPageNavigation(): ((page: string) => void) | undefined {
     const source = useOptionalSessionTranscriptSource();
     const router = useRouter();
     // A Run's own page has no transcript around it. A transcript without navigation opens nothing.
-    const navigate = source ? source.navigate : (page: string) => router.push(page as never);
+    return source ? source.navigate ?? undefined : (page: string) => router.push(page as never);
+}
+
+export function useOpenPlanPage(href: string | null): (() => void) | undefined {
+    const navigate = usePlanPageNavigation();
     return href && navigate ? () => navigate(href) : undefined;
 }
 
 function OpenSavedTasks({ save }: Readonly<{ save: ReturnType<typeof usePlanTaskSave> }>) {
-    const open = useOpenPage(save.openHref);
+    const open = useOpenPlanPage(save.openHref);
     return open ? <RoundButton testID="plan-task-save-open" size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={open} /> : null;
 }
 
@@ -25,21 +31,31 @@ export function savedPlanTasks(save: ReturnType<typeof usePlanTaskSave> | null |
     return save?.state.kind === 'saved' ? { count: save.state.count, open: <OpenSavedTasks save={save} /> } : undefined;
 }
 
+/** The question which of the person's Tasks a plan's Task is, as the save's row asks it. */
+export function planTaskChoiceProps(save: ReturnType<typeof usePlanTaskSave>, serverId: string | null | undefined, testID: string) {
+    return save.taskChoice ? {
+        choices: <PlanTaskChoices choices={save.taskChoice.choices} serverId={serverId} testID={`${testID}-choice`} onChoose={task => void save.chooseTask(task)} />,
+        onCancelChoice: save.cancelTaskChoice,
+    } : {};
+}
+
 /** The Tasks part of an offered plan, with what the person can do about them. */
-export function OfferedPlanTasks({ save, titles, fromEarlierPlan }: Readonly<{
+export function OfferedPlanTasks({ save, titles, fromEarlierPlan, onSaveAsNew }: Readonly<{
     save: ReturnType<typeof usePlanTaskSave>;
     titles: readonly string[];
     fromEarlierPlan?: boolean;
+    onSaveAsNew?: (() => Promise<void>) | null;
 }>) {
-    const open = useOpenPage(save.openHref);
-    const openChange = useOpenPage(save.changeHref);
+    const open = useOpenPlanPage(save.openHref);
+    const openChange = useOpenPlanPage(save.changeHref);
     return <PlanTaskSave
         state={fromEarlierPlan && save.state.kind === 'saved' ? { ...save.state, fromEarlierPlan } : save.state}
         count={titles.length}
         titles={titles}
         onOpen={open}
         onCheck={async () => { await save.check(); }}
-        onSaveAsNew={async () => { await save.saveAsNew(); }}
+        onSaveAsNew={onSaveAsNew === undefined ? async () => { await save.saveAsNew(); } : onSaveAsNew ?? undefined}
         onCompare={openChange}
+        {...planTaskChoiceProps(save, save.account?.scope.serverId, 'plan-task-save')}
     />;
 }

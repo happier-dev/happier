@@ -199,7 +199,7 @@ describe('core e2e: Codex app-server vendor catalog and structured input', () =>
           name: 'code-review',
           path: expect.stringContaining('/skills/code-review/SKILL.md'),
           enabled: true,
-          origin: 'codex_native',
+          origin: 'vendor',
         }),
       ]));
     } finally {
@@ -209,7 +209,6 @@ describe('core e2e: Codex app-server vendor catalog and structured input', () =>
     const localId = `pending-${randomUUID()}`;
     const userText = `structured input ${randomUUID()}`;
     const skillPath = resolve(testDir, 'skills', 'code-review', 'SKILL.md');
-    const imagePath = resolve(testDir, 'happier', 'uploads', 'session-structured-input', 'messages', 'm1', 'screenshot.png');
     const imageUrl = `https://images.example.test/${randomUUID()}.png`;
     const enqueue = await enqueuePendingQueueV2({
       baseUrl: serverBaseUrl,
@@ -232,15 +231,7 @@ describe('core e2e: Codex app-server vendor catalog and structured input', () =>
               skillMentions: [
                 { name: 'code-review', path: skillPath },
               ],
-              attachments: [
-                {
-                  kind: 'image',
-                  mimeType: 'image/png',
-                  localPath: imagePath,
-                  provenance: { kind: 'sessionAttachmentUpload' },
-                },
-                { kind: 'image', mimeType: 'image/png', url: imageUrl },
-              ],
+              imageInputs: [{ id: 'remote', kind: 'image', mimeType: 'image/png', url: imageUrl }],
             },
           },
         },
@@ -278,6 +269,15 @@ describe('core e2e: Codex app-server vendor catalog and structured input', () =>
       return typeof snap.seq === 'number' && snap.seq > baselineSeq;
     }, { timeoutMs: 45_000, context: 'Codex app-server materializes structured input transcript' });
 
+    const findTurn = (requests: Awaited<ReturnType<typeof readFakeCodexAppServerRequestLog>>) => requests.find((entry) => {
+      if (entry.method !== 'turn/start' || !Array.isArray(entry.params?.input)) return false;
+      return entry.params.input.some((item: unknown) =>
+        typeof item === 'object' && item !== null && 'type' in item && item.type === 'text'
+        && 'text' in item && typeof item.text === 'string' && item.text.includes(userText));
+    });
+    await waitFor(async () => Boolean(findTurn(await readFakeCodexAppServerRequestLog(requestLogPath))), {
+      timeoutMs: 45_000, context: 'Codex receives the structured turn after transcript publication',
+    });
     const requests = await readFakeCodexAppServerRequestLog(requestLogPath);
     expect(requests).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -288,22 +288,17 @@ describe('core e2e: Codex app-server vendor catalog and structured input', () =>
         method: 'skills/list',
         params: expect.objectContaining({ cwds: [workspaceDir] }),
       }),
-      expect.objectContaining({
-        method: 'turn/start',
-        params: expect.objectContaining({
-          input: expect.arrayContaining([
-            expect.objectContaining({ type: 'text', text: expect.stringContaining(userText) }),
-            expect.objectContaining({ type: 'mention', path: 'plugin://reviewer@codex' }),
-            expect.objectContaining({ type: 'skill', name: 'code-review', path: skillPath }),
-            expect.objectContaining({ type: 'image', url: imageUrl }),
-          ]),
-        }),
-      }),
     ]));
-    const turnStart = requests.find((entry) => entry.method === 'turn/start');
+    const turnStart = findTurn(requests);
+    expect(turnStart?.params?.input).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'text', text: expect.stringContaining(userText) }),
+      expect.objectContaining({ type: 'mention', path: 'plugin://reviewer@codex' }),
+      expect.objectContaining({ type: 'skill', name: 'code-review', path: skillPath }),
+      expect.objectContaining({ type: 'image', url: imageUrl }),
+    ]));
     const turnInput = Array.isArray(turnStart?.params?.input) ? turnStart.params.input : [];
-    expect(turnInput).not.toContainEqual(expect.objectContaining({ type: 'localImage', path: imagePath }));
+    expect(turnInput).not.toContainEqual(expect.objectContaining({ type: 'localImage' }));
     const pluginList = requests.find((entry) => entry.method === 'plugin/list');
     expect(pluginList?.params).not.toHaveProperty('forceReload');
-  }, 240_000);
+  });
 });

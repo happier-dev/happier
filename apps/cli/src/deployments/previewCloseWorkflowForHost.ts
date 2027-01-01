@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, WorkflowDefinitionV1 } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -82,7 +83,7 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                         || input.targetLinkId !== header.runtimeTargetLinkId) continue;
                     // Settlement retains the approval request unless the Deploy captured preview cleanup.
                     if (invocation.index.lifecycle === 'waiting_for_approval'
-                        || ActionApprovalRequestCreatedResultSchema.safeParse(output).success) continue;
+                        || ActionApprovalRequestCreatedResultAnswerSchema.safeParse(output).success) continue;
                     // A failed Action provides no cleanup receipt. Independent data captures still need teardown.
                     if (invocation.index.lifecycle === 'failed' && ActionExecuteFailureSchema.safeParse(output).success) continue;
                     const result = DeploymentReceiptResultV1Schema.parse(output);

@@ -42,6 +42,7 @@ import {
   timeWords,
   type SocialClock,
   type SocialTranslate,
+  readableLinks,
 } from './postWords.js';
 
 export type SocialCalendarProps = Readonly<{
@@ -171,7 +172,7 @@ const PostPill = memo(function PostPill(
         {props.mark(entry.account.network, entry.account.networkLabel)}
         <Text variant="meta" tone="secondary" value={time} />
       </Row>
-      <Text variant="meta" numberOfLines={1} value={entry.text} />
+      <Text variant="meta" numberOfLines={1} value={readableLinks(entry.text)} />
     </HappierPressable>
   );
   return props.draggable ? <div draggable onDragStart={event => {

@@ -477,6 +477,22 @@ function billingNote(event: BillingEvent): string | undefined {
         : 'note' in event.summary ? event.summary.note : undefined;
 }
 
+function unconfirmedCancellationLabel(summary: Extract<BillingEvent, { action: 'billing.plan.cancel' }>['summary']) {
+    // The audit record can also mean the cancellation succeeded and the refund provider was unavailable.
+    if (summary.subscriptionId && summary.timing === 'now'
+        && summary.refundStatus === 'refused' && summary.refundReason === 'provider_unavailable') {
+        return t('homeGovernance.errorOutcomeUnknownTitle');
+    }
+}
+
+function normalEndRefundLabel(summary: Extract<BillingEvent, { action: 'billing.plan.cancel' }>['summary']) {
+    if (summary.refundStatus === 'refused' && summary.refundReason === 'ended_normally') {
+        return t('homeGovernance.billing.sheets.refundRefused', {
+            reason: t('homeGovernance.billing.sheets.refundReasonEndedNormally'),
+        });
+    }
+}
+
 /** Billing on the Activity page: "Ada set Tom's plan to Plus", area Billing, the note as its one line. */
 function describeBilling(event: BillingEvent, target: string): Described {
     const note = billingNote(event);
@@ -489,7 +505,21 @@ function describeBilling(event: BillingEvent, target: string): Described {
         case 'billing.plan.set':
             // Activity is not a billing surface and reads no plans of the Home: the plan keeps its catalog name.
             return { verb: t('homeGovernance.billing.timeline.planSetActivity', { target, plan: homeBillingPlanName(event.summary.planId, null) }), area, changes };
-        case 'billing.plan.cancel':
+        case 'billing.plan.cancel': {
+            const normalEndRefund = normalEndRefundLabel(event.summary);
+            if (normalEndRefund) {
+                return {
+                    verb: `· ${normalEndRefund}`, area, changes,
+                    subject: `${t('homeGovernance.billing.sheets.refund')} · ${target}`,
+                };
+            }
+            const unconfirmed = unconfirmedCancellationLabel(event.summary);
+            if (unconfirmed) {
+                return {
+                    verb: `· ${unconfirmed}`, area, changes,
+                    subject: `${t('homeGovernance.billing.sheets.cancelTitle')} · ${target}`,
+                };
+            }
             return {
                 verb: event.summary.subscriptionId
                     ? t('homeGovernance.billing.timeline.planCancelledActivity', { target })
@@ -497,6 +527,7 @@ function describeBilling(event: BillingEvent, target: string): Described {
                 area,
                 changes,
             };
+        }
         case 'billing.credits.adjust':
             return { verb: t('homeGovernance.billing.timeline.creditsActivity', { target, change: billingFigure(event) ?? String(event.summary.amount) }), area, changes };
         case 'billing.resync':
@@ -545,15 +576,27 @@ export function presentHomeBillingLedgerEvent(
             return { ...base, glyph: 'arrows-down-up', title: t('homeGovernance.billing.timeline.planSet', { plan: homeBillingPlanName(event.summary.planId, plans) }), detail: [how, ...tail].join(' · ') };
         }
         case 'billing.plan.cancel': {
-            const refund = event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')
+            const normalEndRefund = normalEndRefundLabel(event.summary);
+            if (normalEndRefund) {
+                return {
+                    ...base,
+                    glyph: 'x-circle',
+                    title: t('homeGovernance.billing.sheets.refund'),
+                    detail: [normalEndRefund, ...tail].join(' · '),
+                };
+            }
+            const unconfirmed = unconfirmedCancellationLabel(event.summary);
+            // A refund waits for the confirmed end, so nobody has refused one yet.
+            const refund = unconfirmed ? null : event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')
                 : event.summary.refundStatus === 'refused' ? t('homeGovernance.billing.timeline.refundRefused')
                     : event.summary.refundStatus === 'outcome_unknown' ? t('homeGovernance.billing.timeline.refundUnknown') : null;
             const when = event.summary.timing === 'period_end' ? t('homeGovernance.billing.timeline.atPeriodEnd') : t('homeGovernance.billing.timeline.now');
             return {
                 ...base,
                 glyph: 'x-circle',
-                title: event.summary.subscriptionId ? t('homeGovernance.billing.timeline.planCancelled') : t('homeGovernance.billing.timeline.grantEnded'),
-                detail: [when, ...(refund ? [refund] : []), ...tail].join(' · '),
+                title: unconfirmed ?? (event.summary.subscriptionId
+                    ? t('homeGovernance.billing.timeline.planCancelled') : t('homeGovernance.billing.timeline.grantEnded')),
+                detail: [unconfirmed ? t('homeGovernance.billing.sheets.cancelTitle') : when, ...(refund ? [refund] : []), ...tail].join(' · '),
             };
         }
         case 'billing.credits.adjust':

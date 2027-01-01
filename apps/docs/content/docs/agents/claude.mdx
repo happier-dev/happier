@@ -327,6 +327,8 @@ To shorten a period, open **Machines → Storage → Agent sessions** for that M
 
 Happier leaves local Claude settings alone when it detects managed retention or cannot read the local managed declaration. Claude owns organization, project, and explicit launch precedence. Check `/status` inside Claude Code for its effective setting. The user-level setting also applies to standalone Claude using the same configuration directory. Happier’s hosted transcript has its own retention policy.
 
+When the Claude SDK runner resumes a Session on the same machine and in the same project and Claude configuration folder, it can recover from a missing Claude conversation file. Happier starts a fresh Claude conversation with a summary of the saved Session history and your waiting message. The transcript marks where recovery happened, and later messages continue the new conversation. Recovery uses the Session’s usual Claude sign-in rules and requires saved history.
+
 ## Idle compaction (unreleased 0.3 development)
 
 New Claude Sessions default to idle compaction above a 200,000-token minimum. Unified terminal uses Claude Code's native idle behavior and honors the enabled and minimum-size preferences (Claude Code applies its own minimum clamp). The SDK runner uses Happier's Session scheduler; its cache-window override replaces a detected lifetime or supplies one when a live request clock is available. Without that clock, an override cannot schedule idle work. Changes apply to new Sessions.

@@ -1,4 +1,5 @@
 import { parseRetryAfterHeader } from '@happier-dev/plugin-sdk/connected-accounts';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -13,6 +14,11 @@ import {
     type ChangeEntry,
     type ChangeKind,
 } from '@happier-dev/protocol/changes';
+
+const currentCursorAnswer = answerReader(CurrentCursorResponseSchema);
+
+const cursorGoneErrorAnswer = answerReader(CursorGoneErrorSchema);
+const changesResponseReader = answerReader(ChangesResponseSchema);
 
 const REQUEST_ORIGIN = {
     owner: 'account-changes', purpose: 'read-catchup-page',
@@ -36,6 +42,7 @@ export async function fetchChanges(params: {
     afterCursor: string | null;
     limit: number;
     request?: ServerFetch;
+    signal?: AbortSignal;
     /** Required for an injected transport to consume that Home's negotiated support. */
     serverId?: string;
     sessionId?: string;
@@ -64,6 +71,7 @@ export async function fetchChanges(params: {
         response = await (params.request ?? serverFetch)(
             read.path,
             {
+                signal: params.signal,
                 headers: {
                     Authorization: `Bearer ${params.credentials.token}`,
                     ...read.headers,
@@ -87,7 +95,7 @@ export async function fetchChanges(params: {
     if (response.status === 410) {
         try {
             const raw = await response.json();
-            const parsed = CursorGoneErrorSchema.safeParse(raw);
+            const parsed = cursorGoneErrorAnswer.safeParse(raw);
             if (parsed.success) {
                 return { status: 'cursor-gone', currentCursor: String(parsed.data.currentCursor) };
             }
@@ -103,7 +111,7 @@ export async function fetchChanges(params: {
 
     try {
         const raw = await response.json();
-        const parsed = ChangesResponseSchema.safeParse(raw);
+        const parsed = changesResponseReader.safeParse(raw);
         if (!parsed.success) {
             return { status: 'error', failure: { kind: 'invalid-page', reason: 'body' } };
         }
@@ -117,12 +125,14 @@ export async function fetchChanges(params: {
 export async function fetchCurrentChangesCursor(params: {
     credentials: AuthCredentials;
     request?: ServerFetch;
+    signal?: AbortSignal;
 }): Promise<{ status: 'ok'; cursor: string; changesFloor: number } | ChangesReadError> {
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
             '/v2/cursor',
             {
+                signal: params.signal,
                 headers: {
                     Authorization: `Bearer ${params.credentials.token}`,
                 },
@@ -142,7 +152,7 @@ export async function fetchCurrentChangesCursor(params: {
 
     try {
         const raw = await response.json();
-        const parsed = CurrentCursorResponseSchema.safeParse(raw);
+        const parsed = currentCursorAnswer.safeParse(raw);
         if (!parsed.success) {
             return { status: 'error' };
         }

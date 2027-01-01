@@ -14,6 +14,8 @@ type State = Readonly<{
     failed: boolean;
 }>;
 
+const INITIAL_HISTORY: State = { rows: [], nextCursor: null, loading: true, failed: false };
+
 function sameRows(left: readonly Row[], right: readonly Row[]): boolean {
     if (left === right) return true;
     if (left.length !== right.length) return false;
@@ -45,13 +47,26 @@ function applyRowChange(rows: readonly Row[], { sessionId, row }: RowChange): re
     return insertion < 0 ? [...rows, row] : [...rows.slice(0, insertion), row, ...rows.slice(insertion)];
 }
 
-/** The keyed Switcher mount owns the page and its scoped live subscription. */
-export function useSideChatRecordHistory(scope: ServerAccountScope, record: SessionRecordRefV1) {
-    const { serverId, accountId } = scope;
-    const { kind, id } = record;
-    const [state, setState] = React.useState<State>({ rows: [], nextCursor: null, loading: true, failed: false });
+/** Read and subscribe to one record's history. A new scope starts with unknown history. */
+export function useSideChatRecordHistory(scope: ServerAccountScope | null, record: SessionRecordRefV1 | null) {
+    const serverId = scope?.serverId;
+    const accountId = scope?.accountId;
+    const kind = record?.kind;
+    const id = record?.id;
+    const key = React.useMemo(() => ({ serverId, accountId, kind, id }), [serverId, accountId, kind, id]);
+    const [snapshot, setSnapshot] = React.useState({ key, state: INITIAL_HISTORY });
+    const state = snapshot.key === key ? snapshot.state : INITIAL_HISTORY;
     const load = React.useRef<(cursor?: SessionRecordHistoryRowV1) => void>(() => {});
     React.useEffect(() => {
+        if (serverId === undefined || accountId === undefined || kind === undefined || id === undefined) return;
+        const historyScope = { serverId, accountId };
+        const historyRecord = { kind, id };
+        function setState(update: (state: State) => State) {
+            setSnapshot(current => {
+                const state = update(current.key === key ? current.state : INITIAL_HISTORY);
+                return current.key === key && current.state === state ? current : { key, state };
+            });
+        }
         const lifetime = new AbortController();
         let associationKey: string | undefined;
         // undefined: no successful page yet. null: the requested range reached the end.
@@ -59,14 +74,13 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
         let refreshPending = false;
-        let retryRead = () => read();
+        let retryRequest: { cursor?: SessionRecordHistoryRowV1; backgroundRefresh: boolean } | undefined;
         async function read(next?: SessionRecordHistoryRowV1, backgroundRefresh = false) {
             if (pending) {
                 if (backgroundRefresh) refreshPending = true;
                 return;
             }
             pending = new Map();
-            retryRead = () => read(next, backgroundRefresh);
             setState(current => {
                 const failed = backgroundRefresh && current.failed;
                 return current.loading && current.failed === failed ? current : { ...current, loading: true, failed };
@@ -74,7 +88,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
             try {
                 const tail = backgroundRefresh ? loadedCursor : undefined;
                 let page = await loadRecordSessionHistory({
-                    scope: { serverId, accountId }, record: { kind, id }, cursor: next,
+                    scope: historyScope, record: historyRecord, cursor: next,
                     signal: lifetime.signal, onAssociationKeyCaptured: key => { associationKey = key; },
                 });
                 if (lifetime.signal.aborted) return;
@@ -84,7 +98,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                     // An exhausted cursor means the person had requested the whole history.
                     while (page.nextCursor && (!tail || page.nextCursor.createdAt > tail.createdAt
                         || (page.nextCursor.createdAt === tail.createdAt && page.nextCursor.sessionId > tail.sessionId))) {
-                        page = await loadRecordSessionHistory({ scope: { serverId, accountId }, record: { kind, id },
+                        page = await loadRecordSessionHistory({ scope: historyScope, record: historyRecord,
                             cursor: page.nextCursor, signal: lifetime.signal });
                         if (lifetime.signal.aborted) return;
                         sessions.push(...page.sessions);
@@ -92,6 +106,11 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                     page = { sessions, nextCursor: page.nextCursor };
                 }
                 loadedCursor = page.nextCursor;
+                // Refresh covers only the loaded range. Keep a failed More pointed
+                // at the refreshed tail until pagination succeeds or reaches the end.
+                const retryCursor = backgroundRefresh && retryRequest?.cursor ? page.nextCursor : null;
+                retryRequest = retryCursor ? { cursor: retryCursor, backgroundRefresh: false } : undefined;
+                const failed = retryRequest !== undefined;
                 const changes = Array.from(pending.values());
                 setState(current => {
                     const known = next ? new Set(current.rows.map(row => row.sessionId)) : null;
@@ -103,13 +122,14 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                         retainedRows === current.rows
                         && retainedCursor === current.nextCursor
                         && !current.loading
-                        && !current.failed
+                        && current.failed === failed
                     ) {
                         return current;
                     }
-                    return { rows: retainedRows, nextCursor: retainedCursor, loading: false, failed: false };
+                    return { rows: retainedRows, nextCursor: retainedCursor, loading: false, failed };
                 });
             } catch {
+                if (!backgroundRefresh || !retryRequest?.cursor) retryRequest = { cursor: next, backgroundRefresh };
                 if (!lifetime.signal.aborted) setState(current => ({ ...current, loading: false, failed: true }));
             } finally {
                 pending = null;
@@ -136,14 +156,14 @@ export function useSideChatRecordHistory(scope: ServerAccountScope, record: Sess
                 return rows === current.rows ? current : { ...current, rows };
             });
         }, { serverIds: [serverId], sessionRecordHistory: true, reconnect: 'refresh' });
-        load.current = next => { void (next ? read(next) : retryRead()); };
+        load.current = next => { void (next ? read(next) : read(retryRequest?.cursor, retryRequest?.backgroundRefresh)); };
         void read();
         return () => {
             lifetime.abort();
             unsubscribe();
             load.current = () => {};
         };
-    }, [accountId, id, kind, serverId]);
+    }, [accountId, id, key, kind, serverId]);
     const nextCursorRef = React.useRef(state.nextCursor);
     nextCursorRef.current = state.nextCursor;
     const loadNext = React.useCallback(() => {

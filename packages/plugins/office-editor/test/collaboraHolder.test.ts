@@ -58,7 +58,7 @@ async function openHolder() {
     expect(new URL(source).origin).toBe('https://machine.tail.test');
     const accessToken = holder.launch.form.access_token;
     const request = (path: string, options?: {
-        override: 'LOCK' | 'UNLOCK' | 'PUT'; lock?: string; body?: string; timestamp?: string; exit?: true;
+        override: 'LOCK' | 'UNLOCK' | 'PUT' | 'PUT_RELATIVE' | 'RENAME_FILE'; name?: string; lock?: string; body?: string; timestamp?: string; exit?: true;
     }, signedOrigin = 'https://machine.tail.test', suppliedToken = accessToken) => {
         const external = new URL(source + path + '?access_token=' + suppliedToken);
         const signedUrl = signedOrigin + external.pathname + external.search;
@@ -77,6 +77,7 @@ async function openHolder() {
             'x-wopi-timestamp': String(ticks),
             'x-wopi-proof': sign('sha256', framed, keys.privateKey).toString('base64'),
             ...(options ? { 'x-wopi-override': options.override } : {}),
+            ...(options?.name ? { 'x-wopi-suggestedtarget': options.name, 'x-wopi-requestedname': options.name } : {}),
             ...(options?.lock ? { 'x-wopi-lock': options.lock } : {}),
             ...(options?.exit ? { 'x-cool-wopi-isexitsave': 'true' } : {}),
             ...(options?.timestamp ? { 'x-cool-wopi-timestamp': options.timestamp } : {}),
@@ -191,6 +192,19 @@ it.each(['UNLOCK', 'route retirement'] as const)('reports the guarded refusal at
             ? { kind: 'refused', code: 'version_mismatch' }
             : { kind: 'stopped', lastSave: 'refused' };
         expect(await holder.settled).toMatchObject({ ...ending, edition: accepted, recovery: { id: 'existing-stage' } });
+    } finally {
+        await holder.close();
+    }
+});
+
+it('refuses editor Save As and rename without changing the open document', async () => {
+    const { holder, initial, request, stored, write } = await openHolder();
+    try {
+        expect((await request('', acquire)).status).toBe(200);
+        expect((await request('', { override: 'PUT_RELATIVE', lock, name: 'copy.docx', body: 'copy' })).status).toBe(405);
+        expect((await request('', { override: 'RENAME_FILE', lock, name: 'renamed.docx' })).status).toBe(405);
+        expect(stored().head).toEqual(initial);
+        expect(write).not.toHaveBeenCalled();
     } finally {
         await holder.close();
     }

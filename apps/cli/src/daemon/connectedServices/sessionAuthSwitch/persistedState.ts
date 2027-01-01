@@ -97,6 +97,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
    */
   candidatePersistedSessionFile?: string;
   metadata?: Record<string, unknown> | null;
+  acceptedTeamCredentialBinding?: RawSessionRecord['acceptedTeamCredentialBinding'];
   failedFirstLaunch?: 'retry_original_transition';
   /**
    * False once the Session is archived or belongs to another computer: a wait recorded here has nothing left to continue.
@@ -156,6 +157,7 @@ export async function resolveInactiveConnectedServiceSessionContext(
       lastRuntimeIssue: rawSession.lastRuntimeIssue,
     }) : undefined,
     metadata,
+    acceptedTeamCredentialBinding: rawSession.acceptedTeamCredentialBinding,
     connectedServices: readConnectedServiceBindingsOrEmpty(
       metadata.connectedServices,
     ),

@@ -5,6 +5,35 @@ import { resolveTauriRuntimeFetch } from '@/utils/platform/tauri/transferFetch';
 export type RuntimeFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 export type RuntimeFetchAtIssue = (input: RequestInfo | URL, init?: RequestInit, onIssued?: () => void) => Promise<Response>;
 
+/**
+ * What Expo's native fetch says when the network, not the Home, ended a request before any answer. It rejects with
+ * a plain Error and drops the native code, so only the text is left: Android's exception class, iOS's URLError text
+ * (English: the App's bundle declares no other language). TLS, redirect, blocked-HTTP and cancel failures are not listed.
+ */
+const NATIVE_TRANSPORT_FAILURES: readonly RegExp[] = [
+    /^java\.net\.(?:UnknownHost|Connect|NoRouteToHost|SocketTimeout|Socket)Exception\b/,
+    /^java\.io\.(?:EOFException\b|IOException: unexpected end of stream\b)/,
+    /^okhttp3\.internal\.http2\.(?:ConnectionShutdown|StreamReset)Exception\b/,
+    // The connection went away below TLS; the certificate was not refused.
+    /^javax\.net\.ssl\.SSL\w*Exception: .*(?:Software caused connection abort|Connection timed out)/,
+    /^The Internet connection appears to be offline\.$/,
+    /^The network connection was lost\.$/,
+    /^Could not connect to the server\.$/,
+    /^A server with the specified hostname could not be found\.$/,
+    /^The request timed out\.$/,
+];
+
+/** Gives a native fetch failure the same shape as the web's: the abort reason, or React Native's own network TypeError. */
+function rethrowNativeFetchFailure(error: unknown, signal?: AbortSignal | null): never {
+    throwIfAborted(signal);
+    const text = error instanceof Error && error.message.startsWith('fetch failed: ')
+        ? error.message.slice('fetch failed: '.length) : null;
+    if (text !== null && NATIVE_TRANSPORT_FAILURES.some(failure => failure.test(text))) {
+        throw new TypeError('Network request failed', { cause: error });
+    }
+    throw error;
+}
+
 type ExpoFetchPool = Readonly<{ retireConnections?(): Promise<void> }>;
 let nativeFetchRetirement: Promise<void> | null = null;
 
@@ -60,7 +89,8 @@ async function resolveDefaultRuntimeFetch(input: RequestInfo | URL): Promise<Rea
             // authorize ambient cookies; callers can still opt in with include.
             fetch: (input, init, onIssued) => {
                 onIssued?.();
-                return expoFetch(input, init?.credentials === 'same-origin' ? { ...init, credentials: 'omit' } : init);
+                return expoFetch(input, init?.credentials === 'same-origin' ? { ...init, credentials: 'omit' } : init)
+                    .catch((error: unknown) => rethrowNativeFetchFailure(error, init?.signal));
             },
             host: 'native',
         };

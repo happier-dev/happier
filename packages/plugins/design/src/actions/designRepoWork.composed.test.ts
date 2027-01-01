@@ -17,12 +17,13 @@ import { TransferSessionStore } from '../../../../transfers/src/node/transferSes
 import { configuration } from '../../../../../apps/cli/src/configuration';
 import { isExternalActionRequestWithinLimit, prepareExternalActionResponseEnvelopeV1 } from '../../../../protocol/src/actions/externalActionApi';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
-import { designBlockParameterKey } from '../artifacts/designBlocks.js';
-import { applyDesignParameters } from '../artifacts/designParameters.js';
+import { designBlockParameterKey, placeDesignBlock } from '../artifacts/designBlocks.js';
+import { applyDesignParameters, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { designWorkDocument, prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
 import { decodePublishedDesignContentV1 } from '../artifacts/publishedDesignContentV1.js';
 import * as design from '../manifest.js';
 import { editLinkedDesignLayers, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
@@ -617,6 +618,12 @@ it.each([
         content: '\n<span>A</span>', expected: '\nA',
     },
     {
+        example: 'lines of named and indented children in pre-wrap', attributes: ' style="white-space:pre-wrap"',
+        explicitChildren: true,
+        content: '\n    <span data-node-id="a">\n      <!--design-text:"A"-->A\n    </span>\n    <span data-node-id="b">\n      <!--design-text:"B"-->B\n    </span>\n  ',
+        expected: '\n    \n      A\n    \n    \n      B\n    \n  ',
+    },
+    {
         example: 'trailing LF after an indented text marker in pre', attributes: ' style="white-space:pre"',
         content: '<span>A</span>\n  <!--design-text:"B"-->B\n', expected: 'A\n  B\n',
     },
@@ -1043,7 +1050,7 @@ it('requires an observed asset hash before replacing its binding, without writin
     io.writes.length = 0;
     await expect(saveDesignRepoWork(io.port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
         work: edited, media: { assets: [added] } })).rejects.toMatchObject({
-        code: 'version_mismatch', details: { file: manifest.assets[image.assetId]!.file },
+        code: 'design_invalid_edit', details: { file: manifest.assets[image.assetId]!.file },
     });
     expect(await readFile(manifestPath)).toEqual(before);
     expect(io.writes).toEqual([]);
@@ -1810,7 +1817,7 @@ it.each([[undefined, [360, 1280]], [[390, 1024], [390, 1024]]] as const)(
                 if (id === 'artifact.get') {
                     expect(options?.artifactBinaryTransfer?.expectedHomeServerId).toBe(source.serverId);
                     return { artifact: { artifactId: source.artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
-                        header: { kind: portable.kind, title: 'Source', projectSourceId: 'source-project' }, body: JSON.stringify(portable) } };
+                        header: { kind: portable.kind, title: 'Source' }, provenance: { projectSourceId: 'source-project' }, body: JSON.stringify(portable) } };
                 }
                 expect(id).toBe('projects.sources.read');
                 expect(value).toEqual({ serverId: source.serverId, sourceId: 'source-project' });
@@ -2232,7 +2239,8 @@ it('fills a repository Work with a required inherited mode and keeps its tokens 
 
         await writeFile(tokensPath, linkedCss('#abcdef'));
         const reopened = DesignRepoWorkReadResultSchema.parse(await invoke(DESIGN_ACTION_IDS.read, { ref }));
-        const [filled] = Object.values(reopened.work.frames);
+        expect(Object.keys(reopened.work.frames)).toEqual(Object.keys(opened.work.frames));
+        const filled = reopened.work.frames.Frame;
         expect(filled).toMatchObject({ modeId: 'dark' });
         expect(reopened.work.parameters).toMatchObject([{ key: 'appearance', defaultModeId: 'dark' }]);
         expect(resolveDesignRenderScene(reopened.work, filled!, reopened.breakpointProjection, reopened.repoTokenModes))
@@ -2290,6 +2298,40 @@ it('passes the public repository Work read target directly to Screenshot and Che
         await account.dispose();
         await daemon.dispose();
     }
+});
+
+it('can reset a placed picture after saving a checkout draft copy', async () => {
+    const { port } = await checkout();
+    const original = createDesignPackageAssetV1('image/png', new Uint8Array([19, 20, 21]));
+    const placed = placeDesignBlock({
+        id: 'hero', revision: 1, title: 'Hero',
+        parameters: [{ key: 'photo', kind: 'image', label: 'Photo', required: false }],
+        layerTree: { roots: ['photo'], nodes: {
+            photo: { kind: 'element', namespace: 'html', tag: 'img', children: [],
+                attributes: { 'data-design-param': 'photo' }, styles: {}, assetId: original.assetId },
+        } },
+    }, 'library', id => 'placed-' + id);
+    const frame = work.frames.Frame!;
+    const placedId = placed.layerTree.roots[0]!;
+    const node = placed.layerTree.nodes[placedId]!;
+    if (node.kind !== 'element') throw new Error('Expected the placed picture');
+    const template: DesignWorkV1 = { ...work, assets: [original.assetId, image.assetId], parameters: placed.parameters,
+        frames: { ...work.frames, Frame: { ...frame, layerTree: { ...placed.layerTree,
+            nodes: { [placedId]: { ...node, assetId: image.assetId } },
+        } } },
+    };
+    await copyDesignWorkToRepo(port, { ref, title: 'Source', work: template, media: { assets: [original, image] } });
+
+    const opened = await openDesignRepoWork(port, ref, { includeAssets: 'scene' });
+    const copy = prepareDesignRepoDraftCopy({ title: 'Rescued', draft: opened.work, media: opened.media });
+    const saved = decodeDesignPackageV1(encodeDesignPackageV1({
+        snapshot: designWorkDocument(copy).snapshot, assets: [...(copy.media?.assets.values() ?? [])],
+    }));
+    const reopened = DesignWorkV1Schema.parse(JSON.parse(saved.snapshot));
+    const reset = planDesignPlacementParameterReset(reopened, 'Frame', placedId, placed.parameters[0]!.key);
+    const restored = editDesignWorkLayers(reopened, 'Frame', reset.operations, reopened.frames.Frame!.frameRevision + 1).work;
+    expect(restored.frames.Frame!.layerTree.nodes[placedId]).toMatchObject({ assetId: original.assetId });
+    expect(saved.assets.get(original.assetId)?.bytes).toEqual(original.bytes);
 });
 
 it('saves a large recovered draft through the public Action and Artifact binary upload', async () => {

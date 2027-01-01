@@ -68,6 +68,7 @@ export async function readWorkflowActionApprovalSettlement(params: Readonly<{
   /** Host settlement reads are limited to this admitted Run's exact recorded invocation. */
   runId: string;
   execution: ActionExecution;
+  startupOwner?: Readonly<{ machineId: string; accountId: string }>;
   read: (artifactId: string) => Promise<unknown>;
 }>): Promise<ApprovalSettlement | null> {
   const envelope = ActionApprovalRequestCreatedResultSchema.safeParse(params.execution.output);
@@ -88,7 +89,8 @@ export async function readWorkflowActionApprovalSettlement(params: Readonly<{
     const origin = 'executionOriginV1' in request.data ? request.data.executionOriginV1 : undefined;
     if (body?.artifactId !== envelope.data.artifactId || origin?.caller.kind !== 'workflowRun'
       || origin.caller.runId !== params.runId || origin.requestId !== params.execution.actionRequestId
-      || origin.actionId !== envelope.data.actionId) {
+      || origin.actionId !== envelope.data.actionId || params.startupOwner && (origin.machineId !== params.startupOwner.machineId
+        || origin.accountId !== params.startupOwner.accountId)) {
       return { kind: 'unresolved', code: 'approval_unavailable' };
     }
     if (builtin) {

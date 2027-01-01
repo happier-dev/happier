@@ -106,14 +106,14 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
         const scope = getActiveServerAccountScope()!;
         await captureFixtureServerCredentialScope(scope.serverId);
-        const author = createDiscussionActionAdapter({ scope: ownerScope, serverIdentityId: homeId, request: ownerRequest,
+        const author = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: ownerScope, serverIdentityId: homeId, request: ownerRequest,
             accountMode: 'e2ee', encryption: owner, availability: 'available' });
         expect(await author({ actionId: 'discussion.create', context, input: { creationLocalId, title: 'Review',
             firstMessage: { localId: 'message-local', content } } })).toMatchObject({ discussion: { id: discussionId } });
         await recordItemShare(scope, 'discussion', { id: discussionId, audience: { accountIds: [readerId], teamIds: [], groupIds: [] } });
         expect(await author({ actionId: 'discussion.invite', context, input: { discussionId,
             participant: { kind: 'account', accountId: readerId } } })).toMatchObject({ changed: true });
-        const read = createDiscussionActionAdapter({ scope: { ...ownerScope, accountId: readerId }, serverIdentityId: homeId, encryption: reader,
+        const read = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: { ...ownerScope, accountId: readerId }, serverIdentityId: homeId, encryption: reader,
             availability: 'available', request: async () => jsonResponse({ discussion: readDiscussion(false).discussion }) });
         const open = () => read({ actionId: 'discussion.get', context, input: { discussionId } });
         await expect(open()).resolves.toMatchObject({ discussion: { keyReadiness: false, latestMessage: { content: null } } });
@@ -126,7 +126,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
             changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
                 entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
             const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         }
         await waitForHomeGovernance(async () => expect(await open()).toMatchObject({ discussion: {
             keyReadiness: true, latestMessage: { content },
@@ -259,7 +259,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
         const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
-        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         await waitForHomeGovernance(() => expect(repaired).not.toBeNull());
         const published = TeamLabelEnvelopeRepairsV1Schema.parse(repaired).labels[0]!.label;
         expect(published.content).toEqual(stored.content);
@@ -369,7 +369,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                 changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
                     entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
                 const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
-                await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+                await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             }
             await awaitRepairs();
             expect(repairReads).toEqual([]);
@@ -454,7 +454,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         repairReads.length = 0;
         changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
-        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         if (mode === 'e2ee') await waitForHomeGovernance(() => {
             expect(owedReads).toEqual(['GET']);
             expect(repairReads.sort()).toEqual(expectedRepairReads);

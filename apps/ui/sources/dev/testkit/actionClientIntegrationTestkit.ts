@@ -1,5 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
-import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowStepExecutionSelectionSchema, type WorkflowDefinitionV1, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { expect, vi } from 'vitest';
 import { Modal } from '@/modal';
@@ -116,6 +116,35 @@ export const captureUiSavedSecretUpdate: typeof import('./actionClientIntegratio
     };
 
 export { mountUiWorkflowActionCatalog, readUiBundledClaudeDeclaration } from './workflowAuthoringIntegrationTestkit';
+
+/** Press Workflow Start through the controller on the restored Person's UI Account. */
+export async function pressUiWorkflowStart({
+    definition,
+    definitionId,
+    ...request
+}: Omit<import('@/components/workflows/run/useWorkflowRunNowController').WorkflowRunNowRequest, 'source' | 'reviewedDefinition'> & Readonly<{
+    definition: WorkflowDefinitionV1;
+    definitionId: string;
+}>) {
+    const [{ act, renderHook }, { useWorkflowRunNowController }, { toWorkflowRunDefinition }, { ModalProvider }] = await Promise.all([
+        import('./hooks/renderHook'),
+        import('@/components/workflows/run/useWorkflowRunNowController'),
+        import('@/sync/domains/workflows/workflowAuthoring'),
+        import('@/modal'),
+    ]);
+    const mounted = await renderHook(() => useWorkflowRunNowController(), { wrapper: ModalProvider });
+    try {
+        let run!: Awaited<ReturnType<ReturnType<typeof useWorkflowRunNowController>['runNow']>>;
+        await act(async () => {
+            run = await mounted.getCurrent().runNow({
+                ...request,
+                source: { kind: 'inline', sourceArtifactId: definitionId, definition: toWorkflowRunDefinition(definition) },
+                reviewedDefinition: definition,
+            });
+        });
+        return { run, refusal: mounted.getCurrent().refusal };
+    } finally { await mounted.unmount(); }
+}
 
 type ModelRow = Readonly<{ disabled: boolean; selected: boolean }>;
 
@@ -422,6 +451,73 @@ export async function createUiTeamSharedSecretReference(teamId: string,
     return { resourceRef: shared.resourceRef, revision: shared.revision };
 }
 
+/** Supplies a vendor sign-in through the App's credential persistence owner. */
+export const saveUiConnectedAccountCredential: typeof import('./actionClientIntegrationTestkit.d.mts').saveUiConnectedAccountCredential =
+    async (ref, authenticationModeId, payload) => {
+        const [{ captureLazyActionAccountContext }, { createUiConnectedAccountCredentialPersistence }] = await Promise.all([
+            import('@/sync/ops/actions/actionAccountContext'),
+            import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence'),
+        ]);
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('The App is signed out');
+        const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+        try {
+            const persistence = createUiConnectedAccountCredentialPersistence(account);
+            await persistence.mutateCredential({
+                ref, authenticationModeId, expectedCredentialRevision: null, metadata: { scopes: [] },
+                content: await persistence.content.seal('credential', undefined, payload),
+            });
+        } finally {
+            account.dispose();
+        }
+    };
+
+/** Presses the account choice on the open Session using the composer's loan and settlement operations. */
+export const pickUiGuestSessionConnectedAccount: typeof import('./actionClientIntegrationTestkit.d.mts').pickUiGuestSessionConnectedAccount =
+    async (input, execute) => {
+        const [ownerMetadataView, { preparePickedSessionConnectedAccount },
+            { settleGuestSessionConnectedServiceAuthSwitch }, { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 },
+            { ConnectedServiceBindingsV2IngressSchema }, { parseQualifiedPluginContributionKey }] = await Promise.all([
+            import('@/sync/domains/session/readSessionOwnerMetadataView'),
+            import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts'),
+            import('@/sync/ops/connectedServices/sessionAuthSwitch'),
+            import('@happier-dev/protocol/actions/actionIds'),
+            import('@happier-dev/protocol/connect/connected-service-bindings'),
+            import('@happier-dev/protocol/plugins/contribution-identity'),
+        ]);
+        const scope = captureActiveServerAccountScopeLifetime();
+        if (!scope) throw new Error('The guest App is signed out');
+        const { serverId } = scope.scope;
+        const { sessionId, machineId, routing } = input;
+        const sync = getSyncSingleton();
+        await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
+        const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId, serverId);
+        if (!session) throw new Error('The retained Session is missing from the guest App');
+
+        const bindings = ConnectedServiceBindingsV2IngressSchema.parse(routing.bindings);
+        const selected = routing.selectedServiceId;
+        const service = selected && parseQualifiedPluginContributionKey(selected);
+        const selection = selected ? bindings.bindingsByServiceId[selected] : undefined;
+        if (!service || selection?.source !== 'connected' || selection.selection !== 'profile') {
+            throw new Error('The guest must pick a connected account');
+        }
+        const refusal = await preparePickedSessionConnectedAccount({
+            scope: scope.scope, sessionId, encryptionMode: session.encryptionMode, start: session[ownerMetadataView.SESSION_OWNER_METADATA_PROJECTION],
+            pick: { machineId, ref: { service, accountId: selection.profileId } },
+        });
+        if (refusal) throw new Error(`The App could not lend the chosen account (${refusal.errorCode})`);
+        const result = await execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, input, { defaultSessionId: sessionId });
+        const receipt = await settleGuestSessionConnectedServiceAuthSwitch(result, {
+            bindings,
+            writeOwnerMetadata: update => sync.patchSessionMetadataWithRetry(sessionId, update, { accountLifetime: scope, serverId }),
+        });
+        if (!receipt.ok) {
+            const phase = result.ok ? 'save the account choice in the Session' : 'apply the account choice on the computer';
+            throw new Error(`The App could not ${phase} (${receipt.errorCode})`);
+        }
+        return receipt;
+    };
+
 /** Real UI client for cross-app journeys, including the App's Home/Account lifecycle. */
 export async function connectUiActionClient(params: Readonly<{ serverUrl: string; publicEndpoint?: string; addressAnchorUrl?: string; credentials: AuthCredentials;
     /** A Person client mounts this lifecycle in its existing AppShell instead. */
@@ -549,15 +645,21 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
             /** The person opens the Session; the App reads its conversation wherever that is kept. */
             async openSession(sessionId: string) {
                 const sync = getSyncSingleton();
-                const { readHydratedRouteSnapshot } = await import('@/hooks/session/routeHydrationSnapshot');
-                let visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
-                // The page can use a newer snapshot, or the person can retry a read superseded by Sync.
-                if (visible.kind === 'awaiting_push' && !readHydratedRouteSnapshot(sessionId, serverId)) {
-                    visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
-                }
-                if (visible.kind !== 'available'
-                    && !(visible.kind === 'awaiting_push' && readHydratedRouteSnapshot(sessionId, serverId))) {
-                    throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                const [{ renderHook }, { useReadSessionRouteHydration }] = await Promise.all([
+                    import('./hooks/renderHook'),
+                    import('@/hooks/session/useHydrateSessionForRoute'),
+                ]);
+                const route = await renderHook(() => useReadSessionRouteHydration(
+                    sessionId, 'TestSessionRoute.ensureSessionVisible', { serverId },
+                ));
+                try {
+                    const visible = await waitForTestEvent(route.subscribe, route.getCurrent,
+                        state => state.kind === 'available' || state.kind === 'missing');
+                    if (visible.kind === 'missing') {
+                        throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                    }
+                } finally {
+                    await route.unmount();
                 }
                 // As the page does: only a Session on the screen gets its whole conversation read.
                 const { markSessionSurfaceHidden, markSessionSurfaceVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
@@ -588,6 +690,50 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { state, actionRequiredReason } = getSessionStatus(session);
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
+                    },
+                    readPending: async () => {
+                        const accountLifetime = captureActiveServerAccountScopeLifetime();
+                        if (!accountLifetime) throw new Error('The opened Session has no signed-in Account');
+                        await sync.fetchPendingMessages(sessionId, undefined, undefined, { reason: 'session_open', accountLifetime });
+                    },
+                    keptAnswerId: async (request: Readonly<{ id: string; turnId?: string; createdAt: number }>) => {
+                        const { readWaitingSessionAnswerMessage } = await import('@/sync/engine/pending/readWaitingSessionAnswer');
+                        const queue = storage.getState().sessionPending[sessionId]?.messages;
+                        return readWaitingSessionAnswerMessage(queue, request, getActiveServerAccountScope())?.localId ?? null;
+                    },
+                    /** The real question card on the reopened App's transcript. */
+                    renderKeptAnswer: async (request: Readonly<{ id: string; turnId?: string; createdAt: number }>) => {
+                        const [
+                            { createElement }, { renderScreen }, { AppPaneProvider }, { InjectedAuthProvider },
+                            { AppSessionTranscriptSourceProvider }, { SessionViewerSourceAccountScopeProvider }, { AskUserQuestionView },
+                        ] = await Promise.all([
+                            import('react'), import('./render/renderScreen'), import('@/components/appShell/panes/AppPaneProvider'),
+                            import('@/auth/context/AuthContext'),
+                            import('@/components/sessions/transcript/source/appSessionTranscriptSource'),
+                            import('@/components/sessions/viewer/SessionViewerSourceAccountScope'),
+                            import('@/components/tools/renderers/workflow/AskUserQuestionView'),
+                        ]);
+                        const state = storage.getState();
+                        const session = state.sessions[sessionId];
+                        if (!session) throw new Error('The opened Session left the App');
+                        const messagesById = state.sessionMessages[sessionId]?.messagesById ?? {};
+                        const tool = Object.values(messagesById).find(message => message.kind === 'tool-call'
+                            && (message.tool.permission?.id === request.id || message.tool.id === request.id));
+                        if (tool?.kind !== 'tool-call') throw new Error('The reopened transcript has no question for the kept answer');
+                        const card = createElement(AskUserQuestionView, {
+                            tool: tool.tool, messageId: tool.id, sessionId, serverId, metadata: session.metadata, messages: tool.children,
+                        });
+                        const page = createElement(SessionViewerSourceAccountScopeProvider, {
+                            accountLifetime: captureActiveServerAccountScopeLifetime(),
+                            children: createElement(AppSessionTranscriptSourceProvider, { sessionId, serverId, children: card }),
+                        });
+                        const app = createElement(AppPaneProvider, { children: page });
+                        const screen = await renderScreen(createElement(InjectedAuthProvider, { credentials: params.credentials, children: app }));
+                        try {
+                            return { text: screen.getTextContent(), waiting: screen.findHostByTestId('ask-user-question.answer-waiting') !== null };
+                        } finally {
+                            await screen.unmount();
+                        }
                     },
                     /** The chosen answer shown on the exact question's settled transcript card. */
                     settledQuestion: async (request: Readonly<{ id: string; createdAt: number }>) => {
@@ -709,6 +855,17 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 const scope = getActiveServerAccountScope();
                 if (!scope || scope.serverId !== serverId) throw new Error('Voice requires the signed-in Home Account');
                 return new DaemonVoiceAgentClient(scope);
+            },
+            async openSessionPresetCatalog(presetId: string): Promise<string | null> {
+                const scope = getActiveServerAccountScope();
+                if (!scope || scope.serverId !== serverId) throw new Error('Preset catalog requires the signed-in Home Account');
+                const [{ refreshProfileCatalog }, { getProfileCatalogSnapshot }, { readSessionPresetName }] = await Promise.all([
+                    import('@/sync/engine/settings/profileCatalogEngine'),
+                    import('@/sync/store/settings/profileCatalogSnapshot'),
+                    import('@/sync/store/useAiLaunchProfiles'),
+                ]);
+                await refreshProfileCatalog(scope);
+                return readSessionPresetName(getProfileCatalogSnapshot(scope), presetId);
             },
             isAccountReady: () => Boolean(getActiveServerAccountScope()),
             async waitForConnectedAccountProfile(ref: QualifiedConnectedAccountRef): Promise<void> {

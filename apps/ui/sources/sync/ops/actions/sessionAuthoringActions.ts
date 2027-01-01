@@ -1,7 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SessionAuthoringOpenResultV1Schema, type SessionAuthoringOpenResultV1, type SessionAuthoringOpenV1 } from '@happier-dev/protocol/plugins/ui';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { log } from '@/log';
 
 /** A mounted caller supplies the existing approval/result-custody owner. */
 export type MountedAuthoringActionExecute = (actionId: ActionId, input: unknown,
@@ -43,7 +45,12 @@ export async function openSessionAuthoringAction(input: SessionAuthoringOpenV1,
     }
     if (!current()) return { kind: 'stale', reason: 'host_retired' };
     const outcome = readOutcome(result);
-    await presentOutcome(outcome, result, lifetime);
+    try {
+        await presentOutcome(outcome, result, lifetime);
+    } catch {
+        // A failed notice or approval presentation cannot replace the Action's settled result.
+        log.log('[session-authoring] Outcome presentation failed (presentation_failed).');
+    }
     return outcome;
 }
 
@@ -54,7 +61,7 @@ function readErrorCode(error: unknown): string {
 
 function readOutcome(result: ActionExecuteResult): SessionAuthoringOpenOutcome {
     // A created approval request arrives as a receipt or inside the approval_required refusal.
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.ok ? result.result : result.details);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.ok ? result.result : result.details);
     if (approval.success) return { kind: 'approvalPending', artifactId: approval.data.artifactId };
     if (!result.ok) return result.errorCode === 'cancelled'
         ? { kind: 'unavailable', reason: 'aborted' } : { kind: 'refused', errorCode: result.errorCode };

@@ -13,6 +13,7 @@ import type {
   HostPerson,
 } from '@happier-dev/plugin-ui/hostApi';
 
+import { endPersonTaskOfferAccess, type AccessKept } from '@/components/sessions/stayInCharge/personTaskOffer';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import type {
   SessionAccessCandidateRowModel,
@@ -20,8 +21,9 @@ import type {
 } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
-import { failureCode, presentTaskShareFailure } from '@/components/sharing/tasks/useTaskShareController';
+import { failureCode, presentTaskShareFailure } from '@/components/sharing/tasks/taskShareFailure';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -31,6 +33,7 @@ const NO_OPERATIONS: Readonly<
 > = Object.freeze({});
 const NO_TEAMS = Object.freeze([]);
 const ACCOUNT_ONLY = Object.freeze(['account'] as const);
+const NO_PEOPLE: readonly HostPerson[] = [];
 const NO_ROWS: readonly SessionAccessCandidateRowModel[] = Object.freeze([]);
 
 function person(
@@ -48,7 +51,7 @@ function person(
   };
 }
 
-type TaskRosterGrant = Pick<TaskAccessGrantRowV1, 'accessLevel' | 'readiness'>;
+type TaskRosterGrant = Pick<TaskAccessGrantRowV1, 'accessLevel' | 'readiness'> & Partial<Pick<TaskAccessGrantRowV1, 'display'>>;
 
 type TaskRoster = Readonly<{
   key: string;
@@ -82,26 +85,34 @@ function useTaskReadinessNotes(
   const { taskId, ownerAccountId, opened = 0 } = task ?? {};
   const key = JSON.stringify([serverId, accountId, ownerAccountId, taskId, opened]);
   const [read, setRead] = React.useState<TaskRoster | null>(null);
+  const [answered, setAnswered] = React.useState<string | null>(null);
   const [execute] = React.useState(() => createFrontDoorActionExecute());
   const context = React.useMemo(() => ({ surface: 'ui' as const, serverId, expectedAccountId: accountId }), [serverId, accountId]);
+  const readRoster = React.useCallback(async (): Promise<TaskRoster | null> => {
+    if (taskId === undefined || ownerAccountId === undefined) return null;
+    const result = await execute('tasks.internal.grants', { taskId, ownerAccountId }, context).catch(() => null);
+    const parsed = result?.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
+    if (!parsed?.success || parsed.data.status !== 'access' || parsed.data.access === null
+      || parsed.data.taskId !== taskId || parsed.data.ownerAccountId !== ownerAccountId) return null;
+    const { access, grants } = parsed.data;
+    const accounts = new Map<string, TaskRosterGrant>();
+    let hasGroupAudience = false;
+    for (const grant of grants) {
+      if (grant.principal.kind === 'account') accounts.set(grant.principal.accountId, grant);
+      else hasGroupAudience = true;
+    }
+    return { key, access, accounts, hasGroupAudience };
+  }, [context, execute, key, ownerAccountId, taskId]);
   React.useEffect(() => {
-    if (opened === 0 || taskId === undefined || ownerAccountId === undefined) return undefined;
+    if (opened === 0) return undefined;
     let shown = true;
-    void execute('tasks.internal.grants', { taskId, ownerAccountId }, context).then((result) => {
-      const parsed = result.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
-      if (!shown || !parsed?.success || parsed.data.status !== 'access' || parsed.data.access === null
-        || parsed.data.taskId !== taskId || parsed.data.ownerAccountId !== ownerAccountId) return;
-      const { access, grants } = parsed.data;
-      const accounts = new Map<string, TaskRosterGrant>();
-      let hasGroupAudience = false;
-      for (const grant of grants) {
-        if (grant.principal.kind === 'account') accounts.set(grant.principal.accountId, grant);
-        else hasGroupAudience = true;
-      }
-      setRead({ key, access, accounts, hasGroupAudience });
-    }, () => {});
+    void readRoster().then((next) => {
+      if (!shown) return;
+      if (next) setRead(next);
+      setAnswered(key);
+    });
     return () => { shown = false; };
-  }, [context, execute, key, opened, ownerAccountId, taskId]);
+  }, [key, opened, readRoster]);
 
   const roster = read?.key === key ? read : null;
   const current = React.useRef(roster);
@@ -109,6 +120,11 @@ function useTaskReadinessNotes(
     current.current = roster;
     return () => { current.current = null; };
   }, [roster]);
+  const readTaskAccessNote = React.useCallback(async (recipient: string) => {
+    const latest = await readRoster();
+    if (latest && current.current?.key === key) setRead(latest);
+    return readinessNote(latest?.accounts.get(recipient));
+  }, [key, readRoster]);
   const giveTask = React.useCallback(async (recipient: string): Promise<string | null> => {
     const admitted = current.current;
     if (taskId === undefined || ownerAccountId === undefined || admitted?.key !== key
@@ -133,11 +149,21 @@ function useTaskReadinessNotes(
     const ask = asked?.ok ? InternalTaskMutationOutputSchema.safeParse(asked.result) : null;
     if (ask?.success && ask.data.status === 'applied') return null;
     const code = failureCode(asked, ask?.success ? ask.data : null);
-    const latest = current.current;
-    const note = code === 'task_share_required' && latest?.key === key ? readinessNote(latest.accounts.get(recipient)) : undefined;
+    // The access was given. Only the Home knows why they still can't open the Task.
+    const note = code === 'task_share_required' ? await readTaskAccessNote(recipient) : undefined;
     return note ?? presentTaskShareFailure(code).message;
-  }, [context, execute, key, ownerAccountId, scope, taskId]);
-  return { roster, giveTask };
+  }, [context, execute, key, ownerAccountId, readTaskAccessNote, scope, taskId]);
+  const endTaskOfferAccess = React.useCallback(async (entry: AccessKept) => {
+    if (taskId === undefined || ownerAccountId === undefined) return null;
+    const person = current.current?.accounts.get(entry.accountId)?.display?.name || resolveUnknownAccountActorName('sentence');
+    const outcome = await endPersonTaskOfferAccess({
+      execute: (action, input) => execute(action, input, context),
+      address: { taskId, ownerAccountId }, scope, ...entry,
+    });
+    return outcome.kind === 'ended' ? null : t('stayInCharge.personStillOpens', { person });
+  }, [context, execute, ownerAccountId, scope, taskId]);
+  const readingAccess = opened > 0 && taskId !== undefined && answered !== key;
+  return { roster, readingAccess, giveTask, readTaskAccessNote, endTaskOfferAccess };
 }
 
 /**
@@ -166,7 +192,7 @@ export function usePluginUiPeopleDirectory(
     principalKinds: ACCOUNT_ONLY,
   });
   const viewerProfile = useShareViewerProfile(scope);
-  const { roster, giveTask: giveCurrentTask } = useTaskReadinessNotes(scope, task);
+  const { roster, readingAccess, giveTask: giveCurrentTask, readTaskAccessNote, endTaskOfferAccess } = useTaskReadinessNotes(scope, task);
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
@@ -179,7 +205,7 @@ export function usePluginUiPeopleDirectory(
   }, [enabled, resolve, query, attempt]);
   const page = directory.accountSearchPage?.query === query ? directory.accountSearchPage : undefined;
   const rows = page?.rows ?? NO_ROWS;
-  const status = !enabled ? 'idle' : page?.failed ? 'failed' : page ? 'ready' : 'loading';
+  const status = !enabled ? 'idle' : page?.failed ? 'failed' : page && !readingAccess ? 'ready' : 'loading';
   const retryAccounts = directory.retry;
   const loadMoreAccounts = directory.loadMore;
   const retry = React.useCallback(() => {
@@ -189,6 +215,8 @@ export function usePluginUiPeopleDirectory(
   const loadMore = React.useCallback(() => loadMoreAccounts('account'), [loadMoreAccounts]);
   const continuationLabel = t(page?.loadingMore ? 'common.loading' : 'common.loadMore');
   const people = React.useMemo(() => {
+    // Nobody can be picked before the picker can say what the person gets.
+    if (readingAccess) return NO_PEOPLE;
     const viewer = person(presentSharePrincipal({
       ref: { kind: 'account', accountId },
       profile: viewerProfile,
@@ -215,7 +243,7 @@ export function usePluginUiPeopleDirectory(
         ? taskAccessLine(roster, candidate.accountId) : undefined;
       return line === undefined ? candidate : { ...candidate, ...line };
     });
-  }, [accountId, query, roster, rows, task?.ownerAccountId, viewerProfile]);
+  }, [accountId, query, readingAccess, roster, rows, task?.ownerAccountId, viewerProfile]);
   // Everybody this opening told "Gets …": the list moves on (its search closes) before the edit of the pick is saved.
   const rosterKey = roster?.key;
   const told = React.useRef<Readonly<{ key: string | undefined; ids: Set<string> }>>({ key: undefined, ids: new Set() });
@@ -229,9 +257,9 @@ export function usePluginUiPeopleDirectory(
     people,
     retry,
     searchable: true,
-    ...(taskPicker ? { giveTask } : {}),
+    ...(taskPicker ? { giveTask, readTaskAccessNote, endTaskOfferAccess } : {}),
     ...(page?.nextCursor && !page.failed
       ? { continuation: { label: continuationLabel, loading: page.loadingMore === true, load: loadMore } }
       : {}),
-  }), [continuationLabel, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, retry, status, taskPicker]);
+  }), [continuationLabel, endTaskOfferAccess, giveTask, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, readTaskAccessNote, retry, status, taskPicker]);
 }

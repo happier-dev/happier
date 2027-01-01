@@ -1,4 +1,4 @@
-import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { projectTeamCredentialBrokerPersonSource, isSavedDeploymentShareDelivery } from './sourceResolution';
 import { brokerPermissionWithdrawalRowSelect, removeTeamCredentialRecipientRowsInTx } from './privateBrokerRecipient';
 import { deleteTeamCredentialUsageCountersForLimitsInTx } from './teamCredentialUsageCounters';
 import { isDeepStrictEqual } from "node:util";
@@ -268,6 +268,10 @@ async function applyResourceReplacementInTx(
     const nextSource = custodianBlock?.source ?? storedSource.data;
     const nextDeliveryPolicy = custodianBlock?.deliveryPolicy ?? storedDelivery.data.policy;
     const nextPlacement = custodianBlock === undefined ? storedPlacement.placement : custodianBlock.brokerPlacement;
+    if (nextSource.kind === 'saved_secret' && !isSavedDeploymentShareDelivery({
+        teamId: resource.teamId, brokerPlacement: nextPlacement, deliveryPolicy: nextDeliveryPolicy,
+        sessionUsePolicy: replacement.sessionUsePolicy, requestPolicy: replacement.requestPolicy,
+    })) return { ok: false, error: 'invalid_resource_input' };
     const sourceChanged = !isDeepStrictEqual(storedSource.data, nextSource);
     const placementChanged = !isDeepStrictEqual(storedPlacement.placement, nextPlacement);
     const retainsCustodianConsent = !sourceChanged && !placementChanged
@@ -344,7 +348,7 @@ async function applyResourceReplacementInTx(
         existingAccountGrants: input.currentAccountGrants,
         deliveryPolicy: nextDeliveryPolicy,
         brokerPlacement: nextPlacement,
-        hostedBroker: resource.teamId !== null && projectTeamCredentialBrokerAccountSource(source) !== null,
+        hostedBroker: resource.teamId !== null && projectTeamCredentialBrokerPersonSource(source) !== null,
         sessionUsePolicy: replacement.sessionUsePolicy,
         audience: nextAudience,
     });
@@ -758,6 +762,12 @@ export async function updateTeamCredentialResourceInTx(
             && !isDeepStrictEqual(parseJson(resource.requestPolicyJson), requestPolicy);
     }
     const nextDeliveryPolicy = patch.deliveryPolicy ?? storedDelivery.data.policy;
+    const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
+    if (!storedSource.success) return { ok: false, error: 'resource_corrupt' };
+    if (storedSource.data.kind === 'saved_secret' && !isSavedDeploymentShareDelivery({
+        teamId: resource.teamId, brokerPlacement: nextPlacement, deliveryPolicy: nextDeliveryPolicy,
+        sessionUsePolicy, requestPolicy,
+    })) return { ok: false, error: 'invalid_resource_input' };
     const deliveryPolicyChanged = !isDeepStrictEqual(storedDelivery.data.policy, nextDeliveryPolicy);
     if (!withdrawsRouteConsent(storedDelivery.data.policy, nextDeliveryPolicy)) {
         const consent = await authority.requireCustodianConsent();
@@ -856,7 +866,7 @@ export async function updateTeamCredentialResourceInTx(
                 custodianAccountId: resource.custodianAccountId,
                 source: storedSource.data,
             });
-            if (!projectTeamCredentialBrokerAccountSource(currentSource)) return { ok: false, error: "broker_unavailable" };
+            if (!projectTeamCredentialBrokerPersonSource(currentSource)) return { ok: false, error: "broker_unavailable" };
         }
         const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
             custodianAccountId: resource.custodianAccountId,

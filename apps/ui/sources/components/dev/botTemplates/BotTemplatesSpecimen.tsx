@@ -11,6 +11,12 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useSpecimenBotTemplateExecution } from './useSpecimenBotTemplateExecution';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import type { BotTemplateTryModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import { OwnWordsBotDetail } from '@/components/sessions/bots/newBot/OwnWordsBotDetail';
+import { listBundledBotTemplates, readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
+import { BotSetupView } from '@/components/sessions/bots/templates/BotSetupInConversationBody';
+import type { BotFinishSetupState } from '@/components/sessions/bots/templates/BotTemplateFinishSetup';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { BotTemplateDraftCard } from '@/components/sessions/bots/templates/BotTemplateDraftCard';
 import { BotTemplateEditorBody } from '@/components/sessions/bots/templates/BotTemplateEditor';
 import { openSpecimenBotDraft } from '@/components/dev/sessions/openSpecimenBotDraft';
@@ -46,7 +52,7 @@ const DRAFT_TOOL: ToolCall = {
 
 /**
  * Dev-only: the Bot template surfaces through their real components on the round-2 lab's content,
- * for side-by-side lab comparison without an Agent turn. `?frame=card|pane|page|preview|preview-pet|page-pet|pet-offer|refused-not_found|refused-no_access|refused-plain_account|info|update|update-conflict|update-done|saved-skill`.
+ * for side-by-side lab comparison without an Agent turn. `?frame=card|pane|page|preview|preview-pet|page-pet|pet-offer|refused-not_found|refused-no_access|refused-plain_account|info|update|update-conflict|update-done|saved-skill|own-words|own-words-failed|own-words-interrupted|own-words-nobody|setup-partly-on`.
  * Never linked from product surfaces; nothing here writes.
  */
 export function BotTemplatesSpecimen(
@@ -56,6 +62,8 @@ export function BotTemplatesSpecimen(
   const frame = props.frame ?? 'card';
   if (frame === 'pane' || frame === 'page')
     return <EditorFrame serverId={serverId} presentation={frame} />;
+  if (frame.startsWith('own-words')) return <OwnWordsFrame key={frame} frame={frame} />;
+  if (frame === 'setup-partly-on') return <SetupPartlyOnFrame serverId={serverId} />;
   if (frame === 'preview') return <PreviewFrame serverId={serverId} />;
   // PET-SHARE: a template carrying Milo as a bundled package (its Copy shows "Pet: Milo"), and a shared Bot's offer.
   if (frame === 'preview-pet') return <PetPreviewFrame serverId={serverId} />;
@@ -114,6 +122,59 @@ export function BotTemplatesSpecimen(
       <View style={styles.column}>
         <BotTemplateDraftCard tool={DRAFT_TOOL} />
       </View>
+    </ScrollView>
+  );
+}
+
+/** New Bot in the person's own words: asked once and answered here, refused, left without an answer, or with no computer to ask. */
+const USAGE_LIMIT: Extract<BotTemplateTryModel['state'], { kind: 'failed' }>['error'] = { code: 'usage_limit', runtimeIssueV1: {
+  v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 2,
+  usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } } };
+
+function OwnWordsFrame({ frame }: Readonly<{ frame: string }>) {
+  const words = 'Answer our customers’ questions';
+  const [state, setState] = React.useState<BotTemplateTryModel['state']>(frame === 'own-words-interrupted'
+    ? { kind: 'interrupted', question: 'Where is order 2481?', reason: 'app_closed' } : { kind: 'idle' });
+  const asked = state.kind === 'asking' ? state.question : null;
+  React.useEffect(() => {
+    if (asked === null) return;
+    const answering = setTimeout(() => setState(frame === 'own-words-failed' ? { kind: 'failed', question: asked, error: USAGE_LIMIT }
+      : { kind: 'answered', question: asked, answer: 'I’d look into that with what you gave me, and show you what I find.' }), 900);
+    return () => clearTimeout(answering);
+  }, [asked, frame]);
+  return <OwnWordsBotDetail words={words} name="Customer questions" face={{ seed: 'own-words' }} onMake={openSpecimenBotDraft}
+    {...(frame === 'own-words-nobody' ? {} : { tryIt: { agentName: 'Claude', state, ask: question => setState({ kind: 'asking', question }) } })} />;
+}
+
+/** A kept Bot whose schedule is refused on the first **Turn on** (Partly on) and is on after the second. */
+function SetupPartlyOnFrame({ serverId }: Readonly<{ serverId: string }>) {
+  const [on, setOn] = React.useState(false);
+  const [asked, setAsked] = React.useState<readonly string[]>([]);
+  const onAsked = React.useCallback((key: string) => setAsked([key]), []);
+  const refused = React.useRef(false);
+  const [nextRunAt] = React.useState(() => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(8, 0, 0, 0); return at.getTime(); });
+  const need = React.useMemo(() => {
+    const { source } = listBundledBotTemplates().find(entry => entry.source.contributionId === 'morning-summary')!;
+    return readBundledBotTemplate(source)!.release.content.pausedWorkflows!.find(workflow => workflow.kind === 'inline')!;
+  }, []);
+  if (need.kind !== 'inline' || need.trigger.kind !== 'schedule') return null;
+  const address = { serverId, sessionId: 'specimen-morning-summary' };
+  const step: BotFinishSetupState['steps'][number] = {
+    kind: 'starterAutomation', key: need.key, need, templateId: 'morning-summary', schedule: need.trigger.schedule, nextRunAt,
+    status: on ? 'complete' : 'open', open: () => {}, later: async () => {},
+    turnOn: async () => {
+      if (!refused.current) {
+        refused.current = true;
+        return { kind: 'refused', failure: new WorkflowActionError({ message: '', rawCode: 'target_unavailable' }) };
+      }
+      setOn(true);
+      return { kind: 'written', result: {} as never };
+    },
+  };
+  return (
+    <ScrollView contentContainerStyle={styles.transcript}>
+      <BotSetupView {...address} working={false} asked={asked} onAsked={onAsked}
+        state={{ address, template: { status: 'ready' }, nativeRequests: { status: 'ready' }, steps: [step], open: on ? [] : [step] }} />
     </ScrollView>
   );
 }

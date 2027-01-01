@@ -92,6 +92,7 @@ export type WorkflowSentenceViewProps = Readonly<{
   testIDPrefix: string;
 }>;
 
+const readConversation = (draft: WorkflowEditorDraft) => draft.defaults.conversation;
 const readBlocks = (draft: WorkflowEditorDraft) => draft.blocks;
 const readDefaultAgent = (draft: WorkflowEditorDraft) =>
   draft.defaults.agentTarget;
@@ -182,6 +183,7 @@ export function WorkflowSentenceView(
           <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
             <WorkflowSentencePlace
               {...props.place}
+              draftStore={props.draftStore}
               testIDPrefix={props.testIDPrefix}
             />
           </WorkflowMachinePresetReviewProvider>
@@ -251,8 +253,9 @@ export function WorkflowSentenceView(
  */
 const WorkflowSentencePlace = React.memo(function WorkflowSentencePlace(
   props: WorkflowSentenceViewProps['place'] &
-    Readonly<{ testIDPrefix: string }>,
+    Readonly<{ draftStore: WorkflowEditorDraftStore; testIDPrefix: string }>,
 ) {
+  const conversation = useWorkflowEditorSelector(props.draftStore, readConversation);
   const renderChip = React.useCallback(
     (chip: SessionPlacementChipTrigger) => (
       <WorkflowSentenceUnit
@@ -273,7 +276,8 @@ const WorkflowSentencePlace = React.memo(function WorkflowSentencePlace(
           kind={chip.value === null ? 'placeholder' : 'option'}
           icon={chip.field === 'machine' ? 'laptop' : 'folder'}
           // A folder path reads in the code face; a named folder ("Home folder") is words (WF-ACCEPT-1118B item 10).
-          mono={chip.field === 'folder' && chip.value !== null && chip.value !== t('workspacePresentation.homeFolder')}
+          mono={chip.field === 'folder' && chip.value !== null && chip.value !== t('workspacePresentation.homeFolder')
+            && chip.value !== t('newSession.folder.containerProjectFolder')}
           title={chip.title}
           label={
             chip.value ??
@@ -298,6 +302,7 @@ const WorkflowSentencePlace = React.memo(function WorkflowSentencePlace(
       presentation="sentence"
       renderChip={renderChip}
       target={props.target}
+      conversation={conversation}
       machineName={props.machineName}
       {...(props.machines === undefined ? (props.onChange !== undefined ? { machineEditable: true } : {}) : { machines: props.machines })}
       {...(props.onChange === undefined ? {} : { onChange: props.onChange })}

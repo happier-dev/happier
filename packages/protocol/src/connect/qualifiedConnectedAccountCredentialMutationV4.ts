@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -87,8 +88,8 @@ export const QualifiedConnectedAccountCredentialWriteV4Schema = lazyZodSchema(()
 ]));
 
 export const QualifiedConnectedAccountCredentialMutationSuccessV4Schema =
-  lazyZodSchema(() => z.strictObject({
+  createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
     success: z.literal(true),
     credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
     configurationRevision: z.nullable(RevisionSchema),
-  }));
+  })));

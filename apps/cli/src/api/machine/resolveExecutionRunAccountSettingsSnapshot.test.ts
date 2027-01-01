@@ -43,6 +43,8 @@ import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatch
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
+import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 
 // Load the publication policy before replacing its filesystem boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -182,7 +184,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             machineAccess: { custodianAccountId: 'custodian', role: 'manage' }, accountSettings: { preferredLanguage: 'fr' } });
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
             settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey({ token: 'custodian', encryption: null }) });
+            scopeKey: resolveAccountSettingsScopeKey({ token: 'custodian' }) });
         const incumbent = getActiveAccountSettingsSnapshot();
         const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine',
             serverHttpBaseUrl: 'https://session-home.test', readCredentials: async () => null,
@@ -700,6 +702,28 @@ describe('Machine Execution Run owner account snapshot', () => {
                 } else {
                     expect(capture.read.readScopedRunProvider).toBeUndefined();
                 }
+                if (actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
+                    const openTeamBinding = vi.fn(async () => { throw new SessionTeamCredentialLaunchUnavailableError(); });
+                    const prepareTeamCredentialProviderBinding = createDetachedRunTeamCredentialProviderBindingPreparer(
+                        openTeamBinding, () => machineId);
+                    const startTeamReview = () => prepareExecutionRunRuntimeProviderLaunch({
+                        scope: 'detached', runId: 'new-round-run', agentId: 'codex', machineId,
+                        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                        teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'revoked-offer',
+                            expectedResourceRevision: 1, agentTargetKey: selection.agentTargetKey, modelId: 'review-model',
+                            deliveryMode: 'brokered' },
+                        connectedServices: null, happyHomeDir: f.directory, resolveAccountSettingsSnapshot: capture.read,
+                        prepareTeamCredentialProviderBinding,
+                    });
+                    await expect(startTeamReview()).rejects.toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
+                    expect(openTeamBinding).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        consumer: { kind: 'execution_run', executionRunId: 'new-round-run' },
+                        providerSettingsOperationContext: expect.objectContaining({
+                            credentials: expect.objectContaining({ token: requester.token }),
+                            serverHttpBaseUrl,
+                        }),
+                    }));
+                }
                 expect(requesterSettingsReads).toBe(0);
                 expect(readInstalledCredentials).not.toHaveBeenCalled();
                 installedCurrent = false;
@@ -941,7 +965,7 @@ describe('Machine Execution Run owner account snapshot', () => {
     });
     it('publishes demanded MCP rows in the captured invocation holder without retargeting the focused Account', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 99,
-            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account', encryption: null }) });
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account' }) });
         const incumbent = getActiveAccountSettingsSnapshot();
         captureHomeReads();
         let current = true;
@@ -967,7 +991,7 @@ describe('Machine Execution Run owner account snapshot', () => {
     it('admits only selected MCP shared-secret references through the owner Home before materializing', async () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
             settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account', encryption: null }) });
+            scopeKey: resolveAccountSettingsScopeKey({ token: 'focused-other-account' }) });
         const incumbent = getActiveAccountSettingsSnapshot();
         captureHomeReads(undefined, true);
         const features = FeaturesResponseSchema.parse({ features: { teams: { enabled: true, credentialResources: { enabled: true } } }, capabilities: {} });

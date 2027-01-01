@@ -1,6 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
 import { SessionFollowActionInputSchemasV1, SessionFollowActionOutputSchemasV1 } from '../../sessions/follow/actions.js';
 import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, type SessionAutoFollowPreferencesV1 } from '../../sessions/follow/accountFollow.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { SettingDomainValueV1 as SettingValue, SettingsOwnerActionExecuteV1 as SettingsOwnerActionExecute } from './settingsOwnerActions.js';
 
@@ -15,7 +15,7 @@ export async function executeSessionAutoFollowSetting(input: Readonly<{
     const read = await input.execute({ actionId: 'follow.preferences.get', input: {}, context: input.context });
     if (!input.isCurrent()) return refuse('setting_not_bound');
     if (!read.ok) return read;
-    const readApproval = ActionApprovalRequestCreatedResultSchema.safeParse(read.result);
+    const readApproval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(read.result);
     if (readApproval.success) return readApproval.data;
     const current = SessionFollowActionOutputSchemasV1['follow.preferences.get'].safeParse(read.result);
     if (!current.success) return refuse('setting_value_unavailable');
@@ -34,7 +34,7 @@ export async function executeSessionAutoFollowSetting(input: Readonly<{
         context: input.context });
     if (!input.isCurrent()) return refuse('setting_not_bound');
     if (!result.ok) return result;
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) return approval.data;
     const updated = SessionFollowActionOutputSchemasV1['follow.preferences.set'].safeParse(result.result);
     return updated.success ? { anchor: input.anchor, value: value(updated.data) } : refuse('setting_value_unavailable');

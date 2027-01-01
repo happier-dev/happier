@@ -119,24 +119,41 @@ export function applySessionModePermissionCeiling(
   return resolved.ok ? resolved.effectiveMode : permissionMode;
 }
 
+/** The native mode id that the Agent declares to have Plan semantics. */
+export function resolveSessionPlanModeId(
+  agentId: string,
+  descriptor?: AgentSessionModeDescriptor | null,
+): string | null {
+  const resolved = descriptor === undefined
+    ? getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId))
+    : descriptor;
+  return resolved?.planModeId ?? null;
+}
+
 export function resolveSessionModeKind(
   metadata: SessionMetadata | null | undefined,
   readDescriptor?: (agentId: string) => AgentSessionModeDescriptor | null | undefined,
+  phase: 'current' | 'after-plan' = 'current',
 ): SessionModeKind | null {
   if (!metadata) return null;
   const intent = readAcpSessionModeIntentFromMetadata(metadata);
-  const observed = readSessionModesMetadataLocal(metadata);
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
   if (!agentId) return null;
   const routingId = normalizeBundledAgentRoutingId(agentId);
   const retained = readDescriptor?.(routingId);
   const descriptor = retained === undefined ? getAgentSessionModeDescriptor(routingId) : retained;
-  if (intent?.modeId === 'ask-first' && descriptor?.source === 'provider-native' && descriptor.semantics === 'agent-modes') {
+  const planModeId = resolveSessionPlanModeId(routingId, descriptor);
+  // Start uses the mode the saved Plan displaced. An observed Plan has no saved resume mode.
+  const modeId = phase === 'after-plan' && planModeId && intent?.modeId === planModeId
+    ? intent.resumeModeId
+    : intent?.modeId;
+  if (modeId === 'ask-first' && descriptor?.source === 'provider-native' && descriptor.semantics === 'agent-modes') {
     return 'ask-first';
   }
-  const planModeId = descriptor?.planModeId;
   if (!planModeId) return null;
-  if (intent?.modeId === planModeId) return 'plan';
+  if (modeId === planModeId) return 'plan';
+  if (phase === 'after-plan') return null;
+  const observed = readSessionModesMetadataLocal(metadata);
   // The Agent can enter Plan by itself after a mode was chosen here. Only its later report counts, and a
   // report that it left Plan never ends a chosen Plan.
   return observed?.currentModeId === planModeId && areSameAgentRoutingIdentity(observed.agentId, agentId)

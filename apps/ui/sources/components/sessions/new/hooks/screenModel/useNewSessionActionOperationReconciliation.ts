@@ -44,10 +44,13 @@ import { actionOperationSelectors } from '@/sync/domains/actionOperations/action
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { matchesManagedCreationRequest, readManagedHomeCreationProgress, usesManagedHomeCreationRow } from '@/components/settings/machines/managed/managedMachineCreation';
 import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
-import { findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
+import { findManualPreparedBotStart, findManualSessionCreation } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, readSessionDraftLaunchCapture } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+
+export { usePreparedBotStartReceipt } from '@/components/sessions/bots/draft/usePreparedBotStartReceipt';
 
 type NewSessionReentryRouter = Readonly<{
     replace(path: unknown, options?: unknown): void;
@@ -74,6 +77,7 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
     requestId: string;
     initialInput: SessionSpawnNewInitialInputDispositionV1 | null;
     capturedFirstTurnText: string | null;
+    firstTurnArrived?: boolean;
     isStillActive: () => boolean;
     isAccountCurrent: () => boolean;
     operation?: QualifiedActionOperation;
@@ -131,6 +135,9 @@ async function settleCreatedNewSessionLaunch(input: Readonly<{
         const shouldPresent = surface?.isPresented();
         // The Home and guest can both report success while draft cleanup waits for storage.
         settlementRequestId.current = requestId;
+        if (draft?.workSuggestion && (accepted || input.firstTurnArrived)) {
+            void settleStartedWorkSuggestion(draft.workSuggestion, { serverId: destinationServerId, sessionId });
+        }
         try {
             if (unchanged) surface?.disableDraftPersistence();
             // Clear the composer's copy before authoring autosave can put it back on a draft with newer text.
@@ -197,8 +204,10 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         : draft?.targetServerId ?? params.draftScope?.serverId;
     const crossHome = Boolean(executionServerId && params.draftScope
         && !areServerProfileIdentifiersEquivalent(executionServerId, params.draftScope.serverId));
-    const acquisition = params.managedMachineAcquisition ?? null;
-    const attemptId = params.requestId ?? acquisition?.requestId ?? null;
+    // A linked Start settles only after the Task Take and first message. The birth operation cannot settle it.
+    const requestId = draft?.reviewHandover ? null : params.requestId;
+    const acquisition = draft?.reviewHandover ? null : params.managedMachineAcquisition ?? null;
+    const attemptId = requestId ?? acquisition?.requestId ?? null;
     const [targetAccount, setTargetAccount] = React.useState<LazyActionAccountContext | null>(null);
     React.useEffect(() => {
         if (!crossHome || !executionServerId || !attemptId || params.localCreationInFlight) { setTargetAccount(null); return; }
@@ -249,8 +258,8 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
             retireManagedAcquisition: id => surfaceState.current.retireManagedAcquisition?.(id),
         };
     }, [crossHome, isDocked, runtime]);
-    const readOperation = () => executionScope && params.requestId
-        ? readManualSessionSpawnOperation(executionScope, params.requestId)
+    const readOperation = () => executionScope && requestId
+        ? readManualSessionSpawnOperation(executionScope, requestId)
         : null;
     const operation = React.useSyncExternalStore(actionOperationStore.subscribe, readOperation, readOperation);
     const handledTerminalOperationIdRef = React.useRef<string | null>(null);
@@ -280,8 +289,9 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
     // A start on a computer that exists tells its outcome itself. Without that word, such as after a reload, the Home is asked.
     // A draft that still has a computer to make gave the one of this request up.
     const askedRequestId = acquisition ? makerIsDone ? acquisition.requestId : null
-        : operation || draft?.managedMachineSelection ? null : params.requestId;
+        : operation || draft?.managedMachineSelection ? null : requestId;
     const settlementRequestId = React.useRef<string | null>(null);
+    const recoversTemplateFirstTurn = Boolean(draft?.botTemplate);
 
     React.useEffect(() => {
         const draftScope = params.draftScope;
@@ -297,28 +307,37 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
         let running = false;
         let wakeReceived = false;
         let sessionId = acquired?.domainRef?.kind === 'managedMachine' ? acquired.domainRef.childSessionId : undefined;
+        let preparedFirstInput = false;
         const reconcile = async () => {
             if (!isStillActive() || settlementRequestId.current === requestId) return;
             if (running) { wakeReceived = true; return; }
             running = true;
             let account: LazyActionAccountContext | null = null;
             try {
-                if (!sessionId) {
+                if (!sessionId || (recoversTemplateFirstTurn && !preparedFirstInput && !acquisition)) {
                     account = await captureLazyActionAccountContext(executionScope.serverId, retired.signal);
                     if (!isStillActive() || account.accountId !== executionScope.accountId) return;
-                    sessionId = await findManualSessionCreation(account, requestId) ?? undefined;
+                    if (recoversTemplateFirstTurn) {
+                        const found = await findManualPreparedBotStart(account, requestId);
+                        if (!found || found.archived || found.resendRequired) return;
+                        sessionId = found.sessionId;
+                        preparedFirstInput = found.admitted;
+                    } else {
+                        sessionId = await findManualSessionCreation(account, requestId) ?? undefined;
+                    }
                     if (!isStillActive()) return;
                 }
                 if (!sessionId) return;
                 // A created Session doesn't say whether it got the message, so its Home is asked.
                 const text = readCapturedNewSessionFirstTurnText({ scope: draftScope, draftId: params.draftId, launchUserAttemptId: requestId });
-                const arrived = await hasManualNewSessionFirstTurnArrived({ sessionId, authorScope: executionScope, requestId });
+                const arrived = await hasManualNewSessionFirstTurnArrived({ sessionId, authorScope: executionScope, requestId,
+                    ...(preparedFirstInput ? { deliveredOnly: true } : {}) });
                 if (!isStillActive()) return;
                 // That computer may still be handing it over, so what it has not said stays on the draft.
                 if ((!acquisition || runtime && !acquired) && !arrived) return;
                 await settleCreatedNewSessionLaunch({ sessionId, destinationServerId: executionScope.serverId, draftScope,
                     draftId: params.draftId, requestId,
-                    initialInput: null, capturedFirstTurnText: arrived ? null : text,
+                    initialInput: null, firstTurnArrived: arrived, capturedFirstTurnText: arrived ? null : text,
                     isStillActive, isAccountCurrent, readSurface: surface, settlementRequestId,
                     ...(acquired ? { operation: qualifyActionOperationSnapshot(executionScope.serverId, acquired) } : {}),
                 });
@@ -341,10 +360,10 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
             retired.abort();
         };
     }, [acquired, acquisition?.requestId, askedRequestId, params.draftId, params.draftScope,
-        params.localCreationInFlight, executionScope, targetAccount, crossHome, ownsRecovery, readSurface, runtime]);
+        params.localCreationInFlight, executionScope, targetAccount, crossHome, ownsRecovery, readSurface, runtime, recoversTemplateFirstTurn]);
 
     React.useLayoutEffect(() => {
-        const attempt = params.requestId ?? params.managedMachineAcquisition?.requestId;
+        const attempt = attemptId;
         if (runtime || !attempt || !params.draftScope || !executionScope) return;
         for (const requestId of [attempt, buildManualSessionCreationKey(attempt)]) {
             actionOperationPresentationCoordinator.register({
@@ -356,7 +375,7 @@ export function useNewSessionLaunchRecovery(params: NewSessionRecoveryParams): b
                 ...(params.recoveryRole === 'surface' ? { readNewSessionRecoverySurface: () => readSurface(executionScope, attempt) } : {}),
             });
         }
-    }, [params.draftId, params.draftScope, params.requestId, params.managedMachineAcquisition?.requestId, params.recoveryRole, executionScope, readSurface, runtime]);
+    }, [params.draftId, params.draftScope, attemptId, params.recoveryRole, executionScope, readSurface, runtime]);
 
     React.useEffect(() => {
         if (

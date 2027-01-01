@@ -120,6 +120,16 @@ describe('one controlled release editor', () => {
     expect(await editor.invoke({ kind: 'setField', field: 'body', value: 'retired' })).toEqual({ status: 'unavailable' });
   });
 
+  it('replaces only the notes of a release that already has a name', async () => {
+    const release = createForgeReleaseV1Fixture({ name: 'My release name', body: 'My notes' });
+    const editor = createReleaseEditorV1({ target: { repository: release.repository, repositoryId: release.repositoryId }, initial: release,
+      invoke: async () => ({ status: 'success', result: { kind: 'value', value: { name: 'v7', body: 'Generated notes' } } }) });
+    await editor.generate();
+    await editor.invoke({ kind: 'applyGenerated', mode: 'replace' });
+    expect(editor.getSnapshot()?.fields).toMatchObject({ name: 'My release name', body: 'Generated notes' });
+    editor.dispose();
+  });
+
   it('preserves unsaved fields across conflict, credentials expiry, uncertain writes and equal refreshes', async () => {
     const release = createForgeReleaseV1Fixture();
     const editor = createReleaseEditorV1({ target: { repository: release.repository, repositoryId: release.repositoryId },

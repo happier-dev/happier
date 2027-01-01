@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import axios from 'axios';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -122,7 +123,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null } as const);
     const people = [sessionPerson, 'contributor'];
     const layouts = people.map(accountId => WidgetAreaLayoutV1Schema.parse({
-      v: 1, surface: { serverId: homeServerIdentityId, accountId, owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start' } },
+      v: 1, surface: { serverId: homeServerIdentityId, accountId, owner: { kind: 'corePage', pageId: 'shared-catalog', area: 'start', layoutId: 'first' } },
       items: [{ kind: 'widget', instance: { v: 1, id: 'selection', definition: { kind: 'builtin', id: 'session_summary' },
         displayName: `${accountId} current widget`, bindings: { private: { kind: 'value', value: 'PRIVATE WIDGET BODY' } } } }],
     }));
@@ -170,7 +171,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       const { pathname } = new URL(request instanceof Request ? request.url : String(request));
       return pathname.startsWith('/v1/features') ? Response.json(FeaturesResponseSchema.parse({
         features: { automations: { enabled: true }, workflows: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeServerIdentityId } },
       })) : await readHome(request, init);
     });
     // The person's own signed admission, as the Machine keeps it for a Run it admitted.
@@ -218,7 +219,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const unexpectedWrite = async () => { throw new Error('Unexpected transcript write'); };
     const environment = { ...process.env };
     const registration = hostedSessionScope.run({
-      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), termination: undefined, sessionId,
+      environment, runtimeConfiguration: new SessionRuntimeConfiguration(environment), startupStop: new AbortController(), termination: undefined, sessionId,
       ...(sessionKind === 'protected' ? { protectedRequesterLaunch: { projection: { accountId: 'guest', serverId, homeServerIdentityId, sessionId, versionFloor: 0 } } } : {}),
     }, () => registerSessionClientRuntimeHandlers({
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} }),
@@ -266,6 +267,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
             waitForHomeConnection: async () => {},
             runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
             releaseUndeliveredInput: () => {},
+            returnInputForPreparation: async () => true,
             readDurableProviderInputAcceptanceV1: async () => 'unknown', dispose() {},
           }),
         },
@@ -301,7 +303,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     }
   });
 
-  it.each(['warm', 'reopened'] as const)('delivers each Workflow Action input’s resolver-free attachments on a %s retained Run', async lifecycle => {
+  it.each(['warm', 'reopened', 'owner-issue', 'foreign-issue'] as const)('dispatches admitted Workflow attachments (%s)', async lifecycle => {
     const { createWorkflowDetachedExecutionRunStepExecutor } = await import('@/daemon/workflows/executionRunStepExecutor');
     const { createWorkflowProducerBinding } = await import('@/daemon/workflows/workflowScopeBinding');
     const { createExecutionRunRpcActionDeps } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
@@ -330,15 +332,25 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         };
       },
     };
+    const issue = lifecycle === 'owner-issue' || lifecycle === 'foreign-issue';
+    const owner = 'workflow-owner';
+    const providerIssueRead = vi.fn(async (request: import('@happier-dev/protocol').ComposerAttachmentResolveRequestV2) => ({
+      attachments: request.attachments.map(({ instanceId }) => ({
+        instanceId, status: 'ready' as const, context: 'Ticket visible to the installed Account.',
+      })),
+    }));
     const plugin = definePlugin({
       id: 'acme.review', version: '1.0.0',
+      ...(issue ? { entrypoints: { daemon: './daemon.mjs' } } : {}),
       composer: { attachments: { comment: {
         title: 'Review', icon: 'chat', cardinality: 'many',
+        ...(issue ? { runtime: { resolveForDispatchV2: providerIssueRead } } : {}),
         value: defineProtocolObject({ comment: defineProtocolString() }, { policy: 'closed' }),
       } } },
     });
     const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
-      plugins: [{ manifest: plugin.manifest, files: {} }], coldStart: true,
+      plugins: [{ manifest: plugin.manifest, files: issue ? { 'daemon.mjs': 'export function activate() {}' } : {},
+        ...(issue ? { instantiateCommittedModule: () => ({ activate: plugin.activate }) } : {}) }], coldStart: true,
     });
     const lease = { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'happier.agent.claude/claude',
       localAgentId: 'claude', occurrenceId: 'workflow-per-input', isCurrent: () => true };
@@ -358,7 +370,8 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     // The existing fixture substitutes the loaded plugin/provider boundary.
     // Both Action dispatch and the detached Run receiver use their real owners.
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(createNativeRuntime);
-    const manager = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: directory, sendAcp: async () => {} });
+    const manager = new ExecutionRunHostBridge({ parentProvider: 'claude', cwd: directory, sendAcp: async () => {},
+      ...(issue ? { runtimeAccountId: owner } : {}) });
     const actionExecutor = createActionExecutor(createExecutionRunRpcActionDeps({
       manager, context: { sessionId: null, cwd: directory }, isExecutionRunsEnabled: () => true,
       policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) },
@@ -367,7 +380,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     type Detached = Extract<Parameters<Step['onInputAccepted']>[0], { kind: 'detached_run' }>;
     const conversation: { basis?: Detached } = {};
     const workspace = { machineId: 'machine-1', directory, checkoutRootPath: directory };
-    const requester = { accountId: 'workflow-owner', serverId: 'test-home', machineId: workspace.machineId, installationId: 'installation-1' };
+    const requester = { accountId: lifecycle === 'foreign-issue' ? 'other-requester' : owner, serverId: 'test-home', machineId: workspace.machineId, installationId: 'installation-1' };
     const execution: Step['execution'] = {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       permissionMode: 'read-only', conversation: { kind: 'shared_run' },
@@ -419,12 +432,24 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     });
     try {
       expect(admitted.registry.composerAttachments?.isDeclared(first.attachment)).toBe(true);
+      if (lifecycle === 'foreign-issue') {
+        const refused = await runStep('first', 'Start with the first attachment', [first]);
+        expect(refused).toMatchObject({ kind: 'failed', code: 'plugin_action_caller_unavailable' });
+        expect(providerIssueRead).not.toHaveBeenCalled();
+        expect(sent).toEqual([]);
+        return;
+      }
       await expect(runStep('first', 'Start with the first attachment', [first])).resolves.toEqual({ kind: 'completed', result: { turn: 1 }, resultEncoding: 'typed' });
+      if (lifecycle === 'owner-issue') {
+        expect(providerIssueRead).toHaveBeenCalledOnce();
+        expect(sent[0]?.input.text).toContain('Ticket visible to the installed Account.');
+        return;
+      }
       await expect(runStep('second', 'Text only', [])).resolves.toEqual({ kind: 'completed', result: { turn: 2 }, resultEncoding: 'typed' });
       if (lifecycle === 'reopened') {
         const retainedRunId = conversation.basis!.runId;
         publish?.({ kind: 'runtime-ended', cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
-        await expect(manager.stop(retainedRunId)).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(manager.stop(retainedRunId)).resolves.toMatchObject({ ok: true }));
         // The Run is gone while the Workflow's admitted provider witness
         // survives. Send must get a real not-found before the Workflow resumes it.
         await expect(manager.deleteForRequest(retainedRunId, requester, undefined)).resolves.toEqual({ success: true });
@@ -687,7 +712,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         expect(markers).toHaveLength(1);
         expect(markers[0]).toMatchObject({ happySessionId: null });
       } else {
-        expect(outcome).toMatchObject({ state: 'outcome_uncertain', reason: 'session_not_selected' });
+        expect(outcome).toMatchObject({ state: 'interrupted', reason: 'session_not_selected' });
         expect(await listExecutionRunMarkers()).toEqual([]);
       }
     } finally { await manager.dispose(); }
@@ -1015,6 +1040,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
         ioMode: 'request_response',
+        workflowRunId: 'workflow-run',
         getPermissionRequestStore: () => storeA as never,
       });
       await vi.waitFor(() => expect(releaseA).toHaveBeenCalledOnce());

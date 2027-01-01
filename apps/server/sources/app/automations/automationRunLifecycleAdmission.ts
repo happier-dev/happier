@@ -471,10 +471,10 @@ export async function prepareWorkflowRunLifecyclePoolSelections({ runId, ...pres
 export async function prepareMachineRunsEndPoolSelections({ machineId, ...presence }: Readonly<{
     machineId: string;
 }> & MachineDaemonPresenceSource): Promise<WorkflowLifecyclePoolSelections> {
-    const runs = await db.automationRun.findMany({ where: { assignments: { some: { machineId } },
-        state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } }, select: { id: true } });
+    const runs = await db.automationRunAssignment.findMany({ where: { machineId,
+        run: { state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] } } }, select: { runId: true } });
     const merged = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
-    for (const { id: runId } of runs) {
+    for (const { runId } of runs) {
         for (const [accountId, selections] of await prepareWorkflowRunLifecyclePoolSelections({ runId, ...presence })) {
             merged.set(accountId, new Map([...merged.get(accountId) ?? [], ...selections]));
         }

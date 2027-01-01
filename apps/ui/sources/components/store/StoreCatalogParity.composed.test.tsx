@@ -17,7 +17,9 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { createNavigationPropMock } from '@/dev/testkit/mocks/reactNavigation';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import type { RegistryKindV1, RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { COMMUNITY_INDEX_HTTP_PATH_V1, COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
+    type RegistryKindV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import type { IModal } from '@/modal';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -154,6 +156,15 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
             if (catalogResponse) return catalogResponse;
             const transported = await transport?.(path, init);
             if (transported) return transported;
+            if (init?.method === 'POST' && path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1) {
+                return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug => {
+                    const listingPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings/${encodeURIComponent(slug)}`;
+                    const listing = routes.get(`GET ${listingPath}`) ?? routes.get(listingPath);
+                    if (!listing || 'select' in listing) return undefined;
+                    const { summary } = CommunityIndexListingReadV1Schema.parse(listing.body);
+                    return { slug, status: 'live', kind: summary.kind, version: summary.version };
+                });
+            }
             const route = routes.get(`${init?.method ?? 'GET'} ${path}`) ?? routes.get(path)
                 ?? routes.get(path.split('?')[0]!);
             if (!route) return null;
@@ -166,6 +177,13 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
         primeServerFeaturesSnapshot({ serverId: fixture.home.id, snapshot: { status: 'ready', features: serverFeatures } });
     }
     await fixture.hydrateAccountSettings();
+    if (kind === 'asset') {
+        // This fixture has no connected Sync. Publish its initially empty asset-pack inventory.
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const state = storage.getState();
+        state.applyArtifacts([], state.artifacts, [ASSET_PACK_ARTIFACT_KIND_V1]);
+    }
     return { sourceId, sourceUrl, serverUrl, serverIdentityId, fixture,
         serve: (handler: NonNullable<typeof transport>) => { transport = handler; },
         answer: (path: string, route: Route) => { routes.set(path, route); } };
@@ -327,6 +345,28 @@ it.each(['delayed', 'refused'] as const)('settles a cold Workflow inventory read
     expect(boundary.list()).toHaveLength(1);
     await returned.pressByTestIdAsync('store.workflow.duplicate');
     await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(2));
+    const earlier = new Set(boundary.list().map(artifact => artifact.id));
+    await returned.pressByTestIdAsync('store.workflow.duplicate');
+    await waitForHomeGovernance(() => expect(boundary.list()).toHaveLength(3));
+    const separate = boundary.list().find(artifact => !earlier.has(artifact.id));
+    await returned.pressByTestIdAsync('store.workflow:primary');
+    expect(onOpen).toHaveBeenLastCalledWith(createWorkflowDefinitionRoute(separate!.id, scope.serverId));
+    expect(boundary.list()).toHaveLength(3);
+
+    if (outcome === 'refused') {
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        await act(async () => {
+            expect(await scopedHomeActionExecutor(scope).confirmed('artifact.delete', { artifactId: separate!.id,
+                expectedRevision: { headerVersion: separate!.headerVersion, bodyVersion: separate!.bodyVersion! },
+            }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        });
+        expect(boundary.list()).toHaveLength(2);
+        expect(storage.getState().artifacts[separate!.id]).toBeUndefined();
+        const fallback = boundary.list().find(artifact => artifact.id !== saved!.id)!;
+        onOpen.mockClear();
+        await returned.pressByTestIdAsync('store.workflow:primary');
+        expect(onOpen).toHaveBeenCalledExactlyOnceWith(createWorkflowDefinitionRoute(fallback.id, scope.serverId));
+    }
 });
 
 it.each([
@@ -1250,13 +1290,13 @@ it.each([
     }
     let reachable = false;
     let checks = 0;
-    serve(async path => {
-        if (path.split('?')[0] !== listingPath) return null;
+    serve(async (path, init) => {
+        if (path !== COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 || init?.method !== 'POST') return null;
         checks += 1;
-        return reachable ? Response.json({ status: 'live',
-            summary: { sourceId, kind: 'prompt', itemId, version: found, title: 'Release review' },
-            markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
-            versions: [{ version: found, changelog: null, createdAt: 1 }] }) : Response.json({ error: 'unavailable' }, { status: 503 });
+        return reachable
+            ? createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                slug === itemId ? { slug, status: 'live', kind: 'prompt', version: found } : undefined)
+            : Response.json({ error: 'unavailable' }, { status: 503 });
     });
     const { t: copy } = await import('@/text');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -1561,6 +1601,10 @@ it.each(['prompt', 'projectSetup', 'role'] as const)('opens a new encrypted %s t
                 const row = rows.find(({ key }) => path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/${key}`);
                 return Response.json(row ? { status: 'present', revision: row.revision, content: row.content } : { status: 'absent' });
             }
+            if (path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && method === 'POST') {
+                return createCommunityIndexUpdatesFixtureResponse(body, slug =>
+                    slug === itemId ? { slug, status: 'live', kind: listingKind, version: String(latest) } : undefined);
+            }
             if (path === listingPath) return Response.json({ status: 'live', summary: summary(String(latest)),
                 markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
                 versions: versions.slice(0, latest).map((_, index) => ({ version: String(index + 1), changelog: null, createdAt: 1 })) });
@@ -1713,6 +1757,10 @@ it.each(['reviewed', 'cold'] as const)('protects the %s listing while its held c
     const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
     const { createArtifactStoreBoundary } = await import('@/dev/testkit/harness/artifactStoreBoundary');
     const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && init?.method === 'POST') {
+            return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                slug === itemId ? { slug, status: 'live', kind: 'prompt', version: '2' } : undefined);
+        }
         if (url.pathname === `/v1/community-index/listings/${itemId}`) return Response.json({ status: 'live',
             summary: { sourceId, kind: 'prompt', itemId, version: '2', title: 'Patch review' },
             markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
@@ -1860,19 +1908,20 @@ it('checks an unchanged Store Workflow copy without reading the publication body
     const current = publication('1', 'Original');
     const reads: string[] = [];
     serve(async (path, init) => {
-        if ((init?.method ?? 'GET') !== 'GET' || !path.startsWith('/v1/community-index/')) return null;
-        reads.push(path);
-        if (path === listingPath) return Response.json({
-            status: 'live', summary: current.summary, markdownDescription: '', galleryKeys: [], cover: null,
-            creatorAccountId: null, versions: [{ version: '1', changelog: null, createdAt: 1 }],
-        });
+        if (!path.startsWith('/v1/community-index/')) return null;
+        reads.push(`${init?.method ?? 'GET'} ${path}`);
+        if (path === COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1 && init?.method === 'POST') {
+            return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug =>
+                slug === current.summary.itemId
+                    ? { slug, status: 'live', kind: current.summary.kind, version: current.summary.version } : undefined);
+        }
         if (path === `${listingPath}/versions`) return Response.json(current);
         return null;
     });
 
     await expect(checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient }))
         .resolves.toMatchObject({ state: 'up_to_date' });
-    expect(reads).toEqual([listingPath]);
+    expect(reads).toEqual([`POST ${COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1}`]);
 });
 
 it('requires a choice before replacing a Store Workflow bundle with a locally edited member', async () => {
@@ -3668,7 +3717,7 @@ const capturedAcpRegistry = {
             "distribution": {
                 "binary": {
                     "linux-x86_64": {
-                        "archive": "https://nldw3-5-36-33.tailfce179.ts.net/sweep164-owned-a983871e/agent-1.1.0.tar.gz",
+                        "archive": "https://node3-5-36-33.example123.ts.net/sweep164-owned-a983871e/agent-1.1.0.tar.gz",
                         "cmd": "sweep164-agent-a983871e",
                         "args": [],
                         "sha256": "51483f518796607d8f31ebb09b09d178eb63d88a0abaa7517aab01c049bbad72"
@@ -3716,6 +3765,104 @@ it.each(['page', 'pane'] as const)('keeps the unreadable listed Agent and its re
     await waitForHomeGovernance(() => expect(screen.findByTestId('agents.add.detail.header')).toBeTruthy());
     expect(screen.findAllByType(RegistrySourcesUnavailable)).toHaveLength(0);
     expect(screen.findByTestId('store.listing.removed')).toBeFalsy();
+});
+
+it.each(['delayed', 'refused'] as const)('settles the installed pack inventory before offering Use (%s)', async outcome => {
+    const { ASSET_PACK_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1 } =
+        await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    const { hashRegistryCopyContentV1, projectRegistryAssetPackListingV1, RegistryAssetPackPayloadV1Schema } =
+        await import('@happier-dev/protocol/registries');
+    const { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema } =
+        await import('@happier-dev/protocol/launchProfiles/launchProfileArtifactV1');
+    const { createArtifactInventoryDemandHarness } = await import('@/dev/testkit/harness/artifactInventoryDemandHarness');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { t } = await import('@/text');
+    const sourceUrl = 'https://artifact-demand.example.test/v1/community-index/catalog.json';
+    const sourceId = deriveMarketplaceSourceId(sourceUrl);
+    const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+        value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Catalog', url: sourceUrl,
+            format: 'happier-catalog', kinds: ['asset', 'launchProfile'], enabled: true, addedAt: 1 }] } }] });
+    const pack = engagementListing(sourceId).body;
+    const preset = LaunchProfileArtifactV1Schema.parse({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'release-review', name: 'Release review', createdAt: 1, updatedAt: 1,
+    } });
+    const presetListing = {
+        fetchedAt: 1,
+        summary: { sourceId, kind: 'launchProfile', itemId: 'review', title: 'Release review', version: '1' },
+        payload: { kind: 'launchProfile', version: '1', artifactKind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
+            header: buildLaunchProfileArtifactHeaderV1(preset), body: JSON.stringify(preset) },
+    };
+    const pending = createDeferred<void>();
+    const selectsPacks = (url?: URL) => url?.searchParams.get('kinds')?.includes(JSON.stringify(ASSET_PACK_ARTIFACT_KIND_V1)) === true;
+    let refusePack = outcome === 'refused';
+    let packReads = 0;
+    const fixture = await createArtifactInventoryDemandHarness({ handleRequest: async (url, init) => {
+        if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({ features: { communityIndex: { enabled: true } } }));
+        }
+        if (url.pathname === '/v1/community-index/listings/hello/versions/2') return Response.json(pack);
+        if (url.pathname === '/v1/community-index/listings/review/versions/1') return Response.json(presetListing);
+        if (url.pathname === '/v1/artifacts' && (!init?.method || init.method === 'GET') && selectsPacks(url)) {
+            packReads++;
+            if (refusePack) return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+        }
+        return catalog.handle(url.pathname + url.search, init);
+    } });
+    onTestFinished(async () => { pending.resolve(); await standardCleanup(); await fixture.dispose(); });
+    const payload = RegistryAssetPackPayloadV1Schema.parse(pack.payload);
+    const source = { sourceId, itemId: pack.summary.itemId, version: payload.version };
+    const title = pack.summary.title;
+    fixture.inventory = [createPlainArtifactHttpFixture({
+        id: '11111111-1111-4111-8111-000000020006', title, isDecrypted: true,
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', ownerAccountId: fixture.accountId,
+        rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title, assetPackMetadata: projectRegistryAssetPackListingV1(payload),
+            storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(payload) } } },
+        body: JSON.stringify(payload),
+    }, fixture.accountId)];
+    storage.setState({ artifacts: {}, artifactsLoaded: false, artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });
+    if (outcome === 'delayed') fixture.holdList = (_signal, url) =>
+        selectsPacks(url) ? pending.promise : Promise.resolve();
+
+    const presetScreen = await renderScreen(<StoreListingBody
+        reference={{ type: 'registryItem', kind: 'launchProfile', sourceId, itemId: 'review', version: '1' }}
+        presentation="pane" onClose={() => {}} />);
+    const presetPrimary = () => presetScreen.findByTestId('store.launchProfile:primary');
+    await waitForHomeGovernance(() => expect(presetPrimary()?.props.disabled).toBe(false));
+
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', ...source }}
+        presentation="pane" onClose={() => {}} />);
+    const primary = () => screen.findByTestId('store.asset:primary');
+    const retry = 'store.asset:retry-copy';
+    await waitForHomeGovernance(() => expect(packReads).toBeGreaterThan(0));
+    expect(presetPrimary()?.props.disabled).toBe(false);
+    expect(presetScreen.findByTestId('store.launchProfile:retry-copy')).toBeNull();
+    await waitForHomeGovernance(() => expect(primary(), screen.getTextContent()).not.toBeNull());
+    if (outcome === 'delayed') {
+        expect(primary()?.props.disabled).toBe(true);
+        expect(primary()?.props.accessibilityHint).toBe(t('common.loading'));
+        expect(screen.findByTestId(retry)).toBeNull();
+    } else {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(primary()?.props.disabled).toBe(true);
+        expect(primary()?.props.accessibilityHint).toBe(t('artifacts.browser.loadFailedTitle'));
+    }
+
+    let offeredUse = false;
+    const stopObserving = screen.subscribe(() => {
+        if (primary()?.props.disabled === false) offeredUse = true;
+    });
+    try {
+        if (outcome === 'delayed') {
+            await act(async () => { pending.resolve(); });
+        } else {
+            refusePack = false;
+            await screen.pressByTestIdAsync(retry);
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.installed')).not.toBeNull());
+    } finally { stopObserving(); }
+    expect(offeredUse).toBe(false);
+    expect(primary()).toBeNull();
+    expect(screen.findByTestId(retry)).toBeNull();
 });
 
 it('says Added for the held version on its listing, Store row and posted sticker', async () => {

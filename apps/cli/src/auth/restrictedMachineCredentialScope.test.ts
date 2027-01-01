@@ -45,6 +45,14 @@ describe('installed pressed Workflow start admission', () => {
     expect(matchesInstalledRestrictedWorkflowStartScope(undefined, guestStart)).toBe(true);
   });
 
+  it('accepts a plain guest start sealed to the named installation', () => {
+    const plainGuestStart = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...guestStart,
+      binding: { ...guestStart.binding, accountEncryptionMode: 'plain' },
+    });
+    expect(matchesInstalledRestrictedWorkflowStartScope(undefined, plainGuestStart)).toBe(true);
+  });
+
   it('requires an installation-bound carrier and refuses a malformed Restricted sign-in', () => {
     expect(matchesInstalledRestrictedWorkflowStartScope(undefined, { ...guestStart, requesterAccountContext: undefined })).toBe(false);
     expect(matchesInstalledRestrictedWorkflowStartScope(undefined, {

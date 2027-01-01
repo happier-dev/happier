@@ -31,8 +31,12 @@ export type HostPeopleDirectory = Readonly<{
   searchable?: true;
   continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   retry(): void;
-  /** After applying the picker assignment, shares and asks if the current read marked this person. */
+  /** The Home's readiness reason after it refused an Ask for this Task. */
+  readTaskAccessNote?(accountId: string): Promise<string | undefined>;
+  /** Offer access to the person already named as Responsible, then ask them if they can open it. */
   giveTask?(accountId: string): Promise<string | null>;
+  /** After applying a different assignment, restores the old recipient’s recorded access. Returns any access warning. */
+  endTaskOfferAccess?(entry: Readonly<{ accountId: string; accessBefore: 'none' | 'view' }>): Promise<string | null>;
 }>;
 
 /**

@@ -14,6 +14,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
@@ -86,7 +87,7 @@ import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getRes
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
-import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
+import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import {
   resolveSessionActionDefaultBackend,
   resolveSessionActionDefaultTarget,
@@ -99,6 +100,7 @@ import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/
 import {
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
+import { BotForLaterSection } from '@/components/sessions/bots/templates/BotForLaterSection';
 import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import { sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
@@ -172,13 +174,6 @@ import {
 } from './sessionInfoSectionSummaries';
 
 export type SessionInfoPresentation = 'pane' | 'route';
-
-/** A host's presentation is fixed for its lifetime, so the wrapper never changes type under mounted rows. */
-function SessionInfoSections(props: Readonly<{ presentation: SessionInfoPresentation; children?: React.ReactNode }>) {
-  return props.presentation === 'pane'
-    ? <SidePaneInspectorSections>{props.children}</SidePaneInspectorSections>
-    : <>{props.children}</>;
-}
 
 /**
  * The Session's Info, as one body for both hosts (P2 U2): the right-rail Info panel on desktop and
@@ -356,14 +351,6 @@ function SessionInfoContent({
     daemonMergedProjection.phase === 'ready'
       ? daemonMergedProjection.inputs
       : null;
-  const currentAgentCapabilities = React.useMemo(
-    () =>
-      readCurrentProjectedAgentCapabilities({
-        projection: daemonMergedProjectionInputs?.pluginProjectionV2,
-        agentId: resolveAgentIdFromSessionMetadata(metadata),
-      }),
-    [daemonMergedProjectionInputs?.pluginProjectionV2, metadata],
-  );
   // The mounted Session owns these availability facts. Feature decisions
   // reuse the exact Session server snapshot and canonical feature owner;
   // Session capability ids remain unknown until an exact capability owner
@@ -471,6 +458,13 @@ function SessionInfoContent({
   const reachableMachineId = reachableMachineTarget?.machineId ?? null;
   const forkMachineId = reachableMachineId ?? readSessionOwnerMetadataView(session)?.machineId ?? null;
   const forkByRecap = useSessionForksByRecap(session, sessionServerId, forkMachineId);
+  const forkAgentId = resolveAgentIdFromSessionMetadata(metadata);
+  const currentAgentCapabilities = useCurrentProjectedAgentCapabilities({
+    agentId: forkAgentId,
+    machineId: forkMachineId,
+    serverId: sessionServerId,
+    enabled: forkAgentId !== null,
+  });
 
   const forkActionEnabled = React.useMemo(() => {
     return isActionEnabledInState(
@@ -1153,9 +1147,9 @@ function SessionInfoContent({
   return (
     <SessionInfoSectionSummaryProvider value={sectionSummaries.host}>
     <ItemList style={{ paddingTop: 0 }}>
-      {/* In the side pane an inspector (lab csinfo I2): flat sections, small type, 36px rows. On its own
-          page (phones, direct links) a configuration page on sheets (phone-system-1109 p5-info). */}
-      <SessionInfoSections presentation={presentation}>
+      {/* One inspector in the side pane and on a phone's page: flat sections, small type, no lines between rows
+          (labs csinfo I2 and presets-crews-final infoCrew). */}
+      <SidePaneBodyProvider><SidePaneInspectorSections>
       <SessionInfoIdentity
         presentation={presentation}
         session={session}
@@ -1215,6 +1209,12 @@ function SessionInfoContent({
         />
       ) : null}
 
+      {/* What a Bot's owner said Later to comes before how it is set up (lab agents-at-work, story 5). */}
+      {!contentUnavailable ? (
+        <BotForLaterSection session={session} serverId={sessionServerId}
+          onRevealComposer={presentation === 'route' ? onRequestClose : undefined}
+          onOpenAutomations={showAutomations ? openAllAutomations : undefined} />
+      ) : null}
       {/* Setup: how the agent works here, closing on what starts from it and what writes into it. */}
       {!contentUnavailable ? (
         <SessionSetupSections session={session} serverId={sessionServerId}
@@ -1222,7 +1222,7 @@ function SessionInfoContent({
       ) : null}
       {/* Started with: what it began with. */}
       {!contentUnavailable ? (
-        <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} agentId={agentId} agentTitle={aiProviderTitle} />
+        <SessionInfoStartedWithSection session={session} metadata={metadata} serverId={sessionServerId} />
       ) : null}
 
       {/* Organize: where this session shows up in your lists. */}
@@ -1555,7 +1555,7 @@ function SessionInfoContent({
           </View>
         </ItemGroup>
       ) : null}
-      </SessionInfoSections>
+      </SidePaneInspectorSections></SidePaneBodyProvider>
     </ItemList>
     </SessionInfoSectionSummaryProvider>
   );

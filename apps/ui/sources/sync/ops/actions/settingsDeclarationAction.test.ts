@@ -3764,6 +3764,12 @@ describe('declared settings owner', () => {
                     // Compound owners expose a read projection, not necessarily their
                     // write intent. Their keyed/CAS contracts have dedicated owner tests.
                     if (current.value !== null && typeof current.value === 'object') continue;
+                    if ('effective' in current) {
+                        // A work setting also says whose value counts, which isn't part of a write.
+                        const choice = { anchor: item.anchor, value: current.value };
+                        expect(await owner.action({ actionId: 'settings.set', input: choice })).toMatchObject(choice);
+                        continue;
+                    }
                     expect(await owner.action({ actionId: 'settings.set', input: current })).toEqual(current);
                 } finally {
                     disposeSharing?.();
@@ -3794,5 +3800,51 @@ describe('declared settings owner', () => {
         expect(await owner.action({ actionId: 'settings.set', input: { anchor: 'sourceControl.showLineNumbersInDiffs', value: !before } }))
             .toMatchObject({ ok: false, errorCode: 'setting_feature_disabled' });
         expect(owner.account().showLineNumbers).toBe(before);
+    });
+
+    it('evaluates each feature gate and page gate at most once per settings.list call while staying fresh across calls', async () => {
+        const featureCalls: string[] = [];
+        const pageGateCalls: string[] = [];
+        let enabled = false;
+        const action = createSettingsDeclarationAction({
+            host: { os: 'web', desktop: false },
+            readPageGate: (pageId) => {
+                pageGateCalls.push(pageId);
+                return readSettingsPageGate(pageId);
+            },
+            isFeatureEnabled: async (featureId) => {
+                featureCalls.push(featureId);
+                return enabled;
+            },
+            canUseRuntimeContributions: () => true,
+            readAccountSettings: async () => settingsDefaults,
+            readLocalSettings: () => localSettingsDefaults,
+            writeAccountSettings: async () => {},
+            mutateAccountSettings: async () => {},
+            writeLocalSettings: () => {},
+        });
+
+        const first = await action({ actionId: 'settings.list', input: {} });
+        expect('items' in first && first.items.length).toBeGreaterThan(20);
+        const uniqueFeatures = new Set(featureCalls);
+        const uniquePages = new Set(pageGateCalls);
+        expect(uniqueFeatures.size).toBeGreaterThan(0);
+        expect(uniquePages.size).toBeGreaterThan(5);
+        expect(featureCalls.length).toBe(uniqueFeatures.size);
+        expect(pageGateCalls.length).toBe(uniquePages.size);
+        if (!('items' in first)) throw new Error('Expected items');
+        const scmBefore = first.items.find(item => item.anchor === 'sourceControl.showLineNumbersInDiffs');
+        expect(scmBefore?.unavailableReason).toBe('feature_disabled');
+
+        // A subsequent settings.list call must observe flipped feature state (no cross-call cache).
+        enabled = true;
+        featureCalls.length = 0;
+        pageGateCalls.length = 0;
+        const second = await action({ actionId: 'settings.list', input: {} });
+        if (!('items' in second)) throw new Error('Expected items');
+        expect(featureCalls.length).toBe(new Set(featureCalls).size);
+        expect(pageGateCalls.length).toBe(new Set(pageGateCalls).size);
+        const scmAfter = second.items.find(item => item.anchor === 'sourceControl.showLineNumbersInDiffs');
+        expect(scmAfter?.unavailableReason).toBeUndefined();
     });
 });

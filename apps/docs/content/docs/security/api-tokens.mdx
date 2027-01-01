@@ -201,6 +201,22 @@ If the token sends steps or role changes of its own
 and a step starts an Agent, the start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token for that.
 
+### Let a token use a saved credential
+
+On a Home with a private Broker, in 0.3 development builds, **Create token** offers
+**Saved credential** when the Broker keeps one of your connected accounts. Choose one,
+or leave it at **None**. Actions this token runs can then use that account without you.
+The token never receives the password or key itself. Read-only tokens, and limited
+tokens that can't run any plugin Action, aren't offered a credential.
+
+The token's grant and your **External API & SDK** settings still decide each call. If an
+Action is set to **Ask first**, a call with the saved credential stops with
+`approval_required` and approving it later doesn't finish that call. Set the Action to
+**Allowed** for calls that run without you.
+
+If Happier shows that the new token can't use the credential, revoke the token and create
+another one. An existing full-access token can't be given a credential afterwards.
+
 ### Limited tokens on an encrypted Account
 
 In 0.3 development builds, a limited token you create in the Happier app can start
@@ -215,6 +231,10 @@ approvals work as before.
 
 - To read a Session or send to it, the token needs both the Send and the read
   permission for Sessions. A token that only starts Sessions doesn't need them.
+- To stop a Session, the token needs the Stop and the read permission for Sessions.
+  Without the read permission, the call returns `credential_scope_denied`.
+- The token can't list all its Sessions: **List Sessions** without a Session returns
+  `client_required`. Keep the IDs of the Sessions it starts.
 - A computer you add later is included the next time you open the Happier app.
 - If you change the token, the app signs it again. If you see "What this API token
   may do has changed", open the token in Happier and save it again. This also
@@ -225,7 +245,8 @@ approvals work as before.
   stopped, which doesn't wake them. If its Actions allow it, it can also ask whether a Session
   runs and wait until it is idle.
 - Limited tokens created before this version keep working as they did. To use one
-  with an encrypted Account, create a new token.
+  with an encrypted Account, create a new token. This also applies to a limited token
+  you made for an encrypted Account in an earlier 0.3 development build.
 - Give the token an end date. Revoking a token takes effect at your Home; the end
   date also holds on your computer itself.
 - After you replace your recovery key, create new limited tokens.
@@ -238,16 +259,19 @@ approvals work as before.
   your computers named in the token's signed rules. If you have not selected a
   computer and the token names only one, Happier uses that one. Otherwise, choose
   a computer. It must be online to answer.
-- The token can make a child token with `client.apiTokens.createChild`. The token signs
+- The token can make a child token with `client.apiTokens.createChild`. The token vouches for
   what the child may do, so you aren't asked again. Pass on the whole returned token: it
   holds the child's own secret and opens the Sessions its grant names and those it starts.
   If you change the first token, its children end; make new ones.
 - A detached Review uses the signed computer that started it.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
-and requests in its granted targets, including requests it started itself. A
-full-access token or connected assistant with **Approve permission requests** can
-also answer requests from your own background Runs.
+and requests in its granted targets. For a saved request made by a token, Embed
+visitor, or connected assistant, approval needs a person in Happier or a
+different token with approval access. All visitors of one Embed count as the
+same requester, also after a reload. A full-access token or connected
+assistant with **Approve permission requests** can also answer requests from
+your own background Runs.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's
 question needs conversational Send access; that is separate from approving a
 tool or Action.
@@ -369,7 +393,16 @@ approval prompt unless you change that Action's **External API & SDK** setting
 to **Ask first** or **Off**. **Ask first** here doesn't
 apply to an Action you picked for a limited token. The **Trusted plugins** setting also starts
 **Allowed** for Actions available on that surface. Review these defaults before
-handing a token to automation. They never override an Action's required
+handing a token to automation.
+
+On an encrypted Account, your Home can't read these settings. Changes it makes
+itself, such as your notification preferences or cancelling a Workflow Run, run even
+if you chose **Ask first** or **Off** here. Your own Machines read your choice and
+follow it. To keep a token from making such a change, give it **Limited** access
+without that Action. If you pick the Action and set it to **Ask first** on the token,
+your Home refuses the change with `approval_required`.
+
+These defaults never override an Action's required
 authority, runtime availability, or placement, and host-internal Actions are
 not exposed at all.
 
@@ -505,6 +538,11 @@ when you need to remove every automation credential. Revocation takes effect on
 the server's next verification. If a Workflow is waiting to run work requested
 by a token that is no longer valid, Happier shows why. Start the work again
 from your signed-in account.
+
+If the token could use a [saved credential](#let-a-token-use-a-saved-credential), your Home
+refuses it at once. The private Broker then removes its access too. Until it confirms that,
+the token list shows **Access still being removed** with **Retry**, and Happier tries again
+each time you open the list.
 
 Revoking a token cannot take back content it already opened or erase a content
 key the holder saved. If the key was exposed, replace the Account recovery key

@@ -12,7 +12,6 @@ import {
   PLUGIN_TRANSCRIPT_ACTIVITY_CONTENT_TYPE_V1,
   PluginTranscriptActivityResourceSnapshotV1Schema,
 } from '@happier-dev/plugin-sdk/resources';
-import { PluginSettingFieldSchemaV2Schema } from '@happier-dev/plugin-sdk/settings';
 import {
   COMPOSER_CONTROL_STATE_CONTENT_TYPE_V1,
   ComposerControlStateV1Schema,
@@ -20,6 +19,7 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it } from 'vitest';
 import {
+  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1,
@@ -28,7 +28,6 @@ import {
   SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
   SessionPullRequestBindingInputV1Schema,
   SessionPullRequestBindingResultV1Schema,
-  SESSION_PULL_REQUEST_WATCH_SETTINGS,
 } from '@happier-dev/channels-protocol/v1';
 
 import {
@@ -45,7 +44,6 @@ import {
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
 import { CONVERSATION_DELIVERY_CUSTODY_STATES } from './deliveryCustody.js';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION } from './sessionPullRequestWatchPolicy.js';
 
 /**
  * `PluginManifest` types every contribution entry as `{ id, [key: string]: unknown }`,
@@ -88,17 +86,6 @@ import {
   type ConversationConnectionFixtureAuthority,
 } from './testkit/currentConnectionFixture.js';
 
-it('admits exactly the safe Fix attempt values in the Account watch preference', () => {
-  const field = SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION.fields
-    .find(({ id }) => id === SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit);
-  if (!field) throw new Error('Expected the declared Fix attempt limit');
-  const admitted = parsePluginManifest(PLUGIN_MANIFEST);
-  if (!admitted.ok) throw new Error(admitted.diagnostics.map(diagnostic => diagnostic.message).join('; '));
-  const validate = compilePluginJsonSchema(PluginSettingFieldSchemaV2Schema.parse(field.schema));
-  expect(isValidPluginJsonSchemaValue(validate, Number.MAX_SAFE_INTEGER)).toBe(true);
-  expect(isValidPluginJsonSchemaValue(validate, null)).toBe(true);
-  expect(isValidPluginJsonSchemaValue(validate, Number.MAX_SAFE_INTEGER + 1)).toBe(false);
-});
 
 function firstNonJsonPath(value: unknown, path = '$'): string | null {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return null;
@@ -598,8 +585,8 @@ describe('Channels core manifest', () => {
     });
     expect(collections?.find(({ id }) => id === CHANNEL_DELIVERIES_COLLECTION_ID)).toMatchObject({
       id: CHANNEL_DELIVERIES_COLLECTION_ID,
-      schemaVersion: 8,
-      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
+      schemaVersion: 9,
+      readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
       rowIdField: CHANNEL_DELIVERIES_FIELD.id,
       serverReadable: [
         CHANNEL_DELIVERIES_FIELD.recordKind,
@@ -679,6 +666,10 @@ describe('Channels core manifest', () => {
       const action = manifest.contributes?.actions?.find((entry) => entry.id === id);
       expect(action?.hostAccess, id).toEqual(expect.arrayContaining(['account-storage']));
     }
+    const observationIngest = manifest.contributes?.actions?.find(
+      ({ id }) => id === CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.observationIngest,
+    );
+    expect(observationIngest?.hostAccess).toEqual(['account-storage', CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1]);
     expect(manifest.contributes?.resources?.filter((resource) => resource.source === 'dynamic')).toEqual([
       {
         id: 'connections-v1',

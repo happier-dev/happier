@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildAskMeApprovalProfileIdV1, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { t } from '@/text';
 
@@ -30,6 +30,11 @@ describe('why a Workflow request asks', () => {
         'still says where the choice was made when its profile has no readable name (%s)', (approvalProfileSource, words) => {
             expect(formatWorkflowApprovalReason({ origin: { approvalProfileId: 'custom:deleted', approvalProfileSource }, profiles })).toBe(words);
         });
+
+    it('names the saved profile Ask me stands on', () => {
+        expect(formatWorkflowApprovalReason({ origin: { approvalProfileId: buildAskMeApprovalProfileIdV1('custom:careful'), approvalProfileSource: 'workflow' }, profiles }))
+            .toBe(t('workflows.triggers.guided.profile.applies.askWorkflow', { profile: `${t('leveledSettings.involvement.ask')} · Careful` }));
+    });
 
     it('names External / Restricted when a person chose it by hand', () => {
         expect(formatWorkflowApprovalReason({ origin: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, approvalProfileSource: 'workflow' }, profiles: [] }))

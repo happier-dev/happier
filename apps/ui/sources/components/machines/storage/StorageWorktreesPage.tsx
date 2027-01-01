@@ -20,7 +20,7 @@ import { useMachineStorageItems, type MachineStorageItemsHookResult } from '@/sy
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
 import { StoragePageHead } from './StoragePageHead';
@@ -32,7 +32,7 @@ import {
 import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
 import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
-import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
+import { describeStorageVerdict, storageEvidenceLabel, storageWorktreeActivityLabel } from './storageReasonPresentation';
 import { StorageVolumeRow } from './StorageVolumes';
 import { describeStorageFailure, selectStorageHeadlineVolume } from './storageViewModel';
 
@@ -243,7 +243,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
   );
 });
 
-const WorktreeGroup = React.memo(function WorktreeGroup(
+export const WorktreeGroup = React.memo(function WorktreeGroup(
   props: Readonly<{
     repo: string;
     rows: readonly StorageItemV1[];
@@ -349,13 +349,22 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
     ?? t('machineStorage.states.error', { machine: machineName }));
   const reason = row.reason.code === 'facts_unavailable' && !row.reason.detail?.cause
     ? t('machineStorage.reasons.worktree_facts_unavailable') : undefined;
-  const chip = describeStorageVerdict(row);
+  // The chip keeps the short reason; the pull request and the Agent at work stand on the row's line, where they fit.
+  const working = storageWorktreeActivityLabel(row.reason);
+  const mergedNumber = row.reason.code === 'merged_clean' ? row.reason.detail?.number : undefined;
+  const merged = typeof mergedNumber === 'number' && mergedNumber > 0
+    ? t('machineStorage.worktrees.mergedIn', { number: mergedNumber }) : undefined;
+  const workingHere = row.reason.code === 'in_use' ? working : undefined;
+  const chip = describeStorageVerdict(merged || workingHere ? { ...row, reason: { code: row.reason.code } } : row);
   const used = row.lastUsedAt ?? row.lastChangedAt;
   const evidence = [
     ...worktreeEvidence(row),
-    ...(used === undefined ? [] : [t('machineStorage.page.used', { when: formatRelativeTime(used) })]),
+    ...(merged ? [merged] : []),
+    ...(workingHere ? [workingHere] : used === undefined ? [] : [t('machineStorage.page.used', { when: formatShortRelativeTimeAt(used, Date.now(), 'long') })]),
   ].join(' · ');
   const needsCheck = row.verdict === 'check';
+  const activity = workingHere ? undefined : working;
+  const notice = needsCheck ? failureText || reason || chip.detail : activity ? evidence : undefined;
   return (
     <StorageItemRow
       {...layout}
@@ -364,7 +373,7 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
       qualifier={row.reason.code === 'main_checkout' ? t('machineStorage.reasons.main_checkout') : undefined}
       evidence={evidence}
       evidenceIcon={row.worktreeBranch === undefined ? undefined : 'git-branch'}
-      notice={needsCheck ? failureText || reason || chip.detail : undefined}
+      notice={activity ? [activity, notice].filter(Boolean).join(' · ') : notice}
       bytes={row.size.allocatedBytes}
       atLeast={row.size.atLeast}
       freesBytes={row.size.freesBytes}

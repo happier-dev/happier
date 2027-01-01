@@ -1,5 +1,6 @@
-import type { DesignLivePageVisitorTest } from '@happier-dev/plugins-design';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import type { DesignLivePageVisitorTest } from '@happier-dev/plugins-design/visitor-test';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import type { BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
@@ -32,15 +33,19 @@ export type OpenPageEditorRequest = Readonly<{
     address: string;
     key?: string;
     from?: Readonly<{ key: string; versionId: string }>;
+    flag?: boolean;
+    goalEvent?: string;
     visitorTest?: DesignLivePageVisitorTest;
     event?: Readonly<{ name?: string; key?: string }>;
     /** Only shows the saved change as different people get it: who gets this version, and how many of a hundred. */
     look?: Readonly<{ versionId: string; us: boolean; names: readonly string[]; share: number }>;
 }>;
 
-type PageEditorDeliveryControl = Pick<BrowserWorkspaceOpenedView, 'setLiveRequestRules' | 'reload' | 'capturePagePicture'>;
+type PageEditorDeliveryControl = Pick<BrowserWorkspaceOpenedView, 'setLiveRequestRules' | 'reload' | 'capturePagePicture'> & Readonly<{
+    reopenPage: () => Promise<PageEditorOperationResult>;
+}>;
 
-export type OpenedPageEditorRequest = OpenPageEditorRequest & { deliveryControl?: PageEditorDeliveryControl };
+export type OpenedPageEditorRequest = OpenPageEditorRequest & { deliveryControl?: PageEditorDeliveryControl; reopened?: true };
 
 export type OpenPageEditor = (request: OpenPageEditorRequest) => Promise<PageEditorOperationResult>;
 
@@ -48,6 +53,7 @@ type OpenPageEditorWorkspace = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     open: (target: BrowserViewTargetV1, options: Readonly<{
         engineOverride: 'managed';
+        signal?: AbortSignal;
         liveRequestRules?: BrowserRequestRulesV1;
         onOpened: (view: BrowserWorkspaceOpenedView) => void;
     }>) => Promise<ActionExecuteResult>;
@@ -80,12 +86,13 @@ export function subscribePageEditorRequest(lifetime: ServerAccountScopeLifetime,
 }
 
 /** A page of its own beside a visited one, and the same one again for the same page. It goes to the computer, so it names no people. */
-function pageEditorTargetId({ projectSourceId, environmentId, address, key, from, look }: OpenPageEditorRequest): string {
+function pageEditorTargetId({ projectSourceId, environmentId, address, key, from, look, flag }: OpenPageEditorRequest): string {
     return `page-editor:${JSON.stringify([projectSourceId, environmentId, address, key ?? null,
-        from ? [from.key, from.versionId] : null, look ? [look.versionId, look.us] : null])}`;
+        from ? [from.key, from.versionId] : null, look ? [look.versionId, look.us] : null, ...(flag ? ['flag'] : [])])}`;
 }
 
-export async function openPageEditor(request: OpenPageEditorRequest, opener: OpenPageEditorWorkspace): Promise<PageEditorOperationResult> {
+export async function openPageEditor(request: OpenPageEditorRequest, opener: OpenPageEditorWorkspace,
+    { signal, reopened }: Readonly<{ signal?: AbortSignal; reopened?: true }> = {}): Promise<PageEditorOperationResult> {
     const target = resolveExternalUrlTargetFromInput(request.address);
     const { lifetime } = opener;
     if (target?.kind !== 'externalUrl' || !lifetime.isCurrent()) return unavailable;
@@ -93,12 +100,13 @@ export async function openPageEditor(request: OpenPageEditorRequest, opener: Ope
     const page = request.event ? target : { ...target, targetId: pageEditorTargetId(request) };
     const response = await opener.open(page, {
         engineOverride: 'managed',
+        ...(signal ? { signal } : {}),
         ...(!request.event ? { liveRequestRules: emptyPageEditorRequestRules(new URL(target.url).origin) } : {}),
         onOpened: view => { opened.view = view; },
     });
-    if (!lifetime.isCurrent()) return unavailable;
+    if (!lifetime.isCurrent() || signal?.aborted) return unavailable;
     if (!response.ok) return { kind: 'refused', failure: response };
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(response.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response.result);
     if (approval.success) return { kind: 'approvalNeeded', approvalId: approval.data.artifactId };
     const receipt = BrowserWorkspaceOpenResultV1Schema.safeParse(response.result);
     if (!opened.view || !receipt.success || receipt.data.status !== 'dispatched' || receipt.data.outcome !== 'workspaceTab') return unavailable;
@@ -107,7 +115,10 @@ export async function openPageEditor(request: OpenPageEditorRequest, opener: Ope
     const retirement = lifetime.onRetire(() => pendingRequests.delete(key));
     const { reload, setLiveRequestRules, capturePagePicture } = opened.view;
     const addressed = reload && setLiveRequestRules
-        ? { ...request, deliveryControl: { reload, setLiveRequestRules, capturePagePicture } } : request;
+        ? { ...request, reopened, deliveryControl: {
+            reload, setLiveRequestRules, capturePagePicture,
+            reopenPage: () => openPageEditor(request, opener, { reopened: true }),
+        } } : request;
     pendingRequests.set(key, { request: addressed, dispose: () => { retirement.dispose(); pendingRequests.delete(key); } });
     requestListeners.get(key)?.forEach(listener => listener());
     return { kind: 'ok' };
@@ -140,7 +151,7 @@ function openPageEditorInProject(request: OpenPageEditorRequest, reader: ServerA
         return { kind: 'ok' };
     }
     const newest = (online: boolean | null) => selectMostRecentSourceCheckout(
-        checkouts.filter(checkout => checkout.online === online).map(checkout => checkout.ref), request.projectSourceId, serverId);
+        checkouts.filter(checkout => checkout.online === online).map(checkout => checkout.ref), request.projectSourceId, serverId, 'machine');
     const checkout = newest(true) ?? newest(null);
     if (!checkout) {
         const computer = machines[newest(false)!.machineId]!;
@@ -182,8 +193,8 @@ export function useOpenAddressedPage({ scopeId, lifetime, token, onSettled }: Re
         opening.current?.abort();
         const left = opening.current = new AbortController();
         void openPageEditor(addressed.request, { lifetime: addressed.lifetime, open: (target, options) => requestWorkspaceBrowserOpen({
-            scopeId, accountLifetime: addressed.lifetime, target, region: 'main', signal: left.signal, ...options,
-        }) }).then(result => { if (!left.signal.aborted) settle(result); });
+            scopeId, accountLifetime: addressed.lifetime, target, region: 'main', ...options,
+        }) }, { signal: left.signal }).then(result => { if (!left.signal.aborted) settle(result); });
     }, [lifetime, scopeId, settle, token]);
     useEffect(() => () => opening.current?.abort(), []);
 }

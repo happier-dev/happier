@@ -1,3 +1,4 @@
+import { isChannelAnswerMessage } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptToolCalls } from '@happier-dev/protocol/sessions/metadata/transcriptToolCalls';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -169,6 +170,7 @@ function buildMessageItem(params: Readonly<{
         id: message ? resolveTranscriptMessageItemId(message) : `msg:${params.messageId}`,
         messageId: params.messageId,
         ...(params.toolStepsTurnId === undefined ? {} : { toolStepsTurnId: params.toolStepsTurnId }),
+        ...(message && isChannelAnswerMessage(message) ? { answerLetter: true as const } : {}),
         ...metadataFields(metadata),
         createdAt: normalizeCreatedAt(message),
         seq: normalizeSeq(message),

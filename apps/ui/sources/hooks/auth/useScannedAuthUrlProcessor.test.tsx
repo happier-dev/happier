@@ -32,7 +32,7 @@ function renderProcessor(options: Parameters<typeof useScannedAuthUrlProcessor>[
 }
 
 type InviteDirection = Pick<Extract<HomeQrInviteV2, { direction: 'trusted_home_displays' }>, 'direction'>
-    | Pick<Extract<HomeQrInviteV2, { requesterPublicKeyBase64Url: string }>, 'direction' | 'requesterPublicKeyBase64Url'>;
+    | Pick<Extract<HomeQrInviteV2, { direction: 'requester_displays' }>, 'direction' | 'requesterKeyCommitmentBase64Url'>;
 
 function buildHomeInviteLink(
     pairId: string,
@@ -103,7 +103,7 @@ describe('useScannedAuthUrlProcessor', () => {
         await act(async () => {
             await hook.getCurrent().processAuthUrl(buildHomeInviteLink('pair-new-device', {
                 direction: 'requester_displays',
-                requesterPublicKeyBase64Url: encodeBase64(new Uint8Array(32).fill(11), 'base64url'),
+                requesterKeyCommitmentBase64Url: encodeBase64(new Uint8Array(32).fill(11), 'base64url'),
                 ...times,
             }));
         });

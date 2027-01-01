@@ -48,6 +48,7 @@ export type CloudCodePickerProps = Readonly<{
         gitAccount?: QualifiedConnectedAccountRef; gitHubApp?: GitHubAppCloneSelectionV1 }> | null;
     selectedFolder?: SessionProjectFilesSourceV1 | null;
     noFolderSelected?: boolean;
+    projectFolderOption?: Readonly<{ selected: boolean; onSelect: () => void }>;
     onSelectRepository: (choice: CloudCodeRepositoryChoice) => void;
     onSelectFolder?: (choice: CloudCodeFolderChoice) => void;
     onChangeBranch: (branch: string) => void;
@@ -327,6 +328,14 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             noFolder: t('promptLibrary.surface.noFolder') },
         onSelectRepository: chooseRepository, onPasteAddress: () => setShowAddress(true),
         onSelectFolder: chooseFolder,
+        projectFolder: props.projectFolderOption ? {
+            label: t('newSession.folder.containerProjectFolder'),
+            onSelect: () => {
+                setBranchNeeded(null);
+                props.projectFolderOption?.onSelect();
+                props.onRequestClose();
+            },
+        } : undefined,
         onSelectNoFolder: props.onSelectNoFolder ? () => {
             setBranchNeeded(null);
             props.onSelectNoFolder?.();
@@ -334,9 +343,10 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         } : undefined,
         projectStep: projectAccountStep,
     });
+    const afterProjects = staticSections.findIndex(section => section.id === 'projects') + 1;
     const rootStep = React.useMemo((): SelectionListStep => addressChoice && projectAccountStep(addressChoice) || ({
         id: 'cloud-code', inputPlaceholder: t('common.search'), title: t('projects.sources.repositoryTitle'), sections: [
-            staticSections[0]!,
+            ...staticSections.slice(0, afterProjects),
             ...(scope && !props.profileMatchesTarget && props.onSelectFolder ? [backgroundHomeFoldersSection] : []),
             ...(scope && !props.profileMatchesTarget && backgroundAccounts.status !== 'ready' ? [{
                 kind: 'static' as const, id: 'background-github-status', title: t('settings.github'), options: [{
@@ -348,21 +358,27 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             }] : []),
             ...(!props.githubAccounts ? connectedAccounts.map((account, index) => githubSection(account, index)) : []),
             ...(scope && !props.githubAccounts ? [appInstallationsSection] : []),
-            ...staticSections.slice(1),
+            ...staticSections.slice(afterProjects),
         ],
     }), [addressChoice, backgroundAccounts.status, backgroundAccounts.errorCode, backgroundAccounts.retry,
-        connectedAccounts, labelsByKey, listedAccounts, present, props, scope, staticSections]);
+        connectedAccounts, labelsByKey, listedAccounts, present, props, scope, staticSections, afterProjects]);
     const selectedProject = props.selected && !props.selected.gitAccount && !props.selected.gitHubApp
         && props.projects.find(choice => choice.source.repository.nameWithOwner === props.selected?.source.repository.nameWithOwner);
     const github = props.selected && !selectedProject && props.githubAccounts?.flatMap((account, index) => account.repositories.map(choice => ({ choice, index })))
         .find(item => item.choice.source.repository.nameWithOwner === props.selected?.source.repository.nameWithOwner);
-    const selectedFolderSource = props.selectedFolder && 'target' in props.selectedFolder ? props.selectedFolder : null;
-    const selectedFolder = selectedFolderSource
-        ? props.folders?.find(choice => 'target' in choice.source && choice.source.target.serverId === selectedFolderSource.target.serverId
-            && choice.source.target.machineId === selectedFolderSource.target.machineId && choice.source.directory === selectedFolderSource.directory)
-        : undefined;
+    const selectedFolderSource = props.selectedFolder;
+    const selectedFolder = selectedFolderSource && props.folders?.find(({ source }) => {
+        if ('target' in source && 'target' in selectedFolderSource) {
+            return source.target.serverId === selectedFolderSource.target.serverId
+                && source.target.machineId === selectedFolderSource.target.machineId && source.directory === selectedFolderSource.directory;
+        }
+        return 'workspace' in source && 'workspace' in selectedFolderSource
+            && source.workspace.serverId === selectedFolderSource.workspace.serverId
+            && source.workspace.workspaceId === selectedFolderSource.workspace.workspaceId;
+    });
     const selectedOptionId = selectedProject ? `project:${selectedProject.id}` : github ? `github:${github.index}:${github.choice.id}`
-        : selectedFolder ? `folder:${selectedFolder.id}` : props.noFolderSelected ? 'no-folder' : undefined;
+        : selectedFolder ? `folder:${selectedFolder.id}` : props.projectFolderOption?.selected ? 'container-project-folder'
+            : props.noFolderSelected ? 'no-folder' : undefined;
     return <SelectionList rootStep={rootStep} selectedOptionId={selectedOptionId}
         onSelect={() => {}} onRequestClose={props.onRequestClose} testID="cloud-code-picker"
         maxHeight={props.maxHeight} optionPresentation="menu" roster

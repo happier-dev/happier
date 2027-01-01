@@ -78,6 +78,7 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
     run: WorkflowWakeRun;
     cursor: { resolveCursor(): number };
     workflowControl?: 'cancel_requested' | 'review_resolved';
+    stopAgain?: true;
     admittedTargets?: readonly AdmittedWorkflowMachineTarget[];
 }>) {
     const targets = params.admittedTargets ?? await readWorkflowRunMachineTargetsInTx(tx, params);
@@ -91,6 +92,7 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
                 machineId: target.machineId, run: params.run, cursor,
                 ...requesterCustodyWake(params.run, params.accountId, target.custodianAccountId, target.pressedStart),
                 ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
+                ...(params.stopAgain ? { stopAgain: params.stopAgain } : {}),
             });
         }
     });

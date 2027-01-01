@@ -120,6 +120,9 @@ describe('Inbox selection through the shared keyboard runtime', () => {
         expect(state?.focus?.id).toBe('first');
         await act(async () => key('Enter', focused('button')));
         expect(opened).toEqual([]);
+        // Enter chooses an answer of the question in the pane; it doesn't open the item's page.
+        for (const choice of ['radio', 'checkbox']) await act(async () => key('Enter', focused(choice)));
+        expect(opened).toEqual([]);
         await act(async () => key('e', focused('button')));
         expect(triaged).toEqual([{ key: 'first', action: 'settle' }]);
     });

@@ -1,6 +1,6 @@
 import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 import { readSessionListRowsForServerId, type SessionListRowStateByServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -15,12 +15,24 @@ export function readSessionRelationRecord(
     serverId: string | null,
     rowsByServerId?: SessionListRowStateByServerId,
 ): SessionRelationRecord | undefined {
-    if (!serverId?.trim()) return undefined;
+    return bindSessionRelationRecordReader(sessions, serverId, rowsByServerId)(sessionId);
+}
+
+export function bindSessionRelationRecordReader(
+    sessions: Readonly<Record<string, Session>>,
+    serverId: string | null,
+    rowsByServerId?: SessionListRowStateByServerId,
+): (sessionId: string) => SessionRelationRecord | undefined {
+    if (!serverId?.trim()) return () => undefined;
+    const profiles = captureServerProfileScopeResolver();
     const operationServerId = resolveServerProfileScopeIdForIdentifier(serverId);
-    const candidate = sessions[sessionId];
-    const base = candidate?.serverId && areServerProfileIdentifiersEquivalent(candidate.serverId, operationServerId) ? candidate : undefined;
-    const row = readSessionListRowsForServerId(rowsByServerId, operationServerId)?.[sessionId];
-    return row ? { record: row, baseSession: base, serverId: operationServerId } : base;
+    const rows = readSessionListRowsForServerId(rowsByServerId, operationServerId);
+    return sessionId => {
+        const candidate = sessions[sessionId];
+        const base = candidate?.serverId && areServerProfileIdentifiersEquivalent(candidate.serverId, operationServerId, profiles) ? candidate : undefined;
+        const row = rows?.[sessionId];
+        return row ? { record: row, baseSession: base, serverId: operationServerId } : base;
+    };
 }
 
 export function readSessionRelationFacts(records: Readonly<Record<string, SessionRelationRecord>>): Readonly<Record<string, SessionRelationFact>> {

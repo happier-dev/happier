@@ -114,6 +114,28 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).not.toContain('private-draft-value');
     });
 
+    it('shows the Home encryption refusal when changing a plain Saved Secret', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        home = await createSecretSettingsTestHarness({ mode: 'plain', settings: settingsParse({ secrets: [] }), handleRequest: async path =>
+            path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']
+                ? Response.json({ error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' } }, { status: 503 })
+                : null });
+        const { entry } = await home.addOwnerResource('plain');
+        home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...home.resources[0],
+            entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
+        await act(async () => hook.getCurrent().reload());
+        vi.mocked(Modal.alert).mockClear();
+
+        await act(async () => expect(await hook.getCurrent().personalMutations.rotate(
+            hook.getCurrent().picker.personalSecrets[0]!, 'private-draft-value')).toBe(false));
+
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe(t('workflows.triggers.custody.refusals.savedSecretNeedsEncryption'));
+    });
+
     it.each([
         { refusal: 'in use', mode: 'plain', status: 400, error: 'resource_in_use' },
         { refusal: 'in use', mode: 'e2ee', status: 400, error: 'resource_in_use' },
@@ -782,6 +804,38 @@ describe('useSavedSecretCatalog resource authority', () => {
             expect.soft(bodies.some(body => body.includes(value))).toBe(false);
             expect(home.creations).toHaveLength(0);
         }
+    });
+
+    it('finishes an Allow while the page reads the Account again', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { useHomeCloudConsent } = await import('@/components/settings/connectedServices/account/useHomeCloudConsent');
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'picked-cloud-account' };
+        const pressed = createDeferred<void>();
+        const release = createDeferred<void>();
+        home = await createSecretSettingsTestHarness({
+            serverUrl: 'https://own.example.test', mode: 'plain',
+            handleRequest: async (path, init) => {
+                if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                    return Response.json({ resources: [] });
+                }
+                if (path === '/v1/account/saved-secrets/resources' && init?.method === 'POST') {
+                    pressed.resolve();
+                    await release.promise;
+                }
+                return null;
+            },
+        });
+        const scope = home.scope;
+        const hook = await renderHook(() => useHomeCloudConsent(scope, ref, 'start'));
+        await vi.waitFor(() => expect(hook.getCurrent().canGrant).toBe(true));
+        let allowed: Promise<boolean | undefined> | undefined;
+        await act(async () => { allowed = hook.getCurrent().change('grant'); await pressed.promise; });
+        await act(async () => { invalidateAccountEncryptionModeCache({ reason: 'account-changes', serverId: scope.serverId }); });
+        await vi.waitFor(() => expect(hook.getCurrent().snapshot?.pins).toEqual([]));
+        release.resolve();
+        await act(async () => { expect(await allowed).toBe(true); });
+        expect(home.creations).toHaveLength(1);
     });
 
     it('keeps private resource selection and personal Actions available while Teams sharing is disabled', async () => {

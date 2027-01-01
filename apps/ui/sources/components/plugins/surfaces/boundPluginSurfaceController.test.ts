@@ -1,3 +1,5 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
     createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import {
@@ -35,13 +37,15 @@ import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
+    PLUGIN_UI_HOST_METHODS_V1,
     PluginUiJsonValueV1Schema,
     PluginUiSelectActionInputResultV1Schema,
     type PluginUiHostApiRequestEnvelopeV1,
+    type PluginUiHostMethodV1,
     type PluginUiJsonValueV1,
     type PluginUiTargetedContributionsV1,
 } from '@happier-dev/protocol/plugins/ui';
-import { Linking } from 'react-native';
+import { Linking, Platform } from 'react-native';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -75,6 +79,7 @@ import { Modal } from '@/modal';
 const clipboard = vi.hoisted(() => ({
     getStringAsync: vi.fn(),
     setStringAsync: vi.fn(),
+    setImageAsync: vi.fn(async () => undefined),
 }));
 
 vi.mock('expo-clipboard', () => clipboard);
@@ -704,6 +709,18 @@ describe('mounted checkout file picker', () => {
         expect(hide).toHaveBeenCalledWith('checkout-picker');
     });
 });
+
+/** Until the test ends. */
+function runInBrowser() {
+    const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); vi.unstubAllGlobals(); });
+}
+
+function givePictureClipboard() {
+    vi.stubGlobal('ClipboardItem', class {});
+    vi.stubGlobal('navigator', { clipboard: { write: async () => undefined } });
+}
 
 describe('BoundPluginSurfaceController (§3.1)', () => {
     it('keeps page tab Actions on the parent owner while an embedded Session borrows chrome', async () => {
@@ -1412,6 +1429,9 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     });
 
     it('names the unreachable Machine when an Account-mounted page calls its own daemon Action while no Machine projects it', async () => {
+        const { isPluginActionHandlerInvocationNotStartedAdvisory } = await import('@happier-dev/plugin-sdk/actions');
+        const { createCanonicalPluginReactNativeHostApiAdapter } = await import('../reactNative/hostApi');
+        const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
         const { scope } = CURRENT_ACCOUNT_LIFETIME;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
@@ -1419,17 +1439,29 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
         if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
+        const execute = vi.fn<NonNullable<BoundPluginSurfaceBinding['executeContributedAction']>>();
         const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, occurrenceId: custody.custodyId,
             accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
             machineId: null, executionOrigin: null, daemonInteractionEnabled: false, machineDisplayName: 'Studio Mac',
+            homeMachineOutage: { kind: 'offline', sentence: 'Studio Mac is offline.' },
             resolveContributedAction: () => null,
-        } });
-        try {
-            const invocation = request('executeAction', { action: 'refresh-index', input: {} });
-            await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
-                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'],
-                    message: t('settingsPlugins.surfaces.machineCapabilityUnavailable', { machine: 'Studio Mac' }) } });
-        } finally { controller.dispose(); }
+        }, binding: { executeContributedAction: execute } });
+        onTestFinished(controller.dispose);
+        const carrier = createCanonicalPluginReactNativeHostApiAdapter({
+            surface: createPluginSurfaceContextFixture({
+                mount: { kind: 'destination', destination: { pluginId: FACTS.pluginId, localId: FACTS.contributionId }, container: 'appPage' },
+            }),
+            requestSurface: controller.surfaceContext,
+            handleRequest: controller.hostApi.handleRequest,
+            installedMethods: controller.installedMethods,
+            isCurrent: controller.isCurrent,
+        });
+        onTestFinished(carrier.dispose);
+        const error: unknown = await carrier.api.executeAction('refresh-index', {}).catch(error => error);
+        expect(error).toMatchObject({ code: 'machine_offline', message: 'Studio Mac is offline.',
+            data: { diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] } });
+        expect(execute).not.toHaveBeenCalled();
+        expect(isPluginActionHandlerInvocationNotStartedAdvisory(error)).toBe(true);
     });
 
     it('lends the Machine sentence it gave a refusal to the enclosing widget frame, and withdraws it when the mount ends', async () => {
@@ -1503,8 +1535,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.unmount();
     });
 
-    it('uses the Home Machine owner’s reason when the roster is offline', async () => {
-        const outage = { kind: 'offline' as const, sentence: t('widgetGlances.appUnlistedOffline', { machine: 'Studio Mac' }) };
+    it('carries the settled two-computer outage on an Action refusal without a selected Machine', async () => {
+        const outage = { kind: 'unreachable' as const, sentence: t('widgetGlances.appUnlistedMany', { count: 2 }) };
         const controller = createBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
             daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
@@ -1514,8 +1546,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         try {
             const invocation = request('executeAction', { action: 'refresh-index', input: {} });
             await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
-                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
-                    message: outage.sentence } });
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'machine_unreachable',
+                    actionHandlerInvocation: 'notStarted', message: outage.sentence } });
         } finally { controller.dispose(); }
     });
 
@@ -1688,20 +1720,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 readContext: async () => ({}), readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
                 resolveOptions: async () => [{ value: { serverId: scope.serverId, sessionId: 'readable-session' } }] }),
         }));
-        const destination = normalizePluginUiDestinationBindingV1({ pluginId: FACTS.pluginId, destinationId: FACTS.contributionId,
-            container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-        if (!destination) throw new Error('Destination admission failed');
         const settings = normalizeActionsSettingsV1(ask ? { v: 1, actions: {
             'widgets.item.add': { approvalRequiredSurfaces: ['ui'] }, 'widgets.item.remove': { approvalRequiredSurfaces: ['ui'] },
         } } : { v: 1 });
         const controller = createBoundPluginSurfaceController({ facts: { ...FACTS,
-            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-                [FACTS.surfaceId]: { id: FACTS.surfaceId, pluginId: FACTS.pluginId, occurrenceId: FACTS.occurrenceId,
-                    contributionKind: 'surfacePlacement', descriptorId: FACTS.contributionId, binding: destination,
-                    target: {}, renderer: {}, display: {}, headerActions: [], availability: { state: 'available', reason: 'available', diagnostics: [] },
-                    widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
-                },
-            } },
+            widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
         }, binding: { executeHostAction: (id, input, context) => executor.execute(id, input, { ...context, actionsSettings: settings }) } });
         const instance = { v: 1, id: 'copy', definition: { kind: 'builtin', id: 'session_summary' }, bindings: {
             session: { kind: 'value', value: { serverId: scope.serverId, sessionId: 'readable-session' } },
@@ -1756,19 +1779,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             widgetInputs: createWidgetActionInputResolverV1({ readDescriptor: async request => readBuiltinWidgetDescriptorV1(request.instance.definition),
                 readContext: async () => ({}), readViewerValues: async () => ({ values: {} }), validateValue: async () => ({ status: 'valid' }),
                 resolveOptions: async () => [{ value: { serverId: scope.serverId, sessionId: 'readable-session' } }] }) }));
-        const destination = normalizePluginUiDestinationBindingV1({ pluginId: FACTS.pluginId, destinationId: FACTS.contributionId,
-            container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-        if (!destination) throw new Error('Destination admission failed');
         const facts = { ...FACTS,
             ...(targetState !== 'available' ? { occurrenceId: null, executionOrigin: null, daemonInteractionEnabled: false } : {}),
             isDaemonConnectionPending: () => targetState === 'pending',
-            pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-            [FACTS.surfaceId]: { id: FACTS.surfaceId, pluginId: FACTS.pluginId, occurrenceId: FACTS.occurrenceId,
-                contributionKind: 'surfacePlacement' as const, descriptorId: FACTS.contributionId, binding: destination,
-                target: {}, renderer: {}, display: {}, headerActions: [], availability: { state: 'available' as const, reason: 'available', diagnostics: [] },
-                widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object' as const, additionalProperties: false as const } }],
-            },
-        } } };
+            widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object' as const, additionalProperties: false as const } }],
+        };
         const controller = createBoundPluginSurfaceController({ facts, binding: { executeHostAction: (id, input, context) =>
             executor.execute(id, input, { ...context, bypassApprovals: true }) } });
         expect(controller.admissionMethods).toContain('widgetArea');
@@ -1818,7 +1833,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             else expect(await hook.rerender(false)).toBe(controller);
             await expect(read).resolves.toEqual(settlement === 'retired'
                 ? { code: 'stale_surface', diagnostics: ['plugin_surface_retired'] }
-                : { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'] });
+                : { code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'], actionHandlerInvocation: 'notStarted' });
             controller.hostApi.notifyConnectionSettled?.();
             controller.hostApi.notifyConnectionSettled?.();
             expect(executeContributedAction).not.toHaveBeenCalled();
@@ -1845,6 +1860,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             await expect(read).resolves.toEqual({
                 code: 'unavailable',
                 diagnostics: ['plugin_surface_action_projection_unavailable'],
+                actionHandlerInvocation: 'notStarted',
             });
             controller.hostApi.notifyConnectionSettled?.();
             expect(executeContributedAction).not.toHaveBeenCalled();
@@ -1887,7 +1903,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 surface: controller.surfaceContext, method: 'admitAction', payload: { action: 'refresh-index', input: {} } });
             if (change === 'replacement') occurrenceId = 'daemon-action-occurrence-b';
             await expect(admission).resolves.toEqual(change === 'equal' ? { admitted: true }
-                : { code: 'stale_surface', diagnostics: ['plugin_ui_generation_retired'] });
+                : { code: 'stale_surface', diagnostics: ['plugin_ui_generation_retired'], actionHandlerInvocation: 'notStarted' });
         } finally { controller.dispose(); }
     });
 
@@ -1933,6 +1949,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }))).resolves.toEqual({
             code: 'unavailable',
             diagnostics: ['plugin_surface_action_projection_unavailable'],
+            actionHandlerInvocation: 'notStarted',
         });
         expect(executeContributedAction).not.toHaveBeenCalled();
     });
@@ -2261,7 +2278,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.rerender({ enabled: true, available: false });
         expect(hook.getCurrent()).toBe(first);
         expect(await first.hostApi.handleRequest(request('executeAction', { action: 'refresh-index', input: {} })))
-            .toEqual({ code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'] });
+            .toEqual({ code: 'unavailable', diagnostics: ['plugin_surface_action_projection_unavailable'], actionHandlerInvocation: 'notStarted' });
         expect(execute).not.toHaveBeenCalled();
     });
 
@@ -3868,6 +3885,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }))).resolves.toEqual({
             code: 'unavailable',
             diagnostics: ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:interaction_disabled'],
+            actionHandlerInvocation: 'notStarted',
             message: t('settingsPlugins.surfaces.machineCapabilityUnavailable', { machine: t('machine.thisMachineInSentence') }),
         });
         expect(executeContributedAction).not.toHaveBeenCalled();
@@ -4509,6 +4527,38 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         )).resolves.toEqual({ applied: true });
     });
 
+    it('lets a page that may copy copy a picture where the browser has a clipboard for one, and passes a refusal on', async () => {
+        let shown = true;
+        const mount = (openableContentRequiredHostMethods: readonly PluginUiHostMethodV1[]) => {
+            const viewer = createBoundPluginSurfaceController({
+                facts: { ...FACTS, openableContentRequiredHostMethods, isInteractionEnabled: () => shown },
+                binding: { openableContent: { ref: { kind: 'workspaceFile', handle: 'deck' },
+                    stat: async () => ({ status: 'unsupported' as const }), read: async () => ({ status: 'unsupported' as const }) } },
+            });
+            onTestFinished(() => viewer.dispose());
+            return viewer.hostApi;
+        };
+        expect(mount(['writeClipboard']).installedMethods).not.toContain('writeClipboardImage');
+        runInBrowser();
+        expect(mount(['writeClipboard']).installedMethods).not.toContain('writeClipboardImage');
+        givePictureClipboard();
+        expect(mount(['readClipboard']).installedMethods).not.toContain('writeClipboardImage');
+        const host = mount(['writeClipboard']);
+        expect(host.installedMethods).toContain('writeClipboardImage');
+        const pngBase64 = 'iVBORw0KGgo=';
+        await expect(host.handleRequest(request('writeClipboardImage', { pngBase64 }))).resolves.toBeNull();
+        expect(clipboard.setImageAsync).toHaveBeenCalledWith(pngBase64);
+        clipboard.setImageAsync.mockRejectedValueOnce(new DOMException('', 'NotAllowedError'));
+        await expect(host.handleRequest(request('writeClipboardImage', { pngBase64 }))).resolves.toMatchObject({
+            code: 'unavailable', diagnostics: ['plugin_surface_clipboard_unavailable'] });
+        await expect(host.handleRequest(request('writeClipboardImage', { pngBase64: 'R0lGODlh' }))).resolves.toMatchObject({ code: 'invalid_payload' });
+        clipboard.setImageAsync.mockClear();
+        shown = false;
+        expect(await host.handleRequest(request('writeClipboardImage', { pngBase64 }))).toMatchObject({
+            code: 'unavailable', diagnostics: ['host_api_method_unavailable:writeClipboardImage'] });
+        expect(clipboard.setImageAsync).not.toHaveBeenCalled();
+    });
+
     it('uses the declared composer and Action owners for a mounted workspace-file viewer', async () => {
         const kind = 'workspaceFile' as const;
         const composerRef = { kind: 'session' as const, sessionId: 'session-1' };
@@ -4542,6 +4592,75 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 diagnostics: [`host_api_method_not_installed:${method}`],
             });
         }
+    });
+
+    it('tells a file page that may read the message when it changes, until the page stops listening', async () => {
+        const watchComposer = vi.fn(() => null);
+        const disposeHostResource = vi.fn(() => null);
+        const mount = (method: 'readComposer' | 'activeComposer') => {
+            const viewer = createBoundPluginSurfaceController({
+                facts: { ...FACTS, openableContentRequiredHostMethods: [method] },
+                binding: {
+                    openableContent: {
+                        ref: { kind: 'workspaceFile', handle: 'opened_file' },
+                        stat: async () => ({ status: 'unsupported' as const }),
+                        read: async () => ({ status: 'unsupported' as const }),
+                    },
+                    createMountedHostApiHandlers: () => ({ handlers: {
+                        activeComposer: () => null, readComposer: () => null, watchComposer, disposeHostResource,
+                    } }),
+                },
+            });
+            onTestFinished(() => viewer.dispose());
+            return viewer;
+        };
+        const watch = request('watchComposer', { ref: { kind: 'session', sessionId: 'session-1' }, subscriptionId: 'sent' });
+
+        const reader = mount('readComposer');
+        expect(reader.installedMethods).toContain('watchComposer');
+        await expect(Promise.resolve(reader.hostApi.handleRequest(watch))).resolves.toBeNull();
+        await expect(Promise.resolve(reader.hostApi.handleRequest(request('disposeHostResource', { subscriptionId: 'sent' })))).resolves.toBeNull();
+        expect(watchComposer).toHaveBeenCalledTimes(1);
+        expect(disposeHostResource).toHaveBeenCalledTimes(1);
+
+        await expect(Promise.resolve(mount('activeComposer').hostApi.handleRequest(watch))).resolves.toMatchObject({ code: 'unsupported_method' });
+        expect(watchComposer).toHaveBeenCalledTimes(1);
+    });
+
+    it('neither reads nor tells the message to a file page whose code comes from another person\'s computer', async () => {
+        const readComposer = vi.fn(() => null);
+        const watchComposer = vi.fn(() => null);
+        const mount = () => {
+            const viewer = createBoundPluginSurfaceController({
+                facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: ['readComposer'] },
+                binding: {
+                    openableContent: {
+                        ref: { kind: 'workspaceFile', handle: 'opened_file' },
+                        stat: async () => ({ status: 'unsupported' as const }),
+                        read: async () => ({ status: 'unsupported' as const }),
+                    },
+                    createMountedHostApiHandlers: () => ({ handlers: { readComposer, watchComposer, disposeHostResource: () => null } }),
+                },
+            });
+            onTestFinished(() => viewer.dispose());
+            return viewer;
+        };
+        const ref = { kind: 'session', sessionId: 'session-1' };
+        const read = request('readComposer', { ref });
+        const watch = request('watchComposer', { ref, subscriptionId: 'sent' });
+
+        const own = mount();
+        await own.hostApi.handleRequest(read);
+        await expect(Promise.resolve(own.hostApi.handleRequest(watch))).resolves.toBeNull();
+        expect([readComposer.mock.calls.length, watchComposer.mock.calls.length]).toEqual([1, 1]);
+
+        const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+            access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] } });
+        const foreign = mount();
+        await expect(Promise.resolve(foreign.hostApi.handleRequest(read))).resolves.toHaveProperty('code');
+        await expect(Promise.resolve(foreign.hostApi.handleRequest(watch))).resolves.toHaveProperty('code');
+        expect([readComposer.mock.calls.length, watchComposer.mock.calls.length]).toEqual([1, 1]);
     });
 
     it('validates the hosted File head and delivers presses only to the mounted page', async () => {
@@ -4582,34 +4701,62 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(fileHead.read()).toBeNull();
     });
 
-    it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer)).flatMap(renderer => renderer.kind === 'hostedWeb'
-        ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
-            view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
-            requiredHostMethods: renderer.requiredHostMethods ?? null,
-        })) : []),
-    )('offers the hosted page of $view every host method it requires', ({ kind, requiredHostMethods }) => {
+    const officeHostedViews = (documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer))
+        .flatMap(renderer => renderer.kind === 'hostedWeb'
+            ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
+                view: view.id, renderer: renderer.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
+                requiredHostMethods: renderer.requiredHostMethods ?? null,
+            })) : []);
+    async function mountOfficePage({ kind, requiredHostMethods }: Omit<typeof officeHostedViews[number], 'view' | 'renderer'>) {
+        const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
         const viewer = createBoundPluginSurfaceController({
-            facts: { ...FACTS, openableContentRequiredHostMethods: requiredHostMethods },
+            facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: requiredHostMethods },
             binding: {
+                fileHead: createPluginSurfaceHostedFileHead(),
                 openableContent: {
                     ref: { kind, handle: `${kind}_opaque` },
                     stat: async () => ({ status: 'unsupported' as const }),
                     read: async () => ({ status: 'unsupported' as const }),
+                    save: async () => ({ status: 'unsupported' as const }),
                     watch: () => () => undefined,
                 },
                 // What the composer beside the page brings; everything else has to come from the page's own host.
                 createMountedHostApiHandlers: () => ({ handlers: {
                     activeComposer: () => null, readComposer: () => null, applyComposer: () => null, focusComposer: () => null,
-                    updateEntityDragDrop: () => null,
+                    watchComposer: () => null, disposeHostResource: () => null, updateEntityDragDrop: () => null,
                 } }),
             },
         });
         onTestFinished(() => viewer.dispose());
+        return viewer;
+    }
 
+    it.each(officeHostedViews)('offers the hosted page of $view every host method it requires', async page => {
+        const viewer = await mountOfficePage(page);
         expect(resolvePluginUiRendererTechnicalAdmission({
-            requiredHostMethods, structuralHostMethods: resolveNegotiatedPluginSurfaceHostApiMethods({ installedMethods: viewer.admissionMethods, canPushToSurface: true }),
+            requiredHostMethods: page.requiredHostMethods,
+            structuralHostMethods: resolveNegotiatedPluginSurfaceHostApiMethods({ installedMethods: viewer.admissionMethods, canPushToSurface: true }),
             resolveSourceAdmission: () => 'page',
         })).toEqual({ kind: 'available', sourceAdmission: 'page' });
+    });
+
+    // The page works around a method it doesn't get, so nothing else shows that the App never offers one.
+    it.each(officeHostedViews)('offers the hosted page of $view every host method its code calls', async page => {
+        const source = resolve(import.meta.dirname, '../../../../../../packages/plugins/document-previews/src');
+        const files = (await readdir(source, { recursive: true })).filter(file => /\.tsx?$/u.test(file));
+        const code = (await Promise.all(files.map(file => readFile(resolve(source, file), 'utf8')))).join('\n');
+        const called = PLUGIN_UI_HOST_METHODS_V1.filter(method => new RegExp(`\\b(?:host|hostApi)\\??\\.${method}\\b`, 'u').test(code));
+        expect(called).toEqual(expect.arrayContaining(['statOpenableContent', 'saveOpenableContent', 'watchComposer']));
+
+        runInBrowser();
+        givePictureClipboard();
+        const { admissionMethods } = await mountOfficePage(page);
+        // Only a kept letter is handed to a Session, after its computer was chosen.
+        const keptOnly = page.renderer === 'office-kept-word' ? [] : ['selectActionInput', 'attachOpenableContentToSession'];
+        // Another picture comes from the Project's files, so only a deck opened in a Project asks for one.
+        const deckOnly = page.renderer === 'office-pptx' ? [] : ['pickWorkspaceFile'];
+        expect(called.filter(method => !admissionMethods.includes(method)
+            && !keptOnly.includes(method) && !deckOnly.includes(method))).toEqual([]);
     });
 
     it('keeps a file viewer supplied by another person within its existing read scope', async () => {

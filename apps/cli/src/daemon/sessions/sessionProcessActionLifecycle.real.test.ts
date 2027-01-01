@@ -53,7 +53,8 @@ describe.skipIf(process.platform === 'win32')('native Session process Action int
         const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: nativeHost.pid,
           processStartTimeMs: nativeHost.start.startTimeMs, startedBy: 'daemon', happySessionId: targetId,
           hostedSession: hosted };
-        await writeSessionMarker({ ...tracked, happySessionId: targetId, cwd: homeDir });
+        await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: targetId,
+          processStartTimeMs: tracked.processStartTimeMs, startedBy: 'daemon', cwd: homeDir });
         const peer: TrackedSession = { ...tracked, trackingKey: mintSessionTrackingKey(), happySessionId: peerId,
           hostedSession: hostedSessionFixture() };
         const sessions = new Map([[tracked.trackingKey, tracked], [peer.trackingKey, peer]]);

@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/channels-protocol/v1';
 
 import { GITHUB_PLUGIN } from '../../scm-github/src/manifest.js';
-import { CHANNELS_PLUGIN, CHANNELS_PROVIDER_POINT_REF, PLUGIN_MANIFEST } from './manifest.js';
+import { CHANNELS_PLUGIN, CHANNELS_PROVIDER_POINT_REF, collectionMigrations, PLUGIN_MANIFEST } from './manifest.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION, CHANNEL_STATE_FIELD, CHANNEL_STATE_FIXED_ROW_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
 import { MemoryCollection } from './testkit/memoryCollection.js';
 import { createConversationSessionProjectionFrontierRowId } from './sessionProjection.js';
@@ -268,12 +268,17 @@ describe('registered Session PR URL attach', () => {
       }
       await expect(reattach).resolves.toEqual(result);
       expect(completions).toHaveLength(3);
-      expect((await state.get(result.bindingId))?.value.payload).toMatchObject({ enabled: true,
+      const watched = await state.get(result.bindingId);
+      expect(watched?.value.payload).toMatchObject({ enabled: true,
         target: { pullRequestWatch: { policy: { mode: 'notify' } } } });
+      if (!watched) throw new Error('Missing retained Watch binding');
+      const migration = collectionMigrations['channel-state'].find(step => step.fromSchemaVersion === 40);
+      expect(migration?.toSchemaVersion).toBe(41);
+      expect(await migration?.migrate(watched.value, { currentRevision: watched.revision })).toEqual(watched.value);
       expect(await read()).toMatchObject({ kind: 'relations', links: [{ linkedAtMs }] });
       const metadata = await core.invokeAction('session-pull-request-watch-v1', { kind: 'get', sessionId: 'session-1' }, { surface: 'ui', services });
       expect(metadata).toMatchObject({ kind: 'ready', sessionId: 'session-1', bindings: [{ bindingId: result.bindingId,
-        watch: { policy: { mode: 'notify' }, reason: null, fixAttemptLimit: 3, roundsStarted: 0 }, latestUpdate: null,
+        watch: { policy: { mode: 'notify' }, reason: null, fixAttemptLimit: 0, roundsStarted: 0 }, latestUpdate: null,
       }] });
       await state.put({ id: 'retained-pr-update', 'record-kind': 'ingress-obligation',
         'session-id': 'session-1', 'binding-id': result.bindingId, 'pr-update-at': 20,

@@ -2,7 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { Prisma as PrismaTypes } from '@prisma/client';
 import { ArtifactReviewGraphAccountEncryptionMigrationV1Schema, type ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { openReviewCommentSensitiveEnvelopeV1, openReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
-import { openReviewVerdictContentV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { openReviewVerdictContentV1, openReviewHandoverNoteContentV1, ReviewHandoverStoredV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime as Prisma } from '@/storage/prisma';
@@ -15,6 +15,7 @@ export type ArtifactReviewGraphCensusRow = Readonly<{
     id: string;
     reviewComments?: readonly Readonly<{ id: string }>[];
     reviewVerdicts?: readonly Readonly<{ reviewId: string; roundOrdinal: number; accountId: string; revision: number; content: unknown }>[];
+    reviewMetadata?: Readonly<{ handoverRecipientAccountId: string | null; handover: unknown }> | null;
 }>;
 
 /** One batched resource census; attribution never determines graph ownership. */
@@ -36,10 +37,23 @@ export async function readArtifactReviewGraphsInTx(tx: Tx, rows: readonly Artifa
         list.push({ event: item.event, sensitiveEnvelope: item.sensitiveEnvelope });
         eventsByComment.set(row.comment_id, list);
     }
-    const rawGraphs = new Map<string, { comments: Graph['comments']; verdicts: readonly unknown[] }>();
+    const rawGraphs = new Map<string, { comments: Graph['comments']; verdicts: readonly unknown[]; handovers?: Graph['handovers'] }>();
     for (const row of rows) {
-        if (!row.reviewComments?.length && !row.reviewVerdicts?.length) continue;
-        rawGraphs.set(row.id, { comments: [], verdicts: [...row.reviewVerdicts ?? []] });
+        if (!row.reviewComments?.length && !row.reviewVerdicts?.length && !row.reviewMetadata?.handover) continue;
+        const handover = row.reviewMetadata?.handoverRecipientAccountId && row.reviewMetadata.handover
+            ? ReviewHandoverStoredV1Schema.parse(row.reviewMetadata.handover)
+            : null;
+        rawGraphs.set(row.id, {
+            comments: [],
+            verdicts: [...row.reviewVerdicts ?? []],
+            ...(handover && row.reviewMetadata?.handoverRecipientAccountId ? { handovers: [{
+                reviewId: row.id,
+                roundOrdinal: handover.roundOrdinal,
+                fromAccountId: handover.giverAccountId,
+                toAccountId: row.reviewMetadata.handoverRecipientAccountId,
+                content: handover.note,
+            }] } : {}),
+        });
     }
     for (const row of comments) {
         const graph = row.review_id ? rawGraphs.get(row.review_id) : undefined;
@@ -56,12 +70,17 @@ export async function readArtifactReviewGraphsInTx(tx: Tx, rows: readonly Artifa
 function identities(graph: Graph) {
     return { comments: graph.comments.map(item => ({ structural: item.stored.structural,
         events: item.events.map(event => ({ event: event.event, binding: event.sensitiveEnvelope.binding })) })),
-        verdicts: graph.verdicts.map(({ content, ...binding }) => ({ ...binding, hasContent: content !== null })) };
+        verdicts: graph.verdicts.map(({ content, ...binding }) => ({ ...binding, hasContent: content !== null })),
+        handovers: (graph.handovers ?? []).map(({ content, ...binding }) => ({ ...binding, hasContent: content !== null })), };
 }
 
 export function artifactReviewGraphMatches(actual: Graph | undefined, expected: Graph | undefined): boolean {
-    return sameStrictJsonValue(actual ?? { comments: [], verdicts: [] }, expected ?? { comments: [], verdicts: [] },
+    return sameStrictJsonValue(normalizeGraph(actual), normalizeGraph(expected),
         { omitUndefinedObjectMembers: true });
+}
+
+function normalizeGraph(graph: Graph | undefined): Graph {
+    return { comments: graph?.comments ?? [], verdicts: graph?.verdicts ?? [], handovers: graph?.handovers ?? [] };
 }
 
 /** Validate target envelopes at the migration boundary; client E2EE stays opaque. */
@@ -85,13 +104,26 @@ export async function artifactReviewGraphReplacementValid(reviewId: string, sour
                 open: async content => content.t === 'plain' ? content.v : null }); } catch { return false; }
         }
     }
+    for (const item of target.handovers ?? []) {
+        if (item.reviewId !== reviewId || item.content.t !== (mode === 'plain' ? 'plain' : 'encrypted')) return false;
+        if (mode === 'plain') {
+            try {
+                await openReviewHandoverNoteContentV1({
+                    content: item.content,
+                    expected: { reviewId, roundOrdinal: item.roundOrdinal, fromAccountId: item.fromAccountId, toAccountId: item.toAccountId },
+                    open: async content => content.t === 'plain' ? content.v : null,
+                });
+            } catch { return false; }
+        }
+    }
     return true;
 }
 
 /** The Account transition fence holds the validated graph stable through the parent CAS and these writes. */
 export async function writeArtifactReviewGraphInTx(tx: Tx, reviewId: string, source: Graph, target: Graph): Promise<void> {
     const conflict = () => { throw new Error('review_comment_migration_inventory_mismatch'); };
-    if (source.comments.length !== target.comments.length || source.verdicts.length !== target.verdicts.length) {
+    if (source.comments.length !== target.comments.length || source.verdicts.length !== target.verdicts.length
+        || (source.handovers ?? []).length !== (target.handovers ?? []).length) {
         conflict();
     }
     const commentUpdates = source.comments.map((item, index) => {
@@ -159,6 +191,21 @@ export async function writeArtifactReviewGraphInTx(tx: Tx, reviewId: string, sou
             revision: item.revision, content: { equals: item.content as PrismaTypes.InputJsonObject } },
             // The boundary above validates plain verdicts; encrypted envelopes contain only their ciphertext string.
             data: { content: target.verdicts[index]!.content! as PrismaTypes.InputJsonObject } });
+        if (updated.count !== 1) conflict();
+    }
+    for (let index = 0; index < (source.handovers ?? []).length; index++) {
+        const item = source.handovers![index]!;
+        const next = target.handovers![index]!;
+        if (item.reviewId !== reviewId || next.reviewId !== reviewId || item.roundOrdinal !== next.roundOrdinal
+            || item.fromAccountId !== next.fromAccountId || item.toAccountId !== next.toAccountId) conflict();
+        const updated = await tx.reviewMetadata.updateMany({
+            where: {
+                artifactId: reviewId,
+                handoverRecipientAccountId: item.toAccountId,
+                handover: { equals: { roundOrdinal: item.roundOrdinal, giverAccountId: item.fromAccountId, note: item.content } as PrismaTypes.InputJsonObject },
+            },
+            data: { handover: { roundOrdinal: next.roundOrdinal, giverAccountId: next.fromAccountId, note: next.content } as PrismaTypes.InputJsonObject },
+        });
         if (updated.count !== 1) conflict();
     }
 }

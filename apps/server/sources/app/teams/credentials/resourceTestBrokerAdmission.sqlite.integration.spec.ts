@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 
 import {
     computeTeamCredentialSourceMemberKeyV1,
@@ -95,10 +95,10 @@ describe('Team credential resource-test broker admission', () => {
             application,
             source,
         };
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const signing = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(9)), secretKey: new Uint8Array(32).fill(9) };
         const relayAuthorizationTrustRoots = [{
             keyId: 'resource-test-key',
-            publicKeyBase64Url: Buffer.from(signing.publicKey).toString('base64url'),
+            publicKey: Buffer.from(signing.publicKey).toString('base64url'),
         }];
         const signRequest = (
             signedBinding: ProviderBrokerResourceTestRelayBindingV1,

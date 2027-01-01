@@ -7,6 +7,8 @@ const LocalIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength
 export const SessionInputCancelExactTurnRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionIdSchema,
   localId: LocalIdSchema,
+  /** Reply-wait Stop preserves a turn known to carry another input. */
+  onlyIfUnshared: z.optional(z.literal(true)),
 }));
 export type SessionInputCancelExactTurnRequestV1 =
   z.infer<typeof SessionInputCancelExactTurnRequestV1Schema>;

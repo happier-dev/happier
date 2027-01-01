@@ -33,7 +33,6 @@ import { openAiConnectedAccountRuntime } from '../../../../../packages/plugins/o
 describe('connected-service credential exact 0.2.1 response boundary', () => {
   beforeEach(() => {
     vi.mocked(axios.get).mockReset();
-    vi.mocked(axios.delete).mockReset();
     vi.mocked(axios.isAxiosError).mockReset();
   });
 
@@ -414,76 +413,5 @@ describe('connected-service credential exact 0.2.1 response boundary', () => {
 
     const api = new ConnectedServiceCredentialHttpClient({ token: 'token' });
     await expect(api.getAccountEncryptionMode()).resolves.toBe('unknown');
-  });
-
-  it.each([
-    {
-      storageMode: 'plain' as const,
-      cleanupGroupReferences: true,
-      expectedUrl:
-        'https://server.example/v3/connect/github/profiles/work/credential'
-        + '?cleanupGroupReferences=true'
-        + '&expectedCredentialRevision=csr_0123456789ABCDEFGHJKMNPQRS',
-    },
-    {
-      storageMode: 'e2ee' as const,
-      cleanupGroupReferences: false,
-      expectedUrl:
-        'https://server.example/v2/connect/github/profiles/work/credential'
-        + '?expectedCredentialRevision=csr_0123456789ABCDEFGHJKMNPQRS',
-    },
-  ])(
-    'deletes a revisioned $storageMode credential through its guarded route',
-    async ({
-      storageMode,
-      cleanupGroupReferences,
-      expectedUrl,
-    }) => {
-      vi.mocked(axios.delete).mockResolvedValue({
-        status: 200,
-        data: { success: true },
-      });
-
-      const api = new ConnectedServiceCredentialHttpClient({ token: 'token' });
-      await expect(api.deleteConnectedServiceCredentialRevisioned({
-        storageMode,
-        serviceId: 'github',
-        profileId: 'work',
-        expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-        cleanupGroupReferences,
-      })).resolves.toBeUndefined();
-
-      expect(axios.delete).toHaveBeenCalledWith(
-        expectedUrl,
-        expect.objectContaining({
-          headers: {
-            Authorization: 'Bearer token',
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-          },
-        }),
-      );
-    },
-  );
-
-  it('preserves a revision conflict as a control conflict', async () => {
-    vi.mocked(axios.isAxiosError).mockReturnValue(true);
-    vi.mocked(axios.delete).mockRejectedValue({
-      response: {
-        status: 409,
-        data: { error: 'connect_credential_revision_conflict' },
-      },
-    });
-
-    const api = new ConnectedServiceCredentialHttpClient({ token: 'token' });
-    await expect(api.deleteConnectedServiceCredentialRevisioned({
-      storageMode: 'plain',
-      serviceId: 'github',
-      profileId: 'work',
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-      cleanupGroupReferences: false,
-    })).rejects.toMatchObject({
-      code: 'connect_credential_revision_conflict',
-      controlStatus: 'conflict',
-    });
   });
 });

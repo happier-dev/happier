@@ -11,7 +11,7 @@ import '@/components/sessions/transcript/structured/structuredMessageRegistry';
 import { createHappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { CollectionNavigationRow } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
-import { InboxRowSelectionScope, InboxSplitDetailFocusReturn } from './InboxSelection';
+import { InboxListFocusReturn, InboxRowSelectionScope, useInboxSelection } from './InboxSelection';
 import type { InboxItem } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
 
@@ -31,7 +31,7 @@ afterEach(async () => {
     host = null;
 });
 
-const NAME = 'NLDW4-5-40-40 is short on memory';
+const NAME = 'NODE4-5-40-40 is short on memory';
 
 it.each([true, false])('returns focus on pane close only while the Inbox row remains visible (%s)', async (retained) => {
     const focus = { kind: 'approval', serverId: 'home', id: 'approval-a' } as const;
@@ -42,7 +42,7 @@ it.each([true, false])('returns focus on pane close only while the Inbox row rem
     root = createRoot(host);
     function InboxPane(props: Readonly<{ open: boolean; visible: boolean }>) {
         return <CollectionRowSelectionScope store={store}>
-            <InboxSplitDetailFocusReturn focus={props.open ? focus : null} items={props.visible ? [item] : []} />
+            <InboxListFocusReturn focus={props.open ? focus : null} items={props.visible ? [item] : []} />
             {props.visible ? <InboxRowSelectionScope item={item} store={store}>
                 <InboxWorkRow testID="approval-a" title="Approval A" onPress={() => {}} />
             </InboxRowSelectionScope> : null}
@@ -62,6 +62,39 @@ it.each([true, false])('returns focus on pane close only while the Inbox row rem
         await act(async () => root!.render(<InboxPane open={false} visible />));
         expect(document.activeElement).toBe(filter);
     }
+});
+
+// Answering takes the row out of the list together with the control that had focus.
+it.each([
+    ['b', 'c', 'the row that takes its place'],
+    ['c', 'b', 'the row before it when it was the last'],
+])('moves focus from answered row %s to %s, %s', async (answered, next) => {
+    const rows = ['a', 'b', 'c'].map(key => ({ key, focus: { kind: 'approval', serverId: 'home', id: key },
+        source: { kind: 'approval', serverId: 'home', id: key } }) as InboxItem);
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    function InboxList({ items }: Readonly<{ items: readonly InboxItem[] }>) {
+        const store = useInboxSelection(items, items);
+        return <CollectionRowSelectionScope store={store}>
+            <InboxListFocusReturn focus={null} items={items} />
+            {items.map(item => <InboxRowSelectionScope key={item.key} item={item} store={store}>
+                <InboxWorkRow testID={`row-${item.key}`} title={item.key} onPress={() => {}}
+                    belowAccessory={<button data-testid={`allow-${item.key}`}>Allow</button>} />
+            </InboxRowSelectionScope>)}
+            <button data-testid="inbox-filter">Filter</button>
+        </CollectionRowSelectionScope>;
+    }
+    const find = (testID: string) => host!.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+    await act(async () => root!.render(<InboxList items={rows} />));
+    await act(async () => find(`allow-${answered}`)!.focus());
+    await act(async () => root!.render(<InboxList items={rows.filter(row => row.key !== answered)} />));
+    expect(document.activeElement).toBe(find(`row-${next}`));
+
+    // Someone who has gone on to another control keeps it when a row leaves.
+    await act(async () => find('inbox-filter')!.focus());
+    await act(async () => root!.render(<InboxList items={rows.filter(row => row.key === 'a')} />));
+    expect(document.activeElement).toBe(find('inbox-filter'));
 });
 
 /**

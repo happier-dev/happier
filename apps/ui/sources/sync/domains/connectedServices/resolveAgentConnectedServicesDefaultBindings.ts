@@ -5,7 +5,7 @@ import {
 import { ConnectedServiceBindingSelectionV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { resolveManagedSessionDefaults, type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
+import { resolveManagedSessionDefaults, type ManagedConnectedServiceDefaultV1, type ManagedDefaultDecision, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
 import type { ConnectedServicesServiceBinding } from './connectedServicesAgentOptionStateBindings';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -27,12 +27,16 @@ export function resolveAgentConnectedServicesDefaultBindings(
     }>,
 ): ConnectedServiceBindingsV2 & Readonly<{
     activeServiceIds?: ReadonlySet<string>;
+    /** Who decided each service's choice. */
+    sourcesByServiceId?: Readonly<Record<string, ManagedDefaultDecision<unknown>['source']>>;
     setupRefusal?: SessionStartConnectedServiceRefusalV1;
 }> {
     const accountDefaults = resolveAgentConnectedAccountPurposeDefaults(input);
     if ((!input.managedSessionDefaults && !input.setup) || !input.agentTargetKey) {
-        return projectAgentConnectedAccountPurposeDefaultsToSessionBindings(accountDefaults)
-            ?? { v: 2, bindingsByServiceId: {} };
+        const own = projectAgentConnectedAccountPurposeDefaultsToSessionBindings(accountDefaults);
+        // Only a saved choice names an account here; without one the Agent signs in itself.
+        return own ? { ...own, sourcesByServiceId: Object.fromEntries(Object.keys(own.bindingsByServiceId).map(service => [service, 'member' as const])) }
+            : { v: 2, bindingsByServiceId: {} };
     }
     const explicitChoices = accountDefaults.flatMap((entry): ManagedConnectedServiceDefaultV1[] => {
         const binding = input.explicitBindings?.[buildQualifiedPluginContributionKey(entry.service)];
@@ -103,13 +107,21 @@ export function resolveAgentConnectedServicesDefaultBindings(
             : projectAgentConnectedAccountPurposeDefaultsToSessionBindings([decision.value])?.bindingsByServiceId[serviceId];
         bindingsByServiceId[serviceId] = selected ?? { source: 'native' };
     }
+    const sourcesByServiceId: Record<string, ManagedDefaultDecision<unknown>['source']> = {};
+    for (const entry of accountDefaults) {
+        const decision = decisionsByPurpose.get(qualifiedPurposeKey(entry.purpose));
+        if (decision?.value) sourcesByServiceId[buildQualifiedPluginContributionKey(entry.service)] ??= decision.source;
+    }
     // Retained undeclared service choices have no declared managed purpose.
     // Keep them through unrelated edits, just as the Session payload owner does.
     for (const [serviceId, binding] of Object.entries(input.explicitBindings ?? {})) {
         if (!(serviceId in bindingsByServiceId) && binding) {
             const parsed = ConnectedServiceBindingSelectionV2Schema.safeParse(binding);
-            if (parsed.success) bindingsByServiceId[serviceId] = parsed.data;
+            if (parsed.success) {
+                bindingsByServiceId[serviceId] = parsed.data;
+                sourcesByServiceId[serviceId] = 'explicit';
+            }
         }
     }
-    return { v: 2, bindingsByServiceId, activeServiceIds };
+    return { v: 2, bindingsByServiceId, activeServiceIds, sourcesByServiceId };
 }

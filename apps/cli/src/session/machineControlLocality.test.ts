@@ -36,8 +36,8 @@ describe('machineControlLocality', () => {
     expect(await resolveMachineControlLocalityProof({
       sessionMachineId: 'machine-before-restart',
       currentMachineId: 'machine-after-restart',
-      sessionHost: 'LEEROY-MBP.local',
-      currentMachineHost: 'leeroy-mbp',
+      sessionHost: 'STUDIO-MAC.local',
+      currentMachineHost: 'studio-mac',
       sessionHomeDir: 'C:\\Users\\Leeroy\\',
       currentMachineHomeDir: 'c:/users/leeroy',
       credentials,
@@ -139,8 +139,8 @@ describe('machineControlLocality', () => {
     expect(await resolveMachineControlLocalityProof({
       sessionMachineId: 'machine-before-restart',
       currentMachineId: 'machine-after-restart',
-      sessionHost: 'leeroy-mbp',
-      currentMachineHost: 'leeroy-mbp',
+      sessionHost: 'studio-mac',
+      currentMachineHost: 'studio-mac',
       sessionHomeDir: '/Users/leeroy',
       currentMachineHomeDir: '/Users/other',
       credentials,
@@ -148,8 +148,8 @@ describe('machineControlLocality', () => {
     expect(await resolveMachineControlLocalityProof({
       sessionMachineId: 'machine-before-restart',
       currentMachineId: 'machine-after-restart',
-      sessionHost: 'leeroy-mbp',
-      currentMachineHost: 'leeroy-mbp',
+      sessionHost: 'studio-mac',
+      currentMachineHost: 'studio-mac',
       sessionHomeDir: null,
       currentMachineHomeDir: '/Users/leeroy',
       credentials,

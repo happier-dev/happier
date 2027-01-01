@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
-import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, readAccountPromptStackSources, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { warmDaemonAccountCatalogs } from './warmDaemonAccountCatalogs';
 import { settleDaemonOptionalCapability } from './optionalCapabilities';
@@ -37,6 +37,8 @@ describe('daemon Account catalog startup readiness', () => {
     const reads: string[] = [];
     let releaseAcp!: () => void;
     const acpResponse = new Promise<void>(resolve => { releaseAcp = resolve; });
+    let releasePrompts!: () => void;
+    const promptResponse = new Promise<void>(resolve => { releasePrompts = resolve; });
     // HTTP alone is substituted; bootstrap, Account publication and ACP admission stay real.
     vi.spyOn(axios, 'get').mockImplementation(async input => {
       const path = new URL(String(input)).pathname;
@@ -53,6 +55,10 @@ describe('daemon Account catalog startup readiness', () => {
       if (path === '/v1/account/entity-rows/acp') {
         await acpResponse;
         return { status: 200, data: { status: 'absent' } };
+      }
+      if (path === '/v1/account/entity-rows/prompt-library') {
+        await promptResponse;
+        return { status: 200, data: { status: 'listed', rows: [] } };
       }
       if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: { status: 'present', revision: 1,
         content: { t: 'plain', v: { v: 1, bindings: [], servers: [{ id: 'release-server', name: 'release-server', title: 'Release Server',
@@ -98,15 +104,24 @@ describe('daemon Account catalog startup readiness', () => {
       expect(ready).toBe(true);
       expect(getActiveAccountSettingsSnapshot()).toMatchObject({ source: 'network', settingsVersion: 7,
         acpCatalog: { status: 'ready', revision: 'absent', record: { v: 1, definitions: [] } } });
-
       const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
       await expect(listCurrentAccountMachines({ credentials, token: credentials.token, projection: 'hostFacts' }))
         .resolves.toMatchObject([{ id: 'local-control-machine', active: true }]);
       expect(reads.filter(path => path === '/v1/machines')).toHaveLength(1);
       expect(currentnessReads() - beforeAcpReply).toBe(1);
+
+      // Ordinary catalog readiness already settled while the prompt read was held.
+      expect(reads.filter(path => path === '/v1/account/entity-rows/prompt-library')).toHaveLength(1);
+      releasePrompts();
+      await vi.waitFor(() => {
+        const snapshot = getActiveAccountSettingsSnapshot();
+        expect(snapshot && readAccountPromptStackSources(snapshot, { surface: 'coding' }))
+          .toMatchObject({ status: 'ready', accountEntries: [], profileEntries: [] });
+      });
     } finally {
       releaseSettings();
       releaseAcp();
+      releasePrompts();
       await warmup;
     }
   });

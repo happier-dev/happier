@@ -4,7 +4,7 @@ import { readBundledAgentPresentation } from '@happier-dev/agents/presentation';
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
-import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { getResolvedBackendCatalogEntries, readConfiguredAgentCatalogEntryTitle, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { useMachineAgents, useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
@@ -93,6 +93,7 @@ export type RoleEnginePresentation = Readonly<{
      * without a mark to name the agent, it is `label`.
      */
     choiceLabel: string | null;
+    configuredAgentTitle?: string;
     icon: React.ReactNode;
     /**
      * The engine names an agent this Account has not enabled: "choose an engine". Said only once the
@@ -215,6 +216,7 @@ export function useRoleEnginePresentation(serverId?: string | null,
         return {
             label,
             choiceLabel: entry && choice.model ? joinHappierFacts(...choiceParts) : label,
+            configuredAgentTitle: readConfiguredAgentCatalogEntryTitle(entry),
             icon: entry ? (
                 <AgentCatalogIdentityIcon entry={entry.agentCatalogEntry} machineId={null} serverId={null} current={false} size={iconSize} />
             ) : null,

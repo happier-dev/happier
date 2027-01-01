@@ -1,14 +1,12 @@
+import type { ReviewTryItChosenFeaturesV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import * as React from 'react';
 import { matchReviewEngineInventoryIdV1, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { compileReviewTryItStep, isReviewTryItStep, withoutReviewTesterTargets, type ReviewDraftStep } from '@/components/reviews/start/reviewTryItDraft';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
+import { parseAuthoredNumber } from '@/components/workflows/editor/parseAuthoredNumber';
 import { joinList } from '@/utils/text/joinList';
-import { readInitialDetachedReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { readBackgroundRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -18,6 +16,7 @@ import {
     type ReviewEngineReviewerSelectionV1,
     type ReviewReviewerSelectionInputV1,
     type ReviewReviewerSelectionV1,
+    ReviewDocumentSubjectV1Schema, type ReviewDocumentSubjectV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
 
 const configurationKeys = Object.keys(ReviewEngineReviewerSelectionV1Schema.shape)
@@ -121,22 +120,11 @@ function readReviewLauncherChoiceForEngine(choices: readonly ExecutionRunLaunche
     return choices.find(item => matchesEngine({ engineId: item.reviewEngineId ?? item.backendId, value: item.targetKey }));
 }
 
-/** An explicitly placed Provider can proceed to normal Start admission when the Machine withholds Account inventory. */
-export function canStartReviewWithoutAccountInventory(input: Record<string, unknown>, instructions: string): boolean {
-    const compiled = compileReviewLauncherInput({ ...input, target: { kind: 'detached' } }, instructions, null);
-    const reviewers = readReviewLauncherReviewers(compiled);
-    const [reviewer] = reviewers;
-    if (compiled.narrator !== undefined || (Array.isArray(compiled.outputs) && compiled.outputs.includes('walkthrough'))) return false;
-    if (reviewer?.kind === 'model') {
-        // Add an agent authors a concrete launch. Its Workflow step owns admission and does not resolve a Review engine.
-        const { modelSelection, profileId } = reviewer.launch;
-        return reviewers.length === 1 && compiled.steps === undefined && (compiled.then ?? 'report') === 'report' && profileId === undefined
-            && modelSelection !== undefined && readSessionModelSelectionProviderConnectionId(modelSelection) !== null;
-    }
-    if (reviewer?.kind !== 'engine' || reviewer.profileId !== undefined || reviewer.runnerAgentTarget !== undefined) return false;
-    const selection = readInitialDetachedReviewEngineRunSelectionV1(compiled)?.selection;
-    return !!selection && !!readBackgroundRunAgentTargetV1(selection)
-        && (selection.teamCredentialModel !== undefined || readBackgroundRunSignInNeedsV1(selection).providerConnectionIds.size > 0);
+/** The saved Document this start is about, when it reviews one instead of changes. */
+export function readReviewLauncherDocument(input: Record<string, unknown>): ReviewDocumentSubjectV1 | null {
+    if (input.scope !== 'document') return null;
+    const subject = ReviewDocumentSubjectV1Schema.safeParse(input.subject);
+    return subject.success ? subject.data : null;
 }
 
 /** An explicit Profile resolves through the selected rows of the same inventory read. */
@@ -168,7 +156,7 @@ export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInven
 
 export function decideReviewLauncherChoiceWrites(choice: ExecutionRunLauncherBackendChoice, role?: RoleRailItem) {
     const capabilities = choice.agentCatalogEntry?.capabilities;
-    return decidePickedReviewToolWritesV1(role && { roleId: role.roleId, workspaceWrites: role.handsOff ? 'deny' : 'allow' },
+    return decidePickedReviewToolWritesV1(role,
         capabilities?.sessions ?? capabilities?.executionRuns);
 }
 
@@ -234,18 +222,28 @@ export function canReviewLauncherImprove(input: Record<string, unknown>): boolea
     return readReviewLauncherSteps(input).some(step => !isReviewTryItStep(step) && step.reviewers.some(reviewer => reviewer.kind !== 'person'));
 }
 
+export function readReviewLauncherFixRounds(value: unknown): number | undefined {
+    return typeof value === 'string' ? parseAuthoredNumber(value) : typeof value === 'number' ? value : undefined;
+}
+
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
-    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
+    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null, effectiveFixRounds?: number,
+    chosenFeatures?: Readonly<ReviewTryItChosenFeaturesV1>,
 ): Record<string, unknown> {
-    const { steps: _steps, outputs, then, ...rest } = input;
+    const { steps: _steps, outputs, then, automaticFixRounds, ...rest } = input;
     const steps = readReviewLauncherSteps(input).flatMap((step): ReviewDraftStep[] => {
         if (!isReviewTryItStep(step)) return [{ ...step, instructions: step.instructions.trim() || instructions }];
         const tried = compileReviewTryItStep(step, { appUrl: null, instructions });
-        return tried ? [tried] : [];
+        if (!tried) return [];
+        return [chosenFeatures?.length ? { ...tried, tryIt: { ...tried.tryIt, chosenFeatures: [...chosenFeatures] } } : tried];
     });
     // Run QA asks neither what follows the findings nor for a walkthrough, so neither is sent.
     const reviews = !reviewLauncherRunsOnlyTryIt(input);
-    return { ...rest, ...(reviews && then !== undefined ? { then: then === 'improve' && !canReviewLauncherImprove(input) ? 'report' : then } : {}),
+    const next = then === 'improve' && !canReviewLauncherImprove(input) ? 'report' : then;
+    const fixRounds = reviews && next === 'improve'
+        ? effectiveFixRounds ?? readReviewLauncherFixRounds(automaticFixRounds) : undefined;
+    return { ...rest, ...(reviews && next !== undefined ? { then: next } : {}),
+        ...(fixRounds !== undefined ? { automaticFixRounds: fixRounds } : {}),
         ...(reviews && Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
         // Only a step has targets; the start's own roster names the same people without them.
         reviewers: (steps[0]?.reviewers ?? []).map(withoutReviewTesterTargets),

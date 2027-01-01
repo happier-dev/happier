@@ -9,7 +9,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit';
-import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
+import { createProcessesAnswer } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import type { MachineProcessesWatchInputV1, MachineProcessesWatchResultV1, ProcessSampleV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 installDisconnectedServerSocketBoundary();

@@ -4,10 +4,19 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, type TestContext } from 'vitest';
 import { connectUiActionClient, installBundledPluginUiDeclarationsForTests, mountUiManagedMachineDetail } from '@happier-tests/ui-action-client';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { TeamSummaryV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { MachinePresetActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -18,10 +27,13 @@ import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manife
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { openResourceDataKeyEnvelope, readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createTestAccountRecoveryAuth } from '../../src/testkit/auth';
+import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { repoRootDir } from '../../src/testkit/paths';
-import { sleep, waitFor } from '../../src/testkit/timing';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { sleep, waitFor, waitForApi } from '../../src/testkit/timing';
 
 let fixture: TeamSetupFFixture | undefined;
 let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
@@ -30,7 +42,7 @@ let restoreDeclarations: (() => void) | undefined;
 const ownedContainerIds = new Set<string>();
 const ownedManagedIds = new Set<string>();
 
-beforeAll(async () => {
+beforeEach(async () => {
   testDir = await mkdtemp(join(tmpdir(), 'teams-container-lifecycle-journey-'));
   console.info(`[TH.J5.fixture] ${testDir}`);
   const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(resolve(repoRootDir(),
@@ -44,10 +56,11 @@ beforeAll(async () => {
   postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres', observeActionRequests: true,
     guestReachableHome: { host: guestHomeHost },
-    serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_DEV_GUEST_CLI_EXPORT: '1' } });
+    serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_DEV_GUEST_CLI_EXPORT: '1',
+      HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } });
 }, 0);
 
-afterAll(async () => {
+afterEach(async () => {
   try {
     await fixture?.stop();
   } finally {
@@ -68,11 +81,15 @@ afterAll(async () => {
         expect(execFileSync('docker', ['ps', '--all', '--filter', `label=happier.managed-machine=${managedId}`,
           '--format', '{{.ID}}'], { encoding: 'utf8' }).trim()).toBe('');
       }
-    } finally { try { await postgres?.stop(); } finally { restoreDeclarations?.(); } }
+    } finally {
+      ownedContainerIds.clear();
+      ownedManagedIds.clear();
+      try { await postgres?.stop(); } finally { restoreDeclarations?.(); }
+    }
   }
 }, 0);
 
-it('TH.J5 creates and archives a Team and lets its member delete their own container with typed lifecycle refusals', async ({ onTestFinished }) => {
+const runContainerJourney = (checkProvider: boolean) => async ({ onTestFinished }: TestContext) => {
   if (!fixture) throw new Error('Team container lifecycle fixture did not start');
   const owner = await fixture.createAccount('lifecycle-owner');
   const member = await fixture.createAccount('lifecycle-member');
@@ -150,10 +167,10 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
   const content = { v: 1 as const, name: 'Member container', launch: {
     provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
     name: 'Member container', choices: { runtime: 'docker', configuration: {
-      // Install the fixture Home CA as the image user, just as the native Docker journey does.
-      // The script needs Debian's certificate tool, which the shared sandbox test image doesn't have.
+      // The native guest payload needs libatomic. Python serves the guest-only model fixture.
       kind: 'image', image: 'docker.io/library/buildpack-deps@sha256:5bac6b3020afcf0358de87990605d5dc4c3f060629381912266b9b9278375af3',
-      setupScript: `printf '%s' '${ca}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt && update-ca-certificates`,
+      setupScript: (checkProvider ? 'apt-get update && apt-get install -y --no-install-recommends libatomic1 python3 && ' : '')
+        + `printf '%s' '${ca}' | base64 -d > /usr/local/share/ca-certificates/happier-fixture.crt && update-ca-certificates`,
     } },
   } };
   const sealed = await sealManagedMachinePresetContentV1({ presetId, teamId: team.id, homeId: fixture.serverId, mode: 'e2ee', content,
@@ -180,8 +197,12 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
   const home = FeaturesResponseSchema.parse(await discovery.json()).homeConnectionDescriptor;
   if (!home) throw new Error('The fixture Home did not publish its connection descriptor');
   expect(home.homeServerIdentityId).toBe(fixture.serverId);
-  const ui = await connectUiActionClient({ serverUrl: home.canonicalServerUrl, credentials: member.uiCredentials });
-  onTestFinished(() => ui.close());
+  const approver = checkProvider
+    ? await createTestAccountRecoveryAuth(fixture.server.baseUrl, member.auth, member.terminalProofSuite) : null;
+  const ui = await connectUiActionClient({ serverUrl: home.canonicalServerUrl,
+    credentials: approver ? buildTestAccountCliAuthCredentials({ auth: approver, mode: 'legacy' }) : member.uiCredentials });
+  let closeMemberApp: (() => Promise<void>) | undefined = ui.close;
+  onTestFinished(() => closeMemberApp?.());
   expect(ui.serverId).toBe(fixture.serverId);
   const memberUiContext = () => ({ surface: 'ui' as const, authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const }, serverId: ui.serverId, serverIdentityId: home.homeServerIdentityId,
@@ -195,8 +216,9 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
   const acquiredOutput = ManagedAcceptedV1Schema.parse(acquired.result);
   const managedId = acquiredOutput.managedId;
   ownedManagedIds.add(managedId);
-  const waitForOperation = async (operation: typeof acquiredOutput.operation) => {
+  const waitForOperation = async (operation: typeof acquiredOutput.operation, approveGuestEnrollment = false) => {
     if (!operation) return;
+    let answeredTaskId: string | undefined;
     // The member can observe this managed resource through Home admission.
     // A direct Machine RPC would require visibility of the owner's controller.
     // The first image download can outlast one HTTP request, so ask again instead of holding a single one open.
@@ -204,12 +226,24 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
       const result = await ui.execute('action.operations.get', {
         serverId: fixture!.serverId, machineId: machine.target.machineId,
         managed: { homeId: fixture!.serverId, managedId }, operationId: operation.operationId,
+        ...(approveGuestEnrollment ? { waitForTerminal: true, includeManagedPrompt: true } : {}),
       }, memberUiContext());
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
       if (!result.ok) throw new Error(`Managed operation unavailable: ${result.errorCode}`);
       const observed = ActionOperationGetV1ResponseSchema.parse(result.result);
       if (observed.kind !== 'found') throw new Error('The managed operation is no longer known');
       if (observed.operation.state !== 'accepted' && observed.operation.state !== 'running') return observed;
+      const domain = observed.operation.domainRef;
+      const task = domain?.kind === 'managedMachine' ? domain.bootstrapTask : undefined;
+      if (approveGuestEnrollment && task?.prompt?.kind === 'auth.approveRemoteProvisioning' && task.id !== answeredTaskId) {
+        const response = await ui.executeConfirmed('machines.managed.bootstrap.respond', {
+          serverId: ui.serverId, homeId: fixture!.serverId, managedId, operationId: operation.operationId,
+          taskId: task.id, purpose: 'approve', prompt: task.prompt, approved: true,
+        }, memberUiContext());
+        if (!response.ok) throw new Error(`The member's restricted enrollment answer was refused: ${response.errorCode}`);
+        expect(response.result).toMatchObject({ taskId: task.id });
+        answeredTaskId = task.id;
+      }
       await sleep(2_000);
     }
   };
@@ -219,7 +253,7 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
     return ManagedListOutputV1Schema.parse(result.result).machines.map(unwrapManagedMachineReadV1)
       .find(row => row.id === managedId);
   };
-  const allocation = await waitForOperation(acquiredOutput.operation);
+  const allocation = await waitForOperation(acquiredOutput.operation, checkProvider);
   const managed = await read();
   expect(managed?.allocation, JSON.stringify(allocation)).toBe('bound');
   expect(managed).toMatchObject({ enrollmentAccountId: memberId, custodianAccountId: ownerId });
@@ -229,6 +263,11 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
     '--format', '{{.ID}}'], { encoding: 'utf8' }).trim();
   expect(containerId).not.toBe('');
   ownedContainerIds.add(containerId);
+
+  if (checkProvider) {
+    await verifyPersonalProvider();
+    return;
+  }
 
   // The real member UI consumes the same admitted resource. This is the
   // creator Delete regression: their controller is private to the Team owner.
@@ -264,4 +303,163 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
     { presentUserConfirmation: { actionId: 'teams.archive' } })).toMatchObject({ ok: true });
   expect(await owner.execute('teams.get', { v: 1, teamId: team.id }))
     .toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
-});
+
+  async function verifyPersonalProvider() {
+    if (allocation?.operation.state !== 'succeeded') {
+      throw new Error(`The member's guest bootstrap did not succeed: ${JSON.stringify(allocation?.operation.error)}`);
+    }
+    let machineId = '';
+    await waitForApi(async () => {
+      machineId = (await read())?.enrolledMachineId ?? '';
+      return Boolean(machineId && ui.isMachineControlReady(machineId));
+    }, { context: 'Member’s installed guest is enrolled and online' });
+    const execute = (id: ActionId, input: unknown) => ui.executeConfirmed(id, input, memberUiContext());
+    const result = async (id: ActionId, pending: ReturnType<typeof execute>) => {
+      const response = await pending;
+      if (!response.ok) throw new Error(`${id} refused: ${JSON.stringify(response)}`);
+      return response.result;
+    };
+
+    const key = randomUUID();
+    const modelId = 'oa22-container-model';
+    const answer = `Container model answer ${randomUUID()}`;
+    // The Origin listens only in the enrolled guest's network namespace. The
+    // model list and completion both require the member's saved Provider key.
+    const portFile = '/tmp/happier-oa22-provider-port';
+    const modelsRequestedFile = '/tmp/happier-oa22-provider-models-requested';
+    const program = String.raw`import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+key, model, answer, port_file, models_requested_file = sys.argv[1:]
+class Provider(BaseHTTPRequestHandler):
+    def authorized(self):
+        if self.headers.get("Authorization") == "Bearer " + key:
+            return True
+        self.send_error(401)
+        return False
+
+    def do_GET(self):
+        if self.path != "/v1/models":
+            self.send_error(404)
+            return
+        with open(models_requested_file, "w"):
+            pass
+        if not self.authorized():
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps({"object": "list", "data": [{"id": model, "object": "model"}]}).encode())
+
+    def do_POST(self):
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        if not self.authorized():
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if request.get("model") != model:
+            self.send_error(400)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        user = next((str(message["content"]) for message in reversed(request["messages"]) if message["role"] == "user"), "")
+        text = answer + (" after resume" if "after resume" in user else " on next send" if "next send" in user else "")
+        for delta, reason in [({"role": "assistant", "content": text}, None), ({}, "stop")]:
+            chunk = {"id": "oa22-answer", "model": model, "created": 1, "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": delta, "finish_reason": reason}]}
+            self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+server = HTTPServer(("127.0.0.1", 0), Provider)
+with open(port_file, "w") as port:
+    port.write(str(server.server_port))
+server.serve_forever()
+`;
+    const startedProvider = spawnSync('docker',
+      ['exec', '--detach', containerId, 'python3', '-c', program, key, modelId, answer, portFile, modelsRequestedFile], { encoding: 'utf8' });
+    if (startedProvider.status !== 0) throw new Error(`Guest model server failed to start: ${startedProvider.stderr}`);
+    let port = '';
+    await waitFor(() => {
+      const ready = spawnSync('docker', ['exec', containerId, 'cat', portFile], { encoding: 'utf8' });
+      port = ready.status === 0 ? ready.stdout.trim() : '';
+      return /^\d+$/.test(port);
+    }, { context: 'Loopback model server in the enrolled container' });
+
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+      await result('secrets.create', execute('secrets.create', { name: 'Container Provider key', kind: 'apiKey', value: key })));
+    const connectionId = ProviderConnectionIdSchema.parse('pc_member_container');
+    expect(await result('providers.connections.create_custom', execute('providers.connections.create_custom', {
+      action: 'createCustom', connectionId, savedSecretId: secretRef, enable: false, manualModels: [{ id: modelId }],
+      template: normalizeCustomProviderTemplateV1({ name: 'Member container Provider', protocol: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${port}/v1`, credentialStyle: 'bearer', catalog: 'probe' }),
+    }))).toMatchObject({ status: 'success' });
+
+    expect(await result('providers.connections.enabled.set', execute('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId,
+    }))).toMatchObject({ status: 'success' });
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.pi', localId: 'pi' } } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const projectionInput = { machineId, agentTargetKey, sourceConnectionId: connectionId };
+    const projection = DaemonProviderModelProjectionResponseV1Schema.parse(
+      await result('providers.models.projection', execute('providers.models.projection', projectionInput)));
+    if (projection.status !== 'success') throw new Error(`Guest model picker refused: ${JSON.stringify(projection.error)}`);
+    const chosen = projection.groups.flatMap(group => group.rows).find(row =>
+      row.ref.modelId === modelId && 'providerConnectionId' in row.ref && row.ref.providerConnectionId === connectionId);
+    expect(chosen?.sources).toMatchObject({ manual: true, probe: false });
+    expect(spawnSync('docker', ['exec', containerId, 'test', '!', '-e', modelsRequestedFile]).status).toBe(0);
+    if (!chosen) throw new Error('The model picker did not return the loopback model');
+
+    const installed = DaemonAgentInstallStartResponseSchema.parse(await result('machines.agents.install',
+      execute('machines.agents.install', { machineId, agentId: 'pi', intent: 'install',
+        consent: { vendorRecipe: true } })));
+    if (!installed.ok) throw new Error(`Guest Pi install refused: ${installed.errorCode}`);
+    // Use the App's install observer to get the outcome of this exact job.
+    const { waitForAgentInstallJob } = await import('../../../../apps/ui/sources/agents/machineAgents/installJobs/installJobStore');
+    const outcome = await waitForAgentInstallJob({ serverId: ui.serverId, accountId: memberId, machineId, agentId: 'pi' }, installed.jobId);
+    expect(outcome).toMatchObject({ kind: 'succeeded' });
+
+    const start = await joinSessionStart({ executeAsPerson: execute }, ui.serverId, await execute('session.spawn_new', {
+      executionTarget: { serverId: ui.serverId, machineId }, directory: { kind: 'path', path: '/workspace' },
+      agentTarget, terminal: { mode: 'plain' }, initialInput: { text: 'Reply with a short greeting.' },
+      modelSelection: createPersonalSessionModelSelection(chosen.ref, Date.now()),
+    }));
+    const session = SessionSpawnNewActionResultV1Schema.parse(await result('session.spawn_new', Promise.resolve(start)));
+    if (session.type !== 'success') throw new Error(`Guest Pi Session did not start: ${JSON.stringify(session)}`);
+    const waitForAnswer = (expected: string) => waitForApi(async () => {
+      const transcript = SessionTranscriptGetSemanticSuccessSchema.parse(await result('session.transcript.get',
+        execute('session.transcript.get', { sessionId: session.sessionId, roles: ['assistant'] })));
+      return transcript.items.some(item => item.text?.includes(expected));
+    }, { context: 'Pi transcript contains the answer from the loopback model' });
+    await waitForAnswer(answer);
+    const send = async (message: string) => {
+      expect(await result('session.message.send', execute('session.message.send', {
+        sessionId: session.sessionId, message, reply: 'none',
+      }))).toMatchObject({ status: 'accepted' });
+    };
+    await send('Answer on the next send.');
+    await waitForAnswer(`${answer} on next send`);
+    await result('session.stop', execute('session.stop', { sessionId: session.sessionId }));
+    await send('Answer after resume.');
+    await waitForAnswer(`${answer} after resume`);
+    await result('session.stop', execute('session.stop', { sessionId: session.sessionId }));
+
+    // The other Person clients restore their own Accounts on the App harness.
+    await closeMemberApp?.();
+    closeMemberApp = undefined;
+    for (const other of [owner, outsider]) {
+      const projected = await other.executeAsPerson('providers.models.projection', projectionInput);
+      if (!projected.ok) continue;
+      const visible = DaemonProviderModelProjectionResponseV1Schema.parse(projected.result);
+      if (visible.status === 'success') {
+        expect(visible.groups.flatMap(group => group.rows).some(row =>
+          'providerConnectionId' in row.ref && row.ref.providerConnectionId === connectionId)).toBe(false);
+      }
+    }
+    const ownerProbe = await owner.executeAsPerson('providers.probe', { connectionId, machineId });
+    expect(ownerProbe.ok && (ownerProbe.result as { status?: unknown }).status === 'success').toBe(false);
+  }
+};
+
+it('TH.J5 creates and archives a Team and lets its member delete their own container with typed lifecycle refusals', runContainerJourney(false));
+it('TH.J5 uses a personal Provider in the member’s own Restricted container', runContainerJourney(true));

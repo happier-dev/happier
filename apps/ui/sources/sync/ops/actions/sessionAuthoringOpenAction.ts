@@ -49,8 +49,8 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
         let configuration = buildNewSessionTempDataFromSessionConfiguration({ session,
             machineId: sourceMachineId,
             directoryOverride: target?.basePath ?? metadata.path ?? null, approvalProfile });
-        if (input.seed?.directoryIntent?.kind === 'managed') {
-            configuration = { ...configuration, directory: '', directoryKind: 'managed' };
+        if (input.seed?.directoryIntent && input.seed.directoryIntent.kind !== 'path') {
+            configuration = { ...configuration, directory: '', directoryKind: input.seed.directoryIntent.kind };
         }
         if (input.connectedServices !== undefined) {
             configuration = buildNewSessionTempDataFromAuthoringDraft({

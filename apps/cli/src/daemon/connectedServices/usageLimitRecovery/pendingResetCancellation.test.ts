@@ -42,7 +42,9 @@ describe('Pending reset quota tick cancellation', () => {
         if (path.endsWith('/sources/resolve')) reads.source++;
         if (path.endsWith('/history')) reads.witness++;
         if (path.endsWith('/record')) reads.current++;
-        if (controller.signal.aborted) postAbortReads += 1;
+        // The Session is read beside the Account's authority, so that read may already be under way.
+        const besideAuthority = phase === 'authority' && path.endsWith('/sessions/session');
+        if (controller.signal.aborted && !besideAuthority) postAbortReads += 1;
         const matched = phase === 'authority' ? path.endsWith('/encryption/currentness')
           : phase === 'pending' ? path.endsWith('/pending')
             : phase === 'witness' ? path.endsWith('/history') : path.endsWith('/record');

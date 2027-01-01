@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -17,7 +19,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { beforeEach, afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
@@ -1379,7 +1381,7 @@ it.each(['ordinary owner', 'retained requester', 'incomplete retained source'] a
     expect(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)).toBe(minted.token);
     expect(verifyExternalActionMachineRequestV1({ authorizationToken: minted.token, effectActionId: 'projects.list',
       target: minted.binding.target, installationId: h.f.installation.installationId, requestId: minted.binding.requestId,
-      method, path, ...(body === undefined ? {} : { body }), publicKey: h.f.installation.publicKey,
+      method, path, ...(body === undefined ? {} : { body }), publicKey: readInstallationMlDsa65PublicKey(h.f.installation),
       signature: String(headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) ?? ''),
     })).toBe(true);
   };
@@ -2050,12 +2052,13 @@ it('recovers the captured Session requester before Project preparation and proje
   const refused = await dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec', ...operationBase(),
     launch: { command: '/installed/agent', args: [], cwd: join(h.f.directory, 'foreign-project'), env: {} } });
   expect(refused).toMatchObject({ ok: false, error: { code: 'outside_root',
-    cause: { code: 'outside_root', stage: 'dispatch' } } });
+    cause: { code: 'access_denied', stage: 'dispatch' },
+    failureCause: { phase: 'project.launch', errorCode: 'access_denied', nativeErrorReason: 'outside_root' } } });
   const diagnostic = refusalLog.mock.calls.map(([message]) => message).find(message =>
     message.includes('runner_plugin_services_dispatch_refused'));
   expect(diagnostic).toBeDefined();
   expect(JSON.parse(diagnostic!)).toEqual({ kind: 'runner_plugin_services_dispatch_refused',
-    operation: 'plugin_exec.resolved_agent_launch.authorize_v1', cause: { code: 'outside_root', stage: 'dispatch' },
+    operation: 'plugin_exec.resolved_agent_launch.authorize_v1', cause: { code: 'access_denied', stage: 'dispatch' },
     providerErrorCode: 'outside_root', providerErrorMessage: expect.any(String) });
   expect(diagnostic).not.toContain(h.f.directory);
   await dispatch({ kind: 'plugin_services.close_v1', ...operationBase() });

@@ -117,6 +117,7 @@ export const ACTION_PLUGIN_CALLER_POLICY_BY_ID: Readonly<
   'transcript.import': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'sessions.external.backgroundFollow.set': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'scm.pullRequest.openOrReuse': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
+  'scm.pullRequest.openForFiles': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'scm.pullRequest.checkout': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'scm.pullRequest.prepareWorktree': HOST_DOMAIN_PLUGIN_CALLER_POLICY,
   'scm.reviewWorkspace.materializePrepared': HOST_DOMAIN_PLUGIN_CALLER_POLICY,

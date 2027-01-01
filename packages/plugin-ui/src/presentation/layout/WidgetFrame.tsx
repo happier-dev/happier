@@ -754,7 +754,10 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               // words give way there, so a long state never draws over the mark.
               ...(stacked ? { paddingLeft: identityRowPx + HAPPIER_WIDGET_FRAME_METRICS.headerGapPx, minWidth: 0 } : {}),
               ...(!plain && !previewItem && (!row || metaBelow) ? { minHeight: identityRowPx } : {}),
-              ...(onTitleLine ? { marginVertical: -titleLineSlack } : {}) }}>
+              ...(onTitleLine ? { marginVertical: -titleLineSlack } : {}),
+              // An item card with nothing in the slot keeps its height but gives its gap back: a title line's own end
+              // (a card's time) reaches the card's inset.
+              ...(item && !stacked && !meta && isEmptySlot(props.accessory) ? { marginLeft: -HAPPIER_WIDGET_FRAME_METRICS.headerGapPx } : {}) }}>
               <View pointerEvents="box-none"
                 style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
                 {meta && !metaBelow ? <View pointerEvents="auto" {...(measuresControls ? { onLayout: onRowMetaLayout } : {})} style={{ flexShrink: 0 }}>{meta}</View> : null}

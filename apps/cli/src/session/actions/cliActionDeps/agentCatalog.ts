@@ -4,7 +4,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { createCliAcpCatalogStore } from '@/agent/acp/catalog/acpCatalogStore';
 export function createCliAgentCatalogActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'savedSecretOperationContext'>,
@@ -18,7 +18,7 @@ export function createCliAgentCatalogActionDeps(
       return await runWithServerHttpBaseUrl(params.savedSecretOperationContext?.serverHttpBaseUrl ?? todoHomeBaseUrl, async () => {
         try {
           if (!params.savedSecretOperationContext && getActiveAccountSettingsSnapshot()?.scopeKey
-            !== resolveAccountSettingsScopeKeyForToken(params.credentials!.token)) {
+            !== resolveAccountSettingsScopeKey(params.credentials!)) {
             const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
             await bootstrapAccountSettingsContext({ credentials: params.credentials!, mode: 'blocking' });
           }

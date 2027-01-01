@@ -5,17 +5,53 @@ import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serv
 import { reportHomeCarrierIdentityVerified, type ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { readServerFeaturesCertificateFailure, verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { captureHomeCredentialRecovery } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
-import type { IrohHomeTunnelRequest } from './types';
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailure, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import type { IrohHomeTunnelRequest, RefusedHomeSignInScope } from './types';
 
 export type IrohHomeTunnelProbeFailureReason =
     | 'health-unavailable'
     | 'auth-failed'
     | 'identity-mismatch'
     | 'features-unavailable';
+
+type IrohHomeProbeFailure = Extract<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>, { ok: false }>;
+
+/** Settle a refusal at the verified origin, under the admitting Home's credential scope. */
+export async function settleRefusedIrohHomeSignIn(
+    url: string,
+    request: Pick<IrohHomeTunnelRequest, 'canonicalServerUrl' | 'homeServerIdentityId'>,
+    renewal: RefusedHomeSignInScope,
+    bearer: string,
+    recovery = captureHomeCredentialRecovery(renewal.serverId, bearer, true),
+    certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): Promise<Readonly<{ token: string }> | IrohHomeProbeFailure> {
+    try {
+        const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
+        const result = await renewRefusedHomeSignIn({
+            serverId: renewal.serverId,
+            serverUrl: request.canonicalServerUrl,
+            serverIdentityId: request.homeServerIdentityId.trim(),
+            runtimeOrigin: url,
+            certificateEndpoint,
+            signal: renewal.signal,
+            token: bearer,
+        });
+        throwIfAborted(renewal.signal);
+        if (result.kind === 'refused') return { ok: false, reason: 'auth-failed' };
+        if (result.kind === 'renewed' && recovery.onRecoveredCredentials(result.credentials, bearer)) {
+            return { token: result.credentials.token };
+        }
+    } catch (error) {
+        throwIfAborted(renewal.signal);
+        if (readHomeClientCertificateFailure(error)) throw error;
+        if (isHomeIdentityMismatch(error)) return { ok: false, reason: 'identity-mismatch' };
+    }
+    return { ok: false, reason: 'health-unavailable', transient: true };
+}
 
 /**
  * Shared Home endpoint verification for a native lease, a declared HTTPS address, or the
@@ -44,6 +80,7 @@ export async function probeIrohHomeTunnelOrigin(
         reuseVerifiedHttps?: true;
         signal?: AbortSignal;
         probeReadinessOnce?: true;
+        renewRefusedSignIn?: RefusedHomeSignInScope;
     }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
     const homeServerIdentityId = request.homeServerIdentityId.trim();
@@ -56,9 +93,11 @@ export async function probeIrohHomeTunnelOrigin(
         return { ok: false, reason: 'auth-failed' };
     }
 
-    const readCurrentCredentials = token
-        ? captureHomeCredentialRecovery(homeServerIdentityId, token, true).readCurrentCredentials
+    const renewal = options?.renewRefusedSignIn;
+    const recovery = token
+        ? captureHomeCredentialRecovery(renewal?.serverId ?? homeServerIdentityId, token, true)
         : undefined;
+    const readCurrentCredentials = recovery?.readCurrentCredentials;
     const identity = await verifyHomeEndpointIdentity({
         canonicalServerUrl: request.canonicalServerUrl,
         runtimeOrigin: url,
@@ -92,16 +131,28 @@ export async function probeIrohHomeTunnelOrigin(
             ) ? { transient: true } : {}),
         };
     }
-    const readiness: EndpointReadinessProbeResult = identity.hasPublishedReadiness ? { status: 'ready' } : await createEndpointReadinessProbe({
+    const probeReadiness = (bearer: string | null, followBearer?: () => string | null) => createEndpointReadinessProbe({
         endpoint: url,
-        token: readCurrentCredentials?.()?.token ?? token,
-        ...(readCurrentCredentials ? { readToken: () => readCurrentCredentials()?.token ?? null } : {}),
+        token: bearer,
+        ...(followBearer ? { readToken: followBearer } : {}),
         purpose: 'home_carrier_admission',
         ...(options?.probeReadinessOnce ? { probeOnce: true } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onReadyLease ? { onReadyLease: options.onReadyLease } : {}),
         ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
     })();
+    let bearer = readCurrentCredentials?.()?.token ?? token;
+    // Pin the first ping to the bearer whose refusal this admission can settle.
+    const followBearer = readCurrentCredentials ? () => readCurrentCredentials()?.token ?? null : undefined;
+    let readiness: EndpointReadinessProbeResult = identity.hasPublishedReadiness
+        ? { status: 'ready' }
+        : await probeReadiness(bearer, renewal ? undefined : followBearer);
+    if (readiness.status === 'auth_failed' && bearer && renewal) {
+        const result = await settleRefusedIrohHomeSignIn(url, request, renewal, bearer, recovery, options?.certificateEndpoint);
+        if ('ok' in result) return result;
+        bearer = result.token;
+        readiness = await probeReadiness(bearer, followBearer);
+    }
     if (readiness.status === 'server_unreachable') {
         const failure = readHomeClientCertificateFailureCode(readiness.failure?.code);
         if (failure) throw new HomeClientCertificateTransportError(failure.code);
@@ -109,9 +160,10 @@ export async function probeIrohHomeTunnelOrigin(
     if (readiness.status === 'auth_failed') {
         return { ok: false, reason: 'auth-failed' };
     }
-    if (token && !options?.probeReadinessOnce && !readiness.blockedBy
+    const verifiedBearer = renewal ? bearer : token;
+    if (verifiedBearer && !options?.probeReadinessOnce && !readiness.blockedBy
         && (readiness.status !== 'server_unreachable' || readiness.failure?.retryable !== false)) {
-        reportHomeCarrierIdentityVerified(request.canonicalServerUrl, token);
+        reportHomeCarrierIdentityVerified(request.canonicalServerUrl, verifiedBearer);
     }
     if (readiness.status !== 'ready') {
         const transient = readiness.blockedBy !== 'mixed_content'

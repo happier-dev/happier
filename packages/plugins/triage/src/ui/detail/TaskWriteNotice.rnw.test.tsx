@@ -121,6 +121,31 @@ it.each(['create', 'edit'] as const)('shows only the host Home-offline reason fo
   expect(document.body.textContent).toContain('offline-task-write');
 });
 
+it.each([
+  ['permission', 'github_forbidden', 'GitHub refused this. The account you signed in with isn’t allowed to change it.'],
+  ['authentication', 'github_unauthorized', 'GitHub refused this. Your sign-in there no longer works'],
+  ['rateLimit', 'github_rate_limited', 'GitHub asks us to wait.'],
+  ['transient', 'github_server_error', 'GitHub could not save this change.'],
+] as const)('says why the source did not take a change (%s)', async (failureClass, code, sentence) => {
+  let fixture!: PluginUiTestkit;
+  const result = { kind: 'failed', failure: { class: failureClass, code, requestId: 'refused-by-source' } } as const;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-refused', mountNonce: failureClass },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TaskWriteNotice result={result} context={{ sourceName: 'GitHub', operation: 'edit' }} />),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      // The App has no words for a source's own code: the author's sentence, or this.
+      handlers: { presentActionFailure: async ({ failure }) => ({ reason: failure.message ?? 'Request failed.', nextStep: null, technicalDetails: [] }) },
+    });
+  });
+  mounted.push(fixture);
+  expect(document.body.textContent).toContain(sentence);
+  expect(document.body.textContent).not.toContain('Request failed.');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+  expect(document.body.textContent).toContain(code);
+  expect(document.body.textContent).toContain('refused-by-source');
+});
+
 it('keeps the authored message and technical references on a host without failure presentation', async () => {
   let fixture!: PluginUiTestkit;
   await act(async () => {

@@ -23,6 +23,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { bindHeldWorkflowRun } from '@/persistence';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, resolveRoleSelectionV1, materializeWorkflowAcceptedSnapshotV1, admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, WorkflowActionFailureV1Schema, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import type { ReadWorkflowFixedReadConnectedAccountV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, createWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection, type WorkflowMaterializationHostDeps } from './workflowMaterializationHost';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -35,7 +36,7 @@ import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/reque
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ProviderConnectionV1Schema } from '@happier-dev/protocol';
@@ -92,6 +93,55 @@ function sessionAdmissionHost(machineId: string, readHostActionContract?: Workfl
 }
 
 describe('exact-machine workflow materialization effects', () => {
+  it.each(['plain', 'e2ee'] as const)('reviews a %s guest’s own fixed read using only Connected Account metadata', async mode => {
+    const guest = 'guest-account';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: guest })).toString('base64url')}.fixture`;
+    const credentials = mode === 'plain' ? { token, encryption: null }
+      : { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32) } };
+    const service = { pluginId: 'happier.sentry', localId: 'sentry-account' };
+    const own = { service, accountId: 'guest-source' };
+    const foreign = { service, accountId: 'custodian-source' };
+    const actionId = 'happier.sentry/actions/sentry/scan-issues';
+    const source = (account: typeof own) => ({ actionId, input: { v: 1,
+      instance: { v: 1, instance: { source: { pluginId: service.pluginId, localId: 'sentry-issues' },
+        sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05' },
+      binding: { purpose: 'sentry-account-use', account }, localInstanceKey: 'sentry-org', configuration: { v: 1, token: 'config' } },
+      page: { kind: 'initial', limit: 3 } } } satisfies Parameters<ReadWorkflowFixedReadConnectedAccountV1>[0]);
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (raw, config) => {
+      const url = new URL(raw);
+      expect(url.origin).toBe('http://127.0.0.1:41371');
+      expect(url.pathname).toBe('/v4/connect/qualified/accounts');
+      expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+      const refs = JSON.parse(url.searchParams.get('accounts') ?? '[]');
+      expect(refs).toEqual([refs[0]?.accountId === own.accountId ? own : foreign]);
+      return { status: 200, data: { accounts: refs[0]?.accountId === own.accountId ? [{
+        ref: own, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+        configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST',
+      }] : [] } };
+    });
+    try {
+      const host = createWorkflowMaterializationHostV1({ credentials, serverHttpBaseUrl: 'http://127.0.0.1:41371',
+        readRoleSelection: async () => ({}), readLaunchProfile: async () => null, readWorkflowDefinition: async () => null,
+        callMachineAction: async () => { throw new Error('fixed_read_reached_custodian_machine'); },
+      });
+      const target = { machineId: 'custodian-machine', directory: '/repo', fixedReadActionId: actionId };
+      const { effects } = await host({ ...target, caller: { surface: 'cli', runtimeAccountId: guest } });
+      await expect(effects.readActionContract!(actionId)).resolves.not.toBeNull();
+      await expect(effects.readFixedReadConnectedAccount!(source(own))).resolves.toEqual({ account: own, ownerAccountId: guest });
+      await expect(effects.readFixedReadConnectedAccount!(source(foreign)))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      await expect(effects.readFixedReadConnectedAccount!({ ...source(own), input: { v: 1 } }))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      await expect(effects.readFixedReadConnectedAccount!({ actionId, input: { ...source(own).input, page: {} } }))
+        .rejects.toMatchObject({ code: 'plugin_action_input_schema_invalid' });
+      const custodian = await host({ ...target, caller: { surface: 'cli', runtimeAccountId: 'custodian-account' } });
+      await expect(custodian.effects.readFixedReadConnectedAccount!(source(own)))
+        .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+      expect(http).toHaveBeenCalledTimes(2);
+    } finally {
+      http.mockRestore();
+    }
+  });
 
   it.each([
     { mode: 'plain', kind: 'pressed' }, { mode: 'plain', kind: 'kept' },
@@ -185,6 +235,46 @@ describe('exact-machine workflow materialization effects', () => {
     expect(seed(accepted.snapshot.materializedLeaves[0]?.actionInput?.permissionMode,
       createWithheldRequesterAccountSettings(scoped, 0).settings)).toBe(explicit ?? (missingSettings ? 'default' : 'read-only'));
   });
+  it('defers an uncarried Session Agent only for a guest on a Restricted computer', async () => {
+    const homeId = 'srv_workflow_home';
+    const machineId = 'run-machine';
+    const directory = '/repo';
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const owner = 'installed-account';
+    const installed = { token: `fixture.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.fixture`, encryption: null };
+    const identity = CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1;
+    const agentTarget = { kind: 'agent', identity, definitionId: 'uncarried' };
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{
+      kind: 'step', id: 'work', document: { text: 'Do the work' }, execution: { agentTarget },
+    }] });
+
+    const materialize = async (requesterAccountId: string) => {
+      const host = createRestrictedWorkflowMaterializationHostV1({
+        credentials: bindPressedRestrictedStartToCredentials(installed, runId, requesterAccountId, null),
+        serverId: homeId,
+        machineTransport: { machineId, invoke: async method => {
+          if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            throw new Error(`Unexpected Machine boundary: ${method}`);
+          }
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { 'custom-acp': {
+            id: 'custom-acp', identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          } } } };
+        } },
+      });
+      const { effects } = await host({ machineId, directory });
+      return materializeWorkflowAcceptedSnapshotV1({ definition, effects, admission: { kind: 'user' },
+        context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+          workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } }, origin: { kind: 'direct' },
+          authorization: { principal: { kind: 'host' } } } });
+    };
+
+    await expect(materialize('guest')).resolves.toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      blockId: 'work', executionTarget: { kind: 'session' }, selection: { agentTarget },
+    }] } });
+    await expect(materialize(owner)).resolves.toMatchObject({ ok: false,
+      error: { code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'work' } });
+  });
+
   it.each(['account Session', 'external requester without content custody'] as const)(
     'uses one exact Session observation for Goal sourcing and target resolution for %s', async (requester) => {
       const goal = { id: 'installed-goal', kind: 'goal', title: 'Measure page load', status: 'active', origin: 'happier',
@@ -367,7 +457,7 @@ describe('exact-machine workflow materialization effects', () => {
     const connectionId = connection.id;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
     const grant = { v: 1 as const, connectionId, connectionSecurityFingerprint: 'sha256:' + 'a'.repeat(64), confirmedAt: 1 };
-    const snapshot = { source: 'network' as const, scopeKey: runWithServerHttpBaseUrl('http://127.0.0.1:41371', () => resolveAccountSettingsScopeKeyForToken(token)),
+    const snapshot = { source: 'network' as const, scopeKey: runWithServerHttpBaseUrl('http://127.0.0.1:41371', () => resolveAccountSettingsScopeKey({ token: token })),
       settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       providerConnectionsCatalog: { status: 'ready', catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
         accountGrants: enabledOn === 'account' ? [grant] : [],
@@ -396,7 +486,7 @@ describe('exact-machine workflow materialization effects', () => {
     const guest = login('workflow-quiet-guest');
     const installed = login('workflow-quiet-machine-owner');
     const snapshot = (token: string, afterMinutes: number | null) => ({
-      source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       settings: accountSettingsParse({}), rawSettings: { coordinationHelperQuietReport: { afterMinutes } },
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     });
@@ -574,7 +664,7 @@ describe('exact-machine workflow materialization effects', () => {
       .rejects.toBeInstanceOf(SessionDetailInvalidResponseError);
   });
 
-  it('admits the full accepted model target on its Run Machine and refuses a foreign Home or Machine', async () => {
+  it('admits a model target for a fresh Session on its Run Machine or another one, and refuses a background Run elsewhere or a foreign Home', async () => {
     const admission = await sessionAdmissionHost('run-machine')({ machineId: 'run-machine', directory: '/repo' });
     const launch = { executionTarget: { serverId: 'srv_workflow_home', machineId: 'run-machine' },
       directory: { kind: 'path' as const, path: '/review' },
@@ -586,9 +676,12 @@ describe('exact-machine workflow materialization effects', () => {
     const leaf = { blockId: 'participant', selection: {}, executionTarget: { kind: 'session' as const },
       participant: { kind: 'model' as const, launch } };
     await expect(admission.effects.resolveTargetAvailability(leaf, { sessionIds: [] })).resolves.toBe(true);
-    await expect(admission.effects.resolveTargetAvailability({ ...leaf,
-      participant: { kind: 'model', launch: { ...launch, executionTarget: { ...launch.executionTarget,
-        machineId: 'replacement-machine' } } } }, { sessionIds: [] }))
+    const elsewhere = { ...leaf, participant: { kind: 'model' as const, launch: { ...launch,
+      executionTarget: { ...launch.executionTarget, machineId: 'replacement-machine' } } } };
+    // The other Machine's own Session start decides who may start there.
+    await expect(admission.effects.resolveTargetAvailability({ ...elsewhere, kind: 'step' }, { sessionIds: [] })).resolves.toBe(true);
+    await expect(admission.effects.resolveTargetAvailability({ ...elsewhere, kind: 'step',
+      executionTarget: { kind: 'detached_run' } }, { sessionIds: [] }))
       .resolves.toMatchObject({ reason: 'selection_unavailable' });
     await expect(admission.effects.resolveTargetAvailability({ ...leaf,
       participant: { kind: 'model', launch: { ...launch, executionTarget: { ...launch.executionTarget,
@@ -968,6 +1061,27 @@ describe('exact-machine workflow materialization effects', () => {
     expect(await read('planner')).toEqual({ ok: false, refusal: { code: 'role_target_unavailable', roleId: 'planner', roleLeftOut: guidedPlanner } });
     expect(reads).not.toHaveBeenCalled();
   });
+  it('lets a guest Workflow inherit the origin Session pool for the step to admit', async () => {
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.codex/codex-subscription': { source: 'connected' as const, selection: 'group' as const, groupId: 'desk' },
+    } };
+    const resolve = createCredentialedWorkflowMaterializationHostV1({
+      credentials: bindHeldWorkflowRun({ token: 'guest-token', encryption: null }, { runId: 'guest-run',
+        birth: { runDataKey: 'unused', dataEncryptionKey: 'unused', launchFacts: {
+          policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 7, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
+        }, originSelection: { agentTargetKey, roleIds: [], connectedServices },
+        signIns: { defaultsByAgentTargetKey: {}, accounts: [], pools: [{
+          service: { pluginId: 'happier.agent.codex', localId: 'codex-subscription' }, groupId: 'desk', poolName: 'Desk pool', models: [],
+        }] } },
+      }),
+      readWorkflowDefinition: async () => null,
+      callMachineAction: async () => { throw new Error('an origin selection requires no Machine read'); },
+    });
+    const host = await resolve({ machineId: 'run-machine', directory: '/repo' });
+    expect(host.roleSelection).toMatchObject({ defaultEngine: { agentTargetKey }, defaultConnectedServices: connectedServices });
+  });
+
   it.each([true, false])('uses native run machine readiness despite unavailable optional ACP authority: %s', async (detachedAvailable) => {
     const calls: string[] = [];
     const resolve = createWorkflowMaterializationHostV1({

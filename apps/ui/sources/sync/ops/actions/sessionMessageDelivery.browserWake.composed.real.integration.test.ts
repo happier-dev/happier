@@ -1,3 +1,6 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,6 +46,10 @@ import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sess
 import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { t } from '@/text';
+import { presentSessionActivationFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { buildPendingChangedSessionPatch } from '@/sync/engine/socket/pendingChangedSessionPatch';
+import { eventRouter } from '../../../../../server/sources/app/events/eventRouter';
 import { storage } from '@/sync/domains/state/storage';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -60,14 +67,37 @@ afterAll(async () => { if (database) await database.close(); });
 it.each([
     { entry: 'Send now', policy: 'when_available', starts: true },
     { entry: 'composer', policy: 'when_available', starts: true },
+    { entry: 'composer after Stop loses the Computer acknowledgement', policy: 'online_only', starts: true },
+    { entry: 'lost computer reply', policy: 'when_available', starts: true },
+    { entry: 'lost computer reply', policy: 'online_only', starts: true },
+    { entry: 'lost computer reply', policy: 'manual', starts: false },
     { entry: 'composer', policy: 'online_only', starts: false },
+    { entry: 'pool exhausted', policy: 'online_only', starts: true },
+    { entry: 'Machine reload refused', policy: 'online_only', starts: true },
     { entry: 'composer', policy: 'manual', starts: false },
     { entry: 'another sign-in', policy: 'when_available', starts: true },
     { entry: 'late inventory', policy: 'when_available', starts: true },
     { entry: 'missing installation', policy: 'when_available', starts: false },
 ] as const)('handles $entry with an offline reconnect ($policy)', async ({ entry, policy, starts }) => {
+    const refusal = entry === 'pool exhausted'
+        ? {
+            cause: 'no_eligible_member',
+            errorCode: 'SPAWN_VALIDATION_FAILED',
+            message: t('connectedServices.diagnostics.title.no_eligible_group_member'),
+            detail: t('connectedServices.diagnostics.body.no_eligible_group_member'),
+        } as const
+        : entry === 'Machine reload refused'
+            ? {
+                cause: 'SOURCE_RUNTIME_RELOAD_REQUIRED',
+                errorCode: 'SPAWN_FAILED',
+                message: t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'),
+                detail: t('workflows.recovery.reloadSourceRuntime'),
+            } as const
+            : null;
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const firstToken = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const stoppedComposer = entry === 'composer after Stop loses the Computer acknowledgement';
+    const loseComputerReply = entry === 'lost computer reply' || stoppedComposer;
     const upgraded = entry === 'late inventory' || entry === 'missing installation';
     const makeInstallation = async () => {
         const installationDir = await mkdtemp(join(tmpdir(), 'happier-plain-wake-'));
@@ -77,17 +107,17 @@ it.each([
         onTestFinished(() => readInstallation.mockRestore());
         return installation;
     };
-    const installation = upgraded ? await makeInstallation() : null;
+    const installation = upgraded || stoppedComposer ? await makeInstallation() : null;
     const machineMetadata = {
         host: 'browser-wake', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
     };
-    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: false,
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: loseComputerReply || refusal !== null,
         lastActiveAt: new Date(), installationId: installation?.installationId ?? randomUUID(),
-        ...(installation ? { installationPublicKey: Buffer.from(installation.publicKey, 'base64url') } : {}),
+        ...(installation ? { installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url')) } : {}),
         metadata: encodePlainMachineStoredContent(machineMetadata), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
     const initialMetadata = createTestMetadata({ machineId: machine.id, path: tmpdir() });
-    const metadata = entry === 'Send now' ? initialMetadata : writeSessionExplicitStopV1ToMetadata(initialMetadata,
+    const metadata = entry === 'Send now' || entry === 'lost computer reply' || refusal ? initialMetadata : writeSessionExplicitStopV1ToMetadata(initialMetadata,
         { v: 1, cause: 'explicit_stop', requestId: 'stopped-before-send', requestedAtMs: Date.now() - 1 });
     const stored = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials: { token: 'unused', encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null });
@@ -129,20 +159,74 @@ it.each([
     onTestFinished(() => app.close());
     const origin = `https://${account.id}.browser-wake.test`;
     const pendingWrites: Array<{ status: number; error?: string }> = [];
+    let computerSends = 0;
+    let replayedAtHome = false;
+    let machineBoundary: Awaited<ReturnType<typeof import('@/dev/testkit/harness/externalActionAccountHttpBoundary').createExternalActionAccountHttpBoundary>> | undefined;
+    if (loseComputerReply) {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const { enqueuePendingMessageByAuthenticatedMachine } = await import('../../../../../server/sources/app/session/pending/pendingMessageService');
+        machineBoundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: origin, serverIdentityId: homeId, accountId: account.id, tokenEpoch: account.tokenEpoch,
+            machineId: machine.id, installationId: machine.installationId!, actionId: 'session.message.send', requesterInvocation: 'optional',
+            async execute(raw) {
+                const input = SessionSendMessageInputSchema.parse(raw);
+                if (!('message' in input) || !input.localId) throw new Error('Expected the App Send');
+                const receipt = await enqueuePendingMessageByAuthenticatedMachine({
+                    accountId: account.id, sourceMachineId: machine.id, sourceInstallationId: machine.installationId,
+                    targetMachineId: machine.id, sessionId: session.id, localId: input.localId,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: input.message } } },
+                    requestedAction: input.requestedAction ?? { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
+                });
+                computerSends++;
+                expect(receipt).toMatchObject({ status: 'accepted', localId: input.localId });
+                await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+                return receipt;
+            },
+        });
+    }
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: origin, serverIdentityId: homeId, accountId: account.id,
         accountMode: upgraded ? 'e2ee' : 'plain', currentAccount: true,
         credentials: secret ? { token, secret: secret.toString('base64url') } : { token }, settings: { sessionInactiveResumePolicy: policy } }], route: async request => {
         if (request.url.pathname === '/v1/features' || request.url.pathname === '/v1/features/authenticated') {
             const features = createRootLayoutFeaturesResponse();
             features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
-            if (upgraded) features.capabilities.serverIdentity = { serverIdentityId: homeId };
+            if (upgraded || stoppedComposer) features.capabilities.serverIdentity = { serverIdentityId: homeId };
             return Response.json(features);
+        }
+        const atMachine = await machineBoundary?.handle(request.url, { method: request.method, headers: request.headers,
+            ...(request.body ? { body: JSON.stringify(request.body) } : {}) });
+        if (atMachine) {
+            if (request.method === 'POST' && request.url.pathname === '/v1/actions/session.message.send') {
+                if (stoppedComposer) return new Response(null, { status: 502 });
+                return Response.json({ error: 'invalid_request', code: 'action_outcome_unknown',
+                    diagnostic: { reason: 'daemon_acknowledgement_lost' } }, { status: 502 });
+            }
+            return atMachine;
         }
         // The sender closes before its separate metadata update reaches Home. Only the persisted input can release Stop.
         if (request.method === 'PATCH' && request.url.pathname === `/v2/sessions/${session.id}`) return Response.json({}, { status: 503 });
         const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
             headers: Object.fromEntries(request.headers), ...(request.body === undefined ? {} : { payload: request.body }) });
-        if (upgraded && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`) {
+        if (!stoppedComposer && loseComputerReply && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`
+            && computerSends === 0) {
+            // The computer drops out during the first Send. Home can replay its own admitted request.
+            await db.machine.update({ where: { id: machine.id }, data: { active: false } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ didWrite: true, pending: { localId: 'after-stop' } });
+            const headers = Object.fromEntries(request.headers);
+            const replay = await app.inject({ method: 'POST', url: request.url.pathname, headers,
+                payload: request.body });
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toMatchObject({ didWrite: false, pending: { localId: 'after-stop' } });
+
+            const changed = await app.inject({ method: 'POST', url: request.url.pathname, headers,
+                payload: { ...(request.body as object), requestedAction: { v: 1, kind: 'send_now' } } });
+            expect(changed.statusCode, changed.body).toBe(400);
+            expect(changed.json()).toMatchObject({ code: 'session_input_idempotency_conflict' });
+            replayedAtHome = true;
+        }
+        if ((upgraded || loseComputerReply || refusal) && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`) {
             pendingWrites.push({ status: response.statusCode,
                 ...(response.statusCode >= 400 ? { error: response.json().admissionRejectionCode ?? response.json().code ?? response.json().error } : {}) });
         }
@@ -151,7 +235,7 @@ it.each([
     try {
         const serverId = homes.homes.home!.id;
         const publishInventory = () => publishMachineInventoryForTest({ serverId, accountId: account.id }, [createMachineFixture({ id: machine.id,
-            active: false, activeAt: Date.now(), presenceProtocolVersion: 1,
+            active: loseComputerReply || refusal !== null, activeAt: Date.now(), presenceProtocolVersion: 1,
             ...(upgraded ? { storageMode: 'e2ee' as const } : { storageMode: 'plain' as const, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }),
             ...(installation && entry !== 'missing installation' ? { installationId: installation.installationId } : {}),
             ...(entry === 'Send now' || upgraded ? { access: { custodian: { accountId: account.id, displayName: 'Machine owner' },
@@ -192,13 +276,47 @@ it.each([
             await publishInventory();
             expect(await sync.retryPendingMessageSend(session.id, 'after-stop', { serverId })).toBe(true);
             expect(pendingWrites).toEqual([{ status: 200 }]);
+        } else if (stoppedComposer) {
+            const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+            const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+            const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+            const scope = await captureLazyActionAccountContext(serverId);
+            onTestFinished(() => scope.dispose());
+            await sync.ensureSessionVisibleForMessageRoute(session.id, { serverId, forceRefresh: true, hydrateMessages: false });
+            const visible = storage.getState().sessions[session.id];
+            if (!visible) throw new Error('Expected the stopped Session in the App');
+            const outcome = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+                sessionId: session.id, session: visible, serverId, accountLifetime: scope.accountLifetime, text: 'Go on',
+                localId: 'after-stop', configuredMode: 'server_pending', sessionInactiveResumePolicy: policy,
+                callerSurface: 'session_composer', resumeCapabilityOptions: { accountSettings: storage.getState().settings },
+            });
+            expect(outcome).toMatchObject({
+                type: 'success', persistence: 'pending', localId: 'after-stop',
+            });
+            expect(computerSends).toBe(0);
+            expect(pendingWrites).toEqual([{ status: 200 }]);
+        } else if (loseComputerReply) {
+            await sync.ensureSessionVisibleForMessageRoute(session.id, { serverId, forceRefresh: true, hydrateMessages: false });
+            const outcome = await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+            expect(outcome).toMatchObject({ type: 'success', persistence: 'pending', localId: 'after-stop' });
+            expect(pendingWrites).toEqual([{ status: 200 }]);
+            expect(computerSends).toBe(0);
+            expect(replayedAtHome).toBe(true);
+            expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(false);
         } else {
-            await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+            const outcome = await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+            if (refusal) {
+                expect(outcome).toMatchObject({ type: 'success', persistence: 'pending', localId: 'after-stop',
+                    wake: { attempted: false, state: 'not_needed' } });
+                expect(pendingWrites).toEqual([{ status: 200 }]);
+            }
         }
     } finally {
         await homes.dispose();
     }
     const restoreTransport = installAxiosFastifyAdapter({ app, origin });
+    const publish = refusal ? vi.spyOn(eventRouter, 'emitUpdate') : undefined;
+    onTestFinished(() => { publish?.mockRestore(); });
     const resumed: Array<{ sessionId: string | undefined; personMessageAt: number | undefined }> = [];
     try {
         const queued = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id, status: 'queued' },
@@ -218,14 +336,46 @@ it.each([
                         expect(resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true,
                             personMessageAt: activation?.personMessageAt })).toBe('eligible');
                         resumed.push({ sessionId: options.existingSessionId, personMessageAt: activation?.personMessageAt });
+                        if (refusal) return {
+                            type: 'error', errorCode: refusal.errorCode, errorMessage: 'Private launch diagnostic',
+                            errorDetail: { kind: 'launch_error', code: refusal.cause, message: 'Private launch diagnostic' },
+                        };
                         return { type: 'success', sessionId: session.id };
                     },
                 });
+                if (refusal) {
+                    expect(outcome).toMatchObject({ status: 'rejected' });
+                    return;
+                }
                 expect(outcome).toEqual(entry === 'missing installation' ? { status: 'not-needed', reason: 'held' } : { status: 'activated' });
             },
         }));
         expect(resumed).toEqual(starts ? [{ sessionId: session.id, personMessageAt }] : []);
-        if (upgraded || entry === 'Send now') {
+        if (refusal) {
+            const published = publish?.mock.calls.map(([event]) => event.payload.body).findLast(body =>
+                body.t === 'pending-changed' && body.sid === session.id && body.pendingActivationAuthorization?.status === 'failed');
+            if (published?.t !== 'pending-changed') throw new Error('Home did not publish the failed activation');
+            const live = buildPendingChangedSessionPatch(published);
+            const headers = { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+            const reopened = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}`, headers });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const pending = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending`, headers });
+            expect(pending.statusCode, pending.body).toBe(200);
+            expect(pending.json().pending).toMatchObject([{ localId: 'after-stop', deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' },
+                deliveryBlockedReason: 'runtime_config_blocked' }]);
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId: 'after-stop' } })).toBe(0);
+            for (const projected of [live, reopened.json().session]) {
+                expect(projected.pendingActivationAuthorization).toMatchObject({ requestId: 'after-stop', status: 'failed' });
+                expect.soft(projected.pendingActivationFailureDetails).toEqual({
+                    reason: 'spawn-rejected', spawnErrorCode: refusal.errorCode, runtimeReason: refusal.cause,
+                });
+                expect.soft(presentSessionActivationFailure(projected.pendingActivationFailureDetails)).toMatchObject({
+                    message: refusal.message, detail: refusal.detail,
+                });
+                expect(JSON.stringify(projected.pendingActivationFailureDetails)).not.toContain('Private launch diagnostic');
+            }
+        }
+        if (upgraded || entry === 'Send now' || (loseComputerReply && starts)) {
             const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
             const { materializeNextPendingMessage } = await import('../../../../../server/sources/app/session/pending/materializeNextPendingMessage');
             const { resolveAcceptedPendingDelivery } = await import('../../../../../server/sources/app/session/pending/pendingMessageService');
@@ -606,6 +756,7 @@ it.each([
     { mode: 'e2ee', registration: 'delayed' },
     { mode: 'plain', registration: 'never' },
     { mode: 'plain', registration: 'refused' },
+    { mode: 'plain', registration: 'outcome_unknown' },
 ] as const)('settles the original App Send on a recorded Full replacement ($mode, publisher $registration)', async ({ mode, registration }) => {
     const { Encryption } = await import('@/sync/encryption/encryption');
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -662,6 +813,9 @@ it.each([
         serverUrl: origin, serverIdentityId: homeId, accountId: account.id, tokenEpoch: account.tokenEpoch,
         machineId: successor.id, installationId: successor.installationId!, actionId: 'session.message.send', requesterInvocation: 'optional',
         ...(encryption ? { encryption } : {}),
+        failure: () => registration === 'outcome_unknown'
+            ? { errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' }
+            : null,
         async execute(raw) {
             effects.push('input');
             const input = SessionSendMessageInputSchema.parse(raw);
@@ -826,6 +980,11 @@ it.each([
             }]);
             expect(storage.getState().sessions[session.id]?.resumingAt).toBeNull();
             releaseStoppedRead.resolve();
+            if (registration === 'outcome_unknown') {
+                await expect(originalSend).resolves.toMatchObject({ status: 'alreadyAccepted', localId: originalLocalId });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: originalLocalId } })).toBe(1);
+                return;
+            }
             expect.soft(await originalSend).toMatchObject({ status: 'accepted', localId: originalLocalId });
             expect.soft(boundaryErrors).toEqual([]);
             expect.soft(effects).toEqual(['resume', 'input']);
@@ -893,12 +1052,11 @@ it.each([
     const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const machineMetadata = { host: 'rebuild', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir() };
     const { installationRecipientAnswerFixture } = await import('../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
-    const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair(),
+    const createMachine = (active: boolean, installationKey = installationKeyPairFixture(),
         installationId = randomUUID(), recipient?: ReturnType<typeof installationRecipientAnswerFixture>) => db.machine.create({ data: {
         id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId,
-        ...(recipient ? { installationXWingPublicKey: Buffer.from(recipient.installationXWingPublicKey, 'base64url'),
-            installationXWingKeySignature: Buffer.from(recipient.installationXWingKeySignature!, 'base64url') } : {}),
-        installationPublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
+        ...(recipient ? { installationXWingPublicKey: Buffer.from(recipient.installationXWingPublicKey, 'base64url') } : {}),
+        installationMlDsa65PublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: {
             externalActionExecutionAuthorization: { protocolVersions: [1] },
             sessionInputAdmission: { protocolVersions: [1, 2, 3] },
@@ -907,7 +1065,7 @@ it.each([
         ...(encryption ? {} : { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }),
     } });
     const former = await createMachine(false);
-    const successorKey = tweetnacl.sign.keyPair();
+    const successorKey = installationKeyPairFixture();
     const successorInstallationId = randomUUID();
     const successorRecipient = resumeFirst ? installationRecipientAnswerFixture(successorKey, successorInstallationId) : undefined;
     const successor = await createMachine(!resumeWaiting, successorKey, successorInstallationId, successorRecipient);
@@ -1118,7 +1276,7 @@ it.each([
     });
     const installationId = successor.installationId!;
     const installation = { version: 1 as const, installationId, createdAt: Date.now(),
-        publicKey: Buffer.from(successorKey.publicKey).toString('base64url'),
+        publicKey: Buffer.from(successorKey.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(successorKey.secretKey).toString('base64url'),
     };
     const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
@@ -1131,7 +1289,7 @@ it.each([
     }
 
     const { io: connectSocket } = await import('socket.io-client');
-    const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+    const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationProof');
     const { currentAccountStoredContentCompatibilitySocketAuth } = await import('../../../../../server/sources/app/api/testkit/accountStoredContentCompatibility');
     const { enqueueSessionPendingByMachineOnSocket } = await import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine');
     type MachinePendingEnqueueRequest = import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine').MachinePendingEnqueueRequest;
@@ -1141,7 +1299,7 @@ it.each([
     const socket = resumeFirst ? connectSocket(origin, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
         reconnection: false, auth: { token: await createMachineTerminalTokenForTests({ accountId: account.id, machineId: successor.id }),
             clientType: 'machine-scoped', machineId: successor.id, installationId,
-            installationPublicKey: installation.publicKey,
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(successorKey.publicKey),
             installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: successor.id,
                 installationId, accountId: account.id }, privateKey: successorKey.secretKey }),
             ...currentAccountStoredContentCompatibilitySocketAuth } }) : null;
@@ -1266,7 +1424,8 @@ it.each([
     const publish = (replaced: boolean, replacementOnline = !resumeWaiting) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
         createMachineFixture({ id: former.id, active: false, ...(replaced ? { replacedByMachineId: successor.id } : {}) }),
         createMachineFixture({ id: successor.id, active: replacementOnline, activeAt: replacementOnline ? Date.now() : 0,
-            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationPublicKey: installation.publicKey } } : {}) }),
+            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(successorKey.publicKey),
+                installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(successorRecipient.installationXWingPublicKey, 'base64url')) } } : {}) }),
     ]);
     await publish(false);
     const before = opened === 'before' ? (await load()).session : undefined;
@@ -1360,7 +1519,7 @@ it.each([
     });
     const queue = storage.getState().sessionPending[sessionId];
     expect(queue?.messages.filter(row => row.localId === localId)).toMatchObject([{ source: 'server_pending', localId }]);
-    const waiting = readWaitingMessagesForNewSession(queue, scope.accountLifetime.scope);
+    const waiting = readWaitingMessagesForNewSession(queue, scope.accountLifetime.scope, undefined);
     expect(waiting.messages).toEqual([{ localId, text }]);
     const next = await openNewSessionSourceContextNavigation({
         sourceSessionId: sessionId, forkPoint: { type: 'latest' }, serverId, accountLifetime: scope.accountLifetime,

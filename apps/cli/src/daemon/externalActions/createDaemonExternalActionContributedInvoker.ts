@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import type { ApprovalRequestV2, TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
@@ -6,7 +8,6 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -16,11 +17,11 @@ import { isApprovalPersonReviewedV1, readApprovingPersonV1 } from '@happier-dev/
 import { createTargetActionApprovalDecision, buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { hasRequestPluginCollectionApproval, readRequesterAccountActionContext, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasRequestPluginCollectionApproval, readRequesterAccountActionContext, retainApprovedAskPluginData, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
 import { projectAutomationInvocationCaller, withWorkflowStepAdmissionWitness,
@@ -37,6 +38,11 @@ import {
   createCommittedContributedActionDefinitionLister,
   createCommittedContributedActionInvoker,
 } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readPreparedDesignBuildAudience } from '@/plugins/runtime/invocation/targetActionRegistry';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -202,6 +208,16 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     hasLiveInvocation: artifactId => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId) > 0,
     hasDecisionCollectionContinuation: hasRequestPluginCollectionApproval,
     isRequesterSourceCurrent,
+    prepareApprovalEdit: async (request, edit, signal) => {
+      const action = parseQualifiedPluginActionId(request.qualifiedActionId);
+      if (!action) return null;
+      const lease = await acquireRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir, ...(signal ? { signal } : {}) });
+      try {
+        return lease.registry.targetActionInvocations.prepareApprovalEdit({ ...action, input: request.input, edit, ...(signal ? { signal } : {}) });
+      } finally {
+        await lease.release().catch(() => logger.warnLocalFile('[ExternalAction] Approval edit registry lease release failed'));
+      }
+    },
     executeApproved: async ({ artifactId, request, context, signal, persist, nextTimestamp }) => {
       let approved = request;
       const requestedSurface = approved.requestedSurface;
@@ -219,6 +235,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       if (!origin) return targetActionReplayFailure('approval_invalid');
       const originalAuthorization = origin.externalActionExecutionAuthorization;
       let workflowRequester: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> | undefined;
+      let replayRequesterAccount: RequesterAccountActionContext | null = null;
       let preparedSource: Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareApprovalExecutionAuthorization']>>> | undefined;
       try {
       const sourceBinding = origin.externalActionExecutionAuthorization?.binding;
@@ -305,7 +322,13 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         if (!preparedSource) return targetActionReplayFailure('approval_stale');
       }
       const installationIdentity = readInstallationIdentity();
-      if (admittedWorkflowRequester && installationIdentity) {
+      const workflowBuild = originalAuthorization && sourceBinding?.designBuildArtifactId !== undefined
+        && sourceBinding.workflowActionOrigin?.sessionAuthority !== undefined;
+      const ownWorkflowBuild = workflowBuild
+        && sourceBinding.accountId === sourceBinding.custodianAccountId
+        && sourceBinding.accountId === admittedWorkflowRequester?.accountId
+        && sourceBinding.accountId === readAccountIdFromToken(input.credentials.token);
+      if (admittedWorkflowRequester && installationIdentity && !ownWorkflowBuild) {
         // Acquisition precedes the execution claim, so a refusal here started no
         // effect. Consent settles with the typed cause instead of staying approved,
         // and the replay never continues without the admitted requester.
@@ -335,6 +358,57 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             code: refusal.errorCode, ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) });
           return await settleRefusal({ ...refusal, effectAttempted: false });
         }
+      }
+      let replayAuthorization = preparedSource?.authorization;
+      if (workflowBuild) {
+        const credentials = ownWorkflowBuild ? input.credentials : workflowRequester?.credentials;
+        if (!credentials || !admittedWorkflowRequester || !installationIdentity
+          || sourceBinding.accountId !== admittedWorkflowRequester.accountId
+          || readAccountIdFromToken(credentials.token) !== admittedWorkflowRequester.accountId) {
+          return await settleRefusal({ ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false });
+        }
+        const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+        const isCurrent = async () => !signal?.aborted;
+        const httpAuthorization = await projectExternalActionRequesterHttpAuthorization({
+          authorization: originalAuthorization,
+          target: sourceBinding.target,
+          serverId: admittedWorkflowRequester.serverId,
+          serverIdentityId: admittedWorkflowRequester.homeServerIdentityId,
+          serverHttpBaseUrl,
+          installationId: installationIdentity.installationId,
+          privateKey: installationIdentity.privateKey,
+          isCurrent,
+          rootAdmitted: true,
+          ...(signal ? { signal } : {}),
+        });
+        if (httpAuthorization && !ownWorkflowBuild) {
+          replayRequesterAccount = await workflowRequester?.context.requesterSessionBootstrap?.projectRetainedActionAccountContext(
+            httpAuthorization, admittedWorkflowRequester.homeServerIdentityId, signal,
+          ) ?? null;
+        }
+        const projected = ownWorkflowBuild && httpAuthorization
+          ? await projectRequesterAccountActionAuthorization({
+            authorization: httpAuthorization,
+            serverIdentityId: admittedWorkflowRequester.homeServerIdentityId,
+            bootstrap: {
+              credentials,
+              attribution: {
+                accountId: admittedWorkflowRequester.accountId,
+                serverId: admittedWorkflowRequester.serverId,
+                machineId: admittedWorkflowRequester.machineId,
+                installationId: installationIdentity.installationId,
+              },
+              serverHttpBaseUrl,
+              isCurrent,
+            },
+            ...(signal ? { signal } : {}),
+          })
+          : replayRequesterAccount?.authorization;
+        signal?.throwIfAborted();
+        if (!projected) {
+          return await settleRefusal({ ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false });
+        }
+        replayAuthorization = projected;
       }
       const executionClaim: TargetActionApprovalRequestV1 = {
         ...approved,
@@ -384,7 +458,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
           const storedAuthorization = origin.externalActionExecutionAuthorization;
           // Reopened requester custody carries private ports on the original object.
           // A plain stored receipt needs its own immutable authorization carrier.
-          const authorization = preparedSource?.authorization ?? Object.freeze({
+          const authorization = replayAuthorization ?? Object.freeze({
             ...storedAuthorization,
             binding: Object.freeze({
               ...storedAuthorization.binding,
@@ -395,6 +469,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             accountId: origin.accountId,
             principalId: origin.principalId,
             credentialId: origin.credentialId,
+            ...(origin.parentTokenId === undefined ? {} : { parentTokenId: origin.parentTokenId }),
             grant: authorization.binding.grant,
           }) : undefined;
           const externalActionTarget = Object.freeze({ ...origin.target });
@@ -406,6 +481,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             ...(externalActionCredential ? { externalActionCredential } : {}),
             externalActionExecutionAuthorization: authorization,
             externalActionTarget,
+            ...(preparedSource?.prepareNestedApprovalKeyEvidence
+              ? { prepareNestedApprovalKeyEvidence: preparedSource.prepareNestedApprovalKeyEvidence } : {}),
             signExternalActionApprovalInput: ({ actionId, input: actionInput, target, requesterConfirmation, sessionTargetsV1 }) =>
               signExternalActionApprovalInputV1({
                 authorizationToken: authorization.token,
@@ -415,7 +492,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 privateKey: installationIdentity.privateKey,
                 ...(requesterConfirmation ? { requesterConfirmation } : {}),
                 ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
-              }),
+              }, signCliMachineInstallationMessage),
           });
         }
       }
@@ -427,7 +504,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       if (executionResult === undefined) {
         try {
           invocationSignal.throwIfAborted();
-          const lease = await acquireRuntimeRegistryLease({
+          const reviewedAccountBuild = readPreparedDesignBuildAudience(approved.qualifiedActionId, approved.input);
+          const lease = reviewedAccountBuild ? undefined : await acquireRuntimeRegistryLease({
             happyHomeDir: configuration.happyHomeDir,
             signal: invocationSignal,
           });
@@ -437,11 +515,13 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               hostReviewedChild?: ActionExecutorContext['hostReviewedChild'];
             } = { authority: origin.authority, runtimeAccountId: origin.accountId,
               ...(origin.caller.kind === 'workflowRun'
-                ? { executionRunWorkflowRunId: origin.caller.runId, actionRequestId: origin.requestId,
+                ? { executionRunWorkflowRunId: origin.caller.runId,
                     ...(origin.workflowInvocationRecordId === undefined ? {} : { workflowSessionInput: {
                       purpose: 'invocation' as const, runId: origin.caller.runId, invocationRecordId: origin.workflowInvocationRecordId,
                     } }) } : {}),
               ...workflowRequester?.context,
+              ...(origin.caller.kind === 'plugin' && origin.workflowTriggerAsk ? { workflowTriggerAsk: true as const } : {}),
+              actionRequestId: origin.requestId,
               ...workflowStepSecrets,
               recordOperationCredentialUse,
               serverId: origin.serverId,
@@ -490,18 +570,20 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 }
               },
             }) : observe;
-            const attempt = await executeContributedAction({
-              runtimeRegistry: lease.registry,
+            const replayInvocation = {
               actionId: buildQualifiedPluginContributionKey(action),
               input: approved.input,
+              ...(isJsonObject(approved.decision?.narrowedInput) ? { approvedInputEdit: approved.decision.narrowedInput } : {}),
               expectedApprovalReplayPlacement: replayPlacement,
               approvedEnvironmentScope: approved.environmentApprovalScope,
+              ...(approved.approvalPreparation ? { approvedActionPreparation: approved.approvalPreparation } : {}),
               ...(installationIdentity ? { approvalReplayInstallationId: installationIdentity.installationId } : {}),
               // The decision owner already claimed this Ask. The gate binds
               // its stored fingerprint to the operands about to execute.
               requestCurrentIntent: async () => ({
                 status: 'approved', fingerprint: approved.subjectFingerprint, artifactId, personReviewed,
                 ...(approvedBy ? { approvedBy } : {}),
+                ...(personReviewed && decisionAuthorization ? { decisionAuthorization } : {}),
               }),
               approvalContext: { ...approvalContext,
                 ...(readWorkflowInvocation && (origin.caller.kind === 'workflowRun'
@@ -522,15 +604,37 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                   : { defaultSessionId: replayPlacement.defaultSessionId }),
                 signal: invocationSignal,
               },
-            });
-            if (!attempt.matched) {
-              executionResult = targetActionReplayFailure('contributed_action_unavailable');
-            } else {
-              executionResult = attempt.result.ok || attempt.result.details !== undefined
+            } satisfies Omit<Parameters<typeof executeContributedAction>[0], 'runtimeRegistry'>;
+            const executeInRuntime = async (runtimeRegistry: Parameters<typeof executeContributedAction>[0]['runtimeRegistry']) => {
+              const attempt = await executeContributedAction({ ...replayInvocation, runtimeRegistry });
+              if (!attempt.matched) return attempt;
+              const result = attempt.result.ok || (reviewedAccountBuild && attempt.result.details !== undefined)
                 ? attempt.result : projectContributedActionFailure(attempt.result);
-            }
+              return { matched: true as const, result };
+            };
+            const attempt = lease ? await executeInRuntime(lease.registry) : await (async () => {
+              const { withAccountPluginActionRuntime } = await import('@/session/actions/executeAccountPluginAction');
+              return await withAccountPluginActionRuntime({
+                host: {
+                  credentials: input.credentials,
+                  serverId: configuration.activeServerId,
+                  serverIdentityId: origin.serverIdentityId,
+                  serverHttpBaseUrl: decidingRequester?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+                  runtimeActionMachineId: replayPlacement.machineId,
+                  happyHomeDir: configuration.happyHomeDir,
+                  ...(installationIdentity ? {
+                    externalActionMachineRequestPrivateKey: installationIdentity.privateKey,
+                    externalActionMachineInstallationId: installationIdentity.installationId,
+                  } : {}),
+                },
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                input: { action, input: approved.input },
+                context: { ...approvalContext, signal: invocationSignal },
+              }, runtime => executeInRuntime(runtime.registry));
+            })();
+            executionResult = attempt.matched ? attempt.result : targetActionReplayFailure('contributed_action_unavailable');
           } finally {
-            await lease.release().catch(() => logger.debug(
+            await lease?.release().catch(() => logger.debug(
               '[ExternalAction] Approved contributed Action registry lease release failed (non-fatal)',
               { error: 'external_action_registry_lease_release_failed' },
             ));
@@ -554,6 +658,9 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       return await settleTargetActionExecution({ request: approved, result: executionResult,
         operationCredentialUses, persist, executedAtMs: nextTimestamp(approved) });
       } finally {
+        await replayRequesterAccount?.dispose().catch(() => {
+          logger.warnLocalFile('[ExternalAction] Replay requester Account release failed');
+        });
         try {
           await workflowRequester?.release();
         } catch {

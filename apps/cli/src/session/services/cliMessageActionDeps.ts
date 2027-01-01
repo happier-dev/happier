@@ -11,17 +11,21 @@ import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionS
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { randomUUID } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, TriageComposerEntryIdentityValueV1Schema } from '@happier-dev/triage-protocol/v1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorDeps, ActionExecutorContext, ComposerAttachmentInputV1, SessionMessageSendResultV1 } from '@happier-dev/protocol';
-import { rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionMessageTurnFailureV1, rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isSessionInputHandoffOfflineRefusal } from '@happier-dev/protocol/actions/executor/session/inputHandoff';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionPendingMessageComposerAdmissionPrepareResponseV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
@@ -39,7 +43,8 @@ import type { admitPluginSessionInputAttachmentsV1, buildPluginSessionInputAttac
 import type { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import type { sendSessionMessage, waitForSessionInputResult, SendSessionMessageResult } from '@/session/services/sendSessionMessage';
 import type { mutateSessionMessageReplyObservation } from '@/session/services/sessionMessageReply';
-import { SessionMessageReplyObservationRequestV1Schema, SessionMessageReplyMutationResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { SessionMessageReplyObservationRequestV1Schema, SessionMessageReplyMutationResultV1Reader } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { findPersistedSessionUserMessageAdmission } from '@/api/session/client/transcript/sessionUserMessageAdmissionRejoin';
 import type { validateComposerAttachmentRejoinCorrespondenceV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -48,7 +53,7 @@ import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACCOUNT_KEY_NOT_HERE } from '@/api/encryption/resourceDataKey';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -152,6 +157,7 @@ export function createCliMessageActionDeps(
       messageMeta,
       requestedAction,
       requireOwnBoundResultKey,
+      onUnconfirmedAdmissionError,
       actionCaller,
       authoredInput,
       idempotencyKey,
@@ -324,7 +330,9 @@ export function createCliMessageActionDeps(
       if (reply === 'return' && !causalSessionInputAdmission && !humanOrigin) {
         return { status: 'rejected' as const, code: 'session_input_untrusted_assertion' as const };
       }
-      const needsSourceReplyRpc = (reply === 'wait' || reply === 'return') && sessionInputSource !== undefined
+      const leaveReplyToSource = reply === 'wait' && sessionInputSource
+        ? (context as RpcActionExecutorContext | undefined)?.leaveReplyToSource : undefined;
+      const needsSourceReplyRpc = !leaveReplyToSource && (reply === 'wait' || reply === 'return') && sessionInputSource !== undefined
         && params.sessionMessageReplyPublisher?.sessionId !== sessionInputSource.sourceSessionId;
       if (needsSourceReplyRpc && (!params.sessionActionRpcTransport || !context)) {
         return { ok: false, errorCode: 'session_reply_source_unavailable', error: 'session_reply_source_unavailable' };
@@ -342,9 +350,12 @@ export function createCliMessageActionDeps(
         const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
         if (!transport.ok) return { ok: false, errorCode: transport.code, error: transport.code, effectAttempted: false };
         const { resolveSessionInputTargetMachineId, resolveProtectedSessionInputActionTarget } = await import('@/session/services/sessionInputAdmissionIdentity');
-        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession,
-          decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
-            accountEncryptionMode: transport.accountEncryptionCurrentness.mode }) });
+        const decryptedMetadata = await withProjectHome(() => readSessionOwnerMetadataViewFromOpenedContent({
+          credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+          ctx: transport.ctx ?? undefined,
+        }));
+        signal?.throwIfAborted();
+        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession, decryptedMetadata });
         const selectedTarget = context?.externalActionTarget;
         if (!machineId || selectedTarget && (selectedTarget.kind === 'machine'
           ? selectedTarget.machineId !== machineId : selectedTarget.sessionId !== transport.sessionId)) {
@@ -375,15 +386,47 @@ export function createCliMessageActionDeps(
         });
       };
 
+      const requesterAccountId = context?.externalActionExecutionAuthorization?.binding.accountId
+        ?? context?.runtimeAccountId ?? readAccountIdFromToken(credentials.token) ?? '';
+      const hasTriageEntryAttachment = pluginCaller !== null && attachments?.some((attachment) => (
+        attachment.attachmentLocalId === TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId
+        && TriageComposerEntryIdentityValueV1Schema.safeParse(attachment.value.value).success
+      )) === true;
+      const isLentAttachmentDestination = async (transport: ResolvedSessionTransport): Promise<boolean> => {
+        if (!hasTriageEntryAttachment || !requesterAccountId) return false;
+        const { resolveSessionInputTargetMachineId } = await import('@/session/services/sessionInputAdmissionIdentity');
+        const decryptedMetadata = await withProjectHome(() => readSessionOwnerMetadataViewFromOpenedContent({
+          credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+          ctx: transport.ctx ?? undefined,
+        }));
+        signal?.throwIfAborted();
+        const machineId = resolveSessionInputTargetMachineId({ rawSession: transport.rawSession, decryptedMetadata });
+        if (!machineId) return false;
+        const binding = context?.externalActionExecutionAuthorization?.binding;
+        const { isLentTriageAttachmentDestinationV1 } = await import('@/session/composer/prepareTriageAttachmentDispatchContextsOnRequesterV1');
+        return withProjectHome(() => isLentTriageAttachmentDestinationV1({
+          credentials, machineId, requesterAccountId,
+          ...(binding ? { requesterBinding: binding } : {}),
+          ...(signal ? { signal } : {}),
+        }));
+      };
+      let lentAttachmentDestination: boolean | undefined;
+      if (hasTriageEntryAttachment && canRouteOriginalAccountInput && !params.machineAdmissionTransport) {
+        const transport = await resolveTransportForSession(sessionId, signal, undefined, context?.expectedSessionAddress);
+        if (transport.ok) lentAttachmentDestination = await isLentAttachmentDestination(transport);
+      }
+
       const needsMcpInputRelay = callerSurface === 'mcp' && actionCaller?.kind === 'host'
         && messageMeta !== undefined;
-      if ((pluginLocalId || needsMcpInputRelay) && authoredInput && !params.machineAdmissionTransport && canRouteOriginalAccountInput) {
+      if ((pluginLocalId || needsMcpInputRelay) && authoredInput && !params.machineAdmissionTransport
+        && canRouteOriginalAccountInput && lentAttachmentDestination !== true) {
         // The selected daemon admits the original Action input and prepares its
         // metadata. The MCP schema accepts authored context, not prepared metadata.
         const execution = await dispatchOriginalInput(authoredInput);
         if (execution.ok) return execution.result;
         if (!pluginLocalId) return execution;
         if (execution.effectAttempted === false) {
+          if (isSessionInputHandoffOfflineRefusal(context, execution)) return execution;
           const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(execution.errorCode);
           if (rejection.success && rejection.data !== 'session_input_target_unavailable') {
             return { status: 'rejected' as const, code: rejection.data };
@@ -490,6 +533,7 @@ export function createCliMessageActionDeps(
             code: 'session_input_rejoin_unavailable',
           };
         }
+        const requesterSide = !persisted && (lentAttachmentDestination ?? await isLentAttachmentDestination(transport));
         if (persisted) {
           try {
             const { validateComposerAttachmentRejoinCorrespondenceV1 } = await import("@/session/services/admitSessionStructuredInputV1");
@@ -507,6 +551,26 @@ export function createCliMessageActionDeps(
           rejoinedMessageMeta = persisted.meta;
           admittedComposerAttachments = persisted.composerAttachments;
         } else if (prepareAttachmentsOnSession) {
+          let sendStructuredInput = structuredInput;
+          if (requesterSide) {
+            const { prepareTriageAttachmentDispatchContextsOnRequesterV1 } = await import('@/session/composer/prepareTriageAttachmentDispatchContextsOnRequesterV1');
+            try {
+              const projected = await prepareTriageAttachmentDispatchContextsOnRequesterV1({
+                drafts: attachmentDrafts,
+                registry: composerAttachmentRegistry?.resolveForDispatch
+                  ? { resolveForDispatch: composerAttachmentRegistry.resolveForDispatch } : null,
+                requesterSide,
+                requesterAccountId,
+                sessionId: transport.sessionId,
+                localId: pluginLocalId,
+                ...(signal ? { signal } : {}),
+              });
+              sendStructuredInput = { ...structuredInput, composerAttachments: projected };
+            } catch (error) {
+              if (!isPluginError(error)) throw error;
+              return { ok: false as const, effectAttempted: false as const, errorCode: error.code, error: error.message };
+            }
+          }
           // The Session prepares its own attachments before the message that would wake it.
           const resumed = await resumeInactiveSessionTransport({ transport, localId: pluginLocalId,
             effectActionId: 'session.message.send', waitForReady: true,
@@ -515,7 +579,7 @@ export function createCliMessageActionDeps(
           if (!resumed.ok) return rejectUnavailableSessionInputV1('session.message.attachment_resume', resumed);
           const rawResponse = await callSessionRpcForTransport(transport,
             SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1,
-            { localId: pluginLocalId, text: authoredMessageText, structuredInput }, signal, null, { authorityCeiling: 'account_automation' });
+            { localId: pluginLocalId, text: authoredMessageText, structuredInput: sendStructuredInput }, signal, null, { authorityCeiling: 'account_automation' });
           const response = SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.safeParse(rawResponse);
           if (!response.success || !response.data.ok) {
             const code = response.success && !response.data.ok ? response.data.errorCode : readRpcErrorCode(rawResponse);
@@ -564,8 +628,11 @@ export function createCliMessageActionDeps(
             messageLocalId: pluginLocalId,
             text: authoredMessageText,
             authored: attachments,
+            requesterSide,
+            requesterAccountId,
             ...(signal ? { signal } : {}),
           });
+          if (attachmentAdmission.status === 'refused') return attachmentAdmission.failure;
           if (attachmentAdmission.status === 'rejected') {
             return attachmentAdmission;
           }
@@ -689,12 +756,16 @@ export function createCliMessageActionDeps(
           ...(sessionInputSource && !sentAsPerson && params.sessionMessageReplyPublisher ? { sourceSession: params.sessionMessageReplyPublisher } : {}) };
         const observe = async (operation: 'inline' | 'release', observationSignal?: AbortSignal) => {
           observationSignal?.throwIfAborted();
+          if (leaveReplyToSource && !sentAsPerson) {
+            leaveReplyToSource({ requestSessionId: sent.sessionId, requestLocalId: admission.localId, operation });
+            return { ok: true as const };
+          }
           if (sourceReplyTransport?.ok && context && !sentAsPerson) {
             const { signal: _observerSignal, ...sourceContext } = context;
             const input = SessionMessageReplyObservationRequestV1Schema.parse({
               requestSessionId: sent.sessionId, requestLocalId: admission.localId, operation,
             });
-            return SessionMessageReplyMutationResultV1Schema.parse(await callSessionActionRpc(sourceReplyTransport,
+            return SessionMessageReplyMutationResultV1Reader.parse(await callSessionActionRpc(sourceReplyTransport,
               SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1, input,
               { ...sourceContext, ...(observationSignal ? { signal: observationSignal } : {}) }));
           }
@@ -710,16 +781,37 @@ export function createCliMessageActionDeps(
             details: { admission } };
         }
         const deadlineMs = timeoutSeconds === undefined ? undefined : Date.now() + timeoutSeconds * 1000;
-        const { projectTurnFailureSettlement, waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
+        const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
         // The reply wait starts at admission and includes Pending delivery.
         // Observer mutations share the budget. The admitted input has its own lifetime.
-        const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, signal);
-        const observationSignal = deadline?.signal ?? signal;
+        // Only this newly admitted Agent input belongs to the source's wait.
+        // Settle in the admitted requester's context even when its tool transport closes.
+        const stopSignal = admission.status === 'accepted' && sessionInputSource
+          && sent.sessionId !== sessionInputSource.sourceSessionId && recipient?.kind !== 'execution_run'
+          && !sentAsPerson && !replyCredentials.pressedWorkflowRun
+          ? context?.sessionReplyStopSignal : undefined;
+        const stop = stopSignal ? Promise.withResolvers<boolean>() : undefined;
+        const requestStop = () => stop?.resolve(true);
+        const cancelChild = stop?.promise.then(async requested => {
+          if (!requested) return;
+          const { cancelSessionInput } = await import('@/session/services/cancelSessionInput');
+          await cancelSessionInput({
+            credentials: replyCredentials, sessionId: sent.sessionId, localId: admission.localId,
+            onlyIfUnshared: true,
+            ...(resolvedSendSessionTarget ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
+          });
+        }).catch(() => { /* Child Stop is best-effort. The original observation retains its result. */ });
+        if (stopSignal?.aborted) requestStop();
+        else stopSignal?.addEventListener('abort', requestStop, { once: true });
+        const waitSignal = stopSignal && signal ? AbortSignal.any([stopSignal, signal]) : stopSignal ?? signal;
+        const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, waitSignal);
+        const observationSignal = deadline?.signal ?? waitSignal;
         const release = async () => {
           try { await observe('release', observationSignal); }
           catch { /* Accepted input and original progress survive an unavailable observer. */ }
         };
         let earlierBlocked: ObservedEarlierBlockedPendingMessage | null = null;
+        let inputMessageRef: SessionMessageRefV1 | undefined;
         const failObservation = async (code: string, runtimeIssueV1?: SessionRuntimeIssueV1,
           failureCause?: ActionFailureCauseV1, startupFailureMessage?: string) => {
           const errorCode = code === 'cancelled' && deadline?.expired() && !signal?.aborted
@@ -730,18 +822,26 @@ export function createCliMessageActionDeps(
             : errorCode === 'not_authenticated' ? NOT_AUTHENTICATED_MESSAGE
               : errorCode === 'session_reply_timeout' ? describeReplyTimeout(sessionId, earlierBlocked)
                 : startupFailureMessage ?? errorCode;
+          const delivery = inputMessageRef ? { inputMessageRef }
+            : earlierBlocked ? { waitingBehindBlockedMessage: true } : undefined;
           return { ok: false as const, errorCode, error, ...(failureCause ? { failureCause } : {}),
-            details: { admission, ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}) } };
+            details: {
+              admission,
+              ...(runtimeIssueV1 ? { runtimeIssueV1 } : {}),
+              ...(errorCode === 'session_reply_timeout' ? delivery : undefined),
+            } };
         };
+        const observePublisherLoss = context?.surface === 'cli'
+          || (context?.surface === 'agent' && sessionInputSource !== undefined && !sentAsPerson);
         const accountPending = sentAsPerson || context?.accountPendingSessionId === sent.sessionId;
         const executionBinding = context?.externalActionExecutionAuthorization?.binding;
         try {
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
             observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
-            ...(context?.surface === 'cli' ? {
-              includeStartupFailureMessage: true,
-              observePublisherLoss: true,
+            observePublisherLoss,
+            ...(context?.surface === 'cli' ? { includeStartupFailureMessage: true } : {}),
+            ...(context?.surface === 'cli' || context?.surface === 'voice' ? {
               observeEarlierBlocked: blocked => { earlierBlocked = blocked; },
             } : {}),
             ...(resolvedSendSessionTarget && replyCredentials === params.credentials
@@ -750,13 +850,16 @@ export function createCliMessageActionDeps(
             ...(accountPending ? { scope: 'user' as const } : {}),
             ...((serverId ?? params.serverId) ? { serverId: serverId ?? params.serverId } : {}),
             ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-            // The API-token executor is the one projection with no Session socket; Home holds its wait.
-            ...(executionBinding && 'credentialId' in executionBinding && isOriginalSessionInputAccountActionCustody(executionBinding)
+            // Home holds the reply for executors that act through a signed request.
+            ...(executionBinding && ('credentialId' in executionBinding
+              ? isOriginalSessionInputAccountActionCustody(executionBinding)
+              : executionBinding.enrolledWorkflowRunStep)
               ? { observeThroughHomeReplyWait: true } : {}),
             observation: { kind: 'no_deadline' },
             ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),
             ...(observationSignal ? { signal: observationSignal } : {}),
           });
+          inputMessageRef = observed.inputMessageRef;
           if (!observed.ok) return await failObservation(observed.code, undefined, observed.failureCause);
           if (observed.blockedSend && observed.result.kind === 'failed'
             && observed.result.runtimeIssueV1?.code === 'execution_run_not_found') {
@@ -792,15 +895,15 @@ export function createCliMessageActionDeps(
             : result.kind === 'fulfilled' && !('result' in result.outcome)
               ? result.outcome : null;
           if (!outcome) return await failObservation('session_reply_unavailable');
-          if (context?.surface === 'cli' && result.kind === 'fulfilled'
+          if (observePublisherLoss && result.kind === 'fulfilled'
             && outcome.kind === 'failed' && outcome.runtimeIssueV1?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {
             await release();
-            return projectTurnFailureSettlement(outcome, admission.localId);
+            return projectSessionMessageTurnFailureV1(outcome, admission.localId);
           }
           const consumed = await observe('inline', observationSignal);
           if (!consumed.ok) return await failObservation(consumed.error);
           if (outcome.kind === 'failed') {
-            const failure = projectTurnFailureSettlement(outcome, admission.localId);
+            const failure = projectSessionMessageTurnFailureV1(outcome, admission.localId);
             if (observed.startupFailureMessage) {
               const { code: errorCode, ...details } = failure;
               return { ok: false as const, errorCode, error: observed.startupFailureMessage, details };
@@ -824,6 +927,9 @@ export function createCliMessageActionDeps(
           return await failObservation(observationSignal?.aborted ? 'cancelled' : 'session_reply_unavailable');
         } finally {
           deadline?.dispose();
+          stopSignal?.removeEventListener('abort', requestStop);
+          stop?.resolve(false);
+          await cancelChild;
         }
       };
       // Local authority stays bound to its own Session. Standalone/other-Session
@@ -994,6 +1100,7 @@ export function createCliMessageActionDeps(
         ? params.explicitMachineId ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined)
         : undefined;
       const sendInput = (waitsAtHome?: true) => sendSessionMessage({
+        ...(onUnconfirmedAdmissionError ? { onUnconfirmedAdmissionError } : {}),
         ...(pinnedPendingMachineId ? { waitsAtHome: true, targetMachineId: pinnedPendingMachineId }
           : waitsAtHome ? { waitsAtHome } : {}),
         onResolvedSessionTarget: target => {
@@ -1129,7 +1236,7 @@ export function createCliMessageActionDeps(
         // Session's existing publisher; only that owner can fulfill its input.
         const transport = await resolveTransportForSession(sessionId, signal, { context, actionId: 'session.message.reply' });
         if (!transport.ok) return { v: 1 as const, ok: false as const, error: 'unavailable' as const };
-        return SessionMessageReplyMutationResultV1Schema.parse(await callSessionActionRpc(transport,
+        return SessionMessageReplyMutationResultV1Reader.parse(await callSessionActionRpc(transport,
           'session.message.reply', { sessionId, requestLocalId, reply }, { ...context, ...(signal ? { signal } : {}) }));
       }
       if (sessionId !== params.sessionMessageReplyPublisher.sessionId) return { v: 1 as const, ok: false as const, error: 'forbidden' as const };

@@ -15,7 +15,7 @@ const request = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('ownerUpdate'), update: ActionOperationOwnerUpdateSchema }),
   z.strictObject({ kind: z.literal('waitForResume'), details: ProjectSetupConsentFailureDetailsV1Schema }),
 ]);
-const response = z.strictObject({ actionRequestId: z.optional(z.string()), operationId: z.string().check(z.minLength(1)),
+const response = z.object({ actionRequestId: z.optional(z.string()), operationId: z.string().check(z.minLength(1)),
   actionId: z.optional(z.string()), actor: z.optional(z.nullable(ActionActorV1Schema)), reviewSupported: z.boolean(),
   retiresPreparedCopy: z.optional(z.literal(true)) });
 const reverse = z.discriminatedUnion('kind', [

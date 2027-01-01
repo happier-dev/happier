@@ -93,8 +93,8 @@ it.each([
     if (superseded) {
         try {
             await vi.waitFor(() => expect(oldReadStarted).toBe(true));
-            expect(screen.findAllByTestId('ask-user-question.option:0:1')
-                .some(option => option.props.accessibilityState?.disabled === true)).toBe(true);
+            expect(screen.findHostByTestId('ask-user-question.answer-loading')).toBeTruthy();
+            expect(screen.findHostByTestId('ask-user-question.option:0:1')).toBeNull();
             await React.act(async () => {
                 pendingVersion = 2;
                 storage.getState().applyServerScopedSessionListRowPatches(serverId, [{ sessionId: session.id,

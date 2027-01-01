@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { readProjectSetupSetChildRpcEffectV1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../actions/projectDefinitionActionIdsV1.js';
 import { ProjectAccountOrganizationV1Schema } from './projectAccountRowsV1.js';
-import { isProjectSetupSetChildInputV1, setProjectSetupV1, type ProjectSetupSetInputV1 } from './projectSetupSetV1.js';
+import { isProjectSetupSetChildInputV1, ProjectSetupSetInputV1Schema, setProjectSetupV1, type ProjectSetupSetInputV1 } from './projectSetupSetV1.js';
+import { ProjectManifestV1Schema, type ProjectManifestV1 } from '../workspaces/projectSetup/projectManifestV1.js';
 import { readAcceptedProjectSetupV1 } from './projectSetupV1.js';
 
 describe('Project setup child purposes', () => {
@@ -43,7 +44,7 @@ describe('Project setup child purposes', () => {
     let organization = ProjectAccountOrganizationV1Schema.parse({});
     // The Account row and the child Actions are the process boundaries; both setup readers and the writer stay real.
     let revisionNumber = -1;
-    let repository: 'absent' | 'invalid' | 'unreadable' = 'absent';
+    let repository: 'absent' | 'invalid' | 'unreadable' | ProjectManifestV1 = 'absent';
     const artifact = (artifactId: string) => {
       const document = documents.get(artifactId);
       return document ? { artifactId, ...document, revision, ownerAccountId: 'owner',
@@ -56,7 +57,10 @@ describe('Project setup child purposes', () => {
         if (actionId === 'projects.inspect') {
           if (repository === 'unreadable') return { ok: false, errorCode: 'EACCES', error: 'EACCES' };
           const definition = repository === 'invalid' ? { basis: { kind: 'present', hash: 'a'.repeat(64) },
-            document: { status: 'invalid', diagnostics: [] } } : { basis: { kind: 'absent' }, document: null };
+            document: { status: 'invalid', diagnostics: [] } } : repository === 'absent'
+              ? { basis: { kind: 'absent' }, document: null }
+              : { basis: { kind: 'present', hash: 'a'.repeat(64) },
+                document: { status: 'valid', manifest: repository, diagnostics: [] } };
           return { ok: true, result: { definition,
             detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [] } };
         }
@@ -77,6 +81,102 @@ describe('Project setup child purposes', () => {
       setRepository: (status: typeof repository) => { repository = status; },
       reopen: () => readAcceptedProjectSetupV1({ ...organization, readArtifact: async id => artifact(id) }) };
   }
+  const addNames = (...names: string[]): ProjectSetupSetInputV1['intent'] => ({ kind: 'addVariableNames', names });
+
+  it('adds a secret name and reopens the existing private and accepted shared setup intact', async () => {
+    const f = setupFixture();
+    await f.accept();
+    const setupOverrides = {
+      version: 1,
+      environmentVariables: [{ name: 'EXISTING', kind: 'config', required: false }],
+      workspace: { setup: [{ kind: 'command', command: 'echo setup' }] },
+      scripts: { build: { source: { kind: 'command', command: 'echo build' } } },
+      services: { web: { source: { kind: 'command', command: 'echo serve' } } },
+      toolchain: { kind: 'toolchain', tool: 'mise' },
+    } as const;
+    await f.set({ kind: 'personal', setupOverrides: ProjectManifestV1Schema.parse(setupOverrides) });
+    const before = await f.reopen();
+    const newRequirement = { name: 'BUILD_KEY', kind: 'secret', required: false };
+    expect(await f.set(addNames('BUILD_KEY', 'EXISTING', 'BUILD_KEY'))).toEqual({
+      ok: true, revision: 2, addedNames: ['BUILD_KEY'], alreadyPresentNames: ['EXISTING'],
+    });
+    expect(await f.reopen()).toEqual({ ...before, setupOverrides: {
+      ...setupOverrides, environmentVariables: [...setupOverrides.environmentVariables, newRequirement],
+    } });
+    const count = f.documents.size;
+    expect(await f.set(addNames('EXISTING'))).toMatchObject({ ok: true, alreadyPresentNames: ['EXISTING'] });
+    expect(f.documents.size).toBe(count);
+  });
+
+  it('creates a private setup when none was saved', async () => {
+    const f = setupFixture();
+    expect(await f.set(addNames('FIRST_KEY'))).toMatchObject({ ok: true, alreadyPresentNames: [] });
+    expect(await f.reopen()).toMatchObject({
+      setupOverrides: { version: 1, environmentVariables: [{ name: 'FIRST_KEY', kind: 'secret', required: false }] },
+    });
+  });
+
+  it('copies the repository declaration intact into the private layer for other checkouts', async () => {
+    const f = setupFixture();
+    const inherited = { name: 'REPO_CONFIG', kind: 'config', required: true } as const;
+    f.setRepository({ version: 1, environmentVariables: [inherited] });
+    expect(await f.set(addNames(inherited.name))).toMatchObject({
+      ok: true, addedNames: [inherited.name], alreadyPresentNames: [],
+    });
+    f.setRepository('absent');
+    expect(await f.reopen()).toMatchObject({ setupOverrides: { environmentVariables: [inherited] } });
+  });
+
+  it('uses the accepted Shared declaration when adding to an explicitly cleared private list', async () => {
+    const f = setupFixture();
+    const inherited = { name: 'SHARED_CONFIG', kind: 'config', required: false } as const;
+    const other = { name: 'REPO_CONFIG', kind: 'config', required: false } as const;
+    f.documents.set('publication', { header: { kind: 'project_setup.v1' }, body: JSON.stringify({
+      kind: 'project_setup.v1', manifest: { version: 1, environmentVariables: [inherited] },
+    }) });
+    f.setRepository({ version: 1, environmentVariables: [{ name: inherited.name, kind: 'secret', required: true }, other] });
+    await f.accept();
+    expect(await f.set({ kind: 'personal', setupOverrides: { version: 1, environmentVariables: [] } })).toMatchObject({
+      ok: true, effectiveDefinition: { effectiveManifest: { environmentVariables: [] } },
+    });
+    expect(await f.set(addNames(inherited.name))).toMatchObject({
+      ok: true, addedNames: [inherited.name], alreadyPresentNames: [],
+    });
+    expect(await f.reopen()).toMatchObject({ setupOverrides: { environmentVariables: [inherited] } });
+  });
+
+  it('preserves the saved setup when the repository inspection is refused', async () => {
+    const f = setupFixture();
+    await f.set({ kind: 'personal', setupOverrides: { version: 1, environmentVariables: [] } });
+    const before = await f.reopen();
+    const count = f.documents.size;
+    f.setRepository('unreadable');
+    expect(await f.set(addNames('BUILD_KEY'))).toMatchObject({ ok: false, errorCode: 'EACCES' });
+    expect(await f.reopen()).toEqual(before);
+    expect(f.documents.size).toBe(count);
+  });
+
+  it('returns the row conflict when setup changed since the requested revision', async () => {
+    const f = setupFixture();
+    const setupOverrides = { version: 1 } as const;
+    await f.set({ kind: 'personal', setupOverrides });
+    expect(await f.set(addNames('BUILD_KEY'), 'absent')).toEqual({
+      ok: false, errorCode: 'project_setup_conflict', currentRevision: 0,
+    });
+    expect(await f.reopen()).toMatchObject({ setupOverrides });
+  });
+
+  it('refuses variable values, invalid names and an empty name list in the add intent', () => {
+    const input = { ...root, intent: { kind: 'addVariableNames', names: ['BUILD_KEY'] } };
+    expect(ProjectSetupSetInputV1Schema.safeParse(input).success).toBe(true);
+    for (const intent of [
+      { ...input.intent, value: 'sample' }, { ...input.intent, names: [{ name: 'BUILD_KEY', value: 'sample' }] },
+      { ...input.intent, names: ['INVALID-NAME'] }, { ...input.intent, names: [] },
+    ]) {
+      expect(ProjectSetupSetInputV1Schema.safeParse({ ...input, intent }).success).toBe(false);
+    }
+  });
+
   it('saves nothing when a person accepts the shared setup they already accepted', async () => {
     const { accept, documents } = setupFixture();
     const first = await accept();

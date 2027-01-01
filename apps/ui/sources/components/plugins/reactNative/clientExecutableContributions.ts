@@ -1568,7 +1568,9 @@ export function usePluginUiClientExecutableRegistrationRevision(
     );
 }
 
-type ProjectedEntityContribution = (PluginProjectedDragSourceEntryV1 | PluginProjectedDropTargetEntryV1 | PluginProjectedWorkItemsEntryV1) & Partial<PluginMachineExecutionOriginV1>;
+/** The producer's stamp is nested; its loose fields only mark an incomplete one, which is refused. */
+type ProjectedExecutionOriginStamp = Partial<PluginMachineExecutionOriginV1> & Readonly<{ executionOrigin?: PluginMachineExecutionOriginV1 | null }>;
+type ProjectedEntityContribution = (PluginProjectedDragSourceEntryV1 | PluginProjectedDropTargetEntryV1 | PluginProjectedWorkItemsEntryV1) & ProjectedExecutionOriginStamp;
 
 function resolvePluginUiClientEntityRegistration(input: Readonly<{
     family: 'dragSources' | 'dropTargets' | 'workItems';
@@ -1616,7 +1618,7 @@ export type PluginUiClientWorkItemsRegistration = Readonly<{
 
 /** Reads and watches stay inside the exact admitted client activation lifetime. */
 export function resolvePluginUiClientWorkItemsRegistration(input: Readonly<{
-    source: PluginProjectedWorkItemsEntryV1 & Partial<PluginMachineExecutionOriginV1>;
+    source: PluginProjectedWorkItemsEntryV1 & ProjectedExecutionOriginStamp;
     platform: PluginContributionClientPlatform; reader?: PluginUiClientExecutableRegistrationReader;
 }>): PluginUiClientWorkItemsRegistration | null {
     const registration = resolvePluginUiClientEntityRegistration({ ...input, family: 'workItems', contribution: input.source });

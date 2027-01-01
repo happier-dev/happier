@@ -4,12 +4,20 @@
 // What the page may say: only fresh reviewers are read-only; reproduction steps come only from Clawpatch; a Double-check suggests and
 // you decide; Round 2 marks findings and you decide what is fixed; outside authors wait for approval; author-kind rules are GitHub's;
 // the commands shown exist (session review start, reviews list, review get, review verdict submit). Styles: /features/reviews.
+// Also: "Always leave this kind" is a sentence in the project's Review instructions, which a coding agent that reviews with your sign-in reads before it
+// starts, so never promise that nobody can raise it again; a Team's or a Project's rule names people whose verdict every new Review needs; a tester reports
+// what it tried, and only what it did in a browser can be saved as a test; rounds stop at your number, at nothing left, or when a fix changed nothing.
 import { REVIEW_FINDINGS as FINDINGS, REVIEW_FINDINGS_PHONE as FINDINGS_PHONE, FINDING_PHONE } from '../shared/reviewCaptures.js';
 import { head as auiHead, row as auiRow, group as auiGroup, btn as auiBtn, notice as auiNotice } from '../engines/aui.js';
 import { facts } from '../scenes/markup.js';
 import * as cards from '../scenes/reviews/cards.js';
+import * as dart from '../scenes/reviews/dart.js';
+import * as fossils from '../scenes/reviews/fossils.js';
+import * as garden from '../scenes/reviews/garden.js';
 import * as hunt from '../scenes/reviews/hunt.js';
+import * as jar from '../scenes/reviews/jar.js';
 import * as lamps from '../scenes/reviews/lamps.js';
+import * as launch from '../scenes/reviews/launch.js';
 import { TOUR, TOUR_DELTA, TOUR_FILES } from '../scenes/reviews/pull-request.js';
 import * as letter from '../scenes/reviews/letter.js';
 import * as museum from '../scenes/reviews/museum.js';
@@ -21,6 +29,7 @@ import * as rally from '../scenes/reviews/rally.js';
 import * as read from '../scenes/reviews/read.js';
 import * as cake from '../scenes/reviews/cake.js';
 import * as table from '../scenes/reviews/table.js';
+import * as walk from '../scenes/reviews/walk.js';
 
 const ROUND2 = { lab: 'reviews/round2-marks', size: [2880, 3406] };
 
@@ -146,15 +155,46 @@ export default {
 
     {
       type: 'custom',
-      id: 'second-opinion',
-      title: 'Not sure? Ask another agent.',
-      lede: 'Get a second opinion on one question, about a change or a plan, without starting a full review. The agent you ask reads your files, answers, and shows what the answer is based on.',
-      html: opinion.html + facts([
-        ['It only reads', 'The Second opinion role can open files and run read-only commands. It never edits.'],
-        ['It says what it doesn’t know', 'Whatever it could not check is listed apart from what it did.'],
-        ['Ask from Work', 'It is one of the roles you can give an agent. <a href="/features/agents#orchestrate">Roles and Work in Agents</a>'],
+      id: 'one-by-one',
+      title: 'Forty findings.<br>One at a&nbsp;time.',
+      lede: 'The blockers come first, each on its own. The small remarks come last, with one answer for all. Your agent gets one message with what you chose.',
+      html: walk.html + facts([
+        ['On your phone, too', 'Swipe right to have it fixed and left to leave it. On a computer, F, I, D and A answer for you.'],
+        ['Stop whenever you like', 'Every answer is kept as you give it. What you haven’t decided waits for the next time.'],
+        ['Changed your mind?', 'Take back the last choice, or open one again before you send the message.'],
+        ['From a pull request, too', 'Open its Review tab and go through what was found there in the same way.'],
       ]),
-      mount: opinion.mount,
+      mount: walk.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'decide-fix',
+      title: 'Ask why.<br>Then choose what gets fixed.',
+      lede: 'The one who found it answers. Your agent only gets the fixes you picked.',
+      html: cards.html + facts([
+        ['Every finding has its own conversation', 'Question the agent that found it, or reply to a teammate. They answer in the same thread. A reviewer that isn’t sure what you want asks you, too, instead of guessing.'],
+                ['Fixed where you want', 'In this session, another one, a new draft, or as a fix prompt you copy into any tool. What isn’t fixed yet opens again, with the reason.'],
+        ['Always leave this kind', 'Tired of the same sort of remark? One press writes it into the project’s review rules, in a sentence you can edit. <a href="#say-no-once">The next reviewer reads it</a>.'],
+        ['Later is an answer, too', 'Fix it, Leave it, Later or Ask. Or make it a task in PRs &amp; Issues, with a link back to the Review.'],
+      ]),
+      mount: cards.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'say-no-once',
+      title: 'Say no once.<br>The next reviewer&nbsp;knows.',
+      lede: 'Some things look wrong and are meant to be that way. Leave the finding alone, keep the reason in one sentence, and reviewers read it before they start.',
+      html: garden.html + facts([
+        ['One sentence, yours', 'Happier suggests it from the finding, and you change the words before it is saved.'],
+        ['Who reads it', 'Your own agents, or those of everybody who has the project. You see which before you save.'],
+        ['Where it lives', 'In the project’s review instructions. Read them, change them or turn them off there.'],
+        ['In this review, too', 'What you left alone stays left alone in the next round, even if a reviewer finds it again.'],
+      ]),
+      mount: garden.mount,
       bleed: true,
     },
 
@@ -180,16 +220,32 @@ export default {
 
     {
       type: 'custom',
-      id: 'decide-fix',
-      title: 'Ask why.<br>Then choose what gets fixed.',
-      lede: 'The one who found it answers. Your agent only gets the fixes you picked.',
-      html: cards.html + facts([
-        ['Every finding has its own conversation', 'Question the agent that found it, or reply to a teammate. They answer in the same thread. A reviewer that isn’t sure what you want asks you, too, instead of guessing.'],
-                ['Fixed where you want', 'In this session, another one, a new draft, or as a fix prompt you copy into any tool. What isn’t fixed yet opens again, with the reason.'],
-        ['Always leave this kind', 'Left the same sort of remark three times? One press writes it into the project’s review rules, in a sentence you can edit, and nobody raises it again.'],
-        ['Later is an answer, too', 'Fix it, Leave it, Later or Ask. Or make it a task in PRs &amp; Issues, with a link back to the Review.'],
+      id: 'checked-twice',
+      title: 'Is it really a problem?<br>Others check&nbsp;that.',
+      lede: 'Reviewers find things. Add a Double-check, and other agents look at each finding again and say whether to fix it or ignore it.',
+      html: fossils.html + facts([
+        ['Each checks everything', 'Several look at the same finding. Where they don’t agree it says “Checkers differ”, and you read both reasons.'],
+        ['Or share the findings', 'Every finding goes to one of them, which is less work for a long list.'],
+        ['All say ignore?', 'Show only those, select them all, and ignore them together.'],
+        ['It is advice', 'They can name a duplicate, a smaller fix, or say that it’s fixed already. The decision stays yours.'],
       ]),
-      mount: cards.mount,
+      mount: fossils.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'try-it',
+      title: 'Don’t only read it.<br>Try&nbsp;it.',
+      lede: 'Add a tester to the Review. It opens your app, uses what was changed, and reports what works and what doesn’t, with a recording.',
+      html: dart.html + facts([
+        ['On every size', 'Phone, tablet, laptop or desktop, signed in with a test account you saved.'],
+        ['Before and after', 'See a tried change beside the app before it.'],
+        ['Kept as tests', 'Save everything it tried in the browser as tests. They replay without AI, except for steps you give to an agent.'],
+        ['After every turn', 'Switch it on for a session, and whenever a turn changes the interface, it is tried in the browser.'],
+      ])
+        + '<p class="ed-more"><a href="/features/app-testing">How app testing works →</a></p>',
+      mount: dart.mount,
       bleed: true,
     },
 
@@ -248,11 +304,55 @@ export default {
       title: 'Every round, in one place.',
       lede: 'Each finding is matched with the round before: fixed, still there, new, or just not reported again.',
       html: picture({ ...ROUND2, crop: ROUND_TWO, mcrop: [784, 268, 1180, 412], alt: 'Round 2: 2 findings are fixed and checked, 1 is new, and three steps: engines and Bots, the agents’ double-check, and required people.' }) + facts([
-        ['The same readers', 'Agents continue their sessions, engines start fresh, and teammates are asked again.'],
+        ['The same readers', 'Agents continue their sessions, or start fresh when one has ended, and the row says so. Engines start fresh, and teammates are asked again.'],
         ['A verdict for every round', 'Yours and your teammates’: Approve, Request changes or Comment. Verdicts come from people, never from an agent.'],
         ['Activity keeps every step', 'Who read, what they found, what you chose and which commit fixed it, from the first round to the last.'],
         ['One didn’t finish?', 'Retry only that one, for example after a rate limit. The others keep their results.'],
       ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'until-its-good',
+      title: 'Fix, check, repeat.<br>And know when to&nbsp;stop.',
+      lede: 'Let your agent fix what is confirmed and have it reviewed again, round after round. If something is still open after the last one, it asks you.',
+      html: jar.html + facts([
+        ['Your number', 'Three rounds, unless you choose another number or no limit.'],
+        ['It stops early', 'When nothing is left, or when a fix changed nothing.'],
+        ['Hand it over', 'Choose who goes on. They get the open findings, what was tried and a line from you, in the same folder.'],
+        ['Nothing is lost', 'You see what went away in which round, and what is still open.'],
+      ]),
+      mount: jar.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'who-must-look',
+      title: 'Some changes wait<br>for one&nbsp;person.',
+      lede: 'Name people who have to look, for a Team or a single project. However happy the agents are, the Review waits for their verdict.',
+      html: launch.html + facts([
+        ['A rule, not a reminder', 'Every new Review asks for them by itself, and says that a rule wants it.'],
+        ['In every round', 'After the fixes they are asked again. An old yes doesn’t count for new code.'],
+        ['Or only this time', 'Add somebody to one Review, as required or as optional.'],
+        ['You see who it waits for', 'The list and the Review name the person whose answer is missing. Only people give a verdict.'],
+      ]),
+      mount: launch.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'second-opinion',
+      title: 'Not sure? Ask another agent.',
+      lede: 'Get a second opinion on one question, about a change or a plan, without starting a full review. The agent you ask reads your files, answers, and shows what the answer is based on.',
+      html: opinion.html + facts([
+        ['It only reads', 'The Second opinion role can open files and run read-only commands. It never edits.'],
+        ['It says what it doesn’t know', 'Whatever it could not check is listed apart from what it did.'],
+        ['Ask from Work', 'It is one of the roles you can give an agent. <a href="/features/agents#orchestrate">Roles and Work in Agents</a>'],
+      ]),
+      mount: opinion.mount,
+      bleed: true,
     },
 
     {
@@ -327,6 +427,7 @@ export default {
       label: 'Scan your whole codebase',
       html: `<article id="codebase-scans" class="rv-hunts"><h3>Too big for one prompt? No problem.</h3><p>Codebase scans with Clawpatch and DeepSec work through repositories that no agent could read in one go. You follow along, and stop or retry whenever you like.</p>${facts([
         ['Bugs and missing tests', 'Clawpatch shows how to reproduce what it finds, and where a test is missing.'],
+        ['What could go', 'Choose Simplify, and a Hunt looks for code you have twice or don’t need any more.'],
         ['Security', 'DeepSec audits the repository or one folder. Count the files flagged by a free scan, set a file limit or batch count, and see how many files the audit covered. Turn on changed files only to reuse unchanged results from the last audit. DeepSec can recognize the same finding in a later round when its anchored code stays the same. A whole repository can take long and use a lot, and the start sheet says so. If OpenAI blocks a Codex batch, the Review shows the reason. An account enrolled in Daybreak can name its program.'],
         ['Known problems stay known', 'Findings carry forward from earlier sweeps. With a unique finding key from the same reviewer, your decision follows the finding even if the tool rewords it.'],
       ])}</article>`,
@@ -359,7 +460,12 @@ export default {
       lede: 'Pick one to jump to how it works.',
       items: [
         { icon: 'agent', href: '#build-a-review', title: 'Several reviewers on one diff', text: 'Agents, sessions, Bots, teammates and engines read the same change.' },
-        { icon: 'check', href: '#loop', title: 'A Double-check of every finding', text: 'Let each checker see every finding or share the findings among checkers. See their recommendations, filter for unanimous suggestions to ignore, and follow links to duplicates.' },
+        { icon: 'check', href: '#checked-twice', title: 'A Double-check of every finding', text: 'Let each checker see every finding or share the findings among checkers. See their recommendations, filter for unanimous suggestions to ignore, and follow links to duplicates.' },
+        { icon: 'list', href: '#one-by-one', title: 'One finding at a time', text: 'Blockers first, small remarks together, and one message at the end.' },
+        { icon: 'book', href: '#say-no-once', title: 'Always leave this kind', text: 'Your reason becomes a sentence that the next reviewer reads.' },
+        { icon: 'phone', href: '#try-it', title: 'Testers who use your app', text: 'They try the change, record it, and what they tried can be kept as tests.' },
+        { icon: 'team', href: '#who-must-look', title: 'People who must look', text: 'A Team or a project names them once, and every new Review waits for them.' },
+        { icon: 'clock', href: '#until-its-good', title: 'Rounds until it’s good', text: 'Fix, review again, and stop at your number. Then go on, hand it over or take it.' },
         { icon: 'chat', href: '#decide-fix', title: 'Ask the reviewer', text: 'Every finding has its own conversation, with agents and with people.' },
         { icon: 'file', href: '#text', title: 'Texts, too', text: 'A letter, an offer or a report, read by agents and people, each remark at its sentence.' },
         { icon: 'rocket', href: '#decide-fix', title: 'Send the fixes you picked', text: 'To this session, another one, a new draft, or as a prompt you copy.' },

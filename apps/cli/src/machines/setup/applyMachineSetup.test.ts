@@ -84,6 +84,25 @@ describe('applyMachineSetup', () => {
     };
     return { home, spawned, updates, input, nativeRequests, controller, stopped: () => stopped };
   }
+  it('verifies a satisfied machine recipe without administrator access and refuses new effects after drift', async () => {
+    const f = await fixture(true);
+    const installed = join(f.home, 'installed-tool');
+    const written = join(f.home, 'unexpected-install');
+    await writeFile(installed, 'verified');
+    const selection = { ref: { pluginId: 'example.tools', recipeId: 'git', revision: '1' }, inputs: {} };
+    const steps = [MachineRecipeStepV1Schema.parse({ id: 'tool', kind: 'command', executable: '/usr/bin/touch', args: [written],
+      check: { executable: '/usr/bin/test', args: ['-f', installed], unsatisfiedExitCodes: [1] } })];
+    const plan = await checkMachineSetupEffectPlan({ basis: { kind: 'setup', machineId: f.input.machineId,
+      desiredRevision: 0, selection }, steps, backend: createMachineSetupNativeBackend({}) });
+    expect(plan.nativeFacts, JSON.stringify(plan.nativeFacts)).toMatchObject([{ stepId: 'tool', status: 'satisfied' }]);
+    const input = { ...f.input, setup: { items: [{ kind: 'setupRecipe' as const, selection }] },
+      recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan }] };
+    await expect(applyMachineSetup(input)).resolves.toMatchObject({ ok: true });
+    await rm(installed);
+    await expect(applyMachineSetup({ ...input, operation: { ...input.operation, actionRequestId: 'drifted-tool' } }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'plan_changed' });
+    await expect(readFile(written)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
   it('refuses broker-only tool credentials before spawning a setup script', async () => {
     const f = await fixture(true);
     const consumer = { pluginId: 'example.github', localId: 'gh' };

@@ -49,6 +49,7 @@ test('immutable candidate verification refuses an asset the signed checksum enve
     `${'a'.repeat(64)}  happier-v0.3.0-preview.1-linux-x64.tar.gz\n`,
   );
   await writeFile(path.join(candidateDir, 'checksums-happier-v0.3.0-preview.1.txt.minisig'), 'signature');
+  await writeFile(path.join(candidateDir, 'checksums-happier-v0.3.0-preview.1.txt.minisig2'), 'signature');
   const verifyStep = (await readAction()).runs.steps.find((step) => step.id === 'verify');
   const run = () => spawnSync('bash', ['-c', verifyStep.run], {
     cwd: repoRoot,

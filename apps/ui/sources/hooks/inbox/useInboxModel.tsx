@@ -15,8 +15,9 @@ import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildInboxItems, readFailedReceiptSession, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
-import { readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
+import { readDeploymentVersionAnswer, readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
 import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
+import { sharedCheckAskerAccountId } from '@/components/inbox/sharedCheckNoticeText';
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { useInboxApprovalTitles } from './useInboxApprovalTitles';
 import { useDeploymentVersionQuestionSubjects } from './useDeploymentVersionQuestionSubjects';
@@ -93,7 +94,7 @@ import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
-import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
+import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource, useInboxRunsWithOwnNotice } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';
 import { WorkflowAttentionSourceBoundary, type WorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { useAccountSignIns, useAccountUpgradeBlockingMachineIds } from '@/components/settings/account/useAccountSignIns';
@@ -142,6 +143,8 @@ export type InboxModel = Readonly<{
     retrySessionList?: () => Promise<unknown>;
     retryMachineSignIns?: () => void;
     sessionListHasMore: boolean;
+    liveItemsIncomplete?: boolean;
+    retryTaskReturns?: () => void;
     markItemOpened: (item: InboxItem, intent?: 'mark_all' | 'mark_read') => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
     sessionPresentation: InboxSessionPresentation;
@@ -326,8 +329,9 @@ function useCreateInboxModel(
 ): InboxModel {
     const isRecordingVisible = useSessionRecordingVisibility();
     const { order, source, overview, workGroups, sessionPresentation, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox,
-        executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns,
+        executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, taskReturnsFailed, retryTaskReturns,
         attentionStandings, sessionsById, sessionListLoading, retrySessionList, sessionListHasMore } = projection;
+    const liveItemsIncomplete = pluginSessionInbox.failed || taskReturnsFailed;
     const friends = useInboxFriendRequests();
     const { dismiss: dismissFailedReceipt } = useFailedApprovalDismissal();
     const { openApprovals, failedReceipts, openUsageNotices, accountNotices: storedAccountNotices, nextBoundaryMs } = useInboxArtifactItems();
@@ -371,7 +375,9 @@ function useCreateInboxModel(
         const ids = new Set<string>();
         for (const entry of openAccountNotices) {
             const accountId = reviewRequesterPrincipal(entry.header.reviewAttention?.requestedBy, profileScope?.serverId)?.accountId
-                ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId;
+                ?? readDeploymentVersionQuestion(entry.header)?.askerAccountId
+                ?? readDeploymentVersionAnswer(entry.header)?.deciderAccountId
+                ?? sharedCheckAskerAccountId(entry.header);
             if (accountId && accountId !== profileScope?.accountId) ids.add(accountId);
         }
         return [...ids].sort().map(accountId => ({ kind: 'account' as const, accountId }));
@@ -392,7 +398,7 @@ function useCreateInboxModel(
         .map(plugin => [plugin.id, resolveInstalledPluginText(plugin.id, 'displayName', plugin.displayName)] as const)), [pluginPackages]);
     const discussionAttention = useInboxDiscussionSource(profileScope?.serverId ?? null);
     const friendsLoaded = useFriendsLoaded();
-    const actionOperationEntries = useInboxActionOperations();
+    const actionOperationEntries = useInboxActionOperations(useInboxRunsWithOwnNotice());
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
     const machineDeletionEntries = useManagedMachineDeletionAttention(profileScope?.serverId ?? null);
     const signInLifetime = useActiveServerAccountScopeLifetime();
@@ -420,8 +426,7 @@ function useCreateInboxModel(
     const approvalSourceDisplayNames = React.useMemo(() => new Map(approvalSourceAddresses.map((address, index) =>
         [address.artifactId, isRecordingVisible(address) ? approvalSourceTitles[index] ?? null : null] as const)),
         [approvalSourceAddresses, approvalSourceTitles, isRecordingVisible]);
-    const approvalArtifacts = React.useMemo(() => [...openApprovalEntries.map(entry => entry.artifact), ...failedReceipts], [openApprovalEntries, failedReceipts]);
-    const approvalTitles = useInboxApprovalTitles(approvalArtifacts, profileScope?.serverId ?? null, isRecordingVisible);
+    const approvalTitles = useInboxApprovalTitles(openApprovalEntries, failedReceipts, profileScope?.serverId ?? null, isRecordingVisible);
     const automationDefinitionsAreCurrent = selectActiveServerAccountScopeForServer(profileScope, automationAttention.serverId) !== null;
     const automationIds = React.useMemo(() => automationDefinitionsAreCurrent
         ? [...new Set(automationRuns.flatMap(row => row.automation ? [row.automation.automationId] : []))]
@@ -511,6 +516,7 @@ function useCreateInboxModel(
         || (workflowAttention.available && workflowAttention.phase === 'loading')
         || (automationAttention.available && automationAttention.phase === 'loading')
         || pluginSessionInbox.loading
+        || projection.taskReturnsLoading
     );
     const hasPrimaryAttention = openApprovals.length > 0
         || sharedCauses.length > 0
@@ -723,6 +729,8 @@ function useCreateInboxModel(
         retrySessionList,
         retryMachineSignIns: signInOccurrences.retry,
         sessionListHasMore,
+        liveItemsIncomplete,
+        retryTaskReturns,
         automationAttention,
         automationAttentionItems,
         settle,
@@ -744,6 +752,8 @@ function useCreateInboxModel(
         retrySessionList,
         signInOccurrences.retry,
         sessionListHasMore,
+        liveItemsIncomplete,
+        retryTaskReturns,
         isLoading,
         markAllPending,
         markRead,
@@ -827,7 +837,7 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
     }, []);
     const model = useCreateInboxModel(props.projection, eventProjections);
     const readSnapshot = useEventCallback((): InboxActionReadSnapshot => ({
-        model, liveItemsIncomplete: props.projection.pluginSessionInbox.failed,
+        model, liveItemsIncomplete: model.liveItemsIncomplete === true,
     }));
     const admitsRead = lifetime !== null && props.projection.profileScope !== null
         && areServerAccountScopesEqual(props.projection.profileScope, lifetime.scope);
@@ -867,7 +877,7 @@ function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapsho
         if (!lifetime.isCurrent() || model.isLoading || coverage === 'pending'
             || observed.appliedBasis?.resources !== projection.resources
             || observed.appliedBasis?.installations !== projection.installations) return;
-        onSnapshot({ model, liveItemsIncomplete: observed.failed || coverage === 'partial' });
+        onSnapshot({ model, liveItemsIncomplete: model.liveItemsIncomplete === true || coverage === 'partial' });
     }, [coverage, lifetime, model, observed, onSnapshot, projection]);
     return null;
 }

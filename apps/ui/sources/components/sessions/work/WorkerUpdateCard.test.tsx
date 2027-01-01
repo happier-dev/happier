@@ -3,9 +3,10 @@ import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WorkerDeliverableReferenceV1Schema, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -52,6 +53,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+
+/** The card reads its worker's name; nothing that came back is read before it is opened. */
+const workerNameRead = { path: '/v2/sessions/read-batch',
+    body: { sessionIds: ['worker'], includeSnapshot: true, includeTurns: false, includeMessages: false } };
+const cardReads = () => readerBoundaries.fetch.mock.calls.map(([url, init]) => ({
+    path: new URL(String(url)).pathname, body: init?.body ? JSON.parse(String(init.body)) : null }));
 
 let restoreHomeStorage: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -150,9 +157,13 @@ describe('WorkerUpdateCard deliverable readers', () => {
             headline: 'Worker report', result: 'Ready for review', canInspect: true,
             deliverables: [
                 { kind: 'artifact', artifactId: 'page', bodyVersion: 1, title: 'Sale page', mime: 'text/html', sourcePath: 'sale/index.html' },
-                { kind: 'artifact', artifactId: 'prices', bodyVersion: 3, mime: 'text/plain', sourcePath: 'out/prices.csv' },
+                WorkerDeliverableReferenceV1Schema.parse({
+                    kind: 'artifact', artifactId: 'prices', bodyVersion: 3, mime: 'text/plain', sourcePath: 'out/prices.csv',
+                    notKept: { code: 'artifact_owner_mismatch' },
+                }),
                 { kind: 'workspace_file', sessionId: 'worker', path: '../private.txt', notKept: { code: 'permission_denied' } },
                 { kind: 'workspace_file', sessionId: 'worker', path: 'film.mp4', notKept: { code: 'download_too_large' } },
+                { kind: 'workspace_file', sessionId: 'worker', path: 'report.md', notKept: { code: 'filesystem_identity_custody_unavailable' } },
             ],
         };
         const screen = await renderScreen(
@@ -163,10 +174,14 @@ describe('WorkerUpdateCard deliverable readers', () => {
                 </AppSessionTranscriptSourceProvider>
             </DestinationInstanceHost>,
         );
+        await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverables-all'));
         expect(screen.getTextContent()).toContain('Sale page');
         expect(screen.getTextContent()).toContain('prices.csv');
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.somebodyElse'));
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.tooLarge'));
+        expect(screen.findHostByTestId('worker-deliverable:4:problem')?.props.children).toBe(t('sessionWork.cameBack.notKept.requesterCheckout'));
+        expect(screen.getTextContent()).toContain('Ready for review');
+        expect(screen.findHostByTestId('worker-deliverable:1:problem')?.props.children).toBe(t('sessionWork.cameBack.notKept.notYours'));
 
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:0'));
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:1'));
@@ -174,11 +189,16 @@ describe('WorkerUpdateCard deliverable readers', () => {
             artifactViewRoute('page', { serverId: 'source-home', bodyVersion: 1 }),
             artifactViewRoute('prices', { serverId: 'source-home', bodyVersion: 3 }),
         ]);
-        expect(readerBoundaries.fetch).not.toHaveBeenCalled();
+        expect(cardReads()).toEqual([workerNameRead]);
     });
 });
 
 describe('WorkerUpdateCard hosted navigation', () => {
+    // Each lead is the person's own chat, as the transcript that shows the card holds it.
+    beforeEach(() => act(() => storage.getState().applySessions([
+        ['parent', 'server'], ['lead', 'server'], ['parent-0', 'server-0'], ['parent-1', 'server-1'],
+    ].map(([id, serverId]) => createSessionFixture({ id, serverId })))));
+
     beforeEach(() => signInToSavedHomes('server', 'source-home', 'server-0', 'server-1'));
 
     it('opens a workspace reference through the source Home file route without a separate card read', async () => {
@@ -202,7 +222,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(push).toHaveBeenCalledWith(buildScopedSessionRouteHref({
             sessionId: 'worker', serverId: 'source-home', suffix: '/file', query: { path: 'docs/result.md' },
         }));
-        expect(readerBoundaries.fetch).not.toHaveBeenCalled();
+        expect(cardReads()).toEqual([workerNameRead]);
         expect(readerBoundaries.machineRpc).not.toHaveBeenCalled();
     });
 
@@ -351,7 +371,7 @@ describe('WorkerUpdateCard hosted navigation', () => {
         expect(screen.findAllHostsByTestId('worker-update-pointer')).toHaveLength(0);
         expect(screen.getTextContent()).not.toContain('sess_raw_worker_7f3');
         expect(screen.getTextContent()).not.toContain('4127');
-        expect(screen.getTextContent()).toContain('Custom ACP Agent');
+        expect(screen.getTextContent()).toContain('crews.customAgent');
         expect(screen.getTextContent()).not.toContain('happier.agent');
     });
 

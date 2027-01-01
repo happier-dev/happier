@@ -8,7 +8,8 @@ import { FileReviewNoteLine, projectFileReviewNoteText } from '@/components/sess
 
 import { ReviewCommentsMessageCard, projectReviewCommentsFindText } from '@/components/sessions/reviews/messages/ReviewCommentsMessageCard';
 import type { ExecutionRunCompletionV1 } from '@happier-dev/protocol/execution/runs/completionInputV1';
-import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WorkerUpdateV1Schema, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WORKER_UPDATE_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { ParticipantMessageV1Schema } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { SessionSummaryShardV1Schema } from '@happier-dev/protocol/messages/structured/sessionSummaryShardV1';
 import { SessionSynopsisV1Schema } from '@happier-dev/protocol/messages/structured/sessionSynopsisV1';
@@ -18,6 +19,8 @@ import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structure
 import { ConversationTurnV1Schema } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { ReviewFindingsMessageCard, projectReviewFindingsFindText } from '@/components/sessions/reviews/messages/ReviewFindingsMessageCard';
 import { ReviewFollowUpMessageCard, projectReviewFollowUpFindText } from '@/components/sessions/reviews/messages/ReviewFollowUpMessageCard';
+import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferV1Schema } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import { SessionPlanOfferMessageCard } from '@/components/sessions/plans/messages/SessionPlanOfferMessageCard';
 import { PlanOutputMessageCard, projectPlanOutputFindText } from '@/components/sessions/plans/messages/PlanOutputMessageCard';
 import { DelegateOutputMessageCard, projectDelegateOutputFindText } from '@/components/sessions/delegations/messages/DelegateOutputMessageCard';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -47,8 +50,10 @@ export type StructuredMessageKind =
     | 'review_findings.v2'
     | 'review_follow_up.v1'
     | 'plan_output.v1'
+    | typeof SESSION_PLAN_OFFER_META_KIND_V1
     | 'delegate_output.v1'
     | 'execution_run_completion.v1'
+    | typeof WORKER_UPDATE_META_KIND_V1
     | 'voice_agent_turn.v1'
     | 'conversation_turn.v1'
     | 'session_synopsis.v1'
@@ -56,6 +61,7 @@ export type StructuredMessageKind =
     | 'scm_diff_summary.v1';
 
 export type StructuredMessageRendererParams = Readonly<{
+    ownerAccountId?: string;
     sessionId: string;
     serverId?: string | null;
     message: Message;
@@ -90,7 +96,7 @@ function renderUserTextStructuredCard(
     params: StructuredMessageRendererParams,
     renderCard: (messageText: string) => React.ReactElement,
 ): React.ReactElement | null {
-    const messageText = readStructuredUserMessageText(params.message);
+    const messageText = readStructuredUserMessageText(params.message, params.ownerAccountId);
     if (!messageText) return null;
     return renderCard(messageText);
 }
@@ -134,7 +140,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <ParticipantMessageCard payload={payload} messageText={messageText} />
         )),
         projectFindText: (payload, params) => {
-            const text = readStructuredUserMessageText(params.message);
+            const text = readStructuredUserMessageText(params.message, params.ownerAccountId);
             return text ? projectParticipantMessageFindText(payload, text, params.sessionMessages) : null;
         },
     },
@@ -145,7 +151,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <SubagentLaunchMessageCard payload={payload} messageText={messageText} />
         )),
         projectFindText: (payload, params) => {
-            const text = readStructuredUserMessageText(params.message);
+            const text = readStructuredUserMessageText(params.message, params.ownerAccountId);
             return text ? projectSubagentLaunchFindText(payload, text) : null;
         },
     },
@@ -156,7 +162,7 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
             <SubagentCommandMessageCard payload={payload} messageText={messageText} />
         )),
         projectFindText: (payload, params) => {
-            const text = readStructuredUserMessageText(params.message);
+            const text = readStructuredUserMessageText(params.message, params.ownerAccountId);
             return text ? projectSubagentCommandFindText(payload, text) : null;
         },
     },
@@ -201,10 +207,20 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
         projectFindText: (payload) => projectReviewFollowUpFindText(payload),
     },
     {
+        kind: SESSION_PLAN_OFFER_META_KIND_V1,
+        schema: SessionPlanOfferV1Schema,
+        render: (offer, params) => params.message.kind === 'agent-text' ? (
+            <SessionPlanOfferMessageCard offer={offer} sessionId={params.sessionId} serverId={params.serverId}
+                canSendMessages={params.interaction.canSendMessages === true} />
+        ) : null,
+        projectFindText: (offer, params) => params.message.kind === 'agent-text' ? projectPlanOutputFindText(offer.plan, { complete: true }) : null,
+    },
+    {
         ...STRUCTURED_TOOL_RESULT_CARDS.planOutput,
         render: (payload, params) => (
             <PlanOutputMessageCard
                 payload={payload}
+                retainedMessagePlan={payload}
                 sessionId={params.sessionId}
                 serverId={params.serverId}
                 canSendMessages={params.interaction.canSendMessages === true}
@@ -224,6 +240,13 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
         // Retained 0.2 rows have no effective-engine fact; do not infer one from the current lead.
         render: (payload, params) => <WorkerUpdateCard update={legacyCompletionUpdate(payload, params.sessionId)} serverId={params.serverId} navigationEnabled={params.interaction.permissionDisabledReason !== 'public'} />,
         projectFindText: (payload, params) => projectWorkerUpdateFindText(legacyCompletionUpdate(payload, params.sessionId ?? ''), { canInspect: payload.canInspect && params.canNavigate === true }),
+    },
+    {
+        // What an Agent's Session, Workflow or Run brought back, on the input that wakes the Agent with it.
+        kind: WORKER_UPDATE_META_KIND_V1,
+        schema: WorkerUpdateV1Schema,
+        render: (payload, params) => <WorkerUpdateCard update={payload} serverId={params.serverId} at={params.message.createdAt} navigationEnabled={params.interaction.permissionDisabledReason !== 'public'} />,
+        projectFindText: (payload, params) => projectWorkerUpdateFindText(payload, { at: params.message.createdAt, canInspect: payload.canInspect && params.canNavigate === true }),
     },
     {
         ...STRUCTURED_TOOL_RESULT_CARDS.scmDiffSummary,

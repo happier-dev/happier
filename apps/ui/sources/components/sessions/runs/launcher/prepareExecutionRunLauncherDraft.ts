@@ -1,3 +1,5 @@
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
+import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -13,13 +15,21 @@ import { createExecutionRunLauncherDetailsTab, resolveExecutionRunLauncherIntent
 export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope }> & (
     /** `input` prefills the form. A seed without instructions keeps the person's draft text. */
     | Readonly<{ sessionId: string; actionId: ActionId; input?: Record<string, unknown>; appendInstructions?: true }>
-    | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown> }>
+    | Readonly<{ sessionId: null; actionId: 'review.start'; input: Record<string, unknown>;
+        workspace?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }> }>
 );
 
 /** The Review start sheet with no Session: what every global "Start a review" entry opens. */
 export function detachedReviewStartSeed(scope: ServerAccountScope): ExecutionRunLauncherDraftSeed {
     return { scope, sessionId: null, actionId: 'review.start', input: buildExecutionRunActionDraftInputForUi({
         actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' } } }) };
+}
+
+/** The same start for one saved version of a Document: its readers read only that, so nothing about code is asked. */
+export function detachedDocumentReviewStartSeed(scope: ServerAccountScope, subject: ReviewDocumentSubjectV1, owningTask?: TaskResourceAddressV1): ExecutionRunLauncherDraftSeed {
+    return { scope, sessionId: null, actionId: 'review.start', input: buildExecutionRunActionDraftInputForUi({
+        actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' }, subject, ...(owningTask ? { owningTask } : {}), scope: 'document',
+            changeType: 'uncommitted', base: { kind: 'none' }, outputs: [] } }) };
 }
 
 export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraftSeed & Readonly<{ sessionId: string }>) {

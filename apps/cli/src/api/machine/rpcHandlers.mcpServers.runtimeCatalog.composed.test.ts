@@ -35,7 +35,7 @@ import { createMcpOwnerRpcContext, MCP_TEST_HOME_ID } from './mcpServers.testkit
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 const childBoundary = vi.hoisted(() => ({ observe: undefined as ((phase: string) => void) | undefined }));
 vi.mock('node:child_process', async importOriginal => {
@@ -202,7 +202,7 @@ describe('Machine MCP catalog admission', () => {
     runtimeOptions: { pluginIds: ['happier.agent.claude', 'happier.agent.codex'],
       accountSettingsRecordAdapter: createAccountPluginSettingsRecordStorage({
         readCredentials: async () => ({ token: 'rpc-mcp-account', encryption: null }),
-        isCurrentAccount: () => getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKeyForToken('rpc-mcp-account'),
+        isCurrentAccount: () => getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey({ token: 'rpc-mcp-account' }),
         resolveBaseUrl: () => 'https://home.example.test',
       }),
     } }); });

@@ -245,6 +245,18 @@ describe('InboxView focused item on a phone', () => {
     }
   });
 
+  it('gives several returned Tasks about one issue their own phone page, with Back to the list', async () => {
+    await import('@/components/inbox/detail/InboxItemDetail');
+    const { InboxPage } = await import('@/app/(app)/inbox/index');
+    const { createInboxItemRoute } = await import('@/components/inbox/inboxItemFocus');
+    const { Destination, navigation } = await createInboxDestination(() => <InboxPage />, true);
+    const screen = await renderScreen(<Destination />);
+    await act(async () => navigation.replace(createInboxItemRoute({ kind: 'task_return', serverId: homeId, id: 'issue-54' }) as never));
+    expect(screen.findHostByTestId('inbox.detail')).not.toBeNull();
+    await screen.pressByTestIdAsync('inbox.detail.back');
+    expect(screen.findHostByTestId('inbox.detail')).toBeNull();
+  });
+
   it('restores the Inbox rail width when a wide page opens an item', async () => {
     routerMock.width = 1200;
     const { readCollectionRailWidths, writeCollectionRailWidth } = await import('@/sync/domains/state/paneGeometryUiState');

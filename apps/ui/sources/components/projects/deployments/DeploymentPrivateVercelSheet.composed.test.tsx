@@ -9,7 +9,6 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -472,7 +471,7 @@ it('tells web users to continue Vercel enrollment in the native app', async () =
     try {
         const { screen, account, installed } = await openSheet('web', 1, 'web');
         try {
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('from the Happier app on your phone or tablet'));
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('projects.deployments.platformLink.brokerPilot.nativeOnly')));
             expect(screen.findByTestId(privateRow)).toBeNull();
             expect(screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
         } finally { await screen.unmount(); await installed?.dispose(); account.dispose(); }
@@ -582,101 +581,4 @@ it('withdraws against the enrolled binding after the Project Source was renamed'
         await waitForHomeGovernance(() => expect(withdrawals[0]?.request)
             .toMatchObject({ operation: 'withdraw', projectSourceId: 'source-app', sourceRevision: 1, resourceRevision: 2 }));
     } finally { await screen.unmount(); account.dispose(); }
-});
-
-/** Permissions → Platform access for a hosted grant Link the signed-in Account holds; `answer` is the Home's reply. */
-async function openPlatformAccess(answer: (input: unknown) => Readonly<{ status?: number; body: unknown }>) {
-    const { DeploymentPermissionsPanel } = await import('./DeploymentPermissionsPanel');
-    const { DeploymentTargetCredentialPrincipalV1Schema } = await import('@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1');
-    const homeId = `srv_${'b'.repeat(32)}`;
-    const accountId = 'owner';
-    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
-    const serverId = await homes.addHome({ name: 'Broker Home', serverUrl: HAPPIER_CLOUD_ORIGIN, serverIdentityId: homeId,
-        accountId, currentAccount: true, accountEncryptionMode: 'plain', credentials });
-    homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
-    });
-    homes.answer(serverId, `POST ${DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1}`, { select: answer });
-    const { accountLifetime } = await captureLazyActionAccountContext(serverId);
-    const base = createDeploymentEnvironmentDetailV1();
-    const environment = { ...base.environment, id: 'release-env', projectSourceId: 'source-release',
-        serverId: homeId, controllerMachineId: null, owner: { kind: 'account' as const, accountId },
-        capabilities: { ...base.environment.capabilities, role: 'manager' as const, manage: true } };
-    const resourceId = 'broker:grant:7773026f-302b-4e8a-b70e-9da54c244ce4';
-    const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'linked-runtime', environmentId: environment.id,
-        targetKind: 'vercel', machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, localId: runtimeTargetId } } });
-    const credentialPrincipal = DeploymentTargetCredentialPrincipalV1Schema.parse({ kind: 'account', accountId,
-        purpose: { consumer: { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, localId: runtimeTargetId }, purpose: 'deploy.manage' },
-        target: { kind: 'hosted', hostedCredential: { resourceId, resourceRevision: 1 } } });
-    const detail: DeploymentEnvironmentReadDetailV1 = { ...base, environment, runtimeTargetLink: targetLink,
-        builtInUrls: null, memberVersions: {}, secretRevisions: [], targetLinks: [{ targetLink, content: {
-        credentialPrincipal, providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
-        providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' as const } },
-    } }] };
-    const screen = await renderScreen(<ModalProvider><DeploymentPermissionsPanel detail={detail}
-        lifetime={accountLifetime} machineName={id => id}
-        editing={{ actions: createDeploymentActions(accountLifetime, environment.projectSourceId), serverId,
-            review: { pendingId: null, request: () => {}, open: () => {} }, onChanged: () => {} }} /></ModalProvider>);
-    return { screen, environment, targetLink };
-}
-const withdrawControl = 'project-deployments.environment.permissions.platform.withdraw';
-
-it('withdraws the selected linked Environment grant from a device with no enrollment key', async () => {
-    let withdrawal: unknown;
-    const { screen, environment, targetLink } = await openPlatformAccess(input => {
-        withdrawal = input;
-        return { body: { ok: true, resourceRevision: 2 } };
-    });
-    try {
-        expect(withdrawal).toBeUndefined();
-        await waitForHomeGovernance(() => expect(screen.findByTestId(withdrawControl)).not.toBeNull());
-        await screen.pressByTestIdAsync(withdrawControl);
-        // The credential-withdrawal Action owns the person's approval; nothing reaches the Home before it.
-        await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
-        expect(withdrawal).toBeUndefined();
-        await approveCredential(screen);
-        await waitForHomeGovernance(() => expect(withdrawal).toMatchObject({
-            operation: 'grant.close', environmentId: environment.id, targetLinkId: targetLink.id,
-        }));
-        await waitForHomeGovernance(() => expect(screen.findByTestId(`${withdrawControl}.done`)).not.toBeNull());
-    } finally { await screen.unmount(); }
-});
-
-it('sends no withdrawal when the person rejects the approval', async () => {
-    let attempts = 0;
-    const { screen } = await openPlatformAccess(() => {
-        attempts += 1;
-        return { body: { ok: true, resourceRevision: 2 } };
-    });
-    try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId(withdrawControl)).not.toBeNull());
-        await screen.pressByTestIdAsync(withdrawControl);
-        const reject = 'actions.confirmation-review.decision-reject';
-        await waitForHomeGovernance(() => expect(screen.findByTestId(reject)).not.toBeNull());
-        await screen.pressByTestIdAsync(reject);
-        await waitForHomeGovernance(() => expect(screen.findByTestId(reject)).toBeNull());
-        expect(attempts).toBe(0);
-        expect(screen.findByTestId(`${withdrawControl}.done`)).toBeNull();
-        expect(screen.getTextContent()).not.toContain(t('projects.deployments.platformLink.grantWithdrawFailed'));
-    } finally { await screen.unmount(); }
-});
-
-it('says an unacknowledged withdrawal may have left access on and keeps Retry', async () => {
-    let attempts = 0;
-    // The Home's answer when its Broker did not acknowledge the close.
-    const { screen } = await openPlatformAccess(() => {
-        attempts += 1;
-        return { status: 409, body: { ok: false, errorCode: 'broker_operation_outcome_uncertain', error: 'broker_operation_outcome_uncertain' } };
-    });
-    try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId(withdrawControl)).not.toBeNull());
-        await screen.pressByTestIdAsync(withdrawControl);
-        await approveCredential(screen);
-        await waitForHomeGovernance(() => expect(screen.getTextContent())
-            .toContain(t('projects.deployments.platformLink.grantWithdrawUnconfirmed')));
-        expect(screen.findByTestId(`${withdrawControl}.done`)).toBeNull();
-        await screen.pressByTestIdAsync(withdrawControl);
-        await approveCredential(screen);
-        await waitForHomeGovernance(() => expect(attempts).toBe(2));
-    } finally { await screen.unmount(); }
 });

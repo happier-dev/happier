@@ -139,7 +139,7 @@ it.each([
     const admitted = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
       metadataOnly: true,
       limitedToken: { request: { input: JSON.parse(JSON.stringify(input)) }, invocationKey: new Uint8Array(32),
-        recipientTokenId: tokenId, recipientPublicKey: contentPublicKey },
+        recipientTokenId: tokenId, recipientPublicKey: contentPublicKey, keylessSessionStatusTarget: undefined },
     });
     try {
       expect(admitted).not.toBeNull();

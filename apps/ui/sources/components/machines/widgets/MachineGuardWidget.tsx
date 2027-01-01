@@ -629,7 +629,7 @@ function GuardCandidates(
   );
 }
 
-/** "Policies on leeroy-mbp": each rule's present value, read-only here — the Guard tab changes them. */
+/** "Policies on studio-mac": each rule's present value, read-only here — the Guard tab changes them. */
 function GuardPolicies(
   props: Readonly<{
     policy: MachineGuardPolicyV1;

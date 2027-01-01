@@ -1,6 +1,9 @@
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
+import { findOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
+import { hasFullGuestSignInAccessInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import type { DiscussionReturnedEditionV1 } from '@happier-dev/protocol/discussions/equality';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { acquireArtifactPublicationLocksInTx, readArtifactCallerKeysInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -8,14 +11,14 @@ import { resolveDiscussionDocTargetInTx } from './docPassages';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { isActiveHomeAccountStatus } from "@happier-dev/protocol/home/governance";
-import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAccountEncryptionMode } from "@/app/encryption/accountEncryptionMode";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { qualifySessionTeamAuthenticationsInTx, resolveQualifiedSessionTeamIdsByAccountInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
-    resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
+    resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
     type ResourceGrantStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import type { Tx } from "@/storage/inTx";
 import { inReadSnapshot, TransactionReplayRequiredError } from '@/storage/inTx';
@@ -32,7 +35,8 @@ import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGr
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx, type TeamActorContext } from '@/app/teams/actorContext';
 import { DiscussionWrappedKeyV1Schema, type DiscussionArtifactKeyContextV1, type DiscussionTaskKeyContextV1 } from '@happier-dev/protocol/discussions/models';
 import { taskGrantStorageAdapter, resolveTaskAnchorsInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
-import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
+import { internalTaskAddressFromRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
 import { discussionFailure, type DiscussionFailure } from './serviceTypes';
 import { DISCUSSION_SELECT, type DiscussionRow } from './discussionRow';
@@ -41,6 +45,7 @@ type DiscussionMutationAudienceInput = Readonly<{
     discussionId: string; actorAccountId?: string; additionalAccountIds?: readonly string[];
     additionalSessionIds?: readonly string[]; includeParticipantSessions?: boolean;
     additionalGrantPrincipal?: PrincipalRefV1;
+    returnedEdition?: DiscussionReturnedEditionV1;
     includeDiscussionPublication?: boolean;
     append?: Readonly<{ replyTarget?: DiscussionReplyTargetV1 }>;
 }>;
@@ -61,7 +66,8 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         ...(input.append ? { anchorV1: true } : {}) } });
     const source = input.append ? await resolveDiscussionDocTargetInTx(tx, { discussionId: input.discussionId,
         replyTarget: input.append.replyTarget }) : null;
-    const artifactIds = source?.ok && source.value ? [source.value.ref.artifactId] : [];
+    const artifactIds = [...new Set([...(source?.ok && source.value ? [source.value.ref.artifactId] : []),
+        ...(input.returnedEdition ? [input.returnedEdition.artifactId] : [])])].sort();
     const anchor = input.append ? DiscussionAnchorV1Schema.safeParse(discussion?.anchorV1) : null;
     const sessionIds = [...new Set([
         ...await readDiscussionParticipantSessionIdsInTx(tx, input),
@@ -81,17 +87,22 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         ...(input.actorAccountId ? [input.actorAccountId] : []),
         ...input.additionalAccountIds ?? [],
         ...publicationAudience,
+        ...(input.returnedEdition && input.actorAccountId ? await readResourceGrantPrincipalsAudienceInTx(tx, {
+            ownerAccountId: input.actorAccountId, principals: input.returnedEdition.recipients,
+        }) : []),
     ];
     if (artifactIds.length > 0) {
         const artifactAudiences = await resolveArtifactAudiencesInTx(tx, artifactIds);
         for (const artifactId of artifactIds) additionalAccountIds.push(...artifactAudiences.get(artifactId) ?? []);
     }
     const audience = await readSessionAccountCursorAudienceInTx(tx, sessionIds, additionalAccountIds);
-    return { ownerAccountId: discussion?.ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience };
+    const returnTask = input.returnedEdition && discussion && taskRowIdForDiscussion(input.discussionId) !== null
+        && anchor?.success && anchor.data.kind === 'task' ? internalTaskAddressFromRefV1(anchor.data.entry, discussion.ownerAccountId) : null;
+    return { ownerAccountId: discussion?.ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience, returnTask };
 }
 
 async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutationAudienceInput,
-    { ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience }: Awaited<ReturnType<typeof readDiscussionMutationAudienceInTx>>) {
+    { ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience, returnTask }: Awaited<ReturnType<typeof readDiscussionMutationAudienceInTx>>) {
     // Quoted Artifact admission must be selected before Session/resource locks;
     // asking for stronger quota admission later would replay every attempt.
     await fenceSessionAccountCursorAudienceInTx(tx, audience, sessionIds, additionalAccountIds, {
@@ -114,8 +125,14 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
     // that intermediate lock, the post-parent check protects the same cohort.
     if (artifactIds.length > 0) await validateCapturedAudience();
     for (const artifactId of artifactIds) {
-        await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content' });
+        await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content',
+            ...(artifactId === input.returnedEdition?.artifactId && input.actorAccountId ? {
+                publicationGrants: { ownerAccountId: input.actorAccountId, principals: input.returnedEdition.recipients },
+            } : {}),
+        });
     }
+    // Task deletion locks the same rows in this order.
+    if (returnTask) await acquireUserKvRowLockInTx(tx, { accountId: returnTask.ownerAccountId, key: `todo.${returnTask.taskId}` });
     const provider = await lockDiscussionRowInTx(tx, input.discussionId);
     // An invite can commit while this attempt waits for the parent. Replay
     // before domain admission can discover and lock a new Session after it.
@@ -163,15 +180,22 @@ export async function prepareDiscussionMutationAccounts(input: DiscussionMutatio
 }
 
 export type DiscussionStorageMode = "plain" | "e2ee";
+
+export function canDeliverDiscussionContent(storageMode: DiscussionStorageMode, sessionMode: string): boolean {
+    return storageMode !== 'e2ee' || sessionMode === 'e2ee';
+}
+
 export interface DiscussionContext {
     discussionId: string;
     ownerAccountId: string;
     storageMode: DiscussionStorageMode;
+    viewerAccountMode: EffectiveAccountEncryptionMode | null;
     access: ResourceGrantAccess;
     /** The source now requires a sealed comment. Earlier plaintext messages can still be read. */
     plainReplyBlockedByItemMode?: true;
     /** Only the commented item lets them read; they hold no place in the Discussion itself. */
     throughItem?: true;
+    commentedArtifactId?: string | null;
     keyReadiness: boolean;
     dataEncryptionKey: string | null;
     taskKey?: DiscussionTaskKeyContextV1;
@@ -181,6 +205,8 @@ export interface DiscussionContext {
     audienceAccountIds?: readonly string[];
     /** Complete explicit grants in the read snapshot, with direct grants ordered by Account ID. */
     explicitGrantFacts?: ResourceGrantAccessFacts;
+    /** Inherited by a managed Discussion from the admitted Task grant roster. */
+    taskAudienceGrantFacts?: ResourceGrantAccessFacts;
     /** Selected Discussion row when the caller requests it alongside access resolution. */
     discussionRow?: DiscussionRow;
 }
@@ -324,16 +350,35 @@ function teamsFromFacts(rows: readonly DiscussionAccessFacts[]) {
     ]).map(team => [team.id, team])).values()];
 }
 
+/**
+ * The one Session a credential speaks for in Discussions, or null when it speaks for the whole Account.
+ * It reads and answers where that Session takes part. A signed Session speaks for the Account when its start brought the
+ * person's sign-in to that computer and they still have Full access and that sign-in there. The listed sign-in alone doesn't
+ * tell: every start lists one, also those that bring none. A Session started to answer in one Discussion stays with it.
+ */
+export async function readDiscussionSessionScopeInTx(tx: Tx, authentication: SessionAccessAuthentication): Promise<string | null> {
+    const { sessionRuntimePrincipal, signedSession } = authentication;
+    if (sessionRuntimePrincipal) return sessionRuntimePrincipal.sessionId;
+    if (!signedSession) return null;
+    const { accountId, machineId, sessionId, broughtSignIn } = signedSession;
+    if (!broughtSignIn) return sessionId;
+    const session = await tx.session.findUnique({ where: { id: sessionId }, select: { originKind: true } });
+    const holdsSignIn = session !== null && session.originKind !== 'discussion'
+        && await hasFullGuestSignInAccessInTx(tx, { machineId, accountId })
+        && await findOtherComputerSignInInTx(tx, accountId, machineId) !== null;
+    return holdsSignIn ? null : sessionId;
+}
+
 /** PAT resource ceilings cannot be widened from a Session or Machine to a Discussion. */
 export async function isDiscussionAccountCredentialAdmittedInTx(tx: Tx, input: Readonly<{
     accountId: string; authentication: SessionAccessAuthentication; discussionId?: string;
 }>): Promise<boolean> {
     if (!await isDiscussionCredentialCurrentInTx(tx, input)) return false;
-    const principal = input.authentication.sessionRuntimePrincipal;
-    if (!principal) return true;
+    const sessionId = await readDiscussionSessionScopeInTx(tx, input.authentication);
+    if (sessionId === null) return true;
     if (!input.discussionId) return false;
     return await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: {
-        discussionId: input.discussionId, sessionId: principal.sessionId,
+        discussionId: input.discussionId, sessionId,
     } }, select: { sessionId: true, removedAt: true } }).then(row => row !== null && row.removedAt === null);
 }
 
@@ -352,6 +397,7 @@ async function readDiscussionViewerInTx(tx: Tx, input: DiscussionViewer) {
     const principal = input.authentication.sessionRuntimePrincipal;
     if (principal && (principal.accountId !== input.accountId
         || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))) return null;
+    if (input.authentication.signedSession && input.authentication.signedSession.accountId !== input.accountId) return null;
     return account;
 }
 
@@ -393,7 +439,9 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     readiness: ReturnType<typeof deriveAccountRecipientEnvelopeReadinessFromRow>, attentionRows?: Map<string, DiscussionRow>,
 ): Promise<ReadonlyMap<string, DiscussionContext>> {
     const contexts = new Map<string, DiscussionContext>();
-    const principal = params.authentication.sessionRuntimePrincipal;
+    const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+    const viewerAccountMode = accountMode.status === 'ready' ? accountMode.mode : null;
+    const scopedSessionId = await readDiscussionSessionScopeInTx(tx, params.authentication);
     const readRows = () => tx.discussion.findMany({
         where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
         select: {
@@ -404,7 +452,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 ? { where: { recipientAccountId: params.accountId }, select: {
                     encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
                 } } : false,
-            ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+            ...(scopedSessionId ? { participants: { where: { sessionId: scopedSessionId, removedAt: null }, select: { sessionId: true } } } : {}),
         },
     }).then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
     let rows = await readRows();
@@ -462,7 +510,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     }
     const waitingForItemKey: Array<Readonly<{ context: DiscussionContext; artifactId: string; wrappedKey: Uint8Array }>> = [];
     for (const row of rows) {
-        if (principal && !row.participants?.length) continue;
+        if (scopedSessionId && !row.participants?.length) continue;
         const itemSignInTeamId = row.anchorArtifactId === null ? undefined : itemSignInTeamIds.get(row.anchorArtifactId);
         if (lostItemRowIds.has(row.id)) {
             if (itemSignInTeamId) params.refusals?.set(row.id, discussionFailure('team_authentication_required', itemSignInTeamId));
@@ -474,19 +522,21 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             const admitted = ref && (params.taskAdmissions?.get(row.id) ?? taskAdmissions?.get(ref));
             if (!admitted?.ok) {
                 if (admitted?.error === 'team_authentication_required') params.refusals?.set(row.id, discussionFailure(admitted.error));
+                else if (admitted?.error === 'task_content_unavailable') params.refusals?.set(row.id, discussionFailure('discussion_content_unavailable'));
                 continue;
             }
-            const { row: taskRow, access, key, audienceAccountIds } = admitted.value;
+            const { row: taskRow, access, key, audienceAccountIds, audienceGrantFacts } = admitted.value;
             if (taskRow.id !== taskId || admitted.value.address.ownerAccountId !== row.ownerAccountId || access.encryptionMode !== row.encryptionMode) continue;
             const wrapped = access.encryptionMode === 'e2ee' ? DiscussionWrappedKeyV1Schema.safeParse(new TextDecoder().decode(row.dataEncryptionKey)) : undefined;
             const taskKey = wrapped?.success && key?.kind === 'task' && key.encryptedDataKey ? {
                 wrappedDiscussionKey: wrapped.data, encryptedTaskKey: key.encryptedDataKey,
             } : undefined;
             if (access.encryptionMode === 'plain' && privacyKit.encodeBase64(row.dataEncryptionKey) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
-            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: access.encryptionMode,
-                access: principal && access.level !== 'view' ? { ...access, level: 'edit' } : access,
+            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: access.encryptionMode,
+                access: scopedSessionId && access.level !== 'view' ? { ...access, level: 'edit' } : access,
                 keyReadiness: access.encryptionMode === 'plain' || taskKey !== undefined, dataEncryptionKey: null,
                 ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                ...(audienceGrantFacts ? { taskAudienceGrantFacts: audienceGrantFacts } : {}),
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
@@ -501,7 +551,9 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             continue;
         }
         const throughItem = ownAccess ? {} : { throughItem: true as const };
-        const admittedAccess = principal && access.level !== "view" ? { ...access, level: "edit" as const } : access;
+        const itemId = row.anchorArtifactId;
+        const commentedArtifactId = itemId !== null && (itemAccess?.has(itemId) || itemAudiences?.has(itemId)) ? itemId : null;
+        const admittedAccess = scopedSessionId && access.level !== "view" ? { ...access, level: "edit" as const } : access;
         const actorAudience = params.includeActorAudience && itemAudiences ? {
             audienceAccountIds: projectDiscussionAudienceFromFacts(row, commentedItemReaders(row, itemAudiences)), explicitGrantFacts: discussionGrantFacts(row),
         } : {};
@@ -509,9 +561,9 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             const plainReplyBlockedByItemMode = account.encryptionMode === 'e2ee'
                 && row.anchorArtifactId !== null && itemAccess?.get(row.anchorArtifactId)?.encryptionMode === 'e2ee';
-            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
+            contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: "plain",
                 ...(plainReplyBlockedByItemMode ? { plainReplyBlockedByItemMode: true } : {}),
-                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...throughItem, ...actorAudience,
+                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, commentedArtifactId, ...throughItem, ...actorAudience,
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
@@ -524,8 +576,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         const envelope = isOwner ? ownerFingerprint && { encryptedDataKey: row.dataEncryptionKey,
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined) : null;
-        const context: DiscussionContext = { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
-            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...throughItem, ...actorAudience,
+        const context: DiscussionContext = { discussionId: row.id, ownerAccountId: row.ownerAccountId, viewerAccountMode, storageMode: "e2ee", access: admittedAccess,
+            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, commentedArtifactId, ...throughItem, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) };
         contexts.set(row.id, context);
         if (!key && row.anchorArtifactId !== null && row.artifactWrappedKey && itemAccess?.has(row.anchorArtifactId)) {
@@ -866,9 +918,11 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
     const principal = authentication.sessionRuntimePrincipal;
     if (principal && (accountIds.length !== 1 || accountIds[0] !== principal.accountId
         || !await verifyCurrentMaterializedRunnerPrincipalInTx(tx, principal))) return result;
+    if (authentication.signedSession && (accountIds.length !== 1 || accountIds[0] !== authentication.signedSession.accountId)) return result;
+    const scopedSessionId = await readDiscussionSessionScopeInTx(tx, authentication);
     const rows = (await tx.discussion.findMany({ where: { id: { in: [...params.discussionIds] } }, select: {
         ...discussionAccessFactsSelect(),
-        ...(principal ? { participants: { where: { sessionId: principal.sessionId, removedAt: null }, select: { sessionId: true } } } : {}),
+        ...(scopedSessionId ? { participants: { where: { sessionId: scopedSessionId, removedAt: null }, select: { sessionId: true } } } : {}),
     } })).map(row => ({ ...row, ...projectResourceGrantRows(row.grants) }));
     const accounts = await tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
         ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } });
@@ -885,7 +939,7 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
         resourceIds: taskRowIds, accountIds: accounts.map(account => account.id), authentication,
     }) : undefined;
     for (const row of rows) {
-        if (principal && !row.participants?.length) continue;
+        if (scopedSessionId && !row.participants?.length) continue;
         const taskRowId = taskRowIdForDiscussion(row.id);
         if (taskRowId !== null) {
             for (const [id, decision] of taskAccess?.get(taskRowId) ?? []) {

@@ -1,7 +1,7 @@
 import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, createAnswerReadSchema } from '../json/storedReadSchema.js';
 import type { ArtifactSharingKindAdapterV1, ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { listSavedSecretReferenceCarrierPathsV1, parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { isCanonicalProviderSavedSecretIdV1 } from '../providers/settings/v1.js';
@@ -72,7 +72,7 @@ export type SharedLaunchProfileArtifactV1 = Readonly<LaunchProfileArtifactV1 & {
   viewOnly: boolean;
 }>;
 
-export const LaunchProfileArtifactReferenceV1Schema = defineStoredReadProjection(
+export const LaunchProfileArtifactReferenceV1Schema = createAnswerReadSchema(defineStoredReadProjection(
   lazyZodSchema(() => z.strictObject({ artifactId: z.string().check(z.minLength(1)) })),
   () => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => {
     // Inline profile discriminators remain authoritative even when a row also
@@ -81,7 +81,7 @@ export const LaunchProfileArtifactReferenceV1Schema = defineStoredReadProjection
       && (Object.hasOwn(raw, 'v') || Object.hasOwn(raw, 'id'))) return undefined;
     return raw;
   }), z.object({ artifactId: z.string().check(z.minLength(1)) })),
-);
+));
 
 function readArtifact(resource: ArtifactSharingResourceV1, schema: z.core.$ZodType<LaunchProfileArtifactV1>,
   requireReferenceCompleteness = false): LaunchProfileArtifactV1 | null {

@@ -26,6 +26,7 @@ import { getLiveSystemTasksRunnerAdapter } from '../../../../../apps/cli/src/cap
 import { projectManagedMachineBootstrapPrompt } from '../../../../../apps/cli/src/machines/managed/enrollment';
 import { limaAcquisitionResource, LIMA_PLUGIN_ID, LIMA_PROVISIONER_ID } from '../../../../plugins/machine-lima/src/machine/provider';
 import { DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from '../../../../plugins/devcontainer/src/machine/provider';
+import { createEnvKeyScope } from '../../../../../apps/cli/src/testkit/env/envScope';
 import { nativeOutputTarget } from './nativeOutputFixture';
 
 const target = nativeOutputTarget;
@@ -45,17 +46,11 @@ export function createLocalManagedOutputCredentialAuthority() {
   }) });
 }
 
-/** Real controller reconciliation and contributed Lima SDK Actions. The external
- * Home transport supplies retained admission facts; executable discovery and Lima
- * process observations are confined to this fixture's own directory. */
-export async function createManagedControllerOutputFixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'machines-output-managed-'));
+async function stageLimaOutputTools(directory: string, resource: ReturnType<typeof limaAcquisitionResource>,
+    service: 'Running' | 'Stopped') {
   const tools = join(directory, 'tools');
   await mkdir(tools);
-  const launch = { store: join(directory, 'lima'), image: 'https://example.test/ubuntu.img',
-    arch: 'x86_64' as const, vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] };
-  const resource = limaAcquisitionResource(launch, 'output-managed-inspect');
-  const nativeRow = { name: resource.instance, dir: join(resource.store, resource.instance), status: 'Stopped',
+  const nativeRow = { name: resource.instance, dir: join(resource.store, resource.instance), status: service,
     vmType: resource.vmType, arch: resource.arch, cpus: resource.cpus, memory: resource.memoryBytes, disk: resource.diskBytes,
     config: { images: [{ location: resource.image, arch: resource.arch }], mounts: [],
       ssh: { forwardAgent: false }, containerd: { user: false, system: false } } };
@@ -64,9 +59,117 @@ const args=process.argv.slice(2);
 if(args[0]==='--version')process.stdout.write('limactl version 2.2.1');
 else if(args[0]==='info')process.stdout.write(JSON.stringify({hostOS:'linux',hostArch:'x86_64',vmTypes:['qemu']}));
 else if(args[0]==='list')process.stdout.write(JSON.stringify(${JSON.stringify(nativeRow)})+'\\n');
+else if(args[0]==='shell' && ${JSON.stringify(service)}==='Running' && args.includes(${JSON.stringify(resource.instance)})){
+  process.stdout.write('Output contract\\n');
+}
 else process.exit(23);
 `, { mode: 0o700 });
   await writeFile(join(tools, 'qemu-system-x86_64'), `#!${process.execPath}\nprocess.stdout.write('QEMU emulator version 9.2.0');\n`, { mode: 0o700 });
+  return tools;
+}
+
+export async function withManagedExecOutputTools<T>(store: string, managedId: string, execute: () => Promise<T>) {
+  const directory = await mkdtemp(join(tmpdir(), 'machines-output-guest-'));
+  const env = createEnvKeyScope(['PATH', 'NODE_OPTIONS']);
+  try {
+    const resource = limaAcquisitionResource({ store, image: 'https://example.test/ubuntu.img',
+      arch: 'x86_64', vmType: 'qemu', cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] }, managedId);
+    env.patch({ PATH: await stageLimaOutputTools(directory, resource, 'Running'), NODE_OPTIONS: '' });
+    return await execute();
+  } finally {
+    env.restore();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+export function limaPreparationOutputLaunch(store: string) {
+  return { provider: lima, schemaVersion: 1, name: 'Output preparation guest',
+    choices: { store, image: 'https://example.test/ubuntu.img', arch: 'x86_64' as const,
+      vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] } };
+}
+
+/** Model Lima's native observations without starting a VM or executing guest scripts. */
+export async function withLimaPreparationOutputTools<T>(execute: () => Promise<T>) {
+  const directory = await mkdtemp(join(tmpdir(), 'output-lima-'));
+  const env = createEnvKeyScope(['PATH', 'NODE_OPTIONS']);
+  try {
+    await writeFile(join(directory, 'limactl'), `#!${process.execPath}
+const fs = require('node:fs');
+const { join } = require('node:path');
+const [command, ...args] = process.argv.slice(2);
+const option = flag => args[args.indexOf(flag) + 1];
+const statePath = ${JSON.stringify(join(directory, 'instance.json'))};
+const read = () => fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : null;
+const write = row => fs.writeFileSync(statePath, JSON.stringify(row));
+const print = row => process.stdout.write(JSON.stringify(row) + '\\n');
+
+async function main() {
+  if (command === '--version') return process.stdout.write('limactl version 2.2.1');
+  if (command === 'info') return print({ hostOS: 'linux', hostArch: 'x86_64', vmTypes: ['qemu'] });
+  const row = read();
+  if (command === 'create' && !row) {
+    const name = option('--name');
+    const images = args.find(arg => arg.startsWith('.images = '));
+    if (!name || !images) return process.exitCode = 23;
+    const gib = 1024 ** 3;
+    return write({ name, dir: join(process.cwd(), name), status: 'Stopped', arch: option('--arch'),
+      vmType: option('--vm-type'), cpus: Number(option('--cpus')), memory: Number(option('--memory')) * gib,
+      disk: Number(option('--disk')) * gib, config: { images: JSON.parse(images.slice('.images = '.length)),
+        mounts: [], ssh: { forwardAgent: false }, containerd: { user: false, system: false } } });
+  }
+  if (command === 'list') {
+    if (row?.name === args.at(-1)) print(row);
+    return;
+  }
+  if (command === 'shell' && row?.status === 'Running') {
+    const separator = args.indexOf('--');
+    if (args[separator - 1] !== row.name) return process.exitCode = 23;
+    const argv = args.slice(separator + 1);
+    // Consume guest stdin like the native command, then acknowledge only its two expected script invocations.
+    let script = '';
+    for await (const chunk of process.stdin) script += chunk;
+    if (argv.join(' ') === 'sh -s' && script.includes('HAPPIER_PAYLOAD')) {
+      row.payloadStaged = true;
+    } else if (argv.join(' ') === 'sudo -n -- sh -s' && row.payloadStaged && script.includes('/opt/happier')) {
+      row.cliInstalled = true;
+    } else return process.exitCode = 23;
+    return write(row);
+  }
+  if (!row || row.name !== args.at(-1)) return process.exitCode = 23;
+  if (command === 'restart' && row.status === 'Stopped') { row.status = 'Running'; return write(row); }
+  if (command === 'stop' && row.status === 'Running') { row.status = 'Stopped'; return write(row); }
+  if (command === 'edit' && row.status === 'Stopped' && row.cliInstalled) {
+    const expression = option('--set');
+    if (!expression?.startsWith('.message = ')) return process.exitCode = 23;
+    row.config.message = JSON.parse(expression.slice('.message = '.length));
+    return write(row);
+  }
+  if (command === 'delete') return fs.unlinkSync(statePath);
+  process.exitCode = 23;
+}
+
+main().catch(() => { process.exitCode = 23; });
+`, { mode: 0o700 });
+    const qemuVersion = `#!${process.execPath}\nprocess.stdout.write('QEMU emulator version 9.2.0');\n`;
+    await Promise.all(['qemu-system-x86_64', 'qemu-img'].map(name =>
+      writeFile(join(directory, name), qemuVersion, { mode: 0o700 })));
+    env.patch({ PATH: directory, NODE_OPTIONS: '' });
+    return await execute();
+  } finally {
+    env.restore();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Real controller reconciliation and contributed Lima SDK Actions. The external
+ * Home transport supplies retained admission facts; executable discovery and Lima
+ * process observations are confined to this fixture's own directory. */
+export async function createManagedControllerOutputFixture() {
+  const directory = await mkdtemp(join(tmpdir(), 'machines-output-managed-'));
+  const launch = { store: join(directory, 'lima'), image: 'https://example.test/ubuntu.img',
+    arch: 'x86_64' as const, vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] };
+  const resource = limaAcquisitionResource(launch, 'output-managed-inspect');
+  const tools = await stageLimaOutputTools(directory, resource, 'Stopped');
   const base = { homeId: target.serverId, custodianAccountId: target.custodianAccountId,
     controller, launch: { provider: lima, schemaVersion: 1, name: 'Contract guest', choices: launch },
     creationState: 'active', allocation: 'bound', desired: 'start', desiredWhen: 'now', intentRevision: 1,

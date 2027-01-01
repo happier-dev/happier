@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,7 +165,7 @@ it('lists a guest’s Cloud environments through their admitted credential and r
                 ...createCommittedInputTypeDeps({ acquireRuntimeRegistryLease: () => controller.acquireRuntimeRegistry() }),
             });
             const { pluginId, localId, fieldPath } = CODEX_CLOUD_ENVIRONMENT_ACTION;
-            const installationKeys = nacl.sign.keyPair();
+            const installationKeys = installationKeyPairFixture();
             const resolve = async (credentialRef: typeof selected) => {
                 const input = {
                     actionId: formatQualifiedPluginActionId({ pluginId, localId }),

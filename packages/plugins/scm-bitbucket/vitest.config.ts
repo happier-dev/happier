@@ -1,4 +1,6 @@
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { createWorkspaceHostSourceAlias } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
 
 import { defineConfig } from 'vitest/config';
@@ -32,7 +34,12 @@ const reactNativeWebAliases = [
 ];
 
 export default defineConfig({
-  resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
+  resolve: {
+    alias: [...reactNativeWebAliases, createWorkspaceHostSourceAlias(
+      resolve(__dirname, '../../..'), resolve(__dirname, '../../../apps/cli/src'),
+    )],
+    dedupe: ['react', 'react-dom'],
+  },
   plugins: [workspacePackageSourcesPlugin],
   test: {
     ...resolveVitestWorkers(),

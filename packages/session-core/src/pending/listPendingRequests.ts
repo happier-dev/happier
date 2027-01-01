@@ -39,10 +39,17 @@ export type PendingRequestFacts = Readonly<{
 }>;
 
 export type SessionPendingRequest = Readonly<{
+    revisesPlanRequestId?: string;
+    /** Producer stamp on a transcript permission row, distinct from its publication time. */
+    requestCreatedAt?: number;
+    /** The row timestamp is publication time only and cannot identify the request occurrence. */
+    createdAtIsTranscriptOnly?: true;
     nativeChoices?: NativePermissionChoicesV1;
     nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[];
     permissionOwnerLabel?: string;
     id: string;
+    /** Rendered transcript row id, available once the question's source message is known. */
+    messageId?: string;
     turnId?: string;
     /** The request belongs to a sidechain, even before its call appears in the transcript. */
     inSidechain?: true;
@@ -50,6 +57,7 @@ export type SessionPendingRequest = Readonly<{
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
+    deferred?: true;
     responseTarget?: SessionActionConfirmationsV1['requests'][string]['responseTarget'];
     tool: string;
     kind: AgentRequestKind;
@@ -67,7 +75,8 @@ export function findSessionStatusPendingRequestIndex(
     return requests.findIndex(request => request.id === selector.requestId
         && (selector.turnId === undefined || request.turnId === selector.turnId
             || (selector.requestCreatedAt === undefined && request.turnId == null))
-        && (selector.requestCreatedAt === undefined || request.createdAt === selector.requestCreatedAt)
+        && (selector.requestCreatedAt === undefined
+            || (request.createdAtIsTranscriptOnly !== true && request.createdAt === selector.requestCreatedAt))
         && (kind === undefined || request.kind === kind));
 }
 
@@ -178,9 +187,17 @@ function mergePendingRequestMetadata(
     preferred: SessionPendingRequest,
     secondary: SessionPendingRequest,
 ): SessionPendingRequest {
+    const { requestCreatedAt, createdAtIsTranscriptOnly, revisesPlanRequestId: transcriptRevision, ...transcript } = preferred;
+    // When AgentState names the occurrence, it also owns the plan's chain identity.
+    const revisesPlanRequestId = secondary.createdAt === null
+        ? secondary.revisesPlanRequestId ?? transcriptRevision : secondary.revisesPlanRequestId;
     return {
-        ...preferred,
+        ...transcript,
+        ...(secondary.createdAt === null && requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
+        ...(secondary.createdAt === null && createdAtIsTranscriptOnly === true ? { createdAtIsTranscriptOnly: true } : {}),
         ...(secondary.inSidechain ? { inSidechain: true } : {}),
+        ...(secondary.deferred ? { deferred: true } : {}),
+        ...(revisesPlanRequestId ? { revisesPlanRequestId } : {}),
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
@@ -313,8 +330,9 @@ export function collectTranscriptRequestStates(
         const toolName = typeof message.tool?.name === 'string' ? message.tool.name.trim() : '';
         const createdAt = typeof message.createdAt === 'number' ? message.createdAt : 0;
         const permissionStatus = typeof permission?.status === 'string' ? permission.status : null;
+        const isQuestion = isStructuredAgentQuestion({ toolName, requestKind: permission?.kind });
         const transcriptOnly = permission == null && message.tool.state === 'running'
-            && !message.tool.endedWithSession && isStructuredAgentQuestion({ toolName });
+            && !message.tool.endedWithSession && isQuestion;
         const turnId = permission?.turnId ?? (transcriptOnly ? message.meta?.runtimeTurnId ?? undefined : undefined);
 
         if (requestId && toolName && (permissionStatus || transcriptOnly)) {
@@ -336,10 +354,13 @@ export function collectTranscriptRequestStates(
                     ...(transcriptOnly ? { transcriptOnly: true } : {}),
                     request: {
                         id: requestId,
+                        ...(isQuestion && (message.realID || message.seq != null) ? { messageId: message.id } : {}),
                         ...(inSidechain ? { inSidechain: true } : {}),
                         ...(turnId !== undefined ? { turnId } : {}),
                         ...(permission?.source !== undefined ? { source: permission.source } : {}),
                         ...(permission?.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
+                        ...(permission?.requestCreatedAt !== undefined ? { requestCreatedAt: permission.requestCreatedAt } : {}),
+                        ...(permission?.revisesPlanRequestId ? { revisesPlanRequestId: permission.revisesPlanRequestId } : {}),
                         ...(permission?.nativeChoiceAvailability ? { nativeChoiceAvailability: permission.nativeChoiceAvailability } : {}),
                         tool: toolName,
                         kind: resolveAgentRequestKind({ toolName, requestKind: permission?.kind }),
@@ -408,8 +429,8 @@ export function listPendingTranscriptRequests(
 
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
-        'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
-        | 'questionV1' | 'questionKind' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
+        'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId' | 'revisesPlanRequestId'
+        | 'questionV1' | 'questionKind' | 'currentHandler' | 'deferred' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
@@ -452,7 +473,9 @@ function listPendingAgentStateRequests(
             ...(question.success ? { questionV1: question.data } : {}),
             ...(request.questionKind ? { questionKind: request.questionKind } : {}),
             ...(handler.success ? { currentHandler: handler.data } : {}),
+            ...('deferred' in request && request.deferred === true ? { deferred: true as const } : {}),
             ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
+            ...('revisesPlanRequestId' in request && request.revisesPlanRequestId ? { revisesPlanRequestId: request.revisesPlanRequestId } : {}),
             ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             createdAt,
             ...(getRequestPermissionSuggestions(request) ? { permissionSuggestions: getRequestPermissionSuggestions(request) } : {}),
@@ -473,7 +496,7 @@ function derivePendingRequestFlagsFromRequests(requests: readonly SessionPending
     }
     return {
         hasPendingPermissionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'permission_required'),
-        hasPendingUserActionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
+        hasPendingUserActionRequests: requests.some((request) => !request.deferred && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
     };
 }
 
@@ -515,7 +538,7 @@ function hasProjectedPendingRequestCounts(facts: PendingRequestFacts): boolean {
 }
 
 function hasPendingAgentRequests(facts: PendingRequestFacts): boolean {
-    return listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).length > 0
+    return listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).some(request => !request.deferred)
         || listPendingAgentStateRequests(facts.actionConfirmations).length > 0;
 }
 
@@ -541,6 +564,7 @@ function readProjectedPendingRequestObservedAt(facts: PendingRequestFacts): numb
 export function deriveLatestPendingAgentStateRequestObservedAt(agentState: AgentState | null | undefined): number | null {
     let latest: number | null = null;
     for (const request of Object.values(agentState?.requests ?? {})) {
+        if (request.deferred) continue;
         const createdAt = typeof request?.createdAt === 'number' && Number.isFinite(request.createdAt)
             ? Math.trunc(request.createdAt)
             : null;
@@ -580,13 +604,16 @@ export function shouldReadTranscriptForPendingRequestList(facts: PendingRequestF
     );
 }
 
+export type PendingQuestionListOptions = Readonly<{ includeDeferredQuestions?: boolean }>;
+
 export function listPendingRequests(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
     statesCache?: TranscriptRequestStatesCache,
+    options?: PendingQuestionListOptions,
 ): SessionPendingRequest[] {
     const sharedActionState = facts.actionConfirmations;
-    const isQuestionOpen = createPendingQuestionOpenPredicate(facts);
+    const isQuestionOpen = createPendingQuestionOpenPredicate(facts, options);
     const pendingAgentStateRequests = [
         ...listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).filter(isQuestionOpen),
         ...listPendingAgentStateRequests(sharedActionState),
@@ -603,6 +630,7 @@ export function listPendingRequests(
         !messages
         && !statesCache?.states
         && !shouldReadTranscriptForPendingRequestList(facts)
+        && !pendingAgentStateRequests.some(request => request.deferred)
     ) {
         return [];
     }
@@ -614,9 +642,8 @@ export function listPendingRequests(
 
     for (const request of pendingTranscriptRequests) {
         // A transcript row's time cannot identify the occurrence held by the Agent.
-        const transcriptOnlyQuestion = facts.agentState === null
-            && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required';
-        pending.set(request.id, transcriptOnlyQuestion ? { ...request, createdAt: null } : request);
+        const transcriptOnlyRequest = facts.agentState === null;
+        pending.set(request.id, transcriptOnlyRequest ? { ...request, createdAtIsTranscriptOnly: true } : request);
     }
 
     for (const request of pendingAgentStateRequests) {
@@ -640,12 +667,13 @@ function isPendingRequestCurrent(facts: PendingRequestFacts, request: SessionPen
 }
 
 /** When the ledger is withheld, a pending transcript question also needs projected question attention. */
-function createPendingQuestionOpenPredicate(facts: PendingRequestFacts): (request: SessionPendingRequest) => boolean {
+function createPendingQuestionOpenPredicate(facts: PendingRequestFacts, options?: PendingQuestionListOptions): (request: SessionPendingRequest) => boolean {
     let cancelledTurnIds: Set<string> | undefined;
     return request => {
         if (resolvePendingRequestAttentionReasonV1(request) !== 'user_action_required') return true;
         if (facts.archivedAt != null) return false;
         const current = facts.agentState?.requests?.[request.id];
+        if (current?.deferred && options?.includeDeferredQuestions !== true) return false;
         if (facts.agentState != null ? current === undefined : (facts.projected?.userActionCount ?? 0) <= 0) return false;
         const turnId = (current === undefined ? request.turnId : current.turnId)?.trim();
         if (!turnId) return true;
@@ -728,8 +756,9 @@ export function listPendingRequestLists(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
     statesCache?: TranscriptRequestStatesCache,
+    options?: PendingQuestionListOptions,
 ): SessionPendingRequestLists {
-    const requests = listPendingRequests(facts, messages, statesCache);
+    const requests = listPendingRequests(facts, messages, statesCache, options);
     if (requests.length === 0) {
         return {
             permissionRequests: [],
@@ -811,6 +840,6 @@ export function derivePendingRequestFlags(
 
     return {
         hasPendingPermissionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'permission_required'),
-        hasPendingUserActionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
+        hasPendingUserActionRequests: requests.some((request) => !request.deferred && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
     };
 }

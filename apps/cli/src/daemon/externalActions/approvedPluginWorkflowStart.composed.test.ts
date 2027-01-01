@@ -275,7 +275,7 @@ it.each([
             sourceCustody: { kind: 'development', registeredRootId: 'panel' } },
         serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: owner,
         executionRunTargetMachineId: target.machineId, externalActionTarget: target, actionRequestId: 'page-press',
-        signExternalActionApprovalInput: () => 'a'.repeat(86),
+        signExternalActionApprovalInput: () => 'a'.repeat(4_412),
     };
     const { presentUserConfirmation } = bindPresentUserActionConfirmationV1('action.invoke', press, {
         ...context, actionCaller: { kind: 'host' }, authority: 'present_user',

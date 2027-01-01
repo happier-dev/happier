@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { parse as parseToml } from 'smol-toml';
 import { listHappierToolAutoApprovedNamesV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
-import { buildCodexAppServerConfigOverrides, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
+import { CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_PROVIDER_SECRET_ENV_KEY } from '../../../providerBinding/adapter.js';
+import { buildCodexProviderShellOverrides, buildCodexAppServerConfigOverrides, buildCodexNativeHelperConfig, buildCodexShellSessionConfig, buildCodexUserMcpServerDisableConfig, buildCodexUserMcpServerDisableOverrides } from './overrides';
 
 function listOverrides(...args: Parameters<typeof buildCodexAppServerConfigOverrides>): readonly string[] {
     const { processOverrides, mcpOverrides } = buildCodexAppServerConfigOverrides(...args);
@@ -64,6 +65,27 @@ describe("the Session's name in the Agent's shell", () => {
         });
     });
 
+    it('extends shell policy with empty connected credential values', async () => {
+        await withConfig('[shell_environment_policy]\nexclude = ["PERSON_PRIVATE_*"]\ninclude_only = ["PATH"]\n', env => {
+            const credentials = Object.fromEntries(CODEX_PROVIDER_OWNED_ENV_KEYS.map(key => [key, 'fixture']));
+            expect(buildCodexProviderShellOverrides({ ...env, ...credentials })).toEqual([
+                'features.shell_snapshot=false',
+                ...CODEX_PROVIDER_OWNED_ENV_KEYS.map(key => `shell_environment_policy.set.${key}=""`),
+            ]);
+        });
+    });
+
+    it('leaves shell startup and filtering alone for machine sign-in', () => {
+        expect(buildCodexProviderShellOverrides({ OPENAI_API_KEY: 'personal', CODEX_ACCESS_TOKEN: 'personal' })).toEqual([]);
+    });
+
+    it('only adds shell values for credentials present in the launch', () => {
+        expect(buildCodexProviderShellOverrides({ [CODEX_PROVIDER_SECRET_ENV_KEY]: 'fixture' })).toEqual([
+            'features.shell_snapshot=false',
+            `shell_environment_policy.set.${CODEX_PROVIDER_SECRET_ENV_KEY}=""`,
+        ]);
+    });
+
     it('leaves the policy alone outside a Session', async () => {
         await withConfig('[shell_environment_policy]\ninclude_only = ["PATH"]\n', ({ CODEX_HOME }) => {
             expect(buildCodexShellSessionConfig({ CODEX_HOME })).toEqual({});
@@ -73,13 +95,12 @@ describe("the Session's name in the Agent's shell", () => {
 
 describe('buildCodexAppServerConfigOverrides', () => {
     it('disables native helper tools when the host forbids workspace writes', () => {
-        expect(buildCodexAppServerConfigOverrides({}, { workspaceWrites: 'deny' }).processConfig).toMatchObject({
+        expect(buildCodexNativeHelperConfig({ workspaceWrites: 'deny' })).toEqual({
             'features.multi_agent': false,
             'features.multi_agent_v2.enabled': true,
             'features.multi_agent_v2.disable_native_tools': true,
         });
-        expect(buildCodexAppServerConfigOverrides({}, { workspaceWrites: 'allow' }).processConfig)
-            .not.toHaveProperty(['features.multi_agent']);
+        expect(buildCodexNativeHelperConfig({ workspaceWrites: 'allow' })).toEqual({});
     });
 
     it('uses the shared auto-approval catalog for the Code Mode bridge tools', () => {
@@ -171,14 +192,12 @@ describe('buildCodexAppServerConfigOverrides', () => {
             allowedTools: ['mcp__wilson-intake__*'],
         });
 
+        expect(overrides.some(override => override.startsWith('features.multi_agent'))).toBe(false);
         expect(overrides).toEqual(expect.arrayContaining([
             'features.shell_tool=false',
             'features.view_image=false',
             'features.image_generation=false',
             'features.apps=false',
-            'features.multi_agent=false',
-            'features.multi_agent_v2.enabled=true',
-            'features.multi_agent_v2.disable_native_tools=true',
             'features.code_mode.enabled=false',
             'features.code_mode.excluded_tool_namespaces=["functions"]',
             'features.code_mode.direct_only_tool_namespaces=["happier_host"]',

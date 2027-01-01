@@ -9,10 +9,11 @@ import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_MENU_ROW_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import type { PopoverAnchor } from '@/components/ui/popover/_types';
+import { PageHeaderMenuRowsContext } from './pageHeaderMenuRows';
 
 /** The gap between a header's action controls: their finger frames split it, so neighbours never overlap. */
 export const HEADER_ACTIONS_GAP_PX = 8;
@@ -48,6 +49,8 @@ export type PageHeaderMenuAction = Readonly<{
     category?: string;
     /** The row's glyph. A menu shows its rows' glyphs only when every row has one (`PageHeaderMenu` decides). */
     icon?: IconName;
+    /** A row about somebody (a Team) shows their picture in the glyph's place. */
+    iconElement?: React.ReactNode;
     /** The row opens a chooser's sheet (a folded Machine chooser): it takes the menu's own "›", as a submenu row does. */
     opensChooser?: boolean;
 }>;
@@ -60,6 +63,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
     actions: readonly PageHeaderMenuAction[];
     /** Page context controls folded into the same overflow on a phone. */
     content?: React.ReactNode;
+    /** Folded controls the host draws as rows of this menu, after its own (a plugin's Action controls). */
+    rows?: React.ReactNode;
     testID?: string;
     /** Overrides the trigger's test id (kept for pages with an established one). */
     triggerTestID?: string;
@@ -90,7 +95,7 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
         onOpenChange?.(open);
     }, [onOpenChange, open]);
     // One menu, one icon column: its rows show their glyphs only when every row has one.
-    const showsIcons = props.actions.length > 0 && props.actions.every((action) => action.icon !== undefined);
+    const showsIcons = props.actions.length > 0 && props.actions.every((action) => action.icon !== undefined || action.iconElement !== undefined);
     const toItem = React.useCallback((action: PageHeaderMenuAction): DropdownMenuItem => ({
         id: action.id,
         title: altHeld && action.alternateTitle !== undefined ? action.alternateTitle : action.title,
@@ -100,7 +105,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
         ...(action.subtitle ? { subtitle: action.subtitle } : {}),
         ...(action.category ? { category: action.category } : {}),
         ...(action.checked === undefined ? {} : { checked: action.checked }),
-        ...(showsIcons && action.icon ? { icon: <Icon name={action.icon} size={16} color={theme.colors.text.secondary} /> } : {}),
+        ...(showsIcons ? { icon: action.iconElement ?? (action.icon
+            ? <Icon name={action.icon} size={16} color={action.destructive ? theme.colors.state.danger.foreground : theme.colors.text.secondary} /> : undefined) } : {}),
         // The menu draws the check of a checked row.
         ...(action.loading
             ? { rightElement: <ActivitySpinner size="small" color={theme.colors.text.secondary} /> }
@@ -122,7 +128,8 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             // Arrow keys still move to the first row.
             allowEmptySelection
             header={content ? <View style={stylesheet.menuContent}>{content}</View> : undefined}
-            emptyLabel={content ? null : undefined}
+            footer={props.rows ? <PageHeaderMenuRowsContext.Provider value><View style={[stylesheet.menuRows, props.actions.length > 0 && stylesheet.menuRowsAfterOwn]}>{props.rows}</View></PageHeaderMenuRowsContext.Provider> : undefined}
+            emptyLabel={content || props.rows ? null : undefined}
             onSelect={(id, selection) => {
                 return props.actions.flatMap((action) => [action, ...(action.children ?? [])])
                     .find((action) => action.id === id)?.onSelect({ ...(altHeld ? { altKey: true } : {}), ...(selection ? { anchor: selection.anchor } : {}) });
@@ -256,6 +263,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         padding: theme.space.s12,
         gap: theme.space.s8,
     },
+    menuRows: { paddingBottom: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx },
+    // One list with the menu's own rows: they stand in the room that list keeps below its last row.
+    menuRowsAfterOwn: { marginTop: -HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx },
     stateSwitch: {
         flexDirection: 'row',
         alignItems: 'center',

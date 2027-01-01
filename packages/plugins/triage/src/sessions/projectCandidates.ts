@@ -105,6 +105,15 @@ function readWorktrees(value: unknown): readonly TriageProjectWorktreeV1[] {
     return worktrees;
 }
 
+/** Resolve an owner-visible Task default against the current reachable Project registry. */
+export function readTriageTaskStartProjectV1(
+    registry: TriageProjectRegistryReadV1 | undefined,
+    projectId: string | undefined,
+): TriageProjectCandidateV1 | undefined {
+    if (projectId === undefined || registry?.status !== 'read') return undefined;
+    return registry.projects.find(project => 'id' in project.projectKey && project.projectKey.id === projectId && project.reachable);
+}
+
 /**
  * The resolved forge identity of one project, or nothing.
  *
@@ -135,8 +144,10 @@ function readProject(value: unknown): TriageProjectCandidateV1 | null | undefine
     const label = readNonEmptyString(value.label);
     const sourceId = readNonEmptyString(value.sourceId);
     const forge = readForge(value.forge);
+    const project = ProjectsListOutputV1Schema.shape.items.def.element.shape.project.safeParse(value.project);
     return {
         projectKey: projectKey.data,
+        ...(project.success ? { project: project.data } : {}),
         serverId,
         machineId,
         rootPath,

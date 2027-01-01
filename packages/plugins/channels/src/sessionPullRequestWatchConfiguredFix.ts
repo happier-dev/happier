@@ -55,7 +55,7 @@ export async function deliverSessionPullRequestConfiguredFix(input: SessionPullR
         return refuse('channels_pr_watch_not_fixing');
     }
     if (!original && current.row.revision !== input.expectedRevision) return refuse('channels_pr_watch_conflict');
-    const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(context);
+    const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(current.binding, input.sessionId, context);
     const ready = await admitSessionPullRequestFixRound({ bindingId: input.bindingId, obligationId,
         update: input, fixAttemptLimit, reserve: false }, context);
     if (ready !== 'ready') return { kind: 'configuredFixHeld', reason: ready };

@@ -329,6 +329,10 @@ describe('useSessionRecipientState', () => {
         });
 
         expect(hook.getCurrent().recipient?.kind).toBe('agent_team_broadcast');
+        await hook.rerender({ nextTargets: [target(auto)], nextAutoRecipient: auto });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(hook.getCurrent().recipient).toEqual(manual);
+        expect(hook.getCurrent().recipientUnreachable).toBe(true);
         await hook.unmount();
     });
 
@@ -463,7 +467,7 @@ describe('useSessionRecipientState', () => {
         await hook.unmount();
     });
 
-    it('does not apply an unavailable persisted recipient but restores it when the target reappears', async () => {
+    it('keeps a chosen recipient that cannot be reached, says so, and sends to it again when it is back', async () => {
         const auto: ParticipantRecipientV1 = { kind: 'execution_run', runId: 'run_auto' };
         const persisted: ParticipantRecipientV1 = {
             kind: 'agent_team_member',
@@ -490,13 +494,18 @@ describe('useSessionRecipientState', () => {
             },
         );
 
-        expect(hook.getCurrent().recipient).toEqual(auto);
+        expect(hook.getCurrent().recipient).toEqual(persisted);
+        expect(hook.getCurrent().recipientUnreachable).toBe(true);
 
         await hook.rerender({ nextTargets: [target(auto), target(persisted)] });
         await flushHookEffects({ cycles: 2, turns: 2 });
 
         expect(hook.getCurrent().didManualOverride).toBe(true);
         expect(hook.getCurrent().recipient).toEqual(persisted);
+        expect(hook.getCurrent().recipientUnreachable).toBe(false);
+        await act(async () => { hook.getCurrent().setManualRecipient({ kind: 'execution_run', runId: 'finished' }); });
+        // Pending decides about a Run, not the roster.
+        expect(hook.getCurrent().recipientUnreachable).toBe(false);
         await hook.unmount();
     });
 

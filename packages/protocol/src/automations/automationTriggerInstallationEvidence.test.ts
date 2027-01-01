@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { expect, it } from 'vitest';
 import { AccountSettingsSchema } from '../account/settings/accountSettings.js';
 import { encodeBase64 } from '../crypto/base64.js';
@@ -89,11 +90,11 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
       ownerWriteRecipient },
   };
   const controllerAccountMlDsa65Pk = binding.mlDsa65Pk;
-  const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
+  const installationSigner = installationKeyPairFixture(new Uint8Array(32).fill(23));
   const installationSeed = new Uint8Array(32).fill(24);
   const opener = await createXWingDraft11Recipient(installationSeed);
   const installation = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, machineId: 'machine-1',
-    installationId: 'installation-1', installationEd25519Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
+    installationId: 'installation-1', installationMlDsa65Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
     installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
   const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret,
     accountMlDsa65Pk: controllerAccountMlDsa65Pk, randomBytes });
@@ -106,14 +107,14 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
       ...(teamControllerProof ? { teamControllerProof } : {}),
     }),
     requestAttestation: async requested => ({
-      ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey }),
+      ...await attestTeamControllerArmingKeyV1({ scope: requested, installationSecretKey: installationSigner.secretKey, contentRoot }),
       installation: installationBinding,
     }),
   } satisfies PrepareAutomationArmingGrantV1Input;
   const grant = await prepareAutomationArmingGrantV1(seal);
   if (!grant || grant.issuerMode === 'hosted_escrow') throw new Error('Expected the grant');
   const read = { grant: { ...grant, accountId: scope.accountId, tokenEpoch: 0 }, presetId: scope.presetId,
-    installation, installationXWingSeed: installationSeed, installationEd25519SecretKey: installationSigner.secretKey,
+    installation, installationXWingSeed: installationSeed, installationSecretKey: installationSigner.secretKey,
     requesterBinding,
   };
   await expect(openTeamControllerArmedWorkflowGrantV1({ ...read, use: async ({ material: opened }) =>

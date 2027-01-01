@@ -1,14 +1,16 @@
 import * as React from 'react';
-import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type AccessibilityActionEvent, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { ScopedTheme, StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewTryItRecordingV1, ReviewTryItTargetV1, ReviewTryItVerdictV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
+import { describeNamedBrowserSize } from '@/components/browser/browserSizePresentation';
+import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
 import { useRecordingClockSeconds, type RecordingClock } from '@/components/screenCapture/recording/recordingClock';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useFilePreviewSource, type FilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -101,43 +103,29 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   onMeasured?: (measured: TryItMeasured) => void;
 }>) {
   const { endedAtMs, media, onMeasured, playback, recording, target } = props;
-  const [stageWidth, setStageWidth] = React.useState(0);
+  const [compact, setCompact] = React.useState(true);
   // What the player says holds for the clip it said it of, not for the next tester's.
   const [undecodable, setUndecodable] = React.useState<string | null>(null);
   const [measured, setMeasured] = React.useState<TryItMeasured | null>(null);
   const onDuration = React.useCallback((next: TryItMeasured) => { setMeasured(next); onMeasured?.(next); }, [onMeasured]);
-  const measure = React.useCallback((event: LayoutChangeEvent) => setStageWidth(Math.round(event.nativeEvent.layout.width)), []);
   const lifecycle = useMediaPlaybackLifecycle({ isActive: props.isActive, isFullscreen: false, pause: playback.pause });
   const failed = media.failed || media.uri !== null && undecodable === media.uri;
-  const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
-  const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
-  const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
-  const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
-  const stageHeight = Math.min(props.maxStageHeight ?? Infinity, Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO)));
-  const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
-    (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
-  const height = Math.floor(width * (viewport.height / viewport.width));
   const durationMs = recording.durationMs ?? (measured?.uri === media.uri ? measured?.durationMs : undefined) ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
   // Asked to be watched, the part that was recorded gets the controls; the next step past its end takes them again.
   const [watched, setWatched] = React.useState<number | null>(null);
   if (watched !== null && endedAtMs === null) setWatched(null);
   const disabled = failed || !media.uri;
   return <>
-    <View style={[styles.stage, { height: stageHeight }]} onLayout={measure} testID="review-try-it:stage">
-      {width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
-        {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showAddress={width >= FRAME_ADDRESS_MIN_WIDTH} /> : null}
-        <View ref={props.screenRef} collapsable={false} style={styles.screen}>
+    <TryItWindow target={target} address={props.address} maxStageHeight={props.maxStageHeight} style={styles.stageLine} screenRef={props.screenRef} onCompact={setCompact} testID="review-try-it:stage">
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
             : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled} leads={props.leads}
               onError={setUndecodable} onDuration={onDuration} />
               : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}
-        </View>
-      </View> : null}
-    </View>
+    </TryItWindow>
     {endedAtMs !== null && watched !== endedAtMs ? <View style={[styles.ended, props.narrow ? styles.endedNarrow : null]}>
       <View style={props.narrow ? styles.endedWordsNarrow : styles.endedWords}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
-        title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(endedAtMs / 1000) })} /></View>
+        title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(endedAtMs / 1000) })} reason={describeRecordingEnd(recording.outcomeReason)} /></View>
       <RoundButton size="small" display="secondary" testID="review-try-it:watch" disabled={disabled}
         leading={<Icon name="play" weight="fill" size={12} />} title={t('reviewWalkthrough.detail.tryIt.watchUpTo', { time: formatPlaybackTime(endedAtMs / 1000) })}
         onPress={() => { setWatched(endedAtMs); playback.seek(0); playback.toggle(); }} />
@@ -161,16 +149,52 @@ function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryI
       ...(info.width && info.height ? { size: { width: info.width, height: info.height } } : {}) }), [onDuration, uri])} />;
 }
 
+/** Lab `q-stage`: the window the tester saw, as large as its place allows. What it shows is drawn into the picture's box. */
+export function TryItWindow(props: Readonly<{
+  target: ReviewTryItTargetV1 | undefined; address: string | null; maxStageHeight?: number; style?: StyleProp<ViewStyle>; screenRef?: React.Ref<View>;
+  /** Whether its place is a narrow one, for what stands under it. */
+  onCompact?: (compact: boolean) => void; testID?: string;
+  /** Only its place, for the words that stand where it has nothing to show. */
+  empty?: boolean;
+  children: React.ReactNode | ((box: Readonly<{ width: number; height: number }>) => React.ReactNode);
+}>) {
+  const { children, onCompact, target } = props;
+  const [stageWidth, setStageWidth] = React.useState(0);
+  const measure = React.useCallback((event: LayoutChangeEvent) => {
+    const next = Math.round(event.nativeEvent.layout.width);
+    setStageWidth(next);
+    onCompact?.(next < COMPACT_STAGE_MAX_WIDTH);
+  }, [onCompact]);
+  const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
+  const compact = stageWidth < COMPACT_STAGE_MAX_WIDTH;
+  const padding = compact ? COMPACT_STAGE_PADDING : STAGE_PADDING;
+  const barHeight = target?.kind === 'simulator' ? 0 : compact ? COMPACT_FRAME_BAR_HEIGHT : FRAME_BAR_HEIGHT;
+  const stageHeight = Math.min(props.maxStageHeight ?? Infinity, Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO)));
+  const width = Math.max(0, Math.floor(Math.min(stageWidth - padding * 2,
+    (stageHeight - padding * 2 - barHeight) * (viewport.width / viewport.height))));
+  const height = Math.floor(width * (viewport.height / viewport.width));
+  return <View style={[styles.stage, props.style, { height: stageHeight }]} onLayout={measure} testID={props.testID}>
+    {props.empty && typeof children !== 'function' ? children : width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
+      {barHeight > 0 ? <FrameBar height={barHeight} compact={compact} target={target} address={props.address} upright={viewport.width < viewport.height} showAddress={width >= FRAME_ADDRESS_MIN_WIDTH} /> : null}
+      <View ref={props.screenRef} collapsable={false} style={styles.screen}>
+        {typeof children === 'function' ? children({ width, height }) : children}
+      </View>
+    </View> : null}
+  </View>;
+}
+
 /** The window the tester saw: a browser with the app's address, or a computer's window. */
 function FrameBar(props: Readonly<{ height: number; compact: boolean; target: ReviewTryItTargetV1 | undefined; address: string | null; upright: boolean; showAddress: boolean }>) {
   const { target } = props;
-  const browser = target?.kind === 'browser';
+  const shownAddress = target?.kind === 'browser' && props.showAddress ? props.address : null;
+  // An upright screen's frame is narrow on a wide stage too.
+  const narrow = props.compact || props.upright;
   return <View style={[styles.bar, { height: props.height }]}>
-    <View style={[styles.dots, props.compact ? styles.barEndFit : null]}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
-    <View style={[styles.addressRoom, props.compact ? styles.addressRoomCompact : null]}>
-      {browser && props.address && props.showAddress ? <Text variant="micro" numberOfLines={1} style={styles.address}>{props.address}</Text> : null}
+    <View style={[styles.dots, narrow ? styles.barEndFit : null]}>{props.upright ? null : <><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></>}</View>
+    <View style={[styles.addressRoom, narrow ? styles.addressRoomCompact : null]}>
+      {shownAddress ? <Text variant="micro" numberOfLines={1} style={styles.address}>{shownAddress}</Text> : null}
     </View>
-    <Text variant="micro" numberOfLines={1} style={[styles.size, props.compact ? styles.barEndFit : null]}>{target ? tryItTargetLabel(target) : ''}</Text>
+    <Text variant="micro" numberOfLines={1} style={[styles.size, narrow ? styles.barEndFit : null, narrow && !shownAddress ? styles.sizeAlone : null]}>{target ? tryItTargetLabel(target) : ''}</Text>
   </View>;
 }
 
@@ -179,6 +203,16 @@ export function tryItTargetLabel(target: ReviewTryItTargetV1, form: 'facts' | 'p
   const kind = t(`reviewWalkthrough.detail.tryIt.${target.kind}`);
   const width = target.viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: target.viewport.width }) : null;
   return target.label ?? (form === 'phrase' && width ? `${kind}, ${width}` : joinHappierFacts(kind, width));
+}
+
+/** One target among several (lab `q-tsw`, `q-mx`): the size by the name it was chosen under, its width beside it, and its mark. A size nobody named is its width. */
+export function describeTryItTarget(target: ReviewTryItTargetV1): Readonly<{ name: string; width: string | null; icon: IconName }> {
+  const { kind, label, viewport } = target;
+  const size = kind === 'browser' && viewport ? describeNamedBrowserSize(viewport) : null;
+  const named = label ?? size?.name ?? null;
+  const width = viewport ? t('reviewWalkthrough.detail.tryIt.width', { width: viewport.width }) : null;
+  return { name: named ?? width ?? t(`reviewWalkthrough.detail.tryIt.${kind}`), width: named ? width : null,
+    icon: kind === 'simulator' ? 'device-mobile' : kind === 'computer' ? 'laptop' : size?.icon ?? 'browsers' };
 }
 
 /** Lab `q-land`: where its parts stand on the turned screen. */
@@ -258,6 +292,7 @@ function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; pa
   const [width, setWidth] = React.useState(0);
   const seconds = useRecordingClockSeconds(playback.clock);
   const span = Math.max(1, durationMs);
+  const position = (timeMs: number) => (Math.min(timeMs, span) / span) * 100;
   const scrub = (event: GestureResponderEvent) => {
     // The browser places a finger in the window's directions, not in the turned track's own.
     const along = props.turned && Platform.OS === 'web' ? event.nativeEvent.locationY : event.nativeEvent.locationX;
@@ -270,12 +305,12 @@ function Track(props: Readonly<{ playback: TryItPlayback; durationMs: number; pa
     onStartShouldSetResponder={() => true} onResponderTerminationRequest={() => false} onResponderGrant={scrub} onResponderMove={scrub}>
     <View pointerEvents="none" style={styles.rail}>
       {props.parts.map(part => <View key={part.key} style={[styles.part, part.verdict === 'failed' ? styles.partFailed : part.verdict === 'could_not_do' ? styles.partBlocked : null,
-        { left: `${(part.startMs / span) * 100}%`, width: `${(Math.max(0, part.endMs - part.startMs) / span) * 100}%` }]} />)}
+        { left: `${position(part.startMs)}%`, width: `${Math.max(0, position(part.endMs) - position(part.startMs))}%` }]} />)}
       {width > 0 ? props.idle.map(part => <View key={part.fromMs} style={[styles.idle, { left: `${(part.fromMs / span) * 100}%` }]}>
         <Hatch width={((part.toMs - part.fromMs) / span) * width} /></View>) : null}
     </View>
     {props.parts.map(part => part.breakMs === null ? null : <View key={part.key} pointerEvents="none"
-      style={[styles.tick, { left: `${(part.breakMs / span) * 100}%` }]} />)}
+      style={[styles.tick, { left: `${position(part.breakMs)}%` }]} />)}
     <Playhead clock={playback.clock} span={span} width={width} />
   </View>;
 }
@@ -301,8 +336,8 @@ export function nudgeTryIt(playback: TryItPlayback, durationMs: number, directio
 const TRACK_ACTIONS = [{ name: 'increment' }, { name: 'decrement' }] as const;
 
 const styles = StyleSheet.create(theme => ({
-  stage: { width: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset,
-    borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
+  stage: { width: '100%', alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.inset },
+  stageLine: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border.default },
   frame: { borderRadius: theme.borderRadius.lg, overflow: 'hidden', backgroundColor: theme.colors.surface.base,
     borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default },
   phone: { borderRadius: theme.borderRadius.xxl, borderWidth: theme.space.s2, borderColor: theme.colors.border.strong },
@@ -316,6 +351,7 @@ const styles = StyleSheet.create(theme => ({
   addressRoomCompact: { flexGrow: 1, alignItems: 'center' },
   address: { ...Typography.mono(), color: theme.colors.text.secondary, backgroundColor: theme.colors.surface.inset, borderRadius: theme.borderRadius.sm,
     paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s2, overflow: 'hidden' },
+  sizeAlone: { maxWidth: '100%' },
   size: { color: theme.colors.text.secondary, flexGrow: 1, flexBasis: 0, textAlign: 'right' },
   screen: { flex: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center' },
   controls: { height: CONTROLS_HEIGHT, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingLeft: theme.space.s14, paddingRight: theme.space.s12 },

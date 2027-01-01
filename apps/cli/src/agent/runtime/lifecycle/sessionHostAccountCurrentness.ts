@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/sync-client';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';
 import { registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -136,6 +137,28 @@ export function createSessionHostAccountCurrentness() {
   }
   return {
     attach,
+    installedHomeConnection(account: Account, credentials: StoredCredentials): HomeReadConnection | undefined {
+      const serverId = configuration.activeServerId;
+      const scope = { ...account, serverId };
+      const key = streamKey(scope);
+      const stream = streams.get(key);
+      if (!stream || stream.signal.aborted || !matches(stream.scope, scope)) return;
+      const binding = bindings.get(JSON.stringify([key, serverId, normalizeServerHttpBaseUrl(resolveServerHttpBaseUrl()), credentials.token]));
+      if (!binding) return;
+      const read: HomeReadConnection['read'] = () => {
+        if (streams.get(key) !== stream || stream.signal.aborted) return { phase: 'shutting_down' };
+        return stream.witness ? { phase: 'online', lastConnectedAt: stream.witness } : { phase: 'offline' };
+      };
+      return { read, subscribe(listener) {
+        const publish = () => listener(read());
+        stream.signal.addEventListener('abort', publish, { once: true });
+        const unsubscribe = binding.held.subscribeWitness(publish);
+        return () => {
+          stream.signal.removeEventListener('abort', publish);
+          unsubscribe();
+        };
+      } };
+    },
     installedCredentialIdentity(account: Account): AccountEncryptionIdentity | undefined {
       const scope = { ...account, serverId: configuration.activeServerId };
       const stream = streams.get(streamKey(scope));

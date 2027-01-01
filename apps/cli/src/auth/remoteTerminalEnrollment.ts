@@ -1,3 +1,4 @@
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildTerminalInstallationBindingCandidate } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import type { DeploymentAppMachineBindingV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { MachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -28,6 +29,7 @@ import {
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationIdentityIfExists, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { completeFullPairing, completeRestrictedPairing, registerAndPersistRestrictedBootstrapEnrollment, verifyHostedPlainBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
@@ -164,7 +166,7 @@ async function publishWithoutRunningDaemon(publishRoutes: () => Promise<unknown>
 }
 
 async function openSealedBootstrapRegistration(
-  { renterTrust, ...registration }: ManagedBrokerSealedBootstrapRegistrationV1,
+  { renterTrust, rentalBroker: _pin, ...registration }: ManagedBrokerSealedBootstrapRegistrationV1,
   enrollment: ManagedEnrollmentCorrelationV1,
 ) {
   const mismatch = () => enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Sealed enrollment does not match the admitted Home and installed guest.');
@@ -172,7 +174,7 @@ async function openSealedBootstrapRegistration(
     || registration.operationId !== enrollment.requestId || registration.expiresAt <= Date.now()) throw mismatch();
   const identity = await readInstallationIdentityIfExists();
   if (!identity || identity.installationId !== registration.installationId
-    || identity.publicKey !== registration.installationEd25519Pk) throw mismatch();
+    || readInstallationMlDsa65PublicKey(identity) !== registration.installationMlDsa65Pk) throw mismatch();
   const seed = await readOrCreateInstallationXWingSeed(identity);
   try {
     const opened = await openManagedSealedBootstrapRegistrationV1({ registration, recipientXWingSeed: seed });
@@ -215,6 +217,12 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Managed enrollment does not match the selected Home.');
   }
   const { bootstrapRegistration } = params;
+  async function persistRentalBrokerPin(serverId: string, machineId: string) {
+    if (!bootstrapRegistration || !('renterTrust' in bootstrapRegistration) || !bootstrapRegistration.rentalBroker) return;
+    const { homeId, managedId, installationId, rentalBroker } = bootstrapRegistration;
+    await updateMachineRegistration(current => current.machineId === machineId && current.confirmedByServer === true
+      ? { ...current, rentalBroker: { homeId, managedId, machineId, installationId, ...rentalBroker } } : current, serverId);
+  }
   const bootstrap = bootstrapRegistration ? await (async () => {
     if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
       throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Bootstrap registration requires the admitted managed Home.');
@@ -266,6 +274,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
           runtimeOrigin: acquired.runtime.runtimeOrigin, managedEnrollment, pairingMachineId: machineId,
           machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata,
           homeRetry, assertCurrent: () => throwIfStopped(params.signal, deadlineMs) });
+      await persistRentalBrokerPin(remoteProfileId, completion.machineId);
       return { success: true, homeServerIdentityId: verified.homeServerIdentityId, ...completion,
         pairingAuthentication: 'hostedPlain', remoteProfileId };
     }
@@ -278,6 +287,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
           throwIfStopped(params.signal, deadlineMs);
           return remainingMs(deadlineMs);
         }, signal: params.signal });
+      await persistRentalBrokerPin(remoteProfileId, completion.machineId);
       return { success: true, homeServerIdentityId: verified.homeServerIdentityId, ...completion,
         pairingAuthentication: bootstrap.kind === 'restricted-plain' ? 'hostedPlain' : 'restrictedBootstrap', remoteProfileId };
     }

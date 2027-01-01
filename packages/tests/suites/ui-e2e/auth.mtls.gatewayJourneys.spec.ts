@@ -84,6 +84,7 @@ let gateway: Awaited<ReturnType<typeof createStrictHomeGatewayFixture>> | undefi
 let renderer: StartedUiWeb | undefined;
 let ordinary: StartedServer | undefined;
 let homePort: number;
+let ordinaryHomePort: number;
 let origin: string;
 let endpoint: string;
 
@@ -100,6 +101,7 @@ test.beforeAll(async () => {
     reserveAvailablePort(), reserveAvailablePort(), reserveAvailablePort(), reserveAvailablePort(),
   ]);
   homePort = apiPort;
+  ordinaryHomePort = controlPort;
   // The web storage fixture normalizes loopback addresses to localhost.
   const host = 'localhost';
   origin = `https://${host}:${protectedPort}`;
@@ -113,6 +115,7 @@ test.beforeAll(async () => {
       webUrl: toLoopback(webPort),
       ordinaryWebUrl: toLoopback(webPort),
       nginxForwardedFormat: 'legacy_headers',
+      ordinaryHomeBrowserHandoff: true,
     }).then(async started => {
       gateway = started;
       ordinary = await startServerLight({
@@ -169,11 +172,11 @@ async function gatewayBrowser(
   });
 }
 
-async function startHome(name: string, config: Record<string, string> = {}, reuse = false) {
+async function startHome(name: string, config: Record<string, string> = {}, reuse = false, port = homePort) {
   const testDir = join(suiteDir, name);
   await mkdir(testDir, { recursive: true });
   return startServerLight({
-    testDir, dbProvider: 'sqlite', port: homePort,
+    testDir, dbProvider: 'sqlite', port,
     ...(reuse ? { dataDirMode: 'reuse-existing' } as const : {}),
     extraEnv: {
       HAPPIER_PUBLIC_SERVER_URL: endpoint,
@@ -1697,5 +1700,216 @@ forgetHomeTest('Plan 1 F2 | web can forget the protected Home while the ordinary
     expect(ordinarySocket.isClosed(), 'confirmed removal leaves the ordinary socket open').toBe(false);
   } finally {
     await client?.close();
+  }
+});
+
+test.describe('Sign-in from the Home address', () => {
+  test.beforeAll(async () => {
+    await ordinary?.stop();
+    ordinary = undefined;
+  });
+
+  for (const scenario of ['confirm and reopen', 'return with a refusal', 'check the address before continuing'] as const) {
+    test(scenario, async ({ browser }, testInfo) => {
+      test.setTimeout(300_000);
+      if (!gateway) throw new Error('The browser fixture did not start');
+      const tlsGateway = gateway;
+      const homeAddress = tlsGateway.origins.ordinary;
+      const otherHome = scenario === 'return with a refusal';
+      const readable = scenario === 'check the address before continuing';
+      const address = `${origin}/${otherHome ? 'browser-other' : readable ? 'browser-readable' : 'browser'}`;
+      const config = {
+        ...configuredCertificateHome,
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: otherHome ? '0' : '1',
+        HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES: homeAddress,
+        HAPPIER_CANONICAL_SERVER_URL: `${homeAddress}/home`,
+        HAPPIER_PUBLIC_SERVER_URL: address,
+        HAPPIER_WEBAPP_URL: homeAddress,
+      };
+      const home = await startHome(`browser-entry-${scenario.replaceAll(' ', '-')}`, config, false, ordinaryHomePort);
+      let destination: StartedServer | undefined;
+      let client: BrowserContext | undefined;
+      try {
+        if (otherHome) {
+          destination = await startHome('browser-entry-other', { ...config, HAPPIER_CANONICAL_SERVER_URL: endpoint });
+        }
+        const homeLink = await connectToStrictHomeGateway(tlsGateway, 'ordinary');
+        const protectedLink = await connectToStrictHomeGateway(tlsGateway, 'protected', 'A');
+        const noCertificate = await connectToStrictHomeGateway(tlsGateway, 'protected');
+        const featurePath = '/v1/features';
+        expect((await noCertificate.send(`${address}${featurePath}`)).status).toBe(400);
+        const homeFeatures = await homeLink.requestJson<unknown>(`${homeAddress}${featurePath}`);
+        expect(homeFeatures.status).toBe(200);
+        const declaration = FeaturesResponseSchema.parse(homeFeatures.data);
+        const homeId = declaration.capabilities.serverIdentity.serverIdentityId;
+        if (!homeId) throw new Error('The ordinary address did not advertise its Home identity');
+        const descriptor = declaration.homeConnectionDescriptor;
+        expect(descriptor).toMatchObject({
+          homeServerIdentityId: homeId,
+          canonicalServerUrl: config.HAPPIER_CANONICAL_SERVER_URL,
+          endpoints: expect.arrayContaining([expect.objectContaining({ kind: 'https', url: address })]),
+        });
+        if (!descriptor) throw new Error('The ordinary address did not declare a gateway');
+        const gatewayFeatures = await protectedLink.requestJson<unknown>(`${address}${featurePath}`, {
+          headers: { origin: homeAddress },
+        });
+        expect(gatewayFeatures.status).toBe(200);
+        const gatewayId = FeaturesResponseSchema.parse(gatewayFeatures.data).capabilities.serverIdentity.serverIdentityId;
+        if (!gatewayId) throw new Error('The gateway did not advertise its Home identity');
+        expect(gatewayId === homeId).toBe(!otherHome);
+        expect(gatewayFeatures.headers.get('access-control-allow-origin')).toBe(readable ? '*' : null);
+
+        let expectedAccount: string | null = null;
+        if (!otherHome) {
+          const enrolled = await protectedLink.requestJson<{ token?: string }>(`${address}${directPath}`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ provisionPlain: true }),
+          });
+          expect(enrolled.status).toBe(200);
+          expectedAccount = enrolled.data.token ? readAccountIdFromToken(enrolled.data.token) : null;
+          expect(expectedAccount).toBeTruthy();
+        }
+
+        client = await gatewayBrowser(browser);
+        const page = await client.newPage();
+        // Begin with the disposable Home already verified and its ordinary address kept.
+        // Persist only the descriptor that the real Home published, without Account credentials.
+        await page.addInitScript(({ homeAddress, key, profile }) => {
+          if (location.origin !== homeAddress || localStorage.getItem(key)) return;
+          localStorage.setItem(key, JSON.stringify({
+            activeServerId: profile.id,
+            activeServerIdIsExplicit: true,
+            servers: { [profile.id]: profile },
+          }));
+        }, {
+          homeAddress,
+          key: storedProfilesKey,
+          profile: {
+            id: homeId,
+            name: 'Test Home',
+            source: 'manual',
+            serverUrl: descriptor.canonicalServerUrl,
+            canonicalServerUrl: descriptor.canonicalServerUrl,
+            serverIdentityId: homeId,
+            homeConnectionDescriptor: descriptor,
+            addressSelection: {
+              serverIdentityId: homeId,
+              enteredUrl: homeAddress,
+              canonicalServerUrl: descriptor.canonicalServerUrl,
+              useCanonical: false,
+              selectedBy: 'person',
+            },
+          },
+        });
+        const timeout = testInfo.project.use.navigationTimeout;
+        const openHome = (target: Page) =>
+          gotoCommittedWithRetries(target, `${homeAddress}/`, timeout, { exactOrigin: true });
+        const gatewayPort = Number(new URL(address).port);
+        const gatewayRequests = async () => (await tlsGateway.observations()).filter(event =>
+          typeof event === 'object' && event !== null && 'port' in event && event.port === gatewayPort);
+        const baseline = (await gatewayRequests()).length;
+        const requests: Request[] = [];
+        client.on('request', request => requests.push(request));
+        await openHome(page);
+        const choice = certificateChoice(page).first();
+        const question = page.getByRole('dialog').filter({ hasText: 'Use your certificate at this address?' });
+        const ask = async () => {
+          await chooseExistingAccountWay(page, choice);
+          await expect(question.getByText(
+            `This Home accepts certificates at ${address}. Your saved address stays the same.`, { exact: true },
+          )).toBeVisible({ timeout });
+        };
+        await ask();
+        if (!otherHome && !readable) {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await expect(question).toBeVisible();
+          await question.getByRole('button', { name: 'Cancel', exact: true }).click();
+          await expect(question).toBeHidden();
+          await expect(choice).toBeEnabled();
+          expect(await gatewayRequests()).toHaveLength(baseline);
+          expect(requests.some(request => request.url().startsWith(`${address}/`))).toBe(false);
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await ask();
+        }
+
+        const continuedAt = requests.length;
+        const started = client.waitForEvent('response', {
+          predicate: response => {
+            const request = response.request();
+            const url = new URL(request.url());
+            return request.isNavigationRequest() && request.method() === 'GET'
+              && `${url.origin}${url.pathname}` === `${address}${startPath}`;
+          },
+          timeout,
+        });
+        const claimed = otherHome ? undefined : page.waitForResponse(response =>
+          response.url() === `${homeAddress}${claimPath}` && response.request().method() === 'POST', { timeout });
+        // Retain a possible claim while checking what the browser sent and how the gateway replied.
+        const claimOutcome = claimed?.then(response => ({ response }), (error: unknown) => ({ error }));
+        const [, start] = await Promise.all([
+          question.getByRole('button', { name: 'Continue', exact: true }).click(), started,
+        ]);
+        expect(start.status()).toBe(302);
+        expect(new URL(start.url()).searchParams.get('expectedHomeServerIdentityId')).toBe(readable ? null : homeId);
+        const startIndex = requests.indexOf(start.request());
+        expect(startIndex).toBeGreaterThan(0);
+        const probe = requests.slice(continuedAt, startIndex).find(request => {
+          const url = new URL(request.url());
+          return `${url.origin}${url.pathname}` === `${address}${featurePath}` && !request.isNavigationRequest();
+        });
+        expect(probe, 'the App checks the declared address before browser navigation').toBeDefined();
+        const probeResponse = await probe?.response();
+        if (readable) {
+          expect(probeResponse?.ok()).toBe(true);
+        } else {
+          expect(probe?.failure()).toBeTruthy();
+        }
+
+        if (destination) {
+          const redirect = start.headers().location;
+          if (!redirect) throw new Error('The gateway omitted its browser return address');
+          const location = new URL(redirect, start.url());
+          expect(location.searchParams.get('error'), 'the gateway refuses before beginning sign-in').toBe('different-home');
+          expect(location.origin).toBe(homeAddress);
+          expect(location.pathname).toBe('/mtls');
+          const refusal = page.getByTestId('mtls-callback-problem');
+          await expect(refusal).toBeVisible({ timeout });
+          await expect(refusal.getByTestId('mtls-callback-retry').or(refusal.getByTestId('mtls-callback-go-home')).first()).toBeVisible();
+          await expect(signedInHome(page)).toHaveCount(0);
+          expect(requests.some(request => [directPath, completePath, claimPath].some(path =>
+            new URL(request.url()).pathname.endsWith(path)))).toBe(false);
+          expect(diagnosticSideEffects(home)).toMatchObject({ accounts: [], signIns: [] });
+          const refused = diagnosticSideEffects(destination);
+          expect(refused).toMatchObject({ accounts: [], signIns: [] });
+          expect(refused.replays).toHaveLength(0);
+          const refusalText = (await refusal.innerText()).replace(/\s+/g, ' ');
+          expect(refusalText).toMatch(/(?:different|another) Home/i);
+          return;
+        }
+
+        const outcome = await claimOutcome;
+        if (!outcome) throw new Error('The certificate return omitted its Account claim');
+        if ('error' in outcome) throw outcome.error;
+        const { response: claim } = outcome;
+        expect(claim.status()).toBe(200);
+        const { token } = await claim.json() as { token?: string };
+        expect(token ? readAccountIdFromToken(token) : null).toBe(expectedAccount);
+        await expectSignedIn(page);
+        await expect(page).toHaveURL(`${homeAddress}/`);
+        if (!readable) {
+          requests.length = 0;
+          await page.close();
+          const reopened = await client.newPage();
+          await openHome(reopened);
+          await expectSignedIn(reopened);
+          await expect(reopened).toHaveURL(`${homeAddress}/`);
+          await expect(reopened.getByText('Use your certificate at this address?', { exact: true })).toHaveCount(0);
+          expect(requests.some(request => request.url().startsWith(`${address}/`))).toBe(false);
+        }
+      } finally {
+        await Promise.all([client?.close(), home.stop(), destination?.stop()]);
+      }
+    });
   }
 });

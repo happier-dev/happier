@@ -9,6 +9,14 @@ import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/
 import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 describe('sync AccountChange catch-up projection · foreground bootstrap', () => {
+    it('shows a last sync time after adopting the verified first cursor on a quiet Home', async () => {
+        await restoreTestAccount({ connectedSocket: true });
+        const { storage } = await import('./domains/state/storage');
+        expect((syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness).changesCursor).toBe('0');
+        expect(changesResponse).not.toHaveBeenCalled();
+        expect(storage.getState().lastSyncAt).toEqual(expect.any(Number));
+    });
+
     it('FLOWBUDGET foregrounds an acquired 1000-Session list and applies one changed Session', async () => {
         const rows = Array.from({ length: 1_000 }, (_, index) =>
             createPlainSessionCurrentProjectionRecordFixture({ id: `flowbudget-session-${index}` }));
@@ -105,7 +113,7 @@ describe('sync AccountChange catch-up projection · foreground bootstrap', () =>
         } });
         const { sync } = await import('./syncEngine');
         const runtime = sync as unknown as SyncAccountChangeWakeSchedulingHarness;
-        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
         const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
         const scope = getActiveServerAccountScope()!;
         const { observeProfileCatalog, refreshProfileCatalog } = await import('./engine/settings/profileCatalogEngine');

@@ -127,17 +127,24 @@ describe('Project workspace tree', () => {
         await act(async () => { screen.update(<Test preservedPaths={['a.ts', 'b.ts']} />); });
         expect(api?.nodes).toBe(before);
     });
-    it('keeps authorized last-known rows when machine reads are disabled', async () => {
+    it('keeps classified rows through an offline transition and warm reopen', async () => {
         const offlineScope = { ...scope, rootPath: '/last-known-browser' };
         directoryRpc.mockResolvedValue({ success: true,
-            truncated: false, entries: [{ name: 'LICENSE', type: 'file' }] });
+            truncated: false, gitIgnoreAvailable: true, entries: [
+                { name: 'LICENSE', type: 'file', gitIgnored: false },
+                { name: 'noise.log', type: 'file', gitIgnored: true },
+            ] });
         let api: ReturnType<typeof useWorkspaceRepositoryTreeBrowser> | undefined;
-        function Test({ enabled }: { enabled: boolean }) { api = useWorkspaceRepositoryTreeBrowser({ scope: offlineScope, enabled }); return null; }
+        function Test({ enabled }: { enabled: boolean }) { api = useWorkspaceRepositoryTreeBrowser({ scope: offlineScope, enabled, visibilityMode: 'project' }); return null; }
         const screen = await renderScreen(<Test enabled />);
         await waitForHomeGovernance(() => expect(api?.nodes.map(node => node.path)).toEqual(['LICENSE']));
         directoryRpc.mockClear();
         await act(async () => screen.update(<Test enabled={false} />));
         expect(api?.nodes.map(node => node.path)).toEqual(['LICENSE']);
+        await screen.unmount();
+        await renderScreen(<Test enabled={false} />);
+        expect(api?.nodes.map(node => node.path)).toEqual(['LICENSE']);
+        expect(api?.gitIgnoreAvailable).toBe(true);
         expect(directoryRpc).not.toHaveBeenCalled();
     });
 });

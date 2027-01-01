@@ -1,4 +1,4 @@
-import type { RepeatWord } from '@/components/workflows/repeat/repeatDates';
+export type RepeatWord = 'month' | 'week' | 'day' | 'weekdays' | 'again' | 'schedule';
 
 type Words = Readonly<Record<RepeatWord, string>>;
 type Days = Readonly<{ days: string }>;
@@ -34,6 +34,10 @@ export type RepeatResultCopy = Readonly<{
     worksOn: (params: Readonly<{ computer: string }>) => string;
     worksOnBody: string;
     onlyWhile: (params: Readonly<{ computer: string }>) => string;
+    /** A cloud computer is woken for the work and paid by the hour; `price` is null while nobody told it. */
+    wakesItself: string;
+    useCloud: (params: Readonly<{ price: string | null }>) => string;
+    useComputer: (params: Readonly<{ computer: string }>) => string;
     readsSame: string;
     account: (params: Readonly<{ agent: string }>) => string;
     paidBy: (params: Readonly<{ agent: string }>) => string;
@@ -58,6 +62,9 @@ export type RepeatResultCopy = Readonly<{
         freshBody: string;
         exact: string;
         exactBody: string;
+        changed: string;
+        changedBody: string;
+        changeFirst: string;
         goesTo: string;
         team: string;
         teamBody: string;
@@ -69,8 +76,43 @@ export type RepeatResultCopy = Readonly<{
         belongsToFirst: (params: Readonly<{ name: string }>) => string;
         startsAnother: (params: Readonly<{ name: string }>) => string;
         cannotStart: string;
-        startWithFile: string;
-        startItself: string;
+        repeatTitle: (params: Readonly<{ name: string }>) => string;
+        changedTitle: (params: Readonly<{ name: string }>) => string;
+        freshTitle: (params: Readonly<{ name: string }>) => string;
+        onlyYouBody: string;
+        repeatIt: string;
+        onlyYouGet: string;
+        goOnWithout: string;
+        goOnWithoutBody: string;
+        stepNeedsFile: (params: { name: string }) => string;
+        stepsNeedFile: string;
+        gotLater: string;
+        onceMore: string;
+        itsFiles: (params: Readonly<{ count: number }>) => string;
+        fromThen: (params: Readonly<{ count: number }>) => string;
+        keptOn: (params: Readonly<{ date: string }>) => string;
+        newest: (params: Readonly<{ count: number }>) => string;
+        savedAgain: (params: Readonly<{ name: string; date: string }>) => string;
+        goneFromThen: (params: Readonly<{ name: string }>) => string;
+        takeNewest: string;
+        canDiffer: (params: Readonly<{ date: string }>) => string;
+        chooseTitle: string;
+        noFiles: string;
+        exactNeedsFile: string;
+        readAgain: string;
+        readFromChosen: (params: Readonly<{ path: string }>) => string;
+        readThere: (params: Readonly<{ path: string }>) => string;
+        youOnly: string;
+        youNow: string;
+        seeThen: string;
+        /** What follows the link on its line. */
+        seeThenRest: string;
+        stepNeedsLeftOut: (params: Readonly<{ name: string }>) => string;
+        savedOn: (params: Readonly<{ date: string }>) => string;
+        chooseFile: string;
+        thenAndNow: string;
+        then: (params: Readonly<{ value: string }>) => string;
+        sameAsThen: string;
         notAgainBody: (params: Readonly<{ count: number }>) => string;
     }>;
 }>;

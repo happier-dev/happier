@@ -3,7 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiSemanticSurfaceMount, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Button, defineUiSurface, PropertyList } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, PropertyList, type PluginUiDataClient } from '@happier-dev/plugin-ui';
 import type { TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageTaskPropertiesV1 } from './taskProperties.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -15,8 +15,9 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { TRIAGE_ACCOUNT_RESOURCES } from '../../accountDefinition.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
-import { TriageTaskDiscussionLink, useTaskDiscussion, useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
+import { TriageTaskOriginText, useTaskDiscussion, useTriageTaskDiscussionDirectory, useTriageTaskDiscussionOrigin, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -28,7 +29,7 @@ function originContent(originError: unknown = null, originReview: unknown = null
 }
 
 it('reads requester Account origin backlinks without available Machine Actions or finding bodies', async () => {
-  const entryRef = testkitEntryRef({ kindId: 'issue', entryId: 'review-task' });
+  const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('review-task', 'task-owner') };
   const originReview = { reviewId: 'review-1', findingIds: ['finding-1', 'finding-2'] };
   const originError = { entryRef: testkitEntryRef({ kindId: 'error', entryId: 'origin-error' }),
     display: { title: 'Original error', scopeLabel: 'Production' } };
@@ -82,7 +83,8 @@ it('reads requester Account origin backlinks without available Machine Actions o
   expect(reads).toEqual([{ v: 1, entryRef }]);
   expect(executeAction).not.toHaveBeenCalled();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'From Review' })); });
-  expect(opens).toEqual([{ kind: 'artifact', artifactId: 'review-1' }]);
+  expect(opens).toEqual([{ kind: 'artifact', artifactId: 'review-1',
+    task: { ownerAccountId: 'task-owner', taskId: 'review-task' } }]);
 });
 
 it('reads the persisted origin once per open or explicit refresh and opens the complete error reference', async () => {
@@ -150,7 +152,7 @@ it('presents the linked origin navigation Code and Request ID without exposing r
 });
 
 
-it('presents a failed origin relationship read once and keeps its existing retry available', async () => {
+it('shows only the inline reason on a background origin failure and notifies when explicit Retry fails', async () => {
   const received: unknown[] = [];
   const notifications: string[] = [];
   let reads = 0;
@@ -160,7 +162,7 @@ it('presents a failed origin relationship read once and keeps its existing retry
     surface: defineUiSurface(() => <TriageTaskOrigin entryRef={testkitEntryRef()} />),
     surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: { readResource: async () => {
-        reads += 1; if (reads === 1) throw new PluginError({ code: 'origin_read_unavailable',
+        reads += 1; if (reads <= 2) throw new PluginError({ code: 'origin_read_unavailable',
         details: { requestId: 'origin-read-17' } }); return originContent(); },
       presentActionFailure: async ({ failure }) => { received.push(failure); return { reason: 'Cannot read', nextStep: 'Try again', technicalDetails: [
         { key: 'code', label: 'Code', value: failure.errorCode },
@@ -168,12 +170,40 @@ it('presents a failed origin relationship read once and keeps its existing retry
       ] }; }, notify: async ({ message }) => { notifications.push(message); } },
   });
   mounted.push(fixture);
-  await fixture.findByRole('button', { name: 'Retry origin link' });
-  expect(received).toEqual([expect.objectContaining({ errorCode: 'origin_read_unavailable', requestId: 'origin-read-17' })]);
-  await vi.waitFor(() => expect(notifications.join(' ')).toContain('origin-read-17'));
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Retry origin link' })); });
+  await fixture.findByRole('button', { name: 'Try again' });
+  await fixture.getByText('Couldn’t read where this came from.');
+  expect(received).toEqual([]);
+  expect(notifications).toEqual([]);
+
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Try again' })); });
+  await vi.waitFor(() => expect(notifications).toEqual([expect.stringContaining('origin-read-17')]));
   expect(reads).toBe(2);
-  expect(received).toHaveLength(1);
+  expect(received).toEqual([expect.objectContaining({ errorCode: 'origin_read_unavailable', requestId: 'origin-read-17' })]);
+});
+
+it('reads the origin again by itself once the lost connection is back', async () => {
+  const originError = { entryRef: testkitEntryRef({ kindId: 'error', entryId: 'origin-error' }),
+    display: { title: 'Original error', scopeLabel: 'Production' } };
+  let online = false;
+  let pushed: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  const dataClient = { async watchAccountData(_selection, listener) { pushed = listener; return { dispose() { pushed = undefined; } }; } } as Partial<PluginUiDataClient> as PluginUiDataClient;
+  const surface = defineUiSurface(() => <TriageTaskOrigin entryRef={testkitEntryRef()} />);
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'origin-relationship-reconnect', mountNonce: 'one' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: context => React.cloneElement(surface(context) as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient }),
+    surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { readResource: async () => {
+        if (!online) throw new PluginError({ code: 'origin_read_unavailable', details: {} }); return originContent(originError); },
+      presentActionFailure: async () => ({ reason: 'Cannot read', nextStep: 'Try again', technicalDetails: [] }) },
+  });
+  mounted.push(fixture);
+  await fixture.findByRole('button', { name: 'Try again' });
+  await vi.waitFor(() => expect(pushed).toBeDefined());
+  online = true;
+  await act(async () => { pushed!(); });
+  await fixture.findByRole('button', { name: 'From error: Original error' });
+  expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
 });
 
 it('keeps a superseded origin relationship read quiet', async () => {
@@ -289,6 +319,10 @@ it('does not abort or re-issue tasks/origin-v1 when SurfaceContext translations 
   expect(userMarkGetSpy).toHaveBeenCalledTimes(1);
 });
 
+function Origin({ discussion }: Readonly<{ discussion: TriageLinkedTaskDiscussion }>) {
+  return <TriageTaskOriginText origin={useTriageTaskDiscussionOrigin(discussion)} />;
+}
+
 it.each([
   { serverId: 'fixture-home', name: 'Falling sales', reads: 1 },
   // Another Home's Discussion is never asked for here; its own page says who may read it.
@@ -301,7 +335,7 @@ it.each([
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(() => {
       const discussion = useTaskDiscussion({ serverId, discussionId: 'thread-1' });
-      return discussion === undefined ? null : <TriageTaskDiscussionLink discussion={discussion} />;
+      return discussion === undefined ? null : <Origin discussion={discussion} />;
     }),
     surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -323,15 +357,17 @@ it('links one Discussion, replaces it in one press and unlinks it, reading the l
   const names: Record<string, string> = { falling: 'Falling sales', prices: 'Prices 2027' };
   const commits: TriageTaskFieldsV1[] = [];
   let lists = 0;
+  let items: ReturnType<typeof projectTriageTaskPropertiesV1> = [];
   function Linked() {
     const [discussion, setDiscussion] = React.useState<TriageTaskFieldsV1['discussion']>({ serverId: 'fixture-home', discussionId: 'falling' });
     const linked = useTaskDiscussion(discussion);
     const discussionDirectory = useTriageTaskDiscussionDirectory(discussion, linked);
-    return <PropertyList presentation="pills" items={projectTriageTaskPropertiesV1({
+    items = projectTriageTaskPropertiesV1({
       fields: ['discussion'], values: { discussion: discussion ?? null }, candidates: new Map(), text,
       ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
       commit: fields => { commits.push(fields); setDiscussion(fields.discussion); },
-    })} />;
+    });
+    return <PropertyList presentation="pills" items={items} />;
   }
   const fixture = await createPluginUiTestkit({
     identity: { instanceId: 'link-discussion', mountNonce: 'link-discussion' },
@@ -346,14 +382,25 @@ it('links one Discussion, replaces it in one press and unlinks it, reading the l
     } },
   });
   mounted.push(fixture);
-  const pill = await fixture.findByRole('button', { name: 'Discussion, Falling sales' });
+  // The title line's "From Falling sales" names it, so no pill says it again: the choice waits in the row's ⋯, whose
+  // submenu the App draws from this item.
+  await expect(fixture.findByRole('button', { name: 'More properties' })).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Discussion, Falling sales' })).resolves.toBeUndefined();
   expect(lists).toBe(0);
-  await act(async () => { await fixture.press(pill); });
-  await expect(fixture.findByRole('menuitemradio', { name: 'Falling sales', state: { checked: true } })).resolves.toBeDefined();
-  await act(async () => { await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Prices 2027' })); });
+  const picker = () => {
+    const editor = items[0]!.editor;
+    if (editor?.kind !== 'choice') throw new Error('expected one choice');
+    return { value: editor.value, clear: items[0]!.clearLabel, open: editor.directory?.onOpen,
+      labels: ('read' in editor.choices ? editor.choices.read() : editor.choices).map(choice => choice.label),
+      commit: editor.onCommit as (value: string | null) => unknown };
+  };
+  // The linked one is checked before the list is read.
+  expect(picker()).toMatchObject({ value: 'falling', labels: ['Falling sales'], clear: 'Unlink from Falling sales' });
+  await act(async () => { picker().open?.(); });
+  await vi.waitFor(() => expect(picker().labels).toContain('Prices 2027'));
+  await act(async () => { await picker().commit('prices'); });
   expect(commits).toEqual([{ discussion: { serverId: 'fixture-home', discussionId: 'prices' } }]);
-  // The picker stays open after a choice, so the new link can be taken back at once.
-  await expect(fixture.findByRole('button', { name: 'Discussion, Prices 2027' })).resolves.toBeDefined();
-  await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Unlink from Prices 2027' })); });
+  await vi.waitFor(() => expect(picker()).toMatchObject({ value: 'prices', clear: 'Unlink from Prices 2027' }));
+  await act(async () => { await picker().commit(null); });
   expect(commits.at(-1)).toEqual({ discussion: null });
 });

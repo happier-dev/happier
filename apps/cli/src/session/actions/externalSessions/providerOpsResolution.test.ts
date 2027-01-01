@@ -11,13 +11,13 @@ import { createManifestAgentCatalogEntry } from '@/plugins/projection/registry/a
 const {
   resolveExecutionSurfacesMock,
   activateAgentRuntimeContributionOnDemandMock,
-  acquireAuthoritativePluginRuntimeRegistryLeaseMock,
+  acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock,
 } = vi.hoisted(() => ({
   resolveExecutionSurfacesMock: vi.fn(),
   activateAgentRuntimeContributionOnDemandMock: vi.fn(
     async (_registry: unknown, _agentId: unknown) => {},
   ),
-  acquireAuthoritativePluginRuntimeRegistryLeaseMock: vi.fn(),
+  acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock: vi.fn(),
 }));
 
 vi.mock('@/agent/runtime/bridges/session/SessionHostBridge', () => ({
@@ -33,8 +33,8 @@ vi.mock('@/agent/runtime/registry/activationDemand', () => ({
 }));
 
 vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
-  acquireAuthoritativePluginRuntimeRegistryLease:
-    () => acquireAuthoritativePluginRuntimeRegistryLeaseMock(),
+  acquireExecutableAuthoritativePluginRuntimeRegistryLease:
+    () => acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock(),
 }));
 
 describe('resolveExternalSessionSurfaceOps', () => {
@@ -54,7 +54,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       agentRuntimesByAgentId: new Map([['opencode', runtimeLease]]),
     };
     const release = vi.fn(async () => {});
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({ registry, release });
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({ registry, release });
     const fallbackOps: ExternalSessionExecutionSurface = {};
     resolveExecutionSurfacesMock.mockResolvedValue({
       externalSession: fallbackOps,
@@ -118,7 +118,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       },
       agentRuntimesByAgentId: new Map([['opencode', runtimeLease]]),
     };
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValueOnce({
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValueOnce({
       registry,
       release,
     });
@@ -138,7 +138,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       },
       sourceKeyOwner: { sourceKey: 'opencodeServer%3Ag' },
     });
-    expect(acquireAuthoritativePluginRuntimeRegistryLeaseMock).toHaveBeenCalledOnce();
+    expect(acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
   });
 
@@ -157,7 +157,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       const registry = {
         agentRuntimesByAgentId: new Map([['opencode', runtimeLease]]),
       };
-      acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+      acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
         registry,
         release,
       });
@@ -198,7 +198,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       }),
       agentRuntimesByAgentId: new Map([['opencode', runtimeLease]]),
     };
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
       registry,
       release,
     });
@@ -218,7 +218,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
 
   it('separates an absent follow generation from one retired while resolving', async () => {
     const release = vi.fn(async () => {});
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
       registry: { agentRuntimesByAgentId: new Map() },
       release,
     });
@@ -240,7 +240,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       .mockReturnValueOnce(true)
       .mockReturnValueOnce(true)
       .mockReturnValue(false);
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
       registry: {
         contributes: {
           agentDefinitionsById: new Map([['opencode', {
@@ -298,7 +298,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
         installSource: 'localPath',
       }),
     };
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
       registry,
       release,
     });
@@ -370,7 +370,7 @@ describe('resolveExternalSessionSurfaceOps', () => {
       readPluginOccurrenceId: () => 'occurrence-1',
       readPluginSourceCustody: () => custody,
     };
-    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+    acquireExecutableAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
       registry,
       release,
     });

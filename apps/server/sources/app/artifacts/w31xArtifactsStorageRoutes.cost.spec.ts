@@ -113,7 +113,7 @@ describe('W31-X Server Artifacts, Sources & Storage cost contracts', () => {
                 }),
             } as unknown as Tx;
 
-            // 400 unique IDs x 3 UNION ALL arms = 1200 binds without chunking (> SQLite's 999 limit).
+            // A normal page binds each admitted ID once across all storage branches.
             const ids = Array.from({ length: 400 }, (_, i) => `art-${i}`);
             const duplicatedIds = [...ids, ...ids.slice(0, 100)];
             const sizes = await readArtifactStoredSizesInTx(txSizes, duplicatedIds);
@@ -121,7 +121,17 @@ describe('W31-X Server Artifacts, Sources & Storage cost contracts', () => {
             expect(sizes.size).toBe(400);
             expect(sizes.get('art-0')).toBe(128);
             expect(sizes.get('art-399')).toBe(128);
-            expect(observedSizeBinds.length).toBeGreaterThan(1);
+            expect(observedSizeBinds).toEqual([400]);
+
+            // A set larger than SQLite's legacy parameter limit still chunks without losing rows.
+            observedSizeBinds.length = 0;
+            const oversizedIds = Array.from({ length: 1_000 }, (_, i) => `art-${i}`);
+            const oversizedSizes = await readArtifactStoredSizesInTx(txSizes, oversizedIds);
+            expect(oversizedSizes.size).toBe(1_000);
+            expect(oversizedSizes.get('art-0')).toBe(128);
+            expect(oversizedSizes.get('art-999')).toBe(128);
+            expect(observedSizeBinds).toHaveLength(2);
+            expect(observedSizeBinds.reduce((total, count) => total + count, 0)).toBe(1_000);
             for (const bindCount of observedSizeBinds) {
                 expect(bindCount).toBeLessThanOrEqual(999);
             }
@@ -136,7 +146,7 @@ describe('W31-X Server Artifacts, Sources & Storage cost contracts', () => {
                 }),
             } as unknown as Tx;
 
-            // 300 unique accounts x 4 IN-clauses = 1200+ binds without chunking (> SQLite's 999 limit).
+            // 300 unique accounts span more than one query across the Account accounting branches.
             const accountIds = Array.from({ length: 300 }, (_, i) => `acct-${i}`);
             const bytesByAccount = await readArtifactBytesByAccountInTx(txAccounts, [...accountIds, ...accountIds.slice(0, 50)]);
 

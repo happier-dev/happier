@@ -4,7 +4,7 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingChoicesV1.js';
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '../../teams/leveledSettingsV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { SessionBotFaceV1AuthoringSchema } from './sessionBotFaceV1.js';
 export * from './sessionBotFaceV1.js';
@@ -25,6 +25,8 @@ export const SessionIdentityAdditionsV1Schema = lazyZodSchema(() => z.strictObje
   bot: z.optional(SessionBotV1Schema),
   botFace: z.optional(SessionBotFaceV1AuthoringSchema),
   createdAsBot: z.optional(z.literal(true)),
+  /** The person left out the weekly memory upkeep this Bot would get. Creation reads it once; no Session keeps it. */
+  skipMemoryUpkeep: z.optional(z.literal(true)),
 }));
 export type SessionIdentityAdditions = z.infer<typeof SessionIdentityAdditionsV1Schema>;
 export const SessionIdentityAdditionsV1StoredSchema = createStoredReadSchema(SessionIdentityAdditionsV1Schema);
@@ -32,18 +34,34 @@ export const SessionIdentityAdditionsV1StoredSchema = createStoredReadSchema(Ses
 /** Person-authored intake pause time on the owning Session, in epoch milliseconds. */
 export const SessionBotPausedAtV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 
+export function readSessionBotFromMetadataV1(metadata: unknown): SessionBotV1 | null {
+  const view = readRecord(metadata);
+  return readSessionBotV1(view.bot ?? readRecord(view.work).bot);
+}
+
 /** Read the private choices of an actual Bot from its admitted owner metadata view. */
 export function readSessionBotSettingsV1(metadata: unknown): LeveledSettingChoicesV1 | undefined {
   const view = readRecord(metadata);
   const work = readRecord(view.work);
-  if (!readSessionBotV1(view.bot ?? work.bot)) return undefined;
+  if (!readSessionBotFromMetadataV1(view)) return undefined;
   const settings = LeveledSettingChoicesV1Schema.safeParse(work.settings);
   return settings.success ? settings.data : undefined;
 }
 
-const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.strictObject({
-  [HELPER_QUIET_REPORT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema),
-}));
+export const SESSION_BOT_SETTING_IDS_V1 = [
+  HELPER_QUIET_REPORT_SETTING_ID,
+  SESSION_MESSAGE_COLLECT_SETTING_ID,
+  USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID,
+  'coordinationBigWork',
+  'coordinationSaveAsTasks',
+  'automaticFixRounds',
+  'coordinationAutonomousCheckIn',
+  'coordinationWorkAtOnce',
+] as const;
+
+export const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.union(
+  SESSION_BOT_SETTING_IDS_V1.map(id => z.strictObject({ [id]: z.nullable(LEVELED_SETTINGS_V1[id].schema) })),
+));
 export type SessionBotSettingsWriteV1 = Readonly<{
   settings: z.infer<typeof SessionBotSettingsChangeV1Schema>;
 }>;
@@ -54,9 +72,10 @@ export function writeSessionBotSettingsV1<T extends Readonly<Record<string, unkn
 ): T {
   const currentWork = readRecord(metadata.work);
   const settings = { ...readRecord(currentWork.settings) };
-  const quiet = write.settings[HELPER_QUIET_REPORT_SETTING_ID];
-  if (quiet === null) delete settings[HELPER_QUIET_REPORT_SETTING_ID];
-  else settings[HELPER_QUIET_REPORT_SETTING_ID] = quiet;
+  for (const [id, value] of Object.entries(write.settings)) {
+    if (value === null) delete settings[id];
+    else settings[id] = value;
+  }
   const { settings: _previousSettings, ...work } = currentWork;
   return { ...metadata, work: { ...work, ...(Object.keys(settings).length ? { settings } : {}) } };
 }
@@ -77,8 +96,11 @@ export const BotSetInputSchema = lazyZodSchema(() => z.strictObject({
   expectedBot: z.optional(z.nullable(SessionBotV1Schema)),
   pausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
   settings: z.optional(SessionBotSettingsChangeV1Schema),
+  expectedMetadataRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
 }).check(z.refine(input => input.bot !== null || input.pausedAt == null, {
   path: ['pausedAt'], message: 'Only a Bot can be paused',
+}), z.refine(input => input.expectedMetadataRevision === undefined || input.settings !== undefined, {
+  path: ['expectedMetadataRevision'], message: 'A metadata revision applies to a Bot setting edit',
 }), z.refine(input => input.settings === undefined || (
   input.bot !== null && input.expectedBot != null && input.pausedAt === undefined
 ), { path: ['settings'], message: 'Change the settings of an existing Bot separately from its pause' })));

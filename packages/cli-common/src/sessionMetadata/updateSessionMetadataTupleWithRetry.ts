@@ -208,7 +208,7 @@ function isInvalidParametersRefusal(error: unknown): boolean {
   const response = error instanceof Error ? readMetadataRecord(error.cause) : null;
   const body = readMetadataRecord(response?.body);
   return response?.status === 400 && body !== null
-    && Object.keys(body).length === 1 && body.error === 'Invalid parameters';
+    && !('code' in body) && body.error === 'Invalid parameters';
 }
 
 type TupleMutationError = Error & {
@@ -1417,6 +1417,12 @@ export async function updateSessionMetadataTupleWithRetry<M, A>(
       throw createTupleMutationError(
         'Metadata tuple conflict snapshot is unavailable',
         'metadata_privacy_upgrade_required',
+      );
+    }
+    if (tupleSourceIsExact(current, next)) {
+      throw createTupleMutationError(
+        'Metadata tuple conflict refresh returned the same snapshot',
+        'metadata_tuple_conflict',
       );
     }
     current = next;

@@ -11,6 +11,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
+import { designExportActions } from '../../actions/designExportActions.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
@@ -197,23 +198,60 @@ describe('Design Fill', () => {
     })]);
   });
 
-  it('Bulk: maps a pending file to the parameter renamed in the Inspector', async () => {
+  it.each([
+    { pendingHeader: 'headline', finish: 'after save' },
+    { pendingHeader: 'headline', finish: 'during save' },
+    { pendingHeader: 'launchTitle', finish: 'during save' },
+    { pendingHeader: 'launchTitle', finish: 'new choice during save' },
+  ] as const)('Bulk: reconciles a $pendingHeader file $finish when saving a rename', async ({ pendingHeader, finish }) => {
     let source = createFillTemplate();
+    source.assets = [];
+    source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
     const headlineLayer = Object.entries(source.frames.og!.layerTree.nodes).find(([, node]) =>
       node.kind === 'element' && node.attributes['data-design-param'] === 'headline')![0];
-    const saved = { ...revision, bodyVersion: revision.bodyVersion + 1 };
-    const kit = await mountKit('studio', work => { source = work; }, {
+    let current = revision;
+    const saveStarted = Promise.withResolvers<void>();
+    const confirmSave = Promise.withResolvers<void>();
+    const created: typeof source[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          return { artifact: { artifactId: 'kit', access: 'owner', revision: current,
+            header: { kind: source.kind, title: 'Launch kit' }, body: JSON.stringify(source) } };
+        }
+        if (id === 'artifact.update') {
+          const update = ArtifactActionInputSchemasV1[id].parse(value);
+          expect(update.expectedRevision).toEqual(current);
+          if (!('body' in update) || typeof update.body !== 'string') throw new Error('Expected a Design snapshot write');
+          saveStarted.resolve();
+          await confirmSave.promise;
+          source = DesignWorkV1Schema.parse(JSON.parse(update.body));
+          current = { ...current, bodyVersion: current.bodyVersion + 1 };
+          return { artifactId: 'kit', revision: current };
+        }
+        if (id === 'artifact.create') {
+          const copy = ArtifactActionInputSchemasV1[id].parse(value);
+          if (!('body' in copy) || typeof copy.body !== 'string') throw new Error('Expected a Design snapshot create');
+          created.push(DesignWorkV1Schema.parse(JSON.parse(copy.body)));
+          return { artifactId: `saved-${created.length}`, revision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const kit = await mountKit('studio', work => Object.assign(work, source), {
       initialSelection: { frameId: 'og', layerId: headlineLayer },
+      templateApply: true,
       async dispatch(id, value) {
-        expect(id).toBe(DESIGN_ACTION_IDS.edit);
-        const request = value as { frameId: string; operations: unknown };
-        const edited = editDesignWorkLayers(source, request.frameId, DesignLayerEditV1Schema.array().parse(request.operations), saved.bodyVersion);
-        source = edited.work;
-        return { revision: saved, rebased: false, frameRevision: source.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+        if (id !== DESIGN_ACTION_IDS.edit && id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+        return designActions[id].run(value, context);
       },
     });
     await kit.press('Fill');
     await kit.press('Bulk');
+    const accepted = await chooseBulkFile(kit, 'accepted.csv');
+    await act(async () => accepted.resolve('headline\nKept'));
     const pending = await chooseBulkFile(kit, 'launch.csv');
     await kit.press('Design');
     const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
@@ -222,15 +260,33 @@ describe('Design Fill', () => {
     await act(async () => layer('Headline')!.click());
     await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Parameter key"]')!, 'launchTitle');
     await kit.press('Save parameter');
+    await saveStarted.promise;
+    if (finish !== 'after save') await act(async () => pending.resolve(`${pendingHeader}\nObsolete`));
+    let expected = 'Kept';
+    if (finish === 'new choice during save') {
+      await kit.press('Fill');
+      const latest = await chooseBulkFile(kit, 'latest.csv');
+      await act(async () => latest.resolve('launchTitle\nChosen while saving'));
+      expected = 'Chosen while saving';
+    }
+    await act(async () => confirmSave.resolve());
     expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
-    await act(async () => pending.resolve('launchTitle\nSpring launch'));
-    await kit.press('Fill');
-
-    expect(kit.drawn().join(' ')).toContain('Spring launch');
+    if (finish === 'after save') await act(async () => pending.resolve(`${pendingHeader}\nObsolete`));
+    if (finish !== 'new choice during save') await kit.press('Fill');
     await kit.press('Create 1 slide');
-    expect(kit.applied).toEqual([expect.objectContaining({
-      rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }],
-    })]);
+
+    const fresh = await chooseBulkFile(kit, 'fresh.csv');
+    await act(async () => fresh.resolve('launchTitle\nSpring launch'));
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([
+      expect.objectContaining({ rows: [{ title: expected, values: { launchTitle: expected } }] }),
+      expect.objectContaining({ rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }] }),
+    ]);
+    expect(created).toHaveLength(2);
+    for (const [index, headline] of [expected, 'Spring launch'].entries()) {
+      const nodes = Object.values(created[index]!.frames).flatMap(frame => Object.values(frame.layerTree.nodes));
+      expect(nodes).toContainEqual(expect.objectContaining({ kind: 'text', text: headline }));
+    }
   });
 
   it('Bulk: withdraws a pending replacement when starting a new batch', async () => {
@@ -258,6 +314,114 @@ describe('Design Fill', () => {
     const fresh = await chooseBulkFile(kit, 'fresh.csv');
     await act(async () => fresh.resolve('headline\nSummer launch'));
     expect(kit.drawn().join(' ')).toContain('Summer launch');
+  });
+
+  const csvRows = 'headline,subhead\nSpring,Spring details\nSummer,Summer details';
+  const importedRows = [
+    { title: 'Spring', values: { headline: 'Spring', subhead: 'Spring details' } },
+    { title: 'Summer', values: { headline: 'Summer', subhead: 'Summer details' } },
+  ];
+  const manualRows = [{ title: 'Typed by hand', values: { headline: 'Typed by hand' } }];
+  const commitCell = (editor: HTMLInputElement) => act(async () =>
+    editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+
+  it.each([
+    { chrome: 'studio', columns: 'with headline', csv: csvRows },
+    { chrome: 'studio', columns: 'without headline', csv: 'subhead\nSpring details\nSummer details' },
+    { chrome: 'touch', columns: 'with headline', csv: csvRows },
+    { chrome: 'touch', columns: 'without headline', csv: 'subhead\nSpring details\nSummer details' },
+  ] as const)('Bulk ($chrome): submits the typed row after a pending file $columns completes', async ({ chrome, csv }) => {
+    const kit = await mountKit(chrome);
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Add row');
+    await kit.press(chrome === 'studio' ? 'Row 1 headline' : 'Select row 1');
+    const editor = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]');
+    await kit.type(editor()!, 'Typed by hand');
+    await act(async () => pending.resolve(csv));
+    const remaining = editor();
+    if (remaining) await commitCell(remaining);
+
+    const create = [...kit.host.querySelectorAll('button')].find(button => /^Create \d+ slides?$/.test(button.textContent!.trim()))!;
+    await act(async () => create.click());
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: manualRows })]);
+  });
+
+  it('Bulk: submits a row committed before a pending file completes', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Add row');
+    await kit.press('Row 1 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+    await kit.type(editor, 'Typed by hand');
+    await commitCell(editor);
+    await act(async () => pending.resolve(csvRows));
+
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: manualRows })]);
+  });
+
+  it.each(['untouched', 'studio', 'touch'] as const)('Bulk (%s): shows and submits the completed file without typing', async surface => {
+    const kit = await mountKit(surface === 'touch' ? 'touch' : 'studio');
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    const cell = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]');
+    if (surface !== 'untouched') {
+      await kit.press('Add row');
+      await kit.press(surface === 'touch' ? 'Select row 1' : 'Row 1 headline');
+      expect(cell()?.value).toBe('');
+    }
+    await act(async () => pending.resolve(csvRows));
+
+    await kit.press(surface === 'touch' ? 'Select row 1' : 'Row 1 headline');
+    expect(cell()?.value).toBe('Spring');
+    expect(kit.host.textContent).toContain('Summer');
+    await kit.press('Create 2 slides');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: importedRows })]);
+  });
+
+  it('Bulk: submits a file chosen after typing', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Add row');
+    await kit.press('Row 1 headline');
+    const editor = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 headline"]')!;
+    await kit.type(editor, 'Typed by hand');
+    // Moving to the file picker commits the active cell before the new file is picked.
+    const replace = [...kit.host.querySelectorAll('button')].find(button => button.textContent!.trim() === 'Replace file')!;
+    await act(async () => replace.focus());
+    await kit.press('Replace file');
+    const newer = await chooseBulkFile(kit, 'newer.csv');
+    await act(async () => newer.resolve(csvRows));
+    await act(async () => pending.resolve('headline\nEarlier'));
+
+    await kit.press('Create 2 slides');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: importedRows })]);
+  });
+
+  it('Bulk: submits the mapping changed while a replacement file is being read', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const original = await chooseBulkFile(kit, 'original.csv');
+    await act(async () => original.resolve('headline\nReviewed'));
+    const pending = await chooseBulkFile(kit, 'pending.csv');
+    await kit.press('Parameter for headline');
+    const subhead = [...kit.host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+      .find(option => option.querySelector('.t')?.textContent === 'Subhead')!;
+    await act(async () => subhead.click());
+    await act(async () => pending.resolve('headline\nFrom the file'));
+
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Reviewed', values: { subhead: 'Reviewed' } }],
+    })]);
   });
 
   it('Bulk: reports a failed replacement and keeps the reviewed rows until another file is read', async () => {
@@ -323,8 +487,12 @@ describe('Design Fill', () => {
     const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create design')!;
     const send = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Send to Social')!;
     expect([create.disabled, send.disabled]).toEqual([true, true]);
+    const field = picker.closest('.dcf-pick')!;
+    expect(field.querySelector('[role=status]')?.textContent).toBe('Reading…');
 
     await act(async () => read.resolve(bytes.buffer));
+    expect(field.querySelector('[role=status]')).toBeNull();
+    expect(field.textContent).toContain('replacement.png');
     await kit.press('Send to Social');
     await kit.press('Create design');
     const hero = { kind: 'base64', mime: 'image/png', data: INLINE_HERO };
@@ -741,7 +909,9 @@ describe('Design Fill', () => {
       'headline\nSaved\nRefused\n""\nUnconfirmed');
     await kit.press('Use rows');
     await kit.press('One design per row');
+    const replacement = await chooseBulkFile(kit, 'replacement.csv');
     await kit.press('Create 3 designs');
+    await act(async () => replacement.resolve('headline\nReplacement'));
 
     expect(saved).toEqual(['Saved', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('1 design created');
@@ -749,9 +919,15 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('Upload expired.');
     expect(kit.host.textContent).toContain('Row 4');
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: Fill in this field.');
+    const pendingRetryFile = await chooseBulkFile(kit, 'retry-replacement.csv');
     await kit.press('Retry 1 failed row');
+    await act(async () => pendingRetryFile.resolve('headline\nReplacement during retry'));
+
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('Approval was withdrawn.');
+    expect(kit.host.textContent).toContain('1 design created');
+    const resultCell = chrome === 'touch' ? 'Select row 2' : 'Row 2 headline';
+    expect(kit.host.querySelector(`[aria-label="${resultCell}"]`)?.textContent).toContain('Refused');
     await kit.press('Retry 1 failed row');
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed', 'Refused']);
     expect(saved).toEqual(['Saved', 'Unconfirmed', 'Refused']);
@@ -938,21 +1114,24 @@ describe('Design Fill', () => {
     expect(logoCount(await readSavedWork())).toBe(initialLogoCount + 2);
   });
 
-  it('keeps the Project width source on a Fill copy', async () => {
+  it('keeps the Project width source on a Fill copy while the Project can be opened', async () => {
     const work = createFillTemplate();
     work.assets = [];
     delete work.parameters;
     work.viewports = [];
     for (const frame of Object.values(work.frames)) delete frame.viewportId;
-    const source = { kind: work.kind, title: 'Launch kit', projectKey: 'launch', projectSourceId: 'launch-widths' };
+    const source = { kind: work.kind, title: 'Launch kit' };
     const created: unknown[] = [];
+    let lostProject = false;
     const context = {
       accountScope: { serverId: 'home', accountId: 'designer' },
       services: { actions: { async execute(id: string, value: unknown) {
-        if (id === 'artifact.get') return { artifact: { artifactId: 'kit', revision, header: source, body: JSON.stringify(work) } };
+        if (id === 'artifact.get') return { artifact: { artifactId: 'kit', revision, header: source,
+          provenance: { projectKey: 'launch', projectSourceId: 'launch-widths' }, body: JSON.stringify(work) } };
+        if (id === 'projects.sources.read') return lostProject ? { ok: false, error: 'source_unavailable' } : { ok: true, source: { id: 'launch-widths' } };
         if (id !== 'artifact.create') throw new Error(id);
-        const { header } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
-        created.push(header);
+        const { filing } = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
+        created.push(filing);
         return { artifactId: 'copy', revision };
       } } },
     } as unknown as PluginAccountActionContext;
@@ -960,9 +1139,9 @@ describe('Design Fill', () => {
     const input = { ref: { artifactId: 'kit', serverId: 'home' }, revision, title: 'Copy', rows: [{ values: {} }] };
     await apply({ ...input, projectKey: 'launch' }, context);
     await apply({ ...input, projectKey: 'other' }, context);
-    expect(created[0]).toMatchObject({ projectKey: 'launch', projectSourceId: 'launch-widths' });
-    expect(created[1]).toMatchObject({ projectKey: 'other' });
-    expect(created[1]).not.toHaveProperty('projectSourceId');
+    lostProject = true;
+    await apply({ ...input, projectKey: 'launch' }, context);
+    expect(created).toEqual([{ projectKey: 'launch', projectSourceId: 'launch-widths' }, { projectKey: 'other' }, undefined]);
   });
 
   it.each(['file', 'paste'] as const)('Bulk: a phone row editor uses the replacement %s values', async source => {
@@ -1167,6 +1346,9 @@ describe('Design Fill', () => {
     Object.defineProperty(file, 'arrayBuffer', { value: () => read.promise });
     Object.defineProperty(picker!, 'files', { value: [file] });
     await act(async () => picker!.dispatchEvent(new Event('change', { bubbles: true })));
+    // Only the row whose picture is being read says so.
+    expect([...kit.host.querySelectorAll('.dcf-pick [role=status]')].map(status => [status.textContent, status.closest('.dcf-pick')!.contains(picker)]))
+      .toEqual([['Reading…', true]]);
     if (chrome === 'studio') await kit.press('Row 3 headline');
     const titleField = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 3 headline"]')!;
     await kit.type(titleField, 'Edited launch 3');
@@ -1227,6 +1409,140 @@ describe('Design Fill', () => {
     });
     expect(savedImages).toEqual(previewImages);
   });
+
+  it.each(['studio', 'touch'] as const)('Export (%s) shows and copies the filled design, and in Bulk the selected row', async chrome => {
+    const source = createFillTemplate();
+    source.assets = [];
+    source.parameters = source.parameters?.filter(parameter => parameter.kind !== 'image');
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string) {
+        if (id !== 'artifact.get') throw new Error(id);
+        return { artifact: { artifactId: 'kit', revision, body: JSON.stringify(source), header: { kind: source.kind, title: 'Launch kit' } } };
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const copied = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as Navigator, { clipboard: { writeText: copied } }));
+    const kit = await mountKit(chrome, work => Object.assign(work, source), { dispatch: (id, input) => {
+      if (id !== DESIGN_ACTION_IDS.exportCode) throw new Error(id);
+      return Promise.resolve(designExportActions[id].run(input, context));
+    } });
+    const openExport = async () => {
+      if (chrome === 'touch') await kit.press('More');
+      await kit.press('Export / Code');
+    };
+    const code = () => kit.host.querySelector('pre.dce-code')?.textContent ?? '';
+    const close = async () => {
+      if (chrome === 'touch') await kit.press('Close');
+      else await kit.press('Export / Code');
+    };
+
+    await kit.press('Fill');
+    await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Filled launch week');
+    await openExport();
+    await vi.waitFor(() => expect(code()).toContain('Filled launch week'));
+    expect(code()).not.toContain('Acme v0.3 is here');
+    await kit.press('Copy');
+    expect(copied.mock.lastCall?.[0]).toContain('Filled launch week');
+    // A Machine draws PDF pages from a saved design only.
+    await kit.press('Image');
+    expect([...kit.host.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('PDF');
+    await close();
+
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+      'headline,subhead\nFirst row,One\nSecond row,Two\n,Three');
+    await kit.press('Use rows');
+    await kit.press('Slide 2');
+    await openExport();
+    await vi.waitFor(() => expect(code()).toContain('Second row'));
+    await kit.press('Copy');
+    expect(copied.mock.lastCall?.[0]).toContain('Second row');
+    expect(copied.mock.lastCall?.[0]).not.toContain('First row');
+    await close();
+    await kit.press('Slide 3');
+    if (chrome === 'touch') await kit.press('More');
+    expect([...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Export / Code')?.disabled).toBe(true);
+    expect(kit.applied).toEqual([]);
+  });
+
+  it.each(['checks', 'image saved', 'image refused', 'different options', 'different row'] as const)(
+    'reports filled Export results for the originating preview (%s)', async scenario => {
+      const source = createFillTemplate();
+      const runChecks = scenario === 'checks';
+      const refused = scenario === 'image refused';
+      const stale = scenario === 'different row' || scenario === 'different options';
+      const rendered = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      onTestFinished(finish.resolve);
+      const effects: DesignRenderEffects = {
+        requesterAccountId: 'designer', signal: new AbortController().signal,
+        reverse: async () => { throw new Error('Use the filled preview.'); },
+        open: async () => ({ artifact: { artifactId: 'kit', header: { kind: source.kind }, revision, body: JSON.stringify(source) } }),
+        openRepo: async () => { throw new Error('Use the exact Artifact revision.'); },
+        render: async ([frame]) => {
+          rendered.resolve();
+          await finish.promise;
+          if (frame?.operation.kind === 'lint/geometry') return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [
+            { nodeId: 'picture', bounds: { x: 30, y: 30, width: 60, height: 60 }, missingAlt: true },
+          ] }] };
+          if (frame && 'rasterExpression' in frame) {
+            expect(frame.rasterExpression).toContain('First row');
+            return { ok: true, observations: [{ kind: 'screenshot', pngBase64: INLINE_HERO }] };
+          }
+          throw new Error('Use the PNG renderer.');
+        },
+        persist: async () => {
+          if (refused) throw new PluginError({ code: 'permission_denied', message: 'Image storage refused the capture.' });
+          return { artifactRef: { serverId: 'home', artifactId: 'capture', revision },
+            digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' };
+        },
+      };
+      const kit = await mountKit('studio', work => {
+        work.parameters = work.parameters?.filter(parameter => parameter.kind !== 'image');
+        work.assets = [];
+        work.frames.og!.layerTree = importDesignHtml(
+          '<h1 data-design-param="headline">Launch</h1><img data-node-id="picture">', { repo: { issue: () => {}, frameStyles: () => {} } },
+        );
+        Object.assign(source, work);
+      }, { dispatch: (id, value) => {
+        if (id === DESIGN_ACTION_IDS.lint || id === DESIGN_ACTION_IDS.screenshot) return runDesignRenderAction(id, value, effects);
+        throw new Error(id);
+      } });
+      await kit.press('Fill');
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+        'headline,subhead\nFirst row,One\nSecond row,Two');
+      await kit.press('Use rows');
+      await kit.press('Export / Code');
+      await kit.press('Image');
+      await kit.press(runChecks ? 'Run checks' : 'Save as image');
+      await rendered.promise;
+      if (scenario === 'different row') await kit.press('Slide 2');
+      if (scenario === 'different options') {
+        const scale = kit.host.querySelector<HTMLButtonElement>('[aria-label="Image scale"] button[aria-checked="false"]')!;
+        await act(async () => scale.click());
+        expect(scale.getAttribute('aria-checked')).toBe('true');
+      }
+      await act(async () => finish.resolve());
+      const message = runChecks ? 'Checks complete.' : refused ? 'Image storage refused the capture.' : 'Image saved to Artifacts.';
+      if (stale) {
+        const save = [...kit.host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Save as image');
+        expect(save?.disabled).toBe(false);
+        expect(kit.host.textContent).not.toContain(message);
+      } else {
+        expect(kit.host.textContent).toContain(message);
+      }
+      if (runChecks) {
+        expect(kit.host.textContent).toContain('Check again');
+        expect(kit.host.textContent).toContain('Image needs non-empty alternative text.');
+      }
+      expect(kit.applied).toEqual([]);
+    },
+  );
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {
     const source = createFillTemplate();
@@ -1586,6 +1902,35 @@ describe('Design Fill', () => {
     }] }));
     expect(kit.host.textContent).toContain('1 design created');
     expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+  });
+
+  it('keeps a pending Social send and its refusal after reopening Fill', async () => {
+    const started = Promise.withResolvers<void>();
+    const capture = Promise.withResolvers<never>();
+    const kit = await mountKit('studio', undefined, {
+      social: true,
+      async dispatch(id) {
+        if (id === DESIGN_ACTION_IDS.lint) return { checks: { contrast: 'passed', safeZone: 'passed',
+          imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+        if (id === DESIGN_ACTION_IDS.screenshot) {
+          started.resolve();
+          return capture.promise;
+        }
+        throw new Error(id);
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Send to Social');
+    await started.promise;
+    await kit.press('Design');
+    await kit.press('Fill');
+    const send = () => [...kit.host.querySelectorAll('button')]
+      .find(button => ['Send to Social', 'Preparing formats…'].includes(button.textContent!.trim()));
+    expect.soft(send()?.disabled).toBe(true);
+    await act(async () => capture.reject(new Error('The Social capture failed.')));
+    expect(kit.host.querySelector('[role="alert"]')?.textContent ?? '').toContain('The Social capture failed.');
+    expect(send()?.disabled).toBe(false);
+    expect(kit.openSurface).not.toHaveBeenCalled();
   });
 
   it('refuses to send Fill descriptions from before a queued peer refresh', async () => {

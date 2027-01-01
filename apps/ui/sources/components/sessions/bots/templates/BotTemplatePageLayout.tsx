@@ -100,10 +100,12 @@ export function BotTemplatePinnedFooter(
 export function BotTemplateWhatItDoes({
   description,
 }: Readonly<{ description: string }>) {
+  // In a window the heads stand on the content edge itself, and so does this.
+  const contained = useContainedPageScope();
   if (!description.trim()) return null;
   return (
     <ItemGroup accessibilityLabel={t('botTemplates.whatItDoes')} surface="none">
-      <Text variant="reading" selectable style={styles.reading}>{description}</Text>
+      <Text variant="reading" selectable style={[styles.reading, contained ? styles.readingContained : null]}>{description}</Text>
     </ItemGroup>
   );
 }
@@ -213,4 +215,5 @@ const styles = StyleSheet.create((theme) => ({
   noteStacked: { alignItems: 'center' },
   ink: { color: theme.colors.text.primary },
   reading: { paddingHorizontal: HAPPIER_PAGE_METRICS.headingOpticalInsetPx, color: theme.colors.text.primary },
+  readingContained: { paddingHorizontal: 0 },
 }));

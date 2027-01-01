@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import * as z from 'zod/mini';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 
+import { InstalledRentalBrokerPinV1Schema } from '@happier-dev/protocol/machines/rentalBrokerPinV1';
+
 const SERVER_ID_SAFE_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 export function isServerIdFilesystemSafe(raw: string): boolean {
@@ -30,6 +32,7 @@ const MachineRegistrationSchema = z.object({
     accountMlDsa65PkByMachineId: z.optional(z.record(z.string(), z.string())),
     /** Ciphertext and Account proof for the one Run admitted at provisioning. */
     restrictedRunGrant: z.optional(z.unknown()),
+    rentalBroker: z.optional(InstalledRentalBrokerPinV1Schema),
 });
 export type MachineRegistration = z.infer<typeof MachineRegistrationSchema>;
 

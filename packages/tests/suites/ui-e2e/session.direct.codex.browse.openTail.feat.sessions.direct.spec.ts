@@ -44,10 +44,6 @@ test.describe('ui e2e: direct Codex sessions browse/open/tail', () => {
       EXPO_PUBLIC_HAPPY_SERVER_URL: server?.baseUrl ?? '',
       EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: `e2e-${run.runId}-codex`,
       HAPPIER_E2E_UI_WEB_MODE: process.env.HAPPIER_E2E_UI_WEB_MODE ?? 'export',
-      HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO:
-        process.env.HAPPIER_E2E_UI_WEB_EXPORT_FALLBACK_TO_METRO ?? '0',
-      HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS:
-        process.env.HAPPIER_E2E_UI_WEB_EXPORT_STARTUP_STALL_TIMEOUT_MS ?? '600000',
       HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS:
         process.env.HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS ?? uiWebExportSuiteTimeoutMs,
       HAPPIER_E2E_UI_WEB_EXPORT_HARD_TIMEOUT_MS:

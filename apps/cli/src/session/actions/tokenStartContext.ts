@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { readAccountEncryptionModeFromCurrentness } from '@/api/client/accountEncryptionMode';
 import { verifyExternalActionExecutionAuthorizationCurrent, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
@@ -18,6 +19,7 @@ export type TokenStartHost = Readonly<{
   /** This computer's own sign-in, which carries the start. */
   credentials: StoredCredentials;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
   /** The caller rejoins what it already started: that finishes normally, so Home isn't asked again. */
   started?: boolean;
   /** An Action asked for this background Run, so the token's rules were checked for exactly this call. */
@@ -56,11 +58,12 @@ export async function readEndedTokenRefusal(input: Readonly<{
   installation: NonNullable<TokenStartHost['installation']>;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<ActionExecuteFailure | null> {
   const { authorization, installation, serverHttpBaseUrl, signal } = input;
   const current = await verifyExternalActionExecutionAuthorizationCurrent({
     authorization, effectActionId: authorization.binding.actionId, target: authorization.binding.target,
-    ...installation, serverHttpBaseUrl, ...(signal ? { signal } : {}),
+    ...installation, serverHttpBaseUrl, homeReadConnection: input.homeReadConnection, ...(signal ? { signal } : {}),
   }).catch((error: unknown) => {
     if (error instanceof SignedHomeAuthorizationHttpError && error.code === 'invalid_token') return false;
     throw error;
@@ -101,14 +104,14 @@ export async function resolveTokenStartContext(
   const { signal, serverHttpBaseUrl, credentials } = host;
   const proven = host.workflowStep || host.workflowSessionAction || host.directBackgroundRun && binding.accountEncryptionMode === 'e2ee'
     && (readProvenLimitedApiToken(root) !== undefined || hasAdmittedRequesterApiTokenContentCustody(root));
-  if (!proven && await readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
-    ...(signal ? { signal } : {}) }) !== 'plain') {
+  if (!proven && await exchangeAfterHomeReconnect(host.homeReadConnection, signal, () => readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
+    ...(signal ? { signal } : {}) })) !== 'plain') {
     return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
       error: "API tokens can't work on an encrypted Account yet. Use Happier while signed in.",
       details: { reason: 'encrypted_account_not_supported' satisfies ApiTokenGrantDenialReasonV1 } };
   }
   const ended = await readEndedTokenRefusal({ authorization: root, installation: host.installation, serverHttpBaseUrl,
-    ...(signal ? { signal } : {}) });
+    homeReadConnection: host.homeReadConnection, ...(signal ? { signal } : {}) });
   if (ended) return ended;
   return { ok: true, context: withoutToken(context) };
 }

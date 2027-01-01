@@ -15,11 +15,10 @@ const { resolveVoiceCompactLine, resolveVoicePresenceCaption } =
 const base = { live: true, muted: false, captionLabel: '' } as const;
 
 describe('Voice presence captions for a bound Session target', () => {
-  it('keeps ending ahead of mute, Session attention and the previous transcript', () => {
-    const voice = { ...base, surfaceState: 'ending', muted: true, statusCell: 'needs_you' } as const;
+  it('leaves ending to the status word, ahead of mute, Session attention and the previous transcript', () => {
+    const voice = { ...base, surfaceState: 'ending', statusWord: t('voiceAssistant.ending'), muted: true, statusCell: 'needs_you' } as const;
     expect(resolveVoicePresenceCaption(voice)).toBe(t('voiceAssistant.ending'));
-    expect(resolveVoiceCompactLine(voice, 'Earlier reply', 'Release captain'))
-      .toEqual({ kind: 'caption', text: t('voiceAssistant.ending') });
+    expect(resolveVoiceCompactLine(voice, 'Earlier reply', 'Release captain')).toBeNull();
   });
   it('says that the Home cannot be reached for as long as a call waits for it', () => {
     const voice = { ...base, surfaceState: 'connecting', homeUnreachable: "Can't reach Studio" } as const;

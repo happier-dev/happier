@@ -42,7 +42,7 @@ import * as persistence from '@/persistence';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { formatSavedSecretCatalogFingerprintV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 function controlAdapter(overrides: Partial<BrowserDaemonControlAdapter> = {}): BrowserDaemonControlAdapter {
@@ -216,7 +216,7 @@ const confidentialRequest: BrowserAutomationSecretFillRequestV1 = {
 
 function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') {
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
-  const state = { generation: 3, documentId: 'document', origin: 'https://example.test', fieldId: 41,
+  const state = { generation: 3, loadingState: 'ready' as 'idle' | 'loading' | 'ready' | 'failed', documentId: 'document', origin: 'https://example.test', fieldId: 41,
     focused: true, allowFocus: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
     empty: false, originalConnected: true, duplicateField: false, duplicateSubmit: false,
     beforeCommand: (_method: string, _params?: Record<string, unknown>) => {} };
@@ -314,7 +314,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
   const contextCapture: BrowserSidecarContextCaptureSurface = { ...surface,
     subscribeCdpEvents: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     resolvePageHandle: () => state.viewOpen ? HANDLE : null,
-    getNavigationState: () => ({ navigationGeneration: state.generation, loadingState: 'ready', canGoBack: false, canGoForward: false }) };
+    getNavigationState: () => ({ navigationGeneration: state.generation, loadingState: state.loadingState, canGoBack: false, canGoForward: false }) };
   // Malformed source facts are a boundary fixture, not a widening of the production carrier type.
   if (nativeObservation) Object.defineProperty(contextCapture, 'resolveNativeObservation', {
     value: (requestedView: typeof view) => requestedView?.browserSessionId === view.browserSessionId
@@ -380,6 +380,7 @@ type FakeBridgeElement = Readonly<{
   hasAttribute(name: string): boolean;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
   getClientRects(): readonly Readonly<{ left: number; top: number; width: number; height: number }>[];
+  contains(element: FakeBridgeElement | null): boolean;
   scrollIntoView(): void;
   focus(): void;
 }>;
@@ -410,6 +411,9 @@ function bridgeElement(input: Readonly<{
     getClientRects() {
       return [input.rect];
     },
+    contains(element) {
+      return this === element || this.children.some(child => child.contains(element));
+    },
     scrollIntoView() {
       return undefined;
     },
@@ -432,7 +436,15 @@ function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ 
   }
   const getComputedStyle = () => ({ visibility: 'visible', getPropertyValue: () => 'none' });
   return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', 'HTMLSelectElement', `return ${expression};`)(
-    documentValue, getComputedStyle, { getComputedStyle }, PageElement, PageElement, PageSelectElement,
+    {
+      ...documentValue,
+      elementFromPoint(x: number, y: number) {
+        return [...documentValue.querySelectorAll('*')].reverse().find(element => {
+          const { left, top, width, height } = element.getBoundingClientRect();
+          return x >= left && x < left + width && y >= top && y < top + height;
+        }) ?? null;
+      },
+    }, getComputedStyle, { getComputedStyle }, PageElement, PageElement, PageSelectElement,
   );
 }
 
@@ -448,9 +460,9 @@ function cdpEvaluateValue(value: unknown): Readonly<{ result: { type: string; va
 function createLocatorBridgeDocument() {
   const rect = { left: 20, top: 14, width: 40, height: 20 };
   const save = bridgeElement({ tagName: 'button', textContent: 'Save', attributes: { id: 'save' }, rect });
-  const next = bridgeElement({ tagName: 'a', textContent: 'Continue', rect });
+  const next = bridgeElement({ tagName: 'a', textContent: 'Continue', rect: { ...rect, left: 80 } });
   const email = bridgeElement({ tagName: 'input', textContent: '',
-    attributes: { 'data-testid': 'email-field', 'aria-label': 'Email' }, rect });
+    attributes: { 'data-testid': 'email-field', 'aria-label': 'Email' }, rect: { ...rect, left: 140 } });
   return {
     querySelectorAll(selector: string) {
       return selector === '*' ? [save, next, email]
@@ -529,7 +541,10 @@ describe('control adapter automation transport bridge', () => {
 
   it.each(['type', 'focus'] as const)('refuses %s when the requested element cannot take focus', async actionKind => {
     const previous = bridgeElement({ tagName: 'input', textContent: '', rect: { left: 0, top: 0, width: 80, height: 20 } });
-    const target = bridgeElement({ tagName: 'input', textContent: '', rect: { left: 100, top: 0, width: 80, height: 20 } });
+    const target = {
+      ...bridgeElement({ tagName: 'input', textContent: '', rect: { left: 100, top: 0, width: 80, height: 20 } }),
+      type: 'text', matches: () => false, closest: () => null,
+    };
     const documentValue = { activeElement: previous, querySelector: () => target, querySelectorAll: () => [target] };
     let inserted = '';
     const boundary = await inputSettlementBoundary(expression => evaluateBridgeExpression(expression, documentValue), (method, params) => {
@@ -906,7 +921,7 @@ describe('control adapter automation transport bridge', () => {
     const value = 'fixture-acquired-material';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.fixture`;
     const signedIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const row = (revision: number, material: string) => homeSavedSecretFixture({ resourceId: 'personal', name: 'Password', value: material, revision });
     let homeMaterials = row(1, value).materials;
     // The Home answers with the row as it is at that moment; encrypted rows are covered by confidentialSecretFill.test.ts.
@@ -1025,6 +1040,25 @@ describe('control adapter automation transport bridge', () => {
     expect(await bridge.readFocusedCredentialTarget?.(view)).toEqual(expected);
     state.stableLocator = '';
     expect(await bridge.readFocusedCredentialTarget?.(view)).toBeUndefined();
+  });
+
+  it('names and fills a field of an installed browser, which reports no loading state, but not of a loading page', async () => {
+    const { bridge, state } = confidentialBoundary();
+    state.loadingState = 'idle';
+    expect(await bridge.readFocusedCredentialTarget?.(view)).toMatchObject({ documentId: 'document', field: confidentialRequest.field });
+    const target = await bridge.prepareConfidentialFill?.(confidentialRequest);
+    if (!target || 'status' in target) throw new Error('Expected supported confidential target');
+    expect(await target.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'filled', code: 'filled' });
+    await target.finish();
+
+    const loading = confidentialBoundary();
+    loading.state.loadingState = 'loading';
+    expect(await loading.bridge.readFocusedCredentialTarget?.(view)).toBeUndefined();
+    const refused = await loading.bridge.prepareConfidentialFill?.(confidentialRequest);
+    if (!refused || 'status' in refused) throw new Error('Expected supported confidential target');
+    expect(await refused.fill(new TextEncoder().encode('fixture-credential-unique'))).toEqual({ status: 'refused', code: 'target_changed' });
+    expect(loading.state.inserted).toBe(false);
+    await refused.finish();
   });
 
   it('keeps observation unsafe across clearing, navigation, raw destruction events and generic retirement', async () => {
@@ -1307,10 +1341,16 @@ describe('control adapter automation transport bridge', () => {
     expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 80, buttons: 0 });
     expect(await pointer('down', 30)).toEqual({ ok: true });
     refuseRelease = true;
+    expect(await pointer('move', 60)).toEqual({ ok: true });
+    expect(await bridge.dispatchInputCommand?.({ ...view, actionKind: 'drag', navigationGeneration: 0, deadlineMs: 0,
+      payload: { phase: 'move', x: 90, y: 100 } })).toEqual({
+      ok: false, errorCode: 'timed_out', interruptionCompletion: 'uncertain',
+    });
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 60, buttons: 0 });
     await expect(bridge.releaseInput?.(view)).rejects.toThrow('release failed');
     refuseRelease = false;
     await bridge.releaseInput?.(view);
-    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 30, buttons: 0 });
+    expect(calls.at(-1)?.params).toMatchObject({ type: 'mouseReleased', x: 60, buttons: 0 });
     adapter.dispose();
   });
   it('auto-dismisses navigation dialogs for the whole adapter operation', async () => {
@@ -1774,6 +1814,31 @@ describe('control adapter automation transport bridge', () => {
     expect(result).toMatchObject({ status: 'canceled', interruptionCompletion: 'stopped' });
     expect(calls.some((call) => call.method === 'Input.insertText')).toBe(false);
   });
+  it('says a click is done when the page had taken it before a person took over', async () => {
+    const letGo = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { surface } = fakeContextCapture((method, params) => {
+      if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 10, y: 10 });
+      if (params?.type === 'mouseReleased') {
+        letGo.resolve();
+        return release.promise;
+      }
+      return {};
+    });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    const pending = service.execute({ v: 1, ...view, automationRequestId: 'taken', actionKind: 'click', navigationGeneration: 0, timeoutMs: 5000,
+      requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent_1' }, payload: { selector: '#save' },
+    });
+    await letGo.promise;
+    const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
+    release.resolve();
+    expect(await pending).toMatchObject({ status: 'succeeded', resultSummary: { interruptionCause: 'human_interrupted' } });
+    expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+    expect(service.getTimeline(view).entries.at(-1)).toMatchObject({ status: 'succeeded' });
+    expect(service.getStatus(view).controller).toBe('human');
+  });
   it('reports takeover with uncertain completion when Chromium cannot confirm held-input release', async () => {
     const pressed = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -1949,6 +2014,73 @@ describe('control adapter automation transport bridge', () => {
     expect(data.elements?.[0]?.rect).toMatchObject({ x: 10, y: 20, width: 80, height: 30 });
     expect(data.elements?.[1]?.selector).toBe('[data-testid="email"]');
     expect(calls.some((c) => c.method === 'Runtime.evaluate')).toBe(true);
+  });
+
+  it('skips Page.captureScreenshot and media persistence for semanticSnapshot while keeping them for snapshot', async () => {
+    const elements = [
+      { role: 'button', name: 'Save', tag: 'button', selector: '#save', rect: { x: 10, y: 20, width: 80, height: 30 } },
+    ];
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method === 'Page.captureScreenshot') return { data: Buffer.from('fake-png').toString('base64') };
+      if (method === 'Runtime.evaluate') {
+        const expression = typeof params?.expression === 'string' ? params.expression : '';
+        if (expression === browserContextSensitiveFieldsExpression) return cdpEvaluateValue(false);
+        if (expression.includes('innerText')) return cdpEvaluateValue('Public form');
+        return { result: { type: 'object', value: elements } };
+      }
+      return {};
+    });
+    const writeMedia = vi.fn(async () => ({
+      ok: true as const,
+      media: {
+        mediaId: 'media_snap_1',
+        mediaKind: 'image' as const,
+        width: 1024,
+        height: 768,
+        sizeBytes: 2048,
+      },
+    }));
+    const routes = createBrowserContextRoutes({
+      ownerAccountId: 'owner',
+      resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+      source: createCdpBrowserContextSource({
+        transport: surface.transport,
+        resolveView: surface.resolvePageHandle,
+        screenshotMediaWriter: { write: writeMedia },
+      }),
+    });
+    const transport = createControlAdapterAutomationTransport({
+      adapter: controlAdapter(),
+      contextCapture: surface,
+      browserContext: routes,
+    });
+
+    const semantic = await transport.dispatchPageQuery({
+      ...view,
+      actionKind: 'semanticSnapshot',
+      navigationGeneration: 1,
+      payload: {},
+    });
+    expect(semantic.ok).toBe(true);
+    if (!semantic.ok) return;
+    expect(semantic.data).toMatchObject({ visibleText: 'Public form' });
+    expect((semantic.data as { elements?: unknown[] }).elements).toHaveLength(1);
+    expect(semantic.data).not.toHaveProperty('media');
+    expect(calls.filter((c) => c.method === 'Page.captureScreenshot')).toHaveLength(0);
+    expect(writeMedia).toHaveBeenCalledTimes(0);
+
+    // Negative control: full snapshot still captures the screenshot and persists media.
+    const full = await transport.dispatchPageQuery({
+      ...view,
+      actionKind: 'snapshot',
+      navigationGeneration: 1,
+      payload: {},
+    });
+    expect(full.ok).toBe(true);
+    if (!full.ok) return;
+    expect(calls.filter((c) => c.method === 'Page.captureScreenshot')).toHaveLength(1);
+    expect(writeMedia).toHaveBeenCalledTimes(1);
+    expect(full.data).toHaveProperty('media');
   });
 
   it.each([
@@ -2198,7 +2330,7 @@ describe('control adapter automation transport bridge', () => {
     { tagName: 'div', textContent: 'typed-secret', attributes: { contenteditable: 'true' }, selector: '#submit', label: undefined },
   ])('dispatches a click to CDP Input.dispatchMouseEvent at the resolved element center ($tagName, $selector)', async ({ tagName, textContent, innerText, attributes, selector, label }) => {
     const element = bridgeElement({ tagName, textContent, innerText, attributes, rect: { left: 40, top: 20, width: 40, height: 40 } });
-    const documentValue = { querySelector: () => element, querySelectorAll: () => [element] };
+    const documentValue = { querySelector: () => element, querySelectorAll: () => [element], elementFromPoint: () => element };
     const targets: unknown[] = [];
     const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') {
@@ -2256,6 +2388,86 @@ describe('control adapter automation transport bridge', () => {
     }
   });
 
+  it.each(['hover', 'scroll', 'drag'] as const)('uses only rendered selector targets for %s', async (actionKind) => {
+    const hidden = bridgeElement({ tagName: 'div', textContent: '', rect: { left: 10, top: 10, width: 0, height: 0 } });
+    const offscreenRect = { left: 40, top: 900, width: 20, height: 20 };
+    const offscreen = {
+      ...bridgeElement({ tagName: 'div', textContent: '', rect: offscreenRect }),
+      scrollIntoView() { offscreenRect.top = 10; },
+    };
+    const destination = bridgeElement({ tagName: 'div', textContent: '', rect: { left: 70, top: 40, width: 20, height: 20 } });
+    let matches = [hidden];
+    const documentValue = { querySelectorAll: (selector: string) => selector === '#destination' ? [destination] : matches };
+    const { surface, calls } = fakeContextCapture((method, params) => method === 'Runtime.evaluate'
+      ? cdpEvaluateValue(evaluateBridgeExpression(String(params?.expression), documentValue)) : {});
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+    const execute = (elements: FakeBridgeElement[]) => {
+      matches = elements;
+      calls.length = 0;
+      return transport.dispatchInputCommand?.({
+        ...view, actionKind, navigationGeneration: 1,
+        payload: actionKind === 'drag' ? { from: '.match', to: '#destination' } : { selector: '.match', deltaY: 28 },
+      });
+    };
+
+    expect.soft(await execute([hidden])).toEqual({ ok: false, errorCode: 'selector_not_found' });
+    expect.soft(calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toEqual([]);
+    expect(await execute([hidden, offscreen])).toEqual({ ok: true });
+    expect(calls.find(call => call.method === 'Input.dispatchMouseEvent')?.params).toMatchObject({ x: 50, y: 20 });
+    expect(await execute([offscreen, destination])).toEqual({ ok: false, errorCode: 'selector_ambiguous' });
+    expect(calls.filter(call => call.method === 'Input.dispatchMouseEvent')).toEqual([]);
+  });
+
+  it('sets only a unique file field even when selector matches include hidden and non-file elements', async () => {
+    const hiddenRect = { left: 0, top: 0, width: 0, height: 0 };
+    const decoy = bridgeElement({ tagName: 'button', textContent: 'Pick', rect: { left: 0, top: 0, width: 30, height: 20 } });
+    const hidden = { ...bridgeElement({ tagName: 'input', textContent: '', rect: hiddenRect }), type: 'file' };
+    const visible = { ...bridgeElement({ tagName: 'input', textContent: '', rect: { ...hiddenRect, width: 30, height: 20 } }), type: 'file' };
+    let matches: FakeBridgeElement[] = [];
+    const documentValue = { querySelectorAll: () => matches };
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method === 'Runtime.callFunctionOn') {
+        const node = params?.objectId === 'visible-file' ? visible : hidden;
+        const read = Function('innerWidth', 'innerHeight', `return (${params?.functionDeclaration});`)(200, 100);
+        return cdpEvaluateValue(read.call(node));
+      }
+      if (method !== 'Runtime.evaluate') return {};
+      const value = evaluateBridgeExpression(String(params?.expression), documentValue);
+      if (params?.returnByValue === false && (value === hidden || value === visible)) {
+        return { result: { objectId: value === hidden ? 'hidden-file' : 'visible-file' } };
+      }
+      return cdpEvaluateValue(value);
+    });
+    const stageUpload = vi.fn(async () => ['/staging/example.txt']);
+    const transport = createControlAdapterAutomationTransport({
+      adapter: controlAdapter(),
+      contextCapture: {
+        ...surface,
+        interactions: { stageUpload, getState: () => null, subscribe: () => () => {}, execute: async () => ({ ok: false, errorCode: 'unsupported_action' }), dispose: async () => {} },
+      },
+    });
+    const activeTargets: unknown[] = [];
+    const execute = (elements: FakeBridgeElement[]) => {
+      matches = elements;
+      return transport.dispatchInputCommand?.({
+        ...view, actionKind: 'upload', navigationGeneration: 1,
+        payload: { selector: '.match', files: [{ name: 'example.txt', text: 'sample' }] },
+        onActiveTarget: target => activeTargets.push(target),
+      });
+    };
+    const assignments = () => calls.filter(call => call.method === 'DOM.setFileInputFiles');
+
+    expect.soft(await execute([visible, { ...visible }])).toEqual({ ok: false, errorCode: 'selector_ambiguous' });
+    expect.soft(await execute([hidden, visible])).toEqual({ ok: false, errorCode: 'selector_ambiguous' });
+    expect.soft(stageUpload).not.toHaveBeenCalled();
+    expect.soft(assignments()).toEqual([]);
+    expect(await execute([decoy, hidden])).toEqual({ ok: true, data: { fileCount: 1 } });
+    expect(assignments().at(-1)?.params).toEqual({ objectId: 'hidden-file', files: ['/staging/example.txt'] });
+    expect(activeTargets).toEqual([]);
+    expect(await execute([visible])).toEqual({ ok: true, data: { fileCount: 1 } });
+    expect(activeTargets).toEqual([{ x: 0.075, y: 0.1, width: 0.15, height: 0.2 }]);
+  });
+
   it('resolves semantic and CSS locators before dispatching input commands', async () => {
     const documentValue = createLocatorBridgeDocument();
     const { surface, calls } = fakeContextCapture((method, params) => {
@@ -2277,16 +2489,15 @@ describe('control adapter automation transport bridge', () => {
 
     const pressEvents = calls.filter((call) => call.method === 'Input.dispatchMouseEvent' && call.params?.type === 'mousePressed');
     expect(pressEvents).toHaveLength(4);
-    for (const event of pressEvents) {
-      expect(event.params).toMatchObject({ x: 40, y: 24, button: 'left' });
-    }
+    expect(pressEvents.map(event => event.params)).toMatchObject([40, 100, 160, 40]
+      .map(x => ({ x, y: 24, button: 'left' })));
   });
 
   it('inserts text via CDP Input.insertText for a type verb', async () => {
-    const { surface, calls } = fakeContextCapture((method) => {
-      if (method === 'Runtime.evaluate') {
-        return { result: { type: 'object', value: { x: 10, y: 10 } } };
-      }
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method === 'Runtime.evaluate') return params?.returnByValue === false
+        ? { result: { objectId: 'type-target' } } : cdpEvaluateValue({ x: 10, y: 10 });
+      if (method === 'Runtime.callFunctionOn') return cdpEvaluateValue(true);
       return {};
     });
     const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });

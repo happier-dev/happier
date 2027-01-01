@@ -19,7 +19,7 @@ const execute = promisify(execFile);
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const requesterAccount = { accountId: 'word-requester' };
 
-async function fixture(onCleanup: (callback: () => Promise<void>) => void, losesSectionNote: boolean, artifact = false) {
+async function fixture(onCleanup: (callback: () => Promise<void>) => void, losesSectionNote: boolean, artifact = false, above: readonly string[] = []) {
     const root = await mkdtemp(join(tmpdir(), 'happier-office-word-'));
     onCleanup(() => rm(root, { force: true, recursive: true }));
     const source = { kind: 'workspaceFile', workspaceId: 'word-project', machineId: 'word-machine', path: 'example.docx' } as const;
@@ -27,7 +27,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const xml = strFromU8(zip['word/document.xml']!);
     const paragraph = xml.match(/<w:p>.*?<\/w:p>/u)?.[0];
     if (!paragraph?.includes('Trial sentence ')) throw new Error('Word test fixture has changed');
-    const updated = xml.replace(paragraph, paragraph + paragraph).replaceAll(/<w:sectPrChange\b.*?<\/w:sectPrChange>/gu, '');
+    const updated = xml.replace(paragraph, above.join('') + paragraph + paragraph).replaceAll(/<w:sectPrChange\b.*?<\/w:sectPrChange>/gu, '');
     zip['word/document.xml'] = strToU8(updated.replace(/<w:sectPr w:rsidR=/u,
         '<w:p><w:ins w:id="99" w:author="Earlier"><w:r><w:t>tracked</w:t></w:r></w:ins></w:p><w:sectPr w:rsidR='));
     const original = losesSectionNote
@@ -37,7 +37,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     const documents = new Map<string, Uint8Array>();
     const originalText = losesSectionNote ? 'Duplicate before.' : 'Trial sentence before.';
     const replacement = originalText.replace('before', 'after');
-    const place = { format: 'docx', paragraph: 1, text: originalText } as const;
+    const place = { format: 'docx', paragraph: above.length + 1, text: originalText } as const;
     const address = { v: 1, source, sha256: digest(original), place, label: 'Second paragraph' } as const;
     const editions = new Map<number, Uint8Array>([[6, original]]);
     const headers = new Map<number, Record<string, unknown>>([[6, { title: 'Returned Word letter' }]]);
@@ -154,12 +154,14 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
     } as unknown as Partial<PluginServices>;
     const kit = await createPluginTestkit({ manifest, module: { activate }, services });
     onCleanup(() => kit.dispose());
-    const inspect = (edition: Omit<typeof address, 'source'> & { source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
-    const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
-        address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', place: edition.place, text: replacement }],
+    const inspect = (edition: Omit<typeof address, 'source' | 'sha256'> & { sha256?: string; source: typeof source | typeof artifactSource | (Omit<typeof artifactSource, 'revision'> & { revision: string }) } = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: edition }, { requesterAccount, surface: 'ui' });
+    const edit = (edition: Parameters<typeof inspect>[0] = address, forAgent = true, changeId?: string, place: object = {
+        format: 'docx', paragraphNumber: edition.place.paragraph + 1, text: edition.place.text, shownAs: { paragraph: edition.place.paragraph + 1 },
+    }) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+        address: edition, ...(changeId === undefined ? {} : { changeId }), operations: [{ kind: 'replaceText', text: replacement, place }],
     }, { requesterAccount, agentCaller: forAgent, surface: forAgent ? 'agent' : 'ui', sessionId: 'word-agent' });
     const review = (changeId: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount, surface: 'ui' });
-    const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation }, { requesterAccount, surface: 'ui' });
+    const follow = (changeId: string, operation: object) => kit.invokeAction(OFFICE_ACTION_IDS.settle, { changeId, operation }, { requesterAccount, surface: 'ui' });
     const reopenReview = (afterSha256: string, changeId?: string) => kit.invokeAction(OFFICE_ACTION_IDS.inspect,
         { source, observedSha256: afterSha256, ...(changeId ? { changeId } : {}) },
         { requesterAccount, surface: 'ui' });
@@ -172,7 +174,7 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         if (header) headers.set(head, header);
         return { ...artifactSource, revision: String(head) };
     }
-    return { address, inspect, edit, review, follow, original, originalText, replacement, addEdition,
+    return { address, inspect, edit, editAt: (place: object) => edit(address, true, undefined, place), review, follow, original, originalText, replacement, addEdition,
         artifactSource, editions, headers, loseNextUpdateReply() { loseUpdateReply = true; },
         reopen: (source: NonNullable<Parameters<typeof inspect>[0]>['source'], observedSha256: string) =>
             kit.invokeAction(OFFICE_ACTION_IDS.inspect, { source, observedSha256 }, { requesterAccount, surface: 'ui' }),
@@ -180,13 +182,34 @@ async function fixture(onCleanup: (callback: () => Promise<void>) => void, loses
         keptDirectory: join(root, 'office', digest(Buffer.from(requesterAccount.accountId))) };
 }
 
+test('gives the question the name the page has for a paragraph, and refuses a wrong or a missing one', async ({ onTestFinished }) => {
+    const paragraph = (text: string, style = '') => `<w:p>${style && `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>`}<w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const file = await fixture(onTestFinished, false, false, [
+        paragraph('We are an old house by the river.'), paragraph('Opening hours', 'Heading1'), paragraph('1 March 2027'), paragraph('We open on Tuesday.'),
+    ]);
+    const read = await file.inspect();
+    // The sixth of the file; below the heading the date doesn't count.
+    expect(read).toMatchObject({ kind: 'inspected', operationPlace: { format: 'docx', paragraphNumber: 6, text: file.originalText,
+        shownAs: { paragraph: 3, under: 'Opening hours' } } });
+    if (read.kind !== 'inspected' || read.operationPlace?.format !== 'docx') throw new Error('Expected the read paragraph');
+    const place = read.operationPlace;
+    await expect(file.editAt({ ...place, shownAs: { paragraph: 2, under: 'Opening hours' } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    await expect(file.editAt({ ...place, shownAs: { paragraph: 3 } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    // The same words stand twice, so a place without its name would leave the person guessing which one is meant.
+    const { shownAs: _, ...unnamed } = place;
+    await expect(file.editAt(unnamed)).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/name this paragraph the way the page does/u) });
+    expect(file.opened()).toEqual(file.original);
+    expect(await file.editAt(place)).toMatchObject({ kind: 'edited', change: {
+        changes: [{ place: file.address.place, before: file.originalText, after: file.replacement }] } });
+}, 30_000);
+
 test('inspects neighboring root paragraphs and edits the selected duplicate through the native engine', async ({ onTestFinished }) => {
     const file = await fixture(onTestFinished, false);
     const { originalText, replacement } = file;
     expect(await file.inspect()).toMatchObject({ kind: 'inspected', outline: [], paragraphs: [
         { paragraph: 0, text: originalText }, { paragraph: 1, text: originalText }, { paragraph: 2, text: '' },
-    ] });
-    await expect(file.edit({ ...file.address, place: { ...file.address.place, text: 'wrong edition' } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    ], operationPlace: { format: 'docx', paragraphNumber: 2, text: originalText } });
+    await expect(file.edit({ ...file.address, place: { ...file.address.place, text: 'wrong edition' } })).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/given as its present content/u) });
     expect(file.opened()).toEqual(file.original);
     const applied = await file.edit();
     expect(applied).toMatchObject({ kind: 'edited', change: {
@@ -209,6 +232,10 @@ test('inspects neighboring root paragraphs and edits the selected duplicate thro
     expect(await file.follow(reapplied.change.changeId, { kind: 'keep' })).toEqual({ kind: 'kept' });
     expect(digest(file.opened())).toBe(digest(kept));
     await expect(file.inspect()).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    const { sha256: _, ...unread } = file.address;
+    expect(await file.inspect(unread)).toMatchObject({
+        address: { sha256: digest(kept), place: { paragraph: 1, text: replacement } }, paragraphs: [{ text: originalText }, { text: replacement }, { text: '' }],
+    });
     expect(await file.inspect({ ...file.address, sha256: digest(kept), place: { ...file.address.place, text: replacement } }))
         .toMatchObject({ paragraphs: [{ paragraph: 0, text: originalText }, { paragraph: 1, text: replacement }, { paragraph: 2, text: '' }] });
     const id = reapplied.change.changeId;
@@ -301,7 +328,8 @@ test('edits the exact kept Word revision through the Artifact actions, and Undo 
     expect(await file.inspect(address)).toMatchObject({ kind: 'inspected', paragraphs: [
         { paragraph: 0, text: file.originalText }, { paragraph: 1, text: file.originalText }, { paragraph: 2, text: '' },
     ] });
-    await expect(file.edit({ ...address, sha256: '0'.repeat(64) })).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    await expect(file.edit({ ...address, sha256: '0'.repeat(64) })).rejects.toMatchObject({
+        code: 'STALE_TARGET', message: 'The file has changed since it was read, so it stays as it is.' });
     expect(file.editions.size).toBe(1);
     const edited = await file.edit(address);
     if (edited.kind !== 'edited') throw new Error('Expected the edited revision');

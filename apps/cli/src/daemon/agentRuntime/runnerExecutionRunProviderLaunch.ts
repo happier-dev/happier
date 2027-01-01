@@ -88,8 +88,11 @@ export function createRunnerExecutionRunProviderLaunchServices(input: Readonly<{
         if (sourceRefusal) throw changed(sourceRefusal);
         const preparation = await input.resolvePreparation(request);
         if (!preparation) throw changed('run_preparation_missing');
-        if (!preparation.accountSettingsSnapshot) throw changed('account_settings_snapshot_missing');
-        if (preparation.accountSettingsSnapshot.scopeKey !== request.expectedAccountSettingsScopeKey) throw changed('account_settings_snapshot_scope_mismatch');
+        // Only the tracked daemon can resolve a brokered preparation without Account settings.
+        if (request.expectedAccountSettingsScopeKey !== undefined) {
+            if (!preparation.accountSettingsSnapshot) throw changed('account_settings_snapshot_missing');
+            if (preparation.accountSettingsSnapshot.scopeKey !== request.expectedAccountSettingsScopeKey) throw changed('account_settings_snapshot_scope_mismatch');
+        }
         const refusal = readSourceRefusal(request) ?? await preparation.readCurrentnessRefusal();
         if (refusal) throw changed(refusal);
         return preparation;

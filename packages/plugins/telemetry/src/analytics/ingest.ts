@@ -102,11 +102,13 @@ export function createAnalyticsEventNormalizer(options?: Readonly<{ visitorSaltS
                 device: dimensions.device ?? (vital && isWebVitalDevice(properties?.device) ? properties.device : undefined),
                 actorId: event.actorId ?? pseudonym ?? null,
                 versionContext: event.versionContext?.map(entry => {
-                    if (entry.kind === 'flag') return entry;
-                    const { outcome, ...test } = entry;
+                    if (entry.kind === 'flag' && !entry.visitorId) return entry;
+                    const { outcome, ...scope } = entry;
+                    const reportedOutcome = event.name === '$version' ? outcome : undefined;
                     return {
-                        ...test,
-                        ...(event.name === '$version' && outcome !== undefined ? { outcome } : {}),
+                        ...scope,
+                        ...(entry.kind === 'flag' ? { outcome: reportedOutcome ?? 'assigned' as const }
+                            : reportedOutcome !== undefined ? { outcome: reportedOutcome } : {}),
                         // A browser pseudonym occupies actorId but was not supplied by the caller.
                         ...(event.actorId == null ? { anonymous: true } : {}),
                     };

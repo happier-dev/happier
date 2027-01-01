@@ -1,5 +1,5 @@
 import {
-    BrokerEntrySuccessV1Schema, HOME_BROKER_ENTRIES_PATH_V1, type BrokerScopedEntryV1, type BrokerScopedOwnerV1,
+    BrokerEntrySuccessV1Schema, BrokerScopedEntryWithSignerV1Schema, HOME_BROKER_ENTRIES_PATH_V1, type BrokerScopedEntryV1, type BrokerScopedOwnerV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerPermissionEnrollmentSuccessV1Schema, BrokerScopedPermissionV1Schema, computeBrokerPermissionDigestV1,
@@ -39,6 +39,20 @@ export async function readScopedBrokerEntryDigest(broker: BoundBroker, owner: Br
     }));
     if (!answer.success) return connectedAccountBrokerFailure('invalid_action_output');
     return answer.data.entryDigest;
+}
+
+/** Read the live replacement digest if this device holds the entry's signing key. */
+export async function readOwnedScopedBrokerReplacementDigest(broker: BoundBroker, authority: InstalledBrokerJobAuthority,
+    owner: BrokerScopedOwnerV1, entryDigest: string) {
+    const signingPublicKey = await withInstalledBrokerJobSigningSeed(authority, true,
+        async (_homeId, seed) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
+    if (!signingPublicKey) return connectedAccountBrokerFailure('broker_signer_unavailable');
+    const { homeId, brokerId } = broker.pin;
+    const answer = BrokerScopedEntryWithSignerV1Schema.safeParse(await broker.post(HOME_BROKER_ENTRIES_PATH_V1, {
+        read: { v: 1, homeId, brokerId, owner, entryDigest }, includeSigner: true,
+    }));
+    if (!answer.success) return connectedAccountBrokerFailure('invalid_action_output');
+    return answer.data.signingPublicKey === signingPublicKey ? answer.data.entryDigest : undefined;
 }
 
 /** Let the Home use exactly these Actions of the entry without another signature. */

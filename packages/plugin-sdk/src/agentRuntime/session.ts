@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type {
   AgentSessionCapabilitySupportLevel,
   AttachSessionMetadataV1,
@@ -14,10 +15,12 @@ import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPrefe
 export type { AgentSessionIdleCompactionPreferenceV1 } from './sessionProtocolTypes.js';
 
 import type { AgentSessionRuntimeEventV1 as ProtocolAgentSessionRuntimeEventV1, AgentSessionRuntimeRetryV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
+import type { AgentPermissionIntentV1 } from '../services/sessions.js';
 import type { JsonValue, PluginJsonSchema } from '../identity.js';
 import type { Disposable } from '../lifecycle.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import type { AgentSessionConversationRollbackControl, AgentSessionGoalControl, AgentSessionUsageLimitRecoveryControl } from './controls.js';
+import type { AgentExecutionRunConversationSendOptionsV1 } from './executionRun.js';
 import type { AgentSessionModelOption } from './context.js';
 import type { AgentExternalSessionSource } from '../externalSessions.js';
 
@@ -297,6 +300,16 @@ export type AgentSessionRuntimeEvent =
       emittedAtMs: number;
       turnId: string;
       agentTurnId?: string;
+      kind: 'turn-permission-observed';
+      runningPermissionMode: AgentPermissionIntentV1;
+      selectedPermissionMode: AgentPermissionIntentV1;
+    }>
+  | Readonly<{
+      sequence: number;
+      sessionId: string;
+      emittedAtMs: number;
+      turnId: string;
+      agentTurnId?: string;
       kind: 'turn-progress';
       /** Correlated nonterminal retry evidence; omission denotes real progress. */
       retry?: Readonly<AgentSessionRuntimeRetryV1>;
@@ -320,6 +333,8 @@ export type AgentSessionRuntimeEvent =
       turnId: string;
       agentTurnId?: string;
       kind: 'turn-complete';
+      /** Exact foreground answers left open when the provider accepted another input. */
+      interruptedAnswerMessageIds?: string[];
       /** Native terminal evidence that generation reached the provider's limit. */
       lengthStop?: PluginDiagnosticData;
     }>
@@ -728,7 +743,7 @@ export type AgentSessionConfigurationSnapshot = Readonly<{
   }>;
   permissionIntent: TimestampedAgentValue<AgentPermissionIntent | null>;
   /** Host-resolved role restriction. An Agent that cannot enforce deny must refuse before effects. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   /** Resolved native sandbox choice, independent of permission intent and approval policy. */
   nativeSandbox?: 'on' | 'off';
   options: Readonly<Record<string, TimestampedAgentValue<AgentConfigurationScalar>>>;
@@ -769,9 +784,10 @@ export type AgentSessionOpenRequest =
     /** Conversation carriers omit project instructions and automatic skill catalogs.
      * Advisory prompt delivery only; omission preserves the Agent's coding defaults. */
     promptProfile?: 'conversation';
-    /** Happier's own small text task (a title, a commit message). Its empty tool list asks for
-     * plain text; it is no limit that a person set. Omission keeps the list a limit to enforce. */
-    backgroundTask?: true;
+    /** The host's own text task. The empty tool list requests plain text. Without the mark,
+     * providers must enforce the requested tool limit. True marks a short task whose native thread
+     * may be ephemeral; 'retained' keeps the normal conversation lifetime and continuation. */
+    backgroundTask?: true | 'retained';
     /** Machine-local arguments authored for this Session's native CLI. Treat values as private launch data. */
     nativeArgs?: readonly string[];
     launchEnvironment?: AgentLaunchEnvironment;
@@ -785,6 +801,8 @@ export type AgentSessionOpenRequest =
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
     idleCompaction?: AgentSessionIdleCompactionPreferenceV1;
     connectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
+    /** Host-applied model-source selection for a Run opened as a native Session conversation. */
+    runnerConnectedAccountPurposes?: readonly string[];
     mcpServers?: Readonly<Record<string, AgentSessionMcpLaunchConfig>>;
     /** Host-resolved startup failure policy; optional servers may be skipped. */
     mcpServersStrictMode?: boolean;
@@ -823,6 +841,9 @@ export type AgentSessionOpenRequest =
          * The provider must not publish an alternate resumed identity.
          */
         strictNativeResumeIdentity?: boolean;
+        /** The exact machine-local transcript source retained by the host for this native identity.
+         * An Agent may use it to qualify an eager missing-state refusal. */
+        retainedNativeTranscriptSource?: AgentExternalSessionSource;
         startupInstructions?: AgentSessionStartupInstructions;
       }>
     | Readonly<{
@@ -935,6 +956,8 @@ export interface AgentSessionRuntime extends Disposable {
   readonly unavailableSavedModel?: Readonly<{ requestedModelId: string; activeModelId: string }>;
   /** Settles a launch already started by open. The host awaits it before admitting a replacement. */
   awaitEagerStartup?(): Promise<void>;
+  /** Confirms that this resume failed because the Agent's persisted conversation is missing. */
+  confirmsMissingNativeState?(): Promise<boolean>;
   /**
    * Bounded Agent-owned runtime identity resolved while this Session opened.
    * The host publishes it through its canonical Session identity owner before
@@ -1060,7 +1083,8 @@ export interface AgentSessionRuntime extends Disposable {
   }>): Promise<void>;
   send(
     request: AgentSessionSendRequest,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Pick<AgentExecutionRunConversationSendOptionsV1, 'signal' | 'permissionIntent'>
+      & Readonly<{ followsSessionPolicy?: true }>,
   ): Promise<AgentSessionSendResult>;
   /** Targets an observed child tool invocation of this live Session. */
   controlNativeSubagent?(
@@ -1092,7 +1116,11 @@ export interface AgentSessionRuntime extends Disposable {
   ): Promise<AgentSessionCancelResult>;
   updateConfiguration?(
     request: AgentSessionConfigurationUpdate,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: Readonly<{
+      signal?: AbortSignal;
+      /** A live permission change may affect this admitted session-policy turn. */
+      activeSessionPolicyTurnId?: string;
+    }>,
   ): Promise<AgentSessionConfigurationResult>;
   compact?(
     request: AgentSessionCompactRequest,

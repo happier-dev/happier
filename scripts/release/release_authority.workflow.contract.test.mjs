@@ -182,7 +182,7 @@ test('standalone publisher credential-bearing shells receive untrusted values on
           key === 'GH_TOKEN'
           || key === 'GITHUB_TOKEN'
           || key.startsWith('APPLE_')
-          || key.startsWith('MINISIGN_')
+          || /^MINISIGN2?_/.test(key)
         ));
         if (credentialEnvKeys.length === 0) continue;
         const run = String(step.run);
@@ -219,7 +219,8 @@ test('Runner releases sign only in the trusted publication job', () => {
    assert.equal(build.environment, undefined);
    assert.equal(publish.environment, 'release-shared');
    assert.equal(publish.permissions.contents, 'read');
-   assert.ok(publish.steps.some(step => step.env?.MINISIGN_SECRET_KEY === '${{ secrets.MINISIGN_SECRET_KEY }}'));
+   assert.ok(publish.steps.some(step => step.env?.MINISIGN_SECRET_KEY === '${{ secrets.MINISIGN_SECRET_KEY }}'
+     && step.env?.MINISIGN2_SECRET_KEY === '${{ secrets.MINISIGN2_SECRET_KEY }}'));
  });
 
 test('every App token reachable from full or nightly release has exact repository and permission scope', () => {

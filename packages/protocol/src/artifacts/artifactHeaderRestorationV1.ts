@@ -16,6 +16,12 @@ import { retainStoredFields } from '../json/retainStoredFields.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactV1 } from '../activity/usageNoticeArtifactV1.js';
 import { readSkillBundleContentV1 } from '../prompts/library/promptBundleShapeV1.js';
 import { buildSkillListSummaryV1 } from '../prompts/library/skills/skillListSummaryV1.js';
+import { canWriteTeamBotTemplateDraftV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
+
+export function stripArtifactVersionDetailsFromHeaderV1(header: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const { returned: _returned, projectKey: _projectKey, projectSourceId: _projectSourceId, ...rest } = header;
+  return rest;
+}
 
 type ArtifactSharedWriteContextV1 = Readonly<{ current: ArtifactSharingResourceV1; shared: boolean }>;
 
@@ -30,7 +36,8 @@ function requireSharedContent(header: Readonly<Record<string, unknown>>, body: A
   if (!context?.shared) return;
   // The host supplies the actual audience and opened current resource. Checking its
   // kind as well as the candidate prevents retagging from bypassing content policy.
-  if (!canShareArtifactWriteContentV1(context.current, header, body)) {
+  if (!canShareArtifactWriteContentV1(context.current, header, body)
+    && !canWriteTeamBotTemplateDraftV1(context.current, header, body)) {
     throw Object.assign(new Error('artifact_shared_content_forbidden'), { code: 'artifact_shared_content_forbidden' });
   }
 }
@@ -38,6 +45,7 @@ function requireSharedContent(header: Readonly<Record<string, unknown>>, body: A
 /** Generic key-holding writes consume the same authored projections as typed writes and restore. */
 export function prepareArtifactHeaderForBodyV1(header: Readonly<Record<string, unknown>>, body: ArtifactBodyV1 | null,
   context?: ArtifactSharedWriteContextV1): Readonly<Record<string, unknown>> {
+  header = stripArtifactVersionDetailsFromHeaderV1(header);
   if (header.kind === CREW_ARTIFACT_KIND_V1) {
     const crew = readCrewArtifactV1({ header, body });
     if (!crew) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });
@@ -99,7 +107,7 @@ export function prepareArtifactHeaderForRevisionV1(input: Readonly<{
       current: { artifactId: input.artifactId, header: input.header }, shared: input.shared === true,
     });
   }
-  const { source: _source, ...publicHeader } = input.header;
+  const { source: _source, ...publicHeader } = stripArtifactVersionDetailsFromHeaderV1(input.header);
   input = { ...input, header: publicHeader };
   const kind = input.header.kind;
   if (kind === 'prompt_bundle.v2' && input.header.bundleSchemaId === 'skills.skill_md_v1') {

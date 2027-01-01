@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 /**
  * ProviderEnforcedPermissionHandler
  *
@@ -9,6 +10,8 @@
  */
 
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { resolvePermissionIntentFromMetadataSnapshot } from '@/agent/runtime/permissions/modeFromMetadata';
+import { hasWaitingSessionPlanOffer } from '../sessionPlanOfferState';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 
@@ -40,7 +43,9 @@ import { applyNativePermissionImmediateDecision, resolveNativePermissionImmediat
 
 import {
   readToolPermissionFacts,
+  readWorkspaceWriteToolCeiling,
   resolveImmediateToolPermission,
+  resolvePermissionModeAfterPlan,
   resolvePendingRunToolPermission,
   resolveSessionAnswer,
   sessionGrantCountsNow,
@@ -55,7 +60,7 @@ type HandlerOpts = Readonly<{
   getAccountSettings?: (() => AccountSettings | null) | null;
   readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
   getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
-  getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
+  getWorkspaceWrites?: (() => RoleWorkspaceWritesV1 | undefined) | null;
   getMcpToolContext?: (() => McpToolPolicyContext | null) | null;
   getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
   onAbortRequested?: (() => void | Promise<void>) | null;
@@ -215,7 +220,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const metadata = this.session.getMetadataSnapshot?.();
     const facts = readToolPermissionFacts({
       toolName, context, currentMode: this.currentPermissionMode, readMcpToolContext: this.getMcpToolContext,
-      sessionModeKind: resolveSessionModeKind(metadata),
+      sessionModeKind: hasWaitingSessionPlanOffer(this.session.getAgentStateSnapshot?.(), metadata) ? 'plan' : resolveSessionModeKind(metadata),
     });
     const askFirstModeVersion = facts.sessionModeKind === 'ask-first' && metadata
       ? readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt : undefined;
@@ -237,11 +242,13 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     context: ToolPermissionCallContext | undefined,
     facts: ReturnType<typeof readToolPermissionFacts>,
     acceptsListedToolApproval = false,
+    workspaceWriteToolCeiling?: ReturnType<typeof readWorkspaceWriteToolCeiling> | null,
   ): PermissionResult | null {
     const session = this.session;
     return resolveImmediateToolPermission({
-      toolName, toolInput: input, context, facts,
+      toolName, toolInput: input, context, facts, workspaceWriteToolCeiling,
       session: {
+        nativeSandboxOn: session.getMetadataSnapshot?.()?.nativeSandbox === 'on',
         readCallerSession: () => {
           const binding = session.getServerBinding?.();
           return binding ? { sessionId: session.sessionId, serverId: binding.serverId } : undefined;
@@ -285,8 +292,9 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   ): PermissionResult | null {
     if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
     // The preflight offer cannot answer an already pending prompt on a later mode change.
+    const writeCeiling = readWorkspaceWriteToolCeiling(toolName, input, facts, this.readWorkspaceWrites());
     const immediate = this.resolveImmediateDecision(toolName, input, context, facts,
-      context?.buildNativeChoices?.acceptsListedToolApproval);
+      context?.buildNativeChoices?.acceptsListedToolApproval, writeCeiling ?? null);
     if (immediate || facts.nativePlanExit || context?.requireExplicitApproval) return immediate;
 
     const { effective, mcpTool } = facts;
@@ -296,6 +304,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const sessionAnswer = resolveSessionAnswer({ toolName, toolInput: input, context, facts,
       recorded: this.getAllowedToolIdentifiersForOwner(owner, facts.askFirstModeVersion) });
     if (sessionAnswer) return sessionAnswer;
+    if (writeCeiling === 'ask') return null;
     if (mcpTool?.decision.approval !== 'ask'
       && (facts.sessionModeKind !== 'plan' || sessionGrantCountsNow(facts, toolName, input))
       && this.isAllowedBySessionToolPolicy(toolName, input)) {
@@ -372,11 +381,19 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       }
     }
 
-    const resolveCurrentPermissionDecision = (): PermissionResult => {
+    const resolveCurrentPermissionDecision = (carryModeAfterPlan?: boolean): PermissionResult => {
       const current = this.getImmediateDecision(toolCallId, toolName, input, options);
-      return current?.decision === 'denied' || current?.decision === 'abort'
-        ? current
-        : { decision: 'approved' };
+      if (current?.decision === 'denied' || current?.decision === 'abort') return current;
+      if (!carryModeAfterPlan) return { decision: 'approved' };
+
+      const metadata = this.session.getMetadataSnapshot?.();
+      const selected = resolvePermissionIntentFromMetadataSnapshot({ metadata });
+      const mode = selected && resolvePermissionModeAfterPlan({
+        context: options, currentMode: selected.intent, sessionModeKind: resolveSessionModeKind(metadata, undefined, 'after-plan'),
+        readConfinement: () => this.readSessionToolConfinement(toolName, input),
+        readWorkspaceWrites: () => this.readWorkspaceWrites(),
+      });
+      return { decision: 'approved', ...(mode ? { permissionModeAfterPlan: mode } : {}) };
     };
 
     // Respect user "don't ask again for session" choices captured via our permission UI.

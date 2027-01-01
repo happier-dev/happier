@@ -1,8 +1,6 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
-import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
-import sodium from 'libsodium-wrappers';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
@@ -76,7 +74,7 @@ const machineId = 'machine';
 const machineName = 'Development machine';
 const serverIdentityId = 'srv_services_rendered';
 let custodianAccountId = accountId;
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
 type Envelope = Pick<ExternalActionRequestEnvelopeV1, 'input' | 'requestId' | 'resourceContinuation'>;
 type Request = Parameters<NonNullable<HomeDomainAnswer['select']>>[1];
 const resourceWatches = new Map<string, SelectResourceWatchFixture>();
@@ -411,10 +409,9 @@ beforeEach(async () => {
     });
     serverId = await homes.addHome({ name: 'Services rendered', serverUrl: 'https://services-rendered.test',
         serverIdentityId, accountId, currentAccount: true, active: true, localServicesEnabled: true });
-    await sodium.ready;
-    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(23));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { activeAt: Date.now(),
-        isShared: false, installationId: 'installation', installationPublicKey: encodeBase64(installationKey.publicKey, 'base64') } });
+        isShared: false, installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url') } });
     const row = createPlainMachineRowFixture({ id: machineId, accountId, machine });
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({ body:
         await createMachineReadBatchResponseFixture(input, () => row).json() }) });
@@ -726,13 +723,12 @@ describe('MachineServicesTab rendered production wiring', () => {
     });
 
     async function shareWith(role: 'manage' | 'use') {
-        await sodium.ready;
         custodianAccountId = 'owner';
         const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), isShared: true,
             access: { role, resourceMode: 'plain', accessState: 'ready', custodian: { accountId: 'owner', displayName: 'Owner' } } });
-        const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(23));
+        const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'owner', machine }),
-            installationId: 'installation', installationPublicKey: encodeBase64(installationKey.publicKey, 'base64') };
+            installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url') };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({ body:
             await createMachineReadBatchResponseFixture(input, () => row).json() }) });
         await act(async () => storage.getState().applyMachines([machine], true, { sourceServerId: serverId }));
@@ -930,7 +926,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         const peerId = 'my-online-watcher';
         const serviceMachine = createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId, machine: {
             active: true, activeAt: Date.now(), installationId: 'installation',
-            installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         } });
         const subject = owner ? createPlainMachineRowFixture({ id: machineId, accountId, machine: serviceMachine })
             : createPlainSharedMachineRowFixture({ id: machineId, role: 'manage', custodianAccountId, machine: serviceMachine });

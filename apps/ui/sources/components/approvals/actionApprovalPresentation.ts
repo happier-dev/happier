@@ -1,3 +1,4 @@
+import { localizeContributedApproval, readContributedApprovalReview } from './contributedApprovalCopy';
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { MachineReachabilityConfigureResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
@@ -7,13 +8,14 @@ import { readUsageCoachReviewFacts } from '@happier-dev/protocol/usage/coach/coa
 import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
+import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isVoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
-import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/ui/actionPresentation';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, FRIENDS_REMOVE_ACTION_ID_V1, isWorkspaceSyncConflictResolveActionIdV1, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -31,6 +33,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/de
 import { CrewUpdateApprovalFactsSchema } from '@happier-dev/protocol/actions/specs/crews';
 import { DeploymentBackupRestoreConfirmInputV1Schema, DeploymentNativeSnapshotUnavailableV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import { presentFileEditorApproval } from './fileEditorApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -45,6 +48,7 @@ import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, res
 import { formatFieldChoice } from './approvalFieldValues';
 import { describeMachineAccessApproval, readMachineAccessApprovalLevel, type MachineAccessApprovalNames } from './machineAccessApproval';
 import { literalApprovalValue, readApprovalFieldLabel } from './approvalFieldRows';
+import { describeApprovalActionFields as describeReviewedActionFields } from './approvalFieldValues';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { getTranslationValue, t } from '@/text';
 import { describeRemovedAccountKey } from '@/components/account/removedAccountKey';
@@ -92,6 +96,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     status?: ApprovalRequest['status'];
     execution?: ApprovalRequest['execution'];
     preview?: unknown;
+    /** What a settled request still says about itself. */
+    settledReceiptV1?: StoredApprovalRequestV2['settledReceiptV1'];
     authoredTitle?: string | null;
     authoredSummary?: string | null;
     subject?: string | null;
@@ -115,6 +121,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     heldByProvider?: boolean;
     /** What a Restricted Workflow start sends to the shared computer, by name (`readWorkflowRunSignInPurposes`). */
     signInPurposes?: readonly string[];
+    /** Its Code steps whose tools that computer refuses, by name (`readStartCodeStepsWithTools`). */
+    codeStepsWithTools?: readonly string[];
     /** The provider being removed uses a saved key, which removing it leaves under Secrets. */
     providerKeyStays?: boolean;
 }>;
@@ -180,7 +188,7 @@ function readGovernanceSummaryFromInput(spec: ReturnType<typeof getActionSpec>, 
 
 export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unknown; status?: ApprovalRequest['status'];
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
-    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[];
+    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[]; codeStepsWithTools?: readonly string[];
     machineAccessNames?: MachineAccessApprovalNames }>;
 
 export function readCarriedApprovalSummary(preview: unknown): string | null {
@@ -208,7 +216,7 @@ export function readApprovalLead(request: Pick<ApprovalRequest, 'actionId' | 'ac
     const actionId = ActionIdSchema.safeParse(request.actionId);
     const paths = actionId.success ? getActionSpec(actionId.data).approvalPresentation?.leadInputPaths : undefined;
     if (!paths) return null;
-    const { rows } = describeApprovalActionFields(request);
+    const { rows } = describeReviewedActionFields(request);
     for (const path of paths) {
         const row = rows.find(candidate => candidate.path === path || path.startsWith(`${candidate.path}.`));
         if (row?.kind !== 'value' || row.technical || row.reference) continue;
@@ -239,6 +247,7 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
     const actionId = request ? ActionIdSchema.safeParse(request.actionId) : null;
     if (!request || !actionId?.success) return storedSummary;
     const presentationInput = { ...request, preview, subject, homeLayoutWidgets, gatewayDestination };
+    if (readContributedApprovalReview(presentationInput)) return presentActionApproval(presentationInput).summary;
     if (!storedSummary) {
         if (request.actionArgs == null && !request.execution?.ok) return null;
         const presentation = presentActionApproval(presentationInput);
@@ -293,7 +302,12 @@ export function readActionApprovalSubject(input: ActionApprovalPresentationInput
     if (serviceControl) return serviceControl;
     // A layout change may act on several widgets. Its title describes the change.
     if (input.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID) return undefined;
-    const references = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.flatMap(row => row.kind === 'value'
+    // A new Discussion doesn't exist yet, and those in it are not what it is about.
+    if (input.actionId === 'discussion.create') return undefined;
+    const { rows } = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs });
+    // A post that goes to several accounts is about none of them alone; Details names each.
+    if (rows.some(row => row.kind === 'value' && row.path === 'inputs.accounts' && (row.entries?.length ?? 0) > 1)) return undefined;
+    const references = rows.flatMap(row => row.kind === 'value'
         ? [...(row.reference ? [row.reference] : []), ...(row.entries?.flatMap(entry => entry.reference ? [entry.reference] : []) ?? [])]
         : []).filter(reference => reference.kind !== 'replacedDefaults' && !(reference.kind === 'approvalProfile' && reference.id === null)); // These name nothing.
     // The catalog row owns naming. The header only names the Action.
@@ -334,6 +348,10 @@ export function readActionApprovalConfirmLabel(actionId: string, preview: unknow
     if (parsed.data === 'session.pending.markHandled') return t('session.pendingMessages.actions.markHandled');
     if (parsed.data === 'session.pending.dismiss') return t('common.discard');
     if (parsed.data === 'session.pending.sendAsNew') return t('session.pendingMessages.actions.sendAgain');
+    const contributed = readContributedApprovalReview({ actionId, preview });
+    if (contributed?.confirmVerb !== undefined) return resolvePluginLocalizedStringV2Text(contributed.confirmVerb);
+    const fileEditor = presentFileEditorApproval({ actionId, preview });
+    if (fileEditor) return fileEditor.confirmLabel;
     const verb = getActionSpec(parsed.data).confirmVerb;
     return verb === undefined ? null : resolveActionConfirmVerb(verb);
 }
@@ -423,6 +441,7 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
     const directory = target.project?.directory ?? null;
     return [t('machineRequester.startsFromApp', { machine, directory: directory && (input.formatPath?.(directory) ?? directory) }), formatRequesterDisclosureCopy({
         owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), retention: 'run', machine, signInPurposes: input.signInPurposes,
+        codeStepsWithTools: input.codeStepsWithTools,
         signIn: readRequesterSignIn(known?.accessClass ?? effectiveAccessClass, 'run'),
     }).description].join('\n\n');
 }
@@ -457,6 +476,9 @@ export function readWorkspaceSyncConflictReview(input: Pick<ActionApprovalPresen
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
 }> {
+    const fileEditor = presentFileEditorApproval(input);
+    if (fileEditor) return { title: fileEditor.title, summary: fileEditor.summary, confirmLabel: fileEditor.confirmLabel,
+        ...(fileEditor.destructive ? { destructive: true } : {}) };
     const serviceControl = presentLocalServiceControlApproval({ actionId: input.actionId, actionArgs: input.actionArgs, subject: input.subject });
     const parsed = ActionIdSchema.safeParse(input.actionId);
     if (!parsed.success) {
@@ -465,13 +487,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     }
     const spec = getActionSpec(parsed.data);
     // A pressed contribution is named by its own declaration (title, verb), never the generic host Action.
-    const contributed = spec.id === 'action.invoke' ? readContributedActionReviewV1(input.preview) : null;
+    const contributed = readContributedApprovalReview(localizeContributedApproval(input, input.accountScope));
     if (contributed) {
         const verb = contributed.confirmVerb === undefined ? '' : resolvePluginLocalizedStringV2Text(contributed.confirmVerb).trim();
-        // Without a declared confirmation the description is all that says what the press does, so it stands here as the
-        // plugin's own words, whoever they were written for.
-        return { title: contributed.confirmation?.title ?? contributed.title, summary: contributed.confirmation?.body
-            ?? presentPluginActionApprovalDescription(contributed.description),
+        return { title: contributed.confirmation?.title ?? contributed.title,
+            summary: presentPluginActionApprovalDescription(contributed.confirmation?.body ?? contributed.description),
             confirmLabel: verb || (input.kind === 'confirmation' ? contributed.title : resolveActionConfirmVerb(undefined)),
             ...(contributed.destructive ? { destructive: true } : {}) };
     }
@@ -629,7 +649,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const providerSwitchTitle = typeof providerSwitch === 'boolean'
         ? t(providerSwitch ? 'settingsProvidersCollection.turnOnTitle' : 'settingsProvidersCollection.turnOffTitle') : null;
     const serviceShare = presentLocalServiceShareApproval(input);
-    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? providerSwitchTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? providerSwitchTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english || spec.id === 'execution.run.start' ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const scmRepository = readScmApprovalRepository(input.preview);
     const packageScript = readPackageScriptApprovalName(input.preview);
@@ -679,9 +699,13 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const savedStartSummary = spawnCredentialSuffix ? readRecord(input.preview).summary : undefined;
     const carriedSummary = input.authoredSummary?.trim()
         || (typeof savedStartSummary === 'string' ? savedStartSummary.trim() : undefined);
-    // Older signed Start previews carry these same typed facts in their sentence.
-    const authoredSummary = spawnCredentialSuffix && carriedSummary?.endsWith(spawnCredentialSuffix)
-        ? carriedSummary.slice(0, -spawnCredentialSuffix.length) : carriedSummary;
+    const projectVariableNotice = `\n\n${PROJECT_SETUP_VARIABLE_INHERITANCE_NOTICE_V1}`;
+    const restoresProjectVariables = spec.id === PROJECT_SETUP_SET_ACTION_ID_V1
+        && readCarriedApprovalSummary(input.preview)?.endsWith(projectVariableNotice);
+    // Older signed Start previews carry the same credential facts in their sentence.
+    const carriedSuffix = restoresProjectVariables ? projectVariableNotice : spawnCredentialSuffix;
+    const authoredSummary = carriedSuffix && carriedSummary?.endsWith(carriedSuffix)
+        ? carriedSummary.slice(0, -carriedSuffix.length) : carriedSummary;
     // An Action's declared description tells an agent how to call it; it is never the person's review copy,
     // even when a receiver carries it as its summary. The person reads `approvalPresentation.summary` and facts.
     const legacySettingsInstructions = usesPhrase && Object.hasOwn(SettingsDeclarationActionInputSchemasV1, spec.id)
@@ -760,8 +784,6 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         // Only the person's own review lists apps; an administrator gets one general sentence.
         : spec.id === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 && !erasure.success ? [t('homeGovernance.erasureOtherPersonDeployments')] : [];
     const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
-    const storeBilling = erasure.success && erasure.data.storeCancellations?.length
-        ? t('settingsAccount.storeCancellationBillingContinues') : null;
     const keyLoss = describeRemovedAccountKey(input.removedAccountKey ?? null);
     // Its question comes first, because an Inbox row shows one line; what else changes stays below it.
     const addressChange = spec.id === 'providers.connections.endpoint.set' ? readShownProviderAddressChangeV1(input.preview) : null;
@@ -820,8 +842,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         confirmLabel: usageConsentTitle ?? confirmLabel,
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary,
+            restoresProjectVariables ? t('actionConfirmations.restoreProjectVariableInheritance') : null,
             input.kind === 'confirmation' && spec.id === FRIENDS_REMOVE_ACTION_ID_V1 ? t('friends.directSharesStay') : null,
-            disclosure, storeBilling,
+            disclosure,
             // Each subject reads as one paragraph: what is shared, what the Team loses, what keeps running.
             shareLoss.join('\n'), teamComputerLoss.join('\n'), teamContentLoss.join('\n'), staysOutside.join('\n'), ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),

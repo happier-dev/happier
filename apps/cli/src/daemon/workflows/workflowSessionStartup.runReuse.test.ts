@@ -1124,12 +1124,41 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
       expectedRevision: 0,
       accountCurrentness: encryptionWitness,
     }));
-    expect(outcome).toEqual({ state: 'succeeded' });
+    expect(outcome).toMatchObject({ state: 'succeeded' });
     expect(createdSessions).toBe(2);
     const audience = sharedWith ? [{ kind: 'team', teamId: sharedWith }] : null;
     expect(sharedWithTeams).toEqual([audience, audience]);
     expect(censusCalls).toBe(0);
     expect(requestSpy).toHaveBeenCalledTimes(sharedWith ? 1 : 0);
+  });
+
+  it.each([
+    { name: 'starts all three Agent steps', rolesReadable: true, outcome: { sessionId: expect.any(String) } },
+    { name: 'starts none of three Agent steps when Home refuses the Roles', rolesReadable: false,
+      outcome: { code: 'target_unavailable', message: 'role_overrides_unavailable' } },
+  ])('$name that one Run begins at the same moment', async ({ rolesReadable, outcome }) => {
+    const credentials: persistence.StoredCredentials = {
+      token: makeToken('workflow-account-three-builds'), encryption: null, credentialProvenance: 'stored_session' };
+    const boundary = installHomeAndMachineBoundaries(credentials);
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, ...rest) => {
+      if (!rolesReadable && new URL(String(url)).pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 403, data: { error: 'forbidden' } };
+      return await get(url, ...rest);
+    });
+    const claim = new AbortController();
+    const runStartupScope = createWorkflowRunSessionStartupScope({ signal: claim.signal });
+    const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId: 'server-1', machineId: 'machine-1',
+      workDepth: 0, originRunId: 'workflow-run-three-builds', originSessionId: 'lead-session-three-builds', runStartupScope,
+      machineAdmissionTransport: async () => ({ status: 'accepted', localId: 'unused' }) });
+    try {
+      const builds = await runWithServerHttpBaseUrl('https://workflow-home.example', () => Promise.all([0, 1, 2].map(index => create({
+        selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        creationKey: `workflow:three-builds:${index}`, signal: claim.signal,
+      }).then(({ sessionId }) => ({ sessionId }), (error: { code?: unknown; message?: unknown }) => ({ code: error.code, message: error.message })))));
+      expect(builds).toEqual([outcome, outcome, outcome]);
+      expect(boundary.spawnedRequests).toHaveLength(rolesReadable ? 3 : 0);
+    } finally { runStartupScope.dispose(); }
   });
 
   it('omits the scoped savedSecretOperationContext proxy when credentials cannot read private session defaults (api_token + approvalProfileId) while keeping stored_session reuse intact (SECURITY-58 F1)', async () => {

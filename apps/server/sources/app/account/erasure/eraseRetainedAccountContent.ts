@@ -2,12 +2,13 @@ import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/pro
 import { listOwnedSavedSecretConnectedAccountRefsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountCredentialCustodiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readHostedCredentialRef, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
+import { projectManagedOneOffSetupIdentity } from '@/app/machines/managed/managedRows';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { updateRowsFromValuesInTx } from '@/storage/updateRowsFromValues';
 
-type RetainedMachine = Parameters<typeof readHostedCredentialRef>[0] & Readonly<{ id: string }>;
+type RetainedMachine = Parameters<typeof readHostedCredentialRef>[0] & Readonly<{ id: string; reviewedFacts: unknown }>;
 
 /** Remove the Account-owned data whose final FK cascade must wait for outside cleanup. */
 export async function eraseRetainedAccountContentInTx(
@@ -31,13 +32,23 @@ export async function eraseRetainedAccountContentInTx(
     const admissions = machines.flatMap(machine => {
         const admitted = readManagedAdmissionState(machine.admittedInput);
         const { agentStart, ...homeCreation } = admitted.homeCreation ?? {};
-        return agentStart === undefined ? [] : [{
-            where: { id: machine.id },
-            set: { admittedInput: JSON.stringify({ ...admitted, homeCreation }) },
-        }];
+        const computeInput = admitted.computeInput && projectManagedOneOffSetupIdentity(admitted.computeInput);
+        const source = machine.reviewedFacts;
+        let reviewedFacts: string | null | undefined;
+        if (source && typeof source === 'object' && !Array.isArray(source) && Object.hasOwn(source, 'setup')) {
+            const { setup: _setup, ...retained } = source as Record<string, unknown>;
+            reviewedFacts = Object.keys(retained).length ? JSON.stringify(retained) : null;
+        }
+        const set = {
+            ...(agentStart !== undefined || computeInput !== admitted.computeInput
+                ? { admittedInput: JSON.stringify({ ...admitted, ...(agentStart === undefined ? {} : { homeCreation }), computeInput }) }
+                : {}),
+            ...(reviewedFacts === undefined ? {} : { reviewedFacts }),
+        };
+        return Object.keys(set).length ? [{ where: { id: machine.id }, set }] : [];
     });
     if (admissions.length && !await updateRowsFromValuesInTx(tx, {
-        table: 'ManagedMachine', rows: admissions, setTypes: { admittedInput: 'jsonb' },
+        table: 'ManagedMachine', rows: admissions, setTypes: { admittedInput: 'jsonb', reviewedFacts: 'jsonb' },
     })) {
         throw new Error('Retained Managed Machine admission changed during Account erasure');
     }
@@ -47,7 +58,7 @@ export async function eraseRetainedAccountContentInTx(
         name: null, firstName: null, lastName: null, username: null, avatar: DbNull,
         settings: null, remoteAlertPolicy: DbNull, machineDriveReach: DbNull,
         encryptionOffStatement: null, deliveryMutes: null, preferredHomeServerIdentityId: null,
-        plainBrokerSigningPublicKey: null,
+        plainBrokerSigningPublicKey: null, brokerSignerChange: DbNull,
         pqSigningPublicKey: null, pqRecoveryRotationProofV1: DbNull, pqRecoveryHistoryCapsule: null,
         xWingContentPublicKey: null, pqEnrollmentIncumbentSignature: null, pqEnrollmentPossessionSignature: null,
         pqEnrollmentPredecessorInstallations: DbNull, customerReferralCode: null,
@@ -85,6 +96,7 @@ export async function eraseRetainedAccountContentInTx(
     }
     await tx.deploymentVersion.updateMany({ where: { createdByAccountId: accountId }, data: { createdByAccountId: null } });
     await tx.deploymentVersionHistory.updateMany({ where: { actorAccountId: accountId }, data: { actorAccountId: null } });
+    await tx.artifactRevisionAcceptance.deleteMany({ where: { artifact: owned } });
     await tx.artifactRevision.deleteMany({ where: { artifact: owned } });
     await tx.artifactDesignBuild.deleteMany({ where: { artifact: owned } });
     // These are now only the required FK parents of locators that remain.

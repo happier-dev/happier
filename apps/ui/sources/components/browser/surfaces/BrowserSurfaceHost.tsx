@@ -36,7 +36,6 @@ import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { applyBrowserControlEvent, refreshBrowserNativeViewCaptureCapabilities } from '@/sync/domains/browser/control/reducer';
 import { browserViewLifecycleEvent } from '@/sync/domains/browser/control/lifecycle';
 import { isManagedBrowserView } from '@/sync/domains/browser/control/commands';
-import { readChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
 import type { BrowserControlCommandEffect, BrowserControlState, BrowserControlViewState, BrowserViewLifecycleSignal, BrowserViewLifecycleTarget } from '@/sync/domains/browser/control';
 import { publishRegisteredBrowserViews, registerBrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { closeBrowserAnnotationView } from '@/sync/domains/browser/context/annotationDraft';
@@ -517,8 +516,11 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         const closedViews: Array<Readonly<{ view: Readonly<{ browserSessionId: string; viewId: string }>; closeTab: boolean }>> = [];
         const browserState = events.reduce((state, event) => {
             const next = applyBrowserControlEvent(state, event);
-            if (event.kind === 'viewClosed' && state.viewsById[event.viewId] && !next.viewsById[event.viewId]) {
-                closedViews.push({ view: state.viewsById[event.viewId]!, closeTab: event.reasonCode !== 'daemon_restarted' });
+            if (event.kind === 'viewClosed' && state.viewsById[event.viewId]) {
+                const restarted = event.reasonCode === 'daemon_restarted';
+                if (restarted || !next.viewsById[event.viewId]) {
+                    closedViews.push({ view: state.viewsById[event.viewId]!, closeTab: !restarted });
+                }
             }
             return next;
         }, current.browserState);
@@ -1060,10 +1062,11 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         targetChoice,
     ]);
 
-    const showingChrome = focusedView?.adapterKind === 'userBrowserExtension';
+    const viewTarget: BrowserTargetChoice | undefined = focusedView?.adapterKind === 'userBrowserExtension'
+        ? 'userBrowser' : hasManagedView ? 'managed' : undefined;
     const selectBrowserTarget = React.useCallback(async (choice: BrowserTargetChoice) => {
         if (focusedView) {
-            if (choice === 'userBrowser' && showingChrome && readChromeTabEnd(focusedView) === null) return;
+            if (choice === viewTarget && focusedView.adapterRefreshStatus !== 'error') return;
             // A Machine's preview belongs to its Service; only a page with its own address can move.
             const page = focusedView.target.kind === 'localServicePreview' ? null : resolveBrowserViewPageTarget(focusedView);
             if (!page) return;
@@ -1072,10 +1075,9 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
             if (!dispatch?.success || dispatch.data.status !== 'dispatched') return;
         }
         setTargetChoice(choice);
-    }, [focusedView, navigateCurrentTabInPlace, showingChrome]);
+    }, [focusedView, navigateCurrentTabInPlace, viewTarget]);
     // The page in view says which browser it is in; the last choice speaks only before a page is open.
-    const shownTarget: BrowserTargetChoice | undefined = showingChrome ? 'userBrowser'
-        : hasManagedView ? 'managed' : targetChoice;
+    const shownTarget = viewTarget ?? targetChoice;
     // A service's preview outside the managed Browser is shown by the person's own device: it is in neither.
     const previewOnThisDevice = focusedView?.target.kind === 'localServicePreview' && !hasManagedView;
     const targetSwitcher = props.targetSwitcher && !previewOnThisDevice ? { ...props.targetSwitcher,
@@ -1231,6 +1233,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         // rehydrate from the daemon rather than keep a baseline for the discarded state.
         <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
             view: focusedView ?? null,
+            profileId: activeProfileId,
             browserSessionId: discoveryBrowserSessionId,
             enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
             machineId: props.pluginBrowserActionContext?.machineId,

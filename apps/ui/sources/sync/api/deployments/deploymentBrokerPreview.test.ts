@@ -65,7 +65,7 @@ it.each([
     { client: 'mobile', candidateCount: 2, mode: 'e2ee', unavailableCredential: 'old-signing-key' },
     { client: 'desktop', candidateCount: 2, mode: 'plain', unavailableCredential: 'none' },
     { client: 'desktop', candidateCount: 2, mode: 'e2ee', unavailableCredential: 'none' },
-] as const)('looks up $candidateCount Broker preview candidates for a $mode Account in two Home requests with one signed job ($unavailableCredential, $client)', async (scenario) => {
+] as const)('looks up $candidateCount Broker preview candidates for a $mode Account with one Home read and one signed job per signing key ($unavailableCredential, $client)', async (scenario) => {
     const { candidateCount, mode, unavailableCredential } = scenario;
     const desktop = scenario.client === 'desktop';
     const secureStorage = desktop ? createDesktopSecureStorageBoundary() : undefined;
@@ -171,6 +171,7 @@ it.each([
             environmentId: candidates[0]!.environmentId, targetLinkId: candidates[0]!.targetLinkId,
             failure: { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' },
         }];
+        const refusedEntryDigest = unavailableCredential === 'old-signing-key' ? candidates[0]!.candidate.entryDigest : undefined;
         homes.answer(serverId, `GET ${listPath}`, { select: (_payload, request) => {
             expect(new URL(request.url).searchParams.get('includeNativePreviewCandidates')).toBe('true');
             return { body: { ...page, nativePreviews: [ordinary, ...candidates], nativePreviewAccountCurrentness,
@@ -178,8 +179,11 @@ it.each([
         } });
         homes.answer(serverId, `POST ${actionPath}`, { select: payload => {
             const submitted = ExternalActionRequestEnvelopeV1Schema.parse(payload);
+            // The service refuses a job for an entry that never moved to this device's key.
+            const notMoved = DeploymentEnvironmentListInputV1Schema.parse(submitted.input).previewBrokerJob?.press.request.entries
+                .some(entry => entry.entryDigest === refusedEntryDigest);
             return { body: { v: 1, actionId, requestId: submitted.requestId,
-                execution: { ok: true, result: { ...page, nativePreviews: [...completed].reverse() } } } };
+                execution: notMoved ? { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' } : { ok: true, result: { ...page, nativePreviews: [...completed].reverse() } } } };
         } });
 
         const before = homes.requests.length;
@@ -189,7 +193,7 @@ it.each([
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
         const requests = homes.requests.slice(before);
         expect(result).toEqual({ ...page, nativePreviews: [ordinary, ...refused, ...completed] });
-        const post = requests.find(request => request.method === 'POST' && request.path === actionPath);
+        const post = requests.filter(request => request.method === 'POST' && request.path === actionPath).at(-1);
         const posted = ExternalActionRequestEnvelopeV1Schema.parse(post?.input);
         const repeat = DeploymentEnvironmentListInputV1Schema.parse(posted.input);
         expect(repeat).toMatchObject({ serverId: homeId, findPreview: selector, includeNativePreviewCandidates: true });
@@ -202,7 +206,7 @@ it.each([
         await expect(verifyBrokerOwnerSignatureV1(ownerKey, job.press.signature, createBrokerPressSigningInputV1(job.press.request)))
             .resolves.toBe(true);
         expect(requests.map(request => [request.method, request.path.split('?')[0]])).toEqual([
-            ['GET', listPath], ['POST', actionPath],
+            ['GET', listPath], ...(refusedEntryDigest ? [['POST', actionPath]] : []), ['POST', actionPath],
         ]);
     } finally {
         account.dispose();

@@ -4,6 +4,7 @@ import { presentsSettledResourceProposal } from '@/components/approvals/resource
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
+import { readSessionReplyTimeoutDisposition } from '@/sync/ops/actions/sessionReplyTimeoutPresentation';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { presentsApprovalVisualTranscriptOccurrence } from '@/components/approvals/approvalVisualTranscriptOccurrence';
 import { readApprovedSavedSkillResult } from '@/components/tools/renderers/system/savedSkillResultModel';
@@ -52,7 +53,11 @@ export const TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettled
 
 /** Settled requests that remain actionable attention above the composer instead of moving rows. */
 export const COMPOSER_SETTLED_APPROVAL_PRESENTATIONS: readonly ApprovalSettledPresentation[] = [
-    (approval) => readApprovalExecutionFailure(approval) !== null,
+    (approval) => {
+        const failure = readApprovalExecutionFailure(approval);
+        // Confirmed receipt already stands in the destination Session.
+        return failure !== null && readSessionReplyTimeoutDisposition(failure)?.kind !== 'received';
+    },
     isLeftBehindWithoutCall,
 ];
 

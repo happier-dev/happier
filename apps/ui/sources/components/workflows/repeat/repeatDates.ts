@@ -1,12 +1,10 @@
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 
 import type { TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import type { RepeatWord } from '@/text/translations/repeatResultTranslations.shared';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 type ScheduleWhen = Extract<TriggerWhenValue, { kind: 'schedule' }>;
-
-/** What Repeats says, by the word every sentence of these windows turns on. */
-export type RepeatWord = 'month' | 'week' | 'day' | 'weekdays' | 'again' | 'schedule';
 
 export function readRepeatWord(when: ScheduleWhen): RepeatWord {
     switch (when.schedule?.repeat) {
@@ -54,6 +52,11 @@ export function describeRepeatEdition(at: number, timeZone: string, monthly: boo
         time,
         about: covers ? monthName(covers.startDate) : null,
     };
+}
+
+/** "4月6日月曜日" has no spaces to break at, so a line could end inside 月曜日. Joined, it goes to the next line whole. */
+export function unbrokenDate(date: string): string {
+    return date.replace(/[\p{Script=Han}\d](?=\p{Script=Han})|\p{Script=Han}(?=\d)/gu, '$&\u2060');
 }
 
 export function monthName(startDate: string, withYear = false): string {

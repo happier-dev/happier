@@ -10,7 +10,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { BackupVaultCheckoutIdV1Schema, BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, billingPlanChangeSourceV1, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1, type BillingPlanChangeInputV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutError, formatPlanDate, formatPlanKeepActionError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { CoveredGauge } from '@/components/plans/CoveredGauge';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
@@ -98,7 +98,7 @@ type ProjectedPlan = AccountPlanResponseV1['plan'];
 type RequestedPlanChange = Readonly<{
     scope: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>;
 }> & (
-    | Readonly<{ kind: 'cancel'; subscriptionId: string }>
+    | Readonly<{ kind: 'cancel' | 'resume'; subscriptionId: string }>
     | Readonly<{ kind: 'keep'; source: NonNullable<BillingPlanChangeInputV1['reviewedSource']> }>
 );
 type InlinePlanError = string | (RequestedPlanChange & Readonly<{ message: string }>);
@@ -114,10 +114,10 @@ function hasAppliedPlanChange(
             && (effectiveWebPlan.interval ?? 'month') === change.source.interval
             && effectiveWebPlan.nextInterval === undefined;
     }
-    const hasEndedRenewal = (plan: Pick<NonNullable<ProjectedPlan>, 'subscriptionId' | 'renews'>) =>
-        plan.subscriptionId === change.subscriptionId && plan.renews === false;
-    return (effectiveWebPlan !== null && hasEndedRenewal(effectiveWebPlan))
-        || webSubscriptions.some(plan => plan.source === 'polar' && hasEndedRenewal(plan));
+    const hasRequestedRenewal = (plan: Pick<NonNullable<ProjectedPlan>, 'subscriptionId' | 'renews'>) =>
+        plan.subscriptionId === change.subscriptionId && plan.renews === (change.kind === 'resume');
+    return (effectiveWebPlan !== null && hasRequestedRenewal(effectiveWebPlan))
+        || webSubscriptions.some(plan => plan.source === 'polar' && hasRequestedRenewal(plan));
 }
 
 function sameCheckoutPlanPublication(previous: ProjectedPlan, current: NonNullable<ProjectedPlan>): boolean {
@@ -267,6 +267,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     currentCheckout.current = pendingCheckout;
     const [busyPlanId, setBusyPlanId] = React.useState<string | null>(null);
     const [inlineError, setInlineError] = React.useState<InlinePlanError | null>(null);
+    /** The error of the header's "Manage billing", which reads beside that button instead of at the page's foot. */
+    const [headerError, setHeaderError] = React.useState<InlinePlanError | null>(null);
     const [checking, setChecking] = React.useState(false);
     const [chosenInterval, setChosenInterval] = React.useState<PlanInterval | null>(null);
 
@@ -424,6 +426,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [planChangeError, retirePlanChangeError]);
     const inlineErrorMessage = typeof inlineError === 'string' ? inlineError
         : retirePlanChangeError ? null : inlineError?.message;
+    const inlineErrorLine = inlineErrorMessage ? (
+        <Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineErrorMessage}</Text>
+    ) : null;
+    const errorInHeader = inlineError !== null && inlineError === headerError;
     // A Vault without another web plan is managed in its own sheet.
     const vaultManagesPolar = Boolean(data?.backupVaultSubscription) && hostedCheckout
         && !effectiveWebPlan && !webSubscriptions.some(plan => plan.source === 'polar');
@@ -432,22 +438,54 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const manage = React.useCallback(async (
         target?: NonNullable<typeof manageSource>,
         subscription?: ReturnType<typeof readWebManageSubscriptions>[number],
+        fromHeader = false,
     ) => {
         const scope = captureActiveServerAccountScopeLifetime();
-        setInlineError(null);
+        const report = (error: InlinePlanError | null) => {
+            setInlineError(error);
+            setHeaderError(fromHeader ? error : null);
+        };
+        report(null);
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, target ? { target } : {}, { surface: 'ui' });
         if (result.ok) return;
         const noCustomer = result.errorCode === 'billing_portal_customer_not_found';
-        // A web subscription missing a signed-in portal can still be cancelled using the Account's reference.
-        const cancellablePlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
-        const subscriptionId = cancellablePlan?.renews ? cancellablePlan.subscriptionId : undefined;
-        if (!noCustomer || !cancellablePlan || !subscriptionId || !scope?.isCurrent()) {
-            setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
+        // A web subscription missing a signed-in portal can still be cancelled, or kept once it is set to end, using the Account's reference.
+        const webPlan = subscription ?? (effectiveWebPlan?.graceEndsAt === null ? effectiveWebPlan : null);
+        const subscriptionId = webPlan?.subscriptionId;
+        const offers = data?.offers?.plans;
+        const currentInterval = webPlan?.interval ?? 'month';
+        const pending = webPlan?.nextPlan ?? (webPlan?.nextInterval
+            ? { planId: webPlan.id, interval: webPlan.nextInterval } : undefined);
+        const renewalOffer = offers?.find(offer => offer.id === (pending?.planId ?? webPlan?.id));
+        // A legacy yearly product can differ from the current offer. Only a reviewed pending change
+        // explicitly asks the Home to resume that subscription. "Move to" never asks to keep it.
+        const keepable = target !== undefined && webPlan?.renews === false && webPlan.endsAt !== null
+            && (currentInterval === 'month' || pending !== undefined)
+            && offers?.some(offer => offer.id === webPlan.id && offer.prices.some(price => price.interval === currentInterval))
+            && renewalOffer?.prices.some(price => price.interval === (pending?.interval ?? currentInterval));
+        if (!noCustomer || !webPlan || !subscriptionId || !(webPlan.renews || keepable) || !scope?.isCurrent()) {
+            report(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
-        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: cancellablePlan.name }), [
+        if (!webPlan.renews) {
+            const keep = await Modal.confirm(t('planSurface.keepPlanTitle', { plan: webPlan.name }), [
+                t('planSurface.keepPlanBody'),
+                formatPlanPeriod({ ...webPlan, via: 'account', graceEndsAt: null, renews: true }, renewalOffer),
+            ].filter(Boolean).join('\n\n'), { confirmText: t('planSurface.keepPlan'), cancelText: t('common.close') });
+            if (!keep || !scope.isCurrent()) return;
+            const kept = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, {
+                offerId: webPlan.id, ...(currentInterval === 'year' && { interval: currentInterval }), renewalShown: true,
+                reviewedSource: { subscriptionId, planId: webPlan.id, interval: currentInterval, endsAt: webPlan.endsAt,
+                    renews: false, ...(pending && { nextPlan: pending }) },
+            }, { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId });
+            if (!scope.isCurrent()) return;
+            if (!kept.ok) report({ kind: 'resume', subscriptionId, scope, message: formatPlanKeepActionError(kept.errorCode) });
+            await refreshAccountPlan();
+            return;
+        }
+        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: webPlan.name }), [
             t('planSurface.cancelPlanBody'),
-            cancellablePlan.endsAt === null ? null : t('planSurface.planEndsLine', { date: formatPlanDate(cancellablePlan.endsAt) }),
+            webPlan.endsAt === null ? null : t('planSurface.planEndsLine', { date: formatPlanDate(webPlan.endsAt) }),
         ].filter(Boolean).join('\n\n'), {
             confirmText: t('planSurface.cancelPlan'), cancelText: t('planSurface.keepPlan'), destructive: true,
         });
@@ -456,10 +494,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId,
         });
         if (!scope.isCurrent()) return;
-        if (!cancelled.ok) setInlineError({ kind: 'cancel', subscriptionId, scope, message: formatPlanCancelActionError(cancelled.errorCode) });
+        if (!cancelled.ok) report({ kind: 'cancel', subscriptionId, scope, message: formatPlanCancelActionError(cancelled.errorCode) });
         // Also after a refusal: the subscription shown may be gone and another one running.
         await refreshAccountPlan();
-    }, [actions, effectiveWebPlan]);
+    }, [actions, data?.offers?.plans, effectiveWebPlan]);
 
     // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {
@@ -636,12 +674,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         {planPeriod ? ` · ${planPeriod}` : null}
                     </Text>
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
+                    {errorInHeader ? inlineErrorLine : null}
                 </View>
             ) : undefined}
             primaryAction={managesInHeader || manageableSupporter || manageableExtras ? {
                 title: t('planSurface.manageBilling'), presentation: 'secondary',
                 // A Store plan has its own control on the page, so extras billed on the web lead here.
-                onPress: () => void manage(manageableExtras && (currentPlan || !managesInHeader) ? 'polar' : manageSource ?? 'polar'), testID: 'plan-manage-billing',
+                onPress: () => void manage(manageableExtras && (currentPlan || !managesInHeader) ? 'polar' : manageSource ?? 'polar', undefined, true), testID: 'plan-manage-billing',
             } : undefined}
         />
     ) : (
@@ -763,7 +802,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     };
     const planBilling = {
         interval: billedInterval,
-        ...(data.plan?.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
+        ...(data.plan?.renews && data.plan.nextInterval && data.plan.nextInterval !== billedInterval && data.plan.endsAt !== null
             ? { next: { interval: data.plan.nextInterval, date: formatPlanDate(data.plan.endsAt) } } : {}),
     };
     const isMember = currentPlan !== null;
@@ -852,7 +891,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 subscription.overdue && subscription.renews
                                     ? null
                                     : formatPlanPeriod({ ...subscription, via: 'account', graceEndsAt: null },
-                                        subscription.nextPlan ? renewalOffer(subscription.nextPlan.planId) : undefined),
+                                        subscription.nextPlan || subscription.nextInterval
+                                            ? renewalOffer(subscription.nextPlan?.planId ?? subscription.id) : undefined),
                             ].filter(Boolean).join(' · ')}
                             onPress={() => void manage(subscription.source, subscription)}
                             testID={`plan-manage-personal-${subscription.source === 'polar' ? 'web' : subscription.source}-${subscription.id}`}
@@ -1054,8 +1094,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     )}
                 </ItemGroup>
             ) : null}
-            {inlineErrorMessage ? (
-                <ItemGroup surface="none" header="none"><BareSectionContent><Text style={styles.inlineError} testID="plan-inline-error" accessibilityRole="alert" accessibilityLiveRegion="polite">{inlineErrorMessage}</Text></BareSectionContent></ItemGroup>
+            {inlineErrorLine && !errorInHeader ? (
+                <ItemGroup surface="none" header="none"><BareSectionContent>{inlineErrorLine}</BareSectionContent></ItemGroup>
             ) : null}
 
             {props.supporter && hasPack ? (

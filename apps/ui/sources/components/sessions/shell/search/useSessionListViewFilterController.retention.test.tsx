@@ -63,9 +63,10 @@ vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit
     useSettingsReady: () => harness.settingsVersion !== null,
 }));
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-    useServerCredentialAccountScopeResolutions: (serverIds: readonly string[]) => {
+    useServerCredentialAccountScopeStates: (serverIds: readonly string[]) => {
         harness.requestedServerIds = [...serverIds];
-        return new Map([...harness.resolutions].filter(([serverId]) => serverIds.includes(serverId)));
+        return new Map([...harness.resolutions].flatMap(([serverId, resolution]) =>
+            serverIds.includes(serverId) ? [[serverId, { resolution, binding: null }] as const] : []));
     },
 }));
 vi.mock('@/sync/domains/session/listing/useSessionListQuerySourceState', () => ({

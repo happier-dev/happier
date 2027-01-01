@@ -38,7 +38,7 @@ export const ReportComposerBandHeightContext = React.createContext<((height: num
 const ComposerOverlayOpenContext = React.createContext(false);
 const ComposerOverlayReportContext = React.createContext<((open: boolean) => void) | null>(null);
 const TranscriptCornerClearanceContext = React.createContext(0);
-export const ReportTranscriptCornerClearanceContext = React.createContext<((height: number) => void) | null>(null);
+export const ReportTranscriptCornerClearanceContext = React.createContext<((reporter: symbol, height: number) => void) | null>(null);
 
 export function ComposerKeyboardProvider(props: Readonly<{
     children: React.ReactNode;
@@ -46,6 +46,12 @@ export function ComposerKeyboardProvider(props: Readonly<{
 }>): React.ReactElement {
     const [overlayOpen, setOverlayOpen] = React.useState(false);
     const [transcriptCornerClearance, setTranscriptCornerClearance] = React.useState(0);
+    const [cornerReports] = React.useState(() => new Map<symbol, number>());
+    const reportTranscriptCornerClearance = React.useCallback((reporter: symbol, height: number) => {
+        if (height > 0) cornerReports.set(reporter, height);
+        else cornerReports.delete(reporter);
+        setTranscriptCornerClearance(Math.max(0, ...cornerReports.values()));
+    }, [cornerReports]);
     const { width, height } = useWindowDimensions();
     const display = Platform.OS === 'android' && isPhoneHardware() && width > height
         ? Dimensions.get('screen') : null;
@@ -66,7 +72,7 @@ export function ComposerKeyboardProvider(props: Readonly<{
         <ComposerKeyboardContext.Provider value={props.layout}>
             <ComposerOverlayReportContext.Provider value={setOverlayOpen}>
                 <ComposerOverlayOpenContext.Provider value={overlayOpen}>
-                    <ReportTranscriptCornerClearanceContext.Provider value={setTranscriptCornerClearance}>
+                    <ReportTranscriptCornerClearanceContext.Provider value={reportTranscriptCornerClearance}>
                         <TranscriptCornerClearanceContext.Provider value={transcriptCornerClearance}>
                             <FullScreenLandscapeKeyboardContext.Provider value={fullScreenLandscapeKeyboard}>
                                 {props.children}
@@ -93,6 +99,17 @@ export function useComposerOverlayOpen(): boolean {
 
 export function useTranscriptCornerClearance(): number {
     return React.useContext(TranscriptCornerClearanceContext);
+}
+
+/** What stands in the transcript's lower right corner says how far up it reaches; the tallest one counts. */
+export function useReportTranscriptCornerClearance(height: number): void {
+    const report = React.useContext(ReportTranscriptCornerClearanceContext);
+    const [reporter] = React.useState(() => Symbol('transcript-corner'));
+    React.useLayoutEffect(() => {
+        if (!report || height <= 0) return undefined;
+        report(reporter, height);
+        return () => report(reporter, 0);
+    }, [height, report, reporter]);
 }
 
 /** The composer reports its overlay while it is open; unmounting closes it. */

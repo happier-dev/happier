@@ -45,7 +45,8 @@ const EMPTY_REMOTE_HISTORY_STATE: RemoteHistoryState = Object.freeze({
 });
 
 export type UserMessageHistoryRemoteEntriesSnapshot = RemoteHistoryState & Readonly<{
-    requestNextPage: (retryFailed?: boolean) => void;
+    available: boolean;
+    requestNextPage: (retryFailed?: boolean) => Promise<RemoteHistoryState['failure']>;
 }>;
 
 const MAX_REMOTE_HISTORY_RECORDS = 64;
@@ -379,20 +380,21 @@ export function useUserMessageHistoryRemoteEntries(opts: Readonly<{
         updateRemoteHistoryState(cacheKey, (previous) => previous.failure === 'error'
             ? { ...previous, failure: null } : previous);
     }, [cacheKey]);
-    const requestNextPage = React.useCallback((retryFailed = false) => {
+    const requestNextPage = React.useCallback((retryFailed = false) => (
         requestRemoteHistoryPage({
             cacheKey,
             initialBeforeSeq,
             sessionId: normalizedSessionId,
             turnProjection,
             explicitRetry: retryFailed && readRemoteHistoryState(cacheKey, initialBeforeSeq).failure === 'error',
-        });
-    }, [cacheKey, initialBeforeSeq, normalizedSessionId, turnProjection]);
+        }).then(() => readRemoteHistoryState(cacheKey, initialBeforeSeq).failure)
+    ), [cacheKey, initialBeforeSeq, normalizedSessionId, turnProjection]);
 
     return React.useMemo(() => ({
         ...state,
+        available: cacheKey !== null && state.failure !== 'unsupported',
         requestNextPage,
-    }), [requestNextPage, state]);
+    }), [cacheKey, requestNextPage, state]);
 }
 
 export type UserMessageHistoryEntry = Readonly<{

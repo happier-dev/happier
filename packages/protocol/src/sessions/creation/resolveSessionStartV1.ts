@@ -1,3 +1,7 @@
+import { readSessionApprovalInvolvementV1 } from '../../actions/approvalProfiles.js';
+import type { AccountSettings } from '../../account/settings/accountSettings.js';
+import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
+import type { ProjectSessionDefaultsV1 } from '../../projects/projectSessionDefaultsV1.js';
 import { BackendTargetKeyV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type BackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { DEFAULT_AGENT_ID } from '../../agents/defaultAgent.js';
@@ -18,7 +22,7 @@ import { resolvePermissionPrivilegeOrdinal } from '../../actions/permissionPrivi
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { AgentSessionConfigurationSnapshotV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import { isManagedSessionStartChoiceSourceV1, prepareTargetKeyedManagedSessionDefaults, type LeveledSettingNearerLayerV1, type ManagedDefaultDecision, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
-import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
+import { USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ManagedConnectedServiceDefaultV1, ManagedSessionPlacementV1 } from '../../teams/managedSessionDefaultsV1.js';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '../../projects/projectSessionDefaultsSelectionV1.js';
 import type { SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
@@ -34,6 +38,7 @@ import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from 
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionStartComposerSourcesV1, SessionStartProvenanceV1 } from './sessionStartProvenanceV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
+import type { InternalTaskReadOutput, InternalTaskStartAdmissionV1 } from '../../actions/internalTaskActions.js';
 
 /** Computed by the caller's Agent catalog. key includes a configured definition when present. */
 export type SessionStartRoutingV1 = Readonly<{
@@ -158,10 +163,24 @@ export function readSessionStartPermissionChoiceV1(layers: Readonly<{
     ['row', permissionIntent(layers.row)], ['parent', permissionIntent(layers.parent)]);
 }
 
+export function readProjectLocalCheckoutChoiceV1(
+  saved: ProjectSessionDefaultsV1['preferredLocalCheckout'],
+): 'create_worktree' | 'reuse_workspace' | undefined {
+  return saved === 'own_worktree' ? 'create_worktree' : saved === 'same_folder' ? 'reuse_workspace' : undefined;
+}
+
+export function readAccountLocalCheckoutChoiceV1(
+  saved: AccountSettings['newSessionDefaultCheckoutModeV1'] | undefined,
+): 'create_worktree' | undefined {
+  return saved === 'git_worktree' ? 'create_worktree' : undefined;
+}
+
+export const UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 = 'create_worktree' as const;
+
 /** Whether a new Session works in the folder itself or in a new worktree of it. */
-export function readSessionStartCheckoutChoiceV1(layers: Readonly<Partial<Record<
-  'composer' | 'preset' | 'row' | 'project' | 'account', LaunchProfileCheckoutPreferenceV1>>>,
-): StartSelectionV1<LaunchProfileCheckoutPreferenceV1> | undefined {
+export function readSessionStartCheckoutChoiceV1<Value extends LaunchProfileCheckoutPreferenceV1 | null>(layers: Readonly<Partial<Record<
+  'composer' | 'preset' | 'row' | 'project' | 'account', Value>>>,
+): StartSelectionV1<Value> | undefined {
   return choice(['composer', layers.composer], ['preset', layers.preset], ['row', layers.row],
     ['project', layers.project], ['account', layers.account]);
 }
@@ -183,12 +202,13 @@ export type ResolveSessionStartV1Input = Readonly<{
   row?: SessionStartRowV1;
   role?: Readonly<{ ok: true; selection: ResolvedRoleV1; settings?: LeveledSettingChoicesV1 }> | Readonly<{ ok: false; refusal: RoleSelectionRefusalV1 }>;
   /** The existing inheritance owner supplies only the facets this start is entitled to inherit. */
-  parent?: StartChoicesV1;
+  parent?: StartChoicesV1 & { approvalProfileTeamOrGroupDerived?: boolean; permissionCeiling?: AgentPermissionIntentV1 };
   managed: ManagedSessionDefaultsContext;
   /** Choices authored for the work, such as a Workflow step and its enclosing Workflow. */
   nearerSettings?: readonly LeveledSettingNearerLayerV1[];
   account: StartChoicesV1;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
+  fixCheckout?: 'unattended' | 'pressed';
   secretReferences?: SecretReferenceOverlayV1;
   /** Includes all declared targets; absent entries are unavailable to this requester. */
   routingFor(targetKey: string): SessionStartRoutingV1 | undefined;
@@ -198,8 +218,42 @@ export type ResolveSessionStartV1Input = Readonly<{
   connectedServiceOverrides?: SessionStartConnectedServiceOverridesV1;
 }>;
 
+type TaskStartRefusalV1 = Exclude<InternalTaskReadOutput, { status: 'applied' | 'plan_applied' }>;
+type TaskStartResultV1 = { status: 'applied'; start?: InternalTaskStartAdmissionV1 } | TaskStartRefusalV1;
+type CheckoutWithBaseV1 = { baseRef: string | null; branchMode?: 'new' | 'existing'; required?: true };
+
+type TaskStartSelectionV1<Checkout extends CheckoutWithBaseV1> = {
+  ok: true;
+  checkoutCreation: Omit<Checkout, keyof CheckoutWithBaseV1> & CheckoutWithBaseV1;
+  base: InternalTaskStartAdmissionV1['base'];
+  admission: InternalTaskStartAdmissionV1;
+  provenance: Pick<SessionStartProvenanceV1, 'base'>;
+} | { ok: false; refusal: TaskStartRefusalV1 };
+
+/** The host supplies the owner-admitted Task result before resolving any placement. */
+export function prepareSessionStartV1<Checkout extends CheckoutWithBaseV1>(input: {
+  taskStart: TaskStartResultV1; checkoutCreation: Checkout; projectBaseRef?: string | null;
+}): TaskStartSelectionV1<Checkout>;
+export function prepareSessionStartV1(input: ResolveSessionStartV1Input): ReturnType<typeof prepareSessionStartSettingsV1>;
+export function prepareSessionStartV1<Checkout extends CheckoutWithBaseV1>(input: ResolveSessionStartV1Input | {
+  taskStart: TaskStartResultV1; checkoutCreation: Checkout; projectBaseRef?: string | null;
+}) {
+  if (!('taskStart' in input)) return prepareSessionStartSettingsV1(input);
+  const { taskStart, checkoutCreation } = input;
+  if (taskStart.status !== 'applied') return { ok: false as const, refusal: taskStart };
+  if (!taskStart.start) return { ok: false as const, refusal: { status: 'unavailable' as const } };
+  const admission = taskStart.start;
+  const base = admission.base;
+  return { ok: true as const, admission, base,
+    checkoutCreation: base ? {
+      ...checkoutCreation, baseRef: 'ref' in base ? base.ref : input.projectBaseRef ?? null,
+      branchMode: 'new' as const, required: true as const,
+    } : checkoutCreation,
+    provenance: base ? { base: base.source } : {} };
+}
+
 /** The host binds the chosen placement before supplying Machine-specific catalog facts. */
-export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
+function prepareSessionStartSettingsV1(input: ResolveSessionStartV1Input) {
   const { composer, preset, row, parent, account } = input;
   if (preset?.retainedAttachmentsPending) return { ok: false as const, refusal: {
     code: 'target_unavailable' as const, reason: 'profile_unavailable' as const,
@@ -207,8 +261,10 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
   if (input.role?.ok === false) return input.role;
   const role = input.role?.selection;
   // A workspace ceiling travels even before the receiving Machine chooses an Agent.
-  const workspaceWrites = [composer.configuration, preset?.configuration, row?.configuration]
-    .some(configuration => configuration?.workspaceWrites === 'deny') ? 'deny' as const : undefined;
+  const writeCeiling = resolveWorkspaceWritesV1(
+    role?.workspaceWrites, composer.configuration?.workspaceWrites, preset?.configuration?.workspaceWrites, row?.configuration?.workspaceWrites,
+  );
+  const workspaceWrites = writeCeiling === 'allow' ? undefined : writeCeiling;
   const setupTargetKey = (setup: Setup | undefined) => {
     const target = setup && getProfileDefaultBackendTarget(setup);
     return target ? buildBackendTargetKeyV2(target) : undefined;
@@ -221,17 +277,27 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const target = parseBackendTargetKeyV2(parsed.data);
     return target.kind === 'agent' ? { target, key: parsed.data } : undefined;
   };
-  const authoredSettings = Object.fromEntries(input.nearerSettings?.map(({ source, settings }) => [source, { settings }]) ?? []);
+  const presetUsageId = USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
+  const presetUsageChoice = (preset ?? (row?.id ? row : undefined))?.settings?.[presetUsageId];
+  const authoredSettings = Object.fromEntries(input.nearerSettings?.map(({ source, settings, agentLocal }) =>
+    [source, { settings, agentLocal }]) ?? []);
   const managed = prepareTargetKeyedManagedSessionDefaults({ ...input.managed,
     agentTargetKey: account.target?.key ?? '',
+    parentPermissionMode: parent?.permissionCeiling ?? parent?.permissionMode,
+    parentInvolvement: parent && readSessionApprovalInvolvementV1({ ...parent, permissionMode: parent.permissionCeiling }),
     nearerChoices: {
       ...authoredSettings,
       request: {
         defaultAgentTarget: composer.target?.target,
         placement: composer.placement ?? (composer.executionTarget && { kind: 'machine' as const, target: composer.executionTarget }),
         settings: composer.settings ?? authoredSettings.request?.settings,
+        agentLocal: composer.settings === undefined ? authoredSettings.request?.agentLocal : undefined,
       },
-      preset: { defaultAgentTargetKey: setupTargetKey(preset), placement: fixedPlacement(preset), settings: preset?.settings },
+      preset: {
+        defaultAgentTargetKey: setupTargetKey(preset),
+        placement: fixedPlacement(preset),
+        settings: presetUsageChoice === undefined ? preset?.settings : { ...preset?.settings, [presetUsageId]: presetUsageChoice },
+      },
       'crew-row': { defaultAgentTargetKey: setupTargetKey(row), placement: fixedPlacement(row), settings: row?.settings },
       role: { defaultAgentTargetKey: role?.engine?.agentTargetKey, settings: input.role?.settings },
       parent: {
@@ -270,10 +336,26 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     installedAgentTargets?: readonly AgentExecutionTargetV1[];
     member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
     modelSelection?: SessionModelSelection | null;
+    projectCheckout?: ReturnType<typeof readProjectLocalCheckoutChoiceV1> | null;
+    accountCheckout?: ReturnType<typeof readAccountLocalCheckoutChoiceV1> | null;
     setupConnectedServiceFacts?: SessionStartConnectedServiceFactsV1;
+    birthSettingsDefaults?: ManagedSessionDefaultsContext;
     admittedQuietReport?: Parameters<typeof managed.complete>[0]['admittedQuietReport'];
-    quietReportDefaults?: ManagedSessionDefaultsContext;
+    admittedSessionMessageCollect?: Parameters<typeof managed.complete>[0]['admittedSessionMessageCollect'];
+    admittedStartSettingsApplied?: Parameters<typeof managed.complete>[0]['admittedStartSettingsApplied'];
+    readWorkStart?: boolean;
+    workStartDecisions?: Parameters<typeof managed.complete>[0]['workStartDecisions'];
   }> = {}) => {
+    const checkout = readSessionStartCheckoutChoiceV1({
+      composer: composer.checkout, preset: preset?.checkout, row: row?.checkout,
+      project: facts.projectCheckout, account: facts.accountCheckout,
+    });
+    if (input.fixCheckout && (checkout?.value === null || checkout?.value === 'ask')) {
+      return { ok: false as const, refusal: {
+        code: checkout.value === 'ask' ? 'session_checkout_choice_required' as const : 'session_checkout_choice_unavailable' as const,
+        source: checkout.source,
+      } };
+    }
     const installed = facts.installedAgentTargets;
     const installedDefault = managed.agentTarget.value || !installed ? undefined
       : installed.find(({ identity }) => resolveBundledAgentRoutingIdForContributionIdentityV1(identity) === DEFAULT_AGENT_ID)
@@ -325,8 +407,12 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const decisions = managed.complete({
       accountTargetKey: key,
       member: facts.member,
+      birthSettingsDefaults: facts.birthSettingsDefaults,
       admittedQuietReport: facts.admittedQuietReport,
-      quietReportDefaults: facts.quietReportDefaults,
+      admittedSessionMessageCollect: facts.admittedSessionMessageCollect,
+      admittedStartSettingsApplied: facts.admittedStartSettingsApplied,
+      readWorkStart: facts.readWorkStart,
+      workStartDecisions: facts.workStartDecisions,
       nearerChoices: {
         request: keyedChoices(facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection,
           composer.permissionMode, composer.approvalProfileId, [...setupBindings('request'), ...composer.connectedServices ?? []].reverse()),
@@ -390,12 +476,16 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
           [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: 0 },
         } } : {}),
       } : configured;
-    return { ok: true as const, role, provenance, managed: active, quietReport: active.quietReport, connected, fields: {
+    const approvalInvolvement = active.approvalInvolvement.value;
+    return { ok: true as const, role, provenance, managed: active, quietReport: active.quietReport,
+      usageLimitRecoveryPreference: active.usageLimitRecoveryPreference,
+      startSettingsApplied: active.startSettingsApplied, sessionMessageCollect: active.sessionMessageCollect, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
+      ...(approvalInvolvement ? { approvalInvolvement } : {}),
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory: directory?.value, sessionPlacement: active.placement.value, transcriptStorage,
-      checkout: readSessionStartCheckoutChoiceV1({ composer: composer.checkout, preset: preset?.checkout, row: row?.checkout })?.value,
+      checkout: checkout?.value ?? (input.fixCheckout === 'unattended' ? UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 : undefined),
       capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls ?? row?.toolCalls,
       codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides ?? row?.codingPromptBehaviorOverrides,
@@ -406,7 +496,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     } };
   };
   return { ok: true as const, agentTarget: managed.agentTarget.value ?? account.target?.target, placement,
-    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false), workspaceWrites, presetProvenance, complete };
+    readCapabilitySelectionWithoutParent: () => resolveCapabilities(false),
+    readNearerSettings: managed.readNearerSettings, workspaceWrites, presetProvenance, complete };
 }
 
 export function mergeSessionStartAutomationsV1(authored: readonly SessionInitialTriggerV1[] | undefined,

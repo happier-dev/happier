@@ -1,4 +1,6 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -6,6 +8,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema }
@@ -120,7 +123,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
     ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1, projectExternalActionApprovalDecisionAdmissionV1,
     projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, projectDeploymentReadAdmissionV1,
     projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -410,10 +413,10 @@ describe('installed deployment storage and target composition', () => {
     it('signs adoption create preparation as the admitted adoption root through the real requester projection', async () => {
         const serverHttpBaseUrl = 'https://adopt-preparation.test';
         const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const destination = { projectSourceId: 'source', name: 'Adopted', protection: 'nonProduction' as const,
             purpose: 'standard' as const, deployerMode: 'managers' as const };
@@ -498,9 +501,9 @@ describe('installed deployment storage and target composition', () => {
         const receipt = createDeploymentReceiptDetailV1();
         const link = detail.targetLinks[0]!.targetLink;
         if (selection === 'retained') detail.environment.runtimeTargetLinkId = undefined;
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = { id: 'machine-a', kind: 'persistent', active: true, activeAt: Date.now(),
-            installationId: 'installation-a', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+            installationId: 'installation-a', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         receipt.deployment.environmentId = detail.environment.id;
@@ -642,11 +645,11 @@ describe('installed deployment storage and target composition', () => {
             source: { kind: 'plugin' as const, contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } } };
         const receipt = createDeploymentReceiptDetailV1();
         receipt.deployment = { ...receipt.deployment, environmentId: detail.environment.id, targetLinkId: link.id };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         });
         vi.spyOn(axios, 'request').mockImplementation(async config => ({ status: 200,
@@ -864,11 +867,11 @@ describe('installed deployment storage and target composition', () => {
             return { status: 200, data: { ok: true, environment: detail.environment, secretScope: detail.secretScope,
                 targetLinks: detail.targetLinks.map(row => row.targetLink) } };
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         });
         const artifacts = vi.spyOn(axios, 'get');
@@ -1128,7 +1131,7 @@ describe('installed deployment storage and target composition', () => {
         const receiver = createCliActionExecutorFromCredentials({ credentials: receiverCredentials, machineId: 'machine-a',
             serverId: 'home', serverIdentityId: 'home', serverApiUrl: 'https://home.test', deploymentAction: deps.deploymentAction,
             pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: createActionSettingsProvider({
-                accountSettings: accountSettingsParse({ actionsSettingsV1: settings }), allowEnvironmentOverride: false }) });
+                accountSettings: accountSettingsParse({ actionsSettingsV1: settings }) }) });
         const previousFetch = globalThis.fetch;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
             String(input) === 'https://home.test/v1/features'
@@ -1136,7 +1139,7 @@ describe('installed deployment storage and target composition', () => {
                 : previousFetch(input, init));
         const runId = 'team-deploy-run';
         const memberToken = `header.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature`;
-        const receiverKeys = tweetnacl.sign.keyPair();
+        const receiverKeys = installationKeyPairFixture();
         const { WORKFLOW_RUN_STORAGE_HTTP_PATH } = await import('@/daemon/workflows/workflowRunStorageClient');
         vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
             const path = new URL(url).pathname;
@@ -1464,14 +1467,21 @@ describe('installed deployment storage and target composition', () => {
         if (mode === 'e2ee') expect(JSON.stringify(documents.get(id))).not.toContain('providerResourceId');
     });
 
-    it.each(['build', 'member', 'member after outages', 'member with a late result', 'rollback with a recorded member result', 'rollback with a pending member result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
+    it.each(['build', 'member', 'member after outages', 'member with a late result', 'rollback with a recorded member result', 'rollback with one Visitor Release comparison', 'rollback with twenty Visitor Release comparisons', 'rollback with slow Visitor Release comparisons', 'rollback with a pending member result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
         const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const kind = scenario === 'build' ? 'build' : 'member';
         const rollback = scenario.startsWith('rollback');
+        const visitorRelease = scenario.includes('Visitor Release');
+        const includesForeignSession = scenario === 'rollback with twenty Visitor Release comparisons';
+        const slowEvidence = scenario === 'rollback with slow Visitor Release comparisons';
+        const recordsMember = visitorRelease || scenario === 'rollback with a recorded member result';
         const actionId = rollback ? 'deployments.rollback' : 'deployments.deploy';
         const remoteMember = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
-        const remoteKeys = tweetnacl.sign.keyPair();
+        const remoteKeys = installationKeyPairFixture();
         const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
+        const installedCredentials: StoredCredentials = visitorRelease
+            ? { token: `h.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.s`, encryption: null }
+            : credentials;
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.owner = { kind: 'account', accountId: 'owner' };
         environment.environment.buildMachineId = 'future-builder';
@@ -1505,6 +1515,31 @@ describe('installed deployment storage and target composition', () => {
         put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
         put(link.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
         put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
+        const mergeSha = 'c'.repeat(40);
+        const prUrl = 'https://github.com/acme/app/pull/42';
+        const source = receipt.content.sourceIntent;
+        if (visitorRelease && source.kind !== 'repository') throw new Error('Expected a pinned repository fixture');
+        const releaseSha = source.kind === 'repository' ? source.sha : undefined;
+        const candidateCount = scenario === 'rollback with twenty Visitor Release comparisons' ? 20 : 1;
+        const candidates = Array.from({ length: candidateCount }, (_, index) => ({
+            key: `flag-${index}`, versionId: 'b', content: { artifactId: 'private-visitor-draft', headerVersion: 1, bodyVersion: 1 },
+        }));
+        const foreign = { key: 'foreign-flag', versionId: 'b',
+            content: { artifactId: 'private-visitor-foreign', headerVersion: 1, bodyVersion: 1 } };
+        if (visitorRelease) {
+            const linkedSessions = [['private-visitor-draft', 'building-session']];
+            if (includesForeignSession) linkedSessions.push(['private-visitor-foreign', 'foreign-session']);
+            for (const [artifactId, sessionId] of linkedSessions) {
+                put(artifactId, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, {
+                    title: null, sentence: null, choices: [{ id: 'b', name: 'B', sentence: null }],
+                    links: { session: { id: sessionId }, pullRequest: { url: prUrl, providerId: 'github' } },
+                });
+            }
+        }
+        const signedReports: unknown[] = [];
+        const evidenceReads: string[] = [];
+        let draftReads = 0;
+        let comparisonCancelled = false;
         let environmentReads = 0;
         if (rollback) {
             retained.content = { ...receipt.content, machineResults: retained.content.machineResults };
@@ -1537,14 +1572,20 @@ describe('installed deployment storage and target composition', () => {
                 const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);
                 const child = DeploymentChildRpcV1Schema.parse(decoded.params);
                 issuedChildren.push(child);
-                if (scenario === 'rollback with a recorded member result') recordRemoteResult();
+                if (visitorRelease) expect(evidenceReads).toContain('scm.log.list:building-session');
+                if (recordsMember) recordRemoteResult();
                 throw new Error('socket has been disconnected');
             };
             onTestFinished(() => { pendingSocket.acknowledgements.reply = undefined; });
         }
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = new URL(request.url!).pathname;
-            if (request.method === 'POST' && (path.endsWith('/deploy') || path.endsWith('/rollback'))) return { status: 200, data: result() };
+            if (request.method === 'POST' && (path.endsWith('/deploy') || path.endsWith('/rollback'))) {
+                if (!visitorRelease) expect(request.headers?.Accept).toBe('application/vnd.happier.deployment-visitor-versions.v1+json');
+                const visitorVersionCandidates = visitorRelease ? [...candidates, ...(includesForeignSession ? [foreign] : [])]
+                    : scenario === 'rollback with a recorded member result' ? [] : undefined;
+                return { status: 200, data: { ...result(), visitorVersionCandidates } };
+            }
             if (rollback && request.method === 'GET' && path.endsWith(`/receipts/${retained.deployment.id}`)) {
                 return { status: 200, data: DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment: retained.deployment }) };
             }
@@ -1558,6 +1599,10 @@ describe('installed deployment storage and target composition', () => {
             if (request.method === 'POST' && path.endsWith('/transitions')) {
                 const wire = z.record(z.string(), z.unknown()).parse(request.data);
                 dispatchTrace.push(`transition:${wire.state}`);
+                if (wire.visitorVersions !== undefined) {
+                    expect(wire.state).toBe('succeeded');
+                    signedReports.push(wire.visitorVersions);
+                }
                 if (scenario === 'quota transition') return { status: 413, data: DeploymentReceiptResultV1Schema.parse({
                     ok: false, error: 'quota_exceeded', budget: 'document', limitBytes: 1, usedBytes: 2,
                 }) };
@@ -1612,7 +1657,9 @@ describe('installed deployment storage and target composition', () => {
                 receiptReadsAfterTransition = 0;
                 return { status: 200, data: result() };
             }
-            if (request.method === 'GET' && path.endsWith(`/environments/${environment.environment.id}`)) environmentReads++;
+            if (request.method === 'GET' && path.endsWith(`/environments/${environment.environment.id}`)) {
+                environmentReads++;
+            }
             return { status: 200, data: DeploymentEnvironmentGetResultV1Schema.parse({ ok: true,
                 environment: environment.environment, secretScope: environment.secretScope, targetLinks: [link] }) };
         });
@@ -1633,7 +1680,7 @@ describe('installed deployment storage and target composition', () => {
                 if (rollback && machineId === remoteMember.machineId) {
                     return { status: 200, data: { machine: { id: machineId, installationId: remoteMember.installationId,
                         ...installationKeysAnswerFixture(remoteKeys, remoteMember.installationId),
-                        installationPublicKey: Buffer.from(remoteKeys.publicKey).toString('base64'),
+                        installationPublicKey: Buffer.from(remoteKeys.ed25519PublicKey).toString('base64'),
                         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                         access: { custodian: { accountId: 'owner', displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
                 }
@@ -1644,18 +1691,23 @@ describe('installed deployment storage and target composition', () => {
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-            return { status: 200, data: documents.get(path.split('/').at(-1)!) };
+            const id = path.split('/').at(-1)!;
+            if (id.startsWith('private-visitor-')) {
+                expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+                draftReads++;
+            }
+            return { status: 200, data: documents.get(id) };
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'home' } } }));
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const deps = createDaemonDeploymentActionDeps({
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
-            credentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
+            credentials, installedCredentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
             runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
                 resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
                 acquirePluginRuntimeRegistryLease: async () => { throw new Error('Transport refusal must not acquire native work'); } }) });
@@ -1666,18 +1718,62 @@ describe('installed deployment storage and target composition', () => {
         const target = { kind: 'machine' as const, machineId: 'machine-a' };
         const envelope = { v: 1 as const, requestId: 'dispatch-request', target, input };
         const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'dispatch-root', binding: {
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'dispatch-root', binding: {
             serverIdentityId: 'home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
             admittedMachineRole: 'manage',
-            custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a', actionId,
+            custodianAccountId: visitorRelease ? 'machine-owner' : 'owner', machineId: 'machine-a', installationId: 'installation-a', actionId,
             environmentId: environment.environment.id, deploymentChildRoot: true, requestId: envelope.requestId, accountEncryptionMode: 'plain', target, requestEnvelopeDigest,
             deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ accountId: 'owner', serverIdentityId: 'home',
                 actionId, requestId: envelope.requestId, requestEnvelopeDigest,
                 environmentId: environment.environment.id, source: { id: environment.environment.projectSourceId, revision: 1 } }) } });
+        const authorization = visitorRelease ? sealExternalActionRequesterAccountContextV1({ authorization: root,
+            purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
+            ...installationRecipientFixture(keys), randomBytes: length => new Uint8Array(randomBytes(length)),
+        }) : root;
         const requester = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
             machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
-            serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://dispatch.test', ownCredentials: credentials,
-            isCurrent: async () => true, createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps }) });
+            serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://dispatch.test', ownCredentials: installedCredentials,
+            isCurrent: async () => true, createExecutor: admitted => {
+                const transportDeps = { ...createUnavailableActionTransportDeps(), ...deps };
+                if (!visitorRelease) return createActionExecutor(transportDeps);
+                expect(admitted.credentials.token).toBe(credentials.token);
+                return createActionExecutor({ ...transportDeps,
+                    readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+                    resolveSessionReference: async ({ actionId, sessionId, context }) => {
+                        expect(context.expectedSessionAddress).toEqual({ serverId: 'home', sessionId });
+                        expect(context.runtimeAccountId).toBe('owner');
+                        if (sessionId === 'foreign-session') {
+                            evidenceReads.push(`${actionId}:denied:${sessionId}`);
+                            return { kind: 'none' };
+                        }
+                        expect(sessionId).toBe('building-session');
+                        if (sessionId !== 'building-session') return { kind: 'none' };
+                        return { kind: 'unique', address: { serverId: 'home', sessionId } };
+                    },
+                    async scmActionExecute({ actionId: id, input, context }) {
+                        const sessionId = context.defaultSessionId;
+                        expect(sessionId).toBe('building-session');
+                        expect(context.runtimeAccountId).toBe('owner');
+                        evidenceReads.push(`${id}:${sessionId}`);
+                        if (id === 'scm.pullRequest.get') return { success: true, pullRequest: {
+                            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                            title: 'Visitor version', url: prUrl, baseBranch: 'main', headBranch: 'visitor-feature',
+                            state: 'merged', mergeCommitSha: mergeSha,
+                        } };
+                        expect(input).toMatchObject({ revisionRange: { baseOid: mergeSha, headOid: releaseSha } });
+                        if (slowEvidence) {
+                            const signal = context.signal;
+                            if (!signal) throw new Error('Expected the release observation signal');
+                            await new Promise<void>(resolve => signal.addEventListener('abort', () => {
+                                comparisonCancelled = true;
+                                resolve();
+                            }, { once: true }));
+                        }
+                        return { success: true, revisionRange: { kind: 'revisionRange',
+                            baseOid: mergeSha, headOid: releaseSha, historyComplete: true, graphRelation: 'forward' } };
+                    },
+                });
+            } });
         if (!requester) throw new Error('Expected admitted requester custody');
         let dispatchAuthorization = scenario === 'missing custody' ? authorization : requester.authorization;
         if (scenario === 'native Session member') {
@@ -1709,16 +1805,34 @@ describe('installed deployment storage and target composition', () => {
                 ...(kind === 'member' ? { phase: 'activate', selectedDeploymentId: receipt.deployment.id } : {}) });
             expect(await isReviewedDeploymentChild({ authorization: requester.authorization, envelope,
                 actionId, machineId: child.machineId, params: child })).toBe(true);
-            const settled = await deps.deploymentAction(actionId, input, { externalActionExecutionAuthorization: dispatchAuthorization,
+            const settled = await deps.deploymentAction(actionId, input, { surface: 'cli', authority: 'present_user',
+                actionCaller: { kind: 'host' }, externalActionExecutionAuthorization: dispatchAuthorization,
                 ...(scenario === 'missing envelope' ? {} : { originalActionEnvelope: envelope }), externalActionTarget: target,
                 operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } });
             if (rollback) {
-                const expectedState = scenario === 'rollback with a recorded member result' ? 'succeeded' : 'outcome_unknown';
+                const expectedState = recordsMember ? 'succeeded' : 'outcome_unknown';
                 expect(issuedChildren, JSON.stringify({ settled, dispatchTrace })).toMatchObject([
                     { actionId, kind: 'member', phase: 'activate', machineId: remoteMember.machineId,
                         installationId: remoteMember.installationId, actionOperationId: receipt.deployment.actionOperationId },
                 ]);
                 expect(receipt.deployment.state, JSON.stringify({ settled, dispatchTrace })).toBe(expectedState);
+                if (visitorRelease) {
+                    expect(draftReads).toBe(includesForeignSession ? 2 : 1);
+                    expect(evidenceReads.toSorted()).toEqual([
+                        'scm.log.list:building-session', 'scm.pullRequest.get:building-session',
+                        ...(includesForeignSession ? ['scm.pullRequest.get:denied:foreign-session'] : []),
+                    ]);
+                    expect(comparisonCancelled).toBe(slowEvidence);
+                    expect(signedReports).toEqual(slowEvidence ? [] : [expect.arrayContaining(
+                        candidates.map(({ key, versionId }) => ({ key, versionId, contained: true })),
+                    )]);
+                    if (!slowEvidence) expect(signedReports[0]).toHaveLength(candidateCount);
+                    expect(settled).not.toHaveProperty('visitorVersionCandidates');
+                } else {
+                    expect(signedReports).toEqual([]);
+                    expect(draftReads).toBe(0);
+                    expect(evidenceReads).toEqual([]);
+                }
                 if (expectedState === 'succeeded') {
                     expect(settled).toMatchObject({ ok: true, state: 'succeeded' });
                     expect(receipt.content.machineResults).toMatchObject([{ activation: 'succeeded', health: 'healthy' }]);
@@ -2044,7 +2158,7 @@ describe('installed deployment storage and target composition', () => {
                 ...(rootApproval ? { readDaemonRequesterWorkAttribution: () => projectDaemonRequesterWorkAttribution({
                     serverId: 'profile-home', custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a' }, rootApprovalHomeUnavailable ? null : 'home') } : {}),
                 ...(sdkBackgroundObservation ? { scopedActionRuntime: { credentials,
-                    actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }) },
+                    actionsSettingsProvider: createActionSettingsProvider() },
                     externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'home' },
                     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine-a' }) } : {}),
                 actionFormConnectedAccounts: connectedAccounts }, plugins: [{
@@ -2357,11 +2471,10 @@ describe('installed deployment storage and target composition', () => {
                                 manageAccess: true, delete: true } } }] } };
                 }
                 if (publicTelemetrySync && new URL(url).pathname === '/v1/machines/' + collector.machineId) {
-                    const publicKey = Buffer.from(identity.publicKey).toString('base64');
                     return { status: 200, data: { machine: {
                         id: collector.machineId, active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
                         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, daemonState: null, daemonStateVersion: 0,
-                        installationId: 'collector-app-installation', installationPublicKey: publicKey, metadataVersion: 1,
+                        installationId: 'collector-app-installation', ...machineRowKeysFixture(identity), metadataVersion: 1,
                         metadata: encodePlainMachineStoredContent({ rolesV1: { active: ['happier.telemetry/telemetry'] },
                             host: 'collector', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/collector', happyHomeDir: '/home/collector/.happier' }),
                         deploymentApp: { environmentId: collectorDomain.environmentId, targetLinkId: collectorDomain.targetLinkId, controller, deploymentId: collector.deploymentId },
@@ -2370,7 +2483,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 if (rootApproval && new URL(url).pathname === '/v1/machines/machine-a') return { status: 200, data: { machine: {
                     id: 'machine-a', active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-                    installationId: 'installation-a', installationPublicKey: Buffer.from(identity.publicKey).toString('base64'),
+                    installationId: 'installation-a', installationPublicKey: Buffer.from(identity.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(identity.publicKey).toString('base64url'),
                     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
                 const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
                 if (settling && id === environment.environment.contentArtifactId) settlementReads.environmentBodies++;
@@ -2399,10 +2512,10 @@ describe('installed deployment storage and target composition', () => {
                     headerVersion: version, bodyVersion: version });
                 return { status: 200, data: { id, success: true, headerVersion: rootApproval || reviewedDomainDelete ? version : 1, bodyVersion: rootApproval || reviewedDomainDelete ? version : 1 } };
             });
-            const identity = tweetnacl.sign.keyPair();
+            const identity = installationKeyPairFixture();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(MachineInstallationIdentityV1Schema.parse({ version: 1,
-                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(identity.publicKey).toString('base64url'),
+                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(identity.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(identity.secretKey).toString('base64url') }));
             const retainedLease = scenario === 'leased target preparation' ? runtime.controller.tryAcquireRuntimeRegistry() : null;
             if (scenario === 'leased target preparation') {
@@ -3987,12 +4100,12 @@ describe('installed deployment storage and target composition', () => {
                         happyHomeDir: runtime.happyHomeDir,
                         serverId: 'home', serverApiUrl: 'https://platform.test', serverIdentityId: 'home', machineId: 'machine-a',
                         pluginActionExecutionOwner: 'current_process',
-                        actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false }),
+                        actionsSettingsProvider: createActionSettingsProvider(),
                         listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(runtime.registry, selection),
                         invokeContributedAction: invoke });
                     const machine = { id: 'machine-a', active: true, kind: 'persistent', revokedAt: null,
                         replacedByMachineId: null, installationId: 'installation-a',
-                        installationPublicKey: Buffer.from(identity.publicKey).toString('base64'),
+                        installationPublicKey: Buffer.from(identity.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(identity.publicKey).toString('base64url'),
                         access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
                             resourceMode: 'plain', accessState: 'ready' } };
                     const getHttp = vi.mocked(axios.get).getMockImplementation()!;
@@ -4462,8 +4575,8 @@ describe('installed deployment storage and target composition', () => {
         let onBuilder = false;
         const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
-        const keys = tweetnacl.sign.keyPair();
-        const builderKeys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
+        const builderKeys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => {
             const localKeys = onBuilder ? builderKeys : keys;
@@ -4494,7 +4607,7 @@ describe('installed deployment storage and target composition', () => {
             if (url.endsWith('/v1/machines/machine-b')) return { status: 200, data: { machine: {
                 id: 'machine-b', active: true, kind: 'persistent', installationId: 'installation-b',
                 revokedAt: null, replacedByMachineId: null, ...installationKeysAnswerFixture(builderKeys, 'installation-b'),
-                installationPublicKey: Buffer.from(builderKeys.publicKey).toString('base64'),
+                installationPublicKey: Buffer.from(builderKeys.ed25519PublicKey).toString('base64'),
                 storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 access: { custodian: { accountId: 'owner', displayName: '' }, role: 'manage', resourceMode: 'plain',
                     accessState: 'ready' },
@@ -4593,7 +4706,7 @@ describe('installed deployment storage and target composition', () => {
                             deploymentChildExecution: { method: `${job.machineId}:${purpose.method}`, requestId: 'received-backup-preview',
                                 params: projectNativeJsonValueForTransport(job), originalActionEnvelope: envelope,
                                 externalActionExecution: { v: 1, authorization: childAuthorization, effectActionId: job.actionId,
-                                    target, installationId: 'installation-a', machineSignature: 'a'.repeat(86),
+                                    target, installationId: 'installation-a', machineSignature: 'a'.repeat(4412),
                                     deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
                         });
                         if (!receiving) throw new Error('Expected requester custody on the builder');
@@ -4961,7 +5074,7 @@ describe('installed deployment storage and target composition', () => {
         const credentials: StoredCredentials = {
             token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null,
         };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const target = { kind: 'machine' as const, machineId: 'machine-a' };
         const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
             serverId: 'home', ...(scenario === 'new Project' ? { newProject: { name: 'Project', requestKey: 'new-project',
@@ -4977,7 +5090,7 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -5245,10 +5358,10 @@ describe('installed deployment storage and target composition', () => {
             const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
             return { status: documents.has(id) ? 200 : 404, data: documents.get(id) ?? {} };
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -5626,10 +5739,10 @@ describe('installed deployment storage and target composition', () => {
             put('caller-candidate', DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: source.content.definition, images: [newerImage] });
             const promotionWorkspaceRows: ReturnType<typeof createPlainProjectAccountRefRow>[] = [];
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(url).pathname;
@@ -5704,10 +5817,10 @@ describe('installed deployment storage and target composition', () => {
                     const artifactId = String(mutation.artifactId);
                     const row = documents.get(artifactId)!;
                     expect(mutation.expectedDataEncryptionKey).toBe(row.dataEncryptionKey);
-                    expect(mutation.expectedProvenanceDataEncryptionKey).toBe(row.provenanceDataEncryptionKey);
-                    expect(envelope.encryptedProvenanceDataKey).toEqual(expect.any(String));
+                    expect(mutation.expectedProvenanceDataEncryptionKey ?? null).toBe(row.provenanceDataEncryptionKey ?? null);
+                    expect(typeof envelope.encryptedProvenanceDataKey).toBe(typeof row.provenanceDataEncryptionKey);
                     recipientKeys.set(artifactId, envelope.encryptedDataKey);
-                    recipientProvenanceKeys.set(artifactId, envelope.encryptedProvenanceDataKey!);
+                    if (envelope.encryptedProvenanceDataKey) recipientProvenanceKeys.set(artifactId, envelope.encryptedProvenanceDataKey);
                     return { status: 200, data: { appliedRecipientAccountIds: ['teammate'], skippedRecipientAccountIds: [] } };
                 }
                 const updatedId = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
@@ -5795,7 +5908,6 @@ describe('installed deployment storage and target composition', () => {
                 candidateBody = decodePlainArtifactStoredContent(candidateRow.body);
             } else {
                 expect(recipientKeys.size).toBe(createdIds.size);
-                expect(recipientProvenanceKeys.size).toBe(createdIds.size);
                 for (const id of createdIds) {
                     const teammate = { encryption: { type: 'legacy' as const, secret: teammateSeed } };
                     const key = await openResourceDataKeyEnvelope({ credentials: teammate,
@@ -5803,12 +5915,10 @@ describe('installed deployment storage and target composition', () => {
                     expect(key).not.toBeNull();
                     const body = decryptWithDataKey(Buffer.from(String(documents.get(id)!.body), 'base64'), key!);
                     expect(body).toMatchObject({ body: expect.any(String) });
-                    const provenanceKey = await openResourceDataKeyEnvelope({ credentials: teammate,
-                        dataEncryptionKey: recipientProvenanceKeys.get(id)!, purpose: 'artifact-provenance' });
-                    expect(provenanceKey).not.toBeNull();
-                    expect(decryptWithDataKey(Buffer.from(String(documents.get(id)!.provenance), 'base64'), provenanceKey!))
+                    const readers = readArtifactRevisionDetailsFrameV1({ mode: 'e2ee', provenance: String(documents.get(id)!.provenance) })?.readers;
+                    expect(readers?.t === 'encrypted' && decryptWithDataKey(Buffer.from(readers.c, 'base64'), key!))
                         .toMatchObject({ artifactId: id, bodyVersion: documents.get(id)!.bodyVersion,
-                            provenance: { savedBy: { kind: 'person', accountId: 'owner' } } });
+                            facts: { savedBy: { kind: 'person', accountId: 'owner' } } });
                     if (id === prepared.input.destinationContent.contentArtifactId) candidateBody = body;
                 }
             }
@@ -6208,10 +6318,10 @@ describe('installed deployment storage and target composition', () => {
                     randomBytes: length => new Uint8Array(randomBytes(length)) }) };
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
                 : Buffer.from(encryptWithDataKey(value, seededKey.dataKey)).toString('base64');
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
             const domainBindings = domain ? await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
                 environmentId: environment.environment.id, bindings: environment.content.bindings, previousBindings: [],
@@ -6282,7 +6392,7 @@ describe('installed deployment storage and target composition', () => {
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
                 if (new URL(url).pathname === '/v1/machines/machine-a') return { status: 200, data: { machine: {
                     id: 'machine-a', active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-                    installationId: 'installation-a', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                    installationId: 'installation-a', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                     dataEncryptionKey: seededKey.dataEncryptionKey,
                     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
                 } } };
@@ -6740,7 +6850,7 @@ describe('installed deployment storage and target composition', () => {
                         const prepared = await prepareRequesterAccountActionContext({ authorization, purpose,
                             deploymentChildExecution: { method: `${child.machineId}:${purpose.method}`, requestId: 'received-prepare', params: child,
                                 originalActionEnvelope: envelope, externalActionExecution: { v: 1, authorization, effectActionId: child.actionId,
-                                    target, installationId: root.binding.installationId, machineSignature: 'a'.repeat(86),
+                                    target, installationId: root.binding.installationId, machineSignature: 'a'.repeat(4412),
                                     deploymentChildRouting: projectDeploymentChildRoutingV1(child) } },
                             machineId: child.machineId, installationId: child.installationId, installationPrivateKey: keys.secretKey,
                             serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -6967,7 +7077,7 @@ describe('installed deployment storage and target composition', () => {
                                 createdAt: 1, updatedAt: 1, workflowDefinitionId: null, scopeSessionId: null, executionRecipe: input.executionRecipe,
                                 assignments: input.assignments?.map(row => ({ ...row, enabled: row.enabled ?? true, priority: row.priority ?? 0, updatedAt: 1 })),
                                 triggers: input.triggers.map(row => {
-                                    if (row.trigger.kind !== 'pluginEvent') throw new Error('expected_event');
+                                    if (row.trigger.kind !== 'pluginEvent' || 'homeViewCheck' in row.trigger) throw new Error('expected_event');
                                     const sourceSelectorId = 'sourceSelectorId' in row.trigger ? row.trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000002');
                                     const triggerDefinitionEnvelope = 'triggerDefinitionEnvelope' in row.trigger ? row.trigger.triggerDefinitionEnvelope
                                         : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, automationId: input.automationId,
@@ -7938,12 +8048,12 @@ describe('installed deployment storage and target composition', () => {
             const serverHttpBaseUrl = 'https://team-catalog-create.test';
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
             const credentials: StoredCredentials = { token, encryption: null };
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const target = { kind: 'machine' as const, machineId: 'machine-a' };
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                 version: 1, installationId: 'installation-a', createdAt: 1,
-                publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url'),
             });
             const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format: 'happier-catalog', kinds: ['app'],

@@ -1,9 +1,9 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { z } from 'zod/mini';
 import {
     DiscussionSelectionSourceV1Schema,
     type DiscussionSelectionSourceV1,
 } from '@happier-dev/protocol/discussions/content';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { applySendToSessionTemplate } from '@/components/sessions/transcript/messageSelection/applySendToSessionTemplate';
@@ -96,7 +96,7 @@ export async function sendDiscussionSelectionToSessionNow(params: Readonly<{
         serverId: params.scope.serverId, expectedAccountId: params.scope.accountId });
     if (!result.ok) return { status: 'failed', requestBound: false, code: result.errorCode };
     // An approval the person still owes holds the message exactly as a held input does.
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return { status: 'held', requestBound: true };
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return { status: 'held', requestBound: true };
     const sent = SessionMessageSendResultV1Schema.safeParse(result.result);
     if (!sent.success) return { status: 'unknown', requestBound: false };
     switch (sent.data.status) {

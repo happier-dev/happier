@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -10,6 +11,7 @@ import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messa
 import { ActionRequestAttributionV1Schema } from '../actions/actionRequestAttributionSchemaV1.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ManagedWorkspaceRefV2WriteSchema } from '../workspaces/workspaceRefV1.js';
+import { SessionCreationTagV1Schema } from '../sessions/creation/sessionCreationIdentityV1.js';
 import { WorkspacePathSpellingV1Schema } from '../workspaces/workspacePathSpellingV1.js';
 
 export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject({
@@ -20,11 +22,12 @@ export const SessionActionRpcOriginV1Schema = lazyZodSchema(() => z.strictObject
   callerPermissionMode: zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema)),
   causalPermissionAuthority: zMini.optional(zMini.nullable(SessionInputCausalPermissionAuthorityV1Schema)),
   actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   /** The source Session host's Agent-start admission, decided once with the requester's policy before Home signed this origin. */
   agentStartAdmission: z.optional(z.strictObject({
     workDepth: z.number().check(z.int(), z.nonnegative()),
-    workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+    sessionStartRunNamespace: z.optional(SessionCreationTagV1Schema),
+    workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
   })),
   requestId: z.string().check(z.trim(), z.minLength(1)),
   /** The approval record this delivery spends. Only the replaying host sets it; the receiving Session reads and matches the record. */
@@ -40,7 +43,7 @@ export const WorkspaceSyncSourceContextV1Schema = lazyZodSchema(() => z.strictOb
   callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
   callerPermissionMode: zMini.optional(zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema))),
   causalPermissionAuthority: zMini.optional(zMini.nullable(SessionInputCausalPermissionAuthorityV1Schema)),
-  workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
 }));
 export type WorkspaceSyncSourceContextV1 = Readonly<z.infer<typeof WorkspaceSyncSourceContextV1Schema>>;
 /** Target custody has its own phase binding; the moved Session need not live on this child. */

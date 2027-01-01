@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
+import { morningDigest } from './builtins/morningDigest.js';
 import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
-import { resolveWorkflowContextInputsV1 } from './workflowStartPreparationV1.js';
-import { WorkflowDefinitionV1Schema } from './workflowV1.js';
+import { resolveWorkflowContextInputsV1, resolveWorkflowRunStartInputsV1 } from './workflowStartPreparationV1.js';
+import { WorkflowDefinitionV1Schema, WorkflowInputDefinitionSchema } from './workflowV1.js';
 
 const document = { text: 'Work', references: [], attachments: [] };
 const ownWorktree = { kind: 'new_worktree', source: { kind: 'original' } };
@@ -46,4 +47,24 @@ describe('which Workflow inputs may be an existing Session', () => {
     await expect(resolveWorkflowContextInputsV1({ definition: team, inputs: { team: [session] } }))
       .rejects.toMatchObject({ issues: [{ path: '/inputs/team', blockId: 'build' }] });
   });
+});
+
+describe('Morning Digest Session choices', () => {
+  const leads = [{ serverId: 'home', sessionId: 'first' }, { serverId: 'home', sessionId: 'second' }];
+
+  it('lets a Workflow author declare a required list of distinct Sessions', () => {
+    expect(WorkflowInputDefinitionSchema.safeParse({ name: 'leads', valueType: 'json', required: true,
+      multiple: true, minItems: 1, uniqueItems: true, inputType: { hostType: 'session' } }).success).toBe(true);
+  });
+
+  it('admits two chosen Session addresses through the ordinary start input owner', () => {
+    expect(resolveWorkflowRunStartInputsV1(morningDigest, { leads })).toEqual({ leads });
+  });
+
+  it.each([{ leadChoices: [] }, { leadChoices: [leads[0], leads[0]] }, { leadChoices: ['first', 'second'] }])
+    ('refuses invalid Morning Digest leads $leadChoices at start admission', ({ leadChoices }) => {
+      expect(() => resolveWorkflowRunStartInputsV1(morningDigest, { leads: leadChoices })).toThrow(expect.objectContaining({
+        issues: [expect.objectContaining({ path: '/inputs/leads', code: 'invalid_input' })],
+      }));
+    });
 });

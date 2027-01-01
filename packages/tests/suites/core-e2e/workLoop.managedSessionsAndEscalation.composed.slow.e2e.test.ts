@@ -14,6 +14,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { SessionPersonalEventEphemeralV1Schema } from '@happier-dev/protocol/updates';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startActivityWebhookCaptureServer, type CapturedActivityWebhookRequest } from '../../src/testkit/activityWebhookCapture';
@@ -23,6 +24,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -35,6 +37,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
   const database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
   let fixture: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;
   let alerts: Awaited<ReturnType<typeof startActivityWebhookCaptureServer>> | undefined;
+  let personSocket: SocketCollector | undefined;
   let failure: unknown;
   try {
     const home = await startProjectDaemonFixture({
@@ -47,6 +50,14 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const account = await home.createAccount('work-loop-parent-child');
     const webhook = alerts = await startActivityWebhookCaptureServer();
     await saveActivityWebhook(account, webhook.url, true);
+    const personEvents = personSocket = createUserScopedSocketCollector(home.server.baseUrl, account.auth.token, {
+      clientPurpose: 'sync',
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
+    personEvents.connect();
+    await waitFor(() => personEvents.isConnected(), {
+      context: 'signed-in person connects to Home updates', timeoutMs: nativeTurnWaitMs,
+    });
 
     const native = await createIsolatedFakeClaudeControlShim({
       testDir: join(testDir, 'native'),
@@ -133,6 +144,12 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const childSessionId = spawnedChild.sessionId;
     expect(childSessionId).not.toBe(parentSessionId);
 
+    checkpoint = 'enable Parent answers for its workers through the Session role Action';
+    expect(await executeControl('session.role.set', {
+      sessionId: parentSessionId,
+      answersWorkerQuestions: true,
+    })).toMatchObject({ updated: true });
+
     const assigned = SessionManagerSetResultV1Schema.parse(await executeControl('session.manager.set', {
       sessionId: childSessionId,
       managerSessionId: parentSessionId,
@@ -145,7 +162,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     // =========================================================================
     checkpoint = 'Scenario A: Child raises a question via session.needs_you.raise';
     const q1McpId = `child-raise-q1-${randomUUID()}`;
-    const q1Prompt = 'Which target should the worker deploy to?';
+    const q1Prompt = 'Should the heading say Ready for review or Ready to review?';
     const q1Message = `SESSION_MCP_ACTION_JSON:${JSON.stringify({
       requestId: q1McpId,
       actionId: 'session.needs_you.raise',
@@ -154,8 +171,9 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
         mode: 'wait',
         type: 'decision',
         lasting: false,
-        title: 'Deploy target',
-        questions: [{ id: 'deploy-target', type: 'text', prompt: q1Prompt }],
+        questionKind: 'wording',
+        title: 'Review heading',
+        questions: [{ id: 'review-heading', type: 'text', prompt: q1Prompt }],
       },
     })}`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
@@ -179,7 +197,14 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     const waitingStatus = SessionStatusResultSchema.parse(await executeControl('session.status.get', { sessionId: childSessionId }));
     expect(waitingStatus.pendingRequests).toContainEqual(expect.objectContaining(expectedPending));
     expect(waitingChild.agentState).toMatchObject({
-      requests: { [q1RequestId]: { turnId: sourceTurnId, questionV1: { mode: 'wait' } } },
+      requests: {
+        [q1RequestId]: {
+          turnId: sourceTurnId,
+          questionV1: { mode: 'wait' },
+          questionKind: 'wording',
+          currentHandler: { kind: 'session', sessionId: parentSessionId },
+        },
+      },
     });
 
     const childProcess = (await readFakeClaudeLogEvents(vendorLog)).find(event =>
@@ -218,14 +243,14 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       event => event.type === 'sdk_stdin' && event.invocationId === parentProcess,
     ).length;
     const parentAnswerMcpId = `parent-answer-q1-${randomUUID()}`;
-    const q1AnswerValue = 'staging-eu';
+    const q1AnswerValue = 'Ready for review';
     const parentAnswerMessage = `SESSION_MCP_ACTION_JSON:${JSON.stringify({
       requestId: parentAnswerMcpId,
       actionId: 'session.user_action.answer',
       input: {
         sessionId: childSessionId,
         requestId: q1RequestId,
-        answers: [{ question: 'deploy-target', values: [q1AnswerValue] }],
+        answers: [{ question: 'review-heading', values: [q1AnswerValue] }],
       },
     })}`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
@@ -321,7 +346,7 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
     // =========================================================================
     checkpoint = 'Scenario C: Child raises Q2 while Parent is still live';
     const q2McpId = `child-raise-q2-${randomUUID()}`;
-    const q2Prompt = 'Should the worker keep the rollback snapshot?';
+    const q2Prompt = 'Should the summary heading say Recent changes or Latest changes?';
     const q2Message = `SESSION_MCP_ACTION_JSON:${JSON.stringify({
       requestId: q2McpId,
       actionId: 'session.needs_you.raise',
@@ -330,8 +355,9 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
         mode: 'wait',
         type: 'decision',
         lasting: false,
-        title: 'Rollback snapshot',
-        questions: [{ id: 'rollback-snapshot', type: 'text', prompt: q2Prompt }],
+        questionKind: 'wording',
+        title: 'Summary heading',
+        questions: [{ id: 'summary-heading', type: 'text', prompt: q2Prompt }],
       },
     })}`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
@@ -429,37 +455,60 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       request: { requestId: q2RequestId, kind: 'user_action' },
     });
 
-    checkpoint = 'Scenario C: Child emits Ready on a later turn while Q2 is unanswered';
+    const scenarioCEventOffset = personEvents.getEvents().length;
+    const childFinishedForPerson = () => personEvents.getEvents().slice(scenarioCEventOffset).flatMap((event) => {
+      if (event.kind !== 'ephemeral' || event.payload.type !== 'session-personal-event') return [];
+      const personal = SessionPersonalEventEphemeralV1Schema.parse(event.payload);
+      return personal.event === 'ready' && personal.sessionId === childSessionId ? [personal] : [];
+    });
+
+    checkpoint = 'Scenario C: later Child turn settles while Q2 still needs the person';
     const q2WaitingChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
     expect(q2WaitingChild.sessionBefore.latestTurnStatus).toBe('waiting');
     const q2SourceTurnId = q2WaitingChild.sessionBefore.latestTurnId;
     expect(typeof q2SourceTurnId).toBe('string');
     expect(q2WaitingChild.agentState).toMatchObject({ requests: { [q2RequestId]: { turnId: q2SourceTurnId } } });
-    const childReadyTask = `Child task while the rollback decision is pending: ${randomUUID()}.`;
+    const childReadyTask = `Child task while the summary heading is undecided: ${randomUUID()}.`;
     SessionMessageSendResultV1Schema.parse(await executeControl('session.message.send', {
       sessionId: childSessionId, message: childReadyTask, reply: 'none',
     }, childSessionId));
     await waitForFakeClaudeUserText(vendorLog, text => text.includes(childReadyTask), {
       invocationId: childProcess, timeoutMs: nativeTurnWaitMs,
     });
-    const childReadyWhilePending = await webhook.nextPayload(nativeTurnWaitMs);
-    expect(childReadyWhilePending.payload).toMatchObject({ topic: 'ready', navigation: { sessionId: childSessionId } });
+    await waitFor(async () => {
+      const child = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
+      return child.latestTurnId !== q2SourceTurnId && child.latestTurnStatus === 'completed';
+    }, { context: 'Child completes the later turn without answering Q2', timeoutMs: nativeTurnWaitMs });
     const q2RetainedChild = await account.readSessionCrypto(childSessionId, { includeAgentState: true });
     expect(q2RetainedChild.sessionBefore.latestTurnStatus).toBe('completed');
     const childBeforeC2TurnId = q2RetainedChild.sessionBefore.latestTurnId;
     expect(childBeforeC2TurnId).not.toBe(q2SourceTurnId);
     expect(q2RetainedChild.agentState).toMatchObject({ requests: { [q2RequestId]: { turnId: q2SourceTurnId } } });
     const q2RetainedStatus = SessionStatusResultSchema.parse(await executeControl('session.status.get', { sessionId: childSessionId }));
+    const beforeAnswerAlerts = await drainQueuedWebhooks();
+    const childReadyBeforeAnswer = beforeAnswerAlerts.some(({ payload }) =>
+      payload.topic === 'ready' && 'navigation' in payload && 'sessionId' in payload.navigation
+      && payload.navigation.sessionId === childSessionId);
+    console.info('Scenario C later turn:', JSON.stringify({
+      turn: q2RetainedChild.sessionBefore.latestTurnStatus,
+      pendingQuestion: q2RetainedStatus.pendingRequests?.some(request => request.requestId === q2RequestId),
+      operational: q2RetainedStatus.awareness?.operational.primary ?? null,
+      readyWebhook: childReadyBeforeAnswer,
+      personalFinished: childFinishedForPerson().length,
+    }));
     expect(q2RetainedStatus.pendingRequests).toContainEqual(expect.objectContaining({
       requestId: q2RequestId, turnId: q2SourceTurnId, kind: 'user_action',
     }));
+    expect(q2RetainedStatus.awareness?.operational.primary).toBe('action_required');
+    expect(childReadyBeforeAnswer).toBe(false);
+    expect(childFinishedForPerson()).toEqual([]);
 
     checkpoint = 'Scenario C: human answers escalated Q2 and Child finishes with offline-lead ready escalation';
-    const q2AnswerValue = 'keep-snapshot';
+    const q2AnswerValue = 'Recent changes';
     expect(await account.executeAsPerson('session.user_action.answer', {
       sessionId: childSessionId,
       requestId: q2RequestId,
-      answers: [{ question: 'rollback-snapshot', values: [q2AnswerValue] }],
+      answers: [{ question: 'summary-heading', values: [q2AnswerValue] }],
     }, { defaultSessionId: childSessionId })).toMatchObject({ ok: true, result: { ok: true } });
 
     await waitForFakeClaudeUserText(
@@ -472,16 +521,57 @@ it('routes Child questions and finishes to a live Parent with zero premature hum
       return child.latestTurnId !== childBeforeC2TurnId && child.latestTurnStatus === 'completed';
     }, { context: 'Child completes its resumed turn while Parent is offline', timeoutMs: nativeTurnWaitMs });
 
-    const offlineFinishAlert = await webhook.nextPayload(nativeTurnWaitMs);
-    expect(offlineFinishAlert.payload).toMatchObject({
-      topic: 'ready',
-      navigation: { sessionId: childSessionId },
-    });
+    const answeredStatus = SessionStatusResultSchema.parse(await executeControl('session.status.get', { sessionId: childSessionId }));
+    expect(answeredStatus.pendingRequests).not.toContainEqual(expect.objectContaining({ requestId: q2RequestId }));
+    const settledChild = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
+    const beforeAnswerSeq = q2RetainedChild.sessionBefore.latestReadyEventSeq;
+    // The parent's offline pass-up is a Home personal Finished, delivered on the App socket.
+    // Match the answer turn's occurrence. Other committed sequences do not witness this turn.
+    checkpoint = 'Scenario C: person receives the exact Home Finished occurrence after answering Q2';
+    let readySeq: number | undefined;
+    let lastReadyProjection: unknown;
+    try {
+      await waitFor(async () => {
+        const current = await fetchSessionV2(home.server.baseUrl, account.auth.token, childSessionId);
+        lastReadyProjection = {
+          turn: current.latestTurnStatus, isAnswerTurn: current.latestTurnId === settledChild.latestTurnId,
+          readySeq: current.latestReadyEventSeq ?? null, priorReadySeq: beforeAnswerSeq ?? null,
+        };
+        if (current.latestTurnId !== settledChild.latestTurnId || typeof current.latestReadyEventSeq !== 'number'
+          || current.latestReadyEventSeq === beforeAnswerSeq) return false;
+        readySeq = current.latestReadyEventSeq;
+        return childFinishedForPerson().some(event => event.occurrence.messageSeq === readySeq);
+      }, { context: 'Offline Parent passes the settled Child Finished to the person', timeoutMs: nativeTurnWaitMs });
+    } catch (error) {
+      console.info('Scenario C after answer, missing Finished:', JSON.stringify({
+        lastReadyProjection, operational: answeredStatus.awareness?.operational.primary ?? null,
+        personSocketConnected: personEvents.isConnected(), personalFinished: childFinishedForPerson().length,
+      }));
+      throw error;
+    }
+    expect(childFinishedForPerson()).toEqual([expect.objectContaining({
+      eventId: String(readySeq),
+      occurrence: expect.objectContaining({ messageSeq: readySeq }),
+    })]);
+    console.info('Scenario C after answer:', JSON.stringify({
+      answeredTurnReadySeq: readySeq,
+      personalFinishedSequences: childFinishedForPerson().map(event => event.occurrence.messageSeq),
+    }));
+    checkpoint = 'Scenario C: the configured webhook receives Child Finished while Parent stays stopped';
+    const finishedWebhook = await webhook.nextPayload(nativeTurnWaitMs);
+    expect(finishedWebhook.payload).toMatchObject({ topic: 'ready', navigation: { sessionId: childSessionId } });
+    expect((await fetchSessionV2(home.server.baseUrl, account.auth.token, parentSessionId)).active).toBe(false);
+    const additionalChildReadyWebhooks = (await drainQueuedWebhooks()).filter(({ payload }) =>
+      payload.topic === 'ready' && 'navigation' in payload && 'sessionId' in payload.navigation
+      && payload.navigation.sessionId === childSessionId);
+    expect(additionalChildReadyWebhooks).toEqual([]);
+    console.info('Scenario C verified:', JSON.stringify({ readySeq, webhookTopic: finishedWebhook.payload.topic, leadOffline: true }));
   } catch (error) {
     failure = error;
     throw error;
   } finally {
     const errors: unknown[] = [];
+    personSocket?.close();
     if (fixture) {
       try { await fixture.stop(); } catch (error) { errors.push(error); }
     }

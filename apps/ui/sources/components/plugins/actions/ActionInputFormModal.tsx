@@ -30,7 +30,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { readFailureSettingsRecovery } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { readFailureRecovery } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -60,7 +60,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     errorAction: {
         alignSelf: 'flex-start',
-        marginTop: theme.space.s8,
+        marginVertical: theme.space.s8,
     },
     notice: {
         marginBottom: theme.space.s12,
@@ -161,7 +161,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const onRetireRef = React.useRef(props.onRetire);
     onRetireRef.current = props.onRetire;
     const [error, setError] = React.useState<ReturnType<typeof presentActionExecutionFailure>
-        & Readonly<{ recovery?: ReturnType<typeof readFailureSettingsRecovery> }> | null>(null);
+        & Readonly<{ recovery?: ReturnType<typeof readFailureRecovery> }> | null>(null);
     // Set by a press the form could not send; each field it could not send then says why until it is fixed.
     const [submitAsked, setSubmitAsked] = React.useState(false);
 
@@ -188,9 +188,11 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
             props.form.presentation.inputHints.fields.find(field => field.path === issue.path)?.widget) : undefined);
     // Only an issue that says its reason holds the primary back; the rest explain themselves when it is pressed.
     const holdsPrimary = issue !== undefined && (issue.message !== undefined || issue.path === undefined);
+    const optionsServerId = props.pickerContext?.draftInput?.serverId;
+    const optionsDraft = typeof optionsServerId === 'string' ? { ...input, serverId: optionsServerId } : input;
     const fieldOptions = useInputFieldOptions({
         ...props.pickerContext,
-        requests: requestedFields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
+        requests: requestedFields.map((field) => ({ field, actionId: props.actionId, draftInput: optionsDraft })),
         enabled: requestedFields.some((field) => field.inputType !== undefined || field.optionsSourceId !== undefined),
     });
     // A required Machine choice with no Machine to choose cannot succeed either: add one before filling the form.
@@ -291,7 +293,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     ok: false,
                     errorCode: code ?? 'action_failed',
                 }, message, pluginId ? { pluginId } : undefined);
-                setError({ ...presentation, recovery: outcome.kind === 'settled' ? readFailureSettingsRecovery(outcome.outcome) : undefined, technicalDetails: [...presentation.technicalDetails,
+                setError({ ...presentation, recovery: outcome.kind === 'settled' ? readFailureRecovery(outcome.outcome) : undefined, technicalDetails: [...presentation.technicalDetails,
                     ...(outcome.kind === 'settled' && outcome.outcome.phase ? [{ key: 'phase',
                         label: t('approvals.failureTechnicalLabels.causePhase'), value: outcome.outcome.phase }] : []),
                 ] });
@@ -402,7 +404,11 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                             display="secondary"
                             size="small"
                             style={styles.errorAction}
-                            onPress={() => { close(); error.recovery?.onPress(); }}
+                            onPress={() => {
+                                if (error.recovery?.staysInPlace) setError(null);
+                                else close();
+                                error.recovery?.onPress();
+                            }}
                         />
                     ) : null}
                     <TechnicalDetailsDisclosure

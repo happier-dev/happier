@@ -217,15 +217,17 @@ function defaultVersionArgsToTry(): Array<string[]> {
     return [['--version'], ['version'], ['-v']];
 }
 
+export type AgentCliVersionLaunch = Pick<AgentCliLaunchSpec, 'resolvedPath' | 'command' | 'args'>;
+
 export type RunResolvedAgentCliVersionCommand = (input: Readonly<{
     agentId: string;
-    launch: AgentCliLaunchSpec;
+    launch: AgentCliVersionLaunch;
     args: readonly string[];
     timeoutMs: number;
     signal?: AbortSignal;
 }>) => Promise<Readonly<{ stdout: string; stderr: string }>>;
 
-async function probeCliExecution(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env?: NodeJS.ProcessEnv; cwd?: string; signal?: AbortSignal; execFile?: typeof execFileWithDeadline; launch?: AgentCliLaunchSpec; runVersionCommand?: RunResolvedAgentCliVersionCommand }): Promise<CliVersionProbeResult & Readonly<{ installed?: boolean; detectionError?: DetectCliEntry['detectionError'] }>> {
+async function probeCliExecution(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env?: NodeJS.ProcessEnv; cwd?: string; signal?: AbortSignal; execFile?: typeof execFileWithDeadline; launch?: AgentCliVersionLaunch; runVersionCommand?: RunResolvedAgentCliVersionCommand }): Promise<CliVersionProbeResult & Readonly<{ installed?: boolean; detectionError?: DetectCliEntry['detectionError'] }>> {
     let installed = false;
     let interrupted = false;
     let timedOut = false;
@@ -404,7 +406,7 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
 /** Reads version facts for an already-resolved Agent CLI without resolving another executable. */
 export async function probeResolvedAgentCliVersion(params: Readonly<{
     agentId: string;
-    launch: AgentCliLaunchSpec;
+    launch: AgentCliVersionLaunch;
     env: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     runVersionCommand: RunResolvedAgentCliVersionCommand;

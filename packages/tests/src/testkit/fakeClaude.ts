@@ -21,7 +21,15 @@ export type FakeClaudeInvocation = {
   [key: string]: unknown;
 };
 
-export type FakeClaudeLogEvent = Record<string, unknown>;
+export type FakeClaudeEnvironmentAttestation = Record<string, Readonly<{
+  present?: boolean;
+  byteLength?: number;
+  sha256?: string;
+}>>;
+
+export type FakeClaudeLogEvent = Record<string, unknown> & Readonly<{
+  environmentAttestation?: FakeClaudeEnvironmentAttestation;
+}>;
 
 export const FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS = 60_000;
 
@@ -41,6 +49,22 @@ export function fakeClaudeFixturePath(): string {
   return path;
 }
 
+/** Stands in for the vendor download while the real install recipe runs. */
+export function renderFakeClaudeInstallerDownload(command: string): string {
+  const agentInstaller = `mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/claude" <<'AGENT'
+#!/bin/sh
+exec ${command} "$@"
+AGENT
+chmod 755 "$HOME/.local/bin/claude"`;
+  return `#!/bin/sh
+case "$*" in *https://claude.ai/install.sh*) cat <<'INSTALLER'
+${agentInstaller}
+INSTALLER
+;; *) exec /usr/bin/curl "$@";; esac
+`;
+}
+
 export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   testDir: string;
   /** Omit to retain the vendor fixture's distinct identity for every process. */
@@ -50,6 +74,8 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   captureNativeLaunch?: boolean;
   /** Send native OAuth inference to this test's vendor stand-in. */
   nativeOAuthInferenceUrl?: string;
+  /** Send API-key inference to this test’s vendor stand-in. */
+  inferenceUrl?: string;
   logFullStdin: boolean;
   scenario?: string;
   mcpAskTool?: string;
@@ -76,6 +102,7 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   const controlledEnvironment = {
     ...(params.captureNativeLaunch ? { HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES: '1' } : {}),
     HAPPIER_E2E_FAKE_CLAUDE_LOG: logPath,
+    ...(params.inferenceUrl ? { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: params.inferenceUrl } : {}),
     ...(params.nativeOAuthInferenceUrl ? {
       HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: params.nativeOAuthInferenceUrl,
       HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',

@@ -37,3 +37,10 @@ export type {
   PluginWebhookEndpointDiscordRequestResultV1,
 } from '../webhooks.js';
 export { discordProviderInstallationIdV1 } from '../webhooks.js';
+export {
+  createHostedRepositoryWebhookSealContextV1,
+  HostedRepositoryWebhookSetupV1Schema,
+  HostedRepositoryWebhookTargetV1Schema,
+  HostedWebhookSecretV1Schema,
+} from '../webhooks.js';
+export type { HostedRepositoryWebhookSetupV1 } from '../webhooks.js';

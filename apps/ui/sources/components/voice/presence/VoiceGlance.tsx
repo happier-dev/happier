@@ -21,7 +21,6 @@ import {
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
-import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import {
   getSessionName,
   getSessionStatus,
@@ -59,7 +58,7 @@ import {
   useHappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceQuotaActions, VoiceQuotaActionsView } from './VoiceQuotaActions';
-import { VoiceVisualControls } from './VoiceBrowserControls';
+import { VoiceSharingTrigger, VoiceVisualControls } from './VoiceBrowserControls';
 import { VoiceBrowserWorkCard } from './VoiceBrowserWorkCard';
 import { VoiceWaitingApprovals } from './VoiceWaitingApproval';
 
@@ -93,6 +92,8 @@ export const VoiceGlance = React.memo(function VoiceGlance(
     /** Read-aloud (`useVoiceReadAloud`, from the host): its word leads the status and its own Stop joins the transport. */
     readAloud?: VoiceReadAloud;
     quota?: VoiceGlanceQuota;
+    /** The host keeps `VoiceGlanceActions` in reach itself, so what stands above them can scroll. */
+    actionsPinned?: boolean;
     testID?: string;
   }>,
 ): React.ReactElement {
@@ -168,18 +169,57 @@ export const VoiceGlance = React.memo(function VoiceGlance(
               quota={props.quota}
               testID={testID}
             />
-            {/* One field through rest, call and end: it keeps its place and its words while the state above changes. */}
-            {voice.quotaRecovery ? null : (
-              <VoiceGlanceComposer
-                voice={voice}
-                canSendToCall={model.status === 'connected' || voice.surfaceState === 'reconnecting'}
-                testID={`${testID}-composer`}
-              />
+            {props.actionsPinned ? null : (
+              <VoiceGlanceActions model={model} presentation={props.presentation} readAloud={props.readAloud} testID={testID} />
             )}
           </View>
         ),
       }}
     />
+  );
+});
+
+/** The call's controls and its one field: always in reach under what the glance shows. */
+export const VoiceGlanceActions = React.memo(function VoiceGlanceActions(
+  props: Readonly<{
+    model: VoiceSurfaceViewModel;
+    presentation: VoiceGlancePresentation;
+    readAloud?: VoiceReadAloud;
+    testID: string;
+  }>,
+): React.ReactElement | null {
+  const { model } = props;
+  const voice = model.attemptControl;
+  const sheet = props.presentation === 'sheet';
+  const turn = React.useMemo(() => ({
+    canBargeIn: model.canBargeIn,
+    onBargeIn: model.onBargeIn,
+    canCancelTurn: model.canCancelTurn,
+    onCancelTurn: model.onCancelTurn,
+  }), [model.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
+  // Its remedies stand in the body.
+  if (voice.quotaRecovery) return null;
+  return (
+    <View style={sheet ? stylesheet.actionsSheet : stylesheet.actions}>
+      {/* An ended call has its own ways on in the body. */}
+      {!voice.live && voice.ended ? null : (
+        <VoiceTransport
+          voice={voice}
+          size={sheet ? 'sheet' : 'glance'}
+          readAloud={resolveVoicePresenceReadAloud(voice, props.readAloud)?.readAloud}
+          turn={turn}
+          dismissInHostMenu={props.presentation === 'companion'}
+          narrow={props.presentation === 'companion'}
+          testID={`${props.testID}-transport`}
+        />
+      )}
+      {/* One field through rest, call and end: it keeps its place and its words while the state above changes. */}
+      <VoiceGlanceComposer
+        voice={voice}
+        canSendToCall={model.status === 'connected' || voice.surfaceState === 'reconnecting'}
+        testID={`${props.testID}-composer`}
+      />
+    </View>
   );
 });
 
@@ -212,13 +252,6 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   const voice = model.attemptControl;
   const sheet = props.presentation === 'sheet';
   const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
-  const isActivelyFocused = useHostActivelyFocused();
-  const turn = React.useMemo(() => ({
-    canBargeIn: model.canBargeIn,
-    onBargeIn: model.onBargeIn,
-    canCancelTurn: model.canCancelTurn,
-    onCancelTurn: model.onCancelTurn,
-  }), [model.onBargeIn, model.canBargeIn, model.canCancelTurn, model.onCancelTurn]);
   // The transport then shows the one Stop, which ends the reply and the work under way.
   const transportStops = model.canCancelTurn && !model.canBargeIn;
   const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
@@ -262,7 +295,6 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
             accessibilityHint={voice.surfaceState === 'connecting' ? undefined : t('voicePresence.holdToTalkHint')}
             onPress={voice.onToggle}
             beginHoldToTalk={voice.beginHoldToTalk}
-            isActivelyFocused={isActivelyFocused}
           />
         ) : <VoiceMark voice={voice} size={sheet ? 64 : 44} />}
         <View style={styles.heroText}>
@@ -275,6 +307,11 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
               {caption}
             </Text>
           ) : null}
+          {/* On its own line: beside the status word it would squeeze it (lab bar, narrow). */}
+          {voice.live ? <VoiceSharingTrigger
+            canUseBrowserTools={voice.canUseBrowserTools === true}
+            processor={voice.serviceTitle ?? t('voicePresence.title')}
+          /> : null}
         </View>
       </View>
       {model.hostedLeaseWarningMinutes === undefined ? null : (
@@ -316,21 +353,13 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
         <VoiceWaitingApprovals />
         <VoiceBrowserWorkCard onStop={model.onCancelTurn} stopBeside={transportStops} />
         <VoiceVisualControls
+          working={model.mode === 'thinking' || model.mode === 'speaking'}
           canUseBrowserTools={voice.canUseBrowserTools === true}
           // The transport's own Stop does the same; without it, work under way still needs one.
           onStop={(model.mode === 'thinking' || model.mode === 'speaking') && !transportStops ? model.onCancelTurn : undefined}
           processor={voice.serviceTitle ?? t('voicePresence.title')}
         />
       </> : null}
-      <VoiceTransport
-        voice={voice}
-        size={sheet ? 'sheet' : 'glance'}
-        readAloud={reading?.readAloud}
-        turn={turn}
-        dismissInHostMenu={props.presentation === 'companion'}
-        narrow={props.presentation === 'companion'}
-        testID={`${props.testID}-transport`}
-      />
     </View>
   );
 });
@@ -774,6 +803,9 @@ const VoiceGlanceHandoff = React.memo(function VoiceGlanceHandoff(
 const stylesheet = StyleSheet.create((theme) => ({
   content: { gap: theme.space.s8, paddingBottom: theme.space.s4 },
   contentSheet: { gap: theme.space.s8, paddingBottom: theme.space.s8 },
+  // The body's own end and the content's gap leave the same room above them as between them.
+  actions: { gap: theme.space.s12 },
+  actionsSheet: { gap: theme.space.s16 },
   body: { gap: theme.space.s12, paddingBottom: theme.space.s4 },
   bodySheet: { gap: theme.space.s16, paddingBottom: theme.space.s8 },
   hero: {

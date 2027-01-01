@@ -174,6 +174,11 @@ background execution, workspace and Agent/model options must serve the task.
 A phone authoring a Workflow does not imply execution on the phone, and an
 Account-scoped definition does not identify an execution machine.
 
+When many similar items should wait until a first few turned out well, make the
+others depend on the results of the first ones, and set \`pauseForReview\` on a
+first one when the person wants to look before the rest starts. The rest waits
+by itself. If a first one fails, retry only that one.
+
 Explain the normal path and failure path to the person. Conditions control
 whether work should proceed; approvals control whether the requested effect
 is authorized. Neither should silently stand in for the other. Keep secret

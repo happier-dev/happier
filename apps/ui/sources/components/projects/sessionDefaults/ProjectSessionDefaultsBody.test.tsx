@@ -193,6 +193,24 @@ describe('Project session defaults', () => {
 
         const screen = await renderScreen(page);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(15)));
+        // Every work setting stands here, for you and for everybody.
+        const collectRow = 'project-session-defaults.editor-collectMessages';
+        expect(screen.findByTestId(collectRow)).not.toBeNull();
+        const howWorkStarts = () => screen.getTextContent(screen.findByTestId('project-session-defaults.editor-workStart')!);
+        for (const words of ['howWorkStarts', 'bigWork.title', 'bigWork.startRightAway', 'saveAsTasks.whenItHelps'] as const) {
+            expect(howWorkStarts()).toContain(t(`leveledSettings.${words}`));
+        }
+        const rowOf = (name: string) => screen.getTextContent(screen.findByTestId(`project-session-defaults.editor-${name}`)!);
+        // The same order as on your own page, with the check-in at the end.
+        const said = screen.getTextContent();
+        const places = ['quiet.title', 'collect.title', 'limit.title', 'atOnce.title', 'rounds.title'] as const;
+        const found = [...places.map(words => said.indexOf(t(`leveledSettings.${words}`))), said.indexOf(t('settingsCoordination.checkInTitle'))];
+        expect(found[0]).toBeGreaterThan(-1);
+        expect(found).toEqual([...found].sort((left, right) => left - right));
+        expect(rowOf('checkIn')).toContain('Pause after 5 turns');
+        expect(rowOf('fixRounds')).toContain('Up to three rounds');
+        expect(rowOf('coordinationCoordinatorKeep')).toContain('Top of your list');
+        expect(rowOf('coordinationCoordinatorSuggestHomeRule')).toContain(t('common.on'));
         await choose(screen, '5');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(5)));
         expect(personalWrites).toHaveBeenCalledExactlyOnceWith(defaults(5));
@@ -208,6 +226,11 @@ describe('Project session defaults', () => {
 
         await showShared(screen);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(20)));
+        expect(screen.findByTestId(collectRow)).not.toBeNull();
+        // Everybody's part shows only what stands there.
+        expect(howWorkStarts()).toContain(t('leveledSettings.notSet'));
+        expect(howWorkStarts()).not.toContain(t('leveledSettings.bigWork.startRightAway'));
+        expect(rowOf('coordinationCoordinatorKeep')).toContain(t('leveledSettings.notSet'));
         await choose(screen, 'never');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('leveledSettings.quiet.never')));
         expect(sharedWrites).toHaveBeenCalledExactlyOnceWith(defaults(null));

@@ -60,7 +60,7 @@ import { buildUsageRecapHeadline } from '@/sync/domains/usage/recap/buildUsageRe
 import { projectUsageRecordFacts, resolveUsageChartMetric } from './usageChartModels';
 import { formatUsageChartMetric, usageChartDateLabels } from './usageChartHost';
 import { formatUsageDuration, formatUsageNightWindow } from './usageHowYouWorkPresentation';
-import { projectUsageCostPerMergedPr, usageWorkMergeDurationMs } from './usageWorkPresentation';
+import { projectUsageCostPerMergedPr, readUsageMergedInPeriodCount, usageWorkMergeDurationMs } from './usageWorkPresentation';
 import { usageWorkPullRequestTitle } from './UsageWorkParts';
 
 /** The report's fact row holds the lab's four. */
@@ -222,11 +222,11 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       ...readUsageRecapTotals(viewModel),
       agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
         tokens: resolveUsageMeasuredTokens(row.tokens).total })),
-      mergedPrCount: props.slice.workSummary?.mergedInPeriodCount ?? null,
+      mergedPrCount: readUsageMergedInPeriodCount(props.slice),
       streakDays: streak?.days ?? null,
       streakLowerBound: streak?.bound === 'at_least',
     });
-  }, [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary]);
+  }, [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary, props.slice.mergedOutcomes]);
   // The same measured tokens the headline's lead share reads. A cost chart gets none: these are shares of tokens.
   const legendShares = React.useMemo(() => {
     const total = viewModel === null || filters.metric === 'cost' ? null : readUsageRecapTotals(viewModel).tokens;
@@ -296,7 +296,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         ...(value.includes(exact(totals.cost)) ? {} : { datum: { label,
           value: qualifyUsageRecapTotal(`${totals.currency} ${exact(totals.cost)}`, totals.costQualifier) } }) });
     }
-    const merged = props.slice.workSummary?.mergedInPeriodCount ?? 0;
+    const merged = readUsageMergedInPeriodCount(props.slice) ?? 0;
     if (merged > 0) {
       const each = projectUsageCostPerMergedPr(props.slice, shownQuery.session, viewModel.pageCost);
       rows.push({ key: 'merged', testID: `${props.testID}.merged`, label: t('usage.board.page.mergedPrs'), value: String(merged),

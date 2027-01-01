@@ -117,7 +117,8 @@ export function registerTeamBillingRoutes(
             return qualified.ok ? { ok: true as const, intent: await enqueueTeamBillingCancellationInTx(tx, teamId, false) } : qualified;
         }, { transactionClass: "billing.team-cancellation.admit", isolationLevel: "ReadCommitted" });
         if (!admission.ok) return reply.code(teamErrorHttpStatusV1(admission.error)).send({ error: admission.error });
-        return reply.send({ status: await processTeamBillingCancellation(admission.intent, input.polar) });
+        const { status } = await processTeamBillingCancellation(admission.intent, input.polar);
+        return reply.send({ status });
     });
     teams.post(TEAM_BILLING_PORTAL_PATH, {
         preHandler: [app.authenticate, requireOwnSignIn],

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -421,7 +422,7 @@ describe("Session RPC final access admission on SQLite", () => {
     it.each(['plain', 'e2ee'] as const)('reserves Run follow-frontier for Home reads and refuses direct custodian calls (%s)', async encryptionMode => {
         const owner = await db.account.create({ data: { encryptionMode } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encryptionMode === 'plain' ? encodePlainMachineStoredContent({ host: 'follow-worker', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/worker', happyHomeDir: '/worker/.happier' }) : '{}',
             ...(encryptionMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}) } });
@@ -476,7 +477,7 @@ describe("Session RPC final access admission on SQLite", () => {
     it.each(['skills.read', 'session.user_action.answer'] as const)('admits a paired terminal daemon Session %s and rechecks credential, installation and Session binding', async (rpcMethod) => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'skill-worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -582,7 +583,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'shared-worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -695,7 +696,7 @@ describe("Session RPC final access admission on SQLite", () => {
     /** Starting agent work needs the Session's committed host and its owner's access to that Machine. */
     async function seedSessionHost(accountId: string, sessionId: string) {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId, active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -788,7 +789,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: false,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/worker', happyHomeDir: '/worker/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -836,7 +837,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test', homeDir: '/shared', happyHomeDir: '/shared/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         await db.machineGrant.create({ data: { principalKind: 'account' as const, machineId: machine.id, accountId: actor.id, accessLevel: 'view', createdByAccountId: owner.id } });
@@ -892,7 +893,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
-            active: true, installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            active: true, installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const method = `${machine.id}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS}`;
         const effect = vi.fn(async () => ({ status: "ready" }));
@@ -919,7 +920,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
-            active: true, installationId, installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            active: true, installationId, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const grant = { machineId: machine.id, accountId: actor.id, accessLevel: "view", createdByAccountId: owner.id };
         await db.machineGrant.create({ data: { ...grant, principalKind: 'account' as const } });
@@ -980,7 +981,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }), active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const method = `${machine.id}:${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`;
         const effect = vi.fn(async () => ({ kind: 'settled' }));
@@ -1039,7 +1040,7 @@ describe("Session RPC final access admission on SQLite", () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }), active: true,
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const history = await db.session.create({ data: { accountId: actor.id, tag: randomUUID(),
             metadata: JSON.stringify({ t: 'plain', v: { retained: true } }), encryptionMode: 'plain' } });

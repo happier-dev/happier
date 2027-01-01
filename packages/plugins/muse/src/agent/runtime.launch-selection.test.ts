@@ -10,13 +10,17 @@ describe('native sandbox selection', () => {
   beforeAll(async () => { fixture = await createAdmittedMuseSessionFixture(); });
   afterAll(async () => { await fixture?.dispose(); });
 
-  it('disables only the native sandbox while retaining default approval prompts', async () => {
+  it.each([
+    { workspaceWrites: undefined, intent: 'default', profile: ':unrestricted' },
+    { workspaceWrites: 'ask', intent: 'yolo', profile: ':ask-me' },
+    { workspaceWrites: 'ask', intent: 'plan', profile: ':read-only' },
+  ] as const)('opens $profile for $intent with sandbox off and Role limit $workspaceWrites', async ({ workspaceWrites, intent, profile }) => {
     await fixture.open({ kind: 'create', sessionId: fixture.context.session.id, cwd: process.cwd(),
       configuration: { model: { value: null, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 },
-        permissionIntent: { value: 'default', updatedAtMs: 0 }, nativeSandbox: 'off', options: {} } });
+        permissionIntent: { value: intent, updatedAtMs: 0 }, nativeSandbox: 'off', workspaceWrites, options: {} } });
     await fixture.closeSession();
     expect((await fixture.readAudit()).commandTargets).toMatchObject([
-      { method: 'session/start', permissionProfile: ':unrestricted', approvalMode: 'promptUnmatched' },
+      { method: 'session/start', permissionProfile: profile, approvalMode: 'promptUnmatched' },
     ]);
   });
 });

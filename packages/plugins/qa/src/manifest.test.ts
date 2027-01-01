@@ -18,11 +18,13 @@ describe('QA plugin package', () => {
             version: pkg.version,
             contributes: { ui: {
                 views: [{ container: 'appPage', target: { kind: 'app' }, placement: { kind: 'rail' }, title: { key: 'plugins.qa.title', fallback: 'QA' }, renderer: 'qa-native' }],
-                renderers: [{ id: 'qa-native', kind: 'reactNative', artifact: 'qa-page', requiredHostMethods: ['executeAction', 'openNewSession'] }],
+                renderers: [{ id: 'qa-native', kind: 'reactNative', artifact: 'qa-page', requiredHostMethods: ['executeAction', 'openNewSession', 'replacePageLocation'] }],
             } },
         } });
         // Agents get the skill from the packed plugin, so the folder has to travel with it.
-        expect(parsed).toMatchObject({ manifest: { contributes: { skills: [{ id: 'qa-test-data', directory: 'skills/qa-test-data' }] } } });
+        expect(parsed).toMatchObject({ manifest: { contributes: { skills: expect.arrayContaining([
+            { id: 'qa-test-data', directory: 'skills/qa-test-data', description: expect.any(String) },
+        ]) } } });
         expect(pkg.files).toContain('skills');
         expect(readFileSync(new URL('../skills/qa-test-data/SKILL.md', import.meta.url), 'utf8')).toMatch(/^---\nname: qa-test-data\n/u);
         // Every language the App speaks has every string of this page.

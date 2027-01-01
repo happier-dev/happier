@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DiscussionAddressV1Schema, DiscussionMessageIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
@@ -9,7 +10,8 @@ import { WorkflowSessionCaptureRequestV1Schema, WorkflowSessionCaptureResultV1Sc
 import { WorkflowSessionCaptureSourcesV1Schema } from './workflowSessionCaptureSourcesV1.js';
 import { WorkflowDefinitionCaptureProvenanceV1Schema } from './workflowDefinitionV1.js';
 import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
-import { readDiscussionAttachmentPayloadsV1 } from '../discussions/content.js';
+import { normalizeDiscussionForwardedGuestDisplayNameV1, readDiscussionAttachmentPayloadsV1,
+  readDiscussionForwardedGuestFromMessageV1 } from '../discussions/content.js';
 
 /** Closed, read-only capture operands. Source text is always read under the caller's authority. */
 export const WorkflowDefinitionCaptureRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -35,7 +37,7 @@ const CaptureStepSchema = lazyZodSchema(() => z.strictObject({
   perRun: z.boolean(), participantInputName: z.optional(z.string()),
   participant: z.optional(AuthoredExecutableParticipantSelectionV1Schema),
 }));
-export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowDefinitionCaptureResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.enum(['ready', 'needs_review']), name: z.string(),
   definition: z.nullable(WorkflowDefinitionV1Schema),
   steps: z.array(CaptureStepSchema),
@@ -46,7 +48,7 @@ export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.str
 }).check(z.refine(value => value.status === 'ready'
   ? value.definition !== null && value.unresolved.length === 0
   : value.definition === null && value.unresolved.length > 0,
-  'Only a resolved capture has an executable draft')));
+  'Only a resolved capture has an executable draft'))));
 export type WorkflowDefinitionCaptureResultV1 = z.infer<typeof WorkflowDefinitionCaptureResultV1Schema>;
 
 const reviewCaptureId = () => z.string().check(z.minLength(1));
@@ -61,7 +63,12 @@ export const WorkflowReviewCaptureRequestV1Schema = lazyZodSchema(() => z.strict
   scenarios: z.array(reviewCaptureScenario()).check(z.minLength(1)),
 }));
 export type WorkflowReviewCaptureRequestV1 = z.infer<typeof WorkflowReviewCaptureRequestV1Schema>;
-export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowReviewCaptureReasonV1Schema = lazyZodSchema(() => z.enum([
+  'unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret',
+  'protected_operand', 'session_operand_unavailable', 'needs_check',
+]));
+
+export const WorkflowReviewCaptureResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   kind: z.literal('review'),
   drafts: z.array(z.strictObject({
     scenario: reviewCaptureScenario(),
@@ -76,8 +83,7 @@ export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictO
     unresolved: z.array(z.strictObject({
       stepId: z.optional(reviewCaptureId()), occurrence: z.optional(reviewCaptureOrdinal()),
       name: z.string(),
-      reason: z.enum(['unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret',
-        'protected_operand', 'session_operand_unavailable', 'needs_check']),
+      reason: WorkflowReviewCaptureReasonV1Schema,
       suggestedInput: z.optional(z.string()),
       /** Zero-based position in the Review step's recorded Actions. */
       actionIndex: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -85,7 +91,7 @@ export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictO
       expected: z.optional(z.string()),
     })),
   })),
-}));
+})));
 export type WorkflowReviewCaptureResultV1 = z.infer<typeof WorkflowReviewCaptureResultV1Schema>;
 
 export const WorkflowCaptureActionRequestV1Schema = lazyZodSchema(() => z.union([
@@ -117,9 +123,14 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
     const participant = choice?.participant ?? (message.producerV1?.kind === 'agent'
       ? { kind: 'session' as const, session: { serverId: request.discussion.serverId, sessionId: message.producerV1.sessionId } } : undefined);
     const dependsOnMessageIds = role === 'exclude' ? [] : choice?.dependsOnMessageIds ?? (parent ? [parent] : []);
-    const text = message.content && 'parts' in message.content
-      ? message.content.parts.filter(part => part.t === 'text').map(part => part.text).join('') : '';
     if (!message.content) throw Object.assign(new Error('capture_source_unavailable'), { code: 'content_unavailable' });
+    const body = 'parts' in message.content
+      ? message.content.parts.filter(part => part.t === 'text').map(part => part.text).join('') : '';
+    const guest = readDiscussionForwardedGuestFromMessageV1(message);
+    // Workflow prompt compaction retains the tail of long inputs.
+    const text = guest ? `${body}\n${JSON.stringify({ forwardedGuest: {
+      name: normalizeDiscussionForwardedGuestDisplayNameV1(guest.name), unverified: true,
+    } })}` : body;
     if (role !== 'exclude' && (!('parts' in message.content)
       || readDiscussionAttachmentPayloadsV1(message.content).length > 0
       || (role === 'input' && !perRun && message.content.parts.some(part => part.t === 'reference' || part.t === 'triage_entry')))) {

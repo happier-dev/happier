@@ -15,7 +15,7 @@ export function createDeploymentApprovalArtifact(
   input: Readonly<{
     id: string;
     /** `teardown`: an Environment on the person's own server, with one volume kept under the engine's own handle. */
-    kind: 'create' | 'delete' | 'teardown';
+    kind: 'create' | 'delete' | 'teardown' | 'rollback';
     scope: Readonly<{ serverId: string; accountId: string }>;
     /** The Account whose command line asked; defaults to the viewer's own Account. */
     requesterAccountId?: string;
@@ -25,13 +25,28 @@ export function createDeploymentApprovalArtifact(
   Readonly<{ body: string; request: ApprovalRequestV2 }> {
   const { id, scope } = input;
   const create = input.kind === 'create';
-  const actionId = create ? 'deployments.targets.link' : 'deployments.teardown';
+  const rollback = input.kind === 'rollback';
+  const actionId = create ? 'deployments.targets.link' : rollback ? 'deployments.rollback' : 'deployments.teardown';
   const summary = create
     ? 'Create service orders-api.'
+    : rollback ? 'Put an earlier release back online.'
     : input.kind === 'teardown'
       ? 'Remove this Environment’s containers, owned networks, private image tags, and the data volumes you selected. Shared image tags and unselected volumes stay.'
       : 'Delete this linked resource at its provider. Also removes the Domain orders-api-production.up.railway.app.';
-  const deploymentReview = input.kind === 'teardown'
+  const deploymentReview = rollback
+    ? {
+        inspection: 'complete',
+        environment: { id: 'env-orders-production', name: 'Production' },
+        machineId: 'machine-orders',
+        revision: { kind: 'repository', sha: 'abcdef1'.padEnd(40, 'a') },
+        replaces: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'fedcba2'.padEnd(40, 'b') } },
+        rollbackData: 'keep',
+        services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
+          healthcheck: 'configured', ports: [], mounts: [] }],
+        risks: [{ kind: 'docker_socket', service: 'web' }],
+        target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' },
+      }
+    : input.kind === 'teardown'
     ? {
         summary,
         removal: {
@@ -86,7 +101,7 @@ export function createDeploymentApprovalArtifact(
     actionArgs: {
       serverId: scope.serverId,
       environmentId: 'env-orders-production',
-      targetLinkId: 'target-link-orders',
+      ...(rollback ? { deploymentId: 'deployment-earlier' } : { targetLinkId: 'target-link-orders' }),
     },
     preview: create
       ? {

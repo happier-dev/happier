@@ -18,8 +18,8 @@ function entry(name: string, offline: boolean, delivered: string[] = [], pending
 
 describe('summarizeMachines', () => {
   it('names the Agents once per group of machines, never repeating a machine name, and keeps the offline count apart', () => {
-    expect(summarizeMachines([entry('NLDW6', false, ['claude', 'codex']), entry('away-1', true), entry('away-2', true)], agentNames))
-      .toEqual({ summary: 'Claude, Codex on NLDW6', note: '2 offline' });
+    expect(summarizeMachines([entry('NODE6', false, ['claude', 'codex']), entry('away-1', true), entry('away-2', true)], agentNames))
+      .toEqual({ summary: 'Claude, Codex on NODE6', note: '2 offline' });
     // One Agent list for the page's one fact, then how many machines: a second list would repeat names and truncate.
     expect(summarizeMachines([
       entry('a', false, ['claude', 'codex']), entry('b', false, ['claude', 'codex']), entry('c', false, ['claude']),

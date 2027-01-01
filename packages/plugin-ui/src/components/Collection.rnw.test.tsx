@@ -3026,6 +3026,16 @@ describe('Collection table', () => {
     }
   });
 
+  it('counts a phone board’s page as its column does where the caller shows only some of a group', () => {
+    const view = mount({ presentation: 'board', detail: 'none',
+      grouping: { ...groups, axis: groups.axis.map((group, index) => (index === 0 ? { ...group, count: 14 } : group)) } });
+    view.measure(390);
+    const pages = [...view.query('collection:pager')!.querySelectorAll('[role="radio"]')].map((page) => page.textContent);
+    expect(pages[0]).toBe(`${groups.axis[0]!.title} 14`);
+    expect(pages[1]).not.toContain('14');
+    view.unmount();
+  });
+
   it('has one board tab stop and retains the logical cursor across presentations and phone pages', async () => {
     const view = mount({ presentation: 'board', detail: 'none' });
     view.measure(1440);
@@ -5813,6 +5823,18 @@ describe('the title suffix', () => {
     view.unmount();
   });
 
+  it('sets the designation under the title in a table that leads with pictures, so the name keeps its line', () => {
+    const view = mount({
+      anatomy: { ...anatomy, glyphPicture: { widthPx: 76, heightPx: 56 },
+        titleSuffix: (entry) => (entry.id === 'a' ? <Text testID="kind:a">Review</Text> : null) },
+    });
+    view.measure(1440);
+    const line = view.query('kind:a')!.parentElement!;
+    expect(line.textContent).toBe('Retry idempotent payment intentsReview');
+    expect(getComputedStyle(line).flexDirection).not.toBe('row');
+    view.unmount();
+  });
+
   it('says the suffix inline on a single-line list row, between the title and its end-aligned meta, with no second line', () => {
     // No byline, where, reason or description: the list row is one line, so the suffix it would otherwise leave to the
     // byline stands after the title (a status word), and the meta ends the same line.
@@ -6772,6 +6794,24 @@ describe('board', () => {
     } finally { view.unmount(); }
   });
 
+  it('gives only the dense Board card that needs the person an edge in the attention colour', async () => {
+    const view = mount({
+      presentation: 'board', boardLayout: 'columns', detail: 'none',
+      anatomy: { ...anatomy, card: { dense: true }, needsYou: entry => entry.group === 'needs' ? { unopened: true } : null },
+      grouping: { axis: ['needs', 'rest'].map(key => ({ key, title: key })), groupOf: entry => entry.group, retainEmpty: true },
+    });
+    const edge = (id: string) => view.query(`row:${id}:chrome`)!.style.borderTopColor;
+    try {
+      await act(async () => { view.measure(1030); });
+      const calm = entries.filter(entry => entry.group !== 'needs').map(entry => edge(entry.id));
+      const asking = entries.filter(entry => entry.group === 'needs').map(entry => edge(entry.id));
+      expect(new Set(asking).size).toBe(1);
+      expect(new Set(calm).size).toBe(1);
+      expect(asking[0]).toBeTruthy();
+      expect(asking[0]).not.toBe(calm[0]);
+    } finally { view.unmount(); }
+  });
+
   it('mounts an assignable empty column through the real DropTarget transport and leaves derived columns read-only', async () => {
     const requests: import('@happier-dev/plugin-sdk/ui').PluginUiUpdateEntityDragDropRequestV1[] = [];
     const view = mount({
@@ -7239,6 +7279,35 @@ describe('board', () => {
     expect(view.query('host-pane')).toBeNull();
     expect(document.activeElement).toBe(view.query('row:b'));
     view.unmount();
+  });
+
+  it('keeps focus on the opener after closing a hosted Board detail returns to an overflowing Board', async () => {
+    const pane = createPaneHost(undefined, true);
+    const view = mount({ presentation: 'board', pane, minCardWidth: 560 });
+    try {
+      view.measure(1096);
+      act(() => {
+        const card = view.query('row:b')!;
+        card.focus();
+        card.click();
+      });
+      expect(view.openChanges).toEqual(['b']);
+      await view.setOpen('b');
+      // The pane shares the page width and the Board shows only its current column.
+      view.measure(404);
+      expect(view.query('collection:pager')).not.toBeNull();
+      act(() => pane.close());
+      await view.setOpen(null);
+      expect(document.activeElement).toBe(view.query('row:b'));
+
+      // The host gives the width back as its retained companion finishes closing.
+      act(() => pane.finishClose());
+      view.measure(1096);
+      expect(view.query('collection:pager')).toBeNull();
+      expect(document.activeElement).toBe(view.query('row:b'));
+    } finally {
+      view.unmount();
+    }
   });
 
   it('crosses columns with the arrow keys, keeping the row as near as the next column allows', () => {
@@ -8606,6 +8675,19 @@ describe('grid', () => {
     }
   });
 
+  it.each(['grid', 'board'] as const)("keeps Select's ⋯ inside a %s card that has no actions of its own", (presentation) => {
+    const store = createListMultiSelectionStore({ scopeKey: 'entries', visibleOrderedKeys: [] });
+    const view = mount({ presentation, detail: 'none', grouped: presentation === 'board', selection: { multiple: { store } } });
+    try {
+      view.measure(presentation === 'grid' ? 390 : 1440);
+      const trigger = view.query('row:a')!.closest<HTMLElement>('[role="row"]')!.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+      // Beside the card it would take width from the card's frame; in its corner the frame keeps the whole cell.
+      expect(getComputedStyle(trigger.closest<HTMLElement>('[role="gridcell"]')!).position).toBe('absolute');
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('stands a preview card on its band: mark beside the title, where under it, kind and age at the foot (lab artifacts A1)', () => {
     const previewed: CollectionAnatomy<Entry> = {
       ...anatomy,
@@ -8712,6 +8794,17 @@ describe('grid', () => {
     expect(document.activeElement).toBe(view.query('row:c'));
     view.unmount();
   });
+});
+
+it('shows an order it does not offer: the arrow on its column, and no control in the header', () => {
+  const fields = ['cpu', 'memory'].map((key) => ({ key, title: key, sortable: true, minWidth: 80, priority: 10, render: () => '0' }));
+  const view = mount({ grouped: false, anatomy: { ...anatomy, fields }, sort: { key: 'memory', direction: 'descending' } });
+  try {
+    view.measure(1440);
+    expect(view.container.textContent).toContain('memory↓');
+    expect(view.container.textContent).not.toContain('cpu↓');
+    expect(view.query('collection:sort:memory')).toBeNull();
+  } finally { view.unmount(); }
 });
 
 it('describes a sortable field from its existing pointer and keyboard control', async () => {
@@ -10530,7 +10623,7 @@ describe('the Collection toolbar', () => {
       pageChrome: {
         showsTitle: false,
         renderNavigationActions: (primary, _placement, more) => (
-          <>{more?.menu}<Button title="NLDW3-5-36-33 · 2463 Auto" onPress={() => undefined} />{primary}</>
+          <>{more?.menu}<Button title="NODE3-5-36-33 · 2463 Auto" onPress={() => undefined} />{primary}</>
         ),
       },
     });
@@ -10561,7 +10654,7 @@ describe('the Collection toolbar', () => {
   });
 
   it('keeps the F Tasks table at 1440 with four sources and the full execution Machine name in its accessible label', async () => {
-    const name = 'NLDW3-5-36-33';
+    const name = 'NODE3-5-36-33';
     const origin = name + ' · 2463 Auto';
     const attention = '4 sources need attention.';
     const view = mount({

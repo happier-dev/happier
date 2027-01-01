@@ -25,11 +25,6 @@ export const vendorRecipeRuntimeInstallModeHandler: RuntimeInstallModeHandlerEnt
         if (vendorResult.ok) {
             return buildRuntimeInstallModeOkResult({ plan, lifecycleContext });
         }
-        return buildRuntimeInstallModeErrorResult({
-            plan,
-            lifecycleContext,
-            errorCode: vendorResult.errorCode,
-            errorMessage: vendorResult.errorMessage,
-        });
+        return buildRuntimeInstallModeErrorResult({ plan, lifecycleContext, ...vendorResult });
     },
 };

@@ -8,7 +8,7 @@ import {
   MachineAccessGrantSetInputV1Schema, MachineAccessGrantRemoveInputV1Schema,
   MachineAccessLeaveInputV1Schema, MachineAccessPrepareKeysInputV1Schema,
   MachineAccessMutationResultV1Schema, MachineKeyPreparationResultV1Schema,
-  MachineAccessGrantsListResponseV1Schema,
+  MachineAccessGrantsListResultV1Reader,
 } from '../../../machines/machineAccessV1.js';
 import type { PreNormalizedActionSpec } from '../../actionSpecs.js';
 import { actionInputServerId } from '../definition.js';
@@ -46,14 +46,19 @@ export function machineAccessApprovalDisclosure(actionId: string, input: unknown
 export function machineAccessGrantSetRequiresUiConfirmation(input: unknown, committedAccess?: unknown): boolean {
   const change = MachineAccessGrantSetInputV1Schema.safeParse(input);
   if (change.success && change.data.restrictSelf !== undefined) return false;
-  const current = MachineAccessGrantsListResponseV1Schema.safeParse(committedAccess);
-  return !(change.success && current.success && current.data.canManage
+  const current = MachineAccessGrantsListResultV1Reader.safeParse(committedAccess);
+  return !(change.success && current.success && !('kind' in current.data) && current.data.canManage
     && current.data.machineId === change.data.machineId && change.data.level === 'view'
     && change.data.accessClass === undefined
     && current.data.grants.some(grant => grant.level === 'admin'
-      // Both principals were parsed by the same strict schema, including its key order.
+      // Both principals use the protocol schema, including its key order.
       && JSON.stringify(grant.principal) === JSON.stringify(change.data.principal)));
 }
+
+// A person's own restriction carries no level: it changes nobody's access.
+const changesAccess = { op: 'not', predicate: { op: 'or', any: [
+  { op: 'truthy', path: 'restrictSelf' }, { op: 'eq', path: 'restrictSelf', value: false },
+] } } as const;
 
 const targetFields = [
   { path: 'serverId', title: 'Home ID', widget: 'text', required: true },
@@ -98,8 +103,9 @@ function createMachineAccessActionSpecs() {
     inputSchema: MachineAccessGrantSetInputV1Schema, outputSchema: MachineAccessMutationResultV1Schema,
     approvalPresentation: retainedReview(MachineAccessGrantSetInputV1Schema),
     inputHints: { description: 'Give the selected person, Team or Group access to this Machine. Manage access includes administration and sharing.', fields: [...targetFields, { path: 'principal', title: 'Person, Team or group', widget: 'json', required: true },
-      { path: 'level', title: 'Access', widget: 'select', required: true, options: [{ value: 'view', label: 'Can use' }, { value: 'admin', label: 'Can manage' }] },
-      { path: 'accessClass', title: 'Account access', widget: 'select', options: [{ value: 'restricted', label: 'Restricted', labelKey: 'machines.sharing.accessClass.restricted' }, { value: 'full', label: 'Full', labelKey: 'machines.sharing.accessClass.full' }] }] },
+      { path: 'level', title: 'Access', widget: 'select', required: true, visibleWhen: changesAccess, options: [{ value: 'view', label: 'Can use' }, { value: 'admin', label: 'Can manage' }] },
+      { path: 'accessClass', title: 'Account access', widget: 'select', options: [{ value: 'restricted', label: 'Restricted', labelKey: 'machines.sharing.accessClass.restricted' }, { value: 'full', label: 'Full', labelKey: 'machines.sharing.accessClass.full' }] },
+      { path: 'restrictSelf', title: 'Restricted for me', widget: 'boolean' }] },
   },
   {
     id: 'machines.access.grant.remove', approvalPolicy: { uiConfirmation: 'direct' }, approval: {result: 'required'}, title: 'Remove machine access',

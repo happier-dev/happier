@@ -5,19 +5,18 @@ import { isInternalActionId } from '../pluginActionSurface.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { createActionExecutor } from '../actionExecutor.js';
 import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
-import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, admitApprovalRequesterDecisionV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, admitApprovalRequesterReplayV1, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema } from '../../approvals/targetActionApprovalRequestV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '../decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actionApprovalPresentation.js';
 import { isApprovalActionId, isBlockingApprovalRequest } from './approvalOrigins.js';
-import { buildApprovalDecisionResult, hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult,
-  withApprovalResultDeliveryV1, type ApprovalSessionResultRequest } from './approvalResults.js';
-import { canReplayApprovalResultDeliveryV1 } from '../../approvals/approvalRequestTransition.js';
+import { buildApprovalDecisionResult, hasDeferredApprovalSessionResult, needsMachineApprovalResultPublicationV1,
+  withApprovalResultDeliveryV1 } from './approvalResults.js';
 import { isApprovalRequestV2TerminalStatus } from '../../approvals/approvalRequestStatus.js';
 import type { SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
-import { readRpcErrorCode } from '../../rpc/errorIdentity.js';
+import { continueAfterSocketRpcCallerAbort, isSocketRpcCallerAbort } from '../../rpc/errorIdentity.js';
 import { approvalReadFailure } from './approvalRead.js';
 
 /**
@@ -28,30 +27,24 @@ import { approvalReadFailure } from './approvalRead.js';
 export function detachApprovedWorkFromDecider(context: ActionExecutorContext): ActionExecutorContext {
   const { signal, verifyMachineAdmissionCurrent } = context;
   if (!signal) return context;
-  const deciderLeft = () => signal.aborted && readRpcErrorCode(signal.reason) === 'SOCKET_RPC_ABORTED';
-  const work = new AbortController();
-  const stop = () => { if (!deciderLeft()) work.abort(signal.reason); };
-  if (signal.aborted) stop();
-  else signal.addEventListener('abort', stop, { once: true });
-  return { ...context, signal: work.signal,
+  return { ...context, signal: continueAfterSocketRpcCallerAbort(signal),
     ...(verifyMachineAdmissionCurrent ? { verifyMachineAdmissionCurrent: async () =>
-      deciderLeft() || await verifyMachineAdmissionCurrent() } : {}) };
+      isSocketRpcCallerAbort(signal) || await verifyMachineAdmissionCurrent() } : {}) };
 }
+
+/** A host feed can retain work when a transport failure prevents confirming consumption. */
+export type ApprovalResultPublicationContext = ActionExecutorContext & Readonly<{
+  onUnconsumedFailure?: (error: unknown) => boolean;
+}>;
 
 type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
 
-function needsMachineResultPublication(request: ApprovalSessionResultRequest, machineId: string): boolean {
-  return (request.status === 'executed' || request.status === 'failed' || request.status === 'rejected')
-    && (request.delivery === undefined || canReplayApprovalResultDeliveryV1(request.delivery))
-    && request.executionOriginV1.requesterSessionMachineId === machineId;
-}
-
 /** Admission and effect-entry facts for the existing canonical approval execution owner. */
 export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate' | 'targetActionApprovalReplay'> & Readonly<{
-  publishTargetApprovalResult(context: ActionExecutorContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']>;
+  publishTargetApprovalResult(context: ApprovalResultPublicationContext): NonNullable<Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['publishResult']>;
   resumeAutomaticApproval(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext): Promise<ApprovalRequest | ActionExecuteFailure>;
   requireDiscussionDraftReviewAuthority(request: ApprovalRequest, context: ActionExecutorContext): Promise<ActionExecuteFailure | null>;
-  publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ActionExecutorContext):
+  publishApprovalDecisionResult(artifactId: string, request: ApprovalRequest, context: ApprovalResultPublicationContext):
     Promise<ActionExecuteResult>;
   resolveBlockingDecisionIfClaimed(args: Readonly<{
     artifactId: string; request: ApprovalRequest; decision: 'approve';
@@ -78,12 +71,14 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
         existingRaw = await deps.approvalsGet({ artifactId, serverId: null,
           ...(publishOnMachine !== undefined ? { requireAccountApprovalKey: true } : {}) });
       } catch (error) {
+        args.onUnconsumedFailure?.(error);
         return { ...approvalReadFailure(error), effectAttempted: false };
       }
       if (!existingRaw) return { ok: false, effectAttempted: false, errorCode: 'approval_not_found', error: 'approval_not_found' };
       const parsed = StoredApprovalRequestSchema.safeParse(existingRaw);
       const target = parsed.success ? null : TargetActionApprovalRequestV1Schema.safeParse(existingRaw);
-      const publicationContext: ActionExecutorContext = {
+      const publicationContext: ApprovalResultPublicationContext = {
+        ...(args.onUnconsumedFailure ? { onUnconsumedFailure: args.onUnconsumedFailure } : {}),
         ...(args.callerAuthority ? { authority: args.callerAuthority } : {}),
         ...(args.currentAccount ? { runtimeAccountId: args.currentAccount.accountId, serverId: args.currentAccount.serverId,
           serverIdentityId: args.currentAccount.serverIdentityId } : {}),
@@ -91,8 +86,8 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       };
       if (target?.success && deps.targetActionApprovalReplay && isApprovalRequestV2TerminalStatus(target.data.status)) {
         // A finished plugin Action only sends its recorded answer; its decision owner never runs it again.
-        if (publishOnMachine !== undefined && (!hasDeferredTargetApprovalSessionResult(target.data)
-          || !needsMachineResultPublication(target.data, publishOnMachine))) return { ok: true, result: null };
+        if (publishOnMachine !== undefined
+          && !needsMachineApprovalResultPublicationV1({ family: 'target_action', request: target.data }, publishOnMachine)) return { ok: true, result: null };
         return await deps.targetActionApprovalReplay({ artifactId, context: publicationContext, initialRead: { request: target.data },
           decision: target.data.status === 'canceled' ? 'cancel' : target.data.decision?.kind ?? 'approve',
           publishResult: deps.publishTargetApprovalResult(publicationContext) })
@@ -105,13 +100,13 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
       }
       if (publishOnMachine !== undefined) {
         // The Account feed observes an existing outcome. It carries no authority to decide or execute a request.
-        return hasDeferredApprovalSessionResult(request) && needsMachineResultPublication(request, publishOnMachine)
+        return needsMachineApprovalResultPublicationV1({ family: 'built_in', request }, publishOnMachine)
           ? await deps.publishApprovalDecisionResult(artifactId, request, publicationContext)
           : { ok: true, result: null };
       }
       // Durable replay cannot reconstruct a requester's live decision proof.
       if (request.v === 2) {
-        const admission = await admitApprovalRequesterDecisionV1({ request, context: publicationContext });
+        const admission = await admitApprovalRequesterReplayV1({ request, context: publicationContext });
         if (!admission.ok) return { ...admission, effectAttempted: false };
       }
       const parsedRequestActionId = ActionIdSchema.safeParse(request.actionId);
@@ -190,6 +185,7 @@ export function createApprovalReplay(deps: Pick<ActionExecutorDeps, 'approvalsGe
         exec: executed.exec, authority: args.callerAuthority,
       }), executed.delivery) : executed;
     } catch (error) {
+      args.onUnconsumedFailure?.(error);
       const normalized = normalizeActionExecutorThrownError(error);
       return { ok: false, ...normalized, ...(!effectMayHaveStarted ? { effectAttempted: false } : {}) };
     }

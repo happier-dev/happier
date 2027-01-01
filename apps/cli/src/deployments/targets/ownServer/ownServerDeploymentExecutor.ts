@@ -48,6 +48,7 @@ import {
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
+import { DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
 import { restoreOwnServerDeploymentServices } from './restoreOwnServerDeploymentServices';
 import { machineNativeEffectAdmission, MachineNativeEffectAdmissionError, type MachineNativeEffectContext } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
@@ -92,6 +93,8 @@ function refuse(reason: string | ActionExecuteFailure): never {
     throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { ...(typeof reason === 'string' ? undefined : { cause: reason }) });
 }
 const failure = projectDeploymentFailure;
+type MissingNamedVolumes = NonNullable<DeploymentMachineResultV1['missingNamedVolumes']>;
+
 /** Only `unknown` leaves the address in doubt; every other answer means it still points where it did. */
 function refuseRouteSwitch({ kind, reason, details, failureCause }: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): never {
     const code = kind === 'unknown' ? 'outcome_unknown' : reason;
@@ -391,6 +394,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
 
     type Snapshot = Awaited<ReturnType<typeof readEnvironment>> & Readonly<{ content: OwnServerDeploymentReceipt['content'];
+        servingFolderSnapshot?: OwnServerDeploymentReceipt['content']['servingFolderSnapshot'];
         deployment?: OwnServerDeploymentReceipt['deployment']; servingReceipt?: OwnServerDeploymentReceipt | null;
         retainedRollbackReceipt?: OwnServerDeploymentReceipt;
         retainedSourceIntent?: OwnServerDeploymentReceipt['content']['sourceIntent'] | null }>;
@@ -426,11 +430,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             actionId: request.actionId, environmentId: environment.environment.id, link, sourceIntent,
             servingReceipt: snapshot.servingReceipt });
         let rollbackReceipt: OwnServerDeploymentReceipt | undefined;
-        let retainedFolderSource: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['sources']> }> | undefined;
+        let retainedFolderReceipt: OwnServerDeploymentReceipt | undefined;
         const retainFolder = (receipt: OwnServerDeploymentReceipt) => {
-            if (sourceIntent.kind === 'folder') retainedFolderSource = {
-                environmentId: receipt.deployment.environmentId, sources: receipt.content.ownServer?.sources ?? [],
-            };
+            if (sourceIntent.kind === 'folder') retainedFolderReceipt = receipt;
         };
         let imageTargetLinkId = link.id;
         if (request.materialization.kind === 'restoration') {
@@ -466,6 +468,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 retainedSourceIntent = sourceIntent;
                 retainFolder(retained);
             } else if (!retainedSourceIntent) admitOwnServerDeploymentSource(environment, sourceIntent);
+        } else if (request.actionId === 'deployments.deploy' && sourceIntent.kind === 'folder' && content.folderSnapshot
+            && snapshot.servingReceipt && isDeepStrictEqual(snapshot.servingReceipt.content.sourceIntent, sourceIntent)) {
+            retainFolder(snapshot.servingReceipt);
         } else if (request.actionId === 'deployments.deploy' && sourceIntent.kind === 'stored' && !retainedSourceIntent) {
             admitOwnServerDeploymentSource(environment, sourceIntent);
         }
@@ -481,7 +486,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             readTelemetryCollectorDomain: host.readTelemetryCollectorDomain,
             readPreviewDomain: host.readPreviewDomain,
             ...(retainedSourceIntent ? { retainedSourceIntent } : {}),
-            ...(retainedFolderSource ? { retainedFolderSource } : {}),
+            ...(retainedFolderReceipt ? { retainedFolderReceipt } : {}),
+            ...(snapshot.servingFolderSnapshot ? { servingFolderSnapshot: snapshot.servingFolderSnapshot } : {}),
             ...(snapshot.deployment ? { deployment: snapshot.deployment } : {}) });
         let stageOutput: StageOutput | undefined;
         try {
@@ -1642,12 +1648,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (handles.some(handle => !handle || handle.deploymentId !== receipt.deployment.id)) {
                         // The native recovery owner distinguishes an absent candidate
                         // from an unobservable generation and restores surviving handles.
-                        const unavailable = await restoreOwnServerDeploymentServices({ serverId: host.serverId,
+                        const recoveryRows = await restoreOwnServerDeploymentServices({ serverId: host.serverId,
                             machineId: host.machineId, installationId: input.installationId, receipt,
                             owner: runtime.projectManagedServices, signal: snapshot.signal,
                             isCurrent: () => !snapshot.signal.aborted });
-                        if (unavailable.length) refuse({ ok: false, errorCode: 'service_unavailable',
-                            error: 'Candidate native inventory is unavailable', failureCause: unavailable[0]?.failureCause });
+                        const unavailable = recoveryRows.find(row => row.health?.reason !== DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1);
+                        if (unavailable) refuse({ ok: false, errorCode: 'service_unavailable',
+                            error: 'Candidate native inventory is unavailable', failureCause: unavailable.failureCause });
                         handles = resolveHandles();
                     }
                     for (const handle of handles) {
@@ -1685,6 +1692,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // Recovery renders U with U's recorded inputs. An Environment edit
             // cannot substitute new bindings into the retained release.
             const selectedBasis = selected.content.ownServer?.approvedInputBasis;
+            const servingFolderSnapshotFor = (deploymentId: string) => deploymentId === receipt.content.ownServer?.rollbackTarget?.deploymentId
+                ? receipt.content.servingFolderSnapshot : undefined;
             const selectedSnapshot = { ...snapshot,
                 environment: restored && selectedBasis ? { ...snapshot.environment, content: { ...snapshot.environment.content,
                     bindings: selectedBasis.bindings, ownServer: selectedBasis.ownServer } } : snapshot.environment,
@@ -1693,7 +1702,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     ? { previewDomain: selected.content.previewDomain ?? receipt.content.previewDomain } : {}),
                 domainUrlFacts: selected.content.domainUrlFacts,
                 services: selected.content.services,
-                images: selected.content.images, ownServer: selected.content.ownServer } };
+                images: selected.content.images, ownServer: selected.content.ownServer },
+                servingFolderSnapshot: restored ? servingFolderSnapshotFor(selected.deployment.id) : undefined };
             const publicationConfiguration = selectedSnapshot.environment.content.ownServer;
             const publicationServices = selected.content.services;
             const appliedServiceExports = publicationServices ? publicationConfiguration?.serviceExports
@@ -1771,6 +1781,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             let retained: Awaited<ReturnType<typeof prepare>> | undefined;
             let retainedProject: NativeComposeEnvironmentProject | undefined;
             let incumbent: NativeComposeActivatedProject | undefined;
+            let missingNamedVolumes: MissingNamedVolumes | undefined;
             let keptServing: Pick<DeploymentMachineResultV1, 'currentDeploymentId' | 'health'> | undefined;
             let incumbentStopped = previous?.incumbentStopped;
             const onIncumbentServicesChanged = (services: readonly string[]) => enqueueWrite(async () => {
@@ -1794,7 +1805,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     prepared.referenceAddresses, phaseWritesClean ? receipt : undefined);
             };
             const row = (health: DeploymentMachineResultV1['health'], durableData?: DeploymentMachineResultV1['durableData'],
-                adoptedComposeActivation?: DeploymentMachineResultV1['adoptedComposeActivation']): DeploymentMachineResultV1 => {
+                adoptedComposeActivation?: DeploymentMachineResultV1['adoptedComposeActivation'],
+                detectedMissingNamedVolumes?: MissingNamedVolumes): DeploymentMachineResultV1 => {
                 const result: DeploymentMachineResultV1 = {
                 ...previous, machineId: host.machineId, installationId: input.installationId, steps: previous?.steps ?? [],
                 actionOperationId: receipt.deployment.actionOperationId, activation: restored ? previous?.activation ?? 'pending' : 'succeeded',
@@ -1809,6 +1821,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     delete result.durableData;
                     Object.assign(result, prepared.deliveredTelemetry);
                     if (durableData !== undefined) result.durableData = durableData;
+                    if (detectedMissingNamedVolumes?.length) result.missingNamedVolumes = detectedMissingNamedVolumes;
                 }
                 const telemetrySampling = prepared.telemetrySampling;
                 if (telemetrySampling?.length) result.telemetrySampling = telemetrySampling;
@@ -1842,9 +1855,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const generation = expected ? expected.nativeGeneration : parentApproval.nativeGeneration;
                     if (!isDeepStrictEqual(rendered.basis.nativeGeneration, generation)) refuse('deployment_conflict');
                 }
+                // A fresh rollout carries the last serving release of each installation.
+                // After a partial rollout that release can differ from the link's active release.
+                const targetJoining = snapshot.link.members.some(member => member.machineId === host.machineId
+                    && member.installationId === input.installationId && member.state === 'joining');
+                const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending' && targetJoining;
+                const incumbentDeploymentId = restored ? joiningCurrent
+                    ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
+                    : receipt.deployment.id : (previous?.currentDeploymentId ?? snapshot.link.activeDeploymentId);
                 const startFirst = parentApproval.ownServer?.rollout === 'startFirst';
                 if (!restored && startFirst || restored && selectedBasis?.ownServer?.rollout === 'startFirst') {
-                    candidate = prepared.project.createStartFirstCandidate({ replacing: restored || !!snapshot.link.activeDeploymentId });
+                    candidate = prepared.project.createStartFirstCandidate({ replacing: restored || incumbentDeploymentId !== undefined });
                 }
                 // Review binds the stable logical project's native inputs.
                 // Its review Artifact id is not a deployment generation id;
@@ -1904,18 +1925,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             activation: previous?.activation ?? 'pending', health: 'unknown' });
                     }
                 }
-                // Forward cutover observes retained U. Reverse cutover observes
-                // the candidate B from this same receipt, never today's source.
-                // Observe-only/already-restored paths above need no cutover.
-                // A joining member receives U before attempting B. A fresh
-                // installation has no incumbent; a previous failed rollout can
-                // have left a different recorded generation serving locally.
-                const targetJoining = snapshot.link.members.some(member => member.machineId === host.machineId
-                    && member.installationId === input.installationId && member.state === 'joining');
-                const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending' && targetJoining;
-                const incumbentDeploymentId = restored ? joiningCurrent
-                    ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
-                    : receipt.deployment.id : snapshot.link.activeDeploymentId;
                 const incumbentReceipt = incumbentDeploymentId === receipt.deployment.id ? receipt
                     : incumbentDeploymentId && snapshot.servingReceipt?.deployment.id === incumbentDeploymentId ? snapshot.servingReceipt
                     : incumbentDeploymentId ? await host.readReceipt({ environmentId: receipt.deployment.environmentId,
@@ -1932,7 +1941,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         sourceDeploymentId: current.deployment.id } }, { ...snapshot,
                         environment: { ...snapshot.environment, content: { ...snapshot.environment.content,
                             bindings: incumbentBasis.bindings, ownServer: incumbentBasis.ownServer } },
-                        content: current.content }, undefined, servingRuntimeVariableLookups(changedVariables), current.deployment.id);
+                        content: current.content, servingFolderSnapshot: servingFolderSnapshotFor(current.deployment.id),
+                    }, undefined, servingRuntimeVariableLookups(changedVariables), current.deployment.id);
                     const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({
                         data: snapshot.environment.content.template?.data,
                         preparation: { ...retained.runtime.secrets, environmentId: receipt.deployment.environmentId,
@@ -1968,7 +1978,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
                 await prepared.assertCurrent();
                 return await machineNativeEffectAdmission.run(nativeEffectAdmission, async context => {
-                    if (!restored) await prepared.project.assertReviewedGeneration(rendered, snapshot.signal);
+                    if (!restored) {
+                        await prepared.project.assertReviewedGeneration(rendered, snapshot.signal);
+                        // Only what the serving version used was data; a first start may meet its own unmade volume again.
+                        const servingVolumes = new Set(incumbentReceipt?.content.ownServer?.sources?.filter(source => source.role === 'runtime'
+                            && source.machineId === host.machineId && source.installationId === input.installationId)
+                            .flatMap(source => source.namedVolumes?.map(binding => binding.physicalName) ?? []));
+                        missingNamedVolumes = activationRender.missingNamedVolumes?.filter(binding => servingVolumes.has(binding.physicalName));
+                    }
                     const restoreBackupId = !restored && request.actionId === 'deployments.rollback'
                         && 'restoreBackupId' in request.input ? request.input.restoreBackupId : undefined;
                     if (restoreBackupId !== undefined) {
@@ -2292,7 +2309,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         await prepared.source.commit(); abortSourceOnExit = false;
                         const adopted = snapshot.environment.targetLinks.some(target => target.targetLink.id === snapshot.link.id
                             && target.content?.nativeOrigin);
-                        const staged = await stage(row(project.health, project.durableData, adopted ? project.removalInventory() : undefined));
+                        const staged = await stage(row(project.health, project.durableData, adopted ? project.removalInventory() : undefined, missingNamedVolumes));
                         if (!staged.ok) return staged;
                         observeServices({ environment: snapshot.environment, receipt, deploymentId: selected.deployment.id, runtime: prepared.runtime,
                             homeServerIdentityId: prepared.homeServerIdentityId, handles, installationId: input.installationId });
@@ -2341,6 +2358,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     health: activated && !uncertain && !(restored && nativeRemoved)
                         ? 'unhealthy' : previous?.health ?? 'unknown',
                     incumbentStopped,
+                    ...(missingNamedVolumes?.length ? { missingNamedVolumes } : {}),
                     ...(restored ? { restoration: uncertain ? 'outcome_unknown' : 'failed' } : {}),
                     ...(serving ? { ...serving, incumbentStopped: false, restoration: 'succeeded' } : {}) };
                 if (!restored && (nativeRemoved || cleanupFailure)) {

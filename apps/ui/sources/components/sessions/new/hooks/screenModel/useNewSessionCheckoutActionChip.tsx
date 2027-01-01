@@ -31,7 +31,8 @@ import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackend
 import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
 import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktreePathComparison';
 
-const CHIP_KEY = 'new-session-checkout';
+export const NEW_SESSION_CHECKOUT_CHIP_KEY = 'new-session-checkout';
+const CHIP_KEY = NEW_SESSION_CHECKOUT_CHIP_KEY;
 
 /**
  * Module scope on purpose. The chip descriptor below is rebuilt whenever any of its inputs move —
@@ -159,6 +160,8 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     checkoutPickerOpen: boolean;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    /** The start was refused because the draft's worktree name is taken: the picker opens where it is named. */
+    worktreeNameTaken?: boolean;
     pullRequestReview?: NewSessionPullRequestReview | null;
     onPullRequestCheckout?: (machineId: string, path: string) => void;
     serverId?: string | null;
@@ -191,6 +194,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         setCheckoutCreationDraft,
         setCheckoutPickerOpen,
         setSelectedPath,
+        worktreeNameTaken,
     } = params;
 
     const clearPending = React.useCallback(() => {
@@ -220,11 +224,10 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingGitWorktreeSourceKindRef.current = selection.sourceKind;
         setCheckoutCreationDraft((current) => buildGitWorktreeCheckoutCreationDraft({
             existingDraft: current,
-            // The name is user-chosen (or the accepted suggestion) and already
-            // git-sanitized, so it is authoritative — never silently keep a
-            // previously generated name.
+            // The current selection replaces any earlier suggestion.
             displayName: selection.name,
             fallbackDisplayName: selection.name,
+            automatic: selection.automatic,
             // A worktree on an existing branch starts from nothing else.
             baseRef: selection.branchMode === 'existing' ? null : selection.baseRef,
             branchMode: selection.branchMode ?? 'new',
@@ -238,16 +241,16 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingGitWorktreeSourceKindRef,
         setCheckoutCreationDraft,
     ]);
-    const quickBaseRef = params.repoScmSnapshot?.repo.isRepo === true
+    const canQuickCreate = params.repoScmSnapshot?.repo.isRepo === true
         && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId)
-        ? params.repoScmSnapshot.branch.head : null;
+        && Boolean(params.repoScmSnapshot.branch.head);
     React.useEffect(() => {
-        const quickCreate = quickBaseRef
-            ? () => createWorktree({ baseRef: quickBaseRef, sourceKind: 'local', name: generateWorktreeName() })
+        const quickCreate = canQuickCreate
+            ? () => createWorktree({ baseRef: null, sourceKind: 'local', name: generateWorktreeName(), automatic: true })
             : null;
         if (params.quickCreateWorktreeRef) params.quickCreateWorktreeRef.current = quickCreate;
         return () => { if (params.quickCreateWorktreeRef?.current === quickCreate) params.quickCreateWorktreeRef.current = null; };
-    }, [createWorktree, params.quickCreateWorktreeRef, quickBaseRef]);
+    }, [canQuickCreate, createWorktree, params.quickCreateWorktreeRef]);
 
     // A pending git-worktree creation (chosen but not yet materialized) is
     // surfaced as a selected "New worktree: <name>" row so the choice is
@@ -262,9 +265,10 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingWorktree: pendingWorktreeName === null
             ? null
             : { name: pendingWorktreeName, baseRef: pendingWorktreeBaseRef },
+        pendingNameTaken: worktreeNameTaken,
         onCreateWorktree: createWorktree,
         onSelectPendingWorktree: closePopover,
-    }), [closePopover, createWorktree, pendingWorktreeBaseRef, pendingWorktreeName]);
+    }), [closePopover, createWorktree, pendingWorktreeBaseRef, pendingWorktreeName, worktreeNameTaken]);
 
     const picker = useCheckoutSelectionPicker({
         repoScmSnapshot: params.repoScmSnapshot,
@@ -299,6 +303,7 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
                 label,
                 icon: (tint: string) => normalizeNodeForView(<Icon name="git-branch" size={16} color={tint} />),
                 rootStep,
+                ...(!pullRequestStep && picker?.renameStep ? { openAt: picker.renameStep } : {}),
                 selectedOptionId: pullRequestStep ? undefined : picker?.selectedOptionId,
                 onSelect: () => {
                     // Selection actions live on each SelectionList option's `onSelect`; the wrapper

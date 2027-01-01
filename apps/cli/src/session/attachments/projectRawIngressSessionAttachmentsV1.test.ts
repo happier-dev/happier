@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -35,8 +37,10 @@ import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { SOCKET_RPC_EVENTS, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema,
-  verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  MachineInstallationProofV1Schema,
+  RequesterSessionCurrentnessPurposeV1Schema,
+} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { logger } from '@/ui/logger';
 import { createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 
@@ -100,7 +104,7 @@ async function createAttachmentRpcBoundary(directory: string) {
     const purpose = RequesterSessionCurrentnessPurposeV1Schema.safeParse(body && typeof body === 'object' && 'purpose' in body ? body.purpose : undefined);
     const proof = MachineInstallationProofV1Schema.safeParse(body && typeof body === 'object' && 'proof' in body ? body.proof : undefined);
     const signatureValid = context.success && purpose.success && proof.success
-      && purpose.data.sessionId === 'session-1' && verifyMachineInstallationProof({ publicKey: installation.publicKey,
+      && purpose.data.sessionId === 'session-1' && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation),
         proof: proof.data, payload: { version: 1, accountId: 'owner', machineId: 'machine',
           installationId: installation.installationId, rpcAdmission: { context: context.data, purpose: purpose.data } } });
     homeVerification.bearerMatches = request.headers.authorization === `Bearer ${token}`;

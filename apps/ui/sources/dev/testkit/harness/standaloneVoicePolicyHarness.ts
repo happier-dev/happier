@@ -172,6 +172,8 @@ export async function createStandaloneVoicePolicyHarness(params: Readonly<{
                 if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-a' });
                 if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: baselineSettings } });
                 if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' }));
+                const additionalResponse = await params.handleRequest?.(`${path}${new URL(String(url)).search}`, init);
+                if (additionalResponse) return additionalResponse;
                 if (path.endsWith('/messages')) {
                     messageRequests.push(path);
                     if (init?.method === 'POST') {
@@ -186,8 +188,6 @@ export async function createStandaloneVoicePolicyHarness(params: Readonly<{
                 }
                 const sessionResponse = sessionHttp.handle(url, init);
                 if (sessionResponse) return sessionResponse;
-                const additionalResponse = await params.handleRequest?.(`${path}${new URL(String(url)).search}`, init);
-                if (additionalResponse) return additionalResponse;
                 const purposeResponse = await purposes.handle(url, init);
                 if (purposeResponse) return purposeResponse;
                 return new Response('{}', { status: 404 });

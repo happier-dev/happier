@@ -3,7 +3,7 @@ import { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, w
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 
-import { readLastStoredTypedSender, readWhetherOthersWrote } from './typedSender';
+import { readLastStoredTypedSender, readWhetherOthersWrote, readWhetherPersonStoppedSinceInput } from './typedSender';
 
 // The Home's answer is the boundary; paging, opening and naming the sender stay real.
 const http = vi.hoisted(() => ({ get: vi.fn() }));
@@ -23,14 +23,31 @@ const provenance = (value: Record<string, unknown>) => ({ happierProvenanceV1: {
 
 function storeMessages(rowsNewestFirst: readonly ReturnType<typeof asked>[], pageSize = 50) {
   http.get.mockImplementation(async (url: string) => {
-    const before = Number(new URL(url).searchParams.get('beforeSeq') ?? Infinity);
-    const older = rowsNewestFirst.filter(row => row.seq < before);
+    const query = new URL(url).searchParams;
+    const before = Number(query.get('beforeSeq') ?? Infinity);
+    const roles = (query.get('roles') ?? query.get('role'))?.split(',');
+    const older = rowsNewestFirst.filter(row => row.seq < before && (!roles || roles.includes(row.messageRole ?? 'user')));
     const messages = older.slice(0, pageSize);
     const hasMore = older.length > messages.length;
     return { status: 200, data: { messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null, nextAfterSeq: null } };
   });
   return { mode: 'plain', ctx: null, token, sessionId, ownAccountId: 'owner', readServerIdentityId: () => 'srv_typed_sender' } as const;
 }
+it('restores a person’s Stop across unattended input until the next person’s message', async () => {
+  const person = (seq: number) => asked(seq, provenance({ kind: 'happierApp', actor: { kind: 'owner' } }), { inputAdmissionReceipt: from('owner') });
+  const automation = asked(3, provenance({ kind: 'automation', automationId: 'auto-1', runId: 'run-1' }));
+  const stop = (cause: 'user' | 'providerCancelled') => asked(2, null, {
+    messageRole: 'event',
+    content: { t: 'plain', v: {
+      role: 'agent', content: { type: 'acp', data: { type: 'turn_cancelled', cause } },
+      meta: { runtimeEventKind: 'turn-cancelled', source: 'runtime' },
+    } },
+  });
+  expect(await readWhetherPersonStoppedSinceInput(storeMessages([automation, stop('user'), person(1)], 1))).toBe(true);
+  expect(await readWhetherPersonStoppedSinceInput(storeMessages([person(4), automation, stop('user')], 1))).toBe(false);
+  expect(await readWhetherPersonStoppedSinceInput(storeMessages([automation, stop('providerCancelled'), person(1)], 1))).toBe(false);
+});
+
 const readStored = async (...stored: Parameters<typeof storeMessages>) => await readLastStoredTypedSender(storeMessages(...stored));
 
 async function readWho(...stored: Parameters<typeof readStored>): Promise<string | null> {

@@ -10,7 +10,6 @@ import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transpo
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
-import { readSessionPresentationContentFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { tryReadSessionMetadataRecord } from '../sessionAuthSwitch/persistedState';
 import type { RuntimeAuthRecoveryIntent, RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
@@ -43,7 +42,7 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
   machineId: string;
   scheduler: Pick<RuntimeAuthRecoveryScheduler, 'isCurrentUsageLimitContinuation' | 'recordInputContinuation'>;
   readAccount: Parameters<typeof continueAccountQualifiedSessionAfterUsageLimitReset>[0]['readAccount'];
-  readActiveBinding: Parameters<typeof continueAccountQualifiedSessionAfterUsageLimitReset>[0]['readActiveBinding'];
+  readActiveBinding?: Parameters<typeof continueAccountQualifiedSessionAfterUsageLimitReset>[0]['readActiveBinding'];
   isBindingCurrent?: () => boolean;
   checkAccount?: () => Promise<ConnectedServiceAccountLimitAnswer>;
   resolveResumePromptMode?: () => Promise<SessionUsageLimitRecoveryV1['resumePromptMode']>;
@@ -108,11 +107,11 @@ async function readSingleAccountUsageLimitResetSession(input: Readonly<{
   const { credentials, sessionId } = input;
   const { token } = credentials;
   if (input.scopedRequester || readRestrictedMachineCredentialScope(token)) {
-    const { session } = await openRestrictedQuotaContinuationSession({
+    const { session, readRecoveryMetadata } = await openRestrictedQuotaContinuationSession({
       sessionId, token, scopedRequester: input.scopedRequester, signal: input.signal,
     });
     try {
-      return { rawSession: session.rawSession, metadata: readSessionPresentationContentFromMaterial(session).metadata };
+      return { rawSession: session.rawSession, metadata: readRecoveryMetadata() };
     } finally {
       if (session.material.mode === 'e2ee') session.material.dataEncryptionKey.fill(0);
     }
@@ -130,7 +129,7 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
   continuation: Parameters<typeof continueSessionAfterUsageLimitReset>[0];
   classification: ConnectedServiceRuntimeFailureClassification;
   readAccount: () => Promise<UsageLimitRecoveryAccount | null>;
-  readActiveBinding: () => ConnectedServiceRuntimeBindingIdentity | undefined;
+  readActiveBinding?: () => ConnectedServiceRuntimeBindingIdentity | undefined;
 }>): Promise<Readonly<{
   status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded' | 'not_ready' | 'reconnect_required';
   credentialRevision?: string | null;
@@ -162,7 +161,7 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
   // settled binding now; an inactive session instead activates with the qualified row.
   return {
     status: 'continuation_enqueued',
-    credentialRevision: input.readActiveBinding()?.credentialRevision ?? admittedCredentialRevision,
+    credentialRevision: input.readActiveBinding?.()?.credentialRevision ?? admittedCredentialRevision,
   };
 }
 
@@ -250,8 +249,9 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
       || !matchesAuth(current.selectedAuth, recovery.selectedAuth)) return { status: 'superseded' };
   }
 
+  // Scoped recovery qualifies the live loan in isCurrent, using the same picker as reopening.
   if (input.rawSession.id !== input.sessionId || input.rawSession.archivedAt != null
-    || !matchesCurrentBinding(input.metadata, recovery.selectedAuth)) return { status: 'superseded' };
+    || (!input.scopedRequester && !matchesCurrentBinding(input.metadata, recovery.selectedAuth))) return { status: 'superseded' };
   if (input.rejectedInput) {
     const refusal = await readResetReadiness(input);
     if (refusal) return refusal;
@@ -307,7 +307,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
         || rawSession.archivedAt != null || !metadata || rawSession.latestTurnId !== input.rawSession.latestTurnId) return false;
       const freshIssue = readLatestUsageLimitFailureIssue(rawSession);
       if (!freshIssue || !isSessionUsageLimitRecoveryForIssue(freshIssue, { issueFingerprint: fingerprint }, fallbackAgentId)
-        || !matchesCurrentBinding(metadata, recovery.selectedAuth)) return false;
+        || (!input.scopedRequester && !matchesCurrentBinding(metadata, recovery.selectedAuth))) return false;
       const source = issue.usageLimit?.connectedService;
       const freshSource = freshIssue.usageLimit?.connectedService;
       if (source?.serviceId !== freshSource?.serviceId || source?.profileId !== freshSource?.profileId

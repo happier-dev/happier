@@ -78,6 +78,27 @@ function ruledRows(
 }
 
 describe("the rule between a column's rows (owner 2026-11-15: inset hairlines in every list and column)", () => {
+  it('keeps the rule of a row with its own menu inside that row, so a plain page does not draw it at its foot', async () => {
+    const screen = await renderScreen(
+      <CollectionRows>
+        {[0, 1].map((index) => (
+          <CollectionNavigationRow key={index} surface="page" testID={`row-${index}`} title={`Row ${index}`}
+            subtitle="Its line" selected={false} rowMenu={<React.Fragment>menu</React.Fragment>} onPress={noop} />
+        ))}
+      </CollectionRows>,
+    );
+    try {
+      const rules = screen.tree.root.findAll((node) => typeof node.type === 'string' && node.props?.testID === 'happier-list-row-rule');
+      expect(rules).toHaveLength(1);
+      let frame = rules[0]!.parent;
+      while (frame && typeof frame.type !== 'string') frame = frame.parent;
+      const rowsInFrame = frame?.findAll((node) => typeof node.type === 'string' && /^row-\d$/.test(String(node.props?.testID))) ?? [];
+      expect(rowsInFrame.map((node) => node.props.testID)).toEqual(['row-0']);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('draws one under every row another row follows, never after the last', async () => {
     const screen = await renderScreen(
       <CollectionList title="Boards">

@@ -36,6 +36,9 @@ export type AutomationTriggerDispositionCodeV1 = z.infer<typeof AutomationTrigge
 /** The Home ended the sign-in a trigger's computer had, because this person's access to that computer became Restricted. */
 export const MACHINE_RESTRICTED_TRIGGER_REASON_V1 = 'machine_restricted';
 
+/** An admitted schedule occurrence ended before start at its saved spending limit. */
+export const WORK_SPENDING_LIMIT_REACHED_V1 = 'work_spending_limit_reached';
+
 export const DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 = 50;
 
 export const AutomationTriggerDispositionEntryV1Schema = z.strictObject({

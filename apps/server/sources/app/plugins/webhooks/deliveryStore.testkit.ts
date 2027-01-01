@@ -48,13 +48,14 @@ export const RELEASE_FACTS = normalizePluginReleaseFactsV1({
 export async function seedCurrentTarget(
     verifierKind: PluginWebhookVerifierV1['kind'] = "github_hmac_sha256_v1",
     email = false,
+    home?: { accountId: string; serverIdentityId: string },
 ) {
     const pluginId = email ? "happier.channel.email" : "acme.github";
     const contributionId = email ? EMAIL_RESEND_WEBHOOK_ID : "github-events";
     const handlerActionId = email ? EMAIL_CHANNEL_ACTION_IDS.resendWebhook : "handle-webhook";
-    const account = await db.account.create({
-        data: { id: "account-delivery", publicKey: null, encryptionMode: "plain" },
-    });
+    const account = home
+        ? await db.account.findUniqueOrThrow({ where: { id: home.accountId } })
+        : await db.account.create({ data: { id: "account-delivery", publicKey: null, encryptionMode: "plain" } });
     await db.accountPluginIntent.create({
         data: {
             accountId: account.id,
@@ -103,7 +104,7 @@ export async function seedCurrentTarget(
     await db.pluginMachineMaterialization.create({
         data: {
             accountId: account.id,
-            serverIdentityId: SERVER_IDENTITY_ID,
+            serverIdentityId: home?.serverIdentityId ?? SERVER_IDENTITY_ID,
             machineId: "machine-1",
             materializationId: "materialization-1",
             pluginId,

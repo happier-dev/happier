@@ -1,7 +1,8 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ChildProcess } from 'node:child_process';
+import { readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 import { isPidPresent } from '@happier-dev/cli-common/process';
@@ -29,6 +30,7 @@ import {
   type LocalSessionHostEndResult,
   type LocalSessionHostSession,
   type SessionHostCommandEnd,
+  type SessionHostStopOptions,
   type SessionHostAddRequest,
 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { configuration } from '@/configuration';
@@ -63,14 +65,16 @@ export type HostedSessionHandle = Readonly<{
    * ends each of its Sessions with its exit code or signal (`hostLost`).
    */
   ended: Promise<HostedSessionEnd>;
-  /** False if Stop lost its observer. The Session itself may still be running. */
+  /** False if the wait ran out or Stop lost its observer. The Session itself may still be running. */
   waitForCommandEnd(signal?: AbortSignal): Promise<boolean>;
+  /** The host still holds this Session's Watch, so its end will be reported. */
+  observesCommandEnd(): boolean;
   /** The host confirmed the exact command ended or was absent, or its Stop ended an unreachable host. */
   hasReportedCommandEnd(): boolean;
   /** Physical host absence observed by the daemon's process census. */
   reportHostMissing(): void;
   /** Signal only this command. A request is not an observed exit. */
-  end(lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true, signal?: AbortSignal): Promise<LocalSessionHostEndResult>;
+  end(stop?: SessionHostStopOptions, signal?: AbortSignal): Promise<LocalSessionHostEndResult>;
 }>;
 
 export type HostedSessionEnd = Omit<SessionHostCommandEnd, 'exitCode'> & Readonly<{
@@ -107,7 +111,7 @@ export type DaemonSessionHost = Readonly<{
    * Resolves when `signal` aborts or the host is gone.
    */
   prestart(signal: AbortSignal, options?: Readonly<{ preloadRunner: false }>): Promise<void>;
-  /** After daemon readiness, keep one unused host with its runner modules loaded. */
+  /** After daemon readiness, keep one unused host warm for this service. */
   setIdleWarmth(enabled: boolean, canAllocate?: () => boolean): Promise<void>;
   /** Read the current host through its own admission owner for automatic memory reclaim. */
   readIdleHost(signal: AbortSignal): Promise<Readonly<{ pid: number; stop(signal: AbortSignal): Promise<boolean> }> | undefined>;
@@ -150,7 +154,7 @@ export type ReattachedSessionHostHomeLifecycle = Readonly<{
     metadata: Record<string, unknown> | null;
     archivedAt: unknown;
   }>>;
-  stopReattachedSession: (sessionId: string, tracked: TrackedSession) => Promise<void>;
+  stopReattachedSession: (sessionId: string, tracked: TrackedSession, stoppedByPerson: boolean) => Promise<void>;
   /** The re-adopted Session's current live work, read once from its host (a restarted daemon holds no push). */
   observeLiveWork?: (tracked: TrackedSession, liveWork: SessionInputLiveWork) => void;
 }>;
@@ -309,17 +313,18 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
   return {
     hostPid: host.pid,
     hasReportedCommandEnd: () => reportedCommandEnd,
+    observesCommandEnd: () => active !== undefined,
     ended: end.promise,
     reportHostMissing: host.reportMissing,
     waitForCommandEnd: async signal => {
       if (active && await waitForStop(active.completion, signal)) return true;
       if (hostExit === undefined && !host.isRunning()) host.reportMissing();
-      // The retiring host may drop its Watch response before its process exits.
-      // Its existing handover observer settles the exact launch when it does.
-      if (handingOver) return await waitForStop(end.promise, signal) !== undefined;
-      return reportedCommandEnd || hostExit !== undefined;
+      if (reportedCommandEnd || hostExit !== undefined) return true;
+      // The Watch can close before the owned process or handover observer reports exit.
+      if (handingOver || (host.exited && signal)) return await waitForStop(end.promise, signal) !== undefined;
+      return false;
     },
-    end: async (lifecycleStateReason, stoppedByPerson, stopSignal): Promise<LocalSessionHostEndResult> => {
+    end: async (stop, stopSignal): Promise<LocalSessionHostEndResult> => {
       if (hostExit !== undefined || (!active && !host.isRunning())) return { status: 'host_unavailable' };
       if (await endHostWithoutEndpoint(host)) {
         reportedCommandEnd = true;
@@ -335,12 +340,15 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
         if (refusal.admissionFailure?.code === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
         return { status: refusal.notHosted ? 'not_hosted' : 'termination_unavailable' };
       }
-      const result = await endLocalSessionHostSession({ hostPid: host.pid, trackingKey, signal,
-        ...(lifecycleStateReason ? { lifecycleStateReason } : {}), ...(stoppedByPerson ? { stoppedByPerson } : {}) });
-      if (result.status !== 'termination_requested') {
-        logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
-      }
-      return result;
+      const ending = endLocalSessionHostSession({ hostPid: host.pid, trackingKey, ...stop }).then(result => {
+        if (result.status !== 'termination_requested') {
+          logger.warn('[DAEMON STOP] Hosted Session end refused', { hostPid: host.pid, trackingKey, status: result.status });
+        }
+        return result;
+      });
+      // A busy host answers late but still has the request, so the request outlives this wait.
+      return await waitForStop(ending, signal)
+        ?? { status: hostExit === undefined && host.isRunning() ? 'termination_requested' : 'host_unavailable' };
     },
   } satisfies HostedSessionHandle;
 }
@@ -404,6 +412,26 @@ export function createDaemonSessionHost(params: Readonly<{
   let warmthWork = Promise.resolve();
   let releaseWarmHold: (() => void) | null = null;
   let descriptorReconciliation = Promise.resolve();
+
+  // This Home's daemon ownership directory survives daemon stop and replacement.
+  const terminalStartMarker = join(dirname(configuration.daemonStateFile), 'terminal-started');
+  let typedInTerminal = false;
+  const terminalStartRead = readFile(terminalStartMarker).then(
+    () => {
+      typedInTerminal = true;
+      return true;
+    },
+    () => false,
+  );
+  const rememberTypedStart = () => {
+    if (typedInTerminal) return;
+    typedInTerminal = true;
+    // Learning terminal use is immediate. The marker is best effort, even if the
+    // initial read is still pending when the first terminal command arrives.
+    void terminalStartRead.then(async recorded => {
+      if (!recorded) await writeFile(terminalStartMarker, '', { flag: 'wx', mode: 0o600 });
+    }).catch(() => undefined);
+  };
 
   const launchHost = async (shutdown: AbortSignal): Promise<HostLaunchResult> => {
     const launched = await launchDetachedHappierProcess({
@@ -506,7 +534,7 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   const reconcileIdleWarmth = async (): Promise<void> => {
-    await descriptorReconciliation;
+    await Promise.all([descriptorReconciliation, terminalStartRead]);
     const existing = await currentHost?.outcome;
     if (existing && !('type' in existing) && existing.isRunning()) {
       if (existing === standby) {
@@ -544,8 +572,6 @@ export function createDaemonSessionHost(params: Readonly<{
     }
   };
 
-  // A person starts Agents in terminals here: the next waiting process loads all of a Session's start ahead.
-  let typedInTerminal = false;
   let typedStarts = 0;
   const requestWarmth = (): Promise<void> => {
     warmthWork = warmthWork.then(reconcileIdleWarmth).catch((error: unknown) => {
@@ -746,7 +772,7 @@ export function createDaemonSessionHost(params: Readonly<{
       if (wasStandby) standby = null;
       const lent = await lendIdleLocalSessionHost({ hostPid: host.pid, socketPath });
       if (lent) {
-        typedInTerminal = true;
+        rememberTypedStart();
         // Without an Agent in it (a question answered with no), its end is when the next one may start.
         void host.exited?.then(() => { if (warmEnabled) void requestWarmth(); });
         return true;
@@ -761,7 +787,7 @@ export function createDaemonSessionHost(params: Readonly<{
     },
     warmAfterLoan: () => { if (warmEnabled) void requestWarmth(); },
     followTypedStart: (ended) => {
-      typedInTerminal = true;
+      rememberTypedStart();
       typedStarts += 1;
       void ended.finally(() => {
         typedStarts -= 1;
@@ -822,7 +848,7 @@ export function createDaemonSessionHost(params: Readonly<{
         const observed = new Promise<void>((resolve) => { resolveObserved = resolve; });
         let observedExit: ChildExit | undefined;
         tracked.hostedSession = { end: handle.end, hasReportedCommandEnd: handle.hasReportedCommandEnd,
-          waitForCommandEnd: handle.waitForCommandEnd, observed,
+          waitForCommandEnd: handle.waitForCommandEnd, observesCommandEnd: handle.observesCommandEnd, observed,
           readReportedExit: () => observedExit, reportHostMissing: handle.reportHostMissing };
         adopted += 1;
         const sessionId = tracked.happySessionId;
@@ -857,7 +883,7 @@ export function createDaemonSessionHost(params: Readonly<{
               ...lifecycleResult.state, machineAvailable: true, authorityAvailable: lifecycleResult.state.metadata !== null,
             });
             if (admission === 'archived' || admission === 'held_by_person') {
-              await stopReattachedSession(sessionId, tracked);
+              await stopReattachedSession(sessionId, tracked, admission === 'held_by_person');
             }
           } catch {
             logger.warn('[DAEMON RUN] Could not apply recorded lifecycle to a reattached hosted Session', {

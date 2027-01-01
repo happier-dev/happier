@@ -8,7 +8,7 @@ import type { WorkflowRunAcceptedContextV1, WorkflowRunStartResultV1 } from '@ha
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
-import { canResumeWorkflowRunBoundary, canStartWorkflowAnotherRound, canStartWorkflowRunAgain, describeWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
+import { canResumeWorkflowRunBoundary, canStartWorkflowAnotherRound, describeWorkflowRunState, isWorkflowRunStopPending, resolveWorkflowRunReuseAvailability } from '../presentation/workflowLifecyclePresentation';
 import { describeWorkflowRunProgress } from '../presentation/workflowRunProgress';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
@@ -39,7 +39,7 @@ export function useWorkflowInlineRunControls(params: Readonly<{
     onStarted: (result: WorkflowRunStartResultV1) => void;
 }>) {
     const { run, definition, acceptedContext, accountLifetime, canEdit, supportsAnotherRound } = params;
-    // Run again repeats the Run on its Machine: the inline replay reads the same reachability the Run page passes.
+    // Inline Run again opens the Run page’s reuse review and uses the same Machine reachability.
     const reachability = useMachinePresenceSummary(accountLifetime.scope.serverId, run.machineId, accountLifetime, sameReachability).reachability;
     const machineReachable = reachability === 'unknown' ? undefined : reachability === 'reachable';
     const actions = React.useMemo(() => createWorkflowRunDetailActions({ accountLifetime }), [accountLifetime]);
@@ -86,7 +86,8 @@ export function useWorkflowInlineRunControls(params: Readonly<{
         cancelRequested,
         anotherRound: canStartWorkflowAnotherRound({ ...params, machineReachable, source,
             hasAcceptedContext: params.acceptedContext !== null || supportsAnotherRound === true }) ? anotherRound : null,
-        canRunAgain: canStartWorkflowRunAgain({ ...params, cancelRequested, hasAcceptedContext, source, machineReachable }),
+        canOpenReuse: resolveWorkflowRunReuseAvailability({ ...params, cancelRequested, hasAcceptedContext, source, machineReachable,
+            repeatExactly: acceptedContext?.repeatSettings?.repeatExactly }).canOpenReuse,
         start,
     };
 }

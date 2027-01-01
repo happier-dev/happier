@@ -8,7 +8,7 @@ import { Typography } from '@/constants/Typography';
 
 /**
  * Where a pane's picture is from, said once in its bar: the Machine as a status dot and its name
- * (lab `computer` viewer bar, "● NLDW3"). The Computer and Browser panes both draw it, so the
+ * (lab `computer` viewer bar, "● NODE3"). The Computer and Browser panes both draw it, so the
  * Machine reads the same wherever the viewer is docked. `online: false` is the only disconnected
  * dot; an unknown presence is not presented as offline.
  */

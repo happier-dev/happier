@@ -8,6 +8,7 @@ import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 
 /**
  * The source-context creation flow is Account-owned, unlike ordinary Replay
@@ -17,7 +18,7 @@ import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSessi
  * interpretation when that current projection is absent.
  */
 export type ReplaySourceContextAuthority =
-  | Readonly<{ status: 'owned'; sourceMachineId: string | null; /** An encrypted source whose key this sign-in can't open. */ sourceKeyUnavailable?: true; managedSource?: true; managedDirectorySeed?: SpawnSessionOptions['managedDirectorySeed'] }>
+  | Readonly<{ status: 'owned'; sourceMachineId: string | null; /** An encrypted source whose key this sign-in can't open. */ sourceKeyUnavailable?: true; managedSource?: true; managedDirectorySeed?: SpawnSessionOptions['managedDirectorySeed']; workCapacityLimit?: number | null }>
   | Readonly<{ status: 'not_owned' }>
   | Readonly<{ status: 'unavailable'; sourceKeyUnavailable?: true; launchError?: SessionSpawnLaunchErrorV1 }>;
 
@@ -74,11 +75,13 @@ export async function resolveReplaySourceContextAuthority(params: Readonly<{
     : rawMachineId ?? metadataMachineId;
 
   const sourcePath = readNonBlankString(metadata?.path);
+  const workCapacityLimit = readSessionStateFieldFromMetadata(metadata ?? {}, 'intent.workCapacityLimit');
   const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(metadata?.sessionCreationCorrespondenceV1);
   const sourceSessionCreationTag = correspondence.success ? correspondence.data.sessionCreationTag : undefined;
   const managedSource = readSessionDirectoryKind(metadata) === 'managed';
   return {
     status: 'owned', sourceMachineId,
+    ...(workCapacityLimit === undefined ? {} : { workCapacityLimit }),
     ...(sourceKeyUnavailable ? { sourceKeyUnavailable: true as const } : {}),
     ...(managedSource ? { managedSource: true as const } : {}),
     ...(sourceMachineId && sourcePath && managedSource ? {

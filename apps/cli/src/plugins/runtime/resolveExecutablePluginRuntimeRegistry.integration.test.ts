@@ -92,7 +92,7 @@ import { createCurrentSessionPresentationHost } from '@/session/presentation/cur
 import { logger } from '@/ui/logger';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import * as persistence from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createHostPluginNotificationChannels } from '@/notifications/activity/pluginNotificationChannels';
 import { pluginReloadController } from './reload/singleton';
@@ -1101,7 +1101,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                             initiator: { accountId: 'account-1', machineId: 'machine-1', endpointId: 'a'.repeat(64) },
                             target: { custodianAccountId: 'account-1', machineId: openedRequest.targetMachineId, endpointId: 'b'.repeat(64) },
                             consumer: openedRequest.consumer, application: openedRequest.application,
-                        }, signature: { alg: 'Ed25519', keyId: 'home-key', valueBase64Url: Buffer.alloc(64).toString('base64url') } },
+                        }, signature: { alg: 'ml-dsa-65', keyId: 'home-key', valueBase64Url: Buffer.alloc(3309).toString('base64url') } },
                         target: { custodianAccountId: 'account-1', brokerMachineId: openedRequest.targetMachineId,
                             endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
                         openTunnel: async () => ({ localPort: carrierPort, localCapability: 'c'.repeat(64), observedPath: 'relay',
@@ -3196,7 +3196,7 @@ describe('resolveExecutablePluginRuntimeRegistry (integration)', () => {
                 settingsVersion: params.version,
                 loadedAtMs: 1,
                 settingsSecretsReadKeys: [],
-                scopeKey: resolveAccountSettingsScopeKeyForToken(accountToken),
+                scopeKey: resolveAccountSettingsScopeKey({ token: accountToken }),
             });
         };
         const materialize = async (root: string, manifest: object, daemonSource: string) => {

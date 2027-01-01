@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from "fastify";
-import tweetnacl from "tweetnacl";
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol/plugins/installations/manifests";
 import { PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,11 +67,11 @@ describe("enableAuthentication (defensive error handling)", () => {
             verifyToken.mockResolvedValue({ userId: "owner", authTokenKind: "account", authority: "present_user" });
             enforceLoginEligibility.mockResolvedValue({ ok: true });
             const { createSignedPluginInstallationPublisherHeader } = await import("@/testkit/pluginInstallationPublisherTestkit");
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const installationId = "e9c7640d-ff2a-4680-9117-68b5ad12dbdf";
             const machineId = "full-machine";
             const runId = "e9c7640d-ff2a-4680-9117-68b5ad12dbde";
-            readMachine.mockResolvedValue({ installationId, installationPublicKey: keyPair.publicKey });
+            readMachine.mockResolvedValue({ installationId, installationMlDsa65PublicKey: keyPair.publicKey });
             readPressedRun.mockResolvedValue(null);
             const app = Fastify({ logger: false });
             enableAuthentication(app);
@@ -102,12 +102,12 @@ describe("enableAuthentication (defensive error handling)", () => {
             });
             enforceLoginEligibility.mockResolvedValue({ ok: true });
             const { createSignedPluginInstallationPublisherHeader } = await import("@/testkit/pluginInstallationPublisherTestkit");
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const installationId = "e9c7640d-ff2a-4680-9117-68b5ad12dbdf";
             const runId = "e9c7640d-ff2a-4680-9117-68b5ad12dbde";
             const machineId = "full-machine";
             const payload = { operation: "get", runId, publisherMachineId: machineId };
-            readMachine.mockResolvedValue({ installationId, installationPublicKey: keyPair.publicKey });
+            readMachine.mockResolvedValue({ installationId, installationMlDsa65PublicKey: keyPair.publicKey });
             readPressedRun.mockResolvedValue(null);
             const app = Fastify({ logger: false });
             enableAuthentication(app);

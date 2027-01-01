@@ -71,6 +71,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
 }>): (event: RuntimeFailureProjectionEvent, projection?: Readonly<{
   terminalSourceMessage?: FailureMarkerReceipt;
   issue: SessionRuntimeIssueV1;
+  rejectedInputIds?: readonly string[];
   actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>) => Promise<FailureMarkerReceipt | null> | null {
   const projectedDiagnostics = new Set<string>();
@@ -102,7 +103,8 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     // Happier refused this tool itself, so the row says the host's own sentence, not that the Agent failed.
     const refusedTool = ExecutionRunRefusedToolSchema.safeParse(
       details && typeof details === 'object' && !Array.isArray(details) && 'refusedTool' in details ? details.refusedTool : undefined).data;
-    const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
+    const ids = event.kind === 'turn-failed'
+      ? projection?.rejectedInputIds ?? [event.turnId] : event.inputIds;
     return (async () => {
       const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
       const native = readNativeFailureReason(failure, issue);

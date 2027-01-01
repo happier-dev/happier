@@ -1,17 +1,16 @@
 import * as React from 'react';
-import { Platform, Pressable, ScrollView, View, type ColorValue, type LayoutChangeEvent } from 'react-native';
+import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { Stack } from '@/components/appShell/workspace/destinationRoute';
-import { useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
-import { HeaderTitleStack, NavigationHeaderTitle } from '@/components/navigation/Header';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { NavigationChromeTitle, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
+import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { Text } from '@/components/ui/text/Text';
+import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWindowHeight } from '@/utils/platform/useWindowHeight';
@@ -56,14 +55,10 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
     const [narrowPage, setNarrowPage] = React.useState(false);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => setNarrowPage(event.nativeEvent.layout.width < TWO_HALVES_MIN_WIDTH_PX), []);
     const narrow = phone || narrowPage;
+    // A passing notice stands above the answers at the window's bottom edge, never on one of them.
+    const reportAnswers = useBottomFooterReport(narrow ? 0 : null);
     const height = useWindowHeight();
     const chromeShowsTitle = useNavigationTitleChromeShowsTitle();
-    const barHasSubtitle = useAppStackUsesCustomHeader();
-    // A phone's route leaves its bar unnamed, so the walk names it itself.
-    const barOptions = React.useMemo(() => barHasSubtitle ? { headerTitle: props.title, headerSubtitle: props.line }
-        : { headerTitle: ({ tintColor }: Readonly<{ tintColor?: ColorValue }>) =>
-            <HeaderTitleStack title={<NavigationHeaderTitle title={props.title} tintColor={tintColor} />} subtitle={props.line} /> },
-    [barHasSubtitle, props.line, props.title]);
     const undo = props.undo ? <IconButton testID="review-one:undo" iconName="arrow-arc-left" variant="plain" accessibilityLabel={t('reviewOneByOne.undo')}
         tooltip={t('reviewOneByOne.undo')} disabled={props.undo.disabled} onPress={props.undo.onPress} /> : null;
     const answers = props.question ?? <WalkAnswers answers={props.answers} narrow={narrow} />;
@@ -75,7 +70,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
         <View testID="review-one" onLayout={onLayout} style={[styles.page, phone ? styles.phonePage : null]}>
             {chromeShowsTitle ? <>
                 <PageHeader title={props.title} alwaysShowBack navigationTrailing={undo} testID="review-one:header" />
-                <Stack.Screen options={barOptions as React.ComponentProps<typeof Stack.Screen>['options']} />
+                <RouteBarTitle title={props.title} subtitle={props.line} />
             </> : <>
                 <NavigationChromeTitle title={props.title} pageTitle={props.title} />
                 <View testID="review-one:header" style={[styles.head, narrow ? styles.headNarrow : [styles.column, { paddingTop: Math.min(64, Math.max(18, height * 0.06)) }]]}>
@@ -92,7 +87,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
             <View style={[styles.deck, narrow ? styles.deckNarrow : [styles.column, { height: cardHeight }]]}>
                 <ReviewWalkDeck cardKey={props.cardKey} wentBy={props.wentBy} more={props.more} swipe={swipe}>{props.children}</ReviewWalkDeck>
             </View>
-            {narrow ? <PagePinnedBar testID="review-one:answers" edge="none" style={styles.answersNarrow}>{answers}</PagePinnedBar>
+            {narrow ? <View testID="review-one:answers-foot" onLayout={reportAnswers}><PagePinnedBar testID="review-one:answers" edge="none" style={styles.answersNarrow}>{answers}</PagePinnedBar></View>
                 : <View testID="review-one:answers" style={[styles.answersWide, props.question ? styles.questionWide : null]}>{answers}</View>}
         </View>
     </ReviewWalkNarrowContext.Provider>;
@@ -122,15 +117,18 @@ function WalkBars(props: Readonly<{ bars: readonly ReviewWalkBar[]; narrow: bool
 /** The answers side by side and each always in sight. */
 function WalkAnswers(props: Readonly<{ answers: readonly ReviewWalkAnswer[]; narrow: boolean }>) {
     const { theme } = useUnistyles();
-    const hasKeyboard = useHardwareKeyboard();
+    // A narrow page needs the room for the words; the keys work there all the same.
+    const showsLetters = useHardwareKeyboard() && !props.narrow;
     const four = props.answers.length === 4;
+    // Two on a phone share the width by their words, so the longer one is read whole.
+    const byWords = props.narrow && props.answers.length === 2;
     return <RoundButtonSizeScope size={props.narrow ? 'answerTouch' : 'answer'} presentation="uniform">
         <View style={[styles.answers, props.narrow || props.answers.length > 1 ? null : styles.oneAnswer]}>{props.answers.map((answer, index) => {
             const filled = answer.primary === true || answer.selected === true;
-            return <View key={answer.id} style={[styles.answer, { flexGrow: four ? FOUR_ANSWERS[index] : 1 }]}>
+            return <View key={answer.id} style={[styles.answer, byWords ? styles.answerByWords : null, { flexGrow: four ? FOUR_ANSWERS[index] : 1 }]}>
                 <RoundButton testID={`review-one:${answer.id}`} display={filled ? 'default' : 'secondary'} title={answer.label}
                     selected={answer.selected} disabled={answer.disabled} loading={answer.busy} onPress={() => { void answer.onPress(); }}
-                    trailing={answer.letter && hasKeyboard ? <Text variant="micro" style={[styles.letter, filled ? { color: theme.colors.button.primary.tint } : null]}>{answer.letter.toUpperCase()}</Text> : undefined} />
+                    trailing={answer.letter && showsLetters ? <Text variant="micro" style={[styles.letter, filled ? { color: theme.colors.button.primary.tint } : null]}>{answer.letter.toUpperCase()}</Text> : undefined} />
             </View>;
         })}</View>
     </RoundButtonSizeScope>;
@@ -139,26 +137,30 @@ function WalkAnswers(props: Readonly<{ answers: readonly ReviewWalkAnswer[]; nar
 /** Leave it · Later · Ask · Fix it: as wide as their words ask for, the one that does something the widest. */
 const FOUR_ANSWERS = [1, 0.82, 0.74, 1.15] as const;
 
-/** One finding: the lines it is about over its name and meaning, and beside them how it is known. */
+/** One finding: what came out, else the lines it is about, over its name and meaning, and beside them how it is known. */
 export function ReviewWalkFindingCard(props: Readonly<{
-    testID: string; title: string; facts: readonly string[];
+    testID: string;
+    /** Left out where the words that follow have no name of their own. */
+    title: string | null; facts: readonly string[];
+    /** A picture leads the card in the place of the lines. */
+    picture?: React.ReactNode;
     code: React.ReactNode; why: React.ReactNode;
     /** Everything beside the finding itself; `null` leaves the card to the finding. */
     beside: React.ReactNode;
 }>) {
     const narrow = React.useContext(ReviewWalkNarrowContext);
     const words = <View style={[styles.words, narrow ? styles.wordsNarrow : null]}>
-        <Text variant="title" accessibilityRole="header" selectable>{props.title}</Text>
+        {props.title === null ? null : <Text variant="title" accessibilityRole="header" selectable>{props.title}</Text>}
         {props.why}
         {props.facts.length > 0 ? <Text variant="meta" selectable style={styles.quiet}>{props.facts.join(' · ')}</Text> : null}
     </View>;
     if (narrow) return <ScrollView testID={props.testID} style={styles.scroll} contentContainerStyle={styles.stacked}>
-        {props.code ? <View style={styles.codeNarrow}>{props.code}</View> : null}
+        {props.picture ?? (props.code ? <View style={styles.codeNarrow}>{props.code}</View> : null)}
         {words}
         {props.beside ? <View style={styles.besideNarrow}>{props.beside}</View> : null}
     </ScrollView>;
-    const finding = <ScrollView style={styles.scroll} contentContainerStyle={[styles.half, props.code ? null : styles.halfCentered]}>
-        {props.code ? <View style={styles.code}>{props.code}</View> : null}
+    const finding = <ScrollView style={styles.scroll} contentContainerStyle={[styles.half, props.picture || props.code ? null : styles.halfCentered]}>
+        {props.picture ?? (props.code ? <View style={styles.code}>{props.code}</View> : null)}
         {words}
     </ScrollView>;
     return <View testID={props.testID} style={styles.halves}>
@@ -199,6 +201,7 @@ const styles = StyleSheet.create((theme) => ({
     answers: { flexDirection: 'row', gap: theme.space.s8 },
     oneAnswer: { width: '100%', maxWidth: 300, alignSelf: 'center' },
     answer: { flexBasis: 0, flexShrink: 1, minWidth: 0 },
+    answerByWords: { flexBasis: 'auto' },
     letter: { opacity: 0.55, marginLeft: theme.space.s4 },
     scroll: { flex: 1 },
     halves: { flex: 1, flexDirection: 'row' },

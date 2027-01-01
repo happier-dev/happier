@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createExecutionRunHelperObserver } from '@/agent/runtime/identity/metadata/executionRunHelperObservation';
 import { createHostSubagentStore } from '@/session/subagents/hostSubagentStore';
 import { createPluginSubagentsService } from '@/session/subagents/pluginSubagentsService';
@@ -19,7 +21,6 @@ import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { createExternalContributionFixtures, createLease, createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
   createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
@@ -255,6 +256,26 @@ it.each([
   expect(await readSignIn()).toMatchObject(refused);
 });
 
+it("serves a guest Session's runner the key of its Discussion, or why it can't be read now", async () => {
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
+  const { tracked } = fixture;
+  const discussionId = `discussion-${'d'.repeat(64)}`;
+  const readKey = (id = discussionId) =>
+    fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'guest_session_discussion_key', discussionId: id } });
+  // A Session with an ordinary sign-in of its person opens the key itself.
+  expect(await readKey()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+  const requester = { attribution: tracked.requesterWorkAttributionV1!, homeServerIdentityId: 'srv_installed_project_fixture' };
+  tracked.requesterSessionRuntimeContext = undefined;
+  // The Home isn't asked without the start it signed, and says nothing about the key.
+  tracked.scopedSessionRequester = requester;
+  expect(await readKey()).toMatchObject({ ok: false, error: { code: 'server_unreachable', retryable: true } });
+  const dataKey = Buffer.alloc(32, 7).toString('base64');
+  tracked.scopedSessionRequester = { ...requester, startValues: { discussion: { discussionId, dataKey } } };
+  expect(await readKey()).toEqual({ ok: true, result: { kind: 'admitted_facts', facts: { kind: 'guest_session_discussion_key', dataKey } } });
+  expect(await readKey(`discussion-${'e'.repeat(64)}`)).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+});
+
 it('reports failed protected provider identity persistence to the explicit attestation waiter', async () => {
   const fixture = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
@@ -470,6 +491,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   tracked.admittedProviderBindingMetadata = admittedBinding;
   const launchedSelection = readSessionCapabilitySelectionFromMetadataV1({ skillSelectionV1: chosenSkills });
   tracked.launchedCapabilitySelection = launchedSelection;
+  tracked.replacesOwnWorkOnOpen = true;
   tracked.spawnOptions = { ...tracked.spawnOptions!, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' };
   tracked.happySessionMetadataFromLocalWebhook = createTestMetadata({ flavor: 'codex', path: '/moved/checkout',
     machineId: 'reported-machine',
@@ -493,7 +515,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   // placement, and nothing else the runner reported.
   const started = tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })?.ownerMetadata;
   expect(started).toMatchObject({ runtime: { lifecycleState: 'running', hostPid: runner.pid,
-    hostProcessStartTimeMs: runner.processStartTimeMs } });
+    hostProcessStartTimeMs: runner.processStartTimeMs, previousOwnWorkEndedAtMs: 5 } });
   expect(JSON.stringify(started)).toContain('/moved/checkout');
   expect(JSON.stringify(started)).toContain('"machineId":"machine"');
   expect(JSON.stringify(started)).not.toContain('reported-machine');
@@ -905,7 +927,7 @@ async function createProtectedExternalReplayFixture(
   const sessionId = 'project-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
   const machine = nacl.box.keyPair();
-  const signing = nacl.sign.keyPair();
+  const signing = installationKeyPairFixture();
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const actionId = 'session.continue_with_replay';
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-replay-root', binding: {

@@ -1,5 +1,5 @@
 import type { DiscussionRepositoryAttentionEntry } from '@/sync/ops/discussions/discussionRepository';
-import { readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
+import { readGiverAnswer, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { inboxItemViewV1, type InboxItemTypeV1, type InboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { PluginSessionInboxRowV1 } from '@happier-dev/protocol/plugins/contributions/ui/sessionInbox';
@@ -32,6 +32,8 @@ export type InboxDiscussionSource = Readonly<{
     sessionDisplayNames?: ReadonlyMap<string, string | null>;
     /** Names from the scoped canonical Artifact header projection. */
     docDisplayNames?: ReadonlyMap<string, string | null>;
+    /** The Task's own name for a Discussion that is its comments, by Discussion id. */
+    taskDisplayNames?: ReadonlyMap<string, string | null>;
 }>;
 
 export type InboxItemView = InboxItemViewV1;
@@ -68,6 +70,8 @@ export function* admittedInboxDiscussionOccurrences(source: InboxDiscussionSourc
                 yield { discussion, ...occurrence, newMessageCount: 1, askedRequest: null };
                 continue;
             }
+            // The question itself already says that it was answered, and by whom.
+            if (readGiverAnswer(message) !== null) continue;
             if (discussion.lastReadSeq === null || message.seq > discussion.lastReadSeq) newMessageCount += 1;
             if (!newest || message.seq > newest.message.seq) newest = occurrence;
         }

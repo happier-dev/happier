@@ -3,7 +3,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../contributionIdentity.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../../actions/jsonSchemaValidation.js';
-import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from '../publicTypes.js';
+import { PluginJsonSchemaV2Schema, PluginJsonValueV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2, type PluginJsonValueV2 } from '../publicTypes.js';
 
 export const PluginDeclarativeDataFieldV1Schema = lazyZodSchema(() => z.strictObject({
   path: z.array(z.string().check(z.minLength(1))), type: z.enum(['string', 'number', 'boolean']),
@@ -56,6 +56,11 @@ export const PluginDeclarativeCountedGroupsNodeV1Schema = lazyZodSchema(() => {
     data: PluginDeclarativeDataSourceV1Schema, rows: path,
     name: textField, count: z.strictObject({ path, type: z.literal('number') }),
     example: z.optional(textField), state: textField,
+    sourceName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    sourceService: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+    total: z.optional(z.number().check(z.int(), z.nonnegative())),
+    reading: z.optional(z.literal(true)),
+    requestId: z.optional(textField),
   });
 });
 export type PluginDeclarativeCountedGroupsNodeV1 = z.infer<typeof PluginDeclarativeCountedGroupsNodeV1Schema>;
@@ -72,7 +77,7 @@ export const PLUGIN_DECLARATIVE_DATA_NODE_V1_KINDS = Object.freeze(
   Object.keys(dataNodeSchemas) as PluginDeclarativeDataNodeV1['kind'][],
 );
 
-const countedGroupFields = ['name', 'count', 'example', 'state'] as const;
+const countedGroupFields = ['name', 'count', 'example', 'state', 'requestId'] as const;
 
 /** Messages describe the declared contract and group position without including submitted values. */
 export class PluginDeclarativeCountedGroupsError extends Error {}
@@ -110,8 +115,9 @@ export function excludePluginDeclarativeDataFieldsV1(
   }
   if (node.kind === 'countedGroups') {
     if (isExcluded(node.name) || isExcluded(node.count) || isExcluded(node.state)) return null;
-    const { example, ...groups } = node;
-    return example && isExcluded(example) ? groups : node;
+    const { example, requestId, ...groups } = node;
+    return { ...groups, ...(example && !isExcluded(example) ? { example } : {}),
+      ...(requestId && !isExcluded(requestId) ? { requestId } : {}) };
   }
   const { mark, ...table } = node;
   const columns = node.columns.filter((column) => !isExcluded(column.field));
@@ -125,12 +131,26 @@ function schemaAt(root: PluginJsonSchemaV2, path: readonly string[]): PluginJson
   return schema;
 }
 
-export function readPluginDeclarativeDataFieldV1(value: unknown, field: PluginDeclarativeDataFieldV1): string | number | boolean {
+function readPluginDeclarativeDataPathV1(value: unknown, path: readonly string[]): unknown {
   let current = value;
-  for (const key of field.path) {
-    if (!current || typeof current !== 'object' || Array.isArray(current) || !Object.prototype.hasOwnProperty.call(current, key)) throw new Error('declarative_data_field_invalid');
+  for (const key of path) {
+    if (!current || typeof current !== 'object' || Array.isArray(current) || !Object.hasOwn(current, key)) return undefined;
     current = (current as Readonly<Record<string, unknown>>)[key];
   }
+  return current;
+}
+
+/** A value chart may name a category separately from the value that identifies it. */
+export function readPluginDeclarativeChartCategoryLabelV1(node: z.infer<typeof PluginDeclarativeChartNodeV1Schema>, row: unknown) {
+  if (node.x.period || node.data.kind !== 'value') return undefined;
+  const label = readPluginDeclarativeDataPathV1(row, ['categoryLabel']);
+  if (label === undefined) return undefined;
+  const parsed = PluginLocalizedStringV2Schema.safeParse(label);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function readPluginDeclarativeDataFieldV1(value: unknown, field: PluginDeclarativeDataFieldV1): string | number | boolean {
+  const current = readPluginDeclarativeDataPathV1(value, field.path);
   if (typeof current !== field.type || (typeof current === 'number' && !Number.isFinite(current))) throw new Error('declarative_data_field_invalid');
   return current as string | number | boolean;
 }
@@ -198,14 +218,30 @@ export function validatePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataN
   }
 }
 
+/** An unmapped row has no question link. */
+export function readPluginDeclarativeCountedGroupRequestIdV1(node: PluginDeclarativeCountedGroupsNodeV1, row: unknown): string | undefined {
+  if (!node.requestId) return undefined;
+  const id = readPluginDeclarativeDataPathV1(row, node.requestId.path);
+  if (id === undefined) return undefined;
+  if (typeof id !== 'string' || id.length === 0 || id.trim() !== id) {
+    throw new PluginDeclarativeCountedGroupsError('A countedGroups requestId must be a non-empty question request ID.');
+  }
+  return id;
+}
+
 function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, value: unknown): void {
   let rows: readonly unknown[];
   try { rows = readPluginDeclarativeDataRowsV1(value, node.rows); }
   catch { throw new PluginDeclarativeCountedGroupsError('The countedGroups rows path must point to an array of groups.'); }
+  let subtotal = 0;
   for (const [index, row] of rows.entries()) {
     for (const key of countedGroupFields) {
       const field = node[key];
       if (!field) continue;
+      if (key === 'requestId') {
+        readPluginDeclarativeCountedGroupRequestIdV1(node, row);
+        continue;
+      }
       let scalar: string | number | boolean | undefined;
       try { scalar = readPluginDeclarativeDataFieldV1(row, field); }
       catch { /* Missing and mistyped values use the same repair message. */ }
@@ -214,6 +250,7 @@ function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, va
         if (typeof scalar !== 'number' || !Number.isInteger(scalar) || scalar < 0) {
           throw new PluginDeclarativeCountedGroupsError(`${prefix} a whole number, 0 or more.`);
         }
+        if (node.total !== undefined) subtotal += scalar;
       } else if (key === 'state') {
         if (!PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1.some(state => state === scalar)) {
           throw new PluginDeclarativeCountedGroupsError(`${prefix} one of ${PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1.join(', ')}.`);
@@ -222,6 +259,9 @@ function validateCountedGroupRows(node: PluginDeclarativeCountedGroupsNodeV1, va
         throw new PluginDeclarativeCountedGroupsError(`${prefix} a string.`);
       }
     }
+  }
+  if (node.total !== undefined && node.total < subtotal) {
+    throw new PluginDeclarativeCountedGroupsError('The countedGroups total must cover all displayed groups.');
   }
 }
 
@@ -237,9 +277,9 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
   }
   const rows = readPluginDeclarativeDataRowsV1(value, node.rows);
   if (node.kind === 'countedGroups') {
-    const { example } = node;
+    const { example, requestId: _requestId, ...groups } = node;
     return {
-      ...node, rows: [],
+      ...groups, rows: [],
       data: { kind: 'value', value: rows.map(row => ({
         name: readPluginDeclarativeDataFieldV1(row, node.name),
         count: readPluginDeclarativeDataFieldV1(row, node.count),
@@ -251,14 +291,22 @@ export function freezePluginDeclarativeDataNodeV1(node: PluginDeclarativeDataNod
     };
   }
   if (node.kind === 'chart') {
+    const category = (row: unknown): Record<string, PluginJsonValueV2> => {
+      const fields: Record<string, PluginJsonValueV2> = { x: readPluginDeclarativeDataFieldV1(row, node.x) };
+      const label = readPluginDeclarativeChartCategoryLabelV1(node, row);
+      if (label !== undefined) fields.categoryLabel = typeof label === 'string' ? label : {
+        key: label.key, fallback: label.fallback, ...(label.params === undefined ? {} : { params: label.params }),
+      };
+      return fields;
+    };
     if ('y' in node) return {
       ...node, data: { kind: 'value', value: rows.map(row => ({
-        x: readPluginDeclarativeDataFieldV1(row, node.x), y: readPluginDeclarativeDataFieldV1(row, node.y),
+        ...category(row), y: readPluginDeclarativeDataFieldV1(row, node.y),
         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) } : {}),
       })) }, rows: [], x: { ...node.x, path: ['x'] }, y: { path: ['y'], type: 'number' },
       ...(node.partial ? { partial: { ...node.partial, field: { path: ['partial'], type: 'boolean' } } } : {}),
     };
-    return { ...node, data: { kind: 'value', value: rows.map(row => ({ x: readPluginDeclarativeDataFieldV1(row, node.x),
+    return { ...node, data: { kind: 'value', value: rows.map(row => ({ ...category(row),
       series: readPluginDeclarativeDataFieldV1(row, node.series), value: readPluginDeclarativeDataFieldV1(row, node.value) })) },
       rows: [], x: { ...node.x, path: ['x'] }, series: { path: ['series'], type: 'string' }, value: { path: ['value'], type: 'number' } };
   }

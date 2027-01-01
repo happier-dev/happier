@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
@@ -26,7 +28,6 @@ import { rpcHandler } from '@/app/api/socket/rpcHandler';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerPeerMediationGrantRoutes } from '@/app/api/routes/machines/peer/mediation/registerPeerMediationGrantRoutes';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
@@ -38,7 +39,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AGENT_MODELS_LIST_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -62,6 +63,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 
 const capabilitiesUnconfirmed = { kind: 'denied', code: 'machine_unavailable', diagnostic: {
@@ -302,6 +304,46 @@ describe('Machine current access (real SQLite)', () => {
         expect(await admit(owner.id, 'full')).not.toHaveProperty('requesterStart');
         await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
         expect(await admit(guestId, 'restricted')).toEqual({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it('retains the owner and plain guest Before/After on a Restricted computer', async () => {
+        const { owner, machine } = await fixture();
+        const guest = await account();
+        await grant(owner.id, machine.id, guest.id);
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+        const operation = { machineId: machine.id, actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 };
+        expect(await access.resolveMachineAdmission({ ...operation, actorAccountId: owner.id }))
+            .toMatchObject({ kind: 'admitted' });
+        expect(await access.resolveMachineAdmission({ ...operation, actorAccountId: guest.id }))
+            .toMatchObject({ kind: 'admitted' });
+    });
+
+    it('leaves an encrypted owner’s Before/After on their own Restricted computer as any other of their Actions', async () => {
+        const { owner, machine } = await fixture('e2ee');
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+        const operation = { machineId: machine.id, actorAccountId: owner.id, actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 };
+        const pressed = await inTx(tx => access.resolveMachineAdmissionInTx(tx, { ...operation, requesterStart: { kind: 'session', signIn: 'account' } }));
+        expect(pressed).toMatchObject({ kind: 'admitted' });
+        expect(pressed).not.toHaveProperty('requesterStart');
+    });
+
+    it('admits the encrypted App guest Before/After only with Full access on a Full computer', async () => {
+        const { owner, machine } = await fixture();
+        const { accountId } = await createRotatedE2eeAccount({ seed: 125 });
+        await makeShareEligibleForTest(owner.id, accountId);
+        const share = (accessClass: 'full' | 'restricted') => inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id, principal: { kind: 'account', accountId }, level: 'view', accessClass,
+        }));
+        const admit = () => inTx(tx => access.resolveMachineAdmissionInTx(tx, { machineId: machine.id,
+            actorAccountId: accountId, actionId: REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
+            requesterStart: { kind: 'session', signIn: 'account' },
+        }));
+        expect(await share('restricted')).toMatchObject({ kind: 'saved' });
+        expect(await admit()).toMatchObject({ kind: 'denied' });
+        expect(await share('full')).toMatchObject({ kind: 'saved' });
+        expect(await admit()).toMatchObject({ kind: 'admitted', requesterStart: { placement: 'full' } });
+        await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
+        expect(await admit()).toMatchObject({ kind: 'denied' });
     });
 
     it('admits reviewed combined Setup in Full placement for a guest with Full access and Manage', async () => {
@@ -987,8 +1029,8 @@ describe('Machine current access (real SQLite)', () => {
             } });
         }
         await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
-        const installation = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.machine.id }, data: { installationPublicKey: new Uint8Array(installation.publicKey) } });
+        const installation = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationMlDsa65PublicKey: new Uint8Array(installation.publicKey) } });
         const session = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain', active: true } });
         const accountStoredContentCompatibility = evaluateAccountStoredContentCompatibility({ status: 'valid',
             declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION });
@@ -1363,15 +1405,14 @@ describe('Machine current access (real SQLite)', () => {
         const guest = await account();
         const other = await account();
         await grant(f.owner.id, f.machine.id, guest.id, 'view');
-        const installation = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, installationPublicKey: new Uint8Array(installation.publicKey) } });
+        const installation = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey) } });
         const homeServerIdentityId = await getOrCreateServerIdentityId();
         if (!homeServerIdentityId) throw new Error('Home identity unavailable');
         const payload = { version: 1 as const, machineId: f.machine.id, installationId: 'install', accountId: f.owner.id,
             liveStreamSourceAdmission: { homeServerIdentityId, actorAccountId: guest.id,
                 streamFamily: 'screen', sourceId: 'guest-source', sourceOccurrenceId: 'guest-occurrence' } };
         const sourceAdmission = { payload, proof: signMachineInstallationProof({ payload, privateKey: installation.secretKey }) };
-        const signing = tweetnacl.sign.keyPair();
         const body = { machineId: f.machine.id, targetMachineId: f.machine.id, flowKind: 'live_stream', routeKind: 'server_relay',
             ttlMs: 60_000, viewerSocketId: 'guest-tab', sourceAdmission,
             scope: { kind: 'live_stream', streamId: 'personal-stream', streamFamily: 'screen', sourceId: 'guest-source' } };
@@ -1386,8 +1427,7 @@ describe('Machine current access (real SQLite)', () => {
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerAccount]: '2',
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerSocket]: '1',
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxConcurrentStreamsPerMachine]: '1',
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]: 'personal-stream-key',
-                [FEATURE_ENV_KEYS.peerMediationRouteGrantSigningPrivateKey]: Buffer.from(signing.secretKey).toString('base64url'),
+                ...peerMediationGrantSigningEnv(),
             }, verifyViewerSocketOwnership: async ({ accountId, socketId }) => accountId === guest.id && socketId === 'guest-tab' }) });
         const invoke = async (changed: Partial<typeof body> = {}, userId = guest.id) =>
             (await route.invoke({ userId, authAuthority: 'present_user', body: { ...body, ...changed } })).response;

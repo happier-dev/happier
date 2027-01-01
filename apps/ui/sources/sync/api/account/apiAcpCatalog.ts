@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
@@ -36,6 +37,7 @@ export type AcpCatalogProjection = Readonly<{ catalog: AcpCatalogSnapshotV1;
 type AcpCatalogReadPublication = Readonly<{
     onReady: (projection: AcpCatalogProjection, isAccountCurrent: () => boolean) => void;
 }>;
+const acpCatalogRowReadResponseV1Answer = answerReader(AcpCatalogRowReadResponseV1Schema);
 type AcpCatalogWireMutationResponseV1 = ReturnType<typeof AcpCatalogRowMutationResponseV1Schema.parse>;
 export type AcpCatalogRowMutationResponseV1 = Exclude<AcpCatalogWireMutationResponseV1, { status: 'updated' }>
     | (Extract<AcpCatalogWireMutationResponseV1, { status: 'updated' }> & Readonly<{ cleanup?: AcpCatalogCleanupV1 }>);
@@ -106,7 +108,7 @@ export async function readAcpCatalogRow(input: Readonly<{
         if (!response.ok) throw new AcpCatalogOperationError(response.status === 401 ? 'unauthorized'
             : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
             await homeDomainReadResponseError(response, 'ACP catalog migration census is unavailable'));
-        const row = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
+        const row = acpCatalogRowReadResponseV1Answer.parse(await response.json());
         input.assertCurrent();
         return row;
     }
@@ -139,7 +141,7 @@ export async function readAcpCatalogRow(input: Readonly<{
                 : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
                 await homeDomainReadResponseError(response, 'ACP catalog migration census is unavailable'));
         }
-        const parsed = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
+        const parsed = acpCatalogRowReadResponseV1Answer.parse(await response.json());
         if (isRequestCurrent()) {
             const etag = response.headers?.get?.('etag')?.trim();
             writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed } : null);

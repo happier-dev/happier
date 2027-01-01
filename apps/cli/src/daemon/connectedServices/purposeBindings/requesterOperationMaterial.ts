@@ -167,15 +167,23 @@ export function prepareAdmittedAccountOperationMaterial(input: Readonly<{
     await assertCurrent(admittedSignal);
     return result;
   };
-  // Finite SCM consumers require only these three asynchronous methods. A real
+  // Finite SCM consumers use asynchronous reads. A real
   // watch consumer explicitly awaits readConnectedAccounts and receives the
   // existing synchronous watch; no deferred/no-op watch is fabricated.
   const connectedAccounts: Pick<NonNullable<ReturnType<typeof projectConnectedAccountPurposeBindingOwner>>,
-    'getBinding' | 'listAccounts' | 'materialize'> = {
+    'getBinding' | 'listAccounts' | 'listConfiguredAccounts' | 'materialize' | 'materializeScmHostingAccount' | 'resolveCurrentSessionPurposeBindingSnapshot'> = {
     getBinding: async request => runConnectedAccountRead(request.signal,
       (owner, signal) => owner.getBinding({ ...request, signal })),
     listAccounts: async request => runConnectedAccountRead(request.signal,
       (owner, signal) => owner.listAccounts({ ...request, signal })),
+    materializeScmHostingAccount: async request => runConnectedAccountRead(request.signal,
+      async (owner, signal) => await owner.materializeScmHostingAccount?.({ ...request, signal }) ?? { kind: 'unavailable' }),
+    listConfiguredAccounts: async request => runConnectedAccountRead(request.signal,
+      async (owner, signal) => await owner.listConfiguredAccounts?.({ ...request, signal }) ?? { bases: [], status: 'complete' }),
+    resolveCurrentSessionPurposeBindingSnapshot: async request => runConnectedAccountRead(request.signal, (owner, signal) => {
+      if (!owner.resolveCurrentSessionPurposeBindingSnapshot) throw unavailable();
+      return owner.resolveCurrentSessionPurposeBindingSnapshot({ ...request, signal });
+    }),
     materialize: async request => runConnectedAccountRead(request.signal,
       (owner, signal) => owner.materialize({ ...request, signal })),
   };

@@ -1,12 +1,18 @@
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { describe, expect, it } from 'vitest';
+import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { selectVoiceProviderOption } from '@/voice/registry/providerSelection';
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
-import { projectVoiceConversationAgentSelection, projectVoiceConversationReadiness } from './projectVoiceConversationReadiness';
+import {
+    projectVoiceConversationAgentSelection, projectVoiceConversationReadiness,
+    projectVoiceProviderConnectionSettings, readVoiceProviderConnectionSelection,
+} from './projectVoiceConversationReadiness';
+
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 function inputs(settings: ReturnType<typeof settingsParse>) {
     return { registry: createDefaultVoiceProviderRegistry(), settings, connectedPurposes: null, platform: 'web' as const,
@@ -86,6 +92,26 @@ describe('shared conversation readiness composition', () => {
         } satisfies Omit<Parameters<typeof projectVoiceConversationReadiness>[0], 'presentation'>;
         expect(projectVoiceConversationReadiness({ ...input, presentation: 'gallery' }).checkedProviderReadiness?.code).toBe('credential_missing');
         expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection' }).readiness.code).toBe('credential_missing');
+    });
+
+    it('reports the deleted custom OpenAI connection in gallery and inspection', () => {
+        const base = inputs(settingsParse({}));
+        const entry = base.registry.list().find(candidate => candidate.selectionOptions?.some(option => option.modeId === 'custom'
+            && candidate.selectionOptions?.some(peer => peer.modeId === 'byo')))!;
+        const option = entry.selectionOptions!.find(candidate => candidate.modeId === 'custom')!;
+        const selected = selectVoiceProviderOption(base.settings.voice, base.registry, entry.providerId, option.id)!;
+        const provider = selected.providers[entry.providerId]!;
+        const voice = { ...selected, providers: { ...selected.providers, [entry.providerId]: {
+            ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, providerConnectionId: 'deleted-connection' },
+        } } };
+        const providerConnection = readVoiceProviderConnectionSelection(entry, readVoiceProviderSettingsConfig(voice, entry.providerId));
+        const input = { ...inputs({ ...base.settings, voice }),
+            providerConnectionSettings: projectVoiceProviderConnectionSettings(providerConnection, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1) };
+        const expected = { status: 'needs_setup', code: 'settings_missing_required_setting', recoveryAction: 'open_provider_settings' };
+        const gallery = projectVoiceConversationReadiness({ ...input, presentation: 'gallery' });
+        expect.soft(gallery.selectedProviderReadiness).toMatchObject(expected);
+        expect.soft(gallery.checkedProviderReadiness).toMatchObject(expected);
+        expect(projectVoiceConversationReadiness({ ...input, presentation: 'inspection' }).readiness).toMatchObject(expected);
     });
 
     it('preserves the hosted-disabled outcome in gallery and semantic inspection', () => {

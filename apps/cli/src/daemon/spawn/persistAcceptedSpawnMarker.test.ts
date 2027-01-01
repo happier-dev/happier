@@ -6,6 +6,104 @@ import type { TrackedSession } from '../types';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('persistAcceptedSpawnMarker native runner witness', () => {
+    it.each([
+        { reason: 'ordinary own Session', accountId: 'owner' },
+        { reason: 'Session with grant accounts', accountId: null },
+        { reason: 'Session without native access', accountId: null },
+    ])('retains the Broker requester on re-adoption for a $reason', async ({ accountId }) => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-session-delivery-'));
+        vi.stubEnv('HAPPIER_HOME_DIR', home);
+        vi.resetModules();
+        try {
+            const { persistAcceptedSpawnMarker } = await import('./persistAcceptedSpawnMarker');
+            const { readSessionMarker, writeSessionMarker } = await import('../sessionRegistry');
+            const { buildTrackedSessionFromMarker } = await import('../sessions/trackedSessionFromMarker');
+            const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'fixture-secret.key') });
+            const pid = 12345;
+            const trackingKey = legacyPidSessionTrackingKey(pid);
+            const requesterWorkAttributionV1 = { serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation' };
+            const trackedSession: TrackedSession = {
+                trackingKey, happySessionId: 'session', pid, startedBy: 'daemon', spawnOptions: { directory: home },
+                requesterWorkAttributionV1, connectedAccountDelivery: { requesterAccountId: accountId },
+            };
+            await persistAcceptedSpawnMarker({
+                trackedSession, deviceLocalSecretStorage: storage,
+                readProcessIdentityByPidFn: async () => ({ pid, processStartTimeMs: 42, command: 'runner' }),
+            });
+            await writeSessionMarker({ trackingKey, pid, happySessionId: 'session', startedBy: 'daemon', processStartTimeMs: 42 });
+            const marker = await readSessionMarker(trackingKey);
+            expect(marker?.requesterWorkAttributionV1).toEqual(requesterWorkAttributionV1);
+            const adopted = buildTrackedSessionFromMarker({ marker: marker!, startedByFallback: 'reattached' });
+            expect(adopted.connectedAccountDelivery ?? {
+                requesterAccountId: adopted.requesterWorkAttributionV1?.accountId ?? null,
+                sessionId: adopted.happySessionId,
+            }).toEqual({ requesterAccountId: accountId, sessionId: 'session' });
+        } finally {
+            vi.unstubAllEnvs();
+            vi.resetModules();
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
+    it('keeps only explicit start variables across successive stops and preserves the full crash environment', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-stopped-launch-'));
+        vi.stubEnv('HAPPIER_HOME_DIR', home);
+        vi.resetModules();
+        try {
+            const { persistAcceptedSpawnMarker } = await import('./persistAcceptedSpawnMarker');
+            const { forgetStoppedSessionLaunchEnvironment, readSessionMarker, readRetainedSessionLaunchEnvironment, removeSessionMarker } = await import('../sessionRegistry');
+            const { buildSpawnSessionOptionsFromRespawnDescriptorV1 } = await import('../processSupervision/sessionRunnerRespawnDescriptor');
+            const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+            const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'fixture-secret.key') });
+            const owner = { serverId: 'home', accountId: 'person', machineId: 'computer' };
+            const happySessionId = 'kept-environment';
+            const original = { A: '1' };
+            const launches: Record<string, string>[] = [
+                { PRESET: 'old', PROJECT: 'old-project', CODEX_HOME: 'old-setting', ACCOUNT_ROUTE: 'old-account' },
+                { PRESET: 'new', PROJECT: 'new-project', CODEX_HOME: 'new-setting', ACCOUNT_ROUTE: 'new-account' },
+                { PROJECT: 'next-project', CODEX_HOME: 'next-setting', ACCOUNT_ROUTE: 'next-account' },
+            ];
+            let launchEnvironment: Record<string, string> | undefined = original;
+            for (const [index, resolved] of launches.entries()) {
+                const pid = 12345 + index;
+                const trackingKey = legacyPidSessionTrackingKey(pid);
+                const trackedSession: TrackedSession = {
+                    trackingKey, happySessionId, pid, startedBy: 'daemon',
+                    spawnOptions: { directory: home, environmentVariables: { ...resolved, ...launchEnvironment } },
+                };
+                await persistAcceptedSpawnMarker({
+                    respawnEnvironmentOwner: owner, explicitLaunchEnvironment: index === 0 ? original : undefined,
+                    trackedSession, deviceLocalSecretStorage: storage,
+                    readProcessIdentityByPidFn: async () => ({ pid, processStartTimeMs: 42, command: 'runner' }),
+                });
+                const marker = await readSessionMarker(trackingKey);
+                expect(marker?.respawn).toBeDefined();
+                expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(marker!.respawn!, { deviceLocalSecretStorage: storage }).environmentVariables)
+                    .toEqual({ ...resolved, ...original });
+                expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(marker!.respawn!).environmentVariables)
+                    .toEqual({ CODEX_HOME: resolved.CODEX_HOME });
+                expect(JSON.stringify(marker)).not.toContain('"A":"1"');
+                // Guard can finish while the old runner marker still owes Home retirement.
+                expect(await readRetainedSessionLaunchEnvironment({
+                    sessionId: happySessionId, owner, deviceLocalSecretStorage: storage,
+                })).toEqual(original);
+                await removeSessionMarker(trackingKey);
+                launchEnvironment = await readRetainedSessionLaunchEnvironment({ sessionId: happySessionId, owner, deviceLocalSecretStorage: storage });
+                expect(launchEnvironment).toEqual(original);
+            }
+            expect(await readRetainedSessionLaunchEnvironment({ sessionId: happySessionId, owner: { ...owner, accountId: 'other' },
+                deviceLocalSecretStorage: storage })).toBeUndefined();
+            await forgetStoppedSessionLaunchEnvironment(happySessionId, owner);
+            expect(await readRetainedSessionLaunchEnvironment({ sessionId: happySessionId, owner, deviceLocalSecretStorage: storage }))
+                .toBeUndefined();
+        } finally {
+            vi.unstubAllEnvs();
+            vi.resetModules();
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
     it('persists the runner generation rather than a distinct native wrapper, preserving explicit custody overrides', async () => {
         const home = await mkdtemp(join(tmpdir(), 'happier-runner-marker-'));
         vi.stubEnv('HAPPIER_HOME_DIR', home);

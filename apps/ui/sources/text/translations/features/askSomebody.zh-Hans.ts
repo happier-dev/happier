@@ -72,6 +72,13 @@ export const askSomebody = createAskSomebodyTranslations({
         notYours: '只有聊天的所有者可以交出这个问题',
         notKnown: '还不能确认这个问题能否交给别人',
     },
+    needsPerson: {
+        action: '这只能由人在 Happier 中完成。',
+        question: '需要由人在提出问题的会话中回答。',
+        secret: '这个问题要求提供密钥，需要由人在提出问题的会话中回答。',
+        money: '这个问题涉及金钱，需要由人在提出问题的会话中回答。',
+        customers: '这是发给客户的消息，需要由人在提出问题的会话中回答。',
+    },
     shareEditLine: ({ name, level }) => `${name} 可以查看这个会话，但不能在里面回答。请先设为“${level}”。`,
     changed: '这个问题已经有变化。请关闭后再看一次。',
     failed: "问题未能发送。",

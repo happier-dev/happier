@@ -33,6 +33,7 @@ type Preview = Pick<ReturnType<typeof createPageEditorPreview>, 'getSnapshot' | 
 
 export type PageEditorBinding = PageEditorView & Readonly<{
     accountId: string;
+    projectSourceId?: string;
     draftSource: ReturnType<typeof createPageEditorVersions>;
     picker?: Picker;
     preview?: Preview;
@@ -262,8 +263,12 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
     });
     const say = useEventCallback(async (text: string) => {
         if (!session) throw new Error('The Page Editor Session is unavailable.');
-        return session.say(text, selection.getSnapshot());
+        const prepareDraft = view?.environmentId && view.projectSourceId
+            ? record.prepareAgentDraft(view.environmentId, view.projectSourceId) : undefined;
+        return session.say(text, selection.getSnapshot(), prepareDraft);
     });
+
+    const putAwayTurn = useEventCallback((turnId: string) => session?.putAwayTurn(turnId));
 
     return {
         availability, openManaged, pick, selectedPart, clearSelection, deviceShown,
@@ -273,6 +278,6 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
         versions: countVersions ?? snapshot.versions, activeVersionId, draft: snapshot.draft,
         change, takeOutBlocked, addVersion, selectVersion, showToday, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo,
         ...previewSnapshot, ...record, whereChoices,
-        tryEvent, picture, say, agentTurn,
+        tryEvent, picture, say, agentTurn, putAwayTurn,
     };
 }

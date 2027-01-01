@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,7 +17,6 @@ import {
     deploymentDomainFailureFactsV1, type DeploymentDomainFailureStepV1, type DeploymentDomainFailureDetailsV1,
     type DeploymentDomainObservationBodyV1,
 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { ActionExecutorContext, DeploymentDomainChildRpcV1, DeploymentDomainDiscoverChildRpcV1 } from '@happier-dev/protocol';
 import type { DeploymentDomainDnsChildRpcV1, DeploymentDomainReviewChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -27,7 +28,6 @@ import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '.
 import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
 import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ProjectNativeDockerPort } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
@@ -146,7 +146,6 @@ export function createOwnServerStartFirstRoutesForHost(host: Readonly<{
         let observation: ReturnType<typeof observeCaddy> | undefined;
         const caddy = () => observation ??= observeCaddy();
         const routes = createNativeCaddyRoutes({ machineId: host.machineId, installationId: input.installationId,
-            privateKey: decodeBase64(identity.privateKey, 'base64url'),
             exchange: async exchange => createNativeCaddyAdminExchange((await caddy()).adminSocketPath)(exchange) });
         const { openMany } = host;
         const context = { ...request.context, signal: input.signal };
@@ -526,7 +525,6 @@ export function createOwnServerDomainNative(host: Readonly<{
                     dnsHealth: { status: health.status, cause: health.cause, evidence: health.evidence } };
             }
             const native = createNativeCaddyRoutes({ machineId: host.machineId, installationId: identity.installationId,
-                privateKey: decodeBase64(identity.privateKey, 'base64url'),
                 exchange: createNativeCaddyAdminExchange(caddy.adminSocketPath) });
             const health = await native.checkDnsReadiness({ hostname,
                 nativeServer: selection.nativeServer, listener: 'public', signal, expectedIpv4 });
@@ -545,7 +543,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             const domain = { ...content, hostname: content.hostname };
             const signObservation = (observation: DeploymentDomainObservationBodyV1) => ({ ...observation,
                 proof: signMachineInstallationProof({ payload: deploymentDomainObservationProofPayloadV1({
-                    expectedDomainRevision: job.expectedDomainRevision, observation }), privateKey: identity.privateKey }) });
+                    expectedDomainRevision: job.expectedDomainRevision, observation }), privateKey: identity.privateKey }, signCliMachineInstallationMessage) });
             if (acquired.privatePlacementRefusal) return signObservation({
                 capture: job.capture, state: 'warning', networkExposure: acquired.privatePlacementRefusal,
             });
@@ -555,7 +553,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                 caddy: machines.find(machine => machine.machineId === member.machineId && machine.installationId === member.installationId)?.caddy
                     ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const } }));
             const native = createNativeCaddyRoutes({ machineId: host.machineId, installationId: identity.installationId,
-                privateKey: decodeBase64(identity.privateKey, 'base64url'), exchange: createNativeCaddyAdminExchange(topology.caddy.adminSocketPath) });
+                exchange: createNativeCaddyAdminExchange(topology.caddy.adminSocketPath) });
             const basicAuth = domain.basicAuth ? [{ username: domain.basicAuth.username }] : undefined;
             const publicTls = domain.tls?.kind === 'custom' ? { kind: 'custom' as const } : { kind: 'managed' as const };
             const routeIdentity = { domainId: job.input.domainId, domain, listener: job.capture.listener,

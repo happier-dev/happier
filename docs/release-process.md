@@ -183,15 +183,18 @@ publication remain on their respective release entries. The protected
 `release.yml` nodes. npm uses `release.yml` as its top-level publisher.
 
 The release owner runs the hosted alpha check after the exact source passes
-D412 migration consolidation. Dispatch canonical `tests.yml` on `v0.3`
-with `select_jobs_explicitly=true` and `run_release_contracts=true`. Pass the
-successful exact-SHA run ID to `nightly-alpha.yml` as `ci_run_id`. If
+D412 migration consolidation. Dispatch canonical `tests.yml` on the source
+branch with its default inputs. Pass the successful exact-SHA run ID to
+`nightly-alpha.yml` as `ci_run_id`. If
 `v0.3` advances before dispatch, obtain CI for the new SHA. Resume with
 `resume_run_id` and CI for the admitted origin SHA.
 
-The alpha rehearsal uses a fresh `nightly-alpha.yml` dispatch with
-`rehearsal=true` and `workflow_control_sha` set to the reviewed `v0.3` commit.
-It requires the same source admission and exact-SHA CI. The run summary links
+Dispatch the alpha rehearsal with `rehearsal=true` and `workflow_control_sha`
+set to the reviewed `v0.3` commit. The starting status is saved after source
+admission and before the CI gate. To resume an interrupted rehearsal, dispatch
+again with `rehearsal=true` and the completed rehearsal's `resume_run_id`.
+The build still requires successful exact-SHA CI for the origin's source.
+The run summary links
 the unsigned CLI, HStack, server, Runner, and web builds and the Docker webapp,
 SQLite helper, and voice bridge build. Release verification and finalization
 are skipped. The Docker relay, dev-box, and Homebrew builders still require
@@ -217,6 +220,13 @@ scheduler. Desktop continues through `build-tauri.yml`, `publish-ui-release.yml`
 and `publish-github-release.yml`. Operator promotion, protected deployments,
 WebKit SDK builds, weekly Docker build validation, and manual TestFlight
 recovery keep their existing entries.
+
+In the 0.3 hosted desktop workflow, a Linux job exports the desktop web assets
+once. Native candidate jobs download the export for the same run, source,
+channel, and build version. A job rerun can reuse that export during its
+seven-day retention window. When building a fresh candidate from a pinned
+source, use a workflow revision compatible with the source's desktop build
+scripts. Exact-version release reprojection still uses the published assets.
 
 Hosted CLI, server runtime, HStack, Runner, and self-hosted web releases use
 `scripts/pipeline/release/release-graph.mjs` for build, immutable publication,
@@ -922,6 +932,7 @@ Android internal-track behavior and configured EAS release statuses.
 Store copy comes from the canonical v2 release-note projection of
 `apps/ui/CHANGELOG.md`. Publication requires `appStore.whatsNew` for iOS (at most
 4,000 characters) and `playStore.whatsNew` for Android (at most 500 characters).
+App Store text names only Happier and Apple products. Reword any third-party product name in `appStore.whatsNew`.
 The bundle must match the release id, exact source SHA, and UI marketing version
 of the submitted binary. Missing copy or a mismatched binding fails publication;
 recovery cannot substitute notes from the moving control checkout.
@@ -1511,7 +1522,7 @@ The reset option exists for rare cases where you intentionally want `target` to 
 For the server, database migrations should be automated as part of the deployment runtime:
 
 - For a single unmanaged container, the default entrypoint may run the provider's migration deploy command before server startup.
-- For health-managed or multi-replica deployments, run `run-server --migrate-only` once in an explicit, blocking platform pre-deploy operation. Start API and worker replicas with `RUN_MIGRATIONS=0` only after it succeeds.
+- For health-managed or multi-replica deployments, run `RUN_MIGRATIONS=0 /usr/local/bin/run-server /opt/happier/server/happier-server-migrate` once from the same image in an explicit, blocking platform pre-deploy operation (see `apps/server/deploy/migrate.yaml`). Start API and worker replicas with `RUN_MIGRATIONS=0` only after it succeeds.
 - When a platform cannot run and await a blocking pre-deploy operation, designate exactly one API service as the migration owner and set `RUN_MIGRATIONS=0` on workers and all other replicas. Protect that owner with start-first rollout, rollback on failure, and sufficient health-check startup grace; webhook acceptance alone does not prove migration or deployment completion.
 - Do not rely on API and worker startup races as migration ownership. Prisma's database lock serializes contenders, but it cannot preserve the winning migration when an orchestrator terminates that container.
 - Avoid running migrations at image build-time (Dockerfile), since migrations require a live DB connection.

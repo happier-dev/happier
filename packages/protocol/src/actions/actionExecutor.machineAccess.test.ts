@@ -264,6 +264,17 @@ describe('Machine access Action front door', () => {
         expect(request.removals()).toBe(removals);
       });
 
+    it('keeps the request open when the computer misses the Account key proof', async () => {
+      const code = 'account_key_proof_required';
+      const request = await ask({ errorCode: code, error: code });
+      const asked = request.read();
+      expect(await request.decide('approve', terminal)).toMatchObject({ ok: false, errorCode: code, effectAttempted: false });
+      expect({ ...request.read(), updatedAtMs: asked?.updatedAtMs }).toEqual(asked);
+      expect(request.removals()).toBe(0);
+      expect(await request.decide('approve', app)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      expect(request.removals()).toBe(1);
+    });
+
     it('does not let an agent that may decide end the request', async () => {
       const request = await ask();
       const asked = request.read();

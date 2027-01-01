@@ -1,5 +1,39 @@
 # Compatibility and version skew
 
+## Review handover readers (unreleased 0.3)
+
+Update Home and the App together before giving a Review or giving a Task that carries a Review.
+Older strict readers reject Review list and detail handover fields and the Review reference inside Task Ask content.
+Only a Task Give that carries a Review sends the Review id and any replaced Account id, in the Task mutation; an older Home refuses it. Task Inbox notices retain their existing shape.
+
+## Session comparison without a saved start (unreleased 0.3)
+
+A captured comparison inventory can carry the optional `unavailableCode`.
+Current readers accept captures without it and show their reason as before.
+Earlier strict 0.3 development readers reject a capture that carries it, so load
+matching App and daemon builds. There is no database change.
+
+## Review Browser replay and stills (unreleased 0.3)
+
+Browser open requests can carry optional `emulation`. Recording chapters can
+carry optional `stillOffsetMs` for the step's result picture. Current readers
+accept requests and recordings that omit these fields and use the action end for
+older stills. Earlier strict development readers reject records that carry the
+added fields. Use matching 0.3 App and daemon builds. No database migration is needed.
+
+## Feature suggestions in Try (unreleased 0.3)
+
+The App can send `qa_feature_suggestion` through the existing Run start Action.
+Earlier strict readers refuse the task. The Start form leaves manual feature
+selection available and suppresses the refusal. No stored formats change.
+
+## Crew starts with a missing folder (unreleased 0.3)
+
+Crew Session and Subagent start refusals reuse `invalid_parameters` with
+`missing: directory` and can name the selected folder. Current App builds accept
+earlier refusals that omit the path. Earlier App builds show their generic Run start
+refusal. The Run start evidence still reports `noRunCreated` and no stored data changes.
+
 ## Managed computer restart outcomes (unreleased 0.3)
 
 The existing repair state response reports a missed explicit return with
@@ -17,6 +51,10 @@ A managed computer Inbox notice can carry `automaticRestartNowAsks: true`
 when expiry changes an automatic grant to ask. Older stored notice readers
 ignore the field. The current App uses the plain missed-restart wording when
 the field is absent, including for previously stored notices.
+
+For a computer whose repair key is held by the private service, the signed
+permission lets the Home request one Happier service restart per approved
+maintenance window, even while the service is healthy.
 
 An authenticated return after automatic SSH repair can produce a managed
 computer Inbox notice with cause `automatic_repair_completed`. Readers that
@@ -56,6 +94,13 @@ effective counts set by the Environment. Current readers accept definitions,
 intents and reviews that omit these fields. Earlier strict development readers
 reject payloads that include them. Use matching 0.3 App, Home and daemon
 builds for Environments that carry the override. No database migration is needed.
+
+## How a Task is tested (unreleased 0.3)
+
+A native Task and a Task in a structured plan can carry an optional `howTested` text. It is saved in the same content
+envelope as the Task's notes, under the same mode and grants. Current readers accept Tasks and plans without it. The
+resource client keeps a stored value it doesn't know. Earlier strict 0.3 development readers reject plans, Action inputs
+and Action answers that carry it. Use matching App, Home and daemon builds. No database migration is needed.
 
 ## Public link address and linked copies (unreleased 0.3)
 
@@ -226,6 +271,13 @@ App, Home, Broker and guest CLI together. A confirmed rental Run can include the
 optional `brokerRentalEndsAt` field, so earlier strict Run readers need a
 matching App to open that Run. The deadline is retained with the existing Run
 data and requires no database migration.
+
+The same arm can name a signed SEP-3415 event trigger instead of a schedule. The
+Broker then signs one occurrence per verified event. The sealed arm contains the
+effective overlap policy, which the Broker copies into the signed occurrence.
+The Home applies the ordinary overlap policy before admitting a Run. A replay
+uses the retained decision, including an overlap skip. An event trigger on this
+arm requires an E2EE Account.
 
 The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
 Machine. Updated clients send Stop to Home without opening the provider or
@@ -431,6 +483,19 @@ same development build to save and open those templates.
 
 Released 0.2 has neither format.
 
+## Receiving Session message collection (unreleased 0.3)
+
+The receiving Session keeps its start-time `sessionMessageCollect` choice in
+owner runtime metadata. The choice carries a positive whole number of minutes
+or an explicit Off value. A Bot's current choice takes precedence over its birth
+choice, except when the choice was fixed at birth by Team or installation policy.
+Older records without a birth choice or a Bot choice use immediate delivery.
+
+Use matching 0.3 development builds for the Session-start carriers. An
+unreadable governing choice leaves collection Off at birth and retains its
+typed source. Workflow replay uses the accepted decision, including a held
+choice, when one is present in the snapshot.
+
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
 A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and
@@ -446,6 +511,13 @@ delivery it left unopened can't be used, and that computer has to be paired agai
 Guests using a new 0.3 App or CLI need a receiving computer on the matching
 0.3 build for background Runs and encrypted Workflow starts. Update the
 receiving computers first, then the App and CLI.
+
+## Workflow starts from a Discussion on a Restricted computer (unreleased 0.3)
+
+When a Workflow is started from a Discussion on another person's Restricted
+computer, `workflowRequesterConfirmation.discussionId` names that Discussion and
+the Run reads no other one. The field is strict: Protocol, Home, App and computers
+load together.
 
 ## Saved Secrets after a recovery-key replacement (unreleased 0.3)
 
@@ -510,6 +582,14 @@ Use matching 0.3 Protocol, daemon and App readers. Earlier strict development
 readers reject the new field instead of interpreting it as an unpinned
 workspace. The accepted snapshot uses the existing stored content envelope,
 binding and key placement.
+
+GitHub checks Runs keep the optional `automaticLocatorRepair` decision with
+their existing pull request admission facts. Only a pull request confirmed
+to come from the same repository permits automatic repair search. Older checks
+rows omit the field and resume with automatic search disabled. Pull request
+lifecycle Runs keep using their existing checkout review decision. Earlier
+strict readers reject checks rows carrying the field. Use matching 0.3 daemon
+and Protocol readers for those rows.
 
 GitLab Review preparation can pass the admitted head through Triage's exact-entry read and receive the matched retained revision in the response. Both fields are optional, and the historical revision stays out of retained observations. The closed Action shapes require matching development sources for this lookup.
 
@@ -644,6 +724,10 @@ An encrypted requester's `workflow.run.start` for a repository Workflow on anoth
 `trustedWorkflows` in its request rows: the digests, by path, of the files they agreed to. That Machine compares
 them with the files it runs. Without a match it sends a review back; the requester's App asks, saves the answer
 and starts again. Load App and daemon together: an older daemon refuses the field.
+The accepted repository source records version approval for both direct Starts and owner schedules.
+This replaces the schedule-only field in 0.3 development snapshots. Earlier development snapshots using
+that field need no migration. A locator-repair rerun carries the digests returned by its conditional
+writes. Load App and daemon together for the updated accepted source and repair request.
 
 `startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
 requester's own rules add. Their device applies the rules, as their own Machine would. The files of
@@ -657,6 +741,15 @@ the Session says which skill is missing. After a daemon restart, the grant is re
 when the requester reopens the Session. A Machine,
 Home or device from before this change refuses the new grant or field; load
 matching builds. No migration.
+
+`startValues.sessionHelperAdmissionV1` is the answer of the requester's own App for the Agent's helpers: which
+Agents may start as one, and at which work depth. "Ask me first" and a refusal leave the field out, and the Machine
+then refuses a helper. Default accounts for other Agents come along as optional grants of that Session, after a
+notice that names them; an account the Home finds unusable is left out and the start continues. The Machine keeps the
+answer with the start's other values. An encrypted start seals it. A plain start on a Restricted Machine carries it
+readable beside `accountMode: 'plain'`, which the sealed form refuses and the Machine doesn't keep. The answer holds
+account references, never a sign-in. Load the Home first, then daemons, then Apps: an older Home refuses the
+optional grants of a plain start, and an older Home or daemon refuses the readable fields. No stored format changes.
 
 These selections are refused by name before anything is created: a personal or
 unreadable Saved Secret, a Pool without a usable account of the requester, and a profile
@@ -723,6 +816,18 @@ SDK and Action readers before returning the new field to the strict
 development readers. Stored Workflow triggers retain their existing formats.
 The inspected 0.2 frontier `fa460d79ed6` has no corresponding trigger result
 module.
+
+## Pull request Review starter setup (unreleased 0.3)
+
+The GitHub and GitLab lifecycle Event declarations project their setup
+repository and Connected Account. The installed starter retains its admitted
+Triage source and workspace in the existing Workflow inputs. The exact
+review target still comes from the admitted occurrence. The earlier exact
+selected-PR input remains readable. Use matching 0.3 Protocol, SDK,
+forge plugin, daemon and app readers for the new closed declaration and
+input shapes. Existing trigger and configured source storage are unchanged.
+The inspected 0.2 frontier `36cf454e0708` has no corresponding Workflow
+starter or Triage source module.
 
 ## In-Session MCP tool discovery (unreleased 0.3)
 
@@ -1270,8 +1375,16 @@ keeps the same input through approval replay. The Account read's optional interv
 on personal subscriptions is additive.
 
 A changed payer or term returns `409 plan_changed`. When the approved payer is
-still ending, `renewalShown: true` is required to renew it. `intervalChange: keep` can clear a pending interval
-change for the currently billed offer. The App sends the reviewed payer for Keep.
+still ending, `renewalShown: true` is required to renew it. The Account read can
+carry a verified pending tier or interval while the subscription is ending. The
+App sends the displayed target in `reviewedSource.nextPlan` when confirming that
+renewal. The Home compares the target with Polar before resuming the same
+subscription, preserving its pending change. Older Apps that omit the target
+and ask to keep the current offer receive `409 plan_changed` when resuming would
+retain a pending change. Explicitly selecting the pending offer still works. Earlier
+Homes omit pending terms from ending plans, so the App omits the strict input
+field when those terms are absent. `intervalChange: keep` can clear a pending
+interval change for the currently billed offer. The App sends the reviewed payer for Keep.
 A replacement payer returns `409 plan_changed` even with the same pending interval.
 Keep returns unchanged when the same subscription's switch has already completed.
 An older App can still clear a pending switch or receive an unchanged result. An older request without the payer binding cannot
@@ -1290,8 +1403,13 @@ so older strict Homes still accept the request. The optional
 product in the verified Vault readback (`SimpleCache`, `billing.polar-backup-vault.v1:<accountId>`).
 The existing `endsAt` is the current period's end. Older clients ignore the new
 field and saved readbacks without it remain valid. Repeating a scheduled
-downgrade leaves billing unchanged, and choosing the current size clears the
-scheduled change without renewing an ending subscription.
+downgrade leaves billing unchanged. Keeping the current size sends
+`intervalChange: 'keep'` and can only clear a scheduled change on a renewing Vault
+that still holds that size. The Home returns `409 plan_changed` for a different
+size or replaced subscription and `409 plan_ending` for an ending Vault. An
+older Home refuses the Keep request without changing billing. For an ending
+Vault, confirming the current size clears any scheduled change and then resumes
+renewal.
 
 Home Billing uses `endsAt` (including null) for grants and `effectiveAt` with
 `reviewedSource` for a paid change. A stale grant form and a stale paid confirmation
@@ -1453,6 +1571,20 @@ later revision remains protected by the existing compare-and-swap check.
 The scoped-clean `../0.2` frontier
 `d95c9376b0f4aa80b5e78aa5ab82fac103f369f4` has no Review Artifact record contract.
 
+A Team policy or Project Source can store optional required reviewer Account IDs
+in its existing settings JSON. Older policy documents and Source attachments
+without the field keep their original behavior. A new Review copies the
+requirements into its existing round roster JSON. An explicit roster selection
+and later rounds preserve those requirements. A policy edit or removal applies
+to future Reviews and leaves existing snapshots in place. Settings writes accept
+active Account IDs. Source policy uses its own settings patch with the usual
+Source revision. Account erasure removes IDs from live policy, and existing
+requests for erased Accounts are unavailable. The creation audience preview may
+identify the policy source kinds without returning reviewer IDs.
+Use matching 0.3 development readers and writers for the new settings, preview
+field and saved roster marker. Earlier strict readers cannot open the new
+Project Source document or the marked roster rows.
+
 A new branch or commit Review records its comparison subject kind in the
 protected Review Artifact header. The list opens the same headers it uses for
 titles. Older branch and commit Reviews still open with the existing comparison fallback.
@@ -1479,6 +1611,13 @@ The record is a strict object. An earlier 0.3 development UI, CLI or daemon
 without the field refuses the whole Review and can't start its next round, so
 matching 0.3 readers load together. Rounds saved without the field still open.
 The encrypted envelope and revision checks are unchanged.
+
+A Review round can record the captured comparison's file count and optional
+`lineChanges` before a reviewer reads it. Rounds without coverage and rounds with
+earlier reviewer coverage still open. Earlier strict 0.3 development readers
+reject the whole Review if coverage includes `lineChanges` or contains only the
+captured counts. Reload matching 0.3 readers and writers together under the
+unpublished direct cut.
 
 A Review started by a Workflow can add its admitted composed child's Run ID to
 the same Home round association. The existing `workflowRunId` reverse lookup
@@ -1509,9 +1648,13 @@ body. It returns the requested round's reviewer requests and verdicts in
 `human`. The Review summary and admitted Artifact still describe the whole
 Review. Requests with no ordinal retain the current attention and all verdicts.
 An ordinal beyond the admitted rounds returns `review_round_not_admitted`.
-Historical rounds have no live attention or verdict submission. Earlier strict
-development readers require a matching 0.3 Home and Action caller for explicit
-ordinals. The stored formats keep their existing shapes.
+Historical rounds have no live attention or verdict submission. Admitted
+round detail includes `awaitingRequiredResponse: true` on each required request
+that has yet to receive a verdict from one of its admitted Accounts. This fact
+applies to the addressed round and uses the principal already in the request.
+Earlier strict development readers need matching 0.3 Home and Action caller
+versions for explicit ordinals and the new detail field. An earlier Home omits
+the field. Stored formats keep their existing shapes.
 
 ## Saved Review decoder discovery (unreleased 0.3)
 
@@ -1758,8 +1901,12 @@ settled duration.
 The existing authenticated release endpoint can also expire a reservation
 before the bridge claims it. The bridge checks Home at claim, so even a
 previously issued token cannot open a released lease. Its owner can mint a
-replacement immediately. A release only settles claimed usage when Home has
-the bridge's terminal report.
+replacement immediately. A release for a specific claimed lease waits for the bridge's terminal report.
+Move here can settle a running lease from its latest report. Matching Home and
+bridge builds carry the time the last report leaves billable. Home stores the
+resulting billing deadline with the current socket's lease report and measures
+bridge reachability from heartbeat receipt. Heartbeats
+from older bridges omit the deadline and use the earlier receipt-time estimate.
 
 Bridge usage reports may carry optional `interruptedInputTokens` and
 `interruptedOutputTokens` alongside provider-reported counters. They represent
@@ -1772,6 +1919,18 @@ reports final usage to Home as soon as it initiates the WebSocket close. Matchin
 0.3 SDK and app builds read the typed stop from either the error frame or the
 WebSocket close reason. Older readers can still close the connection with their
 generic transport error. The lease callback payload is the same in both cases.
+
+## Hosted Voice picture admission and lifetime (unreleased 0.3)
+
+A Hosted picture item uses the existing client `event_id`. The bridge
+acknowledges admission with `conversation.item.created.client_event_id` or
+refuses the item with `error.event_id`. The App keeps the mark for Retry
+until the bridge accepts the item. The bridge keeps an image within its
+question and clears images on the App’s `conversation.image.clear` control.
+A host-authored continuation can carry `item.happier_continuation` to stay
+within the current question. Deploy the App and bridge together for pictures
+in 0.3 development. Plain turns, earlier stored turns and leases keep their
+formats.
 
 ## Triage Start link receipt (unreleased 0.3)
 
@@ -2008,6 +2167,14 @@ without the field. The inspected 0.2 frontier at `24731ff73c` has no Session
 readiness contract. Earlier strict 0.3 development readers require matching
 sources. There is no persisted format change.
 
+## Machine environment presence (unreleased 0.3)
+
+The App sends `preview-env` with `presenceOnlyKeys` and an empty `keys` array
+when checking a Job’s setup. Current daemons return explicit `isSet` flags and null
+values under every preview policy. Earlier daemons return an empty result,
+which leaves presence unknown. Requests with ordinary `keys` continue to use
+the configured value-preview policy.
+
 ## Provider-qualified Connected Account model selection (unreleased 0.3)
 
 A Connected Account model selection carries the qualified Provider purpose,
@@ -2159,6 +2326,12 @@ The UI reads its Account profile for changes to its own Connected Services.
 Team-only source wakes reach shared credential readers without refreshing members'
 profiles. Saved Secret resource writes, Team membership and Account currentness
 continue to invalidate Saved Secret resources through the existing feed.
+
+An Account wake can carry optional `connectedAccountSignIns` alongside its
+unchanged body. Home emits it only for a committed credential health transition
+from needs reauthentication to connected or an explicit reconnect of a connected
+account. Older clients ignore the field. The daemon uses it only on the live
+transport. Startup and Account Change pages carry no sign-in instructions.
 
 ## Event webhook authoring setup (unreleased 0.3)
 
@@ -2919,6 +3092,12 @@ that fact still fails with `invalid_reference_scope`. Earlier strict
 development readers need the matching 0.3 Action host and daemon to open seeds
 with either field. Ordinary Runs omit both projections.
 
+For an accepted Review with no limit, `workflow.run.get` optionally projects
+`reviewImproveWithoutRoundLimit` from Review admission and the frozen loop.
+Run again keeps the accepted inputs and hides their internal fields. Earlier
+strict SDK readers need a matching development build for this Action result.
+Stored Runs and Home responses use their existing formats.
+
 ## Workflow trigger Event references (unreleased 0.3)
 
 The closed Workflow value-reference union adds `trigger_event`, and the private
@@ -2952,10 +3131,21 @@ Definitions without the field keep their existing approval choice. Encrypted
 definitions store the fact inside the ciphertext. Matched 0.3 Protocol readers
 and writers are required for new definitions using the field at strict boundaries.
 
+## Edits to running Workflow steps (unreleased 0.3)
+
+An unedited Run omits `definitionRevision` from its checkpoint and invocation
+progress. The checkpoint uses the base definition when the field is absent.
+Admitted invocations without a revision use their base settings. Unadmitted
+steps remain eligible for the current edit. After the first edit, the
+checkpoint records the accepted revision and each newly admitted invocation
+pins its settings for recovery and reuse. Matching 0.3 hosts and Home read
+the accepted revision range as a batch. A save replay still addresses its
+individual receipt by ID.
+
 ## Workflow observation checkpoints (unreleased 0.3)
 
-A successful check-first Run records its observation fingerprint with the
-accepted Workflow artifact revision, `{ headerVersion, bodyVersion }`, when
+A check-first Run that finishes successfully with no failed steps records its
+observation fingerprint with the accepted Workflow artifact revision, `{ headerVersion, bodyVersion }`, when
 the source supplies one. A scheduled Run on a saved Workflow uses the accepted
 revision frozen during admission. A changed revision or an older checkpoint
 without a revision leaves a versioned observation eligible to run again.
@@ -2966,8 +3156,12 @@ Existing text observations remain readable and keep their reservation keys.
 
 For observation reservations, Home uses the trigger's most recently created Run
 that reserved a reading and succeeded or finished with `no_work`. An older Run
-can finish later, and a failed or unavailable check leaves the last confirmed
-reading in place. If an optional Workflow input or an explicitly optional
+can finish later. A failed or unavailable check leaves the last confirmed
+reading in place. If a Run continues after a failed step, the daemon tells
+Home to release its reservation in the terminal write. Later scheduled and
+manual checks can work on that reading again. Repeating the original
+occurrence still rejoins its Run. This settlement field requires matching
+0.3 daemon and Home builds. If an optional Workflow input or an explicitly optional
 result field is absent, the
 daemon continues the Run without reserving or recording a reading. Saved
 definitions using an optional result for the observation need a matching 0.3
@@ -4304,6 +4498,16 @@ categories come from the grouped result, which may settle before the evidence
 pages. No released 0.2 client uses this media parameter. Explicit detail and export reads and requests
 filtered to one Session retain their exact individual rows.
 
+## Response-wide Usage evidence dictionaries (unreleased 0.3)
+
+Evidence clients can advertise `evidence-dictionary=response` alongside
+`contribution-projection=evidence` and `contribution-encoding=dictionary-v2`.
+Evidence pages refer to the original request's query positions. Dictionary
+additions arrive in the first evidence frame that uses them. App and CLI
+resolve those references before the existing row admission. Earlier Homes
+ignore the parameter, and earlier clients keep receiving self-contained
+evidence pages.
+
 ## Usage selected cost coverage (unreleased 0.3)
 
 Compact usage cost projections carry optional `selectedBasis.missing` evidence
@@ -4865,10 +5069,12 @@ host and plugin source reload together. See [tool normalization](tool-normalizat
 
 ## Retained Agent compatibility (0.3 development source)
 
-Released Agent flavors, Connected Service mappings and exact-v0.2.1 credential
-recipes remain scoped to their documented ingress callers. The exact-v0.2.1
-materialization owner supplies the historical projection-only decision; generic
-spawn consumes that result instead of selecting a service recipe itself.
+Released Agent flavors and Connected Service mappings remain available to their
+documented ingress callers. The qualified Connected Account reader decodes
+supported released credentials at the storage boundary. Launch materialization
+then uses the Agent's declared purposes and the selected service runtime.
+Historical Gemini OAuth stays readable on the predecessor routes. Qualified Gemini
+launches require a supported credential.
 
 Current configured ACP inventory, installation and launch share the qualified
 Agent target and selected definition from `buildConfiguredAcpAgentSelectionV1`.
@@ -6168,8 +6374,12 @@ fields. Older hosted Actions can read the referenced PR and omit the optional
 
 Task settlement checks an identical returned and merged head directly. For a
 different head, it can use the existing Session history reader when the provider
-omits membership evidence. Unknown ancestry leaves the Task open for the
-existing manual completion flow. The Task handoff format is unchanged.
+omits membership evidence. A rewritten head, missing returned head, or
+unreadable comparison leaves the Task open. The merge Action reports
+`task_pr_head_rewritten`, `task_pr_returned_head_missing`, or
+`task_pr_comparison_unavailable` respectively, and preserves typed evidence
+failures such as `machine_offline`. Triage can show the result of its claim
+during the current opening. The Task handoff format is unchanged.
 
 ## Execution Run starting Account (0.2 → 0.3)
 
@@ -6279,8 +6489,14 @@ projection. For delivery, Home uses the registered daemon socket. If the method
 is between registrations, Home waits within its existing scoped RPC registration
 grace. A complete Machine-room census showing no daemon after that wait supplies
 the offline diagnostic. A request whose daemon acknowledgment is lost keeps its
-existing unknown outcome. This unreleased 0.3 contract uses the existing wire
-fields, presence timers, and persisted state.
+existing unknown outcome. This unreleased 0.3 contract uses the existing presence
+timers and persisted state.
+
+When that wait ends an exact Session start with `machine_offline`, Home includes the
+admitted `machineId` in the diagnostic. The CLI and App use the computer name from
+their authorized inventory and retain the ID in the failure details. Load matching
+0.3 Home, CLI and App readers because older development readers use a strict HTTP
+diagnostic schema. Current readers still accept offline diagnostics without an ID.
 
 Direct Machine RPC admission and relay replies carry the diagnostic in
 `machineAvailabilityDiagnostic` alongside the existing refusal metadata. The
@@ -7084,13 +7300,29 @@ alone can edit the terms. Task edits accept a job period. Existing Tasks open
 without terms. A predecessor reader can omit the field from its projection
 while the retained Task writer preserves it on unrelated edits. The Task's
 existing plaintext or encrypted content envelope carries the field.
-The same envelope retains optional outgoing worker Session IDs for spending
-admission. Task Action snapshots omit this history. Existing Tasks without
-it still open.
+The same envelope retains optional worker Session digests, with the latest
+remembered Session last. Task Action snapshots expose earlier work on pieces
+through the optional `hadEarlierWorker` flag. Saved jobs take their status from
+their current lead. Spending admission matches the job's lead digests and its
+pieces' worker digests against the owner's Usage, counting each matched Session
+once. The host checks owned reports under the plan origin and under the current
+lead when the job's history identifies it as the owner's. Identical lead IDs
+share a single active and archived lookup. If the returned subtree page is
+incomplete, its known Usage is a lower bound. A helper of another former lead
+counts only if it took a piece or appears under one of the checked leads.
+Existing Tasks without this history still open.
+
+Removing a person's access with `tasks.internal.unshare` revokes the requested
+Task grant before checking for pieces. The optional `pieceRemoval` result
+reports how many pieces remain shared and how many could not be checked. The
+App Share sheet keeps the person visible with Retry when a removal is partial.
+Retry works after the requested Task grant is gone.
 
 Task resource reads project legacy raw Account ciphertext and wrapped Account
-ciphertext through the same wire envelope. Revisioned PUTs preserve each row's
-stored representation in the existing KV transaction.
+ciphertext through the same wire envelope. A pre-switch edit of a raw private
+Task keeps its raw storage format. After the Account switches, a revisioned edit
+stores the admitted tagged ciphertext in a JSON envelope on the existing row.
+Plan edits and rewrites of Tasks affected by a deletion use the same writer.
 
 In unreleased 0.3, Plan Adopt and positive ExitPlan approval can pass a
 structured Task graph to `tasks.internal.create`. The Task owner validates the
@@ -7426,7 +7658,10 @@ declares that Home accepts this representation and enforces its admission
 contract. It is not a grant, native-readiness result or effective-isolation
 observation. Daemon publication must negotiate this fact and omit exactly the
 new leaf when Home support is missing, malformed or unsupported, preserving
-owner operations and unrelated capability leaves. The existing daemon
+owner operations and unrelated capability leaves. Additive fields beside the
+versions leave known protocol advertisements readable. The advertised version
+lists keep their exact validation, and clients use those lists for negotiation.
+The existing daemon
 publication resolver consumes the existing Home-snapshot resolver for this negotiation,
 including when no unrelated capability is ready. Daemon composition retains its
 existing feature-refresh owner; negotiation adds no direct feature request, timer
@@ -8035,6 +8270,20 @@ Discussion-ID requests keep their shape. Task-ref requests require matching
 development producers and verifiers because older strict carriers do not accept
 the new field.
 
+Reviewed Task returns read the current or prospective thread audience from
+`GET /v1/discussions/task-audience`. The Home uses its existing Discussion
+audience receipt for that preview and for the optional
+`firstMessage.reviewedAudience` in a Task-anchored create. Existing create
+requests may omit the field. A client that needs the reviewed preview blocks
+a new return when an older Home cannot provide it. A committed post can
+still be recovered by its original sender and local ID.
+
+Beside the audience preview, the existing optional `grants[].readiness` says who
+can't open an encrypted Discussion. A caller who manages access gets it for every
+grant; a caller who can only post gets it for invited Accounts, not for Teams or
+Groups. An older Home leaves it out, and the App then names everybody as a reader.
+The reviewed receipt covers people who can't open the Discussion yet.
+
 For Account encryption conversion, a managed Task discussion inventory entry
 identifies its Task KV key. Ordinary Discussion entries keep their recipient
 census. The converting client opens and wraps keys locally and submits the
@@ -8188,10 +8437,11 @@ the field is emitted. No persisted format or released 0.2 contract changes; the
 current 0.2 predecessor has neither the V3 API nor the Workflow state schema.
 
 The Workflow Run summary can carry optional `hasFailedSteps: true` for a
-succeeded Run. The Home projects it from the invocation lifecycle index, also
-for encrypted Runs. It changes the outcome label and leaves Run state and
-persistence intact. This closed development response requires matching Home
-and client readers when emitted. Older Home responses can omit the fact.
+succeeded Run or a Run skipped with `no_work`. The Home projects it from the
+invocation lifecycle index, also for encrypted Runs. A quiet Run summary can
+carry both the skip reason and the failed-step fact. Older Home responses can
+omit the fact. Clients whose closed response schema predates the field need
+a matching Home response.
 
 The admitted Artifact list and exact-read projections optionally carry
 `sharedTeamIds`, filtered through the actor's effective Team memberships and
@@ -8227,8 +8477,14 @@ Account and the currently authorized Workflow Team. New non-Run outcomes
 record the admitted source Machine and selected Team when present. An exact
 Machine request includes only outcomes recorded for that Machine, with Team
 visibility limited to the recorded Team and current Artifact access. A linked
-Run follows its established audience and assignment. Project-scoped Trigger
-History continues to return `target_unavailable` because the admitted event
+Run follows its established audience and assignment. Paused Bot and overlap
+Event admissions that record a terminal Run return its ID with the skipped
+result. History retains the trigger outcome and links the Run for people who
+can already open it. A replay returns the same Run ID with `rejoined: true`, so
+the SDK counts the occurrence once. Skips without a Run omit its ID. These
+optional fields require matching development Home and strict Protocol
+readers. Project-scoped Trigger History continues to return
+`target_unavailable` because the admitted event
 source does not carry a workspace reference. Nullable source columns are
 additive on PostgreSQL, MySQL and SQLite. Earlier outcomes remain visible in
 unscoped History under its existing audience rules. Existing Runs and their
@@ -8263,13 +8519,11 @@ instead of erasing the relationship or trusting an old target. Unchanged recipe
 and trigger-only writes retain the current index.
 
 The closed structured definition query accepts exact managed-target demand and
-an explicit temporary unknown-row inclusion. A current reader opens only those
-candidates and verifies the private inline Action. An authorised client startup
-pass backfills readable unknown current recipes through the same recipe CAS;
-conflicts and locked rows retain the unknown fallback, without hot retries.
-The fallback can contract when supported writers always emit the field and
-retained current recipes are indexed. Unsupported structured queries remain
-unavailable; they never become an unrestricted request.
+explicit unknown-row inclusion. A current reader opens only those candidates
+and verifies the private inline Action. The App and daemon perform no startup
+repair. An authorised edit reseals the recipe and restores the index.
+Unsupported structured queries remain unavailable and never become an
+unrestricted request.
 
 This requires a matching 0.3 development Home. The inspected immutable Server
 tags `server-v0.2.17` / `server-v0.2.17-preview.1` (both
@@ -8549,9 +8803,9 @@ recipient and the independently admitted Account locator for an encrypted
 recipient. The Home admits `encrypted-other` Team Direct writes only for the
 recipient's current signed binding. The
 requester opens the box with its current Account content root. Matching
-0.3 Home and requester builds read the new arm. Classical tuples for an
-Account whose binding is still current remain readable, and recovery
-rotation retires the classical binding for new requests.
+0.3 Home and requester builds read this arm. The Home reads only material
+prepared for the current X-Wing binding. A copy for another key answers
+`recipient_binding_changed` until the source computer prepares it again.
 
 The unreleased 0.3 Direct material endpoint returns `team_context_required`
 and `team_visibility_required` in its existing operation-error envelope after
@@ -9192,9 +9446,10 @@ Unknown template serialization versions return operation-scoped
 continues. This new development format has no predecessor template format or
 legacy-reader shim, and makes no mixed-component or released-availability claim.
 
-The optional `moreExamples` group holds additional request/reply pairs and an
-optional button label. The group and each pair are closed objects. Earlier 0.3
-development readers reject shared templates that carry the field.
+The optional `moreExamples` group holds additional request/reply pairs, an
+optional button label and an optional caption that says who asks. Each pair, like `workedExample`, may name the
+`sources` of its reply (`shop`, `files` or `mail`, with a name). The group, each pair and each source are closed
+objects.
 
 Plugin manifest V2 adds the declarative `contributes.botTemplates` family in
 0.3 development. Public authors use its strict descriptor schema; host manifest
@@ -9343,6 +9598,32 @@ page's summary across continuations.
 
 ## Artifact query hints (0.3 development)
 
+The unreleased Artifact list supports `includeAcceptedVersions=true`. The Home
+returns `acceptedVersions` only for authenticated readers who requested it and
+can open the Artifact. An empty array says that no version is accepted. An
+earlier Home may omit the field. Earlier Apps do not request it and receive the
+existing shape. The list ETag covers each reader's projected acceptance metadata.
+The app matches the returned body version from its opened header against this
+list. It does not substitute the current body version.
+
+Selected header reads can request the same acceptance projection with
+`Accept: application/vnd.happier.artifact-revision-acceptance.v1+json`.
+The request body stays the existing `{ artifactIds, projection: "headers" }`
+shape, so an earlier strict Home ignores the Accept value and returns the
+earlier header shape. The App keeps any accepted versions it already has
+when that field is absent.
+
+The exact revision read negotiates the optional `acceptance` through
+`Accept: application/vnd.happier.artifact-revision-acceptance.v1+json`. A null
+value says that the version is unaccepted. An absent value from an earlier Home
+leaves acceptance unknown. The exact read varies by Accept. For both reads and
+the `artifact.revisions.accept` Action, `acceptedBy` is optional and uses the
+existing saved-version author projection. When the accepter is visible, the
+receipt also carries `actor.kind`. Session and Run IDs are visible only to the
+accepting Account. The Home derives that Account from the authenticated request.
+The new Action requires a Home that implements it. Saving through an earlier App keeps the earlier edition's
+acceptance attached to its original version.
+
 The existing `artifact.list` Action accepts optional `kinds` and
 `approvalStates` selectors and admits explicitly selected approval headers.
 Its input remains closed and uses the canonical approval-state schema; its
@@ -9373,6 +9654,17 @@ binary carrier. The field includes neither the carrier ID nor its bytes. An
 earlier Home can omit the field. Design Home and Project Design then use their
 existing cover reads. Opening the document continues to use the normal exact
 read and binary access checks. The stored format is unchanged.
+
+The optional `artifact.list` projection `includeFiling: true` requires a
+matching 0.3 Action host. The host opens the version details that the
+inventory already carries and returns `filing: { projectKey?, projectSourceId? }`
+on a row whose reader may edit the document. `{}` says that it is in no
+Project. A row without `filing` says that this reader or this list can't tell:
+the document is shared to view only, a private Project is kept from this
+reader, the key for the managers' part has not reached this reader yet, or a
+part of the details could not be opened. A list of named documents
+(`artifactIds`) always says it. `artifact.get` says it for the current version
+when every part of the details opened. There is no extra request per row.
 
 The optional `artifact.list` selector `sharedFolderId` restricts the read to
 Artifacts directly filed in that shared folder. Home must echo the requested
@@ -9791,12 +10083,13 @@ introduce another writer or retry path.
 
 For a launch refused because a connected-account pool has no usable member,
 the daemon projects the canonical launch detail to
-`runtimeReason: 'no_eligible_member'`. It retains no profile identifiers or provider prose in
-Pending diagnostics. The pending owner blocks an unclaimed input with
+`runtimeReason: 'no_eligible_member'`. A Machine that needs a runtime reload reports
+`runtimeReason: 'SOURCE_RUNTIME_RELOAD_REQUIRED'` through the same diagnostic. The daemon
+retains no profile identifiers or provider prose in Pending diagnostics. The pending owner blocks an unclaimed input with
 `runtime_config_blocked` for a definite spawn rejection; the Session remains
 available. Current UI Session readers retain the optional diagnostic through
 list, socket and local-cache projections so Pending and Resume can explain the
-pool refusal and recovery. This extends the unreleased 0.3 diagnostic vocabulary;
+pool refusal or Machine reload recovery. This extends the unreleased 0.3 diagnostic vocabulary;
 current server, daemon and UI readers need the matching diagnostic vocabulary.
 The unchanged CAS body alone does not establish mixed-version consumption of
 these diagnostics.
@@ -11200,7 +11493,14 @@ The clean scoped moving predecessor at
 
 Default Start reads the person's last executable Voice conversation from the
 Account-scoped Session list, using its Voice marker and meaningful activity.
-History Continue selects the row's exact Session address; explicit New uses an
+In unreleased 0.3, when loaded rows and the first page offer no match, Start can
+open one remembered carrier by ID and validate it against the current Voice
+scope. With memory enabled and the continue policy selected, acquisition
+records one ID per Home computer or root Session in the existing mode-aware
+`voice:transcript-memory:v1` Account row. Forget increments the epoch and drops
+the IDs in one compare-and-set. Older Apps ignore the added field and omit it
+when rewriting the row at Forget. The next eligible acquisition can repopulate it.
+History Continue selects the row's exact Session address. Explicit New uses an
 ordinary Session creation-attempt key. Retry retains that admitted selection
 independently of later preference edits. Session metadata owns target and
 runtime facts. There is no device-local last-conversation pointer, recipe pool
@@ -12470,6 +12770,10 @@ access evaluator, independently of that decision.
 
 ### Session draft rollout
 
+Clients ignore additive metadata on address-only Session draft change hints and
+socket wakes. The version, address, revision and status must still be readable.
+A hint carrying draft content is rejected.
+
 The current development UI stores browser draft repositories and pending-message outboxes in
 IndexedDB, outside Web Storage's small synchronous quota. Native clients retain MMKV. Browser
 startup prepares drafts before restoring Sync or rendering draft consumers; a failed preparation
@@ -12586,6 +12890,10 @@ these same rule settings as `priority` and `maxActiveRuns`. Update takes the fie
 inside `patch`; readers get the settings on the saved trigger set. A null cap clears
 the Automation's stored limit. Session-lifetime Workflow Actions use the same rule.
 
+For a Session-lifetime Workflow, `workflow.trigger.update` with `patch.onComplete: null`
+clears its completion notice. An omitted `onComplete` keeps the saved notice. The
+stored Workflow recipe and trigger read omit the field after a clear.
+
 ### Automation predecessor data (development)
 
 The 0.3 development line updates server, daemon and clients together, without rollback.
@@ -12597,7 +12905,7 @@ remove the canonical Automation feature gate or Account authorization.
 V3 worker assignment requests accept `includeLegacyBackfillPending=true` to
 probe retained definitions and `false` to skip the probe and omit the response
 flag. Requests without the option still receive the flag. The daemon requests
-the probe until its startup backfill decision is made.
+assignments with `includeLegacyBackfillPending=false`.
 
 For an exact Automation change, the daemon adds `automationId` to the signed
 Machine assignment request. Home returns only that Automation's current
@@ -12744,13 +13052,23 @@ plain Account mode, unchanged target and revision CAS; ordinary recipe writers
 cannot use it to downgrade current content. No reverse 0.3-to-0.2 write or rollback
 adapter is introduced.
 
-The canonical trigger Action owner converts representable predecessor rows on
-ordinary read through the existing inline converter and one Automation
-revision-CAS reconciliation. It retains the Automation id, trigger ids and each
-assignment's enabled state and priority, including zero or multiple assignments;
-conversion creates no Artifact. Channel bindings address that same Automation
-id and remain associated, rather than vetoing conversion. Unrepresentable
-settings refuse without rewriting execution bytes.
+The daemon converts a retained predecessor recipe when it admits a tick. The
+trigger Action uses the same inline converter for its projection and persists
+the recipe through one Automation revision-CAS on Save. Save retains the
+Automation id, trigger ids, Channel bindings and each assignment's enabled
+state and priority, including zero or multiple assignments. Conversion creates
+no Artifact. Unrepresentable settings refuse without rewriting execution
+bytes.
+
+In development source, retained flat native Gemini `auto` means Automatic in
+converted schedules, Session model overrides and device-local Session model
+choices, remembered engine choices and local or synced New Session drafts.
+Gemini chooses the model. The Session override keeps its timestamp, and the
+composer shows Automatic. A retained native prompt with a flat Gemini
+`model: 'auto'` uses the Session's model without requesting a model transition.
+The picker skips a retained flat Gemini `auto` favorite because Automatic does
+not identify a model. An omitted schedule choice still inherits. Named models,
+other Agents' `auto` IDs and structured model selections keep their meaning.
 
 A plain Account's encrypted template bound to a retained Session instead pauses
 recipe-free, retaining the exact ciphertext. Its projection is
@@ -12934,6 +13252,19 @@ Locator repair uses the existing authenticated Machine Session input
 Retained repair markers may omit Browser open and viewport operands. Older
 strict admission readers require an update to accept the Browser-only variant.
 
+Grouped locator searches retain a typed refusal for each stale or unreadable
+source while searching the remaining sources. The optional marker refusals and
+`source_refused` result rows require matching development Protocol, App, and
+Machine readers. Current readers accept older searches that omit refusals.
+Accepting a repair binds the prepared write to the version read at acceptance;
+the approval still covers that exact request and the writer compares that version.
+
+Addressed QA suite summaries optionally carry the Run's accepted
+`workspaceRefId` so QA can associate repository members with the right Project
+even when the suite was saved. Earlier strict development summary readers
+require a matching Protocol build when this field is present. Older Runs without
+a checkout reference still open and keep their saved-member results.
+
 Development Action field bindings support a flat `object` of existing value
 references alongside `list`. The preview caller uses this to combine the saved
 credential principal with a branch Action's returned native identity for the
@@ -13105,6 +13436,15 @@ context-only WorkerUpdate slot. Neither path invents an Automation id or uses
 Automation reply handoff. Updated Session readers
 accept both V1 and V2 request, provenance and settled-authority records, while
 Automation and other incumbent V1 writers retain their existing shape.
+
+The unreleased 0.3 Workflow result handover stores a nullable recipient Session
+ID and a Workflow Run stored-content envelope with purpose `result_recipient`.
+The envelope carries the Run and recipient IDs and binds to the Account and Run.
+Encrypted Accounts use the existing Workflow Run data key. Plain Accounts use
+the plain envelope. The successor opens the envelope from the delivery pull and
+checks its Session ID. Handing the result back to its origin clears both fields.
+Active Workflow attention and input continue to go to the origin Session.
+Deploy the Home schema and matching App and caller sources together.
 
 Automation workflow definitions use the strict stored recipe epoch `v: 2` in
 the existing private Automation definition body. They have no synthetic legacy
@@ -13286,7 +13626,10 @@ Last-run order is `startedAt DESC, id DESC`, independent of outcome: a Run that
 never started cannot advance it. Recent history and Needs-you facts still
 include unstarted Runs. For a saved Workflow, `needsYouCount` counts Runs with
 invocations that need an answer, and `needsYouRunId` points to the newest such
-Run by creation time. Each recent or last-started Run carries its own
+Run by creation time. `lastSuccessfulRunId` identifies the
+newest caller-visible successful Run by creation time and id across that
+source's history, even outside the recent strip. Home omits the field when the
+viewer has no visible success. Each recent or last-started Run carries its own
 `failureUnseen` fact. The definition API's `lastRunAt` consumes this same
 summary. Admission and settlement do not write a separate Automation timestamp.
 Inline sources and different Automations sharing a
@@ -13317,6 +13660,14 @@ detached checkout and without that material. Home's own request schema refuses
 the names. `workflow.definition.list` reports the listed files' branch and
 checkout in an optional `repoSource`; it is absent for a detached checkout, for
 a folder without Git and from an earlier computer.
+
+In development 0.3, `workflow.run.list` also accepts `repositoryWorkflows`
+with the membership projection. The caller uses the same lookup keys and
+predecessors as repository summaries. Home returns matching Runs owned by the
+Account, with settled custody for terminal-only queries. The caller associates
+each Run with its requested file by index. The cursor is scoped to the selection. Earlier Homes may refuse the
+repository filter. In that case QA shows the results it can read from the
+latest settled summaries and marks the verdicts incomplete.
 
 In development 0.3, a Machine owner can pass `projection: 'machine_control'`
 and the exact `machineId` to `workflow.run.list`. Each foreign Run that can
@@ -13904,6 +14255,18 @@ current attempt to execute one fails safely as `approval_stale`. Current
 effect-bearing approvals use strict `ApprovalRequestV2`, including the immutable
 execution origin admitted before the user is asked to decide.
 
+App-created `action.invoke` reviews keep their plain title, description, question,
+body, verb, and field labels in the language available to the creating App.
+Optional keyed copy lets a newer reader use the contributing plugin's translation.
+An older App can still read the plain copy, and a newer App uses it when no
+translation is available.
+
+Agent and MCP `plugin_target_action` requests keep their stored summary and detail.
+The reviewing App can translate a declared question when its evaluated fallback
+matches the stored summary. It translates a matching body prefix and leaves the
+prepared detail after it intact. Stored field declarations supply their labels
+and fallback text even when the plugin is unavailable.
+
 Current development creation derives one exact Artifact id from the captured
 Home, Account, requester, request id, Action and destination subject. A retained
 child can keep its root request id while naming a different Action/destination
@@ -14282,7 +14645,9 @@ records it in `origin.actionPolicy` with `approvalProfileSource: 'trigger'`, and
 Sessions, background agents, direct Workflow Actions and child Workflows consume it.
 A selected approval profile takes precedence in step, Workflow, trigger order, except
 that a trigger's `builtin:external_restricted` holds against every other choice but Read
-only. The profile's own Require still applies. Delivery to an existing Session keeps that Session's
+only. The profile's own Require still applies. A start or trigger turned on while its
+repository was private and left on isn't asked about again when the repository becomes
+public; turning it off and on asks. Delivery to an existing Session keeps that Session's
 settings. If the trigger asks first and that Session's mode goes beyond Default, the step first creates an
 approval for `session.message.send` under the request id `<input local id>:session-message-ask`. The step
 sends the input after a yes; an approval replay with that id returns `accepted` and sends nothing. A client
@@ -15039,6 +15404,34 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a completed tool-free turn can have a complete empty SCM comparison.
+The local turn evidence records its opening checkpoint commit. Missing turn evidence
+carries the optional inventory cause `turn_checkpoint_unavailable`. Use matching daemon
+and App builds for the new enum member. Earlier evidence can still omit that cause.
+
+In unreleased 0.3, a detached Run transcript hint uses `transcriptChanged: true`
+on the daemon's existing Machine `execution-run-updated` event. Home emits it on
+the same Account socket as `execution-run-transcript-updated`. This distinct
+payload type prevents older tolerant readers from treating the hint as general
+Run activity. For signed requester hints, the daemon sends the original Run
+authorization on the same event. Home acknowledges handling and routes the
+exact Machine and Run IDs through its existing requester publication check.
+Use matching builds for live detached transcript refresh.
+Lifecycle notifications and authorized Run Details reads on open and reload
+keep their existing shape and behavior.
+
+In unreleased 0.3, the hosted Design canvas observes `artifact.get` with
+`includeDesignBuilds: true`. The App admits the same Artifact and follows the
+existing Account Artifact feed. This projection reads the Home's Build summary
+route and requires a matching App, Design bundle, and Home. The existing
+Artifact revision observation and full Build list retain their wire shapes.
+
+In unreleased 0.3, the local foreground admission reply can include the
+pending Session's admitted coding prompt references. Use matching daemon and
+terminal CLI builds for this optional field because earlier strict foreground
+readers reject it. A reply that omits it retains the existing preparation
+rules. Persisted Session and Account formats keep their shape.
+
 In unreleased 0.3, a host Composer attachment resolver can return an optional
 `instruction` alongside reference data. Only the host resolver and dispatch
 preparation supply the instruction. The prompt renderer keeps it separate from
@@ -15060,6 +15453,15 @@ In unreleased 0.3, a quiet helper's stored worker update and Session Follow
 original can carry optional `quietV1` durations and a command label in the
 transcript content. The App says those facts in the reader's language. A
 report without them shows its original result.
+
+In unreleased 0.3, Home can store `suppressRoutineStepReports: true` on
+the closed V1 Follow preset for a fresh Workflow step attached to its origin
+Session. Important and Everything omit Finished and Update posted, and the
+Run reports its own outcome. Important queues a question that lets the step
+continue for the next turn and wakes the origin for a waiting question.
+Current readers accept existing presets and stored Custom policies. Earlier
+strict development readers reject the optional field, so use matching Home,
+daemon, App and SDK builds for records that carry it.
 
 In unreleased 0.3, the Plugin UI Host API 1.12 adds `watchOpenableContent`
 for the file bound to a viewer. The App negotiates the method on eligible
@@ -15136,13 +15538,6 @@ In unreleased 0.3, the closed Channels pairing Resource can carry an optional
 the group and topic labels. Proposals without a sender label still show the
 sender ID. Earlier strict development surfaces need the matching Channels
 Resource reader. The pairing admission and stored formats keep their shapes.
-
-In unreleased 0.3, `approval.request.decide` accepts `cancelIfOpen: true`
-with `decision: 'cancel'`. Voice uses it at call end so recorded approvals
-keep their existing execution path. Explicit Stop still uses ordinary cancel.
-Earlier strict decision readers reject this optional field. Voice requires the
-updated reader for withdrawal on those routes, since retrying with ordinary
-cancel could stop a recorded approval.
 
 In unreleased 0.3, the repository Workflow reader can include the source
 checkout and its branch. Run acceptance keeps these facts with the file
@@ -15681,7 +16076,7 @@ responses. A complete result omits the array. Storage authority and retained
 Machine records keep their existing contracts.
 
 Local History status may include `sources[].leavingSoonCount` when totals and
-the source's retention are known. Local History sessions-list accepts optional
+a native retention period or an enabled Happier cleanup period are known. Local History sessions-list accepts optional
 `kept`, `linked`, and exact `projectPath` filters before paging. The existing
 `project` input still searches project text. Optional `projectFacets` reports
 known paths for the whole matching result, with `complete` indicating whether
@@ -15768,6 +16163,12 @@ frame-edit result carries the checkout writer's optional file revision receipt.
 An older development App may reject that receipt with a typed parse failure
 after the Machine saves the edit. Update the App and daemon to the same cut,
 then refresh the Work to see the saved edit.
+
+In unreleased 0.3, the Design layer edit Action accepts `set_frame_mode` with
+a mode ID or `null` to restore an inherited mode. Studio replays this edit in
+the same checkout Fill history as text and parameter defaults. A strict older
+development reader cannot replay this operation. Use matching Design Action
+and Studio builds for Theme Undo and Redo. Checkout files keep their formats.
 
 In unreleased 0.3, a plugin Agent's `runtime` declaration can identify an ACP
 `readOnlyPermissionModeConfigOptionId`. Draft catalogs and running Sessions
@@ -16147,7 +16548,7 @@ Vercel clears the old project on a Team switch and returns
 the target Team. The existing credential record stores the selection.
 
 In 0.3 development, the shared plugin UI icon vocabulary accepts `server`,
-`laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic`, `grid`, `calendar`, `image` and `robot`. They are optional
+`laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic`, `grid`, `calendar`, `image`, `robot`, `people`, `done`, `key` and `checklist`. They are optional
 presentation tokens; surfaces that do not use them keep their earlier marks.
 Load matching Protocol, SDK and app readers on this cut.
 
@@ -16166,8 +16567,8 @@ keys from one snapshot. The runner forwards the selection to the same daemon
 owner in one request. Use matching SDK, daemon and runner builds for this method.
 Existing Workbench dismissals use their stored keys and require no migration.
 
-Unreleased 0.3 E2EE quota routes carry an opaque Home admission witness in the
-closed provider broker V4 grant. Use matching Home and daemon builds on this
+Unreleased 0.3 E2EE quota routes carry an authenticated, symmetrically sealed
+Home admission witness in the signed provider broker V4 grant. Use matching Home and daemon builds on this
 cut. The broker calls Home for each read and receives the admitted source
 bindings encrypted to its installation. Reopen quota after updating both
 components. Plain quota reads use the existing Home read snapshot.
@@ -17542,13 +17943,19 @@ single literal with no nested object or unknown-field preservation. Matching
 host and Codex source reload together under the unpublished 0.3 direct cut;
 there is no wire epoch, package version, capability or persisted-format change.
 
-Unreleased 0.3 in-process Session and Run open requests add optional
-`backgroundTask: true`. The Run host sets it for Happier's own bounded text tasks
+Unreleased 0.3 in-process Session and Run open requests add the optional
+`backgroundTask` mark. The Run host sets it for Happier's own bounded text tasks
 (Session title, dictation cleanup, commit message, memory hints, deployment suggestion,
 summary of an older Session), read once by `readExecutionRunOwnTaskIdV1`. The last two are new
 `intentInput.taskId` values: an older daemon refuses them, so update it before the App.
-The mark says that the empty tool list is no limit a person set. Only the Codex adapter reads it; an adapter that ignores it keeps treating the
-list as a limit, so an older Codex plugin refuses these tasks as before.
+The Run host sets `backgroundTask: 'retained'` for a captured change comparison
+that requests text only and has no separately admitted tool denial. Codex uses
+the same read-only, no-approval launch for both marks. The bounded form
+(`true`) may open an ephemeral native thread. The retained form keeps normal
+thread persistence and resume. Adapters that ignore the mark retain their tool
+restriction checks. The SDK request remains closed with no nested shape change
+or wire epoch, capability, or persisted field. The host and adapter ship together
+in the unpublished 0.3 direct cut.
 
 Unreleased 0.3 in-process `ExecService` adds optional `readEnvironment(keys)`.
 The invocation factory captures the existing Session environment reference;
@@ -18930,7 +19337,10 @@ uses this single boundary for binding creation, rotation, `/new` and gap recover
 so an older unsettled turn cannot block attachment. Ordinary continuation reads
 retain publication barriers. Matching Channels and Machine hosts are required;
 older hosts refuse the cursor as `invalid_cursor`. No persisted format, server
-route, envelope, runtime ABI or wire epoch changes.
+route, envelope, runtime ABI or wire epoch changes. The same closed Action also
+accepts an exact `localId` with no pagination selectors. The Machine discloses
+only the calling plugin's own committed, machine-admitted inbound user input,
+independent of Turn settlement, using the existing Home lookup.
 
 The unreleased 0.3 `sessions.spawn.connected_services.list` input adds optional
 `includeDefaults: false` for explicit CLI authentication discovery. Omitting it
@@ -19858,8 +20268,20 @@ the same. Three rules follow for a new Home:
 - A part that only presents can be declared with `optionalAnswerSection`; an
   older client then treats an unreadable one as absent. The Session's display
   projection and last runtime issue are such parts.
+- A part that is an encryption envelope, a key, a signature or a proof of access,
+  or that names what a person approves, is declared with `exactAnswerPart`: an
+  unknown field there refuses the answer. Give such a part a new version beside
+  the old one. Naming a person or a target is no reason for the marker.
+- A new limit on a waiting message goes inside the receipt's
+  `callerInputConstraints`, never beside it. That part is read exactly, so an
+  older computer returns a message whose limits it can't read to the queue as
+  blocked. An unknown field beside it is ignored.
 - Requests stay strict. A client sends a new field only to a Home whose
   capabilities name it.
+
+The same reader serves pushed updates, the changes feed, Machines, messages,
+Account Profile and Account Settings. A pushed update or a change of an unknown
+kind is passed over and the next one is read.
 
 Sign-in, identity and encryption facts keep their closed readers. Builds from
 before this change still refuse such an answer.
@@ -21297,6 +21719,15 @@ Source-selected `artifact.get` adds the exact
 requiring matching development components; no released skew fallback, alternate
 trust store or migration is introduced.
 
+The unreleased `addVariableNames` intent needs matching Action readers.
+Earlier App and CLI schemas refuse the unknown discriminator. When a new
+caller reaches an older checkout receiver, its refusal of the reviewed
+request propagates and leaves setup unchanged. The writer needs the repository
+inspection to preserve inherited declarations. A successful add returns only
+`ok`, `revision`, `addedNames` and `alreadyPresentNames`. Prior intents retain
+their existing response shapes.
+The organization revision and accepted setup artifact formats stay the same.
+
 The unreleased `projects.organization.update` Action also accepts
 `sessionDefaults: { expectedRevision, defaults }` as a standalone edit. The
 personal defaults keep their own Account row revision and accept `null` to
@@ -21961,6 +22392,10 @@ confirms the applied Project rows as ready without reopening their content.
 When a temporary connection failure leaves the applied rows in place, the
 next retry uses their validator.
 
+The App and daemon can consume additive metadata in a Project row change hint
+from a newer Home. The hint's exact row key must still match its change-feed
+entity ID, and the hint cannot also describe an Account settings change.
+
 ## Compact revoked Machine census rows (unreleased 0.3)
 
 The UI opts in with `GET /v1/machines?includeRevoked=true&revokedProjection=compact`.
@@ -22052,13 +22487,16 @@ last observed activity until a Devices-relevant wake or a new Account lifetime.
 
 The 0.2 issuer at `4df6e9e1a1c` has no device claim in its Account or terminal
 tokens. A 0.3 Home accepts those credentials under the existing Account and
-Machine rules. The 0.3 app can exchange its valid old bearer for a recorded
+Machine rules. It signs its own tokens with HS256 and reads the Ed25519 tokens of 0.2
+until each stored sign-in has been exchanged. Earlier 0.3 development tokens signed
+with Ed25519 are refused. The 0.3 app can exchange its valid old bearer for a recorded
 sign-in through key-challenge redemption. On reconnect, a 0.3 terminal with
 a retained predecessor installation proves that installation to its Home.
 The proof binds the exact legacy bearer to the Home's Machine record.
 The resulting bearer carries that Machine identity and remains subject to
-legacy-group revocation. With no configured reach policy, it can drive
-only its own Machine. The retained crypto state and Machine ID continue
+legacy-group revocation. It follows the same Machine reach rules and the same
+default as a newly set up computer. Until an App has moved 0.2's stored limit to
+this computer into the Account rule, an Agent start there still keeps to it. The retained crypto state and Machine ID continue
 through the upgrade. A CLI can sign in again to appear in Devices.
 
 An Account with no recorded group revocation may still have active unrecorded
@@ -22130,6 +22568,14 @@ It is absent when there is nobody to name, and current clients accept its
 omission. An older strict 0.3 reader rejects the whole reply: its Share sheet
 shows a load error, and after a move that the Home has already made it reports a
 failure before preparing keys. Upgrade the Home and Protocol readers together.
+
+## Confirming unattributed changes in checkpoint Undo (unreleased 0.3)
+
+The checkpoint code rollback Action accepts the optional boolean
+`includeUnattributedChanges`. Omission preserves the attribution check. Use
+matching App and Session runner builds for the confirmation retry. An earlier
+strict 0.3 reader rejects the additional field. The Action result shape and
+existing approval policy carry forward.
 
 ## Native Agent rollback scope (unreleased 0.3)
 
@@ -22250,20 +22696,14 @@ Stored addresses are not converted. An earlier development build that knows only
 of that computer, and the whole source list a Machine returns, until it is
 updated. It overwrites nothing. Version 0.2 has neither list.
 
-## Community Index installed update checks (unreleased 0.3)
+## Community Index update checks (unreleased 0.3)
 
-The App and CLI check installed Community versions with one public
-`POST /v1/community-index/listings/updates` per source. The V1 request carries
-listing slugs. Its closed response gives each slug's current version, public
-restriction reason, or absence. An Index disabled on the Home returns the
-existing typed public 404 for the whole request. The batch cannot disclose
-listing bodies, publisher data, or adoption counts.
-
-An earlier 0.3 Home returns its generic route-level 404 for this POST. The
-client then uses the existing exact listing reads. An exact 404 on that Home
-leaves the installed item unchecked because the Home may have disabled the
-whole Index. Older clients continue to use exact reads on updated Homes.
-Installed provenance and stored listing and version formats are unchanged.
+The App and CLI check installed versions with one public
+`POST /v1/community-index/listings/updates` per Index source. Store Check now
+submits saved copy pointers in a single `registries.updates.check` Action and
+uses the same selected-slug endpoint. Its closed response gives each live slug's
+kind and current version, a public restriction reason, or absence. An Index
+disabled on the Home returns the typed public 404 for the whole request.
 
 ## Community Index listing description and tags (unreleased 0.3)
 
@@ -22510,6 +22950,7 @@ The cancellation audit summary now records an optional `refundReason`. Earlier
 refusals without a reason retain their retry offer. `no_verified_order` and
 `already_refunded` end the offer. Use matching 0.3 Home and audit readers for
 the additional field. Existing rows need no migration.
+A retry refused with `ended_normally` also ends the offer after Polar confirms normal expiry.
 
 ## Explicit Design checkout recovery (unreleased 0.3)
 
@@ -22617,3 +23058,46 @@ it. The schema is strict: update the 0.3 Home, App, CLI and SDK together. An ear
 reader refuses the access of a Session that has the field. Requests without
 `accessProjectionVersion=1` no longer carry `audienceContext`, because that projection
 leaves Teams out. 0.2 isn't affected.
+
+## Documents in a posted Task result (unreleased 0.3)
+
+A posted Task result names each document it brought back as a `reference` part of the
+kind `happier.artifactEdition`. An earlier 0.3 App that doesn't know this kind shows a
+titled card that opens nothing; the words and the Task card stay readable. Update the
+0.3 App to open the document. When the Home is too old to copy the documents for the
+readers, the automated result is posted without them. For a manual Return to Task, use
+an App and Home from the same 0.3 update. The App sends the chosen copy and grants
+with the reviewed post so the Home can commit them together. If the audience
+changes and the Home refuses the post, the saved copy stays private. No database
+step is required.
+
+## A question with a set of photos (unreleased 0.3)
+
+Publishing a Design that is a set of photos sends the asking person's `sharerName`, and
+opening Share from its photos page sends `photoCount`. Both requests are strict: a
+computer with an earlier 0.3 Design plugin refuses to publish a set until it restarts,
+and an App tab from before refuses that Share until it is reloaded. Nothing is lost.
+Other Designs and their links send neither field. 0.2 isn't affected.
+
+## Reviewed item after a public link is off (unreleased 0.3)
+
+The exact Discussion read `GET /v1/discussions/:discussionId` answers
+`?reviewedArtifact=1` with an extra `publicReviewArtifactId`, for the owner of a
+public link's review only, also after the link is off. Discussion rows and reads
+without the query stay as they were, so earlier strict development readers keep
+working. An older Home ignores the query; "Pass on…" then stays unavailable once
+the link is off. No stored data changes.
+
+## The Task a Review belongs to (unreleased 0.3)
+
+A Review of something a Task brought back keeps that Task's address. Review lists and
+the opened Review send it as `owningTask` to readers who can open the Task, and
+`owningTaskRefusal` to everybody else. The comment read takes `includeTaskLink`, and the
+sealed `review.apply` request and its signed binding carry `reviewApplyReviewId`. These
+fields are strict: use the App, Home and computers of the same 0.3 update. An earlier
+0.3 App can't read a list with `owningTaskRefusal`, and a Fix between different updates
+can be refused before anything is sent, also for a Review without a Task.
+
+The start request carries `owningTask` too. An earlier 0.3 computer ignores it and makes
+the Review without its Task; the Task's page then offers the review again. Existing
+Reviews open as before. No database step is required. 0.2 isn't affected.

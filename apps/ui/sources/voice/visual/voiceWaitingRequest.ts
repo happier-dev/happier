@@ -5,11 +5,11 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
-import { readApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { ShownApprovalRequest } from '@/sync/ops/actions/targetActionApprovalReplay';
 import { isVoiceActionApprovalPending, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -28,7 +28,13 @@ export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: Actio
 }>;
 
 /** What is asked aloud, and the one sentence that names the request. */
-export type SpokenApprovalQuestion = Readonly<{ full: string; /** None when the sentence may not say what happens and where. */ short: string | null }>;
+export type SpokenApprovalQuestion = Readonly<{
+    full: string;
+    /** None when the sentence may not say what happens and where. */
+    short: string | null;
+    /** The stored request used to prepare the question. */
+    request?: ShownApprovalRequest['request'];
+}>;
 
 /** Reports the approval an Action asked for and returns the lifetime of its observation, if registered. */
 export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: SpokenApprovalQuestion,
@@ -46,7 +52,7 @@ type VoiceRequest = Readonly<{
     signal?: AbortSignal;
     /** The person stopped the reply this call belongs to. */
     stopSignal?: AbortSignal;
-    /** What the request speaks of, such as the share: once that is gone, nobody can approve it any more. Without one it lives with the call. */
+    /** What the request speaks of, such as the share: once that is gone, nobody can approve it any more. Ordinary saved requests need no subject. */
     subject?: AbortSignal;
     /** Draws the request on the Voice card, where it replaces an earlier one with the same key. A step that is drawn with its work has none. */
     cardKey?: string;
@@ -66,6 +72,7 @@ export type VoiceWaitingRequests = Readonly<{
     subscribe(listener: () => void): () => void;
     /** What Voice was answered when it asked for this request, while that still waits: who decides it and what is asked aloud. */
     readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
+    readShownApprovalRequest(artifactId: unknown): ShownApprovalRequest | undefined;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
     decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
     decideLocal(artifactId: string, decision: LocalDecision): Promise<ActionExecuteResult> | undefined;
@@ -79,8 +86,8 @@ const TAKEN_BACK: ReadonlySet<string> = new Set(['approval_canceled', 'cancelled
 
 /**
  * The requests of one call that wait for the person, for a spoken answer or a tap. An Action that asks answers its tool call at once with
- * the open request, so the person can go on talking; how it ended is told once, when it ended. An unanswered request
- * lives with the call and with what it speaks of.
+ * the open request, so the person can go on talking; how it ended is told once, when it ended. At call end, Voice detaches from saved requests.
+ * A local request ends with the call, and a request about a share ends when the share does.
  */
 export function createVoiceWaitingRequests(host: Readonly<{
     signal: AbortSignal;
@@ -93,6 +100,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
     const waiting = new Map<string, Readonly<{
         actionId: ActionId; input: unknown; target: VoiceRequest['target']; once: VoiceRequest['once'];
         answer: ActionExecuteResult & VoiceApprovalAsk;
+        shownApprovalRequest: ShownApprovalRequest | undefined;
         decideLocal?(decision: LocalDecision, spoken: boolean): Promise<ActionExecuteResult>;
         withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
@@ -110,6 +118,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             return () => { listeners.delete(listener); };
         },
         readAsked: artifactId => waiting.get(String(artifactId))?.answer ?? null,
+        readShownApprovalRequest: artifactId => waiting.get(String(artifactId))?.shownApprovalRequest,
         decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
         decideLocal: (artifactId, decision) => waiting.get(artifactId)?.decideLocal?.(decision, true),
         async withdraw(artifactId) {
@@ -123,7 +132,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                 && ((!target && !request.target) || areSessionAddressesEqual(target, request.target))
                 && sameStrictJsonValue(request.input, input));
             if (open) return Promise.resolve(open[1].answer);
-            const call = new AbortController();
+            let call = new AbortController();
             const endCall = () => call.abort();
             if (signal?.aborted) endCall();
             else signal?.addEventListener('abort', endCall, { once: true });
@@ -135,7 +144,6 @@ export function createVoiceWaitingRequests(host: Readonly<{
             /** Ends the request here: off the card, and nothing left that would take it back. */
             let forget = () => {};
             let stopRetrying = () => {};
-            const isGone = () => call.signal.aborted || !!stopSignal?.aborted || !!subject?.aborted || host.signal.aborted;
             return new Promise((resolve, reject) => {
                 const ask: AskVoiceApproval = (artifactId, scope, spokenQuestion, local) => {
                     const decideLocal = local ? (decision: LocalDecision, spoken: boolean) => {
@@ -145,22 +153,17 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         return local.decide(decision);
                     } : undefined;
                     const withdraw = (): Promise<ActionExecuteResult> => withdrawn ??= takeBack();
-                    const takeBack = (cancelIfOpen?: true) => {
-                        if (local) {
-                            forget();
-                            return local.decide('cancel');
-                        }
+                    const takeBack = () => {
                         forget();
+                        if (local) return local.decide('cancel');
                         const cancel = async () => {
-                            const result = await createFrontDoorActionExecute()('approval.request.decide', {
-                                artifactId, decision: 'cancel', ...(cancelIfOpen ? { cancelIfOpen } : {}),
-                            }, {
+                            const result = await createFrontDoorActionExecute()('approval.request.decide', { artifactId, decision: 'cancel' }, {
                                 surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
                             });
-                            if (result.ok || cancelIfOpen && result.errorCode === 'approval_not_open') stopRetrying();
+                            if (result.ok) stopRetrying();
                             return result;
                         };
-                        // A Home that is away, which can be why the call ended, hears it when it is back.
+                        // A share may end while its Home is away. Retry its withdrawal on reconnect.
                         stopRetrying = subscribeHomeAccountChange(event => {
                             if (event.source === 'connected') fireAndForget(cancel(), { tag: 'Voice.approval.withdraw' });
                         }, { serverIds: [scope.serverId], reconnect: 'refresh' });
@@ -169,22 +172,26 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const endWith = () => { void withdraw(); };
                     const endWithCall = () => {
                         if (local) return endWith();
-                        if (readApprovalAnswerInFlight(artifactId) === 'approve') {
-                            // The App is still delivering this tap, so the Home may not know about it yet.
-                            forget();
-                            endCall();
-                            return call.signal;
-                        }
-                        withdrawn ??= takeBack(true);
+                        // The share owns withdrawal, including when ending the call ends the share.
+                        if (subject) return;
+                        forget();
+                        endCall();
+                        return call.signal;
                     };
-                    // A request that arrives during teardown still follows the outcome of its withdrawal.
-                    if (isGone()) return host.signal.aborted ? endWithCall() : endWith();
+                    if (stopSignal?.aborted || subject?.aborted || stops !== stopsBefore) return endWith();
+                    if (host.signal.aborted) {
+                        if (local || !subject) return endWithCall();
+                    }
+                    if ((local || subject) && call.signal.aborted) return endWith();
                     signal?.removeEventListener('abort', endCall);
+                    // A saved approval can arrive after its tool was interrupted. Keep watching it until the call or its subject ends.
+                    if (call.signal.aborted) call = new AbortController();
                     if (cardKey !== undefined) for (const card of cards) if (card.cardKey === cardKey) void waiting.get(card.artifactId)?.withdraw();
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
-                    waiting.set(artifactId, { actionId, input, target, once, answer, withdraw, decideLocal, decided(result) {
+                    const shownApprovalRequest = spokenQuestion?.request ? { artifactId, request: spokenQuestion.request } : undefined;
+                    waiting.set(artifactId, { actionId, input, target, once, answer, shownApprovalRequest, withdraw, decideLocal, decided(result) {
                         // An approval that still runs ends later, and only then is there something to tell.
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
                             && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);
@@ -200,7 +207,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     };
                     answered = true;
                     resolve(answer);
-                    if (cardKey !== undefined) {
+                    if (cardKey !== undefined && !host.signal.aborted) {
                         draw([...cards, { artifactId, actionId, scope, guidance, cardKey,
                             ...(local && decideLocal ? { local: { title: local.title, body: local.body,
                                 decide: decision => fireAndForget(decideLocal(decision, false), { tag: 'Voice.approval.local' }) } } : {}) }]);
@@ -245,6 +252,8 @@ export async function settleAskedAction(input: Readonly<{
     ask: AskVoiceApproval;
     /** The person's answer is in, wherever it was given. What they approved can still run for a while. */
     onAnswered(): void;
+    /** How the approved Action ended on the Machine that ran it, before anybody is told. */
+    onSettled?(result: ActionExecuteResult, account: LazyActionAccountContext['accountOnlyLifetime']): ActionExecuteResult;
     /** What to ask aloud, when the person's spoken yes is enough for this request. */
     readSpokenQuestion?(artifactId: string, account: LazyActionAccountContext): Promise<SpokenApprovalQuestion>;
 }>): Promise<ActionExecuteResult> {
@@ -256,7 +265,7 @@ export async function settleAskedAction(input: Readonly<{
     const scope = expected ?? account.accountLifetime.scope;
     try {
         const signal = input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => ({ full: t('voiceSurface.approvalDetailsOnScreen'), short: null })));
-        return await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
+        const settled = await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
             lifetime: account.accountLifetime, signal: signal || undefined,
             async fetchArtifact(id, reading) {
                 const artifact = await account.fetchArtifact(id, { signal: reading, prepareRecipientKeys: false });
@@ -265,6 +274,7 @@ export async function settleAskedAction(input: Readonly<{
                 return artifact;
             },
         });
+        return input.onSettled?.(settled, account.accountOnlyLifetime) ?? settled;
     } finally {
         account.dispose();
     }

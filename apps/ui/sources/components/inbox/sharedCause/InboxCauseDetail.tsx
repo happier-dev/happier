@@ -27,6 +27,7 @@ import { readSessionListRowForServerId } from '@/sync/domains/session/listing/se
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useSessionListRowSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 import { resolveInboxItemPageRoute } from '../inboxItemFocus';
 import { readInboxSessionTitle } from '../sessionAttention/inboxSessionPrivacy';
@@ -174,7 +175,7 @@ function IdleSentence({ idle, name }: Readonly<{ idle: readonly SessionAddress[]
         const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
         return row ? readInboxSessionTitle(row, serverId) : t('session.untitled');
     }), { sessionListRowsByServerId: [...new Set(idle.map(address => address.serverId))] }, shallow);
-    return t('inbox.work.sharedCause.away.idle', { names: names.join(', '), name, count: idle.length });
+    return t('inbox.work.sharedCause.away.idle', { names: joinList(names), name, count: idle.length });
 }
 
 const styles = StyleSheet.create((theme) => ({

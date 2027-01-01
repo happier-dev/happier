@@ -318,8 +318,8 @@ describe('Doc passage thread demand', () => {
         expect(network.messages[1]!.discussionId).toBe('committed-thread');
         await waitForHomeGovernance(() => expect(composer().props.value.text).toBe(''));
         expect(composer().props.disabled).toBe(false);
-        expect(homes.requests.filter(request => request.serverId === scope.serverId && request.method === 'POST'
-            && request.path === '/v1/discussions/committed-thread/messages')).toHaveLength(1);
+        expect(homes.requestsFor('/v1/discussions/committed-thread/messages').filter(request =>
+            request.serverId === scope.serverId && request.method === 'POST')).toHaveLength(1);
     });
 
     it('shows a public link guest\'s comment beside the words they marked, counts it, and answers it through the link', async () => {
@@ -961,6 +961,11 @@ describe('Doc passage thread demand', () => {
             const url = new URL(request.url);
             const after = url.searchParams.get('afterSeq');
             const before = url.searchParams.get('beforeSeq');
+            const messageId = url.searchParams.get('messageId');
+            if (messageId !== null) {
+                const messages = network.messages.filter(row => row.id === messageId);
+                return { body: { messages, hasMoreOlder: false, messageSeq: network.messages.length } };
+            }
             const messages = after !== null ? network.messages.filter(row => row.seq > Number(after)).slice(0, 2)
                 : network.messages.filter(row => before === null || row.seq < Number(before)).slice(rootOutsideTail ? -2 : 0);
             return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: network.messages.length } };

@@ -33,6 +33,9 @@ jobs:
         with:
           node-version-file: .node-version
       - uses: ./.github/actions/install-pnpm-dependencies
+        with:
+          # The vectors run from source: no package build, so stale generated files can't stop them.
+          args: --frozen-lockfile --ignore-scripts
       - name: Load the Iroh workspace Rust pin
         id: rust
         run: |

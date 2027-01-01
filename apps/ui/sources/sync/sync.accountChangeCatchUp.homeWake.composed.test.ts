@@ -114,10 +114,10 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
                 if (feedReads > 50) throw new Error('Catch-up kept reading the feed');
                 return blockedPage(1);
             });
-            for (let catchUp = 0; catchUp < 3; catchUp++) await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            for (let catchUp = 0; catchUp < 3; catchUp++) await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(broad).toHaveLength(1);
             await syncRuntime!.resumeSync('manual');
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(broad).toHaveLength(2);
         } finally { release(); changesResponse.mockImplementation(async () => ({ changes: [], nextCursor: 1 })); }
     });
@@ -181,7 +181,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             decrypts.mockClear(); catalogReads.mockClear(); rowReads.mockClear();
             await act(async () => {
                 if (phase === 'held') await runtime.handleUpdate(accountChangeWake('reach-changed-during-catch-up'));
-                else await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+                else await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             });
             await vi.waitFor(() => expect(requestedChanges).toBe(true));
             await vi.waitFor(() => expect(ruleRequested).toBe(true));
@@ -231,15 +231,15 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
         });
         try {
             page = { changes: [teamChange(1, 'team-a', null)], nextCursor: 1 };
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             page = { changes: [{ kind: 'account', entityId: 'public-profile', cursor: 2, changedAt: 2 }], nextCursor: 2 };
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             page = { changes: [teamChange(3, 'team-b', 1)], nextCursor: 3 };
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             page = { changes: [{ kind: 'account', entityId: 'public-profile', cursor: 5, changedAt: 5 }], nextCursor: 5 };
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             page = { changes: [teamChange(6, 'team-b', 4)], nextCursor: 6 };
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(changesSeen).toEqual([
                 { teamIds: ['team-a'], refreshTeamA: true },
                 { teamIds: ['team-b'], refreshTeamA: false },
@@ -305,7 +305,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
                 const after = Number(new URL(url).searchParams.get('after'));
                 return { changes: after < cursor ? [change] : [], nextCursor: Math.max(cursor, after) };
             });
-            await act(async () => { await runtime.resumeViaChanges({ accountId: ACCOUNT_ID }); });
+            await act(async () => { await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() }); });
             expect(runtime.changesCursor).toBe(String(cursor));
             expect(findingRevisions.at(-1)).toBe(cursor);
         };
@@ -419,7 +419,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             sessionReads = 0;
             await expect(sync.sendMessage(sessionId, 'hello', undefined, undefined, { localId: 'outbound-local-id' }))
                 .resolves.toMatchObject({ persistence: 'transcript_committed', seq: 1 });
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(sessionReads).toBeGreaterThan(0);
             expect(runtime.changesCursor).toBe(beforeCursor);
             await new Promise<void>(resolve => setImmediate(resolve));
@@ -434,7 +434,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
                 ],
                 nextCursor: feedCursor + 1,
             });
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await waitForHomeGovernance(() => {
                 expect(getHomeGovernanceSnapshot(scope)).toMatchObject({
                     status: 'ready',
@@ -445,7 +445,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             expect(runtime.changesCursor).toBe(beforeCursor);
 
             sessionAvailable = true;
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(runtime.changesCursor).toBe(String(feedCursor + 1));
         } finally {
             sync.resetMessageTransport();
@@ -484,14 +484,14 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
                 kind: 'savedSecretResource', entityId: 'updated-saved-secret', hint: null }], nextCursor: feedCursor });
             const beforeFailure = catalogReads;
             available = false;
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(catalogReads).toBeGreaterThan(beforeFailure);
             expect(runtime.changesCursor).toBe(beforeCursor);
             expect(broadWakes).toBe(1);
 
             const beforeRetry = catalogReads;
             available = true;
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(catalogReads).toBeGreaterThan(beforeRetry);
             expect(broadWakes).toBe(1);
             expect(getSavedSecretCatalogSnapshot(scope)?.status).toBe('ready');
@@ -569,7 +569,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             });
             await waitForHomeGovernance(() => expect(labelReads).toBe(1));
             await runtime.teamLabelEnvelopeSync.awaitQueue();
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await runtime.teamLabelEnvelopeSync.awaitQueue();
             expect(labelReads).toBe(2);
             // Let the first blocked-cursor recovery finish revalidating the mounted
@@ -581,7 +581,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             });
             const heldCursor = runtime.changesCursor;
             reads.length = 0;
-            for (let wake = 0; wake < 10; wake++) await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            for (let wake = 0; wake < 10; wake++) await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(runtime.changesCursor).toBe(heldCursor);
             await runtime.teamLabelEnvelopeSync.awaitQueue();
@@ -590,13 +590,13 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
 
             // A newer change for the same family must still reach its mounted reader.
             teamCursor = 4;
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             await waitForHomeGovernance(() => expect(reads).toEqual(['/v1/teams/list']));
             expect(runtime.changesCursor).toBe(heldCursor);
             await runtime.teamLabelEnvelopeSync.awaitQueue();
             expect(labelReads).toBe(3);
             sessionAvailable = true;
-            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(runtime.changesCursor).toBe('4');
         } finally {
             stopTeams(); stopHome();
@@ -639,7 +639,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
         const release = observeHomeGovernance(scope);
         try {
             await waitForHomeGovernance(() => expect(getHomeGovernanceSnapshot(scope)?.data?.policy.revision).toBe(1));
-            for (let wake = 0; wake < 10; wake++) await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+            for (let wake = 0; wake < 10; wake++) await runtime.resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
             expect(reads).toBe(1);
             expect(wakes.filter(event => event.source === 'connected')).toEqual([]);
             revision = 2;

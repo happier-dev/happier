@@ -1,6 +1,6 @@
 import type { AgentSessionNativeHomeService, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyClaudeNativeTranscriptRow, type ClaudeCredentialOrganizationObservation } from '../../../transcripts/nativeSemanticProjection.js';
-import { readClaudeNativeUsageIdentity } from '../native/accountIdentity.js';
+import { readClaudeNativeAccountIdentity, readClaudeNativeUsageIdentity } from '../native/accountIdentity.js';
 import { CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME, parseClaudeCodeNativeAuthProvenance } from '../native/provenance.js';
 import { isClaudePrimaryNativeActivity } from '../../../runtime/nativeActivity.js';
 import { mapClaudeRuntimeRateLimitsToUsageObservation, type NormalizedClaudeRuntimeRateLimitsObservation } from './usage.js';
@@ -18,6 +18,12 @@ export type ClaudeIssuedRequestIdentity = Readonly<{
 }>;
 
 export type ClaudeRuntimeAuthIdentity = ReturnType<typeof createClaudeRuntimeAuthIdentity>;
+
+function parseClaudeHomeJson(bytes: Uint8Array | undefined): unknown {
+  if (!bytes) return null;
+  try { return JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { return null; }
+}
 
 /** Request identity, quota windows and ordered provider evidence share one provider-local owner. */
 export function createClaudeRuntimeAuthIdentity(input: Readonly<{
@@ -43,6 +49,8 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
     groupGeneration: null, credentialRevision: null,
     sourceProviderAccountId: null, sourceProviderOrganizationId: null,
   });
+  const launchTokenIdentity = serviceId === 'happier.agent.claude/claude-subscription' && launchCredential
+    ? { ...unknownIdentity(), ...launchCredential } : undefined;
   return {
     async captureRequest(): Promise<void> {
       quotaObservation = { status: 'not_loaded' };
@@ -53,18 +61,13 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
       try {
         if (!input.nativeHome) return;
         const files = await input.nativeHome.readFiles(['.claude.json', '.credentials.json', CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME]);
-        const parse = (fileId: string): unknown => {
-          if (!files[fileId]) return null;
-          try { return JSON.parse(new TextDecoder().decode(files[fileId])); }
-          catch { return null; }
-        };
-        const provenance = parseClaudeCodeNativeAuthProvenance(parse(CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME));
+        const provenance = parseClaudeCodeNativeAuthProvenance(parseClaudeHomeJson(files[CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME]));
         // A host-materialized launch token carries its admitted selection in the environment.
-        if (serviceId === 'happier.agent.claude/claude-subscription' && launchCredential && !provenance && !files['.credentials.json']) {
-          issued = { ...issued, ...launchCredential };
+        if (launchTokenIdentity && !provenance && !files['.credentials.json']) {
+          issued = launchTokenIdentity;
           return;
         }
-        issuedUsageIdentity = readClaudeNativeUsageIdentity(parse('.claude.json'), parse('.credentials.json'));
+        issuedUsageIdentity = readClaudeNativeUsageIdentity(parseClaudeHomeJson(files['.claude.json']), parseClaudeHomeJson(files['.credentials.json']));
         const native = issuedUsageIdentity.identity;
         issued = { ...unknownIdentity(),
           profileId: provenance?.credentialProfileId ?? null,
@@ -77,23 +80,42 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
       }
     },
     readUsageIdentity() { return issuedUsageIdentity; },
-    // Claude emits the whole statusline for unrelated model/context changes. Publish only
-    // changed quota facts at this admitted producer, before account qualification awaits.
-    observeQuotaEvidence(evidence: unknown): NormalizedClaudeRuntimeRateLimitsObservation | null {
+    observeQuotaEvidence(evidence: unknown):
+      NormalizedClaudeRuntimeRateLimitsObservation | null | Promise<NormalizedClaudeRuntimeRateLimitsObservation | null> {
       const observation = mapClaudeRuntimeRateLimitsToUsageObservation(evidence);
       if (observation.status === 'not_loaded' || !isClaudePrimaryNativeActivity(evidence)) return observation;
+      const isSdkEvent = evidence && typeof evidence === 'object' && 'type' in evidence && evidence.type === 'rate_limit_event';
       const nextById = new Map(observation.meters.map(meter => [meter.meterId, meter]));
-      if (quotaObservation.status === observation.status
+      const isUnchanged = () => quotaObservation.status === observation.status
         && quotaObservation.meters.length === observation.meters.length
         && quotaObservation.meters.every(meter => {
           const next = nextById.get(meter.meterId);
           return next && meter.meterId === next.meterId && meter.label === next.label
             && meter.utilizationPct === next.utilizationPct && meter.resetsAtMs === next.resetsAtMs
             && meter.source === next.source && meter.credits?.exhausted === next.credits?.exhausted;
-        })) {
-        // An SDK event is provider revalidation. Repeated statusline fields are not.
-        return evidence && typeof evidence === 'object' && 'type' in evidence && evidence.type === 'rate_limit_event'
-          ? quotaObservation : null;
+        });
+      // An SDK event is provider revalidation. Repeated statusline fields are not.
+      if (isUnchanged()) return isSdkEvent ? quotaObservation : null;
+
+      const nativeHome = input.nativeHome;
+      if (!isSdkEvent && nativeHome && issued !== launchTokenIdentity) {
+        const request = issuedUsageIdentity;
+        const native = request?.identity;
+        return (async () => {
+          try {
+            const files = await nativeHome.readFiles(['.claude.json']);
+            const current = readClaudeNativeAccountIdentity(parseClaudeHomeJson(files['.claude.json']));
+            // The statusline reflects the home, which can change during an issued request.
+            if (request !== issuedUsageIdentity
+              || (current?.providerAccountId ?? null) !== (native?.providerAccountId ?? null)
+              || (current?.providerOrganizationId ?? null) !== (native?.providerOrganizationId ?? null)
+              || isUnchanged()) return null;
+            quotaObservation = observation;
+            return observation;
+          } catch {
+            return null;
+          }
+        })();
       }
       quotaObservation = observation;
       return observation;
@@ -111,12 +133,13 @@ export function createClaudeRuntimeAuthIdentity(input: Readonly<{
       organizations.set(currentNativeSessionId, history);
       return input.phase === 'initial_replay' || selection?.kind !== 'group' ? null : observation;
     },
-    readFailure(occurredAtMs: number, nativeSessionId?: string | null): ClaudeIssuedRequestIdentity | null {
+    readFailure(occurredAtMs: number | null, nativeSessionId?: string | null): ClaudeIssuedRequestIdentity | null {
       // The materialized API key stays bound to this process.
       if (serviceId === 'happier.agent.claude/anthropic') {
         return issued && launchCredential ? { ...unknownIdentity(), ...launchCredential } : null;
       }
       if (serviceId !== 'happier.agent.claude/claude-subscription') return null;
+      if (occurredAtMs === null) return issued ?? unknownIdentity();
       // Claude reads its credential for each request, so an earlier row can name another account of the Session.
       const earliestMs = issued?.profileId ? issuedAtMs : 0;
       let evidence: ClaudeCredentialOrganizationObservation | null = null;

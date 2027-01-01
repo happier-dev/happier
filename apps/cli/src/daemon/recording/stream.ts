@@ -29,7 +29,7 @@ export type BrowserRecordingStreamFrameEncoderOutput = Readonly<{
 }>;
 
 export type BrowserRecordingStreamFrameEncoder = Readonly<{
-  /** false means this input did not contribute a video frame. */
+  /** false means this input added no video frame of its own; the next frames may still show it. */
   appendFrame(input: BrowserRecordingStreamFrameEncoderFrame): false | void;
   finish(input: Readonly<{
     recording: RecordingSession;
@@ -325,6 +325,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
       try {
         // A stream that is gone can't confirm its own stop.
         await stopCaptureSession(active.captureSession).catch((error: unknown) => { if (!active.sourceEnded()) throw error; });
+        input.onSourceStopped?.();
         const fatalError = active.fatalError();
         if (fatalError) throw fatalError;
         const durationMs = Math.max(0, nowMs() - active.recording.startedAtMs);

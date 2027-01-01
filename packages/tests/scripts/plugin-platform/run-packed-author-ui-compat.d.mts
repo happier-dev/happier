@@ -64,6 +64,10 @@ export type PackedAuthorCandidate = Readonly<PackedAuthorArtifactSet & {
       'minisign-signature',
       `checksums-happier-v${string}.txt.minisig`
     >;
+    signature2: PackedAuthorCandidateBoundFile<
+      'minisign-signature',
+      `checksums-happier-v${string}.txt.minisig2`
+    >;
     notarization: readonly Readonly<{
       target: 'darwin-x64' | 'darwin-arm64';
       evidence: PackedAuthorCandidateBoundFile<

@@ -1,9 +1,10 @@
+import { describeDirectSharedSignInRefusal } from './shared/teamCredentialRefusalText';
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
 import { resolveSessionSpawnCreationKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionInputResultGetResultV1Schema, type SessionInputResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import {
+import { SessionSpawnNewResultV1AnswerSchema,
   readSessionSpawnNewActionResultV1,
   type SessionSpawnNewInitialInputDispositionV1,
   SessionSpawnNewMachineActionResultV1Schema,
@@ -29,6 +30,8 @@ import {
 import { cmd, fail } from '@happier-dev/cli-common/output';
 import { logger } from '@/ui/logger';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { formatUnsentSessionMessage } from '@/cli/sendTypedSessionInput';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 
 const SESSION_CREATE_USAGE = `Usage: ${SESSION_HELP_LINES.create}`;
 
@@ -177,13 +180,14 @@ export async function cmdSessionCreate(
           kind: 'session_create',
           error: {
             code: machineTarget.code,
+            ...(machineTarget.message ? { message: machineTarget.message } : {}),
             ...(machineTarget.candidates ? { candidates: machineTarget.candidates } : {}),
             ...(machineTarget.details ? { details: machineTarget.details } : {}),
           },
         });
         return;
       }
-      throw Object.assign(new Error(machineTarget.code), {
+      throw Object.assign(new Error(machineTarget.message ?? machineTarget.code), {
         code: machineTarget.code,
         ...(machineTarget.candidates ? { candidates: machineTarget.candidates } : {}),
         ...(machineTarget.details ? { details: machineTarget.details } : {}),
@@ -235,7 +239,17 @@ export async function cmdSessionCreate(
   const result = normalizeActionExecuteResult(actionRes, { modelId: spawnRequest.modelId });
   if (!result.ok) {
     const isAmbiguousSpawn = hasSpawnNonce(result.details);
-    const failure = projectCliActionFailure(result);
+    const spawnFailure = SessionSpawnNewResultV1AnswerSchema.safeParse(result.details).data;
+    const launchError = spawnFailure?.type === 'error' && 'launchError' in spawnFailure
+      ? spawnFailure.launchError : undefined;
+    const committedSession = spawnRequest.initialInput && launchError?.code === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
+      && spawnFailure && 'sessionId' in spawnFailure ? spawnFailure.sessionId : undefined;
+    const projectedFailure = projectCliActionFailure(result);
+    const failure = committedSession && launchError ? {
+      ...projectedFailure,
+      sessionId: committedSession,
+      message: formatUnsentSessionMessage(committedSession, launchError.message),
+    } : projectedFailure;
     if (structuredCreationOutput) {
       await printJsonEnvelope({
         ok: false,
@@ -269,8 +283,10 @@ export async function cmdSessionCreate(
   if (created.type === 'error') {
     const { type: _type, code, retryable, ...cause } = created;
     const providerCode = 'providerError' in cause ? cause.providerError?.code : undefined;
-    const providerMessage = providerCode === 'provider_not_enabled_on_machine' || providerCode === 'provider_gateway_machine_offline'
-      ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined;
+    const launchError = 'launchError' in created ? created.launchError : undefined;
+    const providerMessage = describeDirectSharedSignInRefusal(launchError?.code)
+      ?? (providerCode === 'provider_not_enabled_on_machine' || providerCode === 'provider_gateway_machine_offline'
+        ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined);
     const error = { code, ...(retryable ? { retryable: true } : {}), ...cause,
       ...(providerMessage ? { message: providerMessage } : {}) };
     if (structuredCreationOutput) {
@@ -281,7 +297,6 @@ export async function cmdSessionCreate(
       });
       return;
     }
-    const launchError = 'launchError' in created ? created.launchError : undefined;
     const launchMessage = code === 'agent_signed_out'
       || launchError?.code === 'server_unreachable'
       || launchError?.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE

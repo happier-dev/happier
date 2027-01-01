@@ -1044,6 +1044,30 @@ describe('session draft repository V2 addresses', () => {
         expect(kept?.localSupplement.discussionMutationAttempt).toBeUndefined();
     });
 
+    it('clears an accepted first comment held outside an empty editor without reopening it', async () => {
+        const address = newDiscussionAddress;
+        const remote = createRemote(address);
+        const repository = createSessionDraftRepository({
+            storage: createMemoryStorage(), scope, transport: remote.transport, cipher: plainCipher(), syncEnabled: true,
+        });
+        const localId = 'first-comment-create';
+        repository.writeDiscussionSessionDraft({ scope, address, patch: { title: 'First comment', text: 'Submitted text', submission: {
+            attemptLocalId: localId, content: { v: 1, parts: [{ t: 'text', text: 'Submitted text' }] },
+        } } });
+        const currentness = repository.captureSessionDraftCurrentness({ scope, address });
+        repository.writeSessionDraftLocalSupplement({ scope, address, patch: {
+            discussionMutationAttempt: { kind: 'create', creationLocalId: localId, messageLocalId: 'first-comment-message', currentness },
+        } });
+        repository.setDiscussionDraftReconnect({ scope, address, localId, retryOnReconnect: false, holdComposer: true });
+        expect(requireComposerDraftDocument(repository.getSessionDraftSnapshot(scope, address)?.document)?.composer.text?.value).toBe('');
+
+        repository.clearObservedDiscussionDraft({ scope, address, currentness, localId });
+        expect(repository.getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt).toBeUndefined();
+        await repository.flushSessionDraft({ scope, address });
+
+        expect(repository.getSessionDraftSnapshot(scope, address)).toBeNull();
+    });
+
     it('purges revoked discussion presentation without authoring a remote deletion', async () => {
         const remote = createRemote(discussionAddress);
         const onDraftRemoved = vi.fn(async () => undefined);

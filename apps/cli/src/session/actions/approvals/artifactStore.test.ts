@@ -1,11 +1,12 @@
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import axios from 'axios';
 import { z } from 'zod/mini';
 import tweetnacl from 'tweetnacl';
 import { x25519 } from '@noble/curves/ed25519';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { decodeBase64, decryptWithDataKey, encryptWithDataKey, encodeBase64 } from '@/api/encryption';
@@ -208,7 +209,7 @@ describe('createCliApprovalsArtifactStore', () => {
         accountId: 'acc_1', principalId: 'principal-1', credentialId: 'credential-1',
         serverId: 'home', serverIdentityId: 'home', sessionId: 's1', target,
         actionId: 'session.message.send', requestId: envelope.requestId, machineId: 'machine-1',
-        externalActionInputSignature: 'a'.repeat(86), originalActionEnvelope: envelope,
+        externalActionInputSignature: 'a'.repeat(4412), originalActionEnvelope: envelope,
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed-root', binding: {
           accountId: 'acc_1', custodianAccountId: 'acc_1', principalId: 'principal-1', credentialId: 'credential-1',
           grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: 'home', machineId: 'machine-1',
@@ -264,7 +265,7 @@ describe('createCliApprovalsArtifactStore', () => {
       executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
         accountId: 'requester', serverId: 'home', serverIdentityId: 'srv_home', target,
         actionId, requestId: envelope.requestId, machineId: target.machineId,
-        externalActionInputSignature: 'a'.repeat(86), originalActionEnvelope: envelope,
+        externalActionInputSignature: 'a'.repeat(4412), originalActionEnvelope: envelope,
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed-root', binding: {
           accountId: 'requester', custodianAccountId: 'company', authentication: { kind: 'terminal', tokenEpoch: 1 },
           accountEncryptionMode: 'plain', serverIdentityId: 'srv_home', machineId: target.machineId,
@@ -280,7 +281,7 @@ describe('createCliApprovalsArtifactStore', () => {
     const custodian = createStore(custodianCredentials, mode);
     await expect(custodian.approvalsCreate({ request, serverId: 'home' })).rejects.toMatchObject({ code: 'credential_scope_denied' });
     expect(mockPost).not.toHaveBeenCalled();
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const deliveries: unknown[] = [];
     const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
       actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
@@ -700,7 +701,7 @@ describe('createCliApprovalsArtifactStore', () => {
         actionId: 'session.message.send',
         requestId: 'request-1',
         machineId: 'machine-1',
-        externalActionInputSignature: 'a'.repeat(86),
+        externalActionInputSignature: 'a'.repeat(4412),
         originalActionEnvelope: envelope,
         externalActionExecutionAuthorization: {
           v: 1,
@@ -1141,7 +1142,7 @@ describe('createCliApprovalsArtifactStore', () => {
         v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' }, serverId: 'home',
         accountId: 'account-1', serverIdentityId: 'stable-home-identity', machineId: 'machine-1',
         actionId: 'action.invoke', requestId: 'target-request', target: { kind: 'machine', machineId: 'machine-1' },
-        externalActionInputSignature: 'a'.repeat(86),
+        externalActionInputSignature: 'a'.repeat(4412),
         externalActionExecutionAuthorization: { v: 1, token: 'synthetic-target-signed-authorization', binding: {
           serverIdentityId: 'stable-home-identity', accountId: 'account-1', authentication: { kind: 'terminal', tokenEpoch: 1 },
           custodianAccountId: 'account-1', installationId: 'installation-1', machineId: 'machine-1',

@@ -87,7 +87,9 @@ export function registerDemoLocalActions(backend: DemoBackend, scope: ServerAcco
             appShellAction: async request => {
                 const { actionId, input, context } = request;
                 if (actionId === INBOX_GET_ACTION_ID_V1) {
-                    if ('projection' in AppShellActionInputSchemas[actionId].parse(input)) {
+                    const read = AppShellActionInputSchemas[actionId].parse(input);
+                    if ('projection' in read) {
+                        if (read.projection === 'decisions') return { status: 'unavailable' };
                         return { status: 'automation_attention', runs: [], nextCursor: null };
                     }
                     return invokeMountedWorkRead(request);

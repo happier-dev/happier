@@ -26,7 +26,7 @@ describe('Runner broker readiness application', () => {
     registerRunnerBrokerReadinessApplication(app, { authorize, checkLocalCurrentness });
     const body = {
       v: 1, kind: 'provider_broker_readiness', homeServerIdentityId: 'srv_home', activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43), resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', modelId: 'gpt-5',
-      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, installationSignature: 'A'.repeat(4_412),
     };
     const response = await app.inject({ method: 'POST', url: '/readiness', payload: body });
     expect(response.statusCode).toBe(200);
@@ -60,7 +60,7 @@ describe('Runner broker readiness application', () => {
     registerRunnerBrokerReadinessApplication(app, { authorize, checkLocalCurrentness });
     const response = await app.inject({ method: 'POST', url: '/readiness', payload: {
       v: 1, kind: 'provider_broker_readiness', homeServerIdentityId: 'srv_home', activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43), resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', modelId: 'gpt-5',
-      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, installationSignature: 'A'.repeat(4_412),
     } });
     expect(response.json().readiness).toEqual(expected);
     expect(checkLocalCurrentness).toHaveBeenCalledWith({ selection: credentialSelectionBinding, modelId: 'gpt-5' }, expect.any(AbortSignal));
@@ -71,7 +71,7 @@ describe('Runner broker readiness application', () => {
     const readiness = { kind: 'source_unavailable' as const, reason: 'connected_service_credential_reconnect_required' as const };
     const body = {
       v: 1, kind: 'provider_broker_readiness', homeServerIdentityId: 'srv_home', activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43), resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses' as const, modelId: 'gpt-5',
-      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, installationSignature: 'A'.repeat(4_412),
     };
     const checkLocalCurrentness = vi.fn();
     const app = fastify();
@@ -103,7 +103,7 @@ describe('Runner broker readiness application', () => {
     registerRunnerBrokerReadinessApplication(app, { authorize, checkLocalCurrentness });
     const response = await app.inject({ method: 'POST', url: '/readiness', payload: {
       v: 1, kind: 'provider_broker_readiness', homeServerIdentityId: 'srv_home', activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43), resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', modelId: 'gpt-5',
-      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, installationSignature: 'A'.repeat(4_412),
     } });
     expect(response.statusCode).toBe(403);
     expect(checkLocalCurrentness).not.toHaveBeenCalled();
@@ -119,7 +119,7 @@ describe('Runner broker readiness application', () => {
     });
     const response = await app.inject({ method: 'POST', url: '/readiness', payload: {
       v: 1, kind: 'provider_broker_readiness', homeServerIdentityId: 'srv_home', activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43), resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', modelId: 'gpt-5',
-      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, installationSignature: 'A'.repeat(4_412),
     } });
     expect(response.statusCode).toBe(503);
     expect(response.json()).toEqual({ failureCause: { phase: 'runner.broker_readiness', errorClass: 'Error', errorCode: null, httpStatus: null } });
@@ -139,7 +139,7 @@ describe('Runner broker readiness application', () => {
     });
     const response = await app.inject({ method: 'POST', url: '/readiness', payload: {
       v: 1, kind: 'provider_broker_readiness', homeServerIdentityId: 'srv_home', activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43), resourceId: 'resource-1', agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses', modelId: 'gpt-5',
-      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, activationSignature: 'A'.repeat(86), installationSignature: 'A'.repeat(86),
+      initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) }, target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) }, installationSignature: 'A'.repeat(4_412),
     } });
     expect(response.statusCode).toBe(403);
     expect(response.json()).toEqual({ failureCause: { phase: 'runner.broker_readiness', errorClass: 'Error', errorCode: null, httpStatus: 403 } });

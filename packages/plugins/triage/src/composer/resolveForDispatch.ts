@@ -1,31 +1,29 @@
 import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { renderTaskVerificationInstructionV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import {
     describeTriageSourceFailureV1,
-    normalizeTriageSingleLineV1,
+    projectTriageDispatchContext,
     type TriageConfiguredSourceInstanceV1,
     type TriageEntryRefV1,
     type TriageEntryLocatorV1,
     type TriageGetInputV1,
     type TriageGetResultV1,
-    type TriageRowFactV1,
-    type TriageSourceEntrySnapshotV1,
     type TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollections.js';
 import { qualifyEntryLocalRef } from '../corpus/fold/qualify.js';
-import { renderSourceQualifiedId, sameTriageEntryReference } from '../corpus/identity/components.js';
-import { isHostCancellation } from '../hostCancellation.js';
-import { isInternalTaskReferenceV1, isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
-import { internalTaskRef, projectInternalTaskHeadingV1, type TaskList } from '../internalTasks/source.js';
+import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import { reconcileMergedSuccessor } from '../sessions/reconcileMergedSuccessor.js';
 import type { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
 import { parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from './attachmentValue.js';
+
+export { projectTriageDispatchContext };
 
 /**
  * Fresh exact resolution immediately before an Agent dispatch
@@ -85,7 +83,6 @@ export type TriageEntryDispatchDepsV1 = Readonly<{
      */
     sessionLinks: CorpusCollectionsV1['sessionLinks'];
     executeGet: TriageAdmittedGetExecutorV1;
-    readTasks?: (signal: AbortSignal) => Promise<TaskList | null>;
     signal?: AbortSignal;
 }>;
 
@@ -97,8 +94,6 @@ export type TriageEntryDispatchAttachmentV1 = Readonly<{
 }>;
 
 export type TriageEntryDispatchRequestV1 = Readonly<{
-    /** Absent for Execution Run dispatch, which has no Session relationship. */
-    sessionId?: string;
     attachments: readonly TriageEntryDispatchAttachmentV1[];
 }>;
 
@@ -115,79 +110,6 @@ export type TriageEntryDispatchOutcomeV1 =
 export type TriageEntryDispatchResultV1 = Readonly<{
     attachments: readonly TriageEntryDispatchOutcomeV1[];
 }>;
-
-/**
- * The Tier-A projection one resolved entry contributes.
- *
- * Facts only: what the entry is, where it lives, what state it is in and what
- * it says about itself. The snapshot's bounded row facts are the last half of
- * that — a pull request's failing-checks fact is exactly the context a press
- * like "fix CI" needs the model to have, and it arrives resolved fresh at
- * dispatch rather than stringified into a prompt by a launch path. No prompt
- * framing, delimiter fence or instruction wrapper — the host owns escaping and
- * framing, and a resolver that writes its own makes two owners of it. A fresh
- * source-owned public URL is a navigation hint beside the facts, never identity
- * or authority; opaque routing tokens stay out. An already-read body contributes
- * its first paragraph only when the source supplies no row summary.
- */
-export function projectTriageDispatchContext(input: Readonly<{
-    entryRef: TriageEntryRefV1;
-    snapshot: Pick<TriageSourceEntrySnapshotV1, 'state' | 'title' | 'scopeLabel' | 'summary' | 'facts'>;
-    locator?: TriageEntryLocatorV1;
-    body?: string;
-}>): string {
-    const { entryRef, snapshot } = input;
-    const state = snapshot.state.nativeLabel ?? snapshot.state.presentation;
-    // Exact get may already carry a complete body. Keep its first paragraph as
-    // useful context when the source has no row summary, without another read
-    // or a second character budget. Later paragraphs remain available to tools.
-    const bodyHead = snapshot.summary === undefined ? input.body?.trim().split(/\r?\n[\t ]*\r?\n/u, 1)[0] : undefined;
-    const lines = [
-        `${entryRef.kindId} ${entryRef.entryId} in ${snapshot.scopeLabel}`,
-        `state: ${state}`,
-        `title: ${snapshot.title}`,
-        ...(input.locator?.webUrl === undefined ? [] : [`url: ${input.locator.webUrl}`]),
-        ...(snapshot.summary === undefined
-            ? bodyHead ? [`body: ${bodyHead}`] : []
-            : [`summary: ${snapshot.summary}`]),
-        ...snapshot.facts.flatMap((fact: TriageRowFactV1): string[] => {
-            const line = projectTriageRowFactLine(fact);
-            return line === null ? [] : [line];
-        }),
-    ];
-    // Row facts are single-line by contract; a complete body paragraph can span
-    // lines. Normalize once so each projected field occupies one context line.
-    const projected = lines.map(normalizeTriageSingleLineV1).join('\n');
-    return projected;
-}
-
-function projectTriageRowFactLine(fact: TriageRowFactV1): string | null {
-    switch (fact.value.kind) {
-        case 'text':
-        case 'actor':
-        case 'status':
-            return `${fact.id}: ${fact.value.value}`;
-        case 'number':
-            // An approximate count stays approximate: a `~` is the source's own
-            // word, and dropping it would present a sampled number as a total.
-            return `${fact.id}: ${fact.value.approximate === true ? '~' : ''}${fact.value.value}`;
-        case 'timestamp':
-            // Absolute and locale-free. A relative label computed at read time
-            // would already be stale by the time the model read it. Protocol
-            // admits every safe integer while Date has a narrower range, so
-            // preserve the bounded source number instead of throwing there.
-            {
-                const date = new Date(fact.value.atMs);
-                return `${fact.id}: ${Number.isNaN(date.getTime())
-                    ? String(fact.value.atMs)
-                    : date.toISOString()}`;
-            }
-        // The source's own statement that this fact is loaded only in its
-        // detail surface; projecting it here would contradict the arm.
-        case 'detailOnly':
-            return null;
-    }
-}
 
 function blocked(
     instanceId: string,
@@ -247,12 +169,6 @@ export async function resolveTriageEntryForDispatch(
         }>;
         const byConnection = new Map<string, ReadWork[]>();
         const pendingMerges = new Map<number, PendingMerge>();
-        const { sessionId } = request;
-        const issueContexts: Array<{
-            index: number;
-            entryRef: TriageEntryRefV1;
-            outcome: Extract<TriageEntryDispatchOutcomeV1, { status: 'ready' }>;
-        }> = [];
         for (const [index, attachment] of request.attachments.entries()) {
             throwIfAborted(signal);
             const selectedEvidence = evidence[index];
@@ -297,14 +213,7 @@ export async function resolveTriageEntryForDispatch(
                         successor: settled.successor,
                     });
                 } else {
-                    const { outcome } = settled;
-                    attachments[work.index] = outcome;
-                    if (sessionId !== undefined && outcome.status === 'ready' && !isInternalTaskReferenceV1(work.entryRef)) {
-                        const kind = work.contribution.descriptor?.kinds.find(kind => kind.id === work.entryRef.kindId);
-                        if (isOutsideTaskSubjectV1(kind?.workflowSubject)) {
-                            issueContexts.push({ index: work.index, entryRef: work.entryRef, outcome });
-                        }
-                    }
+                    attachments[work.index] = settled.outcome;
                 }
             }
         }));
@@ -317,29 +226,6 @@ export async function resolveTriageEntryForDispatch(
                 sourceRelations: deps.sourceRelations,
                 options,
             });
-        }
-        if (sessionId !== undefined && issueContexts.length > 0 && deps.readTasks !== undefined) {
-            throwIfAborted(signal);
-            const list = await deps.readTasks(signal).catch((error: unknown) => {
-                if (isHostCancellation(error, signal)) throw error;
-                return null;
-            });
-            throwIfAborted(signal);
-            if (list !== null) {
-                const sessionTasks = list.todos.flatMap(task => task.about !== undefined && !task.done
-                    && task.attemptBinding?.sessionId === sessionId ? [{ task, about: task.about }] : []);
-                for (const { index, entryRef, outcome } of issueContexts) {
-                    const taskContexts = sessionTasks
-                        .filter(({ about }) => sameTriageEntryReference(about, entryRef))
-                        .map(({ task }) => projectTriageDispatchContext({
-                            entryRef: internalTaskRef(task.id, task.ownerAccountId ?? list.scope.accountId, list.scope.accountId),
-                            snapshot: projectInternalTaskHeadingV1(task).snapshot,
-                        }));
-                    if (taskContexts.length > 0) {
-                        attachments[index] = { ...outcome, context: [outcome.context, ...taskContexts].join('\n') };
-                    }
-                }
-            }
         }
         return { attachments };
     })();
@@ -393,7 +279,7 @@ function prepareOne(
         || instance.instance.source.pluginId !== entryRef.source.pluginId
         || instance.instance.source.localId !== entryRef.source.localId
     ) {
-        return { kind: 'blocked', outcome: blocked(attachment.instanceId, 'unavailable', false, 'Its connection is no longer configured.') };
+        return { kind: 'blocked', outcome: blocked(attachment.instanceId, 'unavailable', false, 'Its connection is no longer configured.', 'triage_entry_connection_unavailable') };
     }
     return { kind: 'read', entryRef, lastKnownLocator, contribution, instance };
 }
@@ -478,7 +364,8 @@ async function executeOneRead(
                     instanceId: attachment.instanceId,
                     status: 'ready',
                     context: projectTriageDispatchContext({ entryRef, snapshot: observation.snapshot, locator: observation.locator,
-                        body: observation.taskFields?.body }),
+                        body: observation.taskFields?.body,
+                        verificationInstruction: renderTaskVerificationInstructionV1(observation.taskFields?.howTested) }),
                     ...(observation.dispatchEvidence === undefined ? {} : { forgeEvidence: observation.dispatchEvidence }),
                 },
             };
@@ -501,7 +388,7 @@ async function executeOneRead(
                 kind: 'outcome',
                 outcome: blocked(attachment.instanceId, status, isRetryableTriageSourceFailureV1(failure),
                     describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en'),
-                    status === 'failed' ? failure.code : undefined),
+                    failure.code),
             };
         }
     }

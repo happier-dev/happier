@@ -5,8 +5,15 @@ import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { configuration } from '@/configuration';
+import { ApiClient } from '@/api/api';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { parseServerFeatures } from '@/features/serverFeaturesParse';
+import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import { createDaemonControlApp, type startDaemonControlServer } from '@/daemon/controlServer';
-import { admitDaemonForegroundAgentRuntime, claimDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
+import { admitDaemonForegroundAgentRuntime, claimDaemonForegroundAgentRuntime, commitDaemonForegroundBirth, joinDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
+import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
+import { AIBackendProfileSchema } from '@happier-dev/protocol';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
 import { createOnChildExited } from '../sessions/onChildExited';
@@ -156,6 +163,62 @@ it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as con
       ? 'DAEMON_RPC_UNAVAILABLE' : 'INVALID_ENVIRONMENT_VARIABLES' });
 });
 
+it('keeps the selected Saved Secret over the Preset default when the daemon joins a foreground Session', async () => {
+  const accountId = 'requester';
+  const preset = AIBackendProfileSchema.parse({
+    id: 'foreground-preset',
+    name: 'Foreground Preset',
+    envVarRequirements: [{ name: 'TOOL_TOKEN', required: true }],
+  });
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true,
+    externalActionAccountId: accountId,
+    accountSettings: {
+      profiles: [preset],
+      secretBindingsByProfileId: { [preset.id]: { TOOL_TOKEN: 'preset-default' } },
+    },
+  });
+  const secretReferenceOverlay = { v: 1 as const, bindings: { TOOL_TOKEN: { ref: 'person-selected' } } };
+  const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
+    ...h.tracked.spawnOptions,
+    directory: h.cwd,
+    profileId: preset.id,
+    secretReferenceOverlay,
+  });
+  if (!respawn) throw new Error('Foreground runner did not produce a respawn descriptor');
+
+  h.tracked.startedBy = 'happy directly - likely by user from terminal';
+  await writeSessionMarker({
+    trackingKey: h.tracked.trackingKey, pid: h.runner.pid, happySessionId: h.sessionId,
+    startedBy: 'terminal', processStartTimeMs: h.runner.processStartTimeMs, processCommandHash: h.runner.processCommandHash,
+  });
+  const authorityScope = { happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing };
+  const path = await createAgentRuntimeDaemonServiceAuthorityPath(authorityScope);
+  const { capabilityDigest } = await publishAgentRuntimeDaemonServiceAuthority({
+    ...authorityScope, path, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: 43129,
+  });
+
+  const agentAccountSettings = { v: 1 as const, agent: { pluginId: 'acme.project-launch', localId: 'agent' },
+    decisions: { tone: { value: 'calm', decision: { status: 'available' as const, source: 'team' as const, lock: null, groupConflict: false, value: 'calm' } } } };
+  const controlToken = 'foreground-join-test';
+  const app = createDaemonControlApp({ ...boundary.control!, controlToken });
+  try {
+    const url = await app.listen({ port: 0, host: '127.0.0.1' });
+    const target = { pid: process.pid, httpPort: Number(new URL(url).port), controlToken };
+    await expect(joinDaemonForegroundAgentRuntime({
+      v: 1, accountId, machineId: 'machine', canonicalSessionId: h.sessionId, foregroundPid: h.runner.pid,
+      authorityFilePath: path, capabilityDigest, respawn, secretReferenceOverlay, agentAccountSettings,
+    }, { target })).resolves.toEqual({ ok: true });
+
+    expect(h.tracked.agentAccountSettings).toEqual(agentAccountSettings);
+
+    expect(h.tracked.runnerAgentInvocationContext).toMatchObject({ profileId: preset.id, secretReferenceOverlay });
+    expect(h.tracked.spawnOptions).toMatchObject({ profileId: preset.id, secretReferenceOverlay });
+  } finally {
+    await app.close();
+  }
+});
+
 it('aborts a disconnected foreground Resume Home read and admits the next attempt', async () => {
   const home = 'srv_foreground_resume_abort';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
@@ -208,7 +271,7 @@ it('aborts a disconnected foreground Resume Home read and admits the next attemp
 });
 
 it.each([
-  'ready', 'canonical Agent open', 'changed while waiting', 'accepted then away', 'signed out after acceptance', 'withdrawn Account mode',
+  'ready', 'canonical Agent open', 'late Machine', 'changed while waiting', 'accepted then away', 'signed out after acceptance', 'withdrawn Account mode',
   'synchronous Home feature failure',
   'first observation delayed', 'first observation withdrawn', 'first observation unreachable',
   'first observation sign-in refused', 'first observation sign-in changed', 'first observation cancelled', 'unsupported observer',
@@ -243,7 +306,8 @@ it.each([
       profileHome.close(error => error ? reject(error) : resolve());
     }));
 
-    let readable = state !== 'changed while waiting';
+    const waitForMachine = state === 'late Machine' || state === 'changed while waiting';
+    let readable = !waitForMachine;
     const waitingForMachine = createDeferred();
     const publishMachine = createDeferred();
     let births = 0;
@@ -315,7 +379,7 @@ it.each([
     try {
       const daemonUrl = await app.listen({ port: 0, host: '127.0.0.1' });
       const target = { pid: process.pid, httpPort: Number(new URL(daemonUrl).port), controlToken };
-      const offlineBirth = !cold && state !== 'ready' && state !== 'changed while waiting';
+      const offlineBirth = !cold && state !== 'ready' && !waitForMachine;
       if (cold) {
         observeColdStart = true;
         if (state === 'unsupported observer') {
@@ -346,7 +410,7 @@ it.each([
       if (offlineBirth) profileAvailable = false;
       const request = {
         v: 1 as const, attemptId: 'foreground-account-read-test', sessionId: 'foreground-provisional',
-        sessionBirth: state !== 'changed while waiting' ? { sessionCreationTag: `create:v1:${'a'.repeat(43)}` } : {},
+        sessionBirth: !waitForMachine ? { sessionCreationTag: `create:v1:${'a'.repeat(43)}` } : {},
         foregroundPid: process.pid, directory: h.cwd, agentId: 'acme.project-launch/agent',
         backendTarget: { kind: 'backend' as const, backendId: 'acme.project-launch/agent' },
       };
@@ -389,15 +453,21 @@ it.each([
         return;
       }
 
-      if (state === 'changed while waiting') {
+      if (waitForMachine) {
         expect(await Promise.race([waitingForMachine.promise.then(() => 'waiting for policy'), admission]))
           .toBe('waiting for policy');
         expect(profileReads).toEqual(['/v1/account/profile?projection=self']);
-        profileAccount = 'another-account';
+        if (state === 'changed while waiting') profileAccount = 'another-account';
         readable = true;
         publishMachine.resolve();
-        await expect(admission).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
-        expect(births).toBe(0);
+        if (state === 'changed while waiting') {
+          await expect(admission).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+          expect(births).toBe(0);
+        } else {
+          await expect(admission).resolves.toMatchObject({ ok: true, sessionCreation: { sessionId: 'foreground-account-read-test' } });
+          expect(births).toBe(1);
+          await control.foregroundAgentRuntimeAdmission?.release(request.attemptId, request.sessionId);
+        }
         expect(profileReads).toHaveLength(2);
         return;
       }
@@ -474,6 +544,111 @@ it.each([
     }
   },
 );
+
+it.each(['committed', 'refused'] as const)('settles an own pending Session after its Home returns (%s)', async outcome => {
+  const accountId = 'requester';
+  const serverId = 'session-home';
+  const serverBaseUrl = 'https://session-home.test';
+  const host = { serverIdentityId: 'srv_own_pending', machineId: 'machine' };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: accountId, homeServerIdentityId: host.serverIdentityId,
+  });
+  const credentials = await readStoredCredentialsForServerId(serverId);
+  if (!credentials) throw new Error('Missing fixture credentials');
+  const currentness = acquireRequesterAccountEncryptionCurrentness({ accountId, serverBaseUrl, token: credentials.token });
+  onTestFinished(() => currentness.dispose());
+  await expect(currentness.read(h.signal, { requireLiveObservation: true })).resolves.toMatchObject({ mode: 'plain' });
+  await h.f.channel.disconnect();
+
+  const features = parseServerFeatures({ features: {}, capabilities: { encryption: {
+    storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain',
+  } } });
+  if (!features) throw new Error('Missing Home features');
+  const api = await ApiClient.create(credentials);
+  const machine = h.createMachine();
+  let homeOnline = false;
+  vi.spyOn(machine, 'onConnectionStateChange').mockImplementation(listener => {
+    listener({
+      phase: homeOnline ? 'online' : 'offline', reason: homeOnline ? null : 'transport_disconnect',
+      attempt: 0, nextRetryAt: null, lastConnectedAt: homeOnline ? 2 : 1,
+      lastDisconnectedAt: 1, lastErrorMessage: null,
+    });
+    return () => {};
+  });
+  vi.spyOn(machine, 'getMachineMetadataSnapshot').mockReturnValue({ status: 'ready', metadataVersion: 1, metadata: {
+    host: 'fixture', platform: process.platform, happyCliVersion: '1.0.0', homeDir: h.cwd, happyHomeDir: h.f.directory,
+  } });
+  const postHome = vi.mocked(axios.post).getMockImplementation()!;
+  const births: { id: string; tag: string; token: unknown }[] = [];
+  vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (new URL(url).pathname !== '/v1/sessions') return postHome(url, body, options);
+    const request = body as {
+      tag: string; preparedFinalSessionId: string; sharedMetadata: { ciphertext: string }; ownerMetadata: unknown;
+    };
+    births.push({ id: request.preparedFinalSessionId, tag: request.tag, token: options?.headers?.Authorization });
+    if (outcome === 'refused') {
+      throw Object.assign(new Error('Home refused the Session'), { isAxiosError: true, response: {
+        status: 400, data: { error: 'invalid-params', code: 'storage_policy_requires_e2ee' },
+      } });
+    }
+    return { status: 200, data: { created: true, session: {
+      id: request.preparedFinalSessionId, seq: 1, encryptionMode: 'plain', metadata: request.sharedMetadata.ciphertext,
+      ownerMetadata: request.ownerMetadata, metadataLayoutVersion: 1, metadataVersion: 0,
+      agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+    } } };
+  });
+  const runtime = await startDaemonSessionControlRuntime({
+    machineId: host.machineId, serverId, serverBaseUrl, credentials, api, externalActionAccountId: accountId,
+    pluginRuntimeController: h.plugin.controller,
+    resolveCurrentMachineExecutionOriginContext: async () => host,
+    resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features }),
+    daemonSessionMutationCustody: {
+      stageTranscriptMessage: async () => { throw new Error('Unexpected transcript write'); },
+      stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
+    },
+    connectedServicesMaterializationBaseDir: join(h.f.directory, 'pending-connected-services'),
+    getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+    trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+    spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => machine,
+    spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+    connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
+    onHappySessionWebhook: async () => {}, requestShutdown() {}, processEnv: { NODE_ENV: 'test' },
+  });
+  onTestFinished(() => runtime.stopControlServer());
+  const control = boundary.control!;
+  const controlToken = 'foreground-pending-home-test';
+  const app = createDaemonControlApp({ ...control, controlToken });
+  try {
+    const address = await runWithServerHttpBaseUrl(serverBaseUrl, () => app.listen({ port: 0, host: '127.0.0.1' }));
+    const target = { pid: process.pid, httpPort: Number(new URL(address).port), controlToken };
+    const tag = `create:v1:${'p'.repeat(43)}`;
+    const request = {
+      v: 1 as const, attemptId: 'own-pending-foreground', sessionId: 'own-pending-provisional',
+      sessionBirth: { sessionCreationTag: tag }, foregroundPid: process.pid, directory: h.cwd,
+      agentId: 'acme.project-launch/agent', backendTarget: { kind: 'backend' as const, backendId: 'acme.project-launch/agent' },
+    };
+    const admission = await admitDaemonForegroundAgentRuntime(request, { target });
+    if (!admission.ok) throw new Error(JSON.stringify(admission.error));
+    expect(admission.birth).toEqual({ kind: 'pending', projectPlacement: { projectKey: null }, sessionCreationTag: tag });
+    const sessionId = admission.sessionCreation?.sessionId;
+    expect(sessionId).toBeTruthy();
+    expect(sessionId).not.toBe(request.sessionId);
+
+    const { capability } = JSON.parse(await readFile(admission.capability.admissionFilePath, 'utf8')) as { capability: string };
+    const commit = () => commitDaemonForegroundBirth({ attemptId: request.attemptId, capability }, { target });
+    await expect(commit()).resolves.toEqual({ kind: 'waiting_for_home' });
+    expect(births).toEqual([]);
+    homeOnline = true;
+    if (outcome === 'committed') {
+      await expect(commit()).resolves.toEqual({ kind: 'committed', sessionCreation: admission.sessionCreation });
+    } else {
+      await expect(commit()).resolves.toMatchObject({ kind: 'refused', error: { code: 'storage_policy_requires_e2ee' } });
+    }
+    expect(births).toEqual([{ id: sessionId, tag, token: `Bearer ${credentials.token}` }]);
+  } finally {
+    await app.close();
+  }
+});
 
 it('qualifies pool birth under its Account before any Session exists', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
@@ -655,8 +830,11 @@ it.each([
       // Stop at input validation after Account selection, before any native effect.
       environmentVariables: { 'INVALID=KEY': 'fixture' } });
     if (state === 'unavailable') {
-      if (sameAccount) await expect(resume).resolves.toMatchObject({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE' });
-      else await expect(resume).rejects.toMatchObject({ code: 'requester_session_not_current' });
+      // The whole answer: a refusal's name and fixed words, nothing read from the other Account's record.
+      await expect(resume).resolves.toEqual({ type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE',
+        errorMessage: 'Requester Account runtime unavailable',
+        errorDetail: { kind: 'launch_error', code: 'requester_session_custody_unavailable', message: 'Requester Session access could not be restored',
+          failureCause: { phase: 'client_start', failureReason: 'unknown', code: 'requester_session_custody_record_read_failed' } } });
       expect(h.tracked.requesterSessionRuntimeContext).toBeUndefined();
       return;
     }

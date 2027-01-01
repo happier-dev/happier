@@ -3,7 +3,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { advanceConsecutiveFailures } from '../observations/advanceConsecutiveFailures.js';
 import type { WorkflowAlertConditionStateV1 } from './workflowProgressV1.js';
-import type { WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
+import { WorkflowMetricPeriodV1Schema, type WorkflowMetricGranularityV1, type WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
@@ -32,6 +32,27 @@ export function buildWorkflowMetricNoticeCurveV1(
   const points = periods.slice(Math.max(0, end - METRIC_NOTICE_CURVE_POINTS), end)
     .map(({ value, period }) => ({ value, periodStart: period.from, periodEnd: period.to }));
   return { points, pointIndex: points.length - 1, ...(limit === undefined ? {} : { limit }) };
+}
+
+/** The observation and bounded Chart points carried into an alert response. */
+export const WorkflowMetricCrossingV1Schema = lazyZodSchema(() => z.strictObject({
+  period: WorkflowMetricPeriodV1Schema,
+  value: z.number(),
+  limit: z.nullable(z.number()),
+  chart: WorkflowMetricNoticeCurveV1Schema,
+}).check(z.refine(({ period, value, chart }) => {
+  const point = chart.points[chart.pointIndex];
+  return point?.periodStart === period.from && point.periodEnd === period.to && point.value === value;
+})));
+export type WorkflowMetricCrossingV1 = z.infer<typeof WorkflowMetricCrossingV1Schema>;
+
+export function retainWorkflowMetricCrossingV1(
+  crossing: Readonly<Pick<WorkflowMetricCrossingV1, 'period' | 'value' | 'limit'>>,
+  periods: readonly CompleteMetricPeriod[],
+  limit?: WorkflowMetricNoticeCurveV1['limit'],
+): WorkflowMetricCrossingV1 | undefined {
+  const chart = buildWorkflowMetricNoticeCurveV1(periods, crossing.period.to, limit);
+  return chart && { period: crossing.period, value: crossing.value, limit: crossing.limit, chart };
 }
 
 const workflowMetricAlertPolicyShape = {
@@ -99,15 +120,20 @@ const PREVIEW_DAYS = 30;
 const COMPARISON_SLOTS = 6;
 const MAX_ANOMALY_SAMPLES = PREVIEW_DAYS + COMPARISON_SLOTS - 1;
 
-type MetricGranularity = 'hour' | 'day' | 'week' | number;
-
-export function metricPeriodAlignment(granularity: MetricGranularity) {
+export function metricPeriodAlignment(granularity: WorkflowMetricGranularityV1) {
   const duration = typeof granularity === 'number' ? granularity
     : granularity === 'hour' ? HOUR_MS : granularity === 'day' ? DAY_MS : WEEK_MS;
   // The UTC Monday at or before the Unix epoch also keeps SQL divisions nonnegative.
   const epoch = duration === WEEK_MS ? -3 * DAY_MS : 0;
   const floor = (instant: number) => epoch + Math.floor((instant - epoch) / duration) * duration;
   return { duration, epoch, floor };
+}
+
+/** The single aligned bucket that closed most recently at the observation time. */
+export function deriveLatestCompleteMetricPeriod(anchorMs: number, granularity: WorkflowMetricGranularityV1) {
+  const { duration, floor } = metricPeriodAlignment(granularity);
+  const to = floor(anchorMs);
+  return { from: to - duration, to };
 }
 
 function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality'], recordedMs: number): number {
@@ -143,7 +169,7 @@ function anomalyHistoryFrom(
 /** Read through the observation time so visits can continue beyond the last complete period. */
 export function deriveMetricSeriesRange(
   anchorMs: number,
-  granularity: MetricGranularity,
+  granularity: WorkflowMetricGranularityV1,
   ...seasonalities: readonly [MetricAnomalyPolicy['seasonality'], ...MetricAnomalyPolicy['seasonality'][]]
 ): Readonly<{ from: number; to: number }> {
   const { duration, floor } = metricPeriodAlignment(granularity);
@@ -155,7 +181,7 @@ export function deriveMetricSeriesRange(
 /** A sparse read ranks available comparable values. A count read can choose its periods before querying. */
 export function planMetricAlertSeries(
   anchorMs: number,
-  granularity: MetricGranularity,
+  granularity: WorkflowMetricGranularityV1,
   seasonality: MetricAnomalyPolicy['seasonality'],
   fillsEmptyPeriods = false,
 ) {
@@ -383,6 +409,11 @@ export function evaluateMetricAnomaly(
   return evaluateFromSorted(samples, current.value, policy, includeLimit);
 }
 
+function hasCompleteLatestMetricPeriod(series: WorkflowMetricSeriesV1, periodTo?: number): boolean {
+  return series.provenance.completeness.complete && !series.truncatedTail && !series.missingPeriods?.some(period =>
+    periodTo === undefined || period.to > periodTo);
+}
+
 /** Evaluate the latest complete period, retaining the source's completeness and tail semantics. */
 export function evaluateWorkflowMetricSeries(
   series: WorkflowMetricSeriesV1,
@@ -391,8 +422,7 @@ export function evaluateWorkflowMetricSeries(
 ): Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }> {
   const latest = series.periods.at(-1)?.period;
   const periodTo = latest?.to;
-  if (!series.provenance.completeness.complete || series.truncatedTail || series.missingPeriods?.some(period =>
-    periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
+  if (!hasCompleteLatestMetricPeriod(series, periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
   return { evaluation: evaluateMetricAnomaly(series.periods, policy, series.incompleteCurrentPeriod, includeLimit), periodTo };
 }
 
@@ -439,21 +469,26 @@ function fingerprintAlertCondition(condition: AlertCondition, viewId?: string): 
   ));
 }
 
-/** Apply a lapse stamp to the last usable numeric observation, if it belongs to this condition. */
+/** Keep availability alongside the last usable numeric observation for this condition. */
 export function projectWorkflowMetricAvailabilityState(
   conditionFingerprint: string,
   previous: WorkflowAlertConditionStateV1 | null,
+  unavailableSince?: number,
   missingUpdatesSince?: number,
 ): WorkflowAlertConditionStateV1 {
   const prior = previous?.conditionFingerprint === conditionFingerprint ? previous : null;
-  const { missingUpdatesSince: _previousLapse, ...numeric } = prior
+  const { unavailableSince: _previousLapse, missingUpdatesSince: _previousNotice, ...numeric } = prior
     ?? { conditionFingerprint, signal: 'recovered' as const, lastObservedPeriodTo: 0, lastDeliveredAt: null };
-  return missingUpdatesSince === undefined ? numeric : { ...numeric, missingUpdatesSince };
+  return {
+    ...numeric,
+    ...(unavailableSince === undefined ? {} : { unavailableSince }),
+    ...(missingUpdatesSince === undefined ? {} : { missingUpdatesSince }),
+  };
 }
 
-/** Keep source availability alongside the numeric observation without advancing its period or delivery. */
+/** Keep source availability alongside the numeric observation. A refused scheduled read supplies no series. */
 export function observeWorkflowMetricAvailability(input: Readonly<{
-  series: WorkflowMetricSeriesV1;
+  series: WorkflowMetricSeriesV1 | null;
   condition: AlertCondition;
   prior: WorkflowAlertConditionStateV1 | null;
   measured: WorkflowAlertConditionStateV1 | undefined;
@@ -469,30 +504,36 @@ export function observeWorkflowMetricAvailability(input: Readonly<{
   const { series, condition, measured, now, viewId, approvedConditionIdentity } = input;
   const conditionFingerprint = approvedConditionIdentity ?? measured?.conditionFingerprint ?? fingerprintAlertCondition(condition, viewId);
   const prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
+  let unavailableSince = prior?.unavailableSince;
   let missingUpdatesSince = prior?.missingUpdatesSince;
-  let noticeSince: number | undefined;
-  let missedUpdate: true | undefined;
-  if (series.provenance.completeness.complete && !series.truncatedTail) {
+  let missedSince: number | undefined;
+  if (series === null) {
+    missedSince = now;
+  } else if (series.provenance.completeness.complete && !series.truncatedTail) {
     const latest = series.periods.at(-1)?.period.to ?? 0;
-    if (missingUpdatesSince !== undefined && latest > missingUpdatesSince && latest <= now) missingUpdatesSince = undefined;
+    if (unavailableSince !== undefined && latest >= unavailableSince
+      && latest > (prior?.lastObservedPeriodTo ?? 0) && latest <= now) {
+      unavailableSince = undefined;
+      missingUpdatesSince = undefined;
+    }
     const lastKnown = Math.max(latest, prior?.lastObservedPeriodTo ?? 0);
     for (const period of series.missingPeriods ?? []) {
       if (period.to <= lastKnown || period.to > now) continue;
-      missedUpdate = true;
-      if (condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined) {
-        noticeSince = Math.max(period.from, lastKnown);
-        missingUpdatesSince = noticeSince;
-      }
+      missedSince = Math.max(period.from, lastKnown);
       break;
     }
   }
-  const current = missedUpdate ? { missedUpdate } : {};
-  const changed = missingUpdatesSince !== prior?.missingUpdatesSince;
+  unavailableSince ??= missedSince;
+  const noticeSince = missedSince !== undefined && condition.notifyOnMissingUpdates === true && missingUpdatesSince === undefined
+    ? unavailableSince : undefined;
+  if (noticeSince !== undefined) missingUpdatesSince = noticeSince;
+  const current = missedSince === undefined ? {} : { missedUpdate: true as const };
+  const changed = unavailableSince !== prior?.unavailableSince || missingUpdatesSince !== prior?.missingUpdatesSince;
   if (!measured && !changed) return current;
   return {
     ...current,
-    state: projectWorkflowMetricAvailabilityState(conditionFingerprint, measured ?? prior, missingUpdatesSince),
-    ...(changed ? { stateBeforeDelivery: projectWorkflowMetricAvailabilityState(conditionFingerprint, prior, missingUpdatesSince) } : {}),
+    state: projectWorkflowMetricAvailabilityState(conditionFingerprint, measured ?? prior, unavailableSince, missingUpdatesSince),
+    ...(changed ? { stateBeforeDelivery: projectWorkflowMetricAvailabilityState(conditionFingerprint, prior, unavailableSince, missingUpdatesSince) } : {}),
     ...(noticeSince !== undefined ? { notice: { since: noticeSince } } : {}),
   };
 }
@@ -583,6 +624,8 @@ export function readWorkflowMetricAlertSeries(input: Readonly<{
   now: number;
   viewId?: string;
   previewRange?: Readonly<{ from: number; to: number }>;
+  /** A selected live reading must cover its latest known period. */
+  requireCompleteLatest?: boolean;
   /** An opaque approval identity when the condition itself is private to the executor. */
   approvedConditionIdentity?: string;
   includeLimit?: boolean;
@@ -591,7 +634,12 @@ export function readWorkflowMetricAlertSeries(input: Readonly<{
   const conditionFingerprint = approvedConditionIdentity ?? fingerprintAlertCondition(condition, viewId);
   let prior = input.prior?.conditionFingerprint === conditionFingerprint ? input.prior : null;
   const latest = series.periods.at(-1)?.period;
-  if (!latest || (!previewRange && !series.provenance.completeness.complete)) return [];
+  if (!latest) return [];
+  if (!previewRange) {
+    const complete = input.requireCompleteLatest
+      ? hasCompleteLatestMetricPeriod(series, latest.to) : series.provenance.completeness.complete;
+    if (!complete) return [];
+  }
 
   // A fresh live rule starts at its first look. Earlier supplied periods are comparison history.
   const range = previewRange ?? { from: prior?.lastObservedPeriodTo ? 0 : latest.from, to: latest.to };
@@ -638,18 +686,38 @@ type WorkflowMetricNoticeObservation = Readonly<{
 /** Fold one look into a single delivery, while keeping the final observation and each crossing. */
 export function foldWorkflowMetricAlertObservations(
   observations: ReturnType<typeof readWorkflowMetricAlertSeries>,
-  prior: WorkflowAlertConditionStateV1 | null,
+  input: Omit<Parameters<typeof observeWorkflowMetricAvailability>[0], 'measured' | 'series'> & Readonly<{
+    series: WorkflowMetricSeriesV1;
+    scheduled?: boolean;
+    priorComparable?: boolean;
+  }>,
 ) {
+  const { prior, series } = input;
   const readings: Array<Readonly<{
     kind: 'breach' | 'severe' | 'recovery'; periodTo: number; value: number; crossedLimit?: number;
   }>> = [];
   const earlierReadings: WorkflowMetricNoticeObservation[] = [];
+  const crossings: number[] = [];
+  let previousState = prior;
+  let comparable = prior?.unavailableSince === undefined
+    && (input.priorComparable ?? (prior?.signal === 'recovered' && prior.lastObservedPeriodTo > 0));
+  let investigationCrossing: Readonly<{ period: CompleteMetricPeriod['period']; value: number; limit: number | null; from: number }> | undefined;
   let latestReading: WorkflowMetricNoticeObservation | undefined;
   let latest: Exclude<AlertDecision, { kind: 'skip' }> | undefined;
   let delivery: 'deliver' | 'deliverRecovery' | undefined;
   for (const { period, evaluation, decision, value } of observations) {
     if (decision.kind === 'skip') continue;
     latest = decision;
+    if (!previousState || previousState.conditionFingerprint !== decision.state.conditionFingerprint
+      || previousState.lastObservedPeriodTo < period.from) {
+      comparable = false;
+      investigationCrossing = undefined;
+    }
+    if (evaluation.kind === 'normal') investigationCrossing = undefined;
+    if (comparable && previousState?.signal === 'recovered' && decision.kind === 'deliver' && evaluation.kind === 'anomaly') {
+      investigationCrossing = { period, value, limit: evaluation.crossedLimit ?? null, from: previousState.lastObservedPeriodTo };
+    }
+    comparable = evaluation.kind === 'normal' || (comparable && evaluation.kind === 'anomaly');
     if (evaluation.kind === 'anomaly' || evaluation.kind === 'normal') {
       if (latestReading && latestReading.kind !== 'recovery') earlierReadings.push(latestReading);
       latestReading = {
@@ -659,6 +727,9 @@ export function foldWorkflowMetricAlertObservations(
       };
     }
     if (decision.kind === 'deliver') {
+      if (previousState?.conditionFingerprint !== decision.state.conditionFingerprint || previousState.signal !== 'active') {
+        crossings.push(period.to);
+      }
       delivery = 'deliver';
       readings.push({ kind: evaluation.severe ? 'severe' : 'breach', periodTo: period.to, value,
         ...(evaluation.crossedLimit === undefined ? {} : { crossedLimit: evaluation.crossedLimit }) });
@@ -666,11 +737,29 @@ export function foldWorkflowMetricAlertObservations(
       delivery ??= 'deliverRecovery';
       readings.push({ kind: 'recovery', periodTo: period.to, value });
     }
+    previousState = decision.state;
   }
-  if (!latest) return { kind: 'skip' as const };
   // The per-period pass assumes delivery to evaluate subsequent readings. Only the sender confirms it.
-  const lastDeliveredAt = prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null;
-  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings, latestReading, earlierReadings };
+  const state = latest && {
+    ...latest.state,
+    lastDeliveredAt: prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null,
+  };
+  const availability = input.scheduled === false ? undefined : observeWorkflowMetricAvailability({ ...input, measured: state });
+  comparable = comparable && !!previousState && previousState.lastObservedPeriodTo === series.periods.at(-1)?.period.to
+    && series.provenance.completeness.complete && !series.truncatedTail && !availability?.missedUpdate;
+  const investigation = { comparable, crossing: comparable && prior ? investigationCrossing : undefined };
+  if (!latest || !state) return { kind: 'skip' as const, availability, investigation };
+  const crossing = crossings.at(-1);
+  // The Inbox chart identifies the crossing used to open its investigation.
+  const noticeCurvePeriodTo = crossing ?? latestReading?.periodTo;
+  const noticePeriodTo = readings.reduce<number | undefined>((selectedPeriodTo, reading) =>
+    reading.kind === 'severe' && (crossing === undefined || reading.periodTo >= crossing)
+      ? reading.periodTo : selectedPeriodTo,
+  noticeCurvePeriodTo);
+  const noticeReading = latestReading?.periodTo === noticePeriodTo
+    ? latestReading : earlierReadings.find(reading => reading.periodTo === noticePeriodTo);
+  return { kind: delivery ?? latest.kind, state, readings, latestReading, noticeReading, noticeCurvePeriodTo,
+    earlierReadings, crossings, availability, investigation };
 }
 
 export function formatWorkflowMetricAlertPeriodLabel(periodTo: number, periodFrom?: number): string {
@@ -698,25 +787,71 @@ export function formatWorkflowRecoveryNoticeTitle(name?: string): string {
   return `${name || 'Your alert'} is back to normal`;
 }
 
-export function formatWorkflowThresholdNoticeBody(
-  { value, side, limit }: WorkflowThresholdNoticeLimit & { value: string },
-): string {
-  return `It's ${value}. You wanted to know ${side} ${limit}.`;
+export function formatWorkflowThresholdNoticeLimit({ side, limit }: WorkflowThresholdNoticeLimit): string {
+  return `You wanted to know ${side} ${limit}.`;
 }
 
-type WorkflowNoticeReading = Readonly<{ value: string; periodEnd: number; periodStart?: number }>;
+export function formatWorkflowThresholdNoticeBody(
+  { value, side, limit, when }: WorkflowThresholdNoticeLimit & { value: string; when?: string },
+): string {
+  const opening = when ? `${value} ${when}` : `It's ${value}`;
+  return `${opening}. ${formatWorkflowThresholdNoticeLimit({ side, limit })}`;
+}
+
+const WorkflowNoticeReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  value: z.string(), periodEnd: z.number(), periodStart: z.optional(z.number()),
+}));
+const WorkflowThresholdNoticeLimitV1Schema = lazyZodSchema(() => z.strictObject({
+  side: z.enum(['above', 'below']), limit: z.string(),
+}));
+
+export const WorkflowMetricNoticeCopyV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.optional(z.string()), kind: z.enum(['threshold', 'recovery', 'alert']),
+  latest: WorkflowNoticeReadingV1Schema, earlier: z.optional(z.array(WorkflowNoticeReadingV1Schema)),
+  threshold: z.optional(WorkflowThresholdNoticeLimitV1Schema), secondThreshold: z.optional(WorkflowThresholdNoticeLimitV1Schema),
+  clock: z.enum(['local', 'utc']),
+}));
+export type WorkflowMetricNoticeCopyV1 = z.infer<typeof WorkflowMetricNoticeCopyV1Schema>;
+
+function formatWorkflowNoticePeriod(
+  { periodStart, periodEnd }: WorkflowMetricNoticeCopyV1['latest'],
+  now: number,
+  earlier?: { latestPeriodEnd: number; clock: WorkflowMetricNoticeCopyV1['clock'] },
+): string {
+  const duration = periodStart === undefined ? 0 : periodEnd - periodStart;
+  if (periodStart !== undefined) {
+    if (duration === DAY_MS) {
+      return `on ${new Date(periodStart).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}`;
+    }
+    if (duration === WEEK_MS) {
+      if (periodEnd === deriveLatestCompleteMetricPeriod(now, 'week').to) return 'last week';
+      return `in the week of ${new Date(periodStart).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })}`;
+    }
+    if (earlier && duration > DAY_MS && duration % DAY_MS === 0) {
+      return `on ${new Date(periodStart).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`;
+    }
+  }
+
+  const shortPeriod = duration > 0 && duration < DAY_MS;
+  if (!earlier && !shortPeriod) return '';
+  const utc = shortPeriod || earlier?.clock === 'utc';
+  const timeZone = utc ? 'UTC' : undefined;
+  const end = new Date(periodEnd);
+  const hour = end.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+  const calendarDay = (instant: Date) => utc ? instant.toISOString().slice(0, 10) : instant.toDateString();
+  if (earlier && calendarDay(end) !== calendarDay(new Date(earlier.latestPeriodEnd))) {
+    const date = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone });
+    return `at ${hour}${shortPeriod ? ' UTC' : ''} on ${date}`;
+  }
+  return `at ${hour}${utc ? ' UTC' : ''}`;
+}
 
 export function formatWorkflowMetricNotice({
-  name, kind, latest, earlier = [], threshold, secondThreshold, clock, saved,
-}: Readonly<{
-  name?: string;
-  kind: 'threshold' | 'recovery' | 'alert';
-  latest: WorkflowNoticeReading;
-  earlier?: readonly WorkflowNoticeReading[];
-  threshold?: WorkflowThresholdNoticeLimit;
-  secondThreshold?: WorkflowThresholdNoticeLimit;
-  clock: 'local' | 'utc';
+  name, kind, latest, earlier = [], threshold, secondThreshold, clock, saved, now = Date.now(),
+}: Readonly<Omit<WorkflowMetricNoticeCopyV1, 'earlier'> & {
+  earlier?: readonly WorkflowMetricNoticeCopyV1['latest'][];
   saved?: { title?: string; body?: string };
+  now?: number;
 }>): { title: string; body: string } {
   const recovered = kind === 'recovery';
   const noticeName = name || 'Your alert';
@@ -726,28 +861,17 @@ export function formatWorkflowMetricNotice({
     : saved?.title ?? (hasThreshold
         ? formatWorkflowThresholdNoticeTitle({ name: noticeName, ...threshold })
         : name || 'Your alert was reached');
-  const savedBody = earlier.length === 0 && !recovered ? saved?.body : undefined;
+  // The App saves its usual words with a check. Words that only repeat the rule leave the period to the notice.
+  const usualWords = hasThreshold && saved?.body === formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold });
+  const savedBody = earlier.length === 0 && !recovered && !usualWords ? saved?.body : undefined;
+  const when = savedBody === undefined ? formatWorkflowNoticePeriod(latest, now) : '';
   let body = savedBody ?? (hasThreshold
-    ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold })
-    : `It's ${latest.value}.`);
+    ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold, when })
+    : when ? `${recovered ? 'Back to ' : ''}${latest.value} ${when}.` : `It's ${latest.value}.`);
 
   if (earlier.length) {
-    const timeZone = clock === 'utc' ? 'UTC' : undefined;
-    const date = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone });
-    const periodDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-    const time = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
-    const day = (instant: Date) => clock === 'utc' ? instant.toISOString().slice(0, 10) : instant.toDateString();
-    const newestDay = day(new Date(latest.periodEnd));
-    const listed = earlier.slice(-3).map(({ value, periodStart, periodEnd }) => {
-      const duration = periodStart === undefined ? 0 : periodEnd - periodStart;
-      if (periodStart !== undefined && duration >= DAY_MS && duration % DAY_MS === 0) {
-        return `${value} on ${periodDate.format(periodStart)}`;
-      }
-      const end = new Date(periodEnd);
-      const hour = time.format(end);
-      const when = day(end) !== newestDay ? `${hour} on ${date.format(end)}` : clock === 'utc' ? `${hour} UTC` : hour;
-      return `${value} at ${when}`;
-    });
+    const listed = earlier.slice(-3).map(reading =>
+      `${reading.value} ${formatWorkflowNoticePeriod(reading, now, { latestPeriodEnd: latest.periodEnd, clock })}`);
     if (earlier.length > listed.length) listed.push(`${earlier.length - listed.length} more`);
     const summary = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0];
     body += recovered ? ` It was ${summary}.` : ` Also ${summary}.`;

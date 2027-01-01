@@ -1,7 +1,7 @@
 import { readCrewRunRowSelectorV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { completeActionResult, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID, isComputerVoiceShareActionId, isSessionSpawnNewActionIdV1, isWorkspaceSyncRelationshipWriteActionId, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -20,6 +20,13 @@ export const readUiAdmittedActionId = (actionId: string, input: unknown) =>
     actionId === 'approval.request.create' && input !== null && typeof input === 'object'
         && 'actionId' in input && typeof input.actionId === 'string' ? input.actionId : actionId;
 
+/** Keep a Try it retry on the owning Machine so its Workflow starts under the admitted Review. */
+export function readUiTryItRetryMachineTarget(actionId: string, input: unknown, context?: ActionExecutorContext) {
+    return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && context?.surface === 'ui'
+        && isPresentUserHostInvocation(context) && readRecord(input).tryItScope !== undefined
+        && context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget : undefined;
+}
+
 /** The originating UI delegates these declarations to the receiving Machine. */
 export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown, context?: ActionExecutorContext): boolean {
     // The selected desktop lives on the Machine. Forward the whole mounted Action
@@ -31,12 +38,14 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     // the account executor's machine-access capability and reports a false
     // target_unavailable even when the daemon is online.
     if (actionId === 'approval.request.create') return false;
-    if (isWorkspaceSyncRelationshipWriteActionId(actionId)) return true;
+    if (isWorkspaceSyncRelationshipWriteActionId(actionId) || readUiTryItRetryMachineTarget(actionId, input, context)) return true;
     const parsed = ActionIdSchema.safeParse(readUiAdmittedActionId(actionId, input));
     if (!parsed.success) return false;
     if (projectExternalSessionCloudActionScopeV1(parsed.data, input) || readCrewRunRowSelectorV1(parsed.data, input)) return true;
     if (isSessionSpawnNewActionIdV1(parsed.data)) {
-        return resolveActionExecutionPlacementForInput(getActionSpec(parsed.data), input, undefined, 'ui') === 'machine';
+        // The signed-in App reads the linked Review and takes its Task between Session birth and first input.
+        return readRecord(input).reviewHandover === undefined
+            && resolveActionExecutionPlacementForInput(getActionSpec(parsed.data), input, undefined, 'ui') === 'machine';
     }
     if (isDeploymentAccountMachineTransportActionIdV1(parsed.data)) return true;
     if (parsed.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 || parsed.data === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
@@ -52,7 +61,7 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
 }
 
 /** Runs the Machine-owned Action; a review digest means the person confirmed the review the Machine carried back. */
-type ExecuteAction = (input: unknown, reviewDigest?: string, reviewedDeploymentInput?: unknown) => Promise<unknown>;
+type ExecuteAction = (input: unknown, reviewDigest?: string, reviewedDeploymentInput?: unknown, preview?: unknown) => Promise<unknown>;
 
 type ConfirmPresentUserAction = NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
 /** The person's executor's own approval preview builder: the one owner of facts only this device knows (requester custody). */
@@ -163,9 +172,10 @@ export async function executeMachineActionAtDaemon(
     const spec = getActionSpec(actionId);
     const parsed = spec.inputSchema.safeParse(input);
     if (!parsed.success) return actionInputValidationFailure(parsed.error);
-    const settle = (result: ActionExecuteResult) => result.ok ? settleActionOutput(actionId, result) : result;
+    const settle = (result: ActionExecuteResult) => result.ok
+        ? settleActionOutput(actionId, result, undefined, 'answer') : result;
     const result = completeActionResult(await execute(parsed.data));
     return result.ok ? settle(result) : confirmOwnUiRefusal(actionId, parsed.data, context, result, confirm,
-        async (confirmedInput, reviewDigest, reviewedDeploymentInput) =>
-            settle(completeActionResult(await execute(confirmedInput, reviewDigest, reviewedDeploymentInput))), buildPreview, decline);
+        async (confirmedInput, reviewDigest, reviewedDeploymentInput, preview) =>
+            settle(completeActionResult(await execute(confirmedInput, reviewDigest, reviewedDeploymentInput, preview))), buildPreview, decline);
 }

@@ -329,7 +329,7 @@ const FEATURE_CATALOG_DEFINITION = {
     representation: 'server',
   },
   'machines.sessionHelperAccountLoans': {
-    description: 'Optional Connected Account grants at encrypted scoped Session start.',
+    description: 'Optional Connected Account grants for helpers at scoped Session start.',
     defaultFailMode: 'fail_closed',
     dependencies: ['machines'],
     representation: 'server',

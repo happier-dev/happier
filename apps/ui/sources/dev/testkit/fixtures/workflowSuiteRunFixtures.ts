@@ -1,3 +1,4 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowAcceptedTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import {
@@ -7,6 +8,7 @@ import {
     type WorkflowRunInvocationIndexV1,
     type WorkflowTestOutcomeV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_BROWSER_SIZE_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from './workflowRunFixtures';
@@ -15,10 +17,11 @@ type SuiteTest = Readonly<{
     id: string;
     name?: string;
     /** `running`/`waiting` while the Run goes on; `not_chosen` when its selection left the test out. */
-    outcome: WorkflowTestOutcomeV1 | 'running' | 'waiting' | 'not_chosen';
+    /** `uncertain`: its computer restarted in the middle of the step; `stopped`: a person stopped the Run there. Neither records an outcome. */
+    outcome: WorkflowTestOutcomeV1 | 'running' | 'waiting' | 'not_chosen' | 'uncertain' | 'stopped';
     /** What the step that stopped the test left behind. */
     /** `message: null`: the step recorded its code alone. */
-    stop?: Readonly<{ code: string; message?: string | null; stderr?: string }>;
+    stop?: Readonly<{ code: string; message?: string | null; stderr?: string; failureCause?: ActionFailureCauseV1; execution?: WorkflowProgressEnvelopeV1['execution'] }>;
     seconds?: number;
     /** A step with id `check`: what the test does where it can fail. */
     check?: WorkflowBlock;
@@ -28,7 +31,7 @@ type SuiteTest = Readonly<{
 
 const LIFECYCLE: Readonly<Record<SuiteTest['outcome'], WorkflowInvocationLifecycleV1 | null>> = {
     passed: 'completed', flaky: 'completed', failed: 'failed', not_set_up: 'failed', skipped: 'skipped',
-    running: 'running', not_run: null, waiting: null, not_chosen: null,
+    running: 'running', uncertain: 'outcome_uncertain', stopped: 'cancelled', not_run: null, waiting: null, not_chosen: null,
 };
 
 const START_MS = Date.parse('2026-12-29T03:00:00.000Z');
@@ -38,8 +41,8 @@ function command(id: string, name: string): WorkflowBlock {
 }
 
 /** `check`: the step a failed test stops at, when it isn't a command. */
-function testDefinition(check?: WorkflowBlock): WorkflowDefinitionV1 {
-    return createWorkflowDefinitionFixture({ purpose: 'test', blocks: [
+function testDefinition(check?: WorkflowBlock, alwaysAtEnd?: readonly WorkflowBlock[]): WorkflowDefinitionV1 {
+    return createWorkflowDefinitionFixture({ purpose: 'test', ...(alwaysAtEnd ? { alwaysAtEnd } : {}), blocks: [
         { kind: 'group', id: 'setup', purpose: 'setup', body: [command('seed', 'Seed the shop')] } as WorkflowBlock,
         check ?? command('check', 'Check the page'),
     ] });
@@ -52,10 +55,14 @@ function testDefinition(check?: WorkflowBlock): WorkflowDefinitionV1 {
 export function createWorkflowSuiteRunFixture(input: Readonly<{
     id?: string;
     tests: readonly SuiteTest[];
-    state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped';
+    /** The browser sizes the suite runs every test at: each test then has one row per size. */
+    sizes?: readonly Readonly<{ name: string; width: number; height: number }>[];
+    state: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped' | 'outcome_uncertain';
     errorCode?: string;
     skippedReason?: string;
     sharedSetup?: Readonly<{ stop?: SuiteTest['stop'] }>;
+    /** A step that always runs at the end, of the suite or of each test, and whether the Run reached the suite's. */
+    atEnd?: Readonly<{ of: 'suite' | 'tests'; entered?: true }>;
     selection?: WorkflowAcceptedTestSelectionV1;
     /** The service, method and address the app asked for with no prepared answer. */
     unanswered?: string;
@@ -65,11 +72,18 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
     const call = (test: SuiteTest, index: number): WorkflowBlock => ({
         kind: 'workflow', id: test.id, ...(test.name === undefined ? {} : { name: test.name }), workflowRef: ref(index), input: {},
     } as WorkflowBlock);
+    const sizes = input.sizes;
+    const sizesLoop = (body: readonly WorkflowBlock[]) => ({
+        kind: 'loop', id: 'browser-sizes', repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes',
+            items: { kind: 'literal', value: sizes!.map(({ name, width, height }) => ({ name, emulation: { kind: 'custom', width, height } })) } },
+        body: body.map((block) => ({ ...block, input: { [WORKFLOW_BROWSER_SIZE_INPUT_V1]: { kind: 'item', field: 'value', path: ['emulation'] } } })),
+    } as unknown as WorkflowBlock);
     const definition = createWorkflowDefinitionFixture({
         purpose: 'suite',
+        ...(input.atEnd?.of === 'suite' ? { alwaysAtEnd: [command('stop-app', 'Stop the app')] } : {}),
         blocks: [
             ...(input.sharedSetup ? [{ kind: 'group', id: 'shared-setup', purpose: 'setup', body: [command('start-app', 'Start the app')] } as WorkflowBlock] : []),
-            ...input.tests.map((test, index): WorkflowBlock => test.rows === undefined ? call(test, index) : ({
+            ...sizes ? [sizesLoop(input.tests.map(call))] : input.tests.map((test, index): WorkflowBlock => test.rows === undefined ? call(test, index) : ({
                 kind: 'loop', id: `${test.id}-rows`, repetition: { kind: 'items',
                     items: { kind: 'literal', value: test.rows.map((_, row) => `row ${row + 1}`) }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
                 body: [call(test, index)],
@@ -94,7 +108,8 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
         }));
     };
     const stopExtra = (stop: SuiteTest['stop']) => ({
-        reason: { code: stop?.code ?? 'command_failed', ...(stop?.message === null ? {} : { message: stop?.message ?? 'The command failed.' }) },
+        reason: { code: stop?.code ?? 'command_failed', ...(stop?.message === null ? {} : { message: stop?.message ?? 'The command failed.' }), ...(stop?.failureCause ? { failureCause: stop.failureCause } : {}) },
+        ...(stop?.execution ? { execution: stop.execution } : {}),
         ...(stop?.stderr === undefined ? {} : { result: { exitCode: 1, stdout: '', stderr: stop.stderr } }),
     });
     add({ id: 'root', parent: null, path: { blockId: '$root', scope: [] }, blockKind: 'root',
@@ -112,6 +127,7 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
         const lifecycle = LIFECYCLE[test.outcome];
         if (lifecycle !== null) {
             const stop = test.outcome === 'not_set_up' ? { at: 'seed', code: 'workflow_not_set_up', message: 'The test setup failed.' }
+                : test.outcome === 'uncertain' ? { at: 'check', code: 'outcome_uncertain', message: 'outcome_uncertain' }
                 : test.outcome === 'failed' ? { at: 'check', code: 'workflow_tests_failed', message: 'One or more tests failed.' } : null;
             const inside = [...scope, { kind: 'workflow', blockId: test.id }];
             add({ id: key, parent, path: { blockId: test.id, scope }, blockKind: 'workflow', lifecycle, seconds: test.seconds ?? 12,
@@ -123,16 +139,26 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
                 add({ id: `${key}-seed`, parent: `${key}-setup`, path: { blockId: 'seed', scope: inside }, blockKind: 'action', lifecycle: setupLifecycle,
                     ...(setupLifecycle === 'failed' ? { extra: stopExtra(test.stop) } : {}) });
                 if (setupLifecycle === 'completed') add({ id: `${key}-check`, parent: key, path: { blockId: 'check', scope: inside }, blockKind: 'action',
-                    lifecycle, ...(test.outcome === 'failed' ? { extra: stopExtra(test.stop) } : {}) });
+                    lifecycle, ...(test.outcome === 'failed' ? { extra: stopExtra(test.stop) }
+                        : test.outcome === 'uncertain' ? { extra: { reason: { code: 'outcome_uncertain', message: 'outcome_uncertain' } } } : {}) });
             }
             clock += (test.seconds ?? 12) * 1000;
         }
-        const settled = test.outcome !== 'running' && test.outcome !== 'waiting';
+        const settled = test.outcome !== 'running' && test.outcome !== 'waiting' && test.outcome !== 'uncertain' && test.outcome !== 'stopped';
         if (settled) memberResults.push({ workflowRef: ref(index), blockId: test.id, ...(row ? { row } : {}),
             outcome: test.outcome === 'not_chosen' ? 'skipped' : test.outcome as WorkflowTestOutcomeV1,
             ...(lifecycle === null ? {} : { invocationId: key }), at: new Date(clock).toISOString() });
     };
-    input.tests.forEach((test, index) => {
+    if (sizes) add({ id: 'browser-sizes', parent: 'root', path: { blockId: 'browser-sizes', scope: [] }, blockKind: 'loop', lifecycle: 'completed' });
+    sizes?.forEach((_, sizeIndex) => {
+        const marker = { kind: 'iteration', blockId: 'browser-sizes', index: sizeIndex } as const;
+        const frame = `browser-sizes-${sizeIndex}`;
+        add({ id: frame, parent: 'browser-sizes', path: { blockId: 'browser-sizes', scope: [marker] }, blockKind: 'loop', lifecycle: 'completed',
+            extra: { frame: { ownerBlockId: 'browser-sizes', source: { kind: 'item', index: String(sizeIndex) } } } });
+        input.tests.forEach((test, index) => addTest({ ...test.rows?.[sizeIndex] ?? test, id: test.id }, index, frame, `test-${test.id}-${sizeIndex}`, [marker],
+            [{ blockId: 'browser-sizes', index: sizeIndex }]));
+    });
+    if (!sizes) input.tests.forEach((test, index) => {
         if (test.rows === undefined) return addTest(test, index, 'root', `test-${test.id}`, []);
         const loop = `${test.id}-rows`;
         add({ id: loop, parent: 'root', path: { blockId: loop, scope: [] }, blockKind: 'loop', lifecycle: 'completed' });
@@ -144,6 +170,7 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
             addTest({ ...row, id: test.id }, index, frame, `test-${test.id}-${rowIndex}`, [marker], [{ blockId: loop, index: rowIndex }]);
         });
     });
+    if (input.atEnd?.entered) add({ id: 'stop-app', parent: 'root', path: { blockId: 'stop-app', scope: [] }, blockKind: 'action', lifecycle: 'outcome_uncertain' });
     const ended = input.state !== 'running';
     return {
         run: createWorkflowRunSummaryFixture({ id: runId, state: input.state, workflowCustodyState: ended ? 'settled' : 'pending',
@@ -152,7 +179,8 @@ export function createWorkflowSuiteRunFixture(input: Readonly<{
             availability: { pause: !ended, cancel: !ended }, createdAt: new Date(START_MS).toISOString(),
             updatedAt: new Date(clock).toISOString(), finishedAt: ended ? new Date(clock).toISOString() : null } as Parameters<typeof createWorkflowRunSummaryFixture>[0]),
         definition,
-        frozenChildren: Object.fromEntries(input.tests.map((test, index) => [ref(index), testDefinition(test.check)])),
+        frozenChildren: Object.fromEntries(input.tests.map((test, index) => [ref(index), testDefinition(test.check,
+            input.atEnd?.of === 'tests' ? [command('sign-out', 'Sign out')] : undefined)])),
         invocations,
         progressById,
         memberResults,

@@ -6,7 +6,7 @@ import * as policyOwner from '@happier-dev/protocol/account/settings/accountSett
 import { DaemonLspQueryRequestSchema, DaemonLspQueryResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { homeSavedSecretFixture, publishHomeSavedSecrets } from '@/settings/secrets/savedSecretCatalog.testkit';
 import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
@@ -84,7 +84,7 @@ function fixture() {
   let revision = 1;
   const publish = (nextProviders = providers, nextSettings = settings) => {
     publishHomeSavedSecrets({ token, secrets: homeSecrets, snapshot: { source: 'network', settings: nextSettings,
-      settingsVersion: revision, loadedAtMs: revision, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [],
+      settingsVersion: revision, loadedAtMs: revision, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [],
       providerConnectionsCatalog: { status: 'ready', revision: revision++, catalog: splitProviderSettingsV1(nextProviders).catalog } } });
   };
   publish();

@@ -2,10 +2,11 @@ import { DaemonBrowserRecordingCancelInputV1Schema, DaemonBrowserRecordingCleanu
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import type { BrowserRecordingCapabilities, BrowserRecordingSessionV1, DaemonBrowserRecordingCancelInputV1, DaemonBrowserRecordingCleanupInputV1, DaemonBrowserRecordingCleanupResultV1, DaemonBrowserRecordingListInputV1, DaemonBrowserRecordingStartInputV1, DaemonBrowserRecordingStartResultV1, DaemonBrowserRecordingStatusInputV1, DaemonBrowserRecordingStopInputV1, DaemonBrowserRecordingStopResultV1, DaemonBrowserRecordingTerminalResultV1 } from '@happier-dev/protocol';
 
-import type { BrowserRecordingOutcomeReasonV1, BrowserRecordingActionChapterV1 } from '@happier-dev/protocol/browser/recording/v1';
+import type { BrowserRecordingOutcomeReasonV1, BrowserWorkflowFilmActionChapterV1 } from '@happier-dev/protocol/browser/recording/v1';
 import type { RecordingStopContext, BrowserRecordingDaemonService } from '../../recording/service';
 import type { RecordingOperationContext } from '../../recording/sessionMediaHost';
 import { deriveSessionBrowserProfileId } from '../profiles/store';
+import { logger } from '@/ui/logger';
 
 export type BrowserRecordingStartContext = Readonly<{
   browserRecordingEnabled: boolean;
@@ -26,10 +27,14 @@ export type RunBrowserFilm = RunFilmFailure | Readonly<{
   recordingId: string;
   mime: string;
   path: string;
-  chapters: readonly BrowserRecordingActionChapterV1[];
+  originMs: number;
+  chapters: readonly BrowserWorkflowFilmActionChapterV1[];
   discard(): Promise<void>;
 }>;
-export type RunBrowserFilmHandle = Readonly<{ finish(): Promise<RunBrowserFilm> }>;
+export type RunBrowserFilmHandle = Readonly<{
+  finish(onSourceStopped?: () => void): Promise<RunBrowserFilm>;
+  discard(): Promise<void>;
+}>;
 
 export type BrowserRecordingRoutes = Readonly<{
   beginRunFilm?(start: DaemonBrowserRecordingStartInputV1, requesterAccountId: string): Promise<RunBrowserFilmHandle>;
@@ -76,19 +81,31 @@ export function createBrowserRecordingRoutes(input: Readonly<{
 
     async beginRunFilm(start, requesterAccountId) {
       const started = await startRecording(start, undefined, requesterAccountId);
-      if (started.status !== 'started') return { finish: async () => captureUnavailable };
+      if (started.status !== 'started') {
+        logger.warn('[recording] Run film start refused', {
+          browserSessionId: start.browserSessionId, viewId: start.viewId, reasonCode: started.reason.code,
+        });
+        return { finish: async () => captureUnavailable, discard: async () => {} };
+      }
       const { recordingId } = started.recording;
-      const finish = async (): Promise<RunBrowserFilm> => {
-        const result = await input.service.stopRecording({ recordingId, automatic: true });
-        if (result.status === 'failed') return { kind: 'unavailable', reason: result.reason };
-        if (result.status === 'unavailable') return captureUnavailable;
-        const recording = input.service.readRetainedCaptureForRequester(recordingId, requesterAccountId);
-        const storage = input.service.getStorageRecording(recordingId);
-        if (!recording || !storage) return captureUnavailable;
-        return { kind: 'captured', recordingId, path: storage.path, mime: recording.mimeType,
-          chapters: recording.actionChapters, discard: () => input.service.discardStorageRecording({ recordingId }) };
+      const finish = async (onSourceStopped?: () => void): Promise<RunBrowserFilm> => {
+        const result = await input.service.stopRecording({ recordingId, automatic: true, onSourceStopped });
+        if (result.status === 'failed' || result.status === 'unavailable') {
+          logger.warn('[recording] Run film stop refused', { recordingId,
+            reasonCode: result.status === 'failed' ? result.reason : result.reason.code });
+          return result.status === 'failed' ? { kind: 'unavailable', reason: result.reason } : captureUnavailable;
+        }
+        const capture = input.service.readRetainedCaptureForRequester(recordingId, requesterAccountId);
+        if (!capture) {
+          logger.warn('[recording] Run film capture unavailable after stop', { recordingId });
+          return captureUnavailable;
+        }
+        return { kind: 'captured', recordingId, path: capture.path, originMs: capture.originMs, mime: capture.recording.mimeType,
+          chapters: capture.chapters, discard: () => input.service.discardStorageRecording({ recordingId }) };
       };
-      return { finish };
+      return { finish, discard: async () => {
+        await input.service.cancelRecording({ recordingId, reason: 'user_discarded' });
+      } };
     },
 
     async stopRecording(rawStopInput, context) {

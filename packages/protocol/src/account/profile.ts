@@ -226,6 +226,8 @@ export const AccountProfileSchema = lazyZodSchema(() => z.pipe(z.looseObject({
   repairCandidates: z.optional(AccountEnvelopeRepairCandidatesV1Schema),
   /** Own Machines waiting for the Account's current content root when this start-up read ran. */
   pendingMachineContentRootIds: z.optional(z.array(z.string())),
+  /** In the same start-up read: the GitHub account 0.2 used by itself, while this Account has no choice of accounts yet. */
+  releasedGithubAccountId: z.optional(z.string()),
   timestamp: z._default(z.optional(z.number().check(z.int(), z.minimum(0))), 0),
   name: z.optional(z.nullable(z.string())),
   firstName: z._default(z.optional(z.nullable(z.string())), null),

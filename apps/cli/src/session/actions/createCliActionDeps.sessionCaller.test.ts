@@ -1,4 +1,5 @@
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
@@ -38,6 +39,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createTerminalRuntimeSwitchHandlerService } from '@/agent/runtime/session/terminal/switchHandler';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -54,7 +56,6 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from '@happier-dev/protocol/actions/actionPolicyActionIds';
 import { createHostApprovalOriginCurrentness } from './approvals/hostOriginCurrentness';
 import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
 import { admitActionAgentStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -62,8 +63,10 @@ import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/a
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ExternalActionMachineRpcExecutionV1Schema, verifyExternalActionMachineRequestV1,
-  verifyExternalActionMachineRpcRequestV1, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import {
+  ExternalActionMachineRpcExecutionV1Schema,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+} from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
   decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
@@ -338,7 +341,7 @@ describe('daemon Account Action Session caller context', () => {
     const requestId = 'profile-proposal';
     const target = { kind: 'machine', machineId: 'caller-machine' } as const;
     const installationId = 'profile-installation';
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0 })).toString('base64url')}.signature`,
       encryption: null };
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
@@ -380,9 +383,8 @@ describe('daemon Account Action Session caller context', () => {
         summary: 'Change the Session Profile', preview, executionOriginV1: resolved.origin });
     };
     const predecessor = createProposal();
-    const predecessorSignature = signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
-      actionId, input, target, privateKey: keys.secretKey });
-    expect(predecessor.executionOriginV1.externalActionInputSignature).toBe(predecessorSignature);
+    expect(verifyExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, input, target,
+      signature: predecessor.executionOriginV1.externalActionInputSignature ?? '', publicKey: keys.publicKey })).toBe(true);
     const current = createProposal({ sessionStateFieldBasis: { v: 1, digest: 'a'.repeat(43) } });
     const verify = (request: ApprovalRequestV2) => check({ origin: request.executionOriginV1, request });
     await expect(verify(predecessor)).resolves.toBe(true);
@@ -541,7 +543,7 @@ describe('daemon Account Action Session caller context', () => {
       authorityReads++;
       return { status: 200, data: { tokens: [] } }; // Original principal revoked after Run admission.
     });
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const minted: unknown[] = [];
     const mint = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
@@ -797,7 +799,7 @@ describe('daemon Account Action Session caller context', () => {
     });
     const fork = outcome === 'signed-fork';
     const actionId = fork ? 'session.fork' : 'session.open';
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'resume-root', binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'resume-home', machineId: 'caller-machine',
@@ -939,7 +941,7 @@ describe('daemon Account Action Session caller context', () => {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-root',
         binding: { ...signer, custodianAccountId: 'owner', accountEncryptionMode: mode, machineId, installationId,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-      const installationKey = tweetnacl.sign.keyPair().secretKey;
+      const installationKey = installationKeyPairFixture().secretKey;
       const launched: unknown[] = [];
       const deps = createCliActionDeps({ ...fixture.params, token, credentials, serverId, serverIdentityId: binding.serverIdentityId,
         serverHttpBaseUrl: resolveServerHttpBaseUrl(), externalActionMachineInstallationId: installationId,
@@ -1821,7 +1823,7 @@ describe('daemon Account Action Session caller context', () => {
       settingsSecretsReadKeys: [], loadedAtMs: 1 });
     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
     const queued: RegisteredSessionStateFieldMutationV1[] = [];
-    let nativePolicy: 'allow' | 'deny' = 'allow';
+    let nativePolicy: RoleWorkspaceWritesV1 = 'allow';
     // Home HTTP and the native/durable effects are the only replaced boundaries.
     // Row opening, demand, scoped publication, source and Role resolution remain real.
     const get = vi.spyOn(axios, 'get').mockImplementation(async input => {

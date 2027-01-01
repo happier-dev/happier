@@ -255,12 +255,18 @@ describe('generated V2 UI installed runtime', () => {
             'utf8',
         );
         const staleLifecycle = createLifecycle();
-        const stale = await staleLifecycle.sync(source.contributions);
-        expect(stale.active).toEqual([]);
-        expect(stale.diagnostics).toEqual([
-            expect.objectContaining({ code: 'static_asset_server_start_failed' }),
-        ]);
-        await staleLifecycle.stop();
+        try {
+            const stale = await staleLifecycle.sync(source.contributions);
+            expect(stale.diagnostics).toEqual([]);
+            expect(stale.active).toHaveLength(1);
+            const { baseUrl } = stale.active[0]!;
+            const response = await fetch(`${baseUrl}/`);
+            expect(response.status).toBe(500);
+            expect(response.headers.get('x-happier-static-asset-error')).toBe('static_asset_server_error');
+            await expect(response.text()).resolves.toBe('');
+        } finally {
+            await staleLifecycle.stop();
+        }
 
         const legacyPlatform = await installGeneratedUiPlugin({ legacyPlatform: 'android' });
         const rejected = await resolveGeneratedLifecycleSource(legacyPlatform.happyHomeDir);

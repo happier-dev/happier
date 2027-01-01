@@ -21,10 +21,14 @@ export type AskUserQuestionChoice = Readonly<{
   picture?: Readonly<{ description: string }>;
 }>;
 
+export type QuestionOwnRow = Readonly<{ choiceIndex: number; row: React.ReactNode }>;
+
 type ChoicesProps = Readonly<{
   questionIndex: number;
   questionLabel: string;
   choices: readonly AskUserQuestionChoice[];
+  /** One of a single answer's choices as a row of its own above the others, where the person does more than choose. */
+  ownRow?: QuestionOwnRow | null;
   multiSelect: boolean;
   selected: ReadonlySet<number>;
   /** The choice the agent recommends, marked beside its label; never chosen for the person. */
@@ -37,11 +41,10 @@ type ChoicesProps = Readonly<{
   replaced?: ReadonlySet<number>;
   canInteract: boolean;
   messageId?: string;
-  /** "Other", the last choice: the person's own words, written under it or where `field` is not given. */
+  /** "Other", the last choice: the person's own words, written where `onWrite` leads. */
   other?: Readonly<{
     selected: boolean;
     description: string;
-    field?: React.ReactNode;
     onChoose(): void;
     /** A press, not an arrow key passing by: the writing place takes the focus. */
     onWrite(): void;
@@ -74,6 +77,10 @@ type ChoiceProps = Readonly<{
   picture?: React.ReactNode;
   /** Two a line, or one where its words or picture need the width. */
   paired?: 'half' | 'whole';
+  /** Its description stands on the label's line. */
+  beside: boolean;
+  /** Takes the question whether this row has room for that. */
+  addRow?(fits: () => boolean): () => void;
   onPress(): void;
   onWrite?(): void;
   onSubmitKey(): boolean;
@@ -91,13 +98,26 @@ type ChoiceProps = Readonly<{
  * choice has focus, so typing in the composer is never read here.
  */
 export function AskUserQuestionChoices(props: ChoicesProps) {
-  const { choices, multiSelect } = props;
+  const { choices, multiSelect, ownRow } = props;
+  const firstIndex = ownRow?.choiceIndex === 0 ? 1 : 0;
+  const [beside, setBeside] = React.useState(false);
+  const rowsThatFit = React.useRef(new Set<() => boolean>()).current;
+  const addRow = React.useCallback((fits: () => boolean) => {
+    rowsThatFit.add(fits);
+    return () => { rowsThatFit.delete(fits); };
+  }, [rowsThatFit]);
+  const place = React.useCallback(() => { setBeside([...rowsThatFit].every(fits => fits())); }, [rowsThatFit]);
   const phone = useDeviceType() === 'phone';
   const paired = !props.paired ? undefined : choices.some((choice) => (phone
     ? choice.picture !== undefined || choice.description !== '' || choice.label.length > 24
     : choice.label.length > 56 || choice.description.length > 90)) ? 'whole' as const : 'half' as const;
+  // What a choice means stands beside it where every choice of the question has room for that on its one line,
+  // else below each of them, as on a phone (lab story 5 and story 6).
+  const plain = !phone && !paired && !props.prominent;
   const tiled = props.renderPicture !== undefined && choices.some((choice) => choice.picture !== undefined);
-  const rendered = choices.map((choice, choiceIndex) => (
+  const measured = plain && !tiled;
+  React.useLayoutEffect(() => { if (measured) place(); }, [measured, place, choices, props.recommendedIndex, props.other?.description]);
+  const rendered = choices.flatMap((choice, choiceIndex) => choiceIndex === ownRow?.choiceIndex ? [] : [
     <AskUserQuestionChoiceRow
       key={choiceIndex}
       accessibilityRole={multiSelect ? 'checkbox' : 'radio'}
@@ -116,11 +136,13 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       tiled={tiled}
       picture={choice.picture ? props.renderPicture?.(choiceIndex) : undefined}
       paired={paired}
+      beside={measured && beside}
+      addRow={measured ? addRow : undefined}
       onPress={() => props.onToggle(choiceIndex)}
       onSubmitKey={props.onSubmitKey}
-      focusRef={choiceIndex === 0 ? props.firstChoiceRef : undefined}
-    />
-  ));
+      focusRef={choiceIndex === firstIndex ? props.firstChoiceRef : undefined}
+    />,
+  ]);
   const { other } = props;
   if (other) {
     rendered.push(
@@ -139,24 +161,27 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
         replaced={false}
         canInteract={props.canInteract}
         tiled={false}
+        beside={measured && beside}
+        addRow={measured ? addRow : undefined}
         onPress={other.onChoose}
         onWrite={other.onWrite}
         onSubmitKey={props.onSubmitKey}
       />,
     );
-    if (other.field) rendered.push(<View key="other-field" style={styles.otherField}>{other.field}</View>);
   }
   if (paired && multiSelect) return <View style={styles.pairs}>{rendered}</View>;
-  if (multiSelect) return tiled || props.prominent ? <View style={[tiled ? styles.tiles : null, props.prominent && styles.cards]}>{rendered}</View> : <View>{rendered}</View>;
-  return (
+  if (multiSelect) return tiled || props.prominent ? <View style={[tiled ? styles.tiles : null, props.prominent && styles.cards]}>{rendered}</View> : <View onLayout={measured ? place : undefined}>{rendered}</View>;
+  return <>
+    {ownRow?.row}
     <HappierItemGroupBehavior
       accessibilityRole="radiogroup"
       accessibilityLabel={props.questionLabel}
-      selectableItemCount={choices.length + (other ? 1 : 0)}
+      selectableItemCount={rendered.length}
       renderContent={(projected) => (
         <View
           role="radiogroup"
           accessibilityLabel={props.questionLabel}
+          onLayout={measured ? place : undefined}
           style={paired ? styles.pairs : [tiled ? styles.tiles : null, props.prominent && styles.cards]}
         >
           {projected}
@@ -165,7 +190,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
     >
       {rendered}
     </HappierItemGroupBehavior>
-  );
+  </>;
 }
 
 function AskUserQuestionChoiceRow(props: ChoiceProps) {
@@ -192,6 +217,15 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
   // A choice stands on the card itself, without a box of its own.
   const bare = !prominent && !paired && !props.tiled;
   const tiled = props.tiled && !paired;
+  const beside = bare && props.beside;
+  const contentRef = React.useRef<View>(null);
+  const labelRef = React.useRef<View>(null);
+  const descriptionRef = React.useRef<View>(null);
+  const { addRow } = props;
+  React.useLayoutEffect(() => addRow?.(() => {
+    const [content, label, description] = [contentRef, labelRef, descriptionRef].map(ref => readWidth(ref.current));
+    return !descriptionRef.current || content! > 0 && label! + BESIDE_GAP + description! <= content!;
+  }), [addRow]);
   const dimmed = !props.canInteract && !(props.recorded && selected);
   const control = (
     <HappierPressable
@@ -221,7 +255,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
         styles.optionButton,
         tiled && styles.optionButtonInTile,
         bare && styles.bare,
-        bare && !props.choice.description && styles.bareLabelOnly,
+        beside ? styles.bareBeside : bare && !props.choice.description && styles.bareLabelOnly,
         bare && props.choiceIndex === 'other' && styles.bareOther,
         bare && props.canInteract && (hovered || pressed) && styles.bareActive,
         prominent && !tiled && styles.card,
@@ -253,8 +287,8 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           ]}
         />
       )}
-      <View style={styles.optionContent}>
-        <View style={styles.optionLabelRow}>
+      <View ref={contentRef} style={[styles.optionContent, beside && styles.contentBeside]}>
+        <View ref={labelRef} style={[styles.optionLabelRow, bare && styles.asWideAsItsWords]}>
           <ToolFindText
             messageId={props.choiceIndex === 'other' ? undefined : props.messageId}
             blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-label`}
@@ -271,12 +305,14 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           ) : null}
         </View>
         {props.choice.description ? (
-          <ToolFindText
-            messageId={props.choiceIndex === 'other' ? undefined : props.messageId}
-            blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-description`}
-            text={props.choice.description}
-            style={styles.optionDescription}
-          />
+          <View ref={descriptionRef} style={bare && styles.asWideAsItsWords}>
+            <ToolFindText
+              messageId={props.choiceIndex === 'other' ? undefined : props.messageId}
+              blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-description`}
+              text={props.choice.description}
+              style={styles.optionDescription}
+            />
+          </View>
         ) : null}
       </View>
       {paired ? props.multiSelect
@@ -300,6 +336,14 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
       {control}
     </View>
   );
+}
+
+const BESIDE_GAP = 10;
+
+/** Read in the commit itself, so the choices never show one way and then the other. */
+function readWidth(node: View | null): number {
+  const element = node as unknown as { getBoundingClientRect?: () => { width: number } } | null;
+  return Math.ceil(element?.getBoundingClientRect?.().width ?? 0);
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -390,13 +434,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s8,
     marginHorizontal: -theme.space.s8,
   },
+  // Lab `.dk .bc .opt`: one line each, 36 tall.
+  bareBeside: { paddingVertical: theme.space.s8, minHeight: 36 },
+  contentBeside: { flexDirection: 'row', alignItems: 'baseline', columnGap: BESIDE_GAP },
+  asWideAsItsWords: { alignSelf: 'flex-start', flexShrink: 0, maxWidth: '100%' },
   bareLabelOnly: { paddingVertical: theme.space.s12 },
   // Under choices with pictures it takes a line of its own.
   bareOther: { flexGrow: 1 },
   bareActive: { backgroundColor: theme.colors.surface.pressedOverlay },
   bareLabel: { ...Typography.variant('label', 'medium') },
-  // On the words' edge of the choice it belongs to.
-  otherField: { width: '100%', paddingLeft: 30, paddingTop: theme.space.s4, paddingBottom: theme.space.s8 },
   optionButtonInTile: {
     borderWidth: 0,
     borderRadius: 0,

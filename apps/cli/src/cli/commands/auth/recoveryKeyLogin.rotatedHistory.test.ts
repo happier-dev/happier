@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -142,7 +143,7 @@ async function recoveryHome() {
     const binding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
       accountMlDsa65Pk: Buffer.from(accountMlDsa65PublicKey).toString('base64url'),
       payload: { v: 1, homeId, accountId, machineId, installationId: installation.installationId,
-        installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation) } });
+        installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation), installationXWingPk: await readInstallationXWingPublicKey(installation) } });
     expect(await recordPairedInstallationBinding({ binding, token, homeServerIdentityId: homeId, accountMlDsa65PublicKey })).toBe(true);
   };
 
@@ -288,10 +289,17 @@ describe('recovery-key sign-in after two recovery-key replacements', () => {
       expect(await f.machineKeyTag(machineId!)).toBe(0);
       // The device that approved this Machine signed its installation with the key the replacement retired.
       await f.keepApproverBinding(machineId, (await f.reopen(dir)).credentials.token, f.account.original);
+      const pinnedSigner = async () => await (await import('@/daemon/machineIdentity/pairedInstallationBinding'))
+        .readPairedAccountSigningKey({ machineId, accountId, homeId });
+      const signerOf = async (secret: Uint8Array) =>
+        Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret))).toString('base64url');
+      expect(await pinnedSigner()).toBe(await signerOf(f.account.original));
 
       f.home.state.phase = 'replaced';
       // Only the sign-in's own history read: its original content key already opens the Machine.
       expect(await f.login(dir, f.currentKey, ['--force', '--keep-machine-id'])).toEqual({ exitCode: 0, error: null, historyReads: 1 });
+      // A new recovery key signs this computer out. Signing in again is what replaces the signer it trusts.
+      expect(await pinnedSigner()).toBe(await signerOf(f.account.current));
 
       const currentPin = computeContentPublicKeyFingerprint(Buffer.from(f.account.currentness.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
       expect(f.home.state.machines.get(machineId)?.contentPublicKeyFingerprint).toBe(currentPin);

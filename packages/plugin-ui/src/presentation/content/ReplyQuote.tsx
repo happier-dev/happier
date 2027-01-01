@@ -53,6 +53,8 @@ export type HappierReplyQuoteProps = Readonly<{
    * whole words, for something made from what several people said (a task from selected messages).
    */
   form?: 'reply' | 'passage' | 'full';
+  /** `full` only: in the passage's filled box, cut after three lines, for an answer that points to an earlier one. */
+  boxed?: boolean;
   /** `full` only: the words rendered by the host's own Markdown owner; plain text without it. */
   words?: ReactNode;
   /** `full` only: one control at the quote's end, such as leaving it out. */
@@ -66,7 +68,8 @@ export type HappierReplyQuoteProps = Readonly<{
 export function HappierReplyQuote(props: HappierReplyQuoteProps): ReactElement {
   const { Text, colors, source } = props;
   const space = props.space ?? HAPPIER_SPACE_STEPS;
-  const boxed = props.form === 'passage';
+  const boxedFull = props.form === 'full' && props.boxed === true;
+  const boxed = props.form === 'passage' || boxedFull;
   // A reply's quote is a rule beside the words; a passage is the words themselves, set in a filled box.
   const frame = boxed
     ? { borderRadius: props.radius ?? HAPPIER_RADIUS_V1.lg, backgroundColor: colors.passage,
@@ -74,13 +77,13 @@ export function HappierReplyQuote(props: HappierReplyQuoteProps): ReactElement {
       gap: space.s2, minWidth: 0 }
     : { borderLeftWidth: 2, borderLeftColor: colors.border,
       paddingHorizontal: space.s8, paddingVertical: space.s2, gap: space.s2, minWidth: 0 };
-  const passage = boxed && source.state === 'available';
+  const passage = props.form === 'passage' && source.state === 'available';
   const full = props.form === 'full' && source.state === 'available';
-  const content = full ? <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.s8, minWidth: 0 }}>
+  const content = full ? <View style={{ flexDirection: 'row', alignItems: boxedFull ? 'center' : 'flex-start', gap: space.s8, minWidth: 0 }}>
     {props.leading}
     <View style={{ flex: 1, minWidth: 0, gap: space.s2 }}>
       <Text role="author" color={colors.text} numberOfLines={1}>{source.label}</Text>
-      {props.words ?? <Text role="words" color={colors.text} testID={props.testID ? `${props.testID}.text` : undefined}>{source.text}</Text>}
+      {props.words ?? <Text role="words" color={colors.text} numberOfLines={boxedFull ? 3 : undefined} testID={props.testID ? `${props.testID}.text` : undefined}>{source.text}</Text>}
       {source.detail ? <Text role="detail" color={colors.secondaryText}>{source.detail}</Text> : null}
     </View>
     {props.trailing}

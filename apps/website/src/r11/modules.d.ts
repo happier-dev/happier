@@ -12,6 +12,22 @@ declare module '*.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export const MARKS: Record<string, any>;
     export const TOTAL: number;
+    /** /studies (scenes/studies): the chapters by group, every study, and the parts the page is filled with. */
+    export const MANY: Record<string, string>;
+    export const SECOND: Record<string, string>;
+    export const YOU: Record<string, string>;
+    export const ONE: Record<string, string>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const LIBRARY: any[][];
+    export const untested: string;
+    export function overview(groups: [string, string[][]][]): string;
+    export function shelf(library: unknown[][], questions: Record<string, [string, string]>, take: (id: string) => string): string;
+    export function tips(id: string): string;
+    export function choices(id: string): string;
+    export function take(id: string): string;
+    export const sprite: string;
+    export function share(count: number): string;
+    export function hall(library: unknown[][], questions: Record<string, [string, string]>): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export const castReady: Promise<any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -116,7 +132,10 @@ declare module '*.js' {
     export function homeTreeHTML(): string;
     // home/html.js and home/mount.js: Home's scenes, prerendered, then started when they come near.
     export function scenesHTML(): string;
+    export function stampsHTML(): string;
     export function mountScenes(root?: ParentNode): void;
+    // engines/stamp-planet.js: Happier's planet as printed dots, [x, y, size, colour].
+    export function planetDots(r?: number, pitch?: number): [number, number, number, string][];
     export function draw(section: Element, html: (words: { id: string; more: string }) => string): void;
     // A live scene (home/scenes, scenes/<page>): its settled markup, and what moves it in its section.
     export const html: string;

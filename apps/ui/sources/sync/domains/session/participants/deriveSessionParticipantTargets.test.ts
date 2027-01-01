@@ -861,6 +861,32 @@ describe('deriveSessionParticipantTargets', () => {
         expect(targets.some((t) => t.recipient.kind === 'agent_team_broadcast' && t.recipient.teamId === 'probe')).toBe(true);
     });
 
+    it.each([
+        ['working', {}, true],
+        ['stopped', { active: false, metadata: { flavor: 'claude', path: '/repo', host: 'machine', sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 1 } } }, false],
+        ['out of reach', { active: false, activeAt: 1, presence: 1 }, false],
+    ] as const)('offers a team broadcast only while its Session can still take it (%s)', (_name, state, offered) => {
+        const targets = deriveSessionParticipantTargets({
+            session: createSessionFixture({
+                active: true,
+                activeAt: Date.now(),
+                presence: 'online',
+                thinking: true,
+                metadata: { flavor: 'claude', path: '/repo', host: 'machine' },
+                ...state,
+            }),
+            messages: [createToolMessage({
+                id: 't1',
+                name: 'TeamCreate',
+                state: 'completed',
+                input: { team_name: 'probe' },
+                result: { ok: true },
+            })],
+        });
+
+        expect(targets.some((target) => target.recipient.kind === 'agent_team_broadcast')).toBe(offered);
+    });
+
     it('keeps the existing claude team broadcast when a later AgentTeamCreate attempt fails', () => {
         const messages: Message[] = [
             createToolMessage({

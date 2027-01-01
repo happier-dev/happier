@@ -8,9 +8,11 @@ import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTE
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from './normalizeActionExecuteResult';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { LOCAL_SERVICES_PRESENTATION } from '@/cli/actions/localServicesPresentation';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance/accounts';
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 
 it('prints the automatic rollback refusal beside the original migration failure', () => {
   const errorCode = 'deployment_migration_failed';
@@ -38,6 +40,18 @@ it('carries the API token refusal from the Home to the terminal', () => {
     errorCode: 'present_user_required',
     errorMessage: refusal.error,
   });
+});
+
+it('renders the unchecked deployment address recovery for a terminal and an agent Action result', () => {
+  const refusal = { ok: false as const, errorCode: 'deployment_access_denied', error: 'deployment_access_denied',
+    details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } };
+  const failure = normalizeActionExecuteResult(refusal);
+  const sentence = "This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.";
+  expect(failure).toMatchObject({ ok: false, errorMessage: sentence });
+  if (failure.ok) throw new Error('Expected a refusal');
+  expect(formatCliActionFailureText(undefined, failure)).toContain(sentence);
+  expect(projectCliActionFailure(failure)).toMatchObject({ code: 'deployment_access_denied', message: sentence,
+    details: refusal.details });
 });
 
 it('renders a reviewed Duplicate’s exact database recovery and provider page', () => {
@@ -332,6 +346,12 @@ describe('CLI Action failure presentation', () => {
     expect(unexpected).toBe(false);
     expect(failure.errorCode).toBe('invalid_arguments');
     expect(failure.failureCause?.errorCode ?? null).toBeNull();
+  });
+
+  it('says that the Account settings could not be read instead of a general failure', () => {
+    expect(normalizeCliActionThrownError(new AccountSettingsContentInvalidError(new Error('PRIVATE')))).toEqual({
+      failure: { errorCode: 'ACCOUNT_SETTINGS_CONTENT_INVALID', errorMessage: 'Account settings content is invalid.' }, unexpected: false,
+    });
   });
 
   it('keeps parser-like runtime prose out of structured Action failures', () => {

@@ -39,6 +39,7 @@ function admitted(bytes = docx, provider = 'collabora', server = destination) {
     const replaceFile = vi.fn();
     const checkout = vi.fn(async () => ({ readFiles: async () => [bytes], replaceFile }));
     const update = vi.fn();
+    const warn = vi.fn();
     const connectedAccount = { account: selection, state: 'connected', connectedAccountBases: [server],
         connectedAccountOrigins: [URL.canParse(server) ? new URL(server).origin : 'https://code.test'], displayName: title } as const;
     const listAccounts = vi.fn<PluginInvocationContext['services']['connectedAccounts']['listAccounts']>();
@@ -50,12 +51,13 @@ function admitted(bytes = docx, provider = 'collabora', server = destination) {
         chosenMachine: { machineId: 'machine', installationId: 'owner-installation' },
         operation: { accept, documentListener: { isRequesterCurrent: async () => true, publish }, update },
         services: {
+            logger: { warn },
             connectedAccounts: { listAccounts },
             worktreeEnvironment: { admitCheckout: checkout },
             fs: { getPluginDataDirectory: async () => '/unused-office-stage' },
         },
     } as unknown as PluginInvocationContext; // Only the real Open handler's OS and connected-account boundaries are supplied.
-    return { input, context, checkout, accept, publish, replaceFile, update, listAccounts, connectedAccount };
+    return { input, context, checkout, accept, publish, replaceFile, update, warn, listAccounts, connectedAccount };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -105,6 +107,18 @@ it('refuses a failed connection with the unchanged edition before publishing a r
     expect(publish).not.toHaveBeenCalled();
     expect(accept).not.toHaveBeenCalled();
     expect(replaceFile).not.toHaveBeenCalled();
+});
+
+it.each([
+    [{ rpcErrorCode: 'public_preview_disabled' }, 'public_preview_disabled'],
+    [{ code: 'https://private-route.test/' }, 'Error'],
+])('logs only the reason code when the route owner refuses with %o', async (fields, reason) => {
+    const { input, context, publish, warn } = admitted();
+    vi.stubGlobal('fetch', async () => new Response(discovery()));
+    publish.mockRejectedValue(Object.assign(new Error('no route at https://private-route.test/'), fields));
+    await expect(openOfficeDocument(input, context)).rejects.toMatchObject({ code: 'office_editor_document_route_unavailable' });
+    expect(warn.mock.calls.map(([, logged]) => logged)).toEqual([{ reason }]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-route');
 });
 
 it('keeps the existing file admission refusal for a guest and never opens a route', async () => {

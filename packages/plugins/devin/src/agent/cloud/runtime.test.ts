@@ -416,7 +416,7 @@ it.each([
         setState({ status: 'suspended', status_detail: detail });
         const reading = await read();
         expect(reading).toMatchObject({ terminalTurn: { kind: 'turn-failed', turnId: 'first', diagnostic: { message } } });
-        expect(JSON.stringify('events' in reading ? reading.events : null)).toContain(`Devin reported ${detail}`);
+        expect(reading).toMatchObject({ events: detail === 'error' ? [] : [{ text: message }] });
         expect(refreshRuntimeAuth).not.toHaveBeenCalled();
     } finally { await session.dispose(); }
 });
@@ -645,6 +645,10 @@ it('says that a message was refused when Devin answers with an error of the requ
 it('lets the person answer in Happier once Devin has replied and waits for them', async () => {
     const signal = new AbortController().signal;
     let detail = 'working';
+    let acusConsumed = 0;
+    const firstPr = 'https://github.com/fixture/project/pull/42';
+    const secondPr = 'https://github.com/fixture/project/pull/43';
+    const pullRequests: Array<{ pr_url: string; pr_state: string }> = [];
     const history: Array<Record<string, string | number>> = [];
     const posts: string[] = [];
     const json = (url: string, body: unknown) => ({ status: 200, headers: {}, finalUrl: url, body: new TextEncoder().encode(JSON.stringify(body)) });
@@ -657,7 +661,7 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
     const request: HttpService['request'] = async (input) => {
         const url = new URL(input.url);
         const state = { session_id: 'devin-retained', org_id: 'org', status: 'running', status_detail: detail,
-            url: 'https://app.devin.ai/sessions/devin-retained', acus_consumed: 0, pull_requests: [] };
+            url: 'https://app.devin.ai/sessions/devin-retained', acus_consumed: acusConsumed, pull_requests: pullRequests };
         if (input.method === 'POST') {
             const body = JSON.parse(new TextDecoder().decode(input.body));
             posts.push(body.prompt ?? body.message);
@@ -699,9 +703,12 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         await send('first', 'Which branch?');
         expect((await read()).ended).toBeNull();
         say('devin', 'main');
+        acusConsumed = 1;
+        pullRequests.push({ pr_url: firstPr, pr_state: 'open' });
         detail = 'waiting_for_user';
         const answered = await read();
         expect(answered.ended).toBe('first');
+        expect(answered.text).toContain(firstPr);
         expect(answered.text).not.toContain('Open Devin to respond');
 
         // The previous wait is still reported until Devin picks the next message up.
@@ -711,11 +718,11 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         expect(pending.ended).toBeNull();
         expect(pending.text).not.toContain('Open Devin to respond');
         say('devin', 'v1');
+        acusConsumed = 2.5;
+        pullRequests.push({ pr_url: secondPr, pr_state: 'open' });
         const next = await read();
         expect(next.ended).toBe('second');
-        // Both prompts already stand in the transcript as the person's own messages.
-        expect(next.text).not.toContain('Which branch?');
-        expect(next.text).not.toContain('And the tag?');
+        expect(next.text.split('\n')).toEqual(['main', 'v1', `<${firstPr}>`, `<${secondPr}>`]);
 
         // Only Devin itself takes an approval, so that turn stays open.
         await send('third', 'Push it');
@@ -723,7 +730,7 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         detail = 'waiting_for_approval';
         const approval = await read();
         expect(approval.ended).toBeNull();
-        expect(approval.text).toContain('Open Devin to respond');
+        expect(approval.text.split('\n')).toContain('Devin is waiting for approval. Open Devin to respond.');
 
         // After a restart the Session is opened again, and Devin still repeats every earlier message.
         say('user', 'Typed while closed', 'webapp');

@@ -1,9 +1,10 @@
 import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import type { SessionSummary } from '@happier-dev/protocol/sessions/control/contract';
+import { type ExecutionRunGetResponse, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { VoiceVisualRunWatchResult } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
+import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { Modal } from '@/modal';
@@ -25,6 +26,7 @@ export type WatchedRun = Readonly<{
     sessionId: string | null;
     workspace?: Readonly<{ machineId: string; cwd?: string }>;
     runId: string;
+    title?: string;
 }>;
 
 /** One Run has one watch, whether its button or a spoken request started it. */
@@ -46,8 +48,11 @@ function watchedSessionAddress(scope: ServerAccountScope, sessionId: string): Se
 }
 
 export function startRunWatch(watch: RunWatch, run: WatchedRun): void {
-    watch.start(voiceRunWatchKey(run), operation => waitForWatchedRun(run, operation),
-        run.sessionId === null ? undefined : { address: watchedSessionAddress(run.scope, run.sessionId), runId: run.runId });
+    watch.start(voiceRunWatchKey(run), operation => waitForWatchedRun(run, operation), {
+        runId: run.runId,
+        runTitle: run.title?.trim() || undefined,
+        ...(run.sessionId === null ? {} : { address: watchedSessionAddress(run.scope, run.sessionId) }),
+    });
 }
 
 /** Voice names a Session by its id, so it is looked up first; a code says why there is nothing to watch. */
@@ -60,15 +65,49 @@ export async function startNamedSessionWatch(watch: RunWatch, scope: ServerAccou
     return null;
 }
 
-/** The idle wait decides when the Session has finished; its last turn says how. After an hour the wait ends as unavailable. */
+function waitForPushedSessionSettlement(sessionId: string, latestTurnId: string | null, signal: AbortSignal): Promise<boolean> {
+    return new Promise(resolve => {
+        let settled = false;
+        let unsubscribe = () => {};
+        const finish = (value: boolean) => {
+            if (settled) return;
+            settled = true;
+            unsubscribe();
+            signal.removeEventListener('abort', onAbort);
+            resolve(value);
+        };
+        const check = () => {
+            const session = storage.getState().sessions[sessionId];
+            if (session && (!session.active || (session.latestTurnId ?? null) !== latestTurnId)) finish(true);
+        };
+        const onAbort = () => finish(false);
+        unsubscribe = storage.subscribe(check, { sessions: [sessionId] });
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+        else check();
+    });
+}
+
+/** The idle wait decides when the Session has finished. A pending helper answer settles from the pushed Session projection. */
 async function waitForWatchedSession(scope: ServerAccountScope, sessionId: string, signal: AbortSignal): Promise<VoiceVisualRunWatchResult> {
-    const waited = await execute('session.wait.idle', { sessionId, timeoutSeconds: 3600 }, presentUser(scope, signal));
-    if (!waited.ok) return { status: 'unavailable', code: waited.errorCode, cause: waited };
-    const ended = await execute('session.status.get', { sessionId }, presentUser(scope, signal));
-    if (!ended.ok) return { status: 'unavailable', code: ended.errorCode, cause: ended };
-    const { session } = ended.result as Readonly<{ session: SessionSummary }>;
-    const turn = session.latestTurnStatus;
-    return { status: 'finished', runStatus: turn === 'failed' || turn === 'cancelled' ? turn : 'succeeded' };
+    let sawThisRequest = false;
+    for (;;) {
+        const waited = await execute('session.wait.idle', { sessionId, timeoutSeconds: 3600 }, presentUser(scope, signal));
+        if (!waited.ok) return { status: 'unavailable', code: waited.errorCode, cause: waited };
+        const ended = await execute('session.status.get', { sessionId }, presentUser(scope, signal));
+        if (!ended.ok) return { status: 'unavailable', code: ended.errorCode, cause: ended };
+        const observed = SessionStatusResultSchema.safeParse(ended.result);
+        if (!observed.success) return { status: 'unavailable', code: 'session_status_result_invalid' };
+        const { session } = observed.data;
+        const helpersOut = session.latestTurnHelpersOut;
+        if (!session.active || (helpersOut !== 'this_request' && !(sawThisRequest && helpersOut === 'other_requests'))) {
+            const turn = session.latestTurnStatus;
+            return { status: 'finished', runStatus: turn === 'failed' || turn === 'cancelled' ? turn : 'succeeded' };
+        }
+        if (helpersOut === 'this_request') sawThisRequest = true;
+        const settled = await waitForPushedSessionSettlement(sessionId, session.latestTurnId ?? null, signal);
+        if (!settled) return { status: 'unavailable', code: 'cancelled' };
+    }
 }
 
 /** Voice names a Run by its id, so it is looked up first; a code says why there is nothing to watch. */
@@ -78,7 +117,8 @@ export async function startNamedRunWatch(
     const found = await execute('execution.run.get', { sessionId: run.sessionId, runId: run.runId }, presentUser(run.scope, signal));
     if (!found.ok) return found.errorCode;
     if (signal?.aborted) return 'cancelled';
-    startRunWatch(watch, run);
+    const { run: admitted } = found.result as ExecutionRunGetResponse;
+    startRunWatch(watch, { ...run, title: resolveExecutionRunTitle(admitted) });
     return null;
 }
 

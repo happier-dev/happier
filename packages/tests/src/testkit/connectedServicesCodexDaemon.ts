@@ -7,6 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { upsertEncryptedAccountSettingsV2 } from './accountSettings';
 import { createTestAuth, type TestAuth } from './auth';
 import { seedCliAuthForTestAccount } from './cliAuth';
 import { writeFakeCodexAppServerScript } from './codexAppServerRemoteHarness';
@@ -30,7 +31,7 @@ export type FakeTokenServerRequest = Readonly<{
 }>;
 
 export async function startFakeTokenServer(params: Readonly<{
-  respond: (request: FakeTokenServerRequest) => Readonly<{ status: number; body: unknown }>;
+  respond: (request: FakeTokenServerRequest) => Readonly<{ status: number; body: unknown }> | Promise<Readonly<{ status: number; body: unknown }>>;
 }>): Promise<Readonly<{
   tokenUrl: string;
   requests: () => readonly FakeTokenServerRequest[];
@@ -43,14 +44,18 @@ export async function startFakeTokenServer(params: Readonly<{
     req.on('data', (chunk) => {
       body += chunk;
     });
-    req.on('end', () => {
+    req.on('end', async () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const request = { path: url.pathname, method: req.method ?? 'GET', body };
       requests.push(request);
-      const response = params.respond(request);
-      res.statusCode = response.status;
-      res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify(response.body));
+      try {
+        const response = await params.respond(request);
+        res.statusCode = response.status;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(response.body));
+      } catch (error) {
+        res.destroy(error instanceof Error ? error : undefined);
+      }
     });
   });
 
@@ -97,6 +102,7 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
   idToken: string | null;
   expiresAt: number;
   authMode?: 'legacy' | 'dataKey';
+  accountSettings?: Parameters<typeof upsertEncryptedAccountSettingsV2>[0]['settings'];
   serverExtraEnv?: NodeJS.ProcessEnv;
   daemonExtraEnv?: Readonly<Record<string, string>>;
   requireMachineControlReady?: boolean;
@@ -130,6 +136,11 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     mode: authMode,
   });
   const { serverId, machineId } = seeded;
+  if (params.accountSettings) {
+    await upsertEncryptedAccountSettingsV2({
+      baseUrl: serverBaseUrl, token: auth.token, secret, settings: params.accountSettings,
+    });
+  }
 
   writeTestManifestForServer({
     testDir: params.testDir,
@@ -218,7 +229,9 @@ export async function spawnConnectedCodexSession(
   opts: Readonly<{
     groupId?: string;
     profileId?: string;
-    refusedAccessTokens?: readonly string[];
+    managerSessionId?: string;
+    refusedAccessTokens?: Parameters<typeof writeFakeCodexAppServerScript>[0]['refusedAccessTokens'];
+    persistThreadRollouts?: boolean;
     chatgptTurnUrl?: string;
     environmentVariables?: NodeJS.ProcessEnv;
   }> = {},
@@ -230,6 +243,7 @@ export async function spawnConnectedCodexSession(
     requestLogPath: join(dir, 'requests.jsonl'),
     ...(opts.refusedAccessTokens ? { refusedAccessTokens: opts.refusedAccessTokens } : {}),
     chatgptTurnUrl: opts.chatgptTurnUrl,
+    persistThreadRollouts: opts.persistThreadRollouts,
   });
   return await daemonControlPostJson<{ success?: boolean; sessionId?: string; error?: string; errorCode?: string }>({
     port: fixture.daemonPort,
@@ -240,6 +254,7 @@ export async function spawnConnectedCodexSession(
       agent: 'codex',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       sessionId,
+      ...(opts.managerSessionId ? { manager: { sessionId: opts.managerSessionId } } : {}),
       terminal: { mode: 'plain' },
       codexBackendMode: 'appServer',
       modelId: 'gpt-5.4',

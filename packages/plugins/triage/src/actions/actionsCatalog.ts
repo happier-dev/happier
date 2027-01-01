@@ -1,5 +1,7 @@
+import { readSessionStartCheckoutChoiceV1, UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 } from '@happier-dev/plugin-sdk/protocol';
+import { AgentTargetKeyV2Schema } from '@happier-dev/plugin-sdk/agents';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { prepareTriageActionDefaultsV1 } from './actionDefaults.js';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, type TriageSessionHandoffChoicesV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -31,6 +33,11 @@ import { createTriageAccountKvCatalogStore } from '../settings/accountKvCatalogS
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { readTriageEntrySessionStartTargetV1 } from '../sessions/entryStartChoices.js';
 import { resolveTriageCallerSources } from './callerSource.js';
+import { createTriageConfiguredActionExecutor } from './configuredActionHost.js';
+import { readTriageActionProfileV1, resolveTriageActionPlacementFromRegistryV1 } from '../sessions/actionResolution.js';
+import { createTriageActionCheckoutReadsV1, readTriageActionExecutionPlacementV1, readTriageActionLaunchDirectoryV1, resolveTriageActionCheckoutV1 } from '../sessions/actionLaunch.js';
+import { readTriageInvestigationAgentV1 } from '../sessions/agentTarget.js';
+import { readTriageProjectRegistryV1 } from '../sessions/projectCandidates.js';
 
 /**
  * The two portable Account Actions for the mounted editor's
@@ -61,6 +68,7 @@ function projectActions(
         appliesTo: [...action.appliesTo],
         profileId: action.profileId,
         workspaceMode: action.workspaceMode,
+        ...(action.takesTask === undefined ? {} : { takesTask: action.takesTask }),
         ...(action.unavailable === undefined ? {} : { unavailable: { ...action.unavailable } }),
         target: action.target.kind === 'reviewStart'
             ? {
@@ -104,7 +112,8 @@ export async function readTriageActionsForSurface(
         // newer writer instead of offering the seed as a replacement for it.
         availability: read.kind === 'unreadable' ? 'unavailable' : read.kind,
         actions: projectActions(read.value.actions),
-        ...(input.button && read.shippedFix ? { shippedFix: true as const } : {}),
+        ...(read.value.taskDefaults === undefined ? {} : { taskDefaults: read.value.taskDefaults }),
+        ...(read.shippedFix ? { shippedFix: true as const } : {}),
         // Carried to the caller unread. It is what makes the NEXT write a
         // statement about the catalogue this reader is looking at, rather than
         // about whatever the record held a moment before that write.
@@ -114,6 +123,7 @@ export async function readTriageActionsForSurface(
 
 function commandFrom(input: Exclude<TriageAdministerActionInputV1, { kind: 'saveDefaults' }>): TriageActionCommandV1 {
     const expectedRevision = input.expectedRevision;
+    if (input.kind === 'taskDefaults') return { kind: 'taskDefaults', expectedRevision, taskDefaults: input.taskDefaults };
     if (input.kind === 'reset') return { kind: 'reset', expectedRevision };
     if (input.kind === 'delete') {
         return { kind: 'delete', actionId: input.actionId, expectedRevision };
@@ -127,6 +137,7 @@ function commandFrom(input: Exclude<TriageAdministerActionInputV1, { kind: 'save
         appliesTo: [...input.appliesTo],
         profileId: input.profileId,
         workspaceMode: input.workspaceMode,
+        ...(input.takesTask === undefined ? {} : { takesTask: input.takesTask }),
         target: input.target.kind === 'reviewStart'
             ? {
                 kind: 'reviewStart' as const,
@@ -175,6 +186,7 @@ export async function administerTriageAction(
         v: 1,
         status: 'applied',
         actions: projectActions(result.value.actions),
+        ...(result.value.taskDefaults === undefined ? {} : { taskDefaults: result.value.taskDefaults }),
         revision: result.revision,
     };
 }
@@ -190,6 +202,87 @@ async function readContributedDeclarations(context: TriageDataActionContext): Pr
         return readTriageContributedActionDeclarationsV1(snapshot.contributions);
     } finally {
         observation.dispose();
+    }
+}
+
+async function readAssignmentFixChoices(
+    actions: readonly TriageActionV1[],
+    repositories: NonNullable<Extract<TriageReadActionsActionInputV1, { projection: 'sessionHandoff' }>['assignmentRepositories']>,
+    context: TriageDataActionContext,
+): Promise<NonNullable<Extract<TriageSessionHandoffChoicesV1, { kind: 'choices' }>['assignment']>> {
+    const fix = planTriageOfferedActionsV1(actions, 'issue').find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
+    const start = fix && applyTriageActionLaunchModeV1(fix, 'start');
+    if (!start) return { placements: [], responders: [] };
+
+    const host = { executeAction: createTriageConfiguredActionExecutor(context) };
+    const options = { signal: context.signal };
+    const profileRead = start.profileId === null
+        ? Promise.resolve(null) : readTriageActionProfileV1(host, start.profileId, options);
+    const [profile, registry, inventory] = await Promise.all([
+        profileRead,
+        repositories.length ? readTriageProjectRegistryV1(host, options) : undefined,
+        profileRead.then(profile => readTriageInvestigationAgentV1(host,
+            profile?.status === 'read' ? profile.preferredAgentTargetKey : undefined, options)),
+    ]);
+    const responders = inventory.candidates.flatMap(({ targetKey, label, agentId }) => {
+        const parsed = AgentTargetKeyV2Schema.safeParse(targetKey);
+        return parsed.success ? [{ id: parsed.data, name: label, ...(agentId ? { agentId } : {}) }] : [];
+    });
+    if (profile !== null && profile.status !== 'read') return { placements: [], responders };
+    const preferences = profile?.preferences;
+    const checkout = resolveTriageActionCheckoutV1(start.workspaceMode, preferences);
+    const readSavedCheckout = createTriageActionCheckoutReadsV1(host, options);
+    const repositoryStart = start.workspaceMode === 'repository';
+    const placements = (await Promise.all(repositories.map(async ({ sourceId, repository }) => {
+        const placement = resolveTriageActionPlacementFromRegistryV1(start, preferences, repository, registry);
+        const execution = readTriageActionExecutionPlacementV1(placement);
+        const directory = readTriageActionLaunchDirectoryV1(execution, checkout, repositoryStart);
+        if (!execution || directory?.kind !== 'path') return [];
+        const target = { sourceId, ...execution.executionTarget, directory: directory.path };
+        if (!repositoryStart) return [target];
+
+        const preset = preferences?.checkout;
+        const [project, account] = preset === undefined ? await readSavedCheckout(execution.project) : [];
+        const choice = readSessionStartCheckoutChoiceV1({ preset, project, account });
+        const selected = choice ? choice.value : UNATTENDED_FIX_DEFAULT_CHECKOUT_V1;
+        if (selected === null) return [{ ...target, checkoutUnavailable: true as const }];
+        const checkoutFact = { create_worktree: 'newWorktree', reuse_workspace: 'folder', ask: 'ask' } as const;
+        return [{ ...target, checkout: checkoutFact[selected] }];
+    }))).flat();
+    const selected = AgentTargetKeyV2Schema.safeParse(inventory.selected?.targetKey);
+    return { placements, responders, ...(selected.success ? { defaultResponderId: selected.data } : {}) };
+}
+
+async function readAssignmentStartDecision(
+    actions: readonly TriageActionV1[],
+    input: NonNullable<Extract<TriageReadActionsActionInputV1, { projection: 'sessionHandoff' }>['assignmentStart']>,
+    context: TriageDataActionContext,
+) {
+    const fix = planTriageOfferedActionsV1(actions, 'issue').find(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1);
+    const start = fix && applyTriageActionLaunchModeV1(fix, 'start');
+    if (!start) return undefined;
+    const host = { executeAction: createTriageConfiguredActionExecutor(context) };
+    const options = { signal: context.signal };
+    const profile = start.profileId === null ? null : await readTriageActionProfileV1(host, start.profileId, options);
+    const requestedTargetKey = input.agentChoice.kind === 'target' ? input.agentChoice.targetKey : undefined;
+    const inventory = await readTriageInvestigationAgentV1(host,
+        requestedTargetKey ?? (profile?.status === 'read' ? profile.preferredAgentTargetKey : undefined), options);
+    context.signal.throwIfAborted();
+    if (inventory.selection.status !== 'resolved') return undefined;
+    const selectedAgentId = inventory.candidates.find(candidate => candidate.targetKey === inventory.selected?.targetKey)?.agentId;
+    if (!selectedAgentId) return undefined;
+    try {
+        const preview = await context.services.actions.execute('sessions.spawn.capabilities.preview', {
+            machineId: input.machineId, directory: input.directory, agentId: selectedAgentId,
+            startAgentTarget: inventory.selection.agentTarget,
+            ...(start.profileId === null ? {} : { profileId: start.profileId }),
+            outgoingAction: input.outgoingAction,
+        }, options);
+        context.signal.throwIfAborted();
+        return !isPluginActionApprovalRequestCreated(preview) && preview.ok ? preview.startDecision : undefined;
+    } catch (failure) {
+        if (context.signal.aborted) throw failure;
+        return undefined;
     }
 }
 
@@ -209,6 +302,11 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
         if (!('projection' in input)) return await readTriageActionsForSurface(input, deps);
         const read = await readTriageActions(deps);
         if (read.kind === 'unreadable') return { v: 1, kind: 'unavailable', reason: 'catalogUnavailable' };
+        if (input.assignmentStart !== undefined) {
+            const startDecision = await readAssignmentStartDecision(read.value.actions, input.assignmentStart, context);
+            return { v: 1, kind: 'choices', actions: [], defaultActionId: null,
+                assignment: { placements: [], responders: [], ...(startDecision ? { startDecision } : {}) } };
+        }
         const source = input.source === undefined ? null
             : await resolveTriageCallerSources(context, { signal: context.signal }, input.source);
         if (source?.kind === 'invalidCaller') return { v: 1, kind: 'unavailable', reason: 'sourceUnavailable' };
@@ -228,7 +326,7 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
             ? shared.find(action => action.actionId === defaultActionId && action.target.kind === 'agent') : undefined;
         const startsNow = defaultAction !== undefined
             && readTriageActionButtonLaunchModeV1(defaultAction, read.kind === 'absent' || read.shippedFix === true) === 'start';
-        const target = startsNow && defaultAction && context.ui
+        const target = input.assignmentRepositories === undefined && startsNow && defaultAction && context.ui
             ? await readTriageEntrySessionStartTargetV1(context.ui, defaultAction.profileId, { signal: context.signal }) : undefined;
         const agent = target?.status === 'ready' ? target.agent : null;
         const actions: Extract<TriageSessionHandoffChoicesV1, { kind: 'choices' }>['actions'] = read.value.actions
@@ -249,6 +347,9 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
                 ...(ownSet.has(action) ? { forSubject: true as const } : {}) }];
             });
         return { v: 1, kind: 'choices', actions,
+            ...(input.assignmentRepositories === undefined ? {} : {
+                assignment: await readAssignmentFixChoices(read.value.actions, input.assignmentRepositories, context),
+            }),
             defaultActionId: actions.some(action => action.selection.configuredActionId === defaultActionId) ? defaultActionId : null };
     };
 }

@@ -1,4 +1,5 @@
-import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { normalizeProviderOriginRelativePathSyntax } from '@happier-dev/protocol/providers/safety/url';
@@ -137,7 +138,7 @@ export async function readProviderBrokerEndpointUrl(input: Readonly<{
       try {
         const body: unknown = await response.json();
         const error = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
-        const cause = ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object'
+        const cause = ActionFailureCauseV1AnswerSchema.safeParse(error && typeof error === 'object'
           && 'failureCause' in error ? error.failureCause : undefined);
         if (cause.success) failureCause = cause.data;
       } catch { /* Optional diagnostics cannot replace the typed refusal. */ }

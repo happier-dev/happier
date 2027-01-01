@@ -22,6 +22,7 @@ export type PendingMessagesDragReorderListProps = Readonly<{
     sessionId: string;
     recipient: PendingReorderInputV1['recipient'];
     messages: ReadonlyArray<PendingMessage>;
+    ownerAccountId?: string;
     presentation?: ReturnType<typeof resolvePendingMessagesPresentation>;
     scroll: Pick<VirtualizedListProps<PendingMessagePresentation>, 'style' | 'contentContainerStyle' | 'drawDistance'
         | 'estimatedItemSize' | 'onLayout' | 'onScroll' | 'onContentSizeChange' | 'showsVerticalScrollIndicator'>;
@@ -90,12 +91,12 @@ const PendingMessagesVirtualizedBody = React.memo(function PendingMessagesVirtua
 /** The queue's recycler owns row geometry; the reorder realm retains the full eligible inventory. */
 export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReorderListProps>((props) => {
     const executeReorder = useEntityReorderAction(props.scope);
-    const presentation = React.useMemo(() => props.presentation ?? resolvePendingMessagesPresentation(props.messages),
-        [props.presentation, props.messages]);
+    const presentation = React.useMemo(() => props.presentation ?? resolvePendingMessagesPresentation(props.messages, { ownerAccountId: props.ownerAccountId }),
+        [props.presentation, props.messages, props.ownerAccountId]);
     const binding: EntityFlatReorderBinding = React.useMemo(() => {
         const { scope, sessionId, recipient, messages } = props;
         const reorderableIds = presentation.reorderableIds;
-        const items = scope ? presentation.shownRows.filter(row => row.canReorder).map(({ message }) => ({ id: durableId(message), title: prepareUserTextMessageBody(pendingMessageAsUserText(message)).text ?? '' })) : [];
+        const items = scope ? presentation.shownRows.filter(row => row.canReorder).map(({ message }) => ({ id: durableId(message), title: prepareUserTextMessageBody(pendingMessageAsUserText(message), { ownerAccountId: props.ownerAccountId }).text ?? '' })) : [];
         return {
             scope, kind: 'pending-input', items,
             getItem: id => scope && reorderableIds.has(id)
@@ -122,7 +123,7 @@ export const PendingMessagesDragReorderList = React.memo<PendingMessagesDragReor
             execute: effect => scope ? executeReorder(effect)
                 : Promise.resolve({ status: 'refused', reason: { code: 'pending_reorder_unavailable', message: t('entityDragDrop.reasons.gone') } }),
         };
-    }, [props.scope, props.sessionId, props.recipient, props.messages, presentation, executeReorder]);
+    }, [props.scope, props.sessionId, props.recipient, props.messages, props.ownerAccountId, presentation, executeReorder]);
     const listRef = React.useRef<VirtualizedListRef | null>(null);
     const offsetY = useSharedValue(0);
     const contentHeight = useSharedValue(0);

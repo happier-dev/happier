@@ -611,6 +611,73 @@ describe('TeamSettingsScreen', () => {
         expect(screen.findByTestId('team-settings-policy-error')).toBeNull();
     });
 
+    it('names the people every new Review needs, says who may be inactive, and saves the whole list', async () => {
+        const team = teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ managePolicy: true }),
+            policy: teamPolicyFixture({ requiredReviewerAccountIds: ['account-gone', 'account-mika'] }),
+        });
+        const serverId = await addHomeWithTeam(team);
+        harness.answer(serverId, `POST ${PRINCIPALS_RESOLVE_PATH}`, { body: { v: 1, principals: [
+            { kind: 'account', accountId: 'account-mika', username: 'mika', name: 'Mika Tanaka', firstName: 'Mika Tanaka', lastName: null, avatarUrl: null },
+        ] } });
+        const screen = await renderSettings(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Mika Tanaka'));
+        expect(screen.getTextContent()).toContain('reviewWalkthrough.requiredPeople.inactive');
+
+        await screen.pressByTestIdAsync('team-settings-review-people:change');
+        await waitForTestId(screen, 'review-people:remove:account:account-gone');
+        await screen.pressByTestIdAsync('review-people:remove:account:account-gone');
+        // Declined by the person: no refusal, the picker closes on the people as they were.
+        harness.answer(serverId, TEAM_POLICY_PATH, { status: 409, body: { error: 'approval_rejected' } });
+        await screen.pressByTestIdAsync('review-people:save');
+        await waitForTestId(screen, 'team-settings-review-people:change');
+        await screen.pressByTestIdAsync('team-settings-review-people:change');
+        await waitForTestId(screen, 'review-people:remove:account:account-gone');
+        await screen.pressByTestIdAsync('review-people:remove:account:account-gone');
+        // The Home refuses: the words stand beside the picker and the draft stays as it was left.
+        harness.answer(serverId, TEAM_POLICY_PATH, { status: 400, body: { error: 'invalid_team_input' } });
+        await screen.pressByTestIdAsync('review-people:save');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('reviewWalkthrough.requiredPeople.notSaved'));
+        expect(screen.findByTestId('review-people:remove:account:account-gone')).toBeNull();
+        expect(screen.findByTestId('review-people:remove:account:account-mika')).not.toBeNull();
+
+        harness.answer(serverId, TEAM_POLICY_PATH, { body: { ...team, policy: { ...team.policy, requiredReviewerAccountIds: ['account-mika'] } } });
+        await screen.pressByTestIdAsync('review-people:save');
+        await waitForTestId(screen, 'team-settings-review-people:change');
+        expect(screen.findByTestId('team-settings-review-people:person:account-gone')).toBeNull();
+        expect(screen.getTextContent()).toContain('Mika Tanaka');
+        expect(harness.requestsFor(TEAM_POLICY_PATH).at(-1)?.input).toEqual({ v: 1, teamId: 'team-1', requiredReviewerAccountIds: ['account-mika'] });
+    });
+
+    it('invites a manager to name the first person and shows the rule to nobody else', async () => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ managePolicy: true }) }));
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-review-people:empty');
+        expect(screen.findByTestId('team-settings-review-people:change')).not.toBeNull();
+        await screen.unmount();
+
+        const other = await addHomeWithTeam(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: true }) }), { homeKey: 'no-policy' });
+        const plain = await renderSettings(other);
+        await waitForTestId(plain, 'team-settings-review-creation');
+        expect(plain.findByTestId('team-settings-review-people')).toBeNull();
+    });
+
+    it('says when the names can’t be read instead of calling everyone inactive', async () => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ managePolicy: true }),
+            policy: teamPolicyFixture({ requiredReviewerAccountIds: ['account-mika'] }),
+        }));
+        harness.answer(serverId, `POST ${PRINCIPALS_RESOLVE_PATH}`, { status: 503, body: { error: 'unavailable' } });
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-review-people:names-failed');
+        expect(screen.getTextContent()).not.toContain('reviewWalkthrough.requiredPeople.inactive');
+        harness.answer(serverId, `POST ${PRINCIPALS_RESOLVE_PATH}`, { body: { v: 1, principals: [
+            { kind: 'account', accountId: 'account-mika', username: 'mika', name: 'Mika Tanaka', firstName: 'Mika Tanaka', lastName: null, avatarUrl: null },
+        ] } });
+        await screen.pressByTestIdAsync('team-settings-review-people:names-retry');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Mika Tanaka'));
+    });
+
     it('closes the same-frame duplicate policy window before the busy state renders', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ managePolicy: true }),
@@ -1239,6 +1306,19 @@ describe('TeamSettingsScreen defaults for members', () => {
             },
         });
         expect(quietMenu()?.props.selectedId).toBe('5');
+
+        // The next row keeps what stands beside it.
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        await chooseDropdownMenuItem(screen, 'team-new-members-defaults-collectMessages', 'off');
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(3));
+        expect(harness.requestsFor(TEAM_POLICY_PATH)[2]?.input).toMatchObject({ managedSettings: {
+            settings: { coordinationHelperQuietReport: { afterMinutes: 5 }, sessionMessageCollect: { afterMinutes: null } } } });
+        await chooseDropdownMenuItem(screen, 'team-new-members-defaults-bigWork', 'show_plan_first');
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(4));
+        await chooseDropdownMenuItem(screen, 'team-new-members-defaults-saveAsTasks', 'always');
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(5));
+        expect(harness.requestsFor(TEAM_POLICY_PATH)[4]?.input).toMatchObject({ managedSettings: { settings: {
+            sessionMessageCollect: { afterMinutes: null }, coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' } } });
     });
 
     it.each(['team', 'group'] as const)('keeps a permission mode saved while the %s profile offer was open', async (scope) => {

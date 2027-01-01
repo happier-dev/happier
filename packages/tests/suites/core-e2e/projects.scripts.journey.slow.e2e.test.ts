@@ -62,7 +62,7 @@ it('runs a Script an encrypted guest starts on a shared computer after being gra
   await addFriend(fixture.server.baseUrl, guest.credentials.token, ownerId);
   expect(await owner.executeAsPerson('machines.access.grant.set', {
     ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'admin', accessClass: 'full',
-  })).toMatchObject({ ok: true });
+  })).toMatchObject({ ok: true, result: { kind: 'saved' } });
   expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target))
     .toMatchObject({ ok: true, result: { kind: 'prepared' } });
   const workspace = await open(guest);
@@ -86,6 +86,8 @@ it('L12.Scripts: a person reads finite output, stops work, and re-runs a queued 
   const testDir = await mkdtemp(join(tmpdir(), 'l12-scripts-journey-'));
   fixture = await startProjectDaemonFixture({ testDir });
   const account = await fixture.createAccount('scripts-owner');
+  const accountId = readAccountIdFromToken(account.credentials.token);
+  if (!accountId) throw new Error('Fixture Account identity unavailable');
   const machine = await fixture.enrollDaemon(account);
   const root = machine.workspaceDir;
   await mkdir(join(root, '.happier'));
@@ -124,7 +126,7 @@ it('L12.Scripts: a person reads finite output, stops work, and re-runs a queued 
     const resourceId = randomUUID();
     const secretValue = randomBytes(24).toString('hex');
     const preparedSecret = await prepareSavedSecretResourceCreateForOperation({
-      credentials: account.credentials, accountId: readAccountIdFromToken(account.credentials.token),
+      credentials: account.credentials, accountId,
       accountMode: 'e2ee', resourceId, displayName: 'Finite Script input', kind: 'token', value: secretValue,
       serverHttpBaseUrl: fixture.server.baseUrl,
     });

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { ProjectStarterCreateInputV1 } from '../../projects/starters/createV1.js';
@@ -43,6 +44,8 @@ export const DeploySuggestionCatalogV1Schema = lazyZodSchema(() => z.strictObjec
     issues: z.optional(z.array(z.strictObject({ section: z.enum(['starters', 'apps', 'targets', 'machines', 'connectedAccounts', 'forges']),
         code: id() }))),
 }));
+export const DeploySuggestionCatalogV1AnswerSchema: typeof DeploySuggestionCatalogV1Schema =
+  createAnswerReadSchema(DeploySuggestionCatalogV1Schema);
 export type DeploySuggestionCatalogV1 = z.infer<typeof DeploySuggestionCatalogV1Schema>;
 /** A catalog target with the connected service it needs; the catalog Action turns that into the Account's availability. */
 export type DeploySuggestionTargetPortRowV1 = DeploySuggestionCatalogV1['targets'][number]

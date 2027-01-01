@@ -1576,6 +1576,46 @@ describe('SessionWidgetHost installed surface placements', () => {
         expect(state.sessionRequests).toEqual(coldSessionRequests(session.id));
     });
 
+    it('admits a configured widget from a shared Session with a Home-authorized Machine binding', async () => {
+        const session = { ...state.session!, id: 'session-shared' };
+        const machineId = 'machine-2';
+        const raw = rawProjections.get(projection({ generation: 4, machineId }));
+        if (!raw) throw new Error('Expected the target Machine projection');
+        state.projectionsByMachine[machineId] = raw;
+        const machine = createAnsweredMachineFixture({ id: machineId, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
+        storage.setState(current => ({
+            machines: { ...current.machines, [machineId]: machine },
+            machineListByServerId: {
+                ...current.machineListByServerId,
+                [state.serverId]: [...(current.machineListByServerId[state.serverId] ?? []), machine],
+            },
+        }));
+        item = createInstalledItem(session.id);
+        const { ownerMetadata: _ownerMetadata, ownerMetadataVersion: _ownerMetadataVersion, ...recipient } = sessionHttpRecord(session);
+        const shared = SessionCurrentProjectionRecordV1Schema.parse({
+            ...recipient,
+            share: { accessLevel: 'view', canApprovePermissions: false },
+            effectiveAccess: { v: 1, level: 'view', sources: [{ kind: 'direct', shareId: 'recipient-view' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'view' }) },
+            computerMachineBinding: { homeId: state.serverIdentityId, machineId },
+        });
+        state.sessionResponses[session.id] = Promise.resolve(Response.json({ session: shared }));
+        const open = vi.fn();
+        const screen = await renderPlacement({
+            host: 'inlineTranscript', bodyActive: false, density: 'compact', onOpenHere: open,
+            runtimeOverrides: { pluginUiProjection: projection({ availability: 'disabled' }) },
+        });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            const failureCodes = screen.tree.root.findAllByType(SurfaceStateCard).map(node => node.props.diagnosticCode);
+            expect(screen.findByTestId('widget-open-here'), failureCodes.join(', ')).not.toBeNull();
+        });
+        expect(storage.getState().sessions[session.id]?.computerMachineBinding).toEqual(shared.computerMachineBinding);
+        expect(storage.getState().sessions[session.id]?.ownerMetadataView).toBeNull();
+        await screen.pressByTestIdAsync('widget-open-here');
+        expect(open).toHaveBeenCalledOnce();
+    });
+
     it.each([
         { status: 404, reasonCode: 'widget_session_unavailable' },
         { status: 403, reasonCode: 'widget_session_access_denied' },

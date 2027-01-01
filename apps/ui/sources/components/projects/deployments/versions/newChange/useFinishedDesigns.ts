@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { v5 as uuidv5 } from 'uuid';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -143,7 +143,7 @@ async function readFinishedDesignPictureUris(execute: ExecuteDesignAction, row: 
     try {
         const opened = await openFinishedDesign(execute, row.id, projectSourceId, projectKey, lifetime, signal);
         if (!opened.ok || opened.artifact.seq !== row.seq) return NO_PICTURES;
-        const { compileSavedDesignCover } = await import('@happier-dev/plugins-design');
+        const { compileSavedDesignCover } = await import('@happier-dev/plugins-design/saved-cover');
         throwIfAborted(signal);
         return compileSavedDesignCover(opened.artifact, opened.bytes, theme)
             .map(({ svg }) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
@@ -167,7 +167,7 @@ async function openFinishedDesign(execute: ExecuteDesignAction, id: string, proj
     const parsed = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].safeParse(result.result);
     if (!parsed.success) return { ok: false, reason: 'invalid_action_output' } as const;
     const { artifact } = parsed.data;
-    if (!artifact || artifact.artifactId !== id || artifact.header.projectKey !== projectKey) {
+    if (!artifact || artifact.artifactId !== id || artifact.provenance?.projectKey !== projectKey) {
         return { ok: false, reason: 'not_found' } as const;
     }
     return { ok: true, artifact, bytes } as const;
@@ -182,7 +182,8 @@ type BuildFinishedDesignContext = Readonly<{
 }>;
 
 type BuildFinishedDesignResult = Readonly<{ kind: 'opened'; draftId: string } | { kind: 'session'; sessionId: string }
-    | { kind: 'approvalNeeded'; approvalId: string } | { kind: 'unavailable'; reason: string }>;
+    | { kind: 'approvalNeeded'; approvalId: string } | { kind: 'outcomeUnknown' }
+    | { kind: 'unavailable'; reason: string; failure?: ActionExecuteFailure }>;
 
 export async function buildFinishedDesign(id: string, context: BuildFinishedDesignContext,
     execute: ExecuteDesignAction = createFrontDoorActionExecute()): Promise<BuildFinishedDesignResult> {
@@ -199,7 +200,15 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
         const opened = await openFinishedDesign(execute, id, projectSourceId, projectWorkspaceRefV1(checkout).projectKey, lifetime, signal);
         if (!opened.ok) return { kind: 'unavailable', reason: opened.reason };
         const { artifact, bytes } = opened;
-        const { prepareSavedDesignVisitorTest, prepareDesignVisitorTestHandoff, readDesignHandoff, visitorTestImplementMessage } = await import('@happier-dev/plugins-design');
+        const [
+            { prepareSavedDesignVisitorTest },
+            { prepareDesignVisitorTestHandoff, visitorTestImplementMessage },
+            { readDesignHandoff },
+        ] = await Promise.all([
+            import('@happier-dev/plugins-design/saved-visitor-test'),
+            import('@happier-dev/plugins-design/visitor-test'),
+            import('@happier-dev/plugins-design/handoff-messages'),
+        ]);
         throwIfAborted(signal);
         const visitorTest = prepareSavedDesignVisitorTest({ serverId, projectSourceId, environmentId }, artifact, bytes);
         if (!visitorTest) return { kind: 'unavailable', reason: 'design_content_unavailable' };
@@ -210,7 +219,8 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
                 input: prepareDesignVisitorTestHandoff(visitorTest, author.sessionId),
             }, actionContext);
             throwIfAborted(signal);
-            requireActionSuccess(sent);
+            if (!sent.ok) return isActionOutcomeUnknownErrorCodeV1(sent.errorCode) ? { kind: 'outcomeUnknown' }
+                : { kind: 'unavailable', reason: sent.errorCode, failure: sent };
             const settled = readDesignHandoff(sent.result);
             if (settled.delivered && settled.session) {
                 const { sessionId, serverId: sessionServerId } = settled.session;
@@ -225,7 +235,13 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
                 return { kind: 'session', sessionId };
             }
             if (settled.approvalPending) return { kind: 'approvalNeeded', approvalId: settled.approvalPending.artifactId };
-            return { kind: 'unavailable', reason: settled.failure?.errorCode ?? 'operation_unavailable' };
+            const failure = settled.failure;
+            const receipt = settled.sendResult;
+            if (receipt && 'status' in receipt && receipt.status === 'outcomeUnknown' || isActionOutcomeUnknownErrorCodeV1(failure?.errorCode)) {
+                return { kind: 'outcomeUnknown' };
+            }
+            return failure ? { kind: 'unavailable', reason: failure.errorCode, failure }
+                : { kind: 'unavailable', reason: 'operation_unavailable' };
         }
         const origin = buildProjectNewSessionOrigin({ scope: lifetime.scope,
             workspace: workspaceAddressFromRefV2(checkout), page: 'deployments', routeParams: {} });

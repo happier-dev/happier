@@ -6,7 +6,11 @@ import { encodeBase64 } from '@/encryption/base64';
 import { createLiveStreamPlayerDiagnostic } from '@/sync/domains/machines/peer/mediation/stream/diagnostics';
 import type { LiveStreamPlayerRenderEvent } from '@/sync/domains/machines/peer/mediation/stream/player';
 import type { AvccWebCodecsRendererProps } from './AvccWebCodecsRenderer.shared';
-import { STREAM_WEBVIEW_SOURCE } from './webview/html';
+import {
+    loadStreamWebViewSource,
+    readLoadedStreamWebViewSource,
+    type StreamWebViewSource,
+} from './webview/html';
 import { addedAvccChunks } from './avccBatches';
 
 export type { AvccWebCodecsRendererProps };
@@ -72,19 +76,37 @@ function Decoder(props: AvccWebCodecsRendererProps & { onProcessLost: () => void
         if (!node) messenger.postEnvelope({ v: 1, type: 'stop', payload: {} });
         messenger.webViewRef.current = node;
     }, [messenger]);
+    const [source, setSource] = React.useState<StreamWebViewSource | undefined>(() => readLoadedStreamWebViewSource());
+    React.useEffect(() => {
+        if (source !== undefined) return;
+        let active = true;
+        void loadStreamWebViewSource()
+            .then((resolved) => {
+                if (active) setSource(resolved);
+            })
+            .catch(() => {
+                if (!active) return;
+                const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: 'webcodecs_webview_load_failed' });
+                propsRef.current.onDiagnostic?.(diagnostic);
+                propsRef.current.onFailure?.(diagnostic);
+            });
+        return () => { active = false; };
+    }, [source]);
     const handleWebViewError = React.useCallback(() => {
         const diagnostic = createLiveStreamPlayerDiagnostic({ reasonCode: 'webcodecs_webview_load_failed' });
         propsRef.current.onDiagnostic?.(diagnostic);
         propsRef.current.onFailure?.(diagnostic);
     }, []);
     return <View style={props.style} testID={`${props.testID}-webcodecs-surface`} pointerEvents="none">
-        <MemoizedWebView ref={attach} source={STREAM_WEBVIEW_SOURCE} originWhitelist={STREAM_ORIGIN_WHITELIST}
-            style={STREAM_WEBVIEW_STYLE} scrollEnabled={false}
-            onMessage={messenger.onMessage}
-            onContentProcessDidTerminate={props.onProcessLost}
-            onRenderProcessGone={props.onProcessLost}
-            onError={handleWebViewError}
-            testID={`${props.testID}-webview`} />
+        {source ? (
+            <MemoizedWebView ref={attach} source={source} originWhitelist={STREAM_ORIGIN_WHITELIST}
+                style={STREAM_WEBVIEW_STYLE} scrollEnabled={false}
+                onMessage={messenger.onMessage}
+                onContentProcessDidTerminate={props.onProcessLost}
+                onRenderProcessGone={props.onProcessLost}
+                onError={handleWebViewError}
+                testID={`${props.testID}-webview`} />
+        ) : null}
     </View>;
 }
 

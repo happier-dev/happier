@@ -32,7 +32,7 @@ function createRegistrar() {
 }
 
 describe('registerSessionRollbackRpcHandler', () => {
-  it('routes host checkpoint code rollback without requiring an Agent conversation rollback facet', async () => {
+  it.each([undefined, true])('routes host checkpoint code rollback with includeUnattributedChanges=%s', async (includeUnattributedChanges) => {
     const { handlers, registrar } = createRegistrar();
     const checkpointCodeRollback = vi.fn(async () => ({
       status: 'applied' as const,
@@ -54,6 +54,7 @@ describe('registerSessionRollbackRpcHandler', () => {
       expectedStartRef: 'refs/happier/checkpoints/session-1/turn-start/turn-1',
       expectedFinalRef: 'refs/happier/checkpoints/session-1/turn-final/turn-1',
       codeOnlyTranscriptDivergenceConfirmed: true,
+      ...(includeUnattributedChanges === undefined ? {} : { includeUnattributedChanges }),
     };
 
     await expect(

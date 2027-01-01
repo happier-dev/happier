@@ -15,6 +15,7 @@ import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerD
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { sealFixtureDiscussionParticipantLaunch } from './participantLaunch.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -113,22 +114,27 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
             const launch = DiscussionModelParticipantLaunchV1Schema.parse({ executionTarget: { serverId: 'home', machineId: machine.id },
                 directory: { kind: 'path', path: '/repo' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
             const discussionParticipant = { discussionId, participantSlotId: randomUUID() };
-            const model = { kind: 'model', participantSlotId: discussionParticipant.participantSlotId, launch };
+            const { accountScopedWriteV2At: writerWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: writer.id } });
+            const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: writerWriteV2At?.getTime() ?? null });
+            const submitted = enrolled ? sealFixtureDiscussionParticipantLaunch({ ...discussionParticipant, launch, writePolicy,
+                material: { type: 'contentRoot', contentRoot: enrolled.writer.rotatedRoot } }) : launch;
+            const model = { kind: 'model', participantSlotId: discussionParticipant.participantSlotId, launch: submitted };
             const reserved = await invite(writer.id, model);
             expect(reserved.statusCode, reserved.body).toBe(200);
-            expect(DiscussionInviteResponseV1Schema.parse(reserved.json())).toMatchObject({ modelParticipant: { sessionId: null } });
+            const reservation = DiscussionInviteResponseV1Schema.parse(reserved.json()).modelParticipant;
+            expect(reservation).toMatchObject({ sessionId: null, launch: submitted });
+            if (!reservation) throw new Error('Expected the participant reservation to be returned');
             expect(await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: discussionParticipant } }))
                 .toMatchObject({ createdByAccountId: writer.id });
-            const { accountScopedWriteV2At: writerWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: writer.id } });
             const birthBody = { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: mode,
                 sharedMetadata: { ciphertext: dataKey ? encodeBase64(encrypt(dataKey, 'dataKey', { v: 1 })) : JSON.stringify({ v: 1 }) },
                 ownerMetadata: enrolled ? sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes: tweetnacl.randomBytes,
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writerWriteV2At?.getTime() ?? null }),
+                    writePolicy,
                     material: { type: 'contentRoot', contentRoot: enrolled.writer.rotatedRoot } })
                     : { t: 'plain', v: { v: 1 } },
                 dataEncryptionKey: enrolled && dataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
                     dataKey, contentRoot: enrolled.writer.rotatedRoot, randomBytes: tweetnacl.randomBytes })) : null,
-                originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch };
+                originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: reservation.launch };
             const birth = await app.inject({ method: 'POST', url: '/v1/sessions', headers: { ...headers(writer.id),
                 [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(machineIds) }, payload: birthBody });
             expect(birth.statusCode, birth.body).toBe(200);

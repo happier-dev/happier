@@ -36,9 +36,12 @@ it('says what a step inherits on its one line, only while that line is closed', 
     ><Text>Place controls</Text></WorkflowInspectorGroup>);
     const screen = await renderScreen(group(new Map()));
     expect(screen.findByTestId('settings-group-summary')?.props.children).toBe('Session');
+    const spoken = () => screen.findByTestId('settings-group-header')?.props.accessibilityValue;
+    expect(spoken()).toEqual({ text: 'Session' });
     expect(screen.getTextContent()).not.toContain('Place controls');
     await screen.update(group(new Map([['where', true]])));
     expect(screen.findByTestId('settings-group-summary')).toBeNull();
+    expect(spoken()).toBeUndefined();
     expect(screen.getTextContent()).toContain('Place controls');
 });
 

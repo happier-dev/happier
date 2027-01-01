@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { VoiceTransportProps } from '@happier-dev/plugin-ui';
-import { View } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -181,11 +181,17 @@ export const VoiceTransport = React.memo(function VoiceTransport(props: Readonly
     );
 });
 
+type LabelledControl = Readonly<{ title: string; display?: 'secondary' | 'destructive' }>;
+
+/** The order in which a labelled row without room for its words steps Mute and End down to their named wells. */
+const WELL_ORDER = { glance: ['end', 'mute'], sheet: ['mute', 'end'] } as const;
+
 /**
  * The labelled transport (glance and sheet): the same rule as labelled pills, plus Send for buffered
- * input and the turn's Interrupt or Cancel reply. In the glance Mute keeps its word (a muted call's
+ * input and the turn's Interrupt or Cancel reply. In the glance Mute keeps its word longest (a muted call's
  * Unmute is its one way back); in a narrow host a third control steps End down to its danger well (the
  * island's glyph), so the row stays one line. On the sheet every control shares the row's full width.
+ * A language whose words need more than the row takes the same wells: a word is never cut.
  */
 const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props: Readonly<{
     voice: VoiceAttemptControlProjection;
@@ -203,21 +209,43 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
     const controls = resolveVoiceTransportControls(voice);
     const reading = props.readAloud !== undefined && props.readAloud.phase !== 'idle';
     const hasSend = voice.canCommitInput === true && Boolean(voice.commitInputLabel) && Boolean(voice.onCommitInput);
+    const alternateLabel = controls.recovery !== null && voice.onAlternateRecovery ? voice.alternateRecoveryLabel ?? null : null;
+    // Every control the row draws with its word, by its test id.
+    const labels: Readonly<Record<string, LabelledControl | null>> = {
+        'read-aloud-stop': reading ? { title: t('common.stop'), display: 'secondary' } : null,
+        recover: controls.recovery !== null ? { title: controls.recovery } : null,
+        'recover-alternate': alternateLabel !== null ? { title: alternateLabel, display: 'secondary' } : null,
+        mute: controls.mute ? { title: voice.muted ? t('voicePresence.unmute') : t('voicePresence.mute'), display: 'secondary' } : null,
+        send: hasSend && voice.commitInputLabel ? { title: voice.commitInputLabel, ...(voice.awaitingSend ? {} : { display: 'secondary' as const }) } : null,
+        interrupt: turn?.canBargeIn ? { title: t('voicePresence.interrupt'), display: 'secondary' } : null,
+        'cancel-reply': turn?.canCancelTurn && !turn.canBargeIn ? { title: t('common.stop'), display: 'secondary' } : null,
+        end: controls.end ? { title: t('voicePresence.end'), display: 'destructive' } : null,
+        // Beside a recovery the glance's Dismiss is already its well.
+        dismiss: controls.dismiss && (sheet || controls.recovery === null) ? { title: t('voicePresence.dismiss'), display: 'secondary' } : null,
+    };
+    const labelled = Object.entries(labels).flatMap(([key, label]) => label ? [{ key, ...label }] : []);
+    const [room, setRoom] = React.useState<number | null>(null);
+    const [wordWidths, setWordWidths] = React.useState<Readonly<Record<string, number>>>({});
+    const gap = sheet ? theme.space.s8 : theme.space.s6;
+    const wellSize = sheet ? HAPPIER_PAGE_METRICS.controlHeightPx : GLANCE_WELL_SIZE;
     // The sheet shares its row three-up; a fourth control (the reading's Stop beside Mute, Send and End)
     // steps Mute down to its named well so the others keep their words.
-    const alternateLabel = controls.recovery !== null && voice.onAlternateRecovery ? voice.alternateRecoveryLabel ?? null : null;
-    const labelledCount = [reading, controls.recovery !== null, alternateLabel !== null, controls.mute, hasSend, turn?.canBargeIn === true,
-        turn?.canCancelTurn === true && !turn.canBargeIn, controls.end, controls.dismiss !== undefined].filter(Boolean).length;
-    const compact = sheet && labelledCount > 3;
-    const endWell = !sheet && props.narrow === true && labelledCount > 2;
-    const control = sheet ? styles.sheetControl : undefined;
+    const wells = new Set<string>();
+    if (sheet && labelled.length > 3) wells.add('mute');
+    if (!sheet && props.narrow === true && labelled.length > 2) wells.add('end');
+    const worded = labelled.filter(({ key }) => !wells.has(key));
+    const overflows = () => room !== null && labelled.reduce((sum, { key }) => sum + (wells.has(key) ? wellSize : wordWidths[key] ?? 0),
+        Math.max(0, labelled.length - 1) * gap) > room;
+    for (const key of WELL_ORDER[props.size]) if (labels[key] && overflows()) wells.add(key);
+    // Equal shares of the sheet's row, each at least as wide as its own word.
+    const controlStyle = (key: string) => sheet ? [styles.sheetControl, { minWidth: wordWidths[key] ?? 0 }] : undefined;
     const glyph = (name: IconName, color: string = theme.colors.text.secondary) => <Icon name={name} size={icon} color={color} />;
     const secondary = (key: string, title: string, iconName: IconName, onPress: () => unknown, accessibilityLabel?: string) => (
         <RoundButton
             testID={`${testID}-${key}`}
             display="secondary"
             size={button}
-            style={control}
+            style={controlStyle(key)}
             title={title}
             accessibilityLabel={accessibilityLabel}
             onPress={() => { void onPress(); }}
@@ -230,7 +258,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
         <RoundButton
             testID={`${testID}-recover`}
             size={button}
-            style={control}
+            style={controlStyle('recover')}
             title={controls.recovery}
             onPress={voice.onRecover}
             leading={voice.recoveryIcon ? glyph(voice.recoveryIcon, theme.colors.button.primary.tint) : undefined}
@@ -240,14 +268,14 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
     const alternate = alternateLabel && voice.onAlternateRecovery
         ? secondary('recover-alternate', alternateLabel, voice.alternateRecoveryIcon ?? 'gear', voice.onAlternateRecovery)
         : null;
-    const mute = !controls.mute ? null : compact ? (
+    const mute = !controls.mute ? null : wells.has('mute') ? (
         // The same icon-only Mute the island and pill draw: a labelled well with a tooltip.
         <IconButton
             testID={`${testID}-mute`}
             iconName={voice.muted ? 'microphone-slash' : 'microphone'}
             accessibilityLabel={muteLabel}
             tooltip={muteLabel}
-            size={HAPPIER_PAGE_METRICS.controlHeightPx}
+            size={wellSize}
             iconSize={icon}
             selected={voice.muted}
             disabled={!voice.canMute}
@@ -258,7 +286,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
             testID={`${testID}-mute`}
             display="secondary"
             size={button}
-            style={control}
+            style={controlStyle('mute')}
             disabled={!voice.canMute}
             title={voice.muted ? t('voicePresence.unmute') : t('voicePresence.mute')}
             accessibilityLabel={muteLabel}
@@ -272,7 +300,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
             <RoundButton
                 testID={`${testID}-send`}
                 size={button}
-                style={control}
+                style={controlStyle('send')}
                 title={voice.commitInputLabel}
                 onPress={voice.onCommitInput}
                 leading={glyph('arrow-up', theme.colors.button.primary.tint)}
@@ -281,7 +309,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
         : null;
     // Stop reading keeps the sheet's row three-up beside Mute and End.
     const readAloudStop = props.readAloud && props.readAloud.phase !== 'idle'
-        ? <VoiceReadAloudStopPill readAloud={props.readAloud} size={button} iconSize={icon} style={control} testID={`${testID}-read-aloud-stop`} />
+        ? <VoiceReadAloudStopPill readAloud={props.readAloud} size={button} iconSize={icon} style={controlStyle('read-aloud-stop')} testID={`${testID}-read-aloud-stop`} />
         : null;
     const interrupt = turn?.canBargeIn ? secondary('interrupt', t('voicePresence.interrupt'), 'hand', turn.onBargeIn) : null;
     // A reply can be cancelled without ending the call (thinking, or speaking without barge-in).
@@ -290,7 +318,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
         ? secondary('cancel-reply', t('common.stop'), 'stop', turn.onCancelTurn)
         : null;
     // In the glance End stands at the row's far edge, apart from Mute (lab `.vo-ctl .grow`); the sheet shares its width.
-    const end = !controls.end ? null : endWell ? (
+    const end = !controls.end ? null : wells.has('end') ? (
         <IconButton
             testID={`${testID}-end`}
             iconName="phone-hang-up"
@@ -298,7 +326,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
             tooltip={t('voicePresence.end')}
             tone="danger"
             fill="danger"
-            size={GLANCE_WELL_SIZE}
+            size={wellSize}
             iconSize={icon}
             onPress={voice.onToggle}
         />
@@ -307,7 +335,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
             testID={`${testID}-end`}
             display="destructive"
             size={button}
-            style={control}
+            style={controlStyle('end')}
             title={t('voicePresence.end')}
             accessibilityLabel={t('voiceAssistant.endVoice')}
             onPress={voice.onToggle}
@@ -329,7 +357,21 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
         />
     ) : secondary('dismiss', t('voicePresence.dismiss'), 'x', controls.dismiss);
     return (
-        <View testID={testID} style={[styles.labelled, sheet ? styles.labelledSheet : null]}>
+        <View testID={testID} style={[styles.labelled, sheet ? styles.labelledSheet : null]} onLayout={(event: LayoutChangeEvent) => setRoom(event.nativeEvent.layout.width)}>
+            {/* The same buttons at their words' own width: never seen, reached or read out. */}
+            <View style={styles.wordsClip} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                <View style={styles.wordsStage}>
+                    {worded.map(({ key, title, display }) => (
+                        <View key={key} onLayout={(event: LayoutChangeEvent) => {
+                            // Layout reports whole pixels: a word needs one more than its measured width not to be cut.
+                            const width = Math.ceil(event.nativeEvent.layout.width) + 1;
+                            setWordWidths((current) => current[key] === width ? current : { ...current, [key]: width });
+                        }}>
+                            <RoundButton disabled size={button} display={display} title={title} leading={<View style={{ width: icon, height: icon }} />} />
+                        </View>
+                    ))}
+                </View>
+            </View>
             {readAloudStop}
             {recovery}
             {alternate}
@@ -360,4 +402,6 @@ const styles = StyleSheet.create((theme) => ({
     endEdge: { marginLeft: 'auto' },
     // Lab `.vo-sheet .vo-cb`: on the sheet the row's controls share its full width.
     sheetControl: { flex: 1 },
+    wordsClip: { position: 'absolute', left: 0, top: 0, width: 0, height: 0, overflow: 'hidden', opacity: 0, pointerEvents: 'none' },
+    wordsStage: { position: 'absolute', left: 0, top: 0, width: 10000, flexDirection: 'row', alignItems: 'flex-start' },
 }));

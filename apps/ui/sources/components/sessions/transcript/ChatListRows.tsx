@@ -35,6 +35,7 @@ import {
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { TranscriptEventEmphasisByMessageId } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import type { SessionForkVisualContextV1 } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
+import { SessionTaskOpeningLine } from '@/components/sessions/work/SessionTaskOpeningLine';
 import { MessageSelectionLeadAboveProvider, MessageSelectionTintLead } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
 
 export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: {
@@ -156,6 +157,8 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
     selectionLeadMessageId?: string;
     /** The row above draws the top of this row's message selection tint (it has `selectionLeadMessageId` for it). */
     selectionLeadAbove?: boolean;
+    /** The conversation begins with this row: the Task its Session works for stands right above it, outside the row's own measure. */
+    beginsSessionId?: string;
 }>) {
     const signatureKey = React.useMemo(
         () => buildTranscriptItemHeightSignatureKey(props.signature),
@@ -291,6 +294,7 @@ export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: 
 
     return (
         <TranscriptRowLayoutMutationProvider value={handleChildRowLayoutMutation}>
+            {props.beginsSessionId === undefined ? null : <SessionTaskOpeningLine sessionId={props.beginsSessionId} />}
             <View
                 testID={`${TRANSCRIPT_WEB_PREPEND_ANCHOR_TEST_ID_PREFIX}${props.itemId}`}
                 style={shellStyle}

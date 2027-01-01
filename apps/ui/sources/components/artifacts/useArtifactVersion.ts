@@ -1,5 +1,7 @@
 import * as React from 'react';
 
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -7,7 +9,6 @@ import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { readArtifactActionFailure } from './artifactActionsClient';
-import { readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
 import type { ArtifactBodyState } from './useArtifactBody';
 
 /** One kept version of an Artifact beside the newest one, both from the same read. */
@@ -22,6 +23,22 @@ export type ArtifactVersionRead = Readonly<{
     retry: () => void;
     lifetime: ServerAccountScopeLifetime | null;
 }>;
+
+/** What the App hears once this person may no longer read an Artifact here: it is gone, kept from them, locked, or they are signed out. */
+const WITHDRAWN_CODES: ReadonlySet<string> = new Set(['not_found', 'artifact_not_found', 'artifact_access_forbidden', 'artifact_kind_internal',
+    'team_authentication_required', 'team_authentication_unavailable', 'content_unavailable', 'recipient_key_unavailable', PAIRING_CONTENT_RELINK_REQUIRED,
+    'unauthorized', 'action_home_signed_out', 'action_account_scope_changed']);
+
+/** Whether a failed read takes away what is already open. Any other failure, such as a Home that is away or fails itself, leaves it. */
+export function endsOpenedArtifact(failure: unknown): boolean {
+    const { code, failureCause } = readArtifactActionFailure(failure);
+    if (code === 'artifact_content_unavailable') {
+        // A busy Home says this too, so its status decides.
+        const status = failureCause?.httpStatus;
+        return typeof status !== 'number' || (status < 500 && status !== 408 && status !== 429);
+    }
+    return WITHDRAWN_CODES.has(code) || isRevisionUnavailable(failure);
+}
 
 const isRevisionUnavailable = (failure: unknown) => readArtifactActionFailure(failure).code === 'artifact_revision_unavailable';
 
@@ -50,7 +67,7 @@ export function useArtifactVersion(artifactId: string, bodyVersion: number, addr
         void (async () => {
             const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
             controller.signal.throwIfAborted();
-            return readArtifactViewThroughAction(artifactId, lifetime.scope, controller.signal, { bodyVersion });
+            return readArtifactViewThroughAction(artifactId, lifetime.scope, controller.signal, { bodyVersion, readAcceptance: true });
         })().then(opened => {
             if (controller.signal.aborted) return;
             setRead({ key, state: opened ? 'ready' : 'missing', latest: opened?.latest ?? null,
@@ -58,8 +75,7 @@ export function useArtifactVersion(artifactId: string, bodyVersion: number, addr
         }, failure => {
             if (controller.signal.aborted) return;
             // A kept version never changes: a connection lost while looking again takes nothing off the screen.
-            const settles = isRevisionUnavailable(failure) || readArtifactSignInTeamId(failure) !== null;
-            setRead(current => current.key === key && current.result && !settles ? current
+            setRead(current => current.key === key && current.result && !endsOpenedArtifact(failure) ? current
                 : { key, state: 'failed', result: null, latest: null, failure });
         });
         return () => { controller.abort(); retirement?.dispose(); };

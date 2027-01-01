@@ -1,5 +1,6 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { RequestMeta } from "@/mcp/sdk/server";
 import { isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -103,6 +104,7 @@ type AttachedRunManagedMcpScope =
   | Readonly<{ kind: 'requester'; operationContext: SavedSecretOperationContextV1 }>;
 
 export type ExecutionRunMcpBinding = Readonly<{
+  retainStartedSession?: HappyMcpSessionClient['retainStartedSession'];
   managedMcp: AttachedRunManagedMcpScope;
   actionInvocation?: import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1;
   runId: string;
@@ -142,6 +144,7 @@ function createRunScopedMcpSessionView(
   return {
     ...session,
     getRunActionInvocation: () => run.actionInvocation,
+    ...(run.retainStartedSession ? { retainStartedSession: run.retainStartedSession } : {}),
     // Class prototype methods are not preserved by object spread. Forward the
     // admitted Session transport's immutable Home binding explicitly so a
     // Run-scoped MCP view cannot fall back to ambient Home configuration.
@@ -224,6 +227,8 @@ function createRunScopedMcpSessionView(
 }
 
 type RunnerMcpServersParams = Readonly<{
+  /** Stop the hosted startup while its daemon-owned plugin preparation is pending. */
+  startupSignal?: AbortSignal;
   session: HappyMcpSessionClient & Required<Pick<HappyMcpSessionClient, 'enqueueSessionEventCommitted'>>;
   credentials: StoredCredentials;
   /** Account-wide Action authority; explicit null keeps the runtime Session-scoped. */
@@ -252,6 +257,7 @@ type RunnerMcpServersParams = Readonly<{
   unlistedTools?: import('@happier-dev/protocol/runtime/agentSessionV1').AgentSessionConfigurationSnapshotV1['unlistedTools'];
   mcpToolCallIdMetaKey?: PluginAgentToolsCapabilityV2['mcpToolCallIdMetaKey'];
   sessionMetadata?: Readonly<Record<string, unknown>> | null;
+  readPendingBirthProjectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionProjectPromptStackInput['readPendingBirthProjectPlacement'];
   /** Exact Run selection when a Session-owned Run overrides its parent. */
   capabilitySelection?: SessionCapabilitySelectionV1;
   /** Exact admitted Project association; never infer a replacement from cwd. */
@@ -948,7 +954,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   if (mcpSettings && mcpCatalog?.status === 'ready') {
     if (pluginPort) {
       daemonPluginPreparation = await pluginPort.prepare({ catalog: mcpCatalog.catalog, directory: params.directory,
-        signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined });
+        signal: run?.signal ?? params.startupSignal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined });
       pluginAttachments.push(daemonPluginPreparation);
       mcpPluginItems = daemonPluginPreparation.items;
     } else if (pluginRegistry?.projectMcpServerItems) {
@@ -987,6 +993,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     const admittedProjectKey = params.projectContext?.projectRef?.projectKey;
     const serverBinding = params.session.getServerBinding();
     const projectInput = { credentials: accountCredentials, metadata: params.sessionMetadata ?? null,
+      readPendingBirthProjectPlacement: params.readPendingBirthProjectPlacement,
       serverId: serverBinding.serverId, signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined,
       ...(operationContext ? { operationContext } : {}) };
     let selectionNativeNames = nativeServerNames;
@@ -1137,6 +1144,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     isConfined: readConfinement,
     hasNoTools,
     appsEnabled,
+    nativeAppResultAsText: appsEnabled && params.agentId != null && areSameAgentRoutingIdentityV1(params.agentId, 'opencode'),
     readPreparedApprovalSettings: params.readPreparedApprovalSettings,
     authorize: params.authorizePreparedRelay ?? (async (input, signal, client) => {
       if (!params.mcpPermissionHandler) return { ok: false, errorCode: 'approval_required', error: 'Tool approval is required.' };

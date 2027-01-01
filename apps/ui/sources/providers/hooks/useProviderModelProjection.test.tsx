@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { act } from 'react-test-renderer';
-import nacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -35,7 +35,7 @@ import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/provid
 import { encodeBase64 } from '@/encryption/base64';
 import { observeProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { applyProviderCatalogSnapshot, getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
 // Settle both simple confirmations and carried Action reviews at the native modal boundary.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -127,11 +127,11 @@ describe('useProviderModelProjection', () => {
         await vi.waitFor(() => expect(projectionRequests).toHaveLength(initialReadCount + 1));
     });
 
-    it('refreshes the person\'s own Provider on somebody else\'s computer', async () => {
+    it('rereads the person\'s own Provider on somebody else\'s computer', async () => {
         await account.reset();
         const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') });
         rpc.state.machines.splice(0, rpc.state.machines.length, shared);
         const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
@@ -143,19 +143,25 @@ describe('useProviderModelProjection', () => {
         const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: shared.id,
             serverId: guest.serverId, agentTargetKey: 'agent:happier.agent.codex/codex',
             sourceConnectionId: connectionId }));
-        const asked = (actionId: 'providers.models.projection' | 'providers.models.refresh') =>
-            account.home.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId)).length;
-        await waitForHomeGovernance(() => expect(asked('providers.models.projection'), JSON.stringify([hook.getCurrent().status, hook.getCurrent().error])).toBeGreaterThan(0));
-        expect(asked('providers.models.refresh')).toBe(0);
+        const requests = (actionId: 'providers.models.projection' | 'providers.models.refresh') =>
+            account.home.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId));
+        await waitForHomeGovernance(() => expect(requests('providers.models.projection').length).toBeGreaterThan(0));
+        const opened = requests('providers.models.projection').length;
+        expect(requests('providers.models.refresh')).toHaveLength(0);
+
         await act(async () => { await hook.getCurrent().refresh(); });
-        expect(asked('providers.models.refresh')).toBe(1);
+
+        expect(requests('providers.models.projection').slice(opened)).toEqual([
+            expect.objectContaining({ serverId: guest.serverId, input: expect.objectContaining({ machineId: shared.id }) }),
+        ]);
+        expect(requests('providers.models.refresh')).toHaveLength(0);
     });
 
     it('names a model of the person\'s own Provider in a whole picker on somebody else\'s computer, and sends no accounts there', async () => {
         await account.reset();
         const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') });
         rpc.state.machines.splice(0, rpc.state.machines.length, shared);
         const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
@@ -278,7 +284,7 @@ describe('useProviderModelProjection', () => {
             installationId: 'foreign-installation',
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' },
-            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') });
         const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
         rpc.state.machines.splice(0, rpc.state.machines.length, machine, own);
         installBundledProviderDeclarationsRpcBoundary(rpc);
@@ -891,6 +897,16 @@ describe('useProviderModelProjection', () => {
         });
         expect(projectionRequests).toHaveLength(4);
         expect(projectionRequests[3]?.payload).toMatchObject({ teamCredentialResources: [restored] });
+        // Another Team that only waits for its own sign-in leaves this share's models usable on a computer read for the first time.
+        account.home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture(),
+            teamSummaryFixture({ id: 'team-2', name: 'Company Fixture' })], nextCursor: null } });
+        answerDiscovery([restored], [{ teamId: 'team-2', error: 'team_authentication_required' }]);
+        await act(async () => { await hook.getCurrent().reload(); });
+        const beside = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true, machineId: 'machine-b',
+            agentTargetKey, declarationProjection }));
+        await waitForHomeGovernance(() => expect(beside.getCurrent().resourceStatusByKey.get('team-1:shared')).toEqual({ kind: 'current' }));
+        expect(beside.getCurrent().probe).toMatchObject({ failed: false, teamSignIns: [{ teamId: 'team-2' }] });
+        await beside.unmount();
         const { buildTeamCredentialModelPickerSections } = await import('@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections');
         const sections = buildTeamCredentialModelPickerSections({
             declarationContext: { kind: 'machine', projection: declarationProjection },
@@ -1189,6 +1205,19 @@ describe('useProviderModelProjection', () => {
         expect(first.getCurrent().data).toBeNull();
         expect(projectionRequests).toHaveLength(beforeReplacement);
         await first.unmount();
+    });
+
+    it('takes shown rows away with the Account access they were read under', async () => {
+        describeProviderModels.mockResolvedValueOnce(projection(['pc_a']));
+        const scope = await account.restore({ waivedActions: ['providers.models.refresh'] });
+        serverId = scope.serverId;
+        const rendered = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a', serverId,
+            agentTargetKey: 'agent:happier.agent.codex/codex' }));
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().shownData?.groups[0]?.connectionId).toBe('pc_a'));
+        describeProviderModels.mockReturnValue(createDeferred<unknown>().promise);
+        await act(async () => { applyProviderCatalogSnapshot(scope, { status: 'unavailable', reason: 'forbidden' }, true); });
+        await flushHookEffects();
+        expect(rendered.getCurrent().shownData).toBeNull();
     });
 
     it('changes source browsing without changing the exact selected tuple or favorite identity', async () => {
@@ -1658,9 +1687,10 @@ describe('useProviderModelProjection', () => {
         expect(rendered.getCurrent()).toMatchObject({ status: 'pending', data: null });
         expect(rendered.getCurrent().shownData?.groups[0]?.rows[0]?.descriptor.name).toBe('GLM');
 
-        // A model those rows do not have is not shown from them.
+        // A model those rows do not have leaves them on screen, and is still not answered by them.
         await rendered.rerender({ model: model('other'), bound: true });
-        expect(rendered.getCurrent().shownData).toBeNull();
+        expect(rendered.getCurrent()).toMatchObject({ status: 'pending', data: null });
+        expect(rendered.getCurrent().shownData?.groups[0]?.rows.map(row => row.descriptor.name)).toEqual(['GLM']);
 
         await rendered.rerender({ model: model('glm'), bound: true });
         await act(async () => { later.resolve({ ...answer, groups: [] }); });

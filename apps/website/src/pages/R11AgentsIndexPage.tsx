@@ -76,7 +76,7 @@ export function R11AgentsIndexPage() {
                             <p className="ed-crumb">
                                 <span className="alpha-pill">
                                     <i aria-hidden="true" />
-                                    {CODING_AGENT_COUNT} built-in coding agents in 0.3 · plus any ACP CLI
+                                    {CODING_AGENT_COUNT} built-in coding agents in 0.3 · 40+ with the ACP Registry
                                 </span>
                             </p>
                             <h1>Every coding agent you use, in one workspace.</h1>
@@ -223,7 +223,7 @@ export function R11AgentsIndexPage() {
                             <h2 id="agents-dir-h">Every coding agent Happier 0.3 runs.</h2>
                             <p className="ed-lede">
                                 {CODING_AGENT_COUNT} coding agents you may already use, {REVIEW_ENGINES.length} review engines, and a place for
-                                any other ACP CLI. Pick any agent below for exact launch flags, sign-in flow, terminal handoff, account
+                                any other ACP CLI. Dozens more, such as goose, Amp, Cline and Mistral Vibe, are one press away in the public ACP Registry. Pick any agent below for exact launch flags, sign-in flow, terminal handoff, account
                                 pooling and tool delivery.
                             </p>
                         </div>

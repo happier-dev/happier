@@ -324,3 +324,65 @@ describe('Project Source detail › Sharing', () => {
       expect(updates).toHaveLength(1);
     }));
 });
+
+describe('Project Source detail › People who must review', () => {
+  async function withRule(answers: Readonly<{ canManage: boolean; canManageOwner: boolean; people: readonly string[]; refuse?: boolean }>,
+    run: (screen: Awaited<ReturnType<typeof renderScreen>>, updates: unknown[]) => Promise<void>) {
+    await withPopoverWebGlobals(async () => {
+      const accountId = 'account-owner';
+      const sourceId = 'source-rule';
+      const serverId = await homes.addHome({ name: 'Source rule', serverUrl: 'https://source-rule.test', serverIdentityId: 'srv_source_rule',
+        accountId, currentAccount: true, teamsEnabled: true });
+      const source = { id: sourceId, name: 'Shop', revision: 1, createdByAccountId: accountId, owner: { kind: 'account' as const, accountId }, audience: [] };
+      const { canManage, canManageOwner } = answers;
+      homes.answer(serverId, `GET /v1/projects/sources/${sourceId}`, { body: ProjectSourcesReadOutputV1Schema.parse({ ok: true, canManage, canManageOwner, source,
+        ...(canManage && answers.people.length > 0 ? { requiredReviewerAccountIds: answers.people } : {}) }) });
+      homes.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [
+        { kind: 'account', accountId: 'mika', username: 'mika', name: 'Mika Tanaka', firstName: 'Mika Tanaka', lastName: null, avatarUrl: null },
+      ] } });
+      homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 } });
+      const updates: unknown[] = [];
+      homes.answer(serverId, `PATCH /v1/projects/sources/${sourceId}`, { select: body => {
+        const { patch } = ProjectSourcesUpdateInputV1Schema.parse(body);
+        updates.push(patch);
+        return answers.refuse ? { status: 400, body: { ok: false, error: 'source_invalid' } }
+          : { body: { ok: true, canManage, canManageOwner, source: { ...source, revision: 2 } } };
+      } });
+      const controller = createProjectSourcesController({ serverId, accountId }, createFrontDoorActionExecute());
+      await controller.select(sourceId);
+      const screen = await renderScreen(<ModalProvider><SourceDetailHost controller={controller} accountId={accountId} /></ModalProvider>);
+      try { await run(screen, updates); } finally { await screen.unmount(); controller.dispose(); }
+    });
+  }
+
+  it('lets the owner take the last person out and invites again', () => withRule({ canManage: true, canManageOwner: true, people: ['mika'] }, async (screen, updates) => {
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Mika Tanaka'));
+    await screen.pressByTestIdAsync('projects.sources.detail.reviewPeople:change');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('review-people:remove:account:mika')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-people:remove:account:mika');
+    await screen.pressByTestIdAsync('review-people:save');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('projects.sources.detail.reviewPeople:empty')).not.toBeNull());
+    expect(updates).toEqual([{ requiredReviewerAccountIds: [] }]);
+  }));
+
+  it('says a refusal beside the picker, not as a wrong repository address', () => withRule({ canManage: true, canManageOwner: true, people: ['mika'], refuse: true }, async screen => {
+    const { t } = await import('@/text');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('projects.sources.detail.reviewPeople:change')).not.toBeNull());
+    await screen.pressByTestIdAsync('projects.sources.detail.reviewPeople:change');
+    await screen.pressByTestIdAsync('review-people:save');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.requiredPeople.notSaved')));
+    expect(screen.findByTestId('review-people:remove:account:mika')).not.toBeNull();
+    expect(screen.findByTestId('projects.sources.detail.issue')).toBeNull();
+  }));
+
+  it('only shows the list to someone who manages the Project without owning it, and nothing to everyone else', async () => {
+    await withRule({ canManage: true, canManageOwner: false, people: ['mika'] }, async screen => {
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Mika Tanaka'));
+      expect(screen.findByTestId('projects.sources.detail.reviewPeople:change')).toBeNull();
+    });
+    await homes.reset();
+    await withRule({ canManage: false, canManageOwner: false, people: ['mika'] }, async screen => {
+      expect(screen.findByTestId('projects.sources.detail.reviewPeople')).toBeNull();
+    });
+  });
+});

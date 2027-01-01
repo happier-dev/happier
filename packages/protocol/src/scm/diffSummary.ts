@@ -145,6 +145,7 @@ const ScmComparisonIndexProjectionSchema = lazyZodSchema(() => z.strictObject({ 
 }));
 const ScmComparisonActionProjectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ScmComparisonIndexProjectionSchema, z.strictObject({ kind: z.literal('pullRequestHead') }),
+  z.strictObject({ kind: z.literal('changedPaths'), paths: z.array(ScmSelectedMutationPathSchema) }),
 ]));
 
 function createScmComparisonRequestShape<TSessionId extends z.ZodMiniType,
@@ -173,6 +174,9 @@ function refineScmComparisonRequest(value: ScmComparisonRequest, ctx: z.core.$Re
   }
   if (value.projection?.kind === 'pullRequestHead' && (value.comparisonId || value.source?.kind !== 'pullRequest')) {
     ctx.addIssue({ code: 'custom', message: 'A current PR head requires a live pull-request source.', path: ['projection'] });
+  }
+  if (value.projection?.kind === 'changedPaths' && (value.comparisonId || value.source?.kind !== 'revisionRange')) {
+    ctx.addIssue({ code: 'custom', message: 'Changed paths require two committed revisions.', path: ['projection'] });
   }
   if (value.projection?.kind === 'index' && value.projection.openEndpoints
     && (!value.comparisonId || value.source?.kind !== 'workingTree')) {
@@ -309,7 +313,7 @@ export const ScmDiffSummaryFailureReasonCodeSchema = lazyZodSchema(() => z.union
   z.enum(['generation_cancelled', 'invalid_output', 'RPC_CLIENT_NOT_AVAILABLE', 'DIFF_UNAVAILABLE', 'MODEL_UNAVAILABLE', 'SUMMARY_FAILED',
     'action_failed', 'approval_required', 'provider_input_too_large', 'provider_request_rejected', 'agent_context_window_exceeded', 'FreeUsageLimitError',
     // Auto found nothing ready on the Session's (or default) Agent.
-    'LLM_TASK_RUNNER_UNAVAILABLE', 'native_sign_in_required']),
+    'LLM_TASK_RUNNER_UNAVAILABLE', 'native_sign_in_required', 'codex_tool_restriction_unsupported_runtime']),
 ]));
 
 function progress<T extends z.ZodMiniType>(value: T) {
@@ -534,8 +538,12 @@ export const ScmComparisonCaptureOutputSchema = lazyZodSchema(() => z.discrimina
 ]));
 export type ScmComparisonCaptureOutput = z.infer<typeof ScmComparisonCaptureOutputSchema>;
 
+export const ScmComparisonChangedPathsOutputSchema = lazyZodSchema(() => z.strictObject({
+  success: z.literal(true), changedPaths: z.array(z.string()),
+}));
+
 export const ScmComparisonCaptureActionOutputSchema = lazyZodSchema(() => z.union([
-  ScmComparisonCaptureOutputSchema,
+  ScmComparisonCaptureOutputSchema, ScmComparisonChangedPathsOutputSchema,
   z.strictObject({ success: z.literal(true), observation: z.nullable(ScmPullRequestHeadEvidenceV1Schema) }),
 ]));
 

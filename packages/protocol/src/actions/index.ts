@@ -77,7 +77,7 @@ export {
 } from './actionCompletion.js';
 export { createWorkflowActionExecutor, normalizeWorkflowActionThrownError, type WorkflowRunActionOwner } from './executor/workflowAccountActions.js';
 export { automationOccurrenceRequest } from '../automations/occurrenceActions.js';
-export { bindMachineAccessActionHttpRequestV1 } from './machineAccessActionFamily.js';
+export { bindMachineAccessActionHttpRequestV1, machineAccessHttpAnswerReaderV1 } from './machineAccessActionFamily.js';
 export { createDeploymentLinkContentArtifactIdV1 } from './externalActionApi.js';
 export { MACHINE_ACCESS_ACTION_IDS, MachineAccessActionIdSchema, machineAccessTrustedOsDisclosure, type MachineAccessActionId } from './specs/machine/access.js';
 export { createWorkflowTriggerActions, removeWorkflowTriggersForDefinition, type WorkflowTriggerActions, type WorkflowTriggerActionsDependencies, type WorkflowTriggerAutomationOperations } from './executor/workflowTriggerActions.js';
@@ -88,12 +88,6 @@ export {
   computeExternalActionRequestEnvelopeDigestV1,
   isExternalActionAuthorizationBoundToEnvelope,
   computeExternalActionSocketRpcRequestDigestV1,
-  signExternalActionMachineRequestV1,
-  verifyExternalActionMachineRequestV1,
-  signExternalActionMachineRpcRequestV1,
-  verifyExternalActionMachineRpcRequestV1,
-  signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1,
   encodeExternalActionResolvedTargetV1,
   decodeExternalActionResolvedTargetV1,
   type ExternalActionMachineRpcEventV1,
@@ -464,6 +458,7 @@ export {
 
 export {
   readPullRequestDeploymentEvidenceV1,
+  createDeploymentReleaseVersionEvidenceReaderV1,
   type PullRequestDeploymentEvidenceInputV1,
   type PullRequestDeploymentEvidenceV1,
 } from './executor/taskLinkedEvidence.js';
@@ -488,6 +483,7 @@ export {
   type ApprovalQueueListResultV1,
   type ApprovalQueueQueryPlanV1,
 } from './actionExecutor.js';
+export { readAdmittedAgentStarterV1 } from './executor/admittedAgentStarter.js';
 export {
   resolveActionBackendTargetSelection,
   type ActionBackendTargetSelection,

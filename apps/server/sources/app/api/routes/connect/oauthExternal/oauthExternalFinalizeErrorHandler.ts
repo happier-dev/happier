@@ -1,3 +1,5 @@
+import { teamErrorHttpStatusV1, TeamSeatsRequiredDetailsV1Schema } from "@happier-dev/protocol/teams/errors";
+import { z } from "zod/mini";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
@@ -6,6 +8,11 @@ import { AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR, ExternalOAuthAccountProofRej
 import { TeamOAuthAdmissionAbort } from "@/app/teams/memberships/teamOAuthAdmission";
 import { InvalidUsernameError, UsernameTakenError } from "@/app/social/usernameUpdate";
 import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx';
+
+export const ExternalOAuthTeamCapacityRefusalSchema = z.strictObject({
+    error: z.literal("team_seats_required"),
+    details: TeamSeatsRequiredDetailsV1Schema,
+});
 
 export async function oauthExternalFinalizeErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
     if (error.validation) {
@@ -35,6 +42,9 @@ export async function oauthExternalFinalizeErrorHandler(error: FastifyError, req
         // The bounded continuation participates in the rejected transaction.
         // Keep its rolled-back, still-expiring row intact so a recoverable policy
         // or mailbox correction can retry without leaving partial Account facts.
+        if (error.refusal) {
+            return reply.code(teamErrorHttpStatusV1(error.refusal.error)).send(error.refusal);
+        }
         if (error.code === "team_authentication_required") {
             reply.code(403).send({ error: error.code });
         } else {

@@ -19,6 +19,17 @@ export const PluginActionConnectedAccountPurposeBindingV2Schema = lazyZodSchema(
 }));
 export type PluginActionConnectedAccountPurposeBindingV2 = z.infer<typeof PluginActionConnectedAccountPurposeBindingV2Schema>;
 
+/** The declared selectors shared by approval, schema compaction, and execution. */
+export function readConnectedAccountPurposeBindingSelectors({
+  path, alternativePaths, nativeServicePath, manyPath,
+}: PluginActionConnectedAccountPurposeBindingV2) {
+  const accountPaths = [path, ...(alternativePaths ?? [])];
+  return {
+    accountPaths, nativeServicePath, manyPath,
+    allPaths: [...accountPaths, ...(nativeServicePath ? [nativeServicePath] : []), ...(manyPath ? [manyPath] : [])],
+  };
+}
+
 /** One declaration is traversable when every representable input arm is an object. */
 export function declaresTraversableObjectInput(
   inputSchema: PluginJsonSchemaV2 | undefined,
@@ -160,26 +171,25 @@ export function hasValidPurposeBindingInputLeaves(
   binding: PluginActionConnectedAccountPurposeBindingV2,
   options?: ConnectedAccountSelectionOptions,
 ): boolean {
-  if (binding.manyPath) {
-    if (binding.nativeServicePath || binding.alternativePaths?.length) return false;
-    const [listPath, itemPath, ...extra] = binding.manyPath.split('.[].');
+  const { accountPaths, nativeServicePath, manyPath, allPaths } = readConnectedAccountPurposeBindingSelectors(binding);
+  if (manyPath) {
+    if (nativeServicePath || accountPaths.length > 1) return false;
+    const [listPath, itemPath, ...extra] = manyPath.split('.[].');
     if (!listPath || !itemPath || extra.length) return false;
     const listLeaves = resolveDeclaredInputLeaves(inputSchema, listPath, 'conditional-field');
-    const refs = resolveDeclaredInputLeaves(inputSchema, binding.manyPath, 'review-field');
+    const refs = resolveDeclaredInputLeaves(inputSchema, manyPath, 'review-field');
     const scalar = resolveDeclaredInputLeaves(inputSchema, binding.path, 'conditional-field');
     return !!listLeaves?.every(leaf => leaf.type === 'array')
       && !!refs?.every(leaf => isExactConnectedAccountSelectionInputLeaf(leaf, options))
       && !!scalar?.every(leaf => isExactOrNullableSelection(leaf, options))
       && declaredInputLeavesAgree(scalar);
   }
-  if (!binding.nativeServicePath && !binding.alternativePaths?.length) {
+  if (!nativeServicePath && accountPaths.length === 1) {
     const leaves = resolveDeclaredInputLeaves(inputSchema, binding.path);
     return leaves !== null && leaves.every(leaf => isExactOrNullableSelection(leaf, options))
       && declaredInputLeavesAgree(leaves);
   }
-  const accountPaths = [binding.path, ...(binding.alternativePaths ?? [])];
-  const paths = [...accountPaths, ...(binding.nativeServicePath ? [binding.nativeServicePath] : [])];
-  const selections = resolveDeclaredSelections(inputSchema, paths.map(path => path.split('.')));
+  const selections = resolveDeclaredSelections(inputSchema, allPaths.map(path => path.split('.')));
   if (selections.length === 0 || !selections.every(leaves => {
     const selected = leaves.flatMap((leaf, index) => leaf === undefined ? [] : [{ leaf, index }]);
     if (selected.length !== 1) return false;
@@ -202,7 +212,7 @@ export function readRetainedAccountSelectionIssue(
 ): Readonly<{ path: readonly string[]; code: typeof PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE; message: string }> | undefined {
   if (!schema) return;
   for (const binding of bindings ?? []) {
-    const path = [binding.path, ...(binding.alternativePaths ?? [])].find(path => {
+    const path = readConnectedAccountPurposeBindingSelectors(binding).accountPaths.find(path => {
       const selection = ConnectedAccountActionFormSharedSelectionV1Schema.safeParse(readInputPath(input, path));
       return selection.success && selection.data.teamId === null;
     });
@@ -220,10 +230,9 @@ export function purposeBindingIdentityIssues(bindings: readonly PluginActionConn
   const purposes = new Set<string>();
   const issues: { index: number; field: 'path' | 'purpose' }[] = [];
   bindings.forEach((binding, index) => {
-    const declaredPaths = [binding.path, ...(binding.alternativePaths ?? []), ...(binding.nativeServicePath ? [binding.nativeServicePath] : []),
-      ...(binding.manyPath ? [binding.manyPath] : [])];
+    const { allPaths } = readConnectedAccountPurposeBindingSelectors(binding);
     let duplicatePath = false;
-    for (const path of declaredPaths) {
+    for (const path of allPaths) {
       if (paths.has(path)) duplicatePath = true;
       paths.add(path);
     }

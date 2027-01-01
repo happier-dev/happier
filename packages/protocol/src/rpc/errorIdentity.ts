@@ -76,6 +76,20 @@ export function readRpcErrorCode(error: unknown): string | undefined {
     : isPluginError(error) ? error.code : undefined;
 }
 
+export function isSocketRpcCallerAbort(signal?: AbortSignal): boolean {
+  return signal?.aborted === true && readRpcErrorCode(signal.reason) === 'SOCKET_RPC_ABORTED';
+}
+
+/** Keep forwarding host-side stops after a caller stops waiting for admitted work. */
+export function continueAfterSocketRpcCallerAbort(signal?: AbortSignal): AbortSignal | undefined {
+  if (!signal) return undefined;
+  const work = new AbortController();
+  const stop = () => { if (!isSocketRpcCallerAbort(signal)) work.abort(signal.reason); };
+  if (signal.aborted) stop();
+  else signal.addEventListener('abort', stop, { once: true });
+  return work.signal;
+}
+
 export function isRpcMethodNotAvailableError(error: unknown): boolean {
   const code = readRpcErrorCode(error);
   return code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE;

@@ -19,6 +19,8 @@ import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgent
 import { runMemberAgentEffect } from '@/daemon/agentIsolation/runMemberNativeOperation';
 import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/memberInstallEnvironment';
 import { readMemberAgentSharedManagedToolsRoot } from '@/capabilities/installJobs/memberResolveEffect';
+import type { AcpLaunchDefinition, AcpLaunchResolution } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
+import { configuredAgentCommandUnavailable } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 
 export type MemberAgentCliLaunchContext = Readonly<{
@@ -98,11 +100,17 @@ export async function readInvocationMemberAgentCliLaunch(
     return requirePreparedMemberAgentCliLaunch(prepared?.read(), site, signal);
 }
 
-const resolvedRecord = z.object({ t: z.literal('resolved'), launch: z.object({
+const memberLaunchSpecSchema = z.strictObject({
     source: z.enum(['override', 'system', 'managed']), resolvedPath: z.string(), command: z.string(),
     args: z.array(z.string()), providerExitOwnership: z.literal('direct').optional(),
     memberGithubCliExecutable: z.string().optional(),
-}).strict().nullable() }).strict();
+});
+const resolvedRecord = z.strictObject({ t: z.literal('resolved'), launch: memberLaunchSpecSchema.nullable() });
+const configuredAcpResolvedRecord = z.strictObject({ t: z.literal('configuredAcpResolved'),
+    launch: z.strictObject({ spec: memberLaunchSpecSchema, env: z.record(z.string(), z.string()),
+        runtimeEnv: z.record(z.string(), z.string()).optional() }).nullable(),
+    commandMissing: z.literal(true).optional(),
+});
 
 const authRecord = z.object({ t: z.literal('auth'), installed: z.boolean(),
     state: z.enum(['logged_in', 'logged_out', 'unknown']),
@@ -131,10 +139,33 @@ export async function resolveMemberRunnableAgentCliLaunch(params: Readonly<{
         kind: 'resolve', runtimeSpec: params.runtimeSpec,
         sharedManagedToolsRoot: readMemberAgentSharedManagedToolsRoot(params.processEnv),
     }, (record) => resolvedRecord.parse(record));
-    if (!result.launch) throw new PluginError({ code: 'agent_cli_not_runnable', retryable: false,
-        message: `Agent '${params.runtimeSpec.title}' cannot run as this member. Install its Happier-managed runtime.`,
-        details: { agentId: params.agentId, remedy: 'install_managed_runtime' } });
-    return result.launch;
+    return requireRunnableMemberLaunch(result.launch, params.agentId, params.runtimeSpec.title);
+}
+
+function requireRunnableMemberLaunch<T>(launch: T | null, agentId: string, title: string): T {
+    if (launch === null) throw new PluginError({ code: 'agent_cli_not_runnable', retryable: false,
+        message: `Agent '${title}' cannot run as this member. Install its Happier-managed runtime.`,
+        details: { agentId, remedy: 'install_managed_runtime' } });
+    return launch;
+}
+
+/** Only launch operands cross the private member pipe. Account and Saved Secret material stays with admission. */
+export async function resolveMemberConfiguredAcpLaunch(params: Readonly<{
+    agentId: string;
+    accountId?: string;
+    definition: AcpLaunchDefinition;
+    cwd: string;
+    processEnv: NodeJS.ProcessEnv;
+    memberLaunch: MemberAgentCliLaunchContext;
+}>): Promise<Readonly<{ spec: AgentCliLaunchSpec; resolved: Extract<AcpLaunchResolution, { kind: 'ready' }> }>> {
+    const { definition, accountId, cwd } = params;
+    const result = await runNativeAgentCliEffect(params.memberLaunch, {
+        kind: 'resolveConfiguredAcp', definition, accountId, cwd,
+        sharedManagedToolsRoot: readMemberAgentSharedManagedToolsRoot(params.processEnv),
+    }, record => configuredAcpResolvedRecord.parse(record));
+    if (result.launch === null && result.commandMissing) throw configuredAgentCommandUnavailable(params.agentId, definition.title);
+    const { spec, ...env } = requireRunnableMemberLaunch(result.launch, params.agentId, definition.title);
+    return { spec, resolved: { kind: 'ready', command: spec.command, args: spec.args, ...env } };
 }
 
 /** The native member process uses the same probe as local CLI inventory. */

@@ -37,7 +37,7 @@ const address = () => ({ serverId, machineId: 'recent-machine', rootPath: '/repo
 // A file listing travels through the Home to the Machine's daemon, which answers for the signed-in Account.
 async function admitMachine(accountId: string) {
     const machine = createMachineFixture({ id: address().machineId, activeAt: Date.now(),
-        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() });
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
     homes.answer(serverId, `/v1/machines/${row.id}`, { body: { machine: row } });
     homes.answer(serverId, 'POST /v1/machines/read-batch', {

@@ -29,7 +29,8 @@ import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocat
 import { isWorkspaceSyncRelationshipWriteActionId, SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkspaceSyncCopyRetirementReceiptV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, parseSocketRpcAuthorizationContext, isAttachedRunObservationSessionRpc, isSocketRpcSessionAuthorizationNamespace, resolveSocketRpcSessionAuthorization, type SocketRpcAuthorizationContext, type SocketRpcSessionWriteClassificationV1, type SocketRpcCurrentSessionPresentationOriginAuthorizationContext, type SessionPermissionDecisionAuthenticationV1 } from '@happier-dev/protocol/socketRpc';
-import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
+import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, OtherComputerSignInV1Schema } from '@happier-dev/protocol/auth/authToken';
+import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/automations/event';
 import { CURRENT_SESSION_PRESENTATION_BIND_RPC_METHOD, CURRENT_SESSION_PRESENTATION_UNBIND_RPC_METHOD } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -461,6 +462,7 @@ const RESERVED_SERVER_ORIGIN_DAEMON_RPC_METHODS = new Set<string>([
     RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS,
     RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION,
     AUTOMATION_REPLY_HANDOFF_DAEMON_RPC_METHOD_V1,
+    WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1,
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
     MANAGED_FINITE_WAKE_RPC_METHOD,
@@ -2118,6 +2120,13 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
+                const isPlanOfferResponse = sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1;
+                if (isPlanOfferResponse && (!isPresentUserLiveApprovalOriginCaller(params.socket)
+                    || requestAuthentication.authority !== 'present_user' || viewer || params.ephemeralRunnerAdmission
+                    || verifiedExternalAction || rawExternalActionExecution !== undefined || sessionActionOrigin)) {
+                    callback?.(buildForbiddenRpcResponse());
+                    return;
+                }
                 const sessionId = sessionAuthorization.routeToSessionOwnerDaemon
                     ? (separatorIndex > 0 ? method.slice(0, separatorIndex) : null)
                     : sessionAuthorization.serverMintedContext === "session.read"
@@ -2321,13 +2330,18 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ...(sessionAuthorization.authority === "sessionOwner"
                             || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
                                 && sessionWriteTargetUserId === actorAccountId
-                            || (sessionAuthorization.forwardSessionOwner
+                            || (sessionAuthorization.forwardSessionOwner || isPlanOfferResponse
                                 || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
                                 || sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
                                 || isAttachedRunObservationSessionRpc(sessionAuthorization.method))
                                 && decision.access.level === 'owner'
                             ? { authority: "sessionOwner" as const } : {}),
+                        ...(isPlanOfferResponse && decision.access.level !== 'owner' && decision.access.capabilities.approveRuntimePermissions
+                            ? { approveRuntimePermissions: true as const } : {}),
                     };
+                if (isPlanOfferResponse && authorization.kind === 'session.write') {
+                    actingAccountId = actorAccountId;
+                }
                 if (authorization.kind === 'session.write' && sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
                     && presentGoalAnswerCaller()) actingAccountId = sessionActionRequesterAccountId;
                 if (authorization.kind === 'session.write' && (sharedRunStart && attachedWorkAdmission
@@ -2360,6 +2374,14 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const machinePrefix = appClientContinuation ? null : readMachineIdPrefix(method);
             let structuredMessageRouting: StructuredMessageActionRoutingV1 | undefined;
             const machineRpcMethod = machinePrefix ? method.slice(method.indexOf(':') + 1) : null;
+            // A sign-in made for another person's computer can write an approved Ask itself, so it may have one run
+            // only on the computer it was made for. Deciding needs the present person above.
+            const madeForComputer = machineRpcMethod === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED
+                ? OtherComputerSignInV1Schema.safeParse(readSocketData(params.socket).authOtherComputer).data : undefined;
+            if (madeForComputer && madeForComputer.machineId !== machinePrefix) {
+                callback?.(buildForbiddenRpcResponse('present_user_required'));
+                return;
+            }
             if (machinePrefix && (machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
                 || machineRpcMethod === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)) {
                 const supplied = (data as { structuredMessageRouting?: unknown }).structuredMessageRouting;
@@ -3011,8 +3033,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 // Home has verified the controller's signed guest probe. The guest
                 // consumes its own Machine admission and needs no requester custody.
                 // The native abort and control switch consume the standard Session write context. Home spent its signed proof at admission.
-                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity
-                    && methodSessionAuthorization?.method !== SESSION_RPC_METHODS.SESSION_GOAL_SET ? { sessionActionOrigin } : {}),
+                ...(sessionActionOrigin && !homeAdmittedControl && !verifiedExternalAction?.managedGuestActivity ? { sessionActionOrigin } : {}),
                 ...(verifiedExternalAction && externalActionExecution?.success && !homeAdmittedControl
                     && !verifiedExternalAction.managedGuestActivity && !deploymentReferenceServices
                     ? { createCallerInputAuthorization: async () => externalActionExecution.data.authorization }
@@ -3028,6 +3049,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         serverIdentityId: await getOrCreateServerIdentityId(),
                         accountId: principal.accountId, principalId: principal.principalId,
                         credentialId: principal.credentialId, grant: principal.grant,
+                        ...(principal.parentTokenId === null ? {} : { parentTokenId: principal.parentTokenId }),
                         machineId: projection.machineId, actionId: callerInputActionId, requestId,
                         requestEnvelopeDigest: computeExternalActionSocketRpcRequestDigestV1({
                             method: admittedMethod, params: callParams, requestId, target: sessionTarget,

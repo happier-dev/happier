@@ -1,14 +1,15 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
-import { admitApprovalRequesterDecisionV1, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { admitApprovalRequesterReplayV1, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { buildApprovalRequesterConfirmationV1 } from '../approvals/approvalRequestV1.js';
 import { buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { ApprovalAutomaticChecksV1Schema } from '../approvals/approvalAutomaticChecks.js';
 
@@ -116,7 +117,7 @@ describe('createBlockingApprovalCoordinator', () => {
       requestId: 'request-bob', target,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'request-bob', target, input }),
     } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       runtimeAccountId: 'alice', serverId: 'server-1', serverIdentityId: 'stable-home', defaultSessionId: 'bot-session',
       actionRequestId: 'request-bob', actionRequestAttributionV1: base.executionOriginV1.actionRequestAttributionV1,
@@ -165,15 +166,15 @@ describe('createBlockingApprovalCoordinator', () => {
     const delivered = await observed;
     if (delivered.kind !== 'resolved' || delivered.value.decision !== 'approve') throw new Error('Expected the live decision');
     const consumingRequest = { ...request, actionId, actionArgs: input };
-    expect(await admitApprovalRequesterDecisionV1({ request: { ...consumingRequest,
+    expect(await admitApprovalRequesterReplayV1({ request: { ...consumingRequest,
       automaticChecks: ApprovalAutomaticChecksV1Schema.parse({ phase: 'passed', humanApprovalRequired: false,
         subjects: [], selectionStatus: 'ready', selected: [], consents: [], runs: [], results: [], notices: [] }) },
       context: { ...context, authority: 'account_automation' } }))
       .toMatchObject({ ok: false, errorCode: 'present_user_required' });
     const decisionContext = { ...context, requesterApprovalDecision: delivered.value.requesterApprovalDecision };
-    expect(await admitApprovalRequesterDecisionV1({ request: consumingRequest, context: decisionContext })).toMatchObject({ ok: true });
+    expect(await admitApprovalRequesterReplayV1({ request: consumingRequest, context: decisionContext })).toMatchObject({ ok: true });
     requesterLifetime.abort();
-    expect((await admitApprovalRequesterDecisionV1({ request: consumingRequest, context: decisionContext })).ok).toBe(false);
+    expect((await admitApprovalRequesterReplayV1({ request: consumingRequest, context: decisionContext })).ok).toBe(false);
     expect(dispose).toHaveBeenCalledTimes(1);
 
     const denied = coordinator.waitForDecision({ artifactId: 'requester-denied', request,

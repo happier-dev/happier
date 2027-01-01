@@ -1,7 +1,7 @@
 import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import axios from '@/api/client/credentialAxios';
-import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { StoredApprovalRequestSchema, admitApprovalRequesterReplayV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -30,8 +30,9 @@ import { deriveApprovedDiscussionMutationLocalId } from './discussionPublication
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionDraftReviewV1 } from '@happier-dev/protocol/discussions/api';
+import { isRequesterAppSecondOpinionV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { DiscussionSecondOpinionStartInputV1Schema, matchesDiscussionSecondOpinionReviewerLaunchV1, projectConfirmedSecondOpinionParticipantsV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
-import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1, readDiscussionSecondOpinionSourceV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
+import { prepareAnchoredDiscussionCreateV1, prepareSecondOpinionQuestionV1, readDiscussionSecondOpinionSourceV1, readSecondOpinionWorkflowTargetV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDiscussionActionDeps } from './discussionActionDeps';
@@ -198,8 +199,8 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     // The Artifact is Account-writable data. The replay owner requires actual
     // present-person ingress for human-mandated Actions; the effect port must
     // retain that same requirement rather than trusting its stored decision.
-    if (requiresPresentUserExecutionAuthorityForActionInputV1(getActionSpec(approval.actionId), approval.actionArgs)
-      && params.callerAuthority !== 'present_user') return null;
+    if (params.callerAuthority !== 'present_user' && (isRequesterAppSecondOpinionV1(approval)
+      || requiresPresentUserExecutionAuthorityForActionInputV1(getActionSpec(approval.actionId), approval.actionArgs))) return null;
     const origin = approval.executionOriginV1;
     if (origin.discussionReplyReturn && 'kind' in origin.discussionReplyReturn) return null;
     const terminalReturn = (origin.caller.kind === 'host' || origin.caller.kind === 'workflowRun'
@@ -234,7 +235,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     };
     if (actionId === 'discussion.second_opinion.start') {
       const root = DiscussionSecondOpinionStartInputV1Schema.safeParse(actionInput);
-      if (!root.success || root.data.intent !== 'ask' || root.data.reviewers.length > 1 || !params.executeSourceAction
+      if (!root.success || root.data.intent !== 'ask' || !params.executeSourceAction
         || root.data.publisherSessionId !== undefined && root.data.publisherSessionId !== params.sessionId) return null;
       const sourceContext: ActionExecutorContext = { serverId: params.serverId, surface: origin.surface,
         authority: origin.authority, defaultSessionId: params.sessionId, actionCaller: origin.caller,
@@ -270,29 +271,28 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
           || serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent({ ...first, content: first.content }) })
             !== serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent(expectedCreate.firstMessage) })) return null;
         const quoteMessageId = first.id;
-        const selected = root.data.reviewers[0];
-        let reviewerSessionId: string | undefined;
-        if (!selected) reviewerSessionId = undefined;
-        else if (selected.selection.kind === 'session') reviewerSessionId = selected.selection.session.sessionId;
-        else {
-          const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await reader({ actionId: 'discussion.participants.list',
-            input: { discussionId }, context: sourceContext, ...(params.signal ? { signal: params.signal } : {}) }));
-          if (!roster.success) return null;
-          const participant = roster.data.participants.find(row => row.participant.kind === 'model'
-            && row.participant.participantSlotId === selected.participantSlotId);
+        const addressed = readSecondOpinionWorkflowTargetV1(root.data, origin.target) ? [] : root.data.reviewers;
+        const roster = addressed.some(({ selection }) => selection.kind !== 'session')
+          ? DiscussionParticipantsListResponseV1Schema.safeParse(await reader({ actionId: 'discussion.participants.list',
+            input: { discussionId }, context: sourceContext, ...(params.signal ? { signal: params.signal } : {}) })) : undefined;
+        const sessionIds: string[] = [];
+        for (const { selection, participantSlotId } of addressed) {
+          if (selection.kind === 'session') { sessionIds.push(selection.session.sessionId); continue; }
+          const participant = roster?.success ? roster.data.participants.find(row => row.participant.kind === 'model'
+            && row.participant.participantSlotId === participantSlotId) : undefined;
           if (!participant || !('launch' in participant) || !participant.sessionId
-            || !matchesDiscussionSecondOpinionReviewerLaunchV1(selected.selection, participant.launch)) return null;
-          reviewerSessionId = participant.sessionId;
+            || !matchesDiscussionSecondOpinionReviewerLaunchV1(selection, participant.launch)) return null;
+          sessionIds.push(participant.sessionId);
         }
         actionId = 'discussion.post';
-        actionInput = prepareSecondOpinionQuestionV1({ discussionId, sessionId: reviewerSessionId, participants: root.data.participants, question: root.data.question,
+        actionInput = prepareSecondOpinionQuestionV1({ discussionId, sessionIds, participants: root.data.participants, question: root.data.question,
           questionLocalId: root.data.retry.questionLocalId, quoteMessageId });
       }
     }
     if ('operation' in params.request) {
       if (actionId === 'discussion.post') {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(actionInput);
-        if (!post.success || !('anchorTask' in post.data) || post.data.reviewedAudience !== undefined) return null;
+        if (!post.success || !('anchorTask' in post.data)) return null;
         const localId = post.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' });
         actionInput = projectDiscussionTaskFirstPostV1(post.data, localId);
         actionId = 'discussion.create';
@@ -301,6 +301,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const input = DiscussionCreateInputV1Schema.safeParse(actionInput);
       if (!input.success || !sameStrictJsonValue(input.data.attachmentSources ?? [], params.request.attachmentSources ?? [])) return null;
       const body = params.request.request;
+      if (body.firstMessage.reviewedAudience !== input.data.firstMessage.reviewedAudience) return null;
       if ((input.data.creationLocalId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'creation' })) !== body.creationLocalId
         || (input.data.firstMessage.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'first_message' })) !== body.firstMessage.localId) return null;
       const approvedCreate = withDiscussionCreationAnchorV1(input.data);
@@ -356,7 +357,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
         // Preserve its actual reviewer even if participant policy changed
         // after capture; transports must not infer a reviewer from credentials.
         if (params.callerAuthority !== 'present_user') return null;
-        const requesterAdmission = await admitApprovalRequesterDecisionV1({ request: approval,
+        const requesterAdmission = await admitApprovalRequesterReplayV1({ request: approval,
           context: { authority: params.callerAuthority, runtimeAccountId: origin.accountId,
             serverId: origin.serverId, serverIdentityId: origin.serverIdentityId,
             ...(params.requesterApprovalDecision ? { requesterApprovalDecision: params.requesterApprovalDecision } : {}),

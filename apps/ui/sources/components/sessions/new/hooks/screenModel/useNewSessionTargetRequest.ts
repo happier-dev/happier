@@ -17,11 +17,21 @@ const targetRouteKeys = [
 ] as const satisfies readonly (keyof TargetEntryParams)[];
 type TargetRouteParams = Pick<TargetEntryParams, typeof targetRouteKeys[number]>;
 
-function readTargetRequest(params: TargetEntryParams, data: NewSessionData | null) {
+function readTempEntry(dataId: string | undefined) {
+    const data = dataId ? peekTempData<NewSessionData>(dataId) : null;
+    if (!data?.recordAssociation) return { data };
+    const { recordAssociation, ...authoringData } = data;
+    return { data: Object.keys(authoringData).length > 0 ? authoringData : null, recordAssociation };
+}
+
+function readTargetRequest(params: TargetEntryParams, entry: ReturnType<typeof readTempEntry>,
+    retainedRecordAssociation?: NewSessionData['recordAssociation']) {
+    const { data } = entry;
     const request = Object.fromEntries(targetRouteKeys.map(key => [key, params[key]])) as TargetRouteParams;
     const hasTempTarget = data?.executionTarget !== undefined || data?.managedMachineSelection !== undefined
         || data?.machineId !== undefined;
-    return { params: request, data, hasTempTarget,
+    return { params: request, entry, hasTempTarget,
+        recordAssociation: entry.recordAssociation ?? retainedRecordAssociation,
         targetKey: JSON.stringify({ machineId: request.machineId, machinePoolId: request.machinePoolId,
             spawnServerId: request.spawnServerId, draftServerId: request.draftServerId, draftAccountId: request.draftAccountId }),
         requestKey: JSON.stringify(request) };
@@ -33,10 +43,15 @@ export function useNewSessionTargetRequest(
     releaseFailedCreationThen: React.RefObject<(apply: () => void) => Promise<void>>,
     setParams: (params: TargetRouteParams) => void,
     onPlacementChosen: () => void,
-): Readonly<{ params: TargetEntryParams; tempSessionData: NewSessionData | null }> {
-    const data = React.useMemo(() => params.dataId ? peekTempData<NewSessionData>(params.dataId) : null, [params.dataId]);
-    const [accepted, setAccepted] = React.useState(() => readTargetRequest(params, data));
-    const request = readTargetRequest(params, params.dataId === accepted.params.dataId ? accepted.data : data);
+): Readonly<{
+    params: TargetEntryParams;
+    tempSessionData: NewSessionData | null;
+    recordAssociation?: NewSessionData['recordAssociation'];
+}> {
+    const entry = React.useMemo(() => readTempEntry(params.dataId), [params.dataId]);
+    const [accepted, setAccepted] = React.useState(() => readTargetRequest(params, entry));
+    const request = readTargetRequest(params, params.dataId === accepted.params.dataId ? accepted.entry : entry,
+        accepted.recordAssociation);
     const { requestKey, targetKey } = request;
     const pending = targetKey !== accepted.targetKey
         || request.hasTempTarget && request.params.dataId !== accepted.params.dataId;
@@ -74,8 +89,13 @@ export function useNewSessionTargetRequest(
         return () => { current = false; };
     }, [accepted.requestKey, releaseRequest, requestKey]);
 
+    const applied = pending ? accepted : request;
+    const appliedParams = pending ? { ...params, ...accepted.params } : params;
+    // The association alone does not hydrate or reset the composer's authored fields.
     return {
-        params: pending ? { ...params, ...accepted.params } : params,
-        tempSessionData: pending ? accepted.data : request.data,
+        params: applied.entry.recordAssociation && !applied.entry.data
+            ? { ...appliedParams, dataId: undefined } : appliedParams,
+        tempSessionData: applied.entry.data,
+        recordAssociation: applied.recordAssociation,
     };
 }

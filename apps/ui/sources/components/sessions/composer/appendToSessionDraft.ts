@@ -2,6 +2,7 @@ import type { ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendItem } from './admitComposerDraftItems';
 import { projectAttachmentDraftToAgentInputRowItem } from '../attachments/attachmentDraftPresentation';
+import { selectComposerAttachmentDrafts, type ComposerAttachmentReference } from '../attachments/attachmentDraftModel';
 import {
     appendDurableAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey,
     retainAttachmentDraftsForKey, settleAttachmentDraftsForKey, writeAttachmentDraftsForKey,
@@ -65,9 +66,10 @@ async function appendComposerDraft(
             if (delivery === 'settle') await appendDurableAttachmentDraftsForKey(key, admission.drafts);
             else await loadAttachmentDraftsForKey(key);
         }
+        let references: readonly ComposerAttachmentReference[] = [];
         const result = insertComposerAttachmentReferences({ ref: { kind: 'session', sessionId: input.sessionTarget.sessionId },
             scope: input.sessionTarget, items: admission.items, placement: 'appendParagraph', sessionBinding: input.sessionBinding,
-            discussionSource: input.discussionSource });
+            discussionSource: input.discussionSource, onAppliedReferences: value => { references = value; } });
         if (result.status !== 'applied') return result;
         published = true;
         if (!key) return { ...result, attachmentIds: [], imageNumbers: [] };
@@ -76,7 +78,8 @@ async function appendComposerDraft(
             drafts = [...drafts, ...admission.drafts];
             writeAttachmentDraftsForKey(key, drafts);
         }
-        const imageNumbers = readAgentInputImageNumbers(drafts.map(projectAttachmentDraftToAgentInputRowItem));
+        const liveDrafts = selectComposerAttachmentDrafts(drafts, references);
+        const imageNumbers = readAgentInputImageNumbers(liveDrafts.map(projectAttachmentDraftToAgentInputRowItem));
         return { ...result, attachmentIds: admission.drafts.map(draft => draft.id),
             imageNumbers: admission.drafts.flatMap(draft => {
                 const number = imageNumbers.get(draft.id);

@@ -24,9 +24,8 @@ import { projectConsoleBindSlots, selectConsoleStatements, tryReadConsoleStateme
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput, type ConsoleParameterInputs } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
-import { nativeStatementParameters } from '../statementParameters.js';
+import { nativeStatementParameters, savedQueryParameterKey } from '../statementParameters.js';
 import { matchesSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
-import { savedQueryParameterKey } from '../statementParameters.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
@@ -98,8 +97,8 @@ function matchConsoleStatements(before: readonly string[], after: readonly strin
     const matched: (number | undefined)[] = after.map(() => undefined);
     for (const [sql, indices] of indicesOf(after)) {
         const sources = earlier.get(sql) ?? [];
-        // Equal statements keep their order. When one of several was added or removed, nothing tells which.
-        if (sources.length !== 1 && sources.length !== indices.length) continue;
+        // Equal statements keep their order. When one was copied or removed, nothing tells which is the earlier one.
+        if (sources.length !== indices.length) continue;
         sources.forEach((source, position) => { matched[indices[position]!] = source; });
     }
     return matched;
@@ -114,6 +113,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const { saved, savedListRevision, writeFailure } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
     let opening = new AbortController();
+    // What the person has open. A save, verify or delete answering after they moved on leaves it alone.
+    let held = {};
     let closed = false;
     function flushDraft() {
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
@@ -122,7 +123,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     let originalTarget: DatabaseDescriptorV1['target'] | undefined;
     // The requested page offset is absent when a saved-query open detaches the running result.
     let requestedOffset: number | undefined;
-    /** The text of the latest run: its failure belongs to this text. */
+    /** The full editor text when the attached execution started. */
     let ranSql: string | undefined;
     function keepWriteFailure(error: ConsoleExecution['error']) {
         if (!error?.sentAsWrite) return;
@@ -130,12 +131,17 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         const { range, positionedIn, statementRange, ...failure } = error;
         writeFailure.set('write', failure);
     }
-    function resetQueryExecution() {
+    function detachQueryExecution() {
         requestedOffset = undefined;
+        ranSql = undefined;
         originalRead = undefined;
         originalTarget = undefined;
         // An admitted run can still settle, but its result belongs to the previous query.
         execution.set('run', { mode: 'read', running: execution.get('run').running });
+    }
+    function resetQueryExecution() {
+        held = {};
+        detachQueryExecution();
         parameterInputs.set('parameters', []);
     }
     /** Back in the Console, a kept failure shows again beside what a later run answered. */
@@ -199,23 +205,45 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         }
         return inputs;
     }
+    function projectSavedParameterDefinitions(held: SavedQuery, savedSql: string, current: ReturnType<typeof statementLayout>) {
+        const { engine, sql, layout, lastReadable } = current;
+        const original = savedSql === sql ? layout
+            : savedSql === lastReadable?.sql ? lastReadable.layout
+            : tryReadConsoleStatementLayout(savedSql, engine);
+        return new Map(original?.[0]?.parameterSlots.map((slot, position) =>
+            [savedQueryParameterKey(slot, engine), held.parameters[position]]));
+    }
+    let savedProjection: {
+        query: SavedQuery;
+        engine: string;
+        definitions: ReturnType<typeof projectSavedParameterDefinitions>;
+    } | undefined;
+    function savedParameterDefinitions() {
+        const held = saved.get('saved');
+        if (held?.sql === undefined || held.parameters.length === 0) return undefined;
+        const current = statementLayout();
+        if (savedProjection?.query !== held || savedProjection.engine !== current.engine) {
+            savedProjection = { query: held, engine: current.engine, definitions: projectSavedParameterDefinitions(held, held.sql, current) };
+        }
+        return savedProjection.definitions;
+    }
+    type ProjectedSlot = ReturnType<typeof projectConsoleBindSlots>['slots'][number] & Readonly<{ savedDefault?: DatabaseValueV1 }>;
     function selectedStatements(mode: ConsoleExecution['mode'], includeSavedOperand = false) {
         const { sql, engine, layout } = statementLayout();
         const selected = selection.get('selection');
         const held = saved.get('saved');
+        const definitions = mode === 'read' && layout.length === 1 ? savedParameterDefinitions() : undefined;
         return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => {
             const { slots, unmatched } = projectConsoleBindSlots(statement, engine, layout);
             const savedQuery = mode === 'read' && (includeSavedOperand || slots.length > 0)
                 && held && matchesSavedQuerySql(held, sql)
                 && (selected.start === selected.end || matchesSavedQuerySql(held, statement.sql))
                 ? held : null;
-            return {
-                ...statement, unmatched, savedQuery,
-                slots: savedQuery ? slots.map((slot, position) => {
-                    const value = savedQuery.parameters[position]?.defaultValue;
-                    return value ? { ...slot, defaultInput: parameterInput(value) } : slot;
-                }) : slots,
-            };
+            const projectedSlots: readonly ProjectedSlot[] = definitions ? slots.map(slot => {
+                const savedDefault = definitions.get(savedQueryParameterKey(slot, engine))?.defaultValue;
+                return savedDefault ? { ...slot, savedDefault, defaultInput: parameterInput(savedDefault) } : slot;
+            }) : slots;
+            return { ...statement, unmatched, savedQuery, slots: projectedSlots };
         });
     }
     function readDemand(target: DatabaseDescriptorV1['target'], signal: AbortSignal) {
@@ -252,6 +280,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 }
                 const sql = text.get().sql;
                 const descriptor = instance.target(targetKey);
+                if (estimateOnly && (mode !== 'read' || !hasPricedDatabaseStatements(descriptor))) return null;
                 const { target } = descriptor;
                 const statements = selectedStatements(explainMode ? 'read' : mode, !explainMode);
                 if (!statements.length) {
@@ -280,7 +309,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         if (savedOperand && !overrides.some(value => value !== undefined)) return { sql: statementSql, parameters: [] };
                         const values: readonly DatabaseValueV1[] = savedQuery
                             ? bindSavedDatabaseQueryParametersV1({ parameters: overrides }, { ...savedQuery, sql: statementSql }).statement.parameters
-                            : overrides.map(value => {
+                            : overrides.map((override, position) => {
+                                const value = override ?? slots[position]!.savedDefault;
                                 if (!value) throw new PluginError({ code: 'invalid_parameters', message: 'missing_parameter_value' });
                                 return value;
                             });
@@ -311,18 +341,12 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const read: ConsoleReadRequest = savedOperand
                         ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: operands[0]!.parameters, ...readDemand }
                         : { operation: 'statement.run', target, mode, statement: operands[0]!, ...readDemand };
-                    if (estimateOnly) {
-                        if (!hasPricedDatabaseStatements(descriptor)) return null;
-                        execution.set('run', { mode, running: true });
-                        return { input: projectNativeJsonValueForTransport({ ...read, pricing: { kind: 'estimate' } }) };
-                    }
-                    originalRead = read;
+                    originalRead = estimateOnly ? { ...read, pricing: { kind: 'estimate' } } : read;
                     originalTarget = target;
                     execution.set('run', { mode, running: true });
-                    return { input: projectNativeJsonValueForTransport(read) };
+                    return { input: projectNativeJsonValueForTransport(originalRead) };
                 }
                 originalRead = undefined;
-                if (estimateOnly) return null;
                 execution.set('run', { mode, running: true });
                 const input = explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
@@ -401,13 +425,14 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
-        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements, readStatementInputs,
+        text, selection, execution, parameterInputs, saved, savedListRevision, selectedStatements, readStatementInputs, savedParameterDefinitions,
         /** The Console holds one saved query: reading the next one to open ends an earlier read still under way. */
         beginOpening() {
             opening.abort();
             opening = new AbortController();
             return opening.signal;
         },
+        held: () => held,
         /** Open a saved revision: its SQL becomes the Console text. */
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;
@@ -417,18 +442,21 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             return text.edit(query.sql).catch(instance.client.presentDeviceStorageError);
         },
         /** A save, verify or deprecate answered with this revision of the SQL the Console holds. */
-        adoptSaved(query: SavedQuery, sql: string) {
-            if (closed) return;
-            const held = execution.get('run');
-            if (held.error && ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql)) {
-                keepWriteFailure(held.error);
-                const { error, ...rest } = held;
-                execution.set('run', rest);
+        adoptSaved(query: SavedQuery, sql: string, from = held): boolean {
+            if (closed) return false;
+            savedListRevision.set('list', savedListRevision.get('list') + 1);
+            if (from !== held) return false;
+            const run = execution.get('run');
+            const pinned = originalRead && 'savedQuery' in originalRead ? originalRead.savedQuery : undefined;
+            if ((pinned && pinned.rowId !== query.rowId) || (ranSql !== undefined && !matchesSavedQuerySql({ sql }, ranSql))) {
+                keepWriteFailure(run.error);
+                detachQueryExecution();
             }
             saved.set('saved', { ...query, sql });
-            savedListRevision.set('list', savedListRevision.get('list') + 1);
+            return true;
         },
         closeSaved() {
+            held = {};
             saved.set('saved', null);
             showWriteFailure();
         },
@@ -442,10 +470,11 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             return text.edit('').catch(instance.client.presentDeviceStorageError);
         },
         /** The open query was deleted: its SQL stays as unsaved Console text. */
-        savedDeleted() {
+        savedDeleted(from = held) {
             if (closed) return;
-            saved.set('saved', null);
             savedListRevision.set('list', savedListRevision.get('list') + 1);
+            if (from !== held) return;
+            saved.set('saved', null);
             showWriteFailure();
         },
         setText: (sql: string) => editDraft(sql, text.edit).catch(instance.client.presentDeviceStorageError),

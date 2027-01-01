@@ -126,7 +126,7 @@
   },
   "scripts": {
     "prepare:declarations": "pnpm --dir ../plugin-sdk --silent run prepare:declarations",
-    "prepare:api-governance": "pnpm --silent run prepare:declarations && pnpm --dir ../plugin-sdk --silent run check:public-toolchain:prepared && pnpm --silent run build:compiled",
+    "prepare:api-governance": "pnpm --silent run prepare:declarations && pnpm --dir ../plugin-sdk --silent run check:public-toolchain:prepared && pnpm --silent run build:compiled && node ./scripts/bundleWorkspaceDeps.mjs --artifact",
     "api-governance": "pnpm --silent run prepare:api-governance && pnpm --silent run api-governance:emit",
     "api-governance:emit": "node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile plugin-ui --write",
     "check:api-governance": "pnpm --silent run prepare:api-governance && node --max-old-space-size=6144 ../../scripts/api-governance/cli.mjs --profile plugin-ui --check",

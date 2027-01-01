@@ -233,13 +233,11 @@ from the descriptor. Relay URLs and direct-address hints only help reach that en
 stand in for its authenticated identity. Diagnostics may describe a proven native path as `Direct`
 or `Secure relay`, while an unproven path stays `unknown`.
 
-In unreleased 0.3, native peers negotiate the hybrid TLS 1.3 group
-`X25519MLKEM768` through rustls with AWS-LC, over direct and relayed paths.
-Each native dial includes a hybrid share in its first ClientHello. An
-incompatible ALPN fails before tunnel admission. With noq 1.2.0, a refusal
-for a fragmented ClientHello can appear to the dialer as a handshake timeout.
-The acceptor logs the refusal when it sees the TLS alert.
-[noq issue #892](https://github.com/n0-computer/noq/issues/892)
+In unreleased 0.3, peers negotiate the hybrid TLS 1.3 group `X25519MLKEM768`
+over direct and relayed paths: native peers through rustls with AWS-LC, the
+browser carrier through ring with ML-KEM. Each dial includes a hybrid share in
+its first ClientHello. An incompatible ALPN fails before tunnel admission, and
+the dialer receives that refusal.
 
 In 0.3 development source, a native Machine tunnel start that times out or has no
 known peer address carries `nativeErrorReason: relay_disabled` when the initiating
@@ -338,7 +336,7 @@ An explicit host stop is
 respected; a failed recovery returns a typed degraded reason. This adds no background
 supervisor or timer. Stack info and doctor continue to observe current readiness.
 
-The native relay runs stock `iroh-relay` 1.1.0 with `--dev`: forwarding uses a loopback HTTP
+The native relay runs stock `iroh-relay` 1.7.0 with `--dev`: forwarding uses a loopback HTTP
 listener behind Tailscale Serve HTTPS on a host-selected port, while QAD uses a real Tailscale
 certificate and tailnet UDP 7842. Serve does not tunnel UDP; the host firewall and tailnet policy must admit
 that UDP listener. The exact-pin binary comes from `HAPPIER_STACK_IROH_RELAY_BIN`, the host's
@@ -605,7 +603,7 @@ The five moving parts and their canonical owners:
 | Part | Owner |
 | --- | --- |
 | Route decision (pure fold of feature bits, account preferences, daemon policy, grant state → a route or a typed refusal) | `packages/peer-mediation/src/route/**`, `.../flows/**` |
-| Route grants (Ed25519, bound to account + machine + flow + route + destination + expiry) | `packages/protocol/src/machines/peer/mediation/**`; minted at `apps/server/sources/app/machines/peer/mediation/**` |
+| Route grants (ML-DSA-65, bound to account + machine + flow + route + destination + expiry) | `packages/protocol/src/machines/peer/mediation/**`; minted at `apps/server/sources/app/machines/peer/mediation/**` |
 | `iroh_peer` machine/1 grant binding | `IrohPeerInitiatorV2Schema`, `IrohPeerTargetV2Schema`, and `SignedDirectRouteGrantV2Schema` in `packages/protocol/src/machines/peer/mediation/directRouteGrantV2.ts`; minted by `mintDirectRouteGrantV2` and verified by `verifyDirectRouteGrantV2`. Finite-transfer grants bind an authenticated Account/client or Machine initiator EndpointId to one target Machine + EndpointId and the `finite_transfer` carrier purpose for a bounded lifetime; the prepared-transfer capability remains the exact operation and byte authority. Workspace-sync grants retain the signed operation identity consumed by rooted workspace ingress. The authenticated Iroh transport EndpointId and ephemeral proof are checked before fixed-target ingress. A V1 grant cannot authorize `happier/machine/1` |
 | Direct transport (daemon loopback HTTP server, signed grant + ephemeral caller proof) | `apps/cli/src/daemon/peer/mediation/**`; `verifyDirectRouteGrant.ts` is the shared verification owner |
 | Relay transport (framed envelopes over the existing Socket.IO connection) | `apps/server/sources/app/api/socket/peer/mediation/**` |
@@ -886,43 +884,48 @@ proof of rendered pixels or a launched daemon/device journey.
 
 ## 2. The enablement contract
 
-In 0.3 development, every Home derives its grant signer from its existing master secret by default:
-generic, Team/shared, dev, QA, preview, self-hosted and managed Personal Homes. No separate signer
-configuration or secret store is needed. Explicit operator configuration overrides that derivation.
+In 0.3 development, every Home derives its grant signer from its server secret: generic, Team/shared,
+dev, QA, preview, self-hosted and managed Personal Homes. There is no separate signer configuration
+or secret store.
 
 ### 2.1 Grant signing is the master switch
 
 `resolvePeerMediationGrantSigningConfig`
 (`apps/server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1.ts`) is the sole signer
-owner. Complete explicit operator configuration is authoritative. If any explicit signer field is
-present, the resolver parses the same four variables strictly and returns a typed refusal when the
-configuration is partial or invalid:
-
-| Variable | Absent → | Notes |
-| --- | --- | --- |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID` | `missing_key_id` | any short label; travels with the grant so machines can select a trust root |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY` | `missing_private_key` | 32-byte Ed25519 seed or 64-byte secret key, strict unpadded base64url (`decodeBase64Url` / `normalizeSigningSecretKey`) |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY` | *(optional)* | cross-checked against the key derived from the seed; mismatch → `invalid_public_key` |
-| `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT` | *(optional)* | epoch **milliseconds** |
-
-When all four fields are absent, the resolver
-derives a stable Ed25519 key from `HANDY_MASTER_SECRET` under the distinct
-`happier.machine-route-grant.v1` domain, independently of `HAPPIER_MANAGED_RELAY_PURPOSE`.
-The existing server master-secret owner loads or creates `handy-master-secret.txt` for local-data
-runtimes; managed full stacks retain their master secret through the existing infrastructure owner.
-External-backend servers already require `HANDY_MASTER_SECRET` for authentication. A missing or
-blank master secret still returns `missing_key_id`; it never creates a separate signing secret.
-Restarts with the same master secret preserve the derived public key. Personal Home backup,
-restore, relocation and reinstall preserve that secret without another archive field.
+owner, and `signRouteGrantPayload` in the same file signs every permission: direct grants, Provider
+broker grants, and live-stream and tunnel relay authorizations. It derives a stable ML-DSA-65 key under
+the `happier.machine-route-grant.v2` domain from the active key of `HAPPIER_SERVER_AUTH_KEYRING`, or
+from `HANDY_MASTER_SECRET` without a keyring. Homes behind one address share those secrets, so each
+accepts what another signed. The existing server master-secret owner loads or creates
+`handy-master-secret.txt` for local-data runtimes; managed full stacks retain their master secret
+through the existing infrastructure owner, and external-backend servers already require it for
+authentication. Without a secret the resolver returns `missing_server_secret`; it never creates a
+separate signing secret. Restarts with the same secret preserve the derived public key, and Personal
+Home backup, restore, relocation and reinstall preserve it without another archive field.
 
 The derived key ID uses the same SHA-256-of-public-key convention as the Account Directory signer,
-but the two domains produce different keys. There is no overlapping-key rotation registry: changing
-the Home master secret changes the derived authority, while explicit signer configuration
-remains the operator-owned rotation and expiry mechanism.
+but the two domains produce different keys. `trustRoots` lists the active key first, then the keys
+derived from the keyring's `previous` entries and from the master secret. The Home advertises this
+list and checks its own permissions against it, so a permission signed before a keyring change is
+accepted until it expires.
 
-An explicit signing key is usable only while its expiry is in the future. The same resolver
-returns `signing_key_expired` at or after that instant; capability publication and preview
-`pmsRelayReady` consume that result rather than treating configured key bytes as readiness.
+`verifyRouteGrantSignature`
+(`packages/protocol/src/machines/peer/mediation/routeGrantSignature.ts`) checks who signed, for Home
+and computers alike: the advertised key, its optional end, and the signature. Each caller checks its
+own strict payload: audience, Account, Machine, purpose, time and one-time use.
+
+The opener proves a one-connection ML-DSA-65 key that the permission names.
+`ephemeralPeerRouteProofSignature.ts` in the same folder makes and checks that proof over the
+permission's digest and a nonce. It and the signature check load the ML-DSA-65 library, so the
+package entry doesn't export them and the App imports the proof maker on first use.
+
+A public key takes 2,603 characters and a signature 4,412, so a permission with its proof takes about
+13 KB. Both travel in JSON request bodies, Socket.IO payloads and the 64 KiB first Iroh frame, never
+in a URL. One signed authority travels in a header: the Provider broker watcher's bearer, whose
+schema refuses an authority above the 16 KiB header budget.
+
+The Team quota admission that Home seals into a quota grant uses a key of its own purpose
+(`happier.provider-broker.quota-admission.v1`), derived from the same server secret.
 
 Two consequences, both observable:
 
@@ -1529,7 +1532,6 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 | Configuration | What runs |
 | --- | --- |
 | Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true), and the preview relay, whose tunnel gate is on by default. The daemon accepts destinations from its local product bindings. Observability is off (fail-closed). |
-| Explicit signing override | A complete, valid override replaces the derived authority. Partial, invalid or expired configuration refuses signing, disables peer mediation and makes the mint route return 404. |
 | + `…PEER_MEDIATION_OBSERVABILITY__ENABLED` with a usable signer | PMS-9 observability, readable through the socket subscription and the daemon snapshot action. |
 | + `…TUNNEL_SERVER_ROUTED__ENABLED` and a non-empty `…TUNNEL_ALLOWED_PORTS` | Historical ~16,000 LOC inventory: voice tunnel, private preview, simulator relay, direct machine RPC. This is not the current speech enablement contract. |
 | Any configuration | ~5,500 LOC stays dark — see below. |
@@ -1738,10 +1740,10 @@ composed exact-Machine request, cancellation, recovery, and live UI gates before
 path may be described as available.
 
 The current Temporary-computer readiness carrier is a distinct
-`provider_broker_readiness` arm of the strict `happier/machine/1` admission union. Its dual-signed
-request is the exact broker-open witness: it binds the Home and activation, sealed launch-manifest
-commitment, resource, Agent target and protocol, Runner installation plus native initiator EndpointId,
-and broker Machine plus native target EndpointId. Native Iroh supplies the authenticated remote
+`provider_broker_readiness` arm of the strict `happier/machine/1` admission union. The claimed
+installation signs this request, which is the exact broker-open witness: it binds the Home and
+activation, sealed launch-manifest commitment, resource, Agent target and protocol, Runner
+installation plus native initiator EndpointId, and broker Machine plus native target EndpointId. Native Iroh supplies the authenticated remote
 EndpointId independently; target admission compares that observed identity and its own current
 EndpointId with the signed witness before selecting the fixed readiness application. The readiness
 arm cannot be passed to the inference handler.

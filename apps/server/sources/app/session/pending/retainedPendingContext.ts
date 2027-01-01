@@ -19,6 +19,7 @@ import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/s
 import { PendingRequestedActionV1StoredSchema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { RETURNED_CONDITIONAL_STEER_REASON } from './selectPendingProviderInvocation';
 import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
+import { canRetainCollectedPendingInput, readPendingCollectionRights } from './pendingSessionMessageCollection';
 
 export function readPendingFollowWakeCoalescingSource(
     inputAdmissionReceipt: unknown,
@@ -204,4 +205,16 @@ export async function isRetainedPendingContextForPublisherInTx(
             || (followWakeSource !== undefined && row.deliveryState === 'delivering'
                 && readSessionFollowWakeCoalescingSourceV1(receipt?.followDeliveryV1, 'held_wake') === followWakeSource))
         && await isSessionInputTargetCurrentForPublisherInTx(tx, row.inputAdmissionReceipt, publisher);
+}
+
+/** A collection continuation may carry only protected, already claimed collection originals. */
+export function readRetainedPendingCollectionRights(row: Readonly<{
+    status: string;
+    deliveryState: string | null;
+    providerAction: string | null;
+    inputAdmissionReceipt: unknown;
+    autonomousExchangeCause: string | null;
+}>) {
+    return row.status === 'queued' && row.deliveryState === 'delivering' && row.providerAction === 'send'
+        && canRetainCollectedPendingInput(row) ? readPendingCollectionRights(row.inputAdmissionReceipt) : null;
 }

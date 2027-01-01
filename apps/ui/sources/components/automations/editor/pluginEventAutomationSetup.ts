@@ -412,9 +412,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             ...(customSetupSurface ? {} : { inputContextSlots: [] }),
             ...(seed ? {
                 draft: seed.setupInput,
-                connectedAccount: params.boundSetupInputPaths
-                    && !initial.event.setupAction.inputHints?.fields.some(field => field.connectedAccountOptions)
-                    ? undefined : seed.connectedAccount,
+                // A prepared assignment already carries the bound account in the exact draft.
+                connectedAccount: params.boundSetupInputPaths ? undefined : seed.connectedAccount,
                 allowSchemaDeclaredDraftFields: true,
                 ...(customSetupSurface ? { allowRendererOnlyDraftFields: true } : {}),
             } : {}),

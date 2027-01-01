@@ -3,9 +3,11 @@ import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions
 
 import { resolvePluginSurfaceStateAction } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
-import { resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
+import { APP_EXACT_ASSET_GONE } from '@/sync/domains/plugins/availability/artifactLease';
+import { isPluginSurfaceCodeUnreachable, resolvePluginSurfaceStatePresentation } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 
+import { PluginSurfaceMachineRecoveryContext, useOfflineSurfaceNotice } from '../shared/pluginSurfaceInteractionAvailability';
 import { PluginSurfaceFailureSummaryContext, usePublishPluginSurfaceStateTitle } from '../shared/pluginSurfaceStateTitle';
 import { DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE } from './hostedWebFrameCapability.web';
 
@@ -35,6 +37,7 @@ export type PluginHostedWebUnavailableDiagnosticCode =
     | 'artifact_source_ambiguous'
     | 'artifact_source_integrity_invalid'
     | 'artifact_source_unavailable'
+    | typeof APP_EXACT_ASSET_GONE
     | typeof SAVED_CONTENT_AUTHORSHIP_REQUIRED
     | 'plugin_ui_artifact_hosting_not_opted_in'
     | 'plugin_ui_artifact_hosting_unsupported'
@@ -111,6 +114,7 @@ export function readPluginHostedWebUnavailableDiagnosticCode(
         case 'artifact_source_ambiguous':
         case 'artifact_source_integrity_invalid':
         case 'artifact_source_unavailable':
+        case APP_EXACT_ASSET_GONE:
         case SAVED_CONTENT_AUTHORSHIP_REQUIRED:
         case 'plugin_ui_artifact_hosting_not_opted_in':
         case 'plugin_ui_artifact_hosting_unsupported':
@@ -175,18 +179,24 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     const presentation = resolvePluginSurfaceStatePresentation({
         state: 'unavailable',
         reasonCode: props.diagnosticCode,
-        title: t('pluginRuntime.hostedWebUnavailableTitle'),
+        title: t('pluginReactNative.unavailable'),
     });
     const card = presentation.card;
     if (!card) {
         throw new Error('plugin_hosted_web_unavailable_presentation_missing_card');
     }
-    usePublishPluginSurfaceStateTitle(card.title);
+    const offlineNotice = useOfflineSurfaceNotice(false, '');
+    // The card names the computer that is off when the page's files can only come from it.
+    const codeOnOfflineMachine = React.useContext(PluginSurfaceMachineRecoveryContext)?.machineSentence !== undefined
+        && isPluginSurfaceCodeUnreachable(props.diagnosticCode);
+    const title = codeOnOfflineMachine ? offlineNotice.title : card.title;
+    usePublishPluginSurfaceStateTitle(title);
+    const recoveryAction = presentation.recoveryAction;
     const action = (props.diagnosticCode === DESKTOP_HOSTED_ARTIFACT_WAYLAND_UNAVAILABLE && props.webRecoveryAction)
         || resolvePluginSurfaceStateAction({
-            recoveryAction: props.preferRetry && presentation.recoveryAction?.kind !== 'retry'
+            recoveryAction: props.preferRetry && recoveryAction?.kind !== 'retry' && recoveryAction?.kind !== 'reloadApp'
                 ? null
-                : presentation.recoveryAction,
+                : recoveryAction,
             onRetry: props.onRetry,
             manageAction: props.recoveryAction,
         });
@@ -194,9 +204,9 @@ export function PluginHostedWebUnavailable(props: Readonly<{
         <SurfaceStateCard
             testID="plugin-hosted-web-unavailable"
             kind={card.kind}
-            title={card.title}
+            title={title}
             summaryTitle={summaryTitle}
-            reason={card.reason}
+            reason={codeOnOfflineMachine ? offlineNotice.reason : card.reason}
             diagnosticCode={presentation.diagnosticCode}
             accessibilitySemantics={card.accessibilitySemantics}
             action={action}

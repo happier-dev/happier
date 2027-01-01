@@ -11,8 +11,6 @@ import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/doma
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useShallow } from 'zustand/react/shallow';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type {
   CommunityIndexMetadataPatchV1,
@@ -64,7 +62,8 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { StoreItemMark } from '../catalog/StoreItemMark';
-import { storeListingKindWord } from '../catalog/storeKindCopy';
+import { storeListingCategoryLabel, storeListingKindWord } from '../catalog/storeKindCopy';
+import { StoreListingCategoryField } from '../publish/StoreListingCategoryField';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import {
   readStoreListingTags,
@@ -76,6 +75,7 @@ import {
   type StorePublishLicence,
   readArtifactPublishedAs,
 } from '../publish/storePublication';
+import { alertStorePreparationFailure } from '../publish/alertStorePreparationFailure';
 import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
 import { storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
 import { heldCopyScope } from './useHeldStoreCopy';
@@ -746,7 +746,6 @@ function ListingVersions({ destination, listing, reload, children }: Readonly<{
     const controller = new AbortController();
     freeze.current = controller;
     setOpening(true);
-    const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
     try {
       const [{ showStorePublishSheet }, prepare] = await Promise.all([
         import('../publish/showStorePublishSheet'),
@@ -758,7 +757,7 @@ function ListingVersions({ destination, listing, reload, children }: Readonly<{
       if (controller.signal.aborted) return;
       if (!frozen?.publishedAs || frozen.publishedAs.listingId !== listing.slug
         || !storePublishDestinationForListing([destination], frozen.publishedAs)) {
-        Modal.alert(t('common.error'), fallback);
+        Modal.alert(t('common.error'), t('capabilities.store.community.publish.errors.invalid_payload'));
         return;
       }
       showStorePublishSheet({
@@ -766,8 +765,7 @@ function ListingVersions({ destination, listing, reload, children }: Readonly<{
         destinations: [destination], onPublished: reload,
       });
     } catch (error) {
-      if (!controller.signal.aborted) Modal.alert(t('common.error'),
-        resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
+      if (!controller.signal.aborted) alertStorePreparationFailure(error, () => { void openVersion(); });
     } finally {
       freeze.current = null;
       if (!controller.signal.aborted) setOpening(false);
@@ -837,7 +835,7 @@ function ListingDetail(
     && listing.galleryKeys.some(key => !listing.restrictedGallery?.some(media => media.key === key));
   const coverUri = listing.cover ? storedImageUrl(listing.cover) : undefined;
   const rowEditProps = (field: ListingDetailEdit) => ({ field, editable, expanded: edit === field, toggle: toggleEdit });
-  const textField = (field: 'title' | 'summary' | 'tags' | 'category', summary?: React.ReactNode) => {
+  const textField = (field: 'title' | 'summary' | 'tags', summary?: React.ReactNode) => {
     const title = t(`capabilities.store.community.publish.${field}Label`);
     return <ListingDetailField key={field} {...rowEditProps(field)} title={title} summary={summary ?? draft[field] ?? undefined}>
       {edit === field ? (
@@ -847,7 +845,7 @@ function ListingDetail(
             value={draft[field] ?? ''}
             multiline={field === 'summary'}
             growWithText={field === 'summary'}
-            autoCapitalize={field === 'tags' || field === 'category' ? 'none' : undefined}
+            autoCapitalize={field === 'tags' ? 'none' : undefined}
             editable={editable}
             accessibilityLabel={title}
             onChangeText={value => update(field, value)}
@@ -1033,7 +1031,22 @@ function ListingDetail(
                 } />
               ) : null}
             </ListingDetailField>
-            {textField('category')}
+            <ListingDetailField {...rowEditProps('category')}
+              title={t('capabilities.store.community.publish.categoryLabel')}
+              summary={draft.category ? storeListingCategoryLabel(draft.category) : undefined}>
+              {edit === 'category' ? (
+                <Item title={null} showChevron={false} accessoryLayout="stacked" rightElement={
+                  <StoreListingCategoryField
+                    unlabelled
+                    testID="store.mine.details.category"
+                    value={draft.category ?? ''}
+                    listed={listing.category}
+                    disabled={!editable}
+                    onChange={value => update('category', value)}
+                  />
+                } />
+              ) : null}
+            </ListingDetailField>
             <ListingDetailField {...rowEditProps('licence')}
               title={t('capabilities.store.community.publish.licenceLabel')} summary={storePublishLicenceName(draft)}>
               {edit === 'licence' ? (

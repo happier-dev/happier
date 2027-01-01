@@ -12,7 +12,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary } from './projectAccountRows.testkit';
 
 import { accountSettingsParse, createScmCapabilities } from '@happier-dev/protocol';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 const serverId = 'association-home';
@@ -136,6 +136,36 @@ it('keeps a timed-out Home association read in the existing retryable preparatio
     code: 'preparation_pending', reason: 'unavailable', cause: { classification: { retryable: true } },
   });
 });
+it('uses the admitted absence only while the birth is pending and Home is away', async () => {
+  const request = readRows();
+  let pending = true;
+  const startup = {
+    ...input,
+    readPendingBirthProjectPlacement: () => pending ? { projectKey: null } : undefined,
+  };
+  const away = Object.assign(new Error('Home away'), { code: 'ECONNREFUSED' });
+  request.mockRejectedValueOnce(away);
+  await expect(resolveSessionProjectKey(startup)).resolves.toEqual({ kind: 'none' });
+  await expect(resolveSessionProjectKey(startup)).resolves.toMatchObject({ kind: 'resolved', projectKey: 'project' });
+  pending = false;
+  request.mockRejectedValueOnce(away);
+  await expect(resolveSessionProjectKey(startup)).rejects.toMatchObject({ code: 'preparation_pending' });
+});
+
+it('keeps required Project context pending when Home is away and identifies the Project', async () => {
+  readRows().mockRejectedValue(Object.assign(new Error('Home away'), { code: 'ECONNREFUSED' }));
+  await expect(resolveSessionProjectKey({
+    ...input,
+    readPendingBirthProjectPlacement: () => ({ projectKey: 'required-project', workspaceId: 'checkout' }),
+  })).rejects.toMatchObject({ code: 'preparation_pending', message: expect.stringContaining('required-project') });
+});
+
+it('does not use a pending birth decision to override Home authorization', async () => {
+  readRows().mockResolvedValue({ status: 403, data: {} });
+  await expect(resolveSessionProjectKey({
+    ...input, readPendingBirthProjectPlacement: () => ({ projectKey: null }),
+  })).rejects.toMatchObject({ code: 'attachment_unavailable', reason: 'locked' });
+});
 it('preserves cancellation rather than converting it to pending', async () => {
   const controller = new AbortController();
   const reason = new Error('cancelled');
@@ -150,7 +180,7 @@ function birthLookup(isCurrent = async () => true) {
   const operationContext = createInvocationSavedSecretOperationContextV1({
     credentials, serverHttpBaseUrl, isCurrent,
     snapshot: { source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) },
   });
   const lookup = createSessionBirthProjectLookup({ credentials, operationContext, serverId, machineId: 'machine' });
   return { lookup, credentials, operationContext };
@@ -199,6 +229,17 @@ it('admits no Project for an unmatched directory or an inspected, unregistered r
     },
   }))).resolves.toEqual({ projectKey: null });
   await expect(lookup.readPlacement('/other', async () => ({ kind: 'not_a_repository' }))).resolves.toEqual({ projectKey: null });
+});
+
+it('admits no Project without asking for the repository when the Account has no checkouts', async () => {
+  readRows([]);
+  let current = true;
+  const { lookup } = birthLookup(async () => current);
+  await expect(lookup.readAssociation('/repo/child')).resolves.toEqual({ kind: 'none' });
+  const undetermined = async () => ({ kind: 'undetermined' as const });
+  await expect(lookup.readPlacement('/repo/child', undetermined)).resolves.toEqual({ projectKey: null });
+  current = false;
+  await expect(lookup.readPlacement('/repo/child', undetermined)).resolves.toBeUndefined();
 });
 
 it('does not borrow a lookup from a different bearer or Home', async () => {

@@ -1,3 +1,5 @@
+import '../../../../../../ui/sources/dev/vitestSetup';
+import { createDeferred } from '@/testkit/async/deferred';
 import { selectGrokAuthentication } from '@happier-dev/plugins-grok';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { readFile } from 'node:fs/promises';
@@ -20,6 +22,10 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
+const workFailurePath = '../../../../../../ui/sources/components/sessions/work/workFailureCause';
+const homeHarnessPath = '../../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
+const { readWorkSessionFailure } = await import(workFailurePath);
+const { createHomeGovernanceHarness } = await import(homeHarnessPath);
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 vi.mock('@/daemon/controlServer', async importOriginal => ({
   ...await importOriginal<typeof import('@/daemon/controlServer')>(),
@@ -122,7 +128,7 @@ it.skipIf(process.platform === 'win32')('carries the held native child signal wh
   });
 });
 
-it('retains a native ACP authentication refusal through host publication, attestation and the strict CLI spawn sink', async () => {
+it('groups installed ACP startup and turn authentication refusals in Work', async () => {
   await withTempDir('acp-native-start-refusal-', async directory => {
     const nativeSource = `
       import { createInterface } from 'node:readline';
@@ -134,9 +140,14 @@ it('retains a native ACP authentication refusal through host publication, attest
         methods.push(request.method);
         writeFileSync(process.env.STARTCANARY_ACP_CAPTURE ?? ${JSON.stringify(join(directory, 'host-refused.json'))}, JSON.stringify(methods));
         const error = request.method === 'session/new' && process.env.STARTCANARY_ACP_REFUSE !== '0'
-          ? { code: -32000, message: 'Authentication required' } : null;
+          ? { code: -32000, message: 'Authentication required' }
+          : request.method === 'session/prompt'
+            ? request.params.sessionId === 'native-start-positive'
+              ? { code: -32000, message: 'Authentication required' }
+              : { code: -32603, message: 'Internal error' }
+            : null;
         const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
-          : request.method === 'session/new' ? { sessionId: 'native-start-positive' } : {};
+          : request.method === 'session/new' ? { sessionId: process.env.STARTCANARY_ACP_SESSION ?? 'native-start-positive' } : {};
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...(error ? { error } : { result }) }) + '\\n');
       }
     `;
@@ -150,7 +161,7 @@ it('retains a native ACP authentication refusal through host publication, attest
     const lifetime = new AbortController();
     const publications = createNativeAgentSessionPublications({ agentId: 'acp-start-canary', session: null,
       signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, supportsInFlightSteer: false });
-    const open = async (refuse: boolean) => await createPublicAcpSession({ kind: 'create',
+    const open = async (refuse: boolean, nativeSession = 'native-start-positive') => await createPublicAcpSession({ kind: 'create',
       sessionId: 'c1234567890123456789012345', cwd: directory }, {
       transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'native-cli' }, args: [] },
     }, {
@@ -159,6 +170,7 @@ it('retains a native ACP authentication refusal through host publication, attest
       systemTools: { resolve: async () => ({ toolId: 'native-cli', launch: { kind: 'binary',
         executablePath: process.execPath, args: [script], env: {
           STARTCANARY_ACP_CAPTURE: join(directory, refuse ? 'refused.json' : 'positive.json'), STARTCANARY_ACP_REFUSE: refuse ? '1' : '0',
+          STARTCANARY_ACP_SESSION: nativeSession,
         } } }) },
       interactions: { async request() { throw new Error('Unexpected ACP interaction'); } },
       media: { async registerSourceRoot() { throw new Error('Unexpected ACP media'); } },
@@ -190,6 +202,26 @@ it('retains a native ACP authentication refusal through host publication, attest
       if (!control) throw new Error('Installed daemon control boundary was not started');
       const agent = h.plugin.registry.contributes.agentDefinitionsById.get(h.retainedAgent.agentId);
       if (!agent?.identity) throw new Error('Missing installed ACP Agent identity');
+      const agentId = agent.id;
+      async function runPrompt(nativeSession: string) {
+        const session = await open(false, nativeSession);
+        const failure = createDeferred<ReturnType<typeof createPublicAcpDiagnostic>>();
+        const watch = session.watch(event => { if (event.kind === 'turn-failed' && event.diagnostic) failure.resolve(event.diagnostic); });
+        try {
+          await session.send({ inputIds: ['input'], input: { text: 'Hello' }, delivery: { kind: 'newTurn', turnId: 'turn' } });
+          return projectRuntimeIssueForServer(classifyPrimarySessionRuntimeIssue({
+            cause: 'session_error', error: await failure.promise, provider: agentId,
+          }));
+        } finally { watch.dispose(); await session.dispose(); }
+      }
+      const turnIssue = await runPrompt('native-start-positive');
+      const otherIssue = await runPrompt('native-internal-error');
+      expect(turnIssue).toMatchObject({ agentId, code: 'acp_turn_failed', source: 'auth_error',
+        failureCause: { failureReason: 'authentication_required' } });
+      const homes = createHomeGovernanceHarness();
+      const serverId = await homes.addHome({ name: 'Work Home', serverUrl: 'https://work-failure.test',
+        accountId: 'requester', serverIdentityId: home });
+      const where = { machineId: 'machine', serverId };
       await assertStartupFailureThroughCli({ preparationCode: 'provider_endpoint_auth_required', settlementKind: 'returned',
         agent: { id: agent.id, identity: agent.identity },
         expectedDiagnostic: '-32000: Authentication required',
@@ -207,6 +239,21 @@ it('retains a native ACP authentication refusal through host publication, attest
             issue: expect.objectContaining({ code: 'provider_endpoint_auth_required', source: 'auth_error',
               sanitizedPreview: 'Sign in to Conversation fixture or choose an account for Conversation fixture.',
               failureCause: expect.objectContaining({ failureReason: 'authentication_required', providerErrorCode: -32000 }) }) }));
+          const startupIssue = runtime.turns.find(turn => turn.action === 'fail')?.issue;
+          if (!startupIssue) throw new Error('Missing installed startup refusal');
+          const start = readWorkSessionFailure(startupIssue, startupIssue, where);
+          const turn = readWorkSessionFailure(turnIssue, turnIssue, where);
+          const otherMachine = readWorkSessionFailure(turnIssue, turnIssue, { ...where, machineId: 'other-machine' });
+          const other = readWorkSessionFailure(otherIssue, otherIssue, where);
+          expect(start?.repair).toMatchObject({ kind: 'sign_in' });
+          expect(turn).toMatchObject({ key: start?.key, repair: start?.repair, waits: true });
+          expect(otherMachine?.key).not.toBe(start?.key);
+          expect(otherMachine?.repair).toMatchObject({ kind: 'sign_in' });
+          const withoutRoute = readWorkSessionFailure(turnIssue, turnIssue, { machineId: where.machineId });
+          expect(withoutRoute?.key).not.toBe(start?.key);
+          expect(withoutRoute?.repair).toBeUndefined();
+          expect(other?.key).not.toBe(start?.key);
+          expect(other?.repair).toBeUndefined();
           // A definite native rejection settles without repeating session/new
           // or admitting the initial prompt.
           expect(JSON.parse(await readFile(join(directory, 'host-refused.json'), 'utf8'))).toEqual(['initialize', 'session/new']);

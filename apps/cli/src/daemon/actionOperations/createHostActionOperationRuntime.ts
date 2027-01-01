@@ -1,6 +1,7 @@
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -10,6 +11,8 @@ import { MANAGED_EXEC_ACTION_ID_V1, isMachineSetupOperationActionIdV1, isOrdinar
 import type { ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import type { HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionOperationDomainRefV1, ActionOperationSnapshotV1, ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { logger } from '@/ui/logger';
@@ -183,6 +186,7 @@ export type HostActionOperationRuntime = Readonly<{
   runner: ActionOperationRunner;
   handlers: ActionOperationRpcHandlers;
   observeExecution: (request: HostActionExecutionRequest) => Promise<ActionExecuteResult>;
+  observeSignedSessionStart(binding: ExternalActionExecutionAuthorizationBindingV1, signal?: AbortSignal): Promise<ActionExecuteResult | null>;
   runActionOperation: (request: HostActionOperationRequest) => Promise<ActionExecuteResult>;
   observePluginExecution: (request: HostPluginActionExecutionRequest) => Promise<ActionExecuteResult>;
   attachOwner: (owner: ActionOperationDomainOwner) => () => void;
@@ -385,7 +389,17 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       ? request.actionId
       : null;
     const deploymentRequestId = readDeploymentOperationRequestId(request.actionId, request.input);
-    const requestId = deploymentRequestId || request.actionRequestId?.trim()
+    // Each admitted archive transfer is signed separately. Its Workflow request identifies
+    // the parent step, and Home can assign a new transport ID when relaying the signed call.
+    const archiveRequestId = deploymentChildIdentity ? request.rpcContext?.workspaceSyncSourceExecution?.requestId : undefined;
+    const rootRequestId = request.actionRequestId?.trim();
+    // Every reviewer starts under the one signed Ask and keeps its request ID. Each reserved place is a start of its own.
+    const reviewerPlaceId = rootRequestId && isSessionSpawnNewActionIdV1(request.actionId)
+      && (request.actionContext ?? request.rpcContext)?.externalActionExecutionAuthorization?.binding.actionId === DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1
+      ? readRequestId(request.actionId, request.input) : undefined;
+    const reviewerRequestId = rootRequestId && reviewerPlaceId
+      ? computeCanonicalDomainSeparatedDigest('happier-second-opinion-reviewer-start-v1', [rootRequestId, reviewerPlaceId]) : undefined;
+    const requestId = archiveRequestId || deploymentRequestId || reviewerRequestId || rootRequestId
       || readRequestId(request.actionId, request.input);
     const retainedOperation = request.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && requestId
       ? store.findByRequestIdentity(scope, request.actionId, requestId) : null;
@@ -507,7 +521,7 @@ export function createHostActionOperationRuntime(deps: Readonly<{
           ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
           // Receipt correspondence is not a replacement for original-root correlation.
           ...(deploymentRequestId ? !retainedTeardown && request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}
-            : actionRequestId ? { actionRequestId } : {}),
+            : reviewerRequestId ? { actionRequestId: rootRequestId } : actionRequestId ? { actionRequestId } : {}),
           ...(resumeActionRequest ? { resumeActionRequest } : {}),
           signal,
           ...(retainRequesterOperation ? { retainRequesterOperation } : {}),
@@ -710,6 +724,16 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const activity: LiveWorkProducerV1 = Object.freeze({ read: store.readLiveWork, subscribe: store.subscribe });
   return Object.freeze({ store, runner, handlers, observeExecution, runActionOperation, observePluginExecution, attachOwner, activity,
     preparePendingDeploymentObservation,
+    async observeSignedSessionStart(binding: ExternalActionExecutionAuthorizationBindingV1, signal?: AbortSignal) {
+      if (!isSessionSpawnNewActionIdV1(binding.actionId) || binding.machineId !== deps.machineId) return null;
+      const scope = { accountId: binding.accountId, machineId: binding.machineId };
+      const operation = store.findSignedSessionStart(scope, binding.requestId, binding.requestEnvelopeDigest);
+      if (!operation) return null;
+      // The signed reconnect observes the original launcher through its first input.
+      // Losing this observer only detaches its socket, just like the original caller.
+      const settled = await observeUntilCallerAbort(runner.waitForCompletion(scope, operation.operationId), signal);
+      return settled ? readActionOperationTerminalResultV1(settled) : null;
+    },
     async prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
       accountId: string | null | undefined) {
       const scope = await resolveObservedScope(context);
@@ -764,7 +788,9 @@ export async function runHostActionOperation(
   const resume = request.resume;
   const workflowCaller = context.actionCaller?.kind === 'workflowRun'
     || Boolean(context.externalActionExecutionAuthorization?.binding.workflowActionOrigin);
-  const workflowOperationReceipt = isMachineSetupOperationActionIdV1(request.actionId);
+  const workflowOperationReceipt = isMachineSetupOperationActionIdV1(request.actionId)
+    || isSessionSpawnNewActionIdV1(request.actionId)
+      && context.externalActionExecutionAuthorization?.binding.workflowActionOrigin?.sessionStartLeaf !== undefined;
   // Spawn's declared receipt carries the child or the owner's refusal. The
   // runner already handles terminal and committed-Session observation for it.
   const toolOperationReceipt = (context.surface === 'agent' || context.surface === 'mcp')

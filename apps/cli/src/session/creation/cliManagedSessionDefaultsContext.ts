@@ -4,7 +4,7 @@ import type { ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protoco
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
-import type { ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readObservedHomeSessionDefaults, type ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
@@ -71,10 +71,12 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
   context?: ActionExecutorContext;
   sessionCustody?: ProjectAccountSessionCustody;
+  /** A kept Full schedule already opened the requester’s Home sign-in for this occurrence. */
+  retainedWorkflowRequester?: true;
   /** A detached Run can already hold the creating Account via admitted machine bootstrap. */
   requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
-  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
+  'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'homeReadOrigin'>
 ): ManagedSessionDefaultsContextLoaderV1 & Readonly<{
   /** A Project's name as its lists show it, for naming where a default came from; absent when it can't be read. */
   readProjectTitle?(project: QualifiedProjectKeyV1): Promise<string | undefined>;
@@ -87,7 +89,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     home ??= createAccountServerActionDeps({ credentials: input.credentials, token: input.credentials.token,
       serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
       serverIdentityId: input.serverIdentityId, externalActionMachineInstallationId: input.externalActionMachineInstallationId,
-      externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey });
+      externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey,
+      ...(input.homeReadOrigin ? { homeReadOrigin: input.homeReadOrigin } : {}) });
     return home;
   };
   let sources: ReturnType<typeof createCliProjectSourceActionDeps> | undefined;
@@ -119,9 +122,9 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     isCurrent: () => requester.isCurrent(),
   } } : privateAccountAvailable || input.sessionCustody
     ? { credentials: input.credentials, sessionCustody: input.sessionCustody } : undefined;
-  const teamAvailable = privateAccountAvailable
+  const teamAvailable = privateAccountAvailable || input.retainedWorkflowRequester === true
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.get'));
-  const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable
+  const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable || input.retainedWorkflowRequester === true
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'home.governance.get'));
   return {
     ...(personalRows ? {
@@ -164,7 +167,12 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
           if (failure.success && failure.data.errorCode === 'unsupported_action') return { homeDefaults: null };
           return HomeSessionDefaultsProjectionV1Schema.parse(governanceValue(raw));
         };
-        if (!requesterHome) return await readSigned(input.signal);
+        if (!requesterHome) {
+          const observed = privateAccountAvailable ? readObservedHomeSessionDefaults({
+            token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl, signal: input.signal,
+          }, input.serverIdentityId ?? input.serverId, readSigned) : null;
+          return await (observed ?? readSigned(input.signal));
+        }
         if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();
         const value = await requesterHome.read(requesterHome.homeId, readSigned, input.signal);
         if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();

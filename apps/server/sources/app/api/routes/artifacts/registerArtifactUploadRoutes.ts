@@ -16,7 +16,7 @@ import { log } from '@/utils/logging/log';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
-import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
+import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR, readPersonWriterTokenKind } from '@/app/api/utils/requirePresentUser';
 import { decideArtifactEditProposalHttp } from './artifactEditProposalRoutes';
 import type { Fastify } from '../../types';
 import { registerArtifactDesignBuildUpload } from './registerArtifactDesignBuildUpload';
@@ -139,7 +139,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                                 header: destination.header, body: destination.body, dataEncryptionKey: destination.dataEncryptionKey, blob,
                                                 provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey,
                                                 expectedOwnerContentPublicKeyFingerprint: destination.expectedOwnerContentPublicKeyFingerprint },
-                                                authentication, undefined, request.authTokenKind)
+                                                authentication, undefined, readPersonWriterTokenKind(request))
                                             : await updateArtifactHttpMutation(request.userId, destination.artifactId, {
                                                 updateOperationId: destination.updateOperationId,
                                                 kind: destination.artifactKind,
@@ -147,7 +147,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                                 body: destination.body, expectedBodyVersion: destination.expectedBodyVersion, blob,
                                                 provenance: destination.provenance, provenanceDataEncryptionKey: destination.provenanceDataEncryptionKey,
                                                 expectedOwnerContentPublicKeyFingerprint: destination.expectedOwnerContentPublicKeyFingerprint },
-                                                authentication, undefined, request.authTokenKind);
+                                                authentication, undefined, readPersonWriterTokenKind(request));
                                     }
                                     return { success: true, path: destination.artifactId, sizeBytes, result };
                                 } catch (error) {

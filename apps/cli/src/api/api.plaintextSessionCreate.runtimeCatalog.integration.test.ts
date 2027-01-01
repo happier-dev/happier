@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 
 import {
   CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -11,7 +12,6 @@ import {
   openSessionSharedDisplayEnvelopeV1Sync,
 } from '@happier-dev/protocol';
 
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildManagedSessionBirthProofPayloadV1, buildSessionCreationCorrespondence, MANAGED_SESSION_BIRTH_HEADER_V1,
   readManagedSessionBirthProofHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveSessionRecordAssociationKeyV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -910,10 +910,10 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
       sessionCreationCorrespondenceV1: admittedCorrespondence,
     };
     const api = await ApiClient.create(credential);
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId: managedCreation.controller.installationId, createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     try {
       await expect(api.getOrCreateSession({ tag: sessionCreationTag, metadata: admittedMetadata, state: null }))
@@ -971,10 +971,10 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
         },
       }),
     };
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId, createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     type BirthBody = {
       preparedFinalSessionId: string;

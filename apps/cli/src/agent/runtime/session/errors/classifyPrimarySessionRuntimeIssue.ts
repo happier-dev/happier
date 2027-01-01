@@ -1,5 +1,6 @@
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
+import { readDeclaredNativeRuntimeIssueOccurredAt, readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
@@ -42,6 +43,7 @@ import { readStructuredInputPreparationFailure } from '@/agent/runtime/turns/pre
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { isRetryableMcpServerCatalogUnavailableError, McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
@@ -598,6 +600,14 @@ export function classifyPrimarySessionRuntimeIssue(
     ? AgentRuntimeDiagnosticDataV1Schema.safeParse(input.error)
     : null;
   const typedDiagnostic = diagnostic?.success ? diagnostic.data : null;
+  if (typedDiagnostic?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) {
+    return {
+      v: 1, scope: 'primary_session', status: 'failed',
+      code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error',
+      occurredAt: input.occurredAt ?? Date.now(),
+      sanitizedPreview: 'The Session host stopped during the turn.',
+    };
+  }
   const diagnosticDetails = readRecord(typedDiagnostic?.details);
   const structuredInputFailure = readStructuredInputPreparationFailure(input.error);
   const reportedCause = (typedDiagnostic
@@ -633,6 +643,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const homeError = input.error instanceof Error && input.error.cause instanceof HttpStatusError
     ? input.error.cause : input.error;
   const homeHttpFailure = input.cause === 'session_error' && (isRetryableAccountEncryptionCurrentnessError(input.error)
+    || readRequesterHomeActionFailure(input.error) !== undefined
     || isRetryableMcpServerCatalogUnavailableError(input.error) || (() => {
     if (homeError instanceof HttpStatusError) return true;
     if (!axios.isAxiosError(homeError) || !homeError.config?.url) return false;
@@ -770,7 +781,7 @@ export function classifyPrimarySessionRuntimeIssue(
     : input.cause === 'status_error'
     ? refineProviderFailureSource(input, input.fallbackSource ?? causeSourceMap[input.cause])
     : causeSourceMap[input.cause ?? 'unknown'] ?? 'unknown';
-  const occurredAt = normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
+  const occurredAt = readDeclaredNativeRuntimeIssueOccurredAt(typedDiagnostic?.details) ?? normalizeNonNegativeInteger(input.occurredAt) ?? Date.now();
   const declaredUsageLimit = declaredSource || source === 'usage_limit'
     ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
     : null;

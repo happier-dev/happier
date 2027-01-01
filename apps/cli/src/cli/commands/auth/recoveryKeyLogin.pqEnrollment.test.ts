@@ -6,7 +6,7 @@ import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1, verifyAccountSigningKeyEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -220,9 +220,10 @@ describe('CLI recovery-key login PQ enrollment', () => {
     { mode: 'plain', custody: 'absent' },
     { mode: 'plain', custody: 'active' },
     { mode: 'plain', custody: 'historical' },
+    { mode: 'plain', custody: 'historical', signingKeyMissing: true },
     { mode: 'plain', custody: 'absent', choice: 'accepted' },
     { mode: 'plain', custody: 'absent', choice: 'save unavailable' },
-  ] as const)('uses $mode with $custody custody (recipient matches: $recipientMatches, choice: $choice)', async ({ mode, custody, ...variant }) => {
+  ] as const)('uses $mode with $custody custody (recipient matches: $recipientMatches, choice: $choice, signing key missing: $signingKeyMissing)', async ({ mode, custody, ...variant }) => {
     const secret = randomBytes(32);
     const accountId = `acc-recovery-${mode}`;
     const homeId = `srv_recovery_${mode}`;
@@ -257,6 +258,8 @@ describe('CLI recovery-key login PQ enrollment', () => {
     const choice = 'choice' in variant ? variant.choice : undefined;
     let statement: string | undefined;
     const patchCalls: string[] = [];
+    const signingKeyMissing = 'signingKeyMissing' in variant;
+    const enrollmentToken = `e30.${Buffer.from(JSON.stringify({ sub: accountId, kind: 'account' })).toString('base64url')}.sig`;
     axios.defaults.adapter = async config => {
       const path = new URL(axios.getUri(config)).pathname;
       const method = config.method?.toUpperCase();
@@ -272,13 +275,15 @@ describe('CLI recovery-key login PQ enrollment', () => {
         });
       }
       if (method === 'POST' && path === '/v1/auth') {
-        const body = JSON.parse(String(config.data)) as { proofSuite?: string };
+        const body = JSON.parse(String(config.data)) as { proofSuite?: string; expectedAccountId?: string };
         if (body.proofSuite === 'ml-dsa-65') return reply(401, { error: 'Invalid signature' });
-        return reply(200, { success: true, token });
+        return reply(200, { success: true, token: body.expectedAccountId ? enrollmentToken : token });
       }
+      if (signingKeyMissing && method === 'POST' && path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return reply(200, { status: 'signed_out' });
       if (method === 'GET' && path === '/v1/account/encryption/currentness') {
         return reply(200, createAccountEncryptionCurrentnessFixture({
           mode,
+          ...(signingKeyMissing ? { signingKeyEnrollmentRequired: true as const } : {}),
           ...(statement ? { encryptionOffStatement: statement } : {}),
           ...(enrollment ? { pqEnrollmentAvailable: true as const, signedXWingRecipient: enrollment,
             recipientEd25519Pk: enrollment.binding.ed25519Pk } : {}),
@@ -296,8 +301,13 @@ describe('CLI recovery-key login PQ enrollment', () => {
         return reply(204, undefined);
       }
       if (method === 'PATCH' && path === '/v1/account/encryption') {
-        patchCalls.push(path);
-        return reply(200, {});
+        const body = JSON.parse(String(config.data)) as {
+          operation: string; mlDsa65Pk: string; incumbentSignature: string; possessionSignature: string;
+        };
+        patchCalls.push(body.operation);
+        expect(await verifyAccountSigningKeyEnrollmentV1(body, { homeId, accountId,
+          ed25519Pk: Buffer.from(deriveEd25519KeyPair(secret).publicKey).toString('base64url') })).toBe(true);
+        return reply(200, { status: 'signing_key_enrolled', mlDsa65Pk: body.mlDsa65Pk });
       }
       throw new Error(`Unexpected request: ${method} ${path}`);
     };
@@ -321,7 +331,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
     }
     await login();
 
-    expect(patchCalls).toEqual([]);
+    expect(patchCalls).toEqual(signingKeyMissing ? ['enroll_signing_key'] : []);
     const stored = await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId);
     if (recipientMatches === false) {
       expect(JSON.parse(modeChunks.join(''))).toMatchObject({

@@ -20,7 +20,7 @@ const pairs = [pair('desk', 'desktop', 'Desktop', 1440, 900), pair('phone', 'mob
 const price: DesignBuiltObservation = { id: 'price', viewId: 'desk', text: 'The price is $20', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, state: 'open' };
 const version = (number: number, designVersion = 5) => ({ number, designVersion, createdAt: Date.now(), by: { name: 'Claude' }, bytes: 1_840_000 });
 
-async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine'] } = {}) {
+async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; initialBuiltView?: string; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine']; place?: DesignCanvasEditorProps['place']; history?: DesignCanvasEditorProps['history']; elsewhere?: DesignCanvasEditorProps['elsewhere']; onNotice?: DesignCanvasEditorProps['onNotice'] } = {}) {
     const picture = vi.fn(async (number: number, viewId: string, side: string) => `blob:${number}-${viewId}-${side}`);
     const controls: DesignBuiltControls = { versions: [version(3), version(2, 4)], lastNumber: 3, open: async () => ({ pairs, observations: [price] }), picture, ...over };
     const container = document.body.appendChild(document.createElement('div'));
@@ -46,6 +46,105 @@ it('opens the newest version from the bar and reads the two pictures of the show
     expect(page.picture.mock.calls.slice(2).map((call) => call.slice(0, 3))).toEqual([[3, 'phone', 'design'], [3, 'phone', 'built']]);
 });
 
+it('drops late pictures after switching pairs and shows only the final pair', async () => {
+    const reference = (blobId: string) => ({ blobId, mime: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 3 });
+    const selections = pairs.map(item => ({ ...item, references: {
+        design: reference(`${item.id}-design`), built: reference(`${item.id}-built`),
+    } }));
+    const done = new Map<string, () => void>();
+    const picture = vi.fn<DesignBuiltControls['picture']>((_number, id, side, _signal, ref) => new Promise(resolve => {
+        expect(ref?.blobId).toBe(`${id}-${side}`);
+        done.set(`${id}-${side}`, () => resolve(`blob:${id}-${side}`));
+    }));
+    const page = await open({ open: async () => ({ pairs: selections, observations: [] }), picture }, { initialBuilt: 3 });
+    await page.press('Phone');
+    await act(async () => {
+        done.get('phone-built')!();
+        done.get('phone-design')!();
+        done.get('desk-built')!();
+        done.get('desk-design')!();
+    });
+    expect(picture.mock.calls.slice(0, 2).every(call => call[3].aborted)).toBe(true);
+    expect([...page.container.querySelectorAll('img[src^="blob:"]')].map(img => img.getAttribute('src')).sort())
+        .toEqual(['blob:phone-built', 'blob:phone-design']);
+});
+
+it.each(['picker', 'link'])('shows and comments on the exact saved picture chosen by %s', async (entry) => {
+    const another = { ...pairs[0]!, id: 'alternate', label: 'Desktop alternate' };
+    const prepareSay = vi.fn(() => async () => {});
+    const page = await open({ open: async () => ({ pairs: [pairs[0]!, another], observations: [] }), prepareSay, audiences: ['design'] },
+        { initialBuilt: 3, initialBuiltView: entry === 'link' ? another.id : undefined });
+    if (entry === 'picker') await page.press(another.label);
+    await page.press('Draw on it');
+    await act(async () => page.container.querySelector('.dce-builtink.on')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    const field = page.container.querySelector('textarea')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Use this state'); field.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.press('Comment');
+    expect.soft([...page.container.querySelectorAll('img[src^="blob:"]')].map((image) => image.getAttribute('src')).sort()).toEqual(['blob:3-alternate-built', 'blob:3-alternate-design']);
+    expect(prepareSay).toHaveBeenCalledWith(3, expect.objectContaining({ viewId: 'alternate', text: 'Use this state', to: 'design' }));
+});
+
+it.each(['link', 'list', 'latest'])('announces a new Built and follows it only from the previous latest (%s)', async (entry) => {
+    const onNotice = vi.fn();
+    const page = await open({ open: async (number) => ({ pairs: number === 4 ? [pairs[0]!, { ...pairs[1]!, id: 'next-phone' }] : pairs, observations: [] }) },
+        { initialBuilt: entry === 'link' ? 2 : 3, onNotice });
+    if (entry === 'list') {
+        await page.press('Built 3');
+        await page.press('Built 2');
+    }
+    await page.press('Phone');
+    await page.render({ ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 });
+    expect(onNotice).toHaveBeenCalledWith('Built 4 is here');
+    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe(entry === 'latest' ? 'Built 4' : 'Built 2');
+    if (entry === 'latest') expect(page.picture.mock.calls.slice(-2).map((call) => call.slice(0, 3))).toEqual([[4, 'next-phone', 'design'], [4, 'next-phone', 'built']]);
+});
+
+it('holds the exact linked comparison when a newer Built is announced', async () => {
+    const onNotice = vi.fn();
+    const page = await open({}, { initialBuilt: 3, initialBuiltView: 'phone', onNotice });
+    await page.render({ ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 });
+    expect(onNotice).toHaveBeenCalledWith('Built 4 is here');
+    expect(page.container.querySelector('section[aria-label="Built 3"]')).not.toBeNull();
+    expect(page.container.querySelector('img[src="blob:3-phone-built"]')).not.toBeNull();
+});
+
+it.each(['Repair', 'Try again', 'Build again'])('follows a new Built after pressing %s from an exact link', async (action) => {
+    const versions = [version(3, action === 'Build again' ? 4 : 5), version(2)];
+    const request = vi.fn(async () => {});
+    const page = await open({
+        versions, onRepair: request, onTryAgain: request, onBuild: request,
+        ...(action === 'Try again' ? { missed: { title: 'The app didn’t start', reason: 'It stopped.' } } : {}),
+    }, { initialBuilt: 3, initialBuiltView: 'desk' });
+    await page.press(action);
+    expect(request).toHaveBeenCalledOnce();
+    await page.render({ ...page.controls, missed: undefined, versions: [version(4), ...versions], lastNumber: 4 });
+    expect(page.container.querySelector('section[aria-label="Built 4"]')).not.toBeNull();
+});
+
+it('follows the newest again after opening another Built from an exact link', async () => {
+    const page = await open({}, { initialBuilt: 2, initialBuiltView: 'phone' });
+    await page.press('Built 2');
+    await page.press('Built 3');
+    await page.render({ ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 });
+    expect(page.container.querySelector('section[aria-label="Built 4"]')).not.toBeNull();
+});
+
+it('follows the added picture when its Built is announced before the save returns', async () => {
+    let finish!: (number: number) => void;
+    const onAddPicture = vi.fn<NonNullable<DesignBuiltControls['onAddPicture']>>(() => new Promise(resolve => { finish = resolve; }));
+    const missed = { title: 'The app didn’t start', reason: 'It stopped.' };
+    const page = await open({ missed, onAddPicture }, { initialBuilt: 3, initialBuiltView: 'phone' });
+    await page.press('Add a picture');
+    const input = page.container.querySelector<HTMLInputElement>('section input[type=file]')!;
+    const file = new File(['picture'], 'page.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(onAddPicture).toHaveBeenCalledWith(file, { number: 3, viewId: 'phone' });
+    await page.render({ ...page.controls, missed: undefined, versions: [{ ...version(4), added: true }, ...page.controls.versions], lastNumber: 4 });
+    expect(page.container.querySelector('section[aria-label="Built 4"]')).not.toBeNull();
+    await act(async () => finish(4));
+});
+
 it('keeps the open Built, selected observation and slider when switching between desktop and phone', async () => {
     const another = { ...price, id: 'button', text: 'The button is too tall' };
     const read = vi.fn<DesignBuiltControls['open']>()
@@ -68,6 +167,34 @@ it('keeps the open Built, selected observation and slider when switching between
     }
 });
 
+it('looks after a width change like a page that was opened at that width', async () => {
+    const page = await open({}, { initialBuilt: 3, chrome: 'touch' });
+    const sides = () => ['before', 'after'].filter((side) => page.container.querySelector(`[data-testid="design-built-${side}"]`));
+    const flip = () => act(async () => page.container.querySelector<HTMLElement>('.dce-builtflip')!.click());
+    // One at a time on a phone, both beside each other in a wide window.
+    await flip();
+    expect(sides()).toEqual(['before']);
+    await page.render(page.controls, 'studio');
+    expect(sides()).toEqual(['before', 'after']);
+    await page.press('Slider');
+    await page.press('Side by side');
+    await page.render(page.controls, 'touch');
+    expect(sides()).toEqual(['after']);
+    // Another size picked in the wide window is no picked thing: the phone starts at its first one.
+    await page.render(page.controls, 'studio');
+    await page.press('Phone');
+    await page.press('Desktop');
+    expect(page.button(price.text)?.getAttribute('aria-pressed')).toBe('false');
+    await page.render(page.controls, 'touch');
+    expect(page.button(price.text)?.getAttribute('aria-pressed')).toBe('true');
+    // All of it, once asked for, stays all of it.
+    await page.press(price.text);
+    for (const chrome of ['studio', 'touch'] as const) {
+        await page.render(page.controls, chrome);
+        expect(page.button(price.text)?.getAttribute('aria-pressed')).toBe('false');
+    }
+});
+
 it('says where the plugin runs beside the design, not beside what was built', async () => {
     const page = await open({}, { pageMachine: { label: 'Studio Mac', open: () => {} } });
     expect(page.button('Plugin runs on Studio Mac')).toBeDefined();
@@ -78,7 +205,7 @@ it('says where the plugin runs beside the design, not beside what was built', as
 });
 
 it('compares an agent’s picture as usual when nobody said where it was taken', async () => {
-    const page = await open({ open: async () => ({ pairs: pairs.map((item) => ({ ...item, built: { ...item.built!, source: undefined } })), observations: [price] }), onSay: async () => ({}) }, { initialBuilt: 3 });
+    const page = await open({ open: async () => ({ pairs: pairs.map((item) => ({ ...item, built: { ...item.built!, source: undefined } })), observations: [price] }), prepareSay: () => async () => {} }, { initialBuilt: 3 });
     expect(page.text()).toContain('Built 3');
     expect(page.text()).not.toContain('picture');
     expect(page.button('Draw on it')).toBeDefined();
@@ -135,6 +262,18 @@ it('keeps what somebody who may only look can do under More, and no empty menu',
     expect((await open({ onlyLook: true }, { initialBuilt: 3 })).button('More')).toBeUndefined();
 });
 
+it.each(['More', 'Pricing: rename or link to a Project'])('shows the design with its versions when Version history is chosen under %s', async (menu) => {
+    const history = { list: async () => ({ current: { headerVersion: 1, bodyVersion: 1 }, versions: [] }), read: vi.fn(), restore: vi.fn() };
+    const place = { listProjects: async () => ({ projects: [], complete: true }), onRename: vi.fn(), onPlace: vi.fn() };
+    const page = await open({}, { initialBuilt: 3, history, place });
+    await page.press(menu);
+    await page.press('Version history');
+    expect(page.container.querySelector('[role=dialog][aria-label=History]')).not.toBeNull();
+    expect(page.container.querySelector('section[aria-label="Built 3"]')).toBeNull();
+    // A page of its own for what was built has no design canvas to show them beside.
+    expect((await open({}, { initialBuilt: 3, history, elsewhere: { design: vi.fn() } })).button('More')).toBeUndefined();
+});
+
 it('keeps More in its place on a phone while its sheet is open, and closes the sheet with it', async () => {
     const page = await open({}, { chrome: 'touch', share: [{ id: 'link', label: 'Share', onSelect() {} }] });
     const corner = () => page.container.querySelector('.dce-ttop > button:last-child')?.getAttribute('aria-label');
@@ -167,12 +306,36 @@ it('asks before a version goes and deletes only then', async () => {
 
 it('starts with Build this or an own picture when nothing was built', async () => {
     const onBuild = vi.fn(async () => {});
-    const page = await open({ versions: [], lastNumber: 0, onBuild, onAddPicture: async () => 1 });
+    const page = await open({ versions: [], lastNumber: 0, onBuild, onAddPicture: async () => 1, canAddCurrentPicture: true });
     await page.press('Built');
     expect(page.text()).toContain('Nothing built yet');
     expect(page.button('Add a picture')).toBeDefined();
     await page.press('Build this');
     expect(onBuild).toHaveBeenCalledOnce();
+});
+
+it('says which Built a first added picture became, and claims nothing about it', async () => {
+    const onNotice = vi.fn();
+    const page = await open({ versions: [], lastNumber: 0, canAddCurrentPicture: true, onAddPicture: async () => 1 }, { onNotice });
+    await page.press('Built');
+    await page.render({ ...page.controls, versions: [{ ...version(1), by: { name: 'Sam', you: true }, added: true }], lastNumber: 1, open: async () => ({ pairs: [pairs[1]!], observations: [] }) });
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith('Your picture is Built 1');
+    expect(page.container.querySelector('section [role=heading]')?.textContent).toBe('Built 1');
+});
+
+it('offers no drawing on a person’s own picture, nor while the last look failed', async () => {
+    const prepareSay = () => async () => {};
+    const own: DesignBuiltPair = { ...pairs[0]!, built: { ...pairs[0]!.built!, source: { kind: 'added' } } };
+    expect((await open({ prepareSay }, { initialBuilt: 3 })).button('Draw on it')).toBeDefined();
+    expect((await open({ prepareSay, open: async () => ({ pairs: [own], observations: [] }) }, { initialBuilt: 3 })).button('Draw on it')).toBeUndefined();
+    expect((await open({ prepareSay, missed: { title: 'The app didn’t start', reason: 'It stopped.' } }, { initialBuilt: 3 })).button('Draw on it')).toBeUndefined();
+});
+
+it('keeps the place of a comment on the design', async () => {
+    const page = await open({ open: async () => ({ pairs, observations: [], comments: [{ id: 'seen', viewId: 'desk', text: 'Say how much is in it', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, mine: true, cleared: false }] }) }, { initialBuilt: 3 });
+    const side = (name: string) => page.container.querySelector(`[data-testid="design-built-${name}"]`)!.querySelector('[aria-label="Comment: Say how much is in it"]');
+    expect(side('before')).not.toBeNull();
+    expect(side('after')).toBeNull();
 });
 
 it('starts each size on a phone at its first difference', async () => {
@@ -214,7 +377,7 @@ it('says that answers from other versions could not be read, and only then', asy
 });
 
 it('shows the whole picture on a phone once what was drawn on an older version is sent', async () => {
-    const page = await open({ onSay: async () => {} }, { initialBuilt: 2, chrome: 'touch' });
+    const page = await open({ prepareSay: () => async () => {} }, { initialBuilt: 2, chrome: 'touch' });
     expect(page.button('See all of it')).toBeDefined();
     await page.press('Draw on it');
     await act(async () => page.container.querySelector<SVGSVGElement>('.dce-builtink.on')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
@@ -226,9 +389,12 @@ it('shows the whole picture on a phone once what was drawn on an older version i
     expect(page.button('See all of it')).toBeUndefined();
 });
 
-it('names what was drawn on, says where the repair goes, and lets a new version wait until it is sent', async () => {
-    const onSay = vi.fn(async () => {});
-    const page = await open({ onSay, partAt: () => 'Basket' }, { initialBuilt: 2 });
+it.each(['older link', 'latest from the bar'])('keeps a drawing on its Built until sent (%s)', async (entry) => {
+    const prepareSay = vi.fn(() => async () => {});
+    const onNotice = vi.fn();
+    const older = entry === 'older link';
+    const page = await open({ prepareSay, partAt: () => 'Basket' }, { initialBuilt: older ? 2 : undefined, onNotice });
+    if (!older) await page.press('Built 3');
     await page.press('Draw on it');
     const ink = page.container.querySelector<SVGSVGElement>('.dce-builtink.on')!;
     vi.spyOn(ink, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 900));
@@ -237,13 +403,16 @@ it('names what was drawn on, says where the repair goes, and lets a new version 
     await pointer('pointermove', 864, 180);
     await pointer('pointerup', 864, 180);
     expect(page.container.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe('Basket');
-    expect(page.text()).toContain('The repair goes into the newest, Built 3, and comes back as Built 4.');
+    if (older) expect(page.text()).toContain('The repair goes into the newest, Built 3, and comes back as Built 4.');
     const newer = { ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 };
     await page.render(newer);
     expect(page.container.querySelector('[role=dialog]')).not.toBeNull();
+    expect(onNotice).not.toHaveBeenCalled();
+    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe(older ? 'Built 2' : 'Built 3');
     const field = page.container.querySelector('textarea')!;
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, ' Say how many\n'); field.dispatchEvent(new Event('input', { bubbles: true })); });
     await page.press('Repair');
-    expect(onSay).toHaveBeenCalledWith(2, expect.objectContaining({ viewId: 'desk', drawing: [[[0.5, 0.1], [0.6, 0.2]]], text: ' Say how many\n', to: 'agent' }));
-    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe('Built 4');
+    expect(prepareSay).toHaveBeenCalledWith(older ? 2 : 3, expect.objectContaining({ viewId: 'desk', drawing: [[[0.5, 0.1], [0.6, 0.2]]], text: ' Say how many\n', to: 'agent' }));
+    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe(older ? 'Built 2' : 'Built 4');
+    expect(onNotice).toHaveBeenCalledWith('Built 4 is here');
 });

@@ -1,4 +1,4 @@
-import type { DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionSaveInputV1Schema, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { describe, expect, it } from 'vitest';
 
 import { preparePageEditorPages, preparePageEditorServing } from './publication';
@@ -26,6 +26,15 @@ const current: DeploymentVersionServingV1 = {
 const input = { pages, versionId: 'a', domainId: 'domain', current, compareWithToday: false, share: null } as const;
 
 describe('page editor serving', () => {
+    it('publishes the built-in address with its active deployment reference', () => {
+        const { domainId: _domain, ...request } = input;
+        const prepared = preparePageEditorServing({ ...request, audience: 'everybody', deploymentId: 'live-release' });
+        const saved = DeploymentVersionSaveInputV1Schema.parse({
+            serverId: 'home', environmentId: 'staging', key: 'checkout', expectedRevision: null, ...prepared,
+        });
+        expect(saved.originDomains).toEqual([{ origin: page.origin, deploymentId: 'live-release' }]);
+    });
+
     it('retargets the existing rules, including their order, percentages and off rules, when the audience is unchanged', () => {
         const request = { ...input, audience: 'unchanged' as const };
         expect(preparePageEditorServing(request).serving.rules)

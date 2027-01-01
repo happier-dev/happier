@@ -1,8 +1,6 @@
-import { HAPPIER_RUNTIME_CONTEXT_ENV_KEYS } from './resolveHappierRuntimeContextEnv';
+import { encodeRuntimeContextPrefixArgs, HAPPIER_RUNTIME_CONTEXT_ENV_KEYS, RUNTIME_CONTEXT_FLAG } from '@happier-dev/cli-common/runtimeContext';
 
 type RuntimeContextEnv = Partial<Record<typeof HAPPIER_RUNTIME_CONTEXT_ENV_KEYS[number], string>>;
-
-const RUNTIME_CONTEXT_FLAG = '--runtime-context';
 
 function invalidContext(): Error {
   // Never include a supplied payload or decoded value in a startup diagnostic.
@@ -50,10 +48,10 @@ export function parseRuntimeContextPrefixArgs(argv: readonly string[]): Readonly
 }
 
 export function createRuntimeContextPrefixArgs(context: Readonly<Record<string, string>>): string[] {
-  const payload = Buffer.from(JSON.stringify(context), 'utf8').toString('base64url');
+  const args = encodeRuntimeContextPrefixArgs(context);
   // The same boundary validates producers and consumers; arbitrary environment replay is forbidden.
-  decodeRuntimeContext(payload);
-  return [RUNTIME_CONTEXT_FLAG, payload];
+  decodeRuntimeContext(args[1]);
+  return args;
 }
 
 export function applyRuntimeContextPrefixEnv(argv: readonly string[], env: NodeJS.ProcessEnv): void {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 import { ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_OPTIONS_SOURCE_IDS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
 import { getActionSpec, listActionSpecBindingDeclarations, listActionSpecMcpToolBindings, listActionSpecs, listDefaultDirectMcpToolActionIds } from './actionSpecs.js';
@@ -73,13 +73,21 @@ describe('Action spec family routing', () => {
     expect(ACTION_SPEC_UI_PLACEMENT_IDS, REGENERATE).toEqual(expected);
   });
 
-  it('lists registered Action optionsSourceId values exactly as the normalized catalog declares them', () => {
-    const expected = new Set<string>();
-    for (const spec of listActionSpecs()) {
-      for (const field of spec.inputHints?.fields ?? []) {
-        if (field.optionsSourceId) expected.add(field.optionsSourceId);
+  describe('registered Action options sources', () => {
+    const normalizedSources = new Set<string>();
+
+    beforeAll(() => {
+      // The catalog's hints are derived lazily from each real Action schema.
+      for (const spec of listActionSpecs()) {
+        for (const field of spec.inputHints?.fields ?? []) {
+          if (field.optionsSourceId) normalizedSources.add(field.optionsSourceId);
+        }
       }
-    }
-    expect(ACTION_SPEC_OPTIONS_SOURCE_IDS, REGENERATE).toEqual([...expected].sort((a, b) => a.localeCompare(b)));
+    });
+
+    it('matches the complete normalized Action catalog', () => {
+      expect(ACTION_SPEC_OPTIONS_SOURCE_IDS, REGENERATE)
+        .toEqual([...normalizedSources].sort((a, b) => a.localeCompare(b)));
+    });
   });
 });

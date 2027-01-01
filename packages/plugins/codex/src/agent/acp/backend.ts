@@ -17,7 +17,7 @@ import { buildCodexAcpEnvOverrides, CODEX_ACP_TIMEOUT_ENV_KEYS } from './env.js'
 import { resolveCodexAcpSpawnWithOptions } from './command.js';
 import { resolveCodexConnectedServiceRefreshSelectionFromEnv } from '../auth/services/runtime/auth/generationRequest.js';
 import { CODEX_NATIVE_UPSTREAM_CONFIG_ENV } from '../providerBinding/runtimeConfig.js';
-import { CODEX_MODEL_SOURCE_ACCOUNTS } from '../runtime/connectedAccountKeys.js';
+import { CODEX_MODEL_SOURCE_ACCOUNTS, readCodexConnectedAccountPurposes } from '../runtime/connectedAccountKeys.js';
 import {
   CODEX_ACP_TOOL_PATTERNS,
   resolveCodexAcpExplicitToolHint,
@@ -66,8 +66,7 @@ export function buildCodexNativeAcpRuntimeOptions(
     env,
   });
   const authMethodId = resolveCodexApiKeyAuthMethodId(env);
-  const purposes = 'runId' in request ? request.runnerConnectedAccountPurposes ?? []
-    : request.connectedAccounts?.map(({ purpose }) => purpose) ?? [];
+  const purposes = readCodexConnectedAccountPurposes(request);
   const [service, ambiguous] = CODEX_MODEL_SOURCE_ACCOUNTS.filter(source => purposes.includes(source.purpose));
   const connectedServiceId = service && !ambiguous && !request.providerBinding
     ? buildQualifiedPluginContributionKey(service.service) : undefined;

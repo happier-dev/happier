@@ -27,10 +27,13 @@ const { useSessionListViewOptionWriter } = await import('@/components/sessions/s
 const { SubAgentSettingsView } = await import('../subAgent/SubAgentSettingsView');
 const { CoordinationSettingsView } = await import('../coordination/CoordinationSettingsView');
 const { Switch } = await import('@/components/ui/forms/Switch');
+const { resetAccountSettingsRawSnapshotsForTests } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
 
 afterEach(async () => {
     standardCleanup();
     await account.reset();
+    // Each test's Account starts at version 1 again, and an older version never replaces a newer one.
+    resetAccountSettingsRawSnapshotsForTests();
 });
 
 async function renderView(view: React.ReactElement) {
@@ -111,7 +114,7 @@ it('restores independent Coordination defaults after changing a mounted switch',
     const projectRule = 'settings-coordination-suggest-project-rule';
     const homeRule = 'settings-coordination-suggest-home-rule';
     const answersWorkerQuestions = 'settings-coordination-answers-worker-questions';
-    expect(findSwitch(screen, projectRule).props.value).toBe(true);
+    await vi.waitFor(() => expect(findSwitch(screen, projectRule).props.value).toBe(true));
     await act(async () => {
         const changeProjectRule = findSwitch(screen, projectRule).props.onValueChange;
         const changeWorkerQuestions = findSwitch(screen, answersWorkerQuestions).props.onValueChange;
@@ -125,7 +128,7 @@ it('restores independent Coordination defaults after changing a mounted switch',
     standardCleanup();
     await settings.restore();
     const reopened = await renderView(<CoordinationSettingsView />);
-    expect(findSwitch(reopened, projectRule).props.value).toBe(false);
+    await vi.waitFor(() => expect(findSwitch(reopened, projectRule).props.value).toBe(false));
     expect(findSwitch(reopened, homeRule).props.value).toBe(true);
     expect(findSwitch(reopened, answersWorkerQuestions).props.value).toBe(true);
 });

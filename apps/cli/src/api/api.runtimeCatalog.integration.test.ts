@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -5,6 +6,12 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol';
 import { ApiClient } from './api';
+import { isSessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { readSessionCreationTerminalSpawnErrorDetail } from './session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
+import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { encodeBase64 } from './encryption';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -92,9 +99,9 @@ const testMetadata = {
 // A real Ed25519 public key: MachineInstallationPublicKeySchema rejects small-order
 // points (packages/protocol/src/crypto/ed25519.ts), so an all-zero placeholder is
 // not a valid registration identity.
-const testInstallationPublicKey = Buffer.from(
-    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
-).toString('base64url');
+const testInstallationKeys = installationKeyPairFixture(new Uint8Array(32).fill(7));
+const testInstallationPublicKey = Buffer.from(testInstallationKeys.ed25519PublicKey).toString('base64url');
+const testInstallationMlDsa65PublicKey = Buffer.from(testInstallationKeys.publicKey).toString('base64url');
 
 const testMachineMetadata = {
     host: 'localhost',
@@ -611,6 +618,39 @@ describe('Api server error handling', () => {
             expect(connectionState.isOffline()).toBe(false);
         });
 
+        it.each([
+            { status: 400, data: { error: 'invalid-params', code: 'storage_policy_requires_plaintext' }, code: 'storage_policy_requires_plaintext' },
+            { status: 403, data: { error: 'session-origin-forbidden' }, code: 'session-origin-forbidden' },
+            { status: 409, data: { error: 'encryption_material_unavailable' }, code: 'encryption_material_unavailable' },
+        ])('keeps the Home refusal $code in the start Action result', async ({ status, data, code }) => {
+            mockPost.mockRejectedValue({
+                isAxiosError: true,
+                response: { status, data: { ...data, message: 'A private server diagnostic' } },
+            });
+
+            const error = await api.getOrCreateSession({
+                tag: 'test-tag', metadata: testMetadata, state: null,
+            }).catch((failure: unknown) => failure);
+
+            const detail = readSessionCreationTerminalSpawnErrorDetail(error);
+            if (!detail) throw new Error('Expected the Home refusal to settle the start');
+            expect(isSessionCreationTerminalSpawnErrorDetail(detail)).toBe(true);
+            const control = SpawnSessionControlErrorResponseSchema.parse(
+                projectSpawnSessionControlErrorResponse(buildSessionCreationTerminalSpawnErrorResult(detail)),
+            );
+            const result = SessionSpawnNewActionResultV1Schema.parse(projectSessionSpawnNewActionResultV1(
+                projectSessionSpawnFailure({ errorCode: control.errorCode!, errorMessage: control.error, errorDetail: control.errorDetail }),
+            ));
+            expect(result).toMatchObject({
+                type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { code, failureCause: { code, httpStatus: status, retryable: false } },
+            });
+            expect(JSON.stringify(result)).not.toContain('A private server diagnostic');
+            if (detail.kind !== 'launch_error') throw new Error('Expected a launch error');
+            const { actionCause: _homeResponse, ...otherCause } = detail.failureCause ?? {};
+            expect(isSessionCreationTerminalSpawnErrorDetail({ ...detail, failureCause: otherCause })).toBe(false);
+        });
+
         it('keeps an unclassified response loss uncertain rather than inventing an authentication refusal', async () => {
             const output = captureConsoleText();
 
@@ -779,10 +819,11 @@ describe('Api server error handling', () => {
                 registrationIdentity: {
                     installationId: 'installation-1',
                     installationPublicKey: testInstallationPublicKey,
+                    installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                     installationProof: {
                         version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                        algorithm: 'ml-dsa-65',
+                        signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                     },
                     replacesMachineId: 'machine-old',
                     replacementReason: 'reauth',
@@ -794,10 +835,11 @@ describe('Api server error handling', () => {
             expect(body).toEqual(expect.objectContaining({
                 installationId: 'installation-1',
                 installationPublicKey: testInstallationPublicKey,
+                installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                 installationProof: {
                     version: 1,
-                    algorithm: 'ed25519',
-                    signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                    algorithm: 'ml-dsa-65',
+                    signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                 },
                 replacesMachineId: 'machine-old',
                 replacementReason: 'reauth',
@@ -826,10 +868,11 @@ describe('Api server error handling', () => {
                 registrationIdentity: {
                     installationId: 'installation-1',
                     installationPublicKey: testInstallationPublicKey,
+                    installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                     installationProof: {
                         version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                        algorithm: 'ml-dsa-65',
+                        signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                     },
                     replacesMachineId: 'machine-old',
                     replacementReason: 'reauth',
@@ -865,10 +908,11 @@ describe('Api server error handling', () => {
                 registrationIdentity: {
                     installationId: 'installation-1',
                     installationPublicKey: testInstallationPublicKey,
+                    installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                     installationProof: {
                         version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                        algorithm: 'ml-dsa-65',
+                        signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                     },
                     replacesMachineId: 'machine-old',
                     replacementReason: 'reauth',

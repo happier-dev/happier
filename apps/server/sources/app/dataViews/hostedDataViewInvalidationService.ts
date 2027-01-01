@@ -26,11 +26,17 @@ export async function invalidateHostedDataView(input: Readonly<{
         }
 
         if (input.viewRevision <= view.revision) return { ok: false, code: 'data_view_revision_conflict' };
-        if (view.invalidatedAt) return view.invalidatedForViewRevision === input.viewRevision
-            ? { ok: true, status: 'already_invalidated' }
-            : { ok: false, code: 'data_view_revision_conflict' };
-        const updated = await tx.dataView.updateMany({ where: { id: view.id, revision: view.revision, invalidatedAt: null },
-            data: { invalidatedAt: new Date(), invalidatedForViewRevision: input.viewRevision } });
+        // A mode conversion can invalidate the current revision. An edit advances that marker.
+        if (view.invalidatedAt && view.invalidatedForViewRevision !== view.revision) {
+            return view.invalidatedForViewRevision === input.viewRevision
+                ? { ok: true, status: 'already_invalidated' }
+                : { ok: false, code: 'data_view_revision_conflict' };
+        }
+        const updated = await tx.dataView.updateMany({
+            where: { id: view.id, revision: view.revision, invalidatedAt: view.invalidatedAt,
+                invalidatedForViewRevision: view.invalidatedForViewRevision },
+            data: { invalidatedAt: view.invalidatedAt ?? new Date(), invalidatedForViewRevision: input.viewRevision },
+        });
         if (updated.count === 1) return { ok: true, status: 'invalidated' };
         const concurrent = await tx.dataView.findUnique({ where: { id: view.id },
             select: { invalidatedForViewRevision: true } });

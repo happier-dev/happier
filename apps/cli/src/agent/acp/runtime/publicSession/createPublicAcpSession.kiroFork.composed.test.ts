@@ -19,7 +19,7 @@ function nativeKiroFixture(cwd: string, forkCapability: null | { _meta?: { kiro:
   const forkResult = join(cwd, 'native-kiro-fork.json');
   const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'kiro-native-fork.mjs', source: String.raw`
     import { createInterface } from 'node:readline';
-    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
     const cwd = ${JSON.stringify(cwd)};
     const forkCapability = ${JSON.stringify(forkCapability)};
@@ -53,7 +53,7 @@ function nativeKiroFixture(cwd: string, forkCapability: null | { _meta?: { kiro:
         }
         writeFileSync(forkResult, JSON.stringify(rows.slice(0, target + 1)));
         send({ id, result: { sessionId: 'kiro-child' } });
-      } else if (method === 'session/load' && params.sessionId === 'kiro-child') {
+      } else if (method === 'session/load' && params.sessionId === 'kiro-child' && existsSync(forkResult)) {
         active = 'kiro-child';
         send({ id, result: {} });
       } else if (method === 'session/prompt' && params.sessionId === active) {
@@ -65,7 +65,12 @@ function nativeKiroFixture(cwd: string, forkCapability: null | { _meta?: { kiro:
           update(active, { sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'context_usage', usagePercentage: 2 } } });
           update(active, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'parent response' } });
         } else {
-          const text = JSON.parse(readFileSync(forkResult, 'utf8')).map(row => row.text).join(',');
+          const rows = JSON.parse(readFileSync(forkResult, 'utf8'));
+          const text = rows.map(row => row.text).join(',');
+          const userMessageId = 'kiro-native-child-' + rows.length;
+          rows.push({ id: userMessageId, text: params.prompt[0].text });
+          writeFileSync(forkResult, JSON.stringify(rows));
+          update(active, { sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'user_message_id_assigned', userMessageId } } });
           update(active, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
         }
         send({ id, result: { stopReason: 'end_turn' } });
@@ -122,7 +127,7 @@ async function send(runtime: AgentSessionRuntime, events: AgentSessionRuntimeEve
 }
 
 it.each([
-  { title: 'selected completed turn', forkCapability: { _meta: { kiro: { messageId: true as const } } }, exact: true,
+  { title: 'selected completed turn and reopens the retained child', forkCapability: { _meta: { kiro: { messageId: true as const } } }, exact: true,
     expectedHistory: 'keep the first prompt' },
   { title: 'latest when only standard fork is advertised', forkCapability: {}, exact: false,
     expectedHistory: 'keep the first prompt,exclude the second prompt' },
@@ -148,13 +153,36 @@ it.each([
           ...(exact ? { target: { turnId: 'host-first', providerCheckpoint } } : {}) } });
       const childEvents: AgentSessionRuntimeEvent[] = [];
       const watchChild = child.runtime.watch(event => childEvents.push(event));
+      const childPrompt = 'Remember this child-only prompt';
       try {
-        await send(child.runtime, childEvents, 'host-child-first', 'What survived the fork?');
-        expect(childEvents).toContainEqual(expect.objectContaining({ kind: 'provider-session-id', providerSessionId: 'kiro-child' }));
+        await send(child.runtime, childEvents, 'host-child-first', childPrompt);
         expect(childEvents.filter(event => event.kind === 'message-delta')).toEqual([
           expect.objectContaining({ turnId: 'host-child-first', text: expectedHistory }),
         ]);
       } finally { watchChild.dispose(); await child.dispose(); }
+      const childProviderSessionId = childEvents.find(event => event.kind === 'provider-session-id')?.providerSessionId;
+      expect(childProviderSessionId).toBe('kiro-child');
+      if (!exact || !childProviderSessionId) return;
+
+      const reopened = await fixture.open({ kind: 'resume', sessionId: 'host-child', cwd, providerSessionId: childProviderSessionId });
+      const reopenedEvents: AgentSessionRuntimeEvent[] = [];
+      const watchReopened = reopened.runtime.watch(event => reopenedEvents.push(event));
+      try {
+        expect(reopened.runtime.runtimeCapabilities?.sessionCapabilities.sessionFork).toMatchObject({
+          conversation: 'supported', fromMessage: 'supported',
+        });
+        await send(reopened.runtime, reopenedEvents, 'host-child-after-reopen', 'What do you remember?');
+        expect(reopenedEvents).toContainEqual(expect.objectContaining({
+          kind: 'provider-session-id', providerSessionId: childProviderSessionId,
+        }));
+        expect(reopenedEvents.filter(event => event.kind === 'message-delta')).toEqual([
+          expect.objectContaining({ turnId: 'host-child-after-reopen', text: `${expectedHistory},${childPrompt}` }),
+        ]);
+        expect(reopenedEvents).toContainEqual(expect.objectContaining({
+          kind: 'turn-rollback-boundary', turnId: 'host-child-after-reopen',
+          providerCheckpoint: { kind: 'kiro_user_message_id', messageId: 'kiro-native-child-2' },
+        }));
+      } finally { watchReopened.dispose(); await reopened.dispose(); }
     } finally { watchParent.dispose(); await parent.dispose(); }
   });
 });

@@ -9,6 +9,7 @@ import {
   type WorkflowBlock,
   type WorkflowDefinitionV1,
   type WorkflowInputDefinition,
+  type WorkflowLeafExecutionTargetV1,
   type WorkflowStep,
   type WorkflowStepExecutionSelection,
   type WorkflowValidationIssue,
@@ -30,7 +31,7 @@ import { resolveWorkflowContextInputDefaultsV1 } from '@happier-dev/protocol/wor
 import { findWorkflowStepRefusingSessionV1 } from '@happier-dev/protocol/workflows/workflowInputSessionV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import { validateInputFieldSchema } from '@happier-dev/protocol/inputs/runtime';
-import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { selectWorkflowLexicalScope, type WorkflowLexicalScope, type WorkflowReferenceScope, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { workflowBlockReferenceLabel, workflowParallelBranchLabel } from './workflowBlockLabel';
@@ -39,7 +40,7 @@ import { parseWorkflowInputTextDraft } from './workflowInputText';
 
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 import { projectWorkflowCaptureMetadata, type WorkflowCaptureMetadata } from './workflowCaptureMetadata';
-import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, resolveWorkflowItemsReferenceInScope, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
  * The canonical definition ↔ editor projection.
@@ -84,6 +85,7 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): Wo
     ...(draft.roles === undefined ? {} : { roles: draft.roles }),
     ...(draft.finalOutput === undefined ? {} : { finalOutput: draft.finalOutput }),
     ...(draft.observationFingerprint === undefined ? {} : { observationFingerprint: draft.observationFingerprint }),
+    ...(draft.homeViewCheck === undefined ? {} : { homeViewCheck: draft.homeViewCheck }),
   };
 }
 
@@ -237,6 +239,37 @@ export function resolveEffectiveWorkflowStepExecution(
   return resolveWorkflowStepSelectionV1({ defaults: draft.defaults, step: step.execution, purpose: 'authoring' }).selection;
 }
 
+/**
+ * What says where a step runs, as admission reads it: the step or a Session it writes into, else the step it continues,
+ * else its Role. `null` where nothing of its own does, so the workflow's choice for all steps counts.
+ */
+export type WorkflowStepRunsIn = WorkflowLeafExecutionTargetV1['kind']
+  | Readonly<{ roleId: string; workflowRoles: WorkflowEditorDraft['roles'] }> | null;
+
+export function readWorkflowStepRunsIn(
+  draft: Readonly<Pick<WorkflowEditorDraft, 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>>,
+  step: WorkflowStep,
+): WorkflowStepRunsIn {
+  // Two steps that continue each other across rounds follow the first one's own choice.
+  const followed = new Set<string>();
+  let current = step;
+  for (;;) {
+    followed.add(current.id);
+    const { conversation } = resolveEffectiveWorkflowStepExecution(draft, current);
+    if ((current.execution?.participant ?? draft.defaults.participant) !== undefined
+      || conversation?.kind === 'existing_session' || conversation?.kind === 'origin_session') return 'session';
+    if (current.execution?.executionTarget !== undefined) return current.execution.executionTarget.kind;
+    if (conversation?.kind === 'from_step') {
+      const producer = followed.has(conversation.producer.blockId) ? null : findWorkflowBlock(draft, conversation.producer.blockId);
+      if (producer?.kind !== 'step') return null;
+      current = producer;
+      continue;
+    }
+    const engine = readWorkflowEngineChoiceV1(draft.defaults, current.execution);
+    return engine && 'roleId' in engine ? { roleId: engine.roleId, workflowRoles: draft.roles } : null;
+  }
+}
+
 /** The approval profile chosen on the workflow itself; `null` chooses the person's own settings. */
 export function readWorkflowApprovalProfileId(draft: Pick<WorkflowDefinitionV1, 'defaults'> | null): string | null | undefined {
   return draft?.defaults.approvalProfileId;
@@ -244,10 +277,14 @@ export function readWorkflowApprovalProfileId(draft: Pick<WorkflowDefinitionV1, 
 
 type WorkflowStepLineageSource = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>;
 
-/** Whether any step writes into a Session that exists before the Run. That Session keeps its own approval settings. */
-export function workflowWritesIntoExistingSession(definition: WorkflowStepLineageSource): boolean {
+/**
+ * The approval choices of the steps that write into a Session that exists before the Run, each once: undefined where a
+ * step follows the Workflow, null where it chose the Account's settings.
+ */
+export function readExistingSessionStepApprovalChoices(definition: WorkflowStepLineageSource): readonly (string | null | undefined)[] {
   const writes = readWorkflowStepLineage(definition);
-  return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).some((block) => block.kind === 'step' && writes(block));
+  return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+    .flatMap((block) => block.kind === 'step' && writes(block) ? [block.execution?.approvalProfileId] : []))];
 }
 
 /** The Protocol's Session lineage for one step: a step continuing another writes wherever that one does. */
@@ -256,16 +293,14 @@ export function workflowStepWritesIntoExistingSession(definition: WorkflowStepLi
 }
 
 function readWorkflowStepLineage(definition: WorkflowStepLineageSource): (step: WorkflowStep) => boolean {
-  const steps = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
-    .flatMap((block) => block.kind === 'step' ? [[block.id, block] as const] : []));
   const known = new Map<string, boolean>();
   const writes = (step: WorkflowStep): boolean => {
     const settled = known.get(step.id);
     if (settled !== undefined) return settled;
     known.set(step.id, false); // A continuation cycle never reaches an existing Session.
     const result = workflowStepWritesIntoExistingSessionV1(resolveEffectiveWorkflowStepExecution(definition, step).conversation, (producerId) => {
-      const producer = steps.get(producerId);
-      return producer !== undefined && writes(producer);
+      const producer = getWorkflowDraftBlockIndex(definition).blocksById.get(producerId);
+      return producer?.kind === 'step' && writes(producer);
     });
     known.set(step.id, result);
     return result;
@@ -352,7 +387,7 @@ function workflowLoopBodyScope(loop: Extract<WorkflowBlock, { kind: 'loop' }>, p
 }
 
 /** Enclosing invocation lists ordered from the root to the consumer's own list. */
-function locateWorkflowConsumerLevels(
+export function locateWorkflowConsumerLevels(
   draft: WorkflowEditorDraft,
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer: WorkflowReferenceConsumer = {},
@@ -420,6 +455,15 @@ export function resolveWorkflowReferenceScopeFacts(
     // Every level but the consumer's own names an enclosing block.
     insideParallel: levels.slice(0, -1).some((level) => level.blocks[level.position]?.kind === 'parallel'),
   };
+}
+
+export function resolveWorkflowItemsReference(
+  draft: WorkflowEditorDraft,
+  consumerBlockId: WorkflowReferenceConsumerTarget,
+  consumer?: WorkflowReferenceConsumer,
+): WorkflowValueReference | undefined {
+  const levels = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer);
+  return levels === null ? undefined : resolveWorkflowItemsReferenceInScope(draft, levels);
 }
 
 export function listWorkflowProducerOptions(

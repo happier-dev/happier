@@ -112,6 +112,7 @@ describe('writeExecutionRunActivityMarker marker privacy', () => {
         activationId: registration.activationId,
         runKey: registration.runKey,
         agentId: registration.agentId,
+        materializedRoot: registration.materializedRoot,
       },
     );
     expect(marker).not.toHaveProperty('summary');

@@ -10648,6 +10648,18 @@ describe('Channels offline Account-local binding policy', () => {
 
   it('offers and saves the Account-decidable Session target policy from the offline binding editor', async () => {
     const account = createOfflineChannelStateFixture();
+    const retained = offlineBindingRow();
+    const { target } = retained.value.payload;
+    account.collection.rows.set(retained.rowId, {
+      ...retained,
+      value: {
+        ...retained.value,
+        payload: {
+          ...retained.value.payload,
+          target: { ...target, policy: { ...target.policy, replyMode: 'ask_first' } },
+        },
+      },
+    });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-140', mountNonce: 'fixture-mount-140' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
@@ -10685,7 +10697,7 @@ describe('Channels offline Account-local binding policy', () => {
         target: {
           kind: 'session',
           sessionId: 'session-1',
-          policy: { deliveryMode: 'mirrorSession', permissionCeiling: 'read-only' },
+          policy: { deliveryMode: 'mirrorSession', permissionCeiling: 'read-only', replyMode: 'ask_first' },
         },
         // A target-only edit carries the rest of the retained policy forward.
         inputMode: 'allAllowedMessages',

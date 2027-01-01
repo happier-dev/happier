@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { FastifyReply, FastifyRequest, RouteOptions } from 'fastify';
 
 import {
@@ -42,18 +41,8 @@ describe('Team credential Provider broker HTTP routes', () => {
     });
 
     it('mounts both authenticated routes and fails closed when the Home signing root is unavailable', async () => {
-        const signingEnv = createEnvPatcher([
-            'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID',
-            'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY',
-            'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY',
-            'HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT',
-        ]);
-        signingEnv.setMany({
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'unavailable',
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: undefined,
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: undefined,
-        });
+        const signingEnv = createEnvPatcher(['HANDY_MASTER_SECRET']);
+        signingEnv.set('HANDY_MASTER_SECRET', undefined);
         try {
             expect(openRouteRunnerBinding).toEqual({
                 scope: 'session',
@@ -225,17 +214,9 @@ describe('Team credential Provider broker HTTP routes', () => {
         registerTeamCredentialProviderBrokerRoutes(routeApp);
         await routeApp.ready();
 
-        const signingSeed = new Uint8Array(32).fill(42);
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(signingSeed);
         const previous = {
-            keyId: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID,
-            privateKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY,
-            publicKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY,
             credentialResources: process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED,
         };
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = 'route-test';
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = Buffer.from(signingSeed).toString('base64url');
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = Buffer.from(keyPair.publicKey).toString('base64url');
         process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
         try {
             const openPayload = {
@@ -278,12 +259,6 @@ describe('Team credential Provider broker HTTP routes', () => {
             expect(unseated.statusCode).toBe(403);
             expect(unseated.json()).toMatchObject({ ok: false, reasonCode: 'team_seat_required' });
         } finally {
-            if (previous.keyId === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = previous.keyId;
-            if (previous.privateKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = previous.privateKey;
-            if (previous.publicKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = previous.publicKey;
             if (previous.credentialResources === undefined) delete process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED;
             else process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = previous.credentialResources;
             await routeApp.close();
@@ -372,17 +347,9 @@ describe('Team credential Provider broker HTTP routes', () => {
         registerTeamCredentialProviderBrokerRoutes(routeApp);
         await routeApp.ready();
 
-        const signingSeed = new Uint8Array(32).fill(44);
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(signingSeed);
         const previous = {
-            keyId: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID,
-            privateKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY,
-            publicKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY,
             credentialResources: process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED,
         };
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = 'oracle-route-test';
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = Buffer.from(signingSeed).toString('base64url');
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = Buffer.from(keyPair.publicKey).toString('base64url');
         process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
         const requestForResource = (resourceId: string) => ({
             v: 1,
@@ -417,12 +384,6 @@ describe('Team credential Provider broker HTTP routes', () => {
             expect(presenceFetch).not.toHaveBeenCalled();
             expect(forwardRpcForUser).not.toHaveBeenCalled();
         } finally {
-            if (previous.keyId === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = previous.keyId;
-            if (previous.privateKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = previous.privateKey;
-            if (previous.publicKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = previous.publicKey;
             if (previous.credentialResources === undefined) delete process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED;
             else process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = previous.credentialResources;
             await routeApp.close();
@@ -478,17 +439,9 @@ describe('Team credential Provider broker HTTP routes', () => {
         registerTeamCredentialProviderBrokerRoutes(routeApp);
         await routeApp.ready();
 
-        const signingSeed = new Uint8Array(32).fill(45);
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(signingSeed);
         const previous = {
-            keyId: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID,
-            privateKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY,
-            publicKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY,
             credentialResources: process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED,
         };
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = 'run-oracle-route-test';
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = Buffer.from(signingSeed).toString('base64url');
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = Buffer.from(keyPair.publicKey).toString('base64url');
         process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = '1';
         const requestForResource = (resourceId: string) => ({
             v: 1,
@@ -523,12 +476,6 @@ describe('Team credential Provider broker HTTP routes', () => {
             expect(presenceFetch).not.toHaveBeenCalled();
             expect(forwardRpcForUser).not.toHaveBeenCalled();
         } finally {
-            if (previous.keyId === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = previous.keyId;
-            if (previous.privateKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = previous.privateKey;
-            if (previous.publicKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = previous.publicKey;
             if (previous.credentialResources === undefined) delete process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED;
             else process.env.HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED = previous.credentialResources;
             await routeApp.close();
@@ -666,8 +613,7 @@ describe('Team credential Provider broker HTTP routes', () => {
                     authoringCommitment: Buffer.alloc(32, 11).toString('base64url'),
                     launchManifestCommitment: Buffer.alloc(32, 13).toString('base64url'),
                     endpointFactsProof: {
-                        activationSignature: Buffer.alloc(64, 14).toString('base64url'),
-                        installationSignature: Buffer.alloc(64, 15).toString('base64url'),
+                        installationSignature: Buffer.alloc(3_309, 15).toString('base64url'),
                     },
                     agentTargetKey: application.agentTargetKey,
                     machineContentKeyBinding: null,
@@ -707,16 +653,8 @@ describe('Team credential Provider broker HTTP routes', () => {
         registerTeamCredentialProviderBrokerRoutes(routeApp);
         await routeApp.ready();
 
-        const signingSeed = new Uint8Array(32).fill(43);
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(signingSeed);
         const previous = {
-            keyId: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID,
-            privateKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY,
-            publicKey: process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY,
         };
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = 'runner-route-test';
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = Buffer.from(signingSeed).toString('base64url');
-        process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = Buffer.from(keyPair.publicKey).toString('base64url');
         const requestForResource = (resourceId: string) => ({
             v: 1,
             resourceId,
@@ -745,12 +683,6 @@ describe('Team credential Provider broker HTTP routes', () => {
             expect(presenceFetch).not.toHaveBeenCalled();
             expect(forwardRpcForUser).not.toHaveBeenCalled();
         } finally {
-            if (previous.keyId === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID = previous.keyId;
-            if (previous.privateKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY = previous.privateKey;
-            if (previous.publicKey === undefined) delete process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY;
-            else process.env.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY = previous.publicKey;
             await routeApp.close();
         }
     });

@@ -65,6 +65,14 @@ const withheldSettings = memoizeActionSpecValue(() => {
   }) };
 });
 
+function resolveWithheldRequesterActionsSettings(choices: RequesterActionChoicesV1 | undefined) {
+  return choices ? normalizeActionsSettingsV1(choices.settings) : withheldSettings().actionsSettingsV1;
+}
+
+export function readWithheldRequesterActionsSettings(accountId: string) {
+  return resolveWithheldRequesterActionsSettings(readRequesterActionChoices(accountId));
+}
+
 /**
  * The Agent of a Session without its person's sign-in asked for something its own process may still do. The Off and Ask
  * choices known here hold there too, and nobody here can ask the person. Null when they say nothing against it.
@@ -83,7 +91,7 @@ export function createWithheldRequesterAccountSettings(credentials: StoredCreden
   const choices = accountId === null ? undefined : readRequesterActionChoices(accountId);
   return {
     source: 'network',
-    settings: choices ? { ...accountSettingsParse({}), actionsSettingsV1: normalizeActionsSettingsV1(choices.settings) } : withheldSettings(),
+    settings: choices ? { ...accountSettingsParse({}), actionsSettingsV1: resolveWithheldRequesterActionsSettings(choices) } : withheldSettings(),
     rawSettings: {},
     settingsVersion: Math.max(settingsVersion, choices?.settingsVersion ?? 0),
     loadedAtMs: Date.now(),

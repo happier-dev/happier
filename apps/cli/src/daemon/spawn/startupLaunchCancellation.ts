@@ -13,6 +13,8 @@ export type StartupLaunchCancellationResult =
       status: 'incomplete';
       reason:
         | 'process_still_running'
+        /** The live session host has the request; the Session has not ended yet. */
+        | 'termination_requested'
         | 'exit_cleanup_incomplete'
         | 'terminal_host_disposition_failed'
         | 'terminal_host_custody_unproven';

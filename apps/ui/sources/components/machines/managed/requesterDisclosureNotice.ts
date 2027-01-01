@@ -27,6 +27,8 @@ export type RequesterDisclosureModel = Readonly<{
   retention?: 'run' | 'trigger';
   /** Safe names from the resolved launch purpose projection, never credentials or Account ids. */
   signInPurposes?: readonly string[];
+  /** Code steps of this Run whose tools Restricted access refuses, by name (`readCodeStepsWithTools`). */
+  codeStepsWithTools?: readonly string[];
 }>;
 
 /**
@@ -55,8 +57,27 @@ function formatRequesterMachineCopy(owner: string | null, machine: string, nameO
 export function formatRequesterDisclosureCopy(
   model: RequesterDisclosureModel,
 ): Readonly<{ title: string; description: string }> {
+  const { title, signIn, codeSteps, visibility, purposes } = readRequesterDisclosureCopy(model, false);
+  return { title, description: `${codeSteps}${[signIn, visibility].filter(Boolean).join(' ')}${purposes}` };
+}
+
+/**
+ * The same facts in two places, each said once: whose Machine and how the sign-in lands there (`title`, `signIn`) stay
+ * beside a fixed primary, and what follows from it (`explanation`) scrolls with the rest.
+ */
+export function formatSplitRequesterDisclosureCopy(
+  model: RequesterDisclosureModel,
+): Readonly<{ title: string; signIn: string; explanation: string }> {
+  const { title, signIn, codeSteps, visibility, purposes } = readRequesterDisclosureCopy(model, true);
+  const use = model.signIn === 'full' ? ` ${t('machineRequester.signInUse', { machine: model.machine })}` : '';
+  return { title, signIn, explanation: `${codeSteps}${visibility}${use}${purposes}` };
+}
+
+function readRequesterDisclosureCopy(model: RequesterDisclosureModel, storedOnly: boolean) {
   const title = formatRequesterRunsOn(model.owner, model.machine);
-  if (model.signIn === 'none') return { title, description: t('errors.restrictedMachineOperationUnsupported') };
+  if (model.signIn === 'none') {
+    return { title, signIn: t('errors.restrictedMachineOperationUnsupported'), codeSteps: '', visibility: '', purposes: '' };
+  }
   const signIn =
     model.signIn === 'scoped'
       ? t(model.retention === 'run' ? 'machineRequester.scopedRunSignIn' : 'machineRequester.scopedSignIn', {
@@ -66,6 +87,7 @@ export function formatRequesterDisclosureCopy(
       : t('machineRequester.fullSignIn', {
           machine: model.machine,
           ...(model.retention ? { retention: model.retention } : {}),
+          ...(storedOnly ? { storedOnly } : {}),
         });
   const visibility = model.owner
     ? t('machineRequester.osVisibility', { owner: model.owner, machine: model.machine })
@@ -74,10 +96,10 @@ export function formatRequesterDisclosureCopy(
     ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', '),
         ...(model.retention === 'run' ? { retention: 'run' as const } : {}) })}`
     : '';
-  return {
-    title,
-    description: `${signIn} ${visibility}${purposes}`,
-  };
+  const codeSteps = model.signIn === 'scoped' && model.retention === 'run' && model.codeStepsWithTools?.length
+    ? `${t('workflows.start.codeStepTools', { steps: joinList(model.codeStepsWithTools), count: model.codeStepsWithTools.length })}\n`
+    : '';
+  return { title, signIn, codeSteps, visibility, purposes };
 }
 
 const requesterMachineNoticeId = (key: RequesterMachineKey) => `machine-requester-use:${key.serverIdentityId}:${key.machineId}`;
@@ -102,8 +124,9 @@ export function holdRequesterMachineNotice(machine: RequesterMachineKey): () => 
 type RequesterMachineNotice = RequesterMachineKey & Readonly<{
   serverId: string;
   sendsSignIn?: boolean;
-  /** The person's AI accounts that go there for the Agents that help, by the names they gave them. */
+  /** The person's connected accounts that go there, by the names shown to them. */
   accountNames?: readonly string[];
+  purpose?: 'schedule';
 }>;
 
 /** Whether the notice tells of a stored sign-in: only while the person has Full access there. Restricting it ends the sign-in. */
@@ -112,13 +135,15 @@ export function requesterMachineNoticeTellsSignIn(params: Readonly<{ serverId: s
     resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId)?.accessClass, 'session') === 'full';
 }
 
-let stopFollowingAccess: (() => void) | undefined;
+let following: Readonly<{ key: string; namesAccounts: boolean; stop(): void }> | undefined;
 
 /** Present the Account's claimed first-use notice, and keep it true while it is up: the access they have, the Machine's name. */
 export function presentRequesterMachineNotice(params: RequesterMachineNotice): void {
   const key = requesterMachineNoticeId(params);
-  if (!params.accountNames?.length && disclosedOnPage.has(key)) return;
-  stopFollowingAccess?.();
+  const namesAccounts = Boolean(params.accountNames?.length);
+  // The same start tells of its accounts and then of the sign-in: the notice with the names says both.
+  if (!namesAccounts && (disclosedOnPage.has(key) || (following?.key === key && following.namesAccounts))) return;
+  following?.stop();
   let said = readRequesterMachineNoticeText(params);
   const publish = () => publishPresentationNotice({ key, severity: 'info', sticky: true, ...said });
   publish();
@@ -135,13 +160,13 @@ export function presentRequesterMachineNotice(params: RequesterMachineNotice): v
     publish();
   });
   const stopNotices = subscribePresentationNotices(() => {
-    if (!readPresentationNotices().some(notice => notice.key === key)) stopFollowingAccess?.();
+    if (!readPresentationNotices().some(notice => notice.key === key)) following?.stop();
   });
-  stopFollowingAccess = () => { stopFollowingAccess = undefined; stopAccess(); stopNotices(); };
+  following = { key, namesAccounts, stop: () => { following = undefined; stopAccess(); stopNotices(); } };
 }
 
 function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonly<{ emphasis: string; message: string }> {
-  // A host name like "NLDW3-5-36-33" wraps around the name, never inside it.
+  // A host name like "NODE3-5-36-33" wraps around the name, never inside it.
   const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
   const machine = readMachineNameBesideOwner(record) ?? keepHyphenatedNameTogether(params.machineId);
   const owner = record?.access?.custodian.displayName?.trim() || null;
@@ -150,7 +175,10 @@ function readRequesterMachineNoticeText(params: RequesterMachineNotice): Readonl
     ? t('machineRequester.osVisibility', { owner, machine })
     : t('machineRequester.osVisibilityUnnamed', { machine });
   const accounts = params.accountNames?.length
-    ? `${t('machineRequester.accountsGoAlong', { accounts: joinList(params.accountNames), count: params.accountNames.length })} ` : '';
+    ? params.purpose === 'schedule'
+      ? `${t('machinePresets.setup.tab.signInsTitle', { machine })}: ${joinList(params.accountNames)}\n`
+      : `${t('machineRequester.accountsGoAlong', { accounts: joinList(params.accountNames), count: params.accountNames.length })} `
+    : '';
   return {
     emphasis: title,
     // No action beside it: the text keeps the notice's full width; the Runs-on badge links the help page.

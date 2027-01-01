@@ -1,3 +1,4 @@
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { expect, it, vi } from 'vitest';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -10,9 +11,10 @@ import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createNativeAgentSessionOperations, type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { SESSION_MCP_BEARER_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
@@ -27,29 +29,44 @@ import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/mach
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-dev/protocol/actions';
+import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { readRunSessionStartContext } from '@/daemon/agentRuntime/readRunSessionStartContext';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema,
+  ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
-import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { registerActionHttpBodyBoundary, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createCliAgentStartContext } from '@/session/actions/cliActionDeps/agentStart';
 import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildSessionUserActionDispositionRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
+import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
+import { commitReceivedStart, expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
+import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { registerOwnPresets } from './testkit/presetHome';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 
@@ -70,7 +87,7 @@ const call = async (tools: Client, actionId: string, input: unknown) => {
 
 type HomeRoutes = NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['registerHomeRoutes']>;
 /** Home's own answers about the one computer and Session. */
-const homeRoutes = (keepsWhatTheSessionWrites: boolean): HomeRoutes => home => {
+const homeRoutes = (keepsWhatTheSessionWrites: boolean, agentState?: import('@/api/types').AgentState): HomeRoutes => home => {
   const machine = { active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, ...MachinePublishedRowV1Schema.parse({ id: 'admitted-machine', installationId: 'admitted-installation', metadata: null, metadataVersion: 0,
     daemonState: null, daemonStateVersion: 0, storageMode: 'plain', kind: 'persistent',
     keyBasis: { dataEncryptionKey: null, metadataVersion: 0, daemonStateVersion: 0 },
@@ -78,7 +95,8 @@ const homeRoutes = (keepsWhatTheSessionWrites: boolean): HomeRoutes => home => {
   home.get('/v1/machines/admitted-machine', async () => ({ machine }));
   home.post('/v1/machines/read-batch', async () => ({ results: [{ machineId: machine.id, status: 'found', machine }] }));
   let row = { ...createSessionRecordFixture({ id: 'admitted-session', encryptionMode: 'plain',
-    active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })) }) };
+    active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })),
+    ...(agentState ? { agentState: JSON.stringify(agentState) } : {}) }) };
   home.get('/v2/sessions/admitted-session', async () => ({ session: row }));
   if (!keepsWhatTheSessionWrites) return;
   // The Session keeps the questions its Runs ask.
@@ -168,7 +186,7 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
 /** Every Run's Agent does this with the tools it was given, then finishes. */
 const serveRunAgents = (
   fixture: Fixture,
-  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext) => Promise<void>,
+  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext, turn: Readonly<{ wokenByHelper: boolean; workAuthority: AgentSessionSendRequest['causalPermissionAuthority'] }>) => Promise<void>,
   answer: object = { summary: 'Done.', deliverables: [] },
 ) => {
   const failures: unknown[] = [];
@@ -189,7 +207,12 @@ const serveRunAgents = (
           if (!bridge || !('command' in bridge)) throw new Error(`Missing Run tools: ${JSON.stringify(opened.mcpServers)}`);
           const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
             bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
-          try { await work(tools.client, opened, context); }
+          try {
+            await work(tools.client, opened, context, {
+              wokenByHelper: request.input.text?.includes('<worker_update>') === true,
+              workAuthority: request.causalPermissionAuthority,
+            });
+          }
           finally { await tools.close(); }
         })().catch(error => { failures.push(error); }).finally(() => {
           emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify(answer) });
@@ -250,7 +273,7 @@ it.each([
       const signal = new AbortController().signal;
       await vi.waitFor(async () => {
         expect((await session.prepareExecutionRunWorkerUpdates({ signal })).map(item => item.update.workerId)).toContain(runId);
-      });
+      }, { timeout: 60_000 });
       const notice = await session.takeExecutionRunWorkerUpdate(signal);
       expect(notice?.update).toMatchObject({ workerId: runId, ownerState: status });
       if (!notice) throw new Error('Expected the retained Run result');
@@ -270,6 +293,82 @@ it.each([
       }
     } finally { await parent.close(); }
   } });
+}, 60_000);
+
+it('keeps the finding open when an attached reviewer tries to accept', async () => {
+  const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+  await updateMachineRegistration(() => ({ machineId: 'admitted-machine' }));
+  const comment = ReviewCommentV1Schema.parse({
+    v: 1, id: 'finding', accountId: 'alice', sessionId: 'admitted-session', workspace: { machineId: 'admitted-machine', path: '/repository' },
+    findingIdentity: 'a'.repeat(64), body: 'A finding requiring a decision', bodyVersion: 1, edits: [],
+    anchor: { kind: 'file', filePath: 'review.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+    author: { kind: 'user', userId: 'alice' }, state: 'open', flags: {}, dispositions: {},
+    threadId: 'finding', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+  });
+  const { structural, sensitive } = splitReviewCommentV1(comment);
+  let finding = { v: 1 as const, structural,
+    sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' }) };
+  let prepared: typeof structural | undefined;
+  const transition = { workspace: comment.workspace!, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open',
+    toState: 'open', reviewTriageStatus: 'accept', clientMutationId: 'session-verdict' } as const;
+
+  await withAdmittedSessionRun({ resume: true, parentPermissionMode: 'yolo', tools: accountTools,
+    parentMetadata: { machineId: 'admitted-machine' },
+    registerHomeRoutes(home, owner) {
+      registerActionHttpBodyBoundary(home);
+      registerHomeRoutes(home, owner);
+      home.get('/v1/reviews/comments', async () => ({ items: [finding], cursor: null }));
+      home.post('/v1/reviews/comments/mutations/prepare', async request => {
+        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
+          String(request.headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
+        expect(principal).toMatchObject({ actor: { kind: 'agent', sessionId: 'admitted-session' }, proof: { method: 'POST' } });
+        const body = ReviewCommentPrepareMutationRequestV1Schema.parse(request.body);
+        const { records, failed } = deriveReviewCommentStructuralMutationV1({ mutation: body.mutation, accountId: 'alice',
+          actor: principal.actor, current: [finding.structural], runtime: { now: () => 2, createId: prefix => `${prefix}-1` } });
+        prepared = records[0]?.structural;
+        return { v: 1, request: body, receipt: 'session-verdict', failed, replayed: false,
+          records: records.map(item => ({ ...item, previous: { structural: finding.structural,
+            source: { v: 1, layout: 'canonical_v1', envelope: finding.sensitiveEnvelope } } })) };
+      });
+      home.post('/v1/reviews/comments/mutations/commit', async request => {
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(request.body);
+        const updated = commit.records[0];
+        if (!prepared || updated?.commentId !== prepared.id) throw new Error('Review transition was not prepared');
+        finding = { v: 1, structural: prepared, sensitiveEnvelope: updated.sensitiveEnvelope };
+        return { v: 1, comments: [finding], failed: [], replayed: false };
+      });
+    },
+    async run(fixture) {
+      const sessionAgent = await openSessionAgent(fixture, 'alice');
+      try {
+        const reviewerAnswered: string[] = [];
+        const failures = serveRunAgents(fixture, async tools => {
+          const denied = await call(tools, 'reviews.comments.transition', transition);
+          expect(denied).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+          reviewerAnswered.push(denied.text);
+          const triage = await call(tools, 'execution.run.action', { sessionId: 'admitted-session', runId: 'stale-review-run',
+            actionId: 'review.triage', input: { findings: [{ id: 'existing', commentId: 'finding', status: 'accept' }] } });
+          expect(triage).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+        }, { summary: 'Reviewed.', overviewMarkdown: 'Reviewed.', findings: [], questions: [], assumptions: [] });
+        const launch = await call(sessionAgent.client, 'execution.run.start', {
+          intent: 'review', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Review the code.',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          modelSelection: null, connectedServices: null,
+        });
+        expect(launch, launch.text).toMatchObject({ isError: false });
+        const { runId } = ExecutionRunStartResponseSchema.parse(JSON.parse(launch.text));
+        await vi.waitFor(async () => expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+          { callerAuthority: 'present_user' })).toMatchObject({ run: { status: 'succeeded' } }), { timeout: 30_000 });
+        expect(failures).toEqual([]);
+        expect(reviewerAnswered).toHaveLength(1);
+        expect(finding.structural).toMatchObject({ state: 'open', serverRevision: 1 });
+        expect(finding.structural.reviewTriageStatus).toBeUndefined();
+
+      } finally {
+        await sessionAgent.close();
+      }
+    },
+  });
 }, 60_000);
 
 it('runs a read-only planning helper, returns its plan, and refuses writes or another launch', { timeout: 60_000 }, async () => {
@@ -310,6 +409,50 @@ it('runs a read-only planning helper, returns its plan, and refuses writes or an
         }, { timeout: 15_000 });
         expect(failures).toEqual([]);
         expect(childAnswers).toMatchObject([{ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') }]);
+      } finally {
+        await parent.close();
+      }
+    },
+  });
+});
+
+it('starts a planning helper only after the person starts the open plan offer', { timeout: 60_000 }, async () => {
+  const parentAgentState: import('@/api/types').AgentState = { waitingSessionPlanOfferV1: {
+    offer: { offerId: 'waiting', mode: 'wait', plan: { summary: 'Plan', sections: [] }, held: false, status: 'waiting' },
+    responseTarget: { sourceTurnId: 'offer-turn' },
+    createdAt: 1,
+  } };
+  await withAdmittedSessionRun({ resume: true, tools: accountTools, parentMetadata: { flavor: 'pi' },
+    parentAgentState, registerHomeRoutes: homeRoutes(true, parentAgentState),
+    async run(fixture) {
+      const parent = await openSessionAgent(fixture, 'alice');
+      const start = {
+        backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity })],
+        instructions: 'Inspect the workspace and propose a plan.',
+        permissionMode: 'read_only',
+      };
+      const failures = serveRunAgents(fixture, async () => {}, { summary: 'Inspect before editing', sections: [] });
+      try {
+        const blocked = await call(parent.client, 'subagents.plan.start', start);
+        expect(blocked).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+        expect(blocked.text).toContain('The plan is waiting. The person starts it on the card.');
+        const response = await fixture.rpc.handleRequest({
+          method: `${fixture.session.sessionId}:${SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1}`,
+          params: { offerId: 'waiting', decision: 'start' },
+          actingAccountId: 'alice', callerAuthority: 'present_user',
+          authorization: { kind: 'session.write', sessionId: fixture.session.sessionId },
+        }, undefined, 'authenticated_home_socket');
+        expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+        const accepted = await call(parent.client, 'subagents.plan.start', start);
+        expect(accepted, accepted.text).toMatchObject({ isError: false });
+        const output = JSON.parse(accepted.text);
+        expect(output).toMatchObject({ results: [{ ok: true, result: { runId: expect.any(String) } }] });
+        const { runId } = ExecutionRunStartResponseSchema.parse(output.results[0].result);
+        await vi.waitFor(async () => {
+          expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+            { verifiedPeerAuthority: 'present_user' })).toMatchObject({ run: { status: 'succeeded' } });
+        }, { timeout: 15_000 });
+        expect(failures).toEqual([]);
       } finally {
         await parent.close();
       }
@@ -438,6 +581,15 @@ it('gives both ways of starting a Crew subagent the tools its Preset or custom r
   });
 }, 120_000);
 
+/** A Run's Agent still works while its helpers finish, so each answer waits for the Run's own next turn. */
+const waitForReturnedAnswers = async (started: readonly Awaited<ReturnType<typeof call>>[]) => {
+  const runIds = started.map(reply => ExecutionRunStartResponseSchema.parse(JSON.parse(reply.text)).runId);
+  await vi.waitFor(async () => {
+    for (const runId of runIds) expect((await readRetainedExecutionRunRecord(runId))?.state.status).toBe('succeeded');
+    expect((await readPendingExecutionRunWorkerUpdates()).filter(row => runIds.includes(row.update.workerId))).toEqual([]);
+  }, { timeout: 60_000, interval: 200 });
+};
+
 it.each([
   { sender: 'a guest', accountId: 'guest', refused: true },
   { sender: 'the owner', accountId: 'alice', refused: false },
@@ -445,45 +597,56 @@ it.each([
   await withAdmittedSessionRun({ resume: true, accountSettings: { workDepthLimit: 2 }, tools: accountTools,
     parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes, async run(fixture) {
     const parent = await openSessionAgent(fixture, accountId);
-    // The first Run starts two more; theirs would pass the depth limit.
-    const runs: { depth: number; model: string | null | undefined; replies: Awaited<ReturnType<typeof call>>[]; children: Awaited<ReturnType<typeof call>>[] }[] = [];
+    // The first Run starts two helpers; theirs would pass the depth limit. The first answer wakes it, and it starts one more.
+    type Turn = { turn: 'starter' | 'helper' | 'woken'; model: string | null | undefined; replies: Awaited<ReturnType<typeof call>>[]; children: Awaited<ReturnType<typeof call>>[] };
+    const runs: Turn[] = [];
+    const turnsOf = (turn: Turn['turn']) => runs.filter(run => run.turn === turn);
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Tidy the Account.',
       permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
-    const failures = serveRunAgents(fixture, async (tools, opened) => {
-      const run: (typeof runs)[number] = { depth: runs.length, model: opened.configuration?.model.value, replies: [], children: [] };
-      if (run.depth > 2) return;
+    const failures = serveRunAgents(fixture, async (tools, opened, _context, { wokenByHelper }) => {
+      const run: Turn = { turn: wokenByHelper ? 'woken' : runs.length === 0 ? 'starter' : 'helper',
+        model: opened.configuration?.model.value, replies: [], children: [] };
+      const wokenBefore = turnsOf('woken').length > 0;
       runs.push(run);
       for (const [actionId, input] of accountChanges) run.replies.push(await call(tools, actionId, input));
-      for (const choice of run.depth === 0 ? [{}, { modelId: 'chosen-model' }] : [{}]) {
+      for (const choice of run.turn === 'starter' ? [{}, { modelId: 'chosen-model' }] : run.turn === 'woken' && wokenBefore ? [] : [{}]) {
         run.children.push(await call(tools, 'execution.run.start', { ...start, ...choice }));
       }
+      if (run.turn !== 'helper') await waitForReturnedAnswers(run.children.filter(child => !child.isError));
     });
     try {
       const started = await call(parent.client, 'execution.run.start', { ...start, modelId: 'run-model' });
       expect(started, JSON.stringify([started.text, fixture.readHomeBoundary(), fixture.daemonObservations])).toMatchObject({ isError: false });
-      await vi.waitFor(() => { expect([failures, runs.map(run => run.children.map(child => child.isError ? child.text : 'started'))])
-        .toEqual([[], [['started', 'started'], [expect.stringContaining('work_depth_exceeded')], [expect.stringContaining('work_depth_exceeded')]]]); }, { timeout: 60_000 });
-      expect(runs.map(run => run.model).sort()).toEqual(['chosen-model', 'run-model', 'run-model']);
+      const childrenOf = (turn: Turn['turn']) => turnsOf(turn).map(run => run.children.map(child => child.isError ? child.text : 'started'));
+      const pastDepth = [expect.stringContaining('work_depth_exceeded')];
+      await vi.waitFor(() => { expect([failures, childrenOf('starter'), childrenOf('helper'), childrenOf('woken').flat()])
+        .toEqual([[], [['started', 'started']], [pastDepth, pastDepth, pastDepth], ['started']]); }, { timeout: 120_000 });
+      await vi.waitFor(() => expect(runs.map(run => run.replies.length)).toEqual(runs.map(() => accountChanges.length)), { timeout: 20_000 });
+      expect(turnsOf('helper').map(run => run.model).sort()).toEqual(['chosen-model', 'run-model', 'run-model']);
+      expect(new Set([...turnsOf('starter'), ...turnsOf('woken')].map(run => run.model))).toEqual(new Set(['run-model']));
       const refusal = expect.objectContaining({ isError: true, text: expect.stringContaining('Ask the Session owner to send this request') });
       for (const run of runs) {
-        expect.soft(run.replies, `depth ${run.depth}`).toEqual(accountChanges.map(() => refused ? refusal : expect.not.objectContaining({
+        expect.soft(run.replies, run.turn).toEqual(accountChanges.map(() => refused ? refusal : expect.not.objectContaining({
           text: expect.stringContaining('Ask the Session owner to send this request') })));
       }
       // Reopening a Run after a restart reads its stored start.
-      for (const reply of [started, ...runs[0]!.children]) {
+      for (const [reply, depth] of [[started, 1], ...[...turnsOf('starter'), ...turnsOf('woken')]
+        .flatMap(run => run.children.map(child => [child, 2] as const))] as const) {
         const { runId } = JSON.parse(reply.text) as { runId: string };
-        expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ launch: {
-          actionRequestAttributionV1: { requester: { accountId } } } });
+        expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ depth, launch: {
+          actionRequestAttributionV1: { requester: { accountId } }, workPermissionAuthority: { admittedPermissionCeiling: 'yolo' } } });
       }
     } finally { await parent.close(); }
   } });
-}, 120_000);
+}, 200_000);
 
 /** The daemon's side of starting a Session: it asks the caller's own host over the private RPC. Only that socket and the launch are replaced. */
-const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][]):
+const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][],
+  result: SessionSpawnNewResultV1 | (() => SessionSpawnNewResultV1) = { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }):
   NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> => ({ async executeAccountAction(operation) {
   const { credentials, rpc, session, agentIdentity } = readFixture();
   const { witness } = operation;
+  const reply = typeof result === 'function' ? result() : result;
   const agentsBackendsList: NonNullable<ActionExecutorDeps['agentsBackendsList']> = async () => ({ items: [{ enabled: true,
     targetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agentIdentity }), label: 'Agent' }] }) as never;
   const resolveAgentStartContext = createCliAgentStartContext({ token: credentials.token, credentials, sessionId: 'daemon',
@@ -493,11 +656,19 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
       resolveTransportForSession: id => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
       callSessionRpcForTransport: async (_transport, method, input) => await rpc.invokeLocal(method, input) }),
   }, () => ({ agentsBackendsList }) as ActionExecutorDeps);
-  return await createActionExecutor({ resolveAgentStartContext, agentsBackendsList, sessionSpawnNew: async input => {
+  const actionsSettings = createActionSettingsProvider({ accountSettings: accountSettingsParse({}), credentials });
+  return await createActionExecutor({ resolveAgentStartContext, agentsBackendsList,
+    readApprovalProfile: id => actionsSettings.readApprovalProfile!(id), sessionSpawnNew: async input => {
     spawned.push(input);
-    return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+    return reply.type === 'pending' && reply.sessionId && input.initialInput && input.sessionCreationTag
+      ? { ...reply, initialInputLocalId: buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionCreationTag }) }
+      : reply;
   } } as unknown as ActionExecutorDeps).execute(operation.actionId, operation.input, { surface: 'mcp', authority: 'account_automation',
     defaultSessionId: session.sessionId, runtimeAccountId: 'alice', serverId: 'home', bypassApprovals: true,
+    approvalProfileId: resolveSessionApprovalProfileReferenceV1(session.getMetadataSnapshot() ?? {}, witness.causalPermissionAuthority),
+    approvalProfileTeamOrGroupDerived: session.getMetadataSnapshot()?.approvalProfileTeamOrGroupDerived === true,
+    ...(reply.type === 'success' || reply.type === 'pending' && reply.sessionId
+      ? await readRunSessionStartContext(operation, session.sessionId, 'alice') : undefined),
     ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId, runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
     ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
     ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
@@ -507,8 +678,10 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
 
 /** Runs `roads` from the Agent of one Run and returns what each started. */
 const startFromRun = async (caller: Readonly<Record<string, unknown>>,
-  readRoads: (fixture: Fixture, start: Readonly<Record<string, unknown>>) => readonly (readonly [string, unknown])[]) => {
+  readRoads: (fixture: Fixture, start: Readonly<Record<string, unknown>>) => readonly (readonly [string, unknown])[],
+  lead?: Pick<Parameters<typeof withAdmittedSessionRun>[0], 'parentMetadata' | 'accountSettings'>) => {
   const opened: AgentSessionOpenRequest['configuration'][] = [];
+  const woken: AgentSessionOpenRequest['configuration'][] = [];
   const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
   let fixture!: Fixture;
   const setup = { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({}) };
@@ -516,8 +689,13 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
     job: 'Help out.', setup } }), 'admitted-session', { kind: 'upsert', row: { rowId: 'careful', label: 'Careful', as: 'subagent',
     job: 'Look, do not touch.', roleId: 'plugin:test.roles/careful-session', setup } });
   await withAdmittedSessionRun({ resume: true, tools: startSessionInDaemon(() => fixture, spawned),
-    parentMetadata: { ...crew, machineId: 'admitted-machine' }, registerHomeRoutes,
-    registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); }, async run(current) {
+    ...(lead?.accountSettings ? { accountSettings: lead.accountSettings } : {}),
+    parentMetadata: { ...crew, ...lead?.parentMetadata, machineId: 'admitted-machine' }, registerHomeRoutes,
+    registerArtifactHome: (home, { accountId }) => {
+      const team = { kind: 'approval-profile.v1' as const, profile: { name: 'Team', actions: {} } };
+      registerPlainArtifactRoutes(home, accountId).seed('team-policy',
+        encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(team)), encodePlainArtifactStoredContent({ body: JSON.stringify(team) }));
+    }, async run(current) {
     fixture = current;
     // The Session's launch hands its tools the reader of its own Roles.
     Object.assign(fixture.session, { readRoleSources });
@@ -526,7 +704,9 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
       permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
     const roads = readRoads(fixture, start);
     const replies: Awaited<ReturnType<typeof call>>[] = [];
-    const failures = serveRunAgents(fixture, async (tools, request) => {
+    const failures = serveRunAgents(fixture, async (tools, request, _context, { wokenByHelper }) => {
+      // A helper's answer opens another turn of the Run that started it.
+      if (wokenByHelper) { woken.push(request.configuration); return; }
       opened.push(request.configuration);
       if (opened.length === 1) for (const [actionId, input] of roads) replies.push(await call(tools, actionId, input));
     });
@@ -537,6 +717,7 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
         .toEqual([[], roads.map(() => 'started'), 1 + roads.length]); }, { timeout: 150_000 });
     } finally { await parent.close(); }
   } });
+  expect(woken).toEqual(woken.map(() => opened[0]));
   return { own: opened[0], runs: opened.slice(1), sessions: spawned };
 };
 
@@ -574,6 +755,14 @@ it('a Role, a Crew row and a new Session started by a Run\'s Agent take that Run
   expect(sessions).toEqual([expect.objectContaining({ manager: { sessionId: 'admitted-session' },
     agentTarget: expect.objectContaining({ identity: expect.objectContaining({ pluginId: 'test.c42.attribution' }) }),
     modelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: 'run-model' }) }) })]);
+}, 180_000);
+
+it('a Session started by a Run\'s Agent keeps Ask me on top of the Team profile of the Session it belongs to', async () => {
+  const { sessions: [birth] } = await startFromRun({}, () => [
+    ['session.spawn_new', { creationKey: 'asking-session', directory: { kind: 'managed' } }],
+  ], { parentMetadata: await startWithTeamAsk(), accountSettings: { actionsSettingsV1: { v: 1, actions: {},
+    approvalWaivedSurfaces: { [EXECUTION_RUN_START_ACTION_ID_V1]: ['agent'], [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'] } } } });
+  expectTeamAsk(await commitReceivedStart(birth!, birth!.context!));
 }, 180_000);
 
 it('a Run\'s later turns act for the person each one came from, on every road that starts them', async () => {
@@ -774,6 +963,371 @@ it('pauses the attached Run’s quiet reports while its Happier question is open
     }
   } });
 }, 30_000);
+
+it.each(['question', 'permission'] as const)('publishes the lead Turn while a helper waits on a %s', async wait => {
+  const mutations: SessionTurnMutationV1[] = [];
+  await withAdmittedSessionRun({
+    parentRuntime: true, nativeParentTurn: true, resume: true, tools: accountTools,
+    parentPermissionMode: 'yolo', parentActive: true,
+    observeLeadTurnMutation: mutation => { mutations.push(mutation); },
+    async run(fixture) {
+      const { session, rpc } = fixture;
+      const control = { verifiedPeerAuthority: 'present_user' } as const;
+      const failures = serveRunAgents(fixture, async (_tools, _opened, context) => {
+        if (wait === 'question') {
+          await context.services.interactions.askQuestions({ kind: 'questions', title: 'Choose scope',
+            questions: [{ id: 'scope', type: 'text', prompt: 'What should I inspect?', required: true }] });
+        } else {
+          await context.services.interactions.requestApproval({ kind: 'approval', title: 'Run a command',
+            subject: { kind: 'tool', name: 'Bash', toolCallId: 'helper-command', input: { command: 'touch notes.md' } } });
+        }
+      });
+      const leadTurn = () => {
+        const input = fixture.readLeadInputs().at(-1);
+        if (!input) throw new Error('Missing lead input');
+        return input.delivery.turnId;
+      };
+      const complete = async () => {
+        const turnId = leadTurn();
+        fixture.completeLeadTurn();
+        await vi.waitFor(() => expect(mutations).toContainEqual(expect.objectContaining({ action: 'complete', turnId })));
+        return mutations.find(mutation => mutation.action === 'complete' && mutation.turnId === turnId)!;
+      };
+      await fixture.submitLeadPrompt('Start the helper.');
+      const { runId } = await fixture.startAttachedFromLead('default');
+      await vi.waitFor(async () => expect(await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control))
+        .toMatchObject({ run: { attention: { kind: wait === 'question' ? 'user_action_required' : 'permission_required' } } }));
+      expect(session.readHelpersOut()).toBe('other_requests');
+      expect(await complete()).toMatchObject({ helpersOut: 'this_request' });
+      await fixture.submitLeadPrompt('Answer this unrelated message.');
+      expect(await complete()).toMatchObject({ helpersOut: 'other_requests' });
+
+      await fixture.submitLeadPrompt('Stop this unrelated Turn.');
+      const stopped = leadTurn();
+      await rpc.invokeLocal('abort', {}, control);
+      await vi.waitFor(() => expect(mutations).toContainEqual(expect.objectContaining({ action: 'cancel', turnId: stopped })));
+      expect(mutations.find(mutation => mutation.action === 'cancel' && mutation.turnId === stopped)).not.toHaveProperty('helpersOut');
+
+      await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, control);
+      await vi.waitFor(async () => expect(await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control))
+        .toMatchObject({ run: { status: 'cancelled' } }));
+      expect(failures).toEqual([]);
+    },
+  });
+}, 60_000);
+
+it.each(['starts and waits for a Run', 'sends input to a working Run'] as const)(
+  'the lead %s after restart acknowledgement and before finishing its answer', async scenario => {
+    await withAdmittedSessionRun({
+      parentRuntime: true, nativeParentTurn: true, resume: true, steer: true, tools: accountTools,
+      parentPermissionMode: 'yolo', parentActive: true,
+      async run(fixture) {
+        const { rpc, session } = fixture;
+        const helper = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementationOnce(helper.open);
+        const pending = new AbortController();
+        const acknowledged = Promise.withResolvers<void>();
+        const waitForHelper = () => vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 5_000 });
+        await fixture.submitLeadPrompt('Wait for the helper before finishing.');
+        const working = scenario === 'sends input to a working Run'
+          ? await fixture.start({ runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' }) : undefined;
+        if (working) await waitForHelper();
+
+        const prepared = prepareSessionRunnerRestartAdmission({
+          expectedPid: process.pid, signal: pending.signal,
+          acknowledgeForegroundWait: acknowledged.resolve, accountChoice: true,
+          onHold: attempt => { fixture.trackedSessions[0]!.plannedRestartAdmission = attempt; },
+          callRpc: (request, signal) => rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal }),
+        });
+        let runOperation: Promise<unknown> | undefined;
+        try {
+          await Promise.race([acknowledged.promise, prepared.then(() => {
+            throw new Error('Restart became ready before the lead finished');
+          })]);
+          if (working) {
+            const localId = 'input-during-foreground-restart';
+            const url = `${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${working.runId}/pending`;
+            const receipt = await fetch(url, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ v: 1, localId, targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+                requestedAction: { v: 1, kind: 'steer_now' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Inspect the second file.' },
+                  meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+            });
+            expect(receipt.status, await receipt.text()).toBe(200);
+            await vi.waitFor(() => {
+              expect(helper.inputs).toHaveLength(2);
+              expect(helper.inputs[1].input.text).toContain('Inspect the second file.');
+              expect(helper.inputs[1].delivery).toMatchObject({ kind: 'steer', turnId: helper.inputs[0].delivery.turnId });
+            }, { timeout: 5_000 });
+            helper.complete();
+          } else {
+            const started = fixture.startAttachedFromLead('default');
+            runOperation = started;
+            void started.catch(() => undefined);
+            await waitForHelper();
+            const { runId } = await started;
+            const waited = rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+              toolName: 'action_execute', toolCallId: 'wait-for-helper-during-foreground-restart',
+              args: { actionId: EXECUTION_RUN_WAIT_ACTION_ID_V1, input: { sessionId: session.sessionId, runId, timeoutSeconds: 10 } },
+            });
+            runOperation = waited;
+            helper.complete();
+            expect(await waited).toMatchObject({ ok: true, result: { ok: true, result: { run: { runId, status: 'succeeded' } } } });
+          }
+          fixture.completeLeadTurn();
+          const release = await prepared;
+          expect(release?.signal.aborted).toBe(false);
+          await release?.();
+        } finally {
+          pending.abort();
+          await Promise.allSettled([prepared, runOperation]);
+        }
+      },
+    });
+  }, 60_000,
+);
+
+it('ends the answer Turn after its failed helper wakes the lead', async () => {
+  const mutations: SessionTurnMutationV1[] = [];
+  await withAdmittedSessionRun({
+    parentRuntime: true, nativeParentTurn: true, resume: true, tools: accountTools,
+    parentPermissionMode: 'yolo', parentActive: true,
+    observeLeadTurnMutation: mutation => { mutations.push(mutation); },
+    async run(fixture) {
+      const helper = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementationOnce(helper.open);
+
+      await fixture.submitLeadPrompt('Start the helper.');
+      await fixture.startAttachedFromLead('default');
+      await helper.waitForInputs(1);
+      const initialTurn = fixture.readLeadInputs()[0]?.delivery.turnId;
+      expect(initialTurn).toBeDefined();
+      fixture.completeLeadTurn();
+      await vi.waitFor(() => expect(mutations).toContainEqual(
+        expect.objectContaining({ action: 'complete', turnId: initialTurn, helpersOut: 'this_request' }),
+      ));
+
+      helper.end({ cause: 'processExited', retryable: false, diagnostic: {
+        code: 'usage_limit', message: 'Test quota exhausted.', severity: 'error',
+      } });
+      await vi.waitFor(() => expect(fixture.readLeadInputs()).toHaveLength(2), { timeout: 10_000 });
+      const answer = fixture.readLeadInputs()[1];
+      expect(answer.delivery.turnId).not.toBe(initialTurn);
+      fixture.completeLeadTurn();
+      await vi.waitFor(() => {
+        const terminal = mutations.find(mutation => mutation.action === 'complete' && mutation.turnId === answer.delivery.turnId);
+        expect(terminal).toBeDefined();
+        expect(terminal).not.toHaveProperty('helpersOut');
+      });
+    },
+  });
+}, 60_000);
+
+it.each(['yielded', 'open', 'follow-up', 'queued-follow-up', 'dismiss', 'stop', 'refused', 'later'] as const)(
+  'settles a Happier wait question in the asking helper (%s)',
+  async scenario => {
+    const enqueued: { runId: string; localId: string }[] = [];
+    const transcript: unknown[] = [];
+    const queuedBeforeYield = scenario === 'queued-follow-up';
+    const followsUp = scenario === 'follow-up' || queuedBeforeYield;
+    const putAway = scenario === 'later';
+    let decideDelivery: ((accepted: boolean) => void) | undefined;
+    const beforeDelivery = scenario === 'refused' ? new Promise<boolean>(resolve => { decideDelivery = resolve; }) : undefined;
+    await withAdmittedSessionRun({ parentRuntime: true, nativeParentTurn: true, resume: true, tools: accountTools,
+      parentPermissionMode: 'yolo', parentActive: true,
+      observeTranscriptObservation: row => transcript.push(row),
+      ...(putAway ? { parentMetadata: { bot: { kind: 'bot' } } } : {}),
+      admitRunInput(runId, localId) {
+        if (!localId.startsWith('question-reply-v1:')) return true;
+        enqueued.push({ runId, localId });
+        return enqueued.length === 1 ? beforeDelivery ?? true : true;
+      },
+      async run(fixture) {
+        const { session, rpc } = fixture;
+        const features = vi.spyOn(session, 'getServerFeaturesSnapshot').mockReturnValue({ status: 'ready',
+          features: FeaturesResponseSchema.parse({ features: {}, capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_admitted_home' },
+            accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2, currentProtocolVersion: 4,
+              declarationTransport: 'http-header-and-socket-auth-v1' },
+          } }),
+        });
+        const asker = createNativeSessionBoundary();
+        const sibling = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementationOnce(asker.open).mockImplementationOnce(sibling.open);
+        const control = { verifiedPeerAuthority: 'present_user' } as const;
+        try {
+          await fixture.submitLeadPrompt('Start two helpers.');
+          const { runId, sidechainId } = await fixture.startAttachedFromLead(
+            'default', queuedBeforeYield ? 'streaming' : 'request_response',
+          );
+          await vi.waitFor(() => expect(asker.inputs).toHaveLength(1));
+          await fixture.startAttachedFromLead();
+          await vi.waitFor(() => expect(sibling.inputs).toHaveLength(1));
+          const mcp = asker.opens[0]?.mcpServers?.happier;
+          if (!mcp || !('command' in mcp)) throw new Error('Expected the MCP bridge given to the Run');
+          const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(mcp.env ?? {}),
+            bearerToken: mcp.env?.[SESSION_MCP_BEARER_ENV] });
+          try {
+            const raised = await call(tools.client, 'session.needs_you.raise', {
+              mode: 'wait', type: 'decision', questions: [{ id: 'format', prompt: 'Which format?', type: 'singleChoice', choices: [{ id: 'scenic', label: 'Scenic' }] }],
+            });
+            expect(raised, raised.text).toMatchObject({ isError: false });
+            const { requestId } = JSON.parse(raised.text);
+            expect(readRunScopedExecutionPermissionRequestIdentity(requestId)?.runId).toBe(runId);
+            const request = session.getAgentStateSnapshot()?.requests?.[requestId];
+            if (!request) throw new Error('Missing published question');
+            expect(request).toMatchObject({ kind: 'user_action' });
+            const readRun = () => rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control);
+            const { readPendingExecutionRunWorkerUpdates } = await import('@/daemon/executionRunRegistry');
+            const readReports = async () => (await readPendingExecutionRunWorkerUpdates())
+              .map(report => report.update).filter(report => report.workerId === runId);
+            const waitForPerson = () => vi.waitFor(async () => {
+              expect(await readRun()).toMatchObject({
+                run: { status: 'running', turnInFlight: false, attention: { kind: 'user_action_required', requestIds: [requestId] } },
+              });
+              expect(await readReports()).toEqual([]);
+            }, { timeout: 5000 });
+            const initialSummary = 'The first turn inspected the source.';
+            const finalSummary = 'The final turn inspected the scenic result.';
+            const complete = (summary: string) => asker.complete(JSON.stringify({ summary, deliverables: [] }));
+            const answer = (approved: boolean) => rpc.invokeLocal(RPC_METHODS.SESSION_USER_ACTION_ANSWER, {
+              id: requestId, turnId: request.turnId, requestCreatedAt: request.createdAt, approved,
+              ...(approved ? { answers: { format: ['scenic'] } } : {}),
+            }, control);
+            if (scenario !== 'open' && !queuedBeforeYield) {
+              complete(initialSummary);
+              await waitForPerson();
+            }
+            if (scenario === 'stop') {
+              await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, control);
+              await vi.waitFor(async () => {
+                expect(await readRun()).toMatchObject({ run: { status: 'cancelled' } });
+                expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ status: 'canceled' });
+              });
+              expect(asker.inputs).toHaveLength(1);
+              expect(enqueued).toHaveLength(0);
+              return;
+            }
+            if (followsUp) {
+              const pendingUrl = `${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${runId}/pending`;
+              const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
+              const response = await fetch(pendingUrl, {
+                method: 'POST', headers,
+                body: JSON.stringify({ v: 1, localId: 'while-question-waits', targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+                  requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user',
+                    content: { type: 'text', text: 'Inspect the existing index first.' },
+                    meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+              });
+              expect(response.status).toBe(200);
+              expect(await response.json()).toMatchObject({ didWrite: true });
+              if (queuedBeforeYield) {
+                expect(await (await fetch(pendingUrl, { headers })).json()).toMatchObject({
+                  pending: [expect.objectContaining({ localId: 'while-question-waits', deliveryStatus: { status: 'queued' } })],
+                });
+                expect(await readRun()).toMatchObject({ run: { turnInFlight: true } });
+                expect(asker.inputs).toHaveLength(1);
+                const visibleAnswer = 'The source files are mapped.';
+                asker.emit({ kind: 'message-delta', text: `${visibleAnswer}\n` });
+                complete(initialSummary);
+                await vi.waitFor(() => {
+                  expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(request);
+                  expect(transcript).toContainEqual(expect.objectContaining({
+                    content: expect.objectContaining({ t: 'plain', v: expect.objectContaining({
+                      content: expect.objectContaining({ data: expect.objectContaining({
+                        type: 'message', sidechainId, message: expect.stringContaining(visibleAnswer),
+                      }) }),
+                      meta: expect.objectContaining({
+                        happierStreamSegmentV1: expect.objectContaining({ segmentState: 'complete' }),
+                      }),
+                    }) }),
+                  }));
+                }, { timeout: 5000 });
+              }
+              await vi.waitFor(() => expect(asker.inputs).toHaveLength(2), { timeout: 5000 });
+              expect(asker.inputs[1].input.text).toContain('Inspect the existing index first.');
+              expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(request);
+              complete('The follow-up turn inspected the index.');
+              await waitForPerson();
+            }
+            if (putAway) {
+              const later = buildSessionUserActionDispositionRpcParamsV1({
+                id: requestId, turnId: request.turnId, requestCreatedAt: request.createdAt ?? undefined, disposition: 'later',
+              });
+              const defer = () => rpc.handleRequest({
+                method: `${session.sessionId}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+                params: later, callerAuthority: 'present_user',
+                authorization: { kind: 'session.permission.respond', sessionId: session.sessionId,
+                  actor: { kind: 'accountUser', accountId: 'alice', relationship: 'owner' } },
+              }, undefined, 'authenticated_home_socket');
+              const deferred = await defer();
+              expect(deferred).toBeUndefined();
+              expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual({ ...request, deferred: true });
+              expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toBeUndefined();
+              expect(enqueued.map(entry => entry.runId)).toEqual([runId]);
+              expect(await defer()).toBeUndefined();
+              await vi.waitFor(() => expect(asker.inputs).toHaveLength(2), { timeout: 5000 });
+              expect(asker.inputs[1].input.text).toContain('"disposition":"later"');
+              expect(sibling.inputs).toHaveLength(1);
+              expect(fixture.readLeadInputs()).toHaveLength(1);
+              complete('The helper set the question aside.');
+              await waitForPerson();
+              expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual({ ...request, deferred: true });
+            }
+            if (scenario === 'dismiss') {
+              expect(await answer(false)).toBeUndefined();
+            } else {
+              if (scenario === 'refused') {
+                const pending = answer(true);
+                await vi.waitFor(() => expect(enqueued).toHaveLength(1));
+                await waitForPerson();
+                decideDelivery!(false);
+                expect(await pending).toMatchObject({ ok: false, errorCode: 'permission_request_not_found', requestId });
+                expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(request);
+                expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toBeUndefined();
+                expect(asker.inputs).toHaveLength(1);
+                await waitForPerson();
+              }
+              // Inbox and transcript both call this Session RPC with the question occurrence.
+              expect(await answer(true)).toBeUndefined();
+              if (scenario === 'open') {
+                expect(asker.inputs).toHaveLength(1);
+                complete(initialSummary);
+              }
+              const nextInputCount = followsUp || putAway ? 3 : 2;
+              await vi.waitFor(() => expect(asker.inputs).toHaveLength(nextInputCount), { timeout: 5000 });
+              expect(asker.inputs.at(-1)?.input.text.toLowerCase()).toContain('scenic');
+              expect(await readReports()).toEqual([]);
+              complete(finalSummary);
+            }
+            const answered = scenario !== 'dismiss';
+            await vi.waitFor(async () => {
+              expect(await readRun()).toMatchObject({ run: { status: 'succeeded' } });
+              expect(await readReports()).toEqual([expect.objectContaining({ workerId: runId, wake: 'finished' })]);
+            }, { timeout: 5000 });
+            expect(asker.inputs).toHaveLength(followsUp || putAway ? 3 : answered ? 2 : 1);
+            expect(sibling.inputs).toHaveLength(1);
+            expect(fixture.readLeadInputs()).toHaveLength(1);
+            fixture.completeLeadTurn();
+            await vi.waitFor(async () => {
+              expect(fixture.readLeadInputs()).toHaveLength(2);
+              expect(await readReports()).toEqual([]);
+            }, { timeout: 10_000 });
+            expect(JSON.stringify(fixture.readLeadInputs()[1])).toContain(answered ? finalSummary : initialSummary);
+            expect(enqueued.map(entry => entry.runId)).toEqual(scenario === 'refused' || putAway ? [runId, runId] : answered ? [runId] : []);
+            if (scenario === 'refused') expect(enqueued[1].localId).toBe(enqueued[0].localId);
+            if (putAway) expect(enqueued[1].localId).not.toBe(enqueued[0].localId);
+          } finally {
+            decideDelivery?.(false);
+            await tools.close();
+          }
+        } finally {
+          features.mockRestore();
+        }
+      },
+    });
+  }, 60_000);
 
 it('a Run that goes on asks before a command, as its first turn did, and never may more than who goes on with it', async () => {
   await withAdmittedSessionRun({ resume: true, tools: accountTools, parentPermissionMode: 'yolo', parentMetadata: { machineId: 'admitted-machine' },
@@ -1227,3 +1781,160 @@ it.each([
     } finally { await agent.close(); }
   } });
 }, 240_000);
+
+it.each([
+  { starter: 'owner', settlement: 'success' },
+  { starter: 'guest', settlement: 'success' },
+  { starter: 'owner', settlement: 'pending' },
+] as const)('retains the child for the $starter when the Session start answers $settlement', async ({ starter, settlement }) => {
+  const childId = 'returned-by-session-start';
+  const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+  let fixture!: Fixture;
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, prepareAccountRoleOverrides: true,
+    tools: startSessionInDaemon(() => fixture, spawned, settlement === 'pending'
+      ? { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: childId }
+      : { type: 'success', disposition: 'created', sessionId: childId,
+      executionTarget: { serverId: 'home', machineId: 'admitted-machine' },
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+    }),
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes,
+    registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); },
+    async run(current) {
+      fixture = current;
+      let reply: Awaited<ReturnType<typeof call>> | undefined;
+      const failures = serveRunAgents(fixture, async tools => {
+        reply = await call(tools, 'session.spawn_new', {
+          creationKey: 'capture-the-child', directory: { kind: 'managed' },
+          ...(settlement === 'pending' ? { initialInput: { text: 'Start with this input.' } } : {}),
+        });
+      });
+      const { rpc, session, agentIdentity } = fixture;
+      const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Start a new Session.',
+        permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
+      const runId = starter === 'guest' ? await startAsGuestInApp(fixture, start)
+        : ExecutionRunStartResponseSchema.parse(await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          { sessionId: session.sessionId, ...start },
+          { verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user' } })).runId;
+      await vi.waitFor(async () => {
+        expect([failures, await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })]).toMatchObject([
+          [], { run: { status: 'succeeded' } },
+        ]);
+      }, { timeout: 60_000 });
+      expect(reply, reply?.text).toMatchObject({ isError: false, text: expect.stringContaining(childId) });
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]?.manager).toEqual(starter === 'owner' ? undefined : { sessionId: session.sessionId });
+      const retained = await readRetainedExecutionRunRecord(runId);
+      expect(retained).toBeTruthy();
+      if (starter === 'owner') {
+        const firstInput = settlement === 'pending' ? buildSessionSpawnInitialInputLocalIdV1({
+          sessionCreationTag: spawned[0]!.sessionCreationTag!,
+        }) : undefined;
+        expect(retained?.startedSessions?.map(child => ({
+          sessionId: child.sessionId, requestLocalId: child.requestLocalId, initialInputLocalId: child.initialInputLocalId,
+        }))).toEqual([{ sessionId: childId, requestLocalId: expect.any(String), initialInputLocalId: firstInput }]);
+      } else {
+        expect(retained).not.toHaveProperty('startedSessions');
+      }
+    },
+  });
+}, 120_000);
+
+it.each([
+  { sender: 'owner', asked: 'yolo', expected: 'yolo' },
+  // A token may only go on with a Run inside its own limits. Its turn starts the Sessions.
+  { sender: 'limited token', asked: 'default', expected: 'default' },
+  { sender: 'owner after lowering the Run', asked: 'yolo', expected: 'default' },
+] as const)('continues a Session starter across two returns for $sender', async ({ sender, asked, expected }) => {
+  const childIds = ['first-started-session', 'second-started-session'];
+  const limited = sender === 'limited token';
+  const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+  let fixture!: Fixture;
+  const completed = new Set<string>();
+  await withAdmittedSessionRun({
+    parentRuntime: true, resume: true, prepareAccountRoleOverrides: true, parentPermissionMode: 'yolo',
+    ...(limited ? { runPendingLimits: { models: null, permissionModes: ['default'] } } : {}),
+    tools: startSessionInDaemon(() => fixture, spawned, () => ({
+      type: 'success', disposition: 'created', sessionId: childIds[spawned.length]!,
+      executionTarget: { serverId: 'home', machineId: 'admitted-machine' },
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+    })),
+    registerHomeRoutes(home) {
+      for (const childId of childIds) {
+        home.get('/v2/sessions/' + childId, async () => ({ session: createSessionRecordFixture({
+          id: childId, encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })),
+        }) }));
+        home.get('/v1/sessions/' + childId + '/turns', async () => ({
+          v: 1, sessionId: childId, updatedAt: 2, turns: completed.has(childId) ? [{
+            turnId: 'child-turn', startedAt: 1, status: 'completed', terminalAt: 2, updatedAt: 2,
+            transcriptAnchors: { finalAssistantMessageSeq: 2 },
+          }] : [],
+        }));
+        home.get('/v1/sessions/' + childId + '/messages', async () => ({
+          messages: [{ id: 'child-answer', seq: 2, localId: null, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+            content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'claude', body: { type: 'message', message: 'Session answer.' } }) },
+          }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        }));
+      }
+    },
+    registerArtifactHome(home, { accountId }) { registerPlainArtifactRoutes(home, accountId); },
+    async run(current) {
+      fixture = current;
+      const { session } = fixture;
+      const observed: { wokenByHelper: boolean; ceiling: string | undefined }[] = [];
+      const startingTurn = limited ? 2 : 1;
+      const started = Promise.withResolvers<string>();
+      const failures = serveRunAgents(fixture, async (tools, _opened, _context, { wokenByHelper, workAuthority }) => {
+        observed.push({ wokenByHelper, ceiling: workAuthority?.admittedPermissionCeiling });
+        if (limited && observed.length === 1) {
+          const response = await fetch(`${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${await started.promise}/pending`, {
+            method: 'POST', headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ v: 1, localId: 'token-input', targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+              content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start two read-only Sessions.' },
+                meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+          });
+          expect(response.status, await response.text()).toBe(200);
+        }
+        if (observed.length !== startingTurn) return;
+        for (const childId of childIds) {
+          const reply = await call(tools, 'session.spawn_new', {
+            creationKey: childId, directory: { kind: 'managed' }, permissionMode: 'read-only',
+          });
+          expect(reply, reply.text).toMatchObject({ isError: false, text: expect.stringContaining(childId) });
+        }
+      });
+      const starter = await fixture.start({ permissionMode: asked, retentionPolicy: 'resumable' });
+      started.resolve(starter.runId);
+      const waitForTurn = (count: number) => vi.waitFor(async () => {
+        expect(failures).toEqual([]);
+        expect(observed).toHaveLength(count);
+        expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: starter.runId },
+          { verifiedPeerAuthority: 'present_user' })).toMatchObject({ run: { status: 'succeeded' } });
+      }, { timeout: 15_000 });
+      await waitForTurn(startingTurn);
+      expect(observed.at(-1)?.ceiling).toBe(asked);
+      expect(spawned.map(item => item.permissionMode)).toEqual(['read-only', 'read-only']);
+      const retained = await readRetainedExecutionRunRecord(starter.runId);
+      expect(retained?.startedSessions).toMatchObject(childIds.map(sessionId => ({
+        sessionId, causalPermissionAuthority: { admittedPermissionCeiling: asked },
+      })));
+      const keepsSenderLimit = () => vi.waitFor(async () => {
+        expect((await readRetainedExecutionRunRecord(starter.runId))?.state.launch?.workLimitedBySender).toBe(true);
+      }, { timeout: 10_000 });
+      if (limited) await keepsSenderLimit();
+      const lowerRun = sender === 'owner after lowering the Run' ? async () => {
+        const kept = await readRetainedExecutionRunRecord(starter.runId);
+        if (!kept) throw new Error('Missing retained Run');
+        await retainExecutionRunState({ ...kept.state, permissionMode: 'default' });
+      } : undefined;
+
+      await fixture.restartDaemon();
+      for (const [index, childId] of childIds.entries()) {
+        completed.add(childId);
+        await fixture.replaceSessionHost(lowerRun);
+        await waitForTurn(startingTurn + index + 1);
+        expect(observed.at(-1)).toEqual({ wokenByHelper: true, ceiling: expected });
+        if (limited) await keepsSenderLimit();
+      }
+    },
+  });
+}, 120_000);

@@ -50,12 +50,21 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   shareBarWidthPx: 112,
   /** A table's proportion column: the bar drawn before each row's figure, long enough to compare down the column. */
   tableProportionBarWidthPx: 56,
+  /** A table's marks column: four identity marks, or three and the count of the rest. */
+  tableMarksWidthPx: 80,
+  /** The short bar under an amount at a row's end (lab d2work "Cost per PR"). */
+  amountBarWidthPx: 120,
+  amountBarHeightPx: 4,
+  /** A step's bar beside its name (lab d2work "Sessions to merged PRs"). */
+  stepBarHeightPx: 12,
   intervalRowValueWidthPx: 64,
   /** Opacity of the text colour for resting bars, a proportion's track and its fill. */
   barRestOpacity: 0.16,
   trackOpacity: 0.08,
   /** A context band behind a whole bucket (weekends): half a track, so it groups days without reading as data. */
   bucketShadeOpacity: 0.04,
+  /** The quiet ground behind a table's part rows (a Project's branches, lab d2work). */
+  subRowShadeOpacity: 0.02,
   proportionOpacity: 0.45,
   /** A legend's swatch beside each series name, and its corner (a chart legend, the hosted HTML kit's legend). */
   legendSwatchPx: 8,

@@ -16,6 +16,7 @@ import type {
     AutomationTriggerListItem,
     AutomationWebhookTerminationReasonV1,
 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { hasTranslation, t, tLoose, type TranslationKey } from '@/text';
 import { formatActionTriggerClause, formatTriggerSummary, type TriggerSummaryContext } from '@/components/workflows/triggers/formatTriggerSummary';
 import { formatOnceScheduleStateLabel, readOnceScheduleState } from '@/components/workflows/triggers/triggerSchedule';
@@ -25,10 +26,7 @@ import { describeWorkflowRunState } from '@/components/workflows/presentation/wo
 import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 
-export function formatAutomationScheduleLabel(automation: {
-    schedule: { kind: 'once'; scheduledAt: number }
-        | { kind: 'cron' | 'interval'; everyMs: number | null; scheduleExpr: string | null; timezone?: string | null };
-}): string {
+export function formatAutomationScheduleLabel(automation: Pick<AutomationScheduleTrigger, 'schedule'>): string {
     const summary = formatTriggerSummary({ kind: 'schedule', schedule: automation.schedule });
     const timezone = automation.schedule.kind === 'once' ? undefined : automation.schedule.timezone?.trim();
     return timezone ? `${summary} · ${timezone}` : summary;

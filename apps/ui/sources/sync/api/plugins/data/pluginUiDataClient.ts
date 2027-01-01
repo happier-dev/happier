@@ -3,6 +3,7 @@ import { PluginAccountCollectionContributionV1Schema } from '@happier-dev/protoc
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import {
+    isPluginError,
     PluginError,
     type JsonValue,
 } from '@happier-dev/plugin-sdk';
@@ -24,6 +25,7 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import {
     createActivePluginAccountKvClient,
@@ -38,7 +40,10 @@ import {
     type ActivePluginCollectionUnavailableReasonV1,
 } from './activePluginCollectionClient';
 import { createActivePluginCollectionUiQueryPager } from './queryPluginCollectionUiQuery';
-import { captureActivePluginCollectionReadBasis, registerActivePluginCollectionChangeWatch, registerActivePluginAccountDataChangeWatch } from './pluginCollectionChangeWatch';
+import {
+    captureActivePluginCollectionRead, registerActivePluginCollectionChangeWatch, registerActivePluginAccountDataChangeWatch,
+    settleActivePluginCollectionReadUnavailable,
+} from './pluginCollectionChangeWatch';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { fetchCurrentChangesCursor } from '@/sync/api/session/apiChanges';
 import { ensureActivePluginAccountCollectionContract } from '@/sync/api/plugins/availability/ensureActivePluginAccountCollectionContract';
@@ -98,7 +103,7 @@ function assertCurrent(
     }
 }
 
-function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1): PluginError {
+function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1, retryable = false): PluginError {
     switch (reason) {
         case 'mutation-outcome-unknown':
             return dataError('plugin_collection_outcome_unknown', 'Collection mutation outcome is unknown');
@@ -122,11 +127,13 @@ function unavailableError(reason: ActivePluginCollectionUnavailableReasonV1): Pl
                 ACCOUNT_STORAGE_UNAVAILABLE_CODE,
                 'Plugin Account Collection transport is unavailable',
                 true,
+                { reason },
             );
         default:
             return dataError(
                 ACCOUNT_STORAGE_UNAVAILABLE_CODE,
                 'Plugin Account Collection is unavailable for the current Account',
+                retryable,
             );
     }
 }
@@ -403,9 +410,19 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         requested: PluginCollectionContractRefV1, contract: NonNullable<PreparedCollectionDefinition>['contract'],
     ): PluginAccountCollectionForDefinition<TDefinition> => {
         let rowReader: Pick<ActivePluginCollectionClientV1<PluginAccountCollectionValue<TDefinition>>, 'get' | 'query'> | undefined;
-        const acquireRowReader = async (signal?: AbortSignal) => {
-            await ensureCollectionAdmitted({ ref: requested }, signal);
-            admit(requested, signal);
+        const acquireRowReader = async (
+            settle: ReturnType<typeof captureActivePluginCollectionRead>,
+            signal?: AbortSignal,
+        ) => {
+            try {
+                await ensureCollectionAdmitted({ ref: requested }, signal);
+                admit(requested, signal);
+            } catch (error) {
+                if (isPluginError(error) && error.code === ACCOUNT_STORAGE_UNAVAILABLE_CODE && error.retryable === true) {
+                    settle('reconnect');
+                }
+                throw error;
+            }
             // The exact get/query endpoint decides reader compatibility in its
             // row snapshot. The compiled definition supplies only the decoder.
             return rowReader ??= createActivePluginCollectionClient<PluginAccountCollectionValue<TDefinition>>({
@@ -543,25 +560,30 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 throw unavailableError(outcome.reason);
             },
             async get(rowId, options) {
-                const reader = await acquireRowReader(options?.signal);
-                const outcome = await reader.get(rowId, options);
-                admit(requested, options?.signal);
-                if (outcome.status === 'ready') {
+                const settle = captureActivePluginCollectionRead({
+                    ...requested, lifetime: input.accountLifetime, rowId,
+                });
+                try {
+                    const reader = await acquireRowReader(settle, options?.signal);
+                    const outcome = await reader.get(rowId, options);
+                    admit(requested, options?.signal);
+                    if (outcome.status === 'unavailable') {
+                        settleActivePluginCollectionReadUnavailable(settle, outcome);
+                        throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
+                    }
+                    settle('complete');
+                    if (outcome.status === 'rejected') throw rejectedError(outcome);
                     return outcome.row;
-                }
-                if (outcome.status === 'rejected') {
-                    throw rejectedError(outcome);
-                }
-                throw unavailableError(outcome.reason);
+                } finally { settle(); }
             },
             ...rowWrites<PluginAccountCollectionValue<TDefinition>>(requested),
             async query(request, options) {
-                const commitReadBasis = request.cursor === undefined ? captureActivePluginCollectionReadBasis({
-                    pluginId: requested.pluginId, collectionId: requested.collectionId,
-                    lifetime: input.accountLifetime, readBasis: queryReadBasis(request),
-                }) : undefined;
+                const firstPage = request.cursor === undefined;
+                const settle = captureActivePluginCollectionRead({
+                    ...requested, lifetime: input.accountLifetime, readBasis: queryReadBasis(request), firstPage,
+                });
                 try {
-                    const reader = await acquireRowReader(options?.signal);
+                    const reader = await acquireRowReader(settle, options?.signal);
                     const outcome = await reader.query({
                         indexId: request.index,
                         ...(request.prefix ? { prefix: request.prefix } : {}),
@@ -574,8 +596,8 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                     }, options);
                     admit(requested, options?.signal);
                     if (outcome.status === 'ready') {
-                        acquisitionCursor = Math.max(acquisitionCursor ?? 0, outcome.changeCursor);
-                        commitReadBasis?.(outcome.changeCursor);
+                        if (firstPage) acquisitionCursor = Math.max(acquisitionCursor ?? 0, outcome.changeCursor);
+                        settle(firstPage ? outcome.changeCursor : 'complete');
                         return Object.freeze({
                             rows: outcome.rows.map((row) => Object.freeze({
                                 rowId: row.rowId,
@@ -588,10 +610,12 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                         });
                     }
                     if (outcome.status === 'rejected') {
+                        settle('complete');
                         throw rejectedError(outcome);
                     }
-                    throw unavailableError(outcome.reason);
-                } finally { commitReadBasis?.(); }
+                    settleActivePluginCollectionReadUnavailable(settle, outcome);
+                    throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
+                } finally { settle(); }
             },
             async batch(operations, options) {
                 const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options?.signal);
@@ -647,10 +671,15 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
             async get(rowId: string, ownerAccountId?: string): Promise<PluginCollectionRow<Value> | PluginSharedCollectionRow<Value> | null> {
                 const options = signal ? { signal } : undefined;
                 if (ownerAccountId) return await active.client.sharing.get({ ownerAccountId, rowId }, options);
+                const settle = captureActivePluginCollectionRead({ ...ref, lifetime: input.accountLifetime, rowId });
                 const outcome = await active.client.get(rowId, options, true);
-                if (outcome.status === 'ready') return outcome.row;
+                if (outcome.status === 'unavailable') {
+                    settleActivePluginCollectionReadUnavailable(settle, outcome);
+                    throw unavailableError(outcome.reason, outcome.currentnessReadRetryable);
+                }
+                settle('complete');
                 if (outcome.status === 'rejected') throw rejectedError(outcome);
-                throw unavailableError(outcome.reason);
+                return outcome.row;
             },
             async put(rowId: string, value: Value, options: Parameters<typeof writes.put>[1]) {
                 if (resolvePutRowId(value, active.contract.rowIdField) !== rowId) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'The value belongs to another row');
@@ -702,8 +731,10 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
         openCollectionQuery,
         async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: Parameters<PluginUiDataClient['watchAccountData']>[1], options?: Readonly<{ signal?: AbortSignal }>) {
             assertBindingCurrent(options?.signal);
+            // A plugin keeps its data across its pages (the Task list does): what it watches ends with its own signal or
+            // with the Account, never with the page that happened to ask first.
             const watch = registerActivePluginAccountDataChangeWatch({ pluginId: input.pluginId, selection,
-                lifetime: input.accountLifetime, onInvalidated: listener });
+                lifetime: readServerAccountScopeOwnerLifetime(input.accountLifetime), onInvalidated: listener });
             const cancellation = mergeAbortSignals([input.signal, options?.signal]);
             const signal = cancellation.signal;
             const dispose = () => { watch.dispose(); signal?.removeEventListener('abort', dispose); cancellation.dispose(); };

@@ -76,6 +76,7 @@ export type CliAccountServiceHomeEntryOutcome =
   | Readonly<{ kind: 'home_unavailable' }>
   | CliAccountServiceApprovalContinuation
   | Readonly<{ kind: 'cancelled' }>
+  | Readonly<{ kind: 'invalid_arguments'; message: string }>
   | Readonly<{ kind: 'timed_out' }>
   | Readonly<{ kind: 'identity_mismatch' }>
   | Readonly<{ kind: 'destination_mismatch' }>
@@ -87,7 +88,7 @@ export type CliAccountServiceAuthenticationOutcome =
       target: CliAccountServiceTarget;
       credential: CliAccountServiceRestrictedCredential;
     }>
-  | Exclude<CliAccountServiceHomeEntryOutcome, { kind: 'home_entered' | 'choose_home' | 'account_connected_no_homes' | 'explicit_target_not_linked' | 'direct_home_selected' | 'home_material_required' | 'failure' | 'home_unavailable' | 'awaiting_approval' }>;
+  | Exclude<CliAccountServiceHomeEntryOutcome, { kind: 'home_entered' | 'choose_home' | 'account_connected_no_homes' | 'explicit_target_not_linked' | 'direct_home_selected' | 'home_material_required' | 'failure' | 'home_unavailable' | 'awaiting_approval' | 'invalid_arguments' }>;
 
 export type CliAccountServiceDirectoryJourneyOutcome =
   | Extract<CliAccountServiceHomeEntryOutcome, {
@@ -104,6 +105,7 @@ export type CliAccountServiceDirectoryJourneyOutcome =
         | 'home_unavailable'
         | 'awaiting_approval'
         | 'cancelled'
+        | 'invalid_arguments'
         | 'timed_out'
         | 'identity_mismatch'
         | 'destination_mismatch'

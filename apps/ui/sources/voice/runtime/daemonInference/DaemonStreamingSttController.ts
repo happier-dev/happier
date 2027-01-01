@@ -46,17 +46,19 @@ export type DaemonStreamingSttControllerDeps = Readonly<{
 
 type ActiveDaemonStreamingStt = {
     params: SttStartParams;
-    prefixText: string;
+    prefix: SttStopResult;
     sessionId: string | null;
     sender: DaemonStreamingSttSender;
     capture: DaemonSpeechPcmCapture;
-    finalText: string;
+    transcript: { finalText: string; interimText?: string };
     appendFailure: VoiceMachineError | null;
     aborted: boolean;
     cancelAttempt: Promise<void> | null;
     hasAudio: boolean;
     unlinkAbort: () => void;
 };
+
+type DaemonCaptureRecovery = { handle: ActiveDaemonStreamingStt; abort: AbortController };
 
 // Readout may replace the controller while retaining the call's admission.
 // Keep startup and retirement owned by that existing call lifetime.
@@ -118,6 +120,9 @@ function createDaemonStreamingSttFinishResponseError(
 }
 
 function classifyDaemonStreamingSttFinalizationFailure(error: unknown) {
+    if (error instanceof DaemonSpeechRelayDisconnectedError) {
+        return createVoiceMachineError({ kind: 'transport_disconnect', reason: error.code, cause: error });
+    }
     const code = readSafeVoiceRuntimeFailureCode(error);
     const machineReason = resolveDaemonStreamingSttMachineFailureReason(code);
     if (machineReason) return createVoiceMachineError({ kind: 'provider_error', reason: machineReason, cause: error });
@@ -172,7 +177,7 @@ export function createDaemonStreamingSttController(
     deps: DaemonStreamingSttControllerDeps = {},
 ): DaemonStreamingSttController {
     let active: ActiveDaemonStreamingStt | null = null;
-    let recovery: { handle: ActiveDaemonStreamingStt; abort: AbortController } | null = null;
+    let recovery: DaemonCaptureRecovery | null = null;
     let stopping: Promise<SttStopResult> | null = null;
     let paused: Readonly<{ params: SttStartParams; result: Promise<SttStopResult> }> | null = null;
     const unretiredCaptures = new Set<DaemonSpeechPcmCapture>();
@@ -200,18 +205,39 @@ export function createDaemonStreamingSttController(
         });
     };
 
+    const withCommittedPrefix = (handle: ActiveDaemonStreamingStt, text: string): string =>
+        ['finalText' in handle.prefix ? handle.prefix.finalText : '', text].filter(Boolean).join(' ');
+
+    const finishedCapture = (handle: ActiveDaemonStreamingStt): SttStopResult => {
+        if ('error' in handle.prefix) return handle.prefix;
+        const { finalText } = handle.transcript;
+        return !finalText && handle.appendFailure
+            ? { error: handle.appendFailure }
+            : { finalText: withCommittedPrefix(handle, finalText) };
+    };
+
     const applyEvents = (
         handle: ActiveDaemonStreamingStt,
         sink: SttStartParams['sink'],
         events: readonly DaemonVoiceInferenceSttStreamEvent[],
     ): void => {
+        if ('error' in handle.prefix) {
+            // A replacement hears fresh audio only. Even before finish, its
+            // transcript cannot authorize an interruption or a spoken control.
+            if (active === handle && events.some(event => event.type === 'endpoint' || (event.type === 'partial' && event.isEndpoint))) {
+                sink.onError(handle.prefix.error);
+            }
+            return;
+        }
         for (const event of events) {
             if (active !== handle) {
                 return;
             }
             switch (event.type) {
                 case 'partial': {
-                    const text = [handle.prefixText, event.text.trim()].filter(Boolean).join(' ');
+                    const interimText = event.text.trim();
+                    if (interimText) handle.transcript.interimText = interimText;
+                    const text = withCommittedPrefix(handle, interimText);
                     if (text.length > 0) {
                         sink.onPartial(text);
                     }
@@ -222,20 +248,20 @@ export function createDaemonStreamingSttController(
                     break;
                 }
                 case 'endpoint': {
-                    const text = [handle.prefixText, event.transcript.trim()].filter(Boolean).join(' ');
-                    if (text.length > 0) {
-                        handle.finalText = text;
-                        sink.onFinal(text);
-                    }
+                    const segment = event.transcript.trim();
+                    // An endpoint closes the current interim. Its transcript commits a new segment.
+                    const finalText = [handle.transcript.finalText, segment].filter(Boolean).join(' ');
+                    handle.transcript = { finalText };
+                    if (segment) sink.onFinal(withCommittedPrefix(handle, finalText));
                     sink.onEndpoint(mapEndpointReason(event.reason));
-                    signalEndpoint(handle, text);
+                    signalEndpoint(handle, segment ? withCommittedPrefix(handle, segment) : '');
                     break;
                 }
                 case 'final': {
-                    const text = [handle.prefixText, event.text.trim()].filter(Boolean).join(' ');
-                    if (text.length > 0) {
-                        handle.finalText = text;
-                        sink.onFinal(text);
+                    const text = event.text.trim();
+                    if (text) {
+                        handle.transcript = { finalText: text };
+                        sink.onFinal(withCommittedPrefix(handle, text));
                     }
                     break;
                 }
@@ -268,8 +294,9 @@ export function createDaemonStreamingSttController(
         await attempt;
     };
 
-    const startAttempt = async (params: SttStartParams, prefixText: string, recoverySignal?: AbortSignal) => {
+    const startAttempt = async (params: SttStartParams, prefix: SttStopResult, recovering?: DaemonCaptureRecovery) => {
         const { sessionId, micSession, sink, signal, callSignal, capturePurpose } = params;
+        const recoverySignal = recovering?.abort.signal;
         const isAborted = () => signal?.aborted || callSignal?.aborted || recoverySignal?.aborted;
         paused = null;
         if (isAborted()) {
@@ -292,7 +319,7 @@ export function createDaemonStreamingSttController(
             }
         }
         if (micSession.isMuted()) {
-            paused = { params, result: Promise.resolve({ finalText: prefixText }) };
+            paused = { params, result: Promise.resolve(prefix) };
             return;
         }
         const { packId, language } = resolveLocalNeuralSttCaptureSettings(getSettings(), capturePurpose);
@@ -342,18 +369,21 @@ export function createDaemonStreamingSttController(
                         }
                     }, (error: unknown) => {
                         if (active !== admittedHandle || admittedHandle.aborted) return;
-                        if (error instanceof DaemonSpeechRelayDisconnectedError && callSignal && !stopping && error.waitForReconnect) {
-                            void recoverCapture(admittedHandle, error.waitForReconnect);
-                            return;
-                        }
+                        const relayDisconnect = error instanceof DaemonSpeechRelayDisconnectedError ? error : null;
                         const code = readSafeVoiceRuntimeFailureCode(error);
                         const reason = resolveDaemonStreamingSttMachineFailureReason(code)
                             ?? (code === 'daemon_speech_stream_backpressure'
                                 ? 'daemon_streaming_stt_pcm_backpressure'
                                 : 'daemon_streaming_stt_pcm_chunk_failed');
-                        const failure = createVoiceMachineError({ kind: 'provider_error', reason, cause: error });
+                        const failure = relayDisconnect
+                            ? classifyDaemonStreamingSttFinalizationFailure(relayDisconnect)
+                            : createVoiceMachineError({ kind: 'provider_error', reason, cause: error });
                         Object.defineProperty(failure, 'cause', { value: error, enumerable: false });
                         admittedHandle.appendFailure = failure;
+                        if (relayDisconnect?.waitForReconnect && callSignal && !stopping) {
+                            void recoverCapture(admittedHandle, failure, relayDisconnect.waitForReconnect);
+                            return;
+                        }
                         void cancelActive(admittedHandle).then(() => {
                             if (active !== admittedHandle || stopping) return;
                             active = null;
@@ -401,14 +431,14 @@ export function createDaemonStreamingSttController(
             } : pcm;
             handle = {
                 params,
-                prefixText,
+                prefix,
                 sessionId: typeof sessionId === 'string' && sessionId.trim().length > 0
                     ? sessionId.trim()
                     : null,
                 sender,
                 capture,
-                finalText: prefixText,
-                appendFailure: null,
+                transcript: { finalText: '' },
+                appendFailure: recovering?.handle.appendFailure ?? null,
                 aborted: false,
                 cancelAttempt: null,
                 hasAudio: false,
@@ -470,14 +500,15 @@ export function createDaemonStreamingSttController(
             sink.onError(failure);
         }
     };
-    const start = (params: SttStartParams, prefixText = '', recoverySignal?: AbortSignal): Promise<void> => {
+    const start = (params: SttStartParams, prefix: SttStopResult = { finalText: '' }, recovering?: DaemonCaptureRecovery): Promise<void> => {
+        const recoverySignal = recovering?.abort.signal;
         const key = params.callSignal ?? client;
         const owner = captureStarts.get(key) ?? { pending: Promise.resolve(), retire: async () => {} };
         captureStarts.set(key, owner);
         const attempt = owner.pending.then(async () => {
             if (params.signal?.aborted || params.callSignal?.aborted || recoverySignal?.aborted) return;
             await owner.retire(recoverySignal);
-            const handle = await startAttempt(params, prefixText, recoverySignal);
+            const handle = await startAttempt(params, prefix, recovering);
             owner.retire = async (continuingRecovery) => {
                 if (handle && recovery?.handle === handle && recovery.abort.signal !== continuingRecovery) {
                     recovery.abort.abort();
@@ -501,6 +532,7 @@ export function createDaemonStreamingSttController(
     };
     const recoverCapture = async (
         handle: ActiveDaemonStreamingStt,
+        failure: VoiceMachineError,
         waitForReconnect: (signal: AbortSignal) => Promise<boolean>,
     ): Promise<void> => {
         const { signal, callSignal, sink } = handle.params;
@@ -520,7 +552,11 @@ export function createDaemonStreamingSttController(
             const [connected] = await Promise.all([waitForReconnect(recoverySignal), retirement]);
             if (!connected || recoverySignal.aborted || active !== handle) return;
             active = null;
-            await start(handle.params, handle.finalText, recoverySignal);
+            // The replacement stream receives fresh PCM only. A final from it cannot settle the old interim.
+            const prefix = 'error' in handle.prefix ? handle.prefix
+                : handle.transcript.interimText ? { error: failure }
+                    : { finalText: withCommittedPrefix(handle, handle.transcript.finalText) };
+            await start(handle.params, prefix, pending);
         } catch (cause) {
             if (!recoverySignal.aborted) sink.onError(createVoiceMachineError({
                 kind: 'provider_error', reason: 'daemon_streaming_stt_pcm_chunk_failed', cause,
@@ -544,10 +580,15 @@ export function createDaemonStreamingSttController(
         }
         const abortedResult = async (): Promise<SttStopResult> => {
             await cancelActive(handle);
-            return handle.appendFailure ? { error: handle.appendFailure } : { finalText: handle.finalText };
+            const failure = handle.appendFailure ?? recovering?.handle.appendFailure;
+            return failure ? { error: failure } : finishedCapture(handle);
         };
         const pending = (async () => {
             try {
+                if ('error' in handle.prefix) {
+                    await cancelActive(handle);
+                    return handle.prefix;
+                }
                 if (handle.sessionId) {
                     endpointController?.clearSession(handle.sessionId);
                 }
@@ -567,15 +608,13 @@ export function createDaemonStreamingSttController(
                     applyEvents(handle, {
                         onAudioStarted: () => {},
                         onPartial: () => {},
-                        onFinal: (text) => {
-                            handle.finalText = text.trim() || handle.finalText;
-                        },
+                        onFinal: () => {},
                         onEndpoint: () => {},
                         onError: () => {},
                     }, response.events);
                     const finalText = response.finalText.trim();
                     if (finalText.length > 0) {
-                        handle.finalText = [handle.prefixText, finalText].filter(Boolean).join(' ');
+                        handle.transcript = { finalText };
                     }
                 } catch (error) {
                     if (handle.aborted) {
@@ -587,7 +626,7 @@ export function createDaemonStreamingSttController(
                     Object.defineProperty(failure, 'cause', { value: error, enumerable: false });
                     return { error: failure };
                 }
-                return { finalText: handle.finalText };
+                return finishedCapture(handle);
             } finally {
                 handle.unlinkAbort();
                 if (active === handle) {
@@ -625,7 +664,7 @@ export function createDaemonStreamingSttController(
                 // traffic and must not depend on the daemon's abandoned-stream TTL.
                 const result = handle.hasAudio ? finalize() : cancelActive(handle).then(() => {
                     if (active === handle) active = null;
-                    return { finalText: handle.finalText };
+                    return finishedCapture(handle);
                 });
                 const held = { params: handle.params, result };
                 paused = held;
@@ -645,7 +684,7 @@ export function createDaemonStreamingSttController(
             if (paused !== held || held.params.signal?.aborted) return;
             paused = null;
             if ('error' in final) return;
-            await start(held.params, startEmpty ? '' : final.finalText);
+            await start(held.params, startEmpty ? undefined : final);
         },
     };
 }

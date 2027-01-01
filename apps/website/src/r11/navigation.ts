@@ -1,6 +1,5 @@
 import { DISCORD_INVITE_URL } from '../data/community';
 import { LICENSE_URL } from '../data/downloads';
-import { NAMED_AGENTS } from './agentRoster';
 /**
  * Canonical navigation and route-locale classification for the Happier 0.3 website.
  *
@@ -106,8 +105,11 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         label: 'Build with agents',
         say: 'Agents, Bots and Workflows that plan, build and review the work.',
         items: [
-            { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
+            { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: '40+ coding agents, and their helpers' },
             { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
+            { slug: 'orchestration', href: '/features/orchestration', icon: 'sliders', label: 'Orchestration', hint: 'How many, who does what, when to stop' },
+            { slug: 'agent-communication', href: '/features/agent-communication', icon: 'chat', label: 'Agents that ask', hint: 'Each other first, then their lead, then you' },
+            { slug: 'notifications', href: '/features/notifications', icon: 'bell', label: 'Notifications', hint: 'Pinged with the answer, and only what matters' },
             { slug: 'goals', href: '/features/goals', icon: 'target', label: 'Goals and experiments', hint: 'Twice as fast? Let agents hill climb' },
             { slug: 'tasks', href: '/features/tasks', icon: 'plan', label: 'Plans and tasks', hint: 'A hundred tasks on one page' },
             { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },
@@ -115,6 +117,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'actions', href: '/features/actions', icon: 'lock', label: 'Actions & approvals', hint: 'Decide what agents may do' },
             { slug: 'bots', href: '/features/bots', icon: 'bot', label: 'Bots', hint: 'Teammates on schedules & in chat' },
             { slug: 'workflows', href: '/features/workflows', icon: 'workflow', label: 'Workflows', hint: 'Repeat a job on demand or trigger' },
+            { slug: 'software-factory', href: '/features/software-factory', icon: 'factory', label: 'Software factory', hint: 'From an issue to a live preview' },
             { slug: 'reviews', href: '/features/reviews', icon: 'review', label: 'Reviews', hint: 'People and agents on the same diff' },
             { slug: 'issues', href: '/features/issues', icon: 'issue', label: 'PRs and Issues', hint: 'Turn issues & alerts into sessions' },
             { slug: 'design', href: '/features/design', icon: 'palette', label: 'Design', hint: 'Interfaces that follow your brand rules' },
@@ -147,8 +150,10 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'voice', href: '/features/voice', icon: 'voice', label: 'Voice', hint: 'Talk it through, hands free' },
             { slug: 'voice-control', href: '/features/voice-control', icon: 'target', label: 'Voice control', hint: 'It sees, shows you how & does it' },
             { slug: 'browser', href: '/features/browser', icon: 'browser', label: 'Browser preview', hint: 'Watch it test the page it built' },
+            { slug: 'simulators', href: '/features/simulators', icon: 'phone', label: 'Simulators', hint: 'iPhone and Android, from anywhere' },
             { slug: 'terminal', href: '/features/terminal', icon: 'terminal', label: 'Terminal', hint: 'Tabs, splits and phone D-pad' },
             { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },
+            { slug: 'git', href: '/features/git', icon: 'branch', label: 'Git', hint: 'Commit, merge and undo, anywhere' },
             { slug: 'office-files', href: '/features/office-files', icon: 'file', label: 'Office files', hint: 'Word, Excel & PowerPoint, by pointing' },
             { slug: 'search', href: '/features/search', icon: 'search', label: 'Search & command palette', hint: 'Find any session, file or command' },
             { slug: 'your-home', href: '/features/your-home', icon: 'homes', label: 'Your Home page', hint: 'Your first screen, card by card' },
@@ -161,6 +166,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         say: 'Your machines, your models and your keys, set up once.',
         items: [
             { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
+            { slug: 'moving-in', href: '/features/moving-in', icon: 'homes', label: 'Moving in', hint: 'Bring your chats, tools and plans' },
             { slug: 'projects', href: '/features/projects', icon: 'folder', label: 'Projects', hint: 'Code, sessions and what’s live, together' },
             { slug: 'parallel-agents', href: '/features/parallel-agents', icon: 'layers', label: 'Parallel agents', hint: 'One folder or many, heavy work elsewhere' },
             { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },
@@ -183,6 +189,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
             { slug: 'feature-flags', href: '/features/feature-flags', icon: 'sliders', label: 'Live changes & flags', hint: 'Change the page without a release' },
             { slug: 'built-as-designed', href: '/features/built-as-designed', icon: 'image', label: 'Built as designed', hint: 'It looks like what you drew' },
             { slug: 'app-testing', href: '/features/app-testing', icon: 'check', label: 'App testing', hint: 'An agent tries it, then it’s a test' },
+            { slug: 'app-map', href: '/features/app-map', icon: 'target', label: 'App map', hint: 'What your app can do, and what nobody tests' },
             { slug: 'ci-releases', href: '/features/ci-releases', icon: 'repeat', label: 'CI and releases', hint: 'GitHub Actions runs, logs & release notes' },
             { slug: 'ab-testing', href: '/features/ab-testing', icon: 'flask', label: 'A/B testing', hint: 'Let your visitors decide' },
             { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
@@ -221,12 +228,12 @@ export const r11MegaDoors = (plusPrice: string | null): MegaDoor[] => [
         tint: '#7a7cf0',
     },
     {
-        slug: 'software-factory',
-        href: '/features/software-factory',
-        icon: 'factory',
+        slug: 'studies',
+        href: '/studies',
+        icon: 'flask',
         iconSize: 26,
-        label: 'Software factory',
-        body: 'Issues to reviewed, live previews',
+        label: 'What studies say',
+        body: 'One agent or a thousand? Ask or guess?',
         tint: '#f2a35a',
     },
     {
@@ -266,6 +273,7 @@ export const R11_FOOTER_COLUMNS = [
             { label: 'Why Happier', href: '/why' },
             { label: `All ${FEATURE_COUNT} features`, href: '/features' },
             { label: 'Software factory', href: '/features/software-factory' },
+            { label: 'Studies', href: '/studies' },
             { label: 'Agents', href: '/agents' },
             { label: 'Integrations', href: '/integrations' },
             { label: 'Store', href: '/store' },

@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import * as publishedProtocol from '@happier-dev/protocol';
 
 import * as protocol from './index.js';
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 } from './actions/actionIds.js';
 import {
     DiscussionIdSchema as canonicalDiscussionIdSchema,
 } from './discussions/content.js';
@@ -628,6 +629,7 @@ describe('protocol package root exports', () => {
     it('exports the canonical action id family catalog', () => {
         expect(protocol.ACTION_ID_FAMILIES_V1.intent_start).toEqual([
             'review.start',
+            REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1,
             'review.import',
             'review.prepare_round',
             'review.settle_round',

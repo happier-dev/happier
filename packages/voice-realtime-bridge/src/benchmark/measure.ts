@@ -20,6 +20,12 @@ const instructions = 'Reply in the user’s language. Only call the provided too
 type Scenario = typeof corpus[number];
 type Costs = { stt: number; llm: number; tts: number; cpuBandwidth: number };
 export type Usage = { asrOpenMs: number; audioInputMs: number; input: number; output: number; cached: number; ttsChars: number; ttsAudioMs: number };
+export function hasMeasuredCorpusAudio(mode: unknown, usage: Partial<Usage> | undefined): boolean {
+  const inputMs = usage?.audioInputMs ?? 0;
+  const outputMs = usage?.ttsAudioMs ?? 0;
+  return mode === 'live' && Number.isFinite(inputMs) && inputMs > 0 && Number.isFinite(outputMs) && outputMs > 0;
+}
+
 export function estimateBenchmarkModelCost(model: string, usage: Usage): number | undefined {
   return estimateUsageModelCost(model.replace(/^models\//, ''), {
     input: usage.input - usage.cached,
@@ -236,7 +242,10 @@ export async function runCorpus(options: {
   const sessionMinutes = samples.reduce((sum, sample) => sum + sample.sessionMs / 60_000, 0);
   const usage = emptyUsage();
   for (const sample of samples) for (const key of Object.keys(usage) as Array<keyof Usage>) usage[key] += sample.usage[key];
-  const cost = sessionMinutes ? options.estimateCost?.(usage, elapsedMinutes) : undefined;
+  const mode = options.realtime ? 'live' : 'deterministic';
+  const cost = sessionMinutes > 0 && hasMeasuredCorpusAudio(mode, usage)
+    ? options.estimateCost?.(usage, elapsedMinutes)
+    : undefined;
   const costsPerMinute = cost && {
     source: 'estimate',
     stt: cost.stt / sessionMinutes, llm: cost.llm / sessionMinutes,
@@ -248,7 +257,7 @@ export async function runCorpus(options: {
   const tool = distribution(main.flatMap(sample => sample.tool === undefined ? [] : [sample.tool]));
   const cpuMicros = process.cpuUsage(cpu);
   return {
-    elapsedMinutes, sessionMinutes, concurrency: options.concurrency,
+    mode, elapsedMinutes, sessionMinutes, concurrency: options.concurrency,
     cpuCoresUsed: (cpuMicros.user + cpuMicros.system) / (elapsedMinutes * 60_000_000),
     utterances: main.length, failures,
     latencyMs: { mouthToEar, speechOnly: distribution(main.filter(sample => sample.tool === undefined).map(sample => sample.firstAudio)),

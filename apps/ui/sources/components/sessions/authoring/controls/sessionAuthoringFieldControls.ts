@@ -1,5 +1,7 @@
 import type {
     AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
 import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
@@ -26,6 +28,8 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
+import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { resolveUnavailableNativeSignInServiceIds } from '@/components/sessions/connectedServices/unavailableNativeSignInServiceIds';
 import { getPermissionModesWithinCeiling, restrictPermissionModeOptions } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -97,6 +101,11 @@ export type SessionAuthoringMcpContext = Readonly<{
     serverId: string | null;
 }>;
 
+export type ShownTeamAccount = Readonly<{
+    connectedServices: ConnectedServiceBindingsV2;
+    teamCredentialBindings: SessionTeamCredentialBindingIntentListV1;
+}>;
+
 /**
  * The Account scope a Connected Service binding is authored against.
  *
@@ -119,6 +128,8 @@ export type SessionAuthoringConnectedServicesContext = Readonly<{
         primaryTeamId: string | null;
         access?: SessionInitialAccessDraftV1 | null;
         projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
+        /** Present where that computer can't look a Team's account up: told which one the row shows, picked or a default, and what the start carries for it. */
+        onTeamAccount?: (shown: ShownTeamAccount | null) => void;
     }>;
 }>;
 
@@ -269,6 +280,8 @@ export type SessionAuthoringControlFacts = Readonly<{
     /** Rows for display only: last-known ones, and Agents this work can’t use. Only agentTargets is eligible for selection. */
     retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];
     retryAgentCatalog?: () => void;
+    /** The values belong to somebody else's work, whose Agent the reader may not have: that is no fault, so it is named and not called gone. */
+    othersWork?: true;
     agentPickerContext?: Readonly<{
         machineId: string | null; serverId: string | null; directory: string | null;
         /** The work runs on a saved cloud computer and none of that preset is awake, so `machineId` is null. */
@@ -609,10 +622,12 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
 
         case 'profileId': {
             const profiles = facts.profiles ?? [];
+            const chosen = values.profileId ?? null;
             if (profiles.length === 0) {
                 if (facts.profilesLoading === true) return unavailable(field, 'loading');
                 if (facts.profilesUnavailableReason) return unavailable(field, 'profile_catalog_unavailable');
-                return unavailable(field, 'owned_by_host');
+                // A chosen Preset still says what became of it to a person who has none of their own.
+                if (chosen === null || facts.profiles === undefined) return unavailable(field, 'owned_by_host');
             }
             return {
                 field,
@@ -626,10 +641,10 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                         ...(profile.subtitle === undefined ? {} : { subtitle: profile.subtitle }),
                     })),
                 ],
-                selectedOptionId: values.profileId ?? SESSION_AUTHORING_NONE_OPTION_ID,
-                // A Launch Profile that was deleted keeps its id visible rather than reading as None.
-                ...(values.profileId && !profiles.some((profile) => profile.id === values.profileId)
-                    ? preservedValue(values.profileId, facts)
+                selectedOptionId: chosen ?? SESSION_AUTHORING_NONE_OPTION_ID,
+                // A Preset that was deleted or isn't shared says so rather than reading as None, and never by its id.
+                ...(chosen !== null && !profiles.some((profile) => profile.id === chosen)
+                    ? { unselectedLabel: readBuiltInSessionPreset(chosen)?.name ?? presentArtifactGone().hint }
                     : {}),
             };
         }

@@ -527,6 +527,7 @@ export const GithubFeedbackCommentV1Schema = defineProtocolObject({
   id: IdentifierSchema,
   author: LabelSchema.optional(),
   body: CommentBodySchema,
+  byViewer: GithubBooleanSchema.optional(),
   createdAtMs: TimestampSchema.optional(),
   url: LocationSchema.optional(),
   truncated: defineProtocolLiteral(true).optional(),
@@ -534,6 +535,7 @@ export const GithubFeedbackCommentV1Schema = defineProtocolObject({
   editable: defineProtocolLiteral(true).optional(),
   deletable: defineProtocolLiteral(true).optional(),
   suggestions: defineProtocolArray(ScmSuggestionV1ProtocolSchema).optional(),
+  bot: defineProtocolLiteral(true).optional(),
 }, { policy: 'closed' });
 
 export const GithubFeedbackThreadV1Schema = defineProtocolObject({
@@ -541,6 +543,11 @@ export const GithubFeedbackThreadV1Schema = defineProtocolObject({
   isResolved: GithubBooleanSchema,
   path: PathSchema.optional(),
   line: CountSchema.optional(),
+  lines: defineProtocolArray(defineProtocolObject({
+    kind: defineProtocolUnion([defineProtocolLiteral('context'), defineProtocolLiteral('removed'), defineProtocolLiteral('added')]),
+    number: CountSchema,
+    text: defineProtocolString(),
+  }, { policy: 'closed' })).optional(),
   firstReply: GithubFeedbackCommentV1Schema.optional(),
   replyCount: CountSchema,
   replies: defineProtocolArray(GithubFeedbackCommentV1Schema, {

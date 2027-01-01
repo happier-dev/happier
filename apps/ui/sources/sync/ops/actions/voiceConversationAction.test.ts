@@ -53,7 +53,8 @@ import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecuto
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1,
     projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT } from '@happier-dev/protocol/sessions';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
@@ -129,7 +130,9 @@ afterEach(async () => { await standardCleanup();
 async function createHarness(start = true, featureEnabled = true, deferActivation = false, originDaemon?: Readonly<{
     machineId: string;
     receive: (payload: SocketRpcRequestPayload) => Promise<unknown>;
-}>, scopeDefault?: VoiceAssistantScope) {
+}>, scopeDefault?: VoiceAssistantScope, followBoundary?: (request: Readonly<{
+    method: string; url: URL; body: unknown;
+}>) => Response | undefined, replayMode?: 'plain' | 'e2ee') {
     // Account settings persistence outlives a mounted fixture. Distinct external
     // Home inputs keep each case's versioned bootstrap independent.
     const fixtureOrdinal = ++homeFixtureOrdinal;
@@ -144,7 +147,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'voice-action-account', encryptionMode: 'plain' });
     const browser = installVoiceWebRtcBrowserBoundary({ onCreatePeer(peer) {
         // Browser readiness belongs to each actual newly constructed SDK peer.
-        peer.setRemoteDescription.mockImplementation(async () => { peer.channel.open(); });
+        if (!replayMode) peer.setRemoteDescription.mockImplementation(async () => { peer.channel.open(); });
     } });
     const browserLocks = installWebLockManagerMock();
     const deviceStorage = installLocalStorageMock();
@@ -164,7 +167,8 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         currentDeclaration: entry.declaration, mutation: { contribution, credentialSlotId: recipientContract.credentialSlot.id,
             expectedSettingsVersion: 1, selection: { kind: 'savedSecret' } } });
     purposes.replace(selected.connectedPurposes);
-    const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled } } });
+    const features = FeaturesResponseSchema.parse({ features: { voice: { enabled: featureEnabled },
+        ...(followBoundary ? { sessions: { enabled: true, following: { enabled: true } } } : {}) } });
     // A current Home takes a typed turn into its pending queue before Voice sends it.
     features.capabilities.session.pendingInput = { protocolVersion: 1 };
     let heldFeatureResponse: Readonly<{ entered: ReturnType<typeof createDeferred<void>>; released: ReturnType<typeof createDeferred<void>> }> | null = null;
@@ -190,10 +194,40 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         }, { serverUrl: voiceHomeUrl, token: createServedHomeAccountToken('voice-action-account', true) });
         runtimeCleanup.push(async () => { socketBoundary.dispose(); });
     }
+    const replayAccountId = 'voice-target-account';
+    const replaySecret = new Uint8Array(32).fill(24);
+    const replayHomeIdentity = `srv_s313_replay_${fixtureOrdinal}`;
+    const replayMessages = new Map<string, unknown>();
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } =
+        await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { VOICE_TRANSCRIPT_MEMORY_KV_KEY } = await import('@happier-dev/protocol/account/accountJsonKv');
+    const { createUiAccountKvCipher } = await import('@/sync/encryption/accountKvCipher');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema, sealPromptLibraryContentV1 } =
+        await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+    const material = { type: 'legacy' as const, secret: replaySecret };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const targetCurrentness = replayMode === 'e2ee' ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret: replaySecret, homeId: replayHomeIdentity, accountId: replayAccountId,
+    }) : undefined;
+    const targetEpochRow = replayMode ? { key: VOICE_TRANSCRIPT_MEMORY_KV_KEY, version: 1,
+        value: await createUiAccountKvCipher(replayMode, replayMode === 'e2ee' ? material : null, { writePolicy })
+            .seal({ v: 1, epoch: 7 }),
+    } : undefined;
     const home = await serveActionHomes({ homes: [
         ...['explicit', 'focused', 'competing'].map(key => ({ key,
             serverUrl: `https://voice-action-${key}-${fixtureOrdinal}.example.test`, accountId: 'voice-action-account',
-            currentAccount: true, settings: servedSettings })),
+            currentAccount: true, settings: servedSettings,
+            ...(replayMode && key === 'explicit' ? {
+                accountMode: replayMode, accountId: replayAccountId,
+                ...(targetCurrentness ? {
+                    settings: undefined, serverIdentityId: replayHomeIdentity, encryptionCurrentness: () => targetCurrentness,
+                    credentials: { token: createServedHomeAccountToken(replayAccountId, true),
+                        secret: Buffer.from(replaySecret).toString('base64url') },
+                } : {}),
+            } : {}),
+        })),
         { key: 'voice', serverUrl: voiceHomeUrl,
             ...(originDaemon ? { serverIdentityId: `srv_voice_action_requester_${fixtureOrdinal}` } : {}),
             accountId: 'voice-action-account', currentAccount: true, settings: servedSettings },
@@ -201,6 +235,10 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
             const artifactResponse = artifacts.handle(request.path, { method: request.method,
                 ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
             if (artifactResponse) return await artifactResponse;
+            if (request.home === 'voice') {
+                const followed = followBoundary?.(request);
+                if (followed) return followed;
+            }
             const sessions = sessionsByHome.get(request.home);
             if (request.home === 'voice' && originMachine) {
                 if (request.path === '/v1/machines' && request.method === 'GET') return Response.json([originMachine]);
@@ -214,8 +252,25 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
                 if (hold) { hold.entered.resolve(undefined); await hold.released.promise; }
                 return Response.json(features);
             }
-            if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(request.path) && request.method === 'GET')
-                return Response.json({ messages: [], hasMore: false });
+            if (request.home === 'explicit' && replayMode === 'e2ee') {
+                if (request.path === PROMPT_LIBRARY_ROWS_ROUTE_V1) {
+                    return Response.json({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+                        key, revision: 1, content: key === 'voice' ? sealPromptLibraryContentV1({
+                            record: emptyPromptLibraryRecordV1('voice'), mode: 'e2ee', material, writePolicy,
+                        }) : null,
+                    })) });
+                }
+                if (request.path === PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list') {
+                    return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+                }
+            }
+            if (targetEpochRow && request.path === '/v1/kv/bulk') {
+                return Response.json({ values: request.home === 'explicit' ? [targetEpochRow] : [] });
+            }
+            if (/^\/v[123]\/sessions\/[^/]+\/messages$/.test(request.path) && request.method === 'GET') {
+                const row = request.path.endsWith('/explicit-session/messages') ? replayMessages.get(request.home) : undefined;
+                return Response.json({ messages: row ? [row] : [], hasMore: false });
+            }
             if (/^\/v2\/sessions\/[^/]+\/pending$/.test(request.path) && request.method === 'POST') {
                 const { localId, requestedAction } = request.body as Readonly<{ localId: string; requestedAction: unknown }>;
                 return Response.json({ requestedAction, pending: { localId, deliveryStatus: { status: 'external_handoff' } } });
@@ -242,7 +297,11 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const deviceKey = await resolveDeviceLocalSettingsSecretsKey(accountScope);
     if (!deviceKey) throw new Error('Voice Action fixture could not initialize device-local secret custody');
     // This is a real post-bootstrap Settings transition, not a repeated v1 echo.
-    for (const key of Object.keys(home.homes)) home.replaceAccountSettings(key, { settings: selected.settings, version: 2 });
+    for (const key of Object.keys(home.homes)) {
+        if (key !== 'explicit' || replayMode !== 'e2ee') {
+            home.replaceAccountSettings(key, { settings: selected.settings, version: 2 });
+        }
+    }
     const sealedSettings = sealSecretsDeep(selected.settings, deviceKey);
     storage.getState().applySettingsForScope(accountScope, sealedSettings, 2);
     expect(storage.getState().settingsVersion).toBe(2);
@@ -251,7 +310,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     assertNoUnsealedSettingsSecretValues(storage.getState().settings);
     for (const value of Object.values(home.homes)) primeServerFeaturesSnapshot({ serverId: value.id, snapshot: { status: 'ready', features } });
     storage.setState({ sessions: Object.fromEntries(Object.entries(sessionIdsByHome).flatMap(([key, ids]) => ids.map(id => [id, createSessionFixture({ id, serverId: home.homes[key]!.id,
-            encryptionMode: 'plain', active: false, metadata: { path: '/voice', host: 'test',
+            encryptionMode: key === 'explicit' && replayMode === 'e2ee' ? 'e2ee' : 'plain', active: false, metadata: { path: '/voice', host: 'test',
                 ...(id === 'session-original' && originMachine ? { machineId: originMachine.id } : {}),
                 ...(id === 'voice-action-history' ? buildVoiceTranscriptHistorySessionMetadata() : {}) } })] as const))) });
     const metadata = storage.getState().sessions['voice-action-history']!.metadata;
@@ -331,7 +390,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     let spokenResponseId: string | null = null;
     return { lifecycle, expectedAttempt, invoke, serverId, providerId: entry.providerId, artifacts, homeRequests: home.httpRequests,
         providerRequests: () => providerFetch.mock.calls.map(([url]) => new URL(String(url)).pathname),
-        peers: browser.peers, micTracks: browser.micTracks,
+        peers: browser.peers, micTracks: browser.micTracks, peerCreated: browser.peerCreated, replayMessages, replaySecret,
         sessionsByHome,
         releaseActivation: () => activationRelease.resolve(undefined),
         publishReadyAdapter,
@@ -641,17 +700,112 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
     });
 
-    it('refuses executable New on direct media without replacing its transcript history or opening capture', async () => {
-        const { lifecycle, invoke } = await createHarness(false);
-        const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
-        capture.mockClear();
+    it('starts a new direct-media conversation through the App Action', async () => {
+        const { lifecycle } = await createHarness(false);
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
         try {
-            const result = await invoke('ui.voice_global.new_conversation', { target: { kind: 'global' }, expectedAttempt: null });
-            expect(result).toMatchObject({ status: 'unavailable', code: 'voice_new_conversation_unavailable' });
-            expect(capture).not.toHaveBeenCalled();
-            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(await executor.execute('ui.voice_global.new_conversation', { target: { kind: 'global' }, expectedAttempt: null }, context))
+                .toMatchObject({ ok: true, result: { status: 'completed', voice: { status: 'connected' } } });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
         } finally { await lifecycle.dispose(); }
     });
+    it.each(['plain', 'e2ee'] as const)('uses the selected Account for conversation continuity (%s)', async mode => {
+        const { lifecycle, explicitServerId, homeRequests, sessionsByHome, peerCreated, replayMessages, replaySecret } =
+            await createHarness(false, true, false, undefined, undefined, undefined, mode);
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { computeSessionKeyDigestV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } =
+            await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const { getRandomBytes } = await import('@/platform/cryptoRandom');
+        const { encodeBase64 } = await import('@/encryption/base64');
+        const { readVoiceReplayStretch } = await import('@/voice/persistence/voiceProviderConversationMetadata');
+        const { deriveCanonicalVoiceTranscriptEntryId } = await import('@/voice/transcript/canonicalProjector');
+        const id = 'explicit-session';
+        const dataKey = new Uint8Array(32).fill(21);
+        const material = { type: 'legacy' as const, secret: replaySecret };
+        const targetHome = sessionsByHome.get('explicit')!;
+        const activeHome = sessionsByHome.get('voice')!;
+        const metadata = { path: '/test', host: 'test' };
+        const record = createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 1, metadata });
+        activeHome.replaceSession(id, record);
+        const encoder = await Encryption.create(replaySecret);
+        encoder.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        await encoder.initializeSessions(new Map([[id, dataKey]]), { serverId: explicitServerId });
+        const cipher = encoder.getSessionEncryption(id)!;
+        const owner = createSessionOwnerMetadataV1({ metadata });
+        if (!owner.ok) throw new Error('Expected owner metadata');
+        targetHome.replaceSession(id, mode === 'plain' ? record : {
+            ...record,
+            encryptionMode: 'e2ee',
+            metadata: await cipher.encryptRaw(projectSessionSharedMetadataV1({ metadata, agentState: null })),
+            dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                material,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: { ...owner.ownerMetadata, sessionId: id, sessionKeyDigest: computeSessionKeyDigestV1(id, dataKey) },
+                randomBytes: getRandomBytes,
+            }),
+        });
+
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const target = { kind: 'session' as const, sessionAddress: { serverId: explicitServerId, sessionId: id } };
+        const open = async (index: number) => {
+            const result = executor.execute('ui.voice_global.start', { target, expectedAttempt: null }, context);
+            const peer = await Promise.race([peerCreated(index), result.then(value => { throw new Error(JSON.stringify(value)); })]);
+            await peer.remoteDescriptionSet;
+            return { peer, result };
+        };
+        const transcriptAccounts = () => homeRequests.filter(request => request.path.endsWith('/explicit-session/messages'))
+            .map(request => request.accountId);
+        const readStretch = async (attemptCount: number) => vi.waitFor(async () => {
+            const response = targetHome.handle('https://fixture.test/v2/sessions/' + id)!;
+            const { session } = await response.json();
+            const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: session.ownerMetadata,
+                ...(mode === 'e2ee' ? { material } : {}) });
+            if (!opened.ok) throw new Error(opened.reason);
+            const stretch = readVoiceReplayStretch(opened.ownerMetadata.system);
+            expect(stretch).toMatchObject({ transcriptEpoch: 7 });
+            expect(stretch?.attemptIds).toHaveLength(attemptCount);
+            return stretch!;
+        });
+
+        try {
+            const first = await open(0);
+            first.peer.channel.open();
+            expect(await first.result).toMatchObject({ ok: true, result: { status: 'completed' } });
+            expect(transcriptAccounts()).toContain('voice-target-account');
+            expect(transcriptAccounts()).not.toContain('voice-action-account');
+            const retained = await readStretch(1);
+            for (const [home, word] of [['voice', 'willow'], ['explicit', 'robin']] as const) {
+                const body = { role: 'user', content: { type: 'text', text: word }, meta: { happier: {
+                    conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice',
+                        source: { pluginId: 'happier.voice.openai', contributionId: 'realtime-openai' } },
+                } } };
+                replayMessages.set(home, { id: 'retained-words', seq: retained.afterSeq + 1, createdAt: 1,
+                    localId: deriveCanonicalVoiceTranscriptEntryId({ attemptIdentity: retained.attemptIds[0]!, role: 'user', itemId: 'retained' }),
+                    content: mode === 'e2ee' && home === 'explicit' ? { t: 'encrypted', c: await cipher.encryptRaw(body) } : { t: 'plain', v: body },
+                });
+            }
+            await lifecycle.stop(lifecycle.getSnapshot().sessionId!);
+            const second = await open(1);
+            await readStretch(2);
+            second.peer.channel.open();
+            expect(await second.result).toMatchObject({ ok: true, result: { status: 'completed' } });
+            const frames = second.peer.channel.sent.map(frame => JSON.parse(String(frame)));
+            expect(frames).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'conversation.item.create',
+                item: expect.objectContaining({ content: [expect.objectContaining({ text: 'robin' })] }),
+            })]));
+            expect(JSON.stringify(frames)).not.toContain('willow');
+            expect(new Set(transcriptAccounts())).toEqual(new Set(['voice-target-account']));
+            expect(activeHome.writes).not.toContain(id);
+            expect(targetHome.writes).toContain(id);
+        } finally { await lifecycle.dispose(); }
+    });
+
     it('exposes a sanitized public attempt projection without opening media', async () => {
         const { lifecycle, invoke } = await createHarness(false);
         try {
@@ -1052,6 +1206,52 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(commits()).toHaveLength(1);
             expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
         } finally { await hook.unmount(); await lifecycle.dispose(); }
+    });
+    it('settles release during provider activation and admits the next hold before the old wait finishes', async () => {
+        const { lifecycle, micTrack, micTracks, sent, activationEntered, releaseActivation, publishReadyAdapter, providerRequests, peers } =
+            await createHarness(false, true, true);
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
+        const commits = () => sent().filter(value => value.type === 'input_audio_buffer.commit');
+        const early = hook.getCurrent().beginHoldToTalk();
+        let released: Promise<void> | undefined;
+        try {
+            expect(early).not.toBeNull();
+            await act(async () => { await activationEntered; });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connecting', canStop: true });
+
+            let settled = false;
+            await act(async () => {
+                released = early!.release().then(() => { settled = true; });
+                await vi.waitFor(() => {
+                    expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                    expect(settled).toBe(true);
+                });
+            });
+            expect(await early!.ready).toBe(false);
+            expect(providerRequests()).toEqual([]);
+            expect(micTracks).toEqual([]);
+            expect(peers).toEqual([]);
+
+            await act(async () => { await publishReadyAdapter(); });
+            const next = hook.getCurrent().beginHoldToTalk();
+            expect(next).not.toBeNull();
+            await act(async () => { expect(await next!.ready).toBe(true); });
+            expect(micTrack().enabled).toBe(true);
+            await act(async () => { await next!.release(); });
+            await act(async () => { releaseActivation(); });
+            expect(peers).toHaveLength(1);
+            expect(commits()).toHaveLength(1);
+            expect(micTrack().enabled).toBe(false);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally {
+            releaseActivation();
+            await released;
+            await hook.unmount();
+            await lifecycle.dispose();
+        }
     });
     it('drives the primary conversation from native hold and toggle events', async () => {
         const secureStorage = (await import('@/dev/testkit/mocks/desktopSecureStorage')).createDesktopSecureStorageBoundary();
@@ -1485,7 +1685,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         try {
             await act(async () => { field().props.onChangeText('What needs attention?'); });
             // The words may only follow an open call: a start the service declined doesn't answer as one.
-            const composer = () => screen.root.findAll(node => node.props.voice?.onStartMuted && node.props.connected === false)[0]!;
+            const composer = () => screen.root.findAll(node => node.props.voice?.onStartMuted && node.props.canSendToCall === false)[0]!;
             let opened: unknown;
             await act(async () => { opened = await composer().props.voice.onStartMuted(); });
             expect(lifecycle.getSnapshot().errorPresentation).toBeTruthy();
@@ -1978,6 +2178,45 @@ describe('generated OpenAI conversation Action admission and turn controls', () 
             expect(ended.voice).toMatchObject({ attemptId: expectedAttempt, canDismissEnded: true });
             expect((await invoke('ui.voice_global.dismiss', { expectedAttempt, kind: 'ended' })).status).toBe('completed');
             expect((await invoke('ui.voice_global.get', {})).voice.canDismissEnded).toBe(false);
+        } finally { await lifecycle.dispose(); }
+    });
+
+    it('arms the next needs-you notification for a resumable Run whose previous turn ended', async () => {
+        const runId = 'resumable-run';
+        const sessionId = 'session-original';
+        const source = { kind: 'execution_run', sessionId, runId } as const;
+        const receiver = { kind: 'account' } as const;
+        const follow = resolveSessionFollowActionRequest('follow.get', { receiver, source });
+        const writes: unknown[] = [];
+        const { lifecycle, serverId } = await createHarness(true, true, false, {
+            machineId: 'resumable-run-machine',
+            async receive({ method }) {
+                expect(method).toBe(`${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);
+                return { run: { runId, callId: 'call', sidechainId: 'side', intent: 'delegate', status: 'succeeded',
+                    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+                    retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 } };
+            },
+        }, undefined, ({ method, url, body }) => {
+            if (url.pathname === '/v2/account/session-delivery-mutes') return Response.json({ scopes: [] });
+            if (url.pathname === '/v1/push-tokens') {
+                return Response.json({ tokens: [{ id: 'phone', token: 'test-token', createdAt: 1, updatedAt: 1 }] });
+            }
+            if (url.pathname + url.search !== follow.path) return undefined;
+            if (method === 'GET') return Response.json({ follow: null });
+            if (method !== 'PUT') return undefined;
+            writes.push(body);
+            return Response.json({ changed: true, follow: { source, following: false, persistent: false,
+                policy: { preset: 'quiet' }, ...readRecord(body) } });
+        });
+        try {
+            const deps = { navigate() {}, run: { scope: { serverId, accountId: 'voice-action-account' }, sessionId } };
+            const watch = (afterCall: 'finished' | 'needs_you') => executeVoiceConversationAction(
+                'ui.voice_global.watch.start', { target: { kind: 'run', runId, afterCall } }, deps,
+            );
+            expect(await watch('finished')).toMatchObject({ status: 'completed', notification: 'already_finished' });
+            expect(writes).toEqual([]);
+            expect(await watch('needs_you')).toMatchObject({ status: 'completed', notification: 'armed' });
+            expect(writes).toEqual([{ once: [{ kind: 'first_needs_you' }] }]);
         } finally { await lifecycle.dispose(); }
     });
 

@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import { defaultHappierVoicePersonaId, defaultHostedVoicePurpose, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs, type HappierVoicePersonaId, type HostedVoiceConversationStopCause, type HostedVoiceDeadlineCause, type HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type { Tts, TtsSession } from './adapters.js';
+import { warnVoiceBridge, type VoiceDiagnostic } from './providerDiagnostics.js';
 import { openVoiceSession, type Providers } from './session.js';
 import { defaultVoiceBridgeLimits, type VoiceBridgeLimits } from './limits.js';
 import { createProviderUsage, validateProviderBudget, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
@@ -25,7 +26,7 @@ export type VoiceLeaseCallbacks = {
     { ok: true; reservedSeconds: number; attestedDurationSeconds?: number; providerUsage?: VoiceProviderUsage; supportsImageInput?: true } |
     { ok: false; reason: 'not_found' | 'already_claimed' }
   >;
-  heartbeatLease: (usage: LeaseUsage) => Promise<void | 'not_found'>;
+  heartbeatLease: (usage: LeaseUsage & { billableForMs: number }) => Promise<void | 'not_found'>;
   closeLease: (attestation: VoiceSessionAttestation) => Promise<void>;
 };
 
@@ -144,6 +145,8 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
       let heardAt = startedAtMs;
       let checkedAt = startedAtMs;
       let settled = Promise.resolve();
+      // A call counts until it ends. Two reports without a sign of life end it, also when this process was late to look.
+      const countedUntil = (at: number) => Math.max(startedAtMs, Math.min(at, deadline, heardAt + 2 * voiceHeartbeatIntervalMs));
       const liveDeadline = () => Math.min(deadline, heartbeatConfirmedAt + voiceHeartbeatGraceMs);
       const heartbeatTimer = setInterval(() => {
         if (!stillAdmitted()) return;
@@ -157,8 +160,10 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         checkedAt = sentAt;
         socket.ping();
         if (heartbeat) return;
-        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.max(0, Math.floor((sentAt - startedAtMs) / 1000)));
-        heartbeat = options.heartbeatLease({ ...lease, durationSeconds, providerUsage: { ...providerUsage } }).then(result => {
+        const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.floor((countedUntil(sentAt) - startedAtMs) / 1000));
+        heartbeat = options.heartbeatLease({
+          ...lease, durationSeconds, billableForMs: Math.max(0, countedUntil(deadline) - sentAt), providerUsage: { ...providerUsage },
+        }).then(result => {
           if (finished) return;
           if (result === 'not_found') stop('voice_lease_expired', sentAt, 4001);
           else {
@@ -175,9 +180,7 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         clearTimeout(timer);
         clearInterval(heartbeatTimer);
         try { dispose?.(); } finally {
-          // A call counts until it ends. Two reports without a sign of life end it, also when this process was late to look.
-          const latestEnd = Math.min(deadline, heardAt + 2 * voiceHeartbeatIntervalMs);
-          settled = closeLease(Math.max(startedAtMs, Math.min(endedAt, latestEnd))).finally(() => {
+          settled = closeLease(countedUntil(endedAt)).finally(() => {
             if (held.get(lease.leaseId) === end) held.delete(lease.leaseId);
           });
         }
@@ -192,9 +195,9 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         }
         socket.send(frame);
       };
-      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number, diagnostic?: { status: number }) => {
+      const stop = (code: HostedVoiceConversationStopCause, endedAt: number, closeCode: number, diagnostic?: VoiceDiagnostic) => {
         if (finished) return;
-        console.warn('[voice-bridge] call ended:', code, ...(diagnostic ? [diagnostic] : []));
+        warnVoiceBridge('call ended', code, diagnostic);
         try {
           finish(endedAt);
         } finally {

@@ -1663,16 +1663,21 @@ describe('pendingQueueV2 error handling', () => {
             request: { v: 1, body: '{"localId":"local-pending-auth","content":{"t":"plain","v":{}},"messageRole":"user"}' },
         }, outboxScope));
 
-        await expect(retryPendingOutboxOperationV2({
+        const retry = retryPendingOutboxOperationV2({
             sessionId,
             localId: 'local-pending-auth',
             outboxScope,
             request: async () => new Response(null, { status }),
-        })).rejects.toMatchObject(refusedByStatus[status]);
+        });
+        if (status === 401) {
+            await expect(retry).rejects.toMatchObject(refusedByStatus[status]);
+        } else {
+            await expect(retry).resolves.toEqual({ accepted: false });
+        }
 
         expect((await loadPendingOutboxForSession(sessionId, outboxScope))).toHaveLength(1);
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
-            expect.objectContaining({ localId: 'local-pending-auth', sendState: 'failed' }),
+            expect.objectContaining({ localId: 'local-pending-auth', sendState: 'unconfirmed' }),
         ]);
     });
 

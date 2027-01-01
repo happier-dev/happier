@@ -1,10 +1,16 @@
 import * as React from 'react';
 
+type Rect = Readonly<{ x: number; y: number; width: number; height: number }>;
+
 /**
- * Where each open menu or panel, and a centred dialog's actions, stand in window coordinates. The popover and the card
- * frame report; the notice host, which floats above them, moves aside instead of covering what a person is choosing from.
+ * Where each open menu or panel, and each centred dialog, stands in window coordinates. The popover and the card frame
+ * report; the notice host, which floats above them, moves aside instead of covering what a person is reading or choosing.
+ * A dialog also names its footer's place (null without one): what stays clear when the window has no room beside the card.
  */
-export type OpenMenuRect = Readonly<{ x: number; y: number; width: number; height: number }>;
+export type OpenMenuRect = Rect & Readonly<{ dialogActions?: Rect | null }>;
+
+const sameRect = (a: Rect | null | undefined, b: Rect | null | undefined): boolean => a === b
+    || Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 
 const rects = new Map<symbol, OpenMenuRect>();
 const listeners = new Set<() => void>();
@@ -33,7 +39,7 @@ export function useReportOpenMenuRect(): (rect: OpenMenuRect | null) => void {
             if (rects.delete(key)) publish();
             return;
         }
-        if (previous && previous.x === rect.x && previous.y === rect.y && previous.width === rect.width && previous.height === rect.height) return;
+        if (sameRect(previous, rect) && sameRect(previous?.dialogActions, rect.dialogActions)) return;
         rects.set(key, rect);
         publish();
     }, [key]);

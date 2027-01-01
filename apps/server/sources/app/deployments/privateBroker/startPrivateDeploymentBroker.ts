@@ -6,7 +6,6 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 
 import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateWebhookEnrollmentPackageV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
-import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { readHostedBrokerOperatorApps, readHostedBrokerSlackWebhook } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
@@ -78,7 +77,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
             const pinned = await registerPrivateBrokerCredential(databaseUrl, operatorInput, brokerId);
             const schema = 'provider' in pinned.target ? PrivateWebhookEnrollmentPackageV1Schema
-                : 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
+                : DeploymentBrokerEnrollmentPackageV1Schema;
             const enrollment = schema.parse({
                 ...pinned, v: 1,
                 wrappingKey: { keyId, publicKey: encodeBase64(key.publicKey, 'base64url') },

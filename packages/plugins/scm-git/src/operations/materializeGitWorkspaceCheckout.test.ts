@@ -13,6 +13,7 @@ import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backe
 import { runWithHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 
 import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
+import { createGitBackend } from '../backend.js';
 import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
 import {
     createRealGitScmBackendRuntimeServices,
@@ -48,7 +49,99 @@ async function writeTrackedFile(cwd: string, relativePath: string, contents: str
     await runGit(cwd, ['add', relativePath]);
 }
 
+/** Holds the first start while .env.local is still missing from a worktree that Git already lists. */
+async function startPausedInCopy(start: (from: string, checkout: { displayName: string; branchMode: 'new' | 'existing'; targetPath?: string; namedStartKey?: string }) =>
+    Promise<{ targetPath: string; created: boolean }>, repo: string, checkout: Parameters<typeof start>[1], failure?: 'copy' | 'add') {
+    const services = createRealGitScmBackendRuntimeServices();
+    const files = services.repositoryFileSystem!;
+    const path = checkout.targetPath ?? join(repo, '.dev', 'worktree', checkout.displayName);
+    let paused!: () => void; let resume!: () => void;
+    const reached = new Promise<void>(resolve => { paused = resolve; });
+    const released = new Promise<void>(resolve => { resume = resolve; });
+    const started = runWithBackendRuntimeServices({ ...services, repositoryFileSystem: { ...files, async mkdir(target, options) {
+        if (target === path) {
+            paused(); await released;
+            if (failure === 'copy') throw new Error('disk full');
+        }
+        return files.mkdir(target, options);
+    } }, async runCommand(input) {
+        const result = await services.runCommand(input);
+        if (failure !== 'add' || input.args[0] !== 'worktree' || input.args[1] !== 'add') return result;
+        paused(); await released;
+        await runGit(repo, ['worktree', 'remove', '--force', path]);
+        return { success: false, stdout: '', stderr: 'fatal: could not write the worktree', exitCode: 128 };
+    } }, () => start(repo, checkout));
+    await Promise.race([reached, started]);
+    expect(await runGit(repo, ['worktree', 'list', '--porcelain'])).toContain(path);
+    await expect(access(join(path, '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
+    return { started, resume, path };
+}
+
+async function makeRepoWithIncludedFile(): Promise<string> {
+    const repo = await realpath(await makeTempDir('git-reuse-include-'));
+    await runGit(repo, ['init', '-b', 'main']);
+    await configureGitRepo(repo);
+    await writeTrackedFile(repo, '.gitignore', '.env.local\n.dev/\n');
+    await runGit(repo, ['commit', '-m', 'base']);
+    await runGit(repo, ['branch', 'feature']);
+    await writeFile(join(repo, '.env.local'), 'MODE=local\n');
+    await writeFile(join(repo, '.worktreeinclude'), '.env.local\n');
+    return repo;
+}
+
+const startContext = (from: string) => ({ cwd: from, projectKey: from, detection: { isRepo: true, rootPath: from, mode: '.git' as const } });
+const startCheckout: Parameters<typeof startPausedInCopy>[0] = (from, { targetPath, ...checkout }) =>
+    createGitBackend().workspaceIntegration!.realizeWorkspaceCheckout!({ context: startContext(from),
+        workspaceCheckoutRealization: { kind: 'git_worktree', sourcePath: from, baseRef: null, ...checkout, ...(targetPath ? { targetPath } : {}) } });
+const settledWithin = (work: Promise<unknown>, ms: number) =>
+    Promise.race([work.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), ms))]);
+
 describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
+    it('prepares a GitLab fork branch without repurposing the checkout’s main', async () => {
+        const root = await makeTempDir('git-review-fork-main-');
+        try {
+            await runGit(root, ['init', '-b', 'main', 'base']);
+            const base = join(root, 'base');
+            const checkout = join(root, 'checkout');
+            const fork = join(root, 'fork');
+            await configureGitRepo(base);
+            await runGit(base, ['commit', '--allow-empty', '-m', 'base']);
+            await runGit(root, ['clone', base, checkout]);
+            await runGit(root, ['clone', '--bare', base, fork]);
+            const personal = await runGit(checkout, ['rev-parse', 'main']);
+            const baseUrl = 'https://gitlab.example/target/project.git';
+            await runGit(checkout, ['remote', 'rename', 'origin', 'upstream']);
+            await runGit(checkout, ['remote', 'set-url', 'upstream', baseUrl]);
+            await runGit(checkout, ['config', `url.${base}.insteadOf`, baseUrl]);
+            await runGit(checkout, ['branch', '--unset-upstream', 'main']);
+            await runGit(checkout, ['switch', '-c', 'personal']);
+            const personalFolder = join(root, 'personal');
+            await runGit(checkout, ['worktree', 'add', personalFolder, 'main']);
+            await runGit(base, ['commit', '--allow-empty', '-m', 'fork work']);
+            await runGit(base, ['push', fork, 'HEAD:refs/heads/main']);
+            const sourceHeadSha = await runGit(base, ['rev-parse', 'HEAD']);
+            const cloneUrl = 'https://gitlab.example/people/team/project.git';
+            await runGit(checkout, ['config', `url.${fork}.insteadOf`, cloneUrl]);
+            await runGit(checkout, ['remote', 'add', 'fork', cloneUrl]);
+            const reopen = () => runWithRealGitScmRuntime(() => prepareGitReviewWorkspace({
+                repoRoot: checkout,
+                targetRepository: { kind: 'gitlab', deployment: 'https://gitlab.example', repository: 'target/project' },
+                sourceTip: {
+                    repository: { kind: 'gitlab', deployment: 'https://gitlab.example', repository: 'people/team/project' },
+                    cloneUrl, branch: 'main', sourceHeadSha, fetchRef: 'refs/heads/main',
+                },
+            }));
+            const prepared = await reopen();
+            expect(prepared.branchName).toBe('people/team/main');
+            expect((await reopen()).targetPath).toBe(prepared.targetPath);
+            expect(await runGit(personalFolder, ['rev-parse', 'HEAD'])).toBe(personal);
+            expect(await runGit(prepared.targetPath, ['rev-parse', 'HEAD'])).toBe(sourceHeadSha);
+            expect(await runGit(prepared.targetPath, ['rev-parse', '--symbolic-full-name', '@{upstream}'])).toBe('refs/remotes/fork/main');
+        } finally {
+            await rm(root, { force: true, recursive: true });
+        }
+    });
+
     it('prepares the private source through the selected connected account without a Machine Git login', async () => {
         const root = await makeTempDir('git-review-connected-fetch-');
         const repoRoot = join(root, 'checkout');
@@ -746,6 +839,104 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
     });
 
     const existingWorktreeFolders = process.platform === 'win32' ? ['checkout'] : ['checkout', 'checkout '];
+    it.each([
+        ['a new branch', { displayName: 'same-start', branchMode: 'new' }, false],
+        ['a new branch, started from another worktree', { displayName: 'same-start', branchMode: 'new' }, true],
+        ['an existing branch', { displayName: 'feature', branchMode: 'existing' }, false],
+        ['an existing branch held by another folder', { displayName: 'feature', branchMode: 'existing', elsewhere: true }, false],
+    ] as const)('gives a second start of %s the files the first is still copying', async (_name, { displayName, branchMode, ...first }, fromLinked) => {
+        const repo = await makeRepoWithIncludedFile();
+        const outside = `${repo}-outside`;
+        const linked = `${repo}-linked`;
+        try {
+            await runGit(repo, ['worktree', 'add', '--detach', linked]);
+            const { started, resume, path } = await startPausedInCopy(startCheckout, repo,
+                { displayName, branchMode, ...('elsewhere' in first ? { targetPath: outside } : {}) });
+            const second = runWithRealGitScmRuntime(() => startCheckout(fromLinked ? linked : repo, { displayName, branchMode }))
+                .then(async result => ({ result, file: await readFile(join(result.targetPath, '.env.local'), 'utf8').catch(() => null) }));
+            await settledWithin(second, 1_500);
+            resume();
+            expect(await started).toMatchObject({ targetPath: path, created: true });
+            expect(await second).toEqual({ result: expect.objectContaining({ targetPath: path, created: false }), file: 'MODE=local\n' });
+        } finally {
+            await Promise.all([repo, outside, linked].map(path => rm(path, { recursive: true, force: true })));
+        }
+    });
+
+    it.each(['copy', 'add'] as const)('does not return a path that is gone when the %s of the first start fails', async failure => {
+        const repo = await makeRepoWithIncludedFile();
+        try {
+            const { started, resume, path } = await startPausedInCopy(startCheckout, repo, { displayName: 'feature', branchMode: 'existing' }, failure);
+            const first = started.then(result => result.created, () => 'failed');
+            const second = runWithRealGitScmRuntime(() => startCheckout(repo, { displayName: 'feature', branchMode: 'existing' }));
+            expect(await settledWithin(second, 1_500)).toBe(false);
+            resume();
+            expect(await first).toBe(failure === 'add' ? 'failed' : true);
+            // A failed copy leaves a usable worktree. A failed add took it away, so the second start makes it.
+            expect(await second).toMatchObject({ targetPath: path, created: failure === 'add' });
+            expect(await runGit(path, ['branch', '--show-current'])).toBe('feature');
+            if (failure === 'add') expect(await readFile(join(path, '.env.local'), 'utf8')).toBe('MODE=local\n');
+        } finally {
+            await rm(repo, { recursive: true, force: true });
+        }
+    });
+
+    it('stops waiting for the first start when the second is cancelled', async () => {
+        const repo = await makeRepoWithIncludedFile();
+        try {
+            const { started, resume, path } = await startPausedInCopy(startCheckout, repo, { displayName: 'feature', branchMode: 'existing' });
+            const cancellation = new AbortController();
+            const second = runWithRealGitScmRuntime(() => createGitWorkspaceCheckoutAtDefaultPath({ repoRoot: repo, displayName: 'feature',
+                baseRef: null, branchMode: 'existing', signal: cancellation.signal })).catch((error: unknown) => error);
+            try {
+                expect(await settledWithin(second, 1_500)).toBe(false);
+                cancellation.abort(new Error('cancelled by the person'));
+                expect(await settledWithin(second, 5_000)).toBe(true);
+            } finally { resume(); }
+            expect(await second).toEqual(new Error('cancelled by the person'));
+            await started;
+            expect(await readFile(join(path, '.env.local'), 'utf8')).toBe('MODE=local\n');
+        } finally {
+            await rm(repo, { recursive: true, force: true });
+        }
+    });
+
+    it('reuses a worktree at once while the removal of another one waits in its cleanup', async () => {
+        const repo = await makeRepoWithIncludedFile();
+        try {
+            const begin = (displayName: string) => runWithRealGitScmRuntime(() => startCheckout(repo, { displayName, branchMode: 'new' }));
+            const removed = await begin('removed');
+            const kept = await begin('kept');
+            let asked!: () => void; let answer!: () => void;
+            const waiting = new Promise<void>(resolve => { asked = resolve; });
+            const answered = new Promise<void>(resolve => { answer = resolve; });
+            const removal = runWithRealGitScmRuntime(() => createGitBackend().worktreeRemove({
+                context: { ...startContext(repo), beforeFilesystemMutation: async () => { asked(); await answered; } },
+                request: { cwd: repo, worktreePath: removed.targetPath, confirmed: true, authorizationToken: 'remove-worktree' } }));
+            await waiting;
+            const again = begin('kept');
+            try { expect(await settledWithin(again, 10_000)).toBe(true); } finally { answer(); }
+            expect(await again).toMatchObject({ targetPath: kept.targetPath, created: false });
+            expect(await removal).toMatchObject({ success: true });
+        } finally {
+            await rm(repo, { recursive: true, force: true });
+        }
+    });
+
+    it('does not make a start in another repository wait', async () => {
+        const repo = await makeRepoWithIncludedFile();
+        const other = await makeRepoWithIncludedFile();
+        try {
+            const begin = () => runWithRealGitScmRuntime(() => startCheckout(other, { displayName: 'feature', branchMode: 'existing' }));
+            await begin();
+            const { started, resume } = await startPausedInCopy(startCheckout, repo, { displayName: 'feature', branchMode: 'existing' });
+            try { expect(await settledWithin(begin(), 10_000)).toBe(true); } finally { resume(); }
+            await started;
+        } finally {
+            await Promise.all([repo, other].map(path => rm(path, { recursive: true, force: true })));
+        }
+    });
+
     it.each(existingWorktreeFolders)('reuses the worktree holding an existing branch at "%s"', async (folder) => {
         const repoRoot = await makeTempDir('git-materialize-existing-branch-repo-');
         const worktreesDir = await makeTempDir('git-materialize-existing-branch-worktree-');

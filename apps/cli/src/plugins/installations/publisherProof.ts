@@ -3,9 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ED25519_SECRET_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 
 import { createPluginInstallationManifestPublisherSigningInputV1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
-import { signCliEd25519Message } from '@/api/encryption/native25519';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 
 export type CreatePluginInstallationPublisherHeader = (request: Readonly<{
@@ -46,7 +47,7 @@ export function signPluginInstallationPublisherHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: 'ed25519-machine-installation-v1' as const,
+        alg: 'ml-dsa-65-machine-installation-v1' as const,
         machineId: params.machineId,
         installationId: params.identity.installationId,
         issuedAt: Date.now(),
@@ -75,7 +76,7 @@ export function signPluginInstallationPublisherHeader(params: Readonly<{
     return encodePublisherHeader({
         proof: {
             ...proof,
-            signatureBase64Url: Buffer.from(signCliEd25519Message(signingInput, privateKey)).toString('base64url'),
+            signatureBase64Url: signMachineInstallationStatement(signingInput, privateKey, signCliMachineInstallationMessage),
         },
     });
 }

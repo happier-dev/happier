@@ -225,6 +225,50 @@ describe('exact requester pending activation target (real SQLite)', () => {
     });
 
     it.each([
+        { ownSelectedMachine: true, reply: false },
+        { ownSelectedMachine: true, reply: true },
+        { ownSelectedMachine: false, reply: false },
+        { ownSelectedMachine: false, reply: true },
+    ])('keeps new input before and after the first current report (own=$ownSelectedMachine, reply=$reply)', async ({ ownSelectedMachine, reply }) => {
+        const f = await fixture({ ownSelectedMachine });
+        await db.machine.update({ where: { id: f.selectedMachine.id }, data: {
+            operationProtocolCapabilities: Prisma.DbNull, operationProtocolCapabilitiesRevision: null,
+            installationXWingPublicKey: new Uint8Array(1216).fill(7),
+        } });
+        const replyIntent = { mode: 'wait' } as const;
+        const content = protectedContent(reply ? { replyIntent } : {}).content;
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const post = (localId: string) => app.inject({
+                method: 'POST', url: `/v2/sessions/${f.session.id}/pending`, headers: { 'x-test-user-id': f.requester.id },
+                payload: { localId, targetMachineId: f.selectedMachine.id, content, requestedAction: f.input.requestedAction,
+                    resumeWhenAvailable: true, ...(reply ? { reply: replyIntent } : {}) },
+            });
+            const expectRetained = async (localId: string) => {
+                const response = await post(localId);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ pending: { localId } });
+                const pending = await db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId: f.session.id, localId } });
+                if (reply) expect(pending.replyProgress).toMatchObject({ mode: 'wait' });
+                else expect(pending.replyProgress).toBeNull();
+            };
+            await expectRetained(f.input.localId);
+            expect(await loadPendingActivationPublication(f.session.id)).toMatchObject({ status: 'waiting', admittedTarget: f.target });
+            await db.machine.update({ where: { id: f.selectedMachine.id }, data: {
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            await expectRetained(randomUUID());
+            await db.machine.update({ where: { id: f.selectedMachine.id }, data: {
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [2, 3] } }, operationProtocolCapabilitiesRevision: 2,
+            } });
+            const refusedId = randomUUID();
+            const refused = await post(refusedId);
+            expect(refused.json()).toMatchObject({ code: 'session_input_target_update_required' });
+            expect(await db.sessionPendingMessage.findFirst({ where: { sessionId: f.session.id, localId: refusedId } })).toBeNull();
+        });
+    });
+
+    it.each([
         { computer: 'starting', says: 'nothing', change: {}, starts: true },
         { computer: 'starting', says: 'that it only waits', change: { resumeWhenAvailable: false }, starts: false },
         { computer: 'starting', says: 'nothing, as an automation', change: { authority: 'account_automation' as const }, starts: false },

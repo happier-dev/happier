@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { AppState, Platform } from 'react-native';
+import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture, createSessionMessagesFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
@@ -77,7 +78,7 @@ describe('Home Voice setup demand', () => {
         expect(account.writes).toHaveLength(0);
     });
 
-    it('reads a cold saved dismissal before mounting setup work and observes its removal', async () => {
+    it.each([2, 200])('reads no history rows with a saved dismissal and %i Home Sessions', async (count) => {
         const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
         onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
@@ -100,6 +101,14 @@ describe('Home Voice setup demand', () => {
         const request = account.request.getMockImplementation()!;
         account.request.mockImplementation(async (input, init) =>
             artifacts.handle(new URL(String(input)).pathname, init) ?? request(input, init));
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const readRow = vi.fn(() => false);
+        const rows = Object.fromEntries(Array.from({ length: count }, (_, index) => {
+            const id = 'home-row-' + index;
+            const row = buildSessionListRenderableFromSession(createSessionFixture({ id, serverId: account.scope.serverId }));
+            return [id, { ...row, metadata: { ...row.metadata!, get hiddenSystemSession() { return readRow(); } } }];
+        }));
+        storage.setState({ sessionListRowsByServerId: { [account.scope.serverId]: rows } });
         let status = 'loading';
         const publish = vi.fn();
         const appState = vi.spyOn(AppState, 'addEventListener');
@@ -112,6 +121,7 @@ describe('Home Voice setup demand', () => {
         const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><Harness /></InjectedAuthProvider>);
         onTestFinished(screen.unmount);
         await vi.waitFor(() => expect(status).toBe('ready'));
+        expect.soft(readRow).toHaveBeenCalledTimes(0);
         expect(microphone.read).toHaveBeenCalledTimes(0);
         expect(appState).toHaveBeenCalledTimes(0);
         expect(catalog).toHaveBeenCalledTimes(0);
@@ -119,6 +129,7 @@ describe('Home Voice setup demand', () => {
         const { act } = await import('react-test-renderer');
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture(readable(false), account.scope.accountId));
         await act(async () => storage.getState().applyArtifacts([readable(false)]));
+        expect(readRow.mock.calls.length).toBeGreaterThanOrEqual(count);
         await vi.waitFor(() => expect(publish.mock.calls.some(([item]) => item?.id === 'setup:voice')).toBe(true));
         expect(microphone.read).toHaveBeenCalledTimes(1);
         expect(account.writes).toHaveLength(0);
@@ -170,9 +181,117 @@ describe('Home Voice setup demand', () => {
         expect(appState).toHaveBeenCalledTimes(0);
         expect(catalog).toHaveBeenCalledTimes(0);
         const { act } = await import('react-test-renderer');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { serverId } = account.scope;
+        const readRow = vi.fn(() => false);
+        const rows = Object.fromEntries(Array.from({ length: 200 }, (_, index) => {
+            const id = 'unrelated-home-row-' + index;
+            const row = buildSessionListRenderableFromSession(createSessionFixture({ id, serverId }));
+            return [id, { ...row, metadata: { ...row.metadata!, get hiddenSystemSession() { return readRow(); } } }];
+        }));
+        await act(async () => storage.setState(state => ({
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: rows },
+        })));
+        expect(readRow).not.toHaveBeenCalled();
+
         await act(async () => screen.update(renderProjection(true)));
         await vi.waitFor(() => expect(microphone.read).toHaveBeenCalledTimes(1));
         expect(catalog).toHaveBeenCalled();
+    });
+
+    it.each(['microphone', 'credential'] as const)('shows withdrawn %s setup after a retained call', async (withdrawn) => {
+        const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { ...platform, value: 'ios' });
+        onTestFinished(() => { Object.defineProperty(Platform, 'OS', platform); });
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ featureToggles: { voice: true } }));
+        onTestFinished(account.dispose);
+        const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const machineId = 'ready-voice-setup-machine';
+        const { createMachineFixture } = await import('@/dev/testkit');
+        const { createPlainMachineRowFixture, createPlainMachineReadHttpResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const request = account.request.getMockImplementation()!;
+        account.request.mockImplementation(async (input, init) => createPlainMachineReadHttpResponseFixture(
+            new URL(String(input)).pathname, init, account.scope.accountId) ?? request(input, init));
+        await publishMachineInventoryForTest(account.scope, [createMachineFixture({ id: machineId, activeAt: Date.now(), storageMode: 'plain',
+            access: createPlainMachineRowFixture({ id: machineId, accountId: account.scope.accountId }).access })]);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const sessionId = 'completed-voice-setup';
+        const meta = { happier: { kind: 'conversation_turn.v1', payload: { v: 1 },
+            conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } } as const;
+        const input: Message = { kind: 'user-text', id: 'input', localId: 'voice-realtime:retained:user:input',
+            seq: 1, createdAt: 1, text: 'Hello', meta };
+        const reply: Message = { kind: 'agent-text', id: 'reply', localId: 'voice-realtime:retained:assistant:reply',
+            seq: 2, createdAt: 2, text: 'Hi', meta };
+        const { buildVoiceTranscriptHistorySessionMetadata } = await import('@/voice/persistence/voiceTranscriptHistorySession');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { serverId } = account.scope;
+        const session = createSessionFixture({ id: sessionId, serverId, seq: 3, active: false,
+            metadata: { path: '/', host: 'h', ...buildVoiceTranscriptHistorySessionMetadata() } });
+        storage.setState(state => ({ sessions: { ...state.sessions,
+            [sessionId]: session },
+        sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+            [serverId]: { ...state.sessionListRowsByServerId[serverId], [sessionId]: buildSessionListRenderableFromSession(session) } },
+        sessionMessages: { ...state.sessionMessages, [sessionId]: createSessionMessagesFixture({
+            messageIdsOldestFirst: [input.id, reply.id], messagesById: { [input.id]: input, [reply.id]: reply }, isLoaded: true,
+        }) } }));
+        const available = vi.spyOn(ExpoSpeechRecognitionModule, 'isRecognitionAvailable').mockReturnValue(true);
+        onTestFinished(() => { available.mockRestore(); });
+        const permission = { granted: true, status: 'granted', canAskAgain: true, expires: 'never' };
+        const restoreMicrophone = microphone.read.getMockImplementation()!;
+        microphone.read.mockImplementation(async () => ({ ...permission }));
+        onTestFinished(() => { microphone.read.mockImplementation(restoreMicrophone); });
+
+        const { act } = await import('react-test-renderer');
+        let withdraw: () => void;
+        if (withdrawn === 'microphone') {
+            const local = readLocalConversationVoiceSettings(account.settings.voice);
+            account.replaceVoice(writeLocalConversationVoiceSettings({ ...account.settings.voice, providerId: 'local_conversation',
+                executionMachine: { mode: 'fixed', machineId } },
+                { ...local, conversationMode: 'direct_session', stt: { ...local.stt, provider: 'device' }, tts: { ...local.tts, provider: 'device' } }));
+            withdraw = () => {
+                Object.assign(permission, { granted: false, status: 'denied', canAskAgain: false });
+                reactNativeWebAppState.emit('active');
+            };
+        } else {
+            const { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } = await import('@/voice/registry/generatedBundledVoiceRuntimeEntries');
+            const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+            const { withVoiceSettingsCredentialResource } = await import('../panels/voiceSettingsAccountTestHarness');
+            const { refreshSavedSecretCatalog } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+            const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.declaration.id === 'realtime-openai')!;
+            const descriptor = createDefaultVoiceProviderRegistry().get(entry.providerId)!.providerSettings!;
+            account.replaceVoice({ ...account.settings.voice, providerId: entry.providerId,
+                providers: { ...account.settings.voice.providers, [entry.providerId]: { schemaVersion: descriptor.schemaVersion,
+                    config: descriptor.defaultConfig } } });
+            const unbound = account.settings;
+            account.replaceSettings(await withVoiceSettingsCredentialResource(account, { settings: unbound,
+                declaration: entry.declaration, pluginId: entry.pluginId, resourceId: 'retained-setup-test-key' }));
+            await refreshSavedSecretCatalog(account.scope);
+            withdraw = () => account.replaceSettings(unbound, { version: (storage.getState().settingsVersion ?? 0) + 1 });
+        }
+
+        const { VoiceSettingsIntentIndexScreen } = await import('../VoiceSettingsIntentIndexScreen');
+        const { VoiceSetupPanel } = await import('./VoiceSetupPanel');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+            <VoiceSettingsIntentIndexScreen />
+        </InjectedAuthProvider>);
+        onTestFinished(screen.unmount);
+        await vi.waitFor(() => expect(screen.findByTestId('hub-setup.voice.action')).toBeNull());
+
+        await act(withdraw);
+        await vi.waitFor(() => expect(screen.findByTestId('hub-setup.voice.action')).not.toBeNull());
+        await screen.pressByTestIdAsync('hub-setup.voice.action');
+        await vi.waitFor(() => {
+            const panel = screen.findByType(VoiceSetupPanel);
+            const { facts } = (panel.props as React.ComponentProps<typeof VoiceSetupPanel>).model;
+            expect(facts.firstTurnComplete).toBe(true);
+            if (withdrawn === 'microphone') {
+                expect(facts.microphonePermission).toBe('denied');
+                expect(facts.steps.find(step => step.id === 'microphone')?.state).toBe('blocked');
+            } else {
+                expect(facts.readiness).toMatchObject({ code: 'credential_missing', recoveryAction: 'configure_credential' });
+            }
+        });
     });
 
     it('drops "Set up Voice" once a call has finished, and leaves it while the first one runs', async () => {
@@ -193,7 +312,7 @@ describe('Home Voice setup demand', () => {
                 sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
                     [serverId]: { ...state.sessionListRowsByServerId[serverId], [session.id]: buildSessionListRenderableFromSession(session) } } }));
         };
-        const hook = await renderHook(() => useFinishedVoiceCall(), {
+        const hook = await renderHook(() => useFinishedVoiceCall(true), {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={account.credentials}>{children}</InjectedAuthProvider>,
         });
         onTestFinished(hook.unmount);

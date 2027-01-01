@@ -21,6 +21,7 @@ import { databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { formatQualifiedPluginActionId, pluginActionDeclarationRequiresConfirmationForInput } from '@happier-dev/protocol/plugins/actions/invocation';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
@@ -437,6 +438,21 @@ describe('workflow editor declared bindings', () => {
         expect(await render(named, { ...whole, path: ['folder'] })).toBeNull();
         expect(await render(named, prefixed)).toBeNull();
         expect(await render(undefined)).toBeNull();
+    });
+
+    it('shows a saved Task graph as a Plan list and leaves its JSON editable', async () => {
+        const block = { kind: 'action' as const, id: 'phase', actionId: INTERNAL_TASK_CREATE_ACTION_ID_V1, input: {
+            plan: { kind: 'literal' as const, value: { kind: 'workflow', title: 'Release checklist',
+                tasks: [{ id: 'build', title: 'Build binaries', howTested: 'Check the logs' }] } },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'phase', name: 'Release checklist',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft}
+            ordinal={1} total={1} actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" selected />);
+        const list = screen.tree.root.findAll(node => node.props.accessibilityRole === 'list')[0]!;
+        expect(list.findAll(node => node.props.children === 'Build binaries').length).toBeGreaterThan(0);
+        expect(screen.findByTestId('editor-action-phase-field-plan')).not.toBeNull();
+        expect(screen.findByTestId('editor-action-phase-field-fields')).toBeNull();
     });
 
     it('keeps unset optional fields behind one more-settings control until asked for', async () => {
@@ -906,6 +922,31 @@ describe('workflow editor declared bindings', () => {
         expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: {} });
     });
 
+    it('names who a Board digest step goes to, never its ids or JSON', async () => {
+        const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const email = 'happier.channel.email/alerts';
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: {
+            boardId: { kind: 'literal', value: 'board-id-1' },
+            widgets: { kind: 'literal', value: [{ widgetId: 'widget-id-1' }] },
+            channelDestinations: { kind: 'literal', value: [{ channelId: email, destination: { connectionId: 'mail-1',
+                endpoint: { kind: 'direct', audience: 'direct', id: 'owner@example.test', label: 'owner@example.test' } } }] },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'digest', name: 'Digest',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const props = { block, draft, composerScope: { kind: 'machine', machineId: 'machine-a' } as const, ordinal: 1, total: 1, actions: [],
+            onSelect: () => {}, onChangeBlock: () => {}, resolveFieldOptions: Object.assign(() => [{ value: email, label: 'Email' }], {}), testIDPrefix: 'editor' };
+        for (const selected of [false, true]) {
+            const screen = await renderScreen(<harness.WorkflowActionBlockEditor {...props} selected={selected} />);
+            const text = screen.getTextContent();
+            expect(text).toContain('owner@example.test');
+            expect(text).not.toMatch(/widgetId|board-id-1|channelId/);
+            expect(text).not.toContain('Your delivery default');
+            for (const path of ['channelDestinations', 'admittedSources', 'machineId', 'pricing'])
+                expect(screen.findByTestId(`editor-action-digest-field-${path}`)).toBeNull();
+            await screen.unmount();
+        }
+    });
+
     it('asks who receives a Notify me step sent by Email, and names them in Send to', async () => {
         const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
@@ -1092,6 +1133,41 @@ describe('workflow editor declared bindings', () => {
         await act(async () => target().props.onBlur());
         expect(target().props.value).toBe('workflows.page.sections.aBackgroundRun');
         expect(onChangeBlock).not.toHaveBeenCalled();
+    });
+
+    it('reads unlimited fix rounds as words, takes a number, and goes back to no limit when emptied', async () => {
+        const noLimit = getActionSpec(REVIEW_START_ACTION_ID_V1).inputSchema.parse({
+            reviewers: [{ kind: 'engine', engineId: 'reviewer' }], instructions: 'Review', then: 'improve', automaticFixRounds: Number.MAX_SAFE_INTEGER - 1,
+        }) as { automaticFixRounds: number };
+        const start: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1, input: {
+            then: { kind: 'literal', value: 'improve' },
+            automaticFixRounds: { kind: 'literal', value: noLimit.automaticFixRounds },
+        } };
+        let stored = start;
+        function Form({ editable }: Readonly<{ editable: boolean }>) {
+            const [block, setBlock] = React.useState(start);
+            stored = block;
+            return <harness.WorkflowActionBlockEditor block={block} draft={buildWorkflowEditorDraftFromDefinition({ draftId: 'review', name: 'Review',
+                definition: createWorkflowDefinitionFixture({ blocks: [block] }) })} editable={editable} selected ordinal={1} total={1} actions={[]}
+                onSelect={() => {}} onChangeBlock={next => setBlock(next as WorkflowActionLeafV1)} testIDPrefix="editor" />;
+        }
+        const id = 'editor-action-review-field-automaticFixRounds-literal';
+        const screen = await renderScreen(<Form editable />);
+        const field = () => screen.findByTestId(id)!.props;
+        expect(field()).toMatchObject({ value: '', placeholder: 'No limit' });
+        expect(stored).toBe(start);
+
+        await act(async () => screen.changeTextByTestId(id, '2'));
+        expect(stored.input.automaticFixRounds).toEqual({ kind: 'literal', value: 2 });
+        expect(field().value).toBe('2');
+
+        await act(async () => screen.changeTextByTestId(id, ''));
+        expect(stored.input.automaticFixRounds).toEqual(start.input.automaticFixRounds);
+        expect(field()).toMatchObject({ value: '', placeholder: 'No limit' });
+
+        const reader = await renderScreen(<Form editable={false} />);
+        expect(reader.getTextContent()).toContain('No limit');
+        expect(JSON.stringify(reader.tree.toJSON())).not.toContain(String(noLimit.automaticFixRounds));
     });
 
     it('edits the selected Review profile option in the literal reviewer binding', async () => {
@@ -1753,13 +1829,13 @@ describe('workflow and step settings (round 1116b)', () => {
 
     it('shows an Agent step’s Session as chips at its foot: inherited quiet, changed marked (WF-REDESIGN-1116)', async () => {
         const { WorkflowStepOptionChips } = await import('./WorkflowStepCardChips');
-        const { resolveEffectiveWorkflowStepExecution } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { readWorkflowStepRunsIn, resolveEffectiveWorkflowStepExecution } = await import('@/sync/domains/workflows/workflowAuthoring');
         const render = async (stepExecution: Record<string, unknown>) => {
             const draft = draftWith(stepExecution);
             const step = draft.blocks.find((block) => block.kind === 'step');
             if (step?.kind !== 'step') throw new Error('fixture has no step');
             return renderScreen(<WorkflowStepOptionChips editable step={step} effective={resolveEffectiveWorkflowStepExecution(draft, step)}
-                workflowSettings={draft.defaults.settings} changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
+                runsIn={readWorkflowStepRunsIn(draft, step)} workflowSettings={draft.defaults.settings} changes={[]} onOpenOptions={() => {}} authoringFacts={facts()} inheritedWorkspaceLabel="Same as the workflow"
                 blockLabel="Analyze" testIDPrefix="foot" />);
         };
         // A step that changes nothing still shows who runs it and where it works.

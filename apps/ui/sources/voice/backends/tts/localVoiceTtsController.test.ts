@@ -1,5 +1,6 @@
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -22,6 +23,10 @@ import {
 } from '@/voice/registry/externalVoiceProviderRegistrations';
 import type { VoiceProviderRegistryEntry } from '@/voice/registry/providerRegistry';
 
+vi.mock('expo-audio', async () => (await import('@/dev/testkit/mocks/expoAudio')).expoAudioModuleMock({
+    requestRecordingPermissionsAsync: async () => ({ granted: true, canAskAgain: true, expires: 'never',
+        status: 'granted' as Awaited<ReturnType<typeof import('expo-audio')['AudioModule']['requestRecordingPermissionsAsync']>>['status'] }),
+}));
 vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
 
 let account: Awaited<ReturnType<typeof serveAccountHomes>>;
@@ -63,7 +68,7 @@ afterAll(() => speechBoundary.disposeAudioSession());
 
 describe('localVoiceTtsController', () => {
     let featureResponse: () => Response;
-    async function restoreAccount(state: 'enabled' | 'disabled' | 'unavailable' = 'enabled') {
+    async function restoreAccount(state: 'enabled' | 'disabled' | 'unavailable' = 'enabled', withOtherHome = false) {
         // The Account has no persisted Sessions; later local projections are not its HTTP census.
         const sessionHttp = createSessionMetadataHttpBoundary(() => ({}));
         featureResponse = state === 'unavailable'
@@ -72,12 +77,15 @@ describe('localVoiceTtsController', () => {
                 ? FeaturesResponseSchema.parse({ ...serverFeatures,
                     features: { ...serverFeatures.features, voice: { ...serverFeatures.features.voice, enabled: false } } })
                 : serverFeatures);
-        account = await serveAccountHomes({ homes: [{ key: 'voice',
+        account = await serveAccountHomes({ homes: [
+            ...(withOtherHome ? [{ key: 'other', serverUrl: 'https://tts-other-home.test', accountId: 'other-account' }] : []),
+            { key: 'voice',
             serverUrl: `https://tts-controller-${state}.test`, accountId: 'tts-account' }],
             route: async request => {
                 const sessionReply = sessionHttp.handle(request.url);
                 if (sessionReply) return sessionReply;
-                const machineReply = speechBoundary.answerMachineHttpRequest(request.url, 'tts-machine', 'tts-account', request);
+                const machineReply = speechBoundary.answerMachineHttpRequest(request.url, request.home === 'voice' ? 'tts-machine' : 'other-machine',
+                    request.home === 'voice' ? 'tts-account' : 'other-account', request);
                 if (machineReply) return machineReply;
                 if (request.path === '/v1/features') return featureResponse();
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
@@ -391,6 +399,78 @@ describe('localVoiceTtsController', () => {
         expect(daemonStreamStartRpc).not.toHaveBeenCalled();
         await expect(execute.execute('ui.voice_global.say.stop', {}, { surface: 'ui' }))
             .resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
+    });
+
+    it('reads with the Home and speech settings of the Say press after switching Homes', async () => {
+        await retireAccount();
+        await restoreAccount('enabled', true);
+        const settings = storage.getState().settings;
+        const local = readLocalConversationVoiceSettings(settings.voice);
+        const voice = writeLocalConversationVoiceSettings({ ...settings.voice, providerId: 'local_conversation' }, {
+            ...local, conversationMode: 'direct_session', handsFree: { ...local.handsFree, enabled: false },
+            stt: { ...local.stt, provider: 'happier.voice.openai-compat/stt' }, tts: neuralRequest().tts,
+        });
+        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice }, settings));
+        account.replaceAccountSettings('voice', { settings: storage.getState().settings, version: 1 });
+        account.replaceAccountSettings('other', { settings: { ...settings, voice: writeLocalConversationVoiceSettings({
+            ...voice, executionMachine: { mode: 'fixed', machineId: 'other-machine' },
+        }, { ...local, tts: { ...local.tts, provider: 'device' } }) }, version: 1 });
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const target = { serverId: account.homes.voice!.id, sessionId: 'readout-input' };
+        storage.getState().applySessions([createSessionFixture({ id: target.sessionId, serverId: target.serverId,
+            active: true, encryptionMode: 'plain', metadata: { path: '/notes', host: 'test' } })]);
+        const { localVoiceRuntimeController } = await import('@/voice/local/localVoiceRuntimeController');
+        await localVoiceRuntimeController.toggleTurn(target.sessionId, undefined, target);
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        expect(speechBoundary.fileRecording.start, JSON.stringify(voiceConversationRuntimeMachine.getSnapshot())).toHaveBeenCalled();
+        const stopped = createDeferred<void>();
+        const release = createDeferred<void>();
+        speechBoundary.fileRecording.stop.mockImplementationOnce(async () => {
+            stopped.resolve();
+            await release.promise;
+            return { uri: 'file:///readout.m4a' };
+        });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const words = 'Read the selected answer.';
+        const result = createDefaultActionExecutor().execute('ui.voice_global.say.start', { text: words }, { surface: 'ui' });
+        try {
+            expect(await Promise.race([stopped.promise.then(() => 'preparing'), result])).toBe('preparing');
+            const other = account.homes.other!;
+            const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
+            expect(await setActiveServerAndSwitch({ serverId: other.profileId })).toBe('switched');
+            await sync.resumeSync('manual');
+            await vi.waitFor(() => expect(storage.getState().profileScope).toMatchObject({ serverId: other.id, accountId: 'other-account' }));
+            release.resolve();
+            await expect(result).resolves.toMatchObject({ ok: true, result: { status: 'completed' } });
+            expect(daemonStreamStartRpc).toHaveBeenCalledWith(expect.objectContaining({ text: words, voiceId: 'af_heart' }));
+            expect(encodedAudio.start).toHaveBeenCalledOnce();
+            expect(expoSpeechSpeak).not.toHaveBeenCalled();
+        } finally {
+            release.resolve();
+            await result;
+            await localVoiceRuntimeController.stopSession();
+        }
+    });
+
+    it('retires an Action readout when its Account disconnects', async () => {
+        const settings = storage.getState().settings;
+        const local = readLocalConversationVoiceSettings(settings.voice);
+        storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: writeLocalConversationVoiceSettings({
+            ...settings.voice, providerId: 'local_conversation',
+        }, { ...local, tts: { ...local.tts, provider: 'device' } }) }, settings));
+        account.replaceAccountSettings('voice', { settings: storage.getState().settings, version: 1 });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const reading = speechBoundary.holdNextPlayback('device');
+        const result = createDefaultActionExecutor().execute('ui.voice_global.say.start', { text: 'Chosen readout.' }, { surface: 'ui' });
+        try {
+            await reading.started;
+            await retireAccount();
+            expect(speechBoundary.expoSpeechStop).toHaveBeenCalledOnce();
+            await expect(result).resolves.toMatchObject({ ok: true, result: { status: 'cancelled' } });
+        } finally {
+            reading();
+            await result;
+        }
     });
 
     it('replaces active Say with ordinary speech through the same output dispatch', async () => {

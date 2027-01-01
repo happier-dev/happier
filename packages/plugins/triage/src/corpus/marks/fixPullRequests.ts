@@ -1,4 +1,5 @@
-import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import {
     type TriageEntryPresentationStateV1,
@@ -41,6 +42,7 @@ export type TriageCoLinkedEntryV1 = Readonly<{
     entryRef: TriageEntryRefV1;
     displayPath: string;
     linkedAtMs: number;
+    sourceInstanceId?: string;
 }>;
 
 export type TriageFixPullRequestSourcesV1 = Readonly<{
@@ -56,40 +58,73 @@ export type TriageFixPullRequestSourcesV1 = Readonly<{
 type FixReadCollections = Pick<CorpusCollectionsV1, 'userMarks'>;
 type FixSessionRelations = Pick<ReturnType<typeof createTriageSourceSessionRelations>, 'read' | 'readSessions'>;
 
+function requireCompleteRelations(result: Awaited<ReturnType<FixSessionRelations['read']>>) {
+    if (result.kind === 'complete') return;
+    const failure = result.lanes?.map(lane => lane.health).find(health => health.kind === 'failed');
+    throw new PluginError({
+        code: failure?.failure.code ?? 'sessionLinksIncomplete',
+        effectAttempted: false,
+        ...(failure === undefined ? {} : {
+            retryable: failure.invocationError?.retryable,
+            details: projectNativeJsonValueForTransport(failure.failure),
+        }),
+    });
+}
+
 export async function readFixPullRequestSources(input: Readonly<{
     collections: FixReadCollections;
     sourceRelations: FixSessionRelations;
     entryRef: TriageEntryRefV1;
     signal?: AbortSignal;
+    requireComplete?: true;
 }>): Promise<TriageFixPullRequestSourcesV1> {
+    const [choice, relations] = await Promise.all([
+        readFixPullRequestChoices(input),
+        readTriageCoLinkedEntries(input),
+    ]);
+    return Object.freeze({ ...choice, ...relations });
+}
+
+export async function readFixPullRequestChoices(input: Readonly<{
+    collections: FixReadCollections;
+    entryRef: TriageEntryRefV1;
+    signal?: AbortSignal;
+}>): Promise<Pick<TriageFixPullRequestSourcesV1, 'linked' | 'dismissed'>> {
     const { collections, entryRef } = input;
     const options: PluginCancellationOptions | undefined = input.signal ? { signal: input.signal } : undefined;
-
-    const [stored, sessionsOutcome] = await Promise.all([
-        deriveUserMarkTag(collections.userMarks, entryRef, options)
-            .then((markTag) => collections.userMarks.get(markTag, options)),
-        input.sourceRelations.read({ entryRef })
-            .then((value) => ({ ok: true as const, value }))
-            .catch(() => ({ ok: false as const })),
-    ]);
+    const markTag = await deriveUserMarkTag(collections.userMarks, entryRef, options);
+    const stored = await collections.userMarks.get(markTag, options);
     const choice = stored ? fromCorpusStoredRow<CorpusUserMarkRowV1>(stored).value.fixPullRequests : undefined;
+    return { linked: choice?.linked ?? [], dismissed: choice?.dismissed ?? [] };
+}
 
-    if (!sessionsOutcome.ok) {
+export async function readTriageCoLinkedEntries(input: Readonly<{
+    sourceRelations: FixSessionRelations;
+    entryRef: TriageEntryRefV1;
+    signal?: AbortSignal;
+    requireComplete?: true;
+}>): Promise<Pick<TriageFixPullRequestSourcesV1, 'coLinked' | 'incomplete'>> {
+    const { entryRef, requireComplete } = input;
+    const sessions = await input.sourceRelations.read({ entryRef }).catch((error: unknown) => {
         throwIfAborted(input.signal);
-        return Object.freeze({ linked: choice?.linked ?? [], dismissed: choice?.dismissed ?? [], coLinked: [], incomplete: true });
-    }
-    const sessions = sessionsOutcome.value;
+        if (requireComplete) throw error;
+        return undefined;
+    });
+    if (sessions === undefined) return { coLinked: [], incomplete: true };
+    if (requireComplete) requireCompleteRelations(sessions);
     let incomplete = sessions.kind !== 'complete';
 
     const coLinked = new Map<string, TriageCoLinkedEntryV1>();
     const sessionIds = [...new Set(sessions.links.map(link => link.sessionId))];
     if (sessionIds.length > 0) {
-        const siblings = await input.sourceRelations.readSessions(sessionIds, true).catch(() => {
+        const siblings = await input.sourceRelations.readSessions(sessionIds, !requireComplete).catch((error: unknown) => {
             throwIfAborted(input.signal);
-            return { kind: 'failed' as const, links: [] };
+            if (requireComplete) throw error;
+            return undefined;
         });
-        if (siblings.kind !== 'complete') incomplete = true;
-        for (const sibling of siblings.links) {
+        if (siblings !== undefined && requireComplete) requireCompleteRelations(siblings);
+        if (siblings?.kind !== 'complete') incomplete = true;
+        for (const sibling of siblings?.links ?? []) {
             if (sameTriageEntryReference(sibling.entryRef, entryRef)) continue;
             const key = JSON.stringify(entryReferenceComponents(sibling.entryRef));
             const seen = coLinked.get(key);
@@ -98,6 +133,7 @@ export async function readFixPullRequestSources(input: Readonly<{
                     entryRef: sibling.entryRef,
                     displayPath: sibling.displayPath,
                     linkedAtMs: sibling.linkedAtMs,
+                    ...(sibling.sourceInstanceId === undefined ? {} : { sourceInstanceId: sibling.sourceInstanceId }),
                 });
             } else if (seen.linkedAtMs < sibling.linkedAtMs) {
                 coLinked.set(key, { ...seen, linkedAtMs: sibling.linkedAtMs });
@@ -106,8 +142,6 @@ export async function readFixPullRequestSources(input: Readonly<{
     }
 
     return Object.freeze({
-        linked: choice?.linked ?? [],
-        dismissed: choice?.dismissed ?? [],
         coLinked: Object.freeze([...coLinked.values()]),
         incomplete,
     });
@@ -234,6 +268,8 @@ export function resolveFixPullRequests(
     const draftsByEntry = new Map<string, Draft>();
 
     for (const link of sources.linked) {
+        const key = JSON.stringify(entryReferenceComponents(link.entryRef));
+        if (dismissed.has(key)) continue;
         const subject = projection.workflowSubjectOf(link.entryRef);
         if (isKnownNonPullRequestSubject(subject)) continue;
         const observation = subject === null ? null : projection.observationOf(link.entryRef);
@@ -249,7 +285,6 @@ export function resolveFixPullRequests(
             linkedAtMs: link.linkedAtMs,
         };
         drafts.push(draft);
-        const key = JSON.stringify(entryReferenceComponents(link.entryRef));
         if (!draftsByEntry.has(key)) draftsByEntry.set(key, draft);
     }
     for (const coLinked of sources.coLinked) {

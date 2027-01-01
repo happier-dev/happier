@@ -5,7 +5,7 @@ import { EnvironmentSecretClientBindingsInputV1Schema, EnvironmentSecretLaunchAd
 describe('Environment secret launch data-role materialization', () => {
     const receiver = { serverId: 'server', environmentId: 'environment', targetLinkId: 'managed-link',
         machineId: 'controller', installationId: 'controller-installation' };
-    const proof = { version: 1 as const, algorithm: 'ed25519' as const, signature: 'A'.repeat(86) };
+    const proof = { version: 1 as const, algorithm: 'ml-dsa-65' as const, signature: 'A'.repeat(4412) };
 
     it('keeps native-service and managed-link role addresses mutually exclusive', () => {
         expect(EnvironmentSecretLaunchAdmissionBodyV1Schema.parse({ ...receiver, materialization: {

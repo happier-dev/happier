@@ -1,26 +1,43 @@
-import { decodeJwt, jwtVerify, SignJWT } from 'jose';
+import { decodeJwt, jwtVerify, SignJWT, type CryptoKey, type JWTVerifyOptions } from 'jose';
 import type { Bytes } from '../../types';
+import { deriveSecureKey } from '../crypto/deriveSecureKey';
 import {
-    deriveTokenKeyMaterial,
-    importEd25519PrivateJwk,
+    deriveReleasedTokenKeyMaterial,
     importEd25519PublicJwk,
     wasLegacyBunStandardBase64PrivateJwkAccepted,
 } from './tokenKey';
 
-export async function createPersistentTokenGenerator(opts: {
+async function readVerifiedClaims(token: string, key: CryptoKey | Uint8Array, service: string, options: JWTVerifyOptions) {
+    try {
+        const { payload, protectedHeader } = await jwtVerify(token, key, options);
+        if (payload.iss !== service) {
+            return null;
+        }
+        const { iss, sub, aud, jti, nbf, exp, iat, ...extras } = payload;
+        return {
+            user: sub ?? null,
+            uuid: jti ?? null,
+            extras: extras ?? {},
+            ...(iat === undefined ? {} : { issuedAt: iat }),
+            ...(exp === undefined ? {} : { expiresAt: exp }),
+            ...(protectedHeader.kid === undefined ? {} : { keyId: protectedHeader.kid }),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/** Makes and checks the tokens of one service. Whoever holds the seed can do both. */
+export async function createPersistentToken(opts: {
     service: string,
     seed: string,
     keyId?: string
 }) {
+    const key = (await deriveSecureKey({
+        key: opts.seed,
+        usage: `${opts.service} Persistent Token HS256`,
+    })).subarray(0, 32);
 
-    const keyMaterial = await deriveTokenKeyMaterial({
-        service: opts.service,
-        seed: opts.seed,
-        lifetime: 'Persistent',
-    });
-    const key = await importEd25519PrivateJwk(keyMaterial);
-
-    // Create token
     return {
         new: async (d: {
             user?: string,
@@ -28,17 +45,39 @@ export async function createPersistentTokenGenerator(opts: {
             expiresInSeconds?: number
         }) => {
             let jwt = new SignJWT({ sub: d.user, ...d.extras })
-                .setProtectedHeader({ alg: 'EdDSA', ...(opts.keyId === undefined ? {} : { kid: opts.keyId }) })
+                .setProtectedHeader({ alg: 'HS256', ...(opts.keyId === undefined ? {} : { kid: opts.keyId }) })
                 .setIssuedAt()
                 .setNotBefore('0s')
                 .setIssuer(opts.service)
                 .setJti(crypto.randomUUID());
             if (d.expiresInSeconds !== undefined) jwt = jwt.setExpirationTime(`${d.expiresInSeconds}s`);
-            const signed = await jwt.sign(key);
-            return signed;
+            return await jwt.sign(key);
         },
-        publicKey: keyMaterial.publicKey
+        verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
+            // Renewal may verify an expired signature, but normal requests use
+            // the real clock. The signed expiry still bounds the verification
+            // clock and issuer/signature checks remain with jose.
+            let expiration: number | undefined;
+            try {
+                expiration = options?.allowExpired ? decodeJwt(token).exp : undefined;
+            } catch {
+                return null;
+            }
+            const currentDate = expiration !== undefined && Number.isSafeInteger(expiration) && expiration > 0
+                ? new Date(Math.min(Date.now(), (expiration - 1) * 1000))
+                : undefined;
+            return await readVerifiedClaims(token, key, opts.service,
+                { algorithms: ['HS256'], ...(currentDate ? { currentDate } : {}) });
+        },
     };
+}
+
+/** The public key that checks the Ed25519 tokens Happier 0.2 made from this seed. */
+export async function resolveReleasedPersistentTokenPublicKey(opts: {
+    service: string;
+    seed: string;
+}): Promise<Bytes> {
+    return (await deriveReleasedTokenKeyMaterial(opts)).publicKey;
 }
 
 /**
@@ -55,11 +94,7 @@ export async function resolveLegacyBunStandardBase64PersistentTokenPublicKey(opt
         if (seed === undefined) {
             continue;
         }
-        const keyMaterial = await deriveTokenKeyMaterial({
-            service: opts.service,
-            seed,
-            lifetime: 'Persistent',
-        });
+        const keyMaterial = await deriveReleasedTokenKeyMaterial({ service: opts.service, seed });
         if (wasLegacyBunStandardBase64PrivateJwkAccepted(keyMaterial.privateKey)) {
             return { candidateIndex, publicKey: keyMaterial.publicKey };
         }
@@ -68,44 +103,13 @@ export async function resolveLegacyBunStandardBase64PersistentTokenPublicKey(opt
     return null;
 }
 
-export async function createPersistentTokenVerifier(opts: {
+/** Reads the Ed25519 tokens Happier 0.2 made. Nothing makes them any more. */
+export async function createReleasedPersistentTokenVerifier(opts: {
     service: string,
     publicKey: Bytes
 }) {
-
     const key = await importEd25519PublicJwk(opts.publicKey);
-
     return {
-        verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
-            try {
-                // Renewal may verify an expired signature, but normal requests use
-                // the real clock. The signed expiry still bounds the verification
-                // clock and issuer/signature checks remain with jose.
-                const expiration = options?.allowExpired ? decodeJwt(token).exp : undefined;
-                const currentDate = expiration !== undefined && Number.isSafeInteger(expiration) && expiration > 0
-                    ? new Date(Math.min(Date.now(), (expiration - 1) * 1000))
-                    : undefined;
-                const { payload, protectedHeader } = await jwtVerify(token, key, currentDate ? { currentDate } : undefined);
-                if (payload.iss !== opts.service) {
-                    return null;
-                }
-                const { iss, sub, aud, jti, nbf, exp, iat, ...extras } = payload;
-                return {
-                    user: sub ?? null,
-                    uuid: jti ?? null,
-                    extras: extras ?? {},
-                    ...(iat === undefined ? {} : { issuedAt: iat }),
-                    ...(exp === undefined ? {} : { expiresAt: exp }),
-                    ...(protectedHeader.kid === undefined ? {} : { keyId: protectedHeader.kid }),
-                }
-            } catch (e) {
-                return null;
-            }
-        }
-    }
-}
-
-export const persistentToken = {
-    generator: createPersistentTokenGenerator,
-    verifier: createPersistentTokenVerifier
+        verify: (token: string) => readVerifiedClaims(token, key, opts.service, { algorithms: ['EdDSA'] }),
+    };
 }

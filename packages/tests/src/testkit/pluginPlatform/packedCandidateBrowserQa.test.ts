@@ -114,6 +114,13 @@ function candidateManifest(params: Readonly<{
         sha256: '6'.repeat(64),
         filePath: '/candidate/native/checksums-happier-v0.9.4.txt.minisig',
       },
+      signature2: {
+        kind: 'minisign-signature',
+        fileName: 'checksums-happier-v0.9.4.txt.minisig2',
+        sizeBytes: 1,
+        sha256: '7'.repeat(64),
+        filePath: '/candidate/native/checksums-happier-v0.9.4.txt.minisig2',
+      },
       notarization: [],
     },
   };

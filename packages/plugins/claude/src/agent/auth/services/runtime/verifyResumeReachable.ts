@@ -22,5 +22,10 @@ export async function verifyResumeReachableClaude(
   return candidate.found
     ? { ok: true }
     // Reuse the existing permanent continuation-loss reason. Lookup errors reject instead.
-    : { ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' };
+    : {
+      ok: false,
+      reason: 'codex_continuation_unreachable',
+      proof: 'conversation_gone',
+      continuesFromSummary: true,
+    };
 }

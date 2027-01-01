@@ -63,7 +63,7 @@ async function defaultStartDaemonRelay(
 /**
  * Open a server-relayed live stream for the current viewer (SIM-P0-1 chokepoint).
  *
- * 1. Mint the Ed25519-signed relay authorization over HTTP (`startProduction`), viewer-bound
+ * 1. Mint the signed relay authorization over HTTP (`startProduction`), viewer-bound
  *    via `viewerSocketId`.
  * 2. Deliver the signed startRequest to the capture daemon over the canonical machine-RPC
  *    channel (`startDaemonRelay`). The daemon starts capture and echoes the start on its own

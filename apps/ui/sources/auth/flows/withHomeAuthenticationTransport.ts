@@ -19,7 +19,7 @@ export async function withHomeAuthenticationTransport<T>(
 ): Promise<T> {
     const { transport, close } = await acquireHomeAuthenticationTransport({
         serverIdentityId: target.serverIdentityId, canonicalServerUrl: target.canonicalServerUrl,
-        savedAddress: target.endpointUrl, certificateScope, signal,
+        fallbackAddress: target.endpointUrl, certificateScope, signal,
     }, target);
     try {
         return await use({ ...transport, runtimeOrigin: transport.runtimeOrigin ?? undefined });

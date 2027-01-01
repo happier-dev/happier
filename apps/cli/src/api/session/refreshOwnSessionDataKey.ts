@@ -10,10 +10,12 @@ import type { ServedSessionKeyRow } from '@/api/client/openSessionDataEncryption
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
-import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { carryServerRetryAfter } from '@/api/client/classifyServerEndpointError';
+import { createHttpStatusError, readHomeGatewayPageError } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openPredecessorResourceDataKeyEnvelope, requireOwnAccountSealRecipient, withResourceContentRoot, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
+import { throwIfSessionOwedKeyHomeUnavailable } from '@/api/session/sessionOwedKeyHome';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 
@@ -36,6 +38,7 @@ export async function refreshOwnSessionDataKey(params: Readonly<{
   /** The operation's own history lease; without one this reads the Account's signed history itself. */
   history?: ResourceDataKeyHistory;
   signal?: AbortSignal;
+  beforeRequest?: () => void;
 }>): Promise<string | null> {
   if (!params.history) {
     return await withCliReadRecoveryHistory({ credentials: params.credentials, ...(params.signal ? { signal: params.signal } : {}) },
@@ -50,10 +53,13 @@ export async function refreshOwnSessionDataKey(params: Readonly<{
     const serverUrl = resolveServerHttpBaseUrl();
     const authorizationHeaders = { Authorization: `Bearer ${credentials.token}` };
     const accountId = readAccountIdFromToken(credentials.token);
+    params.beforeRequest?.();
     const [homeId, currentness] = await Promise.all([
-      readAuthenticatedHomeServerIdentityId({ serverUrl, resolveAuthorizationHeaders: () => authorizationHeaders, signal }),
+      readAuthenticatedHomeServerIdentityId({ serverUrl, resolveAuthorizationHeaders: () => authorizationHeaders, signal },
+        params.beforeRequest ? throwIfSessionOwedKeyHomeUnavailable : undefined),
       fetchAccountSealEncryptionCurrentness({ token: credentials.token, serverBaseUrl: serverUrl,
-        timeoutMs: resolveConnectedServicesServerApiTimeoutMs(), signal }),
+        timeoutMs: resolveConnectedServicesServerApiTimeoutMs(), signal,
+        beforeRequest: params.beforeRequest }),
     ]);
     if (!homeId || !accountId) return null;
     const ownRecipient = await requireOwnAccountSealRecipient({ credentials, homeId, accountId,
@@ -68,12 +74,15 @@ export async function refreshOwnSessionDataKey(params: Readonly<{
     return await refreshOwnResourceKeyCopyV1({ purpose: 'session', dataKey, openedDataEncryptionKey: dataEncryptionKey, ownRecipient, ...authorship,
       opensContent: key => isOpenedSessionMetadataV1({ metadataLayoutVersion, decryptedMetadata: decrypt(key, 'dataKey', decodeBase64(metadata)) }),
       randomBytes: getRandomBytes, signal, commit: async ({ expectedDataEncryptionKey, recipientKeyEnvelopes }) => {
+        params.beforeRequest?.();
         const response = await axios.patch<unknown>(`${serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`,
           { entries: recipientKeyEnvelopes, expectedOwnerDataEncryptionKey: expectedDataEncryptionKey },
           { headers: authorizationHeaders, timeout: resolveConnectedServicesServerApiTimeoutMs(), signal, validateStatus: () => true });
         if (response.status !== 200) {
           const code = response.data && typeof response.data === 'object' && 'error' in response.data ? String(response.data.error) : 'session_data_key_unavailable';
-          throw createHttpStatusError(response.status, 'The Session key could not be refreshed', code);
+          const gateway = params.beforeRequest && readHomeGatewayPageError(response.status, response.data);
+          const error = gateway || createHttpStatusError(response.status, 'The Session key could not be refreshed', code);
+          throw params.beforeRequest ? carryServerRetryAfter(error, response) : error;
         }
         const { appliedCount } = PatchSessionDataKeyEnvelopesResultV1Schema.parse(response.data);
         return { appliedRecipientAccountIds: appliedCount === 1 ? recipientKeyEnvelopes.map(entry => entry.recipientAccountId) : [],

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -6,10 +7,10 @@ import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1,
     EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1,
     isReviewRunStartActionIdV1, REVIEW_FOLLOW_UP_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { bringsPersonSignInToFullMachineV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, withExecutionRunStartFailureDetails, type ExecutionRunGetResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -17,6 +18,10 @@ import { completeActionResult } from '@happier-dev/protocol/actions/executor/res
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
+import { projectRoleInstructionStackV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 
 import { machineCapabilitiesDescribe } from '@/sync/ops/capabilities';
@@ -177,7 +182,7 @@ export function createUiExecutionRunActionDeps(
     /** Starts a Session whose process is gone. Nothing comes back once it answers. */
     startSession?: (sessionId: string, opts: NonNullable<ExecutionRunOptions>) => Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null>,
     readConfirmationPresenter?: () => ActionExecutorDeps['presentUserActionConfirmation'],
-): UiExecutionRunActionDeps {
+) {
     const withRunRequestSignal = <T>(opts: ExecutionRunOptions, run: (opts: NonNullable<ExecutionRunOptions>) => Promise<T>) =>
         withActionAccountRequestSignal(account, opts?.signal, signal => run({ ...opts, signal }));
     /** Resuming a Run or starting a Review's next one starts the named Session when its process is gone, as a message does. */
@@ -257,7 +262,7 @@ export function createUiExecutionRunActionDeps(
                 { ...opts, actionRequestId: undefined, onTransportIssued: undefined });
             const failure = readActionFailureEnvelope(result);
             if (failure) return failure;
-            const read = ExecutionRunGetResponseSchema.safeParse(result).data;
+            const read = ExecutionRunGetResponseAnswerSchema.safeParse(result).data;
             if (read?.run.runId === request.runId) {
                 if (actionId === EXECUTION_RUN_SEND_ACTION_ID_V1) runResumeReceipt = read.startEnvironmentReceipt;
                 const model = read.run.resolvedSelection?.modelSelection;
@@ -317,11 +322,14 @@ export function createUiExecutionRunActionDeps(
         opts: NonNullable<ExecutionRunOptions>) => {
         const machineId = resolveExactExecutionRunMachineId(null, opts);
         const restrictedGuest = account && machineId && isUiAccountActionForeignMachineRestricted(account, machineId);
-        return restrictedGuest || await holdsDetachedWorkKey(opts)
+        const response = restrictedGuest || await holdsDetachedWorkKey(opts)
             ? await requesterRunAction(actionId, { ...request, sessionId: null }, opts)
             : await callDetachedExecutionRunRpc(method, request, opts);
+        const schema = getActionSpec(actionId).outputSchema;
+        const parsed = schema && answerReader(schema).safeParse(response);
+        return parsed?.success ? parsed.data : response;
     };
-    return {
+    const runActions: UiExecutionRunActionDeps = {
         detachedSessionDelete: ({ input, context }) => withActionAccountRequestSignal(account, context.signal,
             async signal => {
                 const opts = { ...readContextRunOptions(context), targetMachineId: input.machineId, signal };
@@ -376,10 +384,12 @@ export function createUiExecutionRunActionDeps(
                 || request.intent === 'review' && await bringsReviewKey(sessionId, opts)
                 || !usesSessionSelection && await bringsAccount(sessionId, request, opts)) {
                 const { launchOrigin, ...input } = request;
-                return await requesterRunAction('execution.run.start', { ...input, sessionId,
+                const response = await requesterRunAction('execution.run.start', { ...input, sessionId,
                     ...(sessionId !== null && isExecutionRunDraftLaunchOriginV1(launchOrigin, sessionId)
                         ? { launchOrigin } : {}),
                 }, opts);
+                const parsed = answerReader(ExecutionRunStartResponseSchema).safeParse(response);
+                return parsed.success ? parsed.data : response;
             }
             let issued = false;
             const result = await sessionExecutionRunStart(sessionId, request, {
@@ -407,7 +417,7 @@ export function createUiExecutionRunActionDeps(
                 && await bringsReviewKey(sessionId, opts)) {
                 const result = await sessionExecutionRunGet(sessionId,
                     { runId: request.runId, includeLatestToolResult: false }, readOptions(opts));
-                const receipt = ExecutionRunGetResponseSchema.safeParse(result).data?.startEnvironmentReceipt;
+                const receipt = answerReader(ExecutionRunGetResponseSchema).safeParse(result).data?.startEnvironmentReceipt;
                 if (receipt) return await requesterRunAction(EXECUTION_RUN_SEND_ACTION_ID_V1, { ...request, sessionId }, opts, receipt);
             }
             return await sessionExecutionRunSend(sessionId, request, { serverId: opts.serverId, scope, signal: opts.signal });
@@ -437,13 +447,15 @@ export function createUiExecutionRunActionDeps(
             const newRound = original.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
             const named = takeNamedReviewV1('execution.run.action', original);
             const machineId = sessionId !== null && account && resolveExactExecutionRunMachineId(sessionId, opts);
+            // A Restricted computer keeps what this Review started with, so its next round is asked in the Session like a follow-up.
+            const keptByComputer = account && machineId && isUiAccountActionForeignMachineRestricted(account, machineId);
             const guestFollowUp = original.actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1 && named.reviewDiscussionId
                 && account && machineId && targetsForeignReviewMachine(account, sessionId, opts)
                 && bringsPersonSignInToFullMachineV1({ actionId: 'execution.run.action', input: { ...original, sessionId },
                     accessClass: resolveMachineForActiveServerFromState(storage.getState(), machineId, account)?.accessClass,
                     credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface });
             if (original.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID || (sessionId === null && isReviewRunStartActionIdV1(original.actionId))
-                || guestFollowUp || (newRound && sessionId !== null && await bringsReviewKey(sessionId, opts))
+                || guestFollowUp || (newRound && sessionId !== null && !keptByComputer && await bringsReviewKey(sessionId, opts))
                 || (sessionId === null && await holdsDetachedWorkKey(opts))) {
                 return await requesterRunAction(EXECUTION_RUN_ACTION_ACTION_ID_V1, { ...original, sessionId }, opts);
             }
@@ -480,4 +492,33 @@ export function createUiExecutionRunActionDeps(
             ? await openDetachedRun(EXECUTION_RUN_WAIT_ACTION_ID_V1, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, request, opts)
             : await sessionExecutionRunWait(sessionId, request, readOptions(opts))),
     };
+    const canOpenCrewRunOnRequesterDevice = (sessionId: string, context: ActionExecutorContext) =>
+        bringsAccount(sessionId, {}, {
+            ...readContextRunOptions(context),
+            targetMachineId: context.executionRunTargetMachineId,
+        });
+    const projectPersonCrewRunStart: NonNullable<ActionExecutorDeps['projectPersonCrewRunStart']> = async (input, context) => {
+        const sessionId = normalizeId(input.sessionId);
+        const row = context.startedCrewRunRow;
+        if (!account || !row || !sessionId || context.surface !== 'ui' || !isPresentUserHostInvocation(context)
+            || !await canOpenCrewRunOnRequesterDevice(sessionId, context)) return input;
+        const role = context.startedCrewRunRole;
+        const profileEntries = role ? projectRoleInstructionStackV1(role.instructions) : [];
+        const blocks = profileEntries.length === 0 ? [] : (await withUiPromptLibraryArtifactReader(
+            reader => resolvePromptStackSystemAppendBlocksV1({
+                ...reader, surface: 'coding', profileEntries, signal: context.signal,
+                scope: { serverId: account.serverId, accountId: account.accountId },
+            }),
+            { accountContext: account, signal: context.signal },
+        )).blocks;
+        const { roleId: _roleId, ...resolvedInput } = input;
+        return {
+            ...resolvedInput,
+            instructions: [...blocks, renderSessionRoleBlockV1({
+                source: 'execution_run', role, startedCrewRow: row,
+            }), typeof input.instructions === 'string' ? input.instructions : undefined].filter(Boolean).join('\n\n'),
+            display: { ...readRecord(input.display), title: row.title },
+        };
+    };
+    return { ...runActions, canOpenCrewRunOnRequesterDevice, projectPersonCrewRunStart };
 }

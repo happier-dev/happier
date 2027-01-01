@@ -11,6 +11,7 @@ import {
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
   type AgentSessionRuntimeFactory,
+  type AgentSessionConfigurationUpdate,
   type AgentSessionModelsSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveProviderAttachStartingMode } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -64,6 +65,8 @@ const OPEN_CODE_ACP_RUNTIME_DEFINITION = {
     idleWithoutAssistantMessageMs: 10_000,
   },
 } satisfies AgentAcpRuntimeDefinition;
+
+const PLAN_MODE_ID = AGENT_DEFINITION.sessionModeDescriptor.planModeId;
 
 const OPEN_CODE_ACP_SESSION_CAPABILITIES = AGENT_DEFINITION.core.runtimeKinds.byKind.acp.overrides.sessionCapabilities;
 
@@ -153,10 +156,27 @@ async function withOpenCodeCliGeneration<
   };
 }
 
+function withoutWorkspaceWrites({ workspaceWrites: _heldByRules, ...configuration }: AgentSessionConfigurationUpdate): AgentSessionConfigurationUpdate {
+  return configuration;
+}
+
+function opensConfinedInPlan(request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest): boolean {
+  return 'sessionId' in request && request.configuration?.workspaceWrites === 'deny' && request.configuration.mode.value === PLAN_MODE_ID;
+}
+
+/** A Role that forbids writing repeats its ceiling in every update. In Plan this launch already holds it; an update that leaves Plan is refused. */
+function withPlanCeilingInUpdates(runtime: AgentSessionRuntime): AgentSessionRuntime {
+  const updateConfiguration = runtime.updateConfiguration?.bind(runtime);
+  return updateConfiguration ? { ...runtime, updateConfiguration: (update, options) =>
+    updateConfiguration(update.mode.value === PLAN_MODE_ID ? withoutWorkspaceWrites(update) : update, options) } : runtime;
+}
+
 function withOpenCodeConfigLaunchEnvironment<
   Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
 >(request: Request, providerConfig: OpenCodeConfigPart | undefined): Request {
-  if (request.configuration?.workspaceWrites === 'deny') {
+  // OpenCode's own Plan is held by its rules below. A Role's ceiling would also have to hold in the modes the person can pick later.
+  const confinesPlan = opensConfinedInPlan(request);
+  if (request.configuration?.workspaceWrites === 'deny' && !confinesPlan) {
     throw new PluginError({ code: 'role_policy_unenforceable',
       message: 'OpenCode workspace-write denial requires the server runtime.' });
   }
@@ -167,7 +187,8 @@ function withOpenCodeConfigLaunchEnvironment<
       message: 'OpenCode over ACP cannot keep to a tool list. Use the OpenCode server runtime, or start without the list.',
       remediation: { kind: 'openSettings', path: '/settings/agents/opencode' } });
   }
-  const configuration = request.configuration;
+  // The rules carry the ceiling from here on: the ACP opener takes no Session with one.
+  const configuration = confinesPlan && request.configuration ? withoutWorkspaceWrites(request.configuration) : request.configuration;
   requireOpenCodeProviderRequestBodySupport(providerConfig, configuration?.options, false);
   // The admitted Provider binding installs its native model under a generated provider ID.
   // Pass that ID to ACP so catalog admission can compare it with the native session's model.
@@ -175,16 +196,18 @@ function withOpenCodeConfigLaunchEnvironment<
   const launchRequest = configuration && configuration.model.value === request.providerBinding?.model.id
     && typeof nativeModelId === 'string'
     ? { ...request, configuration: { ...configuration, model: { ...configuration.model, value: nativeModelId } } }
-    : request;
+    : confinesPlan ? { ...request, configuration } : request;
   // Both OpenCode versions read rules from the config. OpenCode 1 merges the variable over it, so an inherited one is emptied.
   const permission = buildOpenCodeAcpPermissions(request);
+  const launchedAgent = confinesPlan ? PLAN_MODE_ID : 'build';
   const inheritedContent = request.launchEnvironment?.values.OPENCODE_CONFIG_CONTENT;
   const values = buildOpenCodeConfigLaunchEnvironment(
     { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}', ...(inheritedContent === undefined ? {} : {
       OPENCODE_CONFIG_CONTENT: mergeOpenCodeConfigContent([OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
-        withoutOpenCodePermissionRules(providerConfig ?? readOpenCodeConfigPart(inheritedContent))]) }) },
-    // OpenCode reads its default Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
-    [...(inheritedContent === undefined ? [OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG] : []), { permission, agent: { build: { permission } } }],
+        withoutOpenCodePermissionRules(providerConfig ?? readOpenCodeConfigPart(inheritedContent), launchedAgent)]) }) },
+    // OpenCode reads an Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
+    // Happier opens the conversation again when Plan begins or ends, so one Agent's copy is enough.
+    [...(inheritedContent === undefined ? [OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG] : []), { permission, agent: { [launchedAgent]: { permission } } }],
   );
   return {
     ...launchRequest,
@@ -267,7 +290,7 @@ async function openOpenCodeConversation(
     const runtime = openAcp
       ? withOpenCodeProviderRequestBodySupport(await openAcp(launch, context), providerConfig, false)
       : await openOpenCodeServerConversation(launch, context, serverOptions);
-    const boundSession = prepared.bindSession(runtime);
+    const boundSession = prepared.bindSession(openAcp && opensConfinedInPlan(launch) ? withPlanCeilingInUpdates(runtime) : runtime);
     return {
       ...boundSession,
       ...(mode === 'acp' && typeof boundSession.compact !== 'function'

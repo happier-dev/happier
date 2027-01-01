@@ -1,11 +1,15 @@
-import { readClaudeOauthCredentialOrganizationId } from '@happier-dev/plugin-sdk/connected-accounts';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import {
+  ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  readClaudeOauthCredentialOrganizationId,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import { readClaudeNativeAccountIdentity, reconcileClaudeNativeAccountConfig } from '../native/accountIdentity.js';
 import type {
     OauthCredentialRecord,
     TokenCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { parseCredentialRecord } from '@happier-dev/plugin-sdk/connected-accounts';
-import { projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
+import { buildUsageLimitIssueFingerprint, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import type {
   AgentConnectedAccountNativeAuthCodecV1,
   AgentConnectedAccountRuntimeAuthAdapterResultV1,
@@ -52,6 +56,7 @@ export type ClaudeConnectedServiceRuntimeFailureKind =
 
 export const CLAUDE_AUTHENTICATION_FAILED_CODE = 'claude_authentication_failed';
 const CLAUDE_MACHINE_SIGN_IN_CODE = 'provider_endpoint_auth_required';
+const CLAUDE_ANTHROPIC_CONNECTED_SERVICE_ID = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
 
 export function isClaudeNativeAssistantApiError(record: Readonly<Record<string, unknown>>): boolean {
   return record.type === 'assistant' && (record.isApiErrorMessage === true || record.is_api_error_message === true);
@@ -74,6 +79,7 @@ export type ClaudeConnectedServiceRuntimeFailureClassification = Readonly<{
   groupId: string | null;
   groupGeneration?: number | null;
   expectedCredentialRevision?: string | null;
+  runtimeIssueFingerprint?: string;
   sourceProviderAccountId?: string | null;
   sourceProviderOrganizationId?: string | null;
   providerReportedOrganizationId?: string | null;
@@ -353,11 +359,12 @@ export function classifyClaudeConnectedServiceRuntimeAuthFailure(
     ?? mapClaudeProviderFailureToUsageDetails(input.error);
   if (!details) {
     const issue = readRecord(input.error);
-    if (issue?.source === 'auth_error' && issue.code === CLAUDE_AUTHENTICATION_FAILED_CODE) return null;
+    const projectedClaudeAuthenticationFailure = issue?.source === 'auth_error' && issue.code === CLAUDE_AUTHENTICATION_FAILED_CODE;
+    if (projectedClaudeAuthenticationFailure && input.serviceId !== CLAUDE_ANTHROPIC_CONNECTED_SERVICE_ID) return null;
     const projectedMachineSignIn = issue?.source === 'auth_error' && issue.code === CLAUDE_MACHINE_SIGN_IN_CODE;
-    const decision = projectedMachineSignIn ? undefined : readClaudeSignInFailure(input.error);
+    const decision = projectedMachineSignIn || projectedClaudeAuthenticationFailure ? undefined : readClaudeSignInFailure(input.error);
     const organizationRejectsOAuth = decision?.failureCause.failureReason === 'plan';
-    const signInFailed = projectedMachineSignIn || decision?.source === 'auth_error';
+    const signInFailed = projectedMachineSignIn || projectedClaudeAuthenticationFailure || decision?.source === 'auth_error';
     if (!organizationRejectsOAuth && !signInFailed) {
       return classifyGenericRuntimeAuthFailure(input);
     }
@@ -400,6 +407,25 @@ export function classifyClaudeConnectedServiceRuntimeAuthFailure(
     planType: details.planType ?? null,
     rateLimits: details,
     source: 'structured_provider_error',
+  };
+}
+
+export function classifyClaudeSubscriptionRefusal(input: Readonly<{
+  error: Pick<ClaudeSessionRuntimeIssue, 'code' | 'source'>;
+  selection: unknown;
+  occurredAt: number | null;
+  agentTurnId?: string;
+}>): ClaudeConnectedServiceRuntimeFailureClassification | null {
+  const classification = classifyClaudeConnectedServiceRuntimeAuthFailure({
+    ...readSelectionIds(input.selection), error: input.error,
+  });
+  if (!classification || classification.kind !== 'auth_expired' || input.occurredAt === null) return classification;
+  return {
+    ...classification,
+    runtimeIssueFingerprint: buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', agentId: 'claude',
+      ...input.error, occurredAt: input.occurredAt, ...(input.agentTurnId ? { agentTurnId: input.agentTurnId } : {}),
+    }),
   };
 }
 

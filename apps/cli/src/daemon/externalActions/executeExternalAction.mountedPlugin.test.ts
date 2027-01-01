@@ -1,4 +1,5 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -48,7 +49,7 @@ import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -148,7 +149,7 @@ describe('external Action mounted plugin admission', () => {
       machineId: 'machine-1', currentServerId: 'server-1',
       resolveAccountId: async () => 'account-1', resolveInstallationId: () => 'installation-1',
       verifyExecutionAuthorization: async () => true, resolveTarget: async () => target,
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(45)).secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(45)).secretKey,
       executor,
       acquirePluginRuntimeRegistryLease: async () => {
         const lease = fixture.controller.tryAcquireRuntimeRegistry();
@@ -208,7 +209,7 @@ describe('external Action mounted plugin admission', () => {
       throw new Error(`Unexpected Home read: ${new URL(url).pathname}`);
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     let revision = 0;
     let producerInvalidate: ((operands: unknown) => void) | undefined;
     let producerReads = 0;
@@ -286,7 +287,7 @@ describe('external Action mounted plugin admission', () => {
       } },
       selectedActionInputDigest: computePluginUiSelectedActionInputDigestV1(selection),
     };
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(43));
     const authentication = { kind: 'account' as const, tokenEpoch: 0 };
     // The executor boundary runs the same selection and opaque-handle validators
     // as the target Action, backed by the published runtime's current declarations.
@@ -517,11 +518,11 @@ describe('external Action mounted plugin admission', () => {
   });
   it('lists Channels targets through the real conversation executor and locally signed publisher, refusing missing publisher and stale custody', async () => {
     const { fixture, invocation } = await bundledMountedFixture('happier.channels', 'session-conversations');
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(43));
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue({
       version: 1, installationId: 'local-installation', createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'),
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(key.secretKey).toString('base64url'),
     });
     const list = { items: [{ automationId: 'automation-1', label: 'Conversation target',
@@ -579,8 +580,8 @@ describe('external Action mounted plugin admission', () => {
       bodySha256Base64Url: createHash('sha256').update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url'),
     });
     expect(url.endsWith(proof.path)).toBe(true);
-    expect(tweetnacl.sign.detached.verify(createPluginInstallationManifestPublisherSigningInputV1({ proof: signedProof }),
-      Buffer.from(signatureBase64Url, 'base64url'), key.publicKey)).toBe(true);
+    expect(verifyMachineInstallationStatement(createPluginInstallationManifestPublisherSigningInputV1({ proof: signedProof }),
+      signatureBase64Url, key.publicKey)).toBe(true);
     vi.mocked(axios.post).mockClear();
     const { materializationRef: _materialization, ...sourceOnlyBinding } = invocation.mountedBinding;
     expect(await run({ kind: 'mountedPluginSurface', mountedBinding: sourceOnlyBinding })).toMatchObject({
@@ -600,7 +601,7 @@ describe('external Action mounted plugin admission', () => {
   it('creates a signed Inspector reload approval refused once its plugin is no longer installed, without retaining an occurrence', async () => {
     const { fixture, invocation } = await bundledMountedFixture('happier.inspector', 'inspector-app');
     const { materializationRef: _materialization, ...sourceOnlyBinding } = invocation.mountedBinding;
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authentication = { kind: 'account' as const, tokenEpoch: 0 };
     const envelope = { v: 1 as const, requestId: 'inspector-reload', target,
@@ -677,7 +678,7 @@ describe('external Action mounted plugin admission', () => {
 
   it('does not upgrade a signed terminal principal through a mounted plugin claim', async () => {
     const { fixture, invocation } = await mountedFixture();
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(44));
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
     const envelope = { v: 1 as const, requestId: 'terminal-claim', target,
@@ -706,7 +707,7 @@ describe('external Action mounted plugin admission', () => {
 
   it('derives a Session plugin child’s caller only from the Home-bound child of its signed root', async () => {
     const { fixture, invocation } = await mountedFixture();
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(45));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(45));
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
     const sessionActionOrigin = { v: 1 as const, caller: { kind: 'session' as const, sessionId: 'requester-session',

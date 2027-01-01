@@ -448,7 +448,7 @@ describe('oauth/[provider] return (keyless)', () => {
             expect(readPresentationNotice()).toMatchObject({
                 key: 'oauth-return',
                 severity: 'info',
-                message: t('errors.oauthCancelled'),
+                message: t('settingsAccount.accountServiceOAuth.cancelledOrRefused'),
             });
         });
     });
@@ -749,6 +749,12 @@ describe('oauth/[provider] return (keyless)', () => {
             status: 503,
             error: 'team_authentication_unavailable',
             title: t('teams.entry.accessRemovedTitle'),
+        },
+        {
+            name: 'a Team without a free place',
+            status: 409,
+            error: 'team_seats_required',
+            title: t('teams.seats.joinCapacity'),
         },
     ])('presents $name in Team terms and keeps the Team destination', async ({ status, error, title }) => {
         clearPendingExternalAuthMock.mockClear();

@@ -6,7 +6,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/co
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Schema, SessionLentAccountsResponseV1Schema, SessionSecretGrantResultV1Schema, sessionConnectedAccountPickProofRequestV1, type MachineSessionSecretGrantContentV1, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
@@ -82,6 +82,11 @@ async function readOwnSecretsNow(account: LazyActionAccountContext, resourceIds:
 
 type ReportedLentAccount = Readonly<{ machineId: string; ref: QualifiedConnectedAccountRef }>;
 
+function ownMachineRequired(): ActionExecuteFailure {
+    return { ok: false, errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
+        error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false };
+}
+
 async function renew(account: LazyActionAccountContext, session: LentSession, signal?: AbortSignal,
     reported?: ReportedLentAccount, picked?: ReportedLentAccount): Promise<ActionExecuteFailure | undefined> {
     const { sessionId } = session;
@@ -154,7 +159,8 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 crypto.sessionDataKey.fill(0);
                 return null;
             }
-            return { installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
+            return { installationMlDsa65Pk: recipient.expected.installationMlDsa65Pk,
+                installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
         };
         const encrypted = sent && await readEncryptedSessionRecipient();
         if (encrypted === null) return unavailable;
@@ -164,15 +170,58 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
             sealMachineSessionSecretGrantV1({ sessionCipher: encrypted?.sessionCipher ?? null, issuer: { homeId, accountId }, content,
                 subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential },
                 installationXWingPublicKey, randomBytes: getRandomBytes });
-        const grants = [];
-        if (accounts.length > 0) for (const { account: lentAccount, result } of await lendConnectedAccountsInContext(account, accounts, signal, custodianAccountId === accountId)) {
-            if (!result.ok && result.code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return { ok: false, errorCode: result.code,
-                error: t('session.startFailure.cause.connected_account_own_machine_required'), effectAttempted: false };
-            if (!result.ok) continue;
-            const grant = await seal({ kind: 'connectedService', ...lentAccount }, result.content);
-            const proofs = needsWorkProof || laterLoans.some(ref => sameQualifiedConnectedAccountRef(ref, lentAccount))
+        const grants: Awaited<ReturnType<typeof seal>>[] = [];
+        const addConnectedGrant = async (ref: QualifiedConnectedAccountRef, content: MachineSessionSecretGrantContentV1) => {
+            const grant = await seal({ kind: 'connectedService', ...ref }, content);
+            const proofs = needsWorkProof || laterLoans.some(loan => sameQualifiedConnectedAccountRef(loan, ref))
                 ? createScopedWorkProofsV1(proofRequest(grant), workKeys) : undefined;
             grants.push(proofs ? { ...grant, scopedWorkProofs: proofs } : grant);
+        };
+        let direct = accounts;
+        if (accounts.length > 0) {
+            const { readCurrentActionMachine, readActionMachineAtHome } = await import('@/sync/api/externalActionAccountTransport');
+            const { inspectUiDeploymentBrokerProfileCustody, readUiRentedSessionSignIns } = await import('./connectedAccountBroker');
+            const current = readCurrentActionMachine(account, machineId);
+            const machine = current?.installationId === installationId ? current
+                : inspectUiDeploymentBrokerProfileCustody(serverId, account).kind !== 'none'
+                    ? (await readActionMachineAtHome(account, machineId, signal)).row : null;
+            const rental = machine?.installationId === installationId ? machine.managedMachineRef : null;
+            if (rental?.homeId === homeId) {
+                try {
+                    const kept = await readUiRentedSessionSignIns(account, accounts, {
+                        kind: 'rental-session-sign-in', managedId: rental.managedId, machineId, installationId, sessionId,
+                        installationMlDsa65Pk: encrypted?.installationMlDsa65Pk ?? installation.installationMlDsa65PublicKey,
+                        installationXWingPk: encrypted?.installationXWingPk ?? installation.installationXWingPublicKey,
+                    }, undefined, signal);
+                    for (const { account: ref, authenticationModeId, credentialRevision, packet } of kept.brokerSignIns) {
+                        await addConnectedGrant(ref, { kind: 'brokerConnectedService', authenticationModeId, credentialRevision, packet });
+                    }
+                    direct = kept.direct;
+                } catch (error) {
+                    throwIfAborted(signal);
+                    account.assertCurrent();
+                    const refusal = parseActionExecuteFailure(error);
+                    if (!refusal) throw error;
+                    if (refusal.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return ownMachineRequired();
+                    if (refusal.errorCode === 'broker_credential_withdrawn' || refusal.errorCode === 'reconnect_required') {
+                        return { ...refusal, effectAttempted: false,
+                            error: t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'),
+                            failureCause: refusal.failureCause ?? { phase: 'session.connected_account.renewal', errorClass: 'Error',
+                                errorCode: refusal.errorCode, httpStatus: null } };
+                    }
+                    if (picked) return refusal;
+                    direct = [];
+                }
+            }
+        }
+        if (direct.length > 0) for (const { account: lentAccount, content } of await lendConnectedAccountsInContext(account, direct, signal, custodianAccountId === accountId)) {
+            if ('refusal' in content) {
+                if (content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
+                    return { ...ownMachineRequired(), details: { accountName: content.label } };
+                }
+            } else {
+                await addConnectedGrant(lentAccount, content);
+            }
         }
         for (const { value, ...secret } of secrets) grants.push(await seal({ kind: 'savedSecret', ...secret }, { kind: 'savedSecret', value }));
         if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));

@@ -4,12 +4,16 @@ import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { loadSessionManagerEligibility } from '@/sync/ops/relations/sessionManagerEligibility';
 import { t } from '@/text';
 
-import { resolvePutUnderEligibility } from './putUnderCandidates';
-import { selectSessionRelationRecords } from './reportSubtree';
+import { resolvePutUnderEligibility, type PutUnderReason } from './putUnderCandidates';
+import { readSessionRelationRecord } from './reportSubtree';
 import { describeManagerRefusal, isManagerRefusal } from './putUnderPresentation';
 export { describeManagerRefusal } from './putUnderPresentation';
 
-export type PutSessionUnderLeadResult = 'applied' | 'not-eligible' | 'refused' | 'unknown';
+export type PutSessionUnderLeadResult = 'applied' | 'canceled' | 'not-eligible' | 'refused' | 'unknown';
+export type PutSessionUnderLeadRefusal =
+    | Readonly<{ kind: 'eligibility'; reason: PutUnderReason }>
+    | Readonly<{ kind: 'manager'; code: string }>
+    | Readonly<{ kind: 'unknown'; code?: string }>;
 
 /**
  * The Sessions-list drop "put this Session under that one" (R-03). Re-checks the drop against the
@@ -23,19 +27,39 @@ export async function putSessionUnderLead(input: Readonly<{
     managerSessionId: string;
     signal?: AbortSignal;
     accountId?: string;
+    isStillSelected?: () => boolean;
+    unmanagedOnly?: true;
+    onRefusal?: (refusal: PutSessionUnderLeadRefusal) => void;
 }>): Promise<PutSessionUnderLeadResult> {
-    const initialState = getStorage().getState();
-    const initialSessions = selectSessionRelationRecords(initialState.sessions, input.serverId, initialState.sessionListRowsByServerId);
-    if (!input.serverId || !initialSessions[input.sessionId] || !initialSessions[input.managerSessionId]) return 'not-eligible';
+    const readPair = () => {
+        const { sessions, sessionListRowsByServerId } = getStorage().getState();
+        return {
+            [input.sessionId]: readSessionRelationRecord(sessions, input.sessionId, input.serverId, sessionListRowsByServerId),
+            [input.managerSessionId]: readSessionRelationRecord(sessions, input.managerSessionId, input.serverId, sessionListRowsByServerId),
+        };
+    };
+    const initial = readPair();
+    if (input.isStillSelected?.() === false) return 'not-eligible';
+    if (!input.serverId || !initial[input.sessionId] || !initial[input.managerSessionId]) {
+        input.onRefusal?.({ kind: 'eligibility', reason: 'unavailable' });
+        return 'not-eligible';
+    }
     const facts = await loadSessionManagerEligibility({
-        serverId: input.serverId, sessionId: input.sessionId, candidateSessionIds: [input.managerSessionId], signal: input.signal,
+        serverId: input.serverId, sessionId: input.sessionId, candidateSessionIds: [input.managerSessionId], accountId: input.accountId, signal: input.signal,
     });
-    const state = getStorage().getState();
-    const sessions = selectSessionRelationRecords(state.sessions, input.serverId, state.sessionListRowsByServerId);
-    const eligibility = resolvePutUnderEligibility(sessions, input.sessionId, input.managerSessionId, facts, {
+    if (input.isStillSelected?.() === false) {
+        facts?.dispose();
+        return 'not-eligible';
+    }
+    const eligibility = resolvePutUnderEligibility(readPair(), input.sessionId, input.managerSessionId, facts, {
         serverId: input.serverId, ...(input.accountId ? { accountId: input.accountId } : {}),
     });
     if (!eligibility.allowed) {
+        facts?.dispose();
+        input.onRefusal?.({ kind: 'eligibility', reason: eligibility.reason });
+        return 'not-eligible';
+    }
+    if (input.unmanagedOnly && eligibility.expectedManagerSessionId !== null) {
         facts?.dispose();
         return 'not-eligible';
     }
@@ -56,8 +80,13 @@ export async function putSessionUnderLead(input: Readonly<{
     } finally {
         facts?.dispose();
     }
+    if (errorCode === 'approval_canceled') return 'canceled';
     // A lost response or malformed/transport failure cannot prove that no edge was written.
-    if (!isManagerRefusal(errorCode)) return 'unknown';
-    Modal.alert(t('sessionWork.putUnder.title'), describeManagerRefusal(errorCode));
+    if (errorCode === undefined || !isManagerRefusal(errorCode)) {
+        input.onRefusal?.({ kind: 'unknown', ...(errorCode === undefined ? {} : { code: errorCode }) });
+        return 'unknown';
+    }
+    if (input.onRefusal) input.onRefusal({ kind: 'manager', code: errorCode });
+    else Modal.alert(t('sessionWork.putUnder.title'), describeManagerRefusal(errorCode));
     return 'refused';
 }

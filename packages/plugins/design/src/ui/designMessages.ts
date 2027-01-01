@@ -1,9 +1,14 @@
-import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionApprovalRequestCreatedResult, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readSessionComposerMessageAdmission, SessionInputHandoffResultV1Schema, type SessionInputHandoffResultV1, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { presentActionFailure, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { say } from './designText.js';
+
+const DESIGN_BUILD_RECORD_KIND = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: 'design-build' });
+
+export const designBuildRecord = (artifactId: string) => ({ kind: DESIGN_BUILD_RECORD_KIND, id: artifactId });
 
 /** What a browser says when a request never reached the Home. It isn't words for a person. */
 const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed|fetch failed|Network request failed|NetworkError when attempting to fetch resource)\.?$/u;
@@ -16,10 +21,12 @@ function isUnreachableAccountStorage(cause: PluginError): boolean {
     return cause.code === 'plugin_account_storage_unavailable' && cause.data.retryable === true;
 }
 
+const MACHINE_NOT_REACHED = new Set<unknown>(['machine_offline', 'machine_unreachable']);
+
 /** The repository action preserves the Machine's reason when its source becomes unavailable. */
 export function isDesignCheckoutOffline(cause: unknown): boolean {
-    return isPluginError(cause) && (cause.code === 'machine_offline'
-        || (cause.code === 'source_unavailable' && cause.data.failureCause?.errorCode === 'machine_offline'));
+    return isPluginError(cause) && MACHINE_NOT_REACHED.has(
+        cause.code === 'source_unavailable' ? cause.data.failureCause?.errorCode : cause.code);
 }
 
 export function designCheckoutOfflineMessage(machineName?: string): string {
@@ -109,15 +116,20 @@ export async function refusalText(error: unknown, fallback: string) {
     return words ?? errorMessage(error, fallback);
 }
 
+export function designBuildPictureFailureText(error: unknown) {
+    return refusalText(error, say('plugins.design.built.pictureNotAdded', 'The picture couldn’t be added.'));
+}
+
 export function isDesignCommentOutcomeUnknown(error: unknown) {
     return isPluginError(error) && isActionOutcomeUnknownErrorCodeV1(error.code);
 }
 
-/** Why a step failed: the host's words for a refused Action, else the step's own sentence. */
+/** Why a step failed: the host's words for a refused Action, else the step's own sentence. `button` posts the comment again. */
 export async function failureText(error: unknown, fallback: string, presentFailure: PresentDesignFailure | undefined,
-    signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply') {
+    signal: AbortSignal, itemComment?: 'comment' | 'pinnedCreate' | 'plainReply',
+    button = say('plugins.design.ui.postComment', 'Post comment')) {
     if (itemComment && isDesignCommentOutcomeUnknown(error)) {
-        return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press Send again. Your message won’t be posted twice.');
+        return say('plugins.design.ui.commentPostingNotConfirmed', 'Posting wasn’t confirmed. Press “{button}” again. Your message won’t be posted twice.', { button });
     }
     if (itemComment && isPluginError(error) && error.code === 'discussion_encryption_mode_mismatch'
         && error.data.failureCause?.httpStatus === 400) {
@@ -192,8 +204,9 @@ export function readDesignHandoff(result: unknown): DesignHandoff {
 }
 
 function refusedDesignHandoff(failure: HandoffFailure): DesignHandoff {
-    const outcome = failure.errorCode === 'attachment_too_large'
-        ? say('plugins.design.ui.theMarkedImageExceedsYour', 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.')
+    const outcome = isActionOutcomeUnknownErrorCodeV1(failure.errorCode)
+        ? say('plugins.design.ui.deliveryCouldNotBeConfirmed', 'Delivery could not be confirmed. Check your Session before retrying.')
+        : failure.errorCode === 'attachment_too_large' ? say('plugins.design.ui.theMarkedImageExceedsYour', 'The marked image exceeds your attachment size limit. Draw a smaller area and try again.')
         : failure.errorCode === 'approval_rejected' ? say('plugins.design.ui.approvalWasDeclined', 'Approval was declined.')
         : failure.errorCode === 'approval_canceled' ? say('plugins.design.ui.theApprovalRequestWasCanceled', 'The approval request was canceled.')
         : readableDesignMessage(failure.error) ?? say('plugins.design.ui.theRequestCouldNotBe', 'The request could not be sent.');
@@ -202,7 +215,8 @@ function refusedDesignHandoff(failure: HandoffFailure): DesignHandoff {
 
 /** Keep the owner's refusal alongside its mounted presentation. */
 export async function presentDesignHandoff(host: FailureHost | undefined, handoff: DesignHandoff, signal: AbortSignal): Promise<DesignHandoff> {
-    if (!host || !handoff.failure || handoff.failure.errorCode === 'attachment_too_large') return handoff;
+    if (!host || !handoff.failure || handoff.failure.errorCode === 'attachment_too_large'
+        || isActionOutcomeUnknownErrorCodeV1(handoff.failure.errorCode)) return handoff;
     const words = await designActionFailureWords(host, handoff.failure, signal).catch(() => undefined);
     return words ? { ...handoff, outcome: words } : handoff;
 }
@@ -218,10 +232,10 @@ export async function presentDesignMarkupFailure(host: FailureHost | undefined, 
         ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }),
         ...(error.data.effectAttempted === undefined ? {} : { effectAttempted: error.data.effectAttempted }),
     };
-    const words = host ? await designActionFailureWords(host, error, signal).catch(() => undefined) : undefined;
     const handoff = refusedDesignHandoff(failure);
-    return failure.errorCode === 'attachment_too_large' ? handoff
-        : { ...handoff, outcome: words ?? await failureText(error, fallback, presentFailure, signal) };
+    if (failure.errorCode === 'attachment_too_large' || isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return handoff;
+    const words = host ? await designActionFailureWords(host, error, signal).catch(() => undefined) : undefined;
+    return { ...handoff, outcome: words ?? await failureText(error, fallback, presentFailure, signal) };
 }
 
 export type DesignMarkupApprovalObservation = Readonly<{ settled: boolean; handoff: DesignHandoff }>;
@@ -233,14 +247,19 @@ export function designMarkupApprovalInbox(outcome?: string): string {
         ? `${outcome} ${DESIGN_MARKUP_APPROVAL_INBOX}` : DESIGN_MARKUP_APPROVAL_INBOX;
 }
 
-export function readDesignMarkupApproval(observation: unknown): DesignMarkupApprovalObservation {
+export function readDesignHandoffApproval(
+    observation: unknown, childSendSession?: ActionSessionAddressV1,
+): DesignMarkupApprovalObservation {
     if (typeof observation !== 'object' || observation === null || !('settled' in observation)
         || typeof observation.settled !== 'boolean' || !('result' in observation)) {
         return { settled: false, handoff: { delivered: false, outcome: DESIGN_MARKUP_APPROVAL_INBOX } };
     }
     const { settled, result } = observation;
     if (typeof result === 'object' && result !== null && 'ok' in result && result.ok === true && 'result' in result) {
-        return { settled, handoff: readDesignHandoff(result.result) };
+        const handoff = childSendSession
+            ? { kind: 'sendResult', session: childSendSession, result: result.result }
+            : result.result;
+        return { settled, handoff: readDesignHandoff(handoff) };
     }
     return { settled, handoff: readDesignHandoff({ kind: 'failed', phase: 'compose', failure: result }) };
 }

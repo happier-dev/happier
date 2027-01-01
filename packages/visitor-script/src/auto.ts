@@ -1,11 +1,16 @@
-import { createAnalyticsClient, type AnalyticsClient } from '@happier-dev/analytics';
+import { createAnalyticsClient, type AnalyticsClient, type AnalyticsVersionContext } from '@happier-dev/analytics';
 import { initBrowserPageVersions } from './pageVersions.js';
 
 export { createPageEditLoader, type PageEditResult, type PageEditSelection } from './pageEdits.js';
 
+type InstalledAnalyticsClient = AnalyticsClient & Readonly<{
+  /** Copy into an app request so its server can attribute a confirmed event. */
+  readVersionContext(): readonly AnalyticsVersionContext[] | undefined;
+}>;
+
 declare global {
   interface Window {
-    happierAnalytics?: AnalyticsClient;
+    happierAnalytics?: InstalledAnalyticsClient;
   }
 }
 
@@ -39,7 +44,7 @@ export function deriveEventsUrl(scriptSrc: string): string | undefined {
  * Captures initial `$pageview` (with UTM attribution and referrer host), tracks SPA `pushState`/`replaceState`/`popstate`
  * navigations and Back/Forward cache restores without repeating entry attribution, and reports final Web Vitals RUM.
  */
-export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): AnalyticsClient | undefined {
+export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): InstalledAnalyticsClient | undefined {
   try {
     const script = scriptEl ?? (typeof document !== 'undefined' ? (document.currentScript as HTMLScriptElement | null) : null);
     const key = script?.getAttribute('data-key')?.trim();
@@ -126,7 +131,15 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
     }
 
     disposeInstalledTag = dispose;
-    const browserClient: AnalyticsClient | undefined = client ? { ...client, dispose } : undefined;
+    const browserClient: InstalledAnalyticsClient | undefined = client ? {
+      ...client,
+      dispose,
+      readVersionContext() {
+        if (!client.isTrackingAllowed()) return undefined;
+        const context = pageVersions?.readVersionContext();
+        return context?.length ? context.map(entry => ({ ...entry })) : undefined;
+      },
+    } : undefined;
     if (typeof window !== 'undefined') window.happierAnalytics = browserClient;
     onRouteChange();
     return browserClient;

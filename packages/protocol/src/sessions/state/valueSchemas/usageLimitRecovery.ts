@@ -2,7 +2,7 @@ import { SessionIdSchema } from '../../idsV1.js';
 import { asProtocolZod } from '../../../plugins/actions/internalProtocolZodAdapter.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../../json/storedReadSchema.js';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '../../control/runtimeIssueV1.js';
 
 import {
@@ -39,10 +39,10 @@ export const SessionUsageLimitWaitV1Schema = lazyZodSchema(() => z.discriminated
 ]));
 export type SessionUsageLimitWaitV1 = z.infer<typeof SessionUsageLimitWaitV1Schema>;
 
-export const SessionUsageLimitWaitPageV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionUsageLimitWaitPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   waits: z.array(SessionUsageLimitWaitV1Schema),
   nextCursor: z.nullable(asProtocolZod(SessionIdSchema)),
-}));
+})));
 
 export const SESSION_USAGE_LIMIT_RECOVERY_STATE_FIELD_ID = 'runtime.usageLimitRecovery' as const;
 export const SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY = 'sessionUsageLimitRecoveryV1' as const;
@@ -208,7 +208,14 @@ export function buildUsageLimitIssueFingerprint(issue: SessionRuntimeIssueV1, fa
     String(issue.occurredAt), String(issue.usageLimit?.resetAtMs ?? 'no-reset')].join(':');
 }
 
-/** Remove the clock from a failure fingerprint. Legacy opaque IDs retain exact identity. */
+const undatedUsageLimitIssueFingerprintPrefix = 'undated:' as const;
+
+/** A display clock identifies the issue to wait controls without establishing refusal freshness. */
+export function buildUndatedUsageLimitIssueFingerprint(issue: SessionRuntimeIssueV1): string {
+  return undatedUsageLimitIssueFingerprintPrefix + buildUsageLimitIssueFingerprint(issue);
+}
+
+/** Remove reset time from a dated failure fingerprint. Opaque IDs retain exact identity. */
 export function readUsageLimitIssueFailureIdentity(fingerprint: string): string {
   if (!/^usage-limit:.+:.+:[0-9]+:(?:[0-9]+|no-reset)$/.test(fingerprint)) return fingerprint;
   return fingerprint.slice(0, fingerprint.lastIndexOf(':'));
@@ -226,10 +233,13 @@ export function isSessionUsageLimitRecoveryForIssue(
   recovery: Pick<SessionUsageLimitRecoveryV1, 'issueFingerprint'>,
   fallbackAgentId?: string,
 ): boolean {
-  return sameUsageLimitIssueFingerprint(recovery.issueFingerprint, buildUsageLimitIssueFingerprint(issue, fallbackAgentId))
+  const fingerprint = recovery.issueFingerprint.startsWith(undatedUsageLimitIssueFingerprintPrefix)
+    ? recovery.issueFingerprint.slice(undatedUsageLimitIssueFingerprintPrefix.length)
+    : recovery.issueFingerprint;
+  return sameUsageLimitIssueFingerprint(fingerprint, buildUsageLimitIssueFingerprint(issue, fallbackAgentId))
     // 0.2 used this sentinel when the issue carried no provider identity. The issue ingress
     // already translates provider/providerTurnId; this preserves only the absent-id spelling.
-    || (!issue.agentId && sameUsageLimitIssueFingerprint(recovery.issueFingerprint, buildUsageLimitIssueFingerprint(issue, 'unknown-provider')));
+    || (!issue.agentId && sameUsageLimitIssueFingerprint(fingerprint, buildUsageLimitIssueFingerprint(issue, 'unknown-provider')));
 }
 
 /** A different observed failure cannot inherit an earlier recovery's authority. */

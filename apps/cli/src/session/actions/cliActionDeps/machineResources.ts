@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { UsageSourceActionRequest } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { readMachineDeploymentReferencesV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -17,7 +18,7 @@ import { resolveMachineAgentIsolationOperationTimeoutMs } from '@happier-dev/pro
 import { MACHINE_STORAGE_ACTION_INPUT_SCHEMAS, MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/storage';
 import { MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS, MACHINE_PROCESSES_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineProcesses';
 import { listMachineVitalsSummariesV1, readMachineVitalsMonitoringModeV1, readMachineVitalsResourcesProjectionV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -235,7 +236,7 @@ export function createCliMachineResourceActionDeps(
             ...(signal ? { signal } : {}), ...options }) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         if (failure.success) return failure.data;
-        const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+        const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
         if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
         const output = MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(raw);
         return output.success ? output.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
@@ -278,7 +279,7 @@ export function createCliMachineResourceActionDeps(
             ...(signal ? { signal } : {}), ...options }) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         if (failure.success) return failure.data;
-        const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+        const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
         if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
         const output = MACHINE_PROCESSES_ACTION_OUTPUT_SCHEMAS[actionId].safeParse(raw);
         return output.success ? output.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
@@ -507,7 +508,7 @@ export function createCliMachineResourceActionDeps(
             ...(signal ? { signal } : {}), ...options }) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         if (failure.success) return failure.data;
-        const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(raw);
+        const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(raw);
         if (deferred.success && deferred.data.actionId === actionId) return deferred.data;
         const output = MACHINE_REACHABILITY_ACTION_OUTPUT_SCHEMAS_V1[actionId].safeParse(raw);
         return output.success ? output.data : { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };

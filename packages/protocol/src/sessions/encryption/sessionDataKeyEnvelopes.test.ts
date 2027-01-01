@@ -364,10 +364,10 @@ describe('PatchSessionDataKeyEnvelopesV1', () => {
     expect(PatchSessionDataKeyEnvelopesResultV1Schema.parse({ appliedCount: 0 }))
       .toEqual({ appliedCount: 0 });
     expect(PatchSessionDataKeyEnvelopesResultV1Schema.safeParse({ appliedCount: -1 }).success).toBe(false);
-    expect(PatchSessionDataKeyEnvelopesResultV1Schema.safeParse({
+    expect(PatchSessionDataKeyEnvelopesResultV1Schema.parse({
       appliedCount: 1,
       results: [{ recipientAccountId: 'account-1', applied: true }],
-    }).success).toBe(false);
+    })).toEqual({ appliedCount: 1 });
   });
 });
 

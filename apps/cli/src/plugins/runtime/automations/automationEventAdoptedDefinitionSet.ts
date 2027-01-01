@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
@@ -23,6 +24,14 @@ import {
 } from './automationAccountCurrentness';
 import { readCurrentPluginWebhookInvocationReferenceV1 } from '../webhooks/pluginWebhookInvocationReference';
 import type { createAutomationTriggerInstallationEvidenceWriter } from './automationTriggerInstallationEvidence';
+
+const automationEventStoredDefinitionsAnswer = answerReader(AutomationEventStoredDefinitionsReadResultV1Schema);
+
+export function safeReadAutomationEventStoredDefinitionsV1(
+  value: unknown,
+): ReturnType<typeof AutomationEventStoredDefinitionsReadResultV1Schema.safeParse> {
+  return automationEventStoredDefinitionsAnswer.safeParse(value);
+}
 
 /** HTTP transport marks the parsed object without extending the strict JSON result. */
 export const automationEventWorkflowSubjectIndexSupport = Symbol('automationEventWorkflowSubjectIndexSupport');
@@ -630,7 +639,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     let encryption: AdmittedAutomationAccountEncryptionV1 | null;
     try {
       encryption = await resolve(signal);
-    } catch {
+    } catch (cause) {
+      // Admission preparation can distinguish a failed fresh read before dispatch.
+      if (resolve !== params.resolveAccountEncryption) throw cause;
       return null;
     }
     if (encryption === null || !isOccurrenceCurrent(signal)) return null;
@@ -770,7 +781,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           && automationEventWorkflowSubjectIndexSupport in raw;
         supportsMissedIssueEvidence = typeof raw === 'object' && raw !== null
           && automationEventMissedIssueEvidenceSupport in raw;
-        const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(raw);
+        const parsed = safeReadAutomationEventStoredDefinitionsV1(raw);
         if (!parsed.success) return { kind: 'discarded', reason: 'invalidPage' };
         result = parsed.data;
       } catch (error) {
@@ -969,7 +980,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   }>): Promise<'current' | 'refresh' | 'unavailable'> {
     let result: AutomationEventStoredDefinitionsReadResultV1;
     try {
-      const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(
+      const parsed = safeReadAutomationEventStoredDefinitionsV1(
         await params.readStoredDefinitions({
           caller: params.caller,
           input: listInput({ knownRevision: paramsForValidation.snapshot.revision }),
@@ -1009,7 +1020,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
   > {
     let result: AutomationEventStoredDefinitionsReadResultV1;
     try {
-      const parsed = AutomationEventStoredDefinitionsReadResultV1Schema.safeParse(
+      const parsed = safeReadAutomationEventStoredDefinitionsV1(
         await params.readStoredDefinitions({
           caller: params.caller,
           input: listInput({
@@ -1656,7 +1667,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
           if (!automationSubjectMatchesV1(definition.subject, subjectContexts)) {
             return sealSkipped('subjectMismatch');
           }
-          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload)) {
+          if (!evaluateAutomationEventFilterV1(definition.filter, admissionInput.payload, definition.filterPolicy)) {
             return sealSkipped('filtered');
           }
 

@@ -63,11 +63,9 @@ type AccountChallengeParams = Readonly<{
         requireExistingAccount?: true;
         continuation?: Readonly<{ operation: KeyChallengeContinuationV1; credentialKind: "account" | "terminal" | "account_directory" }>;
         /**
-         * The caller established that this Home may answer on an address other
-         * than the selected one: it already holds credentials for this identity,
-         * or the person confirmed the exact pair of addresses. Absent that, first
-         * contact stays bound to the selected address, which is the only fact the
-         * endpoint issuing this challenge cannot choose for itself.
+         * The caller trusted the issued address because the request went there
+         * directly, it already holds credentials for this identity, or the person
+         * confirmed the exact pair of addresses.
          */
         acceptAlternateOrigin?: true;
 }>;

@@ -265,10 +265,10 @@ export function createEmbed(params: EmbedParams): HappierEmbed {
       };
       const makeProof = async () => {
         if (!params.signChildToken) return undefined;
-        const { secret, statement, permissionPublicKey } = await params.signChildToken({ tokenId: credential.tokenId, grant: childGrant,
+        const { secret, statement, permissionKeyHash } = await params.signChildToken({ tokenId: credential.tokenId, grant: childGrant,
           expiresAt: credential.expiresAt, receivesSessionKeys: false });
         ephemeralSecrets.push(secret);
-        return { secret: await sealToFrame(secret), statement, permissionPublicKey };
+        return { secret: await sealToFrame(secret), statement, permissionKeyHash };
       };
       if (sessionId === undefined) {
         if (accountMode === 'plain') return credential;

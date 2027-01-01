@@ -1,7 +1,9 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createHash } from 'node:crypto';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { logExternalActionCurrentIntentMismatch } from '@/daemon/externalActions/externalActionPhase';
-import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, readPluginActionError,
+  type PluginActionCurrentIntentRequest, type PluginActionPresentUserGateResolved } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { isApprovalPersonReviewedV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readCurrentIntentMismatchFieldV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -55,6 +57,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
   allowedInSession?: ActionApprovalRoutingDecision['allowedInSession'];
   askedForSavedData?: TargetActionApprovalRequestV1['askedForSavedData'];
+  designBuildReview?: TargetActionApprovalRequestV1['designBuildReview'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   artifactApprovalScope?: import('@happier-dev/protocol/actions/actionSettings').ActionArtifactApprovalScopeV1;
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
@@ -126,6 +129,7 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   approvalInputCustody?: 'live_only';
   /** Public description of operands retained by the live target admission. */
   preparedInputDetail?: string;
+  approvalPreparation?: TargetActionApprovalRequestV1['approvalPreparation'];
   action: ResolvedTargetAction;
   /** The person's App this effect runs in, chosen before they are asked. */
   answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
@@ -161,6 +165,8 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     /** How a live yes arrived, with what that person's App opened for it. */
     decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
     approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
+    /** What that person's App finished itself; the handler then doesn't run here. */
+    approvedResult?: import('@happier-dev/protocol/plugins/data/requestPluginDataV1').RequestPluginDataV1['result'];
     /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;
@@ -171,6 +177,11 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
   | Extract<import('@happier-dev/protocol/plugins/actions/invocation').PluginActionCurrentIntentResult, { code: string }>
 >;
 
+export type AdmittedTargetActionIntent = Readonly<{
+  artifactId?: string;
+  approvedBy?: Readonly<{ accountId: string }>;
+  decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+}>;
 type TargetActionHostExecutionResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>
   & Pick<Extract<ActionExecuteResult, { ok: true }>, 'allowedInSession'>;
 
@@ -345,16 +356,19 @@ export function resolvePresentUserGatePolicy(
 export function createTargetActionExecutor(deps: Readonly<{
   resolve: (args: Readonly<{ pluginId: string; localId: string; input: unknown }>) => ResolvedTargetAction | null;
   resolveAuthorizationFacts: (action: ResolvedTargetAction) => TargetActionAuthorizationFacts;
+  resolveBoundActionApproval?: (action: ResolvedTargetAction, binding: PluginInvocationServiceBinding) => Promise<ResolvedTargetAction>;
   resolveHostBinding: (action: ResolvedTargetAction) => Promise<Readonly<{
     action: ResolvedTargetAction;
     serviceBinding: PluginInvocationServiceBinding;
   }> | null>;
-  requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+  requestCurrentIntent?: (request: TargetActionCurrentIntentRequest, binding: PluginInvocationServiceBinding) => Promise<TargetActionCurrentIntentResult>;
   invoke: (action: ResolvedTargetAction, args: Readonly<{ surface: string; sessionId?: string; signal?: AbortSignal;
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
     /** The gate admitted these exact operands as a host-reviewed child. */
     reviewedChild?: true;
-    currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }> }>;
+    currentIntentAdmitted?: AdmittedTargetActionIntent;
+    allowedInSession?: true;
+    authorizeWorkspaceWrite?: () => Promise<void>;
   }>, serviceBinding: PluginInvocationServiceBinding) => Promise<TargetActionExecutionResult>;
   /** Projects failures and, with `purpose: 'result'`, successful values. */
   redactFailureText?: (action: ResolvedTargetAction, value: string, purpose?: 'result') => string;
@@ -385,9 +399,10 @@ export function createTargetActionExecutor(deps: Readonly<{
     replayPlacement?: TargetActionApprovalReplayPlacementV1;
     /** Require consent when the initial policy does not ask. */
     requireCurrentIntent?: true | 'ifUnreviewed';
+    requiresCheckoutWriteApproval?: () => boolean;
     askedForSavedData?: true;
     approvalContext?: ActionExecutorContext;
-    requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+    requestCurrentIntent?: (request: TargetActionCurrentIntentRequest, binding: PluginInvocationServiceBinding) => Promise<TargetActionCurrentIntentResult>;
   }>;
 
   const prepare = async (args: ExecuteArgs): Promise<Readonly<
@@ -396,11 +411,11 @@ export function createTargetActionExecutor(deps: Readonly<{
   >> => {
       let action: ResolvedTargetAction | null = null;
       let approvalArtifactId: string | undefined;
-      let currentIntentAdmitted = false;
+      let currentIntentAdmitted: AdmittedTargetActionIntent | undefined;
       let requestedCurrentIntent = false;
-      let approvedBy: Readonly<{ accountId: string }> | undefined;
       let automationNotices: ActionExecuteResult['automationNotices'];
-      let settleExecution: Extract<TargetActionCurrentIntentResult, { status: 'approved' }>['settleExecution'];
+      type CurrentIntentAnswer = Extract<TargetActionCurrentIntentResult, { status: 'approved' }>;
+      const receipts = new Map<string, NonNullable<CurrentIntentAnswer['settleExecution']>>();
       const operationCredentialUses: ActionOperationCredentialUseV1[] = [];
       let observingCredentialUse = true;
       const recordOperationCredentialUse = (use: ActionOperationCredentialUseV1) => {
@@ -444,7 +459,7 @@ export function createTargetActionExecutor(deps: Readonly<{
           });
         } catch { /* Diagnostics are failure-isolated from authorization and execution. */ }
         observingCredentialUse = false;
-        if (settleExecution && approvalArtifactId && publicResult.status !== 'deferred') {
+        if (receipts.size > 0 && publicResult.status !== 'deferred') {
           // The caller can receive private operands. The approval Artifact
           // gets the result only when those operands were absent.
           const resultIsPrivate = deps.hostConsumesExecutedValue || deps.rawDiagnosticConfidentiality?.paths.length;
@@ -463,9 +478,9 @@ export function createTargetActionExecutor(deps: Readonly<{
             ? { ok: true as const, ...(resultIsPrivate ? {} : { result: publicResult.value }) }
             : projectContributedActionFailure({ ...publicResult, errorCode: publicResult.code, error: publicResult.message });
           try {
-            await settleExecution({ artifactId: approvalArtifactId, execution: {
+            await Promise.all([...receipts].map(([artifactId, settle]) => settle({ artifactId, execution: {
               ...execution, ...(operationCredentialUses.length ? { operationCredentialUses } : {}),
-            } });
+            } })));
           } catch {
             // The effect may have finished before its receipt acknowledgement
             // was lost. Never retry the live operands or claim nonexecution.
@@ -484,10 +499,9 @@ export function createTargetActionExecutor(deps: Readonly<{
         }
         return automationNotices ? { ...publicResult, automationNotices } : publicResult;
       };
-      const gate = createPluginActionPresentUserGate<Readonly<{
-        action: ResolvedTargetAction;
-        serviceBinding: PluginInvocationServiceBinding;
-      }>>({
+      type BoundAction = Readonly<{ action: ResolvedTargetAction; serviceBinding: PluginInvocationServiceBinding }>;
+      let bound: PluginActionPresentUserGateResolved<BoundAction> | undefined;
+      const gate = createPluginActionPresentUserGate<BoundAction>({
         resolve: async () => {
           let resolved: ResolvedTargetAction | null;
           try {
@@ -517,15 +531,21 @@ export function createTargetActionExecutor(deps: Readonly<{
               code: 'plugin_action_selection_unavailable',
             });
           }
-          const boundAction = binding.action;
-          action = boundAction;
-          if (!isCurrentServiceBinding(boundAction, binding.serviceBinding)) {
+          action = binding.action;
+          if (!isCurrentServiceBinding(action, binding.serviceBinding)) {
             return Object.freeze({
               status: 'unavailable' as const,
               code: 'plugin_action_generation_retired',
             });
           }
-          return Object.freeze({
+          let boundAction: ResolvedTargetAction;
+          try {
+            boundAction = await deps.resolveBoundActionApproval?.(action, binding.serviceBinding) ?? action;
+          } catch (error) {
+            return failed('plugin_action_current_intent_unavailable', error);
+          }
+          action = boundAction;
+          bound = Object.freeze({
             status: 'resolved' as const,
             action: Object.freeze({ action: boundAction, serviceBinding: binding.serviceBinding }),
             policy: resolvePresentUserGatePolicy(
@@ -534,44 +554,49 @@ export function createTargetActionExecutor(deps: Readonly<{
             ),
             isCurrent: () => isCurrentServiceBinding(boundAction, binding.serviceBinding),
           });
+          return bound;
         },
-        ...(args.requestCurrentIntent || deps.requestCurrentIntent
-          ? {
-            requestCurrentIntent: async (request) => {
-              requestedCurrentIntent = true;
-              const automaticChecks = args.approvalContext?.actionAutomationAdmission
-                ? createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
-                  args.askedForSavedData === true || (!request.reviewedChild
-                    && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority)))
-                : undefined;
-              const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
-                action: {
-                  ...bindResolvedPolicy(request.action.action),
-                  ...(args.askedForSavedData ? { askedForSavedData: true } : {}),
-                },
-                fingerprint: request.fingerprint,
-                surface: request.surface,
-                invocationSurface: request.invocationSurface,
-                ...(automaticChecks ? { automaticChecks, automationContext: args.approvalContext } : {}),
-                ...(args.replayPlacement === undefined
-                  ? {}
-                  : { replayPlacement: args.replayPlacement }),
-                ...(request.signal === undefined ? {} : { signal: request.signal }),
-              });
-              automationNotices = intent.automationNotices;
-              if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
-                // Automatic checks alone never stand in for the person's approval.
-                currentIntentAdmitted = intent.personReviewed ?? isApprovalPersonReviewedV1({ automaticChecks });
-                approvalArtifactId = intent.artifactId;
-                approvedBy = intent.approvedBy;
-                settleExecution = intent.settleExecution;
-              }
-              return intent;
-            },
-          }
-          : {}),
+        ...(args.requestCurrentIntent || deps.requestCurrentIntent ? { requestCurrentIntent: request => ask(request) } : {}),
       });
-      const admission = await gate.admit({
+      const ask = async (request: PluginActionCurrentIntentRequest<BoundAction>, checkoutWrite = false) => {
+        requestedCurrentIntent = true;
+        const automaticChecks = args.approvalContext?.actionAutomationAdmission
+          ? createApprovalAutomaticChecksV1(args.approvalContext.actionAutomationAdmission.selection,
+            checkoutWrite || request.action.action.deciderRequirement === 'person' || args.askedForSavedData === true || (!request.reviewedChild
+              && pluginActionRequiresPresentUserIntent(request.action.action, invocationSurface, args.input, args.invocationAuthority)))
+          : undefined;
+        const intent = await (args.requestCurrentIntent ?? deps.requestCurrentIntent)!({
+          action: {
+            ...bindResolvedPolicy(request.action.action),
+            ...(checkoutWrite ? { approvalRequiredByActionSettings: true, deciderRequirement: 'person' as const } : {}),
+            ...(args.askedForSavedData ? { askedForSavedData: true } : {}),
+          },
+          fingerprint: request.fingerprint,
+          ...(checkoutWrite ? { approvalInputCustody: 'live_only' as const } : {}),
+          surface: request.surface,
+          invocationSurface: request.invocationSurface,
+          ...(automaticChecks ? { automaticChecks, automationContext: args.approvalContext } : {}),
+          ...(args.replayPlacement === undefined
+            ? {}
+            : { replayPlacement: args.replayPlacement }),
+          ...(request.signal === undefined ? {} : { signal: request.signal }),
+        }, request.action.serviceBinding);
+        automationNotices = intent.automationNotices;
+        if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
+          // Automatic checks alone never stand in for the person's approval.
+          if (intent.personReviewed ?? isApprovalPersonReviewedV1({ automaticChecks })) {
+            currentIntentAdmitted = {
+              ...(intent.approvedBy ? { approvedBy: intent.approvedBy } : {}),
+              ...(intent.artifactId ? { artifactId: intent.artifactId } : {}),
+              ...(intent.decisionAuthorization ? { decisionAuthorization: intent.decisionAuthorization } : {}),
+            };
+          }
+          approvalArtifactId = intent.artifactId;
+          if (intent.artifactId && intent.settleExecution) receipts.set(intent.artifactId, intent.settleExecution);
+        }
+        return intent;
+      };
+      const gateInput = {
         input: args.input,
         surface: args.surface,
         invocationSurface,
@@ -580,7 +605,8 @@ export function createTargetActionExecutor(deps: Readonly<{
         ...(args.signal === undefined ? {} : { signal: args.signal }),
         ...(args.requireCurrentIntent ? { requireCurrentIntent: args.requireCurrentIntent } : {}),
         ...(args.approvalContext ? { reviewedChildContext: args.approvalContext } : {}),
-      });
+      };
+      const admission = await gate.admit(gateInput);
       if (admission.status !== 'admitted') {
         if (admission.status === 'deferred') {
           return Object.freeze({
@@ -595,32 +621,52 @@ export function createTargetActionExecutor(deps: Readonly<{
       }
       const { action: admittedAction, serviceBinding } = admission.action;
       action = admittedAction;
-      if (settleExecution && admission.artifactId !== approvalArtifactId) {
+      if (receipts.size > 0 && admission.artifactId !== approvalArtifactId) {
         return Object.freeze({ kind: 'settled' as const, result: await finish(unavailable('plugin_action_current_intent_mismatch',
           { details: { currentIntentMismatch: { field: 'binding' } } })) });
       }
       approvalArtifactId = admission.artifactId;
+      let checkoutAnswer: Promise<void> | undefined;
+      const authorizeWorkspaceWrite = () => checkoutAnswer ??= (async () => {
+        if (currentIntentAdmitted || admission.reviewedChild || !args.requiresCheckoutWriteApproval?.()) return;
+        const resolved = bound;
+        if (!resolved || !(args.requestCurrentIntent ?? deps.requestCurrentIntent)) {
+          throw new PluginError({ code: 'access_denied', message: 'The checkout write needs approval' });
+        }
+        const checkoutGate = createPluginActionPresentUserGate<BoundAction>({
+          resolve: () => resolved,
+          requestCurrentIntent: request => ask(request, true),
+        });
+        const answer = await checkoutGate.admit({ ...gateInput, requireCurrentIntent: true });
+        if (answer.status === 'admitted' && currentIntentAdmitted) return;
+        if (answer.status === 'failed' || answer.status === 'unavailable') {
+          throw new PluginError({ code: answer.code, message: answer.message ?? answer.code });
+        }
+        throw new PluginError({ code: 'access_denied', message: 'The checkout write needs approval' });
+      })();
       let runPromise: Promise<TargetActionHostExecutionResult> | null = null;
       const run = (): Promise<TargetActionHostExecutionResult> => {
         if (runPromise) return runPromise;
         runPromise = (async () => {
           if (args.signal?.aborted) return await finish(unavailable('plugin_action_aborted'));
+          const allowedInSession = admittedAction.allowedInSession && !admission.reviewedChild && !requestedCurrentIntent;
           let result: TargetActionExecutionResult;
           try {
             result = await deps.invoke(admittedAction, {
               surface: args.surface,
               ...(args.sessionId ? { sessionId: args.sessionId } : {}),
               ...(args.signal ? { signal: args.signal } : {}),
-              ...(settleExecution ? { recordOperationCredentialUse } : {}),
+              ...(receipts.size > 0 || args.requiresCheckoutWriteApproval ? { recordOperationCredentialUse } : {}),
+              ...(args.requiresCheckoutWriteApproval ? { authorizeWorkspaceWrite } : {}),
               ...(admission.reviewedChild ? { reviewedChild: true as const } : {}),
-              ...(currentIntentAdmitted ? { currentIntentAdmitted: approvedBy ? { approvedBy } : {} } : {}),
+              ...(currentIntentAdmitted ? { currentIntentAdmitted } : {}),
+              ...(allowedInSession ? { allowedInSession: true as const } : {}),
             }, serviceBinding);
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);
           }
           const settled = await finish(result);
-          return settled.status === 'executed' && admittedAction.allowedInSession
-            && !admission.reviewedChild && !requestedCurrentIntent ? { ...settled, allowedInSession: true } : settled;
+          return settled.status === 'executed' && allowedInSession ? { ...settled, allowedInSession: true } : settled;
         })();
         return runPromise;
       };

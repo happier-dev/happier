@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { AgentId } from '@/agents/catalog/catalog';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
@@ -30,8 +31,11 @@ import type { BackendNewSessionOptionStateByTargetKey } from '@/utils/sessions/b
 import type { SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { AuthoredAgentChoiceV1 } from '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingChoicesV1';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 
 export interface TempDataEntry {
     data: any;
@@ -43,9 +47,12 @@ export type NewSessionPluginSeedHandoffV1 = Readonly<{
 }>;
 
 export interface NewSessionData {
+    /** First-party authoring presentation carried through this composer’s Send. */
+    recordAssociation?: Readonly<{ scope: ServerAccountScope; draftId: string; record: SessionRecordRefV1 }>;
     sessionName?: string;
     initialSessionFacts?: SessionIdentityAdditions;
     memoryEnabled?: boolean;
+    startSettings?: LeveledSettingChoicesV1;
     isolationOverride?: 'directly';
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
     promptStack?: SessionPromptStackV1;
@@ -55,7 +62,7 @@ export interface NewSessionData {
     directory?: string;
     path?: string;
     /** `managed`: start without a folder (the machine keeps a private one for the session). */
-    directoryKind?: 'managed';
+    directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'>;
     executionTarget?: SessionAuthoringExecutionTargetV2 | null;
     /** Reviewed local intent returned by the ordinary Machine picker; never an allocation. */
     managedMachineSelection?: ManagedMachineSelectionDraft | null;

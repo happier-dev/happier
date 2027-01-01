@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -22,7 +23,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
-import { isNoOwnComputerReachable, resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readActionFailureDetails } from './actionFailure';
 
 type ContributedActionRuntimePlacement = Readonly<{
@@ -63,6 +64,7 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
     activeOwnHostedUi?: boolean;
     /** The mounted declaration admits these operands as a read. */
     readOnly?: boolean;
+    waitForAccountReadiness?: true;
     signal: AbortSignal;
     /** Produced only after the mounted presenter approved and its gate admitted. */
     confirmedInvocation?: Readonly<{ input: unknown; inputDigest: string }>;
@@ -90,12 +92,15 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 ?? (params.sourceMachineId && !params.readOnly ? { kind: 'machine' as const, machineId: params.sourceMachineId } : undefined);
             const receiver = pinnedTarget && pinnedTarget.kind !== 'machine' ? null
                 : await resolveUiAccountActionReceiverMachineId(account, { actionId: ACTION_INVOKE_ACTION_ID_V1, input: actionInput,
-                    context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal }, params.preferredMachineId);
+                    context: { ...params.context, externalActionTarget: pinnedTarget }, signal: params.signal },
+                params.preferredMachineId, params.waitForAccountReadiness);
             if (receiver && typeof receiver === 'object') {
+                const reason = receiver.details?.diagnostic.reason;
                 if (params.execution.target === 'account' && params.execution.requiresNativeHttp !== true
                     && !params.useSelectedHost && !pinnedTarget
                     && !params.sourceMachineId && !params.context.executionRunTargetMachineId
-                    && receiver.errorCode === 'target_unavailable' && isNoOwnComputerReachable(receiver.details)) {
+                    && receiver.errorCode === 'target_unavailable'
+                    && (reason === 'own_reachable_machine_absent' || reason === 'plugin_action_declaration_absent')) {
                     return await params.executeLocal();
                 }
                 const message = receiver.errorCode === 'target_unavailable'
@@ -137,6 +142,10 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 const parsed = ActionExecuteResultSchema.safeParse(response);
                 if (parsed.success && !parsed.data.ok) {
                     return { ...parsed.data, requestId: parsed.data.requestId ?? context.actionRequestId ?? undefined };
+                }
+                const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(response);
+                if (approval.success && approval.data.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+                    return { ok: true, result: approval.data } as const;
                 }
                 return await resumeActionExecutionResult({ result: { ok: true, result: response },
                     actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: input, requestId: context.actionRequestId ?? undefined,

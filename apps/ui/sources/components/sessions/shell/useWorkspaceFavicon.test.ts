@@ -11,6 +11,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { serverScopedRpcSocketPool } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool';
 import { resetScopedMachineTransportCacheForTests } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
+import * as workspaceFaviconOps from '@/sync/ops/workspaceFavicon';
 import { clearWorkspaceFaviconCacheForTests } from '@/sync/ops/workspaceFavicon';
 import { useWorkspaceFavicon } from './useWorkspaceFavicon';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -148,5 +149,33 @@ it('keeps a shared favicon read for remaining views, cancels the last view, and 
         await serverScopedRpcSocketPool.stopAll();
         http.closeAllConnections();
         await new Promise<void>(resolve => relay.close(() => resolve()));
+    }
+});
+
+it('keeps a single external store subscription across rerenders with unchanged favicon source props', async () => {
+    const subscribeSpy = vi.spyOn(workspaceFaviconOps, 'subscribeWorkspaceFaviconResult');
+    try {
+        const params = {
+            enabled: true,
+            reachable: true,
+            serverId: 'srv-1',
+            machineId: 'machine-1',
+            workspacePath: '/repo',
+            demand: false,
+        };
+        const hook = await renderHook(useWorkspaceFavicon, { initialProps: params });
+        expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+        await hook.rerender({ ...params });
+        await hook.rerender({ ...params });
+        await hook.rerender({ ...params });
+        expect(subscribeSpy).toHaveBeenCalledTimes(1);
+
+        // Changing the workspace path must re-subscribe to the new source.
+        await hook.rerender({ ...params, workspacePath: '/repo-2' });
+        expect(subscribeSpy).toHaveBeenCalledTimes(2);
+        await hook.unmount();
+    } finally {
+        subscribeSpy.mockRestore();
     }
 });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -8,43 +8,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { installCompanionCliFromBundle } from './install_companion_cli.mjs';
-
-function b64(buf) {
-  return Buffer.from(buf).toString('base64');
-}
-
-function base64UrlToBuffer(value) {
-  const s = String(value ?? '')
-    .replace(/-/g, '+')
-    .replace(/_/g, '/')
-    .padEnd(Math.ceil(String(value ?? '').length / 4) * 4, '=');
-  return Buffer.from(s, 'base64');
-}
-
-function createMinisignKeyPair() {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const jwk = publicKey.export({ format: 'jwk' });
-  const rawPublicKey = base64UrlToBuffer(jwk.x);
-  const keyId = Buffer.from('0123456789abcdef', 'hex');
-  const publicKeyBytes = Buffer.concat([Buffer.from('Ed'), keyId, rawPublicKey]);
-  const pubkeyFile = `untrusted comment: minisign public key\n${b64(publicKeyBytes)}\n`;
-  return { pubkeyFile, keyId, privateKey };
-}
-
-function signMinisignMessage({ message, keyId, privateKey }) {
-  const signature = sign(null, message, privateKey);
-  const sigLineBytes = Buffer.concat([Buffer.from('Ed'), keyId, signature]);
-  const trustedComment = 'trusted comment: test';
-  const trustedSuffix = Buffer.from(trustedComment.slice('trusted comment: '.length), 'utf-8');
-  const globalSignature = sign(null, Buffer.concat([signature, trustedSuffix]), privateKey);
-  return [
-    'untrusted comment: signature from happier stack test',
-    b64(sigLineBytes),
-    trustedComment,
-    b64(globalSignature),
-    '',
-  ].join('\n');
-}
+import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 function sha256Hex(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -81,18 +45,14 @@ test('installCompanionCliFromBundle promotes the publicdev CLI payload without a
 
   const archiveBytes = await readFile(archivePath);
   const checksumsText = `${sha256Hex(archiveBytes)} ${archiveName}\n`;
-  const { pubkeyFile, keyId, privateKey } = createMinisignKeyPair();
-  const sigFile = signMinisignMessage({
-    message: Buffer.from(checksumsText, 'utf-8'),
-    keyId,
-    privateKey,
-  });
+  const { publicKeyFile: pubkeyFile, sign } = createMinisignTestSigner();
+  const sigFile = sign(checksumsText);
 
   const bundle = {
     version: '1.2.3-dev.1',
     archive: { name: archiveName, url: `data:application/octet-stream;base64,${archiveBytes.toString('base64')}` },
     checksums: { name: 'checksums-happier-v1.2.3-dev.1.txt', url: `data:text/plain,${encodeURIComponent(checksumsText)}` },
-    checksumsSig: { name: 'checksums-happier-v1.2.3-dev.1.txt.minisig', url: `data:text/plain,${encodeURIComponent(sigFile)}` },
+    checksumsSig: { name: 'checksums-happier-v1.2.3-dev.1.txt.minisig2', url: `data:text/plain,${encodeURIComponent(sigFile)}` },
   };
 
   const homeDir = join(tmp, 'home');

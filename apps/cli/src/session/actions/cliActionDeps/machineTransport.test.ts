@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import axios from 'axios';
@@ -41,6 +41,19 @@ import { retainVerifiedExternalActionRequester, selectHostRequesterExecutionIden
 import { createCliActionDeps } from '../createCliActionDeps';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { readRunDatabaseCreation, requireWorkflowServiceInvocation } from '@/daemon/local/services/launch/runDatabase';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { assertProjectSecretReferenceRequirements } from '@/settings/secrets/secretReferenceOverlay';
+import { projectInvocationEnvironmentRequirements } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
+import { createCliLocalServiceActionDeps } from './localServices';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -289,7 +302,7 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
     remoteSessionId: 'cloud-session', cursor: 'last-page-tail' };
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const postUrls: string[] = [];
   let receivedAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
   const delta = { ok: true, items: [], nextCursor: 'new-tail', hasMore: false, truncated: false };
@@ -298,7 +311,7 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     expect(path).toBe(`/v1/machines/${machineId}`);
     return { status: 200, data: { machine: {
-      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
       metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
@@ -349,7 +362,9 @@ it.each([
   { accessClass: 'full', custodianAccountId: 'requester', role: 'manage' },
   { accessClass: 'full', custodianAccountId: 'owner', role: 'use' },
   { accessClass: 'restricted', custodianAccountId: 'owner', role: 'use' },
-] as const)('reads an attached Review inventory with $accessClass access on $custodianAccountId’s computer', async ({ accessClass, custodianAccountId, role }) => {
+  { accessClass: 'restricted', custodianAccountId: 'owner', role: 'use', detached: true },
+] as const)('reads a Review inventory with $accessClass access on $custodianAccountId’s computer (without a Session: $detached)', async ({ accessClass, custodianAccountId, role, ...start }) => {
+  const detached = 'detached' in start;
   const { REVIEW_ENGINES_LIST_ACTION_ID_V1: actionId } = await import('@happier-dev/protocol/actions/actionIds');
   const { ExternalActionRequestEnvelopeSchema, prepareExternalActionResponseEnvelopeV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
   const { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
@@ -361,10 +376,10 @@ it.each([
   const sessionId = 'requester-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const restricted = accessClass === 'restricted';
-  const target = restricted ? { kind: 'session' as const, sessionId } : { kind: 'machine' as const, machineId };
-  const expectedInput = restricted ? { sessionId } : { sessionId: null, machineId };
+  const target = restricted && !detached ? { kind: 'session' as const, sessionId } : { kind: 'machine' as const, machineId };
+  const expectedInput = restricted && !detached ? { sessionId } : { sessionId: null, machineId };
   const execution = { ok: true as const, result: { items: [] } };
   const dispatches: unknown[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -372,7 +387,7 @@ it.each([
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     expect(path).toBe(`/v1/machines/${machineId}`);
     return { status: 200, data: { machine: {
-      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
       metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
@@ -418,8 +433,12 @@ it.each([
   const deps = createCliActionInventoryDeps({ token, mode: 'plain', ctx: null, sessionId,
     readCurrentSessionMetadata: async () => ({ machineId }),
     dispatchOriginalAccountMachineAction: transport.dispatchOriginalAccountMachineAction });
-  const inventory = await deps.reviewEnginesList!({ sessionId }, { surface: 'cli', authority: 'present_user' });
-  expect(inventory).toEqual({ items: [] });
+  if (detached) {
+    expect(await transport.dispatchOriginalAccountMachineAction({ actionId, machineId, input: expectedInput,
+      context: { surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId, actionRequestId: 'reviewers' } })).toEqual(execution);
+  } else {
+    expect(await deps.reviewEnginesList!({ sessionId }, { surface: 'cli', authority: 'present_user' })).toEqual({ items: [] });
+  }
   expect(dispatches).toEqual([expect.objectContaining(expectedInput)]);
 });
 
@@ -432,13 +451,13 @@ it.each([
 ])('admits the original detached $runActionId under its semantic root', async ({ runActionId, rootActionId, rootInput }) => {
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'member', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const key = nacl.sign.keyPair().publicKey;
+  const key = installationKeyPairFixture().publicKey;
   // Home HTTP is the system boundary. Keep the original requester projection,
   // Machine selection and admission issuer real, and retain Home's typed refusal.
   vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
     ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
     : { status: 200, data: { machine: {
-      id: 'machine', active: true, installationId: 'installation', installationPublicKey: Buffer.from(key).toString('base64'),
+      id: 'machine', active: true, installationId: 'installation', installationMlDsa65PublicKey: Buffer.from(key).toString('base64url'),
       kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform,
         happyCliVersion: '0.0.0-test', homeDir: '/home/member', happyHomeDir: '/home/member/.happier' }),
@@ -589,7 +608,7 @@ it('delivers the reviewed Agent install operand to Home and retains the receivin
   vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('No receiving child admission'));
   const params = { token, credentials: { token, encryption: null, credentialProvenance: 'stored_session' as const },
     serverId: 'srv_home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example.test',
-    externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
     machineActionDirectTargetTransport: { machineId: target.machineId, invoke: vi.fn() } };
   const deps = createCliMachineActionDeps(params, { ...createCliMachineActionTransport(params),
     resolveServerRequestHeaders: () => ({}) });
@@ -707,8 +726,15 @@ describe('Machine capability observation during unsigned approval replay', () =>
     await expect(combined.machineSetupPlan!({ input: { homeId: 'home', machineId: 'controller',
       targets: [{ homeId: 'home', machineId: 'second' }] },
       context: { surface: 'cli', authority: 'present_user', serverId: 'home' } })).resolves.toMatchObject({
-        ok: false, errorCode: 'permission_denied', error: 'Machine access was refused.',
-        details: { target: { homeId: 'home', machineId: 'second' } },
+        review: { machineId: null },
+        targets: [{
+          homeId: 'home', machineId: 'second', status: 'unavailable', reason: 'refused', errorCode: 'permission_denied',
+          failure: {
+            ok: false, errorCode: 'permission_denied', error: 'Machine access was refused.',
+            failureCause: { errorCode: 'permission_denied', phase: 'machines.setup.plan' },
+            details: { target: { homeId: 'home', machineId: 'second' } },
+          },
+        }],
       });
   });
   it.each([
@@ -1002,4 +1028,105 @@ it('does not eagerly re-resolve Action specs on every createCliMachineActionTran
   } finally {
     getSpecSpy.mockRestore();
   }
+});
+
+describe('claimed Workflow database invocation over direct Machine Actions', () => {
+  const runId = 'database-run';
+  const invocationId = 'database-invocation';
+  const machineId = 'machine';
+  const context = {
+    ...buildWorkflowActionContext({
+      runId, invocationRecordId: invocationId,
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+    }),
+    serverId: 'home', actionRequestId: 'database-step-request',
+    machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian',
+      machineId, installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+  } satisfies RpcActionExecutorContext;
+  function directTransport(invoke: MachineActionDirectTargetTransport['invoke']) {
+    return createCliMachineActionTransport({
+      serverId: 'home', serverIdentityId: 'home',
+      machineActionDirectTargetTransport: { machineId, invoke },
+    });
+  }
+
+  it('lets the creating step start its database and refuses an ordinary host caller', async () => {
+    const transport = directTransport(async (_method, _request, options) => requireWorkflowServiceInvocation(
+      buildActionExecutorContextForRpc({ ...options?.rpcContext, localActionContext: options?.localActionContext }),
+    ));
+    const request = { machineId, method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START,
+      effectActionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, request: { runDatabase: { variable: 'DATABASE_URL' } } };
+    await expect(transport.callMachineAction({ ...request, context })).resolves.toEqual({ runId, invocationId });
+    await expect(transport.callMachineAction({ ...request, context: { ...context, actionCaller: { kind: 'host' } } }))
+      .rejects.toMatchObject({ code: 'action_forbidden' });
+  });
+
+  it.each(['db:migrate', 'db:seed'])('admits only a Workflow invocation database binding for %s', async (name) => {
+    const transport = directTransport(async (_method, request, options) => {
+      const receiving = buildActionExecutorContextForRpc({ ...options?.rpcContext, localActionContext: options?.localActionContext });
+      const { environmentBindings } = ProjectScriptRunInputV1Schema.parse(request);
+      const requirements = projectInvocationEnvironmentRequirements([], environmentBindings, receiving);
+      assertProjectSecretReferenceRequirements(requirements, environmentBindings);
+      return requirements;
+    });
+    const request = {
+      machineId, method: RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN, effectActionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1,
+      request: {
+        workspace: { serverId: 'home', workspaceId: 'workspace', machineId, rootPath: '/project' },
+        selection: { kind: 'named', name },
+        environmentBindings: { v: 1, bindings: { DATABASE_URL: { ref: formatSharedSavedSecretRefV1('database-secret'), revision: 1 } } },
+      },
+    };
+    await expect(transport.callMachineAction({ ...request, context }))
+      .resolves.toEqual([{ name: 'DATABASE_URL', kind: 'secret', required: true }]);
+    await expect(transport.callMachineAction({ ...request, context: { ...context, actionCaller: { kind: 'host' } } }))
+      .rejects.toMatchObject({ code: 'project_environment_binding_unavailable' });
+  });
+
+  it('looks up the creating step through the receiving Stop executor and refuses a missing creation', async () => {
+    // At the Run store boundary, no creation exists under this reference.
+    const workflowAction = vi.fn(async () => ({ ok: false as const, errorCode: 'not_found', error: 'not_found' }));
+    const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({
+      status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+        localServices: { enabled: true, inventory: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, launcher: { enabled: true } },
+      }, capabilities: {} }),
+    }) });
+    await featureGate.refresh();
+    const executor = createActionExecutor({
+      workflowAction,
+      runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({
+        featureGate,
+        routes: { launcherRoutes: {
+          getSnapshot: async () => { throw new Error('Stop must not read the launcher snapshot'); },
+          stopRunDatabase: async (correlation, _machineId, _ingress, receiving) => {
+            await readRunDatabaseCreation(correlation, receiving);
+          },
+        } },
+      }),
+    });
+    const machineActionDirectTargetTransport = { machineId, invoke: async (...[method, request, options]: Parameters<MachineActionDirectTargetTransport['invoke']>) => {
+      expect(method).toBe(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED);
+      return executor.execute(LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, readMachineTargetedActionRpcInputV1(request),
+        buildActionExecutorContextForRpc({
+          ...options?.rpcContext, localActionContext: { ...options?.localActionContext, bypassApprovals: true },
+        }));
+    } } satisfies MachineActionDirectTargetTransport;
+    const transport = createCliMachineActionTransport({
+      serverId: 'home', serverIdentityId: 'home', machineActionDirectTargetTransport,
+    });
+    const localServices = createCliLocalServiceActionDeps({ serverId: 'home', machineActionDirectTargetTransport }, {
+      callMachineAction: transport.callMachineAction,
+      projectHomeId: 'home',
+      projectHomeAdmission: async () => null,
+      withProjectHome: operation => operation(),
+      executionRunActionFailure: (code, message) => ({ ok: false, errorCode: code, error: message ?? code }),
+    });
+    const correlation = { runId, invocationId: 'create-database-step' };
+    await expect(localServices.runtimeActionExecute({
+      actionId: LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, input: { machineId, correlation }, context,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
+    expect(workflowAction).toHaveBeenCalledWith(expect.objectContaining({
+      actionId: 'workflow.run.invocations.get', input: correlation,
+    }));
+  });
 });

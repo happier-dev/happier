@@ -9,6 +9,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { MachineServiceHealthCheckSubjectV1Schema } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1, PluginProjectionInstalledPackageV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -25,6 +26,7 @@ import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/i
 import { LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { buildTriageLabelledTaskQueuePageV1 } from '@happier-dev/triage-protocol/v1';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { executeInternalTaskHostAction } from '@/sync/ops/actions/internalTaskAction';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -39,7 +41,9 @@ import {
     type PluginExecutionOriginCandidateV1,
 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
-import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { machineAdministrationTargetKey } from '@/sync/domains/machines/administration/targetSelection';
+import { resolveFleetSnapshotMachineRejection } from '@/sync/domains/machines/administration/fleetUnion';
+import { usePluginUiExecutionOriginFacts, type ScopedPluginUiPublication } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { isOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
 import {
     EVENT_OBSERVER_BINDING_UNAVAILABLE,
@@ -49,6 +53,7 @@ import {
     readPluginEventAutomationWatcherFailure,
     readSeededPluginEventAutomationSetupFailure,
     resolvePluginEventAutomationObserverMaterialization,
+    watcherFailure,
     type PluginEventAutomationWatcherFailure,
 } from './pluginEventAutomationObservationBinding';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
@@ -62,8 +67,8 @@ import {
 } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
-    useActivePluginAccountAvailabilityReader,
-    useActivePluginAccountAvailabilityReleaseClassifier,
+    classifyUnavailablePluginRelease,
+    usePluginAccountAvailabilityReader,
 } from '@/sync/domains/plugins/availability/projection';
 import {
     arePluginContributionIdentitiesEqual,
@@ -112,6 +117,10 @@ export type PluginEventAutomationComposerSourceStatus =
     | 'applying'
     | 'configured'
     | 'unavailable';
+
+export type PluginEventAutomationWatcherRow =
+    | Readonly<{ candidate: PluginExecutionOriginCandidateV1 }>
+    | Readonly<{ target: MachineAdministrationTargetV1; failure: PluginEventAutomationWatcherFailure }>;
 
 
 type WebhookEndpointRefreshRequest = Readonly<{
@@ -218,6 +227,7 @@ export type PluginEventAutomationComposerModel = Readonly<{
     refreshWebhookEndpoint: (() => void) | null;
     webhookEndpointRefreshing: boolean;
     watcherCandidates: readonly PluginExecutionOriginCandidateV1[];
+    folderWatcherRows?: readonly PluginEventAutomationWatcherRow[];
     nativeSetupProjectionTargets?: readonly MachineAdministrationTargetV1[];
     seededWatcherDiscoveryPending?: boolean;
     /** Sole row failure/remedy facts. Consumers match origin; they never re-derive from candidates. */
@@ -356,10 +366,12 @@ export function canMoveSavedPluginEventWebhook(seed: PluginEventAutomationEditSe
 export function usePluginEventAutomationComposer(params: Readonly<{
     machineId: string | null;
     serverId: string | null;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
     projectionPhase: DaemonMergedProjectionPhase;
     projectionInputs: DaemonMergedProjectionInputs | null;
     projectionFailureReason?: DaemonMergedProjectionInputsState['failureReason'];
     initialEditSeed?: PluginEventAutomationEditSeed | null;
+    watcherPublication?: ScopedPluginUiPublication | null;
     /** The original private value, published once when the existing edit seed is applied. */
     onEditSeedApplied?: (trigger: NonNullable<ReturnType<typeof buildPluginEventAutomationTriggerInput>>, seed: PluginEventAutomationEditSeed) => void;
     initialEventRef?: Readonly<{ pluginId: string; localId: string }> | null;
@@ -379,10 +391,12 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     defaultWatcherMachineId?: string | null;
 }>): PluginEventAutomationComposerModel {
     const commandBridge = useCurrentUiContextCommandBridge();
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const { executeValue: executeWebhookAction } = useMountedActionExecution(accountLifetime?.scope);
-    const availabilityReader = useActivePluginAccountAvailabilityReader();
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
+    const addressedLifetime = params.accountLifetime;
+    const accountLifetime = addressedLifetime === undefined ? captureActiveServerAccountScopeLifetime() : addressedLifetime;
+    const { executeValue: executeWebhookAction } = useMountedActionExecution(accountLifetime?.scope, { accountLifetime: addressedLifetime });
+    const availabilityReader = usePluginAccountAvailabilityReader(addressedLifetime === undefined ? undefined : addressedLifetime?.scope ?? null,
+        undefined, { addressedCensus: addressedLifetime !== undefined });
+    const classifyRelease = availabilityReader?.classifyRelease ?? classifyUnavailablePluginRelease;
     const initialEditSeed = params.initialEditSeed ?? null;
     const isOrdinaryEdit = params.savedSourceSetup === undefined;
     const canMoveSavedWebhook = isOrdinaryEdit && canMoveSavedPluginEventWebhook(initialEditSeed);
@@ -419,8 +433,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const watcherPluginId = selectedEvent?.event.identity.pluginId ?? initialEditSeed?.eventRef.pluginId ?? initialEventRef?.pluginId ?? '';
     const needsMachineSnapshots = Boolean(watcherPluginId || params.newSourceSetup);
     const machineSnapshots = useAllProfileMachineInventorySnapshots(
-        needsMachineSnapshots,
-        undefined,
+        needsMachineSnapshots && addressedLifetime !== null,
+        addressedLifetime ? { scope: addressedLifetime.scope, machineId: null } : undefined,
         selectAutomationWatcherMachineFacts,
     );
     const [configuredSetup, setConfiguredSetup] = React.useState<PluginEventAutomationCreateDraft | null>(null);
@@ -629,10 +643,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             tag: 'PluginAvailability.seedEventDeclarations',
         });
     }, [availabilityReader, monitoringMachineId, watcherPluginId]);
-    const readWatcherFacts = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId), [watcherPluginId]);
-    const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
-        ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
-    const suppliedWatcherFacts = React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
+    const { supplied: suppliedWatcherFacts, readCurrentCandidates: readWatcherFacts } = usePluginUiExecutionOriginFacts(
+        watcherPluginId, Boolean(watcherPluginId && addressedLifetime !== null),
+        params.watcherPublication, addressedLifetime?.scope,
+    );
     /** Whether this person owns the watcher's Machine; `null` while the Home hasn't named that Machine. */
     const readWatcherOwned = React.useCallback((candidate: PluginExecutionOriginCandidateV1) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
@@ -709,6 +723,50 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         return { watcherFailures, selectableWatchers };
     }, [movingSavedSource, readWatcherOwned, watcherEvent, watcherCandidates, watchesEnvironment]);
 
+    const watcherEventRef = watcherEvent?.event.identity ?? setupEventRef;
+    const isFolderWatch = watcherEventRef !== null && isFolderFileArrivedEventRefV1(watcherEventRef);
+    const folderWatcherRows = React.useMemo((): readonly PluginEventAutomationWatcherRow[] | undefined => {
+        if (!isFolderWatch) return undefined;
+        const candidatesByMachine = new Map<string, PluginExecutionOriginCandidateV1[]>();
+        for (const candidate of watcherCandidates) {
+            const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+            const key = machineAdministrationTargetKey({
+                serverIdentityId: origin.serverIdentityId,
+                machineId: getPluginMachineExecutionOriginRef(origin).machineId,
+            });
+            const candidates = candidatesByMachine.get(key);
+            if (candidates) candidates.push(candidate);
+            else candidatesByMachine.set(key, [candidate]);
+        }
+        const rows: PluginEventAutomationWatcherRow[] = [];
+        for (const snapshot of machineSnapshots) {
+            if (snapshot.kind !== 'resolved'
+                || (params.serverId && !areServerProfileIdentifiersEquivalent(snapshot.profileId, params.serverId))) continue;
+            const executionEligibleMachineIds = snapshot.executionEligibleMachineIds
+                ? new Set(snapshot.executionEligibleMachineIds) : undefined;
+            for (const machine of snapshot.machines) {
+                if (!isPersistentMachine(machine)) continue;
+                const target = { serverIdentityId: snapshot.serverIdentityId, machineId: machine.id };
+                const candidates = candidatesByMachine.get(machineAdministrationTargetKey(target));
+                if (candidates) {
+                    for (const candidate of candidates) rows.push({ candidate });
+                    continue;
+                }
+                const rejection = resolveFleetSnapshotMachineRejection({
+                    snapshot,
+                    machine,
+                    executionEligible: executionEligibleMachineIds?.has(machine.id),
+                });
+                rows.push({
+                    target,
+                    failure: !isOwnedCheckMachine(machine) ? EVENT_WATCHER_NOT_OWNED
+                        : rejection ? watcherFailure(rejection) : EVENT_OBSERVER_BINDING_UNAVAILABLE,
+                });
+            }
+        }
+        return rows;
+    }, [isFolderWatch, machineSnapshots, params.serverId, watcherCandidates]);
+
     const seededWatcherDiscoveryPending = React.useMemo(() => suppliedWatcherFacts.establishingTargets.some(target =>
         target.machineId === monitoringMachineId
         && Boolean(params.serverId && areServerProfileIdentifiersEquivalent(target.serverIdentityId, params.serverId))),
@@ -752,11 +810,19 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         const controller = new AbortController();
         const retirement = accountLifetime.onRetire(() => controller.abort());
         setQueueRead(null);
-        void executeInternalTaskHostAction({
+        const request = {
             actionId: INTERNAL_TASK_LIST_ACTION_ID_V1,
             input: { label: queueLabel, state: 'unstarted', ready: true },
             signal: controller.signal,
-        }).then((result) => {
+        } satisfies Parameters<typeof executeInternalTaskHostAction>[0];
+        const readQueue = async () => {
+            if (!addressedLifetime) return executeInternalTaskHostAction(request);
+            const { scope } = addressedLifetime;
+            const account = await captureLazyActionAccountContext(scope.serverId, controller.signal, undefined, scope);
+            try { return await executeInternalTaskHostAction(request, account); }
+            finally { account.dispose(); }
+        };
+        void readQueue().then((result) => {
             if (controller.signal.aborted || !accountLifetime.isCurrent()
                 || result.status !== 'ok' || !('undoneOrder' in result)
                 || result.scope.accountId !== accountLifetime.scope.accountId || result.scope.serverId !== accountLifetime.scope.serverId
@@ -767,7 +833,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             retirement.dispose();
             controller.abort();
         };
-    }, [accountLifetime, queueLabel]);
+    }, [accountLifetime, addressedLifetime, queueLabel]);
     const queueCount = queueRead && queueRead.label === queueLabel && queueRead.lifetime === accountLifetime ? queueRead.count : 0;
     const includeExisting = labelledTaskSourceConfig?.includeExisting === true;
     const setIncludeExisting = React.useCallback((enabled: boolean) => {
@@ -1323,6 +1389,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     loadCurrentProjection: async (target) => await loadDaemonMergedProjectionInputs({
                         machineId: target.machineId,
                         serverId: target.serverId,
+                        accountLifetime: addressedLifetime,
                         staleMs: 0,
                         sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
                     }),
@@ -1557,6 +1624,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         refreshWebhookEndpoint: webhookEndpointId === null ? null : refreshWebhookEndpoint,
         webhookEndpointRefreshing,
         watcherCandidates,
+        folderWatcherRows,
         nativeSetupProjectionTargets,
         seededWatcherDiscoveryPending,
         watcherFailures,
@@ -1641,6 +1709,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setFilterClauseOperator,
         setFilterClauseValueText,
         watcherCandidates,
+        folderWatcherRows,
         nativeSetupProjectionTargets,
         seededWatcherDiscoveryPending,
         watcherFailures,

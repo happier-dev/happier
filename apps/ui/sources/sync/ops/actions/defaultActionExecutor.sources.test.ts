@@ -44,6 +44,7 @@ import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretListOutputV1Sche
     SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
+import { DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -109,6 +110,13 @@ function answerMoveDefaults(serverId: string, sourceId: string, sourceRevision: 
             sourceRevision, revision: 0, content: null }) });
 }
 
+function answerNoSavedDeploymentVersions(serverId: string, projectSourceId: string) {
+    homes.answer(serverId, `POST ${DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1}`, { select: raw => {
+        expect(DeploymentVersionListInputV1Schema.parse(raw).projectSourceId).toBe(projectSourceId);
+        return { body: DeploymentVersionListResultV1Schema.parse({ items: [] }) };
+    } });
+}
+
 function answerMoveMachine(serverId: string, machineId: string) {
     homes.answer(serverId, `GET /v1/machines/${machineId}/access`, { body: MachineAccessGrantsListResponseV1Schema.parse({
         machineId, custodian: { accountId: 'account-owner', displayName: 'Owner' },
@@ -158,6 +166,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         environmentId: detail.environment.id, targetLinkId: detail.targetLinks[0]!.targetLink.id,
     } }) : null;
     if (receipt) detail.targetLinks[0]!.targetLink.activeDeploymentId = receipt.deployment.id;
+    answerNoSavedDeploymentVersions(serverId, source.id);
     const effects: string[] = [];
     const preparedArtifactIds = new Set<string>();
     const preparedSecretIds = new Set<string>();
@@ -321,11 +330,12 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
             expect(input.recipientKeyEnvelopes).toHaveLength(1);
             expect(envelope.recipientAccountId).toBe('team-member');
             const dataKey = openTeamKey(envelope.encryptedDataKey, 'artifact');
-            const provenanceKey = openTeamKey(envelope.encryptedProvenanceDataKey!, 'artifact-provenance');
             const artifact = artifacts.read(artifactId)!;
+            expect(typeof envelope.encryptedProvenanceDataKey).toBe(artifact.provenanceDataEncryptionKey ? 'string' : 'undefined');
+            const managersKey = envelope.encryptedProvenanceDataKey ? openTeamKey(envelope.encryptedProvenanceDataKey, 'artifact-provenance') : null;
             expect(await new ArtifactEncryption(dataKey!).decryptBody(artifact.body!)).toMatchObject({ body: expect.any(String) });
             expect(await openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: artifact.bodyVersion!,
-                provenance: artifact.provenance, dataKey: provenanceKey })).toMatchObject({ savedBy: { kind: 'person', accountId: 'account-owner' } });
+                provenance: artifact.provenance, dataKey: managersKey, contentDataKey: dataKey })).toMatchObject({ savedBy: { kind: 'person', accountId: 'account-owner' } });
             envelopes.set(artifactId, envelope);
             preparedArtifactIds.add(artifactId);
             return { body: { appliedRecipientAccountIds: ['team-member'], skippedRecipientAccountIds: [] } };
@@ -346,7 +356,7 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
                 const teamGranted = artifacts.readGrants(artifactId).some(grant => grant.principal.kind === 'team' && grant.principal.teamId === 'team');
                 return { artifactId, ok: true, artifact, recipientCensus: { artifactId, ownerAccountId: 'account-owner', access: 'owner',
                     encryptionMode: 'e2ee', dataEncryptionKey: artifact.dataEncryptionKey, callerDataEncryptionKey: artifact.dataEncryptionKey,
-                    provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey, callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey,
+                    provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null, callerProvenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ?? null,
                     recipients: teamGranted ? [{ ...recipient, encryptedDataKey: envelope?.encryptedDataKey ?? null,
                         encryptedProvenanceDataKey: envelope?.encryptedProvenanceDataKey ?? null,
                         recipientContentPublicKeyFingerprint: envelope?.recipientContentPublicKeyFingerprint ?? null }] : [] } };
@@ -1115,6 +1125,7 @@ describe('Source admission through the default Account Action host', () => {
             createdByAccountId: 'account-owner', owner: { kind: 'account', accountId: 'account-owner' }, audience: [] });
         answerMoveDefaults(serverId, source.id, source.revision);
         await requireMoveReview(serverId);
+        answerNoSavedDeploymentVersions(serverId, source.id);
         homes.answer(serverId, '/v1/projects/sources/source-app', { select: () => ({ body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } }) });
         homes.answer(serverId, 'PATCH /v1/projects/sources/source-app', { select: raw => {
             const input = ProjectSourcesUpdateInputV1Schema.parse(raw);

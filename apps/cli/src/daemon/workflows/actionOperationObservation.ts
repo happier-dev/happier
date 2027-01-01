@@ -15,14 +15,15 @@ export function hasLostWorkflowActionOperation(progress: WorkflowProgressEnvelop
 
 /** Exact-owner absence and unreadable/misrouted evidence have different recovery semantics. */
 export function readWorkflowActionOperationSnapshot(raw: unknown, target: ActionCompletionOperation,
-  expected: Readonly<{ actionId: string; startupRequestId?: string }>): ActionOperationSnapshotV1 | null {
+  expected: Readonly<{ actionId: string; startupRequestId?: string; startupAccountId?: string }>): ActionOperationSnapshotV1 | null {
   const parsed = ActionOperationGetV1ResponseSchema.parse(raw);
   if (parsed.kind === 'not_found') return null;
   const operation = parsed.operation;
   if (operation.operationId !== target.operationId || operation.scope.machineId !== target.machineId
     || operation.actionId !== expected.actionId
+    || expected.startupAccountId !== undefined && operation.scope.accountId !== expected.startupAccountId
     || expected.startupRequestId !== undefined && operation.requestId !== expected.startupRequestId) {
-    throw new Error('action_operation_correspondence_mismatch');
+    throw Object.assign(new Error('action_operation_correspondence_mismatch'), { code: 'action_operation_correspondence_mismatch' });
   }
   return operation;
 }

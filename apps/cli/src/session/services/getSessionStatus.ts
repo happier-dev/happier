@@ -29,7 +29,8 @@ import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/c
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1, sessionAccessProjectionRoleFromLevelV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionObservedControlsV1, readSessionOwnAutomaticFixRoundsV1, readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { SessionAcceptedWorkspaceV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -126,6 +127,8 @@ export async function getSessionStatus(params: Readonly<{
   live: boolean;
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
+  captureReviewSessionStartSettings?: ActionExecutorContext['captureReviewSessionStartSettings'];
+  captureSessionAutomaticFixRounds?: ActionExecutorContext['captureSessionAutomaticFixRounds'];
   /** The signed start already supplied this exact Session’s Project context. */
   acceptedWorkspaceFromSessionStart?: true;
   readAcceptedWorkspaceContext?: (metadata: unknown, sessionId: string) => Promise<Readonly<{
@@ -261,16 +264,14 @@ export async function getSessionStatus(params: Readonly<{
     ? { requestId: cause.evidence.requestId, turnId: cause.evidence.sourceTurnId,
         requestCreatedAt: cause.occurredAt, requestKind: cause.evidence.requestKind }
     : undefined;
-  const selector = workflowRequest ?? params.pendingRequest;
-  const triggeringRequestIndex = selector && openRequests
-    ? findSessionStatusPendingRequestIndex(openRequests, selector, workflowRequest?.requestKind) : -1;
-  const triggeringPendingRequest = pendingRequests?.[triggeringRequestIndex];
-  // Approval can select a different question from the Workflow's triggering question.
-  const selectedRequest = params.pendingRequest?.readQuestionCreatedAt && openRequests
-    ? openRequests[workflowRequest ? findSessionStatusPendingRequestIndex(openRequests, params.pendingRequest, 'user_action') : triggeringRequestIndex]
-    : undefined;
-  const selectedPendingQuestionCreatedAt = selectedRequest?.kind === 'user_action' ? selectedRequest.createdAt : null;
-  const triggeringQuestion = workflowRequest ? openRequests?.[triggeringRequestIndex] : undefined;
+  // Approval can look up a question independently of the Workflow's trigger.
+  const questionLookup = params.pendingRequest?.readQuestionCreatedAt ? params.pendingRequest : undefined;
+  const selector = questionLookup ?? workflowRequest ?? params.pendingRequest;
+  const requestIndex = selector && openRequests
+    ? findSessionStatusPendingRequestIndex(openRequests, selector, questionLookup ? 'user_action' : workflowRequest?.requestKind) : -1;
+  const triggeringPendingRequest = pendingRequests?.[requestIndex];
+  const selectedPendingQuestionCreatedAt = questionLookup ? openRequests?.[requestIndex]?.createdAt ?? null : null;
+  const triggeringQuestion = workflowRequest && !questionLookup ? openRequests?.[requestIndex] : undefined;
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;
@@ -307,6 +308,13 @@ export async function getSessionStatus(params: Readonly<{
   const [workspaceContext, readiness] = await Promise.all([workspaceContextPromise, readinessPromise]);
   params.signal?.throwIfAborted();
   const rollbackModes = readPublishedAgentSessionRollbackModes(ownerMetadata);
+  if (explicitAccess && accessRole === 'owner') {
+    params.captureReviewSessionStartSettings?.(readSessionOwnLeveledSettingV1(ownerMetadata, 'automaticFixRounds'));
+    if (ownerMetadata !== null) params.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(ownerMetadata));
+  } else if (explicitAccess && accessRole) {
+    // Somebody else's Session: the ordinary rounds, without the owner's private choice.
+    params.captureSessionAutomaticFixRounds?.(readSessionOwnAutomaticFixRoundsV1(null));
+  }
 
   return {
     ok: true,

@@ -1,6 +1,7 @@
 import {
     AccountPqEnrollmentMutationResponseV1Schema,
     enrollAccountFromRecoverySecretV1,
+    enrollAccountSigningKeyFromRecoverySecretV1,
     type AccountPqEnrollmentMutationRequestV1,
     type AccountPqEnrollmentMutationResponseV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -26,6 +27,8 @@ export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpo
         serverIdentityId: string;
         isCurrent?: () => boolean;
         verifyExistingRecipient?: true;
+        /** A Plain Account gets its signing key alone, with no content key. */
+        signingKeyOnly?: true;
     }>;
 
 type AccountPqEnrollmentHomeRequest = (
@@ -89,7 +92,8 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         || (isLegacyHomeAccountToken(token) && parseToken(current.token) === parseToken(token));
     const credentials = await readCredential();
     if (home.isCurrent?.() === false || !credentials || !continuesSignIn(credentials) || !('secret' in credentials)
-        || credentials.custody === 'historical' || credentials.recoveryLocator) return false;
+        // The keys of a Plain Account are historical custody; its recovery secret still proves the Account.
+        || (credentials.custody === 'historical' && !home.signingKeyOnly) || credentials.recoveryLocator) return false;
 
     const accountId = parseToken(credentials.token);
     const credentialScopeKey = resolveAuthCredentialsScopeKey(credentials);
@@ -118,9 +122,13 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         }
         const recoverySecret = decodeBase64(credentials.secret, 'base64url');
         try {
-            await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) => requestFor(mutationCredentials)(path, init, { retry: 'none' }, consume), {
-                homeId: home.serverIdentityId, accountId, recoverySecret, signedRecipient, credentialIsCurrent,
-            });
+            const request: AccountPqEnrollmentHomeRequest = (path, init, consume) => requestFor(mutationCredentials)(path, init, { retry: 'none' }, consume);
+            const custody = { homeId: home.serverIdentityId, accountId, recoverySecret, credentialIsCurrent };
+            if (home.signingKeyOnly) {
+                await enrollAccountSigningKeyFromRecoverySecretV1({
+                    ...custody, randomBytes: getRandomBytes, mutate: body => requestAccountPqEnrollmentAtHome(request, body),
+                });
+            } else await ensureRecoveryAccountPqRecipientAtHome(request, { ...custody, signedRecipient });
         } finally {
             recoverySecret.fill(0);
         }

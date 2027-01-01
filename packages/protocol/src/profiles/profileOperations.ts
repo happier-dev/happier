@@ -1,7 +1,7 @@
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { hasRetainedProfileAttachmentsV1 } from './convertRetainedProfileAttachmentsV1.js';
 import { buildProfileArtifactReferenceRecordV1, ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
-import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile, type AiLaunchProfileSaveV1 } from './read.js';
+import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, readMissingProfileUpgradeRefusalV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile, type AiLaunchProfileSaveV1 } from './read.js';
 import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
@@ -381,6 +381,8 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
     return presentProfile(profile, row, artifactsById);
   };
   return {
+    readMissingUpgradeRefusal: (id: string, rawSettings: Readonly<Record<string, unknown>> | undefined) =>
+      readMissingProfileUpgradeRefusalV1(id, ports.readCatalog(), rawSettings),
     validateSelection: (input: Readonly<{ id: string | null }>) => {
       if (input.id === null || readBuiltInSessionPreset(input.id)) return { status: 'selected' as const, id: input.id };
       const opened = inventory();

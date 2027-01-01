@@ -1,6 +1,7 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequestV2StatusSchema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isRequesterAppSecondOpinionV1, isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { SESSION_PENDING_RESET_START_CANCEL_ACTION_ID_V1, SESSION_PENDING_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
@@ -26,6 +27,12 @@ export function formatApprovalStatusLabel(status: string): string {
         case 'not_run': return t('approvals.status.notRun');
         default: return status;
     }
+}
+
+/** What an approved request that waits for a press says. A second opinion may have got partway before it was interrupted. */
+export function formatApprovedWaitingNote(request: ApprovalRequest | TargetActionApprovalRequestV1): string {
+    return !isTargetApproval(request) && request.v === 2 && isRequesterAppSecondOpinionV1(request)
+        ? t('errors.scmOutcomeUnknown') : t('approvals.approvedNotStarted');
 }
 
 /** A person's decision keeps the request's vocabulary when projected into an Action result. */

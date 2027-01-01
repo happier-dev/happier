@@ -9,6 +9,7 @@ import type {
   ProjectToolInspectionV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
+import { ProjectScriptSelectionV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { isProjectSetupResultUnconfirmed, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import {
@@ -134,6 +135,13 @@ export function describeProjectCommandSource(
     reference: `${source.file}#${source.target}`,
     command: invocation ? formatProjectInvocation(invocation) : null,
   };
+}
+
+/** The script a run was asked for, or null when the value holds something else (another tool's command, words typed earlier). */
+export function readProjectScriptName(selection: unknown): string | null {
+  const parsed = ProjectScriptSelectionV1Schema.safeParse(selection);
+  if (!parsed.success) return null;
+  return parsed.data.kind === 'named' ? parsed.data.name : describeProjectCommandSource(parsed.data.source).reference;
 }
 
 /** "mise · .mise.toml" for the selected environment; the machine's own tools read as such. */

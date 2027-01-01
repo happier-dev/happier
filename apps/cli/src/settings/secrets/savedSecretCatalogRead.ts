@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+
 import axios from '@/api/client/credentialAxios';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
@@ -33,6 +35,8 @@ import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperatio
 import type { SavedSecretSourceReaderV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { SavedSecretExternalAcquisitionV1, SavedSecretMaterializerV1 } from './savedSecretCatalog';
+
+const savedSecretMaterialsAnswer = answerReader(SavedSecretResourceMaterialsResponseV1Schema);
 
 export type HydratedSavedSecretCatalog = Readonly<{
   resources: readonly SavedSecretCatalogResourceInputV1[];
@@ -90,6 +94,22 @@ function isHealthySavedSecretResourceMaterialV1(
   return 'resourceId' in row;
 }
 
+/** The catalog of the Account signed in here, held to the lifetime it is read in. */
+function readActiveSavedSecretCatalogOwner(
+  credentials: Parameters<typeof resolveAccountSettingsScopeKey>[0],
+): Pick<SavedSecretOperationContextV1, 'readSnapshot' | 'commitCatalog' | 'withdrawCatalog'> {
+  const scopeKey = getActiveAccountSettingsSnapshot()?.scopeKey;
+  if (!scopeKey || scopeKey !== resolveAccountSettingsScopeKey(credentials)) {
+    throw new Error('saved_secret_account_snapshot_unavailable');
+  }
+  const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+  return {
+    readSnapshot: getActiveAccountSettingsSnapshot,
+    commitCatalog: catalog => commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken, ...catalog }),
+    withdrawCatalog: () => withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken }),
+  };
+}
+
 /** Hydrates through the admitted Account publication owner, active or invocation-local. */
 export async function hydrateSavedSecretCatalog(input: Readonly<{
   token: string;
@@ -105,19 +125,19 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
 }>): Promise<HydratedSavedSecretCatalog> {
   input.signal?.throwIfAborted();
   const context = input.operationContext;
-  const scopedCredentials = context?.credentials ?? (input.credentials?.token === input.token ? input.credentials : { token: input.token });
-  const scopeKey = resolveAccountSettingsScopeKey(scopedCredentials);
   if (context && (context.credentials.token !== input.token || !await context.isCurrent(input.signal))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
-  const snapshot = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
-  const lifetimeToken = context ? null : getActiveAccountSettingsSnapshotLifetimeToken();
+  const catalogOwner = context ?? readActiveSavedSecretCatalogOwner(
+    input.credentials?.token === input.token ? input.credentials : { token: input.token },
+  );
+  if (!catalogOwner.readSnapshot()) throw new Error('saved_secret_account_snapshot_unavailable');
   const selected = input.resourceIds;
   const ownerRepair = input.ownerRepair;
   // Keep retained rows in place so an unchanged exact read does not wake catalog consumers.
   const withUnselectedRows = (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
     if (!selected) return resources;
-    const previous = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    const previous = catalogOwner.readSnapshot()?.savedSecretResources ?? [];
     const merged = new Map(previous.map(resource => [resource.resourceId, resource]));
     const retiredIds = new Set(selected);
     for (const resource of resources) {
@@ -130,13 +150,10 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   // Rows merge at the commit itself, so a sibling read that settled meanwhile keeps its rows.
   const commitResources = async (resources: readonly SavedSecretCatalogResourceInputV1[]) => {
     if (input.signal?.aborted || (context && !await context.isCurrent(input.signal))) return false;
-    const catalog = { resources: withUnselectedRows(resources), state: 'ready' as const };
-    return context ? context.commitCatalog(catalog)
-      : commitActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken!, ...catalog });
+    return catalogOwner.commitCatalog({ resources: withUnselectedRows(resources), state: 'ready' });
   };
   // The Home's resource owner authorizes personal and granted material.
   // Teams availability controls Team audiences, not private resource access.
-  if (!snapshot || snapshot.scopeKey !== scopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
   // The Home's answer decides, not the question: rows other operations were admitted
   // with stay usable until the Home answers that they changed, are gone or are no longer allowed.
   const serverBaseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
@@ -175,7 +192,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           ? createAuthenticationHttpStatusError(response.status, message, response.data)
           : createHttpStatusError(response.status, message);
       }
-      const parsed = SavedSecretResourceMaterialsResponseV1Schema.parse(response.data);
+      const parsed = savedSecretMaterialsAnswer.parse(response.data);
       // Corrupt rows have repair metadata but no canonical reference or material envelope.
       for (const row of parsed.resources) {
         if (isHealthySavedSecretResourceMaterialV1(row) && (!selectedIds || selectedIds.has(row.resourceId))) {
@@ -288,15 +305,12 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       throw new Error('saved_secret_account_lifetime_changed');
     }
     settled = true;
-    const committed = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
+    const committed = catalogOwner.readSnapshot()?.savedSecretResources ?? [];
     return Object.freeze({ resources: Object.freeze([...committed]), state: 'ready' });
   } catch (error) {
     // Only the Home's own refusal says this Account may no longer read its keys. A read that got no
     // usable answer (network, timeout, restarting Home, cancelled) fails here and changes nothing.
-    if (refusedByHome) {
-      if (context) context.withdrawCatalog();
-      else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
-    }
+    if (refusedByHome) catalogOwner.withdrawCatalog();
     throw error;
   } finally {
     if (!settled) for (const resource of resources) resource.resourceDataKey?.fill(0);
@@ -437,7 +451,18 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
   input.signal?.throwIfAborted();
   const requestedReferences = readRequestedSavedSecretOperationReferences(input);
   const context = input.operationContext;
-  if (context && !await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+  if (context) {
+    let admittedScopeKey: string | undefined;
+    try {
+      admittedScopeKey = context.readSnapshot()?.scopeKey;
+    } catch {
+      // Lazy Settings can throw before loading. Currentness and the read below settle admission.
+    }
+    if (admittedScopeKey !== undefined && admittedScopeKey !== input.expectedScopeKey) {
+      throw new Error('saved_secret_account_snapshot_unavailable');
+    }
+    if (!await context.isCurrent(input.signal)) throw new Error('saved_secret_account_lifetime_changed');
+  }
   const current = context ? context.readSnapshot() : getActiveAccountSettingsSnapshot();
   if (!current || current.scopeKey !== input.expectedScopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
   const sharedReferences = sharedOperationReferences(current, requestedReferences);
@@ -445,15 +470,14 @@ async function readSavedSecretCatalogAdmission(input: SavedSecretCatalogRefreshI
 
   const credentials = context?.credentials ?? await readStoredCredentials().catch(() => null);
   input.signal?.throwIfAborted();
-  if (
-    !credentials
-    || resolveAccountSettingsScopeKey(credentials) !== input.expectedScopeKey
-  ) {
+  const credentialScopeKey = context ? context.readSnapshot()?.scopeKey
+    : credentials && resolveAccountSettingsScopeKey(credentials);
+  if (!credentials || credentialScopeKey !== input.expectedScopeKey) {
     throw new Error('saved_secret_account_credentials_unavailable');
   }
-  // Imports and census reads need the complete authorized catalog; a finite
-  // operation acquires only the shared references it selected.
-  const selectedResourceIds = input.refreshCatalog === true || input.includeReferenceCensus ? null
+  // Only a full refresh needs the entire catalog. A reference census can
+  // accompany either a full refresh or the selected resources of an operation.
+  const selectedResourceIds = input.refreshCatalog === true ? null
     : [...new Set(sharedReferences.flatMap(reference => {
       const parsed = parseSavedSecretRefV1(reference.ref);
       return parsed.kind === 'shared_resource' ? [parsed.resourceId] : [];

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowIntendedTriggerV1Schema, WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDraftTriggerSnapshotV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationHomeViewCheckDefinitionTriggerInputSchema, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 import {
     EMPTY_WORKFLOW_TRIGGER_DRAFT,
@@ -110,6 +111,28 @@ describe('workflow trigger draft', () => {
         expect(restoreWorkflowTriggerSnapshot(set, snapshot)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
     });
 
+    it('keeps a Home check locator in pending Event intent', () => {
+        const homeViewCheck = {
+            automationId: 'home-check', triggerId: 'home-trigger',
+            viewId: 'home-view', viewRevision: 1,
+        };
+        const trigger = AutomationHomeViewCheckDefinitionTriggerInputSchema.parse({
+            kind: 'pluginEvent',
+            enabled: true,
+            eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            sourceSelectorId: '00000000-0000-4000-8000-000000000001',
+            sourceContractVersion: 1,
+            observationTransport: { kind: 'checkpointedPull' },
+            homeViewCheck,
+        });
+        const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'home-check', trigger });
+        const intended = projectWorkflowTriggerEvents(null, draft).intendedTriggers;
+        expect(intended.map(item => WorkflowIntendedTriggerV1Schema.parse(item))).toEqual([{
+            kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            observationTransport: { kind: 'checkpointedPull' }, homeViewCheck,
+        }]);
+    });
+
     it.each(['before', 'after'] as const)('projects the safe %s Action event declaration for a draft', phase => {
         const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'action',
             trigger: { kind: 'action', phase, actionIds: ['scm.commit.create'], enabled: true } });
@@ -121,6 +144,48 @@ describe('workflow trigger draft', () => {
     });
     const nightlyId = AutomationTriggerIdSchema.parse('nightly');
     const weeklyId = AutomationTriggerIdSchema.parse('weekly');
+    it('restores independent monthly limits, including a cleared schedule and a new one', async () => {
+        const workflow = '11111111-1111-4111-8111-111111111111';
+        const limit = { basis: 'money_billed', unit: 'cost_usd', amount: '20',
+            period: { kind: 'month', timeZoneOffsetMinutes: 30 }, response: 'pause' } as const;
+        const weeklyLimit = { ...limit, amount: '40' };
+        const morningLimit = { ...limit, amount: '60' };
+        const set = { ...triggerSet(7, [savedTrigger(nightlyId, '0 2 * * *'), savedTrigger(weeklyId, '0 3 * * 1')]),
+            context: { executionTarget: { kind: 'detached_run' as const }, workspace: { directory: PROJECT.directory },
+                spendingLimits: { [nightlyId]: limit, [weeklyId]: weeklyLimit } } };
+        const identify = (clientId: string, triggerId?: typeof nightlyId) => ({ clientId, triggerId });
+        const saved = WorkflowDraftTriggerSnapshotV1Schema.parse(captureWorkflowTriggerSnapshot(set, EMPTY_WORKFLOW_TRIGGER_DRAFT, identify));
+        expect(saved.rows.map(row => row.spendingLimit)).toEqual([limit, weeklyLimit]);
+        expect(restoreWorkflowTriggerSnapshot(set, saved)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
+        const equivalent = { ...saved, rows: saved.rows.map(row => row.identity.triggerId === nightlyId
+            ? { ...row, spendingLimit: { ...limit, amount: '20.00' } } : row) };
+        expect(restoreWorkflowTriggerSnapshot(set, equivalent)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
+        expect(WorkflowDraftTriggerSnapshotV1Schema.safeParse({ ...saved, rows: [{
+            ...saved.rows[0], trigger: { kind: 'action', phase: 'after', actionIds: ['scm.commit.create'], enabled: true },
+        }] }).success).toBe(false);
+
+        const cleared = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'update', triggerId: nightlyId, spendingLimit: null });
+        const changingTime = editWorkflowTriggerDraft(cleared, { kind: 'update', triggerId: nightlyId, trigger: schedule('0 4 * * *') });
+        const discardedTime = editWorkflowTriggerDraft(changingTime, { kind: 'discardWhen', triggerId: nightlyId, wasSchedule: true });
+        const draft = editWorkflowTriggerDraft(discardedTime, { kind: 'add', clientId: 'morning',
+            trigger: { ...schedule('0 8 * * *'), enabled: true }, spendingLimit: morningLimit });
+        const snapshot = WorkflowDraftTriggerSnapshotV1Schema.parse(captureWorkflowTriggerSnapshot(set, draft, identify));
+        const restored = restoreWorkflowTriggerSnapshot(set, snapshot);
+        expect(projectWorkflowTriggerRows(set, restored).map(row => row.spendingLimit)).toEqual([null, weeklyLimit, morningLimit]);
+
+        const { writer, calls } = recordingWriter();
+        const result = await saveWorkflowTriggerDraft({ workflow, project: PROJECT, set, draft: restored, writer: {
+            ...writer,
+            update: request => writer.update(WorkflowTriggerUpdateRequestV1Schema.parse(request)),
+            add: (request, clientId) => writer.add(WorkflowTriggerAddRequestV1Schema.parse(request), clientId),
+        } });
+        expect(result.kind).toBe('saved');
+        expect(calls).toEqual([
+            ['update', { automationId: 'set-1', triggerId: nightlyId, expectedRevision: 7, patch: { spendingLimit: null } }],
+            ['add', { workflow, project: PROJECT, trigger: { ...schedule('0 8 * * *'), enabled: true }, spendingLimit: morningLimit }],
+        ]);
+    });
+
     it('retains role and Team choices through the agent snapshot and writes them once on Save', async () => {
         const workflow = '11111111-1111-4111-8111-111111111111';
         const context = { roleOverrides: [{ roleId: 'reviewer', runsAs: { kind: 'background_run' as const, intent: 'task' as const } }], visibleTeamId: 'team-release' };

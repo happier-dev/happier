@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { prepareExternalActionResponseV2, openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -70,18 +71,18 @@ const bytes = (value: number) => new Uint8Array(32).fill(value);
 async function bensInstallation() {
   const ben = bytes(62);
   const account = nacl.sign.keyPair.fromSeed(ben);
-  const machine = nacl.sign.keyPair.fromSeed(bytes(63));
+  const machine = installationKeyPairFixture(bytes(63));
   const machineXWing = await createXWingDraft11Recipient(bytes(64));
   const signing = deriveAccountSigningSeedV2(ben);
   const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(signing), 'base64url');
-  const installationPublicKey = encodeBase64(machine.publicKey, 'base64url');
+  const installationMlDsa65PublicKey = encodeBase64(machine.publicKey, 'base64url');
   const installationXWingPublicKey = encodeBase64(machineXWing.publicKey, 'base64url');
   const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: ben, accountMlDsa65Pk, randomBytes: getRandomBytes,
     payload: { v: 1, homeId: HOME, accountId: 'ben', machineId: BENS, installationId: INSTALLATION,
-      installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+      installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
   const binding = { v: 1 as const, homeId: HOME, accountId: 'ben', ed25519Pk: encodeBase64(account.publicKey, 'base64url'), mlDsa65Pk: accountMlDsa65Pk,
     xWingDraft11Pk: encodeBase64((await createXWingDraft11Recipient(bytes(65))).publicKey, 'base64url'), predecessorInstallations: [] };
-  return { machine, machineXWing, installationRecipient: { installationId: INSTALLATION, installationPublicKey, installationXWingPublicKey, installationBinding,
+  return { machine, machineXWing, installationRecipient: { installationId: INSTALLATION, installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding,
     custodianRecipient: { recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: { binding,
       incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), account.secretKey), 'base64url'),
       possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing, getRandomBytes), 'base64url') } } } };
@@ -107,7 +108,8 @@ describe("an encrypted Session moves to another person's computer", () => {
 
   async function world(options: Readonly<{ onBens?: boolean; fromGraces?: boolean; withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean;
     sessionMode?: 'plain' | 'e2ee'; alreadyPlaced?: boolean; answerDuringStop?: boolean; guestCanOnlyUse?: boolean; restricted?: boolean; presetSource?: 'named' | 'crew';
-    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }>; conflictingTranscriptLinks?: boolean }> = {}) {
+    launchRefusal?: Extract<SessionSpawnNewResultV1, { type: 'error' }>; conflictingTranscriptLinks?: boolean;
+    quietInterval?: number | null }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
       steps.push('question');
@@ -149,7 +151,8 @@ describe("an encrypted Session moves to another person's computer", () => {
       }),
     } : options.presetSource === 'named' ? { profileId: presetId } : {};
     const openedMetadata = { ...admittedPreset, path: '/home/ada/app', host: 'ada.local', homeDir: '/home/ada', machineId: runsOn,
-      flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1, ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
+      flavor: 'codex', permissionMode: 'default' as const, permissionModeUpdatedAt: 1,
+      ...(options.quietInterval === undefined ? {} : { tellLeadWhenQuietAfterMs: options.quietInterval }), ...(options.withoutFolder ? { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } } : {}) };
     const linkedTranscript = {
       v: 1, agentId: 'codex', machineId: runsOn, remoteSessionId: 'native-conversation',
       source: { kind: 'codexHome', home: 'user' },
@@ -184,7 +187,7 @@ describe("an encrypted Session moves to another person's computer", () => {
 
     const ben = await bensInstallation();
     const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: options.restricted ? 'restricted' as const : 'full' as const, installationId: INSTALLATION,
-      installationPublicKey: ben.installationRecipient.installationPublicKey,
+      installationMlDsa65PublicKey: ben.installationRecipient.installationMlDsa65PublicKey,
       access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: options.guestCanOnlyUse ? 'use' as const : 'manage' as const, resourceMode: 'plain' as const,
         accessState: 'ready' as const, sessionStart: 'scoped' as const } };
     // Ada's own computer talks to her devices with a key of her Account.
@@ -316,14 +319,17 @@ describe("an encrypted Session moves to another person's computer", () => {
         ...(options.withoutFolder ? {} : { targetPath: '/home/ben/app' }) }, context) };
   }
 
-  it.each([['in a folder', false], ['without a folder', true]] as const)('and is accepted there with its own id and key (%s)', async (_name, withoutFolder) => {
-    const { started, dataKey, move } = await world({ withoutFolder });
+  it.each([
+    ['in a folder', false, 180_000], ['without a folder', true, null],
+  ] as const)('and is accepted there with its own id and key (%s)', async (_name, withoutFolder, quietInterval) => {
+    const { started, dataKey, move } = await world({ withoutFolder, quietInterval });
     const result = await move();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
     // Home confirms the source before the App stops it.
     expect(steps).toEqual([...(withoutFolder ? [] : ['folder']), 'question', 'sign', 'stop', 'start']);
     expect(started[0]?.birth.sessionId).toBe(SESSION);
     expect(decodeBase64(started[0]!.birth.sessionDataKey)).toEqual(dataKey);
+    expect(started[0]?.box.startValues?.tellLeadWhenQuietAfterMs).toBe(quietInterval);
     expect(started[0]?.input).toMatchObject({ directory: withoutFolder ? { kind: 'managed' } : { kind: 'path', path: '/home/ben/app' } });
   });
 

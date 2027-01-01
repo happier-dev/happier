@@ -1,3 +1,4 @@
+import { UsageLimitRecoveryAdmissionV1Schema } from '@happier-dev/protocol/teams/managedDefaults';
 import { SelectedSkillReadDemandSchema, SelectedSkillsFactsSchema } from './selectedSessionCapabilityProtocol';
 import { WorkflowOriginDaemonDemandSchema, WorkflowOriginDaemonResultSchema } from './workflowOriginDaemonProtocol';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -8,12 +9,14 @@ import { ConfiguredAcpLaunchMaterialV1Schema } from '@/agent/acp/catalog/configu
 import { SessionGoalConditionsWriteResultSchema, SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { DeferredNativeGoalHandoffSchema } from '@/session/goalControls/deferredNativeGoal';
 import { CapabilitySelectionOwnerMetadataSchema } from '@/agent/runtime/capabilitySelectionApply';
+import { AdmittedRestrictedSessionRunStartV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS, RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS } from './executionRunSnapshotProtocol';
 import { FiniteCommandFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { SessionWorkCapacityAdmissionV1Schema } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -21,12 +24,13 @@ import { ManagedExecutableRefSchema } from '@happier-dev/protocol/plugins/contri
 import { AgentSessionTeamProviderBindingV1Schema } from '@happier-dev/protocol/providers/sessions/agentSessionProviderBindingV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionEnvOverlayV1Schema } from '@happier-dev/protocol/spawn/envOverlay';
+import { SessionMessageReplyObservationRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionInputEnqueueResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
   SessionFollowSourceProjectionRequestV1Schema,
   SessionFollowSourceProjectionResponseV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { SessionPendingEnqueueByMachineRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { SessionPendingMachineAdmissionRequestV1Schema, type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ProviderBrokerRuntimeConsumerV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -45,6 +49,8 @@ import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/pr
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { RetainedCrewRunStartsV1Schema } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
+import { BoundSessionHelperAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { RequesterWorkAttributionV1Schema } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { McpRequestAuthOpenV1Schema, McpRequestAuthCloseV1Schema, McpRequestAuthResultV1Schema, McpRequestAuthClosedV1Schema } from '@/mcp/runtime/mcpRequestAuth';
@@ -109,12 +115,18 @@ export const TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING =
 
 const OpaqueIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 // Host-private projection: never transport the requester's Account document.
-const AgentStartPolicyV1Schema = z.strictObject({
-  machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
-  workDepthLimit: asHostProtocolZod(WorkDepthLimitV1Schema),
-  sessionAgentStartAllowListsV1: asHostProtocolZod(SessionAgentStartAllowListsV1StrictSchema),
-  sessionAgentSpawnPolicyV1: asHostProtocolZod(SessionAgentSpawnPolicyV1StrictSchema),
-});
+const AgentStartPolicyV1Schema = z.union([
+  z.strictObject({
+    machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
+    workDepthLimit: asHostProtocolZod(WorkDepthLimitV1Schema),
+    sessionAgentStartAllowListsV1: asHostProtocolZod(SessionAgentStartAllowListsV1StrictSchema),
+    sessionAgentSpawnPolicyV1: asHostProtocolZod(SessionAgentSpawnPolicyV1StrictSchema),
+  }),
+  z.strictObject({
+    machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
+    sessionHelperAdmissionV1: asHostProtocolZod(BoundSessionHelperAdmissionV1Schema),
+  }),
+]);
 const ActionExecuteResultSchema = z.custom<ActionExecuteResult>((value) => {
   const parsed = CanonicalActionExecuteResultSchema.safeParse(value);
   return parsed.success && (!parsed.data.ok || Object.prototype.hasOwnProperty.call(value, 'result'));
@@ -225,11 +237,15 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   }).check(z.refine(demand => demand.accountChangesCursor === undefined || demand.lifecycle === 'observe',
     { message: 'Only selected Skills observation accepts an Account wake' })),
   z.strictObject({ kind: z.literal('session_home') }),
+  z.strictObject({ kind: z.literal('session_native_mcp_requester') }),
   z.strictObject({ kind: z.literal('session_project_prompt') }),
   z.strictObject({ kind: z.literal('session_prompt_sources'), includeProject: z.boolean() }),
   z.strictObject({ kind: z.literal('workspace_worker_preferences') }),
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
-  z.strictObject({ kind: z.literal('execution_run_settings') }),
+  z.strictObject({
+    kind: z.literal('execution_run_settings'),
+    admittedRestrictedSessionRunStart: z.optional(AdmittedRestrictedSessionRunStartV1Schema),
+  }),
   /** The tracked Session's capability selection and its apply and restart markers. */
   z.strictObject({ kind: z.literal('capability_selection'), includePendingGoal: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('widget_references'),
@@ -243,7 +259,10 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch') }),
   /** The sign-in this computer has now; a guest's Session connects with the computer's. */
   z.strictObject({ kind: z.literal('machine_sign_in') }),
+  z.strictObject({ kind: z.literal('guest_checkout') }),
   z.strictObject({ kind: z.literal('guest_session_follow_source'), projection: SessionFollowSourceProjectionRequestV1Schema }),
+  /** The key of an encrypted Discussion a guest's Session was invited to after it started. */
+  z.strictObject({ kind: z.literal('guest_session_discussion_key'), discussionId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('session_voice_prompt') }),
 ]);
 const SessionProjectPromptShape = { blocks: z.array(z.string()), designPrompt: z.nullable(z.string()) };
@@ -273,6 +292,8 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('selected_skill_body'), outcome: ActionExecuteResultSchema }),
   z.strictObject({ kind: z.literal('record_skill_use') }),
   z.strictObject({ kind: z.literal('session_home'), homeServerIdentityId: OpaqueIdSchema, serverHttpBaseUrl: CanonicalOriginSchema }),
+  z.strictObject({ kind: z.literal('session_native_mcp_requester'), homeServerIdentityId: OpaqueIdSchema,
+    requester: asHostProtocolZod(RequesterWorkAttributionV1Schema) }),
   z.strictObject({ kind: z.literal('session_project_prompt'), ...SessionProjectPromptShape }),
   z.strictObject({ kind: z.literal('session_prompt_sources'),
     project: z.nullable(SessionProjectPromptOutcomeSchema), sources: z.nullable(SessionPromptLibrarySourcesSchema) }),
@@ -302,11 +323,14 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
     material: ConfiguredAcpLaunchMaterialV1Schema }),
   z.strictObject({ kind: z.literal('machine_sign_in'), token: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('guest_checkout'), allowed: z.boolean() }),
   z.strictObject({
     kind: z.literal('guest_session_follow_source'),
     projection: SessionFollowSourceProjectionResponseV1Schema,
     dataKey: z.optional(z.base64()),
   }),
+  /** Null when no key came for it. */
+  z.strictObject({ kind: z.literal('guest_session_discussion_key'), dataKey: z.nullable(z.base64()) }),
   z.strictObject({ kind: z.literal('session_voice_prompt'), preparation: z.strictObject({
     systemAppendBlocks: z.readonly(z.array(z.string())),
     memoryRecallGuidanceEnabled: z.boolean(),
@@ -355,10 +379,21 @@ const ActionExecuteOperationSchema = z.strictObject({
   input: z.unknown(),
   witness: AgentRuntimeDaemonServiceTurnWitnessV1Schema,
   toolCallId: z.optional(OpaqueIdSchema),
+  /** The asking Session settles the reply it waited for itself; only its own process can. */
+  observesReply: z.optional(z.literal(true)),
 }).check(z.refine((operation) => Object.prototype.hasOwnProperty.call(operation, 'input'), {
   path: ['input'],
   message: 'Action input must be present',
 }));
+
+// The source sends Stop back over its private daemon channel. The Home-facing
+// observation request only publishes inline/release.
+const SessionReplyStopOperationSchema = z.strictObject({
+  kind: z.literal(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1),
+  operation: z.literal('stop'),
+  requestId: OpaqueIdSchema,
+  turnId: OpaqueIdSchema,
+});
 
 const SessionOpenAttestOperationSchema = z.strictObject({
   kind: z.literal('session.open.attest'),
@@ -405,6 +440,7 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   keepsGitName: z.optional(z.literal(true)),
   /** The native claim verified the present owner (true) or a present editor with current steering access. */
   fromPendingInput: z.optional(z.union([z.literal(true), z.literal('editor')])),
+  usageLimitRecoveryPreference: z.optional(asHostProtocolZod(UsageLimitRecoveryAdmissionV1Schema)),
 });
 
 /** Whether access to a Run's own directly shared model was withdrawn, asked before its next message. */
@@ -421,8 +457,8 @@ const TurnContributionsResolveOperationSchema = z.strictObject({
 });
 
 const SessionInputAdmitRequestSchema: z.ZodMiniType<
-  SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2
-> = z.union([asHostProtocolZod(SessionPendingEnqueueByMachineRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]);
+  SessionPendingMachineAdmissionRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2
+> = z.union([asHostProtocolZod(SessionPendingMachineAdmissionRequestV1Schema), asHostProtocolZod(SessionPendingExecutionRunEnqueueByMachineRequestV2Schema)]);
 const SessionInputAdmitOperationSchema: KindSchema<'session.input.admit', {
   requestId: typeof OpaqueIdSchema; request: typeof SessionInputAdmitRequestSchema }> = z.strictObject({
   kind: z.literal('session.input.admit'),
@@ -445,6 +481,7 @@ const ModelTransitionRefreshOperationSchema = z.strictObject({
 
 type SessionTurnOperationSchemas = readonly [
   typeof ActionExecuteOperationSchema,
+  typeof SessionReplyStopOperationSchema,
   typeof SessionOpenAttestOperationSchema,
   typeof TurnAdmissionAuthorizeOperationSchema,
   typeof ExecutionRunModelWithdrawalReadOperationSchema,
@@ -456,6 +493,7 @@ type SessionTurnOperationSchemas = readonly [
 
 const SESSION_TURN_OPERATIONS: SessionTurnOperationSchemas = [
   ActionExecuteOperationSchema,
+  SessionReplyStopOperationSchema,
   SessionOpenAttestOperationSchema,
   TurnAdmissionAuthorizeOperationSchema,
   ExecutionRunModelWithdrawalReadOperationSchema,
@@ -599,7 +637,8 @@ export type AgentRuntimeDaemonServiceRequestV1 = {
 
 /** What a Session asks before its input reaches the Agent: it waits while the daemon is being replaced. */
 export function isTurnPreparationOperation(operation: AgentRuntimeDaemonServiceOperationV1): boolean {
-  return operation.kind === 'turn.admission.authorize'
+  return operation.kind === 'mcp.plugin.prepare'
+    || operation.kind === 'turn.admission.authorize'
     || operation.kind === 'execution_run.model_withdrawal.read_v1'
     || (operation.kind === 'turn_contributions.resolve'
       && operation.request.kind !== 'lifecycleHook'
@@ -667,9 +706,16 @@ function createSessionIdentityResultSchemas(): AgentRuntimeDaemonServiceSessionI
 function createSessionTurnResultSchemas() {
   return [
     z.strictObject({
+      kind: z.literal(SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1),
+      operation: z.literal('stop'),
+      requested: z.boolean(),
+    }),
+    z.strictObject({
       kind: z.literal('action.execution'),
       requestId: OpaqueIdSchema,
       outcome: ActionExecuteResultSchema,
+      /** Only for a request with `observesReply`: what the asking Session still has to settle at Home. */
+      replyObservation: z.optional(asHostProtocolZod(SessionMessageReplyObservationRequestV1Schema)),
     }),
     z.strictObject({
       kind: z.literal('session.open.attestation'),

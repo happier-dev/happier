@@ -216,6 +216,7 @@ it.each(['new', 'failed', 'plain', 'already-enrolled', 'key-only'] as const)('co
                     if (result === 'failed') return Response.json({ error: 'invalid_request' }, { status: 400 });
                     return Response.json({ status: 'ready', ...fields });
                 }
+                if (request.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${request.operation}`);
                 const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
                 enrollment = { binding: { v: 1, ...fields, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
                 for (const socket of sockets) {

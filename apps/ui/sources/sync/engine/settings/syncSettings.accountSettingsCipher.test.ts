@@ -1377,13 +1377,13 @@ describe('syncSettings account settings ciphertext', () => {
         expect(importBody.tags).toEqual([
             {
                 tagId: legacyTagId,
-                tagKey: legacyTagId,
+                tagKey: `from-0.2:${legacyTagId}`,
                 sortKey: '00000001',
                 display: expect.objectContaining({ t: 'encrypted' }),
             },
             {
                 tagId: identityTagId,
-                tagKey: identityTagId,
+                tagKey: `from-0.2:${identityTagId}`,
                 sortKey: '00000002',
                 display: expect.objectContaining({ t: 'encrypted' }),
             },

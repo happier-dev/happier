@@ -71,14 +71,20 @@ export function readPluginPresentedExecutionOriginProjectionTargets(
     return [...targets.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([, target]) => target);
 }
 
-function PluginOriginProjectionDemand(props: Readonly<{ target: MachineAdministrationTargetV1 }>) {
-    usePluginExecutionOriginProjectionDemand(props.target, { sections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS, observe: false });
+function PluginOriginProjectionDemand(props: Readonly<{
+    target: MachineAdministrationTargetV1;
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
+}>) {
+    usePluginExecutionOriginProjectionDemand(props.target, {
+        sections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS, observe: false, accountLifetime: props.accountLifetime,
+    });
     return null;
 }
 
 /** An open picker retains its presented read intent through temporary candidate withdrawal. */
 export function PluginPresentedExecutionOriginProjectionDemand(props: Readonly<{
     targets: readonly MachineAdministrationTargetV1[];
+    accountLifetime?: ActiveServerAccountScopeLifetime | null;
 }>) {
     const [targets, setTargets] = React.useState(props.targets);
     React.useLayoutEffect(() => {
@@ -89,6 +95,6 @@ export function PluginPresentedExecutionOriginProjectionDemand(props: Readonly<{
         });
     }, [props.targets]);
     return React.createElement(React.Fragment, null, targets.map(target => React.createElement(PluginOriginProjectionDemand, {
-        key: JSON.stringify([target.serverIdentityId, target.machineId]), target,
+        key: JSON.stringify([target.serverIdentityId, target.machineId]), target, accountLifetime: props.accountLifetime,
     })));
 }

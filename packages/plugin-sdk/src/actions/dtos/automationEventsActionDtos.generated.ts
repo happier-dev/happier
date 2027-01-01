@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue, PluginJsonValueV2 } from '../../identity.js';
-import type { ActionDtoShape_04e536c90e20a18a, ActionDtoShape_075b2603cbc4a72f, ActionDtoShape_0de21da4479caadb, ActionDtoShape_107987b54ce4c274, ActionDtoShape_2fa1b73bf6d2473e, ActionDtoShape_39c4227db2b73075, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ef720c2dc43a3ff, ActionDtoShape_64e3a0a9f3c8eb7b, ActionDtoShape_a996694cf5cc36ac, ActionDtoShape_ced0351403049665, ActionDtoShape_ee35e0cc99bde877 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_04e536c90e20a18a, ActionDtoShape_075b2603cbc4a72f, ActionDtoShape_0de21da4479caadb, ActionDtoShape_107987b54ce4c274, ActionDtoShape_39c4227db2b73075, ActionDtoShape_4e5d879adecaf759, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ef720c2dc43a3ff, ActionDtoShape_64e3a0a9f3c8eb7b, ActionDtoShape_a996694cf5cc36ac, ActionDtoShape_ced0351403049665, ActionDtoShape_ee35e0cc99bde877 } from './pluginActionDtoShapes.generated.js';
 
 export type AutomationEventsActionInputById = {
     readonly "automation.event.sources.list": {
@@ -93,7 +93,11 @@ export type AutomationEventsActionResultById = {
             sourceSelectorId: string;
             sourceContractVersion: number;
             sourceConfig: PluginJsonValueV2;
-            observationTransport: ActionDtoShape_2fa1b73bf6d2473e | {
+            observationTransport: {
+                kind: 'checkpointedPull';
+                watcherMaterializationRef: ActionDtoShape_0de21da4479caadb;
+                observationStartsAt?: number | undefined;
+            } | {
                 kind: 'durablePush';
                 webhookEndpointId: string;
                 endpointMaterializationRef: ActionDtoShape_0de21da4479caadb;
@@ -103,6 +107,7 @@ export type AutomationEventsActionResultById = {
             maximumObservationAgeMs: null | number;
             deploymentPreview?: ActionDtoShape_ee35e0cc99bde877;
             subject?: ActionDtoShape_04e536c90e20a18a;
+            filterPolicy?: 'activePullRequest' | undefined;
             observationOnly?: undefined | {
                 kind: 'observationOnly';
             };
@@ -130,6 +135,8 @@ export type AutomationEventsActionResultById = {
             kind: 'skipped';
             reason: 'beforeObservationStart' | 'bot_paused' | 'definitionRetired' | 'filtered' | 'occurrenceRejected' | 'outsideFreshness' | 'overlap_coalesced';
             checkpointSafe: true;
+            runId?: string | undefined;
+            rejoined?: true | undefined;
         })[];
     };
     readonly "automation.event.source.status.report": {

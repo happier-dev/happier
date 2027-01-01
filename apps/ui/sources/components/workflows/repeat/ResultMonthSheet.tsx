@@ -20,8 +20,8 @@ import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { REPEAT_SHEET_WIDTH, type RepeatResultCard } from './RepeatDeck';
 import { RepeatResultOptions, useRepeatResultFacts, type RepeatResultFact } from './RepeatResultOptions';
-import { useRepeatSessionReader } from './RepeatResultSheet';
-import { OnlyYou } from './RepeatResultView';
+import { useRepeatChatProject, useRepeatSessionReader } from './RepeatResultSheet';
+import { OnlyYou } from './OnlyYou';
 import { SourceMarks } from './SourceMarks';
 import type { RepeatResultSource } from './repeatResultSources';
 import { useRepeatMadeMonths, useRepeatResultOrigin } from './useRepeatResultOrigin';
@@ -48,8 +48,7 @@ export function showResultMonthSheet(props: SheetProps): void {
 function ResultMonthSheet(props: SheetProps & CustomModalInjectedProps) {
     const { row, sessionId, schedule, onClose } = props;
     const readSession = useRepeatSessionReader(row.serverId, sessionId);
-    const { coveredMonth, sources, prompt } = useRepeatResultOrigin(row, readSession);
-    const { facts } = useRepeatResultFacts(row.serverId, sessionId);
+    const { coveredMonth, sources, prompt, runId } = useRepeatResultOrigin(row, readSession);
     const navigateToSession = useNavigateToSession();
     const [held] = React.useState(() => {
         const monthly = createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' });
@@ -57,8 +56,9 @@ function ResultMonthSheet(props: SheetProps & CustomModalInjectedProps) {
         // One that comes every day or week takes no month by itself; this one asks for one.
         return saved ? followRepeatResultSchedule(saved, { ...monthly.when, timezone: saved.when.timezone }) : monthly;
     });
-    const form = React.useMemo(() => held.then.prompt || !prompt ? held : { ...held, then: { ...held.then, prompt } }, [held, prompt]);
-    const made = useRepeatMadeMonths(readSession);
+    const form = React.useMemo(() => held.then.kind !== 'sendPrompt' || held.then.prompt || !prompt ? held : { ...held, then: { ...held.then, prompt } }, [held, prompt]);
+    const { facts } = useRepeatResultFacts(row.serverId, sessionId, held.project);
+    const made = useRepeatMadeMonths(readSession, runId);
     const timeZone = form.when.timezone ?? 'UTC';
     // Its own dates say which month it is about; one somebody only asked for in words says it in its title, or not at all.
     const covered = React.useMemo(() => coveredMonth ?? readTitledMonth(row.artifact.title ?? '', row.artifact.createdAt, timeZone), [coveredMonth, row.artifact, timeZone]);

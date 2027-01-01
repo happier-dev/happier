@@ -44,12 +44,20 @@ export async function readScopedSessionHomeAuthority(home: ScopedSessionHome, re
   };
 }
 
+export function authorizeScopedSessionRuntimeCall(
+  authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>,
+  sessionId: string,
+  signal?: AbortSignal,
+) {
+  return authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
+}
+
 /** Lets this Machine make a scoped Session's own Home calls itself. Does nothing, and returns null, for other Sessions. */
 export async function addScopedSessionHomeCallProof(home: ScopedSessionHome, sessionId: string,
   known?: StoppedScopedSession['scopedSessionRequester']) {
   const requester = known ?? await readScopedSessionRequester(sessionId);
   const signed = requester && await readScopedSessionHomeAuthority(home, requester);
-  const proof = await signed?.authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
+  const proof = signed && await authorizeScopedSessionRuntimeCall(signed.authority, sessionId);
   if (!signed || !proof) return null;
   addRestrictedSessionRuntimeCallProof({ sessionId, serverUrl: home.serverHttpBaseUrl, token: home.token, proof });
   return signed;
@@ -81,7 +89,10 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
     brokerAuthority: {
       accountId: authority.projection.accountId,
       open: (request: ProviderBrokerOpenRequestV1, signal?: AbortSignal) => openTeamCredentialProviderBroker({
-        token, serverBaseUrl: serverUrl, request, signal, authorizeRequest: authority.authorizeRequest,
+        token, serverBaseUrl: serverUrl,
+        request: request.consumer.kind === 'execution_run'
+          ? { ...request, consumer: { ...request.consumer, sessionId } } : request,
+        signal, authorizeRequest: authority.authorizeRequest,
       }),
     },
     readRecorded: async (signal?: AbortSignal) => (await runWithServerHttpBaseUrl(serverUrl, () => fetchRestrictedSessionAttachDetail({

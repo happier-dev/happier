@@ -202,6 +202,14 @@ it('advertises the distinction between returning an answer later and waiting in 
   }
 });
 
+it('memoizes non-inline Voice tool parameter projections per ActionSpec without re-running JSON Schema generation', () => {
+  const spec = getActionSpec(SESSION_MESSAGE_SEND_ACTION_ID_V1);
+  expect(spec.prompting?.voiceToolSchema).not.toBe('inline');
+  const first = projectVoiceActionToolParameters(spec);
+  const second = projectVoiceActionToolParameters(spec);
+  expect(second).toBe(first);
+});
+
 it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {
   const spec = getActionSpec('deployments.environments.create');
   const input = spec.inputSchema.parse({ serverId: 'home', projectSourceId: 'source', requestKey: 'preview-head-a',
@@ -2411,12 +2419,12 @@ describe('Action Spec Registry', () => {
         error: 'agent_unavailable',
         retryable: true,
       }).success, actionId).toBe(acceptsRetryable);
-      expect(spec.outputSchema?.safeParse({
-        ok: false,
-        errorCode: 'agent_unavailable',
-        error: 'agent_unavailable',
-        providerMessage: 'private provider detail',
-      }).success, actionId).toBe(false);
+      const extended = { ok: false, errorCode: 'agent_unavailable', error: 'agent_unavailable', providerMessage: 'private provider detail' };
+      if (acceptsRetryable) {
+        expect(spec.outputSchema?.parse(extended), actionId).toEqual({ ok: false, errorCode: 'agent_unavailable', error: 'agent_unavailable' });
+      } else {
+        expect(spec.outputSchema?.safeParse(extended).success, actionId).toBe(false);
+      }
     }
 
     // Low-level ephemeral lease Actions retain their domain/RPC schemas but
@@ -4610,9 +4618,11 @@ describe('Action Spec Registry', () => {
     expect(fieldsByPath.get('executionTarget.serverId')).toMatchObject({
       optionsSourceId: 'sessions.spawn.servers.available',
     });
-    expect(fieldsByPath.get('profileId')).toMatchObject({
-      optionsSourceId: 'sessions.spawn.profiles.available',
-    });
+    // A person picks a saved Preset by name in both starts, never by typing an id.
+    const presetPicker = { title: 'Preset', widget: 'select', optionsSourceId: 'sessions.spawn.profiles.available' };
+    expect(fieldsByPath.get('profileId')).toMatchObject(presetPicker);
+    expect(getActionSpec('subagents.delegate.start').inputHints?.fields.find(field => field.path === 'launchProfileId'))
+      .toMatchObject(presetPicker);
     expect(fieldsByPath.get('connectedServices')).toMatchObject({
       optionsSourceId: 'sessions.spawn.connected_services.available',
     });

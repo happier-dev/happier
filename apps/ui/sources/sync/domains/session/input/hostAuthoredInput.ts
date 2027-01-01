@@ -1,16 +1,16 @@
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { isHostAuthoredInputMeta } from '@happier-dev/session-core/messages';
+import { isHostAuthoredInput, readHostFollowInput } from '@happier-dev/session-core/messages';
+import { isSessionToolAnswerDeliveryMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { readReturnedAnswerInputMeta } from './returnedAnswer';
 
 export {
     isAgentSentInput,
-    isHostAuthoredInputMeta,
-    isHostOnboardingInputMeta,
+    isHostOnboardingInput,
     isHostWrittenInput,
     readDiscussionInputOrigin,
-    readHostDiscussionInputMeta,
-    readHostFollowInputMeta,
+    readHostFollowInput,
+    isHostAuthoredInput,
     type DiscussionInputOrigin,
 } from '@happier-dev/session-core/messages';
 
@@ -24,6 +24,14 @@ export function isPersonWroteFollowInput(input: SessionFollowInputV1 | null): bo
     return input !== null && 'event' in input && input.event.kind === 'person_wrote';
 }
 
+/** What the App already says in a row of its own waits without a second one, until it can't be delivered. */
+export function isPendingToldElsewhere(message: PendingMessage, ownerAccountId: string | undefined): boolean {
+    return (isSessionToolAnswerDeliveryMeta(message.rawRecord?.meta)
+            || isPersonWroteFollowInput(readHostFollowInput({ ...message, meta: message.rawRecord?.meta }, message.pendingHostFollowInput, ownerAccountId)))
+        && message.pendingDeliveryStatus !== 'blocked'
+        && message.sendState !== 'failed';
+}
+
 /** An answer that goes along with the next turn and starts none itself. */
 export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
     return readReturnedAnswerInputMeta(message.rawRecord?.meta)?.delivery === 'next_turn';
@@ -34,13 +42,13 @@ export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
  * is told quietly, never by waking the lead), and so is an answer returned as information: it is waiting,
  * not on its way. A blocked or failed row says its own problem instead.
  */
-export function isNextTurnHostInput(message: PendingMessage): boolean {
+export function isNextTurnHostInput(message: PendingMessage, ownerAccountId: string | undefined): boolean {
     return message.pendingDecryption?.kind !== 'loading' && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
         && message.pendingDeliveryStatus !== 'blocked' && message.sendState !== 'failed'
-        && (isNextTurnReturnedAnswer(message) || isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput));
+        && (isNextTurnReturnedAnswer(message) || isHostAuthoredInput({ ...message, meta: message.rawRecord?.meta }, message.pendingHostFollowInput, ownerAccountId));
 }
 
 /** How many inputs in this queue only go along with the next turn: nobody's message is waiting for the Agent in them. */
-export function countNextTurnHostInputs(messages: readonly PendingMessage[]): number {
-    return messages.reduce((count, message) => isNextTurnHostInput(message) ? count + 1 : count, 0);
+export function countNextTurnHostInputs(messages: readonly PendingMessage[], ownerAccountId: string | undefined): number {
+    return messages.reduce((count, message) => isNextTurnHostInput(message, ownerAccountId) ? count + 1 : count, 0);
 }

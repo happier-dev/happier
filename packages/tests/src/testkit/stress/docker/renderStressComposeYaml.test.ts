@@ -22,10 +22,6 @@ describe('renderStressComposeYaml', () => {
       },
       peerMediation: {
         allowedPorts: [3000],
-        routeGrantSigningKeyId: 'stress-route-key',
-        routeGrantSigningPrivateKey: 'stress-private-seed',
-        routeGrantSigningPublicKey: 'stress-public-key',
-        routeGrantSigningExpiresAt: '2099-01-01T00:00:00.000Z',
       },
       config: {
         apiReplicas: 3,
@@ -64,10 +60,6 @@ describe('renderStressComposeYaml', () => {
     expect(yaml).toContain('HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1"');
     expect(yaml).toContain('HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1"');
     expect(yaml).toContain('HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "3000"');
-    expect(yaml).toContain('HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: stress-route-key');
-    expect(yaml).toContain('HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: stress-private-seed');
-    expect(yaml).toContain('HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: stress-public-key');
-    expect(yaml).toContain('HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: 2099-01-01T00:00:00.000Z');
     expect(yaml).toContain('HAPPIER_FILES_BACKEND: s3');
     expect(yaml).toContain('S3_ACCESS_KEY: minio-user');
     expect(yaml).toContain('S3_SECRET_KEY: minio-secret');

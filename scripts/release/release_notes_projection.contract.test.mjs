@@ -254,3 +254,52 @@ test('release-note projection requires the consumed Expo destination and validat
     /expo\.message must be at most 1024 characters/,
   );
 });
+
+test('release preparation refuses product names in the selected App Store text', async (t) => {
+  const productNames = [
+    "Claude", "Anthropic", "Codex", "OpenAI", "ChatGPT", "GPT", "OpenCode",
+    "Cursor", "Gemini", "Google", "GitHub", "Copilot", "Grok", "Qwen",
+    "Kimi", "Kilo", "Kiro", "Auggie", "Goose", "Droid", "Antigravity",
+    "Devin", "Pi", "CodeBuddy", "FX", "Muse", "OhMyPi", "CodeRabbit",
+    "DeepSec", "roborev", "clawpatch", "DeepSeek", "OpenRouter", "LM Studio", "Z.AI",
+  ];
+  for (const name of [...productNames, 'cLaUdE', 'oPeNaI']) {
+    await t.test(name, () => {
+      const changelog = changelogWithSection(
+        `${approvedProjections({ appStore: { whatsNew: `Improved (${name}) support.` } })}\n\nPublic notes.`,
+      );
+      assert.throws(() => buildReleaseNotesBundle(changelog, releaseInput()), (error) => {
+        assert.equal(error.code, 'third_party_app_store_product_name');
+        assert.ok(error.message.includes(name));
+        return true;
+      });
+    });
+  }
+});
+
+test('release preparation preserves App Store prose and leaves other text destinations alone', () => {
+  const appStore = { whatsNew: 'Happier on iPhone positions the cursor. A goose, droid, pi, muse and kilo. Includes OpenCoded examples.' };
+  const exact = {
+    appStore,
+    expo: { message: 'Claude integration.' },
+    playStore: { whatsNew: 'Codex integration.' },
+    storyDeck: { summary: 'OpenCode integration.' },
+  };
+  const publicMarkdown = 'Added Claude and Codex support.';
+  const selected = `${approvedProjections(exact)}\n\n${publicMarkdown}`;
+  const historic = `${approvedProjections({ appStore: { whatsNew: 'Added Claude support.' } })}\n\nEarlier release.`;
+  const changelog = changelogWithSection(selected).replace(
+    'This differently identified project release must not match 2026-09-03.1.', historic,
+  );
+  for (const releaseId of [projectReleaseId, 'dev.1', 'preview.1', 'alpha.1']) {
+    const bundle = buildReleaseNotesBundle(
+      changelog.replace(`## Release ${projectReleaseId} -`, `## Release ${releaseId} -`),
+      releaseInput({ releaseId }),
+    );
+    assert.deepEqual(bundle.projections, {
+      github: { markdown: publicMarkdown },
+      rollingRelease: { markdown: publicMarkdown },
+      ...exact,
+    });
+  }
+});

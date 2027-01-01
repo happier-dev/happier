@@ -68,6 +68,7 @@ export type BoardWidgetCardProps = Readonly<{
     grip?: React.ReactNode;
     /** Executable body only while the Board is the focused route and this layout shows. */
     active: boolean;
+    viewTitle?: string | null | true;
     /** It arrived while you were looking (an agent put it here): the frame's one-shot ring. */
     fresh?: boolean;
     /** The Board's capture slot for this card, so the Board's digest can read what it shows. */
@@ -111,7 +112,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef,
         editInputs: readOnly ? undefined : inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });
-    const { title: frameTitle, name: title, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
+    const { title: frameTitle, name: title, onDefinitionRead } = useWidgetFrameTitle(instance, candidate, props.viewTitle);
     const rename = useWidgetFrameRename({
         title,
         // An empty name gives the copy back its widget's name.

@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { z } from 'zod';
 import { createSavedWorkflowPlacementProjectionFixture } from '../../../server/sources/app/automations/automationApiProjection.testFixtures';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -38,7 +38,6 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ed25519 } from '@noble/curves/ed25519';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
@@ -77,7 +76,7 @@ describe('standalone MCP client Action admission', () => {
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
     const sessionId = 'cmcpimagesignedrelay12345';
     const machine = { id: 'image-machine', kind: 'persistent', active: true, installationId: 'image-installation',
-      installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
       revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
       access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const actionId = 'session.message.send';
@@ -109,7 +108,7 @@ describe('standalone MCP client Action admission', () => {
         const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         const requestId = carrier.envelope.requestId!;
         if (path.endsWith('/execution-authorization')) {
-          send(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'image-home-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, machine.installationId), binding: {
+          send(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'image-home-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(19)), machine.installationId), binding: {
             accountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             serverIdentityId: 'srv_relay', custodianAccountId: accountId, machineId: machine.id, installationId: machine.installationId,
             actionId, requestId, target: carrier.envelope.target,
@@ -327,7 +326,6 @@ describe('standalone MCP client Action admission', () => {
     const artifactId = 'mcp-shareable-artifact';
     const settings = normalizeActionsSettingsV1({ v: 1, actions: {},
       approvalWaivedSurfaces: { 'artifact.public_link.create': ['mcp'] } });
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(settings));
     const publicShare = { id: 'mcp-public-share', subject: { kind: 'artifact', id: artifactId },
       expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
       createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
@@ -413,7 +411,7 @@ describe('standalone MCP client Action admission', () => {
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
     const controller = { id: 'native-controller', kind: 'persistent', active: true, installationId: 'native-installation',
-      installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
       revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
       access: { custodian: { accountId: 'deployment-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'staging', serverId: configuration.activeServerId, controllerMachineId: controller.id });
@@ -437,7 +435,7 @@ describe('standalone MCP client Action admission', () => {
         const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         const requestId = carrier.envelope.requestId!;
         if (path.endsWith('/execution-authorization')) response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
-          v: 1, token: 'native-home-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, controller.installationId), binding: { accountId: 'deployment-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+          v: 1, token: 'native-home-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(19)), controller.installationId), binding: { accountId: 'deployment-owner', authentication: { kind: 'account', tokenEpoch: 1 },
             accountEncryptionMode: 'plain', serverIdentityId: 'srv_relay', custodianAccountId: 'deployment-owner',
             machineId: controller.id, installationId: controller.installationId, actionId: 'deployments.deploy', requestId,
             target: carrier.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),
@@ -803,7 +801,6 @@ describe('standalone MCP client Action admission', () => {
     } });
     const waivedSettings = normalizeActionsSettingsV1(accountSettings.actionsSettingsV1);
     let reviewedSettings = normalizeActionsSettingsV1({ v: 1, actions: { 'usage.coach.dismiss': { approvalRequiredSurfaces: ['mcp'] } } });
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(waivedSettings));
     if (!SignedRootActionIdSchema.safeParse('usage.coach.dismiss').success) {
       throw new Error('Coach dismissal is not admitted by the existing signed Account vocabulary');
     }
@@ -1183,7 +1180,6 @@ describe('standalone MCP client Action admission', () => {
     daemon.listen(0, '127.0.0.1'); await once(daemon, 'listening');
     const address = daemon.address();
     if (!address || typeof address === 'string') throw new Error('Missing daemon address');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(normalizeActionsSettingsV1({ v: 1 })));
     const { mcp } = createExternalMcpServer({ credentials, machineId: 'controller',
       daemonControlTarget: { pid: process.pid, httpPort: address.port, controlToken: 'readiness-control' } });
     const client = new Client({ name: 'standalone-readiness', version: '1' });
@@ -1249,7 +1245,6 @@ describe('standalone MCP client Action admission', () => {
     home.listen(0, '127.0.0.1'); await once(home, 'listening');
     const address = home.address();
     if (!address || typeof address === 'string') throw new Error('Missing Home address');
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify(normalizeActionsSettingsV1({ v: 1 })));
     const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({
       credentials, machineId: 'controller', daemonControlTarget: null,
       serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) },

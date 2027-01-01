@@ -25,6 +25,7 @@ import {
 } from './http/gitlabClient.js';
 import { admitGitlabV1Deployment } from './origin.js';
 import type { GitlabConfiguredOrigin } from './origin.js';
+import { projectGitlabAccountListingReconnectFailure } from './sourceFailure.js';
 import type { GitlabFailure } from './types.js';
 
 export type GitlabConfiguredInvocation = Readonly<{
@@ -117,7 +118,7 @@ async function confirmGitlabConfiguredBaseIsCurrent(input: Readonly<{
     signal: input.signal,
   });
   if (outcome.kind === 'failed') {
-    return {
+    return projectGitlabAccountListingReconnectFailure(outcome.reason, outcome.error) ?? {
       class: 'transient',
       code: outcome.reason === 'deadline'
         ? 'deadline-exceeded'

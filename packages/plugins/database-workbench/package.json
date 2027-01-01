@@ -36,6 +36,11 @@
       "types": "./dist/insights/findingBrief.d.ts",
       "default": "./dist/insights/findingBrief.js"
     },
+    "./statement-check": {
+      "happier-source": "./src/insights/statementCheckSource.ts",
+      "types": "./dist/insights/statementCheckSource.d.ts",
+      "default": "./dist/insights/statementCheckSource.js"
+    },
     "./navigation": {
       "happier-source": "./src/ui/surface/openWorkbenchPage.ts",
       "types": "./dist/ui/surface/openWorkbenchPage.d.ts",

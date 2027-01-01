@@ -98,7 +98,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         });
 
         expect(presentation).toMatchObject({ waiting: true, banner: { mode: 'cancel' } });
-        expect(presentation?.banner.body).toContain(t('multiProviderPools.exhausted'));
+        expect(`${presentation?.banner.title}\n${presentation?.banner.body}`).toContain(t('multiProviderPools.exhausted'));
         expect(presentation?.banner).not.toHaveProperty('resetAtMs');
         if (nextCheckAtMs === null) {
             expect(presentation?.banner.title).toBe(t('session.usageLimitRecovery.banner.title'));
@@ -137,13 +137,11 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
 
         expect(presentation).toMatchObject({
             waiting: true,
-            banner: { mode: 'cancel', resetAtMs },
+            banner: { mode: 'cancel', title: t('multiProviderPools.exhausted'), exhaustedPool: { nextCheckAtMs },
+                body: t('session.usageLimitRecovery.banner.retryAt', { time: formatMoment(nextCheckAtMs, nowMs) }) },
             statusBadge: { label: t('connectedServices.diagnostics.status.recovery_retry_scheduled') },
         });
-        expect(presentation?.banner.body).toContain(t('multiProviderPools.exhausted'));
-        expect(presentation?.banner.body).toContain(t('session.usageLimitRecovery.banner.retryAt', {
-            time: formatMoment(nextCheckAtMs, nowMs),
-        }));
+        expect(presentation?.banner).not.toHaveProperty('resetAtMs');
     });
 
     it('identifies a blocked target that never reached account selection', () => {

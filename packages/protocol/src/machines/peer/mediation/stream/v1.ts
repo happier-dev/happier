@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
@@ -103,7 +104,7 @@ export const MachineLiveStreamRelayAuthorizationPayloadV1Schema = lazyZodSchema(
 
 export const MachineLiveStreamRelayAuthorizationSignatureV1Schema = lazyZodSchema(() => z.object({
   keyId: z.string().check(z.minLength(1)),
-  alg: z.literal('Ed25519'),
+  alg: z.literal('ml-dsa-65'),
   valueBase64Url: Base64UrlSchema,
 }));
 
@@ -315,8 +316,8 @@ export const MachineLiveStreamControlV1Schema = lazyZodSchema(() => z.discrimina
 ]));
 
 const MachineLiveStreamPublicMessageSchemas = [
-  z.looseObject({ kind: z.literal('start'), startRequest: MachineLiveStreamStartRequestV1Schema }),
-  z.strictObject({ kind: z.literal('renew'), startRequest: MachineLiveStreamStartRequestV1Schema }),
+  z.looseObject({ kind: z.literal('start'), startRequest: exactAnswerPart(MachineLiveStreamStartRequestV1Schema) }),
+  z.strictObject({ kind: z.literal('renew'), startRequest: exactAnswerPart(MachineLiveStreamStartRequestV1Schema) }),
   z.looseObject({ kind: z.literal('start_response'), startResponse: MachineLiveStreamStartResponseV1Schema }),
   z.looseObject({ kind: z.literal('control'), control: MachineLiveStreamControlV1Schema }),
   z.looseObject({ kind: z.literal('receipt'), receipt: z.unknown() }),

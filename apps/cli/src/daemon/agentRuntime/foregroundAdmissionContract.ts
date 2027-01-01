@@ -9,7 +9,7 @@ import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { ProfileRowRevisionV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -24,7 +24,9 @@ import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/ses
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { AgentRuntimeDaemonSessionDescriptorV1Schema, AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
+import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ConnectedServicesBindingsIngressSchema } from '@/daemon/connectedServices/parseConnectedServicesBindings';
+import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { ProjectSetupReviewV1Schema } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 
@@ -176,6 +178,15 @@ const ForegroundSessionCreationSchema = z.strictObject({
 const PendingForegroundBirthSchema = z.strictObject({
   kind: z.literal('pending'),
   sessionCreationTag: SessionCreationTagV1Schema,
+  projectPlacement: z.optional(z.union([
+    z.strictObject({ projectKey: z.null() }),
+    z.strictObject({ projectKey: BoundedIdSchema, workspaceId: BoundedIdSchema, projectSourceId: z.optional(BoundedIdSchema) }),
+  ])),
+  codingSources: z.optional(z.strictObject({
+    profileId: z.nullable(BoundedIdSchema),
+    accountEntries: z.array(PromptStackEntryV1Schema),
+    profileEntries: z.array(PromptStackEntryV1Schema),
+  })),
 });
 
 export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
@@ -320,3 +331,79 @@ export const ForegroundAgentRuntimeSessionOptionsResponseV1Schema = z.discrimina
 
 export type ForegroundAgentRuntimeSessionOptionsResponseV1 =
   z.infer<typeof ForegroundAgentRuntimeSessionOptionsResponseV1Schema>;
+
+export const FOREGROUND_AGENT_RUNTIME_JOIN_PATH = '/agent-runtime/foreground/join';
+// A purpose lease lives in the process that activated it. The refresh coordinator
+// uses the admitted bindings to activate its own operation when a credential changes.
+export const ForegroundJoinConnectedStateSchema = z.strictObject({
+  connectedServiceRuntimeTarget: z.optional(z.strictObject({
+    materializationKey: z.string().check(z.minLength(1)),
+    sessionDirectory: z.string().check(z.minLength(1)),
+    connectedServicesBindingsRaw: ConnectedServiceBindingsV2IngressSchema,
+    connectedServiceSelectionsEnvRaw: z.optional(z.string()),
+  })),
+  materializedStateObservationBinding: z.optional(z.strictObject({
+    agentId: z.string().check(z.minLength(1)),
+    pluginId: z.string().check(z.minLength(1)),
+    sourceCustody: PluginSourceCustodyV1Schema,
+    nativeHomeRoot: z.string().check(z.minLength(1)),
+    entries: z.array(z.strictObject({
+      entryPath: z.string().check(z.minLength(1)),
+      sourceEntryRoot: z.string().check(z.minLength(1)),
+      materializedEntryPath: z.string().check(z.minLength(1)),
+    })),
+  })),
+});
+
+export function foregroundJoinConnectedState(input: Readonly<{
+  connectedServiceRuntimeTarget?: import('./foregroundAdmission').ForegroundConnectedServiceRuntimeTarget;
+  materializedStateObservationBinding?: import('../connectedServices/materialization/materializer').ConnectedServiceMaterializedStateObservationBinding;
+}>): Readonly<{
+  connectedServiceRuntimeTarget?: Omit<NonNullable<typeof input.connectedServiceRuntimeTarget>, 'exactPurposeBindingSubjectId'>;
+  materializedStateObservationBinding?: NonNullable<typeof input.materializedStateObservationBinding>;
+}> {
+  const target = input.connectedServiceRuntimeTarget;
+  return {
+    ...(target ? { connectedServiceRuntimeTarget: {
+      materializationKey: target.materializationKey,
+      sessionDirectory: target.sessionDirectory,
+      connectedServicesBindingsRaw: target.connectedServicesBindingsRaw,
+      connectedServiceSelectionsEnvRaw: target.connectedServiceSelectionsEnvRaw,
+    } } : {}),
+    ...(input.materializedStateObservationBinding ? { materializedStateObservationBinding: input.materializedStateObservationBinding } : {}),
+  };
+}
+
+export type ForegroundAgentRuntimeJoinRequestV1 = ReturnType<typeof foregroundJoinConnectedState> & Readonly<{
+  v: 1;
+  accountId: string;
+  machineId: string;
+  canonicalSessionId: string;
+  foregroundPid: number;
+  authorityFilePath: string;
+  capabilityDigest: string;
+  runnerManagedDependencyRetentionV1?: import('@/plugins/runtime/runner/runnerManagedDependencyRetention').RunnerManagedDependencyRetentionV1;
+  respawn: import('@/daemon/processSupervision/sessionRunnerRespawnDescriptor').SessionRunnerRespawnDescriptorV1;
+  secretReferenceOverlay?: SecretReferenceOverlayV1;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
+  agentCliLaunch?: import('@/packagedRuntime/managedTools/agentCliLaunchSpec').BoundAgentCliLaunchSpec;
+}>;
+export const ForegroundAgentRuntimeJoinResponseV1Schema = z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), error: z.union([ProviderErrorV1Schema, SessionSpawnLaunchErrorV1Schema]) }),
+]);
+export type ForegroundAgentRuntimeJoinResponseV1 = z.infer<typeof ForegroundAgentRuntimeJoinResponseV1Schema>;
+
+export const FOREGROUND_HOME_CONNECTION_PATH = '/agent-runtime/foreground/home-connection';
+export const ForegroundHomeConnectionRequestSchema = z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  machineId: z.string().check(z.minLength(1)),
+  waitForHome: z.optional(z.boolean()),
+  unresolvedConnection: z.optional(z.nullable(z.number())),
+});
+export const ForegroundHomeConnectionSchema = z.union([
+  z.strictObject({ kind: z.literal('online'), connectedAt: z.nullable(z.number()) }),
+  z.strictObject({ kind: z.enum(['waiting', 'refused']) }),
+]);
+export type ForegroundHomeConnectionRequest = z.infer<typeof ForegroundHomeConnectionRequestSchema>;
+export type ForegroundHomeConnection = z.infer<typeof ForegroundHomeConnectionSchema>;

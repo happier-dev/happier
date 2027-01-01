@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { resolveGitCheckpointBackendContext } from '../gitCheckpointAdapter';
 import { buildGitCheckpointRollbackScopeId } from './gitCheckpointRollbackScope';
 import { applyGitCheckpointReversePatch, createGitRollbackStash } from './gitCheckpointRollbackOperations';
+import { retainRepositoryCheckpointTurnEvidence } from '../sessionEvidence';
 import { buildRepositoryCheckpointRefs } from '../refs';
 import { captureGitRepositoryCheckpoint } from '../gitRepositoryCheckpointOperations';
 import type { ScmBackendContext } from '../../types';
@@ -33,6 +34,23 @@ function createRepo(): Readonly<{ repoRoot: string; context: ScmBackendContext }
             },
         },
     };
+}
+
+
+async function retainToolEdit(cwd: string, sessionId: string, turnId: string, oldText: string, newText: string) {
+    const scopeId = buildGitCheckpointRollbackScopeId({ repoRoot: cwd, sessionId });
+    const refs = buildRepositoryCheckpointRefs({ scopeId, turnId });
+    await retainRepositoryCheckpointTurnEvidence({ cwd, scopeId, turnChangeSet: {
+        sessionId, turnId, seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 },
+        provider: 'claude', status: 'completed', derivedAt: 1,
+        files: [{ filePath: 'tracked.txt', changeKind: 'modified', source: 'provider_tool',
+            provider: 'claude', confidence: 'exact', oldText, newText }],
+        repositoryCheckpoint: {
+            version: 1, scopeId, startRef: refs.turnStart!.ref, finalRef: refs.turnFinal!.ref,
+            contentConfidence: 'exact', baseRefSource: 'turn_start',
+            attributionScope: 'no_happier_checkpoint_overlap_observed', receipts: [],
+        },
+    } });
 }
 
 describe('applyGitCheckpointReversePatch', () => {
@@ -70,6 +88,8 @@ describe('applyGitCheckpointReversePatch', () => {
             expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! }))
                 .toMatchObject({ success: true });
 
+            await retainToolEdit(context.detection.rootPath, sessionId, turnId, 'base\n', 'edited\n');
+
             const request = {
                 v: 1,
                 sessionId,
@@ -82,10 +102,10 @@ describe('applyGitCheckpointReversePatch', () => {
                 codeOnlyTranscriptDivergenceConfirmed: true,
             } as const;
             for (const cwd of [linked, other]) {
-                expect(await applyGitCheckpointReversePatch({ context, backupCaptured: true, request: { ...request, cwd } }))
+                expect(await applyGitCheckpointReversePatch({ context, withBackup: async (apply) => await apply(), request: { ...request, cwd } }))
                     .toMatchObject({ diagnostics: ['checkpoint_rollback_worktree_mismatch'] });
             }
-            expect(await applyGitCheckpointReversePatch({ context, backupCaptured: true, request }))
+            expect(await applyGitCheckpointReversePatch({ context, withBackup: async (apply) => await apply(), request }))
                 .toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
             expect(readFileSync(join(root, 'tracked.txt'), 'utf8')).toBe('base\n');
             expect(readFileSync(join(root, 'unrelated.txt'), 'utf8')).toBe('existing local work\n');
@@ -114,9 +134,11 @@ describe('applyGitCheckpointReversePatch', () => {
             expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! }))
                 .toMatchObject({ success: true });
 
+            if (!binary) await retainToolEdit(repoRoot, sessionId, turnId, 'base\n', content.toString('utf8'));
+
             const result = await applyGitCheckpointReversePatch({
                 context,
-                backupCaptured: true,
+                withBackup: async (apply) => await apply(),
                 request: {
                     v: 1,
                     sessionId,
@@ -143,41 +165,50 @@ describe('applyGitCheckpointReversePatch', () => {
         }
     });
 
-    it('refuses to mutate when the current worktree diverged from the expected final checkpoint', async () => {
+    it('leaves local work intact when the worktree diverges and retained turn evidence is missing', async () => {
         const { repoRoot, context } = createRepo();
-        const sessionId = 'session-1';
-        const turnId = 'turn-1';
-        const refs = buildRepositoryCheckpointRefs({
-            scopeId: buildGitCheckpointRollbackScopeId({ repoRoot, sessionId }),
-            turnId,
-        });
-
-        await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnStart! });
-        writeFileSync(join(repoRoot, 'tracked.txt'), 'changed by turn\n', 'utf8');
-        await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! });
-        writeFileSync(join(repoRoot, 'untracked-after-final.txt'), 'local work\n', 'utf8');
-
-        const result = await applyGitCheckpointReversePatch({
-            context,
-            backupCaptured: true,
-            request: {
-                v: 1,
-                sessionId,
+        try {
+            const sessionId = 'session-1';
+            const turnId = 'turn-1';
+            const refs = buildRepositoryCheckpointRefs({
+                scopeId: buildGitCheckpointRollbackScopeId({ repoRoot, sessionId }),
                 turnId,
-                cwd: repoRoot,
-                codeMode: 'code_only_without_stash',
-                backupMode: 'happier_checkpoint_only',
-                expectedStartRef: refs.turnStart!.ref,
-                expectedFinalRef: refs.turnFinal!.ref,
-                codeOnlyTranscriptDivergenceConfirmed: true,
-            },
-        });
+            });
+            const trackedPath = join(repoRoot, 'tracked.txt');
+            const localPath = join(repoRoot, 'local.txt');
+            const agentText = 'changed by turn\n';
 
-        expect(result.status).toBe('conflict');
-        expect(result.receipts).toEqual(['checkpoint.rollback_conflict']);
-        expect(result.diagnostics).toContain('checkpoint_rollback_worktree_diverged');
-        expect(readFileSync(join(repoRoot, 'tracked.txt'), 'utf8')).toBe('changed by turn\n');
-        expect(readFileSync(join(repoRoot, 'untracked-after-final.txt'), 'utf8')).toBe('local work\n');
+            await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnStart! });
+            writeFileSync(trackedPath, agentText);
+            await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! });
+            writeFileSync(localPath, 'local work\n');
+
+            const result = await applyGitCheckpointReversePatch({
+                context,
+                withBackup: async (apply) => await apply(),
+                request: {
+                    v: 1,
+                    sessionId,
+                    turnId,
+                    cwd: repoRoot,
+                    codeMode: 'code_only_without_stash',
+                    backupMode: 'happier_checkpoint_only',
+                    expectedStartRef: refs.turnStart!.ref,
+                    expectedFinalRef: refs.turnFinal!.ref,
+                    codeOnlyTranscriptDivergenceConfirmed: true,
+                },
+            });
+
+            expect(result).toMatchObject({
+                status: 'conflict',
+                receipts: ['checkpoint.rollback_conflict'],
+                diagnostics: ['checkpoint_rollback_worktree_diverged'],
+            });
+            expect(readFileSync(trackedPath, 'utf8')).toBe(agentText);
+            expect(readFileSync(localPath, 'utf8')).toBe('local work\n');
+        } finally {
+            rmSync(repoRoot, { recursive: true, force: true });
+        }
     });
 });
 

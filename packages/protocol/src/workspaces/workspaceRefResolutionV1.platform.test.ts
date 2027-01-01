@@ -50,3 +50,18 @@ describe('workspace path comparisons', () => {
     expect(isWorkspacePathWithinRootV1('\\\\server\\share2\\x', '\\\\server\\share', 'win32')).toBe(false);
   });
 });
+
+
+it('retains the original anchor when grouping with an older or imported checkout', async () => {
+  const { WorkspaceRefV1Schema } = await import('./workspaceRefV1.js');
+  const { resolveWorkspaceProjectKeyV1 } = await import('./workspaceRefResolutionV1.js');
+  const repositoryIdentity = { kind: 'github' as const, deployment: 'https://github.com', repository: 'private/checkout' };
+  const existing = { serverId: 'home', machineId: 'machine', rootPath: '/private/checkout', createdAtMs: 1, repositoryIdentity };
+  const candidate = { serverId: 'home', id: 'b6f347fa-fbe4-4fa2-ad23-6d10bfc5421b', repositoryIdentity };
+  expect(resolveWorkspaceProjectKeyV1([], candidate)).toBe(candidate.id);
+  const old = WorkspaceRefV1Schema.parse({ ...existing, id: existing.rootPath });
+  expect(resolveWorkspaceProjectKeyV1([old], candidate)).toBe(existing.rootPath);
+  const importedKey = 'https://github.com/private/checkout';
+  const imported = WorkspaceRefV1Schema.parse({ ...existing, id: candidate.id, projectKey: importedKey });
+  expect(resolveWorkspaceProjectKeyV1([imported], candidate)).toBe(importedKey);
+});

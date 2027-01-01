@@ -1,0 +1,10 @@
+/* Home with reduced motion (its link says so): nothing pinned. The framed hero is a page; the window sits in the frame below the words. */
+.pull { height: auto; }
+.pull__pin { position: relative; height: auto; min-height: 0; padding: var(--frame-top) var(--frame-inset) 0; }
+.frame { position: relative; inset: auto; min-height: calc(100svh - var(--frame-top) - var(--frame-inset)); }
+.hero__copy { position: relative; height: auto; padding-block: 120px 56px; }
+.appstage { position: relative; visibility: visible; height: var(--rm-h, 420px); margin-top: clamp(200px, 30svh, 300px); }
+.appwin, .appphone { opacity: 1; }
+@media (max-width: 680px) { .appstage { --fw: calc(100vw - 16px); --dw: min(var(--fw) * var(--pair-dev), var(--pair-dev-max)); --dy: calc(var(--fw) * var(--pair-win) * var(--pair-drop) / 1.6029); height: var(--rm-h, calc(var(--dy) + var(--dw) / 0.4751 + 40px)); } .appwin { width: calc(var(--fw) * var(--pair-win)); left: calc(var(--fw) * var(--pair-left)); margin-left: 0; } .appphone { width: var(--dw); left: calc(var(--fw) * var(--pair-edge) - var(--dw)); top: var(--dy); } } /* the pair's own sizes before home.js measures them (layoutHero, phone width), so nothing moves when they mount */
+@media (min-width: 681px) { .appstage { --fw: calc(100vw - 26px); --rw: calc(min(var(--fw) - 2 * clamp(40px, var(--fw) * 0.07, 110px), 1220px) / 1.0736); height: var(--rm-h, calc(var(--rw) / 1.6029 + 40px)); } .appwin { width: var(--rw); left: calc((var(--fw) - var(--rw) * 1.0736) / 2); margin-left: 0; } .appphone { width: calc(var(--rw) * 0.23); left: calc((var(--fw) + var(--rw) * 1.0736) / 2 - var(--rw) * 0.23); top: calc(var(--rw) * 0.0961); } } /* the same for the wide pair (layoutHero: the window and its phone overhang, 0.32 of the phone, centred together) */
+*, *::before, *::after { transition-duration: .01ms !important; }

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -49,13 +50,13 @@ export const ProviderAccountUsageDaySummaryReadV1Schema = lazyZodSchema(() => z.
   requireClockBounds: z.optional(z.boolean()),
   requireCompact: z.optional(z.boolean()),
 }).check(z.refine(value => value.range !== undefined || value.includeCoverage === true)));
-export const ProviderAccountUsageDaySummaryResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const ProviderAccountUsageDaySummaryResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   summaries: z.array(z.strictObject({ dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema })),
   missingDays: z.array(z.strictObject({ dayStartAtMs: Day, coverage: ProviderAccountUsageDaySummaryCoverageV1Schema,
     /** Selected only to rewrite the encoding, with no pending observations. */
     rewriteOnly: z.optional(z.literal(true)),
     precedingSummary: z.optional(z.strictObject({ dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema })) })),
-}));
+})));
 export const ProviderAccountUsageSessionTeamQuotaQueryV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema),
   initiatorMachineId: ProviderBrokerQuotaOpenRequestV4Schema.shape.initiatorMachineId,

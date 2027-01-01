@@ -15,11 +15,11 @@ describe('Session tool Actions', () => {
     expect(listHappierToolAutoApprovedNamesV1()).toContain(spec.bindings?.mcpToolName);
   });
 
-  it('carries the inner refusal through the executor without opening the outer output envelope', async () => {
+  it('carries the inner refusal through the executor and leaves out private context', async () => {
     const outcome = { ok: false, errorCode: 'permission_denied', refusalCause: UNKNOWN_ACTION_FAILURE_CAUSE_V1 } as const;
-    const spec = getActionSpec('tools.call');
-    expect(spec.outputSchema.safeParse({ ...outcome, privateContext: 'sentinel' }).success).toBe(false);
-    const executor = createActionExecutor({ sessionToolsCall: async () => outcome });
+    const executor = createActionExecutor({
+      sessionToolsCall: async () => ({ ...outcome, privateContext: 'sentinel' }),
+    });
     await expect(executor.execute('tools.call', { source: 'happier', tool: 'lookup', args: {} }, {
       surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, defaultSessionId: 'session',
     })).resolves.toEqual({ ok: true, result: outcome });

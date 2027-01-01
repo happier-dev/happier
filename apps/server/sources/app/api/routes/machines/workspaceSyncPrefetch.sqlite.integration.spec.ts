@@ -1,16 +1,18 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    MACHINE_PLAIN_DATA_KEY_MARKER,
-    buildAccountStoredContentCompatibilitySocketAuthV1,
-    decodeBase64,
-    encodePlainMachineStoredContent,
-    signMachineInstallationProof,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  buildAccountStoredContentCompatibilitySocketAuthV1,
+  decodeBase64,
+  encodePlainMachineStoredContent,
 } from '@happier-dev/protocol';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import {
@@ -106,8 +108,8 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
         const homeId = await getOrCreateServerIdentityId();
         const owner = await db.account.create({ data: { publicKey: `owner-${randomUUID()}`, encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
-        const sourceKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
+        const sourceKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
 
         const createMachine = (accountId: string, host: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) =>
             db.machine.create({
@@ -124,7 +126,7 @@ describe('Workspace-sync canonical Machine prefetch and admission reuse on SQLit
                     }),
                     dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
                     installationId: randomUUID(),
-                    installationPublicKey: new Uint8Array(key.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
                 },
             });
 

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
@@ -32,6 +33,7 @@ export const SessionInputRefusalDispositionV1Schema = lazyZodSchema(() => z.stri
     localId: PendingLocalIdSchema,
     result: z.strictObject({ status: z.literal('rejected'), code: SessionInputAdmissionRejectionCodeV1Schema }),
 }));
+export const SessionInputRefusalDispositionAnswerV1Schema = createAnswerReadSchema(SessionInputRefusalDispositionV1Schema);
 export type SessionInputRefusalDispositionV1 = z.infer<typeof SessionInputRefusalDispositionV1Schema>;
 
 export const SessionInputResultGetInputV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: SessionTargetV1Schema, localId: PendingLocalIdSchema,

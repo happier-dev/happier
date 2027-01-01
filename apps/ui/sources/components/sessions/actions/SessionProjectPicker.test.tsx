@@ -3,7 +3,6 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openMachineSessionSecretGrantV1, SessionLentAccountsResponseV1Schema, SessionSecretGrantRequestV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -16,7 +15,7 @@ import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwn
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { sealWorkspaceExecutionConfigContentV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1, WorkspaceExecutionConfigReadRequestV1Schema, WorkspaceExecutionConfigReadResponseV1Schema } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 import { createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -54,7 +53,7 @@ async function mountPicker(keyState: 'plain' | 'e2ee' | 'missing' | 'legacy-plai
     const homeId = 'srv_session_project_picker';
     const machineId = 'shared-machine';
     const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-    const { publicKey } = deriveEd25519KeyPair(new Uint8Array(32).fill(7));
+    const { publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const installationKeys = installationRecipientAnswerFixture({ publicKey });
     const placement = { machineId, installationId: installationKeys.installationId };
     const custodianAccountId = 'owner';
@@ -98,7 +97,7 @@ async function mountPicker(keyState: 'plain' | 'e2ee' | 'missing' | 'legacy-plai
             recoverySecret, randomBytes: getRandomBytes,
             accountMlDsa65Pk: custodianRecipient.signedXWingRecipient.binding.mlDsa65Pk,
             payload: { v: 1, homeId, accountId: custodianAccountId, ...placement,
-                installationEd25519Pk: installationKeys.installationPublicKey, installationXWingPk: installationKeys.installationXWingPublicKey },
+                installationMlDsa65Pk: installationKeys.installationMlDsa65PublicKey, installationXWingPk: installationKeys.installationXWingPublicKey },
         });
         if (!installationBinding) throw new Error('Expected the signed installation fixture');
         return { ...installationKeys, accessClass: 'restricted' as const, custodianRecipient, installationBinding };

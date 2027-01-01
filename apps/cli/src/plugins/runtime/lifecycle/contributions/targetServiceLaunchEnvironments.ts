@@ -17,18 +17,27 @@ export type PreparedServiceLaunchEnvironmentContribution = Readonly<{
 export async function prepareServiceLaunchEnvironments(params: Readonly<{
     targets: readonly ResolvedActivationTarget[];
     registry: Pick<ActivatedPluginRuntimeRegistry, 'targetRegistrations' | 'isPluginOccurrenceCurrent'>;
+    /** Only the foreground owner needs to acquire declarations deferred at startup. */
+    activateContributionsOnDemand?: ActivatedPluginRuntimeRegistry['activateContributionsOnDemand'];
     input: ServiceLaunchEnvironmentHostInput;
     bindAccountKv?(pluginId: string, occurrenceId: PluginRuntimeOccurrenceId): PluginServiceLaunchEnvironmentInputV1['readAccountKv'];
 }>): Promise<readonly PreparedServiceLaunchEnvironmentContribution[]> {
     const { restoreDatabaseMembersOnly, ...launchInput } = params.input;
-    const entries = params.targets.flatMap(target => target.manifest.contributes.serviceLaunchEnvironments.map(declaration => {
-        const contribution = { pluginId: target.pluginId, localId: declaration.id };
-        const entry = params.registry.targetRegistrations.find(candidate => candidate.pluginId === target.pluginId
+    const declarations = params.targets.flatMap(target => target.manifest.contributes.serviceLaunchEnvironments.map(declaration => ({
+        contribution: { pluginId: target.pluginId, localId: declaration.id }, declaration,
+    })));
+    if (params.activateContributionsOnDemand && declarations.length > 0) {
+        await params.activateContributionsOnDemand(declarations.map(({ contribution }) => ({
+            ...contribution, family: 'serviceLaunchEnvironments' as const,
+        })));
+    }
+    const entries = declarations.map(({ contribution, declaration }) => {
+        const entry = params.registry.targetRegistrations.find(candidate => candidate.pluginId === contribution.pluginId
             && candidate.registration.family === 'serviceLaunchEnvironments' && candidate.registration.localId === declaration.id);
         const active = entry?.registration.family === 'serviceLaunchEnvironments'
-            && params.registry.isPluginOccurrenceCurrent(target.pluginId, entry.occurrenceId) ? { runtime: entry.registration.value, occurrenceId: entry.occurrenceId } : undefined;
+            && params.registry.isPluginOccurrenceCurrent(contribution.pluginId, entry.occurrenceId) ? { runtime: entry.registration.value, occurrenceId: entry.occurrenceId } : undefined;
         return { contribution, declaration, active };
-    })).filter(entry => !restoreDatabaseMembersOnly || entry.active?.runtime.providesWorktreeDatabaseMembers);
+    }).filter(entry => !restoreDatabaseMembersOnly || entry.active?.runtime.providesWorktreeDatabaseMembers);
     async function prepare({ contribution, declaration, active }: (typeof entries)[number],
         readWorktreeDatabaseMembers?: PluginServiceLaunchEnvironmentInputV1['readWorktreeDatabaseMembers'],
     ): Promise<PreparedServiceLaunchEnvironmentContribution> {

@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildConfiguredAcpAgentSelectionV1, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { createActionExecutor } from '@happier-dev/protocol';
@@ -64,7 +64,7 @@ export async function executeLegacyDaemonPresetStart(input: Readonly<{
         surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
         serverId: executionTarget.serverId, signal: input.signal,
     });
-    if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+    if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
         return projectSpawnValidationFailure('approval_required');
     }
     const settled = SessionSpawnNewActionResultV1Schema.safeParse(result.ok ? result.result : result.details);

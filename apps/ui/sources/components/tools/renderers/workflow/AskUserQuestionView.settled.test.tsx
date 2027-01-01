@@ -154,7 +154,7 @@ it.each(questionRows)('shows both pending prompts once to a read-only viewer wit
     storage.setState(state => ({ settings: { ...state.settings, toolViewDetailLevelByToolName: { AskUserQuestion: 'title' } } }));
     const second = 'When does the discount start?';
     const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'running', createdAt: 12, completedAt: null,
-        input: { questions: [{ ...question, header: undefined }, { ...question, header: undefined, question: second }] },
+        input: { questions: [{ ...question, header: undefined, allowCustom: true, freeform: {} }, { ...question, header: undefined, question: second }] },
         permission: { id, turnId, status: 'pending', kind: 'user_action' } });
     const source = createTestSessionTranscriptSource({ sessionId: 'worker', serverId,
         interaction: { canSendMessages: false, canApprovePermissions: false } });
@@ -166,6 +166,7 @@ it.each(questionRows)('shows both pending prompts once to a read-only viewer wit
         expect(screen.getTextContent().split(promptText)).toHaveLength(2);
     }
     expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
+    expect(screen.findByTestId('ask-user-question.freeform:0')).toBeNull();
 });
 
 it.each(questionRows)('says that a question is answered before its answer is known, without a stand-in for it, in a %s row', async (_chrome, Row) => {
@@ -192,6 +193,22 @@ it.each(questionRows)('keeps what was asked and says once that it ended without 
     expect(screen.getTextContent().split(prompt)).toHaveLength(2);
     expect(screen.getTextContent().split(t('tools.askUserQuestion.withdrawn'))).toHaveLength(2);
     expect(screen.getTextContent()).not.toContain(t('approvals.status.canceled'));
+});
+
+it.each(questionRows.flatMap(([chrome, Row]) => ([
+    ['run_ended', 'Execution run ended', () => t('tools.askUserQuestion.withdrawnHelperEnded')],
+    ['run_turn_stopped', 'Execution run turn stopped', () => t('tools.askUserQuestion.withdrawnHelperStopped')],
+    [undefined, 'The plan changed', () => 'The plan changed'],
+] as const).map(([canceledCause, reason, words]) => ({ chrome, Row, canceledCause, reason, words }))))('says why a question closed in a $chrome row (cause: $canceledCause)', async ({ Row, canceledCause, reason, words }) => {
+    const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'error', createdAt: 12, completedAt: 40, result: { error: reason },
+        input: { questions: [{ ...question, header: undefined }] },
+        permission: { id, turnId, status: 'canceled', kind: 'user_action', reason, ...(canceledCause ? { canceledCause } : {}) } });
+    const screen = await renderWithSessionTranscriptSource(
+        <AppPaneProvider><Row tool={tool} sessionId="worker" serverId={serverId} messageId="closed-question" metadata={null} /></AppPaneProvider>,
+        createTestSessionTranscriptSource({ sessionId: 'worker', serverId }),
+    );
+    expect(screen.getTextContent()).toContain(`${t('tools.askUserQuestion.withdrawn')} · ${words()}`);
+    if (canceledCause) expect(screen.getTextContent()).not.toContain(reason);
 });
 
 it('opens one editable note and sends exactly one confirmation to the lead on this Home', async () => {

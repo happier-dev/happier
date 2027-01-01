@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierFieldBoxTrigger, HappierPressable, resolveHappierFieldBoxLabel } from '@happier-dev/plugin-ui/presentation';
-import { useRouter } from 'expo-router';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useUnistyles } from 'react-native-unistyles';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -13,14 +13,14 @@ import { MachineWatchOffNotice } from '@/components/machines/security/MachineWat
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
 import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandidateVersion } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
+import { machineAdministrationTargetKey } from '@/sync/domains/machines/administration/targetSelection';
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
-import { EVENT_WATCHER_NOT_OWNED, type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { isGithubDeploymentWatchSetup } from './pluginEventAutomationDraft';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
-import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolvePluginEventSetupFailureCopy } from './resolvePluginEventSetupFailureCopy';
 import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -44,6 +44,7 @@ import { t } from '@/text';
 import type {
     PluginEventAutomationComposerModel,
     PluginEventAutomationPluginPresentation,
+    PluginEventAutomationWatcherRow,
 } from './usePluginEventAutomationComposer';
 import { eventAutomationComposerStyles as styles } from './eventAutomationComposerStyles';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -204,15 +205,22 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const selectedEvent = props.model.selectedEvent;
     const catalogMachineLabel = useServerScopedMachineLabel(props.model.catalogServerId, props.model.catalogMachineId);
     const selectedWatcher = props.model.selectedWatcherOrigin;
+    const watcherRows = React.useMemo<readonly PluginEventAutomationWatcherRow[]>(() =>
+        props.model.folderWatcherRows ?? props.model.watcherCandidates.map(candidate => ({ candidate })),
+    [props.model.folderWatcherRows, props.model.watcherCandidates]);
     // A watcher is a Machine to the person: named as the Machine list names it (name · short suffix).
     const watcherMachineIds = React.useMemo(() => [
-        ...props.model.watcherCandidates.map((candidate) => getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId),
+        ...watcherRows.map(row => 'candidate' in row
+            ? getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(row.candidate)).machineId
+            : row.target.machineId),
         ...(selectedWatcher ? [getPluginMachineExecutionOriginRef(selectedWatcher).machineId] : []),
-    ], [props.model.watcherCandidates, selectedWatcher]);
+    ], [watcherRows, selectedWatcher]);
     const watcherMachineNames = useMachineDisplayNamesById(watcherMachineIds,
         props.model.catalogServerId ? { serverId: props.model.catalogServerId } : {});
+    const watcherMachineLabel = React.useCallback((machineId: string): string =>
+        watcherMachineNames[machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
     const watcherDisplayLabel = React.useCallback((origin: PluginMachineExecutionOriginV1): string =>
-        watcherMachineNames[getPluginMachineExecutionOriginRef(origin).machineId] ?? t('machine.unnamedMachine'), [watcherMachineNames]);
+        watcherMachineLabel(getPluginMachineExecutionOriginRef(origin).machineId), [watcherMachineLabel]);
     const showsReceiveOn = !props.movesSavedWebhook && props.model.observationTransport === 'durablePush';
     const observationPlacementTitle = props.watcherOnly ? t('projects.deployments.services.checkFrom')
         : props.folderSetup ? t('newSession.wizardSection.machine')
@@ -291,7 +299,19 @@ export function PluginEventAutomationComposerContent(props: Props) {
         [props.model.watcherCandidates]);
     const watcherSelectionOptions = React.useMemo<ReadonlyArray<SelectionListOption>>(
         // Machines that can watch lead; the ones that can't follow with their reason (PAGE-ACCEPT-176 R10-D3).
-        () => props.model.watcherCandidates.map((candidate) => {
+        () => watcherRows.map((row): SelectionListOption => {
+            if ('target' in row) {
+                const key = `machine:${machineAdministrationTargetKey(row.target)}`;
+                return {
+                    id: key,
+                    testID: `automation-event-watcher-option-${key}`,
+                    label: watcherMachineLabel(row.target.machineId),
+                    subtitle: watcherFailureDetail(row.failure),
+                    subtitleLines: 2,
+                    disabled: true,
+                };
+            }
+            const { candidate } = row;
             const origin = getPluginExecutionOriginCandidateOrigin(candidate);
             const key = watcherKey(origin);
             const version = getPluginExecutionOriginCandidateVersion(candidate);
@@ -308,7 +328,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                 disabled: failure !== null,
             };
         }).sort((left, right) => Number(left.disabled) - Number(right.disabled)),
-        [props.model.watcherCandidates, props.watcherOnly, watcherFailureByOrigin, watcherDisplayLabel],
+        [watcherRows, props.watcherOnly, watcherFailureByOrigin, watcherDisplayLabel, watcherMachineLabel],
     );
     // An unavailable row cannot carry its own control (a disabled row disables its secondary
     // actions), so the settings pages that fix them follow the list, once per page. A transient
@@ -366,16 +386,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const sourceSettingsPath = props.model.sourceFailure?.remediation?.kind === 'openSettings'
         ? props.model.sourceFailure.remediation.path
         : null;
-    const pluginFailureCopy = props.model.sourceFailure && selectedEvent
-        ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason ?? null : null;
-    // What the Home said comes before the plugin's sentence, which only knows that a webhook is missing.
-    const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure)
-        ?? (props.model.sourceFailure?.code === 'webhook_endpoint_unavailable' && props.model.sourceFailure.failureCause
-            ? resolveActionExecutionFailureMessage({ ok: false, errorCode: props.model.sourceFailure.failureCause.errorCode,
-                failureCause: props.model.sourceFailure.failureCause }, pluginFailureCopy ?? t('automations.form.trigger.sourceUnavailable')) : null)
-        ?? (props.model.sourceFailure?.code === EVENT_WATCHER_NOT_OWNED.code && props.model.sourceFailure.reason === EVENT_WATCHER_NOT_OWNED.reason
-            ? watcherFailureDetail(EVENT_WATCHER_NOT_OWNED) : null)
-        ?? pluginFailureCopy;
+    const sourceFailureCopy = resolvePluginEventSetupFailureCopy(props.model.sourceFailure, selectedEvent?.event.identity.pluginId);
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure
             ? watcherFailureDetail(selectedWatcherFailure)
@@ -421,7 +432,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
 
     const watcherPicker = props.watcherOnly || (props.model.eventCatalogStatus === 'ready' && selectedEvent)
         || watcherPickerOpen
-        || (props.model.pendingEventRef && props.model.watcherCandidates.length > 0) ? (
+        || (props.model.pendingEventRef && watcherRows.length > 0) ? (
         <>
             {props.watcherOnly ? null : <Text style={styles.fieldLabel}>{observationPlacementTitle}</Text>}
             <HappierPressable
@@ -490,7 +501,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         display="secondary"
                                         title={remedy.title}
                                         trailing={<Icon name="caret-right" size={12} color={theme.colors.text.secondary} />}
-                                        onPress={() => router.push(remedy.path as never)}
+                                        onPress={() => router.pushRetainingCurrent(remedy.path as never)}
                                     />
                                 ))}
                             </View>
@@ -532,7 +543,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                     display="secondary"
                                     title={t('automations.form.trigger.addFromStore')}
                                     trailing={<Icon name="caret-right" size={12} color={theme.colors.text.secondary} />}
-                                    onPress={() => router.push(buildPluginsHomeRoute('app', {
+                                    onPress={() => router.pushRetainingCurrent(buildPluginsHomeRoute('app', {
                                         machine: props.model.catalogMachineId && props.model.catalogServerId
                                             ? { serverId: props.model.catalogServerId, machineId: props.model.catalogMachineId } : null,
                                     }) as never)}
@@ -665,7 +676,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                         <HappierPressable
                                             testID="automation-event-source-open-settings"
                                             accessibilityRole="button"
-                                            onPress={() => router.push(sourceSettingsPath as never)}
+                                            onPress={() => router.pushRetainingCurrent(sourceSettingsPath as never)}
                                             style={({ pressed }) => [
                                                 styles.sourceRemediation,
                                                 pressed ? styles.pressed : null,
@@ -789,7 +800,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                                         style={styles.labelledTaskQueueLink}
                                                         onPress={() => {
                                                             const href = props.model.labelledTaskQueue?.matches?.href;
-                                                            if (href) router.push(href as never);
+                                                            if (href) router.pushRetainingCurrent(href as never);
                                                         }}
                                                     >
                                                         <Text style={styles.labelledTaskQueueLinkText}>{t('settingsPlugins.eventAutomationComposer.openMatchingTasks')}</Text>

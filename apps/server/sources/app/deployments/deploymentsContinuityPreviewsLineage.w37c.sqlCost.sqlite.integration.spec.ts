@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
@@ -78,14 +79,14 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
                     { teamId: team.id, accountId: member.id, role: 'member' },
                 ],
             });
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = await db.machine.create({
                 data: {
                     id: randomUUID(),
                     accountId: owner.id,
                     metadata: '{}',
                     installationId: randomUUID(),
-                    installationPublicKey: new Uint8Array(keys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 },
             });
             await db.machineGrant.create({
@@ -250,14 +251,14 @@ describe('W37-C Deployments continuity, preview retirement & live references SQL
                 { teamId: e2eeTeam.id, accountId: e2eeMember.id, role: 'admin' },
             ],
         });
-        const e2eeMachineKeys = tweetnacl.sign.keyPair();
+        const e2eeMachineKeys = installationKeyPairFixture();
         const e2eeMachine = await db.machine.create({
             data: {
                 id: randomUUID(),
                 accountId: e2eeOwner.id,
                 metadata: '{}',
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(e2eeMachineKeys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(e2eeMachineKeys.publicKey),
             },
         });
         await db.machineGrant.create({

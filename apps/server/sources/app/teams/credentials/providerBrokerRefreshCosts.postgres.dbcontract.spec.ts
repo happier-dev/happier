@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
+import { routeGrantKeyFixture } from '@/app/machines/peer/mediation/routeGrantKey.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -149,17 +149,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
     });
 
     it('serves an unchanged refresh fast-path in one read-only SQL statement and preserves d1de73d84c3 revalidation when revision moves', async () => {
-        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+        const signing = routeGrantKeyFixture(new Uint8Array(32).fill(43));
         const signingKey = { keyId: 'pg-refresh-home', secretKey: signing.secretKey };
         const verifyRefreshAuthority = (candidate: Parameters<typeof verifyProviderBrokerRouteGrantSignatureV1>[0]['authority']) =>
             verifyProviderBrokerRouteGrantSignatureV1({
                 authority: candidate,
                 nowMs: 1_000,
-                signingCapability: {
+                trustRoots: [{
                     keyId: 'pg-refresh-home',
                     publicKey: Buffer.from(signing.publicKey).toString('base64url'),
                     expiresAt: null,
-                },
+                }],
             });
 
         const open = (request: Parameters<typeof openTeamCredentialProviderBroker>[0]['request']) =>

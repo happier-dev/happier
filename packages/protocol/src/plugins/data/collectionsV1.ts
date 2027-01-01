@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import {
   PluginCollectionBatchAssertV1Schema,
   PLUGIN_COLLECTION_SEALED_FOR_KEY_V1,
@@ -835,9 +836,9 @@ export type PluginCollectionCandidatePreparationRetireRequestV1 = z.infer<
   typeof PluginCollectionCandidatePreparationRetireRequestV1Schema
 >;
 
-export const PluginCollectionCandidatePreparationRetireResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginCollectionCandidatePreparationRetireResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('retired'),
-}));
+})));
 export type PluginCollectionCandidatePreparationRetireResultV1 = z.infer<
   typeof PluginCollectionCandidatePreparationRetireResultV1Schema
 >;

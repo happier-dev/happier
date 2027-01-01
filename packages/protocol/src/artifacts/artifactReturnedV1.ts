@@ -11,8 +11,7 @@ export const ReturnedCheckV1Schema = lazyZodSchema(() => z.strictObject({
 export type ReturnedCheckV1 = z.infer<typeof ReturnedCheckV1Schema>;
 
 /**
- * Identifies who kept the entry and when. It lives in the Artifact's private
- * header, so it is sealed and opened with the entry itself.
+ * Identifies who kept the entry and when. It lives in the readers' version details.
  */
 export const ArtifactReturnedV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
@@ -42,6 +41,21 @@ export function readReturnedSessionIdV1(returned: Pick<ArtifactReturnedV1, 'by'>
   return returned.by.kind === 'session' ? returned.by.id : returned.by.sessionId;
 }
 
+/** Select returned work from the version details opened by the requester. */
+export function matchesReturnedResultSelectionV1(returned: ArtifactReturnedV1, selection: Readonly<{
+  sessionIds?: ReadonlySet<string>;
+  since?: number;
+  includeAccount?: true;
+}>): boolean {
+  if (returned.by.kind === 'account' && !selection.includeAccount) return false;
+  if (selection.since !== undefined && returned.at < selection.since) return false;
+  const sessionIds = selection.sessionIds;
+  if (sessionIds === undefined) return true;
+  const makingSessionId = readReturnedSessionIdV1(returned);
+  return (returned.forSessionId !== undefined && sessionIds.has(returned.forSessionId))
+    || (makingSessionId !== undefined && sessionIds.has(makingSessionId));
+}
+
 /** What the host that commits a report hands the publisher beside the file. Never part of an Action's input. */
 export type ArtifactReturnPublicationV1 = Readonly<{
   returned: ArtifactReturnedV1;
@@ -53,8 +67,8 @@ export type ArtifactReturnPublicationV1 = Readonly<{
 }>;
 
 /** Null for every entry that wasn't returned, or that this version can't read. */
-export function readArtifactReturnedV1(header: Readonly<Record<string, unknown>>): ArtifactReturnedV1 | null {
-  if (header.returned === undefined) return null;
-  const returned = ArtifactReturnedV1Schema.safeParse(header.returned);
+export function readArtifactReturnedV1(details?: Readonly<{ returned?: unknown }> | null): ArtifactReturnedV1 | null {
+  if (details?.returned === undefined) return null;
+  const returned = ArtifactReturnedV1Schema.safeParse(details.returned);
   return returned.success ? returned.data : null;
 }

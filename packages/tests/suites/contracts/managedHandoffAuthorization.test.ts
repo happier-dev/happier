@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -17,11 +17,11 @@ it('commits an admitted handoff to a managed Machine without a signed Machine in
   vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
   vi.stubEnv('HANDY_MASTER_SECRET', 'managed-handoff-test-secret');
   vi.stubEnv('AUTH_REQUIRED_LOGIN_PROVIDERS', '');
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
   const actionId = 'session.handoff';
   const requestId = 'managed-handoff-request';
   await withManagedHandoffAuthorizationServerFixture({
-    actionId, requestId, installationPublicKey: installation.publicKey,
+    actionId, requestId, installationMlDsa65PublicKey: installation.publicKey,
     createSessionRecord: ({ sessionId, machineId }) => createCurrentSessionProjectionRecordFixture({
       id: sessionId, encryptionMode: 'plain', share: null, metadata: JSON.stringify({ machineId, path: '/repo' }),
       effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],

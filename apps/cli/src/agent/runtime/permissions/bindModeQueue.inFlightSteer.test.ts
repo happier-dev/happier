@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { resolveNativeSteerAuthority } from '@happier-dev/agent-session-host/nativeSessionInput';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
@@ -258,12 +259,23 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     const { queue } = createQueue();
     const openingTurn = new AbortController();
     const nativeAdmissions: string[] = [];
+    const persona = { serverId: 'home', sessionId: 'receiving-session' };
+    const admitted = { turnId: 'turn', inputId: 'opening-input', userMessageSeq: 1, userMessageSeqs: [1],
+      actionRequestAttributionV1: { requestRef: 'opening-input', requester: { serverId: 'home', accountId: 'owner' },
+        persona, origin: null } };
     const rejectPromptBeforeProvider = vi.fn();
     registerPermissionModeMessageQueueBinding({
       session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
       inFlightSteer: {
         isTurnInFlight: () => true, supportsInFlightSteer: () => true,
-        steerText: async (_text, meta) => { if (meta?.localId) nativeAdmissions.push(meta.localId); },
+        canSteerPrompt: message => resolveNativeSteerAuthority(admitted, {
+          ...message, inputId: message?.localId ?? '',
+        }) !== null,
+        steerText: async (_text, meta) => {
+          if (!meta?.localId) throw new Error('Missing steered input');
+          expect(resolveNativeSteerAuthority(admitted, { ...meta, inputId: meta.localId })).not.toBeNull();
+          nativeAdmissions.push(meta.localId);
+        },
         registerProviderAcceptedEffect: () => undefined,
         rejectPromptBeforeProvider,
       },
@@ -271,6 +283,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     const offer = (localId: string) => emitUserMessage({
       content: { text: localId }, localId, meta: {}, pendingProviderAction: 'steer',
       pendingRequestedAction: { v: 1, kind: 'enqueue' }, pendingTogetherTurnSignal: openingTurn.signal,
+      actionRequestAttributionV1: { requestRef: localId, requester: null, persona, origin: null },
     });
     offer('second');
     offer('third');
@@ -283,6 +296,35 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
       reason: 'conditional_steer_unavailable', localIds: ['missed-turn'],
     }));
+    expect(queue.size()).toBe(0);
+  });
+
+  it('lets a visitor add to their own running turn', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const visitor = { requestRef: 'opening-input', requester: null, fromAnotherPerson: true as const,
+      persona: { serverId: 'home', sessionId: 'receiver' }, origin: null };
+    const admitted = { turnId: 'turn', inputId: 'opening-input', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: visitor };
+    const steerText = vi.fn(async () => {});
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        canSteerPrompt: message => resolveNativeSteerAuthority(admitted, {
+          ...message, inputId: message?.localId ?? '',
+        }) !== null,
+        steerText, registerProviderAcceptedEffect: () => undefined,
+        readStructuredInputDispatchServices: () => ({
+          sessionId: 'receiver', reconcileSessionInputForProviderDispatch: async () => 'admitted',
+        }),
+      },
+    });
+    emitUserMessage({ content: { text: 'Please check Friday too' }, meta: {}, localId: 'follow-up',
+      pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' },
+      actionRequestAttributionV1: { ...visitor, requestRef: 'follow-up' },
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(steerText).toHaveBeenCalledTimes(1);
     expect(queue.size()).toBe(0);
   });
 

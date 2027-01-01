@@ -7,7 +7,7 @@ describe('Session manager wire contract', () => {
   it('reads only the admitted manager identity and preserves missing projection semantics', () => {
     expect(readSessionManagerSessionIdV1({ manager: { sessionId: 'manager' } })).toBe('manager');
     for (const session of [undefined, null, {}, { manager: null }]) expect(readSessionManagerSessionIdV1(session)).toBeNull();
-    expect(SessionManagerSetResultV1Schema.safeParse({ ok: false, error: 'manager_forbidden', reason: 'read', authority: 'admin' }).success).toBe(false);
+    expect(SessionManagerSetResultV1Schema.parse({ ok: false, error: 'manager_forbidden', reason: 'read', authority: 'admin' })).toEqual({ ok: false, error: 'manager_forbidden', reason: 'read' });
   });
   it('lets a creation request name how much the lead hears, and refuses an unknown level', () => {
     for (const manager of [{ sessionId: 'lead' }, { sessionId: 'lead', policy: { preset: 'quiet' } }]) {
@@ -43,7 +43,7 @@ describe('Session manager wire contract', () => {
       expect(validate(result)).toBe(false);
     }
     expect(SessionManagerSetResultV1Schema.safeParse({ ok: false, error: 'manager_forbidden', reason: 'owner' }).success).toBe(false);
-    expect(SessionManagerSetResultV1Schema.safeParse({ ok: true, sessionId: 'child', managerSessionId: null, attachedAt: null, permission: 'admin' }).success).toBe(false);
+    expect(SessionManagerSetResultV1Schema.parse({ ok: true, sessionId: 'child', managerSessionId: null, attachedAt: null, reason: 'read' })).toEqual({ ok: true, sessionId: 'child', managerSessionId: null, attachedAt: null });
   });
 
   it('counts live sub-sessions as total without the archived reports, and reads a count with no archived field', () => {

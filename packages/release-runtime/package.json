@@ -101,8 +101,8 @@
     "postinstall": "node -e \"const fs=require('fs');if(/(^|[\\\\\\\\/])node_modules([\\\\\\\\/]|$)/i.test(process.cwd()))process.exit(0);try{const gate=require('../../scripts/postinstall/shouldRunPostinstall.cjs');if(!gate.shouldRunPostinstall({workspace:'release-runtime',scope:process.env.HAPPIER_INSTALL_SCOPE||''}))process.exit(0);}catch{}if(!fs.existsSync('tsconfig.json'))process.exit(0);import('../../scripts/workspaces/execPnpmCommand.mjs').then(({execPnpm})=>{execPnpm(['--silent','run','postinstall:real'],{stdio:'inherit'});}).catch(error=>{console.error(error.message);process.exit(error.status??1);});\""
   },
   "dependencies": {
-    "@noble/curves": "^1.9.0",
     "@noble/hashes": "2.5.0",
+    "@noble/post-quantum": "0.7.1",
     "@openpgp/unbzip2-stream": "^2.1.0",
     "base64-js": "^1.5.1",
     "tar": "8.1.5",

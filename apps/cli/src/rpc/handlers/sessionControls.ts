@@ -1,10 +1,11 @@
-import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions';
+import { ACCOUNT_CHANGE_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions/specs/accountChangingInput';
 import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON, hasSessionGoalConditionMutationV1, sessionGoalMutationHasNativeField, SessionGoalControlFailureV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { admitSessionGoalEditV1, type CommittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
-import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionErrorCodeV1, readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { z } from 'zod/mini';
 import { awaitGoalAcknowledgement } from '@/session/goalControls/awaitGoalAcknowledgement';
@@ -23,7 +24,8 @@ import { SessionTerminalComposerClearRequestV1Schema, SessionTerminalComposerCle
 import { SessionPendingInputInterruptAndRunRequestV1Schema, SessionPendingInputInterruptAndRunResultV1Schema, buildUnsupportedSessionPendingInputInterruptAndRunResult } from '@happier-dev/protocol/sessions/control/pendingInputInterruptAndRunV1';
 import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurnResultV1Schema, buildUnsupportedSessionInputCancelExactTurnResultV1 } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
-import { readDisplayableSessionWorkStateV1, type SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
+import { readSessionWorkStateV1FromMetadata, type SessionWorkStateItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { isSessionGoalCompletionAlreadyAppliedV1, readSessionGoalMutationRefusalV1, readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -35,7 +37,8 @@ import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/pro
 
 import type { Metadata } from '@/api/types';
 import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { admitGoalMutationWithReviews, finishesGoalForAgent, type ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import type { ScopedRuntimeAuthUsageLimitWaitControlRequest } from '@/daemon/controlClient';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -111,6 +114,7 @@ export type SessionRuntimeControls = {
     objective: string | undefined,
     options?: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions,
   ) => unknown;
+  prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   clearGoal?: (
     options?: Pick<import('@happier-dev/agent-session-host/nativeSessionOperationTypes').NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>,
   ) => unknown;
@@ -155,8 +159,9 @@ export type SessionRuntimeControls = {
   }>) => Promise<unknown> | unknown;
   /** Exact active-turn input correlation projected by the incumbent Session runtime. */
   readActiveTurnInputId?: () => string | null;
+  hasOtherActiveTurnInputs?: () => boolean;
   /** Exact-current Stop withdraws foreground requests; default cancellation preserves questions. */
-  cancelActiveTurn?: (options?: Readonly<{ intent: 'stop' }>) => Promise<void> | void;
+  cancelActiveTurn?: (options?: Readonly<{ intent: 'stop'; stoppedByPerson?: boolean }>) => Promise<void> | void;
   handleUserMessage?: (
     request: Readonly<{
       text: string;
@@ -220,9 +225,7 @@ function malformedRuntimeControlResult(): Readonly<{ ok: false; errorCode: strin
 }
 
 function readWorkState(getSessionMetadata?: (() => Metadata | null) | null) {
-  const metadata = getSessionMetadata?.();
-  if (!metadata || typeof metadata !== 'object') return null;
-  return readDisplayableSessionWorkStateV1((metadata as Record<string, unknown>).sessionWorkStateV1);
+  return readSessionWorkStateV1FromMetadata(getSessionMetadata?.());
 }
 
 function readRuntimeControlErrorResult(value: unknown) {
@@ -278,6 +281,8 @@ export function registerSessionControlHandlers(
     sessionId?: string;
     getSessionMetadata?: (() => Metadata | null) | null;
     goalConditionWriter?: Pick<ApiSessionClient, 'canWriteGoalConditions' | 'canWriteOwnerMetadata' | 'updateGoalConditions'>;
+    /** Reads a Review round for the caller of this request. Without it a Review condition stays open. */
+    readGoalReviewRound?: (round: Parameters<ReadGoalReviewRound>[0], context: RpcHandlerContext) => ReturnType<ReadGoalReviewRound>;
     sessionRuntimeControls?: SessionRuntimeControls | null;
     waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
@@ -448,7 +453,9 @@ export function registerSessionControlHandlers(
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_WORK_STATE_GET, async (raw: unknown) => {
     const parsed = SessionWorkStateGetRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
-    return { workState: readWorkState(opts.getSessionMetadata) };
+    const metadata = opts.getSessionMetadata?.();
+    const title = readSessionTitleInMetadata(metadata);
+    return { workState: readSessionWorkStateV1FromMetadata(metadata), sessionTitle: title === opts.sessionId ? null : title };
   });
 
   rpc.registerHandler(SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1, async (raw: unknown, context) => {
@@ -498,22 +505,24 @@ export function registerSessionControlHandlers(
   };
 
   /**
-   * A person's Finish also ends the Agent's own Goal, or the Agent would keep working on it. Happier's
+   * A finished Goal also ends the Agent's own Goal, or the Agent would keep working on it. Happier's
    * finished Goal is saved already, so what goes wrong here is told beside it and never undoes it.
    */
-  const endFinishedNativeGoal = async (goal: SessionWorkStateItemV1, signal?: AbortSignal): Promise<string | null> => {
+  const endFinishedNativeGoal = async (goal: SessionWorkStateItemV1, signal?: AbortSignal, presentPerson = false): Promise<string | null> => {
     if (goal.origin !== 'vendor' || goal.providerStatus === 'complete') return null;
     try {
       const controls = opts.sessionRuntimeControls;
       if (!controls?.clearGoal) return 'native_goal_control_unavailable';
-      return readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => controls.clearGoal!({ keepsFinishedGoal: true }), signal))?.errorCode ?? null;
-    } catch {
-      return 'runtime_control_failed';
+      // A person ends the attachment too. A finishing Workflow detaches its own trigger.
+      if (presentPerson && signal) await controls.prepareNativeGoalOwner?.(signal);
+      return readRuntimeControlErrorResult(await awaitGoalAcknowledgement(() => controls.clearGoal!({ keepsFinishedGoal: goal }), signal))?.errorCode ?? null;
+    } catch (error) {
+      return readActionErrorCodeV1(error) ?? 'runtime_control_failed';
     }
   };
 
-  const tellAgentGoalFinished = async <T extends object>(goal: SessionWorkStateItemV1, answer: T, signal?: AbortSignal) => {
-    const agentGoalFailure = await endFinishedNativeGoal(goal, signal);
+  const tellAgentGoalFinished = async <T extends object>(goal: SessionWorkStateItemV1, answer: T, signal?: AbortSignal, presentPerson = false) => {
+    const agentGoalFailure = await endFinishedNativeGoal(goal, signal, presentPerson);
     return agentGoalFailure === null ? answer : { ...answer, agentGoalFailure,
       message: `The Goal is finished. Its Agent couldn't be told (${agentGoalFailure}) and may keep working on it.` };
   };
@@ -538,7 +547,7 @@ export function registerSessionControlHandlers(
         // The last yes reaches the Goal like Finish does.
         return goal && goal.status !== 'complete' && 'workState' in answer
           && readSessionWorkStatePrimaryGoalV1(answer.workState)?.status === 'complete'
-          ? await tellAgentGoalFinished(goal, answer, context.signal) : answer;
+          ? await tellAgentGoalFinished(goal, answer, context.signal, true) : answer;
       }
       const workState = conditions === undefined ? null : readWorkState(opts.getSessionMetadata);
       const goalEdit = admitSessionGoalEditV1(workState, parsed.data);
@@ -559,21 +568,30 @@ export function registerSessionControlHandlers(
       const checkCurrentGoal = () => readSessionGoalMutationRefusalV1(
         readWorkState(opts.getSessionMetadata), expectedRevision, parsed.data, presentPerson,
       );
+      const completionWorkState = parsed.data.status === 'complete' ? readWorkState(opts.getSessionMetadata) : null;
+      const goal = readSessionWorkStatePrimaryGoalV1(completionWorkState);
+      const finishGoal = async (goal: SessionWorkStateItemV1, reviewIds?: readonly string[]) => {
+        if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
+        if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
+        const answer = await opts.goalConditionWriter.updateGoalConditions({
+          ...(reviewIds ? { metReviewConditionIds: [...reviewIds] } : { completeByPerson: true as const }), expectedRevision: goal.revision ?? null,
+        }, context?.signal);
+        if (!answer) return unsupported(method);
+        if (answer.ok === false) return { ...answer, error: answer.errorCode };
+        return await tellAgentGoalFinished(goal, answer, context?.signal, presentPerson);
+      };
       if (parsed.data.status === 'complete') {
-        const workState = readWorkState(opts.getSessionMetadata);
-        const refusal = readSessionGoalMutationRefusalV1(workState, expectedRevision, parsed.data, presentPerson);
-        if (refusal) return { ok: false, errorCode: refusal, error: refusal };
-        const goal = readSessionWorkStatePrimaryGoalV1(workState);
-        if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, workState);
-        if (presentPerson && goal && (goal.conditions?.length || opts.goalConditionWriter?.canWriteGoalConditions())) {
-          if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
-          if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
-          const answer = await opts.goalConditionWriter.updateGoalConditions({
-            completeByPerson: true, expectedRevision: goal.revision ?? null,
-          }, context.signal);
-          if (!answer) return unsupported(method);
-          if (answer.ok === false) return { ...answer, error: answer.errorCode };
-          return await tellAgentGoalFinished(goal, answer, context.signal);
+        const readRound = opts.readGoalReviewRound;
+        const { refusal, metReviewConditionIds } = await admitGoalMutationWithReviews(completionWorkState, parsed.data, {
+          expectedRevision, presentPerson,
+          ...(readRound && context && opts.goalConditionWriter?.canWriteGoalConditions()
+            ? { readRound: round => readRound(round, context) } : {}),
+        });
+        if (refusal) return refusal;
+        context?.signal.throwIfAborted();
+        if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, completionWorkState);
+        if (goal && (metReviewConditionIds || presentPerson && (goal.conditions?.length || opts.goalConditionWriter?.canWriteGoalConditions()))) {
+          return await finishGoal(goal, metReviewConditionIds);
         }
       }
       if (typeof opts.sessionRuntimeControls?.setGoal !== 'function') {
@@ -596,7 +614,12 @@ export function registerSessionControlHandlers(
           onCommitted: result => { completion.committed ??= result; },
           readCommitted: () => completion.committed,
         } } : {}),
-        ...(expectedRevision === undefined ? {} : { checkCurrentGoal }),
+        ...(expectedRevision === undefined ? {} : {
+          checkCurrentGoal,
+          ...(origin?.caller.kind === 'session' && origin.sourceTurnId ? { callingTurn: {
+            sessionId: origin.caller.sessionId, turnId: origin.sourceTurnId,
+          } } : {}),
+        }),
         ...(parsed.data.status ? { status: parsed.data.status } : {}),
         ...(setterAccountId ? { setter: {
           accountId: setterAccountId,
@@ -612,6 +635,7 @@ export function registerSessionControlHandlers(
           ? { workState: committed.workState }
           : { ok: false, errorCode: committed.errorCode, error: committed.errorCode };
       }
+      if (goal && finishesGoalForAgent(goal, parsed.data, outcome)) return await finishGoal(goal, []);
       const failure = readRuntimeControlErrorResult(outcome);
       if (failure) return failure;
       const pendingNativeEffect = outcome && typeof outcome === 'object' && 'status' in outcome
@@ -753,7 +777,7 @@ export function registerSessionControlHandlers(
     };
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1, async (raw: unknown) => {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_INPUT_CANCEL_EXACT_TURN_V1, async (raw: unknown, context) => {
     const parsed = SessionInputCancelExactTurnRequestV1Schema.safeParse(raw);
     if (!parsed.success) return invalidInput();
     const readActiveTurnInputId = opts.sessionRuntimeControls?.readActiveTurnInputId;
@@ -775,7 +799,8 @@ export function registerSessionControlHandlers(
         localId: parsed.data.localId,
       };
     }
-    if (activeInputId !== parsed.data.localId) {
+    if (activeInputId !== parsed.data.localId
+      || (parsed.data.onlyIfUnshared && opts.sessionRuntimeControls?.hasOtherActiveTurnInputs?.())) {
       return {
         ok: false,
         status: 'notCurrent',
@@ -785,7 +810,7 @@ export function registerSessionControlHandlers(
     }
 
     try {
-      await cancelActiveTurn({ intent: 'stop' });
+      await cancelActiveTurn({ intent: 'stop', stoppedByPerson: context?.callerAuthority === 'present_user' });
       return SessionInputCancelExactTurnResultV1Schema.parse({
         ok: true,
         status: 'cancelled',

@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 
 import { AGENT_STATE_SHARING_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/agent/definition';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import type { ExecutionRunStartCaller } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { claudeModelPoolBindings, claudeSingleAccountBindings, startClaudeModelPoolDaemon } from '@/agent/runtime/bridges/executionRun/testkit/claudeQuotaPool.testkit';
 import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
@@ -18,6 +19,7 @@ import { CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH } from '@/daemon/con
 import { createAttachedExecutionRunWaitRecovery } from '@/daemon/controlClient';
 import * as processIdentity from '@/daemon/processIdentity';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { readWorkflowStepUsageLimitRecoveryPreference } from '@/daemon/workflows/stepExecution';
 import { observeWorkflowDetachedRunRecovery, type RestoreWorkflowRunWait } from '@/daemon/workflows/detachedRunRecovery';
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -41,9 +43,17 @@ import {
   FeaturesResponseSchema, ExternalActionExecutionAuthorizationV1Schema, computeExternalActionRequestEnvelopeDigestV1,
 } from '@happier-dev/protocol';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { prepareRestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { writeSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { withClaudeEngine } from './claude';
@@ -72,6 +82,13 @@ const codexSingleAccountBindings = { v: 2, bindingsByServiceId: {
 const signIn = (accountId: string) => ({
   token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
   encryption: null,
+});
+
+const guestWaitPreset = LaunchProfileV2Schema.parse({
+  v: SESSION_PRESET_BODY_VERSION, id: 'guest-wait', name: 'Guest wait',
+  extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
+  compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
+  settings: { usageLimitRecoveryPreference: 'wait' },
 });
 
 /** Simulate Home's approval and Account storage, then open its requester carrier through the installed Action owner. */
@@ -122,7 +139,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount' | 'durableWaitClock' | 'singleAccountService' | 'durableWaitAccountId'>) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount' | 'durableWaitClock' | 'singleAccountService' | 'durableWaitAccountId' | 'resumePromptMode' | 'manualSelection' | 'reserveProfile'> & Readonly<{ sessionOwnerAccountId?: string; readSessionMetadata?: () => ReturnType<typeof createTestMetadata>; readLeadLimitChoice?: () => 'ask' }>) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -189,6 +206,13 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   };
   const boot = () => {
     const session = sessionId ? createMutableApiSessionClientFixture({ sessionId, overrides: {
+      ownAccountId: daemonPublication?.sessionOwnerAccountId ?? null,
+      ...(daemonPublication?.readSessionMetadata ? {
+        getMetadataSnapshot: daemonPublication.readSessionMetadata,
+        getProjectKey: () => null,
+        readCurrentManagedDefaults: async () => ({}),
+        readAdmittedUsageLimitRecoveryPreference: daemonPublication.readLeadLimitChoice,
+      } : {}),
       enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
       enqueueSessionUserMessageWithDisposition: async input => {
         if (input.recipient?.kind === 'execution_run') queueRunMessage(input.recipient.runId, input.localId, input.text);
@@ -338,6 +362,17 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         });
         return ExecutionRunStartResponseSchema.parse(started).runId;
       },
+      async startHelper() {
+        const preset = await prepareRestrictedStartLaunchProfileV1(guestWaitPreset.id, async () => guestWaitPreset);
+        if (!preset.ok) throw new Error('Expected the held Preset');
+        const started = await host!.start({
+          sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+          modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          launchProfileId: guestWaitPreset.id, connectedServices: claudeModelPoolBindings,
+        }, { directLeadSessionCaller: true, heldWorkflowPreset: preset.launchProfile });
+        return ExecutionRunStartResponseSchema.parse(started).runId;
+      },
       async startOwnRun() {
         const started = await host!.start({
           sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
@@ -347,13 +382,13 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         });
         return ExecutionRunStartResponseSchema.parse(started).runId;
       },
-      async startWorkflowRun(workflowRunId, localInputId) {
+      async startWorkflowRun(workflowRunId, localInputId, admittedPreference) {
         const started = await host!.start({
           sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
           modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', connectedServices: claudeSingleAccountBindings,
           workflowRunId, localInputId, admittedAccountId: OWNER,
-        });
+        }, { parentUsageLimitRecoveryPreference: admittedPreference });
         return ExecutionRunStartResponseSchema.parse(started).runId;
       },
       restoreWorkflowRunWait: input => host!.restoreWorkflowRunWait({ ...input, accountId: OWNER }),
@@ -396,6 +431,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
           await daemon.restoreRetainedRunWaits(host!, () => false);
         }
       },
+      async closeSession() { await host!.dispose('session_closed', true); },
       async replaceDaemon() { await daemon.dispose(); daemon = await bootDaemon(); },
       async loseDaemon() { await daemon.dispose(); },
       async startDaemon() { daemon = await bootDaemon(); },
@@ -415,9 +451,12 @@ type Computer = Readonly<{
   startAsGuest: Ask;
   startReview(connectedServices?: ClaudeReviewAuth): Promise<string>;
   startOwnRun(): Promise<string>;
-  startWorkflowRun(workflowRunId: string, localInputId: string): Promise<string>;
+  startHelper(): Promise<string>;
+  startWorkflowRun(workflowRunId: string, localInputId: string,
+    admittedPreference: ExecutionRunStartCaller['parentUsageLimitRecoveryPreference']): Promise<string>;
   restoreWorkflowRunWait: RestoreWorkflowRunWait;
   restart(): Promise<void>;
+  closeSession(): Promise<void>;
   restartAfterHostLoss(whileSessionClosed?: () => Promise<void>, nextAccountId?: string): Promise<ExecutionRunHostBridge | null>;
   restartComputer(atBoot: () => void | Promise<void>, reopenSession?: boolean): Promise<void>;
   queueRunMessage(runId: string, localId: string, text: string): void;
@@ -428,10 +467,10 @@ type Computer = Readonly<{
   daemon: Awaited<ReturnType<typeof startClaudeModelPoolDaemon>>;
 }>;
 
-async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings | typeof claudeSingleAccountBindings | typeof codexSingleAccountBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null, ioMode: 'request_response' | 'streaming' = 'request_response') {
+async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings | typeof claudeSingleAccountBindings | typeof codexSingleAccountBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null, ioMode: 'request_response' | 'streaming' = 'request_response', launchProfileId?: string) {
   const started = await ask('execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
     modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass,
-    ioMode, ...(sessionId ? { notifyParentOnCompletion: false } : {}), ...(connectedServices ? { connectedServices } : {}) });
+    ioMode, ...(launchProfileId ? { launchProfileId } : {}), ...(sessionId ? { notifyParentOnCompletion: false } : {}), ...(connectedServices ? { connectedServices } : {}) });
   const parsed = ExecutionRunStartResponseSchema.safeParse(started);
   if (!parsed.success) throw new Error(`The Run did not start: ${JSON.stringify(started)}`);
   return parsed.data.runId;
@@ -913,6 +952,31 @@ it('refuses to dispatch the saved Run under a different installed Account', () =
   }, undefined, null, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => nowMs }));
 }, 60_000);
 
+it('uses the helper Preset at a provider limit when the lead chose Ask', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const runId = await computer.startHelper();
+    await prompted(computer.as(OWNER), engine, runId, 1);
+    await waitForSingleAccountReset(engine, runId);
+    expect(computer.logins).toEqual([computer.daemon.loginDirectory(OWNER, 'primary')]);
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, {
+    sessionOwnerAccountId: OWNER, readSessionMetadata: createTestMetadata, readLeadLimitChoice: () => 'ask',
+  })), 60_000);
+
+it('keeps the Bot choice in a separate Run after the Bot setting changes', () => {
+  let metadata = writeSessionBotSettingsV1({ ...createTestMetadata(), work: { bot: { kind: 'bot' } } },
+    { settings: { usageLimitRecoveryPreference: 'wait' } });
+  return withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'bounded', RUNNER_SESSION);
+    await prompted(ask, engine, runId, 1);
+    metadata = writeSessionBotSettingsV1(metadata, { settings: { usageLimitRecoveryPreference: 'ask' } });
+    await waitForSingleAccountReset(engine, runId);
+    expect(computer.logins).toEqual([computer.daemon.loginDirectory(OWNER, 'primary')]);
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, {
+    sessionOwnerAccountId: OWNER, readSessionMetadata: () => metadata,
+  }));
+}, 60_000);
+
 it('restores a detached pool Run with a login that became available', () => {
   let nowMs = Date.now();
   let backupAvailableAtMs = Infinity;
@@ -1086,14 +1150,42 @@ it.each(['Run', 'Review'] as const)('restores an attached %s only after reopenin
   }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, { singleAccount: true, durableWaitClock: () => nowMs }));
 }, 60_000);
 
-it.each(['Cancel', 'deadline', 'answer'] as const)(
-  'settles a Workflow input after limit wait restart and %s', scenario => {
+it.each([
+  { scenario: 'Cancel', source: 'workflow' },
+  { scenario: 'deadline', source: 'step' },
+  { scenario: 'answer', source: 'team' },
+] as const)('settles a Workflow input after limit wait restart and $scenario ($source)', ({ scenario, source }) => {
   let nowMs = Date.now();
   return withClaudeEngine(engine => withComputer(engine, async computer => {
     const workflowRunId = 'repair-workflow';
     const localInputId = 'repair-step-input';
-    const runId = await computer.startWorkflowRun(workflowRunId, localInputId);
+    const executionTarget = { kind: 'detached_run' } as const;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        settings: { usageLimitRecoveryPreference: source === 'workflow' ? 'wait' : 'ask' },
+      }, blocks: [{ kind: 'step', id: 'repair', document: { text: 'Repair', references: [], attachments: [] },
+        execution: { executionTarget, ...(source === 'workflow' ? {} : {
+          settings: { usageLimitRecoveryPreference: source === 'step' ? 'wait' : 'switch_then_wait' },
+        }) } }] }),
+      admission: { kind: 'user' },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: MACHINE, executionTarget,
+        workspaceTarget: { project: { machineId: MACHINE, directory: engine.cwd, checkoutRootPath: engine.cwd } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      effects: { resolveTargetAvailability: async () => true, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { usageLimitRecoveryPreference: 'ask' } },
+        ...(source === 'team' ? { teamName: 'Engineering', teamDefaults: {
+          team: { fixedSettings: { usageLimitRecoveryPreference: 'wait' } }, groups: {},
+        } } : {}),
+      }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const selection = accepted.snapshot.materializedLeaves[0]?.selection;
+    expect(selection?.startSettingsApplied?.usageLimitRecoveryPreference).toMatchObject({ value: 'wait', source });
+    if (!selection) throw new Error('Workflow did not admit its step');
+    const runId = await computer.startWorkflowRun(workflowRunId, localInputId, readWorkflowStepUsageLimitRecoveryPreference(selection));
     await prompted(computer.as(OWNER), engine, runId, 1);
+    expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.usageLimitRecoveryPreference).toBe('wait');
     const { reset } = await waitForSingleAccountReset(engine, runId);
     await computer.restartComputer(() => {});
     const ask = computer.as(OWNER);
@@ -1109,7 +1201,7 @@ it.each(['Cancel', 'deadline', 'answer'] as const)(
     }, {
       execution: { kind: 'detached_run', runId, localInputId },
       workflowRunId, terminalParent: false, cancellationRequested: scenario === 'Cancel',
-      ...(scenario === 'deadline' ? { deadlineMs: nowMs } : {}),
+      ...(scenario === 'deadline' ? { observationDeadline: { kind: 'at', expiresAt: new Date(nowMs).toISOString() } } : {}),
     });
     if (scenario !== 'answer') {
       expect(observation).toMatchObject(scenario === 'Cancel'
@@ -1227,6 +1319,225 @@ it('changes to the other login at a limit, gives its one result to the person wh
     await finishWith(ask, engine, runId, 'I repaired the build');
   })), 60_000);
 
+it.each(['concurrent refusals', 'refusal after a committed switch'] as const)(
+  'continues both Runs of a Session on the same backup after %s', timing =>
+  withClaudeEngine(first => withClaudeEngine(second => {
+    // Each native process reports and resumes its own conversation.
+    const vendors = [first, second];
+    let next = 0;
+    let nextSession = 0;
+    const sessions = first.runtime.sessions!;
+    const open: typeof sessions.open = async (request, context) => {
+      const engine = request.kind === 'resume'
+        ? vendors.find(candidate => candidate.vendor.prompts[0]?.conversation === request.providerSessionId)
+        : vendors[nextSession++];
+      if (!engine?.runtime.sessions) throw new Error('Expected each Claude process to publish its own startup hook');
+      return await engine.runtime.sessions.open(request, context);
+    };
+    const exec = first.services.exec as ExecService;
+    const spawn: ExecService['clients']['spawn'] = async (request, options) => {
+      const args = request.launch.args ?? [];
+      const resumeId = args[args.indexOf('--resume') + 1];
+      const engine = args.includes('--resume')
+        ? vendors.find(candidate => candidate.vendor.prompts[0]?.conversation === resumeId)
+        : vendors[next++];
+      if (!engine) throw new Error('Expected a separate Claude process for each Run');
+      return await (engine.services.exec as ExecService).clients.spawn(request, options);
+    };
+    const engine = {
+      ...first,
+      runtime: { ...first.runtime, sessions: { ...sessions, open } },
+      services: { ...first.services, exec: { ...exec, clients: { ...exec.clients, spawn } } },
+    };
+    return withComputer(engine, async computer => {
+      const ask = computer.as(OWNER);
+      const start = async (engine: typeof first, instructions: string) => {
+        const { runId } = ExecutionRunStartResponseSchema.parse(await ask('execution.run.start', {
+          sessionId: RUNNER_SESSION, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+          modelId: engine.model, instructions, permissionMode: 'read_only', retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: false,
+          connectedServices: claudeModelPoolBindings,
+        }));
+        await prompted(ask, engine, runId, 1);
+        expectReadOnlyOpening(engine.vendor.prompts[0]!.text, instructions);
+        await engine.vendor.say('The requested work started');
+        return { engine, runId, instructions };
+      };
+      const a = await start(first, 'Repair the build');
+      const b = await start(second, 'Check the artifacts');
+      expect(first.vendor.prompts[0]!.conversation).not.toBe(second.vendor.prompts[0]!.conversation);
+      expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'primary']);
+
+      const [window, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+      const rateLimitInfo = { ...window?.rate_limit_info, resetsAt: Math.ceil(Date.now() / 1_000) + 60 };
+      const refuse = ({ engine }: typeof a) => engine.vendor.replay!([
+        { ...window, rate_limit_info: rateLimitInfo },
+        { ...assistant, api_error_params: { ...assistant?.api_error_params, rate_limit_info: rateLimitInfo } },
+        { ...result, api_error_params: { ...result?.api_error_params, rate_limit_info: rateLimitInfo } },
+      ]);
+      if (timing === 'concurrent refusals') {
+        await Promise.all([refuse(a), refuse(b)]);
+      } else {
+        await refuse(a);
+        await prompted(ask, first, a.runId, 2);
+        expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+        expect((await readRun(ask, b.runId)).run).toMatchObject({ status: 'running', turnInFlight: true });
+        await refuse(b);
+      }
+
+      for (const { engine, runId, instructions } of [a, b]) {
+        await prompted(ask, engine, runId, 2);
+        const [original, continuation] = engine.vendor.prompts;
+        expect(continuation).toMatchObject({ resumed: original!.conversation, conversation: original!.conversation });
+        expect(continuation!.text).not.toContain(instructions);
+        const answer = `${instructions} completed`;
+        await engine.vendor.say(answer);
+        await engine.vendor.finishTurn();
+        expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+        const { latestToolResult } = await readRun(ask, runId);
+        expect(String(latestToolResult).split(answer)).toHaveLength(2);
+        expect(latestToolResult).not.toContain(instructions === a.instructions ? b.instructions : a.instructions);
+        expect(engine.vendor.prompts).toHaveLength(2);
+      }
+      expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+      expect(computer.daemon.recoveryRequestsAtMs).toHaveLength(2);
+      expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'primary', 'backup', 'backup']);
+    }, undefined, RUNNER_SESSION);
+  }, false, { workspaceDirectory: first.cwd })), 60_000);
+
+it('ends with the native reopen refusal when the backup cannot find the Claude thread', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'failed' });
+    expect((await readRun(ask, runId)).run.error).toMatchObject({
+      runtimeIssueV1: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+    });
+    expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+    expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'backup']);
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }), false, { requireNativeResumeFile: true }), 60_000);
+
+it.each(['Stop', 'Session closure'] as const)('ends an attached Run on %s while Claude is reopening its thread', action => {
+  const opening = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  return withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', RUNNER_SESSION);
+    try {
+      await prompted(ask, engine, runId, 1);
+      await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+      await Promise.race([
+        opening.promise,
+        ask('execution.run.wait', { runId }).then(result => { throw new Error(`The Run ended before reopening: ${JSON.stringify(result)}`); }),
+      ]);
+      expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+      expect(engine.vendor.prompts).toHaveLength(1);
+      if (action === 'Stop') {
+        expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+        expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'cancelled' });
+      } else {
+        await computer.closeSession();
+      }
+    } finally {
+      release.resolve();
+    }
+    const { run } = await readRun(ask, runId);
+    expect(run.status).toBe('cancelled');
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, { sessionOwnerAccountId: OWNER }), false, { beforeResumeInitialize: async () => {
+    opening.resolve();
+    await release.promise;
+  } });
+}, 60_000);
+
+it('continues an ephemeral Claude Run in its own thread on the next pool account', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const { runId } = ExecutionRunStartResponseSchema.parse(await ask('execution.run.start', {
+      sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+      modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', connectedServices: claudeModelPoolBindings,
+    }));
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('Half the build is repaired');
+    await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+    await vi.waitFor(async () => {
+      const { run } = await readRun(ask, runId);
+      expect({ status: run.status, logins: computer.daemon.readChanges(OWNER), prompts: engine.vendor.prompts.length })
+        .toEqual({ status: 'running', logins: ['backup'], prompts: 2 });
+    });
+    const [original, continuation] = engine.vendor.prompts;
+    expect(continuation).toMatchObject({ resumed: original!.conversation, conversation: original!.conversation });
+    expect(continuation!.text).not.toContain('Repair the build');
+    await engine.vendor.say('The build is repaired');
+    await engine.vendor.finishTurn();
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+    expect(engine.vendor.prompts).toHaveLength(2);
+  })), 60_000);
+
+it.each([
+  { name: 'continuation disabled', settings: { resumePromptMode: 'off' as const }, commits: ['backup'] },
+  { name: 'manual selection', settings: { manualSelection: true }, commits: [] },
+])('keeps the original Claude refusal with $name', ({ settings, commits }) =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('Half the build is repaired');
+    await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+    await vi.waitFor(async () => {
+      const { run } = await readRun(ask, runId);
+      expect({ status: run.status, prompts: engine.vendor.prompts.length }).toEqual({ status: 'failed', prompts: 1 });
+    });
+    expect((await readRun(ask, runId)).run.error).toMatchObject({ runtimeIssueV1: { code: 'usage_limit' } });
+    expect(computer.daemon.readChanges(OWNER)).toEqual(commits);
+  }, undefined, null, false, undefined, 'plain', undefined, settings)), 60_000);
+
+it('continues a later turn on the third pool member after the backup reaches its limit', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', null, 'streaming');
+    const [window, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+    const rateLimitInfo = { ...window?.rate_limit_info, resetsAt: Math.ceil(Date.now() / 1_000) + 60 };
+    const refuse = () => engine.vendor.replay!([
+      { ...window, rate_limit_info: rateLimitInfo },
+      { ...assistant, api_error_params: { ...assistant?.api_error_params, rate_limit_info: rateLimitInfo } },
+      { ...result, api_error_params: { ...result?.api_error_params, rate_limit_info: rateLimitInfo } },
+    ]);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('The requested work started');
+    await refuse();
+    await prompted(ask, engine, runId, 2);
+    expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+    await engine.vendor.say('The build is ready');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+      status: 'running', turnInFlight: false,
+      inputTurns: { last: { state: 'completed', result: { kind: 'text', value: expect.stringContaining('The build is ready') } } },
+    }));
+    expect(await ask('execution.run.send', { runId, message: 'Run the tests', delivery: 'prompt', localInputId: 'second-login' }))
+      .toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, 3);
+    await engine.vendor.say('The tests are running');
+    await refuse();
+    await vi.waitFor(() => expect({ requests: computer.daemon.recoveryRequestsAtMs.length, switched: computer.daemon.readChanges(OWNER) })
+      .toEqual({ requests: 2, switched: ['backup', 'reserve'] }));
+    await prompted(ask, engine, runId, 4);
+    const [opening, , second, continuation] = engine.vendor.prompts;
+    expect(second).toMatchObject({ text: 'Run the tests', conversation: opening!.conversation });
+    expect(continuation).toMatchObject({ resumed: opening!.conversation, conversation: opening!.conversation });
+    expect(continuation!.text).not.toContain('Run the tests');
+    expect(computer.daemon.readChanges(OWNER)).toEqual(['backup', 'reserve']);
+    expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'backup', 'reserve']);
+    await engine.vendor.say('The tests passed');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect(turnResult((await readRun(ask, runId)).run))
+      .toEqual({ kind: 'text', value: expect.stringContaining('The tests passed') }));
+  }, undefined, null, true, undefined, 'plain', undefined, { reserveProfile: 'reserve' })), 60_000);
+
 it('continues a streaming Run on the next setup-token account after a timed limit', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
@@ -1297,8 +1608,10 @@ it('keeps the interrupted and queued turns in order when the second login stays 
       await refuse();
       await vi.waitFor(async () => expect((await readRun(ask, runId)).run.usageLimitRecovery)
         .toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs }));
-      const queuedThird = send('Check the artifacts');
-      const queuedFourth = send('Summarize the result');
+      const queued = new Map([
+        ['Check the artifacts', { ack: send('Check the artifacts'), answer: 'The artifacts are valid' }],
+        ['Summarize the result', { ack: send('Summarize the result'), answer: 'The build, tests and artifacts are ready' }],
+      ]);
 
       await prompted(ask, engine, runId, 4);
       expect(computer.daemon.exhaustedAdmissionsAtMs).toHaveLength(1);
@@ -1324,14 +1637,17 @@ it('keeps the interrupted and queued turns in order when the second login stays 
       expect(computer.logins.at(-1)).toBe(backup);
       await finish('The tests pass');
 
-      expect(await queuedThird).toMatchObject({ ok: true });
-      await prompted(ask, engine, runId, attempts + 1);
-      expect(vendor.prompts[attempts]).toMatchObject({ text: 'Check the artifacts', conversation });
-      await finish('The artifacts are valid');
-      expect(await queuedFourth).toMatchObject({ ok: true });
-      await prompted(ask, engine, runId, attempts + 2);
-      expect(vendor.prompts[attempts + 1]).toMatchObject({ text: 'Summarize the result', conversation });
-      await finish('The build, tests and artifacts are ready');
+      // Independent sends can finish admission in either order. Claude answers the prompt it receives.
+      for (let index = attempts; queued.size > 0; index++) {
+        await prompted(ask, engine, runId, index + 1);
+        const prompt = vendor.prompts[index]!;
+        expect(prompt.conversation).toBe(conversation);
+        const input = queued.get(prompt.text);
+        if (!input) throw new Error(`Unexpected prompt after recovery: ${prompt.text}`);
+        expect(await input.ack).toMatchObject({ ok: true });
+        await finish(input.answer);
+        queued.delete(prompt.text);
+      }
       expect(vendor.prompts.filter(prompt => prompt.text === 'Run the tests')).toHaveLength(1);
       expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
     }, undefined, null, true, undefined, 'plain', { backupAvailableAtMs: () => availableAtMs });
@@ -1409,13 +1725,20 @@ it("refuses a guest's Run on their own logins without a signed requester and nev
 
 it.each([
   { name: "goes on with the guest's own other login when a guest started it", custody: 'current' as const },
+  { name: 'holds a signed guest Run on its own pool when its admitted choice is Wait', custody: 'current' as const, holdPool: true },
+  { name: 'holds a signed guest Run on a real limit using its own Preset', custody: 'current' as const, holdPool: true, usePreset: true },
+  { name: 'holds a signed guest Review at a limit using its Preset', custody: 'current' as const, holdPool: true, usePreset: true, review: true },
   { name: 'refuses a signed guest Run whose custody retires before provider open', custody: 'retired' as const },
   { name: 'retries the signed guest preparation after a temporary custody failure', custody: 'briefly_unavailable' as const },
   { name: 'refuses a waiting guest Run with its typed cause after a computer restart', custody: 'current' as const, coldRestart: true },
-])('$name', async ({ custody, coldRestart }) => {
+])('$name', async ({ custody, coldRestart, holdPool, usePreset, review }) => {
   let clockOffsetMs = 0;
   const homeChannel = await createRequesterCurrentnessSocketHarness();
   const seen: Array<{ origin: string; path: string; requester: boolean }> = [];
+  const profileTransfer = { status: 'present', revision: 1, content: { t: 'plain', v: {
+    v: 1, phase: 'active', sourceSettingsVersion: 1, migratedLogicalRevision: 1,
+    inventory: [{ kind: 'account_row', id: guestWaitPreset.id, revision: 1 }],
+  } } };
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
     const { origin, pathname: path } = new URL(url);
     const requester = Object.entries(options?.headers ?? {}).some(([key, value]) =>
@@ -1425,13 +1748,42 @@ it.each([
     expect(requester).toBe(true);
     if (path === '/v1/account/profile') return { status: 200, data: { id: GUEST } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain', settingsVersion: 1 }) };
-    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: holdPool ? {
+      usageLimitRecoveryPreference: usePreset ? 'ask' : 'wait', usageLimitRecoverySettingsV1: { mode: 'ask' },
+    } : {} }, version: 1 } };
+    if (usePreset) {
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/authoring-memory/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
+      if (path === '/v1/account/entity-rows/profiles/reference-guard') return { status: 200, data: { status: 'ready', revision: 1 } };
+      if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: profileTransfer };
+      if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: {
+        status: 'listed', rows: [{ id: guestWaitPreset.id, revision: 1, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
+          v: 1, id: guestWaitPreset.id, enabled: true, promptStack: [], secretBindings: {},
+          definition: { kind: 'inline', profile: guestWaitPreset },
+        }) } }], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: profileTransfer,
+      } };
+    }
     if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: {
       status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
     } };
     if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed', rows: [] } };
     if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
     throw new Error(`Unexpected guest Home read ${path}`);
+  });
+  const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+    const { origin, pathname } = new URL(String(config.url));
+    expect(origin).toBe(HOME_URL);
+    expect(pathname).toBe('/v1/home/governance/get');
+    expect(config.method?.toUpperCase()).toBe('POST');
+    expect(config.data).toMatchObject({ projection: 'session_defaults' });
+    const headers = axios.AxiosHeaders.from(config.headers);
+    const requester = headers.get('authorization') === `Bearer ${signIn(GUEST).token}`;
+    const signedMachine = typeof headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) === 'string';
+    seen.push({ origin, path: pathname, requester });
+    expect(requester || signedMachine).toBe(true);
+    return { status: 200, data: { homeDefaults: null } };
   });
   const post = vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
     expect(new URL(url).origin).toBe(HOME_URL);
@@ -1452,6 +1804,29 @@ it.each([
         }), { timeout: 10_000 });
         expect(engine.vendor.prompts).toHaveLength(1);
         expect(computer.logins).toHaveLength(1);
+      } else if (holdPool) {
+        if (review) {
+          const instructions = 'Review the requested behavior';
+          const started = await ask('execution.run.start', {
+            sessionId: null, intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+            modelId: engine.model, instructions, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', connectedServices: claudeModelPoolBindings,
+            launchProfileId: guestWaitPreset.id, codingPromptBehaviorOverrides: { planStepsGuidance: false },
+            intentInput: ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine.agentId, launchProfileId: guestWaitPreset.id }],
+              instructions, scope: 'changes', changeType: 'uncommitted', base: { kind: 'none' } }),
+          });
+          runId = ExecutionRunStartResponseSchema.parse(started).runId;
+        } else {
+          runId = await startRun(ask, engine, claudeModelPoolBindings, 'bounded', null, 'request_response',
+            usePreset ? guestWaitPreset.id : undefined);
+        }
+        if (usePreset) await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state.launch)
+          .toMatchObject({ usageLimitRecoveryPreference: 'wait' }));
+        await prompted(ask, engine, runId, 1);
+        await waitForSingleAccountReset(engine, runId);
+        expect(computer.daemon.readChanges(GUEST)).toEqual([]);
+        expect(computer.logins).toEqual([computer.daemon.loginDirectory(GUEST, 'primary')]);
+        expect(engine.vendor.prompts).toHaveLength(1);
       } else if (custody === 'retired') {
         runId = await startRun(ask, engine, claudeModelPoolBindings);
         await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
@@ -1471,7 +1846,7 @@ it.each([
       : undefined));
   } catch (error) {
     throw new Error(`Guest Run failed after Home reads ${JSON.stringify(seen)}`, { cause: error });
-  } finally { get.mockRestore(); post.mockRestore(); await homeChannel.close(); }
+  } finally { get.mockRestore(); request.mockRestore(); post.mockRestore(); await homeChannel.close(); }
 }, 60_000);
 
 it('ends for good when the person presses Stop after the login changed', () =>
@@ -1579,7 +1954,8 @@ it.each(cases)('stops the message and sends the next one $when ($shape)', ({ rea
     const { vendor } = engine;
     const { ask, runId } = await reach(computer, engine, runClass);
     const asked = vendor.prompts.length;
-    expect(await sendWhileBusy(ask, runId, 'interrupt')).toMatchObject({ ok: true });
+    const sent = await sendWhileBusy(ask, runId, 'interrupt');
+    expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
     await prompted(ask, engine, runId, asked + 1);
     expect(vendor.prompts.at(-1)).toMatchObject({ text: expect.stringMatching(/Also run the tests$/), conversation: vendor.prompts[0]!.conversation });
     if (runClass === 'bounded') return await finishWith(ask, engine, runId, 'The tests pass');

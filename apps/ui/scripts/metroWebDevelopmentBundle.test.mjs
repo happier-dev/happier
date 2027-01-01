@@ -40,7 +40,9 @@ test('a development page gets the script Expo writes, before and after code and 
   config.serializer.customSerializer = async (...args) => {
     const expected = await expo(...args.slice(0, 3), { ...args[3], createModuleId: numbers }), actual = await keeping(...args);
     const text = value => typeof value === 'string' ? value : Buffer.from(value.code).toString();
-    seen.push([text(actual), text(expected), actual.code instanceof ArrayBuffer]);
+    // Without dev, Expo names the script by its content; the kept one is named without its modules.
+    const unnamed = value => text(value).replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, 'ID');
+    seen.push([unnamed(actual), unnamed(expected), typeof (actual.code ?? '') !== 'string']);
     return actual;
   };
   const metro = new Server(config, { watch: true });
@@ -51,8 +53,8 @@ test('a development page gets the script Expo writes, before and after code and 
     rmSync(root, { recursive: true, force: true });
   });
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
-  const read = async (options = '&lazy=false') => {
-    const response = await fetch(`http://127.0.0.1:${http.address().port}/entry.bundle?platform=web&dev=true&minify=false${options}`);
+  const read = async (options = '&lazy=false', dev = true) => {
+    const response = await fetch(`http://127.0.0.1:${http.address().port}/entry.bundle?platform=web&dev=${dev}&minify=false${options}`);
     const body = await response.text();
     assert.equal(response.status, 200, body);
     const [actual, expected, kept] = seen.at(-1);
@@ -86,6 +88,8 @@ test('a development page gets the script Expo writes, before and after code and 
   writeFileSync(file('entry.js'), "require('./second'); require('./third'); require('./fourth'); globalThis.entry = 2;");
   assert.doesNotMatch(await until(/entry = 2/), /changed/);
   assert.ok((await read('&lazy=false&modulesOnly=true&runModule=false')).kept);
+  // Expo makes a source map nobody asked for here, and for the whole app it is too long for one string.
+  assert.ok((await read('&lazy=false', false)).kept);
   assert.equal((await read('&lazy=false&serializer.output=static')).kept, false);
   assert.equal((await read('&lazy=true')).kept, false, 'Expo writes a script whose modules name other scripts');
 });

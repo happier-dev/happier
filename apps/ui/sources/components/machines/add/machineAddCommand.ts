@@ -102,6 +102,13 @@ export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget
     return isAlpha ? target : { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_for_target' };
 }
 
+/** Whether this system's command installs the CLI the Home itself serves, not a published release. */
+export function installsCliFromHome<T extends WebDesktopSetupHandoffTarget>(
+    target: T,
+): target is T & Readonly<{ kind: 'https'; renderPayloadCommand: (runCommand: string, environment?: string) => string }> {
+    return target.kind === 'https' && target.renderPayloadCommand !== undefined;
+}
+
 export function detectClientCommandOs(userAgent: string | null = typeof navigator === 'undefined' ? null : navigator.userAgent): MachineAddCommandOs | null {
     if (!userAgent || /Android|iPhone|iPad|iPod/i.test(userAgent)) return null;
     if (/Windows/i.test(userAgent)) return 'windows';
@@ -155,7 +162,7 @@ export function buildMachineAddCommand(input: MachineAddCommandInput, target = r
     const signInMethod = input.kind !== 'joinHome' || input.certificateSignIn ? undefined : Platform.OS === 'web' ? 'web' : 'mobile';
     const action = input.kind === 'joinHome' ? 'setup' : 'machine-enroll';
     const quotedArgs = args.map((arg, index) => descriptorJson && index === 1 ? descriptorPath : quoteShellValue(arg, input.os));
-    if (target.kind === 'https' && target.renderPayloadCommand) {
+    if (installsCliFromHome(target)) {
         // A Home payload invokes the binary directly, without the installer's action mapping.
         const cliCommand = input.kind === 'joinHome' ? 'setup' : 'machine enroll';
         return target.renderPayloadCommand([cliCommand, ...quotedArgs].join(' '), signInMethod && `HAPPIER_AUTH_METHOD=${signInMethod}`);

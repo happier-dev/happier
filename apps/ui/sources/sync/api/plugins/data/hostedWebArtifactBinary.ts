@@ -1,5 +1,5 @@
 import type { PluginUiSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
-import { DESIGN_HOME_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { DESIGN_HOME_ID, DESIGN_PAGE_ID, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { retireNativeAccountCovers } from '@/sync/runtime/files/nativeCacheFileSink';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -8,7 +8,7 @@ import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
+import type { HostedWebArtifactBinaryClient, PluginUiPlatform } from '@happier-dev/plugin-sdk/ui';
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
@@ -25,6 +25,7 @@ type WriteBasis = Readonly<{ artifactId: string; revision: ArtifactRevisionV1; a
 export type HostedJoinedArtifact = Readonly<{
     scope: ServerAccountScope;
     artifact: ArtifactSignedInLinkOpenedV1['artifact'];
+    ownerDisplayName?: string;
     readBinary?: ArtifactBinaryReadContinuation;
 }>;
 
@@ -36,9 +37,18 @@ const matches = (left: ArtifactRevisionV1, right: RequestedArtifactRevision) =>
 const readKey = (artifactId: string, revision: ArtifactRevisionV1) =>
     JSON.stringify([artifactId, revision.headerVersion, revision.bodyVersion]);
 
-export function isNativeDesignHomeCoverSurface(binding: PluginUiSurfaceBindingV1 | null): boolean {
-    return binding?.kind === 'destination' && binding.container === 'appPage'
-        && binding.destination.pluginId === DESIGN_PLUGIN_ID && binding.destination.localId === DESIGN_HOME_ID;
+type MountedArtifactBinaryReadMode = 'projectAttachment' | 'designCovers' | 'phoneDesignHomeCovers';
+
+export function mountedArtifactBinaryReadMode(
+    binding: PluginUiSurfaceBindingV1 | null,
+    platform: PluginUiPlatform,
+): MountedArtifactBinaryReadMode {
+    if (binding?.kind === 'destination' && binding.container === 'appPage' && binding.destination.pluginId === DESIGN_PLUGIN_ID) {
+        const live = platform === 'web' || platform === 'desktop';
+        if (binding.destination.localId === DESIGN_HOME_ID) return live ? 'designCovers' : 'phoneDesignHomeCovers';
+        if (live && binding.destination.localId === DESIGN_PAGE_ID) return 'designCovers';
+    }
+    return 'projectAttachment';
 }
 
 /** Transfers a new package or updates the exact opened revision of one trusted frame. */
@@ -46,10 +56,11 @@ export function createHostedWebArtifactBinary(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     pluginId: string;
     joinedArtifact?: HostedJoinedArtifact;
-    projectReadsOnly?: boolean;
-    retireMissingCover?: boolean;
+    mountedReads?: MountedArtifactBinaryReadMode;
 }>) {
     let active: ReturnType<typeof newMount> | undefined;
+    const retireMissingCover = input.mountedReads === 'phoneDesignHomeCovers';
+    const parallelReads = retireMissingCover || input.mountedReads === 'designCovers';
 
     function newMount() {
         const retirement = new AbortController();
@@ -109,22 +120,23 @@ export function createHostedWebArtifactBinary(input: Readonly<{
                 assertCurrent(signal);
                 if (joined.readBinary) reads.set(readKey(artifactId, joined.artifact.revision), joined.readBinary);
                 return ArtifactDocumentV1Schema.parse({ seq: 0, createdAt: 0, updatedAt: 0, ...joined.artifact,
+                    ...(joined.ownerDisplayName === undefined ? {} : { ownerDisplayName: joined.ownerDisplayName }),
                     access: 'view', publicAudience: 'retained', shared: true });
             },
             captureFor(artifactId: string, caller: Caller, exact: boolean, signal?: AbortSignal) {
-                if (!exact && !input.retireMissingCover) {
+                if (!exact && !parallelReads) {
                     releaseDemand();
                     demand = new AbortController();
                 }
                 const demandSignal = demand.signal;
                 return (artifact: DecryptedArtifact | null, readBinary?: ArtifactBinaryReadContinuation) => {
                     if (demandSignal.aborted || signal?.aborted || retirement.signal.aborted || !input.accountLifetime.isCurrent()) return;
-                    if (artifact === null && !exact && input.retireMissingCover) {
+                    if (artifact === null && !exact && retireMissingCover) {
                         retireNativeAccountCovers(input.accountLifetime.scope, artifactId);
                     }
                     if (!artifact?.isDecrypted || artifact.id !== artifactId || artifact.bodyVersion === undefined) return;
                     const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
-                    if (!exact && !input.retireMissingCover) {
+                    if (!exact && !parallelReads) {
                         current = { artifactId, revision, access: artifact.access, caller };
                     }
                     if (readBinary) reads.set(readKey(artifactId, revision), readBinary);
@@ -204,7 +216,7 @@ export function createHostedWebArtifactBinary(input: Readonly<{
             projectSourceId?: string;
         }>) {
             // Native Project cards also open Work covers. Only Project attachments own binary read demand here.
-            if (input.projectReadsOnly && !request.projectSourceId) return undefined;
+            if (input.mountedReads === 'projectAttachment' && !request.projectSourceId) return undefined;
             const mount = active;
             const caller = mountedCaller(context);
             if (!mount || !caller || !input.accountLifetime.isCurrent()) return undefined;

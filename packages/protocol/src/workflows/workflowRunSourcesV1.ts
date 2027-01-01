@@ -2,15 +2,17 @@ import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactRevisionProvenanceV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../artifacts/artifactSavedByV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { readRecord } from '../inputs/inputRecords.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema } from './workflowDefinitionV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
+import { readNamedSessionIdsV1 } from './workflowNamedSessionIdsV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
+
+export { readNamedSessionIdsV1 } from './workflowNamedSessionIdsV1.js';
 
 /** One saved Workflow as the guest's own device opened it, for a computer that can't open it. */
 export const WorkflowRunSavedSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -56,7 +58,7 @@ export async function readWorkflowRunSavedSourcesV1(
   };
   const materializationSource = readWorkflowRunMaterializationSourceV1(source);
   if (materializationSource.kind === 'saved') pending.push(materializationSource.definitionId);
-  if (materializationSource.kind === 'inline') {
+  if (materializationSource.kind === 'inline' && materializationSource.frozenChildren === undefined) {
     // The materializer says what is wrong with a Workflow that doesn't parse.
     const definition = WorkflowDefinitionV1Schema.safeParse(materializationSource.definition);
     if (definition.success) pending.push(...readSavedWorkflowChildIds(definition.data));
@@ -100,29 +102,4 @@ export function readWorkflowRunNamedSessionIdsV1(input: Readonly<{
     usesOriginal = opened.success && readSavedWorkflowChildIds(opened.data.definition).includes(originalId);
   }
   return readNamedSessionIdsV1(inputs, [source, ...saved, ...(usesOriginal ? [original] : []), inputs]);
-}
-
-/** Every Session named in these Workflows, steps or values, with this start's input values. One an earlier step finds isn't known yet. */
-export function readNamedSessionIdsV1(values: unknown, named: readonly unknown[]): string[] {
-  const sessionIds = new Set<string>();
-  const inputs = readRecord(values);
-  const seen = new Set<object>();
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object' || seen.has(value)) return;
-    seen.add(value);
-    if (Array.isArray(value)) { value.forEach(visit); return; }
-    const { kind, name } = readRecord(value);
-    if (kind === 'input' && typeof name === 'string') visit(inputs[name]);
-    for (const [key, child] of Object.entries(value)) {
-      if (key === 'sessionId') {
-        // A step names it directly, as a fixed value, or through an input of this start.
-        const { kind, value: fixed, name } = readRecord(child);
-        const named = kind === 'literal' ? fixed : kind === 'input' && typeof name === 'string' ? inputs[name] : child;
-        if (typeof named === 'string' && named) sessionIds.add(named);
-      }
-      visit(child);
-    }
-  };
-  visit(named);
-  return [...sessionIds];
 }

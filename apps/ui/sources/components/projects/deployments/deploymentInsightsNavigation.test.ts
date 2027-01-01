@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readProductFilterRouteParam, removeProductFilter } from './productAnalytics/productAnalyticsModel';
-import { buildDeploymentTestProductHref, deploymentFlagEnvironmentId, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
+import { buildDeploymentTestProductHref, deploymentFlagEnvironmentId, deploymentInsightsPath, isDeploymentVersionInsightsLocation, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
 
 describe('Insights navigation', () => {
     const environment = { id: 'preview-1', projectSourceId: 'my-project' };
@@ -14,7 +14,14 @@ describe('Insights navigation', () => {
         }
         expect(readDeploymentInsightsPath('enable')).toEqual({ kind: 'enable' });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/unknown')).toEqual({ kind: 'index' });
-        expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra')).toEqual({ kind: 'index' });
+        expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra/trailing')).toEqual({ kind: 'index' });
+    });
+
+    it('reopens Product with the exact funnel id', () => {
+        const path = deploymentInsightsPath(environment, 'product', 'checkout/paid');
+        expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/checkout%2Fpaid'))
+            .toEqual({ kind: 'environment', projectSourceId: 'my-project', environmentId: 'preview-1', lens: 'product', key: 'checkout/paid' });
+        expect(path).toBe('environment/my-project/preview-1/product/checkout%2Fpaid');
     });
 
     it('reopens Product with the exact test, version and browser values and removes a dependent version with its test', () => {
@@ -59,6 +66,12 @@ describe('Insights navigation', () => {
         }
         expect(readDeploymentInsightsPath('environment/project-1/environment-1/newTest')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newTest' });
         expect(readDeploymentInsightsPath('environment/project-1/environment-1/newFlag')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newFlag' });
+        for (const lens of ['newTest', 'newFlag'] as const) expect(isDeploymentVersionInsightsLocation(readDeploymentInsightsPath(deploymentInsightsPath(environment, lens)))).toBe(true);
+        const event = 'Order paid/€';
+        expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, 'newTest', event))).toMatchObject({ lens: 'newTest', key: event });
+        expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, 'tests', 'payment', { fromEvent: event })))
+            .toMatchObject({ lens: 'tests', key: 'payment', fromEvent: event });
+        expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, 'tests', 'payment', 2))).toMatchObject({ lens: 'tests', key: 'payment', round: 2 });
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/flags/%ZZ')).toEqual({ kind: 'index' });
     });
 });

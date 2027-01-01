@@ -3,12 +3,14 @@ import type { MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machin
 export type MachineSharingCopy = Readonly<{
     title: string; description: string; recipientDescription: string; trustedOsLead: string; trustedOsDetail: string;
     /** A sharing request's own sentence. `{person}` is its subject and `{machine}` stands where people work "on" it, so the unnamed words fit both. */
-    approval: Readonly<{ share: string; remove: string; prepareKeys: string; restrictSelf: string; team: string; group: string;
+    approval: Readonly<{ share: string; remove: string; prepareKeys: string; restrictSelf: string; accountAccessUnset: string;
+        /** The same in few words, beside what the person may do ("Can use · Full for someone new"). */
+        accountAccessUnsetFact: string; team: string; group: string;
         unnamed: Readonly<{ machine: string; account: string; team: string; group: string }> }>;
     memberUsersLead: string; memberUsersDetail: string; memberUsersPendingLead: string; memberUsersPendingDetail: string;
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
     loading: string; readError: string; offline: string; offlineRecipient: string; asleep: string; asleepRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
-    allMembers: string; pending: string; incompatible: string; incompatibleHelp: string; plain: string;
+    allMembers: string; pending: string; shareAgainNeeded: string; incompatible: string; incompatibleHelp: string; plain: string;
     /** An encrypted Account whose original key can't receive a Machine key until its own first-use upgrade. */
     keyUpgradePending: string;
     saved: string; yourAccess: string;
@@ -63,6 +65,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
             share: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.approval.share, parameters),
             remove: (parameters: Readonly<{ person: string; machine: string }>) => format(copy.approval.remove, parameters),
             prepareKeys: machine(copy.approval.prepareKeys), restrictSelf: machine(copy.approval.restrictSelf),
+            accountAccessUnset: copy.approval.accountAccessUnset, accountAccessUnsetFact: copy.approval.accountAccessUnsetFact,
             team: (parameters: Readonly<{ name: string }>) => format(copy.approval.team, parameters),
             group: (parameters: Readonly<{ name: string }>) => format(copy.approval.group, parameters),
             unnamed: copy.approval.unnamed,
@@ -72,7 +75,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         recipientTrustLead: machine(copy.recipientTrustLead), recipientTrustDetail: machine(copy.recipientTrustDetail),
         manageHelp: machine(copy.manageHelp), loading: machine(copy.loading),
         readError: machine(copy.readError), offline: machine(copy.offline), offlineRecipient: machine(copy.offlineRecipient), asleep: machine(copy.asleep), asleepRecipient: machine(copy.asleepRecipient), approvalPending: copy.approvalPending, denied: machine(copy.denied),
-        use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending),
+        use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending), shareAgainNeeded: machine(copy.shareAgainNeeded),
         incompatible: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.incompatible, parameters),
         incompatibleHelp: (parameters: Readonly<{ person: string }>) => format(copy.incompatibleHelp, parameters),
         keyUpgradePending: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.keyUpgradePending, parameters),

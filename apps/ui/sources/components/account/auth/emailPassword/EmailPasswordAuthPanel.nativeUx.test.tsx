@@ -5,6 +5,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { NativeAuthEmailAcceptedResponseV1Schema, NativeEmailPasswordLoginResponseV1Schema, NativeEmailPasswordPreloginResponseV1Schema, NativeEmailPasswordProvisionRequestV1Schema, NativeEmailPasswordProvisionResponseV1Schema, NativeEmailVerifyRequestV1Schema, NativePasswordResetRequestV1Schema } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { EmailPasswordAuthPanel } from './EmailPasswordAuthPanel';
@@ -13,6 +17,8 @@ const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('expo-router', () => ({ useRouter: () => router }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -97,6 +103,29 @@ it('collects the password once the mailbox is already proven and creates the Acc
     expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor('/v1/auth/email/provision')[0]?.input)).toEqual({
         v: 1, email: 'person@example.test', account: { mode: 'plain', authKey: expect.any(String), kdf: expect.objectContaining(PASSWORD_ENVELOPE_WRITER_PROFILE_V1) }, admission,
     });
+});
+
+it.each([
+    { kind: 'native_email_verification', token: 'C'.repeat(43) },
+    { kind: 'team_invitation', token: 'D'.repeat(43) },
+] as const)('leaves the Account uncreated when the saved key is kept ($kind)', async (admission) => {
+    const saved = { token: createAccountTokenForTests('already-signed-in'), secret: Buffer.alloc(32, 7).toString('base64url') };
+    await homes.switchAccount(TARGET.serverId, 'already-signed-in', saved);
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+    const onAuthenticated = vi.fn();
+    screen = await renderPanel({ action: 'provision', admission, mode: 'keyless', onAuthenticated });
+    await act(async () => {
+        screen!.findByTestId('email-password-email')!.props.onChangeText('person@example.test');
+        screen!.findByTestId('email-password-password')!.props.onChangeText('a sufficiently long password');
+        screen!.findByTestId('email-password-confirm')!.props.onChangeText('a sufficiently long password');
+    });
+    await screen.pressByTestIdAsync('email-password-create');
+
+    expect(homes.requestsFor('/v1/auth/email/provision')).toHaveLength(0);
+    expect(confirm).toHaveBeenCalledWith(t('settingsAccount.accountKeyReplacement.title'), expect.any(String), expect.any(Object));
+    expect(onAuthenticated).not.toHaveBeenCalled();
+    const stored = await TokenStorage.getCredentialsForServerUrl(TARGET.canonicalServerUrl, { serverId: TARGET.serverId });
+    expect(stored?.token === saved.token && 'secret' in stored && stored.secret === saved.secret).toBe(true);
 });
 
 it('requires a deliberate Terms click before creating a Happier Cloud Account', async () => {

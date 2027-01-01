@@ -1,6 +1,6 @@
 import { artifactMimeAllowsTextV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import { compareArtifactStoredSizeV1, compareArtifactTitlesV1, type ArtifactListSortV1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
-import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { resolveFileViewerKind, type FileViewerClass } from '@/scm/utils/filePresentation';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -36,7 +36,7 @@ import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
-import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
 import { readArtifactTable } from './artifactTable';
 import { isArtifactTableDocument, resolveArtifactCodeLanguage } from './artifactCodeLanguage';
@@ -64,17 +64,23 @@ export type ArtifactBrowserArtifact = Readonly<{
     rawHeader?: Readonly<Record<string, unknown>> | null; kindHint?: string | null; draft?: boolean;
     access?: DecryptedArtifact['access']; ownerAccountId?: string; createdAt?: number; updatedAt?: number;
     body?: DecryptedArtifact['body'];
+    provenance?: DecryptedArtifact['provenance'];
     storedSizeBytes?: number;
 }>;
 
 /** Binary bodies and unopened binary MIME headers share the File viewer's existing presentation policy. */
-function readArtifactBinaryKind(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): 'pdf' | 'image' | 'file' | null {
+function readArtifactFileViewer(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): FileViewerClass | null {
     const header = artifact.rawHeader ?? artifact.header;
     if (isArtifactHtmlHeaderV1(header) || typeof artifact.body === 'string') return null;
     const reference = artifact.body !== null && typeof artifact.body === 'object' ? artifact.body : null;
     const mime = reference?.mime ?? (typeof header?.mime === 'string' ? header.mime : undefined);
     if (!reference && artifactMimeAllowsTextV1(mime)) return null;
-    const viewer = resolveFileViewerKind({ path: artifact.title ?? '', mimeType: mime, isBinaryContent: true });
+    return resolveFileViewerKind({ path: artifact.title ?? '', mimeType: mime, isBinaryContent: true });
+}
+
+function readArtifactBinaryKind(artifact: Parameters<typeof readArtifactFileViewer>[0]): 'pdf' | 'image' | 'file' | null {
+    const viewer = readArtifactFileViewer(artifact);
+    if (!viewer) return null;
     return viewer.kind === 'pdf' ? 'pdf' : viewer.kind === 'image' || viewer.kind === 'svg' ? 'image' : 'file';
 }
 
@@ -91,7 +97,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
+export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'office' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -105,6 +111,7 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
 export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact & Partial<Pick<DecryptedArtifact, 'provenance'>>): ArtifactViewKind {
     const header = artifact.rawHeader ?? artifact.header;
     const kind = VIEW_ONLY_KINDS.get(header?.kind) ?? classifyArtifactBrowserKind(artifact) ?? 'document';
+    if (kind === 'file' && readArtifactFileViewer(artifact)?.labelKey === 'files.kind.office') return 'office';
     if (kind !== 'document') return kind;
     return isArtifactHtmlHeaderV1(header) ? 'page' : isArtifactTable(artifact) ? 'table' : kind;
 }
@@ -226,7 +233,7 @@ type ArtifactEdition = Pick<DecryptedArtifact, 'bodyVersion' | 'header' | 'rawHe
 
 /** The conversation exactly this version came from. */
 export function readArtifactEditionSessionId(artifact: ArtifactEdition): string | undefined {
-    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const returned = readArtifactReturnedV1(artifact.provenance);
     if (returned && readReturnedBodyVersionV1(returned) === artifact.bodyVersion) return readReturnedSessionIdV1(returned);
     const source = readArtifactProvenance(artifact);
     return source && 'sessionId' in source ? source.sessionId : undefined;
@@ -234,13 +241,13 @@ export function readArtifactEditionSessionId(artifact: ArtifactEdition): string 
 
 /** The conversation whose Agent made it, also once somebody saved a version after it was given back. */
 export function readArtifactMakerSessionId(artifact: ArtifactEdition): string | null {
-    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const returned = readArtifactReturnedV1(artifact.provenance);
     const savedBy = artifact.provenance?.savedBy;
     return readArtifactEditionSessionId(artifact) ?? (savedBy?.kind === 'agent' ? savedBy.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) : null) ?? null;
 }
 
 /** What a card previews: the body when it is loaded, else the header's excerpt; never a request. */
-export type ArtifactPreview = HappierArtifactPreview;
+export type ArtifactPreview = Exclude<HappierArtifactPreview, { kind: 'markdown' }> | Readonly<{ kind: 'markdown'; text: string }>;
 
 /** The artifact's content language for a code document (from its source path or title), else `null`. */
 export function readArtifactCodeLanguage(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'title'> & Pick<DecryptedArtifact, 'provenance'>): string | null {

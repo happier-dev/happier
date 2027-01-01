@@ -283,6 +283,8 @@ export const ScmPullRequestSummaryProtocolSchema = projectZodProtocolSchema(lazy
 /** Private authorized SCM read projection, never accounting event metadata. */
 export const ScmPullRequestWorkEvidenceSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RepositoryCheckpointCommitEvidenceSchema, {
   pullRequest: ScmPullRequestSummarySchema,
+  /** Author time (%at) of the first own commit in the witnessed base/head graph. */
+  firstOwnCommitAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Local refs with exactly this admitted hosting head, never matched by name. */
   branches: z.optional(z.array(ScmBranchWorkIdentitySchema)),
   /** The local branch reader's opaque Git-directory identity; hosted repositoryKey stays unchanged. */

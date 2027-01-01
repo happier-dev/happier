@@ -144,7 +144,7 @@ describe('target action current-intent adapter', () => {
       sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: 'agent-turn', via: 'action' },
       accountId: 'requester', serverId: 'home', serverIdentityId: 'srv_home', machineId: target.machineId,
       target, actionId, requestId: envelope.requestId, originalActionEnvelope: envelope,
-      externalActionInputSignature: 'a'.repeat(86),
+      externalActionInputSignature: 'a'.repeat(4412),
       externalActionExecutionAuthorization: { v: 1, token: 'fixture-root',
         ...(encrypted ? { invocationTransportKey: transportKey } : {}),
         binding: {

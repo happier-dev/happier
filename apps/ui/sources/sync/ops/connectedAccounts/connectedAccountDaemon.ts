@@ -169,11 +169,15 @@ export async function runConnectedAccountAuthenticationCommand(
     return parsed;
 }
 
+/** Sign-ins ended in this App. No list offers them again, also while the cancel is still on its way to the Machine. */
+const cancelledAttemptIds = new Set<string>();
+
 /** UI ingress shares the admitted Actions; the transport above remains daemon-owned delivery. */
 export async function runConnectedAccountAuthenticationAction(
     input: Omit<Parameters<typeof runConnectedAccountAuthenticationCommand>[0], 'serverId' | 'accountId' | 'machineId'>
         & Readonly<{ serverId: string; expectedAccountId: string; machineId?: string; executeAction?: MountedActionExecute }>,
 ): Promise<ConnectedAccountAttemptResponse & Readonly<{ requestId: string }>> {
+    if (input.command.operation === 'cancel') cancelledAttemptIds.add(input.command.attemptId);
     const assertExpected = createExpectedActiveServerAssertion(input.expectedActiveServer, input.serverId);
     input.signal?.throwIfAborted();
     assertExpected?.();
@@ -231,8 +235,10 @@ export async function listPendingConnectedAccountAuthenticationActions(
         if (!result.ok) throw createActionExecuteFailureError(result);
         assertExpected?.();
         input.assertCurrent?.();
+        const listed = ConnectedAccountDaemonControlResponseSchema.parse(result.result);
         // Keep UI invocation metadata outside the strict daemon/Action response.
-        return { ...ConnectedAccountDaemonControlResponseSchema.parse(result.result), requestId };
+        return { ...(listed.status === 'pendingAttempts'
+            ? { ...listed, attempts: listed.attempts.filter(attempt => !cancelledAttemptIds.has(attempt.attemptId)) } : listed), requestId };
     } catch (error) {
         if (error && typeof error === 'object') Object.assign(error, { requestId });
         throw error;

@@ -1341,7 +1341,7 @@ function prepareUnionPublicationSource(members: readonly PluginUiProjectionUnion
     const conflictSensitivePluginIds = new Set<string>();
     const declaredOrigins = new Map<string, readonly PluginMachineExecutionOriginV1[]>();
     const changes = collectPluginUnionChanges(previousMembers, members, previous?.modelIndexes, modelIndexes,
-        (member, pluginId) => memberHasActivationRefusal(member, pluginId, member.currentPresentationSections !== undefined));
+        (member, pluginId) => readMemberActivationFailureCode(member, pluginId, member.currentPresentationSections !== undefined) !== undefined);
     for (const id of pluginIds) {
         if (previous && !changes.declarations.has(id)) {
             if (previous.conflictSensitivePluginIds.has(id)) conflictSensitivePluginIds.add(id);
@@ -1975,7 +1975,7 @@ function sameCandidateMembers(left: readonly PluginUiProjectionUnionMember[], ri
             && (member.projection?.generation == null) === (other.projection?.generation == null)
             && member.projection?.installedPackagesById[pluginId] === other.projection?.installedPackagesById[pluginId]
             && samePluginUiMaterializationFacts(member.materializationsByPluginId?.[pluginId], other.materializationsByPluginId?.[pluginId])
-            && memberHasActivationRefusal(member, pluginId) === memberHasActivationRefusal(other, pluginId);
+            && readMemberActivationFailureCode(member, pluginId) === readMemberActivationFailureCode(other, pluginId);
     });
 }
 
@@ -2094,10 +2094,18 @@ function resolveMemberEntryExecutionOrigin(
     return readPluginUiProjectionEntryOrPackageExecutionOrigin(member.projection, entry, packageOriginsByPluginId);
 }
 
-function memberHasActivationRefusal(member: PluginUiProjectionUnionMember, pluginId: string, fieldCurrent = false): boolean {
-    return (fieldCurrent || readMemberPluginPhase(member, pluginId) === 'current') && member.projection?.diagnostics?.some(diagnostic =>
+/** Read an activation failure from a current Machine projection. */
+export function readCurrentDaemonPluginActivationFailureCode(
+    projection: PluginUiProjectionModel | null, pluginId: string,
+): string | undefined {
+    return projection?.diagnostics?.find(diagnostic =>
         diagnostic.plugin.id === pluginId && diagnostic.host === 'daemon' && diagnostic.resolution.state === 'current'
-        && diagnostic.data.code === 'plugin_activation_failed' && diagnostic.data.severity === 'error') === true;
+        && diagnostic.data.code === 'plugin_activation_failed' && diagnostic.data.severity === 'error')?.data.code;
+}
+
+function readMemberActivationFailureCode(member: PluginUiProjectionUnionMember, pluginId: string, fieldCurrent = false): string | undefined {
+    return fieldCurrent || readMemberPluginPhase(member, pluginId) === 'current'
+        ? readCurrentDaemonPluginActivationFailureCode(member.projection, pluginId) : undefined;
 }
 
 function resolveMemberContributionOrigin(
@@ -2112,8 +2120,7 @@ function resolveMemberContributionOrigin(
     const fieldCurrent = field !== undefined
         && (memberHasCurrentField(member, field) || memberHasMountedPresentation(member, pluginId, field))
         && entryHasCurrentOccurrence(member.projection, { pluginId, occurrenceId: readString(entry.occurrenceId) ?? undefined });
-    const activationRefused = memberHasActivationRefusal(member, pluginId, fieldCurrent);
-    const unavailableReasonCode = member.unavailableReasonCode ?? (activationRefused ? 'plugin_activation_failed' : undefined);
+    const unavailableReasonCode = member.unavailableReasonCode ?? readMemberActivationFailureCode(member, pluginId, fieldCurrent);
     return Object.freeze({ machineId: member.machineId, serverId: member.serverId,
         ...(member.serverIdentityId ? { serverIdentityId: member.serverIdentityId } : {}),
         ...(unavailableReasonCode ? { unavailableReasonCode } : {}),

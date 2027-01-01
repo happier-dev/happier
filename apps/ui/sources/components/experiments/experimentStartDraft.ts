@@ -1,4 +1,19 @@
-export type ExperimentVersion = Readonly<{ id: string; name: string }>;
+import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+
+import { readExperimentVisitorProblem, type ExperimentVisitorDraft } from './experimentVisitorDraft';
+
+export type ExperimentVersion = Readonly<{
+    id: string;
+    /** What the Run calls it. */
+    name: string;
+    /** How a list shows it where that differs from its name: what it is, and quieter which one. */
+    title?: string;
+    detail?: string;
+    /** It was measured before, by these readings; the Run may use them again. */
+    invocations?: readonly WorkflowRevisionAddressedReadingV1['source']['invocation'][];
+}>;
+/** Versions a place can offer for comparing once it has read them. They belong to its own folder. */
+export type ExperimentOfferedVersions = Readonly<{ machineId: string; directory: string; today: string; versions: readonly ExperimentVersion[] }>;
 /** Which side of the number is good: "under 2 seconds", "at least 60 of 100". */
 export type ExperimentComparator = 'lt' | 'lte' | 'gte' | 'gt';
 
@@ -16,16 +31,37 @@ export type ExperimentStartSubject = Readonly<{
     most?: number;
     /** Versions that stand ready to be compared, by name. */
     versions: readonly ExperimentVersion[];
+    /** The one that is checked out, among versions that are only offered: it is what the others are compared with, and the person picks those. */
+    today?: string;
+    /** The only folder whose versions can be compared, while another one is named. */
+    comparesIn?: string;
+    /** The site whose visitors can decide, and why they can’t now. */
+    visitors?: Readonly<{ place?: string; away?: ExperimentVisitorsAway; unit?: string }>;
+}>;
+
+export type ExperimentStartSeed = Readonly<{
+    draft: Partial<ExperimentStartDraft>;
+    subject?: Partial<ExperimentStartSubject>;
+    requireComparator?: boolean;
 }>;
 
 export type ExperimentWay = 'keep_trying' | 'compare' | 'try_one_change';
 export type ExperimentBoldness = 'careful' | 'big_steps' | 'from_scratch';
 /** Between two tries: it goes on by itself, or asks. */
+/** Once it is good enough: stop there, or go on until a limit is reached. */
+export type ExperimentWhenEnough = 'stop' | 'go_on';
 export type ExperimentAfterRound = 'continue' | 'ask_me';
 export type ExperimentWhen = 'now' | 'schedule';
 export type ExperimentAim = 'enough' | '2' | '5' | '10' | '100' | 'own';
 
+/** Why nobody can decide there now, in the words of the Environment’s owner. */
+export type ExperimentVisitorsAway = 'not_online' | 'test_running' | 'may_not_publish';
+export type ExperimentAnswerSource = 'measurement' | 'visitors';
+
 export type ExperimentStartDraft = Readonly<{
+    answerFrom: ExperimentAnswerSource;
+    /** What was agreed for visitors; it stays while the other answer is looked at. */
+    visitors?: ExperimentVisitorDraft;
     /** What should get better, in the person's words. */
     objective: string;
     comparator: ExperimentComparator;
@@ -42,21 +78,52 @@ export type ExperimentStartDraft = Readonly<{
     versions: readonly string[];
     baselineVersion?: string;
     mustStay: readonly string[];
+    whenEnough: ExperimentWhenEnough;
     afterRound: ExperimentAfterRound;
     /** A window's own choice: a schedule is saved with the Workflow, not with the inputs. */
     when: ExperimentWhen;
     maxTries: string;
+    /** How long it may take: what was proposed, and what a schedule keeps for each of its starts. */
     hours: number;
+    /** Until when this one start begins new tries; the window sets it, and Start turns it into how long is left. */
+    endsAtMs?: number;
     note: string;
 }>;
 
+/** Who answers, once the person changes it. Visitors are counted in the unit of their site, so a number in another one no longer fits. */
+export function answerExperimentFrom(answerFrom: ExperimentAnswerSource, subject: Pick<ExperimentStartSubject, 'visitors'>, visitors: ExperimentVisitorDraft): Partial<ExperimentStartDraft> {
+    const unit = subject.visitors?.unit;
+    return answerFrom === 'visitors' ? { answerFrom, visitors, way: 'keep_trying', ...(unit ? { unit, goodEnough: '' } : {}) }
+        : { answerFrom, ...(unit ? { unit: '', goodEnough: '' } : {}) };
+}
+
 const AIM_TIMES = { '2': 2, '5': 5, '10': 10, '100': 100 } as const;
 export const EXPERIMENT_HOURS = [1, 3, 8, 24] as const;
+/** The times on offer are the full hours after these. */
+const EXPERIMENT_END_HOURS = [24, 8, 6, 4] as const;
+
+/** Until when a start of now begins new tries: one of the usual times on the full hour, a time that was agreed on elsewhere to the minute. */
+export function readExperimentEndsAt(hours: number, nowMs: number): number {
+    const end = new Date(nowMs + hours * 3_600_000);
+    if (EXPERIMENT_END_HOURS.some((usual) => usual === hours) && end.getTime() !== new Date(end).setMinutes(0, 0, 0)) end.setMinutes(60, 0, 0);
+    return end.getTime();
+}
+
+/** The times to choose from, the latest first; the chosen one is always among them. */
+export function listExperimentEnds(chosenMs: number, nowMs: number): readonly number[] {
+    return [...new Set([...EXPERIMENT_END_HOURS.map((hours) => readExperimentEndsAt(hours, nowMs)), chosenMs])].sort((left, right) => right - left);
+}
+
+/** The three of these times that stay a choice while it runs: the chosen one, with the next ones before and after it. */
+export function listExperimentEndsNear(chosenMs: number, nowMs: number): readonly number[] {
+    const ends = listExperimentEnds(chosenMs, nowMs);
+    return ends.slice(Math.max(0, Math.min(ends.indexOf(chosenMs) - 1, ends.length - 3))).slice(0, 3);
+}
 
 /** A window opened where nothing has been said or measured yet. */
 export const EMPTY_EXPERIMENT_START_DRAFT: ExperimentStartDraft = {
-    objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',
-    versions: [], mustStay: [], afterRound: 'continue', when: 'now', maxTries: '12', hours: 8, note: '',
+    answerFrom: 'measurement', objective: '', comparator: 'lt', goodEnough: '', unit: '', measurement: null, aim: 'enough', ownAim: '', boldness: 'big_steps', way: 'keep_trying',
+    versions: [], mustStay: [], whenEnough: 'stop', afterRound: 'continue', when: 'now', maxTries: '12', hours: 8, note: '',
 };
 
 export function readExperimentNumber(text: string): number | null {
@@ -109,24 +176,27 @@ export function listExperimentComparisonVersions(subject: ExperimentStartSubject
 }
 
 export type ExperimentStartProblem =
-    'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing';
+    'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing' | 'visitors_unplanned' | 'time_over';
 
 /** The one thing to put right before the start, or null. */
-export function readExperimentStartProblem(subject: ExperimentStartSubject, draft: ExperimentStartDraft): ExperimentStartProblem | null {
+export function readExperimentStartProblem(subject: ExperimentStartSubject, draft: ExperimentStartDraft, nowMs = Date.now()): ExperimentStartProblem | null {
     if (draft.objective.trim() === '') return 'objective_missing';
     const enough = readExperimentNumber(draft.goodEnough);
     if (enough === null) return 'good_enough_missing';
     if (subject.now !== null && !isBetter(draft, enough, subject.now)) return 'good_enough_already';
     if (draft.unit.trim() === '') return 'unit_missing';
-    if (draft.measurement?.trim() === '') return 'script_missing';
-    if (draft.way === 'compare') return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
-    if (draft.way === 'keep_trying') {
+    const visitors = draft.answerFrom === 'visitors';
+    if (visitors && (subject.visitors?.away !== undefined || draft.visitors === undefined || readExperimentVisitorProblem(draft.visitors, nowMs) !== null)) return 'visitors_unplanned';
+    if (!visitors && draft.measurement?.trim() === '') return 'script_missing';
+    if (!visitors && draft.way === 'keep_trying' && draft.when === 'now' && draft.endsAtMs !== undefined && draft.endsAtMs <= nowMs) return 'time_over';
+    if (draft.way === 'compare' && !visitors) return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
+    if (draft.way === 'keep_trying' || visitors) {
         if (draft.aim === 'own') {
             const aim = readExperimentNumber(draft.ownAim);
             if (draft.ownAim.trim() === '' || (aim !== null && !isBetter(draft, aim, enough))) return 'aim_not_further';
         }
         const tries = readExperimentNumber(draft.maxTries);
-        if (tries === null || !Number.isInteger(tries) || tries < 1) return 'tries_missing';
+        if (!visitors && (tries === null || !Number.isInteger(tries) || tries < 1)) return 'tries_missing';
     }
     return null;
 }

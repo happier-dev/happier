@@ -45,6 +45,14 @@ runs:
       run: |
         read -r -a browsers <<< "$PLAYWRIGHT_CI_BROWSERS"
         pnpm exec playwright install --with-deps "${browsers[@]}"
+    - name: Let Chromium use its own sandbox
+      # Ubuntu 24.04 refuses the namespaces the sandbox needs, so a browser started with the sandbox on ended at once.
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        fi
     - name: Export the full Chromium executable for layout tests
       shell: bash
       working-directory: ${{ inputs.working-directory }}

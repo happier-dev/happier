@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { parseApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import type { ApprovalProfileV1, ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import type { ApprovalProfileMachineDefault } from '@/components/approvals/ApprovalProfileSelect';
@@ -10,7 +11,7 @@ import { requestApprovalProfileCatalog, requestApprovalProfileDescriptors, subsc
     type ApprovalProfileDescriptor } from '@/sync/engine/settings/approvalProfileCatalog';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { builtInApprovalProfileTitle, withAskMeTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
 const PROFILE_SETTINGS_KEYS = ['actionsSettingsV1'] as const;
 const EMPTY_PROFILES: readonly ApprovalProfileV1[] = Object.freeze([]);
@@ -57,7 +58,8 @@ export function useApprovalProfiles(approvalProfileId?: string | null, scopeOrHo
     const unavailable = current?.unavailable ?? false;
     const machineApprovalProfiles = preferences?.binding === binding
         ? preferences.machineApprovalProfiles : EMPTY_MACHINE_DEFAULTS;
-    const displayId = typeof approvalProfileId === 'string' ? approvalProfileId
+    const savedId = parseApprovalProfileIdV1(approvalProfileId).profileId;
+    const displayId = typeof approvalProfileId === 'string' ? savedId ?? undefined
         : options?.machineId ? machineApprovalProfiles[options.machineId] : undefined;
     const alsoNamed = options?.alsoNamed ?? NO_OTHER_IDS;
     React.useEffect(() => {
@@ -65,14 +67,17 @@ export function useApprovalProfiles(approvalProfileId?: string | null, scopeOrHo
         if (!binding || demand || ids.length === 0) return;
         fireAndForget(requestApprovalProfileDescriptors(binding, ids), { tag: 'ApprovalProfile.descriptor' });
     }, [alsoNamed, binding, demand, displayId]);
-    const displayProfiles = React.useMemo<readonly ApprovalProfileDescriptor[]>(() => ready ? profiles
-        : Object.values(current?.descriptors ?? {}).filter((row): row is ApprovalProfileDescriptor => row !== null),
-    [ready, profiles, current?.descriptors]);
+    const displayProfiles = React.useMemo<readonly ApprovalProfileDescriptor[]>(() => {
+        const rows = ready ? profiles
+            : Object.values(current?.descriptors ?? {}).filter((row): row is ApprovalProfileDescriptor => row !== null);
+        const saved = approvalProfileId && approvalProfileId !== savedId ? rows.find(row => row.id === savedId) : undefined;
+        return approvalProfileId && saved ? [...rows, { id: approvalProfileId, name: withAskMeTitle(approvalProfileId, saved.name) }] : rows;
+    }, [ready, profiles, current?.descriptors, approvalProfileId, savedId]);
     const selectedDescriptor = typeof displayId === 'string' ? current?.descriptors[displayId] : undefined;
     const selection = React.useMemo(() => !ready || approvalProfileId == null ? null
         : bindApprovalProfileV1(profileRows, approvalProfileId), [profileRows, approvalProfileId, ready]);
     const selectionRow = React.useMemo(() => approvalProfileId == null ? null
-        : profileRows.find(row => row.id === approvalProfileId) ?? null, [profileRows, approvalProfileId]);
+        : profileRows.find(row => row.id === savedId) ?? null, [profileRows, approvalProfileId, savedId]);
     const requestCatalog = React.useCallback(async () => {
         if (binding?.isCurrent()) await requestApprovalProfileCatalog(binding);
     }, [binding]);

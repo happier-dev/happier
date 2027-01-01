@@ -909,7 +909,7 @@ describe('All machines (the Settings door index)', () => {
       host: { logicalCores: 64, memoryTotalBytes: 2 ** 34, bootedAt: 1 },
       attention: { level: 'calm', reasons: [] } });
     await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
-      { ...machine('big', 'NLDW6-3-11-20', 'big.local'), daemonState: { status: 'running', resources } },
+      { ...machine('big', 'NODE6-3-11-20', 'big.local'), daemonState: { status: 'running', resources } },
     ] }]);
     const tree = await renderPage();
     await act(async () => {
@@ -982,8 +982,8 @@ describe('All machines (the Settings door index)', () => {
   it('gives the Status column the room the row leaves at desktop width, so its sentence is not cut (LABPARITY-ACCEPT-F fix 1)', async () => {
     // No Machine reports, so the index stands Status where the metric columns would be.
     await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
-      { ...machine('quiet-a', 'NLDW3-5-36-33', 'a.local'), active: false },
-      { ...machine('quiet-b', 'NLDW6-3-11-20', 'b.local'), active: false },
+      { ...machine('quiet-a', 'NODE3-5-36-33', 'a.local'), active: false },
+      { ...machine('quiet-b', 'NODE6-3-11-20', 'b.local'), active: false },
     ] }]);
     const tree = await renderPage();
     await act(async () => {

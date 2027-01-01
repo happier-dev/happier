@@ -12,7 +12,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { signBrokerConsentWithInstalledAccount } from '@/sync/domains/workflows/hostedDataViewBroker';
+import { signInstalledBrokerConsent } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -82,7 +82,7 @@ export async function prepareInstalledPrivateWebhookCredential(input: Readonly<{
         const issuedAt = Date.now();
         const request = SignedPrivateWebhookCredentialV1Schema.shape.request.parse({ ...scope, ...target,
             operation, issuedAt, expiresAt: issuedAt + proofLifetimeMs, ...(envelope ? { envelope } : {}) });
-        const signature = await signBrokerConsentWithInstalledAccount(account, binding, accountSigningPublicKey,
+        const signature = await signInstalledBrokerConsent(account, binding, accountSigningPublicKey,
             createPrivateWebhookSigningInputV1(request), signal);
         if (!signature) refuse('broker_signer_unavailable');
         account.assertCurrent();

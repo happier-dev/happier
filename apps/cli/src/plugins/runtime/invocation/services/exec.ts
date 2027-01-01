@@ -1,5 +1,6 @@
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { PluginAgentCliReadinessServiceForHost } from '../../context/agents';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { realpath } from 'node:fs/promises';
@@ -37,7 +38,7 @@ import {
     type SupervisedPluginGracefulStop,
 } from '../../exec/processSupervisor';
 import { prepareWindowsProcessLaunchCustody, resolveProcessCustodySupportExecutable, type ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
-import { currentSessionHolderScope, resolveSessionProcessHolderLaunch, runWithSessionHolderScope, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
+import { captureHeldExecutionRunAgent, currentSessionHolderScope, resolveSessionProcessHolderLaunch, runWithSessionHolderScope, SessionHolderChild, trackSessionManagedProcess, type HeldExecutionRunAgent, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
 import { resolveNativeAgentRootExitGraceMs } from '@/subprocess/supervision/terminationPolicy';
 import { readSessionTargetPlacement, resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
 import { createSessionHolderAdoption, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES } from '@/subprocess/supervision/sessionHolderAdoption';
@@ -252,7 +253,11 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
 
 type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[]; holderScope?: object }>;
 const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
-const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, ReturnType<typeof createNativeProcessCustodyForHost>>();
+type NativeLaunchCustody = Readonly<{
+    owner: ReturnType<typeof createNativeProcessCustodyForHost> | null;
+    updateHeldAgent: (held: HeldExecutionRunAgent, ended: boolean) => Promise<void>;
+}>;
+const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, NativeLaunchCustody>();
 const AUXILIARY_HOLDER_LAUNCH: NativeHolderLaunch = Object.freeze({ role: 'auxiliary' });
 
 /** Placement inputs for the exact native launch this host qualified. */
@@ -264,19 +269,38 @@ export function readAgentNativeHolderLaunchForHost(nativeLaunch: unknown): Nativ
 /** The Run host retains only processes started under its exact launch qualifier. */
 export function bindAgentNativeProcessCustodyForHost(
     nativeLaunch: AgentNativeLaunchQualifier,
-    owner: ReturnType<typeof createNativeProcessCustodyForHost>,
+    custody: NativeLaunchCustody,
 ): void {
-    INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, owner);
+    INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, custody);
+}
+
+function retainNativeLaunchProcess(supervised: SupervisedPluginProcess, custody: NativeLaunchCustody | undefined): void {
+    if (!custody) return;
+    custody.owner?.retain(supervised);
+    const child = supervised.child;
+    if (!(child instanceof SessionHolderChild) || child.role !== 'auxiliary' || child.target) return;
+    const recorded = captureHeldExecutionRunAgent(child).then(async held => {
+        if (held) await custody.updateHeldAgent(held, false);
+        return held;
+    }).catch((error: unknown) => {
+        logger.warn('[PluginExec] Could not retain held Run Agent identity', { error });
+        return null;
+    });
+    child.once('exit', () => {
+        void recorded.then(held => held ? custody.updateHeldAgent(held, true) : undefined).catch((error: unknown) => {
+            logger.warn('[PluginExec] Could not clear exited Run Agent identity', { error });
+        });
+    });
 }
 
 export function spawnAgentNativeProcessForHost(
     nativeLaunch: AgentNativeLaunchQualifier | undefined,
     spawn: () => SupervisedPluginProcess,
 ): SupervisedPluginProcess {
-    const owner = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
-    owner?.assertOpen();
+    const custody = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
+    custody?.owner?.assertOpen();
     const process = runWithSessionHolderScope(readAgentNativeHolderLaunchForHost(nativeLaunch).holderScope, spawn);
-    owner?.retain(process);
+    retainNativeLaunchProcess(process, custody);
     return process;
 }
 
@@ -1855,36 +1879,42 @@ export function createStablePluginExecService(params: Readonly<{
             const result = await params.agentCli.checkReadiness(request, {
                 processEnv: inheritedEnvironment,
                 ...(params.environment ? { environment: params.environment } : {}),
-                runVersionCommand: request.includeVersion === true ? async (input) => {
+                resolveVersionProbe: async (agentId) => {
                     const { findCatalogEntry } = await import('@/agent/catalog/registry');
-                    guard(input.signal);
-                    const toolId = findCatalogEntry(input.agentId)?.agentCliSystemTool?.toolId;
-                    if (!toolId) fail('plugin_exec_agent_cli_version_unavailable', 'Agent CLI has no declared system-tool execution binding');
-                    const resolved = await resolvePluginExecSystemToolForHost(service, {
-                        toolId,
-                        purpose: 'Read the installed Agent CLI version',
-                        preferredPath: input.launch.resolvedPath,
-                        signal: input.signal,
-                    });
-                    if (resolved.command !== input.launch.command
-                        || (resolved.args ?? []).length !== input.launch.args.length
-                        || !(resolved.args ?? []).every((arg, index) => arg === input.launch.args[index])) {
-                        fail('plugin_exec_agent_cli_version_unavailable', 'Authorized Agent CLI launch does not match the resolved CLI');
-                    }
-                    const processResult = await service.run({
-                        executable: resolved.executable,
-                        args: input.args,
-                        timeoutMs: input.timeoutMs,
-                    }, { signal: input.signal });
-                    guard(input.signal);
-                    if (processResult.termination.observed.kind !== 'exit' || processResult.termination.observed.exitCode !== 0) {
-                        fail('plugin_exec_agent_cli_version_failed', 'Agent CLI version execution did not finish successfully');
+                    guard(request.signal);
+                    const toolId = findCatalogEntry(agentId)?.agentCliSystemTool?.toolId;
+                    if (!toolId) return null;
+                    let resolved: HostResolvedSystemToolExecutable;
+                    try {
+                        resolved = await resolvePluginExecSystemToolForHost(service, {
+                            toolId,
+                            purpose: 'Read the installed Agent CLI version',
+                            cwd: request.cwd,
+                            signal: request.signal,
+                        });
+                    } catch (error) {
+                        if (isPluginError(error) && error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) return null;
+                        throw error;
                     }
                     return {
-                        stdout: Buffer.from(processResult.stdout).toString('utf8'),
-                        stderr: Buffer.from(processResult.stderr).toString('utf8'),
+                        launch: { resolvedPath: resolved.executablePath, command: resolved.command, args: resolved.args ?? [] },
+                        runVersionCommand: async (input) => {
+                            const processResult = await service.run({
+                                executable: resolved.executable,
+                                args: input.args,
+                                timeoutMs: input.timeoutMs,
+                            }, { signal: input.signal });
+                            guard(input.signal);
+                            if (processResult.termination.observed.kind !== 'exit' || processResult.termination.observed.exitCode !== 0) {
+                                fail('plugin_exec_agent_cli_version_failed', 'Agent CLI version execution did not finish successfully');
+                            }
+                            return {
+                                stdout: Buffer.from(processResult.stdout).toString('utf8'),
+                                stderr: Buffer.from(processResult.stderr).toString('utf8'),
+                            };
+                        },
                     };
-                } : undefined,
+                },
             });
             guard(request.signal);
             return Object.freeze({ launchable: Object.freeze([...result.launchable]) });
@@ -2412,7 +2442,7 @@ export function createStablePluginExecService(params: Readonly<{
             ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(options.nativeLaunch) : undefined;
         try {
             guard(options?.signal, lifetime);
-            nativeOwner?.assertOpen();
+            nativeOwner?.owner?.assertOpen();
         } catch (error) {
             void Promise.resolve().then(() => launch.release()).catch(() => {
                 logger.infoFile('[PluginExec] Cancelled launch preparation cleanup failed');
@@ -2445,7 +2475,7 @@ export function createStablePluginExecService(params: Readonly<{
             // native-tool handoffs) are held by the per-Session holder.
             ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
         }));
-        nativeOwner?.retain(supervised);
+        retainNativeLaunchProcess(supervised, nativeOwner);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
         if (managedCustody?.sessionOwned) {

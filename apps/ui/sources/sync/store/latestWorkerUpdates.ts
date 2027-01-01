@@ -1,10 +1,10 @@
 import type { Message } from '@happier-dev/session-core/messages';
 import { compareTranscriptMessagesOldestFirst } from '@happier-dev/session-core/messages';
-import type { WorkerDirectionOccurrenceV1, WorkerUpdateHeadlineFactsV1, WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import type { WorkerDirectionOccurrenceV1, WorkerQuietFactsV1, WorkerUpdateHeadlineFactsV1, WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { resolveTranscriptWorkflowRunReference } from '@/components/sessions/transcript/references/transcriptWorkflowRunReference';
 
-export type LatestWorkerUpdate = Readonly<WorkerUpdateHeadlineFactsV1 & { messageId: string; createdAt: number }>;
+export type LatestWorkerUpdate = Readonly<WorkerUpdateHeadlineFactsV1 & { messageId: string; createdAt: number; quietV1?: WorkerQuietFactsV1 }>;
 export type TranscriptWorkflowRunStarts = ReadonlyMap<string, string>;
 export type LatestWorkerUpdates = Readonly<{
     /** The latest nonempty delivered headline across worker kinds, in transcript order. */

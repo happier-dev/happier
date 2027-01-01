@@ -108,6 +108,10 @@ the session, including tasks started by earlier turns. The same session remains
 available for another prompt. Closing the session stops waiting tasks as well.
 A detached shell waiting for work does not itself keep the session marked active.
 
+A helper that Kimi started in the background is different. Its row shows that it is
+still running, but the session can look idle and stopping an answer does not end
+the helper. Stop the session to end it.
+
 ## Other model Providers
 
 Kimi's [native Provider configuration](https://github.com/MoonshotAI/kimi-cli/blob/main/docs/en/configuration/providers.md)

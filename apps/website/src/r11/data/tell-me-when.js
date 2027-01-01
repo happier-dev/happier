@@ -186,6 +186,7 @@ export default {
         { icon: 'team', title: 'Tell somebody else, too', text: 'They get the number and the chart they may see, not what your agent wrote to you.' },
         { icon: 'phone', title: 'On a locked phone', text: 'One sentence, with the chart as its picture where the channel can show one. Your own setting decides how much is visible.' },
         { icon: 'repeat', title: 'Stopped, not lost', text: 'Stop a check and keep what it saw. Start it again whenever you want.' },
+        { icon: 'bell', href: '/features/notifications', title: 'And everything else that rings', text: 'The answer to your question, an agent that needs you, a job that’s finished. Choose what may interrupt you, and when.' },
         { icon: 'search', title: 'No doubles', text: 'Ask for the same thing again, and Happier opens the check you have instead of making a second one.' },
       ],
     },

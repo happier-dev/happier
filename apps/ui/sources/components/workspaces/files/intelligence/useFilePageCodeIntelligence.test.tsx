@@ -3,12 +3,12 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createMachineFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import { settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import {
   cleanupWorkspaceFileDetailsActionBoundary,
   getWorkspaceFileDetailsActionBoundary,
   installWorkspaceFileDetailsActionBoundary,
-  installWorkspaceFileDetailsCommonModuleMocks,
   prepareWorkspaceFileDetailsActionBoundary,
 } from '../details/workspaceFileDetails/workspaceFileDetailsTestHelpers';
 import type { UseFilePageCodeIntelligenceInput } from './useFilePageCodeIntelligence';
@@ -33,14 +33,8 @@ import type { WorkspaceNavigationContextValue } from '@/components/appShell/work
 vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
   (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock(),
 );
-const navigation = vi.hoisted(() => ({ push: vi.fn(), alert: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 
-installWorkspaceFileDetailsCommonModuleMocks({
-  modal: async () => {
-    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { alert: navigation.alert } }).module;
-  },
-});
 installWorkspaceFileDetailsActionBoundary();
 vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -76,6 +70,7 @@ vi.mock('@/sync/ops/machineLanguageIntelligence', () => ({
   machineLanguageIntelligenceApplyAction: machine.apply,
 }));
 
+const { Modal } = await import('@/modal');
 const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { AppPaneProvider } =
   await import('@/components/appShell/panes/AppPaneProvider');
@@ -226,7 +221,7 @@ describe('File-page intelligence composition', () => {
       .mockReset()
       .mockResolvedValue({ ok: false, errorCode: 'stale_hash' });
     navigation.push.mockReset();
-    navigation.alert.mockReset();
+    vi.mocked(Modal.alert).mockClear();
   });
   afterEach(async () => {
     await standardCleanup();
@@ -2037,6 +2032,7 @@ describe('File-page intelligence composition', () => {
         serverId: scope.serverId,
         accountId: 'account-a',
       };
+      await settleInitialHomeReadsForTest();
       const previous = loadAccountSettings(settingsScope);
       saveAccountSettings(
         settingsScope,
@@ -2101,7 +2097,7 @@ describe('File-page intelligence composition', () => {
         if (unsaved) {
           expect(asked).toBe(false);
           expect(navigation.push).not.toHaveBeenCalled();
-          expect(navigation.alert).toHaveBeenCalledWith(
+          expect(Modal.alert).toHaveBeenCalledWith(
             'common.error',
             'files.fileWriteFailed',
           );
@@ -2425,7 +2421,7 @@ describe('File-page intelligence composition', () => {
           expect(asked).toBe(false);
           expect(drafts).toEqual([]);
           expect(events).toEqual(['save']);
-          expect(navigation.alert).toHaveBeenCalledWith(
+          expect(Modal.alert).toHaveBeenCalledWith(
             'common.error',
             'files.fileWriteFailed',
           );

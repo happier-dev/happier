@@ -112,7 +112,7 @@ async function fixture(ownEntry = false, identities = { triageId, channelsId }) 
         runtimeOptions: {
             scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
                 getAccountSettings: () => ({ actionsSettingsV1: { v: 1, actions: {},
-                    approvalWaivedSurfaces: { 'session.message.send': ['plugin'] } } }), allowEnvironmentOverride: false,
+                    approvalWaivedSurfaces: { 'session.message.send': ['plugin'] } } }),
             }) },
             resolveCurrentMachineId: () => machineId,
             machineAdmissionTransport: async request => {

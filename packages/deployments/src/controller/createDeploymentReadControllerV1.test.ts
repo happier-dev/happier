@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentCollectionV1, createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentReadControllerV1 } from './createDeploymentReadControllerV1.js';
-import { readOpenedDeploymentHistoryReceiptFactsV1 } from '../projection/deploymentReceiptFacts.js';
+import { projectOpenedDeploymentHistoryEntryV1, readOpenedDeploymentHistoryReceiptFactsV1 } from '../projection/deploymentReceiptFacts.js';
 import { createDeploymentHealthAggregateLeaseV1 } from '../projection/deploymentHealthAggregateLease.js';
 import type { DeploymentHealthServicesObservationV1 } from '../projection/deploymentHealthAggregate.js';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -1678,6 +1678,22 @@ describe('deployment demand read controller', () => {
         expect(lease.getSnapshot().value).toBeNull();
         expect(transport.readEnvironment).toHaveBeenCalledTimes(3);
         lease.release(); controller.retire();
+    });
+
+    it('keeps the opened receipt of an Environment History row', async () => {
+        const { environment, receiptDetail, transport } = networkBoundary();
+        transport.listHistory.mockResolvedValue({ ok: true,
+            value: { ok: true, items: [projectOpenedDeploymentHistoryEntryV1(receiptDetail, 'Site')], nextCursor: null } });
+        const controller = createDeploymentReadControllerV1({ scope, transport });
+        const history = controller.acquireEnvironmentHistory(environment, {}, [], () => ({
+            listOperations: async () => ({ items: [], nextCursor: null }), readOperation: async () => null }), active);
+        for (const _read of ['first', 'refreshed']) {
+            await history.refresh();
+            const row = history.getSnapshot().value?.items[0];
+            expect(row?.kind === 'receipt' ? readOpenedDeploymentHistoryReceiptFactsV1(row.receipt)?.steps : null)
+                .toEqual(readOpenedDeploymentHistoryReceiptFactsV1(projectOpenedDeploymentHistoryEntryV1(receiptDetail, 'Site'))?.steps);
+        }
+        controller.retire();
     });
 
     it('lists 100 retained receipts without opening any and refreshes only the demanded receipt on push', async () => {

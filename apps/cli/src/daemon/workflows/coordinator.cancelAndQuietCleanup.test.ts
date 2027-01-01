@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -105,12 +106,83 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       authorization,
     });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled', terminalCancellation: 'child_cancelled' });
     expect(executed).toEqual(['work', 'group-cleanup', 'run-cleanup']);
     expect(store.list().find((row) => row.blockId === 'group')?.lifecycle).toBe('cancelled');
     expect(store.list().some((row) => row.blockId === 'run-failure')).toBe(false);
     expect(store.list().some((row) => row.blockId === 'after-work')).toBe(false);
     expect(store.list().some((row) => row.blockId === 'later')).toBe(false);
+  });
+
+  it.each(['claim', 'worker'] as const)('interrupts a running cleanup step on %s abort', async source => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const claim = new AbortController();
+    const worker = new AbortController();
+    const cleanupStarted = Promise.withResolvers<AbortSignal | undefined>();
+    const release = new AbortController();
+    const executed: string[] = [];
+    const workflow = definition([step('work')], { alwaysAtEnd: [step('cleanup-1'), step('cleanup-2')] });
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace, storageSignal: worker.signal,
+      executeStep: async ({ step: current, signal }) => {
+        executed.push(current.id);
+        if (current.id === 'cleanup-1') {
+          cleanupStarted.resolve(signal);
+          await once(release.signal, 'abort', { signal });
+        }
+        return { kind: 'completed', result: current.id };
+      },
+    });
+    const running = coordinator.run({
+      runId: `interrupted-root-cleanup-${source}`,
+      definition: workflow, authoredDefinition: workflow, inputs: {},
+      materializedLeaves: materializeStepLeaves(workflow), frozenChildren: {}, workDepth: 0,
+      executionTarget, authorization, signal: claim.signal,
+    });
+    const signal = await Promise.race([
+      cleanupStarted.promise,
+      running.then(result => { throw new Error(`Run settled before cleanup-1 started: ${JSON.stringify(result)}`); }),
+    ]);
+    const reason = new Error(source === 'claim' ? 'lease_lost' : 'daemon_shutdown');
+    (source === 'claim' ? claim : worker).abort(reason);
+    const abortedWithOwner = signal?.aborted;
+    release.abort();
+
+    await expect(running).rejects.toMatchObject({ name: 'AbortError', cause: reason });
+    expect(abortedWithOwner).toBe(true);
+    expect(executed).toEqual(['work', 'cleanup-1']);
+    expect(store.list().some(row => row.blockId === 'cleanup-2')).toBe(false);
+  });
+
+  it('resolves the approved Action witness for normal alwaysAtEnd', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const witnessRecordIds: string[] = [];
+    const coordinator = createTestWorkflowCoordinator({
+      store, resolveWorkspace, executeStep: async () => ({ kind: 'completed', result: 'work' }),
+      resolveActionStepWitness: ({ recordId }) => {
+        witnessRecordIds.push(recordId);
+        return undefined;
+      },
+      action: {
+        executor: createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          machinesList: async () => ({ items: [] }),
+        }),
+        buildContext: async input => buildWorkflowActionContext(input),
+        observeRun: async () => { throw new Error('Listing has no execution Run'); },
+      },
+    });
+    const signal = new AbortController().signal;
+    await expect(coordinator.run({
+      runId: 'normal-cleanup-action-witness',
+      definition: definition([step('work')], {
+        alwaysAtEnd: [{ kind: 'action', id: 'list-during-cleanup', actionId: 'machines.list', input: {} }],
+      }),
+      inputs: {}, executionTarget, authorization, hasApprovedOperation: true, signal,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    const cleanup = store.list().find(row => row.blockId === 'list-during-cleanup');
+    expect(cleanup?.lifecycle).toBe('completed');
+    expect(witnessRecordIds).toEqual([cleanup?.recordId]);
   });
 
   it('only resolves a preapproved Action witness before entering in-frame cancel cleanup', async () => {
@@ -156,7 +228,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       hasApprovedOperation: true,
     });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled', terminalCancellation: 'child_cancelled' });
     expect(listEffects).toBe(2);
     const ordinary = store.list().find((row) => row.blockId === 'list-before-cancel');
     expect(ordinary?.lifecycle).toBe('completed');
@@ -378,7 +450,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       authorization,
     });
 
-    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled' });
+    expect(outcome).toEqual({ state: 'cancelled', reason: 'user_cancelled', terminalCancellation: 'child_cancelled' });
     expect(executed).toEqual(['first', 'run-cleanup']);
   });
 
@@ -408,7 +480,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       inputs: {},
       executionTarget,
       authorization,
-    })).resolves.toEqual({ state: body, reason: code });
+    })).resolves.toEqual({ state: body, reason: code, ...(body === 'cancelled' ? { terminalCancellation: 'child_cancelled' } : {}) });
     expect(store.list().find(row => row.blockId === 'cleanup')?.lifecycle).toBe('completed');
     expect(store.list().find(row => row.blockId === 'quiet-handler')?.lifecycle).toBe('completed');
   });
@@ -522,7 +594,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
     let crashRootCleanup = true;
-    const workflow = definition(
+    const workflow: WorkflowDefinitionV1 = { ...definition(
       [
         {
           kind: 'group',
@@ -542,7 +614,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       {
         alwaysAtEnd: [step('run-cleanup')],
       },
-    );
+    ), observationFingerprint: { kind: 'literal', value: 'evidence' } };
     const coordinator = createWorkflowCoordinator({
       store,
       resolveWorkspace,
@@ -570,6 +642,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
         workDepth: 0,
         executionTarget,
         authorization,
+        reserveObservation: async () => true,
       }),
     ).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
 
@@ -583,6 +656,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       workDepth: 0,
       executionTarget,
       authorization,
+      reserveObservation: async () => true,
     });
 
     expect(replayed).toEqual({

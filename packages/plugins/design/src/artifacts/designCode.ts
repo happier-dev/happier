@@ -319,9 +319,10 @@ const UNCONDITIONAL_CASCADE = '';
 const PARSED_CASCADE_CACHE_MAX = 64;
 const parsedCascadeCache = new Map<string, CascadeRules>();
 
-function cascadeCondition(rule: postcss.Rule): string | undefined {
+function cascadeCondition(container: postcss.Rule | postcss.AtRule): string | undefined {
     const conditions: [name: string, params: string][] = [];
-    for (let parent = rule.parent; parent && parent.type !== 'root'; parent = parent.parent) {
+    const start = container.type === 'atrule' ? container : container.parent;
+    for (let parent = start; parent && parent.type !== 'root'; parent = parent.parent) {
         if (parent.type !== 'atrule') continue;
         const name = parent.name.toLowerCase();
         if (name !== 'media' && name !== 'container') return undefined;
@@ -333,16 +334,20 @@ function cascadeCondition(rule: postcss.Rule): string | undefined {
 function extractCascadeRules(stylesheet: postcss.Root): CascadeRules {
     const rules = new Map<string, ParsedCascadeRule[]>();
     let order = 0;
-    stylesheet.walkRules(rule => {
-        if (!rule.some(node => node.type === 'decl')) return;
-        const condition = cascadeCondition(rule);
+    stylesheet.walk(container => {
+        if ((container.type !== 'rule' && container.type !== 'atrule') || !container.nodes?.some(node => node.type === 'decl')) return;
+        const condition = cascadeCondition(container);
         if (condition === undefined) return;
+        // Nested conditional declarations take their selector from the enclosing style rule.
+        let rule = container.type === 'rule' ? container : container.parent;
+        while (rule?.type === 'atrule') rule = rule.parent;
+        if (rule?.type !== 'rule') return;
         let parsedSelectors: Selector[][] | undefined;
         try { parsedSelectors = readDesignScopedSelectors(rule); }
         catch { return; }
         if (!parsedSelectors?.length) return;
         const decls: ParsedCascadeDecl[] = [];
-        rule.each(declaration => {
+        container.each(declaration => {
             if (declaration.type !== 'decl') return;
             decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important === true, order: order++ });
         });

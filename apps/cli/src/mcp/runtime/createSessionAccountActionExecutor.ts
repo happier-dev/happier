@@ -1,9 +1,13 @@
+import { SessionTurnPublicationRejectedError } from '@happier-dev/agent-session-host/sessionTurnPublication';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionTargetUnavailable as sessionActionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createHash, randomUUID } from 'node:crypto';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginDevLoopActionIdV1, isSessionListActionId, isSessionUsageLimitDaemonControlActionIdV1, SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { getActionSpec, SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
@@ -13,6 +17,7 @@ import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wai
 import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import { isSessionFieldLeftToOwnProcessV1, isSessionStateFieldActionId, type SessionStateFieldActionId } from '@happier-dev/protocol/actions/sessionStateFieldActions';
+import { isDiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import { configuration } from '@/configuration';
@@ -97,10 +102,13 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       }) : null;
       if (placement && !placement.ok) return placement;
       const executionPlacement = placement?.placement ?? null;
-      let daemonContributedAction = false;
+      // An already-formed invocation can go directly to the bound daemon. Its
+      // placement read shares admission with execution. A named tool may still
+      // need its definition here to bind the host's tool arguments.
+      let daemonContributedAction = !voiceRun && Boolean(path) && actionId === ACTION_INVOKE_ACTION_ID_V1;
       const qualifiedAction = path && !builtIn.success ? parseQualifiedPluginActionId(actionId) : null;
-      const needsContributedPlacement = actionId === 'action.invoke'
-        ? !params.hasAccountAuthority || Boolean(path) : qualifiedAction !== null;
+      const needsContributedPlacement = actionId === ACTION_INVOKE_ACTION_ID_V1
+        ? !daemonContributedAction && !params.hasAccountAuthority : qualifiedAction !== null;
       if (!voiceRun && needsContributedPlacement) {
         let invocation = qualifiedAction ? { action: qualifiedAction, input,
           ...(context?.expectedContributorOccurrenceId
@@ -190,7 +198,8 @@ export function createSessionAccountActionExecutor(params: Readonly<{
       // including cross-Session question answers. Own questions stay with the
       // bound request store and its same canonical host-witness origin.
       const sessionOriginRpc = spec && isSessionActionRpcMethodV1(spec.bindings?.rpcMethod ?? actionId)
-        && !(actionId === 'session.needs_you.raise' && requestedSessionId === params.client.sessionId);
+        && !((actionId === 'session.needs_you.raise' || actionId === SESSION_PLAN_OFFER_ACTION_ID_V1)
+          && requestedSessionId === params.client.sessionId);
       if (!voiceRun && !daemonContributedAction && !useDaemonDescriptor && (!builtIn.success || (executionPlacement !== 'account'
         && executionPlacement !== 'client'
         && !sessionRead && !daemonSessionEffect && !nativeInventoryRead && !machineAction && !sessionOriginRpc && !needsSessionTargetTransport
@@ -263,13 +272,53 @@ export function createSessionAccountActionExecutor(params: Readonly<{
             executionRun?.runId, executionRun?.occurrenceId, browserRequest.data.automationRequestId,
             computeActionInputApprovalDigestV1(actionId, browserRequest.data)])).digest('hex')
           : context?.actionRequestId ?? randomUUID();
+      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+        const publication = params.client.readTurnStartPublication?.(hostWitness.turnId);
+        if (publication) {
+          try {
+            await raceWithAbort(publication, signal);
+            if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+          } catch (error) {
+            if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            if (error instanceof SessionTurnPublicationRejectedError) {
+              return { ok: false, errorCode: error.failureCause.code, error: error.message, details: error.failureCause };
+            }
+            return { ok: false, errorCode: 'session_input_source_authority_mismatch', error: 'session_input_source_authority_mismatch' };
+          }
+        }
+      }
+      const authority = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
+        path, sessionId: params.client.sessionId };
+      const send = !executionRun && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        ? SessionSendMessageInputSchema.safeParse(input) : undefined;
+      let stopRequest: Promise<unknown> | undefined;
+      const waitsForReply = send?.success && 'reply' in send.data && send.data.reply === 'wait';
+      // The daemon can't open another person's Session to settle the reply, so their own process does.
+      const settleReply = waitsForReply && params.client.hasOwnerMetadataAuthority?.() === false
+        ? params.client.mutateSessionMessageReply?.bind(params.client) : undefined;
+      const releaseReplyWait = waitsForReply
+        ? params.client.observeSessionReplyWait?.(witness.turnId, () => {
+          stopRequest ??= dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+            authority,
+            createRequest: token => ({ v: 1, context: { token, sessionId: params.client.sessionId },
+              operation: { kind: SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1, operation: 'stop',
+                requestId, turnId: witness.turnId },
+            }),
+          }).catch(() => undefined); // An older daemon can refuse the new operation.
+        }) : undefined;
+      const actionLifetime = releaseReplyWait && signal ? new AbortController() : undefined;
+      const abortAction = () => {
+        if (stopRequest) void stopRequest.then(() => actionLifetime?.abort(signal?.reason));
+        else actionLifetime?.abort(signal?.reason);
+      };
+      if (actionLifetime) signal?.addEventListener('abort', abortAction, { once: true });
+      const actionSignal = actionLifetime?.signal ?? signal;
       try {
         const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
-          authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-            path, sessionId: params.client.sessionId },
+          authority,
           // The Action owns its lifetime; waiting for its user approval has no subordinate deadline.
           timeoutMs: null,
-          ...(signal ? { signal } : {}),
+          ...(actionSignal ? { signal: actionSignal } : {}),
           createRequest: (capability) => ({ v: 1,
             context: { token: capability, sessionId: params.client.sessionId },
             operation: { kind: 'action.execute', requestId, actionId, input, witness,
@@ -278,21 +327,32 @@ export function createSessionAccountActionExecutor(params: Readonly<{
               ...(context?.reviewCommentPrincipal ? { reviewCommentPrincipal: context.reviewCommentPrincipal } : {}),
               ...(executionRun ? { executionRun: { runId: executionRun.runId, occurrenceId: executionRun.occurrenceId } } : {}),
               surface: context?.surface === 'mcp' ? 'mcp' : 'agent',
+              ...(settleReply ? { observesReply: true as const } : {}),
               ...(toolCallId ? { toolCallId } : {}) },
           }),
         });
         if (!response) return sessionActionTargetUnavailable('runner_authority_refused');
         if (response.ok) {
           if (response.result.kind !== 'action.execution' || response.result.requestId !== requestId) return uncertain();
-          const { outcome } = response.result;
-          if (isSessionStateFieldActionId(actionId)) {
-            if (params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
-            // Without its person's sign-in the daemon only knows what they switched off or want to be asked about. The process applies its own rules to its own Session.
-            if (!executionRun && requestedSessionId === params.client.sessionId && isActionRefusedWithoutRequesterSignInV1(outcome)) {
-              const own = await params.base.execute(actionId, input, context);
-              // Nobody can be asked here: the daemon's answer says what the person can do.
-              return own.ok || own.errorCode !== 'approvals_not_supported' ? own : outcome;
-            }
+          const { outcome, replyObservation } = response.result;
+          if (settleReply && replyObservation) {
+            const { requestSessionId, requestLocalId, operation } = replyObservation;
+            const settled = await settleReply({ requestSessionId, requestLocalId, operation: { kind: operation } }, signal ? { signal } : {})
+              .catch(() => ({ ok: false as const, error: signal?.aborted ? 'cancelled' : 'session_reply_unavailable' }));
+            // Without the Home's confirmation the answer is not delivered; a failed release keeps the Action's own result.
+            return settled.ok || operation === 'release' ? outcome : { ok: false, errorCode: settled.error, error: settled.error,
+              details: { admission: { status: 'accepted', localId: requestLocalId } } };
+          }
+          const stateField = isSessionStateFieldActionId(actionId);
+          if (isSessionStateFieldActionId(actionId) && params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
+          // Without its person's sign-in the daemon only knows what they switched off or want to be asked about.
+          // The process applies its own rules to its own Session, and to the Discussions it takes part in.
+          const ownToProcess = stateField ? requestedSessionId === params.client.sessionId
+            : isDiscussionActionIdV1(actionId) && params.client.getSignedSession?.() !== undefined;
+          if (!executionRun && ownToProcess && isActionRefusedWithoutRequesterSignInV1(outcome)) {
+            const own = await params.base.execute(actionId, input, context);
+            // Nobody can be asked here: the daemon's answer says what the person can do.
+            return own.ok || own.errorCode !== 'approvals_not_supported' ? own : outcome;
           }
           return outcome;
         }
@@ -305,6 +365,9 @@ export function createSessionAccountActionExecutor(params: Readonly<{
         if (signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         if (isCurrentRunnerAgentRuntimeDaemonServiceAuthorityTransition(error)) return uncertain();
         throw error;
+      } finally {
+        signal?.removeEventListener('abort', abortAction);
+        releaseReplyWait?.();
       }
     };
   return { execute: (actionId, input, context) => execute(actionId, input, context) };

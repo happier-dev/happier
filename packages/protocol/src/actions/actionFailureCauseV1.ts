@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -219,6 +220,8 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   errorCode: z.literal(UNKNOWN_ACTION_FAILURE_CAUSE_V1.errorCode),
   httpStatus: z.null(),
 })]));
+export const ActionFailureCauseV1AnswerSchema: typeof ActionFailureCauseV1Schema =
+  createAnswerReadSchema(ActionFailureCauseV1Schema);
 
 /** The same cause validator supplies nested authored Action result schemas. */
 export const ActionFailureCauseV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionFailureCauseV1Schema));

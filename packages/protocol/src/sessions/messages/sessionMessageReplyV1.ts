@@ -1,3 +1,4 @@
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema, TurnIdSchema } from '../idsV1.js';
@@ -7,7 +8,10 @@ import { WorkflowRunIdV1Schema, WorkflowInvocationRecordIdSchema } from '../../w
 import { WorkflowDecimalV1Schema } from '../../workflows/workflowDecimalV1.js';
 import { CoordinationMessageRefV1Schema } from '../../discussions/references.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import type { AccountProofKeysV1 } from '../../crypto/accountKeyProofCreationV1.js';
+import type { SessionInputHumanReplyOriginV1, SessionInputSourceSessionV1 } from './sessionInputAdmission.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../messages/structured/participantMessageV1.js';
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
@@ -15,13 +19,60 @@ import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAttributionV1.js';
 import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
-import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
+import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema, type DiscussionAddressingV1 } from '../../discussions/references.js';
 import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
 import { SessionAgentStateActivitySummaryV1Schema } from '../metadata/sessionAgentStateActivitySummaryV1.js';
 import { SessionAutoResumeRefusalV1Schema } from '../metadata/sessionExplicitStopV1.js';
 export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
   classifySessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
 export type { SessionMessageReplyPublicationV1, SessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
+
+export const PEER_SESSION_RETURN_BINDING_META_KEY = 'happierPeerSessionReturnBindingV1';
+
+export function replyDestination(
+  discussion: DiscussionAddressingV1 | undefined,
+  humanOrigin: SessionInputHumanReplyOriginV1 | undefined,
+  sourceSession: SessionInputSourceSessionV1 | undefined,
+) {
+  if (discussion) return { kind: 'discussion', address: discussion } as const;
+  if (humanOrigin) return { kind: 'human', address: humanOrigin } as const;
+  if (sourceSession) return { kind: 'session', address: sourceSession } as const;
+  return null;
+}
+
+function returnDiscussionAddress(address: DiscussionAddressingV1) {
+  return [address.discussionId, address.messageId, address.throughSeq, address.participantSessionId];
+}
+
+/** Bind the original input to its return destination without disclosing that destination. */
+export function bindPeerSessionReturn(
+  keys: AccountProofKeysV1, sessionId: string, localId: string, destination: NonNullable<ReturnType<typeof replyDestination>>,
+): string | undefined {
+  const accountKey = keys.contentRoot ?? keys.contentKey;
+  if (!accountKey) return undefined;
+  let fields: readonly unknown[];
+  switch (destination.kind) {
+    case 'discussion': fields = ['discussion', returnDiscussionAddress(destination.address)]; break;
+    case 'human': fields = ['human', destination.address.sessionId]; break;
+    case 'session': {
+      const source = destination.address;
+      // Preserve the existing peer tuple for the ordinary Session address.
+      fields = [source.sourceSessionId, source.sourceTurnId, source.sourceInputId ?? null, source.via,
+        ...(source.requestLocalId !== undefined || source.discussionAddressing !== undefined
+          ? [source.requestLocalId ?? null, source.discussionAddressing ? returnDiscussionAddress(source.discussionAddressing) : null]
+          : [])];
+      break;
+    }
+  }
+  const key = new Uint8Array(accountKey);
+  try {
+    return encodeBase64(hmac(sha256, key, new TextEncoder().encode(JSON.stringify([
+      PEER_SESSION_RETURN_BINDING_META_KEY, sessionId, localId, ...fields,
+    ]))), 'base64url');
+  } finally {
+    key.fill(0);
+  }
+}
 
 export const SessionMessageReplyCapabilityV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), protocolVersions: z.tuple([z.literal(1)]),
@@ -38,7 +89,8 @@ export type SessionMessageExplicitReplyV1 = z.infer<typeof SessionMessageExplici
 export const SessionMessageReplyTerminalOutcomeV1Schema = lazyZodSchema(() =>
   z.union([
     z.strictObject({ kind: z.literal('failed'), runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
-    z.strictObject({ kind: z.enum(['pass', 'cancelled', 'terminal_no_result', 'declined']) }),
+    z.strictObject({ kind: z.literal('cancelled'), stoppedByPerson: z.optional(z.literal(true)) }),
+    z.strictObject({ kind: z.enum(['pass', 'terminal_no_result', 'declined']) }),
   ]));
 
 const SessionMessageReplyResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -95,7 +147,7 @@ export const SessionMessageReplyOutcomeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('answer'), result: SessionMessageReplyResultV1Schema }),
   z.strictObject({ kind: z.literal('answer'), publicationRef: CoordinationMessageRefV1Schema }),
   // Partial content stays with its exact committed transcript row, including in E2EE Accounts.
-  z.strictObject({ kind: z.literal('cancelled'), result: SessionMessageReplyResultV1Schema }),
+  z.strictObject({ kind: z.literal('cancelled'), result: SessionMessageReplyResultV1Schema, stoppedByPerson: z.optional(z.literal(true)) }),
   SessionMessageReplyTerminalOutcomeV1Schema,
 ]));
 export type SessionMessageReplyOutcomeV1 = z.infer<typeof SessionMessageReplyOutcomeV1Schema>;
@@ -108,7 +160,7 @@ export const SessionMessageReplyProgressV1Schema = lazyZodSchema(() => z.strictO
   humanOrigin: z.optional(SessionInputHumanReplyOriginV1Schema),
   discussion: z.optional(DiscussionAddressingV1Schema),
   workflow: z.optional(SessionInputWorkflowV2Schema),
-  actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
+  actionRequestAttributionV1: z.optional(z.lazy(() => ActionRequestAttributionV1Schema)),
   acceptedTurnId: z.optional(TurnIdSchema),
   outcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   returnPublication: z.optional(SessionMessageReplyPublicationV1Schema),
@@ -210,9 +262,13 @@ export const SessionMessageReplyReadResultV1Schema = lazyZodSchema(() => z.discr
   z.strictObject({ v: z.literal(1), status: z.literal('unavailable') }),
   z.strictObject({ v: z.literal(1), status: z.literal('available'), progress: SessionMessageReplyProgressV1Schema,
     verifiedPersonQuestion: z.optional(z.literal(true)),
+    /** The answer is ready and its participant posts only what its person approves. A Session on somebody else's computer can't read that choice. */
+    awaitsPersonReview: z.optional(z.literal(true)),
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema), sidechainId: z.optional(z.string().check(z.minLength(1))) }),
 ]));
+export const SessionMessageReplyReadResultV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyReadResultV1Schema>> =
+  answerReader(SessionMessageReplyReadResultV1Schema);
 export type SessionMessageReplyReadResultV1 = z.infer<typeof SessionMessageReplyReadResultV1Schema>;
 /**
  * `?wait=settled` on the original-input reply read: the read settled, Pending blocked the still-queued
@@ -253,6 +309,8 @@ export const SessionMessageReplyWaitResultV1Schema = lazyZodSchema(() => z.union
     pendingRequests: pendingRequestCountsSchema,
   }),
 ]));
+export const SessionMessageReplyWaitResultV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyWaitResultV1Schema>> =
+  answerReader(SessionMessageReplyWaitResultV1Schema);
 export type SessionMessageReplyWaitResultV1 = z.infer<typeof SessionMessageReplyWaitResultV1Schema>;
 /** A held reply wait returns once the read is no longer an unsettled available custody. */
 export function isSessionMessageReplyReadSettledV1(read: SessionMessageReplyReadResultV1): boolean {
@@ -266,6 +324,8 @@ export const SessionMessageReplyReadBatchResponseV1Schema = lazyZodSchema(() => 
   results: z.array(z.strictObject({ sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
     reply: SessionMessageReplyReadResultV1Schema })),
 }));
+export const SessionMessageReplyReadBatchResponseV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyReadBatchResponseV1Schema>> =
+  answerReader(SessionMessageReplyReadBatchResponseV1Schema);
 export type SessionMessageReplyReadBatchResponseV1 = z.infer<typeof SessionMessageReplyReadBatchResponseV1Schema>;
 export const SessionMessageReplyPendingPageV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -277,9 +337,15 @@ export type SessionMessageReplyPendingPageV1 = z.infer<typeof SessionMessageRepl
 export const SessionMessageReplyMachinePendingCursorV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
 }));
+// Recovery compares these complete destinations against the original protected input.
+const SessionMessageReplyMachinePendingProgressV1Schema = lazyZodSchema(() => z.safeExtend(SessionMessageReplyProgressV1Schema, {
+  sourceSession: z.optional(exactAnswerPart(z.lazy(() => SessionInputSourceSessionV1Schema))),
+  humanOrigin: z.optional(exactAnswerPart(z.lazy(() => SessionInputHumanReplyOriginV1Schema))),
+  discussion: z.optional(exactAnswerPart(z.lazy(() => DiscussionAddressingV1Schema))),
+}));
 export const SessionMessageReplyMachinePendingPageV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), entries: z.array(z.strictObject({ requestSessionId: asProtocolZod(SessionIdSchema),
-    requestLocalId: PendingLocalIdSchema, progress: SessionMessageReplyProgressV1Schema,
+    requestLocalId: PendingLocalIdSchema, progress: SessionMessageReplyMachinePendingProgressV1Schema,
     returnRecipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema) })),
   nextAfter: z.nullable(SessionMessageReplyMachinePendingCursorV1Schema),
 }));
@@ -295,7 +361,18 @@ export const SessionMessageReplyMutationResultV1Schema = lazyZodSchema(() => z.u
   z.strictObject({ v: z.literal(1), ok: z.literal(true), progress: SessionMessageReplyProgressV1Schema }),
   z.strictObject({ v: z.literal(1), ok: z.literal(false), error: z.enum(['unavailable', 'forbidden', 'conflict', 'invalid_request']) }),
 ]));
+export const SessionMessageReplyMutationResultV1Reader: ReturnType<typeof answerReader<typeof SessionMessageReplyMutationResultV1Schema>> =
+  answerReader(SessionMessageReplyMutationResultV1Schema);
 export type SessionMessageReplyMutationResultV1 = z.infer<typeof SessionMessageReplyMutationResultV1Schema>;
+
+const SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1 = 'reply-v1:';
+const SESSION_EXPLICIT_ANSWER_LOCAL_ID_PREFIX_V1 = 'answer-v1:';
+
+/** Reply publications can be recognized by Home even when the body is encrypted. */
+export function isSessionMessageReplyPublicationLocalIdV1(localId: string): boolean {
+  return localId.startsWith(SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1)
+    || localId.startsWith(SESSION_EXPLICIT_ANSWER_LOCAL_ID_PREFIX_V1);
+}
 
 /** Lost delivery acknowledgements rejoin this same original input, without another receipt. */
 export function deriveSessionMessageReplyReturnLocalIdV1(params: Readonly<{
@@ -303,7 +380,7 @@ export function deriveSessionMessageReplyReturnLocalIdV1(params: Readonly<{
 }>): string {
   const identity = JSON.stringify(['happier.session-input-reply.v1', SessionIdSchema.parse(params.sessionId),
     PendingLocalIdSchema.parse(params.localId), params.acceptedTurnId === undefined ? null : TurnIdSchema.parse(params.acceptedTurnId)]);
-  return PendingLocalIdSchema.parse(`reply-v1:${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
+  return PendingLocalIdSchema.parse(`${SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1}${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
 }
 
 /** Explicit publication retries retain their own committed row in the original receiver. */
@@ -312,5 +389,5 @@ export function deriveSessionMessageReplyAnswerLocalIdV1(params: Readonly<{
 }>): string {
   const identity = JSON.stringify(['happier.session-input-explicit-answer.v1', SessionIdSchema.parse(params.sessionId),
     PendingLocalIdSchema.parse(params.localId), TurnIdSchema.parse(params.acceptedTurnId)]);
-  return PendingLocalIdSchema.parse(`answer-v1:${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
+  return PendingLocalIdSchema.parse(`${SESSION_EXPLICIT_ANSWER_LOCAL_ID_PREFIX_V1}${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
 }

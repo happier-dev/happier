@@ -1,3 +1,5 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -12,7 +14,6 @@ import {
     buildManagedSessionBirthProofPayloadV1,
     MANAGED_SESSION_BIRTH_HEADER_V1,
 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
@@ -197,7 +198,6 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
         }
         const current = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
         const directive = { action: 'migrate', items: [{ sessionId, expectedMetadataLayoutVersion: 1,
-            expectedMetadataVersion: current.sharedMetadata.expectedVersion, expectedAgentStateVersion: current.agentState.expectedVersion,
             expectedOwnerMetadata: current.ownerEnvelope, ownerMetadata: current.ownerEnvelope }] } as const;
         await expect(inTx(tx => migrateSessionAccountEncryptionInTx({
             tx, accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive,
@@ -239,11 +239,11 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
 
     it("commits an owned installation's machine-control binding with signed fresh birth only", async () => {
         const owner = await createAccount("pk-machine-binding-birth");
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = randomUUID();
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, installationId,
-            installationPublicKey: Buffer.from(keys.publicKey),
+            installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: "birth", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -284,15 +284,15 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
         const custodian = await createRotatedE2eeAccount();
         const homeId = await getOrCreateServerIdentityId();
         const installationId = randomUUID();
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.accountId, metadata: "{}", installationId,
-            installationPublicKey: Buffer.from(guestKeys.publicKey),
+            installationMlDsa65PublicKey: Buffer.from(guestKeys.publicKey),
         } });
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controller = await db.machine.create({ data: {
             id: randomUUID(), accountId: custodian.accountId, metadata: "{}", installationId: randomUUID(),
-            installationPublicKey: Buffer.from(controllerKeys.publicKey),
+            installationMlDsa65PublicKey: Buffer.from(controllerKeys.publicKey),
         } });
         const resource = await db.managedMachine.create({ data: {
             homeId, custodianAccountId: custodian.accountId, enrolledMachineId: guest.id,

@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -61,7 +63,6 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import type { PrepareExternalActionRequesterAccountContext } from '@/daemon/externalActions/executeExternalAction';
 import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   SOCKET_RPC_EVENTS,
   SocketRpcRequestIdSchema,
@@ -104,7 +105,7 @@ import {
 } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createTriageGithubChainSource } from '@/plugins/runtime/triageReviewChain.composed.testkit';
+import { createTriageGithubChainSource, TRIAGE_CHAIN_PULL_REQUEST_NUMBER } from '@/plugins/runtime/triageReviewChain.composed.testkit';
 import {
   createChainReviewerPluginRecipe,
   createChainParentSessionClient,
@@ -119,7 +120,7 @@ import {
   resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
@@ -279,7 +280,7 @@ it(
         const installation = await readOrCreateInstallationIdentity();
         const { installationId } = installation;
         const keys = {
-          publicKey: decodeBase64(installation.publicKey, 'base64url'),
+          publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
           secretKey: decodeBase64(installation.privateKey, 'base64url'),
         };
         // The local client uses the requester's login to administer the source.
@@ -317,7 +318,7 @@ it(
           'origin',
           `${baseSha}:refs/heads/main`,
           `${headSha}:refs/heads/frame-pump`,
-          `${headSha}:refs/pull/1284/head`,
+          `${headSha}:refs/pull/${TRIAGE_CHAIN_PULL_REQUEST_NUMBER}/head`,
         );
         // Fetch uses the local bare transport; Git's publish URL remains
         // recognizable to the real hosting-provider detector.
@@ -392,11 +393,10 @@ it(
           settingsVersion: 1,
           loadedAtMs: 1,
           settingsSecretsReadKeys: [],
-          scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+          scopeKey: resolveAccountSettingsScopeKey({ token: token }),
         });
         publishAccountSettings();
         const actionsSettingsProvider = createActionSettingsProvider({
-          allowEnvironmentOverride: false,
           getAccountSettings: () => accountSettings,
         });
         const homeFeatures = registerAccountHomeHttp(app, {
@@ -526,8 +526,8 @@ it(
             id: machineId,
             active: true,
             installationId,
-            installationPublicKey: Buffer.from(keys.publicKey).toString(
-              'base64',
+            installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString(
+              'base64url',
             ),
             kind: 'persistent',
             managedMachineRef: null,
@@ -1443,7 +1443,8 @@ it(
                     ? [
                         expect.objectContaining({
                           ok: false,
-                          errorCode: 'credential_scope_denied',
+                          errorCode: 'machine_manage_required',
+                          effectAttempted: false,
                           failureCause: expect.objectContaining({
                             errorCode: 'machine_manage_required',
                           }),
@@ -1588,6 +1589,16 @@ it(
                 ]),
               );
               // The page reads the pull request's comparison before it offers the review.
+              for (const other of source!.competingEntries) {
+                const alternative = TriageReobserveEntryResultV1Schema.parse(await executeAction(
+                  TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
+                  { v: 1, entryRef: other.entryRef, sourceInstanceId, lastKnownLocator: other.locator },
+                ));
+                expect(alternative).toMatchObject({
+                  kind: 'observed', entryRef: other.entryRef,
+                  observation: { outcome: { kind: 'present', snapshot: { reviewRevision: { headSha: other.headSha } } } },
+                });
+              }
               const observed = TriageReobserveEntryResultV1Schema.parse(await executeAction(
                 TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
                 { v: 1, entryRef: input.entryRef, sourceInstanceId,
@@ -1595,6 +1606,10 @@ it(
               ));
               if (observed.kind !== 'observed' || !observed.comparisonSource)
                 throw new Error(`The pull request has no comparison: ${JSON.stringify(observed)}`);
+              expect(observed).toMatchObject({
+                entryRef: input.entryRef,
+                observation: { outcome: { kind: 'present', snapshot: { reviewRevision: { baseSha, headSha } } } },
+              });
               // The mounted chooser uses the canonical Review composition;
               // this is the person's explicit selection at that UI boundary.
               const prepared =
@@ -1707,6 +1722,7 @@ it(
               const review = continuation.result.review;
               expect(review.reviewId).toEqual(expect.any(String));
               expect(reviewCommentAccounts).toEqual([accountId, accountId]);
+              expect(source!.githubWrites).toEqual([]);
               const reviewRecordAccounts = artifactRequests
                 .filter(request => request.path === `/v1/artifacts/${review.reviewId}`)
                 .map(request => request.account);
@@ -1738,7 +1754,7 @@ it(
               await writeFile(join(repository.rootPath, repository.trackedPath), 'base\nreviewable change\nsecond change\n');
               git('commit', '-am', 'pull request follow-up');
               const nextHeadSha = git('rev-parse', 'HEAD');
-              git('push', remote.remotePath, `${nextHeadSha}:refs/heads/frame-pump`, `${nextHeadSha}:refs/pull/1284/head`);
+              git('push', remote.remotePath, `${nextHeadSha}:refs/heads/frame-pump`, `${nextHeadSha}:refs/pull/${TRIAGE_CHAIN_PULL_REQUEST_NUMBER}/head`);
               git('checkout', '--detach', baseSha);
               source!.pullRequest.head.sha = nextHeadSha;
               const nextRound = await callMachineAsRequester(

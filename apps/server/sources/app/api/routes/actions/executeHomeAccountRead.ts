@@ -6,7 +6,7 @@ import { createWorkflowAccountRunActionOwner } from "@happier-dev/protocol/actio
 import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol/actions";
 import { parseActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { SessionListActionInputV1Schema } from "@happier-dev/protocol/actions/specs/session/reads";
-import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
+import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, WORKFLOW_RUN_LIST_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, type ActionId } from "@happier-dev/protocol/actions/actionIds";
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_INPUT_SCHEMAS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
@@ -102,7 +102,7 @@ type HomeAccountRead = Readonly<{
     externalHttp?: true;
     allowsExplicitMachine?: true;
     checksSettingsOnOwnMachine?: true;
-    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify) => Promise<ActionExecuteResult>;
+    execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify, accountMode?: "plain" | "e2ee") => Promise<ActionExecuteResult>;
 }>;
 
 async function executeHomeWorkflowRunRead(
@@ -111,6 +111,9 @@ async function executeHomeWorkflowRunRead(
     request: FastifyRequest,
     context: ActionExecutorContext,
 ): Promise<ActionExecuteResult> {
+    if (action.actionId === WORKFLOW_RUN_LIST_ACTION_ID_V1 && action.input.repositoryWorkflows !== undefined) {
+        return { ok: false, errorCode: "client_required", error: "Use a signed-in Happier app or CLI to list repository Workflow history." };
+    }
     const owner = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => request.userId,
         resolveSubjectServerId: async () => await readCurrentServerIdentityId(),
@@ -168,12 +171,13 @@ async function listHomeDiscussions(input: unknown, request: FastifyRequest): Pro
     }) };
 }
 
-function deploymentReadResult<Result extends { ok: true } | { ok: false; error: string; errorCode?: string }>(
+function deploymentReadResult<Result extends { ok: true } | { ok: false; error: string; errorCode?: string; details?: unknown; signInTeamId?: string }>(
     result: Result,
 ): ActionExecuteResult {
     if (result.ok) return { ok: true, result };
     const errorCode = result.errorCode ?? result.error;
-    return { ok: false, errorCode, error: errorCode };
+    const details = result.details ?? (result.signInTeamId === undefined ? undefined : { signInTeamId: result.signInTeamId });
+    return { ok: false, errorCode, error: errorCode, ...(details === undefined ? {} : { details }) };
 }
 
 async function listHomeDeploymentEnvironments(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
@@ -210,10 +214,9 @@ async function getHomeDeploymentEnvironment(input: unknown, request: FastifyRequ
     return deploymentReadResult(result);
 }
 
-async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+async function getHomeDeploymentReceipt(input: unknown, request: FastifyRequest): Promise<ActionExecuteResult> {
     const selection = DeploymentActionInputSchemasV1[DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1].parse(input);
-    const result = await readDeploymentReceipt(request.userId, selection, readTeamOperationAuthenticationFromRequest(request),
-        undefined, { id: request.id, abortSignal: () => context.signal ?? new AbortController().signal });
+    const result = await readDeploymentReceipt(request.userId, selection, readTeamOperationAuthenticationFromRequest(request));
     return deploymentReadResult(result);
 }
 
@@ -257,11 +260,11 @@ async function pageHomeDeploymentData(input: unknown, request: FastifyRequest): 
     return deploymentReadResult(result);
 }
 
-function listHomeArtifacts(input: unknown, request: FastifyRequest, context: ActionExecutorContext): Promise<ActionExecuteResult> {
+function listHomeArtifacts(input: unknown, request: FastifyRequest, context: ActionExecutorContext, _app: Fastify, accountMode?: "plain" | "e2ee"): Promise<ActionExecuteResult> {
     return createActionExecutor({
         artifactAction: async invocation => {
             if (invocation.actionId !== "artifact.list") throw new Error("artifact_list_has_no_write_port");
-            const result = await listHomeActionArtifacts(request, invocation.input, invocation.signal);
+            const result = await listHomeActionArtifacts(request, invocation.input, accountMode, invocation.signal);
             return result.ok ? result.result : result;
         },
     }).execute("artifact.list", input, context);
@@ -375,5 +378,5 @@ export async function executeHomeAccountRead(
                 ? API_TOKEN_ENCRYPTED_CONTENT_REFUSAL
                 : "This action requires end-to-end encrypted Machine execution and cannot be decrypted on the Home server." };
     }
-    return await read.execute(input, request, { ...admission.context, signal }, app);
+    return await read.execute(input, request, { ...admission.context, signal }, app, admission.encryptionMode);
 }

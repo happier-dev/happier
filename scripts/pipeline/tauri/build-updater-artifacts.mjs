@@ -1,5 +1,6 @@
 // @ts-check
 
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -173,7 +174,7 @@ export function resolveLinuxAppImageDiagnosticsLayout(opts) {
  * @param {{ dryRun: boolean }} opts
  * @param {string} cmd
  * @param {string[]} args
- * @param {{ cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; stdio?: import('node:child_process').StdioOptions }} extra
+ * @param {{ cwd: string; env?: NodeJS.ProcessEnv; stdio?: import('node:child_process').StdioOptions }} extra
  */
 function run(opts, cmd, args, extra) {
   const printable = `${cmd} ${args.map((a) => (a.includes(' ') ? JSON.stringify(a) : a)).join(' ')}`;
@@ -186,7 +187,6 @@ function run(opts, cmd, args, extra) {
     cwd: extra.cwd,
     env: { ...process.env, ...(extra.env ?? {}) },
     stdio: extra.stdio ?? 'inherit',
-    timeout: extra.timeoutMs ?? 30 * 60_000,
   });
 }
 
@@ -400,12 +400,6 @@ function tempFile(dir, filename) {
 }
 
 /**
- * Use the same native/JavaScript pnpm decision as other source-workspace commands.
- * The portable process owner encodes Windows batch shims when spawning.
- *
- * @param {{ platform: NodeJS.Platform; nodeExecPath: string; npmExecPath?: string }} opts
- */
-/**
  * The environment every Tauri build child runs with, over `process.env`. A
  * release desktop app never carries a source Runner key from its caller's
  * environment or apps/ui/.env.
@@ -429,23 +423,30 @@ export function resolveBaseTauriEnv({ environment, tauriTarget = '', signingKeyP
   });
 }
 
-export function resolveTauriPrepareBuildInvocation(opts) {
+/**
+ * The portable process owner encodes Windows batch shims when spawning.
+ *
+ * @param {{ platform: NodeJS.Platform; nodeExecPath: string; npmExecPath?: string }} opts
+ * @param {string[]} script
+ */
+export function resolveTauriPrepareBuildInvocation(opts, script = ['tauri:prepare:build']) {
   if (opts.platform !== 'win32') {
     throw new Error('resolveTauriPrepareBuildInvocation is Windows-only');
   }
 
   const invocation = resolvePnpmInvocation(opts.npmExecPath, { platform: opts.platform, processExecPath: opts.nodeExecPath });
-  return { cmd: invocation.command, args: [...invocation.args, 'run', '--silent', 'tauri:prepare:build'] };
+  return { cmd: invocation.command, args: [...invocation.args, 'run', '--silent', ...script] };
 }
 
 /**
- * @param {{ platform: NodeJS.Platform; absUiDir: string }} opts
+ * The Tauri CLI's own script, started with this Node. Packages are installed at the top of the
+ * repository, so apps/ui has no node_modules/.bin entry for it.
+ *
+ * @param {string} absUiDir
  */
-export function resolveTauriCliInvocation(opts) {
-  if (opts.platform === 'win32') {
-    return { cmd: path.win32.join(opts.absUiDir, 'node_modules', '.bin', 'tauri.cmd'), args: [] };
-  }
-  return { cmd: path.join(opts.absUiDir, 'node_modules', '.bin', 'tauri'), args: [] };
+export function resolveTauriCliInvocation(absUiDir) {
+  const packageJson = createRequire(path.join(absUiDir, 'package.json')).resolve('@tauri-apps/cli/package.json');
+  return { cmd: process.execPath, args: [path.join(path.dirname(packageJson), 'tauri.js')] };
 }
 
 function main() {
@@ -459,6 +460,8 @@ function main() {
       'tauri-target': { type: 'string', default: '' },
       'ui-dir': { type: 'string', default: 'apps/ui' },
       'no-bundle': { type: 'boolean', default: false },
+      'web-only': { type: 'boolean', default: false },
+      'prepared-web': { type: 'boolean', default: false },
       'bundle-only': { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
     },
@@ -488,6 +491,14 @@ function main() {
   if (noBundle && bundleOnly) {
     fail('--no-bundle and --bundle-only are mutually exclusive');
   }
+  const webOnly = values['web-only'] === true;
+  const preparedWeb = values['prepared-web'] === true;
+  if (webOnly && (noBundle || bundleOnly || preparedWeb || tauriTarget)) {
+    fail('--web-only does not accept a native build mode or target');
+  }
+  if (preparedWeb && !noBundle) {
+    fail('--prepared-web requires --no-bundle');
+  }
   const dryRun = values['dry-run'] === true;
   const opts = { dryRun };
 
@@ -496,13 +507,42 @@ function main() {
     fail(`ui dir not found: ${uiDir}`);
   }
 
+  const platform = process.platform;
+  const pnpm = platform === 'win32' ? null : resolvePnpmInvocation();
+  /**
+   * @param {string[]} script
+   * @param {NodeJS.ProcessEnv} env
+   */
+  function runPreparationScript(script, env) {
+    const invocation = pnpm
+      ? { cmd: pnpm.command, args: [...pnpm.args, 'run', '--silent', ...script] }
+      : resolveTauriPrepareBuildInvocation({
+          platform,
+          nodeExecPath: process.execPath,
+          npmExecPath: process.env.npm_execpath,
+        }, script);
+    run(opts, invocation.cmd, invocation.args, { cwd: absUiDir, env });
+  }
+
+  if (webOnly) {
+    runPreparationScript(['tauri:prepare:web'], resolveBaseTauriEnv({ environment }));
+    return;
+  }
+
+  if (preparedWeb && !dryRun) {
+    const entry = path.join(absUiDir, 'dist', 'index.html');
+    const stat = fs.statSync(entry, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size === 0) {
+      fail(`Prepared desktop web export is missing: ${entry}`);
+    }
+  }
+
   const tmpRoot = String(process.env.RUNNER_TEMP ?? '').trim() || os.tmpdir();
 
   if (tauriTarget) {
-    run(opts, 'rustup', ['target', 'add', tauriTarget], { cwd: absUiDir, timeoutMs: 10 * 60_000 });
+    run(opts, 'rustup', ['target', 'add', tauriTarget], { cwd: absUiDir });
   }
 
-  const platform = process.platform;
   if (platform === 'linux' && !noBundle && !dryRun) {
     try {
       // This pipeline bundles all configured Linux formats. Native candidate
@@ -512,7 +552,6 @@ function main() {
       throw new Error('Linux AppImage packaging requires the pinned WebKit SDK. Prepare it with .github/actions/install-tauri-linux-dependencies (bundled-webkit: true) before bundling.', { cause: error });
     }
   }
-  const pnpm = platform === 'win32' ? null : resolvePnpmInvocation();
   const targetArgs = tauriTarget ? ['--target', tauriTarget] : [];
   /** @type {string[]} */
   const configs = [];
@@ -629,20 +668,16 @@ function main() {
         '--output-dir',
         path.join(irohPackageRoot, 'release-evidence'),
       ],
-      { cwd: repoRoot, env: baseTauriEnv, timeoutMs: 10 * 60_000 },
+      { cwd: repoRoot, env: baseTauriEnv },
     );
   }
 
-  // Build the frontend assets once, outside of Tauri's internal beforeBuild hook.
-  if (!bundleOnly && platform === 'win32') {
-    const npm = resolveTauriPrepareBuildInvocation({
-      platform,
-      nodeExecPath: process.execPath,
-      npmExecPath: process.env.npm_execpath,
-    });
-    run(opts, npm.cmd, npm.args, { cwd: absUiDir, env: baseTauriEnv });
+  // Preparation runs outside Tauri's beforeBuild hook for every candidate.
+  if (preparedWeb) {
+    runPreparationScript(['iroh:generate-release-evidence'], baseTauriEnv);
+    runPreparationScript(['tauri:prepare:sidecar', '--borrowed-ui'], baseTauriEnv);
   } else if (!bundleOnly) {
-    run(opts, pnpm.command, [...pnpm.args, 'run', '--silent', 'tauri:prepare:build'], { cwd: absUiDir, env: baseTauriEnv });
+    runPreparationScript(['tauri:prepare:build'], baseTauriEnv);
   }
 
   if (!bundleOnly && platform === 'linux' && shouldRunLinuxHsetupLddPreflight()) {
@@ -687,8 +722,8 @@ function main() {
       const configPath = `src-tauri/${resolveTauriChannelConfigFile(environment)}`;
 
       if (platform === 'win32') {
-        const tauri = resolveTauriCliInvocation({ platform, absUiDir });
-        run(opts, tauri.cmd, [bundleOnly ? 'bundle' : 'build', '-v', '--config', configPath, '--config', versionOverride, ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])], {
+        const tauri = resolveTauriCliInvocation(absUiDir);
+        run(opts, tauri.cmd, [...tauri.args, bundleOnly ? 'bundle' : 'build', '-v', '--config', configPath, '--config', versionOverride, ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])], {
           cwd: absUiDir,
           env: tauriEnv,
         });
@@ -705,8 +740,8 @@ function main() {
     }
 
     if (platform === 'win32') {
-      const tauri = resolveTauriCliInvocation({ platform, absUiDir });
-      run(opts, tauri.cmd, [bundleOnly ? 'bundle' : 'build', '-v', ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])], {
+      const tauri = resolveTauriCliInvocation(absUiDir);
+      run(opts, tauri.cmd, [...tauri.args, bundleOnly ? 'bundle' : 'build', '-v', ...configs, ...featureArgs, ...targetArgs, ...(noBundle ? ['--no-bundle'] : [])], {
         cwd: absUiDir,
         env: tauriEnv,
       });

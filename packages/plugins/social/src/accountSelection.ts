@@ -32,10 +32,14 @@ export function selectedTeamId(request: ProviderOperand): string | null {
     return 'teamId' in selected && typeof selected.teamId === 'string' ? selected.teamId : null;
 }
 
-export async function selectedRowAccount(row: SavedPostValue, context: AccountSelectionContext, request: ProviderOperand) {
+export async function selectedRowAccount(row: SavedPostValue, context: AccountSelectionContext,
+    request: ProviderOperand & { teamId?: string },
+) {
     const account = await selectedAccount(context, request);
     if (!sameQualifiedConnectedAccountRef(account, row.account)) throw refusal('connected_account_not_authorized');
-    if (row.siteId !== undefined && selectedTeamId(request) !== (row.teamId ?? null)) {
+    const selectedTeam = selectedTeamId(request);
+    if ((request.teamId !== undefined && selectedTeam !== null && request.teamId !== selectedTeam)
+        || (row.siteId !== undefined && (request.teamId ?? selectedTeam) !== (row.teamId ?? null))) {
         throw refusal('connected_account_not_authorized');
     }
     return account;

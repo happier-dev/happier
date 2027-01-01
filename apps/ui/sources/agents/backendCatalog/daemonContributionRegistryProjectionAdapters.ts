@@ -284,6 +284,7 @@ export type PluginProjectionEditableSettingField = Readonly<{
     managedServiceOrigin?: PluginProjectedSettingsFieldV2['managedServiceOrigin'];
     valueType: PluginProjectionEditableSettingValueType;
     valueSchema: PluginProjectedSettingsFieldV2['valueSchema'];
+    levels?: PluginProjectedSettingsFieldV2['levels'];
     title: PluginProjectedSettingsFieldV2['displayKey'];
     subtitle?: PluginProjectedSettingsFieldV2['descriptionKey'] | null;
     order?: number;
@@ -495,6 +496,7 @@ function mapV2EditableSettingsField(field: PluginProjectedSettingsFieldV2): Plug
         ...(field.managedServiceOrigin ? { managedServiceOrigin: field.managedServiceOrigin } : {}),
         valueType: field.valueType,
         valueSchema: field.valueSchema,
+        ...(field.levels ? { levels: field.levels } : {}),
         ...(field.required === true ? { required: true } : {}),
         title: field.displayKey,
         subtitle: field.descriptionKey ?? null,

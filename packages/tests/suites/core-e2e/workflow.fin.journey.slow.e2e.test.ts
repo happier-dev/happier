@@ -35,7 +35,7 @@ import { createWorkflowEditorDraft } from '../../../../apps/ui/sources/sync/doma
 import { createWorkflowRunListRowRoute, readWorkflowRunTarget } from '../../../../apps/ui/sources/sync/domains/workflows/workflowRunRoute';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { bindSessionMcpAgent, settleReviewedSessionMcpAction } from '../../src/testkit/sessionMcpAgent';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
@@ -56,7 +56,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
   let ui: Awaited<ReturnType<typeof connectUiPersonActionClient>> | undefined;
   let account: Awaited<ReturnType<Fixture['createAccount']>>;
   let machine: Awaited<ReturnType<Fixture['enrollDaemon']>>;
-  async function startFixture() {
+  async function startFixture(daemonEnv: Readonly<Record<string, string>> = {}) {
     fixture = await startProjectDaemonFixture({ testDir: run.testDir(randomUUID()),
       dbProvider: 'sqlite',
       serverEnv: { ...process.env,
@@ -65,7 +65,7 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     account = await fixture.createAccount('FIN author');
     await fixture.claimHomeOwner(account);
     machine = await fixture.enrollDaemon(account, { env: { ...process.env,
-      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+      HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', ...daemonEnv } });
     ui = await connectUiPersonActionClient({ serverUrl: fixture!.actionServerApiUrl,
       accountSecret: account.auth.accountSigningSeed });
     // enrollDaemon already waits for the daemon owner's control-ready signal.
@@ -288,6 +288,35 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
     const detail = await getAutomationRunDetail(account.uiCredentials, target.automationId, target.runId, requestContext);
     expect(detail).toMatchObject({ id: row.id, automationId: trigger.set.automationId, triggerId: trigger.triggerId,
       state: 'missed', dueAt: scheduledAt, startedAt: null, producedSessionId: null, errorCode: 'machine_offline' });
+  });
+
+  itWithDaemon('settles two consecutive scheduled occurrences with code_step_failed', async () => {
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: 'Failing nightly report' },
+      definition: { version: 1, blocks: [
+        { kind: 'code', id: 'report', input: [], code: 'throw new Error("Cannot produce nightly report");' },
+      ] },
+    }));
+    const { triggerId } = WorkflowTriggerWriteResultV1Schema.parse(await act('workflow.trigger.add', {
+      workflow: saved.definitionId, project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+      trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'interval', everyMs: 30_000, timezone: null, scheduleExpr: null } },
+    }));
+    if (!triggerId) throw new Error('Schedule identity unavailable');
+
+    const readHistory = async () => WorkflowRunListResultV1Schema.parse(
+      await act('workflow.run.list', { triggerId }, 'account'),
+    ).runs;
+    for (const count of [1, 2]) {
+      let settled: Awaited<ReturnType<typeof readHistory>> = [];
+      await waitFor(async () => {
+        settled = (await readHistory()).filter(run => run.state === 'failed' || run.state === 'interrupted');
+        return settled.length >= count;
+      }, { context: `scheduled Code occurrence ${count} settles`, intervalMs: 1_000, timeoutMs: 120_000, failFast: true });
+      expect(settled.slice(0, count)).toMatchObject(Array.from({ length: count }, () => ({
+        state: 'failed', errorCode: 'code_step_failed',
+      })));
+    }
   });
 
   itWithDaemon('J3 Save a command → Start as the person → open its accepted content', async () => {
@@ -676,7 +705,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
     }
   });
 
-  itWithDaemon('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
+  it('FD1-1 saves the flaky-test Check first starter and opens a quiet Run without starting the Agent branch', async () => {
+    await startFixture({ HAPPIER_CLAUDE_PATH: fakeClaudeFixturePath() });
     const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(({ key }) => key === 'check-first-flaky-test-evidence');
     if (!starter) throw new Error('The flaky-test starter is missing');
     const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
@@ -686,9 +716,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' }, inputs: { flakes: [] },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    await approveHeldAction(runId, 'check');
-    expect(await act('workflow.run.wait', { runId, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { id: runId, state: 'skipped', skippedReason: 'no_work' } });
+    const terminal = await act('workflow.run.wait', { runId, conditions: ['terminal'] });
+    expect(terminal).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'skipped', skippedReason: 'no_work' } });
     const history = WorkflowRunListResultV1Schema.parse(await act('workflow.run.list', { sourceArtifactId: saved.definitionId }));
     expect(history.runs).toEqual([expect.objectContaining({ id: runId, state: 'skipped', skippedReason: 'no_work' })]);
     const invocations = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
@@ -757,8 +786,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { state: 'failed' } });
+    expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['attention'] }))
+      .toMatchObject({ observation: 'needs_attention', run: { state: 'interrupted' } });
     const failedHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
       runId: first.run.id, includeContent: true,
     }));

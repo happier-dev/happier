@@ -20,6 +20,11 @@ import { composeMountedHostApiHandlerFactories } from '@/components/plugins/surf
 import type { BoundPluginSurfaceMountedHostApiHandlersFactory } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 
 import { PluginMachineExecutionChipFitContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { PresentedDetailNavigationBoundary } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
+import { usePaneRegion } from '@/components/appShell/panes/paneRegion';
+import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
+import { usePluginDetailNavigation } from '@/components/plugins/pages/pluginDetailNavigation';
+import { PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
@@ -138,7 +143,7 @@ type DetailsFilePageBody = NonNullable<BoundPluginSurfaceBinding['openableConten
 /** The parts a host page places around, or beside, the viewer it opened. */
 export type PluginDetailsFilePageRender = Readonly<{
     viewerChoiceMenu?: PluginDetailsViewerChoiceModel;
-    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
+    viewer: (edition?: Readonly<{ binding: DetailsFilePageBody; launchInput?: PluginUiLaunchInputV1 }>, key?: string, withFileHead?: boolean) => React.ReactNode;
     head?: PluginSurfaceHostedFileHead;
     frame: (header: React.ReactNode, body: React.ReactNode) => React.ReactNode;
 }>;
@@ -1196,17 +1201,19 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         tabKey,
     });
     const launch = staged ?? (deliveredIsCurrent ? currentDelivered : null);
-    // A staged launch or a directly addressed Task can hand its tab back to the Details owner.
+    // A staged launch or an addressed Triage Task or draft can hand its tab back to the Details owner.
     const closeTab = props.details.callbacks.closeTab;
     const launchBinding = launch?.binding;
     const launched = launch?.input !== undefined || launchBinding?.openableWorkspaceFile !== undefined;
-    const restoredTask = React.useMemo(() =>
-        readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey)?.kind === 'task', [resource]);
+    const addressedTriageTask = React.useMemo(() => {
+        const address = readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey);
+        return address?.kind === 'task' || (address?.kind === 'transient' && resource.instanceKey !== undefined);
+    }, [resource]);
     const surfaceBinding = React.useMemo(() => bindPluginDetailsDestinationOpenSurface({
         binding: launchBinding,
         openSurface,
-        ...((launched || restoredTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
-    }), [closeTab, launchBinding, launched, openSurface, restoredTask, tabKey]);
+        ...((launched || addressedTriageTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
+    }), [closeTab, launchBinding, launched, openSurface, addressedTriageTask, tabKey]);
     const fileHead = React.useMemo(() => launch?.renderFrame && launch.binding?.openableContent
         ? createPluginSurfaceHostedFileHead() : undefined, [launch]);
     const fileHeadBinding = React.useMemo(() => fileHead && surfaceBinding
@@ -1249,6 +1256,43 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         launch: PluginDetailsDestinationLaunch;
         reason: string | undefined;
     }> | null>(null);
+    const navigationChrome = useNavigationTitleChromePublisher();
+    const paneRegion = usePaneRegion();
+    // On a phone this tab covers the page like a page of its own: its bar carries the page's tabs and folded items
+    // (ⓘ). Beside other content the plugin keeps drawing its own tabs.
+    const coversPage = deviceType === 'phone' && navigationChrome?.namesPage === true && paneRegion === 'details';
+    const navigationLive = coversPage
+        && props.details.active
+        && resolution.kind === 'available'
+        && props.mount.projectionPhase === 'current'
+        && props.mount.projectionInteractionEnabled === true
+        && !launch?.renderFrame;
+    const detailNavigation = usePluginDetailNavigation({
+        identity: `${resource.destination.pluginId}/${resource.destination.localId}`,
+        lifetime: scope?.accountLifetime ?? null,
+        scope: scope?.accountLifetime?.scope ?? null,
+        live: navigationLive,
+        presented: navigationLive,
+        title: resolution.kind === 'available'
+            ? resolvePluginSurfaceDestinationLabel(resolution.placement, createPluginLocalizedTextResolver({ projection: props.projection }))
+            : resource.destination.localId,
+        openSurface,
+        surfaceInput: { ...(launch?.input === undefined ? {} : { launchInput: launch.input }), subPath: null },
+    });
+    const setPageNavigation = React.useCallback<PluginSurfaceHostApiMethodHandler>(request =>
+        detailNavigation.owner.setPageNavigation(request.payload), [detailNavigation.owner]);
+    const navigationBinding = React.useMemo<BoundPluginSurfaceBinding | undefined>(() => {
+        if (!navigationLive) return surfaceBinding;
+        return Object.freeze({
+            ...(surfaceBinding ?? {}),
+            scopeActionOwner: { kind: 'shell.columns' as const, columns: { main: () => detailNavigation.readColumn('main') } },
+            mountedHostApiHandlers: { ...(surfaceBinding?.mountedHostApiHandlers ?? {}), setPageNavigation },
+            disposeMountedHostApiHandlers: () => {
+                surfaceBinding?.disposeMountedHostApiHandlers?.();
+                detailNavigation.owner.clear();
+            },
+        });
+    }, [detailNavigation.owner, detailNavigation.readColumn, navigationLive, setPageNavigation, surfaceBinding]);
 
     React.useEffect(() => {
         if (props.mount.projectionPhase === 'establishing') return;
@@ -1306,7 +1350,9 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     // toolbars, sheets and editors stand on the page edge its header already keeps. As there, the plugin owns its
     // scrolling, so the body stops above a phone's floating tab bar.
     const viewer: PluginDetailsFilePageRender['viewer'] = (edition, key, withFileHead) => {
-        const body = <PluginSurfaceFocusEligibilityProvider active>
+        const binding = withFileHead ? edition ? { ...fileHeadBinding, openableContent: edition.binding } : fileHeadBinding
+            : edition ? { openableContent: edition.binding } : navigationBinding;
+        const surface = <PluginSurfaceFocusEligibilityProvider active>
             <FloatingChromeClearedFrame style={pluginPageContentFrameStyle}>
             <PluginPageColumnEdges>
             <PluginSurfacePlacementHost
@@ -1316,14 +1362,17 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
                 projectionInteractionEnabled={props.mount.projectionPhase === 'current'
                     && props.mount.projectionInteractionEnabled === true}
                 key={key}
-                binding={edition ? { openableContent: edition.binding } : withFileHead ? fileHeadBinding : surfaceBinding}
+                binding={binding}
                 launchInput={edition?.launchInput ?? launch?.input}
-                mountInstanceKey={edition ? undefined : resource.instanceKey}
+                mountInstanceKey={edition && !withFileHead ? undefined : resource.instanceKey}
                 subPath={undefined}
             />
             </PluginPageColumnEdges>
             </FloatingChromeClearedFrame>
         </PluginSurfaceFocusEligibilityProvider>;
+        const body = <PluginPageNavigationContext.Provider value={detailNavigation.projection}>
+            {surface}
+        </PluginPageNavigationContext.Provider>;
         // Only the primary file viewer can publish into its header. A comparison mounts two independent editions.
         return launch?.renderFrame && !withFileHead
             ? <PluginMachineExecutionChipFitContext.Provider value={undefined}>{body}</PluginMachineExecutionChipFitContext.Provider>
@@ -1389,14 +1438,17 @@ export function createPluginDetailsDestinationSurfaceRenderer(input: Readonly<{
                 policyContext: input.mount.policyContext,
             });
             return (
-                <PluginDetailsDestinationSurfaceMount
-                    targetKind={input.targetKind}
-                    projection={input.projection}
-                    mount={input.mount}
-                    resolution={resolution}
-                    details={details}
-                    renderFallback={renderFallback}
-                />
+                // Its bar goes before the one of the page it covers, and comes back when it closes.
+                <PresentedDetailNavigationBoundary>
+                    <PluginDetailsDestinationSurfaceMount
+                        targetKind={input.targetKind}
+                        projection={input.projection}
+                        mount={input.mount}
+                        resolution={resolution}
+                        details={details}
+                        renderFallback={renderFallback}
+                    />
+                </PresentedDetailNavigationBoundary>
             );
         },
     };

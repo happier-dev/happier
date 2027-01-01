@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -19,7 +20,7 @@ import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed/buildEmbedP
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { reloadConfiguration } from '@/configuration';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readAccountSettingsReadCustodyIdentity } from '@/settings/secrets/settingsSecretsKey';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -56,7 +57,7 @@ async function saveCliApprovalWaiver(actionId: string): Promise<void> {
   if (!credentials) throw new Error('Expected the stored sign-in for the approval settings fixture');
   setActiveAccountSettingsSnapshot({
     source: 'network',
-    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+    scopeKey: resolveAccountSettingsScopeKey(credentials),
     loadedAtMs: Date.now(),
     settingsVersion: 1,
     // Bootstrap reuses this saved preference only under the same Settings custody.
@@ -73,7 +74,7 @@ function offerFeatureDescriptor(homeId: string): void {
     const [input] = args;
     const url = input instanceof Request ? input.url : String(input);
     if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) {
-      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+      return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } });
     }
     return await nativeFetch(...args);
   });
@@ -184,7 +185,7 @@ describe('trusted auth api-tokens commands', () => {
     vi.stubGlobal('fetch', async (url: string | URL | Request) => {
       const href = url instanceof Request ? url.url : String(url);
       if (href.endsWith('/v1/features')) {
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
       }
       throw new Error(`Unexpected fetch ${href}`);
     });
@@ -250,7 +251,7 @@ describe('trusted auth api-tokens commands', () => {
       const [input] = args;
       const url = input instanceof Request ? input.url : String(input);
       if (url.endsWith('/v1/features') || url.endsWith('/v1/features/authenticated')) {
-        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
+        return Response.json({ features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
       }
       return await nativeFetch(...args);
     });
@@ -751,7 +752,7 @@ describe('trusted auth api-tokens commands', () => {
       expect(result).toMatchObject({ ok: true, data: { apiToken: { label: 'build' } } });
       const credential = parseAccountApiTokenCredentialV1(result.data.token);
       expect(credential).not.toBeNull();
-      if (!credential || !captured) throw new Error('Expected the credential and its exact issued wrapper');
+      if (!credential?.contentPublicKey || !captured) throw new Error('Expected the credential and its exact issued wrapper');
       const context = { ...credential, tokenId: captured.tokenId };
       const wrappingSecret = decodeBase64(credential.wrappingSecret, 'base64url');
       if (reissuing) {

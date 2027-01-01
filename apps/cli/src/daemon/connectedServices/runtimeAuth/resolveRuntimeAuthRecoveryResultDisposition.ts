@@ -106,9 +106,13 @@ function resolveActionRequiredWaitCandidateMs(input: Readonly<{
             : input.useUnknownQuotaBackoff ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
 }
 
+export function isRuntimeAuthRecoveryDeferredRestartReason(reason: unknown): reason is 'restart_disallowed_by_execution_policy' {
+    return reason === 'restart_disallowed_by_execution_policy';
+}
+
 export function readRuntimeAuthRecoveryDeferredRestartReason(result: unknown): 'restart_disallowed_by_execution_policy' | null {
     const switchResult = readRuntimeAuthRecoverySwitchResult(result);
-    return switchResult?.status === 'generation_apply_failed' && switchResult.errorCode === 'restart_disallowed_by_execution_policy'
+    return switchResult?.status === 'generation_apply_failed' && isRuntimeAuthRecoveryDeferredRestartReason(switchResult.errorCode)
         ? switchResult.errorCode
         : null;
 }
@@ -198,6 +202,9 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         };
     }
     const providerRetryAtMs = resolveEarliestFutureWaitCandidateMs([resolveRuntimeAuthRecoveryProviderFloorMs(input)], input.nowMs);
+    if (outer?.status === 'awaiting_limit_reset' && outer.followPoolOnly === true) {
+        return { kind: 'durable_wait', reason: outer.status, nextRetryAtMs: null };
+    }
     if (outer?.status === 'awaiting_limit_reset' && input.singleAccountUsageLimit) {
         return { kind: 'terminal', reason: outer.status,
             ...(providerRetryAtMs === null ? {} : { nextRetryAtMs: providerRetryAtMs }) };

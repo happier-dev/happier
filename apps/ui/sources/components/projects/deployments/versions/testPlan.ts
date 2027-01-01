@@ -24,6 +24,18 @@ export type TestLimitPlan = Readonly<{
     allowed: number;
 }>;
 
+const ERROR_WORDS = new Set(['error', 'errors', 'exception', 'exceptions', 'fail', 'fails', 'failed', 'failure', 'failures', 'crash', 'crashed', 'crashes']);
+
+/** Sites name their own events, so an error is known only by its name: "checkout_error", "paymentFailed". */
+export function isErrorEvent(name: string): boolean {
+    return name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).some((word) => ERROR_WORDS.has(word));
+}
+
+/** An event that must not get worse: more of an error, less of anything else. */
+export function limitOfEvent({ name, title }: Pick<TestEventChoice, 'name' | 'title'>): TestLimitPlan & Readonly<{ event: string }> {
+    return { id: `event:${name}`, title, kind: isErrorEvent(name) ? 'errors' : 'event', event: name, allowed: 1 };
+}
+
 export type TestPlan = Readonly<{
     goal: TestGoalPlan;
     /** Also shown beside the goal; they decide nothing. */
@@ -31,8 +43,8 @@ export type TestPlan = Readonly<{
     limits: readonly TestLimitPlan[];
     /** Of 100 visitors, those the test is for. */
     participation: number;
-    /** Only one group of people; null is everybody. */
-    groupId: string | null;
+    /** Groups included in the test. An omitted list includes everybody. */
+    groupIds?: readonly string[];
     /** The smallest difference to find, as visitors of 100 who reach the goal with a new version. */
     smallest: number;
     startsAtMs: number | null;
@@ -68,6 +80,8 @@ export type TestDates = Readonly<{ startsAtMs: number; newVisitorsUntilMs: numbe
 /** What the start window needs to know to offer a goal. */
 export type TestStartNumbers = Readonly<{
     events: readonly TestEventChoice[];
+    /** Events somebody added to the page of which none has arrived yet. */
+    announced?: readonly TestEventChoice[];
     /** What usually must not get worse here; those the page can measure. */
     limitChoices: readonly TestLimitPlan[];
     groups: readonly Readonly<{ id: string; name: string }>[];
@@ -78,6 +92,14 @@ export type TestStartNumbers = Readonly<{
     estimate: (plan: TestPlan, shares: readonly number[], traffic: TestTraffic) => TestEstimate | null;
     sizingUnavailable: (plan: Pick<TestPlan, 'goal' | 'limits'>) => readonly TestSizingUnavailable[];
 }>;
+
+/** Whether a test can count here, and with what. Only `ready` may start one. */
+export type TestStartRead =
+    | Readonly<{ status: 'loading' }>
+    | Readonly<{ status: 'ready'; numbers: TestStartNumbers }>
+    /** `off`: Insights is off here. `collector`: it runs on a computer, where a test can't be counted. `denied`: this person may not read it. */
+    | Readonly<{ status: 'off' | 'collector' | 'denied' }>
+    | Readonly<{ status: 'unavailable'; retry: () => void }>;
 
 export const TEST_DAY_MS = 86_400_000;
 export const LONG_TEST_WEEKS = 8;
@@ -92,13 +114,20 @@ export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'week
 }
 
 /** What a start window begins with. Null while nothing arrived that could be a goal. */
-export function initialTestPlan(numbers: TestStartNumbers): TestPlan | null {
-    const event = numbers.events[0];
+export function initialTestPlan(numbers: TestStartNumbers, goalEvent?: string): TestPlan | null {
+    const event = numbers.events.find(({ name }) => name === goalEvent) ?? numbers.events[0];
     if (!event) return null;
     return {
         goal: { event: event.name, title: event.title, condition: null, count: 'once', withinDays: 7 },
-        also: numbers.events.slice(1, 3).map(({ name, title }) => ({ event: name, title })),
-        limits: numbers.limitChoices, participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: null, decides: 'person',
+        also: numbers.events.filter(({ name }) => name !== event.name).slice(0, 2).map(({ name, title }) => ({ event: name, title })),
+        limits: numbers.limitChoices, participation: 100, smallest: 0, startsAtMs: null, weeks: null, decides: 'person',
+    };
+}
+
+export function testPlanScope(plan: Pick<TestPlan, 'participation' | 'groupIds'>) {
+    return {
+        ...(plan.participation < 100 ? { participation: plan.participation } : {}),
+        ...(plan.groupIds?.length ? { groupIds: [...plan.groupIds] } : {}),
     };
 }
 

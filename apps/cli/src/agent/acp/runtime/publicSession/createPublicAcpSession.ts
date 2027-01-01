@@ -10,8 +10,6 @@ import { requestAcpProcessFork } from './processFork';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { PluginAgentAcpTransportSchema } from '@happier-dev/protocol/plugins/contributions/agentAcpTransport';
-import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
-import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissionMode';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { PluginAgentAcpTransport } from '@happier-dev/protocol';
@@ -84,6 +82,7 @@ import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { DefaultTransport } from '@/agent/transport';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '@/agent/acp/sessionUpdateHandlers';
 import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
+import type { UnattributedApproval } from '@happier-dev/agent-session-host/nativeSessionOperationTypes';
 import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 import type { AcpReplayHistorySessionClient, AcpReplaySidechainSessionClient } from '@/agent/acp/sessionClient';
 import type { SendAgentSessionMediaCommittedRequest } from '@/api/session/client/transcript/sessionMediaBridge';
@@ -158,6 +157,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
   readOnlyPermissionModeConfigOptionId?: string;
+  workflowTriggerAsk?: true;
   executionRunId?: string;
   attachedRunPermissionMode?: string;
   systemTools: PublicAcpSystemTools;
@@ -166,6 +166,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   exec?: ExecService;
   nativeLaunch?: NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch'];
   interactions: PluginCurrentSessionInteractionsService;
+  enqueuePlanRevision?: import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionCallContext['admitPlanRevision'];
   media: SessionMediaService;
   /** The Run's own image reader. A Session reads its attachments from its directory. */
   inputFiles?: AgentSessionInputFilesService;
@@ -608,21 +609,48 @@ function createExtensionRegistrations(
   return Object.freeze(registrations);
 }
 
+function readWorkspacePermissionIntent(
+  configuration: Pick<AgentSessionConfigurationSnapshot, 'permissionIntent' | 'workspaceWrites'> | null | undefined,
+  intent = configuration?.permissionIntent.value,
+) {
+  return configuration?.workspaceWrites === 'ask' && (intent === 'yolo' || intent === 'safe-yolo') ? 'default' : intent;
+}
+
+function readAcpAskingModeSelection(definition: AgentAcpRuntimeDefinition | undefined) {
+  const mappedMode = definition?.workspaceAskModeId ?? definition?.planModeEntry?.restoreFallbackModeId
+    ?? definition?.permissionModeMapping?.['read-only'] ?? definition?.permissionModeMapping?.default;
+  return {
+    sessionModeIds: typeof mappedMode === 'string' ? [mappedMode] : mappedMode,
+    launchModeId: definition?.permissionModeArgv?.map['read-only'],
+  };
+}
+
+async function unsupportedTriggerAsk(agentId: string): Promise<PluginError> {
+  const { resolveAgentDisplayTitle } = await import('@/agent/catalog/agentDisplayTitle');
+  const title = resolveAgentDisplayTitle(agentId) ?? agentId;
+  const code = 'acp_permission_intent_unsupported';
+  return new PluginError({ code, retryable: false, effectAttempted: false,
+    message: `“${title}” · ${AGENT_STARTUP_FAILURE_PREVIEWS[code]}` });
+}
+
 function projectPermissionModeLaunchTransport(
   transport: PluginAgentAcpTransport,
   request: PublicAcpOpenRequest,
   definition: AgentAcpRuntimeDefinition | undefined,
+  allowSessionModeFallback: boolean,
 ): PluginAgentAcpTransport {
-  const permissionIntent = request.configuration?.permissionIntent.value;
+  const permissionIntent = readWorkspacePermissionIntent(request.configuration);
   const argv = definition?.permissionModeArgv;
   if (!permissionIntent || !argv) return transport;
+  const launchIntent = permissionIntent === 'default' && request.configuration?.workspaceWrites === 'ask'
+    ? 'read-only' : permissionIntent;
 
   const baseArgs = transport.kind === 'stdio' ? transport.args ?? [] : [];
   const args = appendAcpPermissionModeArgs({
     args: baseArgs,
     spec: argv,
-    permissionMode: permissionIntent,
-    requireMappedValue: permissionIntent !== 'default',
+    permissionMode: launchIntent,
+    requireMappedValue: permissionIntent !== 'default' && !allowSessionModeFallback,
   });
   if (args === baseArgs) return transport;
   if (transport.kind !== 'stdio') {
@@ -704,6 +732,8 @@ function mergeConfigurationSnapshot(
     model: selectNewer(current?.model, update.model),
     permissionIntent: selectNewer(current?.permissionIntent, update.permissionIntent),
     options: Object.freeze(mergedOptions),
+    // Each update carries the current workspace write limit.
+    ...(update.workspaceWrites === undefined ? {} : { workspaceWrites: update.workspaceWrites }),
   });
 }
 
@@ -729,8 +759,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const executionRunRequest = 'runId' in request ? request : null;
   const isRunInteraction = Boolean(executionRunRequest || dependencies.executionRunId);
   const showEmptyAnswerNotice = !isRunInteraction;
+  const askingMode = readAcpAskingModeSelection(options.definition);
+  const launchIntent = readWorkspacePermissionIntent(request.configuration);
+  const readOnly = launchIntent === 'read-only';
+  const requiresOpeningMode = dependencies.workflowTriggerAsk === true && request.kind === 'create'
+    && (launchIntent == null || launchIntent === 'default' || readOnly);
+  const launchAskingMode = readOnly || (launchIntent === 'default' && request.configuration?.workspaceWrites === 'ask')
+    ? askingMode.launchModeId : undefined;
+  const launchModeIds = launchAskingMode ? [launchAskingMode] : [];
+  const readOnlyMode = options.definition?.permissionModeMapping?.['read-only'];
+  const openingModeIds = readOnly
+    ? [...(typeof readOnlyMode === 'string' ? [readOnlyMode] : readOnlyMode ?? []),
+      ...launchModeIds, ...(askingMode.sessionModeIds ?? [])]
+    : launchAskingMode ? launchModeIds : askingMode.sessionModeIds;
   if (request.configuration?.workspaceWrites === 'deny') {
     throw Object.assign(new Error(AGENT_STARTUP_FAILURE_PREVIEWS.role_policy_unenforceable), { code: 'role_policy_unenforceable' });
+  }
+  if (requiresOpeningMode && (!request.configuration || !openingModeIds?.length)) {
+    throw await unsupportedTriggerAsk(dependencies.agentId);
   }
   const toolListRefusal = readToolListRefusal(request.configuration, request.configuration?.permissionIntent.value ?? null,
     options.definition?.permissionModeMapping);
@@ -740,6 +786,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     PluginAgentAcpTransportSchema.parse(options.transport),
     request,
     options.definition,
+    requiresOpeningMode,
   );
   const resolvedLaunch = await resolveTransport(transport, request, dependencies);
   let nativeMcpDelivery: NativeSessionConfigDelivery | null = null;
@@ -988,6 +1035,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     sidechainId: string;
     turnId: string;
     stopToolId?: string;
+    journalLaunchLocalId?: string;
     streamedAssistantText: boolean;
     approval?: Readonly<{
       permissionContext: NonNullable<ReturnType<NonNullable<PluginCurrentSessionInteractionsService['captureNativeChildPermissionContext']>>>;
@@ -1096,6 +1144,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let unavailableSavedModel: AgentSessionRuntime['unavailableSavedModel'];
   /** The mode the Agent itself reported on opening: its own default, before any choice made here. */
   let openedModeId: string | null = null;
+  // Taken before the Agent opens, so a choice made meanwhile is newer than what the opening finds.
+  const saveModeOnOpening = executionRunRequest ? undefined : dependencies.modes.prepareObservation?.();
   let backend: AcpBackend;
   const replayBackends = new Set<AcpBackend>();
   const sidechainImports = new Set<Promise<void>>();
@@ -1386,6 +1436,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         }
       }
       if (turn?.turnId === turnId && message.isError === false) turn.hasCompletedTool = true;
+      const launch = subagentLaunches.get(message.callId);
+      if (launch?.journalLaunchLocalId === message.callLocalId && launch) delete launch.journalLaunchLocalId;
       const toolName = origin?.toolName ?? message.toolName ?? '';
       const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(turnId, message.callId, toolName, undefined);
       if (subagentSidechainId) {
@@ -1550,6 +1602,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const sidechainId = subagent?.kind === 'launch' ? resolveLaunchSidechainId(turnId, message.callId)
         : isSubagentLaunch ? parentLaunchSidechainId(turnId, message.callId) : null;
       let stopToolId: string | undefined;
+      let publishJournalLaunch = false;
       if (isSubagentLaunch && (attributeSubagentToolCall || subagent?.kind === 'launch')) {
         const canStop = subagent?.kind === 'launch' && !message.lateUpdate
           && canStopNativeChild();
@@ -1559,12 +1612,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           }).callLocalId;
         }
         const previousLaunch = subagentLaunches.get(message.callId);
+        // The provider journal can settle this launch after the ACP prompt has answered.
+        publishJournalLaunch = Boolean(providerTurns && subagent?.kind === 'launch' && message.localId
+          && previousLaunch?.journalLaunchLocalId !== message.localId);
         subagentLaunches.set(message.callId, {
           sidechainId: sidechainId ?? message.callId,
           turnId,
           streamedAssistantText: previousLaunch?.turnId === turnId && previousLaunch.streamedAssistantText,
           ...(previousLaunch?.turnId === turnId && previousLaunch.approval ? { approval: previousLaunch.approval } : {}),
           ...(stopToolId ? { stopToolId } : {}),
+          ...(publishJournalLaunch && message.localId ? { journalLaunchLocalId: message.localId }
+            : previousLaunch?.journalLaunchLocalId ? { journalLaunchLocalId: previousLaunch.journalLaunchLocalId } : {}),
         });
       }
       if (turn && !message.lateUpdate) turn.assistantMessageId = undefined;
@@ -1581,6 +1639,10 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             ...(stopToolId ? { nativeChildControl: { stop: true, toolId: stopToolId } } : {}),
           } : input.data,
       }, message);
+      if (publishJournalLaunch && sidechainId) {
+        publish({ kind: 'tool-result', turnId, toolCallId: message.callId,
+          output: { status: 'async_launched', sidechainId } }, message);
+      }
       publishChildObservations(message, origin);
       if (turn) providerTurns?.capture(message.callId, captureProviderTurnParent(turn));
     }
@@ -1726,10 +1788,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
   };
 
+  const settleJournalLaunches = (status: 'failed' | 'interrupted'): boolean => {
+    let published = false;
+    for (const [toolCallId, launch] of subagentLaunches) {
+      if (!launch.journalLaunchLocalId) continue;
+      delete launch.journalLaunchLocalId;
+      published = true;
+      publish({ kind: 'tool-result', turnId: launch.turnId, toolCallId,
+        output: { status, sidechainId: launch.sidechainId },
+        ...(status === 'failed' ? { isError: true } : {}) });
+    }
+    return published;
+  };
+
   const publishRuntimeEndedForTransportTermination = (
     termination: AcpTransportTermination,
   ): void => {
     const isProcessExit = termination.kind === 'processExit';
+    if (isProcessExit) settleJournalLaunches('failed');
     publish({
       kind: 'runtime-ended',
       cause: isProcessExit ? 'processExited' : 'connectionLost',
@@ -1958,12 +2034,46 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const parameterizedModelPicker = readParameterizedModelPicker(options);
   const permissionMapping = options.definition?.permissionModeMapping;
   const planModeEntry = options.definition?.planModeEntry;
+  const readPermissionModeSelection = (intent: AgentSessionConfigurationSnapshot['permissionIntent']['value'], configuration: AgentSessionConfigurationSnapshot | null | undefined) => {
+    if (intent === 'default' && configuration?.workspaceWrites === 'ask') {
+      return askingMode.sessionModeIds;
+    }
+    return intent === null ? null : permissionMapping?.[intent];
+  };
   const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
   const approvalLevelModeIds = readApprovalLevelModeIds(modeDescriptor, permissionMapping);
+  const hostPermissions = !isRunInteraction && !permissionMapping && resolvedLaunch.kind === 'stdio'
+    && !options.definition?.permissionModeArgv && !options.definition?.workspaceAskModeId && !planModeEntry
+    && !modeDescriptor?.planModeId ? resolvedLaunch.permissionIndependentLaunch : undefined;
   const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
     if (isRunPermissionModeLocked(configuration)) return null;
     const modeId = resolveSessionAgentModeId(modeDescriptor, configuration?.mode.value, configuration?.permissionIntent.value);
+    // As the backend reads it: `default` names a mode only where the Agent offers one.
+    if (modeId === 'default' && !backend.getReportedModeState()?.availableModes.some(mode => mode.id === modeId)) return null;
     return modeId !== null && approvalLevelModeIds.includes(modeId) ? null : modeId;
+  };
+  /** Where leaving a mode goes. An Agent that opened in Plan goes to its only other mode, or to the one it starts in. */
+  const readReturnModeId = async (configuration: AgentSessionConfigurationSnapshot | null): Promise<string | null> => {
+    const planModeId = modeDescriptor?.planModeId;
+    if (openedModeId === null || openedModeId !== planModeId) return openedModeId;
+    // Only leaving Plan as the latest choice goes where the Agent starts. Changed rights keep to the declared mode.
+    if (planModeEntry && !(configuration && configuration.mode.updatedAtMs > configuration.permissionIntent.updatedAtMs)) {
+      return planModeEntry.restoreFallbackModeId;
+    }
+    const others = backend.getReportedModeState()?.availableModes.filter(mode => mode.id !== planModeId) ?? [];
+    if (others.length === 1) return others[0]!.id;
+    const startModeId = await backend.readNewSessionStart().then(start => start.modeId, error => {
+      logger.debug(`[${dependencies.agentId}] The Agent did not tell the mode it starts in`, error);
+      return null;
+    });
+    // A launch in Plan starts every conversation there.
+    return others.find(mode => mode.id === startModeId)?.id ?? planModeEntry?.restoreFallbackModeId ?? planModeId;
+  };
+  /** The person left Plan, but the Agent is still in it: Plan is the choice again unless a newer one was saved. */
+  const recordKeptPlan = (planModeId: string, saveMode: typeof saveModeOnOpening): void => {
+    if (!saveMode) return;
+    backendMessageProjectionTail = backendMessageProjectionTail.then(() => saveMode({ modeId: planModeId, observedAt: Date.now() }))
+      .catch(error => logger.warnLocalFile('[ACP] Failed to save that the Agent is still in Plan', error));
   };
   const workflowDefaultMode = options.resolveSessionModeIds
     ? options.initialSessionModeId
@@ -1973,8 +2083,30 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     : undefined;
   const resolveDelegatedBuildMode = (intent: AgentSessionConfigurationSnapshot['permissionIntent']['value']) =>
     resolvePermissionMode(permissionMapping?.[intent ?? 'default'], backend.getSessionModeState()) ?? workflowDefaultMode;
+  const readExternalTranscriptSource: NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']> = identity => {
+    const journal = observedJournal;
+    const recordedSource = journal && journal.providerSessionId === identity.providerSessionId ? journal.source : undefined;
+    return recordedSource ?? describeExternalTranscriptSource?.(identity, backend.getNegotiatedAgentVersion());
+  };
+  const projectElicitationPlanReview = options.definition?.permissions?.projectElicitationPlanReview;
   const permissionHandler = createPublicAcpPermissionHandler({
     interactions: dependencies.interactions,
+    enqueuePlanRevision: dependencies.enqueuePlanRevision,
+    ...(projectElicitationPlanReview && modeDescriptor?.planModeId && !executionRunRequest && !dependencies.executionRunId ? {
+      projectElicitationPlanReview: ({ message, requestedSchema }) => {
+        if (backend.getSessionModeState()?.currentModeId !== modeDescriptor.planModeId) return null;
+        const id = providerSessionId;
+        return projectElicitationPlanReview({
+          message,
+          requestedSchema,
+          get session() {
+            if (!id) return;
+            const source = readExternalTranscriptSource({ providerSessionId: id, nativeSessionLogPath: null });
+            return source ? { providerSessionId: id, source } : undefined;
+          },
+        });
+      },
+    } : {}),
     signal: dependencies.signal,
     resolveRequestId: (toolCallId) => {
       if (!activeTurn) return null;
@@ -1984,6 +2116,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     resolveTurnId: () => activeTurn?.turnId ?? null,
     resolveCausalPermissionAuthority: () => (activeTurn && readTurnPermissionContext(activeTurn).causalPermissionAuthority) ?? null,
     resolveFollowsSessionPolicy: followsSessionPolicy,
+    hostPermissionIntent: hostPermissions !== undefined,
     preservesProviderApproval: () => {
       if (!permissionSessionModeIds) return false;
       const buildMode = resolveDelegatedBuildMode(currentConfiguration?.permissionIntent.value ?? null);
@@ -2354,8 +2487,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       && options.definition?.permissions?.unattributedLateApproval ? {
       readUnattributedLateApprovalSignal: () => {
         if (runtimeEnded || disposed) return undefined;
+        const read = (admission?: UnattributedApproval) => admission && admission !== 'refuse' ? admission : undefined;
         const admission = dependencies.interactions.readUnattributedApproval?.('idle');
-        return admission && admission !== 'refuse' ? admission : undefined;
+        return admission instanceof Promise ? admission.then(read) : read(admission);
       },
     } : {}),
     ...(options.definition?.modelConfigOptionId
@@ -2692,10 +2826,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
     let outputInterrupted = false;
-    if (message.type === 'event' && message.name === 'current_mode_update' && isRecord(message.payload)
-      && typeof message.payload.completedModeId === 'string') {
-      completeWorkflowMode(message.payload.completedModeId);
-    }
     if (message.type === 'event' && message.name === 'mcp_start_recovered' && isRecord(message.payload)
       && typeof message.payload.serverName === 'string') {
       const name = message.payload.serverName;
@@ -2791,7 +2921,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       if (!allowUnavailableWorkflow) throw new Error('ACP session workflow mode is unavailable');
     }
-    const modeId = resolveDelegatedBuildMode(configuration.permissionIntent.value);
+    const modeId = resolveDelegatedBuildMode(readWorkspacePermissionIntent(configuration) ?? null);
     if (modeId) await backend.setSessionMode(sessionId, modeId);
   };
   const readOpenedModelOption = () => resolveSessionModelConfigOption(
@@ -2804,6 +2934,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         ?? backend.getSessionModelState()?.availableModels.some(model => model.id === 'default'))
       ? configuration : { ...configuration, model: { ...configuration.model, value: null } }
   );
+  const resolveDefaultOpeningMode = (modes: ReturnType<AcpBackend['getSessionModeState']>) => {
+    // An elevated Run launch or resumed Session may report the elevated mode as its opening mode.
+    const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
+    const launchWasElevated = launchPermissionIntent === 'safe-yolo' || launchPermissionIntent === 'yolo';
+    const belongsToRun = executionRunRequest !== null || dependencies.attachedRunPermissionMode !== undefined;
+    if (launchWasElevated && (belongsToRun || request.kind !== 'create') && openedModeId !== null
+      && (openedModeId === resolvePermissionMode(permissionMapping?.['safe-yolo'], modes)
+        || openedModeId === resolvePermissionMode(permissionMapping?.yolo, modes))) return undefined;
+    return openedModeId;
+  };
   const applyConfigurationControls = async (
     update: AgentSessionConfigurationSnapshot,
     previous: AgentSessionConfigurationSnapshot | null,
@@ -2811,6 +2951,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       initial?: boolean;
       signal?: AbortSignal;
       admittedInputMode?: string;
+      saveMode?: typeof saveModeOnOpening;
     }>,
   ): Promise<AgentSessionConfigurationResult> => {
     const changed: string[] = [];
@@ -2818,10 +2959,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const modelChanged = configurationFieldChanged(previous?.model, update.model);
     const modelSetAtLaunch = options.launchModel?.id === update.model.value
       && (applyOptions?.initial || previous?.model.value === update.model.value);
-    const permissionChanged = configurationFieldChanged(
-      previous?.permissionIntent,
-      update.permissionIntent,
-    );
+    const permissionChanged = configurationFieldChanged(previous?.permissionIntent, update.permissionIntent)
+      || (previous?.workspaceWrites !== update.workspaceWrites
+        && (previous?.workspaceWrites === 'ask' || update.workspaceWrites === 'ask'));
     const optionUpdates = Object.entries(update.options).filter(([id, value]) => {
       const prior = previous?.options[id];
       return prior ? value.updatedAtMs > prior.updatedAtMs : value.value !== null;
@@ -2858,16 +2998,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return { status: 'rejected', diagnostic: diagnostic('acp_turn_already_active') };
     }
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
-      return {
-        status: 'unsupported',
-        diagnostic: diagnostic(
-          'acp_permission_intent_update_requires_provider_restart',
-          'The ACP provider applies permission intent when its process is launched.',
-        ),
-      };
+      const mode = nextConfiguration.permissionIntent.value;
+      // A process that got a lasting choice no longer asks, so these modes need a new one.
+      const needsNewProcess = (mode === 'read-only' || mode === 'plan')
+        && (backend.hasSentLastingPermission() || backend.hasAdoptedAgent());
+      if (!hostPermissions || needsNewProcess) {
+        return {
+          status: 'unsupported',
+          diagnostic: hostPermissions?.canReopen === false
+            ? diagnostic('acp_default_mode_restore_unsupported', AGENT_STARTUP_FAILURE_PREVIEWS.acp_permission_intent_unsupported)
+            : diagnostic(
+              'acp_permission_intent_update_requires_provider_restart',
+              'The ACP provider applies permission intent when its process is launched.',
+            ),
+        };
+      }
     }
     if (!applyOptions?.initial && (
-      (modeChanged && update.mode.value === null && !permissionMapping && !workflowDefaultMode)
+      (modeChanged && update.mode.value === null && !permissionMapping && !workflowDefaultMode && previousAgentModeId === null)
       || (modelChanged && update.model.value === null)
       || changedOptions.some(([, value]) => value.value === null)
     )) {
@@ -2897,7 +3045,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           }
         }
       }
-      if (!keepCurrentPlan) {
+      // A taken-over Agent reports the mode it opened with, which can be out of date.
+      if (!keepCurrentPlan || applyOptions?.initial) {
         // The Agent can report Plan before it acknowledges our request.
         if (fromPermission) permissionOnlyPlan = true;
         try {
@@ -2914,7 +3063,17 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     };
     try {
       applyOptions?.signal?.throwIfAborted();
-      if (permissionSessionModeIds && providerSessionId) {
+      if (applyOptions?.initial && requiresOpeningMode) {
+        const modes = backend.getReportedModeState();
+        const plan = !readOnly && agentModeId !== null && agentModeId === modeDescriptor?.planModeId ? agentModeId : undefined;
+        const candidateModes = plan ? [plan] : openingModeIds;
+        const offered = resolvePermissionMode(candidateModes, modes);
+        if (!offered) {
+          const refusal = await unsupportedTriggerAsk(dependencies.agentId);
+          return { status: 'unsupported', diagnostic: diagnostic(refusal.code, refusal.message) };
+        }
+        if (offered !== modes?.currentModeId) await applyMode(offered);
+      } else if (permissionSessionModeIds && providerSessionId) {
         if (modeChanged || permissionChanged) {
           await synchronizeDelegatedMode(providerSessionId, nextConfiguration, !modeChanged || applyOptions?.initial === true);
         }
@@ -2932,8 +3091,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       } else if (modeChanged || permissionChanged) {
         // Native overrides own the ACP mode until cleared. A null mapping leaves the Agent its own
         // policy: the mode it opened with. An Agent that reported none keeps the mode it is in.
-        const permissionIntent = nextConfiguration.permissionIntent.value;
-        let selection = permissionIntent === null ? null : permissionMapping?.[permissionIntent];
+        const permissionIntent = readWorkspacePermissionIntent(nextConfiguration) ?? null;
+        let selection = readPermissionModeSelection(permissionIntent, nextConfiguration);
         const advertisedModes = backend.getSessionModeState();
         const mappedMode = applyOptions?.admittedInputMode ?? resolvePermissionMode(selection, advertisedModes);
         const defaultCandidates = permissionIntent === 'default' && Array.isArray(selection);
@@ -2947,14 +3106,28 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           };
         }
         const leavesAgentMode = selection === undefined && previousAgentModeId !== null;
-        const nextMode = (selection === null || leavesAgentMode) && !applyOptions?.initial ? mappedMode ?? openedModeId : mappedMode;
+        // At an opening that is needed only where the Agent can still be in an earlier permission's Plan.
+        const restoresOpenedMode = !applyOptions?.initial
+          || (planModeEntry !== undefined && (permissionOnlyPlan || backend.hasAdoptedAgent()));
+        const restoresOwnMode = (selection === null || leavesAgentMode) && restoresOpenedMode
+          && (mappedMode === null || mappedMode === undefined);
+        if (restoresOwnMode && (permissionIntent === null || permissionIntent === 'default')
+          && resolveDefaultOpeningMode(advertisedModes) === undefined) {
+          return {
+            status: 'unsupported',
+            diagnostic: diagnostic('acp_default_mode_restore_unsupported',
+              AGENT_STARTUP_FAILURE_PREVIEWS.acp_permission_intent_unsupported),
+          };
+        }
+        const nextMode = restoresOwnMode ? await readReturnModeId(nextConfiguration) : mappedMode;
         if (typeof nextMode === 'string' && nextMode.trim().length > 0
           && !(defaultCandidates && nextMode === advertisedModes?.currentModeId)) {
           await applyMode(nextMode, nextMode === mappedMode && nextMode === modeDescriptor?.planModeId);
+          if (modeChanged && nextMode !== mappedMode && nextMode === modeDescriptor?.planModeId) recordKeptPlan(nextMode, applyOptions?.saveMode);
         }
       }
       if (modeChanged) changed.push('mode');
-      if (permissionChanged && permissionMapping) {
+      if (permissionChanged && (permissionMapping || !applyOptions?.initial)) {
         changed.push('permissionIntent');
         // A permission change applied in the running session is a policy boundary, as a restart was.
         if (!applyOptions?.initial) providerTurns?.rebaseOnLiveWork();
@@ -2964,7 +3137,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       // Old selections must never overwrite the native policy when opening a retained Session.
       const requestedOptions = changedOptions.filter(([id, value]) => {
         if (value.value === null) return false;
-        if (!isPermissionModeOptionLocked(id, nextConfiguration)) return true;
+        const locksOpeningMode = applyOptions?.initial && requiresOpeningMode
+          && configOptionsState?.some(option => option.id === id && isSessionModeConfigOption(option));
+        if (!locksOpeningMode && !isPermissionModeOptionLocked(id, nextConfiguration)) return true;
         discardOnOpen.push([id, value]);
         return false;
       });
@@ -3124,13 +3299,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     get unavailableSavedModel() {
       return unavailableSavedModel;
     },
-    ...(describeExternalTranscriptSource || providerTurnSource ? {
-      describeExternalTranscriptSource(identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0]) {
-        const journal = observedJournal;
-        const recordedSource = journal && journal.providerSessionId === identity.providerSessionId ? journal.source : undefined;
-        return recordedSource ?? describeExternalTranscriptSource?.(identity, backend.getNegotiatedAgentVersion());
-      },
-    } : {}),
+    ...(describeExternalTranscriptSource || providerTurnSource
+      ? { describeExternalTranscriptSource: readExternalTranscriptSource } : {}),
     get inFlightSteerSupported() {
       return inFlightSteerSupported;
     },
@@ -3263,30 +3433,23 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       };
       const unavailable = readUnavailableDelivery();
       if (unavailable) return unavailable;
-      const attachedRunPermissionMode = dependencies.attachedRunPermissionMode;
-      let permissionIntent = executionRunRequest ? sendOptions?.permissionIntent : undefined;
-      if (attachedRunPermissionMode !== undefined && sendRequest.causalPermissionAuthority !== undefined) {
-        const authority = resolveExecutionRunInputAuthority({
-          permissionMode: attachedRunPermissionMode,
-          causalPermissionAuthority: sendRequest.causalPermissionAuthority,
-        });
-        if (!authority.ok) {
-          return { status: 'rejected', retryable: false, diagnostic: diagnostic(authority.errorCode, authority.error) };
-        }
-        permissionIntent = executionRunPermissionIntentV1(authority.effectiveCallerPermissionMode);
-      }
-      if (permissionIntent !== undefined) {
-        const admittedPermissionIntent = permissionIntent;
+      const permissionIntent = sendOptions?.permissionIntent;
+      const admittedPermissionIntent = permissionIntent === undefined ? undefined
+        : readWorkspacePermissionIntent(currentConfiguration, permissionIntent) ?? permissionIntent;
+      if (admittedPermissionIntent !== undefined) {
         const apply = async (): Promise<AgentSessionConfigurationResult> => {
-          const currentPermissionIntent = currentConfiguration?.permissionIntent.value ?? 'default';
-          const launchPermissionIntent = request.configuration?.permissionIntent.value ?? 'default';
+          const currentPermissionIntent = readWorkspacePermissionIntent(currentConfiguration) ?? 'default';
+          const launchPermissionIntent = readWorkspacePermissionIntent(request.configuration) ?? 'default';
           // Keep the native launch mode when the admitted policy and selected mode have not changed.
           if (admittedPermissionIntent === launchPermissionIntent && admittedPermissionIntent === currentPermissionIntent
             && (currentConfiguration?.mode.value ?? null) === (request.configuration?.mode.value ?? null)) {
             return { status: 'applied', changed: [] };
           }
-          const mappedMode = resolvePermissionMode(permissionMapping?.[admittedPermissionIntent], backend.getSessionModeState());
-          if (typeof mappedMode !== 'string' || mappedMode.trim().length === 0) {
+          const modes = backend.getSessionModeState();
+          const mappedMode = resolvePermissionMode(readPermissionModeSelection(admittedPermissionIntent, currentConfiguration), modes);
+          const nextMode = admittedPermissionIntent === 'default' && mappedMode === null
+            ? resolveDefaultOpeningMode(modes) : mappedMode;
+          if (typeof nextMode !== 'string' || nextMode.trim().length === 0) {
             return { status: 'unsupported', diagnostic: diagnostic('execution_run_permission_intent_unsupported',
               'ACP cannot apply the admitted input permission policy.') };
           }
@@ -3299,7 +3462,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           const update = { ...previous, ...(!permissionSessionModeIds ? { mode: { value: null, updatedAtMs } } : {}),
             permissionIntent: { value: admittedPermissionIntent, updatedAtMs },
           };
-          const result = await applyConfigurationControls(update, previous, { signal: sendOptions?.signal, admittedInputMode: mappedMode });
+          const result = await applyConfigurationControls(update, previous, { signal: sendOptions?.signal, admittedInputMode: nextMode });
           if (result.status === 'applied') currentConfiguration = mergeConfigurationSnapshot(previous, update);
           return result;
         };
@@ -3656,6 +3819,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       configurationRequest: AgentSessionConfigurationUpdate,
       updateOptions?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<AgentSessionConfigurationResult> {
+      // Taken before waiting for earlier updates or the Agent, so a choice made meanwhile is newer.
+      const saveMode = executionRunRequest ? undefined : dependencies.modes.prepareObservation?.();
       const applyUpdate = async (): Promise<AgentSessionConfigurationResult> => {
         if (backend.isDrainingExitedHolder() || disposed || runtimeEnded || dependencies.signal.aborted || !dependencies.isCurrent()) {
           return {
@@ -3689,7 +3854,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const result = await applyConfigurationControls(
           update,
           currentConfiguration,
-          { signal: updateOptions?.signal },
+          { signal: updateOptions?.signal, saveMode },
         );
         if (result.status !== 'applied') return result;
         currentConfiguration = mergeConfigurationSnapshot(currentConfiguration, update);
@@ -3718,6 +3883,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     },
     dispose() {
       disposePromise ??= (async () => {
+        if (settleJournalLaunches('interrupted')) await publishTail;
         disposed = true;
         withdrawChildApprovals();
         accountUsageLifetime?.abort();
@@ -3965,23 +4131,30 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
     // An exited Agent has no live controls to update before its held events drain.
-    const openedModes = backend.getSessionModeState();
-    openedModeId = openedModes?.currentModeId ?? null;
-    const openedPermission = initialConfiguration?.permissionIntent.value;
-    if (planModeEntry && openedModeId === planModeEntry.modeId && openedPermission && readAgentModeId(initialConfiguration) === null
-      && resolvePermissionMode(permissionMapping?.[openedPermission], openedModes) === openedModeId) {
-      // The native open response cannot distinguish an accepted permission mapping from a new workflow entry.
-      // A Plan that was never recorded counts as the permission. Writing stays refused until the person chooses another one.
-      // Classify before the catalog opens, including when a held prompt already owns the native mode.
-      permissionOnlyPlan = true;
-      openedModeId = planModeEntry.restoreFallbackModeId;
+    openedModeId = backend.getReportedModeState()?.currentModeId ?? null;
+    // A reopened conversation reports the mode of its last message, also when the person has left Plan since.
+    if (openedModeId !== null && openedModeId === modeDescriptor?.planModeId) {
+      const chosenMode = initialConfiguration?.mode;
+      if (planModeEntry) {
+        // The native open response cannot distinguish an accepted permission mapping from a new workflow entry.
+        // A Plan that was never recorded counts as a permission's, also when that permission has changed since.
+        // Classify before the catalog opens, including when a held prompt already owns the native mode.
+        if (readAgentModeId(initialConfiguration) === null) permissionOnlyPlan = true;
+      } else if (chosenMode && chosenMode.updatedAtMs > 0 && readAgentModeId(initialConfiguration) === null && !backend.isDrainingExitedHolder()
+        && !resolvePermissionMode(permissionMapping?.[initialConfiguration?.permissionIntent.value ?? 'default'], backend.getSessionModeState())) {
+        // The person left Plan while the conversation was closed, and the permission names no mode of its own.
+        const planModeId = openedModeId;
+        const returnModeId = await readReturnModeId(initialConfiguration);
+        if (returnModeId === null || returnModeId === planModeId) recordKeptPlan(planModeId, saveModeOnOpening);
+        else await backend.setSessionMode(opened.sessionId, returnModeId);
+      }
     }
     const openedModelId = readOpenedModelOption()?.currentValue ?? backend.getSessionModelState()?.currentModelId;
     if (initialConfiguration) initialConfiguration = leaveDefaultModelToAgent(initialConfiguration);
     if (request.kind !== 'create' && !request.providerBinding && !initialConfiguration?.model.value
       && openedModelId && options.definition?.isProviderBindingModel?.(openedModelId) && !backend.isDrainingExitedHolder()) {
       const ownModelId = options.definition.readNewConversationModelId?.(backend.getAgentInitializationMetadata())
-        ?? await backend.readNewSessionModelId();
+        ?? (await backend.readNewSessionStart()).modelId;
       if (!ownModelId) {
         const code = 'agent_own_model_unavailable';
         throw new PluginError({ code, retryable: false, effectAttempted: false,
@@ -3994,7 +4167,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       const result = await applyConfigurationControls(
         initialConfiguration,
         null,
-        { initial: true, signal: dependencies.signal },
+        { initial: true, signal: dependencies.signal, saveMode: saveModeOnOpening },
       );
       if (result.status !== 'applied') {
         const failure = 'diagnostic' in result

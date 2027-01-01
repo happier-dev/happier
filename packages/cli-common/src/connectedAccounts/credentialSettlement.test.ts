@@ -56,13 +56,16 @@ describe('Connected Account credential settlement', () => {
         if (includesApiKey) expect(written?.metadata).toMatchObject({ includesApiKey: true });
         else expect(written?.metadata).not.toHaveProperty('includesApiKey');
     });
-    it.each(['acknowledged', 'reconciled', 'health-conflict', 'health-unknown', 'credential-conflict'] as const)('settles reconnect health before reporting a recovered Account (%s)', async outcome => {
-        const service = { pluginId: 'acme.cloud', localId: 'api' };
+    it.each(['acknowledged', 'reconciled', 'reconciled-oauth-metadata', 'health-conflict', 'health-unknown', 'credential-conflict'] as const)('settles reconnect health before reporting a recovered Account (%s)', async outcome => {
+        const oauth = outcome === 'reconciled-oauth-metadata';
+        const service = oauth ? { pluginId: 'happier.agent.codex', localId: 'openai-codex' }
+            : { pluginId: 'acme.cloud', localId: 'api' };
+        const authenticationModeId = oauth ? 'oauth' : 'api-key';
         const account = { service, accountId: 'selected' };
         const beforeRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         const afterRevision = 'csr_123456789ABCDEFGHJKMNPQRST';
         let credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account,
-            authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: beforeRevision,
+            authenticationModeId, revisionSemantics: 'revisioned', credentialRevision: beforeRevision,
             configurationRevision: null, content: { t: 'plain', v: { v: 1, values: { token: 'old' } } },
             metadata: { displayName: 'Cloud', scopes: [] },
             health: { v: 1, status: 'needs_reauth', reconnectRequired: true, providerErrorCode: 'login_failed' } });
@@ -84,7 +87,7 @@ describe('Connected Account credential settlement', () => {
                 });
                 credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...credential,
                     credentialRevision: afterRevision, content: mutation.content, metadata: mutation.metadata });
-                if (outcome === 'reconciled') throw new Error('credential_ack_lost');
+                if (outcome === 'reconciled' || oauth) throw new Error('credential_ack_lost');
                 return { success: true as const, credentialRevision: afterRevision, configurationRevision: null };
             },
             mutateCredentialHealth: async (patch: ReturnType<typeof QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse>) => {
@@ -102,10 +105,13 @@ describe('Connected Account credential settlement', () => {
             onSettled: async () => { expect(credential.health?.status).toBe('connected'); published = true; },
         };
         const owner = createConnectedAccountCredentialSettlement(persistence);
-        const settlement = owner.settle({ intent: 'reconnect', service, accountId: account.accountId, authenticationModeId: 'api-key',
+        const settlement = owner.settle({ intent: 'reconnect', service, accountId: account.accountId, authenticationModeId,
             expectedCredentialRevision: beforeRevision, expectedCredentialConfigurationRevision: null, expectedConfigurationRevision: 'unconfigured',
             sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'archive' },
-            stagedCredentials: { token: 'verified-new' }, displayName: 'Cloud', scopes: [] });
+            ...(oauth ? { credentialKind: 'oauth', providerIdentity: { accountId: 'provider-account' },
+                stagedCredentials: { accessToken: 'new-access', refreshToken: 'new-refresh', providerAccountId: '' } }
+                : { stagedCredentials: { token: 'verified-new' } }),
+            displayName: 'Cloud', scopes: [] });
         if (outcome === 'health-unknown') {
             await expect(settlement).rejects.toThrow('health_ack_lost');
             expect(healthPatches).toHaveLength(1);

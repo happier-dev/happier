@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { BoardReportSnapshotV1Schema } from './reportSnapshotV1.js';
@@ -34,14 +35,14 @@ export const ReportSnapshotRenderedAttachmentV1Schema = lazyZodSchema(() => z.st
 }));
 export type ReportSnapshotRenderedAttachmentV1 = z.infer<typeof ReportSnapshotRenderedAttachmentV1Schema>;
 
-export const ReportSnapshotRenderResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReportSnapshotRenderResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   html: z.string(),
   attachments: z.array(ReportSnapshotRenderedAttachmentV1Schema),
-}));
+})));
 export type ReportSnapshotRenderResponseV1 = z.infer<typeof ReportSnapshotRenderResponseV1Schema>;
 
 /** The server preserves a typed refusal when an E2EE snapshot was not disclosed for one-time rendering. */
-export const ReportSnapshotRenderUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReportSnapshotRenderUnavailableV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.enum(['report_render_disclosure_required', 'report_snapshot_unavailable']),
-}));
+})));
 export type ReportSnapshotRenderUnavailableV1 = z.infer<typeof ReportSnapshotRenderUnavailableV1Schema>;

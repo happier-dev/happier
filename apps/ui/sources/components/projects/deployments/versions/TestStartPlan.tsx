@@ -4,6 +4,10 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -13,9 +17,9 @@ import type { CountedStartFilterRefusal, DeploymentVersionChoiceView } from './d
 import { SentenceLine, SentenceMenu } from './SentenceMenu';
 import { StartLine } from './StartLine';
 import { daysWords, TestLength, weeksWords } from './TestLength';
-import { LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
+import { limitOfEvent, LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { versionLetter, versionName } from './versionWords';
+import { testGroupWords, versionLetter, versionName } from './versionWords';
 
 const WITHIN_DAYS = [1, 3, 7, 14, 30];
 const PARTS = [100, 50, 25, 10];
@@ -34,7 +38,7 @@ export type TestStartFilterRecovery = Readonly<{
 }>;
 
 /** What the test looks for, how long it takes, and one line for everything already decided. */
-export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, disabled, notes, filterRecovery, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
+export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, choices, shares, taken, traffic, estimate, dates, nowMs, today, disabled, notes, filterRecovery, lengthAsked = 0, onChange, onEven, onFewNew, onTake, onAddEvent }: Readonly<{
     plan: TestPlan;
     numbers: TestStartNumbers;
     /** All versions; `taken` are those left out before the start. */
@@ -45,9 +49,13 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     estimate: TestEstimate | null;
     dates: TestDates | null;
     nowMs: number;
+    /** What comes back after this test, as people know it. */
+    today: string;
     disabled: boolean;
     notes: readonly VersionNote[];
     filterRecovery?: TestStartFilterRecovery;
+    /** Grows with each press beside Start that leads to how long the test runs. */
+    lengthAsked?: number;
     onChange: (plan: TestPlan) => void;
     onEven: () => void;
     onFewNew: () => void;
@@ -55,6 +63,14 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     onAddEvent?: () => void;
 }>) {
     const [open, setOpen] = React.useState<Line | null>(null);
+    const lengthRef = React.useRef<View>(null);
+    const scrollSource = usePopoverScrollSourceRef();
+    const reducedMotion = useReducedMotionPreference();
+    const showLength = useEventCallback(() => {
+        setOpen('length');
+        revealInScrollSource(lengthRef.current, scrollSource, { reducedMotion });
+    });
+    React.useEffect(() => { if (lengthAsked > 0) showLength(); }, [lengthAsked, showLength]);
     const line = (id: Line) => ({ testID: `visitor-start.${id}`, open: open === id, onOpenChange: (next: boolean) => setOpen(next ? id : null) });
     const event = numbers.events.find((candidate) => candidate.name === plan.goal.event);
     const setGoal = (goal: Partial<TestPlan['goal']>) => onChange({ ...plan, goal: { ...plan.goal, ...goal } });
@@ -64,8 +80,10 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     const inTest = choices.filter((choice) => !taken.has(choice.id));
     const labelOf = (choice: DeploymentVersionChoiceView) => choice.original ? t('visitorVersions.today') : [versionLetter(choices.indexOf(choice)), versionName(choice)].filter(Boolean).join('. ');
     const even = Math.max(...shares) - Math.min(...shares) <= 1;
-    const group = numbers.groups.find((candidate) => candidate.id === plan.groupId);
-    const who = [group?.name ?? t('visitorVersions.everybody'), plan.participation < 100 ? t('visitorVersions.ofHundred', { count: plan.participation }) : null,
+    const group = plan.groupIds?.length
+        ? testGroupWords(plan.groupIds, numbers.groups)
+        : t('visitorVersions.everybody');
+    const who = [group, plan.participation < 100 ? t('visitorVersions.ofHundred', { count: plan.participation }) : null,
         t(even ? 'visitorVersions.spreadEven' : 'visitorVersions.spreadUneven')].filter(Boolean).join(', ');
     const nearer = [...numbers.events].sort((a, b) => b.perWeek - a.perWeek).find((candidate) => candidate.name !== plan.goal.event && candidate.perWeek > (event?.perWeek ?? 0) * 1.5);
     const shorter = [
@@ -76,7 +94,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     const unsure = estimate ? plan.limits.filter((limit) => (estimate.surest[limit.id] ?? 0) > limit.allowed) : [];
     const known: VersionNote[] = [
         ...notes,
-        { id: 'sees', icon: 'check-circle', text: t('visitorVersions.knowEnd') },
+        { id: 'sees', icon: 'check-circle', text: t('visitorVersions.knowEnd', { version: today }) },
         { id: 'message', icon: 'bell', text: t(plan.decides === 'person' ? 'visitorVersions.knowMessage' : 'visitorVersions.knowNumbers') },
         { id: 'robots', icon: 'robot', text: t('visitorVersions.knowRobots') },
         { id: 'own', icon: 'users', text: t('visitorVersions.knowOwn') },
@@ -107,12 +125,12 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                 <RoundButton testID="visitor-start.filter.all" size="small" title={t('visitorVersions.filterCountAll')} disabled={disabled} onPress={filterRecovery.prepareWithoutFilter} />
                 <RoundButton testID="visitor-start.filter.byHand" size="small" display="secondary" title={t('visitorVersions.filterByHand')} disabled={disabled} onPress={filterRecovery.prepareByHand} />
             </VersionEffectLine> : null}
-            <TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} />
+            <View ref={lengthRef} collapsable={false}><TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} /></View>
             <View>
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
-                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group?.name ?? t('visitorVersions.everybody')} selectedId={plan.groupId ?? ''}
-                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupId: id || null })} />,
+                        who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group} selectedId={plan.groupIds?.length === 1 ? plan.groupIds[0] : plan.groupIds?.length ? undefined : ''}
+                            items={[{ id: '', title: t('visitorVersions.everybody') }, ...numbers.groups.map(({ id, name }) => ({ id, title: name }))]} onSelect={(id) => onChange({ ...plan, groupIds: id ? [id] : undefined })} />,
                         part: <SentenceMenu size="body" testID="visitor-start.part" label={t('visitorVersions.lineWho')} value={plan.participation === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: plan.participation })} selectedId={String(plan.participation)}
                             items={PARTS.map((part) => ({ id: String(part), title: part === 100 ? t('visitorVersions.allOfThem') : t('visitorVersions.ofHundred', { count: part }) }))} onSelect={(id) => onChange({ ...plan, participation: Number(id) })} />,
                     }} />
@@ -150,13 +168,13 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                             items={numbers.events.filter((candidate) => candidate.name !== plan.goal.event && !plan.limits.some((limit) => limit.id === `event:${candidate.name}`)).map((candidate) => ({ id: candidate.name, title: candidate.title }))}
                             onSelect={(id) => {
                                 const added = numbers.events.find((candidate) => candidate.name === id);
-                                if (added) onChange({ ...plan, limits: [...plan.limits, { id: `event:${id}`, title: added.title, kind: 'event', event: id, allowed: 1 }] });
+                                if (added) onChange({ ...plan, limits: [...plan.limits, limitOfEvent(added)] });
                             }} />
                     </View>
                 </StartLine>
                 <StartLine {...line('end')} title={t('visitorVersions.lineEnd')} value={t(plan.decides === 'person' ? 'visitorVersions.youChoose' : 'visitorVersions.byResults')}>
                     <SelectionTiles<'person' | 'numbers'> testIdPrefix="visitor-start.decides" density="compact" minimumTileWidth={220} value={plan.decides} onChange={(next) => { if (next) onChange({ ...plan, decides: next }); }}
-                        options={[{ id: 'person', title: t('visitorVersions.youChoose'), subtitle: t('visitorVersions.youChooseBody') }, { id: 'numbers', title: t('visitorVersions.byResults'), subtitle: t('visitorVersions.byResultsBody') }]} />
+                        options={[{ id: 'person', title: t('visitorVersions.youChoose'), subtitle: t('visitorVersions.youChooseBody', { version: today }) }, { id: 'numbers', title: t('visitorVersions.byResults'), subtitle: t('visitorVersions.byResultsBody', { version: today }) }]} />
                 </StartLine>
                 <StartLine {...line('know')} title={t('visitorVersions.lineKnow')} value={t('visitorVersions.deviceShort')} last>
                     <VersionNotes notes={known} />
@@ -172,8 +190,9 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     );
 });
 
-/** What stands beside Start. */
-export function startNote(dates: TestDates | null): Readonly<{ text: string; long: boolean }> {
+/** What stands beside Start. Without a length there is no result date, and Start waits for one. */
+export function startNote(dates: TestDates | null, needsLength: boolean): Readonly<{ text: string; long: boolean }> {
+    if (needsLength) return { text: t('visitorVersions.lengthFirst'), long: false };
     if (!dates) return { text: t('visitorVersions.stopNote'), long: false };
     const weeks = Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * 86_400_000));
     return weeks > LONG_TEST_WEEKS ? { text: t('visitorVersions.lengthLong', { time: weeksWords(weeks) }), long: true } : { text: t('visitorVersions.stopNote'), long: false };

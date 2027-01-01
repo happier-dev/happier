@@ -25,7 +25,9 @@ function readRunCreationMethods(): Promise<readonly string[]> {
     }),
   );
 }
-const restartAdmissionActionSchema = z.enum(['restart_hold', 'restart_prepare', 'restart_hold_at_boundary', 'restart_prepare_at_boundary']);
+const restartAdmissionActionSchema = z.enum([
+  'restart_hold', 'restart_prepare', 'restart_hold_at_boundary', 'restart_hold_for_account_choice', 'restart_prepare_at_boundary',
+]);
 const restartAdmissionRequestSchema = z.strictObject({
   action: restartAdmissionActionSchema,
   ...SessionRunnerRestartAdmissionIdentitySchema.shape,
@@ -122,12 +124,12 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
     preparing.revalidate = revalidate;
     try {
       const rpc = readRpc();
-      const methods = [...await readRunCreationMethods(), EXECUTION_RUN_PENDING_INPUT_ADMISSION, SESSION_PENDING_INPUT_ADMISSION];
+      const runMethods = [...await readRunCreationMethods(), EXECUTION_RUN_PENDING_INPUT_ADMISSION];
+      const methods = [...runMethods, SESSION_PENDING_INPUT_ADMISSION];
       if (holdSignal.aborted || held !== preparing) return { status: 'unavailable' as const };
-      const closeAdmission = () => {
+      const closeAdmission = (methods: readonly string[]) => {
         const pause = new AbortController();
         const pauseSignal = AbortSignal.any([holdSignal, pause.signal]);
-        preparing.signal = pauseSignal;
         const released = Promise.withResolvers<void>();
         const revalidatePause = (callerSignal: AbortSignal) =>
           revalidate(AbortSignal.any([callerSignal, pauseSignal]));
@@ -139,22 +141,35 @@ export function createSessionRunnerRestartAdmission(readRpc: () => RpcHandlerMan
             await waitForPreparation(released.promise, callerSignal);
           },
         });
-        release = () => {
+        return { signal: pauseSignal, release: () => {
           pause.abort();
           open();
           released.resolve();
-        };
+        } };
       };
-      closeAdmission();
+      const accountChoice = request.action === 'restart_hold_for_account_choice';
+      const holdAtBoundary = accountChoice || request.action === 'restart_hold_at_boundary';
+      const sessionAdmission = accountChoice ? closeAdmission([SESSION_PENDING_INPUT_ADMISSION]) : undefined;
+      const closeAtBoundary = () => {
+        const admission = closeAdmission(sessionAdmission ? runMethods : methods);
+        preparing.signal = sessionAdmission?.signal ?? admission.signal;
+        release = () => {
+          admission.release();
+          sessionAdmission?.release();
+        };
+        return admission.release;
+      };
+      const releaseWhileAnswering = closeAtBoundary();
       await rpc.waitForIdle(holdSignal, methods);
       holdSignal.throwIfAborted();
-      const holdAtBoundary = request.action === 'restart_hold_at_boundary';
-      // Take admission in the boundary notification itself, before the next
-      // queue pass can claim a message. The same daemon request still owns it.
-      const foregroundBoundary = options.observeForegroundInputBoundary?.(holdSignal, holdAtBoundary ? closeAdmission : undefined);
+      // Close admission in the boundary notification before the next queue pass.
+      const foregroundBoundary = options.observeForegroundInputBoundary?.(
+        holdSignal, holdAtBoundary ? closeAtBoundary : undefined,
+      );
       if (foregroundBoundary) {
-        // A read started by paused work no longer owns this attempt once admission reopens.
-        release();
+        // The active answer can start Runs and give them input. Only an explicit
+        // account choice also holds Session messages during that answer.
+        releaseWhileAnswering();
         if (holdAtBoundary) {
           preparing.boundaryReady = foregroundBoundary.then(async (settled): Promise<'ready' | 'released'> => {
             if (!settled || holdSignal.aborted) return 'released';
@@ -204,6 +219,8 @@ export async function prepareSessionRunnerRestartAdmission(params: Readonly<{
   boundarySignal?: AbortSignal;
   /** A deferred switch keeps the same attempt, and acknowledges the old turn while it can still run. */
   acknowledgeForegroundWait?: () => void;
+  /** A person's choice keeps unhanded Session messages for the chosen account. */
+  accountChoice?: boolean;
   onHold?: (attempt: SessionRunnerRestartAdmissionAttempt) => void;
   callRpc: (request: RestartAdmissionRequest, signal?: AbortSignal) => Promise<unknown>;
 }>): Promise<SessionRunnerRestartAdmissionRelease | null> {
@@ -234,8 +251,9 @@ export async function prepareSessionRunnerRestartAdmission(params: Readonly<{
     return response;
   };
   const acknowledgeForegroundWait = params.acknowledgeForegroundWait;
-  const hold = params.callRpc({ ...request, action: acknowledgeForegroundWait ? 'restart_hold_at_boundary' : 'restart_hold' }, signal)
-    .then(parseResponse);
+  const holdAction = !acknowledgeForegroundWait ? 'restart_hold'
+    : params.accountChoice ? 'restart_hold_for_account_choice' : 'restart_hold_at_boundary';
+  const hold = params.callRpc({ ...request, action: holdAction }, signal).then(parseResponse);
   // Losing the hold's observation also revokes readiness before the daemon signals.
   const finishHold = () => {
     lifetime.abort();
@@ -289,7 +307,7 @@ const groupEnforceSchema = z.object({
   action: z.literal('enforce'),
   serviceId: z.string().check(z.trim(), z.minLength(1)),
   groupId: z.string().check(z.trim(), z.minLength(1)),
-  reason: z.optional(z.enum(['group_unavailable', 'generation_pending'])),
+  reason: z.optional(z.enum(['group_unavailable', 'group_missing', 'generation_pending'])),
   epochId: z.optional(z.string().check(z.trim(), z.minLength(1))),
 });
 const admissionRequestSchema = z.union([
@@ -355,7 +373,7 @@ export function registerSessionProviderInputAdmissionRpc<Mode, Message>(params: 
             }
           : {
               kind: 'action_required' as const,
-              reason: 'group_unavailable' as const,
+              reason: request.reason ?? 'group_unavailable',
               serviceId: request.serviceId,
               groupId: request.groupId,
             };

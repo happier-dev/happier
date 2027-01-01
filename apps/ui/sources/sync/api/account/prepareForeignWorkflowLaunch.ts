@@ -1,6 +1,6 @@
 import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createWorkflowOwnAgentPresetCheckV1, prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1, refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readKeptSavedSecretRevisionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -27,7 +27,17 @@ export async function readForeignRunLaunchProfile(account: LazyActionAccountCont
         }
     }, crew);
     return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile,
-        version, missing: reason === 'profile-not-found' || reason === 'disabled' };
+        version, reason, missing: reason === 'profile-not-found' || reason === 'disabled' };
+}
+
+export function createForeignWorkflowOwnAgentPresetCheck(
+    starts: Parameters<typeof createWorkflowOwnAgentPresetCheckV1>[0],
+    profiles: ReadonlyMap<string, ReturnType<typeof readForeignRunLaunchProfile>>,
+) {
+    return createWorkflowOwnAgentPresetCheckV1(starts, async id => {
+        const resolved = await profiles.get(id);
+        return resolved?.profile.ok ? resolved.profile : undefined;
+    });
 }
 
 export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
@@ -36,16 +46,16 @@ export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
     renewal?: {
         readSecretRevisions: () => Promise<ReadonlyMap<string, number> | null>;
         onUnavailable: (version: string | null, secretVersions?: ReadonlyMap<string, number | null>) => void;
-    }, crew?: Readonly<{ roleId?: string }>) {
+    }, crew?: Readonly<{ roleId?: string }>, allowMissingProfile = false) {
     const { profileId } = input;
     const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal, crew) : undefined;
     if (profileId && read) cache?.set(profileId, read);
     const resolved = await read;
-    const profile = resolved?.profile;
-    if (profile?.ok === false) {
-        if (resolved && (resolved.missing || resolved.version !== null)) renewal?.onUnavailable(resolved.version);
-        return profile;
+    if (resolved?.profile.ok === false && !(allowMissingProfile && resolved.reason === 'profile-not-found')) {
+        if (resolved.missing || resolved.version !== null) renewal?.onUnavailable(resolved.version);
+        return resolved.profile;
     }
+    const profile = resolved?.profile.ok ? resolved.profile : undefined;
     const secretVersions = new Map<string, number>();
     const prepared = await prepareRestrictedRunStartEnvironmentV1(input, profile, async ({ ref, revision }) => {
         const opened = await readSavedSecretContentsInContext(account, [ref], signal,

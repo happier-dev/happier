@@ -571,6 +571,18 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             expect(requests.slice(1)).toEqual(['userBrowser', 'managed'].map(engineOverride => expect.objectContaining({
                 command: expect.objectContaining({ kind: 'openView', ...view, engineOverride, currentUrl: target.url }),
             })));
+            const managedView = screen.findByType(BrowserShell).props.state.viewsById[viewId];
+            await choose('managed');
+            await flushHookEffects();
+            expect(requests, 'Choosing the live Managed page must preserve its tab').toHaveLength(3);
+            expect(screen.findByType(BrowserShell).props.state.viewsById[viewId]).toEqual(managedView);
+
+            await act(async () => { await control.applyDaemonEvents?.([
+                { kind: 'adapterUnavailable', eventId: 'launchpad-managed-ended', ...view,
+                    adapterKind: 'chromiumSidecar', reasonCode: 'target_unavailable', occurredAt: 1_004 },
+            ]); });
+            await choose('managed');
+            await vi.waitFor(() => expect(requests).toHaveLength(4));
         }
         await screen.unmount();
     });

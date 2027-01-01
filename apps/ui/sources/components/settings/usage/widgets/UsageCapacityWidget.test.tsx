@@ -1472,7 +1472,7 @@ it('gathers a full Home calendar into one lane per service and lights the next r
     </InjectedAuthProvider>);
   };
   const screen = await render([2, 1, 4, 9]);
-  const timeline = screen.findByType(IntervalTimeline).props;
+  const timeline = screen.findByType(IntervalTimeline).props as React.ComponentProps<typeof IntervalTimeline>;
   // One lane, counted; what lies past the week is said at its end and stays among the exact values.
   expect(new Set(timeline.intervals.map(interval => interval.lane)).size).toBe(1);
   expect(timeline.intervals).toHaveLength(4);
@@ -1485,7 +1485,7 @@ it('gathers a full Home calendar into one lane per service and lights the next r
   await screen.unmount();
   // Three plans keep a lane each.
   const few = await render([2, 1, 9]);
-  expect(new Set(few.findByType(IntervalTimeline).props.intervals.map(interval => interval.lane)).size).toBe(3);
+  expect(new Set((few.findByType(IntervalTimeline).props as React.ComponentProps<typeof IntervalTimeline>).intervals.map(interval => interval.lane)).size).toBe(3);
 });
 
 it('lists the resets after the one its summary leads with when the card has no room for lanes', async () => {

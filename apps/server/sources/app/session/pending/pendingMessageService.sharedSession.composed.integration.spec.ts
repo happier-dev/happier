@@ -1,5 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -12,7 +17,7 @@ import { registerMachineOperationCapabilitiesHandler } from '@/app/api/socket/ma
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Server as SocketIOServer } from "socket.io";
@@ -36,7 +41,7 @@ import {
     type SessionMessageAcceptedDeliveryContentV1,
     type SessionMessageProvenanceV1,
     ManagedWakeTargetV1Schema,
-    ManagedResourceV1Schema, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
+    ManagedResourceV1Schema, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
 } from "@happier-dev/protocol";
 
 import { db, getActivePrismaRuntime } from "@/storage/db";
@@ -706,6 +711,63 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    it.each([
+        { spawnErrorCode: 'UNEXPECTED', runtimeReason: 'rpc_failed', keepsOriginalQueued: true },
+        { spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'workspace_access_denied', keepsOriginalQueued: false },
+    ] as const)('drains waiting input and the next send after a failed start and reopen ($runtimeReason)', async ({
+        spawnErrorCode, runtimeReason, keepsOriginalQueued,
+    }) => {
+        const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
+        const waitingIds = ['offline-one', 'offline-two'];
+        const resumeId = 'when-computer-returns';
+        const laterId = 'after-reopen';
+        const send = async (localId: string, resumeWhenAvailable: boolean) => {
+            await expect(enqueuePendingMessageByAuthenticatedMachine({
+                accountId: owner.id, sourceMachineId: controller.id, targetMachineId: guest.id,
+                sessionId: session.id, localId, content: { t: 'encrypted', c: localId },
+                requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable,
+            })).resolves.toMatchObject({ status: 'accepted' });
+        };
+        for (const localId of waitingIds) await send(localId, false);
+        await send(resumeId, true);
+        const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const activation = mapPendingActivationAuthorization(waiting);
+        expect(activation).toMatchObject({ status: 'waiting', requestId: resumeId });
+        if (activation?.status !== 'waiting') throw new Error('Pending input did not request a start');
+        await db.managedMachine.update({ where: { id: managed.id }, data: {
+            observation: { observedAt: Date.now(), availability: 'present', power: 'running' },
+        } });
+        const details = encodeURIComponent(JSON.stringify({ reason: 'spawn-rejected', spawnErrorCode, runtimeReason }));
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const result = await app.inject({ method: 'POST',
+                url: `/v2/sessions/${session.id}/pending/activation/fail?failureDetails=${details}`,
+                headers: { 'x-test-user-id': owner.id },
+                payload: { requestId: resumeId, requestedAt: activation.requestedAt, failureCode: 'runtime_start_failed' } });
+            expect(result.json()).toEqual({ ok: true, didFail: true });
+        });
+
+        const binding = { accountId: owner.id, machineId: guest.id, sessionId: session.id };
+        const resumed = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (resumed.status !== 'registered') throw new Error('Expected the reopened Session publisher');
+        const consumer = { actorUserId: owner.id, sessionId: session.id,
+            publisherAuthority: { ...binding, committedFence: resumed.committedFence } };
+        await send(laterId, false);
+        const expected = [...waitingIds, ...(keepsOriginalQueued ? [resumeId] : []), laterId];
+        for (const localId of expected) {
+            await expect(materializeNextPendingMessage({ ...consumer, deliveryState: 'provider', foregroundState: 'ready' }))
+                .resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            await expect(resolveAcceptedPendingDelivery({ ...consumer, localId }))
+                .resolves.toMatchObject({ ok: true, didResolve: true });
+        }
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id, localId: { in: [...waitingIds, resumeId, laterId] } },
+            orderBy: { seq: 'asc' }, select: { localId: true } })).toEqual(expected.map(localId => ({ localId })));
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({
+            ok: true, pending: keepsOriginalQueued ? [] : [{ localId: resumeId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'runtime_config_blocked' }],
+        });
+    });
+
     it('delivers the blocked input once and before later input after the owner explicitly retries it', async () => {
         const { owner, session, controller, guest, managed } = await createManagedPendingFixture();
         const localId = 'input-from-rejected-start';
@@ -936,9 +998,9 @@ describe("pendingMessageService (shared sessions)", () => {
         const owner = await createAccount("managed-input-owner");
         const session = await createSession(owner.id);
         const homeId = await getOrCreateServerIdentityId();
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-            metadata: "{}", installationId: "input-controller-installation", installationPublicKey: Buffer.from(controllerKeys.publicKey) } });
+            metadata: "{}", installationId: "input-controller-installation", installationMlDsa65PublicKey: Buffer.from(controllerKeys.publicKey) } });
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}", installationId: 'input-target-installation',
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
@@ -1796,6 +1858,39 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await read()).toMatchObject({ ok: true, answer: { localId: first } });
     });
 
+    it("withdraws an unclaimed kept answer without delivering it on resume", async () => {
+        const owner = await createAccount("withdraw-kept-answer");
+        const session = await createSession(owner.id);
+        const publisher = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id, installationId: randomUUID() });
+        const target = readStoredSessionMachineBinding(await db.session.findUniqueOrThrow({ where: { id: session.id },
+            select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true } }));
+        const kept = randomUUID().replaceAll("-", "");
+        const claimed = randomUUID().replaceAll("-", "");
+        for (const [position, localId] of [kept, claimed].entries()) {
+            await db.sessionPendingMessage.create({ data: {
+                sessionId: session.id, localId, authorAccountId: owner.id, position,
+                requestedAction: { v: 3, kind: "respond_to_agent" }, content: { t: "encrypted", c: "native-answer-cipher" },
+                inputAdmissionReceipt: { v: 1, kind: "native_answer", method: "session.user_action.answer", target,
+                    authorization: { kind: "session.permission.respond", sessionId: session.id,
+                        actor: { kind: "accountUser", accountId: owner.id, relationship: "owner" } } },
+                ...(localId === claimed ? { deliveryState: "delivering" } : {}),
+            } });
+        }
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const withdraw = (localId: string) => app.inject({ method: "POST",
+                url: `/v2/sessions/${session.id}/pending/${localId}/withdraw`,
+                headers: { "x-test-user-id": owner.id }, payload: {} });
+            const withdrawn = await withdraw(kept);
+            expect(withdrawn.statusCode).toBe(200);
+            expect(withdrawn.json()).toMatchObject({ ok: true, outcome: "removed" });
+            expect((await withdraw(claimed)).json()).toMatchObject({ ok: true, outcome: "delivery_unknown" });
+        });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id, includeNativeAnswers: true, includeDiscarded: true }))
+            .toMatchObject({ ok: true, pending: [{ localId: claimed }] });
+        expect(await inTx(tx => readPendingNativeAnswerForPublisherInTx(tx, { authority: publisher, waitingLocalIds: [claimed] })))
+            .toEqual({ ok: true, answer: null });
+    });
+
     it("keeps the typed cause of a refused answer for the person who gave it", async () => {
         const owner = await createAccount("refused-answer");
         const session = await createSession(owner.id);
@@ -1970,6 +2065,62 @@ describe("pendingMessageService (shared sessions)", () => {
         await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
         expect.soft(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "run-b" } } })).toMatchObject({ deliveryState: "blocked", deliveryBlockedReason: "delivery_outcome_uncertain" });
         expect(await inTx((tx) => reconcileSessionPendingQueueStateInTx(tx, session.id))).toMatchObject({ pendingCount: 2, pendingBlockedCount: 0 });
+    });
+
+    it.each([
+        { phase: 'queued', before: 0, after: 1 },
+        { phase: 'claimed before handoff', before: 0, after: 0 },
+        { phase: 'claimed and acted on without settlement', before: 1, after: 1 },
+    ])('fences a Run input across abrupt publisher replacement when $phase', async ({ phase, before, after }) => {
+        await getOrCreateServerIdentityId();
+        const owner = await createAccount('run-replacement-owner');
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await db.machine.update({ where: { id: publisherAuthority.machineId }, data: {
+            installationId: `install-${publisherAuthority.machineId}`,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const localId = 'returned-answer';
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: 'run-a' };
+        const claim = { ...target, publisherAuthority, expectedSidechainId: 'run-sidechain' };
+        expect(await enqueuePendingMessage({ ...target, localId, ciphertext: 'answer', messageRole: 'user',
+            targetMachineId: publisherAuthority.machineId })).toMatchObject({ ok: true, didWrite: true });
+
+        const root = await mkdtemp(join(tmpdir(), 'happier-run-publisher-replacement-'));
+        try {
+            const journal = join(root, 'agent-received');
+            await appendFile(journal, '');
+            const received = async () => (await readFile(journal, 'utf8')).split('\n').filter(Boolean);
+            if (phase !== 'queued') {
+                const materialized = await materializeNextPendingMessage(claim);
+                expect(materialized).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                if (before) await appendFile(journal, `${localId}\n`);
+            }
+            expect(await received()).toHaveLength(before);
+
+            // Same computer, new publisher socket. The old runner left no undispatched custody or acceptance report.
+            const replacement = await publisherAuthority.presence.registerPublisher({ socket: {}, binding: publisherAuthority,
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+            expect(replacement.status).toBe('registered');
+            if (replacement.status !== 'registered') throw new Error('Expected the new publisher');
+            const newClaim = { ...claim, publisherAuthority: { ...publisherAuthority, committedFence: replacement.committedFence } };
+            const materialized = await materializeNextPendingMessage(newClaim);
+            if (phase === 'queued') {
+                expect(materialized).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                await appendFile(journal, `${localId}\n`);
+                expect(await resolveAcceptedPendingDelivery({ ...newClaim, localId })).toMatchObject({ ok: true, didResolve: true });
+            } else {
+                expect(materialized).toMatchObject({ ok: true, didMaterialize: false });
+                expect(await listPendingMessages(target)).toMatchObject({ ok: true, pending: [
+                    { localId, deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } },
+                ] });
+            }
+            expect(await materializeNextPendingMessage(newClaim)).toMatchObject({ ok: true, didMaterialize: false });
+            expect(await received()).toEqual(Array<string>(after).fill(localId));
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it("refuses accepted main settlement against an existing sidechain anchor", async () => {
@@ -2691,7 +2842,7 @@ describe("pendingMessageService (shared sessions)", () => {
             select: { authorAccountId: true, inputAdmissionReceipt: true },
         })).resolves.toEqual({
             authorAccountId: null,
-            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", admittedTarget: {
+            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", collectionAccountId: owner.id, admittedTarget: {
                 homeId: await getOrCreateServerIdentityId(), accountId: owner.id,
                 sessionId: session.id, machineId: targetMachineId, installationId: `install-${targetMachineId}`,
             } },
@@ -2809,7 +2960,7 @@ describe("pendingMessageService (shared sessions)", () => {
             .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code } });
     });
 
-    it('returns a Run claim for preparation and leaves a later claim and withdrawal to their owners', async () => {
+    it.each(['foreground', 'run'] as const)('returns a %s claim for preparation and leaves a later claim and withdrawal to their owners', async recipient => {
         const owner = await createAccount('run-preparation-owner');
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({
@@ -2819,9 +2970,11 @@ describe("pendingMessageService (shared sessions)", () => {
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
             operationProtocolCapabilitiesRevision: 2,
         } });
-        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: 'run-a' };
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: recipient === 'run' ? 'run-a' : null };
         const localId = 'preparing';
-        const claim = () => materializeNextPendingMessage({ ...target, publisherAuthority, expectedSidechainId: 'sidechain-a' });
+        const claim = () => materializeNextPendingMessage({ ...target, publisherAuthority,
+            ...(recipient === 'run' ? { expectedSidechainId: 'sidechain-a' } : {}),
+        });
         const withdraw = () => deletePendingMessage({ ...target, localId, withdraw: true });
         await expect(enqueuePendingMessage({
             ...target, localId, targetMachineId: publisherAuthority.machineId, content: { t: 'encrypted', c: 'attachment-input' },
@@ -2833,6 +2986,11 @@ describe("pendingMessageService (shared sessions)", () => {
             ...target, localId, publisherAuthority, reason: 'preparation_pending', claimUpdatedAt: updatedAt.getTime(),
         });
         expect(await withdraw()).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
+        if (recipient === 'foreground') {
+            expect(await blockPendingDelivery({ ...target, localId, reason: 'preparation_pending',
+                claimUpdatedAt: first.message.updatedAt.getTime(),
+            })).toMatchObject({ ok: false });
+        }
         expect(await returnClaim(first.message.updatedAt)).toMatchObject({ ok: true, didUpdate: true });
         const second = await claim();
         if (!second.ok || !second.didMaterialize) throw new Error('Expected the message to be claimed again');
@@ -5472,7 +5630,7 @@ describe("pendingMessageService (shared sessions)", () => {
             where: { sessionId_localId: { sessionId: session.id, localId: acceptedLocalId } },
             select: { inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
         })).resolves.toEqual({
-            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", admittedTarget: {
+            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", collectionAccountId: owner.id, admittedTarget: {
                 homeId: await getOrCreateServerIdentityId(), accountId: owner.id,
                 sessionId: session.id, machineId: publisher.machineId, installationId: `install-${publisher.machineId}`,
             } },
@@ -6125,7 +6283,15 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
-    it("keeps the original reply waiting when automatic quota recovery releases its refused input", async () => {
+    it.each([
+        { recovery: "quota", issue: { source: "usage_limit", code: "insufficient_quota" } },
+        { recovery: "credential", issue: { source: "agent_session_error", code: "claude_send_rejected",
+            failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 } } },
+        { recovery: "sign-in after terminal recovery", terminalReconnect: true,
+            issue: { source: "agent_session_error", code: "claude_send_rejected",
+                failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 } } },
+    ] as const)("keeps the original reply waiting when $recovery releases its refused input", async (scenario) => {
+        const { issue } = scenario;
         const owner = await createAccount("pending-quota-release-reply");
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
@@ -6138,7 +6304,8 @@ describe("pendingMessageService (shared sessions)", () => {
         const actorWithPublisher = { ...actor, publisherAuthority };
         const claim = () => materializeNextPendingMessage(actorWithPublisher);
 
-        expect(await enqueuePendingMessage({ ...actor, localId, content, requestedAction, reply })).toMatchObject({ ok: true });
+        const submittedAction = issue.source === "usage_limit" ? requestedAction : { v: 1, kind: "send_now" } as const;
+        expect(await enqueuePendingMessage({ ...actor, localId, content, requestedAction: submittedAction, reply })).toMatchObject({ ok: true });
         await withAuthenticatedTestApp(app => {
             registerSessionMessageRoutes(app);
             sessionPendingRoutes(app);
@@ -6158,9 +6325,17 @@ describe("pendingMessageService (shared sessions)", () => {
             });
             expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
             await expect(blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: {
-                v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "insufficient_quota", occurredAt,
+                v: 1, scope: "primary_session", status: "failed", occurredAt, ...issue,
             } })).resolves.toMatchObject({ ok: true, didUpdate: true });
-            const refused = { kind: "failed", runtimeIssueV1: { code: "insufficient_quota", occurredAt } };
+            const code = "terminalReconnect" in scenario
+                ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired : issue.code;
+            if ("terminalReconnect" in scenario) {
+                await expect(blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: {
+                    v: 1, scope: "primary_session", status: "failed", occurredAt, ...issue, code,
+                } })).resolves.toMatchObject({ ok: true, didUpdate: true });
+            }
+            // The person who sent it keeps reading the first refusal.
+            const refused = { kind: "failed", runtimeIssueV1: { code: issue.code, occurredAt } };
             expect(await readReply()).toMatchObject({ status: "available", progress: { mode: "wait", outcome: refused } });
             expect((await release(occurredAt + 1)).statusCode).toBe(409);
             expect(await readReply()).toMatchObject({ status: "available", progress: { outcome: refused } });
@@ -6168,6 +6343,9 @@ describe("pendingMessageService (shared sessions)", () => {
             const released = await release(occurredAt);
             expect(released.statusCode, released.body).toBe(200);
             expect(released.json()).toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 0 });
+            if ("terminalReconnect" in scenario) {
+                expect((await release(occurredAt)).json()).toMatchObject({ ok: true, didUpdate: false });
+            }
             const waiting = await readReply();
             expect(waiting).toMatchObject({ status: "available", progress: { mode: "wait" } });
             expect.soft(waiting.progress).not.toHaveProperty("outcome");
@@ -6195,6 +6373,156 @@ describe("pendingMessageService (shared sessions)", () => {
             }))).toMatchObject({ ok: true, progress: { outcome } });
             expect(await readReply()).toMatchObject({ status: "available", progress: { acceptedTurnId: turnId, outcome } });
         });
+    });
+
+    it("shows a shared sign-in refusal to the Pending author and keeps it private from other readers", async () => {
+        const owner = await createAccount("pending-shared-sign-in-owner");
+        const editor = await createAccount("pending-shared-sign-in-editor");
+        const viewer = await createAccount("pending-shared-sign-in-viewer");
+        const session = await createSession(owner.id);
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: viewer.id, accessLevel: "view" });
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+        const localId = randomUUID();
+        const actor = { actorUserId: owner.id, sessionId: session.id, authentication };
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const input = { ...actor, localId, publisherAuthority };
+        const runtimeIssue = {
+            v: 1, scope: "primary_session", status: "failed", occurredAt: Date.now(),
+            source: "agent_session_error", code: "claude_send_rejected",
+            failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 },
+        } as const;
+        const reason = "provider_rejected_before_acceptance";
+        await expect(enqueuePendingMessage({ ...input, actorUserId: editor.id, ciphertext: "original-question" })).resolves.toMatchObject({ ok: true });
+        await expect(materializeNextPendingMessage({ ...actor, publisherAuthority }))
+            .resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        await expect(blockPendingDelivery({ ...input, reason, runtimeIssueV1: runtimeIssue }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+        await expect(blockPendingDelivery({ ...input, reason, runtimeIssueV1: {
+            ...runtimeIssue, source: "team_credential", code: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
+        } })).resolves.toMatchObject({ ok: true, didUpdate: true });
+
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const read = async (accountId: string) => {
+                const response = await app.inject({
+                    method: "GET", headers: { "x-test-user-id": accountId }, url: `/v2/sessions/${session.id}/pending`,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().pending;
+            };
+            expect(await read(owner.id)).toMatchObject([{ localId, deliveryStatus: {
+                status: "blocked", reason, runtimeIssueV1: { code: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 },
+            } }]);
+            expect(await read(editor.id)).toMatchObject([{ localId, deliveryStatus: {
+                status: "blocked", reason, runtimeIssueV1: { code: TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 },
+            } }]);
+            const shared = await read(viewer.id);
+            expect(shared).toMatchObject([{ localId, deliveryStatus: { status: "blocked", reason } }]);
+            expect(shared[0].deliveryStatus).not.toHaveProperty("runtimeIssueV1");
+        });
+
+        // Home can still release this exact blocked row on an explicit Send again
+        // even when the runner never reported it to its automatic recovery owner.
+        expect(await updatePendingRequestedActionWithAuthentication({
+            ...input, actorUserId: editor.id, requestedAction: { v: 1, kind: "enqueue" },
+            authentication: { ...authentication, verifiedPresentAccountCredential: true },
+        })).toMatchObject({ ok: true, didUpdate: true });
+        await expect(materializeNextPendingMessage({ ...actor, publisherAuthority }))
+            .resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId, sentAgainAfterRefusal: true } });
+    });
+
+    it.each([null, "requeue-blocked-run"])("puts a blocked message back in its place in the queue (Run %s)", async (targetExecutionRunId) => {
+        const owner = await createAccount("requeue-blocked");
+        const session = await createSession(owner.id);
+        const scope = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId };
+        const [localId, later] = [`blocked-${randomUUID()}`, `later-${randomUUID()}`];
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId, ciphertext: "unchanged" });
+        await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: later, ciphertext: "later" });
+        await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id }, data: { targetExecutionRunId } });
+        expect(await blockPendingDelivery({ ...scope, publisherAuthority, localId, reason: "provider_unavailable_before_acceptance" }))
+            .toMatchObject({ ok: true, didUpdate: true });
+
+        expect(await restorePendingMessage({ ...scope, localId })).toMatchObject({ ok: true, pendingBlockedCount: 0 });
+        expect(await listPendingMessages(scope)).toMatchObject({ ok: true, pending: [
+            { localId, deliveryStatus: { status: "queued" } }, { localId: later, deliveryStatus: { status: "queued" } },
+        ] });
+        // The same press again finds it waiting and changes nothing.
+        expect(await restorePendingMessage({ ...scope, localId })).toMatchObject({ ok: true, pendingBlockedCount: 0 });
+    });
+
+    it("refuses to put back a blocked message the Agent may already have", async () => {
+        const owner = await createAccount("requeue-uncertain");
+        const session = await createSession(owner.id);
+        const input = { actorUserId: owner.id, sessionId: session.id, localId: `uncertain-${randomUUID()}` };
+        await enqueuePendingMessage({ ...input, ciphertext: "unchanged" });
+        await blockPendingDelivery({ ...input, reason: "delivery_outcome_uncertain" });
+        expect(await restorePendingMessage(input)).toEqual({ ok: false, error: "delivery-settlement-conflict" });
+    });
+
+    it.each([
+        { timing: "after_foreground_ready", waitingAction: "send_now" },
+        { timing: "after_runtime_idle", waitingAction: "enqueue" },
+    ] as const)("releases the refused input before waiting messages with $timing", async ({ timing, waitingAction }) => {
+        const owner = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const actor = { actorUserId: owner.id, sessionId: session.id, authentication };
+        const input = { ...actor, localId: randomUUID(), publisherAuthority };
+        const claim = () => materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryTiming: timing });
+        const activity = createHostRuntimeActivityProjection({
+            sessionId: session.id,
+            agentRuntimeApplicability: "not_applicable",
+            enqueueRegisteredSessionStateFieldMutation: async mutation => {
+                if (mutation.op.kind !== "set") throw new Error("expected an Activity snapshot");
+                const result = await publisherAuthority.presence.publishSnapshot({
+                    socket: publisherAuthority.socket,
+                    binding: publisherAuthority,
+                    completeSnapshot: mutation.op.value,
+                });
+                expect(["applied", "unchanged"]).toContain(result.status);
+            },
+        });
+        try {
+            const runActivity = activity.bindExecutionRuns();
+            await runActivity.observeSnapshot({ state: "idle", activeCount: 0 });
+            const waitingIds = [randomUUID(), randomUUID()];
+            expect(await enqueuePendingMessage({ ...input, ciphertext: "first", messageRole: "user" })).toMatchObject({ ok: true });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: input.localId } });
+            const issue = {
+                v: 1, scope: "primary_session", status: "failed", occurredAt: Date.now(),
+                source: "agent_session_error", code: "claude_send_rejected",
+                failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 },
+            } as const;
+            expect(await blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: issue }))
+                .toMatchObject({ ok: true, didUpdate: true });
+            for (const localId of waitingIds) {
+                expect(await enqueuePendingMessage({ ...actor, localId, ciphertext: "later", messageRole: "user",
+                    requestedAction: { v: 1, kind: waitingAction } })).toMatchObject({ ok: true });
+            }
+            if (timing === "after_runtime_idle") {
+                await runActivity.observeSnapshot({ state: "active", activeCount: 1 });
+            }
+            const requestedAction = { v: 1, kind: "enqueue" } as const;
+            expect(await updatePendingRequestedActionWithAuthentication({ ...input, requestedAction,
+                expectedQuotaRefusalAtMs: issue.occurredAt })).toMatchObject({ ok: true, didUpdate: true });
+
+            expect(await listPendingMessages(actor)).toMatchObject({ ok: true, pending: expect.arrayContaining([
+                expect.objectContaining({ localId: input.localId, deliveryStatus: expect.not.objectContaining({ runtimeIssueV1: expect.anything() }) }),
+            ]) });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: input.localId } });
+            expect(await resolveAcceptedPendingDelivery(input)).toMatchObject({ ok: true, didResolve: true });
+            if (timing === "after_runtime_idle") {
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: "waiting_for_runtime_activity" });
+                await runActivity.observeSnapshot({ state: "idle", activeCount: 0 });
+            }
+            for (const localId of waitingIds) {
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                expect(await resolveAcceptedPendingDelivery({ ...input, localId })).toMatchObject({ ok: true, didResolve: true });
+            }
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        } finally {
+            activity.dispose();
+        }
     });
 
     it("keeps a person's verified resend when automatic quota recovery releases it", async () => {
@@ -7379,7 +7707,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId, active: true,
-            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: "fixture", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -11461,9 +11789,9 @@ describe("pendingMessageService (shared sessions)", () => {
             if (viaMachine) {
                 const { machineUpdateHandler } = await import("@/app/api/socket/machineUpdateHandler");
                 const { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } = await import("@/app/api/socket/machineSocketInstallationProof");
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const machine = await db.machine.update({ where: { id: machineId },
-                    data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+                    data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
                 const io = new SocketIOServer(createServer());
                 try {
                     const machineSocket = createAuthenticatedFakeSocket({ nsp: io.of("/"), data: {
@@ -11506,7 +11834,7 @@ describe("pendingMessageService (shared sessions)", () => {
                             let agentOrigin;
                             if (sender === "signed-agent") {
                                 const { SessionActionRpcOriginV1Schema } = await import("@happier-dev/protocol/socketRpc");
-                                const { signMachineInstallationProof } = await import("@happier-dev/protocol/machines/identity/installationIdentity");
+                                const { signMachineInstallationProof } = await import("@happier-dev/protocol/machines/identity/installationProof");
                                 const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
                                     caller: { kind: "session", sessionId, starterDepth: 0, turnDepth: 1 },
                                     sourceTurnId: "sender-agent-turn", callerPermissionMode: "read-only", requestId,
@@ -11560,7 +11888,7 @@ describe("pendingMessageService (shared sessions)", () => {
                             if (!authorization) throw new Error("Expected Home-issued authorization");
                             expect(authorization.binding).toMatchObject({ accountId: expectedAccountId, custodianAccountId: installedAccountId });
                             externalAction = { v: 1, authorization, target, effectActionId: actionId, installationId: machine.installationId,
-                                machineSignature: protocol.signExternalActionMachineRpcRequestV1({
+                                machineSignature: signExternalActionMachineRpcRequestV1({
                                     authorizationToken: authorization.token, target, effectActionId: actionId,
                                     installationId: machine.installationId, requestId, event, method: event,
                                     params: request, privateKey: keys.secretKey,

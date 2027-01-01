@@ -87,7 +87,9 @@ export function readClaudeAgentSdkRetryAuthFailure(
         ? 'Claude refused the API key for your connected Anthropic account.'
         : personalCredentialRefusal[credential];
     return {
-        ...failure, source: 'agent_session_error' as const, sanitizedPreview: messageText,
+        ...failure,
+        source: credential === 'connected_anthropic' ? failure.source : 'agent_session_error' as const,
+        sanitizedPreview: messageText,
         failureCause: {
             ...failure.failureCause,
             ...(credential === 'connected_anthropic' ? {} : { phase: 'turn' as const }),

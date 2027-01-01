@@ -1,11 +1,13 @@
 import { WorkflowGoalConditionV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { readVersionedArtifactReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { z } from 'zod/mini';
 
 import type { ExperimentAttempt, ExperimentReading, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 
 import type { ExperimentView } from './experimentView';
-import { readExperimentAttemptId } from './experimentViewFromRun';
+import { readExperimentAttemptId, readExperimentVersionReadings } from './experimentViewFromRun';
 
 type Inputs = Readonly<Record<string, JsonValue>>;
 
@@ -16,11 +18,14 @@ const ruleSchema = z.object({
 });
 
 /** A version with everything held about it: its readings, and who answered what must stay, so neither is done again. */
-function toVersion(readings: readonly ExperimentReading[], name: string, conditions: ExperimentAttempt['conditions'] = []) {
+function toVersion(readings: readonly ExperimentReading[], name: string, attempt?: ExperimentAttempt) {
     const revision = readings[0]?.source.revision;
     if (revision === undefined) return null;
-    const answers = conditions.flatMap(({ result }) => (result.evidence ?? []).flatMap((item) => item.kind === 'invocation' ? [item.invocation] : []));
-    const held = new Map([...readings.map(({ source }) => source.invocation), ...answers].map((address) => [address.invocationRecordId, { ...address }]));
+    const answers = attempt?.conditions.flatMap(({ result }) => (result.evidence ?? []).flatMap((item) => item.kind === 'invocation' ? [item.invocation] : [])) ?? [];
+    const build = attempt?.build;
+    const reportSource = build && isJsonObject(build.result) && readVersionedArtifactReportV1(build.result.report) ? [build.address] : [];
+    const held = new Map([...readings.map(({ source }) => source.invocation), ...answers, ...reportSource]
+        .map((address) => [address.invocationRecordId, { ...address }]));
     return { revision, name, invocations: [...held.values()] };
 }
 
@@ -33,11 +38,11 @@ export function writeExperimentKeepInputs(run: ExperimentRun, view: ExperimentVi
     const item = view.tries.find((candidate) => candidate.id === tryId);
     const attempt = find(tryId);
     const today = toVersion(run.baselineReadings, todayName);
-    const chosen = item && attempt ? toVersion(attempt.readings, item.name, attempt.conditions) : null;
+    const chosen = item && attempt ? toVersion(readExperimentVersionReadings(run, attempt), item.name, attempt) : null;
     if (!item || !attempt || !today || !chosen) return null;
     const earlier = view.tries.find((candidate) => candidate.id === item.baseId);
     const built = find(earlier?.id);
-    const before = earlier && built ? toVersion(built.readings, earlier.name, built.conditions) : null;
+    const before = earlier && built ? toVersion(readExperimentVersionReadings(run, built), earlier.name, built) : null;
     const rule = ruleSchema.safeParse(attempt.rule?.result);
     return { ...original, ...(rule.success ? rule.data as Inputs : {}), mode: 'compare', versions: [today, ...(before ? [before] : []), chosen], keepVersion: chosen.revision };
 }

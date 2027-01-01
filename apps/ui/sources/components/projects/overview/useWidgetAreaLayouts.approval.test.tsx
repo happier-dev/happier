@@ -22,10 +22,8 @@ const { Modal } = await import('@/modal');
 const { createBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
 const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { normalizePluginUiDestinationBindingV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
 const { PluginUiWidgetAreaOperationV1Schema } = await import('@happier-dev/protocol/plugins/ui');
 const { WidgetInstanceActionInputSchemasV1 } = await import('@happier-dev/protocol/widgets');
-const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 let activeAccount: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 
 async function addHome(options: Parameters<typeof homes.addHome>[0]) {
@@ -115,20 +113,11 @@ it('keeps a human plugin-page layout write pending until its native confirmation
     await homes.requireUiApproval(serverId, 'widgets.area.layout.create');
     const surface = { serverId, accountId: 'account-a', owner: { kind: 'pluginArea' as const,
         pluginId: 'example.checks', pageId: 'overview', area: 'pinned' } };
-    const binding = normalizePluginUiDestinationBindingV1({ pluginId: 'example.checks', destinationId: 'overview',
-        container: 'appPage', target: { kind: 'app' }, rendererId: 'native', instancePolicy: 'singleton' });
-    if (!binding) throw new Error('Expected a declared plugin page');
     const surfaceId = 'surfacePlacement:example.checks:overview';
     const controller = createBoundPluginSurfaceController({ facts: {
         pluginId: 'example.checks', contributionId: 'overview', surfaceId, placement: 'appSurface', platform: 'web', serverId,
         accountLifetime: captureActiveServerAccountScopeLifetime(), interactionEnabled: true, daemonInteractionEnabled: false,
-        pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION, surfacePlacementsById: {
-            [surfaceId]: { id: surfaceId, pluginId: 'example.checks', occurrenceId: 'current-occurrence',
-                contributionKind: 'surfacePlacement', descriptorId: 'overview', binding, target: {}, renderer: {},
-                display: {}, headerActions: [], availability: { state: 'available', reason: 'available', diagnostics: [] },
-                widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
-            },
-        } },
+        widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object', additionalProperties: false } }],
     }, binding: { executeHostAction: scopedHomeActionExecutor({ serverId, accountId: 'account-a' }) } });
     // PluginPageWidgetArea lends this mounted host-control port, not a plugin-code invocation.
     const execute: import('./useProjectDashboards').WidgetAreaLayoutsExecute = async (id, args) => {

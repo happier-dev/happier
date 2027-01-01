@@ -1,4 +1,5 @@
-import * as privacyKit from "privacy-kit";
+import { createPersistentToken } from "privacy-kit";
+import { createReleasedTokenGenerator } from "../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -115,7 +116,7 @@ describe("authentication token admission (integration)", () => {
 
     it("keeps published pre-marker account and terminal tokens on ordinary routes but never admits either to Directory routes", async () => {
         const account = await db.account.create({ data: { publicKey: "auth-admission-legacy" }, select: { id: true } });
-        const generator = await privacyKit.createPersistentTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
+        const generator = await createReleasedTokenGenerator({ service: "handy", seed: process.env.HANDY_MASTER_SECRET! });
         const legacyTokens = [
             {
                 token: await generator.new({ user: account.id, extras: { tokenEpoch: 0 } }),
@@ -268,7 +269,7 @@ describe("authentication token admission (integration)", () => {
             data: { publicKey: "auth-admission-malformed" },
             select: { id: true },
         });
-        const generator = await privacyKit.createPersistentTokenGenerator({
+        const generator = await createPersistentToken({
             service: "handy",
             seed: String(process.env.HANDY_MASTER_SECRET),
         });

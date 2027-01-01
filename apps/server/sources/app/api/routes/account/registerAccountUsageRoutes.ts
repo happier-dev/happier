@@ -20,7 +20,7 @@ import { copyUsageBatchProjectionTiming, startUsageAnalyticsBatch } from '@/app/
 import { Readable } from 'node:stream';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery,
     projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageCost';
-import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
+import { createUsageAnalyticsEvidenceWriter, prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
     readUsageAnalyticsBatchContributionDelivery,
     USAGE_ANALYTICS_BATCH_TIMEOUT_MS, USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
@@ -195,7 +195,7 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         const retainedCatalog = (catalog: UsageAnalyticsQueryBatchResponse['priceCatalog']) =>
             catalog !== undefined && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] !== undefined
             && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] === getUsageModelPriceCatalogVersion(catalog);
-        const { projection: contributionProjection, encoding, joinedWork } = readUsageAnalyticsBatchContributionDelivery(request.headers.accept);
+        const { projection: contributionProjection, encoding, joinedWork, sharedEvidence } = readUsageAnalyticsBatchContributionDelivery(request.headers.accept);
 
         const stream = request.headers.accept?.includes('application/x-ndjson') === true;
         try {
@@ -234,9 +234,10 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                     if (running) yield* projectUsageAnalyticsBatchContributionPages((await running.result).results, request.body,
                         true, contributionProjection, running.pageSources);
                 })();
+                const writeEvidence = sharedEvidence ? createUsageAnalyticsEvidenceWriter(request.body) : undefined;
                 const lines = (async function* () {
                     for await (const chunk of chunks) {
-                        yield JSON.stringify(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
+                        yield JSON.stringify(writeEvidence ? writeEvidence(chunk) : encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
                         if (chunk.contributionPages) {
                             await setImmediate();
                             if (isReaderClosed()) return;

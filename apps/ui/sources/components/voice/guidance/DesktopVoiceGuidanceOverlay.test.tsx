@@ -7,7 +7,8 @@ import { registerVoiceVisualFeature } from '@/voice/visual/registerVoiceVisualFe
 import { withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
-import { ComputerPictureReporter, type ComputerScreenPicture } from '@/components/computer/computerPicture';
+import { ComputerPictureReporter, createComputerGuidancePicture } from '@/components/computer/computerPicture';
+import { installVoicePictureCanvas } from '@/dev/testkit/harness/voicePictureCanvas';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 vi.mock('@tauri-apps/api/window', () => ({
@@ -119,7 +120,24 @@ afterEach(async () => {
     await act(async () => { attempt.abort(); root.unmount(); });
     history.replaceState(null, '', '/');
     node.remove();
+    vi.unstubAllGlobals();
 });
+
+function createWindowPicture() {
+    const canvas = globalThis.CanvasKit.MakeCanvas(1000, 500);
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#dddddd';
+    context.fillRect(0, 0, 1000, 500);
+    context.fillStyle = '#304e7f';
+    context.fillRect(80, 120, 600, 240);
+    const pixels = Buffer.from(canvas.toDataURL().split(',')[1]!, 'base64');
+    return (x: number, y: number) => {
+        const png = withComputerPngNativeGeometry(pixels, {
+            kind: 'window', bounds: { x, y, width: 500, height: 250 }, scaleFactor: 2,
+        });
+        return `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+    };
+}
 
 describe('Desktop Voice guidance overlay', () => {
     it('offers Point and Draw on the shared window only after this device opted in, once native paint is acknowledged', async () => {
@@ -127,6 +145,8 @@ describe('Desktop Voice guidance overlay', () => {
         const target = { kind: 'window', displayId: 'display', pid: 1, windowId: 'window' } as const;
         const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => scope });
         if (!feature.available) throw new Error('Expected the installed visual feature');
+        await installVoicePictureCanvas();
+        const frame = createWindowPicture()(-600, 70);
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
         const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const selection = {
@@ -147,8 +167,8 @@ describe('Desktop Voice guidance overlay', () => {
                 scope: { serverId: scope.serverId, machineId: 'machine', source: { kind: 'machine-person', personId: scope.accountId } },
             });
             return <>{voice.controls}{voice.onPictureChange && <ComputerPictureReporter
-                up width={1000} height={500} onChange={voice.onPictureChange}
-                frameUrl="data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAKWhnRU8BwILAAAAAAABAUYAAAAAAAEB/QAAAAAAAQG9AAAAAAABAAAAAAAAAAGutI60AAAALSURBVHjaY/z/HwADAwIA76KnWwAAAABJRU5ErkJggg==" />}</>;
+                up width={1000} height={500} onChange={voice.onPictureChange} onFrameChange={voice.onFrameChange}
+                frameUrl={frame} />}</>;
         }
         const overlay = createRoot(document.createElement('div'));
         const paint = createDeferred<void>();
@@ -176,7 +196,7 @@ describe('Desktop Voice guidance overlay', () => {
                 input: { machineId: 'machine', target, provider: 'cua', access: 'see', agentConsent: true } }]);
             await act(async () => {
                 const captured = {
-                    id: 'guided-picture', image: assistantDocument.image, uri: 'data:image/png;base64,AA==',
+                    id: 'guided-picture', image: assistantDocument.image, uri: frame,
                     geometry: { captureWidth: 1000, captureHeight: 500, nativeWidth: 500, nativeHeight: 250,
                         originX: -600, originY: 70, scaleX: 0.5, scaleY: 0.5, crop: { x: 0, y: 0, width: 500, height: 250 } },
                 };
@@ -211,19 +231,16 @@ describe('Desktop Voice guidance overlay', () => {
     });
 
     it('keeps new viewer marks in Draw as native bounds move and retires when the picture changes', async () => {
-        const legacy = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
-        const bounds = { x: -600, y: 70, width: 500, height: 250 };
-        const frameAt = (x: number, y: number) => Buffer.from(withComputerPngNativeGeometry(
-            Buffer.from(legacy, 'base64'), { kind: 'window', bounds: { ...bounds, x, y }, scaleFactor: 2 },
-        )).toString('base64');
-        const held = frameAt(bounds.x, bounds.y);
+        await installVoicePictureCanvas();
+        const frameAt = createWindowPicture();
+        const held = frameAt(-600, 70);
         const moved = frameAt(90, 120);
         const reporter = createRoot(document.createElement('div'));
-        const onChange = vi.fn<(picture: ComputerScreenPicture) => void>();
-        const report = async (png: string) => {
+        const nativePicture = createComputerGuidancePicture();
+        const report = async (frame: string) => {
             await act(async () => reporter.render(<ComputerPictureReporter
-                up width={1} height={1} frameUrl={`data:image/jpeg;base64,${png}`} onChange={onChange} />));
-            const picture = onChange.mock.lastCall?.[0];
+                up width={1000} height={500} frameUrl={frame} onChange={nativePicture.report} onFrameChange={nativePicture.reportFrame} />));
+            const picture = nativePicture.read();
             if (!picture) throw new Error('Expected the Computer viewer to report its picture');
             return picture;
         };
@@ -245,7 +262,7 @@ describe('Desktop Voice guidance overlay', () => {
                 accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             }).share();
             if (!('marks' in share)) throw new Error('Expected an admitted Computer share');
-            const captured = { id: 'capture', image: assistantDocument.image, geometry: {
+            const captured = { id: 'capture', image: assistantDocument.image, uri: held, geometry: {
                 captureWidth: 1000, captureHeight: 500, nativeWidth: 500, nativeHeight: 250,
                 originX: -600, originY: 70, scaleX: 0.5, scaleY: 0.5,
                 crop: { x: 0, y: 0, width: 500, height: 250 },
@@ -255,11 +272,7 @@ describe('Desktop Voice guidance overlay', () => {
             share.marks.update(captured, 'person', personDocument.marks);
             const opening = feature.showComputerDesktopGuidance(share, {
                 primaryDisplayHeight: 900,
-                read: () => onChange.mock.lastCall?.[0] ?? null,
-                subscribe(listener) {
-                    onChange.mockImplementation(listener);
-                    return () => { onChange.mockImplementation(() => {}); };
-                },
+                ...nativePicture,
             }, attempt.signal);
             await vi.waitFor(() => expect(calls('desktop_native_overlay_open')).toEqual([expect.objectContaining({ bounds: [-600, 580, 500, 250] })]));
             host.label = 'native_overlay';

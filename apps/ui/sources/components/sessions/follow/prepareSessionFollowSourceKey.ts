@@ -1,7 +1,7 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import {
-    SessionFollowSourceKeyPrepareResponseV1Schema,
+    sessionFollowSourceKeyPrepareAnswer,
     buildSessionFollowSourceKeyPrepareRequestV1,
     prepareSessionFollowGuestSourceKeyV1,
     resolveSessionFollowSourceKeyPreparationFailureV1,
@@ -273,7 +273,7 @@ export async function prepareSessionFollowSourceKey(
                 authorization,
                 ...(input.signal ? { signal: input.signal } : {}),
             });
-            SessionFollowSourceKeyPrepareResponseV1Schema.parse(response);
+            sessionFollowSourceKeyPrepareAnswer.parse(response);
             return { kind: 'prepared' };
         } catch (error) {
             return resolveSessionFollowSourceKeyPreparationFailureV1(error);

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { WorkflowDefinitionIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowTriggerProjectV1Schema, type WorkflowTriggerProjectV1 } from '../workflows/workflowWorkspaceV1.js';
@@ -178,23 +178,23 @@ export const AuthoringMemoryRowV1Schema = lazyZodSchema(() => z.strictObject({
   content: z.nullable(AuthoringMemoryContentV1Schema),
 }));
 export type AuthoringMemoryRowV1 = z.infer<typeof AuthoringMemoryRowV1Schema>;
-export const AuthoringMemoryListResponseV1Schema = lazyZodSchema(() => z.strictObject({ rows: z.array(AuthoringMemoryRowV1Schema) }));
+export const AuthoringMemoryListResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ rows: z.array(AuthoringMemoryRowV1Schema) })));
 export type AuthoringMemoryListResponseV1 = z.infer<typeof AuthoringMemoryListResponseV1Schema>;
-export const AuthoringMemoryReadResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const AuthoringMemoryReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('present'), revision: RevisionV1Schema, content: AuthoringMemoryContentV1Schema }),
   z.strictObject({ status: z.literal('absent') }),
   z.strictObject({ status: z.literal('deleted'), revision: RevisionV1Schema }),
-]));
+])));
 export type AuthoringMemoryReadResponseV1 = z.infer<typeof AuthoringMemoryReadResponseV1Schema>;
 export const AuthoringMemoryMutationRequestV1Schema = lazyZodSchema(() => z.strictObject({
   expectedRevision: z.union([RevisionV1Schema, z.literal('absent')]),
   content: z.nullable(AuthoringMemoryContentV1Schema),
 }));
 export type AuthoringMemoryMutationRequestV1 = z.infer<typeof AuthoringMemoryMutationRequestV1Schema>;
-export const AuthoringMemoryMutationResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const AuthoringMemoryMutationResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('updated'), revision: RevisionV1Schema, cursor: RevisionV1Schema }),
   z.strictObject({ status: z.literal('conflict'), revision: z.number().check(z.int(), z.minimum(-1), z.maximum(Number.MAX_SAFE_INTEGER)) }),
-]));
+])));
 export type AuthoringMemoryMutationResponseV1 = z.infer<typeof AuthoringMemoryMutationResponseV1Schema>;
 export const AuthoringMemoryStorageUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('authoring_memory_storage_unavailable'),

@@ -122,7 +122,7 @@ it.each([
     }
     return { status: 200, data: response.data };
   });
-  // A led child's Stop first records the explicit-stop intent in its metadata.
+  // A led child's Stop first records the manager's intent in its metadata.
   const metadataPatches: string[] = [];
   vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
     const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
@@ -241,7 +241,7 @@ it.each([
     if (actionId === 'session.fork') expect(machineRequests).toMatchObject([{ parentSessionId: sessionId, forkPoint: { type: 'latest' } }]);
     if (actionId === 'session.stop') expect(metadataPatches).toEqual(targets.map(target => `/v2/sessions/${target}`));
     if (actionId === 'session.stop') {
-      expect(stopRequests).toEqual(targets.map(target => ({ sessionId: target, stopIntent: 'explicit_stop' })));
+      expect(stopRequests).toEqual(targets.map(target => ({ sessionId: target })));
       expect(stop).not.toHaveBeenCalled();
     }
     if (actionId === 'session.messages.recent.get') {

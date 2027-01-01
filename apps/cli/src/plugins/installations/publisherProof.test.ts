@@ -3,13 +3,15 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { encodeBase64 } from "@happier-dev/protocol";
 import { createPluginInstallationManifestPublisherSigningInputV1 } from "@happier-dev/protocol/plugins/installations/manifests";
-import tweetnacl from "tweetnacl";
+import { verifyMachineInstallationStatement } from "@happier-dev/protocol/machines/identity/installationSignature";
+
+import { installationKeyPairFixture } from "../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit";
 
 import { signPluginInstallationPublisherHeader } from "./publisherProof";
 
 describe("machine-installation publisher proof", () => {
   it("signs the exact GET path and canonical bodyless digest for worker reads", () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const encoded = signPluginInstallationPublisherHeader({
       identity: {
         installationId: "installation-1",
@@ -30,9 +32,9 @@ describe("machine-installation publisher proof", () => {
       bodySha256Base64Url: createHash("sha256").update("null").digest("base64url"),
     });
     const { signatureBase64Url, ...signedProof } = decoded.proof;
-    expect(tweetnacl.sign.detached.verify(
+    expect(verifyMachineInstallationStatement(
       createPluginInstallationManifestPublisherSigningInputV1({ proof: signedProof }),
-      Buffer.from(signatureBase64Url, "base64url"),
+      signatureBase64Url,
       keyPair.publicKey,
     )).toBe(true);
   });

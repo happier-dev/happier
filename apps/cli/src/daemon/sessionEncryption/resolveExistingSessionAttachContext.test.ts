@@ -709,6 +709,17 @@ describe('resolveExistingSessionAttachContext', () => {
     });
   });
 
+  it('opens the conversation of a 0.2 Antigravity Session', async () => {
+    accountMode = 'plain';
+    const sessionId = 'released-antigravity-session';
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
+      metadata: JSON.stringify({ path: '/tmp', flavor: 'agy', agySessionId: 'released-conversation' }),
+    }));
+    await expect(resolveExistingSessionAttachContext({ token: 't', sessionId, credentials: { token: 't', encryption: null } }))
+      .resolves.toMatchObject({ ok: true, vendorResumeId: 'released-conversation' });
+  });
+
   describe('configured ACP native resume', () => {
     const released = {
       flavor: 'acp:review-bot',

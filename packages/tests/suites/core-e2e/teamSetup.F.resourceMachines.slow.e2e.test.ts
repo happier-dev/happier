@@ -72,7 +72,7 @@ describe('Team setup F: Machine resource owner filters', () => {
       .toMatchObject({ ok: true });
     const grant = await owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
       principal: { kind: 'group', teamId, groupId }, level: 'view' });
-    expect(grant).toMatchObject({ ok: true });
+    expect(grant).toMatchObject({ ok: true, result: { kind: 'saved' } });
     await Promise.all([teamId, otherTeamId].map(async selectedTeamId => {
       const id = randomUUID();
       const [name] = await prepareCliPrivateLabels({ ...labelActor, owner: { kind: 'team', teamId: selectedTeamId },
@@ -229,7 +229,7 @@ describe('Team setup F: Machine resource owner filters', () => {
     // Joining that Group adds exactly its provenance; another Team never does.
     for (const selectedTeamId of [teamId, otherTeamId]) expect(await owner.executeAsPerson('machines.access.grant.set', {
       ...machine.target, principal: { kind: 'team', teamId: selectedTeamId }, level: 'view',
-    })).toMatchObject({ ok: true });
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
     for (const state of ['outside', 'joined', 'revoked'] as const) {
       if (state === 'joined') expect(await owner.executeReviewed('teams.groups.members.add', {
         v: 1, teamId, groupId, accountId, historyAccess: 'all_existing' })).toMatchObject({ ok: true });

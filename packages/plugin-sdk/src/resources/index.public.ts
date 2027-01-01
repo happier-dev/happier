@@ -2,6 +2,8 @@ export { projectArtifactFolderTreeV1 } from '../resources.js';
 export { hasResourceAccessLevelV1, readArtifactRevisionDisplayAuthorV1 } from './artifacts.js';
 export { ArtifactHistoryWritersV1Schema, readArtifactHistoryAuthorV1 } from './artifacts.js';
 export type { ArtifactHistoryWriterV1 } from './artifacts.js';
+export { APP_FEATURE_PAGE_FOLDER, AppFeaturePageV1Schema, parseAppFeaturePageV1 } from './appFeaturePages.js';
+export type { AppFeaturePageV1 } from './appFeaturePages.js';
 export { readIconifyJsonV1 } from './iconifyJson.js';
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export { readTarGzipEntriesV1 } from './tarEntries.js';
@@ -44,6 +46,7 @@ export {
 } from './artifacts.js';
 export type {
     ArtifactBodyV1,
+    ArtifactRevisionProvenanceV1,
     ArtifactRevisionV1,
     CanvasEditOperationV1,
     CanvasNodeRefV1,

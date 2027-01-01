@@ -552,6 +552,37 @@ describe('Voice brief from the mounted Inbox', () => {
         expect(brief.context).not.toContain('/home/alice');
     });
 
+    it('leaves out a question that the lead still holds until it is passed on', () => {
+        const inbox = source();
+        const ask = (question: string, createdAt: number) => ({
+            tool: 'AskUserQuestion', kind: 'user_action' as const, createdAt,
+            arguments: { questions: [{ question, header: 'Letter', options: [], multiSelect: false }] },
+            questionV1: { mode: 'wait' as const, type: 'decision' as const, lasting: false },
+        });
+        const briefWith = (handler: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'person' }>) => {
+            const session = createSessionFixture({ id: 'mixed', serverId: 'home-a', active: true, activeAt: 1_000, viewer: undefined,
+                metadata: { host: 'test-host', path: '/project', summary: { text: 'Mixed', updatedAt: 1 } },
+                pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 2, pendingRequestObservedAt: 1,
+                agentState: { controlledByUser: false, requests: { held: ask('Which paper?', 940), own: ask('Which size?', 950) } } });
+            const candidate = buildSessionActivityAttention({ session: { ...session, viewer: createSessionOwnerViewerFixture(session) }, nowMs: 1_000 });
+            const presentation = buildInboxSessionPresentation({ overview: buildActivityOverviewFromCandidates([candidate]) });
+            const sessionsNeedingAttention = presentation.sessionsNeedingAttention.map(entry => {
+                const holder = <T extends { id: string }>(request: T): T => request.id === 'held' ? { ...request, currentHandler: handler } : request;
+                return { ...entry, pendingUserActions: entry.pendingUserActions.map(holder),
+                    ...(entry.requestDetails ? { requestDetails: { ...entry.requestDetails, userActions: entry.requestDetails.userActions.map(holder) } } : {}) };
+            });
+            return buildBriefFromInboxFixture({ inbox: { ...inbox, sessionPresentation: { ...presentation, sessionsNeedingAttention } },
+                settings: { voice: { privacy: { sharePermissionRequests: true, shareToolArgs: true, shareSessionSummary: true } } } });
+        };
+        const held = briefWith({ kind: 'session', sessionId: 'lead' });
+        expect(held.items[0]?.subtitle).toContain('Which size?');
+        expect(held.context).toContain('Which size?');
+        expect(held.context).not.toContain('Which paper?');
+        const passedOn = briefWith({ kind: 'person' });
+        expect(passedOn.items[0]?.subtitle).toContain('Which paper?');
+        expect(passedOn.context).toContain('Which paper?');
+    });
+
     it('uses the sidebar label in permission speech for both first-message and authored titles', () => {
         const inbox = source();
         const entry = inbox.sessionPresentation.sessionsNeedingAttention.find(entry => entry.candidate.sessionId === 'needs')!;

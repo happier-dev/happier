@@ -6,6 +6,7 @@ import { BILLING_PROVIDER_REQUEST_TIMEOUT_MS } from "./billingProviderRequestTim
 import { BILLING_SERVER_CONFIG } from "./billingServerConfig";
 
 const date = z.iso.datetime({ offset: true });
+const storeTransactionId = z.nullish(z.union([z.string(), z.number()]));
 const purchase = z.object({
     purchase_date: date,
     store: z.string(),
@@ -23,9 +24,10 @@ const responseSchema = z.object({
             ownership_type: z.optional(z.string()),
             original_purchase_date: z.nullish(date),
             period_type: z.nullish(z.string()),
+            store_transaction_id: storeTransactionId,
         })),
         non_subscriptions: z.record(z.string(), z.array(z.extend(purchase, {
-            store_transaction_id: z.nullish(z.union([z.string(), z.number()])),
+            store_transaction_id: storeTransactionId,
         }))),
     }),
 });

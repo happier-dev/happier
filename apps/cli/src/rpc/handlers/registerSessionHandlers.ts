@@ -137,6 +137,7 @@ export function registerSessionHandlers(
         sessionId?: string | null;
         getSessionMetadata?: () => Metadata | null;
         goalConditionWriter?: Parameters<typeof registerSessionControlHandlers>[1]['goalConditionWriter'];
+        readGoalReviewRound?: Parameters<typeof registerSessionControlHandlers>[1]['readGoalReviewRound'];
         isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
         checkRuntimeAuthUsageLimitRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CheckRuntimeAuthUsageLimitRecovery | null;
         forwardUsageLimitWaitToDaemon?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').ForwardUsageLimitWaitToDaemon | null;
@@ -336,6 +337,7 @@ export function registerSessionHandlers(
         sessionId: opts?.sessionId ?? undefined,
         getSessionMetadata: opts?.getSessionMetadata ?? null,
         goalConditionWriter: opts?.goalConditionWriter,
+        readGoalReviewRound: opts?.readGoalReviewRound,
         isUsageLimitRecoveryEnabled: opts?.isUsageLimitRecoveryEnabled ?? null,
         checkRuntimeAuthUsageLimitRecovery: opts?.checkRuntimeAuthUsageLimitRecovery ?? null,
         forwardUsageLimitWaitToDaemon: opts?.forwardUsageLimitWaitToDaemon ?? null,

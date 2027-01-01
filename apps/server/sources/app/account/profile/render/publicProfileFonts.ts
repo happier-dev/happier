@@ -20,7 +20,7 @@ export function publicProfileFontRuns(text: string, primary: 'regular' | 'medium
     return splitFontRuns(text, primary, [primary, 'cjk', 'arabic', 'emoji']);
 }
 
-export const REPORT_FONT_SCRIPT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Thai}\p{Script=Devanagari}]/u;
+export const REPORT_FONT_SCRIPT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Thai}\p{Script=Devanagari}\u0964]/u;
 export const REPORT_RTL_SCRIPT = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
 
 export function reportFontRuns(text: string, primary: 'regular' | 'semiBold') {

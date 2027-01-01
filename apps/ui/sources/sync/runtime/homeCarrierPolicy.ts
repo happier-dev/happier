@@ -42,6 +42,7 @@ import type {
     IrohHomeRuntimeOriginLease,
     IrohHomeTunnelAcquireInput,
     IrohHomeTunnelVerification,
+    RefusedHomeSignInScope,
 } from '@/sync/runtime/nativeIrohTunnels/types';
 
 export { createOwnedHomeCarrierRelease, drainRetainedHomeCarrierReleases };
@@ -76,6 +77,7 @@ export type HomeCarrierAcquisitionInput = Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
+    renewRefusedSignIn?: RefusedHomeSignInScope;
     certificateScope?: 'home' | 'accountService';
     directoryEnrollment?: true;
     certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
@@ -142,6 +144,7 @@ async function verifyApplicationOrigin(input: Readonly<{
     reuseVerifiedHttps?: true;
     signal?: AbortSignal;
     probeReadinessOnce?: true;
+    renewRefusedSignIn?: RefusedHomeSignInScope;
 }>): Promise<void> {
     const result = await probeIrohHomeTunnelOrigin(input.runtimeOrigin, {
         remoteHostId: input.serverIdentityId,
@@ -155,6 +158,7 @@ async function verifyApplicationOrigin(input: Readonly<{
         ...(input.reuseVerifiedHttps ? { reuseVerifiedHttps: input.reuseVerifiedHttps } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
         ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
+        renewRefusedSignIn: input.renewRefusedSignIn,
     });
     if (result.ok) return;
     const message = `${IROH_HOME_TUNNEL_PROBE_FAILED_ERROR}:${result.reason}`;
@@ -271,6 +275,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
                 serverIdentityId: input.descriptor.homeServerIdentityId,
                 verification: input.verification,
+                renewRefusedSignIn: input.renewRefusedSignIn,
                 certificateEndpoint,
                 ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
                 ...(resolveIndependentHttpsServerOrigin(runtimeOrigin) ? { redirect: 'error' } : {}),
@@ -395,6 +400,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 endpoint,
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
                 verification: input.verification,
+                ...(input.renewRefusedSignIn ? { renewRefusedSignIn: input.renewRefusedSignIn } : {}),
                 ...(signal ? { signal } : {}),
                 ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
             });

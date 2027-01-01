@@ -1,8 +1,8 @@
 import {
     RunnerEndpointProjectionRequestV1Schema,
-    verifyRunnerEndpointProjectionProofV1,
     type RunnerEndpointProjectionResponseV1,
 } from "@happier-dev/protocol/ephemeralRunner/endpointProjection";
+import { verifyRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { RunnerClaimV1Schema } from "@happier-dev/protocol/ephemeralRunner/endpoint";
 import { RunnerActivationReviewV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
 
@@ -32,8 +32,8 @@ import { resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticat
  * therefore accepts the stored commitment *or* none; from the endpoint's own
  * consent onwards it knows the commitment, so every later disclosure — readiness,
  * the materialized bootstrap and the runtime token — keeps requiring the exact
- * stored value. The proof itself stays dual-signed by the activation and
- * installation keys in every phase.
+ * stored value. The claimed installation signs the proof in every phase, and the
+ * signed payload names this activation.
  */
 export const RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT = {
     id: true,
@@ -41,7 +41,6 @@ export const RUNNER_ENDPOINT_PROJECTION_PREFLIGHT_SELECT = {
     sessionId: true,
     machineId: true,
     creatorTokenEpoch: true,
-    activationSigningPublicKey: true,
     claim: true,
     review: true,
     consent: true,
@@ -71,8 +70,7 @@ export function verifyRunnerEndpointProjectionProofAgainstRow(row: RunnerEndpoin
         const verified = verifyRunnerEndpointProjectionProofV1({
             request,
             expectedPayload,
-            activationSigningPublicKey: row.activationSigningPublicKey,
-            installationPublicKey: claim.data.payload.installation.publicKey,
+            installationMlDsa65PublicKey: claim.data.payload.installation.mlDsa65PublicKey,
         });
         if (verified !== null) return verified;
     }

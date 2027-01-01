@@ -62,6 +62,8 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
     includeConfiguredDefaultModel?: boolean;
     /** Store the Agent’s declared effort under the portable id when authoring a Setup or Role. */
     canonicalReasoningEffort?: boolean;
+    /** The host takes an Agent and its model alone, so nothing else is offered here. */
+    agentAndModelOnly?: boolean;
     capabilityProbeContext?: NewSessionCapabilityProbeContext | null;
     /**
      * Optional additional probe surface to merge into the model section's refresh affordance.
@@ -96,9 +98,9 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
      */
     providerProjection?: ReturnType<typeof useProviderModelProjection>;
     /** The composer owns discovery for the selected Home catalog. */
-    allowAutomaticModel?: boolean;
     modelDiscovery?: Pick<ReturnType<typeof useNewSessionPreflightModelsState>,
-        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'>;
+        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'> &
+        Partial<Pick<ReturnType<typeof useNewSessionPreflightModelsState>, 'connectedServicesForProviderProjection'>>;
     /** No computer is chosen or known: list the models the Account knows, as a choice to save. */
     accountCatalog?: boolean;
     connectedServices?: SessionModelPickerProps['connectedServices'];
@@ -193,9 +195,10 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         probeContext: capabilityProbeContext,
         includeConfiguredDefaultModel: props.includeConfiguredDefaultModel,
         selectedTeamCredentialModel: props.teamModels?.selectedTeamCredentialModel,
+        includeBorrowedPoolModels: !props.modelDiscovery,
         enabled: !props.modelDiscovery,
     });
-    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe } =
+    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe, connectedServicesForProviderProjection } =
         props.modelDiscovery ?? localModelDiscovery;
     const { configOptions: offeredConfigOptions, modelConfigOptionId, unavailable: configOptionsUnavailable, probe: configProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
@@ -204,7 +207,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         capabilityServerId: props.capabilityServerId,
         cwd: props.cwd ?? null,
         probeContext: capabilityProbeContext,
-        enabled: usesNativeCatalog,
+        enabled: usesNativeCatalog && props.agentAndModelOnly !== true,
     });
 
     const nativeEffortId = React.useMemo(() => {
@@ -457,7 +460,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     // source-only read while there are no selected connected accounts.
     const readsAccountCatalog = props.accountCatalog === true;
     // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
-    const combinedPickerConnectedServices = readsAccountCatalog ? undefined : pickerConnectedServices
+    const combinedPickerConnectedServices = readsAccountCatalog ? undefined : connectedServicesForProviderProjection ?? pickerConnectedServices
         ?? (props.includeProviderConnectedAccounts ? EMPTY_CONNECTED_SERVICES : undefined);
     const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(props.favoriteModelSelections ?? [], agentTargetKey),
         [props.favoriteModelSelections, agentTargetKey]);
@@ -569,7 +572,6 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             connectedServices={combinedPickerConnectedServices}
             includeProviderConnectedAccounts={readsAccountCatalog ? undefined : props.includeProviderConnectedAccounts}
             nativeModels={modelOptions}
-            allowAutomatic={props.allowAutomaticModel}
             nativeSourceLabel={props.nativeSourceLabel}
             providerGroups={providerGroups}
             {...props.teamModels}
@@ -578,6 +580,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             providerProjectionResolving={providerProjection.status === 'pending'}
             projectionError={providersFeatureEnabled ? providerProjection.error : null}
                 projectionFailures={providersFeatureEnabled ? providerProjection.refreshFailures : []}
+                pendingAccountSources={providersFeatureEnabled ? providerProjection.shownData?.pendingAccountSources : undefined}
             retryProjection={providersFeatureEnabled ? providerProjection.refresh : null}
             projectionApproval={providersFeatureEnabled ? providerProjection.pendingApproval : null}
             combinedProjection={providersFeatureEnabled ? providerProjection.shownData?.combinedProjection : undefined}
@@ -601,7 +604,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             headerAccessory={modelHeaderAccessory}
             favoriteEntries={favoriteEntries}
             onUpdateFavoriteModelReasoningEffort={props.onUpdateFavoriteModelReasoningEffort}
-            selectedOptionControls={selectedModelOptionControls ?? undefined}
+            selectedOptionControls={props.agentAndModelOnly ? undefined : selectedModelOptionControls ?? undefined}
             modelOptionOverrides={selectedConfigOverrides}
             onSelectOptionControlValue={(configId, valueId) => {
                 publishSelection({
@@ -648,7 +651,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             fillAvailableSpace
             modelContentOverride={providerPicker}
             modelRoutingHint={props.modelRoutingHint}
-            configControls={configControls}
+            configControls={props.agentAndModelOnly ? [] : configControls}
             configNotes={configNotes}
             onSelectConfigValue={(configId, valueId) => {
                 publishSelection({

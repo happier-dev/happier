@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AgentStartSessionCallerV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { WorkflowAcceptedAuthorizationV1Schema } from '../workflows/workflowDefinitionV1.js';
@@ -11,7 +12,7 @@ export const ExternalActionWorkflowSessionLeafV1Schema = lazyZodSchema(() => z.s
   invocationId: z.string().check(z.trim(), z.minLength(1)),
   caller: AgentStartSessionCallerV1Schema,
   authorization: WorkflowAcceptedAuthorizationV1Schema,
-  workspaceWrites: z.enum(['allow', 'deny']),
+  workspaceWrites: RoleWorkspaceWritesV1Schema,
   actionRequestAttributionV1: ActionRequestAttributionV1Schema,
 }));
 export type ExternalActionWorkflowSessionLeafV1 = z.infer<typeof ExternalActionWorkflowSessionLeafV1Schema>;

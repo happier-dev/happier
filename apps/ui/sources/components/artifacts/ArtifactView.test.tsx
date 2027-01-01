@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -943,7 +944,7 @@ describe('Artifact composed view reads', () => {
     it.each(['plain', 'e2ee', 'substituted'] as const)('opens cold Review detail through one exact Artifact body read (%s)', async scenario => {
         const { Encryption } = await import('@/sync/encryption/encryption');
         const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
-        const { readReviewDetail } = await import('@/sync/api/reviews/detail');
+        const { readAppReviewRoundEvidence, readReviewDetail } = await import('@/sync/api/reviews/detail');
         const { createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
         const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const secret = new Uint8Array(32).fill(17);
@@ -977,7 +978,12 @@ describe('Artifact composed view reads', () => {
             if (request.path.startsWith('/v1/artifacts/')) return artifactStore.handle(request.path,
                 { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
             if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
-            if (request.path === '/v1/reviews/get') return Response.json({ review: { reviewId: requestedId,
+            if (request.path === '/v1/reviews/get') return Response.json({
+                ...(request.url.searchParams.get('includeRoundEvidence') === 'true' ? {
+                    contentArtifact: artifacts.get(requestedId),
+                    roundFacts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false },
+                } : {}),
+                review: { reviewId: requestedId,
                 projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct', state: 'completed',
                 currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
                 human: { reviewId: verdictId, roundOrdinal: 1, requests: [], verdicts: [{ accountId: 'owner', roundOrdinal: 1,
@@ -1001,16 +1007,25 @@ describe('Artifact composed view reads', () => {
                 .toEqual([expect.objectContaining({ artifactIds: [requestedId] })]);
             return;
         }
+        const requestsBeforeEvidence = served.requests.length;
+        const evidence = await readAppReviewRoundEvidence(scope, { reviewId: requestedId, roundOrdinal: 1 }, new AbortController().signal);
+        expect(evidence).toMatchObject({ admitted: true, record: { reviewId: requestedId, rounds: [{ ordinal: 1 }] },
+            facts: { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false } });
+        expect(evidence).not.toHaveProperty('subject');
+        const evidenceReads = served.requests.slice(requestsBeforeEvidence).map(request => request.path)
+            .filter(path => path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts/'));
+        expect(evidenceReads).toEqual(['/v1/reviews/get']);
+        const requestsBeforeView = served.requests.length;
         const screen = await renderScreen(<OpenView id={requestedId} />);
         try {
             const { getReviewDetailSnapshot, reviewDetailKey } = await import('@/sync/store/domains/reviews/detail');
             await waitForHomeGovernance(() => expect(getReviewDetailSnapshot(reviewDetailKey(scope, requestedId))
                 .data?.human.verdicts[0]?.body).toBe(prose.body));
-            await waitForHomeGovernance(() => expect(served.requests.filter(request => request.path === '/v1/reviews/comments')).toHaveLength(1));
-            const exact = served.requests.filter(request => request.path === '/v1/artifacts/read'
+            await waitForHomeGovernance(() => expect(served.requests.slice(requestsBeforeView).filter(request => request.path === '/v1/reviews/comments')).toHaveLength(1));
+            const exact = served.requests.slice(requestsBeforeView).filter(request => request.path === '/v1/artifacts/read'
                 || request.path === `/v1/artifacts/${requestedId}`);
             expect(exact).toHaveLength(1);
-            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
+            expect(served.requests.slice(requestsBeforeView).filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
         } finally { await screen.unmount(); }
     });
     it('keeps a retained human verdict visible after requests move to a later Review round', async () => {
@@ -1049,7 +1064,7 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).not.toContain('The original round is ready to merge.');
             expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.submitReview');
-            await screen.pressByTestIdAsync('review-detail:round:1');
+            await chooseReviewRound(screen, 1);
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('The original round is ready to merge.'));
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:group:people')).not.toBeNull());
             expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.you');
@@ -1058,12 +1073,13 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.optional');
             expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .not.toBe('reviewWalkthrough.detail.submitReview');
-            await screen.pressByTestIdAsync('review-detail:round:3');
+            await chooseReviewRound(screen, 3);
             expect(screen.getTextContent()).toContain('reviewWalkthrough.detail.waitingForYou');
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.verdictApproved');
             expect(screen.getTextContent()).not.toContain('The original round is ready to merge.');
             expect(served.requests.filter(request => request.method !== 'GET' && request.path.includes('/verdict'))).toEqual([]);
-            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
+            // Once for the Review and once for the people the opened earlier round had asked.
+            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(2);
             expect(served.requests.filter(request => request.path === `/v1/reviews/${reviewId}/human`)).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
@@ -1265,9 +1281,13 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it('opens Review metadata on the Team Home when the focused Home has the same Artifact id', async () => {
+    it.each(['repository', 'document'] as const)('opens %s Review on its own Home when ids coincide with the focused Home', async subjectKind => {
         const reviewId = 'same-review-id';
-        const record = JSON.stringify({ v: 1, rounds: [] });
+        const documentId = 'same-document-id';
+        const subject = { kind: 'document', artifactId: documentId, bodyVersion: 2 } as const;
+        const record = JSON.stringify({ v: 1, rounds: subjectKind === 'document'
+            ? [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [], subject }]
+            : [] });
         const served = await serveActionHomes({
             homes: [
                 { key: 'team', serverUrl: 'https://team-review-scope.test', accountId: 'team-admin' },
@@ -1280,8 +1300,14 @@ describe('Artifact composed view reads', () => {
                         header: encodePlainArtifactStoredContent({ kind: 'review.v1', v: 1, reviewId, title: 'Team Review' }),
                         body: encodePlainArtifactStoredContent({ body: record }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
                 }
+                if (request.home === 'team' && request.path === `/v1/artifacts/${documentId}`) {
+                    return Response.json({ id: documentId, ownerAccountId: 'team-other-owner', access: 'view',
+                        publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3,
+                        header: encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Team Document' }),
+                        body: encodePlainArtifactStoredContent({ body: 'The Team edition.' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                }
                 if (request.path === '/v1/reviews/get') return Response.json({
-                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
+                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
                         sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
                         createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
                     human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
@@ -1299,6 +1325,11 @@ describe('Artifact composed view reads', () => {
             header: { kind: 'review.v1', v: 1, reviewId, title: 'Personal Review' }, body: record, storageMode: 'plain',
             ownerAccountId: 'active-owner', sourceServerId: served.homes.active!.id, access: 'owner',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        if (subjectKind === 'document') getStorage().getState().addArtifact({ id: documentId, title: 'Personal Document', isDecrypted: true,
+            header: { kind: 'markdown', title: 'Personal Document' }, body: 'The personal edition.', storageMode: 'plain',
+            ownerAccountId: 'active-owner', sourceServerId: served.homes.active!.id, access: 'owner',
+            headerVersion: 1, bodyVersion: 7, seq: 7, createdAt: 1, updatedAt: 7 });
+        vi.mocked(Modal.show).mockClear();
         reviewDestinationNavigation.params = { id: reviewId, serverId: served.homes.team!.id };
         const screen = await renderScreen(<ArtifactDetailScreen />);
         try {
@@ -1312,6 +1343,54 @@ describe('Artifact composed view reads', () => {
                 ]);
             });
             expect(screen.getTextContent()).not.toContain('Personal Review');
+            if (subjectKind === 'document') {
+                const newRound = () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.menu?.props.actions
+                    .find((item: { id: string }) => item.id === 'new-round');
+                await waitForHomeGovernance(() => expect(newRound()).toBeDefined());
+                await act(async () => { await newRound().onSelect(); });
+                await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
+                expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props).toMatchObject({ subject: { ...subject, bodyVersion: 3 } });
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('only offers Document versions from the Home where the Review will start', async () => {
+        const { ReviewStartDocumentVersion } = await import('@/components/reviews/start/ReviewStartDocumentVersion');
+        const { FlowSelectField } = await import('@/components/ui/forms/dropdown/FlowSelectField');
+        const artifactId = 'same-doc-id';
+        const path = `/v1/artifacts/${artifactId}`;
+        const revisions = [7, 6].map(bodyVersion => ({ bodyVersion, createdAt: bodyVersion, sizeBytes: 20,
+            body: encodePlainArtifactStoredContent({ body: `Notes ${bodyVersion}` }) }));
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'first', serverUrl: 'https://review-picker-first.test', accountId: 'first-reader' },
+                { key: 'second', serverUrl: 'https://review-picker-second.test', accountId: 'second-reader' },
+            ],
+            route: request => {
+                if (request.path !== path && request.path !== `${path}/revisions`) return undefined;
+                if (request.home === 'second') return Response.json({ error: 'artifact_not_found' }, { status: 404 });
+                if (request.path.endsWith('/revisions')) return Response.json({ retentionCount: 10, revisions });
+                return Response.json({ id: artifactId, ownerAccountId: 'first-reader', access: 'owner',
+                    publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 7, seq: 7, createdAt: 1, updatedAt: 7,
+                    header: encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Review notes' }),
+                    body: revisions[0]!.body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const onChange = vi.fn();
+        const field = (home: 'first' | 'second', bodyVersion: number) => <ReviewStartDocumentVersion
+            scope={{ serverId: served.homes[home]!.id, accountId: `${home}-reader` }}
+            subject={{ kind: 'document', artifactId, bodyVersion }} disabled={false} onChange={onChange} />;
+        const screen = await renderScreen(field('first', 7));
+        const picker = () => screen.findByType(FlowSelectField).props;
+        try {
+            await waitForHomeGovernance(() => expect(picker().items.map((item: { id: string }) => item.id)).toEqual(['7', '6']));
+            await screen.update(field('second', 3));
+            await waitForHomeGovernance(() => expect(served.requests).toContainEqual(expect.objectContaining({ home: 'second', method: 'GET' })));
+            expect(picker()).toMatchObject({ selectedId: '3', items: [], readOnly: true });
         } finally {
             await screen.unmount();
         }
@@ -1579,6 +1658,67 @@ describe('Artifact composed view reads', () => {
         }
     });
 
+    it.each([undefined, '2'])('shows live public-link changes on an open Doc (bodyVersion=%s)', async bodyVersion => {
+        const { t } = await import('@/text');
+        const body = 'The garden keeps one cedar tree.';
+        const { served, head, artifacts } = await setup('document', undefined, false, request =>
+            request.path === '/v1/artifacts/document/revisions/2' ? Response.json({
+                bodyVersion: 2, createdAt: 2, sizeBytes: body.length, body: encodePlainArtifactStoredContent({ body }),
+            }) : undefined, true, true);
+        Object.assign(head, { bodyVersion: 2, seq: 2, publicAudience: 'retained' });
+        artifacts.replaceStoredRow(head);
+        expect(getStorage().getState().artifacts.document).toBeUndefined();
+        reviewDestinationNavigation.params = { id: 'document', serverId: served.homes.owner!.id,
+            ...(bodyVersion === undefined ? {} : { bodyVersion }) };
+        const screen = await renderScreen(<ArtifactDetailScreen />);
+        const confirmation = vi.mocked(Modal.confirm);
+        confirmation.mockClear();
+        confirmation.mockResolvedValue(false);
+        const removalWarning = t('approvals.deletePublicLinkConsequence');
+        const shared = t('artifacts.browser.facts.shared');
+        const privateAudience = bodyVersion === undefined
+            ? t('artifacts.browser.facts.onlyYou') : t('memoryContext.memory.accessPrivate');
+        const bodyReads = () => served.requests.filter(request => request.path === '/v1/artifacts/document'
+            || request.path === '/v1/artifacts/document/revisions/2').length;
+        const changeLink = async (publicAudience: 'retained' | 'none') => {
+            artifacts.replaceStoredRow({ ...head, publicAudience });
+            await act(async () => { await sync.refreshArtifactsByIds(['document']); });
+            expect(getStorage().getState().artifacts.document).toMatchObject({ bodyVersion: 2, publicAudience });
+        };
+        const askToDelete = async () => {
+            const action = screen.findByType(PageHeaderMenu).props.actions.find((item: PageHeaderMenuAction) => item.id === 'delete');
+            if (!action) throw new Error('Artifact detail did not offer Delete');
+            await act(async () => { await action.onSelect(); });
+            expect(confirmation).toHaveBeenCalled();
+            return confirmation.mock.calls.at(-1)?.[1];
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(shared));
+            expect(screen.getTextContent()).toContain(body);
+            expect(await askToDelete()).toContain(removalWarning);
+            const readsBefore = bodyReads();
+
+            await changeLink('none');
+            expect.soft(await askToDelete()).not.toContain(removalWarning);
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain(privateAudience);
+                expect(screen.getTextContent()).not.toContain(shared);
+            });
+
+            await changeLink('retained');
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain(shared);
+                expect(screen.getTextContent()).not.toContain(privateAudience);
+            });
+            expect(await askToDelete()).toContain(removalWarning);
+            expect(screen.getTextContent()).toContain(body);
+            expect(screen.findByType(PageHeader).props.title).toBe('Saved');
+            expect(bodyReads()).toBe(readsBefore);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('re-reads the header audience when the Account wake says the Doc changed, without a reload', async () => {
         let roster: unknown = null;
         const { served } = await setup('document', undefined, false,
@@ -1821,8 +1961,8 @@ describe('Artifact composed view reads', () => {
     it.each(['image/png', 'text/plain'])('says which Session gave a returned %s back, and opens it', async mime => {
         const row = workspaceCopy('work-home');
         const artifact = Object.assign(row, {
-            header: { ...row.header, mime, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
-            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+            header: { ...row.header, mime },
+            provenance: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } }, savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
                 machineId: 'machine', path: 'shop-window.png', sessionId: 'worker-session', sha: 'a'.repeat(64),
             } },
         });
@@ -1842,8 +1982,7 @@ describe('Artifact composed view reads', () => {
         const row = workspaceCopy('work-home');
         const artifact = Object.assign(row, {
             access: 'view' as const,
-            header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } } },
-            provenance: { savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
+            provenance: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker-session' } }, savedBy: { kind: 'person' as const, accountId: 'owner' }, source: {
                 machineId: 'machine', path: 'report.txt', sessionId: 'worker-session', sha: 'a'.repeat(64),
             } },
         });
@@ -1858,7 +1997,7 @@ describe('Artifact composed view reads', () => {
     it('names the Workflow that gave a file back once its Run is known, and an agent until then', async () => {
         const row = workspaceCopy();
         const artifact = Object.assign(row, {
-            header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
+            provenance: { ...row.provenance, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
         });
         const namedRun = { id: 'nightly', revision: 1, updatedAt: 1, summary: null, automation: null, metadata: { kind: 'available' as const, value: { v: 1 as const, title: 'Nightly stock list' } } };
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
@@ -1875,7 +2014,7 @@ describe('Artifact composed view reads', () => {
     it('dates a page snapshot by the moment it shows', async () => {
         const row = workspaceCopy();
         const at = Date.parse('2026-05-04T10:42:00.000Z');
-        const artifact = Object.assign(row, { header: { ...row.header, returned: { v: 1, at,
+        const artifact = Object.assign(row, { provenance: { ...row.provenance, returned: { v: 1, at,
             by: { kind: 'account', id: 'viewer', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } } } });
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
         try {
@@ -2184,19 +2323,18 @@ describe('Artifact composed view reads', () => {
         await setup('document', undefined, false, request => request.path === '/v1/reviews/get'
             ? testCase.total === null ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
                 : Response.json({ review: { reviewId, projectSourceId: null, workflowId: null,
-                    subjectKind: 'repository', sourceKind: 'direct', state: testCase.state, currentRoundOrdinal: 2,
+                    subjectKind: 'repository', sourceKind: 'direct', state: testCase.state, currentRoundOrdinal: 1,
                     startedAt: 1, finishedAt: testCase.state === 'running' ? null : 2, createdAt: 1, updatedAt: 2,
                     counts: { total: testCase.total, needsDecision: testCase.needsDecision } },
-                    human: { reviewId, roundOrdinal: 2, requests: [], verdicts: [], needsYou: {
-                        reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: testCase.needsDecision > 0,
+                    human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+                        reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: testCase.needsDecision > 0,
                         requestedVerdict: false, pendingDecisions: testCase.needsDecision > 0, canSubmitVerdict: false } } }) : undefined);
         const scope = captureActiveServerAccountScopeLifetime()?.scope;
         if (!scope) throw new Error('The test Home must be applied');
         const row: DecryptedArtifact = { id: reviewId, sourceServerId: scope.serverId, title: 'Counted Review', isDecrypted: true,
             header: { kind: 'review.v1', v: 1, reviewId, title: 'Counted Review' },
             body: JSON.stringify({ v: 1, rounds: [
-                { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['first'], runs: [] },
-                { ordinal: 2, state: testCase.state, startedAt: 3, finishedAt: testCase.state === 'running' ? null : 4,
+                { ordinal: 1, state: testCase.state, startedAt: 1, finishedAt: testCase.state === 'running' ? null : 2,
                     reviewerIds: ['second'], runs: [], summary: 'Stored round summary' },
             ] }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };

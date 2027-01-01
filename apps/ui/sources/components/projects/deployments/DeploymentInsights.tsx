@@ -206,7 +206,7 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
     />;
 }
 
-function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Readonly<{ location: EnvironmentLocation }>) {
+export function DeploymentInsightsEnvironment({ lifetime, demand, location }: InsightsScope & Readonly<{ location: EnvironmentLocation }>) {
     const project = useDeploymentProject(lifetime, location.projectSourceId, demand);
     const environment = useDeploymentEnvironmentRecord(project.controller, location.environmentId, demand);
     const detail = environment.snapshot.value;
@@ -246,6 +246,7 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
                 demand={demand}
                 servingReceipt={receipt.snapshot.value}
                 initialTelemetryTab={telemetryTabForInsights(location.lens)}
+                initialFunnelId={location.lens === 'product' ? location.key : undefined}
                 openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryPlacement}
                 onChanged={onChanged} onApproval={requestApproval} />
         </React.Suspense>
@@ -263,22 +264,22 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags')) {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
-                lens={location.lens} changeKey={location.key} round={location.round} open={open} />
+                lens={location.lens} changeKey={location.key} round={location.round} fromEvent={location.fromEvent} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment' && location.lens === 'events') {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
-            <LazyDeploymentEventsPage key={location.environmentId} lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId} open={open} />
+            <LazyDeploymentEventsPage key={location.environmentId} lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId} eventName={location.key} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'newTest' || location.lens === 'newFlag')) {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
             <LazyDeploymentNewChangePage key={location.environmentId + location.lens} lifetime={lifetime} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
-                kind={location.lens === 'newTest' ? 'test' : 'flag'} open={open} />
+                kind={location.lens === 'newTest' ? 'test' : 'flag'} goalEvent={location.key} open={open} />
         </React.Suspense>;
     }
     if (placement === 'page' && location.kind === 'environment') {
-        return <InsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
+        return <DeploymentInsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
     }
     return <InsightsInventory lifetime={lifetime} demand={demand} location={location} open={open}
         picker={placement === 'page' && location.kind === 'enable'} column={placement === 'column'}

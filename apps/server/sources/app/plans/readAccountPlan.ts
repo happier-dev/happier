@@ -177,17 +177,17 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         } else {
             return [];
         }
-        const { planId: id, renews, subscriptionId, interval } = candidate;
+        const { planId: id, renews, subscriptionId, interval, nextInterval } = candidate;
         const endsAt = candidate.endsAt?.getTime() ?? null;
         return [{
             id, name: table.ok ? table.plans.get(id)?.name ?? id : id, source, endsAt, renews,
             overdue: candidate.voiceBillingBlocked || (renews && endsAt !== null && endsAt < now.getTime()),
             ...(source === "polar" && subscriptionId && { subscriptionId }),
             ...(source === "polar" && interval && { interval }),
-            ...(source === "polar" && planCandidates.verified && renews && candidate.nextPlan && { nextPlan: candidate.nextPlan }),
+            ...(source === "polar" && (renews || planCandidates.verified) && nextInterval && { nextInterval }),
+            ...(source === "polar" && planCandidates.verified && candidate.nextPlan && { nextPlan: candidate.nextPlan }),
         }];
     });
-    const polarPlan = planCandidates?.verified ? effectivePolarContract : undefined;
     const usesPublicSupporterCheckout = params.bits.supporter && table.ok && config === null && billingReference === "supporter_code";
     const plans = params.bits.plans ? config?.plans.map((plan) => ({
         id: plan.id,
@@ -218,9 +218,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 source: team ? "team" : normalizePlanBillingSource(account.planSource),
                 endsAt,
                 renews,
-                ...(polarPlan?.interval && { interval: polarPlan.interval }),
-                ...(renews && polarPlan?.nextInterval && { nextInterval: polarPlan.nextInterval }),
-                ...(renews && polarPlan?.nextPlan && { nextPlan: polarPlan.nextPlan }),
+                ...(effectivePolarContract?.interval && { interval: effectivePolarContract.interval }),
+                ...((renews || planCandidates?.verified) && effectivePolarContract?.nextInterval && { nextInterval: effectivePolarContract.nextInterval }),
+                ...(planCandidates?.verified && effectivePolarContract?.nextPlan && { nextPlan: effectivePolarContract.nextPlan }),
                 graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
                 // A failed renewal already carries the next period's end while the provider may try again.
                 overdue: renews && endsAt !== null

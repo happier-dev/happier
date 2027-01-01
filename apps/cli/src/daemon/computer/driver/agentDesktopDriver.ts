@@ -101,9 +101,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     assertTarget(target);
     if (target.kind === 'window') {
       const window = (await windows(signal)).find(entry => entry.id === target.windowId && entry.pid === target.pid);
-      if (!window) throw new ComputerDriverError('target_not_found');
-      if (!window.bounds) throw new ComputerDriverError('capture_unavailable');
-      return window.bounds;
+      return window?.bounds;
     }
     const displays = displaysSchema.parse(await read(['list-displays'], signal));
     // Match the existing logical primary-desktop contract. Other physical displays
@@ -112,17 +110,20 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     if (!primary) throw new ComputerDriverError('capture_unavailable');
     return primary.bounds;
   };
-  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined,
-    maxImageDimension?: number, signal?: AbortSignal) => {
+  const readScreenshot = async (target: ComputerTargetV1, signal?: AbortSignal) => {
     assertTarget(target);
-    if (!bounds) throw new ComputerDriverError('capture_unavailable');
     const image = screenshotImageSchema.parse(
       await read(target.kind === 'window' ? ['screenshot', '--window-id', String(target.windowId)] : ['screenshot', '--screen', '0'], signal));
-    let png = Buffer.from(image.data, 'base64');
+    const png = Buffer.from(image.data, 'base64');
     if (png.length < 24 || !png.subarray(0, 8).equals(PNG_SIGNATURE)
       || png.readUInt32BE(16) !== image.width || png.readUInt32BE(20) !== image.height) throw new ComputerDriverError('driver_result_invalid');
-    let width = image.width;
-    let height = image.height;
+    return { png, width: image.width, height: image.height };
+  };
+  const screenshotAtBounds = async (target: ComputerTargetV1, bounds: z.infer<typeof boundsSchema> | null | undefined,
+    maxImageDimension?: number, signal?: AbortSignal) => {
+    // Capture can confirm loss even when the inventory supplied no geometry.
+    let { png, width, height } = await readScreenshot(target, signal);
+    if (!bounds) throw new ComputerDriverError('capture_unavailable');
     if (maxImageDimension && Math.max(width, height) > maxImageDimension) {
       const sharp = (await import('sharp')).default;
       const resized = await sharp(png).resize({ width: maxImageDimension, height: maxImageDimension, fit: 'inside', withoutEnlargement: true }).png().toBuffer({ resolveWithObject: true });
@@ -144,18 +145,24 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     ], signal));
     if (target.kind === 'window' && data.window.id !== target.windowId) throw new ComputerDriverError('target_mismatch');
     const nodes: ComputerAccessibilityNodeV1[] = [];
+    const refs: string[] = [];
     let focusedRef: string | undefined;
     const visit = (value: unknown): void => {
       const node = nodeSchema.parse(value);
-      if (node.ref_id) {
-        nodes.push({ id: node.ref_id, role: node.role, ...(node.name !== undefined ? { name: node.name } : {}),
-          ...(node.value !== undefined ? { value: node.value } : {}), ...(node.bounds ? { bounds: node.bounds } : {}) });
-        if (node.states?.includes('focused')) focusedRef = node.ref_id;
+      if (node.ref_id || node.name || node.value) {
+        // Like Cua observations, text without a ref has neither clickable bounds nor an input token.
+        nodes.push({ id: node.ref_id || `observation:${nodes.length}`, role: node.role,
+          ...(node.name !== undefined ? { name: node.name } : {}), ...(node.value !== undefined ? { value: node.value } : {}),
+          ...(node.ref_id && node.bounds ? { bounds: node.bounds } : {}) });
+        if (node.ref_id) {
+          refs.push(node.ref_id);
+          if (node.states?.includes('focused')) focusedRef = node.ref_id;
+        }
       }
       for (const child of node.children ?? []) visit(child);
     };
     visit(data.tree);
-    return { nodes, complete: data.complete, focusedRef };
+    return { nodes, complete: data.complete, focusedRef, elementTokens: Object.fromEntries(refs.map(ref => [ref, ref])) };
   };
   const prepareCapture: ManagedComputerDriver['prepareCapture'] = async (target, options) => {
     const signal = options?.signal;
@@ -165,10 +172,12 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     // A failed AX observation keeps usable vision with an explicit degraded reason.
     let accessibility: ComputerDriverCapture['accessibility'] = { nodes: [], complete: false };
     let focusedRef: string | undefined;
+    let elementTokens: Record<string, string> = {};
     if (options?.includeAccessibility !== false) {
       try {
         const tree = await snapshot(target, signal);
         focusedRef = tree.focusedRef;
+        elementTokens = tree.elementTokens;
         accessibility = { nodes: tree.nodes, complete: tree.complete };
       } catch (error) {
         if (!(error instanceof ComputerDriverError) || error.code === 'driver_unavailable' || error.code === 'driver_result_invalid' || error.code === 'target_mismatch') throw error;
@@ -178,7 +187,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     signal?.throwIfAborted();
     const captureId = randomUUID();
     return { capture: { ...frame, captureId, accessibility }, binding: {
-      captureId, target, geometry: frame.geometry, elementTokens: Object.fromEntries(accessibility.nodes.map(node => [node.id, node.id])),
+      captureId, target, geometry: frame.geometry, elementTokens,
       ...(focusedRef ? { focusedRef } : {}),
     } };
   };
@@ -241,6 +250,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
       }
       if (operation.kind === 'move' || operation.kind === 'click' || operation.kind === 'drag' || operation.kind === 'wheel') {
         const current = await targetBounds(target);
+        if (!current) return { status: 'failed', code: 'capture_unavailable' };
         const geometry = observed!.geometry;
         if (current.x !== geometry.originX || current.y !== geometry.originY || current.width !== geometry.nativeWidth || current.height !== geometry.nativeHeight)
           return { status: 'failed', code: 'stale_capture' };
@@ -277,6 +287,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
         // This finite batch already owns the geometry. Native capture still refuses vanished windows;
         // active captures use screenshot above to read current geometry on every frame.
         const bounds = entry.target.kind === 'window' ? listedWindows[index]!.bounds : primary?.bounds;
+        if (!bounds) return entry;
         try { const frame = await screenshotAtBounds(entry.target, bounds, 256); return { ...entry, thumbnail: { mimeType: 'image/png' as const,
           base64: frame.png.toString('base64'), width: frame.geometry.captureWidth, height: frame.geometry.captureHeight } }; }
         catch (error) { if (error instanceof ComputerDriverError && error.code !== 'driver_unavailable' && error.code !== 'driver_result_invalid') return entry; throw error; }
@@ -291,6 +302,7 @@ export async function createAgentDesktopComputerDriver(params: Readonly<{ displa
     prepareCapture,
     bindCapture,
     captureFrame: (target, options) => screenshot(target, options?.maxImageDimension),
+    async probeWindow(target) { await readScreenshot(target); },
     input,
     async clipboard(target, operation, context) {
       try {

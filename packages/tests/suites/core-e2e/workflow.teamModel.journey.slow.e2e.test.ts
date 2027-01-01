@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { connectUiPersonActionClient, mountUiWorkflowEnginePicker, readUiBundledClaudeDeclaration } from '@happier-tests/ui-action-client';
+import { connectUiPersonActionClient, mountUiWorkflowEnginePicker, pressUiWorkflowStart, readUiBundledClaudeDeclaration } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
@@ -15,7 +15,7 @@ import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceSumm
   teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { decrypt } from '../../../../apps/cli/src/api/encryption';
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
@@ -112,7 +112,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       finally { ui = undefined; await fixture?.stop(); fixture = undefined; }
     }
   });
-  it('J8 Account B pairs a shared Muse model with Claude, reopens it, and opens with late sensitive environment', async () => {
+  it('J8 Account B starts the reopened Team model Workflow and continues its child conversation after approval', async () => {
     const home = fixture;
     if (!home) throw new Error('Team model journey fixture did not start');
     async function act(account: Account, actionId: ActionId, input: unknown) {
@@ -178,17 +178,24 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     ui = await connectUiPersonActionClient({ serverUrl: home.actionServerApiUrl, accountSecret: member.auth.accountSigningSeed });
     picker = await mountUiWorkflowEnginePicker({ serverId: ui.serverId, machineId: worker.target.machineId,
       directory: worker.workspaceDir, values: { agentTarget: { kind: 'agent', identity: declaration.identity },
-        conversation: { kind: 'fresh' } } });
+        permissionMode: 'read-only', conversation: { kind: 'fresh' } } });
     expect(await picker.waitForModelRow(selected.selection)).toMatchObject({ disabled: false });
     const authored = await picker.chooseModel(selected.selection);
     const binding = authored.teamCredentialBindings?.find(candidate => candidate.slot.kind === 'provider_model');
     expect(binding).toMatchObject({ teamId, resourceId, expectedResourceRevision: resource.revision,
       deliveryMode: 'brokered', providerModelSelection: { agentTargetKey: target, modelId, application,
         executionMachineId: worker.target.machineId } });
+    const document = (text: string) => ({ text, references: [], attachments: [] });
     const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act(member, 'workflow.definition.create', {
       definitionId: randomUUID(), metadata: { title: 'Account B shared model' }, definition: { version: 1,
         defaults: authored,
-        blocks: [{ kind: 'step', id: 'shared-model', inputMode: 'none', document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+        blocks: [
+          { kind: 'step', id: 'shared-model', document: document('Reply with the shared model.'), input: [], result: { kind: 'text' } },
+          { kind: 'wait', id: 'approve', document: document('Approve a second turn on the same shared model.') },
+          { kind: 'step', id: 'continue-model', document: document('Continue in the approved conversation.'), input: [],
+            execution: { conversation: { kind: 'from_step', producer: { blockId: 'shared-model', scope: { kind: 'current' } } } },
+            result: { kind: 'text' } },
+        ] },
     }));
     const reopened = WorkflowDefinitionCreateResultV1Schema.parse(await act(member, 'workflow.definition.get', { definitionId: saved.definitionId }));
     expect(reopened.definition.defaults?.teamCredentialBindings).toEqual(authored.teamCredentialBindings);
@@ -229,8 +236,8 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       })]));
       return true;
     }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Account B persists a native assistant reply' });
-    // The same recipient selection also enters a detached Workflow Run; its
-    // model carrier differs from the ordinary Session spawn above.
+    // Press Start on what the recipient reopened; do not make a second model
+    // selection for the detached Run or supply its accepted child selection.
     const homeServerId = home.serverId;
     async function workflowAct(actionId: ActionId, input: unknown) {
       if (!ui) throw new Error('Team model UI Action client is not mounted');
@@ -241,21 +248,38 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       if (!result.ok) throw new Error(`${actionId}: ${result.errorCode} ${result.error ?? ""} ${JSON.stringify(result.failureCause ?? null)}`);
       return result.result;
     }
-    const workflow = WorkflowRunStartResultV1Schema.parse(await workflowAct('workflow.run.start', {
-      runId: randomUUID(), executionTarget: { kind: 'detached_run' }, inputs: {},
-      source: { kind: 'inline', definition: { version: 1, inputs: [],
-        defaults: { agentTarget: { kind: 'agent', identity: declaration.identity },
-          permissionMode: 'read-only', conversation: { kind: 'fresh' },
-          modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...teamModelRef } } },
-        blocks: [{ kind: 'step', id: 'shared-model', document: { text: 'Reply with the shared model.', references: [], attachments: [] },
-          input: [], result: { kind: 'text' } }],
-      } },
-    }));
-    expect(await workflowAct('workflow.run.wait', { runId: workflow.run.id, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    const pressed = await pressUiWorkflowStart({ definitionId: reopened.definitionId, definition: reopened.definition,
+      runId: randomUUID(), executionTarget: { kind: 'detached_run' },
+      project: { machineId: worker.target.machineId, directory: worker.workspaceDir }, confirmed: true, refusal: 'inline' });
+    expect(pressed.run, JSON.stringify(pressed.refusal)).not.toBeNull();
+    if (!pressed.run) throw new Error('The saved Workflow did not start');
+    const runId = pressed.run.run.id;
+    const invocations = async () => WorkflowInvocationListResultV1Schema.parse(await workflowAct(
+      'workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+    expect(await workflowAct('workflow.run.wait', { runId, conditions: ['attention', 'terminal'] }))
+      .toMatchObject({ observation: 'needs_attention' });
+    const held = await invocations();
+    const first = held.find(row => row.progress.invocationPath.blockId === 'shared-model');
+    const gate = held.find(row => row.progress.invocationPath.blockId === 'approve');
+    const child = first?.progress.execution;
+    expect(first).toMatchObject({ index: { lifecycle: 'completed' }, progress: { result: expect.stringMatching(/^FAKE_CLAUDE_OK_/u) } });
+    expect(gate).toMatchObject({ index: { lifecycle: 'waiting_for_review' } });
+    expect(held.some(row => row.progress.invocationPath.blockId === 'continue-model')).toBe(false);
+    if (!gate || child?.kind !== 'detached_run') throw new Error('The held Run did not publish its child and approval');
     const workflowEvidence = (await readFile(auditPath, 'utf8')).split('\n').filter(Boolean)
       .map(line => JSON.parse(line) as { model: string; brokerEndpoint: boolean; ownerCredentialPresent: boolean });
     expect(workflowEvidence.length).toBeGreaterThan(evidence.length);
     expect(workflowEvidence.slice(evidence.length)).toContainEqual({ model: modelId, brokerEndpoint: true, ownerCredentialPresent: false });
+
+    await workflowAct('workflow.run.invocations.complete_review', { runId, invocation: { recordId: gate.index.id },
+      expectedContentRevision: gate.index.contentRevision, mode: 'use_result' });
+    const finished = await workflowAct('workflow.run.wait', { runId, conditions: ['terminal', 'attention'] });
+    const continued = (await invocations()).find(row => row.progress.invocationPath.blockId === 'continue-model');
+    expect(finished, JSON.stringify(continued)).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
+    expect(continued).toMatchObject({ index: { lifecycle: 'completed' }, progress: {
+      execution: { kind: 'detached_run', runId: child.runId }, result: expect.stringMatching(/^FAKE_CLAUDE_OK_/u),
+    } });
+    if (continued?.progress.execution?.kind !== 'detached_run') throw new Error('The continued child did not publish its input');
+    expect(continued.progress.execution.localInputId).not.toBe(child.localInputId);
   });
 });

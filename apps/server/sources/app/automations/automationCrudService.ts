@@ -1,6 +1,9 @@
+import { automationTriggerSuccessorPrefix } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { readManagedWakeTargetBindingInTx } from '@/app/machines/managed/managedWakeBinding';
-import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
+import { activateWorkflowRunFileConversionsInTx, matchWorkflowRunFileConversionsInTx, readWorkflowRunReportFileIdsInTx, type PreparedWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
+import { isWorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readRetainedAccountSelectionIssue } from "@happier-dev/protocol/plugins/actions/v2";
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -9,10 +12,11 @@ import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/de
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
+import { workflowRunReportFileIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import type { WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { supportsStandaloneWorkflowSpendingLimitV1, type WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { readRepositoryWorkflowTriggerKindRefusalV1, readTriggerTargetV1, usesExistingRepositoryWorkflowCheckoutV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isRepositoryWorkflowBindingV1, PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1, WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { listAutomationAttachedTriggers } from './automationAttachedTriggerQuery';
@@ -27,7 +31,7 @@ import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationI
 import type { Prisma } from "@prisma/client";
 
 import { publishQueuedAutomationRuleMachineWakesInTx, readWorkflowRunMachineTargetsInTx } from '@/app/workflows/workflowRunMachineRouting';
-import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
+import { decodeScheduleTriggerPolicyEnvelopeV1, encodeScheduleTriggerPolicyEnvelopeV1, resolveScheduleTriggerPauseV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from "@/app/workflows/workflowRunFileDeletion";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
@@ -36,11 +40,12 @@ import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1,
 import { db } from "@/storage/db";
 import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WorkflowCheckReadingV1Schema, WorkflowPublicCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
-import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
-import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { isPrismaErrorCode } from "@/storage/prisma";
+import { storageSql } from "@/storage/storageSql";
+import { lockAutomationForMutationInTx } from "./lockAutomationForMutation";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from "@/app/session/follow/changes";
 import { acquireAccountEncryptionTransitionFenceInTx, type AccountEncryptionTransitionFenceResult, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
@@ -66,11 +71,15 @@ import {
 import { AccountEncryptionMigrateAutomationsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, AUTOMATION_ONCE_TIME_IN_PAST, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
+import { readAutomationEventFilterPolicyV1, AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
+import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { projectAutomationCheckChartRef, sameAutomationCheckChartRef } from './automationCheckChartRef';
 import { automationScheduleTriggerMatchesReplay, automationTriggerMatchesReplayState, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { automationScheduleFields, hasSameAutomationScheduleFields, type AutomationScheduleFields } from '@happier-dev/protocol/automations/automationSchedule';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
@@ -79,7 +88,7 @@ import { readAutomationEventSubjectKindsV1 } from '@happier-dev/protocol/automat
 import { projectAutomationSubjectStructuralV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationOccurrenceEvidenceEqualityTagV1Schema, AutomationOccurrenceEvidenceV1ReadSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { AutomationStoredRunOccurrenceEvidenceV1Schema, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { AutomationStoredRunOccurrenceEvidenceV1Schema, readHomeViewCheckRunEvidenceV1, readPublicHomeMonitorOccurrenceEvidenceV1, automationRunExecutionTargetTypeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1, type AutomationStoredActionDefinitionRecipeV1, type AutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationTemplatePayloadV1Schema } from '@happier-dev/protocol/automations/automationTemplatePayloadV1';
 import { AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2, type AutomationManagedTargetV1, type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -100,14 +109,14 @@ import {
     emitAutomationRunUpdated,
 } from "./automationChangePublisher";
 import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
-import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
+import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx, resolveEnvironmentAutomationPlacement } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
-import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveSchedulePauseThrough, resolveScheduledRunDueAt, startSignedIntervalInTx, updateAutomationSchedulePauseTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isCanonicalScheduleKind } from "./automationSchedulingService";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
-import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
+import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx, startAutomationEventObservationWindow } from "./automationEnabledTransition";
 export { ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
 import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecycleConfigurationCodec";
 import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
@@ -125,7 +134,7 @@ import { readCloudGrowthLearningTemplate } from '@/app/growth/verifiedCloudGrowt
 import { readCloudWorkflowTemplateRecipientInTx } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
-import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
+import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, retireSavedBrokerCheckInput, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from './automationKeptStart';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx, signalSocialHistoryChanged } from '@/app/growth/growthStore';
@@ -137,6 +146,8 @@ import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './
 import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { homeViewCheckStartsSubjectKind, homeViewCheckSubjectKey, homeViewCheckSubjectKind, isHomeViewCheckTrigger, readStoredHomeViewCheckTrigger, StoredHomeViewCheckTriggerSchema } from './homeViewCheckTrigger';
 import { validateConvertedExistingSessionAutomationTargetTx, validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness, fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -159,6 +170,9 @@ import { readAutomationRunCauseChainTx } from "./automationTriggerCauseChain";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import { updateRowsFromValuesInTx, type RowValueUpdate } from "@/storage/updateRowsFromValues";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
+import { readBrokerGithubPushWebhookEndpointInTx } from "@/app/plugins/webhooks/endpointStore";
+import { readHostedRepositoryWebhookEndpointTx } from "@/app/plugins/webhooks/hostedRepositoryWebhook";
+import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "@/app/plugins/webhooks/endpointCorrespondence";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
@@ -344,6 +358,12 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
             || marker.data.templateVersion !== params.expectedTemplateVersion) {
             throw new AutomationValidationError("Observation-only definition must match the next template version");
         }
+        const pin = marker.data.brokerDelivery;
+        const priorPin = previous?.brokerDelivery;
+        if (pin && (!pin.input || (priorPin && !priorPin.input
+            && priorPin.permission.permissionId === pin.permission.permissionId))) {
+            throw new AutomationValidationError('data_view_rearm_required');
+        }
         await assertPlainHostedDataViewDeliveryInTx(params.tx, {
             accountId: params.accountId, accountMode: accountCurrentness.mode,
             target: params.cloudDataView, observation: marker.data,
@@ -474,6 +494,12 @@ async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: Automat
     if (updated.count !== 1) throw new AutomationTemplateMutationConflictError();
 }
 
+function assertNewOnceScheduleIsFuture(schedule: AutomationScheduleFields, now: Date): void {
+    if (schedule.scheduleKind === "once" && schedule.scheduledAt && schedule.scheduledAt <= now) {
+        throw new AutomationValidationError(AUTOMATION_ONCE_TIME_IN_PAST);
+    }
+}
+
 function resolveScheduleDbFields(schedule: AutomationScheduleInput): AutomationScheduleFields {
     const validated = parseAutomationScheduleInput(schedule);
     return automationScheduleFields(validated);
@@ -502,6 +528,7 @@ function resolveTriggerDefinitionScheduleDbFields(
 }
 
 type AutomationPluginEventWriteInput = AutomationPluginEventDefinitionTriggerInput;
+type HostedPushTransport = Extract<AutomationPluginEventWriteInput['observationTransport'], { kind: 'durablePush' }>;
 type AutomationPlainPluginEventWriteInput = Exclude<
     AutomationPluginEventWriteInput,
     AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean }
@@ -571,7 +598,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
     const watcher = transport.kind === "durablePush"
         ? transport.endpointMaterializationRef
         : transport.watcherMaterializationRef;
-    if (watcher.pluginId !== params.input.eventRef.pluginId) {
+    if (!watcher || watcher.pluginId !== params.input.eventRef.pluginId) {
         throw new AutomationValidationError(
             "Automation Event watcher must use the Event's declaring plugin",
         );
@@ -640,6 +667,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPlainPluginEventWriteInput;
     allowSharedEnvironmentWatcher: boolean;
+    hostedPushTransport?: HostedPushTransport;
 }>): Promise<NormalizedAutomationPluginEventWrite> {
     const accountCurrentness = params.accountCurrentness
         ?? await fetchAutomationAccountCurrentnessWitnessTx(
@@ -648,6 +676,16 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
         );
     if (!accountCurrentness || accountCurrentness.mode !== "plain") {
         throw new AutomationStoredContentReadError("modeMismatch");
+    }
+    if (params.hostedPushTransport) {
+        return {
+            eventRef: params.input.eventRef,
+            sourceContractVersion: params.input.sourceContractVersion,
+            definition: createAutomationPluginEventTriggerDefinitionV1(params.input),
+            observationTransport: 'durablePush',
+            webhookEndpointId: params.hostedPushTransport.webhookEndpointId,
+            webhookRoutingSourceInstanceId: params.hostedPushTransport.webhookRoutingSourceInstanceId,
+        };
     }
     const { transport, watcher, materialization, machine } = await admitAutomationEventWatcherTx(params);
     const contribution = await resolveCurrentAutomationEventContributionTx({
@@ -720,6 +758,9 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
             if (sourceInstanceId !== params.input.sourceInstanceId) {
                 throw new AutomationValidationError("mcp_webhook_source_identity_mismatch");
             }
+            if (readPrivateDeploymentBrokerOrigin()) {
+                throw new AutomationValidationError("broker_operation_unavailable");
+            }
             const { endpointId } = await stageManagedSep3415WebhookEndpointTx(params.tx, {
                 accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
                 sourceInstanceId, saveFingerprint: fingerprintManagedSep3415WebhookWatcher(transport),
@@ -741,7 +782,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     const webhookContribution = await resolveAutomationEventDurablePushWebhookContributionTx({
         tx: params.tx, accountId: params.accountId, event: contribution, webhookEndpointId: transport.webhookEndpointId,
     });
-    if (!webhookContribution || params.serverIdentityId === null) {
+    if (!webhookContribution || !transport.endpointMaterializationRef || params.serverIdentityId === null) {
         throw new AutomationValidationError(
             "Automation Event declaration does not support durable push",
         );
@@ -785,6 +826,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean };
     allowSharedEnvironmentWatcher: boolean;
+    hostedPushTransport?: HostedPushTransport;
     now: Date;
 }>): Promise<Readonly<{
     sourceSelectorId: string;
@@ -827,6 +869,19 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
         throw new AutomationStoredContentReadError("contentInvalid");
     }
 
+    if (params.hostedPushTransport) {
+        return {
+            sourceSelectorId: params.input.sourceSelectorId,
+            sourceContractVersion: params.input.sourceContractVersion,
+            subjectKind: params.input.subjectKind ?? null,
+            subjectKey: params.input.subjectKey ?? null,
+            ...automationPluginEventTransportColumns({
+                observationTransport: 'durablePush',
+                webhookEndpointId: params.hostedPushTransport.webhookEndpointId,
+            }, params.now),
+            definitionEnvelope,
+        };
+    }
     const { transport, watcher, materialization, machine } = await admitAutomationEventWatcherTx(params);
     const contribution = await resolveCurrentAutomationEventContributionTx({
         tx: params.tx,
@@ -852,9 +907,13 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
                 || !readCurrentAutomationEventDurablePushWebhookContributionV1(contribution)) {
                 throw new AutomationValidationError("Automation Event declaration does not support durable push");
             }
+            const privateVerifier = Boolean(readPrivateDeploymentBrokerOrigin());
+            if (privateVerifier && !managedSource.enrollPrivateVerifier) {
+                throw new AutomationValidationError('broker_signer_unavailable');
+            }
             const { endpointId } = await stageManagedSep3415WebhookEndpointTx(params.tx, {
                 accountId: params.accountId, triggerId: params.triggerId, triggerRevision: params.triggerRevision,
-                sourceInstanceId: managedSource.sourceInstanceId,
+                privateVerifier, sourceInstanceId: managedSource.sourceInstanceId,
                 saveFingerprint: fingerprintManagedSep3415WebhookWatcher(transport, managedSource.sourceInstanceId),
                 target: { machineId: watcher.machineId, installationId: machine.installationId,
                     materializationId: watcher.materializationId, pluginVersion: materialization.version },
@@ -892,7 +951,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     const webhookContribution = await resolveAutomationEventDurablePushWebhookContributionTx({
         tx: params.tx, accountId: params.accountId, event: contribution, webhookEndpointId: transport.webhookEndpointId,
     });
-    if (!webhookContribution || params.serverIdentityId === null) {
+    if (!webhookContribution || !transport.endpointMaterializationRef || params.serverIdentityId === null) {
         throw new AutomationValidationError("Automation Event declaration does not support durable push");
     }
     const correspondence = await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
@@ -932,7 +991,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
  * every writer sets the whole group here rather than patching one arm.
  */
 async function resolveAutomationDurablePushServerIdentityId(
-    input: Pick<AutomationPluginEventWriteInput, "observationTransport"> | null | undefined,
+    input: Pick<Extract<AutomationTriggerDefinitionInput, { kind: "pluginEvent" }>, "observationTransport"> | null | undefined,
 ): Promise<string | null> {
     return input?.observationTransport.kind === "durablePush"
         ? await getOrCreateServerIdentityId()
@@ -940,7 +999,8 @@ async function resolveAutomationDurablePushServerIdentityId(
 }
 
 function automationPluginEventTransportColumns(
-    event: NormalizedAutomationPluginEventWrite,
+    event: Pick<Extract<NormalizedAutomationPluginEventWrite, { observationTransport: 'durablePush' }>, 'observationTransport' | 'webhookEndpointId'>
+        | Extract<NormalizedAutomationPluginEventWrite, { observationTransport: 'checkpointedPull' | 'socket' }>,
     now: Date,
     retainedObservationStartsAt: Date | null = null,
 ): Readonly<{
@@ -1120,7 +1180,9 @@ function automationTriggerInputMatches(params: Readonly<{
         const { overlapPolicy } = decodeScheduleTriggerPolicyEnvelopeV1(envelope);
         // Keep the stored SQL envelope's exactness check at the persistence boundary.
         if (envelope !== encodeScheduleTriggerPolicyEnvelopeV1({ overlapPolicy }, envelope)) return false;
-        return automationScheduleTriggerMatchesReplay(
+        return (requested.trigger.chartRef === undefined && mode === "edit"
+            || sameAutomationCheckChartRef(projectAutomationCheckChartRef(existing), requested.trigger.chartRef))
+            && automationScheduleTriggerMatchesReplay(
             existing, resolveTriggerDefinitionScheduleDbFields(requested.trigger.schedule),
             overlapPolicy, requested.trigger.overlapPolicy,
         );
@@ -1160,6 +1222,12 @@ function automationTriggerInputMatches(params: Readonly<{
         } catch { return false; }
     }
     if (requested.trigger.kind !== "pluginEvent") return false;
+    if ("homeViewCheck" in requested.trigger) {
+        const stored = readStoredHomeViewCheckTrigger(existing.definitionEnvelope);
+        return isHomeViewCheckTrigger(existing) && stored !== null
+            && existing.sourceSelectorId === requested.trigger.sourceSelectorId
+            && pluginJsonValuesEqual(stored.homeViewCheck, requested.trigger.homeViewCheck);
+    }
     if (
         existing.eventPluginId !== requested.trigger.eventRef.pluginId
         || existing.eventLocalId !== requested.trigger.eventRef.localId
@@ -1474,6 +1542,36 @@ function isRetainedAutomationSingleScheduleDefinition(item: AutomationListItem):
     }
 }
 
+function visibleAutomationWhere(params: Readonly<{ accountId: string; automationId: string; includeDeleted?: boolean }>) {
+    return {
+        id: params.automationId,
+        accountId: params.accountId,
+        ...publicAutomationVisibility,
+        ...(params.includeDeleted ? {} : { deletedAt: null }),
+    } satisfies Prisma.AutomationWhereInput;
+}
+
+/** Admit a retained spending read for a visible Workflow trigger that can have a limit of its own. */
+export async function hasVisibleWorkflowSpendingTriggerInTx(
+    tx: Tx, params: Readonly<{ accountId: string; automationId: string; triggerId: string }>,
+): Promise<boolean> {
+    const trigger = await tx.automationTrigger.findFirst({
+        where: {
+            id: params.triggerId, automationId: params.automationId, deletedAt: null,
+            automation: { ...visibleAutomationWhere(params), cloudJobKind: null },
+        },
+        select: { kind: true, eventPluginId: true, eventLocalId: true, automation: { select: { scopeSessionId: true } } },
+    });
+    return trigger !== null && supportsStandaloneWorkflowSpendingLimitV1({
+        kind: trigger.kind,
+        eventRef: { pluginId: trigger.eventPluginId, localId: trigger.eventLocalId },
+    }, trigger.automation.scopeSessionId !== null);
+}
+
+function hostedDataViewAutomationTargetWhere(targetIds: string[]) {
+    return { cloudJobKind: 'data_view_run', cloudDataViewId: { in: targetIds } } satisfies Prisma.AutomationWhereInput;
+}
+
 export async function loadAutomationTx(
     tx: Tx,
     params: {
@@ -1481,32 +1579,14 @@ export async function loadAutomationTx(
         automationId: string;
         includeDeleted?: boolean;
         lockForMutation?: boolean;
+        hostedDataViewIds?: string[];
     },
 ): Promise<AutomationListItem | null> {
-    if (params.lockForMutation) {
-        // Publication and Account admission precede this resource lock. Read
-        // the revision only after earlier same-definition writers commit;
-        // child CAS still rejects stale edits to the same trigger.
-        const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
-        if (dialect === "postgres") {
-            await tx.$queryRawUnsafe(
-                'SELECT "id" FROM "Automation" WHERE "id" = $1 AND "accountId" = $2 FOR NO KEY UPDATE',
-                params.automationId, params.accountId,
-            );
-        } else if (dialect === "mysql") {
-            await tx.$queryRawUnsafe(
-                'SELECT `id` FROM `Automation` WHERE `id` = ? AND `accountId` = ? FOR UPDATE',
-                params.automationId, params.accountId,
-            );
-        }
-        // SQLite's Account admission already reserves its single writer.
-    }
+    if (params.lockForMutation) await lockAutomationForMutationInTx(tx, params);
     const row = await tx.automation.findFirst({
         where: {
-            id: params.automationId,
-            accountId: params.accountId,
-            ...publicAutomationVisibility,
-            ...(params.includeDeleted ? {} : { deletedAt: null }),
+            ...visibleAutomationWhere(params),
+            ...(params.hostedDataViewIds ? hostedDataViewAutomationTargetWhere(params.hostedDataViewIds) : {}),
         },
         select: automationListItemSelect,
     });
@@ -1516,7 +1596,7 @@ export async function loadAutomationTx(
 }
 
 export class AutomationAccountEncryptionMigrationConflictError extends Error {
-    constructor() {
+    constructor(readonly check: string) {
         super(
             "Automation account-encryption migration lost its template-version precondition",
         );
@@ -1734,6 +1814,8 @@ function automationRunMigrationParticipantSelect() {
         workflowAcceptedSnapshotEnvelope: true,
         workflowCheckpointEnvelope: true,
         workflowCheckpointEnvelopeBytes: true,
+        resultRecipientSessionId: true,
+        resultRecipientEnvelope: true,
         resultEnvelope: true,
         resultEnvelopeBytes: true,
         replyContextEnvelope: true,
@@ -1776,6 +1858,10 @@ function workflowInvocationStoredBinding(
     accountId: string,
     row: WorkflowInvocationEncryptionMigrationRow,
 ) {
+    if (isWorkflowRunRevisionRecordV1(row)) {
+        return { v: 1 as const, purpose: "run_revision" as const, accountId, runId: row.runId,
+            recordId: row.id, revision: Number(row.attempt) };
+    }
     return {
         v: 1 as const,
         purpose: "invocation_progress" as const,
@@ -2120,9 +2206,9 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
 }>) {
     const { tx, accountId, transition } = params;
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
-    if (fence.status !== "ready") throw new AutomationAccountEncryptionMigrationConflictError();
+    if (fence.status !== "ready") throw new AutomationAccountEncryptionMigrationConflictError("automations.inventory-fence");
     const sourceMode = fence.account.currentness.encryptionMode;
-    if (transition?.toMode === sourceMode) throw new AutomationAccountEncryptionMigrationConflictError();
+    if (transition?.toMode === sourceMode) throw new AutomationAccountEncryptionMigrationConflictError("automations.inventory-mode");
     if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(tx, accountId)) {
         throw new AutomationAccountEncryptionMigrationApprovalPendingError();
     }
@@ -2131,7 +2217,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     const census = transition && await readWorkflowMigrationFinishedCensusInTx(tx, accountId, sourceMode, { sourceOnly: true });
     const finishedIds = census ? census.finished.filter(run => run.inSourceMode).map(run => run.id) : [];
     const start = laterPage ? finishedIds.indexOf(transition.beforeRunId!) + 1 : 0;
-    if (laterPage && start === 0) throw new AutomationAccountEncryptionMigrationConflictError();
+    if (laterPage && start === 0) throw new AutomationAccountEncryptionMigrationConflictError("automations.inventory-cursor");
     const pageIds = finishedIds.slice(start, start + AUTOMATION_V3_RUN_LIST_MAX_ITEMS);
     const [requiredRuns, finishedRuns] = census
         ? await Promise.all([
@@ -2176,6 +2262,10 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     const keyCensusByRunId = await readKeyCensus(params.tx, runs.filter(
         (row) => row.workflowCustodyState !== null && row.workflowAcceptedSnapshotEnvelope !== null,
     ));
+    const reportFiles = await readWorkflowRunReportFileIdsInTx(tx, {
+        accountId: params.accountId, mode: sourceMode, addresses: [...invocationsByRunId].flatMap(([runId, invocations]) =>
+            invocations.map(invocation => ({ runId, invocationId: invocation.id }))),
+    });
     const inventoryRuns = new Map(runs.map((row) => {
         const invocations = row.workflowAcceptedSnapshotEnvelope === null
             ? []
@@ -2195,14 +2285,19 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                 workflow: {
                     acceptedSnapshotEnvelope: row.workflowAcceptedSnapshotEnvelope,
                     checkpointEnvelope: row.workflowCheckpointEnvelope,
+                    ...(row.resultRecipientEnvelope === null ? {} : { resultRecipientEnvelope: row.resultRecipientEnvelope }),
                     keyCensus: keyCensusByRunId.get(row.id)!,
-                    invocations: invocations.map((invocation) => ({
-                        index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
-                        ...(invocation.filmEnvelope !== null ? { filmEnvelope: invocation.filmEnvelope } : {}),
-                        ...(invocation.destinations.length ? {
-                            destinationEnvelopes: invocation.destinations.map(({ contentEnvelope }) => contentEnvelope),
-                        } : {}),
-                    })),
+                    invocations: invocations.map((invocation) => {
+                        const reportFile = workflowRunReportFileIdV1(params.accountId, row.id, invocation.id);
+                        return {
+                            index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
+                            ...(invocation.filmEnvelope !== null ? { filmEnvelope: invocation.filmEnvelope } : {}),
+                            ...(reportFiles.has(reportFile) ? { reportFile } : {}),
+                            ...(invocation.destinations.length ? {
+                                destinationEnvelopes: invocation.destinations.map(({ contentEnvelope }) => contentEnvelope),
+                            } : {}),
+                        };
+                    }),
                 },
             } : {}),
         }] as const;
@@ -2329,7 +2424,9 @@ function automationMigrationItemsMatchInventory(
         if (
             params.compareTargetContent
             && (
-                item.templateCiphertext !== row.templateCiphertext
+                // A saved check keeps its input when a signer change travelled with the switch.
+                (item.templateCiphertext !== row.templateCiphertext
+                    && (row.cloudJobKind !== 'data_view_run' || retireSavedBrokerCheckInput(item.templateCiphertext) !== row.templateCiphertext))
                 || !migrationItemMatchesTriggerDefinitionPostState(row, item)
             )
         ) {
@@ -2389,6 +2486,7 @@ type AutomationAccountEncryptionMigrationRunStoredContent = Pick<
     | "executionInputEnvelope"
     | "workflowAcceptedSnapshotEnvelope"
     | "workflowCheckpointEnvelope"
+    | "resultRecipientEnvelope"
     | "resultEnvelope"
     | "replyContextEnvelope"
 > & Readonly<{ failureDetailEnvelope: string | null; triggerDefinitionEnvelope?: string }>;
@@ -2408,6 +2506,7 @@ function automationRunMigrationStoredContent(
         executionInputEnvelope: row.executionInputEnvelope,
         workflowAcceptedSnapshotEnvelope: row.workflowAcceptedSnapshotEnvelope,
         workflowCheckpointEnvelope: row.workflowCheckpointEnvelope,
+        resultRecipientEnvelope: row.resultRecipientEnvelope,
         resultEnvelope: row.resultEnvelope,
         replyContextEnvelope: row.replyContextEnvelope,
         failureDetailEnvelope: currentAutomationRunFailureDetailEnvelope(row),
@@ -2432,6 +2531,7 @@ function automationRunMigrationDirectiveTargetContent(
             ?? row.workflowAcceptedSnapshotEnvelope,
         workflowCheckpointEnvelope: item.workflow
             ? item.workflow.checkpointEnvelope : row.workflowCheckpointEnvelope,
+        resultRecipientEnvelope: item.workflow?.resultRecipient?.envelope ?? null,
         resultEnvelope: item.resultEnvelope,
         replyContextEnvelope: item.replyContextEnvelope,
         failureDetailEnvelope: item.failureDetailEnvelope,
@@ -2449,6 +2549,7 @@ function assertAutomationRunOptionalContentNullnessPreserved(params: Readonly<{
         "executionInputEnvelope",
         "workflowAcceptedSnapshotEnvelope",
         "workflowCheckpointEnvelope",
+        "resultRecipientEnvelope",
         "resultEnvelope",
         "replyContextEnvelope",
         "failureDetailEnvelope",
@@ -2528,6 +2629,24 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
 }>): void {
     const assertWorkflowEnvelope = params.assertWorkflowEnvelope ?? assertWorkflowStoredEnvelopeOuterForMode;
     const isWorkflowRun = params.row.workflowCustodyState !== null;
+    const { resultRecipientEnvelope } = params.content;
+    const { resultRecipientSessionId } = params.row;
+    if ((resultRecipientEnvelope === null) !== (resultRecipientSessionId === null)) {
+        throw new AutomationValidationError("Workflow Run result recipient must retain its envelope");
+    }
+    if (resultRecipientEnvelope !== null) {
+        if (!isWorkflowRun) throw new AutomationValidationError("Result recipient requires a Workflow Run");
+        const binding = { v: 1, purpose: "result_recipient", accountId: params.row.accountId, runId: params.row.id } as const;
+        if (params.mode === "plain") {
+            const opened = openWorkflowResultRecipientStoredEnvelopeV1({ mode: "plain", binding,
+                envelope: parseWorkflowStoredContentEnvelopeV1(resultRecipientEnvelope) });
+            if (opened.kind !== "available" || opened.recipientSessionId !== resultRecipientSessionId) {
+                throw new AutomationValidationError("Workflow Run result recipient does not match the stored Session");
+            }
+        } else {
+            assertWorkflowEnvelope({ raw: resultRecipientEnvelope, mode: params.mode, binding });
+        }
+    }
     if (
         !isWorkflowRun
         && params.allowLegacyResultSource === true
@@ -2616,14 +2735,30 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             );
         }
         let evidenceMode = params.mode;
-        if (cause.kind === "trigger" && isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
-            && params.row.triggerEvidenceEnvelope !== null) {
+        if (cause.kind === "trigger" && (isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
+            || isHomeViewCheckReachedEventV1(cause.evidence.eventRef)) && params.row.triggerEvidenceEnvelope !== null) {
             const retained = validateAutomationStoredContentEnvelopeOuterForMode({
                 raw: params.row.triggerEvidenceEnvelope,
                 mode: "plain",
             });
             if (retained.kind === "available" && readPublicHomeMonitorOccurrenceEvidenceV1(retained.envelope)) {
-                if (params.content.triggerEvidenceEnvelope !== params.row.triggerEvidenceEnvelope) {
+                const check = readHomeViewCheckRunEvidenceV1(retained.envelope);
+                if (check?.homeViewCheck) {
+                    const converted = validateAutomationStoredContentEnvelopeOuterForMode({
+                        raw: params.content.triggerEvidenceEnvelope, mode: "plain",
+                    });
+                    const evidence = converted.kind === "available" ? readHomeViewCheckRunEvidenceV1(converted.envelope) : null;
+                    const tag = params.mode === "plain" ? "plain" : "encrypted";
+                    if (evidence?.homeViewCheck?.evidence.t !== tag) {
+                        throw new AutomationValidationError("Retained Home check evidence must match the Account mode");
+                    }
+                    if (check.homeViewCheck.at !== evidence.homeViewCheck.at || !pluginJsonValuesEqual(
+                        readPublicHomeMonitorOccurrenceEvidenceV1(retained.envelope),
+                        readPublicHomeMonitorOccurrenceEvidenceV1({ t: "plain", v: evidence }),
+                    )) {
+                        throw new AutomationValidationError("Public Home monitor evidence must retain its stored identity");
+                    }
+                } else if (params.content.triggerEvidenceEnvelope !== params.row.triggerEvidenceEnvelope) {
                     throw new AutomationValidationError("Public Home monitor evidence must retain its stored bytes");
                 }
                 evidenceMode = "plain";
@@ -3088,6 +3223,12 @@ function assertAutomationDefinitionStoredContentForAccountMode(params: Readonly<
             if (!readStoredHomeMonitor(trigger.definitionEnvelope)) throw new AutomationValidationError("Home monitor definition is invalid");
             continue;
         }
+        if (isHomeViewCheckTrigger(trigger)) {
+            if (!readStoredHomeViewCheckTrigger(trigger.definitionEnvelope)) {
+                throw new AutomationStoredContentReadError("contentInvalid");
+            }
+            continue;
+        }
         if (automationTriggerHasPrivateDefinition(trigger) && !automationTriggerHasAccountDefinition(trigger)) continue;
         if (!automationTriggerHasPrivateDefinition(trigger)) {
             if (trigger.definitionEnvelope !== null) {
@@ -3301,7 +3442,7 @@ async function clearLoadedAutomationsForAccountInTx(params: Readonly<{
             take: 1,
         }) !== 0
     ) {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.delete-census");
     }
 
     if (params.rows.some((automation) =>
@@ -3398,7 +3539,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                         set: { errorMessage: null },
                     })),
             });
-            if (!cleared) throw new AutomationAccountEncryptionMigrationConflictError();
+            if (!cleared) throw new AutomationAccountEncryptionMigrationConflictError("automations.failure-clear");
         }
         return { status: "applied" };
     };
@@ -3432,7 +3573,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         return { status: "migration_incomplete" };
     }
     if (inventoryMatch === "stale") {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.template-revision");
     }
     const runInventoryMatch = automationMigrationRunItemsMatchInventory(
         runRows,
@@ -3443,7 +3584,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         },
     );
     if (runInventoryMatch !== "match") {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+        throw new AutomationAccountEncryptionMigrationConflictError(runInventoryMatch === "stale" ? "automations.run-revision" : "automations.run-census");
     }
 
     const templatesById = new Map(
@@ -3492,9 +3633,13 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         if (hasCurrentWorkflow && !workflow) return { status: "migration_incomplete" };
         if (!workflow) continue;
         if (!hasCurrentWorkflow) return { status: "invalid_content", check: "Run holds no Workflow content" };
+        if (row.resultRecipientEnvelope !== null && workflow.resultRecipient === undefined) {
+            return { status: "migration_incomplete" };
+        }
         if (workflow.sourceAcceptedSnapshotEnvelope !== row.workflowAcceptedSnapshotEnvelope
-            || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope
+            || (workflow.resultRecipient?.sourceEnvelope ?? null) !== row.resultRecipientEnvelope) {
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.run-source-envelopes");
         }
         const invocations = loadedWorkflowInvocationsByRunId.get(row.id) ?? [];
         const byId = new Map(workflow.invocations.map((invocation) => [invocation.id, invocation]));
@@ -3508,14 +3653,14 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 return { status: "migration_incomplete" };
             }
             if (target.film && invocation.filmEnvelope !== target.film.sourceEnvelope) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
+                throw new AutomationAccountEncryptionMigrationConflictError("automations.run-film");
             }
             if (invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)) {
                 return { status: "migration_incomplete" };
             }
             if (invocation.contentEnvelope !== target.sourceContentEnvelope
                 || invocation.contentRevision.toString() !== target.expectedContentRevision) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
+                throw new AutomationAccountEncryptionMigrationConflictError("automations.invocation-revision");
             }
         }
         const census = workflowKeyCensusByRunId.get(row.id)!;
@@ -3523,7 +3668,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             return { status: "invalid_content", check: "Workflow Run key is missing" };
         }
         if (census.dataEncryptionKey !== workflow.expectedDataEncryptionKey) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.run-key");
         }
         workflowInvocationsByRunId.set(row.id, invocations);
     }
@@ -3656,7 +3801,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             },
         });
         if (updated.count !== 1) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.template-write");
         }
         const triggerDefinitionTargets = targetTriggerDefinitionsById.get(row.id) ?? [];
         for (const triggerDefinitionTarget of triggerDefinitionTargets) {
@@ -3674,7 +3819,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 },
             });
             if (triggerUpdated.count !== 1) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
+                throw new AutomationAccountEncryptionMigrationConflictError("automations.trigger-definitions-write");
             }
         }
 
@@ -3684,7 +3829,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             includeDeleted: true,
         });
         if (!automation) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.readback");
         }
         await markAutomationChangedTx(params.tx, {
             accountId: params.accountId,
@@ -3710,6 +3855,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 ...(preserveAcknowledgement ? { originDeliveryAckRevision: row.revision } : {}),
                 ...(item.workflow ? {
                     workflowAcceptedSnapshotEnvelope: item.workflow.sourceAcceptedSnapshotEnvelope,
+                    resultRecipientEnvelope: item.workflow.resultRecipient?.sourceEnvelope ?? null,
                     workflowCheckpointEnvelope: row.workflowCheckpointEnvelopeBytes != null
                         ? sourceStoredCheckpoint!.value : item.workflow.sourceCheckpointEnvelope,
                     workflowCheckpointEnvelopeBytes: row.workflowCheckpointEnvelopeBytes != null ? sourceStoredCheckpoint!.bytes : null,
@@ -3717,6 +3863,8 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 ...(cause === null
                     ? { originKind: "direct", automationId: null, causeKind: null }
                     : encodeAutomationRunCause(cause, row.causeScheduleTimezone)),
+                // Run now can persist a retry key outside the public manual cause.
+                ...(cause?.kind === "manual" ? { occurrenceKey: row.occurrenceKey } : {}),
             },
             set: {
                 ...(preserveAcknowledgement ? { originDeliveryAckRevision: row.revision + 1 } : {}),
@@ -3727,6 +3875,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 ...(placement === undefined ? {} : { admittedPresetPlacement: JSON.stringify(placement) }),
                 ...(item.workflow ? {
                     workflowAcceptedSnapshotEnvelope: item.workflow.acceptedSnapshotEnvelope,
+                    resultRecipientEnvelope: item.workflow.resultRecipient?.envelope ?? null,
                     workflowCheckpointEnvelope: storedCheckpoint!.value,
                     workflowCheckpointEnvelopeBytes: storedCheckpoint!.bytes,
                     // The display summary was sealed under the replaced Run key;
@@ -3766,31 +3915,38 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         increment: "revision",
         updatedAt,
     });
-    if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+    if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError("automations.run-write");
 
     if (accountFence.account.currentness.encryptionMode === "plain" && params.toMode === "e2ee") {
-        const events = await params.tx.automationRunEvent.findMany({
-            where: { run: { accountId: params.accountId }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
-            select: { id: true, payload: true },
-        });
-        const readingsUpdated = await updateRowsFromValuesInTx(params.tx, {
-            table: "AutomationRunEvent",
-            setTypes: { payload: "jsonb" },
-            rows: events.flatMap(({ id, payload }) => {
-                const { reading, sealedReading, ...rest } = readRecord(payload);
-                const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
-                const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
-                const readingAlreadyPublic = reading === undefined || (parsed
-                    && parsed.value === undefined && parsed.limits === undefined && parsed.reason === undefined);
-                if (readingAlreadyPublic && (sealedReading === undefined || seal)) return [];
-                const projected = { ...rest,
-                    ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),
-                    ...(seal && { sealedReading: seal }),
-                };
-                return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
-            }),
-        });
-        if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+        let afterId: string | undefined;
+        while (true) {
+            const events = await params.tx.automationRunEvent.findMany({
+                where: { run: { accountId: params.accountId }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] },
+                    ...(afterId === undefined ? {} : { id: { gt: afterId } }) },
+                select: { id: true, payload: true },
+                orderBy: { id: "asc" },
+                take: AUTOMATION_V3_RUN_LIST_MAX_ITEMS,
+            });
+            const readingsUpdated = await updateRowsFromValuesInTx(params.tx, {
+                table: "AutomationRunEvent",
+                setTypes: { payload: "jsonb" },
+                rows: events.flatMap(({ id, payload }) => {
+                    const { reading, sealedReading, sealedInboxOwed, ...rest } = readRecord(payload);
+                    const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
+                    const readingAlreadyPublic = reading === undefined || WorkflowPublicCheckReadingV1Schema.safeParse(reading).success;
+                    if (readingAlreadyPublic && (sealedReading === undefined || seal) && sealedInboxOwed === undefined) return [];
+                    const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
+                    const projected = { ...rest,
+                        ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),
+                        ...(seal && { sealedReading: seal }),
+                    };
+                    return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
+                }),
+            });
+            if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError("automations.readings-write");
+            if (events.length < AUTOMATION_V3_RUN_LIST_MAX_ITEMS) break;
+            afterId = events[events.length - 1]!.id;
+        }
     }
 
     const invocationUpdates: RowValueUpdate[] = [];
@@ -3823,9 +3979,14 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         increment: "contentRevision",
         updatedAt,
     });
-    if (!invocationsUpdated || !await rewriteWorkflowDestinationsInTx(params.tx, destinations)
-        || !await activateWorkflowRunFileConversionsInTx(params.tx, params.accountId, fileWrites)) {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+    if (!invocationsUpdated) {
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.invocation-write");
+    }
+    if (!await rewriteWorkflowDestinationsInTx(params.tx, destinations)) {
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.destinations-write");
+    }
+    if (!await activateWorkflowRunFileConversionsInTx(params.tx, params.accountId, fileWrites)) {
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.run-files-write");
     }
     try {
         await replaceWorkflowRunKeyEnvelopesInTx(params.tx, {
@@ -3835,7 +3996,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         });
     } catch (error) {
         if (error instanceof WorkflowRunAccessError && error.code === "currentness_conflict") {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.run-keys-write");
         }
         throw error;
     }
@@ -3847,10 +4008,10 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             where: { id: { in: [...ids] }, accountId: params.accountId },
             select: { ...automationRunUpdateSelect, originKind: true, causeKind: true },
         });
-        if (updatedRuns.length !== ids.length) throw new AutomationAccountEncryptionMigrationConflictError();
+        if (updatedRuns.length !== ids.length) throw new AutomationAccountEncryptionMigrationConflictError("automations.run-readback-census");
         for (const run of updatedRuns) {
             const state = projectAutomationRunState(run.state);
-            if (state === null || !isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError();
+            if (state === null || !isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError("automations.run-readback-state");
             const automationId = run.automationId;
             let cursor = cursors.get(automationId);
             if (!cursor) {
@@ -4018,7 +4179,8 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
             if (item.workflow) {
                 const workflow = item.workflow;
                 if (row.workflowAcceptedSnapshotEnvelope !== workflow.acceptedSnapshotEnvelope
-                    || row.workflowCheckpointEnvelope !== workflow.checkpointEnvelope) {
+                    || row.workflowCheckpointEnvelope !== workflow.checkpointEnvelope
+                    || row.resultRecipientEnvelope !== (workflow.resultRecipient?.envelope ?? null)) {
                     return { status: "mismatch" };
                 }
                 const invocations = invocationsByRunId.get(row.id) ?? [];
@@ -4139,6 +4301,8 @@ export async function publishHomeMonitorTriggerMutationInTx(tx: Tx, automation: 
         publication: { previous: forPublication(automation), current: forPublication(updated) } });
 }
 
+const settledWorkflowCustody = "settled" as const;
+
 /**
  * A Run may leave retained history only after both its execution lifecycle and
  * any Conversation reply custody have reached terminal states. Retention and
@@ -4151,7 +4315,7 @@ export function automationRunCustodyTerminalWhere() {
         replyHandoffState: { in: [...AUTOMATION_RUN_REPLY_HANDOFF_TERMINAL_STATES] },
         AND: [{ OR: [
             { workflowCustodyState: null },
-            { workflowCustodyState: "settled" as const },
+            { workflowCustodyState: settledWorkflowCustody },
         ] }],
     };
 }
@@ -4180,14 +4344,42 @@ export async function readAutomationLiveCauseRunIdsTx(
     accountId: string,
     additionalLiveRunWhere?: Prisma.AutomationRunWhereInput,
 ): Promise<ReadonlySet<string>> {
-    const liveWhere = { NOT: automationRunCustodyTerminalWhere() };
-    const liveRuns = await tx.automationRun.findMany({ where: {
-        accountId, ...(additionalLiveRunWhere ? { OR: [liveWhere, additionalLiveRunWhere] } : liveWhere),
-    }, select: { id: true } });
+    const { sql, dialect } = storageSql();
+    const roots = new Set<string>();
+    const retain = (runs: readonly { id: string }[]) => {
+        for (const { id } of runs) roots.add(id);
+    };
+    if (dialect === "sqlite") {
+        const { state, replyHandoffState } = automationRunCustodyTerminalWhere();
+        // Prisma cannot pin SQLite's indexes. Resolve handoff rowids from the covering
+        // handoff index before reading Account ownership from the few matching rows.
+        retain(await tx.$queryRaw<{ id: string }[]>(sql.sql`
+            SELECT "id" FROM "AutomationRun" INDEXED BY "AutomationRun_accountId_state_dueAt_idx"
+            WHERE "accountId" = ${accountId} AND "state" NOT IN (${sql.join(state.in)})
+            UNION
+            SELECT "id" FROM "AutomationRun"
+            WHERE "rowid" IN (
+                SELECT "rowid" FROM "AutomationRun" INDEXED BY "AutomationRun_replyHandoffState_replyHandoffDueAt_idx"
+                WHERE "replyHandoffState" NOT IN (${sql.join(replyHandoffState.in)})
+            ) AND "accountId" = ${accountId}
+            UNION
+            SELECT "id" FROM "AutomationRun" INDEXED BY "workflow_repo_lookup"
+            WHERE "accountId" = ${accountId} AND "workflowCustodyState" <> ${settledWorkflowCustody}
+        `));
+        if (additionalLiveRunWhere) {
+            retain(await tx.automationRun.findMany({
+                where: { accountId, OR: [additionalLiveRunWhere] }, select: { id: true },
+            }));
+        }
+    } else {
+        const liveWhere = { NOT: automationRunCustodyTerminalWhere() };
+        retain(await tx.automationRun.findMany({ where: {
+            accountId, ...(additionalLiveRunWhere ? { OR: [liveWhere, additionalLiveRunWhere] } : liveWhere),
+        }, select: { id: true } }));
+    }
     const liveTurns = await tx.sessionTurn.findMany({ where: {
         status: "in_progress", initiator: "workflow", session: { accountId },
     }, select: { initiator: true, workDepth: true, workflowInvocationJson: true } });
-    const roots = new Set(liveRuns.map(run => run.id));
     for (const turn of liveTurns) {
         const runId = parseStoredSessionTurnFacts(turn).workflowInvocation?.runId;
         if (runId !== undefined) roots.add(runId);
@@ -4336,12 +4528,16 @@ const AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED = {
     observationTransport: null,
     webhookEndpointId: null,
     observationStartsAt: null,
+    checkpointedPullStartsAt: null,
     watcherMachineId: null,
     watcherMachineInstallationId: null,
     watcherPluginId: null,
     watcherMaterializationId: null,
     definitionEnvelope: null,
     schedulePolicyEnvelope: null,
+    chartArtifactId: null,
+    chartHeaderVersion: null,
+    chartBodyVersion: null,
     sessionLifecycleEventsJson: null,
     sessionLifecycleFilterJson: null,
     sessionLifecyclePolicyKind: null,
@@ -4362,6 +4558,15 @@ const AUTOMATION_TRIGGER_KIND_FIELDS_CLEARED = {
     sourceContractVersion: null,
 } as const;
 
+function clearSharedChartConsentOnRepoint(
+    data: Prisma.AutomationTriggerUncheckedUpdateInput,
+    previousChartArtifactId: string | null | undefined,
+): void {
+    if (data.chartArtifactId !== undefined && data.chartArtifactId !== (previousChartArtifactId ?? null)) {
+        data.sharedChartNoticeRecipientsJson = null;
+    }
+}
+
 export function automationTriggerTombstoneUpdate(
     deletedAt: Date,
     kind: AutomationTriggerItem["kind"],
@@ -4369,6 +4574,7 @@ export function automationTriggerTombstoneUpdate(
     return {
         enabled: false,
         deletedAt,
+        sharedChartNoticeRecipientsJson: null,
         ...(kind === "pluginEvent"
             ? AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED
             : AUTOMATION_TRIGGER_KIND_FIELDS_CLEARED),
@@ -4404,6 +4610,13 @@ async function validateRetainedSessionLifecycleTriggerTargetTx(
         input: decodeAutomationSessionLifecycleConfiguration(trigger).definition,
         serverIdentityId: serverIdentityId ?? await readCurrentServerIdentityId(process.env, tx),
     });
+}
+
+async function readHomeViewCheckStartsWriteInTx(tx: Tx, accountId: string) {
+    const account = await tx.account.findUniqueOrThrow({
+        where: { id: accountId }, select: { encryptionModeUpdatedAt: true },
+    });
+    return { subjectKind: homeViewCheckStartsSubjectKind, subjectKey: String(account.encryptionModeUpdatedAt.getTime()) };
 }
 
 function assertAutomationTriggerKindsForDefinition(
@@ -4518,19 +4731,37 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
 
     if (params.input.kind === "schedule") {
         const schedule = resolveTriggerDefinitionScheduleDbFields(params.input.schedule);
+        const sameSchedule = params.existing?.kind === "schedule"
+            && hasSameAutomationScheduleFields(params.existing, schedule);
+        if (!sameSchedule) assertNewOnceScheduleIsFuture(schedule, params.now);
+        const previousChartRef = params.existing ? projectAutomationCheckChartRef(params.existing) : undefined;
+        const requestedChartRef = params.input.chartRef;
+        const chartRef = requestedChartRef ?? previousChartRef;
+        if (requestedChartRef && !sameAutomationCheckChartRef(previousChartRef, requestedChartRef)) {
+            const chart = await readArtifactForCallerInTx(params.tx, {
+                actorAccountId: params.accountId, authentication: sessionAccessAuthenticationFromTeamOperation(params.authentication), artifactId: requestedChartRef.artifactId,
+            });
+            if (!chart.ok || chart.artifact.kindHint !== ANALYTICS_VIEW_ARTIFACT_KIND_V1
+                || chart.artifact.headerVersion !== requestedChartRef.revision.headerVersion
+                || chart.artifact.bodyVersion !== requestedChartRef.revision.bodyVersion) {
+                throw new AutomationValidationError("Check chart is unavailable");
+            }
+        }
         const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             overlapPolicy: params.input.overlapPolicy,
         }, params.existing?.kind === "schedule" ? params.existing.schedulePolicyEnvelope ?? null : undefined);
-        const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope);
-        const unchangedSchedule = params.existing?.kind === "schedule"
-            && hasSameAutomationScheduleFields(params.existing, schedule)
-            && ((params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope || pausedUntil !== undefined);
+        const pause = resolveScheduleTriggerPauseV1(decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope));
+        const unchangedSchedule = sameSchedule
+            && ((params.existing?.schedulePolicyEnvelope ?? null) === policyEnvelope || pause.pausedUntil !== undefined);
         return {
             isEvent: false,
             data: {
                 ...common,
                 kind: "schedule",
                 ...schedule,
+                chartArtifactId: chartRef?.artifactId ?? null,
+                chartHeaderVersion: chartRef?.revision.headerVersion ?? null,
+                chartBodyVersion: chartRef?.revision.bodyVersion ?? null,
                 schedulePolicyEnvelope: policyEnvelope,
                 remainingOccurrences: schedule.scheduleKind === "once"
                     ? unchangedSchedule ? params.existing?.remainingOccurrences ?? 1 : 1
@@ -4543,7 +4774,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 // canonical schedule-cursor owner), and a changed cadence
                 // resets it.
                 nextRunAt: params.initializeScheduleCursor && params.input.enabled
-                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null, pausedUntil })
+                    ? resolveScheduledRunDueAt({ now: params.now, ...schedule, nextRunAt: null, pause })
                     : params.input.enabled && unchangedSchedule ? params.existing?.nextRunAt ?? null : null,
             },
         };
@@ -4619,9 +4850,67 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     if (params.input.kind !== "pluginEvent") {
         throw new AutomationValidationError("Unsupported Automation trigger kind");
     }
-    const observationEnvironment = parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment;
+    if ("homeViewCheck" in params.input) {
+        const { homeViewCheck, eventRef, sourceSelectorId, sourceContractVersion } = params.input;
+        if (!params.automation.workflowDefinitionId || params.automation.cloudDataViewId !== null
+            || parseAutomationStoredWorkflowDefinitionRecipeV2(params.automation.templateCiphertext).kind !== "available") {
+            throw new AutomationValidationError("A Home check trigger requires a saved Workflow");
+        }
+        const check = await params.tx.automationTrigger.findFirst({
+            where: { id: homeViewCheck.triggerId, automationId: homeViewCheck.automationId, kind: "schedule",
+                enabled: true, deletedAt: null, automation: {
+                    accountId: params.accountId, enabled: true, deletedAt: null, cloudJobKind: "data_view_run",
+                    cloudDataViewRevision: homeViewCheck.viewRevision,
+                } },
+            select: { automation: { select: { cloudDataViewId: true, templateCiphertext: true } } },
+        });
+        const hostedViewId = check?.automation.cloudDataViewId;
+        if (!check || !hostedViewId
+            || !parseAutomationObservationOnlyDefinitionV1(check.automation.templateCiphertext)?.brokerDelivery) {
+            throw new AutomationValidationError("The saved Home check is unavailable");
+        }
+        const view = await params.tx.dataView.findFirst({
+            where: { id: hostedViewId, accountId: params.accountId, viewArtifactId: homeViewCheck.viewId,
+                revision: homeViewCheck.viewRevision, sourceKind: "broker_delivery", invalidatedAt: null },
+            select: { id: true },
+        });
+        if (!view) throw new AutomationValidationError("The saved Home check View revision is unavailable");
+        return { isEvent: false, data: { ...common, kind: "pluginEvent",
+            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId, sourceContractVersion,
+            observationTransport: "checkpointedPull", subjectKind: homeViewCheckSubjectKind,
+            subjectKey: homeViewCheckSubjectKey(homeViewCheck),
+            definitionEnvelope: JSON.stringify(StoredHomeViewCheckTriggerSchema.parse({ homeViewCheck })),
+        } };
+    }
+    if (isHomeViewCheckReachedEventV1(params.input.eventRef)) {
+        throw new AutomationValidationError("A Home check trigger requires its saved source");
+    }
+    const recordsPullStart = params.input.observationTransport.kind === "checkpointedPull"
+        && readAutomationEventFilterPolicyV1(params.automation.workflowDefinitionId, params.input.eventRef) === "activePullRequest";
+    const checkpointedPullStart = (sameSource: boolean) => recordsPullStart && params.input.enabled
+        ? (sameSource && params.existing?.enabled ? (params.existing.checkpointedPullStartsAt ?? null) : params.now)
+        : null;
+    const placement = resolveEnvironmentAutomationPlacement({ templateCiphertext: params.automation.templateCiphertext,
+        cloudJobKind: null, triggers: [] });
+    const observationEnvironment = placement.kind === 'observation'
+        ? parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment : undefined;
+    let hostedPushTransport: HostedPushTransport | undefined;
     let allowSharedEnvironmentWatcher = false;
-    if (observationEnvironment) {
+    if (placement.kind === 'hosted') {
+        const transport = params.input.observationTransport;
+        if (transport.kind !== 'durablePush') throw new AutomationValidationError('endpoint_unavailable');
+        const target = { accountId: params.accountId, webhookEndpointId: transport.webhookEndpointId,
+            sourceInstanceId: transport.webhookRoutingSourceInstanceId };
+        if (transport.endpointMaterializationRef) {
+            if (readManagedGithubRepositoryEventV1(params.input.eventRef) !== 'push'
+                || !await readBrokerGithubPushWebhookEndpointInTx(params.tx, target)) {
+                throw new AutomationValidationError('github_app_not_installed');
+            }
+        } else if (transport.setup || !await readHostedRepositoryWebhookEndpointTx(params.tx, { ...target, event: params.input.eventRef })) {
+            throw new AutomationValidationError('endpoint_unavailable');
+        }
+        hostedPushTransport = transport;
+    } else if (observationEnvironment) {
         const transport = params.input.observationTransport;
         if (transport.kind !== 'checkpointedPull') {
             throw new AutomationValidationError('Environment Event sources require checkpointed observation');
@@ -4653,6 +4942,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             accountCurrentness: params.accountCurrentness,
             input: params.input,
             allowSharedEnvironmentWatcher,
+            hostedPushTransport,
             now: params.now,
         });
         return {
@@ -4663,6 +4953,8 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 eventPluginId: params.input.eventRef.pluginId,
                 eventLocalId: params.input.eventRef.localId,
                 ...event,
+                checkpointedPullStartsAt: checkpointedPullStart(params.existing?.observationTransport === "checkpointedPull"
+                    && params.existing.sourceSelectorId === event.sourceSelectorId),
             },
         };
     }
@@ -4676,6 +4968,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         accountCurrentness: params.accountCurrentness,
         input: params.input,
         allowSharedEnvironmentWatcher,
+        hostedPushTransport,
     });
     const previousDefinition = params.existing?.kind === "pluginEvent" && !isHomeMonitorTrigger(params.existing)
         ? readPlainAutomationPluginEventDefinition(params.automation, params.existing)
@@ -4727,6 +5020,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 params.now,
                 retainedObservationStartsAt,
             ),
+            checkpointedPullStartsAt: checkpointedPullStart(sameSourceIdentity && params.existing?.observationTransport === "checkpointedPull"),
             definitionEnvelope: sealPlainAutomationPluginEventDefinition({
                 automationId: params.automation.id,
                 triggerId: params.triggerId,
@@ -5092,9 +5386,20 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
             }
         }
     }
+    if (recipe.kind === 'available' && recipe.recipe.placement === 'hosted_deploy_on_push') {
+        if (params.targetType !== null || params.workflowDefinitionId !== null || params.scopeSessionId !== null
+            || params.cloudTarget || params.consentOnly) {
+            throw new AutomationValidationError('Hosted Deploy on push requires an inline Account Workflow');
+        }
+        return;
+    }
     if (params.cloudTarget) {
         if (params.targetType !== null || params.scopeSessionId !== null || params.assignments.length !== 0 || params.consentOnly) {
             throw new AutomationValidationError('Cloud execution requires an unassigned Account workflow');
+        }
+        if (params.enabled) {
+            const pin = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext)?.brokerDelivery;
+            if (pin && !pin.input) throw new AutomationValidationError('data_view_rearm_required');
         }
         return;
     }
@@ -5136,6 +5441,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
             && automationAssignmentsMatch(params.existingAssignments, params.assignments))) {
         throw new AutomationValidationError("A workflow trigger set requires exactly one machine assignment");
     }
+    // Assignment writes separately admit Workflow starts as this Account.
     if (params.scopeSessionId !== null && !await tx.session.findFirst({
         where: { id: params.scopeSessionId, accountId: params.accountId }, select: { id: true },
     })) {
@@ -5144,10 +5450,11 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
 }
 
 function isHostedDeploymentReceiptTrigger(
-    trigger: Parameters<typeof isCloudDeploymentReceiptTriggerV1>[0],
+    trigger: Extract<AutomationTriggerDefinitionInput | AutomationTriggerDefinition, { kind: 'pluginEvent' }>,
     environment: { serverId: string; environmentId: string; previewRole?: string },
 ): boolean {
     if (environment.previewRole !== undefined) return false;
+    if (!('sourceConfig' in trigger) && !('triggerDefinitionEnvelope' in trigger)) return false;
     // Home uses its own receipt for the admitted Environment. The Account's private watcher definition can stay opaque.
     return 'triggerDefinitionEnvelope' in trigger
         ? isSuccessfulDeploymentReceiptEventV1(trigger)
@@ -5515,6 +5822,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     let hasCreatedScheduleCursor = false;
     const createdTriggers: AutomationTriggerItem[] = [];
     const signedStart = readBrokerSignedIntervalStart(armedWorkflowGrant);
+    const homeCheckStarts = brokerDelivery && currentUpsert?.observationOnly?.brokerDeliveryReview && created.enabled
+        ? await readHomeViewCheckStartsWriteInTx(tx, params.accountId) : undefined;
     for (const { triggerId, trigger: input, intervalStartsAt: reviewedStart } of triggerInputs) {
         const intervalStartsAt = signedStart?.triggerId === triggerId && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === 0)
             && input.kind === "schedule" && input.schedule.kind === "interval" ? signedStart.startsAt : reviewedStart;
@@ -5539,6 +5848,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
                 automationId: created.id,
                 revision: 0,
                 ...normalized.data,
+                ...(input.kind === "schedule" && input.enabled ? homeCheckStarts : undefined),
                 ...(intervalStartsAt === undefined ? {} : { nextRunAt: new Date(intervalStartsAt) }),
             },
             select: automationTriggerSelect,
@@ -5632,6 +5942,23 @@ async function prepareAutomationCrudPoolSelections(params: AutomationCrudPoolPre
     return new Map([[params.accountId, selected]]);
 }
 
+/** Resolve the identity before the authoring client seals a new trigger definition. */
+export async function resolveAutomationTriggerSuccessor(accountId: string, triggerId: string): Promise<string> {
+    const prefix = automationTriggerSuccessorPrefix(triggerId);
+    const rows = await db.automationTrigger.findMany({
+        where: { automation: { accountId }, OR: [{ id: triggerId }, { id: { startsWith: prefix } }] },
+        select: { id: true, deletedAt: true, automation: { select: { deletedAt: true } } },
+    });
+    const active = rows.find(row => row.deletedAt === null && row.automation.deletedAt === null);
+    if (active) return active.id;
+    const retired = new Set(rows.map(({ id }) => id));
+    let candidate = triggerId;
+    for (let generation = 1; retired.has(candidate); generation++) {
+        candidate = `${prefix}${generation}`;
+    }
+    return candidate;
+}
+
 export async function createAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
@@ -5695,6 +6022,10 @@ export async function createAutomation(params: AutomationCrudPoolPreflight & {
                 select: { id: true },
             });
             if (identityIsBound) throw new AutomationDefinitionCreateConflictError();
+            if (await db.automationTrigger.findFirst({
+                where: { id: { in: currentInput.triggers.map(({ triggerId }) => triggerId) } },
+                select: { id: true },
+            })) throw new AutomationDefinitionCreateConflictError();
             throw error;
         }
         return rejoined;
@@ -6164,6 +6495,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             } else {
                 const fields = resolveScheduleDbFields(schedule);
                 scheduleChanged = !trigger || !hasSameAutomationScheduleFields(trigger, fields);
+                if (scheduleChanged) assertNewOnceScheduleIsFuture(fields, observationBoundaryNow);
                 if (!trigger) {
                     await tx.automationTrigger.create({
                         data: {
@@ -6211,11 +6543,15 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             await advanceAutomationTriggerSetRevisionTx(tx, existing, observationBoundaryNow, changedTrigger);
         }
 
-        const assignmentChange = params.input.assignments && !cleanupOnly
+        const assignments = params.input.assignments ?? (existing.deploymentEnvironmentId
+            && (effectiveTemplateCiphertext !== existing.templateCiphertext || (!existing.enabled && effectiveEnabled))
+            && resolveEnvironmentAutomationPlacement({ ...existing, templateCiphertext: effectiveTemplateCiphertext }).kind === 'hosted'
+            ? existing.assignments : undefined);
+        const assignmentChange = assignments && !cleanupOnly
             ? await replaceAutomationAssignmentsTx({ tx, accountId: params.accountId,
                 authentication: params.authentication, automationId: existing.id,
                 templateCiphertext: effectiveTemplateCiphertext,
-                assignments: params.input.assignments })
+                assignments })
             : null;
         if (Object.keys(automationUpdate).length === 0 && !scheduleChanged && !assignmentChange?.changed) return existing;
 
@@ -6343,7 +6679,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
 
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
-        const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
+        const clearsSpendingPause = params.input.triggers.some(item => item.kind === 'existing' && item.clearSpendingLimitPause);
+        const lockIntent = params.input.enabled !== false || clearsSpendingPause ? "exclusive" : "content";
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
             runWhere: queuedArmedWorkflowRunsWhere(params.accountId, params.automationId),
             sourceTriggerWhere: { automationId: params.automationId },
@@ -6591,6 +6928,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 )?.existingSessionId }
                 : {}),
         });
+        const homeCheckStarts = cloudDataView && params.input.observationOnly?.brokerDelivery
+            && params.input.observationOnly.brokerDeliveryReview && params.input.enabled
+            ? await readHomeViewCheckStartsWriteInTx(tx, params.accountId) : undefined;
         const changedTriggerIds = new Set<string>();
         for (const item of params.input.triggers) {
             if (item.kind === "new") {
@@ -6616,7 +6956,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 if (reviewedDataView) assertReviewedHostedDataViewStart(item.trigger.schedule, item.intervalStartsAt, new Date());
             }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
-            if (!unchanged) changedTriggerIds.add(item.triggerId);
+            if (!unchanged || (homeCheckStarts && item.trigger?.kind === "schedule" && (item.enabled ?? trigger.enabled))) {
+                changedTriggerIds.add(item.triggerId);
+            }
 
             // A changed definition or re-arm checks the target during registration.
             if (unchanged || (!item.trigger && (trigger.enabled || item.enabled !== true))) {
@@ -6753,6 +7095,18 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             ?? undefined;
 
         for (const item of params.input.triggers) {
+            if (item.kind === 'existing' && item.clearSpendingLimitPause) {
+                const trigger = existingTriggersById.get(item.triggerId)!;
+                if (!params.input.executionRecipe || !currentDefinition?.changed
+                    || trigger.kind !== 'schedule' || !isCanonicalScheduleKind(trigger.scheduleKind)
+                    || (item.trigger && item.trigger.kind !== 'schedule')) {
+                    throw new AutomationValidationError('A changed schedule definition is required to clear its spending-limit pause');
+                }
+                const updated = await updateAutomationSchedulePauseTx({ tx, automation: existing, trigger,
+                    scheduleKind: trigger.scheduleKind, now, change: { kind: 'spending_limit', pausedUntil: null } });
+                if (updated.kind === 'conflict') throw new AutomationTriggerMutationConflictError();
+                if (updated.kind === 'updated') existingTriggersById.set(item.triggerId, { ...trigger, ...updated.trigger });
+            }
             if (!changedTriggerIds.has(item.triggerId)) continue;
             if (item.kind === "new") {
                 const normalized = await normalizeAutomationTriggerWriteTx({
@@ -6774,13 +7128,14 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                         automationId: existing.id,
                         revision: 0,
                         ...normalized.data,
+                        ...(item.trigger.kind === "schedule" && item.trigger.enabled ? homeCheckStarts : undefined),
                     },
                 });
                 if (normalized.isEvent) eventProjectionChanged ||= params.input.enabled && item.trigger.enabled;
                 continue;
             }
             if (item.enabled === undefined && item.trigger === undefined) continue;
-            const trigger = existing.triggers.find((candidate) => candidate.id === item.triggerId)!;
+            const trigger = existingTriggersById.get(item.triggerId)!;
             const nextEnabled = item.enabled ?? trigger.enabled;
             const { intervalStartsAt } = item;
             const nextRevision = trigger.revision + 1;
@@ -6801,21 +7156,23 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     now,
                     existing: trigger,
                 });
-                data = { ...normalized.data, revision: nextRevision, updatedAt: now };
+                data = { ...normalized.data, revision: nextRevision, updatedAt: now,
+                    ...(item.trigger.kind === "schedule" && nextEnabled ? homeCheckStarts : undefined) };
                 if (intervalStartsAt !== undefined) {
                     const startsAt = new Date(intervalStartsAt);
                     const policyEnvelope = normalized.data.schedulePolicyEnvelope;
                     const policy = decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope);
-                    const { pausedUntil } = policy;
+                    const pause = resolveScheduleTriggerPauseV1(policy);
+                    const pausedThrough = resolveSchedulePauseThrough(pause);
                     const schedule = item.trigger.kind === 'schedule' ? item.trigger.schedule : null;
-                    if (cloudDataView && pausedUntil !== undefined && pausedUntil > now.getTime()) {
+                    if (cloudDataView && pausedThrough !== undefined && pausedThrough > now.getTime()) {
                         data.schedulePolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1(
                             { ...policy, pausedIntervalAnchor: intervalStartsAt }, policyEnvelope,
                         );
                     }
-                    data.nextRunAt = pausedUntil !== undefined && pausedUntil >= intervalStartsAt && schedule?.kind === 'interval'
+                    data.nextRunAt = pausedThrough !== undefined && pausedThrough >= intervalStartsAt && schedule?.kind === 'interval'
                         ? resolveScheduledRunDueAt({ ...schedule, scheduleKind: schedule.kind, now: startsAt, nextRunAt: null,
-                            intervalAnchor: startsAt, pausedUntil })
+                            intervalAnchor: startsAt, pause })
                         : startsAt;
                     afterTx(tx, emitAutomationScheduleWake);
                 }
@@ -6829,7 +7186,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     enabled: nextEnabled,
                     revision: nextRevision,
                     updatedAt: now,
-                    ...(!nextEnabled ? { nextRunAt: null } : {}),
+                    ...(!nextEnabled ? { nextRunAt: null,
+                        ...(trigger.kind === "schedule" && trigger.subjectKind === homeViewCheckStartsSubjectKind
+                            ? { subjectKind: null, subjectKey: null } : {}) } : {}),
                 };
                 if (trigger.kind === "sessionLifecycle" && !trigger.enabled && nextEnabled) {
                     await validateSessionLifecycleTriggerRegistrationTx({
@@ -6892,8 +7251,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                             }),
                         );
                     }
-                    if (!trigger.enabled && nextEnabled && trigger.observationTransport === "durablePush") {
-                        data.observationStartsAt = now;
+                    if (!trigger.enabled && nextEnabled) {
+                        Object.assign(data, startAutomationEventObservationWindow(existing.workflowDefinitionId, trigger, now));
                     }
                 } else if (item.triggerDefinitionEnvelope) {
                     throw new AutomationValidationError(
@@ -6901,6 +7260,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     );
                 }
             }
+            clearSharedChartConsentOnRepoint(data, trigger.chartArtifactId);
             const updated = await tx.automationTrigger.updateMany({
                 where: {
                     id: trigger.id,
@@ -6966,6 +7326,13 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
         // The locked publication audience and complete revision census protect this save.
         isolationLevel: "ReadCommitted",
         transactionClass: "automation-definition-reconcile",
+    }).catch(async (error: unknown) => {
+        if (!isPrismaErrorCode(error, "P2002")) throw error;
+        const newTriggerIds = params.input.triggers.flatMap(item => item.kind === "new" ? [item.triggerId] : []);
+        if (newTriggerIds.length > 0 && await db.automationTrigger.findFirst({
+            where: { id: { in: newTriggerIds } }, select: { id: true },
+        })) throw new AutomationTriggerMutationConflictError();
+        throw error;
     });
 }
 
@@ -7174,51 +7541,18 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                 throw new AutomationValidationError('Only a schedule can be paused until a date');
             }
             const policy = decodeScheduleTriggerPolicyEnvelopeV1(existing.schedulePolicyEnvelope);
-            if (existing.schedulePolicyEnvelope !== null && policy.overlapPolicy === undefined && policy.pausedUntil === undefined) {
+            if (existing.schedulePolicyEnvelope !== null && policy.overlapPolicy === undefined
+                && policy.pausedUntil === undefined && policy.spendingLimitPausedUntil === undefined) {
                 throw new AutomationStoredContentReadError('contentInvalid');
             }
-            if ((policy.pausedUntil ?? null) === params.pausedUntil) return automation;
-            const pausedUntil = params.pausedUntil ?? undefined;
-            const nowMs = now.getTime();
-            const hasActivePause = policy.pausedUntil !== undefined && policy.pausedUntil > nowMs;
-            const resumesEarly = pausedUntil === undefined && hasActivePause;
-            const dataViewInterval = scheduleKind === 'interval' && automation.cloudJobKind === 'data_view_run';
-            // Home only holds the cursor for a Broker's Data View permission. Keep its original lower bound
-            // when parking the cursor, so Resume can find the next approved tick without reopening permission.
-            const pausedIntervalAnchor = dataViewInterval
-                ? (hasActivePause && policy.pausedIntervalAnchor !== undefined
-                    ? new Date(policy.pausedIntervalAnchor) : existing.nextRunAt)
-                : null;
-            const keptCursor = pausedIntervalAnchor === null && !resumesEarly
-                && (existing.nextRunAt?.getTime() ?? 0) > Math.max(pausedUntil ?? nowMs, nowMs) ? existing.nextRunAt : null;
-            const retainedGrant = resumesEarly && scheduleKind === 'interval' && !dataViewInterval
-                ? await tx.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } })
-                : undefined;
-            const signedStart = readBrokerSignedIntervalStart(retainedGrant?.armedWorkflowGrant);
-            const intervalAnchor = pausedIntervalAnchor ?? (!resumesEarly ? existing.nextRunAt ?? undefined
-                : signedStart?.triggerId === existing.id
-                    && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === existing.revision)
-                    ? new Date(signedStart.startsAt) : undefined);
-            const nextDue = existing.enabled && automation.enabled && (scheduleKind !== 'once' || existing.remainingOccurrences === 1)
-                ? keptCursor ?? resolveScheduledRunDueAt({ ...existing, now, scheduleKind, pausedUntil, intervalAnchor })
-                : null;
-            const saved = await tx.automationTrigger.updateMany({
-                where: { id: existing.id, automationId: automation.id, revision: params.expectedRevision,
-                    deletedAt: null, nextRunAt: existing.nextRunAt },
-                data: { updatedAt: now, nextRunAt: nextDue !== null && nextDue > now ? nextDue : null,
-                    schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
-                        ...policy,
-                        pausedUntil: params.pausedUntil,
-                        pausedIntervalAnchor: pausedUntil !== undefined && pausedUntil > nowMs
-                            ? pausedIntervalAnchor?.getTime() ?? null : null,
-                    }, existing.schedulePolicyEnvelope ?? null) },
-            });
-            if (saved.count !== 1) throw new AutomationTriggerMutationConflictError();
+            const result = await updateAutomationSchedulePauseTx({ tx, automation, trigger: existing, scheduleKind, now,
+                change: { kind: 'person', pausedUntil: params.pausedUntil } });
+            if (result.kind === 'unchanged') return automation;
+            if (result.kind === 'conflict') throw new AutomationTriggerMutationConflictError();
             const updated = await loadAutomationTx(tx, { accountId: automationAccountId, automationId: automation.id });
             if (!updated) throw new Error('Failed to load Automation after schedule policy update');
             await markAutomationChangedTx(tx, { accountId: automationAccountId, automationId: automation.id,
                 publication: { previous: automation, current: updated } });
-            afterTx(tx, emitAutomationScheduleWake);
             return updated;
         }
         const nextEnabled = params.enabled ?? existing.enabled;
@@ -7285,7 +7619,9 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                 enabled: resolvedNextEnabled,
                 revision: nextRevision,
                 updatedAt: now,
-                ...(!resolvedNextEnabled ? { nextRunAt: null } : {}),
+                ...(!resolvedNextEnabled ? { nextRunAt: null,
+                    ...(existing.kind === "schedule" && existing.subjectKind === homeViewCheckStartsSubjectKind
+                        ? { subjectKind: null, subjectKey: null } : {}) } : {}),
             };
             if (params.triggerDefinitionEnvelope?.t === "encrypted") {
                 await assertAutomationAccountCiphertextWriteInTx(tx, automationAccountId, accountFence, {
@@ -7345,12 +7681,8 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                         }),
                     );
                 }
-                if (
-                    !existing.enabled
-                    && resolvedNextEnabled
-                    && existing.observationTransport === "durablePush"
-                ) {
-                    data.observationStartsAt = now;
+                if (!existing.enabled && resolvedNextEnabled) {
+                    Object.assign(data, startAutomationEventObservationWindow(automation.workflowDefinitionId, existing, now));
                 }
             } else if (params.triggerDefinitionEnvelope) {
                 throw new AutomationValidationError(
@@ -7359,6 +7691,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             }
         }
 
+        clearSharedChartConsentOnRepoint(data, existing.chartArtifactId);
         const updatedTrigger = await tx.automationTrigger.updateMany({
             where: {
                 id: existing.id,
@@ -7533,6 +7866,7 @@ export async function deleteAutomation(params: {
 export async function deleteAutomationTx(tx: Tx, params: {
     accountId: string;
     automationId: string;
+    hostedDataViewIds?: string[];
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
 }): Promise<Readonly<{ removedRevision: number }> | false> {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId], includeSourceWatchers: true,
@@ -7543,13 +7877,32 @@ export async function deleteAutomationTx(tx: Tx, params: {
             accountId: params.accountId,
             automationId: params.automationId,
             lockForMutation: true,
+            hostedDataViewIds: params.hostedDataViewIds,
         });
 
         if (!existing) {
+            if (params.hostedDataViewIds) {
+                const retired = await tx.automation.findFirst({
+                    where: {
+                        id: params.automationId, accountId: params.accountId, deletedAt: { not: null },
+                        ...hostedDataViewAutomationTargetWhere(params.hostedDataViewIds),
+                    },
+                    select: { templateCiphertext: true },
+                });
+                if (retired) {
+                    const scrubbed = scrubHostedDataViewReview(retired.templateCiphertext);
+                    if (scrubbed !== retired.templateCiphertext) {
+                        await tx.automation.update({ where: { id: params.automationId }, data: { templateCiphertext: scrubbed } });
+                    }
+                }
+            }
             return false;
         }
 
         const deletedAt = new Date();
+        const templateCiphertext = existing.cloudJobKind !== 'data_view_run' ? existing.templateCiphertext
+            : params.hostedDataViewIds ? scrubHostedDataViewReview(existing.templateCiphertext)
+            : retireSavedBrokerCheckInput(existing.templateCiphertext);
         await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now: deletedAt });
         const softDeleted = await tx.automation.updateMany({
             where: {
@@ -7560,6 +7913,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
             data: {
                 enabled: false,
                 armedWorkflowGrant: prismaRuntime.DbNull,
+                ...(templateCiphertext !== existing.templateCiphertext ? { templateCiphertext } : {}),
                 deletedAt,
             },
         });
@@ -7580,7 +7934,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
         });
         await tx.automationTrigger.updateMany({
             where: { automationId: existing.id, deletedAt: null },
-            data: { enabled: false, nextRunAt: null, updatedAt: deletedAt },
+            data: { enabled: false, nextRunAt: null, sharedChartNoticeRecipientsJson: null, updatedAt: deletedAt },
         });
         await tx.automationEventSourceStatus.deleteMany({
             where: { trigger: { automationId: existing.id } },
@@ -7628,6 +7982,24 @@ export async function deleteAutomationTx(tx: Tx, params: {
         });
 
         return { removedRevision: existing.templateVersion };
+}
+
+function scrubHostedDataViewReview(templateCiphertext: string): string {
+    const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
+    if (!observation?.brokerDelivery && !observation?.brokerDeliveryReview) return templateCiphertext;
+    const { brokerDelivery, brokerDeliveryReview, ...retained } = observation;
+    return createCanonicalJsonSigningInput(retained);
+}
+
+export async function retireHostedDataViewAutomationsInTx(tx: Tx, accountId: string, targetIds: string[]): Promise<void> {
+    const schedules = await tx.automation.findMany({
+        where: { accountId, ...hostedDataViewAutomationTargetWhere(targetIds) },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+    });
+    for (const { id } of schedules) {
+        await deleteAutomationTx(tx, { accountId, automationId: id, hostedDataViewIds: targetIds });
+    }
 }
 
 /**

@@ -1,3 +1,4 @@
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as catalog from './apiSavedSecretCatalog';
@@ -143,10 +144,13 @@ describe('SavedSecret catalog captured request boundary', () => {
             hostedWorkerConsents: [consent],
             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
         });
+        const teamShares = homeDomainActionTransportV1('teams.credentials.list');
         const legacy = makeChoice('legacy-deployment-key', 'Legacy deploy key');
         const broker = makeChoice('broker-deployment-key', 'Broker deploy key');
         const config = appConfig.loadAppConfig();
         const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
+        const savedShare = (id: string, teamId: string, resourceRevision: number) => ({ id, teamId,
+            source: { v: 1, kind: 'saved_secret', resourceId: 'broker-deployment-key', resourceRevision } });
         try {
             connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
                 credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
@@ -157,6 +161,11 @@ describe('SavedSecret catalog captured request boundary', () => {
                             return Response.json({ resources: [{ ...legacy, hostedWorkerConsents: undefined }, broker] });
                         }
                         return Response.json({ resources: [legacy, broker] });
+                    }
+                    if (url.pathname === teamShares.path) {
+                        return Response.json({ resources: [], viewer: { manageCredentials: false, offerOwnCredential: true }, nextCursor: null,
+                            brokerPermissionSources: [savedShare('other-team-share', 'team-b', 3), savedShare('old-share', 'team-a', 2),
+                                savedShare('team-share', 'team-a', 3)] });
                     }
                     if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
                     if (url.pathname.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse());
@@ -178,6 +187,13 @@ describe('SavedSecret catalog captured request boundary', () => {
                 callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
             } });
             await expect(list()).resolves.toEqual({ ok: true, choices: [
+                { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
+            ] });
+            // Chosen for a Team, the key carries that Team's share of this exact revision, never another Team's.
+            await expect(catalog.readHostedWorkerSecretChoices(scope, consent, undefined, 'team-a')).resolves.toEqual({ ok: true, choices: [
+                { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key', teamCredentialResourceId: 'team-share' },
+            ] });
+            await expect(catalog.readHostedWorkerSecretChoices(scope, consent, undefined, 'team-c')).resolves.toEqual({ ok: true, choices: [
                 { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
             ] });
         } finally {
@@ -436,6 +452,27 @@ describe('SavedSecret catalog captured request boundary', () => {
             diagnosticCode: 'temporarily_unavailable' });
         current = false;
         await expect(read(context, ref)).resolves.toEqual({ ok: false, reason: 'changed' });
+    });
+
+    it.each([
+        ['the read', '/v1/account/saved-secrets/resources/materials'],
+        ['the Account check beside it', '/v1/account/encryption/currentness'],
+    ])('says that nothing answered when %s loses its connection', async (_name, lost) => {
+        const context = { serverId: 'home-a', accountId: 'account-a', credentials: { token: createAccountTokenForTests('account-a') },
+            resolveAccountMode: async () => 'plain' as const,
+            resolveAccountEncryption: async () => { throw new Error('Plain resources must not request Account keys'); },
+            assertCurrent: () => {},
+            request: (async path => {
+                if (String(path).startsWith(lost)) throw new TypeError('Failed to fetch');
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                return Response.json({ resources: [{ resourceId: 'login-a', encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Login', kind: 'password', value: 'login-value' } },
+                    entry: { ref: 'happier:shared-secret:v1:login-a', source: 'shared_resource', relationship: 'owner', name: 'Login', kind: 'password',
+                        revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+            }) satisfies ServerFetch };
+        await expect(catalog.readSavedSecretReferenceInContext(context, 'happier:shared-secret:v1:login-a'))
+            .resolves.toMatchObject({ ok: false, reason: 'unavailable', failure: { kind: 'unreachable', retryable: true } });
     });
 
     it('acquires and opens only the selected reference batch', async () => {

@@ -11,7 +11,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import * as privacyKit from 'privacy-kit';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { listReviewsInTx } from './reviewListService';
-import { createReviewRecordPortV1, ReviewArtifactHeaderV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewCreateMetadataV1Schema, createReviewRecordPortV1, ReviewArtifactHeaderV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 import { createReviewCommentOperations } from './comments/operations';
@@ -51,7 +51,9 @@ describe('durable Review lifecycle metadata', () => {
                 const result = await createArtifact({ actorUserId: accountId, artifactId: input.artifactId,
                     header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(input.header)),
                     body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: input.body })),
-                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), reviewMetadata: input.reviewMetadata });
+                    dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                    // As the create route reads it: a new Review never starts with a settlement.
+                    reviewMetadata: ReviewCreateMetadataV1Schema.parse(input.reviewMetadata) });
                 if (!result.ok) throw new Error(JSON.stringify(result));
                 const opened = await read(input.artifactId);
                 if (!opened) throw new Error('Created Review unavailable');

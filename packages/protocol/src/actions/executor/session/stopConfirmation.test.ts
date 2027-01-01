@@ -9,7 +9,8 @@ describe('Session Stop dependent effects', () => {
       reason: 'terminal_control_serviceability_retirement_failed', failureCause, effectAttempted: true });
     expect(daemon.success).toBe(true);
     expect(StopSessionResultSchema.safeParse({ status: 'incomplete', reason: 'runner_exit_timeout' }).success).toBe(true);
-    expect(StopSessionResultSchema.safeParse({ status: 'incomplete', reason: 'runner_exit_timeout', unrelated: true }).success).toBe(false);
+    expect(StopSessionResultSchema.parse({ status: 'incomplete', reason: 'runner_exit_timeout', unrelated: true })).toEqual({ status: 'incomplete', reason: 'runner_exit_timeout' });
+    expect(StopSessionResultSchema.parse({ status: 'stopped', reason: 'runner_exit_timeout' })).toEqual({ status: 'stopped' });
   });
   it('retains a retirement failure cause and attempted effect without permitting the dependent effect', () => {
     const failureCause = { phase: 'stop.plain_control_serviceability_retirement', errorClass: 'Error', errorCode: null, httpStatus: null };

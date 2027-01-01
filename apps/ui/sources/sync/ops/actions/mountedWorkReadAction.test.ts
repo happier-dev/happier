@@ -538,7 +538,17 @@ describe('mounted canonical Work reads', () => {
 });
 
 it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get, then ranks the remaining sibling', async () => {
-    installDisconnectedServerSocketBoundary();
+    const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { createSessionReadBatchHttpBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+    const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { createAnsweredMachineFixture, createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { projectInboxQuestions } = await import('@/components/inbox/questions/inboxQuestions');
+    const { questionSet } = await import('@/components/tools/renderers/workflow/questionSet');
+    const { retainQuestionForm } = await import('@/components/tools/renderers/workflow/useQuestionForm');
+    const { readSessionPresentationSnapshotsBySessionId } = await import('@/sync/ops/sessionPendingNavigationDetails');
     const { buildInboxSessionPresentation } = await import('@/activity/presentation/buildInboxSessionPresentation');
     const { buildSessionActivityAttention } = await import('@/activity/attention/buildSessionActivityAttention');
     const { buildActivityOverviewFromCandidates } = await import('@/activity/attention/buildActivityOverviewSnapshot');
@@ -549,21 +559,34 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
     const { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionOwnerViewerFixture }
         = await import('@/dev/testkit/fixtures/sessionFixtures');
     const sessions = new Map<string, ReturnType<typeof createSessionFixture>>();
+    const rpc = installSessionActionRpcBoundary(({ method, params }) => {
+        if (method !== `A:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`
+            || typeof params !== 'object' || !params || Reflect.get(params, 'id') !== 'continuing') {
+            throw new Error(`Unexpected answer: ${method}`);
+        }
+        const session = sessions.get('A')!;
+        const { continuing, ...requests } = session.agentState!.requests!;
+        sessions.set('A', { ...session, pendingUserActionRequestCount: 1, agentStateVersion: session.agentStateVersion + 1,
+            agentState: { requests, completedRequests: { continuing: { ...continuing!, status: 'approved', completedAt: Date.now() } } } });
+        return { ok: true };
+    });
     const home = await serveSessionActionHome({
-        homes: [{ key: 'main', serverUrl: 'https://rank-inbox.test', accountId: 'rank-reader', accountMode: 'plain', currentAccount: true }],
-        route: request => {
+        homes: [{ key: 'main', serverUrl: 'https://rank-inbox.test', accountId: 'rank-reader', accountMode: 'plain', currentAccount: true, settings: { inboxShowFirst: 'oldest' } }],
+        route: createSessionReadBatchHttpBoundary(request => {
             if (request.path === '/v1/features') return Response.json({ features: {}, capabilities: {} });
+            if (request.path === '/v1/machines') return Response.json([createPlainMachineRowFixture({ id: 'machine-1',
+                accountId: 'rank-reader', machine: createAnsweredMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now() }) })]);
             const session = sessions.get(request.path.split('/').at(-1) ?? '');
             if (request.method !== 'GET' || !session) return undefined;
             const { session: record } = createPlainSessionByIdResponseFixture(session);
-            return Response.json({ session: { ...record, viewer: createSessionOwnerViewerFixture(session) } });
-        },
+            return Response.json({ session: { ...record, viewer: createSessionOwnerViewerFixture(session) }, observationCursor: session.agentStateVersion });
+        }).handle,
     });
-    const disconnect = await home.restoreActiveConnection();
+    let disconnect = await home.restoreActiveConnection();
     const scope = { serverId: home.serverId, accountId: 'rank-reader' };
     const now = Date.now();
     const ask = (mode: 'wait' | 'continue', createdAt: number) => ({
-        tool: 'AskUserQuestion', arguments: { questions: [{ question: mode }] }, kind: 'user_action' as const,
+        tool: 'AskUserQuestion', arguments: { questions: [{ question: mode, options: [{ id: 'blue', label: 'Use blue' }] }] }, kind: 'user_action' as const,
         createdAt, questionV1: mode === 'wait' ? { mode, lasting: false } : { mode, lasting: false, assumption: 'Blue' },
     });
     const make = (id: string, requests: NonNullable<ReturnType<typeof createSessionFixture>['agentState']>['requests']) => {
@@ -575,8 +598,8 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
         sessions.set(id, session);
         return session;
     };
-    const a = make('A', { continuing: ask('continue', 1000), waiting: ask('wait', 1030) });
-    const b = make('B', { waiting: { ...ask('wait', 1020),
+    make('A', { continuing: ask('continue', 1000), waiting: ask('wait', 1030) });
+    make('B', { waiting: { ...ask('wait', 1020),
         arguments: { questions: [{ question: 'Choose a route',
             picture: { artifactId: 'diagram', bodyVersion: 1, description: 'Both routes with distances' },
             page: { artifactId: 'map', bodyVersion: 1, description: 'Interactive comparison of both routes' },
@@ -591,71 +614,94 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
             z.strictObject({ kind: z.literal('session'), address: oldTarget })]) }));
     const ready = AppShellActionOutputSchemas['inbox.get']._zod.def.options[2];
     const oldReady = z.safeExtend(ready, { items: z.array(z.safeExtend(ready.shape.items._zod.def.element, { question: oldQuestion })) });
-    const approval = make('approval', { approve: { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1100 } });
+    make('approval', { approve: { kind: 'permission', tool: 'Bash', arguments: { command: 'pwd' }, createdAt: 1100 } });
     const source = { isDataReady: true, activeServerId: scope.serverId, sessionsById: Object.fromEntries(sessions),
         audienceScopes: new Map([[scope.serverId, scope]]), sessionListRowsByServerId: {},
         personalSessionListMembershipByServerId: { [scope.serverId]: [...sessions.keys()] },
         ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} };
     const context = { surface: 'ui' as const, serverId: scope.serverId, runtimeAccountId: scope.accountId };
+    const verify = async (order: InboxModel['order'], expected: string[], firstA: 'waiting' | 'continuing',
+        snapshots = [...sessions.values()]) => {
+        const sessionCandidates = snapshots.map(session => buildSessionActivityAttention({ session, nowMs: now }));
+        const overview = buildActivityOverviewFromCandidates(sessionCandidates);
+        const sessionPresentation = buildInboxSessionPresentation({ overview, order });
+        const workGroups = buildInboxWorkGroups({ order, sessionEntries: sessionPresentation.sessionsNeedingAttention,
+            workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [],
+            stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+        const items = buildInboxItems({ order, workGroups, sessionPresentation, accountServerId: scope.serverId,
+            workflowServerId: null, notices: [] });
+        const model: InboxModel = { ...createInboxAttentionFixture(scope.serverId), order, source: { ...source, sessionsById: Object.fromEntries(snapshots.map(session => [session.id, session])) }, items,
+            ungroupedItems: items, sessionPresentation, sessionCandidates,
+            workGroups, hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
+            openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
+            targetBySessionAddress: new Map(), readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
+            markAllPending: false, markRead: async () => new Map(), resolveActionOperation: () => {},
+            invokePluginSessionControl: async () => ({ kind: 'unavailable' }), dismissUsageNotice: async () => {},
+            confirmMachineSignIn: async () => { throw new Error('Unexpected sign-in'); }, settle: async () => {}, setReminder: async () => {} };
+        const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => true,
+            read: () => ({ model, liveItemsIncomplete: false }) });
+        try {
+            const queue = selectInboxItemsForView(items, 'needs_you');
+            expect(queue.map(item => item.source.id)).toEqual(expected);
+            expect(inboxNeedsYouSections(items, order).map(section => ({
+                key: section.key, ids: section.items.map(item => item.source.id),
+            }))).toEqual([
+                { key: 'approval', ids: ['approval'] },
+                { key: order === 'oldest' ? 'oldest' : 'decision', ids: expected.slice(1) },
+            ]);
+            expect(buildVoiceBrief({ inbox: model, settings: {} }).items.map(item =>
+                item.destination.kind === 'session' ? item.destination.address.sessionId : null)).toEqual(expected);
+            const reply = await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context });
+            const read = oldReady.parse(reply);
+            const routeQuestion = read.items.find(item => item.source.id === 'B');
+            expect(routeQuestion?.question).toMatchObject({ requestId: 'waiting' });
+            expect(routeQuestion?.context?.split('\n')).toEqual(expect.arrayContaining([
+                'Both routes with distances', 'Interactive comparison of both routes', 'Short: Route through the city',
+            ]));
+            expect(read).toMatchObject({ status: 'ready',
+                // Somebody reading the list without the App learns how long each request has waited.
+                items: expected.map(id => ({ source: { id }, createdAt: { approval: 1100, B: 1020, A: firstA === 'waiting' ? 1030 : 1000 }[id] })),
+                groups: [{ items: expected.map(sessionId => ({ sessionId })) }] });
+            for (const [index, id] of expected.entries()) {
+                expect(await nextPendingRequest({ source: model.source, inbox: { ...model, items: queue.slice(index) }, nowMs: now }))
+                    .toMatchObject({ kind: 'target', address: { sessionId: id }, requestId: id === 'A' ? firstA : id === 'B' ? 'waiting' : 'approve' });
+            }
+            return projectInboxQuestions(items, model).map(({ member }) => member);
+    } finally { remove(); }
+    };
+    const occurrenceIds = (members: ReturnType<typeof projectInboxQuestions>[number]['member'][]) =>
+        members.map(({ address, request }) => [address.sessionId, request.id]);
+    const captureScope = async () => {
+        const resolution = await resolveServerCredentialAccountScope(scope.serverId);
+        if (resolution.kind !== 'bound') throw new Error('The Home did not bind the signed-in Account');
+        expect(captureServerCredentialAccountScopeLifetime(resolution).scope).toEqual(scope);
+    };
+    const release = await installRealActionExecutorModuleLoader();
     try {
-        for (const [order, expected, firstA] of [
-            ['holding_up_work', ['approval', 'B', 'A'], 'waiting'],
-            ['oldest', ['approval', 'A', 'B'], 'continuing'],
-        ] as const) {
-            const overview = buildActivityOverviewFromCandidates([a, b, approval].map(session =>
-                buildSessionActivityAttention({ session, nowMs: now })));
-            const sessionPresentation = buildInboxSessionPresentation({ overview, order });
-            const workGroups = buildInboxWorkGroups({ order, sessionEntries: sessionPresentation.sessionsNeedingAttention,
-                workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [],
-                stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
-            const items = buildInboxItems({ order, workGroups, sessionPresentation, accountServerId: scope.serverId,
-                workflowServerId: null, notices: [] });
-            const model: InboxModel = { ...createInboxAttentionFixture(scope.serverId), order, source, items, ungroupedItems: items, sessionPresentation,
-                workGroups, hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
-                openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
-                targetBySessionAddress: new Map(), readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
-                markAllPending: false, markRead: async () => new Map(), resolveActionOperation: () => {},
-                invokePluginSessionControl: async () => ({ kind: 'unavailable' }), dismissUsageNotice: async () => {},
-                confirmMachineSignIn: async () => { throw new Error('Unexpected sign-in'); }, settle: async () => {}, setReminder: async () => {} };
-            const remove = registerMountedInboxReadOwner({ scope, isCurrent: () => true,
-                read: () => ({ model, liveItemsIncomplete: false }) });
-            try {
-                const queue = selectInboxItemsForView(items, 'needs_you');
-                expect(queue.map(item => item.source.id)).toEqual(expected);
-                expect(inboxNeedsYouSections(items, order).map(section => ({
-                    key: section.key, ids: section.items.map(item => item.source.id),
-                }))).toEqual([
-                    { key: 'approval', ids: ['approval'] },
-                    { key: order === 'oldest' ? 'oldest' : 'decision', ids: expected.slice(1) },
-                ]);
-                expect(buildVoiceBrief({ inbox: model, settings: {} }).items.map(item =>
-                    item.destination.kind === 'session' ? item.destination.address.sessionId : null)).toEqual(expected);
-                const reply = await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context });
-                const read = oldReady.parse(reply);
-                const routeQuestion = read.items.find(item => item.source.id === 'B');
-                expect(routeQuestion?.question).toMatchObject({ requestId: 'waiting' });
-                expect(routeQuestion?.context?.split('\n')).toEqual(expect.arrayContaining([
-                    'Both routes with distances', 'Interactive comparison of both routes', 'Short: Route through the city',
-                ]));
-                expect(read).toMatchObject({ status: 'ready',
-                    // Somebody reading the list without the App learns how long each request has waited.
-                    items: expected.map(id => ({ source: { id }, createdAt: { approval: 1100, B: 1020, A: firstA === 'waiting' ? 1030 : 1000 }[id] })),
-                    groups: [{ items: expected.map(sessionId => ({ sessionId })) }] });
-                for (const [index, id] of expected.entries()) {
-                    expect(await nextPendingRequest({ source, inbox: { ...model, items: queue.slice(index) }, nowMs: now }))
-                        .toMatchObject({ kind: 'target', address: { sessionId: id }, requestId: id === 'A' ? firstA : id === 'B' ? 'waiting' : 'approve' });
-                }
-                const afterApproval = queue.slice(1);
-                const address = { serverId: scope.serverId, sessionId: 'A' };
-                const excludingAnsweredRequests = { address, occurrences: [{ ...address, requestId: firstA,
-                    accountId: scope.accountId, requestCreatedAt: firstA === 'waiting' ? 1030 : 1000 }] };
-                expect(await nextPendingRequest({ source, inbox: { ...model, items: afterApproval }, nowMs: now,
-                    excludingAnsweredRequests }))
-                    .toMatchObject({ kind: 'target', address: { sessionId: 'B' }, requestId: 'waiting' });
-                expect(await nextPendingRequest({ source, inbox: { ...model, items: afterApproval.filter(item => item.source.id === 'A') }, nowMs: now,
-                    excludingAnsweredRequests }))
-                    .toMatchObject({ kind: 'target', address: { sessionId: 'A' }, requestId: firstA === 'waiting' ? 'continuing' : 'waiting' });
-            } finally { remove(); }
-        }
-    } finally { await disconnect(); await home.dispose(); }
+        await captureScope();
+        await verify('holding_up_work', ['approval', 'B', 'A'], 'waiting');
+        await vi.waitFor(() => expect(storage.getState().settings.inboxShowFirst).toBe('oldest'));
+        const original = await verify(storage.getState().settings.inboxShowFirst, ['approval', 'A', 'B'], 'continuing');
+        expect(occurrenceIds(original)).toEqual([['A', 'continuing'], ['B', 'waiting'], ['A', 'waiting']]);
+        const first = original[0]!;
+        questionSet.start(original, first.key);
+        const form = retainQuestionForm(scope, first.address.sessionId, first.request);
+        try {
+            form.update(state => ({ ...state, selections: new Map([[0, new Set([0])]]) }));
+            await questionSet.send([first.key]);
+            expect(questionSet.readState().entries[0]?.outcome).toBe('sent');
+        } finally { form.dispose(); }
+        await disconnect();
+        disconnect = await home.restoreActiveConnection();
+        await captureScope();
+        const refreshed = await readSessionPresentationSnapshotsBySessionId(scope, [...sessions.keys()]);
+        const snapshots = [...refreshed.values()].map(result => {
+            if (result.kind !== 'available') throw new Error(`Could not reload a Session: ${result.reason}`);
+            return result.session;
+        });
+        await vi.waitFor(() => expect(storage.getState().settings.inboxShowFirst).toBe('oldest'));
+        const remaining = await verify(storage.getState().settings.inboxShowFirst, ['approval', 'B', 'A'], 'waiting', snapshots);
+        expect(occurrenceIds(remaining)).toEqual([['B', 'waiting'], ['A', 'waiting']]);
+        expect(rpc.filter(({ method }) => method.endsWith(`:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`))).toHaveLength(1);
+    } finally { questionSet.close(); await disconnect(); await home.dispose(); release(); }
 });

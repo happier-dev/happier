@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { createWorkflowCodeActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happier-dev/protocol';
 import {
@@ -6,7 +7,6 @@ import {
   SESSION_TOOLS_DESCRIBE_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import {
-  ActionApprovalRequestCreatedResultSchema,
   createActionExecuteFailureError,
   parseActionExecuteFailure,
   projectActionFailureCauseV1,
@@ -18,6 +18,8 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { describeSessionTool, projectSessionToolSearch } from '@/mcp/runtime/sessionToolActions';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
+import { SavedSecretResolutionError, savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import type {
   ScriptToolConnection,
   ScriptToolOperation,
@@ -169,6 +171,12 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     }
   };
 
+  const projectCatalogFailure = (error: unknown, signal: AbortSignal): WorkflowCodeMcpBrokerFailure => {
+    signal.throwIfAborted();
+    if (!(error instanceof McpServerCatalogUnavailableError)) throw error;
+    return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
+  };
+
   const resolveMcpBridge = async (signal: AbortSignal): Promise<SessionMcpCustomToolsBridge | WorkflowCodeMcpBrokerFailure | null> => {
     if (params.mcpBridge) return params.mcpBridge;
     if (!params.openMcpBroker) return null;
@@ -185,12 +193,27 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     return await openedMcpBrokerPromise.then(handle => handle.bridge, (error: unknown): WorkflowCodeMcpBrokerFailure => {
       const refusal = parseActionExecuteFailure(error);
       if (refusal) return { failure: toScriptToolFailure(refusal) };
-      if (error instanceof McpServerCatalogUnavailableError) {
-        return { failure: { ok: false, errorCode: error.code, error: error.message, details: { reason: error.reason } } };
-      }
       if (isPluginError(error)) return { failure: { ok: false, errorCode: error.code, error: error.message,
         failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) } };
-      throw error;
+      if (signal.aborted) {
+        return { failure: { ok: false, errorCode: 'cancelled', error: 'cancelled' } };
+      }
+      if (error instanceof McpServerCatalogUnavailableError) return projectCatalogFailure(error, signal);
+      if (error instanceof SavedSecretOperationAdmissionError || error instanceof SavedSecretResolutionError) {
+        const errorCode = 'saved_secret_resolution_failed' satisfies SavedSecretResolutionError['code'];
+        const reason = error instanceof SavedSecretOperationAdmissionError
+          ? savedSecretOperationAdmissionStatus(error.reason)
+          : error.status;
+        const failureCause = error instanceof SavedSecretOperationAdmissionError ? error.failureCause : undefined;
+        return { failure: {
+          ok: false,
+          errorCode,
+          error: errorCode,
+          details: { reason },
+          ...(failureCause ? { failureCause } : {}),
+        } };
+      }
+      return { failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: 'mcp_broker_unavailable' } };
     });
   };
 
@@ -229,7 +252,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       const outcome: ActionExecuteResult = resolved.kind === 'settled'
         ? resolved.result
         : await resolved.invocation.run();
-      const approval = outcome.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result) : null;
+      const approval = outcome.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result) : null;
       if (approval?.success) {
         if (!params.observeApproval) {
           return {
@@ -285,13 +308,16 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const action = !sourceFilter || sourceFilter === 'happier'
           ? runAction('action.spec.search', { ...search.data, limit: null }, signal)
           : null;
-        const brokerOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
+        const brokerOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal);
         const [actionOutcome, broker] = await Promise.all([action, brokerOpening]);
         if (actionOutcome && !actionOutcome.ok && actionOutcome.errorCode === 'cancelled') return actionOutcome;
-        const refusal = broker && 'failure' in broker ? broker.failure : null;
+        const listed = broker && !('failure' in broker)
+          ? await broker.list(signal, sourceFilter).catch(error => projectCatalogFailure(error, signal))
+          : broker;
+        const refusal = listed && 'failure' in listed ? listed.failure : null;
         if (sourceFilter && refusal) return refusal;
-        const custom = broker && !('failure' in broker)
-          ? await broker.list(signal, sourceFilter)
+        const custom = listed && !('failure' in listed)
+          ? listed
           : { tools: [], warnings: refusal ? [{ source: 'mcp', error: refusal.errorCode }] : [] };
         const result = projectSessionToolSearch(search.data, actionOutcome?.ok ? actionOutcome.result : undefined, custom);
         if (actionOutcome && !actionOutcome.ok && result.tools.length === 0) return actionOutcome;
@@ -310,7 +336,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         if (!tool) {
           return { ok: false, errorCode: 'invalid_parameters', error: 'Tool identifier is required.' };
         }
-        const bridge = source === 'happier' ? null : await resolveMcpBridge(signal).catch(() => null);
+        const bridge = source === 'happier' ? null : await resolveMcpBridge(signal);
         if (bridge && 'failure' in bridge) return bridge.failure;
         if (source !== 'happier' && !bridge?.describe) {
           return await runAction(SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, { source, tool }, signal);
@@ -329,6 +355,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           signal.throwIfAborted();
           const refusal = parseActionExecuteFailure(error);
           if (refusal) return toScriptToolFailure(refusal);
+          if (error instanceof McpServerCatalogUnavailableError) return projectCatalogFailure(error, signal).failure;
           if (error instanceof Error && 'code' in error && error.code === 'unknown_tool') {
             return { ok: false, errorCode: 'unknown_tool', error: error.message };
           }
@@ -348,9 +375,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         return { ok: false, errorCode: 'invalid_parameters', error: 'MCP tool arguments must be a JSON object.' };
       }
       const { args = {} } = call.data;
-      const bridge = await resolveMcpBridge(signal).catch((error: unknown): WorkflowCodeMcpBrokerFailure => ({
-        failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: error instanceof Error ? error.message : String(error) },
-      }));
+      const bridge = await resolveMcpBridge(signal);
       if (bridge && 'failure' in bridge) {
         signal.throwIfAborted();
         return bridge.failure;
@@ -365,7 +390,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           toolName: tool,
           args,
           ...(requesterAccountId ? { requesterAccountId } : {}),
-        }, signal);
+        }, signal).catch(error => projectCatalogFailure(error, signal).failure);
         return outcome.ok
           ? { ok: true, result: outcome.result ?? null }
           : toScriptToolFailure(outcome);

@@ -1,41 +1,107 @@
 // Release artifact test fixtures shared by release contract tests.
 //
-// - Minisign envelopes are real Ed25519 signatures the canonical verifier
+// - Minisign envelopes are real minisign 2 signatures the canonical verifier
 //   (@happier-dev/release-runtime/minisign) accepts, so tests exercise actual signature
-//   verification instead of stubbing a `minisign` binary.
+//   verification instead of stubbing a `minisign` binary. The `.minisig` 0.2 reads is
+//   made and checked by minisign's own program.
 // - Base CLI payload files satisfy verify-artifacts' always-on CLI runtime attestation.
 //   When HAPPIER_TEST_RUNTIME_SMOKE_MARKER is set, each smoke step appends its marker
 //   there so a test can prove which runtime boundaries were exercised.
 
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const LEGACY_ED25519_ALGORITHM = Buffer.from('Ed');
+const MINISIGN2_ALGORITHM = Buffer.from('SL');
+const MINISIGN2_CONTEXT = Buffer.from('minisign');
 
 /**
  * @param {{ keyIdByte?: number; trustedComment?: string }} [options]
  * @returns {{ publicKeyFile: string; sign: (message: string | Uint8Array) => string }}
  */
 export function createMinisignTestSigner({ keyIdByte = 1, trustedComment = 'happier release test' } = {}) {
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const { publicKey, privateKey } = generateKeyPairSync('slh-dsa-sha2-128s');
   const keyId = Buffer.alloc(8, keyIdByte);
   const rawPublicKey = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
   const publicKeyFile = `untrusted comment: minisign test public key\n${
-    Buffer.concat([LEGACY_ED25519_ALGORITHM, keyId, rawPublicKey]).toString('base64')
+    Buffer.concat([MINISIGN2_ALGORITHM, keyId, rawPublicKey]).toString('base64')
   }\n`;
   return {
     publicKeyFile,
     sign(message) {
-      const signature = sign(null, Buffer.from(message), privateKey);
-      const globalSignature = sign(null, Buffer.concat([signature, Buffer.from(trustedComment)]), privateKey);
+      const signed = Buffer.concat([createHash('sha256').update(message).digest(), Buffer.from(trustedComment)]);
+      const signature = sign(null, signed, { key: privateKey, context: MINISIGN2_CONTEXT });
       return [
         'untrusted comment: signature from minisign test key',
-        Buffer.concat([LEGACY_ED25519_ALGORITHM, keyId, signature]).toString('base64'),
+        Buffer.concat([MINISIGN2_ALGORITHM, keyId, signature]).toString('base64'),
         `trusted comment: ${trustedComment}`,
-        globalSignature.toString('base64'),
         '',
       ].join('\n');
     },
   };
+}
+
+/** @type {string[]} */
+const testDirectories = [];
+process.once('exit', () => { for (const directory of testDirectories) rmSync(directory, { recursive: true, force: true }); });
+
+/** @param {string} prefix A directory that goes when this process ends. */
+function createTestDirectory(prefix) {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  testDirectories.push(directory);
+  return directory;
+}
+
+/** Puts the pinned minisign program on this process's PATH, unless version 2 is there. */
+export function useMinisignProgram() {
+  const downloads = createTestDirectory('happier-test-minisign-');
+  const bootstrap = fileURLToPath(new URL('../../.github/actions/bootstrap-minisign/bootstrap-minisign.sh', import.meta.url));
+  const bin = execFileSync('bash', [bootstrap], {
+    env: { ...process.env, RUNNER_TEMP: downloads, GITHUB_PATH: '' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  if (bin) process.env.PATH = `${bin}${delimiter}${process.env.PATH ?? ''}`;
+}
+
+/**
+ * A throwaway key without a passphrase, made by minisign's own program: the kind 0.2 reads, or the new kind.
+ * @param {{ kind?: '0.2' | '0.3' }} [options]
+ */
+export function createMinisignProgramKey({ kind = '0.2' } = {}) {
+  const directory = createTestDirectory('happier-test-minisign-key-');
+  const [publicKeyPath, secretKeyPath] = [join(directory, 'test.pub'), join(directory, 'test.key')];
+  execFileSync('minisign', ['-G', '-W', ...(kind === '0.2' ? ['-E'] : []), '-p', publicKeyPath, '-s', secretKeyPath], { stdio: 'pipe' });
+  return {
+    publicKeyFile: readFileSync(publicKeyPath, 'utf8'),
+    /** @param {string} path */
+    signFile(path) {
+      execFileSync('minisign', ['-S', '-s', secretKeyPath, '-m', path, '-x', `${path}.minisig`], { stdio: 'pipe' });
+    },
+  };
+}
+
+/**
+ * Node options under which the release tooling trusts these test keys in place of the two release keys.
+ * @param {{ publicKeyFile: string; publicKeyFile02: string }} keys
+ */
+export function releaseTestKeyNodeArgs({ publicKeyFile, publicKeyFile02 }) {
+  const keyLine = publicKeyFile.trim().split('\n').at(-1);
+  const source = `
+    import fs from 'node:fs';
+    import { registerHooks, syncBuiltinESMExports } from 'node:module';
+    const readFileSync = fs.readFileSync;
+    fs.readFileSync = (path, ...rest) => String(path).endsWith('/scripts/release/installers/happier-release.pub')
+      ? ${JSON.stringify(publicKeyFile02)} : readFileSync(path, ...rest);
+    syncBuiltinESMExports();
+    registerHooks({ load(url, context, next) {
+      const loaded = next(url, context);
+      return /release-runtime\\/(?:src|dist)\\/minisign\\.(?:ts|js)$/.test(url)
+        ? { ...loaded, source: Buffer.from(loaded.source).toString().replace(/U0[w-z][A-Za-z0-9+\\/]{53}/, ${JSON.stringify(keyLine)}) }
+        : loaded;
+    } });`;
+  return ['--import', `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`];
 }
 
 export function createBaseCliRuntimeSmokeFixtureFiles(version) {

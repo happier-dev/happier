@@ -52,8 +52,9 @@ afterEach(() => { runtimeFetch.mockReset(); vi.unstubAllGlobals(); });
 beforeEach(installPasswordKdfWorkerBoundary);
 
 describe('native password login', () => {
-    it.each(['incumbent', 'incumbent with key sign-in off', 'rotated', 'rotated with a mismatched capsule'] as const)(
+    it.each(['incumbent', 'incumbent at the public address', 'incumbent with key sign-in off', 'rotated', 'rotated with a mismatched capsule'] as const)(
         'unlocks a %s recovery key at the exact Home without disclosing the password', async (scenario) => {
+        const reportedCanonicalAddress = scenario === 'incumbent at the public address' ? 'http://127.0.0.1:4310' : target.endpointUrl;
         const rotated = scenario === 'rotated' || scenario === 'rotated with a mismatched capsule';
         const mismatchedCapsule = scenario === 'rotated with a mismatched capsule';
         const accountId = 'encrypted-account';
@@ -128,7 +129,10 @@ describe('native password login', () => {
             }
             expect(new Headers(init.headers).has('Authorization')).toBe(false);
             if (url.endsWith('/prelogin')) return json({ v: 1, kind: 'e2ee_password_unlock', kdf });
-            if (url.endsWith('/unlock')) {
+            const requestUrl = new URL(url);
+            if (requestUrl.pathname.endsWith('/unlock')) {
+                const expectedOrigin = reportedCanonicalAddress === target.endpointUrl ? null : target.endpointUrl;
+                expect(requestUrl.searchParams.get('audienceOrigin')).toBe(expectedOrigin);
                 expect(body).toEqual({ v: 1, email: 'person@example.test', authKey: encodePasswordCredentialFieldV1(authKey) });
                 return json({ envelope, expectedAccountId: accountId, challenge: issuedChallenge,
                     ...(rotated ? { proofSuite: 'ml-dsa-65' } : {}) });
@@ -139,6 +143,7 @@ describe('native password login', () => {
                     : {}),
                 capabilities: {
                     serverIdentity: { serverIdentityId: target.serverIdentityId },
+                    server: { canonicalServerUrl: reportedCanonicalAddress },
                     auth: { keyChallenge: { v2: true } },
                     accountStoredContentCompatibility: {
                         v: 1,

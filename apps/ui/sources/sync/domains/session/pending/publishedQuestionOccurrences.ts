@@ -1,7 +1,9 @@
 import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
-import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import type { ToolCall } from '@happier-dev/session-core/messages';
+
+import { readStoredSessionMessagesForAddress, readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -63,8 +65,27 @@ export function readPublishedQuestionForAnswer(
 ): SessionPendingRequest | undefined {
     return readPublishedQuestions(readRegisteredStorageState(), lifetime.scope, sessionId, lifetime)?.requests.find(request =>
         request.id === occurrence.requestId && request.turnId === occurrence.turnId
-        && (request.createdAt === null || request.createdAt === occurrence.requestCreatedAt)
+        && (request.createdAtIsTranscriptOnly === true || request.createdAt === null || request.createdAt === occurrence.requestCreatedAt)
         && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required');
+}
+
+/** The same question once an answer was accepted, as the chat tells everybody who can read it. */
+export function readPublishedQuestionAnswer(
+    lifetime: ServerAccountScopeLifetime, sessionId: string,
+    occurrence: Readonly<{ requestId: string; turnId?: string; requestCreatedAt: number }>,
+): ToolCall | null {
+    const { scope } = lifetime;
+    const state = readRegisteredStorageState();
+    if (!state || !readScopedSessionForPendingAnswer(state, scope, sessionId, lifetime)) return null;
+    const messages = readStoredSessionMessagesForAddress(state, { serverId: scope.serverId, sessionId },
+        { activeServerId: state.sessionLocalStateScope?.serverId });
+    for (const message of messages) {
+        if (message.kind !== 'tool-call') continue;
+        const { permission } = message.tool;
+        if (permission?.id === occurrence.requestId && permission.status === 'approved' && permission.turnId === occurrence.turnId
+            && (permission.requestCreatedAt === undefined || permission.requestCreatedAt === occurrence.requestCreatedAt)) return message.tool;
+    }
+    return null;
 }
 
 export function readPublishedQuestionOccurrences(scope: ServerAccountScope, sessionId: string): readonly PendingRequestOccurrence[] | null {

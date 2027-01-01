@@ -31,6 +31,7 @@ import { isCapturedVoiceExecutionMachineCurrent, resolveVoiceExecutionMachineId 
 import type { BundledSpeechPreparation } from '@/voice/runtime/bundledSpeech/bundledSpeechRuntime';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
+import type { VoiceReadAloudAdmission } from './voiceReadAloudAdmission';
 import { isAbortError } from '@/sync/http/abortError';
 
 /** Ephemeral presentation identity; never included in synthesis or Action payloads. */
@@ -40,6 +41,7 @@ export type LocalVoiceTtsRequest = Readonly<{
     sessionId?: string | null;
     text: string;
     readAloudChunkChars?: number;
+    readAloud?: VoiceReadAloudAdmission;
     settings: Readonly<Pick<Settings, 'voice'>>;
     preparation?: BundledSpeechPreparation;
     tts: VoiceLocalTtsSettings;
@@ -102,7 +104,7 @@ export type LocalVoiceTtsProviderController = Readonly<{
 export type LocalVoiceTtsController = Readonly<{
     speak: (ctx: LocalVoiceTtsRequest) => Promise<void>;
     prepare: (ctx: LocalVoiceTtsRequest, onPlaybackReady?: () => void) => PreparedLocalVoiceSpeech;
-    say: (ctx: Pick<LocalVoiceTtsRequest, 'text' | 'onSpeaking'> & { signal?: AbortSignal; source?: VoiceReadAloudSource }) => Promise<Readonly<{ status: 'completed' | 'cancelled' }>>;
+    say: (ctx: Pick<LocalVoiceTtsRequest, 'text' | 'onSpeaking'> & { signal?: AbortSignal; source?: VoiceReadAloudSource; readAloud?: VoiceReadAloudAdmission }) => Promise<Readonly<{ status: 'completed' | 'cancelled' }>>;
     stopSay: () => boolean;
     readSay: () => import('@happier-dev/plugin-ui').VoiceReadAloudPhase;
     readSaySource: () => VoiceReadAloudSource | null;
@@ -181,7 +183,9 @@ async function speakWithLocalNeuralDaemonRuntime(
     }>,
 ): Promise<void> {
     try {
+        if (ctx.readAloud && !ctx.readAloud.machine) throw Object.assign(new Error('machine_unreachable'), { code: 'machine_unreachable' });
         await new DaemonTtsController(ctx.playback ? { playAudioBytesWithStopper: ctx.playback } : undefined).speak({
+            ...(ctx.readAloud?.machine ? { operation: ctx.readAloud.machine } : {}),
             sessionId: ctx.sessionId ?? null,
             text: ctx.text,
             packId: resolveKokoroDaemonTtsPackId(params.assetSetId),
@@ -199,9 +203,9 @@ async function speakWithLocalNeuralDaemonRuntime(
 async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void> {
     const localNeural = resolveLocalNeuralTtsOptions(ctx.tts.localNeural);
     const preparation = ctx.preparation;
-    const originMachineId = resolveVoiceExecutionMachineId();
+    const originMachineId = ctx.readAloud ? ctx.readAloud.machine?.machineId ?? null : resolveVoiceExecutionMachineId();
     const current = () => (!preparation || preparation.isCurrent())
-        && isCapturedVoiceExecutionMachineCurrent(originMachineId);
+        && (ctx.readAloud !== undefined || isCapturedVoiceExecutionMachineCurrent(originMachineId));
     if (!current()) return;
     if (localNeural.model !== 'kokoro') {
         reportTtsFailure(ctx, new Error('local_neural_tts_model_unavailable'));
@@ -214,6 +218,7 @@ async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void>
             requestedExecution: localNeural.execution,
             sessionId: ctx.sessionId ?? null,
             surface: 'tts',
+            ...(ctx.readAloud ? { featureSettings: ctx.readAloud.settings, serverId: ctx.readAloud.lifetime.scope.serverId } : {}),
         });
     } catch (error) {
         reportTtsFailure(ctx, error);
@@ -279,6 +284,9 @@ async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void>
 }
 
 export async function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): Promise<BundledSpeechPreparation | null> {
+    if (ctx.readAloud) return {
+        targetSessionAddress: null, preference: null, isCurrent: ctx.readAloud.lifetime.isCurrent,
+    };
     const accountLifetime = captureActiveServerAccountScopeCurrentness();
     const serverId = getAppliedActiveServerSnapshot().serverId;
     const attemptId = getVoiceSessionAttemptId();
@@ -342,7 +350,7 @@ export async function speakWithBundledSpeechTts(
 ): Promise<boolean> {
     const prepared = preparation ?? await prepareLocalVoiceTtsRequest(ctx);
     if (!prepared) return true;
-    const originMachineId = resolveVoiceExecutionMachineId();
+    const originMachineId = ctx.readAloud ? ctx.readAloud.machine?.machineId ?? null : resolveVoiceExecutionMachineId();
     // Loading the complete first-party registry while the built-in TTS controller
     // module initializes creates a registry -> runtime -> TTS cycle. Resolve the
     // optional bundled leaf only when a selected non-built-in provider is used.
@@ -376,6 +384,7 @@ export async function speakWithBundledSpeechTts(
             providerId,
         ),
         preparation: prepared,
+        readAloud: ctx.readAloud,
         playbackQueued: ctx.waitForPlayback !== undefined,
         originMachineId,
         registerPlaybackStopper: ctx.registerPlaybackStopper,

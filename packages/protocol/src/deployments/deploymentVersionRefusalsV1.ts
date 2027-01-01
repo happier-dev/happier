@@ -1,2 +1,4 @@
 export const DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1 = 'deployment_version_allocation_changed' as const;
 export const DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 = 'deployment_version_test_running';
+export const DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1 = 'deployment_version_step_check_unavailable' as const;
+export const DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 = 'deployment_version_origin_unverified' as const;

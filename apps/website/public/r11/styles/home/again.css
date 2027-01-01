@@ -1,0 +1,12 @@
+/* Red shoes that dance on by themselves. They stand on the page's own ground, on a floor of polished wood. */
+.sc--again { --wood: #edcfa3; --shine: #f7e3c2; --brass: #b98a34; --note: #8a7f70; }
+:root:not([data-theme="light"]) .sc--again { --wood: #4a3226; --shine: #6b4833; --brass: #d8a94c; --note: #b9ae9c; }
+.sc--again { padding-bottom: clamp(84px, 7vw, 128px); }
+.shu { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: calc(26 * var(--u)); overflow-x: clip; }
+.shu .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.shu__floor { fill: var(--wood); } .shu__light { fill: var(--shine); }
+.shu__q { position: absolute; z-index: 2; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: 0 -100%; margin: 0; padding: 9px 17px 11px; border-radius: 17px 17px 17px 4px; background: #fffaf0; color: #1c1a17; font-size: 18px; font-weight: 600; line-height: 1.3; white-space: nowrap; box-shadow: 0 1px 2px rgba(20, 24, 30, .25); opacity: 0; transform: translateY(8px) scale(.9); transform-origin: 0 100%; transition: opacity .16s, transform .28s cubic-bezier(.3, 1.6, .5, 1); } .shu__q.is-on { opacity: 1; transform: none; }
+.shu__do { padding: 26px 24px 0; text-align: center; } .shu__do p { max-width: 62ch; min-height: 1.5em; margin: 0 auto; font-size: 18px; line-height: 1.5; text-wrap: balance; }
+.shu__do div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; } .shu__do button { min-width: 196px; min-height: 46px; padding: 0 20px; border-radius: 23px; font-size: 16px; font-weight: 500; color: var(--fg); background: var(--fill-2); transition: background-color .15s, transform .12s; }
+.shu__do button[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); } .shu__do button:active { transform: scale(.97); } .shu__do button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+@media (max-width: 819px) { .shu { --u: .5px; margin-top: 20px; } .shu__do p { min-height: 3em; font-size: 17px; } .shu__q { font-size: 16px; } }

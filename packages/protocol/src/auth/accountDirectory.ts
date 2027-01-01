@@ -1,13 +1,14 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, exactAnswerPart, createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import {
   computeCanonicalDomainSeparatedDigest,
   encodeCanonicalLengthDelimited,
 } from '../crypto/canonicalDigest.js';
-import { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
+import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from '../crypto/boxBundleFormat.js';
 import { XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeHomeEnrollmentTokenOtherEnvelope } from '../crypto/homeEnrollmentTokenOther.js';
 import {
@@ -51,8 +52,8 @@ export { AccountDirectoryCapabilitiesSchema } from '../features/payload/capabili
 export type { AccountDirectoryCapabilities } from '../features/payload/capabilities/accountDirectoryCapabilities.js';
 
 /** The assertion is signed independently from ordinary account/session tokens. */
-export const ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1 =
-  'happier.account-directory.home-login.v1' as const;
+export const ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2 =
+  'happier.account-directory.home-login.v2' as const;
 export const ACCOUNT_DIRECTORY_CREDENTIAL_DESTINATION_DIGEST_DOMAIN_V1 =
   'happier.account-directory.home-login.credential-destination.v1' as const;
 
@@ -164,14 +165,11 @@ const ClientBoxPublicKeyBase64Schema = lazyZodSchema(() => z.union([
   strictEncodedBytes('base64', BOX_BUNDLE_PUBLIC_KEY_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES),
   strictEncodedBytes('base64', XWING_DRAFT11_PUBLIC_KEY_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES),
 ]));
-const PublicKeyBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
-const SignatureBase64UrlSchema = strictEncodedBytes('base64url', 64, 64);
+const PublicKeyBase64UrlSchema = strictEncodedBytes(
+  'base64url', ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+const SignatureBase64UrlSchema = strictEncodedBytes(
+  'base64url', ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
 const Sha256DigestBase64UrlSchema = strictEncodedBytes('base64url', 32, 32);
-const SealedBoxBundleHomeTokenBase64UrlSchema = strictEncodedBytes(
-  'base64url',
-  undefined,
-  ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES,
-);
 const SealedOtherHomeTokenBase64UrlSchema = lazyZodSchema(() => z.string().check(z.refine(
   (value) => decodeHomeEnrollmentTokenOtherEnvelope(value, 'base64url', ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES) !== null,
   'Expected a canonical X-Wing Home token envelope',
@@ -367,9 +365,16 @@ export const AccountDirectoryHomeDeleteResponseV1Schema = lazyZodSchema(() => z.
 }));
 export type AccountDirectoryHomeDeleteResponseV1 = z.infer<typeof AccountDirectoryHomeDeleteResponseV1Schema>;
 
-export const AccountDirectoryHomesResponseV1Schema = lazyZodSchema(() => z.pipe(z.strictObject({
+export const AccountDirectoryHomesResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.pipe(z.strictObject({
   v: z.literal(1),
-  homes: z.array(AccountDirectoryHomeEntryV1Schema),
+  homes: z.array(z.core.clone(AccountDirectoryHomeEntryV1Schema, {
+    ...AccountDirectoryHomeEntryV1Schema.def,
+    shape: {
+      ...AccountDirectoryHomeEntryV1Schema.shape,
+      label: exactAnswerPart(AccountDirectoryHomeEntryV1Schema.shape.label),
+      connectionDescriptor: exactAnswerPart(AccountDirectoryHomeEntryV1Schema.shape.connectionDescriptor),
+    },
+  })),
   preferredHomeServerIdentityId: z.nullable(ServerIdentityIdSchema),
 }).check(z.superRefine((value, context) => {
   const preferred = value.preferredHomeServerIdentityId;
@@ -389,7 +394,7 @@ export const AccountDirectoryHomesResponseV1Schema = lazyZodSchema(() => z.pipe(
   if (preferred && preferredEntries.length === 1 && preferredEntries[0]!.homeServerIdentityId !== preferred) {
     context.addIssue({ code: "custom", path: ['homes'], message: 'Entry preferred status must match preferredHomeServerIdentityId' });
   }
-})), z.transform((value) => value)));
+})), z.transform((value) => value))));
 export type AccountDirectoryHomesResponseV1 = z.infer<typeof AccountDirectoryHomesResponseV1Schema>;
 
 export const AccountDirectoryPreferredHomePatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -406,7 +411,7 @@ export const AccountDirectoryLinkedAuthenticationMethodV1Schema = lazyZodSchema(
 }));
 export type AccountDirectoryLinkedAuthenticationMethodV1 = z.infer<typeof AccountDirectoryLinkedAuthenticationMethodV1Schema>;
 
-export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryMeResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   accountId: BoundedIdentifierSchema,
   /** Persisted Account mode is the authority for private-label sealing. */
@@ -421,7 +426,7 @@ export const AccountDirectoryMeResponseV1Schema = lazyZodSchema(() => z.strictOb
    * an E2EE Account without one. Absent from servers that predate it; clients then offer nothing.
    */
   recoveryKey: z.optional(z.enum(['none', 'password_unlock', 'key_only'])),
-}));
+})));
 export type AccountDirectoryMeResponseV1 = z.infer<typeof AccountDirectoryMeResponseV1Schema>;
 
 export const AccountDirectoryLinkV1Schema = lazyZodSchema(() => z.strictObject({
@@ -447,10 +452,10 @@ export const AccountDirectoryLinkParamsV1Schema = lazyZodSchema(() => z.strictOb
 export const AccountDirectoryLinkDeleteParamsV1Schema = AccountDirectoryLinkParamsV1Schema;
 export type AccountDirectoryLinkDeleteParamsV1 = z.infer<typeof AccountDirectoryLinkParamsV1Schema>;
 
-export const AccountDirectoryLinkReadResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryLinkReadResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   issuerSubjectId: BoundedIdentifierSchema,
-}));
+})));
 /** Admit the held Directory subject from the requester's own Home relationship. */
 export async function readMatchingDirectoryRequesterSubjectV1({
   requesterAccountId, custodySubjectId, sameService, readLinkedSubject,
@@ -464,11 +469,11 @@ export async function readMatchingDirectoryRequesterSubjectV1({
   return subject === custodySubjectId ? subject : null;
 }
 
-export const AccountDirectoryLinkDeleteResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const AccountDirectoryLinkDeleteResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   deleted: z.literal(true),
   issuerServerIdentityId: ServerIdentityIdSchema,
-}));
+})));
 export type AccountDirectoryLinkDeleteResponseV1 = z.infer<typeof AccountDirectoryLinkDeleteResponseV1Schema>;
 
 export const HomeLoginAssertionRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -510,7 +515,7 @@ export function createHomeLoginAssertionSigningBytesV1(
   const { signatureBase64Url: _signature, ...facts } = input as HomeLoginAssertionV1;
   const parsed = HomeLoginAssertionSigningFactsV1Schema.parse(facts);
   return encodeCanonicalLengthDelimited([
-    ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V1,
+    ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2,
     String(parsed.v),
     parsed.purpose,
     parsed.issuerServerIdentityId,
@@ -542,8 +547,12 @@ export function createHomeLoginRequesterFingerprintV1(
   return digest.match(/.{1,4}/gu)!.join('-');
 }
 
+const HOME_LOGIN_ADMISSION_ID_DOMAIN_V1 = 'happier.account-directory.home-login.admission-id.v1' as const;
+
+/** Names the exact signed statement a Home admitted; the Home and the requester derive it independently. */
 export function getHomeLoginAdmissionId(assertion: HomeLoginAssertionV1, approvalId?: string): string {
-  return approvalId ?? assertion.signatureBase64Url;
+  return approvalId ?? computeCanonicalDomainSeparatedDigest(
+    HOME_LOGIN_ADMISSION_ID_DOMAIN_V1, [createHomeLoginAssertionSigningBytesV1(assertion)]);
 }
 
 export const HomeLoginRedemptionRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -559,41 +568,29 @@ export type HomeLoginRedemptionRequestV1 = z.infer<typeof HomeLoginRedemptionReq
  * it is not the expiry of the durable ordinary Home token inside the sealed envelope.
  * The sealed plaintext is exactly `HomeLoginCredentialPayloadV1`: `{ token }`.
  */
-const HomeLoginRedemptionResponseV1CommonShape = {
+export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   homeServerIdentityId: ServerIdentityIdSchema,
+  homeAccountId: BoundedIdentifierSchema,
+  sealedHomeTokenBase64Url: SealedOtherHomeTokenBase64UrlSchema,
   issuedAtMs: TimestampMsSchema,
   expiresAtMs: TimestampMsSchema,
-} as const;
-export const HomeLoginRedemptionResponseV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({
-    ...HomeLoginRedemptionResponseV1CommonShape,
-    sealedHomeTokenBase64Url: SealedBoxBundleHomeTokenBase64UrlSchema,
-  }),
-  z.strictObject({
-    ...HomeLoginRedemptionResponseV1CommonShape,
-    homeAccountId: BoundedIdentifierSchema,
-    sealedHomeTokenBase64Url: SealedOtherHomeTokenBase64UrlSchema,
-  }),
-]).check(z.superRefine((value, context) => {
+}).check(z.superRefine((value, context) => {
   if (value.expiresAtMs <= value.issuedAtMs) {
     context.addIssue({ code: "custom", path: ['expiresAtMs'], message: 'Redemption validity expiry must be after issuance' });
   }
 })));
 export type HomeLoginRedemptionResponseV1 = z.infer<typeof HomeLoginRedemptionResponseV1Schema>;
 
-const HomeLoginRedemptionApprovalV1CommonShape = {
+export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   outcome: z.literal('approval_required'),
   homeServerIdentityId: ServerIdentityIdSchema,
+  homeAccountId: BoundedIdentifierSchema,
   approvalId: BoundedIdentifierSchema,
   deviceLabel: z.nullable(LabelSchema),
   expiresAtMs: TimestampMsSchema,
-} as const;
-export const HomeLoginRedemptionApprovalRequiredV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject(HomeLoginRedemptionApprovalV1CommonShape),
-  z.strictObject({ ...HomeLoginRedemptionApprovalV1CommonShape, homeAccountId: BoundedIdentifierSchema }),
-]));
+}));
 export type HomeLoginRedemptionApprovalRequiredV1 = z.infer<typeof HomeLoginRedemptionApprovalRequiredV1Schema>;
 
 export const HomeLoginRedemptionResultV1Schema = lazyZodSchema(() => z.union([
@@ -626,9 +623,9 @@ export type HomeDeviceApprovalDecisionRequestV1 = z.infer<
   typeof HomeDeviceApprovalDecisionRequestV1Schema
 >;
 
-export const HomeDeviceApprovalDecisionResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const HomeDeviceApprovalDecisionResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.enum(['approved', 'rejected', 'already_decided']),
-}));
+})));
 export type HomeDeviceApprovalDecisionResponseV1 = z.infer<
   typeof HomeDeviceApprovalDecisionResponseV1Schema
 >;

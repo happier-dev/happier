@@ -30,12 +30,21 @@ export function useFloatingChromeClearanceReservation(): Readonly<{ clearance: n
     };
 }
 
-/** A kept bar holds its seat; a stacked one (a selection's bar) floats above the kept bars and is kept by what floats above it. */
-export type PageBottomBarPlacement = 'kept' | 'stacked';
+/**
+ * A kept bar holds its seat in flow, under the page's body; a stacked one (a selection's bar) floats above the kept bars
+ * and is kept by what floats above it. A `floating` one lies over the body's own end (the File page's toolbar, a seated
+ * Find bar), measured from the body's bottom edge: it steps aside for the others, so only the body makes room for it.
+ */
+export type PageBottomBarPlacement = 'kept' | 'stacked' | 'floating';
 type PageBottomBarSeat = Readonly<{
     top: number;
     keptTop: number;
+    /** How far the floating and stacked bars reach over the body's bottom edge. */
+    overBody: number;
     report: (id: string, top: number | null, placement: PageBottomBarPlacement) => void;
+    /** The page itself says what the running turn does, so the capsule over it does not say it again. */
+    tellsTurn: boolean;
+    setTellsTurn: (tells: boolean) => void;
 }>;
 type PageBottomBarReport = Readonly<{ top: number; placement: PageBottomBarPlacement }>;
 const PageBottomBarSeatContext = React.createContext<PageBottomBarSeat | null>(null);
@@ -64,14 +73,21 @@ export function PageBottomBarSeatProvider(props: Readonly<{ children: React.Reac
                 : { ...current, [id]: { top: rounded, placement } };
         });
     }, []);
+    const [tellsTurn, setTellsTurn] = React.useState(false);
     const value = React.useMemo(() => {
-        const all = Object.values(reports);
+        const highest = (...placements: PageBottomBarPlacement[]) => Math.max(0,
+            ...Object.values(reports).filter((entry) => placements.includes(entry.placement)).map((entry) => entry.top));
+        const top = highest('kept', 'stacked');
+        const keptTop = highest('kept');
         return {
-            top: Math.max(0, ...all.map((entry) => entry.top)),
-            keptTop: Math.max(0, ...all.filter((entry) => entry.placement === 'kept').map((entry) => entry.top)),
+            top,
+            keptTop,
+            overBody: Math.max(highest('floating'), top - keptTop),
             report,
+            tellsTurn,
+            setTellsTurn,
         };
-    }, [report, reports]);
+    }, [report, reports, tellsTurn]);
     return React.createElement(PageBottomBarSeatContext.Provider, { value }, props.children);
 }
 
@@ -85,6 +101,33 @@ export function usePageBottomSeat(edgeBottom: number, above: 'all' | 'kept' = 'a
     const seat = React.useContext(PageBottomBarSeatContext);
     const top = (above === 'kept' ? seat?.keptTop : seat?.top) ?? 0;
     return top > 0 ? Math.max(edgeBottom, top + theme.space.s8) : edgeBottom;
+}
+
+/**
+ * How much of a page's scrolling body lies under what floats over its end right now: the shell's floating chrome
+ * and the page's floating bars, whichever reaches higher. The body adds it to its own bottom padding, so its last
+ * line scrolls clear of them while the text still runs beneath. `aboveKeptBar`: a kept bar ends the body and has
+ * already cleared the chrome, so only what floats over that body counts.
+ */
+export function usePageBodyBottomCover(aboveKeptBar = false): number {
+    const clearance = useFloatingChromeClearance();
+    const overBody = React.useContext(PageBottomBarSeatContext)?.overBody ?? 0;
+    return Math.max(aboveKeptBar ? 0 : clearance, overBody);
+}
+
+/** Whether the page under a floating companion already says what the running turn does. */
+export function usePageTellsTurn(): boolean {
+    return React.useContext(PageBottomBarSeatContext)?.tellsTurn ?? false;
+}
+
+/** A page that shows the running turn itself reports it here for as long as it does. */
+export function useReportPageTellsTurn(tells: boolean): void {
+    const setTellsTurn = React.useContext(PageBottomBarSeatContext)?.setTellsTurn;
+    React.useEffect(() => {
+        if (!tells || !setTellsTurn) return;
+        setTellsTurn(true);
+        return () => setTellsTurn(false);
+    }, [setTellsTurn, tells]);
 }
 
 /**

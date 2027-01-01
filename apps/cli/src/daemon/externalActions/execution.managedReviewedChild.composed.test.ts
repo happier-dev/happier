@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
@@ -71,8 +71,8 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const homeId = 'srv_reviewed_creation', serverUrl = 'https://reviewed-creation.test';
   const controller = { machineId: 'controller', installationId: 'controller-installation' };
   const guest = { machineId: 'guest', installationId: 'guest-installation' };
-  const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
-  const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+  const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(18));
+  const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(19));
   const authentication = { kind: authenticationKind, tokenEpoch: 1 };
   const tokenFor = (accountId: string) => `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
     provenance: { v: 1, kind: authenticationKind, authority: AUTH_TOKEN_KIND_AUTHORITIES[authenticationKind] } })).toString('base64url')}.signature`;
@@ -130,7 +130,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   if (firstHandoff) vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   if (firstHandoff) vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
     version: 1, installationId: guest.installationId, createdAt: 1,
-    publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
+    publicKey: Buffer.from(guestKeys.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(guestKeys.secretKey).toString('base64url'),
   });
   const guestOperations = createHostActionOperationRuntime({ machineId: guest.machineId, resolveAccountId: async () => 'requester',
@@ -142,7 +142,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const harness = createCliActionExecutorHarness({ token, credentials, mode, ctx: null,
     sessionId: '', serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: guestServerUrl,
     externalActionMachineInstallationId: guest.installationId, externalActionMachineRequestPrivateKey: guestKeys.secretKey,
-    actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+    actionsSettingsProvider: createActionSettingsProvider({
       accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1,
         actions: { 'machines.setup.adminAccess.set': { approvalRequiredSurfaces: [surface] } } } }) }),
     // The physical guest Machine RPC is the effect boundary, after real Action policy.
@@ -430,7 +430,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   const stored = ExternalActionExecutionAuthorizationV1Schema.parse(JSON.parse(JSON.stringify(storedChildRoot)));
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
     version: 1, installationId: guest.installationId, createdAt: 1,
-    publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'),
+    publicKey: Buffer.from(guestKeys.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(guestKeys.secretKey).toString('base64url'),
   });
   const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, ...guest, serverId: homeId, serverBaseUrl: serverUrl,
@@ -469,7 +469,7 @@ it('restores reviewed child admission for controllerless requester-owned managed
   const { sealExternalActionRequesterAccountContextV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
   const homeId = 'srv_home';
   const target = { kind: 'machine' as const, machineId: 'guest' };
-  const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const adminInput = {
     serverId: homeId, machineId: 'guest', expectedMetadataVersion: 0,
     expectedAdminAccess: { version: 1 as const, mode: 'none' as const },

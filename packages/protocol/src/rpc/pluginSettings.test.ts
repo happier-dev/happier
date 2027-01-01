@@ -150,13 +150,15 @@ describe('RPC_METHODS plugin settings surface', () => {
       canonicalOrigin: 'https://api.example.test',
     }).canonicalOrigin).toBe('https://api.example.test');
 
-    expect(DaemonPluginSecretStatusResponseSchema.parse({
+    const status = {
       protocolVersion: 1,
       pluginId: 'acme.hooks',
       secretId: 'api-token',
       state: 'configured',
       revision: 'secret-r1:configured',
-    })).toMatchObject({ state: 'configured', revision: 'secret-r1:configured' });
+    };
+    expect(DaemonPluginSecretStatusResponseSchema.parse(status)).toEqual(status);
+    expect(DaemonPluginSecretStatusResponseSchema.safeParse({ ...status, state: 'unknown_state' }).success).toBe(false);
 
     expect(DaemonPluginSecretSetRequestSchema.parse({
       serverIdentityId: 'srv_settings_1',
@@ -167,14 +169,20 @@ describe('RPC_METHODS plugin settings surface', () => {
       value: 'new-secret-material-only-at-the-mutation-boundary',
       expectedRevision: 'secret-r1:configured',
     }).canonicalOrigin).toBe('https://api.example.test');
-    expect(DaemonPluginSecretSetResponseSchema.safeParse({
+    expect(DaemonPluginSecretSetResponseSchema.parse({
       protocolVersion: 1,
       pluginId: 'acme.hooks',
       secretId: 'api-token',
       state: 'configured',
       revision: 'secret-r2:configured',
       value: 'must-never-cross-the-daemon-secret-rpc',
-    }).success).toBe(false);
+    })).toEqual({
+      protocolVersion: 1,
+      pluginId: 'acme.hooks',
+      secretId: 'api-token',
+      state: 'configured',
+      revision: 'secret-r2:configured',
+    });
 
     expect(DaemonPluginSecretDeleteRequestSchema.parse({
       serverIdentityId: 'srv_settings_1',
@@ -184,13 +192,13 @@ describe('RPC_METHODS plugin settings surface', () => {
       expectedRevision: 'secret-r1:configured',
     }).expectedRevision).toBe('secret-r1:configured');
 
-    expect(DaemonPluginSecretStatusResponseSchema.safeParse({
+    expect(DaemonPluginSecretStatusResponseSchema.parse({
       protocolVersion: 1,
       pluginId: 'acme.hooks',
       secretId: 'api-token',
       state: 'configured',
       revision: 'secret-r1:configured',
       value: 'must-never-cross-the-daemon-secret-rpc',
-    }).success).toBe(false);
+    })).toEqual(status);
   });
 });

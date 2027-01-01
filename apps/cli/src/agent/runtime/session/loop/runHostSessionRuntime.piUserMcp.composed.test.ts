@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
@@ -380,7 +381,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       const body = path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences
         ? SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
           ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 })
-        : path === '/v1/features' ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } }
+        : path === '/v1/features' ? { features: {}, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeIdentity } } }
         : path === '/v1/auth/ping' && request.headers.authorization === `Bearer ${token}` ? { ok: true }
         : path === '/v2/account/settings' ? { version: 1, content: settingsContent }
         : path === '/v1/account/entity-rows/mcp' ? { status: 'present', revision: 1,
@@ -569,6 +570,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       close: async () => { sessionClosed = true; },
       readPendingQueueStateForLiveWork: async () => ({ known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0 }),
       getServerIdentityId: () => observedHome,
+      getStoredContentEncryptionContext: () => ({ mode: 'plain', ctx: null }),
       claimCurrentSessionPublisherAuthorityForStartup: async () => ({ status: 'claimed' }),
       refreshSessionSnapshotFromServerRequired: async () => undefined,
       activateDurableMutationDelivery: async () => undefined,
@@ -734,12 +736,10 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         chatModelId: 'snapshot-native-review', commitModelId: 'snapshot-native-review', bootstrapMode: 'none',
         retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', intentInput: {},
       });
-      // Start acknowledges the created Run, including initialization failures;
-      // its public state, not promise rejection, owns the execution outcome.
-      const started = await pending;
-      boundaryPhase = 'child_started';
-      expect(started).toMatchObject({ runId: expect.any(String) });
       if (kind === 'voice-child-owner' || renewable) {
+        const started = await pending;
+        boundaryPhase = 'child_started';
+        expect(started).toMatchObject({ runId: expect.any(String) });
         expect(bridge.getPublic(started.runId)).toMatchObject({ intent: 'voice_agent', status: 'running' });
         const opened: unknown[] = readFileSync(join(workingDirectory, 'native-opens.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
         expect(opened).toMatchObject([{ agentId: 'parent', modelId: 'snapshot-native-review' }]);
@@ -761,9 +761,12 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
             .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
         }
       } else {
-        expect(bridge.getPublic(started.runId)).toMatchObject({
-          intent: 'voice_agent', status: 'failed', error: { code: 'agent_isolation_unavailable' },
-        });
+        const refusal = { code: 'agent_isolation_unavailable' };
+        await expect(pending).rejects.toMatchObject(refusal);
+        boundaryPhase = 'child_start_refused';
+        expect(bridge.listPublic()).toMatchObject([{
+          runId: expect.any(String), intent: 'voice_agent', status: 'failed', error: refusal,
+        }]);
         expect(existsSync(join(workingDirectory, 'native-opens.jsonl'))).toBe(false);
       }
       expect(machineReads).toBe(1);

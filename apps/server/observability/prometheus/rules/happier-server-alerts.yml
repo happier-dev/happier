@@ -35,7 +35,7 @@ groups:
           severity: warning
         annotations:
           summary: Happier runtime event loop lag is elevated
-          description: Maximum observed event loop lag stayed above 250ms for at least 5 minutes.
+          description: The longest event loop block of each minute stayed above 250ms for at least 5 minutes.
 
       - alert: HappierDatabaseDatasourceP95Latency
         expr: |

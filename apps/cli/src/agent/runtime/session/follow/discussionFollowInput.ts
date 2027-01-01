@@ -10,7 +10,7 @@ import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendi
 import { hasDirectDiscussionAnswerObligation, resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { renderSessionInputContextPromptV1, type DiscussionPromptAuthorV1,
   type DiscussionPromptContextEntryV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import { normalizeDiscussionForwardedGuestDisplayNameV1, readDiscussionForwardedGuestFromMessageV1, readDiscussionMessageExpressionV1, readDiscussionMessagePartsV1, type DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { formatExpressionFallbackV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
 import { formatDiscussionTriageEntry } from '@/discussions/formatDiscussionTriageEntry';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
@@ -76,6 +76,12 @@ function readDiscussionPromptText(content: DiscussionMessageContentV1,
   }).join('');
 }
 
+export type ScopedDiscussionReceiver = Readonly<{
+  accountId: string;
+  discussionAction: ReturnType<typeof createDiscussionActionDeps>['discussionAction'];
+  send: (params: Parameters<typeof sendSessionMessage>[0]) => Promise<Awaited<ReturnType<typeof sendSessionMessage>> | null>;
+}>;
+
 /** The existing Follow observation becomes one original input through the incumbent Pending owner. */
 export function createDiscussionFollowInputIntake(input: Readonly<{
   session: Pick<ApiSessionClient, 'sessionId' | 'getServerBinding' | 'getServerFeaturesSnapshot'
@@ -83,9 +89,12 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
   credentials: StoredCredentials;
   /** Existing local daemon launch boundary, after accepted original Pending custody. */
   spawnSession?: Parameters<typeof sendSessionMessage>[0]['spawnSession'];
+  /** For a Session that came here without its person's sign-in: its one Discussion, and the way into that Session. `credentials` then only carry its signed calls. */
+  scoped?: ScopedDiscussionReceiver;
 }>) {
   const binding = input.session.getServerBinding();
-  const discussionAction = createDiscussionActionDeps({ credentials: input.credentials, serverId: binding.serverId,
+  const send = input.scoped?.send ?? sendSessionMessage;
+  const discussionAction = input.scoped?.discussionAction ?? createDiscussionActionDeps({ credentials: input.credentials, serverId: binding.serverId,
     serverHttpBaseUrl: binding.serverUrl, resolveServerFeaturesSnapshot: () => input.session.getServerFeaturesSnapshot() }).discussionAction!;
   const artifacts = createCredentialedAccountArtifactStore(input.credentials);
   return async ({ observation, signal }: Readonly<{ observation: SessionFollowDiscussionPendingObservationV1; signal: AbortSignal }>): Promise<boolean> => {
@@ -94,7 +103,11 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
     if (!serverIdentityId) return false;
     return input.session.runSessionFollowSourceRequest({ credentials: input.credentials, request: async () => {
       const { addressing } = observation;
-      const read = { serverId: binding.serverId, addressing, discussionAction, signal };
+      let requiresEncryptedTarget = false;
+      const read = { serverId: binding.serverId, addressing, signal,
+        discussionAction: (request: Parameters<typeof discussionAction>[0]) => discussionAction({ ...request,
+          onReadEncryptionMode: mode => { if (mode === 'e2ee') requiresEncryptedTarget = true; },
+        }) };
       const question = await readDiscussionInputQuestion(read);
       if (!question?.content || !question.addressingV1?.participantSessionIds.includes(addressing.participantSessionId)) return false;
       // Workflow attribution names an execution, not a causal Session original.
@@ -120,7 +133,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
       // identity or blocks delivery; authority remains with the existing input owner.
       const peerSessionIds = [...participantSessionIds].filter(sessionId => sessionId !== input.session.sessionId
         && sessionId !== producer?.sessionId);
-      if (peerSessionIds.length) {
+      if (peerSessionIds.length && !input.scoped) {
         try {
           const [snapshots, currentness] = await Promise.all([
             fetchSessionSnapshotsBatch({ token: input.credentials.token, serverUrl: binding.serverUrl,
@@ -151,19 +164,19 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         // This Session's Agent asked. The published answer waits for its next Turn and never starts one, so two Agents cannot keep answering each other.
         const admission = buildTrustedHostSessionInputAdmissionV1('agent');
         const machineAdmissionTransport = input.session.getMachineAdmissionTransport();
-        const result = await sendSessionMessage({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
+        const result = await send({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
           localId, wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
           message: readDiscussionPromptText(question.content, promptParticipant),
-          informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
+          requiresEncryptedTarget, informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
           inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
             discussionAddressing: addressing, replyIntent: { mode: reply.mode }, returnedAnswer: {
               requestSessionId: producer.sessionId, requestLocalId: replyReturn.requestLocalId, outcome: replyReturn.outcome,
               delivery: 'next_turn', senderSessionId: producer.sessionId } }) },
           executionAuthority: 'account_automation', unattendedStart: true,
           ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
-        return result.ok && !result.suppressed;
+        return result?.ok === true && !result.suppressed;
       }
-      const viewerAccountId = readAccountIdFromToken(input.credentials.token);
+      const viewerAccountId = input.scoped?.accountId ?? readAccountIdFromToken(input.credentials.token);
       const accountLabels = new Map<string, string>();
       for (const message of messages) {
         const actor = message.accountActor;
@@ -177,13 +190,14 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         if (!root.content) return false;
         const text = readDiscussionPromptText(root.content, promptParticipant);
         const author = root.producerV1;
-        if (author && author.kind !== 'agent') {
-          // Workflow output or a public link guest is neither a signed-in person nor a Session.
-          // Keep its admitted producer facts in the existing metadata arm.
+        const guest = readDiscussionForwardedGuestFromMessageV1(root);
+        if (guest || (author && author.kind !== 'agent')) {
+          // Keep the posting Account and the outside speaker separate in the admitted context.
           discussionContext.push({ kind: 'host_reference_metadata', text: JSON.stringify({
-            messageRef: root.messageRef, authorAccountId: root.authorAccountId, producerV1: author,
-            // The name a guest typed on the link; it proves nothing about who they are.
-            ...('publicReview' in root.content && root.content.publicReview ? { guestName: root.content.publicReview.name } : {}), text,
+            messageRef: root.messageRef, authorAccountId: root.authorAccountId, ...(author ? { producerV1: author } : {}),
+            ...('publicReview' in root.content && root.content.publicReview ? { guestName: root.content.publicReview.name } : {}),
+            ...(guest ? { forwardedGuest: { ...guest, name: normalizeDiscussionForwardedGuestDisplayNameV1(guest.name), unverified: true } } : {}),
+            text,
           }) });
         } else {
           const displayName = !author && root.accountActor
@@ -282,7 +296,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         ...(producer ? { sessionId: producer.sessionId } : {}),
         ...(displayName ? { displayName } : {}),
       };
-      if (producer) {
+      if (producer && !input.scoped) {
         const producerSessionId = producer.sessionId;
         const roster = DiscussionParticipantsListResponseV1Schema.safeParse(await discussionAction({
           actionId: 'discussion.participants.list', input: { discussionId: addressing.discussionId },
@@ -321,13 +335,21 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         transformedUserText: readDiscussionPromptText(question.content!, promptParticipant),
         ...(discussionContext.length ? { discussionContext } : {}),
       });
-      let actionRequestAttributionV1 = materializeActionRequestAttributionV1({
+      let actionRequestAttributionV1: ReturnType<typeof materializeActionRequestAttributionV1> | undefined = materializeActionRequestAttributionV1({
         requestRef: localId, requester: { serverId: serverIdentityId, accountId: question.authorAccountId },
         persona: { serverId: serverIdentityId, sessionId: input.session.sessionId },
         origin: { kind: 'discussion', discussion: { serverId: serverIdentityId, discussionId: addressing.discussionId }, messageId: question.id },
       });
       let admission = buildTrustedHostSessionInputAdmissionV1('agent');
-      if (producer) {
+      if (producer && input.scoped) {
+        const { sourceSession } = producer;
+        if (!sourceSession?.sourceInputId) return false;
+        // The Home proves which Agent asked and notes when another person set it off. What that Agent may do is kept where
+        // this person is signed in, so here its question names nobody as the one who asked, and only reads.
+        actionRequestAttributionV1 = undefined;
+        admission = buildCausalSessionInputAdmissionV1({ ...sourceSession,
+          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } });
+      } else if (producer) {
         const sourceSession = producer.sourceSession;
         if (!sourceSession?.sourceInputId) return false;
         const serverFeaturesSnapshot = input.session.getServerFeaturesSnapshot();
@@ -357,7 +379,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           if (!transport) return false;
           const target = await resolveSessionTransportContext({ reason: 'follow-source-hydration', credentials: input.credentials, idOrPrefix: input.session.sessionId,
             signal, ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) });
-          if (!target.ok) return false;
+          if (!target.ok || (requiresEncryptedTarget && target.mode === 'plain')) return false;
           const targetMachineId = resolveSessionInputTargetMachineId({ rawSession: target.rawSession,
             decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession: target.rawSession,
               accountEncryptionMode: target.accountEncryptionCurrentness.mode }) });
@@ -394,16 +416,16 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
             starterDepth: source.rawSession.workDepth, turnDepth: turnFacts.workDepth }) });
       }
       const machineAdmissionTransport = input.session.getMachineAdmissionTransport();
-      const result = await sendSessionMessage({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
+      const result = await send({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
         localId, wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
         message: renderQuestionText(),
         messageMeta: messageMeta(),
         inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
-          discussionAddressing: addressing, actionRequestAttributionV1, replyIntent: { mode: reply.mode } }) },
-        executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
+          discussionAddressing: addressing, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}), replyIntent: { mode: reply.mode } }) },
+        requiresEncryptedTarget, executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
         ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
         ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
-      return result.ok && !result.suppressed;
+      return result?.ok === true && !result.suppressed;
     } });
   };
 }

@@ -86,6 +86,8 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createCliActionDeps, type MachineActionDirectTargetTransport } from './createCliActionDeps';
+import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { requestActionRun } from '@/daemon/workflows/daemonRuntime';
 import { createCliActionInventoryDeps } from './cliActionDeps/createCliActionInventoryDeps';
 import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 
@@ -518,6 +520,45 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
   afterEach(async () => {
     await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
   });
+
+  it.each([
+    { name: 'get', actionId: 'execution.run.get', method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+      input: { includeStructured: true } },
+    { name: 'get with output', actionId: 'execution.run.get', method: SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+      input: { includeStructured: true, waitForOutput: { kind: 'review_walkthrough', comparisonId: 'comparison-1' } } },
+    { name: 'wait', actionId: 'execution.run.wait', method: SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, input: {} },
+    { name: 'stop', actionId: 'execution.run.stop', method: SESSION_RPC_METHODS.EXECUTION_RUN_STOP, input: {} },
+  ] as const)('uses the production Workflow executor to $name a Session helper', async ({ name, actionId, input, method }) => {
+    serveSessionRecord({ id: 'session-1', active: true, machineId: 'machine-1' });
+    const helper = { ...sessionRun, runId: 'helper-1' };
+    const output = {
+      run: { ...helper, status: 'succeeded', finishedAtMs: 2 },
+      latestToolResult: { value: 'helper-result' },
+    };
+    const responses = {
+      get: { run: helper },
+      'get with output': output,
+      wait: { ok: true, status: 'succeeded', result: output },
+      stop: { ok: true },
+    };
+    callSessionRpc.mockResolvedValueOnce(responses[name]);
+    const computer = { machineId: 'machine-1', machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: vi.fn() } };
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: { token: ownerToken, encryption: null },
+      serverId: 'home-1', serverApiUrl: 'http://home.test',
+      ...computer,
+      pluginActionExecutionOwner: 'current_process',
+      sessionActionRpcTransport: callSessionRpc,
+    });
+
+    await expect(requestActionRun(executor, computer, actionId, {
+      runId: helper.runId, ...input,
+    }, undefined, 'session-1')).resolves.toEqual(responses[name]);
+    expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-1', method: `session-1:${method}`,
+    }));
+  });
+
   it('dispatches the selected connected Claude profile despite signed-out native inventory', async () => {
     const credentials = { token: 'requesting-account', encryption: null };
     const serviceId = 'happier.agent.claude/claude-subscription';
@@ -673,6 +714,20 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     expect(callSessionRpc.mock.calls.filter(([call]) => call.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION))).toHaveLength(asks);
     expect(result).toMatchObject({ ok: asks === 1 });
     if (launch === 'error') expect(result).toMatchObject({ message: expect.stringContaining('launch refused') });
+  });
+
+  it('reports the Session computer when a local Run start targets another computer', async () => {
+    serveSessionRecord({ id: 'session-1', active: true, machineId: 'session-computer' });
+    const invoke = vi.fn();
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      machineActionDirectTargetTransport: { machineId: 'another-computer', invoke },
+    });
+    const result = await deps.executionRunStart('session-1', { instructions: 'Inspect' }, { workDepth: 1 });
+    expect(result).toMatchObject({ ok: false, code: 'target_not_local',
+      details: { phase: 'target_session_locality', executionRunStart: { runCreation: 'noRunCreated' } } });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(callSessionRpc).not.toHaveBeenCalled();
   });
 
   it('carries admitted depth and write ceiling in the exact-daemon private context, not Run input', async () => {

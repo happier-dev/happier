@@ -33,6 +33,14 @@ export type FilesystemEffectFailure = Readonly<{
   details: FilesystemEffectFailureDetailsV1;
 }>;
 
+export function requesterCheckoutUnavailable(error = 'Requester-bound filesystem IO is unavailable on this Machine'): FilesystemEffectFailure {
+  return {
+    errorCode: 'filesystem_identity_custody_unavailable',
+    error,
+    details: { reason: 'requester_identity_unavailable' },
+  };
+}
+
 export type FilesystemEffectRequester = Readonly<{
   identity: HostRequesterExecutionIdentity;
   /** Demand-only projection of the host's Workspace execution policy. */
@@ -108,6 +116,8 @@ export type FilesystemEffectAdmission = Readonly<{
   executeRpc?(method: string, input: unknown, context: RpcHandlerContext | undefined,
     ownerEffect: () => Promise<unknown>, projectFailure: (failure: FilesystemEffectFailure) => unknown,
     source?: WorkspaceSource): Promise<unknown>;
+  /** Authorize local checkout IO for this requester, or return the owner’s typed refusal. */
+  admitRequesterCheckout(context: RpcActionExecutorContext, ownSessionRunsAsMember?: true): Promise<FilesystemEffectFailure | null>;
   /** The workspace source of this admitted request: this Machine's disk or the Session's target. */
   selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true,
     admittedWorkspace?: Readonly<{ sessionId: string; workspace: RetainedSessionWorkspace }>): Promise<WorkspaceSource>;
@@ -144,10 +154,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
   restoreManagedWorkspaceTarget?: (workspace: NonNullable<WorkspaceSourcePlacement['workspace']>,
     context: FilesystemEffectSessionContext | undefined) => Promise<WorkspaceSource | null>;
 }> = {}): FilesystemEffectAdmission {
-  const unavailable = {
-    errorCode: 'filesystem_identity_custody_unavailable' as const,
-    error: 'Requester-bound filesystem IO is unavailable on this Machine',
-  };
+  const unavailable = requesterCheckoutUnavailable();
   const refuse = (
     reason: Exclude<FilesystemEffectFailureDetailsV1['reason'], 'upload_size_limit'>,
     branch?: Readonly<{ branch: 'context' | 'identity' | 'placement' | 'native'; [fact: string]: string | boolean }>,
@@ -263,6 +270,16 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),
     resolveRpcRequester: rpcContext => resolveRequester({ rpcContext }),
     resolveActionRequester: actionContext => resolveRequester({ actionContext }),
+    admitRequesterCheckout: async (actionContext, ownSessionRunsAsMember) => {
+      const requester = await resolveRequester({ actionContext });
+      try {
+        // A Session already placed under a member identity keeps that boundary.
+        return !ownSessionRunsAsMember && requester.canExecuteWorkspaceOnDaemon === true
+          ? null : refuse('requester_identity_unavailable');
+      } finally {
+        await closeFilesystemEffectAfterResult(requester.dispose, actionContext.actionRequestId);
+      }
+    },
     resolveActionEffectPlacement: async (actionContext, requesterExecution): Promise<FilesystemEffectPlacement> => {
       const requester = await resolveRequester({ actionContext, requesterExecution });
       let retained = false;

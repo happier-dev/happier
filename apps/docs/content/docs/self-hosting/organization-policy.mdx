@@ -161,7 +161,9 @@ Version 2 adds `sessionDefaults`, with a `values` object and a boolean `locked`.
 }
 ```
 
-For each supplied Session choice, the priority from highest to lowest is a locked organization policy value, a person's explicit choice, a Group default, a Team default, a Home default, then an unlocked organization policy value. If applicable Groups disagree, their value is skipped and the Team default is considered. Team and Group defaults do not lock controls or replace Account preferences. A policy lock applies only to the choices present in `values`.
+For each supplied Session choice, the priority from highest to lowest is a locked organization policy value, a person's explicit choice, a Group default, a Team default, a Home default, then an unlocked organization policy value. If applicable Groups disagree, their value is skipped and the Team default is considered. Team and Group defaults for these choices do not lock controls or replace Account preferences. A policy lock applies only to the choices present in `values`.
+
+In 0.3 development, `values.settings` can also hold the settings for [how agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development). For example, `"settings": { "coordinationBigWork": "show_plan_first" }` shows a plan before big work starts. A Team can fix these settings for its members. A locked policy value comes before the Team's. An unlocked policy value counts only when nobody closer has chosen.
 
 An explicit permission choice in a draft, profile, or Account takes precedence over unlocked managed defaults. An implicit default remains eligible for Team and Group defaults that arrive after the new-Session screen opens. This machine file still applies only to desktop and CLI/daemon processes that load it.
 

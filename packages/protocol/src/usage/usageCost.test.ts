@@ -3,7 +3,7 @@ import * as usageMoney from './usageMoney.js';
 import { expect, it, vi } from 'vitest';
 import { admitUsageAnalyticsServerPrices, projectUsageAnalyticsSummary, projectUsagePageCost, repriceUsageAnalyticsResponse, repriceUsageAnalyticsResponseSteps, repriceUsageObservationCost, resolveUsageCostFacts, resolveUsageCostBasis, resolveEffectiveUsageCostUsd } from './usageCost.js';
 import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
-import { projectUsageCostBucket, serializeUsageCostBasis } from './usageCostFacts.js';
+import { projectUsageCostBucket, readUsageCostTotalBound, serializeUsageCostBasis } from './usageCostFacts.js';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageObservationCostSchema, type UsageAnalyticsQueryResponse, type UsageObservationCost } from './usageAnalyticsContracts.js';
 import { addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, createEmptyUsageCost, createEmptyUsageTokens, resolveUsageContributionCosts } from './usageAggregation.js';
 import { projectUsageAgentAccountingCalendar } from './usageAgentCalendar.js';
@@ -276,6 +276,40 @@ it('never turns unpriced usage into a free request through a no_tokens fact', ()
     expect(resolveEffectiveUsageCostUsd(aggregateUsageCostPartitions([
       aggregateUsageContributionCosts([], mode), empty.totals.cost], mode), mode)).toBe(0);
   }
+});
+
+it('does not turn token-bearing unpriced rows into zero beside a no_tokens row', () => {
+  const measured = { input: 1_240, output: 210, reasoning: null, cacheRead: 0, cacheWrite: 0, total: 1_450 };
+  const empty = { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
+  const unpriced = { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD', costSource: 'none' as const };
+  const noTokens = { reportedUsd: 0, estimatedUsd: 0, invoiceUsd: null, apiEquivalentUsd: 0, pricingSource: 'no_tokens',
+    currency: 'USD', costSource: 'provider_reported_api_equivalent' as const };
+  const row = (id: string, modelId: string | null, tokens: typeof measured | typeof empty, cost: typeof unpriced | typeof noTokens) => ({
+    id, observedAtMs: 1, eventCount: 1, sessionId: null, turnId: null, agentId: 'claude', modelId,
+    machineId: null, projectKey: null, workspaceId: null, source: 'claude-assistant-usage', tokens, tokenCategories: tokens, cost,
+  });
+  const contributions = [row('turn', 'sonnet', measured, unpriced), row('api-total', null, empty, noTokens)];
+  const response: UsageAnalyticsQueryResponse = { v: 1,
+    totals: { eventCount: 1, tokens: measured, cost: noTokens }, contributions };
+
+  const projection = projectUsagePageCost(response, 'auto');
+  expect(projection.amountUsd).toBeNull();
+  expect(projection.unavailableReason).toBe('unpriced');
+  expect(projectUsageCostBucket(aggregateUsageContributionCosts(contributions, 'auto'), 'auto'))
+    .toMatchObject({ amountUsd: null, unavailableReason: 'unpriced' });
+});
+
+it('keeps a zero compact presentation unavailable when its selected basis is unpriced', () => {
+  const tokens = { input: 1_240, output: 210, reasoning: null, cacheRead: 0, cacheWrite: 0, total: 1_450 };
+  const response: UsageAnalyticsQueryResponse = { v: 1,
+    totals: { eventCount: 1, tokens, cost: { reportedUsd: 0, estimatedUsd: 0, invoiceUsd: null,
+      currency: 'USD', costSource: 'provider_reported_api_equivalent', effectiveUsd: 0,
+      selectedBasis: { mode: 'auto', missing: 'unpriced', value: { kind: 'api_equivalent', currency: 'USD',
+        source: 'provider_reported_api_equivalent', partial: true } } } },
+    costPresentation: { mode: 'auto', effectiveUsd: 0, currency: 'USD', source: 'provider_reported_api_equivalent' },
+    coverage: { status: 'partial', reasons: ['unpriced_tokens'], missingDimensions: [], range: { complete: true }, ranked: [], sources: [] } };
+  expect(projectUsagePageCost(response, 'auto')).toMatchObject({ amountUsd: null, unavailableReason: 'unpriced' });
+  expect(readUsageCostTotalBound(response, 'auto')).toBe('at_least');
 });
 
 it('suspends pricing only when its host checkpoint is due', () => {

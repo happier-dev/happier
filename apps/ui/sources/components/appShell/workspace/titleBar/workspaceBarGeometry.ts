@@ -8,18 +8,20 @@ export type WorkspaceBarFrame = Readonly<{ x: number; width: number }>;
 
 export const WORKSPACE_BAR_CONTROL_GAP_PX = 12;
 
-/** Clip a measured pane to the title strip's actual interactive control reservations. */
+/**
+ * A measured pane's span in the strip, clear of the strip's leading controls. Where the strip's trailing controls begin
+ * is the layer's own end (`endPx`), which the browser lays out: a pane that starts past it has no tabs in the strip.
+ */
 export function resolveWorkspaceBarSegmentFrame(input: Readonly<{
     frame: WorkspaceBarFrame;
     originX: number;
     leadingEndPx: number;
-    trailingStartPx?: number;
+    endPx?: number;
 }>): Readonly<{ paneLeft: number; left: number; width: number }> | null {
     const paneLeft = input.frame.x - input.originX;
     const left = Math.max(paneLeft, input.leadingEndPx);
-    const right = Math.min(paneLeft + input.frame.width, input.trailingStartPx ?? Infinity);
-    const width = right - left;
-    return width > 0 ? { paneLeft, left, width } : null;
+    const width = paneLeft + input.frame.width - left;
+    return width > 0 && left < (input.endPx ?? Infinity) ? { paneLeft, left, width } : null;
 }
 
 /**

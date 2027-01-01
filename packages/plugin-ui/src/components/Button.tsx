@@ -22,6 +22,7 @@ import {
 import { HappierFieldBoxChevron } from '../presentation/form/FieldBox.js';
 import { HappierSpinner, iconMatchedSpinnerSize } from '../presentation/feedback/Spinner.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../environment/interactiveTarget.js';
 import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_ICON_BUTTON_WELL_SIZE, resolveHappierIconButtonChrome } from '../presentation/interaction/iconButtonChrome.js';
 import { useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
 import { PluginUiLeadingGlyphInkContext } from './Icon.js';
@@ -311,14 +312,15 @@ export function useButtonFace(variant: ButtonVariant, requestedSize: ButtonSize,
           <View {...{ dataSet: iconSurface.dataSet }} style={iconSurface.style}><PluginUiLeadingGlyphInkContext.Provider value={foreground}>{content.icon}</PluginUiLeadingGlyphInkContext.Provider></View>
         </View>
       )}
-      <View style={spinnerOver ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
+      {/* An icon alone is the whole content: an empty label would keep its gap and push the icon off the middle. */}
+      {content.children === undefined && content.icon !== undefined ? null : <View style={spinnerOver ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
         {typeof content.children === 'string' || content.children === undefined ? (
           // One label for every labelled button, the host's inline actions included: the lab's `.btn`, whatever its size.
           <HappierText {...{ dataSet: labelSurface.dataSet }} variant="body" emphasis="semiBold" {...(content.singleLine === true ? { numberOfLines: 1 } : {})} style={[{ color: labelColor, textAlign: 'center' }, labelSurface.style]}>
             {content.children}
           </HappierText>
         ) : content.children}
-      </View>
+      </View>}
       {content.opensChoice === undefined ? null : <View style={spinnerOver ? BUSY_HIDDEN_STYLE : undefined}>
         <HappierFieldBoxChevron open={content.opensChoice.open} color={theme.colors.secondaryText} size={12} />
       </View>}
@@ -365,6 +367,14 @@ export function usePluginIconButtonColors() {
   const control = paintColor(theme.colors.control);
   return { background: control, border: theme.colors.border, hover: control, pressed: control, selected: control, focus: theme.colors.focus };
 }
+
+/** At a phone's foot an icon's press frame is as tall as the buttons beside it; the square drawn inside keeps its size. */
+export function usePhoneFootIconFrameStyle(): HappierPortableStyle | undefined {
+  return useContext(PluginUiPhoneSheetActionContext) ? PHONE_FOOT_ICON_FRAME_STYLE : undefined;
+}
+const PHONE_FOOT_ICON_FRAME_STYLE: HappierPortableStyle = {
+  width: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE, height: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
+};
 
 /** The public icon-only adapter over the same press/pending owner as core. */
 export function IconButton(props: IconButtonProps): ReactElement {
@@ -415,6 +425,7 @@ function IconButtonLocal({
   const well = appearance === 'well';
   const titleControl = useContext(HappierTitleRowControlContext);
   const size = titleControl?.sizePx ?? (well ? HAPPIER_ICON_BUTTON_WELL_SIZE : HAPPIER_ICON_BUTTON_SIZE);
+  const frameStyle = usePhoneFootIconFrameStyle() ?? { width: size, height: size };
   const colors = usePluginIconButtonColors();
   const chrome = (state: HappierPressableStyleState) => resolveHappierIconButtonChrome({
     size, variant: well ? 'well' : 'plain', selected: state.selected, hovered: state.hovered,
@@ -430,7 +441,7 @@ function IconButtonLocal({
       testID={testID}
       onPress={onPress}
       controlRef={focusBinding}
-      style={(state) => ({ ...chrome(state).frame, width: size, height: size })}
+      style={(state) => ({ ...chrome(state).frame, ...frameStyle })}
     >
       {/* The frame is the drawn square's box; a finger's hit area reaches past it (HappierPressable). */}
       {(state) => {

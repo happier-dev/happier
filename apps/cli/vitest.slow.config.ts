@@ -12,11 +12,10 @@ const testEnv = dotenv.config({
   path: '.env.integration-test',
 }).parsed ?? {};
 
-const installedCli = Boolean(process.env.HAPPIER_CLI_TEST_INSTALLED_PACKAGE_ROOT);
 const daemonTestServerUrl = process.env.HAPPIER_DAEMON_TEST_SERVER_URL?.trim();
 
 export default defineConfig({
-  plugins: installedCli ? [workspacePackageSourcesPlugin] : [],
+  plugins: [workspacePackageSourcesPlugin],
   test: {
     ...resolveVitestWorkers(),
     globals: false,
@@ -27,7 +26,7 @@ export default defineConfig({
     sequence: { setupFiles: 'list' },
     include: ['src/**/*.slow.test.ts'],
     exclude: [...configDefaults.exclude, '**/._*', ...resolveVitestFeatureTestExcludeGlobs({ ...process.env, ...testEnv })],
-    globalSetup: ['./src/test-setup.slow.ts'],
+    globalSetup: ['./src/test-setup.unit.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
@@ -51,8 +50,6 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      '@': resolve('./src'),
-    },
+    alias: [{ find: '@', replacement: resolve('./src') }],
   },
 });

@@ -37,6 +37,27 @@ const { findBuiltInStructuredMessageEntry } = await import('./descriptorRegistry
 const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
 
 describe('Structured transcript Find', () => {
+    it('reopens an offered plan as the shared card without decisions for a reader', async () => {
+        const message: Message = {
+            kind: 'agent-text', id: 'offer-row', localId: 'offer-1', createdAt: 1,
+            text: 'Readable Markdown for older Apps',
+            meta: { happier: { kind: 'session_plan_offer.v1', payload: {
+                offerId: 'offer-1', mode: 'wait', held: false, status: 'waiting',
+                plan: { summary: 'Improve keyboard navigation', sections: [], tasks: [{ id: 'escape', title: 'Handle Escape' }] },
+            } } },
+        };
+        const element = renderStructuredMessage({ message, sessionId: 's1',
+            interaction: { canSendMessages: false, canApprovePermissions: false }, onJumpToAnchor: undefined });
+        expect(element).not.toBeNull();
+        const screen = await renderScreen(element!);
+        expect(screen.findByTestId('plan-card')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Handle Escape');
+        for (const action of ['start', 'edit', 'save', 'decline']) {
+            expect(screen.findByTestId(`plan-card-${action}`)).toBeNull();
+        }
+        expect(projectStructuredMessageFindText(message)?.map(block => block.text)).toContain('Handle Escape');
+    });
+
     it.each(['user', 'assistant'] as const)('keeps canonical realtime %s text and Voice markers without an unavailable card', role => {
         const text = 'User said:\nHULLO PLEASE keep API and iOS';
         const normalized = normalizeRawMessage('voice-turn', null, 100, buildRealtimeConversationRawRecord({
@@ -45,7 +66,7 @@ describe('Structured transcript Find', () => {
         if (!normalized) throw new Error('Canonical Voice record must normalize');
         const message = reducer(createReducer(), [normalized]).messages[0]!;
         if (message.kind !== 'user-text' && message.kind !== 'agent-text') throw new Error('Voice turn must remain text');
-        expect.soft(resolveTranscriptMessageDisplayText(message)).toMatchObject({ text, isVoiceAgentTurn: true });
+        expect.soft(resolveTranscriptMessageDisplayText(message, { ownerAccountId: undefined })).toMatchObject({ text, isVoiceAgentTurn: true });
         expect.soft(projectStructuredMessageFindText(message)).toBeNull();
         expect.soft(renderStructuredMessage({ message, sessionId: 's1', interaction: { canSendMessages: false, canApprovePermissions: false }, onJumpToAnchor: undefined })).toBeNull();
     });

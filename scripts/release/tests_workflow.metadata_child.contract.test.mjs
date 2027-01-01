@@ -268,12 +268,12 @@ test('a failed shared build stops dist consumers while keeping source checks ind
   }
   assert.equal(spawnSync('bash', ['-c', failure.run]).status, 1);
   assert.ok(jobs.gate.needs.includes('gate-prepare'));
-  for (const id of ['gate-source-policy', 'process-identity-windows', 'session-holder-windows']) {
+  for (const id of ['gate-source-policy', 'process-identity-windows', 'session-holder-windows', 'release-contracts']) {
     assert.ok(!jobs[id].needs?.includes('gate-prepare'), id);
   }
   for (const id of ['gate-compiler', 'gate-build-artifacts', 'gate-ui-smoke', 'journey-select',
     'voice-visual-mit-only', 'pre-release-packaged-cli', 'native-runtime-policy',
-    'installers-smoke-windows', 'self-host-schtasks-e2e', 'server-db-contract', 'e2e-core', 'release-contracts']) {
+    'installers-smoke-windows', 'self-host-schtasks-e2e', 'server-db-contract', 'e2e-core']) {
     const job = jobs[id];
     assert.ok(job.needs?.includes('gate-prepare'), id);
     if (!job.if?.includes('cancelled()')) continue;

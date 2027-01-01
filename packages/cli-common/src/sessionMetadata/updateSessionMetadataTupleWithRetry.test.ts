@@ -946,6 +946,41 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(writes).toBe(1);
   });
 
+  it.each([undefined, 'action_requester_scope_changed'])(
+    'projects retained plaintext only after the predecessor parameters refusal (%s)',
+    async (code) => {
+      const source = ownerSnapshot();
+      const initial = { ...source, rawOwnerMetadata: { ...source.value.ownerMetadata, futureOwner: true } };
+      const refusal = new Error('HTTP 400', { cause: {
+        status: 400,
+        body: { error: 'Invalid parameters', futureRefusalDetail: true, ...(code ? { code } : {}) },
+      } });
+      const patches: SessionMetadataTuplePatchV1[] = [];
+      const result = updateSessionMetadataTupleWithRetry({
+        initialSnapshot: initial,
+        mutation: { kind: 'metadata', update: metadata => ({ ...metadata, summary: { text: 'after', updatedAt: 2 } }) },
+        crypto: cryptoAdapter(),
+        commit: async patch => {
+          patches.push(patch);
+          if (patches.length === 1) throw refusal;
+          return { result: 'success', metadataVersion: 3, agentStateVersion: 4 };
+        },
+      });
+
+      if (code) {
+        await expect(result).rejects.toBe(refusal);
+        expect(patches).toHaveLength(1);
+      } else {
+        await expect(result).resolves.toMatchObject({ metadataVersion: 3, value: {
+          metadata: { summary: { text: 'after', updatedAt: 2 } },
+        } });
+        expect(patches).toHaveLength(2);
+        expect(patches[1]).not.toHaveProperty('ownerMetadata.v.futureOwner');
+      }
+      expect(patches[0]).toHaveProperty('ownerMetadata.v.futureOwner', true);
+    },
+  );
+
   it('does not promote synthesized compatibility defaults into unchanged owner metadata', async () => {
     const strictInitial = ownerSnapshot();
     if (strictInitial.mode !== 'owner') throw new Error('expected owner');
@@ -2035,4 +2070,27 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(commit).toHaveBeenCalledOnce();
     expect(refresh).not.toHaveBeenCalled();
   });
+});
+
+it.each(['plain', 'e2ee'] as const)('converts a released Voice Session after its run was cleared (%s)', async mode => {
+  const migrate = updateSessionMetadataTupleWithRetry({
+    initialSnapshot: legacyOwnerSnapshot({
+      metadata: { path: '/repo', voiceAgentRunV1: null },
+      metadataVersion: 1, metadataCiphertext: 'legacy-metadata',
+      agentStateVersion: 1, agentStateCiphertext: 'legacy-agent-state',
+    }),
+    mutation: { kind: 'ownerMigration' },
+    crypto: mode === 'plain' ? cryptoAdapter() : {
+      encryptPayload: displayCryptoAdapter().encryptPayload,
+      encodeOwnerMetadata: displayCryptoAdapter().encodeOwnerMetadata,
+    },
+    commit: async () => ({ result: 'success', metadataVersion: 2, agentStateVersion: 1 }),
+    ownerMigrationCurrentness: mode === 'plain'
+      ? { expectedAccountEncryptionMode: 'plain', expectedAccountContentPublicKeyFingerprint: null }
+      : displayOwnerCurrentness,
+  });
+
+  const { value } = await migrate;
+  expect(value.metadata).toMatchObject({ path: '/repo' });
+  expect(value.metadata).not.toHaveProperty('voiceAgentRunV1');
 });

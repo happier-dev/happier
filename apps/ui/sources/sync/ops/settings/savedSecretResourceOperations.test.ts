@@ -1,3 +1,5 @@
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { EMAIL_CHANNEL_PLUGIN_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID } from '@happier-dev/channels-protocol/v1';
@@ -45,7 +47,7 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encryptSecretStringV1, deriveSettingsSecretsKeyV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
-import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -60,7 +62,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createLegacyAccountEncryptionCurrentnessFixture,
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
     createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { invalidateAccountEncryptionModeCacheForChanges } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -209,23 +211,18 @@ const agentCaller = { surface: 'agent', authority: 'account_automation' } as con
 const agentMutation: typeof runTeamAction = mutation => runTeamAction({ ...mutation, actionContext: { ...agentCaller } });
 
 /** A recovered Account whose device holds the current recovery secret and no predecessor key. */
-async function createRotatedAccountFixture(accountId: string) {
+function createRotatedAccountFixture(accountId: string) {
     const predecessorSecret = new Uint8Array(32).fill(54);
     const secret = new Uint8Array(32).fill(55);
     const locator = tweetnacl.sign.keyPair.fromSeed(predecessorSecret).publicKey;
     const contentRoot = deriveAccountContentRootV2(secret);
-    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
     return {
         predecessorSecret,
         secret,
-        recipient,
         material: { type: 'contentRoot' as const, contentRoot },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
             secret: encodeBase64(secret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url') },
-        currentness: { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: predecessorSecret }), accountScopedWriteV2At: 2,
-            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
-            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) },
     };
 }
 
@@ -303,6 +300,7 @@ function createFreshSavedSecretHome(setup: 'enroll' | 'refuse' | 'overlap' = 'en
                 }
                 return Response.json(AccountPqEnrollmentMutationResponseV1Schema.parse({ status: 'ready', ...facts }));
             }
+            if (request.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${request.operation}`);
             const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
             const candidate: AccountPqEnrollmentV1 = {
                 binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,
@@ -349,6 +347,9 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
     const home = options.home ?? `_fixture_${++accountFixtureSequence}`;
     const accountId = options.accountId ?? 'secret-owner';
     const homeId = `srv_secret_operations_${mode}${home}`;
+    const rotatedHistory = options.rotated ? await createRotatedRecoveryAccountFixture({
+        homeId, accountId, previousSecret: options.rotated.predecessorSecret, currentSecret: options.rotated.secret,
+    }) : undefined;
     const recoverySecret = options.rotated?.secret ?? new Uint8Array(32).fill(24);
     const credentials = options.rotated ? options.rotated.credentials : mode === 'plain'
         ? { token: createAccountTokenForTests(accountId, { currentAccount: true }) }
@@ -457,6 +458,9 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
                 }
                 return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? row : null);
             }
+            if (rotatedHistory && path === ACCOUNT_RECOVERY_HISTORY_PATH_V1 && init?.method === 'POST') {
+                return Response.json(rotatedHistory.historyResponse);
+            }
             if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
                 observeTrustRead?.(path);
                 const response = encryptionReadResponse?.(path, url.search);
@@ -485,7 +489,8 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
             }
             if (path === '/v1/account/encryption/currentness') {
                 if (persistedMode === 'plain') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
-                if (options.rotated) return Response.json({ ...options.rotated.currentness, settingsVersion });
+                if (rotatedHistory) return Response.json({ ...rotatedHistory.currentness, settingsVersion,
+                    recipientEnvelopeReadiness: { status: 'available' }, accountScopedWriteV2At: 2 });
                 const material = resolveAccountScopedCryptoMaterialFromCredentials(serverCredentials);
                 if (!material) throw new Error('Expected genuine E2EE credential material');
                 const fingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint;
@@ -3664,7 +3669,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(account.writes).toEqual([]);
     });
     it('opens a Saved Secret written to the current recipient of a recovered Account', async () => {
-        const rotated = await createRotatedAccountFixture('secret-owner');
+        const rotated = createRotatedAccountFixture('secret-owner');
         const account = await openAccount('e2ee', { rotated });
         const { recipient } = createTeamSecretRecipient();
         const ownerProof = await enrollFixtureRecipient(account.homeId, account.scope.accountId, rotated.secret);
@@ -3886,8 +3891,14 @@ describe('Saved Secret operations through their real Account and Action owners',
         const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
         const confirmDeletion = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
         const options = { scope: account.scope, resourceId, expectedRevision, expectedSettingsVersion: 7, confirmDeletion };
+        let refusedWithdrawals = 0;
         account.setEffect((path, body) => {
             expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']);
+            if (body && typeof body === 'object' && 'brokerWithdrawal' in body) {
+                // The App signs with the key it has. Only the service knows whether that key took the entry over.
+                refusedWithdrawals += 1;
+                return Response.json({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' }, { status: 403 });
+            }
             expect(body).toMatchObject({ resourceId, expectedRevision, removeWithoutBrokerWithdrawal: true });
             expect(body).not.toHaveProperty('brokerWithdrawal');
             account.resources.delete(resourceId);
@@ -3901,13 +3912,17 @@ describe('Saved Secret operations through their real Account and Action owners',
             expect(account.writes).toEqual([]);
             expect(account.resources.has(resourceId)).toBe(true);
             installedPin.mockReturnValue(pinnedConfig);
-            expect(await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision,
-                nextValue: 'replacement-credential', decryptDataKeyEnvelope: async () => key.slice(),
-            })).toMatchObject({ ok: false, failure: { code: 'broker_signer_unavailable' } });
-            expect(account.writes).toEqual([]);
+            if (mode === 'plain') {
+                expect(await updateSavedSecretResource({ scope: account.scope, resourceId, expectedRevision,
+                    nextValue: 'replacement-credential', decryptDataKeyEnvelope: async () => key.slice(),
+                })).toMatchObject({ ok: false, failure: { code: 'broker_signer_unavailable' } });
+                expect(account.writes).toEqual([]);
+            }
             expect(await deleteSavedSecretResource(options)).toMatchObject({ ok: false });
             expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
-            expect(account.writes).toEqual([]);
+            expect(refusedWithdrawals).toBe(mode === 'plain' ? 0 : 1);
+            expect(account.resources.has(resourceId)).toBe(true);
+            account.writes.length = 0;
             installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
             expect(await deleteSavedSecretResource(options)).toEqual({ ok: true });
             expect(confirmDeletion).toHaveBeenLastCalledWith(expect.objectContaining({ brokerWithdrawalUnavailable: true }));
@@ -4693,7 +4708,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         });
         const removed = makeOlder('old-to-remove', 2);
         const retained = makeOlder('old-to-retain', 3);
-        const account = await openAccount('e2ee', { rotated: await createRotatedAccountFixture('secret-owner'),
+        const account = await openAccount('e2ee', { rotated: createRotatedAccountFixture('secret-owner'),
             raw: { secrets: [removed, retained], preferredLanguage: 'fr' } });
         const { deleteUnreadableOlderSecret } = await import('./savedSecretDeletion');
         await deleteUnreadableOlderSecret(account.scope, { secretId: removed.id, name: removed.name, updatedAt: removed.updatedAt });

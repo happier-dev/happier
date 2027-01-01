@@ -1,12 +1,18 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
-import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol';
+import type { TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { TaskAccessGrantSetRequestV1Schema, TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import axios from 'axios';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -19,6 +25,8 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { reloadConfiguration } from '@/configuration';
 import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
@@ -56,6 +64,8 @@ vi.mock('@/daemon/controlHttp', async (importOriginal) => {
 });
 
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+
+import { projectInternalTaskJobsV1 } from '../../../../../../packages/plugins/triage/src/internalTasks/source';
 
 import { createExecutionRunRpcActionExecutor } from './dispatchExecutionRunRpcAction';
 import {
@@ -361,6 +371,546 @@ describe('execution.run.start correlation freedom', () => {
       expect(current()).toEqual(named('waiting'));
     } finally {
       endTurn();
+      await manager.dispose();
+    }
+  });
+
+  it.each([
+    'save retry', 'released replay', 'completed replay', 'definite refusal', 'release failed', 'saved plan', 'lead title',
+    'returned job part', 'shared while working', 'self-returned', 'failed Run', 'initialization failed', 'stopped Run', 'new claimant',
+    'finished long-lived turn', 'interrupted long-lived turn', 'resumed Run', 'resumed after new claimant', 'resumed after return',
+    'resumed after host loss', 'resumed with a different Account after host loss',
+    'resumed with a different Home after host loss', 'resumed after release and restart',
+  ] as const)('settles an Always Delegate Start and its Task: %s', async scenario => {
+    const sessionId = 'session-owner';
+    const wrongAccount = scenario === 'resumed with a different Account after host loss';
+    const wrongHome = scenario === 'resumed with a different Home after host loss';
+    const releasedBeforeRestart = scenario === 'resumed after release and restart';
+    const restarting = scenario === 'resumed after host loss' || wrongAccount || wrongHome || releasedBeforeRestart;
+    const installedAccountId = 'installed-owner';
+    const scope = { serverId: 'home-identity', accountId: restarting ? 'session-requester' : 'owner' };
+    const localHomeProfileId = restarting ? 'local-home-profile' : scope.serverId;
+    const instructions = 'Inspect the change.';
+    type Row = { key: string; value: unknown; version: number };
+    const rows = new Map<string, Row>();
+    let refuseSave = scenario === 'save retry';
+    let refusedReleases = 0;
+    let refusedSaves = 0;
+    const createPort = (rows: Map<string, Row>): AccountJsonKvCollectionPort => ({
+      read: async key => rows.get(key) ?? { value: null, version: -1 },
+      list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        if (refuseSave) {
+          refusedSaves += 1;
+          throw new Error('Account storage unavailable');
+        }
+        if (scenario === 'release failed' && mutations.some(mutation => mutation.key.startsWith('todo.')
+          && (mutation.value as { state?: string })?.state === 'unstarted' && mutation.version > 0)) {
+          refusedReleases += 1;
+          throw Object.assign(new Error('Task release unavailable'), { code: 'task_release_unavailable' });
+        }
+        const errors = mutations.flatMap(mutation => {
+          const previous = rows.get(mutation.key) ?? { key: mutation.key, value: null, version: -1 };
+          return mutation.version !== previous.version ? [previous] : [];
+        });
+        if (errors.length) return { success: false, errors };
+        const results = mutations.map(mutation => {
+          const row = { ...mutation, version: mutation.version + 1 };
+          rows.set(row.key, row);
+          return { key: row.key, version: row.version };
+        });
+        return { success: true, results };
+      },
+    });
+    const port = createPort(rows);
+    const team = { kind: 'team', teamId: 'delegates' } as const;
+    let teamAccess = false;
+    const taskResources = (accountId: string): TaskResourceClientOptionsV1 => {
+      const noKeys = () => { throw new Error('Plain Task has no keys'); };
+      const resource = (row: { key: string; value: unknown; version: number }) => ({
+        taskId: row.key.slice('todo.'.length), ownerAccountId: scope.accountId, version: row.version,
+        content: { t: 'plain', v: row.value }, encryptionMode: 'plain', encryptedDataKey: null,
+        access: accountId === scope.accountId ? 'owner' : 'view',
+      });
+      return {
+        accountId, requireCurrent() {},
+        crypto: { randomBytes: noKeys, openAccount: noKeys, sealAccount: noKeys, openKey: noKeys, open: noKeys, seal: noKeys },
+        request: async ({ method, path, body }) => {
+          if (method === 'POST' && path === '/v1/tasks/batch') return { status: 404, body: { error: 'Not found', method, path } };
+          if (method === 'GET' && path.startsWith('/v1/tasks?')) {
+            return { status: 200, body: { selectionApplied: true, tasks: [] } };
+          }
+          if (method === 'GET' && path === '/v1/tasks') return { status: 200, body: {
+            tasks: [...rows.values()].filter(row => row.key.startsWith('todo.') && row.key !== 'todo.index').map(resource),
+          } };
+          const [, , , owner, id, operation] = path.split('/');
+          const key = `todo.${decodeURIComponent(id ?? '')}`;
+          const row = rows.get(key);
+          if (owner !== scope.accountId || !row || (accountId !== owner && !teamAccess)) {
+            return { status: 404, body: { error: 'task_not_found' } };
+          }
+          if (method === 'GET') return { status: 200, body: resource(row) };
+          if (operation === 'grants') {
+            expect(TaskAccessGrantSetRequestV1Schema.parse(body)).toEqual({ principal: team, accessLevel: 'view' });
+            teamAccess = true;
+            return { status: 200, body: { changed: true } };
+          }
+          const write = TaskResourceMutateRequestV1Schema.parse(body);
+          if (write.expectedVersion !== row.version) return { status: 409, body: { error: 'task_version_conflict' } };
+          expect(write.content.t).toBe('plain');
+          if (write.content.t !== 'plain') throw new Error('Expected plain Task');
+          const updated = { key, version: row.version + 1, value: write.content.v };
+          rows.set(key, updated);
+          return { status: 200, body: resource(updated) };
+        },
+      };
+    };
+    const sharedResources = scenario === 'shared while working' ? taskResources(scope.accountId) : undefined;
+    const listTasks = () => executeInternalTaskAction({ actionId: 'tasks.internal.list', input: {}, scope, port,
+      requireCurrent() {}, createId: () => 'unused' });
+    const providerInputs: { tasks: Awaited<ReturnType<typeof listTasks>>; prompt: string }[] = [];
+    const report = 'The change is ready for acceptance.';
+    const details = 'The comparison found no missing entries.';
+    const fullAnswer = [report, '**Finding**', details].join('\n\n');
+    const evidence = { kind: 'screenshot', artifactId: 'acceptance-screenshot', bodyVersion: 4 };
+    const turn = Promise.withResolvers<void>();
+    const followup = Promise.withResolvers<void>();
+    const longLived = scenario === 'finished long-lived turn' || scenario === 'interrupted long-lived turn';
+    const resumeAfterFailure = scenario === 'resumed Run' || scenario === 'resumed after new claimant' || releasedBeforeRestart;
+    const resumable = longLived || resumeAfterFailure || scenario === 'resumed after return' || restarting;
+    const startupError = 'Claude Agent SDK process exited during initialization (exitCode=1)';
+    runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => {
+      let isFollowup = false;
+      const runtime = createTestExecutionRunHostRuntime({
+        providerSessionId: 'delegate-provider-session',
+        resumeSupported: resumable,
+        replayResumeSupported: resumable,
+        onProvisionRuntime: async () => {
+          if (scenario === 'initialization failed') throw new Error(startupError);
+        },
+        onSendPrompt: async (_runtimeId, prompt) => {
+          isFollowup = prompt.includes('Follow up on the change.');
+          providerInputs.push({ tasks: await listTasks(), prompt });
+          runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({
+            summary: isFollowup ? 'The follow-up answer.' : report,
+            deliverables: [{ id: 'finding', title: 'Finding', details }], evidence: [evidence],
+          }) });
+        },
+        onWaitForTurnCompletion: async () => {
+          if (isFollowup) {
+            await followup.promise;
+          } else {
+            await turn.promise;
+            if (scenario === 'failed Run' || resumeAfterFailure) throw new Error('Provider failed');
+          }
+        },
+        onCancel: async () => { turn.resolve(); followup.resolve(); },
+      });
+      return runtime;
+    });
+    const observeReturn = vi.fn<(result: Awaited<ReturnType<typeof executeInternalTaskAction>>) => void>();
+    const createAccountExecutor = (boundScope: typeof scope, boundPort: AccountJsonKvCollectionPort) => createActionExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({
+        v: 1, actions: {}, approvalWaivedSurfaces: { 'tasks.internal.create': ['agent'], 'tasks.internal.transition': ['agent'] },
+      }),
+      sessionList: async () => ({ sessions: [] }),
+      sessionSendMessage: async input => ({ status: 'accepted', localId: input.localId }),
+      internalTaskAction: async ({ actionId, input, claimant, context }) => {
+        if (restarting && !wrongAccount) expect(context.runtimeAccountId).toBe(boundScope.accountId);
+        const result = await executeInternalTaskAction({
+          actionId, input, claimant, scope: boundScope, port: boundPort, resources: sharedResources, requireCurrent() {}, createId: () => 'unused',
+        });
+        if (actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1
+          && InternalTaskTransitionInputSchema.parse(input).claim?.kind === 'result') {
+          observeReturn(result);
+        }
+        return result;
+      },
+    });
+    const ownAccount = createAccountExecutor(scope, port);
+    const budgetRegistry = new ExecutionBudgetRegistry();
+    if (scenario === 'definite refusal' || scenario === 'release failed') {
+      // Inject an owner failure at the last pre-registration operation.
+      vi.spyOn(budgetRegistry, 'tryAcquireExecutionRun').mockImplementation(() => {
+        throw Object.assign(new Error('Run start refused'), { code: 'execution_run_not_allowed' });
+      });
+    }
+    const manager = new ExecutionRunHostBridge({
+      parentProvider: TEST_BACKEND_ID, cwd: process.cwd(), sendAcp: async () => {}, getNowMs: () => 1_700_000_000_000,
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      ...(restarting ? { runtimeAccountId: installedAccountId } : {}),
+      budgetRegistry,
+    });
+    let freshHost: ExecutionRunHostBridge | undefined;
+    let runRegistration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
+    const executor = createExecutionRunRpcActionExecutor({
+      manager,
+      context: { sessionId, cwd: process.cwd(), serverId: localHomeProfileId, runtimeAccountId: scope.accountId,
+        readHomeServerIdentityId: () => scope.serverId,
+        resolveOwnAccountActionExecutor: async () => ownAccount,
+        getSessionMetadata: () => scenario === 'lead title' ? {
+          summary: { text: 'Release the update', updatedAt: 1 }, name: 'Old Session name',
+        } : null },
+      policy: resolveExecutionRunPolicy(),
+      isExecutionRunsEnabled: () => true,
+    });
+    const caller = {
+      surface: 'agent', authority: 'account_automation', bypassApprovals: true,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      agentStartContext: {
+        caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine_1', directory: process.cwd() },
+        roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4, callerPermissionCeiling: 'yolo',
+      },
+      defaultSessionId: sessionId, actionRequestId: 'delegate-request',
+      actionRequestAttributionV1: { requestRef: 'lead-input', requester: scope, persona: { serverId: scope.serverId, sessionId }, origin: null },
+      workStartPreferencesV1: { v: 1, saveAsTasks: 'always' },
+    } as const;
+    const start = (taskId?: string, actionRequestId: string = caller.actionRequestId, taskInstructions = instructions) =>
+      executor.execute('execution.run.start', {
+        sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: taskInstructions,
+        ...(taskId === undefined ? {} : { intentInput: { taskId } }),
+        modelSelection: null,
+        permissionMode: 'read_only', retentionPolicy: resumable ? 'resumable' : 'ephemeral',
+        runClass: longLived ? 'long_lived' : 'bounded', ioMode: 'request_response',
+      }, { ...caller, actionRequestId });
+    const changeTask = (input: unknown, runId?: string) => executeInternalTaskAction({
+      actionId: 'tasks.internal.transition', input, claimant: { sessionId, runId }, scope, port, requireCurrent() {}, createId: () => 'unused',
+    });
+    try {
+      if (scenario === 'lead title') {
+        await expect(start()).resolves.toMatchObject({ ok: true });
+        await expect(start(undefined, 'second-delegate-request', 'Check the release.'))
+          .resolves.toMatchObject({ ok: true });
+
+        const inventory = await listTasks();
+        if (inventory.status !== 'ok') throw new Error(JSON.stringify(inventory));
+        const job = inventory.todos.find(todo => todo.group);
+        expect(job).toMatchObject({ title: 'Release the update' });
+        expect(inventory.todos.filter(todo => todo.parentId === job!.id).map(todo => todo.title).sort())
+          .toEqual(['Check the release.', instructions]);
+        return;
+      }
+      if (scenario === 'save retry') {
+        const failedStarts = [await start(), await start()];
+        expect(refusedSaves, JSON.stringify(failedStarts)).toBe(2);
+        expect(manager.listPublic()).toEqual([]);
+        expect(providerInputs).toEqual([]);
+        expect(failedStarts).toMatchObject([{ ok: false }, { ok: false }]);
+        await expect(listTasks()).resolves.toMatchObject({ status: 'ok', todos: [] });
+        refuseSave = false;
+      }
+      let planTaskId: string | undefined;
+      if (scenario === 'saved plan') {
+        const saved = await executeInternalTaskAction({ actionId: 'tasks.internal.create',
+          input: { plan: { source: { kind: 'native_exit_plan', id: 'adopted-plan' }, sessionId,
+            tasks: [{ id: 'inspect', title: instructions }] } },
+          scope, port, requireCurrent() {}, createId: () => 'unused' });
+        if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+        planTaskId = saved.tasks.find(task => task.planTaskId === 'inspect')!.taskId;
+        await expect(changeTask({ taskId: planTaskId, scope, expectedVersion: 0, state: 'started',
+          claim: { kind: 'take', attemptBinding: { sessionId }, takeKey: 'plan-start' } }))
+          .resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: { sessionId } } });
+      }
+      const result = await start(planTaskId);
+      if (scenario === 'initialization failed') {
+        expect(result).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+        const [run] = manager.listPublic();
+        await manager.waitForTerminal(run!.runId);
+        expect(manager.get(run!.runId)).toMatchObject({ status: 'failed', error: { message: expect.stringContaining(startupError) } });
+        expect(providerInputs).toEqual([]);
+        const released = await vi.waitFor(async () => {
+          const inventory = await listTasks();
+          expect(inventory).toMatchObject({ status: 'ok', todos: [expect.objectContaining({ state: 'unstarted' })] });
+          if (inventory.status !== 'ok') throw new Error(JSON.stringify(inventory));
+          return inventory.todos[0]!;
+        });
+        expect(released).toMatchObject({ lastAttemptFailed: true, readiness: { ready: true } });
+        expect(released).not.toHaveProperty('attemptBinding');
+        expect(released).not.toHaveProperty('report');
+        expect(observeReturn).not.toHaveBeenCalled();
+
+        const newAttempt = { sessionId, runId: 'replacement-worker' };
+        const retaken = await changeTask({ taskId: released.id, scope, expectedVersion: released.version,
+          state: 'started', claim: { kind: 'take', attemptBinding: newAttempt } }, newAttempt.runId);
+        expect(retaken).toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: newAttempt } });
+        expect(retaken).not.toHaveProperty('todo.lastAttemptFailed');
+        return;
+      }
+      if (scenario === 'definite refusal' || scenario === 'release failed') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed',
+          details: { executionRunStart: { runCreation: 'noRunCreated' } } });
+        expect(refusedReleases).toBe(scenario === 'release failed' ? 1 : 0);
+        expect(manager.listPublic()).toEqual([]);
+        expect(providerInputs).toEqual([]);
+        const inventory = await listTasks();
+        expect(inventory).toMatchObject({
+          status: 'ok', todos: [scenario === 'definite refusal'
+            ? { state: 'unstarted' }
+            : { state: 'started', attemptBinding: { sessionId, runId: expect.any(String) } }],
+        });
+        if (scenario === 'definite refusal' && inventory.status === 'ok') {
+          expect(inventory.todos[0]).not.toHaveProperty('attemptBinding');
+        }
+        return;
+      }
+
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+      const [run] = manager.listPublic();
+      expect(run).toBeDefined();
+      const attemptBinding = { sessionId, runId: run!.runId };
+      await vi.waitFor(() => expect(providerInputs[0]).toMatchObject({
+        prompt: expect.stringContaining(instructions),
+        tasks: { status: 'ok', todos: expect.arrayContaining([expect.objectContaining({
+          state: 'started', attemptBinding, ...(planTaskId === undefined ? {} : { id: planTaskId }),
+        })]) },
+      }));
+      const inventory = await listTasks();
+      if (inventory.status !== 'ok') throw new Error(JSON.stringify(inventory));
+      const task = inventory.todos.find(todo => todo.attemptBinding?.runId === run!.runId)!;
+      let jobTaskId: string | undefined;
+      if (scenario === 'returned job part') {
+        const saved = await executeInternalTaskAction({ actionId: 'tasks.internal.create',
+          input: { plan: { source: { kind: 'session_work', id: 'another-work-item' }, sessionId,
+            tasks: [{ id: 'check', title: 'Run the checks' }] } }, scope, port, requireCurrent() {}, createId: () => 'unused' });
+        if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+        jobTaskId = saved.jobTaskId;
+        expect(jobTaskId).toBeDefined();
+      }
+      const readTask = async () => {
+        const current = await listTasks();
+        if (current.status !== 'ok') throw new Error(JSON.stringify(current));
+        return current.todos.find(todo => todo.id === task.id);
+      };
+      const expectedReturn = {
+        state: 'ready_for_review', done: false, report: fullAnswer,
+        results: [{ artifactId: evidence.artifactId, bodyVersion: evidence.bodyVersion }],
+        runLink: attemptBinding, lastReturned: { by: attemptBinding },
+      };
+      if (restarting) {
+        expect(scope.accountId).not.toBe(installedAccountId);
+        if (releasedBeforeRestart) {
+          turn.resolve();
+          await manager.waitForTerminal(run!.runId);
+          await vi.waitFor(async () => expect(await readTask()).toMatchObject({ state: 'unstarted', lastAttemptFailed: true }));
+        }
+        const taskBeforeRestore = await readTask();
+        await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(run!.runId))?.state).toMatchObject({
+          status: releasedBeforeRestart ? 'failed' : 'running',
+          resumeHandle: { providerSessionId: 'delegate-provider-session' },
+        }));
+
+        const wrongScope = wrongAccount || wrongHome;
+        const restoredScope = {
+          accountId: wrongAccount ? installedAccountId : scope.accountId,
+          serverId: wrongHome ? 'other-home-identity' : scope.serverId,
+        };
+        const otherRows = new Map<string, Row>();
+        if (wrongScope) {
+          // The other Account or Home can have the same Task id and attempt.
+          for (const [key, row] of rows) {
+            otherRows.set(key, key === `todo.${task.id}` ? { ...row, value: { ...readRecord(row.value), title: 'Other Task' } } : row);
+          }
+        }
+        const readOtherTask = () => executeInternalTaskAction({
+          actionId: 'tasks.internal.read', input: { taskId: task.id }, scope: restoredScope, port: createPort(otherRows),
+          requireCurrent() {}, createId: () => 'unused',
+        });
+        const expectedOtherTask = { status: 'applied', todo: { title: 'Other Task', state: 'started', attemptBinding } };
+        if (wrongScope) await expect(readOtherTask()).resolves.toMatchObject(expectedOtherTask);
+        const resolveAccountExecutor = vi.fn(async () => wrongScope
+          ? createAccountExecutor(restoredScope, createPort(otherRows)) : ownAccount);
+        let restoredHomeIdentity: string | null = null;
+        const restoredHosts: ExecutionRunHostBridge[] = [];
+        runRegistration = registerExecutionRunRpcHandlers({ registerHandler: vi.fn() }, {
+          sessionId, cwd: process.cwd(), parentProvider: TEST_BACKEND_ID, sendAcp: async () => {},
+          serverId: localHomeProfileId, runtimeAccountId: restoredScope.accountId,
+          readHomeServerIdentityId: () => restoredHomeIdentity,
+          resolveOwnAccountActionExecutor: resolveAccountExecutor,
+          executionRunProfileCatalog: buildExecutionRunProfileCatalog(),
+          resolveRunReportPolicy: async () => ({ preset: 'important' }),
+          onManagerCreated: host => { restoredHosts.push(host); },
+        });
+        freshHost = restoredHosts[0];
+        if (!freshHost) throw new Error('No restored Run host');
+        await freshHost.recoverRetainedRuns(() => false);
+        expect(freshHost.get(run!.runId)).toMatchObject(releasedBeforeRestart
+          ? { status: 'failed' }
+          : { status: 'failed', error: { code: 'execution_run_host_lost' } });
+        expect(await readTask()).toEqual(taskBeforeRestore);
+        expect(resolveAccountExecutor).not.toHaveBeenCalled();
+
+        restoredHomeIdentity = restoredScope.serverId;
+        const sent = freshHost.send(run!.runId, { message: 'Follow up on the change.', localInputId: 'after-host-loss', resume: true });
+        await vi.waitFor(() => expect(providerInputs).toHaveLength(2));
+        followup.resolve();
+        expect(await sent).toMatchObject({ ok: true });
+        await freshHost.waitForTerminal(run!.runId);
+        expect(freshHost.get(run!.runId)).toMatchObject({ status: 'succeeded', summary: 'The follow-up answer.' });
+        if (wrongScope) {
+          expect(resolveAccountExecutor).not.toHaveBeenCalled();
+          expect(await readTask()).toEqual(taskBeforeRestore);
+          await expect(readOtherTask()).resolves.toMatchObject(expectedOtherTask);
+          return;
+        }
+        if (releasedBeforeRestart) {
+          await vi.waitFor(() => expect(observeReturn).toHaveBeenCalledWith(
+            expect.objectContaining({ status: 'refused', reason: 'task_claim_lost' }),
+          ));
+          expect(await readTask()).toEqual(taskBeforeRestore);
+          return;
+        }
+        await vi.waitFor(async () => expect(await readTask()).toMatchObject({
+          ...expectedReturn, report: fullAnswer.replace(report, 'The follow-up answer.'),
+        }));
+        return;
+      }
+      if (scenario === 'shared while working') {
+        const recipient = { ...scope, accountId: 'teammate' };
+        const readAsRecipient = () => executeInternalTaskAction({
+          actionId: 'tasks.internal.read', input: { taskId: task.id, ownerAccountId: scope.accountId },
+          scope: recipient, port, resources: taskResources(recipient.accountId), requireCurrent() {}, createId: () => 'unused',
+        });
+        expect(await readAsRecipient()).toMatchObject({ status: 'refused', reason: 'task_not_found' });
+        await expect(executeInternalTaskAction({
+          actionId: 'tasks.internal.share', input: { taskId: task.id, scope, principal: team, accessLevel: 'view' },
+          scope, port, resources: sharedResources, requireCurrent() {}, createId: () => 'unused',
+        })).resolves.toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding } });
+        expect(await readAsRecipient()).toMatchObject({ status: 'applied', todo: { state: 'started' } });
+        turn.resolve();
+        await manager.waitForTerminal(run!.runId);
+        await vi.waitFor(async () => expect(await readAsRecipient()).toMatchObject({
+          status: 'applied', todo: { ...expectedReturn, access: 'view' },
+        }));
+        return;
+      }
+      if (longLived) {
+        turn.resolve();
+        await vi.waitFor(() => expect(manager.listPublic()[0]?.turnInFlight).not.toBe(true));
+        if (scenario === 'interrupted long-lived turn') {
+          void manager.send(run!.runId, { message: 'Follow up on the change.', localInputId: 'second-input' });
+          await vi.waitFor(() => expect(providerInputs).toHaveLength(2));
+        }
+        await manager.stop(run!.runId);
+        await manager.waitForTerminal(run!.runId);
+        await vi.waitFor(async () => expect(await readTask()).toMatchObject(
+          scenario === 'finished long-lived turn' ? expectedReturn : { state: 'unstarted' },
+        ));
+        return;
+      }
+      if (resumeAfterFailure || scenario === 'resumed after return') {
+        turn.resolve();
+        await manager.waitForTerminal(run!.runId);
+        const firstTask = await vi.waitFor(async () => {
+          const todo = await readTask();
+          expect(todo).toMatchObject({ state: resumeAfterFailure ? 'unstarted' : 'ready_for_review' });
+          return todo;
+        });
+        const other = { sessionId: 'other-worker', runId: 'other-run' };
+        if (scenario === 'resumed after new claimant') {
+          await expect(executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+            input: { taskId: task.id, scope, expectedVersion: firstTask?.version,
+              state: 'started', claim: { kind: 'take', takeKey: 'other', attemptBinding: other } },
+            claimant: other, scope, port, requireCurrent() {}, createId: () => 'unused',
+          })).resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: other } });
+        }
+        observeReturn.mockClear();
+        const sent = manager.send(run!.runId, { message: 'Follow up on the change.', localInputId: 'follow-up', resume: true });
+        await vi.waitFor(() => expect(providerInputs).toHaveLength(2));
+        followup.resolve();
+        expect(await sent).toMatchObject({ ok: true });
+        await manager.waitForTerminal(run!.runId);
+        if (scenario === 'resumed Run') {
+          await vi.waitFor(async () => expect(await readTask()).toMatchObject({
+            ...expectedReturn, report: fullAnswer.replace(report, 'The follow-up answer.'),
+          }));
+        } else if (scenario === 'resumed after return') {
+          await vi.waitFor(() => expect(observeReturn).toHaveBeenCalled());
+          expect(await readTask()).toEqual(firstTask);
+        } else {
+          expect(await readTask()).toMatchObject({ state: 'started', attemptBinding: other });
+        }
+        return;
+      }
+      if (scenario === 'returned job part' || scenario === 'failed Run' || scenario === 'stopped Run'
+        || scenario === 'self-returned' || scenario === 'new claimant') {
+        if (scenario === 'self-returned') {
+          const returned = await ownAccount.execute('tasks.internal.transition', {
+            taskId: task.id, scope, expectedVersion: task.version, state: 'ready_for_review',
+            claim: { kind: 'result', report: 'The worker returned the Task itself.' },
+          }, { ...caller, runtimeRunId: run!.runId, runtimeAccountId: scope.accountId,
+            serverId: scope.serverId, serverIdentityId: scope.serverId });
+          expect(returned, JSON.stringify(returned)).toMatchObject({ ok: true, result: { status: 'applied' } });
+        }
+        if (scenario === 'new claimant') {
+          const other = { sessionId: 'other-worker', runId: 'other-run' };
+          await expect(changeTask({ taskId: task.id, scope, expectedVersion: task.version,
+            state: 'unstarted', claim: { kind: 'release', attemptBinding } }, run!.runId))
+            .resolves.toMatchObject({ status: 'applied' });
+          await expect(executeInternalTaskAction({ actionId: 'tasks.internal.transition',
+            input: { taskId: task.id, scope, expectedVersion: (await readTask())?.version,
+              state: 'started', claim: { kind: 'take', takeKey: 'other', attemptBinding: other } },
+            claimant: other, scope, port, requireCurrent() {}, createId: () => 'unused',
+          })).resolves.toMatchObject({ status: 'applied', todo: { attemptBinding: other } });
+        }
+        const beforeEnd = await readTask();
+        observeReturn.mockClear();
+        if (scenario === 'stopped Run') await manager.stop(run!.runId);
+        else turn.resolve();
+        await manager.waitForTerminal(run!.runId);
+        if (scenario === 'failed Run' || scenario === 'stopped Run') {
+          expect(manager.get(run!.runId)?.status).toBe(scenario === 'failed Run' ? 'failed' : 'cancelled');
+          const released = await vi.waitFor(async () => {
+            const todo = await readTask();
+            expect(todo).toMatchObject({ state: 'unstarted', readiness: { ready: true } });
+            return todo;
+          });
+          expect(released).not.toHaveProperty('attemptBinding');
+          expect(released).not.toHaveProperty('report');
+          if (scenario === 'failed Run') expect(released).toHaveProperty('lastAttemptFailed', true);
+          else expect(released).not.toHaveProperty('lastAttemptFailed');
+          expect(observeReturn).not.toHaveBeenCalled();
+        } else {
+          expect(manager.get(run!.runId)).toMatchObject({ status: 'succeeded', summary: report });
+          if (scenario === 'returned job part') {
+            await vi.waitFor(async () => {
+              const tasks = await listTasks();
+              if (tasks.status !== 'ok') throw new Error(JSON.stringify(tasks));
+              const returned = tasks.todos.find(todo => todo.id === task.id)!;
+              expect(returned).toMatchObject({
+                ...expectedReturn, parentId: jobTaskId,
+              });
+              expect(projectInternalTaskJobsV1(tasks).get(returned)).toMatchObject({
+                task: { id: jobTaskId }, total: 2, completed: 0,
+              });
+            });
+          } else {
+            await vi.waitFor(() => expect(observeReturn)
+              .toHaveBeenCalledWith(expect.objectContaining({ status: 'refused', reason: 'task_claim_lost' })));
+            expect(await readTask()).toEqual(beforeEnd);
+          }
+        }
+        return;
+      }
+      if (scenario === 'released replay' || scenario === 'completed replay') {
+        const before = await listTasks();
+        if (before.status !== 'ok') throw new Error(JSON.stringify(before));
+        const [todo] = before.todos;
+        const released = scenario === 'released replay';
+        await expect(changeTask({ taskId: todo!.id, scope, expectedVersion: todo!.version,
+          state: released ? 'unstarted' : 'completed',
+          claim: released ? { kind: 'release', attemptBinding } : { kind: 'result' },
+        }, run!.runId)).resolves.toMatchObject({ status: 'applied' });
+      }
+      const beforeReplay = await listTasks();
+      await expect(start(planTaskId)).resolves.toMatchObject({ ok: true, result: { runId: run!.runId } });
+      await expect(listTasks()).resolves.toEqual(beforeReplay);
+      expect(manager.listPublic()).toHaveLength(1);
+    } finally {
+      turn.resolve();
+      followup.resolve();
+      runRegistration?.dispose();
+      await freshHost?.dispose();
       await manager.dispose();
     }
   });

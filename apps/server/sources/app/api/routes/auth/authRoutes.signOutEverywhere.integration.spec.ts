@@ -1,3 +1,5 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import Fastify from "fastify";
@@ -9,10 +11,7 @@ import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/account
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountSignIns";
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1 } from "@happier-dev/protocol/auth/accountSecurity";
-import { encodeBase64 } from "@happier-dev/protocol";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { buildMachineScopedSocketAuth } from "@happier-dev/protocol/machines/ownership/daemonOwnership";
-import tweetnacl from "tweetnacl";
 
 import { auth } from "@/app/auth/auth";
 import { startSocket } from "@/app/api/socket";
@@ -306,14 +305,14 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
         const machineSignInId = (await auth.verifyToken(machineToken))?.signIn?.id;
         if (!machineSignInId) throw new Error("Missing fixture Machine sign-in");
         const installationId = crypto.randomUUID();
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         const machine = await db.machine.create({
             data: {
                 id: "sign-out-everywhere-machine",
                 accountId: account.id,
                 signInId: machineSignInId,
                 installationId,
-                installationPublicKey: new Uint8Array(installationKeys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey),
                 metadata: "metadata",
                 metadataVersion: 1,
                 daemonState: null,
@@ -359,7 +358,6 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             reconnection: false,
             autoConnect: false,
             auth: buildMachineScopedSocketAuth({ token: machineToken, machineId: machine.id, installationId,
-                installationPublicKey: encodeBase64(installationKeys.publicKey, "base64url"),
                 installationProof: signMachineInstallationProof({ privateKey: installationKeys.secretKey,
                     payload: { version: 1, accountId: account.id, machineId: machine.id, installationId } }) }),
         });

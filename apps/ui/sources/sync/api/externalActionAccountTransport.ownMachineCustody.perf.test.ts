@@ -75,7 +75,7 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
         active: true,
         activeAt: Date.now(),
         installationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         access: {
           role: 'manage',
           custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -85,7 +85,7 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
       }),
     }),
     installationId,
-    installationPublicKey: boundary.machine.installationPublicKey,
+    installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
   };
   homes.answer(serverId, 'POST /v1/machines/read-batch', {
     select: async (body) => ({
@@ -103,7 +103,7 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
         activeAt: Date.now(),
         storageMode: 'plain',
         installationId: options.staleInstallationId ?? installationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         access: {
           role: 'manage',
           custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -121,7 +121,7 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
         activeAt: Date.now(),
         storageMode: 'plain',
         installationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         access: {
           role: 'use',
           custodian: { accountId: 'other-account', displayName: 'Other' },

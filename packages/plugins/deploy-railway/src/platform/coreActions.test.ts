@@ -247,6 +247,13 @@ it('reports a repository mismatch during link inspection despite access to the r
   expect(requests[0]?.query.trim().startsWith('query')).toBe(true);
 }));
 
+it('leaves a Railway deploy with no retained provider ID unknown without calling Railway', () =>
+  withVendor(() => { throw new Error('Unexpected Railway request'); }, async (kit, requests) => {
+    await expect(kit.invokeAction('observe', { ...lifecycle, operation: 'deploy' }))
+      .resolves.toMatchObject({ state: 'outcome_unknown' });
+    expect(requests).toEqual([]);
+  }));
+
 it.each([true, false])('projects the service address only while this deployment is serving (%s)', serving => withVendor(() => ({ data: {
   deployment: providerObservation, serviceInstance: { ...railwayServiceInstance,
     activeDeployments: [{ id: serving ? nativeDeploymentId : 'different-deployment' }],

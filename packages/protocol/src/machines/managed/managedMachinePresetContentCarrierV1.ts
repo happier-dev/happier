@@ -3,6 +3,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } 
 import { SavedSecretResourceRecipientEnvelopeV1Schema } from '../../account/settings/savedSecretCatalogV1.js';
 
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -23,10 +24,10 @@ export const CanonicalCiphertextSchema = lazyZodSchema(() => z.string().check(
 const OpaquePrivatePresetContentV1Schema = lazyZodSchema(() => z.unknown().check(
   z.refine(value => value !== undefined, { message: 'Expected private preset content' }),
 ));
-export const ManagedMachinePresetStoredContentCarrierV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
+export const ManagedMachinePresetStoredContentCarrierV1Schema = exactAnswerPart(lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({ t: z.literal('plain'), v: OpaquePrivatePresetContentV1Schema }),
   z.strictObject({ t: z.literal('encrypted'), c: CanonicalCiphertextSchema }),
-]));
+])));
 export type ManagedMachinePresetStoredContentCarrierV1 = Readonly<
   z.infer<typeof ManagedMachinePresetStoredContentCarrierV1Schema>
 >;
@@ -43,13 +44,13 @@ export type ManagedMachinePresetLaunchNameOverrideV1 = Readonly<
   z.infer<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>
 >;
 
-export const ManagedMachinePresetRecipientEnvelopeV1Schema = lazyZodSchema(() => z.union([
+export const ManagedMachinePresetRecipientEnvelopeV1Schema = exactAnswerPart(lazyZodSchema(() => z.union([
   SavedSecretResourceRecipientEnvelopeV1Schema,
   z.extend(SavedSecretResourceRecipientEnvelopeV1Schema, {
     encryptedDataKey: z.string().check(z.refine(value =>
       readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG, 'Expected one canonical SELF data-key envelope')),
   }),
-]));
+])));
 
 /** Persisted recipient envelopes are Account-scoped; Machine recipients are not a valid shape. */
 export const ManagedMachinePresetRecipientV1Schema = lazyZodSchema(() => z.strictObject({

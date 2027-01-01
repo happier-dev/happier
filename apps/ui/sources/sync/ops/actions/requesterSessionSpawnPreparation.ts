@@ -1,5 +1,5 @@
 import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { MACHINE_OWNER_SHARE_REQUIRED, MachineAccessGrantsListResultV1Schema, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MachineAccessGrantsListResultV1Reader, type AccessibleMachineAccessV1, type MachineAccessRefusalV1, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -12,6 +12,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import { encodeBase64 } from '@/encryption/base64';
 import { requestOtherComputerSignIn } from '@/sync/api/account/accountSignIns';
 
+import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { LazyActionAccountContext } from './actionAccountContext';
 /** `sessionStart` is Home's decision that a start carries no sign-in: whatever the access class, and on the person's own Restricted computer too. */
 type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own'; effectiveAccessClass?: MachineAccessClassV1; sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
@@ -67,7 +68,7 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
 }>): RequesterSessionSpawnDisposition {
     const failure = readActionFailureEnvelope(params.access);
     if (failure) return { kind: 'refused', failure };
-    const parsed = MachineAccessGrantsListResultV1Schema.safeParse(params.access);
+    const parsed = MachineAccessGrantsListResultV1Reader.safeParse(params.access);
     const unavailable = { kind: 'refused' as const, result: { type: 'error' as const, code: 'target_unavailable' as const, retryable: true } };
     if (!parsed.success) return unavailable;
     const access = parsed.data;
@@ -111,9 +112,10 @@ export function serializeRequesterAccountCredentials(credentials: Pick<AuthCrede
 export async function readRequesterAccountXWingPublicKey(
     account: Pick<LazyActionAccountContext, 'credentials' | 'resolveAccountEncryption'>,
     signal?: AbortSignal,
+    admittedIdentity?: AccountEncryptionIdentity,
 ): Promise<Uint8Array | undefined> {
     if (isTokenOnlyAuthCredentials(account.credentials)) return undefined;
-    const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
+    const { accountMode, encryption } = await account.resolveAccountEncryption(signal, admittedIdentity);
     return accountMode === 'e2ee' ? await encryption?.readOwnAccountXWingPublicKey() : undefined;
 }
 
@@ -138,9 +140,10 @@ export async function prepareRequesterAccountCredentials(
     account: LazyActionAccountContext,
     target: Readonly<{ machineId: string; ownMachine: boolean }>,
     signal?: AbortSignal,
+    admittedIdentity?: AccountEncryptionIdentity,
 ) {
     const [ownAccountXWingPublicKey, token] = await Promise.all([
-        readRequesterAccountXWingPublicKey(account, signal),
+        readRequesterAccountXWingPublicKey(account, signal, admittedIdentity),
         target.ownMachine ? account.credentials.token : requestOtherComputerSignIn(target.machineId, { accountContext: account, signal }),
     ]);
     account.assertCurrent();

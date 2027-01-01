@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -300,7 +301,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 await db.machine.create({ data: {
                     id: `cloud-${account.id}`, accountId: account.id, metadata: "opaque-predecessor-metadata", active: false,
                     installationKeyIsPredecessor: true, installationId: `cloud-installation-${account.id}`,
-                    installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                    installationPublicKey: new Uint8Array(installationKeyPairFixture().ed25519PublicKey),
                 } });
                 await db.managedMachine.create({ data: { homeId: await getOrCreateServerIdentityId(), custodianAccountId: account.id,
                     enrolledMachineId: `cloud-${account.id}`, admittedActionRequestId: `cloud-request-${account.id}`, admittedInput: {},
@@ -513,6 +514,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                     mode: "plain",
                     version: 7,
                     settingsVersion: 11,
+                    signingKeyEnrollmentRequired: true,
                     signingKeyFingerprint:
                         computeAccountEncryptionMigrateKeyFingerprintV1(
                             new Uint8Array(

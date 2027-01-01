@@ -3,6 +3,7 @@ import { resolveApprovalSurface } from '@happier-dev/protocol/actions/actionAppr
 import { invokeHostReviewedChildV1, type WorkflowOnceScheduleConsent } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ActionApprovedOperationAdmissionV1 } from '@happier-dev/protocol/actions/executor/types';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { z } from 'zod/mini';
@@ -20,7 +21,7 @@ import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflow
 import type { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveWorkflowActionFieldBinding, resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
-import { createWorkflowActionAdmissionReader, readWorkflowRunConsents, readWorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { createWorkflowActionAdmissionReader, readWorkflowRepositoryVersionConsent, readWorkflowRunConsents, readWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { readDeploymentBackupOccurrenceV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
@@ -91,13 +92,30 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         ? witness
         : undefined;
       const admission = matchedWitness ? matchedWitness.admission : await readAdmission({ runId, context });
-      const consents = admission ? readWorkflowRunConsents(admission.run, admission.accepted) : [];
-      if (!admission || consents.length === 0) return null;
+      if (!admission) return null;
       const { logicalInvocationId, accepted } = admission;
+      const repositoryStart = readWorkflowRepositoryVersionConsent(admission.run, accepted)?.kind === 'start';
+      const ordinaryConsents = repositoryStart ? [] : readWorkflowRunConsents(admission.run, accepted);
+      if (!repositoryStart && ordinaryConsents.length === 0) return null;
       const requestId = context.actionRequestId!;
       const options = context.signal ? { signal: context.signal } : {};
       const admitted = matchedWitness ? matchedWitness.actionInvocation : await admission.readActionInvocation(phase);
       if (!admitted) return null;
+      // A repository review covers this authored occurrence. An outside operand
+      // cannot borrow consent by resolving to another step's fixed input.
+      const repositoryOccurrence = repositoryStart ? (matchedWitness?.structure ?? await resolveWorkflowInvocationStructureV1({
+        definition: accepted.definition, frozenChildren: accepted.frozenChildren, inputs: accepted.inputs,
+        invocation: admitted, keyOfInvocation: row => row.index.id,
+        readInvocation: id => matchedWitness?.ancestorRowsById?.has(id)
+          ? Promise.resolve(matchedWitness.ancestorRowsById.get(id))
+          : admission.readInvocation(id),
+      })) : undefined;
+      const execution = admitted.progress.execution;
+      const consents = repositoryStart ? readWorkflowRunConsents(admission.run, accepted, repositoryOccurrence
+        && admitted.index.lifecycle === 'admitting' && execution?.kind === 'action' && execution.actionRequestId === requestId
+        ? { sourceKey: repositoryOccurrence.sourceKey, blockId: repositoryOccurrence.leaf.id, scope: admitted.progress.invocationPath.scope,
+          inputs: repositoryOccurrence.inputs, execution } : null) : ordinaryConsents;
+      if (consents.length === 0) return null;
       const readConsent = async (consent: WorkflowApprovedOperationV1): Promise<ActionApprovedOperationAdmissionV1 | null> => {
         let operation = consent;
         const reviewedStart = consent === accepted.approvedOperation;
@@ -187,7 +205,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
           // execution fields into `definition`, so compare the authored source.
           if (savedTrigger && !sameStrictJsonValue(operation.steps, projectWorkflowTriggerConsentSteps({
             definition: accepted.authoredDefinition, children: accepted.frozenChildren, materializedLeaves: accepted.materializedLeaves,
-            deployment: operation.steps.some(step => step.binding?.kind === 'deployment_sha'),
+            deployment: operation.steps.some(step => step.binding?.kind === 'deployment_sha'), inputs: accepted.inputs,
             ...(accepted.source.kind === 'automation' && accepted.source.definitionId !== undefined
               ? { workflowRef: accepted.source.definitionId } : {}),
           }))) return null;
@@ -299,9 +317,16 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         const preparedActionId = actionId;
         const prepared = StrictJsonRecordSchema.safeParse(input);
         if (preparedActionId !== originalActionId || !prepared.success
-          || matchingSteps.some(step => step.binding) && semanticInput === undefined
-          || !sameStrictJsonValue(semanticInput ?? input, originalInput)
-          || !matchingSteps.some(step => matchesApprovedOperationStepV1(step, preparedActionId, semanticInput ?? input))) return null;
+          || matchingSteps.some(step => step.binding) && semanticInput === undefined) return null;
+        const semantic = semanticInput ?? input;
+        if (!sameStrictJsonValue(semantic, originalInput)) {
+          // The exact committed repository operands matched above. Native
+          // Action parsing can add a default before naming the semantic effect.
+          const nativeAction = ActionIdSchema.safeParse(originalActionId);
+          if (!repositoryStart || reviewedStart || semanticInput === undefined || !nativeAction.success) return null;
+          const normalized = getActionSpec(nativeAction.data).inputSchema.safeParse(originalInput);
+          if (!normalized.success || !sameStrictJsonValue(semantic, normalized.data)) return null;
+        }
         return admitReviewedChild(bindWorkflowApprovedOperationSteps({ operation, materializedLeaves: accepted.materializedLeaves,
           steps: [{ actionId: preparedActionId, input: prepared.data }] }), preparedActionId, prepared.data);
       };

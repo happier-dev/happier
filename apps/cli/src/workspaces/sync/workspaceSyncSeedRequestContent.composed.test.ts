@@ -15,7 +15,7 @@ import { WorkspaceSyncSeedRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema,
   WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createExternalActionMachineRpcExecution } from '@/api/externalActionExecutionAuthorization';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { registerMachineDirectTransferExportRpcHandlers } from '@/api/machine/rpcHandlers.directTransferExports';
@@ -57,11 +57,11 @@ async function requestFilesDuringCopy(copyPolicy: WorkspaceContentPolicyV1, brin
   try {
     await mkdir(sourceRoot);
     await writeFile(join(sourceRoot, 'plan.txt'), fileText);
-    const sourceKeys = nacl.sign.keyPair();
-    const openingKeys = nacl.sign.keyPair();
+    const sourceKeys = installationKeyPairFixture();
+    const openingKeys = installationKeyPairFixture();
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, ...sourceComputer, createdAt: 1,
-      publicKey: Buffer.from(sourceKeys.publicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') });
+      publicKey: Buffer.from(sourceKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') });
 
     // The person's own encrypted request, as their device sealed it.
     const target = { kind: 'machine', machineId: targetComputer.machineId } as const;

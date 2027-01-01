@@ -10,7 +10,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installVitestRnShim } from '@/dev/vitestRnShim';
-import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -19,9 +19,11 @@ import { createAutomationDefinitionSummary } from '@/sync/domains/automations/au
 import { createDeferred } from '@/dev/testkit';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { storage } from '@/sync/domains/state/storageStore';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -29,6 +31,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { deleteServerFeaturesSnapshot, getServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from './useInboxSummary';
 import { useWorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { createUsageNoticeArtifactFixture, createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
@@ -42,6 +45,8 @@ import { Text } from '@/components/ui/text/Text';
 import { OtherAccountFollowV1Schema, type OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { SESSION_READ_STATE_HTTP_PATHS_V1, SessionMarkReadBatchRequestV1Schema, SessionMarkReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/readState/api';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { SetOtherAccountFollowRequestV1Schema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -69,6 +74,9 @@ const noticeAlert = vi.hoisted(() => vi.fn());
 let disposeActionLoader: (() => void) | undefined;
 let runFollows: OtherAccountFollowV1[] = [];
 let runFollowWrites: unknown[] = [];
+/** The step Session as its Home holds it; "Mark all as read" writes here and a reload reads it. */
+let homeSession: ReturnType<typeof createSessionFixture> | null = null;
+let homeSessionReads = 0;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 function seedArtifacts(artifacts: Record<string, DecryptedArtifact>) {
     artifactStore.clear();
@@ -170,6 +178,8 @@ describe('useInboxSummary workflow source', () => {
         noticeAlert.mockClear();
         runFollows = [];
         runFollowWrites = [];
+        homeSession = null;
+        homeSessionReads = 0;
         storage.setState(initialState, true);
         connection = await restoreServerAccountForTest({ serverUrl: 'https://inbox-summary.example.test', accountId: 'account-a', request: async (url, init) => {
             const path = new URL(String(url)).pathname;
@@ -195,6 +205,27 @@ describe('useInboxSummary workflow source', () => {
                     onceDeliveries: write.clearOnceDeliveries ? [] : follow.onceDeliveries });
                 runFollows[index] = updated;
                 return Response.json({ changed: true, follow: updated });
+            }
+            const held = homeSession;
+            if (held?.viewer && path === SESSION_READ_STATE_HTTP_PATHS_V1.markReadBatch) {
+                const { sessionIds, shownSessionSeqs } = SessionMarkReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(sessionIds).toEqual([held.id]);
+                // The Home marks no further than what the App showed; a row beyond that keeps the Session unread.
+                const seen = Math.min(shownSessionSeqs?.[held.id] ?? 0, held.seq);
+                const read = seen >= held.seq;
+                const viewer = { ...held.viewer, readState: { state: 'tracking' as const, lastViewedSessionSeq: seen, unreadSince: read ? null : 1 },
+                    ...(read ? { attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' as const } } : {}) };
+                homeSession = { ...held, viewer, lastViewedSessionSeq: seen };
+                return Response.json(SessionMarkReadBatchResponseV1Schema.parse({ results: [{ sessionId: held.id, success: true, state: read ? 'read' : 'unread',
+                    lastViewedSessionSeq: seen, didChange: true, viewer }] }));
+            }
+            if (held && path === '/v2/sessions/read-batch') {
+                return await createSessionReadBatchFetchBoundary(async input => {
+                    if (new URL(String(input)).pathname !== `/v2/sessions/${held.id}`) return null;
+                    homeSessionReads += 1;
+                    const { session } = createPlainSessionByIdResponseFixture(held);
+                    return Response.json({ session: { ...session, origin: held.origin, viewer: held.viewer } });
+                })(url, init) ?? new Response('{}', { status: 404 });
             }
             if (path === '/health') return Response.json({ status: 'ok' });
             if (path === '/v3/automations/runs') return Response.json(await listAutomationRuns());
@@ -277,6 +308,33 @@ describe('useInboxSummary workflow source', () => {
         runs = [failed('run-held', 2), failed('run-failed')];
         await act(async () => publishHomeAccountChange(connection!.home.id, ['workflow-run:run-held']));
         await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 0, hasContent: true }));
+    });
+
+    it('counts a failed Run the person follows once, also after its notice was opened, and keeps a start that made no Run', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const source = { kind: 'execution_run', machineId: 'machine-a', runId: 'failed-run' } as const;
+        const failed = (operationId: string, machineId: string) => ({ version: 1, operationId, revision: 1, actionId: 'execution.run.start', state: 'failed',
+            scope: { accountId: 'account-a', machineId }, title: 'Start execution run', createdAt: 100, startedAt: 100, settledAt: 200,
+            error: { errorCode: 'claude_error_during_execution', error: 'claude_error_during_execution' }, cancellation: 'supported' } as const);
+        const follow = { source, following: true, persistent: true, policy: { preset: 'custom', events: {} }, once: null } as const;
+        runFollows = [OtherAccountFollowV1Schema.parse({ ...follow, onceDeliveries: [
+            RunFollowOccurrenceV1Schema.parse({ original: { source, terminalEventId: 'terminal-one' }, event: { kind: 'finished' } })] })];
+        actionOperationStore.mergeSnapshots({ serverId: connection!.home.id,
+            snapshots: [failed(source.runId, 'machine-a'), failed('never-started', 'machine-b')] });
+        try {
+            await renderSummary();
+            // The Run's own notice stands under Updates; only the start that made no Run needs the person.
+            await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 1, hasContent: true }));
+
+            runFollows = [OtherAccountFollowV1Schema.parse({ ...follow, onceDeliveries: [] })];
+            await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await waitForHomeGovernance(() => expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true }));
+
+            // Nobody follows the Run: the operation is its only word.
+            runFollows = [];
+            await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 2, hasContent: true }));
+        } finally { actionOperationStore.reset(); }
     });
 
     it('joins one-shot Workflow receipts to the native attention lifetime and demanded Run row', async () => {
@@ -502,6 +560,145 @@ describe('useInboxSummary workflow source', () => {
         });
         // Boards still know the held Run needs the person.
         expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-held' }]));
+    });
+
+    it('counts a Run once when its step Session already asks the question, and Boards keep the Run', async () => {
+        const home = connection!.home.id;
+        const step = createSessionFixture({ id: 'step-session', serverId: home, active: true, pendingUserActionRequestCount: 1, pendingRequestObservedAt: Date.now(),
+            origin: { kind: 'run_step', runId: 'run-asks' } });
+        storage.setState({ sessions: { [step.id]: step }, ordinarySessionListMembershipByServerId: { [home]: [step.id] },
+            sessionListRowsByServerId: { [home]: { [step.id]: createSessionListRenderableSessionFixture(step) } } });
+        const asks = createWorkflowRunSummaryFixture({ id: 'run-asks', ownerAccountId: 'account-a', state: 'running', revision: 1,
+            attentionRequired: true, invocationAttentionRequired: true, heldCount: 0, heldStep: null,
+            stepProgress: { completed: 0, total: 1, destinations: [{ sourceKey: '$root', blockId: 'review', name: 'Review', sessionIds: [],
+                observation: { recordId: 'record-review', sequence: '1', attempt: '0', contentRevision: '2',
+                    lifecycle: 'waiting_for_approval', blockKind: 'step' } }] } });
+        const materialized = await materializeWorkflowAcceptedSnapshotV1({
+            definition: createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+                blocks: [{ kind: 'step', id: 'review', name: 'Review', input: [], result: { kind: 'text' },
+                document: { text: 'Review', references: [], attachments: [] } }] }),
+            admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        });
+        if (!materialized.ok) throw new Error(materialized.error.code);
+        const root = createWorkflowInvocationIndexFixture({ id: 'record-root', runId: asks.id, sequence: '0', memberOrdinal: '0', parentRecordId: null });
+        const binding = { v: 1, accountId: 'account-a', runId: asks.id } as const;
+        listRuns.mockResolvedValue({ runs: [asks],
+            acceptedEnvelopesByRunId: { [asks.id]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { ...binding, purpose: 'accepted_snapshot' }, acceptedSnapshot: materialized.snapshot })) },
+            keyCensusByRunId: { [asks.id]: { runId: asks.id, ownerAccountId: 'account-a', access: 'owner', encryptionMode: 'plain',
+                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+                ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } },
+            rootProgressByRunId: { [asks.id]: { index: root,
+                contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+                    binding: { ...binding, purpose: 'invocation_progress', recordId: root.id, sequence: root.sequence,
+                        parentRecordId: null, memberOrdinal: root.memberOrdinal, attempt: root.attempt },
+                    progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'root',
+                        invocationPath: { blockId: '$root', scope: [] }, attempt: root.attempt, logicalInvocationRecordId: root.id,
+                        stepProgress: asks.stepProgress }) })) } } });
+
+        let inbox: InboxModel | null = null;
+        const { useInboxWorkMembershipWhen } = await import('./useInboxWorkProjection');
+        let membership = null as ReturnType<typeof useInboxWorkMembershipWhen>;
+        function MembershipProbe() {
+            membership = useInboxWorkMembershipWhen(true);
+            return null;
+        }
+        await renderScreen(<InboxSummaryProvider><Probe /><InboxModelProvider>
+            <MembershipProbe />
+            <DirectInboxRows view="needs_you" observe={model => { inbox = model; }} />
+        </InboxModelProvider></InboxSummaryProvider>);
+        await waitForHomeGovernance(() => expect(inbox?.workflowAttention.runIds).toEqual(['run-asks']));
+        await waitForHomeGovernance(() => expect(inbox!.items.map(item => item.source.kind)).toEqual(['session']));
+        await waitForHomeGovernance(() => expect(latest).toEqual({ count: 1, needsYouCount: 1, hasContent: true }));
+        expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-asks' }]));
+    });
+
+    describe('the unread result of a step Session', () => {
+        type StepOptions = Readonly<{ runId?: string; follow?: Partial<ReturnType<typeof createSessionViewerFixture>['follow']> }>;
+        async function openInbox(options: StepOptions = {}) {
+            const home = connection!.home.id;
+            const step = createSessionFixture({ id: 'step-session', serverId: home, active: true,
+                // As a real ended turn leaves it: its output ends at 5, then come the ready event and the stop notice.
+                seq: 7, latestReadyEventSeq: 6, latestTurnId: 'last-turn', encryptionMode: 'plain',
+                lastViewedSessionSeq: 3, latestTurnStatus: 'completed', origin: { kind: 'run_step', runId: options.runId ?? 'run-listed' },
+                viewer: createSessionViewerFixture({
+                    readState: { state: 'tracking', lastViewedSessionSeq: 3, unreadSince: 1 },
+                    relevance: { relevant: true, reasons: ['owned_by_me'] },
+                    follow: { follows: false, notificationLevel: null, ...options.follow },
+                    attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' },
+                }) });
+            storage.setState({ sessions: { [step.id]: step }, ordinarySessionListMembershipByServerId: { [home]: [step.id] },
+                sessionListRowsByServerId: { [home]: { [step.id]: createSessionListRenderableSessionFixture(step) } } });
+            homeSession = step;
+            let inbox: InboxModel | null = null;
+            const screen = await renderScreen(<InboxSummaryProvider><Probe /><InboxModelProvider>
+                <DirectInboxRows view="updates" observe={model => { inbox = model; }} />
+            </InboxModelProvider></InboxSummaryProvider>);
+            await waitForHomeGovernance(() => {
+                expect(inbox?.workflowAttention.phase).toBe('loaded');
+                expect(inbox?.automationAttention.phase).toBe('loaded');
+                expect(latest?.count).not.toBeNull();
+            });
+            return Object.assign(() => ({ rows: inbox!.items.map(item => `${item.source.kind}:${item.focus?.id}`).sort(), count: latest!.count,
+                markAllRead: inbox!.sessionPresentation.markAllReadTargets.map(target => target.sessionId) }), { screen });
+        }
+        const reloadSession = async () => {
+            const { sync } = await import('@/sync/sync');
+            await act(async () => { await sync.ensureSessionVisibleForMessageRoute('step-session', { forceRefresh: true, hydrateMessages: false }); });
+        };
+
+        it('is read with the notice of its Run by "Mark all as read", and stays read after both are read again', async () => {
+            const run = createWorkflowRunSummaryFixture({ id: 'run-listed', ownerAccountId: 'account-a', state: 'succeeded', revision: 3,
+                attentionRequired: false, invocationAttentionRequired: false });
+            const source = { kind: 'workflow_run', runId: run.id } as const;
+            runFollows = [OtherAccountFollowV1Schema.parse({ source, following: true, persistent: false, policy: { preset: 'quiet' }, once: null,
+                onceDeliveries: [RunFollowOccurrenceV1Schema.parse({ original: { source, revision: 3 }, event: { kind: 'finished' } })] })];
+            listRuns.mockImplementation(async input => ({ runs: input.request.attention ? [] : [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} }));
+            const read = await openInbox();
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['workflow_run:run-listed'], count: 1, markAllRead: ['step-session'] }));
+
+            await read.screen.pressByTestIdAsync('inbox.ready.mark_all_read');
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: [], count: 0, markAllRead: [] }));
+            expect(homeSession?.viewer?.readState).toMatchObject({ lastViewedSessionSeq: 7, unreadSince: null });
+            expect(runFollowWrites).toEqual([{ clearOnceDeliveries: true }]);
+
+            await reloadSession();
+            await act(async () => publishHomeAccountChange(connection!.home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+            await waitForHomeGovernance(() => expect(homeSessionReads).toBeGreaterThan(0));
+            expect(read()).toEqual({ rows: [], count: 0, markAllRead: [] });
+        });
+
+        it('has no row and no count of its own while its Run has a row, and comes back once that row is gone', async () => {
+            let listed = true;
+            listRuns.mockImplementation(async () => page(listed ? ['run-listed'] : []));
+            const read = await openInbox();
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['workflow_run:run-listed'], count: 1, markAllRead: ['step-session'] }));
+
+            listed = false;
+            await act(async () => { publishHomeAccountChange(connection!.home.id, ['workflow-run:run-listed']); });
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['session:step-session'], count: 1, markAllRead: ['step-session'] }));
+        });
+
+        it('is told by the row of its Automation run too', async () => {
+            listRuns.mockResolvedValue(page([]));
+            listAutomationRuns.mockResolvedValue({ runs: [createAutomationRunFixture({ id: 'run-listed', state: 'failed' })], nextCursor: null });
+            const read = await openInbox();
+            await waitForHomeGovernance(() => expect(read()).toEqual({ rows: ['automation_run:run-listed'], count: 1, markAllRead: ['step-session'] }));
+        });
+
+        it.each<readonly [string, StepOptions]>([
+            ['the Home lists no row for its Run, as for a reader who cannot open it', { runId: 'run-unreadable' }],
+            ['the person follows that Session themselves', { follow: { follows: true, notificationLevel: 'important' } }],
+            ['the person asked to be told once about it', { follow: { once: { kind: 'first_needs_you' } } }],
+        ])('keeps its row and count when %s', async (_case, options) => {
+            listRuns.mockResolvedValue(page(['run-listed']));
+            const read = await openInbox(options);
+            await waitForHomeGovernance(() => expect(read()).toEqual({
+                rows: ['session:step-session', 'workflow_run:run-listed'], count: 2, markAllRead: ['step-session'] }));
+        });
     });
 
     it('keeps failure news and Automation occurrences out of the badge when Workflows is off', async () => {

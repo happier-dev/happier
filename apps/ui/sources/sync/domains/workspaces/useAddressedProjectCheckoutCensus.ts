@@ -43,21 +43,26 @@ function readAddressedProjectCheckoutCensus(lifetime: ServerAccountScopeLifetime
 }
 
 /** Finite Home censuses held only for the lifetime of the open reader. */
-export function useAddressedProjectCheckoutCensuses(lifetimes: readonly ServerAccountScopeLifetime[]) {
-    const reads = React.useRef(new Map<ServerAccountScopeLifetime, AbortController>());
+export function useAddressedProjectCheckoutCensuses(
+    lifetimes: readonly ServerAccountScopeLifetime[],
+    held?: Readonly<{ lifetime: ServerAccountScopeLifetime; snapshot: ProjectAccountRowsSnapshot }>,
+) {
+    const reads = React.useRef(new Map<ServerAccountScopeLifetime, { abort: AbortController; requested: boolean; heldSnapshot?: ProjectAccountRowsSnapshot }>());
     const [results, setResults] = React.useState<ReadonlyMap<ServerAccountScopeLifetime, ProjectAccountRowsSnapshot | null>>(() => new Map());
     React.useEffect(() => {
         const currentReads = reads.current;
         return () => {
-            for (const abort of currentReads.values()) abort.abort();
+            for (const { abort } of currentReads.values()) abort.abort();
             currentReads.clear();
         };
     }, []);
     React.useEffect(() => {
-        for (const lifetime of lifetimes) {
-            if (reads.current.has(lifetime) || !lifetime.isCurrent()) continue;
+        function track(lifetime: ServerAccountScopeLifetime) {
+            const previous = reads.current.get(lifetime);
+            if (previous) return previous;
             const abort = new AbortController();
-            reads.current.set(lifetime, abort);
+            const read = { abort, requested: false, heldSnapshot: undefined as ProjectAccountRowsSnapshot | undefined };
+            reads.current.set(lifetime, read);
             const retirement = lifetime.onRetire(() => {
                 abort.abort();
                 reads.current.delete(lifetime);
@@ -69,11 +74,26 @@ export function useAddressedProjectCheckoutCensuses(lifetimes: readonly ServerAc
                 });
             });
             abort.signal.addEventListener('abort', () => retirement.dispose(), { once: true });
-            void readAddressedProjectCheckoutCensus(lifetime, abort.signal).then(snapshot => {
-                if (!abort.signal.aborted) setResults(previous => new Map(previous).set(lifetime, snapshot));
+            return read;
+        }
+        // Keep the opened Home's known names across a focus change, while its addressed read settles.
+        if (held?.lifetime.isCurrent() && areServerAccountScopesEqual(held.lifetime.scope, held.snapshot.scope)) {
+            track(held.lifetime).heldSnapshot = held.snapshot;
+            setResults(previous => previous.get(held.lifetime) === held.snapshot
+                ? previous : new Map(previous).set(held.lifetime, held.snapshot));
+        }
+        for (const lifetime of lifetimes) {
+            if (!lifetime.isCurrent()) continue;
+            const read = track(lifetime);
+            if (read.requested) continue;
+            read.requested = true;
+            const heldAtRequest = read.heldSnapshot;
+            void readAddressedProjectCheckoutCensus(lifetime, read.abort.signal).then(snapshot => {
+                if (read.abort.signal.aborted || read.heldSnapshot !== heldAtRequest) return;
+                setResults(previous => new Map(previous).set(lifetime, snapshot));
             });
         }
-    }, [lifetimes]);
+    }, [held, lifetimes]);
     return results;
 }
 

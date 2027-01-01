@@ -55,14 +55,30 @@ type BrokerSavedSecretPin = Readonly<{
     consent?: BrokerHostedSavedSecretConsentV1 | null;
 }>;
 
-/** Open the selected owner's entry without disclosing the provider value to the caller. */
-export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+async function readSelectedDeploymentSavedSecret(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     const catalog = await readSavedSecretCatalogInContext(account, signal, { resourceId, expectedRevision });
     account.assertCurrent();
     if (!catalog.ok) return deploymentSavedSecretBrokerFailure(homeDomainFailureCode(catalog.failure));
-    const resource = catalog.resources.find(item => 'resourceId' in item && item.resourceId === resourceId);
+    return catalog.resources.find(item => 'resourceId' in item && item.resourceId === resourceId);
+}
+
+/** Open the selected owner's entry without disclosing the provider value to the caller. */
+export async function readOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+    const resource = await readSelectedDeploymentSavedSecret(account, pin, signal);
     return openOwnedDeploymentSavedSecretBrokerEntry(account, pin, resource, signal);
+}
+
+/** Identify the owner of the pinned credential without returning its readable value. */
+export async function readHostedDeploymentSavedSecretCustody(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+    const resource = await readSelectedDeploymentSavedSecret(account, pin, signal);
+    const entry = await openOwnedDeploymentSavedSecretBrokerEntry(account, pin, resource, signal);
+    if (entry) return { kind: 'broker', entry } as const;
+    if (resource && 'resourceId' in resource && resource.entry.relationship === 'owner' && resource.entry.revision === pin.resourceRevision
+        && resource.encryptionMode === 'plain' && resource.storedContent?.t === 'plain' && resource.storedContent.v.v === 1) {
+        return { kind: 'home' } as const;
+    }
+    return { kind: 'unavailable' } as const;
 }
 
 export async function readCurrentOwnedDeploymentSavedSecretBrokerEntry(
@@ -82,7 +98,16 @@ export async function readCurrentOwnedDeploymentSavedSecretBrokerEntry(
     return entry && { entry, resourceRevision };
 }
 
+export async function readOwnedDeploymentSavedSecretBrokerShare(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, signal?: AbortSignal) {
+    return openOwnedDeploymentSavedSecretBrokerShare(account, pin, await readSelectedDeploymentSavedSecret(account, pin, signal), signal);
+}
+
 export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, resource: SavedSecretResourceMaterialV1 | undefined, signal?: AbortSignal,
+    admittedEncryption?: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>) {
+    return (await openOwnedDeploymentSavedSecretBrokerShare(account, pin, resource, signal, admittedEncryption))?.entry ?? null;
+}
+
+async function openOwnedDeploymentSavedSecretBrokerShare(account: LazyActionAccountContext, pin: BrokerSavedSecretPin, resource: SavedSecretResourceMaterialV1 | undefined, signal?: AbortSignal,
     admittedEncryption?: Awaited<ReturnType<LazyActionAccountContext['resolveAccountEncryption']>>) {
     const { resourceId, resourceRevision: expectedRevision } = pin;
     signal?.throwIfAborted();
@@ -103,14 +128,14 @@ export async function openOwnedDeploymentSavedSecretBrokerEntry(account: LazyAct
             : dataKey && openSavedSecretResourceStoredContentV1({ mode, resourceId, storedContent, resourceDataKey: dataKey });
         const entry = readSavedSecretBrokerEntry(content);
         const ref = entry?.signedEntry.entry.ref;
-        if (!entry || !ref || !('savedSecret' in ref) || ref.savedSecret !== resourceId) {
+        if (!content || !entry || !ref || !('savedSecret' in ref) || ref.savedSecret !== resourceId) {
             return deploymentSavedSecretBrokerFailure('broker_signer_unavailable');
         }
         const expected = pin.consent === undefined ? HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 : pin.consent;
         if (expected && readBrokerSavedSecretConsentV1(ref).purpose !== expected.purpose) {
             return deploymentSavedSecretBrokerFailure('hosted_worker_use_not_allowed');
         }
-        return entry;
+        return { entry, name: content.name };
     } finally { dataKey?.fill(0); }
 }
 
@@ -131,7 +156,7 @@ export async function consentDeploymentSavedSecretWithBroker(broker: SavedSecret
     const authority = await broker.authority();
     const prepared = await prepareInstalledBrokerEntry(authority, {
         brokerId, wrappingKey, secret: value,
-        previousOwnerSigningPublicKey: input.previous?.signedEntry.entry.ownerSigningPublicKey,
+        renews: Boolean(input.previous),
         entry: { entryVersion: 1, entryId: randomUUID(), ref,
             authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, destination: null, settings: {} },
     });

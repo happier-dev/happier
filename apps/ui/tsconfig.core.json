@@ -4107,6 +4107,7 @@
     "sources/components/settings/usage/widgets/UsageResetCelebration.tsx",
     "sources/components/settings/usage/widgets/UsageResetPlannerWidget.tsx",
     "sources/components/settings/usage/widgets/UsageRhythmWidget.tsx",
+    "sources/components/settings/usage/widgets/UsageSessionToMergeBody.tsx",
     "sources/components/settings/usage/widgets/UsageSessionValueWidget.tsx",
     "sources/components/settings/usage/widgets/UsageSourcePanels.tsx",
     "sources/components/settings/usage/widgets/UsageSourcesWidget.tsx",

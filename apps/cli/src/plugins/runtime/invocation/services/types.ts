@@ -51,6 +51,7 @@ export type PluginExternalActionContext = Readonly<{
     externalActionCredential?: NonNullable<ActionExecutorContext['externalActionCredential']>;
     externalActionExecutionAuthorization: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
     externalActionTarget: NonNullable<ActionExecutorContext['externalActionTarget']>;
+    prepareNestedApprovalKeyEvidence?: ActionExecutorContext['prepareNestedApprovalKeyEvidence'];
     signExternalActionApprovalInput?: NonNullable<ActionExecutorContext['signExternalActionApprovalInput']>;
     prepareSelectedResourceWatch?: () => Promise<void>;
 }>;
@@ -63,6 +64,11 @@ export type PluginInvocationServicesSeed = Readonly<{
     /** Action admission result. Null means the Action has no attributed requester. */
     admittedRequesterAccountId?: string | null;
     approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
+    /** Design Build publication consumes only a Home scope the requester personally approved. */
+    audienceApproval?: import('@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1').ArtifactDesignBuildAudienceApprovalV1;
+    audienceApprovalAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+    /** Exact picture bytes held only while this invocation proceeds without waiting. */
+    readAdmittedBuildImage?: import('../designBuildAudience').DesignBuildAudiencePreparation['readAdmittedBuildImage'];
     /** Local adopted-source lookup bound to the exact admitted Account and occurrence. */
     readCheckpointedSourceAutomation?: import('@happier-dev/plugin-sdk/events').EventsService['readCheckpointedSourceAutomation'];
     /** Account custody retained by the Session admission; never an SDK operand. */
@@ -131,6 +137,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     externalActionContext?: PluginExternalActionContext;
     /** Original host-admitted Action source; never part of the public plugin context. */
     approvalContext?: ActionExecutorContext;
+    authorizeWorkspaceWrite?: () => Promise<void>;
     /** Normalized operands captured by the admitted Action owner, never discovery metadata. */
     actionInput?: unknown;
     /** Invocation-local source selection shared by enumeration and nested dispatch. */
@@ -184,6 +191,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     bypassActionInterception?: true;
     /** Host-private lifetime for invocation-scoped diagnostic credential leases. */
     redactionLifetimeSignal?: AbortSignal;
+    taskEditSettlementSignal?: AbortSignal;
     /** Host-private current-turn authority for runner-owned privileged effects. */
     readActiveTurnAdmissionWitness?(): AgentInvocationTurnAdmissionWitness | null;
     isOccurrenceCurrent(): boolean;
@@ -239,6 +247,8 @@ export type PluginInvocationServiceBinding = Readonly<{
      * present. Manifest declarations do not set these constraints.
      */
     sessionScopes?: readonly PluginSessionAccessScope[];
+    /** Channels ingress may admit a Session from a host-read Account row. */
+    channelIngressSessions?: true;
     /** Declared whole-checkout operations selected for this contribution. */
     worktreeCheckoutAccess?: Readonly<{ read: boolean; write: boolean }>;
     connectedAccountScopes?: readonly PluginConnectedAccountBindingScope[];

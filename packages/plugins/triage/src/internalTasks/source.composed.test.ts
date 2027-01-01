@@ -7,12 +7,12 @@ import { TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1'
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { TriageListEntriesResultV1Schema } from '../actions/listEntriesProtocol.js';
 import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
-import { applyTodoSessionLinkV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { applyTodoSessionLinkV1, bindTodoClaimV1, TodoItemV1StoredSchema, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { buildTriageTaskHandoverFactsV1 } from './handover.js';
-import { fixture } from './taskGraph.test-support.js';
+import { fixture, graphFixture } from './taskGraph.test-support.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { runTriageScanPass } from '../projection/scanPass.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1, TRIAGE_LIST_NO_FILTERS_V1 } from '../projection/listWindow.js';
@@ -24,6 +24,8 @@ import { TriageSavedViewsCatalogValueV1Schema } from '../actions/savedViewsProto
 import { TriageCreateTaskActionResultV1Schema } from '../actions/tasksProtocol.js';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { TaskResourceMutateRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 
 const scope = { serverId: 'home', accountId: 'account' };
 // Rechecked against ../0.2 HEAD 2bf968563bf2015455c0cd54bcc74e91f67891b9:
@@ -100,11 +102,14 @@ describe('registered internal Happier task source', () => {
     }, undefined, () => InternalTaskReadOutputSchema.parse({ status: 'failed', reason: 'task_storage_unavailable' }));
   });
   it('reports authoritative missing Task access as absent, preserving other refusals', async () => {
-    for (const reason of ['task_not_found', 'task_access_denied', 'task_storage_unavailable']) {
+    for (const [reason, outcome] of [
+      ['task_not_found', { kind: 'absent', localRef }],
+      ['task_access_denied', { kind: 'unresolved', failure: { class: 'permission', code: 'task_access_denied' } }],
+      ['server_unreachable', { kind: 'unresolved', failure: { class: 'transient', code: 'server_unreachable' } }],
+    ] as const) {
       await withSource(async (kit, calls) => {
         const result = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
-        expect(result).toMatchObject(reason === 'task_not_found'
-          ? { kind: 'absent', localRef } : { kind: 'unresolved', failure: { code: reason } });
+        expect(result).toMatchObject(outcome);
         expect(calls.map(call => call.id)).toEqual(['tasks.internal.read']);
       }, undefined, () => ({ status: 'refused', reason }));
     }
@@ -270,6 +275,18 @@ describe('registered internal Happier task source', () => {
       if (page.kind !== 'complete') throw new Error('Expected all Tasks');
       expect(page.observations.map(value => value.localRef.entryId)).toEqual(['delta', 'bravo', 'charlie', 'alpha', 'echo']);
     }, sortedList);
+  });
+
+  it('names the draft fields a reused Task kept in the source write result', async () => {
+    await withSource(async kit => {
+      const result = await kit.invokeAction('internal/tasks/create-v1', { v: 1, instance, kindId: 'task', fields: { title: 'Follow up' } });
+      expect(TriageTaskWriteResultV1Schema.parse(result)).toMatchObject({
+        kind: 'applied', observation: { localRef }, unappliedFields: ['howTested', 'assigneeIds', 'dueDate', 'labelIds'],
+      });
+    }, undefined, () => ({
+      status: 'applied', scope, todo: { ...predecessor, state: 'unstarted' },
+      unappliedFields: ['howTested', 'owner', 'dueAt', 'labels'],
+    }));
   });
 
   it.each(['notStarted', 'denied', 'cancelled', 'responseLost'] as const)('preserves the internal host write outcome for create, edit and transition: %s', async outcome => {
@@ -525,6 +542,76 @@ describe('registered internal Happier task source', () => {
         sessionId: 'my-session', linkedAtMs: 2, displayPath: 'Shared task' }] });
     }, list);
   });
+  it('keeps the guest’s own Session on the shared Task page after handover', async () => {
+    const ownerAccountId = 'other';
+    const address = { taskId: predecessor.id, ownerAccountId };
+    const sharedRef = internalTaskLocalRefV1(predecessor.id, ownerAccountId);
+    const guestAttempt = { sessionId: 'guest-work' };
+    const ownerAttempt = { sessionId: 'owner-work' };
+    let row = { ...address, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
+      content: { t: 'plain', v: predecessor } };
+    const run = (accountId: string, actionId: string, input: unknown) =>
+      executeInternalTaskAction({
+        scope: { ...scope, accountId }, actionId: actionId as Parameters<typeof executeInternalTaskAction>[0]['actionId'],
+        input, requireCurrent() {}, createId: () => 'unused',
+        port: {
+          read: async () => ({ value: null, version: 0 }),
+          list: async () => [],
+          mutate: async () => { throw new Error('Shared Task writes use the resource'); },
+        },
+        resources: {
+          accountId, requireCurrent() {},
+          async request({ method, path, body }) {
+            if (path.startsWith('/v2/sessions/')) {
+              if (path !== '/v2/sessions/guest-work?accessProjectionVersion=1') return { status: 404, body: {} };
+              const level = accountId === scope.accountId ? 'owner' : 'view';
+              return { status: 200, body: { session: { id: guestAttempt.sessionId, effectiveAccess: {
+                v: 1, level, sources: level === 'owner' ? [{ kind: 'owner' }] : [{ kind: 'direct', shareId: 'share' }],
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: level === 'owner', grants: [{ accessLevel: 'view', canApprovePermissions: false }] }),
+              } } } };
+            }
+            if (method === 'PUT') {
+              const write = TaskResourceMutateRequestV1Schema.parse(body);
+              if (write.expectedVersion !== row.version) return { status: 409, body: { error: 'task_version_conflict' } };
+              if (write.content.t !== 'plain') throw new Error('Expected plaintext Task');
+              row = { ...row, version: row.version + 1,
+                content: { t: 'plain', v: write.content.v as typeof predecessor } };
+            }
+            return { status: 200, body: path.includes('?selection=') ? { tasks: [row], selectionApplied: true } : row };
+          },
+          crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+            openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+        },
+      });
+    const transition = (accountId: string, expectedVersion: number, claim: unknown) =>
+      run(accountId, 'tasks.internal.transition', { ...address, expectedVersion, state: 'started', claim });
+    expect(await transition(scope.accountId, 1, { kind: 'take', attemptBinding: guestAttempt }))
+      .toMatchObject({ status: 'applied', todo: { attemptBinding: guestAttempt, version: 2 } });
+    expect(await transition(ownerAccountId, 2, { kind: 'take', attemptBinding: ownerAttempt, replaceAttempt: guestAttempt }))
+      .toMatchObject({ status: 'applied', todo: { attemptBinding: ownerAttempt, version: 3 } });
+
+    const reopen = async (viewer: string, ref = sharedRef) => {
+      let result: ReturnType<typeof TriageGetResultV1Schema.parse> | undefined;
+      await withSource(async kit => {
+        result = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: ref }));
+      }, undefined, (id, input) => run(viewer, id, input));
+      if (result?.kind !== 'present') throw new Error('Expected the handed-over Task to reopen');
+      return readInternalTaskDetailDataV1(result.detailData);
+    };
+    const reopened = await reopen(scope.accountId);
+    expect(reopened).toMatchObject({ assignedAgent: { sessionId: ownerAttempt.sessionId }, sessionLinks: {
+      kind: 'complete', links: expect.arrayContaining([expect.objectContaining({ sessionId: guestAttempt.sessionId })]),
+    } });
+    expect(reopened?.sessionLinks).not.toMatchObject({
+      links: expect.arrayContaining([expect.objectContaining({ sessionId: 'session-old' })]),
+    });
+    for (const [viewer, ref] of [[ownerAccountId, localRef], ['another-editor', sharedRef]] as const) {
+      expect((await reopen(viewer, ref))?.sessionLinks).not.toMatchObject({
+        links: expect.arrayContaining([expect.objectContaining({ sessionId: guestAttempt.sessionId })]),
+      });
+    }
+
+  });
   it('preserves same-Home qualified shared Session links for the recipient on detail and inverse reads', async () => {
     const sharedRef = { ...localRef, collisionScope: 'account:other' };
     const shared = { ...predecessor, state: 'unstarted', ownerAccountId: 'other', access: 'view', linkedSessions: {
@@ -651,7 +738,7 @@ describe('registered internal Happier task source', () => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
         v: 1, instance, page: { kind: 'initial', limit: 20 },
       }));
-      expect(scan).toMatchObject({ kind: 'complete', observations: [{ snapshot: { assigneeLabel: 'Mara' } }] });
+      expect(scan).toMatchObject({ kind: 'complete', observations: [{ snapshot: { assigneeLabel: 'Mara', assigneeAccountId: scope.accountId } }] });
     }, { status: 'ok', scope, todos: [{ ...predecessor, state: 'unstarted', owner: scope.accountId, ownerDisplayName: 'Mara' }], undoneOrder: [predecessor.id], completedOrder: [] });
     await withSource(async kit => {
       const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
@@ -659,6 +746,7 @@ describe('registered internal Happier task source', () => {
       }));
       if (scan.kind !== 'complete' || scan.observations[0]?.kind !== 'present') throw new Error('Expected personal task');
       expect(scan.observations[0].snapshot.assigneeLabel).toBeNull();
+      expect(scan.observations[0].snapshot).not.toHaveProperty('assigneeAccountId');
     });
     const friends = { ...predecessor, state: 'unstarted', assignee: { kind: 'person', accountId: 'friend-account' } };
     const port: AccountJsonKvCollectionPort = {
@@ -675,6 +763,52 @@ describe('registered internal Happier task source', () => {
       if (id !== 'tasks.internal.read' && id !== 'tasks.internal.list') throw new Error(`Unexpected Action ${id}`);
       return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
     });
+  });
+  it('reads the receipt time beside the unchanged result for a later attempt, including a shared reader', async () => {
+    const previousWorker = { sessionId: 'previous-worker', runId: 'previous-run' };
+    const nextWorker = { sessionId: 'next-worker', runId: 'next-run' };
+    const rows = new Map<string, { value: unknown; version: number }>([
+      ['todo.old', { value: { ...predecessor, id: 'old', state: 'started', attemptBinding: previousWorker }, version: 4 }],
+    ]);
+    const owner = await fixture(undefined, rows);
+    const shared = await graphFixture({ childOnly: true, access: 'view' });
+    try {
+      const row = rows.get('todo.old')!;
+      const write = await executeInternalTaskAction({ actionId: 'tasks.internal.transition', scope, claimant: previousWorker,
+        input: { taskId: 'old', expectedVersion: row.version, state: 'ready_for_review', claim: { kind: 'result', report: 'Earlier report' } },
+        port: {
+          read: async key => rows.get(key) ?? { value: null, version: -1 },
+          list: async () => [],
+          mutate: async mutations => ({ success: true, results: mutations.map(({ key, value, version }) => {
+            rows.set(key, { value, version: version + 1 });
+            return { key, version: version + 1 };
+          }) }),
+        }, requireCurrent() {}, createId: () => 'unused',
+      });
+      expect(write).toMatchObject({ status: 'applied' });
+      const stored = rows.get('todo.old')!;
+      const result = TodoItemV1StoredSchema.parse(stored.value);
+      const returnedAtMs = result.settledClaim!.returnReceipt!.todo.updatedAt;
+      const next = { value: bindTodoClaimV1(result, nextWorker, returnedAtMs + 1), version: stored.version + 1 };
+      rows.set('todo.old', next);
+      shared.rows.set('todo.old', next);
+
+      const oldResult = { by: previousWorker, version: 5, runLink: previousWorker, report: 'Earlier report' };
+      const readDetails = [
+        await owner.detail(),
+        TriageGetResultV1Schema.parse(await shared.kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef: internalTaskLocalRefV1('old', scope.accountId) })),
+      ];
+      for (const detail of readDetails) {
+        if (detail.kind !== 'present') throw new Error('Expected the admitted Task detail');
+        expect(detail.detailData).toHaveProperty('earlierResult', oldResult);
+        expect(readInternalTaskDetailDataV1(detail.detailData)).toMatchObject({
+          earlierResult: oldResult, returnedAtMs, claim: { attemptBinding: nextWorker, claimedAt: returnedAtMs + 1 },
+        });
+        expect(readInternalTaskDetailDataV1({ earlierResult: oldResult })?.earlierResult).toEqual(oldResult);
+      }
+    } finally {
+      await Promise.all([owner.kit.dispose(), shared.kit.dispose()]);
+    }
   });
   it('keeps the Responsible person in Mine while showing an earlier return beside the live worker', async () => {
     const current = { sessionId: 'live-worker', runId: 'live-run' };
@@ -802,6 +936,21 @@ describe('registered internal Happier task source', () => {
       }));
       expect(scan.kind === 'complete' && scan.observations.map(row => row.localRef.entryId)).toEqual(['active', 'recent']);
     }, { status: 'ok', scope, todos, undoneOrder: ['active'], completedOrder: ['recent', 'old', 'unknown'] });
+  });
+  it.each([
+    ['its job stands in the list', {}, 'internalTasksFoldedSuffix'],
+    ['its job finished before the shown time', { state: 'completed', done: true, completedAt: 1 }, 'pageLimit'],
+    ['its job is not the reader\u2019s own', { createdBy: 'someone-else' }, 'pageLimit'],
+  ] as const)('says that only Tasks inside a listed job are left when %s', async (_name, jobFacts, reason) => {
+    const mine = { ...predecessor, state: 'unstarted', createdBy: scope.accountId };
+    const todos = [{ ...mine, id: 'single' }, { ...mine, id: 'job', group: true, ...jobFacts },
+      { ...mine, id: 'piece-1', parentId: 'job' }, { ...mine, id: 'piece-2', parentId: 'job' }, { ...mine, id: 'piece-3', parentId: 'job' }];
+    await withSource(async kit => {
+      const scan = TriageScanResultV1Schema.parse(await kit.invokeAction('internal/tasks/scan-v1', {
+        v: 1, instance, completed: { kindIds: ['task'], sinceMs: 100 }, page: { kind: 'initial', limit: 2 },
+      }));
+      expect(scan).toMatchObject({ kind: 'page', evidence: { kind: 'partial', reason } });
+    }, { status: 'ok', scope, todos, undoneOrder: [], completedOrder: [] });
   });
   it('projects personal due/completion facts and the declared one-step completion through registered scan admission', async () => {
     await withSource(async kit => {

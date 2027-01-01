@@ -1,9 +1,14 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { z } from 'zod/mini';
+import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { buildAcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { AgentNativeResumeIdentityV1Schema } from '@happier-dev/protocol/agents/nativeResumeIdentityV1';
 import { SessionIdentityAdditionsV1Schema, type SessionIdentityAdditions } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { SessionAttestedContextV1Schema, type SessionAttestedContextV1 } from '@happier-dev/protocol/sessions/creation/sessionAttestedContextV1';
+import { retainAgentAccountStartSettingsV1, type AdmittedAgentAccountSettingsV1, type SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -34,6 +39,8 @@ import { ProviderBoundModelRefSchema, SessionModelSelectionIntentV1Schema } from
 import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/schemas';
 import type { SessionModelMutationExpectedV1, SessionModelMutationReversalV1, SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 
+import { readLeveledSettingChoiceV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { SessionStateFieldWriteValue } from './_types.js';
 import {
   clearMatchingAcpConfigOptionIntentFromMetadata,
@@ -43,9 +50,11 @@ import {
   writeModelIntentToMetadata,
   readModelIntentFromMetadata,
   readModelIntentUpdatedAtFromMetadata,
+  resetModelBoundConfigOptionIntents,
   writePermissionModeIntentToMetadata,
 } from './bindings/intent.js';
 import { MODEL_OVERRIDE_KEY, MODEL_SELECTION_INTENT_KEY } from './bindings/metadataKeys.js';
+import { readAcpSessionModeIntentFromMetadata } from './bindings/sessionModeIntent.js';
 import { writeRuntimeDescriptorSessionState } from './bindings/runtimeDescriptor.js';
 import { summaryTextBinding } from './bindings/summaryText.js';
 import { writeTranscriptToolCallsViewPreferences } from './bindings/transcriptToolCalls.js';
@@ -334,9 +343,12 @@ export function createModelIntentV2MetadataCasCandidate(input: Readonly<{
       delete next.modelSelectionIntentV1;
       delete next.modelOverrideV1;
       accepted = true;
+      const previous = SessionModelSelectionV2Schema.safeParse(record.modelSelectionIntentV2);
+      const selectionChanged = !previous.success || JSON.stringify(previous.data.ref) !== JSON.stringify(requested.ref);
+      const withModelBoundChoicesReset = selectionChanged ? resetModelBoundConfigOptionIntents(next, updatedAt) : next;
       return (effort && isCarriedReasoningEffortUnavailable(effort, updatedAt, input.selectedModelOptions)
-        ? writeAcpConfigOptionIntentToMetadata(next, { configId: effort.configId, value: null, updatedAt })
-        : next) as TMetadata;
+        ? writeAcpConfigOptionIntentToMetadata(withModelBoundChoicesReset, { configId: effort.configId, value: null, updatedAt })
+        : withModelBoundChoicesReset) as TMetadata;
     },
     readState: () => ({ accepted, updatedAt }),
   });
@@ -393,9 +405,17 @@ export function applyAcpSessionModeIntentSessionMetadata<TMetadata extends Sessi
   metadata: TMetadata,
   value: SessionStateFieldWriteValue<'intent.acpSessionMode'>,
 ): TMetadata {
+  return writeAcpSessionModeIntentToMetadata(metadata, value);
+}
+
+/** Leaves the current Mode for the one it replaced. A person who chose something else instead ends it without going back. */
+export function leaveAcpSessionModeIntentSessionMetadata<TMetadata extends SessionMetadata>(
+  metadata: TMetadata,
+  input: Readonly<{ updatedAt: number; goesBack: boolean }>,
+): TMetadata {
   return writeAcpSessionModeIntentToMetadata(metadata, {
-    modeId: value.modeId,
-    updatedAt: value.updatedAt,
+    modeId: input.goesBack ? readAcpSessionModeIntentFromMetadata(metadata)?.resumeModeId ?? null : null,
+    updatedAt: input.updatedAt,
   });
 }
 
@@ -426,14 +446,16 @@ export function clearAcpConfigOptionIntentSessionMetadata<TMetadata extends Sess
 
 
 type SessionBirthMetadataFieldsV1 = Pick<SessionOwnerMetadataV1, 'work'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'>
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>;
 
 export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   machineId?: string;
   manager?: SessionManagerV1;
   tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs'];
+  initialWorkCapacityLimit?: number | null;
   directoryKind?: 'path' | 'managed';
+  sessionMessageCollect?: SessionBirthMetadataFieldsV1['sessionMessageCollect'];
   profileId?: string | null;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
   placementOrigin?: MachinePoolSelectionOriginV1;
@@ -441,7 +463,9 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   resume?: string;
   connectedServices?: unknown;
   connectedServicesUpdatedAt?: number;
+  agentAccountSettings?: AdmittedAgentAccountSettingsV1;
   startProvenance?: NonNullable<SessionBirthMetadataFieldsV1['work']>['sessionStartProvenanceV1'];
+  startSettingsApplied?: SessionStartSettingsV1;
   initialSessionRolesV1?: SessionRolesV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
   initialTitle?: string;
@@ -453,7 +477,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
   identity?: SessionIdentityAdditions;
   attestedContext?: SessionAttestedContextV1;
@@ -467,35 +491,41 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
 /** All fresh row creators use the same birth facts; source metadata cannot choose a child's kind. */
 export function applyInitialSessionCreationFactsToMetadata<TMetadata extends SessionMetadata & Pick<SessionBirthMetadataFieldsV1, 'work' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'>>(
     metadata: TMetadata,
-    facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: 'allow' | 'deny'; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
+    facts: Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny'; workspaceWrites?: RoleWorkspaceWritesV1; nativeSandbox?: 'on' | 'off'; identity?: SessionIdentityAdditions;
         /** The manager this Session starts under. Its start instructions name it, so no later message repeats it. */
         manager?: SessionManagerV1; tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs']; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls; initialTitle?: string;
-        accountSettings?: Readonly<Record<string, unknown>> }>,
-): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
-    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
-    const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot,
+        sessionMessageCollect?: SessionBirthMetadataFieldsV1['sessionMessageCollect'];
+        initialWorkCapacityLimit?: number | null;
+        accountSettings?: Readonly<Record<string, unknown>>; startSettingsApplied?: SessionStartSettingsV1; agentAccountSettings?: AdmittedAgentAccountSettingsV1 }>,
+): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
+    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
+    const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot, skipMemoryUpkeep: _inheritedUpkeepChoice,
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
         unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
         nativeSandbox: _inheritedNativeSandbox, lastNotifiedManagerSessionId: _inheritedManager,
-        tellLeadWhenQuietAfterMs: _inheritedQuietInterval,
+        tellLeadWhenQuietAfterMs: _inheritedQuietInterval, sessionMessageCollect: _inheritedCollectionInterval,
         attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
         ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
-    const identity = facts.identity === undefined ? undefined : SessionIdentityAdditionsV1Schema.parse(facts.identity);
+    const { sessionStartSettingsV1: _inheritedStartSettings, ...otherWork } = work ?? {};
+    const startSettings = retainAgentAccountStartSettingsV1(facts.startSettingsApplied, facts.agentAccountSettings);
+    // Leaving out the upkeep is a choice for the start alone; the Session doesn't keep it.
+    const { skipMemoryUpkeep: _upkeepChoice, ...identity } = facts.identity === undefined ? {} : SessionIdentityAdditionsV1Schema.parse(facts.identity);
     const approvalProfileId = facts.approvalProfileId === undefined ? inheritedApprovalProfileId
         : z.nullable(ApprovalProfileIdV1Schema).parse(facts.approvalProfileId);
     const approvalProfileTeamOrGroupDerived = facts.approvalProfileTeamOrGroupDerived
         ?? (facts.approvalProfileId === undefined ? inheritedApprovalProfileTeamOrGroupDerived : false);
-    const memorySetting = identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
+    const memorySetting = identity.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
     const memoryEnabled = facts.memoryEnabled ?? ACCOUNT_SETTING_DEFINITIONS[memorySetting].schema.parse(
         facts.accountSettings && Object.prototype.propertyIsEnumerable.call(facts.accountSettings, memorySetting)
             ? facts.accountSettings[memorySetting] : undefined,
     );
-    return {
+    const birth = {
         ...base,
         ...identity,
         ...(facts.manager === undefined ? {} : { lastNotifiedManagerSessionId: facts.manager.sessionId }),
         ...(facts.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: facts.tellLeadWhenQuietAfterMs }),
+        ...(facts.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: facts.sessionMessageCollect }),
         ...(approvalProfileId === undefined ? {} : { approvalProfileId,
             approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? false }),
         ...(facts.attestedContext === undefined ? {} : { attestedContext: SessionAttestedContextV1Schema.parse(facts.attestedContext) }),
@@ -503,7 +533,8 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         ...(facts.unlistedTools === undefined ? {} : { unlistedTools: facts.unlistedTools }),
         ...(facts.workspaceWrites === undefined ? {} : { workspaceWrites: facts.workspaceWrites }),
         ...(facts.nativeSandbox === undefined ? {} : { nativeSandbox: facts.nativeSandbox }),
-        work: { ...work,
+        work: { ...otherWork,
+            ...(startSettings === undefined ? {} : { sessionStartSettingsV1: startSettings }),
             ...(facts.initialToolCalls === undefined ? {} : {
                 viewPreferences: writeTranscriptToolCallsViewPreferences(work?.viewPreferences, facts.initialToolCalls),
             }),
@@ -511,30 +542,56 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
             ...(facts.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(facts.promptStack) }),
             memoryEnabled },
     };
+    const limit = facts.initialWorkCapacityLimit === undefined
+        ? readLeveledSettingChoiceV1(facts.startSettingsApplied?.coordinationWorkAtOnce && {
+            coordinationWorkAtOnce: facts.startSettingsApplied.coordinationWorkAtOnce.value,
+        }, 'coordinationWorkAtOnce')
+        : { ok: true as const, value: { limit: facts.initialWorkCapacityLimit } };
+    return facts.manager || !limit?.ok || limit.value.limit === null ? birth
+        : writeSessionWorkCapacityLimitV1ToMetadata(birth, limit.value.limit);
 }
 
 /**
  * The private facts of a Session its person starts on another person's Machine. That Machine can't open or extend
  * them, so they must already name where the Session runs, or the person's own devices can't reach it, the permission
  * mode, or those devices send 'default' with every message, the model with its source, or they take it for one of the
- * Agent's own, and the Agent's mode and options, the Role and the Crew it was started as, or they show none.
+ * Agent's own. They also carry the configured Agent's identity and name, its mode and options, and the Role and
+ * Crew it started with.
  */
 export function buildScopedSessionBirthMetadata(
     machineId: string,
     start: Parameters<typeof applyInitialSessionCreationFactsToMetadata>[1]
         & BirthChoices
-        & Readonly<{ roleId?: string; initialSessionRolesV1?: SessionRolesV1; agentModeId?: string; configuration?: AgentSessionConfigurationSnapshotV1; directory: Readonly<{ kind: 'path'; path: string } | { kind: 'managed' }> }>,
+        & Readonly<{
+            roleId?: string;
+            initialSessionRolesV1?: SessionRolesV1;
+            agentModeId?: string;
+            configuration?: AgentSessionConfigurationSnapshotV1;
+            profileId?: string | null;
+            directory: SessionDirectoryIntentV1;
+            configuredAgent?: Pick<AcpCatalogDefinitionV1, 'id' | 'title' | 'updatedAt'>;
+        }>,
 ) {
-    const { directory, roleId, configuration } = start;
+    const { directory, roleId, configuration, configuredAgent } = start;
     const sessionRolesV1 = start.initialSessionRolesV1 ?? (roleId ? snapshotSessionRolesAtSpawnV1({ roleId, roles: {} }) : undefined);
     const modeId = start.agentModeId ?? configuration?.mode.value;
+    // The other Machine keeps this person's work in their own private folder, also inside a Dev Container.
     const chosen = applySessionConfigOptionOverridesToMetadata(applyBirthChoices({ machineId,
+        ...(start.profileId ? { profileId: start.profileId } : {}),
         ...(directory.kind === 'path' ? { path: directory.path } : { sessionDirectoryV1: { v: 1 as const, kind: 'managed' as const } }),
     }, start), configuration ? buildSessionConfigOptionOverridesFromServerStart(configuration) : null);
     const birth = applyInitialSessionCreationFactsToMetadata(modeId ? applyAcpSessionModeIntentSessionMetadata(chosen, {
         v: 1, modeId, updatedAt: configuration?.mode.updatedAtMs || Date.now(),
     }) : chosen, start);
-    return { ...birth, work: { ...birth.work, ...(sessionRolesV1 ? { sessionRolesV1 } : {}) } };
+    return {
+        ...birth,
+        ...(configuredAgent ? { acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
+            backendId: configuredAgent.id,
+            title: configuredAgent.title,
+            updatedAt: configuredAgent.updatedAt,
+        }) } : {}),
+        work: { ...birth.work, ...(sessionRolesV1 ? { sessionRolesV1 } : {}) },
+    };
 }
 
 export function applySessionConfigOptionOverridesToMetadata<TMetadata extends SessionMetadata>(

@@ -377,6 +377,65 @@ describe('DaemonSpeechStreamSender', () => {
     }
   });
 
+  it('coalesces unsent PCM frames in linear memory without quadratic copies while isolating caller mutations', async () => {
+    const firstChunkAck = deferred<any>();
+    const received: Uint8Array[] = [];
+    const sender = createDaemonSpeechStreamSender({
+      requestId: 'request-linear-coalesce',
+      maxInFlightChunks: 1,
+      maxInFlightBytes: 64 * 1024,
+      transport: {
+        maxPcm16ChunkBytes: 64 * 1024,
+        start: async () => startResponse({ streamId: 'stream-lin', generation: 0 }),
+        chunk: async ({ seq, carrierFrame }) => {
+          if (carrierFrame.kind !== 'binary_tunnel_frame_v2') throw new Error('expected binary frame');
+          received.push(new Uint8Array(carrierFrame.payloadBytes));
+          if (seq === 0) return firstChunkAck.promise;
+          return { ok: true, streamId: 'stream-lin', generation: 0, ackSeq: seq, events: [] };
+        },
+        finish: async ({ finalSeq }) => ({
+          ok: true, streamId: 'stream-lin', generation: 0, ackSeq: finalSeq,
+          finalText: 'ok', language: 'en', modelPackId: null, events: [],
+        }),
+        cancel: async () => ({ ok: true, streamId: 'stream-lin', generation: 0 }),
+      },
+      carrierAdapter: createDaemonSpeechStreamCarrierAdapter({ routeKind: 'server_relay', binaryCapable: true }),
+    });
+    const origSet = Uint8Array.prototype.set;
+    const setSpy = vi.spyOn(Uint8Array.prototype, 'set');
+    const pending: Promise<unknown>[] = [];
+    try {
+      await sender.start();
+      // Occupy the single in-flight slot so the next 64 frames coalesce into one unsent packet.
+      pending.push(sender.pushChunk(new Uint8Array(640).fill(0xaa)));
+      let copiedBytesDuringCoalesce = 0;
+      setSpy.mockClear();
+      setSpy.mockImplementation(function (this: Uint8Array, source: ArrayLike<number>, offset?: number) {
+        copiedBytesDuringCoalesce += source.length;
+        return origSet.call(this, source, offset);
+      });
+      const expected: number[] = [];
+      const reusableCallerBuf = new Uint8Array(640);
+      for (let i = 0; i < 64; i += 1) {
+        reusableCallerBuf.fill(i + 1);
+        expected.push(...reusableCallerBuf);
+        pending.push(sender.pushChunk(reusableCallerBuf));
+        // Caller mutates buffer immediately after pushChunk: queued PCM must remain isolated.
+        reusableCallerBuf.fill(0xff);
+      }
+      // 64 * 640 = 40,960 bytes. Quadratic coalescing copies ~1.34 MB (>30x); linear must stay <= 3x.
+      expect(copiedBytesDuringCoalesce).toBeLessThanOrEqual(64 * 640 * 3);
+      firstChunkAck.resolve({ ok: true, streamId: 'stream-lin', generation: 0, ackSeq: 0, events: [] });
+      await Promise.all(pending);
+      expect(received).toHaveLength(2);
+      expect([...received[1]!]).toEqual(expected);
+    } finally {
+      setSpy.mockRestore();
+      await sender.cancel();
+      await Promise.allSettled(pending);
+    }
+  });
+
   it('sends multiple 20 ms chunks before the first application acknowledgement', async () => {
     const responses = [deferred<any>(), deferred<any>()];
     const bothChunksEntered = deferred<void>();

@@ -33,6 +33,7 @@ import { NewSessionComposerCloseButton } from './NewSessionComposerCloseButton';
 import { NewSessionPageFieldHead } from './NewSessionPageFieldHead';
 import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navigation/newSessionHost';
 import { router as appRouter, type Href } from 'expo-router';
+import { useStartFolderChoiceName } from '../startAs/useStartFolderName';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
 import type { GlassSurfaceGroup } from '@/components/ui/glass/glassMaterial';
 import { HomeJoiningMachine } from '@/components/hub/composer/HomeJoiningMachinePlacement';
@@ -90,6 +91,14 @@ export function NewSessionComposerCard(input: Readonly<{
     const embeddedHost = useNewSessionEmbeddedHost();
     // The page says over the message what sending it does; Close then ends that line instead of standing beside Send.
     const pageHead = typeof embeddedHost?.pageOwned === 'object' ? embeddedHost.pageOwned : undefined;
+    // Where the work runs is the page's question here: its folder says its name, for a path loses its telling end in a row of chips.
+    const openFolderPath = pageHead?.placeOpen && props.folderChipState?.kind === 'folder' ? props.selectedPath : null;
+    const openFolder = React.useMemo(() => openFolderPath === null ? null
+        : { path: openFolderPath, homeDir: props.selectedMachineHomeDir ?? undefined, machineId: props.selectedMachineId ?? null },
+    [openFolderPath, props.selectedMachineHomeDir, props.selectedMachineId]);
+    const openFolderName = useStartFolderChoiceName(props.targetServerId, openFolder);
+    const folderChipState = React.useMemo(() => props.folderChipState?.kind === 'folder' && openFolderName !== undefined
+        ? { ...props.folderChipState, name: openFolderName } : props.folderChipState, [openFolderName, props.folderChipState]);
     // A host's creation profile fixes what a visitor starts: the account, tags, workflows, prompt library and
     // composer layout are the owner's, so none of them is offered or named.
     const offersOwnerTools = embeddedHost?.creationProfile === undefined;
@@ -99,6 +108,7 @@ export function NewSessionComposerCard(input: Readonly<{
         hasSendableAttachments,
         attachmentsLoading,
         agentInputAttachments,
+        attachmentDraftIds,
         addWebFiles,
         attachmentDropHint,
         addPickedAttachments,
@@ -298,7 +308,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         engineControls={input.engineControls}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
-                        controlPreset={pageHead ? 'pageOwnedHeaded' : embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
+                        controlPreset={pageHead ? pageHead.placeOpen ? 'pageOwnedPlaceOpen' : 'pageOwnedHeaded' : embeddedHost?.pageOwned ? 'pageOwned' : input.controlPreset}
                         trailingActionMenuActions={props.trailingActionMenuActions}
                         trailingAccessory={embeddedHost?.onClosePageOwned && !pageHead
                             ? <NewSessionComposerCloseButton inComposerRail onPress={embeddedHost.onClosePageOwned} /> : undefined}
@@ -315,6 +325,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         autocompleteSuggestions={props.emptyAutocompleteSuggestions}
                         extraActionChips={extraActionChips}
                         attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
+                        attachmentDraftIds={attachmentDraftIds}
                         inputMaxHeight={props.sessionPromptInputMaxHeight}
                         maxPanelHeight={maxPanelHeight}
                         maxCardHeight={maxCardHeight}
@@ -342,6 +353,8 @@ export function NewSessionComposerCard(input: Readonly<{
                         allowedPermissionModes={props.allowedPermissionModes}
                         onPermissionModeChange={props.permissionModeLock ? undefined : props.handlePermissionModeChange}
                         permissionModeAttribution={props.permissionModeAttribution}
+                        approvalInvolvement={props.approvalInvolvement}
+                        chosenForStart={props.chosenForStart}
                         modelMode={props.modelMode}
                         modelPickerPresentation={props.modelPickerPresentation}
                         onModelModeChange={props.setModelMode}
@@ -373,7 +386,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         machinePopover={props.machinePopover}
                         onMachineClick={undefined}
                         currentPath={props.selectedPath}
-                        folderChipState={props.folderChipState}
+                        folderChipState={folderChipState}
                         onRemoveFolder={props.onRemoveFolder}
                         onPathClick={undefined}
                         pathPopover={props.pathPopover}
@@ -388,6 +401,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         {...(props.profilePopover
                             ? {
                                 profileId: props.selectedProfileId,
+                                profileServerId: props.targetServerId,
                                 profileSelectionLabel: props.startAsLabel,
                                 profilePopover: props.profilePopover,
                                 onProfileClick: undefined,

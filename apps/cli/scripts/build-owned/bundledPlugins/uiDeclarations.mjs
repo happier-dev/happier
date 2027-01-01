@@ -23,6 +23,7 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
     ...((compactedManifest.contributes.machineProvisioners?.length ?? 0) > 0 ? { hasMachineProvisioners: true } : {}),
     ...((compactedManifest.contributes.deploymentTargets?.length ?? 0) > 0 ? { hasDeploymentTargets: true } : {}),
     ...((compactedManifest.contributes.machineRecipes?.length ?? 0) > 0 ? { hasMachineRecipes: true } : {}),
+    ...(compactedManifest.contributes.settings?.some(({ fields }) => fields.some(field => field.levels)) ? { hasLeveledSettings: true } : {}),
     displayName: typeof compactedManifest.displayName === 'string' ? compactedManifest.displayName : compactedManifest.displayName.fallback,
     normalizedManifest: compactedManifest,
     artifactGraphs,

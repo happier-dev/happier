@@ -11,6 +11,7 @@ import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart, useWorkfl
 import { readWorkflowRunAgainOnNewComputer } from '../presentation/workflowRunComputer';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
+import { presentWorkflowRunMachineWait } from '@/components/work/status/workflowWorkStatusFacts';
 import { View, type ColorValue } from 'react-native';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useDestinationInstanceKey, useDestinationParams, useDestinationRouter, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -24,8 +25,7 @@ import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import type {
-    JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type {
     WorkflowAuthoredInputV1,
     WorkflowProgressEnvelopeV1,
@@ -37,16 +37,17 @@ import type {
 import type {
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type WorkflowRunOwnerCancelResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { deriveWorkflowDestinationsV1, parseWorkflowDefinitionRefV1, preparePrivateWorkflowRunStartV1, prepareWorkflowRunStartV1, resolveBuiltinWorkflowDefinitionV1, type PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
+import { deriveWorkflowDestinationsV1, parseWorkflowDefinitionRefV1, preparePrivateWorkflowRunStartV1, prepareWorkflowRunStartV1, projectWorkflowRepeatedEffectsV1, resolveBuiltinWorkflowDefinitionV1, type PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
-import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
@@ -54,16 +55,20 @@ import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
 import { useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ExperimentRunPage } from '@/components/experiments/ExperimentRunPage';
+import { isExperimentQuestion } from '@/components/experiments/experimentStarter';
+import { ExperimentQuestionStep } from '@/components/experiments/ExperimentQuestionStep';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
+import { WorkflowRunMorningBrief } from '@/components/workflows/brief/WorkflowRunMorningBrief';
+import { WorkflowRunWayToHelp } from '@/components/sessions/ways/WayToHelpNotice';
 import { t } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { workflowBlockReferenceLabel, workflowStepNamesPreview } from '@/sync/domains/workflows/workflowBlockLabel';
-import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useServerScopedMachineLabelState, useWorkflowRun } from '@/sync/domains/state/storage';
+import { getStorage, useStorage, useActiveServerAccountScopeLifetime, useArtifact, useServerScopedMachine, useServerScopedMachineLabelState, useSessionSelector, useWorkflowRun } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -75,6 +80,7 @@ import {
     selectWorkflowRunMemberInvocation,
     selectWorkflowRunWindowInvocations,
     workflowRunRowFromSummary,
+    type WorkflowRunInvocations,
 } from '@/sync/store/domains/workflowRuns';
 import { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput, workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { workflowRunStoreKey, selectWorkflowInvocationOpened, selectWorkflowInvocationRecoveryAvailability } from '@/sync/store/domains/workflowRuns';
@@ -87,6 +93,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAc
 import { Modal } from '@/modal';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -99,10 +106,12 @@ import {
 } from '../run/WorkflowRunContent';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useWorkflowRunResultReview } from '../run/WorkflowRunReview';
+import { readWorkflowFileInputNames } from '../run/workflowFileInputs';
 import { resolveWorkflowRunReport } from '../run/workflowRunReport';
 import { useWorkflowSuiteResults } from '../run/useWorkflowSuiteResults';
 import { readWorkflowSuiteBasis } from '../run/workflowSuiteResult';
 import { useWorkflowRetainedEvent } from '../events/useWorkflowFolderArrival';
+import { useWorkflowRunShownDefinition } from '../presentation/useWorkflowReferenceDefinition';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { workflowHasCollectOutcomesPolicy, workflowRunMayProduceReview } from '../run/workflowRunReviewResult';
 import {
@@ -116,15 +125,17 @@ import {
     type WorkflowRecoveryContinuation,
     type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
-import { isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
+import { describeWorkflowRunState, isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
 import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
+import { WorkflowRunPublicationRequestRow } from '../run/WorkflowRunPublicationRequestRow';
 import {
     buildWorkflowReviewedRunSeed,
     storeWorkflowReviewedRunSeed,
 } from '@/sync/domains/workflows/workflowReviewedRunSeed';
+import { workflowEditorCallingBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { storeWorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { useWorkflowCompletionMoment } from '../run/useWorkflowCompletionMoment';
 import { useWorkflowAnnouncements } from '../accessibility/useWorkflowAnnouncements';
@@ -137,11 +148,13 @@ import {
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
+import { useRunUseAgain } from '../run/useRunUseAgain';
+import { useSaveRunAsSkill } from '../run/useSaveRunAsSkill';
 import { useWorkflowTestFilm } from '../run/useWorkflowTestFilm';
 import type { WorkflowTestFilmInput } from '../run/WorkflowTestFilmSection';
 import { readWorkflowRunFile } from '@/sync/ops/actions/readWorkflowRunFile';
 import { WorkflowLocatorRepairCard } from '../run/WorkflowLocatorRepairCard';
-import { readWorkflowMissingControl, workflowRunCanBeRepaired } from '../run/workflowLocatorRepair';
+import { readWorkflowMissingControl, workflowRunCanBeRepaired, type WorkflowFailedStepsRead } from '../run/workflowLocatorRepair';
 import {
     useWorkflowRunComposerModal,
     type WorkflowRunComposerModalProps,
@@ -149,11 +162,13 @@ import {
 import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkflowRunReuseChoice, WorkflowRunReuseReview } from '../run/WorkflowRunComposer';
+import { useRefusedRepositoryRunReview } from '../run/useRefusedRepositoryRunReview';
 import { describeScheduledRepositoryRunRefusal, isPullRequestStartedWorkflowRun } from '../presentation/repositoryWorkflowPresentation';
 import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
+import { useWorkflowStepEmptyPoolName } from '@/components/sessions/runs/useExecutionRunEmptyPoolName';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
@@ -165,9 +180,12 @@ import { readWorkflowInvocationAttempt, readWorkflowInvocationId, readWorkflowRu
 import { useOpenProject } from '@/components/projects/useOpenProject';
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { readManagedMachineNameReference } from '@/utils/sessions/machineDisplayNames';
-import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { normalizeResultPreview } from '../presentation/resultPreview';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { normalizeWorkflowRunResultPreview } from '../presentation/resultPreview';
+import { isSkippedScheduleDate, readScheduleDate, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { useWorkflowRunSourceTitles } from '../presentation/useWorkflowRunSourceTitles';
 import { formatWorkflowUsageLabel } from '../presentation/workflowUsagePresentation';
 import {
@@ -179,7 +197,9 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { readWorkflowRunShownSteps } from '@/sync/domains/workflows/workflowRunStepEdits';
+import { readWorkflowStepEdits, useWorkflowStepEditLabels } from '../run/workflowStepEdits';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunStepsRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { runNamesItsPreset, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -282,6 +302,7 @@ type PendingPermissionDecision = Readonly<{
     requestId: string;
 }>;
 
+const NO_ARTIFACT_REPLACEMENTS: NonNullable<WorkflowRunReuseReview['artifactReplacements']> = {};
 const EMPTY_PERMISSION_DECISIONS: ReadonlyMap<string, PendingPermissionDecision> = new Map();
 const EMPTY_PERMISSION_REQUEST_IDS: ReadonlySet<string> = new Set();
 const NO_RECOVERY_AVAILABILITY: ReadonlyMap<string, WorkflowInvocationRecoveryAvailabilityV1> = new Map();
@@ -347,6 +368,19 @@ type WorkflowRunPagingFailure = Readonly<{
 }>;
 
 /** Names the step a sent Agent swap applies to, from the same frozen graph the request was built from. */
+/** The step that stays and reads what a left-out one gives; its name is all a person can act on. */
+function describeLeftOutReader(
+    definition: WorkflowDefinitionV1 | null | undefined,
+    children: WorkflowRunAcceptedContextV1['frozenChildren'] | undefined,
+    omitted: readonly Readonly<{ blockId: string }>[],
+    blockId: string | undefined,
+): string | undefined {
+    if (blockId === undefined || omitted.some(effect => effect.blockId === blockId)) return undefined;
+    const block = [...(definition ? [definition] : []), ...Object.values(children ?? {})]
+        .flatMap(owner => [...walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(owner))]).find(candidate => candidate.id === blockId);
+    return block && workflowBlockReferenceLabel(block);
+}
+
 function describeReplayOverrideStep(
     definition: WorkflowDefinitionV1 | null,
     acceptedContext: WorkflowRunAcceptedContextV1 | null,
@@ -390,6 +424,7 @@ function resolveAnnouncementTerminal(
 ): WorkflowAnnouncementTerminalKind | null {
     switch (state) {
         case 'succeeded': return knownFailure ? 'completed_with_failures' : 'completed';
+        case 'skipped': return knownFailure ? 'completed_with_failures' : null;
         case 'failed': return isWorkflowNotSetUpCodeV1(errorCode) ? 'not_set_up' : errorCode === WORKFLOW_TESTS_FAILED ? 'tests_failed' : 'failed';
         case 'outcome_uncertain': return 'outcome_uncertain';
         case 'paused': return 'paused';
@@ -464,13 +499,17 @@ export function WorkflowRunScreen(props: Readonly<{
     </>;
 }
 
+const selectSessionMachineId = (session: Session | null): string | null =>
+    session === null ? null : resolveSessionMachineId(readSessionOwnerMetadataView(session));
+const sameNamedComputerPresence = (left: MachinePresenceSummary, right: MachinePresenceSummary): boolean =>
+    left.presenceOnline === right.presenceOnline && left.name === right.name;
 const selectMachineId = (machine: Machine | null): string | null => machine?.id ?? null;
 const selectMachineConfirmedUnmanaged = (machine: Machine | null): boolean => machine?.managedMachineRef === null;
 const selectMachineNeedsManagedName = (machine: Machine | null): boolean => readManagedMachineNameReference(machine) !== undefined;
 const selectMachineRevokedAt = (machine: Machine | null) => machine?.revokedAt;
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1) => React.ReactNode;
+function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1, failureSaid: boolean, endedWithFailedSteps: boolean) => React.ReactNode;
     originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean; workflowsEnabled: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
@@ -605,13 +644,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const [invocationSelection, setSelectedInvocationId] = React.useState<string | null | undefined>(requestedInvocationId ?? undefined);
     const followedOpeningIdRef = React.useRef<string | undefined>(undefined);
     const routeServerId = exactServerId ?? activeAccountScope?.serverId;
-    const selectInvocation = React.useCallback((invocationId: string) => {
+    const [reviewInPlaceId, setReviewInPlaceId] = React.useState<string | null>(null);
+    const selectInvocation = useEventCallback((invocationId: string) => {
         followedOpeningIdRef.current = undefined;
         setSelectedInvocationId(invocationId);
-        if (!detailsPaneAvailable && requestedInvocationId === null && routeTarget !== null) {
-            router.push(createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId) as never);
-        }
-    }, [detailsPaneAvailable, requestedInvocationId, routeServerId, routeTarget, router]);
+        if (detailsPaneAvailable || requestedInvocationId !== null || routeTarget === null) return;
+        // What a hold asks fits in a tray over this page; a step with more to read has a page of its own.
+        const held = [...visibleAttentionInvocations, ...allInvocations].find(({ id }) => id === invocationId);
+        const inPlace = phone && held?.lifecycle === 'waiting_for_review' && held.waitDateOnly !== true && progressByInvocationId.get(invocationId)?.blockKind === 'wait';
+        setReviewInPlaceId(inPlace ? invocationId : null);
+        if (!inPlace) router.push(createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId) as never);
+    });
     const selectedInvocationId = invocationSelection ?? null;
     const [pendingOperation, setPendingOperation] = React.useState<PendingRunOperation | null>(null);
     /**
@@ -633,6 +676,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      * released only by the request that took it.
      */
     const pendingAttentionPageRef = React.useRef<object | null>(null);
+    /** The history page this screen has asked for and not seen settle; whoever else needs that page joins it. */
+    const pendingHistoryPageRef = React.useRef<Promise<boolean> | null>(null);
     const [pagingFailure, setPagingFailure] = React.useState<WorkflowRunPagingFailure | null>(null);
     const [controlError, setControlError] = React.useState<WorkflowProblemPresentation | null>(null);
     /**
@@ -643,6 +688,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      * this only agrees with it.
      */
     const [cancelRequestReceipt, setCancelRequestReceipt] = React.useState(false);
+    /** What the site of a stopped experiment answered; the Run keeps only whether it can be asked again. */
+    const [stopAnswer, setStopAnswer] = React.useState<WorkflowRunOwnerCancelResultV1['onStop']>(undefined);
     /**
      * The permission decisions this screen has sent and not seen settle.
      *
@@ -663,6 +710,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const [privatePlace, setPrivatePlace] = React.useState<WorkflowAuthoringTarget | null>(null);
     const [privateValues, setPrivateValues] = React.useState<Readonly<Record<string, JsonValue | undefined>> | null>(null);
     const [privateRawTextValues, setPrivateRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
+    const [artifactReplacements, setArtifactReplacements] = React.useState<WorkflowRunReuseReview['artifactReplacements']>(NO_ARTIFACT_REPLACEMENTS);
     const [runAgainAgentOverride, setRunAgainAgentOverride] = React.useState<
         (Pick<WorkflowReplayAgentOverrideV1, 'sourceKey' | 'blockId'> & { engine?: WorkflowRunAgentChoice; step: string }) | null
     >(null);
@@ -722,9 +770,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setPendingOperation(null);
         setControlError(null);
         setCancelRequestReceipt(false);
+        setStopAnswer(undefined);
         setPendingPermissionDecisions(EMPTY_PERMISSION_DECISIONS);
         pendingPermissionDecisionsRef.current = EMPTY_PERMISSION_DECISIONS;
         setLoadingMoreInvocations(false);
+        pendingHistoryPageRef.current = null;
         pendingAttentionPageRef.current = null;
         setLoadingMoreAttention(false);
         setPagingFailure(null);
@@ -733,6 +783,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setPrivatePlace(null);
         setPrivateValues(null);
         setPrivateRawTextValues({});
+        setArtifactReplacements(NO_ARTIFACT_REPLACEMENTS);
         setRunAgainValues({});
         setRunAgainRawTextValues({});
         setAcknowledgedUncertainInvocation(null);
@@ -898,7 +949,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 // Its row already says everything about a Run that ended before anything was sealed for it.
                 let nothingToOpen = false;
                 const exactRead = needsExactDetail && !admissionHeld
-                    ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
+                    ? workflowRunDetailActions.getRun(runId, controller.signal, { includeEditableSteps: true }, { workflowRunUsageMode: 'summary_only' })
                     : null;
                 const coldHistory = isBackgroundRefresh ? undefined : readHistory();
                 // Observe an early history rejection while the exact read still owns error presentation.
@@ -914,7 +965,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     refreshedSummary = readStoredSummary();
                     admissionHeld = code === 'custody_pending' && isAdmissionHold(refreshedSummary);
-                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && readStoredRow()?.metadata === null;
+                    const stored = readStoredRow();
+                    nothingToOpen = code === 'content_unavailable' && !!refreshedSummary && (stored?.metadata === null
+                        || stored?.metadata?.kind === 'repository_source_refusal'
+                            && describeScheduledRepositoryRunRefusal(stored.metadata, refreshedSummary) === null);
                     if (!admissionHeld && !nothingToOpen) throw error;
                     return null;
                 });
@@ -1013,12 +1067,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     }
                     // One demanded exact failure, including the same recovery availability the
                     // inspector reads. Index-only discovery cannot explain an off-page failure.
+                    const machineContext = !detail?.callerAccess.historyOnly && observedRunState === 'interrupted' && observedMachineId
+                        ? { externalActionTarget: { kind: 'machine' as const, machineId: observedMachineId } }
+                        : undefined;
                     const { invocation: opened } = await workflowRunDetailActions.getInvocation(
                         { runId, invocationId: first.id },
                         controller.signal,
-                        !detail?.callerAccess.historyOnly && observedRunState === 'interrupted' && observedMachineId
-                            ? { externalActionTarget: { kind: 'machine', machineId: observedMachineId } }
-                            : undefined,
+                        machineContext,
                     );
                     if (opened.index.runId !== runId || opened.index.id !== first.id
                         || opened.parentRevision < pageParentRevision || isWorkflowInvocationFactOlder(opened.index, first)) {
@@ -1197,6 +1252,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // The Account-scoped subscription already owns summary currentness. Start
     // acknowledgements and pushed rows can render before the private exact read.
     const summary: WorkflowRunSummaryV1 | null = cachedRow?.summary ?? null;
+    const pendingOriginSessionId = activelyViewed && !historyOnly
+        && summary !== null && summary.ownerAccountId === activeAccountScope?.accountId
+        && readScheduleDate(summary) !== null && summary.originDeliveryAckRevision !== null
+        && summary.originDeliveryAckRevision < summary.revision
+        && WORKFLOW_RUN_WORKER_REPORT_STATES_V1.some(state => state === summary.state)
+        ? summary.origin.originSessionId ?? '' : '';
+    const originMachineId = useSessionSelector(pendingOriginSessionId, activeAccountScope?.serverId, selectSessionMachineId);
+    const originMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId, originMachineId,
+        accountLifetime, sameNamedComputerPresence);
+    const originReportWaitingForComputer = originMachineId !== null && originMachinePresence.presenceOnline === false
+        ? { machineId: originMachineId, machineName: originMachinePresence.name } : null;
     // The approvals this Run's result publication waits on, read from the approval inventory for the viewed Run only.
     const publicationRequests = useWorkflowRunPublicationRequests({
         scope: activeAccountScope, runId: runId ?? '', active: activelyViewed && !historyOnly && summary !== null
@@ -1227,6 +1293,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const isStoredOutcome = readProblem !== null && summary !== null && (cachedRow?.metadata === null || cachedRow?.metadata?.kind === 'repository_source_refusal')
         && isTerminalWorkflowRunState(summary.state) && summary.errorCode === readProblem.code;
     const repositoryRefusal = describeScheduledRepositoryRunRefusal(cachedRow?.metadata, summary);
+    const refusedFileReview = useRefusedRepositoryRunReview(summary, repositoryRefusal, accountLifetime,
+        activelyViewed && !historyOnly && props.workflowsEnabled);
     const loadProblem = repositoryRefusal ?? nameMissingAgentProblem(isStoredOutcome && readProblem.repair === 'retry'
         ? { ...readProblem, repair: 'none' as const, repairLabel: null } : readProblem,
     { name: runMachineName ?? null, canManage: runMachineManaged });
@@ -1240,6 +1308,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const failedStartComputer = useWorkflowRunFailedStartComputer(activeAccountScope?.serverId, summary, activelyViewed && !historyOnly);
     const visibleDefinition = contentBelongsToActiveScope ? definition : null;
     const visibleAcceptedContext = contentBelongsToActiveScope ? acceptedContext : null;
+    const visibleStepRevisions = contentBelongsToActiveScope ? detail?.definitionRevisionHistory : undefined;
+    // A Run starts again from `visibleDefinition`; its page also shows the steps added while it went on.
+    const runDefinition = React.useMemo(() => visibleDefinition === null ? null
+        : readWorkflowRunShownSteps({ definition: visibleDefinition, editor: detail?.editor, revisedDefinition: detail?.revisedDefinition }),
+    [detail?.editor, detail?.revisedDefinition, visibleDefinition]);
+    const readStepEdits = React.useMemo(() => readWorkflowStepEdits(visibleStepRevisions, visibleDefinition ?? undefined), [visibleDefinition, visibleStepRevisions]);
+    const stepEdits = useWorkflowStepEditLabels(readStepEdits, accountLifetime);
+    const leftOutSteps = React.useMemo(() => new Set([...readStepEdits].flatMap(([blockId, { leftOut }]) => leftOut ? [blockId] : [])), [readStepEdits]);
+    const shownDefinition = useWorkflowRunShownDefinition(runDefinition,
+        visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null);
+    const reviewImproveWithoutRoundLimit = contentBelongsToActiveScope && detail?.reviewImproveWithoutRoundLimit === true;
     const visibleAuthoredDefinition = contentBelongsToActiveScope ? detail?.authoredDefinition : undefined;
     // Only once its provider confirmed it: this Run's own computer is gone, so nothing in it can be tried again there.
     const runMachineEnded = runManagedMachine?.allocation === 'confirmed-absent';
@@ -1251,7 +1330,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const subject = visibleAcceptedContext && 'subject' in visibleAcceptedContext ? visibleAcceptedContext.subject : undefined;
     const task = subject && isInternalTaskReferenceV1(subject) ? subject : undefined;
     const taskEntries = React.useMemo(() => task === undefined ? [] : [task], [task]);
-    const taskSources = useDiscussionTaskSources(activeAccountScope, taskEntries, activelyViewed);
+    const taskSources = useDiscussionTaskSources(accountLifetime, taskEntries, activelyViewed);
     const taskSource = task === undefined ? null : taskSources.resolve(task);
     const taskTitle = taskSource?.title;
     const taskHref = taskSource?.href;
@@ -1307,9 +1386,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return { acceptedDestinations, hasOtherDestination: acceptedDestinations.some(id => id !== originSessionId) };
     }, [acceptedChildren, acceptedInputs, acceptedLeaves, originSessionId, visibleDefinition]);
     const sharedRun = visibleTeamId !== null || discussionOrigin !== undefined || hasOtherDestination;
-    const privateReview = React.useMemo<PrivateWorkflowRunStartReviewV1>(() => runAgainInputOpen && sharedRun && visibleAuthoredDefinition && visibleAcceptedContext
+    // The review names the files from then; what starts reads the ones chosen instead.
+    const reviewFromThen = React.useMemo<PrivateWorkflowRunStartReviewV1>(() => runAgainInputOpen && visibleAuthoredDefinition && visibleAcceptedContext
         ? preparePrivateWorkflowRunStartV1({ definition: visibleAuthoredDefinition, acceptedContext: visibleAcceptedContext })
-        : { kind: 'unavailable', reason: 'invalid_definition' }, [runAgainInputOpen, sharedRun, visibleAcceptedContext, visibleAuthoredDefinition]);
+        : { kind: 'unavailable', reason: 'invalid_definition' }, [runAgainInputOpen, visibleAcceptedContext, visibleAuthoredDefinition]);
+    const privateReview = React.useMemo(() => reviewFromThen.kind === 'ready' && artifactReplacements && artifactReplacements !== NO_ARTIFACT_REPLACEMENTS
+        && visibleAuthoredDefinition && visibleAcceptedContext
+        ? preparePrivateWorkflowRunStartV1({ definition: visibleAuthoredDefinition, acceptedContext: visibleAcceptedContext, artifactReplacements })
+        : reviewFromThen, [reviewFromThen, artifactReplacements, visibleAcceptedContext, visibleAuthoredDefinition]);
     const teamBinding = useTeamBinding(activeAccountScope?.serverId ?? '', visibleTeamId ?? '');
     const team = teamBinding.kind === 'bound' ? teamBinding.snapshot?.data
         : teamBinding.kind === 'resolving' ? teamBinding.retained?.snapshot?.data : null;
@@ -1447,6 +1531,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const cancelRequested = summary !== null
         && !isTerminalWorkflowRunState(summary.state)
         && (cancelRequestReceipt || allInvocations.some((entry) => entry.lifecycle === 'cancel_requested'));
+    const stopping = pendingOperation?.kind === 'cancel';
+    const experimentStop = React.useMemo(() => ({ pending: stopping, answer: stopAnswer }), [stopAnswer, stopping]);
     const mayProduceReview = React.useMemo(() => workflowRunMayProduceReview({
         definition: visibleDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,
@@ -1455,7 +1541,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }), [allInvocations, visibleAcceptedContext?.frozenChildren, visibleDefinition, visibleResult]);
     // The Review this Run produced and whether it is the Run's result (a Hunt): the page shows that Review in place.
     const resultReview = useWorkflowRunResultReview({ runId, scope: activeAccountScope,
-        result: visibleResult, enabled: activelyViewed && mayProduceReview });
+        result: visibleResult, detail: contentBelongsToActiveScope ? detail ?? undefined : undefined, summary,
+        enabled: activelyViewed && mayProduceReview });
     const visibleFirstFailedInvocation = firstFailedInvocationResolution === 'resolved'
         ? selectWorkflowRunFirstFailedInvocation(visibleInvocations)
         : null;
@@ -1465,12 +1552,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         : EMPTY_PROGRESS_BY_INVOCATION_ID;
     const visibleReplay = contentBelongsToActiveScope ? detail?.replay : undefined;
     const visibleTestStep = contentBelongsToActiveScope ? detail?.testStep : undefined;
-    const visibleResultLabel = React.useMemo(() => {
-        // A null output is a settled result with nothing to read; it never prints as "null".
-        if (visibleResult === undefined || visibleResult === null) return null;
-        const raw = typeof visibleResult === 'string' ? visibleResult : JSON.stringify(visibleResult);
-        return normalizeResultPreview(raw).display;
-    }, [visibleResult]);
+    // A null output is a settled result with nothing to read; it never prints as "null".
+    const visibleResultLabel = React.useMemo(() => normalizeWorkflowRunResultPreview(visibleResult)?.display ?? null, [visibleResult]);
     // A deep link selects an invocation; losing that query releases the selection
     // it made. Without this the previous link's row stayed selected — and after a
     // Run change it named a row this Run does not have.
@@ -1481,14 +1564,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (requestedInvocationId !== null) setSelectedInvocationId(requestedInvocationId);
         else if (previousRequested !== null) setSelectedInvocationId(null);
     }, [requestedInvocationId]);
-    const reviewedDestinations = runAgainInputOpen ? acceptedDestinations : null;
     // One navigable identity map for Activity, Flow and the exact selection, so
     // a row that has never been opened still knows which authored node and
     // occurrence it is without decrypting anything.
     const invocationSessionAddresses = React.useMemo(() => {
         const serverId = activeAccountScope?.serverId;
         if (!serverId) return [];
-        const ids = new Set(reviewedDestinations);
+        const ids = new Set<string>();
         for (const progress of visibleProgressByInvocationId.values()) {
             const execution = progress.execution;
             if (execution?.kind === 'session' || execution?.kind === 'session_ready') ids.add(execution.sessionId);
@@ -1503,7 +1585,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             }
         }
         return [...ids].map(sessionId => ({ serverId, sessionId }));
-    }, [activeAccountScope?.serverId, reviewedDestinations, visibleAcceptedContext?.materializedLeaves, visibleProgressByInvocationId]);
+    }, [activeAccountScope?.serverId, visibleAcceptedContext?.materializedLeaves, visibleProgressByInvocationId]);
     const invocationSessionTitles = useSessionDisplayTitles(invocationSessionAddresses);
     const isSessionVisible = useSessionRecordingVisibility();
     const sessionDisplayLabelsById = React.useMemo(() => new Map(invocationSessionAddresses.flatMap((address, index) => {
@@ -1511,14 +1593,16 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return title == null ? [] : [[address.sessionId, title] as const];
     })), [invocationSessionAddresses, invocationSessionTitles, isSessionVisible]);
     const presentEngine = useRoleEnginePresentation(activeAccountScope?.serverId, { recorded: true });
+    const readConfiguredAgentTitle = React.useCallback((agentTargetKey: string) =>
+        presentEngine({ agentTargetKey }).configuredAgentTitle, [presentEngine]);
     const invocationStructureProjector = React.useMemo(() => createWorkflowInvocationStructureProjector({
-        definition: visibleDefinition,
+        definition: shownDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,
         materializedLeaves: visibleAcceptedContext?.materializedLeaves,
         inputs: visibleAcceptedContext?.inputs,
         serverId: activeAccountScope?.serverId,
         resolveAgentLabel: targetKey => presentEngine({ agentTargetKey: targetKey }).label,
-    }), [activeAccountScope?.serverId, presentEngine, visibleAcceptedContext?.frozenChildren, visibleAcceptedContext?.inputs, visibleAcceptedContext?.materializedLeaves, visibleDefinition]);
+    }), [activeAccountScope?.serverId, presentEngine, visibleAcceptedContext?.frozenChildren, visibleAcceptedContext?.inputs, visibleAcceptedContext?.materializedLeaves, shownDefinition]);
     const invocationStructure = React.useMemo(() => invocationStructureProjector({
         invocations: allInvocations,
         progressByInvocationId: visibleProgressByInvocationId,
@@ -1535,6 +1619,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         requestedInvocationId === null || requestedInvocationAttempt === null
         || (selectedInvocation?.id === requestedInvocationId && selectedInvocation.attempt !== requestedInvocationAttempt)
     );
+    const selectedRecoveryReadPending = selectedReadPending && selectedInvocationId !== null
+        && activelyViewed && !invalidReviewAddress && canEdit && !historyOnly
+        && interrupted && summary?.machineId != null && !interruptedComputerAway && runMachineGone === null;
     const selectedInvocationContentRevision = selectedInvocation?.contentRevision ?? null;
     const selectedInvocationLifecycle = selectedInvocation?.lifecycle ?? null;
     const selectedEvidence = selectedInvocationId === null ? undefined : invocationEvidenceById.get(selectedInvocationId);
@@ -1556,9 +1643,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     React.useEffect(() => {
         if (invocationWindow?.loaded) setAnnouncementsEnabled(true);
     }, [invocationWindow?.loaded]);
-    const announcementProjection = React.useMemo(() => visibleDefinition === null ? null
-        : projectWorkflowFlow(visibleDefinition, visibleAcceptedContext?.frozenChildren, calledWorkflowNames, { presentation: 'run' }),
-    [calledWorkflowNames, visibleAcceptedContext?.frozenChildren, visibleDefinition]);
+    const announcementProjection = React.useMemo(() => shownDefinition === null ? null
+        : projectWorkflowFlow(shownDefinition, visibleAcceptedContext?.frozenChildren, calledWorkflowNames, { presentation: 'run' }),
+    [calledWorkflowNames, visibleAcceptedContext?.frozenChildren, shownDefinition]);
     const suiteResults = useWorkflowSuiteResults({ run: summary, definition: visibleDefinition, invocations: allInvocations,
         structure: invocationStructure, accountLifetime, enabled: activelyViewed });
     // A pull request can run a file's committed version against other code, so such a Run says both, suite or not.
@@ -1577,14 +1664,24 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return { ...readWorkflowSuiteBasis(visibleAcceptedContext),
             ...(pullRequest === null ? {} : { pullRequest: { title: pullRequest, repository: fact('repository') } }) };
     }, [hasTestBasis, pullRequestEvent, visibleAcceptedContext]);
+    // Complete history at this revision already identifies the failed attempt. Its recorded reason
+    // can explain the interruption while the separate exact read establishes live recovery choices.
+    const historyFailureId = summary?.state === 'interrupted' && firstFailedInvocationResolution !== 'resolved'
+        && invocationWindow?.loaded && invocationWindow.nextCursor === null && invocationWindow.parentRevision === summary.revision
+        ? selectWorkflowRunWindowInvocations(visibleInvocations, 'history').find(row => row.lifecycle === 'failed')?.id
+        : undefined;
     const failureInvocation = selectWorkflowRunFailureInvocation({ invocations: allInvocations, structure: invocationStructure,
-        firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? null, runState: summary?.state })
+        firstFailedInvocationId: visibleFirstFailedInvocation?.id ?? historyFailureId ?? null, runState: summary?.state })
         ?? visibleAttentionInvocations[0] ?? null;
+    const failureProgress = failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null;
+    const failurePoolName = useWorkflowStepEmptyPoolName(summary, failureProgress, routeServerId);
     const failurePresentation = React.useMemo(() => summary === null ? null : projectWorkflowRunFailure({
         run: summary, invocation: failureInvocation,
-        progress: failureInvocation === null ? null : visibleProgressByInvocationId.get(failureInvocation.id) ?? null,
+        progress: failureProgress, ownPoolName: failurePoolName,
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
+        recoveryReadPending: failureInvocation?.id === selectedInvocationId && selectedRecoveryReadPending,
         structure: invocationStructure, projection: announcementProjection,
+        readConfiguredAgentTitle,
         machineName: runMachineName,
         machineHomeDirectory: runMachineHomeDir ?? null,
         ...(summary.machineId === null || runMachineReachable === undefined && !runMachineGone ? {} : { machine: {
@@ -1592,7 +1689,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         } }),
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
-    }), [summary, failureInvocation, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId, invocationStructure,
+    }), [summary, failureInvocation, failureProgress, failurePoolName, recoveryAvailabilityByInvocationId, selectedInvocationId,
+        selectedRecoveryReadPending, invocationStructure, readConfiguredAgentTitle,
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.
@@ -1603,8 +1701,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? allInvocations.at(-2) : lastInvocation;
     const resultOnPage = React.useMemo(() => summary?.state === 'succeeded'
         && resolveWorkflowRunReport({ definition: visibleDefinition, result: visibleResult }) !== null, [summary?.state, visibleDefinition, visibleResult]);
-    const openingInvocationId = reviewOverview ? null : openingAdmissionReviewId ?? (summary !== null && isTerminalWorkflowRunState(summary.state)
-        && firstFailedInvocationResolution !== 'resolved' ? null
+    const awaitingOpeningFailure = firstFailedInvocationResolution !== 'resolved' && summary !== null
+        && (isTerminalWorkflowRunState(summary.state)
+            || (summary.state === 'interrupted' && historyFailureId !== undefined && failurePresentation?.invocationLifecycle === 'failed'));
+    const openingInvocationId = reviewOverview ? null : openingAdmissionReviewId ?? (awaitingOpeningFailure ? null
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
             // A result the page already shows (its Review, or its Report) opens no step beside it (U8 R4 R1).
             ? resultReview?.isResult === true || resultOnPage ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));
@@ -1854,7 +1954,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const settleControl = React.useCallback((result: Readonly<{
         run: WorkflowRunSummaryV1;
         intent: 'pause_requested' | 'paused' | 'resumed' | 'recovery_required' | 'unavailable' | 'cancel_requested' | 'cancelled';
+        onStop?: WorkflowRunOwnerCancelResultV1['onStop'];
     }>) => {
+        if (result.onStop) setStopAnswer(result.onStop);
         if (result.intent === 'cancel_requested') setCancelRequestReceipt(true);
         settleRun(result);
     }, [settleRun]);
@@ -1877,36 +1979,49 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         }, settleControl);
     }, [issueRunOperation, runId, settleControl, workflowRunDetailActions]);
 
-    const loadMoreInvocations = React.useCallback(async () => {
-        if (runId === null || invocationWindow?.nextCursor == null || loadingMoreInvocations) return;
+    /** The next page of the Run's history. False when it didn't arrive. */
+    const readHistoryPage = React.useCallback((cursor: string): Promise<boolean> => {
+        if (pendingHistoryPageRef.current !== null) return pendingHistoryPageRef.current;
         const requestIdentity = contentIdentity;
         const lifetime = accountLifetime;
-        if (lifetime === null) return;
+        if (runId === null || lifetime === null) return Promise.resolve(false);
+        const isCurrent = () => lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity);
         setLoadingMoreInvocations(true);
-        try {
-            const page = await workflowRunDetailActions.listInvocations({
-                runId, cursor: invocationWindow.nextCursor, includeContent: true,
-                ...readStoredKnownProgressRevisions(runId, lifetime.scope),
-            });
-            if (!lifetime.isCurrent() || !isContentIdentityCurrent(requestIdentity)) return;
-            getStorage().getState().applyWorkflowRunInvocationPage({
-                runId, scope: lifetime.scope, invocations: page.invocations, nextCursor: page.nextCursor ?? null,
-                invocationDetails: page.invocationDetails,
-                parentRevision: page.parentRevision, mode: 'append',
-            });
-            publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
-            // Only the page that actually arrived clears the failure it replaces.
-            setPagingFailure((current) => (current?.window === 'history' ? null : current));
-        } catch {
-            // The loaded rows and the cursor are untouched: only this page is
-            // missing, and Retry asks for exactly it again.
-            if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) {
-                setPagingFailure({ contentIdentity: requestIdentity, window: 'history' });
+        const read: Promise<boolean> = (async () => {
+            try {
+                const page = await workflowRunDetailActions.listInvocations({
+                    runId, cursor, includeContent: true,
+                    ...readStoredKnownProgressRevisions(runId, lifetime.scope),
+                });
+                if (!isCurrent()) return false;
+                getStorage().getState().applyWorkflowRunInvocationPage({
+                    runId, scope: lifetime.scope, invocations: page.invocations, nextCursor: page.nextCursor ?? null,
+                    invocationDetails: page.invocationDetails,
+                    parentRevision: page.parentRevision, mode: 'append',
+                });
+                publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
+                // Only the page that actually arrived clears the failure it replaces.
+                setPagingFailure((current) => (current?.window === 'history' ? null : current));
+                return true;
+            } catch {
+                // The loaded rows and the cursor are untouched: only this page is
+                // missing, and Retry asks for exactly it again.
+                if (isCurrent()) setPagingFailure({ contentIdentity: requestIdentity, window: 'history' });
+                return false;
             }
-        } finally {
-            if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) setLoadingMoreInvocations(false);
-        }
-    }, [accountLifetime, contentIdentity, invocationWindow?.nextCursor, isContentIdentityCurrent, loadingMoreInvocations, runId, workflowRunDetailActions]);
+        })().then((arrived) => {
+            if (pendingHistoryPageRef.current === read) {
+                pendingHistoryPageRef.current = null;
+                if (isCurrent()) setLoadingMoreInvocations(false);
+            }
+            return arrived;
+        });
+        pendingHistoryPageRef.current = read;
+        return read;
+    }, [accountLifetime, contentIdentity, isContentIdentityCurrent, runId, workflowRunDetailActions]);
+    const loadMoreInvocations = React.useCallback(async () => {
+        if (invocationWindow?.nextCursor != null) await readHistoryPage(invocationWindow.nextCursor);
+    }, [invocationWindow?.nextCursor, readHistoryPage]);
 
     const loadMoreAttention = React.useCallback(async () => {
         if (runId === null || attentionNextCursor === null) return;
@@ -1956,6 +2071,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const selectedProgress = selectedInvocationId === null
         ? null
         : visibleProgressByInvocationId.get(selectedInvocationId) ?? null;
+    const selectedExecution = selectedProgress?.execution;
+    const startingSessionId = activelyViewed && !historyOnly && summary?.state === 'running'
+        && selectedInvocation?.lifecycle === 'admitting' && selectedProgress?.blockKind === 'action'
+        && selectedExecution?.kind === 'action' && selectedExecution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+        && typeof selectedExecution.input.sessionId === 'string' ? selectedExecution.input.sessionId : '';
+    const actionMachineId = useSessionSelector(startingSessionId, activeAccountScope?.serverId, selectSessionMachineId);
+    const actionMachinePresence = useMachinePresenceSummary(activeAccountScope?.serverId, actionMachineId,
+        accountLifetime, sameNamedComputerPresence);
+    const selectedInvocationComputerWait = actionMachineId !== null && actionMachinePresence.presenceOnline === false
+        ? actionMachinePresence.name === null ? t('workflows.run.waitsForMachineOnlineUnknown')
+            : t('workflows.run.waitsForMachineOnline', { machine: actionMachinePresence.name })
+        : null;
     const selectedGenerationPreviousId = selectedInvocation?.lifecycle === 'running' && selectedProgress?.blockKind === 'step'
         ? selectedProgress.previousAttemptRecordId ?? null : null;
     const selectedOpenPrContext = React.useMemo(() => {
@@ -2052,10 +2179,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const selectedReviewProgress = React.useMemo(() => activeGeneration && selectedProgress && selectedRelatedProgress
         ? { ...selectedProgress, result: selectedRelatedProgress.result, resultContract: selectedRelatedProgress.resultContract }
         : selectedProgress ?? projectUnconfirmedWorkflowWaitReview({
-        definition: visibleDefinition, frozenChildren: visibleAcceptedContext?.frozenChildren,
+        definition: runDefinition, frozenChildren: visibleAcceptedContext?.frozenChildren,
         invocation: selectedInvocation, structure: selectedInvocationId === null ? undefined : invocationStructure.get(selectedInvocationId),
     }), [activeGeneration, invocationStructure, selectedInvocation, selectedInvocationId, selectedProgress, selectedRelatedProgress,
-        visibleAcceptedContext?.frozenChildren, visibleDefinition]);
+        visibleAcceptedContext?.frozenChildren, runDefinition]);
     const settleReview = React.useCallback((run: WorkflowRunSummaryV1, acceptedInvocationId?: string) => {
         if (acceptedInvocationId) setAcceptedReview({ contentIdentity, invocationId: acceptedInvocationId });
         getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(run)], activeAccountScope);
@@ -2384,6 +2511,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         // prior round's results as context. It is a new Run, never a retry of this one.
         intent?: 'another_round',
         ignoreAgentOverride = false,
+        workflowStartFormDisclosure?: Parameters<WorkflowRunComposerModalProps['onRun']>[6],
     ) => {
         if (visibleDefinition === null || visibleAcceptedContext === null || summary === null) return;
         const activeAgentOverride = ignoreAgentOverride ? null : runAgainAgentOverride;
@@ -2399,6 +2527,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             refusal: 'inline',
             isInvocationCurrent: () => isContentIdentityCurrent(requestIdentity),
             ...prepared,
+            workflowStartFormDisclosure,
             // "Run again" repeats this Run. Its accepted runtime is part of what
             // it was: dropping it would silently repeat effectful work under
             // different execution, approval and lifecycle semantics.
@@ -2411,18 +2540,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
 
     const replayAvailability = {
         canEdit, cancelRequested, hasAcceptedContext: visibleAcceptedContext !== null, source: acceptedSource,
+        repeatExactly: visibleAcceptedContext?.repeatSettings?.repeatExactly,
         machineReachable: runMachineReachable, makesNewMachine: runMachineGone?.runAgainMakesNew === true, testStep: visibleTestStep,
     };
-    const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, ...replayAvailability });
+    const terminalReuse = summary === null ? null : resolveWorkflowRunReuseAvailability({ run: summary, ...replayAvailability });
+    const canRunAgain = terminalReuse?.canRepeatExactly === true;
     const canRunAgainFromMenu = summary !== null && canStartRunningWorkflowRunAgain({ run: summary, ...replayAvailability });
     const canReuseSharedRun = props.workflowsEnabled && summary !== null && sharedRun && isTerminalWorkflowRunState(summary.state)
         && visibleTestStep === undefined && visibleAuthoredDefinition != null && visibleAcceptedContext !== null
         && visibleDefinition !== null;
-    const canOpenReuse = canRunAgain || canReuseSharedRun || privateStart.retainedRequest !== null;
+    const canOpenReuse = terminalReuse?.canOpenReuse === true || canReuseSharedRun || privateStart.retainedRequest !== null;
     const repeatAvailable = canRunAgain || canRunAgainFromMenu;
-    const privateTarget = privateStart.retainedRequest?.project ?? privatePlace;
+    // A person's own Run starts where it ran; what others saw may have run on a computer that isn't theirs.
+    const ownPlace = React.useMemo(() => {
+        const project = sharedRun || runMachineGone !== null ? undefined : visibleAcceptedContext?.workspaceTarget?.project;
+        return project ? projectAcceptedWorkflowRunTarget(project) : null;
+    }, [runMachineGone, sharedRun, visibleAcceptedContext]);
+    const privateTarget = privateStart.retainedRequest?.project ?? privatePlace ?? ownPlace;
     const startPrivateReuse = React.useCallback<WorkflowRunComposerModalProps['onRun']>(async (
-        inputs, roleOverrides, _visibleTeamId, _directory, testSelection,
+        inputs, roleOverrides, _visibleTeamId, _directory, testSelection, _resolvedTestStep, workflowStartFormDisclosure,
     ) => {
         const retained = privateStart.retainedRequest;
         const prepared = privateReview.kind === 'ready' ? privateReview.prepared : null;
@@ -2439,19 +2575,24 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             roleOverrides: roleOverrides === undefined ? undefined : [...roleOverrides],
             testSelection,
             project: privateTarget,
+            workflowStartFormDisclosure,
         });
         if (admitted === null || !isContentIdentityCurrent(requestIdentity)) return;
         setRunAgainInputOpen(false);
         router.push(createWorkflowRunRoute(admitted.run.id, activeAccountScope?.serverId) as never);
     }, [activeAccountScope?.serverId, contentIdentity, isContentIdentityCurrent, privateReview, privateStart, privateTarget, router]);
 
+    const runAgainRetained = runNow.retainedRequest;
     const requestRunAgain = React.useCallback(async () => {
         if (visibleDefinition === null || visibleAcceptedContext === null) return;
         const privateUnsettled = privateStart.hasUnsettledAdmission(privateStart.pendingRunId ?? '');
-        setReuseChoice(privateUnsettled || !repeatAvailable ? 'private' : 'repeat');
+        const retainedInputs = runAgainRetained?.input.inputs;
+        setReuseChoice(privateUnsettled || !repeatAvailable ? 'private'
+            : retainedInputs !== undefined && !sameStrictJsonValue(retainedInputs, visibleAcceptedContext.inputs) ? 'changed' : 'repeat');
         setPrivatePlace(null);
         setPrivateValues(null);
         setPrivateRawTextValues({});
+        setArtifactReplacements(privateUnsettled ? null : NO_ARTIFACT_REPLACEMENTS);
         if (privateUnsettled || runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) {
             setRunAgainInputOpen(true);
             return;
@@ -2463,7 +2604,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setRunAgainRawTextValues({});
         setRunAgainAgentOverride(null);
         setRunAgainInputOpen(true);
-    }, [privateStart, repeatAvailable, runNow, visibleAcceptedContext, visibleDefinition]);
+    }, [privateStart, repeatAvailable, runAgainRetained, runNow, visibleAcceptedContext, visibleDefinition]);
 
     const runAgainIntent = readWorkflowRunAgainIntent(params);
     const openedRunAgainIntent = React.useRef<string | null>(null);
@@ -2525,6 +2666,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         if (!canOpenDebugEditor || summary === null || visibleAcceptedContext?.workspaceTarget == null || !visibleDefinition
             || progress.blockKind === 'root' || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return null;
         const project = projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project);
+        const debugOriginSessionId = 'origin' in visibleAcceptedContext ? visibleAcceptedContext.origin?.originSessionId : undefined;
         const occurrence = { fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId };
         const childContext = resolveWorkflowInvocationBlockContext({
             definition: visibleDefinition,
@@ -2532,15 +2674,21 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             invocationPath: progress.invocationPath,
         });
         const stepLabel = childContext ? workflowBlockReferenceLabel(childContext.block) : progress.invocationPath.blockId;
-        if (acceptedSource?.kind === 'repo') return createRepositoryWorkflowEditorRoute({
-            project, workflow: acceptedSource.workflow, debugRun: { runId: summary.id, stepLabel, ...occurrence },
-        }, accountLifetime);
+        if (acceptedSource?.kind === 'repo') {
+            const callerId = workflowEditorCallingBlockIdForRunOccurrence(progress.invocationPath);
+            const caller = callerId === null ? null : findWorkflowBlock(visibleDefinition, callerId);
+            return createRepositoryWorkflowEditorRoute({
+                project, workflow: acceptedSource.workflow, debugRun: { runId: summary.id, stepLabel,
+                    ...(caller === null ? {} : { callingStepLabel: workflowBlockReferenceLabel(caller) }), ...occurrence },
+            }, accountLifetime);
+        }
         if (summary.sourceArtifactId === null) return null;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
         return { pathname: '/workflows/[id]', params: {
             id: summary.sourceArtifactId,
             debugRunSeedId: storeWorkflowDebugRunSeed({
                 sourceRunId: summary.id, definitionId: summary.sourceArtifactId,
+                ...(debugOriginSessionId ? { originSessionId: debugOriginSessionId } : {}),
                 sourceStructure: {
                     definition: detail?.authoredDefinition ?? visibleDefinition,
                     frozenChildren: visibleAcceptedContext.frozenChildren,
@@ -2566,11 +2714,25 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const repairableDefinition = summary !== null && authoredDefinition !== null && visibleAcceptedContext !== null
         && workflowRunCanBeRepaired(summary, authoredDefinition, visibleAcceptedContext.source, visibleReplay !== undefined || visibleTestStep !== undefined)
         ? authoredDefinition : null;
-    const invocationHistoryComplete = (invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null;
-    const missingControl = React.useMemo(() => repairableDefinition === null || selectedInvocationId === null ? null
-        : readWorkflowMissingControl({ definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {},
-            invocations: allInvocations, progressById: visibleProgressByInvocationId, selectedInvocationId, allFailedPagesLoaded: invocationHistoryComplete }),
-    [allInvocations, invocationHistoryComplete, repairableDefinition, selectedInvocationId, visibleAcceptedContext?.frozenChildren, visibleProgressByInvocationId]);
+    const readMissingControl = React.useCallback((held: WorkflowRunInvocations | null, read: WorkflowFailedStepsRead) =>
+        repairableDefinition === null || selectedInvocationId === null || held === null ? null : readWorkflowMissingControl({
+            definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {}, invocations: resolveVisibleWorkflowInvocations(held),
+            progressById: new Map(Object.entries(held.factsById).flatMap(([id, fact]) => fact.opened ? [[id, fact.opened.progress] as const] : [])),
+            selectedInvocationId, read, names: { run: runTitle.title, nodesById: announcementProjection?.nodesById, structure: invocationStructure } }),
+    [announcementProjection, invocationStructure, repairableDefinition, runTitle.title, selectedInvocationId, visibleAcceptedContext?.frozenChildren]);
+    const failedStepsRead: WorkflowFailedStepsRead = invocationWindow?.loaded === true && invocationWindow.nextCursor === null ? 'all'
+        : loadingMoreInvocations ? 'loading' : visiblePagingFailure === 'history' ? 'unreadable' : 'more';
+    const missingControl = React.useMemo(() => readMissingControl(visibleInvocations, failedStepsRead),
+        [failedStepsRead, readMissingControl, visibleInvocations]);
+    const readFailedSteps = React.useCallback(async () => {
+        if (runId === null || accountLifetime === null) return null;
+        const held = () => getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, accountLifetime.scope)] ?? null;
+        for (;;) {
+            const cursor = held()?.history.nextCursor ?? null;
+            if (cursor === null) return readMissingControl(held(), 'all');
+            if (!await readHistoryPage(cursor)) return readMissingControl(held(), 'unreadable');
+        }
+    }, [accountLifetime, readHistoryPage, readMissingControl, runId]);
     const mayRepair = canEdit && !historyOnly && summary?.ownerAccountId === activeAccountScope?.accountId;
     const repairMachineAway = runMachineReachable === false ? runMachineName ?? t('common.machine') : null;
     const openRepairRun = React.useCallback((id: string) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never),
@@ -2579,12 +2741,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const locatorRepair = React.useMemo(() => missingControl === null || runId === null || activeAccountScope === null ? null : (
         <WorkflowLocatorRepairCard
             key={`${contentIdentity}:${selectedInvocationId}`}
-            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, onOpenRun: openRepairRun }}
+            subject={{ runId, control: missingControl, mayRepair, offlineMachine: repairMachineAway, onOpenRun: openRepairRun,
+                onReadFailedSteps: readFailedSteps }}
             investigationSubject={{ kind: 'workflowRun', serverId: activeAccountScope.serverId, runId }}
             onDebugInEditor={onDebugInEditor}
             testIDPrefix="workflow-run"
         />
-    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, repairMachineAway, runId, selectedInvocationId]);
+    ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, readFailedSteps, repairMachineAway, runId, selectedInvocationId]);
     const filmReading = useWorkflowTestFilm({ runId, definition: visibleDefinition, invocations: allInvocations, structure: invocationStructure,
         progressById: visibleProgressByInvocationId, selectedInvocationId, actions: workflowRunDetailActions, lifetime: accountLifetime,
         enabled: activelyViewed && summary !== null, revision: `${summary?.revision ?? 0}:${invocationInvalidationToken}` });
@@ -2694,6 +2857,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const saveAsWorkflow = React.useCallback(() => openSavedRunDraft({
         run: summary, definition: visibleDefinition, acceptedContext: visibleAcceptedContext,
     }), [openSavedRunDraft, summary, visibleDefinition, visibleAcceptedContext]);
+    const useAgain = useRunUseAgain(contentBelongsToActiveScope && summary && isTerminalWorkflowRunState(summary.state) ? detail ?? null : null,
+        accountLifetime?.scope ?? null);
+    const saveAsSkill = useSaveRunAsSkill({
+        runId, title: runTitle.title, accountLifetime, acceptedContext: visibleAcceptedContext,
+        // Until the Run has been read, it isn't known whether it can be one. A failed or cancelled one shows no way to do it.
+        finished: summary?.state === 'succeeded' && !loadingRunContent && runTitle.kind !== 'pending',
+        ownerAccountId: summary?.ownerAccountId, definition: visibleAuthoredDefinition ?? visibleDefinition,
+    });
 
     /**
      * A mutating control only exists while the private evidence it acts on is
@@ -2714,6 +2885,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     );
     const dateOnlySelectedWait = selectedInvocation?.waitDateOnly === true;
     const canAnswerSelectedReview = canStop && selectedInvocation?.lifecycle === 'waiting_for_review' && !dateOnlySelectedWait;
+    // An experiment asks in its own words, on its page and here.
+    const waitingBlockId = selectedInvocation?.lifecycle === 'waiting_for_review' ? selectedReviewProgress?.invocationPath.blockId : undefined;
+    const asksExperimentQuestion = isExperimentQuestion(visibleDefinition, waitingBlockId);
+    const asksAfterTry = asksExperimentQuestion && waitingBlockId === 'ask-me';
     const stopFromSelectedWait = canAnswerSelectedReview && selectedReviewProgress?.blockKind === 'wait' && selectedEvidenceConfirmed
         && summary?.availability.cancel && selectedInvocation
         && !isWorkflowActionApprovalInvocationV1(selectedInvocation)
@@ -2767,6 +2942,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             : null);
     // The outcome line states the custody wait and the next pushed Run change reloads its content.
     const visibleProblem = awaitingCustody && reportedProblem?.code === 'custody_pending' ? null : reportedProblem;
+    const failureIsRepositoryRefusal = repositoryRefusal !== null && visibleProblem === repositoryRefusal;
+    const fileReview = failureIsRepositoryRefusal ? refusedFileReview : null;
     const openEncryptionSettings = React.useCallback(() => {
         if (!activelyViewed || !isContentIdentityCurrent(contentIdentity) || !activeAccountScope) return;
         router.push({ pathname: SETTINGS_ROUTES.accountSecurity,
@@ -2838,7 +3015,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         {pageStart.stop ? <WorkflowPendingRunStopButton {...pageStart.stop} kind="request" /> : null}
     </>;
     // While Run again is unsettled its review is the request it re-sends, including any Agent swap.
-    const runAgainRetained = runNow.retainedRequest;
     const retainedReplay = runAgainRetained?.input.source.kind === 'inline' ? runAgainRetained.input.source.replay : undefined;
     const retainedAgentOverride = retainedReplay?.agentOverride;
     const runAgainOverrideShown = React.useMemo(() => {
@@ -2849,23 +3025,42 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             step: describeReplayOverrideStep(visibleDefinition, visibleAcceptedContext, retainedAgentOverride) };
     }, [retainedAgentOverride, runAgainAgentOverride, runAgainRetained, visibleAcceptedContext, visibleDefinition]);
     const runAgainTarget = runAgainRetained?.project ?? runAgainOnNew ?? visibleAcceptedContext?.workspaceTarget?.project ?? null;
+    const repeatEffects = React.useMemo(() => runAgainInputOpen && visibleDefinition && visibleAcceptedContext
+        ? projectWorkflowRepeatedEffectsV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext }) : [],
+    [runAgainInputOpen, visibleAcceptedContext, visibleDefinition]);
+    const replacementsRefusal = React.useMemo(() => reviewFromThen.kind !== 'ready' || privateReview.kind === 'ready' ? null : { ...privateReview, name: privateReview.name
+        ?? describeLeftOutReader(visibleAuthoredDefinition, acceptedChildren, [...repeatEffects, ...Object.values(artifactReplacements ?? {}).flatMap(blocks =>
+            Object.keys(blocks).flatMap(blockId => blocks[blockId] === null ? [{ blockId }] : []))], privateReview.blockId) },
+    [acceptedChildren, artifactReplacements, privateReview, repeatEffects, reviewFromThen, visibleAuthoredDefinition]);
+    // A choice of files that can't start leaves the rest of the window as it was.
+    const shownReview = privateReview.kind === 'ready' ? privateReview : reviewFromThen;
     const reuseReview = React.useMemo<WorkflowRunReuseReview>(() => ({
         choice: reuseChoice,
         onChangeChoice: setReuseChoice,
         repeatAvailable,
-        audience: privateChoice ? { kind: 'private' } : {
-            kind: 'accepted',
-            visibleTeamId,
-            teamLabel,
-            discussion: discussionOrigin,
-            sessionIds: acceptedDestinations,
-            sessionLabels: acceptedDestinations.map(id => sessionDisplayLabelsById.get(id) ?? t('message.sessionReferenceUnavailable')),
-        },
-        privateStart: privateReview.kind === 'ready' ? {
-            kind: 'ready', omittedBlockIds: privateReview.omittedBlockIds, omittedBlocks: privateReview.omittedBlocks,
-        } : privateReview,
-    }), [acceptedDestinations, discussionOrigin, privateChoice, privateReview, repeatAvailable, reuseChoice, sessionDisplayLabelsById, teamLabel, visibleTeamId]);
-    const privateDefinition = privateStart.retainedRequest?.reviewedDefinition ?? (privateReview.kind === 'ready' ? privateReview.prepared.definition : undefined);
+        acceptedInputs: acceptedInputs ?? {},
+        acceptedAudience: { visibleTeamId, teamLabel, discussion: discussionOrigin, sessionIds: acceptedDestinations },
+        changedSessionIds: inputs => visibleDefinition === null ? [] : deriveWorkflowDestinationsV1({
+            definition: visibleAuthoredDefinition ?? visibleDefinition, children: acceptedChildren,
+            materializedLeaves: acceptedLeaves, changedRepeatInputs: inputs, originSessionId,
+        }).targetSessionIds,
+        effects: repeatEffects,
+        runId: runId ?? '',
+        ranAt: summary ? Date.parse(summary.finishedAt ?? summary.createdAt) : null,
+        artifactReplacements,
+        onReplaceArtifacts: setArtifactReplacements,
+        replacementsRefusal,
+        omittedBlocks: shownReview.kind !== 'ready' ? [] : shownReview.omittedBlocks.filter(({ blockId }) =>
+            !Object.values(artifactReplacements ?? {}).some(blocks => blocks[blockId] === null)),
+        fileInputNames: read => visibleAuthoredDefinition ? readWorkflowFileInputNames(visibleAuthoredDefinition, acceptedChildren, read) : [],
+        privateStart: reviewFromThen.kind === 'unavailable' ? { ...reviewFromThen, name: reviewFromThen.name
+            ?? describeLeftOutReader(visibleAuthoredDefinition, acceptedChildren, repeatEffects, reviewFromThen.blockId) } : reviewFromThen,
+    }), [acceptedChildren, acceptedDestinations, acceptedInputs, acceptedLeaves, reviewFromThen, artifactReplacements, discussionOrigin, originSessionId,
+        repeatAvailable, replacementsRefusal, shownReview, runId, summary?.createdAt, summary?.finishedAt, repeatEffects, reuseChoice, teamLabel, visibleAuthoredDefinition, visibleDefinition, visibleTeamId]);
+    const privateDefinition = privateStart.retainedRequest?.reviewedDefinition ?? (shownReview.kind === 'ready' ? shownReview.prepared.definition : undefined);
+    // A new period: an input that takes the month before its start takes this start's month, not the one from then.
+    const newPeriodInputs = React.useMemo(() => shownReview.kind !== 'ready' ? {} : Object.fromEntries(Object.entries(shownReview.prepared.inputs ?? {})
+        .filter(([name]) => typeof shownReview.prepared.definition.inputs.find(input => input.name === name)?.defaultFrom !== 'object')), [shownReview]);
     const runAgainModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(
         () => visibleDefinition === null || visibleAcceptedContext === null
             ? null : privateChoice ? ({
@@ -2873,7 +3068,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             definition: privateDefinition,
             inputs: privateDefinition?.inputs ?? [],
             serverId: activeAccountScope?.serverId,
-            values: privateValues ?? (privateReview.kind === 'ready' ? privateReview.prepared.inputs : undefined) ?? {},
+            values: privateValues ?? newPeriodInputs,
             onChangeValues: setPrivateValues,
             rawTextValues: privateRawTextValues,
             onChangeRawTextValues: setPrivateRawTextValues,
@@ -2900,11 +3095,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
         }) : visibleAcceptedContext.workspaceTarget == null ? null : ({
-            reuseReview: runAgainOverrideShown === null && sharedRun ? reuseReview : undefined,
+            reuseReview: runAgainOverrideShown === null ? reuseReview : undefined,
+            serverId: activeAccountScope?.serverId,
             definition: visibleDefinition,
             materializedLeaves: visibleAcceptedContext?.materializedLeaves,
             frozenChildren: visibleAcceptedContext?.frozenChildren,
             replayRunId: summary?.id,
+            reviewImproveWithoutRoundLimit,
             agentOverride: runAgainOverrideShown?.engine === undefined ? undefined : {
                 sourceKey: runAgainOverrideShown.sourceKey, blockId: runAgainOverrideShown.blockId, ...runAgainOverrideShown.engine,
             },
@@ -2920,7 +3117,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             startDisabled: runAgainOverrideShown !== null && runAgainOverrideShown.engine === undefined,
             retainedRequest: runAgainRetained,
             preview: visibleAcceptedContext?.metadata?.description || workflowStepNamesPreview(visibleDefinition.blocks),
-            machineId: visibleAcceptedContext?.machineId ?? null,
+            machineId: runAgainTarget?.machineId ?? null,
             directory: runAgainTarget?.directory ?? null,
             machineName: runMachineName,
             machineHomeDir: runAgainTarget?.machineId === runMachineId ? runMachineHomeDir ?? null : null,
@@ -2942,7 +3139,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     disabled={runAgainPending || runAgainRetained !== null}
                     onChange={(engine) => setRunAgainAgentOverride((current) => current === null ? null : { ...current, engine })} />,
             }) }] }),
-            onRun: (inputs) => { void admitRunAgain(inputs); },
+            onRun: (inputs, _roleOverrides, _visibleTeamId, _directory, _testSelection, _resolvedTestStep, workflowStartFormDisclosure) => {
+                void admitRunAgain(inputs, undefined, false, workflowStartFormDisclosure);
+            },
             onCancel: () => setRunAgainInputOpen(false),
             pending: runAgainPending,
             pendingApproval: runNow.pendingApproval,
@@ -2950,20 +3149,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             pendingComputer: runNow.pendingComputer,
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
-            // An ordinary private replay keeps its existing confirmation outside the shared reuse review.
-            ...(!sharedRun && runAgainOverrideShown === null ? { notice: t('workflows.recovery.repeatedEffectWarning') } : {}),
         }),
-        [accountLifetime, activeAccountScope?.serverId, admitRunAgain, privateChoice, privateDefinition, privateRawTextValues, privateReview, privateStart.pendingApproval, privateStart.pendingComputer, privateStart.pendingStop, privateStart.retainedRequest, privateTarget, privateValues, reuseReview, startPrivateReuse, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sharedRun, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
+        [accountLifetime, activeAccountScope?.serverId, admitRunAgain, newPeriodInputs, privateChoice, privateDefinition, privateRawTextValues, privateReview, privateStart.pendingApproval, privateStart.pendingComputer, privateStart.pendingStop, privateStart.retainedRequest, privateTarget, privateValues, reuseReview, reviewImproveWithoutRoundLimit, startPrivateReuse, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingApproval, runNow.pendingComputer, runNow.pendingStop, sourceRef, summary?.id, visibleAcceptedContext, visibleDefinition],
     );
 
-    // One host, one presentation for one composer: Run again anchors to its button on wide layouts and
-    // becomes the sheet on phones, exactly as Run now does (DESIGN-14 D7).
+    // Using a Run again is a question of its own window (lab agents-at-work, story 4); trying another Agent, which has
+    // nothing to choose about the Run, anchors to its button as Run now does (DESIGN-14 D7).
     const runAgainAnchorRef = React.useRef<View | null>(null);
     const runAgainComposer = useWorkflowRunComposerModal({
         open: props.workflowsEnabled && runAgainInputOpen,
         props: runAgainModalProps,
         testID: 'workflow-run-again-inputs-modal',
-        waitForStart: sharedRun,
+        waitForStart: true,
         anchorRef: runAgainAnchorRef,
     });
 
@@ -3000,18 +3197,31 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     }
 
     const occurrenceTarget = resolveWorkflowRunOccurrenceTarget(summary.id, summary, activeAccountScope?.accountId);
+    const endedWithFailedSteps = invocationCoverage.knownFailure && workflowRunEndShowsFailedSteps(summary.state);
     const pausedReviewFeedback = acceptedReview?.contentIdentity === contentIdentity && acceptedReview.invocationId === selectedInvocationId
         && (summary.state === 'paused' || summary.state === 'pause_requested')
         ? <Text testID="workflow-review-settled" accessibilityLiveRegion="polite" style={styles.notice}>{t('workflows.review.acceptedPaused')}</Text> : null;
+    const renderExperimentQuestion = (review: React.ReactElement) => asksExperimentQuestion && selectedInvocation && accountLifetime ? <ExperimentQuestionStep key={`${contentIdentity}:${selectedInvocation.id}`}
+        run={summary} accountLifetime={accountLifetime} title={runTitle.title} definition={shownDefinition} canAnswer={canStop} fallback={review} /> : review;
+    const openExecutionRun = activeAccountScope === null || !summary.machineId?.trim() ? undefined : (executionRunId: string) => {
+        if (summary.machineId === null) return;
+        void openExecutionRunDetails({ sessionId: null, serverId: activeAccountScope.serverId,
+            machineId: summary.machineId, runId: executionRunId });
+    };
     const runPage = <WorkflowRunContent
                 originConversationTrigger={props.originConversationTrigger}
-                occurrenceDetails={props.occurrenceDetails?.(summary) ?? (occurrenceTarget
+                occurrenceDetails={props.occurrenceDetails?.(summary, failureIsRepositoryRefusal, endedWithFailedSteps) ?? (occurrenceTarget
                     ? <WorkflowOccurrenceRunDetails target={occurrenceTarget}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state}
-                        managedRunMachineId={summary.machineId}
+                        managedRunMachineId={summary.machineId} skippedDate={isSkippedScheduleDate(summary)} failureSaid={failureIsRepositoryRefusal}
+                        endedWithFailedSteps={endedWithFailedSteps}
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}
+                resultCard={<>
+                    <WorkflowRunWayToHelp testID="workflow-run-way" result={visibleResult} serverId={activeAccountScope?.serverId ?? null} />
+                    <WorkflowRunMorningBrief testID="workflow-run-brief" opened={contentBelongsToActiveScope ? detail ?? null : null} lifetime={accountLifetime ?? null} />
+                </>}
                 embedded={props.embedded === true}
                 notificationOperation={activeAccountScope !== null && visibleAcceptedContext !== null
                     && !isTerminalWorkflowRunState(summary.state) ? <RunWorkNotifications
@@ -3047,7 +3257,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : { machineReachable: runMachineReachable })}
                 title={runTitle.title}
                 titlePending={runTitle.kind === 'pending'}
-                definition={visibleDefinition}
+                definition={shownDefinition}
                 // Before its Machine accepts a Run there is nothing to load: its header says what it waits for.
                 mapUnavailable={visibleDefinition !== null || loadState === 'loading' ? undefined
                     : loadProblem?.code === 'content_unavailable' ? 'locked' : 'absent'}
@@ -3056,6 +3266,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 testBasis={testBasis}
                 materializedLeaves={visibleAcceptedContext?.materializedLeaves}
                 rolesChangedForRun={(visibleAcceptedContext?.roleOverrides?.length ?? 0) > 0}
+                stepEdits={stepEdits}
+                leftOutSteps={leftOutSteps}
+                onChangeSteps={canEdit && !historyOnly && visibleStepRevisions !== undefined && (typeof routeTarget === 'string' || routeTarget?.kind === 'managed')
+                    && visibleTestStep === undefined && !isTerminalWorkflowRunState(summary.state)
+                    ? () => router.push(createWorkflowRunStepsRoute(summary.id, activeAccountScope?.serverId) as never) : undefined}
                 taskLink={taskLink}
                 inputs={visibleAcceptedContext?.inputs}
                 sessionDisplayLabelsById={sessionDisplayLabelsById}
@@ -3075,6 +3290,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 active={activelyViewed}
                 serverId={activeAccountScope?.serverId ?? null}
                 invocationPage={requestedInvocationId !== null}
+                reviewInPlace={reviewInPlaceId !== null && reviewInPlaceId === selectedInvocationId}
+                selectedTitle={asksAfterTry ? t('tools.names.question') : undefined}
                 reviewOffersRunStop={stopFromSelectedWait !== undefined}
                 renderReviewCard={!dateOnlySelectedWait && selectedInvocation && selectedReviewProgress && selectedInvocationContentRevision !== null
                     && ((visibleAcceptedContext && visibleDefinition) || isWorkflowAdmissionReviewInvocationV1(selectedInvocation))
@@ -3084,9 +3301,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                                 ? selectedReviewProgress.wait !== undefined
                                 : WorkflowResultContractSchema.safeParse(selectedReviewProgress.resultContract).data?.kind === 'json'
                                     && selectedReviewProgress.result !== undefined && readWorkflowPlanResult(selectedReviewProgress.result) !== null)))
-                    ? (onDiscuss, placement) => <>{pausedReviewFeedback}<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
+                    ? (onDiscuss, placement) => <>{pausedReviewFeedback}{renderExperimentQuestion(<WorkflowInvocationReview key={`${contentIdentity}:${selectedInvocation.id}`}
                         run={summary} callerAccess={{ canEdit: canEdit || canAnswerSelectedReview }} acceptedContext={visibleAcceptedContext ?? undefined} invocation={selectedInvocation}
-                        definition={visibleDefinition ?? undefined}
+                        definition={runDefinition ?? undefined}
                         progress={selectedReviewProgress} contentRevision={selectedInvocationContentRevision} buffers={reviewBuffers}
                         generation={selectedGeneration} previousAttemptResult={previousAttemptResult}
                         waitPresentation={selectedOpenPrContext ? {
@@ -3117,7 +3334,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                                 ...(exactServerId ? { serverId: exactServerId } : {}),
                             } } as never);
                         }}
-                        onOpenRun={(id) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never)} /></>
+                        onOpenRun={(id) => router.push(createWorkflowRunRoute(id, activeAccountScope?.serverId) as never)} />)}</>
                     : pausedReviewFeedback === null ? undefined : () => pausedReviewFeedback}
                 view={view}
                 onChangeView={setView}
@@ -3127,8 +3344,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onCancel={canStop ? () => { void submitControl('cancel'); } : undefined}
                 usageLabel={visibleUsageLabel}
                 resultLabel={visibleResultLabel}
+                originReportWaitingForComputer={originReportWaitingForComputer}
                 result={visibleResult}
-                loopOutcome={loopOutcome}
+                // Its Review says what was found again; the Run then only says that it finished.
+                loopOutcome={resultReview?.foundAgain ? null : loopOutcome}
                 catalogRef={visibleAcceptedContext?.source.kind === 'catalog' ? visibleAcceptedContext.source.ref : null}
                 flowProjection={announcementProjection}
                 resultReview={resultReview}
@@ -3140,21 +3359,19 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 locatorRepair={locatorRepair}
                 testFilm={testFilm}
                 selectedInvocationProgress={selectedProgress}
+                selectedInvocationComputerWait={selectedInvocationComputerWait}
                 selectedRelatedExecution={selectedRelatedExecution}
                 selectedInvocationRecoveryAvailability={selectedInvocationId === null
                     ? null
                     : recoveryAvailabilityByInvocationId.get(selectedInvocationId) ?? null}
+                selectedInvocationRecoveryReadPending={selectedRecoveryReadPending}
                 invocationProgressById={visibleProgressByInvocationId}
                 invocationStructure={invocationStructure}
                 invocationStructureProjector={invocationStructureProjector}
                 onOpenSession={activeAccountScope === null ? undefined : (sessionId) => router.push(
                     buildScopedSessionRouteHref({ sessionId, serverId: activeAccountScope.serverId }) as never,
                 )}
-                onOpenExecutionRun={activeAccountScope === null || !summary.machineId?.trim() ? undefined : (executionRunId) => {
-                    if (summary.machineId === null) return;
-                    void openExecutionRunDetails({ sessionId: null, serverId: activeAccountScope.serverId,
-                        machineId: summary.machineId, runId: executionRunId });
-                }}
+                onOpenExecutionRun={openExecutionRun}
                 // Native permission answers have their own Session/execution
                 // authority; Run edit access only controls mutations of this Run.
                 onRespondToRequest={!historyOnly && props.workflowsEnabled && selectedEvidenceConfirmed && selectedExecutionRunId !== null
@@ -3206,7 +3423,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : undefined}
                 onRunFailedTests={canRunAgain && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
                     ? () => { void requestFailedTests(); } : undefined}
-                onRunAgainAnyway={summary.state === 'skipped' && canOpenReuse ? (sharedRun ? requestRunAgain : requestRunAgainAnyway) : undefined}
+                onRunAgainAnyway={summary.state === 'skipped' && canOpenReuse
+                    ? (canRunAgain && !sharedRun ? requestRunAgainAnyway : requestRunAgain) : undefined}
                 onOpenFailureInSideChat={!historyOnly && props.workflowsEnabled && canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;
@@ -3243,6 +3461,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     ? undefined
                     : () => { void saveAsWorkflow(); }}
                 saveAsWorkflowPending={false}
+                saveAsSkill={saveAsSkill.action}
+                useAgain={useAgain}
                 onStartReviewedNewRun={whenEvidenceConfirmed(visibleAcceptedContext !== null
                     && selectedInvocationId !== null
                     && selectedRecovery?.canStartReviewedNewRun === true
@@ -3254,11 +3474,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : undefined)}
                 completionEmphasis={completionEmphasis}
                 cancelRequested={cancelRequested}
-                errorLabel={visibleProblem?.message ?? null}
+                errorLabel={fileReview?.message ?? visibleProblem?.message ?? null}
                 errorDetails={visibleProblem?.technicalDetails}
-                errorSemantics={visibleProblem?.accessibilitySemantics ?? 'alert'}
-                onReload={repairVisibleProblem}
-                reloadLabel={visibleProblem?.repairLabel ?? undefined}
+                errorIsFailureReason={failureIsRepositoryRefusal}
+                errorSemantics={fileReview?.settled ? 'status' : visibleProblem?.accessibilitySemantics ?? 'alert'}
+                onReload={fileReview?.action?.onPress ?? repairVisibleProblem}
+                reloadLabel={fileReview?.action?.label ?? visibleProblem?.repairLabel ?? undefined}
+                reloadBusy={fileReview?.action?.busy}
                 selectedContentUnavailable={selectedContentUnavailable}
                 selectedReadState={selectedReadState}
                 contentContainerStyle={contentStyle}
@@ -3266,6 +3488,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // An experiment is a Run of its starter: its own page stands before the Run's steps, in a whole window.
     const experiment = visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
         && requestedInvocationId === null && props.embedded !== true && accountLifetime !== null ? accountLifetime : null;
+    // The Run's own page says these three beside its steps; the page of the experiment says them where it says what happens now.
+    const experimentHold = isTerminalWorkflowRunState(summary.state) ? undefined
+        : isWorkflowRunStopPending({ ...summary, cancelRequested }) ? describeWorkflowRunState(summary, { cancelRequested, machineReachable: runMachineReachable, machineName: runMachineName, machineStatus: runMachineStatus }).label
+        : presentWorkflowRunMachineWait(summary.state, { reachable: runMachineReachable, name: runMachineName, start: computerStart }, summary.startWaitReason)
+            ?? (summary.state === 'running' && runMachineReachable === false && runMachineName ? t('workflows.run.machineUnavailable', { machine: runMachineName }) : undefined);
     const maxTries = Number(visibleAcceptedContext?.inputs?.maxTries);
     return (
         <View
@@ -3273,16 +3500,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
-                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} steps={runPage} stepsUnderTitle={React.cloneElement(runPage, { underTitle: true })}
+                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={(lead, leadAsks) => React.cloneElement(runPage, { underTitle: true, lead, leadAsks })}
+                hold={experimentHold} questionInSteps={asksExperimentQuestion}
+                approval={publicationRequests.length === 0 ? undefined : publicationRequests.map((request) => (
+                    <WorkflowRunPublicationRequestRow key={request.artifactId} {...request} testID={`experiment-approval-${request.artifactId}`}
+                        onOpen={() => { showApprovalReview({ ...request, onDismissed: () => {} }); }} />
+                ))}
                 maxTries={visibleAcceptedContext?.inputs?.mode === 'keep_trying' && Number.isInteger(maxTries) && maxTries > 0 ? maxTries : null}
                 spending={visibleUsageLabel ?? undefined}
                 inputs={visibleAcceptedContext?.inputs ?? {}} startStatus={runAgainStatus} canAnswer={canStop}
+                onRunAgain={canRunAgain && runAgainModalProps !== null ? requestRunAgain : undefined}
                 onAnotherRound={canStartWorkflowAnotherRound({ run: summary, ...replayAvailability, definition: visibleDefinition }) ? requestAnotherRound : undefined}
                 onMeasure={canEdit && visibleAcceptedContext !== null ? (inputs) => {
                     if (!runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) runNow.clearRefusal();
                     void admitRunAgain(inputs, undefined, true);
                 } : undefined}
                 onOpenSession={(sessionId) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId }) as never)}
+                onOpenExecutionRun={openExecutionRun}
                 project={visibleAcceptedContext?.workspaceTarget?.project}
                 originalCommittedRevision={visibleAcceptedContext?.workspaceTarget?.originalCommittedRevision}
                 onOpenReviewHref={(href, tryId) => {
@@ -3299,8 +3533,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
-            />}</WorkflowAccountLifetimeProvider>
+                onTryAgain={canStop && summary.state === 'cancelled' && summary.availability.cancel ? () => { void submitControl('cancel'); } : undefined}
+                stop={experimentStop}
+            />}{fileReview?.startSheet}</WorkflowAccountLifetimeProvider>
             {runAgainComposer}
+            {saveAsSkill.panel}
         </View>
     );
 }

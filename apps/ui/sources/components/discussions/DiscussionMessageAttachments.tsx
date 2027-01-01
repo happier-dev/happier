@@ -74,6 +74,8 @@ export const DiscussionMessageAttachments = React.memo(
       messageId: string;
       attachments: readonly StoredAttachmentPayloadV1[];
       removedAttachments?: DiscussionOpenedMessageV1['removedAttachments'];
+      /** Photos somebody chose, passed on for them: equal squares, three to a row, without "Image #N". */
+      photos?: boolean;
     }>,
   ) {
     const resources = useDiscussionAttachmentResources({
@@ -263,7 +265,7 @@ export const DiscussionMessageAttachments = React.memo(
           <AttachmentsInlineImages
             previewSource={previewSource}
             attachments={pictures}
-            numbers={imageNumbers}
+            {...(props.photos ? { squares: true } : { numbers: imageNumbers })}
             onOpenPath={downloadPath}
             fileOpenEnabled
             mediaPreviewEnabled

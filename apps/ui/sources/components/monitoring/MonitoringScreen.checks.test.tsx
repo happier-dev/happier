@@ -225,9 +225,6 @@ it('keeps a known Check pending until its current definition and content are ava
   const definitionPage = createDeferred<void>();
   const definitionPath = '/v3/automations/query';
   const isWatcherSelection = (input: unknown) => typeof input === 'object' && input !== null && 'savedHealthWatchers' in input;
-  const isFilteredSelection = (input: unknown) => typeof input === 'object' && input !== null
-    && ('legacySessionLifecycleSelections' in input || 'managedTargetUnindexed' in input
-      || 'retainedPreviewEnrollments' in input || isWatcherSelection(input));
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_overlap', machines: [], httpAnswers: {
     [`POST ${definitionPath}`]: { select: input => isWatcherSelection(input)
       ? { body: { savedHealthWatchers: [], nextCursor: null } }
@@ -235,7 +232,7 @@ it('keeps a known Check pending until its current definition and content are ava
   } });
   const before = account.home.requests.length;
   const definitionReads = () => account.home.requests.slice(before)
-    .filter(request => request.path.split('?')[0] === definitionPath && !isFilteredSelection(request.input));
+    .filter(request => request.path.split('?')[0] === definitionPath && !isWatcherSelection(request.input));
   await act(async () => {
     storage.setState({ automations: { '1': healthCheckSummary('1') }, isDataReady: true, automationDefinitionNextCursor: null });
   });

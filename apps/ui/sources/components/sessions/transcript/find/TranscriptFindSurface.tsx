@@ -19,6 +19,7 @@ import { useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
+import { readWorkflowStepReportAt } from '../workflowStep/workflowStepReport';
 import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
@@ -40,6 +41,7 @@ import type { TranscriptFindTextContext } from './transcriptFindText';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '../_constants';
 
 type Props = Readonly<{
+    enabled?: boolean;
     model: TranscriptFindModel;
     source: SessionTranscriptSource;
     sessionId: string;
@@ -67,6 +69,10 @@ type Props = Readonly<{
 
 /** The surface stays mounted; only the bar and source reader subscribe while Find is open. */
 export function TranscriptFindSurface(props: Props) {
+    return props.enabled === false ? props.children : <EnabledTranscriptFindSurface {...props} />;
+}
+
+function EnabledTranscriptFindSurface(props: Props) {
     const { model } = props;
     const open = React.useSyncExternalStore(model.subscribe, () => model.getSnapshot().open, () => false);
     // Find belongs to the focused Session screen. Eligibility is followed by subscription (registration) and
@@ -213,7 +219,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     const ids = props.source.useMessageIdsOldestFirst();
     const byId = props.source.useMessagesById();
     const metadata = props.source.useMetadata();
-    const { viewerScope: accountScope } = props.source.useAuthorship();
+    const { viewerScope: accountScope, ownerAccountId } = props.source.useAuthorship();
     const { permissionDisabledReason, canSendMessages, canOpenFiles } = props.source.useInteraction();
     const workspacePath = props.source.useWorkspacePath();
     const attribution = useSessionTranscriptAgentAttributionIndex();
@@ -263,16 +269,18 @@ function TranscriptFindActive(props: Props & Readonly<{
     const loadedOutputSnapshot = useLoadedToolOutputSnapshot(outputScope, props.sessionId, props.visible);
     const displayContexts = React.useMemo(() => {
         const next = new Map<string, TranscriptFindTextContext>();
-        for (const message of messages) {
+        for (const [index, message] of messages.entries()) {
+            const workflowStepReport = readWorkflowStepReportAt(messages, index);
             const usesSessionMessages = structuredMessageFindUsesSessionMessages(message, debugInformationEnabled);
             const detail = workflowDetails.get(message.id);
             const context: TranscriptFindTextContext = {
-                thinkingDisplayMode, debugInformationEnabled, accountActorViewerScope: accountScope,
+                thinkingDisplayMode, debugInformationEnabled, accountActorViewerScope: accountScope, ownerAccountId,
                 sessionRestart,
                 sessionId: props.sessionId, serverId: props.serverId,
                 canNavigate: props.source.navigate !== null, canSendMessages, canOpenFiles: canOpenFiles === true,
                 canJumpToAnchor: canOpenFiles === true && props.source.navigate !== null,
                 hasWorkspacePath: Boolean(workspacePath),
+                ...(workflowStepReport ? { workflowStepReport } : {}),
                 ...(usesSessionMessages ? { sessionMessages: messages } : {}),
                 ...(usesSessionMessages && props.source.navigate === null ? { readReviewComments } : {}),
                 ...(message.kind === 'tool-call' ? { metadata, accountScope, permissionDisabledReason,
@@ -288,7 +296,7 @@ function TranscriptFindActive(props: Props & Readonly<{
         }
         return next;
     }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
-        canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
+        canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope, ownerAccountId,
         permissionDisabledReason, attribution, props.forkMessageMetadataById, toolViewTimelineChromeMode, workflowCards.titlesByMessageId, outputScope, loadedOutputSnapshot]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,

@@ -1,4 +1,4 @@
-import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY, ExecutionRunSendDeliverySchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY, ExecutionRunSendDeliverySchema, isMadeExecutionRunMessageInputId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
 import { createExecutionRunCodedError } from './errors';
 
@@ -23,7 +23,7 @@ export function createRunSteerUnavailable(): Error {
 }
 
 export function readExactInFlightRunInputRefusal(input: Readonly<{ localInputId?: string; resultContract?: unknown }>) {
-  return input.localInputId || input.resultContract ? {
+  return (input.localInputId && !isMadeExecutionRunMessageInputId(input.localInputId)) || input.resultContract ? {
     ok: false as const,
     errorCode: 'execution_run_not_allowed' as const,
     error: 'Exact per-turn results require a new ordinary prompt turn',

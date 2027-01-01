@@ -1,3 +1,4 @@
+import { describeCommittedBotSettingChoice } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { createHash } from 'node:crypto';
 import { readSessionStateFieldApprovalBasis } from '@happier-dev/agents/session/state/metadataWriters';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionRequestId';
@@ -33,7 +34,7 @@ import type { updateSessionMetadataForTarget } from '@/session/services/updateSe
 import type { fetchSessionById, setSessionManager } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readActionSessionRequester, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
@@ -95,8 +96,13 @@ export function createCliMetadataActionDeps(
       if (context.actionCaller?.kind === 'session' && context.actionCaller.sessionId !== params.sessionId) {
         return { ok: false, errorCode: 'session_update_source_mismatch', error: 'session_update_source_mismatch' };
       }
+      // A tester can post progress to its own transcript while the step is running.
+      // The workflow still owns publishing the step's result and files.
+      const isFeatureProgress = context.actionCaller?.kind === 'session'
+        && input.appFeature !== undefined && input.deliverables === undefined
+        && input.reportsOccurrence === undefined && input.deviations === undefined && input.nextStep === undefined;
       const caller = params.getAgentStartRunCaller?.();
-      if (caller && 'runId' in caller) {
+      if (caller && 'runId' in caller && !isFeatureProgress) {
         return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
       }
       if (!params.postSessionUpdate) {
@@ -123,7 +129,7 @@ export function createCliMetadataActionDeps(
       });
       const current = params.serverHttpBaseUrl ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : await read();
       if (!current) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
-      if (current.origin?.kind === 'run_step') return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
+      if (current.origin?.kind === 'run_step' && !isFeatureProgress) return { ok: false, errorCode: 'session_update_run_step_requires_publish_draft', error: 'session_update_run_step_requires_publish_draft' };
       if (!workerDeliverablesBelongToSessionV1(input.deliverables, params.sessionId)) {
         return { ok: false, errorCode: 'session_update_deliverable_scope_mismatch', error: 'session_update_deliverable_scope_mismatch' };
       }
@@ -149,7 +155,8 @@ export function createCliMetadataActionDeps(
       const deliverables = workerReply ? report.deliverables?.flatMap(ref => isVersionedArtifact(ref)
         ? [{ kind: ref.kind, artifactId: ref.artifactId, bodyVersion: ref.bodyVersion,
           ...(ref.title !== undefined ? { title: ref.title } : {}),
-          ...(ref.sourcePath !== undefined ? { sourcePath: ref.sourcePath } : {}) }]
+          ...(ref.sourcePath !== undefined ? { sourcePath: ref.sourcePath } : {}),
+          ...(ref.kind === 'artifact' && ref.notKept ? { notKept: ref.notKept } : {}) }]
         : []) : undefined;
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true,
         ...(workerReply && filesNotKept ? { filesNotKept } : {}),
@@ -258,7 +265,12 @@ export function createCliMetadataActionDeps(
 
     sessionStateFieldSet: async (write) => {
       const { context, actionId, sessionId, fieldId, value, serverId } = write;
-      const credentials = params.credentials;
+      const botSettingChange = fieldId === 'display.bot' && value && 'settings' in value ? value.settings : null;
+      const requester = botSettingChange ? readActionSessionRequester(context) : null;
+      if (requester === 'unavailable') {
+        return { ok: false, errorCode: 'requester_session_custody_unavailable', error: 'requester_session_custody_unavailable', effectAttempted: false };
+      }
+      const credentials = requester?.credentials ?? params.credentials;
       if (!credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
@@ -326,6 +338,8 @@ export function createCliMetadataActionDeps(
       const mutate = () => updateSessionStateFieldForTarget({
         credentials,
         idOrPrefix: sessionId,
+        // The signed Home proof authorizes reads of this Session ID.
+        ...(botSettingChange || binding ? { expectedSessionId: sessionId } : {}),
         fieldId,
         value: contextIntent ?? value,
         metadataReason: `cli-${actionId}`,
@@ -349,7 +363,8 @@ export function createCliMetadataActionDeps(
         });
       if (!res.ok) {
         if (isOwnSessionWithoutKey(res.code, context, sessionId)) return SESSION_FIELD_LEFT_TO_OWN_PROCESS_V1;
-        return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
+        const error = res.error ?? (res.code === 'session_not_found' ? `Could not resolve Session: ${sessionId}` : res.code);
+        return { ok: false, errorCode: res.code, error, ...(res.candidates ? { candidates: res.candidates } : {}),
           ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
       if (fieldId === 'intent.workCapacityLimit' && write.offerWorkflowWorkCapacity) {
@@ -360,11 +375,11 @@ export function createCliMetadataActionDeps(
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
-        : fieldId === 'display.bot' ? (value && 'settings' in value ? { updated: true }
+        : fieldId === 'display.bot' ? (botSettingChange ? { updated: true, setting: describeCommittedBotSettingChoice(botSettingChange, res.metadata, version) }
           : { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) }) : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
         : fieldId === 'intent.workCapacityLimit' ? { limit: value }
-        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
+        : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: res.metadata.approvalProfileId ?? null }
         : fieldId === 'intent.voicePreference' ? { preference: value }
         : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version };
     },

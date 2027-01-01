@@ -472,14 +472,14 @@ export const PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1 = Object.freeze([
     defineDestinationBindingSlot(
       'detailsPane',
       'session',
-      DESKTOP_DESTINATION_PLATFORMS,
+      ALL_DESTINATION_PLATFORMS,
       undefined,
       INSTANCE_KEYED_DESTINATION_INSTANCE_POLICIES,
     ),
     defineDestinationBindingSlot(
       'detailsPane',
       'project',
-      DESKTOP_DESTINATION_PLATFORMS,
+      ALL_DESTINATION_PLATFORMS,
       undefined,
       INSTANCE_KEYED_DESTINATION_INSTANCE_POLICIES,
     ),

@@ -20,7 +20,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { readMemorySessionLocality } from './inventory/refreshMemoryInventory';
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
-import type { MemoryIndexerHost } from './memoryIndexerBoundary';
+import type { MemoryIndexerConnection, MemoryIndexerHost } from './memoryIndexerBoundary';
 import { connectInProcessMemoryIndexer } from './testkit/inProcessMemoryIndexer';
 import { startMemoryWorker } from './testkit/startMemoryWorker';
 
@@ -75,10 +75,12 @@ async function pairedMemoryDaemon(dir: string) {
 
   await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'hints', hints: { enabled: false } });
   let indexerHost!: MemoryIndexerHost;
+  let indexerConnection!: MemoryIndexerConnection;
   const worker = await startMemoryWorker({ credentials, machineId, deps: {
-    connectIndexer: host => {
+    connectIndexer: async host => {
       indexerHost = host;
-      return connectInProcessMemoryIndexer({ credentials, machineId, host, fetchDecryptedTranscriptPageAfterSeq: async () => [] });
+      indexerConnection = await connectInProcessMemoryIndexer({ credentials, machineId, host, fetchDecryptedTranscriptPageAfterSeq: async () => [] });
+      return indexerConnection;
     },
   } });
   onTestFinished(async () => { await worker.stop(); });
@@ -103,6 +105,7 @@ async function pairedMemoryDaemon(dir: string) {
     return { result, historyReads: home.state.historyReads - before };
   };
   return { home, credentials, original, store, worker, indexed, searchable, counted,
+    inventory: (signal?: AbortSignal) => indexerConnection.inventory(signal),
     commitHint: (...args: Parameters<MemoryIndexerHost['commitHint']>) => indexerHost.commitHint(...args) };
 }
 
@@ -259,6 +262,18 @@ describe('memory on a Machine paired again after two recovery-key replacements',
       expect(await d.counted(() => d.worker.resolveDocumentSearchScope!({ type: 'global' })), unexpected())
         .toMatchObject({ result: { state: 'ready' }, historyReads: 1 });
       expect(d.searchable()).toEqual(['current', 'retained']);
+      expect(d.home.state.unexpected).toEqual([]);
+    });
+  });
+
+  it('remembers definite locality across inventory passes for unchanged old Sessions', async () => {
+    await withTempDir('rotated-memory-repeat-', async dir => {
+      const d = await pairedMemoryDaemon(dir);
+      await d.store('retained-a', d.original);
+      await d.store('retained-b', d.original);
+
+      expect((await d.counted(() => d.inventory())).historyReads).toBeGreaterThan(0);
+      expect((await d.counted(() => d.inventory())).historyReads).toBe(0);
       expect(d.home.state.unexpected).toEqual([]);
     });
   });

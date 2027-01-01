@@ -1,3 +1,4 @@
+import { StoredPrivateWebhookBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import {
     AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1,
     AutomationWebhookDeliveryAttentionV1Schema,
@@ -118,9 +119,10 @@ export function sep3415RoutingPolicySql() {
         WHERE t.${identifier("webhookEndpointId")} IS NOT NULL
             AND t.${identifier("enabled")} = TRUE AND t.${identifier("deletedAt")} IS NULL
             AND a.${identifier("enabled")} = TRUE AND a.${identifier("deletedAt")} IS NULL)`;
-    const policyAsText = dialect === "sqlite" ? sql`json(${policy})`
-        : dialect === "mysql" ? sql`CAST(${policy} AS CHAR)` : sql`CAST(${policy} AS TEXT)`;
-    return { sql, join, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant, dueGrant, servesEnabledTrigger, policyAsText };
+    const jsonAsText = (value: Prisma.Sql) => dialect === "sqlite" ? sql`json(${value})`
+        : dialect === "mysql" ? sql`CAST(${value} AS CHAR)` : sql`CAST(${value} AS TEXT)`;
+    return { sql, join, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant, dueGrant,
+        servesEnabledTrigger, policyAsText: jsonAsText(policy), jsonAsText };
 }
 
 /** Select finite, due grants in storage before paging or opening policy and credentials. */
@@ -132,7 +134,7 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
     shortGrants?: boolean;
     target?: Readonly<{ accountId: string; machineId: string; installationId: string }>;
 }>) {
-    const { sql, identifier, readPolicyText, activeGrant, dueGrant, servesEnabledTrigger, policyAsText } = sep3415RoutingPolicySql();
+    const { sql, identifier, readPolicyText, activeGrant, dueGrant, servesEnabledTrigger, policyAsText, jsonAsText } = sep3415RoutingPolicySql();
     const { afterEndpointId, batchSize, shortGrants, target } = params;
     const after = afterEndpointId === undefined ? sql`` : sql`AND ${identifier("id")} > ${afterEndpointId}`;
     const limit = batchSize === undefined ? sql`` : sql`LIMIT ${batchSize}`;
@@ -151,10 +153,16 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
         targetMaterializationId: string | null;
         sourceInstanceId: string | null;
         policyJson: string;
+        privateCredentialJson: string | null;
     }>>(sql`
         SELECT ${identifier("id")}, ${identifier("routeId")}, ${identifier("accountId")},
             ${identifier("targetMachineId")}, ${identifier("targetMachineInstallationId")}, ${identifier("targetMaterializationId")},
-            ${identifier("sourceInstanceId")}, ${policyAsText} AS ${identifier("policyJson")}
+            ${identifier("sourceInstanceId")}, ${policyAsText} AS ${identifier("policyJson")},
+            (SELECT ${jsonAsText(sql`r.${identifier("privateBrokerCredential")}`)}
+                FROM ${identifier("PluginWebhookRoute")} r
+                WHERE r.${identifier("id")} = ${identifier("PluginWebhookEndpoint")}.${identifier("routeId")}
+                    AND r.${identifier("enabled")} = TRUE AND r.${identifier("revokedAt")} IS NULL)
+                AS ${identifier("privateCredentialJson")}
         FROM ${identifier("PluginWebhookEndpoint")}
         WHERE ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}
             AND ${identifier("accountId")} IS NOT NULL
@@ -168,7 +176,11 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
             ${addressed} ${after}
         ORDER BY ${identifier("id")} ASC ${limit}
     `);
-    return rows.map(({ policyJson, ...endpoint }) => ({ ...endpoint, routingPolicy: JSON.parse(policyJson) as unknown }));
+    return rows.map(({ policyJson, privateCredentialJson, ...endpoint }) => ({
+        ...endpoint, routingPolicy: JSON.parse(policyJson) as unknown,
+        privateVerifier: hasManagedSep3415PrivateVerifier(endpoint.id, endpoint.routeId,
+            privateCredentialJson === null ? null : JSON.parse(privateCredentialJson) as unknown),
+    }));
 }
 
 /** Expiries are stored as UTC ISO strings, which sort as text. */
@@ -258,6 +270,13 @@ export async function writeSep3415WebhookControlTx(tx: Tx, params: Readonly<{
             AND ${activeGrant}
     `);
     return changed > 0;
+}
+
+/** An enrolled endpoint owns its verification key in the private service. */
+export function hasManagedSep3415PrivateVerifier(endpointId: string, routeId: string, rawBinding: unknown): boolean {
+    const binding = StoredPrivateWebhookBindingV1Schema.safeParse(rawBinding).data;
+    return binding?.active === true && 'endpoint' in binding.reference
+        && binding.reference.endpoint.endpointId === endpointId && binding.reference.endpoint.routeId === routeId;
 }
 
 export function isSep3415WebhookContributionV1(pluginId: string | null, localId: string | null): boolean {

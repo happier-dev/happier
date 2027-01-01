@@ -23,14 +23,14 @@ const IN_WINDOW = Date.UTC(2026, 11, 27, 2, 30);
  * The real daemon maintenance, Machine client, live-work inventory and security-update path. Faked: the clock,
  * the package manager and administrator process, the Home's HTTP answer, the restart, the updater and the push.
  */
-async function server(initial: MachineMaintenancePolicyV1) {
+async function server(initial: MachineMaintenancePolicyV1, answerFields: Record<string, unknown> = {}) {
   const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
   const rebootFlag = join(dirname(fixture.statePath), 'reboot-required');
   await writeFile(join(dirname(fixture.statePath), 'bin', 'test'),
     `#!${process.execPath}\nimport { existsSync } from 'node:fs';\nprocess.exitCode = existsSync(${JSON.stringify(rebootFlag)}) ? 0 : 1;\n`, { mode: 0o755 });
   const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
     if (!String(url).endsWith('/v1/machines/maintenance/get')) throw new Error(`Unexpected Home request ${String(url)}`);
-    return { status: 200, data: { ok: true, machineId: fixture.machine.id, policy: initial } };
+    return { status: 200, data: { ...answerFields, ok: true, machineId: fixture.machine.id, policy: initial } };
   });
   onTestFinished(() => { post.mockRestore(); });
   let now = IN_WINDOW;
@@ -101,6 +101,32 @@ describe.runIf(process.platform === 'linux')('automatic maintenance of a Machine
     expect(machine.told).toEqual([]);
     // One read of the choices serves every tick until the Machine's row changes.
     expect(machine.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the maintenance policy from a Home that adds answer and policy fields', async () => {
+    const currentPolicy = policy({ osUpdates: 'ask', reboot: 'off' });
+    const futurePolicy = { ...currentPolicy, futurePolicyField: true };
+    const machine = await server(futurePolicy, { futureAnswerField: true });
+
+    await machine.start().tick();
+
+    expect(machine.done).toEqual(['update Happier']);
+  });
+
+  it.each([
+    { grants: { ...policy().grants, futureGrant: 'off' }, code: 'unrecognized_keys', path: ['policy', 'grants'] },
+    { grants: { ...policy().grants, reboot: 'supervised' }, code: 'invalid_value', path: ['policy', 'grants', 'reboot'] },
+  ])('refuses an unreadable maintenance grant before taking action ($code)', async ({ grants, code, path }) => {
+    const machine = await server(policy());
+    machine.post.mockResolvedValue({
+      status: 200,
+      data: { ok: true, machineId: machine.fixture.machine.id, policy: { ...policy(), grants }, futureAnswerField: true },
+    });
+
+    await expect(machine.start().tick()).rejects.toMatchObject({
+      issues: [expect.objectContaining({ code, path })],
+    });
+    expect(machine.done).toEqual([]);
   });
 
   it('restarts at a later tick when work starts just before the restart', async () => {

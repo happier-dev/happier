@@ -160,11 +160,15 @@ See: [Connected services](/accounts/connected-services)
 
 ## Permission changes
 
-In the current development runtime, Pi's tool permissions are set when its
-process starts. Changing permission mode during a running session is unsupported;
-the running permissions stay unchanged. Start a new Pi runtime with the desired
-mode instead. Model and thinking-level updates remain available without changing
-the permission mode.
+In the 0.3 development runtime, choose Pi's permission mode before sending a
+message. **Read only** and **Plan** give Pi tools to read and search your
+workspace. Switch back to **Default** or **Full access** to use the tools
+configured in Pi, within the sender's permissions. The new mode applies to the
+next turn in a Session or a kept Run.
+
+If you selected exactly `read`, `grep`, `find`, and `ls` directly in Pi, a
+**Default** message can restore Pi’s normal tools unless you list those four
+tools in Pi’s `defaultTools` setting.
 
 ## Troubleshooting
 

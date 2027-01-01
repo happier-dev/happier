@@ -566,17 +566,70 @@ describe('createArtifactsDomain', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
-    it('keeps who saved a Team body with the body it retains', () => {
+    it('reopens plain Team document details when an Admin grantee becomes a Team manager', () => {
         const store = createHarness();
-        const opened: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'edit',
-            owner: { kind: 'team', teamId: 'team' }, bodyVersion: 2, body: 'Already opened content',
-            bodySavedBy: { kind: 'person', accountId: 'member' } };
-        store.getState().applyArtifacts([opened]);
+        const head = { ...artifact(1), storageMode: 'plain', access: 'admin',
+            owner: { kind: 'team', teamId: 'team' }, bodyVersion: 2 } as const;
+        store.getState().applyArtifacts([{ ...head, canManageGrants: false, detailsOpened: true,
+            body: 'Already opened content', provenance: { savedBy: { kind: 'person', accountId: 'writer' } } }]);
 
-        const { bodySavedBy: _bodySavedBy, ...headerOnly } = structuredClone(opened);
-        store.getState().applyArtifacts([{ ...headerOnly, body: undefined }]);
+        store.getState().applyArtifacts([{ ...head, canManageGrants: true }]);
 
-        expect(store.getState().artifacts[opened.id]).toMatchObject({ body: opened.body, bodySavedBy: opened.bodySavedBy });
+        const current = store.getState().artifacts[head.id];
+        expect(current).toMatchObject({ canManageGrants: true, body: 'Already opened content' });
+        expect(current?.detailsOpened).toBeUndefined();
+        expect(current?.provenance).toBeUndefined();
+    });
+
+    it('keeps details when a list leaves out that an encrypted personal document is the reader\'s to manage', () => {
+        const store = createHarness();
+        const head = { ...artifact(1), storageMode: 'e2ee', access: 'owner', ownerAccountId: 'owner', bodyVersion: 2,
+            storageIdentity: { contentKeyEnvelope: 'content', provenanceKeyEnvelope: 'details' } } as const;
+        const provenance = { savedBy: { kind: 'person', accountId: 'owner' } } as const;
+        store.getState().applyArtifacts([{ ...head, canManageGrants: true, detailsOpened: true, body: 'Opened', provenance }]);
+
+        store.getState().applyArtifacts([head]);
+
+        expect(store.getState().artifacts[head.id]).toMatchObject({ detailsOpened: true, provenance });
+    });
+
+    it('keeps accepted versions through reads that do not ask for them, never past another reader\'s access or a list without them', () => {
+        const store = createHarness();
+        const listed: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'view', ownerAccountId: 'owner', bodyVersion: 1,
+            acceptedVersions: [{ bodyVersion: 1, acceptedAt: 12, acceptedBy: { bodyVersion: 1, displayName: 'Sam' } }] };
+        const { acceptedVersions, ...plain } = listed;
+        const held = () => { const row = store.getState().artifacts[listed.id]; return row?.isDecrypted ? row.acceptedVersions : undefined; };
+        const list = (row: DecryptedArtifact) => store.getState().applyArtifacts([row], store.getState().artifacts, 'browserListed');
+
+        list(listed);
+        store.getState().applyArtifacts([{ ...plain, body: 'Opened' }]);
+        expect(held()).toBe(acceptedVersions);
+        store.getState().updateArtifact({ ...plain, bodyVersion: 2 });
+        expect(held()).toBe(acceptedVersions);
+        store.getState().updateArtifact({ ...plain, bodyVersion: 2, access: 'edit' });
+        expect(held()).toBeUndefined();
+        list({ ...listed, bodyVersion: 2 });
+        list({ ...plain, bodyVersion: 2 });
+        expect(held()).toBeUndefined();
+
+        // Any read that does tell it replaces what was held, also with nothing accepted.
+        const receipt = { bodyVersion: 2, acceptedAt: 20 };
+        list({ ...listed, bodyVersion: 2 });
+        store.getState().applyArtifacts([{ ...plain, bodyVersion: 2, acceptedVersions: [receipt, ...acceptedVersions!] }]);
+        expect(held()).toEqual([receipt, ...acceptedVersions!]);
+        store.getState().applyArtifacts([{ ...plain, bodyVersion: 2, acceptedVersions: [] }]);
+        expect(held()).toEqual([]);
+
+        // A reader who lost the document finds nothing held when it comes back.
+        list({ ...listed, bodyVersion: 2 });
+        store.getState().deleteArtifact(listed.id, 'unavailable');
+        store.getState().addArtifact({ ...plain, bodyVersion: 2 });
+        expect(held()).toBeUndefined();
+        list({ ...listed, bodyVersion: 2 });
+        store.getState().applyArtifacts([{ id: listed.id, access: 'view', ownerAccountId: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 2,
+            seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: false, header: null, title: null, availability: { kind: 'locked', reason: 'key_not_held' } }]);
+        store.getState().applyArtifacts([{ ...plain, bodyVersion: 2 }]);
+        expect(held()).toBeUndefined();
     });
 
     it('retains demanded provenance without a body only while exact revision and custody remain unchanged', () => {

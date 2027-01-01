@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionStartTargetUnavailableV1, readAdmittedAgentStartV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, readAdmittedAgentStartV1, limitAgentStartToCallerV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
@@ -21,6 +21,67 @@ import { refuseExecutionRunStartOutsideCallerGrantV1 } from './executionRuns.js'
 const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.agent', localId: 'agent' } };
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
 const callerTarget = { kind: 'agent' as const, identity: { pluginId: 'caller.agent', localId: 'agent' } };
+
+it('preserves a stricter Session launch configuration when the caller can ask', () => {
+  const request = { configuration: { workspaceWrites: 'deny' } };
+  expect(limitAgentStartToCallerV1(request, 'spawn_new', { callerLimits: { workspaceWrites: 'ask' } }))
+    .toMatchObject({ configuration: { workspaceWrites: 'deny' } });
+});
+
+describe('an evaluated helper choice', () => {
+  const request = { sessionId: 'parent', backendTarget: nativeTarget, intent: 'delegate', instructions: 'Inspect the result',
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', waitForCompletion: false };
+  const evaluated = { workDepth: 2, agentTargetKeys: [buildBackendTargetKeyV2(nativeTarget)] };
+  const caller: AgentStartContextV1 = { caller: { kind: 'session', sessionId: 'parent', starterDepth: 1, turnDepth: 1 },
+    baseline: { machineId: 'machine', directory: '/test', configuration: { agentTarget: callerTarget, permissionMode: 'default' } },
+    roles: {}, ledSubtreeSessionIds: [], workDepthLimit: null, callerPermissionCeiling: 'default' };
+
+  function admit(overrides: Readonly<Record<string, unknown>> = {}, resolved = caller,
+      evaluatedSelection = evaluated) {
+    const input = { ...request, ...overrides };
+    const context = { sessionHelperAdmissionV1: { accountId: 'guest', sessionId: 'parent', evaluated: evaluatedSelection } };
+    const options = { restrictedHelperInput: { actionId: 'execution.run.start', input, sessionId: input.sessionId } };
+    const starts = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start', input, context, baseline: caller.baseline });
+    if (!starts.ok || !starts.requests[0]) throw new Error('Expected attached Run admission');
+    return admitActionAgentStartV1(context, starts.requests[0], resolved, options);
+  }
+
+  it('uses the evaluated attached selection at the admitted depth', () => {
+    expect(admit()).toMatchObject({ ok: true, stamped: { workDepth: 2, engine: { agentTargetKey: buildBackendTargetKeyV2(nativeTarget) } } });
+  });
+
+  it('uses the evaluated attached selection when the caller is a Run of that Session', () => {
+    expect(admit({}, { ...caller, attachedCallerRunId: 'calling-run' })).toMatchObject({
+      ok: true, stamped: { workDepth: 2, engine: { agentTargetKey: buildBackendTargetKeyV2(nativeTarget) } },
+    });
+  });
+
+  it.each([
+    [{ modelId: 'chosen-model' }, 'modelId'],
+    [{ permissionMode: 'default' }, 'permissionMode'],
+    [{ backendTarget: roleTarget }, 'agentTarget'],
+    [{ runnerAgentTarget: roleTarget }, 'runnerAgentTarget'],
+    [{ cwd: '/different' }, 'cwd'],
+    [{ retentionPolicy: 'resumable' }, 'retentionPolicy'],
+    [{ ioMode: 'streaming' }, 'ioMode'],
+    [{ sessionId: 'different' }, 'sessionId'],
+  ])('refuses an unavailable or unevaluated choice', (input, field) => {
+    expect(admit({ permissionMode: 'read_only', ...input })).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field } });
+  });
+
+  it('does not reuse the answer when the current requester carries a deeper turn', () => {
+    expect(admit({ permissionMode: 'read_only' }, { ...caller, caller: { kind: 'session', sessionId: 'parent', starterDepth: 1, turnDepth: 2 } }))
+      .toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
+  });
+
+  it.each([
+    { label: 'depth 1', turnDepth: 1, expected: { ok: false, refusal: { code: 'work_depth_exceeded' } } },
+    { label: 'depth 0', turnDepth: 0, expected: { ok: true, stamped: { workDepth: 1 } } },
+  ])('enforces the evaluated helper depth at $label', ({ turnDepth, expected }) => {
+    expect(admit({}, { ...caller, caller: { ...caller.caller, starterDepth: 0, turnDepth } },
+      { workDepth: 1, agentTargetKeys: [buildBackendTargetKeyV2(nativeTarget)] })).toMatchObject(expected);
+  });
+});
 
 describe('canonical Action agent-start adapter', () => {
   describe("a Team Preset's start on another person's computer", () => {

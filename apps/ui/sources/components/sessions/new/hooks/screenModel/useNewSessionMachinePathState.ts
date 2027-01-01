@@ -1,5 +1,6 @@
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import * as React from 'react';
+import type { PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type {
@@ -14,11 +15,13 @@ import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type
 import { isOwnComputerDefaultCandidate, resolvePreferredLaunchMachineId } from '@/components/settings/pickers/resolvePreferredMachineId';
 import { resolveMachineDestinationPurposeEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { normalizeOptionalParam } from '@/profileRouteParams';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineReachable, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import { isSyncedCoreMachineRoleOff } from '@/sync/domains/machines/roles/machineRoles';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { readUiMachineProvisionerDeclaration } from '@/sync/domains/machines/readUiMachineProvisionerDeclaration';
 import { useServerScopedLaunchMachine } from '@/sync/store/hooks';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -166,6 +169,7 @@ export type NewSessionPlacementForPersistence = Readonly<{
  */
 export function resolveNewSessionInitialPlacement(input: Readonly<{
     isBot?: boolean;
+    allowAutomaticFolder?: boolean;
     scope?: Parameters<typeof isMachineReachable>[0];
     serverId: string | null;
     machines: ReadonlyArray<Machine>;
@@ -197,25 +201,20 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
         path = persistedPath;
     } else if (!path) {
         path = readPersistedPathForMachine(input, machineId)
-            || resolveDefaultDirectoryForMachine({
+            || (input.allowAutomaticFolder === false ? '' : resolveDefaultDirectoryForMachine({
                 machineId,
                 machines: input.machines,
                 recentPaths: input.isBot ? [] : input.resolveRecentPathsForMachine(machineId),
-            });
+            }));
     }
     return { keepsPersistedTarget, machineId, path };
 }
 
-export function useNewSessionMachinePathState(params: Readonly<{
+type NewSessionMachinePathDraftParams = Readonly<{
     /** Creation kind from the ordinary seeded draft; Bots start at home rather than a recent folder. */
     isBot?: boolean;
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
     serverId: string | null;
-    managedDefaults?: ManagedSessionDefaultsContext;
-    /**
-     * Where the chosen Preset starts. The person's own pick for this start comes first and managed defaults after it;
-     * an organization lock still wins. Never stored as this person's choice.
-     */
-    presetPlacement?: NewSessionPresetPlacement | null;
     persistedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
     /** Reviewed intent from a fresh picker return, distinct from retained paid recovery. */
     requestedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
@@ -231,11 +230,11 @@ export function useNewSessionMachinePathState(params: Readonly<{
     machineIdParam: unknown;
     pathParam: unknown;
     /** Explicit intent returned by a pushed folder picker; separate from its remembered path. */
-    directoryKindParam?: 'path' | 'managed' | null;
+    directoryKindParam?: SessionDirectoryIntentV1['kind'] | null;
     persistedMachineId?: unknown;
     persistedPath?: unknown;
     /** The draft's (or seeding surface's) no-folder choice; absent means the folder. */
-    initialDirectoryKind?: 'path' | 'managed' | null;
+    initialDirectoryKind?: SessionDirectoryIntentV1['kind'] | null;
     /**
      * A surface that decides the directory itself (the embed's new chat passes `{kind:'managed'}`).
      * The intent is then constant, no default folder is resolved, and the folder controls render
@@ -243,7 +242,18 @@ export function useNewSessionMachinePathState(params: Readonly<{
      */
     fixedDirectoryIntent?: SessionDirectoryIntentV1;
     cacheScopeKey?: string | null;
-}>): Readonly<{
+}>;
+
+type NewSessionMachinePlacementDefaults = Readonly<{
+    managedDefaults?: ManagedSessionDefaultsContext;
+    /**
+     * Where the chosen Preset starts. The person's own pick for this start comes first and managed defaults after it;
+     * an organization lock still wins. Never stored as this person's choice.
+     */
+    presetPlacement?: NewSessionPresetPlacement | null;
+}>;
+
+type NewSessionMachinePathState = Readonly<{
     executionTarget: SessionAuthoringExecutionTargetV2 | null;
     projectFilesSource: ProjectFilesSource | undefined;
     /** Autosave keeps authored choices so reopening can resolve current managed defaults. */
@@ -298,11 +308,15 @@ export function useNewSessionMachinePathState(params: Readonly<{
     ownIsolation: ReturnType<typeof useMachineOwnIsolationStatus>;
     /** The folder the draft remembers, kept while there is no folder so choosing it again restores it. */
     rememberedPath: string;
+    folderChoiceRequired: boolean;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
-    directoryKind: 'path' | 'managed';
+    directoryKind: SessionDirectoryIntentV1['kind'];
     /** The intent the session is created with; `null` while a folder intent has no path yet. */
     directoryIntent: SessionDirectoryIntentV1 | null;
+    projectLookupFolder: NewSessionProjectLookupFolder | null;
+    projectLookupFolderPending: boolean;
     authoredDirectoryIntent: SessionDirectoryIntentV1 | null;
+    offersDevcontainerWorkspace: boolean;
     directoryStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['directory'];
     /** True when a surface fixed the intent; the folder and checkout controls render nothing. */
     directoryIntentFixed: boolean;
@@ -314,7 +328,20 @@ export function useNewSessionMachinePathState(params: Readonly<{
     getBestPathForMachine: (machineId: string | null) => string;
     directoryPreflight: NewSessionDirectoryPreflight;
     managedWake: 'asleep' | 'starting' | undefined;
-}> {
+}>;
+
+export type NewSessionProjectLookupFolder = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    machineId: string;
+    homeDir: string;
+    path: string;
+}>;
+
+/** Owns the editable placement before defaults are applied. */
+export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraftParams) {
+    // A repository seed may carry a matching folder. Without one, the person's
+    // unrelated recent folders and the Machine's home are not suggestions.
+    const allowAutomaticFolder = params.placementProjectQuery?.kind !== 'repository';
     const { binding } = useServerCredentialAccountScopeBinding(params.serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const liveInventory = typeof params.machines === 'function';
@@ -388,6 +415,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const [initialPlacement] = React.useState(() => resolveNewSessionInitialPlacement({
         scope,
         isBot: params.isBot,
+        allowAutomaticFolder,
         serverId: params.serverId,
         machines: readMachines(),
         recentMachinePaths,
@@ -416,6 +444,51 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const [managedMachineSelectionState, setManagedMachineSelection] = React.useState<ManagedMachineSelectionDraft | null>(
         () => normalizeMachineIdParam(params.machineIdParam) ? null : params.requestedManagedMachineSelection ?? params.persistedManagedMachineSelection ?? null,
     );
+    // Keyed by value so a caller's inline `{kind:'managed'}` never re-runs the owner's effects.
+    const fixedDirectoryKind = params.fixedDirectoryIntent?.kind ?? null;
+    const fixedDirectoryPath = params.fixedDirectoryIntent?.kind === 'path' ? params.fixedDirectoryIntent.path : null;
+    const fixedDirectoryIntent = React.useMemo<SessionDirectoryIntentV1 | null>(() => (
+        fixedDirectoryKind === 'path' ? (fixedDirectoryPath ? { kind: 'path', path: fixedDirectoryPath } : null)
+            : fixedDirectoryKind === null ? null : { kind: fixedDirectoryKind }
+    ), [fixedDirectoryKind, fixedDirectoryPath]);
+    const [directoryKindState, setDirectoryKindState] = React.useState<SessionDirectoryIntentV1['kind']>(
+        () => params.directoryKindParam ?? params.initialDirectoryKind ?? 'path',
+    );
+    const [selectedPath, setSelectedPathState] = React.useState<string>(() => (
+        (params.requestedManagedMachineSelection || params.persistedManagedMachineSelection) && !normalizeMachineIdParam(params.machineIdParam)
+            ? normalizePathParam(params.pathParam) || normalizePathParam(params.persistedPath) || initialPlacement.path
+            : initialPlacement.path
+    ));
+    const selectedPathDraftRef = React.useRef<string>(selectedPath);
+    /** The person chose this very folder. A default shown in the field is not a choice. */
+    const [directoryChosen, setDirectoryChosen] = React.useState(false);
+    return {
+        params, binding, scope, liveInventory, readMachines, resolveRecentPathsForMachine,
+        resolveMachineId, resolveCurrentDefaultMachineId, getPersistedPathForMachine, resolvePersistedMachineId,
+        machineTarget, initialPlacement, hasUserSelectedMachineRef, hasCommittedExactTargetRef,
+        authoredExecutionTarget, setExecutionTarget, managedMachineSelectionState, setManagedMachineSelection,
+        fixedDirectoryIntent, directoryKindState, setDirectoryKindState, selectedPath, setSelectedPathState,
+        selectedPathDraftRef, directoryChosen, setDirectoryChosen,
+        allowAutomaticFolder,
+    };
+}
+
+export function useNewSessionMachinePathState(params: NewSessionMachinePathDraftParams & NewSessionMachinePlacementDefaults): NewSessionMachinePathState {
+    return useNewSessionMachinePathStateFromDraft(useNewSessionMachinePathDraft(params), params);
+}
+
+export function useNewSessionMachinePathStateFromDraft(
+    draft: ReturnType<typeof useNewSessionMachinePathDraft>,
+    { managedDefaults, presetPlacement }: NewSessionMachinePlacementDefaults,
+): NewSessionMachinePathState {
+    const {
+        params, binding, scope, liveInventory, readMachines, resolveRecentPathsForMachine,
+        resolveMachineId, resolveCurrentDefaultMachineId, getPersistedPathForMachine, resolvePersistedMachineId,
+        machineTarget, initialPlacement, hasUserSelectedMachineRef, hasCommittedExactTargetRef,
+        authoredExecutionTarget, setExecutionTarget, managedMachineSelectionState, setManagedMachineSelection,
+        fixedDirectoryIntent, directoryKindState, setDirectoryKindState, selectedPath, setSelectedPathState,
+        selectedPathDraftRef, directoryChosen, setDirectoryChosen, allowAutomaticFolder,
+    } = draft;
     const authoredPreset = managedMachineSelectionState?.selection.kind === 'preset'
         ? managedMachineSelectionState.selection : null;
     // Retained targets stay exact for hydration/recovery, but only choices made
@@ -423,14 +496,14 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const hasExplicitPlacement = params.persistedPlacementExplicit === true
         || hasUserSelectedMachineRef.current || Boolean(normalizeMachineIdParam(params.machineIdParam));
     // Placement is independent of the Agent target; the shared resolver owns every layer's precedence.
-    const presetTarget = hasExplicitPlacement ? null : params.presetPlacement?.target ?? null;
-    const placementDecision = React.useMemo(() => resolveManagedSessionDefaults({ ...params.managedDefaults, agentTargetKey: '',
+    const presetTarget = hasExplicitPlacement ? null : presetPlacement?.target ?? null;
+    const placementDecision = React.useMemo(() => resolveManagedSessionDefaults({ ...managedDefaults, agentTargetKey: '',
         explicitChoices: hasExplicitPlacement && authoredExecutionTarget?.kind === 'machine'
             ? { placement: { kind: 'machine', target: authoredExecutionTarget.target } }
             : hasExplicitPlacement && authoredPreset
                 ? { placement: { kind: 'preset', homeId: authoredPreset.homeId, presetId: authoredPreset.id } }
                 : presetTarget ? { placement: { kind: 'machine', target: presetTarget } } : undefined,
-    }).placement, [params.managedDefaults, hasExplicitPlacement, authoredExecutionTarget, authoredPreset, presetTarget]);
+    }).placement, [managedDefaults, hasExplicitPlacement, authoredExecutionTarget, authoredPreset, presetTarget]);
     const placedByPreset = presetTarget !== null && placementDecision.source === 'explicit';
     // Temporary computers and one-off reviewed configurations have no managed-default wire shape.
     const preservesExplicitTarget = hasExplicitPlacement && placementDecision.lock === null
@@ -476,11 +549,11 @@ export function useNewSessionMachinePathState(params: Readonly<{
         enabled: selectedMachine?.isShared === true || memberPlacement });
     const machineHomeDir = resolveMachineHomeDirectory({ machine: selectedMachine, ownStatus: ownIsolation.status });
     const getBestPathForMachine = React.useCallback((machineId: string | null): string => (
-        resolveDefaultDirectoryForMachine({ machineId, machines: readMachines(),
+        allowAutomaticFolder ? resolveDefaultDirectoryForMachine({ machineId, machines: readMachines(),
             recentPaths: params.isBot ? [] : resolveRecentPathsForMachine(machineId),
             ownStatus: machineId === selectedMachineId ? ownIsolation.status : undefined,
-        })
-    ), [params.isBot, readMachines, resolveRecentPathsForMachine, selectedMachineId, ownIsolation.status]);
+        }) : ''
+    ), [allowAutomaticFolder, params.isBot, readMachines, resolveRecentPathsForMachine, selectedMachineId, ownIsolation.status]);
     const selectedMachineDisplay = useNewSessionMachineDisplay(scope, scopedSelectedMachineId, selectedMachine);
     // A selected name can acquire a disambiguating suffix when another Machine
     // appears. Observe that one primitive, not the fleet objects, and schedule no
@@ -541,25 +614,6 @@ export function useNewSessionMachinePathState(params: Readonly<{
     );
     const lastAppliedRouteOriginPoolIdRef = React.useRef<string | null>(null);
 
-    // Keyed by value so a caller's inline `{kind:'managed'}` never re-runs the owner's effects.
-    const fixedDirectoryKind = params.fixedDirectoryIntent?.kind ?? null;
-    const fixedDirectoryPath = params.fixedDirectoryIntent?.kind === 'path' ? params.fixedDirectoryIntent.path : null;
-    const fixedDirectoryIntent = React.useMemo<SessionDirectoryIntentV1 | null>(() => (
-        fixedDirectoryKind === 'managed' ? { kind: 'managed' }
-            : fixedDirectoryKind === 'path' && fixedDirectoryPath ? { kind: 'path', path: fixedDirectoryPath }
-                : null
-    ), [fixedDirectoryKind, fixedDirectoryPath]);
-    const [directoryKindState, setDirectoryKindState] = React.useState<'path' | 'managed'>(
-        () => ((params.directoryKindParam ?? params.initialDirectoryKind) === 'managed' ? 'managed' : 'path'),
-    );
-    const [selectedPath, setSelectedPathState] = React.useState<string>(() => (
-        (params.requestedManagedMachineSelection || params.persistedManagedMachineSelection) && !normalizeMachineIdParam(params.machineIdParam)
-            ? normalizePathParam(params.pathParam) || normalizePathParam(params.persistedPath) || initialPlacement.path
-            : initialPlacement.path
-    ));
-    const selectedPathDraftRef = React.useRef<string>(selectedPath);
-    /** The person chose this very folder. A default shown in the field is not a choice. */
-    const [directoryChosen, setDirectoryChosen] = React.useState(false);
     /** Chosen here, or named by the route or the reopened draft; a Machine's home folder is only where work starts, and none is no choice. */
     const isChosenDirectory = React.useCallback((directory: string): boolean => directoryChosen
         || directory.trim() !== '' && [params.pathParam, params.persistedPath].some(path => normalizePathParam(path) === directory)
@@ -570,11 +624,18 @@ export function useNewSessionMachinePathState(params: Readonly<{
         const source = params.persistedProjectFilesSource;
         return source && ('workspace' in source || isChosenDirectory(source.directory)) ? source : undefined;
     });
-    // A new machine has none of this Machine's folders: without a chosen one the Session starts without a folder.
-    // A Bot works in its own machine's home folder.
+    const creationProvider = readManagedMachineSelectionReceipt(managedMachineSelection)?.launch.provider;
+    const offersDevcontainerWorkspace = React.useMemo(() => creationProvider !== undefined
+        && readUiMachineProvisionerDeclaration(creationProvider, binding)?.descriptor.resourceKind === 'devcontainer',
+        [binding, creationProvider]);
+    // Without a chosen folder or files to bring, a new Dev Container starts in its project's folder.
+    // Other created computers start without a folder. A Bot works in its own machine's home.
     const directoryKind = fixedDirectoryIntent ? fixedDirectoryIntent.kind
-        : managedMachineSelection && !params.isBot && !retainedProjectFilesSource && !isChosenDirectory(selectedPath)
-            ? 'managed' : directoryKindState;
+        : directoryKindState === 'devcontainerWorkspace' && managedMachineSelection && !offersDevcontainerWorkspace ? 'managed'
+        : directoryKindState === 'path' && managedMachineSelection && !params.isBot
+            && !retainedProjectFilesSource && !isChosenDirectory(selectedPath)
+            ? offersDevcontainerWorkspace ? 'devcontainerWorkspace' : 'managed'
+            : directoryKindState;
     const directoryKindRef = React.useRef(directoryKind);
     directoryKindRef.current = directoryKind;
     const projectFilesSource = React.useMemo<ProjectFilesSource | undefined>(() => {
@@ -590,7 +651,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
     // both are committed, later history is read only when another is chosen.
     const unresolvedPlacementHistory = useNewSessionPlacementSessions(typeof params.sessions === 'function' && (selectedMachineId === null
         ? executionTarget === null && managedMachineSelection === null && !managedPlacementPreset
-        : !fixedDirectoryIntent && selectedPath.trim().length === 0 && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)));
+        : allowAutomaticFolder && !fixedDirectoryIntent && selectedPath.trim().length === 0 && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)));
     const lastAppliedMachineParamRef = React.useRef<Readonly<{ machineId: string; scopeKey: string | null }> | null>(null);
     const lastAppliedPathParamRef = React.useRef<string>('');
     const applyCommittedSelectedPath = React.useCallback((nextPath: string) => {
@@ -598,19 +659,18 @@ export function useNewSessionMachinePathState(params: Readonly<{
         setSelectedPathState(nextPath);
         setDirectoryChosen(false);
     }, []);
-    const presetDirectory = placedByPreset ? normalizePathParam(params.presetPlacement?.directory) : '';
+    const presetDirectory = placedByPreset ? normalizePathParam(presetPlacement?.directory) : '';
     const managedPlacementMachineKey = effectivePlacement?.kind === 'machine' && (placementDecision.source !== 'explicit' || placedByPreset)
         ? JSON.stringify([effectivePlacement.target.serverId, effectivePlacement.target.machineId, presetDirectory]) : null;
     const lastManagedPlacementMachineKeyRef = React.useRef<string | null>(null);
+    const nextManagedPath = selectedTargetInCurrentHome && lastManagedPlacementMachineKeyRef.current !== managedPlacementMachineKey
+        && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)
+        ? presetDirectory || getBestPathForMachine(selectedMachineId) : null;
     React.useEffect(() => {
         if (!selectedTargetInCurrentHome) return;
-        const previousKey = lastManagedPlacementMachineKeyRef.current;
-        if (previousKey === managedPlacementMachineKey) return;
         lastManagedPlacementMachineKeyRef.current = managedPlacementMachineKey;
-        if (!managedPlacementMachineKey && previousKey === null) return;
-        if (hasUserEditedPathRef.current || normalizePathParam(params.pathParam)) return;
-        applyCommittedSelectedPath(presetDirectory || getBestPathForMachine(selectedMachineId));
-    }, [applyCommittedSelectedPath, getBestPathForMachine, managedPlacementMachineKey, params.pathParam, presetDirectory, selectedMachineId, selectedTargetInCurrentHome]);
+        if (nextManagedPath !== null) applyCommittedSelectedPath(nextManagedPath);
+    }, [applyCommittedSelectedPath, managedPlacementMachineKey, nextManagedPath, selectedTargetInCurrentHome]);
 
     /**
      * Is this selection a *qualified target change*?
@@ -690,7 +750,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
         if (!managedMachineSelection) {
             const sourceTarget = executionTargetRef.current;
             const directory = selectedPathDraftRef.current.trim() ? selectedPathDraftRef.current : selectedPath;
-            setRetainedProjectFilesSource(isChosenDirectory(directory) && sourceTarget?.kind === 'machine' && directoryKindRef.current === 'path' && directory.trim()
+            const chosen = directory !== selectedPath || isChosenDirectory(directory);
+            setRetainedProjectFilesSource(chosen && sourceTarget?.kind === 'machine' && directoryKindRef.current === 'path' && directory.trim()
                 ? { target: sourceTarget.target, directory } : undefined);
         }
         setManagedMachineSelection(draft);
@@ -739,7 +800,6 @@ export function useNewSessionMachinePathState(params: Readonly<{
         hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = executionTargetRef.current !== null;
         setExecutionTarget(executionTargetRef.current);
-        if (path.trim()) setDirectoryChosen(true);
         selectedPathDraftRef.current = path;
     }, []);
 
@@ -747,25 +807,26 @@ export function useNewSessionMachinePathState(params: Readonly<{
         if (!selectedTargetInCurrentHome) return '';
         // Blank picker text has not selected a replacement folder. Keep the
         // committed directory that the chip shows until another path is authored.
-        return directoryKindRef.current === 'managed' ? ''
+        return directoryKindRef.current !== 'path' ? ''
             : selectedPathDraftRef.current.trim() ? selectedPathDraftRef.current : selectedPath;
     }, [selectedPath, selectedTargetInCurrentHome]);
 
     const setDirectoryIntent = React.useCallback((intent: SessionDirectoryIntentV1) => {
         if (fixedDirectoryIntent) return;
-        if (intent.kind === 'managed') {
+        if (intent.kind !== 'path') {
             hasUserSelectedMachineRef.current = true;
             hasCommittedExactTargetRef.current = executionTargetRef.current !== null;
             setExecutionTarget(executionTargetRef.current);
-            setDirectoryKindState('managed');
+            setDirectoryKindState(intent.kind);
             return;
         }
         setSelectedPath(intent.path);
     }, [fixedDirectoryIntent, setSelectedPath]);
 
     React.useEffect(() => {
-        if (params.directoryKindParam === 'managed') setDirectoryIntent({ kind: 'managed' });
-        else if (params.directoryKindParam === 'path') {
+        if (params.directoryKindParam && params.directoryKindParam !== 'path') {
+            setDirectoryIntent({ kind: params.directoryKindParam });
+        } else if (params.directoryKindParam === 'path') {
             const path = normalizePathParam(params.pathParam);
             if (path) setDirectoryIntent({ kind: 'path', path });
         }
@@ -986,7 +1047,7 @@ export function useNewSessionMachinePathState(params: Readonly<{
         }
 
         lastAppliedPathParamRef.current = trimmedPath;
-        if (trimmedPath && params.directoryKindParam !== 'managed') setDirectoryKindState('path');
+        if (trimmedPath && (!params.directoryKindParam || params.directoryKindParam === 'path')) setDirectoryKindState('path');
         if (trimmedPath && trimmedPath !== selectedPath) {
             hasUserEditedPathRef.current = false;
             applyCommittedSelectedPath(trimmedPath);
@@ -1029,14 +1090,22 @@ export function useNewSessionMachinePathState(params: Readonly<{
 
     const effectivePath = !selectedTargetInCurrentHome ? '' : fixedDirectoryIntent
         ? (fixedDirectoryIntent.kind === 'path' ? fixedDirectoryIntent.path : '')
-        : directoryKind === 'managed' ? '' : selectedPath;
+        : directoryKind === 'path' ? selectedPath : '';
     const directoryIntent = React.useMemo<SessionDirectoryIntentV1 | null>(() => {
         if (!selectedTargetInCurrentHome) return null;
         if (fixedDirectoryIntent) return fixedDirectoryIntent;
-        if (directoryKind === 'managed') return { kind: 'managed' };
+        if (directoryKind !== 'path') return { kind: directoryKind };
         const path = readWorkspacePathSpellingV1(selectedPath);
         return path ? { kind: 'path', path } : null;
     }, [directoryKind, fixedDirectoryIntent, selectedPath, selectedTargetInCurrentHome]);
+    // A replacement Machine and the previous Machine's prefill can coexist for one render.
+    const projectLookupFolderPending = !fixedDirectoryIntent && nextManagedPath !== null && nextManagedPath !== selectedPath;
+    const projectPath = !managedMachineSelection && !projectLookupFolderPending && directoryIntent?.kind === 'path'
+        ? directoryIntent.path : null;
+    const projectLookupFolder = React.useMemo<NewSessionProjectLookupFolder | null>(() =>
+        scope && binding && scopedSelectedMachineId && projectPath
+            ? { lifetime: binding, machineId: scopedSelectedMachineId, homeDir: machineHomeDir, path: projectPath } : null,
+    [binding, machineHomeDir, projectPath, scope, scopedSelectedMachineId]);
     const scopedDirectoryPreflight = useNewSessionDirectoryPreflight({ machineId: scopedSelectedMachineId, binding,
         // The accepted-input owner wakes first, then prepares/validates this exact directory.
         enabled: !managedWake && memberPlacement && !ownIsolation.launchPreparable && directoryIntent?.kind === 'path',
@@ -1094,11 +1163,15 @@ export function useNewSessionMachinePathState(params: Readonly<{
         setTemporaryComputerTarget,
         selectedPath: effectivePath,
         rememberedPath: selectedTargetInCurrentHome ? selectedPath : '',
+        folderChoiceRequired: !allowAutomaticFolder && directoryKind === 'path' && !effectivePath,
         directoryKind,
         directoryIntent,
-        authoredDirectoryIntent: fixedDirectoryIntent || hasAuthoredDirectory || directoryKind === 'managed'
+        projectLookupFolder,
+        projectLookupFolderPending,
+        offersDevcontainerWorkspace,
+        authoredDirectoryIntent: fixedDirectoryIntent || hasAuthoredDirectory || directoryKind !== 'path'
             || Boolean(normalizePathParam(params.persistedPath)) ? directoryIntent : null,
-        directoryStartSource: fixedDirectoryIntent || (directoryKind === 'managed' && directoryKindState === 'managed')
+        directoryStartSource: fixedDirectoryIntent || (directoryKind !== 'path' && directoryKind === directoryKindState)
             || (directoryKind === 'path' && hasAuthoredDirectory) ? 'composer'
             : directoryKind === 'path' && selectedPath && !isMachineHomeFolder(selectedPath, machineHomeDir)
                 && ownIsolation.status?.protection !== 'member_separated' ? 'member' : 'none',

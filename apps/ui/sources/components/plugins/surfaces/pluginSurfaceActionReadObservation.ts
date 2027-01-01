@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
@@ -11,6 +11,7 @@ export async function observePluginSurfaceActionRead(input: Readonly<{
     isCurrent(): boolean;
     invalidate(): void;
     retire?(): void;
+    watchResult?(failure: string | null): void;
     invoke(observation: NonNullable<DispatchPluginSurfaceActionInput['readObservation']>, signal: AbortSignal): Promise<PluginUiJsonValueV1>;
 }>): Promise<Disposable> {
     const controller = new AbortController();
@@ -49,6 +50,11 @@ export async function observePluginSurfaceActionRead(input: Readonly<{
                 void dispose();
                 try { (input.retire ?? input.invalidate)(); } catch { /* Local retirement remains authoritative. */ }
             },
+            ...(input.watchResult ? { watchResult(failure: string | null) {
+                if (!disposed && input.isCurrent() && !cancellation.signal.aborted) {
+                    try { input.watchResult?.(failure); } catch { /* One observer cannot fail its producer. */ }
+                }
+            } } : {}),
             accept(next) {
                 if (disposed || cancellation.signal.aborted) {
                     const pending = next.dispose();
@@ -57,7 +63,7 @@ export async function observePluginSurfaceActionRead(input: Readonly<{
             },
         }, cancellation.signal);
         if (cancellation.signal.aborted || !input.isCurrent()) throw new PluginError({ code: 'plugin_action_generation_retired' });
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) {
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result).success) {
             throw new PluginError({ code: 'plugin_action_read_observation_approval_required',
                 message: 'The read dependency requires approval', details: result });
         }

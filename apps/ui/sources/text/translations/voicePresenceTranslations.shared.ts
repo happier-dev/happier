@@ -11,6 +11,8 @@ export type VoicePresenceTranslation = Readonly<{
     holdToTalkHint: string;
     /** The Voice card's one text field. */
     typeToVoice: string;
+    /** The call didn't take the typed words; they stay in the field. */
+    typedNotSent: string;
     /** Letting Voice see a window or display, and ending that, where other sharing stands beside it. */
     share: string;
     stopSharing: string;
@@ -46,7 +48,7 @@ export type VoicePresenceTranslation = Readonly<{
     unmute: string;
     end: string;
     /** The transport's Send while the call waits on it: send what you said now. */
-    captions: Readonly<{ connecting: string; listening: string; listeningSend: string; listeningInsert: string; transcribing: string; thinking: string; thinkingInputUnavailable: string; speaking: string; interrupted: string; muted: string; reconnecting: string; blocked: string; failed: string; needsYou: string }>;
+    captions: Readonly<{ connecting: string; listening: string; listeningSend: string; listeningInsert: string; transcribing: string; thinking: string; thinkingInputUnavailable: string; speaking: string; speakingNotHeard: string; interrupted: string; muted: string; reconnecting: string; blocked: string; failed: string; needsYou: string }>;
     /** The transport's short recovery verbs; the full recovery label stays the accessible name. */
     recovery: Readonly<{ allow: string; setUp: string; moveHere: string; moveHereFailed: string }>;
     /** Read-aloud (Say) outside a conversation: its status word and Stop. */
@@ -55,10 +57,16 @@ export type VoicePresenceTranslation = Readonly<{
     runWatch: Readonly<{ start: string; stop: string; finished: string; failed: string; cancelled: string; unavailable: string }>;
     sessionWatch: Readonly<{ unnamed: string } & Record<'finished' | 'failed' | 'cancelled' | 'unavailable', (params: Readonly<{ name: string }>) => string>>;
     /** The held computer picture's mode capsule (Interact · Point · Draw), Watch region and its result; `watch` is the phone's short word. */
-    heldPicture: Readonly<{ screen: string; marked: string; modes: string; interact: string; point: string; draw: string; watchRegion: string; watch: string; stopWatch: string; watching: string; changed: string; unavailable: string }>;
+    heldPicture: Readonly<{ screen: string; marked: string; modes: string; interact: string; point: string; draw: string; screenWatching: string; screenChanged: string; screenUnavailable: string; watch: string; stopWatch: string; watching: string; changed: string; unavailable: string }>;
+    /** The card that shows Voice a tab, a window or a display, and the band that says what it sees now. */
+    showHappier: string;
+    viewing: string;
+    controlling: string;
+    allowControl: string;
+    allowControlTitle: (params: Readonly<{ name: string }>) => string;
+    keepSeeOnly: string;
     browser: Readonly<{
-        chooseTab: string; changeShare: string; noTabs: string; shareUnavailable: string;
-        shareDetails: (params: Readonly<{ processor: string }>) => string;
+        changeShare: string; noTabs: string; shareUnavailable: string;
         selector: string; waitSeconds: string; watch: string; stopWatch: string; watchUnavailable: string; matched: string;
         textChanged: (params: Readonly<{ text: string }>) => string;
     }>;
@@ -84,6 +92,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         holdToTalkDescription: "Hold the Voice mark to say one thing; let go to send. Tapping still starts and ends Voice.",
         holdToTalkHint: "Hold for one turn; release to send. Drag away to cancel.",
         typeToVoice: "Type to Voice",
+        typedNotSent: "Not sent to Voice. Your text is still here.",
         share: "Share with Voice", stopSharing: "Stop sharing with Voice",
         spokenReplies: { title: "Spoken replies", description: "Automatic speaks when you talk and answers in text when you type. The answer is always shown as text too.", automatic: "Automatic", always: "Always", off: "Off", alwaysSpeaks: ({ service }) => `${service} always speaks its replies.` },
         holdToTalkUnavailable: ({ service }) => `${service} doesn't support holding to talk. Tap to talk instead.`,
@@ -112,16 +121,21 @@ export const voicePresenceTranslationsEnglish = { en: {
         mute: "Mute",
         unmute: "Unmute",
         end: "End",
-        captions: { thinkingInputUnavailable: "Wait for the reply", connecting: "Not listening yet", listening: "Go ahead", listeningSend: "Talk, then press Send", listeningInsert: "Talk, then press Insert", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
+        captions: { thinkingInputUnavailable: "Wait for the reply", connecting: "Not listening yet", listening: "Go ahead", listeningSend: "Talk, then press Send", listeningInsert: "Talk, then press Insert", transcribing: "Turning that into text", thinking: "Working out an answer", speaking: "You can interrupt any time", speakingNotHeard: "Not listening while it speaks", interrupted: "Go ahead", muted: "Voice can still speak", reconnecting: "Connection lost · trying again", blocked: "Allow microphone access to talk", failed: "Try again, or check Voice settings", needsYou: "Waiting for your decision" },
         recovery: { allow: "Allow", setUp: "Set up", moveHere: "Move here", moveHereFailed: "The other call couldn’t be ended and keeps running. Try again." },
         readAloud: { preparing: "Getting ready to read", speaking: "Reading aloud", stop: "Stop reading" },
         nativeGuidance: { point: 'Point', viewerFallback: 'On-screen guidance is unavailable. Use the shared viewer.', localMacOnly: 'On-screen guidance needs Happier on the shared Mac. Use the shared viewer.' },
         runWatch: { start: 'Watch Run with Voice', stop: 'Stop watching Run', finished: 'The Run finished.', failed: "The Run failed.", cancelled: "The Run was cancelled.", unavailable: 'Could not watch this Run.' },
         sessionWatch: { unnamed: "The Session", finished: ({ name }) => `${name} is done.`, failed: ({ name }) => `${name} failed.`, cancelled: ({ name }) => `${name} was stopped.`, unavailable: ({ name }) => `Could not watch ${name}.` },
-        heldPicture: { screen: "Picture of the screen", marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", watchRegion: "Watch region", watch: "Watch", stopWatch: "Stop watching region", watching: "Watching a region", changed: "The region changed.", unavailable: "Could not watch this region." },
+        heldPicture: { screen: "Picture of the screen", marked: "Picture with your marks", modes: "Pointer", interact: "Interact", point: "Point", draw: "Draw", screenWatching: "Watching the screen", screenChanged: "The screen changed.", screenUnavailable: "Could not watch the screen.", watch: "Watch", stopWatch: "Stop watching region", watching: "Watching a region", changed: "The region changed.", unavailable: "Could not watch this region." },
+        showHappier: 'Show Happier',
+        viewing: 'Viewing',
+        controlling: 'Controlling',
+        allowControl: 'Allow control',
+        allowControlTitle: ({ name }) => `Let Happier use ${name}?`,
+        keepSeeOnly: 'Keep See only',
         browser: {
-            chooseTab: 'Share Browser tab', changeShare: 'Change sharing', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
-            shareDetails: ({ processor }) => `Voice can send page text, page structure and screenshots from this tab to ${processor}. Submitting a form requires your confirmation.`,
+            changeShare: 'Change sharing', noTabs: 'First open a tab in the Browser of a Session or Project. It then shows up here.', shareUnavailable: 'This tab changed. Choose it again to share it.',
             selector: 'What to look for (CSS selector)', waitSeconds: 'Wait time in seconds', watch: 'Tell me when something appears',
             stopWatch: 'Stop watching', watchUnavailable: 'Could not watch this tab.', matched: 'It appeared on the page.',
             textChanged: ({ text }) => `It says ${text} now.`,

@@ -5,8 +5,16 @@ import { readBuiltInLegacyConnectedAccountServiceKeyIngress,
   type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { mergeMachineSetupsV1, type MachineSetupV1 } from '../../machines/managed/machineSetupV1.js';
 import type { MachineSetupObservationV1 } from '../../machines/setup/machineSetupObservationV1.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import type { BotTemplateContentV1 } from './botTemplateV1.js';
+import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { buildBotMemoryUpkeepInitialTriggerV1 } from '../../workflows/builtins/examples.js';
+import { automationScheduleFields } from '../../automations/automationSchedule.js';
+import { canonicalizeAutomationSessionLifecycleStructuralConfiguration,
+  projectAutomationSessionLifecycleStructuralConfiguration } from '../../automations/automationSessionLifecycle.js';
+import { automationScheduleTriggerMatchesReplay } from '../../automations/automationTriggerDefinition.js';
+import type { SessionInitialTriggerV1, WorkflowTriggerSetV1 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
+import type { BotTemplateContentV1, BotTemplatePausedWorkflowV1 } from './botTemplateV1.js';
 import { bindBotTemplateMcpDefinitionV1 } from '../../mcp/servers/portableMcpDefinitionV1.js';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '../../mcp/servers/actionSchemasV1.js';
 import { uniqueMcpServerNameV1 } from '../../mcp/servers/serverCatalogV1.js';
@@ -23,6 +31,57 @@ const refuse = (code: string): never => { throw createActionExecuteFailureError(
 export function buildBotTemplateMachineSetupPlanInputV1(target: Readonly<{ homeId: string; machineId: string }>,
   machineSetup: MachineSetupV1): MachineSetupPlanInputV1 {
   return { ...target, mode: 'effects', sources: [{ kind: 'direct', setup: machineSetup }] };
+}
+
+export function projectBotTemplateInitialTriggerV1(
+  workflow: Exclude<BotTemplatePausedWorkflowV1, { kind: 'sourceBound' }>,
+): SessionInitialTriggerV1 {
+  if (workflow.kind === 'memoryUpkeep') return buildBotMemoryUpkeepInitialTriggerV1(false);
+  return {
+    target: { kind: 'inline', definition: workflow.definition },
+    executionTarget: { kind: 'session' },
+    trigger: { ...workflow.trigger, enabled: false },
+  };
+}
+
+export function projectBotTemplateInitialTriggersV1(workflows: BotTemplateContentV1['pausedWorkflows']) {
+  return (workflows ?? []).flatMap(workflow => workflow.kind === 'sourceBound' ? [] : [projectBotTemplateInitialTriggerV1(workflow)]);
+}
+
+/** Bind the retained starter projection to the Session that accepted it. */
+export function computeBotTemplateStarterSetupDigestV1(initialTriggers: readonly SessionInitialTriggerV1[]): string {
+  return computeCanonicalDomainSeparatedDigest('happier:bot-template:starter-setup:v1', [
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(initialTriggers)),
+  ]);
+}
+
+type SavedTrigger = WorkflowTriggerSetV1['triggers'][number];
+type SavedStarterTrigger = Readonly<{ automation: WorkflowTriggerSetV1; trigger: SavedTrigger }>;
+
+/** Birth saves the trigger, not the template key. Require a unique match before offering an effect. */
+export function readBotTemplateSavedStarterTriggerV1(
+  initial: SessionInitialTriggerV1, sessionId: string, sets: readonly WorkflowTriggerSetV1[],
+): SavedStarterTrigger | undefined {
+  const seed = initial.trigger;
+  const schedule = seed.kind === 'schedule' ? automationScheduleFields(seed.schedule) : null;
+  const lifecycle = seed.kind === 'sessionLifecycle' ? projectAutomationSessionLifecycleStructuralConfiguration(seed) : null;
+  let match: SavedStarterTrigger | undefined;
+  for (const automation of sets) {
+    if (automation.scopeSessionId !== sessionId || !sameStrictJsonValue(automation.target, initial.target)) continue;
+    for (const trigger of automation.triggers) {
+      const sameSchedule = seed.kind === 'schedule' && schedule && trigger.kind === 'schedule'
+        && automationScheduleTriggerMatchesReplay(automationScheduleFields(trigger.schedule), schedule, trigger.overlapPolicy, seed.overlapPolicy);
+      const sameLifecycle = lifecycle && trigger.kind === 'sessionLifecycle'
+        && (!trigger.subject || trigger.subject.kind === 'session' && trigger.subject.sessionId === sessionId)
+        && sameStrictJsonValue(lifecycle, canonicalizeAutomationSessionLifecycleStructuralConfiguration({
+          events: trigger.events, policy: trigger.policy, filter: trigger.filter,
+        }));
+      if (!sameSchedule && !sameLifecycle) continue;
+      if (match) return undefined;
+      match = { automation, trigger };
+    }
+  }
+  return match;
 }
 
 /** Setup intents that get their concrete sources on the recipient Session. */

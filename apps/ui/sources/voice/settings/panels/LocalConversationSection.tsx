@@ -47,6 +47,7 @@ import { findBundledModelName, resolveSessionModelLabel } from '@/sync/domains/m
 import { parseLocalVoiceTtsSettings } from '@/voice/local/localVoiceSettings';
 import { LocalVoiceSttGroup, VOICE_LOCAL_STT_SETTINGS } from '@/voice/settings/panels/localStt/LocalVoiceSttGroup';
 import { VoiceHearControls, VOICE_HEAR_SETTINGS } from '@/voice/settings/panels/VoiceHearControls';
+import { supportsRecordedVoiceHandsFree } from '@/voice/runtime/input/WebVadController';
 import { resolveVoiceSttCapturePlan } from '@/voice/runtime/input/resolveVoiceSttCapturePlan';
 import { LocalVoiceTtsGroup, VOICE_LOCAL_TTS_SETTINGS } from '@/voice/settings/panels/localTts/LocalVoiceTtsGroup';
 import type { VoiceDaemonRouteDiagnosticReason } from '@/voice/settings/voiceProviderLocalAvailability';
@@ -218,7 +219,7 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
             >
               <VoiceHearControls
                 handsFree={cfg.handsFree}
-                handsFreeSupported={resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio'}
+                handsFreeSupported={supportsRecordedVoiceHandsFree() || resolveVoiceSttCapturePlan({ voice }).provider !== 'recorded_audio'}
                 setHandsFree={(handsFree) => setCfg({ handsFree })}
                 bargeInEnabled={parseLocalVoiceTtsSettings(cfg.tts).bargeInEnabled}
                 setBargeInEnabled={(bargeInEnabled) => setCfg({ tts: { ...parseLocalVoiceTtsSettings(cfg.tts), bargeInEnabled } })}

@@ -395,7 +395,7 @@ export function ServiceCheckDetail(
         : setupSeed && canEditAddress ? (
           <PluginEventAutomationEditor key={`${addressEdit.checkId}/${addressEdit.field}`}
             automationId={setupSeed.automationId} clientId={setupSeed.triggerId}
-            seed={setupSeed} value={null} serverId={serverId}
+            seed={setupSeed} value={null} serverId={serverId} accountLifetime={addressLifetime}
             authoringMachineId={setupSeed.observation.kind === 'durablePush' ? null : setupSeed.observation.watcherMaterializationRef.machineId}
             savedSourceSetup={{
               input: { selectedCheckId: addressEdit.checkId },

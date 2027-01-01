@@ -1,6 +1,6 @@
 import type { TurnChangeSet } from '@happier-dev/protocol';
 
-import { TurnChangeSetCollector } from './turnChangeSetCollector.js';
+import { TurnChangeSetCollector, type OrderedFileEdit } from './turnChangeSetCollector.js';
 import {
     buildPlaceholderUnifiedDiff,
     derivePendingNormalizedToolChange,
@@ -51,7 +51,7 @@ export class NormalizedToolTurnChangeTracker {
         provider: string;
         turnIdPrefix?: string;
     }>) {
-        this.collector = new TurnChangeSetCollector({ provider: params.provider });
+        this.collector = new TurnChangeSetCollector({ provider: params.provider, retainFileEdits: true });
         this.turnIdPrefix = params.turnIdPrefix ?? `${params.provider}-turn`;
     }
 
@@ -143,6 +143,7 @@ export class NormalizedToolTurnChangeTracker {
                 filePath: pending.filePath,
                 oldText: pending.oldText,
                 newText: pending.newText,
+                match: pending.match,
                 source: 'provider_tool',
                 confidence: 'exact',
                 agentTurnId: this.activeAgentTurnId,
@@ -222,6 +223,7 @@ export class NormalizedToolTurnChangeTracker {
         turnId?: string;
         agentTurnId?: string | null;
         sequence?: number;
+        onFileEdits?: (edits: readonly OrderedFileEdit[]) => void;
     }>): TurnChangeSet | null {
         if (!this.hasActiveTurn) {
             return null;
@@ -244,6 +246,8 @@ export class NormalizedToolTurnChangeTracker {
         this.activeTurnId = null;
         this.activeAgentTurnId = null;
         this.activeStartSequence = null;
+        const fileEdits = this.collector.takeOrderedFileEdits();
+        if (fileEdits.length > 0) params.onFileEdits?.(fileEdits.filter(edit => !this.planFilePaths.has(edit.filePath)));
         if (!turnChangeSet?.files.some(file => this.planFilePaths.has(file.filePath))) return turnChangeSet;
         return { ...turnChangeSet, files: turnChangeSet.files.filter(file => !this.planFilePaths.has(file.filePath)) };
     }

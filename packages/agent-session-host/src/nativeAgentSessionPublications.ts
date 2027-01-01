@@ -12,7 +12,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { leaveAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectAgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionMetadata } from '@happier-dev/protocol';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@happier-dev/protocol/rpc/providers';
@@ -238,8 +238,8 @@ export function createNativeAgentSessionPublications<
             const intent = readAcpSessionModeIntentFromMetadata(metadata);
             if (intent?.modeId !== request.modeId || (request.consumedUpdatedAtMs !== undefined
               && intent.updatedAt !== request.consumedUpdatedAtMs)) return metadata;
-            return applyAcpSessionModeIntentSessionMetadata(metadata, {
-              v: 1, modeId: null, updatedAt: Math.max(Date.now(), intent.updatedAt + 1),
+            return leaveAcpSessionModeIntentSessionMetadata(metadata, {
+              updatedAt: Math.max(Date.now(), intent.updatedAt + 1), goesBack: true,
             });
           });
         },

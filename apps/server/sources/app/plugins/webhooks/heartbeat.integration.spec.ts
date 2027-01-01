@@ -1,6 +1,7 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import Fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizePluginReleaseFactsV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -23,7 +24,7 @@ import { readPluginWebhookAccountStatusV1 } from './statusStore';
 const accountId = 'heartbeat-account';
 const pluginId = 'acme.heartbeat';
 const checkId = '脈'.repeat(1500);
-const publisherKey = tweetnacl.sign.keyPair();
+const publisherKey = installationKeyPairFixture();
 const managementErrors: Error[] = [];
 const target = {
     materialization: { machineId: 'heartbeat-machine', materializationId: 'heartbeat-materialization', pluginId },
@@ -59,7 +60,7 @@ describe('record-only heartbeat ingress', () => {
             packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] },
         });
         await db.machine.create({ data: { id: target.materialization.machineId, accountId, metadata: '{}',
-            installationId: target.machineInstallationId, installationPublicKey: new Uint8Array(publisherKey.publicKey), pluginMaterializationRevision: 1n,
+            installationId: target.machineInstallationId, installationMlDsa65PublicKey: new Uint8Array(publisherKey.publicKey), pluginMaterializationRevision: 1n,
             operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
         await db.accountPluginIntent.create({ data: { accountId, pluginId, desiredVersion: '1.0.0', enabled: true, writableCollections: [] } });
         await db.accountPluginRelease.create({ data: { accountId, pluginId, version: '1.0.0',
@@ -88,11 +89,11 @@ describe('record-only heartbeat ingress', () => {
     afterAll(async () => { eventRouter.clearIo(); await app.close(); await harness?.close(); });
 
     function callHost(path: string, body: object) {
-        const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+        const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
             machineId: target.materialization.machineId, installationId: target.machineInstallationId,
             issuedAt: Date.now(), nonce: 'heartbeat-publisher-proof', method: 'POST' as const, path,
             bodySha256Base64Url: createHash('sha256').update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url') };
-        const signature = tweetnacl.sign.detached(createPluginInstallationManifestPublisherSigningInputV1({ proof }), publisherKey.secretKey);
+        const signature = signMachineInstallationMessage(createPluginInstallationManifestPublisherSigningInputV1({ proof }), publisherKey.secretKey);
         return app.inject({ method: 'POST', url: path, payload: body, headers: { authorization: `Bearer ${token}`,
             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: Buffer.from(JSON.stringify({ proof: {
                 ...proof, signatureBase64Url: Buffer.from(signature).toString('base64url'),

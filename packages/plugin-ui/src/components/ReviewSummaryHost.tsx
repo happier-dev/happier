@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { PluginUiActionFailureV1 } from '@happier-dev/plugin-sdk/ui';
 import {
   presentReviewRoundQualityV1,
@@ -44,6 +45,7 @@ export type HappierReviewFindingWindow = Readonly<{
 export type HappierReviewSummaryHandle = Readonly<{ refresh: () => Promise<void> }>;
 export type HappierReviewSummaryHostProps = Readonly<{
   reviewId: string;
+  task?: TaskResourceAddressV1;
   /**
    * The Review is the page's own subject (Triage's Review entry), not a section of another page (a pull request):
    * while the Review needs the reader (a requested verdict or a finding to decide), Open review is the page's one
@@ -76,7 +78,7 @@ const actorName = (actor: ReviewCommentV1['author']) => actor.kind === 'user' ? 
 
 /** An admitted Review's shared summary and disclosure. Writes stay in the existing native Review. */
 export const HappierReviewSummaryHost = React.forwardRef<HappierReviewSummaryHandle, HappierReviewSummaryHostProps>(
-function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
+function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest, task }, ref) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const presentationHost = useOptionalPluginUiPresentationHost();
@@ -109,6 +111,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     waitingForRequiredPerson: text('happier.plugin-ui.review.glance.waitingForRequiredPerson', 'Waiting for a required reviewer'),
     running: text('happier.plugin-ui.review.glance.running', 'Reviewing…'),
     failed: text('happier.plugin-ui.review.glance.failed', 'The review couldn’t finish'),
+    stopped: text('happier.plugin-ui.review.glance.stopped', 'Stopped before it finished'),
     noFindings: text('happier.plugin-ui.review.glance.noFindings', 'Nothing to fix'),
     partialNoFindings: text('happier.plugin-ui.review.glance.partialNoFindings', 'Didn’t finish · no findings yet'),
     allDecided: text('happier.plugin-ui.review.glance.allDecided', 'Every finding is decided'),
@@ -159,7 +162,7 @@ function HappierReviewSummaryHost({ reviewId, leadsPage, pullRequest }, ref) {
     severity.charAt(0).toUpperCase() + severity.slice(1));
   const unavailable = text('happier.plugin-ui.review.unavailable', 'This review didn’t open');
   const openReview = async () => {
-    try { await host.openResource({ kind: 'artifact', artifactId: reviewId }); }
+    try { await host.openResource({ kind: 'artifact', artifactId: reviewId, ...(task === undefined ? {} : { task }) }); }
     catch { await host.notify(text('happier.plugin-ui.action.error.failed', 'The action failed.'), { severity: 'error' }); }
   };
   const retry = () => { void refresh(); };

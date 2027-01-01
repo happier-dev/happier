@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -15,11 +16,16 @@ import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol
 import type { ComputerActionResultV1 } from '@happier-dev/protocol/computer/v1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import { createOpenAiHostTextPlayback, type VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -93,20 +99,28 @@ const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBA
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
 async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null,
-    { canApproveRequests = true, asksFirst, allows, openSessionOnScreen = false, boundSession = false }: {
-        canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId; openSessionOnScreen?: boolean; boundSession?: boolean;
+    { canApproveRequests = true, asksFirst, allows, openSessionOnScreen = false, boundSession = false, foreignMachine = false }: {
+        canApproveRequests?: boolean; asksFirst?: ActionId; allows?: ActionId; openSessionOnScreen?: boolean; boundSession?: boolean; foreignMachine?: boolean;
     } = {}) {
     const accountId = 'alice';
-    const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
+    const secret = new Uint8Array(32).fill(31);
+    const credentials = foreignMachine ? { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(secret, 'base64url') } : undefined;
+    const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true,
+        ...(credentials ? { credentials, accountEncryptionMode: 'e2ee' } as const : {}) });
+    const custody = foreignMachine ? { custodian: { accountId: 'bob', displayName: 'Bob' }, accessClass: 'full' as const } : {};
+    if (credentials) home.answer(serverId, '/v1/account/encryption/currentness', {
+        body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId: 'srv_voice_asks', accountId }),
+    });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice,
         providerId: 'local_conversation', canApproveRequests, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } },
         ...(asksFirst ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { [asksFirst]: { approvalRequiredSurfaces: ['voice'] } } }) } : {}),
         ...(allows ? { actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: { [allows]: ['voice'] } }) } : {}) } };
     let version = 1;
-    home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
+    if (!credentials) home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
     let saving: Promise<void> | null = null;
-    home.answer(serverId, 'POST /v2/account/settings', { select: async raw => {
+    if (!credentials) home.answer(serverId, 'POST /v2/account/settings', { select: async raw => {
         await saving;
         const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
         if (!request.content || request.content.t !== 'plain') throw new Error('Expected a plain Account fixture');
@@ -125,13 +139,24 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const computerInput = vi.fn<(input: unknown) => unknown>(() => ({ ...SCREEN, status: 'dispatched' }));
     let beforeDecisionRead: (() => Promise<void>) | undefined;
     let beforeSend: (() => Promise<void>) | undefined;
+    let returnReleaseUnavailable = false;
+    let onReplyTimeout: ((localId: string) => void) | undefined;
     let decisionSignal: AbortSignal | null | undefined;
     const sentMessages: Array<{ sessionId: string; message: string; reply?: string; returnToSessionId?: string }> = [];
     const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
         sessionSendMessage: async ({ sessionId, message, reply, returnToSessionId, localId }) => {
             await beforeSend?.();
             sentMessages.push({ sessionId, message, reply, returnToSessionId });
-            return { status: 'accepted', localId };
+            const admission = { status: 'accepted', localId } as const;
+            if (reply === 'return' && returnReleaseUnavailable) {
+                return { ok: false, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable',
+                    details: { admission } };
+            }
+            if (reply === 'wait' && onReplyTimeout && localId) {
+                onReplyTimeout(localId);
+                return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } };
+            }
+            return admission;
         },
         approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
             (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
@@ -158,12 +183,18 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const machineCapabilities = { operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] as const } } };
     for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new', 'computer.input', 'approval.request.decide'] as const) {
-        await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId,
-            machine: machineCapabilities,
-            async execute(input, { requestId, invocation, signal }) {
+        await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, actionId,
+            machine: machineCapabilities, ...(foreignMachine && actionId === 'session.message.send' ? { sessionId: SESSION } : {}), ...custody,
+            requesterInvocation: foreignMachine && actionId !== 'action.spec.get' ? 'credentials' : 'optional',
+            ...(foreignMachine ? { failure: (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null } : {}),
+            async execute(input: unknown, context: { requestId?: string; signal?: AbortSignal | null; invocation?: { surface: NonNullable<Parameters<typeof daemon.execute>[2]>['surface'] } }) {
+                const { requestId, invocation, signal } = context;
                 const asks = actionId !== 'action.spec.get';
                 const decidesFromApp = beforeDecisionRead !== undefined && actionId === 'approval.request.decide';
-                if (actionId === 'approval.request.decide') decisionSignal = signal;
+                if (actionId === 'approval.request.decide') {
+                    decisionSignal = signal;
+                    if (foreignMachine) expect(input).toHaveProperty('openedAsk');
+                }
                 const answered = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_asks', runtimeAccountId: accountId,
                     actionCaller: { kind: 'host' }, surface: asks ? 'voice' : invocation?.surface ?? 'ui', authority: asks ? 'present_user' : 'account_automation',
                     ...(asks ? { actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId: MACHINE } } as const : {}),
@@ -175,9 +206,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             } });
     }
     await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId: 'computer.target.get',
-        machine: machineCapabilities, execute: () => sharedTarget });
+        machine: machineCapabilities, ...custody, execute: () => sharedTarget });
     const metadata = { path: '/work/blue', host: 'desk', machineId: MACHINE, summary: { text: gitOnMachine.willow ? 'Cedar' : 'Blue notes', updatedAt: 1 } };
-    const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: 'plain', metadata,
+    const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: credentials ? 'e2ee' : 'plain', metadata,
         viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice: true } }) });
     const machine = createMachineFixture({ id: MACHINE, kind: 'persistent', active: true, metadata: { host: 'desk', displayName: 'Desk', homeDir: '/home/alice', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/alice/.happier' } });
     const willowMetadata = { ...metadata, path: gitOnMachine.willow, summary: { text: 'Willow', updatedAt: 1 } };
@@ -185,14 +216,35 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     storage.setState(state => ({ ...state, profileScope: scope, sessions: { ...state.sessions, [SESSION]: session, ...(willow ? { [WILLOW]: willow } : {}) },
         machines: { [MACHINE]: machine }, machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] },
         settings: { ...state.settings, voice: content.v.voice as typeof state.settings.voice } }));
+    const plainSessionRow = createPlainSessionCurrentProjectionRecordFixture({ id: SESSION, active: true, metadata });
+    let sessionRow = plainSessionRow;
+    if (credentials) {
+        const { encryption } = await account.resolveAccountEncryption();
+        if (!encryption) throw new Error('Expected the requester’s Session encryption');
+        const dataKey = new Uint8Array(32).fill(32);
+        await encryption.initializeSessions(new Map([[SESSION, dataKey]]));
+        const cipher = encryption.getSessionEncryption(SESSION);
+        if (!cipher || plainSessionRow.ownerMetadata?.t !== 'plain') throw new Error('Expected the Session metadata fixture');
+        sessionRow = { ...plainSessionRow, encryptionMode: 'e2ee',
+            metadata: await cipher.encryptRaw(JSON.parse(plainSessionRow.metadata ?? '{}')),
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                ownerMetadata: { ...plainSessionRow.ownerMetadata.v, ...nameSessionInOwnerMetadataV1(SESSION, dataKey) },
+                material: { type: 'legacy', secret },
+                randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+            }),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' })),
+        };
+    }
     for (const query of ['', '?accessProjectionVersion=1']) {
-        home.answer(serverId, `/v2/sessions/${SESSION}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: SESSION, active: true, metadata }) } });
+        home.answer(serverId, `/v2/sessions/${SESSION}${query}`, { body: { session: sessionRow } });
         if (willow) home.answer(serverId, `/v2/sessions/${WILLOW}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: WILLOW, active: true, metadata: willowMetadata }) } });
     }
 
     const told: string[] = [];
     const continuingReports: string[] = [];
     const readBacks: string[] = [];
+    const continuationReadouts: string[] = [];
     const modelSpeech: string[] = [];
     let speaksExactWords = false;
     let duringReadBack: { spoken?: () => void; lastWords?: () => void } = {};
@@ -222,6 +274,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     if (!feature?.available) throw new Error('Expected the installed visual feature');
     preparation.adopt({ ...snapshot, status: 'connected' });
 
+    let remoteClose: () => void = () => {};
+    let beforeConnectionClosed: Promise<void> | undefined;
+    const closing = createDeferred<void>();
     let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
     let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
     let continued = () => {};
@@ -233,9 +288,23 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             decodeControl: event => readRecord(event).type === 'conversation.item.input_audio_transcription.completed'
                 ? protocol.decodeControl(event) : [event as VoiceRealtimeCanonicalEvent],
             prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }) },
-        machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {} },
-        createConnection: async () => createSdkHandleConnection({ driver: {
-            open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
+        machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {
+            setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
+        } },
+        createConnection: async () => {
+            const connection = createSdkHandleConnection({ driver: {
+                open: async ({ onControl, onRemoteClose }) => {
+                    deliver = onControl;
+                    remoteClose = () => onRemoteClose('connection_lost', new Error('connection_lost'));
+                },
+                close: async () => { await beforeConnectionClosed; },
+                sendControl: async () => {},
+            } });
+            return { ...connection, close(reason) {
+                closing.resolve();
+                return connection.close(reason);
+            } };
+        },
         isSelectionCurrent: () => true, onCanonicalEvent: async () => {}, clientRequestsResponses: true,
         projectTranscript: ({ event }) => {
             if (event.role === 'assistant' && event.type === 'voice.transcript.final') modelSpeech.push(event.text);
@@ -254,7 +323,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
             // The provider begins the next reply for the same person turn.
-            continueResponse: async (_id, _signal, turnOrigin, personTurnSeq) => {
+            continueResponse: async (_id, _signal, turnOrigin, personTurnSeq, hostText) => {
+                if (hostText) continuationReadouts.push(hostText);
                 await controller.sendClientControl({}, { turnOrigin, continuation: true, personTurnSeq });
                 continued();
             } })),
@@ -262,12 +332,26 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     expect(await controller.start({ controlSessionId: 'asks' })).toEqual({ status: 'connected' });
     let reply = 0;
     let spoken = 0;
+    const issueTool = (toolName: string, args: Record<string, unknown>, word = false) => {
+        const responseId = `reply-${++reply}`;
+        deliver({ type: 'response_created', responseId });
+        if (word) deliver({ type: 'assistant_output_started', responseId });
+        deliver({ type: 'tool_calls', responseId, calls: [{ v: 1, responseId, callId: `call-${reply}`, toolName, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
+        return responseId;
+    };
     const artifacts = home.artifacts(serverId);
     const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
     return {
-        serverId, told, continuingReports, readBacks, modelSpeech, requests, sentMessages,
+        serverId, told, continuingReports, readBacks, continuationReadouts, modelSpeech, requests, sentMessages,
+        timeOutReply: () => {
+            const receipt = createDeferred<string>();
+            onReplyTimeout = localId => receipt.resolve(localId);
+            return receipt.promise;
+        },
+        failReplyReturnRelease: () => { returnReleaseUnavailable = true; },
         pauseDecisionRead: (beforeRead: () => Promise<void>) => { beforeDecisionRead = beforeRead; },
         decisionSignal: () => decisionSignal,
+        interruptReply: () => controller.stopActiveResponse({ replyOnly: true }),
         stopWork: () => feature.controlSharedWork('stop'),
         async createSettingsRequest(value: number) {
             const result = await executeDefaultActionInCapturedAccount(account, 'approval.request.create', {
@@ -279,6 +363,13 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             return (result.result as { artifactId: string }).artifactId;
         },
         waiting: () => feature.waitingRequests.read(),
+        async replaceRequestedMessage(artifactId: string, message: string) {
+            const artifact = await read(artifactId);
+            if (typeof artifact?.body !== 'string') throw new Error('Expected the saved request');
+            const request = ApprovalRequestSchema.parse(JSON.parse(artifact.body));
+            const changed = ApprovalRequestSchema.parse({ ...request, actionArgs: { ...readRecord(request.actionArgs), message } });
+            expect(await account.updateArtifact(artifactId, buildApprovalRequestArtifactHeaderV1(changed), JSON.stringify(changed), artifact)).not.toBeNull();
+        },
         computerInput,
         /** The person shares their screen, and Voice has a picture of it. */
         async sharesScreen(access: 'see' | 'use' = 'use') {
@@ -309,7 +400,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
                 event_id: `transcription-${spoken}`, transcript: text });
         },
         pauseSend: (until: () => Promise<void>) => { beforeSend = until; },
-        sendFromInstalledAgent(message: string, personTurnSeq: number, signal: AbortSignal) {
+        sendFromInstalledAgent(message: string, personTurnSeq: number, signal: AbortSignal, occurrenceId = message) {
             const conversationSessionId = 'installed-agent-conversation';
             storage.getState().applySessions([createSessionFixture({ id: conversationSessionId, serverId: scope.serverId })]);
             const bindings = voiceSessionBindingStore.getState();
@@ -326,17 +417,14 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             return createVoiceRunActionReverseHandler(handle, VOICE_AGENT_GLOBAL_SESSION_ID)({
                 v: 1, actionId: 'session.message.send', input: { sessionTitle: null, message, reply: 'none' },
                 voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
-                    occurrenceId: message, actionRequestId: message, turnId: 'person-turn' },
+                    occurrenceId, actionRequestId: occurrenceId, turnId: 'person-turn' },
             }, { signal }).finally(() => { bindings.unbind(conversationSessionId); });
         },
         /** The reply in which the model calls this tool, after a first word if it says one. The next reply says what came back. */
         async calls(toolName: string, args: Record<string, unknown>, { word = false } = {}): Promise<Record<string, any>> { // Untyped tool-result JSON.
-            const responseId = `reply-${++reply}`;
             const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
             const goesOn = new Promise<void>(resolve => { continued = resolve; });
-            deliver({ type: 'response_created', responseId });
-            if (word) deliver({ type: 'assistant_output_started', responseId });
-            deliver({ type: 'tool_calls', responseId, calls: [{ v: 1, responseId, callId: `call-${reply}`, toolName, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
+            const responseId = issueTool(toolName, args, word);
             const [result] = await answered;
             deliver({ type: 'response_finished', responseId });
             await goesOn;
@@ -360,6 +448,12 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         tap: (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
             { surface: 'ui', authority: 'present_user', serverId }),
         reconnect: () => controller.requestReconnect(),
+        loseLine: () => remoteClose(),
+        issueTool,
+        delayConnectionClose(until: Promise<void>) {
+            beforeConnectionClosed = until;
+            return closing.promise;
+        },
         hangUp: () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); },
         async disconnect() {
             await controller.stop();
@@ -410,16 +504,17 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.computerInput).not.toHaveBeenCalled();
     });
 
-    it.each(['a spoken yes', 'Stop'] as const)('lets %s settle a step on the shared screen where the person chose Ask', async end => {
+    it.each(['a spoken yes', 'Stop', 'End'] as const)('lets %s settle a step on the shared screen where the person chose Ask', async end => {
         call = await startCall({}, null, { asksFirst: 'computer.input' });
         const screen = await call.sharesScreen();
         const asked = await call.calls('action_execute', { actionId: 'computer.input', input: { captureId: 'picture', operation: { kind: 'click', x: 0, y: 0 } } });
         const { artifactId, voiceApprovalGuidance } = asked.output.result;
         expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
         expect(call.computerInput).not.toHaveBeenCalled();
-        if (end === 'Stop') {
+        if (end !== 'a spoken yes') {
             expect(call.waiting()).toMatchObject([{ artifactId, actionId: 'computer.input' }]);
-            await screen.stop();
+            if (end === 'End') await call.disconnect();
+            else await screen.stop();
             await vi.waitFor(() => expect(call.requests()).toMatchObject([{ status: 'canceled' }]));
             expect(call.computerInput).not.toHaveBeenCalled();
         } else {
@@ -614,10 +709,15 @@ describe('What Voice asks aloud before it does something', () => {
                 releaseSend.resolve();
                 await approval;
                 await vi.waitFor(() => expect(call.requests()).toEqual(expect.arrayContaining([
-                    expect.objectContaining({ id: artifactId, status: decision === 'already approved' ? 'executed' : 'canceled' }),
+                    expect.objectContaining({ id: artifactId, status: decision === 'already approved' ? 'executed' : 'open' }),
                     expect.objectContaining({ id: ordinary, status: 'open' }),
                 ])));
-                expect(call.sentMessages.map(item => item.message)).toEqual(decision === 'already approved' ? ['Please check the notes.'] : []);
+                if (decision === 'unanswered') {
+                    call.pauseDecisionRead(async () => {});
+                    expect(await call.tap(artifactId)).toMatchObject({ ok: true });
+                }
+                expect(call.sentMessages.map(item => item.message)).toEqual(['Please check the notes.']);
+                expect(call.told).toEqual([]);
             } finally {
                 controller.abort();
                 releaseSend.resolve();
@@ -626,6 +726,50 @@ describe('What Voice asks aloud before it does something', () => {
                 local.dispose();
             }
         });
+
+    it.each(['End', 'turn interruption'] as const)('handles a Local installed Agent approval still arriving after %s', async reason => {
+        call = await startCall({ shareSessionSummary: true }, SESSION, { asksFirst: 'session.message.send' });
+        const local = beginLocalVoiceSpokenDecisionLedger();
+        const controller = new AbortController();
+        const created = createDeferred<void>();
+        const release = createDeferred<void>();
+        home.artifacts(call.serverId).afterNextCreate(() => { created.resolve(); return release.promise; });
+        const message = 'Please check the notes.';
+        const pending = call.sendFromInstalledAgent(message, local.ledger.beginPersonTurn(), controller.signal);
+        try {
+            await Promise.race([created.promise, pending.then(() => { throw new Error('Send returned before the Home stored its approval'); })]);
+            expect(call.requests()).toMatchObject([{ status: 'open' }]);
+            expect(call.waiting()).toEqual([]);
+            const { id } = call.requests()[0]!;
+            call.pauseDecisionRead(async () => {});
+            if (reason === 'End') call.hangUp();
+            else controller.abort();
+            release.resolve();
+            await pending;
+            if (reason === 'turn interruption') {
+                expect(call.waiting()).toMatchObject([{ artifactId: id }]);
+                const repeated = await call.sendFromInstalledAgent(message, local.ledger.beginPersonTurn(), new AbortController().signal, 'repeat-send');
+                expect(repeated).toMatchObject({ execution: { ok: true, result: { artifactId: id, voiceApprovalGuidance: 'spoken_decision' } } });
+                expect(call.requests()).toMatchObject([{ id, status: 'open' }]);
+                await call.stopWork();
+                await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id, status: 'canceled' }]));
+                expect(call.waiting()).toEqual([]);
+                expect(call.sentMessages).toEqual([]);
+                return;
+            }
+            expect(call.waiting()).toEqual([]);
+            expect(call.requests()).toMatchObject([{ id, status: 'open' }]);
+            expect(await call.tap(id)).toMatchObject({ ok: true });
+            expect(call.requests()).toMatchObject([{ id, status: 'executed' }]);
+            expect(call.sentMessages.map(item => item.message)).toEqual([message]);
+            expect(call.told).toEqual([]);
+        } finally {
+            controller.abort();
+            release.resolve();
+            await pending;
+            local.dispose();
+        }
+    });
 
     it('Local keeps the question the person heard after refusing a decision on an unseen request', async () => {
         call = await startCall({}, null, { asksFirst: 'settings.set' });
@@ -936,6 +1080,89 @@ describe('What Voice asks aloud before it does something', () => {
         expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
     });
 
+    it.each(['End', 'lost line'] as const)('leaves a listed send for later approval after %s', async close => {
+        await begin({}, SESSION, { boundSession: true });
+        const message = 'How is the review going?';
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message, reply: 'return' });
+        expect(asked.output).toMatchObject({ kind: 'approval_request_created' });
+        const { artifactId } = asked.output;
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui', authority: 'present_user', serverId: call.serverId } as const;
+        const listOpen = () => executor.execute('approval.request.list', { status: 'open' }, context);
+        const open = { ok: true, result: { items: [expect.objectContaining({ artifactId, status: 'open' })] } };
+        expect(await listOpen()).toMatchObject(open);
+
+        if (close === 'End') await call.disconnect();
+        else call.loseLine();
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+
+        expect(await listOpen()).toMatchObject(open);
+        expect(call.sentMessages).toEqual([]);
+        call.pauseDecisionRead(async () => {});
+        expect(await call.tap(artifactId)).toMatchObject({ ok: true });
+        await call.tap(artifactId);
+        publishHomeAccountChange(call.serverId, [artifactId]);
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]);
+        expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }]);
+        expect(call.told).toEqual([]);
+    });
+
+    it('leaves a send still arriving during lost-line cleanup for one later approval', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        const stored = createDeferred<void>();
+        const releaseSave = createDeferred<void>();
+        const releaseClose = createDeferred<void>();
+        home.artifacts(call.serverId).afterNextCreate(() => { stored.resolve(); return releaseSave.promise; });
+        const message = 'How is the review going?';
+        try {
+            call.issueTool('sendSessionMessage', { sessionTitle: null, message, reply: 'none' });
+            await stored.promise;
+            expect(call.requests()).toMatchObject([{ status: 'open' }]);
+            expect(call.waiting()).toEqual([]);
+            const { id } = call.requests()[0]!;
+            call.pauseDecisionRead(async () => {});
+            const closing = call.delayConnectionClose(releaseClose.promise);
+            call.loseLine();
+            await closing;
+
+            releaseSave.resolve();
+            await vi.waitFor(() => {
+                expect(call.requests()).toMatchObject([{ id, status: 'open' }]);
+                expect(call.waiting()).toMatchObject([{ artifactId: id }]);
+            });
+            releaseClose.resolve();
+            await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+            expect(call.requests()).toMatchObject([{ id, status: 'open' }]);
+            expect(await call.tap(id)).toMatchObject({ ok: true });
+            await call.tap(id);
+            expect(call.requests()).toMatchObject([{ id, status: 'executed' }]);
+            expect(call.sentMessages.map(item => item.message)).toEqual([message]);
+            expect(call.told).toEqual([]);
+        } finally {
+            releaseSave.resolve();
+            releaseClose.resolve();
+        }
+    });
+
+    it('keeps an open send on reply-only interruption and withdraws it on full Stop', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        const asked = await call.calls('sendSessionMessage', { sessionTitle: null, message: 'Please check the notes.', reply: 'none' }, { word: true });
+        const { artifactId } = asked.output;
+        expect(call.waiting()).toMatchObject([{ artifactId }]);
+        // Let the tool barrier finish while the provider still owns this reply's playback.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        call.pauseDecisionRead(async () => {});
+
+        call.interruptReply();
+        expect(call.waiting()).toMatchObject([{ artifactId }]);
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
+
+        await call.stopWork();
+        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'canceled' }]));
+        expect(call.waiting()).toEqual([]);
+        expect(call.sentMessages).toEqual([]);
+    });
+
     it.each(['hang up', 'stop'] as const)('handles %s while the computer is receiving a tap', async close => {
         await begin({}, SESSION, { boundSession: true });
         const message = 'How is the review going?';
@@ -966,9 +1193,11 @@ describe('What Voice asks aloud before it does something', () => {
             else await call.stopWork();
             await decider.unmount();
             await vi.waitFor(() => expect(call.waiting()).toEqual([]));
-            const withdrawnId = second ?? artifactId;
-            await vi.waitFor(() => expect(call.requests()).toContainEqual(expect.objectContaining({ id: withdrawnId, status: 'canceled' })));
-            if (second) expect(call.requests()).toContainEqual(expect.objectContaining({ id: artifactId, status: 'open' }));
+            if (second) {
+                expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }, { id: second, status: 'open' }]);
+            } else {
+                await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'canceled' }]));
+            }
         } finally {
             release.resolve();
             await tapped;
@@ -976,6 +1205,87 @@ describe('What Voice asks aloud before it does something', () => {
 
         expect(call.requests()).toContainEqual(expect.objectContaining({ id: artifactId, status: second ? 'executed' : 'canceled' }));
         expect(call.sentMessages).toEqual(second ? [{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }] : []);
+    });
+
+    it.each(['unchanged', 'changed'] as const)('settles a spoken yes for a %s request on another person’s Machine', async state => {
+        await begin({ shareSessionSummary: true }, SESSION, { foreignMachine: true });
+        const message = 'How is the review going?';
+        const asked = await call.calls('sendSessionMessage', { message, reply: 'none', sessionTitle: null });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+        expect(asked.summary).toContain(message);
+        expect(asked.output).not.toHaveProperty('request');
+        const { artifactId } = asked.output;
+        expect(call.waiting()).toMatchObject([{ artifactId }]);
+        expect(call.waiting()[0]).not.toHaveProperty('request');
+        expect(call.waiting()[0]).not.toHaveProperty('shownApprovalRequest');
+        await call.reads({ text: asked.summary });
+        if (state === 'changed') await call.replaceRequestedMessage(artifactId, 'Send this replacement instead');
+        call.personSpeaks();
+        const decision = await says(artifactId);
+
+        if (state === 'changed') {
+            expect(decision, JSON.stringify({ decision, delivered: call.sentMessages })).toMatchObject({
+                output: { result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } } },
+            });
+            expect(decision.summary).toContain(t('approvals.staleFailure'));
+            expect(call.sentMessages).toEqual([]);
+        } else {
+            expect(decision).toMatchObject({ status: 'success' });
+            expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'none', returnToSessionId: undefined }]);
+        }
+    });
+
+    it('reports the queued message once when return release fails after an approved send', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        call.failReplyReturnRelease();
+        const message = 'How is the review going?';
+        const send = { message, reply: 'return' };
+        const openSessionSend = { ...send, sessionTitle: null };
+        const sendSchema = getActionSpec('session.message.send').surfaceBindings!.voice!.inputSchema;
+        const asked = await call.calls('sendSessionMessage', sendSchema.safeParse(openSessionSend).success ? openSessionSend : send);
+        expect(asked.output).toMatchObject({ kind: 'approval_request_created' });
+        const { artifactId } = asked.output;
+        await call.reads({ text: asked.summary });
+        call.personSpeaks();
+        const beforeDecision = call.continuationReadouts.length;
+        const decision = await says(artifactId);
+
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'failed',
+            execution: { errorCode: 'session_reply_return_unavailable', details: { admission: { status: 'accepted' } } } }]);
+        expect(decision.summary).toBe(t('voiceSurface.sessionSendQueued', {}));
+        publishHomeAccountChange(call.serverId, [artifactId]);
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+        expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([decision.summary]);
+        expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }]);
+    });
+
+    it('says the approved message was queued after a reply timeout and retains its receipt on reopen', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        const receipt = call.timeOutReply();
+        const message = 'How is the review going?';
+        const send = { message, reply: 'wait', sessionTitle: null };
+        const asked = await call.calls('sendSessionMessage', send);
+        expect(asked.output).toMatchObject({ kind: 'approval_request_created' });
+        const { artifactId } = asked.output;
+        expect(call.sentMessages).toEqual([]);
+        await call.reads({ text: asked.summary });
+        call.personSpeaks();
+        const beforeDecision = call.continuationReadouts.length;
+        const decision = await says(artifactId);
+
+        await call.disconnect();
+        const reopened = await captureLazyActionAccountContext(call.serverId);
+        try {
+            const artifact = await reopened.fetchArtifact(artifactId);
+            const request = ApprovalRequestSchema.parse(JSON.parse(artifact!.body as string));
+            const { readApprovalExecutionFailure } = await import('@happier-dev/protocol/approvals/approvalExecutionFailure');
+            expect(readApprovalExecutionFailure(request)).toMatchObject({
+                errorCode: 'session_reply_timeout', details: { admission: { status: 'accepted', localId: await receipt } },
+            });
+        } finally { reopened.dispose(); }
+        expect(decision.summary).toContain(t('voiceSurface.sessionSendQueued', {}));
+        expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([decision.summary]);
+        expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'wait', returnToSessionId: undefined }]);
     });
 
     it.each(['disconnect', 'stop'] as const)('handles an accepted spoken yes on %s', async close => {
@@ -1023,7 +1333,7 @@ describe('What Voice asks aloud before it does something', () => {
         }
     });
 
-    it.each([false, true])('withdraws an unanswered request when a spoken yes needs another answer (%s)', async canApproveRequests => {
+    it.each([false, true])('leaves an unanswered request open when a spoken yes needs another answer (%s)', async canApproveRequests => {
         await begin({}, null, { canApproveRequests });
         const asked = await asksForSetting(1100);
         const { artifactId } = asked.output.result ?? asked.output;
@@ -1036,11 +1346,11 @@ describe('What Voice asks aloud before it does something', () => {
 
         await call.disconnect();
 
-        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'canceled' }]));
+        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]));
         expect(call.saved()).toBe(0);
     });
 
-    it('withdraws an unanswered request when a spoken no is still being saved', async () => {
+    it('keeps the request open on End while a spoken no is still being saved', async () => {
         await begin();
         const asked = await asksForSetting(1100);
         const { artifactId } = asked.output.result ?? asked.output;
@@ -1054,7 +1364,7 @@ describe('What Voice asks aloud before it does something', () => {
             await Promise.race([reachedHome.promise, answering.then(() => { throw new Error('Rejection returned before its write'); })]);
             expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
             await call.disconnect();
-            await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'canceled' }]));
+            await vi.waitFor(() => expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]));
         } finally {
             releaseNo.resolve();
         }
@@ -1893,12 +2203,13 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.requests()).toMatchObject([{ status: 'executed' }]);
     });
 
-    it('takes back a question nobody answered when the call ends', async () => {
+    it('keeps an unanswered spoken question open after hang-up', async () => {
         await begin();
         await asksForSetting(1100);
         await call.reads();
         call.hangUp();
-        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ status: 'canceled' }]));
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+        expect(call.requests()).toMatchObject([{ status: 'open' }]);
         expect(call.saved()).toBe(0);
     });
 

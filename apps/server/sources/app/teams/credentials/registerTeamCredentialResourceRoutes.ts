@@ -36,7 +36,7 @@ import { sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue"
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeEffectiveEnv, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
+import { readTeamOperationAuthenticationFromRequest, resolveTeamActorContextInTx } from "../actorContext";
 import { readTeamCredentialCustodianResourcePageInTx } from './resourceCustodianRead';
 import { publishTeamCredentialMaterialChangedInTx } from "../teamChanges";
 import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
@@ -77,6 +77,7 @@ import {
 } from "./recipientMaterial";
 import {
     projectTeamCredentialResourceSummaryInTx,
+    qualifyTeamCredentialOperationInTx,
     projectTeamCredentialBrokerPresentationInTx,
     readTeamCredentialResourceAdministrationInTx,
     readTeamCredentialResourcePageInTx,
@@ -194,7 +195,9 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
 ): Promise<TeamCredentialResourceSummary[]> {
     const sourceViews = resources.flatMap(resource => {
         const sourceView = privateReadinessResources.get(resource.id);
-        return sourceView ? [{ visible: resource, sourceView, revealPlacement: resource.custodianAccountId === viewerAccountId }] : [];
+        return sourceView && sourceView.source?.kind !== 'saved_secret'
+            ? [{ visible: resource, sourceView, revealPlacement: resource.custodianAccountId === viewerAccountId }]
+            : [];
     });
     if (sourceViews.length === 0) return [...resources];
     const presenceByAccountId = new Map<string, Awaited<ReturnType<typeof getMachineDaemonPresenceInventory>>>();
@@ -494,6 +497,7 @@ export function registerTeamCredentialResourceRoutes(
         const queryData = query.data;
         if (queryData.view === 'broker-permission-preparation') {
             const prepare = () => inReadSnapshot(tx => prepareTeamCredentialBrokerPermissionsInTx(tx, {
+                giveValue: queryData.giveValue === 'true',
                 ...params.data, actorAccountId: request.userId, cursor: queryData.cursor ?? null,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             }), { transactionClass: 'teams.credentials.broker-permission.prepare' });
@@ -516,10 +520,14 @@ export function registerTeamCredentialResourceRoutes(
         if (queryData.view === 'broker-permission') {
             const { teamId, resourceId } = params.data;
             if (!teamId) return fail(reply, 'resource_not_found');
-            const permission = await inReadSnapshot(tx => readTeamCredentialBrokerPermissionInTx(tx, {
-                teamId, resourceId, accountId: request.userId,
-            }), { transactionClass: 'teams.credentials.broker-permission.read' });
-            if (permission === 'broker_signer_unavailable') return fail(reply, permission);
+            const permission = await inReadSnapshot(async tx => {
+                const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: request.userId });
+                if (!actor?.teamCapabilities.viewTeam) return null;
+                const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, readTeamOperationAuthenticationFromRequest(request));
+                if (!qualification.ok) return qualification.error;
+                return readTeamCredentialBrokerPermissionInTx(tx, { teamId, resourceId, accountId: request.userId });
+            }, { transactionClass: 'teams.credentials.broker-permission.read' });
+            if (typeof permission === 'string') return fail(reply, permission);
             return permission ? reply.send(TeamCredentialBrokerPermissionReadV1Schema.parse(permission)) : fail(reply, 'resource_not_found');
         }
         if (queryData.view === "census" || queryData.view === "readiness") {
@@ -571,6 +579,7 @@ export function registerTeamCredentialResourceRoutes(
             source: result.source,
             sourceMember: result.sourceMember,
             sourceCredentialIncarnation: result.sourceCredentialIncarnation,
+            ...(result.brokerSourceVersion ? { brokerSourceVersion: result.brokerSourceVersion } : {}),
             publishedSourceVersion: result.publishedSourceVersion,
             recipients: result.recipients,
             nextCursor: result.nextCursor,

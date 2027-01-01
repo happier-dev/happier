@@ -155,6 +155,7 @@ const actions = {
         operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const, presentation: { onStart: 'current' as const } },
         run: trackHistoryAction((value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish)) },
     [ids.crawlsList]: accountDefinition.actions[ids.crawlsList],
+    [ids.completedCrawlReading]: accountDefinition.actions[ids.completedCrawlReading],
     // The history Resource below also reads Home's crawls here while this Machine is online.
     [ids.crawlsListLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read SEO crawls on the Site Machine', inputSchema: siteInput,
         async observeRead({ siteId }: ReturnType<typeof siteInput.parse>, invalidate: () => void, context: PluginInvocationContext) {

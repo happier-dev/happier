@@ -2,16 +2,17 @@ import * as React from 'react';
 import { DESIGN_ACTION_IDS, designActionName } from '@happier-dev/plugins-design/action-ids';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
-import { admitProjectAuthoringOrigin, buildProjectNewSessionOrigin, buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
+import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
 import { readNewSessionDraftFromRepository, writeNewSessionInstructionsToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { applyNewSessionDraftSeedV1 } from '@/components/sessions/new/newSessionDraftSeed';
-import { seedAndOpenNewSession } from '@/components/sessions/new/newSessionSeedComposer';
 import { buildNewSessionSeedRoute } from '@/components/sessions/new/newSessionSeedNavigation';
 import type { NewSessionHostParams } from '@/components/sessions/new/navigation/newSessionHost';
+import { log } from '@/log';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 
 /** An Agent that draws some of the versions, beside the one the Session starts. */
 export type VersionDrawer = Readonly<{ agentId: string; name: string }>;
@@ -86,9 +87,13 @@ export function useVisitorChangeDrafts(lifetime: ServerAccountScopeLifetime | nu
 
 export function useVisitorChangeDraft(
     lifetime: ServerAccountScopeLifetime | null,
-    input: VisitorChangeDraftInput | null,
+    incomingInput: VisitorChangeDraftInput | null,
     drafts?: VisitorChangeDrafts | null,
 ): VisitorChangeDraft {
+    // The page constructs the input inline; equivalent renders must not cancel an admitted request.
+    const retainedInput = React.useRef(incomingInput);
+    retainedInput.current = retainIfEqual(retainedInput.current, incomingInput);
+    const input = retainedInput.current;
     const localDrafts = useVisitorChangeDrafts(drafts === undefined ? lifetime : null);
     const suppliedHolder = drafts === undefined ? localDrafts : drafts;
     const holder = suppliedHolder && lifetime && suppliedHolder.lifetime === readServerAccountScopeOwnerLifetime(lifetime)
@@ -138,13 +143,15 @@ export function useVisitorChangeDraft(
             return;
         }
         const { page, wish } = input;
+        const controller = new AbortController();
+        const isCurrent = () => lifetime.isCurrent() && !controller.signal.aborted;
         let hostParams: NewSessionHostParams | undefined;
-        const configurationDraft = applyNewSessionDraftSeedV1({ seed: {}, existingDraft: null, updatedAt: Date.now() });
-        const outcome = seedAndOpenNewSession({
+        void openSessionAuthoringSeed({
             scope,
+            accountLifetime: lifetime,
             prefillPromptAsContext: true,
-            isCurrent: lifetime.isCurrent,
-            admitOrigin: captured => admitProjectAuthoringOrigin(captured, scope),
+            isCurrent,
+            signal: controller.signal,
             seed: {
                 ...buildProjectNewSessionSeed(workspaceScopeFromProject(checkout, checkout.rootPath), origin),
                 ...(wish?.trim() ? { prompt: wish } : {}),
@@ -154,18 +161,28 @@ export function useVisitorChangeDraft(
                     commands: [],
                 } } : {}),
             },
-            configurationDraft: { ...configurationDraft, instructionsDraft: visitorInstructions(scope.serverId, input) },
+            instructionsDraft: visitorInstructions(scope.serverId, input),
             navigateToNewSession: route => { hostParams = buildNewSessionSeedRoute(route, scope, 'open').params; },
+        }).then(outcome => {
+            if (!isCurrent()) return;
+            if (outcome.kind !== 'opened' || !hostParams) {
+                const code = outcome.kind === 'opened' || outcome.kind === 'browser_tab_handoff_opened' ? 'navigation_unavailable'
+                    : outcome.kind === 'refused' ? outcome.errorCode
+                        : outcome.kind === 'approvalPending' ? 'approval_required' : outcome.reason;
+                setRefusal(previous => previous?.key === key && previous.lifetime === lifetime && previous.code === code ? previous
+                    : { key, lifetime, code });
+                return;
+            }
+            const result: ReadyDraft = { status: 'ready', params: hostParams };
+            holder.entries.set(key, { draftId: outcome.draftId, versions, drawWith, reach, result });
+            setOpened({ holder, key, result });
+        }).catch(() => {
+            if (!isCurrent()) return;
+            log.log('[visitor-change] Authoring request failed (action_failed).');
+            setRefusal(previous => previous?.key === key && previous.lifetime === lifetime && previous.code === 'action_failed'
+                ? previous : { key, lifetime, code: 'action_failed' });
         });
-        if (outcome.kind !== 'opened' || !hostParams) {
-            const code = outcome.kind === 'opened' ? 'navigation_unavailable' : outcome.reason;
-            setRefusal(previous => previous?.key === key && previous.lifetime === lifetime && previous.code === code ? previous
-                : { key, lifetime, code });
-            return;
-        }
-        const result: ReadyDraft = { status: 'ready', params: hostParams };
-        holder.entries.set(key, { draftId: outcome.draftId, versions, drawWith, reach, result });
-        setOpened({ holder, key, result });
+        return () => controller.abort();
     }, [checkout, holder, input, key, lifetime]);
 
     if (!input) return OPENING;

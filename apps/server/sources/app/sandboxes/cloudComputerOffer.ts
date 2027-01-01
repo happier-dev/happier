@@ -87,13 +87,15 @@ async function readExistingComputerOfferInTx(tx: Tx, input: Readonly<{
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
 export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now: Date, funding?: 'direct',
     existing?: Readonly<{ managedId: string; reportStartRefusal: boolean }>, encryptedProvisioners?: Awaited<ReturnType<typeof readHomeComputerProvisioners>>,
-    reportBrokerRentalOffer?: true, reportSizePolicyRefusals = false, reportTeamFundingRefusals = false, reportBrokerPresets = false): Promise<CloudComputerOfferV1> {
+    reportBrokerRentalOffer?: true, reportSizePolicyRefusals = false, reportTeamFundingRefusals = false, reportBrokerPresets = false,
+    brokerProvisioners = encryptedProvisioners): Promise<CloudComputerOfferV1> {
     const env = await readHomeEffectiveEnv({ tx });
-    const supportsStart = ({ provider }: NonNullable<Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>[number]['entry']>) => {
-        if (!encryptedProvisioners) return true;
+    type Entry = NonNullable<Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>[number]['entry']>;
+    const supportsNativeStart = ({ provider }: Entry, provisioners: NonNullable<typeof brokerProvisioners>) => {
         const key = readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
-        return key !== null && encryptedProvisioners.get(key)?.encryptedStartReady === true;
+        return key !== null && provisioners.get(key)?.encryptedStartReady === true;
     };
+    const supportsStart = (entry: Entry) => !encryptedProvisioners || supportsNativeStart(entry, encryptedProvisioners);
     const homeSlots = await readComputeProviderSlotsInTx(tx, { kind: 'home', env });
     const brokerPresetAccountId = reportBrokerPresets ? accountId : undefined;
     const offeredHomeSizes = offeredSizes(homeSlots, (_id, entry) => supportsStart(entry), brokerPresetAccountId);
@@ -115,6 +117,7 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     }
     const directSizes = new Map<string, CloudComputerOfferV1['sizes']>();
     const teamBrokerProviders: NonNullable<CloudComputerOfferV1['providers']> = [];
+    let hasUnreadyTeamBroker = false;
     for (const { team: { id: teamId } } of seated ?? []) {
         const slots = entries.get(teamId) ?? [];
         if (reportSizePolicyRefusals) {
@@ -127,15 +130,20 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
                 else if (home === 'excluded') sizePolicyRefusals.push({ size, teamId, code: 'home_compute_policy_excluded' });
             }
         }
-        const canStart = (entryId: string, entry: NonNullable<(typeof slots)[number]['entry']>) =>
-            supportsStart(entry) && withinComputeProviderLimits(entry, usage.get(entryId)!);
-        const direct = offeredSizes(slots, (id, entry) => !entry.broker && canStart(id, entry));
-        const teamBrokerSlots = reportBrokerRentalOffer && encryptedProvisioners ? slots.filter(({ entry }) => {
+        const withinLimits = (id: string, entry: Entry) => withinComputeProviderLimits(entry, usage.get(id)!);
+        const direct = offeredSizes(slots, (id, entry) => !entry.broker && supportsStart(entry) && withinLimits(id, entry));
+        const teamBrokerSlots = reportBrokerRentalOffer && brokerProvisioners ? slots.filter(({ entry }) => {
             const broker = entry?.broker;
             return entry && broker && broker.signedEntry.entry.settings.rentalTeamId === teamId
                 && matchesSignedBrokerRentalTerms(entry, broker.entryDigest);
         }) : [];
-        const brokerSizes = offeredSizes(teamBrokerSlots, canStart);
+        const canStartBroker = (id: string, entry: Entry) =>
+            brokerProvisioners !== undefined && supportsNativeStart(entry, brokerProvisioners) && withinLimits(id, entry);
+        const brokerSizes = offeredSizes(teamBrokerSlots, canStartBroker);
+        if (!encryptedProvisioners && brokerProvisioners && !hasUnreadyTeamBroker) {
+            hasUnreadyTeamBroker = offeredSizes(teamBrokerSlots,
+                (id, entry) => !supportsNativeStart(entry, brokerProvisioners) && withinLimits(id, entry)).length > 0;
+        }
         const candidates = HomeComputeSizeV1Schema.options.filter(size => direct.includes(size) || brokerSizes.includes(size));
         if (candidates.length === 0) continue;
         const eligible: CloudComputerOfferV1['sizes'] = [];
@@ -147,7 +155,7 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         // An empty list records an exhausted member limit on a Team provider that could otherwise start.
         directSizes.set(teamId, eligible);
         for (const slot of teamBrokerSlots) {
-            const sizes = offeredSizes([slot], canStart).filter(size => eligible.includes(size) && !direct.includes(size));
+            const sizes = offeredSizes([slot], canStartBroker).filter(size => eligible.includes(size) && !direct.includes(size));
             const broker = slot.entry?.broker;
             if (broker && sizes.length) teamBrokerProviders.push({
                 providerId: slot.id, sizes, entryDigest: broker.entryDigest, signedTerms: broker.signedEntry,
@@ -192,7 +200,9 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const teamFundingRefusals = reportTeamFundingRefusals
         ? (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now)).map(team => ({ team, code: 'team_seat_required' as const }))
         : [];
-    return { sizes, sources, ...existingOffer, ...(teamFundingRefusals.length ? { teamFundingRefusals } : {}), ...(providers.some(provider => provider.entryDigest) ? { providers } : {}),
+    const reportNativeStart = encryptedProvisioners || teamBrokerProviders.length > 0 || hasUnreadyTeamBroker;
+    const startReady = sizes.length > 0 || sources.some(source => source.directTeamProviderSizes?.length);
+    return { sizes, sources, ...existingOffer, ...(reportNativeStart ? { encryptedStartReady: startReady } : {}), ...(teamFundingRefusals.length ? { teamFundingRefusals } : {}), ...(providers.some(provider => provider.entryDigest) ? { providers } : {}),
         ...(sizePolicyRefusals.length ? { sizePolicyRefusals } : {}) };
 }
 
@@ -205,18 +215,17 @@ export function registerCloudComputerOfferRoute(app: Fastify): void {
             // Earlier readers parse a strict response, so only include the reason when requested.
             const existing = typeof query?.existingManagedId === 'string'
                 ? { managedId: query.existingManagedId, reportStartRefusal: query.existingStartRefusal === '1' } : undefined;
-            const provisioners = funding && query?.encryptedStartReadiness === '1' ? await readHomeComputerProvisioners() : undefined;
+            const reportReadiness = funding === 'direct' && query?.encryptedStartReadiness === '1';
+            const reportBroker = query?.brokerRentalOffer === '1' ? true : undefined;
+            const provisioners = reportReadiness || (funding && reportBroker) ? await readHomeComputerProvisioners() : undefined;
             return await inReadSnapshot(async tx => {
-                const account = provisioners ? await tx.account.findUniqueOrThrow({ where: { id: request.userId },
+                const account = reportReadiness ? await tx.account.findUniqueOrThrow({ where: { id: request.userId },
                     select: { encryptionMode: true } }) : undefined;
                 const encryptedProvisioners = account?.encryptionMode === 'e2ee' ? provisioners : undefined;
-                const offer = await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existing, encryptedProvisioners,
-                    query?.brokerRentalOffer === '1' ? true : undefined, funding === 'direct' && query?.sizePolicyRefusals === '1',
+                return await readCloudComputerOfferInTx(tx, request.userId, new Date(), funding, existing, encryptedProvisioners,
+                    reportBroker, funding === 'direct' && query?.sizePolicyRefusals === '1',
                     funding === 'direct' && query?.teamFundingRefusals === '1',
-                    Boolean(encryptedProvisioners && query?.brokerRentalOffer === '1' && query?.brokerPresetLaunches === '1'));
-                return encryptedProvisioners
-                    ? { ...offer, encryptedStartReady: offer.sizes.length > 0 || offer.sources.some(source => source.directTeamProviderSizes?.length) }
-                    : offer;
+                    Boolean(encryptedProvisioners && reportBroker && query?.brokerPresetLaunches === '1'), provisioners);
             });
         });
 }

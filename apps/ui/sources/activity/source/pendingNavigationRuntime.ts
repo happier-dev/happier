@@ -7,16 +7,12 @@ import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
 export type PendingNavigationUnavailableReason = NonNullable<Extract<PendingNavigationResult, { status: 'unavailable' }>['reason']>;
-export type AnsweredPendingRequests = Readonly<{ address: SessionAddress; occurrences: readonly PendingRequestOccurrence[] }>;
 export type PendingNavigationInvocation = Readonly<{
     excluding?: SessionAddress | null;
-    /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
-    excludingItem?: InboxItemFocus | null;
-    excludingAnsweredRequests?: AnsweredPendingRequests;
-    /** Opens the chosen Needs you row in the detail pane it was answered in, keeping the list beside it. */
+    /** Opens the chosen Needs you row in the detail pane that asks for it, keeping the list beside it. */
     openItem?: (focus: InboxItemFocus) => void;
-    /** The move an answer makes by itself: nobody asked for Next, so finding none now is not worth a warning. */
-    afterAnswer?: boolean;
+    /** The move a Settle makes by itself: nobody asked for Next, so finding none now is not worth a warning. */
+    afterSettle?: boolean;
     expectedServerId?: string | null;
     signal?: AbortSignal;
 }>;
@@ -69,11 +65,10 @@ export function landOnOffscreenWaitingPlan(address: SessionAddress): boolean {
     setPendingNavigationLanding(address, plan.occurrence.requestId, 'pending', 'prompt', plan.source, plan.occurrence);
     return true;
 }
-let answered: (AnsweredPendingRequests & Readonly<{ occurrence?: PendingRequestOccurrence; token: number }>) | null = null;
+let answered: Readonly<{ address: SessionAddress; occurrences: readonly PendingRequestOccurrence[]; occurrence?: PendingRequestOccurrence; token: number }> | null = null;
 let nextToken = 1;
 let inboxEmptyFocusRequest = 0;
-type NeedsYouPaneSubject = Readonly<{ kind: InboxItemFocus['kind']; serverId: string; id: string }>;
-let needsYouPane: Readonly<{ subject: NeedsYouPaneSubject; open: (focus: InboxItemFocus) => void }> | null = null;
+let needsYouPane: Readonly<{ address: SessionAddress; open: (focus: InboxItemFocus) => void }> | null = null;
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -130,49 +125,26 @@ export function markPendingNavigationTranscriptReady(expected: PendingNavigation
     emit();
 }
 
-/** Inbox → Needs you, the one surface whose answers move on to its next item. */
-export type PendingAnswerSurface = 'needs_you';
-
 /**
- * The item open in the presented Needs you detail pane, and how that pane opens another row. Its answers,
- * Settle and approval decisions move on like the list's, to the next row in the same pane.
+ * The Session open in the presented Needs you detail pane, and how that pane opens another row: its Settle
+ * moves on to the next row in the same pane.
  */
 export function useNeedsYouPane(focus: InboxItemFocus | null, openItem: (focus: InboxItemFocus) => void): void {
     const openRef = React.useRef(openItem);
     openRef.current = openItem;
-    const kind = focus?.kind;
-    const serverId = focus?.serverId;
-    const id = focus?.id;
+    const session = focus?.kind === 'session' ? focus : null;
+    const serverId = session?.serverId;
+    const sessionId = session?.id;
     React.useEffect(() => {
-        if (kind === undefined || serverId === undefined || id === undefined) return;
-        const pane = { subject: { kind, serverId, id }, open: (next: InboxItemFocus) => openRef.current(next) };
+        if (serverId === undefined || sessionId === undefined) return;
+        const pane = { address: { serverId, sessionId }, open: (next: InboxItemFocus) => openRef.current(next) };
         needsYouPane = pane;
         return () => { if (needsYouPane === pane) needsYouPane = null; };
-    }, [kind, serverId, id]);
+    }, [serverId, sessionId]);
 }
 
-const sessionSubject = (address: SessionAddress): NeedsYouPaneSubject => ({ kind: 'session', serverId: address.serverId, id: address.sessionId });
-
-/**
- * The one advance rule, for Session requests and action approvals alike: Inbox → Needs you moves on to
- * its next item after an answer, Settle or decision there, from its list to the next item's page and from
- * its detail pane to the next row in that pane. Anywhere else the person stays where they were and the
- * Next capsule is offered above the composer.
- */
-function moveOnFrom(subject: NeedsYouPaneSubject, surface: PendingAnswerSurface | undefined,
-    exclusion: Pick<PendingNavigationInvocation, 'excluding' | 'excludingItem' | 'excludingAnsweredRequests'>): void {
-    const pane = needsYouPane !== null && needsYouPane.subject.kind === subject.kind && needsYouPane.subject.id === subject.id
-        && needsYouPane.subject.serverId === subject.serverId ? needsYouPane : null;
-    if (pane === null && surface !== 'needs_you') return;
-    void invokeNextPendingRequest({ ...exclusion, afterAnswer: true, ...(pane ? { openItem: pane.open } : {}) });
-}
-
-/**
- * An accepted answer. One answer of a set that sends together holds its move (`moveOn: false`); the set moves on
- * once, with `moveOnFromSessionAnswer`, when its whole Send has settled.
- */
-export function markSessionPendingAnswer(address: SessionAddress, requestId: string, surface?: PendingAnswerSurface,
-    options?: PendingRequestOccurrenceFacts & Readonly<{ moveOn?: boolean }>): void {
+/** An accepted answer. It opens nothing: the person stays where they gave it, and its Session offers Next above the composer. */
+export function markSessionPendingAnswer(address: SessionAddress, requestId: string, options?: PendingRequestOccurrenceFacts): void {
     const occurrence = { ...address, requestId,
         ...(options?.accountId != null ? { accountId: options.accountId } : {}),
         ...(options?.turnId !== undefined ? { turnId: options.turnId } : {}),
@@ -185,7 +157,6 @@ export function markSessionPendingAnswer(address: SessionAddress, requestId: str
     const occurrences = (previous?.occurrences ?? []).filter(entry => pendingRequestOccurrenceKey(entry) !== key);
     answered = { address, occurrence, occurrences: [...occurrences, occurrence], token: nextToken++ };
     emit();
-    if (options?.moveOn !== false) moveOnFromSessionAnswer(address, surface);
 }
 
 /** The last accepted answer on this device can precede its Session projection. */
@@ -201,22 +172,13 @@ export function hasRequestBesidesSessionAnswers(address: SessionAddress, request
         { ...address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) })));
 }
 
-export function moveOnFromSessionAnswer(address: SessionAddress, surface?: PendingAnswerSurface): void {
-    if (!answered?.occurrence || !areSessionAddressesEqual(address, answered.address)) return;
-    moveOnFrom(sessionSubject(address), surface, { excluding: null,
-        excludingAnsweredRequests: { address, occurrences: answered.occurrences } });
-}
-
+/** Set aside. In the Needs you detail pane that opens the next row there; anywhere else the person stays. */
 export function markSessionAttentionSettled(address: SessionAddress): void {
     if (landing && areSessionAddressesEqual(address, landing.address)) landing = null;
     answered = { address, occurrences: [], token: nextToken++ };
     emit();
-    moveOnFrom(sessionSubject(address), undefined, { excluding: address });
-}
-
-/** The decision owner accepted an answer to this Inbox item (an action approval), before its projection catches up. */
-export function markInboxItemDecided(focus: InboxItemFocus): void {
-    moveOnFrom(focus, undefined, { excluding: null, excludingItem: focus });
+    if (needsYouPane === null || !areSessionAddressesEqual(needsYouPane.address, address)) return;
+    void invokeNextPendingRequest({ excluding: address, afterSettle: true, openItem: needsYouPane.open });
 }
 
 export function clearPendingNavigationState(serverId?: string): void {

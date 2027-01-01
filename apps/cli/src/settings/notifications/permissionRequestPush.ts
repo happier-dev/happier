@@ -61,6 +61,7 @@ export async function sendAgentRequestPushNotificationAsync(params: Readonly<{
   settings: AccountSettings | null;
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   toolInput?: unknown;
+  questionV1?: import('@happier-dev/protocol/sessions/permissions/questionV1').SessionQuestionContextV1;
   toolDetails?: string | null;
   liveActivityRequest?: LiveActivityRequestFacts;
   followEvent?: FollowEventV1;
@@ -92,6 +93,7 @@ export async function sendAgentRequestPushNotificationAsync(params: Readonly<{
         turnId: params.turnId,
         toolName: params.toolName,
         toolInput: params.toolInput,
+        ...(params.questionV1 ? { questionV1: params.questionV1 } : {}),
         toolDetails: details,
         ...(params.liveActivityRequest ? { liveActivityRequest: params.liveActivityRequest } : {}),
       },

@@ -6,11 +6,12 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
-import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, type NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readWorkflowMetricNotice } from '@/daemon/workflows/workflowActionAdmission';
+import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { readWorkflowPrivateNotice, reportWorkflowPrivateNoticeWritten } from '@/daemon/workflows/workflowActionAdmission';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -240,18 +241,20 @@ function createCliNotificationActionDepsForHost(
       const credentials = params.credentials;
       if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       context.signal?.throwIfAborted();
-      if (input.open?.kind === 'session') {
+      const notice = options?.channelsOnly ? undefined : readWorkflowPrivateNotice(context);
+      const open = notice?.kind === 'list' ? undefined : input.open;
+      if (open?.kind === 'session') {
         const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
-        const session = await fetchSessionById({ reason: 'session-action', token: params.credentials.token, sessionId: input.open.sessionId,
+        const session = await fetchSessionById({ reason: 'session-action', token: params.credentials.token, sessionId: open.sessionId,
           ...(params.savedSecretOperationContext?.serverHttpBaseUrl || params.serverHttpBaseUrl
             ? { serverUrl: params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl } : {}),
           ...(context.signal ? { signal: context.signal } : {}), accessProjectionVersion: 1 });
-        if (session?.id !== input.open.sessionId || !session.effectiveAccess?.capabilities.readTranscript) {
+        if (session?.id !== open.sessionId || !session.effectiveAccess?.capabilities.readTranscript) {
           return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
         }
-      } else if (input.open?.kind === 'workflow_run') {
+      } else if (open?.kind === 'workflow_run') {
         if (!workflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: input.open.runId, includeUsage: false }, context });
+        const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: open.runId, includeUsage: false }, context });
         if (isActionExecuteFailure(visible)) return visible;
       }
       context.signal?.throwIfAborted();
@@ -259,9 +262,19 @@ function createCliNotificationActionDepsForHost(
       const suppressed: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
-      const notice = options?.channelsOnly ? undefined : readWorkflowMetricNotice(context);
-      const sendsToInbox = !options?.channelsOnly && (notice !== undefined || channels === undefined);
-      const outboundChannels = notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
+      const selectsInbox = !options?.channelsOnly && input.channelDestinations === undefined
+        && input.channels?.includes(BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID) === true;
+      const sendsToInbox = !options?.channelsOnly && (selectsInbox || notice !== undefined || channels === undefined);
+      const outboundChannels = selectsInbox
+        ? input.channels?.filter(channel => channel !== BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID)
+        : notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
+      const metricNotice = notice?.kind === 'list' ? undefined : notice;
+      const metricCurve = metricNotice?.curve;
+      const automation = context.actionCaller?.kind === 'workflowRun' ? context.actionCaller.automation : undefined;
+      const check = metricCurve && automation?.cause.kind === 'trigger'
+        ? AutomationTriggerReferenceV1Schema.parse({ automationId: automation.automationId, triggerId: automation.cause.triggerId })
+        : undefined;
+      const crossing = metricCurve?.points[metricCurve.pointIndex]?.periodEnd;
       const send = async () => {
         const { PushNotificationClient } = await import("@/api/pushNotifications");
         const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
@@ -285,7 +298,8 @@ function createCliNotificationActionDepsForHost(
             ...(input.title !== undefined ? { title: input.title } : {}),
             ...(input.html !== undefined ? { html: input.html } : {}),
             ...(attachments === undefined ? {} : { attachments }),
-            ...(input.open ? { open: input.open } : {}),
+            ...(open ? { open } : {}),
+            ...(check ? { numberCheck: check, crossing } : {}),
             ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
         }, notice ? 'continue' : 'abort');
       };
@@ -297,11 +311,10 @@ function createCliNotificationActionDepsForHost(
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-        const metricCurve = notice?.curve;
-        return runWithServerHttpBaseUrl(home, () => store.writeNotice({
+        const receipt = await runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
-          source: { kind: 'host', topic: 'notify_me', actionRequestId: context.actionRequestId ?? randomUUID(),
-            ...(input.open ? { open: input.open } : {}) },
+          source: { kind: 'host', topic: 'notify_me', actionRequestId: metricNotice?.occurrenceRequestId ?? context.actionRequestId ?? randomUUID(),
+            ...(open ? { open } : {}), ...(check ? { check } : {}) },
           title: input.title || 'Workflow update',
           ...(input.allowTaskWork ? { recoveryChoices: [{
             actionId: INTERNAL_TASK_EDIT_ACTION_ID_V1, label: 'Allow new work', input: { ...input.allowTaskWork, fields: { hold: null } },
@@ -309,20 +322,38 @@ function createCliNotificationActionDepsForHost(
           type: notice?.kind === 'crossing' ? 'blocked' : 'update',
           body: input.message,
           ...(metricCurve === undefined ? {} : { metricCurve }),
+          ...(notice?.kind === 'list' ? { listItems: notice.items } : {}),
           resolved: false,
           signal: context.signal,
         }));
+        if (receipt.notifyPresentation) reportWorkflowPrivateNoticeWritten(context, receipt.notifyPresentation);
+        return receipt;
       };
-      const [sent, inbox] = await Promise.allSettled([send(), sendsToInbox ? writeInbox() : undefined]);
+      const [sent, inbox] = await Promise.allSettled([
+        selectsInbox && outboundChannels?.length === 0 ? undefined : send(),
+        sendsToInbox ? writeInbox() : undefined,
+      ]);
       if (!sendsToInbox && sent.status === 'rejected') return notificationFailure(sent.reason);
-      const counts = sent.status === 'fulfilled' ? sent.value : {
+      const outboundCounts = sent.status === 'fulfilled' && sent.value ? sent.value : {
         attemptedChannels: reached.length + notReached.length, deliveredChannels: reached.length,
       };
+      const inboxFailure = inbox.status === 'rejected' ? projectActionFailureCauseV1(inbox.reason, 'notify_me.inbox') : undefined;
+      const counts = selectsInbox ? {
+        attemptedChannels: outboundCounts.attemptedChannels + 1,
+        deliveredChannels: outboundCounts.deliveredChannels + Number(inbox.status === 'fulfilled'),
+      } : outboundCounts;
+      if (selectsInbox) {
+        if (inboxFailure) {
+          notReached.push({ channelId: BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, reason: inboxFailure.errorCode ?? 'notification_delivery_unavailable' });
+        } else {
+          reached.push({ channelId: BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID });
+        }
+      }
       const unavailable = counts.deliveredChannels === 0 && (sendsToInbox
         ? inbox.status === 'rejected'
         : counts.attemptedChannels > 0 || notReached.length > 0
           || (channels?.length && suppressed.some(channel => channel.reason === 'destination_required')));
-      if (counts.deliveredChannels === 0) notReached.push(...suppressed);
+      if (outboundCounts.deliveredChannels === 0) notReached.push(...suppressed);
       const reachedChoices = channels && reached.filter(({ channelId }) => channels.includes(channelId));
       const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}),
         ...(reachedChoices?.length ? { reached: reachedChoices } : {}) };
@@ -331,7 +362,7 @@ function createCliNotificationActionDepsForHost(
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
           details: { ...delivery,
-            ...(inbox.status === 'rejected' ? { inboxFailure: projectActionFailureCauseV1(inbox.reason, 'notify_me.inbox') } : {}),
+            ...(inboxFailure ? { inboxFailure } : {}),
             ...(sent.status === 'rejected' ? { channelFailure: projectActionFailureCauseV1(sent.reason, 'notify_me.channels') } : {}) } };
       }
       return delivery;

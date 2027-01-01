@@ -1,12 +1,17 @@
 import type { ConversationBindingV1, SessionPullRequestFixProgressV1, SessionPullRequestFixSubjectV1,
     SessionPullRequestWatchPolicyV1 } from '@happier-dev/channels-protocol/v1';
-import { SESSION_PULL_REQUEST_WATCH_SETTINGS,
-    SessionPullRequestFixAttemptLimitV1JsonSchema, resolveSessionPullRequestFixAllowanceV1 } from '@happier-dev/channels-protocol/v1';
+import { CHANNELS_PLUGIN_ID, SESSION_PULL_REQUEST_WATCH_SETTINGS,
+    resolveSessionPullRequestFixAllowanceV1 } from '@happier-dev/channels-protocol/v1';
 import type { SessionPullRequestUpdateV1 } from '@happier-dev/channels-protocol/v1';
-import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
+import { buildPluginSettingsFieldQualifiedId, type PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
 
 export { SESSION_PULL_REQUEST_WATCH_SETTINGS } from '@happier-dev/channels-protocol/v1';
-const { $schema: _dialect, ...fixAttemptLimitSchema } = SessionPullRequestFixAttemptLimitV1JsonSchema;
+
+export const SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID = 'pull-request-watch';
+export const SESSION_PULL_REQUEST_WATCH_ARCHIVE_SETTING = buildPluginSettingsFieldQualifiedId({
+    pluginId: CHANNELS_PLUGIN_ID, scope: 'account', contributionId: SESSION_PULL_REQUEST_WATCH_SETTINGS_CONTRIBUTION_ID,
+    fieldId: SESSION_PULL_REQUEST_WATCH_SETTINGS.archiveAfterMerge,
+});
 
 export const SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION: Omit<PluginSettingsContribution, 'id'> = {
     title: { key: 'plugins.channels.prWatch.settings.title', fallback: 'Pull requests' },
@@ -30,17 +35,11 @@ export const SESSION_PULL_REQUEST_WATCH_SETTINGS_DECLARATION: Omit<PluginSetting
                 { value: 'autoFix', title: { key: 'plugins.channels.prWatch.mode.autoFix', fallback: 'Auto-fix' },
                     description: { key: 'plugins.channels.prWatch.mode.autoFixDescription', fallback: 'The agent fixes, pushes the PR’s branch and replies. Design questions come to you first.' } },
             ] } },
-        { id: SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit,
-            title: { key: 'plugins.channels.prWatch.settings.fixAttempts', fallback: 'Fix attempts' },
-            description: { key: 'plugins.channels.prWatch.settings.fixAttemptsDescription',
-                fallback: 'After this many fixing rounds on one pull request, the agent stops fixing it and asks you. Leave it empty to never stop.' },
-            schema: fixAttemptLimitSchema,
-            presentation: { control: 'number' }, default: 3 },
         { id: SESSION_PULL_REQUEST_WATCH_SETTINGS.archiveAfterMerge,
-            title: { key: 'plugins.channels.prWatch.settings.archiveAfterMerge', fallback: 'Also archive the session' },
+            title: { key: 'plugins.channels.prWatch.settings.archiveAfterMerge', fallback: 'Archive the session when its PR merges' },
             description: { key: 'plugins.channels.prWatch.settings.archiveAfterMergeDescription',
                 fallback: 'Only when it’s idle and nothing is waiting on you. Archiving can be undone.' },
-            schema: { type: 'boolean' }, default: false },
+            schema: { type: 'boolean' }, default: false, levels: { scope: 'job', places: ['home'] } },
     ],
 };
 
@@ -50,6 +49,10 @@ export const SESSION_PULL_REQUEST_OFF_POLICY: SessionPullRequestWatchPolicyV1 = 
 export function readSessionPullRequestWatchPolicy(binding: ConversationBindingV1): SessionPullRequestWatchPolicyV1 {
     return binding.target.kind === 'session' ? binding.target.pullRequestWatch?.policy ?? SESSION_PULL_REQUEST_OFF_POLICY : SESSION_PULL_REQUEST_OFF_POLICY;
 }
+export function isSessionPullRequestFixMode(mode: SessionPullRequestWatchPolicyV1['mode']): boolean {
+    return mode === 'address' || mode === 'autoFix';
+}
+
 export function isSessionPullRequestFixSequenceExhausted(progress: SessionPullRequestFixProgressV1 | undefined, limit: number | null): boolean {
     const allowance = resolveSessionPullRequestFixAllowanceV1(limit, progress);
     return allowance !== null && (progress?.roundsStarted ?? 0) >= allowance;
@@ -127,6 +130,6 @@ export function advanceSessionPullRequestFixProgress(previous: SessionPullReques
 export function continueSessionPullRequestFixProgress(previous: SessionPullRequestFixProgressV1, input: Readonly<{
     fixAttemptLimit: number | null;
 }>): SessionPullRequestFixProgressV1 {
-    if (input.fixAttemptLimit === null || !isSessionPullRequestFixSequenceExhausted(previous, input.fixAttemptLimit)) return previous;
+    if (input.fixAttemptLimit === null || input.fixAttemptLimit === 0 || !isSessionPullRequestFixSequenceExhausted(previous, input.fixAttemptLimit)) return previous;
     return { ...previous, continuationRounds: previous.roundsStarted };
 }

@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -202,7 +203,7 @@ export type ExternalSessionOperationActionErrorV1 = z.infer<
 >;
 
 export const ExternalSessionOperationActionResponseV1Schema =
-  lazyZodSchema(() => z.discriminatedUnion('ok', [
+  createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
     z.strictObject({
       ok: z.literal(true),
       progress: ExternalSessionOperationProgressV1Schema,
@@ -211,7 +212,7 @@ export const ExternalSessionOperationActionResponseV1Schema =
       ok: z.literal(false),
       error: ExternalSessionOperationActionErrorV1Schema,
     }),
-  ]));
+  ])));
 export type ExternalSessionOperationActionResponseV1 = z.infer<
   typeof ExternalSessionOperationActionResponseV1Schema
 >;
@@ -230,10 +231,10 @@ export const ExternalSessionNativeImportResponseV1Schema = lazyZodSchema(() => z
 ]));
 export type ExternalSessionNativeImportResponseV1 = z.infer<typeof ExternalSessionNativeImportResponseV1Schema>;
 
-export const ExternalSessionMaterializeStartResponseV1Schema = lazyZodSchema(() => z.union([
+export const ExternalSessionMaterializeStartResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   ExternalSessionOperationActionResponseV1Schema,
   ExternalSessionNativeImportSuccessV1Schema,
-]));
+])));
 export type ExternalSessionMaterializeStartResponseV1 = z.infer<typeof ExternalSessionMaterializeStartResponseV1Schema>;
 
 /**

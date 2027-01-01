@@ -6,7 +6,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -15,6 +16,8 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
+import { keepReportFiles } from './keepReportFiles';
 import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
 import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -28,12 +31,21 @@ vi.mock('axios', async importOriginal => {
 it.each([
   { mode: 'plain', custody: 'owner' },
   { mode: 'e2ee', custody: 'owner' },
+  { mode: 'plain', custody: 'owner', repair: 'unnamed owner, isolation off', unnamed: true },
+  { mode: 'plain', custody: 'owner', repair: 'unnamed owner, isolation on', unnamed: true, separateUser: true },
+  { mode: 'plain', custody: 'owner', repair: 'unnamed other person', unnamed: true, fromAnotherPerson: true, notKept: 'permission_denied' },
+  { mode: 'plain', custody: 'owner', repair: 'owner-approved colleague', approvedColleague: true, separateUser: true },
   { mode: 'plain', custody: 'attribution', notKept: 'permission_denied' },
   { mode: 'e2ee', custody: 'attribution', notKept: 'permission_denied' },
   { mode: 'plain', custody: 'signed', notKept: 'requester_account_context_unavailable' },
   { mode: 'plain', custody: 'retained' },
+  { mode: 'plain', custody: 'background Run in the owner’s Session' },
+  { mode: 'plain', custody: 'background Run in the owner’s Session', samePerson: true },
   { mode: 'e2ee', custody: 'retained' },
   { mode: 'plain', custody: 'workflow' },
+  { mode: 'plain', custody: 'retained', separateUser: true, notKept: 'filesystem_identity_custody_unavailable' },
+  { mode: 'plain', custody: 'background Run in the owner’s Session', separateUser: true, notKept: 'filesystem_identity_custody_unavailable' },
+  { mode: 'plain', custody: 'workflow', separateUser: true, notKept: 'filesystem_identity_custody_unavailable' },
   { mode: 'e2ee', custody: 'workflow', notKept: 'requester_account_context_unavailable' },
   { mode: 'plain', custody: 'workflow', remote: true, notKept: 'artifact_return_source_remote' },
   { mode: 'plain', custody: 'workflow', wrongPerson: true, notKept: 'workflow_report_requester_account_mismatch' },
@@ -48,7 +60,7 @@ it.each([
     const installationId = 'report-installation';
     const sessionId = 'c111111111111111111111111';
     const custodian = 'installed-owner';
-    const requester = custody === 'owner' ? custodian : 'other-person';
+    const requester = custody === 'owner' || 'samePerson' in expected ? custodian : 'other-person';
     const serverId = 'home';
     const serverIdentityId = 'srv_report_home';
     const serverHttpBaseUrl = 'https://report-home.test';
@@ -57,7 +69,7 @@ it.each([
       encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(key) },
     });
     const ownerCredentials = credentialsFor(custodian, 17);
-    const requesterCredentials = custody === 'owner' ? ownerCredentials : custody === 'workflow'
+    const requesterCredentials = requester === custodian ? ownerCredentials : custody === 'workflow'
       ? { token: credentialsFor(requester, 29).token, encryption: null }
       : credentialsFor(requester, 29);
     const metadata = { machineId: 'remote' in expected ? 'laptop' : machineId, path: workspace };
@@ -108,6 +120,11 @@ it.each([
       return { status: 200, data: { success: true, id: body.id, headerVersion: 1, bodyVersion: 1 } };
     });
 
+    const admitRequesterArtifactCheckout = vi.fn(async () => 'separateUser' in expected ? ({
+      errorCode: 'filesystem_identity_custody_unavailable' as const,
+      error: 'Requester-bound filesystem IO is unavailable on this Machine',
+      details: { reason: 'requester_identity_unavailable' as const },
+    }) : null);
     if (custody === 'workflow') {
       const admittedDirectory = 'outside' in expected ? join(workspace, 'admitted') : workspace;
       if ('outside' in expected) await mkdir(admittedDirectory);
@@ -115,9 +132,10 @@ it.each([
       const checks = [{ name: 'Opened the report', outcome: 'passed' }] as const;
       const file = { kind: 'workspace_file', sessionId, path: 'result.md', checks } as const;
       const store = createInMemoryWorkflowCoordinatorStore();
-      const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
-        credentials: requesterCredentials, machineId, serverId, serverIdentityId, serverHttpBaseUrl, accountId,
-      }));
+      const publicationParams = {
+        credentials: requesterCredentials, machineId, serverId, serverIdentityId, serverHttpBaseUrl, accountId, admitRequesterArtifactCheckout,
+      };
+      const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication(publicationParams));
       const coordinator = createTestWorkflowCoordinator({
         store,
         resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: admittedDirectory, checkoutRootPath: admittedDirectory } }),
@@ -144,62 +162,97 @@ it.each([
           document: { text: 'Write a report', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
       }));
       expect(outcome).toMatchObject({ state: 'succeeded' });
+      if ('separateUser' in expected) expect(admitRequesterArtifactCheckout).toHaveBeenCalledOnce();
       const result = store.list().find(row => row.blockId === 'report')?.result;
       if ('notKept' in expected) {
         expect(http.post).not.toHaveBeenCalled();
         const reason = expected.notKept === 'artifact_return_source_remote' ? 'It is still on the other computer.'
           : expected.notKept === 'ENOENT' ? 'The file wasn’t there.'
           : expected.notKept === 'workflow_report_requester_account_mismatch' ? 'Somebody else asked for this.'
+          : expected.notKept === 'filesystem_identity_custody_unavailable' ? 'This computer could not read the file as the requester.'
           : 'It is still on that computer.';
         expect(result).toBe(`Returned a report\nresult.md: Not kept. ${reason}`);
       } else {
         expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
         const [artifactId] = created.keys();
         expect(result).toBe(`Returned a report\nresult.md, version 1 (Artifact ${artifactId})`);
-        expect(createdProvenance).toEqual(expect.any(String));
-        expect(decodePlainArtifactStoredContent(String(createdProvenance))).toMatchObject({
-          artifactId, bodyVersion: 1, provenance: { checks: { items: checks } },
-        });
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId: String(artifactId), bodyVersion: 1, provenance: String(createdProvenance) }))
+          .toMatchObject({ checks: { items: checks } });
       }
       return;
     }
 
-    const authorization = custody === 'retained' ? await projectRequesterAccountActionAuthorization({
+    const retained = custody === 'retained' || custody === 'background Run in the owner’s Session';
+    const authorization = retained ? await projectRequesterAccountActionAuthorization({
       authorization: root, serverIdentityId, bootstrap: {
         credentials: requesterCredentials, serverHttpBaseUrl,
         attribution: { serverId, accountId: requester, machineId, installationId },
         isCurrent: async () => true,
       },
     }) : custody === 'signed' ? root : null;
-    if (custody === 'signed' || custody === 'retained') expect(authorization).not.toBeNull();
+    if (custody === 'signed' || retained) expect(authorization).not.toBeNull();
 
     const committed: WorkerDeliverableReferenceV1[] = [];
-    const executor = createActionExecutor(createCliActionDeps({
-      credentials: ownerCredentials, token: ownerCredentials.token, sessionId, mode: 'plain', ctx: null,
-      admittedAccountEncryptionMode: mode, serverId, serverIdentityId, serverHttpBaseUrl,
+    const sessionActionParams = {
+      credentials: ownerCredentials, token: ownerCredentials.token, sessionId, mode: 'plain' as const, ctx: null,
+      admittedAccountEncryptionMode: mode, serverId, serverIdentityId, serverHttpBaseUrl, admitRequesterArtifactCheckout,
       externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
       externalActionMachineInstallationId: installationId,
-      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
       getCurrentSessionMetadata: () => metadata,
-      postSessionUpdate: async report => {
+      postSessionUpdate: async (report: Parameters<NonNullable<Parameters<typeof createCliActionDeps>[0]['postSessionUpdate']>>[0]) => {
+        expect(report.summary).toBe('Returned a report');
         committed.push(...report.deliverables ?? []);
         return { persisted: true, localId: 'report-1' };
       },
-    }));
+    };
     const context = {
       surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: sessionId,
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
-      actionRequestAttributionV1: { requestRef: 'requester-input', requester: { serverId, accountId: requester },
+      actionRequestAttributionV1: { requestRef: 'requester-input',
+        requester: 'unnamed' in expected ? null : { serverId, accountId: 'approvedColleague' in expected ? 'other-person' : requester },
+        ...('fromAnotherPerson' in expected ? { fromAnotherPerson: true as const } : {}),
         persona: { serverId, sessionId }, origin: null },
+      ...('approvedColleague' in expected ? { presentUserApproval: {
+        actionId: SESSION_UPDATE_POST_ACTION_ID_V1, requestId: 'report-request', inputDigest: 'd'.repeat(43), decidingAccountId: custodian,
+      } } : {}),
       ...(authorization ? { externalActionExecutionAuthorization: authorization, externalActionTarget: root.binding.target } : {}),
     } satisfies ActionExecutorContext;
 
     const file = { kind: 'workspace_file', sessionId, path: 'result.md' } as const;
+    if (custody === 'background Run in the owner’s Session') {
+      if (!authorization) throw new Error('Expected the Run requester to have retained authority');
+      const runId = 'returned-run';
+      const report = { summary: 'Returned a report', deliverables: [file] as WorkerDeliverableReferenceV1[] };
+      const publication = createExecutionRunReportArtifacts({ sessionActionParams, runtimeAccountId: custodian })({
+        runId, callId: 'call', sidechainId: 'sidechain', sessionId, depth: 0, intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Return a report', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+        launch: { cwd: workspace, launchOrigin: { kind: 'session', sessionId },
+          actionRequestAttributionV1: context.actionRequestAttributionV1 },
+        executionAuthorization: authorization,
+      });
+      const kept = await keepReportFiles({ report, by: { kind: 'execution_run', id: runId }, ...publication });
+      expect(admitRequesterArtifactCheckout).toHaveBeenCalledTimes('samePerson' in expected ? 0 : 1);
+      if ('notKept' in expected) {
+        expect(kept.report).toEqual({ summary: report.summary, deliverables: [{ ...file, notKept: { code: expected.notKept } }] });
+        expect(http.post).not.toHaveBeenCalled();
+        return;
+      }
+      expect(kept.report).toMatchObject({ summary: report.summary,
+        deliverables: [{ kind: 'artifact', bodyVersion: 1, sourcePath: file.path }] });
+      expect([...created.values()]).toEqual([{ token: requesterCredentials.token, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }]);
+      return;
+    }
+    const executor = createActionExecutor(createCliActionDeps(sessionActionParams));
     const result = await executor.execute(SESSION_UPDATE_POST_ACTION_ID_V1, {
       summary: 'Returned a report', deliverables: [file],
     }, context);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { persisted: true, localId: 'report-1' } });
+    if (custody === 'owner') expect(admitRequesterArtifactCheckout).not.toHaveBeenCalled();
+    if (custody !== 'owner' && 'separateUser' in expected) expect(admitRequesterArtifactCheckout).toHaveBeenCalledOnce();
     if ('notKept' in expected) {
       expect(committed).toEqual([{ ...file, notKept: { code: expected.notKept } }]);
       expect(http.post).not.toHaveBeenCalled();

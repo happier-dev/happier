@@ -11,6 +11,7 @@ import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transi
 import type { AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 import { AccountDirectoryRequestError, AccountDirectoryResponseError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import {
+    classifyOAuthProviderRejection,
     describeAccountDirectoryMutationFailure,
     describeAccountHomeUnlinkFailure,
     describeAccountPostAuthResultReason,
@@ -50,6 +51,11 @@ function failure(overrides: Partial<Extract<AccountPostAuthResult, { kind: 'fail
 }
 
 describe('describeAccountPostAuthResultReason', () => {
+    it.each(['broker_not_configured', 'broker_operation_unavailable', 'broker_operation_outcome_uncertain'])(
+        'reads %s on the way back from the provider as a service that is away', (code) => {
+            expect(classifyOAuthProviderRejection(code)).toEqual({ source: 'oauth_callback', code: 'service_unavailable' });
+        });
+
     const context = { signInToHome: false, homeName: 'Home B' };
 
     it('reads every completed Home outcome with the success copy', () => {

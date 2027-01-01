@@ -293,11 +293,13 @@ export interface PreviewEnvResponse {
     values: Record<string, PreviewEnvValue>;
 }
 
-interface PreviewEnvRequest {
-    keys: string[];
+type PreviewEnvRequest = Readonly<{
     extraEnv?: Record<string, string>;
     sensitiveKeys?: string[];
-}
+}> & (
+    | Readonly<{ keys: string[]; presenceOnlyKeys?: never }>
+    | Readonly<{ keys?: never; presenceOnlyKeys: string[] }>
+);
 
 export type MachinePreviewEnvResult =
     | { supported: true; response: PreviewEnvResponse }
@@ -318,19 +320,22 @@ export type BugReportLogTailResult =
  * - effective env = { ...daemon.process.env, ...expand(extraEnv) }
  * - applies `HAPPIER_ENV_PREVIEW_SECRETS` policy for sensitive variables
  *
- * Only an absent method permits legacy probing. A refused or failed preview
- * leaves support unknown and supplies no environment data.
+ * A presence request sends an empty legacy key list so a daemon that ignores
+ * the new field cannot return values. An empty reply leaves presence unknown.
+ * For value previews, only an absent method permits legacy probing.
  */
 export async function machinePreviewEnv(
     machineId: string,
     params: PreviewEnvRequest,
     options?: { serverId?: string | null; signal?: AbortSignal },
 ): Promise<MachinePreviewEnvResult> {
+    const presenceOnly = params.presenceOnlyKeys !== undefined;
+    const payload = presenceOnly ? { ...params, keys: [] } : params;
     try {
-        const result = await machineRpcWithServerScope<unknown, PreviewEnvRequest>({
+        const result = await machineRpcWithServerScope<unknown, typeof payload>({
             machineId,
             method: RPC_METHODS.PREVIEW_ENV,
-            payload: params,
+            payload,
             serverId: options?.serverId,
             ...(options?.signal ? { signal: options.signal } : {}),
         });
@@ -350,10 +355,13 @@ export async function machinePreviewEnv(
         }
 
         const rawValues = result.values as Record<string, unknown>;
+        if (presenceOnly && Object.keys(rawValues).length === 0) return { supported: false };
+
         const values: Record<string, PreviewEnvValue> = {};
         for (const k in rawValues) {
             if (!Object.hasOwn(rawValues, k)) continue;
             const v = rawValues[k];
+            if (presenceOnly && (!isPlainObject(v) || typeof v.isSet !== 'boolean' || v.value !== null)) continue;
             if (!isPlainObject(v)) {
                 values[k] = {
                     value: null,

@@ -94,6 +94,8 @@ jobs:
         env:
           MINISIGN_SECRET_KEY: ""
           MINISIGN_PASSPHRASE: ""
+          MINISIGN2_SECRET_KEY: ""
+          MINISIGN2_PASSPHRASE: ""
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ fromJSON(inputs.request).embeddedPolicy }}
           RELEASE_CHANNEL: ${{ fromJSON(inputs.request).channel }}
           RELEASE_VERSION: ${{ fromJSON(inputs.request).version }}

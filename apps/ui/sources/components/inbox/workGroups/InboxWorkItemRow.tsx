@@ -24,7 +24,10 @@ import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { DidntWorkMark } from '@/components/work/status/DidntWorkMark';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { InboxWorkRow } from '../InboxWorkRow';
+import { InboxProducerMark } from '../InboxProducerMark';
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -50,7 +53,7 @@ import type { InboxItemFocus } from '../inboxItemFocus';
 import { readInboxEntryQuestions } from '../questions/inboxQuestions';
 import { InboxSessionRowMenu } from './InboxSessionRowMenu';
 import { buildInboxSessionContextLine, buildInboxSessionReasonLine, readInboxSessionNeed } from './inboxSessionContextLine';
-import { buildInboxWorkflowReasonFacts, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
+import { buildInboxWorkflowReasonFacts, readInboxAutomationRunFailureReason, readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './inboxWorkflowReason';
 import { isWorkflowRunNamedBySource, WorkflowRunSourceName } from '@/components/workflows/presentation/WorkflowRunSourceName';
 import { useOpenResource } from '@/utils/url/openResource';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
@@ -137,7 +140,7 @@ function InboxWorkflowRunRow(props: Readonly<{
 }
 
 function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>,
-    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'onPress'> & Readonly<{ timestamp: number; failed?: boolean; repeat?: InboxFailureRepeat }>) {
+    'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'wrapNoticeCopy' | 'onPress'> & Readonly<{ timestamp: number; failed?: boolean; repeat?: InboxFailureRepeat }>) {
     const { timestamp, failed, repeat, ...row } = props;
     if (repeat?.waiting) return <InboxWorkRow {...row} facts={[repeat.waiting.since, repeat.waiting.detail]} wrapNoticeCopy mark={<Icon name="timer" size={16} />} />;
     if (repeat?.running) return <InboxWorkRow {...row} facts={[t('sessionCompanion.overview.runningNow')]} mark={<ActivitySpinner size="small" />} />;
@@ -164,6 +167,7 @@ function InboxAutomationRunRow(props: Readonly<{
 }>) {
     const run = props.item.row.automation!;
     const state = formatAutomationRunStateLabel(run);
+    const reason = readInboxAutomationRunFailureReason(run);
     const presentation = props.presentation;
     const title = presentation?.source.displayName;
     const open = () => {
@@ -175,7 +179,7 @@ function InboxAutomationRunRow(props: Readonly<{
         props.navigate(createWorkflowRunRoute({ kind: 'occurrence', automationId: run.automationId, runId: run.id }, props.serverId));
     };
     return <InboxRunUpdateRow testID={`inbox.automation_run.${run.id}`} selected={props.focused === true} showDivider={props.showDivider}
-        title={title ?? state} facts={[title ? state : null, presentation?.context]}
+        title={title ?? state} facts={reason ? [reason] : [title ? state : null, presentation?.context]} wrapNoticeCopy={reason ? true : undefined}
         failed={props.failed && run.state === 'failed'} repeat={props.repeat}
         timestamp={run.finishedAt ?? run.startedAt ?? run.createdAt} onPress={open} />;
 }
@@ -378,6 +382,25 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                 showHome={props.spansHomes} inlineActionLabel={(!page || wide) && props.focused !== true ? t('inbox.work.rows.review') : undefined}
                 decideBelow={page && !wide && props.focused !== true}
                 onPress={open} />;
+        }
+        case 'task_return': {
+            const focus = { kind: 'task_return', id: item.key, serverId: item.serverId } as const;
+            const [first, ...others] = item.returns;
+            const at = item.reviewAt ?? first.at;
+            const asks = item.returns.filter(row => row.needsReview);
+            // One Task opens itself (lab story 13); several about the same issue open the choice between them.
+            const href = others.length === 0 ? buildPluginAppPageRoutePath(buildTriageEntryPageV1(first.task))
+                : resolveInboxItemPageRoute(focus, { view: item.reviewAt === undefined ? 'updates' : 'needs_you' });
+            return <InboxWorkRow testID={`inbox.${item.key}`} title={t('taskReturned.ready', { title: first.title })}
+                selected={props.focused === true} showDivider={props.showDivider} narrow={!statusColumn}
+                facts={[
+                    others.length === 0 ? null : t('taskReturned.several', { count: item.returns.length }),
+                    asks.length === 0 ? null : t(asks.every(row => row.merges) ? 'taskReturned.merge' : 'taskReturned.accept'),
+                    others.every(row => row.job === first.job) ? first.job : null,
+                ]}
+                time={at === undefined ? undefined : <InboxRelativeTime timestamp={at} />}
+                mark={<InboxProducerMark session={{ serverId: item.serverId, sessionId: first.worker }} />}
+                onPress={() => openItem(others.length === 0 ? null : focus, href)} href={href} />;
         }
         case 'stalled': {
             const session = item.session;

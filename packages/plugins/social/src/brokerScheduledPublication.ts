@@ -5,7 +5,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { BrokerScheduledPublicationInput } from './brokerSchedule.js';
-import { closed, text } from './postRecords.js';
+import { closed, publicationTimeFields, text, timestamp } from './postRecords.js';
 import { isHostedSocialProvider } from './providerRegistry.js';
 import { openNativeProvider, publishThread, validateParts, type PublishOutcome } from './providers.js';
 import { refusal, type Media, type Post, type Transport } from './providers/contract.js';
@@ -20,7 +20,7 @@ export function readHostedSocialMediaDeliveryProvider(provider: string) {
         default: return undefined;
     }
 }
-type Receipt = (PublishOutcome & { publishedAt: number })
+type Receipt = (PublishOutcome & { publishedAt?: number })
     | { status: 'failed'; code: string };
 type PriorEffect = 'published' | 'partial' | 'outcome_unknown';
 type TargetReceipt = { entryDigest: string; reviewedPartsDigest: string } & (
@@ -33,6 +33,7 @@ const retainedTarget = defineProtocolObject({
     reviewedPartsDigest: text,
     outcome: defineProtocolObject({
         status: text,
+        publishedAt: timestamp.optional(),
         posts: defineProtocolArray(defineProtocolObject({
             id: text, url: text, cid: text.optional(),
         }, closed)).optional(),
@@ -41,7 +42,7 @@ const retainedTarget = defineProtocolObject({
 
 export const isDefinitelyUnsentSocialPublication = (code: string) => code === 'rate_limited' || code === 'verified_unsent';
 
-export async function publishBrokerScheduledGroup({ credentials, input, http, signal, publishProgress, operationId, previous, manualResults, media }: Readonly<{
+export async function publishBrokerScheduledGroup({ credentials, input, http, signal, publishProgress, operationId, previous, manualResults, matchRetainedEntryPins, media }: Readonly<{
     credentials: readonly { entryDigest: string; ref: QualifiedConnectedAccountRef | { savedSecret: string }; grant: string }[];
     input: BrokerScheduledPublicationInput;
     http: Transport['http'];
@@ -50,6 +51,7 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
     operationId: string;
     previous?: unknown;
     manualResults?: readonly unknown[];
+    matchRetainedEntryPins?(priorPins: readonly string[]): Promise<ReadonlyMap<string, string>>;
     media?: readonly BrokerSocialMediaSource[];
 }>): Promise<GroupReceipt> {
     const byDigest = new Map(credentials.map(credential => [credential.entryDigest, credential]));
@@ -64,7 +66,8 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             }
         }
     }
-    const earlyEffects = new Map<string, { reviewedPartsDigest: string; status: PriorEffect }>();
+    const earlyReceipts: { entryDigest: string; reviewedPartsDigest: string; status: PriorEffect }[] = [];
+    const unmatchedPins = new Set<string>();
     for (const result of manualResults ?? []) {
         const receipts = asObject(result).targets;
         if (!Array.isArray(receipts)) continue;
@@ -73,9 +76,15 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             if (!parsed.success) continue;
             const { entryDigest, reviewedPartsDigest, outcome: { status } } = parsed.data;
             if (status === 'published' || status === 'partial' || status === 'outcome_unknown') {
-                earlyEffects.set(entryDigest, { reviewedPartsDigest, status });
+                earlyReceipts.push({ entryDigest, reviewedPartsDigest, status });
+                if (!byDigest.has(entryDigest)) unmatchedPins.add(entryDigest);
             }
         }
+    }
+    const matches = unmatchedPins.size ? await matchRetainedEntryPins?.([...unmatchedPins]) : undefined;
+    const earlyEffects = new Map<string, { reviewedPartsDigest: string; status: PriorEffect }>();
+    for (const { entryDigest, reviewedPartsDigest, status } of earlyReceipts) {
+        earlyEffects.set(matches?.get(entryDigest) ?? entryDigest, { reviewedPartsDigest, status });
     }
     let mediaIndex = 0;
     const targets = input.targets.map(target => {
@@ -106,34 +115,36 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             throw refusal('cloud_effect_outcome_unknown');
         }
         const early = earlyEffects.get(target.entryDigest);
-        return { ...target, parts, adapter, reviewedPartsDigest, posts,
+        return { ...target, parts, adapter, reviewedPartsDigest, posts, priorOutcome: prior?.outcome,
             retained: early?.reviewedPartsDigest === reviewedPartsDigest ? early.status : undefined };
     });
     if (mediaIndex !== (media?.length ?? 0)) throw refusal('media_changed');
     const receipts: TargetReceipt[] = [];
-    for (const { entryDigest, adapter, parts, reviewedPartsDigest, posts: retainedPosts, retained } of targets) {
+    for (const { entryDigest, adapter, parts, reviewedPartsDigest, posts: retainedPosts, priorOutcome, retained } of targets) {
         signal.throwIfAborted();
         if (retained) {
             receipts.push({ entryDigest, reviewedPartsDigest, retained });
             continue;
         }
-        const publishedAt = Date.now();
+        const observedAt = Date.now();
         const saveProgress = async (posts: readonly Post[], container?: Extract<PublishOutcome, { status: 'outcome_unknown' }>['container']) => {
             const outcome: Receipt = posts.length === parts.length
-                ? { status: 'published', posts: [...posts], publishedAt }
+                ? { status: 'published', posts: [...posts] }
                 : { status: 'outcome_unknown', posts: [...posts], failedIndex: posts.length, profileUrl: adapter.info.profileUrl,
-                    publishedAt, ...(container ? { container } : {}) };
-            await publishProgress({ operationId, targets: [...receipts, { entryDigest, reviewedPartsDigest, outcome }] }, entryDigest);
+                    ...(container ? { container } : {}) };
+            const receipt = { ...outcome, ...publicationTimeFields(outcome, priorOutcome, observedAt) };
+            await publishProgress({ operationId, targets: [...receipts, { entryDigest, reviewedPartsDigest, outcome: receipt }] }, entryDigest);
         };
         await saveProgress(retainedPosts);
         let outcome: Receipt;
         try {
-            outcome = { ...await publishThread(async () => adapter, parts.slice(retainedPosts.length), retainedPosts, {
+            const publication = await publishThread(async () => adapter, parts.slice(retainedPosts.length), retainedPosts, {
                 key: `${operationId}:${entryDigest}`,
                 signal,
                 checkpoint: (container, posts) => saveProgress(posts, container),
                 onPost: posts => saveProgress(posts),
-            }), publishedAt };
+            });
+            outcome = { ...publication, ...publicationTimeFields(publication, priorOutcome, observedAt) };
         } catch (error) {
             signal.throwIfAborted();
             if (!isPluginError(error)) throw error;

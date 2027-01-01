@@ -1,4 +1,9 @@
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { BrowserStreamedTargetV1Schema } from '@happier-dev/protocol/browser/target/v1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainHeaderV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -8,12 +13,16 @@ import type { SessionMessageComposerSubmission } from '@/sync/ops/actions/sessio
 import { prepareDeploymentAnotherRound } from '@/components/projects/deployments/versions/useDeploymentAnotherRound';
 import { usePageEditorScreenOf } from './pageEditorScreen';
 import { submitPageEditorFirstMessage } from './usePageEditorSay';
-import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
+import { BrowserDiagnosticsEvalRequestV1Schema, BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { preparePageEditorPage } from '@/sync/domains/browser/pageEdits/publication';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { preparePageEditorPage, preparePageEditorPages, preparePageEditorServing } from '@/sync/domains/browser/pageEdits/publication';
+import { createPageEditorRecordTransport, type AdmittedPageEditorVersionActions } from '@/sync/domains/browser/pageEdits/recordTransport';
+import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import type { DeploymentReadTransportV1 } from '@happier-dev/deployments';
 import { useLayoutEffect, type PropsWithChildren } from 'react';
 import { act } from 'react-test-renderer';
@@ -32,6 +41,8 @@ import { readCountedPagePart, usePageEditorHost, type PageEditorHostInput } from
 const transport = vi.hoisted(() => ({
     listEnvironments: vi.fn<DeploymentReadTransportV1['listEnvironments']>(),
     readEnvironment: vi.fn<DeploymentReadTransportV1['readEnvironment']>(),
+    readReceipt: vi.fn<DeploymentReadTransportV1['readReceipt']>(),
+    listDomains: vi.fn<NonNullable<DeploymentReadTransportV1['listDomains']>>(),
     execute: vi.fn(),
 }));
 
@@ -54,10 +65,11 @@ const view = {
     adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web',
     target: { kind: 'externalUrl', targetId: 'preview-target', url: request.address }, currentUrl: request.address, pendingUrl: null,
 } as const;
-const lifetime: ServerAccountScopeLifetime = {
+const newLifetime = (): ServerAccountScopeLifetime => ({
     scope: { serverId: 'home', accountId: 'requester' }, isCurrent: () => true,
     onRetire: () => ({ dispose() {} }),
-};
+});
+const lifetime = newLifetime();
 const target = { kind: 'id', id: 'buy', matchCount: 1 } as const;
 const part: PageEditorPart = {
     kind: 'button', tag: 'button', partName: 'Buy', target,
@@ -65,8 +77,16 @@ const part: PageEditorPart = {
     matchCount: 1, parents: [], previous: null, next: null, pageColors: [], linkAddress: null, imageAddress: null, sameParts: 0,
 };
 
-async function show(request: OpenPageEditorRequest) {
-    return openPageEditor(request, { lifetime, open: async (_target, { onOpened }) => {
+const startPage = { projectSourceId: request.projectSourceId, environmentId: request.environmentId, address: 'https://site.test/' };
+const signupAddress = 'https://site.test/signup';
+const signupView = { ...view, currentUrl: signupAddress, navigationGeneration: 2 };
+const signupText = { kind: 'put', entry: {
+    id: 'signup-text', hidden: false, device: 'both', partKind: 'button', partName: 'Buy',
+    payload: { kind: 'text', target, text: 'Sign up' },
+} } as const;
+
+async function show(request: OpenPageEditorRequest, owner = lifetime) {
+    return openPageEditor(request, { lifetime: owner, open: async (_target, { onOpened }) => {
         onOpened(view);
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
             events: [], outcome: 'workspaceTab' } };
@@ -108,6 +128,7 @@ it('opens the requested event draft in its exact view and leaves the editor on e
 
         browser = { ...view, currentUrl: 'https://site.test/cart', navigationGeneration: 2 };
         await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(request.address);
         expect(hook.getCurrent().active?.editor.selectedPart).toBeNull();
         expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'purchase-rule' }]);
 
@@ -121,8 +142,174 @@ it('opens the requested event draft in its exact view and leaves the editor on e
     } finally { await hook.unmount(); }
 });
 
+it('publishes the counted press on the page reached from the site start page', async () => {
+    const homeUrl = 'https://home.test';
+    const event = { name: 'Signup' };
+    const save = vi.fn<AdmittedPageEditorVersionActions['save']>(async ({ environmentId, key }) => ({
+        ok: true, result: { environmentId, key, revision: 1 },
+    }));
+    const record: PageEditorHostInput['record'] = (_reader, entry) => ({
+        key: entry.key, pageAddress: entry.address,
+        owner: createPageEditorRecordTransport({ environmentId: entry.environmentId, key: entry.key }, {
+            read: async () => ({ ok: true, result: null }),
+            prepareDraft: async (_environmentId, draft) => ({ ok: true, result: { draft } }),
+            openDraft: async () => { throw new Error('No previous draft'); },
+            save,
+            turnOff: async () => { throw new Error('No previous publication'); },
+        }, async (input, current) => {
+            const pages = preparePageEditorPages({ ...input, homeUrl });
+            if (!pages) throw new Error('Expected the publication pages');
+            return { ok: true, result: preparePageEditorServing({ ...input, pages, current, domainId: 'site-domain' }) };
+        }),
+    });
+    const diagnostics = { picker: { pick: async () => ({ kind: 'picked' as const, part }) } };
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: startPage.address };
+    await show({ ...startPage, event });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record, diagnostics }));
+    try {
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'count', request: { address: startPage.address, event } });
+        browser = signupView;
+        await hook.rerender();
+        await act(async () => {
+            const host = hook.getCurrent();
+            const picked = await host.onPagePress?.({ x: 3, y: 4 });
+            if (picked?.kind !== 'picked') throw new Error('Expected to pick the signup button');
+            const active = host.active!;
+            active.editor.change({ kind: 'put', entry: { ...signupText.entry, payload: {
+                kind: 'event', rule: { kind: 'press', name: 'signup', targets: [picked.part.target] },
+            } } });
+            expect(await active.publishEvent(event.name)).toEqual({ kind: 'ok' });
+        });
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'count', request: { event } });
+        const publication = save.mock.calls[0]?.[0];
+        expect(publication?.draft?.pageEditor?.pageAddress).toBe(signupAddress);
+        expect(publication?.draft?.pageEvents).toMatchObject([{ name: 'signup', address: signupAddress }]);
+        const page = publication?.pageFiles?.[0];
+        if (!page) throw new Error('Expected a page file');
+        const { address, files } = prepareDeploymentPageFiles({ homeUrl, environmentId: startPage.environmentId, draft: page.draft });
+        expect(publication?.serving?.versions).toContainEqual({ id: page.versionId, value: { kind: 'page', address } });
+        const file = files.find(file => file.address === address)!;
+        expect(JSON.parse(new TextDecoder().decode(decodeBase64(file.bytesBase64)))).toMatchObject({
+            paths: ['/signup'], events: [{ kind: 'press', name: 'signup', targets: [target] }],
+        });
+    } finally { await hook.unmount(); }
+});
+
+it('saves the first change against the settled page and keeps the editor delivery', async () => {
+    const save = vi.fn<NonNullable<Parameters<typeof createPageEditorRecord>[1]['save']>>()
+        .mockResolvedValue({ ok: true, result: { revision: 1 } });
+    const record: PageEditorHostInput['record'] = (_reader, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, { save }),
+    });
+    const setLiveRequestRules = vi.fn(async () => ({ ok: true as const, changed: true }));
+    const reload = vi.fn(async () => null);
+    const open = vi.fn<Parameters<typeof openPageEditor>[1]['open']>(async (_target, { onOpened }) => {
+        onOpened({ ...view, setLiveRequestRules, reload });
+        return { ok: true as const, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+            events: [], outcome: 'workspaceTab' } };
+    });
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: startPage.address };
+    const committedAddresses: (string | undefined)[] = [];
+    await openPageEditor({ ...startPage, goalEvent: 'signup' }, { lifetime, open });
+    const hook = await renderHook(() => {
+        const host = usePageEditorHost({ lifetime, view: browser, record });
+        useLayoutEffect(() => {
+            if (browser?.currentUrl === signupAddress) committedAddresses.push(host.active?.request.address);
+        });
+        return host;
+    });
+    try {
+        const first = hook.getCurrent();
+        browser = { ...view, currentUrl: 'https://site.test/redirect', pendingUrl: signupAddress, navigationGeneration: 2 };
+        await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(startPage.address);
+        browser = signupView;
+        await hook.rerender();
+        await act(async () => {
+            const { active } = hook.getCurrent();
+            active!.editor.change(signupText);
+            expect(await active!.editor.save()).toEqual({ kind: 'ok', value: { revision: 1 } });
+        });
+        expect(save.mock.calls[0]?.[0].draft).toMatchObject({ pageAddress: signupAddress, versions: [
+            { id: first.active?.editor.activeVersionId, entries: [signupText.entry] },
+        ] });
+        expect([...new Set(committedAddresses)]).toEqual([signupAddress]);
+        expect(hook.getCurrent().active).toMatchObject({ mode: 'change', request: { key: first.active?.request.key, goalEvent: 'signup' } });
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(setLiveRequestRules).not.toHaveBeenCalled();
+        expect(reload).not.toHaveBeenCalled();
+    } finally { await hook.unmount(); }
+    expect(setLiveRequestRules).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a changed draft on its page and finds the followed draft again from its opening address', async () => {
+    const page = { ...startPage, projectSourceId: 'waiting-signup' };
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: page.address };
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }));
+    try {
+        await act(async () => { await show(page); });
+        await act(async () => { hook.getCurrent().active!.editor.change(signupText); });
+        browser = signupView;
+        await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(page.address);
+        await act(async () => {
+            hook.getCurrent().active!.editor.change({ kind: 'undoLast' });
+            hook.getCurrent().active!.close();
+        });
+
+        browser = { ...view, currentUrl: page.address };
+        await hook.rerender();
+        await act(async () => { await show(page); });
+        const key = hook.getCurrent().active!.request.key;
+        browser = signupView;
+        await hook.rerender();
+        await act(async () => {
+            hook.getCurrent().active!.editor.change(signupText);
+            hook.getCurrent().active!.close();
+        });
+
+        browser = { ...view, currentUrl: page.address };
+        await hook.rerender();
+        await act(async () => { await show(page); });
+        expect(hook.getCurrent().active).toMatchObject({
+            request: { key, address: signupAddress }, editor: { draft: { entries: [signupText.entry] } },
+        });
+        await act(async () => {
+            hook.getCurrent().active!.editor.change({ kind: 'undoLast' });
+            hook.getCurrent().active!.close();
+        });
+    } finally { await hook.unmount(); }
+});
+
+it.each([
+    { kind: 'saved', options: {} },
+    { kind: 'reopened', options: { key: 'reopened-draft' } },
+    { kind: 'from', options: { from: { key: 'template', versionId: 'a' } } },
+    { kind: 'look', options: { look: { versionId: 'a', us: true, names: [], share: 0 } } },
+] satisfies ReadonlyArray<{ kind: string; options: Partial<OpenPageEditorRequest> }>)('keeps an empty $kind draft on the original page', async ({ kind, options }) => {
+    const record: PageEditorHostInput['record'] = (_reader, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async () => ({ ok: true, result: kind === 'from' ? { revision: 1, publication: null, draft: {
+                name: null, where: 'thisPage', pageAddress: startPage.address, versions: [{ id: 'a', entries: [] }],
+            } } : null }),
+            save: async () => ({ ok: true, result: { revision: 1 } }),
+        }),
+    });
+    let browser: PageEditorHostInput['view'] = { ...view, currentUrl: startPage.address };
+    await show({ ...startPage, ...options });
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser, record }));
+    try {
+        const active = hook.getCurrent().active!;
+        expect(active.editor.draft.entries).toEqual([]);
+        if (kind === 'saved') await act(async () => { expect((await active.editor.save()).kind).toBe('ok'); });
+        browser = signupView;
+        await hook.rerender();
+        expect(hook.getCurrent().active?.request.address).toBe(startPage.address);
+    } finally { await hook.unmount(); }
+});
+
 it('keeps the opened change while its new view has no address yet, and leaves it on a page of another kind', async () => {
-    const target = { kind: 'browserStream', sourceId: 'shop-stream' } as const;
+    const target = BrowserStreamedTargetV1Schema.parse({ kind: 'streamedBrowser', targetId: 'shop-target', streamId: 'shop-stream' });
     let browser: PageEditorHostInput['view'] = { ...view, target, currentUrl: null };
     await show({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId });
     const hook = await renderHook(() => usePageEditorHost({ lifetime, view: browser }));
@@ -150,16 +337,20 @@ it('gives the unpublished changes back when the person returns to the page, and 
                 return { ok: true, result: { revision: 4, publication: { audience: 'onlyUs', revision: 4 } } }; },
         }),
     });
-    const rules: unknown[] = [];
+    let browserOpens = 0;
+    const rules: Array<{ opened: number; rules: unknown }> = [];
     // Each visit of the page has its own reader of the Account.
     const visit = () => { const reader = { ...lifetime, accountLifetime: lifetime };
         return renderHook(() => usePageEditorHost({ lifetime: reader, view, record: binding })); };
     const open = (address: OpenPageEditorRequest) => act(async () => { await openPageEditor(address, { lifetime, open: async (_target, { onOpened }) => {
-        onOpened({ ...view, setLiveRequestRules: async next => { rules.push(next); return { ok: true, changed: true }; }, reload: async () => null });
+        const opened = ++browserOpens;
+        onOpened({ ...view, setLiveRequestRules: async next => { rules.push({ opened, rules: next }); return { ok: true, changed: true }; }, reload: async () => null });
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [], outcome: 'workspaceTab' } };
     } }); });
     let hook = await visit();
+    const findLast = Object.getOwnPropertyDescriptor(Array.prototype, 'findLast');
     try {
+        Reflect.deleteProperty(Array.prototype, 'findLast');
         await open(page);
         await act(async () => { hook.getCurrent().active?.editor.change(put); });
         // Pressed again while the page is still open: it comes forward, and what it shows is not taken away.
@@ -167,7 +358,15 @@ it('gives the unpublished changes back when the person returns to the page, and 
         expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
         expect(rules).toEqual([]);
 
+        // Try again after the daemon lost its view. Even when the logical view is
+        // the same, subsequent delivery must use the binding from the new launch.
+        await act(async () => { expect(await hook.getCurrent().reopenPage()).toEqual({ kind: 'ok' }); });
+        expect(browserOpens).toBe(3);
+        expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
+        expect(reopened).toBe(1);
+
         await hook.unmount();
+        expect(rules.at(-1)).toMatchObject({ opened: 3 });
         hook = await visit();
         await open(page);
         expect(hook.getCurrent().active?.editor).toMatchObject({ draft: { entries: [{ id: 'headline' }] }, publishState: { changedSince: true }, canUndo: true });
@@ -178,12 +377,85 @@ it('gives the unpublished changes back when the person returns to the page, and 
         await open(page);
         expect(reopened).toBe(2);
         await act(async () => { hook.getCurrent().active?.editor.change(put); });
-        // Closing the editor puts the change away.
+        await act(async () => { hook.getCurrent().active?.close(); });
+        expect(hook.getCurrent().active).toBeNull();
+        await open(page);
+        expect(hook.getCurrent().active?.editor.draft.entries).toMatchObject([{ id: 'headline' }]);
+        await act(async () => { hook.getCurrent().active?.editor.change({ kind: 'undoLast' }); });
+        expect(hook.getCurrent().active?.editor.publishState).toMatchObject({ changedSince: false });
         await act(async () => { hook.getCurrent().active?.close(); });
         await open(page);
+        expect(reopened).toBe(3);
         expect(hook.getCurrent().active?.editor.draft.entries).toEqual([]);
         await act(async () => { hook.getCurrent().active?.close(); });
-    } finally { await hook.unmount(); }
+
+        const { key: _key, ...newChange } = page;
+        await open(newChange);
+        const firstKey = hook.getCurrent().active?.request.key;
+        expect(firstKey).toBeTruthy();
+        await act(async () => { hook.getCurrent().active?.editor.change(put); });
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await open(newChange);
+        expect(hook.getCurrent().active).toMatchObject({ request: { key: firstKey }, editor: { draft: { entries: [{ id: 'headline' }] } } });
+        await act(async () => { hook.getCurrent().active?.editor.change({ kind: 'undoLast' }); });
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await open(newChange);
+        expect(hook.getCurrent().active?.request.key).not.toBe(firstKey);
+        expect(hook.getCurrent().active?.editor.draft.entries).toEqual([]);
+        await act(async () => { hook.getCurrent().active?.close(); });
+    } finally {
+        if (findLast) Object.defineProperty(Array.prototype, 'findLast', findLast);
+        await hook.unmount();
+    }
+});
+
+it('looks for a counted part on the machine checkout when a newer checkout is a managed guest', async () => {
+    const before = storage.getState();
+    const page = { ...request, projectSourceId: 'mixed-checkouts', event: {} };
+    const source = { sourceId: page.projectSourceId, revision: 1 };
+    const serverId = lifetime.scope.serverId;
+    const machine = WorkspaceRefV1WriteSchema.parse({
+        id: 'machine-ref', serverId, source, machineId: 'checkout-computer', rootPath: '/store', createdAtMs: 1, lastOpenedAtMs: 1,
+    });
+    const managed = ManagedWorkspaceRefV2WriteSchema.parse({
+        v: 2, kind: 'managed', id: 'guest-ref', serverId, source, managedId: 'guest', rootPath: '/guest-store',
+        controller: { machineId: 'guest-controller', installationId: 'guest-installation' }, createdAtMs: 2, lastOpenedAtMs: 2,
+    });
+    storage.setState({ profileScope: lifetime.scope });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [machine, managed] });
+    transport.execute.mockResolvedValue({ ok: false, errorCode: 'not_available' });
+    const diagnostics: PageEditorHostInput['diagnostics'] = { preview: { loaderSource: '/* preview */',
+        execute: async (_id, raw) => {
+            if (typeof raw !== 'object' || raw === null || !('browserSessionId' in raw)) {
+                return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+            }
+            const { browserSessionId: _browserSessionId, ...body } = raw;
+            const input = BrowserDiagnosticsEvalRequestV1Schema.safeParse(body);
+            if (!input.success) return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+            const { evalRequestId, viewId, navigationGeneration, expression } = input.data;
+            const reply = expression.includes('"kind":"list"')
+                ? { kind: 'parts', parts: [{ kind: 'button', name: 'Buy', under: null }] }
+                : { kind: 'applied' };
+            return { ok: true, result: BrowserDiagnosticsEvalResultV1Schema.parse({
+                v: 1, evalRequestId, viewId, navigationGeneration, status: 'completed', tier: 'cdp', audited: true,
+                result: { type: 'string', value: JSON.stringify(reply) },
+            }) };
+        },
+    } };
+    const hook = await renderHook(() => usePageEditorHost({ lifetime, view, diagnostics }));
+    try {
+        await act(async () => { await show(page); });
+        const findPart = hook.getCurrent().active?.findPart;
+        if (!findPart) throw new Error('Expected the page-part lookup');
+        await act(async () => { await findPart('When somebody presses Buy', new AbortController().signal); });
+        expect(transport.execute).toHaveBeenCalledWith(getActionSpec('agents.models.list').id, {
+            purpose: 'llm_task_runner', task: 'page_part', machineId: machine.machineId,
+        }, expect.objectContaining({ expectedAccountId: lifetime.scope.accountId }));
+    } finally {
+        await hook.unmount();
+        storage.setState(before, true);
+        transport.execute.mockReset();
+    }
 });
 
 it.each([false, true])('writes on the second press and keeps the author private (legacy Promise: %s)', async (legacyPromise) => {
@@ -412,6 +684,80 @@ it('answers when the target or Account cannot open an editor', async () => {
     } finally { await hook.unmount(); }
 });
 
+it('distinguishes an unchecked page address from a Home permission refusal', async () => {
+    const home = await upsertServerProfile({ serverUrl: 'https://publish-preview.test' });
+    const owner = { ...lifetime, scope: { ...lifetime.scope, serverId: home.id } };
+    const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'public-domain', environmentId: request.environmentId,
+        targetLinkId: 'target', revision: 1, state: 'pending', createdByAccountId: 'requester', createdAtMs: 1, updatedAtMs: 1,
+        contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1 });
+    const configured = { domain, title: 'Site', content: { hostname: 'site.test', target: { service: 'web', containerPort: 3000 } } };
+    const denied = { ok: false as const, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', requestId: 'home-denied' };
+    transport.execute.mockResolvedValue(denied);
+    const hook = await renderHook(() => usePageEditorHost({ lifetime: owner, view }));
+    try {
+        await act(async () => {
+            await openPageEditor({ address: request.address, projectSourceId: request.projectSourceId, environmentId: request.environmentId },
+                { lifetime: owner, open: async (_target, { onOpened }) => {
+                    onOpened(view);
+                    return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
+                        events: [], outcome: 'workspaceTab' } };
+                } });
+        });
+        expect(hook.getCurrent().active?.mode).toBe('change');
+        const publish = () => hook.getCurrent().active?.editor.publish({
+            audience: 'onlyUs', name: 'Site', compareWithToday: false, share: null,
+        });
+        await act(async () => {
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [], nextCursor: null } });
+            expect(await publish()).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
+
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [configured], nextCursor: null } });
+            expect(await publish()).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
+            expect(transport.execute).not.toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+
+            const deployment = createDeploymentReceiptHeaderV1({ environmentId: request.environmentId });
+            const consumer = { pluginId: 'happier.deploy.vercel', localId: 'deploy' };
+            const detail = createDeploymentEnvironmentDetailV1({
+                environment: createDeploymentEnvironmentHeaderV1({ id: request.environmentId, projectSourceId: request.projectSourceId }),
+                targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({
+                    environmentId: request.environmentId, source: { kind: 'plugin', contribution: consumer },
+                    targetKind: 'vercel', machines: [], members: [], activeDeploymentId: deployment.id,
+                }) }],
+            });
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [], nextCursor: null } });
+            transport.readEnvironment.mockResolvedValueOnce({ ok: true, value: detail });
+            transport.readReceipt.mockResolvedValueOnce({ ok: true, value: {
+                deployment,
+                content: {
+                    sourceIntent: { kind: 'repository', projectSourceId: request.projectSourceId, sourceRevision: 1, sha: 'a'.repeat(40) },
+                    sourceMethod: 'gitIntegration', machines: [], images: [], machineResults: [], steps: [], platform: {
+                        targetLinkRevision: 1,
+                        credentialPrincipal: { kind: 'account', accountId: 'requester', purpose: { consumer, purpose: 'action-account' },
+                            target: { kind: 'account', account: { service: { ...consumer, localId: 'account' }, accountId: 'provider' } } },
+                        providerIdentity: { providerAccountId: 'provider', providerResourceId: 'project', providerEnvironment: 'production' },
+                        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                        observation: { v: 1, state: 'succeeded', observedAtMs: 2000, builtInUrls: ['https://site.test'] },
+                    },
+                },
+            } });
+            expect(await publish()).toEqual({ kind: 'refused', failure: denied });
+            expect(transport.execute).toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+            transport.execute.mockClear();
+
+            transport.listDomains.mockResolvedValueOnce({ ok: true, value: { items: [
+                { ...configured, domain: { ...domain, state: 'active' } },
+            ], nextCursor: null } });
+            expect(await publish()).toEqual({ kind: 'refused', failure: denied });
+            expect(transport.execute).toHaveBeenCalledWith(PROJECT_SOURCE_READ_ACTION_ID_V1, expect.anything(), expect.anything());
+        });
+    } finally {
+        await act(async () => { hook.getCurrent().active?.close(); });
+        await hook.unmount();
+        transport.listDomains.mockReset();
+        transport.execute.mockReset();
+    }
+});
+
 it('offers only covering running variants and keeps both places on one published event', async () => {
     const home = await upsertServerProfile({ serverUrl: 'https://count-preview.test' });
     const owner = { ...lifetime, scope: { ...lifetime.scope, serverId: home.id } };
@@ -520,7 +866,8 @@ const roundFacts = { key: roundVersion.key, environment: { ...roundAddress, serv
 const roundEntry = { id: 'new-heading', hidden: false, by: { kind: 'person' }, device: 'both',
     partKind: 'button', partName: 'Buy', payload: { kind: 'text', target, text: 'Checkout in B' } } as const;
 
-async function liveRound(style: boolean) {
+/** An editor goes on with the Session it has, so each round gets an Account lifetime of its own. */
+async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = newLifetime()) {
     const before = storage.getState();
     primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready',
         features: FeaturesResponseSchema.parse({ features: { attachments: { uploads: { enabled: true } } } }) } });
@@ -539,12 +886,25 @@ async function liveRound(style: boolean) {
     });
     let textOnPage = 'Original checkout';
     const captures: string[] = [];
+    let recordsRead = 0;
+    let revision = 3;
+    let savedDraft: PageEditorRecordDraft = {
+        name: 'Checkout', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b',
+            entries: [style ? { ...roundEntry, payload: { kind: 'css', text: 'button { color: red }' } } : roundEntry] }],
+    };
     const record: PageEditorHostInput['record'] = (_lifetime, entry) => ({
         key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
-            reopen: async ({ key }) => ({ ok: true, result: key === roundVersion.key ? { revision: 3, publication: null, draft: {
-                name: 'Checkout', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b',
-                    entries: [style ? { ...roundEntry, payload: { kind: 'css', text: 'button { color: red }' } } : roundEntry] }],
-            } } : null }),
+            reopen: async ({ key }) => {
+                recordsRead++;
+                return { ok: true, result: key === roundVersion.key ? { revision, publication: null, draft: savedDraft } : null };
+            },
+            save: async ({ key, expectedRevision, draft }) => {
+                if (key !== roundVersion.key || expectedRevision !== revision) {
+                    return { ok: false, error: 'deployment_conflict', errorCode: 'deployment_conflict' };
+                }
+                savedDraft = draft;
+                return { ok: true, result: { revision: ++revision } };
+            },
         }),
     });
     const diagnostics: PageEditorHostInput['diagnostics'] = { preview: {
@@ -573,13 +933,12 @@ async function liveRound(style: boolean) {
         return { active, screen: usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, undefined, active?.preparedWish ?? '') };
     });
     const active = () => hook.getCurrent().active!;
-    try {
+    const open = async () => {
         const round = prepareDeploymentAnotherRound({ lifetime, address: roundAddress, version: roundVersion, versionId: 'b' },
-            { execute: transport.execute, openPageEditor: (pending: OpenPageEditorRequest) => show(pending) });
-        expect(round.kind).toBe('livePage');
+            { execute: transport.execute, openPageEditor: (pending: OpenPageEditorRequest) => show(pending, lifetime) });
         if (round.kind !== 'livePage') throw new Error('Expected the live page editor');
         await act(async () => { await expect(round.open()).resolves.toEqual({ kind: 'ok' }); });
-        await vi.waitFor(() => expect(active()?.editor.activeVersionId).toBe('b'));
+        await vi.waitFor(() => expect(active()).toBeTruthy());
         const authoring = active().sessionAuthoring!;
         expect(authoring).toBeTruthy();
         await act(async () => authoring.onChange({ lifetime, draftIdentity: authoring.draftIdentity, agent: null,
@@ -588,11 +947,15 @@ async function liveRound(style: boolean) {
                 options.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'checkout-session' });
             }, input),
         }));
-        return { hook, active, firstInputs, messages, captures,
+    };
+    try {
+        await open();
+        expect(active().editor.activeVersionId).toBe('b');
+        return { hook, active, firstInputs, messages, captures, open, recordsRead: () => recordsRead,
             send: async (words: string) => { await act(async () => { await active().editor.say(words); }); },
-            async dispose() { await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot(lifetime.scope.serverId); transport.execute.mockReset(); } };
+            async dispose() { await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot({ serverId: lifetime.scope.serverId }); transport.execute.mockReset(); } };
     } catch (error) {
-        await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot(lifetime.scope.serverId); transport.execute.mockReset();
+        await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot({ serverId: lifetime.scope.serverId }); transport.execute.mockReset();
         throw error;
     }
 }
@@ -609,6 +972,44 @@ it('prepares B and sends its staged picture with the comparison facts in the fir
         expect(round.messages).toMatchObject([{ input: { sessionId: 'checkout-session', message: 'Draw a quieter checkout',
             structuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } } }]);
         expect(new TextDecoder().decode(round.messages[0]?.picture)).toBe('Checkout in B');
+    } finally { await round.dispose(); }
+});
+
+it.each(['b', 'a'] as const)('restores unsaved edits on version %s when opening another round again', async chosen => {
+    const reader = newLifetime();
+    const round = await liveRound(false, { ...reader, scope: { ...reader.scope, accountId: `waiting-on-${chosen}` } });
+    try {
+        await act(async () => {
+            const { editor } = round.active();
+            editor.selectVersion(chosen);
+        });
+        const headline = { ...roundEntry, payload: { ...roundEntry.payload, text: 'A new checkout' } };
+        const size = { ...roundEntry, id: 'heading-size', payload: { kind: 'style' as const, target, property: 'font-size', value: '28px' } };
+        await act(async () => {
+            const { editor } = round.active();
+            editor.change({ kind: 'put', entry: headline });
+            editor.change({ kind: 'put', entry: size });
+        });
+        await act(async () => round.active().close());
+        expect(round.hook.getCurrent().active).toBeNull();
+
+        await round.open();
+        expect.soft(round.recordsRead()).toBe(1);
+        expect.soft(round.active().editor.activeVersionId).toBe(chosen);
+        expect(round.active().editor.draft.entries).toMatchObject([headline, size]);
+        await round.send('Keep my edits');
+        if (chosen === 'b') {
+            expect(round.messages).toMatchObject([{ input: { message: 'Keep my edits',
+                structuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } } }]);
+            expect(new TextDecoder().decode(round.messages[0]?.picture)).toBe('A new checkout');
+        } else {
+            expect(round.firstInputs).toMatchObject([{ inputTextOverride: 'Keep my edits' }]);
+            expect(round.firstInputs[0]).not.toMatchObject({ initialInputStructuredInput: {
+                composerAttachments: expect.arrayContaining([expect.objectContaining({
+                    value: expect.objectContaining({ visitorTest: expect.anything() }),
+                })]),
+            } });
+        }
     } finally { await round.dispose(); }
 });
 

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Pressable } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema,
@@ -14,6 +15,7 @@ import {
     PluginAccountAvailabilityIntentReadResponseV1Schema,
     PluginMachineMaterializationV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
 import { getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import {
     PluginWebhookEndpointIdV1Schema} from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -32,7 +34,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { t } from '@/text';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -52,6 +55,25 @@ const SERVER_URL = 'https://webhook-composer.test';
 const SERVER_IDENTITY_ID = 'srv_account_a';
 const WATCHER_MACHINE_ID = 'watcher-machine';
 const MATERIALIZATION_ID = 'github-materialization-a';
+
+// Expo publishes external URL entries to the real workspace.
+const expoUrl = vi.hoisted(() => ({ current: '/', resetParams: () => {} }));
+function enterExpoUrl(href: string) {
+    expoUrl.current = href;
+    expoUrl.resetParams();
+}
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const boundary = createExpoRouterMock({
+        pathname: () => expoUrl.current.split('?')[0]!,
+        params: () => Object.fromEntries(new URLSearchParams(expoUrl.current.split('?')[1])),
+        segments: () => expoUrl.current.split('?')[0]!.split('/').filter(Boolean),
+        router: { push: href => enterExpoUrl(String(href)) },
+    });
+    expoUrl.resetParams = boundary.resetParams;
+    return boundary.module;
+});
 
 // The dialog painter is a platform boundary; setup, selection and composer remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -239,20 +261,21 @@ function eligibleEventWithSetupSurface(
 }
 
 function setupProjection(event: DaemonContributionRegistryProjectionAutomationEligibleEventV1) {
+    const pluginId = event.event.identity.pluginId;
     return PluginProjectionV2Schema.parse({
         v: 2, generation: 0,
-        installedPackagesById: { [PLUGIN_ID]: {
-            id: PLUGIN_ID, displayName: 'GitHub', version: '1.0.0', enabled: true,
-            source: { kind: 'path', locator: '/sources/github' },
+        installedPackagesById: { [pluginId]: {
+            id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
+            source: { kind: 'path', locator: '/sources/' + pluginId },
             occurrenceId: event.event.occurrenceId, sourceCustody: event.event.sourceCustody,
             executionOrigin: event.observationBinding?.executionOrigin,
         } },
         actionsById: { [event.setupAction.id]: {
-            id: event.setupAction.identity.localId, pluginId: PLUGIN_ID,
+            id: event.setupAction.identity.localId, pluginId,
             occurrenceId: event.setupAction.occurrenceId, title: event.setupAction.title,
             scopes: ['settings'], surfaces: ['plugin'], execution: { target: 'daemon' },
             placementBindings: [], priority: 0, dangerLevel: 'safe', available: true,
-            inputHints: event.setupAction.inputHints,
+            inputHints: event.setupAction.inputHints ?? undefined,
             executionOrigin: event.observationBinding?.executionOrigin,
         } },
     });
@@ -555,6 +578,122 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(harness.requests.slice(beforeTest).filter(request => request.method !== 'GET')).toEqual([]);
     });
 
+    it.each(['before', 'after'] as const)('tests a trigger sample on its addressed Home when switching active Home %s opening', async (switchWhen) => {
+        const { TriggerPluginEventRows } = await import('@/components/workflows/triggers/TriggerPluginEventRows');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const addressed = await resolveServerCredentialAccountScope(serverId);
+        if (addressed.kind !== 'bound') throw new Error('Expected the addressed Home to be signed in');
+        const addressedLifetime = captureServerCredentialAccountScopeLifetime(addressed);
+
+        const activeUrl = 'https://other-trigger-home.test';
+        const activeIdentityId = 'srv_other_trigger_home';
+        const activeAccountId = 'account-other';
+        const activeMachineId = 'other-trigger-machine';
+        const credentials = { token: createAccountTokenForTests(activeAccountId, { currentAccount: true }) };
+        const activeServerId = await harness.addHome({
+            name: 'Other Home', serverUrl: activeUrl, serverIdentityId: activeIdentityId, accountId: activeAccountId, credentials, active: false,
+        });
+        harness.answer(activeServerId, '/v1/machines', {
+            body: [createPlainMachineRowFixture({ id: activeMachineId, accountId: activeAccountId })],
+        });
+        await harness.selectHomes([serverId, activeServerId]);
+        await harness.setActionPolicy(activeServerId, 'workflow.trigger.test', 'ui', 'off');
+        const restoreOtherHome = () => restoreServerAccountForTest({
+            serverUrl: activeUrl, serverIdentityId: activeIdentityId, accountId: activeAccountId, credentials,
+            activation: 'switch', additionalRequestOrigins: [SERVER_URL], configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const response = await harness.request(url, init);
+                return response.status === 404
+                    ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response
+                    : response;
+            },
+        });
+
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const waitForAddressedMachine = () => waitForHomeGovernance(() => {
+            expect(resolveServerScopedMachine(storage.getState(), serverId, WATCHER_MACHINE_ID)?.active).toBe(true);
+        });
+        const original = eligibleEvent();
+        const materializationRef = endpointReadResult().targetMaterialization;
+        const event = {
+            ...original,
+            setupAction: { ...original.setupAction, inputHints: { fields: [] } },
+            observationBinding: {
+                executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: {
+                    machineId: WATCHER_MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody: original.event.sourceCustody,
+                } },
+                materializationRef,
+            },
+        };
+        const activeEvent = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...event,
+            event: { ...event.event, id: `${PLUGIN_ID}/events/other`, title: 'Other Home event',
+                identity: { pluginId: PLUGIN_ID, localId: 'events/other' },
+                sourceCustody: { kind: 'development', registeredRootId: 'other-home-root' } },
+            observationBinding: {
+                materializationRef: { machineId: activeMachineId, pluginId: PLUGIN_ID, materializationId: 'other-trigger-materialization' },
+                executionOrigin: { serverIdentityId: activeIdentityId, sourceRef: {
+                    machineId: activeMachineId, pluginId: PLUGIN_ID,
+                    sourceCustody: { kind: 'development', registeredRootId: 'other-home-root' },
+                } },
+            },
+        });
+        watcherEvents.set(WATCHER_MACHINE_ID, event);
+        watcherEvents.set(activeMachineId, activeEvent);
+        const addressedProjection = publishDaemonMergedProjectionInputs({ projection: setupProjection(event) }).pluginUiProjection;
+        const activeProjection = publishDaemonMergedProjectionInputs({ projection: setupProjection(activeEvent) }).pluginUiProjection;
+        const addressedFacts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection: addressedProjection,
+            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection: addressedProjection,
+                phase: 'current', interactionEnabled: true }] });
+        const activeFacts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection: activeProjection,
+            members: [{ machineId: activeMachineId, serverId: activeServerId, serverIdentityId: activeIdentityId, projection: activeProjection,
+                phase: 'current', interactionEnabled: true }] });
+        expect(activeFacts.sourceCandidates).toHaveLength(1);
+        const otherHomeIsActive = () => captureActiveServerAccountScopeLifetime()?.scope.serverId === activeIdentityId;
+        const dispose = publishCommittedAppShellPluginUiProjection(
+            () => otherHomeIsActive() ? activeProjection : addressedProjection,
+            id => id === PLUGIN_ID ? otherHomeIsActive() ? activeFacts : addressedFacts : null,
+        );
+        const seed: PluginEventAutomationEditSeed = {
+            ...editSeed(event), observation: { kind: 'checkpointedPull', watcherMaterializationRef: materializationRef },
+        };
+        let otherConnection: Awaited<ReturnType<typeof restoreOtherHome>> | undefined;
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT', '1');
+        startConcurrentSessionCacheSync();
+        try {
+            if (switchWhen === 'before') {
+                otherConnection = await restoreOtherHome();
+                await waitForAddressedMachine();
+            }
+            expect(captureActiveServerAccountScopeLifetime()?.scope)
+                .toEqual(switchWhen === 'before' ? { serverId: activeIdentityId, accountId: activeAccountId } : addressedLifetime.scope);
+            const screen = await renderScreen(<TriggerPluginEventRows testID="addressed-trigger"
+                when={{ kind: 'pluginEvent', value: null, eventRef: seed.eventRef }}
+                initialEventEditSeed={seed} machineId={WATCHER_MACHINE_ID} serverId={serverId}
+                accountLifetime={addressedLifetime} onChange={() => {}} editorPresentation="inFlow" />);
+            await screen.pressByTestIdAsync('addressed-trigger-configure-event');
+            const sample = 'automation-plugin-event-test-sample';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(sample)).not.toBeNull());
+            if (switchWhen === 'after') await act(async () => {
+                otherConnection = await restoreOtherHome();
+                await waitForAddressedMachine();
+            });
+            expect(captureActiveServerAccountScopeLifetime()?.scope).toEqual({ serverId: activeIdentityId, accountId: activeAccountId });
+            expect(addressedLifetime.isCurrent()).toBe(true);
+            await screen.pressByTestIdAsync(sample);
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(`${sample}-result`)?.props.children).toBe(t('workflows.triggers.activity.matched'));
+            });
+        } finally {
+            await standardCleanup();
+            stopConcurrentSessionCacheSync();
+            await otherConnection?.dispose();
+            dispose();
+        }
+    });
+
     it('asks once how a trigger runs where strangers can write, and keeps the choice when reopened', async () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } = await import('@happier-dev/protocol/actions/approvalProfiles');
@@ -821,8 +960,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     const trigger = triggers[0]?.trigger;
                     const transport = trigger?.kind === 'pluginEvent' ? trigger.observationTransport : null;
                     if (transport?.kind !== 'durablePush' || transport.webhookEndpointId !== endpoint.webhookEndpointId
+                        || !transport.endpointMaterializationRef
                         || !arePluginMachineMaterializationRefsEqual(transport.endpointMaterializationRef, endpoint.targetMaterialization)) {
-                        refusedTarget = { expected: endpoint.targetMaterialization.machineId, received: transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : null };
+                        refusedTarget = { expected: endpoint.targetMaterialization.machineId, received: transport?.kind === 'durablePush' ? transport.endpointMaterializationRef?.machineId ?? null : null };
                         return { status: 409, body: { error: 'webhook_endpoint_mismatch' } };
                     }
                 }
@@ -946,7 +1086,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         if (scenario === 'retained source') {
             const set = sets[0]!;
             const row = automation.creates[0]!.triggers[0]!;
-            if (row.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in row.trigger) {
+            if (row.trigger.kind !== 'pluginEvent' || !('sourceInstanceId' in row.trigger)) {
                 throw new Error('Expected the saved plain Event trigger');
             }
             for (const method of ['GET', 'PUT']) {
@@ -1208,8 +1348,12 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         } finally { dispose(); }
     });
 
-    it('keeps unsaved labelled Task Event settings when the inspector resizes', async () => {
+    it.each([
+        { name: 'closes the open Task Event panel after the trigger is removed outside it', removeTrigger: true },
+        { name: 'keeps unsaved labelled Task Event settings through resize and after opening Tasks and going Back', removeTrigger: false },
+    ])('$name', async ({ removeTrigger }) => {
         const { LABELLED_TASK_EVENT_SEED_V1 } = await import('@happier-dev/protocol/workflows/builtins/taskWorkExamples');
+        const { buildTriageLabelledTaskQueuePageV1 } = await import('@happier-dev/triage-protocol/v1');
         const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
         const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
         const { PLUGIN_MANIFEST, TRIAGE_PLUGIN } = await import('../../../../../../packages/plugins/triage/src/manifest');
@@ -1242,7 +1386,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const dispose = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
             id => id === pluginId ? facts : null);
         const accountId = 'account-a';
-        const { scope } = captureActiveServerAccountScopeLifetime()!;
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { scope } = lifetime;
+        watcherEvents.set(WATCHER_MACHINE_ID, event);
         const labelFilter = LABELLED_TASK_EVENT_SEED_V1.initialFilter?.all[0];
         if (labelFilter?.op !== 'contains' || typeof labelFilter.value !== 'string') {
             throw new Error('Expected the task event seed to filter for a label');
@@ -1255,7 +1401,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     await kit.invokeAction(setupRef.localId, { v: 1, serverId: scope.serverId }));
             } finally { await kit.dispose(); }
         })();
+        const editedLabel = 'ready-for-review';
         const tasks = [
+            { id: 'ready', title: 'Ready for review', labels: [editedLabel], blockedBy: [] },
             { id: 'blocked', title: 'Blocked task', labels: [label], blockedBy: ['blocker'] },
             { id: 'blocker', title: 'Blocker', labels: [], blockedBy: [] },
         ];
@@ -1271,26 +1419,96 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             filter: LABELLED_TASK_EVENT_SEED_V1.initialFilter ?? null,
         };
         try {
-            const { WorkflowTriggerInspector } = await import('@/components/workflows/triggers/WorkflowTriggerSentenceLines');
-            const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+            const { WorkflowEditorBody } = await import('@/components/workflows/screens/WorkflowEditorBody');
+            const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+            const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
+            const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
+            const { createWorkflowEditorReadable } = await import('@/components/workflows/editor/workflowEditorDraftStore');
+            const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+            const { WORKFLOW_RUN_STORAGE_HTTP_PATH } = await import('@happier-dev/protocol/workflows/workflowRunStorageV1');
+            const { WorkflowRunSummariesRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+            const canvasRunReads = (workflow: string) => harness.requestsFor(WORKFLOW_RUN_STORAGE_HTTP_PATH).filter(({ input }) => {
+                if (typeof input !== 'object' || input === null || !('request' in input)
+                    || !('operation' in input) || input.operation !== 'summaries') return false;
+                const request = WorkflowRunSummariesRequestV1Schema.safeParse(input.request);
+                return request.success && 'sourceArtifactIds' in request.data && request.data.sourceArtifactIds.includes(workflow);
+            });
+            harness.answer(serverId, WORKFLOW_RUN_STORAGE_HTTP_PATH, { body: { summaries: [], remainingSourceArtifactIds: [] } });
+            const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+            const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+            const { useRouter } = await import('@/components/appShell/workspace/destinationRoute');
+            const { hrefForDestinationRef, resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+            const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
             const { Switch } = await import('@/components/ui/forms/Switch');
             const completed = vi.fn();
-            function TaskEventForm() {
-                const model = usePluginEventAutomationComposer({
-                    machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready',
-                    projectionInputs: inputs, initialEditSeed: seed,
-                });
-                return <InlinePluginEventEditor model={model} presentation="inFlow"
-                    onComplete={completed} onCancel={() => {}} />;
-            }
-            const screen = await renderScreen(<WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
-                glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
-                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema ?? null} />);
-            const overlay = 'task-trigger-step-io';
-            const measure = (width: number) => act(async () => {
-                screen.findAll(node => node.props.testID === overlay && typeof node.props.onLayout === 'function')[0]!
-                    .props.onLayout({ nativeEvent: { layout: { width } } });
+            const draftStore = createWorkflowEditorReadable(createWorkflowEditorDraft({ draftId: 'labelled-queue' }));
+            const project = { machineId: WATCHER_MACHINE_ID, directory: '/work' };
+            const triggerSection = (triggerPresent: boolean) => <WorkflowTriggerSection set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT}
+                status="ready" onRetry={() => {}} onChangeDraft={completed} presentation="sentence" testIDPrefix="queue"
+                accountLifetime={lifetime} whereTarget={project} whereSummary={null} inputs={[]}
+                incomplete={{ state: { edits: {}, pending: triggerPresent ? [{ clientId: 'labels',
+                    when: { kind: 'pluginEvent', value: null, eventRef }, eventEditSeed: seed,
+                }] : [] }, onChange: () => {} }} />;
+            const composerScope = { kind: 'machine' as const, serverId, ...project, machineHomeDir: null };
+            const originalWorkflow = '10000000-0000-4000-8000-000000000001';
+            const otherWorkflow = '10000000-0000-4000-8000-000000000002';
+            const workflowHref = '/workflows/new';
+            const tasksHref = buildPluginAppPageRoutePath(buildTriageLabelledTaskQueuePageV1(editedLabel));
+            const catalog = resolveCompactAppDestinations({
+                pages: [], builtins: { externalSessions: false, inbox: false, workflows: true, friends: false },
             });
+            function TasksBack() {
+                const router = useRouter();
+                return <Pressable testID="tasks-back" onPress={() => router.back()} />;
+            }
+            function Workspace({ workflow = originalWorkflow, triggerPresent = true }: { workflow?: string; triggerPresent?: boolean }) {
+                return <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+                    const { state } = navigation;
+                    const activeTab = state.groups[state.focusedGroupId].activeTabId;
+                    return Object.values(state.tabs).map(tab => {
+                        const href = hrefForDestinationRef(catalog, tab.target);
+                        if (href !== workflowHref && href !== tasksHref) return null;
+                        const focused = tab.id === activeTab;
+                        return <DestinationInstanceHost key={tab.id} tabId={tab.id} ref={tab.target}
+                            pathname={href.split('?')[0]!} focused={focused} visible={focused}
+                            navigation={navigation.navigationForTab(tab.id)}>
+                            {href === workflowHref ? <AppPaneProvider><WorkflowEditorBody view="flow" onChangeView={() => {}}
+                                draftStore={draftStore} onChange={draftStore.set} selectedBlockId={null} onSelectBlock={() => {}}
+                                onCustomizeBlock={() => {}} onSave={() => {}} machineName="Watcher" composerScope={composerScope}
+                                accountLifetime={lifetime} currentWorkflowRef={workflow} triggersSentence={triggerSection(triggerPresent)} /></AppPaneProvider>
+                                : focused ? <TasksBack /> : null}
+                        </DestinationInstanceHost>;
+                    });
+                }}</WorkspaceProvider>;
+            }
+            enterExpoUrl(workflowHref);
+            const screen = await renderScreen(<Workspace />);
+            const canvas = 'workflow-editor-flow-canvas-surface';
+            const detail = 'queue-sentence-trigger:new:labels-detail';
+            const overlay = detail + '-step-io';
+            expect(screen.findByTestId(canvas)).not.toBeNull();
+            expect(screen.findByTestId(overlay)).toBeNull();
+            await screen.pressByTestIdAsync(detail);
+            expect(screen.findByTestId(overlay)).not.toBeNull();
+            if (removeTrigger) {
+                await screen.update(<Workspace triggerPresent={false} />);
+                expect(screen.findByTestId(canvas)).not.toBeNull();
+                expect(screen.findHostByTestId('queue-sentence-trigger:new:labels')).toBeNull();
+                expect(screen.findHostByTestId(overlay) === null, 'Panel for the removed trigger').toBe(true);
+                await screen.update(<Workspace />);
+                expect(screen.findByTestId(detail)).not.toBeNull();
+                expect(screen.findByTestId(overlay)).toBeNull();
+                return;
+            }
+            await screen.pressByTestIdAsync('queue-trigger:new:labels-configure-event');
+            const measure = async (width: number) => {
+                const frame = await waitForHomeGovernance(() => {
+                    const frame = screen.findAllByTestId(overlay).find(node => typeof node.props.onLayout === 'function');
+                    expect(frame, 'Workflow trigger inspector frame').toBeDefined();
+                    return frame!;
+                });
+                await act(async () => frame.props.onLayout({ nativeEvent: { layout: { width } } }));
+            };
             await measure(1440);
             expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
             const done = () => screen.findByTestId('automation-plugin-event-done');
@@ -1304,29 +1522,99 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             expect(screen.findByTestId('automation-event-open-matching-tasks')).toBeNull();
             expect(toggle()?.props.value).toBe(false);
             expect(readFilter()).toBe(label);
-            await act(async () => screen.changeTextByTestId(filter, 'ready-for-review'));
+            await act(async () => screen.changeTextByTestId(filter, editedLabel));
             await act(async () => toggle()!.props.onValueChange(true));
-            expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
-                .toEqual({ filter: 'ready-for-review', includeExisting: true, doneDisabled: false });
-
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('automation-event-open-matching-tasks')).not.toBeNull();
+            });
             await measure(390);
             expect(screen.findByTestId(`${overlay}-tabs:settings`)).not.toBeNull();
-            await waitForHomeGovernance(() => expect(done()?.props.disabled).toBe(false));
             expect({ filter: readFilter(), includeExisting: toggle()?.props.value })
-                .toEqual({ filter: 'ready-for-review', includeExisting: true });
-
+                .toEqual({ filter: editedLabel, includeExisting: true });
             await measure(1440);
             expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            await waitForHomeGovernance(() => expect(canvasRunReads(originalWorkflow)).toHaveLength(1));
+            const mountedField = screen.findHostByTestId(filter);
+            expect(mountedField).not.toBeNull();
+            await screen.pressByTestIdAsync('automation-event-open-matching-tasks');
+            // The Canvas's latest-Run read uses the current Workflow ref.
+            await screen.update(<Workspace workflow={otherWorkflow} />);
+            await flushHookEffects();
+            expect(screen.findByTestId(canvas)).toBeNull();
+            expect(canvasRunReads(otherWorkflow)).toHaveLength(0);
+            await screen.pressByTestIdAsync('tasks-back');
+            enterExpoUrl(workflowHref);
+            await screen.update(<Workspace workflow={otherWorkflow} />);
+            expect(screen.findByTestId(canvas)).not.toBeNull();
+            await waitForHomeGovernance(() => expect(canvasRunReads(otherWorkflow)).toHaveLength(1));
+            expect(screen.findHostByTestId(filter) === mountedField).toBe(true);
+            expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
+                .toEqual({ filter: editedLabel, includeExisting: true, doneDisabled: false });
             await screen.pressByTestIdAsync('automation-plugin-event-done');
             await waitForHomeGovernance(() => expect(completed).toHaveBeenCalledWith(
-                expect.objectContaining({
+                expect.objectContaining({ adds: [expect.objectContaining({ trigger: expect.objectContaining({
                     eventRef, sourceInstanceId: source.sourceInstanceId,
                     sourceConfig: expect.objectContaining({ v: 1, serverId: scope.serverId,
                         observingSince: expect.any(Number), includeExisting: true }),
-                    filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: 'ready-for-review' }] },
-                }),
-                expect.anything(),
+                    filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: editedLabel }] },
+                }) })] }),
             ));
+        } finally {
+            enterExpoUrl('/');
+            dispose();
+        }
+    });
+
+    it('shows shared and offline computers in Folder Watch even when only the online owned computer publishes the plugin', async () => {
+        const { sync } = await import('@/sync/sync');
+        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+        const own = createPlainMachineRowFixture({ id: WATCHER_MACHINE_ID, accountId: 'account-a' });
+        const offline = createMachineFixture({ id: 'offline-computer', active: false, activeAt: 0 });
+        const shared = createPlainSharedMachineRowFixture({ id: 'shared-computer', custodianAccountId: 'account-b' });
+        harness.answer(serverId, '/v1/machines', { body: [own,
+            createPlainMachineRowFixture({ id: offline.id, accountId: 'account-a', machine: offline }), shared] });
+        await sync.refreshMachines({ serverId });
+
+        const eventRef = FOLDER_FILE_ARRIVED_EVENT_REF_V1;
+        const { pluginId } = eventRef;
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'machine-services-root' };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: { machineId: own.id, pluginId, sourceCustody } };
+        const { webhookEndpointSetup: _webhook, ...base } = eligibleEvent();
+        const setupActionRef = { pluginId, localId: 'folder-watch/setup' };
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({ ...base,
+            event: { ...base.event, id: `${pluginId}/${eventRef.localId}`, identity: eventRef, sourceCustody,
+                automation: { ...base.event.automation, source: { sourceContractVersion: 1,
+                    supportedObservationTransports: ['checkpointedPull'], setupActionRef, sourceConfigSchema: { type: 'object' } } } },
+            setupAction: { ...base.setupAction, identity: setupActionRef, id: `${pluginId}/${setupActionRef.localId}` },
+            observationBinding: { executionOrigin, materializationRef: { machineId: own.id, pluginId, materializationId: 'folder-observer' } },
+        });
+        const inputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Machine services', version: '1.0.0', enabled: true,
+                source: { kind: 'path', locator: '/sources/machine-services' }, occurrenceId: event.event.occurrenceId, sourceCustody, executionOrigin } },
+        }), automationEligibleEvents: [event] });
+        const projection = inputs.pluginUiProjection;
+        const facts = readPluginUiExecutionOriginCandidates({ pluginId, projection,
+            members: [{ machineId: own.id, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection, phase: 'current', interactionEnabled: true }] });
+        const dispose = publishCommittedAppShellPluginUiProjection(() => projection, id => id === pluginId ? facts : null);
+        function Editor() {
+            const model = usePluginEventAutomationComposer({ machineId: own.id, serverId,
+                projectionPhase: 'ready', projectionInputs: inputs, initialEventRef: eventRef });
+            return <PluginEventAutomationComposerContent model={model} folderSetup />;
+        }
+        try {
+            const screen = await renderScreen(<Editor />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull());
+            await screen.pressByTestIdAsync('automation-event-watcher-picker');
+            const options = screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.startsWith('automation-event-watcher-option-') && node.props.accessibilityState);
+            expect(options.find(node => node.props.testID.includes(own.id))?.props.accessibilityState)
+                .toMatchObject({ selected: false });
+            expect(screen.getTextContent()).toContain(t('automations.form.trigger.watcherNotOwned'));
+            expect(screen.getTextContent()).toContain(t('settingsProviders.detail.machineOffline'));
+            for (const id of [shared.id, offline.id]) {
+                expect(options.find(node => node.props.testID.includes(id))?.props.accessibilityState)
+                    .toMatchObject({ disabled: true });
+            }
         } finally { dispose(); }
     });
 

@@ -167,6 +167,7 @@ export const SecretFillRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'saved_secret_repair_required', 'saved_secret_deleted', 'saved_secret_mode_incompatible',
   'saved_secret_corrupt', 'saved_secret_changed', 'target_changed', 'field_verification_unsupported',
   'observation_unavailable', 'approval_required', 'approval_changed', 'target_unavailable',
+  'installation_key_unbound', 'installation_key_mismatch', 'run_start_recipient_unavailable',
 ]));
 export const SecretFillSettlementV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('filled'), code: z.literal('filled'),

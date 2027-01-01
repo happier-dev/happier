@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ApiClient } from './api';
 import { encodeBase64, encrypt } from './encryption';
@@ -38,7 +38,7 @@ describe('ordinary managed child Machine registration', () => {
     await expect(api.getMachine(machineId)).rejects.toMatchObject({ code: 'machine_unavailable' });
   });
   it.each([true, false])('registers an admitted managed Machine with controller present=%s without inventing a child relation', async (controllerPresent) => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(91));
     const machineId = 'enrolled-child';
     const installationId = 'child-installation';
     const devcontainerObservation = { nativeResourceId: 'native-child', user: 'custom-user', workspaceFolder: '/work/custom',
@@ -72,7 +72,8 @@ describe('ordinary managed child Machine registration', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const api = await ApiClient.create({ token, encryption: null });
     const registered = await api.getOrCreateMachine({ machineId, metadata, managedEnrollment,
-      registrationIdentity: { installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      registrationIdentity: { installationId, installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
+        installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
         installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: 'owner' },
           privateKey: keys.secretKey }) } });
     const expected = controllerPresent ? { relation: { managedMachineId: managedEnrollment.managedId, managedMachineKind: 'devcontainer',

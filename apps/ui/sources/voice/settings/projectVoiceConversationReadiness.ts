@@ -1,3 +1,5 @@
+import { resolveAccountCustomProviderBearerV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
@@ -14,6 +16,36 @@ import { projectVoiceExecutionMachineReadiness } from './executionMachine';
 import { projectLocalConversationProviderReadiness, projectLocalConversationReadinessFacts } from './projectLocalConversationReadinessFacts';
 import { projectVoiceProviderConnectedServicesCredentialFact, projectVoiceProviderPassiveSetupFacts, type readVoiceProviderPassiveRealtimeSetupResult } from './passiveSetup';
 import type { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
+import {
+    parseRealtimeSettingsDescriptor,
+    readRealtimeProviderConfigPath,
+    resolveVisibleRealtimeSettingsDescriptor,
+} from './panels/realtime/descriptor';
+
+export function readVoiceProviderConnectionSelection(
+    entry: VoiceProviderRegistryEntry | null,
+    config: Readonly<Record<string, unknown>> | null,
+) {
+    if (!entry || !config) return null;
+    const descriptor = parseRealtimeSettingsDescriptor(entry.providerId, entry.providerSettings?.presentation);
+    if (!descriptor) return null;
+    const field = resolveVisibleRealtimeSettingsDescriptor(descriptor, config).fields
+        .find(candidate => candidate.kind === 'provider_connection');
+    if (!field?.providerProtocol) return null;
+    const id = readRealtimeProviderConfigPath(config, field.pathSegments);
+    return typeof id === 'string' && id.trim() ? { id, protocol: field.providerProtocol } : null;
+}
+
+export function projectVoiceProviderConnectionSettings(
+    selection: ReturnType<typeof readVoiceProviderConnectionSelection>,
+    catalog: ProviderConnectionsCatalogV1 | null,
+): 'ready' | 'missing_required_setting' | 'unknown' | undefined {
+    if (!selection) return undefined;
+    if (!catalog) return 'unknown';
+    return resolveAccountCustomProviderBearerV1(catalog, selection.id, selection.protocol).kind === 'ready'
+        ? 'ready' : 'missing_required_setting';
+}
+
 
 type DefaultAgentInput = Parameters<typeof projectVoiceDefaultAgentSelection>[0];
 
@@ -85,6 +117,7 @@ type VoiceConversationReadinessInput = Readonly<{
     connectedServices: ConnectedServicesInput;
     runtimeCapabilityResult?: PassiveInput['runtimeCapabilityResult'];
     passiveRealtimeSetupResult?: ReturnType<typeof readVoiceProviderPassiveRealtimeSetupResult>;
+    providerConnectionSettings?: ReturnType<typeof projectVoiceProviderConnectionSettings>;
     presentation: 'gallery' | 'inspection';
     selectionRows?: readonly VoiceProviderSelectionRow[];
 }>;
@@ -139,7 +172,7 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
     const passiveRealtimeSetupResult = input.passiveRealtimeSetupResult ?? null;
     const projectProvider = (entry: VoiceProviderRegistryEntry | null, envelope: CredentialInput['envelope'],
         providerId: string | null, modeId: string | null, stage: 'selection' | 'checked' | 'semantic',
-        initial?: ConversationProviderReadiness): ConversationProviderReadiness => {
+        initial?: ConversationProviderReadiness, selected = true): ConversationProviderReadiness => {
         const settingsProjection = initial ? initial.settingsProjection : entry ? projectVoiceProviderSettings(entry, envelope ?? null) : null;
         const providerModeId = stage === 'semantic' ? settingsProjection?.modeId ?? null : modeId;
         const credential = initial ?? (entry ? projectVoiceCredentialReadiness({ entry, envelope,
@@ -161,8 +194,10 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
             ...input.connectedServices, providerSettings: entry?.providerSettings ?? null,
             providerConfig: providerId ? readVoiceProviderSettingsConfig(voice, providerId)
                 ?? (stage === 'semantic' ? entry?.providerSettings?.defaultConfig : null) : null });
+        const settingsStatus = settingsProjection?.status ?? 'unknown';
         const readinessFacts = {
-            settings: isLocal ? localFacts.settings : settingsProjection?.status ?? 'unknown',
+            settings: isLocal ? localFacts.settings : selected && settingsStatus === 'ready'
+                ? input.providerConnectionSettings ?? settingsStatus : settingsStatus,
             serverFeature: isLocal ? localFacts.serverFeature : input.happierVoiceSupported ? 'ready' : 'missing',
             executionMachine: input.executionMachineSelectionKind === 'selected_unknown' ? 'unknown' : isLocal
                 ? input.executionMachineSelectionKind === 'selected_unreachable' ? 'incompatible' : localFacts.executionMachine
@@ -198,7 +233,7 @@ export function projectVoiceConversationReadiness(input: VoiceConversationReadin
         return { readiness, localFacts, selectedAgentReadiness };
     }
     const rows = (input.selectionRows ?? projectVoiceProviderSelectionRows(voice, registry)).map(row => {
-        const projected = projectProvider(row.entry, row.envelope, row.providerId, row.modeId, 'selection');
+        const projected = projectProvider(row.entry, row.envelope, row.providerId, row.modeId, 'selection', undefined, row.selected);
         return { selection: row, ...projected, checkedReadiness: row.selected
             ? projectProvider(row.entry, row.envelope, row.providerId, row.modeId, 'checked', projected).readiness : null };
     });

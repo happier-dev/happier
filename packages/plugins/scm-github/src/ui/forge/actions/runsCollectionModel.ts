@@ -45,6 +45,8 @@ export function useGithubRunsCollectionV1(
     scopeKey: string;
     translate: Translate;
     workflowNames?: ReadonlyMap<string, string>;
+    /** GitHub lets this person answer the run's pending environment. */
+    waitsForViewer?: (run: ForgeCiRunV1) => boolean;
     filter?: (run: ForgeCiRunV1) => boolean;
     openKey: HappierCollectionKey | null;
     onOpenChange: (key: HappierCollectionKey | null) => void;
@@ -53,11 +55,10 @@ export function useGithubRunsCollectionV1(
   }>,
 ): GithubRunsCollectionV1 {
   const { page, translate } = input;
-  const baseAnatomy = useForgeCiRunAnatomyV1(
-    input.workflowNames === undefined
-      ? {}
-      : { workflowNames: input.workflowNames },
-  );
+  const baseAnatomy = useForgeCiRunAnatomyV1({
+    ...(input.workflowNames === undefined ? {} : { workflowNames: input.workflowNames }),
+    ...(input.waitsForViewer === undefined ? {} : { waitsForViewer: input.waitsForViewer }),
+  });
   const host = usePluginHostApi();
   const selection = useListMultiSelectionController({ scopeKey: input.scopeKey, rows: 'collection' });
   const [busy, setBusy] = React.useState(false);

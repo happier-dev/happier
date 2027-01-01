@@ -7,7 +7,8 @@ import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invoc
 import type { WorkspaceCheckoutEffect } from './workspaceEffect';
 import { privateProjectCheckoutRefusal } from './privateProjectCheckout';
 
-type Owner = Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>;
+type Owner = Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>
+  & Partial<Pick<StablePluginConnectedAccountsOwner, 'listConfiguredAccounts' | 'materializeScmHostingAccount'>>;
 
 /** Only an existing requester-scoped owner may be supplied. This projection
  * narrows its existing declaration authority; it cannot create a target, binding
@@ -37,7 +38,30 @@ export function createWorkspaceEffectConnectedAccounts(input: Readonly<{
     return { purpose: purpose.purpose, serviceRefs: purpose.serviceRefs,
       signal: AbortSignal.any([input.signal, request.signal]) };
   };
+  const listConfiguredAccounts = input.owner.listConfiguredAccounts?.bind(input.owner);
+  const configuredAccounts = listConfiguredAccounts ? async (request: Parameters<typeof listConfiguredAccounts>[0]) => {
+    input.signal.throwIfAborted();
+    await input.assertCurrent();
+    const key = serviceRefsKey(request.serviceRefs);
+    const purpose = purposes.find(value => serviceRefsKey(value.serviceRefs) === key);
+    if (!purpose) throw refusal();
+    const result = await listConfiguredAccounts({
+      serviceRefs: purpose.serviceRefs,
+      signal: AbortSignal.any([input.signal, request.signal]),
+    });
+    await input.assertCurrent();
+    return result;
+  } : undefined;
+  const materializeScmHostingAccount = input.owner.materializeScmHostingAccount?.bind(input.owner);
   return {
+    ...(materializeScmHostingAccount ? { async materializeScmHostingAccount(request: Parameters<typeof materializeScmHostingAccount>[0]) {
+      const admitted = await authorize(request);
+      const materialization = ConnectedAccountMaterializationRequestSchema.parse(request.request);
+      if (materialization.kind !== 'httpHeaders') throw refusal();
+      const result = await materializeScmHostingAccount({ ...admitted, deployment: request.deployment, request: materialization });
+      await input.assertCurrent();
+      return result;
+    } } : {}),
     async getBinding(request) {
       const admitted = await authorize(request);
       const result = await input.owner.getBinding({ ...admitted, requireSelected: true }).catch((error: unknown) => {
@@ -67,5 +91,6 @@ export function createWorkspaceEffectConnectedAccounts(input: Readonly<{
         ...(request.expectedAccount ? { expectedAccount: QualifiedConnectedAccountRefSchema.parse(request.expectedAccount) } : {}) });
       await input.assertCurrent(); return result;
     },
+    ...(configuredAccounts ? { listConfiguredAccounts: configuredAccounts } : {}),
   };
 }

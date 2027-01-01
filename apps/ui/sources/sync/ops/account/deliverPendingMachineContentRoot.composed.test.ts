@@ -53,7 +53,7 @@ it.each(['published change', 'change published after a 0.2 sign-in was exchanged
     if (live) {
         changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'machine', entityId: machineId,
             hint: { contentRootUpgradePhase: 'pending' } }], nextCursor: 1 });
-        await (syncRuntime as unknown as SyncAccountChangeCatchUpHarness).resumeViaChanges({ accountId: ACCOUNT_ID });
+        await (syncRuntime as unknown as SyncAccountChangeCatchUpHarness).resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
     }
 
     if (exchangedLater) {

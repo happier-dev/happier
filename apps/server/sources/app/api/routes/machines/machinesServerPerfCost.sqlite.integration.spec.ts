@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -24,6 +23,7 @@ import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDa
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { machinesRoutes } from './machinesRoutes';
 import { registerPeerMediationGrantRoutes } from './peer/mediation/registerPeerMediationGrantRoutes';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 function countModels<T>(run: () => Promise<T>): Promise<{
     value: T;
@@ -93,21 +93,19 @@ describe('Server hot-path DB query count contracts (SQLite)', () => {
                 },
             },
         })));
-        const signingKey = tweetnacl.sign.keyPair();
         const route = createRouteTestBuilder({
             method: 'POST',
             path: '/v1/machines/peer/mediation/route-grants',
             registerRoutes: app => registerPeerMediationGrantRoutes(app, {
                 env: {
-                    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'perf-cost',
-                    HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.from(signingKey.secretKey).toString('base64url'),
+                    ...peerMediationGrantSigningEnv(),
                 },
             }),
         });
         const body = {
             v: 2,
-            kind: 'ephemeral_ed25519',
-            ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url'),
+            kind: 'ephemeral_ml_dsa_65',
+            ephemeralPublicKeyBase64Url: Buffer.from(new Uint8Array(1952).fill(7)).toString('base64url'),
             machineId: target.id,
             flowKind: 'tcp_tunnel',
             routeKind: 'iroh_peer',

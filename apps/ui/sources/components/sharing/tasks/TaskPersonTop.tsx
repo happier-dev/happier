@@ -3,11 +3,16 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 
 import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
+import { createOwnSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
+import { LazySessionChooserModal } from '@/components/sessions/selection/LazySessionChooserModal';
+import { editOwnTask } from '@/components/sessions/work/editOwnTask';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Modal } from '@/modal';
 import { showSessionShareSheet } from '@/components/sessions/collaboration/showSessionShareSheet';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
-import { resolveAccountActorAvatar, resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import { resolveAccountActorAvatar, resolveAccountActorName, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
@@ -15,6 +20,7 @@ import { t } from '@/text';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
 import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import { FormerTaskSession } from './FormerTaskSession';
+import { TaskAgentWork } from './TaskAgentWork';
 import type { TaskFollower } from './TaskFollowing';
 import { TaskPersonView, type TaskPersonAnswer } from './TaskPersonView';
 import { useFormerTaskSessions } from './useFormerTaskSessions';
@@ -23,8 +29,16 @@ import type { VisibleTaskRecipient, VisibleTaskRecipientLeftOut } from './useVis
 
 const openSharing = (target: SessionAddress) => { showSessionShareSheet({ target, focusTarget: 'access' }); };
 
-/** A Task given to a person, as its page's first thing. Any other Task shows only `otherwise`. */
-export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
+type Props = TaskPersonTopProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>;
+
+/** The work itself, as a Task's first thing: what a person was asked to do, or an agent's Session while it works. */
+export function TaskPersonTop(props: Props) {
+    if (props.ask !== undefined) return <AskedTaskTop {...props} />;
+    return props.claim === undefined ? props.otherwise : <TaskAgentWork scope={props.taskRef.scope} claim={props.claim} />;
+}
+
+/** A Task given to a person. */
+function AskedTaskTop(props: Props) {
     const { accountLifetime, ...task } = props;
     const { scope } = task.taskRef;
     const { person, agents, agentId, take, decline, write, openWork, worker, audience, audienceFailed, sharing, leave, stopSharing, shareAgain } = useTaskPersonTop(task);
@@ -35,6 +49,31 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
     const other = person?.accountId;
     const accountIds = React.useMemo(() => other ? [other, scope.accountId] : [], [other, scope.accountId]);
     const { accounts } = useDiscussionParticipantProfiles({ scope, roster: null, accountIds, enabled: other !== undefined, accountLifetime });
+    const [choosing, setChoosing] = React.useState(false);
+    const chooseLead = () => {
+        if (choosing || !accountLifetime.isCurrent()) return;
+        Modal.show({ component: LazySessionChooserModal, closeOnBackdrop: true, props: {
+            title: t('stayInCharge.chooseLead'), subtitle: t('stayInCharge.chooseLeadWhy'), testID: 'task-accepted-lead-chooser',
+            searchPlaceholder: t('sessionWork.putUnder.search'), emptyStateLabel: t('transcript.selection.sendTo.noResults'),
+            readPage: createOwnSessionPageReader(scope.serverId, () => true),
+            onSelectSession: async ({ sessionId }: Readonly<{ sessionId: string }>) => {
+                if (!accountLifetime.isCurrent()) return;
+                setChoosing(true);
+                try {
+                    const { error } = await editOwnTask(scope, task.taskRef, { expectedVersion: task.version, expectedLeadSessionId: null,
+                        fields: { assignee: { kind: 'session', sessionId } } });
+                    if (!accountLifetime.isCurrent()) return;
+                    if (error) Modal.alert(t('common.error'), error);
+                    else await props.onLeadChanged?.();
+                } finally {
+                    setChoosing(false);
+                }
+            },
+            onDismiss: () => undefined,
+        } });
+    };
+    const lead = props.canChooseSavedLead ? <RoundButton testID="task-accepted-choose-lead" size="small" display="secondary"
+        title={t('stayInCharge.chooseLead')} disabled={choosing} onPress={chooseLead} /> : null;
     const formerWorkers = useFormerTaskSessions({ taskRef: task.taskRef, linkedSessionIds: props.linkedSessionIds, claimSessionId: props.claim?.sessionId });
     const formerIds = [...new Set([props.releasedClaim?.sessionId, leftSessionId, ...formerWorkers])].flatMap(id => id === undefined || id === props.claim?.sessionId ? [] : [id]);
     const former = formerIds.length === 0 ? null : formerIds.map(sessionId => <FormerTaskSession key={sessionId} {...sharing} sessionId={sessionId}
@@ -42,6 +81,7 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
     // Whoever can only view the Task by now can't answer: for them it is an ordinary page.
     if (!person || (person.kind === 'asked' && !props.canEdit)) return <>
         {props.otherwise}
+        {lead}
         {former}
     </>;
     const face = (accountId: string, size: number) =>
@@ -61,8 +101,10 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
         ...recipients.map(recipient => follower(recipient, true, shareRecipientReadinessLabels(recipient.readiness, false).join(' · ') || undefined)),
         ...leftOut.map(row => follower(row, false, cannotFollow(row))),
     ];
-    return <TaskPersonView person={person} name={resolveAccountActorName(accounts.get(person.accountId) ?? { profile: null }, false)}
-        serverId={scope.serverId} face={size => face(person.accountId, size)} viewerFace={size => face(scope.accountId, size)}
+    // Only an answered read says that somebody left; until then, or when it failed, their name isn't known.
+    const actor = accounts.get(person.accountId);
+    return <><TaskPersonView person={person} name={actor === undefined ? resolveUnknownAccountActorName('value') : resolveAccountActorName(actor, false)}
+        serverId={scope.serverId} owningTask={{ ownerAccountId: task.taskRef.ownerAccountId, taskId: task.taskRef.taskId }} face={size => face(person.accountId, size)} viewerFace={size => face(scope.accountId, size)}
         agents={agents} agentId={agentId} onAnswer={answer} onWrite={write} onFoot={props.onFoot}
         title={props.title} open={openWork} followersOf={followersOf}
         work={{
@@ -76,5 +118,5 @@ export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLife
                 return left;
             },
         }}
-        completion={props.completion} otherwise={props.otherwise} former={former} />;
+        completion={props.completion} otherwise={props.otherwise} former={former} />{lead}</>;
 }

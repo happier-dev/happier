@@ -130,7 +130,10 @@ export async function materializeSavedSecretResources(params: Readonly<{
                 entry: Object.freeze({
                     ...unavailableEntry,
                     materialStatus: 'temporarily_unavailable',
-                    capabilities: Object.freeze({ ...resource.entry.capabilities, use: false }),
+                    capabilities: Object.freeze({
+                        ...resource.entry.capabilities, use: false,
+                        ...(resource.encryptionMode === 'e2ee' ? { reveal: false, rename: false, rotate: false } : {}),
+                    }),
                 }),
             };
         }

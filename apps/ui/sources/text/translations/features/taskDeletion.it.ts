@@ -19,5 +19,13 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Trasforma in attività',
     made: 'Questo passaggio ora è un’attività',
+    already: 'Questo passaggio è già un’attività',
     failed: 'Impossibile trasformare questo passaggio in attività. Non è stato salvato nulla.',
+    saveUnsure: 'Salvataggio non confermato. Premi di nuovo «Trasforma in attività».',
+    undoUnsure: 'L’attività potrebbe esserci ancora. Guarda in Attività.',
+}, {
+    ready: ({ title }) => `«${title}» è pronta per la revisione`,
+    accept: 'Accettala o di’ che cosa deve cambiare',
+    merge: 'Uniscila o di’ che cosa deve cambiare',
+    several: ({ count }) => `${count} attività`,
 });

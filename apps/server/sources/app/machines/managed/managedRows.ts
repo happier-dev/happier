@@ -21,6 +21,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedCreationScopeRetentionV1Schema, ManagedHostedLifecycleV1Schema, createManagedMachineV1Schema, RetainedManagedLaunchSnapshotV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1, type RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedAdmissionComputeInputV1Schema, ManagedAdmissionPresetContentV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControlAdmissionInputV1Schema, isManagedPresetAcquireInputV1, type ManagedControllerCurrentnessV1, type ManagedAdmissionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { ManagedMachinePresetLaunchNameOverrideV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedBrokerRentalAnswerV1Schema, ManagedForegroundPairingV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1';
@@ -93,23 +94,20 @@ export function readManagedReviewedDeclaration(facts: unknown): ManagedDeclarati
 }
 /** Every read that offers a managing computer takes both of its keys. */
 export const MANAGED_CONTROLLER_ACCESS_SELECT = {
-    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
-    installationXWingPublicKey: true, installationXWingKeySignature: true,
+    kind: true, accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
+    installationXWingPublicKey: true,
 } as const;
 /** Public installation carrier only; its containing preset/resource owns caller admission. */
 export function projectManagedControllerAccess(controller: Pick<Parameters<typeof projectMachineInstallationRecipient>[0],
-    'installationXWingPublicKey' | 'installationXWingKeySignature'> & Readonly<{
-    kind: string; accountId: string; installationId: string | null; installationPublicKey: Uint8Array | null;
+    'installationXWingPublicKey'> & Readonly<{
+    kind: string; accountId: string; installationId: string | null; installationMlDsa65PublicKey: Uint8Array | null;
     revokedAt: Date | null; replacedByMachineId: string | null;
 }> | null | undefined, expected: Readonly<{ installationId: string }>) {
     if (!controller || controller.kind !== 'persistent' || classifyMachineAvailabilityState(controller) !== 'available'
-        || controller.installationId !== expected.installationId || !controller.installationPublicKey) return null;
-    const recipient = projectMachineInstallationRecipient({
-        installationXWingPublicKey: controller.installationXWingPublicKey,
-        installationXWingKeySignature: controller.installationXWingKeySignature,
-    });
+        || controller.installationId !== expected.installationId || !controller.installationMlDsa65PublicKey) return null;
+    const recipient = projectMachineInstallationRecipient({ installationXWingPublicKey: controller.installationXWingPublicKey });
     const parsed = ManagedControllerAccessV1Schema.safeParse({ custodian: { accountId: controller.accountId },
-        installationPublicKey: encodeBase64(new Uint8Array(controller.installationPublicKey), 'base64url').replace(/=+$/u, ''),
+        installationMlDsa65PublicKey: encodeBase64(new Uint8Array(controller.installationMlDsa65PublicKey), 'base64url').replace(/=+$/u, ''),
         ...(recipient ? { recipient } : {}) });
     return parsed.success ? parsed.data : null;
 }
@@ -345,12 +343,26 @@ export function readManagedOpaquePresetContentOverride(row: Pick<StoredManagedMa
     return 'presetContentOverride' in input ? input.presetContentOverride : undefined;
 }
 
+/** Plain controllerless setup lives in the row's canonical reviewed facts. */
+export function projectManagedOneOffSetupIdentity(input: NonNullable<StoredManagedAdmission['computeInput']>): NonNullable<StoredManagedAdmission['computeInput']> {
+    if (input.selection.kind !== 'one-off' || input.selection.controller || input.reviewedFacts?.setup === undefined) return input;
+    const { setup: _setup, ...reviewedFacts } = input.reviewedFacts;
+    return { ...input, reviewedFacts };
+}
+
 /** Optional replacement content is carried separately from the admitted request identity. */
 export function projectManagedAcquisitionComputeInput(input: ManagedAdmissionInputV1['input']): NonNullable<StoredManagedAdmission['computeInput']> {
-    if (!isManagedPresetAcquireInputV1(input)) return input;
+    if (!isManagedPresetAcquireInputV1(input)) return projectManagedOneOffSetupIdentity(input);
     // A replay returns the first retained ciphertext even when a retry carries another one.
     const { presetContentOverride: _override, keepReady: _admissionOnly, ...computeInput } = input;
     return computeInput;
+}
+
+export function projectManagedAcquisitionComputeIdentity(input: NonNullable<StoredManagedAdmission['computeInput']>) {
+    const computeInput = projectManagedOneOffSetupIdentity(input);
+    if (!('oneOffSetupContent' in computeInput) || computeInput.oneOffSetupContent === undefined) return computeInput;
+    // The guest uses the first retained recipe. A newly sealed copy has the same replay identity.
+    return { ...computeInput, oneOffSetupContent: true };
 }
 
 export function readManagedAcquisitionIdentity(value: unknown) {
@@ -363,7 +375,7 @@ export function readManagedAcquisitionIdentity(value: unknown) {
     // signed request digest binds those bytes; replay identity is structural.
     return { computeInput: computeInput?.selection.kind === 'preset'
         ? createStoredReadSchema(StoredManagedOpaquePresetComputeInputSchema).parse(computeInput)
-        : computeInput, continuation, ...(acquisitionMode ? { acquisitionMode } : {}), ...(reuseIdle ? { reuseIdle } : {}) };
+        : computeInput && projectManagedAcquisitionComputeIdentity(computeInput), continuation, ...(acquisitionMode ? { acquisitionMode } : {}), ...(reuseIdle ? { reuseIdle } : {}) };
 }
 
 /** A pending pre-review one-off cannot resume enrollment under an inferred identity. */
@@ -528,7 +540,7 @@ type ManagedProjectionInput = Readonly<{
     provider: ValidatedLaunchSnapshotV1['provider'];
 }>;
 const MANAGED_PROJECTION_CONTROLLER_SELECT = {
-    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true, accessClass: true,
+    id: true, accountId: true, kind: true, installationId: true, installationMlDsa65PublicKey: true, active: true, accessClass: true,
     revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
 } as const;
 export type ManagedProjectionController = Prisma.MachineGetPayload<{ select: typeof MANAGED_PROJECTION_CONTROLLER_SELECT }>;
@@ -636,11 +648,13 @@ export async function lockManagedCreationResourceInTx(tx: Tx, id: string): Promi
 }
 
 /** Reuse publication's ordered locks; an expanded audience restarts the owning transaction. */
-async function fenceManagedMachinePublicationInTx<T extends Readonly<{ accountIds: readonly string[] }>>(
+async function fenceManagedMachinePublicationInTx<T extends ManagedPublicationAudience>(
     tx: Tx, read: () => Promise<T>, intent: AccountAdmissionIntent = 'content',
 ): Promise<T> {
     const captured = await read();
-    await acquireAccountChangePublicationLocksInTx(tx, captured.accountIds, { includeSingleAccount: true, intent });
+    await acquireAccountChangePublicationLocksInTx(tx, captured.accountIds, {
+        includeSingleAccount: true, intent: captured.accountFenceIntent ?? intent,
+    });
     const current = await read();
     const locked = new Set(captured.accountIds);
     if (current.accountIds.some(accountId => !locked.has(accountId))) {
@@ -659,7 +673,8 @@ async function fenceManagedMachinePublicationInTx<T extends Readonly<{ accountId
  */
 type ManagedPublicationTarget = Readonly<{ homeId: string; managedId: string; nextControllerMachineId?: string }>
     | Readonly<{ controllerMachineId?: string }>;
-type ReadManagedAdditionalPublicationAccounts = (tx: Tx, row: StoredManagedMachine) => Promise<readonly string[]>;
+type ManagedPublicationAudience = Readonly<{ accountIds: readonly string[]; accountFenceIntent?: 'exclusive' }>;
+type ReadManagedAdditionalPublicationAudience = (tx: Tx, row: StoredManagedMachine) => Promise<ManagedPublicationAudience>;
 
 /** Without a managing computer, changes go to the custodian. */
 function managedCustodianPublicationAccountIds(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'custodianAccountId'>): string[] {
@@ -668,49 +683,82 @@ function managedCustodianPublicationAccountIds(row: Pick<StoredManagedMachine, '
 
 /** The same pure census serves managed endpoints and ordinary enrollment before Machine writes. */
 export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: ManagedPublicationTarget,
-    additionalMachineIds: readonly string[] = [], readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts): Promise<string[]> {
+    additionalMachineIds: readonly string[] = []): Promise<readonly string[]> {
+    return (await readManagedMachinePublicationInTx(tx, target, additionalMachineIds)).accountIds;
+}
+
+async function readManagedMachinePublicationInTx(tx: Tx, target: ManagedPublicationTarget,
+    additionalMachineIds: readonly string[], readAdditionalAudienceInTx?: ReadManagedAdditionalPublicationAudience): Promise<ManagedPublicationAudience> {
     let machineIds: string[];
     let rowAccountIds: readonly string[] = [];
-    let additionalAccountIds: readonly string[] = [];
+    let additionalAudience: ManagedPublicationAudience | undefined;
     if (!('managedId' in target)) machineIds = target.controllerMachineId ? [target.controllerMachineId] : [];
     else {
         const row = await readManagedMachineInTx(tx, target);
         rowAccountIds = [readManagedEnrollmentAccountId(row), ...managedCustodianPublicationAccountIds(row)];
         machineIds = [row.controllerMachineId, row.enrolledMachineId, target.nextControllerMachineId]
             .filter((id): id is string => typeof id === 'string');
-        if (readAdditionalAccountIdsInTx) additionalAccountIds = await readAdditionalAccountIdsInTx(tx, row);
+        additionalAudience = await readAdditionalAudienceInTx?.(tx, row);
     }
     const uniqueMachineIds = [...new Set([...machineIds, ...additionalMachineIds])];
     const audiences = uniqueMachineIds.length > 0
         ? await resolveCurrentMachinesRecipientAccountIdsInTx(tx, uniqueMachineIds)
         : new Map<string, string[]>();
-    return [...new Set([
-        ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
-        ...rowAccountIds,
-        ...additionalAccountIds,
-    ])];
+    return {
+        accountIds: [...new Set([
+            ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
+            ...rowAccountIds,
+            ...(additionalAudience?.accountIds ?? []),
+        ])],
+        accountFenceIntent: additionalAudience?.accountFenceIntent,
+    };
 }
 
 export async function acquireManagedMachinePublicationAccountsInTx(tx: Tx, target: ManagedPublicationTarget,
     admission?: Readonly<{ intent?: AccountAdmissionIntent; additionalAccountIds?: readonly string[]; additionalMachineIds?: readonly string[];
-        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts }>,
+        readAdditionalAudienceInTx?: ReadManagedAdditionalPublicationAudience }>,
 ): Promise<void> {
-    await fenceManagedMachinePublicationInTx(tx, async () => ({ accountIds: [
-        ...await readManagedMachinePublicationAudienceInTx(tx, target, admission?.additionalMachineIds, admission?.readAdditionalAccountIdsInTx),
-        ...admission?.additionalAccountIds ?? [],
-    ] }), admission?.intent);
+    await fenceManagedMachinePublicationInTx(tx, async () => {
+        const audience = await readManagedMachinePublicationInTx(tx, target, admission?.additionalMachineIds ?? [],
+            admission?.readAdditionalAudienceInTx);
+        return { ...audience, accountIds: [...audience.accountIds, ...(admission?.additionalAccountIds ?? [])] };
+    }, admission?.intent);
 }
 
 export async function inManagedMachinePublicationTx<T>(
     target: ManagedPublicationTarget,
     write: (tx: Tx) => Promise<T>,
     admission?: Readonly<{ intent: AccountAdmissionIntent; additionalAccountIds?: readonly string[]; transactionClass?: string;
-        readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts; isolationLevel?: 'Serializable' }>,
+        readAdditionalAudienceInTx?: ReadManagedAdditionalPublicationAudience; isolationLevel?: 'Serializable' }>,
 ): Promise<ResolvedTransactionResult<T>> {
     return inTx(async tx => {
         await acquireManagedMachinePublicationAccountsInTx(tx, target, admission);
         return write(tx);
     }, { transactionClass: admission?.transactionClass, isolationLevel: admission?.isolationLevel });
+}
+
+export async function recordManagedBrokerRentalAnswer(input: Readonly<{
+    homeId: string; requestId: string; accountId: string; answer: ReturnType<typeof ManagedBrokerRentalAnswerV1Schema.parse>;
+}>) {
+    const { homeId, requestId, accountId, answer } = input;
+    await inManagedMachinePublicationTx({ homeId, managedId: answer.managedId }, async tx => {
+        const row = await tx.managedMachine.findUnique({ where: { homeId_admittedActionRequestId: {
+            homeId, admittedActionRequestId: requestId,
+        } } });
+        if (!row || row.id !== answer.managedId || row.custodianAccountId !== accountId) throw new ManagedMachineError('request_conflict');
+        const admitted = readManagedAdmissionState(row.admittedInput);
+        if (admitted.brokerRentalAnswer) {
+            if (!sameManagedInput(admitted.brokerRentalAnswer, answer)) throw new ManagedMachineError('request_conflict');
+            return;
+        }
+        const updated = await tx.managedMachine.updateMany({
+            where: { id: row.id, intentRevision: row.intentRevision, desired: 'start', allocation: 'unsubmitted',
+                creationState: 'active', archivedAt: null, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
+            data: { allocation: 'bound', admittedInput: { ...admitted, brokerRentalAnswer: answer } },
+        });
+        if (updated.count !== 1) throw new ManagedMachineError('request_conflict');
+        await invalidateManagedMachineInTx(tx, row);
+    }, { intent: 'serializing', transactionClass: 'managed-machine-broker-rental-answer' });
 }
 
 /** The existing unique enrollment association is the ordinary Machine fact owner. */
@@ -992,7 +1040,9 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     state: NonNullable<ManagedMachineV1['machineSetup']>['state'] | undefined;
     runnable: boolean;
     preset: Readonly<{ id: string; revision: number; setupRevision?: number; contentEncryptionMode: 'plain' | 'e2ee' }> | undefined;
+    oneOff: Readonly<{ requestId: string; setupContent: { t: 'plain'; v: MachineSetupV1 } | { t: 'encrypted'; c: string } }> | undefined;
 }> {
+    const admission = readManagedAdmissionState(row.admittedInput);
     const machine = projectManagedMachine(row);
     const opaque = isStoredOpaquePresetMachine(row);
     const state = machine.machineSetup?.state;
@@ -1000,10 +1050,21 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     const preset = machine.preset && recorded ? { id: machine.preset.id, revision: machine.preset.revision,
         ...(machine.preset.setupRevision === undefined ? {} : { setupRevision: machine.preset.setupRevision }),
         contentEncryptionMode: machine.preset.contentEncryptionMode } : undefined;
-    const digest = readManagedAcquisitionDigest(readManagedAdmissionState(row.admittedInput));
+    const computeInput = admission.computeInput;
+    // A controllerless one-off retains progress separately from the reviewed content.
+    const plainSetup = 'reviewedFacts' in machine ? machine.reviewedFacts?.setup : undefined;
+    const oneOffSetup = row.presetId === null && row.controllerMachineId === null && state !== undefined
+        && computeInput?.selection.kind === 'one-off'
+        ? ('oneOffSetupContent' in computeInput ? computeInput.oneOffSetupContent : undefined)
+            ?? (plainSetup ? { t: 'plain' as const, v: plainSetup } : undefined)
+        : undefined;
+    const oneOff = oneOffSetup && { requestId: row.admittedActionRequestId, setupContent: oneOffSetup };
+    const digest = readManagedAcquisitionDigest(admission);
     // A computer its Home created retains its acquisition digest in hex; signed continuations carry these bytes in base64url.
     return { requestEnvelopeDigest: digest && /^[0-9a-f]{64}$/u.test(digest) ? Buffer.from(digest, 'hex').toString('base64url') : digest, state,
-        runnable: recorded && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup), preset };
+        runnable: (preset !== undefined || oneOff !== undefined)
+            && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup),
+        preset, oneOff };
 }
 
 type ManagedPublicationRoles = Awaited<ReturnType<typeof resolveEffectiveMachineAccessForMachinesInTx>>;

@@ -86,6 +86,35 @@ describe('sync AccountChange catch-up projection · Session list hydration', () 
         }
     });
 
+    it('reads only the returned rows when refreshing the ordinary V2 Session list', async () => {
+        const id = 'returned-session';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({ id, seq: 1 })).session;
+        await restoreTestAccount({ runtimeRequest: path => {
+            if (path === '/v2/sessions') return jsonResponse({ sessions: [row], nextCursor: null, hasNext: false, observationCursor: 10 });
+            if (path === `/v2/sessions/${id}`) return jsonResponse({ session: row });
+            return undefined;
+        } });
+        const { sync } = await import('./sync');
+        const { storage } = await import('./domains/state/storage');
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { buildSessionListRenderableFromSession } = await import('./domains/session/listing/sessionListRenderable');
+        const { serverId } = getActiveServerAccountScope()!;
+        const listed = buildSessionListRenderableFromSession(createSessionFixture({ id, serverId }));
+        let offPageReads = 0;
+        const rows = new Proxy(Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [
+            'off-page-' + i, { ...listed, id: 'off-page-' + i },
+        ])), { get(target, property, receiver) {
+            if (typeof property === 'string' && property.startsWith('off-page-')
+                && new Error().stack?.includes('buildSessionListCacheEntriesFromRenderables')) offPageReads++;
+            return Reflect.get(target, property, receiver);
+        } });
+        rows[id] = listed;
+        storage.setState((state) => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: rows } }));
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+        expect(storage.getState().ordinarySessionListMembershipByServerId[serverId]).toContain(id);
+        expect(offPageReads).toBe(0);
+    });
+
     it('yields a superseded ordinary Session snapshot failure without replacing the next ready observation or shown content', async () => {
         const started = createDeferred<void>();
         const release = createDeferred<void>();

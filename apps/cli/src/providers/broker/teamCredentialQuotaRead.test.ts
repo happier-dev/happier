@@ -18,7 +18,7 @@ it.each([{ shared: true }, { shared: false }])('reads the usage of an account on
   const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account', credentialIncarnation: 'sign-in',
     target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'owner-account' } } });
   const keys = await machineSecretGrantTestKeys();
-  const installation = { installationId: 'quota-fixture', publicKey: keys.wire.publicKey };
+  const installation = { installationId: 'quota-fixture', publicKey: Buffer.from(nacl.sign.keyPair.fromSeed(keys.seed).publicKey).toString('base64url') };
   const kem = await loadXWingDraft11();
   const grantId = 'quota-grant';
   const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -50,7 +50,7 @@ it.each([false, true])('counts each shared account once with vendor refusal hint
   const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_pool', poolIncarnation: 'pool-row',
     target: { kind: 'group', service, groupId: 'work' } });
   const keys = await machineSecretGrantTestKeys();
-  const installation = { installationId: 'quota-fixture', publicKey: keys.wire.publicKey };
+  const installation = { installationId: 'quota-fixture', publicKey: Buffer.from(nacl.sign.keyPair.fromSeed(keys.seed).publicKey).toString('base64url') };
   const kem = await loadXWingDraft11();
   const grantId = 'quota-grant';
   const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);

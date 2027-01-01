@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { buildSettingArtifacts } from '../../settings/registry/buildSettingArtifacts.js';
-import { readReleasedFlatPluginSettingValue } from './releasedFlatPluginSettings.js';
+import { readReleasedFlatAgentSettingValueV1, readReleasedFlatPluginSettingValue } from './releasedFlatPluginSettings.js';
 
 describe('released Session row layout ingress', () => {
   it.each([
@@ -2337,6 +2337,17 @@ describe('released Claude terminal host preference', () => {
     expect(stored.claudeUnifiedTerminalHost).toBe('herdr_core');
     expect(readReleasedFlatPluginSettingValue({ settings: { ...stored, claudeUnifiedTerminalHost: 'tmux' }, localId, hostDefaults })).toBe('tmux');
   });
+});
+
+it('preserves the released Codex Me value for its exact Agent and no other plugin', () => {
+  const localId = 'codexReasoningSummaries';
+  const settings = { [localId]: 'enabled' };
+  const params = { settings, localId, hostDefaults: ACCOUNT_SETTING_ARTIFACTS.defaults, defaultValue: 'default' };
+  const target = { kind: 'agent', agent: 'codex' } as const;
+  expect(readReleasedFlatAgentSettingValueV1({ ...params, target, pluginId: 'happier.agent.codex' })).toBe('enabled');
+  expect(readReleasedFlatAgentSettingValueV1({ ...params, target, pluginId: 'acme.agent' })).toBeUndefined();
+  expect(readReleasedFlatAgentSettingValueV1({ ...params, pluginId: 'acme.agent',
+    target: { kind: 'agent', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } } })).toBeUndefined();
 });
 
 describe('favorite Agents saved by 0.2', () => {

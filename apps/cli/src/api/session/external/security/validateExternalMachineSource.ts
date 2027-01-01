@@ -6,6 +6,7 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 
 import { configuration } from '@/configuration';
+import { isConnectedServiceAgentNativeHome } from '@/daemon/connectedServices/homes/inventory';
 import { resolveSessionMaterializationKey } from '@/daemon/connectedServices/materialization/identity';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
@@ -70,6 +71,7 @@ export async function validateExternalMachineSource(params: Readonly<{
   agentId: ExternalSessionsAgentId;
   source: ExternalSessionsSource;
   env: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
   cloudRead?: ExternalSessionCloudReadScope;
   localHistory?: true;
   retainedNative?: Omit<Parameters<typeof readRetainedNativeExternalSession>[0], 'expectedIdentity'> & Readonly<{
@@ -99,6 +101,7 @@ export async function validateExternalMachineSource(params: Readonly<{
     : retainedNativeMaterialization?.id;
   const resolved = await resolveExternalSessionSourceSurface(agentId, retainedNativeSession?.source ?? source, {
     activeServerDir: configuration.activeServerDir,
+    ...(params.signal ? { signal: params.signal } : {}),
     ...(recorded ? { recordedNativeSource: true as const } : {}),
     ...(materializationKey ? { retainedNativeMaterialization: {
       key: materializationKey, ...(scope ? { scopeAccountId: scope.accountId } : {}),
@@ -165,6 +168,9 @@ export async function validateExternalMachineSource(params: Readonly<{
         const authorized = await validateSource({ source: candidate, ...admissionContext });
         return authorized.ok ? authorized.source : null;
       },
+      isConnectedAccountHome: async (path) => await isConnectedServiceAgentNativeHome({
+        activeServerDir: configuration.activeServerDir, agentId, path,
+      }),
     });
     if (!admission.ok) refuseCallerChosenSourceField(admission.field);
   }

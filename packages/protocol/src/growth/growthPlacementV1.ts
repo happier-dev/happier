@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from 'zod';
 
 export const growthPlacementDestinationSchema = z.discriminatedUnion('kind', [
@@ -45,10 +46,10 @@ export const growthPlacementRefusalSchema = z.object({
     ok: z.literal(false),
     error: z.enum(['placement_conflict', 'import_required', 'destination_unavailable', 'scheduled_posts_pending', 'growth_site_busy']),
 });
-export const growthPlacementAdmissionRefusalSchema = z.strictObject({
+export const growthPlacementAdmissionRefusalSchema = createAnswerReadSchema(z.strictObject({
     ok: z.literal(false),
     error: z.enum(['growth_plan_required', 'terms_acceptance_required', 'plan_config_unavailable', 'account_not_found']),
-});
+}));
 export const growthPlacementResultSchema = z.discriminatedUnion('ok', [
     z.object({ ok: z.literal(true), revision: growthPlacementRevisionSchema, placement: growthPlacementSchema }),
     growthPlacementRefusalSchema,

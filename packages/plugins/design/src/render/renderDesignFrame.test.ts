@@ -253,6 +253,29 @@ it('opens each shared frame in its own saved mode until the guest picks an appea
   }
 });
 
+it.each([[1100, 'compare', 'Desktop'], [390, 'compare', 'Mobile'], [1100, undefined, 'Mobile']] as const)(
+  'opens at %i wide in mode %s on %s', (width, mode, expected) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('innerWidth', width);
+    const root = document.createElement('main');
+    document.body.append(root);
+    const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [], themeModes: [],
+      nodes: { page: { kind: 'frame', title: 'Pricing', children: [] } }, roots: ['page'],
+      frames: { page: { ...frame(DesignLayerTreeV1Schema.parse({ roots: ['root'], nodes: { root: el('p', []) } })), frameId: 'page' } },
+      viewports: [{ id: 'desktop', name: 'Desktop', width: 1440, height: 900 }, { id: 'mobile', name: 'Mobile', width: 390, height: 844 }],
+    });
+    const dispose = designPreviewBrowser.mount(root, { ...(mode ? { mode } : {}), title: 'Pricing',
+      header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body: { kind: 'text', text: JSON.stringify(work) }, signal: new AbortController().signal });
+    try {
+      expect(root.querySelector('.design-preview__label')?.textContent).toContain(expected);
+    } finally {
+      dispose?.();
+      root.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
 it('opens a review pin on a mouse press and leaves background drag available', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -861,10 +884,43 @@ it('reports album photos in frame order and draws an individual photo using its 
     expect(album?.map(({ frameId, nodeId, title }) => [frameId, nodeId, title])).toEqual([
       ['second', 'photo', 'Second'], ['first', 'photo', 'First'],
     ]);
+    // The whole photo carries its name once and the zoom, no tools for looking through a design.
+    expect(root.querySelector('.design-preview__label')?.textContent).toBe('Second640 × 480');
+    expect([...root.querySelectorAll('[role=toolbar] :is(button, select)')].map(control => control.getAttribute('aria-label')))
+      .toEqual(['Zoom out', 'Fit to screen', 'Zoom in']);
     const unmountPhoto = album?.[0]?.mount(photoHost);
     expect(layer(photoHost.firstElementChild as HTMLElement, 'photo').getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
     unmountPhoto?.();
     expect(photoHost.childElementCount).toBe(0);
+  } finally {
+    dispose?.();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('opens a set of photos on its first photo, without the empty frame it started with', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const root = mountHost();
+  const image = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
+  const photo = DesignLayerTreeV1Schema.parse({ roots: ['photo'], nodes: { photo: el('img', [], { assetId: image.assetId }) } });
+  const starter = { ...frame(DesignLayerTreeV1Schema.parse({ roots: [], nodes: {} })), frameId: 'frame-1', frameRevision: 1 };
+  const work = DesignWorkV1Schema.parse({
+    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [image.assetId], themeModes: [],
+    nodes: { 'frame-1': { kind: 'frame', title: 'Frame 1', children: [] },
+      first: { kind: 'frame', title: 'First', children: [] }, second: { kind: 'frame', title: 'Second', children: [] } },
+    roots: ['frame-1', 'first', 'second'],
+    frames: { 'frame-1': starter, first: { ...frame(photo), frameId: 'first', viewportId: 'small' }, second: { ...frame(photo), frameId: 'second', viewportId: 'large' } },
+    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 },
+      { id: 'small', name: 'First', width: 320, height: 320 }, { id: 'large', name: 'Second', width: 960, height: 480 }],
+  });
+  const dispose = designPreviewBrowser.mount(root, {
+    title: 'Album', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'binary', bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image], fontFaces: [] }), mime: DESIGN_PACKAGE_MIME_V1 },
+    networkOff: true, signal: new AbortController().signal,
+  });
+  try {
+    expect(root.querySelector('.design-preview__label')?.textContent).toBe('First320 × 320');
+    expect([...root.querySelectorAll('select option')].map(option => option.textContent)).toEqual(['First', 'Second']);
   } finally {
     dispose?.();
     vi.unstubAllGlobals();

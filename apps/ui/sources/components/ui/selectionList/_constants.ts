@@ -134,5 +134,7 @@ export const SELECTION_LIST_LARGE_POPOVER_SIZE = {
  */
 export const SELECTION_LIST_TILE_MIN_HEIGHT_PX = 84;
 export const SELECTION_LIST_TILE_GAP_PX = 8;
+/** Tiles whose fact takes more than one line (`SelectionListOption.subtitleLines`) stand two across: three cut the sentence. */
+export const SELECTION_LIST_WIDE_TILE_MAX_COLUMNS = 2;
 /** A tile list's grid: three across where a sheet's column has room, two on a phone, measured from the list's width. */
 export const SELECTION_LIST_TILE_COLUMNS = Object.freeze({ max: 3, minColumnWidthPx: 140, columnGapPx: SELECTION_LIST_TILE_GAP_PX });

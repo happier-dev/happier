@@ -90,6 +90,12 @@
       "import": "./dist/connectedAccounts/configurationOwner.js",
       "default": "./dist/connectedAccounts/configurationOwner.js"
     },
+    "./connectedAccounts/credentialMaterial": {
+      "happier-source": "./src/connectedAccounts/credentialMaterial.ts",
+      "types": "./dist/connectedAccounts/credentialMaterial.d.ts",
+      "import": "./dist/connectedAccounts/credentialMaterial.js",
+      "default": "./dist/connectedAccounts/credentialMaterial.js"
+    },
     "./connectedAccounts/credentialSettlement": {
       "happier-source": "./src/connectedAccounts/credentialSettlement.ts",
       "types": "./dist/connectedAccounts/credentialSettlement.d.ts",
@@ -446,6 +452,11 @@
       "import": "./daemonEnvironment.mjs",
       "default": "./daemonEnvironment.mjs"
     },
+    "./runtimeContext": {
+      "types": "./runtimeContext.d.mts",
+      "import": "./runtimeContext.mjs",
+      "default": "./runtimeContext.mjs"
+    },
     "./tempDirOwnership": {
       "types": "./tempDirOwnership.d.mts",
       "import": "./tempDirOwnership.mjs",
@@ -474,6 +485,12 @@
       "types": "./dist/workspaces/index.d.ts",
       "import": "./dist/workspaces/index.js",
       "default": "./dist/workspaces/index.js"
+    },
+    "./workspaces/authorDeclarationArchive": {
+      "happier-source": "./src/workspaces/authorDeclarationArchive.ts",
+      "types": "./dist/workspaces/authorDeclarationArchive.d.ts",
+      "import": "./dist/workspaces/authorDeclarationArchive.js",
+      "default": "./dist/workspaces/authorDeclarationArchive.js"
     },
     "./workspaces/literalCommandFiles": {
       "happier-source": "./src/workspaces/literalCommandFiles.ts",
@@ -914,6 +931,8 @@
     "processInstance.mjs",
     "daemonEnvironment.d.mts",
     "daemonEnvironment.mjs",
+    "runtimeContext.d.mts",
+    "runtimeContext.mjs",
     "tempDirOwnership.d.mts",
     "tempDirOwnership.mjs",
     "secureFileSync.d.mts",

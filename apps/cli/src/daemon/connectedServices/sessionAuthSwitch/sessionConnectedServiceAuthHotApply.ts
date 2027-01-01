@@ -6,6 +6,7 @@ import { getConnectedServiceRuntimeAuthAdapter } from '@/daemon/connectedService
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { resolveTrackedSessionCatalogAgentId } from '@/daemon/sessions/resolveTrackedSessionCatalogAgentId';
 import type { TrackedSession } from '@/daemon/types';
+import { logger } from '@/ui/logger';
 import type {
   ConnectedServiceProviderRuntimeAuthAdapter,
   ConnectedServiceRuntimeAuthTargetInput,
@@ -18,6 +19,7 @@ import { projectConnectedServiceRuntimeAuthTargetInput } from '../runtimeAuth/pr
 import type { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
 import { isRetryableConnectedServiceCredentialApplyFailure } from '../runtimeAuth/connectedServiceAuthGenerationApplyFailure';
+import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 
 type HotApplyResult =
   | Readonly<{
@@ -251,11 +253,15 @@ export function createSessionConnectedServiceAuthHotApply(deps: Readonly<{
       const result = await adapter.hotApply(request);
       if (result.status === 'failed' || (result.applied !== true && result.status !== 'applied')) {
         const errorCode = readHotApplyFailureErrorCode(result);
+        const reason = readString(result.reason) ?? readString('errorCode' in result ? result.errorCode : undefined);
+        logger.debugLocalFile('[DAEMON RUN] Connected-service runtime auth application did not complete', {
+          serviceId,
+          errorCode,
+          ...(reason ? { reason: sanitizeConnectedServiceDiagnosticString(reason) } : {}),
+        });
         serviceResultsByServiceId[serviceId] = {
           status: 'failed',
-          errorCode: errorCode === 'hot_apply_failed'
-            ? readString(result.reason) ?? readString('errorCode' in result ? result.errorCode : undefined) ?? errorCode
-            : errorCode,
+          errorCode: errorCode === 'hot_apply_failed' ? reason ?? errorCode : errorCode,
         };
         for (const remaining of targetBindings.slice(index + 1)) {
           serviceResultsByServiceId[remaining.serviceId] = { status: 'not_attempted' };
@@ -272,6 +278,29 @@ export function createSessionConnectedServiceAuthHotApply(deps: Readonly<{
       const acceptedVerification = readAcceptedVerificationFromHotApplyResult(result);
       if (acceptedVerification) {
         acceptedVerificationsByServiceId[serviceId] = acceptedVerification;
+      }
+    }
+
+    if (input.serviceIds) {
+      const missingServiceId = [...input.serviceIds].find(
+        serviceId => serviceResultsByServiceId[serviceId] === undefined,
+      );
+      if (missingServiceId) {
+        serviceResultsByServiceId[missingServiceId] = {
+          status: 'failed',
+          errorCode: 'hot_apply_restart_required',
+        };
+        for (const remainingServiceId of input.serviceIds) {
+          if (serviceResultsByServiceId[remainingServiceId] === undefined) {
+            serviceResultsByServiceId[remainingServiceId] = { status: 'not_attempted' };
+          }
+        }
+        return {
+          ok: false,
+          errorCode: 'hot_apply_restart_required',
+          serviceId: missingServiceId,
+          serviceResultsByServiceId,
+        };
       }
     }
 

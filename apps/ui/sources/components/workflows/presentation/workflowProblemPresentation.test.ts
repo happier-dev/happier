@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSharedPoolRunSignInRefusalV1, nameSharedPoolStartFailureV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_OPERATION_ERROR_CODES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeWorkflowActionThrownError } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { deriveAcpRegistryDefinitionId } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { AutomationApiError } from '@/sync/api/automations/apiAutomationHttp';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -23,10 +27,16 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (
         key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}`
+            : key === 'workflows.problem.preExecution.settingUnreadable' ? `${key}: ${params?.place}`
+            : key === 'workflows.recovery.ownAgentUnavailable' ? `${key}: ${params?.agent}`
+            : key === 'workflows.issue.conversationAgentDiffers' ? `${key}: ${params?.step}`
             : key === 'workflows.start.accountOnlyStep' ? `Localized remedy for ${params?.step}` : key) });
 });
 
 import {
+    describeKnownWorkflowRunFailure,
+    formatWorkflowReasonDetails,
+    describeWorkflowStepSignInRefusal,
     describeWorkflowReplyHandoffProblem,
     formatWorkflowRunMissedCause,
     describeWorkflowTargetUnavailableProblem,
@@ -46,6 +56,44 @@ function actionError(rawCode: string | null, message = 'server-internal reason')
  * never reach a person as prose the server chose or as the identifier itself.
  */
 describe('workflowProblemPresentation', () => {
+    it('presents the same admission refusal after a Workflow start is rejected', () => {
+        const errorCode = 'computer_owner_encryption_disabled';
+        const refusal = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({
+            error: 'invalid_request', code: errorCode,
+        }));
+        const normalized = normalizeWorkflowActionThrownError(createActionExecuteFailureError(refusal), undefined, true, 'workflow.run.start');
+        const failure = WorkflowActionFailureV1Schema.parse(normalized);
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }))).toMatchObject({ code: errorCode, message: 'errors.computerOwnerEncryptionDisabled', repair: 'none' });
+    });
+
+    it('names the step whose Agent cannot join the conversation it shares', () => {
+        const issue = { code: 'conversation_workspace_mismatch', path: '/blocks/1/execution/agentTarget', blockId: 'step-2',
+            message: 'refused', severity: 'error' };
+        const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(createActionExecuteFailureError({ ok: false,
+            effectAttempted: false, errorCode: 'invalid_input', error: 'refused',
+            details: { blockId: 'step-2', blockTitle: 'Review', issues: [issue] } }), undefined, true, 'workflow.run.start'));
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure,
+        }), 'start')).toMatchObject({ message: 'workflows.issue.conversationAgentDiffers: Review', repair: 'none' });
+    });
+
+    it('names the shared pool that stopped a new step', () => {
+        const poolName = 'Night shift';
+        const startRefusal = createSharedPoolRunSignInRefusalV1(poolName);
+        const withdrawn = nameSharedPoolStartFailureV1(poolName, {
+            ok: false, errorCode: 'team_credential_access_removed', error: 'team_credential_access_removed',
+        });
+        expect(describeWorkflowStepSignInRefusal('connected_account_not_lendable', startRefusal.message)).toContain(poolName);
+        expect(describeWorkflowStepSignInRefusal(withdrawn.errorCode, withdrawn.error)).toContain(poolName);
+    });
+
+    it('names the Agent when a trigger cannot start it in Ask', () => {
+        expect(describeWorkflowStepSignInRefusal('acp_permission_intent_unsupported', '“Kiro” · Launch refused'))
+            .toBe('Kiro: session.startFailure.cause.acp_permission_intent_unsupported');
+    });
+
     it.each(['action_forbidden', 'credential_scope_denied'])('shows access denied for a Run now %s refusal', errorCode => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode, error: errorCode });
         const error = new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });
@@ -59,14 +107,28 @@ describe('workflowProblemPresentation', () => {
         ['saved_secret_unavailable', undefined, 'workflows.problem.preExecution.savedSecretUnavailable'],
         ['role_target_unavailable', undefined, 'workflows.problem.roleTargetUnavailable'],
         ['database_finding_unreadable', undefined, 'workflows.problem.databaseFindingUnreadable'],
+        ['project_script_not_found', undefined, 'workflows.problem.projectScriptNotFound'],
         ['database_finding_filtered', undefined, 'workflows.problem.databaseFindingFiltered'],
         ['database_finding_trigger_changed', undefined, 'workflows.problem.databaseFindingTriggerChanged'],
+        ['profile_upgrade_required', undefined, 'workflows.problem.preExecution.profileUpgradeRequired'],
     ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {
         const cause: ActionFailureCauseV1 | undefined = reason === undefined ? undefined : {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode,
             httpStatus: null, diagnostic: { reason },
         };
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode }, cause)?.message).toBe(message);
+    });
+
+    it('keeps the unfinished upgrade apart from a Preset that is gone when a start is refused', () => {
+        const refusal = (retained: readonly unknown[]) => readMissingProfileUpgradeRefusalV1('mine', { status: 'ready', source: 'destination',
+            records: [], diagnostics: [] } as unknown as Parameters<typeof readMissingProfileUpgradeRefusalV1>[1], { profiles: retained })
+            ?? actionStartTargetUnavailableV1(undefined, 'agent_start_context', 'profile_unavailable');
+        const said = (retained: readonly unknown[]) => {
+            const failure = WorkflowActionFailureV1Schema.parse(refusal(retained));
+            return resolveWorkflowProblemPresentation(new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure })).message;
+        };
+        expect(said([{ id: 'mine' }])).toBe('workflows.problem.preExecution.profileUpgradeRequired');
+        expect(said([])).toBe('workflows.problem.preExecution.profileUnavailable');
     });
 
     it('names the Role and both installed Agents when schedule admission cannot choose one', () => {
@@ -82,6 +144,23 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.message).toContain('Digest assistant');
         expect(presentation.message).toContain('OpenCode');
         expect(presentation.message).toContain('Codex');
+    });
+
+    it.each([
+        ['team', 'leveledSettings.place.team'], ['group', 'leveledSettings.place.group'],
+        ['project', 'leveledSettings.place.project'], ['home', 'leveledSettings.place.home'],
+    ] as const)('says that nothing was started and names the %s whose setting could not be read', (settingSource, place) => {
+        const cause: ActionFailureCauseV1 = { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
+            httpStatus: null, diagnostic: { reason: 'selection_unavailable', settingSource, settingId: 'coordinationBigWork' } };
+        const problem = resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'target_unavailable' }, cause);
+        expect(problem?.message).toContain('workflows.problem.preExecution.settingUnreadable');
+        expect(problem?.message).toContain(place);
+        expect(problem?.message).toContain('leveledSettings.bigWork.title');
+    });
+
+    it.each(['member', 'personal-project'] as const)('says it is the person’s own setting when their %s choice could not be read', settingSource => {
+        expect(describeWorkflowTargetUnavailableProblem({ reason: 'selection_unavailable', settingSource }).message)
+            .toBe('workflows.problem.preExecution.ownSettingUnreadable');
     });
 
     it('asks for a project when a new trigger has none to run in', async () => {
@@ -172,6 +251,34 @@ describe('workflowProblemPresentation', () => {
     });
 
     it.each([
+        ['broker_signer_unavailable', 'workflows.bi.hostedBrokerSignerUnavailable'],
+        ['broker_scope_mismatch', 'workflows.bi.hostedBrokerPackageInvalid'],
+        ['broker_permission_unconfirmed', 'standingPermissions.pausedProblem'],
+    ])('keeps the Broker refusal visible after a failed Stop Action (%s)', (rawCode, message) => {
+        const failure = normalizeWorkflowActionThrownError(
+            actionError(rawCode), undefined, true, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+        );
+        const error = new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure, actionFailure: failure,
+        });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ message, repair: 'none' });
+    });
+
+    it('explains why a saved GitLab push trigger cannot switch to Automatic', () => {
+        const failure = normalizeWorkflowActionThrownError(
+            createActionExecuteFailureError({
+                ok: false, errorCode: 'gitlab_webhook_signing_unavailable', error: 'gitlab_webhook_signing_unavailable',
+            }), undefined, true, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+        );
+        const error = new WorkflowActionError({
+            message: failure.error, rawCode: failure.errorCode, failure, actionFailure: failure,
+        });
+        expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+            message: 'projects.deployments.overviewStatus.pushAccount.askOnly', repair: 'none',
+        });
+    });
+
+    it.each([
         ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired', 'retry'],
         ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],
         // Saving again cannot turn the Account's setting on.
@@ -200,6 +307,7 @@ describe('workflowProblemPresentation', () => {
         ['machine_setup_app_preparation_unavailable', 'cloudComputers.appSetupUnavailable'],
         ['intent_changed', 'session.startFailure.cause.intent_changed'],
         ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
+        ['REMOTE_AUTH_REQUIRED', 'workflows.problem.repositoryAccountUnavailable'],
         ['workspace_conflict', 'workflows.problem.workspaceConflict'],
         ['project_files_copy_unavailable', 'workflows.problem.projectFilesCopyUnavailable'],
         ['project_files_copy_source_offline', 'workflows.problem.projectFilesCopySourceOffline'],
@@ -217,11 +325,13 @@ describe('workflowProblemPresentation', () => {
         ['cloud_runs_required', 'workflows.triggers.composerSentence.needsCloudRuns'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['broker_operation_unavailable', 'workflows.triggers.custody.refusals.savedKeyUnusable'],
+        ['broker_permission_unconfirmed', 'standingPermissions.pausedProblem'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['terms_acceptance_required', 'session.startFailure.cause.terms_acceptance_required'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],
         // The provider started the computer; its Happier is what stayed silent.
         ['daemon_not_running', 'machineDetailPage.recovery.daemonDown'],
+        ['prompt_doc_not_found', 'artifacts.promptNotFound'],
         ['artifact_encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         ['encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
         // A computer without the Account key reports only the code of a refused start.
@@ -347,6 +457,12 @@ describe('workflowProblemPresentation', () => {
             .toMatchObject({ message: 'crews.memberNotFromWorkflow' });
         expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
             message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
+    it('says that a step was cut off when its computer or Session was lost', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_host_lost' })).toMatchObject({
+            message: 'session.transcriptTurnEnd.cutOff', repair: 'none', accessibilitySemantics: 'alert',
         });
     });
 
@@ -506,6 +622,7 @@ describe('workflowProblemPresentation', () => {
         ['workspace_conflict', 'workflows.problem.workspaceConflict'],
         ['workspace_target_unavailable', 'workflows.problem.preExecution.sessionWorkspaceRequired'],
         ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
+        ['REMOTE_AUTH_REQUIRED', 'workflows.problem.repositoryAccountUnavailable'],
         ['project_files_copy_unavailable', 'workflows.problem.projectFilesCopyUnavailable'],
         ['project_files_copy_source_offline', 'workflows.problem.projectFilesCopySourceOffline'],
         ['project_files_copy_source_unreadable', 'workflows.problem.projectFilesCopySourceUnreadable'],
@@ -550,6 +667,15 @@ describe('workflowProblemPresentation', () => {
             failure: { ok: false, errorCode: 'workflow_conversation_unavailable', error: 'workflow_conversation_unavailable',
                 details: { code: 'workflow_conversation_unavailable', reason: 'agentTarget', expected: { kind: 'agent' }, observed: { kind: 'unset' } } } });
         expect(resolveWorkflowProblemPresentation(error)).toMatchObject({ message: 'workflows.problem.conversationChecks.agentTarget', repair: 'none' });
+    });
+    it('names the own agent a start could not take along, and keeps the list sentence when none is named', () => {
+        const refusal = (rawDetails?: unknown) => new WorkflowActionError({ rawCode: 'ACP_CATALOG_UNAVAILABLE', message: 'private diagnostics', rawDetails });
+        expect(resolveWorkflowProblemPresentation(refusal({ definitionId: 'my-reviewer' })).message).toContain('workflows.recovery.ownAgentUnavailable');
+        expect(resolveWorkflowProblemPresentation(refusal()).message).toBe('settings.acpCatalogUnavailable');
+        expect(formatWorkflowReasonDetails({ code: 'ACP_CATALOG_UNAVAILABLE', definitionId: 'my-reviewer' })).toBe('workflows.recovery.ownAgentUnavailable: my-reviewer');
+        const fromRegistry = deriveAcpRegistryDefinitionId('https://registry.example.test/agents.json', 'goose');
+        expect(resolveWorkflowProblemPresentation(refusal({ definitionId: fromRegistry })).message).toBe('workflows.recovery.ownAgentUnavailable: goose');
+        expect(formatWorkflowReasonDetails({ code: 'ACP_CATALOG_UNAVAILABLE', definitionId: fromRegistry })).toBe('workflows.recovery.ownAgentUnavailable: goose');
     });
     it('presents the exact-machine Agent probe repair rather than an opaque target refusal', () => {
         const error = new WorkflowActionError({ rawCode: 'target_unavailable', message: 'private diagnostics',
@@ -771,6 +897,15 @@ describe('workflowProblemPresentation', () => {
             .toMatchObject({ code: null, message: 'workflows.problem.generic' });
         expect(resolveWorkflowProblemPresentation(undefined))
             .toMatchObject({ code: null, message: 'workflows.problem.generic' });
+    });
+
+    it('tells a person to choose an Agent when a start by itself had none', () => {
+        expect(describeKnownWorkflowRunFailure('selectionRequired')).toMatchObject({ message: 'workflows.problem.preExecution.engineUnavailable' });
+    });
+
+    it('tells a person which working copy to choose when a start by itself was refused', () => {
+        expect(describeKnownWorkflowRunFailure('session_checkout_choice_required')).toMatchObject({ message: 'profiles.launchCheckout.askRefused' });
+        expect(describeKnownWorkflowRunFailure('session_checkout_choice_unavailable')).toMatchObject({ message: 'profiles.launchCheckout.unreadable' });
     });
 
     it('describes the unavailable feature as unavailable, not as a failed load', () => {

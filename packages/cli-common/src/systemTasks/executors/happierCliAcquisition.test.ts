@@ -32,7 +32,7 @@ describe('local command acquisition lifecycle', () => {
         const os = process.platform === 'win32' ? 'windows' : process.platform;
         const archive = `happier-v0.3.0-${os}-${process.arch}.tar.gz`;
         const checksums = 'checksums-happier-v0.3.0.txt';
-        res.end(`<ul>${[archive, checksums, `${checksums}.minisig`].map((name) => `<li><a href="/happier-dev/happier/releases/download/cli-stable/${name}">${name}</a><clipboard-copy value="sha256:${'a'.repeat(64)}"></clipboard-copy></li>`).join('')}</ul>`);
+        res.end(`<ul>${[archive, checksums, `${checksums}.minisig2`].map((name) => `<li><a href="/happier-dev/happier/releases/download/cli-stable/${name}">${name}</a><clipboard-copy value="sha256:${'a'.repeat(64)}"></clipboard-copy></li>`).join('')}</ul>`);
         return;
       }
       if (outcome === 'cancel' && requests === 1) controller.abort();

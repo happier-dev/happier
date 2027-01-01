@@ -241,6 +241,8 @@ export async function writeSessionTeamCredentialBindingsInTx(
         creationAuthorization?: ExternalActionExecutionAuthorizationBindingV1;
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
         sealedDirectModelGrant?: string;
+        /** A verified Workflow step publication accepts the resource's current revision. */
+        useCurrentWorkflowModelRevision?: boolean;
         /** Agent cutover owns the complete target witness set, including an empty set. */
         replaceExisting?: boolean;
     }>,
@@ -256,6 +258,7 @@ export async function writeSessionTeamCredentialBindingsInTx(
         teamVisibilityGrantConsent: input.teamVisibilityGrantConsent,
         sealedDirectModelGrant: input.sealedDirectModelGrant,
         replaceExisting: input.replaceExisting,
+        useCurrentWorkflowModelRevision: input.useCurrentWorkflowModelRevision,
     });
 }
 
@@ -270,6 +273,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         teamVisibilityGrantConsent?: Readonly<{ teamId: string }>;
         sealedDirectModelGrant?: string;
         replaceExisting?: boolean;
+        useCurrentWorkflowModelRevision?: boolean;
     }>,
 ): Promise<SessionTeamCredentialBindingWriteResult> {
     // Giving up shared models stays possible with the feature off: only a write that chooses one needs it.
@@ -326,6 +330,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             select: { nativeDeliveryJson: true },
         }) : null;
     let directSelection: SessionTeamCredentialProviderModelSelectionV1 | undefined;
+    let acceptedWorkflowModelRevision: number | undefined;
     for (const [index, intent] of input.intents.entries()) {
         if (intent.resourceId === null) continue;
         if (!input.authentication) return { ok: false, reason: "authentication_required" };
@@ -333,7 +338,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             sessionId: input.sessionId,
             accountId: input.accountId,
             resourceId: intent.resourceId,
-            expectedResourceRevision: intent.expectedResourceRevision,
+            expectedResourceRevision: input.useCurrentWorkflowModelRevision ? undefined : intent.expectedResourceRevision,
             deliveryMode: intent.deliveryMode,
             authentication: input.authentication,
         };
@@ -380,6 +385,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
             ? { ...intent, providerModelSelection: { ...nextModel, application: retainedApplication,
                 executionMachineId: previous?.executionMachineId } } : intent);
         if (!admitted.ok) return admitted;
+        if (input.useCurrentWorkflowModelRevision && resolved.ok) acceptedWorkflowModelRevision = resolved.resource.revision;
         if (input.sealedDirectModelGrant !== undefined && resolved.ok
             && !matchesAdmittedDirectGrantSource(resolved, input.sealedDirectModelGrant)) {
             return { ok: false, reason: 'source_replaced_or_missing' };
@@ -456,7 +462,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 slotKind: persistedSlotKind(intent.slot, intent.deliveryMode),
                 slotKey,
                 resourceId: intent.resourceId,
-                resourceRevision: intent.expectedResourceRevision,
+                resourceRevision: acceptedWorkflowModelRevision ?? intent.expectedResourceRevision,
                 nativeManagedId: native?.safeFacet.managedId ?? null,
                 // The slot kind identifies the payload. Direct retains Home's complete selection in the existing row.
                 nativeDeliveryJson: native ? JSON.stringify(native) : intent.deliveryMode !== 'vendor-native' && intent.providerModelSelection
@@ -1622,8 +1628,9 @@ function validateResolvedSessionTeamCredentialBindingIntent(
     if (intent.resourceId !== null && (intent.teamId !== undefined || result.binding.teamId === null) && result.binding.teamId !== intent.teamId) {
         return { ok: false, reason: "invalid_input" };
     }
-    // The member's picked Direct model is admitted here, before their device publishes the sealed key.
-    if (intent.resourceId === null || intent.slot.kind !== "provider_model" || result.binding.deliveryMode !== "direct") {
+    const deliveryMode = result.binding.deliveryMode;
+    if (intent.resourceId === null || intent.slot.kind !== "provider_model"
+        || (deliveryMode !== "direct" && deliveryMode !== "brokered")) {
         return { ok: true };
     }
     const selected = intent.providerModelSelection;
@@ -1636,11 +1643,12 @@ function validateResolvedSessionTeamCredentialBindingIntent(
         if (!parsed.success) return { ok: false, reason: "resource_corrupt" };
         policy = parsed.data;
     }
-    const { allowedModelIds, allowedProtocolKinds, reasoningEffort } = policy ?? {};
-    const { directAdmission: _claimed, requestedReasoningEffort, nativeSource: _native, ...authored } = selected;
-    if (!isTeamCredentialModelAllowed(allowedModelIds ?? null, authored.modelId)) {
+    if (!isTeamCredentialModelAllowed(policy?.allowedModelIds ?? null, selected.modelId)) {
         return { ok: false, reason: "model_not_allowed" };
     }
+    if (deliveryMode !== "direct") return { ok: true };
+    const { allowedProtocolKinds, reasoningEffort } = policy ?? {};
+    const { directAdmission: _claimed, requestedReasoningEffort, nativeSource: _native, ...authored } = selected;
     const applicationProtocol = authored.application?.protocol;
     const protocolKind = applicationProtocol && readTeamCredentialRequestProtocolKindForApplicationV1(applicationProtocol);
     if (applicationProtocol && allowedProtocolKinds && (!protocolKind || !allowedProtocolKinds.includes(protocolKind))) {
@@ -1754,7 +1762,7 @@ type SessionTeamCredentialResourceValidationResult =
         entitlement: Extract<TeamCredentialEntitlementDecision, { ok: true }>;
         source: Extract<TeamCredentialResourceSourceResolution, { status: "current" }>;
         /** The resource's own current source binding, parsed once here so no caller reparses it. */
-        sourceBinding: TeamCredentialSourceBindingV1;
+        sourceBinding: Exclude<TeamCredentialSourceBindingV1, { kind: 'saved_secret' }>;
         custodianAccountId: string;
         brokerPlacementFingerprint: string | null;
         /** Admitted resource row facts read in this transaction so callers avoid a duplicate lookup. */
@@ -1979,6 +1987,7 @@ async function validateLoadedSessionTeamCredentialResourceInTx(
     }
     const parsedSourceBinding = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!parsedSourceBinding.success) return { ok: false, reason: "resource_corrupt" };
+    if (parsedSourceBinding.data.kind === 'saved_secret') return { ok: false, reason: 'access_removed' };
     const source = preloaded?.source ?? await resolveTeamCredentialResourceSourceInTx(tx, {
         custodianAccountId: resource.custodianAccountId,
         source: parsedSourceBinding.data,
@@ -2118,7 +2127,11 @@ export async function resolvePlannedRunnerCredentialSelectionBindingInTx(
         selection?: TeamCredentialBrokerPlacementSelection;
     }>,
 ): Promise<
-    | Readonly<{ ok: true; binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }> }>
+    | Readonly<{
+        ok: true;
+        binding: Readonly<{ v: 1; resourceId: string; brokerMachineId: string; revision: number }>;
+        sourceBinding: Extract<SessionTeamCredentialResourceValidationResult, { ok: true }>['sourceBinding'];
+    }>
     | Readonly<{ ok: false; reason: SessionTeamCredentialBindingRejection }>
 > {
     const resource = await tx.teamCredentialResource.findUnique({
@@ -2160,6 +2173,7 @@ export async function resolvePlannedRunnerCredentialSelectionBindingInTx(
             brokerMachineId,
             revision: admitted.binding.resourceRevision,
         },
+        sourceBinding: admitted.sourceBinding,
     };
 }
 

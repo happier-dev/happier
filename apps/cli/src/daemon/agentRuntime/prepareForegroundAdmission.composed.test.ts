@@ -1,3 +1,5 @@
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, readdir, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
@@ -26,7 +28,7 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveSessionMessageModel } from '@/session/services/resolveSessionMessageModel';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { resolveAccountProfileForSessionStart } from '@/settings/profiles/resolveProfileForAgent';
@@ -131,6 +133,23 @@ function launchMemberCli() {
 afterEach(() => vi.restoreAllMocks());
 
 describe('foreground admission composed real Provider authorization seam', () => {
+  it('records the raw terminal birth interval', async () => {
+    await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } }, async fixture => {
+      const rawSettings = { sessionMessageCollect: { afterMinutes: 17 } };
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
+        settingsVersion: 1, loadedAtMs: 1 });
+      const result = await fixture.prepare({
+        agentId: 'claude',
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        sessionBirth: {},
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      const metadata = buildCommittedLaunchMetadata({ directory: fixture.directory,
+        options: { sessionMessageCollect: result.prepared.sessionMessageCollect } });
+      expect(readSessionMessageCollectV1(metadata)).toBe(17);
+    });
+  });
+
   it.each([undefined, 'default'] as const)('names the Agent in a raw terminal birth before the runner starts (permission mode: %s)', async permissionMode => {
     await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } }, async fixture => {
       const admission = await fixture.prepare({

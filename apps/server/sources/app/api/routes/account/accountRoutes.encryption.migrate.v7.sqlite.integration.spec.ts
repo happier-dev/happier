@@ -1,3 +1,4 @@
+import * as migrationLogging from "@/utils/logging/log";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from "node:crypto";
 import Fastify from "fastify";
@@ -29,6 +30,8 @@ import {
     type AccountEncryptionMigrateUnsignedRequest,
     type SessionOwnerMetadataEnvelopeV1,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent,
     encodePlainArtifactStoredContent,
     openSessionDataKeyBundleV0,
     sealSessionDataKeyBundleV0,
@@ -87,6 +90,10 @@ import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, ope
 import { stageArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
+import { prepareSessionMetadataTuplePatchV1, type SessionMetadataOwnerTupleMutationSnapshotV1 } from '@happier-dev/cli-common/sessionMetadata';
+import { AgentStateSchema, listPendingRequests, type AgentState } from '@happier-dev/session-core';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { buildSessionFollowRulePhysicalKeyV1, SessionFollowRuleDefinitionV1Schema, SessionFollowRuleStoredRowV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -116,7 +123,7 @@ import { openAesGcmPayloadWebCrypto, sealAesGcmPayloadWebCrypto } from '@happier
 import { frameSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import * as privateFiles from '@/storage/blob/files';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
-import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { encodeArtifactKindV1, tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } from '@/app/discussions/accessService';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -124,6 +131,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 
 import { openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowInvocationFilmV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
@@ -142,6 +150,7 @@ import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAc
 import { AutomationObservationOnlyDefinitionV1Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { HostedDataViewDeliveryBindingV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { publishHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
@@ -329,6 +338,20 @@ async function readSessionMigrationState(accountId: string) {
     return { account, sessions, changes, snapshots };
 }
 
+async function expectLoggedInventoryRefusal(inject: () => PromiseLike<{ statusCode: number; body: string; json(): unknown }>, check: string) {
+    const diagnostic = vi.spyOn(migrationLogging, 'log');
+    try {
+        const refused = await inject();
+        expect(refused.statusCode, refused.body).toBe(400);
+        expect(refused.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+        expect(diagnostic).toHaveBeenCalledWith({
+            module: 'account-encryption', level: 'error', route: 'POST /v1/account/encryption/migrate', check,
+        }, 'Account encryption change refused');
+    } finally {
+        diagnostic.mockRestore();
+    }
+}
+
 async function createE2eeSessionInventoryFixture() {
     const account = await db.account.create({
         data: {
@@ -405,9 +428,6 @@ async function createE2eeSessionInventoryFixture() {
             items: sessions.map((session) => ({
                 sessionId: session.id,
                 expectedMetadataLayoutVersion: 1 as const,
-                expectedMetadataVersion: session.metadataVersion,
-                expectedAgentStateVersion:
-                    session.agentStateVersion,
                 expectedOwnerMetadata: sourceOwnerMetadata,
                 ownerMetadata: targetOwnerMetadata,
             })),
@@ -1243,7 +1263,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }
     });
 
-    it.each(['text', 'binary'] as const)("preserves retained Artifact %s bodies through plain to E2EE to plain transitions and exact replay", async kind => {
+    it.each(['text', 'binary'] as const)("preserves retained Artifact %s bodies through repeated Account mode changes and exact replay", async kind => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1267,11 +1287,21 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const sealPlain = (field: "header" | "body", value: string) => storePlainArtifactDbBytes({
             accountId: account.id, artifactId, field, content: Buffer.from(value, "base64"),
         })!;
+        const writtenAt = new Date(2345);
+        const storedPlainHeader = sealPlain("header", plainHeader);
+        const storedPlainBody = sealPlain("body", plainBody);
+        const storedPlainRevision = sealPlain("body", plainRevision);
+        const textBytes = storedPlainHeader.byteLength + storedPlainBody.byteLength + storedPlainRevision.byteLength;
+        if (kind === 'text') {
+            const textLimit = textBytes + Math.floor(storedPlainBody.byteLength / 2);
+            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(textLimit);
+            process.env.HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES = String(textLimit);
+        }
         await db.artifact.create({ data: { id: artifactId, accountId: account.id,
-            header: sealPlain("header", plainHeader), body: sealPlain("body", plainBody),
+            header: storedPlainHeader, body: storedPlainBody, bodyWrittenBy: account.id, updatedAt: writtenAt,
             headerVersion: 1, bodyVersion: 3, dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
             currentBlobId: kind === 'binary' ? privateBlobs[0]!.blobId : null,
-            revisions: { create: [{ bodyVersion: 1, body: sealPlain("body", plainRevision), createdAt: new Date(1234),
+            revisions: { create: [{ bodyVersion: 1, body: storedPlainRevision, createdAt: new Date(1234),
                 blobId: kind === 'binary' ? privateBlobs[1]!.blobId : null }] },
         } });
         if (kind === 'binary') for (const blob of privateBlobs) {
@@ -1287,12 +1317,19 @@ describe("account encryption migration .7 SQLite matrix", () => {
             purpose: 'artifact', dataKey: new Uint8Array(32).fill(27), randomBytes: retained.randomBytes,
             recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(retained.enrollment.binding) },
         })).encryptedDataKey;
-        const encryptedHeader = privacyKit.encodeBase64(new Uint8Array([2, 11, 12]));
-        const encryptedBody = privacyKit.encodeBase64(new Uint8Array([2, 21, 22]));
-        const encryptedRevision = privacyKit.encodeBase64(new Uint8Array([2, 31, 32]));
+        // In either encoding the text Artifact uses more than half its budget
+        // with enough space for only half a copy of the current body.
+        const opaqueVersion = (marker: number, storedPlainSize: number) => {
+            const bytes = new Uint8Array(kind === 'text' ? storedPlainSize : 3).fill(marker);
+            bytes[0] = 2;
+            return privacyKit.encodeBase64(bytes);
+        };
+        const encryptedHeader = opaqueVersion(11, storedPlainHeader.byteLength);
+        const encryptedBody = opaqueVersion(21, storedPlainBody.byteLength);
+        const encryptedRevision = opaqueVersion(31, storedPlainRevision.byteLength);
         const app = createTestApp();
         try {
-            for (const toMode of ["e2ee", "plain"] as const) {
+            for (const toMode of ["e2ee", "plain", "e2ee"] as const) {
                 const sourceAccount = await db.account.findUniqueOrThrow({ where: { id: account.id } });
                 const source = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { revisions: true } });
                 const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(sourceAccount);
@@ -1332,7 +1369,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(response.statusCode, response.body).toBe(200);
                 const committed = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { revisions: true } });
                 expect(committed.revisions).toHaveLength(1);
+                expect(committed).toMatchObject({
+                    headerVersion: source.headerVersion + 1, bodyVersion: 3, updatedAt: writtenAt, bodyWrittenBy: account.id,
+                });
+                expect(privacyKit.encodeBase64(openArtifactStoredContentBytes({ accountId: account.id, artifactId,
+                    mode: toMode, field: "body", dataEncryptionKey: committed.dataEncryptionKey, content: committed.body })!))
+                    .toBe(toMode === "plain" ? plainBody : encryptedBody);
                 const revision = committed.revisions[0]!;
+                if (kind === 'text') {
+                    expect(committed.header.byteLength + committed.body.byteLength + revision.body.byteLength).toBe(textBytes);
+                }
                 expect(revision.bodyVersion).toBe(1);
                 expect(revision.createdAt).toEqual(new Date(1234));
                 expect(privacyKit.encodeBase64(openArtifactStoredContentBytes({ accountId: account.id, artifactId,
@@ -1480,6 +1526,91 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
+    it("turns off encryption after an idempotent Run now while preserving its occurrence identity", async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_WORKFLOWS__ENABLED: "1",
+        });
+        const owner = await createRecipient("e2ee", 42);
+        const accountId = owner.id;
+        const machineKey = owner.randomBytes(32);
+        const { encryptedDataKey } = await sealAccountRecipientDataKey({
+            purpose: "machine", dataKey: machineKey, randomBytes: owner.randomBytes,
+            recipient: { kind: "other", recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) },
+        });
+        const metadata = { host: "test-machine" };
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId, active: true, lastActiveAt: new Date(),
+            metadata: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(metadata, machineKey)),
+            dataEncryptionKey: privacyKit.decodeBase64(encryptedDataKey),
+        } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Check" });
+        if (recipe.workflow.t !== "plain") throw new Error("Expected plain Workflow fixture");
+        const encryptedWorkflow = { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+            kind: "automation_template_payload",
+            material: { type: "legacy", secret: owner.recoverySecret, contentRoot: deriveAccountContentRootV2(owner.recoverySecret) },
+            payload: recipe.workflow.v, randomBytes: owner.randomBytes,
+        }) };
+        const automation = await db.automation.create({ data: {
+            accountId, name: "Run now", enabled: true, targetType: null,
+            templateVersion: recipe.templateVersion, templateCiphertext: JSON.stringify({ ...recipe, workflow: encryptedWorkflow }),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+        } });
+
+        const app = createTestApp();
+        const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
+        try {
+            registerAutomationV3Routes(app);
+            const started = await app.inject({ method: "POST", url: `/v3/automations/${automation.id}/run-now`,
+                headers: { ...headers, "idempotency-key": randomUUID() } });
+            expect(started.statusCode, started.body).toBe(200);
+            const run = await db.automationRun.findFirstOrThrow({ where: { accountId, automationId: automation.id } });
+            expect(run).toMatchObject({ causeKind: "manual", occurrenceKey: expect.any(String) });
+            const read = await app.inject({ method: "GET", headers,
+                url: "/v1/account/encryption/migrate/automations/inventory?toMode=plain" });
+            expect(read.statusCode, read.body).toBe(200);
+            const { templates, runs } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(read.json());
+            expect(templates.map(item => item.automationId)).toEqual([automation.id]);
+            expect(runs.map(item => [item.runId, item.expectedRunRevision])).toEqual([[run.id, run.revision]]);
+
+            const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+            const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const payload = {
+                toMode: "plain", expectedAccountVersion: account.seq, expectedSettingsVersion: account.settingsVersion,
+                expectedSigningKeyFingerprint: signingKeyFingerprint, expectedContentKeyFingerprint: contentKeyFingerprint,
+                settingsContent: null, connectedServices: { action: "assert_empty" }, todos: { action: "assert_empty" },
+                sessions: { action: "assert_empty" }, artifacts: { action: "assert_empty" }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+                machines: { action: "migrate", items: [{
+                    machineId: machine.id, expectedMetadataVersion: machine.metadataVersion,
+                    expectedDaemonStateVersion: machine.daemonStateVersion, expectedDataEncryptionKey: encryptedDataKey,
+                    metadata: encodePlainMachineStoredContent(metadata), daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    contentPublicKeyFingerprint: null,
+                }] },
+                automations: { action: "migrate",
+                    templates: templates.map(item => ({
+                        automationId: item.automationId, expectedTemplateVersion: item.expectedTemplateVersion,
+                        templateCiphertext: JSON.stringify({ ...recipe, templateVersion: item.expectedTemplateVersion + 1 }),
+                        triggerDefinitionEnvelopes: [],
+                    })),
+                    runs: runs.map(item => ({
+                        runId: item.runId, expectedRunRevision: item.expectedRunRevision,
+                        executionInputEnvelope: JSON.stringify(recipe.workflow), triggerEvidenceEnvelope: null,
+                        occurrenceEvidenceEqualityTag: null, resultEnvelope: null, replyContextEnvelope: null, failureDetailEnvelope: null,
+                    })),
+                },
+            } satisfies AccountEncryptionMigrateRequest;
+            const converted = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload });
+            expect(converted.statusCode, converted.body).toBe(200);
+            expect(converted.json()).toMatchObject({ mode: "plain" });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+                occurrenceKey: run.occurrenceKey, revision: run.revision + 1,
+                executionInputEnvelope: JSON.stringify(recipe.workflow),
+            });
+        } finally { await app.close(); }
+    });
+
     it.each(["complete", "retained", "film", "kept film"] as const)("preserves Workflow Run steps through both conversions and replay with %s history", async (history) => {
         const retainFinished = history === "retained";
         harness.resetEnv({
@@ -1530,8 +1661,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
             sha256: createHash("sha256").update(movie).digest("hex") };
         const path = workflowRunFileContentPath(accountId, runId, reference.blobId);
         const firstStorageKey = `workflow-runs/${reference.blobId}/${randomUUID()}`;
-        const film = kept ? { status: "kept", chapters: [], download: reference } as const :
-            { status: "dropped", reason: "passed" } as const;
+        const film: WorkflowInvocationFilmV1 = kept
+            ? { status: "kept", chapters: [], download: reference }
+            : { status: "dropped", reason: "passed" };
         if (kept) {
             const stored = preparePrivateBinaryContent(path, { t: "plain", v: movie.toString("base64") }).stored;
             await privateFiles.writePrivateFile(firstStorageKey, stored);
@@ -1551,24 +1683,82 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const oldestCheckId = randomUUID();
         const newestCheckId = randomUUID();
         const triggerId = randomUUID();
-        const observationTemplate = (templateVersion: number) => JSON.stringify({ kind: "observationOnly", templateVersion });
+        const machineTriggerId = randomUUID();
+        const brokerRef = { brokerId: randomUUID(), permission: {
+            permissionId: randomUUID(), permissionDigest: createHash("sha256").update("saved check approval").digest("base64url"),
+        } };
+        // Home only parses the permission reference and leaves the private operand and review to their owners.
+        const brokerPin = { ...brokerRef, input: { sealedOperand: { keyId: "broker-key", ciphertext: "YQ" } } };
+        const observationTemplate = (templateVersion: number, active: boolean, brokerDeliveryReview: string) => JSON.stringify({
+            kind: "observationOnly", templateVersion, brokerDelivery: active ? brokerPin : brokerRef, brokerDeliveryReview,
+        });
         const check = retainFinished ? await db.automation.create({ data: {
-            accountId, name: "Hosted check", targetType: null, templateVersion: 1, templateCiphertext: observationTemplate(1),
+            accountId, name: "Hosted check", targetType: null, enabled: true, cloudJobKind: "data_view_run",
+            templateVersion: 1, templateCiphertext: observationTemplate(1, true, "source-review"),
         } }) : null;
         const period = { from: 1000, to: 2000 };
         const failed = { at: 2000, period, outcome: "failed", reason: "private failure detail" };
         const crossed = { at: 3000, period, outcome: "crossed", value: 19, limits: [5, 10] };
         const measuredPayload = { sealed: "retained-observation-state", reading: crossed };
-        if (check) {
+        const scriptReadings = [
+            { at: 1000, outcome: "good" as const, value: 29, limits: [24] },
+            { at: 2000, outcome: "crossed" as const, value: 19, limits: [24] },
+        ];
+        const scriptReadingHistory = [
+            { runId: newestId, reading: scriptReadings[1]! },
+            { runId: oldestId, reading: scriptReadings[0]! },
+        ];
+        const createTeamReader = async () => {
+            const reader = await createRecipient("e2ee", 39);
+            const sourceOwner = await db.account.create({ data: { encryptionMode: "plain" } });
+            const team = await db.team.create({ data: { name: "Number Check readers" } });
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: sourceOwner.id,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            } });
+            await db.artifactGrant.create({ data: { principalKind: "team", artifactId: artifact.id,
+                teamId: team.id, accessLevel: "view", createdByAccountId: sourceOwner.id } });
+            await db.teamMembership.createMany({ data: [accountId, reader.id].map(memberId => ({
+                teamId: team.id, accountId: memberId, role: "member",
+            })) });
+            const readerAccount = await db.account.findUniqueOrThrow({ where: { id: reader.id } });
+            const { contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(readerAccount);
+            if (!contentKeyFingerprint) throw new Error("Missing the Team reader's content key fingerprint");
+            const encryption: AvailableAutomationAccountEncryptionV1 = { kind: "available",
+                witness: { mode: "e2ee", version: reader.seq, contentKeyFingerprint },
+                material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee",
+                    material: { type: "legacy", secret: reader.recoverySecret, contentRoot: deriveAccountContentRootV2(reader.recoverySecret) } }),
+            };
+            return { accountId: reader.id, encryption, sourceArtifactId: artifact.id, visibleTeamId: team.id };
+        };
+        const teamReader = check ? await createTeamReader() : null;
+        if (check && teamReader) {
             for (const [id, checkId, createdAt] of [
                 [oldestId, oldestCheckId, new Date(1000)], [newestId, newestCheckId, new Date(2000)],
             ] as const) {
                 await db.automationRun.create({ data: {
-                    id, accountId, originKind: "direct", causeKind: null,
+                    id, accountId, linkedAccountId: accountId, automationId: check.id, originKind: "automation",
+                    sourceArtifactId: teamReader.sourceArtifactId, visibleTeamId: teamReader.visibleTeamId,
+                    triggerId: machineTriggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: 1,
+                    causeOccurredAt: createdAt, causeScheduledFor: createdAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                        triggerId: machineTriggerId, evidence: { v: 1, kind: "schedule", scheduledFor: createdAt.getTime() },
+                    }),
                     state: "succeeded", workflowCustodyState: "settled", startedAt: createdAt,
                     createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt, revision: 3, originDeliveryAckRevision: 3,
                     workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                         mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+                    })),
+                } });
+                const recordId = randomUUID();
+                await db.workflowRunInvocation.create({ data: {
+                    id: recordId, runId: id, sequence: 0n, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed",
+                    contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                        mode: "plain", binding: { ...binding, runId: id, recordId },
+                        progress: { kind: "happier.workflow-progress.v1", blockKind: "root", attempt: "0",
+                            invocationPath: { blockId: "$root", scope: [] }, logicalInvocationRecordId: recordId,
+                            checkReading: scriptReadings[id === oldestId ? 0 : 1] },
                     })),
                 } });
                 await db.automationRun.create({ data: {
@@ -1641,13 +1831,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
         try {
             registerWorkflowRunStorageRoutes(app);
-            const readCheckHistory = async () => {
-                const result = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers,
-                    payload: { operation: "readings", triggerIds: [triggerId] } });
+            const readCheckHistory = async (id = triggerId, readerAccountId = accountId) => {
+                const result = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                    headers: { ...headers, "x-test-user-id": readerAccountId },
+                    payload: { operation: "readings", triggerIds: [id] } });
                 expect(result.statusCode, result.body).toBe(200);
-                return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[triggerId];
+                return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[id];
             };
-            if (check) {
+            if (check && teamReader) {
+                expect(await readCheckHistory(machineTriggerId)).toEqual(scriptReadingHistory);
+                expect(await readCheckHistory(machineTriggerId, teamReader.accountId)).toEqual(scriptReadingHistory);
                 expect(await readCheckHistory()).toEqual([{ runId: newestCheckId, reading: crossed }, { runId: oldestCheckId, reading: crossed }]);
             }
             for (const toMode of ["e2ee", "plain"] as const) {
@@ -1655,7 +1848,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 if (check) {
                     const { templateVersion } = await db.automation.findUniqueOrThrow({ where: { id: check.id } });
                     templates.push({ automationId: check.id, expectedTemplateVersion: templateVersion,
-                        templateCiphertext: observationTemplate(templateVersion + 1), triggerDefinitionEnvelopes: [] });
+                        templateCiphertext: observationTemplate(templateVersion + 1, toMode === "e2ee", `review-for-${toMode}`),
+                        triggerDefinitionEnvelopes: [] });
                 }
                 if (retainFinished && toMode === "plain") {
                     const automation = await db.automation.create({ data: {
@@ -1805,7 +1999,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     };
                     const { revision } = await readRun(runId);
                     await db.automationRun.update({ where: { id: runId }, data: { revision: revision + 1 } });
-                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    const afterChange = await readState();
+                    await expectLoggedInventoryRefusal(() => app.inject(request), 'automations.run-revision');
+                    expect(await readState()).toEqual(afterChange);
                     await db.automationRun.update({ where: { id: runId }, data: { revision } });
 
                     const added = await createComparisonRun(randomUUID());
@@ -1834,12 +2030,39 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 }
                 const response = await app.inject(request);
                 expect(response.statusCode, response.body).toBe(200);
+                if (check) {
+                    const keptCheck = await db.automation.findUniqueOrThrow({ where: { id: check.id } });
+                    expect(keptCheck.enabled).toBe(false);
+                    expect(JSON.parse(keptCheck.templateCiphertext!)).toEqual({
+                        kind: "observationOnly", templateVersion: keptCheck.templateVersion,
+                        brokerDelivery: brokerRef, brokerDeliveryReview: `review-for-${toMode}`,
+                    });
+                }
                 if (retainFinished) {
                     expect(await readRun(oldestId)).toEqual(beforeOldest);
                     const newest = await readRun(newestId);
                     if (firstSwitch) {
                         expect(parseWorkflowStoredContentEnvelopeV1(newest.workflowAcceptedSnapshotEnvelope)?.t).toBe("encrypted");
                         expect(newest.originDeliveryAckRevision).toBe(newest.revision);
+                        if (!teamReader) throw new Error("Missing the Team reader fixture");
+                        for (const reader of [{ accountId, encryption: null }, teamReader]) {
+                            const scriptHistory = await readCheckHistory(machineTriggerId, reader.accountId);
+                            const [convertedReading, retainedReading] = scriptHistory ?? [];
+                            expect.soft(retainedReading, reader.accountId).toEqual(scriptReadingHistory[1]);
+                            expect(convertedReading?.runId).toBe(newestId);
+                            if (!convertedReading || 'reading' in convertedReading) throw new Error("Missing converted script progress");
+                            const { keyCensus: census, rootProgress } = convertedReading;
+                            const encryption = reader.encryption ?? encryptionFor(census.ownerAccountCurrentness);
+                            const key = await resolveWorkflowRunDataKeyV1({ encryption, census });
+                            if (key.kind !== "available") throw new Error(key.kind);
+                            const index = rootProgress.index;
+                            const looked = openWorkflowProgressSnapshotV1({ ...key.encryption.runCrypto,
+                                binding: { ...binding, runId: newestId, recordId: index.id },
+                                envelope: parseWorkflowStoredContentEnvelopeV1(rootProgress.contentEnvelope),
+                            });
+                            expect.soft(looked.kind === "available" ? looked.content.checkReading : null, reader.accountId)
+                                .toEqual(scriptReadings[1]);
+                        }
                         const retained = { at: crossed.at, period, outcome: crossed.outcome };
                         const stored = await db.automationRunEvent.findMany({
                             where: { runId: { in: [oldestCheckId, newestCheckId] }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
@@ -1997,13 +2220,15 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const before = await db.artifact.findMany({ where: { accountId: account.id }, orderBy: { id: "asc" }, include: { revisions: true } });
         const app = createTestApp();
         try {
-            const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+            const inject = () => app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
                 headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
-            if (drift.endsWith("_quota")) {
+            if (drift === "added_artifact") await expectLoggedInventoryRefusal(inject, 'artifacts.census');
+            const response = drift === "added_artifact" ? null : await inject();
+            if (response && drift.endsWith("_quota")) {
                 expect(response.statusCode, response.body).toBe(413);
                 expect(response.json()).toEqual({ error: "quota_exceeded", budget: drift === "account_quota" ? "account" : "document",
                     limitBytes, usedBytes: drift === "account_quota" ? convertedDocumentBytes * 2 : convertedDocumentBytes });
-            } else {
+            } else if (response) {
                 expect(response.statusCode, response.body).toBe(400);
                 expect(response.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
             }
@@ -2012,6 +2237,72 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
+    it("allows an over-limit Account to switch to a smaller artifact footprint", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" });
+        process.env.HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES = "1";
+        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        const artifactId = randomUUID();
+        const sourceBody = Buffer.alloc(1024, 2);
+        const sourceKey = Buffer.from([3, 4, 5]);
+        await db.artifact.create({ data: { id: artifactId, accountId: account.id,
+            header: Buffer.alloc(512, 6), body: sourceBody, headerVersion: 1, bodyVersion: 3,
+            dataEncryptionKey: sourceKey, revisions: { create: [{ bodyVersion: 1, body: Buffer.alloc(512, 7) }] } } });
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        const payload = { toMode: "plain" as const, expectedAccountVersion: account.seq,
+            expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+            expectedSettingsVersion: 0, settingsContent: null, connectedServices: { action: "assert_empty" as const },
+            automations: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const }, todos: { action: "assert_empty" as const },
+            sessions: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+            artifacts: { action: "migrate" as const, items: [{ artifactId, expectedHeaderVersion: 1, expectedBodyVersion: 3,
+                expectedDataEncryptionKey: privacyKit.encodeBase64(sourceKey), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                recipientKeyEnvelopes: [], blobs: [], header: encodePlainArtifactStoredContent({ title: "T" }),
+                body: encodePlainArtifactStoredContent({ body: "B" }), revisions: [{ bodyVersion: 1,
+                    expectedBody: privacyKit.encodeBase64(Buffer.alloc(512, 7)), body: encodePlainArtifactStoredContent({ body: "R" }) }] }] } };
+        const app = createTestApp();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+                headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } })).toEqual({ encryptionMode: "plain" });
+        } finally { await app.close(); }
+    });
+
+     it("does not charge approval growth to the Account quota, but charges an ordinary document", async () => {
+        const run = async (kind: string | null, expectStatus: number) => {
+            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" });
+            process.env.HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES = "3";
+            const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+            const artifactId = randomUUID();
+            const sourceKey = Buffer.from([3, 4, 5]);
+            await db.artifact.create({ data: { id: artifactId, accountId: account.id, kind,
+                header: Buffer.from([2]), body: Buffer.from([3, 4]), headerVersion: 1, bodyVersion: 3,
+                dataEncryptionKey: sourceKey } });
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const targetHeader = kind === null ? { title: "Document" } : { kind: "approval_request.v1", approvalStatus: "pending" };
+            const targetBody = { body: "x".repeat(200) };
+            const payload = { toMode: "plain" as const, expectedAccountVersion: account.seq,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                expectedSettingsVersion: 0, settingsContent: null, connectedServices: { action: "assert_empty" as const },
+                automations: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const }, todos: { action: "assert_empty" as const },
+                sessions: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+                artifacts: { action: "migrate" as const, items: [{ artifactId, expectedHeaderVersion: 1, expectedBodyVersion: 3,
+                    expectedDataEncryptionKey: privacyKit.encodeBase64(sourceKey), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    recipientKeyEnvelopes: [], blobs: [], header: encodePlainArtifactStoredContent(targetHeader),
+                    body: encodePlainArtifactStoredContent(targetBody), revisions: [] }] } };
+            const app = createTestApp();
+            try {
+                const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+                    headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
+                expect(response.statusCode, response.body).toBe(expectStatus);
+                if (expectStatus === 200) expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { encryptionMode: true } })).toEqual({ encryptionMode: "plain" });
+                else expect(response.json()).toMatchObject({ error: "quota_exceeded", budget: "account", limitBytes: 3 });
+            } finally { await app.close(); }
+        };
+        await run(encodeArtifactKindV1({ kind: "other", kindHint: "approval_request.v1" }), 200);
+        await run(null, 413);
+    });
     it.each(["plain", "e2ee"] as const)("converts current Project Trust atomically without history and replays exact row acknowledgements (%s source)", async (fromMode) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
         const retained = createRetainedAccountKeys();
@@ -3001,6 +3292,13 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 }
                 const firstPhysicalKey = buildProjectAccountRowPhysicalKeyV1(payloads[0]!.key);
                 const firstBefore = before.find(row => row.key === firstPhysicalKey)!;
+                if (toMode === 'e2ee') {
+                    const captured = await build({ items });
+                    const where = { accountId_key: { accountId: account.id, key: firstPhysicalKey } };
+                    await db.userKVStore.update({ where, data: { version: { increment: 1 } } });
+                    await expectLoggedInventoryRefusal(() => app.inject({ ...options, payload: captured }), 'project_rows.revision');
+                    await db.userKVStore.update({ where, data: { version: firstBefore.version } });
+                }
                 await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: firstPhysicalKey } },
                     data: { value: new TextEncoder().encode(JSON.stringify(items[0]!.content)) } });
                 const mixed = await app.inject({ ...options, payload: await build({ items }) });
@@ -3229,10 +3527,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         items: sessions.map((session) => ({
                             sessionId: session.id,
                             expectedMetadataLayoutVersion: 1,
-                            expectedMetadataVersion:
-                                session.metadataVersion,
-                            expectedAgentStateVersion:
-                                session.agentStateVersion,
                             expectedOwnerMetadata:
                                 sourceOwnerMetadata,
                             ownerMetadata: targetOwnerMetadata,
@@ -3419,8 +3713,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
             ...overflowSessions.map((session) => ({
                 sessionId: session.id,
                 expectedMetadataLayoutVersion: 1 as const,
-                expectedMetadataVersion: session.metadataVersion,
-                expectedAgentStateVersion: session.agentStateVersion,
                 expectedOwnerMetadata: fixture.sourceOwnerMetadata,
                 ownerMetadata: fixture.targetOwnerMetadata,
             })),
@@ -3526,10 +3818,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 items: sessions.map((session) => ({
                     sessionId: session.id,
                     expectedMetadataLayoutVersion: 1 as const,
-                    expectedMetadataVersion:
-                        session.metadataVersion,
-                    expectedAgentStateVersion:
-                        session.agentStateVersion,
                     expectedOwnerMetadata:
                         sourceOwnerMetadata,
                     ownerMetadata: targetOwnerMetadata,
@@ -3684,9 +3972,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
         });
         const fixture = await createE2eeSessionInventoryFixture();
         const [readable, step] = fixture.sessions;
+        const stepDisplay = sealSessionOwnerDisplayEnvelopeV1({
+            accountMode: 'e2ee', display: { v: 1, name: 'Workflow step' },
+            material: SESSION_OWNER_MATERIAL, randomBytes: tweetnacl.randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        });
+        if (!stepDisplay.ok) throw new Error(stepDisplay.reason);
         const storedStep = await db.session.update({
             where: { id: step!.id },
-            data: { encryptionMode: 'e2ee', originKind: 'run_step', originRunId: 'legacy-hosted-run' },
+            data: { encryptionMode: 'e2ee', originKind: 'run_step', originRunId: 'legacy-hosted-run',
+                displayProjectionV1: JSON.stringify({ v: 1, metadataLayoutVersion: 1,
+                    sourceMetadataVersion: step!.metadataVersion, shared: { t: 'encrypted', c: 'shared-display' },
+                    owner: stepDisplay.envelope }) },
         });
         const stepKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
             purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
@@ -3714,9 +4011,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
             });
             const wrongOwner = await migrate(retain(readableItem!), retain(stepItem!));
             expect(wrongOwner.statusCode, wrongOwner.body).toBe(400);
-            const first = await migrate(readableItem!, retain(stepItem!));
+            const retainedStep = { ...retain(stepItem!), expectedOwnerDisplay: stepDisplay.envelope };
+            const first = await migrate(readableItem!, retainedStep);
             expect(first.statusCode, first.body).toBe(200);
-            const replay = await migrate(readableItem!, retain(stepItem!));
+            const replay = await migrate(readableItem!, retainedStep);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(first.json());
             const inventory = await app.inject({
@@ -3873,9 +4171,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                                 index === 0
                                     ? {
                                         ...item,
-                                        expectedMetadataVersion:
-                                            item.expectedMetadataVersion
-                                            + 1,
+                                        sessionId: `${item.sessionId}-changed`,
                                     }
                                     : item,
                         ),
@@ -4211,7 +4507,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
     it.each([
         "owner",
         "shared_editor",
-    ] as const)("serializes a concurrent %s writer and rejects the stale migration inventory without overwriting the writer", async (
+    ] as const)("serializes the Account switch after a concurrent %s writer", async (
         writerMode,
     ) => {
         harness.resetEnv({
@@ -4244,6 +4540,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 },
             });
         }
+        const before = await readSessionMigrationState(fixture.account.id);
         const writerAcquired = deferred();
         const releaseWriter = deferred();
         const writerTargetOwner =
@@ -4326,26 +4623,24 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(migrationSettled).toBe(false);
             releaseWriter.resolve();
             await writer;
-            const afterWriter =
-                await readSessionMigrationState(
-                    fixture.account.id,
-                );
-
             const response = await migration;
-            expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({
-                error: "invalid-params",
-                reason: "migration_inventory_changed",
+            const afterSwitch = await readSessionMigrationState(fixture.account.id);
+            if (writerMode === "owner") {
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
+                expect(afterSwitch.account.encryptionMode).toBe("e2ee");
+            } else {
+                expect(response.statusCode, response.body).toBe(200);
+                expect(afterSwitch.account.encryptionMode).toBe("plain");
+            }
+            const targetOwner = encodeSessionOwnerMetadataEnvelopeV1(fixture.targetOwnerMetadata);
+            const archived = before.sessions.find(session => session.id !== active.id)!;
+            expect(afterSwitch.sessions.find(session => session.id === archived.id)).toEqual({
+                ...archived,
+                ownerMetadata: writerMode === "owner" ? archived.ownerMetadata : targetOwner,
             });
-            await expect(
-                readSessionMigrationState(fixture.account.id),
-            ).resolves.toEqual(afterWriter);
-            expect(afterWriter.account.encryptionMode).toBe("e2ee");
-            expect(
-                afterWriter.sessions.find(
-                    (session) => session.id === active.id,
-                ),
-            ).toMatchObject({
+            expect(afterSwitch.sessions.find(session => session.id === active.id)).toMatchObject({
+                agentStateVersion: active.agentStateVersion + (writerMode === "owner" ? 1 : 0),
                 metadata:
                     writerMode === "owner"
                         ? "owner-writer-shared"
@@ -4356,7 +4651,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         ? encodeSessionOwnerMetadataEnvelopeV1(
                             writerTargetOwner,
                         )
-                        : active.ownerMetadata,
+                        : targetOwner,
                 agentState:
                     writerMode === "owner"
                         ? "owner-writer-agent"
@@ -4368,6 +4663,95 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await app.close();
         }
     }, 30_000);
+
+    it("carries a question published during an Account switch and stores its answer after reopening", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
+        const fixture = await createE2eeSessionInventoryFixture();
+        const active = fixture.sessions.find(session => session.tag === "active-layout-1")!;
+        const { encryptSessionPayload, decryptSessionPayload } = await vi.importActual<{
+            encryptSessionPayload(params: { ctx: { encryptionKey: Uint8Array; encryptionVariant: 'dataKey' }; payload: unknown }): string;
+            decryptSessionPayload(params: { ctx: { encryptionKey: Uint8Array; encryptionVariant: 'dataKey' }; ciphertextBase64: string }): unknown;
+        }>('../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+        const ctx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+        const empty: AgentState = { requests: {} };
+        const question = { kind: "user_action" as const, tool: "AskUserQuestion", turnId: "turn-1", createdAt: 100,
+            arguments: { questions: [{ question: "Which layout?", options: [{ label: "Compact" }, { label: "Wide" }] }] } };
+        const asked: AgentState = { requests: { question } };
+        const app = createTestApp();
+        registerSessionListingRoutes(app);
+        registerSessionPatchRoute(app);
+        const headers = { "x-test-user-id": fixture.account.id, ...currentCompatibilityHeaders() };
+        const sessionUrl = `/v2/sessions/${active.id}`;
+        const switchMode = () => app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload: fixture.request });
+        const writeAgentState = async (current: SessionMetadataOwnerTupleMutationSnapshotV1<unknown, AgentState>,
+            update: (state: AgentState | null) => AgentState) => {
+            const patch = await prepareSessionMetadataTuplePatchV1<unknown, AgentState>({
+                current, mutation: { kind: "agentState", update },
+                crypto: { encryptPayload: async payload => encryptSessionPayload({ ctx, payload }),
+                    encodeOwnerMetadata: () => { throw new Error("Agent-state writes keep the exact owner envelope"); } },
+            });
+            if (patch?.mode !== "owner") throw new Error("Expected an Agent-state write");
+            const response = await app.inject({ method: "PATCH", url: sessionUrl, headers, payload: patch });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        const readSession = async () => {
+            const response = await app.inject({ method: "GET", url: sessionUrl, headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return V2SessionByIdResponseSchema.parse(response.json()).session;
+        };
+        const openAgentState = (ciphertextBase64: string | null | undefined) => {
+            if (!ciphertextBase64) throw new Error("Expected retained Agent-state ciphertext");
+            return AgentStateSchema.parse(decryptSessionPayload({ ctx, ciphertextBase64 }));
+        };
+        try {
+            // The migration request has already captured its inventory.
+            await writeAgentState({ mode: "owner", metadataLayoutVersion: 1, metadataVersion: active.metadataVersion,
+                agentStateVersion: active.agentStateVersion, sharedMetadataCiphertext: active.metadata,
+                ownerMetadataEnvelope: fixture.sourceOwnerMetadata, agentStateCiphertext: active.agentState,
+                value: { metadata: { v: 1 }, sharedMetadata: { v: 1 }, ownerMetadata: null, agentState: empty },
+            }, () => asked);
+            const pending = await readSession();
+            expect(pending).toMatchObject({ metadataVersion: active.metadataVersion + 1, agentStateVersion: active.agentStateVersion + 1,
+                metadata: active.metadata, ownerMetadata: fixture.sourceOwnerMetadata });
+
+            const switched = await switchMode();
+            expect(switched.statusCode, switched.body).toBe(200);
+            const reopened = await readSession();
+            expect(reopened).toMatchObject({ metadata: pending.metadata, metadataVersion: pending.metadataVersion,
+                agentState: pending.agentState, agentStateVersion: pending.agentStateVersion, ownerMetadata: fixture.targetOwnerMetadata });
+            const { agentState: agentStateCiphertext, agentStateVersion } = reopened;
+            if (agentStateVersion === undefined || !agentStateCiphertext) throw new Error("Expected an owner Session snapshot");
+            const agentState = openAgentState(agentStateCiphertext);
+            const pendingChoices = listPendingRequests({ sessionId: active.id, active: true, agentState,
+                actionConfirmations: null, presentationCompletedRequests: null, projected: null }, []);
+            expect(pendingChoices).toMatchObject([{ id: "question", ...question }]);
+            const answers = { "Which layout?": "Wide" };
+            await writeAgentState({ mode: "owner", metadataLayoutVersion: 1, metadataVersion: reopened.metadataVersion,
+                agentStateVersion, sharedMetadataCiphertext: reopened.metadata,
+                ownerMetadataEnvelope: fixture.targetOwnerMetadata, agentStateCiphertext,
+                value: { metadata: { v: 1 }, sharedMetadata: { v: 1 }, ownerMetadata: null, agentState },
+            }, state => {
+                const current = state?.requests?.question;
+                if (!current) throw new Error("Expected the reopened question to be pending");
+                return { ...state, requests: {}, completedRequests: { question: {
+                    ...current, completedAt: 200, status: "approved", answers,
+                } } };
+            });
+            const answered = await readSession();
+            expect(openAgentState(answered.agentState)).toMatchObject({ requests: {}, completedRequests: {
+                question: { ...question, status: "approved", answers },
+            } });
+            const beforeReplay = await readSessionMigrationState(fixture.account.id);
+            expect(beforeReplay.account.seq).toBeGreaterThan(switched.json().accountVersion);
+            const replay = await switchMode();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual({ ...switched.json(), accountVersion: beforeReplay.account.seq });
+            expect(await readSessionMigrationState(fixture.account.id)).toEqual(beforeReplay);
+            expect(await readSession()).toEqual(answered);
+        } finally { await app.close(); }
+    });
 
     it.each(['owner display', 'added Session', 'removed Session'] as const)("rejects an inventory taken before a %s change", async (drift) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -4423,28 +4807,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
     });
 
     it.each([
-        {
-            name: "stale metadata version",
-            mutate: (
-                fixture: Awaited<
-                    ReturnType<typeof createE2eeSessionInventoryFixture>
-                >,
-            ) => {
-                fixture.request.sessions.items[0]!
-                    .expectedMetadataVersion += 1;
-            },
-        },
-        {
-            name: "stale agent-state version",
-            mutate: (
-                fixture: Awaited<
-                    ReturnType<typeof createE2eeSessionInventoryFixture>
-                >,
-            ) => {
-                fixture.request.sessions.items[0]!
-                    .expectedAgentStateVersion += 1;
-            },
-        },
         {
             name: "stale source owner bytes",
             mutate: (

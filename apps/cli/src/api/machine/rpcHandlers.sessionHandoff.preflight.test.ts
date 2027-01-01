@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,10 +15,9 @@ import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessi
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -191,7 +192,7 @@ describe('installed source handoff preflight', () => {
         onTestFinished(() => requester.cleanupOnFailure());
         requesterContext = { ...requesterContext, requesterSessionBootstrap: requester.admitted };
       }
-      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(21));
       handoffAuthorization = { serverHttpBaseUrl: requesterBoundary.serverHttpBaseUrl,
         readSourceInstallation: () => ({ machineId: 'source', installationId: 'source-installation', privateKey: keys.secretKey }) };
       vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
@@ -310,7 +311,7 @@ describe('installed source handoff preflight', () => {
   // A Manage member hands off their e2ee Session from another Account's SOURCE to their own TARGET.
   // Their retained custody holds the Account recovery secret (`legacy`), as the app's sign-in stores it.
   it.each(['requester secret', 'no requester material'] as const)('prepares the TARGET preflight child from the requester Account (%s)', async material => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const secret = new Uint8Array(32).fill(9);
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-root', binding: {
       // A signed-in person's root carries its sign-in evidence, as Home issues it.

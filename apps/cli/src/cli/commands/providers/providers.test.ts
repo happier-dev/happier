@@ -33,7 +33,7 @@ import type { ProviderConnectionServiceDeps } from '@/providers/connections/serv
 import type { ProviderModelLoadResult } from '@/providers/modelManagement/load';
 import { createProviderProbeHttpClient, type ProviderProbeTransportResponse } from '@/providers/probe/client';
 import { createRuntimeProviderServices, type RuntimeProviderServices } from '@/providers/probe/runtimeServices';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { executeProvidersCommand, ProviderCliError, type ProviderCliDependencies, type ProviderCliResult } from './index';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
@@ -1246,7 +1246,7 @@ describe('happier providers command domain', () => {
           source: 'cache', settings: AccountSettingsSchema.parse(h.getRaw()),
           providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
           settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-          scopeKey: resolveAccountSettingsScopeKeyForToken('provider-cli-enable'),
+          scopeKey: resolveAccountSettingsScopeKey({ token: 'provider-cli-enable' }),
         };
       },
       resolveAddresses: async () => ['127.0.0.1'],

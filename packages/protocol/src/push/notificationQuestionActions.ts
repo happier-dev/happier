@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import type { AgentRequestSemanticSummary } from '../activity/agentRequestSummary.js';
+import { isAnsweredOnlyInAppForm, type AgentRequestSemanticSummary } from '../activity/agentRequestSummary.js';
 import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAnswersV1.js';
 import { PUSH_NOTIFICATION_ACTION_IDS, PUSH_NOTIFICATION_CATEGORY_IDS } from './pushNotificationActions.js';
 
@@ -37,7 +37,7 @@ export function projectNotificationQuestion(
 ): Readonly<{ descriptor: NotificationQuestionAnswerV1; body: string; categoryId: string }> | null {
   if (summary.kind !== 'user_action' || summary.questions.length !== 1) return null;
   const question = summary.questions[0]!;
-  if (question.isSecret || question.selection === 'multiple') return null;
+  if (isAnsweredOnlyInAppForm(summary.questions) || question.selection === 'multiple') return null;
   if (question.selection === 'single' && question.choices.length > 0
     && question.choices.length <= NOTIFICATION_QUESTION_MAX_CHOICES) {
     const categoryId = NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS[question.choices.length - 1]!;

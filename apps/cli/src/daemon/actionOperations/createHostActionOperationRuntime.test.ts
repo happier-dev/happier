@@ -1037,11 +1037,11 @@ describe('finite host operation custody', () => {
     const proof = createDeploymentChildExecutionProofV1({ method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, originalActionEnvelope,
       requestId: 'member-request', params: StrictJsonValueSchema.parse(job), externalActionExecution: { v: 1, authorization: root,
         effectActionId: 'deployments.deploy', target: root.binding.target, installationId: 'controller-install',
-        machineSignature: 'a'.repeat(86), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
+        machineSignature: 'a'.repeat(4412), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
       { environmentId: 'environment', deploymentId: 'deployment', holderMachineId: 'holder', holderInstallationId: 'holder-install' });
     const packet = { method: `holder:${RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD}`, requestId: 'download-request', params: {},
       externalActionExecution: { v: 1 as const, authorization: root, effectActionId: 'daemon.filesystem.download' as const,
-        target: root.binding.target, installationId: 'receiver-install', machineSignature: 'a'.repeat(86), deploymentChildExecution: proof } };
+        target: root.binding.target, installationId: 'receiver-install', machineSignature: 'a'.repeat(4412), deploymentChildExecution: proof } };
     const context = { callerInputAuthorization: root, workspaceSyncSourceExecution: packet,
       machineAdmission: { actorAccountId: 'ann', custodianAccountId: 'holder-owner', machineId: 'holder',
         installationId: 'holder-install', role: 'use' as const, encryptionMode: 'plain' as const },
@@ -1049,10 +1049,27 @@ describe('finite host operation custody', () => {
     let id = 0;
     const runtime = createHostActionOperationRuntime({ machineId: 'holder', resolveAccountId: async () => 'holder-owner',
       custodyBinding: { serverId: 'home', installationId: 'holder-install' }, generateOperationId: () => `archive-${++id}` });
-    const execute = async () => ({ ok: true as const, result: { descriptor: 'source' } });
-    await runtime.observeExecution({ actionId: 'daemon.filesystem.download', input: {}, actionRequestId: 'download', rpcContext: context, execute });
+    const effects: string[] = [];
+    const download = (rpcContext: typeof context, destination: string, actionRequestId: string) => runtime.observeExecution({
+      actionId: 'daemon.filesystem.download', input: { destination }, actionRequestId, rpcContext,
+      execute: async () => { effects.push(destination); return { ok: true, result: { descriptor: destination } }; },
+    });
+    const first = await download(context, 'folder', 'workflow-request');
+    expect(first).toEqual({ ok: true, result: { descriptor: 'folder' } });
+    expect(await download(context, 'folder', 'different-delivery')).toEqual(first);
+    expect(await download(context, 'different-input', 'workflow-request')).toMatchObject({
+      ok: false, errorCode: 'action_request_input_conflict',
+    });
     await runtime.observeExecution({ actionId: 'daemon.filesystem.download', input: {}, actionRequestId: 'unrelated',
-      rpcContext: { ...context, workspaceSyncSourceExecution: undefined }, execute });
+      rpcContext: { ...context, workspaceSyncSourceExecution: undefined },
+      execute: async () => ({ ok: true, result: { descriptor: 'unrelated' } }) });
+    const imageContext = { ...context, workspaceSyncSourceExecution: { ...packet, requestId: 'another-download-request',
+      externalActionExecution: { ...packet.externalActionExecution, deploymentChildExecution: {
+        ...proof, archiveOrigin: { ...proof.archiveOrigin!, deploymentId: 'different-release' },
+      } } } };
+    expect(await download(imageContext, 'image', 'workflow-request')).toEqual({ ok: true, result: { descriptor: 'image' } });
+    expect(await download(imageContext, 'image', 'different-delivery')).toEqual({ ok: true, result: { descriptor: 'image' } });
+    expect(effects).toEqual(['folder', 'image']);
     const readContext = { ...context, workspaceSyncSourceExecution: { ...packet,
       method: 'holder:actionOperation.get.v2', externalActionExecution: { ...packet.externalActionExecution, effectActionId: 'action.operations.get' as const } } };
     const keys = tweetnacl.sign.keyPair();
@@ -1088,7 +1105,7 @@ describe('finite host operation custody', () => {
     const ordinary = { ...context, workspaceSyncSourceExecution: undefined };
     expect.soft((await runtime.handlers.list({}, ordinary)).items.map(operation => operation.operationId)).toEqual(['archive-2']);
     expect.soft((await runtime.handlers.listV2({}, ordinary)).items.map(operation => operation.operationId)).toEqual(['archive-2']);
-    expect.soft((await runtime.handlers.listV2({ requestIdentity: { actionId: 'daemon.filesystem.download', requestId: 'download' } }, ordinary)).items).toEqual([]);
+    expect.soft((await runtime.handlers.listV2({ requestIdentity: { actionId: 'daemon.filesystem.download', requestId: packet.requestId } }, ordinary)).items).toEqual([]);
     expect(await runtime.handlers.getV2({ operationId: 'archive-2' }, ordinary)).toMatchObject({ kind: 'found' });
     await expect.soft(runtime.handlers.get({ operationId: 'archive-1' }, ordinary))
       .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
@@ -1687,6 +1704,62 @@ describe('finite host operation custody', () => {
     } });
     expect(runtime.store.get({ accountId: 'requester', machineId: 'guest' }, 'settling-spawn-operation'))
       .toMatchObject({ state: 'succeeded', result: { type: 'success', sessionId: 'created-session' } });
+  });
+  it('lets a reconnected Home observe the original signed start through first-input submission', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester' });
+    const binding = { accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: 'home',
+      principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'plain',
+      installationId: 'installation', actionId: 'session.spawn_new', requestId: 'reconnecting-start',
+      target: { kind: 'machine', machineId: 'guest' }, machineId: 'guest', requestEnvelopeDigest: 'a'.repeat(43) } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-proof', binding });
+    const admitted = createDeferred<void>();
+    const release = createDeferred<void>();
+    const originalSocket = new AbortController();
+    const finish = { ok: true as const, result: { type: 'success', disposition: 'created', sessionId: 'committed-session',
+      executionTarget: { serverId: 'home', machineId: 'guest' }, organizationPlacement: { sectionId: null, tagIds: [] },
+      initialInput: { status: 'accepted', localId: 'original-first-input' } } };
+    const launch = vi.fn(async () => { admitted.resolve(); await release.promise; return finish; });
+    const original = runtime.observeExecution({ actionId: 'session.spawn_new', actionRequestId: binding.requestId,
+      input: createPreparedSessionStart(binding.requestId), execute: launch,
+      rpcContext: { signal: originalSocket.signal, externalActionExecutionAuthorization: authorization } });
+    try {
+      await admitted.promise;
+      originalSocket.abort();
+      await expect(original).rejects.toHaveProperty('name', 'AbortError');
+      expect(await runtime.observeSignedSessionStart({ ...binding, requestEnvelopeDigest: 'b'.repeat(43) })).toBeNull();
+      expect(await runtime.observeSignedSessionStart({ ...binding, accountId: 'other-person' })).toBeNull();
+      const newSocket = new AbortController();
+      const detached = runtime.observeSignedSessionStart(binding, newSocket.signal);
+      newSocket.abort();
+      await expect(detached).rejects.toHaveProperty('name', 'AbortError');
+      const observer = runtime.observeSignedSessionStart(binding);
+      release.resolve();
+      await expect(observer).resolves.toEqual(finish);
+      await expect(runtime.observeSignedSessionStart(binding)).resolves.toEqual(finish);
+      expect(launch).toHaveBeenCalledTimes(1);
+    } finally { release.resolve(); await original.catch(() => undefined); }
+  });
+  it('gives each reviewer of one signed second opinion its own start, and a repeated one the same start', async () => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester' });
+    const started: unknown[] = [];
+    const start = (place: string, rootActionId: string, actionRequestId: string) => {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'test-proof', binding: {
+        accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: 'home', principalId: 'principal', credentialId: 'credential',
+        grant: API_TOKEN_FULL_GRANT_V1, accountEncryptionMode: 'plain', installationId: 'installation', actionId: rootActionId, requestId: actionRequestId,
+        target: { kind: 'machine', machineId: 'guest' }, machineId: 'guest', requestEnvelopeDigest: 'a'.repeat(43) } });
+      return runtime.observeExecution({ actionId: 'session.spawn_new', actionRequestId, input: createPreparedSessionStart(place),
+        rpcContext: { externalActionExecutionAuthorization: authorization },
+        execute: async context => { started.push([place, context.actionRequestId]); return { ok: true as const, result: {
+          type: 'success' as const, disposition: 'created' as const, sessionId: `session-${place}`, executionTarget: { serverId: 'home', machineId: 'guest' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' as const } } }; } });
+    };
+    for (const place of ['first', 'second', 'first']) {
+      expect(await start(place, 'discussion.second_opinion.start', 'ask')).toMatchObject({ ok: true, result: { sessionId: `session-${place}` } });
+    }
+    // The signed request itself is still the Ask.
+    expect(started).toEqual([['first', 'ask'], ['second', 'ask']]);
+    expect(await start('first', 'session.spawn_new', 'press')).toMatchObject({ ok: true });
+    expect(await start('second', 'session.spawn_new', 'press')).toMatchObject({ ok: false, errorCode: 'action_request_input_conflict' });
   });
   it('propagates a terminal-only pre-acceptance failure without creating an orphan rejected observer', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'guest', resolveAccountId: async () => 'requester',

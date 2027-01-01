@@ -53,9 +53,8 @@ failed to start. Restore the named folder access or Machine prerequisite before
 refreshing discovery. Service start and preview failures have their own outcomes.
 
 In unreleased 0.3 development builds, every Home derives its route-grant signer from its
-existing master secret by default, including generic, Team/shared, dev, QA, preview and
-self-hosted Homes. Explicit signing variables remain an operator override. This signer
-default is a development-source contract, not a stable or preview availability claim.
+existing server secret, including generic, Team/shared, dev, QA, preview and self-hosted
+Homes. This signer is a development-source contract, not a stable or preview availability claim.
 
 <Callout type="info">
   In unreleased 0.3 builds, a new Home allows people to share a running preview with chosen people or by a secret link.
@@ -90,7 +89,7 @@ Worth thirty seconds, because every failure below is one of these three steps re
 
 1. **The machine registers a preview.** Its daemon tells the relay "session X can reach
    `127.0.0.1:5173` on this machine".
-2. **The relay mints a route grant.** A short-lived Ed25519-signed token that names the
+2. **The relay mints a route grant.** A short-lived ML-DSA-65-signed token that names the
    account, the machine, the flow, the route and the exact destination port. This is the
    step that needs a usable signer. In 0.3 development, the Home derives it automatically.
 3. **Bytes ride the existing machine connection.** The relay forwards the HTTP request
@@ -100,7 +99,7 @@ Worth thirty seconds, because every failure below is one of these three steps re
 
 The daemon verifies every grant against the relay's public key, which it learns from the
 relay's own capability payload. That is why there is nothing to configure on the machine —
-and why a signing key you rotate takes effect as soon as machines refresh.
+and why a changed server secret takes effect as soon as machines refresh.
 
 ### Project Service previews in 0.3 development
 
@@ -243,73 +242,20 @@ still requires the agent to ask through the normal Browser open Action.
 
 ## Turn on private previews
 
-### 1. Use the Home's default signer
+### 1. Keep the Home's server secret
 
-In 0.3 development, leave all four `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_*`
-variables unset to derive a stable Ed25519 signer from `HANDY_MASTER_SECRET` under the
-`happier.machine-route-grant.v1` domain. This works on every Home, regardless of runtime
-purpose. Local-data server runtimes load or create the existing `handy-master-secret.txt`
-in their data directory; managed stacks retain the same master secret. Servers using
-external backends already require `HANDY_MASTER_SECRET` for authentication.
+In 0.3 development, every Home derives a stable ML-DSA-65 signer from its server secret under the
+`happier.machine-route-grant.v2` domain. There is nothing to configure. Local-data server
+runtimes load or create the existing `handy-master-secret.txt` in their data directory; managed
+stacks retain the same master secret. Servers using external backends already require
+`HANDY_MASTER_SECRET` for authentication.
 
-The same master secret produces the same signing key after restart. Keep it with the
-Home's existing retained data. Rotation uses the existing mechanism: change the master
-secret or set an explicit signing override below. Machines learn the public key from
-the authenticated server feature snapshot; they need no additional configuration.
+The same secret produces the same signing key after restart. Keep it with the Home's existing
+retained data. Several server processes behind one address share the secret and accept each
+other's permissions. Machines learn the public key from the authenticated server feature
+snapshot; they need no additional configuration.
 
-### 2. Optional: configure an explicit signer
-
-Use this override when you want to control the signing key or its expiry.
-
-The private key is a **32-byte Ed25519 seed, base64url-encoded without padding**. The
-relay derives the public key from it.
-
-<Tabs items={['macOS / Linux', 'PowerShell']}>
-<Tab value="macOS / Linux">
-```bash
-openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
-```
-</Tab>
-<Tab value="PowerShell">
-```powershell
-$bytes = New-Object byte[] 32
-[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-[Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+','-').Replace('/','_')
-```
-</Tab>
-</Tabs>
-
-Padding characters and `+` / `/` are rejected, so do not skip the substitution.
-
-Set the key id and private key; the public key and expiry are optional:
-
-```bash
-HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID=relay-2026-08
-HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY=<the generated value>
-# Optional:
-HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY=<derived public key, base64url>
-HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT=1788000000000
-```
-
-- **`…_KEY_ID`** is any short label you choose. It travels with every grant so a machine can
-  tell which key signed it, which is what makes rotation possible. Change it whenever you
-  change the private key.
-- **`…_PRIVATE_KEY`** is the seed. Without it — or without the key id — the relay behaves as
-  if the whole feature does not exist once any override field is present. Partial or
-  invalid overrides refuse signing even when the Home has a usable master secret.
-- **`…_PUBLIC_KEY`** is optional and is only ever checked, never trusted: the relay derives
-  the real public key from the seed and refuses to start signing if the two disagree. Set it
-  if you want a guard against pasting a mismatched pair.
-- **`…_EXPIRES_AT`** is epoch **milliseconds**. Machines drop a key once that instant passes,
-  so a grant signed by an expired key stops verifying. Leave it unset for a key with no
-  expiry, or set it when you are staging a rotation.
-
-In the 0.3 development implementation, the relay also refuses an expired signing key and
-reports preview relay readiness as unavailable. Configuring key bytes is not enough: the
-key must still be valid when a preview is admitted. This does not expire an already-open
-TCP tunnel.
-
-### 3. Optional: turn the relay off, or allow arbitrary ports
+### 2. Optional: turn the relay off, or allow arbitrary ports
 
 ```bash
 HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED=false
@@ -335,7 +281,7 @@ be listed before a route grant can be minted. Pick only the ports your people ne
 a database admin console or another person's tool. An empty list leaves Happier-started
 declared-service previews available when the other relay prerequisites are met.
 
-### 4. Optional: private preview settings
+### 3. Optional: private preview settings
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -376,8 +322,7 @@ rather than in the logs. Each sentence maps to exactly one thing:
 | "Public previews are turned off on the server." | The operator turned off `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` |
 
 An unavailable signer has no sentence of its own, because the relay does not advertise
-route grants when signing refuses. In 0.3 development, check for a missing master secret
-or a partial, invalid or expired explicit override; otherwise signing is derived by default.
+route grants when signing refuses. In 0.3 development, check for a missing server secret.
 Its symptoms:
 
 - **Opening a preview fails with a server error**, and the relay logs
@@ -391,10 +336,8 @@ Two more that look alike and are not:
 - **An arbitrary-port preview works on one port and fails on another.** Check
   `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS`. Ports are matched exactly; there are no
   ranges. Happier-started declared services instead use their verified bound endpoint.
-- **Previews worked and then stopped everywhere at once.** Check
-  `HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT`. Once it passes, machines stop
-  trusting the key. The 0.3 development relay also stops advertising that signer and
-  refuses new grants until usable signing configuration is restored.
+- **Previews worked and then stopped everywhere at once.** Check whether the Home's server
+  secret changed. Machines take the new public key from the Home's next feature snapshot.
 
 <Callout type="info">
   `HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED` sounds like it would help here and

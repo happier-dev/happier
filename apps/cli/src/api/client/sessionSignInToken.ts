@@ -38,6 +38,11 @@ export function isSessionSignInToken(launchToken: string, sent: string): boolean
     return sent === launchToken || sent === heldSignIns.get(launchToken)?.current;
 }
 
+export function updateHeldSessionSignIn(launchToken: string, current: string): void {
+    const held = heldSignIns.get(launchToken);
+    if (held) held.current = current;
+}
+
 function isHomeRequest(held: HeldSignIn, requestUrl: string): boolean {
     const url = normalizeServerHttpBaseUrl(requestUrl);
     return [...held.holders].some(({ readServerUrl }) => {
@@ -61,7 +66,7 @@ async function renewHeldSignIn(held: HeldSignIn, token: string): Promise<string>
  */
 export function sessionSignInToken(token: string, requestUrl: () => string): string | Promise<string> {
     const held = heldSignIns.get(token);
-    if (!held || !tokenExpiresSoon(token) || !isHomeRequest(held, requestUrl())) return token;
+    if (!held || (held.current === token && !tokenExpiresSoon(token)) || !isHomeRequest(held, requestUrl())) return token;
     if (!tokenExpiresSoon(held.current)) return held.current;
     // A failed renewal is not remembered: this request sends the launch token and the next one tries again.
     return held.renewal ??= renewHeldSignIn(held, token)

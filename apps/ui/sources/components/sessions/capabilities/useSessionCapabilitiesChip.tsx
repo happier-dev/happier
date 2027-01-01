@@ -291,6 +291,8 @@ export function useNewSessionCapabilitiesChip(
 ): Readonly<{
   chip: AgentInputExtraActionChip;
   model: SessionCapabilitiesModel;
+  /** The read catalog, once something asked for it: the names behind the ids a selection holds. */
+  view: SessionCapabilitiesModelInput['view'];
   /** The composer `$` source: a library pick edits this same draft. */
   skillSource: SkillComposerSource | null;
 }> {
@@ -333,6 +335,7 @@ export function useNewSessionCapabilitiesChip(
     demandPreview: popover.demandPreview,
     target,
   });
+  const { view } = popover.modelInput;
   const skillSource = useSkillComposerSource({ serverId: draft.targetServerId ?? null, agentId: draft.agentId,
     machineId: draft.machineId ?? null, machineName: params.machineName, owner: setItem });
   return {
@@ -340,6 +343,7 @@ export function useNewSessionCapabilitiesChip(
     get model() {
       return popover.model;
     },
+    view,
     skillSource,
   };
 }

@@ -72,10 +72,12 @@ export type SettingOperationResult = Readonly<{
     value?: z.infer<typeof StrictJsonValueSchema>;
 }>;
 export type SettingsMutationServices = Readonly<{
-    /** Native model transfer presentation belongs to this mounted invocation, never Action input. */
+    /** Model transfer controls belong to the host invocation, never Action input. */
     voiceModelPackPresentation?: Pick<import('@/voice/settings/voiceDeviceModelPackOperation').VoiceDeviceModelPackOperationInput,
         'onDownloadStarted' | 'onProgress' | 'onUpdateChecked' | 'confirmation'> & Readonly<{
             isCurrent(): boolean;
+            /** Explicit Cancel and Account lifetime for a daemon download after admission. */
+            daemonInstallSignal?: AbortSignal;
             /** Keep native recovery/error presentation local without serializing installer errors. */
             onError?(error: unknown): void;
         }>;

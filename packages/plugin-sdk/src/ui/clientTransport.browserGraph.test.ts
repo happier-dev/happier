@@ -75,9 +75,13 @@ describe('hosted-web guest client browser graph', () => {
         expect(moduleIds).toContain(hostedWebGuestClientEntry);
         expect(moduleIds).toContain(protocolUiClientEntry);
         // Both peers validate the selected generation; N2's 1.0/1.1 contract
-        // therefore consumes the shared range owner in the guest too.
+        // therefore consumes the shared range owner in the guest too without
+        // dragging host module admission into the browser bundle.
         expect(moduleIds).toContain(normalizePath(resolve(
-            import.meta.dirname, '../../../protocol/src/plugins/ui/hostApi.ts',
+            import.meta.dirname, '../../../protocol/src/plugins/ui/hostApiVersion.ts',
+        )));
+        expect(moduleIds).not.toContain(normalizePath(resolve(
+            import.meta.dirname, '../../../protocol/src/plugins/ui/hostModuleAdmission.ts',
         )));
         // TweetNaCl declares crypto/buffer as browser:false. Vite's empty
         // placeholders are not Node dependencies; emitted imports and actual

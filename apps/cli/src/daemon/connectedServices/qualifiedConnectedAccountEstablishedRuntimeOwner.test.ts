@@ -1395,14 +1395,16 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
   });
 
   it.each([undefined, { accountId: 'public-user', organizationId: 'public-org' }])('reads generic qualified identity only from canonical public metadata (%j)', (providerIdentity) => {
-    const identity = readQualifiedConnectedAccountCredentialIdentity({
-      storageMode: 'plain', credential: { v: 1, values: { providerAccountId: 'provider-private-value' } },
-      snapshot: { ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-        credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
-        metadata: { scopes: [], ...(providerIdentity ? { providerIdentity } : {}) },
-        content: { t: 'plain', v: { v: 1, values: {} } },
-      },
-    });
+    const snapshot = {
+      ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+      credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
+      metadata: { scopes: [], ...(providerIdentity ? { providerIdentity } : {}) },
+      content: { t: 'plain', v: { v: 1, values: {} } },
+    } satisfies Parameters<typeof readQualifiedConnectedAccountCredentialIdentity>[0]['snapshot'];
+    const selection = {
+      storageMode: 'plain', credential: { v: 1, values: { providerAccountId: 'provider-private-value' } }, snapshot,
+    };
+    const identity = readQualifiedConnectedAccountCredentialIdentity(selection);
     expect(identity).toEqual({ providerAccountId: providerIdentity?.accountId ?? null,
       providerOrganizationId: providerIdentity?.organizationId ?? null, credentialRevision: requestAuthCredentialRevision });
   });
@@ -1731,6 +1733,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       values: {
         accessToken: 'access-rotated',
         refreshToken: 'refresh-1',
+        providerAccountId: 'provider-user',
       },
     });
     await expect(receipt.basis.prepareCredentialReplacement({

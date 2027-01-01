@@ -2,11 +2,16 @@ import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/co
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_TOKEN_CREDENTIAL_KEY, isGithubCopilotCompatibleToken } from './tokenKinds.js';
+import { GITHUB_UPLOADS_ORIGIN } from '../observations/githubProviderContracts.js';
 import { githubPortableAuthentication } from './authentication.js';
 
 export { GITHUB_TOKEN_CREDENTIAL_KEY } from './tokenKinds.js';
-const GITHUB_HTTP_ORIGINS = new Set(['https://api.github.com', 'https://github.com']);
+const GITHUB_HTTP_ORIGINS = new Set(['https://api.github.com', 'https://github.com', GITHUB_UPLOADS_ORIGIN]);
 const EMPTY_HTTP_HEADERS: Readonly<Record<string, string>> = Object.freeze({});
+
+export function githubPicturePersonRequired(): PluginError {
+  return new PluginError({ code: 'github_picture_person_required', message: 'GitHub takes pictures only from a person’s own connection.' });
+}
 
 function isAllowedGithubOrigin(origin: string): boolean {
   try {
@@ -47,6 +52,8 @@ export const materializeGithubCredential: NonNullable<ConnectedAccountPortableRu
   }
   const token = (await context.credentials.get(GITHUB_TOKEN_CREDENTIAL_KEY, options))?.trim() ?? '';
   if (!token) throw new Error('GitHub connected-account credentials are unavailable');
+  // GitHub takes pictures only from a person, never from an App installation.
+  if (request.origin === GITHUB_UPLOADS_ORIGIN && token.startsWith('ghs_')) throw githubPicturePersonRequired();
   return { kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` } };
 };
 

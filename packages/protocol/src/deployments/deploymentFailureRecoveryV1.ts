@@ -162,6 +162,7 @@ const recoveries = {
     deployment_conflict: recovery('The Environment changed since this review. Open a fresh review to include the latest changes.', 'review', 'Review latest changes'),
     deployment_link_incomplete: recovery('Open the runtime target chooser and use Finish linking to connect the existing provider project.', 'settings', 'Open Environment settings'),
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
+    deployment_version_origin_unverified: recovery("This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.", 'domains', 'Open Domains'),
     resource_forbidden: recovery('Access to a required Team resource was removed or denied for this deployment. Confirm access or have someone with access run the deployment again.', 'permissions', 'View permissions'),
     machine_unavailable: recovery('A required machine is unavailable. Reconnect it or choose another machine for this Environment.', 'machines', 'Check machines'),
     source_machine_access_missing: recovery("This machine is not shared with this project's owner or Team. Share the machine with the Team or choose a machine shared with them.", 'machines', 'Check machines'),
@@ -177,8 +178,12 @@ const recoveries = {
     database_transaction_conflict_exhausted: recovery('The Home was too busy to record the result, so it is not known whether the change took effect. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
     outcome_unknown: recovery('Happier lost confirmation of the change. Check deployment history and the running app before starting another change.', 'history', 'Check change outcome'),
     broker_operation_outcome_uncertain: recovery('The private service could not confirm the provider change. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
-    broker_signer_unavailable: recovery(DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1, 'review', 'Review deployment settings'),
-    broker_credential_owner_required: recovery('Ask the owner of the provider credential to make this deployment change.', 'review', 'Review deployment settings'),
+    broker_signer_unavailable: recovery(DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1, 'settings', 'Review deployment settings'),
+    broker_credential_owner_required: recovery("This environment’s key can only be used by the person who added it. Ask them to make this change, or ask a Team manager to link another key.", 'settings', 'Review deployment settings'),
+    broker_credential_withdrawn: recovery("The person who shared this environment’s key took it back. Ask them to share and link it again, or link another key.", 'settings', 'Review deployment settings'),
+    broker_credential_replaced: recovery("The key for this environment was replaced. Ask the person who shares it to link the new key here.", 'settings', 'Review deployment settings'),
+    share_again_required: recovery("This environment’s key isn’t ready for you yet. Ask the person who shares it to share it with you again.", 'settings', 'Review deployment settings'),
+    access_removed: recovery("This environment’s key is no longer shared with you. Ask the person who shares it to give you access.", 'settings', 'Review deployment settings'),
     broker_operation_unavailable: recovery('The private service cannot run this change. Check the linked provider and its enrollment.', 'settings', 'Review target'),
     unsupported_action: recovery('This target does not support the requested change. Review the linked target and choose a supported operation.', 'settings', 'Review target'),
     unsupported: recovery('This deployment option is not supported by the selected target. Choose a compatible target or option.', 'settings', 'Change deployment option'),
@@ -554,6 +559,9 @@ type SelectedRecovery = Readonly<{ remedy: string; nextAction: DeploymentFailure
 function recoveryFor(details: Record<string, unknown>, errorCode?: string, request?: DeploymentRefusalRequestV1,
     actionCause?: ActionFailureCauseV1): SelectedRecovery {
     details = recoveryDetails(details);
+    if (errorCode === 'machine_offline' && typeof details.machineId === 'string') {
+        return recovery(`${details.machineId} is offline.`, 'machines', recoveries.machine_unavailable.nextAction.label, details.machineId);
+    }
     const image = DeploymentImageResolutionFailureV1Schema.safeParse(details).data;
     if (image) {
         if (image.reason === 'deployment_image_rate_limited') return recoveries.deployment_image_rate_limited;

@@ -340,22 +340,31 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
     return { descriptor, connection };
 }
 
-export async function resolveConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1,
-    context: ConnectionResolution & { secrets: Pick<SecretsService, 'readSavedSecret'> },
-    oneTime?: DatabaseOneTimeConnectionV1, verify?: true) {
-    const admitted = await admitConnection(target, access, context);
-    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context, verify);
-    const { value, facts, savedSecretRef } = admitted;
+type SavedConnectionAdmission = Extract<Awaited<ReturnType<typeof admitConnection>>, { value: DatabaseConnectionV1 }>;
+type ConnectionLoginContext = ConnectionResolution & { secrets: Pick<SecretsService, 'readSavedSecret'> };
+
+export async function admitSavedConnectionLogin(
+    { value, facts, savedSecretRef }: SavedConnectionAdmission,
+    context: ConnectionLoginContext,
+) {
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
     const { chosenMachine } = context;
     const { machineId, installationId } = descriptor.placement;
-    if (!chosenMachine || chosenMachine.machineId !== machineId || chosenMachine.installationId !== installationId) {
+    if (!chosenMachine) throw new PluginError({ code: 'database_target_unavailable' });
+    if (chosenMachine.machineId !== machineId) {
         throw new PluginError({
-            code: 'database_target_unavailable',
-            ...(context.agentCaller && chosenMachine && chosenMachine.machineId !== machineId ? {
-                message: 'This database is saved on another computer. The Session must run there.',
-                details: { machineId },
-            } : {}),
+            code: 'database_connection_wrong_machine',
+            effectAttempted: false,
+            message: context.agentCaller ? 'This database is saved on another computer. The Session must run there.'
+                : 'This database is saved on another computer. Choose that computer to open it.',
+            ...(context.agentCaller ? { details: { machineId } } : {}),
+        });
+    }
+    if (chosenMachine.installationId !== installationId) {
+        throw new PluginError({
+            code: 'database_connection_wrong_installation',
+            effectAttempted: false,
+            message: 'This database is saved under a different installation on this computer.',
         });
     }
     const connectionString = await context.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
@@ -365,8 +374,16 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
         throw new PluginError({ code: 'database_shared_login_password_missing',
             message: 'This shared connection has no password. Ask its owner to share a login that has one.' });
     }
+    return { descriptor, connectionString };
+}
+
+export async function resolveConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1,
+    context: ConnectionLoginContext, oneTime?: DatabaseOneTimeConnectionV1, verify?: true) {
+    const admitted = await admitConnection(target, access, context);
+    if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context, verify);
+    const { descriptor, connectionString } = await admitSavedConnectionLogin(admitted, context);
     const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines,
-        signal: context.signal, providerEndpoint: value.providerEndpoint });
+        signal: context.signal, providerEndpoint: admitted.value.providerEndpoint });
     const { databaseName, engineVersion } = connection;
     return { descriptor: { ...descriptor, ...(databaseName ? { databaseName } : {}),
         ...(engineVersion ? { engineVersion } : {}) }, connection };

@@ -1,7 +1,7 @@
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
+import { projectHostedDeploymentCredentialRefusal, readHostedDeploymentGitTargetInTx, refuseLegacyHostedDeploymentPrincipal } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
-import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readHostedDeploymentCredentialUseInTx } from '@/app/teams/credentials/privateBrokerRecipient';
 import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
@@ -18,8 +18,8 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, refuseDeploymentEnvironmentChange, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, projectDeploymentHeaderContent } from './deploymentStoredContent';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedTeamDeployment, refuseDeploymentEnvironmentChange, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, isTeamHostedDeploymentEnvironmentInTx, projectDeploymentHeaderContent } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryMachineAudiencesInTx } from './deploymentPublication';
@@ -31,6 +31,7 @@ import { isDeploymentTargetLinkCustodyGrant, readReceiptLinkGranteesInTx } from 
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
+import { buildDeploymentEnvironmentHrefV1 } from '@happier-dev/deployments';
 
 type RuntimePlacement = Readonly<{
     sourceKind: string;
@@ -95,7 +96,7 @@ export async function readDeploymentEnvironmentMachinesInTx(tx: Tx, input: Reado
             replacedByMachineId: string | null;
         }>>(sql`
             SELECT m.id, m.${identifier('installationId')}, a.status AS ${identifier('accountStatus')},
-                CASE WHEN m.${identifier('installationPublicKey')} IS NULL THEN 0 ELSE 1 END AS ${identifier('sealingKey')},
+                CASE WHEN m.${identifier('installationMlDsa65PublicKey')} IS NULL THEN 0 ELSE 1 END AS ${identifier('sealingKey')},
                 m.${identifier('active')}, m.${identifier('lastActiveAt')}, m.${identifier('revokedAt')}, m.${identifier('replacedByMachineId')}
             FROM ${identifier('Machine')} m JOIN ${identifier('Account')} a ON a.id = m.${identifier('accountId')}
             WHERE m.id IN (${join([...chunk])})
@@ -236,6 +237,14 @@ export async function readDeploymentTargetInTx(tx: Tx, environmentId: string, ta
 export function loadDeploymentTargetRowsInTx(tx: Tx, environmentId: string) {
     return tx.deploymentTargetLink.findMany({ where: { environmentId },
         include: { machines: { orderBy: { position: 'asc' } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+}
+
+/** A Machine selected again after reinstall rejoins without a member drain. */
+export function readDroppedDeploymentFleetMembers<Member extends { machineId: string }>(
+    previous: readonly Member[], selected: readonly { machineId: string }[],
+): Member[] {
+    const selectedMachines = new Set(selected.map(member => member.machineId));
+    return previous.filter(member => !selectedMachines.has(member.machineId));
 }
 
 /** One demanded Environment read carries current and retained link custody. */
@@ -398,25 +407,40 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const authored = 'hostedProvider' in input ? input : null;
     const targetClaim = authored?.hostedProvider.v.targetClaim;
     if (loaded.row.controllerMachineId && authored) return deploymentFailure('unsupported_action');
+    const owner = loaded.admission.owner;
     if (!loaded.row.controllerMachineId) {
-        if (!isHostedDeploymentOwner(loaded.admission.owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
+        if (owner.kind === 'team') {
+            if (!authored || !loaded.admission.canManage || !canAdmitHostedTeamDeployment(authentication)
+                || !await isTeamHostedDeploymentEnvironmentInTx(tx, owner, loaded.row)) {
+                return deploymentFailure('deployment_access_denied');
+            }
+        } else if (!isHostedDeploymentOwner(owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
         if (!plugin || !input.targetKind) return deploymentFailure('unsupported_action');
         const placement = await readHostedDeploymentGitTargetInTx(tx, actorAccountId, loaded, {
             ...input, pluginId: plugin.contribution.pluginId, targetKind: input.targetKind,
-        });
+        }, authentication);
         if (!placement.ok) return placement;
-        if (authored) {
-            if (placement.principal.target.kind !== 'hosted') return deploymentFailure('deployment_access_denied');
-            const credential = placement.principal.target.hostedCredential;
-            // A broker reference associates only public metadata with this Link. The broker owns credential admission.
-            const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
-            const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
-                ? privateCustody
-                : await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential, authentication);
-            if (!available) return deploymentFailure('deployment_access_denied');
-            if (typeof available !== 'boolean' && 'error' in available) return brokerFailure(available.error);
-            if (typeof available !== 'boolean' && available.custody === 'home'
-                && privateCustody && readDeploymentCredentialCustody() !== 'home') {
+        const { principal } = placement;
+        const credential = principal.target.kind === 'hosted' ? principal.target.hostedCredential : null;
+        const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
+        if (authored && (!credential || owner.kind === 'team' && !privateCustody)) {
+            return deploymentFailure('deployment_access_denied');
+        }
+        if (!authored || !credential || isPrivateBrokerCredentialResourceId(credential.resourceId)) {
+            const refusal = refuseLegacyHostedDeploymentPrincipal(owner, actorAccountId, principal);
+            if (refusal) return refusal;
+            // A legacy Broker reference associates public metadata only. The Broker owns later credential admission.
+            if (authored && !privateCustody) return deploymentFailure('deployment_access_denied');
+        } else {
+            const available = await readHostedDeploymentCredentialUseInTx(tx, {
+                homeId: input.serverId, requesterAccountId: actorAccountId, authentication,
+                environment: { id: loaded.row.id, owner }, credential,
+            });
+            if (!available.ok) return projectHostedDeploymentCredentialRefusal(available,
+                owner.kind === 'team' && principal.accountId === actorAccountId && readDeploymentCredentialCustody() === 'home');
+            if (available.kind === 'shared') return brokerFailure('broker_credential_owner_required');
+            if (principal.accountId !== actorAccountId
+                || available.custody === 'home' && privateCustody && readDeploymentCredentialCustody() !== 'home') {
                 return deploymentFailure('deployment_access_denied');
             }
         }
@@ -471,15 +495,15 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         const busy = await tx.deployment.findFirst({ where: { environmentId: input.environmentId,
             state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
-            href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
+            href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: loaded.row.projectSourceId,
+                environmentId: input.environmentId, deploymentId: busy.id }) };
     }
     const retainsOwnServer = !plugin && previous?.sourceKind === 'host';
     if (previous && retainsOwnServer) {
         // A member whose Machine stays selected was admitted by the writer at that Machine's
         // current installation, so a different recorded one is retired: that Machine
         // was reinstalled and rejoins through Deploy; it has no removal to prove.
-        const selectedMachines = new Set(input.machines.map(member => member.machineId));
-        const removed = previous.machines.filter(member => !selectedMachines.has(member.machineId));
+        const removed = readDroppedDeploymentFleetMembers(previous.machines, input.machines);
         const retainsMembers = removed.length < previous.machines.length;
         // A fleet reduction consumes the existing signed member teardown. A Move
         // to disjoint Machines retains predecessor custody through disposition.
@@ -507,16 +531,19 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const predecessorArtifactId = predecessorForLineage?.contentArtifactId;
     const retainsRuntimePlacement = retainsOwnServer && previous.machines.length > 0;
+    const targetLinkId = targetClaim || (authored && owner.kind === 'team')
+        ? deriveDeploymentTargetLinkIdV1(input.environmentId, input.requestKey) : undefined;
     const content = 'hostedProvider' in input
         ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-            input.hostedProvider.v, input.title ?? input.targetId, input.environmentId)
+            input.hostedProvider.v, input.title ?? input.targetId, input.environmentId,
+            owner.kind === 'team' ? { owner, authentication, targetLinkId } : undefined)
         : deploymentContentReference(input);
     const link = replacesPreviewData && previous
         ? await tx.deploymentTargetLink.update({ where: { id: previous.id }, data: {
             ...content, revision: { increment: 1 },
         } })
         : await tx.deploymentTargetLink.create({ data: {
-        ...(targetClaim ? { id: deriveDeploymentTargetLinkIdV1(input.environmentId, input.requestKey) } : {}),
+        ...(targetLinkId ? { id: targetLinkId } : {}),
         environmentId: input.environmentId, role: input.role,
         ...(plugin ? { sourceKind: 'plugin', pluginId: plugin.contribution.pluginId, contributionLocalId: plugin.contribution.localId,
             machineId: input.machineId, installationId: input.installationId }

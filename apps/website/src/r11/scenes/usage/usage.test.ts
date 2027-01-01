@@ -11,7 +11,7 @@ afterEach(() => { vi.unstubAllGlobals(); document.body.innerHTML = ''; });
 
 it('keeps every place other pages and saved links point to', () => {
     open();
-    for (const id of ['ecosystem', 'gets', 'pools', 'where-you-see-it', 'three-truths', 'prices', 'work-autopsy', 'outside-sources', 'compaction', 'more-views', 'expiring', 'flow', 'month-card', 'everything-else', 'under-hood', 'faq', 'whole-crew', 'soonest-first', 'pool-order']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
+    for (const id of ['ecosystem', 'gets', 'pools', 'where-you-see-it', 'three-truths', 'prices', 'work-autopsy', 'outside-sources', 'compaction', 'more-views', 'expiring', 'flow', 'month-card', 'everything-else', 'under-hood', 'faq', 'whole-crew', 'soonest-first', 'pool-order', 'never-finished', 'what-it-bought']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
 });
 
 it('reads completely before a script runs', () => {
@@ -94,4 +94,24 @@ it('puts all twelve on the other account with one press, or lets them wait for t
     expect(said()).toContain('Work is used up');
     wait!.click();
     expect(said()).toContain('Work is free again');
+});
+
+it('offers at most three unfinished sessions of that account, those that wait for you first, and starts none', () => {
+    const section = mount('never-finished'), rows = () => [...section.querySelectorAll('.us-un__r button')];
+    expect(rows()).toHaveLength(3);
+    expect(rows()[0]!.textContent).toContain('Waiting for you');
+    expect(section.textContent).toContain('At this pace, 38% will go unused when the plan resets in 2 days.');
+    (rows()[1] as HTMLButtonElement).click();
+    expect(section.querySelector('.us-un')!.getAttribute('data-open')).toBe('1');
+    expect(section.querySelector('.mp-say span')!.textContent).toContain('It hasn’t started');
+});
+
+it('divides what a period cost by what came out of it', () => {
+    const section = mount('what-it-bought'), read = () => [...section.querySelectorAll('.us-pi__n')].map((n) => [Number(n.querySelector('b')!.textContent), Number(n.querySelector('small')!.textContent!.match(/[\d.]+/)![0])] as const);
+    for (const name of ['December', 'The busiest week', 'Only the shop']) {
+        [...section.querySelectorAll('button')].find((b) => b.textContent === name)!.click();
+        const total = Number(section.querySelector('.mp-say span')!.textContent!.match(/\$(\d+)/)![1]), [merged, , commits] = read();
+        expect(merged![0] * merged![1]).toBeCloseTo(total, -1);
+        expect(commits![0] * commits![1]).toBeCloseTo(total, -1);
+    }
 });

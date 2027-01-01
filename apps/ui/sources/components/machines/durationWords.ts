@@ -1,5 +1,5 @@
 import { t } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatWithCachedNumberFormatter, getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
 import { joinList } from '@/utils/text/joinList';
 
 const MINUTE_MS = 60_000;
@@ -47,6 +47,24 @@ export function formatElapsedDuration(ms: number, style: 'short' | 'long' = 'sho
     if (safe >= MINUTE_MS) return formatMachineDuration(safe, style);
     const seconds = Math.floor(safe / 1000);
     return style === 'long' ? formatLongUnit('second', seconds) : t('tools.common.elapsedSeconds', { seconds: String(seconds) });
+}
+
+const SECONDS_TENTHS_FORMAT = Object.freeze({ minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false }) satisfies Intl.NumberFormatOptions;
+
+/** "6.4", in German "6,4": the number alone, for a sentence or unit that says seconds to the tenth. */
+export function formatElapsedSecondsNumber(ms: number): string {
+    return formatWithCachedNumberFormatter(ms / 1000, undefined, SECONDS_TENTHS_FORMAT);
+}
+
+const ENGLISH_HOURS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'] as const;
+
+/** A rounded estimate uses whole minutes below an hour and half-hours above it. English says it as a person does: "an hour and a half". */
+export function formatWorkEstimateDuration(minutes: number): string {
+    if (minutes < 60) return formatMachineDuration(minutes * MINUTE_MS, 'long');
+    if (getAppFormattingLocale().split('-')[0] !== 'en') return formatLongUnit('hour', minutes / 60);
+    const half = minutes % 60 === 0 ? '' : ' and a half';
+    const hours = Math.floor(minutes / 60);
+    return hours === 1 ? `an hour${half}` : `${ENGLISH_HOURS[hours - 2] ?? hours}${half} hours`;
 }
 
 /** "4:52" under ten minutes (the countdown a stop warning shows), else the duration ("10 min", "1 h 5 min"). */

@@ -382,7 +382,7 @@ describe("plugin webhook endpoint lifecycle store", () => {
         expect(prepared.kind).toBe("ready");
         if (prepared.kind !== "ready") throw new Error("Missing Resend verifier");
         prepared.verifier.update(rawBody);
-        expect(prepared.verifier.verify(rawBody)).toMatchObject({
+        await expect(prepared.verifier.verify(rawBody)).resolves.toMatchObject({
             credentialVersionId: configured.credentialVersionId,
             providerDeliveryId: expect.any(String),
         });

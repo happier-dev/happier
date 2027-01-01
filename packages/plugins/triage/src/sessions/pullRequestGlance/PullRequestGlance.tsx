@@ -18,10 +18,12 @@ import {
   type MenuItem,
   type TextTone,
 } from '@happier-dev/plugin-ui';
+import { useWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import type {
   SessionPullRequestVisitorTextV1,
   SessionPullRequestWatchModeV1,
   SessionPullRequestWatchPolicyV1,
+  SessionPullRequestWatchInputPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 
 import type { TriageConfigureSourceOfferV1, TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
@@ -268,7 +270,7 @@ export function PullRequestWatchMenu(
     trigger?: string;
     /** The choice for a fork's PR; absent on the repository's own. */
     visitorText?: SessionPullRequestVisitorTextV1 | null;
-    onChange(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
+    onChange(policy: SessionPullRequestWatchInputPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
     /** Removes the link from this session (reversible: link it again). Absent where unlinking is not offered. */
     onUnlink?: () => void;
     testID?: string;
@@ -328,14 +330,14 @@ export function PullRequestWatchMenu(
           items: VISITOR_TEXT_CHOICES.map((choice): MenuItem => ({ id: `${VISITOR_TEXT_GROUP}:${choice}`, kind: 'radio',
             radioGroupId: VISITOR_TEXT_GROUP, label: visitorTextLabel(text, choice) })),
         }] : []),
-        {
+        ...(policy.mode === 'off' ? [] : [{
           id: 'merge',
           accessibilityLabel: text(
             'plugins.triage.prWatch.mergeTitle',
             'When the PR merges',
           ),
           items: merged,
-        },
+        }]),
         ...(props.onUnlink
           ? [{ id: 'link', accessibilityLabel: text('plugins.triage.prWatch.linkTitle', 'This session'),
               items: [{ id: UNLINK, label: text('plugins.triage.prWatch.unlink', 'Unlink from this session'), icon: 'link' as const }] }]
@@ -365,7 +367,7 @@ export function PullRequestWatchMenu(
           const mode = id.slice(
             'mode:'.length,
           ) as SessionPullRequestWatchModeV1;
-          if (mode !== policy.mode) props.onChange({ ...policy, mode });
+          if (mode !== policy.mode) props.onChange({ mode });
           return;
         }
         const visitorText = VISITOR_TEXT_CHOICES.find((choice) => id === `${VISITOR_TEXT_GROUP}:${choice}`);
@@ -392,7 +394,7 @@ export type PullRequestGlanceProps = Readonly<{
   agent: string | null;
   /** A configure in flight disables the picker; the Resource stays the one source of the shown mode. */
   configuring?: boolean;
-  onConfigure(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
+  onConfigure(policy: SessionPullRequestWatchInputPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
   onUnlink?: () => void;
   /** After the fix limit: grant the Account's N more rounds to this PR (Watch `retryFix`). */
   onContinueFixing?: () => unknown;
@@ -416,7 +418,8 @@ export type PullRequestGlanceProps = Readonly<{
 export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
   const text = usePluginTranslation();
   const model = React.useMemo(() => projectPullRequestGlanceV1(props.binding), [props.binding]);
-  const watch = watchLineText(text, model.watch, props.agent);
+  const offlineMachine = useWaitingMachine(model.watch.kind === 'paused' ? model.watch.machineId : null)?.machineName;
+  const watch = watchLineText(text, model.watch, props.agent, offlineMachine);
   const latest = props.binding.latestUpdate;
   const policy = props.binding.watch.policy;
   const showMenu = model.watch.kind !== 'terminal';
@@ -468,7 +471,7 @@ export function PullRequestGlance(props: PullRequestGlanceProps): ReactElement {
           </Row>
         </Stack>
       ) : null}
-      {model.watch.kind === 'exhausted' && props.onContinueFixing ? (
+      {model.watch.kind === 'exhausted' && props.binding.watch.fixAttemptLimit !== 0 && props.onContinueFixing ? (
         <Stack gap="small" testID="pr-glance.exhausted">
           <Text variant="body" tone="secondary" value={text('plugins.triage.prGlance.exhaustedDetail',
             'Watching continues. {agent} won’t start another fix on this PR until you decide; a push from someone else starts a fresh count.',

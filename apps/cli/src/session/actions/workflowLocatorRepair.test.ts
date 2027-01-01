@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
-import { createBrowserAutomationDaemonService } from '@/daemon/browser/automation/service';
+import { createBrowserAutomationDaemonService, type BrowserAutomationReviewEvidence } from '@/daemon/browser/automation/service';
 import { readBrowserAutomationReviewInput } from '@/daemon/browser/automation/actions';
 import { materializeWorkflowLocatorRepair } from './workflowLocatorRepair';
 
@@ -26,7 +26,7 @@ const check = {
     onCurrentNavigation: true as const,
     input: reviewInput(locator, { kind: 'count', value: 1 }),
     check: { met: true, expected: '1', observed: '1' },
-};
+} satisfies BrowserAutomationReviewEvidence;
 
 describe('Workflow repair Session output', () => {
     it('uses the exact view in the fresh Session and retains the proved replacement', async () => {
@@ -37,6 +37,25 @@ describe('Workflow repair Session output', () => {
         expect(result).toEqual({ kind: 'locator_repair.v1', repairs: [
             { kind: 'verified', occurrence, locator, reason: 'The button was renamed.', source },
         ] });
+    });
+
+    it('retains a source refusal ahead of a current target and checks the current Browser view', async () => {
+        const refusal = { kind: 'no_repair' as const, occurrence: 'unreadable', oldLocator: source.oldLocator,
+            reason: 'source_refused' as const, errorCode: 'target_unavailable' };
+        const views: string[] = [];
+        const result = await materializeWorkflowLocatorRepair({
+            sessionId: 'search-session',
+            marker: { ...marker, occurrences: [refusal.occurrence, occurrence], refusals: [refusal] },
+            answer: { repairs: [{ ...answer.repairs[0], occurrence: refusal.occurrence }, ...answer.repairs] },
+            read: async ({ viewId }) => {
+                views.push(viewId);
+                return { actions: viewId === 'locator-repair-1' ? [check] : [] };
+            },
+        });
+        expect(views).toEqual(['locator-repair-1']);
+        expect(result.repairs).toEqual([refusal,
+            { kind: 'verified', occurrence, locator, reason: 'The button was renamed.', source },
+        ]);
     });
 
     it('uses matching evidence only while the Browser view stays on that page', async () => {

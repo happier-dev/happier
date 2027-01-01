@@ -1,7 +1,10 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { PrepareManagedMachinePresetForFirstStart } from './newSessionScreenModelTypes';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
-import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveMachineRetentionNativeIntentV1, resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { useOpenExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/useOpenExecutionRunLauncherDraft';
 import { sessionModelPickerValueFromRef, sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
@@ -10,10 +13,11 @@ import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-import { t } from '@/text';
+import { getTranslationValue, t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { inspectWorkSuggestionForStart, openLinkedWorkSuggestion, settleStartedWorkSuggestion } from '@/sync/ops/actions/workSuggestionStart';
 import { formatWorktreeIncludeSummary } from '@/components/workspaces/scm/worktrees/worktreeIncludePresentation';
 import { createPluginActionCallerContext } from '@/components/plugins/surfaces/pluginActionCallerContext';
 import { getMachineSentenceName, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
@@ -30,7 +34,7 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import { useAccountSettingsScope, useApplyAuthoringMemoryDelta } from '@/sync/store/settingsWriters';
 import { rememberLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
-import { storage, useSetting } from '@/sync/domains/state/storage';
+import { storage, useSetting, useStorage } from '@/sync/domains/state/storage';
 import { resolveTerminalSpawnOptions, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync/domains/settings/terminalSettings';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveNewSessionServerTarget } from '@/sync/domains/server/selection/serverSelectionResolver';
@@ -47,13 +51,16 @@ import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransp
 import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { readCurrentPromptLibraryCatalogValue } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
+import { resolveSessionRecordAssociationKey } from '@/sync/domains/session/listing/recordHistory';
+import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/catalog';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { buildSpawnEnvironmentVariablesFromUiState, buildSpawnSessionExtrasFromUiState, getAgentResumeExperimentsFromSettings, getNewSessionPreflightIssues } from '@/agents/catalog/catalog';
-import type {
-    AgentPluginSettingsReadiness,
-    AgentPluginSettingsSnapshot,
+import {
+    areAgentPluginSettingsPending,
+    type AgentPluginSettingsReadiness,
+    type AgentPluginSettingsSnapshot,
 } from '@/agents/registry/registryUiBehavior';
 import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modules/newSessionBehaviorAgent';
 import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new/modules/resolveStrictV2ProfileSecretReadiness';
@@ -91,13 +98,22 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import { areSameAgentRoutingIdentity, parsePermissionIntentAlias } from '@happier-dev/agents';
 import { nowServerMs } from '@/sync/runtime/time';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
-import { canInvokePromptTemplate, resolveSessionComposerSend } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
+import { resolveSessionPlanModeId, type AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import { canInvokePromptTemplate, readPlanFirstComposerToken, resolveSessionComposerSend, type SessionComposerSendResolution } from '@/sync/domains/input/slashCommands/resolveSessionComposerSend';
 import { executeSessionComposerResolution } from '@/sync/domains/input/slashCommands/executeSessionComposerResolution';
 import { expandPromptTemplateInvocation } from '@/sync/domains/input/slashCommands/expandPromptTemplateInvocation';
 import { resolvePromptInvocationComposerSendAction } from '@/sync/domains/input/slashCommands/promptInvocationBehavior';
-import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
+import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
+import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import { bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, rearmPluginUiNewSessionStartPrerequisiteV1 } from '@happier-dev/protocol/plugins/ui';
-import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    describeTriageSourceFailureV1, readTaskTakeRefusalCopyV1, readTriageEntryComposerAttachmentRefV1, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
+    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageEntryRefV1Schema,
+} from '@happier-dev/triage-protocol/v1';
+import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { prepareComposerTaskStartV1 } from '../prepareComposerTaskStart';
+import { internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
 import { isRpcMachineAdmissionUnavailable, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -118,12 +134,14 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
 import { takeOutWaitingMessages } from '@/components/sessions/new/sourceContext/takeOutWaitingMessages';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readRefusedStartSetting, type RefusedStartSetting } from '@/components/settings/levels/leveledSettingStartWords';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useNewSessionEmbeddedHost, useNewSessionHostCreationProfile, useNewSessionHostParams, useNewSessionHostSpawnExecutor } from '@/components/sessions/new/navigation/newSessionHost';
 import { isHostBoundNewSessionMachine } from '@/components/sessions/new/modules/canCreateNewSession';
 import { createNewSessionActionOperationOrigin } from '@/components/sessions/new/navigation/newSessionActionOperationOrigin';
+import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { createSubmittedDraftLaunchPublication } from '@/components/sessions/new/modules/newSessionLaunchPublication';
 import { resolveNewSessionAfterSend } from '@/components/sessions/new/modules/newSessionAfterSend';
 import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
@@ -209,6 +227,7 @@ import {
     resolveSessionSpawnNewInitialInputFailureMessage,
     type ManualSessionSpawnNewActionCustody,
     type SessionSpawnNewActionExecutor,
+    type StrictSessionSpawnNewInput,
     type SessionSpawnNewActionResult,
     type SessionSpawnNewCommittedReceipt,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
@@ -229,6 +248,7 @@ import {
 } from '@/components/sessions/new/modules/newSessionDraftLifecycle';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { readRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
+import { prepareIssueReviewerTriggers, type IssueReviewerControls } from '../starters/issueReviewers';
 import type { IssuedUploadedAttachment } from '@/components/sessions/attachments/uploadAttachmentDraftsToSession';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
@@ -239,6 +259,7 @@ import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/c
 import { readSpawnAttemptCustodyState } from '@/sync/domains/session/spawn/spawnAttemptNonceStore';
 import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { addTaskTakeToFirstTurn, readTaskFirstTurnArrival, type TaskTakeFirstTurnReceipt } from '@/sync/ops/sessionDrafts/retainedTaskFirstTurn';
 import { flushSessionDraftLocally, getSessionComposerDraftSnapshot, getSessionDraftSnapshot, readSessionDraftLaunchCurrentness, retainSessionDraftHomePictureStart } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
@@ -257,7 +278,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createFrontDoorActionExecute, readActionApprovalRequestCreatedError } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { HomeSessionPictureSubmission } from '@/sync/api/homeSessionInputPictures';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
@@ -265,6 +286,7 @@ import { NewSessionInstructionsPreparationError } from '@/components/sessions/ne
 import { SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata, type SessionPromptStackV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildSessionInstructionsContextIntentV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readNewSessionDraftFromRepository, replaceNewSessionDraftPostCreateAction, takeNewSessionDraftPostCreateAction, writeNewSessionInstructionsToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { readNewSessionFolderLeadFollowUp } from '../newSessionFolderLeadFollowUp';
 import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 export type CreatedSessionFollowUpContext = Readonly<{
     sessionId: string;
@@ -273,17 +295,22 @@ export type CreatedSessionFollowUpContext = Readonly<{
     signal?: AbortSignal;
     effectiveSpawnServerId: string | null;
     launchAttempt: NewSessionLaunchAttempt;
+    /** Already resolved by this Start before its mode was seeded. */
+    planFirstText?: string;
+    taskTakeReceipt?: TaskTakeFirstTurnReceipt;
     /**
      * Runner creation has already uploaded and digest-verified its immutable
      * staged bytes. The incumbent post-create owner consumes this projection
      * instead of opening the mutable attachment drafts a second time.
      */
     preuploadedAttachments?: readonly IssuedUploadedAttachment[];
+    onFirstTurnAccepted?: () => void;
 }>;
 
 export type NewSessionAfterCreatedSettlement = (
     | Readonly<{ status: 'accepted'; sessionId: string | null }>
-    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
+    /** `personTold`: a window has said why already, so whoever asked for the Session adds none. */
+    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; failure?: ActionExecuteFailure; personTold?: true; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
 ) & Readonly<{
     /** A replay settles its original launch capture and only these original picture drafts. */
     settledReplayPictureDraftIds?: readonly string[];
@@ -301,6 +328,7 @@ export type TemporaryComputerCreatorSettlement = Readonly<{
 }>;
 
 export type HandleCreateSessionOptions = Readonly<{
+    taskBase?: Extract<InternalTaskStartChoiceV1, { kind: 'default' }>;
     useOwnAccountForPurpose?: QualifiedConnectedAccountPurposeV1;
     /** Create the reviewed Machine and keep this composer draft without starting a Session. */
     managedMachineOnly?: boolean;
@@ -308,11 +336,18 @@ export type HandleCreateSessionOptions = Readonly<{
     afterSend?: NewSessionAfterSendMode;
     managedMachineSetupRecovery?: 'retry' | 'skip' | 'delete';
     initialMessage?: 'send' | 'skip';
+    /** First-turn text before the composer adds file notes or review context. */
+    firstTurnComposerInput?: Readonly<{ text: string; prepareText: (text: string) => string }>;
     botTemplateLeaveNeedsOpen?: true;
+    botTemplatePreparedFirstInput?: true;
     inputTextOverride?: string;
     initialInputStructuredInput?: RawIngressStructuredInputV1;
+    /** Attachments submitted in a first message that follows Session creation. Only used for reviewer admission. */
+    deferredIssueReviewerAttachments?: RawIngressStructuredInputV1['composerAttachments'];
     initialInputReviewComments?: SessionSpawnNewInitialInputV1['reviewComments'];
     homePictureDrafts?: HomeSessionPictureSubmission['drafts'];
+    /** Every picture this draft still holds, for the replay of a Start whose picture the text no longer shows. */
+    heldHomePictureDrafts?: HomeSessionPictureSubmission['drafts'];
     submittedComposerCurrentness?: import('@/sync/ops/sessionDrafts/sessionDraftRepository').SessionDraftCurrentness;
     deferredTemplateFirstMessage?: Pick<Parameters<typeof preserveCreatedSessionDraftAfterUnacceptedFirstTurn>[0],
         'mentions' | 'attachments' | 'reviewComments'> & Readonly<{ text: string; drafts: readonly AttachmentDraft[] }>;
@@ -339,6 +374,7 @@ export type HandleCreateSessionOptions = Readonly<{
     startFreshUnderNewAccount?: boolean;
     temporaryComputerSubmission?: Readonly<{
         composer: ComposerSnapshotV1;
+        startModeId?: string;
         /**
          * Review comments frozen at Send. The mounted composer owner is the only
          * place they can still be read, and a Temporary-computer launch settles
@@ -365,6 +401,8 @@ type LaunchErrorScopeParams = Readonly<{
     draftScope?: ServerAccountScope | null;
     botDraftConfigurationKey?: string;
     selectedMachineId: string | null;
+    selectedPath: string;
+    checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     targetServerId?: string | null;
     allowedTargetServerIds?: ReadonlyArray<string>;
     agentType: string;
@@ -391,15 +429,15 @@ type ProfileLaunchFailure = Readonly<{
     }>;
 }>;
 
-type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' }>;
+type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' | 'model' | 'taskBase' }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
     | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
-    | Readonly<{ kind: 'botStart'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; intent: string }>
-    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean;
+    | Readonly<{ kind: 'botStart'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; intent: string; setting: RefusedStartSetting | null }>
+    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; setting: RefusedStartSetting | null;
         poolRecovery?: Pick<AgentSessionStartBlockLine, 'action' | 'secondaryAction'> }>
     | (ProfileLaunchFailure & Readonly<{ kind: 'profile'; profile: AIBackendProfile | null }>)
 );
@@ -409,13 +447,52 @@ type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
  * acquisition on the draft that started it, and an embed's host-owned creation ends with its host.
  */
 /** Names what failed. A start nobody could confirm keeps the title for that. */
+/** The existing Take action links the Task chip for a text-only Home start. */
+function projectHomeTaskFirstTurnInput(
+    input: RawIngressStructuredInputV1 | undefined,
+    takeEntry: unknown,
+    accountId: string,
+): RawIngressStructuredInputV1 | undefined {
+    if (!input || input.composerAttachments?.length !== 1) return input;
+    const { composerAttachments: [attachment], v: _version, ...remainingInput } = input;
+    if (!attachment || Object.values(remainingInput).some(value => value !== undefined)) return input;
+    const takeRef = TriageEntryRefV1Schema.safeParse(takeEntry);
+    if (!takeRef.success) return input;
+    const chipRef = readTriageEntryComposerAttachmentRefV1(attachment, accountId);
+    if (!chipRef) return input;
+    const task = internalTaskAddressFromRefV1(takeRef.data, accountId);
+    const chipTask = internalTaskAddressFromRefV1(chipRef, accountId);
+    return task && sameStrictJsonValue(task, chipTask) ? undefined : input;
+}
+
 function startFailureTitle(code: string): Readonly<{ title?: string }> {
     return isActionOutcomeUnknownErrorCodeV1(code) ? {} : { title: t('session.startFailure.title') };
 }
 
-function resolvePostCreateFollowUpMessage(error: unknown): string {
+function resolvePostCreateFollowUpMessage(error: unknown, triageCode?: string): string {
     const fallback = t('inbox.actionOperations.followUpNeedsAttention');
-    return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
+    if (triageCode === undefined) {
+        return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
+    }
+    const task = readTaskTakeRefusalCopyV1(triageCode);
+    const reason = (task && readPostCreateReasonTranslation(task.labelKey))
+        || describeTriageSourceFailureV1({ code: triageCode }, '', readPostCreateReasonTranslation)
+        || resolveActionExecutionErrorMessage(error, '', { closedCodesOnly: true, outcomeUnknownMessage: '' });
+    return reason ? `${fallback}\n${reason}` : fallback;
+}
+
+function readPostCreateReasonTranslation(key: string, fallback = ''): string {
+    const translation = getTranslationValue(key);
+    return typeof translation === 'string' ? translation : fallback;
+}
+
+/** A refusal carries only its code as message: the person reads the code owner's words. */
+function describePostSpawnFollowUpError(error: unknown): string {
+    const label = getSessionInputFailureLabelKey(error);
+    if (label) return t(label);
+    if (!(error instanceof Error)) return t('common.error');
+    return 'errorCode' in error && error.message === error.errorCode
+        ? resolvePostCreateFollowUpMessage(error) : error.message;
 }
 
 function isNewSessionLaunchBackgroundable(
@@ -489,12 +566,38 @@ function resolveNewSessionLaunchTargetServerId(params: Readonly<{
     return targetResolution.targetServerId;
 }
 
+async function archiveEmptySessionAfterTaskRefusal(
+    scope: ServerAccountScope,
+    sessionId: string,
+    signal: AbortSignal,
+): Promise<void> {
+    if (signal.aborted) return;
+    let code: string | undefined;
+    try {
+        const result = await executeSessionLifecycleAction('session.archive', sessionId, {
+            serverId: scope.serverId, expectedAccountId: scope.accountId, signal,
+        });
+        if (result.success) return;
+        code = result.code;
+    } catch (error) {
+        code = normalizeActionExecutorThrownError(error).errorCode;
+    }
+    publishPresentationNotice({
+        key: `task-start-archive:${scope.serverId}:${sessionId}`,
+        severity: 'warning',
+        message: t('sessionInfo.failedToArchiveSession'),
+        code,
+    });
+}
+
 function buildLaunchErrorScopeKey(
     params: LaunchErrorScopeParams,
     resolvedTargetServerId?: string,
     kind: NewSessionLaunchFailure['kind'] = 'provider',
 ): string {
     const modelRef = params.authoringDraft?.modelSelection?.ref ?? null;
+    const checkout = params.checkoutCreationDraft === undefined
+        ? params.authoringDraft?.checkoutCreationDraft : params.checkoutCreationDraft;
     const backendTarget = params.backendTarget
         ?? params.spawnBackendTarget
         ?? { kind: 'backend' as const, backendId: params.agentType };
@@ -506,6 +609,11 @@ function buildLaunchErrorScopeKey(
         normalizeLaunchScopePart(params.selectedProfileId),
         ...(kind === 'preparation' || kind === 'agent' || kind === 'start' || kind === 'connectedAccount' || kind === 'botStart' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'botStart' ? [params.botDraftConfigurationKey] : []),
+        // A start refusal belongs to this folder and checkout choice. A generated name can also carry a chosen branch.
+        ...(kind === 'start' ? [params.selectedPath, checkout?.baseRef, checkout?.branchMode,
+            checkout?.automatic ? null : checkout?.displayName] : []),
+        // Nor does one refused for the model, or for having none, about the one chosen since.
+        ...(kind === 'start' && modelRef ? [sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef))] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -540,11 +648,14 @@ export function useCreateNewSession(params: Readonly<{
 
     selectedMachineId: string | null;
     botDraftConfigurationKey?: string;
-    executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true) => SessionSpawnNewActionExecutor;
+    recordAssociation?: SessionRecordRefV1;
+    reviewHandover?: StrictSessionSpawnNewInput['reviewHandover'];
+    executeBotTemplateStart?: (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true,
+        preparedFirstInput?: SessionSpawnNewInitialInputV1) => SessionSpawnNewActionExecutor;
     /** The authored folder; with `directoryKind: 'managed'` it is only remembered, never launched in. */
     selectedPath: string;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     inheritsPresetDirectory?: boolean;
     permissionModeExplicit?: boolean;
     modelSelectionForPersistence?: SessionAuthoringDraft['modelSelection'];
@@ -592,6 +703,7 @@ export function useCreateNewSession(params: Readonly<{
     pluginSettingsReadiness?: AgentPluginSettingsReadiness | null;
     backendTarget?: PersistedBackendTargetRefV2;
     configuredTargetBlocksStart?: boolean;
+    configuredAgentTitle?: string;
     spawnBackendTarget?: BackendTargetRefV2Input;
     transcriptStorage?: 'persisted' | 'direct';
     executionRunsEnabled?: boolean;
@@ -602,6 +714,8 @@ export function useCreateNewSession(params: Readonly<{
      * Applied before the first message is sent.
      */
     acpSessionModeId?: string | null;
+    sessionModeDescriptor?: AgentSessionModeDescriptor | null;
+    preflightAgentCommands?: readonly Readonly<{ command: string }>[];
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null;
     preflightModels?: PreflightModelList | null;
     preflightModelsTargetKey?: string | null;
@@ -626,6 +740,7 @@ export function useCreateNewSession(params: Readonly<{
     getInstructionsPromptStack?: () => SessionPromptStackV1 | undefined;
     /** Flushes the mounted input into its canonical draft before an asynchronous handoff. */
     flushComposerInput?: () => void;
+    issueReviewers?: IssueReviewerControls;
     /** Commits the submitted selections before capturing revision-safe launch custody. */
     flushAuthoringDraft?: () => void;
     setSessionPrompt?: (prompt: string) => void;
@@ -639,6 +754,7 @@ export function useCreateNewSession(params: Readonly<{
     sessionStartComposerSources?: ActionExecutorContext['sessionStartComposerSources'];
     /** Canonical creation context already read by the mounted authoring owner. */
     managedDefaultsContext?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['context'];
+    mountedAgentAccountSettings?: import('@/agents/registry/agentScopedPluginSettingsDeclarations').MountedAgentAccountSettingsSource;
     managedDefaultsUnavailable?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
     /** Original authored choices, before automatic placement and Agent defaults. */
     managedDefaultsAuthoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
@@ -724,7 +840,9 @@ export function useCreateNewSession(params: Readonly<{
     /** Why the last start from this composer failed, for the line above it. */
     startFailureLine: NewSessionActionFailureLine | null;
     profileLaunchFailure: ProfileLaunchFailure | null;
-    retryProviderLaunch: () => void;
+    /** The fixed setting the last start was refused for. The list of this start's options shows it, with the same retry. */
+    refusedStartSetting: Readonly<{ setting: RefusedStartSetting; retry: () => Promise<void> }> | null;
+    retryProviderLaunch: () => Promise<void>;
     useOwnAccountForThisStart: (() => void) | undefined;
     managedMachineCreationProgress: ManagedMachineCreationProgress;
     preparingManagedPreset: boolean;
@@ -912,6 +1030,25 @@ export function useCreateNewSession(params: Readonly<{
     // a stale snapshot in the window between rerender and effect flush.
     latestParamsRef.current = params;
 
+    const openingSettingsCommit = React.useRef<((committed: boolean) => void) | null>(null);
+    const settingsReceived = useStorage(state => state.accountSettingsSyncStatus.lastSyncedAt != null,
+        { accountSettingsSyncStatus: ['lastSyncedAt'] });
+    // The Settings response can settle before React commits the composer that reads it, and the Agent's own settings
+    // can still be on their way then: the start waits for both.
+    const agentSettingsPending = areAgentPluginSettingsPending(params.pluginSettingsReadiness);
+    React.useLayoutEffect(() => {
+        if (!settingsReceived || agentSettingsPending || !openingSettingsCommit.current) return;
+        // The start that follows is a launch of its own: it opens on the draft these settings completed.
+        latestParamsRef.current.setIsCreating(false);
+        openingSettingsCommit.current(true);
+    }, [agentSettingsPending, settingsReceived]);
+    React.useLayoutEffect(() => () => openingSettingsCommit.current?.(false), [
+        params.draftId, params.draftScope?.serverId, params.draftScope?.accountId,
+        params.targetServerId,
+        params.targetAccountScope?.serverId ?? params.draftScope?.serverId,
+        params.targetAccountScope?.accountId ?? params.draftScope?.accountId,
+    ]);
+
     const publishLaunchAttempt = React.useCallback((attempt: NewSessionLaunchAttempt | null) => {
         launchAttemptRef.current = attempt;
         if (mountedRef.current) {
@@ -923,6 +1060,8 @@ export function useCreateNewSession(params: Readonly<{
         const startedAtMs = Date.now();
         let afterCreatedSettlementReported = false;
         let releaseManagedAccountOnRejection: (() => void) | undefined;
+        let personTold = false;
+        const tell: typeof Modal.alert = (...words) => { personTold = true; Modal.alert(...words); };
         const reportAfterCreatedSettlement = (settlement: NewSessionAfterCreatedSettlement): void => {
             if (afterCreatedSettlementReported) {
                 return;
@@ -930,7 +1069,7 @@ export function useCreateNewSession(params: Readonly<{
             afterCreatedSettlementReported = true;
             if (settlement.status === 'rejected') releaseManagedAccountOnRejection?.();
             try {
-                opts?.onAfterCreatedSettled?.(settlement);
+                opts?.onAfterCreatedSettled?.(personTold && settlement.status === 'rejected' ? { ...settlement, personTold } : settlement);
             } catch {
                 // This optional observer must not alter the incumbent creation path.
             }
@@ -948,6 +1087,62 @@ export function useCreateNewSession(params: Readonly<{
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
         const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
         const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        const openingScope = storage.getState().settingsScope;
+        const requestedScope = current.targetAccountScope ?? current.draftScope;
+        const openingSettings = launchesSession && !hostSpawnExecutorRef.current && openingScope
+            && (!requestedScope || requestedScope.accountId === openingScope.accountId)
+            && areServerProfileIdentifiersEquivalent(openingScope.serverId, resolveNewSessionLaunchTargetServerId(current))
+            ? sync?.waitForOpeningAccountSettings(openingScope) : undefined;
+        if (openingSettings) {
+            const originalDraft = current;
+            createInFlightRef.current = true;
+            setLaunchFailure(null);
+            current.setIsCreating(true);
+            const committed = new Promise<boolean>(resolve => { openingSettingsCommit.current = resolve; });
+            try {
+                let ready = await Promise.race([committed, openingSettings.then(
+                    () => storage.getState().accountSettingsSyncStatus.lastSyncedAt == null ? false : committed,
+                    () => false,
+                )]);
+                // The loaded settings can choose another Agent, whose own settings are then read.
+                while (ready && areAgentPluginSettingsPending(latestParamsRef.current.pluginSettingsReadiness)) {
+                    latestParamsRef.current.setIsCreating(true);
+                    ready = await new Promise<boolean>(resolve => { openingSettingsCommit.current = resolve; });
+                }
+                current = latestParamsRef.current;
+                if (!mountedRef.current || current.draftId !== originalDraft.draftId
+                    || !areServerAccountScopesEqual(current.draftScope ?? openingScope, originalDraft.draftScope ?? openingScope)
+                    || !areServerAccountScopesEqual(openingScope, storage.getState().settingsScope)
+                    || current.targetServerId !== originalDraft.targetServerId
+                    || !areServerAccountScopesEqual(
+                        current.targetAccountScope ?? current.draftScope ?? openingScope,
+                        originalDraft.targetAccountScope ?? originalDraft.draftScope ?? openingScope,
+                    )) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                if (!ready) {
+                    const code = 'account_settings_unavailable';
+                    const reason = resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: code, error: code, effectAttempted: false });
+                    lastCreateOptionsRef.current = opts;
+                    setLaunchFailure({ kind: 'start', failure: readableActionFailure({ code, reason }), retryable: true, setting: null,
+                        scopeKey: buildLaunchErrorScopeKey(current, undefined, 'start') });
+                    reportAfterCreatedSettlement({ status: 'rejected', errorCode: code });
+                    return;
+                }
+            } finally {
+                openingSettingsCommit.current = null;
+                createInFlightRef.current = false;
+                if (mountedRef.current) latestParamsRef.current.setIsCreating(false);
+            }
+        }
+        if (launchesSession && current.reviewHandover && current.managedMachineSelection) {
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({
+                ok: false, errorCode: 'unsupported_operation', error: 'unsupported_operation', effectAttempted: false,
+            }));
+            return;
+        }
         if (launchesSession && current.configuredTargetBlocksStart) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
@@ -955,7 +1150,7 @@ export function useCreateNewSession(params: Readonly<{
         if (launchesSession && current.authoringDraft?.initialTriggers?.length) {
             const now = Date.now();
             if (current.authoringDraft.initialTriggers.some(({ trigger }) => trigger.enabled && hasElapsedOnceSchedule(trigger, now))) {
-                Modal.alert(t('common.error'), t('sessionsList.reminders.futureTimeRequired'));
+                tell(t('common.error'), t('sessionsList.reminders.futureTimeRequired'));
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
@@ -968,6 +1163,125 @@ export function useCreateNewSession(params: Readonly<{
         if (launchesSession && current.teamCredentialModelReady === false) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
+        }
+        const workSuggestion = launchesSession && current.draftScope && current.draftId
+            ? readNewSessionDraftFromRepository({ scope: current.draftScope, draftId: current.draftId })?.workSuggestion
+            : undefined;
+        if (workSuggestion) {
+            const originalDraft = current;
+            createInFlightRef.current = true;
+            try {
+                const state = await inspectWorkSuggestionForStart(workSuggestion);
+                current = latestParamsRef.current;
+                if (!mountedRef.current || current.draftId !== originalDraft.draftId
+                    || !areServerAccountScopesEqual(current.draftScope, originalDraft.draftScope)) {
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                if (state.kind !== 'current') {
+                    const outcome = state.kind === 'linked' ? await openLinkedWorkSuggestion(workSuggestion, state.work) : state;
+                    if (outcome.kind === 'refused') alertActionFailure({ code: outcome.errorCode, reason: t('common.requestFailed') });
+                    reportAfterCreatedSettlement({ status: 'rejected', ...(outcome.kind === 'refused' ? { errorCode: outcome.errorCode } : {}) });
+                    return;
+                }
+            } finally {
+                createInFlightRef.current = false;
+            }
+        }
+        let suggestionLinkStarted = false;
+        const linkAcceptedSuggestion = workSuggestion && ((serverId: string, sessionId: string) => {
+            if (suggestionLinkStarted) return;
+            suggestionLinkStarted = true;
+            void settleStartedWorkSuggestion(workSuggestion, { serverId, sessionId });
+        });
+        const submittedComposerText = opts?.inputTextOverride ?? current.promptStore.getPrompt();
+        const planCandidate = launchesSession
+            ? opts?.firstTurnComposerInput?.text ?? (opts?.initialMessage !== 'skip' ? submittedComposerText : '')
+            : '';
+        const resolveInitialComposerText = (
+            input: string,
+            catalog: ReturnType<typeof getPromptLibraryCatalogValue<'invocations'>>,
+        ) => resolveSessionComposerSend({
+            input,
+            sessionId: null,
+            executionRunsEnabled: current.executionRunsEnabled === true,
+            // A new Session has no callable goal controls until its Agent is attached.
+            goalControlsAvailable: false,
+            promptInvocationsV1: catalog.status === 'ready' && !catalog.stale ? catalog.value : null,
+            agentId: resolveNewSessionBehaviorAgentId(current),
+            allowPlanFirst: !current.sourceContext?.continuation,
+            agentCommands: current.preflightAgentCommands,
+        });
+        let earlyComposerResolution: SessionComposerSendResolution | undefined;
+        let planFirstText: string | undefined;
+        let planFirstModeId: string | undefined;
+        if (!current.sourceContext?.continuation && readPlanFirstComposerToken(planCandidate)) {
+            const target = resolveNewSessionLaunchTargetServerId(current);
+            const readInvocationScope = (start: typeof current) => start.draftScope
+                ?? (target ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), target) : null);
+            const scope = readInvocationScope(current);
+            const intent = readLaunchIntent(current);
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (scope) {
+                createInFlightRef.current = true;
+                try {
+                    await readCurrentPromptLibraryCatalogValue(scope, 'invocations');
+                } finally {
+                    createInFlightRef.current = false;
+                }
+            }
+            const latest = latestParamsRef.current;
+            if (!mountedRef.current || lifetime?.isCurrent() === false
+                || latest.draftId !== current.draftId || readLaunchIntent(latest) !== intent
+                || (scope ? !areServerAccountScopesEqual(scope, readInvocationScope(latest)) : readInvocationScope(latest) !== null)) {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                return;
+            }
+            current = latest;
+            earlyComposerResolution = resolveInitialComposerText(planCandidate, getPromptLibraryCatalogValue(scope, 'invocations'));
+            if (earlyComposerResolution.kind === 'noop') {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                return;
+            }
+            if (earlyComposerResolution.kind === 'planFirst') {
+                const agentId = resolveNewSessionBehaviorAgentId(current);
+                const modeId = agentId ? resolveSessionPlanModeId(agentId, current.sessionModeDescriptor) : null;
+                if (!modeId) {
+                    tell(t('agentInput.mode.plan'), t('agentInput.mode.planFirstUnavailable'));
+                    reportAfterCreatedSettlement({ status: 'rejected' });
+                    return;
+                }
+                planFirstText = opts?.firstTurnComposerInput?.prepareText(earlyComposerResolution.text) ?? earlyComposerResolution.text;
+                planFirstModeId = modeId;
+                current = {
+                    ...current,
+                    acpSessionModeId: modeId,
+                    ...(current.authoringDraft ? { authoringDraft: { ...current.authoringDraft, acpSessionModeId: modeId } } : {}),
+                };
+                earlyComposerResolution = { kind: 'send', text: planFirstText };
+            } else if (earlyComposerResolution.kind === 'send' && planCandidate !== submittedComposerText) {
+                earlyComposerResolution = { kind: 'send', text: submittedComposerText };
+            }
+        }
+        if (launchesSession && current.authoringDraft?.initialTriggers?.length) {
+            const reviewers = prepareIssueReviewerTriggers(
+                current.authoringDraft.initialTriggers,
+                opts?.deferredIssueReviewerAttachments ?? opts?.initialInputStructuredInput?.composerAttachments ?? [],
+                opts?.inputTextOverride ?? opts?.firstTurnComposerInput?.text ?? submittedComposerText,
+            );
+            if (reviewers.status === 'issue_unavailable') {
+                const issue = current.issueReviewers?.missingIssue();
+                if (issue) {
+                    tell(t('newSession.issueReviewers.missingTitle'), t('newSession.issueReviewers.missing', { issue: issue.presentation.label }), [
+                        { text: t('newSession.issueReviewers.addIssue'), onPress: () => latestParamsRef.current.issueReviewers?.addIssueAgain() },
+                        { text: t('newSession.issueReviewers.remove'), onPress: () => latestParamsRef.current.issueReviewers?.remove() },
+                        { text: t('common.cancel'), style: 'cancel' },
+                    ]);
+                } else tell(t('common.error'), t('session.runtimeFailure.composerAttachmentUnreadable'));
+                reportAfterCreatedSettlement({ status: 'rejected', errorCode: 'composer_attachment_resolution_failed' });
+                return;
+            }
+            current = { ...current, authoringDraft: { ...current.authoringDraft, initialTriggers: reviewers.triggers } };
         }
         // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
@@ -1086,14 +1400,67 @@ export function useCreateNewSession(params: Readonly<{
         let submittedInstructionsPrepared = false;
         const submittedDraftScope = current.draftScope;
         const submittedDraftId = current.draftId;
+        const folderLeadFollowUp = submittedDraftScope && submittedDraftId
+            ? readNewSessionFolderLeadFollowUp(submittedDraftId, submittedDraftScope) : undefined;
+        if (folderLeadFollowUp) {
+            const originalFollowUp = opts?.afterCreated;
+            opts = { ...opts, afterCreated: async created => {
+                await originalFollowUp?.(created);
+                await folderLeadFollowUp(created);
+            } };
+        }
+        const submittedRecord = current.recordAssociation;
+        const resolveRecordAssociationKey = embeddedHost?.resolveRecordAssociationKey
+            ?? (submittedRecord ? (scope: ServerAccountScope, signal: AbortSignal) =>
+                resolveSessionRecordAssociationKey({ scope, record: submittedRecord, signal }) : undefined);
         const submittedPostCreateAction = submittedDraftScope && submittedDraftId
             ? readNewSessionDraftFromRepository({ scope: submittedDraftScope, draftId: submittedDraftId })?.postCreateAction
             : undefined;
+        let admittedTaskStartForLaunch: InternalTaskStartAdmissionV1 | undefined;
+        let admittedTaskStartProvenance: import('@happier-dev/protocol/actions').ActionExecutorContext['sessionStartBaseProvenance'];
         const beforeFirstMessage = submittedPostCreateAction && 'intent' in submittedPostCreateAction
             && submittedPostCreateAction.intent.beforeFirstMessage === true;
+        const followUpOwnsFirstMessage = opts?.initialMessage === 'skip' && Boolean(opts.afterCreated);
+        const canArchiveRefusedTaskSession = beforeFirstMessage
+            && submittedPostCreateAction?.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+            && !opts?.deferredTemplateFirstMessage;
         const submittedComposer = beforeFirstMessage && submittedDraftScope && submittedDraftId
             ? getSessionComposerDraftSnapshot(submittedDraftScope, { kind: 'newSession', draftId: submittedDraftId })?.composer
             : undefined;
+        type RetainedTaskFirstTurn = NonNullable<Parameters<typeof preserveCreatedSessionDraftAfterUnacceptedFirstTurn>[0]['taskFirstTurn']>;
+        let unconfirmedTaskTake: RetainedTaskFirstTurn['take'];
+        const retainUnconfirmedTaskFirstTurn = async (input: Readonly<{
+            scope: ServerAccountScope;
+            sessionId: string;
+            localId: string;
+            text: string | null;
+            structuredInput: RawIngressStructuredInputV1 | undefined;
+        }>, showRetryRow = false): Promise<boolean> => {
+            if (!canArchiveRefusedTaskSession || !(mountedRef.current || launchOutlivesSurfaceRef.current) || !input.text
+                || opts?.initialInputReviewComments) return false;
+            const structuredInput = RawIngressStructuredInputV1Schema.safeParse(input.structuredInput);
+            if (!preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
+                scope: input.scope, sessionId: input.sessionId, draftText: input.text,
+                composer: submittedComposer, messageLocalId: input.localId,
+                taskFirstTurn: {
+                    ...(structuredInput.success ? { structuredInput: structuredInput.data } : {}),
+                    ...(unconfirmedTaskTake ? { take: unconfirmedTaskTake } : {}),
+                },
+            })) return false;
+            await flushSessionDraftLocally({ scope: input.scope, address: { kind: 'session', sessionId: input.sessionId } });
+            if (showRetryRow) {
+                const text = input.text.trim();
+                projectSettledNewSessionFirstTurn({
+                    authorScope: input.scope, sessionId: input.sessionId, localId: input.localId, text,
+                    fallbackAgentId: current.agentType,
+                    fallbackPermissionMode: current.permissionMode,
+                    fallbackModelMode: current.modelMode,
+                }, null, { text, structuredInput: structuredInput.success ? structuredInput.data : undefined });
+            } else {
+                clearLaunchingNewSessionFirstTurn({ sessionId: input.sessionId, localId: input.localId });
+            }
+            return true;
+        };
         const giveBackAfterRefusal = async (error: unknown, onRefusal?: () => Promise<boolean>) => {
             if (onRefusal && isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) await onRefusal();
         };
@@ -1102,9 +1469,32 @@ export function useCreateNewSession(params: Readonly<{
             serverId: string;
             text: string | null;
             localId: string;
-        }>, onRefusal?: () => Promise<boolean>) => {
-            const { initialInputReviewComments: review, initialInputStructuredInput: structuredInput } = opts ?? {};
+            structuredInput: RawIngressStructuredInputV1 | undefined;
+            onFirstTurnAccepted?: () => void;
+        }>, onRefusal?: () => Promise<boolean>, replay?: Readonly<{
+            scope: ServerAccountScope;
+            signal: AbortSignal;
+            isCurrent: () => boolean;
+        }>) => {
+            const review = opts?.initialInputReviewComments;
+            const { structuredInput } = input;
             if (!input.text && !review && !structuredInput) return;
+            const taskText = canArchiveRefusedTaskSession && !review ? input.text?.trim() : undefined;
+            const unconfirmed = () => createActionExecuteFailureError({
+                ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
+            });
+            if (taskText && replay) {
+                const arrival = await readTaskFirstTurnArrival({
+                    ...replay, sessionId: input.sessionId, localId: input.localId, message: taskText,
+                });
+                replay.signal.throwIfAborted();
+                if (!replay.isCurrent() || arrival === 'unknown') throw unconfirmed();
+                if (arrival === 'arrived') {
+                    input.onFirstTurnAccepted?.();
+                    return;
+                }
+            }
+            let accepted = false;
             await followUpSpawnedSessionWithServerScope({
                 sessionId: input.sessionId,
                 targetServerId: input.serverId,
@@ -1112,6 +1502,10 @@ export function useCreateNewSession(params: Readonly<{
                 displayText: review?.displayText,
                 profileId: current.selectedProfileId,
                 messageLocalId: input.localId,
+                onFirstTurnAccepted: () => {
+                    accepted = true;
+                    input.onFirstTurnAccepted?.();
+                },
                 metaOverrides: {
                     ...(structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {}),
                     ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: input.sessionId, comments: review.comments } } } : {}),
@@ -1120,19 +1514,26 @@ export function useCreateNewSession(params: Readonly<{
                 await giveBackAfterRefusal(error, onRefusal);
                 throw error;
             });
+            if (taskText && !accepted) throw unconfirmed();
         };
         let createdSessionPrerequisiteRefusal: Readonly<{
             session: ServerAccountScope & { sessionId: string };
             failure: ReturnType<typeof createActionExecuteFailureError>;
+            reason: string;
         }> | undefined;
+        type StartPrerequisite = Readonly<{
+            releaseStartPrerequisite?: () => Promise<boolean>;
+            receipt?: TaskTakeFirstTurnReceipt;
+        }>;
         const runSeededPostCreateAction = async (input: Readonly<{
             scope: ServerAccountScope;
             sessionId: string;
+            machineId?: string;
             sessionAlreadyCreated?: true;
             requestId: string;
             signal: AbortSignal;
             alert: typeof Modal.alert;
-        }>, draftScope = submittedDraftScope): Promise<{ releaseStartPrerequisite: () => Promise<boolean> } | undefined> => {
+        }>, draftScope = submittedDraftScope): Promise<StartPrerequisite | undefined> => {
             if (input.signal.aborted) {
                 if (beforeFirstMessage) input.signal.throwIfAborted();
                 return;
@@ -1146,7 +1547,7 @@ export function useCreateNewSession(params: Readonly<{
             let failureMessage: string | undefined;
             let actionRequestId: string | undefined;
             let actionFailure: ActionExecuteFailure | undefined;
-            let prerequisite: { releaseStartPrerequisite: () => Promise<boolean> } | undefined;
+            let prerequisite: StartPrerequisite | undefined;
             if (seededAction.authoringScope.accountId !== input.scope.accountId
                 || !areServerProfileIdentifiersEquivalent(seededAction.authoringScope.serverId, input.scope.serverId)) {
                 failureCode = 'action_account_scope_changed';
@@ -1162,7 +1563,7 @@ export function useCreateNewSession(params: Readonly<{
             } else {
                 actionRequestId = beforeFirstMessage ? `${input.requestId}:postCreate` : randomUUID();
                 const invoke = (binding: ReturnType<typeof bindPluginUiNewSessionPostCreateActionV1>, requestId: string) =>
-                    createDefaultActionExecutor().execute('action.invoke', binding,
+                    createLazyDefaultActionExecutor().execute('action.invoke', binding,
                     // Send is the person's press for a plugin's own Action, so it runs as theirs: asked only what a press of
                     // that Action asks, with later questions going to them. Another plugin's Action keeps the plugin as its caller.
                     { ...(seededAction.intent.action.pluginId === seededAction.pluginId
@@ -1172,16 +1573,29 @@ export function useCreateNewSession(params: Readonly<{
                             ...(seededAction.contributionLocalId === undefined ? {} : { contributionLocalId: seededAction.contributionLocalId }),
                         })),
                         surface: 'ui', serverId: input.scope.serverId, expectedAccountId: input.scope.accountId,
-                        defaultSessionId: input.sessionId, actionRequestId: requestId, signal: input.signal },
+                        defaultSessionId: input.sessionId, defaultSessionMachineId: input.machineId,
+                        actionRequestId: requestId, signal: input.signal,
+                        ...(admittedTaskStartForLaunch === undefined ? {} : { admittedTaskStart: admittedTaskStartForLaunch }),
+                        ...(admittedTaskStartProvenance === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStartProvenance }),
+                    },
                     ).catch((error: unknown): ActionExecuteFailure => ({
                         ...normalizeActionExecutorThrownError(error),
                         ok: false,
                     }));
-                const result = await invoke(bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId, submittedPrompt),
-                    actionRequestId);
+                const binding = bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId, submittedPrompt);
+                const result = await invoke(binding, actionRequestId);
+                if (beforeFirstMessage) {
+                    unconfirmedTaskTake = !result.ok && canArchiveRefusedTaskSession
+                        && seededAction.intent.action.pluginId === seededAction.pluginId
+                        && isActionOutcomeUnknownErrorCodeV1(result.failureCause?.errorCode ?? result.errorCode)
+                        ? { binding, requestId: actionRequestId, machineId: input.machineId, admittedTaskStart: admittedTaskStartForLaunch }
+                        : undefined;
+                }
                 if (beforeFirstMessage && result.ok && !isDeferredApprovalResult(result)) {
                     const release = bindPluginUiNewSessionStartRefusalV1(seededAction.intent, result.result, input.sessionId);
-                    if (release) prerequisite = { releaseStartPrerequisite: async () => {
+                    const receipt = seededAction.intent.action.pluginId === seededAction.pluginId
+                        ? { action: seededAction.intent.action, result: result.result } : undefined;
+                    prerequisite = { receipt, ...(release ? { releaseStartPrerequisite: async () => {
                         try {
                             const released = await invoke(release, `${input.requestId}:releasePostCreate`);
                             if (!released.ok) throw createActionExecuteFailureError(released);
@@ -1201,7 +1615,7 @@ export function useCreateNewSession(params: Readonly<{
                             ].join('\n'));
                             return false;
                         }
-                    } };
+                    } } : {}) };
                 }
                 failureCode = result.ok
                     ? beforeFirstMessage && isDeferredApprovalResult(result) ? 'approval_required' : null
@@ -1213,17 +1627,24 @@ export function useCreateNewSession(params: Readonly<{
             }
             if (beforeFirstMessage) input.signal.throwIfAborted();
             if (!failureCode || input.signal.aborted) return prerequisite;
+            const isTriageTake = beforeFirstMessage && 'intent' in seededAction
+                && seededAction.intent.action.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                && seededAction.intent.action.localId === TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1
+                && seededAction.intent.input.take !== undefined;
+            const reason = resolvePostCreateFollowUpMessage(
+                (isTriageTake ? actionFailure : undefined) ?? { errorCode: failureCode }, isTriageTake ? failureCode : undefined,
+            );
             const message = [
-                resolvePostCreateFollowUpMessage({ errorCode: failureCode }),
+                reason,
                 failureMessage,
                 formatActionFailureDetails({ code: failureCode, context: { requestId: actionRequestId ?? null } }),
             ].filter(Boolean).join('\n');
-            actionOperationStore.markFollowUpNeedsAttention({ ...input.scope, requestId: input.requestId, message });
+            actionOperationStore.markFollowUpNeedsAttention({ ...input.scope, requestId: input.requestId, message: isTriageTake ? reason : message });
             if (beforeFirstMessage) {
                 const failure = createActionExecuteFailureError({ ...actionFailure, ok: false, errorCode: failureCode,
                     error: message }, actionRequestId);
                 if (input.sessionAlreadyCreated && !isActionOutcomeUnknownErrorCodeV1(failureCode)) {
-                    createdSessionPrerequisiteRefusal = { session: { ...input.scope, sessionId: input.sessionId }, failure };
+                    createdSessionPrerequisiteRefusal = { session: { ...input.scope, sessionId: input.sessionId }, failure, reason };
                     preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                         scope: input.scope, sessionId: input.sessionId, draftText: submittedPrompt, composer: submittedComposer,
                     });
@@ -1231,6 +1652,42 @@ export function useCreateNewSession(params: Readonly<{
                 throw failure;
             }
             input.alert(t('common.error'), message);
+        };
+        const readTaskBaseMissingFailure = (errorCode: string | undefined) => {
+            const base = admittedTaskStartForLaunch?.base;
+            if (errorCode !== 'ref_unavailable' || base?.source !== 'predecessor') return;
+            const refusal = internalTaskBaseUnavailableV1(base.predecessor);
+            return createActionExecuteFailureError({
+                ok: false, errorCode: refusal.reason, error: refusal.reason, details: refusal,
+            });
+        };
+        const prepareComposerTaskStart = async (checkoutCreation: NonNullable<SessionSpawnNewInputV2['checkoutCreationDraft']>,
+            executionScope: ServerAccountScope, signal: AbortSignal) => {
+            if (!beforeFirstMessage || !submittedPostCreateAction || !('intent' in submittedPostCreateAction)
+                || submittedPostCreateAction.intent.action.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                || submittedPostCreateAction.intent.action.localId !== TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1) return undefined;
+            const intentInput = submittedPostCreateAction.intent.input as Readonly<{ entryRef?: unknown; take?: unknown }>;
+            if (intentInput.take === undefined) return undefined;
+            const prepared = await prepareComposerTaskStartV1({
+                entryRef: intentInput.entryRef,
+                accountId: executionScope.accountId,
+                take: intentInput.take,
+                base: opts?.taskBase,
+                checkoutCreation,
+                execute: (actionId, input) => createLazyDefaultActionExecutor().execute(actionId, input, {
+                    authority: 'present_user', actionCaller: { kind: 'host' }, surface: 'ui',
+                    serverId: executionScope.serverId, expectedAccountId: executionScope.accountId,
+                    actionRequestId: launchAttemptRef.current?.attemptId, signal,
+                }),
+            });
+            if (!prepared) return undefined;
+            if (!prepared.ok) {
+                const code = 'reason' in prepared.refusal ? prepared.refusal.reason : 'task_read_unavailable';
+                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: prepared.refusal });
+            }
+            admittedTaskStartForLaunch = prepared.admission;
+            admittedTaskStartProvenance = prepared.provenance.base;
+            return prepared;
         };
         const prepareSubmittedInstructions = async (): Promise<void> => {
             if (!submittedInstructionsDraft || submittedInstructionsPrepared) return;
@@ -1274,12 +1731,12 @@ export function useCreateNewSession(params: Readonly<{
             if (launchesSession && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
         } catch (error) {
             const failure = normalizeActionExecutorThrownError(error);
-            Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
-            reportAfterCreatedSettlement({ status: 'rejected' });
+            tell(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
+            reportAfterCreatedSettlement({ status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } });
             return;
         }
         if (launchesSession && !canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
-            Modal.alert(t('common.error'), t('session.collaboration.accessUnavailableReason'));
+            tell(t('common.error'), t('session.collaboration.accessUnavailableReason'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1340,7 +1797,7 @@ export function useCreateNewSession(params: Readonly<{
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
-            opts = { ...opts, inputTextOverride: opts?.inputTextOverride ?? current.promptStore.getPrompt() };
+            opts = { ...opts, inputTextOverride: submittedComposerText };
             lastCreateOptionsRef.current = opts;
             createInFlightRef.current = true;
             managedCancelRef.current = cancelled;
@@ -1504,12 +1961,12 @@ export function useCreateNewSession(params: Readonly<{
                                 promptStack: submittedPromptStack, prompt: opts.inputTextOverride ?? '',
                                 displayText: opts.inputTextOverride ?? '' },
                             creationKey: buildManualSessionCreationKey(acquisition.requestId),
-                            ...(embeddedHost?.resolveRecordAssociationKey ? {
-                                recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(scope, cancellation.signal),
+                            ...(resolveRecordAssociationKey ? {
+                                recordAssociationKey: await resolveRecordAssociationKey(scope, cancellation.signal),
                             } : {}),
                             permissionMode: parsePermissionIntentAlias(submitted.permissionMode) ?? 'default',
                             configurationUpdatedAtMs,
-                            initialMessage: opts.initialMessage === 'skip' ? null : opts.inputTextOverride,
+                            initialMessage: opts.initialMessage === 'skip' ? null : planFirstText ?? opts.inputTextOverride,
                             initialStructuredInput: opts.initialInputStructuredInput,
                             initialReviewComments: opts.initialInputReviewComments,
                             sourceContext: submitted.sourceContext ?? null,
@@ -1702,12 +2159,12 @@ export function useCreateNewSession(params: Readonly<{
             || !current.draftScope
             || !areServerAccountScopesEqual(authoringOriginLifetime.scope, current.draftScope)
         )) {
-            Modal.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.draftScopeChanged'), code: 'action_account_scope_changed' }));
+            tell(t('common.error'), t('errors.errorWithCode', { message: t('newSession.draftScopeChanged'), code: 'action_account_scope_changed' }));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
         if (!canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
-            Modal.alert(t('common.error'), t('session.collaboration.accessUnavailableReason'));
+            tell(t('common.error'), t('session.collaboration.accessUnavailableReason'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1721,7 +2178,7 @@ export function useCreateNewSession(params: Readonly<{
                 || !opts?.temporaryComputerSubmission
                 || !opts.afterCreated
             ) {
-                Modal.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.temporaryComputerNotReady'), code: 'runner_creator_submission_unavailable' }));
+                tell(t('common.error'), t('errors.errorWithCode', { message: t('newSession.temporaryComputerNotReady'), code: 'runner_creator_submission_unavailable' }));
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
@@ -1803,14 +2260,17 @@ export function useCreateNewSession(params: Readonly<{
                                         scope: capturedTargetScope, sessionId, requestId: launchAttempt.attemptId,
                                         signal, alert: Modal.alert,
                                     }, capturedDraftScope);
-                                    if (beforeFirstMessage) await settleSeededAction();
+                                    const prerequisite = beforeFirstMessage ? await settleSeededAction() : undefined;
                                     await opts.afterCreated?.({
+                                        taskTakeReceipt: prerequisite?.receipt,
+                                        planFirstText,
                                         sessionId,
                                         sessionTarget: { ...capturedTargetScope, sessionId },
                                         effectiveSpawnServerId: resolvedTargetServerId,
                                         launchAttempt,
                                         preuploadedAttachments,
                                         signal,
+                                        ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: () => linkAcceptedSuggestion(capturedTargetScope.serverId, sessionId) } : {}),
                                     });
                                     if (!beforeFirstMessage) await settleSeededAction();
                                 });
@@ -1847,7 +2307,12 @@ export function useCreateNewSession(params: Readonly<{
                 });
                 submittedLaunch.attempt(launchAttempt);
                 current.requireConnectedAccountDefaultsReady?.();
-                await current.temporaryComputerLaunch(opts.temporaryComputerSubmission, {
+                const temporarySubmission = opts.temporaryComputerSubmission;
+                await current.temporaryComputerLaunch(planFirstModeId && planFirstText !== undefined ? {
+                    ...temporarySubmission,
+                    startModeId: planFirstModeId,
+                    composer: { ...temporarySubmission.composer, text: planFirstText },
+                } : temporarySubmission, {
                     attachmentMessageLocalId: launchAttempt.attachmentMessageLocalId,
                     firstTurnLocalId: launchAttempt.firstTurnLocalId,
                     present: async (sessionId) => {
@@ -1882,8 +2347,8 @@ export function useCreateNewSession(params: Readonly<{
                 // Session to settle or clear yet.
             } catch (error) {
                 const failure = normalizeActionExecutorThrownError(error);
-                Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
-                reportAfterCreatedSettlement({ status: 'rejected' });
+                tell(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
+                reportAfterCreatedSettlement({ status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } });
             } finally {
                 createInFlightRef.current = false;
                 current.setIsCreating(false);
@@ -1896,12 +2361,20 @@ export function useCreateNewSession(params: Readonly<{
             managedMachineSelection: current.managedMachineSelection,
             hostBoundMachineId: hostCreationProfileRef.current?.machineId,
         }) ? current.authoringDraft : null;
+        if (current.reviewHandover && (hostSpawnExecutorRef.current || current.executeBotTemplateStart
+            || beforeFirstMessage || (homeCloudDraft && opts?.homePictureDrafts?.length))) {
+            reportAfterCreatedSettlement({ status: 'rejected' });
+            Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({
+                ok: false, errorCode: 'unsupported_operation', error: 'unsupported_operation', effectAttempted: false,
+            }));
+            return;
+        }
         if (opts?.homePictureDrafts?.length && !homeCloudDraft) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             Modal.alert(t('common.error'), t('files.transfers.uploadUnavailable'));
             return;
         }
-        const launchesWithoutFolder = Boolean(homeCloudDraft) || current.directoryKind === 'managed';
+        const launchesWithoutFolder = Boolean(homeCloudDraft) || (current.directoryKind ?? 'path') !== 'path';
         const requestedPath = typeof current.getRequestedPath === 'function' && !launchesWithoutFolder
             ? current.getRequestedPath()
             : current.selectedPath;
@@ -1915,12 +2388,12 @@ export function useCreateNewSession(params: Readonly<{
         });
         if (!homeCloudDraft && (!selectedMachineId
             || (!usesHostBoundMachine && current.selectedMachine?.id !== selectedMachineId))) {
-            Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
+            tell(t('common.error'), t('newSession.noMachineSelected'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
         if (!launchesWithoutFolder && effectiveSelectedPath.length === 0) {
-            Modal.alert(t('common.error'), t('newSession.noPathSelected'));
+            tell(t('common.error'), t('newSession.noPathSelected'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1954,22 +2427,29 @@ export function useCreateNewSession(params: Readonly<{
             const scopeKey = buildLaunchErrorScopeKey(current, undefined, 'botStart');
             const latest = latestParamsRef.current;
             if (scopeKey === buildLaunchErrorScopeKey(latest, undefined, 'botStart') && botStartIntent === readLaunchIntent(latest)) {
-                setLaunchFailure({ kind: 'botStart', failure: readableActionFailure(failure), retryable, intent: botStartIntent, scopeKey });
+                setLaunchFailure({ kind: 'botStart', failure: readableActionFailure(failure), retryable, intent: botStartIntent, scopeKey,
+                    setting: readRefusedStartSetting(launchRefusal?.failure) });
             }
             return true;
         };
         // While the launch has a surface it speaks there; once handed off it reports to the composer's line
         // and never interrupts the next prompt. The draft keeps the text either way.
+        const reportBackgroundFailure = (title: string, message?: string) => newSessionBackgroundLaunches.failed(
+            message ?? title, current.draftId ?? null, presentedSessionHref, undefined,
+            message === undefined || title === t('common.error') ? undefined : title);
         const launchDialogs = {
             alert: ((title: string, message?: string, buttons?: Parameters<typeof Modal.alert>[2]) => {
-                if (!launchOutlivesSurfaceRef.current) { if (!presentedSessionHref) Modal.alert(title, message, buttons); return; }
+                if (!launchOutlivesSurfaceRef.current) { if (!presentedSessionHref) tell(title, message, buttons); return; }
                 backgroundLaunchSettled = true;
-                newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
+                reportBackgroundFailure(title, message);
             }) as typeof Modal.alert,
             confirm: ((title: string, message?: string, options?: Parameters<typeof Modal.confirm>[2]) => {
-                if (!launchOutlivesSurfaceRef.current) return presentedSessionHref ? Promise.resolve(false) : Modal.confirm(title, message, options);
+                if (!launchOutlivesSurfaceRef.current) {
+                    if (presentedSessionHref) return Promise.resolve(false);
+                    return Modal.confirm(title, message, options).then(confirmed => { if (!confirmed) personTold = true; return confirmed; });
+                }
                 backgroundLaunchSettled = true;
-                newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
+                reportBackgroundFailure(title, message);
                 return Promise.resolve(false);
             }) as typeof Modal.confirm,
         };
@@ -1982,15 +2462,16 @@ export function useCreateNewSession(params: Readonly<{
                 alertActionFailure(failure, launchDialogs.alert);
                 return;
             }
-            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey, poolRecovery });
+            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey, poolRecovery,
+                setting: readRefusedStartSetting(launchRefusal?.failure) });
         };
         const showCreatedSessionPrerequisiteRefusal = (error: unknown): boolean => {
             if (!createdSessionPrerequisiteRefusal || createdSessionPrerequisiteRefusal.failure !== error) return false;
-            const { session: { sessionId, serverId, accountId }, failure } = createdSessionPrerequisiteRefusal;
+            const { session: { sessionId, serverId, accountId }, failure, reason } = createdSessionPrerequisiteRefusal;
             const recovery = {
                 label: t('runs.openSession'),
                 onPress: () => {
-                    const executor = createDefaultActionExecutor({
+                    const executor = createLazyDefaultActionExecutor({
                         openSession: (id, options) => {
                             const href = buildScopedSessionRouteHref({
                                 sessionId: id, serverId: options?.serverId, query: options?.query,
@@ -2016,7 +2497,7 @@ export function useCreateNewSession(params: Readonly<{
                 return true;
             }
             showStartFailure({
-                reason: resolvePostCreateFollowUpMessage(failure),
+                reason,
                 code: failure.errorCode, requestId: failure.requestId, failureCause: failure.failureCause,
                 context: readSafeFailureDetails(failure.details),
                 recovery,
@@ -2034,6 +2515,7 @@ export function useCreateNewSession(params: Readonly<{
             },
         };
         let settlementOwnedByCanonicalOperation = false;
+        let launchRefusal: Extract<NewSessionAfterCreatedSettlement, { status: 'rejected' }> | undefined;
         let disposeOrdinaryDraftLifetime: (() => void) | undefined;
         // Settles a first message this launch presented at commit, on every exit (the `finally` below).
         let settlePresentedFirstTurnOnExit: (() => void) | undefined;
@@ -2126,6 +2608,13 @@ export function useCreateNewSession(params: Readonly<{
                 resolvedExecutionAccountScope = targetLaunchLifetime.scope;
             }
             const executionAccountScope = resolvedExecutionAccountScope;
+            if (current.reviewHandover && (!current.draftScope || !areServerAccountScopesEqual(current.draftScope, executionAccountScope))) {
+                reportAfterCreatedSettlement({ status: 'rejected' });
+                Modal.alert(t('common.error'), resolveSessionSpawnNewActionFailureMessage({
+                    ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch', effectAttempted: false,
+                }));
+                return;
+            }
             const launchScopeKey = buildNewSessionLaunchScopeKey({
                 machineId: selectedMachineId,
                 serverId: resolvedTargetServerId,
@@ -2162,6 +2651,18 @@ export function useCreateNewSession(params: Readonly<{
             const isLaunchScopeStillActive = (): boolean => (
                 (mountedRef.current || launchOutlivesSurfaceRef.current) && isLaunchScopeStillCurrent()
             );
+            const showHandoverFailure = (attempt: NewSessionLaunchAttempt, reason: string, code: string, retryable: boolean, sessionId?: string) => {
+                if (retryable) submittedLaunch.attempt(markNewSessionLaunchAttemptFailed(attempt, { phase: 'spawning', error: reason, retryable: true }));
+                else endLaunchAttempt(attempt.attemptId);
+                showStartFailure({ reason, code, startsSession: true, ...(sessionId ? { recovery: {
+                    label: t('runs.openSession'),
+                    onPress: () => {
+                        if (isLaunchScopeStillActive()) current.router.push(buildScopedSessionRouteHref({
+                            sessionId, serverId: resolvedTargetServerId,
+                        }));
+                    },
+                } } : {}) }, retryable);
+            };
             const settleStalePreparation = (): void => {
                 if (!mountedRef.current) return;
                 const latest = latestParamsRef.current;
@@ -2175,29 +2676,21 @@ export function useCreateNewSession(params: Readonly<{
                     });
                 }
             };
-            const sessionPrompt = opts?.inputTextOverride ?? current.promptStore.getPrompt();
+            const sessionPrompt = submittedComposerText;
             const shouldSendInitialMessage = (opts?.initialMessage ?? 'send') !== 'skip';
             const shouldPrepareInitialMessage = shouldSendInitialMessage && sessionPrompt.trim();
             const invocationScope = current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId);
             // Only a `/token` prompt reads the catalog, so any other launch never waits on it.
-            if (shouldPrepareInitialMessage && invocationScope && canInvokePromptTemplate(sessionPrompt)) await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations');
+            if (!earlyComposerResolution && shouldPrepareInitialMessage && invocationScope && canInvokePromptTemplate(sessionPrompt)) {
+                await readCurrentPromptLibraryCatalogValue(invocationScope, 'invocations');
+            }
             if (!isLaunchScopeStillActive() || (invocationScope && !areServerAccountScopesEqual(invocationScope,
                 latestParamsRef.current.draftScope ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), resolvedTargetServerId)))) {
                 settleStalePreparation();
                 return;
             }
-            const invocationCatalog = getPromptLibraryCatalogValue(invocationScope, 'invocations');
             const readInitialMessage = () => shouldPrepareInitialMessage
-                ? resolveSessionComposerSend({
-                    input: sessionPrompt,
-                    sessionId: null,
-                    executionRunsEnabled: current.executionRunsEnabled === true,
-                    // A new session has no live runtime registry yet. Preserve the user's text and
-                    // let the Agent handle `/goal` until the attached runner can advertise the
-                    // callable controls used by the local goal UI.
-                    goalControlsAvailable: false,
-                    promptInvocationsV1: invocationCatalog.status === 'ready' && !invocationCatalog.stale ? invocationCatalog.value : null,
-                })
+                ? earlyComposerResolution ?? resolveInitialComposerText(sessionPrompt, getPromptLibraryCatalogValue(invocationScope, 'invocations'))
                 : null;
             if (homeCloudDraft) {
                 const resolvedInitialMessage = readInitialMessage();
@@ -2208,15 +2701,32 @@ export function useCreateNewSession(params: Readonly<{
                     const retainedPictures = retainedStart?.homePictureStart;
                     const selectedPictures = opts?.homePictureDrafts ?? [];
                     const pictureDrafts = retainedPictures
-                        ? retainedPictures.sourceIds.flatMap(id => selectedPictures.filter(draft => draft.id === id))
+                        ? retainedPictures.sourceIds.flatMap(id => (opts?.heldHomePictureDrafts ?? selectedPictures).filter(draft => draft.id === id))
                         : selectedPictures;
                     const hasInitialPictures = (retainedPictures?.sourceIds.length ?? pictureDrafts.length) > 0;
                     const priorPreparedStart = beforeFirstMessage ? retainedPictures?.privateStart : undefined;
                     const initialMessage = retainedPictures && !retainedPictures.input.deferInitialInput
                         ? retainedPictures.input.initialInput?.text ?? (hasInitialPictures ? '' : null)
                         : resolvedInitialMessage?.kind === 'send' ? resolvedInitialMessage.text : hasInitialPictures ? '' : null;
-                    const attempt = !retainedStart && isNewSessionLaunchAttemptInScope(launchAttemptRef.current, launchScopeKey)
-                        ? launchAttemptRef.current
+                    const homeStructuredInput = canArchiveRefusedTaskSession && initialMessage?.trim()
+                        && submittedPostCreateAction && 'intent' in submittedPostCreateAction
+                        && submittedPostCreateAction.intent.action.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                        && submittedPostCreateAction.intent.action.localId === TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1
+                        ? projectHomeTaskFirstTurnInput(
+                            opts?.initialInputStructuredInput, submittedPostCreateAction.intent.input.entryRef, executionAccountScope.accountId,
+                        )
+                        : opts?.initialInputStructuredInput;
+                    const outsideTask = beforeFirstMessage && submittedPostCreateAction && 'intent' in submittedPostCreateAction
+                        && submittedPostCreateAction.intent.action.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                        && submittedPostCreateAction.intent.action.localId === TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1
+                        && submittedPostCreateAction.intent.input.take !== null
+                        && typeof submittedPostCreateAction.intent.input.take === 'object'
+                        && 'kind' in submittedPostCreateAction.intent.input.take
+                        && submittedPostCreateAction.intent.input.take.kind === 'outside';
+                    const currentAttempt = launchAttemptRef.current;
+                    const attempt = isNewSessionLaunchAttemptInScope(currentAttempt, launchScopeKey)
+                        && (!retainedStart || retainedStart.userAttemptId === currentAttempt.attemptId)
+                        ? currentAttempt
                         : createNewSessionLaunchAttempt({
                             prompt: initialMessage ?? '',
                             displayText: initialMessage ?? '',
@@ -2227,7 +2737,12 @@ export function useCreateNewSession(params: Readonly<{
                         });
                     const creationKey = buildManualSessionCreationKey(attempt.attemptId);
                     const startTask: { taken?: Awaited<ReturnType<typeof runSeededPostCreateAction>>; took: boolean; released?: true } = { took: false };
+                    if (retainedPictures?.taskStart) {
+                        admittedTaskStartForLaunch = retainedPictures.taskStart.admission;
+                        admittedTaskStartProvenance = retainedPictures.taskStart.provenance;
+                    }
                     let sessionId = beforeFirstMessage && !priorPreparedStart ? attempt.createdSessionId : null;
+                    let createdForThisSend = false;
                     let initialInput: SessionSpawnNewInitialInputDispositionV1 = { status: 'notRequested' };
                     let authoredFirstTurn: NonNullable<ReturnType<typeof buildHomeCloudSessionSpawnFromAuthoringDraft>>['initialInput'];
                     if (!sessionId) {
@@ -2259,7 +2774,24 @@ export function useCreateNewSession(params: Readonly<{
                             }));
                             return;
                         }
-                        const startInput = input;
+                        const startInput: typeof input & Pick<StrictSessionSpawnNewInput, 'reviewHandover'> = current.reviewHandover ? {
+                            ...input, reviewHandover: current.reviewHandover,
+                            ...(resolveRecordAssociationKey ? { recordAssociationKey: await resolveRecordAssociationKey(
+                                executionAccountScope, sourceDraftCancellation.signal) } : {}),
+                        } : input;
+                        if (!retainedPictures?.taskStart) {
+                            const prepared = await prepareComposerTaskStart(
+                                { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
+                                executionAccountScope, sourceDraftCancellation.signal,
+                            );
+                            const base = prepared?.base;
+                            // Home's Cloud start has an Agent-owned environment and no Machine checkout.
+                            if (base && 'ref' in base) {
+                                const refusal = base.predecessor && internalTaskBaseUnavailableV1(base.predecessor);
+                                const code = refusal?.reason ?? 'unsupported_operation';
+                                throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, details: refusal });
+                            }
+                        }
                         authoredFirstTurn = startInput.initialInput;
                         let expectedPictureIds = retainedPictures?.input.homePictureUploadIds;
                         const retainStart = async (replayInput: typeof startInput, privateStart?: 'preparing' | 'submitted') => {
@@ -2268,7 +2800,10 @@ export function useCreateNewSession(params: Readonly<{
                             if (!retainSessionDraftHomePictureStart({
                                 scope: current.draftScope, address, userAttemptId: attempt.attemptId,
                                 start: { scope: executionAccountScope, sourceIds: retainedPictures?.sourceIds ?? pictureDrafts.map(draft => draft.id),
-                                    input: replayInput, ...(privateStart ? { privateStart } : {}) },
+                                    input: replayInput, ...(privateStart ? { privateStart } : {}),
+                                    ...(admittedTaskStartForLaunch === undefined ? {} : { taskStart: {
+                                        admission: admittedTaskStartForLaunch, provenance: admittedTaskStartProvenance,
+                                    } }) },
                             })) throw new Error('Session draft changed before Home Start');
                             await flushSessionDraftLocally({ scope: current.draftScope, address });
                         };
@@ -2293,6 +2828,9 @@ export function useCreateNewSession(params: Readonly<{
                                 currentness: submittedDraftCurrentness,
                                 configurationUpdatedAtMs: attempt.configurationUpdatedAtMs,
                             });
+                            if (admittedTaskStartForLaunch !== undefined && !retainedPictures?.taskStart) {
+                                await retainStart(startInput);
+                            }
                         }
                         submittedLaunch.attemptId(attempt.attemptId);
                         submittedLaunch.attempt(markNewSessionLaunchAttemptSpawning(attempt));
@@ -2302,16 +2840,18 @@ export function useCreateNewSession(params: Readonly<{
                             expectedAccountId: executionAccountScope.accountId,
                             actionRequestId: attempt.attemptId,
                             signal: sourceDraftCancellation.signal,
+                            ...(admittedTaskStartForLaunch === undefined ? {} : { admittedTaskStart: admittedTaskStartForLaunch }),
+                            ...(admittedTaskStartProvenance === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStartProvenance }),
                         }, homeStartPictureSubmission || beforeFirstMessage ? {
                             execute: createFrontDoorActionExecute(undefined, {
                                 homeStartPictureSubmission,
                                 homeCloudStartPrerequisite: beforeFirstMessage ? {
                                     priorStart: priorPreparedStart,
-                                    authoredInput: opts?.initialInputStructuredInput ? 'structured'
+                                    authoredInput: homeStructuredInput || outsideTask ? 'structured'
                                         : opts?.initialInputReviewComments ? 'review' : undefined,
                                     retain: retainStart,
                                     releaseAfterRefusal: async () => {
-                                        if (await startTask.taken?.releaseStartPrerequisite()) startTask.released = true;
+                                        if (await startTask.taken?.releaseStartPrerequisite?.()) startTask.released = true;
                                     },
                                     take: async target => {
                                         startTask.taken = await runSeededPostCreateAction({
@@ -2325,6 +2865,13 @@ export function useCreateNewSession(params: Readonly<{
                         } : undefined);
                         if (!isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted) return;
                         if (!result.ok) {
+                            if (startInput.reviewHandover) {
+                                const details = readRecord(result.details);
+                                showHandoverFailure(attempt, resolveSessionSpawnNewActionFailureMessage(result), result.errorCode,
+                                    details.retryReviewHandover !== false && (attempt.status === 'failed_retryable' || result.effectAttempted !== false),
+                                    typeof details?.reviewHandoverSessionId === 'string' ? details.reviewHandoverSessionId : undefined);
+                                return;
+                            }
                             const keepAttempt = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
                                 || ((priorPreparedStart || startTask.took) && !startTask.released);
                             if (keepAttempt) {
@@ -2334,6 +2881,8 @@ export function useCreateNewSession(params: Readonly<{
                             } else {
                                 endLaunchAttempt(attempt.attemptId);
                             }
+                            const baseFailure = readTaskBaseMissingFailure(result.failureCause?.errorCode ?? result.errorCode);
+                            if (baseFailure) throw baseFailure;
                             const pictureLabel = homeStartPictureSubmission ? getHomeSessionPictureFailureLabelKey(result.errorCode) : null;
                             const reason = pictureLabel ? t(pictureLabel) : resolveSessionSpawnNewActionFailureMessage(result);
                             const isHeldDraft = () => submittedLaunch.isSubmittedDraftShown()
@@ -2344,17 +2893,32 @@ export function useCreateNewSession(params: Readonly<{
                             return;
                         }
                         sessionId = result.result.sessionId;
+                        createdForThisSend = result.result.disposition === 'created' && priorPreparedStart !== 'submitted';
                         initialInput = await confirmNewSessionFirstTurn({ sessionId, authorScope: executionAccountScope,
                             text: startInput.initialInput?.text,
                             expectedHomePictureUploadIds: expectedPictureIds,
                         }, result.result.initialInput);
+                        if (startInput.reviewHandover && (initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown')) {
+                            showHandoverFailure(attempt, resolveSessionSpawnNewInitialInputFailureMessage(initialInput,
+                                t('newSession.initialInputNotConfirmed')), initialInput.code, true, sessionId);
+                            return;
+                        }
                     }
                     const acceptedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
                         ? initialInput : null;
+                    if (acceptedFirstTurn) linkAcceptedSuggestion?.(executionAccountScope.serverId, sessionId);
                     const deferredTaskInput = beforeFirstMessage && initialInput.status === 'notRequested';
-                    if (!deferredTaskInput && startTask.took && initialMessage !== null && !acceptedFirstTurn) {
+                    let retainedTaskFirstMessage = !hasInitialPictures && initialInput.status === 'outcomeUnknown'
+                        && await retainUnconfirmedTaskFirstTurn({
+                            scope: executionAccountScope, sessionId, localId: initialInput.localId,
+                            structuredInput: homeStructuredInput,
+                            text: initialMessage === null ? null : readFirstMessageTitle(initialMessage)?.body ?? initialMessage,
+                        });
+                    if (!retainedTaskFirstMessage && !deferredTaskInput && startTask.took && initialMessage !== null && !acceptedFirstTurn) {
                         const message = t(getFirstTurnRefusalLabelKey(initialInput) ?? 'newSession.initialInputNotConfirmed');
-                        if (isSessionInputClearlyRefusedV1(initialInput) && await startTask.taken?.releaseStartPrerequisite()) {
+                        const returnedToDraft = isSessionInputClearlyRefusedV1(initialInput)
+                            && await startTask.taken?.releaseStartPrerequisite?.();
+                        if (returnedToDraft) {
                             endLaunchAttempt(attempt.attemptId);
                         } else {
                             submittedLaunch.attempt(markNewSessionLaunchAttemptFailed(attempt, {
@@ -2364,6 +2928,9 @@ export function useCreateNewSession(params: Readonly<{
                         launchDialogs.alert(t('newSession.initialInputNotConfirmedTitle'),
                             initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown'
                                 ? resolveSessionSpawnNewInitialInputFailureMessage(initialInput, message) : message);
+                        if (returnedToDraft && canArchiveRefusedTaskSession && createdForThisSend) {
+                            await archiveEmptySessionAfterTaskRefusal(executionAccountScope, sessionId, sourceDraftCancellation.signal);
+                        }
                         return;
                     }
                     const firstTurnLocalId = acceptedFirstTurn && startTask.took ? acceptedFirstTurn.localId : buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
@@ -2373,7 +2940,8 @@ export function useCreateNewSession(params: Readonly<{
                     submittedLaunch.attempt(createdAttempt);
                     let transferredPictureDrafts = false;
                     let deferredPicturesAccepted = false;
-                    if (!deferredTaskInput && initialMessage !== null && !acceptedFirstTurn) {
+                    let firstMessageReturned = false;
+                    if (!retainedTaskFirstMessage && !deferredTaskInput && initialMessage !== null && !acceptedFirstTurn) {
                         preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                             sessionId, draftText: initialMessage, scope: executionAccountScope,
                         });
@@ -2404,30 +2972,65 @@ export function useCreateNewSession(params: Readonly<{
                                 scope: executionAccountScope, sessionId, sessionAlreadyCreated: true, requestId: attempt.attemptId,
                                 signal: sourceDraftCancellation.signal, alert: launchDialogs.alert,
                             }, current.draftScope);
-                            const prerequisite = deferredTaskInput
-                                ? startTask.took ? startTask.taken : await settleSeededAction()
-                                : undefined;
-                            const releaseRefusedInput = prerequisite && (async () => {
-                                if (!await prerequisite.releaseStartPrerequisite()) return false;
+                            const taskFirstTurn = {
+                                scope: executionAccountScope, sessionId, localId: firstTurnLocalId,
+                                structuredInput: homeStructuredInput,
+                                text: initialMessage === null ? null : readFirstMessageTitle(initialMessage)?.body ?? initialMessage,
+                            };
+                            let prerequisite: Awaited<ReturnType<typeof settleSeededAction>>;
+                            try {
+                                prerequisite = deferredTaskInput
+                                    ? startTask.took ? startTask.taken : await settleSeededAction()
+                                    : undefined;
+                            } catch (error) {
+                                if (!hasInitialPictures && unconfirmedTaskTake && !sourceDraftCancellation.signal.aborted
+                                    && isLaunchScopeStillActive()) {
+                                    retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(taskFirstTurn);
+                                    if (retainedTaskFirstMessage) return;
+                                }
+                                throw error;
+                            }
+                            const firstTurn = {
+                                ...taskFirstTurn,
+                                structuredInput: addTaskTakeToFirstTurn(taskFirstTurn.structuredInput, taskFirstTurn.localId, prerequisite?.receipt),
+                            };
+                            const release = prerequisite?.releaseStartPrerequisite;
+                            const releaseRefusedInput = release && (async () => {
+                                if (!await release()) return false;
                                 endLaunchAttempt(attempt.attemptId);
+                                firstMessageReturned = true;
                                 return true;
                             });
                             try {
                                 await opts?.afterCreated?.({
+                                    planFirstText,
                                     sessionId, sessionTarget: { ...executionAccountScope, sessionId },
                                     effectiveSpawnServerId: resolvedTargetServerId, launchAttempt: createdAttempt,
                                     signal: sourceDraftCancellation.signal,
+                                    ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: () => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId) } : {}),
                                 });
                             } catch (error) {
                                 await giveBackAfterRefusal(error, releaseRefusedInput);
                                 throw error;
                             }
                             if (deferredTaskInput) {
-                                const text = initialMessage === null ? null : readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
+                                const { text } = taskFirstTurn;
                                 if (!pictureDrafts.length) {
-                                    await deliverDeferredFirstMessage({
-                                        sessionId, serverId: resolvedTargetServerId, localId: firstTurnLocalId, text,
-                                    }, releaseRefusedInput);
+                                    try {
+                                        await deliverDeferredFirstMessage({
+                                            ...firstTurn, serverId: resolvedTargetServerId,
+                                            onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId)),
+                                        }, releaseRefusedInput, createdForThisSend ? undefined : {
+                                            scope: executionAccountScope, signal: sourceDraftCancellation.signal, isCurrent: isLaunchScopeStillActive,
+                                        });
+                                    } catch (error) {
+                                        if (!sourceDraftCancellation.signal.aborted && isLaunchScopeStillActive()
+                                            && !isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) {
+                                            retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(firstTurn, true);
+                                            if (retainedTaskFirstMessage) return;
+                                        }
+                                        throw error;
+                                    }
                                     return;
                                 }
                                 sourceDraftCancellation.signal.throwIfAborted();
@@ -2445,13 +3048,13 @@ export function useCreateNewSession(params: Readonly<{
                                     fallbackModelMode: current.modelMode,
                                 }, null, {
                                     text: caption,
-                                    structuredInput: opts?.initialInputStructuredInput === undefined ? undefined
-                                        : RawIngressStructuredInputV1Schema.parse(opts.initialInputStructuredInput),
+                                    structuredInput: firstTurn.structuredInput,
                                     reviewComments: opts?.initialInputReviewComments,
                                 });
                                 deferredPicturesAccepted = await resendNewSessionFirstTurn({
                                     sessionId, scope: executionAccountScope, localId: firstTurnLocalId,
                                     executor: { execute: createFrontDoorActionExecute() }, signal: sourceDraftCancellation.signal,
+                                    onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, sessionId)),
                                     onRefusal: releaseRefusedInput && (async () => {
                                         if (!await releaseRefusedInput()) return false;
                                         transferredPictureDrafts = false;
@@ -2465,6 +3068,7 @@ export function useCreateNewSession(params: Readonly<{
                             requestId: attempt.attemptId, router: launchRouter, isStillActive: isLaunchScopeStillActive,
                             destination: createdDestination,
                             prepareDestination: !deferredTaskInput && initialMessage !== null ? () => {
+                                if (retainedTaskFirstMessage) return;
                                 const text = readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
                                 projectSettledNewSessionFirstTurn({
                                     authorScope: executionAccountScope, sessionId, localId: firstTurnLocalId,
@@ -2495,18 +3099,23 @@ export function useCreateNewSession(params: Readonly<{
                             throw error.originalError;
                         }
                         throw error;
+                    } finally {
+                        if (firstMessageReturned && canArchiveRefusedTaskSession && createdForThisSend) {
+                            await archiveEmptySessionAfterTaskRefusal(executionAccountScope, sessionId, sourceDraftCancellation.signal);
+                        }
                     }
                     submittedLaunch.attempt(null);
                     const replaySettlement = retainedPictures ? {
                         settledReplayPictureDraftIds: acceptedFirstTurn || transferredPictureDrafts ? retainedPictures.sourceIds : [],
                     } : {};
-                    const firstTurnRejected = deferredTaskInput ? hasInitialPictures && !deferredPicturesAccepted
-                        : initialMessage !== null && !acceptedFirstTurn;
+                    const firstTurnRejected = retainedTaskFirstMessage || (deferredTaskInput ? hasInitialPictures && !deferredPicturesAccepted
+                        : initialMessage !== null && !acceptedFirstTurn);
                     reportAfterCreatedSettlement(firstTurnRejected
                         ? { ...replaySettlement, status: 'rejected', sessionId,
                             ...(!deferredTaskInput && (initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown')
                                 ? { errorCode: initialInput.code } : {}),
-                            ...(transferredPictureDrafts ? { transferredPictureDrafts: true } : {}) }
+                            ...(transferredPictureDrafts ? { transferredPictureDrafts: true } : {}),
+                            ...(retainedTaskFirstMessage ? { transferredFirstMessageDrafts: true } : {}) }
                         : { ...replaySettlement, status: 'accepted', sessionId });
                 } finally {
                     if (submittedLaunch.isSubmittedDraftShown()) current.setIsCreating(false);
@@ -2795,6 +3404,7 @@ export function useCreateNewSession(params: Readonly<{
                 sessionName: submittedSessionName,
                 initialSessionFacts: current.authoringDraft?.initialSessionFacts,
                 memoryEnabled: current.authoringDraft?.memoryEnabled,
+                startSettings: current.authoringDraft?.startSettings,
                 isolationOverride: current.authoringDraft?.isolationOverride,
                 sessionPlacement: current.authoringDraft?.sessionPlacement,
                 providerEnvironment: current.authoringDraft?.providerEnvironment,
@@ -2889,7 +3499,8 @@ export function useCreateNewSession(params: Readonly<{
                 });
             }
             submittedLaunch.attempt(launchAttempt);
-            let createdSessionId = launchAttempt.createdSessionId;
+            let createdSessionId = current.reviewHandover ? null : launchAttempt.createdSessionId;
+            let createdForThisSend = false;
             let manualActionCustody: ManualSessionSpawnNewActionCustody | null = null;
             let initialInputLocalId: string | null = null;
             let initialMessageText = '';
@@ -2901,6 +3512,7 @@ export function useCreateNewSession(params: Readonly<{
                 draftId: current.draftId ?? null,
                 sharedConnection: current.sharedModelConnection,
                 startupAgentId: staticAgentId ?? current.agentType,
+                configuredAgentTitle: current.configuredAgentTitle,
                 readCanonicalOperation: () => readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId),
                 write: (presented, settlement) => {
                     if (presented.firstTurnLocalId) settleNewSessionFirstTurnLaunch({
@@ -2952,20 +3564,42 @@ export function useCreateNewSession(params: Readonly<{
 
             if (shouldSpawnForNewSessionLaunchAttempt(launchAttempt)) {
                 if (!agentTarget && !poolSuppliesLaunchRoute && !inheritsStartAgent) {
+                    const errorCode = 'agent_unavailable';
+                    const reason = t('newSession.agentUnavailable');
+                    launchRefusal = { status: 'rejected', errorCode };
                     launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
                         phase: 'spawning',
-                        error: Object.assign(new Error(t('newSession.agentUnavailable')), { code: 'agent_unavailable' }),
+                        error: Object.assign(new Error(reason), { code: errorCode }),
                         retryable: false,
                     });
                     endLaunchAttempt(launchAttempt.attemptId);
-                    showStartFailure({ ...startFailureTitle('agent_unavailable'),
-                        reason: t('newSession.agentUnavailable'), code: 'agent_unavailable',
-                    }, false);
+                    showStartFailure({ ...startFailureTitle(errorCode), reason, code: errorCode }, false);
                     current.setIsCreating(false);
                     return;
                 }
 
                 if (!poolSuppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
+                // Retry sends what this attempt sent, unless the person chose something else with it.
+                const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
+                    ? undefined : retryableLaunchAttempt?.submittedStart;
+                let initialStructuredInput = opts?.initialInputStructuredInput;
+                if (!submittedStart && !beforeFirstMessage && !hostSpawnExecutorRef.current
+                    && initialStructuredInput?.composerAttachments?.length) {
+                    const { prepareRequesterComposerAttachments } = await import('@/sync/ops/prepareRequesterComposerAttachments');
+                    const attachments = await prepareRequesterComposerAttachments({
+                        attachments: initialStructuredInput.composerAttachments,
+                        scope: executionAccountScope,
+                        machineId: selectedMachineId,
+                        signal: sourceDraftCancellation.signal,
+                    });
+                    if (!isLaunchScopeStillActive()) {
+                        settleStalePreparation();
+                        return;
+                    }
+                    if (attachments !== initialStructuredInput.composerAttachments) {
+                        initialStructuredInput = { ...initialStructuredInput, composerAttachments: [...attachments] };
+                    }
+                }
                 const authoredSpawnInput = buildSessionSpawnNewInputV2FromAuthoringDraft({
                         draft: authoringDraft,
                         ...(inheritsStartDefaults ? { authoredFields: {
@@ -2981,13 +3615,13 @@ export function useCreateNewSession(params: Readonly<{
                         authoredConnectedServices: current.authoredConnectedServices,
                         selectedDirectoryPath: effectiveSelectedPath,
                         creationKey: buildManualSessionCreationKey(launchAttempt.attemptId),
-                        ...(embeddedHost?.resolveRecordAssociationKey ? {
-                            recordAssociationKey: await embeddedHost.resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal),
+                        ...(resolveRecordAssociationKey ? {
+                            recordAssociationKey: await resolveRecordAssociationKey(executionAccountScope, sourceDraftCancellation.signal),
                         } : {}),
                         permissionMode: spawnPermissionMode,
                         configurationUpdatedAtMs: spawnPermissionModeUpdatedAt,
                         initialMessage: initialMessageText || null,
-                        initialStructuredInput: opts?.initialInputStructuredInput,
+                        initialStructuredInput,
                         initialReviewComments: opts?.initialInputReviewComments,
                         sourceContext: current.sourceContext ?? null,
                         agentInstallConsent,
@@ -3002,17 +3636,31 @@ export function useCreateNewSession(params: Readonly<{
                 const boundSpawnInput = managedCreation ? { ...authoredSpawnInput, ...bindManagedAgentStartV1(authoredSpawnInput, {
                     executionTarget: authoredSpawnInput.executionTarget, managedCreation, projectFiles: managedProjectFiles,
                 }) } : authoredSpawnInput;
-                // Retry sends what this attempt sent, unless the person chose something else with it.
-                const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
-                    ? undefined : retryableLaunchAttempt?.submittedStart;
-                const { initialInput: _deferredInitialInput, ...emptyStart } = boundSpawnInput;
-                const spawnInput = submittedStart ?? { ...(beforeFirstMessage ? emptyStart : boundSpawnInput),
+                const { initialInput, ...emptyStart } = boundSpawnInput;
+                let spawnInput = submittedStart ?? {
+                    ...emptyStart,
+                    ...(!beforeFirstMessage && initialInput ? { initialInput } : {}),
                     ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
+                    ...(current.reviewHandover ? { reviewHandover: current.reviewHandover } : {}),
                     ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
+                if (submittedStart) {
+                    admittedTaskStartForLaunch = retryableLaunchAttempt?.submittedTaskStart?.admission;
+                    admittedTaskStartProvenance = retryableLaunchAttempt?.submittedTaskStart?.provenance;
+                } else {
+                    const prepared = await prepareComposerTaskStart(
+                        spawnInput.checkoutCreationDraft ?? { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
+                        executionAccountScope, sourceDraftCancellation.signal,
+                    );
+                    if (prepared && (spawnInput.checkoutCreationDraft || (prepared.base && prepared.base.source !== 'project'))) {
+                        spawnInput = { ...spawnInput, checkoutCreationDraft: prepared.checkoutCreation };
+                    }
+                }
                 authoredFirstInput = spawnInput.initialInput;
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
-                launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt, spawnInput);
+                launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt, spawnInput,
+                    admittedTaskStartForLaunch === undefined ? undefined
+                        : { admission: admittedTaskStartForLaunch, provenance: admittedTaskStartProvenance });
                 submittedLaunch.attempt(launchAttempt);
                 const releaseUserRequestLease = sync.acquireUserRequestLease();
                 for (const requestId of [launchAttempt.attemptId, spawnInput.creationKey]) {
@@ -3028,9 +3676,9 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 // A committed Session can open with a pending first turn when no launcher follow-up
                 // is needed. A docked or background "Session started" receipt waits for terminal success.
-                const presentsAtCommit = !hostSpawnExecutorRef.current
+                const presentsAtCommit = !opts?.botTemplatePreparedFirstInput && !hostSpawnExecutorRef.current
                     && !opts?.afterCreated && !current.authoringOrigin && !managedCreation
-                    && !hasSeededPostCreateAction && resolvedInitialMessage?.kind !== 'action';
+                    && !hasSeededPostCreateAction && resolvedInitialMessage?.kind !== 'action' && !spawnInput.reviewHandover;
                 const canOpenCommittedSession = () => isLaunchScopeStillActive()
                     && !sourceDraftCancellation.signal.aborted
                     && !launchOutlivesSurfaceRef.current
@@ -3066,6 +3714,7 @@ export function useCreateNewSession(params: Readonly<{
                             sessionId: receipt.sessionId,
                             localId: firstTurnLocalId,
                             text: firstTurnText,
+                            authorScope: executionAccountScope,
                             fallbackAgentId: current.agentType,
                             fallbackPermissionMode: current.permissionMode,
                             fallbackModelMode: current.modelMode,
@@ -3083,6 +3732,7 @@ export function useCreateNewSession(params: Readonly<{
                         }
                         const execution = await executeManualSessionSpawnNewAction(spawnInput, {
                             surface: 'ui',
+                            mountedAgentAccountSettings: current.mountedAgentAccountSettings,
                             ...(foregroundCreationSetup ? { foregroundCreationSetup } : {}),
                             ...(sessionCreationReview === undefined ? {} : { sessionCreationReview }),
                             ...(!inheritsStartDefaults && resolvedInitialMessage?.kind === 'send' && current.sessionStartComposerSources
@@ -3112,6 +3762,7 @@ export function useCreateNewSession(params: Readonly<{
                                 ? current.selectedMachine.metadata.homeDir
                                 : '',
                             userAttemptId: launchAttempt.attemptId,
+                            preparedBotFirstInput: opts?.botTemplatePreparedFirstInput,
                             seedNonce: launchAttempt.spawnNonce,
                             ...(current.authoringOrigin ? { authoringOriginPersistence: spawnInput.authoringOrigin
                                 ? 'daemon-birth' as const : 'legacy-checkpoint' as const } : {}),
@@ -3135,14 +3786,25 @@ export function useCreateNewSession(params: Readonly<{
                             },
                             executeAction: async (input, context, observation) => {
                                 try {
+                                    const preparedFirstInput = opts?.botTemplatePreparedFirstInput ? input.initialInput : undefined;
+                                    if (opts?.botTemplatePreparedFirstInput && !preparedFirstInput) {
+                                        return { ok: false, error: 'invalid_input', errorCode: 'invalid_input', effectAttempted: false };
+                                    }
                                     const templateStart = current.executeBotTemplateStart?.(
-                                        opts?.botTemplateLeaveNeedsOpen, opts?.deferredTemplateFirstMessage ? true : undefined,
+                                        opts?.botTemplateLeaveNeedsOpen,
+                                        opts?.deferredTemplateFirstMessage || preparedFirstInput ? true : undefined,
+                                        preparedFirstInput,
                                     );
                                     if (templateStart) return await templateStart(input, context, observation);
                                     const hostSpawnExecutor = hostSpawnExecutorRef.current;
+                                    const launchContext = {
+                                        ...context,
+                                        ...(admittedTaskStartForLaunch === undefined ? {} : { admittedTaskStart: admittedTaskStartForLaunch }),
+                                        ...(admittedTaskStartProvenance === undefined ? {} : { sessionStartBaseProvenance: admittedTaskStartProvenance }),
+                                    };
                                     return hostSpawnExecutor
-                                        ? await hostSpawnExecutor(input, context)
-                                        : await executeSessionSpawnNewAction(input, context, undefined, observation);
+                                        ? await hostSpawnExecutor(input, launchContext)
+                                        : await executeSessionSpawnNewAction(input, launchContext, undefined, observation);
                                 } catch (error) {
                                     const deferred = readActionApprovalRequestCreatedError(error);
                                     const onApprovalPending = latestParamsRef.current.onLaunchApprovalPending;
@@ -3191,7 +3853,7 @@ export function useCreateNewSession(params: Readonly<{
                         submittedLaunch.attempt(launchAttempt);
                         return execution;
                     } catch (error) {
-                        if (adoptCanonicalActionOperationSettlement()) {
+                        if (!spawnInput.reviewHandover && adoptCanonicalActionOperationSettlement()) {
                             if (mountedRef.current) {
                                 current.setIsCreating(false);
                             }
@@ -3225,7 +3887,7 @@ export function useCreateNewSession(params: Readonly<{
                 if ((!isLaunchScopeStillActive() || sourceDraftCancellation.signal.aborted) && !canCompleteReceivedCreation && !lateLaunchFailure) {
                     // Retiring the local observer cannot reject an attempt the
                     // canonical daemon operation already owns.
-                    const canonicalSettlementAdopted = adoptCanonicalActionOperationSettlement();
+                    const canonicalSettlementAdopted = !spawnInput.reviewHandover && adoptCanonicalActionOperationSettlement();
                     if (!canonicalSettlementAdopted && mountedRef.current
                         && !actionResult.ok && actionResult.errorCode === 'action_account_scope_changed') {
                         // The custody owner refused dispatch, so there is no
@@ -3268,7 +3930,7 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 let observedCanonicalSettlement = false;
-                if (actionResult.ok && actionResult.result.type === 'pending' && actionResult.result.outcome === 'accepted') {
+                if (!spawnInput.reviewHandover && actionResult.ok && actionResult.result.type === 'pending' && actionResult.result.outcome === 'accepted') {
                     const operation = await awaitManualSessionSpawnOperation(
                         executionAccountScope, launchAttempt.attemptId, sourceDraftCancellation.signal, spawnInput.executionTarget.machineId,
                     );
@@ -3297,7 +3959,30 @@ export function useCreateNewSession(params: Readonly<{
                     ...readSessionSpawnFailureTechnicalDetails(spawnFailure),
                     ...(launchFailureCause ? { causePhase: launchFailureCause.phase, reason: launchFailureCause.failureReason } : {}),
                 };
-                const hasCommittedSession = Boolean(createdSessionId || (spawnFailure && 'sessionId' in spawnFailure && spawnFailure.sessionId));
+                const refusedSessionId = createdSessionId ?? (spawnFailure && 'sessionId' in spawnFailure ? spawnFailure.sessionId : undefined);
+                const hasCommittedSession = Boolean(refusedSessionId);
+                const projectedFailure = spawnFailure ? projectSessionSpawnNewRefusalFailureV1(spawnFailure) : undefined;
+                let terminalFailure = actionResult.ok ? projectedFailure : actionResult;
+                if (terminalFailure && !terminalFailure.failureCause && projectedFailure?.failureCause) {
+                    terminalFailure = { ...terminalFailure, failureCause: projectedFailure.failureCause };
+                }
+                if (terminalFailure) {
+                    const baseFailure = hasCommittedSession ? undefined
+                        : readTaskBaseMissingFailure(terminalFailure.failureCause?.errorCode ?? terminalFailure.errorCode);
+                    if (baseFailure) {
+                        endLaunchAttempt(launchAttempt.attemptId);
+                        if (manualActionCustody?.terminalResult) {
+                            try {
+                                await completeManualSessionSpawnNewActionCustody(manualActionCustody);
+                            } catch (error) {
+                                captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'complete_manual_spawn_custody' } });
+                            }
+                        }
+                        throw baseFailure;
+                    }
+                    launchRefusal = { status: 'rejected', errorCode: terminalFailure.errorCode, failure: terminalFailure,
+                        ...(refusedSessionId ? { sessionId: refusedSessionId } : {}) };
+                }
                 const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
                 if (spawnFailure && poolFailure) {
                     endLaunchAttempt(launchAttempt.attemptId);
@@ -3370,7 +4055,7 @@ export function useCreateNewSession(params: Readonly<{
                     const { errorCode: code, failureCause } = projectSessionSpawnNewRefusalFailureV1(refusal);
                     return { ...startFailureTitle(code), code, failureCause, context: spawnFailureContext, requestId,
                         reason: resolveSessionSpawnNewResultFailureMessage(
-                            refusal, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType,
+                            refusal, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType, current.configuredAgentTitle,
                         ),
                     };
                 };
@@ -3560,6 +4245,14 @@ export function useCreateNewSession(params: Readonly<{
                 }
 
                 if (!actionResult.ok) {
+                    if (spawnInput.reviewHandover) {
+                        const details = readRecord(actionResult.details);
+                        showHandoverFailure(launchAttempt, resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'), actionResult.errorCode,
+                            details.retryReviewHandover !== false && (retryableLaunchAttempt !== null || actionResult.effectAttempted !== false),
+                            typeof details?.reviewHandoverSessionId === 'string' ? details.reviewHandoverSessionId : undefined);
+                        current.setIsCreating(false);
+                        return;
+                    }
                     if (isActionApprovalDeclinedErrorCode(actionResult.errorCode)
                         || (observedCanonicalSettlement && actionResult.errorCode === 'action_cancelled')) {
                         endLaunchAttempt(launchAttempt.attemptId);
@@ -3597,7 +4290,7 @@ export function useCreateNewSession(params: Readonly<{
                         const failure = { ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
                             accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine),
                         }),
-                            code: actionResult.errorCode, requestId: actionResult.requestId,
+                            code: actionResult.errorCode, requestId: actionResult.requestId, startsSession: true as const,
                             failureCause: actionResult.failureCause, context: spawnFailureContext,
                         };
                         if (offersOwnAccount) alertActionFailure(failure, launchDialogs.alert);
@@ -3625,7 +4318,40 @@ export function useCreateNewSession(params: Readonly<{
                 }
 
                 if (actionResult.result.type === 'success') {
+                    if (opts?.botTemplatePreparedFirstInput && (actionResult.preparedFirstResendRequired || actionResult.result.waiting
+                        || actionResult.result.initialInput.status === 'outcomeUnknown'
+                        || actionResult.result.initialInput.status === 'rejected')) {
+                        // The source draft keeps the text and creation key so the Home can return it on withdrawal.
+                        if (actionResult.result.waiting && current.draftId && current.draftScope && canOpenCommittedSession()) {
+                            const sessionId = actionResult.result.sessionId;
+                            current.flushComposerInput?.();
+                            await presentCreatedNewSession({
+                                sessionId,
+                                serverId: resolvedTargetServerId,
+                                accountId: executionAccountScope.accountId,
+                                requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                                    ?? launchAttempt.attemptId,
+                                router: launchRouter,
+                                href: buildScopedSessionRouteHref({
+                                    sessionId,
+                                    serverId: resolvedTargetServerId,
+                                    query: {
+                                        preparedBotDraftId: current.draftId,
+                                        ...(current.draftScope.serverId !== resolvedTargetServerId ? {
+                                            preparedBotDraftServerId: current.draftScope.serverId,
+                                            preparedBotDraftAccountId: current.draftScope.accountId,
+                                        } : {}),
+                                    },
+                                }),
+                                isStillActive: canOpenCommittedSession,
+                                keepSourceIfUnavailable: true,
+                            });
+                        }
+                        current.setIsCreating(false);
+                        return;
+                    }
                     createdSessionId = actionResult.result.sessionId;
+                    createdForThisSend = actionResult.result.disposition === 'created' && !execution.replayed && !current.sourceContext?.continuation;
                     const includeSummary = formatWorktreeIncludeSummary(actionResult.result.worktreeInclude);
                     if (includeSummary && isLaunchScopeStillCurrent()) {
                         publishPresentationNotice({
@@ -3653,9 +4379,16 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     initialInputResult = await confirmNewSessionFirstTurn({ sessionId: createdSessionId, authorScope: executionAccountScope,
                         text: spawnInput.initialInput?.text }, actionResult.result.initialInput);
+                    if (spawnInput.reviewHandover && (initialInputResult.status === 'rejected' || initialInputResult.status === 'outcomeUnknown')) {
+                        showHandoverFailure(launchAttempt, resolveSessionSpawnNewInitialInputFailureMessage(initialInputResult,
+                            t('newSession.initialInputNotConfirmed')), initialInputResult.code, true, createdSessionId);
+                        current.setIsCreating(false);
+                        return;
+                    }
                     initialInputLocalId = initialInputResult.status === 'accepted' || initialInputResult.status === 'alreadyAccepted'
                         ? initialInputResult.localId
                         : null;
+                    if (initialInputLocalId !== null) linkAcceptedSuggestion?.(executionAccountScope.serverId, createdSessionId);
                     initialInputWasNotAccepted = Boolean(spawnInput.initialInput) && initialInputLocalId === null;
                     if (launchAttempt.createdSessionId !== createdSessionId) {
                         launchAttempt = markNewSessionLaunchAttemptCreated(launchAttempt, { createdSessionId });
@@ -3727,6 +4460,8 @@ export function useCreateNewSession(params: Readonly<{
                 // Set once the Task went back with its refused first message: this start is over and the next Send begins a new one.
                 let firstMessageReturned = false;
                 let deferredTemplateDeliveryFailed = false;
+                let deferredTaskTakeReceipt: TaskTakeFirstTurnReceipt | undefined;
+                let retainedTaskFirstMessage = false;
                 const postSpawnFollowUpRetryRef: { current: (() => Promise<void>) | null } = { current: null };
                 let suppressPostSpawnFollowUpAlert = false;
                 let postSpawnFailurePhase: 'created' | 'uploading_attachments' = 'created';
@@ -3801,6 +4536,10 @@ export function useCreateNewSession(params: Readonly<{
                         sourceDraftCancellation.signal.addEventListener('abort', abortFromHost, { once: true });
                         if (sourceDraftCancellation.signal.aborted) cancellation.abort();
                     }
+                    // A replay of this follow-up may follow a Send whose outcome was unknown.
+                    const replay = !createdForThisSend;
+                    const archiveOnFirstRefusal = canArchiveRefusedTaskSession && createdForThisSend && initialInputResult?.status === 'notRequested';
+                    createdForThisSend = false;
                     try {
                         cancellation.signal.throwIfAborted();
                         // This is the incumbent post-create setup checkpoint. A
@@ -3824,15 +4563,37 @@ export function useCreateNewSession(params: Readonly<{
                         const settleSeededAction = () => runSeededPostCreateAction({
                             scope: executionAccountScope,
                             sessionId: createdSessionId,
+                            // The admitted start already knows the Machine, even before the Session projects locally.
+                            machineId: launchAttempt.submittedStart?.executionTarget.machineId,
                             sessionAlreadyCreated: true,
                             requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                                 ?? launchAttempt.attemptId,
                             signal: cancellation.signal,
                             alert: launchDialogs.alert,
                         });
-                        const prerequisite = beforeFirstMessage ? await settleSeededAction() : undefined;
-                        const releaseRefusedInput = prerequisite && (async () => {
-                            if (!await prerequisite.releaseStartPrerequisite()) return false;
+                        const taskFirstTurn = {
+                            scope: executionAccountScope, sessionId: createdSessionId, localId: launchAttempt.firstTurnLocalId,
+                            structuredInput: opts?.initialInputStructuredInput,
+                            text: titleDirective?.body ?? initialMessageText,
+                        };
+                        let prerequisite: Awaited<ReturnType<typeof settleSeededAction>>;
+                        try {
+                            prerequisite = beforeFirstMessage ? await settleSeededAction() : undefined;
+                        } catch (error) {
+                            if (unconfirmedTaskTake && !cancellation.signal.aborted && isLaunchScopeStillActive()) {
+                                retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(taskFirstTurn);
+                                if (retainedTaskFirstMessage) return;
+                            }
+                            throw error;
+                        }
+                        deferredTaskTakeReceipt = followUpOwnsFirstMessage ? prerequisite?.receipt : undefined;
+                        const firstTurn = {
+                            ...taskFirstTurn,
+                            structuredInput: addTaskTakeToFirstTurn(taskFirstTurn.structuredInput, taskFirstTurn.localId, prerequisite?.receipt),
+                        };
+                        const release = prerequisite?.releaseStartPrerequisite;
+                        const releaseRefusedInput = release && (async () => {
+                            if (!await release()) return false;
                             endLaunchAttempt(launchAttempt.attemptId);
                             firstMessageReturned = true;
                             return true;
@@ -3840,11 +4601,14 @@ export function useCreateNewSession(params: Readonly<{
                         if (beforeFirstMessage) await runBuiltInPostSpawnFollowUp();
                         try {
                             await opts?.afterCreated?.({
+                                planFirstText,
+                                taskTakeReceipt: deferredTaskTakeReceipt,
                                 sessionId: createdSessionId,
                                 sessionTarget: { ...executionAccountScope, sessionId: createdSessionId },
                                 signal: cancellation.signal,
                                 effectiveSpawnServerId: resolvedTargetServerId,
                                 launchAttempt,
+                                ...(linkAcceptedSuggestion ? { onFirstTurnAccepted: () => linkAcceptedSuggestion(executionAccountScope.serverId, createdSessionId) } : {}),
                             });
                         } catch (error) {
                             deferredTemplateDeliveryFailed = Boolean(opts?.deferredTemplateFirstMessage) && !cancellation.signal.aborted;
@@ -3852,16 +4616,30 @@ export function useCreateNewSession(params: Readonly<{
                             if (!opts?.deferredTemplateFirstMessage) await giveBackAfterRefusal(error, releaseRefusedInput);
                             throw error;
                         }
-                        if (beforeFirstMessage) {
-                            await deliverDeferredFirstMessage({
-                                sessionId: createdSessionId, serverId: resolvedTargetServerId, localId: launchAttempt.firstTurnLocalId,
-                                text: titleDirective?.body ?? initialMessageText,
-                            }, releaseRefusedInput);
-                        } else if (hasSeededPostCreateAction) await settleSeededAction();
+                        if (beforeFirstMessage && !followUpOwnsFirstMessage) {
+                            try {
+                                await deliverDeferredFirstMessage({
+                                    ...firstTurn, serverId: resolvedTargetServerId,
+                                    onFirstTurnAccepted: linkAcceptedSuggestion && (() => linkAcceptedSuggestion(executionAccountScope.serverId, createdSessionId)),
+                                }, releaseRefusedInput, replay ? {
+                                    scope: executionAccountScope, signal: cancellation.signal, isCurrent: isLaunchScopeStillActive,
+                                } : undefined);
+                            } catch (error) {
+                                if (!cancellation.signal.aborted && isLaunchScopeStillActive()
+                                    && !isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) {
+                                    retainedTaskFirstMessage = await retainUnconfirmedTaskFirstTurn(firstTurn, true);
+                                    if (retainedTaskFirstMessage) return;
+                                }
+                                throw error;
+                            }
+                        } else if (!beforeFirstMessage && hasSeededPostCreateAction) await settleSeededAction();
                     } catch (error) {
                         postSpawnFollowUpError = error;
                         postSpawnFollowUpRetryRef.current = firstMessageReturned
                             ? null : runAfterCreatedFollowUp;
+                        if (firstMessageReturned && archiveOnFirstRefusal) {
+                            await archiveEmptySessionAfterTaskRefusal(executionAccountScope, createdSessionId, cancellation.signal);
+                        }
                         throw error;
                     } finally {
                         for (const retirement of retirements) retirement.dispose();
@@ -3876,7 +4654,7 @@ export function useCreateNewSession(params: Readonly<{
 
                 const runBuiltInPostSpawnFollowUp = async (): Promise<void> => {
                     if (resolvedInitialMessage?.kind === 'action') {
-                        const actionExecutor = createDefaultActionExecutor({
+                        const actionExecutor = createLazyDefaultActionExecutor({
                             resolveServerIdForSessionId: (sessionId) => {
                                 if (sessionId === createdSessionId && resolvedTargetServerId) {
                                     return resolvedTargetServerId;
@@ -4004,14 +4782,28 @@ export function useCreateNewSession(params: Readonly<{
                 const deferredFirstMessageDrafts = deferredTemplateDeliveryFailed
                     ? readRecoverableAttachmentDrafts(postSpawnFollowUpError) ?? deferredFirstMessage?.drafts ?? []
                     : [];
+                const deferredTaskAttachment = addTaskTakeToFirstTurn(undefined, launchAttempt.firstTurnLocalId, deferredTaskTakeReceipt)
+                    ?.composerAttachments?.[0];
                 const deferredFirstMessageRetained = deferredTemplateDeliveryFailed && deferredFirstMessage && isLaunchScopeStillActive()
                     && preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
-                        scope: executionAccountScope, sessionId: createdSessionId, draftText: deferredFirstMessage.text,
+                        scope: executionAccountScope, sessionId: createdSessionId, draftText: planFirstText ?? deferredFirstMessage.text,
                         messageLocalId: launchAttempt.firstTurnLocalId, attachmentDrafts: deferredFirstMessageDrafts,
-                        mentions: deferredFirstMessage.mentions, attachments: deferredFirstMessage.attachments,
+                        mentions: deferredFirstMessage.mentions,
+                        attachments: deferredTaskAttachment
+                            ? [...(deferredFirstMessage.attachments ?? []), StrictJsonValueSchema.parse(deferredTaskAttachment)]
+                            : deferredFirstMessage.attachments,
                         reviewComments: deferredFirstMessage.reviewComments,
                     });
-                if (deferredFirstMessageRetained && deferredFirstMessage) {
+                if (retainedTaskFirstMessage) {
+                    if ((!opts?.deferAcceptedDraftClearToDocument) && mountedRef.current && submittedLaunch.isSubmittedDraftShown()) {
+                        current.disableDraftPersistence?.();
+                    }
+                    launchedDraftCleared = isLaunchScopeStillCurrent();
+                    await clearCompletedDraft(launchAttempt.attemptId);
+                    reportAfterCreatedSettlement({ status: 'rejected', sessionId: createdSessionId, transferredFirstMessageDrafts: true });
+                    launchAttempt = markNewSessionLaunchAttemptComplete(launchAttempt);
+                    if (waitsForComposerFollowUp && !unconfirmedTaskTake) handOffAdmittedLaunch();
+                } else if (deferredFirstMessageRetained && deferredFirstMessage) {
                     const address = { kind: 'session' as const, sessionId: createdSessionId };
                     if (deferredFirstMessageDrafts.length > 0) {
                         await preserveCreatedSessionPictureDrafts({ scope: executionAccountScope, sessionId: createdSessionId,
@@ -4035,7 +4827,8 @@ export function useCreateNewSession(params: Readonly<{
                             accountId: executionAccountScope.accountId,
                             requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                                 ?? launchAttempt.attemptId,
-                            message: resolvePostCreateFollowUpMessage(postSpawnFollowUpError),
+                            message: createdSessionPrerequisiteRefusal?.failure === postSpawnFollowUpError
+                                ? createdSessionPrerequisiteRefusal.reason : resolvePostCreateFollowUpMessage(postSpawnFollowUpError),
                         });
                     }
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);
@@ -4060,7 +4853,7 @@ export function useCreateNewSession(params: Readonly<{
                             launchDialogs.alert(
                                 t(firstMessageReturned
                                     ? 'newSession.initialInputRejectedTitle' : 'common.error'),
-                                postSpawnFollowUpError instanceof Error ? postSpawnFollowUpError.message : t('common.error'),
+                                describePostSpawnFollowUpError(postSpawnFollowUpError),
                             );
                         }
                     }
@@ -4074,11 +4867,13 @@ export function useCreateNewSession(params: Readonly<{
                         const text = readCapturedNewSessionFirstTurnText({
                             scope: original.scope, draftId: original.draftId, launchUserAttemptId: original.requestId,
                         });
-                        if (text && !await hasManualNewSessionFirstTurnArrived({
-                            sessionId: createdSessionId, authorScope: executionAccountScope, requestId: original.requestId,
-                        })) {
+                        if (text) {
+                            const arrived = await hasManualNewSessionFirstTurnArrived({
+                                sessionId: createdSessionId, authorScope: executionAccountScope, requestId: original.requestId,
+                            });
                             if (!isLaunchScopeStillActive()) return;
-                            await preserveRecoveredNewSessionFirstTurnDraft({
+                            if (arrived) linkAcceptedSuggestion?.(executionAccountScope.serverId, createdSessionId);
+                            else await preserveRecoveredNewSessionFirstTurnDraft({
                                 sourceScope: original.scope, draftId: original.draftId, destinationScope: executionAccountScope,
                                 sessionId: createdSessionId, text,
                             });
@@ -4153,6 +4948,7 @@ export function useCreateNewSession(params: Readonly<{
             // A thrown launch failure reads as its typed refusal's copy, or else the start-failure sentence;
             // exception text ("Failed to fetch") and codes stay behind Technical details, never in the body.
             const failure = normalizeActionExecutorThrownError(error);
+            launchRefusal ??= { status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } };
             showStartFailure({
                 ...startFailureTitle(failure.errorCode),
                 reason: error instanceof NewSessionInstructionsPreparationError
@@ -4177,7 +4973,7 @@ export function useCreateNewSession(params: Readonly<{
             capturedOrdinarySourceAccount?.dispose();
             capturedOrdinaryTargetAccount?.dispose();
             if (!settlementOwnedByCanonicalOperation) {
-                reportAfterCreatedSettlement({ status: 'rejected' });
+                reportAfterCreatedSettlement(launchRefusal ?? { status: 'rejected' });
             }
             if (launchOutlivesSurfaceRef.current && !backgroundLaunchSettled) newSessionBackgroundLaunches.ended();
             backgroundableLaunchInFlightRef.current = false;
@@ -4198,11 +4994,18 @@ export function useCreateNewSession(params: Readonly<{
     const profileLaunchFailure = React.useMemo(() => visibleLaunchFailure?.kind === 'profile'
         ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message, missingProgram: visibleLaunchFailure.missingProgram }
         : null, [visibleLaunchFailure]);
-    const retryProviderLaunch = React.useCallback(() => {
+    const retryProviderLaunch = React.useCallback(async () => {
         const kind = readCurrentLaunchFailure(launchFailure, latestParamsRef.current)?.kind;
         if (kind !== 'provider' && kind !== 'start' && kind !== 'botStart') return;
-        void handleCreateSession(lastCreateOptionsRef.current);
+        await handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
+    const retryFromProjectBranch = React.useCallback(async () => {
+        const failure = readCurrentLaunchFailure(launchFailure, latestParamsRef.current);
+        if (failure?.kind !== 'start' || failure.failure.code !== 'task_base_unavailable') return;
+        await handleCreateSession({ ...lastCreateOptionsRef.current, taskBase: { kind: 'default' } });
+    }, [handleCreateSession, launchFailure]);
+    const refusedSetting = visibleLaunchFailure?.kind === 'start' || visibleLaunchFailure?.kind === 'botStart' ? visibleLaunchFailure.setting : null;
+    const refusedStartSetting = React.useMemo(() => refusedSetting && { setting: refusedSetting, retry: retryProviderLaunch }, [refusedSetting, retryProviderLaunch]);
     const showStartFailureDetails = React.useMemo(() => {
         if (visibleLaunchFailure?.kind !== 'start' && visibleLaunchFailure?.kind !== 'botStart') return undefined;
         const { code, context, failureCause, requestId } = visibleLaunchFailure.failure;
@@ -4223,16 +5026,30 @@ export function useCreateNewSession(params: Readonly<{
         const { code } = failure;
         const details = showStartFailureDetails ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
             onPress: showStartFailureDetails } : undefined;
+        if (code === 'task_base_unavailable') {
+            return {
+                refusalSource: 'taskBase',
+                text: failure.reason ?? t('newSession.failedToStart'),
+                wrapText: true,
+                action: { label: t('plugins.triage.tasks.give.base.useProject'),
+                    testID: 'new-session-start-failure-use-project-branch', onPress: retryFromProjectBranch },
+                detailsAction: details,
+            };
+        }
         const uncertain = code !== null && isActionOutcomeUnknownErrorCodeV1(code);
-        const retry = retryable && !uncertain
+        const causeCode = failure.failureCause && 'errorCode' in failure.failureCause ? failure.failureCause.errorCode : null;
+        // The same start asks the same question again: only a model answers it, and the screen leads there.
+        const needsModel = [code, causeCode].includes('team_credential_model_selection_required');
+        const retry = retryable && !uncertain && !needsModel
             ? { label: t('common.retry'), testID: 'new-session-start-failure-retry', onPress: retryProviderLaunch } : undefined;
         const recovery = failure.recovery ? { ...failure.recovery, testID: 'new-session-start-failure-open-session' } : undefined;
         const action = poolRecovery?.action ?? recovery ?? retry;
-        return { refusalSource: poolRecovery ? 'pool' : 'start',
+        const nameTaken = causeCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE;
+        return { refusalSource: poolRecovery ? 'pool' : nameTaken ? 'worktreeName' : needsModel ? 'model' : 'start',
             text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
             action: action ?? details,
             secondaryAction: poolRecovery?.secondaryAction ?? (action ? details : undefined) };
-    }, [retryProviderLaunch, showStartFailureDetails, visibleLaunchFailure]);
+    }, [retryFromProjectBranch, retryProviderLaunch, showStartFailureDetails, visibleLaunchFailure]);
 
     const retryWithOwnAccount = React.useCallback(() => {
         const current = latestParamsRef.current;
@@ -4370,7 +5187,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, botStartRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, botStartRefusal, startFailureLine, refusedStartSetting, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
         retryManagedMachineCreation: 'send', retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         releaseFailedCreationThen, cancelManagedMachineCreation };
 }

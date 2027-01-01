@@ -4,7 +4,7 @@ import { MAX_TRIAGE_TEXT_UTF8_BYTES_V1, TriageGetResultV1Schema, TriageListInsta
 import { describe, expect, it } from 'vitest';
 import { getLinearEntry, listLinearInstances, listLinearScopeUnits, scanLinearSource, readLinearDetail } from './source.js';
 
-import { account, instance, localRef, issue, page, host } from './fixtures.test-support.js';
+import { account, instance, localRef, issue, page, host, hostGraphql, inaccessibleIssueError } from './fixtures.test-support.js';
 import { writeLinearScopeSelection } from './contracts.js';
 import { LINEAR_ACTIONS } from './contracts.js';
 import { LINEAR_ACCOUNT_ACTIONS } from './accountActions.js';
@@ -263,9 +263,31 @@ describe('Linear source through provider HTTP', () => {
     expect(h.request).not.toHaveBeenCalled();
   });
 
-  it('keeps GraphQL not-found/permission errors unresolved rather than inventing absence', async () => {
+  it('reports an unreadable exact issue as a permission failure with its original code', async () => {
     const h = host(({ operationName }) => operationName === 'LinearViewer' ? { viewer: { id: 'viewer-1' } } : { issue: null });
-    expect(await getLinearEntry({ v: 1, instance, localRef }, h.context)).toMatchObject({ kind: 'unresolved', localRef });
+    expect(await getLinearEntry({ v: 1, instance, localRef }, h.context)).toMatchObject({
+      kind: 'unresolved', localRef, failure: { class: 'permission', code: 'linear/notFoundUnverified' },
+    });
+  });
+
+  it('reports the inaccessible exact issue from an HTTP 400 GraphQL error', async () => {
+    const h = hostGraphql(({ operationName }) => operationName === 'LinearViewer' ? { data: { viewer: { id: 'viewer-1' } } }
+      : { data: null, errors: [inaccessibleIssueError] }, operationName => operationName === 'LinearIssue' ? 400 : 200);
+    expect(await getLinearEntry({ v: 1, instance, localRef }, h.context)).toMatchObject({
+      kind: 'unresolved', localRef, failure: { class: 'permission', code: 'linear/notFoundUnverified' },
+    });
+  });
+
+  it.each([
+    { ...inaccessibleIssueError, message: 'Argument Validation Error' },
+    { ...inaccessibleIssueError, message: 'Entity not found: IssueLink' },
+    { ...inaccessibleIssueError, extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } },
+  ])('keeps an unrelated exact issue query error rejected (%j)', async (error) => {
+    const h = hostGraphql(({ operationName }) => operationName === 'LinearViewer' ? { data: { viewer: { id: 'viewer-1' } } }
+      : { data: null, errors: [error] });
+    expect(await getLinearEntry({ v: 1, instance, localRef }, h.context)).toMatchObject({
+      kind: 'unresolved', localRef, failure: { class: 'unsupportedContract', code: 'linear/queryRejected' },
+    });
   });
 
   it('retains a readable issue with long Unicode content and an unfamiliar native state', async () => {
@@ -286,15 +308,15 @@ describe('Linear source through provider HTTP', () => {
   });
 
   it('reads each comment with its author and instant, for the Activity timeline', async () => {
-    const h = host(({ operationName }) => operationName === 'LinearViewer' ? { viewer: { id: 'viewer-1' } } : {
-      issue: { ...issue, comments: page([
-        { id: 'comment-1', body: 'Shipping today', createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
+    const h = host(() => ({
+      viewer: { id: 'viewer-1' }, issue: { ...issue, comments: page([
+        { id: 'comment-1', body: 'Shipping today', createdAt: '2026-10-02T09:30:00.000Z', user: { id: 'viewer-1', name: 'Mara' } },
         { id: 'comment-2', body: 'From an integration', createdAt: '2026-10-03T10:00:00.000Z', user: null },
       ]) },
-    });
+    }));
     expect(await readLinearDetail({ v: 1, instance, localRef, section: 'comments' }, h.context)).toMatchObject({
       kind: 'ready', entries: [
-        { id: 'comment-1', author: 'Mara', atMs: Date.parse('2026-10-02T09:30:00.000Z'), body: 'Shipping today' },
+        { id: 'comment-1', author: 'Mara', byViewer: true, atMs: Date.parse('2026-10-02T09:30:00.000Z'), body: 'Shipping today' },
         { id: 'comment-2', atMs: Date.parse('2026-10-03T10:00:00.000Z'), body: 'From an integration' },
       ],
     });

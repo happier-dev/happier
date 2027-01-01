@@ -478,7 +478,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${setup.id}`,
         headers: { 'x-test-user-id': publisher.id, ...protocolHeaders },
         payload: { body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ ...setup.document, updated: true }, dataKey)),
-          expectedBodyVersion: opened.json().bodyVersion } });
+          expectedHeaderVersion: opened.json().headerVersion, expectedBodyVersion: opened.json().bodyVersion } });
       expect(updated.statusCode, updated.body).toBe(200);
       expect(updated.json()).toMatchObject({ success: true, bodyVersion: opened.json().bodyVersion + 1 });
       const stale = await read(later.id);

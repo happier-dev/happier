@@ -28,7 +28,7 @@ import { createWindowsServiceLauncherPeFixture } from '../../../../scripts/testi
 import cliDistBuildManifest from '../../cliDistBuildManifest.cjs';
 import { bundleInstalledPackageWithRuntimeDependencies } from '../workspaces/index.js';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from './cliRuntimeSidecars.js';
-import { execOrThrow, resolveBunCommand } from './commands.js';
+import { execOrThrow } from './commands.js';
 import { readCliNodeWorkspaceRuntimeIdentityFromRuntimeRoot } from './copyCliNodeRuntimePayload.js';
 import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
 import {
@@ -277,6 +277,7 @@ module.exports = { unpackTools };
     'packages/cli-common/src/componentArtifacts/copyCliNodeRuntimePayload.ts',
     'packages/cli-common/src/componentArtifacts/finalizeRuntimeArtifactPayload.ts',
     'packages/cli-common/src/componentArtifacts/projectDuplicateRuntimePackages.ts',
+    'packages/cli-common/src/componentArtifacts/selectUnreadDependencyFiles.ts',
     'packages/cli-common/src/componentArtifacts/targets.ts',
     'packages/cli-common/nodePtySpawnHelperPermissions.cjs',
     'packages/cli-common/src/componentArtifacts/stageCliProxyApiManagedRuntime.ts',
@@ -285,6 +286,7 @@ module.exports = { unpackTools };
     'packages/cli-common/src/service/windowsLauncher.ts',
     'packages/cli-common/src/componentArtifacts/cliRuntimeSidecars.ts',
     'packages/cli-common/src/workspaces/index.ts',
+    'packages/cli-common/src/workspaces/authorDeclarationArchive.ts',
     'packages/cli-common/workspaceRuntimeDependencies.mjs',
     'packages/cli-common/componentArtifactTarget.mjs',
   ]) {
@@ -356,12 +358,13 @@ async function installCanonicalProjectionGenerator(root: string): Promise<string
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     await writeFixtureFile(manifestPath, JSON.stringify({ ...manifest, type: 'module' }));
   }
-  // Only the private input root is supplied here; projection logic stays real. The loader finds a
-  // package's import aliases from its start file, and this one lies outside the repository.
+  // Source projection uses the fixture root. Packaged projection receives its staging root from
+  // the payload builder. The loader uses the CLI config to resolve imports from this fixture.
   vi.stubEnv('TSX_TSCONFIG_PATH', join(sourceRoot, 'apps/cli/tsconfig.runtime.json'));
   await writeFixtureFile(join(root, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts'),
     `import { main } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts')).href)};
-await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
+const args = process.argv.slice(2);
+await main(args[0] === '--packaged-registry-root' ? args : ['--root', ${JSON.stringify(root)}, ...args]);`);
   return sourceRoot;
 }
 
@@ -611,109 +614,7 @@ export const readLazy = () => import('./lazy');
     );
   });
 
-  it('bundles async ESM and password KDF dependencies into daemon code without adjacent node_modules', async () => {
-    const root = await makeTempRepo();
-    await createSupportIdentityFixture(root, { nativeSupport: false });
-    const bun = resolveBunCommand();
-    if (!bun)
-      throw new Error('Bun is required for the daemon dependency bundle check');
-    const cliRequire = createRequire(
-      new URL('../../../../apps/cli/package.json', import.meta.url),
-    );
-    // Real installed third-party bytes: 0.7.16's public import export references
-    // an unshipped sibling, while its public require export is complete.
-    for (const name of ['libsodium-wrappers-sumo', 'libsodium-sumo']) {
-      const packageDir = dirname(dirname(dirname(cliRequire.resolve(name))));
-      await cp(packageDir, join(root, 'node_modules', name), {
-        recursive: true,
-      });
-    }
-    const cliRoot = join(root, 'apps', 'cli');
-    const manifestPath = join(cliRoot, 'package.json');
-    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-    await writeFile(
-      manifestPath,
-      JSON.stringify({
-        ...manifest,
-        main: './dist/index.cjs',
-        module: './dist/index.mjs',
-        bundledDependencies: [
-          ...manifest.bundledDependencies,
-          'libsodium-wrappers-sumo',
-        ],
-        dependencies: {
-          ...manifest.dependencies,
-          'libsodium-wrappers-sumo': '0.7.16',
-          'async-ink-fixture': '1.0.0',
-        },
-      }),
-    );
-    await writeFixtureFile(
-      join(root, 'node_modules', 'async-ink-fixture', 'package.json'),
-      JSON.stringify({
-        name: 'async-ink-fixture',
-        version: '1.0.0',
-        type: 'module',
-        exports: './index.js',
-      }),
-    );
-    await writeFixtureFile(
-      join(root, 'node_modules', 'async-ink-fixture', 'index.js'),
-      'export const asyncReady = await Promise.resolve("async-ready");\n',
-    );
-    await copyFile(
-      new URL(
-        '../../../../apps/cli/src/auth/passwordSodium.cjs',
-        import.meta.url,
-      ),
-      join(cliRoot, 'src', 'passwordSodium.cjs'),
-    );
-    await writeFixtureFile(join(cliRoot, 'tsconfig.json'), '{}');
-    const payloadDir = join(root, 'payload');
-    const operation = `sodium.libsodium.useBackupModule = () => { throw new Error('password_kdf_unavailable'); };
-    sodium.ready.then(() => {
-      if (asyncReady !== 'async-ready') throw new Error('async dependency unavailable');
-      const key = sodium.crypto_pwhash(32, 'a password with spaces 🗝', new Uint8Array(16),
-        3, 64 * 1024 * 1024, sodium.crypto_pwhash_ALG_ARGON2ID13);
-      if (key.length !== 32) throw new Error('password KDF unavailable');
-      key.fill(0);
-      console.log('password-kdf-ready');
-    });`;
-    await writeFixtureFile(
-      join(cliRoot, 'src', 'index.ts'),
-      `import sodium from './passwordSodium.cjs';\nimport { asyncReady } from 'async-ink-fixture';\n${operation}`,
-    );
-    const built = await buildCliBinaryArtifactCodePayload({
-      repoRoot: root,
-      payloadDir,
-      // The artifact must consume authored entries directly. The package
-      // manager/compiler boundary fails if native construction asks for dist.
-      runCommand: async (command, args, options) => {
-        if (args.includes('build:prepared'))
-          throw new Error(
-            'native construction requested intermediate CLI dist',
-          );
-        return await execOrThrow(command, args, options);
-      },
-    });
-    const isolatedRoot = await makeTempRepo();
-    const isolatedPayload = join(isolatedRoot, 'payload');
-    await cp(payloadDir, isolatedPayload, { recursive: true });
-    await rm(join(isolatedPayload, 'node_modules'), { recursive: true, force: true });
-    const executable = join(isolatedPayload, built.entrypoint);
-    const result = spawnSync(executable, [], {
-      cwd: isolatedRoot,
-      env: { ...process.env, NODE_PATH: '' },
-      encoding: 'utf8',
-    });
-    expect(result.status).toBe(0);
-    expect(result.stderr).toBe('');
-    expect(result.stdout.trim()).toBe('password-kdf-ready');
-    // Native compilation and the real Argon2 workload use the existing composed
-    // compiler-test allowance.
-  }, 20_000);
-
-  it.each([false, true])('loads source-only Session, Run, MCP, voice, plugin and factory entries and stages authored plugin UI (native=%s)', async (native) => {
+  it.each([false, true])('loads authored plugin and child entries and runs the isolated password KDF in the compiled variant (native=%s)', async (native) => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root, { nativeSupport: false });
     const cliRoot = join(root, 'apps/cli');
@@ -832,6 +733,13 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
         ...manifest,
         type: 'module',
         exports,
+        ...(native ? {
+          dependencies: {
+            ...manifest.dependencies,
+            'libsodium-wrappers-sumo': '0.7.16',
+            'async-ink-fixture': '1.0.0',
+          },
+        } : {}),
         imports: {
           '#voice-inference-runtime': { 'happier-source': './src/voice.ts' },
         },
@@ -861,10 +769,11 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     await writeFixtureFile(
       join(cliRoot, 'src/index.ts'),
       `
-      import {BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS} from './plugins/projection/registry/sources/generatedBundledPluginManifests';
+      ${native ? "if (process.argv[2] === '--fixture-password-kdf') { await import('./passwordKdf'); } else {" : '{'}
+      const { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } = await import('./plugins/projection/registry/sources/generatedBundledPluginManifests');
       if(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.length!==1) throw new Error('source locators unavailable');
-      import {identity} from '@happier-dev/shared';
-      import legacy from 'legacy-cjs';
+      const { identity } = await import('@happier-dev/shared');
+      const { default: legacy } = await import('legacy-cjs');
       const plugin = await import('${pluginName}');
       if (plugin.identity !== identity) throw new Error('split lazy plugin instance');
       if ((await plugin.loadWorker()).worker !== 'physical plugin worker') throw new Error('private worker unavailable');
@@ -876,12 +785,44 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
       const factory='../node_modules/${pluginName}/.happier-plugin-build/daemon/agent/runner.js';
       if((await import(factory)).identity!==identity) throw new Error('split factory instance');
       console.log('source-children-ready');
+      }
     `,
     );
+    if (native) {
+      // Use the installed bytes: 0.7.16's public import export references an
+      // unshipped sibling, while its public require export is complete.
+      const cliRequire = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url));
+      for (const name of ['libsodium-wrappers-sumo', 'libsodium-sumo']) {
+        const packageDir = dirname(dirname(dirname(cliRequire.resolve(name))));
+        await cp(packageDir, join(root, 'node_modules', name), { recursive: true });
+      }
+      await writeFixtureFile(join(root, 'node_modules/async-ink-fixture/package.json'),
+        JSON.stringify({ name: 'async-ink-fixture', version: '1.0.0', type: 'module', exports: './index.js' }));
+      await writeFixtureFile(join(root, 'node_modules/async-ink-fixture/index.js'),
+        'export const asyncReady = await Promise.resolve("async-ready");');
+      await copyFile(new URL('../../../../apps/cli/src/auth/passwordSodium.cjs', import.meta.url),
+        join(cliRoot, 'src/passwordSodium.cjs'));
+      await writeFixtureFile(join(cliRoot, 'src/passwordKdf.ts'), `
+        import sodium from './passwordSodium.cjs';
+        import { asyncReady } from 'async-ink-fixture';
+        sodium.libsodium.useBackupModule = () => { throw new Error('password_kdf_unavailable'); };
+        await sodium.ready;
+        if (asyncReady !== 'async-ready') throw new Error('async dependency unavailable');
+        const key = sodium.crypto_pwhash(32, 'a password with spaces 🗝', new Uint8Array(16),
+          3, 64 * 1024 * 1024, sodium.crypto_pwhash_ALG_ARGON2ID13);
+        if (key.length !== 32) throw new Error('password KDF unavailable');
+        key.fill(0);
+        console.log('password-kdf-ready');
+      `);
+    }
     const payloadDir = join(root, 'payload');
     const built = await buildCliBinaryArtifactCodePayload({
       repoRoot: root,
       payloadDir,
+      runCommand: async (command, args, options) => {
+        if (args.includes('build:prepared')) throw new Error('native construction requested intermediate CLI dist');
+        await execOrThrow(command, args, options);
+      },
       ...(!native ? {
         commandProbe: (command: string) => command === 'bun',
         // The compiler is the external boundary; the source generator and
@@ -909,19 +850,6 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     expect(failures).toEqual([expect.objectContaining({ packageName: '@happier-dev/plugins-broken' })]);
     const projected = readIndexedBundledDeclarationManifest(join(payloadDir, 'assets/bundled-plugin-manifests/fixture.json'));
     expect(projected).toMatchObject({ runtime: { agentFactories: [{ locator: { module: './agent/runner' } }] } });
-    const isolatedRoot = await makeTempRepo();
-    const isolatedPayload = join(isolatedRoot, 'payload');
-    await cp(payloadDir, isolatedPayload, { recursive: true });
-    if (native) {
-      const compiled = spawnSync(join(isolatedPayload, built.entrypoint), [], {
-        cwd: isolatedRoot,
-        env: { ...process.env, NODE_PATH: '' },
-        encoding: 'utf8',
-      });
-      expect(compiled.stderr).toBe('');
-      expect(compiled.status).toBe(0);
-      expect(compiled.stdout.trim()).toBe('source-children-ready');
-    }
     const result = spawnSync(
       process.execPath,
       [
@@ -958,6 +886,25 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     );
     expect(sidecar.status).toBe(0);
     expect(sidecar.stdout.trim()).toBe('object');
+    if (native) {
+      const isolatedRoot = await makeTempRepo();
+      const isolatedPayload = join(isolatedRoot, 'payload');
+      await rename(payloadDir, isolatedPayload);
+      const executable = join(isolatedPayload, built.entrypoint);
+      const options = { cwd: isolatedRoot, env: { ...process.env, NODE_PATH: '' }, encoding: 'utf8' as const };
+      const compiled = spawnSync(executable, [], options);
+      expect(compiled.status, compiled.stderr).toBe(0);
+      expect(compiled.stderr).toBe('');
+      expect(compiled.stdout.trim()).toBe('source-children-ready');
+
+      // The plugin probe needs its private packages. The KDF must run using
+      // only the split code next to the executable, without that package tree.
+      await rm(join(isolatedPayload, 'node_modules'), { recursive: true, force: true });
+      const kdf = spawnSync(executable, ['--fixture-password-kdf'], options);
+      expect(kdf.status, kdf.stderr).toBe(0);
+      expect(kdf.stderr).toBe('');
+      expect(kdf.stdout.trim()).toBe('password-kdf-ready');
+    }
     // Match the canonical daemon-projection composed suite's allowance: this
     // fixture now executes its real generator and UI-preparation child tools.
   }, 240_000);

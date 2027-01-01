@@ -99,10 +99,22 @@ function isUnknownRoute(status: number, body: unknown, method: string, path: str
 }
 
 /** Derive delivery from committed content operands, never from a caller-authored notice. */
-export function projectTaskResourceAskEventV1(previous: TodoItemV1['ask'], next: TodoItemV1['ask']): TaskResourceAskEventV1 | undefined {
-  if (!next) return previous && !previous.answer ? { kind: 'taken_back', accountId: previous.to } : undefined;
+export function projectTaskResourceAskEventV1(previous: TodoItemV1['ask'], next: TodoItemV1['ask'],
+  explicitTakeBack = false): TaskResourceAskEventV1 | undefined {
+  if (!next) {
+    if (!previous) return undefined;
+    if (!previous.answer) return { kind: 'taken_back', accountId: previous.to };
+    // Ordinary reassignment can also clear an answered ask. Only a withdrawal should deliver this update.
+    if (explicitTakeBack && previous.answer === 'taken') return { kind: 'taken_back', accountId: previous.to, wasTaken: true };
+    return undefined;
+  }
   if (!previous || next.to !== previous.to || next.by !== previous.by || next.at !== previous.at) {
-    return next.answer ? undefined : { kind: 'asked', accountId: next.to };
+    return next.answer ? undefined : { kind: 'asked', accountId: next.to,
+      ...(next.reviewHandover ? { reviewId: next.reviewHandover.reviewId } : {}),
+      // Only a Give that carries a Review names whom it replaces; the ordinary Give keeps its request.
+      ...(previous && !previous.answer && previous.to !== next.to && (previous.reviewHandover || next.reviewHandover)
+        ? { replacesAccountId: previous.to } : {}),
+    };
   }
   if (!previous.answer && next.answer) return { kind: next.answer, accountId: next.by };
   return undefined;
@@ -174,11 +186,11 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     });
     return { tasks, unavailableTasks };
   };
-  const save = async (current: OpenedTaskResourceV1, todo: TodoItemV1, expectedVersion = current.resource.version) => {
+  const save = async (current: OpenedTaskResourceV1, todo: TodoItemV1, expectedVersion = current.resource.version,
+    ask: TaskResourceAskEventV1 | null = projectTaskResourceAskEventV1(current.todo.ask, todo.ask) ?? null) => {
     const { resource, dataKey } = current;
     const storedTodo = retainStoredFields(current.storedTodo, current.todo, todo);
     const content = await sealTaskResourceContentV1(current, storedTodo, options.crypto);
-    const ask = projectTaskResourceAskEventV1(current.todo.ask, todo.ask);
     const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content, ...(ask ? { ask } : {}) });
     const result = TaskResourceV1Schema.parse(await write().catch(async error => {
       // The Home refuses, before writing, an owner whose stored key wrap predates their recovery key. Refresh it, then write once.
@@ -285,11 +297,6 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   const unshare = async (address: TaskResourceAddressV1, principal: PrincipalRefV1) => {
     TaskAccessGrantMutationResponseV1Schema.parse(await request('DELETE', `${bindTaskResourcePathV1(address)}/grants`, { principal }));
-    try { return await grants(address); }
-    catch (error) {
-      if (error instanceof TaskResourceClientErrorV1 && error.code === 'task_not_found') return { ...address, access: null, grants: [] };
-      throw new TaskResourceClientErrorV1(error instanceof TaskResourceClientErrorV1 ? error.code : 'task_storage_unavailable', 'uncertain');
-    }
   };
   /**
    * The owner's later-member repair, run on the membership-change wake: the server's owed census pages only

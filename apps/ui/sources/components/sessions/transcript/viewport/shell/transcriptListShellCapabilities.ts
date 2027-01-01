@@ -12,6 +12,8 @@ export type TranscriptListShellRendererOptions = Readonly<{
     continuousFollow: Readonly<{ endThresholdRatio: number }>;
     identity: Readonly<{ nativeID?: string; testID?: string }>;
     initialPlacement: Readonly<{ atEnd: boolean }>;
+    /** Where rows stand while they don't fill the page yet: under the list's header, or down by the composer. */
+    shortContentAt: 'start' | 'end';
     interaction: Readonly<{
         keyboardDismissMode: TranscriptListShellKeyboardDismissMode;
         keyboardShouldPersistTaps: TranscriptListShellKeyboardShouldPersistTaps;
@@ -109,6 +111,7 @@ export function resolveMainTranscriptListShellFrame(params: Readonly<{
     maintainScrollAtEndThreshold?: number;
     nativeID?: string;
     platformOS: string;
+    shortContentAt?: 'start' | 'end';
 }>): TranscriptListShellFrame {
     const isNative = params.platformOS !== 'web';
     return {
@@ -136,6 +139,7 @@ export function resolveMainTranscriptListShellFrame(params: Readonly<{
                 testID: TRANSCRIPT_MAIN_LIST_TEST_ID,
             },
             initialPlacement: { atEnd: params.legendInitialScrollAtEnd !== false },
+            shortContentAt: params.shortContentAt ?? 'end',
             interaction: {
                 keyboardDismissMode: TRANSCRIPT_LIST_SHELL_KEYBOARD_DISMISS_MODE,
                 keyboardShouldPersistTaps: TRANSCRIPT_LIST_SHELL_KEYBOARD_SHOULD_PERSIST_TAPS,
@@ -179,6 +183,7 @@ export function resolveReadOnlyTranscriptListShellFrame(params: Readonly<{
             },
             identity: {},
             initialPlacement: { atEnd: true },
+            shortContentAt: 'end',
             interaction: {
                 keyboardDismissMode: TRANSCRIPT_LIST_SHELL_KEYBOARD_DISMISS_MODE,
                 keyboardShouldPersistTaps: TRANSCRIPT_LIST_SHELL_KEYBOARD_SHOULD_PERSIST_TAPS,
@@ -221,6 +226,8 @@ export function resolveSidechainTranscriptListShellFrame(params: Readonly<{
             },
             identity: {},
             initialPlacement: { atEnd: true },
+            // A detail page (a Run's result, a subagent's transcript) reads from the top under its header.
+            shortContentAt: 'start',
             interaction: {
                 keyboardDismissMode: TRANSCRIPT_LIST_SHELL_KEYBOARD_DISMISS_MODE,
                 keyboardShouldPersistTaps: TRANSCRIPT_LIST_SHELL_KEYBOARD_SHOULD_PERSIST_TAPS,
@@ -235,12 +242,15 @@ export function resolveSidechainTranscriptListShellFrame(params: Readonly<{
 
 export function resolveConversationTranscriptListShellFrame(params: Readonly<{
     platformOS: string;
+    /** Where messages shorter than their room stand: above the composer, or at the top of a frame that fits them. */
+    shortContentAt?: 'start' | 'end';
 }>): TranscriptListShellFrame {
     const readOnly = resolveReadOnlyTranscriptListShellFrame({ accessKind: 'public', bottomNoticeVisible: false, platformOS: params.platformOS });
     return {
         ...readOnly,
         // A conversation hands over its rows oldest first on every platform.
         dataOrder: 'oldest-first',
+        rendererOptions: { ...readOnly.rendererOptions, shortContentAt: params.shortContentAt ?? readOnly.rendererOptions.shortContentAt },
         capability: {
             boundedHydration: { kind: 'conversation' },
             catchUpIndicator: false,

@@ -9,8 +9,12 @@ import type { BrowserBridgeTabReferenceV1 } from '@happier-dev/protocol/actions/
 import { buildSessionInputForgeEvidenceAttachmentValuesV1, SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 }
     from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import type { SessionRecordRefV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { internalTaskAddressFromRefV1, TriageEntryRefV1Schema } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
+import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -20,7 +24,8 @@ import { admitComposerDraftItems, type AdmittedComposerDraftItems, type Composer
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 import { includeSkillInNewSessionDraft } from './newSessionDraftSkill';
-import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { readNewSessionDraftFromRepository, readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { listNewSessionDraftProjections } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 /**
  * The Session-owned settlement behind the semantic `openNewSession` method.
@@ -91,6 +96,24 @@ function readIsCurrent(isCurrent: () => boolean): boolean {
     }
 }
 
+function readNativeTaskDraftAddress(action: PluginUiNewSessionSeedV1['postCreateAction'], accountId: string) {
+    if (action?.action.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1) return null;
+    const ref = TriageEntryRefV1Schema.safeParse(action.input.entryRef);
+    return ref.success ? internalTaskAddressFromRefV1(ref.data, accountId) : null;
+}
+
+function findLatestTaskDraftId(scope: ServerAccountScope, task: NonNullable<ReturnType<typeof readNativeTaskDraftAddress>>): string | undefined {
+    return listNewSessionDraftProjections(scope).find(({ draftId, localSupplement }) => {
+        if (!localSupplement.newSessionLocalState?.postCreateAction) return false;
+        const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId, listedOnly: true })?.draft;
+        // The link intent retains the original Task even if the person adds other Task chips.
+        const postCreateAction = draft?.postCreateAction;
+        if (!postCreateAction || !('intent' in postCreateAction)) return false;
+        const candidate = readNativeTaskDraftAddress(postCreateAction.intent, scope.accountId);
+        return candidate?.ownerAccountId === task.ownerAccountId && candidate.taskId === task.taskId;
+    })?.draftId;
+}
+
 export function seedAndOpenNewSession(params: Readonly<{
     seed: unknown;
     /**
@@ -109,8 +132,14 @@ export function seedAndOpenNewSession(params: Readonly<{
     teamModelSeed?: NewSessionTeamModelSeed;
     /** The template release a first-party surface makes this Bot draft from; never part of the public seed. */
     botTemplate?: NewSessionDraftBotTemplateV1;
+    workSuggestion?: NewSessionDraft['workSuggestion'];
+    /** Host-owned reference for Send, outside the public seed and the saved draft. */
+    recordAssociation?: SessionRecordRefV1;
+    reviewHandover?: NewSessionDraft['reviewHandover'];
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
     media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
+    /** Host-authored Instructions before Send, separate from the first message. */
+    instructionsDraft?: NonNullable<NewSessionDraft['instructionsDraft']>;
     /** A Machine-initiated tab handoff. Keep the executable reference local to the draft. */
     browserTabAttachment?: Readonly<{ tab: BrowserBridgeTabReferenceV1; chip: PortableComposerAttachmentV1 }>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
@@ -154,13 +183,22 @@ export function seedAndOpenNewSession(params: Readonly<{
     const media = !params.media ? null : 'status' in params.media ? params.media : admitComposerDraftItems(params.media);
     if (media?.status === 'invalidOperation') return { kind: 'invalid', reason: 'seed_invalid' };
 
-    const draftId = params.reuseDraftId ?? (params.createDraftId ?? randomUUID)();
-    const { worktree } = checkoutSettlement;
+    const task = params.reuseDraftId === undefined && pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+        && seed.taskComposer !== undefined && seed.prompt === undefined
+        ? readNativeTaskDraftAddress(postCreateAction, params.scope.accountId)
+        : null;
+    const taskDraftId = task ? findLatestTaskDraftId(params.scope, task) : undefined;
+    const draftId = params.reuseDraftId ?? taskDraftId ?? (params.createDraftId ?? randomUUID)();
     const openDraft = (): SessionNewSessionSeedOutcome => {
-        const placement = seed.placement;
+        const { worktree, placement } = taskDraftId === undefined
+            ? { worktree: checkoutSettlement.worktree, placement: seed.placement }
+            : {};
         try {
+            const dataId = params.recordAssociation && !params.reviewHandover ? storeTempData({
+                recordAssociation: { draftId, scope: params.scope, record: params.recordAssociation },
+            } satisfies NewSessionData) : null;
             params.navigateToNewSession({
-                dataId: null,
+                dataId,
                 draftId,
                 ...(worktree === undefined ? {} : { worktree }),
                 // Embedded entry points apply fallback placement only when the navigation entry has none.
@@ -168,15 +206,15 @@ export function seedAndOpenNewSession(params: Readonly<{
                     spawnServerId: placement.serverId, machineId: placement.machineId,
                 }),
             });
+            return { kind: 'opened', dataId, draftId };
         } catch {
             // The durable draft remains owned by its identity. A later retry or a
             // remount can still recover the exact seed without a destructive
             // render-time handoff.
             return { kind: 'unavailable', reason: 'navigation_unavailable' };
         }
-        return { kind: 'opened', dataId: null, draftId };
     };
-    if (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId })) return openDraft();
+    if (taskDraftId !== undefined || (params.reuseDraftId && readNewSessionDraftFromRepository({ scope: params.scope, draftId }))) return openDraft();
 
     // Only the mounted composer can resolve attachment contribution authority,
     // generation, presentation and the host-minted instance id. Their author
@@ -228,7 +266,9 @@ export function seedAndOpenNewSession(params: Readonly<{
                 authoringScope: params.scope,
             } } : {}),
             ...(params.botTemplate ? { botTemplate: params.botTemplate } : {}),
+            ...(params.workSuggestion ? { workSuggestion: params.workSuggestion } : {}),
             ...(seed.sessionName === undefined ? {} : { sessionName: seed.sessionName }),
+            ...(params.instructionsDraft ? { instructionsDraft: params.instructionsDraft } : {}),
             ...(seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: seed.initialSessionFacts }),
             ...(seed.promptStack === undefined ? {} : { promptStack: seed.promptStack }),
             ...(prompt === undefined ? {} : { prompt: { text: prompt, mode: 'replace' as const } }),
@@ -248,6 +288,7 @@ export function seedAndOpenNewSession(params: Readonly<{
         scope: params.scope,
         ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
         createDraftId: () => draftId,
+        reviewHandover: params.reviewHandover,
         attachmentSeeds,
         ...(params.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
         ...(params.browserTabAttachment ? { hostAttachments: [params.browserTabAttachment.chip] } : {}),

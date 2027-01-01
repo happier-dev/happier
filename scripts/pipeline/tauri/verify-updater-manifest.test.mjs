@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { DEFAULT_MINISIGN_PUBLIC_KEY } from '../../../packages/release-runtime/src/minisign.ts';
 import { readUpdaterPublicKey, verifyUpdaterManifestSignatures } from './verify-updater-manifest.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -15,7 +16,7 @@ const fakeSign = (bytes, key) => Buffer.from(`${key}:${createHash('sha256').upda
 const fakeVerify = ({ artifactPath, signatureFile, publicKey }) => {
   const expected = `${publicKey}:${createHash('sha256').update(fs.readFileSync(artifactPath)).digest('hex')}`;
   if (fs.readFileSync(signatureFile, 'utf8') !== expected) {
-    throw Object.assign(new Error('verify failed'), { stderr: 'Signature verification failed' });
+    throw new Error('Signature verification failed');
   }
 };
 
@@ -66,9 +67,10 @@ test('an artifact changed after signing, or a signature from another key, names 
   }
 });
 
-test('the updater key is read from the config each environment is built with', () => {
+test('every desktop app carries the release key', () => {
   const tauriDir = path.join(repoRoot, 'apps', 'ui', 'src-tauri');
-  for (const environment of ['production', 'preview', 'publicdev']) {
-    assert.match(readUpdaterPublicKey({ tauriDir, environment }), /^RW[A-Za-z0-9+/=]{50,}$/u);
+  const releaseKey = DEFAULT_MINISIGN_PUBLIC_KEY.trim().split('\n').at(-1);
+  for (const environment of ['production', 'preview', 'publicdev', 'alpha']) {
+    assert.equal(readUpdaterPublicKey({ tauriDir, environment }), releaseKey, `the pubkey of ${environment} must be base64 of DEFAULT_MINISIGN_PUBLIC_KEY`);
   }
 });

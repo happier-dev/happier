@@ -51,6 +51,7 @@ export const SessionTurnV1Schema = lazyZodSchema(() => {
     startedAt: SessionTurnTimestampV1Schema,
     updatedAt: SessionTurnTimestampV1Schema,
     terminalAt: z.optional(SessionTurnTimestampV1Schema),
+    workedDurationMs: z.optional(SessionTurnTimestampV1Schema),
     usageWaits: z.optional(SessionTurnUsageWaitsV1Schema),
     lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
     transcriptAnchors: z.optional(SessionTurnTranscriptAnchorsV1Schema),

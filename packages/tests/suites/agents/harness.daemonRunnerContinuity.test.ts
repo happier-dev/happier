@@ -19,7 +19,7 @@ function retainedAgentBinding() {
     pluginVersion: '1.0.0',
     agentId: 'agent.test',
     localAgentId: 'agent.test',
-    immutableGenerationId: 'generation-1',
+    sourceCustody: { kind: 'managed', installSource: 'archive', immutableGenerationId: 'generation-1' },
     locator: {
       module: './agent/runtime/factory',
       export: 'createAgentSessionRuntime',

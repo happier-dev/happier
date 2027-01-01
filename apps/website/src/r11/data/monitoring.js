@@ -69,7 +69,7 @@ const GRAFANA_PACK_CODE = {
 Enable Prometheus metrics on your Home server
 Start the bundled Docker Compose observability stack
 
-<span class="c-dim"># 4 prebuilt Grafana dashboards + 10 Alertmanager rules</span>
+<span class="c-dim"># 4 prebuilt Grafana dashboards + 8 Alertmanager rules</span>
 - API Overview
 - WS/RPC Cluster
 - Presence/Redis
@@ -418,7 +418,7 @@ export default {
         { icon: 'machines', title: 'Machine Vitals & 7-day local history', text: 'OS memory pressure, per-core CPU, disk/inodes, cgroup throttling, offline alerts, and live per-session CPU and memory.', href: '#ops-tabs' },
         { icon: 'lock', title: 'Opt-in Memory Guard', text: 'Stops idle browsers, unused dev servers, and idle sessions on sustained OS memory pressure, fully reversible.', href: '#memory-guard' },
         { icon: 'apps', title: 'Widgets & inline sparkline columns', text: 'Pin App vitals, Slowest routes, and 10 Machine widgets, or toggle 24 h sparklines on tables.', href: '#ops-tabs' },
-        { icon: 'homes', title: 'Self-hosted Home Prometheus & Grafana', text: 'Prometheus metrics, 4 prebuilt Grafana dashboards, 10 Alertmanager rules, and happier doctor.', href: '#under-the-hood' },
+        { icon: 'homes', title: 'Self-hosted Home Prometheus & Grafana', text: 'Prometheus metrics, 4 prebuilt Grafana dashboards, 8 Alertmanager rules, and happier doctor.', href: '#under-the-hood' },
       ],
     },
 
@@ -489,13 +489,13 @@ export default {
         },
         {
           title: 'Monitoring for your own Happier server',
-          claim: 'Prometheus, four Grafana dashboards, ten alert rules',
+          claim: 'Prometheus, four Grafana dashboards, eight alert rules',
           body: 'Included when you host Happier yourself: Prometheus metrics, four Grafana dashboards and ten ready-made alert rules.',
           specs: [
             ['Setup', 'One Docker Compose file starts the whole stack'],
             ['Metrics', 'Turn on one setting to publish them'],
             ['Dashboards', 'API, live connections, presence, and server and database load'],
-            ['Alerts', 'Ten rules, ready to use'],
+            ['Alerts', 'Eight rules, ready to use'],
           ],
           code: GRAFANA_PACK_CODE,
           cap: 'Built-in monitoring for self-hosted Happier Home servers.',
@@ -538,7 +538,7 @@ export default {
         ],
         [
           'Does Happier replace Prometheus and Grafana for self-hosting Happier Server?',
-          'No, Happier already ships a Prometheus setup with 4 Grafana dashboards and 10 Alertmanager rules specifically for monitoring your self-hosted Happier Home.',
+          'No, Happier already ships a Prometheus setup with 4 Grafana dashboards and 8 Alertmanager rules specifically for monitoring your self-hosted Happier Home.',
         ],
       ],
     },

@@ -47,8 +47,9 @@ describe('AgentInput armed continuation controls', () => {
         const visibleLabels = () => screen.findAll((node) => typeof node.type === 'string' && node.props.children === label);
         expect(visibleLabels()).toHaveLength(1);
         await screen.update(<AgentInput {...props} onPermissionModeChange={() => {}} />);
-        expect(screen.findByTestId('agent-input-permission-chip')).not.toBeNull();
-        expect(visibleLabels()).toHaveLength(1);
+        // The shield stands for the mode there, and a screen reader and the pointer hear its name.
+        expect(screen.findByTestId('agent-input-permission-chip')?.props.accessibilityLabel).toContain(label);
+        expect(visibleLabels()).toHaveLength(0);
         await screen.unmount();
     });
 
@@ -82,8 +83,7 @@ describe('AgentInput armed continuation controls', () => {
         await screen.update(<AgentInput {...props} armedContinuationTarget={{ agentId: 'claude', label: 'Claude' }} />);
         expect(screen.findByTestId('agent-input-session-mode-chip-label:build')).toBeNull();
         const permission = screen.findByTestId('agent-input-permission-chip');
-        expect(permission).not.toBeNull();
-        expect(permission?.findAll((node) => node.props.children === getPermissionModeBadgeLabelForAgentType('claude', 'yolo')).length).toBeGreaterThan(0);
+        expect(permission?.props.accessibilityLabel).toContain(getPermissionModeBadgeLabelForAgentType('claude', 'yolo'));
         expect(onModeChange).not.toHaveBeenCalled();
         await screen.update(<AgentInput {...props} />);
         expect(screen.findByTestId('agent-input-session-mode-chip-label:build')).not.toBeNull();

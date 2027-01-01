@@ -1028,6 +1028,7 @@ function withoutAgentCliPathOverrides(): () => void {
         const facts = { homeId: serverIdentityId, accountId: 'account-1', predecessorInstallations: [],
           ed25519Pk: Buffer.from([...accounts][0]!, 'base64').toString('base64url') };
         if (body.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+        if (body.operation !== 'enroll_pq') throw new Error(`Unexpected enrollment: ${body.operation}`);
         const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = body;
         const enrollment = { binding: { v: 1 as const, ...facts, mlDsa65Pk, xWingDraft11Pk },
           incumbentSignature, possessionSignature };

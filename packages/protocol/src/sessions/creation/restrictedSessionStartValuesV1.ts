@@ -1,12 +1,17 @@
+import { parseApprovalProfileIdV1 } from '../../actions/approvalProfileIdV1.js';
+import { readSessionWorkCapacityV1, SessionWorkCapacityLimitV1Schema } from '../work/workCapacityV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
-import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
-import { packWorkflowStartContentV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
+import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
+import { createPoolWithoutAccountRefusalV1, createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolveSharedPoolStartModelV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { AdmittedSessionBirthSettingsV1Schema, type SessionStartSettingsV1 } from './sessionStartProvenanceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectSessionApprovalProfilePolicyV1, SessionApprovalProfilePolicyV1Schema, type ApprovalProfileV1, type SessionApprovalProfilePolicyV1 } from '../../actions/approvalProfileActionRowV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, SessionMessageCollectBirthV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
-import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
+import { SessionOwnerMetadataV1Schema, type SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import type { AcpCatalogDefinitionV1 } from '../../acp/catalog/catalogSchemasV1.js';
 import { listSelectedProviderSessionGrantsV1, SelectedProviderConnectionWithoutCredentialsV1Schema, type selectProviderConnectionForActionV1 } from '../../providers/connections/selectedConnectionV1.js';
@@ -23,6 +28,7 @@ import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, r
 import { mergeSessionBirthMemoryV1, type SessionBirthMemoryV1 } from '../context/sessionContextV1.js';
 import { HappierReplayWritableMaxSeedCharsSchema } from '../replaySeedBudget.js';
 import { SessionRollbackRangesV1Schema } from '../metadata/sessionRollbackRangesV1.js';
+import { decodeBase64 } from '../../crypto/base64.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 import { FIRST_PROMPT_FORK_STRATEGY, readSessionInheritedTranscriptEdge } from '../metadata/sessionForkV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
@@ -32,11 +38,12 @@ import { PromptStackEntryV1Schema, type PromptStackEntryV1 } from '../../prompts
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../../workspaces/workspaceSyncTopology.js';
 import { ManagedMachineForegroundCreationSetupV1Schema } from '../../machines/managed/managedMachinePresetV1.js';
 import { normalizeWorkspaceRootPathV1 } from '../../workspaces/workspaceRefResolutionV1.js';
-import { StartProjectV1Schema, type StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
+import { REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1, StartProjectV1Schema, type StartProjectV1 } from '../../projects/projectAccountRowsV1.js';
 import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1.js';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
-import { readStartAgentSecretsV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
+import type { AdmittedAgentAccountSettingsV1 } from './sessionStartProvenanceV1.js';
+import { readStartAgentSecretsV1, refuseStartAgentV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
 import { listStartToolKeysV1, prepareRestrictedStartToolServersV1, RestrictedStartToolServersV1Schema, type RestrictedStartToolServersInputV1 } from './restrictedStartToolServersV1.js';
 import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
@@ -54,14 +61,15 @@ import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
-import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
+import { DiscussionReservedParticipantLaunchV1Schema, type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
+import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1, readSkillBundleMarkdownV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { readBackgroundRunAgentTargetV1 } from '../../execution/runs/runPrimitives.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { SessionCapabilitySelectionV1Schema, setSessionCapabilitySelectionItemV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { isCrewRowPresetEligibleV1 } from '../crews/openCrewStartDocumentsV1.js';
 import type { RunStartContentOmissionsV1 } from '../messages/sessionCapabilityNoticeV1.js';
 import { FIRST_PARTY_SKILL_METADATA_V1 } from '../../prompts/library/skills/firstPartySkillReachV1.js';
-import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
+import { isPluginSkillIdV1, readSkillLockV1, readStoredSkillFrontmatterV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 
 type ProfileEnvironmentVariable = Readonly<{ name: string; value: string; isSecret?: boolean | undefined }>;
 
@@ -142,12 +150,7 @@ function readPresetStartLiterals(literals: readonly ProfileEnvironmentVariable[]
     && !Object.hasOwn(input.environmentVariables ?? {}, name)).map(({ name, value }) => [name, value]));
 }
 
-/** A remote Run opens the same explicit and Preset choices as a Session before sending the sealed start. */
-export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnvironmentInput,
-  profile: PreparedLaunchProfile | undefined,
-  read: (binding: SavedSecretReferenceV1) => Promise<{ value: string } | { reason: StartSecretRefusal }>,
-  expectedSources?: Readonly<Record<string, string | null>>,
-  checkSavedSecrets?: (bindings: ReadonlyMap<string, SavedSecretReferenceV1>) => Promise<ActionExecuteFailure | null>) {
+function selectRunStartSecretBindings(input: StartEnvironmentInput, profile: PreparedLaunchProfile | undefined) {
   const selected = selectExplicitStartSecrets(input);
   if (!selected.ok) return selected;
   const { bindings } = selected;
@@ -156,7 +159,42 @@ export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnviron
     bindings.set(name, { ref });
     return null;
   });
-  if (refusal) return refusal;
+  return refusal ?? selected;
+}
+
+export type RestrictedWorkflowOwnAgentStartV1 = StartEnvironmentInput & Readonly<{ definitionId: string; profileId?: string | null }>;
+
+export type WorkflowOwnAgentPresetCheckV1 = (
+  definitionId: string, secrets: ReturnType<typeof splitStartAgentSecretsV1>['secrets'],
+) => Promise<ActionExecuteFailure | null>;
+
+/** Compare the Preset and the Agent's bindings using the profiles already read for this launch. */
+export function createWorkflowOwnAgentPresetCheckV1(starts: readonly RestrictedWorkflowOwnAgentStartV1[],
+  readProfile: (id: string) => Promise<PreparedLaunchProfile | undefined>): WorkflowOwnAgentPresetCheckV1 {
+  return async (definitionId, secrets) => {
+    for (const start of starts) {
+      if (start.definitionId !== definitionId || !(start.profileId || start.secretReferenceOverlay)) continue;
+      const profile = start.profileId ? await readProfile(start.profileId) : undefined;
+      const selected = selectRunStartSecretBindings(start, profile);
+      if (!selected.ok) return selected;
+      for (const [name, value] of secrets) {
+        const ref = selected.bindings.get(name)?.ref;
+        if (value.t === 'savedSecret' && ref !== undefined && ref !== value.secretId) return refuseSavedSecret(name, 'conflict');
+      }
+    }
+    return null;
+  };
+}
+
+/** A remote Run opens the same explicit and Preset choices as a Session before sending the sealed start. */
+export async function prepareRestrictedRunStartEnvironmentV1(input: StartEnvironmentInput,
+  profile: PreparedLaunchProfile | undefined,
+  read: (binding: SavedSecretReferenceV1) => Promise<{ value: string } | { reason: StartSecretRefusal }>,
+  expectedSources?: Readonly<Record<string, string | null>>,
+  checkSavedSecrets?: (bindings: ReadonlyMap<string, SavedSecretReferenceV1>) => Promise<ActionExecuteFailure | null>) {
+  const selected = selectRunStartSecretBindings(input, profile);
+  if (!selected.ok) return selected;
+  const { bindings } = selected;
   const values = new Map(Object.entries(readPresetStartLiterals(profile?.literals ?? [], input, name => bindings.has(name))));
   const sources = Object.fromEntries<string | null>([
     ...[...values.keys()].map(name => [name, null] as const),
@@ -195,15 +233,72 @@ export type SessionHelperConnectedAccountDefaultsV1 = Record<string, ConnectedSe
 export const SessionHelperConnectedAccountDefaultsV1Schema: z.ZodMiniType<SessionHelperConnectedAccountDefaultsV1> =
   lazyZodSchema(() => z.record(z.string(), ConnectedServiceBindingsV2Schema));
 
-export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
+/** The attached Run shape evaluated by the guest's approval and Agent-start settings. */
+export const SESSION_HELPER_RUN_CHOICE_V1 = {
+  intent: 'delegate', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+  runClass: 'bounded', ioMode: 'request_response',
+} as const;
+
+export type SessionHelperAdmissionV1 = Readonly<{
+  workDepth: number;
+  agentTargetKeys: readonly string[];
+}>;
+export const SessionHelperAdmissionV1Schema: z.ZodMiniType<SessionHelperAdmissionV1> = lazyZodSchema(() => z.strictObject({
+  workDepth: SessionWorkDepthV1Schema,
+  agentTargetKeys: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+}));
+
+export type BoundSessionHelperAdmissionV1 = Readonly<{
+  accountId: string;
+  sessionId: string;
+  evaluated: SessionHelperAdmissionV1;
+}>;
+export const BoundSessionHelperAdmissionV1Schema: z.ZodMiniType<BoundSessionHelperAdmissionV1> = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  sessionId: z.string().check(z.minLength(1)),
+  evaluated: SessionHelperAdmissionV1Schema,
+}));
+
+/** Host-private projection of the decision consumed by the attached Run owner. */
+export type AdmittedRestrictedSessionRunStartV1 = Readonly<{
+  accountId: string;
+  sessionId: string;
+  targetKey: string;
+  inheritsSessionAgent?: true;
+  agentStartAdmission: Pick<import('../../account/settings/admitAgentStartV1.js').StampedStartV1, 'workDepth' | 'workspaceWrites'>;
+}>;
+export const AdmittedRestrictedSessionRunStartV1Schema: z.ZodMiniType<AdmittedRestrictedSessionRunStartV1> = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  sessionId: z.string().check(z.minLength(1)),
+  targetKey: z.string().check(z.minLength(1)),
+  inheritsSessionAgent: z.optional(z.literal(true)),
+  agentStartAdmission: z.strictObject({
+    workDepth: SessionWorkDepthV1Schema,
+    workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
+  }),
+}));
+
+/** The one Discussion a Session takes part in and its key: all that its computer gets of the person's Discussions. */
+export type HeldDiscussionV1 = Readonly<{ discussionId: string; dataKey: string }>;
+export const HeldDiscussionV1Schema: z.ZodMiniType<HeldDiscussionV1> = lazyZodSchema(() => z.strictObject({
+  discussionId: z.string().check(z.minLength(1)),
+  dataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
+}));
+
+const StartedParticipantLaunchV1Schema: z.ZodMiniType<DiscussionReservedParticipantLaunchV1> = lazyZodSchema(() => DiscussionReservedParticipantLaunchV1Schema);
+
+const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
   /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
   automaticUsageLimitWait: z.optional(z.boolean()),
+  sessionHelperAdmissionV1: z.optional(SessionHelperAdmissionV1Schema),
   defaultsByAgentTargetKey: z.optional(SessionHelperConnectedAccountDefaultsV1Schema),
   providerDefaultModelSelectionsByAgentTargetKeyV1: z.optional(ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema),
+  sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
+  sessionStartSettings: z.optional(AdmittedSessionBirthSettingsV1Schema),
   provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
   /** The tool servers this start would use. */
   mcp: z.optional(RestrictedStartToolServersV1Schema),
@@ -230,8 +325,14 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   gitIdentity: z.optional(ScmGitIdentitySchema),
   /** The Session's `startProject` grant brings the person's own Project in its folder. */
   project: z.optional(z.literal(true)),
+  /** The Discussion this Session answers in, for a participant that starts without its person's sign-in. */
+  discussion: z.optional(HeldDiscussionV1Schema),
+  /** What the person's device reserved in that Discussion. The start itself names accounts and secrets in another form. An encrypted start seals it. */
+  discussionParticipantLaunch: z.optional(StartedParticipantLaunchV1Schema),
   /** Setup for the newly rented computer, carried only inside the sealed first start. */
   creationSetup: z.optional(ManagedMachineForegroundCreationSetupV1Schema),
+  /** The already-effective quiet report interval of the same encrypted Session being moved. */
+  tellLeadWhenQuietAfterMs: SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape.tellLeadWhenQuietAfterMs,
   /** For a Session that moves here, or copies another one's conversation: what its person's own computer would know when it writes the Agent's recap. */
   recap: z.optional(z.strictObject({
     maxSeedChars: z.optional(HappierReplayWritableMaxSeedCharsSchema),
@@ -246,7 +347,38 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
+function helperLoanTargetsWereEvaluated(values: Readonly<{
+  sessionHelperAdmissionV1?: SessionHelperAdmissionV1 | undefined;
+  defaultsByAgentTargetKey?: SessionHelperConnectedAccountDefaultsV1 | undefined;
+  providerDefaultModelSelectionsByAgentTargetKeyV1?: z.infer<typeof ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema> | undefined;
+}>): boolean {
+  const loanTargets = [
+    ...Object.keys(values.defaultsByAgentTargetKey ?? {}),
+    ...Object.keys(values.providerDefaultModelSelectionsByAgentTargetKeyV1 ?? {}),
+  ];
+  return loanTargets.every(target => values.sessionHelperAdmissionV1?.agentTargetKeys.includes(target));
+}
+const helperLoanEvaluationError = 'Helper account choices require evaluation for the same Agent';
+
+export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesObjectV1Schema.check(
+  z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError),
+));
+export type RetainedRestrictedSessionStartValuesV1 = Omit<RestrictedSessionStartValuesV1, 'creationSetup' | 'tellLeadWhenQuietAfterMs'>;
+export const RetainedRestrictedSessionStartValuesV1Schema: z.ZodMiniType<RetainedRestrictedSessionStartValuesV1> =
+  lazyZodSchema(() => z.omit(RestrictedSessionStartValuesObjectV1Schema, { creationSetup: true, tellLeadWhenQuietAfterMs: true })
+    .check(z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError)));
+
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
+
+/** The receiver can settle inherited quiet policy for an opaque Session. Its owner envelope cannot record that choice yet. */
+export function projectSealedSessionStartSettingsV1(
+  applied: SessionStartSettingsV1 | undefined, authored: LeveledSettingChoicesV1 | undefined,
+): SessionStartSettingsV1 | undefined {
+  if (!applied || Object.keys(applied).length === 0) return undefined;
+  if (authored?.[HELPER_QUIET_REPORT_SETTING_ID]) return applied;
+  const { [HELPER_QUIET_REPORT_SETTING_ID]: _quiet, ...record } = applied;
+  return Object.keys(record).length > 0 ? record : undefined;
+}
 
 export type RestrictedRunStartContentV1 = Readonly<Pick<RestrictedSessionStartValuesV1, 'skills' | 'skillsIncomplete' | 'prompts' | 'mcp'> & {
   startSkills?: StartSkillV1[] | undefined;
@@ -292,18 +424,23 @@ export type CopiedSessionStart = ReturnType<typeof projectCopiedSessionStart>;
 
 export function projectCopiedSessionStart(source: RecapSource & Readonly<{
   sessionId: string;
+  sourceMetadata: unknown;
   upToSeqInclusive: number;
   requestId: string;
   createdAtMs: number;
   draft?: Readonly<{ text: string; sourceMessageId?: string }>;
+  agentAccountSettings?: AdmittedAgentAccountSettingsV1;
 }> & (Readonly<{ firstPrompt: true }> | Readonly<{ firstPrompt: false; dataKey: Uint8Array }>)) {
   const { sessionId, upToSeqInclusive, requestId, createdAtMs, firstPrompt, draft } = source;
+  const workCapacityLimit = readSessionWorkCapacityV1(source.sourceMetadata)?.limit;
   const recap: SessionRecap | undefined = firstPrompt ? undefined : {
     ...projectSessionStartRecap(source),
     copies: { sessionId, upToSeqInclusive, sessionKeyDigest: digestScopedSessionKey(sessionId, source.dataKey) },
   };
   return {
     ...(recap ? { recap } : {}),
+    ...(source.agentAccountSettings ? { agentAccountSettings: source.agentAccountSettings } : {}),
+    ...(workCapacityLimit === undefined ? {} : { workCapacityLimit }),
     ownerMetadata: {
       forkV1: { v: 1 as const, parentSessionId: sessionId, parentCutoffSeqInclusive: upToSeqInclusive, createdAtMs,
         strategy: firstPrompt ? FIRST_PROMPT_FORK_STRATEGY : 'replay', requestId },
@@ -313,15 +450,22 @@ export function projectCopiedSessionStart(source: RecapSource & Readonly<{
 }
 
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
-export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesV1Schema.check(
-  z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
+export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
+  ...RestrictedSessionStartValuesV1Schema.shape,
+  accountMode: z.optional(z.literal('plain')),
+}).check(
+  z.refine(values => values.recap === undefined && values.tellLeadWhenQuietAfterMs === undefined, 'A readable start carries no sealed handoff data'),
   z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
-  z.refine(values => values.defaultsByAgentTargetKey === undefined
-    && values.providerDefaultModelSelectionsByAgentTargetKeyV1 === undefined, 'A readable start carries no helper defaults'),
+  z.refine(values => values.discussion === undefined, 'A readable start carries no Discussion key'),
+  z.refine(values => (values.accountMode === 'plain') === (values.sessionHelperAdmissionV1 !== undefined),
+    'A readable helper answer names its plain Account mode'),
+  z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError),
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
   z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),
 ));
+
+export type ReadableRestrictedSessionStartValuesV1 = z.infer<typeof ReadableRestrictedSessionStartValuesV1Schema>;
 
 export type PreparedRestrictedSessionStartV1 = Readonly<{
   ok: true;
@@ -357,7 +501,7 @@ export function refuseSavedSecret(name: string, reason: 'not_shareable' | 'belon
   return refuse('saved_secret_unavailable', errors[reason], { name, reason: reason === 'belongs_to_somebody_else' ? 'not_shareable' : reason });
 }
 
-const refuseAgent = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 'The selected custom Agent is unavailable.', { definitionId });
+export { refuseStartAgentV1 };
 
 /**
  * This person's own Agents among those a Run uses, as they go along with it. A background Run names one Agent, which must exist.
@@ -366,6 +510,7 @@ const refuseAgent = (definitionId: string) => refuse('ACP_CATALOG_UNAVAILABLE', 
 export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutionTargetV1>, input: Readonly<{
   required: boolean;
   skipUnavailableSecrets?: true;
+  checkPresetBindings?: WorkflowOwnAgentPresetCheckV1;
   readAgentDefinition(definitionId: string): Promise<AcpCatalogDefinitionV1 | null>;
   readSavedSecretValues: Parameters<typeof readStartAgentSecretsV1>[1];
 }>): Promise<Readonly<{ ok: true; ownAgents: RunOwnAgentV1[] }> | ActionExecuteFailure> {
@@ -373,10 +518,14 @@ export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutio
   for (const definitionId of new Set([...agentTargets].flatMap(target => target.definitionId ? [target.definitionId] : []))) {
     const definition = await input.readAgentDefinition(definitionId);
     if (!definition) {
-      if (input.required) return refuseAgent(definitionId);
+      if (input.required) return refuseStartAgentV1(definitionId);
       continue;
     }
     const { agent, secrets } = splitStartAgentSecretsV1(definition);
+    if (input.checkPresetBindings) {
+      const conflict = await input.checkPresetBindings(definitionId, secrets);
+      if (conflict) return conflict;
+    }
     const values = await readStartAgentSecretsV1(secrets, input.readSavedSecretValues);
     if (!values.ok) {
       if (input.skipUnavailableSecrets) continue;
@@ -430,13 +579,13 @@ function projectStartSkill(skillId: string, artifact: StoredSkillV1) {
   if (!content) return null;
   const { sourceFolderName } = readSkillLockV1(artifact.header);
   return { name: content.frontmatter.name, digest: content.digest, skill: { skillId, ...(sourceFolderName ? { sourceFolderName } : {}),
-    files: projectPromptBundleActionEntriesV1(content.body.entries) } satisfies StartSkillV1 };
+    files: projectPromptBundleActionEntriesV1(content.agentBody.entries) } satisfies StartSkillV1 };
 }
 
 /** The stored form every Skill reader opens, made again from the files a start brought. */
 export function readStartSkillArtifactV1({ skillId, sourceFolderName, files }: StartSkillV1): Readonly<{ header: Readonly<Record<string, unknown>>; body: string }> {
   const skillLock: SkillLockV1 = { provenance: { kind: 'written' }, updatePolicy: 'manual', ...(sourceFolderName ? { sourceFolderName } : {}) };
-  return { header: { v: 1, kind: 'prompt_bundle.v2', title: skillId, bundleSchemaId: 'skills.skill_md_v1', skillLock },
+  return { header: { v: 1, kind: 'prompt_bundle.v2', title: readStoredSkillFrontmatterV1(readSkillBundleMarkdownV1(files) ?? '').name ?? skillId, bundleSchemaId: 'skills.skill_md_v1', skillLock },
     body: JSON.stringify({ v: 1, entries: files, createdAtMs: 0, updatedAtMs: 0 }) };
 }
 
@@ -518,6 +667,12 @@ type StartContentPortsV1 = RestrictedStartPromptPortsV1 & Readonly<{
   readStartProject?(directory: string): Promise<PreparedStartProjectV1>;
 }>;
 
+// Review instructions are read on the reviewing computer using its admitted sign-in.
+async function readRunProjectPrompts(read: () => ReturnType<StartContentPortsV1['readProjectPrompts']>) {
+  const project = await read();
+  return { ...project, entries: project.entries.filter(entry => entry.id !== REVIEW_INSTRUCTIONS_PROJECT_CONTEXT_ENTRY_ID_V1) };
+}
+
 type StartContentLendingPortsV1 = Readonly<{
   readSkillArtifact: Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillArtifact'];
   readSavedSecretRevisions: NonNullable<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSavedSecretRevisions']>;
@@ -563,7 +718,8 @@ export async function prepareRestrictedStartContentOmissionsV1(starts: readonly 
           } }),
         prepareRestrictedStartPromptsV1({ ...ports, promptStack,
           readAccountPrompts: () => accountPrompts ??= ports.readAccountPrompts(),
-          readProjectPrompts: input => folder ? folder.prompts ??= ports.readProjectPrompts(input) : ports.readProjectPrompts(input),
+          readProjectPrompts: input => readRunProjectPrompts(
+            () => folder ? folder.prompts ??= ports.readProjectPrompts(input) : ports.readProjectPrompts(input)),
           projectFolder: cwd ? { machineId, path: cwd } : undefined,
         }).then(result => result !== undefined, () => true),
         hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd ?? null,
@@ -624,7 +780,10 @@ async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySe
         const known = await ports.readSkillRules();
         return known && readProjectKey ? { ...known, readProjectKey } : known;
       } }),
-    prepareRestrictedStartPromptsV1({ ...ports, promptStack, projectFolder: cwd ? { machineId, path: cwd } : undefined })
+    prepareRestrictedStartPromptsV1({ ...ports, promptStack,
+      readProjectPrompts: input => readRunProjectPrompts(() => ports.readProjectPrompts(input)),
+      projectFolder: cwd ? { machineId, path: cwd } : undefined,
+    })
       .catch(() => ({ inheritedBlocks: [], sessionBlocks: [], incomplete: true as const })),
     prepareRunStartTools(ports.toolServers(agentTarget), {
       directory: cwd ?? null, projectKey: readProjectKey, selection: capabilitySelection ?? {},
@@ -803,7 +962,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** This person's default accounts for the Agent, which that Machine can't read. */
   readAgentSignInDefault(agentTarget: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud'): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
-  readPoolMember(pool: QualifiedConnectedAccountGroupRef): Promise<ActiveConnectedAccountPoolMemberV4 | null>;
+  readPoolMember(pool: QualifiedConnectedAccountGroupRef): Promise<ConnectedAccountPoolStartMemberV4 | null>;
   resolvePoolTeamModel?(teamCredential: Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'],
     target: AgentExecutionTargetV1, modelId?: string): Promise<SessionModelSelectionV2 | ActionExecuteFailure>;
   /** One Skill of this person's own library as it is stored. */
@@ -843,7 +1002,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     refusal = selectPresetStartSecrets(prepared, spawnInput, name => readSelectedRef(name) !== undefined, selectDefault);
   }
 
-  const approvalProfileId = spawnInput.approvalProfileId;
+  const approvalProfileId = parseApprovalProfileIdV1(spawnInput.approvalProfileId).profileId;
   let approvalProfile: SessionApprovalProfilePolicyV1 | undefined;
   if (!refusal && approvalProfileId) {
     const { getBuiltInApprovalProfileV1 } = await import('../../actions/approvalProfiles.js');
@@ -866,7 +1025,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     try {
       const definition = await input.readAgentDefinition(definitionId);
       if (!definition || definition.id !== definitionId) {
-        refusal = refuseAgent(definitionId);
+        refusal = refuseStartAgentV1(definitionId);
       } else {
         const split = splitStartAgentSecretsV1(definition);
         for (const [name, value] of split.secrets) {
@@ -939,17 +1098,24 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     const service = parseQualifiedPluginContributionKey(serviceId);
     const member = service && await input.readPoolMember({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });
     if (!member) return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+    if (member.kind === 'empty') {
+      const failure = createPoolWithoutAccountRefusalV1(member.poolName);
+      return refuse(failure.errorCode, failure.error, { serviceId, poolName: member.poolName });
+    }
     const bindingsByServiceId = { ...(connectedServices ?? spawnInput.connectedServices!).bindingsByServiceId };
     if (member.kind === 'personal') {
       bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: member.accountId };
     } else {
-      if (!input.resolvePoolTeamModel || !spawnInput.agentTarget || modelSelection || connectionId
+      const { resolvePoolTeamModel } = input;
+      const { agentTarget } = spawnInput;
+      if (!resolvePoolTeamModel || !agentTarget || modelSelection || connectionId
         || model && 'source' in model && model.source === 'team_resource'
         || spawnInput.teamCredentialBindings?.some(({ slot }) => slot.kind === 'provider_model')) {
-        return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+        const failure = createSharedPoolRunSignInRefusalV1(member.poolName);
+        return refuse(failure.errorCode, failure.error, { serviceId, poolName: member.poolName });
       }
-      const selected = await input.resolvePoolTeamModel(member.teamCredential, spawnInput.agentTarget,
-        model?.modelId === 'default' ? undefined : model?.modelId);
+      const selected = await resolveSharedPoolStartModelV1(member.poolName, () =>
+        resolvePoolTeamModel(member.teamCredential, agentTarget, model?.modelId === 'default' ? undefined : model?.modelId));
       if ('ok' in selected) return selected;
       modelSelection = selected;
       delete bindingsByServiceId[serviceId];

@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { accountSettingsParse } from '@happier-dev/protocol';
 
@@ -307,6 +307,64 @@ describe('validateExternalMachineSource', () => {
       code: 'source_invalid',
       operation: 'resolveSource',
       retryable: false,
+    });
+  });
+
+  /** 0.2 recorded a direct Session on a connected account with that account's own home as the plain Claude source. */
+  describe('a connected Claude home recorded by 0.2', () => {
+    const homes = () => join(configuration.activeServerDir, 'daemon', 'connected-services', 'homes', 'claude-subscription');
+    const readPage = async (configDir: string, remoteSessionId: string) => {
+      const { executeExternalSessionTranscriptPageAction } = await import('@/session/actions/externalSessions/transcriptActions');
+      return await executeExternalSessionTranscriptPageAction({
+        machineId: 'machine-1', agentId: 'claude', remoteSessionId, direction: 'newer',
+        source: { kind: 'claudeConfig', configDir, projectId: 'project-a' },
+      });
+    };
+    const writeConversation = (projects: string, remoteSessionId: string, text: string) => {
+      mkdirSync(join(projects, 'project-a'), { recursive: true });
+      writeFileSync(join(projects, 'project-a', `${remoteSessionId}.jsonl`), `${JSON.stringify({
+        type: 'user', uuid: `${remoteSessionId}-1`, sessionId: remoteSessionId, timestamp: '2026-12-01T10:00:00.000Z',
+        message: { role: 'user', content: text },
+      })}\n`);
+    };
+    const link = (target: string, path: string) => symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir');
+
+    it.each([
+      { kind: 'account', selection: ['released-account'], sharedProjects: false },
+      { kind: 'pool', selection: ['__groups', 'released-pool'], sharedProjects: true },
+    ])('reads the conversation of a connected $kind', async ({ kind, selection, sharedProjects }) => {
+      const configDir = join(homes(), ...selection, 'claude', 'claude-config');
+      mkdirSync(configDir, { recursive: true });
+      const projects = sharedProjects ? mkdtempSync(join(tmpdir(), 'happier-shared-projects-')) : join(configDir, 'projects');
+      writeConversation(projects, `released-${kind}`, `asked on the ${kind}`);
+      if (sharedProjects) link(projects, join(configDir, 'projects'));
+
+      const page = await readPage(configDir, `released-${kind}`);
+
+      expect(page).toMatchObject({ ok: true, hasMore: false });
+      expect(JSON.stringify(page)).toContain(`asked on the ${kind}`);
+      // A conversation that is no longer there is not read from anywhere else.
+      const missing = await readPage(configDir, 'removed-conversation');
+      expect(JSON.stringify(missing)).not.toContain('asked on the');
+    });
+
+    it('refuses folders that are not a connected home of this computer and Agent', async () => {
+      const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'happier-not-connected-')));
+      const own = join(homes(), 'own-account', 'claude', 'claude-config');
+      const lookalike = join(elsewhere, 'connected-services', 'homes', 'claude-subscription', 'own-account', 'claude', 'claude-config');
+      const otherAgent = join(homes(), 'own-account', 'codex', 'claude-config');
+      const redirected = join(homes(), 'redirected-account', 'claude', 'claude-config');
+      for (const directory of [own, lookalike, otherAgent, join(own, 'projects'), dirname(redirected)]) mkdirSync(directory, { recursive: true });
+      link(elsewhere, redirected);
+
+      for (const configDir of [elsewhere, lookalike, otherAgent, redirected, homes(), dirname(own), join(own, 'projects'), join(own, '..', '..', '..', '..')]) {
+        await expect(validateExternalMachineSource({
+          agentId: 'claude', source: { kind: 'claudeConfig', configDir }, env: process.env,
+        }), configDir).rejects.toMatchObject({ code: 'source_invalid', operation: 'resolveSource' });
+      }
+      await expect(validateExternalMachineSource({
+        agentId: 'claude', source: { kind: 'claudeConfig', configDir: own }, env: process.env,
+      })).resolves.toMatchObject({ ok: true });
     });
   });
 

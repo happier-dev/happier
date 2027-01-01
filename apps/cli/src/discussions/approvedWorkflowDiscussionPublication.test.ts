@@ -359,7 +359,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   // The daemon normally has its current Account settings loaded before replay.
   // Use the canonical in-memory environment fixture, not a policy mock.
   runWithServerHttpBaseUrl(serverUrl, () => setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({
-    actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } }),
+    actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: { 'discussion.reply': { approvalRequiredSurfaces: ['api', 'agent'] } } }),
   }),
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) }));
   onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
@@ -498,7 +498,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     signal: new AbortController().signal, workflowActionContext: buildWorkflowActionContext({ ...materialized.snapshot,
       runId: mode === 'wrong_run' ? workflow.invocationRecordId : workflow.runId }), isCurrent: () => acceptedCurrent({ authorization }),
     actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse({}), getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
-      actions: { 'discussion.reply': { approvalRequiredSurfaces: ['agent'] } } }) },
+      actions: { 'discussion.reply': { approvalRequiredSurfaces: ['api', 'agent'] } } }) },
     postWorkflowMessage: async () => { throw new Error('Ask must not publish'); } });
   const publication: DiscussionReplyReturnPublication = retainedSession ? { serverId, workflow, requestSessionId: 'session', requestLocalId: 'input',
     discussion: original.discussion!, outcome: original.outcome!, message: 'Accepted result', content }

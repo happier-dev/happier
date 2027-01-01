@@ -1,4 +1,4 @@
-import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_ENDED_V1, readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -109,13 +109,16 @@ describe('a suite of tests on its Run page', () => {
 
     it.each([
         ['some failed', ['passed', 'failed', 'not_set_up'], true],
+        ['all chosen ones failed, while Run workflow again repeats the whole suite', ['failed', 'failed', 'not_chosen'], true],
         ['all failed, which Run workflow again repeats', ['failed', 'not_set_up'], false],
         ['none failed', ['passed', 'passed'], false],
     ] as const)('offers a Run of only the failed tests beside the whole suite: %s', async (_name, outcomes, offered) => {
         const onRunFailedTests = vi.fn();
         const failed = outcomes.some(outcome => outcome !== 'passed');
+        const chosen = outcomes.flatMap((outcome, index) => outcome === 'not_chosen' ? [] : [{ blockId: `t${index}` }]);
         const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: failed ? 'failed' : 'succeeded',
             ...(failed ? { errorCode: 'workflow_tests_failed' as const } : {}),
+            ...(chosen.length === outcomes.length ? {} : { selection: { request: { kind: 'exact', tests: chosen }, testBlockIds: outcomes.map((_, index) => `t${index}`), tests: chosen } }),
             tests: outcomes.map((outcome, index) => ({ id: `t${index}`, name: `Test ${index}`, outcome })) }), { onRunAgain: () => {}, onRunFailedTests });
         expect(screen.findHostByTestId('workflow-run-run-again')).not.toBeNull();
         expect(screen.findHostByTestId('workflow-run-run-failed-tests') !== null).toBe(offered);
@@ -173,6 +176,54 @@ describe('a suite of tests on its Run page', () => {
         expect(list.getTextContent(list.findHostByTestId('workflow-run-suite')!)).toContain(message);
         const step = await renderSuite(suite, { selectedInvocationId: stopped, selectedInvocationProgress: suite.progressById.get(stopped) ?? null });
         expect(step.getTextContent(step.findHostByTestId('workflow-run-recovery-cause')!)).toContain(message);
+    });
+
+    it.each([
+        ['the suite’s steps at the end', { atEnd: { of: 'suite' } }, {}, true],
+        ['the steps at the end of the test it stood in', { atEnd: { of: 'tests' } }, {}, true],
+        ['nothing where the Workflow has no such steps', {}, {}, false],
+        ['nothing once a step at the end was entered', { atEnd: { of: 'suite', entered: true } }, {}, false],
+        ['nothing while part of the history is not loaded', { atEnd: { of: 'suite' } }, { invocationHistoryComplete: false }, false],
+    ] as const)('after a restart in the middle of a page action, says what was left out: %s', async (_name, end, overrides, said) => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'outcome_uncertain', errorCode: 'outcome_uncertain', ...end, tests: [
+            { id: 'a', name: 'Search', outcome: 'passed' }, { id: 'b', name: 'Checkout', outcome: 'uncertain' }, { id: 'c', name: 'Profile', outcome: 'not_run' },
+        ] }), { machineReachable: false, ...overrides });
+        const line = screen.findHostByTestId('workflow-run-consequence');
+        expect(line === null ? null : screen.getTextContent(line)).toBe(said ? 'workflows.run.endStepsNotRunSentence' : null);
+    });
+
+    it.each([
+        ['stopped by a person', 'stopped', 'cancelled', 'workflowSuites.word.stopped', 'workflowSuites.counts.countStopped(1)'],
+        ['cut off by a restart of its computer', 'uncertain', 'outcome_uncertain', 'outcome_uncertain', 'workflowSuites.counts.countUncertain(1)'],
+    ] as const)('names and counts the test a Run ended in the middle of: %s', async (_name, outcome, state, word, counted) => {
+        const suite = createWorkflowSuiteRunFixture({ state, tests: [
+            { id: 'a', name: 'Search', outcome: 'passed' }, { id: 'b', name: 'Checkout', outcome }, { id: 'c', name: 'Profile', outcome: 'not_run' },
+        ] });
+        const row = (screen: Awaited<ReturnType<typeof renderSuite>>) => screen.findHostByTestId('workflow-run-suite-test-b|')!;
+        const screen = await renderSuite(suite);
+        expect(screen.getTextContent(row(screen))).toContain(word);
+        expect(screen.getTextContent()).toContain([counted, 'workflowSuites.counts.countPassed(1)', 'workflowSuites.counts.countNotRun(1)'].join(' · '));
+        // Until the outcomes are read, nothing is claimed.
+        const loading = await renderSuite(suite, { suiteResults: { results: null } });
+        expect(loading.getTextContent(row(loading))).not.toContain(word);
+    });
+
+    it('says nothing about steps at the end when a failed Run went through them', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', atEnd: { of: 'suite' },
+            tests: [{ id: 'a', name: 'Checkout', outcome: 'failed' }] }));
+        expect(screen.findHostByTestId('workflow-run-consequence')).toBeNull();
+    });
+
+    it('keeps the recorded machine-end reason under a suite failure headline', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1, tests: [
+            { id: 'red', name: 'Checkout', outcome: 'failed' },
+            { id: 'setup', name: 'Profile', outcome: 'not_set_up' },
+        ] }));
+        expect(outcomeOf(screen)).toContain('workflowSuites.headline.failed(1, 2)');
+        const reason = screen.findHostByTestId('workflow-run-failure-reason');
+        expect(reason).not.toBeNull();
+        expect(screen.getTextContent(reason!)).toContain('workflows.run.machineEnded');
+        expect(screen.getTextContent().split('workflows.run.machineEnded')).toHaveLength(2);
     });
 
     it('says what it can without the content, on a device that cannot open it', async () => {

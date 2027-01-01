@@ -55,11 +55,12 @@ export function projectWidgetSnapshotPreviewV1(input: Readonly<{
   const project = (node: unknown, path: string): unknown => {
     // Normalized render trees carry host-only path/order annotations. They
     // locate displayed nodes, but are never part of shared snapshot content.
-    const { path: _path, order: _order, ...record } = node as Readonly<Record<string, unknown>> & { kind: string };
+    const { path: renderedPath, order: _order, ...record } = node as Readonly<Record<string, unknown>> & { kind: string };
     if (isPluginDeclarativeDataNodeV1(record)) {
-      const data = record;
-      if (data.data.kind === 'value') return freezePluginDeclarativeDataNodeV1(data, data.data.value);
-      const frozen = input.frozenByPath.get(path);
+      const frozen = input.frozenByPath.get(typeof renderedPath === 'string' ? renderedPath : path);
+      if (record.data.kind === 'value') {
+        return record.kind === 'table' && frozen?.kind === 'table' ? frozen : freezePluginDeclarativeDataNodeV1(record, record.data.value);
+      }
       if (!frozen || frozen.data.kind !== 'value') missing = true;
       return frozen ?? null;
     }

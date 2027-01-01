@@ -1,17 +1,21 @@
 import * as React from 'react';
-import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { matchesReturnedResultSelectionV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useAccountSettingsScope, useArtifacts, useArtifactsLoaded, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { useAccountSettingsScope, useArtifactsLoaded, useStorage } from '@/sync/domains/state/storage';
+import { EMPTY_WORKSPACE_REFS, readProjectWorkspaceRefs } from '@/sync/store/domains/projectAccountRows';
+import type { StorageState } from '@/sync/store/types';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { createProjectGroupIdentityKeyResolver } from '@/sync/domains/workspaces/projectGroupDisplay';
 
 export type ReturnedResultsScope =
     | Readonly<{ kind: 'project'; serverId: string; projectKey: string }>
-    | Readonly<{ kind: 'session'; serverId: string; sessionId: string }>;
+    | Readonly<{ kind: 'session'; serverId: string; sessionId: string }>
+    /** What the steps of one Workflow Run gave back. */
+    | Readonly<{ kind: 'run'; serverId: string; runId: string }>;
 
 export type ReturnedResultRow = Readonly<{
     key: string;
@@ -27,18 +31,6 @@ export type ReturnedResultRow = Readonly<{
 const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
 const NO_ROWS: readonly ReturnedResultRow[] = Object.freeze([]);
 const INVENTORY_OPTIONS = { includeProvenance: true } as const;
-
-// The Artifact store retains unchanged raw headers across row and body updates. Parse each opened header once.
-const returnedByHeader = new WeakMap<Readonly<Record<string, unknown>>, ArtifactReturnedV1 | null>();
-
-/** Who gave this entry back, for whom and from which work; null for one nobody returned. */
-export function readReturned(header: Readonly<Record<string, unknown>>) {
-    const existing = returnedByHeader.get(header);
-    if (existing !== undefined) return existing;
-    const returned = readArtifactReturnedV1(header);
-    returnedByHeader.set(header, returned);
-    return returned;
-}
 
 /** A view of the current Account's admitted browser inventory. Disabled views still read held store rows. */
 export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent, snapshots }: Readonly<{
@@ -56,47 +48,68 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
     const { serverId, kind } = scope;
     const projectKey = kind === 'project' ? scope.projectKey : undefined;
     const sessionId = kind === 'session' ? scope.sessionId : undefined;
+    const runId = kind === 'run' ? scope.runId : undefined;
     // The browser inventory lives in the active Account. Its list cannot serve another Home.
     const inventoryServerId = accountScope && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId)
         ? accountScope.serverId : null;
-    const artifacts = useArtifacts(inventoryServerId === null ? 'none' : 'browserListed');
-    const workspaceRefs = useWorkspaceRefs(projectKey !== undefined);
     const inventoryLoaded = useArtifactsLoaded('browserListed');
     const admitted = enabled && inventoryServerId !== null;
     const inventory = useArtifactInventoryRead(admitted && !reuseCurrent, admitted ? 'browserListed' : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
 
     const previousRows = React.useRef(NO_ROWS);
-    const rows = React.useMemo(() => {
+    const selectRows = React.useMemo(() => {
         if (inventoryServerId === null) {
-            previousRows.current = NO_ROWS;
-            return NO_ROWS;
+            return (): readonly ReturnedResultRow[] => {
+                previousRows.current = NO_ROWS;
+                return NO_ROWS;
+            };
         }
-        // A result keeps the key its checkout had when it came back; that checkout may have joined a Project since.
-        const anchorOf = createProjectAnchorOfKeyV1(workspaceRefs, { normalizeServerId: resolveServerProfileScopeIdForIdentifier });
-        const identityOf = createProjectGroupIdentityKeyResolver();
-        const resolveProject = (home: string, key: string) => identityOf({ serverId: home, projectKey: anchorOf(home, key) });
-        const project = projectKey === undefined ? undefined : resolveProject(serverId, projectKey);
-        const matching: ReturnedResultRow[] = [];
-        for (const artifact of artifacts) {
-            const header = artifact.rawHeader;
-            if (!header) continue;
-            const returned = readReturned(header);
-            if (!returned || (returned.by.kind === 'account' && !snapshots)) continue;
-            const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
-            if (project !== undefined) {
-                if (typeof header.projectKey !== 'string'
-                    || resolveProject(artifactServerId, header.projectKey) !== project) continue;
-            } else {
-                const returningSessionId = readReturnedSessionIdV1(returned);
-                if (sessionId !== returned.forSessionId && sessionId !== returningSessionId) continue;
-                if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
+        const selection = { sessionIds: sessionId === undefined ? undefined : new Set([sessionId]), includeAccount: snapshots };
+        let lastArtifacts: StorageState['artifactBrowserArtifacts'] | undefined;
+        let lastWorkspaceRefs: ReturnType<typeof readProjectWorkspaceRefs> | undefined;
+        let lastResolveProject: ((home: string, key: string) => string) | undefined;
+        let lastProject: string | undefined;
+        let lastRows: readonly ReturnedResultRow[] | undefined;
+
+        return (state: StorageState): readonly ReturnedResultRow[] => {
+            const artifacts = state.artifactBrowserArtifacts;
+            const workspaceRefs = projectKey !== undefined ? readProjectWorkspaceRefs(state) : EMPTY_WORKSPACE_REFS;
+            if (lastRows !== undefined && artifacts === lastArtifacts && workspaceRefs === lastWorkspaceRefs) {
+                return lastRows;
             }
-            matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned,
-                returnedVersion: readReturnedBodyVersionV1(returned), latestVersion: artifact.bodyVersion });
-        }
-        matching.sort((left, right) => right.returned.at - left.returned.at);
-        previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
-        return previousRows.current;
-    }, [artifacts, accountScope?.accountId, inventoryServerId, projectKey, serverId, sessionId, snapshots, workspaceRefs]);
+            if (projectKey !== undefined && (lastResolveProject === undefined || workspaceRefs !== lastWorkspaceRefs)) {
+                // A result keeps the key its checkout had when it came back; that checkout may have joined a Project since.
+                const anchorOf = createProjectAnchorOfKeyV1(workspaceRefs, { normalizeServerId: resolveServerProfileScopeIdForIdentifier });
+                const identityOf = createProjectGroupIdentityKeyResolver();
+                lastResolveProject = (home: string, key: string) => identityOf({ serverId: home, projectKey: anchorOf(home, key) });
+                lastProject = lastResolveProject(serverId, projectKey);
+            }
+            lastArtifacts = artifacts;
+            lastWorkspaceRefs = workspaceRefs;
+            const matching: ReturnedResultRow[] = [];
+            for (const artifact of Object.values(artifacts)) {
+                if (artifact.draft) continue;
+                if (!artifact.rawHeader) continue;
+                const details = artifact.provenance;
+                const returned = details?.returned;
+                if (!returned || !matchesReturnedResultSelectionV1(returned, selection)) continue;
+                const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
+                if (projectKey !== undefined) {
+                    if (typeof details?.projectKey !== 'string'
+                        || lastResolveProject!(artifactServerId, details.projectKey) !== lastProject) continue;
+                } else {
+                    if (runId !== undefined && (returned.by.kind !== 'workflow_run' || returned.by.id !== runId)) continue;
+                    if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
+                }
+                matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned,
+                    returnedVersion: readReturnedBodyVersionV1(returned), latestVersion: artifact.bodyVersion });
+            }
+            matching.sort((left, right) => (right.returned.at - left.returned.at) || (right.artifact.updatedAt - left.artifact.updatedAt));
+            lastRows = retainKeyedRows(previousRows.current, matching, row => row.key);
+            previousRows.current = lastRows;
+            return lastRows;
+        };
+    }, [accountScope?.accountId, inventoryServerId, projectKey, runId, serverId, sessionId, snapshots]);
+    const rows = useStorage(selectRows);
     return { rows, loaded: inventoryServerId !== null && inventoryLoaded, failed: inventoryServerId !== null && inventory.failed, retry: inventory.retry };
 }

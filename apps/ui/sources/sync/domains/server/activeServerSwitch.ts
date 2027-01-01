@@ -1,19 +1,16 @@
 import { retryActiveServerConnection, switchConnectionToActiveServer } from '../../runtime/orchestration/connectionManager';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
-import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from './serverRuntime';
+import { getActiveServerSnapshot, setActiveServer } from './serverRuntime';
 import {
-    adoptHomeProfile,
     areServerProfileIdentifiersEquivalent,
     clearTabActiveServerId,
-    defaultHomeNameForAddress,
     getDeviceDefaultServerId,
     getServerProfileById,
     getTabActiveServerId,
     releaseAdmittedWebServerEntry,
     resolveServerProfileScopeId,
 } from './serverProfiles';
-import type { ServerProfileSource } from './serverProfiles';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from './url/serverUrlCanonical';
 import { buildServerSelectionActiveTargetForServer } from './selection/serverSelectionActiveTarget';
 import { updateEffectiveHomeViewState } from './selection/homeViewSelectionState';
@@ -100,16 +97,6 @@ async function runGuardedActiveServerSwitch(
     return 'switched';
 }
 
-function canSkipActiveServerUrlSwitch(params: Readonly<{
-    activeServerUrl: string;
-    targetServerUrl: string;
-    scope: 'device' | 'tab';
-}>): boolean {
-    if (!isSameServerUrl(params.activeServerUrl, params.targetServerUrl)) return false;
-    if (params.scope === 'tab') return true;
-    return !getTabActiveServerId();
-}
-
 function canSkipActiveServerIdSwitch(params: Readonly<{
     activeServerId: string;
     targetServerId: string;
@@ -161,53 +148,6 @@ async function stageActiveServerAndSwitch(
         }
         throw switchError;
     }
-}
-
-export async function upsertActivateAndSwitchServer(params: Readonly<{
-    serverUrl: string;
-    source?: ServerProfileSource;
-    scope?: 'device' | 'tab';
-    name?: string;
-    refreshAuth?: (() => Promise<void>) | null;
-}>): Promise<ActiveServerSwitchResult> {
-    return await serializeActiveServerSwitch(async () => {
-        const targetServerUrl = normalizeServerUrl(params.serverUrl);
-        if (!targetServerUrl) return 'blocked';
-
-        const active = getActiveServerSnapshot();
-        const scope = params.scope ?? 'device';
-        if (canSkipActiveServerUrlSwitch({ activeServerUrl: active.serverUrl, targetServerUrl, scope })) {
-            // No connection change is needed, but choosing the seeded Home is
-            // still explicit intent. Welcome must not treat it as a service fallback.
-            if (active.isSelectionExplicit !== true) await setActiveServer({ serverId: active.serverId, scope });
-            return 'already_active';
-        }
-
-        return await runGuardedActiveServerSwitch(async () => {
-            const source = params.source ?? 'url';
-            if (source === 'manual') {
-                const profile = await adoptHomeProfile({
-                    descriptor: { serverUrl: targetServerUrl },
-                    source: 'manual',
-                    preserveUserLabel: true,
-                });
-                await stageActiveServerAndSwitch(async () => {
-                    await setActiveServer({ serverId: profile.id, scope });
-                    return profile.id;
-                }, params.refreshAuth ?? undefined);
-            } else {
-                await stageActiveServerAndSwitch(async () => {
-                    const profile = await upsertAndActivateServer({
-                        serverUrl: targetServerUrl,
-                        name: params.name ?? defaultHomeNameForAddress(targetServerUrl),
-                        source,
-                        scope,
-                    });
-                    return profile.id;
-                }, params.refreshAuth ?? undefined);
-            }
-        });
-    });
 }
 
 export async function setActiveServerAndSwitch(params: Readonly<{

@@ -1,10 +1,12 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { onTestFinished, vi } from 'vitest';
 import { ApiMachineClient, type ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcRequest } from '@/api/rpc/types';
 import { createProjectSessionRuntimeFixture } from './projectSessionRuntimeFixture';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** Real installed Machine receiver; only authenticated Home HTTP is substituted.
@@ -47,7 +49,7 @@ export async function createInstalledFilesystemMachineFixture(options: Readonly<
             || !('context' in body) || !('proof' in body) || !('method' in body)) throw new Error('Unexpected Home admission request');
         const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
         const proof = MachineInstallationProofV1Schema.parse(body.proof);
-        const ok = context.custodianAccountId === accountId && verifyMachineInstallationProof({ publicKey: f.installation.publicKey, proof,
+        const ok = context.custodianAccountId === accountId && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(f.installation), proof,
             payload: { version: 1, accountId, machineId: 'machine', installationId: f.installation.installationId,
                 rpcAdmission: { context, method: String(body.method) } } });
         homeChecks++;

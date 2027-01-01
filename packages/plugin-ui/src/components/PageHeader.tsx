@@ -85,7 +85,8 @@ export type PageHeaderProps = Readonly<{
 const CRUMB_LINE_STYLE = Object.freeze({ flexDirection: 'row' as const, alignItems: 'center' as const,
   gap: HAPPIER_SPACE_STEPS.s8, paddingTop: HAPPIER_SPACE_STEPS.s12, paddingBottom: HAPPIER_SPACE_STEPS.s8 });
 const CRUMB_TITLE_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
-const CRUMB_ACTIONS_STYLE = Object.freeze({ marginLeft: 'auto' as const });
+const CRUMB_ACTIONS_STYLE = Object.freeze({ marginLeft: 'auto' as const, flexDirection: 'row' as const, alignItems: 'center' as const,
+  gap: HAPPIER_SPACE_STEPS.s4 });
 
 /**
  * The header of a plugin configuration or detail page: title, one-line

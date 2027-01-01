@@ -3,10 +3,12 @@ import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { openQualifiedConnectedAccountContentEnvelopeResultWithHistory, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { AccountEncryptionMigrationItemReadError } from './accountEncryptionMigrationItemReadError';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy, ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AccountEncryptionMigrateConnectedServicesDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountCredentialSnapshotV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { isConnectedAccountSignInRetired } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 
 type MigrationItem = Extract<
   AccountEncryptionMigrateConnectedServicesDirective,
@@ -18,6 +20,7 @@ export function qualifiedConnectedAccountLegacyProjectionKeys(
 ): ReadonlySet<string> {
   const keys = new Set<string>();
   for (const account of accounts) {
+    if (isConnectedAccountSignInRetired(account)) continue;
     for (const [serviceId, compatibility] of Object.entries(
       BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
     )) {
@@ -45,6 +48,7 @@ function sameRef(
 
 async function openSourceEnvelope(params: Readonly<{
   kind: 'credential' | 'configuration';
+  title?: string;
   sourceMode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial;
   readPredecessorHistory?: ReadAccountScopedPredecessorHistory;
@@ -68,9 +72,7 @@ async function openSourceEnvelope(params: Readonly<{
         readPredecessorHistory: params.readPredecessorHistory,
       }));
   if (opened.status !== 'opened' || opened.value == null) {
-    throw new Error(
-      `Qualified connected-account ${params.kind} does not match its source account encryption mode`,
-    );
+    throw new AccountEncryptionMigrationItemReadError({ kind: 'connectedAccount', title: params.title });
   }
   return opened.value;
 }
@@ -125,6 +127,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
   const items: MigrationItem[] = [];
 
   for (const account of params.accounts) {
+    if (isConnectedAccountSignInRetired(account)) continue;
     if (account.revisionSemantics !== 'revisioned') {
       throw new Error(
         'Qualified connected-account credential revision is unavailable for migration',
@@ -156,6 +159,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
     }
     const sourcePlaintext = await openSourceEnvelope({
       kind: 'credential',
+      title: account.displayName ?? undefined,
       sourceMode,
       material: params.material,
       readPredecessorHistory: params.readPredecessorHistory,
@@ -212,6 +216,7 @@ export async function resealQualifiedConnectedAccountMigrationCredentials(
         writePolicy: params.writePolicy,
         payload: await openSourceEnvelope({
           kind: 'configuration',
+          title: account.displayName ?? undefined,
           sourceMode,
           material: params.material,
           readPredecessorHistory: params.readPredecessorHistory,

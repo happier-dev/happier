@@ -12,7 +12,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { presentNotificationDestinationSelection } from '@/components/plugins/actions/presentNotificationDestinationSelection';
-import { useHostedWorkerSecretChoice } from '@/components/secrets/useHostedWorkerSecretChoice';
+import { HostedWorkerSecretActionField } from '@/components/sessions/actions/HostedWorkerSecretActionField';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -49,6 +49,7 @@ export const initialHostedScheduleDelivery = { outcome: 'read', destination: nul
 
 export function readHostedScheduleDelivery(draft: HostedScheduleDeliveryDraft): HostedDataViewAutomationDelivery | undefined {
     const { destination, credential, condition, outcome } = draft;
+    if (outcome === 'read') return { kind: 'read' };
     if (outcome === 'alert' && condition && !destination) return { kind: 'alert', condition };
     if (!destination || !credential) return;
     if (outcome === 'alert' && condition) return { kind: 'alert', condition, destination, credential };
@@ -123,8 +124,8 @@ export function HostedDataViewScheduleFields({ lifetime, artifactId, draft, onCh
             {destinationUnavailable ? <SurfaceStateCard size="line" kind="unavailable"
                 title={t(destinationUnavailable === 'connection'
                     ? 'plugins.channels.surface.destinationNeedsConnection' : 'workflows.bi.scheduledDestinationUnavailable')} /> : null}
-            {lifetime && destination ? <HostedDeliveryCredential lifetime={lifetime}
-                value={draft.credential} onChange={credential => onChange({ ...draft, credential })} /> : null}
+            {lifetime && destination ? <View style={styles.credential}><HostedDeliveryCredential testID={`${fieldId}-credential`} lifetime={lifetime}
+                value={draft.credential} onChange={credential => onChange({ ...draft, credential })} /></View> : null}
         </>}
     </>;
 }
@@ -213,26 +214,21 @@ function HostedConditionFields({ initial, onChange }: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     // The trigger popover owns the inset its rows and this block share.
     condition: { paddingVertical: theme.space.s8, gap: theme.space.s12 },
+    credential: { paddingVertical: theme.space.s8 },
     conditionTitle: { ...Typography.default(), ...happierPageTextMetrics('rowTitle'), color: theme.colors.text.primary },
     direction: { alignItems: 'flex-start' },
 }));
 
-function HostedDeliveryCredential({ lifetime, value, onChange }: Readonly<{
+/** The token the Home sends to a Telegram chat with, saved here or chosen: a schedule of a Data View and a check of it both ask for it. */
+export function HostedDeliveryCredential({ lifetime, value, onChange, testID }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     value: HostedWorkerSecretPinV1 | null;
     onChange: (pin: HostedWorkerSecretPinV1) => void;
+    testID: string;
 }>) {
-    const { read, retry, choose } = useHostedWorkerSecretChoice({
-        lifetime, value, onChange, consent: HOSTED_DATA_VIEW_TELEGRAM_CONSENT,
-    });
-    if (read.status === 'failed') return <SurfaceStateCard size="line" kind="unavailable"
-        title={t('projects.deployments.platformLink.homeTokensFailed')} diagnosticCode={read.code}
-        action={{ label: t('common.retry'), onPress: retry }} />;
-    const choices = read.status === 'ready' ? read.choices : [];
-    return <FieldSelect testID={`${fieldId}-credential`} title={t('workflows.bi.scheduledCredential')}
-        items={choices.map(choice => ({ id: choice.resourceId, title: choice.name }))}
-        selectedId={value?.resourceId ?? null} onSelect={id => {
-            const choice = choices.find(entry => entry.resourceId === id);
-            if (choice) choose(choice);
-        }} />;
+    const { theme } = useUnistyles();
+    return <CorePluginUiPresentationScope><HostedWorkerSecretActionField testID={testID} lifetime={lifetime} consent={HOSTED_DATA_VIEW_TELEGRAM_CONSENT} value={value} onChange={onChange}
+        field={{ path: 'credential', title: t('workflows.bi.scheduledCredential'), placeholder: t('alwaysOnLookAfter.automationResultPlaceholder'),
+            widget: 'select', visible: true, required: true, disabled: false }}
+        frame="field" disabled={false} theme={usePluginUiTheme(theme)} /></CorePluginUiPresentationScope>;
 }

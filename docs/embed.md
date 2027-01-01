@@ -215,9 +215,9 @@ the short sentence, but the visitor's browser can read the row's full failure.
 
 Plain in-frame new-chat creation sends the preserved draft after the Session
 credential exchange completes. On an encrypted Account the new-chat credential also
-carries `proof`, which the frame uses to seal and sign its start
+carries `proof`, which the frame uses to seal and prove its start
 (`apps/ui/sources/sync/ops/actions/apiTokenActionProof.ts`). The visitor's browser can
-read ids, public keys and the Embed's rules in it. It holds nothing that opens a Session
+read ids, a key hash and the Embed's rules in it. It holds nothing that opens a Session
 until the backend exchanges the credential. An Embed without its owner's statement returns
 `session_key_not_transferable` before child issuance.
 See [Encryption and data encoding](encryption-sharing.md#embed-key-handoff-development).

@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SocketRpcSessionWriteAuthorizationContextSchema } from '../rpc/socket.js';
-import { ScmBranchWorkEvidenceSchema } from './branches.js';
+import { ScmBranchWorkEvidenceSchema, ScmBranchWorkIdentitySchema } from './branches.js';
 import { ScmPullRequestWorkEvidenceSchema } from './pullRequests.js';
 import { ScmBackendPreferenceSchema } from './backendIdentity.js';
 
@@ -26,6 +26,7 @@ export type ScmWorkEvidenceAdmission = z.infer<typeof ScmWorkEvidenceAdmissionSc
 
 export const ScmWorkEvidenceReadRequestSchema = lazyZodSchema(() => z.strictObject({
   backendPreference: z.optional(ScmBackendPreferenceSchema),
+  /** Opt-in keeps the response readable by older Apps with a strict schema. */
   sessions: z.array(z.strictObject({
     sessionId: sessionIdSchema,
     cwd: z.string().check(z.minLength(1)),
@@ -42,6 +43,13 @@ export const ScmWorkEvidenceSessionResultSchema = lazyZodSchema(() => z.strictOb
   /** The requested PR listings and their checkpoint joins answered, independently of branch evidence. */
   pullRequestsRead: z.optional(z.literal(true)),
   branchEvidence: z.optional(z.array(ScmBranchWorkEvidenceSchema)),
+  /** Selected turns with exact, non-overlapping start and final trees that differ. */
+  changedTurnIds: z.optional(z.array(z.string().check(z.minLength(1)))),
+  /** Current checked-out branch with pending changes, independent of Session authorship. */
+  pendingBranch: z.optional(z.strictObject({
+    repositoryKey: z.string().check(z.minLength(1)),
+    branch: ScmBranchWorkIdentitySchema,
+  })),
   errorCode: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ScmWorkEvidenceSessionResult = z.infer<typeof ScmWorkEvidenceSessionResultSchema>;

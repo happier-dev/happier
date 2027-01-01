@@ -16,6 +16,7 @@ import {
 import { TRIAGE_SOURCE_RETIRED_CODE } from '../../corpus/configuration/configuredSourceAuthority.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { sameTriageEntryRefV1 } from '../state/surface.js';
+import { isMachineUnreachable } from '../shell/windowState.js';
 import { buildTriageDetailSurfaceInputV1 } from './input.js';
 
 /**
@@ -316,6 +317,7 @@ async function readTriageEntryDetailStateThrough(
 export function useTriageEntryDetail(
   source: TriageEntryDetailInputSourceV1 | null,
   refreshGeneration = 0,
+  localTaskEdition: Readonly<{ baseVersion?: number; version?: number }> | null = null,
 ): TriageMountedEntryDetailStateV1 | null {
   const hostApi = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
@@ -324,7 +326,8 @@ export function useTriageEntryDetail(
   const readiness = usePluginHostReadiness(active && Object.is(TRIAGE_DATA_ACTION_EXECUTION_V1.target, 'daemon'));
   const currentReadiness = useRef(readiness);
   currentReadiness.current = readiness;
-  const readmissionRevision = useRef(readiness.revision);
+  const sourceMachine = usePluginHostReadiness();
+  const readmissionRevision = useRef({ host: hostApi, requester: readiness.revision, sourceMachine: sourceMachine.revision });
   const transport = useMemo<TriageEntryDetailTransportV1>(
     () => createActionTriageEntryDetailTransport(hostApi),
     [hostApi, owner],
@@ -365,6 +368,8 @@ export function useTriageEntryDetail(
   const currentObservation = useRef(observation);
   currentObservation.current = observation;
   const snapshotVersion = observation?.snapshot.version;
+  const writtenVersion = localTaskEdition?.version;
+  const writtenFromVersion = localTaskEdition?.baseVersion;
 
   const publish = useCallback((next: TriageEntryDetailStateV1 | null): void => {
     stateOwner.current = owner;
@@ -566,14 +571,18 @@ export function useTriageEntryDetail(
 
   useEffect(() => {
     if (!active) return;
-    const changed = readmissionRevision.current !== readiness.revision;
-    readmissionRevision.current = readiness.revision;
+    const previous = readmissionRevision.current;
+    readmissionRevision.current = { host: hostApi, requester: readiness.revision, sourceMachine: sourceMachine.revision };
     // Admission governs the next read. Withdrawing it must not cancel work
     // already admitted, and re-admission can use that still-pending read.
-    if (changed && !readiness.pending && readiness.ready !== false && !readPending.current) {
+    if (previous.host !== hostApi || readiness.pending || readiness.ready === false || readPending.current) return;
+    const failure = stateRef.current?.kind === 'unreachable' ? stateRef.current.failure : undefined;
+    const sourceReadmitted = previous.sourceMachine !== sourceMachine.revision && sourceMachine.ready === true
+      && !sourceMachine.pending && failure !== undefined && isMachineUnreachable(failure);
+    if (previous.requester !== readiness.revision || sourceReadmitted) {
       setRetryGeneration((generation) => generation + 1);
     }
-  }, [active, readiness]);
+  }, [active, hostApi, readiness, sourceMachine]);
 
   useEffect(() => {
     if (!active || observation === undefined || readiness.pending || readiness.ready === false) return;
@@ -582,12 +591,19 @@ export function useTriageEntryDetail(
       readObservation.current = { version: snapshotVersion };
       return;
     }
-    if (readObservation.current.version === snapshotVersion) return;
+    const previous = readObservation.current.version;
+    if (previous === snapshotVersion) return;
+    // Native status and field edits do not change Account connections or linked Sessions.
+    if (previous !== undefined && snapshotVersion !== undefined && snapshotVersion === writtenVersion
+      && previous === writtenFromVersion && snapshotVersion === previous + 1) {
+      readObservation.current = { version: snapshotVersion };
+      return;
+    }
     // A genuine snapshot revision change also admits same-id connection metadata refreshes.
     // Finish the current Account read before acquiring that newer projection.
     if (readPending.current) refreshAfterRead.current = true;
     else setRetryGeneration((generation) => generation + 1);
-  }, [active, snapshotVersion, readiness.pending, readiness.ready]);
+  }, [active, snapshotVersion, readiness.pending, readiness.ready, writtenVersion, writtenFromVersion]);
 
   return useMemo(() => {
     if (entryRef === undefined || sourceInstanceId === undefined) return null;

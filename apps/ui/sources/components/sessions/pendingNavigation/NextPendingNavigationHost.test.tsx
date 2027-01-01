@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -60,7 +59,7 @@ afterEach(async () => {
 });
 
 describe('mounted app-shell Next navigation', () => {
-    it('opens the failed operation dialog from Next after an answer, whose seen row then leaves the Inbox empty', async () => {
+    it('opens the failed operation dialog from Next after a Settle, whose seen row then leaves the Inbox empty', async () => {
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
         const { actionOperationPresentationCoordinator } = await import('@/components/inbox/actionOperations/actionOperationPresentationRuntime');
@@ -82,9 +81,9 @@ describe('mounted app-shell Next navigation', () => {
             await act(async () => { markSessionPendingAnswer(answered, 'write'); });
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(false);
-            // Deciding something else leads back to the list; the failure keeps its row until the person opens it.
+            // Settling something else leads back to the list; the failure keeps its row until the person opens it.
             let moved!: ReturnType<typeof invokeNextPendingRequest>;
-            await act(async () => { moved = invokeNextPendingRequest({ excluding: answered, afterAnswer: true }); });
+            await act(async () => { moved = invokeNextPendingRequest({ excluding: answered, afterSettle: true }); });
             await act(async () => { await moved; });
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(false);
@@ -193,57 +192,10 @@ describe('mounted app-shell Next navigation', () => {
             expect(invokeCommand('session.pending.next')).toBe(true);
         });
         await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(2));
-        const otherSession = { ...session, id: 'also-waiting', updatedAt: session.updatedAt - 100,
-            pendingRequestObservedAt: session.updatedAt + 100,
-            agentState: { requests: { another: { tool: 'AskUserQuestion', kind: 'user_action' as const,
-                arguments: {}, createdAt: session.updatedAt + 100 } } }, pendingUserActionRequestCount: 1 };
-        const otherWireSession = { ...wireSession, id: otherSession.id, agentState: JSON.stringify(otherSession.agentState),
-            updatedAt: otherSession.updatedAt, pendingRequestObservedAt: otherSession.pendingRequestObservedAt, pendingUserActionRequestCount: 1 };
-        homes.answer(serverId, '/v2/sessions/also-waiting', { body: { session: otherWireSession } });
-        homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: input => {
-            const { sessionIds } = SessionReadBatchRequestV1Schema.parse(input);
-            return { body: { results: [wireSession, otherWireSession].filter(record => sessionIds.includes(record.id)).map(record => ({
-                sessionId: record.id, detail: { status: 200, body: { session: record } }, turns: { status: 404, body: { error: 'not_found' } },
-            })) } };
-        } });
-        homes.answer(serverId, '/v2/sessions/active', { body: { sessions: [wireSession, otherWireSession], hasNext: false, nextCursor: null } });
-        homes.answer(serverId, buildSessionMessagesPath({ sessionId: otherSession.id, scope: 'all' }), {
-            body: { messages: [], hasMore: false, nextBeforeSeq: null },
-        });
-        await act(async () => {
-            getStorage().setState(state => ({
-                sessions: { ...state.sessions, [otherSession.id]: otherSession },
-                sessionListRowsByServerId: { [serverId]: {
-                    [session.id]: buildSessionListRenderableFromSession(session),
-                    [otherSession.id]: buildSessionListRenderableFromSession(otherSession),
-                } },
-                ordinarySessionListMembershipByServerId: { [serverId]: [session.id, otherSession.id] },
-            }));
-        });
-        const address = { serverId, sessionId: session.id };
-        // Both replies still appear pending in the list and the detail response during the walk.
-        const questionCreatedAt = session.agentState!.requests!.question!.createdAt!;
-        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you', { requestCreatedAt: questionCreatedAt }); });
-        await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(3));
-        expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
-        expect(landing).toMatchObject({ requestId: 'sibling' });
-        const replacementCreatedAt = questionCreatedAt + 1;
-        const replacementWire = { ...wireSession, agentState: JSON.stringify({ requests: {
-            ...session.agentState!.requests,
-            question: { ...session.agentState!.requests!.question, createdAt: replacementCreatedAt },
-        } }), agentStateVersion: 2 };
-        homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: input => {
-            const { sessionIds } = SessionReadBatchRequestV1Schema.parse(input);
-            return { body: { results: [replacementWire, otherWireSession].filter(record => sessionIds.includes(record.id)).map(record => ({
-                sessionId: record.id, detail: { status: 200, body: { session: record } }, turns: { status: 404, body: { error: 'not_found' } },
-            })) } };
-        } });
-        await act(async () => { markSessionPendingAnswer(address, 'sibling', 'needs_you'); });
-        await waitForHomeGovernance(() => expect(navigation.routes).toHaveLength(4));
-        expect(navigation.routes.at(-1)).toBe(`/session/needs-answer?serverId=${encodeURIComponent(serverId)}`);
-        expect(landing).toMatchObject({ requestId: 'question', occurrence: { requestCreatedAt: replacementCreatedAt } });
-        await act(async () => { markSessionPendingAnswer(address, 'question', 'needs_you', { requestCreatedAt: replacementCreatedAt }); });
-        await waitForHomeGovernance(() => expect(navigation.routes.at(-1)).toBe(`/session/also-waiting?serverId=${encodeURIComponent(serverId)}`));
+        // An answer opens nothing by itself, though the Session's other question still waits.
+        await act(async () => { markSessionPendingAnswer({ serverId, sessionId: session.id }, 'question'); });
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(navigation.routes).toHaveLength(2);
 
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { status: 503, body: { error: 'unavailable' } });
         await act(async () => { execution = executor.execute('session.pending.next', {}, context); });
@@ -251,7 +203,7 @@ describe('mounted app-shell Next navigation', () => {
             await expect(execution).resolves.toEqual({ ok: true,
                 result: { status: 'unavailable', reason: 'details_unavailable' } });
         });
-        expect(navigation.routes).toHaveLength(5);
+        expect(navigation.routes).toHaveLength(2);
         await expect(invokeNextPendingRequest({ expectedServerId: 'another-home' })).resolves.toEqual({ status: 'unavailable', reason: 'scope_changed' });
         const cancel = new AbortController();
         cancel.abort();
@@ -260,7 +212,7 @@ describe('mounted app-shell Next navigation', () => {
         // Removing the production host binding must make the public Action unavailable.
         await expect(executor.execute('session.pending.next', {}, context))
             .resolves.toEqual({ ok: true, result: { status: 'unavailable', reason: 'no_navigation_host' } });
-        expect(navigation.routes).toHaveLength(5);
+        expect(navigation.routes).toHaveLength(2);
         let otherHome = '';
         await act(async () => {
             otherHome = await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-next-home.test', accountId: 'other-owner' });
@@ -326,7 +278,7 @@ describe('mounted app-shell Next navigation', () => {
         expect(commits - before).toBe(0);
     });
 
-    it('stays quiet after an answer while the Inbox cannot tell what is next, and says so when the person asks for Next', async () => {
+    it('stays quiet after a Settle while the Inbox cannot tell what is next, and says so when the person asks for Next', async () => {
         const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
         retirePresentationNotice();
         const serverId = await homes.addHome({ name: 'Loading Home', serverUrl: 'https://loading-next-home.test', accountId: 'next-owner' });
@@ -337,7 +289,7 @@ describe('mounted app-shell Next navigation', () => {
         });
         await renderScreen(<KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost /></KeyboardShortcutProvider>);
         const notices: unknown[] = [];
-        await act(async () => { markSessionPendingAnswer({ serverId, sessionId: 'answered' }, 'question', 'needs_you'); });
+        await act(async () => { void invokeNextPendingRequest({ excluding: { serverId, sessionId: 'settled' }, afterSettle: true }); });
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
         notices.push(readPresentationNotice());
         await act(async () => { await expect(invokeNextPendingRequest()).resolves.toMatchObject({ status: 'unavailable' }); });

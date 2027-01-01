@@ -20,9 +20,9 @@ export function QuestionPicture(props: Readonly<{
   picture: QuestionPictureView;
   /**
    * `choice` stands on its choice, all of one height so they compare; `subject` is the thing the question is about;
-   * `mark` is that thing small, beside a name.
+   * `evidence` is that thing beside the sentence about it; `mark` is it small, beside a name.
    */
-  role: 'choice' | 'subject' | 'mark';
+  role: 'choice' | 'subject' | 'evidence' | 'mark';
   testID: string;
 }>) {
   const { theme } = useUnistyles();
@@ -81,6 +81,14 @@ const styles = StyleSheet.create((theme) => ({
     // With room for it, the choices stand beside the picture too: it takes no height of its own.
     marginBottom: { xs: 0, md: -90 },
     borderRadius: 9,
+    overflow: 'hidden',
+    backgroundColor: theme.colors.surface.inset,
+  },
+  // Lab `.mp`.
+  evidence: {
+    width: { xs: 80, md: 84 },
+    height: { xs: 60, md: 63 },
+    borderRadius: 10,
     overflow: 'hidden',
     backgroundColor: theme.colors.surface.inset,
   },

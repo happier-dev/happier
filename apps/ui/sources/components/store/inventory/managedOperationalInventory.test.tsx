@@ -391,10 +391,7 @@ it.each(['manual', 'complete'] as const)('shares one three-page window for 205 r
     let pageRequested = false;
     await account.restore({ serverIdentityId: 'srv_inventory_205_checks', machines: [], httpAnswers: {
         'POST /v3/automations/query': { select: input => {
-            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; retainedPreviewEnrollments?: boolean };
-            if (query.managedTargetUnindexed || query.legacySessionLifecycleSelections || query.retainedPreviewEnrollments) return {
-                body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null },
-            };
+            const query = input as { cursor?: string };
             const offset = Number(query.cursor ?? 0);
             if (coverage === 'manual' && offset === 100) pageRequested = true;
             return { body: { automations: definitions.slice(offset, offset + 100), nextCursor: offset < 200 ? String(offset + 100) : null },
@@ -402,10 +399,7 @@ it.each(['manual', 'complete'] as const)('shares one three-page window for 205 r
         } },
     } });
     const scope = storage.getState().settingsScope!;
-    const reads = () => account.home.requests.filter(request => isCatalogQuery(request));
-    const catalogReads = () => reads().filter(request => !(request.input as { managedTargetUnindexed?: boolean }).managedTargetUnindexed
-        && !(request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections
-        && !(request.input as { retainedPreviewEnrollments?: boolean }).retainedPreviewEnrollments);
+    const catalogReads = () => account.home.requests.filter(isCatalogQuery);
     const hook = await renderHook(() => useManagedConfiguredCheckInventory({ scope, machine: null, projectKey: null, presented: true,
         kinds: ['configuredCheck'], completeConfiguredChecks: coverage === 'complete' }), { wrapper: Boundary });
     if (coverage === 'manual') {
@@ -431,12 +425,9 @@ it.each(['manual', 'complete'] as const)('shares one three-page window for 205 r
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the active Account lifetime');
-    await vi.waitFor(() => expect(reads().filter(request => (request.input as { managedTargetUnindexed?: boolean }).managedTargetUnindexed)).toHaveLength(1));
-    const coldQueries = reads().length;
-    expect(reads().filter(request => (request.input as { legacySessionLifecycleSelections?: boolean }).legacySessionLifecycleSelections)).toHaveLength(1);
     await sync.ensureCompleteFocusedAutomationDetails(lifetime);
     await sync.ensureAutomationsRead();
-    expect(reads()).toHaveLength(coldQueries);
+    expect(catalogReads()).toHaveLength(3);
     await hook.unmount();
 });
 
@@ -465,23 +456,14 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
     });
     const page = (cursor: string | null | undefined) => ({ body: pages[cursor ?? 'first'] });
     await account.restore({ serverIdentityId: 'srv_inventory_check_pages', machines: [], httpAnswers: {
-        'POST /v3/automations/query': { select: (input) => {
-            const query = input as { cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; retainedPreviewEnrollments?: boolean } | null;
-            return query?.managedTargetUnindexed || query?.legacySessionLifecycleSelections || query?.retainedPreviewEnrollments
-                ? { body: { automations: [], legacySessionLifecycleSelections: [], nextCursor: null } } : page(query?.cursor);
-        } },
+        'POST /v3/automations/query': { select: input => page((input as { cursor?: string } | null)?.cursor) },
         'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
     } });
     const scope = storage.getState().settingsScope!;
     await act(async () => { storage.setState({ automations: { a: healthCheckSummary('a') }, isDataReady: true, automationDefinitionNextCursor: unrelatedCursors[0]! }); });
     const query = { scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const,
         completeConfiguredChecks: coverage === 'complete' };
-    const catalogReads = () => account.home.requests.filter(request => isCatalogQuery(request)
-        && !(request.input as { managedTargetUnindexed?: boolean })?.managedTargetUnindexed
-        && !(request.input as { legacySessionLifecycleSelections?: boolean })?.legacySessionLifecycleSelections
-        && !(request.input as { retainedPreviewEnrollments?: boolean })?.retainedPreviewEnrollments);
-    const migrationReads = (key: 'managedTargetUnindexed' | 'legacySessionLifecycleSelections') => account.home.requests.filter(request =>
-        isCatalogQuery(request) && (request.input as Record<string, unknown> | undefined)?.[key] === true);
+    const catalogReads = () => account.home.requests.filter(isCatalogQuery);
     const hook = await renderHook(() => useManagedConfiguredCheckInventory(query), { wrapper: Boundary });
     if (coverage === 'manual') {
         await vi.waitFor(() => expect(hook.getCurrent().operationalFamilies.configuredCheck.coverage).toEqual({ partial: 'automation_page' }));
@@ -490,8 +472,7 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
         await sync.ensureAutomationsRead();
         expect(catalogReads()).toHaveLength(1);
         // Opening a manual list reads just its first definition page.
-        expect(account.home.requests.filter(request => isCatalogQuery(request)
-            && (request.input as { cursor?: string } | undefined)?.cursor)).toHaveLength(0);
+        expect(catalogReads().filter(request => (request.input as { cursor?: string } | undefined)?.cursor)).toHaveLength(0);
         const more = hook.getCurrent().operationalFamilies.configuredCheck.continuation as () => Promise<unknown>;
         await act(async () => { await more(); });
     }
@@ -504,13 +485,9 @@ it.each(['manual', 'complete'] as const)('preserves Home Checks and pages only o
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the active Account lifetime');
-    await vi.waitFor(() => expect(migrationReads('managedTargetUnindexed')).toHaveLength(1));
-    expect(migrationReads('legacySessionLifecycleSelections')).toHaveLength(1);
     await sync.ensureCompleteFocusedAutomationDetails(lifetime);
     await sync.ensureAutomationsRead();
     expect(catalogReads()).toHaveLength(selectedReads.length);
-    expect(migrationReads('managedTargetUnindexed')).toHaveLength(1);
-    expect(migrationReads('legacySessionLifecycleSelections')).toHaveLength(1);
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.find(row => row.automationId === 'a')?.definitionFacts)
         .toMatchObject({ kind: 'available', checks: [{ targetLabel: 'shop.example/ready' }] });
     expect(hook.getCurrent().operationalFamilies.configuredCheck.rows.find(row => row.automationId === 'c')?.definitionFacts)

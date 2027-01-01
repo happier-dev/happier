@@ -1,6 +1,6 @@
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterEach, describe, expect, it } from 'vitest';
 import fastify from 'fastify';
-import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';

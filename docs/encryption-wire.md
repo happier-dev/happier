@@ -4,18 +4,17 @@
 
 ## Iroh transport encryption (unreleased 0.3)
 
-Two native Iroh peers use `X25519MLKEM768` (X25519 plus ML-KEM-768) for
-TLS 1.3 key exchange across either a direct path or a relay. EndpointId
-authentication uses Ed25519. The stock `iroh-relay` 1.1.0 listener terminates
-its own TLS with classical key exchange (its build selects the ring provider);
-that outer connection carries routing and discovery traffic, and the native peer
-handshake stays hybrid inside it. The native transport reports the
-negotiated group once per authenticated connection in its Iroh diagnostics.
+Two current Iroh peers use `X25519MLKEM768` (X25519 plus ML-KEM-768) for
+TLS 1.3 key exchange across either a direct path or a relay. Native peers take
+it from AWS-LC, the browser carrier from ring with ML-KEM. EndpointId
+authentication uses Ed25519. Both sides also offer X25519, so a connection with
+a peer that has no hybrid group uses classical key exchange.
 
-Browser-over-Iroh uses classical key exchange, including for Iroh-only
-Homes. The protected browser transport is HTTPS on an ingress that
-negotiates hybrid TLS. The client-to-peer hybrid exchange protects recorded
-native Iroh traffic. Account content encryption has its own policy.
+The stock `iroh-relay` 1.7.0 listener terminates its own TLS and prefers the
+same hybrid group. That outer connection carries routing and discovery traffic;
+the peer handshake runs inside it. A browser opens the outer connection with its
+own TLS, so its group there depends on the browser and the relay's ingress.
+Account content encryption has its own policy.
 
 ## Link preparation routing (unreleased 0.3)
 

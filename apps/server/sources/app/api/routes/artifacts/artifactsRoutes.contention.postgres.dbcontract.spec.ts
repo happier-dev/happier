@@ -11,6 +11,7 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { updateSessionMetadata } from '@/app/session/sessionWriteService';
@@ -152,7 +153,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
                 const changes = await db.accountChange.findMany({ where: { accountId: owner.id }, orderBy: { cursor: 'asc' } });
                 // Envelope commits notify the applied recipient; they do not
                 // publish an unchanged owner envelope back to the owner.
-                expect(changes.map(change => change.entityId)).toEqual(operation === 'envelope'
+                // Recipient enrollment can independently wake this owner to repair the direct grant.
+                const routeAndPeerChanges = changes.filter(change =>
+                    change.kind !== 'account' || change.entityId !== TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1);
+                expect(routeAndPeerChanges.map(change => change.entityId)).toEqual(operation === 'envelope'
                     ? [session.id] : [operation === 'grant' ? peerArtifact.id : owner.id, artifact.id]);
                 expect(await db.accountChange.findUnique({ where: { accountId_kind_entityId: {
                     accountId: recipient.id, kind: 'artifact', entityId: artifact.id,

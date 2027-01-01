@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -385,10 +386,10 @@ describe("plugin Availability operations", () => {
             await enrollE2eeFixtureAccount(accountId, recoverySecret);
         }
         const service = operations();
-        const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: tweetnacl.sign.keyPair() };
+        const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: installationKeyPairFixture() };
         await db.machine.update({
             where: { id: MACHINE_ID },
-            data: { installationPublicKey: new Uint8Array(publisher.keyPair.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(publisher.keyPair.publicKey) },
         });
         const { packLocalPlugin } = await import("../../../../../cli/src/plugins/packaging/pack");
         const { createPluginReloadController } = await import("../../../../../cli/src/plugins/runtime/reload/controller");
@@ -835,35 +836,24 @@ describe("plugin Availability operations", () => {
             const writeCounts = { snapshots: snapshotParser.mock.calls.length, rows: rowParser.mock.calls.length };
             snapshotParser.mockClear();
             rowParser.mockClear();
-            let loadedRows = 0;
-            const snapshot = prismaStorage.withSqliteReadSnapshot;
-            const observed = vi.spyOn(prismaStorage, 'withSqliteReadSnapshot').mockImplementation((read, options) => snapshot(async tx => {
-                const materializations = new Proxy(tx.pluginMachineMaterialization, {
-                    get(model, key, receiver) {
-                        if (key !== 'findMany') return Reflect.get(model, key, receiver);
-                        return async (args: Parameters<typeof model.findMany>[0]) => {
-                            const rows = await model.findMany(args);
-                            loadedRows += rows.length;
-                            return rows;
-                        };
-                    },
-                });
-                return read(new Proxy(tx, {
-                    get(target, key, receiver) {
-                        return key === 'pluginMachineMaterialization' ? materializations : Reflect.get(target, key, receiver);
-                    },
-                }));
-            }, options));
+            let transferredSets: string[] = [];
+            const stopObserving = observeSqliteRequests({ after: ({ model, rawSql }, result) => {
+                if (model !== 'PluginMachineMaterialization' && !rawSql?.includes('"PluginMachineMaterialization"')) return;
+                const encoded = JSON.stringify(result);
+                for (const sentinel of [marker(0), marker(6)]) {
+                    transferredSets.push(...Array<string>(encoded.split(sentinel).length - 1).fill(sentinel));
+                }
+            } });
             try {
                 await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations: service }), async app => {
                     for (const payload of [{}, {}, { pluginIds: [PLUGIN_ID] }, { pluginIds: [PLUGIN_ID] }]) {
-                        loadedRows = 0;
+                        transferredSets = [];
                         const response = await app.inject({ method: 'POST', headers: { 'x-test-user-id': ACCOUNT_ID }, payload,
                             url: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'] });
                         expect(response.statusCode, response.body).toBe(200);
                         const named = 'pluginIds' in payload;
                         const expectedRows = machineIds.length * (named ? 1 : 2);
-                        expect(loadedRows).toBe(expectedRows);
+                        expect(transferredSets.sort()).toEqual(named ? [marker(0)] : [marker(0), marker(6)]);
                         expect(response.body.split(marker(0)).length - 1).toBe(1);
                         expect(response.body.split(marker(6)).length - 1).toBe(named ? 0 : 1);
                         const decoded = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.json());
@@ -873,6 +863,11 @@ describe("plugin Availability operations", () => {
                         expect(rows).toHaveLength(expectedRows);
                         const lists = rows.filter(row => row.pluginId === PLUGIN_ID).map(row => row.uiArtifacts);
                         expect(lists[0]).toEqual(artifactsForPlugin(0));
+                        expect(rows.every(row => row.observedAt === 1)).toBe(true);
+                        for (const snapshot of decoded.snapshots) {
+                            expect(snapshot.materializations.map(row => row.pluginId))
+                                .toEqual(named ? [PLUGIN_ID] : [...pluginIds].sort());
+                        }
                         expect(new Set(lists).size).toBe(1);
                         expect(rows.every(row => row.serverIdentityId === SERVER_IDENTITY_ID && row.declaredManifest === undefined)).toBe(true);
                         expect(response.body).not.toContain(declarationMarker);
@@ -885,7 +880,7 @@ describe("plugin Availability operations", () => {
                     expect(writeCounts).toEqual({ snapshots: machineIds.length, rows: machineIds.length * pluginIds.length });
                 });
             } finally {
-                observed.mockRestore();
+                stopObserving();
             }
         } finally {
             snapshotParser.mockRestore();
@@ -2002,8 +1997,8 @@ describe("plugin Availability operations", () => {
         it("admits a signed startup batch, keeps per-plugin receipts, and refuses a changed signature", async () => {
             await seedAccountAndMachine();
             const installationId = "machine-installation-availability";
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const publisher = { machineId: MACHINE_ID, installationId, keyPair };
             const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
             const manifest = PluginManifestV2Schema.parse(claimManifest([CLAIMED_TASKS_V1]));
@@ -2044,8 +2039,8 @@ describe("plugin Availability operations", () => {
         it("publishes the first signed bundled declarations from a freshly enrolled daemon despite an incompatible peer", async () => {
             await seedAccountAndMachine();
             const installationId = "machine-installation-availability";
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const cliRoot = new URL("../../../../../cli/", import.meta.url);
             const manifests = new Map(["machine-services", "machine-vercel", "machine-railway", "triage"].map(name => {
                 const locator = { manifestRelativePath: `assets/bundled-plugin-manifests/${name}.json` };
@@ -2259,9 +2254,9 @@ describe("plugin Availability operations", () => {
             const newerVersion = { ...newerCollection, schemaVersion: issues.schemaVersion + 1 };
             const machineManifest = { ...declaration.manifest, version: "1.0.0",
                 contributes: { ...declaration.manifest.contributes, accountCollections: [newerVersion] } };
-            const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: tweetnacl.sign.keyPair() };
+            const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: installationKeyPairFixture() };
             await db.machine.create({ data: { id: publisher.machineId, accountId: ACCOUNT_ID, metadata: "{}",
-                installationId: publisher.installationId, installationPublicKey: new Uint8Array(publisher.keyPair.publicKey) } });
+                installationId: publisher.installationId, installationMlDsa65PublicKey: new Uint8Array(publisher.keyPair.publicKey) } });
             const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
             const body = { claims: [{ manifest: machineManifest }] };
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
@@ -3125,8 +3120,8 @@ describe("plugin Availability operations", () => {
         it("rejoins digest-only declarations without manifest bytes and requests the full declaration only on a miss", async () => {
             await seedWebhookCapableMachine();
             const publisher = { machineId: MACHINE_ID, installationId: CALLER.machineInstallationId };
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const full = PluginManifestV2Schema.parse(declaredManifest());
             const digest = createReleaseLessDeclarationV1(full).manifestDigestSha256;
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
@@ -3188,10 +3183,10 @@ describe("plugin Availability operations", () => {
             const service = operations();
             const publisher = { machineId: MACHINE_ID, installationId: CALLER.machineInstallationId };
             const sibling = { machineId: "machine-declaration-sibling", installationId: "installation-declaration-sibling" };
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             await db.machine.create({ data: { id: sibling.machineId, accountId: ACCOUNT_ID,
-                metadata: "{}", installationId: sibling.installationId, installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+                metadata: "{}", installationId: sibling.installationId, installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const claim = (manifest: ReturnType<typeof declaredManifest>, identity = publisher) => withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'];
                 const body = { manifest };
@@ -3535,11 +3530,11 @@ describe("plugin Availability operations", () => {
         const oldHome = "srv_availabilityRetiredHome";
         let currentHome = oldHome;
         const service = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => currentHome });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair };
         await db.machine.update({
             where: { id: MACHINE_ID },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) },
         });
 
         const reportPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.report"];

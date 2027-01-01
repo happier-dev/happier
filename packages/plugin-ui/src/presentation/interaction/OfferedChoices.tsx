@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View, StyleSheet, TextInput as NativeTextInput, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import type { HappierUiTheme, HappierUiTypography } from '../../environment/types.js';
-import { useOptionalHappierUiTypography } from '../../environment/context.js';
+import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierText as Text, useHappierTextPresentation } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
@@ -9,6 +9,7 @@ import { scaleTextStyleMetrics } from '../text/textStyleScale.js';
 import { HappierSpinner } from '../feedback/Spinner.js';
 import { HappierPressable } from './Pressable.js';
 import { resolveHappierButtonChrome, useHappierButtonMaterial } from './buttonChrome.js';
+import { mixHappierColorOverPaper } from '../data/dataModel.js';
 import { HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from './focusVisible.js';
 import { isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../layout/pageMetrics.js';
 import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
@@ -20,7 +21,7 @@ export type OfferedChoiceButtonProps = Readonly<{
   testID?: string;
   primary?: boolean;
   disabled?: boolean;
-  accessibilityState?: Readonly<{ disabled?: boolean; busy?: boolean }>;
+  accessibilityState?: Readonly<{ disabled?: boolean; busy?: boolean; expanded?: boolean }>;
   style: HappierStyleProp;
   onPress?: () => void;
   hitReach?: number;
@@ -108,7 +109,7 @@ function ChoiceButton(props: OfferedChoiceButtonProps & Readonly<{
   const { renderButton, primaryControlRef, primary, ...input } = props;
   if (renderButton) return renderButton({ ...input, primary });
   return <HappierPressable testID={input.testID} accessibilityRole="button"
-    disabled={input.disabled} busy={input.accessibilityState?.busy} onPress={input.onPress ?? (() => {})}
+    disabled={input.disabled} busy={input.accessibilityState?.busy} expanded={input.accessibilityState?.expanded} onPress={input.onPress ?? (() => {})}
     controlRef={primary ? primaryControlRef : undefined} hitReach={input.hitReach ?? HAPPIER_SPACE_STEPS.s6 / 2}
     style={({ pressed }) => [input.style, pressed && { opacity: 0.7 }]}>{input.children}</HappierPressable>;
 }
@@ -129,6 +130,13 @@ export const OfferedChoices = React.memo(
       primary: resolveHappierButtonChrome({ theme, variant: 'primary', size: 'small', focused: false, disabled: false, ...material }).style,
       secondary: resolveHappierButtonChrome({ theme, variant: 'secondary', size: 'small', focused: false, disabled: false, ...material }).style,
     }), [material, theme]);
+    // While its menu is open the trigger stays pressed: the selected fill and a firmer edge.
+    const selectedFill = useOptionalHappierUiPalette(theme)?.pageTabSelected ?? theme.colors.control;
+    const standingOpenStyle = React.useMemo(() => ({
+      backgroundColor: selectedFill,
+      backgroundImage: 'none',
+      borderColor: mixHappierColorOverPaper(theme.colors.text, theme.colors.surface, 0.22) ?? theme.colors.divider,
+    }), [selectedFill, theme]);
     const testID = props.testID ?? "offered-choices";
     const [containerWidthPx, setContainerWidthPx] = React.useState<
       number | null
@@ -256,8 +264,8 @@ export const OfferedChoices = React.memo(
           <ChoiceButton
             testID={measuring ? undefined : `${testID}.standing`}
             renderButton={props.renderButton}
-            accessibilityState={{ disabled: props.disabled, busy }}
-            style={[rowChrome.secondary, props.disabled && !busy && styles.withheld]}
+            accessibilityState={{ disabled: props.disabled, busy, expanded: standingOpen }}
+            style={[rowChrome.secondary, standingOpen && !props.disabled && standingOpenStyle, props.disabled && !busy && styles.withheld]}
             onPress={measuring ? undefined : () => setStandingOpen(open => !open)}
             disabled={measuring || props.disabled}
           >

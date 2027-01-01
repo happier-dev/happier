@@ -198,6 +198,46 @@ export function summarizeUsageMergedOutcomes(input: Readonly<{
   return summary;
 }
 
+export type UsageSessionStartFact = Readonly<{ sessionId: string; startedAtMs: number }>;
+export type UsageSessionToMerge = Readonly<{
+  rows: readonly Readonly<{ key: string; number: number | null; title: string; days: number }>[];
+  medianDays: number;
+  counted: number;
+  total: number;
+}>;
+
+/** Timing uses only the allocated links shared with the Work ledger and PR costs. */
+export function summarizeUsageSessionToMerge(work: UsageWorkProjection, starts: readonly UsageSessionStartFact[],
+  period: Readonly<{ startMs: number; endMs: number }>): UsageSessionToMerge | undefined {
+  const startsBySession = new Map(starts.map(row => [row.sessionId, row.startedAtMs]));
+  const timing = new Map<string, { mergedAtMs: number; startedAtMs: number; firstOwnCommitAtMs: number }>();
+  const visited = new Set<readonly UsageWorkEvidence[]>();
+  for (const { outcome, evidence } of work.allocations) {
+    const mergedAtMs = outcome?.pullRequest.mergedAtMs;
+    if (!outcome || outcome.pullRequest.state !== 'merged' || mergedAtMs === undefined || !isUsageMergeInPeriod(mergedAtMs, period)) continue;
+    // Accounting rows for the same turn share its admitted witnesses.
+    if (visited.has(evidence)) continue;
+    visited.add(evidence);
+    const time = timing.get(outcome.key) ?? { mergedAtMs, startedAtMs: Infinity, firstOwnCommitAtMs: Infinity };
+    for (const witness of evidence) {
+      time.startedAtMs = Math.min(time.startedAtMs, startsBySession.get(witness.sessionId) ?? Infinity);
+      time.firstOwnCommitAtMs = Math.min(time.firstOwnCommitAtMs, witness.firstOwnCommitAtMs ?? Infinity);
+    }
+    timing.set(outcome.key, time);
+  }
+  const rows = work.outcomes.flatMap(({ key, pullRequest }) => {
+    const time = timing.get(key);
+    if (!time || !Number.isFinite(time.startedAtMs) || !Number.isFinite(time.firstOwnCommitAtMs)
+      || time.startedAtMs > time.firstOwnCommitAtMs || time.startedAtMs > time.mergedAtMs) return [];
+    return [{ key, number: pullRequest.number ?? null, title: pullRequest.title, days: (time.mergedAtMs - time.startedAtMs) / 86_400_000 }];
+  });
+  const counted = rows.length;
+  if (!counted) return undefined;
+  const days = rows.map(row => row.days).sort((a, b) => a - b);
+  const medianDays = (days[Math.floor((counted - 1) / 2)]! + days[Math.floor(counted / 2)]!) / 2;
+  return { rows, medianDays, counted, total: timing.size };
+}
+
 export type UsageWorkTurnIdentity = Readonly<{ sessionId: string; turnId: string }>;
 type QualifiedUsageWorkOutcome = Pick<UsageWorkOutcome, 'key' | 'repositoryKey' | 'pullRequest'>;
 type UsageWorkTurnAdmission = Readonly<{ turn: UsageWorkTurnIdentity; outcome: QualifiedUsageWorkOutcome | null;

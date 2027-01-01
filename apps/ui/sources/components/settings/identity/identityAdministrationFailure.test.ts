@@ -20,6 +20,14 @@ import {
  * the one presenter distinguishes the outcomes that have different remedies.
  */
 describe('identityAdministrationFailure', () => {
+    it('says what stops a provider whose secret another service keeps', () => {
+        expect(identityAdministrationFailureMessage('broker_not_configured')).toBe(t('identityAdministration.errorKeyServiceNotConnected'));
+        expect(identityAdministrationFailure('broker_not_configured')).toMatchObject({ retryable: false, recovery: 'contact_home_admin' });
+        expect(identityAdministrationFailureMessage('broker_operation_outcome_uncertain')).toBe(t('homeGovernance.errorOutcomeUnknown'));
+        expect(identityAdministrationFailureMessage('oidc_refresh_token_storage_unavailable')).toBe(t('identityAdministration.errorRefreshTokenStorage'));
+        expect(identityAdministrationFailure('oidc_refresh_token_storage_unavailable').retryable).toBe(false);
+    });
+
     it('separates the outcomes whose remedies differ', () => {
         const cases: ReadonlyArray<readonly [string, IdentityAdministrationFailureKind]> = [
             ['forbidden', 'forbidden'],

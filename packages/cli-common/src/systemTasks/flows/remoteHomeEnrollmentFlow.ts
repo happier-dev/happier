@@ -250,7 +250,7 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
       return binding.data;
     })();
   if (('token' in registration && registration.token.length === 0) || installation.data.installationId !== expected.installationId
-    || installation.data.installationEd25519Pk !== expected.installationEd25519Pk
+    || installation.data.installationMlDsa65Pk !== expected.installationMlDsa65Pk
     || installation.data.installationXWingPk !== expected.installationXWingPk) {
     throw new SystemTaskExecutionError('machine_identity_mismatch', 'Installed guest keys differ from the admitted registration.');
   }

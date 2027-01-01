@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0209542ace379966, ActionDtoShape_c8ae8fee9e947472 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0209542ace379966, ActionDtoShape_9e2feaaede69ff2f, ActionDtoShape_c8ae8fee9e947472 } from './pluginActionDtoShapes.generated.js';
 
 export type HostedDataViewsActionInputById = {
     readonly "dataViews.hosted.delivery.prepare": {
@@ -37,16 +37,33 @@ export type HostedDataViewsActionResultById = {
         ok: true;
     };
     readonly "dataViews.hosted.result.read": {
-        ok: false;
-        code: 'data_view_result_not_found' | 'data_view_result_unavailable';
-    } | {
+        automationId: string;
+        triggerId: string;
+        sealedProjection: {
+            permissionId: string;
+            sealedAnswer: string;
+            plannedAt: number;
+        };
         ok: true;
         runId: string;
         viewId: string;
         viewRevision: number;
+        review?: undefined | {
+            artifactId: string;
+            permission: ActionDtoShape_9e2feaaede69ff2f;
+            sealedReview: string;
+        };
+    } | {
+        ok: false;
+        code: 'data_view_result_not_found' | 'data_view_result_unavailable';
+    } | {
         sourceKind: 'analytics_view' | 'database_query';
         rowCount: number;
         projection: JsonValue;
+        ok: true;
+        runId: string;
+        viewId: string;
+        viewRevision: number;
         sourceRevision?: number | undefined;
     };
     readonly "dataViews.hosted.invalidate": {

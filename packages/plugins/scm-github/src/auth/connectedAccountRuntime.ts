@@ -1,4 +1,4 @@
-import { GITHUB_TOKEN_CREDENTIAL_KEY as TOKEN_CREDENTIAL_KEY, materializeGithubCredential } from './credentialMaterialization.js';
+import { GITHUB_TOKEN_CREDENTIAL_KEY as TOKEN_CREDENTIAL_KEY, githubPicturePersonRequired, materializeGithubCredential } from './credentialMaterialization.js';
 import type {
   ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   ConnectedAccountRuntime as PluginConnectedAccountRuntime,
@@ -10,7 +10,7 @@ import {
   GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
   tryReadGitHubChannelRepositoryCredentialSelectionV1,
 } from '@happier-dev/plugin-sdk/protocol';
-import { GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { GITHUB_API_ORIGIN, GITHUB_UPLOADS_ORIGIN } from '../observations/githubProviderContracts.js';
 
 import { refreshGithubCopilotCredential } from './copilot.js';
 import { confirmGithubIdentity, diagnostic, githubPortableAuthentication } from './authentication.js';
@@ -18,6 +18,7 @@ import { confirmGithubIdentity, diagnostic, githubPortableAuthentication } from 
 type GithubConnectedAccountReadContext = Parameters<PluginConnectedAccountRuntime['status']>[0];
 
 const materializeGithubAppCredential: PluginConnectedAccountRuntime['materialize'] = async (request, context, options): Promise<ConnectedAccountMaterialization> => {
+  if (request.kind === 'httpHeaders' && request.origin === GITHUB_UPLOADS_ORIGIN) throw githubPicturePersonRequired();
   if (request.kind !== 'httpHeaders' || request.origin !== GITHUB_API_ORIGIN) {
     throw new PluginError({ code: 'plugin_connected_account_binding_out_of_scope', message: 'GitHub App credentials require the GitHub API origin.' });
   }

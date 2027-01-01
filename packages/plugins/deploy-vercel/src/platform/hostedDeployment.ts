@@ -5,6 +5,7 @@ export { readVercelHostedTargetOptions } from './options.js';
 export { readVercelDeploymentStatusIntervalMs } from '../identity.js';
 
 import { projectPrepareAction } from './prepare.js';
+import { buildLogsAction } from './logs.js';
 import { lifecycleActions } from './actions.js';
 import { variableActions } from './variables.js';
 
@@ -17,6 +18,7 @@ const roles = {
   cancel: lifecycleActions.cancel,
   teardown: lifecycleActions.teardown,
   rollback: lifecycleActions.rollback,
+  'logs.build': buildLogsAction,
   'variables.read': variableActions['variables-read'],
   'variables.sync': variableActions['variables-sync'],
 } as const;

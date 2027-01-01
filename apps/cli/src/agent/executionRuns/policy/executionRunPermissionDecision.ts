@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import type {
   AcpPermissionCallContext,
@@ -17,7 +18,7 @@ import { applyNativePermissionImmediateDecision, resolveNativePermissionChoice }
 import { isHostOccurrenceQuestion, resolveStructuredQuestionRequestMetadata } from '@/agent/permissions/requestKind';
 import { normalizePermissionRequestOwner, permissionRequestOwnersEqual } from '@/agent/permissions/permissionRequestOwner';
 import { recordApprovedPermissionAnswer } from '@/agent/permissions/applyPermissionAllowlistUpdates';
-import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, resolvePendingRunToolPermission, resolveSessionAnswer,
+import { prepareRunToolPolicy, readToolPermissionFacts, resolveImmediateToolPermission, resolvePermissionModeAfterPlan, resolvePendingRunToolPermission, resolveSessionAnswer,
   type ToolPermissionCallContext } from '@/agent/permissions/providerEnforced/immediatePolicy';
 import {
   PermissionRequestAbortError, PermissionRequestCoordinator,
@@ -69,7 +70,7 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
   cwd?: string;
   allowedTools?: AgentSessionConfigurationSnapshotV1['allowedTools'];
   unlistedTools?: AgentSessionConfigurationSnapshotV1['unlistedTools'];
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   backendId: string;
   causalPermissionAuthority?: AcpPermissionCausalAuthority;
   reviewVerification?: Parameters<typeof prepareRunToolPolicy>[0]['reviewVerification'];
@@ -219,6 +220,11 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
               }
               const selected = typeof response !== 'boolean' && resolveNativePermissionChoice(nativeChoices, response.nativeChoice);
               if (!selected || (denied && selected.result.decision !== 'denied' && selected.result.decision !== 'abort')) return null;
+              if (typeof response !== 'boolean' && response.mayCarryPermissionModeAfterPlan && facts.nativePlanExit
+                && selected.result.decision === 'approved') {
+                const mode = resolvePermissionModeAfterPlan({ context, currentMode: permissionMode(policy.permissionMode), run: policy });
+                return { ...selected.result, ...(mode ? { permissionModeAfterPlan: mode } : {}) };
+              }
               return typeof response !== 'boolean' && response.personRefused
                 ? { ...selected.result, personRefused: true }
                 : selected.result;

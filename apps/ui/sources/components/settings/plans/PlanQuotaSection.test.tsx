@@ -66,6 +66,14 @@ describe('PlanQuotaSection', () => {
     expect(row('addedCloudHours')).toMatchObject({ label: 'Added cloud hours', value: '2\u00a0h left', sub: 'Used after the included hours' });
   });
 
+  it('shows only the available added hours when there is no included allowance', () => {
+    const data = pro({ period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { connectedMachines: 1, concurrentAgents: 0,
+      workflowRuns: 0, activeVoiceSessions: 0, extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 2_000, sandboxPurchasedMillicredits: 10_000 } });
+    const rows = buildPlanQuotaGroups(data, 'en').flatMap(group => group.rows);
+    expect(rows.find(row => row.id === 'cloudComputerHours')).toBeUndefined();
+    expect(rows.find(row => row.id === 'addedCloudHours')).toMatchObject({ value: '2\u00a0h left' });
+  });
+
   it('reads an applied reset against the plan limit, with its mark and the plan-limit tick', async () => {
     const screen = await renderScreen(<PlanQuotaSection data={pro({
       period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z',

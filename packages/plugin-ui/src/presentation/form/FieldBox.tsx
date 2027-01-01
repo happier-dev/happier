@@ -222,6 +222,7 @@ export function HappierFieldBoxTrigger({ colors, leading, children, trailing, sp
   const resolvedSpan = chip ? 'intrinsic' : span === 'column' && rowLayout
     ? rowLayout.stacked ? 'row' : rowLayout.maxWidthPx === null ? 'column' : 'content'
     : span;
+  const spansRow = resolvedSpan === 'row' || (!chip && rowLayout?.fillsRow === true);
   const maxWidthPx = span === 'column' || chip ? rowLayout?.maxWidthPx : null;
   // Beside a label the box is held to the row's room; a box that fills it is cutting its value.
   // React Native Web starts observing a view's size only when it mounts with an `onLayout`, and the
@@ -246,7 +247,7 @@ export function HappierFieldBoxTrigger({ colors, leading, children, trailing, sp
         // A spanning field takes its row's width, whatever it is; a floor above that row would draw past it.
         minWidth: resolvedSpan === 'intrinsic' || resolvedSpan === 'row' ? 0 : HAPPIER_FIELD_BOX_METRICS.triggerMinWidthPx,
         ...(resolvedSpan === 'column' ? { minWidth: HAPPIER_FIELD_BOX_METRICS.inlineMinWidthPx } : {}),
-        ...(resolvedSpan === 'row' ? { alignSelf: 'stretch' as const } : { maxWidth: maxWidthPx ?? HAPPIER_FIELD_BOX_METRICS.triggerMaxWidthPx }),
+        ...(spansRow ? { alignSelf: 'stretch' as const } : { maxWidth: maxWidthPx ?? HAPPIER_FIELD_BOX_METRICS.triggerMaxWidthPx }),
         borderColor: colors.borderColor,
         // A field is a control: it keeps its own fill on every plane, a popover's glass included (WF-ACCEPT-1119B 6).
         backgroundColor: paintColor(colors.backgroundColor, undefined, 'solidControl'),

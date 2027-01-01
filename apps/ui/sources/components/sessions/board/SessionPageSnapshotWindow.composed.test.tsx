@@ -1,5 +1,7 @@
 import * as React from 'react';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
+import { openPlainArtifactRevisionDetailsV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
@@ -8,10 +10,12 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbox';
+import { encodeBase64 } from '@/encryption/base64';
 import { getStorage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -70,9 +74,11 @@ it('shows both forms of the page as it was when the window opened, then keeps ex
 
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-        const [row] = home.boundary.list();
-        expect(decodePlainArtifactStoredContent(row!.header)).toMatchObject({ title: 'Stock list',
-            returned: { by: { kind: 'account', id: 'keeper', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } } });
+        const row = home.boundary.list()[0]!;
+        expect(decodePlainArtifactStoredContent(row.header)).toMatchObject({ title: 'Stock list' });
+        expect(decodePlainArtifactStoredContent(row.header)).not.toHaveProperty('returned');
+        expect(openPlainArtifactRevisionDetailsV1({ artifactId: row.id, bodyVersion: row.bodyVersion, provenance: row.provenance })?.returned)
+            .toMatchObject({ by: { kind: 'account', id: 'keeper', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } });
         const { body } = decodePlainArtifactStoredContent(row!.body!) as { body: string };
         const keptPage = JSON.parse(body) as { files: Record<string, { contentBase64: string }> };
         expect(atob(keptPage.files['index.html']!.contentBase64)).toContain('2 bags left');
@@ -90,6 +96,7 @@ it('posts into a Discussion only with the people the window showed, as one copy 
     let answer = Promise.resolve();
     let hangs: 'readers' | 'message' = 'message';
     let olderHome = true;
+    let shown = Promise.resolve();
     const messages: Readonly<{ localId: string; content: unknown }>[] = [];
     const discussion = { id: 'shop-crew', ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
         creationLocalId: 'crew', titleContent: { t: 'plain', v: { v: 1, title: 'Shop crew' } },
@@ -114,6 +121,7 @@ it('posts into a Discussion only with the people the window showed, as one copy 
                 const headers = new Headers(init?.headers);
                 const receipt = readers.join('+');
                 const reviewed = headers.get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
+                if (!reviewed) await shown;
                 if (reviewed && hangs === 'readers') await answer;
                 return Response.json({ discussionId: 'shop-crew', ownerAccountId: 'keeper', access: 'owner', participants: [],
                     grants: readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: accountId } })),
@@ -149,8 +157,16 @@ it('posts into a Discussion only with the people the window showed, as one copy 
         await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.readers-unavailable')).not.toBeNull());
         expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
         olderHome = false;
+        // Nothing can go out while the readers are still being read.
+        let show = () => {};
+        shown = new Promise<void>(resolve => { show = resolve; });
         await screen.pressByTestIdAsync('page-snapshot.readers-retry');
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.readers-unavailable')).toBeNull());
+        expect(screen.getTextContent()).not.toContain('Visible to');
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(true);
+        await act(async () => show());
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam'));
+        expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false);
         expect(screen.getTextContent()).toContain('Everybody in Shop crew sees it');
 
         // Helena joins while the window is open: nothing goes out, and the window shows her before the next press.
@@ -198,10 +214,15 @@ it('posts into a Discussion only with the people the window showed, as one copy 
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
 
         // The person's own snapshot says where it came from; the copy in the Discussion names only its day.
-        const rows = home.boundary.list().map(row => ({ id: row.id, header: decodePlainArtifactStoredContent(row.header) as { title: string; returned?: unknown } }));
+        const rows = home.boundary.list().map(row => ({
+            id: row.id,
+            header: decodePlainArtifactStoredContent(row.header) as { title: string },
+            returned: openPlainArtifactRevisionDetailsV1({ artifactId: row.id, bodyVersion: row.bodyVersion, provenance: row.provenance })?.returned,
+        }));
         expect(rows).toHaveLength(2);
-        const own = rows.find(row => row.header.returned)!;
-        const copy = rows.find(row => !row.header.returned)!;
+        expect(rows.every(row => !('returned' in row.header))).toBe(true);
+        const own = rows.find(row => row.returned)!;
+        const copy = rows.find(row => !row.returned)!;
         expect(copy.header.title).toMatch(/^Stock list, /u);
         expect(home.boundary.readGrants(own.id)).toEqual([]);
         expect(home.boundary.readGrants(copy.id).map(grant => grant.principal)).toEqual([{ kind: 'account', accountId: 'sam' }, { kind: 'account', accountId: 'helena' }, { kind: 'account', accountId: 'tom' }]);
@@ -333,7 +354,11 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
         expect(readPresentationNotice()).toMatchObject({ severity: 'info', message: 'Your snapshot went to Sam' });
-        const documents = home.boundary.list().map(row => ({ id: row.id, returned: 'returned' in decodePlainArtifactStoredContent(row.header), readers: home.boundary.readGrants(row.id).map(grant => grant.principal) }));
+        const documents = home.boundary.list().map(row => ({
+            id: row.id,
+            returned: openPlainArtifactRevisionDetailsV1({ artifactId: row.id, bodyVersion: row.bodyVersion, provenance: row.provenance })?.returned,
+            readers: home.boundary.readGrants(row.id).map(grant => grant.principal),
+        }));
         expect(documents).toHaveLength(2);
         const copy = documents.find(document => !document.returned)!;
         expect(copy.readers).toEqual([{ kind: 'account', accountId: 'sam' }]);
@@ -341,6 +366,154 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         expect(sent).toEqual([{ participants: [{ kind: 'account', accountId: 'sam' }], content: expect.anything() }]);
         expect(JSON.stringify(sent)).toContain(copy.id);
         retirePresentationNotice();
+    } finally { await home.dispose(); }
+});
+
+it('says before the press whom an encrypted Account’s copy stays closed to, and posts only for the others', async () => {
+    const sandbox = installHostedHtmlSandbox();
+    const features = createRootLayoutFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'sessions.conversations', true)) throw new Error('No Conversations feature');
+    const keys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5));
+    let readers = ['sam', 'nora'];
+    let homeReadable = true;
+    // The Home says of an encrypted Discussion which invited people can open it.
+    let withTeam = false;
+    const readinessIn = (accountId: string) => homeReadable ? {} : { readiness: keyless.has(accountId)
+        ? { readyCount: 0, pendingCount: 0, unavailableCounts: { plain_account: 1, encryption_setup_required: 0, encryption_inconsistent: 0 } }
+        : { readyCount: 1, pendingCount: 0, unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 } } };
+    const keyless = new Set(['nora', 'ana', 'ben', 'cleo']);
+    const settingUp = new Set<string>();
+    const given: string[] = [];
+    const discussion = { id: 'market', ownerAccountId: 'keeper', encryptionMode: 'plain', anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+        creationLocalId: 'market', titleContent: { t: 'plain', v: { v: 1, title: 'Market stall' } },
+        latestMessage: { id: 'first', localId: 'first', seq: 1, authorAccountId: 'keeper', accountActor: { v: 1, accountId: 'keeper', profile: null },
+            producerV1: null, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Hello' }] } }, createdAt: 1 },
+        messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: ['keeper'], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: false, sendToSession: false, manageAccess: true, leave: false } };
+    const home = await createPlainArtifactHomeFixture('https://page-snapshot-closed.test', { accountId: 'keeper', serverFeatures: features,
+        credentials: { token: createAccountTokenForTests('keeper', { currentAccount: true }), encryption: { publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) } },
+        handleRequest: async (path, init) => {
+            const url = new URL(path, 'https://home.test');
+            if (url.pathname.endsWith('/access/grants') && init?.method === 'PUT') given.push(String(init.body));
+            if (url.pathname === '/v1/user/search') return peopleAnswer(['Nora', 'Sam'], url);
+            const person = /^\/v1\/user\/([^/]+)$/u.exec(url.pathname)?.[1];
+            if (person) return Response.json({ user: { id: person, firstName: person, lastName: null, avatar: null, username: person, bio: null, status: 'friend', publicKey: null,
+                recipientEnvelopeReadiness: keyless.has(person) ? { status: 'unavailable', reason: settingUp.has(person) ? 'encryption_setup_required' : 'plain_account' } : { status: 'available' } } });
+            if (url.pathname === '/v1/discussions') return Response.json({ discussions: [discussion], nextCursor: null });
+            if (url.pathname === '/v1/discussions/market') return Response.json({ discussion });
+            if (url.pathname === '/v1/discussions/market/participants') {
+                const reviewed = new Headers(init?.headers).get(DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1);
+                const receipt = readers.join('+');
+                return Response.json({ discussionId: 'market', ownerAccountId: 'keeper', access: 'owner', participants: [],
+                    grants: [...readers.map(accountId => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper',
+                        display: { name: accountId[0]!.toUpperCase() + accountId.slice(1) }, ...readinessIn(accountId) })),
+                    // Who can post but doesn't manage access isn't told how many of a Team can't open it.
+                    ...(withTeam ? [{ principal: { kind: 'team', teamId: 'kiln' }, accessLevel: 'view', createdAt: 1, createdByAccountId: 'keeper', display: { name: 'Kiln' } }] : [])],
+                    audiencePreview: { reviewedAudience: receipt, ...(reviewed ? { matchesReviewedAudience: reviewed === receipt } : {}), homeReadable, hasUnnamedReaders: false,
+                        includesFutureTeamMembers: false, namedReaders: readers.map(accountId => ({ accountId, name: accountId[0]!.toUpperCase() + accountId.slice(1) })) } });
+            }
+            return null;
+        } });
+    try {
+        getStorage().setState({ sessions: { lead: createSessionFixture({ id: 'lead', serverId: home.home.id }) } });
+        const screen = await renderScreen(<SnapshotWindow account={{ serverId: home.home.id, accountId: 'keeper' }}
+            sessionId="lead" itemId="stock" revision="r1" item={item} onClose={vi.fn()}
+            readPage={async () => ({ ok: true, unavailablePlaces: 0, html: '<h1>Stock</h1>' })} />, sandbox.renderOptions);
+        await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.where')).not.toBeNull());
+        const choose = (id: string) => act(async () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'page-snapshot.where.menu')!.props.onSelect(id));
+        const again = async (id = 'market') => { await choose('only-you'); await choose(id); };
+        const closedTo = () => { const line = screen.findByTestId('page-snapshot.closedTo'); return line && screen.getTextContent(line); };
+        const postOff = () => screen.findByTestId('page-snapshot.post')?.props.disabled;
+
+        await choose('market');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));
+        expect(screen.getTextContent()).toContain('Visible to Sam and Nora');
+        expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
+        expect(postOff()).toBe(false);
+
+        // Ana joins, and Sam loses his key: neither press sends anything, and the window says it before the next one.
+        readers = ['sam', 'nora', 'ana'];
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora and Ana can’t open this copy and see only its title.'));
+        readers = ['sam', 'tom', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));
+        keyless.add('sam');
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        await vi.waitFor(() => expect(closedTo()).toBe('Sam and Nora can’t open this copy and see only its title.'));
+        expect(home.boundary.list()).toEqual([]);
+        expect(given).toEqual([]);
+        keyless.delete('sam');
+
+        // From four on their number is enough.
+        readers = ['sam', 'nora', 'ana', 'ben', 'cleo'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('4 people can’t open this copy and see only its title.'));
+
+        // Of a Team nobody can say who opens it, so the window doesn't promise everybody.
+        readers = ['sam'];
+        homeReadable = false;
+        withTeam = true;
+        await again();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('It goes to Market stall'));
+        await flushHookEffects({ cycles: 4 });
+        expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
+        expect(postOff()).toBe(false);
+        withTeam = false;
+
+        // In an encrypted Discussion the readers' line already names who can't open it, so nothing is said twice and nobody who was named stops the post.
+        readers = ['sam', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Visible to Sam. Nora can’t open this Discussion: their account isn’t encrypted'));
+        await flushHookEffects({ cycles: 4 });
+        expect(closedTo()).toBeNull();
+        expect(postOff()).toBe(false);
+        expect(screen.getTextContent()).not.toContain('Everybody in Market stall sees it');
+        const beforeEncrypted = home.requests.length;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        const askedEncrypted = () => home.requests.slice(beforeEncrypted).map(request => request.path).filter(path => path.startsWith('/v1/user/'));
+        // Nora doesn't stop it. That the message then arrives is shown in artifactEditionShare.modes.test.ts.
+        await vi.waitFor(() => expect(askedEncrypted()).toEqual(['/v1/user/sam']));
+        await vi.waitFor(() => expect(postOff()).toBe(false));
+
+        // Nobody else can open it there: Post stays off and says why.
+        readers = ['nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nobody else in Market stall can open this copy, so it can’t be posted there.'));
+        expect(screen.getTextContent()).toContain('Visible to only you. Nora can’t open this Discussion: their account isn’t encrypted');
+        expect(postOff()).toBe(true);
+        homeReadable = true;
+
+        // Nobody could open it, in a Discussion or as a message.
+        readers = ['nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nobody else in Market stall can open this copy, so it can’t be posted there.'));
+        expect(postOff()).toBe(true);
+        await again('person:nora');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy, so it can’t be sent.'));
+        expect(postOff()).toBe(true);
+
+        // Nora only has to finish the setup: the window says so.
+        settingUp.add('nora');
+        await again('person:nora');
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy, so it can’t be sent. Can’t open it until they finish encryption setup'));
+        readers = ['sam', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title. Can’t open it until they finish encryption setup'));
+        settingUp.delete('nora');
+
+        // The press asks about Sam alone: Nora, who was named, neither stops it nor is asked about again. That the copy itself
+        // then goes out is shown in artifactEditionShare.modes.test.ts; this Home can't store encrypted documents.
+        readers = ['sam', 'nora'];
+        await again();
+        await vi.waitFor(() => expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.'));
+        const before = home.requests.length;
+        await screen.pressByTestIdAsync('page-snapshot.post');
+        const asked = () => home.requests.slice(before).map(request => request.path).filter(path => path.startsWith('/v1/user/'));
+        await vi.waitFor(() => expect(asked()).toEqual(['/v1/user/sam']));
+        await vi.waitFor(() => expect(postOff()).toBe(false));
+        expect(asked()).toEqual(['/v1/user/sam']);
+        expect(closedTo()).toBe('Nora can’t open this copy and sees only its title.');
     } finally { await home.dispose(); }
 });
 

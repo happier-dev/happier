@@ -4,6 +4,7 @@ import type { SessionUsageLimitRecoveryAuthSelectionV1, SessionUsageLimitRecover
 import {
   hasSameUsageLimitRecoveryIdentity,
   isPendingUsageLimitRecoveryStatus,
+  USER_CANCELLED_USAGE_LIMIT_WAIT,
   mergeUsageLimitRecoveryRearm,
   mergeUsageLimitRecoverySchedule,
 } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
@@ -242,9 +243,10 @@ export class UsageLimitRecoveryScheduler {
     });
   }
 
-  async cancel(input: Readonly<{ sessionId: string }>): Promise<UsageLimitRecoveryIntent | null> {
+  async cancel(input: Readonly<{ sessionId: string; keepPendingQueue?: true }>): Promise<UsageLimitRecoveryIntent | null> {
     return await this.scheduler.cancel({
       sessionId: input.sessionId,
+      selectIntent: current => current && input.keepPendingQueue ? { ...current, lastProbeError: USER_CANCELLED_USAGE_LIMIT_WAIT } : current,
       matches: intent => isPendingUsageLimitRecoveryStatus(intent.status) || intent.status === 'paused',
     });
   }
@@ -255,6 +257,7 @@ export class UsageLimitRecoveryScheduler {
     armedAtMs: number;
     runtimeAuthRecoveryAttemptId?: string;
     acceptedCancellation?: UsageLimitRecoveryIntent;
+    keepPendingQueue?: true;
   }>): Promise<UsageLimitRecoveryCancelExactResult> {
     // The canonical cancellation transaction also retires this exact intent's effect claim.
     let superseded: UsageLimitRecoveryIntent | null = null;
@@ -264,7 +267,10 @@ export class UsageLimitRecoveryScheduler {
       // A projected wait may have no local intent until its reset deadline.
       // Keep the accepted cancellation in the existing durable scheduler so
       // an older Home projection cannot re-arm this attempt after the reply.
-      ...(accepted ? { selectIntent: current => mergeUsageLimitRecoverySchedule(current, accepted) } : {}),
+      selectIntent: current => {
+        const intent = accepted ? mergeUsageLimitRecoverySchedule(current, accepted) : current;
+        return intent && input.keepPendingQueue ? { ...intent, lastProbeError: USER_CANCELLED_USAGE_LIMIT_WAIT } : intent;
+      },
       matches: (current) => {
         if (hasSameUsageLimitRecoveryIdentity(current, input)) return true;
         superseded = current;
@@ -311,7 +317,7 @@ export class UsageLimitRecoveryScheduler {
     });
   }
 
-  async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'check_now' }>): Promise<Readonly<{ status: string }>> {
+  async wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'check_now' | 'explicit_retry' }>): Promise<Readonly<{ status: string; errorCode?: string }>> {
     return await this.scheduler.wake(input);
   }
 
@@ -421,10 +427,11 @@ export class UsageLimitRecoveryScheduler {
     }
 
     if (recovery.status === 'superseded') {
+      const errorCode = context.reason === 'explicit_retry' ? recovery.lastProbeError : null;
       return {
         status: 'terminal' as const,
-        intent: checking,
-        lastError: recovery.lastProbeError ?? null,
+        intent: errorCode ? { ...checking, lastProbeError: errorCode } : checking,
+        ...(errorCode ? { wakeResult: { status: 'terminal', errorCode } } : {}),
       };
     }
 

@@ -47,7 +47,10 @@ describe('runTmuxAttach', () => {
         stdio: 'ignore',
       },
       {
-        args: ['link-window', '-s', '=happy:window-1', '-t', 'happy-attach-sid-1-1234-5678:'],
+        args: [
+          'set-option', '-t', 'happy-attach-sid-1-1234-5678', 'status', 'off',
+          ';', 'link-window', '-s', '=happy:window-1', '-t', 'happy-attach-sid-1-1234-5678:',
+        ],
         env: expect.any(Object),
         stdio: 'ignore',
       },

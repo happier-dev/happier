@@ -55,7 +55,13 @@ it('admits only an own full sign-in and exact possession and predecessor for Pla
                 headers: { authorization: `Bearer ${token}` }, payload: { statement: request, signature },
             });
         };
+        const read = (token: string) => app.inject({
+            method: 'GET', url: ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, headers: { authorization: `Bearer ${token}` },
+        });
+        expect((await read(ownerToken)).json()).toEqual({ signingPublicKey: null });
         expect((await nominate(ownerToken, statement, first.seed)).statusCode).toBe(204);
+        expect((await read(ownerToken)).json()).toEqual({ signingPublicKey: first.signingPublicKey });
+        expect((await read(memberToken)).json()).toEqual({ signingPublicKey: null });
         expect((await nominate(ownerToken, statement, first.seed)).statusCode).toBe(204);
         const readinessToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
         const terminalToken = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
@@ -64,6 +70,11 @@ it('admits only an own full sign-in and exact possession and predecessor for Pla
         if (!signInId) throw new Error('Expected the Machine-bound sign-in identity');
         await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, signInId, metadata: 'test' } });
         const apiToken = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: plainPrivateLabel('Fixture publisher') });
+        expect((await read(readinessToken)).statusCode).toBe(403);
+        expect((await read(machineToken)).statusCode).toBe(403);
+        expect((await read(apiToken.token)).statusCode).toBe(403);
+        expect((await read(terminalToken)).statusCode).toBe(403);
+        expect((await read(encryptedToken)).statusCode).toBe(409);
         const replacement = { ...statement, signingPublicKey: second.signingPublicKey, expectedPriorSigningPublicKey: first.signingPublicKey };
         expect((await nominate(readinessToken, replacement, second.seed)).statusCode).toBe(403);
         expect((await nominate(machineToken, replacement, second.seed)).statusCode).toBe(403);
@@ -76,6 +87,7 @@ it('admits only an own full sign-in and exact possession and predecessor for Pla
         expect(staleReplacement.statusCode).toBe(409);
         expect(staleReplacement.json()).toEqual({ error: 'plain_broker_signer_changed' });
         expect((await nominate(ownerToken, replacement, second.seed)).statusCode).toBe(204);
+        expect((await read(ownerToken)).json()).toEqual({ signingPublicKey: second.signingPublicKey });
         expect((await nominate(ownerToken, replacement, second.seed)).statusCode).toBe(204);
         expect((await nominate(ownerToken, statement, first.seed)).statusCode).toBe(409);
         const wrongMode = await nominate(encryptedToken, { ...statement, accountId: encrypted.id }, first.seed);

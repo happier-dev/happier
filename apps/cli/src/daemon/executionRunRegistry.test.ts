@@ -11,6 +11,7 @@ import * as executionRunRegistry from './executionRunRegistry';
 import { createManagedActivityInventory } from './lifecycle/managedActivity';
 import { projectMachineWorkSummary } from './machines/machineWorkSummary';
 import { logger } from '@/ui/logger';
+import { createDeferred } from '@/testkit/async/deferred';
 
 const markerEntry = (runId: string) => `run-${createHash('sha256').update(JSON.stringify([runId])).digest('hex')}.json`;
 
@@ -567,6 +568,81 @@ describe('executionRunRegistry', () => {
         { body: { sessionId: null, executionRunId: state.runId }, result: 'New reply' },
       ]);
     } finally { post.mockRestore(); }
+  });
+
+  it('notifies open detached Run readers when an active turn adds a retained tool result', async () => {
+    const registry = executionRunRegistry;
+    const { ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { createDetachedExecutionRunTranscriptPublisher } = await import('@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher');
+    const runId = 'detached-active-steps';
+    const sidechainId = 'run-sidechain';
+    const inputTurns = { occurrenceId: 'occurrence-one', current: { turnId: 'turn-one', inputIds: ['input-one'], state: 'active' as const } };
+    const guestAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-step-reader-admission', binding: {
+      serverIdentityId: 'home', accountId: 'requester', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+      authentication: { kind: 'account', tokenEpoch: 0 }, machineId: 'machine', installationId: 'installation',
+      actionId: 'execution.run.start', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } });
+    const ownerAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...guestAuthorization, binding: {
+      ...guestAuthorization.binding, accountId: 'owner', custodianAccountId: 'owner',
+    } });
+    await registry.retainExecutionRunState({
+      runId, callId: 'run-call', sidechainId, sessionId: null, depth: 0,
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Read the journal',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      status: 'running', startedAtMs: 1, inputTurns, admittedAccountId: 'owner',
+    });
+    const readStepIds = async () => (await registry.readRetainedExecutionRunTranscript(runId))?.messages.map(row => row.id);
+
+    const observed: Promise<{ runId: string; steps: string[] | undefined }>[] = [];
+    const onTranscriptChanged = (runId: string) => {
+      observed.push(readStepIds().then(steps => ({ runId, steps })));
+    };
+    const publish = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, {
+      run: { admittedAccountId: 'owner', executionAuthorization: ownerAuthorization }, installedAccountId: 'owner', onTranscriptChanged,
+    });
+    await publish('codex', { type: 'tool-call', id: 'tool-started', callId: 'read-journal', name: 'Read', input: { file_path: 'journal.txt' } });
+    expect(await readStepIds()).toEqual(['tool-started']);
+    expect(await Promise.all(observed)).toEqual([{ runId, steps: ['tool-started'] }]);
+    observed.length = 0;
+    await publish('codex', { type: 'tool-result', id: 'tool-finished', callId: 'read-journal', output: 'The journal is ready.' });
+    expect(await readStepIds()).toEqual(['tool-started', 'tool-finished']);
+    expect((await registry.readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ status: 'running', inputTurns });
+    expect(await Promise.all(observed)).toEqual([{ runId, steps: ['tool-started', 'tool-finished'] }]);
+    observed.length = 0;
+
+    const firstPublication = createDeferred<void>();
+    const publications: { id: string; token?: string }[] = [];
+    const publishGuest = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, {
+      run: { executionAuthorization: guestAuthorization }, installedAccountId: 'owner',
+      onTranscriptChanged: (id: string, token?: string) => {
+        publications.push({ id, token });
+        return publications.length === 1 ? firstPublication.promise : Promise.resolve();
+      },
+    });
+    const guestRow = (id: string) => publishGuest('codex', { type: 'tool-call', id, callId: id, name: 'Read', input: { file_path: 'log.txt' } });
+    const expectedPublication = { id: runId, token: guestAuthorization.token };
+    try {
+      await guestRow('guest-first');
+      expect(publications).toEqual([expectedPublication]);
+      await Promise.all(Array.from({ length: 10 }, (_, index) => guestRow(`guest-${index}`)));
+      expect(await readStepIds()).toContain('guest-9');
+      expect(publications).toEqual([expectedPublication]);
+      firstPublication.resolve();
+      await vi.waitFor(() => expect(publications).toEqual([expectedPublication, expectedPublication]));
+    } finally { firstPublication.resolve(); }
+
+    const nonOwner: NonNullable<Parameters<typeof createDetachedExecutionRunTranscriptPublisher>[2]>['run'][] = [
+      { admittedAccountId: 'other' },
+      {},
+    ];
+    for (const [index, run] of nonOwner.entries()) {
+      const publishStorageOnly = createDetachedExecutionRunTranscriptPublisher(runId, sidechainId, { run, installedAccountId: 'owner', onTranscriptChanged });
+      await publishStorageOnly('codex', { type: 'tool-call', id: `tool-local-${index}`, callId: 'inspect-log', name: 'Read', input: { file_path: 'log.txt' } });
+    }
+    expect(await readStepIds()).toEqual(['tool-started', 'tool-finished', 'guest-first',
+      ...Array.from({ length: 10 }, (_, index) => `guest-${index}`), ...nonOwner.map((_, index) => `tool-local-${index}`)]);
+    expect(observed).toEqual([]);
   });
 
   it('writes retained Run state only when its stored content changes', async () => {
@@ -1969,6 +2045,30 @@ describe('executionRunRegistry', () => {
     });
     expect((await listExecutionRunMarkers()).map((marker) => marker.runId))
       .toEqual(['run_keep_running']);
+  });
+
+  it('keeps the ended ephemeral starter until its child Session return is settled', async () => {
+    const registry = executionRunRegistry;
+    const runId = 'ended-ephemeral-starter';
+    const childId = 'accepted-child-session';
+    await registry.retainExecutionRunState({
+      runId, callId: 'original-call', sidechainId: 'original-call', sessionId: 'host-session',
+      depth: 0, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      backendId: 'codex', instructions: 'Start a Session', permissionMode: 'default',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+    });
+    await registry.retainExecutionRunStartedSession(runId, { sessionId: childId });
+    const sweep = () => registry.gcExecutionRunMarkers({
+      nowMs: 10_000, terminalTtlMs: 10, isPidAlive: () => false, isPidSafeHappyProcess: () => false,
+      expiredEphemeralRunsOnly: true,
+    });
+
+    await sweep();
+    expect((await registry.readRetainedExecutionRunRecord(runId))?.startedSessions).toEqual([{ sessionId: childId }]);
+    await registry.updateRetainedExecutionRunStartedSession(runId, childId, { delivered: true });
+    await sweep();
+    expect(await registry.readRetainedExecutionRunRecord(runId)).toBeNull();
   });
 
   it('bounds steady-state live-work observation I/O to 1 readdir, 0 unchanged marker reads, 0 key opens, and hoisted dir/key lstats', async () => {

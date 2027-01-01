@@ -291,6 +291,7 @@ type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: OutboundIdentityFetch['fetch'];
     brokerDeadlineAt?: number;
+    machinePoolId?: string | null;
     homeCompute?: Readonly<{ homeId: string; connectionId: string }>;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean | 'lookup-only'; requestId?: string;
@@ -301,7 +302,7 @@ type SandboxProvisionInput = Policy & Readonly<{
 
 type SandboxProvisionResult = Readonly<{
     nativeResource: JsonObject;
-    installationPublicKey: Uint8Array;
+    installationMlDsa65PublicKey: Uint8Array;
     installation: MachineInstallationPublicFactsV1;
     nativeExecutor: HappierJsonExecutor;
     /** Happier runs as a service here, so it starts again with the computer. */
@@ -522,11 +523,16 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     }
 }
 
+function hostedMachineHasFiniteRun(input: Readonly<{ retention: RetentionV1; machinePoolId?: string | null }>): boolean {
+    // A Pool member remains available to the Pool between Runs. Its quiet policy still applies.
+    return !input.machinePoolId && input.retention.kind !== 'until-delete';
+}
+
 async function acquireHostedSandbox(input: SandboxProvisionInput, { context, provisioner, invoke }: OpenedProvisioner,
     choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
     const deadline = input.brokerDeadlineAt === undefined ? {} : { deadlineAt: input.brokerDeadlineAt };
-    const finiteRun = input.retention.kind === 'until-delete' ? {} : { finiteRun: true as const };
+    const finiteRun = hostedMachineHasFiniteRun(input) ? { finiteRun: true as const } : {};
     const report = async (value: unknown, recovery?: { previous?: AcquireResultV1 }) => {
         const result = AcquireResultV1Schema.parse(value);
         if (recovery && result.kind === 'rejected' && result.code !== 'managed_not_found') {
@@ -607,7 +613,7 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
                 service: undefined, close: undefined };
     try {
         const installation = await readGuestInstallation(nativeExecutor);
-        return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor,
+        return { nativeResource, installationMlDsa65PublicKey: decodeBase64(installation.installationMlDsa65Pk, 'base64url'), installation, nativeExecutor,
             ...(service ? { service } : {}),
             ...(close ? { close, metadata: {
                 [MachineAdminAccessFieldV1.field]: resolveManagedMachineEnrollmentAdminAccessV1(MANAGED_SERVER_ENROLLMENT_IDENTITY_V1),

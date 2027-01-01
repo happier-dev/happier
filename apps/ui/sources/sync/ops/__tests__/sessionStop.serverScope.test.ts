@@ -590,7 +590,7 @@ describe('sessionStopWithServerScope', () => {
     };
     const diagnosticLog = vi.spyOn(log, 'log').mockImplementation(() => {});
     mockMachineRpcWithServerScope.mockResolvedValue({
-      status: 'stopped',
+      status: 'incomplete',
       reason: 'unknown_reason',
       unexpected: true,
       detail: 'private response detail must not be logged',
@@ -604,7 +604,7 @@ describe('sessionStopWithServerScope', () => {
     expect(mockSessionRpcWithServerScope).not.toHaveBeenCalled();
     expect(diagnosticLog).toHaveBeenCalledWith(expect.stringContaining('"type":"object"'));
     expect(diagnosticLog).toHaveBeenCalledWith(expect.stringContaining('"keys":["detail","reason","status","unexpected"]'));
-    expect(diagnosticLog).toHaveBeenCalledWith(expect.stringContaining('"status":"stopped"'));
+    expect(diagnosticLog).toHaveBeenCalledWith(expect.stringContaining('"status":"incomplete"'));
     expect(diagnosticLog).toHaveBeenCalledWith(expect.stringContaining('"reason":"unknown_reason"'));
     expect(diagnosticLog.mock.calls.flat().join('\n')).not.toContain('private response detail must not be logged');
     expect(mockStorageState.applySessionListRenderablePatches).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentTargetClaimV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -96,6 +97,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { inlineAddDraftKey, INLINE_ADD_SUGGESTED_NAME, openInlineAddDraft } from './inlineAddDraft';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { type DeploymentCopyBackupRequest, deploymentCopyLatestBackupServices, deploymentCopyRestoreDatabases } from './deploymentRestore';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -104,7 +106,7 @@ import { useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useActiveHomeAlwaysOnOffer, useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
-import { RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
+import { DisclosureLine, RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
 import { useMachinePowerProvider } from '@/components/settings/machines/managed/machinePowerProvider';
 import { LookedAfterByField } from '@happier-dev/plugin-ui/components';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -153,7 +155,7 @@ import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
-import { canSendHostedDeploymentVariables, deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
+import { canSendHostedDeploymentVariables, deploymentNeedsMachine, privateDeploymentCheckUnavailable, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
 import { ContainedPageScopeProvider, FieldCardRowsContext, useContainedPageGutterPx } from '@/components/ui/lists/listPresentation';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -310,8 +312,7 @@ async function deployCreatedEnvironment(input: Readonly<{
   }
   const deploy = () => {
     input.onDispatch();
-    return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
-      ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) }, undefined, input.confirm);
+    return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId }, undefined, input.confirm);
   };
   const first = await runDeploymentAction(deploy, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
   if (first.kind !== 'refused' || !first.failure || input.controllerMachineId === null) return first;
@@ -537,7 +538,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const inheritedSetupGutter = useContainedPageGutterPx();
-    const projectSourceRead = useProjectSource(providedSource ? null : props.lifetime, providedSource ? null : sourceId);
+    // A Team's Project is read even when the door brought it along: only that read says whether the person manages it.
+    const sourceSettled = providedSource !== null && providedSource.owner?.kind !== 'team';
+    const projectSourceRead = useProjectSource(sourceSettled ? null : props.lifetime, sourceSettled ? null : providedSource?.id ?? sourceId);
     const source = providedSource ?? projectSourceRead.source?.source ?? null;
     const effectiveRepository = source?.repository ?? pastedSelector ?? null;
     const pastedRepositoryName = props.pastedRepository
@@ -918,12 +921,16 @@ export const DeploymentEnvironmentDraft = React.memo(
       : requestedBackup ? [requestedBackup.service] : [];
     const backupChoicePending = requestedBackupServices.some(service => !(service in nativeRestores));
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
-    // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const { legacyBrokerOnly, hostedVariablesPlacement } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime), props.lifetime);
+    // Home for the requester's own repository Project, or a Team's they manage (what the Home admits), for the platform's
+    // Git integration. A Team's deploys go only through the private Broker, so a token the Home itself keeps can't serve them.
+    const { legacyBrokerOnly, hostedVariablesPlacement, signedSavedSecrets, cloudHome } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime), props.lifetime);
+    const teamOwned = (hostedNewProject ?? source)?.owner?.kind === 'team';
     const platformHomeDeployEligible = onPlatform && !folderDefinition && !props.copyFrom && !deploymentNeedsMachine(legacyBrokerOnly, platformTarget)
       && Boolean(props.actions?.createHosted)
-      && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
-        && source.owner.accountId === props.lifetime?.scope.accountId))
+      && (hostedNewProject !== null || (source?.repository != null && (source.owner?.kind === 'team' ? projectSourceRead.canManage
+        : source.owner?.kind === 'account' && source.owner.accountId === props.lifetime?.scope.accountId)))
+      && (!teamOwned || ((signedSavedSecrets || legacyBrokerOnly) && platformTarget !== null
+        && requiresPrivateBrokerDeploymentCustodyV1(platformTarget.pluginId, platformTarget.targetKind)))
       && platformTarget?.sourceMethods.includes('gitIntegration') === true;
     const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
     const machineLookAfterDemanded = lookedAfterMachineId !== null && (!stepped || configureVisited);
@@ -932,7 +939,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     });
     const homeDeployOffered = platformHomeDeployEligible && homeOffer.kind !== 'unavailable';
     // With no Machine that deploys, the Home is the place; otherwise a Machine deploys, as before, until the person picks the Home.
-    const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
+    // For a Team the Home can then read the Environment, so only the person's own choice sends it, never a missing Machine.
+    const homeDeploys = homeDeployOffered && (deployFromHome || (!teamOwned && !machines.some(deploysHere)));
+    // A Team's Environment is created first; its platform is checked and linked from the Environment itself.
+    const linksAfterCreate = teamOwned && homeDeployOffered && (homeDeploys || chosen === null);
+    const linkAfterCreateUnavailable = linksAfterCreate && homeDeploys
+      ? privateDeploymentCheckUnavailable(cloudHome && !signedSavedSecrets) : null;
+    React.useEffect(() => { if (linksAfterCreate) setPlatformProvider(null); }, [linksAfterCreate]);
     const projectOwner = props.projectChoice ? props.projectChoice.owner : source?.owner
       ?? (openingProject && !openingProject.repository ? openingProject.owner : pastedNewProject?.owner ?? null);
     const sharedMachineStops = useSharedMachineStops({ lifetime: props.lifetime, owner: projectOwner,
@@ -981,7 +994,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformStatus = platforms.state.status;
     const platformDefinitionAccepted = targetKey !== null && (connectServerSelected || offeredTargetIds.includes(targetKey));
     // The platform editor is mounted (stepped: from the moment a platform is chosen on Where) whenever it can work.
-    const platformEditorMounted = Boolean(!revising?.link && platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && props.actions);
+    const platformEditorMounted = Boolean(!linksAfterCreate && !revising?.link && platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && props.actions);
     const selectedPlatformUnavailable = onPlatform && targetKey !== null && !platformDefinitionAccepted
       && (props.platformAvailable !== true || platformStatus === 'ready');
     // The Configure preflight owner (DEPLOY-ACTIVITY-READ-1113) decides name and port syntax, as the server will.
@@ -1046,7 +1059,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       (copyChoices?.data.every(choice => choice.kind === 'createEmpty' ? provisionDrafts[choice.targetLinkId] != null
         : choice.kind !== 'reuse' || Boolean(choice.bindings?.length && choice.bindings.every(binding =>
           reusableBindings.some(eligible => environmentSecretBindingIdentityV1(eligible) === environmentSecretBindingIdentityV1(binding))))) ?? true) &&
-      (chosen !== null || homeDeploys) && platformDefinitionAccepted && (!onPlatform || platformProvider !== null) &&
+      (chosen !== null || homeDeploys) && platformDefinitionAccepted
+      && (!onPlatform || (linksAfterCreate ? linkAfterCreateUnavailable === null : platformProvider !== null)) &&
       (props.copyFrom !== undefined && props.copyFrom !== null || props.catalogApp != null || (definitionKind === 'image'
         ? imageName.trim().length > 0 && imagePortValid
         : definitionKind === 'folder'
@@ -1454,6 +1468,19 @@ export const DeploymentEnvironmentDraft = React.memo(
             return;
           }
         }
+        // A Team's Environment goes on from its own page, where the platform is checked and linked (the page's own sheet);
+        // closing that leaves the Environment there with the same way to link it.
+        if (linksAfterCreate && place.kind === 'home' && createdEnvironment.projectSourceId) {
+          openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
+          showDeploymentPlatformTargetSheet({
+            name: name.trim(), initialTargetKey: platformTarget?.key ?? null,
+            environment: { id: createdEnvironment.environmentId, revision: createdEnvironment.revision,
+              projectSourceId: createdEnvironment.projectSourceId, definition, controllerMachineId: null },
+            ownerAccountId: props.lifetime.scope.accountId, lifetime: props.lifetime, actions, onApproval: onApprovalRequested,
+            ...(projectOwner?.kind === 'team' ? { teamId: projectOwner.teamId } : {}),
+          });
+          return;
+        }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
         // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).
         const handoffTarget = stepped && createdEnvironment.projectSourceId
@@ -1658,6 +1685,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Unstepped, the Where section's description already says it.
     const recommendedReason = stepped ? deploymentRecommendationReason(recommendation) : null;
     const reasonFor = (id: string) => recommendedReason !== null && recommendation.target?.id === id ? recommendedReason : null;
+    // The chosen platform says itself what comes after Create, where its reason doesn't lead.
+    const saysLinkLater = (id: string) => linksAfterCreate && id === targetKey && reasonFor(id) === null;
     const targetTiles: Array<SelectionTile<string>> = [
       { id: OWN_SERVER_TARGET, icon: 'hard-drives', title: t('projects.deployments.platformLink.onMachine'),
         subtitle: catalogProvidesCompose ? t('newApp.deploy.whereCatalogCompose')
@@ -1667,7 +1696,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           : ownServerWhere && rootCompose === 'absent' ? t('newApp.deploy.whereNoRootCompose')
           : reasonFor(OWN_SERVER_TARGET) ?? t('projects.deployments.whereDescription') },
       ...offeredPlatformTargets.map((target): SelectionTile<string> => {
-        const subtitle = reasonFor(target.key) ?? target.description;
+        const subtitle = saysLinkLater(target.key) ? t('projects.deployments.platformLink.platformLater')
+          : reasonFor(target.key) ?? target.description;
         return { id: target.key, title: target.title, mark: <PluginMark title={target.title} pluginId={target.pluginId} />,
           ...(subtitle ? { subtitle } : {}) };
       }),
@@ -1724,13 +1754,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     // so Where continues once a place is chosen; Setup waits for an answering Machine instead.
     // Stepped, a platform's account and resource are chosen in its own Where row (lab deploy-flow-final-1203 f-c7–c9):
     // Where continues once that row has what the platform needs, and the footer says what is still missing.
-    const platformPlaceWaiting = stepped && onPlatform && platformProvider === null && platformPlaceAsks ? platformWaitingFor : null;
+    const platformPlaceWaiting = stepped && onPlatform && !linksAfterCreate && platformProvider === null && platformPlaceAsks ? platformWaitingFor : null;
     // Setup on a saved Environment has no Where before it: a place it still needs is answered here.
-    const placeOnSetup = draftStep === 'configure' && !revising?.link && (platformPlaceAsks || placeLatchedOnSetup || revising !== null);
+    const placeOnSetup = draftStep === 'configure' && !linksAfterCreate && !revising?.link && (platformPlaceAsks || placeLatchedOnSetup || revising !== null);
     React.useEffect(() => { setPlaceLatchedOnSetup(placeOnSetup); }, [placeOnSetup]);
     const whereReady = connectServerSelected
       ? Boolean(props.lifetime)
-      : (homeDeploys || (chosen !== null && (stepped || answers(chosen)))) && platformDefinitionAccepted
+      : (homeDeploys || linksAfterCreate || (chosen !== null && (stepped || answers(chosen)))) && platformDefinitionAccepted
         && platformPlaceWaiting === null;
     const setupWaitsForMachine = stepped && !homeDeploys && chosen !== null && !answers(chosen);
     // Every deploy, a platform's too, runs from an answering Machine; without one Where says so where Continue is.
@@ -1741,7 +1771,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformNeedsMachine = draftStep === 'where' && onPlatform && platformDefinitionAccepted && allMachines != null
       && !homeDeployOffered && !machines.some(answers);
     const whereWaitingFor = draftStep === 'where' && !connectServerSelected && platformDefinitionAccepted && !platformNeedsMachine
-      && !homeDeploys && (chosen === null || (!stepped && !answers(chosen))) ? t('newApp.deploy.waitMachine')
+      && !homeDeploys && !linksAfterCreate && (chosen === null || (!stepped && !answers(chosen))) ? t('newApp.deploy.waitMachine')
       : draftStep === 'where' ? platformPlaceWaiting : null;
     // Configure's Review waits for what the person still has to fill, first empty field first, in the footer where Where's
     // wait is said (DESIGN-ACCEPT-3): an image draft's image and port, then the new Project's name.
@@ -1757,7 +1787,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
       : railpack && railpackDraft.overrides === null ? t('errors.invalidFormat')
       : null;
-    const platformWaiting = onPlatform && !revising?.link && platformProvider === null ? platformWaitingFor : null;
+    const platformWaiting = linksAfterCreate
+      ? !homeDeploys ? t('projects.deployments.platformLink.chooseDeploysFrom')
+        : linkAfterCreateUnavailable === null ? null : t(linkAfterCreateUnavailable)
+      : onPlatform && !revising?.link && platformProvider === null ? platformWaitingFor : null;
     const projectWaiting = props.projectChoice && projectSelection == null ? t('newApp.deploy.configureNeeds.project') : null;
     const configureWaitingFor = draftStep !== 'configure' ? null
       : setupWaitsForMachine && !partialEnvironment && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
@@ -1767,7 +1800,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const saveDisabledReason = !saveAction.disabled || saving || stepReview || partialEnvironment || createOutcomeUnknown ? null
       : configure.name.status !== 'valid' ? t('newApp.deploy.configureNeeds.name')
       : projectWaiting
-      ?? (chosen === null && !homeDeploys ? t('newApp.deploy.waitMachine') : sharedMachineStops ? t('newApp.deploy.sharedMachine.wait') : null)
+      ?? (chosen === null && !homeDeploys ? platformWaiting ?? t('newApp.deploy.waitMachine') : sharedMachineStops ? t('newApp.deploy.sharedMachine.wait') : null)
       ?? definitionWaitingFor
       ?? (!props.copyFrom && props.catalogApp == null && storedDefinition && definitionKind !== 'image' && definitionKind !== 'folder'
         && composeDocument.trim().length === 0 ? t('newApp.deploy.configureNeeds.compose') : null)
@@ -1922,7 +1955,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const appName = catalogTitle ?? projectName;
     const resultWhat = branch ?? appName ?? sourceTitle ?? '';
     // What Setup's one press does with the prepared link: its heading, press and result line say it once (R3 D1, D7).
-    const platformSetup = onPlatform && platformTarget && !revising?.link
+    const platformSetup = onPlatform && !linksAfterCreate && platformTarget && !revising?.link
       ? describePreparedPlatformSetup(platformProvider, { platform: platformTarget.title, what: resultWhat, creating: platformCreating }) : null;
     // A Machine target that is not set up to host deploys cannot take this one yet: Deploy waits for its setup (R3 D9).
     const hostWaitsForSetup = stepped && !onPlatform && chosen !== null && Boolean(host.setup) && host.readiness !== 'ready';
@@ -1936,7 +1969,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       : draftStep === 'configure'
         // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
         ? { title: reviewingCheckout ? t('projects.open.submit') : reviewingDeploy ? t('newApp.deploy.deployWithTheseAction')
-            : createOutcomeUnknown || partialEnvironment ? saveAction.title
+            : createOutcomeUnknown || partialEnvironment || linksAfterCreate ? saveAction.title
             : platformSetup?.primary ?? (revising ? null : alwaysOn.chargeTitle(true)) ?? t('newApp.deploy.deploy'),
           // The same place and name already hold an Environment: pressing again only finds it again (R6 D10).
           disabled: saveAction.disabled || (stepped && conflictingEnvironment !== null)
@@ -2408,17 +2441,27 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Where a platform's deploys come from: one of the person's Machines, or the Home (no Machine, around the clock).
     const deployMachines = machines.map(machine => ({ id: machine.id, name: getMachineDisplayName(machine, allMachines ?? []),
       online: answers(machine) }));
-    const deployFromField = homeDeployOffered ? (
+    const deployFrom = homeDeployOffered ? (
       <CorePluginUiPresentationScope>
-        <LookedAfterByField testID="project-deployments.draft.deploysFrom" purpose="platformDeploy" offer={homeOffer}
-          label={t('projects.deployments.platformLink.deploysFrom')} machines={deployMachines} canControlPower={false}
-          value={homeDeploys || !chosen ? { kind: 'home' } : { kind: 'machine', machineId: chosen.id }} disabled={saving || revising !== null}
-          onChange={(next) => {
-            setDeployFromHome(next.kind === 'home');
-            if (next.kind === 'machine') setMachineId(next.machineId);
-          }} />
+        <View style={styles.fieldWithNote}>
+          <LookedAfterByField testID="project-deployments.draft.deploysFrom" purpose="platformDeploy" offer={homeOffer}
+            label={t('projects.deployments.platformLink.deploysFrom')} machines={deployMachines} canControlPower={false}
+            value={homeDeploys ? { kind: 'home' } : chosen ? { kind: 'machine', machineId: chosen.id } : teamOwned ? null : { kind: 'home' }} disabled={saving || revising !== null}
+            onChange={(next) => {
+              setDeployFromHome(next.kind === 'home');
+              if (next.kind === 'machine') setMachineId(next.machineId);
+            }} />
+          {teamOwned && homeDeploys ? (
+            <DisclosureLine testID="project-deployments.draft.homeCanRead">
+              {t('projects.deployments.platformLink.homeCanRead')}
+            </DisclosureLine>
+          ) : null}
+        </View>
       </CorePluginUiPresentationScope>
     ) : null;
+    // On the page it is a row of its section, on the same edges as the rows around it.
+    const deployFromField = deployFrom && !stepped
+      ? <SectionContentRow showDivider={false}>{deployFrom}</SectionContentRow> : deployFrom;
     const controllerChoice = (onPlatform ? deployFromField : null) ?? machineEmpty ?? (
       <SessionMachineField
         testID="project-deployments.draft.machine"
@@ -2482,6 +2525,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     </>;
     // The chosen platform's row holds the mounted editor's own rows (account, resource, their check), so Setup no longer
     // asks for them (lab deploy-flow-final-1203 f-c7–c9).
+    const linkAfterCreateLine = linksAfterCreate
+      ? <BareSectionContent><DisclosureLine>{t('projects.deployments.platformLink.platformLater')}</DisclosureLine></BareSectionContent> : null;
     const stepWhereOptions: Array<HappierRadioChoiceOption<string>> = stepped ? [
       ...[...choiceTiles.filter(tile => tile.id !== OWN_SERVER_TARGET), ...choiceTiles.filter(tile => tile.id === OWN_SERVER_TARGET)]
         .map((tile): HappierRadioChoiceOption<string> => {
@@ -2489,7 +2534,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           const isOwnServer = tile.id === OWN_SERVER_TARGET;
           const isSelected = targetKey === tile.id;
           // A platform's line is the account it deploys as; a recommendation's reason still leads (P60 R3).
-          const accountLine = target && !reasonFor(target.key) ? whereAccountLines.get(target.key) : undefined;
+          const accountLine = target && !reasonFor(target.key) && !saysLinkLater(target.key) ? whereAccountLines.get(target.key) : undefined;
           const ownServerNames = machines.slice(0, 3).map(entry => machineName(entry.id)).join(', ');
           const ownServerSummary = ownServerNames && tile.subtitle
             ? `${ownServerNames} · ${tile.subtitle}`
@@ -2509,7 +2554,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               : accountLine ? { description: accountLine }
               : tile.subtitle ? { description: tile.subtitle } : {}),
             ...(tile.disabled ? { disabled: true } : {}),
-            ...(isSelected && !tile.disabled ? {
+            ...(isSelected && !tile.disabled && !(target && saysLinkLater(target.key)) ? {
               detail: isOwnServer
                 ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>{whereMachineEmpty ?? controllerField}</View>
                 : target
@@ -2518,7 +2563,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                         // With nothing to ask (a resource Setup already made), the row keeps its connect line fallback.
                         render={rows => rows ?? <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
                           testID={`project-deployments.draft.target:${target.key}`} />} />
-                        : <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
+                        : linkAfterCreateLine ?? <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
                           testID={`project-deployments.draft.target:${target.key}`} />}
                     </View>
                   : undefined,
@@ -2570,7 +2615,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Delivery is the code's: chosen on "Your code" (a GitHub repository defaults to Git integration, as the platform
     // create owner seeds it; other code is uploaded), offered only among the place's own methods.
     // The Home deploys only through the platform's Git integration (nothing is uploaded from a Machine).
-    const deliveryMethods = homeDeploys ? HOME_SOURCE_METHODS
+    const deliveryMethods = homeDeploys || linksAfterCreate ? HOME_SOURCE_METHODS
       : onPlatform && platformTarget ? (folderDefinition ? FOLDER_SOURCE_METHODS : platformTarget.sourceMethods) : NO_SOURCE_METHODS;
     const defaultDelivery: DeploymentSourceMethodV1 = resolveDeploymentCreateSourceMethod({
       repository: (source ? readProjectSourceRepositoryIdentityV1(source.repository) : pastedRepositoryIdentity) ?? undefined });
@@ -3606,6 +3651,8 @@ const styles = StyleSheet.create((theme) => ({
   resultBlock: { marginTop: theme.space.s20 },
   // Pair pitch matches deploy-flow-final f-d1 (72 px: HappierField label + 32 px control + 16 px section gap).
   setupSection: { gap: theme.space.s16 },
+  // A field and the sentence its choice brings read as one, apart from the next pair.
+  fieldWithNote: { gap: theme.space.s8 },
   // Start/Port -> Railpack caption (4 px, caption y294) -> More build settings (+14 px = lab y329, Release y366).
   railpackBuildGroup: { gap: theme.space.s4 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },

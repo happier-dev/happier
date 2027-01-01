@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
 
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
-import { areSessionBotFaceFactsEqual, isSessionBot, readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
+import { areSessionBotFaceFactsEqual, isSessionBornAsBot, readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { readBotActivity } from '@/components/sessions/bots/botActivity';
 import { Text } from '@/components/ui/text/Text';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -20,8 +20,7 @@ type Address = Readonly<{ sessionId: string; serverId?: string | null }>;
  * agents-at-work story 5, `born`). A chat that was made a Bot later keeps the beginning it had.
  */
 export const BotConversationOpening = React.memo(function BotConversationOpening(props: Address) {
-  const born = useSessionSelector(props.sessionId, props.serverId, session => session !== null && isSessionBot(session)
-    && readSessionOwnerMetadataView(session)?.createdAsBot === true);
+  const born = useSessionSelector(props.sessionId, props.serverId, isSessionBornAsBot);
   return born ? <BotOpening {...props} /> : null;
 });
 

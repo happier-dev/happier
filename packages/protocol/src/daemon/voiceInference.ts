@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
@@ -338,13 +339,13 @@ export const DaemonInferenceModelInventoryUpdateSchema = lazyZodSchema(() => z.s
 }));
 export type DaemonInferenceModelInventoryUpdate = z.infer<typeof DaemonInferenceModelInventoryUpdateSchema>;
 
-export const DaemonVoiceInferenceModelsWarmResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonVoiceInferenceModelsWarmResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({
     ok: z.literal(true),
     models: z.array(DaemonVoiceInferenceModelStatusSchema),
   }),
   DaemonVoiceInferenceErrorSchema,
-]));
+])));
 export type DaemonVoiceInferenceModelsWarmResponse = z.infer<typeof DaemonVoiceInferenceModelsWarmResponseSchema>;
 
 export const DaemonVoiceInferenceTtsStreamStartRequestSchema = lazyZodSchema(() => z.strictObject({

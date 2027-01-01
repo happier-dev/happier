@@ -118,6 +118,7 @@ let completedMutations = 0;
 async function mountDetail(
   input: JsonValue = launchInput(),
   readDiscussions?: JsonValue,
+  translations: Readonly<Record<string, string>> = {},
 ): Promise<MountedFixture> {
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
     recorded.push({ action, input });
@@ -138,7 +139,7 @@ async function mountDetail(
           {renderSurface(context) as React.ReactNode}
         </TriagePostMutationCompletionProvider>
       ),
-      surfaceContext: createSurfaceContextFixture(),
+      surfaceContext: createSurfaceContextFixture({ translations }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: input,
       handlers: {
@@ -413,6 +414,19 @@ describe('the mounted GitLab merge-request writes', () => {
     expect(document.body.textContent).toContain('Code: forbidden');
     expect(document.body.textContent).toContain('GitLab Request ID: gitlab-denied-1');
     expect(document.body.textContent).not.toContain('Nothing was attempted');
+  });
+
+  it('leaves the code out of a refusal whose reason already has a sentence', async () => {
+    nextResult = { kind: 'refused', reason: 'mutationRejected', dispatched: true,
+      failure: { class: 'permission', code: 'forbidden', detail: 'Only project maintainers may close this' },
+    };
+    const detail = await mountDetail(undefined, undefined, {
+      'plugins.triage.sourceSettings.failure.permission': 'The connected account isn’t allowed to do this.',
+    });
+    await act(async () => detail.controls.press('Close'));
+    expect(document.body.textContent).toContain('The connected account isn’t allowed to do this.');
+    expect(document.body.textContent).toContain('Only project maintainers may close this');
+    expect(document.body.textContent).not.toContain('Code: forbidden');
   });
 
   it('keeps the provider explanation on a dispatched GraphQL refusal', async () => {

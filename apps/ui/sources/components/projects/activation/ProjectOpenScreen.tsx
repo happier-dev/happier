@@ -103,6 +103,7 @@ import { describeProjectOpenChosenRow, ProjectOpenSourceChooser, ProjectOpenSour
 import { useProjectOpen } from './useProjectOpen';
 import { readProjectAttachedDashboardSelection } from '../detail/projectRouteState';
 import { readProjectOpenSharedSetupSourceId } from '../projectSetup/sharedSetupRoute';
+import { isProjectCopyDestinationOccupied } from './projectCopyDestinationOccupied';
 import { projectOpenRefusalPresentation, readProjectOpenPrivateDestinationReview } from './projectOpenRefusalPresentation';
 
 /** The source list's width beside the choices (lab `p-open` OPEN), and the narrowest choices column. */
@@ -399,9 +400,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const copyMaterialization = choiceBase.materialization?.kind === 'sync' ? choiceBase.materialization : null;
   const destinationOccupied = effectiveUse === 'copy' && copyMaterialization
     && copyMaterialization.workspaceAction.kind === 'copy_once'
-    && result && 'kind' in result && result.kind === 'refused' && result.effectAttempted === false
-    && result.code === 'approval_stale' && result.failureCause?.phase === 'workspace_sync.target_bootstrap.approval'
-    && result.failureCause.nativeErrorReason === 'approval_absent';
+    && isProjectCopyDestinationOccupied(result);
   const destinationError = destinationOccupied ? t('projects.open.copyDestinationOccupied') : undefined;
   const submitDisabled = !effectiveDraft || (!(result && 'kind' in result && result.kind === 'opened')
       && !buildProjectOpenInput(effectiveDraft, checkouts, machineHomeDir)) || open.pending
@@ -998,6 +997,9 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
     const result = props.open.result;
     // Keyed apart from what follows: a refusal is announced when its alert appears, not when this notice changes words.
     if (props.open.pending) return <AttentionBanner key="pending" testID="projects.open.pending" tone="neutral" title={t('projects.open.resolving')} />;
+    if (props.open.waitingForMachineKey) {
+        return <AttentionBanner testID="projects.open.waitingForMachineKey" tone="neutral" title={t('machines.destinations.pendingKey')} />;
+    }
     if (!result) {
         // A retired attempt is history: it says what happened and never offers to navigate from it.
         const retired = props.open.retiredAttempt;

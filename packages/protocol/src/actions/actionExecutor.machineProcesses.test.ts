@@ -69,8 +69,8 @@ describe('Machine Processes Action executor', () => {
     const executor = executorFor({ machineProcessesAction: async () => result });
     expect(await executor.execute('machines.processes.startAgain', { machineId: 'm', ref: 'opaque' }, { surface: 'cli' }))
       .toEqual({ ok: true, result });
-    const forged = executorFor({ machineProcessesAction: async () => ({ ...result, serviceStart: { request, response: { ...response, command: 'unreviewed' } } }) });
-    expect(await forged.execute('machines.processes.startAgain', { machineId: 'm', ref: 'opaque' }, { surface: 'cli' }))
-      .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+    const extended = executorFor({ machineProcessesAction: async () => ({ ...result, serviceStart: { request, response: { ...response, command: 'unreviewed' } } }) });
+    expect(await extended.execute('machines.processes.startAgain', { machineId: 'm', ref: 'opaque' }, { surface: 'cli' }))
+      .toEqual({ ok: true, result });
   });
 });

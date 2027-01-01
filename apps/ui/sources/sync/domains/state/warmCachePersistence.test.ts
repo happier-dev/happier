@@ -716,6 +716,59 @@ describe('warmCachePersistence', () => {
         }
     });
 
+    it('admits only changed Artifact headers when a checkpoint advances and a deleted row shifts the rest', () => {
+        const serverId = 'artifact-delta-home';
+        const accountId = 'artifact-delta-account';
+        const binding = 'binding';
+        const artifacts = Array.from({ length: 2500 }, (_, i) => ({
+            id: 'a-' + i, rawHeader: { title: 'Header ' + i }, storageMode: 'plain' as const,
+            isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }));
+        warmCache.saveArtifactInventoryWarmCache(serverId, accountId, { binding, cursor: '1', artifacts });
+        const first = warmCache.loadArtifactInventoryWarmCache(serverId, accountId, binding)!;
+        const changed = { ...first.artifacts[2499]!, headerVersion: 2 };
+        const shifted = first.artifacts.slice(1, -1);
+        warmCache.saveArtifactInventoryWarmCache(serverId, accountId, { binding, cursor: '2', artifacts: [...shifted, changed] });
+        const next = warmCache.loadArtifactInventoryWarmCache(serverId, accountId, binding)!;
+        expect(next.cursor).toBe('2');
+        expect(next.artifacts).toHaveLength(2499);
+        expect(next.artifacts.at(-1)).toEqual(changed);
+        expect(next.artifacts.at(-1)).not.toBe(changed); // The newly introduced header went through admission.
+        expect(next.artifacts.filter((row, i) => row === shifted[i])).toHaveLength(2498);
+        expect(set).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries the admitted Artifact checkpoint after quota, drops damaged storage, and retires only the signed-out scope', async () => {
+        const serverId = 'artifact-retry-home';
+        const accountId = 'artifact-retry-account';
+        const binding = 'binding';
+        const key = `artifact-inventory-warm-cache-v1:${serverId}:${accountId}`;
+        const first = { binding, cursor: '1', artifacts: [
+            { id: 'a', rawHeader: { title: 'Original' }, storageMode: 'plain' as const, isDecrypted: true,
+                headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 },
+        ] };
+        warmCache.saveArtifactInventoryWarmCache(serverId, accountId, first);
+        warmCache.saveArtifactInventoryWarmCache('other-artifact-home', accountId, first);
+        const quota = Object.assign(new Error('quota'), { name: 'QuotaExceededError' });
+        set.mockImplementationOnce(() => { throw quota; });
+        warmCache.saveArtifactInventoryWarmCache(serverId, accountId, {
+            ...first, cursor: '2', artifacts: [{ ...first.artifacts[0]!, headerVersion: 2 }],
+        });
+        expect(store.has(key)).toBe(false);
+        const admitted = warmCache.loadArtifactInventoryWarmCache(serverId, accountId, binding)!;
+        expect(admitted.cursor).toBe('2');
+        warmCache.saveArtifactInventoryWarmCache(serverId, accountId, admitted);
+        expect(JSON.parse(store.get(key)!).artifacts[0].headerVersion).toBe(2);
+
+        store.set(key, JSON.stringify({ ...first, artifacts: [{ id: 'damaged' }] }));
+        expect(warmCache.loadArtifactInventoryWarmCache(serverId, accountId, binding)).toBeNull();
+        expect(store.has(key)).toBe(false);
+        warmCache.saveArtifactInventoryWarmCache(serverId, accountId, first);
+        await warmCache.forgetAccountWarmCache(serverId, accountId);
+        expect(warmCache.loadArtifactInventoryWarmCache(serverId, accountId, binding)).toBeNull();
+        expect(warmCache.loadArtifactInventoryWarmCache('other-artifact-home', accountId, binding)).toEqual(first);
+    });
+
     it('retries an equal scope after failed persistence and still observes externally replaced raw bytes', () => {
         const entry = { m1: { machineId: 'm1', kind: 'persistent' as const, metadataVersion: 1, updatedAt: 1,
             active: true, activeAt: 1, revokedAt: null } };

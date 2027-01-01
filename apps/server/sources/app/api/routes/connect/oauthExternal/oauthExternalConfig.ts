@@ -1,3 +1,4 @@
+import { z } from "zod/mini";
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { getReleaseRingCatalogEntry, PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
@@ -7,6 +8,8 @@ import { DEFAULT_WEBAPP_URL, resolveEffectiveWebappBaseUrl, resolveEffectiveWeba
 export function isProviderResetEnabled(env: NodeJS.ProcessEnv): boolean {
     return isServerFeatureEnabledForRequest("auth.recovery.providerReset", env);
 }
+
+export const desktopCallbackSchemeQueryField = z.optional(z.string());
 
 const desktopOAuthReturnSchemes = new Set<string>(PUBLIC_RELEASE_RING_IDS.map((ring) => getReleaseRingCatalogEntry(ring).appScheme));
 

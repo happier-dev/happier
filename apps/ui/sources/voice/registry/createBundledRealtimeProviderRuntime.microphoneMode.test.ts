@@ -398,12 +398,11 @@ describe('generated ElevenLabs provider microphone authority', () => {
     });
   });
   it('sends the first typed turn once without writing audio settings to the text conversation', async () => {
-    const { TextConversation } = await vi.importActual<typeof import('@elevenlabs/client/web')>('@elevenlabs/client/web');
     const conversation = {
       ...createVendorConversation(),
       type: 'text' as const,
-      setMicMuted: vi.fn(TextConversation.prototype.setMicMuted),
-      setVolume: vi.fn(TextConversation.prototype.setVolume),
+      setMicMuted: vi.fn(() => { throw new Error('Text conversations cannot mute audio'); }),
+      setVolume: vi.fn(() => { throw new Error('Text conversations have no volume'); }),
     };
     vendor.startSession.mockReset().mockImplementation(config => {
       expect(config).toMatchObject({ textOnly: true });
@@ -425,8 +424,11 @@ describe('generated ElevenLabs provider microphone authority', () => {
   });
 
   it('explains unavailable WebRTC from the provider SDK and opens the service chooser', async () => {
-    const { Conversation } = await vi.importActual<typeof import('@elevenlabs/client/web')>('@elevenlabs/client/web');
-    vendor.startSession.mockReset().mockImplementation(config => Conversation.startSession(config));
+    vendor.startSession.mockReset().mockImplementation(async config => {
+      expect(config).toMatchObject({ connectionType: 'webrtc' });
+      // The pinned SDK rejects startup with an untyped Error on this platform.
+      throw new Error('WebRTC is not supported or browser extensions are disabling webRTC.');
+    });
     await withGeneratedElevenLabs(async ({ lifecycle, getUserMedia, allocateCapture }) => {
       getUserMedia.mockImplementation(async () => allocateCapture().stream);
       await expectPlatformUnavailable(lifecycle);

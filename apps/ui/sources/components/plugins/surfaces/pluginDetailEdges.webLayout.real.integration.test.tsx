@@ -10,6 +10,7 @@ import {
   installWebLayoutBridge,
   measureWebLayout,
 } from '@/dev/testkit/render/measureWebLayout';
+import { TriageTaskStory, TriageTaskTopScope } from '../../../../../../packages/plugins/triage/src/ui/detail/taskStory';
 
 /**
  * A Triage detail's edges as a browser lays them out (delta check 29 on cut 68, polish-1130 §2):
@@ -23,6 +24,15 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
+
+function TaskStoryFixture(props: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'>) {
+  return (
+    <TriageTaskTopScope task={props.task} review={null} own={false} unstarted={false}
+      agentName={undefined} agentMark={null} acceptedBy={undefined} mergeFailure={null} narrow={false}>
+      {top => <TriageTaskStory {...props} top={top} />}
+    </TriageTaskTopScope>
+  );
+}
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
@@ -237,7 +247,6 @@ describe(
       const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/components');
       const { HAPPIER_COLLECTION_ROW_METRICS } =
         await import('../../../../../../packages/plugin-ui/src/presentation/collection/CollectionRowContent');
-      const { TriageTaskStory } = await import('../../../../../../packages/plugins/triage/src/ui/detail/taskStory');
       const list = () => (
         <RelationList accessibilityLabel="Blocked by" testID="rel" entries={[
           { id: 'a', title: 'Approval sheet keeps the old command after an edit', status: 'unstarted', onRemove: () => undefined },
@@ -246,7 +255,7 @@ describe(
       );
       const layout = await mount(
         <View style={{ paddingHorizontal: 20 }}>
-          <TriageTaskStory notes={<View testID="notes-body" style={{ height: 40 }} />} renderAgentStep={() => null}
+          <TaskStoryFixture notes={<View testID="notes-body" style={{ height: 40 }} />} renderAgentStep={() => null}
             task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false, label: 'Edit' }, form: null,
               relations: { blockedBy: { title: 'Blocked by', summary: '2 open', list }, subTasks: null } }} />
         </View>,
@@ -281,7 +290,6 @@ describe(
     // size it settles to, so the row stays put from first paint to settled.
     it("keeps 'Add a blocker' where it settles while a task's notes are still being read", async () => {
       const { RelationList } = await import('@happier-dev/plugin-ui/components');
-      const { TriageTaskStory } = await import('../../../../../../packages/plugins/triage/src/ui/detail/taskStory');
       const { InternalTaskDetail } = await import('../../../../../../packages/plugins/triage/src/internalTasks/detail');
       const { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } =
         await import('../../../../../../packages/plugins/triage/src/internalTasks/source');
@@ -301,7 +309,7 @@ describe(
       );
       const story = (
         <View style={{ paddingHorizontal: 20 }}>
-          <TriageTaskStory notes={notes} renderAgentStep={() => null}
+          <TaskStoryFixture notes={notes} renderAgentStep={() => null}
             task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false, label: 'Edit' }, form: null,
               relations: { blockedBy: { title: 'Blocked by', summary: 'None yet', list }, subTasks: null } }} />
         </View>

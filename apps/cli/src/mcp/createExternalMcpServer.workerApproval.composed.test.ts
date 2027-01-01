@@ -1,3 +1,5 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -17,7 +19,7 @@ import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { SOCKET_RPC_EVENTS, SocketRpcContinuationFrameV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema,
   type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApiClient } from '@/api/api';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
@@ -283,10 +285,10 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
     serverIdentityId: setup.installed.homeServerIdentityId, accountId: sourceCustodian,
     ...(sourceCustodian !== 'member-a' ? { manageGranteeAccountId: 'member-a' } : {}),
     machineId: setup.installed.machineId, installationId: setup.installed.installation.installationId,
-    installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'),
+    installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(setup.installed.installation), 'base64url'),
     workspaceSyncTarget: { accountId: targetCustodian, machineId: 'target-parent',
       installationId: setup.targetInstallation.installationId,
-      installationPublicKey: Buffer.from(setup.targetInstallation.publicKey, 'base64url') },
+      installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(setup.targetInstallation), 'base64url') },
     dispatch: async (packet, { signal }) => {
       const receive = machineReceivers.get(packet.method);
       if (receive) return receive({ ...packet, signal });
@@ -329,7 +331,7 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
   // Original issuance, signed control RPCs and carrier grants use real Home
   // HTTP/socket admission. Finite seed transfer keeps its canonical listener boundary.
   const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } },
-    capabilities: { serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
+    capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
   const fixtureFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;

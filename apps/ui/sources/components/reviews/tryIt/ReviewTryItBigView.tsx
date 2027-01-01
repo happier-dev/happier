@@ -41,6 +41,8 @@ export function useTryItBigView(input: Readonly<{ title: string; playback: TryIt
   underPictureHeight?: number }>) {
   const { playback, title, underPictureHeight = UNDER_PICTURE_HEIGHT } = input;
   const [slot] = React.useState(createElementSlot);
+  /** What stands at the end of its head. */
+  const [actions] = React.useState(createElementSlot);
   /** `leaving`: the picture is on its way back, and the page's own player has it again. */
   const [state, setState] = React.useState<'closed' | 'open' | 'leaving'>('closed');
   const from = React.useRef<View>(null);
@@ -61,18 +63,19 @@ export function useTryItBigView(input: Readonly<{ title: string; playback: TryIt
     closeView.current = null;
     setState('closed');
   });
-  const open = useEventCallback(async () => {
+  /** `flies`: the recording grows into its place; a card without one just appears. */
+  const open = useEventCallback(async (options?: Readonly<{ flies?: boolean }>) => {
     if (opening.current || shown.current) return;
     opening.current = true;
     playback.pause();
-    const picture = reducedMotion ? null : await playback.readFrame();
+    const picture = reducedMotion || options?.flies === false ? null : await playback.readFrame();
     // The page may have gone while its picture was read.
     if (!opening.current) return;
     opening.current = false;
     setState('open');
     shown.current = Modal.show({
       component: TryItBigView,
-      props: { slot, title, picture, seats: { from, to }, playback, keyboard, registerClose: (next: () => void) => { closeView.current = next; },
+      props: { slot, actions, title, picture, seats: { from, to }, playback, keyboard, registerClose: (next: () => void) => { closeView.current = next; },
         onLeaving: () => setState('leaving'), onLeft: leave },
       ...(webPortalTarget ? { webPortalTarget } : {}),
       chrome: { kind: 'stage', title, testID: 'review-try-it:big' },
@@ -81,7 +84,7 @@ export function useTryItBigView(input: Readonly<{ title: string; playback: TryIt
     });
   });
   React.useEffect(() => () => { opening.current = false; if (shown.current) Modal.hide(shown.current); }, []);
-  return { open, close, leave, state, slot, from, to,
+  return { open, close, leave, state, slot, actions, from, to,
     maxStageHeight: Math.max(MIN_STAGE_HEIGHT, window.height - HEAD_HEIGHT - theme.space.s24 - underPictureHeight) };
 }
 
@@ -92,13 +95,14 @@ export function FillTryItBigView(props: Readonly<{ slot: ElementSlot; children: 
 }
 
 type TryItBigViewProps = CustomModalInjectedProps & Readonly<{
-  slot: ElementSlot; title: string; picture: Picture | null; seats: Seats; playback: TryItPlayback; keyboard: KeyboardShortcutContextSnapshot;
+  slot: ElementSlot; actions: ElementSlot; title: string; picture: Picture | null; seats: Seats; playback: TryItPlayback; keyboard: KeyboardShortcutContextSnapshot;
   registerClose: (close: () => void) => void; onLeaving: () => void; onLeft: () => void;
 }>;
 
 function TryItBigView(props: TryItBigViewProps) {
   const { onLeaving, onLeft, playback, registerClose, seats } = props;
   const card = useElementSlot(props.slot);
+  const actions = useElementSlot(props.actions);
   const insets = useChromeSafeAreaInsets();
   const phone = useDeviceType() === 'phone';
   const flip = useRectFlip({ initialProgress: 0, travelMs: GROW_MS });
@@ -111,7 +115,7 @@ function TryItBigView(props: TryItBigViewProps) {
   const cover = () => { uncover(); showPictures.current = [seats.from.current, seats.to.current].flatMap(node => node ? [hideStageOrigin(node)] : []); };
 
   const arrive = useEventCallback(async () => {
-    if (phase.current !== 'waiting' || !seats.to.current) return;
+    if (phase.current !== 'waiting' || props.picture && !seats.to.current) return;
     phase.current = 'open';
     const [from, to] = await Promise.all([measureInWindow(seats.from.current), measureInWindow(seats.to.current)]);
     if (phase.current !== 'open') return;
@@ -146,6 +150,7 @@ function TryItBigView(props: TryItBigViewProps) {
         <IconButton variant="plain" iconName="x" testID="review-try-it:big:close" accessibilityLabel={t('common.close')} onPress={() => { void close(); }} />
         <Text variant="label" emphasis="semiBold" numberOfLines={1} accessibilityRole="header" style={styles.title}>{props.title}</Text>
         <ReviewTryItShortcuts testID="review-try-it:big:shortcuts" />
+        {actions}
       </View>
       <ScrollView style={styles.scroll} contentContainerStyle={styles.body} onLayout={() => { void arrive(); }}>
         <View onLayout={() => { void arrive(); }}>{card}</View>

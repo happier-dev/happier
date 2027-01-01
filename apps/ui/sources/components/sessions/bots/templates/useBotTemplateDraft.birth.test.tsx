@@ -15,7 +15,6 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import type { ConnectSheetContentProps } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import tweetnacl from 'tweetnacl';
 import { act, renderHook } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -38,7 +37,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { machineRowKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { useBotTemplateDraft } from './useBotTemplateDraft';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -69,11 +68,13 @@ function createCopyPetFixture() {
 
 
 describe('Bot draft birth', () => {
-    it.each(['sync on', 'sync off', 'declined', 'typed needs', 'deferred channel', 'optional MCP', 'draft edit', 'edited instructions'] as const)('aaw-ao-starts with %s and keeps one setup for the Action', async petChoice => {
-        const typedNeeds = petChoice === 'typed needs';
+    it.each(['sync on', 'sync off', 'declined', 'typed needs', 'missing recipe send anyway', 'deferred channel', 'optional MCP', 'draft edit', 'edited instructions'] as const)('aaw-ao-starts with %s and keeps one setup for the Action', async petChoice => {
+        const skipMissingRecipe = petChoice === 'missing recipe send anyway';
+        const typedNeeds = petChoice === 'typed needs' || skipMissingRecipe;
         const draftSetupEdit = petChoice === 'draft edit';
         const ref = { pluginId: 'com.example.tools', recipeId: 'git', revision: '1' };
         const network = typedNeeds ? await installSessionOpsNetworkBoundary() : undefined;
+        let pluginInstalled = false;
         let releaseCatalog: (() => void) | undefined;
         if (network) {
             const catalogReply = new Promise<void>(resolve => { releaseCatalog = resolve; });
@@ -90,11 +91,12 @@ describe('Bot draft birth', () => {
             network.setRpcAckResponder(async ({ method }) => {
                 if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { ok: false, error: 'unavailable' };
                 await catalogReply;
-                return { ok: true, result: catalog };
+                return { ok: true, result: pluginInstalled ? catalog : { ...catalog, projection: { ...catalog.projection,
+                    generation: 0, familiesById: { machineRecipes: { family: 'machineRecipes', entriesById: {} } } } } };
             });
         }
         const { pkg, heldPet } = createCopyPetFixture();
-        const suffix = petChoice.replace(' ', '-');
+        const suffix = petChoice.replaceAll(' ', '-');
         const serverUrl = `https://template-setup-draft-${suffix}.test`;
         const serverIdentityId = `srv_template_setup_${suffix}`;
         let sessionStartRequests = 0;
@@ -102,8 +104,8 @@ describe('Bot draft birth', () => {
         const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
         await adoptHomeProfile({ descriptor: { serverUrl,
             homeServerIdentityId: serverIdentityId, displayName: 'Setup' }, source: 'manual', suggestedName: 'Setup' });
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-        const observation = typedNeeds ? { setup: MachineSetupObservationV1Schema.parse({ version: 1, desiredRevision: 0, status: 'satisfied',
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
+        const observation = typedNeeds ? { contributionRegistryProjectionRevision: 0, setup: MachineSetupObservationV1Schema.parse({ version: 1, desiredRevision: 0, status: 'satisfied',
             recipes: [{ ref, status: 'satisfied', steps: [{ stepId: 'git', status: 'satisfied',
                 packages: [{ manager: 'apt', name: 'git', present: true, version: '2.47.1' }] }] }],
         }) } : undefined;
@@ -174,7 +176,7 @@ describe('Bot draft birth', () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'pets.companion': true, 'pets.sync': true } });
         const scope = { serverId: home.home.id, accountId: 'artifact-account' };
         const selectedMachine = { ...selected, access: machine.access, accessClass: 'full' as const,
-            installationId: machine.installationId, installationPublicKey: machine.installationPublicKey };
+            installationId: machine.installationId, installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey };
         const publishMachine = (record: typeof selectedMachine) => storage.getState().applyMachines([record], false,
             { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
         publishMachine(selectedMachine);
@@ -248,8 +250,8 @@ describe('Bot draft birth', () => {
             return { ...useBotTemplateDraft({ address, draftId: 'setup-copy', scope, serverId: scope.serverId,
                 machineId: machine.id, computer: { state: 'ready' } }), selectedHomePetSync };
         });
-        const create = async (requestId: string) => {
-            const execute = hook.getCurrent().execute?.(undefined, petChoice === 'edited instructions' ? undefined : true);
+        const create = async (requestId: string, leaveRequiredNeedsOpen?: true) => {
+            const execute = hook.getCurrent().execute?.(leaveRequiredNeedsOpen, petChoice === 'edited instructions' ? undefined : true);
             if (!execute) throw new Error('Expected addressed draft to use template.instantiate');
             return execute({ creationKey: SessionCreationKeyV1Schema.parse(requestId), directory: { kind: 'managed' },
                 executionTarget: { serverId: scope.serverId, machineId: machine.id },
@@ -311,14 +313,42 @@ describe('Bot draft birth', () => {
                 expect(readMachineField(storage.getState(), machine.id, 'daemonState', 'setup', scope.serverId)).toEqual(observation?.setup);
                 expect(hook.getCurrent().model?.needs[0]?.state).toBe('checking');
                 let pending!: Promise<void>;
-                const send = async () => { await create('typed-setup'); };
+                const send = vi.fn(async (leaveRequiredNeedsOpen?: true) => {
+                    await create('typed-setup', leaveRequiredNeedsOpen);
+                });
                 await act(async () => { pending = hook.getCurrent().requestSend(send, vi.fn()); });
                 expect(hook.getCurrent().model?.askedAtSend).toBeNull();
                 expect(submitted).toHaveLength(0);
                 await act(async () => releaseCatalog?.());
+                await vi.waitFor(() => expect(hook.getCurrent().model?.needs[0]).toMatchObject({
+                    name: 'Git', state: 'missing', missingRecipe: ref, canRepair: false,
+                }));
+                expect(hook.getCurrent().model?.askedAtSend).toBe('software:git');
+                expect(submitted).toHaveLength(0);
+                expect(sessionStartRequests).toBe(0);
+                if (skipMissingRecipe) {
+                    await act(async () => {
+                        hook.getCurrent().model?.sendAnyway();
+                        hook.getCurrent().model?.sendAnyway();
+                    });
+                    await pending;
+                    expect(send).toHaveBeenCalledExactlyOnceWith(true);
+                    expect(submitted).toHaveLength(1);
+                    expect(submitted[0]).toMatchObject({ leaveRequiredNeedsOpen: true, personWillSendFirstInput: true });
+                    expect(hook.getCurrent().model?.askedAtSend).toBeNull();
+                    return;
+                }
+                const installed = { ...observed, daemonStateVersion: observed.daemonStateVersion + 1,
+                    daemonState: { ...observation, contributionRegistryProjectionRevision: 1 } };
+                await act(async () => {
+                    pluginInstalled = true;
+                    publishMachine(installed);
+                });
                 await vi.waitFor(() => expect(hook.getCurrent().model?.needs[0]).toMatchObject({ state: 'needsInput', canRepair: true, inputs: { value: {} } }));
+                expect(hook.getCurrent().model?.needs[0]?.missingRecipe).toBeUndefined();
+                expect(send).not.toHaveBeenCalled();
                 expect(hook.getCurrent().model?.upkeep).toBe('followsSetting');
-                await act(async () => publishMachine({ ...observed, access: { ...machine.access, sessionStart: 'scoped' } }));
+                await act(async () => publishMachine({ ...installed, access: { ...machine.access, sessionStart: 'scoped' } }));
                 expect(hook.getCurrent().model?.upkeep).toBe('startsOff');
 
                 const connection = hook.getCurrent().model?.needs[1];
@@ -349,6 +379,7 @@ describe('Bot draft birth', () => {
                 await act(async () => hook.getCurrent().model?.repairAndSend(search));
                 await act(async () => reply?.({ kind: 'selected', secretRef: 'search-credential' }));
                 await pending;
+                expect(send).toHaveBeenCalledExactlyOnceWith(undefined);
                 expect(submitted).toHaveLength(1);
                 expect(submitted[0]?.personWillSendFirstInput).toBe(true);
                 expect(submitted[0]?.setup).toMatchObject({

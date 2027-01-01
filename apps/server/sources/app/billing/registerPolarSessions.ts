@@ -183,7 +183,7 @@ export function registerPolarSessions(
     app: Fastify,
     env: NodeJS.ProcessEnv | undefined,
     polar: ReturnType<typeof createPolarClient> | null,
-    reconcilePlanChange: (accountId: string, request: object) => Promise<void>,
+    reconcilePlanChange: (accountId: string, request: object, markUnverifiedOnProviderError?: boolean) => Promise<void>,
 ): void {
     app.post("/v1/billing/portal", {
         preHandler: [app.authenticate, refuseOtherComputerSignIn],
@@ -306,33 +306,41 @@ export function registerPolarSessions(
         };
         // Polar holds the change; a failed re-read is logged there, settled by the next one, and never reported as a failed change.
         const settled = async (status: "changed" | "unchanged", vaultChange?: "resumed" | "scheduled") => {
-            await reconcilePlanChange(request.userId, request);
+            await reconcilePlanChange(request.userId, request, status === "changed");
             return reply.send({ status, ...(vaultChange && { vaultChange }) });
         };
         if (!isServerFeatureEnabledForRequest("plans", requestEnv)) return unavailable();
         try {
             if (offerId.startsWith("backup_vault:")) {
-                if (interval !== "month" || intervalChange) return unavailable();
+                if (interval !== "month" || intervalChange === "reviewed") return unavailable();
+                const keeps = intervalChange === "keep";
                 const vault = readVaultOffer(requestEnv, offerId);
                 if (vault.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
                 if (vault.status === "none") return unavailable();
                 const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
                 if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
-                if (vaultSubscriptionId !== undefined && (existing.status === "none" || existing.subscription.id !== vaultSubscriptionId)) {
+                if (existing.status === "none") {
+                    return keeps || vaultSubscriptionId !== undefined ? await changedPlan("plan_changed") : unavailable();
+                }
+                if (vaultSubscriptionId !== undefined && existing.subscription.id !== vaultSubscriptionId) {
                     return await changedPlan("plan_changed");
                 }
-                if (existing.status === "none") return unavailable();
                 const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
-                if (smaller && existing.pendingTier?.id === vault.tier.id) return await settled("unchanged");
-                if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await changedPlan("plan_ending");
-                if (existing.tier.id === vault.tier.id && existing.pendingTier) {
-                    await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
-                    return await settled("changed");
-                }
-                if (existing.tier.id === vault.tier.id) {
-                    if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
-                    await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
-                    return await settled("changed", "resumed");
+                const ending = existing.subscription.cancel_at_period_end === true;
+                if (ending && (keeps || renewalShown !== true)) return await changedPlan("plan_ending");
+                const holdsSize = existing.tier.id === vault.tier.id;
+                if (keeps && !holdsSize) return await changedPlan("plan_changed");
+                const keepsScheduledSize = !keeps && smaller && existing.pendingTier?.id === vault.tier.id;
+                if (holdsSize || keepsScheduledSize) {
+                    const clearsPending = holdsSize && Boolean(existing.pendingTier);
+                    if (clearsPending) {
+                        await writePolarSubscriptionChange(() => polar.clearPendingSubscriptionUpdate(existing.subscription.id));
+                    }
+                    if (ending) {
+                        await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
+                        return await settled("changed", "resumed");
+                    }
+                    return await settled(clearsPending ? "changed" : "unchanged");
                 }
                 await switchPolarSubscriptionProduct(polar, request.userId, existing.subscription, vault.tier.polarProductId,
                     smaller ? "next_period" : "invoice");
@@ -366,7 +374,7 @@ export function registerPolarSessions(
             if (error.status === 402) return reply.code(402).send({ error: "payment_failed" });
             log({ module: "billing", level: "warn" }, "Polar plan change failed");
             if (error instanceof PolarChangeUnconfirmedError) {
-                await reconcilePlanChange(request.userId, request);
+                await reconcilePlanChange(request.userId, request, true);
                 return reply.code(503).send({ error: "plan_change_unconfirmed" });
             }
             return reply.code(503).send({ error: "provider_unavailable" });
@@ -406,13 +414,13 @@ export function registerPolarSessions(
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "revoked":
                 case "scheduled":
-                    // Polar holds the cancellation; a failed re-read is logged there and never undoes it.
-                    await reconcilePlanChange(request.userId, request);
+                    // Keep the paid floor and withhold verification if the provider read fails.
+                    await reconcilePlanChange(request.userId, request, true);
                     return reply.send({ status: "scheduled" });
             }
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
-            if (error instanceof PolarChangeUnconfirmedError) await reconcilePlanChange(request.userId, request);
+            if (error instanceof PolarChangeUnconfirmedError) await reconcilePlanChange(request.userId, request, true);
             log({ module: "billing", level: "warn" }, "Polar plan cancellation failed");
             return reply.code(503).send({ error: "provider_unavailable" });
         }

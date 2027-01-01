@@ -87,7 +87,7 @@ import { RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/sess
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { dispatchPluginHookEvent } from '@/plugins/runtime/hooks/execution/dispatchPluginHookEvent';
@@ -134,7 +134,7 @@ type AdmittedSessionRunOptions = Readonly<{
   tools?: Readonly<{
     /** An Account Action a Run's Agent hands to the daemon, after the daemon matched it to that Run. */
     executeAccountAction(operation: Extract<import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol')
-      .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
+      .AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'action.execute' }>, signal?: AbortSignal, sessionReplyStopSignal?: AbortSignal): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
   }>;
   fork?: boolean;
   readAppliedChildSelection?: NonNullable<import('../runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
@@ -147,6 +147,9 @@ type AdmittedSessionRunOptions = Readonly<{
   machineId?: string;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  nativeTurnCancellation?: boolean;
+  onWorkflowReturnAccepted?: (work: { workflowRunId: string }) => void;
+  onSessionPending?: (request: Extract<import('@happier-dev/protocol').SessionPendingEnqueueByMachineRequestV1, { v: 1 }>) => void;
   sharedWorktreeFilesystemEffect?: import('@/rpc/handlers/fileSystem/sessionDirectoryEffect').OpenSessionDirectoryEffect;
   sharedWorktreeAgentIsolation?: NonNullable<AdmittedSessionRunOptions['machineRunAgentIsolation']>;
   /** The daemon's answer to a `directOwner` Run that names a Provider connection. */
@@ -163,6 +166,7 @@ type AdmittedSessionRunOptions = Readonly<{
   machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
     import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
   acceptsHomeRequest?: (request: import('fastify').FastifyRequest) => boolean;
+  admitRunInput?: (runId: string, localId: string) => boolean | Promise<boolean>;
   registerHomeRoutes?: (home: FastifyInstance, owner: Readonly<{ token: string }>) => void;
   /** Account settings returned by the real Home settings boundary. */
   accountSettings?: Readonly<Record<string, unknown>>;
@@ -176,13 +180,16 @@ type AdmittedSessionRunOptions = Readonly<{
   runReportPolicy?: import('@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1').FollowPolicyV1;
   runReportPreferencesUnavailable?: boolean | 'present_user_required';
   beforeRunReportPreferencesRead?: () => Promise<void>;
+  beforeTranscriptSave?: (observation: ReturnType<typeof SessionTranscriptObservationInputSchema.parse>) => Promise<void> | undefined;
   beforeTranscriptAck?: () => Promise<void>;
   beforeRunPendingClaimAck?: () => Promise<void>;
+  beforeRunPendingList?: (localIds: readonly string[]) => Promise<void>;
   runInputLookupUnavailable?: (localId: string) => Promise<boolean>;
   observeTranscriptObservation?: (payload: unknown) => void;
   transcriptSaveFault?: (rows: readonly ReturnType<typeof SessionTranscriptObservationInputSchema.parse>[]) => 'reject' | 'lose_before_save' | 'lose_ack' | undefined;
   observePublicRunState?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'];
   observeLiveTranscript?: (body: unknown) => void;
+  observeLeadTurnMutation?: (mutation: ReturnType<typeof SessionTurnMutationV1Schema.parse>) => void;
   busyParentTurn?: Readonly<{ id: string; observeMutation(mutation: unknown): void }>;
   replayTranscript?: Readonly<{
     guestToken: string;
@@ -196,6 +203,7 @@ type AdmittedSessionRunOptions = Readonly<{
   observeUsagePost?: (authorization: string | undefined, body: unknown) => void;
   observeSessionUsageEmit?: (body: unknown) => void;
   runtimePluginIds?: readonly string[];
+  runtimeConnectedAccounts?: import('@/plugins/runtime/invocation/services/connectedAccounts').StablePluginConnectedAccountsOwner;
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
   parentProject?: Readonly<{
@@ -203,14 +211,19 @@ type AdmittedSessionRunOptions = Readonly<{
     defaults: import('@happier-dev/protocol/projects/projectSessionDefaultsV1').ProjectSessionDefaultsV1;
     unreadable?: boolean;
     /** What the lead Session itself reads for its shared Project, Team and Home. */
-    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
+    readByLead?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext | Error;
   }>;
   parentAgentState?: import('@/api/types').AgentState;
   /** The Session's own permission mode, which its Runs never go beyond. */
   parentPermissionMode?: import('@/api/types').PermissionMode;
+  /** The Session host refused a waiting message when it settled its permission. */
+  onPendingRejected?(code: string): void;
   /** The Account's checkouts and their Projects, read from the Home on each request. */
   projectWorkspaces?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
     readonly import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1[];
+  /** Additional Account Project rows served using the same Home and checkout binding. */
+  projectRows?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
+    readonly ProjectAccountRowV1[];
   /** Stored rules for the fixture's `skill-parent` and `skill-child` items. */
   skillRules?: readonly import('@happier-dev/protocol/reach/reachRuleV1').SkillRuleV1[];
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
@@ -225,7 +238,7 @@ type AdmittedSessionRunOptions = Readonly<{
   parentActive?: boolean;
   verifiedRunPendingSender?: 'authenticatedAccount' | 'authenticatedMachine';
   /** Home's admitted receipt and author for a different sender in the same Run. */
-  runPendingSender?: 'shared editor' | 'unverified owner' | 'plugin caller';
+  runPendingSender?: 'shared editor' | 'unverified owner' | 'plugin caller' | 'embed visitor';
   /** The limits Home keeps in the receipt: an API token's, or what sharing allows a collaborator. */
   runPendingLimits?: import('@happier-dev/protocol/auth/apiTokenGrant').CallerInputConstraintsV1;
   /** External executable lookup/process environment; native host composition stays real. */
@@ -278,13 +291,16 @@ export type AdmittedSessionRunFixture = Readonly<{
   activationDisposals: readonly string[];
   admittedRuntime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
   restartDaemon(): Promise<void>;
-  replaceSessionHost(): Promise<void>;
-  restartRunHost(): Promise<ExecutionRunHostBridge>;
+  /** `whileStopped` runs after the old host has gone and before the next one reads what it kept. */
+  replaceSessionHost(whileStopped?: () => Promise<void>): Promise<void>;
+  restartRunHost(whileStopped?: () => Promise<void>): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   submitLeadPrompt(text: string): Promise<void>;
+  startMergedLeadTurn(localId: string): Promise<void>;
+  steerLeadTurn(text: string): Promise<void>;
   completeLeadTurn(): void;
   readLeadInputs(): ReturnType<Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>['readProviderInputs']>;
-  startAttachedFromLead(): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
+  startAttachedFromLead(permissionMode?: 'read_only' | 'default', ioMode?: 'request_response' | 'streaming'): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
 
@@ -318,7 +334,7 @@ const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRu
   agents: {
     agent: {
       declaration: { title: 'Attribution test Agent', runtime: { kind: 'custom' }, primary: 'sessions',
-        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn', ...(options?.steer ? ['steer' as const] : [])], cancel: true,
+        capabilities: { sessions: { open: ['create', ...(options?.resume ? ['resume' as const] : []), ...(options?.fork ? ['fork' as const] : [])], delivery: ['newTurn', ...(options?.steer ? ['steer' as const] : [])], cancel: options?.nativeTurnCancellation !== false,
           // This external SDK leaf emits observations only; it has no workspace effects.
           workspaceWrites: 'deny',
           executionRunContext: { versions: [1] } },
@@ -486,13 +502,17 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   });
   const activityHome = createSessionRuntimeActivityHomeStub({ machineId: attribution.machineId });
   const transcriptHome = createSessionTranscriptHomeStub();
-  const savedTranscript = new Map<string, ReturnType<typeof SessionTranscriptObservationInputSchema.parse>>();
+  // One transcript, as Home keeps it: messages and what the host saved share one order.
+  let transcriptSeq = 0;
+  const savedTranscript = new Map<string, ReturnType<typeof SessionTranscriptObservationInputSchema.parse> & { id: string; seq: number }>();
   const committedPendingInputs: Array<{ id: string; seq: number; localId: string; content: SessionMessageContent;
-    sidechainId: string; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number }> = [];
+    sidechainId: string; messageRole: 'user'; deliveryResolution?: SessionMessageDeliveryResolutionV1; createdAt: number; updatedAt: number;
+    inputAdmissionReceipt?: Parameters<Parameters<typeof createRetainedPendingHome>[0]['commit']>[0]['inputAdmissionReceipt'] }> = [];
   const runPendingSender = options?.runPendingSender;
   const pendingAuthor = runPendingSender === 'shared editor' ? randomUUID() : accountId;
   // Home always answers a Run's queue; a finishing one-shot Run asks it for waiting messages.
   const pendingHome = createRetainedPendingHome({
+    onRejected: code => options?.onPendingRejected?.(code),
     sessionId: 'admitted-session', authorAccountId: pendingAuthor,
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
       v: 1, issuer: runPendingSender === 'plugin caller' ? 'authenticatedMachine'
@@ -500,6 +520,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ...(options?.verifiedRunPendingSender || runPendingSender === 'shared editor' || runPendingSender === 'plugin caller'
         ? { verifiedPresentUser: true } : {}),
       actorAccountId: pendingAuthor, sessionRelationship: runPendingSender === 'shared editor' ? 'sharedEditor' : 'owner',
+      ...(runPendingSender === 'embed visitor' ? { sentByEmbedVisitor: true as const } : {}),
       ...(options?.runPendingLimits ? { callerInputConstraints: options.runPendingLimits } : {}), admittedTarget: {
         homeId: 'srv_admitted_home', accountId, sessionId: 'admitted-session',
         machineId: attribution.machineId, installationId: attribution.installationId } }),
@@ -513,8 +534,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     commit: input => {
       const message = { localId: input.localId, content: input.content,
         ...(input.deliveryResolution ? { deliveryResolution: input.deliveryResolution } : {}),
-        id: randomUUID(), seq: committedPendingInputs.length + 1, createdAt: 1, updatedAt: 1 };
-      committedPendingInputs.push({ ...message, sidechainId: input.sidechainId });
+        id: randomUUID(), seq: ++transcriptSeq, createdAt: 1, updatedAt: 1 };
+      committedPendingInputs.push({ ...message, sidechainId: input.sidechainId, messageRole: 'user',
+        ...(input.inputAdmissionReceipt ? { inputAdmissionReceipt: input.inputAdmissionReceipt } : {}) });
       return message;
     },
   });
@@ -584,7 +606,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         callback({ ok: false, error: 'RPC method not available' });
         return;
       }
-      if (event === 'session-turn-mutation') options?.busyParentTurn?.observeMutation(args[0]);
+      if (event === 'session-turn-mutation') {
+        options?.busyParentTurn?.observeMutation(args[0]);
+        options?.observeLeadTurnMutation?.(SessionTurnMutationV1Schema.parse(args[0]));
+      }
       const observations = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1
         ? SessionTranscriptObservationBatchInputV1Schema.parse(args[0]).observations
         : event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 ? [SessionTranscriptObservationInputSchema.parse(args[0])] : [];
@@ -601,7 +626,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         ? createSessionTurnMutationAppliedSocketAck(SessionTurnMutationV1Schema.parse(args[0]))
         : pendingHome.answer(event, args[0]) ?? activityHome.answer(event, args[0]) ?? transcriptHome.answer(event, args[0]);
       for (const observation of observations) {
-        if (options?.transcriptSaveFault) savedTranscript.set(observation.localId, observation);
+        await options?.beforeTranscriptSave?.(observation);
+        const saved = savedTranscript.get(observation.localId);
+        savedTranscript.set(observation.localId, { ...observation, id: saved?.id ?? randomUUID(), seq: saved?.seq ?? ++transcriptSeq });
         options?.observeTranscriptObservation?.(observation);
         await options?.beforeTranscriptAck?.();
       }
@@ -686,10 +713,14 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       pendingHome.enqueue(request.params.runId, request.body));
     home.patch<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/action', async (request, reply) =>
       pendingHome.updateAction(request.params.runId, request.params.localId, request.body) ?? reply.code(404).send({ error: 'not-found' }));
+    home.post<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/withdraw', async request =>
+      ({ ok: true, outcome: pendingHome.withdraw(request.params.runId, request.params.localId) }));
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
       const runId = request.params.runId;
       // Materialization moves the row to delivery custody before native acceptance.
-      return { recipient: { kind: 'execution_run', runId }, pending: pendingHome.readRows(runId) };
+      const pending = pendingHome.readRows(runId);
+      await options.beforeRunPendingList?.(pending.map(row => row.localId));
+      return { recipient: { kind: 'execution_run', runId }, pending };
     });
   }
   if (options?.parentRuntime) {
@@ -721,8 +752,13 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
   }
+  if (options?.parentRuntime || options?.directOwner && !options.replayTranscript) {
+    home.get<{ Querystring: { sidechainId?: string } }>('/v1/sessions/admitted-session/messages', async request => ({
+      messages: [...committedPendingInputs, ...savedTranscript.values()]
+        .filter(row => !request.query.sidechainId || row.sidechainId === request.query.sidechainId)
+        .sort((left, right) => right.seq - left.seq), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+  }
   if (options?.parentRuntime) {
-    home.get('/v1/sessions/admitted-session/messages', async () => ({ messages: [...committedPendingInputs, ...savedTranscript.values()] }));
     home.patch('/v2/sessions/admitted-session', async (request, reply) => {
       if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
       const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
@@ -806,8 +842,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // Without checkouts this Account has no Project association. Skills must observe that
   // actual Home response rather than treating an unsupported Project route as empty.
   for (const route of ['list', 'read']) home.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${route}`, async request => {
-    const rows: unknown[] = (options?.projectWorkspaces?.({ serverId: attribution.serverId,
-      machineId: attribution.machineId, directory }) ?? []).map(ref => createPlainProjectAccountRefRow(ref));
+    const binding = { serverId: attribution.serverId, machineId: attribution.machineId, directory };
+    const rows: unknown[] = (options?.projectWorkspaces?.(binding) ?? []).map(ref => createPlainProjectAccountRefRow(ref));
+    if (request.headers.authorization === `Bearer ${token}`) rows.push(...(options?.projectRows?.(binding) ?? []));
     if (options?.parentProject && request.headers.authorization === `Bearer ${token}`) {
       const key = { kind: 'project-session-defaults', serverId: attribution.serverId, projectKey: options.parentProject.projectKey };
       const content = options.parentProject.unreadable
@@ -923,7 +960,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     ...(options?.nativeParentTurn ? { recordAgentRuntimeDaemonServiceAdmission: async child => tracked.includes(child) } : {}),
     agentRuntimeDaemonServices: { ...(options?.tools ? { authorizeExecutionRunAction: async () => true } : {}), dispatch: async (request, context) => {
       if (request.operation.kind === 'action.execute' && options?.tools) return { ok: true as const, result: { kind: 'action.execution' as const,
-        requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation) } };
+        requestId: request.operation.requestId, outcome: await options.tools.executeAccountAction(request.operation, context.signal, context.sessionReplyStopSignal) } };
       if (options?.nativeParentTurn && request.operation.kind === 'turn.admission.authorize') {
         const { authorizeRunnerAgentTurnAdmission } = await import('@/daemon/agentRuntime/runnerAgentTurnAdmission');
         return await authorizeRunnerAgentTurnAdmission({ retainedAgent: context.retainedAgent, witness: request.operation.witness });
@@ -1157,6 +1194,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     controller: pluginReloadController,
     runtimeOptions: {
       ...(options?.runtimePluginIds ? { pluginIds: [plugin.manifest.id, ...options.runtimePluginIds] } : {}),
+      ...(options?.runtimeConnectedAccounts ? { connectedAccounts: options.runtimeConnectedAccounts } : {}),
       ...(options?.machineRunAgentIsolation ? { agentIsolation: options.machineRunAgentIsolation(attribution) } : {}),
     },
     plugins: [{
@@ -1301,13 +1339,30 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     agentState: parentTuple.agentState, agentStateVersion: initialParentSession.agentStateVersion,
     encryptionMode: 'plain', share: null, ...(options?.parentActive ? { active: true } : {}),
     ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn });
+  const acceptedWorkflowReturns = new Map<string, import('@happier-dev/protocol/sessions/messages/sessionInputAdmission').SessionInputWorkflowRunReturnV1>();
   const createParentSessionClient = () => createTestApiSessionClient(ApiSessionClient, token,
     parentTuple ? { ...initialParentSession, metadataLayoutVersion: 1,
       ownerMetadata: parentTuple.ownerMetadataValue, ownerMetadataEnvelope: parentTuple.ownerMetadata } : initialParentSession,
-    { readManagedDefaults: async () => options?.parentProject?.readByLead, localMachineId: attribution.machineId,
+    { readManagedDefaults: async () => {
+      const read = options?.parentProject?.readByLead;
+      if (read instanceof Error) throw read;
+      return read;
+    }, localMachineId: attribution.machineId,
     // A Run's own first message goes through this computer's daemon, which hands it to the same Home queue.
     machineAdmissionTransport: async request => {
-      if (request.v !== 2) return { status: 'rejected', code: 'session_input_target_unavailable' };
+      if ('operation' in request) {
+        return isDeepStrictEqual(acceptedWorkflowReturns.get(request.localId), request.startedWorkReturn)
+          ? { status: 'alreadyAccepted', localId: request.localId }
+          : { status: 'rejected', code: 'session_input_workflow_return_not_accepted' };
+      }
+      if (request.v !== 2) {
+        if (!options?.onSessionPending) return { status: 'rejected', code: 'session_input_target_unavailable' };
+        options.onSessionPending(request);
+        return { status: 'accepted', localId: request.localId };
+      }
+      if (options?.admitRunInput && !await options.admitRunInput(request.recipient.runId, request.localId)) {
+        return { status: 'rejected', code: 'session_input_target_unavailable' };
+      }
       const startedWork = request.startedWorkReturn;
       const receipt = SessionInputAdmissionReceiptV1Schema.parse({
         v: 1, issuer: 'authenticatedMachine',
@@ -1315,6 +1370,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         ...(startedWork ? { startedWorkReturn: startedWork } : {}),
       });
       pendingHome.admit(request.recipient.runId, request, receipt);
+      if (startedWork?.kind === 'workflow_run') {
+        acceptedWorkflowReturns.set(request.localId, startedWork);
+        options?.onWorkflowReturnAccepted?.(startedWork);
+      }
       return { status: 'accepted', localId: request.localId };
     },
     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({
@@ -1460,6 +1519,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       snapshot: accountSettings, pluginRuntimeRegistryLease: admittedFixture.lease,
       ...(options.nativeParentTurn ? {
         nativeParentSelection: true,
+        nativeParentSteer: options.steer,
         async authorizeNativeParentTurn(witness, { signal }) {
           const [{ dispatchCurrentAgentRuntimeDaemonServiceRequest }, { projectAgentRuntimeDaemonServiceTurnWitnessV1 }] = await Promise.all([
             import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'),
@@ -1556,7 +1616,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             sessionId: session.sessionId, runner, retainedAgent: binding, httpPort });
           tracked[0]!.agentRuntimeDaemonServiceCapabilityHash = replacement.capabilityDigest;
         },
-        async replaceSessionHost() {
+        async replaceSessionHost(whileStopped) {
           if (!stopParentRuntime) throw new Error('Missing fixture parent runtime');
           session.retireUndispatchedProviderInput();
           await session.disposeExecutionRuns('host_shutdown');
@@ -1564,13 +1624,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           stopParentRuntime = undefined;
           try { await stop(); }
           finally { await session.close(); }
+          await whileStopped?.();
           delete tracked[0]!.plannedRestartAdmission;
           session = createParentSessionClient();
           rpc = session.rpcHandlerManager;
           await startParentRuntime();
         },
-        async restartRunHost() {
+        async restartRunHost(whileStopped) {
           await bridge?.dispose();
+          await whileStopped?.();
           bridge = createDirectBridge();
           if (!bridge) throw new Error('Missing replacement Run host');
           return bridge;
@@ -1585,17 +1647,31 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           runningParent.completeCurrentTurn();
         },
         readLeadInputs: () => runningParent?.readProviderInputs() ?? [],
+        async startMergedLeadTurn(localId) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          await runningParent.submitNativePrompt('Two inputs in one turn.', localId, [101, 102]);
+          await vi.waitFor(() => {
+            expect(runningParent?.mcpSession.getActiveTurnAdmissionWitness?.())
+              .toMatchObject({ inputId: localId, userMessageSeqs: [101, 102] });
+          });
+        },
+        async steerLeadTurn(text) {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          await runningParent.steerNativePrompt(text);
+        },
         async submitLeadPrompt(text) {
           if (!runningParent) throw new Error('Missing running lead Session');
+          const previousProviderInputs = runningParent.readProviderInputs().length;
           runningParent.submitUserPrompt(text);
           await vi.waitFor(() => {
             const witness = runningParent?.mcpSession.getActiveTurnAdmissionWitness?.();
+            expect(runningParent?.readProviderInputs().length).toBeGreaterThan(previousProviderInputs);
             expect(witness?.actionRequestAttributionV1?.requester?.accountId,
               JSON.stringify({ home: session.getServerIdentityId(), providerInputs: runningParent?.readProviderInputs().length,
                 witness: witness?.agentStartCaller })).toBe(accountId);
           }, { timeout: 15_000 });
         },
-        async startAttachedFromLead() {
+        async startAttachedFromLead(permissionMode = 'read_only', ioMode = 'request_response') {
           phase = 'lead_tool_start';
           const previousOpens = nativeOpen.mock.calls.length + nativeConversationOpen.mock.calls.length;
           const { EXECUTION_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
@@ -1604,8 +1680,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             args: { actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
               sessionId: session.sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: backendId },
               childSelection: 'agentDefault',
-              instructions: 'Inspect.', permissionMode: 'read_only',
-              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+              instructions: 'Inspect.', permissionMode,
+              retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode,
             } },
           });
           if (!result || typeof result !== 'object' || !('ok' in result) || result.ok !== true) {
@@ -1707,18 +1783,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   } finally {
     stopObservingRun?.();
     try {
-      if (runId) {
-        phase = 'cleanup_run_stop';
-        if (bridge) await bridge.stop(runId);
-        else await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-          { runId }, { verifiedPeerAuthority: 'present_user' });
-        phase = 'cleanup_run_wait';
-        if (bridge) await bridge.waitForTerminal(runId);
-        else await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
-          { runId }, { verifiedPeerAuthority: 'present_user' });
-      }
-    } finally {
+      phase = 'cleanup_run_host';
       await bridge?.dispose();
+    } finally {
       inventory.dispose();
       phase = 'cleanup_session';
       try { await stopParentRuntime?.(); }

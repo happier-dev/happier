@@ -250,14 +250,14 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
   }
 
   let diagnostics: InferenceDiagnostics = createUnavailableInferenceDiagnostics();
-  let stopped = false;
+  let stopPromise: Promise<void> | undefined;
   const warmRuntimeByPackId = new Map<string, WarmRuntimeHandle>();
   // Attempt-local currentness latch for public runtimes. The plugin reload
   // controller remains the event owner; this map only identifies which exact
   // warm resources that event must retire.
   const warmPublicPluginIdByPackId = new Map<string, string>();
   const stopScopedController = new AbortController();
-  const stopScopedPackIds = new Set<string>();
+  const activeInstallPackIds = new Set<string>();
   let publicInvalidationTail = Promise.resolve();
   let unsubscribePublicInvalidations: (() => void) | null = null;
   let publicInvalidationEpoch = 0;
@@ -608,63 +608,81 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       ? AbortSignal.any([stopScopedController.signal, signal])
       : stopScopedController.signal;
     throwIfWarmAborted(warmSignal);
-    await raceWithAbort(recoverPacks(), warmSignal);
     try {
-      const warmRuntime = await warmupCoordinator.warm(packId, async () => {
-        const admittedSource = backgroundWarmup?.source ?? await readRuntimePackSource(packId);
-        const { publicEntry, catalogEntry } = admittedSource;
-        throwIfWarmAborted(warmSignal);
-        claimRuntimePackSource(packId, admittedSource);
-        if (!publicEntry && !isCatalogRuntimeAdmitted(catalogEntry)) {
-          throw createVoiceInferenceError('unsupported_runtime_family');
-        }
-        const runtimeFamily = publicEntry?.runtimeDescriptor?.family ?? catalogEntry?.runtimeFamily;
-        if (!runtimeFamily || runtimeFamily === 'transformers_onnx' || !isDaemonVoiceRuntimeFamilySupported(runtimeFamily)) {
-          throw createVoiceInferenceError('unsupported_runtime_family');
-        }
-        const { packDir, manifest, runtimeDescriptor, supportArtifacts } = await resolvePackManifest(packId, publicEntry);
-        throwIfWarmAborted(warmSignal);
-        diagnostics = { ...diagnostics, runtimeState: 'warming' };
-        runtimeStateByPackId.set(packId, 'warming');
-        const loadedRuntime = await loadRuntime();
-        const handle = { runtime: loadedRuntime, packDir, manifest, runtimeDescriptor, supportArtifacts };
-        // Claim the runtime before native warm can yield to a peer pack's eviction.
-        warmRuntimeByPackId.set(packId, handle);
-        try {
-          throwIfWarmAborted(warmSignal);
-          await loadedRuntime.warmModel?.({ packId, packDir, manifest, runtimeDescriptor, supportArtifacts, signal: warmSignal });
-          // A native call can return a late ordinary success after its cancellation signal. Do not
-          // publish that stale runtime; cancellation owns the terminal fact and cleanup below.
-          throwIfWarmAborted(warmSignal);
-          if (backgroundWarmup) {
-            // Reserve dummy inference for explicit warm-up. Ordinary prime failures
-            // leave the loaded model usable, while cancellation still retires it.
-            try {
-              await loadedRuntime.primeModel?.({ packId, packDir, manifest, runtimeDescriptor, supportArtifacts, signal: warmSignal });
-            } catch (error) {
-              if (warmSignal.aborted || isVoiceInferenceRuntimeInvalidatingError(error)) {
-                throw error;
-              }
-            }
-            throwIfWarmAborted(warmSignal);
-          }
-          if (publicEntry && loadedRuntime.warmModel) {
-            await publicModelPacks!.recordLoaded(packId);
-          }
-        } catch (error) {
-          try {
-            await releaseRuntimeForPack(packId, handle);
-          } catch {
-            // Preserve the originating warm/prime failure; release is best-effort cleanup.
-          }
-          throw error;
-        }
-        loadedArtifactBytesByPackId.set(packId, sumManifestLoadedArtifactBytes(manifest));
-        runtimeStateByPackId.set(packId, 'ready');
-        return handle;
-      });
+      await raceWithAbort(recoverPacks(), warmSignal);
+      const warmRuntime = await warmupCoordinator.warm(packId, (loadSignal) => loadWarmRuntime(
+        packId,
+        loadSignal,
+        backgroundWarmup,
+      ), warmSignal);
       diagnostics = { ...diagnostics, runtimeState: 'ready' };
       return warmRuntime;
+    } catch (error) {
+      if (warmSignal.aborted && !readVoiceInferenceErrorCode(error)) {
+        throwIfWarmAborted(warmSignal);
+      }
+      throw error;
+    }
+  }
+
+  async function loadWarmRuntime(
+    packId: string,
+    warmSignal: AbortSignal,
+    backgroundWarmup: Readonly<{ source: RuntimePackSource | undefined }> | undefined,
+  ): Promise<WarmRuntimeHandle> {
+    try {
+      const admittedSource = backgroundWarmup?.source ?? await readRuntimePackSource(packId);
+      const { publicEntry, catalogEntry } = admittedSource;
+      throwIfWarmAborted(warmSignal);
+      claimRuntimePackSource(packId, admittedSource);
+      if (!publicEntry && !isCatalogRuntimeAdmitted(catalogEntry)) {
+        throw createVoiceInferenceError('unsupported_runtime_family');
+      }
+      const runtimeFamily = publicEntry?.runtimeDescriptor?.family ?? catalogEntry?.runtimeFamily;
+      if (!runtimeFamily || runtimeFamily === 'transformers_onnx' || !isDaemonVoiceRuntimeFamilySupported(runtimeFamily)) {
+        throw createVoiceInferenceError('unsupported_runtime_family');
+      }
+      const { packDir, manifest, runtimeDescriptor, supportArtifacts } = await resolvePackManifest(packId, publicEntry);
+      throwIfWarmAborted(warmSignal);
+      diagnostics = { ...diagnostics, runtimeState: 'warming' };
+      runtimeStateByPackId.set(packId, 'warming');
+      const loadedRuntime = await loadRuntime();
+      const handle = { runtime: loadedRuntime, packDir, manifest, runtimeDescriptor, supportArtifacts };
+      // Claim the runtime before native warm can yield to a peer pack's eviction.
+      warmRuntimeByPackId.set(packId, handle);
+      try {
+        throwIfWarmAborted(warmSignal);
+        await loadedRuntime.warmModel?.({ packId, packDir, manifest, runtimeDescriptor, supportArtifacts, signal: warmSignal });
+        // A native call can return a late ordinary success after its cancellation signal. Do not
+        // publish that stale runtime; cancellation owns the terminal fact and cleanup below.
+        throwIfWarmAborted(warmSignal);
+        if (backgroundWarmup) {
+          // Reserve dummy inference for explicit warm-up. Ordinary prime failures
+          // leave the loaded model usable, while cancellation still retires it.
+          try {
+            await loadedRuntime.primeModel?.({ packId, packDir, manifest, runtimeDescriptor, supportArtifacts, signal: warmSignal });
+          } catch (error) {
+            if (warmSignal.aborted || isVoiceInferenceRuntimeInvalidatingError(error)) {
+              throw error;
+            }
+          }
+          throwIfWarmAborted(warmSignal);
+        }
+        if (publicEntry && loadedRuntime.warmModel) {
+          await publicModelPacks!.recordLoaded(packId);
+          throwIfWarmAborted(warmSignal);
+        }
+      } catch (error) {
+        try {
+          await releaseRuntimeForPack(packId, handle);
+        } catch {
+          // Preserve the originating warm/prime failure; release is best-effort cleanup.
+        }
+        throw error;
+      }
+      loadedArtifactBytesByPackId.set(packId, sumManifestLoadedArtifactBytes(manifest));
+      runtimeStateByPackId.set(packId, 'ready');
+      return handle;
     } catch (error) {
       loadedArtifactBytesByPackId.delete(packId);
       runtimeStateByPackId.delete(packId);
@@ -672,7 +690,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       if (readVoiceInferenceErrorCode(error) === 'runtime_unavailable') {
         diagnostics = createUnavailableInferenceDiagnostics();
       } else {
-        const preserveHealthyDiagnostics = signal?.aborted || shouldPreserveHealthyDiagnostics(error);
+        const preserveHealthyDiagnostics = warmSignal.aborted || shouldPreserveHealthyDiagnostics(error);
         diagnostics = createInferenceDiagnostics({
           runtimeState: preserveHealthyDiagnostics ? 'ready' : 'degraded',
           lastError: preserveHealthyDiagnostics
@@ -717,6 +735,21 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       if (next > 0) inUseCountByPackId.set(packId, next);
       else inUseCountByPackId.delete(packId);
     }
+  }
+
+  function runStopScopedInstall(
+    packId: string,
+    signal: AbortSignal,
+    install: () => Promise<DaemonVoiceInferenceModelStatus>,
+  ): Promise<DaemonVoiceInferenceModelStatus> {
+    return concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
+      activeInstallPackIds.add(packId);
+      try {
+        return await install();
+      } finally {
+        activeInstallPackIds.delete(packId);
+      }
+    }, { signal });
   }
 
   async function getModelsStatus(packIds?: readonly string[] | null, projection?: 'inventory') {
@@ -892,7 +925,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
   }
 
   return {
-    isStopped: () => stopped,
+    isStopped: () => stopPromise !== undefined,
     getDiagnostics: () => diagnostics,
     setDiagnostics: (next) => {
       diagnostics = next;
@@ -901,25 +934,20 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     runWithModelLease: async <T>(packId: string, work: (runOperation: InferenceOperationRunner) => Promise<T>, options?: Readonly<{ signal?: AbortSignal | null }>): Promise<T> => await withModelUse(packId, () => concurrencyCoordinator.runWithModelLease(packId, work, options)),
     runLifecycleExclusive: async <T>(packId: string, work: () => Promise<T>, options?: Readonly<{ signal?: AbortSignal | null }>): Promise<T> => await concurrencyCoordinator.runLifecycleExclusive(packId, work, options),
     warmRuntimeForPack,
-    stop: async () => {
-      if (stopped) {
-        return;
-      }
-      stopped = true;
+    stop: () => stopPromise ??= Promise.resolve().then(async () => {
       stopScopedController.abort();
       unsubscribePublicInvalidations?.();
       unsubscribePublicInvalidations = null;
       await publicInvalidationTail;
       await params?.onStop?.();
-      // Release the resources this worker actually owns, including queued model
-      // uses and installs. Installed-but-cold packs have no runtime to retire.
-      const packIds = new Set([...warmRuntimeByPackId.keys(), ...inUseCountByPackId.keys(), ...stopScopedPackIds]);
+      // Join active installs and retire runtimes, including packs retained by queued model use.
+      const packIds = new Set([...warmRuntimeByPackId.keys(), ...inUseCountByPackId.keys(), ...activeInstallPackIds]);
       for (const packId of packIds) {
         await concurrencyCoordinator.runLifecycleExclusive(packId, async () => {
           await clearWarmRuntimeForPack(packId);
         });
       }
-    },
+    }),
     getStatus: async () => {
       const publicSnapshot = await readPublicModelPackSnapshot(undefined, 'voice');
       const snapshot = await listKnownPackIds(publicSnapshot, 'voice');
@@ -978,34 +1006,29 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         if (!isDaemonVoiceRuntimeFamilySupported(runtimeFamily)) {
           throw createVoiceInferenceError('unsupported_runtime_family');
         }
-        stopScopedPackIds.add(normalizedPackId);
-        try {
-          return await concurrencyCoordinator.runLifecycleExclusive(normalizedPackId, async () => {
-            const signal = installSignal;
-            if (ifMissing) {
-              const current = await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
-              if (current.installState === 'installed' && current.runtimeSupported) return current;
-            }
-            await installBookkeeping.install({
-              modelId: normalizedPackId,
-              version: descriptor.contribution!.manifest.version,
-              manifestHash: deriveVoiceModelPackManifestDigestV1(descriptor.contribution!.manifest),
-              kind: descriptor.contribution!.manifest.kind,
-              model: descriptor.contribution!.manifest.model,
-              cancelSignal: callerSignal,
-              performInstall: async (reportProgress) => {
-                await publicModelPacks!.install({ key: normalizedPackId, signal, reportProgress: async progress => {
-                  notifyProgress?.(progress);
-                  await reportProgress(progress);
-                } });
-              },
-            });
-            await clearWarmRuntimeForPack(normalizedPackId);
-            return await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
-          }, { signal: installSignal });
-        } finally {
-          stopScopedPackIds.delete(normalizedPackId);
-        }
+        return await runStopScopedInstall(normalizedPackId, installSignal, async () => {
+          const signal = installSignal;
+          if (ifMissing) {
+            const current = await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
+            if (current.installState === 'installed' && current.runtimeSupported) return current;
+          }
+          await installBookkeeping.install({
+            modelId: normalizedPackId,
+            version: descriptor.contribution!.manifest.version,
+            manifestHash: deriveVoiceModelPackManifestDigestV1(descriptor.contribution!.manifest),
+            kind: descriptor.contribution!.manifest.kind,
+            model: descriptor.contribution!.manifest.model,
+            cancelSignal: callerSignal,
+            performInstall: async (reportProgress) => {
+              await publicModelPacks!.install({ key: normalizedPackId, signal, reportProgress: async progress => {
+                notifyProgress?.(progress);
+                await reportProgress(progress);
+              } });
+            },
+          });
+          await clearWarmRuntimeForPack(normalizedPackId);
+          return await buildModelStatus(normalizedPackId, await readPublicModelPackSnapshot([normalizedPackId]));
+        });
       }
       const safePackId = assertVoiceInferencePackIdFilesystemSafe(normalizedPackId);
       const catalogEntry = getModelPackCatalogEntry(safePackId);
@@ -1015,43 +1038,38 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       ) {
         throw createVoiceInferenceError('unsupported_runtime_family');
       }
-      stopScopedPackIds.add(safePackId);
-      try {
-        return await concurrencyCoordinator.runLifecycleExclusive(safePackId, async () => {
-          const signal = installSignal;
-          if (ifMissing) {
-            const current = await buildModelStatus(safePackId, new Map());
-            if (current.installState === 'installed' && current.runtimeSupported) return current;
-          }
-          const manifest = await fetchManifest({ packId: safePackId, signal });
-          if (enforceCatalogRuntimeManifest) {
-            assertDaemonVoiceRuntimeManifestCompatible(safePackId, manifest);
-          }
-          await installBookkeeping.install({
-            modelId: safePackId,
-            version: manifest.version,
-            manifestHash: hashVoiceModelPackManifest(manifest),
-            kind: manifest.kind,
-            model: manifest.model,
-            cancelSignal: callerSignal,
-            performInstall: async (reportProgress) => {
-              await installModelPack({
-                packsRootDir: paths.packsRootDir,
-                manifest,
-                signal,
-                reportProgress: async progress => {
-                  notifyProgress?.(progress);
-                  await reportProgress(progress);
-                },
-              });
-            },
-          });
-          await clearWarmRuntimeForPack(safePackId);
-          return await buildModelStatus(safePackId, await readPublicModelPackSnapshot([safePackId]));
-        }, { signal: installSignal });
-      } finally {
-        stopScopedPackIds.delete(safePackId);
-      }
+      return await runStopScopedInstall(safePackId, installSignal, async () => {
+        const signal = installSignal;
+        if (ifMissing) {
+          const current = await buildModelStatus(safePackId, new Map());
+          if (current.installState === 'installed' && current.runtimeSupported) return current;
+        }
+        const manifest = await fetchManifest({ packId: safePackId, signal });
+        if (enforceCatalogRuntimeManifest) {
+          assertDaemonVoiceRuntimeManifestCompatible(safePackId, manifest);
+        }
+        await installBookkeeping.install({
+          modelId: safePackId,
+          version: manifest.version,
+          manifestHash: hashVoiceModelPackManifest(manifest),
+          kind: manifest.kind,
+          model: manifest.model,
+          cancelSignal: callerSignal,
+          performInstall: async (reportProgress) => {
+            await installModelPack({
+              packsRootDir: paths.packsRootDir,
+              manifest,
+              signal,
+              reportProgress: async progress => {
+                notifyProgress?.(progress);
+                await reportProgress(progress);
+              },
+            });
+          },
+        });
+        await clearWarmRuntimeForPack(safePackId);
+        return await buildModelStatus(safePackId, await readPublicModelPackSnapshot([safePackId]));
+      });
     },
     acceptModelPackLicense: async (input) => {
       if (!publicModelPacks) throw createVoiceInferenceError('unsupported_runtime_family');

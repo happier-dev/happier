@@ -9,6 +9,8 @@ import {
   buildQualifiedPluginContributionKey,
 } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
@@ -94,6 +96,7 @@ afterAll(async () => {
   if (failures.length) throw new AggregateError(failures, 'Pending reset-start journey cleanup failed');
 });
 
+// Starting Home, enrolling the Account and Machine, and waiting for daemon control are serial.
 beforeAll(async () => {
   const sourceOptions = [process.env.NODE_OPTIONS, '--import', pathToFileURL(join(repoRootDir(),
     'packages/cli-common/registerSourceRuntime.mjs')).href].filter(Boolean).join(' ');
@@ -160,7 +163,7 @@ beforeAll(async () => {
     HAPPIER_CODEX_PATH: codex, HAPPIER_CODEX_APP_SERVER_BIN: codex, HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer',
     NODE_OPTIONS: [sourceOptions, `--import=${quotaPreload}`].join(' ') };
   daemon = await startTestDaemon({ testDir, happyHomeDir: homeDir, env, requireMachineControlReady: true });
-});
+}, 360_000);
 
 async function waitForPairedContentRoot() {
   const { serversDir } = resolveCliHomeStoragePaths(homeDir);
@@ -247,9 +250,18 @@ it('holds and cancels an encrypted message on an inactive Session from the CLI, 
   const localId = randomUUID();
   expect(await hold('set', sessionId, localId)).toMatchObject({ ok: true, data: { didUpdate: true } });
   expect(await queued(sessionId)).toEqual([localId]);
-  expect(await invoke('cancel', 'session.pending.resetStart.cancel', { sessionId, localId }))
-    .toMatchObject({ ok: true, data: { outcome: 'removed' } });
-  expect(await queued(sessionId)).toEqual([]);
+  const cancellation = await invoke('cancel', 'session.pending.resetStart.cancel', { sessionId, localId });
+  expect(cancellation.ok).toBe(true);
+  const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(cancellation.data);
+  expect(await queued(sessionId)).toEqual([localId]);
+
+  const person = await connectUiSignedInActionClient({ serverUrl: server.baseUrl, accountSecret: account.accountSigningSeed });
+  try {
+    expect(await person.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' })).toMatchObject({ ok: true });
+    await waitFor(async () => (await queued(sessionId))?.length === 0, { context: 'the approved cancellation removes the hold' });
+  } finally {
+    await person.close();
+  }
 });
 
 it('keeps the original Codex hold after an offline reset and HTTP backoff, then delivers it once on comparable quota', async () => {

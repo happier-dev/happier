@@ -1,6 +1,8 @@
+import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -35,8 +37,13 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@hap
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+const reasoningField = 'codexReasoningSummaries';
+const reasoningId = 'happier.agent.codex/settings/account/agent-settings/fields/codexReasoningSummaries';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -48,18 +55,18 @@ afterEach(() => { home.get.mockReset(); home.post.mockReset(); });
 async function createInstallation() {
   const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient('srv_home', 'alice', 72, randomBytes);
   if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Expected the enrolled owner');
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(3));
   const recipient = await createXWingDraft11Recipient(randomBytes(32));
   const installationId = 'alice-installation';
-  const installationPublicKey = Buffer.from(signing.publicKey).toString('base64url');
+  const installationMlDsa65PublicKey = Buffer.from(signing.publicKey).toString('base64url');
   const installationXWingPublicKey = Buffer.from(recipient.publicKey).toString('base64url');
   const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
     accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes,
     payload: { v: 1, homeId: 'srv_home', accountId: 'alice', machineId: 'alice-machine', installationId,
-      installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+      installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
   if (!installationBinding) throw new Error('Expected the signed installation');
   return { signing, xWing: { recipient, kem: await loadXWingDraft11() },
-    published: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+    published: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding,
       custodianRecipient: { recipientEd25519Pk, signedXWingRecipient } } };
 }
 
@@ -68,11 +75,26 @@ const scmGitIdentity = { name: 'Guest Commit Author', email: 'guest-author@examp
 it.each([
   { who: 'their Agent', mode: 'plain', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
   { who: 'a connected assistant', mode: 'plain', context: { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' } } },
-  { who: 'the Agent of an encrypted Account', mode: 'e2ee', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
+  ...(['team', 'preset', 'member'] as const).map(settingSource => ({
+    who: `the Agent of an encrypted Account with the ${settingSource} reasoning choice`, mode: 'e2ee' as const,
+    context: { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: agent },
+    settingSource,
+  })),
   { who: 'an Agent starting a contributed Agent that receives user MCP', mode: 'plain', delivery: 'native_extension', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
   { who: 'an Agent starting a contributed Agent that only uses a shell bridge', mode: 'plain', delivery: 'shell_bridge', context: { surface: 'agent', authority: 'account_automation', actionCaller: agent } },
-] satisfies readonly Readonly<{ who: string; mode: 'plain' | 'e2ee'; delivery?: 'native_extension' | 'shell_bridge'; context: ActionExecutorContext }>[])('starts a Session on a Full computer shared with a person when $who asks, without that person\'s sign-in', async (row) => {
+] satisfies readonly Readonly<{ who: string; mode: 'plain' | 'e2ee'; delivery?: 'native_extension' | 'shell_bridge'; settingSource?: 'team' | 'preset' | 'member'; context: ActionExecutorContext }>[])('starts a Session on a Full computer shared with a person when $who asks, without that person\'s sign-in', async (row) => {
   const { mode, context } = row;
+  const settingSource = 'settingSource' in row ? row.settingSource : undefined;
+  const choice = settingSource === 'team' ? { decision: { status: 'available', source: 'team' }, value: 'disabled' }
+    : settingSource === 'preset' ? { decision: { status: 'available', source: 'preset' }, value: 'enabled' }
+    : { decision: { status: 'unavailable', source: 'member', failure: { errorCode: 'requester_account_material_unavailable' } }, value: 'default' };
+  const creationDefaults: ActionExecutorContext['sessionCreationDefaults'] = settingSource ? {
+    authoredChoices: {}, multiProviderPool: null,
+    context: { ...(settingSource === 'team' ? { teamName: 'Requester Team', teamDefaults: {
+      team: { fixedSettings: { [reasoningId]: 'disabled' } }, groups: {},
+    } } : {}) },
+    ...(settingSource !== 'member' ? { nearerSettings: [{ source: 'preset', settings: { [reasoningId]: 'enabled' } }] } : {}),
+  } : undefined;
   const delivery = 'delivery' in row ? row.delivery : undefined;
   const installation = await createInstallation();
   const secret = new Uint8Array(32).fill(23);
@@ -106,12 +128,14 @@ it.each([
       ...(mode === 'e2ee' ? { contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint } : {}) }),
       accountScopedWriteV2At: 1 } };
     return { status: 200, data: { machine: { storageMode: 'plain', id: 'alice-machine', kind: 'persistent', active: true, revokedAt: null,
-      replacedByMachineId: null, installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.signing.publicKey), accessClass: 'full', access,
+      replacedByMachineId: null, installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.signing.publicKey, 'base64url'), accessClass: 'full', access,
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))) } } };
   });
   const asked: unknown[] = [];
   const sent: unknown[] = [];
   const births: unknown[] = [];
+  let sealedInvocation: unknown;
+  let sealedOwnerMetadata: SessionOwnerMetadataV1 | undefined;
   home.post.mockImplementation(async (address: string, body: unknown) => {
     // Bob has no Project in that folder.
     if (new URL(address).pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
@@ -146,6 +170,12 @@ it.each([
     const opened = openManagedControllerActionCodecV1({ ...sealed, includeInvocation: true });
     if (!opened) throw new Error('Expected the start this computer can open');
     births.push(opened.restrictedSessionBirth);
+    if (opened.restrictedSessionBirth && settingSource) {
+      sealedInvocation = opened.invocation?.sessionCreationDefaults;
+      const owner = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope: opened.restrictedSessionBirth.ownerMetadata,
+        material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
+      if (owner.ok) sealedOwnerMetadata = owner.ownerMetadata;
+    }
     expect(JSON.stringify(opened)).not.toContain(token);
     const binding = { serverIdentityId: 'srv_home', accountId: 'bob', authentication: { kind: mode === 'e2ee' ? 'terminal' as const : 'account' as const, tokenEpoch: 7 },
       actionId: 'session.spawn_new' as const, requestId: envelope.requestId, target: { kind: 'machine' as const, machineId: 'alice-machine' } };
@@ -166,7 +196,7 @@ it.each([
   if (delivery) {
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: server.serverHttpBaseUrl,
       isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
-        loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token) } });
+        loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token }) } });
     const prepare = createPrepareSessionSpawnInput({ ...server, credentials, token, mode, sessionId: agent.sessionId,
       ctx: null, savedSecretOperationContext: operation,
     }, server, {
@@ -185,18 +215,20 @@ it.each([
   const source = mode === 'e2ee' ? {
     machineId: 'source-machine',
     installationId: 'source-installation',
-    privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey,
     origin: { v: 1 as const, caller: agent, sourceTurnId: 'source-turn', callerPermissionMode: null, requestId: 'start-on-share' },
   } : undefined;
-  const result = await dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,
+  const start = (placeSessionId?: string) => dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,
     ...(source ? { scopedSessionSource: source } : {}),
     serverUrl: server.serverHttpBaseUrl, serverIdentityId: 'srv_home',
     // The executor has already chosen the person's own Before rules: here, none.
     context: { ...context, ...(source ? { actionRequestId: source.origin.requestId } : {}),
-      ...(prepared ? { sessionCreationDefaults: prepared.defaults } : {}),
+      ...(placeSessionId ? { discussionParticipantSessionId: placeSessionId } : {}),
+      ...(prepared || creationDefaults ? { sessionCreationDefaults: prepared?.defaults ?? creationDefaults } : {}),
       actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: 'session.spawn_new', context,
         selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort('bob') }) },
     input: prepared?.input ?? input });
+  const result = await start();
 
   if (delivery === 'native_extension') {
     expect.soft(notices).toEqual([{ v: 1, items: [{ kind: 'mcp_server', name: 'guest-tools', itemId: 'selected',
@@ -218,6 +250,19 @@ it.each([
   expect(sent[0]).not.toHaveProperty('installationProof');
   expect(JSON.stringify(sent)).not.toContain('source-turn');
   expect(births).toEqual(mode === 'e2ee' ? [expect.objectContaining({ sessionDataKey: expect.any(String) })] : []);
+  if (settingSource) {
+    expect(sealedInvocation).toMatchObject({ agentAccountSettingsByAgentTargetKey: {
+      [buildQualifiedPluginContributionKey(agentTarget.identity)]: { agent: agentTarget.identity, decisions: { [reasoningField]: choice } },
+    } });
+    expect(readAgentAccountStartSettingsV1(sealedOwnerMetadata?.work)).toMatchObject({ agent: agentTarget.identity, decisions: { [reasoningField]: choice } });
+    expect(sealedInvocation).not.toHaveProperty('nearerSettings');
+    expect(JSON.stringify(sealedInvocation)).not.toContain(reasoningId);
+    expect(home.get.mock.calls.some(([address]) => new URL(address).pathname.startsWith('/v1/account/plugin-settings/'))).toBe(false);
+  }
   if (mode === 'plain') expect(JSON.stringify(sent)).not.toContain('requesterAccountContext');
   expect(JSON.stringify(sent)).not.toContain(token);
+  // Asked again for a place in a Discussion that already has this Session: the same Session, and no second start.
+  expect(await start('bob-session-there')).toMatchObject({ ok: true,
+    result: { type: 'pending', outcome: 'accepted', sessionId: 'bob-session-there' } });
+  expect(sent).toHaveLength(1);
 });

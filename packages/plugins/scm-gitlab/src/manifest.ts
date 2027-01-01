@@ -28,7 +28,7 @@ import {
 } from './auth/connectedAccountRuntime.js';
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID, GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID, GITLAB_TRIAGE_ACTION_IDS, GITLAB_REVIEW_WORKSPACE_EXECUTION, GITLAB_TRIAGE_CONTRIBUTION_DECLARATION, GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID, GITLAB_TRIAGE_DETAIL_ARTIFACT_ID, GITLAB_TRIAGE_DETAIL_RENDERER_ID, GITLAB_PLUGIN_ID, GITLAB_TRIAGE_SETTINGS_ARTIFACT_ID, GITLAB_TRIAGE_SETTINGS_GROUP_ID, GITLAB_TRIAGE_SETTINGS_PAGE_ID, GITLAB_TRIAGE_SETTINGS_RENDERER_ID } from './triage/contribution.js';
 import { GITLAB_PUBLIC_ORIGIN } from './triage/origin.js';
-import { GITLAB_EVENT_ACTION_IDS } from './eventActionIds.js';
+import { GITLAB_EVENT_ACTION_IDS, GITLAB_EVENT_LOCAL_IDS } from './eventActionIds.js';
 import { readGitlabWebhookVersion, receiveGitlabWebhook, setupGitlabRepositoryEvent } from './eventActions.js';
 import { GITLAB_EVENT_CATALOG, GITLAB_WEBHOOK_CONTRIBUTION_ID, GitlabEventSetupInputSchema, GitlabEventSourceConfigSchema,
   GitlabWebhookVersionReadInputSchema, GitlabWebhookVersionReadResultSchema } from './events.js';
@@ -272,6 +272,13 @@ export const GITLAB_PLUGIN = definePlugin({
     automation: { v: 1, eligible: true, source: {
       sourceContractVersion: 1, supportedObservationTransports: ['durablePush'],
       sourceConfigSchema: GitlabEventSourceConfigSchema.jsonSchema,
+      ...(event.localId === GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle ? { scmPullRequestReviewSetup: {
+        providerKind: 'gitlab',
+        repositoryPath: 'repository.nameWithOwner',
+        repositoryIdPath: 'repository.repositoryId',
+        credentialPath: 'credentialRef',
+        deployment: { kind: 'sourceConfig', path: 'repository.baseUrl' },
+      } as const } : {}),
       setupActionRef: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_EVENT_ACTION_IDS.setup },
       ...('strangersCanWrite' in event ? { strangersCanWrite: event.strangersCanWrite } : {}),
       historyGapResetActionRef: { pluginId: GITLAB_PLUGIN_ID, localId: 'gitlab/reset-repository-event-history-gap' },

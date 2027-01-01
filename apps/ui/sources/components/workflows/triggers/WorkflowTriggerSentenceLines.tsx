@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -7,6 +7,7 @@ import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { SCREEN_OVERLAY_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
@@ -14,8 +15,10 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useLayerOverlayPortal, useOverlayPortal } from '@/components/ui/popover/OverlayPortal';
-import { useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
+import { tryRenderWebPortal, useNativeOverlayPortalNode } from '@/components/ui/popover/portal';
+import { useRetainedPluginSurfaceFocusNode } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
+import { useModalLayerZIndex, useModalPortalTarget } from '@/modal/portal/ModalPortalTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
@@ -71,6 +74,47 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   historyHref?: TriggerEditorHref;
 }>;
 
+type TriggerPanelProps = React.ComponentProps<typeof WorkflowTriggerInspector> & { folderSetup?: boolean };
+type OpenTriggerPanel = Readonly<{ key: string; panel: TriggerPanelProps | null }>;
+type CanvasTriggerSelection = Readonly<{
+  key: string | null;
+  hasPanel: boolean;
+  open: (key: string) => void;
+  close: (key: string) => void;
+  attach: (key: string, panel: TriggerPanelProps) => void;
+}>;
+
+const CanvasTriggerInspectorContext = React.createContext<CanvasTriggerSelection | null>(null);
+const CanvasTriggerChipsContext = React.createContext(false);
+
+/** The editor owns the open panel while only the Canvas owns its trigger chips. */
+export function WorkflowCanvasTriggerInspectorHost({ canvasAvailable, children }: React.PropsWithChildren<{ canvasAvailable: boolean }>) {
+  const [selection, setSelection] = React.useState<OpenTriggerPanel | null>(null);
+  const open = React.useCallback((key: string) => {
+    setSelection(previous => previous?.key === key ? previous : { key, panel: null });
+  }, []);
+  const close = React.useCallback((key: string) => {
+    setSelection(previous => previous?.key === key ? null : previous);
+  }, []);
+  const attach = React.useCallback((key: string, panel: TriggerPanelProps) => {
+    setSelection(previous => previous?.key === key ? { key, panel } : previous);
+  }, []);
+  React.useEffect(() => {
+    if (!canvasAvailable) setSelection(null);
+  }, [canvasAvailable]);
+  const key = canvasAvailable ? selection?.key ?? null : null;
+  const hasPanel = key !== null && selection?.panel != null;
+  const value = React.useMemo(() => ({ key, hasPanel, open, close, attach }), [key, hasPanel, open, close, attach]);
+  return <CanvasTriggerInspectorContext.Provider value={value}>
+    {children}
+    {key !== null && selection?.panel ? <TriggerPanel key={key} {...selection.panel} retained /> : null}
+  </CanvasTriggerInspectorContext.Provider>;
+}
+
+export function WorkflowCanvasTriggerChips({ children }: React.PropsWithChildren) {
+  return <CanvasTriggerChipsContext.Provider value>{children}</CanvasTriggerChipsContext.Provider>;
+}
+
 const REMOVE_ID = 'sentence:remove';
 
 /** A start as it reads after "When": as the menu option it was chosen from reads there, else lowered. */
@@ -109,7 +153,15 @@ export function WorkflowTriggerSentenceLines(
   // The canvas keeps the clause as a sentence on a phone, but the trigger it opens still reads label over value there.
   const phone = useViewportClass() === 'compact';
   const [openLineKey, setOpenLineKey] = React.useState<string | null>(null);
-  const add = (id: string) => props.onAdd(id, setOpenLineKey);
+  const canvas = React.useContext(CanvasTriggerChipsContext);
+  const canvasSelection = React.useContext(CanvasTriggerInspectorContext);
+  const selection = canvas ? canvasSelection : null;
+  React.useLayoutEffect(() => {
+    // These Canvas chips only mount while shown. An Add can open a key before its line commits.
+    if (!selection || selection.key === null || !selection.hasPanel) return;
+    if (!props.lines.some(line => line.key === selection.key)) selection.close(selection.key);
+  }, [props.lines, selection]);
+  const add = (id: string) => props.onAdd(id, selection?.open ?? setOpenLineKey);
   const items = React.useCallback(
     (currentId: string | null): DropdownMenuItem[] =>
       props.startOptions.map((option) => ({
@@ -145,7 +197,7 @@ export function WorkflowTriggerSentenceLines(
     />
   );
   return (
-    <>
+    <View style={workflowSentenceStyles.sentence}>
       {props.lines.length === 0 ? props.hideEmptyPrompt ? null : (
         <View style={workflowSentenceStyles.line}>
           {/* As labelled rows (the phone builder sheet) "Run now" sits on the When row like every other slot. */}
@@ -238,7 +290,9 @@ export function WorkflowTriggerSentenceLines(
                 sentence={line.sentence}
                 glyph={readWorkflowTriggerStartDetailGlyph(props.startOptions.find((option) => option.id === line.startId)) ?? 'lightning'}
                 renderRows={line.renderRows}
-                open={openLineKey === line.key}
+                lineKey={line.key}
+                selection={selection}
+                open={(selection ? selection.key : openLineKey) === line.key}
                 onOpenChange={open => setOpenLineKey(current => open ? line.key : current === line.key ? null : current)}
                 compact={rows || phone}
                 payloadless={line.payloadless}
@@ -260,7 +314,7 @@ export function WorkflowTriggerSentenceLines(
         ))
       )}
       {props.status ?? null}
-    </>
+    </View>
   );
 }
 
@@ -344,6 +398,8 @@ function WorkflowSentenceRowsChip(
     renderRows: () => React.ReactNode;
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    lineKey: string;
+    selection: CanvasTriggerSelection | null;
     compact: boolean;
     payloadless?: boolean;
     bringsSession?: boolean;
@@ -353,6 +409,20 @@ function WorkflowSentenceRowsChip(
   }>,
 ) {
   const anchorRef = React.useRef<View | null>(null);
+  const { lineKey, selection, open, onOpenChange, testID, title, sentence, glyph, compact,
+    renderRows, readInputSchema, renderOutput, payloadless, bringsSession, folderSetup } = props;
+  const close = React.useCallback(() => {
+    if (selection) selection.close(lineKey);
+    else onOpenChange(false);
+  }, [selection, lineKey, onOpenChange]);
+  const panel: TriggerPanelProps = {
+    testID, title, sentence, glyph, compact, renderRows, readInputSchema, renderOutput, payloadless,
+    bringsSession, folderSetup, anchorRef, onClose: close,
+  };
+  const attach = selection?.attach;
+  React.useLayoutEffect(() => {
+    if (open && attach) attach(lineKey, panel);
+  });
   return (
     <>
       <WorkflowSentenceChip
@@ -364,15 +434,44 @@ function WorkflowSentenceRowsChip(
         struck={props.struck}
         open={props.open}
         hasPopup="dialog"
-        onPress={() => props.onOpenChange(!props.open)}
+        onPress={() => {
+          if (open) close();
+          else if (selection) selection.open(lineKey);
+          else onOpenChange(true);
+        }}
         testID={props.testID}
       />
-      {!props.open ? null : props.folderSetup
-        ? <FolderWatchDraftPopover {...props} anchorRef={anchorRef} onClose={() => props.onOpenChange(false)} />
-        : <WorkflowTriggerInspector {...props} anchorRef={anchorRef} onClose={() => props.onOpenChange(false)} />}
+      {open && !selection ? <TriggerPanel {...panel} /> : null}
     </>
   );
 }
+
+function TriggerPanel({ folderSetup, retained, ...panel }: TriggerPanelProps & { retained?: boolean }) {
+  return folderSetup
+    ? <FolderWatchDraftPopover {...panel} retained={retained} />
+    : <WorkflowTriggerInspector {...panel} />;
+}
+
+const TriggerInspectorBoundaryContext = React.createContext<HTMLElement | null>(null);
+
+/** The wide Sentence builder's inspector fills the builder's existing overlay box. */
+export function WorkflowTriggerInspectorBoundary({ children }: React.PropsWithChildren) {
+  const [target, setTarget] = React.useState<HTMLDivElement | null>(null);
+  const attach = React.useCallback((node: HTMLDivElement | null) => {
+    // Activity disconnects refs. The same DOM target remains mounted until the boundary goes away.
+    if (node !== null) setTarget(node);
+  }, []);
+  return <TriggerInspectorBoundaryContext.Provider value={target}>
+    {children}
+    <div ref={attach} style={{ display: 'contents' }} />
+  </TriggerInspectorBoundaryContext.Provider>;
+}
+
+const webWindowInspectorLayer: ViewStyle = {
+  position: 'fixed' as ViewStyle['position'],
+  zIndex: SCREEN_OVERLAY_Z_INDEX,
+};
+const webBuilderInspectorLayer: ViewStyle = { zIndex: SCREEN_OVERLAY_Z_INDEX };
 
 /** Canvas, Sentence and List show the same trigger editor and Input/Output owners. */
 export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'sentence' | 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless' | 'bringsSession'> & Readonly<{
@@ -384,16 +483,17 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
   onClose: () => void;
 }>) {
   const [stepping, setStepping] = React.useState(false);
-  const portalId = React.useId();
-  const layerPortal = useLayerOverlayPortal();
-  const nearestPortal = useOverlayPortal();
-  const portal = nearestPortal ?? layerPortal;
+  const web = Platform.OS === 'web';
+  const boundary = React.useContext(TriggerInspectorBoundaryContext);
+  const modalTarget = useModalPortalTarget();
+  const modalLayer = useModalLayerZIndex();
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
   const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
   const output = props.renderOutput?.() ?? null;
   const overlay = (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
+      layerStyle={web ? (boundary ? webBuilderInspectorLayer : webWindowInspectorLayer) : undefined}
       label={stepping ? t('workflows.triggers.popover.configureEvent') : props.sentence ?? props.title}
       glyph={props.glyph}
       kindLine={t('workflows.destination.columns.trigger')}
@@ -428,8 +528,29 @@ export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine
       </ScrollView>}
     />
   );
-  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: true, content: overlay });
-  return portal === null ? overlay : null;
+  if (!web) return <NativeTriggerInspectorPortal>{overlay}</NativeTriggerInspectorPortal>;
+
+  const body = typeof document === 'undefined' ? null : document.body;
+  // The screen's body-level popover host is above the inspector. Stay inside a dialog's local
+  // host when present so its own popovers and the inspector share the dialog's stacking context.
+  const target = boundary ?? (modalLayer === null ? body : modalTarget ?? body);
+  return tryRenderWebPortal({
+    shouldPortalWeb: true,
+    portalTargetOnWeb: 'boundary',
+    modalPortalTarget: null,
+    getBoundaryDomElement: () => target,
+    content: overlay,
+  }) ?? overlay;
+}
+
+function NativeTriggerInspectorPortal({ children }: React.PropsWithChildren) {
+  const portalId = React.useId();
+  const layerPortal = useLayerOverlayPortal();
+  const nearestPortal = useOverlayPortal();
+  const portal = nearestPortal ?? layerPortal;
+  const content = useRetainedPluginSurfaceFocusNode(children);
+  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: true, content });
+  return portal === null ? children : null;
 }
 
 function FolderWatchDraftPopover(props: Pick<WorkflowTriggerSentenceLine, 'renderRows'> & Readonly<{
@@ -437,9 +558,11 @@ function FolderWatchDraftPopover(props: Pick<WorkflowTriggerSentenceLine, 'rende
   title: string;
   anchorRef: React.RefObject<View | null>;
   onClose: () => void;
+  retained?: boolean;
 }>) {
   return <TriggerAnchoredPopoverShell anchorRef={props.anchorRef} onRequestClose={props.onClose}
       open autoFocusOnOpen phonePresentation="sheet" accessibilityLabel={props.title}
+      retainOnPageWithdrawal={props.retained}
       maxWidthCap={TRIGGER_POPOVER_WIDTH} maxHeightCap={640}>
       {({ maxHeight, presentation }) => <FloatingOverlay surfaceChrome="theme" maxHeight={maxHeight}>
         <View testID={`${props.testID}-folder-setup`} style={styles.settings}>

@@ -6,40 +6,30 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import type { Message } from "@happier-dev/session-core/messages";
 import { shouldEnableExecutionRunPolling } from '@/sync/domains/session/participants/shouldEnableExecutionRunPolling';
 import { deriveExecutionRunPollingRefreshKey } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
-import { deriveSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
+import { deriveEndedSessionSubagentRecipients, deriveSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
 import { deriveSessionSubagents } from '@/sync/domains/session/subagents/deriveSessionSubagents';
 import { applyExecutionRunControlCapabilities } from '@/sync/domains/session/subagents/executionRuns/applyExecutionRunControlCapabilities';
 import { deriveSessionSubagentSidechainIds } from '@/sync/domains/session/subagents/sidechains/deriveSessionSubagentSidechainIds';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
+import type { SessionOwnWorkEnd } from '@happier-dev/session-core/transcript';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
 import { useSessionFinishedExecutionRuns, useSessionRunListAnswered, useSessionRunListUnanswered, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 function normalizeSessionId(sessionId: string): string {
     return String(sessionId ?? '').trim();
 }
 
-function buildStableJsonSignature(value: unknown): string {
-    try {
-        return JSON.stringify(value ?? null) ?? 'null';
-    } catch {
-        return String(value);
-    }
-}
-
-function useStableValueBySignature<T>(value: T, signature: string): T {
-    const ref = React.useRef<{ signature: string; value: T }>({
-        signature,
-        value,
-    });
-    if (ref.current.signature !== signature) {
-        ref.current = { signature, value };
-    }
-    return ref.current.value;
+function useRetainedDeep<T>(value: T): T {
+    const ref = React.useRef<T | undefined>(undefined);
+    const retained = retainDeep(ref.current, value);
+    ref.current = retained;
+    return retained;
 }
 
 export function useSessionSubagents(params: Readonly<{
@@ -51,9 +41,11 @@ export function useSessionSubagents(params: Readonly<{
     externalSessionRuntime?: UseExternalSessionRuntimeResult;
 }>): Readonly<{
     subagents: readonly SessionSubagent[];
-    runtimeLostSinceMs: number | null;
+    ownWorkEnd: SessionOwnWorkEnd | null;
     runListAnswered: boolean;
     participantTargets: ReturnType<typeof deriveSessionSubagentRecipients>;
+    /** Helpers that can't take a message again, for somebody who still has one chosen. */
+    endedRecipients: ReturnType<typeof deriveEndedSessionSubagentRecipients>;
     sidechainIds: readonly string[];
 }> {
     const sessionServerId = params.serverId ?? params.session?.serverId ?? null;
@@ -67,11 +59,7 @@ export function useSessionSubagents(params: Readonly<{
     const sessionMetadata = params.session
         ? readSessionOwnerMetadataView(params.session)
         : null;
-    const sessionMetadataSignature = React.useMemo(
-        () => buildStableJsonSignature(sessionMetadata),
-        [sessionMetadata],
-    );
-    const stableSessionMetadata = useStableValueBySignature(sessionMetadata, sessionMetadataSignature);
+    const stableSessionMetadata = useRetainedDeep(sessionMetadata);
     const subagentMessages = params.messages;
 
     const executionRunPollingEnabled = React.useMemo(() => {
@@ -106,15 +94,14 @@ export function useSessionSubagents(params: Readonly<{
     });
     const externalSessionRuntime = params.externalSessionRuntime ?? internalExternalSessionRuntime;
 
-    // The roster's only use of session liveness is "has the runtime that owns these rows gone, and
-    // since when" — so that instant, not the raw fields, is what the derivation depends on. Keying
-    // the memo on it keeps the roster off the heartbeat: `activeAt` advances continuously while the
-    // session is attached and this stays `null` the whole time, then changes exactly once when the
-    // runtime is judged gone.
+    // The roster's only use of session liveness is "have these rows ended with their session" — so
+    // that answer, not the raw fields, is what the derivation depends on. Keying the memo on it keeps
+    // the roster off the heartbeat: it stays `null` while the session is attached.
     const runtimeNowMs = useSessionListRuntimeNowMs(params.session !== null);
-    const sessionRuntimeLostSinceMs = params.session
-        ? readSessionRuntimeLostSinceMs(params.session, Math.max(runtimeNowMs, Date.now()))
+    const currentOwnWorkEnd = params.session
+        ? readSessionOwnWorkEnd(params.session, Math.max(runtimeNowMs, Date.now()))
         : null;
+    const ownWorkEnd = useRetainedDeep(currentOwnWorkEnd);
     const expirations = params.session ? readSessionRuntimePresentationFreshnessExpirations(params.session, Math.max(runtimeNowMs, Date.now())) : [];
     useSessionListRuntimeWake(expirations.length > 0 ? Math.min(...expirations) : null);
 
@@ -131,7 +118,7 @@ export function useSessionSubagents(params: Readonly<{
                 presence: params.session.presence,
             },
             messages: subagentMessages,
-            runtimeLostSinceMs: sessionRuntimeLostSinceMs,
+            ownWorkEnd,
             activeExecutionRuns: finishedExecutionRuns.length > 0 ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
             runListUnanswered,
         });
@@ -145,30 +132,24 @@ export function useSessionSubagents(params: Readonly<{
         finishedExecutionRuns,
         runListUnanswered,
         runningExecutionRuns,
-        sessionRuntimeLostSinceMs,
+        ownWorkEnd,
         stableSessionMetadata,
         subagentMessages,
     ]);
-    const subagentsSignature = React.useMemo(
-        () => buildStableJsonSignature(derivedSubagents),
-        [derivedSubagents],
-    );
-    const subagents = useStableValueBySignature(derivedSubagents, subagentsSignature);
+    const subagents = useRetainedDeep(derivedSubagents);
 
     const derivedParticipantTargets = React.useMemo(() => {
         return deriveSessionSubagentRecipients(subagents);
     }, [subagents]);
-    const participantTargetsSignature = React.useMemo(
-        () => buildStableJsonSignature(derivedParticipantTargets),
-        [derivedParticipantTargets],
-    );
-    const participantTargets = useStableValueBySignature(derivedParticipantTargets, participantTargetsSignature);
+    const participantTargets = useRetainedDeep(derivedParticipantTargets);
+
+    const derivedEndedRecipients = React.useMemo(() => deriveEndedSessionSubagentRecipients(subagents), [subagents]);
+    const endedRecipients = useRetainedDeep(derivedEndedRecipients);
 
     const derivedSidechainIds = React.useMemo(() => {
         return deriveSessionSubagentSidechainIds(subagents);
     }, [subagents]);
-    const sidechainIdsSignature = derivedSidechainIds.join('\0');
-    const sidechainIds = useStableValueBySignature(derivedSidechainIds, sidechainIdsSignature);
+    const sidechainIds = useRetainedDeep(derivedSidechainIds);
 
-    return { subagents, runtimeLostSinceMs: sessionRuntimeLostSinceMs, runListAnswered, participantTargets, sidechainIds };
+    return { subagents, ownWorkEnd, runListAnswered, participantTargets, endedRecipients, sidechainIds };
 }

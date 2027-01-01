@@ -45,6 +45,5 @@ export const {
     setPendingTerminalConnect,
     getPendingTerminalConnect,
     clearPendingTerminalConnect,
-    retargetPendingTerminalConnectToServerUrl,
     migratePendingTerminalConnectScopes,
 } = createPendingTerminalConnectOwner(persistence);

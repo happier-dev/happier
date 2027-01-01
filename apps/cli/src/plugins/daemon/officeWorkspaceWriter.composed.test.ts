@@ -10,7 +10,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { bindWorktreeCheckoutAdmission } from '@/plugins/runtime/invocation/services/worktreeCheckout';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
-import * as officeEngine from '../../../../../packages/plugins/document-previews/src/office/engine';
+import { admitWorkspaceOfficeDocument } from '../../../../../packages/plugins/office-editor/src/workspaceDocument';
 
 const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -51,25 +51,25 @@ it('opens and reopens the named Workspace edition and refuses to replace a newer
     } as unknown as PluginInvocationContext); // The real checkout runs with the admitted test Account and temporary filesystem.
     const guest = contact('guest', [{ ...ownerRef, id: 'guest-workspace', projectKey: 'guest-project' }]);
     // The guest has a different admitted Workspace. Naming the owner's file must not read its bytes.
-    await expect(officeEngine.admitWorkspaceOfficeDocument(guest, source, digest(original)))
+    await expect(admitWorkspaceOfficeDocument(guest, source, digest(original)))
         .rejects.toMatchObject({ code: 'office_checkout_unavailable' });
     const context = contact('owner', [ownerRef]);
 
-    const admission = await officeEngine.admitWorkspaceOfficeDocument(context, source, digest(original));
+    const admission = await admitWorkspaceOfficeDocument(context, source, digest(original));
     expect(admission.opened).toEqual({ bytes: original, head: { revision: revisionFromWorkspaceStat(original.length, digest(original)), sha256: digest(original) } });
     const result = await admission.write(saved, admission.opened.head);
     expect(result).toEqual({ ok: true, head: { revision: revisionFromWorkspaceStat(saved.length, digest(saved)), sha256: digest(saved) } });
     if (!result.ok) throw new Error(result.reason);
 
-    await expect(officeEngine.admitWorkspaceOfficeDocument(context, source, digest(original)))
+    await expect(admitWorkspaceOfficeDocument(context, source, digest(original)))
         .rejects.toMatchObject({ code: 'hash_mismatch' });
-    const reopened = await officeEngine.admitWorkspaceOfficeDocument(context, source, result.head.sha256);
+    const reopened = await admitWorkspaceOfficeDocument(context, source, result.head.sha256);
     expect(reopened.opened.bytes).toEqual(saved);
 
     await writeFile(path, competing);
     expect(await reopened.write(original, reopened.opened.head)).toEqual({ ok: false, reason: 'hash_mismatch', recovery: { id: expect.any(String) } });
     expect(await readFile(path)).toEqual(competing);
-    const newest = await officeEngine.admitWorkspaceOfficeDocument(context, source, digest(competing));
+    const newest = await admitWorkspaceOfficeDocument(context, source, digest(competing));
     expect(newest.opened).toEqual({
         bytes: competing,
         head: { revision: revisionFromWorkspaceStat(competing.length, digest(competing)), sha256: digest(competing) },

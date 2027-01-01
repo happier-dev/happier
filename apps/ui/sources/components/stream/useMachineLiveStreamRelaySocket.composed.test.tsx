@@ -152,7 +152,7 @@ function useViewer(target = home) {
                         streamId: input.streamId, streamFamily: input.streamFamily,
                         codecId: input.codecId, viewerCodecs: input.viewerCodecs,
                         iat: Date.now(), exp: Date.now() + 60_000, aud: 'happier-live-stream-relay-authorization' },
-                    signature: { keyId: 'fixture-key', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+                    signature: { keyId: 'fixture-key', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
                 },
             });
             return { ok: true, routeKind: 'server_relay', startRequest, relayAuthorization: startRequest.authorization! };

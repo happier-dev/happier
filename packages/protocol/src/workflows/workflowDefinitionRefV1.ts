@@ -2,7 +2,9 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { QualifiedProjectKeyV1Schema, WorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
+import { WorkflowInputNameSchema } from './workflowReferenceV1.js';
 
 export type WorkflowDefinitionRefV1 =
   | Readonly<{ kind: 'artifact'; artifactId: string }>
@@ -45,20 +47,27 @@ export const WorkflowRepositorySourceLocationV1Schema = lazyZodSchema(() => z.st
   })),
 }));
 
+const repositoryApprovingAccountId = preservedBoundedNfcString(191, 'Account ids');
+
 export const WorkflowAcceptedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('repo'),
   workflow: WorkflowRepositoryRefV1Schema,
   digest: WorkflowRepositoryDigestV1Schema,
+  /** The Account whose approval admitted these exact bytes and their frozen repository children. */
+  versionApproval: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('start'), accountId: repositoryApprovingAccountId, inputNames: z.optional(z.array(WorkflowInputNameSchema)) }),
+    z.strictObject({ kind: z.literal('schedule'), accountId: repositoryApprovingAccountId }),
+  ])),
   ...WorkflowRepositorySourceLocationV1Schema.shape,
 }));
 export type WorkflowAcceptedRepositorySourceV1 = z.infer<typeof WorkflowAcceptedRepositorySourceV1Schema>;
 
 export const WorkflowListedRepositorySourceV1Schema = lazyZodSchema(() => z.strictObject({
-  ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true }).shape,
+  ...z.omit(WorkflowAcceptedRepositorySourceV1Schema, { kind: true, versionApproval: true }).shape,
   path: WorkflowRepositoryPathV1Schema,
 }));
 
-export function projectWorkflowListedRepositorySourceV1({ kind: _kind, ...source }: WorkflowAcceptedRepositorySourceV1) {
+export function projectWorkflowListedRepositorySourceV1({ kind: _kind, versionApproval: _versionApproval, ...source }: WorkflowAcceptedRepositorySourceV1) {
   const ref = parseWorkflowDefinitionRefV1(source.workflow);
   if (ref?.kind === 'repo') return { ...source, path: ref.path };
 }

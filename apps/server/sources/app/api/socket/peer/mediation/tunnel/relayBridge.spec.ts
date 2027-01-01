@@ -6,7 +6,7 @@ import {
     type PeerTcpTunnelRelayEnvelope,
 } from "@happier-dev/protocol";
 import { describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
+import { routeGrantKeyFixture } from "@/app/machines/peer/mediation/routeGrantKey.testkit";
 
 import { mintPeerTcpTunnelRelayAuthorizationV2 } from "@/app/machines/peer/mediation/tunnel";
 import { registerPeerTcpTunnelRelaySocketHandler } from "./registerRelay";
@@ -148,7 +148,7 @@ describe("createPeerTcpTunnelRelayBridge.createTransport.send", () => {
     });
 
     it("routes a signed pseudo-socket tunnel response back to only that preview transport", async () => {
-        const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const keyPair = routeGrantKeyFixture(new Uint8Array(32).fill(19));
         const { io } = createRecordingIo();
         const bridge = createPeerTcpTunnelRelayBridge(io);
         // Both handlers share one coordinator: it is the single cluster admission
@@ -175,7 +175,7 @@ describe("createPeerTcpTunnelRelayBridge.createTransport.send", () => {
             allowedPorts: [5173],
             relayAuthorizationTrustRoots: [{
                 keyId: "relay-key-1",
-                publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString("base64url"),
+                publicKey: Buffer.from(keyPair.publicKey).toString("base64url"),
             }],
         });
 

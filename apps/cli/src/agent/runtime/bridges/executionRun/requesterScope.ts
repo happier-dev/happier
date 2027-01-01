@@ -2,6 +2,7 @@ import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type Extern
 
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExecutionRunState } from './executionRunTypes';
+import { readTurnSourceInput, type AgentInvocationTurnAdmissionWitness } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 /** Explicit Run ownership wins; unattributed 0.2 Runs belong to the installed Account. */
@@ -66,6 +67,24 @@ export function isInstalledAccountExecutionRun(
   ];
   return recorded.includes(installedAccountId)
     && [...recorded, ...launching].every(accountId => accountId === undefined || accountId === installedAccountId);
+}
+
+/** Context carried with a started Session's return for an installed-Account Run. */
+export function readOwnRunSessionStarter(
+  run: Parameters<typeof isInstalledAccountExecutionRun>[0]['run'],
+  installedAccountId: string | undefined,
+  witness: AgentInvocationTurnAdmissionWitness,
+) {
+  if (!isInstalledAccountExecutionRun({ run, installedAccountId })) return undefined;
+  const attribution = witness.actionRequestAttributionV1;
+  if (attribution?.fromAnotherPerson || (attribution?.requester && attribution.requester.accountId !== installedAccountId)) return undefined;
+  const source = readTurnSourceInput(witness);
+  const requestLocalId = source.requestLocalId ?? source.sourceInputId;
+  return {
+    ...(requestLocalId ? { requestLocalId } : {}),
+    ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
+    ...(witness.causalPermissionAuthority ? { causalPermissionAuthority: witness.causalPermissionAuthority } : {}),
+  };
 }
 
 /**

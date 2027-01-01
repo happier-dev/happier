@@ -26,15 +26,15 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
-import { isUsageLimitedRuntimeIssue, presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { useRuntimeIssueCoveredByVisibleUsageLimitCard } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
+import { presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import {
     isTerminalComposerDraftBlockedEvent,
     readTerminalComposerDraftBlockedStateAtMs,
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
 import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
-import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useSessionAcceptedWorkspaceRef, useSessionSelector } from '@/sync/domains/state/storage';
+import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -47,7 +47,7 @@ import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranscriptEventEmphasis } from './transcriptEventEmphasis';
 
-import { ConnectedAccountReconnect } from './ConnectedAccountReconnect';
+import { ConnectedAccountReconnectContent, useConnectedAccountReconnect } from './ConnectedAccountReconnect';
 import { buildConnectedServiceAccountSwitchMessage } from './connectedServiceAccountSwitchMessage';
 import { describeSessionStopMarker } from './sessionStopMarker';
 import { describeCapabilityNotice, type CapabilityNoticePresentation } from './capabilityNotice';
@@ -65,11 +65,13 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 const STOP_MARKER_FRESH_MS = 30_000;
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
-import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameSource, useSessionListRenderableWithServerScope } from '@/sync/domains/state/storage';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { describeFollowInputLine, describeFollowInputSource } from './followInputWords';
-import { describeWorkerUpdateState } from '@/components/work/status/resolveWorkStatusTone';
+import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { followInputNeedsYou } from '@/sync/domains/session/input/hostAuthoredInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -120,6 +122,20 @@ export function TranscriptHostWakeNotice(props: Readonly<{ count: number }>) {
 }
 
 /**
+ * What a followed ask reads as now: null when it never asked, past once its Session's list row waits for
+ * nobody. A source this device holds no row for (no access, another Home, a Run) keeps asking.
+ */
+function useFollowAsk(input: SessionFollowInputV1, serverId?: string | null): Readonly<{ over: boolean; status: WorkStatusPresentation }> | null {
+    const asks = followInputNeedsYou(input);
+    const row = useSessionListRenderableWithServerScope(serverId,
+        asks && 'sourceSessionId' in input.original ? input.original.sourceSessionId : '');
+    if (!asks) return null;
+    const over = row?.hasPendingPermissionRequests === false && row.hasPendingUserActionRequests === false;
+    return { over, status: resolveWorkStatusTone({ kind: 'worker_update', facts: {
+        update: { workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }, earlier: over } }) };
+}
+
+/**
  * Pending Follow identifies its source; the composer owns the waiting count. A worker that needs the
  * person says so with the shared worker state word, so a stopped lead is never the only place the ask hides.
  */
@@ -134,15 +150,18 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
 }>) {
     const { original } = props.followInput;
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
+    const transcript = useSessionTranscriptSource();
+    const serverId = props.serverId ?? transcript.serverId;
+    const address = transcript.kind === 'app' ? normalizeSessionAddress(serverId, sourceSessionId) : null;
+    useSessionContentDemand(address ? [address] : [], { tag: 'transcript.readFollowSource', hydrate: 'unsettled', contentDemand: 'list-display' });
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
     const title = sessionDisplayTitle(source, props.serverId);
-    const needsYou = followInputNeedsYou(props.followInput);
+    const ask = useFollowAsk(props.followInput, props.serverId);
     // What needs the person stands beside the name.
-    const message = needsYou ? describeFollowInputSource(props.followInput, title)
+    const message = ask ? describeFollowInputSource(props.followInput, title)
         : describeFollowInputLine(props.followInput, title, undefined);
     return <TranscriptEventRow event={{ type: 'message', message }}
-        noticeState={needsYou
-            ? describeWorkerUpdateState({ workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }) : undefined}
+        noticeState={ask?.status}
         noticeCount={props.count}
         messageId={props.messageId} sessionId={props.sessionId} serverId={props.serverId} createdAt={props.createdAt} />;
 }
@@ -158,8 +177,9 @@ export function TranscriptFollowSourceAction(props: Readonly<{
     style?: React.ComponentProps<typeof RoundButton>['style'];
 }>) {
     const transcriptSource = useSessionTranscriptSource();
+    const ask = useFollowAsk(props.followInput, props.serverId);
     const { original } = props.followInput;
-    const href = followInputNeedsYou(props.followInput) && 'sourceSessionId' in original
+    const href = ask && !ask.over && 'sourceSessionId' in original
         ? buildScopedSessionRouteHref({ sessionId: original.sourceSessionId, serverId: props.serverId }) : null;
     if (!href || !transcriptSource.navigate) return null;
     const navigate = transcriptSource.navigate;
@@ -197,7 +217,7 @@ function VisitorChatEndedRow(props: Readonly<{ sessionId: string; idle: boolean;
 }
 
 /** Where the left-out item is fixed; quiet, since the line above already says what happened. */
-function CapabilityNoticeLink(props: Readonly<{ notice: CapabilityNoticePresentation }>) {
+function CapabilityNoticeLink(props: Readonly<{ notice: Pick<CapabilityNoticePresentation, 'href' | 'linkLabel'> }>) {
     const { theme } = useUnistyles();
     const router = useRouter();
     return (
@@ -212,6 +232,27 @@ function CapabilityNoticeLink(props: Readonly<{ notice: CapabilityNoticePresenta
             <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         </HappierPressable>
     );
+}
+
+function ProjectSetupNoticeLink(props: Readonly<{
+    notice: CapabilityNoticePresentation;
+    sessionId: string;
+    serverId?: string | null;
+}>) {
+    const scope = useActiveServerAccountScope(props.serverId);
+    const workspace = useSessionAcceptedWorkspaceRef(props.sessionId, scope);
+    if (!workspace) return <CapabilityNoticeLink notice={props.notice} />;
+
+    return <CapabilityNoticeLink notice={{
+        href: buildProjectRouteHref({
+            workspaceRefId: workspace.id,
+            serverId: workspace.serverId,
+            segment: 'scripts',
+            activeRootPath: workspace.rootPath,
+            defaultRootPath: workspace.rootPath,
+        }),
+        linkLabel: t('projects.scripts.environment.title'),
+    }} />;
 }
 
 /** A notice names its link in prose for readers without the action; the action replaces it here. */
@@ -374,7 +415,21 @@ function isObservedOnlyConnectedServiceSwitchAttempt(
     return outcome === 'observed' || event.sessionAdoption === 'observed_only';
 }
 
-function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>): string {
+type RuntimeAuthRecoveryEvent = Extract<AgentEvent, { type: 'connected-service-runtime-auth-recovery' }>;
+
+/** The account a recovery event asks to sign in again. */
+function readReconnectAccount(event: AgentEvent): Readonly<{ serviceId: string; accountId: string }> | null {
+    return event.type === 'connected-service-runtime-auth-recovery' && event.profileId
+        && resolveConnectedServiceUxDiagnosticPresentation(event.diagnostic)?.code
+            === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        ? { serviceId: event.serviceId, accountId: event.profileId } : null;
+}
+
+function isLentSignInEnd(event: RuntimeAuthRecoveryEvent): boolean {
+    return event.status === 'cancelled' && (event.reason === 'access_only_expired' || event.reason === 'provider_access_withdrawn');
+}
+
+function formatRuntimeAuthRecoveryText(event: RuntimeAuthRecoveryEvent, accountConnected: boolean): string {
     if (isExhaustedPoolRetryEvent(event)) {
         return formatExhaustedAccountPoolWait(event.nextRetryAtMs ?? null, Date.now());
     }
@@ -382,6 +437,7 @@ function formatRuntimeAuthRecoveryText(event: Extract<AgentEvent, { type: 'conne
         if (event.reason === 'access_only_expired') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInExpired');
         if (event.reason === 'provider_access_withdrawn') return t('message.connectedServiceRuntimeAuthRecoveryLentSignInWithdrawn');
     }
+    if (accountConnected) return t('connectedServices.detail.profiles.connected');
     const diagnosticPresentation = resolveConnectedServiceUxDiagnosticPresentation(event.diagnostic);
     if (diagnosticPresentation) return t(diagnosticPresentation.statusKey);
     switch (event.status) {
@@ -537,7 +593,7 @@ type TranscriptEventRowProps = {
     followDeliveryProjection?: FollowDeliveryProjectionV1;
     createdAt?: number;
     /** A state word on its own line under the notice, in its tone (a queued Follow whose worker needs the person). */
-    noticeState?: string;
+    noticeState?: WorkStatusPresentation;
     /** Several queued updates from one source read as this one notice: how many it stands for. */
     noticeCount?: number;
     /** What follows the notice in its text column: a recovery the row's owner presents (a refused turn's next step). */
@@ -545,10 +601,20 @@ type TranscriptEventRowProps = {
 };
 
 export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: TranscriptEventRowProps) {
-    return props.event.type === 'connected-service-account-switch'
-        ? <ConnectedServiceAccountSwitchEventRow {...props} event={props.event} />
+    if (props.event.type === 'connected-service-account-switch') return <ConnectedServiceAccountSwitchEventRow {...props} event={props.event} />;
+    const account = props.sessionId ? readReconnectAccount(props.event) : null;
+    return account && props.sessionId
+        ? <ConnectedAccountReconnectEventRow {...props} sessionId={props.sessionId} account={account} />
         : <TranscriptEventRowContent {...props} />;
 });
+
+function ConnectedAccountReconnectEventRow({ account, ...props }: TranscriptEventRowProps & Readonly<{
+    sessionId: string;
+    account: NonNullable<ReturnType<typeof readReconnectAccount>>;
+}>) {
+    const reconnect = useConnectedAccountReconnect({ sessionId: props.sessionId, serverId: props.serverId, ...account });
+    return <TranscriptEventRowContent {...props} reconnect={reconnect} />;
+}
 
 type ConnectedServiceAccountSwitchEventRowProps = TranscriptEventRowProps & Readonly<{
     event: Extract<AgentEvent, { type: 'connected-service-account-switch' }>;
@@ -579,7 +645,10 @@ function OwnedConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccou
     })} />;
 }
 
-function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ connectedServiceSwitchMessage?: string }>) {
+function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{
+    connectedServiceSwitchMessage?: string;
+    reconnect?: ReturnType<typeof useConnectedAccountReconnect>;
+}>) {
     usePreferredLanguage();
     const { theme } = useUnistyles();
     const deemphasized = props.emphasis === 'deemphasized';
@@ -593,7 +662,6 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     let testID: string | undefined;
     let capabilityNotice: CapabilityNoticePresentation | null = null;
     let openUrlAction: SessionOpenUrlActionV1 | null = null;
-    let reconnect: Readonly<{ serviceId: string; accountId: string }> | null = null;
     /** Background work nobody asked for: its glyph and words take tertiary ink. */
     let quiet = false;
     const stopRecord = readSessionStopTranscriptRecordV1(props.event);
@@ -794,7 +862,11 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         }
     } else if (props.event.type === 'connected-service-runtime-auth-recovery') {
         testID = 'transcript-event-connected-service-runtime-auth-recovery';
-        if (props.event.status === 'retry_scheduled') {
+        // A lent sign-in ends for this Session, whatever its account does later.
+        const accountConnected = props.reconnect?.connected === true && !isLentSignInEnd(props.event);
+        if (accountConnected) {
+            iconName = 'check-circle';
+        } else if (props.event.status === 'retry_scheduled') {
             iconName = 'clock';
         } else if (props.event.status === 'dead_lettered') {
             iconName = 'warning';
@@ -803,11 +875,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         } else {
             iconName = 'check-circle';
         }
-        text = formatRuntimeAuthRecoveryText(props.event);
-        if (props.event.profileId && resolveConnectedServiceUxDiagnosticPresentation(props.event.diagnostic)?.code
-            === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
-            reconnect = { serviceId: props.event.serviceId, accountId: props.event.profileId };
-        }
+        text = formatRuntimeAuthRecoveryText(props.event, accountConnected);
     } else if (props.event.type === 'connected-service-account-switch-deferral') {
         // O1: switch-deferral — policy
         testID = 'transcript-event-connected-service-account-switch-deferral';
@@ -861,15 +929,19 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                         {props.noticeCount && props.noticeCount > 1
                             ? <Text style={styles.noticeCount}>{` ${t('sessionWork.workerUpdate.andMore', { count: props.noticeCount - 1 })}`}</Text> : null}
                     </Text>
-                    {props.noticeState ? <Text style={[workStatusWordStyle('attention'), styles.noticeState]}>{props.noticeState}</Text> : null}
+                    {props.noticeState ? <Text style={[workStatusWordStyle(props.noticeState.tone), styles.noticeState]}>{props.noticeState.word}</Text> : null}
                     {detailText ? (
                         <Text selectable style={styles.detailText} testID={testID ? `${testID}-detail` : undefined}>
                             {detailText}
                         </Text>
                     ) : null}
-                    {reconnect && props.sessionId ? <ConnectedAccountReconnect sessionId={props.sessionId} serverId={props.serverId} {...reconnect} /> : null}
+                    {props.reconnect ? <ConnectedAccountReconnectContent {...props.reconnect} /> : null}
                     {openUrlAction ? <TranscriptOpenUrlAction action={openUrlAction} /> : null}
-                    {capabilityNotice && props.navigationEnabled !== false ? <CapabilityNoticeLink notice={capabilityNotice} /> : null}
+                    {capabilityNotice && props.navigationEnabled !== false
+                        ? capabilityNotice.projectSetupRepair && props.sessionId
+                            ? <ProjectSetupNoticeLink notice={capabilityNotice} sessionId={props.sessionId} serverId={props.serverId} />
+                            : <CapabilityNoticeLink notice={capabilityNotice} />
+                        : null}
                     {capabilityNotice?.technicalDetails.length && props.navigationEnabled !== false ? (
                         <TechnicalDetailsDisclosure
                             title={t('approvals.technicalDetails')}
@@ -904,7 +976,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
 /**
  * A failed turn or rejected input in the transcript: the app's one inline failure notice (A2, `SurfaceStateCard`
  * line) on the transcript's row rhythm. The cause reads as its sentence, the typed raw cause sits behind its
- * Details, and a recovery the row's owner offers (a refused Team credential, a missing sign-in) stands under the
+ * Details at the sentence's end, and a recovery the row's owner offers (a refused Team credential, a missing sign-in) stands under the
  * sentence's words.
  */
 export function TranscriptFailureNotice(props: Readonly<{
@@ -914,13 +986,9 @@ export function TranscriptFailureNotice(props: Readonly<{
     /** The row's stored words when `text` stands in for them. */
     agentText?: string | null;
     recovery?: React.ReactNode;
-    quotaSummaryCanMoveToCard?: boolean;
     vendorLink?: Readonly<{ url: string; label: string; serverId?: string }>;
     tone?: 'warning';
 }>) {
-    const quotaSummaryIsOnCard = useRuntimeIssueCoveredByVisibleUsageLimitCard(
-        props.quotaSummaryCanMoveToCard && isUsageLimitedRuntimeIssue(props.issue) ? props.issue : null,
-    );
     // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
     const preview = props.issue?.sanitizedPreview;
     const agentText = preview && props.agentText?.endsWith(preview) ? null : props.agentText;
@@ -930,21 +998,26 @@ export function TranscriptFailureNotice(props: Readonly<{
     const openUrlAction = action
         ? readSessionEventOpenUrlActionV1({ [SESSION_EVENT_ACTION_SIDECAR_KEY]: action })
         : null;
+    const line = (
+        <HappierBodyEdgeContext.Provider value>
+            <SurfaceStateCard
+                testID="transcript-event-runtime-issue"
+                size="line"
+                kind={props.tone ?? "error"}
+                title={props.text}
+                titleContent={props.findSourceRanges?.length
+                    ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
+            />
+        </HappierBodyEdgeContext.Provider>
+    );
     return (
         <View style={styles.container}>
-            {quotaSummaryIsOnCard ? null : <HappierBodyEdgeContext.Provider value>
-                <SurfaceStateCard
-                    testID="transcript-event-runtime-issue"
-                    size="line"
-                    kind={props.tone ?? "error"}
-                    title={props.text}
-                    titleContent={props.findSourceRanges?.length
-                        ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
-                />
-            </HappierBodyEdgeContext.Provider>}
-            {technicalLines.length ? <View style={styles.failureRecovery}><TechnicalDetailsDisclosure
+            {technicalLines.length ? <TechnicalDetailsDisclosure
                 testID="transcript-event-runtime-issue-details-toggle"
-                title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
+                title={t('approvals.technicalDetails')}
+                lines={technicalLines}
+                line={line}
+            /> : line}
             {openUrlAction ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction action={openUrlAction} /></View> : null}
             {props.vendorLink ? <View style={styles.failureRecovery}><TranscriptOpenUrlAction
                 action={{ kind: 'open_url', url: props.vendorLink.url }} label={props.vendorLink.label} serverId={props.vendorLink.serverId}

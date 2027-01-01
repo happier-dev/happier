@@ -1,6 +1,7 @@
 import type { PublicReleaseRingId, PublicReleaseRingLabel, resolveCliInvokerNameForPublicRing } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DaemonServiceMode, DaemonServiceTargetMode } from '@/daemon/service/plan';
+import type { OLDER_HOME_CODE } from '@/features/serverFeaturesClient';
 
 /**
  * The canonical analysis output for `happier doctor repair`.
@@ -35,6 +36,7 @@ type AuthProfileTarget = Readonly<{
 export type AuthProfileSnapshot = AuthProfileTarget & Readonly<{
   credentialState: 'missing' | 'valid' | 'invalid' | 'unknown' | 'stored-unverified';
   machineRegistered: boolean;
+  registrationBlocker?: typeof OLDER_HOME_CODE;
   isActive: boolean;
 }>;
 
@@ -382,6 +384,7 @@ export type AuthExpiredForActiveProfile = RepairFindingBase & AuthProfileTarget 
 
 export type MachineNotRegisteredForProfile = RepairFindingBase & AuthProfileTarget & Readonly<{
   kind: 'machine_not_registered_for_profile';
+  registrationBlocker?: AuthProfileSnapshot['registrationBlocker'];
 }>;
 
 /**

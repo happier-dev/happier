@@ -1,3 +1,6 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -12,7 +15,6 @@ import {
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  verifyExternalActionMachineRequestV1,
   projectSessionAccessCapabilitiesV1,
   FeaturesResponseSchema,
   ExternalActionExecutionAuthorizationV1Schema,
@@ -20,7 +22,6 @@ import {
   type PluginInputTypeContributionV1,
 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import tweetnacl from 'tweetnacl';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -165,7 +166,7 @@ describe('CLI Board Action family', () => {
     };
     vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
       features: { sessions: { enabled: true, board: { enabled: true } }, sharing: { session: { enabled: true } } },
-      capabilities: { serverIdentity: { serverIdentityId: home } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: home } },
     })));
     app.get('/v1/account/profile', async () => ({ id: accountId }));
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: { ...rawSession, id: sessionId, active,
@@ -226,7 +227,7 @@ describe('CLI Board Action family', () => {
     app.get('/v1/account/profile', async () => ({ id: account.accountId }));
     vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({
       features: { sessions: { enabled: true, board: { enabled: true } } },
-      capabilities: { serverIdentity: { serverIdentityId: account.serverId } },
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: account.serverId } },
     })));
     app.get('/v2/sessions/session-one/system-records/record', async request => ({
       record: (request.query as Record<string, string>).kind === 'layout.v1' ? null : {
@@ -370,7 +371,7 @@ describe('CLI Board Action family', () => {
     app.get('/v1/artifacts', async () => []);
     app.get(`/v2/sessions/${sessionId}/system-records/record`, async () => ({ record: null }));
     app.get(`/v2/sessions/${sessionId}/system-records`, async () => ({ records: [], hasNext: false, nextCursor: null }));
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const signingKey = installationKeyPairFixture(new Uint8Array(32).fill(31));
     let resourceReads = 0;
     const { executor, deps } = createCliActionExecutorHarness({ credentials: { token, encryption: null }, token,
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'local-profile', serverIdentityId, serverHttpBaseUrl: 'http://board.test',
@@ -447,7 +448,7 @@ describe('CLI Board Action family', () => {
       const accountId = 'owner';
       const sessionId = 'c000000000000000000000052';
       const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-      const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+      const signingKey = installationKeyPairFixture(new Uint8Array(32).fill(32));
       const target = { kind: 'machine' as const, machineId: 'machine-one' };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'agent-read-proof', binding: {
         accountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
@@ -532,7 +533,7 @@ describe('CLI Board Action family', () => {
       getServerBinding: () => ({ serverId: 'home-a', serverUrl: 'http://board.test' }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
         features: { sessions: { enabled: true, board: { enabled: true } }, sharing: { session: { enabled: true } } },
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_board_runtime' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_board_runtime' } },
       }) }),
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: 'runtime-session', encryptionMode: 'plain' }),
       updateMetadata() {}, getMetadataSnapshot: () => createTestMetadata(),
@@ -1072,17 +1073,17 @@ describe('CLI Board Action family', () => {
     { surface: 'agent', networkPolicy: 'allowed' }, { surface: 'session-agent', networkPolicy: 'allowed' },
     { surface: 'cli', networkPolicy: 'allowed' }, { surface: 'admitted-cli', networkPolicy: 'allowed' },
     { surface: 'agent', networkPolicy: 'off' },
-  ] as const)('publishes a confined workspace folder through the composed $surface Session Action with $networkPolicy network policy without creating an Artifact', async ({ surface, networkPolicy }) => {
+  ] as const)('checks checkout custody for a confined workspace folder through the composed $surface Session Action with $networkPolicy network policy', async ({ surface, networkPolicy }) => {
     accountSettingsBody = { ...allowedVisualPolicy, agentHtmlNetworkPolicy: networkPolicy };
     const directory = await mkdtemp(join(tmpdir(), 'happier-session-html-'));
     try {
       const sessionId = 'c111111111111111111111111';
       const metadata = createTestMetadata({ path: directory, machineId: 'machine-one' });
-      await updateMachineRegistration(() => ({ machineId: 'machine-one' }));
+      await updateMachineRegistration(() => ({ machineId: 'machine-one', accountId: 'account' }));
       const token = surface === 'session-agent' ? 'runner-session-token' : `fixture.${Buffer.from(JSON.stringify({ sub: 'account',
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null };
-      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
       const target = { kind: 'machine' as const, machineId: 'machine-one' };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'folder-authority', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
@@ -1133,6 +1134,13 @@ describe('CLI Board Action family', () => {
         try {
           await runtime.mcp.connect(hostTransport); await client.connect(agentTransport);
           const result = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input } });
+          if (surface === 'session-agent') {
+            // This Session-only host has neither an Account identity nor an authenticated checkout answer from the daemon.
+            expect(result.isError).toBe(true);
+            expect(readToolResult(result)).toMatchObject({ errorCode: 'filesystem_identity_custody_unavailable' });
+            expect(writes).toEqual([]);
+            return;
+          }
           expect(result.isError, JSON.stringify(result)).not.toBe(true);
           expect(readToolResult(result)).toMatchObject({ itemDestination: 'transcript', result: { outcome: 'created' } });
           if (networkPolicy === 'off') expect(readToolResult(result)).toMatchObject({
@@ -1403,7 +1411,7 @@ describe('CLI Board Action family', () => {
     // Old Home never qualifies Team/Group detail; at most a bare owner/direct read occurs.
   });
   it('signs every external Board Home read without sending the daemon bearer', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'session-one' };
     const authorization = {
       v: 1,
@@ -1486,7 +1494,7 @@ describe('CLI Board Action family', () => {
   it('creates a current external widget reference through the exact signed Board writer and refuses retired shapes', async () => {
     const previousMetadata = rawSession.metadata;
     rawSession.metadata = JSON.stringify({ machineId: 'machine-session' });
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'session-one' };
     const authorization = {
       v: 1,

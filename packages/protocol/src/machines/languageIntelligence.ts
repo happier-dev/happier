@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkspaceFileEditSetFileSchema, WorkspaceFileEditPositionSchema, WorkspaceFileEditRangeSchema, DaemonWorkspaceFileReplaceApplyResponseSchema } from './workspaceFiles.js';
@@ -221,7 +222,7 @@ export const LanguageIntelligenceSemanticTokensSchema = lazyZodSchema(() => z.st
   data: z.optional(z.array(revision())), edits: z.optional(z.array(z.strictObject({ start: revision(), deleteCount: revision(), data: z.optional(z.array(revision())) }))),
 }));
 export type LanguageIntelligenceSemanticTokens = z.infer<typeof LanguageIntelligenceSemanticTokensSchema>;
-export const DaemonLspQueryResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonLspQueryResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.discriminatedUnion('kind', [
     z.strictObject({ ...queryProvenance, kind: z.literal('ai.nextEdit'), version: revision(),
       edits: z.array(LanguageIntelligencePredictedEditSchema), usage: z.optional(z.strictObject({
@@ -256,7 +257,7 @@ export const DaemonLspQueryResponseSchema = lazyZodSchema(() => z.union([
     z.strictObject({ ...queryProvenance, kind: z.enum(['rename', 'willRenameFiles']), files: z.array(WorkspaceFileEditSetFileSchema) }),
     z.strictObject({ ...queryProvenance, kind: z.literal('codeActions'), actions: z.array(LanguageIntelligenceCodeActionSchema) }),
   ]), failureSchema,
-]));
+])));
 export type DaemonLspQueryResponse = z.infer<typeof DaemonLspQueryResponseSchema>;
 
 /** Mutation envelopes are closed; preview queries never acquire write authority. */
@@ -273,7 +274,7 @@ export const DaemonLspApplyRequestSchema = lazyZodSchema(() => z.strictObject({
   ]),
 }));
 export type DaemonLspApplyRequest = z.infer<typeof DaemonLspApplyRequestSchema>;
-export const DaemonLspApplyResponseSchema = lazyZodSchema(() => z.union([DaemonWorkspaceFileReplaceApplyResponseSchema, failureSchema]));
+export const DaemonLspApplyResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([DaemonWorkspaceFileReplaceApplyResponseSchema, failureSchema])));
 export type DaemonLspApplyResponse = z.infer<typeof DaemonLspApplyResponseSchema>;
 
 export const LanguageIntelligenceDiagnosticsEntrySchema = lazyZodSchema(() => z.strictObject({
@@ -291,7 +292,7 @@ export const DaemonLspWatchResponseSchema = lazyZodSchema(() => z.union([
 export type DaemonLspWatchResponse = z.infer<typeof DaemonLspWatchResponseSchema>;
 export const DaemonLspRestartRequestSchema = lazyZodSchema(() => z.strictObject({ rootPath: nonempty(), serverId: z.optional(nonempty()) }));
 export type DaemonLspRestartRequest = z.infer<typeof DaemonLspRestartRequestSchema>;
-export const DaemonLspRestartResponseSchema = lazyZodSchema(() => z.union([z.strictObject({ status: z.literal('ok') }), failureSchema]));
+export const DaemonLspRestartResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([z.strictObject({ status: z.literal('ok') }), failureSchema])));
 export type DaemonLspRestartResponse = z.infer<typeof DaemonLspRestartResponseSchema>;
 
 export type LanguageIntelligenceSyncInput = DaemonLspSyncRequest;

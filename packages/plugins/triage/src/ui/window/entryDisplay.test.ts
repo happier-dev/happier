@@ -12,6 +12,7 @@ import {
 import {
   projectTriageEntryDisplay,
   readTriageEntryRowAnnouncementV1,
+  readTriageEntryRowContextV1,
 } from './entryDisplay.js';
 
 const SOURCE = { pluginId: 'happier.forge', localId: 'items' } as const;
@@ -80,6 +81,16 @@ function row(input: Partial<TriageListRowV1> = {}): TriageListRowV1 {
     observations,
   };
 }
+
+describe('readTriageEntryRowContextV1', () => {
+  it('names an address beside the title, and never the title a second time', () => {
+    const facts = { kindId: 'task', title: 'Order new hangers', lifecycleLabel: 'To do' };
+    expect(readTriageEntryRowContextV1({ ...facts, scopeLabel: 'Order new hangers' }))
+      .toEqual({ label: 'task · To do', description: 'task' });
+    expect(readTriageEntryRowContextV1({ ...facts, scopeLabel: 'shop/window', identifierLabel: 'OPS-7' }))
+      .toEqual({ label: 'task · OPS-7 · To do', description: 'task, OPS-7' });
+  });
+});
 
 describe('projectTriageEntryDisplay', () => {
   it('carries the source-authored short place name without changing its full scope or address', () => {

@@ -82,6 +82,17 @@ export type KeyChallengeV2IssueRequest = z.infer<
   typeof KeyChallengeV2IssueRequestSchema
 >;
 
+export const KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM = 'audienceOrigin';
+
+/** Invalid or repeated values leave the challenge's audience at its default. */
+export function readRequestedKeyChallengeAudienceOrigin(query: unknown): string | null {
+  const name = KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM;
+  if (typeof query !== 'object' || query === null || !(name in query)) return null;
+  const value = query[name];
+  const parsed = KeyChallengeV2AudienceOriginSchema.safeParse(value);
+  return parsed.success && parsed.data === value ? parsed.data : null;
+}
+
 /** A Home without a configured address says so with `origin: null` and names itself only by its Home identity. */
 export const KeyChallengeV2IssueResponseSchema = lazyZodSchema(() => z.strictObject({
     challengeId: ChallengeIdSchema,

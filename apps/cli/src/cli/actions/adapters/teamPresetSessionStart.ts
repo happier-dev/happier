@@ -20,7 +20,7 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { readManagedMachine, readManagedMachinePreset } from '@/machines/managed/readManagedMachine';
 import { throwCliActionFailure } from '@/cli/commands/session/shared/cliActionFailureError';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
+import { isApprovalRequestCreatedResult, tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { configuration } from '@/configuration';
@@ -29,10 +29,17 @@ import type { getServerProfile } from '@/server/serverProfiles';
 import { observeAuthenticatedHomeConnection } from '@/server/profileObservation';
 import { toPowerShellStringLiteral } from '@/daemon/platform/windows/visibleConsoleSpawn';
 import type { ActionCliFixedServerTarget } from '../actionServerTarget';
+import { ACTION_CLI_MANAGED_CREATION_REQUEST_ID_FLAG, ACTION_CLI_MANAGED_ID_FLAG } from '../flags';
 
 function refuse(errorCode: string, error = errorCode): never {
   return throwCliActionFailure({ ok: false, errorCode, error, effectAttempted: false });
 }
+
+type ManagedSelection = Readonly<{ managedId: string }> | Readonly<{ creationRequestId: string }>;
+type TeamPresetSessionStartOutcome = boolean | Readonly<{
+  kind: 'own_direct';
+  input: ReturnType<typeof SessionSpawnNewMachineActionInputV2Schema.parse>;
+}>;
 
 export async function handleTeamPresetSessionStart(params: Readonly<{
   credentials: StoredCredentials;
@@ -40,14 +47,14 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
   serverIdentityId?: string;
   input: unknown;
   requestId: string;
-  managedId: string | null;
+  managedSelection: ManagedSelection | null;
   explicitHome: boolean;
   json: boolean;
   signal?: AbortSignal;
   getServerProfile: typeof getServerProfile;
   executeAcquire: (actionId: typeof MANAGED_ACQUIRE_ACTION_ID_V1, input: ManagedAcquireInputV1, homeId: string) => Promise<ActionExecuteResult>;
-}>): Promise<boolean> {
-  const { credentials, home, signal, managedId } = params;
+}>): Promise<TeamPresetSessionStartOutcome> {
+  const { credentials, home, signal, managedSelection } = params;
   const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(params.input);
   if (!parsed.success || parsed.data.executionTarget || parsed.data.managedTargetPlacement) return false;
   const start = parsed.data;
@@ -60,12 +67,12 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
     serverUrl: serverHttpBaseUrl, token: credentials.token, signal,
   }))?.serverIdentityId;
   if (homeId !== placement.homeId) {
-    if (managedId !== null) refuse('server_target_mismatch');
+    if (managedSelection) refuse('server_target_mismatch');
     return false;
   }
   const account = { credentials, serverHttpBaseUrl, homeId, signal };
-  if (managedId !== null) {
-    const row = await readManagedMachine({ ...account, managedId }).catch(error => {
+  if (managedSelection) {
+    const row = await readManagedMachine({ ...account, ...managedSelection }).catch(error => {
       if (error instanceof ManagedMachineControllerError) refuse(error.code);
       throw error;
     });
@@ -78,7 +85,7 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
     if (!machineId) {
       refuse(MANAGED_LIFECYCLE_PENDING, 'This computer is still waiting for your approval in the App. Approve it in the Inbox and run the same command again.');
     }
-    await runWithServerHttpBaseUrl(home, async () => {
+    return await runWithServerHttpBaseUrl(home, async (): Promise<TeamPresetSessionStartOutcome> => {
       const modeApi = createConnectedServiceCredentialApi(credentials);
       const getAccountEncryptionMode: typeof modeApi.getAccountEncryptionMode = async options => {
         const mode = await modeApi.getAccountEncryptionMode({ ...options, signal, usage: 'fresh-authority', throwOnTransportError: true });
@@ -92,13 +99,19 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
         credentials, token: credentials.token, serverId: home.serverId, serverIdentityId: homeId, serverHttpBaseUrl,
       });
       const executor = createActionExecutor({ approvalsCreate, machineAccessAction });
-      const target = { serverId: homeId, machineId: machineId };
-      const result = await executor.requestRequesterAppSessionStart({
+      const target = { serverId: homeId, machineId };
+      const input = {
         ...start, executionTarget: target,
-        sessionPlacement: { kind: 'machine', target, ...(placement.projectFiles ? { projectFiles: placement.projectFiles } : {}) },
-        managedCreation: { homeId, managedId, ...(row.controller ? { controller: row.controller } : {}) },
-      }, { surface: 'cli', authority: 'present_user', serverId: home.serverId, serverIdentityId: homeId,
-        runtimeAccountId: requesterId, actionRequestId: params.requestId, signal });
+        sessionPlacement: { kind: 'machine' as const, target,
+          ...(placement.projectFiles ? { projectFiles: placement.projectFiles } : {}),
+          ...(placement.projectFilesSource ? { projectFilesSource: placement.projectFilesSource } : {}) },
+        managedCreation: { homeId, managedId: row.id, ...(row.controller ? { controller: row.controller } : {}) },
+      };
+      const result = await executor.requestRequesterAppSessionStart(input, {
+        surface: 'cli', authority: 'present_user', serverId: home.serverId, serverIdentityId: homeId,
+        runtimeAccountId: requesterId, actionRequestId: params.requestId, signal,
+      });
+      if ('kind' in result) return { kind: 'own_direct', input };
       if (!result.ok) {
         if (result.effectAttempted === false && (result.errorCode === ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE
           || result.errorCode === 'recipient_key_unavailable')) {
@@ -106,11 +119,11 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
         }
         throwCliActionFailure(result);
       }
-      if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json: params.json, result: result.result })) return;
+      if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json: params.json, result: result.result })) return true;
       if (params.json) await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data: result.result });
       else console.log('The App has already started this Session.');
+      return true;
     });
-    return true;
   }
 
   const mode = await runWithServerHttpBaseUrl(home, () => createConnectedServiceCredentialApi(credentials)
@@ -124,15 +137,17 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
 
   // Acquire only the computer. The Session draft stays local in the printed command.
   const acquired = await params.executeAcquire(MANAGED_ACQUIRE_ACTION_ID_V1, {
-    selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision },
+    selection: { kind: 'preset', homeId, id: preset.id, revision: preset.revision,
+      ...(placement.poolId ? { poolId: placement.poolId } : {}) },
   }, homeId);
   if (!acquired.ok) throwCliActionFailure(acquired);
-  if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json: params.json,
-    result: acquired.result, automationNotices: acquired.automationNotices })) return true;
-  const accepted = ManagedAcceptedV1Schema.parse(acquired.result);
+  const approval = isApprovalRequestCreatedResult(acquired.result) ? acquired.result : null;
+  const accepted = approval ? null : ManagedAcceptedV1Schema.parse(acquired.result);
+  const selector = accepted ? [ACTION_CLI_MANAGED_ID_FLAG, accepted.managedId]
+    : [ACTION_CLI_MANAGED_CREATION_REQUEST_ID_FLAG, params.requestId];
   const startRequestId = randomUUID();
   const argv = [readCliToolName(), 'actions', 'invoke', SESSION_SPAWN_NEW_ACTION_ID_V1,
-    '--managed-id', accepted.managedId, '--request-id', startRequestId,
+    ...selector, '--request-id', startRequestId,
     ...(params.explicitHome ? ['--server-id', home.serverId] : []),
     '--input-json', JSON.stringify({ ...start, creationKey: start.creationKey ?? `manual:${startRequestId}` })];
   const command = process.platform === 'win32'
@@ -143,10 +158,12 @@ export async function handleTeamPresetSessionStart(params: Readonly<{
     : configuration.webappUrl;
   const appUrl = webappUrl ? stripVTControlCharacters(webappUrl).replace(/\p{Cc}/gu, '') : undefined;
   if (params.json) {
-    await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data: { acquire: accepted, command, appUrl },
+    await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data: { ...(accepted ? { acquire: accepted } : approval), command, appUrl },
       automationNotices: acquired.automationNotices });
   } else {
-    console.log('Open the Inbox in the Happier app to answer the computer sign-in request.');
+    if (!await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json: false, result: acquired.result })) {
+      console.log('Open the Inbox in the Happier app to answer the computer sign-in request.');
+    }
     if (appUrl) console.log(appUrl);
     console.log('After you approve the computer, run this command to ask the App to start the Session.');
     console.log(command);

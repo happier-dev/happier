@@ -1,18 +1,21 @@
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
-import { signApiTokenChildStatementV1, type ApiTokenChildStatementV1 } from '../auth/apiTokenChildStatementV1.js';
+import { createApiTokenChildStatementV1, type ApiTokenChildStatementV1 } from '../auth/apiTokenChildStatementV1.js';
+import { ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
-import { deriveApiTokenProofKeyPairV1 } from '../crypto/apiTokenEncryptionAccess.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { deriveEd25519KeyPair, signEd25519Message } from '../crypto/ed25519.js';
+import { deriveChildApiTokenSecretV1, deriveLimitedApiTokenSecretV1 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2, type EmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
+import { deriveApiTokenPermissionKeyHashV1, signEmbedSessionRecipientBindingV2, type EmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '../machines/identity/machineInstallationDataKeyV1.js';
 import { SESSION_STATUS_GET_ACTION_ID_V1 } from './actionIds.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
 import { openExternalActionRequestV2, openExternalActionResponseV2, openLimitedApiTokenRequestV1, prepareExternalActionResponseV2,
   sealExternalActionRequestV2, sealLimitedApiTokenRequestV1 } from './externalActionEncryption.js';
-import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../crypto/accountScopedCipher.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 
 const contentRoot = new Uint8Array(32).fill(41);
 const { randomBytes } = tweetnacl;
@@ -22,22 +25,23 @@ const nowMs = Date.parse('2026-12-24T00:00:00.000Z');
 const binding = { serverIdentityId: 'srv_home', accountId: 'owner', credentialId: 'b3c8a1de-5b2f-4c61-9a53-0f3de6a6c001',
   actionId: 'session.message.send', requestId: 'request-1', target: { kind: 'session' as const, sessionId: 'session-1' } };
 const input = { sessionId: 'session-1', message: 'continue' };
+const owned = { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: binding.credentialId };
+/** The secret in the credential. The computer is never told it. */
+const tokenSecret = deriveLimitedApiTokenSecretV1(contentRoot, owned);
 
 async function fixture() {
   const laptop = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
   const tower = await createXWingDraft11Recipient(new Uint8Array(32).fill(8));
   const recipientPublicKey = encodeBase64(tower.publicKey, 'base64url');
-  const proof = deriveApiTokenProofKeyPairV1(new Uint8Array(32).fill(3));
-  const statement: EmbedSessionRecipientBindingV2 = { v: 2, homeId: binding.serverIdentityId, accountId: binding.accountId,
-    tokenId: binding.credentialId, recipientPublicKey, proofPublicKey: encodeBase64(proof.publicKey, 'base64url'), grant, expiresAt: null,
+  const statement: EmbedSessionRecipientBindingV2 = { v: 2, ...owned, recipientPublicKey, grant, expiresAt: null,
     computers: [
       { machineId: 'laptop', installationId: 'install-laptop', installationXWingPublicKey: encodeBase64(laptop.publicKey, 'base64url') },
       { machineId: 'tower', installationId: 'install-tower', installationXWingPublicKey: encodeBase64(tower.publicKey, 'base64url') },
     ] };
-  const seal = (change: Partial<EmbedSessionRecipientBindingV2> = {}, options: Partial<Parameters<typeof sealLimitedApiTokenRequestV1>[0]> = {}) =>
-    sealLimitedApiTokenRequestV1({ binding, input, randomBytes, projectMachineRuntimeDemand, nowMs, proofSecretKey: proof.secretKey,
-      permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(contentRoot), sessionDataKey: new Uint8Array(32).fill(4),
-      recipientBinding: signEmbedSessionRecipientBindingV2({ payload: { ...statement, ...change }, contentRoot }), ...options });
+  const seal = async (change: Partial<EmbedSessionRecipientBindingV2> = {}, options: Partial<Parameters<typeof sealLimitedApiTokenRequestV1>[0]> = {}) =>
+    sealLimitedApiTokenRequestV1({ binding, input, randomBytes, projectMachineRuntimeDemand, nowMs, tokenSecret,
+      permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(contentRoot), sessionDataKey: new Uint8Array(32).fill(4),
+      recipientBinding: await signEmbedSessionRecipientBindingV2({ payload: { ...statement, ...change }, contentRoot, randomBytes }), ...options });
   const computers = { laptop, tower };
   const openKey = async (envelope: NonNullable<Awaited<ReturnType<typeof seal>>>['envelope'], machineId: keyof typeof computers, requestId = binding.requestId) => {
     const installationId = `install-${machineId}`;
@@ -49,7 +53,7 @@ async function fixture() {
   const open = (envelope: unknown, invocationKey: Uint8Array, options: Partial<Parameters<typeof openLimitedApiTokenRequestV1>[0]> = {}) =>
     openLimitedApiTokenRequestV1({ envelope, binding, invocationKey, contentRoot, projectMachineRuntimeDemand,
       computer: { machineId: 'laptop', installationId: 'install-laptop' }, homeGrant: grant, nowMs, ...options });
-  return { statement, proof, seal, openKey, open };
+  return { statement, seal, openKey, open };
 }
 
 describe('limited API token request', () => {
@@ -58,7 +62,7 @@ describe('limited API token request', () => {
     const sealed = (await f.seal({}, { readExactSessionDataKey: async () => { throw new Error('an explicitly supplied key must win'); } }))!;
     for (const machineId of ['laptop', 'tower'] as const) {
       const key = (await f.openKey(sealed.envelope, machineId))!;
-      expect(f.open(sealed.envelope, key, { computer: { machineId, installationId: `install-${machineId}` } })).toEqual({
+      expect(await f.open(sealed.envelope, key, { computer: { machineId, installationId: `install-${machineId}` } })).toEqual({
         request: { input }, recipientTokenId: binding.credentialId, recipientPublicKey: f.statement.recipientPublicKey, sessionDataKey: new Uint8Array(32).fill(4) });
     }
     const execution = { ok: true, result: { status: 'sent' } };
@@ -73,7 +77,7 @@ describe('limited API token request', () => {
     const start = (machineId: string) => f.seal({}, { binding: { ...binding, target: { kind: 'machine', machineId } } });
     expect((await start('laptop'))!.envelope.invocationKeys?.map(entry => entry.installationId)).toEqual(['install-laptop']);
     expect(await start('unlisted')).toBeNull();
-    expect(await f.seal({}, { permissionPublicKey: deriveApiTokenPermissionPublicKeyV1(new Uint8Array(32).fill(42)) })).toBeNull();
+    expect(await f.seal({}, { permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(new Uint8Array(32).fill(42)) })).toBeNull();
   });
 
   it('uses the single signed computer when the caller has no target', async () => {
@@ -100,41 +104,85 @@ describe('limited API token request', () => {
     const f = await fixture();
     const { envelope } = (await f.seal())!;
     const key = (await f.openKey(envelope, 'laptop'))!;
-    expect(f.open(envelope, key)).not.toBeNull();
-    expect(f.open(envelope, key, change)).toBeNull();
+    expect(await f.open(envelope, key)).not.toBeNull();
+    expect(await f.open(envelope, key, change)).toBeNull();
   });
 
   it('says when Home\'s rules aren\'t the owner\'s', async () => {
     const f = await fixture();
     const { envelope } = (await f.seal())!;
     const key = (await f.openKey(envelope, 'laptop'))!;
-    expect(f.open(envelope, key, { homeGrant: { ...grant, actions: null } })).toBe('rules_changed');
+    expect(await f.open(envelope, key, { homeGrant: { ...grant, actions: null } })).toBe('rules_changed');
   });
 
   it('refuses after the end date, and a request key moved to another request', async () => {
     const f = await fixture();
     const { envelope } = (await f.seal({ expiresAt: '2026-12-25T00:00:00.000Z' }))!;
     const key = (await f.openKey(envelope, 'laptop'))!;
-    expect(f.open(envelope, key)).not.toBeNull();
-    expect(f.open(envelope, key, { nowMs: Date.parse('2026-12-25T00:00:00.000Z') })).toBeNull();
+    expect(await f.open(envelope, key)).not.toBeNull();
+    expect(await f.open(envelope, key, { nowMs: Date.parse('2026-12-25T00:00:00.000Z') })).toBeNull();
     expect(await f.openKey(envelope, 'laptop', 'request-2')).toBeNull();
   });
 
   it('refuses content that anyone but the token put together', async () => {
     const f = await fixture();
-    const other = deriveApiTokenProofKeyPairV1(new Uint8Array(32).fill(9));
-    const forged = (await f.seal({}, { proofSecretKey: other.secretKey }))!;
-    expect(f.open(forged.envelope, (await f.openKey(forged.envelope, 'laptop'))!)).toBeNull();
+    const forged = (await f.seal({}, { tokenSecret: new Uint8Array(32).fill(9) }))!;
+    expect(await f.open(forged.envelope, (await f.openKey(forged.envelope, 'laptop'))!)).toBeNull();
     const material = { type: 'contentRoot' as const, contentRoot: randomBytes(32) };
     const seal = (limitedApiToken?: Parameters<typeof sealExternalActionRequestV2>[0]['limitedApiToken']) => sealExternalActionRequestV2({
       binding, input, material, randomBytes, projectMachineRuntimeDemand,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ...(limitedApiToken ? { limitedApiToken } : {}) });
-    expect(f.open(seal(), material.contentRoot)).toBeNull();
-    const proven = seal({ binding: signEmbedSessionRecipientBindingV2({ payload: f.statement, contentRoot }),
-      signedAt: new Date(nowMs).toISOString(), proofSecretKey: f.proof.secretKey });
-    expect(f.open(proven, material.contentRoot)).not.toBeNull();
+    expect(await f.open(seal(), material.contentRoot)).toBeNull();
+    const proven = seal({ binding: await signEmbedSessionRecipientBindingV2({ payload: f.statement, contentRoot, randomBytes }),
+      signedAt: new Date(nowMs).toISOString(), tokenSecret });
+    expect(await f.open(proven, material.contentRoot)).not.toBeNull();
     // Only the limited-token entry accepts such a request.
     expect(openExternalActionRequestV2({ envelope: proven, binding, material, projectMachineRuntimeDemand })).toBeNull();
+  });
+
+  it('refuses an owner statement that the token or the Home put together', async () => {
+    const f = await fixture();
+    const wider = { ...f.statement, grant: { ...grant, actions: null } };
+    // Both know every part of a statement but not the Account's secret, so they can only sign with a key of their own.
+    const recipientBinding = await signEmbedSessionRecipientBindingV2({ payload: wider, contentRoot: tokenSecret, randomBytes });
+    expect(await f.seal({}, { recipientBinding }), 'the token\'s own reader').toBeNull();
+    const { envelope } = (await f.seal({}, { recipientBinding, permissionKeyHash: await deriveApiTokenPermissionKeyHashV1(tokenSecret) }))!;
+    const key = (await f.openKey(envelope, 'laptop'))!;
+    expect(await f.open(envelope, key, { homeGrant: wider.grant })).toBeNull();
+    // Not even which rules differ is answered from a statement that isn't the owner's.
+    expect(await f.open(envelope, key)).toBeNull();
+  });
+
+  it('refuses a call with one changed byte, and one proven with a signature', async () => {
+    const f = await fixture();
+    const { envelope, material } = (await f.seal())!;
+    if (material.type !== 'contentRoot') throw new Error('Expected the request key');
+    const read = (value: object) => openAccountScopedBlobCiphertext({ kind: 'external_action_transport', material,
+      ciphertext: (value as typeof envelope).payload.c })!.value as { input: object; limitedApiToken: { mac: string } };
+    // The Home can't open the call. Whoever could still can't change it.
+    const reseal = (payload: unknown) => ({ ...envelope, payload: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      kind: 'external_action_transport', material, payload, randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }) } });
+    const call = read(envelope);
+    const { mac, ...limitedApiToken } = call.limitedApiToken;
+    expect(await f.open(reseal(call), material.contentRoot)).toMatchObject({ request: { input } });
+    expect(await f.open(reseal({ ...call, input: { ...input, message: 'continuf' } }), material.contentRoot)).toBeNull();
+    const pair = deriveEd25519KeyPair(tokenSecret);
+    const signature = encodeBase64(signEd25519Message(new TextEncoder().encode(createCanonicalJsonSigningInput({
+      domain: 'happier:limited-api-token-request:v1', payload: { ...call, limitedApiToken } })), pair.secretKey), 'base64url');
+    expect(await f.open(reseal({ ...call, limitedApiToken: { ...limitedApiToken, signature } }), material.contentRoot)).toBeNull();
+    expect(await f.open(reseal({ ...call, limitedApiToken: { ...limitedApiToken, mac: signature } }), material.contentRoot)).toBeNull();
+  });
+
+  it('carries the owner\'s statement once in the sealed call', async () => {
+    const f = await fixture();
+    const [stated, sealed] = [await signEmbedSessionRecipientBindingV2({ payload: f.statement, contentRoot, randomBytes }), (await f.seal())!];
+    const signed = stated.length - stated.split('.')[1]!.length;
+    expect(signed, 'public key and signature').toBe(7_020);
+    const size = JSON.stringify(sealed.envelope).length;
+    // Base64 of the sealed statement, two sealed request keys and the call itself.
+    expect(size).toBeGreaterThan(stated.length * 4 / 3);
+    expect(size).toBeLessThan(stated.length * 4 / 3 + 6_000);
   });
 });
 
@@ -147,20 +195,20 @@ describe('limited API token made by another token', () => {
   const childGrant: ApiTokenGrantV1 = { ...makerGrant, actions: { families: [], ids: ['session.message.send'] },
     targets: { sessions: ['session-1'], machines: [] } };
   const childBinding = { ...binding, credentialId: childId };
-  const childProof = deriveApiTokenProofKeyPairV1(new Uint8Array(32).fill(12));
+  const childSecret = deriveChildApiTokenSecretV1(tokenSecret, childId);
 
   async function childFixture() {
     const f = await fixture();
     const stated: ApiTokenChildStatementV1 = { v: 1, homeId: binding.serverIdentityId, accountId: binding.accountId, parentTokenId: makerId,
-      tokenId: childId, proofPublicKey: encodeBase64(childProof.publicKey, 'base64url'), grant: childGrant, expiresAt: '2026-12-24T01:00:00.000Z' };
-    const sign = (change: Partial<ApiTokenChildStatementV1> = {}, parentProofSecretKey = f.proof.secretKey) =>
-      signApiTokenChildStatementV1({ payload: { ...stated, ...change }, parentProofSecretKey });
+      tokenId: childId, grant: childGrant, expiresAt: '2026-12-24T01:00:00.000Z' };
+    const sign = (change: Partial<ApiTokenChildStatementV1> = {}, makerSecret = tokenSecret) =>
+      createApiTokenChildStatementV1({ payload: { ...stated, ...change }, makerSecret });
     /** What the computer answers to a call that says this about the token. */
     const call = async (childStatement: string, options: {
       seal?: Partial<Parameters<typeof sealLimitedApiTokenRequestV1>[0]>; owners?: Partial<EmbedSessionRecipientBindingV2>;
       open?: Partial<Parameters<typeof openLimitedApiTokenRequestV1>[0]> } = {}) => {
       const sealed = await f.seal({ grant: makerGrant, ...options.owners },
-        { binding: childBinding, proofSecretKey: childProof.secretKey, childStatement, ...options.seal });
+        { binding: childBinding, tokenSecret: childSecret, childStatement, ...options.seal });
       if (!sealed) return 'not sealed';
       return f.open(sealed.envelope, (await f.openKey(sealed.envelope, 'laptop'))!,
         { binding: childBinding, homeGrant: { ...childGrant, followsApprovalSettings: true }, ...options.open });
@@ -190,14 +238,14 @@ describe('limited API token made by another token', () => {
     const result = await readStatus(f.sign({ grant: statusGrant }));
     expect(result).toMatchObject({ verifiedChild: true, request: { input: { sessionId: statusBinding.target.sessionId } } });
     expect(result).not.toHaveProperty('sessionDataKey');
-    expect(await readStatus(f.sign({ grant: statusGrant }, childProof.secretKey))).toBe('not sealed');
+    // The token can't check its maker's hash, so its computer is the one that refuses.
+    expect(await readStatus(f.sign({ grant: statusGrant }, childSecret))).toBeNull();
   });
 
   it.each<[string, Partial<ApiTokenChildStatementV1>]>([
     ['another Home', { homeId: 'srv_other' }],
     ['another Account', { accountId: 'other' }],
     ['another token', { tokenId: 'b3c8a1de-5b2f-4c61-9a53-0f3de6a6c004' }],
-    ['another key', { proofPublicKey: encodeBase64(new Uint8Array(32).fill(6), 'base64url') }],
     ['an end date that has passed', { expiresAt: '2026-12-24T00:00:00.000Z' }],
   ])('refuses a statement about %s', async (_case, change) => {
     const f = await childFixture();
@@ -230,27 +278,37 @@ describe('limited API token made by another token', () => {
     expect(await f.call(f.sign(), { open: { contentRoot: new Uint8Array(32).fill(42) } })).toBeNull();
   });
 
-  it('refuses a call the token didn\'t sign itself, also one signed by its maker', async () => {
+  it('refuses a call the token didn\'t prove itself, also one proven by its maker', async () => {
     const f = await childFixture();
-    expect(await f.call(f.sign(), { seal: { proofSecretKey: f.proof.secretKey } })).toBeNull();
+    expect(await f.call(f.sign(), { seal: { tokenSecret } })).toBeNull();
     // Without the statement the owner's says nothing about this token.
     expect(await f.call(f.sign(), { seal: { childStatement: undefined } })).toBe('not sealed');
   });
 
-  it('refuses a statement signed by anyone but the maker, so a token made this way can\'t make another', async () => {
+  it('refuses a statement made by anyone but the maker, so a token made this way can\'t make another', async () => {
     const f = await childFixture();
-    expect(await f.call(f.sign({}, childProof.secretKey))).toBeNull();
+    expect(await f.call(f.sign({}, childSecret))).toBeNull();
+    const wider = { ...childGrant, actions: makerGrant.actions };
+    expect(await f.call(f.sign({ grant: wider }, childSecret), { open: { homeGrant: { ...wider, followsApprovalSettings: true } } }), 'its own wider rules').toBeNull();
     const grandchildId = 'b3c8a1de-5b2f-4c61-9a53-0f3de6a6c005';
-    const next = deriveApiTokenProofKeyPairV1(new Uint8Array(32).fill(13));
-    const grandchild = (parentTokenId: string) => f.call(f.sign({ parentTokenId, tokenId: grandchildId,
-      proofPublicKey: encodeBase64(next.publicKey, 'base64url') }, childProof.secretKey), {
-      seal: { binding: { ...binding, credentialId: grandchildId }, proofSecretKey: next.secretKey },
+    const grandchild = (parentTokenId: string) => f.call(f.sign({ parentTokenId, tokenId: grandchildId }, childSecret), {
+      seal: { binding: { ...binding, credentialId: grandchildId }, tokenSecret: deriveChildApiTokenSecretV1(childSecret, grandchildId) },
       open: { binding: { ...binding, credentialId: grandchildId } } });
     expect(await grandchild(childId)).toBe('not sealed');
     expect(await grandchild(makerId)).toBeNull();
   });
 
-  it('refuses a statement put on another signature', async () => {
+  it('refuses a statement its maker signed instead, and the call of a sibling', async () => {
+    const f = await childFixture();
+    const payload = f.sign().split('.')[1]!;
+    const signature = signEd25519Message(new TextEncoder().encode(`happier:api-token-child:v1\0${payload}`), deriveEd25519KeyPair(tokenSecret).secretKey);
+    const signed = `c1.${payload}.${encodeBase64(signature, 'base64url')}`;
+    expect(ApiTokenChildStatementStringV1Schema.safeParse(signed).success).toBe(false);
+    await expect(f.call(signed)).resolves.toBe('not sealed');
+    expect(await f.call(f.sign(), { seal: { tokenSecret: deriveChildApiTokenSecretV1(tokenSecret, 'b3c8a1de-5b2f-4c61-9a53-0f3de6a6c004') } })).toBeNull();
+  });
+
+  it('refuses a statement put on another hash', async () => {
     const f = await childFixture();
     const [other, own] = [f.sign({ expiresAt: '2026-12-24T09:00:00.000Z' }), f.sign()];
     expect(await f.call(`c1.${other.split('.')[1]}.${own.split('.')[2]}`)).toBeNull();

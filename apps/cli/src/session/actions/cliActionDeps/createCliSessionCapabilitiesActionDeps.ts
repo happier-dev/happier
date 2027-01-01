@@ -147,7 +147,7 @@ export function createCliSessionCapabilitiesActionDeps(params: Readonly<{
       if (wire.ok !== true) return readPendingProjectMcpPreviewFailureV1(wire)
         ?? { ok: false, reason: wire.reason === 'machine_unreachable' ? 'machine_unreachable' : 'invalid_input' } as const;
       const output = SpawnCapabilitiesPreviewSuccessV1Schema.safeParse({ ok: true, machinePlatform: wire.machinePlatform,
-        mcp: wire.mcp, skills: wire.skills, applyTiming: wire.applyTiming });
+        mcp: wire.mcp, skills: wire.skills, applyTiming: wire.applyTiming, startDecision: wire.startDecision });
       return output.success ? output.data : { ok: false, reason: 'invalid_input' } as const;
     } catch (error) { context.signal?.throwIfAborted();
       return { ok: false, reason: isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error) ? 'invalid_input' : 'machine_unreachable' } as const;

@@ -4,7 +4,7 @@ import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSc
   ProviderConnectionIdSchema, ProviderContributionV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createProviderOperationLifetime } from '../operationLifetime';
@@ -26,7 +26,7 @@ function costAdmission() {
       displayName: 'Gateway', displayNameMode: 'automatic' as const, revision: 0, createdAt: 1, updatedAt: 1 }],
     secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: ref }, byMachineId: {} } } };
   const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('cost-token') };
+    settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'cost-token' }) };
   const definition = ProviderContributionV1Schema.parse({ v: 1, id: 'gateway', name: 'Gateway', kind: 'cloud',
     endpointTemplates: [{ id: 'main', protocol: 'openai-responses', baseUrl: 'https://gateway.test', publicHeaders: {}, capabilities: {
       streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } }],
@@ -44,7 +44,7 @@ function costAdmission() {
 it('reads shared material once per Provider admission while retaining history recovery and observing rotation', async () => {
   const { admission, ref } = costAdmission();
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'cost-owner' })).toString('base64url')}.signature`;
-  const snapshot = { ...admission.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+  const snapshot = { ...admission.snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: token }),
     rawSettings: {} };
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: { token, encryption: null }, snapshot,
     serverHttpBaseUrl: 'https://cost-home.test', isCurrent: async () => true });

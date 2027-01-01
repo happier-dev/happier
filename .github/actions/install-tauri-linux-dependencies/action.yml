@@ -39,6 +39,14 @@ runs:
           libwebkit2gtk-4.1-dev
           libayatana-appindicator3-dev
           librsvg2-dev
+          # The capture code of the app links these three.
+          libgstreamer1.0-dev
+          libgstreamer-plugins-base1.0-dev
+          libx11-dev
+          # Request libunwind-dev explicitly: the runner image's libunwind-14-dev
+          # Breaks it, and apt replaces that installed package only for an explicit
+          # request; otherwise libgstreamer1.0-dev's libunwind-dev dependency is unmet.
+          libunwind-dev
           desktop-file-utils
           gstreamer1.0-tools
           gstreamer1.0-plugins-base
@@ -59,12 +67,7 @@ runs:
             libmanette-0.2-dev libsysprof-capture-4-dev libxslt1-dev libxml2-dev
             libsoup-3.0-dev libsqlite3-dev libsystemd-dev libgudev-1.0-dev
             libwoff-dev libjpeg-dev libopenjp2-7-dev libpng-dev libtasn1-6-dev
-            libwebp-dev libxt-dev libgstreamer1.0-dev
-            # Request libunwind-dev explicitly: the runner image's libunwind-14-dev
-            # Breaks it, and apt replaces that installed package only for an explicit
-            # request; otherwise libgstreamer1.0-dev's libunwind-dev dependency is unmet.
-            libunwind-dev
-            libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev
+            libwebp-dev libxt-dev libgstreamer-plugins-bad1.0-dev
             libenchant-2-dev libsecret-1-dev gobject-introspection
             libgirepository1.0-dev libegl-dev libgl-dev libgles-dev libepoxy-dev
             libgbm-dev libwayland-dev wayland-protocols zlib1g-dev python3

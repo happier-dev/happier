@@ -1,5 +1,7 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema, ReviewMetadataV1Schema } from './reviewArtifactV1.js';
+import { ReviewHandoverFactV1Schema } from './reviewHumanV1.js';
 import { ReviewFindingSeverityCountsSchema } from './reviewFindingClassification.js';
 import { ReviewListFilterV1Schema } from './reviewListFilterV1.js';
 import { ResourceSpaceMembershipV1Schema } from '../collections/spaces/resourceSpaceMembershipV1.js';
@@ -66,12 +68,14 @@ export function projectReviewResultEvidenceV1(input: Readonly<{
   facts?: ReviewRoundEvidenceFactsV1 | undefined;
   subject?: ReviewComparisonSubjectV1;
   observedPullRequest?: ScmPullRequestSummary;
+  /** A checked round alone does not establish that it still matches the subject. */
+  requireCurrentSubject?: true;
 }>): ReviewResultEvidenceV1 {
   const { address, record, facts } = input;
   if (!input.admitted) return { ...address, kind: 'no_access' };
   const round = record?.reviewId === address.reviewId ? record.rounds.find(({ ordinal }) => ordinal === address.roundOrdinal) : undefined;
   if (!round) return { ...address, kind: 'unknown' };
-  const coverage = round.subjectCoverage;
+  const coverage = round.subjectCoverage && 'filesRead' in round.subjectCoverage ? round.subjectCoverage : undefined;
   const capture = round.comparisonCapture;
   const source = capture?.input.source;
   const observation = input.observedPullRequest;
@@ -89,6 +93,7 @@ export function projectReviewResultEvidenceV1(input: Readonly<{
         repository, number: observation.number, headOid: observation.headSha } } };
     }
   }
+  if (input.requireCurrentSubject && !subject) return { ...address, kind: 'unknown' };
   let matches = false;
   let changed = false;
   if (subject) {
@@ -152,19 +157,30 @@ export const ReviewListHttpBodyV1Schema = z.strictObject({
   includeRoundEvidence: z.optional(z.array(ReviewRoundEvidenceAddressV1Schema).check(z.minLength(1))),
 });
 
+export const ReviewTaskLinkV1Schema = z.strictObject({
+  currentRoundOrdinal: ReviewMetadataV1Schema.shape.currentRoundOrdinal,
+  owningTask: ReviewMetadataV1Schema.shape.owningTask,
+  owningTaskRefusal: z.optional(z.enum(['task_not_found', 'task_content_unavailable', 'team_authentication_required'])),
+});
+export type ReviewTaskLinkV1 = z.infer<typeof ReviewTaskLinkV1Schema>;
+
 export const ReviewListItemV1Schema = z.strictObject({
   ...ReviewMetadataV1Schema.shape,
+  ...ReviewTaskLinkV1Schema.shape,
+  handover: z.optional(ReviewHandoverFactV1Schema),
   reviewId: id,
   createdAt: timestamp,
   updatedAt: timestamp,
   counts: z.strictObject({
-    total: timestamp, needsDecision: timestamp,
+    total: timestamp,
+    // Includes findings marked fixed before the latest round found them again.
+    needsDecision: timestamp,
     findingsBySeverity: z.optional(ReviewFindingSeverityCountsSchema),
     blockingCount: z.optional(timestamp),
   }),
 });
 export type ReviewListItemV1 = z.infer<typeof ReviewListItemV1Schema>;
-export const ReviewListResponseV1Schema = z.strictObject({
+export const ReviewListResponseV1Schema = createAnswerReadSchema(z.strictObject({
   items: z.array(z.strictObject({
     ...ReviewListItemV1Schema.shape, needsYou: ReviewNeedsYouV1Schema,
     /** A later round's own Workflow run; `workflowRunId` stays the one that created the Review. */
@@ -172,10 +188,11 @@ export const ReviewListResponseV1Schema = z.strictObject({
     roundEvidence: z.optional(ReviewRoundEvidenceReadV1Schema),
   })),
   cursor: z.nullable(id),
-});
+}));
 export type ReviewListResponseV1 = z.infer<typeof ReviewListResponseV1Schema>;
 
 export const REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 = 'application/vnd.happier.review-findings.v1+json';
+export const REVIEW_GET_ROUND_EVIDENCE_QUERY_V1 = REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1;
 export const REVIEW_GET_CONTENT_ARTIFACT_QUERY_V1 = 'includeContentArtifact';
 export const REVIEW_GET_HEADER_ARTIFACT_QUERY_V1 = 'includeHeaderArtifact';
 export const REVIEW_GET_KNOWN_CONTENT_ARTIFACT_TAG_QUERY_V1 = 'knownContentArtifactTag';
@@ -192,6 +209,7 @@ export const ReviewGetHttpBodyV1Schema = z.strictObject({
   roundOrdinal: z.optional(ordinal),
 });
 export const ReviewGetRequestV1Schema = z.extend(ReviewGetHttpBodyV1Schema, {
+  includeRoundEvidence: z.optional(z.literal(true)),
   includeContentArtifact: z.optional(z.literal(true)),
   includeHeaderArtifact: z.optional(z.literal(true)),
   knownContentArtifactTag: z.optional(ReviewContentArtifactTagV1Schema),
@@ -201,6 +219,7 @@ const ReviewGetHeaderV1Schema = z.pick(ReviewArtifactHeaderV1Schema, { title: tr
 export const ReviewGetResponseV1Schema = z.strictObject({
   review: ReviewListItemV1Schema,
   human: ReviewHumanStateV1Schema,
+  roundFacts: z.optional(ReviewRoundEvidenceFactsV1Schema),
   contentArtifact: z.optional(ArtifactHttpReadV1Schema),
   contentArtifactUnchanged: z.optional(z.literal(true)),
   reviewHeader: z.optional(z.nullable(ReviewGetHeaderV1Schema)),
@@ -212,6 +231,7 @@ export const ReviewGetResponseV1Schema = z.strictObject({
 export const ReviewGetHttpResponseV1Schema = z.strictObject({
   review: ReviewGetResponseV1Schema.shape.review,
   human: ReviewGetResponseV1Schema.shape.human,
+  roundFacts: ReviewGetResponseV1Schema.shape.roundFacts,
   contentArtifact: ReviewGetResponseV1Schema.shape.contentArtifact,
   contentArtifactUnchanged: ReviewGetResponseV1Schema.shape.contentArtifactUnchanged,
   reviewFindings: ReviewGetResponseV1Schema.shape.reviewFindings,

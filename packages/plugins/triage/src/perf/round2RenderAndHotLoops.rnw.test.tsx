@@ -194,7 +194,7 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
         const agentState = {
             lifecycle: 'active' as const,
             operational: 'ready' as const,
-            workStatus: { bucket: 'working' as const, tone: 'info' as const },
+            workStatus: { state: 'thinking' as const, bucket: 'working' as const, tone: 'info' as const },
             agent: { id: 'codex', displayName: 'Codex' },
             title: 'Working on 42',
         };
@@ -226,7 +226,7 @@ describe('Round-2 Packet 2: render-storm & hot-loop cost contracts', () => {
         // Mutating agent state must produce a new item (no false equality)
         const third = planTriageListItemsV1({
             ...input,
-            agentStatesOf: () => [{ ...agentState, workStatus: { bucket: 'needs_you' as const, tone: 'warning' as const } }],
+            agentStatesOf: () => [{ ...agentState, workStatus: { state: 'permission_required' as const, bucket: 'needs_you' as const, tone: 'warning' as const } }],
         }, first);
         expect(third).not.toBe(first);
         expect(third[0]).not.toBe(first[0]);

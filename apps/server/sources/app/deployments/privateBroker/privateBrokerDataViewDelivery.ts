@@ -6,15 +6,17 @@ import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 }
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrokerPressV1, BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
-    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
+    BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { sealHomeViewCheckInvestigationV1, type BrokerHomeViewCheckInvestigationV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriodLabel, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, retainWorkflowMetricCrossingV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -66,7 +68,7 @@ type Input = Readonly<{
     settings: BrokerEntryKeyring & { databaseEnv?: NodeJS.ProcessEnv; analyticsEnv?: NodeJS.ProcessEnv };
     requester: BrokerPressV1['requester'];
     operationId: string;
-    readingOperationId: string;
+    readingOperation: Readonly<{ kind: 'manual' | 'scheduled'; operationId: string }>;
     scheduledFor: number;
     http: ReturnType<typeof createFetchPluginHttpRuntime>;
     signal: AbortSignal;
@@ -83,22 +85,57 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         if (!operand.answerKey) return { reading };
         const key = decodeBase64(operand.answerKey, 'base64url');
         try {
-            return { reading, sealedReading: {
-                kind: 'scheduled', permissionId: input.permissionId, plannedAt: scheduledFor,
-                sealedAnswer: sealBrokerAnswerV1(key, input.readingOperationId,
-                    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, { reading: fullReading }, randomBytes),
-            } };
+            const { kind, operationId } = input.readingOperation;
+            const answerKind = kind === 'manual' ? BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1
+                : BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1;
+            const sealedAnswer = sealBrokerAnswerV1(key, operationId, answerKind, { reading: fullReading }, randomBytes);
+            const boundAnswer = { permissionId: input.permissionId, sealedAnswer };
+            return { reading, sealedReading: kind === 'manual' ? { ...boundAnswer, kind, operationId }
+                : { ...boundAnswer, kind, plannedAt: scheduledFor } };
         } finally {
             key.fill(0);
         }
     };
-    const failLook = (code: string, cleanupCode?: string): ActionExecuteFailure => {
+    const failLook = (code: string, cleanupCode?: string, alertAvailability?: BrokerDataViewPrivateAlertResultV1): ActionExecuteFailure => {
         if (delivery.kind !== 'alert') return refuse(code, cleanupCode);
         return { ...brokerFailure(code), details: {
             ...(cleanupCode ? { cleanupCode } : {}),
             ...readingResult({ at: scheduledFor, outcome: 'failed', reason: code }),
+            ...(alertAvailability === undefined ? {} : { alertAvailability }),
         } };
     };
+    function readComparison(condition: Extract<BrokerDataViewDeliveryOperandV1['delivery'], { kind: 'alert' }>['condition']) {
+        // Compare the signed View input and condition inside the Broker. Credential pins and
+        // approval/schedule revisions do not describe the measured series.
+        const comparisonSource = source.kind === 'database_query'
+            ? { kind: source.kind, engine: source.engine, definition: source.definition }
+            : source;
+        const { notifyOnMissingUpdates: _availabilityPreference, ...numericCondition } = condition;
+        const comparison = createCanonicalJsonSigningInput({
+            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition: numericCondition,
+        });
+        const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
+            encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
+        const conditionIdentity = fingerprint(settings.key);
+        const previous = input.previousObservation;
+        // A retained Broker key can continue the comparison through key rotation.
+        const prior = previous && (previous.conditionFingerprint === conditionIdentity
+            || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
+            ? { ...previous, conditionFingerprint: conditionIdentity } : null;
+        return { prior, approvedConditionIdentity: conditionIdentity };
+    }
+
+    function failSourceLook(code: string, cleanupCode?: string): ActionExecuteFailure {
+        if (input.readingOperation.kind !== 'scheduled' || delivery.kind !== 'alert') return failLook(code, cleanupCode);
+        const { condition } = delivery;
+        const availability = observeWorkflowMetricAvailability({
+            ...readComparison(condition), condition, series: null, now: scheduledFor, measured: undefined,
+        });
+        return failLook(code, cleanupCode, availability.state ? {
+            decision: 'recordAvailability', observation: availability.state, ...(availability.notice && { missingUpdatesSince: availability.notice.since }),
+        } : undefined);
+    }
+
     const destination = telegram && destinationSchema.safeParse(telegram.destination);
     const connection = destination?.success && ConversationProviderConnectionInputV1Schema.safeParse(destination.data.connection);
     const endpoint = destination?.success && ConversationResolvedEndpointV1Schema.safeParse(destination.data.endpoint);
@@ -151,7 +188,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine),
         });
         const body = effect.body;
-        if (!body.ok) return failLook(body.code, body.cleanupCode);
+        if (!body.ok) return failSourceLook(body.code, body.cleanupCode);
         queryResult = body;
         if (display?.kind === 'table') {
             const kept = fitHostedTable(body.projection, value => {
@@ -160,7 +197,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             });
             retained = kept?.projection ?? null;
             rowCount = kept?.rowCount ?? 0;
-        } else if (display || retainAlertProjection) {
+        } else if (display || retainAlertProjection || delivery.kind === 'read') {
             retained = retainProjection(body, body.projection, display);
             rowCount = body.rowCount;
         }
@@ -171,9 +208,9 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             ...(delivery.kind === 'digest' ? { digestScheduledFor: scheduledFor } : {}),
         });
         const body = effect.body;
-        if (!body.ok) return failLook(body.code, body.cleanupCode);
+        if (!body.ok) return failSourceLook(body.code, body.cleanupCode);
         queryResult = body;
-        if (delivery.kind === 'digest' || retainAlertProjection) {
+        if (delivery.kind === 'digest' || retainAlertProjection || delivery.kind === 'read') {
             retained = retainProjection(body, body.projection,
                 delivery.kind === 'digest' ? { kind: 'analytics', definition: source.definition } : undefined);
             rowCount = body.rowCount;
@@ -212,58 +249,42 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const series = WorkflowMetricSeriesV1Schema.safeParse(metricSeries);
         if (!series.success) {
             const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(metricSeries);
-            return failLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
+            return failSourceLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
         }
         const { condition, includeFacts } = delivery;
-        // Compare the signed View input and condition inside the Broker. Credential pins and
-        // approval/schedule revisions do not describe the measured series.
-        const comparisonSource = source.kind === 'database_query'
-            ? { kind: source.kind, engine: source.engine, definition: source.definition }
-            : source;
-        const { notifyOnMissingUpdates: _availabilityPreference, ...numericCondition } = condition;
-        const comparison = createCanonicalJsonSigningInput({
-            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition: numericCondition,
-        });
-        const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
-            encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
-        const conditionIdentity = fingerprint(settings.key);
-        const previous = input.previousObservation;
-        // A retained Broker key can continue the comparison through key rotation.
-        const prior = previous && (previous.conditionFingerprint === conditionIdentity
-            || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
-            ? { ...previous, conditionFingerprint: conditionIdentity } : null;
-        const observationInput = { series: series.data, condition, prior, now: scheduledFor,
-            approvedConditionIdentity: conditionIdentity };
+        const comparison = readComparison(condition);
+        const observationInput = { ...comparison, series: series.data, condition, now: scheduledFor };
         const observations = readWorkflowMetricAlertSeries({
             ...observationInput, includeLimit: includeFacts === true || !!telegram || operand.answerKey !== undefined,
         });
-        const decision = foldWorkflowMetricAlertObservations(observations, prior);
-        const availability = observeWorkflowMetricAvailability({
-            ...observationInput, measured: decision.kind === 'skip' ? undefined : decision.state,
-        });
-        const missingUpdates = availability.notice ? { missingUpdatesSince: availability.notice.since } : {};
-        const delivers = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         const latest = observations.at(-1);
         const latestKind = latest?.evaluation.kind;
-        const reading = readingResult(availability.missedUpdate && !delivers
-            ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' }
-            : latest && (latestKind === 'anomaly' || latestKind === 'normal')
+        const measuredReading: WorkflowCheckReadingV1 = latest && (latestKind === 'anomaly' || latestKind === 'normal')
             ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
                 ...(latest.evaluation.comparedLimits === undefined
                     ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
             : { at: scheduledFor, outcome: 'failed', ...(latest ? { period: latest.period } : {}),
-                reason: latestKind ?? 'incomplete' });
+                reason: latestKind ?? 'incomplete' };
+        if (input.readingOperation.kind === 'manual') {
+            return { ok: true, result: { decision: 'skip', ...readingResult(measuredReading), ...cleanup } };
+        }
+        const decision = foldWorkflowMetricAlertObservations(observations, observationInput);
+        const availability = decision.availability;
+        const missingUpdates = availability?.notice ? { missingUpdatesSince: availability.notice.since } : {};
+        const delivers = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
+        const reading = readingResult(availability?.missedUpdate && !delivers
+            ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' } : measuredReading);
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
-            const result: BrokerDataViewPrivateAlertResultV1 = availability.state
+            const result: BrokerDataViewPrivateAlertResultV1 = availability?.state
                 ? { decision: 'recordAvailability', observation: availability.state, ...missingUpdates }
                 : { decision: 'skip' };
             return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
-        const { kind, state, readings, latestReading, earlierReadings } = decision;
+        const { kind, state, readings, noticeReading, noticeCurvePeriodTo, earlierReadings, crossings } = decision;
         const includeHomeFacts = includeFacts === true;
         type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
-        function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
+        function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof noticeReading>): Fact | undefined {
             const reading = { value, periodEnd: periodTo, periodStart: periodFrom };
             if (readingKind === 'recovery') return reading;
             if (condition.kind === 'threshold') return {
@@ -272,20 +293,42 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             };
             return crossedLimit !== undefined && Number.isFinite(crossedLimit) ? { ...reading, limit: crossedLimit } : undefined;
         }
-        const noticeFact = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
-        const facts = noticeFact && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), noticeFact];
-        const metricCurve = includeHomeFacts && delivers && latestReading
-            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
+        const noticeFact = delivers && (includeHomeFacts || telegram) && noticeReading ? toFact(noticeReading) : undefined;
+        const facts = noticeFact && [
+            ...earlierReadings.filter(reading => reading.periodTo < noticeFact.periodEnd).map(toFact).filter(fact => fact !== undefined),
+            noticeFact,
+        ];
+        const metricCurve = includeHomeFacts && delivers && noticeCurvePeriodTo !== undefined
+            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, noticeCurvePeriodTo,
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
+        const selected = decision.investigation.crossing;
+        const crossing = selected && retainWorkflowMetricCrossingV1(selected, series.data.periods,
+            condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined);
+        let investigation: BrokerHomeViewCheckInvestigationV1 | undefined;
+        if (crossing && includeHomeFacts) {
+            investigation = { at: crossing.period.to, evidence: { t: 'plain', v: crossing } };
+        } else if (crossing && operand.answerKey) {
+            const key = decodeBase64(operand.answerKey, 'base64url');
+            try {
+                investigation = sealHomeViewCheckInvestigationV1(crossing, input.permissionId, operand.view.revision, key, randomBytes);
+            } finally {
+                key.fill(0);
+            }
+        }
         const result: BrokerDataViewPrivateAlertResultV1 = {
-            decision: kind, observation: availability.state ?? state, ...reading, ...missingUpdates, ...cleanup,
+            decision: kind, observation: availability?.state ?? state, ...reading, ...missingUpdates, ...cleanup,
+            ...(crossings.length > 0 ? { crossings } : {}),
+            ...(investigation === undefined ? {} : { investigation }),
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
             if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, ...reading } };
             // The chat is authorized independently of whether the Home may receive the facts.
             const presentation = facts && formatHostedDataViewAlertNotice(facts);
             let text = presentation?.body;
+            if (text !== undefined && source.kind === 'analytics_view' && noticeReading) {
+                text = `${text} For the ${formatWorkflowMetricAlertPeriodLabel(noticeReading.periodTo, noticeReading.periodFrom)}.`;
+            }
             if (text === undefined) {
                 const periodStarts = new Map(series.data.periods.map(({ period }) => [period.to, period.from]));
                 text = readings.map(reading => formatHostedDataViewAlert(
@@ -298,6 +341,21 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         }
         if (runProjection && result.channel?.kind !== 'failed') result.runProjection = runProjection;
         return { ok: true, result };
+    }
+
+    if (delivery.kind === 'read') {
+        if (!retained) return refuse('data_view_result_unavailable', cleanupCode);
+        if (!operand.answerKey) return { ok: true, result: { kind: 'read', projection: retained, rowCount, ...cleanup } };
+        const key = decodeBase64(operand.answerKey, 'base64url');
+        try {
+            const sealedAnswer = sealBrokerAnswerV1(key, input.readingOperation.operationId, BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1,
+                { projection: retained, rowCount }, randomBytes);
+            return { ok: true, result: { kind: 'read', ...cleanup, sealedProjection: {
+                permissionId: input.permissionId, plannedAt: scheduledFor, sealedAnswer,
+            } } };
+        } finally {
+            key.fill(0);
+        }
     }
 
     if (!retained?.reportSnapshot) return refuse('data_view_result_unavailable', cleanupCode);

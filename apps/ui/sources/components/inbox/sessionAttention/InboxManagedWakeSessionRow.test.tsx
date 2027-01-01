@@ -141,12 +141,16 @@ describe('Inbox row for a failed managed wake', () => {
         expect(opens[0]![1]).toEqual({ sessionId: 's1', serverId: 'srv_inbox_managed_wake' });
         expect(execute.mock.calls.filter(([actionId]) => actionId === 'machines.managed.get')).toHaveLength(0);
     });
-    it('offers Open, where the connection is turned on, for a message its Provider refused to start', async () => {
+    it.each([
+        ['its Provider refused to start', { spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'provider_machine_grant_stale' }],
+        ['whose conversation is gone', { spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'AGENT_RESUME_PROVIDER_STATE_MISSING' }],
+        ['whose Agent is not installed', { spawnErrorCode: 'agent_cli_missing' }],
+    ] as const)('offers Open instead of Retry for a message %s', async (_case, details) => {
         const { managedWakeTargetV1: _wake, ...authorization } = session.pendingActivationAuthorization as never as Record<string, unknown>;
         disposeScope = (await activateStorageAccountScope(scope)).dispose;
         storage.setState(state => ({
             sessions: { ...state.sessions, s1: { ...session, pendingActivationAuthorization: authorization, pendingBlockedCount: 1,
-                pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeReason: 'provider_machine_grant_stale' } } },
+                pendingActivationFailureDetails: { reason: 'spawn-rejected', ...details } } },
             sessionPending: { ...state.sessionPending, s1: { messages: [{ ...queued, pendingDeliveryStatus: 'blocked',
                 pendingDeliveryBlockedReason: 'runtime_config_blocked' }], discarded: [], isLoaded: true } },
         }) as never);

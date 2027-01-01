@@ -1,18 +1,18 @@
-import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { computeCanonicalDomainSeparatedKeyedDigest } from '../../crypto/canonicalDigest.js';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
-import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, buildReviewCommentCreateEquivalenceCommitmentV1, type ReviewCommentTransportContextV1 } from './transport.js';
+import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, buildReviewCommentCreateEquivalenceCommitmentV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from './transport.js';
 import {
   deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema,
   ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPreparedRecordV1,
 } from './mutation.js';
 import { openStoredReviewCommentV1, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, type StoredReviewCommentV1 } from './content.js';
 import { ReviewCommentActionOutputSchemasV1, type ReviewCommentActionIdV1 } from './actions.js';
-import type { ReviewCommentV1 } from './v1.js';
+import { readReviewFindingChecksV1, type ReviewCommentV1 } from './v1.js';
 
 const context: ReviewCommentTransportContextV1 = { accountId: 'account-1', mode: 'e2ee',
   writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
@@ -51,6 +51,115 @@ describe('canonical Review Comment client transport', () => {
       request: async () => ({ items, cursor: null }) });
     expect(ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(result).items.map(item => item.id)).toEqual(['first', 'last']);
     expect(peak).toBe(items.length);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('reopens the checker answers and picture in a %s Review', async mode => {
+    const reviewId = 'review-checks';
+    const checker = { kind: 'workflow' as const, runId: 'verifier', executionRunId: 'checker-run' };
+    const reviewer = { kind: 'executionRun' as const, runId: 'reviewer-run', agentId: 'codex' };
+    const picture = { mediaId: 'browser-capture', mediaKind: 'image', width: 800, height: 600, sizeBytes: 37,
+      file: { sessionId: 'try-it-session', storage: 'session', path: 'media/private-browser-picture.png',
+        sha256: 'a'.repeat(64), mimeType: 'image/png' } };
+    const tried = { kind: 'tried', evidence: { kind: 'test', testResultRef: 'Reload the saved filter',
+      status: 'failed', summary: 'Reload the saved filter', expected: 'Saved filter', observed: 'All statuses', picture } };
+    const checkedFinding = { bodyVersion: 1, expectedServerRevision: 1, comparison: { id: 'c'.repeat(64) } };
+    let nonce = 0;
+    const randomBytes = (length: number) => new Uint8Array(length).fill(++nonce);
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(19) };
+    const resource: NonNullable<ReviewCommentTransportContextV1['resource']> = {
+      reviewId, mode,
+      open: async envelope => envelope.t === 'plain' ? envelope.v
+        : openAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive', material, ciphertext: envelope.c })?.value,
+      seal: async value => mode === 'plain' ? { t: 'plain', v: value }
+        : { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'review_comment_sensitive',
+            material, payload: value, writePolicy: context.writePolicy!, randomBytes }) },
+      commitment: (purpose, input) => computeCanonicalDomainSeparatedKeyedDigest(material.machineKey,
+        REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [reviewId, purpose, input]),
+    };
+    const boundContext = { accountId: context.accountId, mode, material: null, resource };
+    const scenarios = [
+      { id: 'tried', disposition: 'suggest_fix', check: tried },
+      { id: 'read', disposition: 'suggest_ignore', check: { kind: 'read' } },
+      { id: 'bare', disposition: 'suggest_fix', check: { kind: 'tried' } },
+      { id: 'partial', disposition: 'suggest_fix', check: { kind: 'tried', evidence: { kind: 'test', summary: 'Ran a reload' } } },
+      { id: 'unknown', disposition: 'suggest_ignore' },
+      { id: 'unknown-fix', disposition: 'suggest_fix' },
+    ];
+    const stored = new Map<string, StoredReviewCommentV1>();
+    for (const { id } of scenarios) {
+      const split = splitReviewCommentV1({ v: 1, id, accountId: context.accountId, reviewId,
+        anchor: create.anchor, snapshot: create.snapshot, body: id, bodyVersion: 1, edits: [], author: actor,
+        state: 'open', flags: {}, dispositions: {}, threadId: id, transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
+      const sensitiveEnvelope = mode === 'plain' ? sealReviewCommentSensitiveEnvelopeV1({ ...split, mode })
+        : sealReviewCommentSensitiveEnvelopeV1({ ...split, mode, material, writePolicy: context.writePolicy!, randomBytes });
+      stored.set(id, { v: 1, structural: split.structural, sensitiveEnvelope });
+    }
+    let prepared: readonly ReviewCommentPreparedRecordV1[] = [];
+    type Appearance = NonNullable<ReviewCommentV1['appearances']>[number];
+    const appearances = new Map<string, Appearance>();
+    let creationAppearance: Appearance | undefined;
+    let sequence = 0;
+    const request = async ({ method, path, body }: ReviewCommentTransportRequestV1) => {
+      if (mode === 'e2ee') expect(JSON.stringify(body ?? {})).not.toContain('private-browser-picture');
+      if (method === 'get') return { items: [...stored.values()].map(item => {
+        const appearance = appearances.get(item.structural.id);
+        return appearance ? { ...item, structural: { ...item.structural, appearances: [appearance] } } : item;
+      }), cursor: null };
+      if (path.endsWith('/prepare')) {
+        const input = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+        creationAppearance = input.mutation.actionId === 'reviews.comments.create' ? input.mutation.input.appearance : undefined;
+        expect(input.mutation.input).not.toHaveProperty('check');
+        expect(input.mutation.input).not.toHaveProperty('finding');
+        const result = deriveReviewCommentStructuralMutationV1({ mutation: input.mutation,
+          accountId: context.accountId, actor: input.mutation.actionId === 'reviews.comments.create' ? reviewer : checker, current: [...stored.values()].map(item => item.structural),
+          runtime: { now: () => 10 + sequence, createId: prefix => `${prefix}-${++sequence}` } });
+        prepared = result.records.map((record): ReviewCommentPreparedRecordV1 => {
+          const prior = stored.get(record.structural.id);
+          return prior ? { ...record, previous: { structural: prior.structural,
+            source: { v: 1, layout: 'canonical_v1', envelope: prior.sensitiveEnvelope } } } : record;
+        });
+        return { v: 1, receipt: 'receipt', request: input, ...result, records: prepared, replayed: false };
+      }
+      const commit = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+      const comments = commit.records.map(item => {
+        const admitted = prepared.find(entry => entry.structural.id === item.commentId)!.structural;
+        const record: StoredReviewCommentV1 = { v: 1, structural: admitted, sensitiveEnvelope: item.sensitiveEnvelope };
+        stored.set(item.commentId, record);
+        if (creationAppearance) appearances.set(item.commentId, creationAppearance);
+        return record;
+      });
+      return { v: 1, comments, replayed: false, failed: [] };
+    };
+
+    for (const { id, ...answer } of scenarios) {
+      await executeReviewCommentTransportV1({ actionId: 'reviews.comments.setDisposition', actor: checker,
+        context: boundContext, randomBytes, request, checkedFinding, checkedRoundOrdinal: 3,
+        input: { reviewId, commentId: id, expectedServerRevision: 1, reason: 'The current result supports the suggestion.', clientMutationId: `check-${id}`, ...answer } });
+    }
+    await executeReviewCommentTransportV1({ actionId: 'reviews.comments.create', actor: reviewer, request, randomBytes,
+      context: boundContext, input: { ...create, reviewId, runId: reviewer.runId, findingId: 'reviewer-finding',
+        appearance: { runId: reviewer.runId, roundOrdinal: 5, reviewerId: 'reviewer-slot' },
+        finding: { id: 'reviewer-finding', title: 'Reload resets the saved selection', severity: 'high',
+          category: 'correctness', summary: 'The browser returns to all statuses after reload.', test: tried.evidence } } });
+    await executeReviewCommentTransportV1({ actionId: 'reviews.comments.create', actor: reviewer, request, randomBytes,
+      context: boundContext, input: { ...create, reviewId, runId: reviewer.runId, findingId: 'reviewer-read',
+        appearance: { runId: reviewer.runId, roundOrdinal: 5, reviewerId: 'reviewer-slot' },
+        finding: { id: 'reviewer-read', title: 'The reset button keeps stale results', severity: 'high',
+          category: 'correctness', summary: 'The results remain filtered after clearing the selection.' } } });
+    const reopened = ReviewCommentActionOutputSchemasV1['reviews.comments.list'].parse(await executeReviewCommentTransportV1({
+      actionId: 'reviews.comments.list', input: { reviewId, allPages: true }, context: boundContext, actor,
+      randomBytes, request,
+    }));
+    expect(reopened.items.map(readReviewFindingChecksV1)).toMatchObject([
+      [{ check: tried, comparison: checkedFinding.comparison, roundOrdinal: 3, by: checker }],
+      [{ check: { kind: 'read' }, comparison: checkedFinding.comparison, roundOrdinal: 3, by: checker }],
+      [{ check: { kind: 'read' }, comparison: checkedFinding.comparison, roundOrdinal: 3, by: checker }],
+      [{ check: { kind: 'read' }, comparison: checkedFinding.comparison, roundOrdinal: 3, by: checker }],
+      [],
+      [],
+      [{ check: tried, by: reviewer, roundOrdinal: 5, source: 'reviewer' }],
+      [{ check: { kind: 'read' }, by: reviewer, roundOrdinal: 5, source: 'reviewer' }],
+    ]);
   });
 
   it('fetches the first Review page before opening its deferred context and refuses mismatched context or continuation', async () => {

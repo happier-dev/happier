@@ -150,23 +150,22 @@ describe('AppShellTitleStrip', () => {
         const opened = [...router.navigate.mock.calls, ...router.push.mock.calls].map((call) => call[0]);
         expect(opened).toEqual(['/']);
     });
-    it('keeps the workspace tabs clear of the trailing accessories when the window widens without resizing them', async () => {
-        const { View } = await import('react-native');
+    it('moves the workspace tabs when a control appears before Back and Forward', async () => {
         const { act } = await import('react-test-renderer');
-        const { AppShellTitleStrip } = await import('./AppShellTitleStrip');
         const { WorkspaceTitleBar } = await import('@/components/appShell/workspace/titleBar/WorkspaceTitleBar');
-        const screen = await renderScreen(
-            <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} workspaceCatalog={[]} trailing={<View />} />,
-        );
-        const layout = (testID: string, x: number, width: number) => screen.findByTestId(testID)?.props.onLayout?.({ nativeEvent: { layout: { x, y: 0, width, height: 40 } } });
-        await act(async () => {
-            layout('app-shell-title-strip', 0, 1400);
-            layout('app-shell-title-strip-trailing', 1328, 60);
-        });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1400 - 10 - 60 - 12);
-        // The strip ends 10 px after its last control, so a 28 px control centres on the right rail's axis (24 from the edge).
-        // Widening moves the accessories without resizing them: only the strip reports a new size.
-        await act(async () => { layout('app-shell-title-strip', 0, 1920); });
-        expect(screen.root.findByType(WorkspaceTitleBar).props.trailingStartPx).toBe(1920 - 10 - 60 - 12);
+        const strip = (columnEndPx: number | null) => <AppShellTitleStrip columnVisible={columnEndPx !== null} columnToggleAvailable
+            onToggleColumn={() => {}} columnEndPx={columnEndPx} workspaceCatalog={[]} />;
+        const screen = await renderScreen(strip(null));
+        const controlsEnd = () => screen.root.findByType(WorkspaceTitleBar).props.clusterEndPx;
+        const layout = (width: number) => screen.findByTestId('app-shell-title-strip-leading')?.props.onLayout?.({
+            nativeEvent: { layout: { x: 0, y: 0, width, height: 40 } } });
+        await act(async () => { layout(142); });
+        expect(controlsEnd()).toBe(142);
+        // Only the row around the arrows gets wider; the arrows keep their size, so the web reports nothing for them.
+        await act(async () => { layout(174); });
+        expect(controlsEnd()).toBe(174);
+        // Over an open column the arrows stand against its end.
+        await screen.update(strip(320));
+        expect(controlsEnd()).toBe(320 - 16);
     });
 });

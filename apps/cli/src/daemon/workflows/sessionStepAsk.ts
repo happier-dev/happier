@@ -1,9 +1,12 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveSessionPlanModeId, type AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isExternalRestrictedApprovalProfileIdV1, workflowApprovalProfileReachesStepV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isExternalRestrictedApprovalProfileIdV1, workflowTriggerRequiresAskV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowAcceptedOriginV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import type { WorkflowSessionConversation } from './sessionStepExecutor';
 import type { WorkflowActionExecutor, WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
@@ -21,6 +24,52 @@ export function readHeldSessionStepAsk(params: StepParams): HeldAsk | null {
     && execution.actionRequestId === deriveWorkflowSessionInputAskRequestIdV1(inputOf(params)) ? execution : null;
 }
 
+export function workflowTriggerRequiresAsk(
+  origin: WorkflowAcceptedOriginV1 | undefined, automationCause?: StepParams['automationCause'],
+): boolean {
+  const starterSurface = origin?.actionPolicy?.surface;
+  const personStarted = (!automationCause || automationCause.kind === 'manual')
+    && origin?.authenticatedStarterV1 !== undefined
+    && (starterSurface === 'ui' || starterSurface === 'cli' || starterSurface === 'plugin');
+  return origin?.triggerAsks === true || (!personStarted && workflowTriggerRequiresAskV1(origin?.actionPolicy));
+}
+
+/** Settle a new Session's permission after the start has resolved its authored and saved choices. */
+export function resolveWorkflowAskSessionPermission<T extends string>(mode: T | undefined): T | 'default' {
+  return assertNonEscalatingPermissionMode({ requestedMode: mode ?? 'default', callerMode: 'default' }).ok
+    ? mode ?? 'default' : 'default';
+}
+
+export function retainWorkflowAskPlanMode(
+  agent: Readonly<{ agentId: string; sessionModeDescriptor?: AgentSessionModeDescriptor }> | undefined,
+  modeId: string | null | undefined,
+): string | undefined {
+  return modeId && agent && modeId === resolveSessionPlanModeId(agent.agentId, agent.sessionModeDescriptor) ? modeId : undefined;
+}
+
+export function resolveWorkflowAskSessionConfiguration(
+  agent: Parameters<typeof retainWorkflowAskPlanMode>[0],
+  agentModeId: string | undefined,
+  permissionMode: AgentSessionConfigurationSnapshotV1['permissionIntent']['value'] | undefined,
+  configuration: AgentSessionConfigurationSnapshotV1 | undefined,
+) {
+  const resolvedMode = resolveWorkflowAskSessionPermission(permissionMode ?? configuration?.permissionIntent.value ?? undefined);
+  const retainedModeId = retainWorkflowAskPlanMode(agent, agentModeId ?? configuration?.mode.value);
+  const updatedAtMs = configuration?.permissionIntent.updatedAtMs ?? 0;
+  return {
+    permissionMode: resolvedMode,
+    agentModeId: retainedModeId,
+    configuration: {
+      ...configuration,
+      mode: { value: retainedModeId ?? null, updatedAtMs: configuration?.mode.updatedAtMs ?? updatedAtMs },
+      model: configuration?.model ?? { value: null, updatedAtMs },
+      options: configuration?.options ?? {},
+      permissionIntent: { value: resolvedMode, updatedAtMs },
+      workspaceWrites: resolveWorkspaceWritesV1(configuration?.workspaceWrites, 'ask'),
+    } satisfies AgentSessionConfigurationSnapshotV1,
+  };
+}
+
 /**
  * "Ask me" at a trigger rules the work its Run starts. A Session this Run didn't create keeps its own mode, so where that
  * mode changes things by itself nobody would be asked: there the person sees each step's message first.
@@ -33,8 +82,9 @@ export function sessionStepAsksFirst(params: StepParams, existing: Pick<Workflow
     : origin?.discussionParticipant?.participantSlotId.startsWith(`workflow:${params.runId}:`) === true;
   return !createdByThisRun
     && params.execution.approvalProfileId === undefined
-    && isExternalRestrictedApprovalProfileIdV1(policy?.approvalProfileId)
-    && !workflowApprovalProfileReachesStepV1(policy?.approvalProfileSource ?? 'none', true)
+    && (workflowTriggerRequiresAsk(params.origin, params.automationCause)
+      || (policy?.approvalProfileSource === 'outside_start'
+        && isExternalRestrictedApprovalProfileIdV1(policy.approvalProfileId)))
     && !assertNonEscalatingPermissionMode({ requestedMode: mode ?? 'default', callerMode: 'default' }).ok;
 }
 
@@ -70,7 +120,7 @@ export async function askBeforeSessionStepInput(action: WorkflowActionExecutor, 
   if (prepared.kind === 'ready') return null;
   if (!prepared.result.ok) return { kind: 'failed', code: prepared.result.errorCode,
     ...(prepared.result.failureCause ? { failureCause: prepared.result.failureCause } : {}) };
-  const question = ActionApprovalRequestCreatedResultSchema.safeParse(prepared.result.result);
+  const question = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(prepared.result.result);
   if (!question.success) return { kind: 'failed', code: 'invalid_action_output' };
   await params.onExecutionObservation?.({ execution: { kind: 'action', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
     actionRequestId: context.actionRequestId, localInputId: deriveWorkflowSessionInputLocalIdV2(inputOf(params)),

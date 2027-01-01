@@ -1,5 +1,5 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, hasAgreedWorkflowFilesV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -27,10 +27,13 @@ const readExecutionSettings = (account: WorkspaceExecutionConfigAccount, signal?
 };
 
 /** This device holds the person's keys, so it opens their rows for work on another person's computer. */
-export async function readProjectRequestRowsOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount, machineId: string, request: ProjectRequestV1, signal?: AbortSignal) {
+export async function readProjectRequestRowsOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount, machineId: string,
+    request: ProjectRequestV1, signal?: AbortSignal, checkoutIds?: readonly string[]) {
+    const selected = selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId, checkoutIds);
+    if (checkoutIds) return selected;
     const trust = createProjectTrustClientForAccount(account);
     const rows = await addWorkflowFileConsentV1(request, await addProjectSetupConsentsV1(request.actionId,
-        selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId), () => trust.list(undefined, signal)),
+        selected, () => trust.list(undefined, signal)),
         async project => (await trust.readWorkflowFiles(project, signal)).digestsByPath);
     const placed = await addProjectExecutionSettingsV1(request, rows, readExecutionSettings(account, signal));
     return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(account, signal), signal);
@@ -44,7 +47,7 @@ export async function openWorkflowFileConsent(account: Account & Parameters<type
     const { serverId, projectKey } = projectWorkspaceRefV1(folder);
     const trust = createProjectTrustClientForAccount(account);
     const saved = await trust.readWorkflowFiles({ serverId, projectId: projectKey }, signal);
-    return { agreed: Object.entries(files).every(([path, digest]) => saved.digestsByPath[path] === digest),
+    return { agreed: hasAgreedWorkflowFilesV1(saved.digestsByPath, files),
         remember: () => trust.rememberWorkflowFiles(saved, { ...saved.digestsByPath, ...files }, signal) };
 }
 

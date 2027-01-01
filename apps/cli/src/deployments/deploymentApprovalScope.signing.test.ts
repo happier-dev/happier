@@ -1,11 +1,11 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -16,7 +16,7 @@ afterEach(() => vi.restoreAllMocks());
 it.each(['deployments.environments.update', 'deployments.bindings.set'] as const)(
     'prepares %s scope under its original signed root without claiming mutation custody', async actionId => {
         const { environment, targetLinks } = createDeploymentEnvironmentDetailV1();
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(41));
         const target = { kind: 'machine' as const, machineId: 'controller' };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-root', binding: {
             accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: environment.serverId,
@@ -125,7 +125,7 @@ it('keeps a delegated CLI Environment GET on its signed transport and returns th
     const accountId = 'owner';
     const installationId = 'installed-controller';
     const target = { kind: 'machine', machineId: 'controller' } as const;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-root', binding: {
         accountId, custodianAccountId: accountId, serverIdentityId: address.serverId,
         machineId: target.machineId, installationId, actionId, authentication: { kind: 'account', tokenEpoch: 1 },

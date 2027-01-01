@@ -2,7 +2,7 @@ import { createPluginUiRenderContext } from '@happier-dev/plugin-sdk/ui/client';
 import { say, setDesignTranslations } from '../../designText.js';
 
 async function openDesign() {
-    const context = await createPluginUiRenderContext();
+    const context = await createPluginUiRenderContext({ preferNewSessionRecord: true });
     setDesignTranslations(context.surface);
     document.documentElement.lang = context.surface.locale;
     document.querySelector('#status')!.textContent = say('plugins.design.ui.loadingDesignWork', 'Loading design work…');

@@ -1,4 +1,4 @@
-import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 
 import type { TrackedSession } from '@/daemon/types';
@@ -38,6 +38,17 @@ export function omitAccountsReplacedAtStart(tracked: Pick<TrackedSession, 'spawn
 export function namesNoConnectedAccounts(connectedServices: unknown): boolean {
   const parsed = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
   return parsed.success && Object.values(parsed.data.bindingsByServiceId).every(binding => binding.source === 'native');
+}
+
+/** Keep the accepted accounts and record the brokered pool as a scope without local materialization. */
+export function addObservedModelPool(
+  bindingsRaw: unknown,
+  pool: Readonly<{ serviceId: ConnectedAccountServiceKey; groupId: string }>,
+): ConnectedServiceBindingsV2 {
+  return { v: 2, bindingsByServiceId: {
+    ...ConnectedServiceBindingsV2IngressSchema.safeParse(bindingsRaw).data?.bindingsByServiceId,
+    [pool.serviceId]: { source: 'connected', selection: 'group', groupId: pool.groupId },
+  } };
 }
 
 export function hasTrackedConnectedServiceGroupBinding(input: Readonly<{

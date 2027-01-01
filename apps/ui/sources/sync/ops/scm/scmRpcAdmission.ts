@@ -82,5 +82,5 @@ export async function runScmRpcWithAdmission<T extends { success: boolean; error
     const response = input.method === RPC_METHODS.SCM_BACKEND_DESCRIBE
         ? await describeBackend(input)
         : await input.call(input.method, input.request);
-    return readActionRefusal(response) ?? assertScmResponse<T>(response);
+    return readActionRefusal(response) ?? assertScmResponse<T>(response, input.method);
 }

@@ -1,0 +1,143 @@
+{
+  "v": 1,
+  "version": "1.0.0",
+  "releasedAtMs": 0,
+  "changelog": "First release.",
+  "content": {
+    "v": 1,
+    "identity": {
+      "name": "Notes",
+      "description": "Tidy my notes and keep one list of what I still have to do.",
+      "face": {
+        "seed": "Notes"
+      }
+    },
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "notes",
+        "name": "Notes",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Notes",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Tidy my notes and keep one list of what I still have to do. Sort them by subject. Never throw a note away. If there are no notes in this folder, ask me where they are."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "notes",
+          "title": "Sorts notes without losing one",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IG5vdGVzCmRlc2NyaXB0aW9uOiBSZWFkIGV2ZXJ5IG5vdGUsIGdyb3VwIHRoZW0gYnkgc3ViamVjdCwgYW5kIGNvbGxlY3Qgd2hhdCBpcyBsZWZ0IHRvIGRvLgotLS0KClJlYWQgZXZlcnkgbm90ZSBiZWZvcmUgeW91IG1vdmUgb25lLgoKR3JvdXAgdGhlbSBieSBzdWJqZWN0LCBhbmQga2VlcCB0aGUgd29yZHMgYXMgdGhleSBhcmUuCgpDb2xsZWN0IHdoYXQgaXMgbGVmdCB0byBkbyBpbiBvbmUgbGlzdCwgd2l0aCB0aGUgbm90ZSBpdCBjb21lcyBmcm9tLgo="
+            }
+          ]
+        }
+      ]
+    },
+    "memoryRules": [
+      {
+        "key": "job-context",
+        "text": "A note that fits nowhere goes to “Look at this”."
+      }
+    ],
+    "needs": {
+      "software": [],
+      "connectedAccounts": [],
+      "mcpServers": [],
+      "channels": []
+    },
+    "pausedWorkflows": [
+      {
+        "kind": "inline",
+        "key": "notes",
+        "title": "Puts new notes in their place",
+        "definition": {
+          "version": 1,
+          "defaults": {
+            "conversation": {
+              "kind": "origin_session"
+            }
+          },
+          "inputs": [],
+          "blocks": [
+            {
+              "kind": "step",
+              "id": "check",
+              "name": "Puts new notes in their place",
+              "document": {
+                "text": "Sort the notes of this week and update the list of what is left.",
+                "references": [],
+                "attachments": []
+              },
+              "input": [],
+              "result": {
+                "kind": "text"
+              }
+            }
+          ],
+          "finalOutput": {
+            "kind": "result",
+            "producer": {
+              "blockId": "check",
+              "scope": {
+                "kind": "current"
+              }
+            },
+            "path": []
+          }
+        },
+        "trigger": {
+          "kind": "schedule",
+          "schedule": {
+            "kind": "cron",
+            "scheduleExpr": "0 16 * * 5",
+            "everyMs": null,
+            "timezone": null
+          }
+        }
+      },
+      {
+        "kind": "memoryUpkeep",
+        "key": "weekly-memory-upkeep"
+      }
+    ],
+    "workedExample": {
+      "request": "Tidy my notes.",
+      "reply": "14 notes, now in 4 subjects: glazes, market stall, suppliers, ideas.\n\n6 things are left to do. The first: call the clay supplier.",
+      "sources": [
+        { "kind": "files", "name": "The folder Notes" }
+      ]
+    },
+    "moreExamples": {
+      "caption": "You could ask",
+      "items": [
+        {
+          "request": "What did I want to ask the clay supplier?",
+          "reply": "Two things: whether the black clay is back, and what 12 bags cost.\n\nYou wrote both on Tuesday, in “suppliers”.",
+          "sources": [
+            { "kind": "files", "name": "The folder Notes" }
+          ]
+        }
+      ]
+    },
+    "firstTask": "Sort my notes by subject and make one list of what I still have to do."
+  }
+}

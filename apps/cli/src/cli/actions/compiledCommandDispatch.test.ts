@@ -132,6 +132,38 @@ function withoutLocalId(execution: Execution): Execution {
 }
 
 describe('compiled Action CLI command dispatch', () => {
+  it('prints every storage category page once and preserves explicit cursor reads', async () => {
+    const path = ['machines', 'storage', 'category', 'list'];
+    const item = (id: string) => ({
+      itemId: id, kind: 'category-item', categoryId: 'logs', path: `/logs/${id}`, title: id,
+      size: { allocatedBytes: 1, freesBytes: 1, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false },
+      evidence: ['log_file_modified_time'], verdict: 'safe', reason: { code: 'old' }, collectable: true,
+    });
+    const pages = vi.fn(async ({ input }: { input: unknown }) => {
+      const cursor = (input as { cursor?: string }).cursor;
+      return { revision: 1, sizedAt: 1, categoryId: 'logs',
+        ...(cursor === 'last' ? { items: [item('third')] }
+          : cursor === 'next' ? { items: [item('first'), item('second')], nextCursor: 'last' }
+          : { items: [item('first')], nextCursor: 'next' }),
+      };
+    });
+    const executor = createActionExecutor({ machineStorageAction: pages });
+    const deps = { ...harness().deps, createExecutorFn: () => ({ ...harness().deps.createExecutorFn(), execute: executor.execute }) };
+    const runList = async (args: string[]) => {
+      const output = captureConsoleJsonOutput();
+      try {
+        await runCompiledActionCliCommand({ command: commandFor(path),
+          argv: [...path, '--machine-id', 'machine-1', '--category-id', 'logs', '--json', ...args], deps });
+        return output.json();
+      } finally { output.restore(); process.exitCode = undefined; }
+    };
+    const result = await runList([]);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, data: { items: [item('first'), item('second'), item('third')] } });
+    expect(await runList(['--cursor', 'next'])).toMatchObject({
+      ok: true, data: { items: [item('first'), item('second')], nextCursor: 'last' },
+    });
+  });
+
   it.each([
     ['skills', 'skills.rules.set', 'skillId'],
     ['mcp', 'mcp.rules.set', 'serverId'],

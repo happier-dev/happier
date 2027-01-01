@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import {
     AutomationTriggerIdSchema,
     MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -94,14 +94,14 @@ describe('managed preset acquisition for unattended automation runs (real storag
 
     async function createControllerAccount() {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = await db.machine.create({
             data: {
                 id: randomUUID(),
                 accountId: account.id,
                 installationId: randomUUID(),
                 active: true,
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'preset-controller',
                     platform: 'linux',
@@ -144,14 +144,14 @@ describe('managed preset acquisition for unattended automation runs (real storag
         runId: string;
         stopped?: boolean;
     }>) {
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = await db.machine.create({
             data: {
                 id: randomUUID(),
                 accountId: params.enrolledAccountId ?? params.custodianAccountId,
                 installationId: randomUUID(),
                 active: !params.stopped,
-                installationPublicKey: new Uint8Array(guestKeys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'preset-sandbox',
                     platform: 'linux',

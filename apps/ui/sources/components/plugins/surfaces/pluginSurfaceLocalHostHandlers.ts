@@ -2,10 +2,12 @@ import { router, type Href } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PortableComposerAttachmentV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { isInternalTaskReferenceV1, readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDataViewScheduleRoute } from '@/components/workflows/workflowsRoutes';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { buildComposerEntityReferenceSelection } from '@/sync/domains/input/composerReferenceSelection';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
@@ -15,6 +17,7 @@ import { createPluginDeviceState } from './pluginDeviceState';
 import {
     PluginUiHostApiDiagnosticV1Schema,
     PluginUiHostApiOpenExternalLinkRequestV1Schema,
+    PluginUiHostApiWriteClipboardImageRequestV1Schema,
     PluginUiHostApiWriteClipboardRequestV1Schema,
     parsePluginUiOpenResourceRequestV1,
     type PluginUiOpenResourceAnchorV1,
@@ -23,16 +26,20 @@ import {
     type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { openAssignmentStart } from '@/components/automations/assignment/assignmentStartPresentation';
 import { isApprovalHref } from '@/components/approvals/approvalNavigation';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
 import { requestOpenResource, type OpenResourceContext } from '@/utils/url/openResource';
+import { uncoverDiscussion } from '@/components/discussions/coveredDiscussion';
 import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
 import { entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
 import { t } from '@/text';
 import {
+    canCopyImageFromUi,
     getClipboardStringSafe,
+    setClipboardImageSafe,
     writeClipboardStringFromUi,
 } from '@/utils/ui/clipboard';
 
@@ -48,6 +55,8 @@ type LocalHostHandlerInput = Readonly<{
     surfaceContext: PluginUiSurfaceContextV1;
     deviceScope?: ServerAccountScope;
     accountLifetime?: ServerAccountScopeLifetime;
+    /** The computer this mount currently runs its Actions on. */
+    readMachineId?: () => string | undefined;
     mountSignal?: AbortSignal;
     /** The bound controller remains the only mount-currentness owner. */
     isCurrent?: () => boolean;
@@ -104,9 +113,18 @@ export function createPluginSurfaceLocalHostHandlers(
     input: LocalHostHandlerInput,
 ): Pick<
     PluginSurfaceHostApiHandlers,
-    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'openExternalLink' | 'openResource'
+    'deviceState' | 'diagnostic' | 'readClipboard' | 'writeClipboard' | 'writeClipboardImage' | 'openExternalLink' | 'openResource' | 'openAssignmentStart'
 > {
     return Object.freeze({
+        ...(input.surfaceContext.placement === 'appSurface' && input.accountLifetime ? {
+            openAssignmentStart: (request: PluginUiHostApiRequestEnvelopeV1, options?: PluginSurfaceHostApiRequestOptions): PluginUiJsonValueV1 => {
+                if (request.payload !== undefined) return invalidPayload('assignment_start_payload_invalid');
+                const refusal = preflight(input, options, 'assignment_start_open_cancelled');
+                if (refusal) return refusal;
+                return input.accountLifetime && openAssignmentStart(input.accountLifetime, input.readMachineId?.())
+                    ? null : unavailable('assignment_start_open_unavailable');
+            },
+        } : {}),
         deviceState: (request: PluginUiHostApiRequestEnvelopeV1): PluginUiJsonValueV1 => {
             const parsed = PluginUiDeviceStateRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return invalidPayload('plugin_device_state_invalid');
@@ -121,6 +139,12 @@ export function createPluginSurfaceLocalHostHandlers(
             const refusal = preflight(input, options, 'plugin_surface_resource_open_cancelled');
             if (refusal) return refusal;
             const { resource } = parsed;
+            if (resource.kind === 'artifact' && 'task' in resource) {
+                const serverId = input.deviceScope?.serverId;
+                if (!serverId) return unavailable('plugin_surface_resource_open_unavailable');
+                router.push(reviewViewRoute(resource.artifactId, { serverId, task: resource.task }) as Href);
+                return { status: 'opened' };
+            }
             if (resource.kind === 'discussion') {
                 if (resource.reportDraft) {
                     const { accountLifetime } = input;
@@ -174,6 +198,7 @@ export function createPluginSurfaceLocalHostHandlers(
                     });
                     seedDiscussionDraft({ scope, address, text, mentions, attachments: [task.data], appendTaskReport: true });
                 }
+                if (uncoverDiscussion(resource)) return null;
                 router.push(buildDiscussionRouteHref({ target: {
                     kind: 'discussion', address: { serverId: resource.serverId }, discussionId: resource.discussionId,
                 } }) as Href);
@@ -240,14 +265,19 @@ export function createPluginSurfaceLocalHostHandlers(
                 const { showDocumentShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
                 if (retired) return retired;
-                const { kind, title, projectKey } = artifact.data.header;
+                const { kind, title, reviewQuestion } = artifact.data.header;
+                const projectKey = artifact.data.provenance?.projectKey;
+                const photoCount = 'photoCount' in resource ? resource.photoCount : undefined;
                 showDocumentShareSheet({
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
                     name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
                     linkPath: artifactResourceRoute(resource),
                     revision: artifact.data.revision,
+                    ...(kind === DESIGN_WORK_ARTIFACT_KIND_V1 && photoCount !== undefined ? { designAlbum: {
+                        photoCount, ...(typeof reviewQuestion === 'string' ? { reviewQuestion } : {}),
+                    } } : {}),
                     ...(projectSourceId ? { projectSourceId } : {}),
-                    ...(artifact.data.access === 'owner' && typeof projectKey === 'string' ? { projectKey } : {}),
+                    ...(artifact.data.access === 'owner' && projectKey ? { projectKey } : {}),
                     ...(anchor ? { anchor } : {}),
                 });
                 return null;
@@ -331,6 +361,16 @@ export function createPluginSurfaceLocalHostHandlers(
             });
             return copied.ok ? null : failure;
         },
+        ...(canCopyImageFromUi() ? { writeClipboardImage: async (
+            request: PluginUiHostApiRequestEnvelopeV1,
+            options?: PluginSurfaceHostApiRequestOptions,
+        ): Promise<PluginUiJsonValueV1> => {
+            const parsed = PluginUiHostApiWriteClipboardImageRequestV1Schema.safeParse(request.payload);
+            if (!parsed.success) return invalidPayload('plugin_surface_clipboard_write_payload_invalid');
+            const refusal = preflight(input, options, 'plugin_surface_clipboard_write_cancelled');
+            if (refusal) return refusal;
+            return await setClipboardImageSafe(parsed.data.pngBase64) ? null : unavailable('plugin_surface_clipboard_unavailable');
+        } } : {}),
         openExternalLink: async (
             request: PluginUiHostApiRequestEnvelopeV1,
             options?: PluginSurfaceHostApiRequestOptions,

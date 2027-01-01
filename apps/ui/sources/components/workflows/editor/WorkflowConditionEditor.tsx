@@ -38,7 +38,8 @@ import { WorkflowQuietAction } from './WorkflowStepInspector';
 import { WorkflowValuePicker } from './WorkflowValuePicker';
 import { WorkflowEventValueContext } from './WorkflowEventValueContext';
 import { WorkflowAnomalyBacktest } from './WorkflowAnomalyBacktest';
-import { parseAuthoredNumber, useWorkflowNumberText } from './WorkflowNumberField';
+import { parseAuthoredNumber } from './parseAuthoredNumber';
+import { useWorkflowNumberText } from './WorkflowNumberField';
 
 const GROUP_MODE_LABEL_KEYS = {
     all: 'workflows.condition.allOf',
@@ -206,10 +207,10 @@ function ConditionComparedValue(props: RuleContext & Readonly<{
             testID={`${props.testID}-reference`} pathTestID={`${props.testID}-path`} />;
     }
     const swap = <ConditionCompareSwap {...props} testID={`${props.testID}-swap`} />;
-    if (facts.type === 'boolean' && typeof right.value === 'boolean') {
+    if (facts.type === 'boolean') {
         return <>
             <SegmentedTabBar<'yes' | 'no'> role="radiogroup" segmentSizing="content" accessibilityLabel={t('workflows.condition.valuePlaceholder')}
-                testIDPrefix={`${props.testID}-boolean`} activeTabId={right.value ? 'yes' : 'no'}
+                testIDPrefix={`${props.testID}-boolean`} activeTabId={right.value === true ? 'yes' : right.value === false ? 'no' : null}
                 tabs={[{ id: 'yes', label: t('common.yes') }, { id: 'no', label: t('common.no') }]}
                 onSelectTab={(id) => props.onChange({ kind: 'literal', value: id === 'yes' })} />
             {swap}
@@ -283,7 +284,8 @@ function ConditionRule(props: RuleContext & Readonly<{
     const rule = readWorkflowConditionRule(props.condition);
     const unset = isWorkflowConditionUnset(props.condition);
     const left = rule?.left ?? null;
-    const facts = left === null || unset ? { type: 'unknown' as const } : resolveWorkflowConditionValueFacts(props.draft, left, valueContext);
+    const facts = left === null || unset ? { type: 'unknown' as const } : resolveWorkflowConditionValueFacts(props.draft, left, valueContext,
+        { blockId: props.consumerBlockId, continuation: props.continuation });
     const remove = props.onRemove === undefined ? null : (
         <IconButton testID={`${props.testIDPrefix}-remove`} variant="plain" iconName="x"
             accessibilityLabel={t('workflows.condition.removeCondition')} tooltip={t('workflows.condition.removeCondition')} onPress={props.onRemove} />

@@ -347,11 +347,16 @@
       "targets": [
         {
           "expr": "max by (instance) (runtime_event_loop_lag_seconds{job=\"happier-api\",stat=\"max\"})",
-          "legendFormat": "{{instance}}",
+          "legendFormat": "{{instance}} max",
           "refId": "A"
+        },
+        {
+          "expr": "max by (instance) (runtime_event_loop_lag_seconds{job=\"happier-api\",stat=\"p99\"})",
+          "legendFormat": "{{instance}} p99",
+          "refId": "B"
         }
       ],
-      "title": "Max event loop lag by API instance",
+      "title": "Event loop lag per minute by API instance",
       "type": "timeseries"
     },
     {

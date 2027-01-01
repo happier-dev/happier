@@ -1,3 +1,4 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { cp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
@@ -1226,7 +1227,7 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       credentials: { token: h.installedToken, encryption: null, credentialProvenance: 'stored_session' },
       machineId: h.ref.machineId,
       serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
-        capabilities: { serverIdentity: { serverIdentityId: h.ref.serverId } } }) },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: h.ref.serverId } } }) },
     }));
     const client = new Client({ name: 'installed-worker-mcp', version: '1' });
     const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();

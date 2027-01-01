@@ -188,6 +188,17 @@ export async function runAzureTriageListInstances(input: Readonly<{
       purpose: AZURE_DEVOPS_TRIAGE_PURPOSE,
       account: account.account,
     };
+    if (account.state !== 'connected') {
+      failures.push({
+        binding,
+        failure: createAzureSourceFailure({
+          class: 'authentication',
+          code: 'azure-devops/account-not-connected',
+          detail: 'Reconnect this Azure DevOps account to discover its sources.',
+        }),
+      });
+      continue;
+    }
     if (account.connectedAccountBases.length === 0) {
       failures.push({
         binding,

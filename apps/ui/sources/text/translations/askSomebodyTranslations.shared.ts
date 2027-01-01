@@ -75,6 +75,8 @@ export type AskSomebodyCopy = Readonly<{
         notYours: string;
         notKnown: string;
     }>;
+    /** What stays with a person: `action` says it of anything refused without a cause, the others of a question and why. */
+    needsPerson: Readonly<{ action: string; question: string; secret: string; money: string; customers: string }>;
     /** They can open the chat but not answer in it. */
     shareEditLine: (params: { name: string; level: string }) => string;
     changed: string;

@@ -103,10 +103,11 @@ export async function maybeReexecToRuntime(params: Readonly<{
     ?? (await import('@/packagedRuntime/js/ensureJavaScriptRuntimeExecutable')).ensureJavaScriptRuntimeExecutable;
   const runtimeExecutable = await ensureRuntimeExecutable({ isBunRuntime: params.isBunRuntime ?? isBun() });
   if (!runtimeExecutable) return;
-  const childEnv: NodeJS.ProcessEnv = { ...env, HAPPIER_CLI_RUNTIME_REEXEC: '1' };
-  if (!String(childEnv.HAPPIER_PUBLIC_RELEASE_CHANNEL ?? '').trim()) {
-    childEnv.HAPPIER_PUBLIC_RELEASE_CHANNEL = resolvePublicReleaseRingLabelForId(publicReleaseRing);
-  }
+  const childEnv: NodeJS.ProcessEnv = {
+    ...env,
+    HAPPIER_CLI_RUNTIME_REEXEC: '1',
+    HAPPIER_PUBLIC_RELEASE_CHANNEL: resolvePublicReleaseRingLabelForId(publicReleaseRing),
+  };
   const opts: ExecFileSyncOptions = { stdio: 'inherit', env: childEnv, windowsHide: true };
   const exitImpl = params.exit ?? process.exit;
   let exitCode = 0;

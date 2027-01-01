@@ -31,6 +31,13 @@ export type ApiTokenActionsCopy = Readonly<{
     automationsTitle: string;
     websitesTitle: string;
     scriptsOnly: string;
+    /** A saved credential a new token may use, and the removal of that access after the token is revoked. */
+    savedCredential: string;
+    savedCredentialNone: string;
+    savedCredentialNote: string;
+    credentialNotConnected: string;
+    accessEnding: string;
+    accessUnread: string;
     /** What a saved profile holds, and which connections use it (`t-chooser`). */
     profileActions: CountedTranslation;
     profileChanged: CountedTranslation;
@@ -48,6 +55,7 @@ export function createApiTokenActionsTranslations(copy: ApiTokenActionsCopy) {
             customCount: fillTranslation<{ count: number }>(copy.customCount),
             sharedBy: fillTranslation<{ name: string }>(copy.sharedBy),
             makeCopy: fillTranslation<{ name: string }>(copy.makeCopy),
+            credentialNotConnected: fillTranslation<{ name: string }>(copy.credentialNotConnected),
         },
     } as const;
 }

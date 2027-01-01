@@ -90,6 +90,7 @@ export type GithubFeedbackFindingV1 =
     atMs: number | null;
     path: string | null;
     line: number | null;
+    lines?: GithubFeedbackThreadV1['lines'];
     isResolved: boolean;
     firstReply: GithubFeedbackCommentV1 | null;
     replyCount: number;
@@ -332,6 +333,7 @@ function threadFindings(
     atMs: thread.firstReply?.createdAtMs ?? null,
     path: thread.path,
     line: thread.line,
+    ...(thread.lines === undefined ? {} : { lines: thread.lines }),
     isResolved: thread.isResolved,
     firstReply: thread.firstReply,
     replyCount: thread.replyCount,

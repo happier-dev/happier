@@ -19,7 +19,7 @@ import {
     encodePlainArtifactStoredContent,
     encodePlainMachineStoredContent,
 } from "@happier-dev/protocol";
-import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -269,6 +269,44 @@ describe("plugin Account data erasure", () => {
         ]);
     });
 
+    it('clears Review handover recipient and sealed note when either Account is erased', async () => {
+        const ownerId = 'review-handover-owner';
+        const recipientId = 'review-handover-recipient';
+        const taskOwnerId = 'review-handover-task-owner';
+        await createPlainAccount(taskOwnerId);
+        await createPlainAccount(ownerId);
+        await createPlainAccount(recipientId);
+        const reviewId = crypto.randomUUID();
+        await db.artifact.create({ data: {
+            id: reviewId, accountId: ownerId, kind: 'review.v1', header: Buffer.from('{}'), body: Buffer.from('{}'),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            reviewMetadata: { create: {
+                subjectKind: 'repository', sourceKind: 'direct', state: 'running', currentRoundOrdinal: 1,
+                startedAt: new Date(), handoverRecipientAccountId: recipientId,
+                handover: { roundOrdinal: 1, giverAccountId: ownerId, note: { t: 'plain', v: { message: 'keep private' } } },
+                owningTask: { ownerAccountId: taskOwnerId, taskId: 'task-1' },
+            } },
+        } });
+
+        await expect(deleteAccountForErasure({ accountId: recipientId })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.reviewMetadata.findUnique({ where: { artifactId: reviewId }, select: {
+            handoverRecipientAccountId: true, handover: true, owningTask: true,
+        } })).resolves.toEqual({ handoverRecipientAccountId: null, handover: null,
+            owningTask: { ownerAccountId: taskOwnerId, taskId: 'task-1' } });
+
+        await expect(deleteAccountForErasure({ accountId: taskOwnerId })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.reviewMetadata.findUnique({ where: { artifactId: reviewId }, select: { owningTask: true } }))
+            .resolves.toEqual({ owningTask: null });
+
+        await db.reviewMetadata.update({ where: { artifactId: reviewId }, data: {
+            handoverRecipientAccountId: ownerId,
+            handover: { roundOrdinal: 1, giverAccountId: ownerId, note: { t: 'plain', v: { message: 'erase owner' } } },
+            owningTask: { ownerAccountId: ownerId, taskId: 'task-2' },
+        } });
+        await expect(deleteAccountForErasure({ accountId: ownerId })).resolves.toMatchObject({ status: 'deleted' });
+        await expect(db.reviewMetadata.findUnique({ where: { artifactId: reviewId } })).resolves.toBeNull();
+    });
+
     it("preserves Team billing work when erasure removes its sole owner", async () => {
         const accountId = "sole-team-billing-owner";
         const survivingOwnerId = "remaining-team-billing-owner";
@@ -448,6 +486,29 @@ describe("plugin Account data erasure", () => {
         const foreign = await db.session.create({ data: { accountId: viewerId, tag: 'foreign', metadata: '{}' } });
         const foreignDocument = await db.artifact.create({ data: { ...artifact, id: crypto.randomUUID(), accountId: viewerId,
             bodyWrittenBy: accountId, revisions: { create: { bodyVersion: 0, body: artifact.body, bodyWrittenBy: accountId } } } });
+        const otherDesign = await db.artifact.create({ data: {
+            ...artifact, id: crypto.randomUUID(), accountId: viewerId,
+            kind: encodeArtifactKindV1({ kind: 'other', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+        } });
+        const endingTeam = await db.team.create({ data: { name: 'Ending Design readers' } });
+        const survivingTeam = await db.team.create({ data: { name: 'Surviving Design readers' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: endingTeam.id, accountId, role: 'owner' },
+            { teamId: survivingTeam.id, accountId: viewerId, role: 'owner' },
+        ] });
+        const endingGroup = await db.teamGroup.create({
+            data: { teamId: endingTeam.id, name: storedPlainPrivateLabel('Ending Group') },
+        });
+        const retainedScope = { requesterAccountId: viewerId, sessionId: foreign.id,
+            principals: [{ kind: 'account', accountId: viewerId }, { kind: 'team', teamId: survivingTeam.id }] };
+        await db.artifactDesignBuild.createMany({ data: [
+            { number: 1, audienceApproval: { requesterAccountId: accountId, sessionId: session.id, principals: [] } },
+            { number: 2, audienceApproval: { ...retainedScope,
+                principals: [...retainedScope.principals, { kind: 'account', accountId },
+                    { kind: 'team', teamId: endingTeam.id }, { kind: 'group', teamId: endingTeam.id, groupId: endingGroup.id }] } },
+        ].map(build => ({ ...build, artifactId: otherDesign.id, requestId: crypto.randomUUID(),
+            manifest: artifact.body, blobIds: [], storedSizeBytes: BigInt(artifact.body.byteLength),
+        })) });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); }, async app => {
             const readAsOthers = async () => ({
                 publicSession: (await app.inject({ method: 'GET', url: `/v1/public-share/${token}`,
@@ -472,6 +533,11 @@ describe("plugin Account data erasure", () => {
             expect(await db.artifact.findUnique({ where: { id: foreignDocument.id },
                 select: { bodyWrittenBy: true, updatedAt: true, revisions: { select: { bodyWrittenBy: true } } },
             })).toEqual({ bodyWrittenBy: null, updatedAt: foreignDocument.updatedAt, revisions: [{ bodyWrittenBy: null }] });
+            expect(await db.team.findUnique({ where: { id: endingTeam.id } })).toBeNull();
+            expect(await db.teamGroup.findUnique({ where: { id: endingGroup.id } })).toBeNull();
+            expect(await db.artifactDesignBuild.findMany({ where: { artifactId: otherDesign.id },
+                orderBy: { number: 'asc' }, select: { number: true, audienceApproval: true },
+            })).toEqual([{ number: 1, audienceApproval: null }, { number: 2, audienceApproval: retainedScope }]);
             expect(await db.accountEmail.count({ where: { accountId } })).toBe(0);
             expect(await db.accountSignIn.count({ where: { accountId } })).toBe(0);
             expect(await db.accountPushToken.count({ where: { accountId } })).toBe(0);

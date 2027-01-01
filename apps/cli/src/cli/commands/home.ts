@@ -131,7 +131,8 @@ export type HomeCommandDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<HomeUnlinkAccountResult>;
   createRelocationOperationId?: () => string;
-  readRelocationSourceProfile?: () => Promise<Readonly<{
+  /** The Home named for this command, or the active one. */
+  readRelocationSourceProfile?: (profileId?: string) => Promise<Readonly<{
     profileId: string;
     name: string;
     descriptor: HomeConnectionDescriptorV1;
@@ -201,11 +202,11 @@ const DEFAULT_DEPS: HomeCommandDeps = {
     await import('@/auth/accountService/linkCliHomeToAccountService')
   ).unlinkCliHomeFromAccountService(...args),
   createRelocationOperationId: () => `relocation-${randomUUID()}`,
-  readRelocationSourceProfile: async () => {
-    const { getActiveServerProfile } = await import('@/server/serverProfiles');
-    const profile = await getActiveServerProfile();
+  readRelocationSourceProfile: async (profileId) => {
+    const { getActiveServerProfile, getServerProfile } = await import('@/server/serverProfiles');
+    const profile = await (profileId ? getServerProfile(profileId) : getActiveServerProfile());
     if (!profile.homeConnectionDescriptor || profile.homeConnectionDescriptorAuthority !== 'exact') {
-      throw Object.assign(new Error('The active Home profile has no exact connection descriptor for relocation.'), { code: 'home_profile_unavailable' });
+      throw Object.assign(new Error('The selected Home profile has no exact connection descriptor for relocation.'), { code: 'home_profile_unavailable' });
     }
     return { profileId: profile.id, name: profile.name, descriptor: profile.homeConnectionDescriptor };
   },
@@ -380,7 +381,7 @@ async function describeHomeLinkUnavailable(
     case 'account_service_credentials_unavailable':
       return operation === 'link'
         ? `Sign in first with \`${await signInCommand(selectedEndpoint)}\`, then run this command again.`
-        : `No sign-in service is selected on this computer. Select the service this Home is linked to with \`${readCliToolName()} auth service use <address>\`, then run this command again.`;
+        : `No sign-in service is selected on this computer. Sign in to the service this Home is linked to with \`${readCliToolName()} auth service use <address>\`, then run this command again.`;
     case 'home_profile_unavailable':
       return 'This computer has no verified connection to that Home. Connect to the Home first, then run this command again.';
     case 'home_credentials_unavailable':
@@ -697,6 +698,7 @@ export async function handleHomeCommand(
   argsRaw: string[],
   deps: HomeCommandDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
+  invocationHomeProfileId?: string,
 ): Promise<void> {
   const subcommand = argsRaw[0];
   if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
@@ -895,7 +897,7 @@ export async function handleHomeCommand(
       const place = sshFlag.value ?? 'this computer';
       console.log([
         `Creating a Personal Home on ${place} (${createTarget.mode} mode, ${createTarget.channel} channel).`,
-        `What it stores is readable on ${place}.`,
+        `What it stores isn't end-to-end encrypted and is readable on ${place}.`,
         linkAccountMode === 'never'
           ? 'Your other devices will not find it by themselves.'
           : serviceDisplayName
@@ -1095,6 +1097,7 @@ export async function handleHomeCommand(
   if (subcommand === 'pair-device') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home pair-device.'), { code: 'invalid_params' });
     const homeFlag = takeFlagValue(args, '--home');
+    const homeProfileId = homeFlag.value ?? invocationHomeProfileId;
     const copyLinkFlag = takeFlag(homeFlag.rest, '--copy-link');
     const taskStreamFlag = takeFlag(copyLinkFlag.rest, '--system-task-stream');
     if (taskStreamFlag.rest.length > 0) throw new Error(`Unknown home pair-device arguments: ${taskStreamFlag.rest.join(' ')}`);
@@ -1105,7 +1108,7 @@ export async function handleHomeCommand(
       if (!deps.pairDevice) throw Object.assign(new Error('Direct Home device pairing is unavailable in this build.'), { code: 'pair_device_unavailable' });
       const { encodeCliDirectHomeQrTaskStreamEvent } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
       const outcome = await deps.pairDevice({
-        ...(homeFlag.value ? { profileRef: homeFlag.value } : {}),
+        ...(homeProfileId ? { profileRef: homeProfileId } : {}),
         copyLink: false,
         signal,
         onInvite: ({ link }) => console.log(encodeCliDirectHomeQrTaskStreamEvent({ v: 1, kind: 'home_pair_device.invite', link })),
@@ -1119,7 +1122,7 @@ export async function handleHomeCommand(
       throw Object.assign(new Error('A terminal is required to render the QR code; use --copy-link for the explicit link-only flow.'), { code: 'interactive_required' });
     }
     const outcome = await deps.pairDevice({
-      ...(homeFlag.value ? { profileRef: homeFlag.value } : {}),
+      ...(homeProfileId ? { profileRef: homeProfileId } : {}),
       copyLink: copyLinkFlag.present,
       signal,
     });
@@ -1139,17 +1142,25 @@ export async function handleHomeCommand(
       const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
       throw Object.assign(new Error(describeCliHomeQrAcquisitionFailure(outcome), { cause: outcome }), { code: 'pairing_failed' });
     }
-    if (outcome.kind === 'failed') throw Object.assign(new Error(`Device pairing failed (${outcome.status}).`), { code: 'pairing_failed' });
+    if (outcome.kind === 'failed') {
+      const message = outcome.status === 401
+        ? await describeHomeLinkUnavailable('link', 'home_credentials_unavailable')
+        : outcome.status === 412
+          ? await describeHomeLinkUnavailable('link', 'home_profile_unavailable')
+          : `Device pairing failed (${outcome.status}).`;
+      throw Object.assign(new Error(message), { code: 'pairing_failed' });
+    }
     throw Object.assign(new Error('Device pairing did not reach a terminal state.'), { code: 'pairing_failed' });
   }
   if (subcommand === 'link-account') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home link-account.'), { code: 'invalid_params' });
     const homeFlag = takeFlagValue(args, '--home');
+    const homeProfileId = homeFlag.value ?? invocationHomeProfileId;
     const relinkFlag = takeFlag(homeFlag.rest, '--relink');
     if (relinkFlag.rest.length > 0) throw new Error(`Unknown home link-account arguments: ${relinkFlag.rest.join(' ')}`);
     if (!deps.linkAccount) throw Object.assign(new Error('Account-based Home linking is unavailable in this build.'), { code: 'link_account_unavailable' });
     const outcome = await deps.linkAccount({
-      ...(homeFlag.value ? { homeServerIdentityId: homeFlag.value } : {}),
+      ...(homeProfileId ? { homeServerIdentityId: homeProfileId } : {}),
       relink: relinkFlag.present,
       signal,
     });
@@ -1174,10 +1185,11 @@ export async function handleHomeCommand(
   if (subcommand === 'unlink-account') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home unlink-account.'), { code: 'invalid_params' });
     const homeFlag = takeFlagValue(args, '--home');
+    const homeProfileId = homeFlag.value ?? invocationHomeProfileId;
     if (homeFlag.rest.length > 0) throw new Error(`Unknown home unlink-account arguments: ${homeFlag.rest.join(' ')}`);
     if (!deps.unlinkAccount) throw Object.assign(new Error('Account-based Home unlinking is unavailable in this build.'), { code: 'unlink_account_unavailable' });
     const outcome = await deps.unlinkAccount({
-      ...(homeFlag.value ? { homeServerIdentityId: homeFlag.value } : {}),
+      ...(homeProfileId ? { homeServerIdentityId: homeProfileId } : {}),
       signal,
     });
     if (outcome.kind === 'unlinked') {
@@ -1219,7 +1231,7 @@ export async function handleHomeCommand(
     if (recovery.status === 'ambiguous') {
       throw Object.assign(new Error('Personal Home relocation recovery state is ambiguous; repair is required before another move.'), { code: 'relocation_recovery_ambiguous' });
     }
-    const source = await deps.readRelocationSourceProfile();
+    const source = await deps.readRelocationSourceProfile(invocationHomeProfileId);
     const sourceDescriptor = HomeConnectionDescriptorV1Schema.parse(source.descriptor);
     const inspectedHomeServerIdentityId = isRecord(inspectionRecord?.identity)
       && typeof inspectionRecord.identity.homeServerIdentityId === 'string'
@@ -1229,10 +1241,10 @@ export async function handleHomeCommand(
       throw Object.assign(new Error('Personal Home inspection did not return the managed Home identity.'), { code: 'personal_home_inspection_incomplete' });
     }
     if (inspectedHomeServerIdentityId !== sourceDescriptor.homeServerIdentityId) {
-      throw Object.assign(new Error('The active Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
+      throw Object.assign(new Error('The selected Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
     }
     if (recovery.status === 'none' && sourceDescriptor.canonicalServerUrl !== purpose.canonicalServerUrl) {
-      throw Object.assign(new Error('The active Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
+      throw Object.assign(new Error('The selected Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
     }
     const requestedRecoveryAction = parseRelocationRecoveryAction(recoveryActionFlag.value);
     let recoveryAction: 'finish_move' | 'return_to_source' | undefined;
@@ -2095,7 +2107,7 @@ export async function handleHomeCliCommand(
 ): Promise<void> {
   const json = wantsJson(context.args);
   try {
-    await handleHomeCommand(context.args.slice(1), deps, context.signal);
+    await handleHomeCommand(context.args.slice(1), deps, context.signal, context.explicitServerSelection?.activeServerId);
   } catch (error) {
     const errorRecord = isRecord(error) ? error : null;
     const rawCode = typeof errorRecord?.code === 'string' ? errorRecord.code : null;
@@ -2129,6 +2141,7 @@ export async function handleHomeCliCommand(
       'home_credentials_unavailable',
       'account_service_credentials_unavailable',
       'home_transport_unavailable',
+      'HOME_CREDENTIAL_DESTINATION_UNVERIFIED',
       'link_account_failed',
     ]);
     const mapped = rawCode && (errorRecord?.personalHomeTaskFailure === true || expectedHomeCodes.has(rawCode))

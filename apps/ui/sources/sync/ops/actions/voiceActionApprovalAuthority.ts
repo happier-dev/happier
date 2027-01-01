@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -399,7 +400,7 @@ export function isVoiceActionApprovalPending(value: unknown): boolean {
   if (!isRecord(value) || value.ok !== true) return false;
   // A tool named directly carries the receipt beside `ok` and its spoken guidance; action_execute nests it.
   const { ok: _ok, ...receipt } = splitVoiceApprovalAsk(value).body;
-  return ActionApprovalRequestCreatedResultSchema.safeParse(value.result ?? receipt).success;
+  return ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value.result ?? receipt).success;
 }
 
 export function resolveVoiceApprovalGuidance(

@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { useMemo, useRef } from 'react';
 import type { Message, ToolCall } from '@happier-dev/session-core/messages';
 import {
@@ -5,7 +6,6 @@ import {
     type ThemeActionId, type ThemeActionInput, type ThemeActionOutput,
 } from '@happier-dev/protocol/actions/themeActionFamily';
 import { withoutClientActionInput } from '@happier-dev/protocol/actions/clientActionInput';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import {
     isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionToolResultCandidates,
@@ -70,7 +70,7 @@ function decodeTranscriptThemeAction(tool: ToolCall): ThemeToolOutcome | null {
         // Both schemas are keyed by this same catalog-owned id; the cast retains that correlation.
         if (output.success) return { actionId, input: input.data, output: output.data } as TranscriptThemeAction;
         if (actionId === THEME_ACTION_IDS.tryOn && isRecord(value) && value.kind === 'approval_request_created') {
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
             if (approval.success && approval.data.actionId === actionId) {
                 return { actionId, input: input.data as TranscriptThemeTry['input'], artifactId: approval.data.artifactId };
             }

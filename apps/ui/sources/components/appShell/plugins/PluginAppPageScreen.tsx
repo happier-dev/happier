@@ -3,9 +3,10 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readWorkspacePluginAppPageAddress } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import { useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
 import { resolvePluginPageForRoute, usePluginPages, selectPluginPagePlacements } from '@/components/plugins/pages/pluginPages';
-import { buildPluginAppPageEntryDismissHref, buildPluginAppPageRoutePath, readPluginAppPageLocation } from '@/components/plugins/pages/pluginPageRoute';
+import { buildPluginAppPageEntryDismissHref, buildPluginAppPageRoutePath, pluginAppPagePathsShowSameEntry, readPluginAppPageLocation } from '@/components/plugins/pages/pluginPageRoute';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { useAppShellPluginUiPageProjection, useProjectedPluginLocalizedTextResolver } from './AppShellPluginUiProjection';
 import { t } from '@/text';
@@ -52,8 +53,14 @@ export function PluginAppPageScreen(props: Readonly<{
     const executionTarget = React.useMemo(() => machine && serverIdentityId
         ? { serverIdentityId, machineId: machine.machineId, installationId: machine.installationId }
         : undefined, [machine, serverIdentityId]);
+    const { commentId } = useLocalSearchParams<{ commentId?: string }>();
+    // Read when called: the page's location owner must not be rebuilt for it.
+    const arrivedAt = React.useRef({ commentId, subPath: location?.subPath ?? '' });
+    arrivedAt.current = { commentId, subPath: location?.subPath ?? '' };
     const routePathFor = React.useCallback((subPath: string, view: string | null) => buildPluginAppPageRoutePath({
         pluginId: props.pluginId, localId: props.localId, subPath, view, machine,
+        // The page writes its own address while it opens; a link to one comment keeps it as long as its entry is shown.
+        commentId: pluginAppPagePathsShowSameEntry(arrivedAt.current.subPath, subPath) ? arrivedAt.current.commentId : null,
     }), [props.pluginId, props.localId, machine]);
     const windowPage = useDestinationInstance(selectWindowPage);
     const readBackLocation = React.useCallback((): string | undefined => {

@@ -361,6 +361,60 @@ describe('confidential secret-fill approval continuation', () => {
     expect(rawEffects()).toBe(0);
   });
 
+  it('asks each Run invocation and rejects wrong-Run, Session and repeated private answers', async () => {
+    const { sessionId: _sessionId, ...target } = request;
+    const runRequest = (invocationRecordId: string) => ({ ...target,
+      executionOrigin: { kind: 'run' as const, runId: 'run', invocationRecordId },
+      savedSecretReference: { ref: 'requester-secret' },
+    });
+    let current = true;
+    const delivered: string[] = [];
+    const { executor, records } = harness({
+      isApprovalExecutionOriginCurrent: async ({ reportStale }) => {
+        if (!current) reportStale?.('run_occurrence_changed');
+        return current;
+      },
+      confidentialSecretFill: async ({ choice }) => {
+        if (choice.kind !== 'once') throw new Error('Expected the sealed choice');
+        delivered.push(choice.value);
+        return { status: 'filled', code: 'filled' };
+      },
+    });
+    const runCaller = { kind: 'workflowRun', runId: 'run',
+      authenticatedStarterV1: { requestRef: 'run-start', requester: { accountId: 'requester', serverId: 'home' } },
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } as const;
+    const ask = (invocationRecordId: string) => executor.execute('browser.automation.secret.fill', runRequest(invocationRecordId), {
+      ...context, runtimeAccountId: 'requester', serverIdentityId: 'home', actionRequestId: invocationRecordId,
+      actionCaller: runCaller, executionRunWorkflowRunId: 'run',
+      workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId },
+    });
+    const human = { authority: 'present_user', serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'requester', verifiedRunSecretAnswer: true } as const;
+    const answer = (invocationRecordId: string, value = 'private-operand') => ({
+      ...privateInput, requestId: invocationRecordId, request: runRequest(invocationRecordId),
+      choice: { kind: 'once' as const, value },
+    });
+
+    expect(await ask('first')).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(await executor.continueConfidentialApprovalRequest({ ...answer('first'), request }, human)).toMatchObject({ ok: false });
+    expect(await executor.continueConfidentialApprovalRequest({ ...answer('first'), request: {
+      ...runRequest('first'), executionOrigin: { ...runRequest('first').executionOrigin, runId: 'another-run' },
+    } }, human)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(await executor.continueConfidentialApprovalRequest(answer('first'), { ...human, runtimeAccountId: 'custodian' }))
+      .toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(delivered).toEqual([]);
+    expect(await executor.continueConfidentialApprovalRequest(answer('first'), human))
+      .toEqual({ ok: true, result: { status: 'filled', code: 'filled' } });
+    expect(await executor.continueConfidentialApprovalRequest(answer('first'), human)).toMatchObject({ ok: false });
+    expect(delivered).toEqual(['private-operand']);
+    expect(JSON.stringify([...records.values()])).not.toContain('private-operand');
+    expect(await ask('second')).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    current = false;
+    expect(await executor.continueConfidentialApprovalRequest(answer('second', 'another-private-operand'), human))
+      .toMatchObject({ ok: false, errorCode: 'approval_stale' });
+    expect(delivered).toEqual(['private-operand']);
+  });
+
   it('accepts an exact human continuation once and stores only bounded settlement', async () => {
     let delivered = 0;
     const { executor, records, rawEffects } = harness({

@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/api/encryption';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -47,7 +46,7 @@ async function fixture(approvalRequired = false, invalidReply = false) {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'skills-account', tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-  const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(18));
   const homeDir = await createTempDir('skills-machine-cli-');
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
   env.patch({ HAPPIER_HOME_DIR: homeDir });
@@ -98,7 +97,7 @@ async function fixture(approvalRequired = false, invalidReply = false) {
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     if (path === '/v1/machines/selected-machine') return { status: 200, data: { machine: {
       id: 'selected-machine', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, active: true,
-      kind: 'persistent', installationId: 'skills-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      kind: 'persistent', installationId: 'skills-installation', installationPublicKey: encodeBase64(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'skills-account', displayName: 'Skills owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     } } };

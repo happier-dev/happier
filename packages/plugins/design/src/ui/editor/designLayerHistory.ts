@@ -116,6 +116,8 @@ export function designHistoryRequiresWorkRevision(entry: DesignLayerHistoryEntry
 
 /** Undo replays onto the frame as it is now, so an edit inside one layer only needs that layer and its lock unchanged. */
 function editedLayerChanged(before: DesignLayerTreeV1, after: DesignLayerTreeV1, edit: DesignLayerEditV1): boolean {
+  // Parameter definitions are checked at the work level and do not write any frame layers.
+  if (edit.op === 'set_parameters') return false;
   if (edit.op !== 'set_text' && edit.op !== 'set_styles' && edit.op !== 'set_attributes') return true;
   return !after.nodes[edit.nodeId] || !sameDesignLayer(before.nodes[edit.nodeId], after.nodes[edit.nodeId])
     || designLayerLockFor(before, edit.nodeId) !== designLayerLockFor(after, edit.nodeId);
@@ -142,7 +144,9 @@ export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: 
     if (!before || !after) return true;
     // An Agent's edit is offered for the exact frame revision it produced.
     if (before.frameRevision !== after.frameRevision && (entry.agentFrameRevision !== undefined
-      || step.inverse.some(edit => editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
+      || step.inverse.some(edit => edit.op === 'set_frame_mode'
+        ? before.modeId !== after.modeId
+        : editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
   }
   return false;
 }

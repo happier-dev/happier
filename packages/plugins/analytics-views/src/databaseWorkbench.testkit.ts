@@ -20,6 +20,7 @@ import {
 import { computerOwnerEngines } from '../../database-workbench/src/computerFiles.testkit.js';
 import { databaseConnections } from '../../database-workbench/src/databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../database-workbench/src/daemonStorage.testkit.js';
+import { activate as activateAccount } from '../../database-workbench/src/accountRuntime.js';
 import { plugin } from '../../database-workbench/src/manifest.js';
 import { savedDatabaseQueries } from '../../database-workbench/src/savedQueries.js';
 
@@ -138,7 +139,7 @@ export async function createRegisteredWorkbenchFixture(
     const readSecretsFor: string[] = [];
     const storage = createMemoryDaemonStorageFixture().storage;
     const unsupported = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: { ...plugin, activateAccount } });
     const invocation = (accountId: string, sessionId?: string) => ({
         requesterAccount: { accountId }, chosenMachine, authority: 'present_user' as const,
         agentCaller: sessionId !== undefined,
@@ -152,6 +153,13 @@ export async function createRegisteredWorkbenchFixture(
         kit.invokeAction(localId, input, invocation(accountId, sessionId));
     return {
         readSecretsFor,
+        async invokeAccount(action: PluginContributionRef, input: JsonValue, accountId: string, signal?: AbortSignal) {
+            if (action.pluginId !== plugin.manifest.id) throw new Error('Expected a Workbench Account Action');
+            return kit.invokeAction(action.localId, input, {
+                accountScope: { serverId: 'home', accountId }, surface: 'plugin', signal,
+                services: { storage: { ...storage, account: accountStorage(accountId) } },
+            });
+        },
         failNextOwnedConnectionRead(connectionId: string, error: PluginError) {
             failedConnectionRead = { connectionId, error };
         },

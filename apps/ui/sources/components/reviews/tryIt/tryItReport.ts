@@ -1,14 +1,19 @@
 import {
   findReviewTryItStepV1,
   projectReviewTryItExpectationsV1,
-  retriedReviewTryItExpectationsV1,
+  projectReviewTryItFeaturesV1,
+  projectReviewTryItRetryV1,
   REVIEW_TRY_IT_VERDICT_ORDER_V1,
   worstReviewTryItVerdictV1,
+  normalizeReviewTryItStepAddressV1,
+  readReviewTryItMomentV1,
+  type ReviewTryItFeatureV1,
   type ReviewTryItRecordingV1,
   type ReviewTryItReportV1,
   type ReviewTryItStepAddressV1,
   type ReviewTryItStepRefV1,
   type ReviewTryItStepResultV1,
+  type ReviewTryItTargetV1,
   type ReviewTryItVerdictV1,
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import type { ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -83,10 +88,19 @@ export function projectTryItExpectations(testers: readonly TryItTester[]): reado
   return [...entries.values()].map(entry => ({ ...entry, verdict: worstReviewTryItVerdictV1(entry.results.map(result => result.verdict)) }));
 }
 
-/** What "Failed only" tries again of them, as the round's owner decides it. */
-export function retriedTryItExpectations(testers: readonly TryItTester[], expectations: readonly TryItExpectation[]): readonly TryItExpectation[] {
-  const retried = new Set(testers.flatMap(tester => retriedReviewTryItExpectationsV1(tester.report).map(expectationKey)));
-  return expectations.filter(expectation => retried.has(expectation.key));
+function tryItCountKey({ scenarioId, title, row }: Readonly<{ scenarioId: string; title: string; row?: string }>): string {
+  return JSON.stringify([scenarioId, title, row ?? null]);
+}
+
+export function projectTryItAgain(testers: readonly TryItTester[], expectations: readonly TryItExpectation[]) {
+  const selected = [...projectReviewTryItRetryV1(testers.map(tester => tester.report)).values()].flat();
+  const keys = new Set(selected.map(expectationKey));
+  const tried = expectations.filter(expectation => keys.has(expectation.key));
+  const open = selected.filter(expectation => expectation.steps.length === 0);
+  const failed = [...tried, ...open];
+  const failedCount = new Set(failed.map(tryItCountKey)).size;
+  const everythingCount = new Set([...expectations, ...open].map(tryItCountKey)).size;
+  return { failed, failedCount, everythingCount };
 }
 
 /** The round an expectation's result comes from, when nobody tried it again in this one. */
@@ -97,14 +111,36 @@ export function readTryItCarriedRound({ results }: Pick<TryItExpectation, 'resul
 
 export type TryItGroup = Readonly<{ key: string; verdict: ReviewTryItVerdictV1; carriedRound: number | null; expectations: readonly TryItExpectation[] }>;
 
-/** What this round found, what needs a person first; then what it kept from earlier ones. */
-export function groupTryItExpectations(expectations: readonly TryItExpectation[]): readonly TryItGroup[] {
+/** What this round found, what needs a person first; then what it kept from earlier ones. `hasUntried`: something chosen has no expectation at all. */
+export function groupTryItExpectations(expectations: readonly TryItExpectation[], hasUntried = false): readonly TryItGroup[] {
   const rounds = new Map(expectations.map(expectation => [expectation.key, readTryItCarriedRound(expectation)]));
   const carried = [...new Set(rounds.values())].filter(round => round !== null).sort((a, b) => b - a);
   return [null, ...carried].flatMap(carriedRound => TRY_IT_VERDICT_ORDER.map(verdict => ({
     key: carriedRound === null ? verdict : `${verdict}:round-${carriedRound}`, verdict, carriedRound,
     expectations: expectations.filter(expectation => expectation.verdict === verdict && rounds.get(expectation.key) === carriedRound),
-  }))).filter(group => group.expectations.length > 0);
+  }))).filter(group => group.expectations.length > 0 || hasUntried && group.key === 'not_run');
+}
+
+/** What the round was tried on and has results for, the widest first. */
+export function listTryItTargets(testers: readonly TryItTester[], expectations: readonly TryItExpectation[]): readonly ReviewTryItTargetV1[] {
+  const tried = new Set(expectations.map(expectation => expectation.targetId));
+  const targets = new Map(testers.flatMap(tester => tester.report.targets.map(target => [target.targetId, target] as const)));
+  return [...targets.values()].filter(target => tried.has(target.targetId)).sort((a, b) => (b.viewport?.width ?? 0) - (a.viewport?.width ?? 0));
+}
+
+/** One line of the grid: an expectation, and how it ended on each target it was tried on. */
+export type TryItGridRow = Readonly<{ key: string; title: string; row?: string; on: ReadonlyMap<string, TryItExpectation> }>;
+
+/** Every expectation once over its targets, in the outline's order: what needs a person anywhere comes first. */
+export function projectTryItGrid(expectations: readonly TryItExpectation[]): readonly TryItGridRow[] {
+  const rows = new Map<string, Omit<TryItGridRow, 'on'> & { on: Map<string, TryItExpectation> }>();
+  for (const expectation of groupTryItExpectations(expectations).flatMap(group => group.expectations)) {
+    const key = tryItCountKey(expectation);
+    const line = rows.get(key) ?? { key, title: expectation.title, row: expectation.row, on: new Map() };
+    line.on.set(expectation.targetId, expectation);
+    rows.set(key, line);
+  }
+  return [...rows.values()];
 }
 
 /** How the same expectation ended before, and in which round. */
@@ -128,22 +164,68 @@ export function tryItDisagrees(expectation: TryItExpectation): boolean {
 /** How many different expectations ended each way, over every target they were tried on. */
 export function countTryIt(expectations: readonly TryItExpectation[]): Readonly<Record<ReviewTryItVerdictV1, number> & { total: number }> {
   const byExpectation = new Map<string, ReviewTryItVerdictV1[]>();
-  for (const { scenarioId, title, row, verdict } of expectations) {
-    const key = JSON.stringify([scenarioId, title, row ?? null]);
-    byExpectation.set(key, [...(byExpectation.get(key) ?? []), verdict]);
+  for (const expectation of expectations) {
+    const key = tryItCountKey(expectation);
+    byExpectation.set(key, [...(byExpectation.get(key) ?? []), expectation.verdict]);
   }
   const counts = { failed: 0, could_not_do: 0, not_run: 0, passed: 0, total: byExpectation.size };
   for (const verdicts of byExpectation.values()) counts[worstReviewTryItVerdictV1(verdicts)] += 1;
   return counts;
 }
 
-/** How many of a round's expectations nobody could check, over all its testers. */
+export type TryItCount = Readonly<{ verdict: ReviewTryItVerdictV1; carriedRound: number | null; count: number }>;
+
+/** The report's own groups as numbers: each round's results counted once over every target, in the report's order. */
+export function countTryItGroups(expectations: readonly TryItExpectation[]): readonly TryItCount[] {
+  const rounds = new Map<number | null, TryItExpectation[]>();
+  for (const group of groupTryItExpectations(expectations)) {
+    rounds.set(group.carriedRound, [...(rounds.get(group.carriedRound) ?? []), ...group.expectations]);
+  }
+  return [...rounds].flatMap(([carriedRound, items]) => {
+    const counts = countTryIt(items);
+    return TRY_IT_VERDICT_ORDER.flatMap(verdict => counts[verdict] > 0 ? [{ verdict, carriedRound, count: counts[verdict] }] : []);
+  });
+}
+
+/** The same results feed the QA tab and the Review headline. */
+export function projectTryItRound(testers: readonly TryItTester[]) {
+  const expectations = projectTryItExpectations(testers);
+  const features = projectReviewTryItFeaturesV1(testers.map(tester => tester.report));
+  const missed = new Set(features.filter(feature => !feature.reached).map(feature => feature.scenarioId));
+  const counts = countTryIt(expectations.filter(expectation =>
+    expectation.verdict !== 'could_not_do' || !missed.has(expectation.scenarioId)));
+  const checksBlocked = missed.size + counts.could_not_do;
+  return { expectations, features, checksBlocked, needsPerson: counts.failed + checksBlocked };
+}
+
+/** How far the round got with a chosen feature: reached and looked at, reached but stopped on the way, or never there. */
+export function readTryItFeatureCame(feature: ReviewTryItFeatureV1, expectations: readonly TryItExpectation[]): 'reached' | 'not_checked' | 'not_reached' {
+  return !feature.reached ? 'not_reached' : expectations.some(item => item.scenarioId === feature.scenarioId && item.verdict === 'could_not_do') ? 'not_checked' : 'reached';
+}
+
+/** The chosen features nothing at all was reported for: on one target, or anywhere. */
+export function untriedTryItFeatures(features: readonly ReviewTryItFeatureV1[], expectations: readonly TryItExpectation[], targetId?: string): readonly ReviewTryItFeatureV1[] {
+  return features.filter(feature => (targetId === undefined ? !feature.reached : feature.notReachedTargets.some(target => target.targetId === targetId))
+    && !expectations.some(item => item.scenarioId === feature.scenarioId && (targetId === undefined || item.targetId === targetId)));
+}
+
+/** Where a chosen feature begins: its first step in a recording, on the target and with the tester on screen when they have it. */
+export function selectTryItFeature(expectations: readonly TryItExpectation[], scenarioId: string, at: Readonly<{ targetId: string; reviewerId: string }>): TryItSelection | null {
+  const own = expectations.filter(item => item.scenarioId === scenarioId);
+  const by = (item: TryItExpectation) => item.results.find(result => result.tester.rowId === at.reviewerId);
+  const expectation = own.find(item => item.targetId === at.targetId && by(item)) ?? own.find(by) ?? own[0];
+  if (!expectation) return null;
+  const result = by(expectation) ?? expectation.results[0]!;
+  const step = result.steps.find(item => readTryItMoment(result.tester.report, item) !== null) ?? result.steps[0]!;
+  return { reviewerId: result.tester.rowId, address: tryItAddress(step) };
+}
+
 export function countBlockedTryIt(outcomes: readonly Pick<ReviewRoundReviewerOutcomeV1, 'reviewerId' | 'tryIt'>[]): number {
-  return countTryIt(projectTryItExpectations(testersOf(outcomes))).could_not_do;
+  return projectTryItRound(testersOf(outcomes)).checksBlocked;
 }
 
 /** A round's testers, for what their results alone say. */
-function testersOf(outcomes: TryItEarlierRound['outcomes']): readonly TryItTester[] {
+export function testersOf(outcomes: TryItEarlierRound['outcomes']): readonly TryItTester[] {
   return outcomes.flatMap(({ reviewerId, tryIt }): TryItTester[] =>
     tryIt ? [{ rowId: reviewerId, name: reviewerId, agentId: null, model: null, finishedAt: null, report: tryIt }] : []);
 }
@@ -158,10 +240,7 @@ export function tryItKeyStep(result: TryItResult): ReviewTryItStepResultV1 {
   return result.steps.find(step => step.verdict === result.verdict && result.verdict !== 'passed') ?? result.steps.at(-1)!;
 }
 
-export function tryItAddress(step: ReviewTryItStepResultV1): ReviewTryItStepAddressV1 {
-  return { scenarioId: step.scenarioId, stepId: step.stepId, targetId: step.targetId, ...(step.row === undefined ? {} : { row: step.row }),
-    occurrence: step.occurrence, attempt: step.attempt };
-}
+export const tryItAddress = normalizeReviewTryItStepAddressV1;
 
 export function sameTryItStep(left: ReviewTryItStepAddressV1, right: ReviewTryItStepAddressV1): boolean {
   return left.scenarioId === right.scenarioId && left.stepId === right.stepId && left.targetId === right.targetId
@@ -208,19 +287,10 @@ export function selectTryItExpectation(expectation: TryItExpectation, preferredR
 }
 
 /** What a player needs of a recording: how long it is and what was carried out in it. */
-export type TryItTimeline = Pick<ReviewTryItRecordingV1, 'durationMs' | 'chapters'>;
+export type TryItTimeline = Pick<ReviewTryItRecordingV1, 'durationMs' | 'chapters' | 'outcomeReason'>;
 
-/** Where a step stands in the recording: it begins at `startMs`, and `atMs` shows what it led to. */
-export type TryItMoment = Readonly<{ recording: ReviewTryItRecordingV1; startMs: number; atMs: number }>;
-
-export function readTryItMoment(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): TryItMoment | null {
-  for (const moment of [...step.moments].reverse()) {
-    const recording = report.recordings.find(item => item.recordingId === moment.recordingId);
-    const chapter = recording?.mediaRef && recording.chapters.find(item => item.chapterId === moment.chapterId);
-    if (recording && chapter) return { recording, startMs: chapter.startOffsetMs, atMs: chapter.endOffsetMs };
-  }
-  return null;
-}
+export const readTryItMoment = readReviewTryItMomentV1;
+export type TryItMoment = NonNullable<ReturnType<typeof readTryItMoment>>;
 
 /** The end of a recording that stopped before the step was tried: the last thing it still shows. */
 export function readTryItRecordingEnd(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1, recording: ReviewTryItRecordingV1 | null): number | null {
@@ -251,12 +321,12 @@ export function readTryItDuration(recording: TryItTimeline): number {
   return recording.durationMs ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
 }
 
-/** The finding a step proves: the one that names it, else one that names another step of the same expectation. */
+/** The finding a step proves: the one that names it, else one that names another step of the same try of its expectation. */
 export function findTryItFinding(findings: readonly TryItFinding[], selection: TryItSelection): TryItFinding | null {
   const { reviewerId, address } = selection;
   const exact = findings.find(finding => finding.steps.some(ref => ref.reviewerId === reviewerId && sameTryItStep(ref, address)));
   return exact ?? findings.find(finding => finding.steps.some(ref => ref.reviewerId === reviewerId && ref.scenarioId === address.scenarioId
-    && ref.targetId === address.targetId && ref.row === address.row)) ?? null;
+    && ref.targetId === address.targetId && ref.row === address.row && ref.attempt === address.attempt)) ?? null;
 }
 
 /** The address a recorded Action opened: in its payload, its target, or alone where the rest was kept back. */

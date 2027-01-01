@@ -259,7 +259,7 @@ describe('createAutomationEventActionExecutor', () => {
 
   it('signs and sends status reports only to the installed source-status endpoint', async () => {
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
-    transportMocks.post.mockResolvedValueOnce({ data: {} });
+    transportMocks.post.mockResolvedValueOnce({ data: { zzNewField: true } });
     const revalidateCallerMaterialization = vi.fn(async () => true);
     const revalidateCallerOccurrence = vi.fn(async () => true);
     const executor = createAutomationEventActionExecutor({
@@ -1019,6 +1019,7 @@ describe('createAutomationEventActionExecutor', () => {
       data: {
         results: [{ kind: 'rejoined', runId: 'run-1', checkpointSafe: true }],
         continuation: readyAdmissionContinuation,
+        zzNewField: true,
       },
     });
     const requesterOperation = { authorizationToken: 'existing-admitted-root', requestId: 'original-native-operation' };

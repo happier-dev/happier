@@ -9,6 +9,8 @@ import {
   createAccountPqEnrollmentSigningInput,
   createAccountPqPossessionSigningInput,
   enrollAccountFromRecoverySecretV1,
+  enrollAccountSigningKeyFromRecoverySecretV1,
+  verifyAccountSigningKeyEnrollmentV1,
   type AccountPqEnrollmentMutationRequestV1,
   type AccountPqEnrollmentMutationResponseV1,
 } from './accountPqEnrollment.js';
@@ -42,6 +44,47 @@ describe('Account PQ enrollment transcript', () => {
     expect(AccountPqEnrollmentBindingV1Schema.safeParse({ ...binding, predecessorInstallations: [member, member] }).success).toBe(false);
     expect(AccountPqEnrollmentBindingV1Schema.safeParse({ ...binding, ed25519Pk: `${binding.ed25519Pk}=` }).success).toBe(false);
     expect(AccountPqEnrollmentBindingV1Schema.safeParse({ ...binding, unrelated: true }).success).toBe(false);
+  });
+});
+
+describe('Plain Account signing key enrollment', () => {
+  const recoverySecret = new Uint8Array(32).fill(5);
+  const expected = {
+    homeId: 'srv_account', accountId: 'account-1',
+    ed25519Pk: encodeBase64(deriveEd25519KeyPair(recoverySecret).publicKey, 'base64url'),
+  };
+  const custody = {
+    homeId: expected.homeId, accountId: expected.accountId, recoverySecret,
+    randomBytes: (length: number) => new Uint8Array(length).fill(6), credentialIsCurrent: async () => true,
+  };
+
+  it('proves the signing key in one request that names no content key', async () => {
+    const requests: AccountPqEnrollmentMutationRequestV1[] = [];
+    await enrollAccountSigningKeyFromRecoverySecretV1({ ...custody, mutate: async request => {
+      requests.push(request);
+      if (request.operation !== 'enroll_signing_key') throw new Error('Expected the signing key alone');
+      return { status: 'signing_key_enrolled', mlDsa65Pk: request.mlDsa65Pk };
+    } });
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    if (request?.operation !== 'enroll_signing_key') throw new Error('Expected the signing key alone');
+    expect(Object.keys(request).sort()).toEqual(['incumbentSignature', 'mlDsa65Pk', 'operation', 'possessionSignature']);
+    expect(await verifyAccountSigningKeyEnrollmentV1(request, expected)).toBe(true);
+    for (const other of [{ homeId: 'srv_other' }, { accountId: 'account-2' }]) {
+      expect(await verifyAccountSigningKeyEnrollmentV1(request, { ...expected, ...other })).toBe(false);
+    }
+    // Both signatures count: neither the old key nor the new key enrolls alone.
+    const swap = (signature: string) => `${signature.startsWith('A') ? 'B' : 'A'}${signature.slice(1)}`;
+    expect(await verifyAccountSigningKeyEnrollmentV1({ ...request, incumbentSignature: swap(request.incumbentSignature) }, expected)).toBe(false);
+    expect(await verifyAccountSigningKeyEnrollmentV1({ ...request, possessionSignature: swap(request.possessionSignature) }, expected)).toBe(false);
+  });
+
+  it('reports a refused or different key as the typed enrollment conflict', async () => {
+    for (const mlDsa65Pk of [null, encodeBase64(new Uint8Array(1952).fill(2), 'base64url')]) {
+      await expect(enrollAccountSigningKeyFromRecoverySecretV1({ ...custody,
+        mutate: async () => mlDsa65Pk ? { status: 'signing_key_enrolled', mlDsa65Pk } : null,
+      })).rejects.toMatchObject({ code: 'account_pq_enrollment_conflict' });
+    }
   });
 });
 

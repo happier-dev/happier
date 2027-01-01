@@ -6,17 +6,21 @@ import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPaylo
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
-  actionAutomationAdmissionUnavailableV1, notEvaluatedActionAutomationPortV1, projectActionAutomationSubjectsV1,
-  readActionAutomationIndexUpdateV1, type ActionAutomationSelectArgsV1,
+  actionAutomationAdmissionUnavailableV1, automaticCheckStartRefusalV1, matchCarriedBeforeActionRulesV1, notEvaluatedActionAutomationPortV1, projectActionAutomationSubjectsV1,
+  type ActionAutomationSelectArgsV1,
   type MatchingActionAutomationPortV1, type NotEvaluatedActionAutomationPortV1,
   type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSelectionV1Schema }
   from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { StoredCredentials } from '@/persistence';
 import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionRequestHeaders';
 
@@ -51,10 +55,22 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   return {
     ...port,
     select: async args => {
-      const binding = args.context.externalActionExecutionAuthorization?.binding;
-      // The Home keeps the Account's index from a computer made for one Run. The signed step start names no Before
-      // automation, so it goes on like that Run's other Actions, with the notice that they weren't checked.
-      if (binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId) {
+      const authorization = args.context.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
+      if (authorization && binding?.enrolledWorkflowRunStep && args.actionId === binding.actionId) {
+        const rules = args.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+          ? readRestrictedSessionWorkflowStep(authorization)?.sessionStartRules : undefined;
+        if (rules?.length) {
+          const { subjects, match } = await matchCarriedBeforeActionRulesV1({ ...args, context: {
+            ...args.context, serverIdentityId: binding.serverIdentityId, externalActionTarget: binding.target,
+          } }, rules);
+          if (match) throw createActionExecuteFailureError(automaticCheckStartRefusalV1(match));
+          return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready', subjects };
+        }
+        return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
+      }
+      // Review preparation carries the pressed start before there is a step proof to spend.
+      if (isReviewRecordStepActionIdV1(args.actionId) && readRestrictedWorkflowReviewStartBindingV1(binding)) {
         return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
       }
       return binding && args.actionId === binding.actionId && (isProtectedForeignApiTokenSessionSendV1(binding)
@@ -71,6 +87,8 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   };
 }
 
+const sessionSendSelectionReader = answerReader(AutomationSessionSendSelectionV1Schema);
+
 async function selectSignedSessionAutomations(serverHttpBaseUrl: string, args: ActionAutomationSelectArgsV1) {
   const path = AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1;
   const signal = args.signal ?? args.context.signal;
@@ -81,7 +99,7 @@ async function selectSignedSessionAutomations(serverHttpBaseUrl: string, args: A
   const response = await axios.get<unknown>(`${normalizeServerHttpBaseUrl(serverHttpBaseUrl)}${path}`, {
     headers, signal, validateStatus: () => true,
   });
-  const result = AutomationSessionSendSelectionV1Schema.safeParse(response.data);
+  const result = sessionSendSelectionReader.safeParse(response.data);
   if (response.status !== 200 || !result.success) {
     throw createActionExecuteFailureError(actionAutomationAdmissionUnavailableV1('selection_unavailable'));
   }
@@ -103,7 +121,7 @@ export async function readCliHasAfterActionAutomationsV1(input: HomeBinding, act
 }
 
 /** Export only this person's own rules through the retained trigger reader. */
-export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> & { credentials: StoredCredentials },
+export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> & { credentials: StoredCredentials; scopedWorkflow?: boolean },
   actionId: string, signal?: AbortSignal) {
   const binding = { ...input, token: input.credentials.token };
   const index = readCliActionAutomationIndex(binding);
@@ -113,7 +131,7 @@ export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> 
   const { createCliWorkflowTriggerActions } = await import('@/session/actions/workflowTriggers');
   return createCliWorkflowTriggerActions({ ...input, signal,
     resolveWorkflow: async () => { throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }); },
-  }).openOwnActionTriggers(references);
+  }).openOwnActionTriggers(references, { beforeWithNames: input.scopedWorkflow === true });
 }
 
 function readCliActionAutomationIndex(input: HomeBinding): HostedIndex['port'] | undefined {
@@ -174,8 +192,7 @@ export function applyCliActionAutomationUpdateV1(input: Readonly<{
   if (!accountId) return;
   const index = indexes.get(indexKey(input.serverHttpBaseUrl, accountId));
   if (!index) return;
-  const change = readActionAutomationIndexUpdateV1(input.body);
-  if (change) index.port.apply(change);
+  index.port.applyUpdate(input.body);
 }
 
 /** Existing authenticated socket recovery permits one new seed on next admission. */

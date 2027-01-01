@@ -1,4 +1,4 @@
-import { SessionDirectoryPathIntentV1Schema } from '../creation/sessionDirectoryIntentV1.js';
+import { SessionDirectoryIntentKindV1Schema, SessionDirectoryPathIntentV1Schema } from '../creation/sessionDirectoryIntentV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -30,6 +30,7 @@ import { SessionDraftStartAsV1Schema } from './authoredAgentChoiceV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { SessionPromptStackV1Schema } from '../context/sessionContextV1.js';
 import { SessionPlacementSelectionV1Schema } from '../creation/sessionPlacementSelectionV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 
 type SessionAuthoringJsonPrimitive = null | string | number | boolean;
 export interface SessionAuthoringJsonObject {
@@ -174,6 +175,12 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
     defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'editable' },
   },
+  startSettings: {
+    schema: z.optional(LeveledSettingChoicesV1Schema),
+    description: 'Choices explicitly authored for this Session start.',
+    storageClass: 'template', draftStorage: 'sync', contexts: ['newSession'],
+    defaultSurface: 'hidden', defaultEditabilityByContext: { newSession: 'editable' },
+  },
   promptStack: {
     schema: z.optional(z.nullable(z.lazy(() => SessionPromptStackV1Schema))),
     description: 'Qualified Session context references retained before creation.',
@@ -260,10 +267,9 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
     },
   },
   directoryKind: {
-    // Which `SessionDirectoryIntentV1` kind the new session is authored with. `managed` means no
-    // folder: the target daemon keeps a private one. `directory` above stays the remembered folder,
-    // so choosing a folder again restores it. Absent (every older draft) means `path`.
-    schema: z.optional(z.nullable(z.enum(['path', 'managed']))),
+    // Keep the remembered path independently of the current directory choice.
+    // Older drafts without a kind use the remembered path.
+    schema: z.optional(z.nullable(SessionDirectoryIntentKindV1Schema)),
     description: 'Whether the new session uses the directory above or no folder (a private folder kept by the machine).',
     storageClass: 'template',
     draftStorage: 'sync',

@@ -1,4 +1,4 @@
-import { TodoClaimAttemptBindingV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { TodoClaimAttemptBindingV1ProtocolSchema, TodoReadinessV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { TriageEntryRefV1Schema, TriageSourceFailureV1Schema, TriageSourceInstanceIdV1Schema, TriageTaskVersionV1Schema,
   TriageReadSourceSessionLinksResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { isPersonalTaskReferenceV1 } from './identity.js';
@@ -17,11 +17,14 @@ export const InternalTaskListProjectionSchema = defineProtocolObject({
     entryRef: TriageEntryRefV1Schema,
     result: TriageReadSourceSessionLinksResultV1Schema,
     groupTask: defineProtocolLiteral(true).optional(),
+    about: TriageEntryRefV1Schema.optional(),
+    outsideWorkOutcome: defineProtocolUnion([defineProtocolLiteral('merged'), defineProtocolLiteral('accepted')]).optional(),
     /** The readable job this Task stands in, however many phases lie between. */
     job: TriageEntryRefV1Schema.optional(),
     /** On the job itself: its Tasks through every phase, and the Sessions that hold one now. */
     jobTasks: defineProtocolObject({
-      total: defineProtocolNumber(), completed: defineProtocolNumber().optional(), sessionIds: defineProtocolArray(text),
+      total: defineProtocolNumber(), completed: defineProtocolNumber().optional(),
+      claims: defineProtocolArray(defineProtocolObject({ sessionId: text, readiness: TodoReadinessV1ProtocolSchema.optional() }, closed)),
     }, closed).optional(),
     hasEarlierWork: defineProtocolLiteral(true).optional(),
     savedJobLeadSessionId: text.optional(),

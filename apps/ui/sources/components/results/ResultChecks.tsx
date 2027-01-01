@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
@@ -11,6 +12,8 @@ import { Text } from '@/components/ui/text/Text';
 import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { useSessionListPreferredMetadata, useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
+
+import { describeAcceptance } from './resultAcceptance';
 
 export type VersionChecks = NonNullable<ArtifactRevisionProvenanceV1['checks']>;
 
@@ -37,6 +40,24 @@ export function ResultCheckLine({ check, testID }: Readonly<{ check: ReturnedChe
     return <View testID={testID} accessible accessibilityLabel={checkWords(check)} style={styles.check}>
         <View style={styles.mark}><Icon name={MARKS[outcome]} size={16} color={color} /></View>
         <Text variant="body" style={[styles.words, outcome === 'skipped' ? styles.heading : null]}>{outcome === 'skipped' ? checkWords(check) : name}</Text>
+    </View>;
+}
+
+/**
+ * Who accepted the version that is open, between the work and what can be done with it (lab agents-at-work, story 3
+ * "The results"). Nothing when nobody did, or when the Home doesn't say.
+ */
+export function ResultAccepted({ acceptance, bodyVersion, actionsFollow }: Readonly<{
+    acceptance: ArtifactRevisionAcceptanceV1 | null | undefined;
+    bodyVersion: number;
+    /** Its buttons stand right under it and bring their own distance; pinned at a phone's foot they don't. */
+    actionsFollow: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    if (!acceptance) return null;
+    return <View testID="artifact:accepted" style={[styles.check, styles.accepted, actionsFollow ? styles.beforeActions : null]}>
+        <View style={styles.mark}><Icon name={MARKS.passed} size={16} color={theme.colors.state.success.textForeground} /></View>
+        <Text variant="body" emphasis="medium" style={styles.words}>{describeAcceptance(acceptance, bodyVersion)}</Text>
     </View>;
 }
 
@@ -67,6 +88,8 @@ const styles = StyleSheet.create((theme) => ({
     checks: { marginTop: theme.space.s16 },
     heading: { color: theme.colors.text.secondary },
     check: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, paddingVertical: theme.space.s6 },
+    accepted: { marginTop: theme.space.s8 },
+    beforeActions: { paddingBottom: 0 },
     // As tall as the first line of its words, so the mark stands beside that line when they wrap.
     mark: { height: 20, justifyContent: 'center' },
     words: { flex: 1, minWidth: 0, color: theme.colors.text.primary },

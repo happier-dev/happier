@@ -2,9 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, PublicProfileSnapshotV1Schema } from '../account/publicProfile.js';
 import { projectPublicProfile, validatePublicProfileLayout } from '../account/projectPublicProfile.js';
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1 } from '../account/publicProfilePublication.js';
-import { createPublicProfileWidgetAreaPresetsV1, PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1, type PublicProfileLayoutPresetIdV1 } from './publicProfileWidgetPresetsV1.js';
+import { createPublicProfileWidgetAreaPresetsV1, PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1, readPublicProfilePresetTitleKeyV1, type PublicProfileLayoutPresetIdV1 } from './publicProfileWidgetPresetsV1.js';
 import { compileWidgetAreaPublicProfileLayoutV1 } from './widgetPublicSnapshotPreparationV1.js';
-import type { BuiltinUsagePublicPresentationV1 } from './builtinWidgetDescriptorV1.js';
 import { resolveHostWidgetAreaPresetsV1 } from './widgetSurfaceArtifactV1.js';
 import { WidgetAreaPresetV1Schema } from './widgetSurfaceArtifactV1.js';
 
@@ -17,8 +16,8 @@ const context = { handle: 'leeroy', identity: { name: 'Leeroy' }, service: { dis
   urls: { page: 'https://happier.dev/@leeroy', json: 'https://happier.dev/v1/public/profiles/leeroy', badgeBase: 'https://happier.dev/@leeroy/badge',
     card: 'https://happier.dev/@leeroy/card.svg', og: 'https://happier.dev/@leeroy/og.png', report: 'mailto:ops@happier.dev' } };
 const surface = { serverId: 'home', accountId: 'owner', owner: { kind: 'corePage', pageId: 'public-profile', area: 'main' } } as const;
-async function copiedPreset(id: PublicProfileLayoutPresetIdV1, title: (presentation: BuiltinUsagePublicPresentationV1) => string | undefined = () => undefined) {
-  const preset = createPublicProfileWidgetAreaPresetsV1({ title }).find(preset => preset.id === id);
+async function copiedPreset(id: PublicProfileLayoutPresetIdV1) {
+  const preset = createPublicProfileWidgetAreaPresetsV1().find(preset => preset.id === id);
   if (!preset) throw new Error('Expected host preset');
   return compileWidgetAreaPublicProfileLayoutV1({ v: 1, surface: { ...surface, owner: { ...surface.owner, layoutId: id } }, items: preset.items }, {
     resolveDefinition: () => null, resolveInstalledView: () => null,
@@ -82,7 +81,7 @@ describe('public profile layout presets', () => {
   });
 
   it.each(PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1)('%s is a valid copied layout whose every block survives consent to the items it needs', async id => {
-    const layout = validatePublicProfileLayout(await copiedPreset(id, presentation => `title:${presentation.widgetId}`));
+    const layout = validatePublicProfileLayout(await copiedPreset(id));
     expect(layout.items.length).toBeGreaterThan(0);
     const policy = { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, punch: true, weeklyAgentMix: true, sessionDurations: true } };
     const view = projectPublicProfile({ context, policy, metadata: {}, snapshot, layout,
@@ -92,14 +91,21 @@ describe('public profile layout presets', () => {
     expect(shown).toEqual(placed);
   });
 
-  it('gives every preset at most three planet-art blocks and takes titles from the host', async () => {
+  it('gives every preset at most three planet-art blocks', async () => {
     for (const id of PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1) {
-      const layout = await copiedPreset(id, presentation => `title:${presentation.widgetId}`);
+      const layout = await copiedPreset(id);
       const widgets = layout.items.flatMap(item => item.kind === 'widget' ? [item] : item.children);
       const art = widgets.filter(widget => widget.presentation.kind === 'usage'
         && ['usage_planet', 'usage_orbit', 'usage_constellation'].includes(widget.presentation.widgetId));
       expect(art.length).toBeLessThanOrEqual(3);
-      for (const widget of widgets) expect(widget.title).toMatch(/^title:usage_/u);
+    }
+  });
+
+  it('names every preset block so that a host still tells that name from one a person gave', () => {
+    for (const preset of createPublicProfileWidgetAreaPresetsV1()) for (const item of preset.items) {
+      if (item.kind !== 'widget') throw new Error('Expected a preset widget');
+      expect(readPublicProfilePresetTitleKeyV1(item.instance), item.instance.id).toEqual(expect.any(String));
+      expect(readPublicProfilePresetTitleKeyV1({ ...item.instance, displayName: 'Mine' })).toBeNull();
     }
   });
 });

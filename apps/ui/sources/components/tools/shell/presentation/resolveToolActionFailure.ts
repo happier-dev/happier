@@ -1,3 +1,4 @@
+import { EXECUTION_RUN_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
@@ -7,8 +8,9 @@ import type { ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/pro
 
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeFileOutsideSessionFolder, describeQuestionAnswerRefusal, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 
@@ -51,6 +53,8 @@ function resolveCauseSummary(cause: string | null): string | null {
     if (cause === null) return null;
     if (cause === 'unsupported_surface') return t('voice.readiness.short.unavailableHere');
     if (cause === 'machine_manage_required') return t('toolView.actionOutcome.cause.machineManageRequired');
+    const questionRefusal = describeQuestionAnswerRefusal(cause);
+    if (questionRefusal) return questionRefusal;
     const withdrawal = resolveMachineAccessWithdrawalCopy(cause);
     if (withdrawal) return withdrawal;
     if (cause === 'external_authorization_refused') return t('toolView.actionOutcome.cause.authorizationRefused');
@@ -84,6 +88,9 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
         ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
     // A Run whose Agent couldn't start says itself what was missing; the general sentence would contradict it.
     const runGivesReason = isMachineAgentStartRefusalCode(failure.code) && presentExecutionRunResultFailure(tool.result) !== null;
+    // This refusal tells the Agent in words what works instead. The bare code is the one that needs an update.
+    const agentToldWhatInstead = failure.code === 'session_input_target_update_required' && failure.message !== null
+        && readHappierActionCallId(tool.name, tool.input) === EXECUTION_RUN_SEND_ACTION_ID_V1;
     return {
         outcome: refused ? 'refused' : 'failed',
         code: failure.code,
@@ -94,7 +101,8 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
         summary: runGivesReason ? null : featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
             ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth')
             // The general sentence tells a person to choose a lower mode; here an Agent asked, for example while its plan waits.
-            : failure.code === 'permission_exceeds_ceiling' ? t('toolView.actionOutcome.cause.beyondAgentMode') : resolveCauseSummary(failure.cause))
-            ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
+            : failure.code === 'permission_exceeds_ceiling' ? t('toolView.actionOutcome.cause.beyondAgentMode')
+            : agentToldWhatInstead ? t('toolView.actionOutcome.cause.agentToldWhatInstead') : resolveCauseSummary(failure.cause))
+            ?? describeFileOutsideSessionFolder(failure.code, failure.message) ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
     };
 }

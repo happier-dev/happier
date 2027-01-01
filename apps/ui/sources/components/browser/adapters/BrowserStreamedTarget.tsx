@@ -104,7 +104,7 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     /** Where the browser runs, for honest copy ("It runs on MacBook Pro"). */
     machineName: string | null;
     closedAfterRestart?: Extract<import('@happier-dev/protocol/browser/control/v1').BrowserCommandV1, { kind: 'openView' }>;
-    onReopen?: () => Promise<void>;
+    onReopen?: (address?: string) => Promise<void>;
     /** The player's state for this view's stream, or null when no stream could be opened. */
     playerState: (LiveStreamPlayerDisplayState & Readonly<{ avccChunks?: readonly Uint8Array[] }>) | null;
     /** The view's source is known and the stream is opening (no frame yet). */
@@ -114,7 +114,9 @@ export type BrowserStreamedSurfaceRuntime = Readonly<{
     discoveryFailure?: ActionExecuteFailure;
     /** The lifecycle owner's terminal cause survives retirement of the capture stream. */
     diagnosticCode?: string;
-    /** The lifecycle reducer reports a crashed view or unavailable adapter. */
+    /** Discovery succeeded and the selected view has no registration on its machine. */
+    missingView?: true;
+    /** The selected view ended or its adapter is unavailable. */
     terminal?: boolean;
     /** Try to open the stream again after it failed. */
     onRetry?: () => void;
@@ -295,13 +297,17 @@ export type BrowserStreamedPageRect = Readonly<{
     pageSize: Readonly<{ width: number; height: number }> | null;
 }>;
 
+/** A press in pixels of the picture, with that picture's size. The encoder may make it smaller than the page. */
+export type BrowserPagePress = ((point: Readonly<{ x: number; y: number }>, picture: Readonly<{ width: number; height: number }>) => void)
+    & Pick<PageEditorPress, 'writing' | 'pointer'>;
+
 function BrowserStreamInput(props: Readonly<{
     input: NonNullable<BrowserStreamedSurfaceRuntime['input']>;
     viewport: Readonly<{ width: number; height: number }>;
     content: BrowserStreamedPageRect;
     /** On a phone a tap also asks whether it landed in a field, so the keyboard can follow it. */
     probeEditable: boolean;
-    onPagePress?: PageEditorPress;
+    onPagePress?: BrowserPagePress;
     controls: RemoteViewerStageControls;
     keyboard?: RemoteViewerKeyboard;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
@@ -336,16 +342,18 @@ function BrowserStreamInput(props: Readonly<{
         if (onPagePress && input.kind === 'tap') {
             const point = mapLiveStreamPointToContent(input);
             const size = content.pageSize ?? props.input.viewport;
-            if (point && size) onPagePress({ x: point.x * size.width, y: point.y * size.height });
+            if (point && size) onPagePress({ x: point.x * size.width, y: point.y * size.height }, { width: size.width, height: size.height });
             return;
         }
         const action = !controlling || (input.kind === 'pointer' && input.phase === 'cancel') ? input : actions.prepareGesture(input);
         if (action) sendGesture({...gesture, action});
     }, [actions.prepareGesture, content.pageSize, controlling, onPagePress, props.input.viewport, sendGesture]);
-    const supports = React.useCallback((kind: LiveStreamInputGesture['kind']) => kind === 'move' ? controlling
-        : onPagePress ? (kind === 'tap' || kind === 'wheel' || kind === 'swipe'
-            || (onPagePress.writing === true && (kind === 'keyboard_key' || kind === 'keyboard_text'))) && supportsBrowserInput(kind)
-            : kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind), [controlling, onPagePress, sendInput]);
+    const supports = React.useCallback<React.ComponentProps<typeof LiveStreamInputLayer>['supports']>((kind, tapButton) => {
+        if (kind === 'move') return controlling;
+        if (onPagePress) return ((kind === 'tap' && tapButton !== 'right') || kind === 'wheel' || kind === 'swipe'
+            || (onPagePress.writing === true && (kind === 'keyboard_key' || kind === 'keyboard_text'))) && supportsBrowserInput(kind);
+        return kind === 'pointer' ? controlling && Boolean(sendInput) : supportsBrowserInput(kind);
+    }, [controlling, onPagePress, sendInput]);
     const published = React.useMemo(() => ({...actions, inputMode: {value: props.controls.mode, setMode: props.controls.setMode},
         resetZoom: props.controls.resetZoom}), [actions, props.controls.mode, props.controls.setMode, props.controls.resetZoom]);
     const publishActions = React.useRef(props.onRemoteActionsChange);
@@ -445,7 +453,7 @@ export function BrowserStreamedTarget(props: Readonly<{
      */
     onPageRectChange?: (rect: BrowserStreamedPageRect | null) => void;
     /** Takes presses in picture pixels while the page editor is picking. */
-    onPagePress?: PageEditorPress;
+    onPagePress?: BrowserPagePress;
     /** The page editor is open: the page fits this viewer before its first press. */
     takesPage?: boolean;
     /** The page's host for the page's own dialogs ("localhost:5173 says"). */
@@ -569,7 +577,8 @@ export function BrowserStreamedTarget(props: Readonly<{
         );
     }
     if (surfaceState === 'unavailable' || !playerState) {
-        const onRetry = props.runtime?.onRetry;
+        const onReopen = props.runtime?.onReopen;
+        const onRetry = onReopen ? () => onReopen() : props.runtime?.onRetry;
         const fallback = props.runtime?.terminal ? t('browserPresence.stream.endedBody')
             : props.agentless ? t('browserPresence.stream.unavailableBodyAgentless')
             : t('browserPresence.stream.unavailableBody', { agent: props.agentName });

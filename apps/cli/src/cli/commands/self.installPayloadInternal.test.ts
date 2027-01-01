@@ -135,6 +135,20 @@ describe('happier self __install-payload', () => {
     }
   });
 
+  it.each([
+    ['0.2.29', '0.3.0', true], ['0.3.0', '0.3.1', false], [null, '0.3.0', false], ['0.2.28', '0.2.29', false],
+  ] as const)('says after %s -> %s whether the App has to be opened once: %s', async (previousVersionId, currentVersionId, expected) => {
+    installVersionedPayloadMock.mockResolvedValueOnce({ previousVersionId, currentVersionId, hadLegacyCurrentInstallWithoutVersionMarkers: false });
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await handleSelfCliCommand({ args: ['self', '__install-payload', '--component', 'happier-cli', '--payload-root', '/tmp/payload',
+        '--version', currentVersionId, '--channel', 'stable'], rawArgv: [], terminalRuntime: null } as never);
+      expect(logSpy.mock.calls.flat().join('\n').includes('Open the Happier App once')).toBe(expected);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
   it('skips post-promotion runtime migration when the installer owns repair', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const previousSkipMigration = process.env.HAPPIER_CLI_SKIP_INSTALL_PAYLOAD_MIGRATION;

@@ -6,7 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import axios from "@/api/client/credentialAxios";
 import { AccountSettingsSchema, sealSavedSecretResourceStoredContentV1 } from "@happier-dev/protocol";
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
-import { resolveAccountSettingsScopeKeyForToken } from "@/settings/accountSettings/accountSettingsScopeKey";
+import { resolveAccountSettingsScopeKey } from "@/settings/accountSettings/accountSettingsScopeKey";
 import { ManagedMachineFullV1Schema } from "@happier-dev/protocol/machines/managed/managedMachineV1";
 import { MachineRecipeV1Schema } from "@happier-dev/protocol/machines/setup/machineRecipeV1";
 import { runMachineSetupEffectInternal } from "../setup/effectInternal";
@@ -42,7 +42,7 @@ describe("W66-P5 runBoundSessionSetup interpreter + secret prep overlap cost con
       credentials: { token, encryption: null },
       snapshot: {
         source: "network", settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
-        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+        settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       },
       serverHttpBaseUrl: "https://requester-home.example",
       isCurrent: async () => true,

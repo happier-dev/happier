@@ -1,0 +1,199 @@
+{
+  "source": "Codex app-server 0.177.3, loopback stand-in model, steer after the first answer delta",
+  "before": [
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_1",
+          "text": "",
+          "phase": null,
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1798711149196,
+          "completedAtMs": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "startedAtMs": 1798711149196
+      },
+      "emittedAtMs": 1798711149196
+    },
+    {
+      "method": "item/agentMessage/delta",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "itemId": "msg_1",
+        "delta": "CDXTERM APP answer"
+      },
+      "emittedAtMs": 1798711149196
+    }
+  ],
+  "accepted": [
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "userMessage",
+          "id": "01a2cb8a-0299-7921-99e6-22672b83ec9c",
+          "clientId": "app-steer",
+          "content": [
+            {
+              "type": "text",
+              "text": "CDXTERM app steer",
+              "text_elements": []
+            }
+          ],
+          "startedAtMs": 1798711149214,
+          "completedAtMs": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "startedAtMs": 1798711149214
+      },
+      "emittedAtMs": 1798711149214
+    },
+    {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "userMessage",
+          "id": "01a2cb8a-0299-7921-99e6-22672b83ec9c",
+          "clientId": "app-steer",
+          "content": [
+            {
+              "type": "text",
+              "text": "CDXTERM app steer",
+              "text_elements": []
+            }
+          ],
+          "startedAtMs": 1798711149214,
+          "completedAtMs": 1798711149214
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "contentTokenCount": null,
+        "completedAtMs": 1798711149214
+      },
+      "emittedAtMs": 1798711149243
+    }
+  ],
+  "after": [
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_2",
+          "text": "",
+          "phase": null,
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1798711149271,
+          "completedAtMs": null
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "startedAtMs": 1798711149271
+      },
+      "emittedAtMs": 1798711149271
+    },
+    {
+      "method": "item/agentMessage/delta",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "itemId": "msg_2",
+        "delta": "CDXTERM APP answer"
+      },
+      "emittedAtMs": 1798711149271
+    },
+    {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "msg_2",
+          "text": "CDXTERM APP answer",
+          "phase": null,
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1798711149271,
+          "completedAtMs": 1798711149272
+        },
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "contentTokenCount": null,
+        "completedAtMs": 1798711149272
+      },
+      "emittedAtMs": 1798711149276
+    },
+    {
+      "method": "rawResponseItem/completed",
+      "params": {
+        "threadId": "$conversation",
+        "turnId": "$turn",
+        "item": {
+          "type": "message",
+          "status": "completed",
+          "id": "msg_2",
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "CDXTERM APP answer",
+              "annotations": []
+            }
+          ],
+          "internal_chat_message_metadata_passthrough": {
+            "turn_id": "$turn",
+            "content_item_kinds": [
+              "unknown"
+            ]
+          }
+        }
+      },
+      "emittedAtMs": 1798711149290
+    },
+    {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "$conversation",
+        "turn": {
+          "id": "$turn",
+          "clientTurnId": null,
+          "rootTurnId": "$turn",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "msg_2",
+              "text": "CDXTERM APP answer",
+              "phase": null,
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1798711149271,
+              "completedAtMs": 1798711149272
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1798711148,
+          "completedAt": 1798711149,
+          "durationMs": 523
+        }
+      },
+      "emittedAtMs": 1798711149341
+    }
+  ]
+}

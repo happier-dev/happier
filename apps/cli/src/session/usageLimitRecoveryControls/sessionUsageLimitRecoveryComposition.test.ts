@@ -177,6 +177,32 @@ describe('native usage-limit recovery composition', () => {
     } finally { recovery.dispose(); vi.useRealTimers(); }
   });
 
+  it.each([
+    ['ask', 'auto_wait', undefined],
+    ['wait', 'ask', 60_000],
+    ['switch_then_wait', 'ask', 60_000],
+  ] as const)('uses admitted %s when Account mode is %s', async (preference, mode, nextCheckAtMs) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sessionId = 'admitted-quota-choice';
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+      code: 'usage_limit', agentId: 'codex', agentTurnId: 'quota-turn', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: 60_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+    let metadata = createTestMetadata({ flavor: 'codex', machineId: 'machine-local' });
+    const rawSession = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      latestTurnStatus: 'failed', latestTurnId: 'quota-turn', lastRuntimeIssue: issue });
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
+      readContext: async () => ({ credentials: { token: 'quota-choice-test', encryption: null }, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(), isFeatureEnabled: async () => true,
+      getAccountSettings: () => accountSettingsParse({ usageLimitRecoverySettingsV1: { v: 1, mode } }),
+    });
+    try {
+      await recovery.observeFailure(issue, preference);
+      expect(metadata.sessionUsageLimitRecoveryV1?.nextCheckAtMs).toBe(nextCheckAtMs);
+    } finally { recovery.dispose(); vi.useRealTimers(); }
+  });
+
   it('leaves a wait the daemon took over untouched when its own earlier timer fires', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);

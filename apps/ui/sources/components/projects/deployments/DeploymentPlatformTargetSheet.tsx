@@ -48,7 +48,7 @@ import {
 import { useRecognizedApplications } from './DeploymentPreparation';
 import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
-import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
+import { resolveDeploymentDraftOptionsMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { deriveRepositoryName } from '@/components/projects/starters/newAppDraft';
@@ -97,7 +97,7 @@ import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult }
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
-import { canSendHostedDeploymentVariables, deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
+import { canSendHostedDeploymentVariables, deploymentNeedsMachine, privateDeploymentCheckUnavailable, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
@@ -123,7 +123,6 @@ import {
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
 
-import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
 
@@ -158,6 +157,8 @@ export type DeploymentPlatformTargetSheetInput = Readonly<{
   name: string;
   environment: PlatformLinkEnvironment & Readonly<{ id: string; revision: number }>;
   ownerAccountId: string;
+  /** The Team that owns the Environment. */
+  teamId?: string;
   lifetime: ServerAccountScopeLifetime;
   actions: DeploymentPlatformLinkActions;
   /** A held approval continues on the page's one approval handle. */
@@ -447,8 +448,10 @@ export function DeploymentPlatformTargetEditor(
   const [selectedMethod, setSourceMethod] = React.useState<DeploymentSourceMethodV1>('gitIntegration');
   const folderSource = sourceKind === 'folder';
   const desiredMethod = folderSource ? 'upload' : props.sourceMethod;
-  const hostMethod = desiredMethod !== undefined && target?.sourceMethods.includes(desiredMethod) ? desiredMethod : undefined;
-  const sourceMethod = hostMethod ?? (target?.sourceMethods.includes(selectedMethod) ? selectedMethod : target?.sourceMethods[0]);
+  const sourceMethods: readonly DeploymentSourceMethodV1[] | undefined = hosted
+    ? target?.sourceMethods.filter(method => method === 'gitIntegration') : target?.sourceMethods;
+  const hostMethod = desiredMethod !== undefined && sourceMethods?.includes(desiredMethod) ? desiredMethod : undefined;
+  const sourceMethod = hostMethod ?? (sourceMethods?.includes(selectedMethod) ? selectedMethod : sourceMethods?.[0]);
   const [platformMenuOpen, setPlatformMenuOpen] = React.useState(false);
   const [account, setAccount] =
     React.useState<QualifiedConnectedAccountRef | null>(null);
@@ -475,6 +478,7 @@ export function DeploymentPlatformTargetEditor(
     serverId: props.lifetime.scope.serverId,
     machineId: props.environment.controllerMachineId,
     enabled: teamResourcesEnabled && !hosted,
+    includeOwnBrokeredTeamShares: true,
   });
   const [enteredValues, setValues] =
     React.useState<Readonly<Record<string, unknown>>>(EMPTY_VALUES);
@@ -658,9 +662,8 @@ export function DeploymentPlatformTargetEditor(
     ...(newProject ? { newProject } : { projectSourceId: projectSourceId!, ...(environmentId ? { environmentId } : {}) }),
     target: { pluginId: target.pluginId, localId: target.targetId }, hostedCredential,
   } : undefined, [hosted, hostedCredential, target, newProject, projectSourceId, environmentId, privateDraftRefusal]);
-  const optionsMachineId = !hosted && props.environment.controllerMachineId
-    && !isUiAccountActionForeignMachine(props.lifetime.scope, props.environment.controllerMachineId)
-    ? props.environment.controllerMachineId : undefined;
+  const optionsMachineId = hosted ? undefined : resolveDeploymentDraftOptionsMachineId(
+    props.lifetime.scope, props.environment.controllerMachineId, teamResource);
   const options = useInputFieldOptions({
     requests,
     declaredInputTypes: form?.declaredInputTypes,
@@ -673,6 +676,8 @@ export function DeploymentPlatformTargetEditor(
   const fieldCreation = useActionFieldCreation({
     declarations: platformsState.status === 'ready' ? platformsState.declarations : undefined,
     lifetime: props.lifetime, enabled: draft !== null && !hosted, account, teamResource, fields: effectiveFields, values,
+    pickerContext: optionsMachineId ? { machineId: optionsMachineId, draftInput: { serverId: props.lifetime.scope.serverId } } : undefined,
+    brokeredWriteMachineId: optionsMachineId,
     onCreated: (created) => patch(created, true),
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);
@@ -823,7 +828,8 @@ export function DeploymentPlatformTargetEditor(
             ),
           ),
     );
-    resetFrom();
+    // An unchanged automatic choice keeps its settled check. The automatic reader already handled this draft.
+    if (!autoCheck || changed !== -1 || createdScope) resetFrom();
   };
   const applySoleChoice = useEventCallback(() => { if (soleChoice) patch(setValueAtTopLevelPatch(values, soleChoice.path, soleChoice.value)); });
   // The choice is rebuilt each render; its serialized form says when it changed.
@@ -1153,8 +1159,8 @@ export function DeploymentPlatformTargetEditor(
   const awaitingNotice = (props.presentation === 'card' || needsGitInspection) && noticeKey !== null && currentNotice === null;
   const waitingOnRead = Boolean(connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource)
     || (autoCheck && busy === 'check'));
-  const privateCheckUnavailable = readInstalledBrokerClient() === null ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
-    : cloudHome ? t('projects.deployments.platformLink.brokerPilot.grantPinUnavailable') : null;
+  const privateCheckReason = privateDeploymentCheckUnavailable(cloudHome);
+  const privateCheckUnavailable = privateCheckReason === null ? null : t(privateCheckReason);
   const privateCheck = t('projects.deployments.platformLink.brokerPilot.check');
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
     : privateCustody ? privateDraftRefusal ?? (brokerTarget ? privateCheckUnavailable ?? privateCheck : null)
@@ -1369,7 +1375,7 @@ export function DeploymentPlatformTargetEditor(
   ) : hosted ? (
     <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
       value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate}
-      brokerCustody={signedSavedSecrets} checkRefused={outcome?.kind === 'refused' || outcome?.kind === 'needsGitAccess'} />
+      teamId={props.teamId} brokerCustody={signedSavedSecrets} checkRefused={outcome?.kind === 'refused' || outcome?.kind === 'needsGitAccess'} />
   ) : (
     <ConnectedAccountPurposeTargetChooser
       key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}
@@ -1545,8 +1551,8 @@ export function DeploymentPlatformTargetEditor(
           {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
             title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
           {card && !privateCustody ? null : accountChooser}
-          {!privateCustody && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
-            methods={target.sourceMethods}
+          {!privateCustody && !create && !hostMethod && sourceMethods && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
+            methods={sourceMethods}
             value={sourceMethod}
             disabled={busy !== null || reviewingCreate}
             testID="project-deployments.platform.sourceMethod"
@@ -1585,7 +1591,8 @@ export function DeploymentPlatformTargetEditor(
             />
           ) : null}
           {/* In a card the platform's Check closes its rows, as the section title's action would. */}
-          {embedded && props.presentation === 'card' && !autoCheck && primary && (!primary.disabled || primary.loading)
+          {embedded && props.presentation === 'card' && (!autoCheck || outcome?.kind === 'refused')
+            && primary && (!primary.disabled || primary.loading)
             ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
         </PlatformRowsSection>
         {/* In Setup's card the footer already says what is still needed; one message per state. */}

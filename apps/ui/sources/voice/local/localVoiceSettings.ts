@@ -1,4 +1,4 @@
-import { getDefaultModelPackId, resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry, resolveSttModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import {
@@ -48,6 +48,9 @@ export function resolveLocalVoiceDaemonSttPackId(assetId: string | null, languag
   return resolveSttModelPackId(resolveLocalVoiceSttRequestedPackId(assetId), language, false);
 }
 
+/** The chosen speech model, by its name, and the language it was asked for and can't recognise. */
+export type UnrecognisedSpeechLanguage = Readonly<{ model: string; language: string }>;
+
 export function resolveLocalVoiceDaemonSpeechModels(
   voice: VoiceSettings,
   roles: Readonly<{ recognition: boolean; synthesis: boolean; capturePurpose?: 'conversation' | 'dictation'; platformOs?: string }>,
@@ -59,13 +62,19 @@ export function resolveLocalVoiceDaemonSpeechModels(
     && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution, platformOs: roles.platformOs }).preferredExecution === 'daemon';
   const requireTts = roles.synthesis && tts.provider === 'local_neural'
     && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: roles.platformOs }).preferredExecution === 'daemon';
-  const { assetId, language } = stt.localNeural;
+  const { assetId } = stt.localNeural;
+  const language = roles.capturePurpose === 'dictation' ? voice.dictation.language : stt.localNeural.language;
   const selectedSttPackId = requireStt
-    ? resolveLocalVoiceDaemonSttPackId(assetId, roles.capturePurpose === 'dictation' ? voice.dictation.language : language)
+    ? resolveLocalVoiceDaemonSttPackId(assetId, language)
     : assetId;
+  const sttLanguageUnavailable = requireStt && selectedSttPackId === null;
+  const requestedPackId = sttLanguageUnavailable ? resolveLocalVoiceSttRequestedPackId(assetId) : null;
+  const requestedPack = requestedPackId ? getModelPackCatalogEntry(requestedPackId) : null;
+  const unrecognisedSpeechLanguage: UnrecognisedSpeechLanguage | null = requestedPack && language
+    ? { model: requestedPack.displayName, language } : null;
   return {
     selectedSttPackId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts,
-    sttLanguageUnavailable: requireStt && selectedSttPackId === null,
+    sttLanguageUnavailable, unrecognisedSpeechLanguage,
   };
 }
 

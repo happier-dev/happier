@@ -1,4 +1,4 @@
-import { machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture, machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -8,11 +8,10 @@ import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rota
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { MachineAccessGrantsListResponseV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
-import tweetnacl from 'tweetnacl';
 import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { act } from 'react-test-renderer';
@@ -306,7 +305,7 @@ function storedTrigger(triggerId: string, trigger: AutomationTriggerDefinitionIn
         return { ...structural, id: AutomationTriggerIdSchema.parse(triggerId), revision, createdAt: 1, updatedAt: 1,
             reachesOthers: false, triggerDefinitionEnvelope: JSON.stringify(triggerDefinitionEnvelope) };
     }
-    if (trigger.kind === 'pluginEvent') {
+    if (trigger.kind === 'pluginEvent' && !('homeViewCheck' in trigger)) {
         const id = AutomationTriggerIdSchema.parse(triggerId);
         const sourceSelectorId = 'sourceSelectorId' in trigger ? trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
         if (!scope) throw new Error('Event fixture needs the serving Automation identity');
@@ -452,7 +451,7 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
 }
 
 const claudeAgent: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-const otherComputer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+const otherComputer = installationKeyPairFixture(new Uint8Array(32).fill(9));
 const otherComputerXWingSeed = installationXWingSeedFixture(otherComputer.publicKey);
 
 async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; replacedSecret?: Uint8Array; withoutOriginalKey?: boolean; pairedContent?: boolean; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; scopedStart?: boolean; namesAnotherXWingKey?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
@@ -560,7 +559,10 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v1/account/authoring-memory') return json({ rows: [] });
         const otherComputerSignIn = answerOtherComputerSignInForTests(target, init, accountId);
         if (otherComputerSignIn) return otherComputerSignIn;
-        if (target.pathname === '/v1/account/entity-rows/prompt-library' && mode === 'plain') return json({ status: 'listed',
+        if (target.pathname === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides` && mode === 'plain') {
+            return json({ status: 'present', revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1('role-overrides') } });
+        }
+        if (target.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1 && mode === 'plain') return json({ status: 'listed',
             rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) });
         // This person chose no AI account for any Agent.
         if (target.pathname === '/v1/account/entity-rows/connected-accounts/purposes' && options.scopedStart) return json({ status: 'present', revision: 1,
@@ -581,7 +583,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             ...(options.scopedStart ? { access: { ...createPlainMachineRowFixture({ id, accountId: 'custodian' }).access, sessionStart: 'scoped' as const } } : {}),
             // Only the prepared read carries the key a sealed start needs.
             ...(options.scopedStart && new Headers(init?.headers).get('accept') === MACHINE_PREPARED_BIRTH_PROJECTION_V1
-                ? { installationXWingPublicKey: options.namesAnotherXWingKey ? machineRowKeysFixture(tweetnacl.sign.keyPair(), 'test-installation').installationXWingPublicKey
+                ? { installationXWingPublicKey: options.namesAnotherXWingKey ? machineRowKeysFixture(installationKeyPairFixture(), 'test-installation').installationXWingPublicKey
                     : encodeBase64(otherComputerXWing.publicKey, 'base64url') } : {}),
         }));
         const accessMachineId = /^\/v1\/machines\/([^/]+)\/access$/.exec(target.pathname)?.[1];
@@ -750,6 +752,44 @@ function useSessionTriggers(sessionId: string) {
 }
 
 describe('UI Workflow Action front door', () => {
+    it.each(['failed_only', 'everything'] as const)('sends a machine-targeted %s retry as a signed Review Action', async tryItScope => {
+        const h = await createHarness('plain', { identity: true, credentialKind: 'account' });
+        try {
+            const target = { kind: 'machine' as const, machineId: 'machine-a' };
+            const input = { runId, continuedReviewId: 'ledger-review', tryItScope };
+            const nextRun = createWorkflowRunSummaryFixture({ id: crypto.randomUUID(), machineId: target.machineId });
+            const relay = {
+                serverUrl: h.home.serverUrl, serverIdentityId: h.account.serverIdentityId!, accountId,
+                machineId: target.machineId, installationId: 'review-retry-installation', tokenEpoch: 0,
+                requesterInvocation: 'optional' as const, failure: (result: unknown) => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+            };
+            const retry = await createExternalActionAccountHttpBoundary({
+                ...relay, actionId: 'review.new_round',
+                execute: (received, context) => {
+                    expect(received).toEqual(input);
+                    expect(context.target).toEqual(target);
+                    return { admission: 'created', run: nextRun };
+                },
+            });
+            const bareStart = await createExternalActionAccountHttpBoundary({
+                ...relay, actionId: 'workflow.run.start',
+                execute: received => {
+                    expect(received).toMatchObject({ source: { replay: { runId, intent: 'another_round' } } });
+                    return tryItScope === 'failed_only'
+                        ? { ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' }
+                        : { admission: 'created', run: createWorkflowRunSummaryFixture({ machineId: target.machineId }) };
+                },
+            });
+            const request = runtimeFetch.getMockImplementation()!;
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const address = new URL(String(url));
+                return await retry.handle(address, init) ?? await bareStart.handle(address, init) ?? request(url, init);
+            });
+            const result = await h.executeDefault('review.new_round', input, { ...h.context, externalActionTarget: target });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: nextRun.id } } });
+        } finally { h.account.dispose(); }
+    });
+
     it.each(['plain', 'e2ee'] as const)('opens a file of a %s Run with that Run\'s own mode and key, and refuses bytes it does not name', async mode => {
         const { createBinaryContentEncryption, hashBinaryContent, sealBinaryBytes } = await import('@/sync/encryption/binaryContent');
         const { readWorkflowRunFile } = await import('./readWorkflowRunFile');
@@ -1158,6 +1198,67 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it.each(['never looked', 'has a reading'] as const)('Monitoring Stop preserves the sibling when the selected check %s', async (history) => {
+        const h = await createHarness('plain', { identity: true });
+        const { readMonitoringMetricCheckPage, resumeMonitoringMetricCheck, stopMonitoringMetricCheck } =
+            await import('@/components/workflows/checks/monitoringMetricChecks');
+        const request = runtimeFetch.getMockImplementation()!;
+        const siblingId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const reading = { runId: 'earlier-look', reading: { at: 10, outcome: 'good', value: 7, limits: [9] } };
+        let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+        try {
+            const saved = await h.execute('workflow.trigger.add', {
+                target: { kind: 'inline', definition }, trigger: scheduleTrigger,
+                project: { machineId: 'machine-a', directory: '/repo' },
+            }, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            const automation = [...h.automationRows.values()][0]!;
+            const selected = automation.triggers[0]!;
+            const identity = { automationId: automation.id, triggerId: selected.id };
+            const sibling = storedTrigger(siblingId, { ...scheduleTrigger, schedule: { ...scheduleTrigger.schedule, everyMs: 120_000 } });
+            h.automationRows.set(automation.id, { ...automation, triggers: [selected, sibling] });
+
+            await loadSyncSingletonForTests();
+            connection = await h.restoreAccount(async (url, init) => {
+                if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage') {
+                    const query = JSON.parse(String(init?.body));
+                    if (query.operation === 'readings') {
+                        const published: Record<string, (typeof reading)[]> = {
+                            [sibling.id]: [reading], ...(history === 'has a reading' ? { [selected.id]: [reading] } : {}),
+                        };
+                        const found = query.triggerIds.filter((id: string) => id in published)
+                            .map((id: string) => [id, published[id]]);
+                        return json({ readingsByTriggerId: Object.fromEntries(found) });
+                    }
+                }
+                return request(url, init);
+            });
+            const { accountLifetime } = h.account;
+            const result = await stopMonitoringMetricCheck(identity, accountLifetime);
+            if (history === 'never looked') {
+                expect(h.automationRows.get(automation.id)?.triggers).toEqual([sibling]);
+                expect(result).toHaveProperty('kind', 'removed');
+                if (result.kind !== 'removed') throw new Error('Removed check needs Undo');
+                await result.undo();
+                const recreated = [...h.automationRows.values()].flatMap(row => row.triggers)
+                    .find(trigger => trigger.id !== sibling.id);
+                expect(recreated).toMatchObject(scheduleTrigger);
+            } else {
+                expect(result).toMatchObject({ kind: 'stopped' });
+                expect(h.automationRows.get(automation.id)?.triggers).toEqual([
+                    { ...selected, enabled: false, revision: selected.revision + 1 }, sibling,
+                ]);
+                await expect(readMonitoringMetricCheckPage(identity, accountLifetime)).resolves.toMatchObject({
+                    readings: [{ runId: reading.runId, value: { kind: 'available', value: 7 } }],
+                });
+                await resumeMonitoringMetricCheck(identity, accountLifetime);
+                expect(h.automationRows.get(automation.id)?.triggers).toEqual([
+                    { ...selected, enabled: true, revision: selected.revision + 2 }, sibling,
+                ]);
+            }
+        } finally { h.account.dispose(); await connection?.dispose(); }
+    });
+
     it('continues the same saved Workflow Run only after the person accepts the Home terms', async () => {
         const h = await createHarness();
         const { Modal } = await import('@/modal');
@@ -1261,7 +1362,18 @@ describe('UI Workflow Action front door', () => {
         let currentnessReads = 0;
         let listReads = 0;
         const observedRequest: typeof request = async (url, init) => {
-            const path = new URL(String(url)).pathname;
+            const { pathname: path, searchParams } = new URL(String(url));
+            if (path === '/v1/account/profile' && searchParams.get('includeRepairCandidates') === '1') {
+                // This Account has no shared items to repair during the Workflow projection reads.
+                return json({
+                    ...profileDefaults,
+                    id: h.context.runtimeAccountId,
+                    repairCandidates: {
+                        artifacts: false, tasks: false, savedSecrets: false, teamLabels: false,
+                        machinePresets: false, sessionMetadataUpgrades: false, collections: false,
+                    },
+                });
+            }
             if (path === '/v1/account/encryption/currentness') currentnessReads++;
             if (path === '/v3/automations/runs/workflow-storage' && JSON.parse(String(init?.body)).operation === 'list') {
                 listReads++;
@@ -1494,7 +1606,9 @@ describe('UI Workflow Action front door', () => {
                 if (cached === 'forbidden') expect(result).toMatchObject({ errorCode: 'target_unavailable',
                     details: { code: 'target_unavailable', reason: 'session_unavailable' } });
                 if (cached === 'http_503' || cached === 'network_error') {
-                    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ errorCode: 'storage_unavailable' });
+                    expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({
+                        errorCode: cached === 'network_error' ? 'server_unreachable' : 'storage_unavailable',
+                    });
                     expect(sessionReads).not.toEqual([]);
                     expect(h.transport).not.toHaveBeenCalled();
                 }
@@ -3409,15 +3523,37 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it('sends a new start with every Save of an encrypted Account\'s schedule on a Restricted Machine', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true, custodyAccessClass: 'restricted' });
+        try {
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId, revision }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            // Turning encryption on ends the start the Home held; the schedule stays as it was saved.
+            h.automationRows.set(automationId, { ...h.automationRows.get(automationId)!,
+                scheduleHolds: [{ triggerId: AutomationTriggerIdSchema.parse(triggerId), reason: 'machine_restricted' }] });
+            const saved = await h.execute('workflow.trigger.update', { automationId, expectedRevision: revision, patch: { enabled: true } }, h.context);
+            expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true });
+            const grants = runtimeFetch.mock.calls.flatMap(([url, init]) => new URL(String(url)).pathname.startsWith('/v3/automations')
+                && init?.method && ['POST', 'PUT'].includes(init.method) ? [JSON.parse(String(init.body))?.restrictedArmingGrant].filter(Boolean) : []);
+            expect(h.automationWrites).toEqual([`create:${automationId}`, `reconcile:${automationId}`]);
+            expect(grants).toEqual([
+                expect.objectContaining({ automationId, machineId: 'machine-a', templateVersion: revision }),
+                expect.objectContaining({ automationId, machineId: 'machine-a', templateVersion: revision + 1 }),
+            ]);
+            expect(grants[1].armingGrantId).not.toBe(grants[0].armingGrantId);
+            expect(machineRpc).not.toHaveBeenCalled();
+        } finally { h.account.dispose(); }
+    });
+
     it('refuses to send or save a kept schedule when Home names another X-Wing key', async () => {
         const previousState = storage.getState();
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true, namesAnotherXWingKey: true });
         try {
             await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
             await publishMachineInventoryForTest(h.account, [createMachineFixture({
-                id: 'machine-a', storageMode: 'e2ee', metadata: createMachineMetadataFixture({
-                    installationPublicKey: encodeBase64(otherComputer.publicKey, 'base64url'),
-                }),
+                id: 'machine-a', storageMode: 'e2ee', metadata: createMachineMetadataFixture(machineMetadataKeysFixture(otherComputer.publicKey)),
             })]);
             await expect(h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
                 project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context))
@@ -3430,26 +3566,50 @@ describe('UI Workflow Action front door', () => {
         }
     });
 
-    it('leaves an encrypted Account’s schedule on another person’s Full computer with the Workflow it runs, and no Account key', async () => {
+    it('leaves an encrypted Account’s schedule on another person’s Full computer with saved work settings and no Account key', async () => {
         const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
         const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
         const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
         machineRpc.mockResolvedValue({ ok: true });
         try {
             const fetch = runtimeFetch.getMockImplementation()!;
             const { credentials } = h.account;
             if (!('secret' in credentials) || typeof credentials.secret !== 'string') throw new Error('Expected encrypted Account credentials');
-            runtimeFetch.mockImplementation((url, init) => new URL(String(url)).pathname === '/v2/account/settings'
-                ? Promise.resolve(json({ version: 1, content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
-                    kind: 'account_settings', material: { type: 'legacy', secret: decodeBase64(credentials.secret, 'base64url') },
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    payload: { scmGitIdentity: { email: 'guest@example.com' } },
-                    randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
-                }) } })) : fetch(url, init));
-            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
-                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            const member = { coordinationHelperQuietReport: { afterMinutes: 2 } };
+            const project = { coordinationHelperQuietReport: { afterMinutes: 3 } };
+            const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+            const material = { type: 'legacy' as const, secret: decodeBase64(credentials.secret, 'base64url') };
+            const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+            const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', material, writePolicy, randomBytes });
+            const serverId = resolveServerProfileScopeIdForIdentifier(h.account.serverId);
+            const workspace = { id: 'guest-workspace', serverId, machineId: 'machine-a', rootPath: '/repo', createdAtMs: 1 };
+            const workspaceKey = { kind: 'workspace-ref' as const, serverId, id: workspace.id };
+            const defaultsKey = { kind: 'project-session-defaults' as const, serverId, projectKey: workspace.id };
+            const workspaceRow = { key: workspaceKey, revision: 1, content: cipher.seal({ key: workspaceKey, value: workspace }) };
+            const defaultsRow = { key: defaultsKey, revision: 1, content: cipher.seal({ key: defaultsKey, value: { settings: project } }) };
+            const settings = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'account_settings', material, writePolicy, payload: { ...member, scmGitIdentity: { email: 'guest@example.com' } }, randomBytes,
+            }) };
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const { pathname } = new URL(String(url));
+                if (pathname === '/v2/account/settings') return json({ version: 1, content: settings });
+                if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return json({ status: 'listed', coverage: 'complete', rows: [workspaceRow] });
+                if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                    const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    return json(key.kind === 'project-session-defaults' && key.serverId === serverId && key.projectKey === workspace.id
+                        ? { status: 'present', row: defaultsRow } : { status: 'absent' });
+                }
+                return fetch(url, init);
+            });
+            const beforeSaving = Date.now();
+            const added = await h.executeDefault('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo', workspaceRefId: workspace.id }, trigger: scheduleTrigger }, h.context);
             expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
-            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const { automationId } = set;
             const { payload } = machineRpc.mock.calls[0]![0];
             expect(payload).not.toHaveProperty('armedWorkflow');
             const opened = openSessionRequesterBootstrapRpcRequestV1({ request: payload, machineId: 'machine-a',
@@ -3462,6 +3622,14 @@ describe('UI Workflow Action front door', () => {
             expect(kept?.signIns?.startContentOmissions).toContain('git_identity');
             expect(JSON.stringify(kept)).not.toContain('guest@example.com');
             expect(Object.keys(kept!.launchFacts).sort()).toEqual(['actionChoices', 'allowLists', 'policy', 'workDepthLimit']);
+            const saved = set.context?.armedWorkflow?.savedWorkSettings;
+            expect(saved).toMatchObject({ savedAt: expect.any(Number), privateSettings: { member, project } });
+            expect(saved!.savedAt).toBeGreaterThanOrEqual(beforeSaving);
+            expect(kept?.savedWorkSettings).toEqual(saved);
+            const reopened = await h.executeDefault('workflow.trigger.list', { automationId }, h.context);
+            expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
+            const { sets } = WorkflowTriggerListResultV1Schema.parse((reopened as { result: unknown }).result);
+            expect(sets[0]?.context?.armedWorkflow?.savedWorkSettings).toEqual(saved);
         } finally { h.account.dispose(); }
     });
 
@@ -3564,6 +3732,122 @@ describe('UI Workflow Action front door', () => {
             expect(machineRpc).not.toHaveBeenCalled();
             expect(h.automationRows.size).toBe(saved);
         } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
+    });
+
+    it('names a guest’s approved fixed-read sign-in once when the schedule lends it', async () => {
+        const previousState = storage.getState();
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true, credentialKind: 'account' });
+        const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+        const { activate } = await import('@happier-dev/plugins-sentry/happier-plugin-ui/sentry-account-runtime');
+        const { SENTRY_CLOUD_REGION_ORIGINS, SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE,
+            SENTRY_SCOPE_SEPARATOR } = await import('../../../../../../packages/plugins/sentry/src/sentryContracts');
+        const { SENTRY_CONTRIBUTION_ID } = await import('@happier-dev/triage-protocol/v1');
+        const { encodeSentryInstanceConfiguration } = await import('../../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration');
+        const { SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY } = await import('../../../../../../packages/plugins/sentry/src/auth/connectedAccountRuntime');
+        const { buildSessionWorkSuggestionTargetV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        const { requesterMachineNoticeKey } = await import('@happier-dev/protocol/machines/managed/requesterMachineNotice');
+        const kv = createAccountKvHttpFixture();
+        const key = requesterMachineNoticeKey('machine-a');
+        const sentry = { service: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONNECTED_ACCOUNT_ID }, accountId: 'guest-sentry' };
+        const sentryAction = formatQualifiedPluginActionId({ pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan });
+        const sentryOrigin = SENTRY_CLOUD_REGION_ORIGINS.us;
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const configurationRevision = 'sentry-us-region';
+        const sentryProfile = { ref: sentry, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned',
+            credentialRevision, configurationRevision, status: 'connected', configurationReady: true, kind: 'token',
+            expiresAt: null, displayName: 'Guest Sentry' };
+        const saved = createUiConnectedAccountContent(h.account);
+        const credentialContent = await saved.seal('credential', 'e2ee', { v: 1,
+            values: { token: 'secret-sentry-token', [SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY]: sentryOrigin } });
+        const configurationContent = await saved.seal('configuration', 'e2ee', { values: { region: 'us' }, secretRefs: {}, secretValues: {} });
+        const secret = new Uint8Array(32).fill(24);
+        const sessionId = 'own-session';
+        const sessionKey = new Uint8Array(32).fill(21);
+        const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+        const { AES256Encryption } = await import('@/sync/encryption/encryptor');
+        const [sharedMetadata] = await new AES256Encryption(sessionKey).encrypt([{ v: 1, summary: { text: 'Notes', updatedAt: 1 } }]);
+        const served = (machineId: string) => {
+            const metadata = { path: '/repo', host: 'host', homeDir: '/home', machineId };
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Expected owner metadata');
+            return { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false, metadata }), encryptionMode: 'e2ee' as const, metadata: encodeBase64(sharedMetadata!),
+                dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
+                    dataKey: sessionKey, randomBytes })),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    ownerMetadata: { ...owner.ownerMetadata, sessionId, sessionKeyDigest: computeSessionKeyDigestV1(sessionId, sessionKey) }, randomBytes }) };
+        };
+        const session = served('machine-a');
+        let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+        const home = runtimeFetch.getMockImplementation()!;
+        const sessions = createSessionReadBatchHttpBoundary(component => component.path === `/v2/sessions/${sessionId}` ? json({ session }) : undefined);
+        const request = async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            const kvResponse = await kv.handleFetch(String(url), init);
+            if (kvResponse) return kvResponse;
+            if (target.pathname === '/v1/account/profile') return json({ ...profileDefaults, id: accountId, connectedAccountsV4: [sentryProfile] });
+            if (target.pathname === '/v4/connect/qualified/accounts') return json({ accounts: [sentryProfile] });
+            if (target.pathname === '/v4/connect/qualified/credential') return json({ ref: sentry, credentialRevision, configurationRevision,
+                authenticationModeId: 'auth-token', revisionSemantics: 'revisioned', metadata: { kind: 'token', scopes: [] }, content: credentialContent });
+            if (target.pathname === '/v4/connect/qualified/configuration') return json({ target: JSON.parse(target.searchParams.get('target')!),
+                credentialRevision, configurationRevision, authenticationModeId: 'auth-token', revisionSemantics: 'revisioned', configurationContent });
+            return await sessions.handle({ home: h.account.serverId, accountId, url: target, path: target.pathname, method: init?.method ?? 'GET',
+                headers: new Headers(init?.headers), signal: init?.signal, body: init?.body ? JSON.parse(String(init.body)) : undefined }) ?? home(url, init);
+        };
+        machineRpc.mockResolvedValue({ ok: true });
+        try {
+            await loadSyncSingletonForTests();
+            connection = await h.restoreAccount(request);
+            runtimeFetch.mockImplementation(request);
+            storage.setState({ profileScope: { serverId: h.account.serverId, accountId }, sessions: { [sessionId]: createSessionFixture({ id: sessionId, active: false,
+                metadataLayoutVersion: 1, encryptionMode: 'e2ee', ownerMetadataView: { path: '/repo', host: 'host', homeDir: '/home', machineId: 'machine-a' } }) } });
+            const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, activate,
+                accountLifetime: h.account.accountLifetime, publishProjection: true });
+            onTestFinished(() => installed.dispose());
+            const scan = { v: 1, instance: { v: 1, instance: {
+                source: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONTRIBUTION_ID }, sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05',
+            }, binding: { purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE, account: sentry }, localInstanceKey: `${sentryOrigin}${SENTRY_SCOPE_SEPARATOR}7701`,
+            configuration: { v: 1, token: encodeSentryInstanceConfiguration({ v: 1, organizationId: '7701',
+                projectScope: { kind: 'allAccessible' }, environmentScope: { kind: 'all' } }) } }, page: { kind: 'initial', limit: 3 } } as const;
+            const { definition, inputs } = buildSessionWorkSuggestionTargetV1({
+                sessions: [{ sessionId, itemId: 'repair' }], sources: [{ actionId: sentryAction, sourceRead: scan }],
+            });
+            const target = { lifetimeSession: { sessionId }, target: { kind: 'inline', definition }, inputs } as const;
+            const preview = await h.execute('workflow.trigger.list', { fixedReadReview: target }, h.context);
+            expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true });
+            const review = WorkflowTriggerListResultV1Schema.parse((preview as { result: unknown }).result).fixedReadReview;
+            expect(review?.steps[1]?.connectedAccount).toEqual({ ownerAccountId: accountId, account: sentry });
+            expect(readPresentationNotice()).toBeNull();
+
+            const save = async () => {
+                machineRpc.mockClear();
+                const added = await h.execute('workflow.trigger.add', { ...target, trigger: scheduleTrigger,
+                    actionApproval: 'automatic', fixedReadReview: review }, h.context);
+                expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+                const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+                const [delivery] = machineRpc.mock.calls.find(([call]) => call.method === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY) ?? [];
+                if (!delivery || !triggerId) throw new Error('Expected the kept Workflow delivery');
+                const opened = openSessionRequesterBootstrapRpcRequestV1({ request: delivery.payload, machineId: 'machine-a',
+                    installationId: 'test-installation', installationXWing: installationXWingFixture(otherComputer.secretKey) });
+                if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow) throw new Error('Expected the kept Workflow');
+                const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                    holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
+                expect(kept?.signIns?.accounts).toEqual([{ account: sentry, content: expect.objectContaining({ authenticationModeId: 'auth-token' }) }]);
+            };
+            await save();
+            expect(readPresentationNotice()).toMatchObject({ message: expect.stringContaining('Guest Sentry') });
+            expect(readPresentationNotice()?.message).not.toContain('secret-sentry-token');
+            const told = kv.read(key);
+            expect(told).toBeDefined();
+            retirePresentationNotice();
+            await save();
+            expect(readPresentationNotice()).toBeNull();
+            expect(kv.read(key)).toEqual(told);
+        } finally { retirePresentationNotice(); h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
     });
 
     it('gives another person’s computer the AI account again once it changed, and takes a disconnected one out at once', async () => {
@@ -4075,7 +4359,7 @@ describe('UI Workflow Action front door', () => {
             const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(
                 (added as { result: unknown }).result);
             if (sharedMachine) {
-                const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+                const receiver = installationKeyPairFixture(new Uint8Array(32).fill(9));
                 const retained = machineRpc.mock.calls[0]?.[0];
                 expect(retained).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
                     requireEncryptedPayload: true });

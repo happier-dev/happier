@@ -292,7 +292,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
     );
     return (
         <NativePlanApprovalScope toolName={props.request.tool} input={props.request.arguments} answersWithCard
-            request={props.executionRun === undefined ? props.request : null}>
+            request={props.executionRun === undefined ? { ...props.request, status: 'pending' } : null}>
             <PlanOrRequest requestId={props.request.id} request={request} plan={() => (
                 <ExitPlanPrompt
                     tool={{ ...model.tool, permission: footerPermission }}

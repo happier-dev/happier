@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from "node:crypto";
 import axios from "axios";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -29,7 +30,7 @@ it("retains the real CLI Workflow archive origin through the strict HTTP consume
         encryptionMode: "plain", metadata: "{}", active: false } });
     const identity = await readOrCreateInstallationIdentity();
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: "{}",
-        installationId: identity.installationId, installationPublicKey: new Uint8Array(Buffer.from(identity.publicKey, "base64url")) } });
+        installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(identity.privateKey, "base64url"))) } });
     await updateMachineRegistration(current => ({ ...current, machineId: machine.id, accountId: account.id }));
     const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, triggerEvidence: null,
         workflow: { t: "plain", v: { workspace: { directory: "/tmp/archive-origin" }, executionTarget: { kind: "session" } } } });

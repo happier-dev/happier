@@ -67,7 +67,7 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
     const addRole = () => openRoleCollectionHref(router, newRoleRoute(), selection.kind !== 'none', 'RoleCollectionRail.add');
     usePublishPageCreateAction({ label: t('roles.settings.newRole'), testID: 'settings.roles.rail.add', onPress: addRole });
     const catalog = useRoleCatalog();
-    const roleMark = useRoleMark();
+    const roleMark = useRoleMark(undefined, { namesDefault: false });
     const [query, setQuery] = React.useState('');
     const searchable = catalog.entries.length > SEARCH_THRESHOLD;
     const { groups, picker } = useRoleCollectionView(catalog.entries, searchable ? query : '');
@@ -110,7 +110,8 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                                 rowRole="item"
                                 testID="settings.roles.rail.draft"
                                 titles={roleDraftTitle}
-                                placeholder={t('roles.settings.newRoleName')}
+                                placeholder={t('roles.settings.newRole')}
+                                subtitle={t('crews.notSavedYet')}
                                 mark={(
                                     <HappierCollectionListMark>
                                         {roleMark(DRAFT_ROLE_MARK, 20)}

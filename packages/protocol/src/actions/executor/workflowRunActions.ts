@@ -1,3 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '../actionApprovalRequestCreatedResultV1.js';
+import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
+import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
+import { WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateResultV1 } from '../../workflows/actionsV1.js';
+import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
+  projectWorkflowRunStepSettingsV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
+  readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
+import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
 import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1, BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 } from '../actionIdsBrowser.js';
@@ -6,8 +14,9 @@ import {
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
 } from '../actionIds.js';
 import { WorkflowDefinitionGetActionResultV1Schema, WorkflowDefinitionUpdateActionResultV1Schema,
-  WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
-import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
+  WorkflowRunStartResultV1Schema, type WorkflowRunEditorV1 } from '../../workflows/actionsV1.js';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1 } from '../internalTaskActionIdsV1.js';
+import { InternalTaskWorkflowPlanCreateInputSchema } from '../internalTaskActions.js';
 import {
   fingerprintWorkflowLocatorRepairLeafV1, projectWorkflowLocatorRepairSourceV1, readWorkflowLocatorRepairTargetV1,
   readWorkflowLocatorRepairSearchStepV1, replaceWorkflowLocatorV1, type WorkflowLocatorRepairBrowserCaptureV1,
@@ -24,6 +33,7 @@ import {
   WorkflowActionApprovalFactsV1Schema,
   workflowAdmissionReviewIdV1,
   WorkflowPrAdmissionReviewFactsV1Schema,
+  WorkflowRunListRepositoryLookupKeyByRunIdV1Schema,
 } from '../../workflows/workflowRunStorageV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actionIds.js';
 import { projectTriageEntryAutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -35,6 +45,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { openBrokerAnswerV1 } from '../../broker/brokerOAuthV1.js';
 import { deriveBrokerScheduledJobOperationIdV1 } from '../../broker/brokerScheduledJobOperationIdV1.js';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1 } from '../../broker/brokerPermissionV1.js';
 import { BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryReadingAnswerV1Schema,
   type BrokerDataViewSealedReadingV1 } from '../../dataViews/brokerDataViewDeliveryV1.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
@@ -53,52 +64,54 @@ import { projectWorkflowProducerResultApprovalStep } from './workflowTriggerCons
 export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
 import { deriveBackupReceiverSetupRunIdV1, deriveReviewContinuationRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
-import { isSharedRequesterActionV1, readAccountChangeRefusalV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
+import { isSharedRequesterActionV1, readAccountChangeRefusalV1, RUN_STEPS_CHANGE_REFUSAL_V1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
-  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
+  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1, workflowResultFollowsRunV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowStepSelectionV1,
   workflowSelectionChoosesEngineV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { readWorkflowJudgedGoalRevisionV1 } from '../../workflows/workflowSessionContextV1.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
-import { workflowWaitDateSettlementReasonV1 } from '../../workflows/workflowProgressV1.js';
+import { isMorningDigestWorkflowV1 } from '../../workflows/builtins/morningDigest.js';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, workflowWaitDateSettlementReasonV1, readWorkflowInvocationDefinitionPinV1 } from '../../workflows/workflowProgressV1.js';
 import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySummariesResultV1Schema, type RepositoryWorkflowRunSummariesResultV1,
   type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
+import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Reader, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema, WorkflowRunListResultV1Reader, WorkflowInvocationListResultV1Reader,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
-  isWorkflowLocatorRepairSourceEligible, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
+  isWorkflowLocatorRepairSourceEligible, readMorningDigestAdmissionSpanV1, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
-  hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1, readSuppliedWorkflowShellCommandV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+  hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1, readSuppliedWorkflowShellCommandV1, type WorkflowMaterializationAdmissionV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { resolveMachineRpcRoutePolicy } from '../../machines/peer/mediation/rpc/routePolicyV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '../../workflows/workflowRunReadingsV1.js';
 import type { WorkflowCheckReadingV1 } from '../../workflows/workflowReadingV1.js';
-import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
-import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
+import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowInvocationFilmStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowResultRecipientStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, openWorkflowRunRevisionRangeV1, openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
+import { readWorkflowStartIssuesV1, validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1, normalizeWorkflowIngress } from '../../workflows/workflowValidationV1.js';
 import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { projectRecordedWorkflowTriggerEventValuesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewTryItReviewerIdsForStartV1 } from '../../reviews/reviewStart.js';
 import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1.js';
-import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundField } from './workflowRoundContext.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
-import { getActionSpec } from '../actionSpecs.js';
+import { getActionSpec, readWorkflowRunEditableLiteralInputNamesV1 } from '../actionSpecs.js';
 import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readApprovalReplayAskingSessionV1, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
-import { isRestrictedWorkflowStartBindingV1 } from '../externalActionApi.js';
+import { isRestrictedWorkflowStartBindingV1, readsOnlyNamedContentV1 } from '../externalActionApi.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readPersonsYesV1 } from '../actionApprovalPolicy.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
@@ -108,13 +121,12 @@ import { projectTargetActionApprovalInput } from '../actionApprovalPresentation.
 import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_CONTINUATION_REVISION_RESULT_V1,
-  WorkflowCommittedRevisionV1Schema, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
+  WorkflowCommittedRevisionV1Schema, prepareWorkflowReplacementWorkspaceV1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, projectWorkflowListedRepositorySourceV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import { deriveAdmittedRepositoryWorkflowLookupKeyV1, prepareRepositoryWorkflowRunSummariesV1, projectRepositoryWorkflowLookupSourceV1,
+import { deriveAdmittedRepositoryWorkflowLookupKeyV1, prepareRepositoryWorkflowRunLookupV1, projectRepositoryWorkflowLookupSourceV1,
   type RepositoryWorkflowLookupSourceV1 } from '../../workflows/repositoryWorkflowLookupV1.js';
-import { deriveRepositoryWorkflowLookupKeyV1 } from '../../crypto/keyDerivation.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1,
@@ -123,7 +135,7 @@ import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCens
 import { confirmWorkflowRunTeamV1, isRetainedWorkflowRunCensusV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowInvocationStructureV1,
-  resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
+  readWorkflowRunRemainingPiecesV1, resolveWorkflowRetainedConversationAttemptV1, type WorkflowInvocationBindingRowV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowCodeResultValueError, readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -135,8 +147,8 @@ import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '../externalActionLimits.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '../permissionPrivilege.js';
-import { answerReader } from '../../json/storedReadSchema.js';
-import { StrictJsonValueSchema, isJsonObject, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
+import { StrictJsonValueSchema, isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { createRecoveredWorkflowInvocationProgress, normalizeWorkflowInvocationRecoveryInput } from './workflowInvocationRecoveryProgress.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
 import { prepareWorkflowRunApprovalPreview } from './workflowRunApproval.js';
@@ -157,8 +169,8 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
   projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
-  supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
+import { createWorkflowEnclosingSuiteTestLocatorV1, createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
+  readWorkflowContinuationFromOutcomesV1, supportsWorkflowAnotherRoundV1, workflowSuiteTestRowsMatchV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
@@ -166,7 +178,23 @@ import { FollowPolicyV1Schema, type FollowPolicyV1 } from '../../sessions/follow
 import { isWorkflowVersionOfOwnerV1 } from '../../workflows/workflowVersionOwnerV1.js';
 import { readWorkflowCurrentInvocationAncestryV1, readWorkflowInvocationMembersV1 } from '../../workflows/workflowInvocationMembersV1.js';
 
-const readWorkflowInvocationIndex = answerReader(WorkflowRunInvocationIndexV1Schema);
+const readWorkflowAdmissionPreparation = answerReader(lazyZodSchema(() => zodMiniCore0.strictObject({
+  ...WorkflowRunAdmissionPreparationResultV1Schema.shape,
+  keyCensus: exactAnswerPart(WorkflowRunRecipientCensusResponseV1Schema),
+})));
+const readWorkflowRepositorySummaries = answerReader(WorkflowRunRepositorySummariesResultV1Schema);
+const readWorkflowRunUpdate = answerReader(WorkflowRunUpdateResultV1Schema);
+const readWorkflowHomeAction = {
+  'workflow.run.summaries': answerReader(WorkflowActionOutputSchemasV1['workflow.run.summaries']),
+  'workflow.run.pause': answerReader(WorkflowActionOutputSchemasV1['workflow.run.pause']),
+  'workflow.run.cancel': answerReader(WorkflowActionOutputSchemasV1['workflow.run.cancel']),
+  'workflow.run.delete': answerReader(WorkflowActionOutputSchemasV1['workflow.run.delete']),
+  'workflow.run.read_state.set': answerReader(WorkflowActionOutputSchemasV1['workflow.run.read_state.set']),
+  'workflow.run.resume': answerReader(WorkflowActionOutputSchemasV1['workflow.run.resume']),
+  'workflow.run.wait': answerReader(WorkflowActionOutputSchemasV1['workflow.run.wait']),
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: answerReader(WorkflowActionOutputSchemasV1[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]),
+  'workflow.run.invocations.list': WorkflowInvocationListResultV1Reader,
+};
 
 export type WorkflowAccountRunEncryption = WorkflowRunAccountEncryptionV1;
 
@@ -243,11 +271,15 @@ function isPreExecutionWorkspaceFailure(progress: WorkflowProgressEnvelopeV1): b
   return progress.reason?.code === 'workspace_unavailable' && progress.execution === undefined;
 }
 
+function isPersonStoppedStep(progress: WorkflowProgressEnvelopeV1): boolean {
+  return progress.blockKind === 'step' && progress.reason?.code === WORKFLOW_STEP_STOPPED_BY_PERSON;
+}
+
 function isRetryableInvocationState(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1): boolean {
   return EXACT_RECOVERY_RETRY_LIFECYCLES.has(index.lifecycle)
     || (index.lifecycle === 'needs_attention'
       && (isStructuralRecoveryFrame(progress.blockKind) || isPreExecutionWorkspaceFailure(progress)
-        || progress.reason?.runtimeIssueV1?.source === 'usage_limit'
+        || isPersonStoppedStep(progress) || progress.reason?.runtimeIssueV1?.source === 'usage_limit'
         || progress.uncertainPriorEffects?.activity === 'stopped'));
 }
 
@@ -281,7 +313,7 @@ function deriveExactInvocationRecoveryAvailability(params: Readonly<{
     ? unavailable('workspace_unavailable')
     : params.progress.execution === undefined
       ? unavailable('execution_not_admitted')
-      : EXACT_RECOVERY_ACTIVE_LIFECYCLES.has(params.index.lifecycle) && params.evidence.canReattach
+      : EXACT_RECOVERY_ACTIVE_LIFECYCLES.has(params.index.lifecycle) && !isPersonStoppedStep(params.progress) && params.evidence.canReattach
         ? available
         : unavailable(stopPending ? 'stop_pending' : 'invocation_not_recoverable');
   const retryable = isRetryableInvocationState(params.index, params.progress)
@@ -468,7 +500,8 @@ function parseSnapshot(value: unknown) {
     managedCreationId: parsed.managedCreationId === undefined || parsed.managedCreationId === null ? null
       : typeof parsed.managedCreationId === 'string' && parsed.managedCreationId.length > 0 ? parsed.managedCreationId
       : (() => { throw workflowError('content_unavailable'); })(),
-    run: WorkflowRunSummaryV1Schema.parse(parsed.run),
+    run: WorkflowRunSummaryV1Reader.parse(parsed.run),
+    compareObservation: parsed.compareObservation === true,
     acceptedEnvelope: typeof parsed.acceptedEnvelope === 'string' ? parsed.acceptedEnvelope : (() => { throw workflowError('content_unavailable'); })(),
     checkpointEnvelope: parsed.checkpointEnvelope === null || typeof parsed.checkpointEnvelope === 'string' ? parsed.checkpointEnvelope : (() => { throw workflowError('content_unavailable'); })(),
     resultEnvelope: parsed.resultEnvelope === null || typeof parsed.resultEnvelope === 'string' ? parsed.resultEnvelope : (() => { throw workflowError('content_unavailable'); })(),
@@ -532,11 +565,125 @@ function readWorkflowReplayInputsV1(
       ? renameRunInReplayInput(value, replay.runId, newRunId) : value]));
 }
 
+function wasRepositoryInputApproved(
+  prior: Readonly<{ accountId: string; accepted: WorkflowRunAcceptedContentV1 }>,
+  accountId: string,
+  name: string,
+  value: JsonValue | undefined,
+): boolean {
+  const { source, inputs } = prior.accepted;
+  const approval = source.kind === 'repo' ? source.versionApproval : undefined;
+  const origin = 'origin' in prior.accepted ? prior.accepted.origin : undefined;
+  return prior.accountId === accountId && approval?.accountId === accountId
+    && (approval.kind === 'schedule' && origin !== undefined && !origin.triggerAsks
+      || approval.kind === 'start' && approval.inputNames?.includes(name) === true)
+    && sameStrictJsonValue(inputs[name], value);
+}
+
 function readWorkflowOccurrenceReplayRoleOverridesV1(
   requested: WorkflowRunStartRequestV1['roleOverrides'],
   source: WorkflowRunAcceptedContentV1['roleOverrides'],
 ) {
   return requested ?? source;
+}
+
+function openSnapshotCheckpoint(params: Readonly<{
+  runId: string;
+  checkpointEnvelope: string | null;
+  accountId: string;
+  enc: WorkflowRunEncryptionV1;
+  signal?: AbortSignal;
+}>): WorkflowCheckpoint | null {
+  if (!params.checkpointEnvelope) return null;
+  const envelope = parseWorkflowStoredContentEnvelopeV1(params.checkpointEnvelope);
+  const opened = envelope && openWorkflowCheckpointStoredEnvelopeV1({
+    ...openMode(params.enc),
+    binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.runId },
+    envelope,
+  });
+  if (!opened) throw workflowError('content_unavailable');
+  if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
+  return WorkflowCheckpointEnvelopeV1Schema.parse(opened.content);
+}
+
+function readWorkflowRunRepeatSettings(checkpoint: WorkflowCheckpoint | null) {
+  const lastRevision = Number(checkpoint?.definitionRevision ?? 0);
+  return lastRevision > 0 ? { repeatExactly: false as const, firstRevision: 0 as const, lastRevision } : undefined;
+}
+
+function assertWorkflowFullReplayAvailable(
+  opened: Readonly<{ snapshot: ReturnType<typeof parseSnapshot>; enc: WorkflowRunEncryptionV1 }>,
+) {
+  const { snapshot, enc } = opened;
+  const checkpoint = openSnapshotCheckpoint({ runId: snapshot.run.id, accountId: snapshot.keyCensus.ownerAccountId,
+    checkpointEnvelope: snapshot.checkpointEnvelope, enc });
+  if (readWorkflowRunRepeatSettings(checkpoint)) throw workflowError('ineligible_state');
+}
+
+type WorkflowReplaySourceRead = Parameters<typeof prepareWorkflowReplaySourceV1>[0];
+
+function isStartSourceRefusal(error: unknown) {
+  const code = parseActionExecuteFailure(error)?.errorCode;
+  return code === 'run_not_found' || code === 'run_access_denied' || code === 'history_not_readable' || code === 'waiting_for_keys';
+}
+
+async function readStartSourceOrExisting<S, E>(source: () => Promise<S>, recover: () => Promise<E>, signal?: AbortSignal) {
+  try {
+    return { kind: 'source' as const, source: await source() };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!isStartSourceRefusal(error)) throw error;
+    try {
+      const existing = await recover();
+      signal?.throwIfAborted();
+      return { kind: 'existing' as const, existing };
+    } catch (refusal) {
+      signal?.throwIfAborted();
+      if (!parseActionExecuteFailure(refusal)) throw refusal;
+      throw error;
+    }
+  }
+}
+
+function assertStartRunOwner(snapshot: ReturnType<typeof parseSnapshot>, runId: string, accountId: string | undefined) {
+  // The requester owns this admission by Run id even if the refused source id changed.
+  const { run, keyCensus } = snapshot;
+  if (run.id !== runId || keyCensus.runId !== runId || keyCensus.access !== 'owner'
+    || run.ownerAccountId !== accountId || keyCensus.ownerAccountId !== accountId) throw workflowError('run_access_denied');
+}
+
+function projectExistingStart({ run }: ReturnType<typeof parseSnapshot>, accepted: WorkflowRunAcceptedContentV1) {
+  return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
+    origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, run.origin) }, admission: 'existing',
+    ...(accepted.testSelection ? { testSelection: accepted.testSelection } : {}) });
+}
+
+async function getRequesterReplaySnapshot({ storage, signal }: WorkflowReplaySourceRead, runId: string) {
+  try {
+    return parseSnapshot(await storage.execute({ operation: 'get', runId }, signal ? { signal } : undefined));
+  } catch (error) {
+    if (isNotFound(error)) throw workflowError('run_not_found');
+    translateStorageError(error);
+  }
+}
+
+async function openRequesterReplayContent({ encryption, openOwnerKey, signal }: WorkflowReplaySourceRead,
+  runId: string, snapshot: ReturnType<typeof parseSnapshot>) {
+  const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: snapshot.keyCensus, ...(openOwnerKey ? { openOwnerKey } : {}) });
+  signal?.throwIfAborted();
+  if (resolved.kind !== 'available') throw workflowError(resolved.reason);
+  return { enc: resolved.encryption, accepted: readStoredAcceptedContent(runId, snapshot, resolved.encryption) };
+}
+
+export async function prepareWorkflowReplayStartV1(params: WorkflowReplaySourceRead & {
+  destinationRunId: string; requesterAccountId: string;
+}) {
+  return readStartSourceOrExisting(() => prepareWorkflowReplaySourceV1(params), async () => {
+    const snapshot = await getRequesterReplaySnapshot(params, params.destinationRunId);
+    assertStartRunOwner(snapshot, params.destinationRunId, params.requesterAccountId);
+    const { accepted } = await openRequesterReplayContent(params, params.destinationRunId, snapshot);
+    return projectExistingStart(snapshot, accepted);
+  }, params.signal);
 }
 
 /** A requester prepares replay material from the source Run they can open. */
@@ -549,22 +696,16 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
   signal?: AbortSignal;
 }>) {
-  const { runId, targetMachineId, storage, encryption, openOwnerKey, signal } = params;
-  let snapshot: ReturnType<typeof parseSnapshot>;
-  try {
-    snapshot = parseSnapshot(await storage.execute({ operation: 'get', runId }, signal ? { signal } : undefined));
-  } catch (error) {
-    if (isNotFound(error)) throw workflowError('run_not_found');
-    translateStorageError(error);
-  }
+  const { runId, targetMachineId, encryption } = params;
+  const snapshot = await getRequesterReplaySnapshot(params, runId);
   const { keyCensus: census } = snapshot;
   if (snapshot.run.id !== runId || census.runId !== runId) throw workflowError('content_unavailable');
   if (encryption.witness.mode === 'e2ee' && census.encryptionMode !== 'e2ee') return undefined;
-  const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census, ...(openOwnerKey ? { openOwnerKey } : {}) });
-  signal?.throwIfAborted();
-  if (resolved.kind !== 'available') throw workflowError(resolved.reason);
-  const enc = resolved.encryption;
-  const accepted = readStoredAcceptedContent(runId, snapshot, enc);
+  const source = params.request?.source;
+  if (source && readWorkflowOccurrenceSeedAddress(source)) {
+    assertWorkflowOccurrenceSeedSource(source, snapshot.run, { externalActionTarget: { kind: 'machine', machineId: targetMachineId } });
+  }
+  const { enc, accepted } = await openRequesterReplayContent(params, runId, snapshot);
   if (accepted.machineId !== targetMachineId) return undefined;
   const key = enc.runCrypto.mode === 'e2ee' ? { runId, runDataKey: encodeBase64(enc.runCrypto.runDataKey) } : undefined;
   if (params.request?.source.kind === 'inline' && params.request.source.testStep !== undefined) return { key };
@@ -572,6 +713,7 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   if (params.request?.source.kind === 'inline' && params.request.source.replay?.intent === 'from_occurrence') {
     return { key, roleOverrides: readWorkflowOccurrenceReplayRoleOverridesV1(params.request.roleOverrides, accepted.roleOverrides) };
   }
+  if (replay && replay.intent === undefined) assertWorkflowFullReplayAvailable({ snapshot, enc });
   const { definition, frozenChildren } = accepted;
   const inputs = readWorkflowReplayInputsV1(replay, accepted.inputs, params.request?.inputs);
   const reviewers = replay?.intent === 'another_round' ? replay.reviewers : undefined;
@@ -589,7 +731,7 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   const matchesOverride = (leaf: { sourceKey?: string; blockId: string }) => leaf.sourceKey === sourceKey && leaf.blockId === blockId;
   const frozen = sourceKey && 'origin' in accepted ? accepted.materializedLeaves.find(matchesOverride) : undefined;
   const override = frozen && !frozen.unavailableEngine && !frozen.participantBindings && workflowStepStartsAgentV1(frozen)
-    ? { defaults: frozen.selection, step } : undefined;
+    ? { selection: { defaults: frozen.selection, step }, executionTarget: frozen.executionTarget } : undefined;
   const signInChoices = acceptedStarts && { acceptedStarts: override ? acceptedStarts.filter(leaf => !matchesOverride(leaf)) : acceptedStarts, override };
   const approvalProfileIds = 'materializedLeaves' in accepted
     ? accepted.materializedLeaves.flatMap(leaf => [leaf.selection, ...leaf.engineBindings?.selections.map(choice => choice.selection) ?? [],
@@ -601,6 +743,8 @@ export async function prepareWorkflowReplaySourceV1(params: Readonly<{
     read: ref => changedReview ? undefined : frozenChildren[ref],
   });
   return { key, stepActionIds, namedSessionIds, approvalProfileIds,
+    // A full rerun answers the Discussion its earlier Run answered.
+    discussionId: 'origin' in accepted ? accepted.origin?.discussion?.discussion.discussionId : undefined,
     signInChoices, replacementReview: changedReview,
     startChoicesReceipt: 'startChoicesReceipt' in accepted ? accepted.startChoicesReceipt : undefined };
 }
@@ -699,22 +843,55 @@ function qualifyAcceptedRunSubject(accepted: WorkflowRunAcceptedContentV1, runOw
 }
 
 function projectAcceptedContext(accepted: WorkflowRunAcceptedContentV1, runOwnerAccountId: string) {
+  const { materializedLeaves } = accepted;
+  const omitStartProvenance = ({ profileRevision: _revision, ...selection }: typeof materializedLeaves[number]['selection']) => selection;
   const projectedSubject = qualifyAcceptedRunSubject(accepted, runOwnerAccountId);
   return WorkflowRunAcceptedContextV1Schema.parse({
     startedBy: accepted.startedBy,
     source: accepted.source,
     ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
     inputs: accepted.inputs,
+    ...('morningDigestSpan' in accepted && accepted.morningDigestSpan ? { morningDigestSpan: accepted.morningDigestSpan } : {}),
     ...('testSelection' in accepted && accepted.testSelection ? { testSelection: accepted.testSelection } : {}),
     machineId: accepted.machineId,
     executionTarget: accepted.executionTarget,
     workspaceTarget: accepted.workspaceTarget,
     ...(accepted.roleOverrides === undefined ? {} : { roleOverrides: accepted.roleOverrides }),
-    materializedLeaves: accepted.materializedLeaves,
+    materializedLeaves: materializedLeaves.map(leaf => ({ ...leaf, selection: omitStartProvenance(leaf.selection),
+      ...(leaf.engineBindings ? { engineBindings: { ...leaf.engineBindings,
+        selections: leaf.engineBindings.selections.map(choice => ({ ...choice, selection: omitStartProvenance(choice.selection) })) } } : {}),
+      ...(leaf.participantBindings ? { participantBindings: { ...leaf.participantBindings,
+        selections: leaf.participantBindings.selections.map(choice => ({ ...choice, selection: omitStartProvenance(choice.selection) })) } } : {}),
+    })),
     frozenChildren: accepted.frozenChildren,
     ...(projectedSubject === undefined ? {} : { subject: projectedSubject }),
     ...('origin' in accepted ? { origin: projectAcceptedOrigin(accepted.origin) } : {}),
   });
+}
+
+function assertRunMachineRestriction(
+  context: Pick<RunArgs['context'], 'externalActionTarget'>,
+  machineId: string | null,
+): void {
+  const target = context.externalActionTarget;
+  if (target && (target.kind !== 'machine' || target.machineId !== machineId)) throw workflowError('target_unavailable',
+    { code: 'target_unavailable', reason: 'target_binding_mismatch' });
+}
+
+function readWorkflowOccurrenceSeedAddress(source: WorkflowRunStartRequestV1['source']) {
+  if (source.kind !== 'inline') return undefined;
+  const replay = source.replay;
+  return replay?.intent === 'from_occurrence' && replay.sourceAttemptId
+    ? { seededFromRunId: replay.runId, sourceAttemptId: replay.sourceAttemptId } : source.testStep?.seed;
+}
+
+function assertWorkflowOccurrenceSeedSource(
+  source: WorkflowRunStartRequestV1['source'],
+  run: Pick<WorkflowRunSummaryV1, 'sourceArtifactId' | 'machineId'>,
+  context: Pick<RunArgs['context'], 'externalActionTarget'>,
+): void {
+  if (source.kind !== 'inline' || run.sourceArtifactId !== source.sourceArtifactId) throw workflowError('invalid_input');
+  assertRunMachineRestriction(context, run.machineId);
 }
 
 function assertRunResourceRestriction(
@@ -722,11 +899,9 @@ function assertRunResourceRestriction(
   resource: Readonly<{ machineId: string | null; project?: NonNullable<WorkflowMachineTarget['project']> }>,
   normalizeAbsolutePath: WorkflowAccountRunActionDeps['normalizeAbsolutePath'],
 ): void {
+  assertRunMachineRestriction(context, resource.machineId);
   const target = context.externalActionTarget;
-  if (target === undefined) return;
-  if (target.kind !== 'machine' || target.machineId !== resource.machineId) throw workflowError('target_unavailable',
-    { code: 'target_unavailable', reason: 'target_binding_mismatch' });
-  if (target.project) {
+  if (target?.kind === 'machine' && target.project) {
     const requestedProject = normalizeProjectTargetForComparison(target.project, normalizeAbsolutePath);
     const acceptedProject = resource.project && normalizeProjectTargetForComparison(resource.project, normalizeAbsolutePath);
     if (!requestedProject || !acceptedProject || !sameStrictJsonValue(requestedProject, acceptedProject)) {
@@ -740,6 +915,22 @@ export async function assertControllerDominates(
   accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>,
   ingressContext: WorkflowIngressContextV1 | undefined,
   isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness | undefined,
+  host: Pick<WorkflowAccountRunActionDeps, 'normalizeAbsolutePath' | 'resolveAgentStartContext'>,
+): Promise<void> {
+  await assertRunControllerAuthority(args, accepted, host);
+  // The App can't look up the token or connection a Run was started with. Home has admitted this person's right to
+  // edit, the Run keeps its own authority, and its computer checks the source again before a Resume.
+  // An answer that an Agent, an approved Ask or a plugin page prepared stays refused.
+  const { context } = args;
+  if (!isAcceptedAuthorizationCurrent && context.surface === 'ui' && isPresentUserHostInvocation(context)
+    && !context.agentAuthoredContent && !context.contentFromAnotherPerson && !context.approvedActionReplay
+    && context.presentedActionControlRequestId === undefined) return;
+  await assertAcceptedAuthorizationCurrent(accepted.authorization, args.context.signal, isAcceptedAuthorizationCurrent);
+}
+
+async function assertRunControllerAuthority(
+  args: RunArgs,
+  accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>,
   host: Pick<WorkflowAccountRunActionDeps, 'normalizeAbsolutePath' | 'resolveAgentStartContext'>,
 ): Promise<void> {
   // Recompute the complete live caller authority, including causal Session
@@ -764,7 +955,10 @@ export async function assertControllerDominates(
     }
   }
 
-  assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, host.normalizeAbsolutePath);
+  // The Get action already checks the target before reading any Run content it returns.
+  if (args.actionId !== 'workflow.run.get') {
+    assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, host.normalizeAbsolutePath);
+  }
 
   if (args.context.surface === 'agent') {
     const leaves = await readWorkflowAcceptedAgentStartLeavesV1(accepted);
@@ -779,14 +973,14 @@ export async function assertControllerDominates(
       if (!admitted.ok) throw workflowError(admitted.error.errorCode ?? 'run_access_denied', admitted.error.details);
     }
   }
-
-  await assertAcceptedAuthorizationCurrent(accepted.authorization, args.context.signal, isAcceptedAuthorizationCurrent);
 }
 
 /** Text, a result or a yes given to a Run speaks for the person the Run was accepted for. Another person's is refused. */
-function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: WorkflowRunAcceptedContentV1): void {
-  const refusal = readAccountChangeRefusalV1(context);
-  if (!refusal) return;
+function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: WorkflowRunAcceptedContentV1,
+  words?: typeof RUN_STEPS_CHANGE_REFUSAL_V1): void {
+  const accountRefusal = readAccountChangeRefusalV1(context);
+  if (!accountRefusal) return;
+  const refusal = words ?? accountRefusal;
   const origin = 'origin' in accepted ? accepted.origin : undefined;
   const person = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
   if (person && person.accountId === context.actionRequestAttributionV1?.requester?.accountId) return;
@@ -825,7 +1019,10 @@ async function assertAcceptedAuthorizationCurrent(
  * write may have committed after the caller stopped waiting, so reporting it as
  * a storage failure would claim a refusal the owner never confirmed.
  */
-function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWrite?: WorkflowOperationErrorCodeV1 }> = {}): never {
+function translateStorageError(error: unknown, options: Readonly<{
+  unconfirmedWrite?: WorkflowOperationErrorCodeV1;
+  repositoryWorkflowList?: true;
+}> = {}): never {
   if (error instanceof AccountRecipientKeyUnavailableError) throw error;
   // Admission validation belongs to the Start failure owner; a malformed stored
   // projection retains the existing storage-read classification.
@@ -835,7 +1032,7 @@ function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWr
   }
   const code = (error as { code?: unknown })?.code;
   if (code === 'ERR_CANCELED' || (error instanceof Error && error.name === 'AbortError')) throw error;
-  const response = (error as { response?: { status?: unknown; data?: { error?: unknown } } })?.response;
+  const response = (error as { response?: { status?: unknown; data?: { error?: unknown; details?: unknown } } })?.response;
   const status = (error as { status?: unknown })?.status;
   const responseError = response?.data?.error;
   if (response?.status === 422 && responseError === SAVED_CONTENT_AUTHORSHIP_REQUIRED) {
@@ -843,12 +1040,20 @@ function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWr
       { cause: error, response });
   }
   const typedCode = WorkflowOperationErrorCodeV1Schema.safeParse(responseError ?? code);
+  const ownDetails = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
+  const responseDetails = typedCode.success && typedCode.data === 'content_unavailable'
+    ? WorkflowResultRecipientEncryptionRequiredDetailsV1Schema.safeParse(response?.data?.details).data : undefined;
+  const details = ownDetails ?? responseDetails;
   if (typedCode.success && code === typedCode.data) {
     if (parseActionExecuteFailure(error)) throw error;
-    throw Object.assign(workflowError(typedCode.data, error && typeof error === 'object' && 'details' in error ? error.details : undefined),
+    throw Object.assign(workflowError(typedCode.data, details),
       { cause: error }, response === undefined ? {} : { response }, typeof status === 'number' ? { status } : {});
   }
   const httpStatus = response?.status ?? status;
+  if (options.repositoryWorkflowList && httpStatus === 400 && (responseError ?? code) === 'invalid-params') {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_input', error: 'invalid_input',
+      failureCause: { phase: 'workflow.run.list', errorClass: 'Error', errorCode: 'invalid-params', httpStatus } });
+  }
   // Authentication middleware can refuse a signed storage phase with no JSON
   // error body. That is a permanent access refusal, not a storage outage.
   const accessDenied = httpStatus === 401 || httpStatus === 403;
@@ -856,7 +1061,7 @@ function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWr
   // response; review/recovery use that fact to decide whether to rejoin.
   const unconfirmed = options.unconfirmedWrite !== undefined && !typedCode.success && isIndeterminateWrite(error);
   throw Object.assign(workflowError(typedCode.success ? typedCode.data : accessDenied ? 'run_access_denied'
-    : unconfirmed ? options.unconfirmedWrite! : 'storage_unavailable'),
+    : unconfirmed ? options.unconfirmedWrite! : 'storage_unavailable', responseDetails),
     { cause: error }, response === undefined ? {} : { response }, typeof status === 'number' ? { status } : {});
 }
 
@@ -877,14 +1082,16 @@ type HostedCheckReadingGrant = Readonly<{ answerKey: string; brokerId: string; h
 
 function openHostedCheckReading(sealed: BrokerDataViewSealedReadingV1, grant: HostedCheckReadingGrant,
   accountId: string, triggerId: string): WorkflowCheckReadingV1 | undefined {
-  const operationId = deriveBrokerScheduledJobOperationIdV1({
+  const operationId = sealed.kind === 'manual' ? sealed.operationId : deriveBrokerScheduledJobOperationIdV1({
     accountId, triggerId, brokerId: grant.brokerId, homeId: grant.homeId, triggerRevision: grant.triggerRevision,
     permissionId: sealed.permissionId, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: sealed.plannedAt,
   });
   const answerKey = decodeCanonicalBase64UrlFixedLength(grant.answerKey, 32);
   if (!answerKey) return undefined;
   try {
-    return openBrokerAnswerV1(answerKey, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1,
+    const answerKind = sealed.kind === 'manual' ? BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1
+      : BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1;
+    return openBrokerAnswerV1(answerKey, operationId, answerKind,
       sealed.sealedAnswer, BrokerDataViewDeliveryReadingAnswerV1Schema)?.reading;
   } finally { answerKey.fill(0); }
 }
@@ -958,7 +1165,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   sessionRead?: ActionExecutorDeps['sessionRead'];
   resolveServerProfileScopeId?: ActionExecutorDeps['resolveServerProfileScopeId'];
   inputTypeDeps?: Pick<ActionExecutorDeps, 'resolveInputType' | 'readInputTypeResource'>;
-  resolveMaterializationContext?: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, target: Readonly<{
+  resolveMaterializationContext?: (args: Pick<WorkflowActionExecuteArgs<'workflow.run.start'>, 'context'>, target: Readonly<{
     machineId: string;
     directory: string;
   }>, readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>) => Promise<
@@ -1070,6 +1277,12 @@ export type WorkflowApprovedOperationNativeAccountV1 = Readonly<{
   serverId: string;
   isCurrent: () => Promise<boolean>;
 }>;
+
+function matchesRepositoryDigests(
+  accepted: WorkflowAcceptedSnapshotV1, digests: Readonly<Record<string, string>>,
+): boolean {
+  return Object.entries(digests).every(([ref, digest]) => accepted.repositoryDigests?.[ref] === digest);
+}
 
 /** The person who approved this Action, or the reviewed Action whose child it is. */
 function readApprovingAccountId(context: ActionExecutorContext,
@@ -1317,7 +1530,7 @@ function openHeldStep(
 ): NonNullable<WorkflowRunSummaryV1['heldStep']> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const fact = record(raw);
-  const parsed = readWorkflowInvocationIndex.safeParse(fact.index);
+  const parsed = WorkflowRunInvocationIndexV1Reader.safeParse(fact.index);
   if (!parsed.success || parsed.data.runId !== runId
     || (parsed.data.lifecycle !== 'waiting_for_review' && parsed.data.lifecycle !== 'waiting_for_approval')) return null;
   const index = parsed.data;
@@ -1349,7 +1562,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   cancelAutomaticCheck: ActionAutomationCancelV1;
   readCheckHistory: (triggerIds: string[], signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly WorkflowCheckHistoryReading[]>>;
   readCheckHistoryPage: (triggerId: string, cursor?: string, signal?: AbortSignal) =>
-    Promise<{ readings: readonly WorkflowCheckHistoryReading[]; nextCursor?: string }>;
+    Promise<{ readings: readonly WorkflowCheckHistoryReading[]; nextCursor?: string; hasUnreadableReadings?: true }>;
+  prepareRunUpdateApproval: NonNullable<WorkflowRunActionOwner['prepareRunUpdateApproval']>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
     ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
   startCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1) => ReturnType<WorkflowRunActionOwner['execute']>;
@@ -1385,7 +1599,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           // Exact Run reads own their not-found projection; all other transport
           // failures are classified here before any private content is opened.
           if (isNotFound(error)) throw error;
-          translateStorageError(error, operation.operation === 'admit' ? { unconfirmedWrite: 'workflow_outcome_unresolved' } : {});
+          const repositoryWorkflowList = operation.operation === 'list'
+            && record(operation.request).repositoryWorkflowLookupKeys !== undefined;
+          translateStorageError(error, operation.operation === 'admit' || operation.operation === 'delivery.handover'
+            ? { unconfirmedWrite: 'workflow_outcome_unresolved' }
+            : repositoryWorkflowList ? { repositoryWorkflowList: true } : {});
         }
         deps.assertCurrent?.();
         return result;
@@ -1406,9 +1624,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
   const encryption = async (signal?: AbortSignal) => await deps.resolveEncryption(signal);
   const readEncryption = deps.resolveReadEncryption ?? encryption;
-  const retainedDisplay = (context: ActionExecutorContext) => {
+  const retainedDisplay = (context: ActionExecutorContext) =>
+    canRequestWorkflowRunRetainedHistoryV1(context) ? openRetainedHistory(context.signal) : undefined;
+  /** Only the signed-in person's own App has this opener. */
+  const openRetainedHistory = (signal?: AbortSignal) => {
     const borrowOpener = deps.resolveRetainedRunDataKeyOpener;
-    if (!borrowOpener || !canRequestWorkflowRunRetainedHistoryV1(context)) return undefined;
+    if (!borrowOpener) return undefined;
     let opener: ReturnType<typeof borrowOpener> | undefined;
     return {
       isHistory: isRetainedWorkflowRunCensusV1,
@@ -1416,9 +1637,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const witness = census.ownerAccountCurrentness;
         if (census.encryptionMode === 'plain') return { witness, runCrypto: { mode: 'plain' } };
         if (!census.callerDataEncryptionKey) throw workflowError('history_not_readable');
-        const open = await (opener ??= borrowOpener(context.signal));
+        const open = await (opener ??= borrowOpener(signal));
         const runDataKey = await open?.(census.callerDataEncryptionKey);
-        context.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (runDataKey?.length !== 32) throw workflowError('history_not_readable');
         return { witness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } };
       },
@@ -1530,7 +1751,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     publisherMachineId?: string,
     suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
     options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true; write?: true;
-      display?: ReturnType<typeof retainedDisplay> }>,
+      display?: ReturnType<typeof retainedDisplay>; accountEncryption?: WorkflowRunAccountEncryptionV1 }>,
   ) => {
     const display = options?.display;
     const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId,
@@ -1540,9 +1761,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const enc = await display.open(snapshot.keyCensus);
       return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc), historyOnly: true };
     }
-    const callerEncryption = options?.projectionOnly ? await readEncryption(signal)
+    const callerEncryption = options?.accountEncryption ?? (options?.projectionOnly ? await readEncryption(signal)
       : !options?.accountMadeOnly && deps.resolveAcceptedRunEncryption
-        ? await deps.resolveAcceptedRunEncryption(runId, signal) : await encryption(signal);
+        ? await deps.resolveAcceptedRunEncryption(runId, signal) : await encryption(signal));
     const resolved = await resolveRunContentKey(snapshot.keyCensus, callerEncryption, signal, options);
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
@@ -1560,7 +1781,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   };
 
   // Read the worker's current root facts. Neither list nor detail recounts invocations or infers a wait.
-  const openRootProgress = (run: Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'state'>>, raw: unknown, enc: WorkflowRunEncryptionV1 | undefined, accountId: string, errorCode?: string | null) => {
+  const openRootProgress = (
+    run: Pick<WorkflowRunSummaryV1, 'id'> & Partial<Pick<WorkflowRunSummaryV1, 'state'>>,
+    raw: unknown,
+    enc: WorkflowRunEncryptionV1 | undefined,
+    accountId: string,
+    errorCode?: string | null,
+    openProgressEnvelope: typeof openWorkflowProgressSnapshotV1 = openWorkflowProgressSnapshotV1,
+  ) => {
     const runId = run.id;
     // A storage read may omit the root observation. Omission does
     // not revoke an already-opened count; an observed invalid/unreadable root
@@ -1569,7 +1797,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, answerRecording: undefined, outsideServiceOrigins: undefined, startWaitReason: undefined, observedAgentTurns: undefined, skippedSummary: undefined, checkReading: undefined,
     };
     const root = record(raw ?? {});
-    const parsed = readWorkflowInvocationIndex.safeParse(root.index);
+    const parsed = WorkflowRunInvocationIndexV1Reader.safeParse(root.index);
     let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
     let stepProgressCurrentness: WorkflowRunSummaryV1['stepProgressCurrentness'] = null;
     let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
@@ -1580,13 +1808,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let skippedSummary: WorkflowRunSummaryV1['skippedSummary'];
     let failureCause: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
     let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
+    let rootContentAvailable = false;
     if (parsed.success) {
       const index = parsed.data;
       if (index.runId === runId && index.parentRecordId === null && index.sequence === '0'
         && index.memberOrdinal === '0' && index.attempt === '0') {
         stepProgressCurrentness = { recordId: index.id, attempt: index.attempt, contentRevision: index.contentRevision };
         if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, outsideServiceOrigins, startWaitReason, observedAgentTurns, skippedSummary, checkReading };
-        const opened = openWorkflowProgressSnapshotV1({ ...openMode(enc),
+        const opened = openProgressEnvelope({ ...openMode(enc),
           destinationEnvelopes: root.destinationEnvelopes,
           binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
             sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
@@ -1598,6 +1827,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           resultProvenance = opened.content.resultProvenance;
           answerRecording = opened.content.answerRecording ?? null;
           outsideServiceOrigins = opened.content.outsideServiceOrigins ?? null;
+          rootContentAvailable = true;
           checkReading = opened.content.checkReading;
           observedAgentTurns = opened.content.observedAgentTurns;
           const reason = opened.content.reason;
@@ -1612,7 +1842,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       }
     }
-    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, outsideServiceOrigins, startWaitReason, observedAgentTurns, skippedSummary, failureCause, checkReading };
+    return { stepProgress, stepProgressCurrentness, resultProvenance, answerRecording, outsideServiceOrigins, startWaitReason, observedAgentTurns, skippedSummary, failureCause, checkReading, rootContentAvailable };
   };
 
   const assertWaitDoesNotOccupyTargetConversation = async (
@@ -1636,7 +1866,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const rawInvocations = Array.isArray(page.invocations) ? page.invocations : [];
       const envelopes = rawInvocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of rawInvocations) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         const progress = openProgress(args.input.runId, index, envelopes[index.id], { accountId, enc });
         if (progress.execution?.kind === 'session' && progress.execution.sessionId === sessionId) {
           throw workflowError('workflow_wait_self_dependency', { runId: args.input.runId });
@@ -1693,7 +1923,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
     if (replaySource) {
       definition = replaySource.accepted.authoredDefinition;
-      source = replaySource.accepted.source;
+      if (replaySource.accepted.source.kind === 'repo') {
+        const { versionApproval: _versionApproval, ...replayedSource } = replaySource.accepted.source;
+        source = replayedSource;
+      } else {
+        source = replaySource.accepted.source;
+      }
     } else if (inputSource.kind === 'inline') {
       definition = normalizedInline!;
       let sourceSavedBy: WorkflowDefinitionSavedByV1 | undefined;
@@ -1818,8 +2053,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const testStep = rawSource.kind === 'inline' ? rawSource.testStep : undefined;
     const eventSourceRunId = testStep?.eventSourceRunId;
     const fromOccurrencePath = occurrenceReplay?.fromOccurrencePath ?? testStep?.fromOccurrencePath;
-    const seedAddress = occurrenceReplay && occurrenceReplay.sourceAttemptId
-      ? { seededFromRunId: occurrenceReplay.runId, sourceAttemptId: occurrenceReplay.sourceAttemptId } : testStep?.seed;
+    const seedAddress = readWorkflowOccurrenceSeedAddress(rawSource);
     const executionAdmission: WorkflowRunExecutionAdmissionV1 | undefined = occurrenceReplay && seedAddress
       ? { kind: 'replay', ...seedAddress, ...(occurrenceReplay.targetRevision ? { targetRevision: occurrenceReplay.targetRevision } : {}) }
       : testStep ? { kind: 'test_step', ...(seedAddress ? { seed: seedAddress } : {}) } : undefined;
@@ -1838,22 +2072,67 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       try { return await projectExisting(); }
       catch (error) { if (!isNotFound(error)) throw error; }
     }
-    const replaySource = fullReplay
-      ? await readAccepted(fullReplay.runId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const testSourceRunId = seedAddress && fromOccurrencePath ? seedAddress.seededFromRunId : eventSourceRunId;
-    const testSource = testSourceRunId
-      ? await readAccepted(testSourceRunId, args.context.signal, undefined, undefined, { readReplaySource: true }) : undefined;
-    const seededSource = seedAddress ? testSource : undefined;
-    const recordedTriggerEventValues = eventSourceRunId === undefined ? undefined : testSource?.accepted.triggerEventValues;
-    if (seededSource && (rawSource.kind !== 'inline' || seededSource.snapshot.run.sourceArtifactId !== rawSource.sourceArtifactId)) {
-      throw workflowError('invalid_input');
+    const signal = args.context.signal;
+    const readSource = (id: string, snapshot?: ReturnType<typeof parseSnapshot>) =>
+      readAccepted(id, signal, undefined, snapshot, { readReplaySource: true });
+    const replay = fullReplay && await readStartSourceOrExisting(() => readSource(fullReplay.runId), projectOwnedExisting, signal);
+    if (replay?.kind === 'existing') return replay.existing;
+    const replaySource = replay?.source;
+    const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
+      : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
+    const readStartAccount = () => Promise.all([
+      encryption(args.context.signal),
+      deps.resolveAccountId(args.context.signal),
+    ]);
+    const seed = seedAddress && fromOccurrencePath
+      ? await readStartSourceOrExisting(() => getSnapshot(seedAddress.seededFromRunId, signal), projectOwnedExisting, signal)
+      : undefined;
+    if (seed?.kind === 'existing') return seed.existing;
+    const seedSnapshot = seed?.source;
+    if (seedSnapshot) assertWorkflowOccurrenceSeedSource(rawSource, seedSnapshot.run, args.context);
+    const seedAccount = seedSnapshot ? await readStartAccount() : undefined;
+    const seedDestination = seedAccount && await readStartDestination(seedAccount[0],
+      testStep ? seedSnapshot?.run.machineId ?? undefined : requestedTarget?.machineId);
+    const openedSource = seedSnapshot && seedAddress
+      ? await readStartSourceOrExisting(() => readSource(seedAddress.seededFromRunId, seedSnapshot),
+        () => projectOwnedExisting(seedDestination?.existing), signal)
+      : undefined;
+    if (openedSource?.kind === 'existing') return openedSource.existing;
+    const seededSource = openedSource?.source;
+    // The Home row can reject the wrong Machine early. Check the sealed placement before using the source.
+    if (seededSource) {
+      assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
+        project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
+    async function projectOwnedExisting(snapshot?: ReturnType<typeof parseSnapshot>): Promise<PreparedStart> {
+      snapshot ??= await getSnapshot(input.runId, signal);
+      const requester = args.context.actionRequestAttributionV1
+        ? args.context.actionRequestAttributionV1.requester?.accountId
+        : readActionPrincipalAccountIdV1(args.context) ?? await deps.resolveAccountId(signal);
+      assertStartRunOwner(snapshot, input.runId, requester);
+      const existing = await readAccepted(input.runId, signal, undefined, snapshot);
+      assertRunResourceRestriction(args.context, { machineId: existing.accepted.machineId,
+        project: existing.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      if (combined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent)) throw workflowError('run_access_denied');
+      return preparedExisting(existing);
+    }
+
+    const readRecordedTestEvent = async () => {
+      if (eventSourceRunId === undefined) return undefined;
+      const { accepted } = await readSource(eventSourceRunId);
+      assertRunResourceRestriction(args.context, { machineId: accepted.machineId,
+        project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
+      return accepted.triggerEventValues;
+    };
+    let eventRead: ReturnType<typeof readRecordedTestEvent> | undefined;
+    const readEvent = () => eventRead ??= readRecordedTestEvent();
+    const recordedTestEvent = (recover = projectOwnedExisting) => eventSourceRunId === undefined ? undefined
+      : readStartSourceOrExisting(readEvent, recover, signal);
+    if (replaySource && fullReplay?.intent === undefined) assertWorkflowFullReplayAvailable(replaySource);
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
     const roleOverrides = replaySource?.accepted.roleOverrides ?? readWorkflowOccurrenceReplayRoleOverridesV1(
       input.roleOverrides, occurrenceReplay ? seededSource?.accepted.roleOverrides : undefined);
-    const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
-      : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
       if (replaySource.accepted.executionSeed.kind === 'test_step') throw workflowError('invalid_input');
     }
@@ -1874,10 +2153,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if ((input.roleOverrides !== undefined && !sameStrictJsonValue(input.roleOverrides, replaySource.accepted.roleOverrides ?? []))
         || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
         || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
-    }
-    if (testSource) {
-      assertRunResourceRestriction(args.context, { machineId: testSource.accepted.machineId,
-        project: testSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
     if (replaySource && replayRequest?.reviewerIds
       && !(await import('../../workflows/builtins/reviewAndConverge.js'))
@@ -1912,6 +2187,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const originalStartInputs = proposal && replaySource
       ? readWorkflowReplayInputsV1(fullReplay, replaySource.accepted.inputs, originalInputs, input.runId) : originalInputs;
     let startInputs = replayInputs ?? input.inputs;
+    let previousOutcomes: readonly unknown[] = [];
     if (replayRequest && replaySource && replayInputs && startsAnotherRound) {
       const { state } = replaySource.snapshot.run;
       // An interrupted Run executes nothing (a reviewer that hit its usage limit leaves one): a person may start anew.
@@ -1967,7 +2243,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const graph = !document && workflowReadsPreviousRoundField([replaySource.accepted.definition,
         ...Object.values(replaySource.accepted.frozenChildren)], 'outcomes')
         ? await readInvocationGraph(replayRequest.runId, replaySource, args.context.signal) : undefined;
-      const outcomes = graph ? [...graph.values()]
+      previousOutcomes = graph ? [...graph.values()]
         .filter(row => !isStructuralRecoveryFrame(row.progress.blockKind) && isCurrentInvocation(graph, row))
         .sort((a, b) => BigInt(a.index.sequence) < BigInt(b.index.sequence) ? -1 : BigInt(a.index.sequence) > BigInt(b.index.sequence) ? 1 : 0)
         .map(({ index, progress }) => ({ invocationRecordId: index.id, attempt: index.attempt,
@@ -1977,7 +2253,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         })) : [];
       startInputs = { ...previousInputs, ...continuationInputs,
         [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: StrictJsonValueSchema.parse({ runId: replayRequest.runId,
-          state: replaySource.snapshot.run.state, outcomes,
+          state: replaySource.snapshot.run.state, outcomes: previousOutcomes,
           ...(replayRequest.scope === undefined ? {} : { scope: replayRequest.scope }),
           ...(replayRequest.tryItScope ? { tryItScope: replayRequest.tryItScope } : {}),
           ...(replayRequest.reviewerIds ? { reviewerIds: replayRequest.reviewerIds } : {}) }) };
@@ -2021,9 +2297,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // Resolved inputs can appear during approval; carry only the committed revision from the result.
         const publishedRevision = result?.kind === 'json' ? WorkflowCommittedRevisionV1Schema.safeParse(
           readRecord(result.value)[WORKFLOW_CONTINUATION_REVISION_RESULT_V1]).data : undefined;
+        const recoveredRevision = !resultEnvelope && fullReplay?.intent === 'another_round'
+          ? await readWorkflowContinuationFromOutcomesV1(replaySource.accepted.authoredDefinition, previousOutcomes) : undefined;
+        const keptRevision = publishedRevision ?? recoveredRevision;
         const priorContext = readRecord(replaySource.accepted.inputs[field]);
         const admittedRevision = WorkflowCommittedRevisionV1Schema.safeParse(readRecord(priorContext.continuation).revision).data;
-        const revision = publishedRevision ?? admittedRevision
+        const revision = keptRevision ?? admittedRevision
           ?? (replacementTarget ? replaySource.accepted.workspaceTarget.originalCommittedRevision : undefined);
         if (replacementTarget || revision !== undefined) {
           const basis = revision === undefined ? {} : { revision };
@@ -2066,11 +2345,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // An event or a schedule started this Run without a Session, so a Session's Agent can repeat it like anybody else.
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');
     const approvalOrigin = args.context.approvedActionReplay?.origin;
-    const approvedOriginCaller = approvalOrigin?.surface === 'agent' && approvalOrigin.authority !== 'present_user'
-      && approvalOrigin.caller.kind === 'session' && approvalOrigin.caller.sessionId === originSessionId
-      ? approvalOrigin.caller : undefined;
-    const sessionAsked = approvedOriginCaller !== undefined || (args.context.surface === 'agent'
+    const approvedOriginCaller = readApprovalReplayAskingSessionV1(args.context, originSessionId);
+    const approvedSessionAsked = approvedOriginCaller !== undefined
+      || args.context.agentAuthoredContent === true && args.context.defaultSessionId === originSessionId
+        && args.context.externalActionExecutionAuthorization?.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+    const sessionAsked = approvedSessionAsked || (args.context.surface === 'agent'
       && args.context.authority !== 'present_user' && args.context.actionCaller?.kind !== 'workflowRun');
+    const starter = approvalOrigin && approvedOriginCaller
+      ? readAdmittedAgentStarterV1({ actionCaller: approvedOriginCaller,
+          runtimeRunId: approvalOrigin.runId, sessionInputSource: approvalOrigin.sessionInputSource })
+      : !approvalOrigin && sessionAsked ? readAdmittedAgentStarterV1(args.context) : undefined;
+    const executionRunStarter = starter?.kind === 'execution_run' && starter.sessionId && starter.sessionId === originSessionId
+      ? { kind: starter.kind, runId: starter.runId, sessionId: starter.sessionId,
+        ...(starter.requestLocalId === undefined ? {} : { requestLocalId: starter.requestLocalId }) }
+      : undefined;
     const resultDelivery = executionAdmission ? undefined : input.onComplete ?? (replaySource?.accepted.resultDelivery
       ? { kind: replaySource.accepted.resultDelivery.kind } : undefined) ?? (sessionAsked && originSessionId
       ? { kind: 'originating_session' as const }
@@ -2141,22 +2429,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const existing = await readAccepted(input.runId, args.context.signal,
         reviewContinuationSourceRunId === undefined ? admittedTarget?.machineId : undefined, snapshot);
       if (reviewContinuationSourceRunId !== undefined) {
-        const previousRound = readRecord(existing.accepted.inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]);
-        if (existing.snapshot.keyCensus.access !== 'owner' || previousRound.runId !== reviewContinuationSourceRunId
-          || previousRound.reviewerIds !== undefined) throw workflowError('currentness_conflict');
+        if (existing.snapshot.keyCensus.access !== 'owner') throw workflowError('currentness_conflict');
         assertRunResourceRestriction(args.context, { machineId: existing.accepted.machineId,
           project: existing.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
         return preparedExisting(existing);
       }
+      const event = await recordedTestEvent(() => projectOwnedExisting(existing.snapshot));
+      if (event?.kind === 'existing') return event.existing;
       const existingSeed = 'executionSeed' in existing.accepted ? existing.accepted.executionSeed : undefined;
       const sameSeed = existingSeed?.kind === executionAdmission?.kind
         && sameStrictJsonValue(existingSeed?.fromOccurrencePath, fromOccurrencePath)
         && existingSeed?.source?.seededFromRunId === seedAddress?.seededFromRunId
         && existingSeed?.source?.sourceAttemptId === seedAddress?.sourceAttemptId
         && sameStrictJsonValue(existingSeed?.kind === 'test_step' ? existingSeed.mockOutputs : undefined, testStep?.mockOutputs);
-      const sameTestEvent = executionAdmission?.kind !== 'test_step' || seedAddress !== undefined
-        || sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
-          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], recordedTriggerEventValues));
       const sameSource = replaySource
         ? replayAccepted !== undefined
           && sameStrictJsonValue(existing.accepted.source, replayAccepted.source)
@@ -2174,6 +2459,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? existing.accepted.source.kind === 'catalog' && existing.accepted.source.ref === inputSource.workflow
           : inputSource.kind === 'repo'
             ? existing.accepted.source.kind === 'repo' && existing.accepted.source.workflow === inputSource.workflow
+              && (inputSource.locatorRepairDigests === undefined || matchesRepositoryDigests(existing.accepted, inputSource.locatorRepairDigests))
           : existing.accepted.source.kind === 'saved'
           && existing.accepted.source.definitionId === inputSource.definitionId
           && sameStrictJsonValue(existing.accepted.source.revision, inputSource.revision);
@@ -2213,8 +2499,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && value && typeof value === 'object' && 'sessionId' in value
           && value.sessionId === existing.accepted.origin?.originSessionId) expectedInputs[field.name] = value;
       }
-      if (!sameSource || !sameSeed || !sameTestEvent
+      if (!sameSource || !sameSeed
         || existing.accepted.keepPassedTestFilms !== (input.keepPassedTestFilms ?? replayAccepted?.keepPassedTestFilms)
+        || existing.snapshot.compareObservation !== (input.observationComparison === 'compare')
         || !sameStrictJsonValue(existing.accepted.testSelection?.request, replayAccepted?.testSelection?.request ?? input.testSelection)
         || !sameStrictJsonValue(existing.accepted.subject, replaySource ? replayAccepted?.subject : input.subject?.entryRef)
         || (combined !== undefined && !sameStrictJsonValue(existing.accepted.approvedOperation?.parent, combined.parent))
@@ -2246,12 +2533,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!sameStrictJsonValue(witnessed.approvedOperation, existing.accepted.approvedOperation)) throw workflowError('run_access_denied');
       }
       await assertAcceptedAuthorizationCurrent(existing.accepted.authorization, args.context.signal, deps.isAcceptedAuthorizationCurrent);
+      if (executionAdmission?.kind === 'test_step' && seedAddress === undefined
+        && !sameStrictJsonValue(existing.accepted.triggerEventValues ?? [], projectRecordedWorkflowTriggerEventValuesV1(
+          [existing.accepted.definition, ...Object.values(existing.accepted.frozenChildren)], event?.source))) {
+        throw workflowError('currentness_conflict');
+      }
       return preparedExisting(existing);
     }
     function preparedExisting(existing: Awaited<ReturnType<typeof readAccepted>>): PreparedStart {
-      const result = WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...existing.snapshot.run,
-        origin: projectAcceptedOrigin(existing.accepted.origin, existing.snapshot.run.origin) }, admission: 'existing',
-        ...(existing.accepted.testSelection ? { testSelection: existing.accepted.testSelection } : {}) });
+      const result = projectExistingStart(existing.snapshot, existing.accepted);
       return { snapshot: existing.accepted, execute: async (context: ActionExecutorContext) => {
         context.signal?.throwIfAborted();
         if (!executionAdmission) await prepareRunRecipients(input.runId, existing.enc, existing.snapshot.keyCensus,
@@ -2259,14 +2549,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return result;
       } };
     }
-    // Resolve the independent Account reads together and reuse this invocation's
-    // mode witness for preparation, sealing and admission.
-    const [enc, accountId] = await Promise.all([
-      encryption(args.context.signal),
-      deps.resolveAccountId(args.context.signal),
-    ]);
-    let admissionCensus: WorkflowRunRecipientCensusResponseV1 | undefined;
-    if (!replaySource) {
+    async function readStartDestination(enc: WorkflowRunAccountEncryptionV1, publisherMachineId?: string): Promise<Readonly<{
+      census?: WorkflowRunRecipientCensusResponseV1;
+      existing?: ReturnType<typeof parseSnapshot>;
+    }> | undefined> {
       if (enc.witness.mode === 'e2ee' && (inputSource.kind === 'inline' || inputSource.kind === 'saved')) {
         // These sources already name the final audience. Return either the exact
         // accepted Run or its admission census without a second network round.
@@ -2278,19 +2564,32 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
               ...(executionAdmission ? { executionAdmission } : {}) },
           }, { ...(args.context.signal ? { signal: args.context.signal } : {}),
-            ...(admittedTarget?.machineId ? { publisherMachineId: admittedTarget.machineId } : {}) });
+            ...(publisherMachineId ? { publisherMachineId } : {}) });
         } catch (error) { translateStorageError(error); }
-        const preparation = WorkflowRunAdmissionPreparationResultV1Schema.safeParse(raw);
-        if (preparation.success) admissionCensus = preparation.data.keyCensus;
-        else return await projectExisting(parseSnapshot(raw));
-      } else if (executionAdmission || enc.witness.mode !== 'plain'
-        || (reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1 && reviewContinuationSourceRunId === undefined)) {
-        try { return await projectExisting(); }
-        catch (error) { if (!isNotFound(error)) throw error; }
+        const preparation = readWorkflowAdmissionPreparation.safeParse(raw);
+        return preparation.success ? { census: preparation.data.keyCensus } : { existing: parseSnapshot(raw) };
       }
+      if (executionAdmission || enc.witness.mode !== 'plain'
+        || (reviewedRoot?.actionId !== REVIEW_START_ACTION_ID_V1 && reviewContinuationSourceRunId === undefined)) {
+        try {
+          return { existing: await getSnapshot(input.runId, args.context.signal,
+            reviewContinuationSourceRunId === undefined ? publisherMachineId : undefined) };
+        } catch (error) { if (!isNotFound(error)) throw error; }
+      }
+      return undefined;
     }
+    // Reuse the same destination read and Account witness for preparation, sealing and admission.
+    const [enc, accountId] = seedAccount ?? await readStartAccount();
+    const destination = seedAccount ? seedDestination
+      : !replaySource ? await readStartDestination(enc, admittedTarget?.machineId) : undefined;
+    if (destination?.existing) return await projectExisting(destination.existing);
+    const admissionCensus = destination?.census;
+    // A Code Test may open the source Event only once its destination has been checked.
+    const event = await recordedTestEvent();
+    if (event?.kind === 'existing') return event.existing;
+    const recordedTriggerEventValues = event?.source;
     let openedSeed: WorkflowRunExecutionSeedV1['source'];
-    let revisionlessSavedReplaySource: WorkflowDefinitionV1 | undefined;
+    const editedSeedLeaves = new Map<string, WorkflowRunEditedLeafV1>();
     if (seededSource && seedAddress && fromOccurrencePath) {
       const source = seededSource;
       if (occurrenceReplay) {
@@ -2298,14 +2597,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const sourceRevision = (source.accepted.source.kind === 'saved' || source.accepted.source.kind === 'automation')
           ? source.accepted.source.revision : undefined;
         const targetRevision = occurrenceReplay.targetRevision;
+        // The current saved revision may be the one that failed. The saved source read
+        // verifies that the editor still names the current revision before admission.
         if (targetRevision && sourceRevision && (targetRevision.headerVersion < sourceRevision.headerVersion
-          || targetRevision.bodyVersion < sourceRevision.bodyVersion || sameStrictJsonValue(targetRevision, sourceRevision))) {
+          || targetRevision.bodyVersion < sourceRevision.bodyVersion)) {
           throw workflowError('currentness_conflict');
         }
-        if (!targetRevision && normalizedInline && matchesWorkflowAcceptedDefinitionV1(source.accepted.authoredDefinition, normalizedInline)) {
-          throw workflowError('currentness_conflict');
-        }
-        if (targetRevision && !sourceRevision) revisionlessSavedReplaySource = source.accepted.authoredDefinition;
+      }
+      const sourceCheckpoint = openSnapshotCheckpoint({ runId: seedAddress.seededFromRunId, accountId: source.accountId,
+        checkpointEnvelope: source.snapshot.checkpointEnvelope, enc: source.enc });
+      const revision = Number(sourceCheckpoint?.definitionRevision ?? 0);
+      const history = revision === 0 ? undefined : await readDefinitionHistory(source, revision, args.context.signal);
+      // Seed cuts compare retained ordinals in birth order. Inserted slots no longer
+      // sort in execution order, so opening the cut could silently drop earlier work.
+      if (history?.readStructures(revision).some(sequence => sequence.inserted?.length)) {
+        throw workflowError('workflow_seed_cut_invalid');
       }
       const locate = createWorkflowAuthoredOccurrenceLocatorV1(source.accepted.authoredDefinition, source.accepted.frozenChildren);
       const cut = locate(fromOccurrencePath);
@@ -2396,6 +2702,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!prior && !lineage.has(index.id) && !(isCurrent && invocationPath.blockId === '$root')) continue;
         const openedContainer = prior ? openSeedContainer(container, position) : undefined;
         const reuseCompleted = position === 'before' && prior && index.lifecycle === 'completed';
+        const pin = reuseCompleted && history && location?.definition === source.accepted.authoredDefinition
+          ? Number(readWorkflowInvocationDefinitionPinV1(progress, index.lifecycle) ?? 0) : 0;
+        const pinned = pin > 0 ? history!.readChanges(pin, '$root', invocationPath.blockId) : undefined;
+        if (pinned?.leaf) editedSeedLeaves.set(index.id, pinned.leaf);
         const authoredInput = reuseCompleted && blockKind === 'step' && progress.input !== undefined
           ? WorkflowAuthoredInputV1Schema.safeParse(progress.input) : undefined;
         const judgedGoalRevision = authoredInput?.success ? readWorkflowJudgedGoalRevisionV1(authoredInput.data.input) : undefined;
@@ -2411,6 +2721,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(frame === undefined ? {} : { frame }),
             ...(openedContainer === undefined ? {} : { container: openedContainer }),
             ...openSeedOutput(progress, index.lifecycle, prior ? position : undefined),
+            ...(pinned?.settings === undefined ? {} : { stepSettings: pinned.settings }),
             ...(judgedGoalRevision === undefined ? {} : { judgedGoalRevision }),
             ...(openedReason === undefined ? {} : { reason: openedReason }) },
         });
@@ -2449,6 +2760,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               ...(progress.frame === undefined ? {} : { frame: progress.frame }),
               ...(openedContainer === undefined ? {} : { container: openedContainer }),
               ...openSeedOutput(progress, index.lifecycle, position),
+              ...(reuseCompleted && progress.stepSettings !== undefined ? { stepSettings: progress.stepSettings } : {}),
               ...(judgedGoalRevision === undefined ? {} : { judgedGoalRevision }),
               ...(position !== 'before' || !progress.reason ? {} : { reason: progress.reason }),
             },
@@ -2494,6 +2806,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ?? args.context.admittedHostWorkflowRequester;
     const sharedMachineAdmission = machineAdmission?.machineId === admittedTarget.machineId
       && machineAdmission.actorAccountId !== machineAdmission.custodianAccountId ? machineAdmission : undefined;
+    const newSessionPlacement = reviewedSnapshot ? reviewedSnapshot.workspaceTarget.newSessionPlacement
+      : input.newSessionPlacement ?? replaySource?.accepted.workspaceTarget.newSessionPlacement;
+    if (newSessionPlacement && !isSameHome(args.context, newSessionPlacement.homeId)) {
+      throw workflowError('target_unavailable', { reason: 'selection_unavailable' });
+    }
     const commandMachineRole = resolveMachineRpcRoutePolicy(RPC_METHODS.MACHINES_COMMAND_RUN).sharedMachineAccess;
     const commandMachineRefusal = !sharedMachineAdmission ? undefined
       : commandMachineRole === 'custodian_only' ? 'custodian_only'
@@ -2506,7 +2823,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;
     type StartMaterialization =
-      | ({ kind: 'prepared' } & Omit<PreparedStart, 'execute'>)
+      | ({ kind: 'prepared'; repositoryVersionTrusted?: true } & Omit<PreparedStart, 'execute'>)
       | { kind: 'existing'; prepared: PreparedStart }
       | { kind: 'cloud'; approval: CloudApproval }
       | { kind: 'refused'; failure: ActionExecuteFailure };
@@ -2575,9 +2892,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const resolvedDefinition = (await resolvedDefinitionPromise)!;
       if (resolvedDefinition.kind === 'existing') return resolvedDefinition;
       let { definition, definitionValidation, metadata, source } = resolvedDefinition;
-      if (revisionlessSavedReplaySource && sameStrictJsonValue(revisionlessSavedReplaySource, definition)) {
-        throw workflowError('currentness_conflict');
-      }
       materializationPromise ??= resolveMaterialization();
       if (!materializationPromise) {
         throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
@@ -2586,13 +2900,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let materialization = await materializationPromise;
       const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
       const resolveSessionTarget = materialization.effects.resolveSessionTarget;
-      const readChild = (ref: Parameters<NonNullable<typeof readArtifactDefinition>>[0]) =>
-        resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+      const inlineChildren = inputSource.kind === 'inline' ? inputSource.frozenChildren : undefined;
+      const readChild = async (ref: Parameters<NonNullable<typeof readArtifactDefinition>>[0]) => {
+        const key = formatWorkflowDefinitionRefV1(ref);
+        if (inlineChildren !== undefined) {
+          if (!Object.hasOwn(inlineChildren, key)) return null;
+          return { definition: inlineChildren[key]!, sourceKey: key, savedBy: null };
+        }
+        return resolveWorkflowDefinitionRefV1(key, {
           readRepository,
           readPluginWorkflows: deps.readPluginWorkflows,
           readArtifact: async (artifactId) => await readArtifactDefinition?.({ kind: 'artifact', artifactId }) ?? null,
           ...(args.context.signal ? { signal: args.context.signal } : {}),
         });
+      };
       const childDefinitions = requestSelection?.kind === 'changed_files' ? new Map<string, ReturnType<typeof readChild>>() : undefined;
       const readMaterializedChild = childDefinitions ? (ref: Parameters<typeof readChild>[0]) => {
         const key = formatWorkflowDefinitionRefV1(ref);
@@ -2617,18 +2938,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         readWorkflowDefinition: readMaterializedChild,
       } };
       if (requestSelection && replaySource) throw workflowError('invalid_input');
-      const testSelection = reviewedSources?.accepted.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
+      const priorSuite = requestSelection?.kind === 'failed_in_run' && !reviewedSnapshot
+        ? await readPriorSuiteRetry(requestSelection.runId, source, projectTarget, args.context) : undefined;
+      const testSelection = reviewedSnapshot?.testSelection ?? replaySource?.accepted.testSelection ?? (requestSelection
         ? await resolveWorkflowRunTestSelectionV1({
           definition, request: requestSelection, ingressContext,
-          ...(requestSelection.kind === 'failed_in_run' ? {
-            priorFailures: await readPriorSuiteFailures(requestSelection.runId, source, projectTarget, args.context),
-          } : {}),
+          ...(priorSuite ? { priorFailures: priorSuite.failures } : {}),
           readDefinition: materialization.effects.readWorkflowDefinition!,
           matchesChangedPaths: (patterns, paths) => {
             if (!deps.matchesChangedPaths) throw workflowError('target_unavailable');
             return deps.matchesChangedPaths(patterns, paths);
           },
         }) : undefined);
+      if (priorSuite && testSelection && !workflowSuiteTestRowsMatchV1(priorSuite.accepted.definition, definition, testSelection.tests)) {
+        throw workflowError('currentness_conflict');
+      }
       const noMatchingTests = testSelection?.tests.length === 0;
       if (reviewCloudPlacement && !noMatchingTests) {
         const approval = await prepareCloudApproval(definition, admittedTarget, testSelection, async ref => {
@@ -2812,15 +3136,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const triggerPolicy = previousOrigin?.actionPolicy && (previousSource === 'trigger' || previousSource === 'outside_start')
         && (!agentEditedSteps || isExternalRestrictedApprovalProfileIdV1(previousOrigin.actionPolicy.approvalProfileId))
         ? previousOrigin.actionPolicy : undefined;
+      const triggerAsks = args.context.workflowTriggerAsk === true || (!authenticatedStarter && previousOrigin?.triggerAsks === true);
       const { approvalProfileId } = triggerPolicy ?? args.context;
       const approvalProfileSource = triggerPolicy ? previousSource : args.context.workflowApprovalProfileSource;
       const approvalProfileTeamOrGroupDerived = triggerPolicy ? undefined : args.context.approvalProfileTeamOrGroupDerived;
       if (replaySnapshot) {
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
-        const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
+        const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter, executionRunStarter: _priorRunStarter,
           startApprovedBy: _priorApproval, invokedByOwner: _priorPress, outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
-          reviewRoundAdmitted, reviewImproveSource: _previousImproveSource, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
+          reviewRoundAdmitted, reviewImproveSource: _previousImproveSource, triggerAsks: _priorTriggerAsks, ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
@@ -2828,6 +3153,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         replaySnapshot = { ...base, ...(replacementTarget ? {
           machineId: preparedWorkspace.workspaceTarget.project.machineId, workspaceTarget: preparedWorkspace.workspaceTarget,
         } : {}), origin: { ...origin,
+          ...(triggerAsks ? { triggerAsks: true as const } : {}),
+          ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewImproveSource ? { reviewImproveSource } : {}),
           ...(reviewRoundAdmitted && startsAnotherRound && (input.inputs === undefined
             || sameStrictJsonValue(input.inputs, replaySnapshot.inputs)) ? { reviewRoundAdmitted } : {}),
@@ -2853,6 +3180,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const personAdmittedShellCommand = readApprovingAccountId(args.context, combined?.parent ?? args) === accountId
         || !combined && !reviewedRoot && directPersonSurface && args.context.authority === 'present_user'
           && !args.context.externalActionCredential && authenticatedStarter?.requester.accountId === accountId;
+      // A replay, a tested step and selected tests run only part of these steps, so nothing here is sure to be refused.
+      const startIssues = replaySource || reviewedSnapshot || executionSeed || testSelection ? [] : readWorkflowStartIssuesV1(definition);
+      const refusedStepId = startIssues[0]?.blockId;
+      if (refusedStepId !== undefined) {
+        const blockTitle = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+          .find(block => block.id === refusedStepId)?.name?.trim();
+        throw createActionExecuteFailureError({ ok: false, effectAttempted: false, errorCode: 'invalid_input', error: startIssues[0]!.message,
+          details: { blockId: refusedStepId, ...(blockTitle ? { blockTitle } : {}), issues: startIssues } });
+      }
       // Profile bodies remain in the held Artifact catalog, never frozen Run rules.
       const materialized = await measureActionStartPhaseV1(args.context, 'workflow_materialization',
         () => materializeWorkflowAcceptedSnapshotV1({
@@ -2863,27 +3199,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         holdsOnlyRunKey: 'heldRun' in enc && enc.heldRun !== undefined,
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides,
+        requestSettings: input.settings,
         ...(executionSeed?.kind === 'test_step' ? { testStepPath: executionSeed.fromOccurrencePath } : {}),
         ...(recordedTriggerEventValues === undefined ? {} : { recordedTriggerEventValues }),
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           anotherRound: startsAnotherRound,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
-        admission: args.context.surface === 'agent' ? { kind: 'agent',
-        needsRunWorkCapacityAdmission: args.context.agentStartWorkCapacityV1 !== undefined,
-        admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(args.context, {
-          kind: 'workflow_run', facts: { machineId: projectTarget.machineId, directory: projectTarget.directory,
-            permissionMode: permissionCeiling }, ...(originSessionId ? { targetSessionId: originSessionId } : {}),
-        }, await resolveActionAgentStartContextV1(deps, args.context, undefined, { purpose: 'workflow_scope', readBotPause: true }),
-        readWorkflowStepPlacement(args.context, source, frozenChildrenSavedBy)),
-        admitLeaf: async (leaf, facts) => {
-          const resolvedAgentContext = await readAgentStartContext();
-          const resolved = resolvedAgentContext && !('ok' in resolvedAgentContext) && facts.role ? { ...resolvedAgentContext,
-            roles: { ...resolvedAgentContext.roles, [facts.role.roleId]: facts.role } } : resolvedAgentContext;
-          // The Run owns its loan. Leaf preparation still admits policy and reach independently.
-          return admitActionAgentStartV1(args.context.agentStartWorkCapacityV1 === undefined ? args.context
-            : { ...args.context, agentStartWorkCapacityV1: undefined }, readWorkflowRunLeafStartRequestV1(leaf), resolved,
-            readWorkflowStepPlacement(args.context, source, facts.frozenChildrenSavedBy));
-        } } : { kind: 'user' },
+        admission: workflowStartAdmission(args.context, source, projectTarget, originSessionId, readAgentStartContext),
         context: {
         actionCaller: args.context.actionCaller ?? { kind: 'host' },
         ...(metadata ? { metadata } : {}), source, inputs: resolvedInputs, machineId: projectTarget.machineId,
@@ -2891,8 +3213,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(keepPassedTestFilms ? { keepPassedTestFilms } : {}),
         ...(subject === undefined ? {} : { subject }),
         executionTarget,
-        workspaceTarget: preparedWorkspace.workspaceTarget,
+        workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(newSessionPlacement ? { newSessionPlacement } : {}) },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
+          ...(triggerAsks ? { triggerAsks: true as const } : {}),
+          ...(executionRunStarter ? { executionRunStarter } : {}),
           ...(reviewRoundAdmitted ? { reviewRoundAdmitted: true as const } : {}),
           ...(reviewImproveSource ? { reviewImproveSource } : {}),
           ...(correctionStepIds ? { reviewCorrectionStepIds: [...correctionStepIds] } : {}),
@@ -2970,10 +3294,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             frozenChildren: openedSeed.frozenChildren, inputs: openedSeed.inputs, invocation,
             readInvocation: async id => rows.get(id), keyOfInvocation: row => row.index.id });
           if (!structure) throw workflowError('workflow_seed_cut_invalid');
-          const selections = [seededSource.accepted, snapshot].map(accepted => ({
-            leaf: accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id),
-            inputs: structure.sourceKey === '$root' ? accepted.inputs : structure.inputs,
-          }));
+          const selections = [seededSource.accepted, snapshot].map(accepted => {
+            const leaf = accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id);
+            const edit = accepted === seededSource.accepted ? editedSeedLeaves.get(invocation.index.id) : undefined;
+            return { leaf: leaf && edit ? projectWorkflowRunEditedLeafV1(leaf, edit) : leaf,
+              inputs: structure.sourceKey === '$root' ? accepted.inputs : structure.inputs };
+          });
           // A conditional step can lose its Agent after its answer was saved. Replay does not run it again.
           if (selections.some(({ leaf }) => leaf?.unavailableEngine)) continue;
           const [earlier, next] = selections.map(({ leaf, inputs }) => {
@@ -3008,11 +3334,33 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : (reviewedSnapshot ?? replaySnapshot)?.repositoryDigests;
-      const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
-        ...(approvedOriginCaller ? { startedBy: resolveWorkflowRunStartedByForActionCallerV1(approvedOriginCaller) } : {}),
+      let snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
+        ...(approvedSessionAsked ? { startedBy: 'agent' as const } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
+      const priorRepositoryApproval = replaySource?.accepted.source.kind === 'repo'
+        ? replaySource.accepted.source.versionApproval : undefined;
+      const directRepositoryStarter = source.kind === 'repo' && authenticatedStarter?.requester.accountId === accountId;
+      const repositoryVersionTrusted = directRepositoryStarter
+        && (reviewedFiles.length > 0 && reviewedFiles.every(file => file.consent === 'trusted')
+          || (priorRepositoryApproval !== undefined
+            && (priorRepositoryApproval.kind === 'start' || priorRepositoryApproval.kind === 'schedule')
+            && priorRepositoryApproval.accountId === accountId));
+      if (rawSource.kind === 'repo' && rawSource.locatorRepairDigests
+        && !matchesRepositoryDigests(snapshot, rawSource.locatorRepairDigests)) {
+        throw workflowError('currentness_conflict');
+      }
+      if (priorSuite && input.inputs && directRepositoryStarter && snapshot.source.kind === 'repo' && snapshot.origin) {
+        // The review carries only the earlier Run's admitted input names. Replay must not read it again.
+        const inputNames = Object.keys(input.inputs).filter(name =>
+          wasRepositoryInputApproved(priorSuite, accountId, name, snapshot.inputs[name]));
+        if (inputNames.length > 0) {
+          snapshot = { ...snapshot, origin: snapshot.origin,
+            source: { ...snapshot.source, versionApproval: { kind: 'start', accountId, inputNames } } };
+        }
+      }
       const preparedRun = { kind: 'prepared' as const, snapshot,
+        ...(repositoryVersionTrusted ? { repositoryVersionTrusted: true as const } : {}),
         ...(materialized.hasSuppliedShellCommand && !personAdmittedShellCommand ? { suppliedShellCommandNeedsApproval: true as const } : {}) };
       if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return preparedRun;
       // The approved review replays this snapshot without another look at the computer.
@@ -3030,7 +3378,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (approvalOnly) return preparedStart.failure;
       throw createActionExecuteFailureError(preparedStart.failure);
     }
-    const { snapshot, repositoryReview, suppliedShellCommandNeedsApproval } = preparedStart;
+    const { snapshot, repositoryReview, repositoryVersionTrusted, suppliedShellCommandNeedsApproval } = preparedStart;
     const admittedCallerMode = readController().effectivePermissionMode;
     return { snapshot, ...(repositoryReview ? { repositoryReview } : {}),
       ...(suppliedShellCommandNeedsApproval ? { suppliedShellCommandNeedsApproval } : {}), execute: async context => {
@@ -3042,11 +3390,41 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const missing = await missingAgents?.install(context.signal);
       if (missing) throw workflowError(missing.code, missing);
-      if (replaySource) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
+      // A Restricted start on another person's computer reads its own Run and the one it repeats, and changes no other.
+      const rootBinding = context.externalActionExecutionAuthorization?.binding;
+      const readsNamedRuns = rootBinding !== undefined && readsOnlyNamedContentV1(rootBinding);
+      if (replaySource && !readsNamedRuns) await prepareRunRecipients(replayRequest!.runId, replaySource.enc,
         replaySource.snapshot.keyCensus, () => replaySource.accepted.visibleTeamId, context.signal);
+      const retryBasis = input.testSelection?.kind === 'failed_in_run' ? (reviewedSnapshot ?? snapshot) : undefined;
       let accepted = snapshot;
-      if (accepted.origin && !accepted.origin.authenticatedStarterV1
-        && readApprovingAccountId(context, combined?.parent ?? args) === accountId) {
+      const origin = accepted.origin;
+      if (retryBasis && accepted.source.kind === 'repo' && accepted.source.versionApproval && origin) {
+        const { versionApproval: _priorInputApproval, ...source } = accepted.source;
+        accepted = { ...accepted, origin, source };
+      }
+      const approvedByStarter = readApprovingAccountId(context, combined?.parent ?? args) === accountId;
+      if (accepted.source.kind === 'repo' && origin && (repositoryVersionTrusted || (reviewedSources && approvedByStarter))) {
+        // Repository bytes get their version decision from Project trust or the exact reviewed Start graph.
+        if (accepted.repositoryDigests?.[accepted.source.workflow] === accepted.source.digest) {
+          const isRepair = rawSource.kind === 'repo' && rawSource.locatorRepairDigests !== undefined;
+          const authenticatedInputSource = accepted.startedBy !== 'agent'
+            && origin.authenticatedStarterV1?.requester.accountId === accountId;
+          const inputNames = accepted.authoredDefinition.inputs.filter(({ name, default: authoredDefault, defaultFrom }) => {
+            if (isRepair || openedSeed) return false;
+            if (replaySource) return authenticatedInputSource
+              && wasRepositoryInputApproved(replaySource, accountId, name, accepted.inputs[name]);
+            if (input.inputs && Object.hasOwn(input.inputs, name)) {
+              return authenticatedInputSource && sameStrictJsonValue(input.inputs[name], accepted.inputs[name])
+                && (!retryBasis || wasRepositoryInputApproved({ accountId, accepted: retryBasis }, accountId, name, accepted.inputs[name]));
+            }
+            return !defaultFrom && authoredDefault !== undefined && sameStrictJsonValue(authoredDefault, accepted.inputs[name]);
+          }).map(({ name }) => name);
+          accepted = { ...accepted, origin, source: { ...accepted.source, versionApproval: {
+            kind: 'start' as const, accountId, ...(inputNames.length > 0 ? { inputNames } : {}),
+          } } };
+        }
+      }
+      if (accepted.origin && !accepted.origin.authenticatedStarterV1 && approvedByStarter) {
         let approvedGraph = true;
         if (replaySource && rawSource.kind === 'inline') {
           const submitted = normalizeWorkflowIngress(rawSource.definition, ingressContext);
@@ -3060,7 +3438,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       // Only the exact witnessed parent review covers its materialized children.
       // Ordinary starts and unsupported deferred/live-only inputs keep per-child approval.
-      if (combined || args.context.presentUserApproval) {
+      if (combined || (args.context.presentUserApproval && accepted.source.kind !== 'repo')) {
         const steps = readWorkflowApprovedOperationLeaves(accepted).flatMap(({ leaf, step }) => {
           if (!proposal) return [step];
           const action = ActionIdSchema.safeParse(step.actionId);
@@ -3096,6 +3474,25 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const sourceArtifactId = readWorkflowSourceDefinitionId(accepted.source)
         ?? (accepted.source.kind === 'inline' ? replaySource?.snapshot.run.sourceArtifactId : undefined) ?? null;
+      if (!testStep && isMorningDigestWorkflowV1(accepted.authoredDefinition)) {
+        const signal = args.context.signal;
+        const morningDigestSpan = await readMorningDigestAdmissionSpanV1({
+          // Without the list of earlier Runs, the digest covers its usual period.
+          accountId, runId: input.runId, scope: { origin: 'direct', sourceArtifactId: readsNamedRuns ? null : sourceArtifactId },
+          readPage: async request => deps.storage.execute({ operation: 'list', request,
+            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, signal ? { signal } : {}),
+          isDigest: async runId => {
+            try {
+              const prior = await readAcceptedContent(runId, signal, undefined, undefined, { accountMadeOnly: true, accountEncryption: enc });
+              return prior.accountId === accountId && 'morningDigestSpan' in prior.accepted && prior.accepted.morningDigestSpan !== undefined;
+            } catch (error) {
+              if (isNotFound(error)) return false;
+              throw error;
+            }
+          },
+        }).catch(translateStorageError);
+        accepted = { ...accepted, morningDigestSpan };
+      }
       const census = enc.witness.mode === 'e2ee'
         ? admissionCensus ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.census',
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
@@ -3132,6 +3529,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }, lookupSource, enc) : undefined;
         result = record(await deps.storage.execute({
           operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: requesterScope.machineId,
+          ...(input.observationComparison === undefined ? {} : { observationComparison: input.observationComparison }),
           ...(callerAuthorization && isRestrictedWorkflowStartBindingV1(callerAuthorization.binding) ? {
             pressedWorkflowStart: {
               v: callerAuthorization.v, token: callerAuthorization.token, binding: callerAuthorization.binding,
@@ -3186,7 +3584,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }
       if (reviewedSources && requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
-      const run = WorkflowRunSummaryV1Schema.parse(result.run);
+      const run = WorkflowRunSummaryV1Reader.parse(result.run);
       return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
         origin: projectAcceptedOrigin(accepted.origin, run.origin) }, admission: result.kind,
         ...(accepted.testSelection ? { testSelection: accepted.testSelection } : {}) });
@@ -3233,13 +3631,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return reason ? { ...opened.content, reason: { code: reason } } : opened.content;
   };
 
-  /**
-   * The keys are made here, where the Account's key material is, so an encrypted Account's file and branch names never
-   * travel. Without that material no key exists and every file has the ordinary "no result yet".
-   */
-  const summarizeRepositoryWorkflows = async (
+  /** The caller's device is the owner of the file-to-key mapping. */
+  const prepareRepositoryWorkflowLookup = async (
     sources: readonly RepositoryWorkflowLookupSourceV1[], context: ActionExecutorContext,
-  ): Promise<RepositoryWorkflowRunSummariesResultV1> => {
+  ) => {
     const { signal } = context;
     const homeId = context.serverIdentityId ?? context.externalActionExecutionAuthorization?.binding.serverIdentityId
       ?? await deps.resolveSubjectServerId?.(signal);
@@ -3247,13 +3642,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const account = current.witness.mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const,
       ...('material' in current && current.material ? { contentRoot: current.material.material.contentRoot } : {}),
       ...('readPredecessorHistory' in current && current.readPredecessorHistory ? { readPredecessorHistory: current.readPredecessorHistory } : {}) };
-    const scope = homeId ? { homeId, accountId: await deps.resolveAccountId(signal) } : undefined;
+    if (!homeId) return undefined;
+    return await prepareRepositoryWorkflowRunLookupV1({ homeId, accountId: await deps.resolveAccountId(signal) }, sources, account);
+  };
+
+  const summarizeRepositoryWorkflows = async (
+    sources: readonly RepositoryWorkflowLookupSourceV1[], context: ActionExecutorContext,
+  ): Promise<RepositoryWorkflowRunSummariesResultV1> => {
+    const { signal } = context;
+    const lookup = await prepareRepositoryWorkflowLookup(sources, context);
     const lastRuns = new Map<string, RepositoryWorkflowRunSummariesResultV1['repositoryWorkflowSummaries'][number]['lastRun']>();
-    if (scope) {
-      const request = await prepareRepositoryWorkflowRunSummariesV1(scope, sources, account);
+    if (lookup) {
+      const { request } = lookup;
       let keys = request.repositoryWorkflowLookupKeys;
       while (keys.length > 0) {
-        const page = WorkflowRunRepositorySummariesResultV1Schema.parse(await deps.storage.execute({
+        const page = readWorkflowRepositorySummaries.parse(await deps.storage.execute({
           operation: 'summaries', request: { ...request, repositoryWorkflowLookupKeys: keys },
           pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, signal ? { signal } : {}));
@@ -3262,8 +3665,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         keys = page.remainingRepositoryWorkflowLookupKeys;
       }
     }
-    return { repositoryWorkflowSummaries: sources.map(source => {
-      const key = scope && deriveRepositoryWorkflowLookupKeyV1({ ...scope, ...source }, account);
+    return { repositoryWorkflowSummaries: sources.map((source, index) => {
+      const key = lookup?.currentKeyBySourceIndex.get(index);
       return { ...source, lastRun: key && lastRuns.get(key) || null };
     }) };
   };
@@ -3275,7 +3678,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const censusByRun = record(page.keyCensusByRunId);
     const rowsByRun = record(page.invocationProgressByRunId);
     let callerEncryption: Promise<WorkflowRunReadEncryptionV1> | undefined;
-    const runSummaries = await Promise.all(WorkflowRunListResultV1Schema.shape.runs.parse(page.runs).map(async run => {
+    const runSummaries = await Promise.all(answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(page.runs).map(async run => {
       if (!requested.has(run.id)) throw workflowError('content_unavailable');
       const { id: runId } = run;
       const acceptedEnvelope = acceptedByRun[runId];
@@ -3295,7 +3698,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const children = new Map<string | null, RetainedRow[]>();
       for (const rawRow of rows) {
         const row = record(rawRow);
-        const index = readWorkflowInvocationIndex.parse(row.index);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(row.index);
         if (index.runId !== runId) throw workflowError('content_unavailable');
         const siblings = children.get(index.parentRecordId) ?? [];
         siblings.push({ index, contentEnvelope: row.contentEnvelope });
@@ -3420,7 +3823,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       };
       visit(workflowDefinitionInvocationBlocksV1(accepted.definition), []);
-      return { runId, purpose, ...summary, ...runFacts, memberResults };
+      const workspaceRefId = accepted.workspaceTarget?.project.workspaceRefId;
+      return { runId, purpose, ...summary, ...runFacts, ...(workspaceRefId === undefined ? {} : { workspaceRefId }), memberResults };
     }));
     return WorkflowRunAddressedSummariesResultV1Schema.parse({ runSummaries, nextCursor: page.nextCursor });
   };
@@ -3437,7 +3841,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   type PriorInvocationRow = {
     accountId: string;
     enc: WorkflowRunEncryptionV1;
-    index: ReturnType<typeof readWorkflowInvocationIndex.parse>;
+    index: ReturnType<typeof WorkflowRunInvocationIndexV1Reader.parse>;
     parentRevision: number;
     progress: WorkflowProgressEnvelopeV1;
     filmEnvelope?: unknown;
@@ -3462,7 +3866,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const body = record(detail);
     const invocation = record(body.invocation);
-    const index = readWorkflowInvocationIndex.parse(invocation.index);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
     return {
       accountId,
       enc,
@@ -3483,7 +3887,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const body = record(raw);
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(body.keyCensus);
     const exact = record(body.invocation);
-    const index = readWorkflowInvocationIndex.parse(exact.index);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(exact.index);
     if (census.runId !== runId || index.id !== invocationId || index.runId !== runId || typeof exact.contentEnvelope !== 'string')
       throw workflowError('content_unavailable');
     const key = await resolveRunContentKey(census, await (write ? encryption : readEncryption)(signal), signal, { write });
@@ -3552,7 +3956,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (parentRevision !== revision) throw workflowError('currentness_conflict');
       const envelopes = page.invocations.length ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of page.invocations) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         if (index.runId !== runId || !remaining.delete(index.id)) throw workflowError('content_unavailable');
         rows.set(index.id, { ...encryption, index, parentRevision,
           progress: openProgress(runId, index, envelopes[index.id], encryption) });
@@ -3563,7 +3967,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return invocationIds.map(id => rows.get(id)!);
   };
 
-  const readPriorSuiteFailures = async (
+  const readPriorSuiteRetry = async (
     runId: string,
     source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'],
     project: NonNullable<WorkflowMachineTarget['project']>,
@@ -3596,7 +4000,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const outcome = readWorkflowTestOutcomeV1([row]);
       if (outcome === 'failed' || outcome === 'not_set_up') failures.push({ test: path, workflowRef: authored.workflowRef });
     }
-    return failures;
+    return { failures, accountId: prior.accountId, accepted: prior.accepted };
   };
 
   const readInvocationGraph = async (
@@ -3614,7 +4018,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
       const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
       for (const raw of page.invocations) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         if (index.runId !== runId) throw workflowError('content_unavailable');
         const prior = graph.get(index.id);
         if (prior) {
@@ -3650,7 +4054,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     do {
       const page = await readRunInvocationProgressPage(runId, cursor, signal, { indexOnly: true });
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
-      const pageIndexes = page.invocations.map(raw => readWorkflowInvocationIndex.parse(raw));
+      const pageIndexes = page.invocations.map(raw => WorkflowRunInvocationIndexV1Reader.parse(raw));
       indexPages.push(pageIndexes);
       for (const index of pageIndexes) {
         if (index.runId !== runId) throw workflowError('content_unavailable');
@@ -3709,7 +4113,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const envelopes = record(page.progressEnvelopesByInvocationId);
         const parentRevision = readProgressParentRevision(page.parentRevision);
         for (const raw of page.invocations) {
-          const index = readWorkflowInvocationIndex.parse(raw);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
           const expected = indexById.get(index.id);
           if (!expected || !remaining.delete(index.id) || index.runId !== runId
             || index.sequence !== expected.sequence || index.parentRecordId !== expected.parentRecordId
@@ -3817,7 +4221,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const body = record(detail);
       const invocation = record(body.invocation);
-      const index = readWorkflowInvocationIndex.parse(invocation.index);
+      const index = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
       if (index.runId !== runId || index.id !== id) throw workflowError('content_unavailable');
       return cacheRow(index, readProgressParentRevision(invocation.parentRevision), invocation.contentEnvelope);
     };
@@ -3839,7 +4243,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const envelopes = page.invocations.length > 0 ? record(page.progressEnvelopesByInvocationId) : {};
         const parentRevision = readProgressParentRevision(page.parentRevision);
         for (const raw of page.invocations) {
-          const index = readWorkflowInvocationIndex.parse(raw);
+          const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
           if (index.runId !== runId) throw workflowError('content_unavailable');
           if (index.parentRecordId !== query.parentRecordId) continue;
           if (query.memberOrdinal !== undefined && index.memberOrdinal !== query.memberOrdinal) continue;
@@ -4090,9 +4494,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // eligibility is derived from the exact causal leaves below.
     // The workspace owner refuses before execution admission. Its retained
     // typed failure proves inactivity; absence of execution by itself does not.
-    const codeProbeRefused = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'code'
-      && prior.progress.reason?.failureCause?.phase === WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1;
-    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeProbeRefused) {
+    const codeFailureSettled = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'code'
+      && isWorkflowCodeFailureSettledV1(prior.progress.reason?.code, prior.progress.reason?.failureCause);
+    const execution = prior.progress.execution;
+    // A settled graph save has no child execution to observe. Its next attempt
+    // uses the same Run and logical invocation identity even if the reply was lost.
+    const planSaveSettled = prior.index.lifecycle === 'failed' && prior.progress.blockKind === 'action'
+      && execution?.kind === 'action' && execution.actionId === INTERNAL_TASK_CREATE_ACTION_ID_V1
+      && InternalTaskWorkflowPlanCreateInputSchema.safeParse(execution.input).success;
+    if (isStructuralRecoveryFrame(prior.progress.blockKind) || isPreExecutionWorkspaceFailure(prior.progress) || codeFailureSettled || planSaveSettled) {
       return { activity: 'not_active' as const, canReattach: false, canContinueConversation: false };
     }
     deps.assertCurrent?.();
@@ -4208,7 +4618,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ? sidecar as Readonly<Record<string, unknown>>
         : {};
       for (const raw of Array.isArray(page.invocations) ? page.invocations : []) {
-        const index = readWorkflowInvocationIndex.parse(raw);
+        const index = WorkflowRunInvocationIndexV1Reader.parse(raw);
         const progress = openProgress(runId, index, envelopesById[index.id], resolvedEncryption);
         usageAccumulator.add(progress);
       }
@@ -4241,23 +4651,323 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }));
   };
 
-  const openSnapshotCheckpoint = async (params: Readonly<{
-    runId: string;
-    checkpointEnvelope: string | null;
-    accountId: string;
-    enc: WorkflowRunEncryptionV1;
-    signal?: AbortSignal;
-  }>): Promise<WorkflowCheckpoint | null> => {
-    if (!params.checkpointEnvelope) return null;
-    const envelope = parseWorkflowStoredContentEnvelopeV1(params.checkpointEnvelope);
-    const opened = envelope && openWorkflowCheckpointStoredEnvelopeV1({
-      ...openMode(params.enc),
-      binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.runId },
-      envelope,
+  type OpenedWorkflowRunContent = Awaited<ReturnType<typeof readAcceptedContent>>;
+  const readDefinitionEdit = async (
+    opened: OpenedWorkflowRunContent,
+    selector: { recordId: string },
+    signal?: AbortSignal,
+  ) => {
+    const runId = opened.snapshot.run.id;
+    const { revisionRecord } = record(await storage.execute({ operation: 'run-revisions.read', runId, selector },
+      signal ? { signal } : {}));
+    const edit = openWorkflowRunRevisionRecordV1({ ...openMode(opened.enc), accountId: opened.accountId,
+      runId, selector, revisionRecord });
+    if (edit.kind === 'missing') return undefined;
+    if (edit.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(edit));
+    return edit;
+  };
+
+  const readDefinitionHistory = async (
+    opened: OpenedWorkflowRunContent, revision: number, signal?: AbortSignal,
+  ) => {
+    const runId = opened.snapshot.run.id;
+    const history = createWorkflowRunRevisionHistoryV1(async range => {
+      const { revisionRecords } = record(await storage.execute({ operation: 'run-revisions.read', runId, selector: range },
+        signal ? { signal } : {}));
+      const edits = openWorkflowRunRevisionRangeV1({ ...openMode(opened.enc), accountId: opened.accountId,
+        runId, range, revisionRecords });
+      if (edits.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(edits));
+      return edits.contents;
     });
-    if (!opened) throw workflowError('content_unavailable');
-    if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
-    return WorkflowCheckpointEnvelopeV1Schema.parse(opened.content);
+    if (!await history.loadThrough(revision)) throw workflowError('content_unavailable');
+    return history;
+  };
+
+
+
+  const workflowStartAdmission = (
+    context: ActionExecutorContext,
+    source: WorkflowAcceptedSnapshotV1['source'],
+    projectTarget: Pick<WorkflowAcceptedSnapshotV1['workspaceTarget']['project'], 'machineId' | 'directory'>,
+    originSessionId: string | undefined,
+    readAgentStartContext: () => ReturnType<typeof resolveActionAgentStartContextV1>,
+  ): WorkflowMaterializationAdmissionV1 => {
+    if (context.surface !== 'agent') return { kind: 'user' };
+    return {
+      kind: 'agent',
+      needsRunWorkCapacityAdmission: context.agentStartWorkCapacityV1 !== undefined,
+      admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(context, {
+        kind: 'workflow_run', facts: { machineId: projectTarget.machineId, directory: projectTarget.directory,
+          permissionMode: permissionCeiling }, ...(originSessionId ? { targetSessionId: originSessionId } : {}),
+      }, await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'workflow_scope', readBotPause: true }),
+      readWorkflowStepPlacement(context, source, frozenChildrenSavedBy)),
+      admitLeaf: async (leaf, facts) => {
+        const resolvedAgentContext = await readAgentStartContext();
+        const resolved = resolvedAgentContext && !('ok' in resolvedAgentContext) && facts.role ? { ...resolvedAgentContext,
+          roles: { ...resolvedAgentContext.roles, [facts.role.roleId]: facts.role } } : resolvedAgentContext;
+        // The Run owns its loan. Leaf preparation still admits policy and reach independently.
+        return admitActionAgentStartV1(context.agentStartWorkCapacityV1 === undefined ? context
+          : { ...context, agentStartWorkCapacityV1: undefined }, readWorkflowRunLeafStartRequestV1(leaf), resolved,
+          readWorkflowStepPlacement(context, source, facts.frozenChildrenSavedBy));
+      },
+    };
+  };
+
+  const readRunEditorAccountId = async (context: ActionExecutorContext) =>
+    context.actionRequestAttributionV1?.requester?.accountId
+      ?? readActionPrincipalAccountIdV1(context) ?? await deps.resolveAccountId(context.signal);
+
+  const readRunEditor = async (
+    opened: OpenedWorkflowRunContent,
+    callerAccess: ReturnType<typeof projectRunCallerAccess>,
+    args: WorkflowActionExecuteArgs<'workflow.run.get'>,
+    checkpoint: WorkflowCheckpoint | null,
+    revision: number,
+    history: Awaited<ReturnType<typeof readDefinitionHistory>>,
+    entries: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']>,
+  ): Promise<WorkflowRunEditorV1> => {
+    const { accepted, accountId, enc, snapshot } = opened;
+    if (!callerAccess.canEdit) {
+      return { kind: 'unavailable', reason: 'run_access_denied' };
+    }
+    if (accepted.machineId === null
+      || (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed' && snapshot.run.state !== 'waiting_for_review')) {
+      return { kind: 'unavailable', reason: 'ineligible_state' };
+    }
+    try {
+      await assertRunControllerAuthority(args, accepted, deps);
+    } catch (error) {
+      if (!parseActionExecuteFailure(error)) throw error;
+      return { kind: 'unavailable', reason: 'run_access_denied' };
+    }
+    const runId = args.input.runId;
+    const signal = args.context.signal;
+    const encryption = { accountId, enc };
+    const readInvocation = (id: string) => readPriorProgress(runId, id, encryption, signal);
+    const insertedIds = new Set(history.readStructures(revision).flatMap(sequence => sequence.inserted?.map(block => block.id) ?? []));
+    const remaining = await readWorkflowRunRemainingPiecesV1({
+      definition: accepted.definition,
+      readEditedSequence: history.readEditedSequence, structureRevision: revision, insertedIds,
+      inputs: accepted.inputs,
+      checkpoint,
+      readInvocation,
+      readMember: async (parentRecordId, blockId, memberOrdinal) => {
+        const members = await readWorkflowInvocationMembersV1<WorkflowInvocationBindingRowV1>({
+          parentRecordIds: [parentRecordId], memberOrdinal, readParent: readInvocation, indexOf: row => row.index,
+          readChildren: async parents => (await Promise.all(parents.map(async parentId => {
+            let response: unknown;
+            try {
+              response = await deps.storage.execute({ operation: 'invocations.current', runId, parentRecordId: parentId, memberOrdinal },
+                signal ? { signal } : {});
+            } catch (error) {
+              translateStorageError(error);
+            }
+            const result = record(response).invocation;
+            if (result === null) return [];
+            const row = record(result);
+            const index = WorkflowRunInvocationIndexV1Reader.parse(row.index);
+            return [{ index, progress: openProgress(runId, index, row.contentEnvelope, encryption) }];
+          }))).flat(),
+        });
+        const row = members.get(parentRecordId)?.[0];
+        if (row && row.progress.invocationPath.blockId !== blockId) throw workflowError('content_unavailable');
+        return row;
+      },
+      listMembers: async parentRecordId => {
+        const members = await readWorkflowInvocationMembersV1<WorkflowRunInvocationIndexV1>({
+          parentRecordIds: [parentRecordId], readParent: readInvocation, indexOf: index => index,
+          readChildren: async parents => (await Promise.all(parents.map(async id => {
+            const indices: WorkflowRunInvocationIndexV1[] = [];
+            let cursor: string | undefined;
+            do {
+              const page = await readRunInvocationProgressPage(runId, cursor, signal, { parentRecordId: id, indexOnly: true });
+              if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
+              for (const raw of page.invocations) indices.push(WorkflowRunInvocationIndexV1Reader.parse(raw));
+              cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+            } while (cursor);
+            return indices;
+          }))).flat(),
+        });
+        return members.get(parentRecordId) ?? [];
+      },
+    }).catch(() => {
+      signal?.throwIfAborted();
+      return undefined;
+    });
+    const actor = await readRunEditorAccountId(args.context);
+    const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, accountId);
+    // The projected definition is also the next update's JSON input, including in an in-process editor.
+    const definition = projectNativeJsonValueForTransport(
+      history.projectDefinition(revision, accepted.authoredDefinition),
+    ) as WorkflowDefinitionV1;
+    const launchLeaves = accepted.materializedLeaves;
+    const rootLeaves = new Map(launchLeaves.filter(leaf => leaf.sourceKey === '$root').map(leaf => [leaf.blockId, leaf]));
+    const lastEdits = new Map(entries.flatMap(entry => entry.blockIds.map(blockId => [blockId, entry.attribution] as const)));
+    const steps: Extract<WorkflowRunEditorV1, { kind: 'available' }>['steps'] = [];
+    const blocks = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition));
+    const acceptedBlocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.definition))
+      .map(block => [block.id, block]));
+    const mayBringLaunchChoices = actor === accountId && actor === starter;
+    const heldEngineChoices = mayBringLaunchChoices ? undefined : createWorkflowRunHeldEngineChoicesV1(
+      launchLeaves, history.readMaterializedChoices(), accepted.authoredDefinition.defaults);
+    for (const block of blocks) {
+      const settings = readWorkflowRunStepSettingsV1(block);
+      const remainingPieces = remaining?.get(block.id) ?? null;
+      if (!settings) {
+        // None of its fields changes in a Run, but it can still be left out until it has begun.
+        if (block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish') {
+          steps.push({ blockId: block.id, fields: [], remainingPieces });
+        }
+        continue;
+      }
+      const fields: typeof steps[number]['fields'] = [];
+      const lastEdit = lastEdits.get(block.id);
+      if (settings.kind === 'loop') {
+        const original = acceptedBlocks.get(block.id);
+        const change = history.readChanges(revision, '$root', block.id).settings;
+        const effective = original && change ? projectWorkflowRunStepSettingsV1(original, change) : original;
+        if (effective?.kind !== 'loop' || effective.repetition.kind !== 'until') continue;
+        const { maxIterations, maxElapsedMs } = effective.repetition;
+        if (typeof maxIterations !== 'number' || (maxElapsedMs !== undefined && typeof maxElapsedMs !== 'number')) continue;
+        fields.push('maxIterations');
+        if (maxElapsedMs !== undefined) fields.push('maxElapsedMs');
+        steps.push({ blockId: block.id, fields: remainingPieces === 0 ? [] : fields, remainingPieces,
+          loopLimits: { maxIterations, ...(maxElapsedMs === undefined ? {} : { maxElapsedMs }) },
+          ...(lastEdit === undefined ? {} : { lastEdit }) });
+        continue;
+      }
+      let heldEngines: typeof steps[number]['heldEngines'];
+      if (block.kind === 'step' && settings.kind === 'step') {
+        fields.push('instructions');
+        const original = rootLeaves.get(block.id);
+        if (canReplaceWorkflowRunLeafEngineV1(original)) {
+          const held = heldEngineChoices?.(original, history.readChanges(revision, '$root', block.id).leaf).project(block, settings);
+          if (mayBringLaunchChoices || held?.length) fields.push('engine');
+          if (held?.length) heldEngines = held;
+        }
+      }
+      fields.push('timeLimit', 'retryLimit');
+      const literalInputNames = block.kind === 'action' ? readWorkflowRunEditableLiteralInputNamesV1(block, actor === starter) : [];
+      if (literalInputNames.length > 0) fields.push('literalInputs');
+      steps.push({ blockId: block.id, fields: remainingPieces === 0 ? [] : fields, remainingPieces,
+        ...(remainingPieces === 0 || literalInputNames.length === 0 ? {} : { literalInputNames: [...literalInputNames] }),
+        ...(heldEngines === undefined ? {} : { heldEngines }),
+        ...(lastEdit === undefined ? {} : { lastEdit }) });
+    }
+    const omittedSteps = [...history.readOmissions(revision)].map(blockId => ({
+      blockId, remainingPieces: remaining?.get(blockId) ?? null,
+    }));
+    return { kind: 'available', revision, definition, steps,
+      ...(omittedSteps.length === 0 ? {} : { omittedSteps }),
+      ...(insertedIds.size === 0 ? {} : { insertedSteps: [...insertedIds].filter(blockId => !history.readOmissions(revision).has(blockId))
+        .map(blockId => ({ blockId, remainingPieces: remaining?.get(blockId) ?? null })) }) };
+  };
+
+  const prepareRunUpdate = async (
+    args: WorkflowActionExecuteArgs<'workflow.run.update'>,
+    opened: Awaited<ReturnType<typeof readAccepted>>,
+    ingress: WorkflowIngressContextV1 | undefined,
+    admission: 'update' | 'review' = 'update',
+  ): Promise<WorkflowRunUpdateResultV1 | { revisionRecord: WorkflowRunRevisionRecordV1 }> => {
+    const { accepted, snapshot, accountId, enc } = opened;
+    const { runId, requestId, expectedRevision, definition } = args.input;
+    const { context } = args;
+    const { signal } = context;
+    if (admission === 'update' && !projectRunCallerAccess(snapshot.keyCensus).canEdit) throw workflowError('run_access_denied');
+    const actor = await readRunEditorAccountId(context);
+    const recordId = workflowRunRevisionRecordIdV1(runId, actor, requestId);
+    const requestDigest = workflowRunUpdateRequestDigestV1(args.input);
+    const reviewed = context.approvedActionReplay;
+    if (reviewed?.workflowRunUpdateRevision) {
+      const prepared = openWorkflowRunRevisionRecordV1({ ...openMode(enc), accountId, runId,
+        selector: { recordId }, revisionRecord: reviewed.workflowRunUpdateRevision });
+      if (prepared.kind !== 'available' || prepared.content.requestDigest !== requestDigest
+        || prepared.row.revision !== expectedRevision + 1) throw workflowError('content_unavailable');
+      return { revisionRecord: prepared.row };
+    }
+    if (admission === 'update' && reviewed?.artifactId) throw workflowError('content_unavailable');
+    if (admission === 'update') await assertRunControllerAuthority(args, accepted, deps);
+    const replay = await readDefinitionEdit(opened, { recordId }, signal);
+    if (replay) return replay.content.requestDigest === requestDigest
+      ? { kind: 'accepted' as const, revision: replay.row.revision } : { kind: 'unsupported_change' as const };
+    if (isTerminalAutomationRunStateV3(snapshot.run.state)) throw workflowError('ineligible_state');
+    const checkpoint = await openSnapshotCheckpoint({ runId, accountId, enc, checkpointEnvelope: snapshot.checkpointEnvelope, signal });
+    const currentRevision = Number(checkpoint?.definitionRevision ?? 0);
+    if (currentRevision !== expectedRevision) return { kind: 'stale_revision' as const, revision: currentRevision };
+    const history = await readDefinitionHistory(opened, currentRevision, signal);
+    const current = history.projectDefinition(currentRevision, accepted.authoredDefinition);
+    const changes = compareWorkflowRunDefinitionRevisionV1(current, definition,
+      history.readStructures(currentRevision), accepted.authoredDefinition);
+    if (changes.kind === 'unsupported_change') return changes;
+    const before = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(current)).map(block => [block.id, block]));
+    const engineChanges = changes.steps.flatMap(step => {
+      const block = before.get(step.blockId);
+      if (step.kind !== 'step' || !block || block.kind !== 'step') return [];
+      const prior = readWorkflowRunStepSettingsV1(block);
+      return prior?.kind === 'step' && !sameStrictJsonValue(step.engine, prior.engine, { omitUndefinedObjectMembers: true }) ? [step] : [];
+    });
+    const materializedLeaves: WorkflowRunEditedLeafV1[] = [];
+    const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, accountId);
+    if (engineChanges.length > 0 && actor === starter && starter === accountId) {
+      const project = accepted.workspaceTarget.project;
+      const admissionContext = { ...context, agentStartWorkCapacityV1: undefined };
+      let agentStartContext: ReturnType<typeof resolveActionAgentStartContextV1> | undefined;
+      const readAgentStartContext = () => agentStartContext ??= resolveActionAgentStartContextV1(deps, admissionContext);
+      const materialization = await deps.resolveMaterializationContext?.(args, project, readAgentStartContext);
+      if (!materialization) return { kind: 'needs_new_start' as const };
+      const materialized = await materializeWorkflowAcceptedSnapshotV1({
+        definition, ingressContext: ingress, roleOverrides: accepted.roleOverrides,
+        ...materialization, effects: { ...materialization.effects,
+          readWorkflowDefinition: async ref => {
+            const sourceKey = formatWorkflowDefinitionRefV1(ref);
+            const child = accepted.frozenChildren[sourceKey];
+            return child ? { sourceKey, definition: child, savedBy: accepted.frozenChildrenSavedBy?.[sourceKey] } : null;
+          } },
+        admission: workflowStartAdmission(admissionContext, accepted.source, project, accepted.origin?.originSessionId, readAgentStartContext),
+        context: { ...accepted, metadata: accepted.metadata ?? undefined, actionCaller: context.actionCaller ?? { kind: 'host' } },
+      });
+      if (!materialized.ok) {
+        if (context.surface === 'agent' && materialized.error.code === 'definition_exceeds_authority') {
+          throw workflowError(materialized.error.code, materialized.error);
+        }
+        return { kind: 'needs_new_start' as const };
+      }
+      if (materialization.missingAgents?.refusal()) return { kind: 'needs_new_start' };
+      for (const change of engineChanges) {
+        const candidate = materialized.snapshot.materializedLeaves.find(leaf => leaf.sourceKey === '$root' && leaf.blockId === change.blockId);
+        const original = accepted.materializedLeaves.find(leaf => leaf.sourceKey === '$root' && leaf.blockId === change.blockId);
+        if (!candidate || !original || !sameStrictJsonValue(original.executionTarget, candidate.executionTarget)
+          || !sameStrictJsonValue(readWorkflowRunUneditedSelectionV1(original.selection),
+            readWorkflowRunUneditedSelectionV1(candidate.selection), { omitUndefinedObjectMembers: true })
+          || candidate.initialTriggers?.length || candidate.role?.automations?.length || original.engineBindings || original.participantBindings) {
+          return { kind: 'needs_new_start' as const };
+        }
+        materializedLeaves.push(readWorkflowRunEditedLeafV1(candidate));
+      }
+    }
+    const revision = currentRevision + 1;
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
+      ...sealMode(enc, deps.randomBytes), binding: { v: 1, purpose: 'run_revision', accountId, runId, recordId, revision },
+      revision: { requestDigest, settings: [...changes.steps], materializedLeaves,
+        ...(changes.structure === undefined ? {} : { structure: changes.structure }) },
+    }));
+    return { revisionRecord: { id: recordId, revision, contentEnvelope } };
+  };
+
+  const updateRun = async (args: WorkflowActionExecuteArgs<'workflow.run.update'>,
+    opened: Awaited<ReturnType<typeof readAccepted>>, ingress: WorkflowIngressContextV1 | undefined): Promise<WorkflowRunUpdateResultV1> => {
+    const prepared = await prepareRunUpdate(args, opened, ingress);
+    if ('kind' in prepared) return prepared;
+    const { runId, requestId } = args.input;
+    const { signal } = args.context;
+    const result = readWorkflowRunUpdate.parse(await storage.execute({ operation: 'run-revisions.submit', runId, requestId,
+      revisionRecord: prepared.revisionRecord }, signal ? { signal } : {}));
+    if (result.kind === 'invalid_input') throw workflowError(result.kind, result.issues && { issues: result.issues });
+    if (result.kind === 'run_access_denied') {
+      const details = result.reason === undefined ? undefined : { reason: result.reason };
+      throw workflowError(result.kind, details, details && readWorkflowOperationProblemCopyV1(result.kind, details).text);
+    }
+    return result;
   };
 
   const sealCheckpoint = async (params: Readonly<{
@@ -4395,8 +5105,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const replacementIdByPriorId = new Map(replacements.map((item) => [item.prior.index.id, item.newId]));
     const prepared = await Promise.all(replacements.map(async (item) => {
       const isSelected = item.prior.index.id === prior.index.id;
+      const workspace = prepareWorkflowReplacementWorkspaceV1(
+        item.prior.progress.workspace, openedAccepted.accepted.machineId, args.input.runId, item.newId);
       const progress = createRecoveredWorkflowInvocationProgress({
-        prior: item.prior.progress, priorRecordId: item.prior.index.id, attempt: item.newAttempt,
+        prior: { ...item.prior.progress, ...(workspace ? { workspace } : {}) }, priorRecordId: item.prior.index.id, attempt: item.newAttempt,
         input: isSelected ? args.input.input : { kind: 'original' }, conversation: args.input.conversation,
         ...(isSelected && args.input.acknowledgeUncertainPriorEffects !== undefined
           ? { acknowledgeUncertainPriorEffects: args.input.acknowledgeUncertainPriorEffects } : {}),
@@ -4488,8 +5200,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const invocations = Array.isArray(body.invocations) ? body.invocations : [];
     const selectedIndex = prepared.findIndex((item) => item.prior.index.id === prior.index.id);
     return WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse({
-      run: body.run,
-      invocation: invocations[selectedIndex] ?? prior.index,
+      run: WorkflowRunSummaryV1Reader.parse(body.run),
+      invocation: WorkflowRunInvocationIndexV1Reader.parse(invocations[selectedIndex] ?? prior.index),
       disposition,
     });
   };
@@ -4520,10 +5232,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const makeRecoveryProgress = (
       prior: PriorInvocationRow,
       choice: (typeof args.input.invocations)[number],
+      recordId: string,
     ): WorkflowProgressEnvelopeV1 => {
       if (choice.kind === 'reattach') throw workflowError('invalid_input');
+      const workspace = prepareWorkflowReplacementWorkspaceV1(
+        prior.progress.workspace, openedAccepted.accepted.machineId, args.input.runId, recordId);
       return createRecoveredWorkflowInvocationProgress({
-        prior: prior.progress, priorRecordId: prior.index.id,
+        prior: { ...prior.progress, ...(workspace ? { workspace } : {}) }, priorRecordId: prior.index.id,
         attempt: (BigInt(prior.index.attempt) + 1n).toString(),
         input: choice.kind === 'restore_workspace'
           ? choice.input as { kind: 'original' } | { kind: 'replacement'; value: WorkflowAuthoredInputV1 }
@@ -4671,7 +5386,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && replacement.index.memberOrdinal === prior.index.memberOrdinal
           && replacement.index.attempt === (BigInt(prior.index.attempt) + 1n).toString()
           && replacement.index.lifecycle === 'pending'
-          && sameStrictJsonValue(replacement.progress, makeRecoveryProgress(prior, choice));
+          && sameStrictJsonValue(replacement.progress, makeRecoveryProgress(prior, choice, replacement.index.id));
       });
       const lastSequence = replacements.reduce((maximum, replacement) => {
         const sequence = BigInt(replacement.index.sequence);
@@ -4698,7 +5413,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const parentRecordId = replacementParent(prior);
       const newSequenceString = nextSequence.toString();
       nextSequence += 1n;
-      const progress = makeRecoveryProgress(prior, choice);
+      const progress = makeRecoveryProgress(prior, choice, newId);
       const contentEnvelope = await sealProgress({
         accountId: openedAccepted.accountId, enc: openedAccepted.enc,
         runId: args.input.runId, recordId: newId, sequence: newSequenceString,
@@ -4756,7 +5471,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error);
     }
     const body = record(stored);
-    return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({ run: body.run, intent: 'resumed' });
+    return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({ run: WorkflowRunSummaryV1Reader.parse(body.run), intent: 'resumed' });
   };
 
   type ReviewArgs = Extract<RunArgs, { actionId: 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.complete_review' }>;
@@ -4764,7 +5479,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   type OpenedRow = PriorInvocationRow;
 
   const reviewStructure = async (opened: OpenedRun, row: OpenedRow, signal?: AbortSignal) => {
+    const revision = Number(readWorkflowInvocationDefinitionPinV1(row.progress, row.index.lifecycle) ?? 0);
+    const history = revision ? await readDefinitionHistory(opened, revision, signal) : undefined;
     const structure = await resolveWorkflowInvocationStructureV1({ definition: opened.accepted.definition,
+      readSequence: history?.readSequenceOrder, structureRevision: revision,
       frozenChildren: opened.accepted.frozenChildren, invocation: row,
       keyOfInvocation: invocation => invocation.index.id,
       readInvocation: id => readPriorProgress(row.index.runId, id, opened, signal) });
@@ -4797,7 +5515,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       || context.externalActionTarget !== undefined
       || await deps.resolveAccountId(signal) !== opened.snapshot.run.ownerAccountId) throw workflowError('run_access_denied');
     if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
-    if (args.input.mode !== 'use_result' || args.input.note !== undefined || args.input.followUp !== undefined) throw workflowError('invalid_input');
+    if (args.input.mode !== 'use_result' || args.input.note !== undefined
+      || args.input.followUp !== undefined || args.input.update !== undefined) throw workflowError('invalid_input');
     const decision = WorkflowActionApprovalDecisionV1Schema.safeParse(args.input.value);
     if (!decision.success) throw workflowError('invalid_input');
     const facts = WorkflowActionApprovalFactsV1Schema.safeParse(prior.progress.result).data;
@@ -4829,7 +5548,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
     }
     const result = record(stored);
-    return output(result.run, record(result.invocation).index);
+    return output(WorkflowRunSummaryV1Reader.parse(result.run), WorkflowRunInvocationIndexV1Reader.parse(record(result.invocation).index));
   };
 
   const review = async (args: ReviewArgs, ingressContext?: WorkflowIngressContextV1) => {
@@ -4842,7 +5561,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
       if (args.input.mode !== 'use_result' || args.input.value !== undefined || args.input.note !== undefined
-        || args.input.followUp !== undefined) throw workflowError('invalid_input');
+        || args.input.followUp !== undefined || args.input.update !== undefined) throw workflowError('invalid_input');
       const prior = await readAdmissionReview(input.runId, input.invocation.recordId, signal, true);
       const progress = applyWorkflowInvocationFactV1({ ...prior.progress, review: { ...prior.progress.review,
         decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision } } }, {}, {
@@ -4858,8 +5577,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }
       const result = record(stored);
-      return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: result.run,
-        invocation: record(result.invocation).index, disposition: result.disposition });
+      return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: WorkflowRunSummaryV1Reader.parse(result.run),
+        invocation: WorkflowRunInvocationIndexV1Reader.parse(record(result.invocation).index), disposition: result.disposition });
     }
     const opened = await openAccepted(input.runId, signal, undefined, undefined, { write: true });
     const prior = await readPriorProgress(input.runId, input.invocation.recordId, opened, signal);
@@ -4898,6 +5617,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const submittedValue = normalizeCodeResult('value' in args.input ? args.input.value : undefined);
     const wait = structure.leaf.kind === 'wait' ? structure.leaf : undefined;
     const fieldless = wait !== undefined && contract === undefined;
+    const update = args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'use_result'
+      ? args.input.update : undefined;
+    if (update && !wait) throw workflowError('invalid_input');
     const note = args.actionId === 'workflow.run.invocations.complete_review' && args.input.mode === 'use_result'
       ? args.input.note?.trim() || undefined : undefined;
     const requireValidValue = (value: WorkflowProgressEnvelopeV1['result']) => {
@@ -4921,7 +5643,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (args.input.mode === 'withdraw') return sameStrictJsonValue(row.progress.review?.resultSource, suppliedResultSource);
       const source = row.progress.review?.resultSource;
       const compareSource = args.input.value !== undefined || (wait !== undefined && source !== undefined);
-      return decision.kind === 'use_result' && decision.note === note
+      if (decision.kind !== 'use_result') return false;
+      if (update && decision.update) {
+        const { revisionRecord } = decision.update;
+        const prepared = openWorkflowRunRevisionRecordV1({ ...openMode(opened.enc), accountId: opened.accountId,
+          runId: input.runId, selector: { recordId: revisionRecord.id }, revisionRecord });
+        if (update.requestId !== decision.update.requestId || prepared.kind !== 'available'
+          || prepared.content.requestDigest !== workflowRunUpdateRequestDigestV1(update)) return false;
+      } else if (update || decision.update) return false;
+      return decision.note === note
         && sameStrictJsonValue(decision.followUp ?? null, args.input.followUp ?? null)
         && (!compareSource || sameStrictJsonValue(source, suppliedResultSource))
         && (submittedValue === undefined || sameStrictJsonValue(readReviewAnswer(row.progress.result), submittedValue));
@@ -4956,7 +5686,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (completing && !held) throw workflowError('ineligible_state');
     if (!isWorkflowDraftPublicationLifecycleV1(prior.index.lifecycle)
       || (!held && structure.leaf.kind === 'wait')) throw workflowError('ineligible_state');
-    if (structure.leaf.kind !== 'wait' && !structure.leaf.pauseForReview) throw workflowError('ineligible_state');
+    const publishesProvisional = !completing
+      && agent?.showProvisionalResult === true && !agent.pauseForReview && prior.index.lifecycle === 'running';
+    if (structure.leaf.kind !== 'wait' && !structure.leaf.pauseForReview && !publishesProvisional) {
+      throw workflowError('ineligible_state');
+    }
     if (!held && prior.progress.previousAttemptRecordId) {
       const previous = await readPriorProgress(input.runId, prior.progress.previousAttemptRecordId, opened, signal);
       if (previous.progress.review?.decision?.kind === 'generate') throw workflowError('ineligible_state');
@@ -4964,8 +5698,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let progress: WorkflowProgressEnvelopeV1;
     if (args.actionId === 'workflow.run.invocations.publish_draft') {
       requireValidValue(submittedValue);
-      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, result: recordReviewAnswer(submittedValue),
-        review: { ...prior.progress.review, resultSource: { kind: 'published', by: suppliedResultSource.kind === 'human' ? 'user' : 'agent' } } });
+      progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress,
+        ...(publishesProvisional ? { provisionalResult: submittedValue } : {
+          result: recordReviewAnswer(submittedValue),
+          review: { ...prior.progress.review, resultSource: { kind: 'published', by: suppliedResultSource.kind === 'human' ? 'user' : 'agent' } },
+        }),
+      });
     } else if (args.input.mode === 'use_result') {
       const value = submittedValue === undefined ? readReviewAnswer(prior.progress.result) : submittedValue;
       if (wait?.choices) {
@@ -4982,10 +5720,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!matchesWorkflowAcceptedDefinitionV1(child.accepted.authoredDefinition, plan.proposal,
             ingressContext ? { context: ingressContext } : {})) throw workflowError('invalid_input');
       }
+      let preparedUpdate;
+      if (update) {
+        const prepared = await prepareRunUpdate({ actionId: 'workflow.run.update', context: args.context,
+          input: { runId: input.runId, ...update } }, opened, ingressContext, 'review');
+        if ('kind' in prepared) throw workflowError(prepared.kind === 'accepted' ? 'currentness_conflict' : prepared.kind);
+        preparedUpdate = { requestId: update.requestId, revisionRecord: prepared.revisionRecord };
+      }
       progress = WorkflowProgressEnvelopeV1Schema.parse({ ...prior.progress, ...(value === undefined ? {} : { result: recordReviewAnswer(value) }),
         review: { ...prior.progress.review, ...(wait || args.input.value !== undefined ? { resultSource: suppliedResultSource } : {}),
           decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision,
-            ...(note === undefined ? {} : { note }), ...(args.input.followUp ? { followUp: args.input.followUp } : {}) } } });
+            ...(note === undefined ? {} : { note }), ...(args.input.followUp ? { followUp: args.input.followUp } : {}),
+            ...(preparedUpdate ? { update: preparedUpdate } : {}) } } });
     } else if (args.input.mode === 'withdraw') {
       if (!wait) throw workflowError('ineligible_state');
       if (!workflowWaitAsksForAnswerV1(wait)) throw workflowError('invalid_input', undefined,
@@ -5008,7 +5754,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       stored = await deps.storage.execute({ operation: completing ? 'invocations.complete_review' : 'invocations.publish_draft',
         runId: input.runId, invocationId: prior.index.id, invocationAttempt: prior.index.attempt,
         expectedContentRevision: input.expectedContentRevision, accountCurrentness: opened.enc.witness, contentEnvelope,
-        ...(args.actionId === 'workflow.run.invocations.complete_review' ? { mode: args.input.mode } : {}) }, signal ? { signal } : {});
+        ...(args.actionId === 'workflow.run.invocations.complete_review' ? { mode: args.input.mode } : {}),
+        ...(update ? { updateRequestId: update.requestId } : {}) }, signal ? { signal } : {});
     } catch (error) {
       if (completing && isIndeterminateWrite(error)) {
         const fresh = await openAccepted(input.runId, signal);
@@ -5021,12 +5768,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const body = record(stored);
     const invocation = record(body.invocation);
-    const index = readWorkflowInvocationIndex.parse(invocation.index);
+    const index = WorkflowRunInvocationIndexV1Reader.parse(invocation.index);
     if (index.id !== prior.index.id || index.runId !== input.runId || index.attempt !== prior.index.attempt) throw workflowError('content_unavailable');
     const published = openProgress(input.runId, index, invocation.contentEnvelope, opened);
     if (args.actionId === 'workflow.run.invocations.publish_draft') return WorkflowActionOutputSchemasV1[args.actionId].parse({
       invocation: { index, progress: published, parentRevision: body.parentRevision } });
-    return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: body.run, invocation: index, disposition: body.disposition });
+    return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: WorkflowRunSummaryV1Reader.parse(body.run), invocation: index, disposition: body.disposition });
   };
 
   function readLocatorRepairBrowserBinding(row: PriorInvocationRow): string | undefined {
@@ -5071,7 +5818,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(profileId === undefined ? {} : { profileId }),
       };
     }
-    if (viewport && (!open || viewport.sequence > open.sequence)) capture.browserViewport = viewport.request.emulation;
+    const emulation = viewport && (!open || viewport.sequence > open.sequence) ? viewport.request.emulation : open?.request.emulation;
+    if (emulation) capture.browserViewport = emulation;
     return capture;
   }
 
@@ -5158,6 +5906,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return { occurrence, definitionRef, target, request, authoredFingerprint, row };
     }));
 
+    const failure = (error: unknown) => {
+      const typed = parseActionExecuteFailure(error instanceof Error ? error.cause : undefined) ?? parseActionExecuteFailure(error);
+      if (typed) return ActionExecuteFailureSchema.parse(typed);
+      const failureCause = projectActionFailureCauseV1(error, args.actionId, { allowUnknownErrorCode: true });
+      const errorCode = failureCause.errorCode ?? 'action_failed';
+      return { ok: false as const, errorCode, error: errorCode, failureCause };
+    };
     const readDefinition = async (request: typeof targets[number]['request']) => {
       const result = await child(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, request, placement);
       if (!result.ok) throw createActionExecuteFailureError(result);
@@ -5182,7 +5937,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (binding !== undefined) browserRows.get(binding)?.push(row);
         }
       }
-      const captured = await Promise.all(targets.map(async (item, index) => {
+      const captures = await Promise.allSettled(targets.map(async (item, index) => {
         let reading = reads.get(item.definitionRef);
         if (!reading) {
           reading = readDefinition(item.request);
@@ -5212,6 +5967,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(digest !== undefined ? { digest } : { revision }),
           ...(binding === undefined ? {} : readLocatorRepairBrowserCapture(item.row, browserRows.get(binding) ?? [])) };
       }));
+      context.signal?.throwIfAborted();
+      const captured = captures.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if (captured.length === 0) {
+        const first = captures.find(result => result.status === 'rejected');
+        throw first?.reason ?? workflowError('content_unavailable');
+      }
+      const refusals = captures.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const { occurrence, target } = targets[index];
+        return [{ kind: 'no_repair' as const, occurrence, oldLocator: target.locator, reason: 'source_refused' as const,
+          errorCode: failure(result.reason).errorCode }];
+      });
+      const currentTargets = targets.filter((_, index) => captures[index].status === 'fulfilled');
       const readChoice = async (definition: WorkflowDefinitionV1, sourceKey: string,
         readInputs: () => Promise<typeof accepted.inputs>, occurrenceBlockId?: string) => {
         const defaults = definition.defaults;
@@ -5238,7 +6006,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       };
       const rootInputs = async () => accepted.inputs;
       let selection = await readChoice(accepted.authoredDefinition, '$root', rootInputs);
-      for (const { target, row } of targets) {
+      for (const { target, row } of currentTargets) {
         if (selection) break;
         if (target.definitionRef === null) {
           selection = await readChoice(target.definition, '$root', rootInputs, target.leafId);
@@ -5255,13 +6023,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             }, target.leafId);
         }
       }
-      const definition = workflowLocatorRepairDefinitionV1(repairInput, captured, targets.map(({ target }) => target.definition), selection);
+      const definition = workflowLocatorRepairDefinitionV1(repairInput, captured, currentTargets.map(({ target }) => target.definition),
+        selection, refusals);
       const started = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: searchId, source: { kind: 'inline', definition }, inputs: { repair: repairInput },
         executionTarget: { kind: 'session' },
       }, placement);
       if (!started.ok) throw createActionExecuteFailureError(started);
-      const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(started.result);
+      const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(started.result);
       return deferred.success ? deferred.data : WorkflowRunStartResultV1Schema.parse(started.result);
     }
 
@@ -5286,7 +6055,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
     type Target = typeof targets[number];
     type ChangeGroup = { first: Target; operations: {
-      captured: typeof searchStep.marker.targets[number]; target: Target['target']; locator: Target['target']['locator'];
+      target: Target['target']; locator: Target['target']['locator'];
       authoredFingerprint: Target['authoredFingerprint'];
     }[] };
     const changes = new Map<string, ChangeGroup>();
@@ -5303,23 +6072,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (previous && !sameStrictJsonValue(previous.locator, repair.locator)) {
         throw workflowError('invalid_input', { code: 'conflicting_locator_proposals', blockId: target.leafId });
       }
-      if (!previous) group.operations.push({ target, captured: capture, locator: repair.locator, authoredFingerprint: item.authoredFingerprint });
+      if (!previous) group.operations.push({ target, locator: repair.locator, authoredFingerprint: item.authoredFingerprint });
       changes.set(definitionRef, group);
     }
 
     const output = WorkflowActionOutputSchemasV1[WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1];
     type Receipt = Extract<zodMiniCore0.infer<typeof output>['writes'][number]['outcome'], { kind: 'updated' | 'already_updated' }>;
     const writes: zodMiniCore0.infer<typeof output>['writes'] = [];
-    const failure = (error: unknown) => {
-      const typed = parseActionExecuteFailure(error instanceof Error ? error.cause : undefined) ?? parseActionExecuteFailure(error);
-      if (typed) return ActionExecuteFailureSchema.parse(typed);
-      const failureCause = projectActionFailureCauseV1(error, args.actionId, { allowUnknownErrorCode: true });
-      const errorCode = failureCause.errorCode ?? 'action_failed';
-      return { ok: false as const, errorCode, error: errorCode, failureCause };
-    };
     const write = async (group: ChangeGroup) => {
       const current = await readDefinition(group.first.request);
-      const { captured } = group.operations[0];
       const authored = 'document' in current ? current.document.definition : current.definition;
       let definition = authored;
       const locatorEdits: string[] = [];
@@ -5337,14 +6098,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const receipt = (kind: Receipt['kind'], version: typeof current | zodMiniCore0.infer<typeof WorkflowDefinitionUpdateActionResultV1Schema>): Receipt =>
         'digest' in version ? { kind, digest: version.digest } : { kind, revision: version.revision };
       if (definition === authored) return receipt('already_updated', current);
-      const request = 'digest' in current && 'digest' in captured
-        ? { workflow: current.workflow, expectedHash: captured.digest, definition, locatorEdits }
-        : 'revision' in current && 'revision' in captured
-          ? { definitionId: current.definitionId, expectedRevision: captured.revision, definition, metadata: current.metadata } : null;
-      if (!request) throw workflowError('content_unavailable');
+      const request = 'digest' in current
+        ? { workflow: current.workflow, expectedHash: current.digest, definition, locatorEdits }
+        : { definitionId: current.definitionId, expectedRevision: current.revision, definition, metadata: current.metadata };
       const outcome = await child(WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, request, placement);
       if (!outcome.ok) throw createActionExecuteFailureError(outcome);
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
       if (approval.success) return approval.data;
       return receipt('updated', WorkflowDefinitionUpdateActionResultV1Schema.parse(outcome.result));
     };
@@ -5356,6 +6115,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       writes.push({ definitionRef, outcome });
     }
     if (writes.some(({ outcome }) => !('revision' in outcome) && !('digest' in outcome))) return output.parse({ writes });
+    const locatorRepairDigests = Object.fromEntries(writes.flatMap(({ definitionRef, outcome }) =>
+      'digest' in outcome ? [[definitionRef, outcome.digest]] : []));
     const startRerun = async () => {
       const retryId = workflowLocatorRepairAcceptedRunIdV1(searchId, occurrences);
       const prior = await readAccepted(retryId, context.signal).catch(error => {
@@ -5368,28 +6129,62 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (prior.accountId !== opened.accountId || requester !== currentRequester
           || !sameStrictJsonValue(prior.accepted.workspaceTarget.project, project)
           || (source.kind === 'repo' ? priorSource.kind !== 'repo' || priorSource.workflow !== root
+            || !matchesRepositoryDigests(prior.accepted, locatorRepairDigests)
             : priorSource.kind !== 'saved' || priorSource.definitionId !== root)) throw workflowError('currentness_conflict');
         return WorkflowRunStartResultV1Schema.parse({ run: { ...prior.snapshot.run,
           origin: projectAcceptedOrigin(origin, prior.snapshot.run.origin) }, admission: 'existing',
           ...(testSelection ? { testSelection } : {}) });
       }
 
-      // Repository Start reads and stamps the then-current checkout digest itself.
+      let testSelection = accepted.testSelection?.request;
+      if (accepted.definition.purpose === 'suite') {
+        const locateTest = createWorkflowEnclosingSuiteTestLocatorV1(accepted.definition);
+        const tests = new Map<string, WorkflowInvocationPathV1>();
+        for (const { row } of targets) {
+          const test = locateTest(row.progress.invocationPath);
+          if (!test) {
+            tests.clear();
+            break;
+          }
+          tests.set(JSON.stringify(test), test);
+        }
+        // Accept uses an order-independent Run ID, so repeated choices must send the same request.
+        if (tests.size > 0) {
+          testSelection = { kind: 'exact', tests: [...tests].sort(([a], [b]) => a < b ? -1 : 1).map(([, test]) => test) };
+        }
+      }
+      const scopedTests = testSelection?.kind === 'exact'
+        ? testSelection.tests.filter(({ scope }) => scope?.some(marker => marker.kind === 'iteration')) : [];
+      let rootDigest: string | undefined;
+      if (scopedTests.length > 0) {
+        const current = await readDefinition(source.kind === 'repo' ? { workflow: root } : { definitionId: root });
+        const authored = 'document' in current ? current.document.definition : current.definition;
+        if (!workflowSuiteTestRowsMatchV1(accepted.definition, authored, scopedTests)) throw workflowError('currentness_conflict');
+        // Start must use the root checked here as well as the versions that contain the repair.
+        if ('digest' in current) {
+          if (locatorRepairDigests[root] && locatorRepairDigests[root] !== current.digest) throw workflowError('currentness_conflict');
+          rootDigest = current.digest;
+        } else {
+          if (rootRevision && !sameStrictJsonValue(rootRevision, current.revision)) throw workflowError('currentness_conflict');
+          rootRevision = current.revision;
+        }
+      }
       if (source.kind !== 'repo' && !rootRevision) {
         const current = await readDefinition({ definitionId: root });
         if (!('revision' in current)) throw workflowError('content_unavailable');
         rootRevision = current.revision;
       }
-      const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow }
+      const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow,
+        locatorRepairDigests: rootDigest === undefined ? locatorRepairDigests : { ...locatorRepairDigests, [root]: rootDigest } }
         : { kind: 'saved', definitionId: root, revision: rootRevision };
       const rerun = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: retryId,
         source: rerunSource, inputs: accepted.inputs, executionTarget: accepted.executionTarget,
-        roleOverrides: accepted.roleOverrides, testSelection: accepted.testSelection?.request,
+        roleOverrides: accepted.roleOverrides, testSelection,
         ...(accepted.keepPassedTestFilms ? { keepPassedTestFilms: true } : {}),
       }, placement);
       if (!rerun.ok) throw createActionExecuteFailureError(rerun);
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(rerun.result);
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(rerun.result);
       return approval.success ? approval.data : WorkflowRunStartResultV1Schema.parse(rerun.result);
     };
     return output.parse({ writes, rerun: await startRerun().catch(failure) });
@@ -5411,6 +6206,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     automaticCheck?: Parameters<ActionAutomationWaitV1>[0]['run']): Promise<Awaited<ReturnType<WorkflowRunActionOwner['execute']>> | ReturnType<typeof WorkflowRunWaitSnapshotV1Schema.parse> | ActionAutomationRunObservationV1> {
     let preopenedSnapshot: ReturnType<typeof parseSnapshot> | undefined;
     const caller = args.context.actionCaller;
+    if (args.actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) {
+      const refusal = readAccountChangeRefusalV1(args.context);
+      if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+    }
     if ('runId' in args.input && args.input.runId && args.actionId !== 'workflow.run.start' && args.actionId !== 'workflow.run.list' && !combined && !automaticCheck
       && !(caller?.kind === 'workflowRun' && caller.runId === args.input.runId) && readAccountChangeRefusalV1(args.context)) {
       // Only the Run's own record names the Session it was started in. Other work never pays this read.
@@ -5441,13 +6240,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       && args.actionId !== 'workflow.run.list'
       && args.actionId !== 'workflow.run.get'
       && args.actionId !== 'workflow.run.resume'
+      && args.actionId !== WORKFLOW_RUN_UPDATE_ACTION_ID_V1
       && args.actionId !== 'workflow.run.invocations.get'
       && args.actionId !== 'workflow.run.invocations.retry') {
       if (target.kind !== 'machine') throw workflowError('target_unavailable');
       if (args.actionId === WORKFLOW_RUN_CANCEL_ACTION_ID_V1 && args.input.machineId !== undefined) {
         assertRunResourceRestriction(args.context, { machineId: args.input.machineId }, deps.normalizeAbsolutePath);
       } else if (target.project) {
-        const opened = await openAccepted(restrictedRunId, args.context.signal);
+        // The search only reads: its Home lets it send nobody a key.
+        const opened = await (args.actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1 ? readAccepted : openAccepted)(restrictedRunId, args.context.signal);
         assertRunResourceRestriction(args.context, { machineId: opened.accepted.machineId, project: opened.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
         preopenedAccepted = opened;
       } else {
@@ -5471,7 +6272,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           operation: 'summaries', request: args.input, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, args.context.signal ? { signal: args.context.signal } : {});
         if ('runIds' in args.input) return await projectAddressedRunSummaries(raw, args.input.runIds, args.context.signal);
-        const result = WorkflowActionOutputSchemasV1[args.actionId].parse(raw);
+        const result = readWorkflowHomeAction[args.actionId].parse(raw);
         if (('sourceArtifactIds' in args.input) !== ('summaries' in result)
           || ('automationIds' in args.input) !== ('automationSummaries' in result)
           || ('repositoryWorkflowLookupKeys' in args.input) !== ('repositorySummaries' in result)) throw workflowError('content_unavailable');
@@ -5490,11 +6291,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw workflowError('target_unavailable');
       }
       if (args.input.projection !== undefined) {
-        WorkflowRunListRequestV1Schema.parse(args.input);
+        WorkflowActionInputSchemasV1[args.actionId].parse(args.input);
         if (target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
       }
       try {
         if (args.input.includeTriggerDispositions && target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
+        const { subject, includeActiveWaits, repositoryWorkflows, ...selection } = args.input;
+        let sourceIndexByLookupKey: ReadonlyMap<string, number> | undefined;
+        if (repositoryWorkflows !== undefined) {
+          if (repositoryWorkflows.every(source => source.branch === null)) {
+            return { projection: 'membership', runs: [], metadataByRunId: {}, repositoryWorkflowIndexByRunId: {} };
+          }
+          sourceIndexByLookupKey = (await prepareRepositoryWorkflowLookup(repositoryWorkflows, args.context))?.sourceIndexByLookupKey;
+          if (!sourceIndexByLookupKey?.size) throw workflowError('content_unavailable');
+        }
         const underSessionIds = args.input.underSessionId === undefined ? null
           : deps.sessionList ? await readActionCallerLedSubtreeSessionIds({ sessionList: deps.sessionList }, args.context, args.input.underSessionId) : null;
         if (args.input.underSessionId !== undefined && underSessionIds === null) throw workflowError('target_unavailable');
@@ -5504,14 +6314,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const projectPage = async (raw: unknown) => {
           const storagePage = record(raw);
           if (storagePage.projection !== args.input.projection) throw workflowError('content_unavailable');
-          if (args.input.projection === 'machine_control') return WorkflowRunListResultV1Schema.parse(storagePage);
+          if (args.input.projection === 'machine_control') return WorkflowRunListResultV1Reader.parse(storagePage);
           const page = {
-            runs: WorkflowRunListResultV1Schema.shape.runs.parse(storagePage.runs),
+            runs: answerReader(WorkflowRunListResultV1Schema.shape.runs).parse(storagePage.runs),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
           };
-          if (args.input.projection === 'membership') return WorkflowActionOutputSchemasV1[args.actionId].parse({
-            ...page, projection: 'membership', metadataByRunId: {},
-          });
+          if (args.input.projection === 'membership') {
+            const membership = { ...page, projection: 'membership' as const, metadataByRunId: {} };
+            const indices = sourceIndexByLookupKey;
+            if (indices === undefined) return WorkflowActionOutputSchemasV1[args.actionId].parse(membership);
+            const keys = WorkflowRunListRepositoryLookupKeyByRunIdV1Schema.parse(storagePage.repositoryWorkflowLookupKeyByRunId);
+            const repositoryWorkflowIndexByRunId = Object.fromEntries(page.runs.map(run => {
+              const index = indices.get(keys[run.id]);
+              if (index === undefined) throw workflowError('content_unavailable');
+              return [run.id, index] as const;
+            }));
+            return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...membership, repositoryWorkflowIndexByRunId });
+          }
           const acceptedEnvelopesByRunId = record(storagePage.acceptedEnvelopesByRunId);
           // Rows with a sealed display summary arrive without their frozen
           // program unless this request names authored steps.
@@ -5571,6 +6390,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let projected: WorkflowRunPrivateMetadataV1 | null;
             let where: WorkflowRunSummaryV1['where'] = null;
             let startedBy: WorkflowRunSummaryV1['startedBy'] = null;
+            let resultFollowsRun: boolean | undefined;
             let sourceSavedBy: WorkflowRunSummaryV1['sourceSavedBy'];
             let sourceWorkflow: WorkflowRunSummaryV1['sourceWorkflow'];
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
@@ -5680,7 +6500,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 if ((requested || args.input.includeActiveWaits || args.input.includeAnsweredReviews) && Array.isArray(rawFacts)) {
                   for (const rawFact of rawFacts) {
                     const fact = record(rawFact);
-                    const parsed = readWorkflowInvocationIndex.safeParse(fact.index);
+                    const parsed = WorkflowRunInvocationIndexV1Reader.safeParse(fact.index);
                     if (!parsed.success || parsed.data.runId !== run.id) continue;
                     const index = parsed.data;
                     const isRequested = requested?.invocationRecordIds.includes(index.id);
@@ -5723,6 +6543,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 matchesDestination = args.input.targetSessionId === undefined || targetSessionIds.includes(args.input.targetSessionId);
                 if (underSessionIds !== null) matchesUnder ||= targetSessionIds.some(id => underSessionIds.has(id));
                 startedBy = accepted.startedBy;
+                if (census.access === 'owner') resultFollowsRun = workflowResultFollowsRunV1(accepted);
                 sourceSavedBy = readWorkflowRunSourceSavedByV1(accepted) ?? undefined;
                 if (accepted.source.kind === 'repo') sourceWorkflow = projectWorkflowListedRepositorySourceV1(accepted.source);
                 const workspaceTarget = accepted.workspaceTarget;
@@ -5763,6 +6584,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason, heldStep,
                 ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
                 ...(skippedSummary === undefined ? {} : { skippedSummary }),
+                ...(resultFollowsRun === undefined ? {} : { resultFollowsRun }),
                 ...(sourceSavedBy ? { sourceSavedBy } : {}),
                 ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }) },
             };
@@ -5790,13 +6612,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const census = keyCensusByRunId[run.id];
               const cause = origin.kind === 'automation' ? origin.cause : undefined;
               if (run.state !== 'failed' || !isWorkflowRepositorySourceRefusalCodeV1(run.errorCode)
-                || hasContentSlot(run.id) || origin.kind !== 'automation' || cause?.kind !== 'trigger'
-                || !(cause.triggerKind === 'schedule' || cause.triggerKind === 'pluginEvent'
-                  && readManagedGithubRepositoryEventV1(cause.evidence.eventRef) === 'pull_request')
+                || hasContentSlot(run.id) || origin.kind !== 'automation'
+                || !(cause?.kind === 'manual' || cause?.kind === 'trigger' && (cause.triggerKind === 'schedule'
+                  || cause.triggerKind === 'pluginEvent' && readManagedGithubRepositoryEventV1(cause.evidence.eventRef) === 'pull_request'))
                 || !census || callerAccessByRunId[run.id]?.historyOnly) return [];
               const parsed = WorkflowRunRecipientCensusResponseV1Schema.safeParse(census);
               if (!parsed.success || parsed.data.access !== 'owner') return [];
-              return [{ runId: run.id, automationId: origin.automationId, triggerId: cause.triggerId }];
+              return [{ runId: run.id, automationId: origin.automationId,
+                triggerId: cause.kind === 'manual' ? null : cause.triggerId }];
             });
             if (refused.length > 0) {
               const files = await deps.readScheduledRepositoryFiles(refused.map(({ automationId, triggerId }) => ({ automationId, triggerId })),
@@ -5829,7 +6652,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
           });
         };
-        const { subject, includeActiveWaits, ...selection } = args.input;
+        const repositoryWorkflowLookupKeys = sourceIndexByLookupKey === undefined ? undefined : [...sourceIndexByLookupKey.keys()];
         const indexedSubject = subject?.collisionScope === 'personal' && isInternalTaskReferenceV1(subject)
           ? qualifyRunSubject(subject, readActionPrincipalAccountIdV1(args.context) ?? await deps.resolveAccountId(args.context.signal))
           : subject;
@@ -5839,7 +6662,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           args.context.signal?.throwIfAborted();
           const request = { ...selection, ...(target?.kind === 'machine' ? { machineId: target.machineId } : {}),
             ...(includeActiveWaits && !subjectIndex ? { includeActiveWaits } : {}),
-            ...(cursor === undefined ? {} : { cursor }) };
+            ...(cursor === undefined ? {} : { cursor }),
+            ...(repositoryWorkflowLookupKeys === undefined ? {} : { repositoryWorkflowLookupKeys }) };
           const page = await projectPage(await deps.storage.execute({ operation: 'list', request,
             ...(display ? { retainedHistory: true } : {}),
             ...(subjectIndex === undefined ? {} : { subjectIndex, ...(includeActiveWaits ? { includeSubjectActiveWaits: true } : {}) }),
@@ -5849,6 +6673,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             || page.runs.length > 0 || !page.nextCursor) return page;
           cursor = page.nextCursor;
         }
+      } catch (error) {
+        translateStorageError(error);
+      }
+    }
+    if (args.actionId === WORKFLOW_RUN_HANDOVER_ACTION_ID_V1) {
+      try {
+        const { accountId, enc, accepted } = preopenedAccepted ?? await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot);
+        if (workflowResultFollowsRunV1(accepted)) throw workflowError('ineligible_state');
+        const { runId, recipientSessionId } = args.input;
+        const recipientEnvelope = recipientSessionId === accepted.origin?.originSessionId ? null
+          : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+            ...sealMode(enc, deps.randomBytes), binding: { v: 1, purpose: 'result_recipient', accountId, runId },
+            recipientSessionId,
+          }));
+        const result = await deps.storage.execute({ operation: 'delivery.handover', ...args.input, recipientEnvelope },
+          args.context.signal ? { signal: args.context.signal } : {});
+        return readWorkflowHomeAction[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1].parse(result);
       } catch (error) {
         translateStorageError(error);
       }
@@ -5869,11 +6710,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       try {
         const operation = { 'workflow.run.pause': 'pause', 'workflow.run.cancel': 'cancel',
           'workflow.run.delete': 'delete', 'workflow.run.read_state.set': 'read_state.set' } as const;
-        return WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({ operation: operation[args.actionId], ...args.input }, {
+        return readWorkflowHomeAction[args.actionId].parse(await deps.storage.execute({ operation: operation[args.actionId], ...args.input }, {
           ...(args.context.signal ? { signal: args.context.signal } : {}),
           ...(args.actionId === 'workflow.run.delete' && args.context.onTransportIssued
             ? { onTransportIssued: args.context.onTransportIssued } : {}),
         }));
+      } catch (error) {
+        translateStorageError(error);
+      }
+    }
+    if (args.actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
+      const opened = await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot, { write: true })
+        .catch(error => translateStorageError(error));
+      assertRunTextFromItsPerson(args.context, opened.accepted, RUN_STEPS_CHANGE_REFUSAL_V1);
+      try {
+        return await updateRun(args, opened, ingressContext);
       } catch (error) {
         translateStorageError(error);
       }
@@ -5898,7 +6749,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           }
         }
         try {
-          return WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({ operation: 'resume', runId: args.input.runId, expectedRevision: args.input.expectedRevision }, args.context.signal ? { signal: args.context.signal } : {}));
+          return readWorkflowHomeAction[args.actionId].parse(await deps.storage.execute({ operation: 'resume', runId: args.input.runId, expectedRevision: args.input.expectedRevision }, args.context.signal ? { signal: args.context.signal } : {}));
         } catch (error) {
           translateStorageError(error);
         }
@@ -5916,7 +6767,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.actionId === 'workflow.run.get') {
       const wantsUsage = args.input.includeUsage !== false;
-      const { accountId, enc, snapshot, accepted, historyOnly } = await readAcceptedContent(
+      const opened = await readAcceptedContent(
         args.input.runId,
         args.context.signal,
         undefined,
@@ -5924,16 +6775,33 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         { projectionOnly: true, includeUsage: wantsUsage, display: retainedDisplay(args.context),
           ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) },
       );
+      const { accountId, enc, snapshot, accepted, historyOnly } = opened;
       assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget?.project }, deps.normalizeAbsolutePath);
       if (!historyOnly) await prepareRunRecipients(args.input.runId, enc, snapshot.keyCensus, () => accepted.visibleTeamId, args.context.signal);
-      let checkpoint = null;
-      if (snapshot.checkpointEnvelope) {
-        const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.checkpointEnvelope);
-        const opened = envelope && openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(enc), binding: { v: 1, purpose: 'checkpoint', accountId, runId: args.input.runId }, envelope });
-        if (!opened) throw workflowError('content_unavailable');
-        if (opened.kind !== 'available') throw workflowError(workflowStoredContentReadErrorCodeV1(opened));
-        checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse(opened.content);
+      const checkpoint = openSnapshotCheckpoint({ runId: args.input.runId, accountId, enc,
+        checkpointEnvelope: snapshot.checkpointEnvelope });
+      const repeatSettings = readWorkflowRunRepeatSettings(checkpoint);
+      const callerAccess = projectRunCallerAccess(snapshot.keyCensus, historyOnly);
+      const wantsEditor = args.input.includeEditableSteps === true;
+      const revision = Number(checkpoint?.definitionRevision ?? 0);
+      const history = !historyOnly && (revision > 0 || wantsEditor)
+        ? await readDefinitionHistory(opened, revision, args.context.signal).catch(() => {
+          args.context.signal?.throwIfAborted();
+          return undefined;
+        }) : undefined;
+      let editRead: { editor: WorkflowRunEditorV1;
+        definitionRevisionHistory?: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> } | undefined;
+      if (wantsEditor) {
+        if (historyOnly) {
+          editRead = { editor: { kind: 'unavailable', reason: 'run_access_denied' } };
+        } else if (history) {
+          const definitionRevisionHistory = history.projectHistory(revision);
+          const editor = await readRunEditor(opened, callerAccess, args, checkpoint, revision, history, definitionRevisionHistory);
+          editRead = { editor, definitionRevisionHistory };
+        }
       }
+      const revisedDefinition = history?.readStructures(revision).some(sequence => sequence.inserted?.length)
+        ? history.projectDefinition(revision, accepted.definition) : undefined;
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;
       if (snapshot.resultEnvelope) {
@@ -5966,18 +6834,36 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const replayCut = replaySeed && locateReplay?.(replaySeed.fromOccurrencePath);
       const completedFrames = new Set(replaySource?.facts.filter(fact => fact.index.lifecycle === 'completed'
         && fact.progress.frame !== undefined).map(fact => JSON.stringify(fact.progress.invocationPath)));
-      const reused = replaySource?.facts.filter(fact => {
-        if (fact.index.lifecycle !== 'completed') return false;
-        const path = fact.progress.invocationPath;
-        const occurrence = locateReplay?.(path);
-        return locateReplay !== undefined && occurrence !== undefined && replayCut !== undefined && compareWorkflowReplayOccurrenceV1({
-          path, occurrence, cut: replaySeed!.fromOccurrencePath, cutOccurrence: replayCut, locate: locateReplay,
-          wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
-        }) === 'before';
-      }).map(fact => fact.progress.invocationPath);
+      const reused: WorkflowInvocationPathV1[] = [];
+      const reusedFailures: WorkflowInvocationPathV1[] = [];
+      if (replaySeed && replaySource && locateReplay && replayCut) {
+        for (const { index, progress } of replaySource.facts) {
+          if (index.lifecycle !== 'completed' && index.lifecycle !== 'failed') continue;
+          const path = progress.invocationPath;
+          const occurrence = locateReplay(path);
+          if (!occurrence || compareWorkflowReplayOccurrenceV1({
+            path, occurrence, cut: replaySeed.fromOccurrencePath, cutOccurrence: replayCut, locate: locateReplay,
+            wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
+          }) !== 'before') continue;
+          (index.lifecycle === 'failed' ? reusedFailures : reused).push(path);
+        }
+      }
+      const acceptedOrigin = 'origin' in accepted ? accepted.origin : undefined;
+      // Review admission stamps the generated Improve loop's correction steps.
+      const improve = acceptedOrigin?.reviewCorrectionStepIds?.length ? accepted.definition.blocks[0] : undefined;
+      let reviewImproveWithoutRoundLimit: true | undefined;
+      if (improve?.kind === 'loop' && improve.repetition.kind === 'evaluate') {
+        const { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, reviewImproveEvaluationCountV1 } =
+          await import('../../workflows/builtins/reviewAndConverge.js');
+        if (improve.repetition.maxIterations === reviewImproveEvaluationCountV1({ automaticFixRounds: REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 })) {
+          reviewImproveWithoutRoundLimit = true;
+        }
+      }
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
+        ...(reviewImproveWithoutRoundLimit === undefined ? {} : { reviewImproveWithoutRoundLimit }),
         ...(replaySeed === undefined ? {} : { replay: {
-          sourceRunId: replaySeed.source.seededFromRunId, reused: reused ?? [],
+          sourceRunId: replaySeed.source.seededFromRunId, reused,
+          ...(reusedFailures.length === 0 ? {} : { reusedFailures }),
         } }),
         ...(testStep === undefined ? {} : { testStep: {
           fromOccurrencePath: testStep.fromOccurrencePath,
@@ -5985,16 +6871,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             seededFromRunId: testSource.seededFromRunId, sourceAttemptId: testSource.sourceAttemptId,
           } }),
         } }),
-        run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason,
+        run: { ...snapshot.run, origin: projectAcceptedOrigin(acceptedOrigin, snapshot.run.origin), stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason,
           observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,
           skippedSummary,
           ...(heldStep === undefined ? {} : { heldStep }) },
-        callerAccess: projectRunCallerAccess(snapshot.keyCensus, historyOnly),
+        callerAccess,
+        ...editRead,
         ...(failureCause === undefined ? {} : { failureCause }),
         definition: accepted.definition,
+        ...(revisedDefinition === undefined ? {} : { revisedDefinition }),
         authoredDefinition: accepted.authoredDefinition,
         acceptedContext: {
           ...projectAcceptedContext(accepted, accountId),
+          ...(repeatSettings === undefined ? {} : { repeatSettings }),
           ...(checkpoint?.pullRequestPublication === undefined ? {} : { pullRequestPublication: checkpoint.pullRequestPublication }),
         },
         ...(args.input.includeTriggerEventValues && accepted.triggerEventValues?.length
@@ -6095,7 +6984,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         args.context.signal?.throwIfAborted();
         if (failure !== undefined && !combinedResultOnly) throw failure;
         if (onSnapshot) {
-          const snapshot = WorkflowRunWaitSnapshotV1Schema.parse({ run: raw.run });
+          const snapshot = { run: WorkflowRunSummaryV1Reader.parse(raw.run) };
           if (!lastSnapshot || !sameStrictJsonValue(lastSnapshot, snapshot)) {
             // Output backpressure preserves order, but must not retain an
             // observer after the caller cancels or its deadline expires.
@@ -6121,7 +7010,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (failure !== undefined) throw failure;
         }
         if (raw.observation === 'changed') continue;
-        const automaticRun = automaticCheck ? WorkflowRunSummaryV1Schema.parse(raw.run) : undefined;
+        const automaticRun = automaticCheck ? WorkflowRunSummaryV1Reader.parse(raw.run) : undefined;
         const run = automaticRun ?? record(raw.run);
         const pendingCombinedSettlement = combined !== undefined && run.state !== 'interrupted' && run.state !== 'outcome_uncertain'
           && (run.workflowCustodyState !== 'settled'
@@ -6162,13 +7051,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       // Combined producers consume the same private snapshot at settlement or
       // an interrupted recovery boundary. Public wait conditions stay unchanged.
       if (combined) {
-        return WorkflowRunWaitSnapshotV1Schema.parse({ run: raw.run });
+        return { run: WorkflowRunSummaryV1Reader.parse(raw.run) };
       }
       const { resultEnvelope: _ignored, keyCensus: _keyCensus, ...base } = raw;
-      const automaticRun = automaticCheck ? WorkflowRunSummaryV1Schema.parse(raw.run) : undefined;
+      const automaticRun = automaticCheck ? WorkflowRunSummaryV1Reader.parse(raw.run) : undefined;
       const automaticObservation = automaticRun && { state: automaticRun.state,
         ...(automaticRun.errorCode === undefined ? {} : { errorCode: automaticRun.errorCode }) };
-      if (typeof raw.resultEnvelope !== 'string') return automaticObservation ?? WorkflowActionOutputSchemasV1[args.actionId].parse(base);
+      if (typeof raw.resultEnvelope !== 'string') return automaticObservation ?? readWorkflowHomeAction[args.actionId].parse(base);
       const census = WorkflowRunRecipientCensusResponseV1Schema.parse(raw.keyCensus);
       const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census,
         ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
@@ -6185,11 +7074,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return { ...automaticObservation, finalResult: opened,
           ...(producer.kind === 'same_run' ? { resultId: producer.recordId } : {}) };
       }
-      return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...base, result: opened.result.value });
+      return readWorkflowHomeAction[args.actionId].parse({ ...base, result: opened.result.value });
     }
     if (args.actionId === 'workflow.run.invocations.list') {
       try {
-        const { includeContent, knownProgressRevisions, ...input } = args.input;
+        const { includeContent, includeDefinitionRevisions, knownProgressRevisions, ...input } = args.input;
         const display = retainedDisplay(args.context);
         const page = record(await deps.storage.execute({
           operation: 'invocations.list',
@@ -6199,9 +7088,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(knownProgressRevisions === undefined ? {} : { knownProgressRevisions }),
           pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, args.context.signal ? { signal: args.context.signal } : {}));
-        const result = WorkflowActionOutputSchemasV1[args.actionId].parse({
+        let definitionRevisionHistory: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> | undefined;
+        if (includeDefinitionRevisions === true) {
+          const opened = await readAcceptedContent(input.runId, args.context.signal, undefined, preopenedSnapshot, {
+            projectionOnly: true, includeUsage: false, display,
+            ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}),
+          });
+          if (!opened.historyOnly) {
+            const checkpoint = openSnapshotCheckpoint({ runId: input.runId, accountId: opened.accountId, enc: opened.enc,
+              checkpointEnvelope: opened.snapshot.checkpointEnvelope });
+            const revision = Number(checkpoint?.definitionRevision ?? 0);
+            definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision);
+          }
+        }
+        const result = readWorkflowHomeAction[args.actionId].parse({
           invocations: page.invocations,
           parentRevision: page.parentRevision,
+          ...(definitionRevisionHistory === undefined ? {} : { definitionRevisionHistory }),
           ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
         });
         if (includeContent !== true) return result;
@@ -6363,7 +7266,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       })
       : undefined;
     let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
+    const retained = openRetainedHistory(signal);
     const history = new Map<string, readonly WorkflowCheckHistoryReading[]>();
+    let hasUnreadableReadings = false;
     for (const triggerId of triggerIds) {
       const entries = result.readingsByTriggerId[triggerId];
       if (!entries) continue;
@@ -6376,23 +7281,40 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             : undefined;
           const grant = sealed && hosted?.[1].get(triggerId)?.get(sealed.permissionId);
           const opened = sealed && hosted && grant ? openHostedCheckReading(sealed, grant, hosted[0], triggerId) : undefined;
-          readings.push({ ...(opened ?? entry.reading), runId: entry.runId });
+          // The Broker seals the measurement before the Home settles the Inbox write.
+          const reading = opened ? { ...opened, told: entry.reading.told } : entry.reading;
+          readings.push({ ...reading, runId: entry.runId });
           continue;
         }
         const { runId, keyCensus, rootProgress } = entry;
-        if (keyCensus.runId !== runId) continue;
-        const caller = await (accountEncryption ??= readEncryption(signal).catch(() => undefined));
-        if (!caller) continue;
-        const resolved = await resolveRunContentKey(keyCensus, caller, signal);
-        if (resolved.kind !== 'available') continue;
-        const { checkReading } = openRootProgress({ id: runId }, rootProgress, resolved.encryption, keyCensus.ownerAccountId);
+        let encryption: WorkflowRunEncryptionV1 | undefined;
+        if (keyCensus.runId === runId && retained?.isHistory(keyCensus)) {
+          encryption = await retained.open(keyCensus).catch(() => {
+            signal?.throwIfAborted();
+            deps.assertCurrent?.();
+            return undefined;
+          });
+        } else if (keyCensus.runId === runId) {
+          const caller = await (accountEncryption ??= readEncryption(signal).catch(() => undefined));
+          const resolved = caller && await resolveRunContentKey(keyCensus, caller, signal);
+          if (resolved?.kind === 'available') encryption = resolved.encryption;
+        }
+        if (!encryption) {
+          hasUnreadableReadings = true;
+          continue;
+        }
+        // Readings carry the bound root envelope alone. The destinations belong to the full Run snapshot.
+        const { checkReading, rootContentAvailable } = openRootProgress(
+          { id: runId }, rootProgress, encryption, keyCensus.ownerAccountId, undefined, openWorkflowProgressStoredEnvelopeV1,
+        );
+        if (!rootContentAvailable) hasUnreadableReadings = true;
         if (checkReading) readings.push({ ...checkReading, runId });
       }
       if (readings.length) history.set(triggerId, readings);
     }
     signal?.throwIfAborted();
     deps.assertCurrent?.();
-    return { history, page: result.page };
+    return { history, page: result.page, hasUnreadableReadings };
   };
 
   const readCheckHistory = async (triggerIds: string[], signal?: AbortSignal) =>
@@ -6401,7 +7323,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   const readCheckHistoryPage = async (triggerId: string, cursor?: string, signal?: AbortSignal) => {
     const result = await fetchCheckHistory([triggerId], signal, cursor === undefined ? {} : { cursor });
     const nextCursor = result.page?.nextCursor;
-    return { readings: result.history.get(triggerId) ?? [], ...(nextCursor ? { nextCursor } : {}) };
+    return { readings: result.history.get(triggerId) ?? [],
+      ...(nextCursor ? { nextCursor } : {}),
+      ...(result.hasUnreadableReadings ? { hasUnreadableReadings: true as const } : {}) };
   };
 
   return { readCheckHistory, readCheckHistoryPage, waitAutomaticCheck: async ({ run, context }) => {
@@ -6451,6 +7375,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         context.signal ? { signal: context.signal } : {}));
       const state = WorkflowRunSummaryV1Schema.shape.state.parse(record(stored.run).state);
       if (!allowsInvocationRecovery(state)) throw workflowError('ineligible_state');
+    } catch (error) {
+      translateStorageError(error);
+    } finally {
+      deps.assertCurrent?.();
+    }
+  }, prepareRunUpdateApproval: async (args, ingressContext) => {
+    deps.assertCurrent?.();
+    try {
+      return await prepareRunUpdate(args, await readAccepted(args.input.runId, args.context.signal,
+        undefined, undefined, { write: true }), ingressContext);
     } catch (error) {
       translateStorageError(error);
     } finally {

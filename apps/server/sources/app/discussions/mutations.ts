@@ -6,26 +6,29 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, isDiscussionCanvasNodeCommentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, isDiscussionCanvasNodeCommentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, readDiscussionReturnedEditions, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionDetailsResponseV1, type DiscussionPostRequestV1, type DiscussionPostDefaultResponderResponseV1 } from '@happier-dev/protocol/discussions/api';
-import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
+import { serializeDiscussionMutationEqualityIntentV1, type DiscussionReturnedEditionV1 } from '@happier-dev/protocol/discussions/equality';
 import { discussionAllowsDefaultResponderV1 } from '@happier-dev/protocol/discussions/settings';
 import { discussionParticipantCanAnswerReplyV1, discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
 import { isDiscussionNobodyLocalId } from '@happier-dev/protocol/discussions/references';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvidenceV1Schema, type SessionMutationEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import type { PublicShareReviewCommentInputV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { isTranscriptAssistantReply, projectTranscriptBodySemanticContent } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
+import { StrictSessionStoredMessageContentEnvelopeSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, teamReachAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { allowsReviewedDiscussionAudienceInTx } from './reviewedAudience';
+import { allowsReviewedDiscussionAudienceInTx, allowsReviewedFirstTaskDiscussionAudienceInTx } from './reviewedAudience';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
-import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, grantArtifactViewForPublicationInTx, resolveArtifactAudienceInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { readResourceGrantPrincipalsAudienceInTx } from '@/app/teams/resourceGrantAccess';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
-import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
+import { admitGuestReviewPassOnSourceInTx } from '@/app/share/publicArtifactReviewSource';
+import { acquireDiscussionMutationAccountsInTx, canDeliverDiscussionContent, prepareDiscussionMutationAccounts, readDiscussionSessionScopeInTx, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
@@ -43,20 +46,20 @@ import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
 import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from './serviceTypes';
-import { readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
+import { isDiscussionAnswerUndecided, readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
 import { deriveWorkflowDiscussionReplyLocalIdV1, isDiscussionWorkflowQuestionLocalId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { workflowInvocationObservationRunWhere } from '@/app/workflows/workflowRunAccess';
 import { SessionMessageDiscussionReplyReturnV1Schema, type SessionMessageDiscussionReplyReturnV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { admitDiscussionAttachmentsInTx, bindDiscussionAttachmentsInTx, type PreparedDiscussionAttachmentWrite } from './attachmentService';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskAddressFromRefV1, internalTaskLocalRefV1, isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
 import { resolveTaskAnchorInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission, type TaskAnchorContext } from '@/app/todos/taskGrantStorageAdapter';
 import { promoteTaskResourceInTx } from '@/app/todos/taskAccessService';
-import { lockTaskMutationInTx } from '@/app/todos/taskResourceService';
+import { allowsTaskReturnAtVersionInTx, lockTaskMutationInTx } from '@/app/todos/taskResourceService';
 import { deriveDiscussionIdV1, personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
-import { isManagedTaskDiscussionId, taskDiscussionId } from './taskDiscussionIdentity';
+import { isManagedTaskDiscussionId, readTaskDiscussionIdForAnchorInTx, taskDiscussionId } from './taskDiscussionIdentity';
 
 import { readDiscussionCreationItemInTx } from './docPassages';
 type Actor = Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
@@ -97,7 +100,8 @@ function messageIntent(mode: StorageMode, request: DiscussionPostRequestV1): Int
     return { ...base, docEditProposal, canvasComment, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
         mentionedAccountIds: [...new Set([...ids, ...mentions.mentionedAccountIds])], evidence: { kind: 'plainDigest', digest: computeSessionMutationEqualityPlainDigestV1(
         serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content: content.data, mentionedAccountIds: ids, mentionedSessionIds: sessionIds,
-            attachments: request.attachments, ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
+            attachments: request.attachments, guestPassOnSource: request.guestPassOnSource, returnedEdition: request.returnedEdition,
+            ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
     ) } };
 }
 
@@ -113,7 +117,7 @@ function creationEvidence(mode: StorageMode, request: DiscussionCreateRequestV1)
         ...(request.anchor ? { anchor: request.anchor } : {}), ...(request.participants ? { participants: request.participants } : {}),
         firstMessage: { localId: request.firstMessage.localId, content: content.data, mentionedAccountIds: request.firstMessage.mentionedAccountIds,
             mentionedSessionIds: request.firstMessage.mentionedSessionIds,
-            attachments: request.firstMessage.attachments,
+            attachments: request.firstMessage.attachments, returnedEdition: request.firstMessage.returnedEdition,
             ...(request.firstMessage.replyTarget ? { replyTarget: request.firstMessage.replyTarget } : {}) },
     })) };
 }
@@ -299,23 +303,33 @@ async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCrea
     ].filter((id): id is string => typeof id === 'string');
     const source = discussionArtifactSource(request.firstMessage.replyTarget);
     const sourceAudienceAccountIds = await readDiscussionDocSourceAuthorityAccountIdsInTx(tx, source);
+    const { returnedEdition } = request.firstMessage;
+    const editionAccounts = returnedEdition ? [
+        ...await resolveArtifactAudienceInTx(tx, returnedEdition.artifactId),
+        ...await readResourceGrantPrincipalsAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principals: returnedEdition.recipients }),
+    ] : [];
     const task = request.anchor?.kind === 'task' && isInternalTaskReferenceV1(request.anchor.entry)
         ? await resolveTaskAnchorInTx(tx, { ...input, ref: request.anchor.entry, includeAudience: true, includeKey: true }) : undefined;
     const admissionAccountIds = [input.actorAccountId,
         ...(request.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : []),
         ...(task?.ok ? task.value.audienceAccountIds ?? [] : []),
-        ...sourceAudienceAccountIds];
+        ...sourceAudienceAccountIds, ...editionAccounts];
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionIds, admissionAccountIds);
     return { admissionAudience, admissionSessionIds, admissionAccountIds, sourceAudienceAccountIds, task,
-        artifactId: source?.ref.artifactId ?? null };
+        artifactId: source?.ref.artifactId ?? null, returnedEdition, actorAccountId: input.actorAccountId };
 }
 
 async function fenceDiscussionCreationAdmissionInTx(tx: Tx,
-    { admissionAudience, admissionSessionIds, admissionAccountIds, artifactId }: Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>) {
+    { admissionAudience, admissionSessionIds, admissionAccountIds, artifactId, returnedEdition, actorAccountId }: Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>) {
     await fenceSessionAccountCursorAudienceInTx(tx, admissionAudience, admissionSessionIds, admissionAccountIds, {
-        intent: artifactId ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content',
+        intent: artifactId || returnedEdition ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content',
     });
-    if (artifactId) await acquireArtifactPublicationLocksInTx(tx, artifactId, admissionAudience.accountIds, { intent: 'content' });
+    const artifactIds = [...new Set([...(artifactId ? [artifactId] : []), ...(returnedEdition ? [returnedEdition.artifactId] : [])])].sort();
+    for (const id of artifactIds) {
+        await acquireArtifactPublicationLocksInTx(tx, id, admissionAudience.accountIds, { intent: 'content',
+            ...(id === returnedEdition?.artifactId ? { publicationGrants: { ownerAccountId: actorAccountId, principals: returnedEdition.recipients } } : {}),
+        });
+    }
 }
 
 /** Both transports fence the complete cohort before reading publisher or domain authority. */
@@ -330,6 +344,32 @@ export async function prepareDiscussionCreationMutationAccounts(input: Discussio
 
 type PreparedDiscussionCreationAdmission = Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>;
 
+/** Sent with the person's own sign-in: no Session, computer, API token or Embed visitor acting for them. */
+function isPersonsOwnPost({ authentication, producer }: Actor & { producer?: DiscussionProducerV1 }): boolean {
+    return authentication.authority === 'present_user' && !producer && !authentication.signedSession
+        && !authentication.sessionRuntimePrincipal && !authentication.sentByEmbedVisitor
+        && !authentication.apiTokenGrant && !authentication.admittedApiTokenGrant;
+}
+
+function admitsReturnedEditionRequest(input: Actor & { producer?: DiscussionProducerV1 }, request: DiscussionPostRequestV1) {
+    if (!request.returnedEdition) return true;
+    if (!isPersonsOwnPost(input) || request.reviewedAudience === undefined
+        || request.attachments?.length || request.replyTarget) return false;
+    if (request.content.t === 'encrypted') return true;
+    const content = DiscussionMessageContentV1Schema.safeParse(request.content.v);
+    return content.success && readDiscussionReturnedEditions(content.data).some(edition => edition.artifactId === request.returnedEdition?.artifactId);
+}
+
+async function grantReturnedEditionInTx(tx: Tx, actor: Actor, edition: DiscussionReturnedEditionV1) {
+    const result = await grantArtifactViewForPublicationInTx(tx, { ...actor, ...edition });
+    if (result.ok) return null;
+    switch (result.error) {
+        case 'artifact_subject_not_found': return 'discussion_subject_not_found';
+        case 'artifact_subject_ineligible': return 'discussion_subject_ineligible';
+        default: return 'discussion_post_denied';
+    }
+}
+
 /** Creates the resource and first post atomically; retry identity belongs to the creator, not an anchor. */
 export async function createDiscussionInTx(
     tx: Tx,
@@ -339,10 +379,19 @@ export async function createDiscussionInTx(
     const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
     let request = parsed.data;
+    const { reviewedAudience, returnedEdition } = request.firstMessage;
+    if (!admitsReturnedEditionRequest(input, request.firstMessage)) return discussionFailure('discussion_post_denied');
+    if (reviewedAudience !== undefined && (request.anchor?.kind !== 'task' || !isInternalTaskReferenceV1(request.anchor.entry))) {
+        return discussionFailure('discussion_invalid_content');
+    }
     const creationAdmission = preparedAdmission ?? await readDiscussionCreationAdmissionInTx(tx, { ...input, request });
     if (!preparedAdmission) await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
     if (!await isDiscussionCredentialCurrentInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
         return discussionFailure('discussion_post_denied');
+    }
+    // A signed Session without the person's own sign-in answers where it takes part and starts nothing for the Account.
+    if (input.authentication.signedSession && await readDiscussionSessionScopeInTx(tx, input.authentication) !== null) {
+        return discussionFailure('discussion_publication_context_unavailable');
     }
     const runtime = input.authentication.sessionRuntimePrincipal;
     const rawProducer = input.producer ?? (runtime ? { v: 1 as const, kind: 'agent' as const, sessionId: runtime.sessionId } : undefined);
@@ -392,6 +441,10 @@ export async function createDiscussionInTx(
         createdByAccountId: input.actorAccountId, creationLocalId: request.creationLocalId,
     } }, select: { id: true, createdByAccountId: true, creationEqualityEvidenceV1: true } });
     if (existing) {
+        if (request.anchor?.kind === 'task'
+            && existing.id !== await readTaskDiscussionIdForAnchorInTx(tx, input.actorAccountId, request.anchor.entry)) {
+            return discussionFailure('discussion_idempotency_conflict');
+        }
         const refusals = new Map<string, DiscussionFailure>();
         const context = await resolveDiscussionContextInTx(tx, { discussionId: existing.id, accountId: input.actorAccountId,
             authentication: creatorAuthentication, refusals });
@@ -475,7 +528,7 @@ export async function createDiscussionInTx(
     const { commentedArtifactId } = commentedItem.value;
     const itemMode = task?.access.encryptionMode ?? commentedItem.value.encryptionMode;
     if (itemMode !== undefined && request.titleContent.t !== (itemMode === 'plain' ? 'plain' : 'encrypted')) {
-        return discussionFailure('discussion_encryption_mode_mismatch');
+        return discussionFailure(reviewedAudience === undefined ? 'discussion_encryption_mode_mismatch' : 'discussion_audience_changed');
     }
     const initial = task && itemMode ? discussionSuccess({ storageMode: itemMode,
         dataEncryptionKey: itemMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
@@ -532,6 +585,8 @@ export async function createDiscussionInTx(
             adapter: newDiscussionContextStorageAdapter({ resourceId: request.creationLocalId, ownerAccountId,
                 encryptionMode: mode, participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId) }) } });
     if (!sourceQuote.ok) return sourceQuote;
+    if (returnedEdition && task && !await allowsTaskReturnAtVersionInTx(tx, { ...task.address, actorAccountId: input.actorAccountId },
+        mode, returnedEdition.expectedTaskVersion)) return discussionFailure('task_version_conflict');
     let taskPromoted = false;
     if (task && mode === 'e2ee') {
         const key = request.taskKey;
@@ -569,11 +624,16 @@ export async function createDiscussionInTx(
     let publishInitialBindingChanges = false;
     // Bind through the same current control/disclosure/key owner as a later Invite.
     // A typed decline unwinds this entire transaction, including earlier slots.
+    const sessionKeyOf = (sessionId: string) => {
+        const { sessionId: _of, ...key } = request.sessionKeys?.find(key => key.sessionId === sessionId) ?? {};
+        return 'sealedContent' in key ? key : undefined;
+    };
     for (const participant of request.participants ?? []) {
         if (participant.kind !== 'session') continue;
         const invited = await bindDiscussionExecutableParticipantInTx(tx, { actorAccountId: input.actorAccountId,
             authentication: creatorAuthentication, discussionId: row.id,
             participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy,
+            sessionKey: sessionKeyOf(participant.sessionId),
             ...(deferReaderPublication ? { deferReaderPublicationUntilCreation: true } : {}) });
         if (!invited.ok) throw new DiscussionCreationRejectedError(invited.error);
         publishInitialBindingChanges ||= deferReaderPublication && invited.value.changed;
@@ -583,9 +643,17 @@ export async function createDiscussionInTx(
         participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId),
     });
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication: creatorAuthentication,
-        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer,
+        discussionId: row.id, storageMode: mode, mentionedSessionIds: intent.mentionedSessionIds, producer,
         canvasComment: intent.canvasComment, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
+    if (reviewedAudience !== undefined && task && !await allowsReviewedFirstTaskDiscussionAudienceInTx(tx, task,
+        input.actorAccountId, reviewedAudience, addressed.value.addressedSessionIds)) {
+        throw new DiscussionCreationRejectedError('discussion_audience_changed');
+    }
+    if (returnedEdition) {
+        const refusal = await grantReturnedEditionInTx(tx, input, returnedEdition);
+        if (refusal) throw new DiscussionCreationRejectedError(refusal);
+    }
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
     await bindDiscussionAttachmentsInTx(tx, first.id, input.preparedAttachments);
@@ -639,10 +707,14 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
     });
 }
 
-/** Ordinary runtime provenance requires membership; a validated Workflow original authorizes its exact execution Session. */
+/** Ordinary runtime provenance requires membership, except in a comment thread on a document or design; a validated Workflow original authorizes its exact execution Session. */
 async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     ownerAccountId: string;
     producer?: DiscussionProducerV1; draftReview?: DiscussionDraftReviewV1;
+    requesterApprovalArtifactId?: string;
+    /** Its person posts this answer themselves. */
+    postedByItsPerson?: boolean;
+    anchorArtifactId: string | null;
     workflowReply?: SessionMessageReplyProgressV1;
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionProducerV1 | undefined>> {
@@ -665,8 +737,9 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
         // installed host validates the private decision and exact input/body;
         // its full-input signature includes the Discussion identity.
         const artifact = await tx.artifact.findUnique({ where: { id: input.draftReview.artifactId },
-            select: { accountId: true, kind: true, approvalSessionId: true, deletedAt: true } });
+            select: { accountId: true, kind: true, approvalSessionId: true, approvalState: true, deletedAt: true } });
         if (!artifact || artifact.deletedAt || artifact.accountId !== input.actorAccountId
+            || (input.requesterApprovalArtifactId && artifact.approvalState !== 'executing')
             || decodeArtifactKindV1(artifact.kind).kindHint !== APPROVAL_ARTIFACT_KINDS_V1.builtIn
             || artifact.approvalSessionId !== parsed.data.sessionId) return discussionFailure('discussion_post_denied');
         // Only the trusted publisher transport can assert the private V2
@@ -683,14 +756,22 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     const participant = await tx.discussionParticipant.findUnique({ where: { discussionId_sessionId: { discussionId: input.discussionId, sessionId: parsed.data.sessionId } }, select: { answerPolicy: true, removedAt: true, session: { select: { accountId: true } } } });
     if (!participant && input.workflowReply?.workflow
         && input.workflowReply.discussion?.participantSessionId === parsed.data.sessionId) return discussionSuccess(parsed.data);
+    // An Agent opens threads on a document or design without joining them, and may answer there the same way.
+    // A Session limited to its own Discussions never gets this far without taking part.
+    if (!participant && input.anchorArtifactId && !input.workflowReply) {
+        const session = await tx.session.findUnique({ where: { id: parsed.data.sessionId }, select: { accountId: true, archivedAt: true } });
+        return session && session.accountId === input.actorAccountId && !session.archivedAt
+            ? discussionSuccess(parsed.data) : discussionFailure('discussion_post_denied');
+    }
     if (!participant || participant.removedAt || participant.session?.accountId !== input.actorAccountId) return discussionFailure('discussion_post_denied');
-    if (participant.answerPolicy === 'drafts_for_approval' && !input.draftReview?.artifactId) return discussionFailure('discussion_post_denied');
+    if (participant.answerPolicy === 'drafts_for_approval' && !input.draftReview?.artifactId && !input.postedByItsPerson) return discussionFailure('discussion_post_denied');
     if (!discussionParticipantCanAnswerV1(participant.answerPolicy)) return discussionFailure('discussion_post_denied');
     return discussionSuccess(parsed.data);
 }
 
 /** The original message owns concrete addressing; C1 owns current receiver disclosure/admission. */
 async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+    storageMode: StorageMode;
     mentionedSessionIds: readonly string[]; producer?: DiscussionProducerV1; informationalReturn?: boolean;
     parentProducerV1?: unknown;
     workflowQuestion?: boolean;
@@ -728,7 +809,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             ...(defaultResponder?.kind === 'model' ? [{ participantSlotId: defaultResponder.participantSlotId }] : []),
             ...(!input.workflowQuestion ? [{ answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } }] : []),
             ...(askEveryMessage ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
-        select: { participantSlotId: true, sessionId: true, modelLaunch: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
+        select: { participantSlotId: true, sessionId: true, modelLaunch: true, answerPolicy: true, session: { select: { archivedAt: true, encryptionMode: true } } } });
     const defaultSlot = defaultResponder?.kind === 'model' ? participants.find(participant =>
         participant.participantSlotId === defaultResponder.participantSlotId && participant.modelLaunch != null) : undefined;
     if (defaultSlot?.sessionId) {
@@ -755,6 +836,12 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         }
         const informational = humanPost && input.canvasComment === true && !mentions.has(participant.sessionId)
             && (ids.has(participant.sessionId) || participant.answerPolicy === 'every_message');
+        if (!canDeliverDiscussionContent(input.storageMode, participant.session.encryptionMode)) {
+            const directlyAddressed = mentions.has(participant.sessionId)
+                || (participant.sessionId === repliedSessionId && ids.has(participant.sessionId));
+            if (directlyAddressed && !informational) return discussionFailure('discussion_participant_launch_unavailable');
+            continue;
+        }
         eligible.push({
             sessionId: participant.sessionId,
             watcher: informational || (participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId)),
@@ -803,14 +890,17 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
 
 /** The Session whose Agent asked hears the published answer as information. It never decides whether the answer may be published. */
 async function readReturnedAnswerRecipientInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+    storageMode: StorageMode;
     parentProducerV1: unknown; answeringSessionId: string; sourceAdapter?: ResourceContextStorageAdapter;
 }>): Promise<string | null> {
     const asked = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
     if (!asked?.success || asked.data.kind !== 'agent' || asked.data.sessionId === input.answeringSessionId) return null;
     const askingSessionId = asked.data.sessionId;
     const participant = await tx.discussionParticipant.findFirst({ where: { discussionId: input.discussionId, removedAt: null,
-        sessionId: askingSessionId, session: { archivedAt: null } }, select: { answerPolicy: true } });
-    if (!participant || !discussionParticipantCanAnswerV1(participant.answerPolicy)) return null;
+        sessionId: askingSessionId, session: { archivedAt: null } },
+        select: { answerPolicy: true, session: { select: { encryptionMode: true } } } });
+    if (!participant?.session || !discussionParticipantCanAnswerV1(participant.answerPolicy)
+        || !canDeliverDiscussionContent(input.storageMode, participant.session.encryptionMode)) return null;
     const disclosure = await evaluateCurrentResourceContextForSessionsInTx(tx, {
         source: { kind: 'resource', resourceId: input.discussionId, adapter: input.sourceAdapter ?? discussionContextStorageAdapter },
         destinationSessionIds: [askingSessionId],
@@ -821,18 +911,26 @@ async function readReturnedAnswerRecipientInTx(tx: Tx, input: ExactDiscussion & 
 /** The one append writer owns sequence, retry equality, targets, authorship and fanout.
  * Both entry points must consume prepareDiscussionPostMutationAccounts for this
  * exact input on every inTx attempt before invoking this prepared-only writer. */
-export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+export async function postPreparedDiscussionMessageInTx(tx: Tx, received: ExactDiscussion & Readonly<{
     request: DiscussionPostRequestV1; producer?: DiscussionProducerV1; replyReturn?: SessionMessageDiscussionReplyReturnV1;
     preparedAttachments?: readonly PreparedDiscussionAttachmentWrite[];
     draftReview?: DiscussionDraftReviewV1;
     terminalReturn?: true;
+    /** Verified requester decision carried by the installed Machine. */
+    requesterApprovalArtifactId?: string;
     /** Protected installed-Machine custody, never accepted from public authored requests. */
     workflowReturn?: Readonly<{ machineId: string; origin: WorkflowDiscussionOriginV1; expectedParentRevision?: number }>;
 }>): Promise<DiscussionResult<DiscussionPostDefaultResponderResponseV1>> {
-    const parsed = DiscussionPostRequestV1Schema.safeParse(input.request);
+    const parsed = DiscussionPostRequestV1Schema.safeParse(received.request);
+    const sessionAnswer = parsed.success ? parsed.data.sessionAnswer : undefined;
+    if (sessionAnswer && (!isPersonsOwnPost(received) || received.authentication.externalActionExecutionAuthorized
+        || received.replyReturn || received.draftReview || received.workflowReturn || received.terminalReturn)) return discussionFailure('discussion_post_denied');
+    const input: typeof received = sessionAnswer ? { ...received, producer: { v: 1 as const, kind: 'agent' as const, sessionId: sessionAnswer.sessionId },
+        replyReturn: { serverId: sessionAnswer.serverId, requestLocalId: sessionAnswer.requestLocalId, acceptedTurnId: sessionAnswer.acceptedTurnId } } : received;
     if (input.draftReview?.taskReturn && (!parsed.success || !('reviewedAudience' in parsed.data)
         || typeof parsed.data.reviewedAudience !== 'string')) return discussionFailure('discussion_post_denied');
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
+    if (!admitsReturnedEditionRequest(input, parsed.data)) return discussionFailure('discussion_post_denied');
     const returned = input.replyReturn === undefined ? undefined : SessionMessageDiscussionReplyReturnV1Schema.safeParse(input.replyReturn);
     const runtime = input.authentication.sessionRuntimePrincipal;
     const candidateProducer = input.producer ?? (runtime ? { v: 1 as const, kind: 'agent' as const, sessionId: runtime.sessionId } : undefined);
@@ -842,6 +940,27 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         ? await readSessionInputDiscussionReplyReturnInTx(tx, { accountId: input.actorAccountId, sessionId: candidateProducer.sessionId,
             ...returned.data, discussionId: input.discussionId, parentMessageId: parsed.data.replyTarget.messageId, localId: parsed.data.localId }) : null;
     if (returned && !returnProgress) return discussionFailure('discussion_post_denied');
+    if (input.requesterApprovalArtifactId) {
+        const original = returnProgress?.returnPublication;
+        const outcome = returnProgress?.outcome;
+        const request = parsed.data;
+        if (!input.terminalReturn || returnProgress?.workflow || original?.kind !== 'approval_pending'
+            || original.artifactId !== input.requesterApprovalArtifactId || input.draftReview?.taskReturn
+            || outcome?.kind !== 'answer' || !('result' in outcome) || request.content.t !== 'plain'
+            || candidateProducer?.kind !== 'agent' || outcome.result.sessionId !== candidateProducer.sessionId
+            || candidateProducer.runId || (candidateProducer.toolCallId && candidateProducer.toolCallId !== request.localId)
+            || request.mentionedAccountIds.length || request.mentionedSessionIds?.length || request.attachments?.length
+            || request.docEditProposal || request.canvasComment
+            || request.reviewedAudience || request.returnedEdition || request.guestPassOnSource) return discussionFailure('discussion_post_denied');
+        const row = await tx.sessionMessage.findFirst({
+            where: { id: outcome.result.messageId, sessionId: outcome.result.sessionId }, select: { content: true },
+        });
+        const content = StrictSessionStoredMessageContentEnvelopeSchema.safeParse(row?.content);
+        const answer = content.success && content.data.t === 'plain' ? projectTranscriptBodySemanticContent(content.data.v) : null;
+        if (!isTranscriptAssistantReply(answer) || !isDeepStrictEqual(request.content.v, {
+            v: 1, parts: [{ t: 'text', text: answer.text }],
+        })) return discussionFailure('discussion_post_denied');
+    }
     if (candidateProducer?.kind === 'workflow') {
         const custody = input.workflowReturn;
         const identity = candidateProducer;
@@ -870,13 +989,13 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         if (parsed.data.localId !== deriveWorkflowDiscussionReplyLocalIdV1(identity)) return discussionFailure('discussion_workflow_local_id_mismatch');
     } else if (input.workflowReturn) return discussionFailure('discussion_workflow_producer_mismatch');
     let authentication = input.authentication;
-    if (returnProgress?.workflow && runtime) {
+    if (returnProgress?.workflow && (runtime || authentication.signedSession)) {
         if (!await isDiscussionCredentialCurrentInTx(tx, {
             accountId: input.actorAccountId, authentication: input.authentication,
         })) return discussionFailure('discussion_post_denied');
         // This exact protected original grants publication, not general runtime
         // membership or access to another Discussion operation.
-        const { sessionRuntimePrincipal: _principal, ...accountAuthentication } = authentication;
+        const { sessionRuntimePrincipal: _principal, signedSession: _signedSession, ...accountAuthentication } = authentication;
         authentication = accountAuthentication;
     }
     const refusals = new Map<string, DiscussionFailure>();
@@ -886,7 +1005,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const discussion = context.discussionRow ?? await readDiscussionRowInTx(tx, input);
     if (!discussion) return discussionFailure('discussion_not_found');
     const admitted = await admitProducerInTx(tx, { ...input, authentication, ownerAccountId: context.ownerAccountId,
-        ...(returnProgress?.workflow ? { workflowReply: returnProgress } : {}) });
+        ...(sessionAnswer ? { postedByItsPerson: true } : {}),
+        anchorArtifactId: discussion.anchorArtifactId, ...(returnProgress?.workflow ? { workflowReply: returnProgress } : {}) });
     if (!admitted.ok) return admitted;
     let producer = admitted.value;
     const intent = messageIntent(context.storageMode, parsed.data);
@@ -952,10 +1072,17 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         if (pendingReceivers.length) await invalidateSessionRelationProjectionsInTx(tx, pendingReceivers);
         return discussionSuccess({ message: message!, messageSeq: discussion.messageSeq });
     }
+    if (sessionAnswer && !(returnProgress && isDiscussionAnswerUndecided(returnProgress))) return discussionFailure('discussion_post_denied');
     if (!context.keyReadiness) return discussionFailure('discussion_content_unavailable');
     if (context.access.level === 'view') return discussionFailure('discussion_publication_read_only');
     if (discussion.archivedAt) return discussionFailure('discussion_archived');
     if (context.plainReplyBlockedByItemMode) return discussionFailure('discussion_encryption_mode_mismatch');
+    const { guestPassOnSource, reviewedAudience, returnedEdition } = parsed.data;
+    if (guestPassOnSource && (discussion.publicReviewArtifactId !== null || producer || intent.replyTarget
+        || intent.mentionedAccountIds.length || intent.mentionedSessionIds.length || intent.docEditProposal || intent.canvasComment)) {
+        return discussionFailure('discussion_post_denied');
+    }
+    if (guestPassOnSource && reviewedAudience === undefined) return discussionFailure('discussion_audience_changed');
     if (!await admitDiscussionAttachmentsInTx(tx, { ownerAccountId: context.ownerAccountId, mode: context.storageMode,
         request: parsed.data, plainReferences: intent.plainAttachmentReferences,
         prepared: input.preparedAttachments })) return discussionFailure('discussion_invalid_content');
@@ -969,14 +1096,16 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         participantAccountIds: context.audienceAccountIds.filter(accountId => accountId !== context.ownerAccountId),
     }) : undefined;
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
-        mentionedSessionIds: intent.mentionedSessionIds,
+        storageMode: context.storageMode, mentionedSessionIds: intent.mentionedSessionIds,
         workflowQuestion: isDiscussionWorkflowQuestionLocalId(intent.localId),
-        informationalReturn: returnProgress !== null || input.workflowReturn !== undefined || input.draftReview?.taskReturn === true,
+        informationalReturn: guestPassOnSource !== undefined || returnProgress !== null
+            || input.workflowReturn !== undefined || input.draftReview?.taskReturn === true,
         canvasComment: intent.canvasComment,
         sourceAdapter: postSourceAdapter, existingDiscussion: context, post: { intent, discussion } });
     if (!addressed.ok) return addressed;
     const returnedTo = returnProgress && !terminalOutcome && producer?.kind === 'agent'
-        ? await readReturnedAnswerRecipientInTx(tx, { ...input, parentProducerV1, answeringSessionId: producer.sessionId, sourceAdapter: postSourceAdapter }) : null;
+        ? await readReturnedAnswerRecipientInTx(tx, { ...input, storageMode: context.storageMode, parentProducerV1,
+            answeringSessionId: producer.sessionId, sourceAdapter: postSourceAdapter }) : null;
     // An explicit mention in the answer stays a new ask.
     if (returnedTo && !addressed.value.addressedSessionIds.includes(returnedTo)) {
         for (const ids of [addressed.value.addressedSessionIds, addressed.value.watcherSessionIds, addressed.value.informationalSessionIds]) {
@@ -984,12 +1113,29 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
             ids.sort();
         }
     }
-    if (parsed.data.reviewedAudience !== undefined && !await allowsReviewedDiscussionAudienceInTx(tx, context, discussion,
-        input.actorAccountId, parsed.data.reviewedAudience, addressed.value.addressedSessionIds)) {
+    if (reviewedAudience !== undefined && !await allowsReviewedDiscussionAudienceInTx(tx, context, discussion,
+        input.actorAccountId, reviewedAudience, addressed.value.addressedSessionIds)) {
         return discussionFailure('discussion_audience_changed');
+    }
+    if (guestPassOnSource) {
+        const source = await admitGuestReviewPassOnSourceInTx(tx, {
+            actorAccountId: input.actorAccountId, authentication, source: guestPassOnSource,
+        });
+        if (!source.ok) return source;
     }
     const at = new Date();
     const anchor = DiscussionAnchorV1Schema.safeParse(discussion.anchorV1);
+    if (returnedEdition) {
+        const address = anchor.success && anchor.data.kind === 'task' && isManagedTaskDiscussionId(discussion.id)
+            ? internalTaskAddressFromRefV1(anchor.data.entry, context.ownerAccountId) : null;
+        if (!address) return discussionFailure('discussion_post_denied');
+        const taskActor = { ...address, actorAccountId: input.actorAccountId };
+        if (!await allowsTaskReturnAtVersionInTx(tx, taskActor, context.storageMode, returnedEdition.expectedTaskVersion)) {
+            return discussionFailure('task_version_conflict');
+        }
+        const refusal = await grantReturnedEditionInTx(tx, input, returnedEdition);
+        if (refusal) return discussionFailure(refusal);
+    }
     const newDocRoot = intent.replyTarget?.kind === 'doc_passage' && anchor.success && anchor.data.kind === 'doc'
         && intent.replyTarget.doc.ref.artifactId === anchor.data.doc.ref.artifactId;
     const allocated = await tx.discussion.update({ where: { id: discussion.id }, data: { messageSeq: { increment: 1 }, lastMessageAt: at,
@@ -1033,7 +1179,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
 
 function discussionPostMutationAudience(input: Parameters<typeof postPreparedDiscussionMessageInTx>[1]) {
     return { ...input, includeParticipantSessions: true, append: { replyTarget: input.request.replyTarget },
-        additionalSessionIds: [input.producer?.kind === 'agent' ? input.producer.sessionId : undefined, input.authentication.sessionRuntimePrincipal?.sessionId,
+        returnedEdition: input.request.returnedEdition,
+        additionalSessionIds: [input.request.sessionAnswer?.sessionId, input.producer?.kind === 'agent' ? input.producer.sessionId : undefined, input.authentication.sessionRuntimePrincipal?.sessionId,
             ...(input.request.mentionedSessionIds ?? [])].filter((id): id is string => typeof id === 'string') };
 }
 

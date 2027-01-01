@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,7 +12,7 @@ import {
 } from '../testkit/scmRuntime.test-support.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { runGitWorktreeAdd } from './gitWorktreeAdd.js';
-import { gitWorktreeCreate } from './worktreeOperations.js';
+import { gitWorktreeCreate, gitWorktreeRemove } from './worktreeOperations.js';
 import { copyWorktreeIncludeFiles } from './worktreeInclude.js';
 
 const roots: string[] = [];
@@ -337,6 +337,36 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
             copiedPaths: [], skippedPaths: ['.env.local'], refusedPaths: [],
         } });
         expect(await readFile(join(worktreePath, '.env.local'), 'utf8')).toBe('MODE=shared\n');
+    });
+
+    it('finishes copying into a new worktree before a removal of it runs, so the folder stays gone', async () => {
+        const { repo } = await createRepoFixture();
+        await writeFile(join(repo, '.env.local'), 'MODE=local\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\n');
+        const worktreePath = join(await realpath(repo), '.dev', 'worktree', 'removed-early');
+        const context = { cwd: repo, projectKey: repo, detection: { isRepo: true, rootPath: repo, mode: '.git' as const } };
+        const services = createRealGitScmBackendRuntimeServices();
+        const files = services.repositoryFileSystem!;
+        let removal: ReturnType<typeof gitWorktreeRemove> | undefined;
+
+        const created = await runWithBackendRuntimeServices({ ...services, repositoryFileSystem: {
+            ...files,
+            async mkdir(path, options) {
+                // The copy is about to write into the worktree, which Git already lists.
+                if (path === worktreePath && !removal) {
+                    expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(worktreePath);
+                    removal = gitWorktreeRemove({ context, request: { cwd: repo, worktreePath, confirmed: true, authorizationToken: 'remove-worktree' } });
+                    // A removal that waits for the copy can't settle here, so give one that doesn't wait time to finish.
+                    await Promise.race([removal, new Promise(resolve => setTimeout(resolve, 2_000))]);
+                }
+                return files.mkdir(path, options);
+            },
+        } }, () => gitWorktreeCreate({ context, request: { cwd: repo, displayName: 'removed-early' } }));
+
+        expect(created).toMatchObject({ success: true, worktreeInclude: { copiedPaths: ['.env.local'] } });
+        expect(await removal).toMatchObject({ success: true });
+        expect(git(repo, 'worktree', 'list', '--porcelain')).not.toContain(worktreePath);
+        await expect(access(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('PINE-R8: preserves a successful git worktree add when .worktreeinclude copy hits an I/O error and reports it in refusedPaths', async () => {

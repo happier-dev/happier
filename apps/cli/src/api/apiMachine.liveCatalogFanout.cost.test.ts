@@ -10,7 +10,7 @@ import {
   getActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { Machine } from '@/api/types';
 import { ApiMachineClient } from './apiMachine';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -24,7 +24,7 @@ describe('ApiMachine live Account settings change catalog fan-out cost contract'
       token: `e30.${Buffer.from(JSON.stringify({ sub: 'live-fanout-account' })).toString('base64url')}.signature`,
       encryption: null,
     };
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     const stored = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
     let storedCursor = 3;
     const readCursor = vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => storedCursor);

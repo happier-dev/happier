@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict';
-import {
-  createHash,
-  generateKeyPairSync,
-  sign,
-} from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
   chmod,
@@ -34,6 +30,7 @@ import {
   resolveOwnedStandaloneCliMatrixVersion,
   verifyDarwinNotarizationEvidenceAgainstArchive,
 } from './build-packed-author-candidate.mjs';
+import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 import {
   loadPackedAuthorCandidateManifest,
 } from './run-packed-author-ui-compat.mjs';
@@ -49,41 +46,8 @@ const RELEASED_NATIVE_TARGETS = Object.freeze([
   'windows-x64',
 ]);
 
-const TEST_MINISIGN_KEY_ID = Buffer.from('0102030405060708', 'hex');
-const TEST_MINISIGN_KEY_PAIR = generateKeyPairSync('ed25519');
-const TEST_MINISIGN_RAW_PUBLIC_KEY = Buffer.from(
-  TEST_MINISIGN_KEY_PAIR.publicKey.export({ format: 'der', type: 'spki' }),
-).subarray(-32);
-const TEST_MINISIGN_PUBLIC_KEY = [
-  'untrusted comment: candidate fixture minisign public key',
-  Buffer.concat([
-    Buffer.from('Ed'),
-    TEST_MINISIGN_KEY_ID,
-    TEST_MINISIGN_RAW_PUBLIC_KEY,
-  ]).toString('base64'),
-  '',
-].join('\n');
-
-function signTestMinisign(message) {
-  const signature = sign(null, message, TEST_MINISIGN_KEY_PAIR.privateKey);
-  const trustedSuffix = Buffer.from('timestamp:0', 'utf8');
-  const globalSignature = sign(
-    null,
-    Buffer.concat([signature, trustedSuffix]),
-    TEST_MINISIGN_KEY_PAIR.privateKey,
-  );
-  return [
-    'untrusted comment: candidate fixture signature',
-    Buffer.concat([
-      Buffer.from('Ed'),
-      TEST_MINISIGN_KEY_ID,
-      signature,
-    ]).toString('base64'),
-    `trusted comment: ${trustedSuffix.toString('utf8')}`,
-    globalSignature.toString('base64'),
-    '',
-  ].join('\n');
-}
+const TEST_MINISIGN = createMinisignTestSigner();
+const TEST_MINISIGN_PUBLIC_KEY = TEST_MINISIGN.publicKeyFile;
 
 function writeTarString(header, offset, length, value) {
   Buffer.from(value, 'utf8').copy(header, offset, 0, length);
@@ -393,7 +357,11 @@ async function writeTestNativeMatrix({
   if (includeSignature) {
     await writeFile(
       join(destinationDir, `checksums-happier-v${version}.txt.minisig`),
-      signTestMinisign(checksumsBytes),
+      'the signature 0.2 reads\n',
+    );
+    await writeFile(
+      join(destinationDir, `checksums-happier-v${version}.txt.minisig2`),
+      TEST_MINISIGN.sign(checksumsBytes),
     );
   }
   return entries.filter((entry) => entry.fileName.endsWith('.tar.gz'));
@@ -526,7 +494,7 @@ test('native candidate import rejects an unauthenticated minisign artifact', asy
       includeDarwinNotarizationEvidence: true,
     });
     await writeFile(
-      join(sourceDir, 'checksums-happier-v0.2.10.txt.minisig'),
+      join(sourceDir, 'checksums-happier-v0.2.10.txt.minisig2'),
       'candidate-minisign-signature\n',
     );
     await assert.rejects(

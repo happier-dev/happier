@@ -31,6 +31,7 @@ vi.mock('react-native', async () => {
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { PlanOptionRow } = await import('./SelectionListOptionRow');
+const { SelectionListSelectedMarkContext } = await import('./SelectionListOptionPresentationContext');
 
 describe('SelectionListOptionRow accessory ownership', () => {
   it('keeps interactive accessories outside the row pressable', async () => {
@@ -57,6 +58,25 @@ describe('SelectionListOptionRow accessory ownership', () => {
     for (let ancestor = accessory!.parent; ancestor; ancestor = ancestor.parent) {
       expect(ancestor).not.toBe(row);
     }
+  });
+
+  it('ends every row with its own control: the chosen row\u2019s check stands before it', async () => {
+    const screen = await renderScreen(
+      <SelectionListSelectedMarkContext.Provider value="check">
+        <PlanOptionRow
+          option={{ id: 'model-a', label: 'Model A', rightAccessory: <View testID="accessory" />, rightAccessoryOutsidePressable: true }}
+          rootTestID="models"
+          stepId="root"
+          isSelected
+          isFocused={false}
+          onSelect={() => {}}
+          onPushStep={() => {}}
+        />
+      </SelectionListSelectedMarkContext.Provider>,
+    );
+    const order = screen.tree.findAll((node) => node.props.testID === 'accessory' || node.props.name === 'check')
+      .map((node) => node.props.testID ?? 'check');
+    expect([...new Set(order)]).toEqual(['check', 'accessory']);
   });
 
   it('uses one native button owner without leaking the web option role onto custom content', async () => {

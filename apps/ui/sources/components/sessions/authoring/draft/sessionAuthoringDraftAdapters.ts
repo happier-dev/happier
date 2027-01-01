@@ -31,6 +31,7 @@ import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
@@ -395,6 +396,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
             initialSessionFacts: SessionIdentityAdditionsV1Schema.parse(params.initialSessionFacts),
         }),
         ...(params.memoryEnabled === undefined ? {} : { memoryEnabled: params.memoryEnabled }),
+        ...(params.startSettings === undefined ? {} : { startSettings: params.startSettings }),
         ...(params.isolationOverride === undefined ? {} : { isolationOverride: params.isolationOverride }),
         ...(params.sessionPlacement === undefined ? {} : { sessionPlacement: params.sessionPlacement }),
         ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1IngressSchema.parse(params.promptStack) }),
@@ -404,7 +406,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
             ? { temporaryComputerActivationRef: params.temporaryComputerActivationRef }
             : {}),
         directory: readWorkspacePathSpellingV1(params.directory) ?? '',
-        ...(params.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(params.directoryKind && params.directoryKind !== 'path' ? { directoryKind: params.directoryKind } : {}),
         checkoutCreationDraft: params.checkoutCreationDraft,
         organizationPlacement: normalizeOrganizationPlacement(params.organizationPlacement),
         ...(params.access !== undefined ? { access: params.access } : {}),
@@ -458,6 +460,7 @@ type ResolvedNewSessionAuthoringDraftInputs = Readonly<{
     sessionName?: SessionAuthoringDraft['sessionName'];
     initialSessionFacts?: SessionAuthoringDraft['initialSessionFacts'];
     memoryEnabled?: SessionAuthoringDraft['memoryEnabled'];
+    startSettings?: SessionAuthoringDraft['startSettings'];
     isolationOverride?: SessionAuthoringDraft['isolationOverride'];
     sessionPlacement?: SessionAuthoringDraft['sessionPlacement'];
     promptStack?: SessionAuthoringDraft['promptStack'];
@@ -508,6 +511,7 @@ export function buildNewSessionAuthoringDraftFromResolvedInputs(
         sessionName: params.sessionName,
         initialSessionFacts: params.initialSessionFacts,
         memoryEnabled: params.memoryEnabled,
+        startSettings: params.startSettings,
         isolationOverride: params.isolationOverride,
         sessionPlacement: params.sessionPlacement,
         providerEnvironment: params.providerEnvironment,
@@ -601,6 +605,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         sessionName: source.source.sessionName,
         initialSessionFacts: source.source.initialSessionFacts,
         memoryEnabled: source.source.memoryEnabled,
+        startSettings: source.source.startSettings,
         isolationOverride: source.source.isolationOverride,
         sessionPlacement: source.source.sessionPlacement,
         promptStack: source.source.promptStack,
@@ -614,7 +619,7 @@ function buildNewSessionAuthoringDraftFromSource(source: NewSessionAuthoringDraf
         ),
         temporaryComputerActivationRef: source.source.temporaryComputerActivationRef,
         directory,
-        ...(source.source.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(source.source.directoryKind ? { directoryKind: source.source.directoryKind } : {}),
         checkoutCreationDraft: source.source.checkoutCreationDraft,
         organizationPlacement: source.source.organizationPlacement ?? { folderId: null, tagIds: [] },
         ...(source.source.access !== undefined ? { access: source.source.access } : {}),
@@ -829,23 +834,30 @@ export function buildAutomationTemplateFromSessionAuthoringDraft(draft: SessionA
 
 /**
  * The one mapping from authored directory fields to the spawn contract's directory intent.
- * `directory` is the remembered folder; `directoryKind: 'managed'` means no folder (the target
- * daemon keeps a private one). A draft without the kind predates folder-less sessions: a folder.
+ * `directory` can remember a folder even when the target resolves the starting folder.
+ * A draft without a kind uses its path.
  */
 export function resolveSessionAuthoringDirectoryIntent(
-    draft: Readonly<Pick<SessionAuthoringDraft, 'directory' | 'directoryKind'>>,
+    draft: Readonly<Pick<SessionAuthoringDraft, 'directory' | 'directoryKind' | 'sessionPlacement'>>,
 ): SessionDirectoryIntentV1 {
-    return draft.directoryKind === 'managed'
-        ? { kind: 'managed' }
-        : { kind: 'path', path: readWorkspacePathSpellingV1(draft.directory) ?? '' };
+    if (!draft.directoryKind || draft.directoryKind === 'path') {
+        return { kind: 'path', path: readWorkspacePathSpellingV1(draft.directory) ?? '' };
+    }
+    if (draft.directoryKind === 'devcontainerWorkspace') {
+        const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(draft.sessionPlacement);
+        if (projectFilesSource || (projectFiles?.kind === 'git_clone' && projectFiles.source && projectFiles.branch)) {
+            return { kind: 'managed' };
+        }
+    }
+    return { kind: draft.directoryKind };
 }
 
-function authoringDirectoryFieldsFromIntent(
+export function authoringDirectoryFieldsFromIntent(
     intent: SessionDirectoryIntentV1,
-): Readonly<{ directory: string; directoryKind?: 'managed' }> {
-    return intent.kind === 'managed'
-        ? { directory: '', directoryKind: 'managed' }
-        : { directory: intent.path };
+): Readonly<{ directory: string; directoryKind?: Exclude<SessionDirectoryIntentV1['kind'], 'path'> }> {
+    return intent.kind === 'path'
+        ? { directory: intent.path }
+        : { directory: '', directoryKind: intent.kind };
 }
 
 /**
@@ -1279,7 +1291,7 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(terminal ? { terminal } : {}),
         // A checkout needs a folder. The draft keeps it while there is none, so choosing a folder
         // again restores it; only the spawn leaves it out.
-        checkoutCreationDraft: fields.directory.kind === 'managed' ? null : params.draft.checkoutCreationDraft,
+        checkoutCreationDraft: fields.directory.kind === 'path' ? params.draft.checkoutCreationDraft : null,
     };
 }
 
@@ -1419,6 +1431,7 @@ type SessionSpawnNewInputFromAuthoringParams = Readonly<
 function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAuthoringParams) {
     const creationKey = SessionCreationKeyV1Schema.parse(params.creationKey);
     const normalizedInitialMessage = params.initialMessage?.trimEnd();
+    const startSettings = params.draft.startSettings;
     const structuredInput = params.initialStructuredInput
         ? RawIngressStructuredInputV1Schema.parse(params.initialStructuredInput)
         : null;
@@ -1438,6 +1451,7 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
         ...(params.sideChatUiRouteV1 ? { sideChatUiRouteV1: params.sideChatUiRouteV1 } : {}),
         ...(params.draft.access?.grants.length ? { initialAccess: params.draft.access } : {}),
         ...(params.draft.initialTriggers?.length ? { initialTriggers: params.draft.initialTriggers } : {}),
+        ...(startSettings && Object.keys(startSettings).length > 0 ? { startSettings } : {}),
     };
 }
 
@@ -1478,7 +1492,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
         organizationPlacement, agentModeId, modelSelection, checkoutCreationDraft, multiProviderPoolId,
         transcriptStorage, capabilitySelection, approvalProfileId, ...otherAuthoring
     } = resolveSessionAuthoringSpawnInput(params);
-    const { creationKey, initialInput, initialTriggers, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
+    const { creationKey, initialInput, initialTriggers, startSettings, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
     if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
         || resolveNewSessionTranscriptStorageV1(transcriptStorage, agentTarget) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
@@ -1490,6 +1504,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
         sessionPlacement: { kind: 'home' },
         directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey,
+        ...(startSettings === undefined ? {} : { startSettings }),
         initialInput: initialInput ?? (params.hasInitialPictures ? { text: '' } : undefined),
         ...(organizationPlacement.folderId || organizationPlacement.tagIds.length ? { organizationPlacement: {
             sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
@@ -1623,6 +1638,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
         ...(params.draft.sessionName === undefined ? {} : { sessionName: params.draft.sessionName }),
         ...(params.draft.initialSessionFacts === undefined ? {} : { initialSessionFacts: params.draft.initialSessionFacts }),
         ...(params.draft.memoryEnabled === undefined ? {} : { memoryEnabled: params.draft.memoryEnabled }),
+        ...(params.draft.startSettings === undefined ? {} : { startSettings: params.draft.startSettings }),
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
         ...(params.draft.promptStack === undefined ? {} : { promptStack: params.draft.promptStack }),
         ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
@@ -1635,7 +1651,7 @@ export function buildNewSessionTempDataFromAuthoringDraft(params: Readonly<{
             ? { temporaryComputerActivationRef: params.draft.temporaryComputerActivationRef }
             : {}),
         directory: params.draft.directory,
-        ...(params.draft.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(params.draft.directoryKind && params.draft.directoryKind !== 'path' ? { directoryKind: params.draft.directoryKind } : {}),
         organizationPlacement: params.draft.organizationPlacement,
         ...(params.draft.access !== undefined ? { access: params.draft.access } : {}),
         ...(params.draft.primaryTeamId !== undefined ? { primaryTeamId: params.draft.primaryTeamId } : {}),
@@ -1716,6 +1732,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
         ...(params.draft.sessionName === undefined ? {} : { sessionName: params.draft.sessionName }),
         ...(params.draft.initialSessionFacts === undefined ? {} : { initialSessionFacts: params.draft.initialSessionFacts }),
         ...(params.draft.memoryEnabled === undefined ? {} : { memoryEnabled: params.draft.memoryEnabled }),
+        ...(params.draft.startSettings === undefined ? {} : { startSettings: params.draft.startSettings }),
         ...(params.draft.isolationOverride === undefined ? {} : { isolationOverride: params.draft.isolationOverride }),
         ...(params.draft.sessionPlacement === undefined ? {} : { sessionPlacement: params.draft.sessionPlacement }),
         ...(params.draft.promptStack === undefined ? {} : { promptStack: params.draft.promptStack }),
@@ -1741,7 +1758,7 @@ export function buildPersistedNewSessionDraftFromAuthoringDraft(params: Readonly
             ? { temporaryComputerActivationRef: params.draft.temporaryComputerActivationRef }
             : {}),
         selectedPath: params.draft.directory,
-        ...(params.draft.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
+        ...(params.draft.directoryKind && params.draft.directoryKind !== 'path' ? { directoryKind: params.draft.directoryKind } : {}),
         organizationPlacement: params.draft.organizationPlacement,
         ...(params.draft.access !== undefined ? { access: params.draft.access } : {}),
         ...(params.draft.primaryTeamId !== undefined ? { primaryTeamId: params.draft.primaryTeamId } : {}),

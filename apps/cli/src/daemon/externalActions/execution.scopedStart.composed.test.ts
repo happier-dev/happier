@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
@@ -32,6 +34,7 @@ import { projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewInput
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -69,6 +72,12 @@ const launchBoundary = 'FIXTURE_LAUNCH_BOUNDARY';
  */
 it.each([
   { origin: 'the app, after the person confirmed', surface: 'ui', receiving: 'Restricted', observe: false },
+  // An Agent for a Discussion brings that Discussion's key. Nothing starts when the key is for another one, or is missing.
+  { origin: 'the app, for a Discussion', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: 'their-discussion' },
+  { origin: 'the app, for a Discussion', surface: 'ui', receiving: 'Full', observe: false, keyFor: 'their-discussion' },
+  { origin: 'the app, with another Discussion\'s key,', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: 'another-discussion' },
+  { origin: 'the app, for a Discussion without its key,', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: null },
+  { origin: 'the app, for a Discussion that reserved another Agent,', surface: 'ui', receiving: 'Restricted', observe: false, keyFor: 'their-discussion', reservedAgent: 'another-agent' },
   { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Restricted', observe: false, approvedAsk: true },
   { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Full', observe: false, approvedAsk: true },
   { origin: 'the app, with nothing left to confirm', surface: 'ui', receiving: 'Full', observe: false },
@@ -85,6 +94,8 @@ it.each([
   // A person without encryption: nothing is sealed, so only Home's signature says whose start it is.
   { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true },
   { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Full', observe: false, plain: true },
+  // Its device reserved the place in the Discussion with this launch. The Home compares it when the Session is created.
+  { origin: 'the app, for a Discussion on an Account without encryption,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true, inDiscussion: true },
   { origin: 'their own API key', surface: 'api', receiving: 'Restricted', observe: false, plain: true },
   { origin: 'their own API key', surface: 'api', receiving: 'Full', observe: false, plain: true },
   // The owner chose Restricted for this computer: their own start brings what it needs, exactly like the guest's.
@@ -217,7 +228,9 @@ it.each([
   const approvedAsk = 'approvedAsk' in row;
   const pickedSkill = 'release-check-skill';
   const pickedServer = { id: 'release-tools', name: 'Release tools' };
+  const participant = { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' };
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-scoped-start',
+    ...('keyFor' in row || 'inDiscussion' in row ? { discussionParticipant: participant } : {}),
     executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: h.cwd },
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
     ...(observe ? { observeSessionCommit: true } : {}),
@@ -247,16 +260,16 @@ it.each([
     // and relays it. Both endpoints of the encrypted Action stay real.
     const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeId, 'requester', 72, nacl.randomBytes);
     if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Missing enrolled owner');
-    const installationPublicKey = h.f.installation.publicKey;
+    const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
     const installationXWingPublicKey = await readInstallationXWingPublicKey(h.f.installation);
     if (!installationXWingPublicKey) throw new Error('Missing installation wrapping key');
     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
       accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes: nacl.randomBytes,
       payload: { v: 1, homeId, accountId: 'requester', machineId: 'machine', installationId,
-        installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+        installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
     if (!installationBinding) throw new Error('Missing signed installation');
     const plainAccount = 'plain' in row;
-    const sourceInstallation = nacl.sign.keyPair();
+    const sourceInstallation = installationKeyPairFixture();
     const secret = new Uint8Array(32).fill(23);
     const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
     const sourceToken = `e30.${Buffer.from(JSON.stringify({ sub: starter, tokenEpoch: 0,
@@ -287,7 +300,7 @@ it.each([
         if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/machines') return { status: 200, data: [machineRow] };
         if (pathname === '/v1/machines/machine') return { status: 200, data: { machine: { ...machineRow, storageMode: 'plain',
-          installationId, installationPublicKey: Buffer.from(installationPublicKey, 'base64url').toString('base64'), accessClass: receiving === 'Restricted' ? 'restricted' : 'full',
+          installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey, accessClass: receiving === 'Restricted' ? 'restricted' : 'full',
           dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))) } } };
       }
       if (!lookup) throw new Error(`Unexpected Home GET ${pathname}`);
@@ -309,7 +322,7 @@ it.each([
           ...(minted.envelope.v === 2 && minted.envelope.machineRuntimeDemand ? { machineRuntimeDemand: minted.envelope.machineRuntimeDemand } : {}),
           restrictedTarget: true, ...(!plainAccount ? { restrictedSessionSpawnCodec: true } : {}),
           restrictedSpawnBeforeActionSelection: minted.restrictedSpawnBeforeActionSelection },
-          installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+          installationRecipient: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding,
             custodianRecipient: { recipientEd25519Pk, signedXWingRecipient },
             accessClass: receiving === 'Restricted' ? 'restricted' : 'full' } } };
       }
@@ -385,7 +398,15 @@ it.each([
   const envelopeBinding = { serverIdentityId: homeId, accountId: starter, authentication,
     actionId: 'session.spawn_new' as const, requestId, target };
   const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+  // The person's device reserved the account by its own name. The start for this computer carries it in another form.
+  const participantLaunch = projectDiscussionModelParticipantLaunchV1({ ...input,
+    ...('reservedAgent' in row ? { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.project-launch', localId: row.reservedAgent } } } : {}),
+    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'their-account' } } } });
+  const salt = createDiscussionParticipantLaunchSaltV1();
   const envelope = sealExternalActionRequestV2({ binding: envelopeBinding, material, writePolicy: 'invocation', input,
+    ...('keyFor' in row ? { reservedDiscussionParticipantLaunch: { launch: participantLaunch, salt, reserved: {
+      kind: 'sealed', agentIdentity: participantLaunch.agentTarget.identity, launch: encodeBase64(nacl.randomBytes(32)),
+      tag: discussionParticipantLaunchTagV1(participantLaunch, salt) } } } : {}),
     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
   const contentRoot = nacl.randomBytes(32);
   const sessionDataKey = nacl.randomBytes(32);
@@ -407,8 +428,11 @@ it.each([
   // Without encryption the start values go along readable, beside the input Home signed.
   const startingRole = projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer',
     instructionsOverride: [{ kind: 'inline', id: 'own', scope: 'session', text: 'My review rules' }] } } }, inventory: { status: 'ready', diagnostics: [], entries: [] } });
-  const startValues = { roles: startingRole, gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' } };
-  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues,
+  const startValues = { roles: startingRole, gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' },
+    // Their own device's answer for helpers. The request also says that it is plain, which isn't kept.
+    sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:acme.project-launch/lead'] },
+    ...('inDiscussion' in row ? { discussionParticipantLaunch: participantLaunch } : {}) };
+  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues: { ...startValues, accountMode: 'plain' },
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
       API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });
@@ -419,7 +443,8 @@ it.each([
       startSavedSecrets: [{ resourceId: 'member-secret', resourceRevision: 2 }] } : {}), custodianAccountId: 'requester', admittedMachineRole: 'use',
     accountEncryptionMode: 'plain', machineId: 'machine', installationId,
     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(plainEnvelope), restrictedTarget: true } });
-  const approvedStartValues = approvedAsk ? { mcp: { servers: [pickedServer] } } : undefined;
+  const approvedStartValues = approvedAsk ? { mcp: { servers: [pickedServer] } }
+    : 'keyFor' in row && row.keyFor ? { discussion: { discussionId: row.keyFor, dataKey: encodeBase64(nacl.randomBytes(32)) } } : undefined;
   const authorization = sealManagedControllerActionCodecV1({
     authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-scoped-start', binding: {
       ...envelopeBinding, custodianAccountId: 'requester', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
@@ -470,13 +495,25 @@ it.each([
   const parsed = parseExternalActionDaemonDispatchResult(response);
   if (parsed?.kind !== 'response') throw new Error(JSON.stringify(response));
   const outcome = plain ? parsed.prepared.response : openExternalActionResponseV2({ envelope: parsed.prepared.response, binding: envelopeBinding, request: envelope, material });
-  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: approvedStartValues }], ownerRuleReads: [] });
+  if ('reservedAgent' in row) {
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(launches).toEqual([]);
+    return;
+  }
+  if ('keyFor' in row && row.keyFor !== participant.discussionId) {
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'discussion_participant_launch_unavailable', effectAttempted: false });
+    expect({ received, launches }).toEqual({ received: [], launches: [] });
+    return;
+  }
+  expect({ received, ownerRuleReads }, JSON.stringify(outcome)).toEqual({ received: [plain ? 'no sealed part' : { birth, invocation, startValues: approvedStartValues,
+    ...('keyFor' in row ? { discussion: { participant, launch: expect.objectContaining({ kind: 'sealed' }) } } : {}) }], ownerRuleReads: [] });
   expect(broughtValues).toEqual([plain ? startValues : approvedStartValues]);
   expect(broughtRoles).toEqual([plain ? startingRole : undefined]);
   if (!byApiToken) {
     expect(JSON.stringify(outcome)).toContain(launchBoundary);
     // The launch names the mode itself, so what this Machine keeps of the start holds it too.
-    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only', ...('inDiscussion' in row
+      ? { originKind: 'discussion', discussionParticipant: participant, discussionParticipantLaunch: participantLaunch } : {}) })]);
   }
   else {
     // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.
@@ -496,7 +533,7 @@ it.each([
         serverIdentityId: homeId, accountId: starter, authentication, actionId: 'action.operations.get', requestId: 'member-follows-start', target,
         custodianAccountId: 'requester', accountEncryptionMode: plain ? 'plain' : 'e2ee', machineId: 'machine', installationId,
         requesterOperationRead: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope) },
-      installationRecipient: { installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64url'),
+      installationRecipient: { installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(h.f.installation),
         installationXWingPublicKey: await readInstallationXWingPublicKey(h.f.installation) } } };
       const answer = await receive({ actionId: 'action.operations.get', envelope: body.envelope,
         principal: { accountId: starter, authority: 'present_user', authentication }, placement: { machineId: 'machine', target },

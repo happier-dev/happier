@@ -32,6 +32,7 @@ export type WorkflowSuiteCopy = Readonly<{
     counts: Readonly<{
         countFailed: (params: Count) => string; countNotSetUp: (params: Count) => string; countSecondTry: (params: Count) => string;
         countPassed: (params: Count) => string; countRunning: (params: Count) => string; countWaiting: (params: Count) => string;
+        countUncertain: (params: Count) => string; countStopped: (params: Count) => string;
         countNotRun: (params: Count) => string; countSkipped: (params: Count) => string;
     }>;
     tests: string;
@@ -46,6 +47,7 @@ export type WorkflowSuiteCopy = Readonly<{
     unanswered: (params: Readonly<{ request: string }>) => string;
     /** The test paused, asked or lost its computer, so what it had prepared for the app was no longer in place. */
     answersGone: string;
+    browserUnavailable: string;
     /** What there is to watch of a test. Where there is nothing, one line says why. */
     recording: Readonly<{ title: string; notYet: string; notRecorded: string; noStorage: string; couldNotRecord: string; notSaved: string; cutShort: string; }>;
     problem: Readonly<{ notSetUp: string; testsFailed: string }>;
@@ -72,7 +74,8 @@ export type WorkflowSuiteCopy = Readonly<{
     }>;
     /** What a suite does by itself after its tests ran; set in More settings and named beside a pull request trigger. */
     settings: Readonly<{
-        pullRequest: string; pullRequestNote: string;
+        onPullRequest: string; comment: string; commentNever: string; commentOnFailure: string; commentAlways: string; statusOnly: string;
+        pictures: string; picturesAll: string; picturesFailed: string; picturesNone: string; picturesNote: string;
         repair: string; repairNote: string;
         repairAgent: string; repairAgentTest: string; repairAgentTestNote: string; repairAgentStep: string;
         repairAgentWho: (params: Readonly<{ section: string }>) => string;
@@ -110,6 +113,20 @@ export type WorkflowSuiteCopy = Readonly<{
         label: string; notPosted: string; unclear: string;
         /** Why, one sentence each. */
         notConnected: string; newerCommit: string; closed: string; otherComputer: string; notReached: string; startUnconfirmed: string;
+    }>;
+    /** The browser sizes a suite runs its tests at, and the one size a single test is started with. */
+    sizes: Readonly<{
+        title: string; size: string;
+        /** No size chosen: every test keeps the size it was saved with. */
+        own: string;
+        each: string; another: string; anotherTitle: string; anotherLead: string; width: string; height: string; use: string; wholeNumber: string;
+        /** Names the change in the history. */
+        change: string;
+        /** Stands for a test's own size while the suite decides it. */
+        chosen: string;
+        /** Why the sizes stay as they are, one sentence each. `name` is the test, or what reads its result. */
+        noSize: (params: Readonly<{ name: string }>) => string; addNoSize: string; addOwnSize: string; unreadable: string; ownSize: (params: Readonly<{ name: string }>) => string;
+        apart: string; readsResult: (params: Readonly<{ name: string }>) => string; noTests: string;
     }>;
     /** What the tests of a suite start from (QA lab "Starting state"): its data, who is signed in, its outside services and the steps around the tests. */
     start: Readonly<{

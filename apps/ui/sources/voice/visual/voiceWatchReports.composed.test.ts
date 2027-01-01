@@ -1,4 +1,6 @@
 import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voice/sessionBinding';
+import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -83,9 +85,121 @@ async function withCall(run: (call: Awaited<ReturnType<typeof openHostedVoiceCal
 
 const SESSION_ID = 'voice-history-openai-composed';
 
-it('keeps the mounted call live when Home pushes a Clear History deletion from another client', async () => {
+it('starts with the words spoken after clearing the personal transcript', async () => {
+    const call = await openHostedVoiceCall(environment);
+    try {
+        const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+        const { getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+        const serverId = environment.accountConnection.home.id;
+        const newCarrier = 'voice-history-after-clear';
+        environment.historySessionPost = init => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init));
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(newCarrier));
+        environment.sessionHttp.replaceSession(SESSION_ID);
+        await act(async () => {
+            storage.getState().deleteSession(SESSION_ID, serverId);
+            await settled();
+        });
+        expect(getVoiceSessionSnapshot().status).toBe('connected');
+        const words = 'Keep the question I asked after clearing history';
+        call.personSays(words);
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        await vi.waitFor(() => {
+            expect(readStoredSessionMessages(storage.getState(), newCarrier)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'user-text', text: words }),
+            ]));
+        });
+        const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const { isRuntimeFeatureEnabled } = await import('@/sync/domains/features/featureDecisionInputs');
+        expect(await isRuntimeFeatureEnabled({ featureId: 'voice' })).toBe(true);
+        const context = { navigate() {} };
+        await act(async () => {
+            expect(await executeVoiceConversationAction('ui.voice_global.end',
+                { expectedAttempt: getVoiceSessionPresentedAttemptId() }, context)).toMatchObject({ status: 'completed' });
+        });
+        const sentBeforeStart = call.sent().length;
+        await act(async () => {
+            const restarted = await executeVoiceConversationAction('ui.voice_global.start',
+                { expectedAttempt: null, target: { kind: 'default' } }, context);
+            expect(restarted, restarted.status === 'unavailable' ? restarted.code : '').toMatchObject({ status: 'completed' });
+        });
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({ conversationSessionId: newCarrier, targetSessionAddress: null });
+        const replay = call.sent().slice(sentBeforeStart)
+            .filter(event => event.type === 'conversation.item.create' && event.item?.role === 'user');
+        expect(replay).toEqual(expect.arrayContaining([expect.objectContaining({
+            item: expect.objectContaining({ content: [expect.objectContaining({ text: words })] }),
+        })]));
+    } finally { await call.close(); }
+});
+
+async function shareBrowserTabForWatch(signal: AbortSignal) {
+    const [{ getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId }, { captureActiveServerAccountScopeLifetime },
+        { installImageAnnotationCanvasBoundary }, { applyBrowserControlEvent, createBrowserControlState },
+        { buildBrowserAdapterCapabilities }, { registerBrowserRuntimeControlAdapter },
+        { registerBrowserContextAnnotationAdapter }, { createBrowserContextAnnotationAdapter },
+        { startBrowserAnnotationDraft }, { createBrowserContextState }] = await Promise.all([
+        import('@/voice/session/voiceSessionStore'), import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/dev/testkit/mocks/imageAnnotationCanvas'), import('@/sync/domains/browser/control'),
+        import('@/sync/domains/browser/adapters/capabilities'), import('@/sync/domains/browser/actions/runtimeControlRegistry'),
+        import('@/sync/domains/browser/context/runtimeAnnotationRegistry'), import('@/sync/domains/browser/context/annotationAdapter'),
+        import('@/sync/domains/browser/context/annotationDraft'), import('@/sync/domains/browser/context/state'),
+    ]);
+    installImageAnnotationCanvasBoundary();
+    const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+    const row = { key: 'tab', browserSessionId: 'browser', viewId: 'tab', navigationGeneration: 3,
+        url: 'https://notes.example.test/', title: 'Willow Plan', platform: 'web' as const };
+    const opened = applyBrowserControlEvent(createBrowserControlState(), {
+        kind: 'sessionCreated', eventId: 'created', browserSessionId: row.browserSessionId, profileId: 'profile', occurredAt: 1,
+    });
+    const state = applyBrowserControlEvent(opened, {
+        kind: 'viewOpened', eventId: 'opened', browserSessionId: row.browserSessionId, viewId: row.viewId,
+        navigationGeneration: row.navigationGeneration, occurredAt: 2,
+        target: { kind: 'externalUrl', targetId: 'notes', url: row.url }, platform: row.platform,
+        adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', adapterCapabilities: buildBrowserAdapterCapabilities({
+            adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+        }),
+    });
+    const stopControl = registerBrowserRuntimeControlAdapter({ browserSessionId: row.browserSessionId, managedAutomationMachineId: 'machine',
+        control: { readState: () => state, applyDispatchResult: () => {}, accountLifetime } });
+    let context = startBrowserAnnotationDraft(createBrowserContextState(), { browserSessionId: row.browserSessionId, viewId: row.viewId,
+        navigationGeneration: row.navigationGeneration, source: { width: 120, height: 80, scale: 1, uri: 'data:image/png;base64,AQID' }, nowMs: 3,
+        capture: { mediaId: 'picture', mediaKind: 'image', width: 120, height: 80, sizeBytes: 1 },
+    });
+    const annotation = createBrowserContextAnnotationAdapter({
+        resolveBinding: () => ({ state: context, view: state.viewsById[row.viewId], browserContextEnabled: true,
+            contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
+                supportedAdapterKinds: ['chromiumSidecar'], screenshot: { supported: true, requiresAttachmentUploads: true },
+                text: { maxSelectionChars: 20, maxSummaryChars: 20 }, disabledReasons: [], policyDeniedReasons: [] } }),
+        onStateChange: next => { context = next; },
+    });
+    const stopAnnotation = registerBrowserContextAnnotationAdapter({ browserSessionId: row.browserSessionId, viewId: row.viewId,
+        scope: accountLifetime.scope, adapter: annotation });
+    const share = feature.mountVoiceBrowserPicker({ machineId: 'machine', accountLifetime, processingDestination: 'Happier Voice',
+        listViews: () => [row], readView: () => row,
+    }, signal)?.disclose({ key: row.key, access: 'see' })?.share();
+    if (share !== true) throw new Error('Expected Browser tab sharing');
+    expect(await annotation.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+        id: 'willow', kind: 'rectangle', rect: { x: 10, y: 13, width: 24, height: 20 }, color: 'red', size: 's',
+    } }] })).toBe(true);
+    return { stop() { stopAnnotation(); stopControl(); } };
+}
+
+
+it.each(['its own history', 'a continued Local conversation'])('keeps the mounted call live when another client clears %s', async carrier => {
     await withCall(async call => {
-        expect(storage.getState().sessions[SESSION_ID]).toBeDefined();
+        const session = storage.getState().sessions[SESSION_ID]!;
+        expect(session).toBeDefined();
+        if (carrier !== 'its own history') await act(async () => {
+            storage.getState().applySessions([{ ...session, metadataLayoutVersion: 1, seq: session.seq + 1, ownerMetadataView: {
+                path: '', host: '', ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }) } }]);
+            // Its Agent still ran, so the other client stops the Session before it deletes it.
+            const continued = storage.getState().sessions[SESSION_ID]!;
+            storage.getState().applySessions([{ ...continued, seq: continued.seq + 1, ownerMetadataView: { ...continued.ownerMetadataView!,
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'clear-history', requestedAtMs: 1 } } }]);
+            await settled();
+        });
         const newCarrier = 'voice-history-after-clear';
         const recreate = vi.fn((init: RequestInit) => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init)));
         environment.historySessionPost = recreate;
@@ -115,12 +229,47 @@ it('keeps the mounted call live when Home pushes a Clear History deletion from a
     });
 });
 
+it('keeps the shared target when the personal transcript is cleared', async () => {
+    const serverId = environment.accountConnection.home.id;
+    const target = { serverId, sessionId: 'shared-notes' };
+    storage.getState().applySessions([createSessionFixture({ id: target.sessionId, serverId, active: true,
+        encryptionMode: 'plain', metadataLayoutVersion: 1, ownerMetadataView: null,
+        metadata: { path: '', host: '' }, accessLevel: 'view', canApprovePermissions: false })]);
+    const call = await openHostedVoiceCall(environment, true, undefined, target);
+    try {
+        const { getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({
+            targetSessionAddress: target, conversationSessionId: SESSION_ID,
+        });
+        const newCarrier = 'voice-history-shared-after-clear';
+        environment.historySessionPost = init => Promise.resolve(environment.sessionHttp.createSessionFromPost(newCarrier, init));
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(newCarrier));
+        environment.sessionHttp.replaceSession(SESSION_ID);
+        await act(async () => {
+            storage.getState().deleteSession(SESSION_ID, serverId);
+            await settled();
+        });
+        expect(getVoiceSessionSnapshot().status).toBe('connected');
+        call.personSays('Question after clearing history');
+        const { readStoredSessionMessages } = await import('@happier-dev/session-core/messages');
+        await vi.waitFor(() => {
+            expect(readStoredSessionMessages(storage.getState(), newCarrier)).toEqual(expect.arrayContaining([
+                expect.objectContaining({ kind: 'user-text', text: 'Question after clearing history' }),
+            ]));
+            expect(getVoiceSessionPresentedBinding()).toMatchObject({
+                targetSessionAddress: target, conversationSessionId: newCarrier,
+            });
+        });
+        expect(storage.getState().sessions[target.sessionId]).toBeDefined();
+    } finally { await call.close(); }
+});
+
 /** The open Computer viewer of one shared display; its live frames and the canvas are the only test-owned parts. */
-async function openSharedViewer(call: { signal: AbortSignal }) {
-    const [{ useMachineComputerVoiceShare }, { ActiveComputerWatch }, { installVoicePictureCanvas }, { captureActiveServerAccountScopeLifetime },
+async function openSharedViewer(call: { signal: AbortSignal }, showControls = false) {
+    const [{ useMachineComputerVoiceShare }, { ActiveComputerWatch }, { HeldComputerAnnotation }, { installVoicePictureCanvas }, { captureActiveServerAccountScopeLifetime },
         { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId }] = await Promise.all([
         import('@/components/computer/useMachineComputerVoiceShare'), import('@/components/computer/ComputerWatchRuntime'),
-        import('@/dev/testkit/harness/voicePictureCanvas'), import('@/sync/domains/scope/activeServerAccountScope'),
+        import('@/components/computer/HeldComputerAnnotation'), import('@/dev/testkit/harness/voicePictureCanvas'), import('@/sync/domains/scope/activeServerAccountScope'),
         import('@/voice/session/voiceSessionStore'),
     ]);
     const raster = await installVoicePictureCanvas();
@@ -148,9 +297,10 @@ async function openSharedViewer(call: { signal: AbortSignal }) {
     };
     const selection = { sourceId: 'screen', selectedTarget: target, provider: 'cua', access: 'see', consentGranted: true } as unknown as ComputerSelectedTargetResponseV1;
     function Viewer() {
-        useMachineComputerVoiceShare({ feature: feature as Extract<typeof feature, { available: true }>, scope, accountLifetime: accountLifetime!, selection, streamInput,
+        const voice = useMachineComputerVoiceShare({ feature: feature as Extract<typeof feature, { available: true }>, scope, accountLifetime: accountLifetime!, selection, streamInput,
             execute: async () => { throw new Error('No Computer Action belongs to this journey'); } });
-        return null;
+        return showControls ? React.createElement(React.Fragment, null, voice.controls,
+            voice.heldAnnotation ? React.createElement(HeldComputerAnnotation, { annotation: voice.heldAnnotation }) : null) : null;
     }
     const screen = await renderScreen(React.createElement(React.Fragment, null,
         React.createElement(ActiveComputerWatch, { feature }), React.createElement(Viewer)));
@@ -195,6 +345,7 @@ describe('a watch started by speaking', () => {
                 await settled();
                 const answeredBeforePicture = answered;
                 const stateBeforePicture = viewer.feature.regionWatch.read(viewer.binding);
+                const watchesBeforePicture = viewer.feature.readWatches();
                 if (event === 'first picture') {
                     await viewer.show(viewer.raster.uri);
                     expect(await start).toMatchObject({ status: 'completed' });
@@ -210,6 +361,7 @@ describe('a watch started by speaking', () => {
                 }
                 expect(answeredBeforePicture).toBe(false);
                 expect(stateBeforePicture).toBeNull();
+                expect(watchesBeforePicture).toEqual([{ id: 'marked_region', kind: 'whole_picture' }]);
             } finally {
                 share.abort();
                 await viewer.screen.unmount();
@@ -236,8 +388,11 @@ describe('a watch started by speaking', () => {
                 viewer.binding.marks.present(picture);
                 viewer.binding.marks.update(picture, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's',
                     rect: { x: 1, y: 1, width: 1, height: 1 } }]);
-                expect(await seedRegionWatch(viewer, call.askFor('Tell me when this changes', 'startVoiceWatch', region)))
-                    .toMatchObject({ status: 'completed' });
+                const started = call.askFor('Tell me when this changes', 'startVoiceWatch', region);
+                await vi.waitFor(() => expect(viewer.watching()).toBe(1));
+                const watchesBeforePicture = viewer.feature.readWatches();
+                expect(await seedRegionWatch(viewer, started)).toMatchObject({ status: 'completed' });
+                expect(watchesBeforePicture).toEqual([{ id: 'marked_region', kind: 'marked_region' }]);
                 call.beginReply('confirmed');
                 call.endReply('confirmed');
                 await settled();
@@ -272,7 +427,7 @@ describe('a watch started by speaking', () => {
             storage.setState({ settings: { ...settings, voice: { ...settings.voice,
                 visual: { ...settings.voice.visual, observationMode: 'live_watch' },
             } } });
-            const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
+            const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.screenChanged')));
             const viewer = await openSharedViewer(share);
             try {
                 const words = mode === 'continuous' ? 'Keep telling me what changes' : 'Tell me when the number of boxes changes';
@@ -287,6 +442,7 @@ describe('a watch started by speaking', () => {
                 await viewer.show(viewer.raster.picture('#00ff00'));
                 await vi.waitFor(() => expect(reports()).toHaveLength(1));
                 if (mode !== 'once') {
+                    expect(reports()[0]).not.toContain('The watch has ended');
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
                     call.beginReply('first_change');
                     call.endReply('first_change');
@@ -295,9 +451,47 @@ describe('a watch started by speaking', () => {
                     viewer.feature.stopWatching(viewer.binding);
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'stopped' });
                 } else {
+                    expect(reports()[0]).toContain('The watch has ended');
                     expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'changed' });
                 }
                 expect(viewer.feature.regionWatch.readStream(viewer.binding)).toBeNull();
+            } finally {
+                share.abort();
+                await viewer.screen.unmount();
+            }
+        });
+    });
+
+    it.each(['button', 'spoken'] as const)('publishes the same refusal for a %s Watch request once', async requestedBy => {
+        const share = new AbortController();
+        await withCall(async call => {
+            const viewer = await openSharedViewer(share, true);
+            try {
+                await act(async () => viewer.binding.marks.present({
+                    id: 'marked-picture', uri: viewer.raster.uri, image: { width: 300, height: 150, scale: 1 }, chosen: true,
+                }));
+                await viewer.screen.pressByTestIdAsync('computer-voice-mark');
+                await act(async () => expect(viewer.feature.recordComputerPoint(viewer.binding, 'marked-picture', { x: 300, y: 80 })).toBe(true));
+                const refusal = { kind: 'region', status: 'unavailable', area: 'marked_region', code: 'target_unavailable' } as const;
+                const message = resolveComputerRegionWatchMessage(refusal);
+                const reports = () => call.spokenTexts().filter(text => text?.includes(message));
+                if (requestedBy === 'button') {
+                    await viewer.screen.pressByTestIdAsync('computer-held-watch-region');
+                    await vi.waitFor(() => expect(reports()).toHaveLength(1));
+                } else {
+                    expect(await call.askFor('Tell me when the marked point changes', 'startVoiceWatch',
+                        { target: { kind: 'marked_region' } })).toMatchObject({ ok: false, errorCode: refusal.code });
+                    call.beginReply('refused');
+                    call.endReply('refused');
+                    await settled();
+                    expect(reports()).toHaveLength(0);
+                }
+                expect(viewer.feature.regionWatch.read(viewer.binding)).toEqual(refusal);
+                const result = viewer.screen.findByTestId('computer-voice-watch-result');
+                expect(result && viewer.screen.getTextContent(result)).toBe(message);
+                const announcement = viewer.screen.findByTestId('computer-voice-watch-announcement');
+                if (announcement) expect(viewer.screen.getTextContent(announcement)).toBe('');
+                expect(viewer.watching()).toBe(0);
             } finally {
                 share.abort();
                 await viewer.screen.unmount();
@@ -324,7 +518,7 @@ describe('a watch started by speaking', () => {
                 await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(playback));
                 await viewer.show(viewer.raster.picture('#00ff00'));
                 await vi.waitFor(() => expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ changes: 1 }));
-                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.changed'));
+                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.screenChanged'));
                 await viewer.loseStream();
                 await vi.waitFor(() => expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'unavailable' }));
                 call.endReply(reply);
@@ -332,7 +526,7 @@ describe('a watch started by speaking', () => {
                 const unavailable = resolveComputerRegionWatchMessage(viewer.feature.regionWatch.read(viewer.binding));
                 expect(unavailable).toBeTruthy();
                 await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(unavailable)));
-                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.changed'));
+                expect(call.spokenTexts().join('\n')).not.toContain(t('voicePresence.heldPicture.screenChanged'));
             } finally {
                 share.abort();
                 await viewer.screen.unmount();
@@ -738,21 +932,93 @@ describe('a Session watched by speaking', () => {
                 item_id: playback.id, transcript: confirmation });
             call.endReply('watch-confirmation');
             const repliesAtPlayback = call.replyRequests();
+            const spokenTextsAtPlayback = call.spokenTexts();
 
             const next = call.personSays('Wait, one more thing.');
             await vi.waitFor(() => {
                 const end = call.sent().find(event => event.item?.call_id === 'end')?.item.output;
                 expect(JSON.parse(end ?? '{}')).toMatchObject({ errorCode: 'tool_cancelled' });
-                expect(call.replyRequests()).toBeGreaterThan(repliesAtPlayback);
+                expect(call.replyRequests()).toBe(repliesAtPlayback + 1);
             });
             call.beginReply(next);
             call.endReply(next);
             await settled();
+            expect(call.replyRequests()).toBe(repliesAtPlayback + 1);
+            expect(call.spokenTexts()).toEqual(spokenTextsAtPlayback);
             expect(call.forcedWords()).toEqual([confirmation]);
             expect(followWrites()).toHaveLength(1);
             expect(getVoiceSessionSnapshot().status).toBe('connected');
         });
     });
+
+    it.each([true, false])('answers once when a person speaks over an in-call Watch confirmation (shared: %s)', async shared => {
+        await setUpNotificationBoundary('off');
+        await withCall(async call => {
+            const surface = new AbortController();
+            let sharedTab: Awaited<ReturnType<typeof shareBrowserTabForWatch>> | undefined;
+            try {
+                const watch = call.askFor('Tell me when Blue notes is done.', 'startVoiceWatch', afterCall('finished'));
+                void watch.catch(() => {});
+                const confirmation = [t('voiceSurface.followAfterCallOff'), t('voiceSurface.followInCall')].join(' ');
+                await vi.waitFor(() => expect(call.forcedWords()).toEqual([confirmation]));
+                if (shared) sharedTab = await shareBrowserTabForWatch(surface.signal);
+                const playback = call.sent().find(event => event.item?.type === 'force_message')!.item;
+                const start = call.sent().length;
+                const sourceCount = call.speaker.sources.length;
+                call.beginReply('watch-confirmation', playback.id);
+                call.emit({ type: 'response.output_audio.delta', response_id: 'watch-confirmation', item_id: playback.id,
+                    delta: Buffer.from(new Int16Array(24_000).fill(8_000).buffer).toString('base64') });
+                await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(sourceCount));
+                const overlapId = 'watch-overlap';
+                call.emit({ type: 'input_audio_buffer.speech_started', item_id: overlapId });
+                await settled();
+                call.emit({ type: 'response.done', response: { id: 'watch-confirmation', status: 'cancelled', output: [] } });
+                for (const source of call.speaker.sources.slice(sourceCount)) source.onended?.();
+                await settled();
+                call.emit({ type: 'input_audio_buffer.committed', item_id: overlapId });
+                call.emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: overlapId,
+                    transcript: 'What do you see on the page?' });
+                call.emit({ type: 'input_audio_buffer.speech_stopped', item_id: overlapId });
+
+                const outcome = await watch;
+                expect(outcome).toMatchObject({ ok: true, notification: 'notifications_off', watchingInCall: true });
+                expect(outcome.notificationTold).not.toBe(true);
+                await vi.waitFor(() => expect(call.sent().slice(start).some(event => event.type === 'response.create')).toBe(true));
+                await settled();
+                const interactions = () => call.sent().slice(start).flatMap(event => {
+                    if (event.type === 'response.create') return ['reply'];
+                    if (event.item?.content?.some((part: { type: string }) => part.type === 'input_image')) return ['picture'];
+                    return [];
+                });
+                expect(interactions()).toEqual(shared ? ['picture', 'reply'] : ['reply']);
+                call.beginReply('overlap-answer');
+                call.endReply('overlap-answer');
+                await settled();
+                expect(interactions()).toEqual(shared ? ['picture', 'reply'] : ['reply']);
+                expect(call.forcedWords()).toEqual([confirmation]);
+                expect(followWrites()).toEqual([]);
+                expect(getVoiceSessionSnapshot().status).toBe('connected');
+
+                const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+                const feature = await getRegisteredVoiceVisualFeature();
+                expect(feature?.runWatch.read()?.status).toBe('watching');
+                const report = t('voicePresence.sessionWatch.finished', { name: 'Blue notes' });
+                await vi.waitFor(() => {
+                    endTurn('completed');
+                    expect(feature?.runWatch.read()?.status).toBe('finished');
+                    expect(call.spokenTexts().filter(text => text?.includes(report))).toHaveLength(1);
+                });
+                call.beginReply('watch-finished');
+                call.endReply('watch-finished');
+                await settled();
+                expect(call.spokenTexts().filter(text => text?.includes(report))).toHaveLength(1);
+            } finally {
+                sharedTab?.stop();
+                surface.abort();
+            }
+        });
+    });
+
 
     it('refuses a Watch hang-up operand for a request to hang up later', async () => {
         await setUpNotificationBoundary('enabled', async () =>
@@ -838,6 +1104,22 @@ describe('a Session watched by speaking', () => {
         });
     });
 
+    it('arms the wish on the ended Turn when a helper still owes an answer', async () => {
+        await setUpNotificationBoundary('enabled', async () =>
+            Response.json({ changed: true, follow, voiceInitialSnapshotPending: false }));
+        setStatus('completed');
+        environment.sessionHttp.replaceSession(sessionId, {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, activeAt: Date.now(), metadata }),
+            latestTurnId: 'blue-turn', latestTurnStatus: 'completed', latestTurnHelpersOut: 'this_request',
+        });
+        await withCall(async call => {
+            const result = await call.askFor('Notify me when Blue notes finishes', 'startVoiceWatch', afterCall('finished'));
+            expect(result).toMatchObject({ ok: true, notification: 'armed' });
+            expect(followWrites()).toHaveLength(1);
+            expect(JSON.parse(String(followWrites()[0]?.[1]?.body))).toEqual({ once: { kind: 'turn_finished', sourceTurnId: 'blue-turn' } });
+        });
+    });
+
     it('says the Session already finished and leaves Follow untouched', async () => {
         setStatus('completed');
         await withCall(async call => {
@@ -877,6 +1159,56 @@ describe('a Session watched by speaking', () => {
             await sessionHears(sessionId, { kind: 'user-text', id: 'next', localId: null, text: 'And the second list?', createdAt: Date.now() });
             await sessionAnswers(sessionId, 'The second list is ready.');
             expect(call.spokenTexts()).toHaveLength(2);
+        });
+    });
+
+    it.each(['helper failure', 'inactive Session'] as const)('keeps a watched Session open until %s', async settlement => {
+        await withCall(async call => {
+            const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
+            const { sync } = await import('@/sync/syncEngine');
+            const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
+            let seq = 1;
+            const startedAt = Date.now();
+            const push = async (latestTurnId: string, latestTurnStatus: PrimaryTurnStatusV1, active: boolean,
+                latestTurnHelpersOut?: 'this_request') => {
+                status = latestTurnStatus;
+                const latestTurnStatusObservedAt = startedAt + seq;
+                const fields = { latestTurnId, latestTurnStatus, latestTurnStatusObservedAt };
+                environment.sessionHttp.replaceSession(sessionId, {
+                    ...createPlainSessionCurrentProjectionRecordFixture({
+                        id: sessionId, active, activeAt: startedAt, metadata, updatedAt: latestTurnStatusObservedAt,
+                    }),
+                    ...fields, latestTurnHelpersOut,
+                });
+                seq += 1;
+                const update = {
+                    id: `watched-turn-${seq}`, seq, createdAt: Date.now(),
+                    body: { t: 'update-session', id: sessionId, ...fields, active, activeAt: latestTurnStatusObservedAt,
+                        pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0 },
+                };
+                await handleUpdate(update);
+                for (const socket of homeSockets) for (const listener of socket.listeners('update')) listener(update);
+                socketApplyFrame.flushNow();
+                await vi.waitFor(() => expect(storage.getState().sessions[sessionId]).toMatchObject({ latestTurnId, latestTurnStatus, active }));
+                await settled();
+            };
+            await push('blue-turn', 'completed', true, 'this_request');
+            expect(await call.askFor('Tell me when Blue notes is done', 'startVoiceWatch', watch))
+                .toMatchObject({ ok: true, status: 'completed' });
+            call.beginReply('confirmed');
+            call.endReply('confirmed');
+            await settled();
+            expect(call.spokenTexts()).toEqual([]);
+
+            if (settlement === 'helper failure') {
+                await push('helper-answer', 'in_progress', true);
+                expect(call.spokenTexts()).toEqual([]);
+                await push('helper-answer', 'failed', true);
+            } else {
+                await push('blue-turn', 'completed', false, 'this_request');
+            }
+            const sentence = settlement === 'helper failure' ? 'voicePresence.sessionWatch.failed' : 'voicePresence.sessionWatch.finished';
+            await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringContaining(t(sentence, { name: 'Blue notes' }))]));
         });
     });
 
@@ -1312,7 +1644,7 @@ describe('a Session watched by speaking', () => {
                 } else {
                     call.endReply('waiting');
                 }
-                const pending = `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+                const pending = `${t('voiceSurface.sessionSendQueued', { title: 'Harbour' })}. ${t('session.askRecord.noAnswerYet')}`;
                 await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(pending)));
                 call.beginReply('send_returned');
                 if (spokenReplies === 'always') {
@@ -1481,9 +1813,8 @@ describe('a Session watched by speaking', () => {
                 call.endReply('display-watched');
                 const listed = await call.askFor('What are you watching?', 'getVoiceWatches', {});
                 expect(listed).toMatchObject({ ok: true, watches: [
-                    // A Run is known by the Session it belongs to; Voice may not read its ID aloud.
-                    { kind: 'run', label: title, id: expect.any(String) },
-                    { kind: 'marked_region' },
+                    { kind: 'run', label: t('runPage.intentTitles.delegate'), id: expect.any(String) },
+                    { kind: 'whole_picture' },
                 ] });
                 expect(listed.watches[0].label).not.toContain(run.runId);
                 const [runWatch] = listed.watches as { id: string }[];
@@ -1495,7 +1826,7 @@ describe('a Session watched by speaking', () => {
                 } } });
                 const privateList = await call.askFor('Stop watching that', 'getVoiceWatches', {});
                 expect(privateList).toMatchObject({
-                    ok: true, watches: [{ id: runWatch!.id }, { kind: 'marked_region' }],
+                    ok: true, watches: [{ id: runWatch!.id }, { kind: 'whole_picture' }],
                 });
                 expect(privateList.watches[0]).not.toHaveProperty('label');
                 call.beginReply('which-watch');
@@ -1515,7 +1846,7 @@ describe('a Session watched by speaking', () => {
                 expect(call.spokenTexts()).toEqual([]);
                 expect(viewer.feature.regionWatch.read(viewer.binding)).toMatchObject({ status: 'watching' });
                 expect(await call.askFor('What are you watching now?', 'getVoiceWatches', {}))
-                    .toMatchObject({ ok: true, watches: [{ kind: 'marked_region' }] });
+                    .toMatchObject({ ok: true, watches: [{ kind: 'whole_picture' }] });
             } finally {
                 finished.resolve();
                 share.abort();
@@ -1728,7 +2059,7 @@ describe('a Session watched by speaking', () => {
     });
 });
 
-function installTwoRunWaits() {
+function installTwoRunWaits(titles?: Readonly<Record<string, string>>) {
     const firstEnded = createDeferred<void>();
     const secondEnded = createDeferred<void>();
     sessionRpc.mockImplementation(async (method, params) => {
@@ -1737,7 +2068,10 @@ function installTwoRunWaits() {
         const run = { runId, callId: `call_${runId}`, sidechainId: `side_${runId}`, intent: 'delegate',
             backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 };
-        if (method.endsWith('.get')) return { run: { ...run, status: 'running' } };
+        if (method.endsWith('.get')) {
+            const title = titles?.[runId];
+            return { run: { ...run, status: 'running', ...(title ? { display: { title } } : {}) } };
+        }
         const first = runId === 'run_first';
         await (first ? firstEnded : secondEnded).promise;
         const status = first ? 'cancelled' : 'succeeded';
@@ -1749,9 +2083,73 @@ function installTwoRunWaits() {
 const namedRunWatch = (runId: string) => ({ target: { kind: 'run', runId, sessionId: SESSION_ID } });
 
 describe('a result that still waits to be said', () => {
-    it('stops only the named Run when two Runs are active', async () => {
+    it('stops the speaking Brief and still tells the next Watch result', async () => {
         const { firstEnded, secondEnded } = installTwoRunWaits();
+        const { voice } = storage.getState().settings;
+        await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
+        const { VoiceBriefBlock } = await import('@/components/voice/brief/VoiceBrief');
+        const { executeVoiceBriefOperation } = await import('@/components/voice/brief/voiceBriefActionRuntime');
+        const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
         try {
+            await withCall(async call => {
+                expect(await call.askFor('Tell me when the Run is done', 'startVoiceWatch', namedRunWatch('run_second')))
+                    .toMatchObject({ status: 'completed' });
+                call.beginReply('watch-confirmed');
+                call.endReply('watch-confirmed');
+                const feature = await getRegisteredVoiceVisualFeature();
+                if (!feature?.available) throw new Error('Expected the mounted Watch owner');
+                expect(feature.runWatch.read()).toMatchObject({ status: 'watching' });
+
+                const brief = await renderScreen(React.createElement(VoiceBriefBlock, { onClose() {} }));
+                let approve = () => {};
+                const approved = new Promise<void>(resolve => { approve = resolve; });
+                try {
+                    const replies = call.replyRequests();
+                    await act(async () => {
+                        expect(executeVoiceBriefOperation('request')).toMatchObject({ ok: true, result: { status: 'sent' } });
+                    });
+                    await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
+                    call.beginReply('brief', 'brief_item');
+                    call.playReply('brief');
+                    await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+                    const speaker = call.speaker.sources.at(-1)!;
+                    await feature.waitingRequests.follow({ actionId: 'browser.automation.setValue', input: {}, subject: new AbortController().signal,
+                        async run({ ask }) {
+                            ask('request', { serverId: environment.accountConnection.home.id, accountId: 'person' });
+                            await approved;
+                            return { ok: true, result: { status: 'succeeded' } };
+                        } });
+                    await act(async () => {
+                        expect(executeVoiceBriefOperation('stop')).toMatchObject({ ok: true });
+                        await settled();
+                    });
+                    await vi.waitFor(() => expect(call.sent()).toContainEqual(expect.objectContaining({ type: 'response.cancel' })));
+                    expect(speaker.stop).toHaveBeenCalled();
+                    call.emit({ type: 'response.done', response: { id: 'brief', status: 'cancelled', output: [] } });
+                    speaker.onended?.();
+                    approve();
+                    await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining('go on with what they asked for')));
+                    call.beginReply('approval-outcome');
+                    call.endReply('approval-outcome');
+                    expect(feature.runWatch.read()).toMatchObject({ status: 'watching' });
+                    secondEnded.resolve();
+                    await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(t('voicePresence.runWatch.finished'))));
+                } finally {
+                    approve();
+                    await brief.unmount();
+                }
+            });
+        } finally {
+            firstEnded.resolve();
+            secondEnded.resolve();
+        }
+    });
+
+    it('stops only the named Run when two Runs are active', async () => {
+        const { firstEnded, secondEnded } = installTwoRunWaits({ run_first: 'Cedar audit', run_second: 'Willow build' });
+        try {
+            const { voice } = storage.getState().settings;
+            await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
             await withCall(async call => {
                 for (const [runId, reply] of [['run_first', 'first_confirmed'], ['run_second', 'second_confirmed']] as const) {
                     expect(await call.askFor('Tell me when this Run is done', 'startVoiceWatch', namedRunWatch(runId)))
@@ -1760,11 +2158,11 @@ describe('a result that still waits to be said', () => {
                     call.endReply(reply);
                 }
                 const list = await call.askFor('What are you watching?', 'getVoiceWatches', {});
-                expect(list).toMatchObject({ ok: true, watches: [{ kind: 'run' }, { kind: 'run' }] });
+                expect(list).toMatchObject({ ok: true, watches: [{ kind: 'run', label: 'Cedar audit' }, { kind: 'run', label: 'Willow build' }] });
                 const [first, second] = list.watches as [{ id: string }, { id: string }];
                 call.beginReply('listed');
                 call.endReply('listed');
-                expect(await call.askFor('Stop watching the first Run', 'stopVoiceWatch', { watchId: first.id }))
+                expect(await call.askFor('Stop watching Cedar audit', 'stopVoiceWatch', { watchId: first.id }))
                     .toMatchObject({ status: 'completed' });
                 call.beginReply('stopped');
                 call.endReply('stopped');
@@ -2347,4 +2745,48 @@ describe('host text during a call', () => {
             expect(call.replyRequests()).toBe(before + 3);
         });
     });
+});
+
+it('starts again in the hidden conversation and keeps its working target', async () => {
+    const call = await openHostedVoiceCall(environment);
+    try {
+        const { executeVoiceConversationAction } = await import('@/sync/ops/actions/voiceConversationAction');
+        const { getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+        const { writeVoiceConversationScopeMetadata } = await import('@/voice/persistence/voiceConversationScopeMetadata');
+        const serverId = environment.accountConnection.home.id;
+        const target = { serverId, sessionId: 'continued-target' };
+        const carrier = { serverId, sessionId: 'hidden-continuation' };
+        const targetMetadata = { path: '/notes', host: 'test', name: 'Notes' };
+        const carrierMetadata = writeVoiceConversationScopeMetadata({ path: '/notes', host: 'test',
+            ...buildSystemSessionMetadataV1({ key: VOICE_CONVERSATION_SYSTEM_SESSION_KEY, hidden: true }),
+        }, { kind: 'session_root', sessionRootId: target.sessionId });
+        for (const [address, metadata] of [[target, targetMetadata], [carrier, carrierMetadata]] as const) {
+            environment.sessionHttp.replaceSession(address.sessionId, createPlainSessionCurrentProjectionRecordFixture({
+                id: address.sessionId, metadata, metadataVersion: 1, active: true,
+            }));
+            storage.getState().applySessions([createSessionFixture({ id: address.sessionId, serverId,
+                encryptionMode: 'plain', metadata, metadataVersion: 1, active: true })]);
+        }
+        environment.allowedTranscriptMessageUrls.add(environment.transcriptMessageUrl(carrier.sessionId));
+        const features = createRootLayoutFeaturesResponse({ features: { voice: { enabled: true, happierVoice: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const { isRuntimeFeatureEnabled } = await import('@/sync/domains/features/featureDecisionInputs');
+        expect(await isRuntimeFeatureEnabled({ featureId: 'voice' })).toBe(true);
+        const context = { navigate() {} };
+        const end = () => executeVoiceConversationAction('ui.voice_global.end',
+            { expectedAttempt: getVoiceSessionPresentedAttemptId() }, context);
+        await act(async () => {
+            expect(await end()).toMatchObject({ status: 'completed' });
+            const continued = await executeVoiceConversationAction('ui.voice_global.continue_conversation',
+                { expectedAttempt: null, conversationSessionAddress: carrier }, context);
+            expect(continued, continued.status === 'unavailable' ? continued.code : '').toMatchObject({ status: 'completed' });
+        });
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({ conversationSessionAddress: carrier, targetSessionAddress: target });
+        await act(async () => {
+            expect(await end()).toMatchObject({ status: 'completed' });
+            expect(await executeVoiceConversationAction('ui.voice_global.start',
+                { expectedAttempt: null, target: { kind: 'default' } }, context)).toMatchObject({ status: 'completed' });
+        });
+        expect(getVoiceSessionPresentedBinding()).toMatchObject({ conversationSessionAddress: carrier, targetSessionAddress: target });
+    } finally { await call.close(); }
 });

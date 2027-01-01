@@ -74,6 +74,21 @@ access show its deployment status in the list. The badge indicates when the
 preview is still being deployed or is serving an older commit. Open the pull
 request in Happier for preview details.
 
+### Go through GitHub comments one by one
+
+In 0.3 development, the **Feedback** tab of a GitHub pull request says how many
+review comments are still open. Press **One by one** to go through them. For
+each comment, choose one answer:
+
+- **Leave it** writes nothing to GitHub.
+- **Reply** posts your answer in that comment's thread at once. You can't take
+  it back in Happier.
+- **Fix it** adds the comment to one message for the agent. You can add to the
+  message before you send it at the end.
+
+GitHub keeps which comments are open, and none of these answers resolves one.
+Your choices last while the pull request's page is open.
+
 ### Delete your own GitHub comments
 
 In a GitHub issue or pull request, select **Delete comment** next to one of your
@@ -296,6 +311,66 @@ Reviews agree. When **A session each** asks you to set up the next Session in
 the same Home, it offers the Agent and model from your previous choice when
 available. You can choose a different checkout for each Session.
 
+## Work on an issue as a Task
+
+In 0.3 development, work on an outside issue has a [Task](/code/tasks) in Happier.
+Press **Fix** on an issue and Happier makes the Task, takes it for a new session and
+sends the Agent what the issue says. The button names the Agent. If Happier doesn't
+know which folder or Agent to use, it asks first.
+
+Happier takes the Task before it sends anything. If somebody else already has it,
+you read who, and nothing is sent. So two Agents don't fix the same issue without
+knowing of each other. The issue stays one row in your list, and shows every Task about it.
+
+The menu beside the button offers other ways. **Send to a Session…** gives the
+issue to a session you already have, and **Only link it…** connects a session
+without asking it to do anything.
+
+On a pull request, **Fix** takes the Task of the issue it is linked to first. So does
+a review that you start with **Fix confirmed issues and review again**. For that, the folder needs to be on the pull
+request's newest commit, without uncommitted changes.
+
+**Ask**, **Investigate** and **Review** don't make a Task. For an action of your
+own, switch on **Takes the task** in the **Actions** editor.
+
+### Hand over several issues at once
+
+Select the issues and answer **Who should look after them?**
+
+- **One session for all**: one Agent takes one after the other.
+- **A session each**: they work side by side, in a session folder of their own.
+- **Let an agent organise it**: an Agent puts together what belongs together.
+
+With the first two, Happier takes a Task for each issue. An issue somebody else already has
+is left out and named, and the others go on.
+
+### Close the issue when the work is done
+
+GitHub often closes an issue when its pull request is merged. If it stays open,
+the Task says so and offers **Close** with the issue's name. For a tracker with
+other statuses it can offer to move the issue there instead. Happier doesn't
+close or move an issue without your press.
+
+If the result is an answer and not a pull request, you may find **A comment for the
+issue** with it. Nothing is posted by itself. Copy it, change what you like, and
+post it there.
+
+### Start by itself when an issue is given to you
+
+Choose **Start by itself…** in the menu of **PRs & Issues** to have an Agent begin
+whenever somebody assigns you a GitHub issue. You need GitHub under **Manage
+sources**.
+
+1. Choose how many may run **At once**. The others wait for a place.
+2. Under **With**, choose the Agent.
+3. Under **Options**, check the computer, whether each issue gets its own worktree,
+   and which sources count.
+4. Press **Turn it on**.
+
+Only issues given to you start, and nothing is merged or closed without you. The
+computer has to be on. Happier saves this as a [Workflow](/extras/automations), so
+you can also open and change it there. Use **Turn off** in the same window to end it.
+
 ## Customize triage actions in development
 
 Open the **Actions** editor in **PRs & Issues** to add an action or change the
@@ -341,6 +416,7 @@ says so and shows any saved excerpts.
 
 ## Related
 
+- [Tasks](/code/tasks) — jobs, what waits for what, and what to do when work comes back.
 - [Pull requests](/code/pull-requests) — creating one, rather than triaging it.
 - [Review comments](/code/review-comments) — marking up the diff once you are in.
 - [Automations](/extras/automations) — starting work from a repository event rather than from the list.

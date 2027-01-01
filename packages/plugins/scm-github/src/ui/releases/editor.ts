@@ -122,7 +122,7 @@ export function createReleaseEditorV1(options: Readonly<{
             case 'applyGenerated': {
                 if (!state.proposal) return { status: 'unavailable' };
                 if (operation.mode === 'use' && (state.fields.name !== '' || state.fields.body !== '')) return { status: 'rejected' };
-                const fields = { ...state.fields, ...state.proposal };
+                const fields = { ...state.fields, name: state.fields.name || state.proposal.name, body: state.proposal.body };
                 publish({ fields, dirty: !fieldsMatch(fields, state.saved), proposal: null, proposalFor: null, review: null }); break;
             }
             case 'command': switch (operation.command) {

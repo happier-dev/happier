@@ -11,6 +11,8 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
+import { createLeveledSettingStartErrorV1 } from '@happier-dev/protocol/teams/managedDefaults';
+
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -46,6 +48,34 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('presents the typed owner-only refusal for a plan change', () => {
+        const phase = 'rpc.handler.permission.native_choice';
+        const errorCode = 'policy_denied_field';
+        alertComposerError(new HappyError('permission_response_invalid', false, {
+            code: 'permission_response_invalid',
+            failureCause: { phase, errorClass: 'RpcError', errorCode, httpStatus: null },
+        }));
+        expect(openedAlert()).toMatchObject({
+            message: 'tools.exitPlanMode.planChangeOwnerOnly',
+            disclosed: { code: 'permission_response_invalid', phase, causeCode: errorCode },
+        });
+    });
+
+    it.each([
+        ['settings_repair_required', 'leveledSettings.unread.update', { status: 'repair_required' as const }],
+        ['permission_denied', 'leveledSettings.unread.reach', { status: 'unavailable' as const,
+            failure: { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false } }],
+    ])('names the Fixed setting that can’t be read when it refuses a Send (%s)', (errorCode, helps, issue) => {
+        const refusal = createLeveledSettingStartErrorV1({ ...issue, source: 'team', lock: { organization: 'Engineering' }, groupConflict: false }, 'coordinationBigWork');
+        const details = 'details' in refusal ? refusal.details : undefined;
+        const reason = `${t('leveledSettings.unread.fixed', { setting: t('leveledSettings.bigWork.title'), name: 'Engineering' })} ${t(helps as 'leveledSettings.unread.update')}`;
+        alertComposerError(new HappyError(errorCode, false, { code: errorCode, details }));
+        expect(openedAlert()).toMatchObject({ message: reason, disclosed: { code: errorCode } });
+        vi.mocked(Modal.alert).mockClear();
+        alertComposerActionResultFailure({ ok: false, errorCode, error: errorCode, details });
+        expect(openedAlert().message).toBe(reason);
+    });
+
     it('gives the reason of a refused Ask to one Session', () => {
         alertComposerActionResultFailure({ ok: true, result: { status: 'rejected', localId: 'ask', code: 'session_input_target_unavailable' } });
         expect(openedAlert().message).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
@@ -253,6 +283,26 @@ describe('the composer failure presenter', () => {
             alertComposerActionResultFailure(refusal, { sessionMachineMissing });
             expect(openedAlert().message).not.toContain(t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }));
         }
+    });
+
+    it.each(['thrown', 'settled'] as const)('says the computer was deleted when a %s Send is refused for its Session', delivery => {
+        const deleted = { sessionMachineMissing: true, sessionMachineDeleted: true };
+        for (const errorCode of ['target_unavailable', 'admission_unavailable', 'access_denied']) {
+            if (delivery === 'thrown') alertComposerError(new HappyError(errorCode, false, { code: errorCode }), undefined, deleted);
+            else alertComposerActionResultFailure({ type: 'send_failed', errorCode }, deleted);
+            expect(openedAlert()).toMatchObject({
+                title: t('session.machineDeleted'),
+                message: `${t('session.machineNoLongerAvailable')} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}`,
+                disclosed: { code: errorCode },
+            });
+            vi.mocked(Modal.alert).mockClear();
+        }
+        // A refusal about something else keeps its own words, and so does a computer that is still there.
+        alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'session_input_invalid' }, deleted);
+        expect(openedAlert().title).toBe(t('common.error'));
+        vi.mocked(Modal.alert).mockClear();
+        alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'target_unavailable' }, { sessionMachineMissing: false });
+        expect(openedAlert()).toMatchObject({ title: t('common.error'), message: t('errors.actionTargetUnavailable') });
     });
 
     it('explains withdrawal for a typed Machine refusal only when the computer is missing', () => {

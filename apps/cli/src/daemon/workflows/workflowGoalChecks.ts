@@ -1,19 +1,24 @@
 import { assertFiringWorkflowTriggerCurrent, type FiringWorkflowTriggerForSession } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import {
-  KEEP_GOING_CHECK_PROMPT, KEEP_GOING_CHECK_STEP_ID, KEEP_GOING_OPINION_PENDING,
-  KEEP_GOING_SCOPE_CHANGED_FIELD, KEEP_GOING_OPINION_PROMPT, KEEP_GOING_OPINION_STEP_ID, KEEP_GOING_GOAL_SOURCES_BLOCK_ID,
-  KeepGoingGoalSourceSnapshotV1Schema,
+  KEEP_GOING_CHECK_STEP_ID, KEEP_GOING_OPINION_PENDING, KEEP_GOING_SCOPE_CHANGED_FIELD, KEEP_GOING_GOAL_SOURCES_BLOCK_ID,
+  isKeepGoingCheckStepV1, isKeepGoingOpinionStepV1, KeepGoingGoalSourceSnapshotV1Schema,
 } from '@happier-dev/protocol/workflows/builtins/keepGoing';
-import { WorkflowGoalCheckConditionAnswerV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
-import { evaluateWorkflowGoalV1, type WorkflowGoalEvaluationInputV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
+import { readWorkflowGoalReviewSourceV1, WorkflowGoalCheckConditionAnswerV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { evaluateWorkflowGoalV1, readWorkflowGoalReviewEvidenceV1, type WorkflowGoalEvaluationInputV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 import { withCheckedCondition, type SessionGoalCheckBatchV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { isKeepGoingTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readCliReviewRoundEvidence } from '@/agent/reviews/readReviewRoundEvidence';
+import type { ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import type { WorkflowGoalCheckPublication } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { logger } from '@/ui/logger';
+import { WorkflowMetricPeriodV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { resolveWorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
-import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
+import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore, WorkflowStepExecutor } from './coordinator';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 
 export type PublishWorkflowGoalCheck = (input: Readonly<{
@@ -21,6 +26,50 @@ export type PublishWorkflowGoalCheck = (input: Readonly<{
   batch: SessionGoalCheckBatchV1;
   signal?: AbortSignal;
 }>) => Promise<WorkflowGoalCheckPublication>;
+
+type WorkflowGoalStepExecution = Parameters<WorkflowStepExecutor>[0];
+
+/** Reads a Review round the Goal names, for the person this check works for. */
+export type ReadWorkflowGoalReviewRound = (
+  round: Parameters<ReadGoalReviewRound>[0], execution: WorkflowGoalStepExecution,
+) => ReturnType<ReadGoalReviewRound>;
+
+type WorkflowGoalAccount = Readonly<{
+  accountId: string;
+  token: string;
+  credentials: Parameters<typeof readCliReviewRoundEvidence>[1]['credentials'];
+  origin: WorkflowAcceptedOriginV1 | undefined;
+}>;
+
+/** A Run touches its origin Session's Goal, and what that Goal names, only as the Account it was asked for by. */
+export function isWorkflowGoalAccount({ accountId, token, credentials, origin }: WorkflowGoalAccount, originSessionId: string | undefined): boolean {
+  if (originSessionId === undefined || originSessionId !== origin?.originSessionId || credentials.token !== token) return false;
+  const requester = readWorkflowOriginRequester(origin)?.requester;
+  return !requester || requester.accountId === accountId;
+}
+
+/** Names the Run's Account for its own Goal call. Work asked for by somebody else, or by nobody known, stays unnamed. */
+export function nameWorkflowGoalAccount(context: ActionExecutorContext, accountId: string): ActionExecutorContext {
+  const cause = context.actionRequestAttributionV1;
+  return context.runtimeAccountId || cause && cause.requester?.accountId !== accountId
+    ? context : { ...context, runtimeAccountId: accountId };
+}
+
+export function createWorkflowGoalReviewReader(params: WorkflowGoalAccount & Readonly<{
+  serverHttpBaseUrl: string;
+  execute: Parameters<typeof readCliReviewRoundEvidence>[1]['execute'];
+  buildActionContext: (execution: WorkflowGoalStepExecution) => ActionExecutorContext | Promise<ActionExecutorContext>;
+}>): ReadWorkflowGoalReviewRound {
+  return async (address, execution) => {
+    if (!isWorkflowGoalAccount(params, execution.originSessionId)) {
+      return { address, admitted: false, reason: 'action_account_scope_changed' };
+    }
+    // An ordinary Run's context can lack its Account, and the reader refuses work that names nobody.
+    const context = { ...await params.buildActionContext(execution), runtimeAccountId: params.accountId };
+    return await readCliReviewRoundEvidence(address, { credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl,
+      execute: params.execute, context: execution.signal ? { ...context, signal: execution.signal } : context });
+  };
+}
 
 export async function readWorkflowGoalCheckBatchForTrigger(
   batch: SessionGoalCheckBatchV1,
@@ -52,35 +101,41 @@ function address(row: WorkflowCoordinatorInvocation) {
   return { runId: row.runId, invocationRecordId: row.recordId, invocationAttempt: String(row.attempt) };
 }
 
+function answerKey(conditionId: string, caseId?: string) {
+  return JSON.stringify([conditionId, caseId ?? null]);
+}
+
 function readAnswers(value: WorkflowJsonValue | undefined) {
   const answers = Array.isArray(value) ? value.flatMap(item => {
     const parsed = WorkflowGoalCheckConditionAnswerV1Schema.safeParse(item);
     return parsed.success ? [parsed.data] : [];
   }) : [];
-  const byCondition = new Map(answers.map(answer => [answer.conditionId, answer]));
-  if (byCondition.size !== answers.length) {
-    // Conflicting duplicate answers do not establish that condition.
+  const byCriterion = new Map(answers.map(answer => [answerKey(answer.conditionId, answer.caseId), answer]));
+  if (byCriterion.size !== answers.length) {
+    // A duplicate answer leaves only that criterion address unproved.
     const seen = new Set<string>();
     for (const answer of answers) {
-      if (seen.has(answer.conditionId)) byCondition.delete(answer.conditionId);
-      seen.add(answer.conditionId);
+      const key = answerKey(answer.conditionId, answer.caseId);
+      if (seen.has(key)) byCriterion.delete(key);
+      seen.add(key);
     }
   }
-  return byCondition;
+  return byCriterion;
 }
 
 export function createWorkflowGoalCheckSettlement(
   publish: PublishWorkflowGoalCheck,
   store: Pick<WorkflowCoordinatorStore, 'readCurrent'>,
+  readReviewRound: ReadWorkflowGoalReviewRound,
 ): NonNullable<WorkflowCoordinatorDependencies['settleStepResult']> {
   return async ({ step, invocation, execution, result }) => {
-    const checker = step.id === KEEP_GOING_CHECK_STEP_ID && step.document.text === KEEP_GOING_CHECK_PROMPT;
-    const second = step.id === KEEP_GOING_OPINION_STEP_ID && step.document.text === KEEP_GOING_OPINION_PROMPT;
+    const checker = isKeepGoingCheckStepV1(step);
+    const second = isKeepGoingOpinionStepV1(step);
     const output = asObject(result);
     const originSessionId = execution.originSessionId;
     if ((!checker && !second) || !output || !originSessionId || execution.sourceKey !== '$root'
       || execution.executionTarget.kind !== 'detached_run' || execution.execution.permissionMode !== 'read-only'
-      || step.input[0]?.kind !== 'session_context') return result;
+      || step.input[0]?.kind !== 'session_context' || step.input[0].session !== undefined) return result;
     if (execution.source?.kind !== 'catalog'
       || !isKeepGoingTriggerTargetV1({ kind: 'workflow', ref: execution.source.ref })) return result;
     const seenGoal = readGoal(execution.input.values[0]);
@@ -89,7 +144,7 @@ export function createWorkflowGoalCheckSettlement(
       blockId: KEEP_GOING_CHECK_STEP_ID, scope: { kind: 'outer', levels: 1 },
     }) : undefined;
     if (second && (retained?.row?.lifecycle !== 'completed' || !retained.block || !('kind' in retained.block) || retained.block.kind !== 'step'
-      || retained.block.document.text !== KEEP_GOING_CHECK_PROMPT)) return result;
+      || !isKeepGoingCheckStepV1(retained.block))) return result;
     const check = retained?.row ?? invocation;
     const checkedOutput = second ? asObject(check.result) : output;
     if (!checkedOutput || (second && checkedOutput.verdict !== KEEP_GOING_OPINION_PENDING)) return result;
@@ -102,9 +157,12 @@ export function createWorkflowGoalCheckSettlement(
       blockId: KEEP_GOING_GOAL_SOURCES_BLOCK_ID, scope: second ? { kind: 'outer', levels: 1 } : { kind: 'current' },
     }) : undefined;
     const sourceRow = sourceGroup?.row;
+    const sourceBlock = sourceGroup?.block;
+    const sourceLeaves = sourceBlock && 'kind' in sourceBlock && sourceBlock.kind === 'if' ? sourceBlock.then : [];
     const evaluatedSources = admitted && sourceRow?.container?.kind === 'if' && sourceRow.container.selected === 'then'
       ? await Promise.all(admitted.sources.map(async (selected, index) => ({
           selected,
+          leaf: sourceLeaves[index],
           row: await store.readCurrent({ runId: check.runId, blockId: selected.blockId, scope: sourceRow.path.scope,
             parentKey: sourceRow.key, memberOrdinal: String(index) }),
         })))
@@ -123,87 +181,134 @@ export function createWorkflowGoalCheckSettlement(
     const opinionAddress = second && seenGoal?.id === goal.id && seenGoal.revision === goal.revision
       ? address(invocation) : undefined;
     const answers = readAnswers(checkedOutput.conditionAnswers);
-    const basis = { revision: goal.revision,
-      environment: execution.workspace.machineId, runner: check.runId };
+    const opinionAnswers = opinionAddress ? readAnswers(output.conditionAnswers) : undefined;
+    const revision = goal.revision;
+    const basis = { revision, environment: execution.workspace.machineId, runner: check.runId };
     const source = { ...basis, invocation: checkAddress };
     const evidence: WorkflowGoalEvaluationInputV1['evidence'][number][] = [];
-    const selections: WorkflowGoalEvaluationInputV1['expected']['selections'] = goal.conditions.map(condition => {
-      const answer = answers.get(condition.id);
-      if (condition.kind === 'qualitative' && condition.proof === 'self' && answer && answer.verdict !== 'not_known') {
-        evidence.push({ revision: goal.revision!, conditionId: condition.id,
-          observation: { source, passed: answer.verdict === 'met' } });
-      }
-      const opinion = condition.proof === 'independent' && (condition.kind === 'measure' || answer?.verdict === 'met')
-        ? opinionAddress : undefined;
-      if (opinion && (output.verdict === 'agree' || output.verdict === 'disagree')) {
-        evidence.push({ revision: goal.revision!, conditionId: condition.id,
-          opinion: { source: { ...basis, invocation: opinion }, verdict: output.verdict } });
-      }
+    type Selection = WorkflowGoalEvaluationInputV1['expected']['selections'][number];
+    const periodByCondition = new Map<string, NonNullable<Selection['period']>>();
+    const selections = goal.conditions.flatMap(condition => {
+      if (readWorkflowGoalReviewSourceV1(condition)) return [];
       const receipt = goal.conditionAnswers?.find(item =>
-        'person' in item && item.conditionId === condition.id && item.revision === goal.revision);
+        'person' in item && item.conditionId === condition.id && item.revision === revision);
       const person = receipt && 'person' in receipt ? receipt.person : undefined;
-      if (person) evidence.push({ revision: goal.revision!, conditionId: condition.id, person });
-      const proof = { ...(person ? { person } : {}), ...(opinion ? { opinion } : {}) };
-      if (condition.kind !== 'measure') return { conditionId: condition.id, invocation: checkAddress, ...proof };
-      const measured = sourceByCondition.get(condition.id);
-      if (!measured?.row) return { conditionId: condition.id, ...proof };
-      const readingAddress = address(measured.row);
-      const addressed = measured.row.reading;
-      if (measured.row.lifecycle === 'failed' || !addressed) {
-        evidence.push({ revision: goal.revision!, conditionId: condition.id,
-          sourceFailure: { invocation: readingAddress, code: measured.row.reason ?? 'missing_report' } });
-        return { conditionId: condition.id, invocation: readingAddress, ...proof };
+      const cases = condition.kind === 'qualitative' && condition.proof === 'person' && person
+        ? [undefined] : condition.caseIds ?? [undefined];
+      const measured = condition.kind === 'measure' ? sourceByCondition.get(condition.id) : undefined;
+      const row = measured?.row;
+      const readingAddress = row ? address(row) : undefined;
+      const addressed = row?.reading;
+      const requested = measured?.selected.reading;
+      let requestedPeriod = requested?.range;
+      if (requested && !requestedPeriod && row?.execution?.kind === 'action') {
+        // Use the range resolved for this invocation, even if a period closed while the check ran.
+        const leaf = measured?.leaf;
+        const binding = leaf?.kind === 'action' && leaf.id === row.blockId ? leaf.input.input : undefined;
+        const rangeField = binding?.kind === 'object'
+          ? Object.entries(binding.fields).find(([, operand]) => operand.kind === 'metric_series_range')?.[0]
+          : undefined;
+        if (rangeField !== undefined) {
+          requestedPeriod = WorkflowMetricPeriodV1Schema.safeParse(asObject(row.execution.input.input)?.[rangeField]).data;
+        }
       }
-      const reading = addressed.reading;
-      const period = measured.selected.reading?.range ?? (reading.kind === 'unavailable' ? undefined : reading.period);
-      const value = measured.selected.reading
-        ? resolveWorkflowReadingV1(reading, measured.selected.reading, measured.selected.reading.range)
-        : reading;
-      evidence.push({ revision: goal.revision!, conditionId: condition.id, reading: { ...addressed, reading: value } });
-      const selection = { conditionId: condition.id, invocation: readingAddress, ...(period ? { period } : {}), ...proof };
-      if (measured.selected.reading) return { ...selection, readingCatalogAction: measured.selected.reading.action };
-      if ('kind' in addressed.source) return selection;
-      const { revision, environment, runner } = addressed.source;
-      return { ...selection, readingBasis: { revision, environment, runner } };
+      const reading = addressed && (requested
+        ? resolveWorkflowReadingV1(addressed.reading, requested, requestedPeriod)
+        : addressed.reading);
+      const period = requested
+        ? requestedPeriod
+        : (reading?.kind === 'value' || reading?.kind === 'series' ? reading.period : undefined);
+
+      if (period && !condition.caseIds) periodByCondition.set(condition.id, period);
+
+      return cases.map((caseId): Selection => {
+        const criterion = { conditionId: condition.id, ...(caseId !== undefined ? { caseId } : {}) };
+        const position = { revision, ...criterion };
+        const key = answerKey(condition.id, caseId);
+        const answer = answers.get(key);
+        if (condition.kind === 'qualitative' && condition.proof === 'self' && answer && answer.verdict !== 'not_known') {
+          evidence.push({ ...position, observation: { source, passed: answer.verdict === 'met' } });
+        }
+        const opinion = condition.proof === 'independent' && (condition.kind === 'measure' || answer?.verdict === 'met')
+          ? opinionAddress : undefined;
+        if (opinion) {
+          const caseAnswer = opinionAnswers?.get(key);
+          if (caseId !== undefined && caseAnswer) {
+            evidence.push({ ...position, independentCheck: { invocation: opinion, revision,
+              status: caseAnswer.verdict, detail: caseAnswer.reason } });
+          } else if (caseId === undefined && (output.verdict === 'agree' || output.verdict === 'disagree')) {
+            evidence.push({ ...position, opinion: { source: { ...basis, invocation: opinion }, verdict: output.verdict } });
+          }
+        }
+        if (person) evidence.push({ ...position, person });
+        const selection = { ...criterion, ...(person ? { person } : {}), ...(opinion ? { opinion } : {}) };
+        if (condition.kind !== 'measure') return { ...selection, invocation: checkAddress };
+        if (!row || !readingAddress) return selection;
+        if (row.lifecycle === 'failed' || !addressed || !reading) {
+          evidence.push({ ...position, sourceFailure: { invocation: readingAddress, code: row.reason ?? 'missing_report' } });
+          return { ...selection, invocation: readingAddress };
+        }
+        if (caseId === undefined || reading.kind === 'unavailable') {
+          evidence.push({ ...position, reading: { ...addressed, reading } });
+        } else if (reading.kind === 'value' && reading.caseValues && Object.hasOwn(reading.caseValues, caseId)) {
+          evidence.push({ ...position, reading: { ...addressed, reading: { ...reading, value: reading.caseValues[caseId]! } } });
+        }
+        const selected = { ...selection, invocation: readingAddress, ...(period ? { period } : {}) };
+        if (requested) return { ...selected, readingCatalogAction: requested.action };
+        if ('kind' in addressed.source) return selected;
+        const { revision: sourceRevision, environment, runner } = addressed.source;
+        return { ...selected, readingBasis: { revision: sourceRevision, environment, runner } };
+      });
     });
+    evidence.push(...await readWorkflowGoalReviewEvidenceV1({ revision, conditions: goal.conditions },
+      round => readReviewRound(round, execution)));
     const judged = evaluateWorkflowGoalV1({ conditions: goal.conditions,
-      expected: { revision: goal.revision, basis, selections }, evidence });
-    const awaitsIndependent = checker && output.verdict === 'done' && goal.conditions.some(condition => condition.proof === 'independent')
+      expected: { revision, basis, selections }, evidence });
+    const awaitsIndependent = checker && output.verdict === 'done' && goal.conditions.some(condition =>
+      condition.proof === 'independent' && !readWorkflowGoalReviewSourceV1(condition))
       && judged.conditions.every((verdict, index) => {
         const condition = goal.conditions![index]!;
         if (verdict.status === 'met') return true;
-        if (condition.proof !== 'independent' || condition.caseIds) return false;
-        return condition.kind === 'measure'
-          ? verdict.reason === 'proof_missing' && verdict.value !== undefined
-          : answers.get(condition.id)?.verdict === 'met';
+        if (condition.proof !== 'independent' || readWorkflowGoalReviewSourceV1(condition)) return false;
+        return (verdict.cases ?? [verdict]).every(item => condition.kind === 'measure'
+          ? item.reason === 'proof_missing' && item.value !== undefined
+          : answers.get(answerKey(condition.id, 'caseId' in item ? item.caseId : undefined))?.verdict === 'met');
       });
     if (awaitsIndependent) return { ...output, verdict: KEEP_GOING_OPINION_PENDING };
-    const receipts = judged.conditions.map((verdict, index) => {
+    const receipts = judged.conditions.flatMap((verdict, index) => {
       const condition = goal.conditions![index]!;
-      const period = selections[index]?.period;
+      if (readWorkflowGoalReviewSourceV1(condition)) return [];
+      const period = periodByCondition.get(condition.id);
       const reason = condition.kind === 'qualitative' && condition.proof === 'self' && !condition.caseIds
-        ? answers.get(condition.id)?.reason ?? 'The check could not establish this condition.'
-        : condition.kind === 'measure' ? (verdict.value === undefined
-            ? 'No selected measurement establishes this condition.' : 'The selected measurement was compared with the target.')
+        ? answers.get(answerKey(condition.id))?.reason ?? 'The check could not establish this condition.'
+        : condition.kind === 'measure' ? (verdict.coverage
+            ? 'The reported cases were compared with the target.'
+            : verdict.value === undefined ? 'No selected measurement establishes this condition.'
+              : 'The selected measurement was compared with the target.')
           : condition.proof === 'person' ? (verdict.status === 'not_known'
             ? 'A person still needs to assess this condition.' : 'A person answered this condition.')
             : condition.proof === 'independent' && second && opinionAddress ? (verdict.status === 'met'
               ? 'The separate checker independently agreed.' : 'The separate checker did not establish this condition.')
               : 'The available check did not establish all the required evidence.';
-      return withCheckedCondition({ conditionId: condition.id, revision: goal.revision!, invocation: checkAddress,
+      return [withCheckedCondition({ conditionId: condition.id, revision, invocation: checkAddress,
         verdict: verdict.status, reason,
         ...(verdict.reason ? { evidenceReason: verdict.reason } : {}),
         ...(verdict.sourceFailure ? { sourceFailure: verdict.sourceFailure } : {}),
         ...(condition.kind === 'measure' && verdict.value !== undefined && period
           ? { value: { value: verdict.value, unit: condition.unit, period } } : {}),
         ...(verdict.coverage ? { coverage: verdict.coverage } : {}),
-        ...(verdict.evidence ? { evidence: verdict.evidence } : {}),
-      }, condition);
+        ...(verdict.evidence ? { evidence: condition.caseIds
+          ? [...new Map(verdict.evidence.map(reference => [JSON.stringify(reference), reference])).values()]
+          : verdict.evidence } : {}),
+      }, condition)];
     });
+    const metReviewConditionIds = goal.conditions.flatMap((condition, index) =>
+      readWorkflowGoalReviewSourceV1(condition) && judged.conditions[index]?.status === 'met' ? [condition.id] : []);
     let publication: WorkflowGoalCheckPublication = 'unavailable';
     try {
       publication = await publish({ originSessionId, signal: execution.signal, batch: {
-        goalId: goal.id, revision: goal.revision, answers: receipts,
+        goalId: goal.id, revision, answers: receipts,
+        ...(metReviewConditionIds.length ? { metReviewConditionIds } : {}),
       } });
     } catch (error) {
       if (execution.signal?.aborted) throw error;

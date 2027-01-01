@@ -143,8 +143,9 @@ it.each([false, true])('uses the saved destination on the next popup only when t
     const feedback = () => document.getElementById('feedbackText')!;
     sideChat().click();
     if (writeRejected) {
-      await vi.waitFor(() => expect(feedback().textContent).toBe('Could not save that.'));
-      expect(feedback().closest('[hidden]')).toBeNull();
+      const warning = document.getElementById('destinationSaveWarning')!;
+      await vi.waitFor(() => expect(warning.textContent).toBe('Could not save this choice.'));
+      expect(warning.closest('[hidden]')).toBeNull();
     }
     expect(sideChat().getAttribute('aria-checked')).toBe('true');
     send();
@@ -161,6 +162,45 @@ it.each([false, true])('uses the saved destination on the next popup only when t
       ? { destination: 'active_session' }
       : { destination: 'side_chat', newSideChat: true });
   } finally { closePopup(); controller.disconnect(); }
+});
+
+it.each(['send first', 'save first'] as const)('keeps both popup results visible when %s settles', async order => {
+  const mock = createMockChrome();
+  mock.tabs.set(76, { id: 76, url: 'https://example.test', title: 'Page', groupId: -1, windowId: 1 });
+  mock.nativePort.postMessage.mockImplementation(message => { mock.postedNativeMessages.push(message); });
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  const closePopup = await mountPreferencePopup(mock);
+  const save = Promise.withResolvers<void>();
+  try {
+    document.getElementById('captureTabBtn')!.click();
+    const submissions = () => (mock.postedNativeMessages as Array<{ kind: string; requestId: string; destination?: string }>)
+      .filter(message => message.kind === 'capture_submit');
+    await vi.waitFor(() => expect(submissions()).toMatchObject([{ destination: 'active_session' }]));
+    mock.chrome.storage.local.set.mockReturnValueOnce(save.promise);
+    document.getElementById('destSideChatBtn')!.click();
+
+    const sendFeedback = document.getElementById('feedbackText')!;
+    const acknowledge = () => mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[0]!.requestId, ok: true });
+    const checkSend = () => expect(sendFeedback.textContent).toBe('Sent to Happier.');
+    const checkSave = () => expect([...document.querySelectorAll('[role="status"]:not([hidden])')]
+      .some(line => line !== sendFeedback && line.textContent === 'Could not save this choice.')).toBe(true);
+    if (order === 'send first') {
+      acknowledge();
+      await vi.waitFor(checkSend);
+    }
+    save.reject(new Error('Could not write browser storage.'));
+    await save.promise.catch(() => {});
+    if (order === 'save first') acknowledge();
+
+    await vi.waitFor(checkSend);
+    checkSave();
+    expect(sendFeedback.closest('[hidden]')).toBeNull();
+    expect(submissions()).toHaveLength(1);
+  } finally { save.resolve(); closePopup(); controller.disconnect(); }
 });
 
 it('keeps a named capture destination until the person chooses a different Session', async () => {
@@ -273,8 +313,8 @@ it('waits for a Send tab result before allowing another capture', async () => {
     kind: 'popup_capture', mode: 'tab', destination: 'side_chat', newSideChat: true,
   });
   expect(capture.disabled).toBe(true);
-  pending[0]!({ ok: false, error: 'Could not deliver to this Session.' });
-  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Could not deliver to this Session.'));
+  pending[0]!({ ok: false, error: 'Attachment limit reached (64). Remove one first.' });
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Attachment limit reached (64). Remove one first.'));
   capture.click();
   expect(submit).toHaveBeenCalledTimes(2);
   pending[1]!({ ok: true });
@@ -436,7 +476,7 @@ it.each(['before', 'after', 'never'] as const)('u65: shows the failed Send and a
   const failed = Promise.withResolvers<{ ok: boolean; errorCode: string; error: string }>();
   const submit = vi.fn().mockReturnValueOnce(failed.promise)
     .mockResolvedValueOnce({ ok: false, errorCode: 'runtime_action_disabled',
-      error: 'runtime_action_disabled:browser:browser_context_route_unavailable' })
+      error: 'Sending pages to Happier is turned off.' })
     .mockResolvedValueOnce({ ok: true });
   let publishStatus: (message: unknown) => void = () => {};
   vi.stubGlobal('chrome', { runtime: {
@@ -466,7 +506,7 @@ it.each(['before', 'after', 'never'] as const)('u65: shows the failed Send and a
   expect(feedback.hidden).toBe(false);
   expect(submit).toHaveBeenCalledOnce();
   button.click();
-  await vi.waitFor(() => expect(feedback.textContent).toBe('Could not capture active tab.'));
+  await vi.waitFor(() => expect(feedback.textContent).toBe('Sending pages to Happier is turned off.'));
   update(true);
   expect(feedback.hidden).toBe(false);
   button.click();
@@ -513,6 +553,62 @@ it.each(['local', 'session'] as const)('u65: lets a person Connect after a faile
   } finally { closePopup(); controller.disconnect(); }
 });
 
+it('shows why an empty console capture leaves the Session draft alone', async () => {
+  const mock = createMockChrome();
+  const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  mock.chrome.tabs.query.mockResolvedValue([tab]);
+  mock.chrome.scripting.executeScript.mockImplementation(async (...call: unknown[]) => {
+    const { func, args } = call[0] as { func: (...args: unknown[]) => unknown; args: unknown[] };
+    const result = vm.runInNewContext(`(${func.toString()})(...${JSON.stringify(args)})`, {
+      window: {}, document: { title: tab.title, body: {}, querySelectorAll: () => [] },
+      location: { href: tab.url }, performance: { getEntriesByType: () => [] },
+    });
+    return [{ result }];
+  });
+  const bridge = createExtensionCdpControlTransport();
+  const draft: Array<ReturnType<typeof buildBrowserCaptureComposerAttachment>> = [];
+  bridge.subscribeCaptures(capture => {
+    const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
+    draft.push(buildBrowserCaptureComposerAttachment(context, 'capture-test', 'Browser capture'));
+  });
+  mock.nativePort.postMessage.mockImplementation(message => {
+    if (!message || typeof message !== 'object' || !('requestId' in message)
+      || !('kind' in message) || message.kind !== 'capture_submit') return;
+    // The test replaces the native process boundary; the daemon decides whether to deliver.
+    void bridge.handleCaptureSubmit(message).then(result => {
+      mock.emitNativeMessage({
+        kind: 'capture_ack', requestId: message.requestId, ok: result.captured, ...result,
+      });
+    });
+  });
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  let closePopup = () => {};
+  try {
+    await controller.init();
+    await mock.sendPopupMessage({ kind: 'popup_connect' });
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    closePopup = await mountPreferencePopup(mock);
+    const feedback = document.getElementById('feedbackText');
+    document.getElementById('captureTabBtn')!.click();
+    await vi.waitFor(() => expect(feedback?.textContent).toBe('Sent to Happier.'));
+    expect(draft).toHaveLength(1);
+    const before = [...draft];
+
+    const consoleButton = document.getElementById('captureConsoleBtn') as HTMLButtonElement;
+    expect(consoleButton.disabled).toBe(false);
+    consoleButton.click();
+    await vi.waitFor(() => expect(feedback?.textContent).toBe('Happier saw no console errors on this page.'));
+    expect(draft).toEqual(before);
+    expect(consoleButton.disabled).toBe(false);
+  } finally {
+    closePopup();
+    controller.disconnect();
+    bridge.dispose();
+  }
+});
+
 describe('toolbar element capture handoff', () => {
   it.each([
     { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true, activation: 'Enter' },
@@ -525,6 +621,10 @@ describe('toolbar element capture handoff', () => {
     ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom })),
     { injection: 'normal', browser: 'firefox', ack: { ok: true }, activation: 'Space' },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
+    { injection: 'normal', ack: {
+      ok: false, errorCode: 'composer_attachment_limit', error: 'Attachment limit reached (64). Remove one first.',
+      details: { status: 'limitExceeded', limit: 'composerAttachments', maximum: 64, actual: 65 },
+    } },
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
   ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {

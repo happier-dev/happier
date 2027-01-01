@@ -1,8 +1,10 @@
+import { USER_CANCELLED_USAGE_LIMIT_WAIT } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { buildRuntimeAuthRecoveryAttemptId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
 import { waitForChange } from '@/utils/async/waitForChange';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork';
+import { QualifiedConnectedAccountCredentialReadError } from '@/api/client/qualifiedConnectedAccountApi';
 import type {
   DaemonServerWorkErrorClassification,
   DaemonServerWorkErrorKind,
@@ -11,7 +13,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/co
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionInputUsageLimitRecoveryContinuationV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { sameUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readUsageLimitIssueFailureAtMs as readRuntimeAuthUsageLimitFailureAtMs } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFailureAtMs';
@@ -40,6 +42,7 @@ import {
 } from './resolveRuntimeAuthRecoveryResultDisposition';
 import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
 import type { ConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
+import { readUsageLimitPoolHold } from './ConnectedServiceRecoveryPolicy';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -86,7 +89,7 @@ type InputContinuationQuery = InputFailureAddress & Readonly<{
   issue?: SessionRuntimeIssueV1;
 }>;
 type ReadInputReportSource = (sessionId: string, issue?: SessionRuntimeIssueV1) => object | null;
-type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string }> & (
+type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string; keepPendingQueue?: true }> & (
   Readonly<{ attemptId: string }> | (InputFailureAddress & Readonly<{ failureOccurredAt: number }>)
 );
 type SubscribeInputSessionEnd = (
@@ -100,11 +103,7 @@ function inputFailureKey(input: InputFailureAddress): string {
   return JSON.stringify([input.inputLocalId, input.failureOccurredAt]);
 }
 
-export type RuntimeAuthInputContinuation =
-  | Readonly<{ kind: 'none' }>
-  | Readonly<{ kind: 'continued'; localId: string }>
-  | Readonly<{ kind: 'waiting' }>
-  | Readonly<{ kind: 'ended'; reason: string }>;
+export type RuntimeAuthInputContinuation = SessionInputUsageLimitRecoveryContinuationV1;
 
 export type RuntimeAuthRecoveryIntent = Readonly<{
   v: 1;
@@ -320,7 +319,7 @@ export function normalizeRuntimeAuthRecoveryIntent(value: unknown): RuntimeAuthR
   if (typeof record.attemptCount !== 'number' || !Number.isFinite(record.attemptCount)) return null;
   if (typeof record.maxAttempts !== 'number' || !Number.isFinite(record.maxAttempts)) return null;
   if (record.nextRetryAtMs !== null && typeof record.nextRetryAtMs !== 'number') return null;
-  const classification = sanitizeConnectedServiceRuntimeFailureClassification(record.classification);
+  const classification = sanitizeConnectedServiceRuntimeFailureClassification(record.classification, { retainAdmittedPreference: true });
   if (!classification) return null;
   if (record.lastError !== null && typeof record.lastError !== 'string') return null;
   if (record.lastErrorClassification !== null && !isServerWorkErrorClassification(record.lastErrorClassification)) {
@@ -749,6 +748,9 @@ function classifyHandlerError(error: unknown): Readonly<{
       degradedReason: 'connected_service_auth_group_switch_lease_expired',
     };
   }
+  if (error instanceof QualifiedConnectedAccountCredentialReadError && error.kind === 'unknown') {
+    return { classification: { kind: 'dependency_unavailable', retryable: true }, degradedReason: null };
+  }
   const classification = classifyDaemonServerWorkError(error);
   return {
     classification,
@@ -895,9 +897,10 @@ function readRuntimeAuthRecoveryTiming(
   return {
     classificationResetsAtMs: resetsAtMs,
     classificationRetryAfterMs: retryAfterMs,
-    classificationObservedAtMs: (kind === 'usage_limit'
-      ? rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint)
-      : undefined) ?? intent.armedAtMs,
+    classificationObservedAtMs: (kind === 'usage_limit' ? rejectedInput?.occurredAt : undefined)
+      ?? ((kind === 'usage_limit' || kind === 'auth_expired')
+        ? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint) : undefined)
+      ?? intent.armedAtMs,
   };
 }
 
@@ -965,9 +968,11 @@ function withRuntimeAuthWaitPresentation(intent: RuntimeAuthRecoveryIntent): Run
   };
 }
 
-/** The Session goes on, so the wait it showed has no check left to wait for. Its proof still settles the attempt. */
+/** A pool retry on the same account keeps its wait until proof, a terminal turn, or Stop. */
 function endShownWait(intent: RuntimeAuthRecoveryIntent, shown: RuntimeAuthRecoveryIntent): RuntimeAuthRecoveryIntent {
-  return shown.lastSettledTransition === 'scheduled' && shown.nextRetryAtMs !== null
+  const movedToAnotherMember = intent.pendingTargetProfileId != null && intent.pendingTargetProfileId !== shown.profileId;
+  const keepSameAccountLimitWait = shown.classification.kind === 'usage_limit' && shown.groupId !== null && !movedToAnotherMember;
+  return !keepSameAccountLimitWait && shown.lastSettledTransition === 'scheduled' && shown.nextRetryAtMs !== null
     ? withRuntimeAuthWaitPresentation(intent) : intent;
 }
 
@@ -1135,6 +1140,22 @@ function isHandlingRuntimeAuthRefusal(intent: RuntimeAuthRecoveryIntent): boolea
           && intent.failureReason === 'classified_failure_reported')));
 }
 
+type TerminalSignInRefusal = RuntimeAuthRecoveryIntent & Readonly<{ attemptId: string }>;
+
+function readTerminalSignInRefusal(intents: ReadonlyArray<RuntimeAuthRecoveryIntent>): TerminalSignInRefusal | undefined {
+  // Any pending attempt still owns the Session's recovery. A terminal refusal can
+  // be resumed by its person only while it is still the newest attempt.
+  if (intents.some(intent => isPendingRuntimeAuthRecoveryStatus(intent.status))) return undefined;
+  const newest = intents.reduce<RuntimeAuthRecoveryIntent | undefined>((latest, intent) =>
+    !latest || intent.armedAtMs > latest.armedAtMs ? intent : latest, undefined);
+  if (!newest?.attemptId || !newest.profileId || newest.lastSettledTransition !== 'terminal'
+    || (newest.status !== 'cancelled' && newest.status !== 'exhausted')
+    || (newest.classification.kind !== 'auth_expired' && newest.classification.kind !== 'refresh_failed')) return undefined;
+  if (newest.terminalReason === USER_CANCELLED_USAGE_LIMIT_WAIT || newest.terminalReason === 'session_stopped'
+    || newest.terminalReason === 'provider_access_withdrawn') return undefined;
+  return { ...newest, attemptId: newest.attemptId };
+}
+
 export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedulerLike {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
@@ -1161,6 +1182,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   constructor(deps: Readonly<{
     nowMs: () => number;
     switchCore?: ConnectedServiceSessionAuthSwitchCore;
+    readLatestTurnAtMs?: (sessionId: string, signal: AbortSignal, event: 'started' | 'completed') => Promise<number | null>;
     baseBackoffMs?: number;
     maxBackoffMs?: number;
     jitterMs?: () => number;
@@ -1293,6 +1315,17 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           const execute = async () => {
             // A switch or Stop can retire the exact attempt while it is queued.
             context.signal.throwIfAborted();
+            const { kind, rejectedInput } = intent.classification;
+            if (!alreadyAwaitingContinuationProof && intent.status !== 'resumed_awaiting_proof' && !rejectedInput
+              && (kind === 'usage_limit' || (kind === 'auth_expired' && intent.lastError !== RUNTIME_AUTH_RECOVERY_UNPROVEN_PROVIDER_OUTCOME_ERROR))) {
+              // A saved sign-in refusal ends on newer work. A recovery's own continuation still awaits provider proof.
+              const event = kind === 'auth_expired' ? 'started' : 'completed';
+              const turnAtMs = await deps.readLatestTurnAtMs?.(intent.sessionId, context.signal, event).catch(() => null);
+              context.signal.throwIfAborted();
+              if (turnAtMs != null && turnAtMs > timing.classificationObservedAtMs) {
+                return { status: 'recovery_superseded', reason: `later_turn_${event}` };
+              }
+            }
             return continueAfterReset
               ? alreadyAwaitingContinuationProof
                 ? { status: 'continuation_enqueued' }
@@ -2100,6 +2133,17 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return this.#readForSession(sessionId);
   }
 
+  readTerminalSignInRefusals(): ReadonlyArray<TerminalSignInRefusal> {
+    const sessionIds = [...this.#recoveryKeysBySessionId.keys()];
+    const read = this.#readSessionSnapshot(sessionIds);
+    return sessionIds.flatMap(sessionId => readTerminalSignInRefusal(read(sessionId)) ?? []);
+  }
+
+  isCurrentTerminalSignInRefusal(intent: RuntimeAuthRecoveryIntent): boolean {
+    const current = readTerminalSignInRefusal(this.#readSessionSnapshot([intent.sessionId])(intent.sessionId));
+    return current?.attemptId === intent.attemptId && current?.armedAtMs === intent.armedAtMs;
+  }
+
   isHandlingRefusalFor(input: Readonly<{
     sessionId: string;
     serviceId: RuntimeAuthRecoveryIntent['serviceId'];
@@ -2173,7 +2217,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     await this.#wakeSettledWaits({
       sessionIds: [...this.#recoveryKeysBySessionId.keys()],
       reason: 'quota_observed',
-      eligible: intent => intent.classification.kind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs,
+      eligible: intent => intent.classification.kind === 'usage_limit' && intent.armedAtMs <= input.fetchedAtMs
+        && readUsageLimitPoolHold(intent.classification) !== 'ask',
       owns: input.owns,
       matches: input.matches,
     });
@@ -2189,12 +2234,14 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     await this.#wakeSettledWaits({
       sessionIds: [input.sessionId],
       reason: 'pool_switched',
-      eligible: intent => intent.serviceId === input.target.serviceId
-        && intent.groupId === input.target.groupId
-        // A late capacity failure can be waiting for a usable pool member instead of provider backoff.
-        && (intent.classification.kind === 'usage_limit'
-          || (intent.classification.kind === 'capacity' && intent.lastError === 'no_eligible_member'
-            && (resolveRuntimeAuthRecoveryProviderFloorMs(readRuntimeAuthRecoveryTiming(intent)) ?? 0) <= this.#nowMs())),
+      eligible: intent => {
+        if (intent.serviceId !== input.target.serviceId || intent.groupId !== input.target.groupId) return false;
+        if (intent.classification.kind === 'usage_limit') return true;
+        // An applied account can end a capacity wait when only the pool was exhausted.
+        if (intent.classification.kind !== 'capacity' || intent.lastError !== 'no_eligible_member') return false;
+        const providerFloorMs = resolveRuntimeAuthRecoveryProviderFloorMs(readRuntimeAuthRecoveryTiming(intent));
+        return providerFloorMs === null || providerFloorMs <= this.#nowMs();
+      },
     });
   }
 
@@ -2321,19 +2368,33 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return result;
   }
 
-  async cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' | 'provider_access_withdrawn' }>): Promise<RuntimeAuthRecoveryIntent | null> {
-    const cancelKey = (sessionId: string) => this.#scheduler.cancel({
+  async cancel(input: Readonly<{
+    sessionId: string;
+    reason?: 'session_stopped' | 'provider_access_withdrawn';
+    usageLimitOnly?: true;
+  }>): Promise<RuntimeAuthRecoveryIntent | null> {
+    const pendingUsageLimit = (intent: RuntimeAuthRecoveryIntent) =>
+      intent.classification.kind === 'usage_limit' && isPendingRuntimeAuthRecoveryStatus(intent.status);
+    const cancelKey = (sessionId: string, matches?: (intent: RuntimeAuthRecoveryIntent) => boolean) => this.#scheduler.cancel({
       sessionId,
+      matches,
       selectIntent: current => current && input.reason ? { ...current, terminalReason: input.reason } : current,
     });
     let firstCancelled: RuntimeAuthRecoveryIntent | null = null;
-    for (const intent of this.#readForSession(input.sessionId)) {
-      const cancelled = await cancelKey(this.#keyForIntent(intent));
+    const intents = input.usageLimitOnly
+      ? this.#readSessionSnapshot([input.sessionId])(input.sessionId) : this.#readForSession(input.sessionId);
+    for (const intent of intents) {
+      if (input.usageLimitOnly && !pendingUsageLimit(intent)) continue;
+      const cancelled = await cancelKey(this.#keyForIntent(intent), input.usageLimitOnly
+        ? current => current.attemptId === intent.attemptId && pendingUsageLimit(current) : undefined);
       firstCancelled ??= cancelled;
     }
-    const cancelled = firstCancelled ?? await cancelKey(input.sessionId);
-    this.#notifyInputContinuation(input.sessionId,
-      input.reason ? { result: { kind: 'ended', reason: input.reason } } : undefined);
+    const cancelled = firstCancelled ?? (input.usageLimitOnly ? null : await cancelKey(input.sessionId));
+    if (cancelled || !input.usageLimitOnly) {
+      this.#notifyInputContinuation(input.sessionId,
+        input.reason ? { result: { kind: 'ended', reason: input.reason } } : undefined);
+    }
+    if (cancelled) this.wakePendingVisibleEventDrain(input.sessionId);
     return cancelled;
   }
 
@@ -2356,7 +2417,11 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           return latest?.inputKey === inputKey && !latest.endedReason
             && (current.status === 'waiting' || current.status === 'checking');
         },
-        selectIntent: current => current && { ...current, terminalReason: 'usage_limit_recovery_cancelled' },
+        selectIntent: current => current && {
+          ...current,
+          terminalReason: USER_CANCELLED_USAGE_LIMIT_WAIT,
+          ...(input.keepPendingQueue ? { lastError: USER_CANCELLED_USAGE_LIMIT_WAIT } : {}),
+        },
       });
       if (result) cancelled.push(result);
     }
@@ -2365,6 +2430,44 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       this.wakePendingVisibleEventDrain(input.sessionId);
     }
     return cancelled;
+  }
+
+  async settleUsageLimitWaitAfterSessionTurn(input: Readonly<{
+    sessionId: string;
+    status: 'in_progress' | 'completed' | 'cancelled';
+  }> & (Readonly<{ observedAtMs: number }>
+    | Readonly<{ readTerminalAtMs: (signal: AbortSignal) => Promise<number | null> }>)): Promise<boolean> {
+    if (input.status === 'in_progress') return false;
+    const fromHome = 'readTerminalAtMs' in input;
+    if (fromHome && !this.#recoveryKeysBySessionId.has(input.sessionId)) return false;
+    const eligible = (intent: RuntimeAuthRecoveryIntent) => intent.status === 'resumed_awaiting_proof'
+      && intent.classification.kind === 'usage_limit'
+      && (!fromHome || intent.groupId !== null);
+    const candidates = this.#readSessionSnapshot([input.sessionId])(input.sessionId).filter(eligible);
+    if (candidates.length === 0) return false;
+    const observedAtMs = 'observedAtMs' in input
+      ? input.observedAtMs : await input.readTerminalAtMs(this.#lifetime.signal);
+    if (observedAtMs === null || this.#lifetime.signal.aborted) return false;
+    // The same attempt can be refused again. A delayed terminal report must follow the latest refusal.
+    const superseded = (intent: RuntimeAuthRecoveryIntent) => eligible(intent)
+      && observedAtMs > Math.max(intent.armedAtMs, readRuntimeAuthRecoveryTiming(intent).classificationObservedAtMs);
+    let settled = false;
+    for (const intent of candidates.filter(superseded)) {
+      const result = await this.#scheduler.cancel({
+        sessionId: this.#keyForIntent(intent),
+        matches: current => current.attemptId === intent.attemptId && superseded(current),
+        selectIntent: current => current && {
+          ...current,
+          terminalReason: 'usage_limit_recovery_superseded',
+          lastError: 'usage_limit_recovery_superseded',
+        },
+      });
+      settled ||= result !== null;
+    }
+    if (!settled) return false;
+    this.#notifyInputContinuation(input.sessionId);
+    this.wakePendingVisibleEventDrain(input.sessionId);
+    return true;
   }
 
   async cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null> {
@@ -2749,7 +2852,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     usageLimitContinuation?: boolean;
     inputLocalId?: string;
   }>): Promise<RuntimeAuthRecoveryScheduleResult> {
-    const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
+    const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification, { retainAdmittedPreference: true });
     if (!classification) {
       this.#emit({
         event: 'runtime_auth_recovery_terminal',
@@ -2840,7 +2943,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     });
     const poolUsageLimit = classification.kind === 'usage_limit' && groupId !== null;
     const canContinueUsageLimitInput = poolUsageLimit || (classification.kind === 'usage_limit' && classification.quotaScope === 'account');
-    const inputLocalId = canContinueUsageLimitInput ? classification.rejectedInput?.localId ?? input.inputLocalId : undefined;
+    const inputLocalId = classification.rejectedInput?.localId ?? (canContinueUsageLimitInput ? input.inputLocalId : undefined);
     const inputKey = inputLocalId ? inputFailureKey({
       inputLocalId,
       failureOccurredAt: classification.rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),

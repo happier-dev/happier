@@ -1,7 +1,6 @@
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
-import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -14,9 +13,7 @@ import {
     type RunnerMaterializationResponseV1,
     type RunnerMaterializationResultV1,
 } from "@happier-dev/protocol/ephemeralRunner/materialization";
-import {
-    verifyRunnerMachineContentKeyBindingV1,
-} from "@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding";
+import { verifyRunnerActivationStatementV1, verifyRunnerMachineContentKeyBindingV1 } from "@happier-dev/protocol/ephemeralRunner/runnerStatements";
 import { RunnerActivationReviewV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
 import { z } from "zod/mini";
 
@@ -25,7 +22,7 @@ import { readSessionDraftInTx } from "@/app/account/sessionDrafts/sessionDraftSe
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { acquireRunnerActivationLockInTx } from './activationLock';
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { validateMachineInstallationProof } from "@/app/machines/installationProof";
+import type { VerifiedMachineInstallationIdentity } from "@/app/machines/installationProof";
 import { createMachineWithInstallationIdentityInTx } from "@/app/machines/machineMutations";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { classifyLayout1SessionCreateThrow, createFreshBoundLayout1SessionInTx } from "@/app/session/create/createFreshBoundLayout1Session";
@@ -227,7 +224,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
 
             // The endpoint proves non-inference readiness before this transaction,
             // while the canonical Lane 10 owner revalidates every durable fact at
-            // the effect boundary. Retaining the exact dual-signed request inside
+            // the effect boundary. Retaining the exact signed request inside
             // the readiness proof lets this check reject stale resources, grants,
             // sources, Machines and endpoint identities without another receipt or
             // a network call while database locks are held.
@@ -293,18 +290,16 @@ export async function materializeEphemeralRunner(params: Readonly<{
 
             const claim = RunnerClaimV1Schema.safeParse(row.claim);
             if (!claim.success) return { status: "conflict", reason: "binding_mismatch" };
-            const installation = validateMachineInstallationProof({
-                accountId: row.creatorAccountId,
-                machineId: row.machineId,
-                installationId: claim.data.payload.installation.installationId,
-                installationPublicKey: claim.data.payload.installation.publicKey,
-                installationXWingPublicKey: claim.data.payload.installation.installationXWingPublicKey,
-                installationProof: claim.data.payload.installation.proof,
-                replacesMachineId: null,
-                replacementReason: null,
+            // `verifyRunnerReadinessForActivation` above checked this claim with the computer's own proof in it.
+            const { installation } = claim.data.payload;
+            const installationIdentity: VerifiedMachineInstallationIdentity = {
+                installationId: installation.installationId,
+                installationPublicKey: new Uint8Array(decodeBase64(installation.publicKey, "base64url")),
+                installationMlDsa65PublicKey: new Uint8Array(decodeBase64(installation.mlDsa65PublicKey, "base64url")),
+                installationXWingPublicKey: new Uint8Array(decodeBase64(installation.installationXWingPublicKey, "base64url")),
                 contentPublicKeyFingerprint: null,
-            });
-            if (!installation.ok || installation.identity === null) return { status: "conflict", reason: "encryption_mismatch" };
+                replacesMachineId: null,
+            };
 
             if (current.endpointFactsRecipient.mode === "plain") {
                 if (!isPlainMachineDataKeyMarker(request.machine.dataEncryptionKey)
@@ -350,16 +345,14 @@ export async function materializeEphemeralRunner(params: Readonly<{
                     || readEncryptedDataKeyEnvelopeV1Base64Tag(machineDataKey) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
                     return { status: 'conflict', reason: 'encryption_mismatch' };
                 }
-                const currentProof = current.endpointFactsRecipient.accountRecipient?.signedXWingRecipient;
-                const key = decodeCanonicalBase64UrlFixedLength(row.activationSigningPublicKey, 32);
-                const signature = decodeCanonicalBase64UrlFixedLength(admission.activationSignature, 64);
-                if (currentProof?.binding.homeId !== row.homeServerIdentityId
+                const currentProof = current.endpointFactsRecipient.accountRecipient.signedXWingRecipient;
+                if (currentProof.binding.homeId !== row.homeServerIdentityId
                     || projectVerifiedOtherResourceRecipientV1(currentProof.binding).bindingFingerprint !== admission.bindingFingerprint
-                    || !key || !signature || !verifyEd25519Signature(createRunnerAccountRecipientBirthSigningInputV1({
+                    || !verifyRunnerActivationStatementV1(createRunnerAccountRecipientBirthSigningInputV1({
                         activationId: row.id, homeId: row.homeServerIdentityId, accountId: row.creatorAccountId,
                         sessionId: row.sessionId, machineId: row.machineId,
                         bindingFingerprint: admission.bindingFingerprint, sessionDataKey, machineDataKey,
-                    }), signature, key)) {
+                    }), admission.activationSignature, row.activationSigningPublicKey)) {
                     return { status: 'conflict', reason: 'binding_mismatch' };
                 }
                 runnerBirthAdmission = { [admittedRunnerBirth]: true, tx, accountId: row.creatorAccountId,
@@ -385,7 +378,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 daemonState: null,
                 dataEncryptionKey: request.machine.dataEncryptionKey,
                 runnerContentKeyBinding: request.machine.runnerContentKeyBinding,
-                installationIdentity: installation.identity,
+                installationIdentity,
                 contentPublicKeyFingerprint: null,
                 replacementReason: "machine_rotation",
             });

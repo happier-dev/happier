@@ -53,6 +53,8 @@ type SessionHostRunOptions = Readonly<{
   beforeRuntimePlanCommit?: () => void | Promise<void>;
   /** Private admission handle. The host finishes Home birth before connecting. */
   pendingBirthAdmission?: BirthPending['capability'];
+  /** The typed process owns the runner even when the Home already committed birth. */
+  foregroundInvocationOwner?: import('@/agent/runtime/session/process/foregroundAgentRuntimeAdmissionClient').ForegroundInvocationOwner;
   agentRuntimeRunnerBootstrapFilePath?: string;
   agentRuntimeDaemonServiceAuthorityFilePath?: string;
   /**
@@ -353,6 +355,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
       opts: {
         ...planWithSessionState.opts,
         ...(hostOptions?.admittedMachineId === undefined ? {} : { admittedMachineId: hostOptions.admittedMachineId }),
+        ...(hostOptions?.foregroundInvocationOwner ? { foregroundInvocationOwner: hostOptions.foregroundInvocationOwner } : {}),
         ...(hostOptions?.pendingBirthAdmission ? { pendingBirthAdmission: hostOptions.pendingBirthAdmission } : {}),
       },
       config: {

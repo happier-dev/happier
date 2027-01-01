@@ -102,11 +102,14 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
     app.get(EPHEMERAL_RUNNER_CREATOR_RECIPIENT_PATH_V1, {
         preHandler: [app.authenticate, requirePresentUser],
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, 'auth.pairing.status') },
-        schema: { response: { 200: RunnerEndpointFactsRecipientV1Schema, 503: ErrorSchema } },
+        schema: { response: { 200: RunnerEndpointFactsRecipientV1Schema, 409: ErrorSchema, 503: ErrorSchema } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'private, no-store');
-        const recipient = await readRunnerCreatorRecipient(request.userId);
-        return recipient ? reply.send(recipient) : reply.code(503).send({ error: 'runner_creator_currentness_unavailable' });
+        const current = await readRunnerCreatorRecipient(request.userId);
+        if (current.status === 'ready') return reply.send(current.endpointFactsRecipient);
+        return current.status === 'recipient_mismatch' && current.reason
+            ? reply.code(409).send({ error: current.reason })
+            : reply.code(503).send({ error: 'runner_creator_currentness_unavailable' });
     });
     creationApp.post('/v1/ephemeral-runners/activations', {
         preHandler: [app.authenticate, requireOwnSignIn],

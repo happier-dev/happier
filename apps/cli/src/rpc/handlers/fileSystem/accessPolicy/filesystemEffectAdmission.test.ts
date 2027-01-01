@@ -56,7 +56,7 @@ function guestContext(
               authorization,
               target,
               installationId: 'holder-installation',
-              machineSignature: 's'.repeat(86),
+              machineSignature: 's'.repeat(4412),
               effectActionId: 'daemon.filesystem.copy',
               deploymentChildExecution: {
                 method: 'guest:' + RPC_METHODS.DAEMON_DEPLOYMENT_CHILD,
@@ -68,7 +68,7 @@ function guestContext(
                   authorization,
                   target,
                   installationId: 'holder-installation',
-                  machineSignature: 's'.repeat(86),
+                  machineSignature: 's'.repeat(4412),
                   effectActionId: 'deployments.deploy',
                   deploymentChildRouting: routing,
                 },

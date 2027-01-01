@@ -186,12 +186,21 @@ test('installed source server bundles without workspace dist preparation', async
   await assertRetainedEntrySourceMap(runtime, 'apps/server/sources/main.light.ts');
   const metafile = JSON.parse(await readFile(join(runtime.runtimeDir, 'metafile.json'), 'utf8'));
   assert.equal(Object.keys(metafile.inputs).some((file) => /^(apps|packages)\/.*\/dist\//.test(file)), false);
+  for (const output of Object.keys(metafile.outputs).filter((file) => file.endsWith('.js'))) {
+    const code = await readFile(resolveStagedOutputPath(runtime, output), 'utf8');
+    assert.equal(/=\s*__esm\(/.test(code), false, `unexpected __esm wrapper in source server output ${output}`);
+  }
   const launch = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: runtime, migrationsEnabled: false });
   const probe = spawnSync(launch.command, [...launch.args, '--probe-runtime-capabilities'], {
     env: { ...process.env, ...runtime.env }, encoding: 'utf8',
   });
   assert.equal(probe.status, 0, probe.stderr);
   assert.equal(JSON.parse(probe.stdout).component, 'happier-server-light');
+  const importProbe = spawnSync(launch.command, [...launch.args, '--probe-runtime-import'], {
+    cwd: outputDir,
+    env: { ...process.env, ...runtime.env, DOTENV_CONFIG_PATH: join(outputDir, 'absent.env') }, encoding: 'utf8',
+  });
+  assert.equal(importProbe.status, 0, importProbe.stderr);
   // Unlike the capability fast path, this traverses normal startup module
   // loading and fails its canonical argument admission before any DB opens.
   const startup = spawnSync(launch.command, [...launch.args, '--materialize-iroh-endpoint-descriptor'], {

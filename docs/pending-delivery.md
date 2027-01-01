@@ -11,9 +11,12 @@ Stop and Session archive do not discard retained Pending inputs. Stop withdraws
 runtime execution; archive withdraws Session activation eligibility. Pending keeps
 its queued or blocked custody until its ordinary acceptance, discard, or recovery
 transition; unarchiving alone does not prove delivery.
-In 0.3 development, when a Stop settles a message as `input_stopped_before_read`
-or `input_stopped_delivery_uncertain`, Session and Run queues keep the message
-available for manual recovery and let later input proceed. For a stopped Codex
+In 0.3 development, ordinary Session messages that were still unread when a
+person stopped a provider refusal stay in Pending until the next ordinary Send.
+Home releases them at their original queue positions as it admits that Send.
+Messages settled separately as `input_stopped_before_read` or
+`input_stopped_delivery_uncertain` stay available for manual recovery while
+later input proceeds. For a stopped Codex
 steer, an exact user-message client ID
 from an item receipt or the retained turn proves delivery. Full retained history
 can prove the steer never reached the Agent. If the receipt stays uncertain after
@@ -97,9 +100,10 @@ answer through Session input, even when the Agent's original Ask was unsigned.
 This holds for a yes, a no and a withdrawal, and only when that Account also
 asked. An answer for a
 managed Machine first takes the Machine route, which wakes it; if that fails, the
-Home starts the Machine for a stopped Session. Every other answer
-keeps its Machine route and records the refusal, including an answer given in the
-terminal CLI. Happier's edit and withdraw Actions
+Home starts the Machine for a stopped Session. Other answers, including those
+from the terminal CLI, keep their Machine route and record the refusal. If the
+Home refuses before forwarding because the asking computer is offline, that
+computer sends the recorded answer on reconnect. Happier's edit and withdraw Actions
 refuse a queued answer. A person can press **Send again** on the approval while its
 receipt is refused or its outcome is unknown. That sends the recorded answer again
 under the same identity and never runs the approved Action again; a copy that had
@@ -113,6 +117,31 @@ once however many Apps press it. A request an App is running says only that: its
 record can't tell a slow Action from an App that was closed. Two Apps that send the
 same answer leave one message, also in an encrypted Session, where the Home cannot
 compare the two copies.
+
+## Collecting messages between Sessions (0.3 development)
+
+Home keeps eligible input in the existing Pending queue until the receiving
+Session's collection deadline, counted from the first saved message. The runner
+reads the receiving Session's saved choice on each drain. Off and an unavailable
+choice use ordinary delivery. Session computers mark eligible peer input on
+admission. The mark and the verified sender Account stay in Home's private
+admission data. Follow waits are decided from admitted Follow events and worker
+state. Send now on the first waiting message releases the collection.
+
+Home offers one original per claim and names the exact successor when it can
+join the same turn under the same admitted Account, target and input constraints.
+A person's or urgent message with different admitted rights opens first, and
+the waiting collection follows. The runner applies each original's permission
+ceiling and returns an incompatible successor to Pending before dispatch. A
+withdrawn report is omitted, and reports that exceed the remaining context
+allowance keep their worker order in a later turn. The Session's own background
+results can open a turn while peer messages wait.
+
+The runner arms one timer using the remaining duration from Home and publishes
+its absolute deadline in `agentState.collectUntilMs` until the wait releases.
+An edit that turns Collect Off clears the deadline on the next drain. Steer now
+between Sessions goes through ordinary Session admission immediately and honours
+the receiver's mutes.
 
 ## Native Agent answers during a disconnect (0.3 development)
 
@@ -140,9 +169,9 @@ runner names it in `waitingLocalIds` and Home hands out the next one. Answers to
 the same request keep their order. An older Home refuses that field, and its later
 answers wait behind the first.
 
-An explicit Session Stop or Archive ends the kept answers and withdraws their
-wake, also when the runner is already gone (`retireAnswersOfStoppedSession`). This
-differs from a message on purpose: an answer belongs to one question, which Stop
+A Session Stop through Home or an Archive ends the kept answers and withdraws
+their wake, also when the runner is already gone (`retireAnswersOfStoppedSession`).
+This differs from a message on purpose: an answer belongs to one question, which Stop
 ends, while a message stands by itself and stays in Pending. A
 lost process doesn't: its answer stays queued until the Session is resumed. In
 the app the answer itself resumes it, once it is kept, where the person's message
@@ -152,7 +181,9 @@ an answer from a phone notice in the background or from an agent: it stays queue
 The restarted Agent closes its old question, so a kept answer to it goes to the
 Session once, as a message that names the question, also when the Agent
 asks the same again; that new question stays open. A kept permission ends with
-`permission_request_not_found` and acts on nothing.
+`permission_request_not_found` and acts on nothing. When you stop the Session on
+its own computer, kept answers stay visible and waiting, and you can dismiss them
+or resume the Session.
 
 While no runner holds the Session, Home accepts a new answer unless the Session
 is archived or its last turn was cancelled, and starts nothing for it. Once the
@@ -1460,6 +1491,11 @@ the original Pending row available for **Try again** and lets later ordinary
 messages proceed. The shared runtime issue carries the allowlisted plugin repair
 identifier when available. It omits source text and request identifiers.
 
+In 0.3 development, a Session input refused for runtime configuration before a
+provider claim stays visible for recovery while later ordinary messages proceed.
+A failed resume RPC records the failed start and leaves the input queued, so
+the next successful start can deliver it at its original position.
+
 `delivery_outcome_uncertain` means an effect may already exist. Its visible
 recovery is Dismiss, Mark handled after confirming it was handled, or an explicit
 duplicate-risk Send as new through the Actions described above. It cannot be
@@ -1607,7 +1643,7 @@ managed, it can ask for the start of a Session that Happier itself stopped; see
 - For confirmed stopped or suspended managed compute with queued input and no submitted native effect, **Process when online** remains available even when the retained authorization still says waiting. A Start Ask can lose its live invocation across restart and settle stale without a remaining invocation to report activation failure. Explicit rearming replaces the accepted origin through the same Pending Action; canonical managed-role admission and the existing Action review still decide power. Inactive held rows use this recovery rather than **Send now**; native progress, lost storage and uncertain delivery retain their existing presentations.
 - The server transaction that mutates Pending rows is the only writer of the current activation authorization. The current main-conversation Pending wire accepts `resumeWhenAvailable` (`true` or `false`; enqueue on Homes before V5 takes only `true`) as a mutation command, applies it atomically to the existing Session authorization, and never persists it as a second row-level desired state. Execution-run-targeted input cannot author this Session activation command.
 - Explicit `steer_now` requests authorize runtime activation like `send_now`, unless the mutation sets `resumeWhenAvailable: false`. Inactive and offline composer submission preserves that explicit choice and its non-interrupting delivery action. Ordinary `enqueue` and conditional `steer_if_active` requests need an explicit resume authorization. Existing admission, managed-wake policy, and person-Stop holds still apply.
-- Receiver-controlled Session input, including causal Session Actions, rejects explicit `steer_now` before creating a Pending row. The typed cause is `steering_unavailable`. Ordinary sends continue through the receiver's delivery policy.
+- A causal Session Action addressed to another Session uses ordinary receiver-controlled admission for `steer_now`. It bypasses collection, can wake the resting Session, and follows the receiver's delivery policy. Exact Run steering and other receiver-controlled inputs continue to return `steering_unavailable` where explicit steering is unsupported.
 - A person can restart a person-stopped Session through Resume or explicit Send, including an exact host-confirmed plugin Send. In 0.3 development, an Agent acting for the Session owner can use `session.pending.sendNow` with `deliveryIntent: deliver_and_resume` and the exact queued `localId`. The Action follows its existing approval policy. The message stays held while approval is pending. Approving replays delivery of the exact queued message. The daemon compares the row's original queue time with the current Stop and preserves a later Stop as `held_by_person`. The original Pending row retains its identity and content.
 - A person's **Deliver and resume** on a blocked message first sets it to `send_now` with `resumeWhenAvailable: false` through `session.pending.action.set`, which takes the block off, and then resumes the Session. If the first step fails, the App says so and starts nothing.
 - UI recovery and Agent/MCP/CLI callers share `session.pending.action.set` (`session pending action set` in the CLI). It updates the exact `sessionId`/`localId` through that existing PATCH owner, preserving `requestedAction` when explicitly rearming with `resumeWhenAvailable: true`. The Action uses the ordinary approval policy; unattended managed wake uses canonical managed-role admission and its existing policy Ask. Reset holds retain their separate witnessed reset-start Action.

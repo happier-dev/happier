@@ -107,6 +107,19 @@ describe('Account Artifact coarse kind transport', () => {
     expect(exact.items).toMatchObject([{ artifactId }]);
     expect(new URL(get.mock.calls.at(-1)![0]).searchParams.get('sharedFolderId')).toBe('launch');
   });
+  it('reads a filtered page with additive coverage fields', async () => {
+    const coverage = { status: 'complete', unclassifiedCount: 0 };
+    get.mockResolvedValue({ status: 200, data: {
+      items: [row(artifactId, { kind: 'design_work.v1', title: 'Launch', v: 1 }, 1)],
+      hasUnclassified: false, coverage: { ...coverage, futureField: true },
+    } });
+
+    const page = await store().list({ kinds: ['design_work.v1'], limit: 1 });
+
+    expect(page.items).toMatchObject([{ artifactId }]);
+    expect(page.kindCoverage).toEqual(coverage);
+  });
+
   it('reads received templates as one header page without legacy or body demand', async () => {
     const selected = { ...row(artifactId, { kind: 'bot_template.v1', title: 'Received' }, 1), access: 'view' };
     const header = { ...selected };

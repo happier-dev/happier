@@ -25,6 +25,7 @@ export type DatabaseTargetsConnectInputV1 = ProtocolSchemaOutput<typeof Database
 
 /** Value-free association from the owned Connection to its existing login. */
 export const DatabaseConnectionSavedSecretReadResultV1Schema = defineProtocolObject({
+    label: defineProtocolString().optional(),
     engine: DatabaseEngineIdV1Schema,
     secretId: defineProtocolString({ minLength: 1 }).optional(),
     sharedSecretRef: defineProtocolString({ minLength: 1 }).optional(),

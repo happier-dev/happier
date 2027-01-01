@@ -28,6 +28,13 @@ export function selectConsoleStatements(text: string, selection: ConsoleSelectio
     return at < 0 ? [] : [operand(ranges[at]!, at)];
 }
 
+/** Where a statement stands in the editor and how it begins: what tells its values from another statement's. */
+export type ConsoleStatementPlace = Readonly<{ line: number; beginning: string }>;
+export function consoleStatementPlace(text: string, { sql, range }: SelectedStatement): ConsoleStatementPlace {
+    const start = range.start + (sql.length - sql.trimStart().length);
+    return { line: text.slice(0, start).split('\n').length, beginning: sql.trim().replace(/\s+/gu, ' ') };
+}
+
 export type ConsoleParameterSlot = DatabaseStatementParameterSlotV1 & Readonly<{ defaultInput: ConsoleParameterInput }>;
 
 export function readConsoleStatementLayout(text: string, engine: string): readonly DatabaseConsoleStatementV1[] {

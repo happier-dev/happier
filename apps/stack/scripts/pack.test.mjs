@@ -237,6 +237,42 @@ async function createHoistedRuntimePackFixture({
   return monorepoRoot;
 }
 
+test('exportPackSandboxTarball packs the result of a single npm prepack lifecycle', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pack-test-prepack-'));
+  const sandboxRoot = join(root, 'sandbox');
+  const sandboxPackDir = join(sandboxRoot, 'packages', 'fixture');
+  const destinationDir = join(root, 'destination');
+  try {
+    await mkdir(sandboxPackDir, { recursive: true });
+    await mkdir(destinationDir);
+    await writeFile(join(sandboxPackDir, 'package.json'), JSON.stringify({
+      name: '@happier-dev/fixture',
+      version: '0.0.0',
+      files: ['dist'],
+      scripts: { prepack: 'node build.cjs' },
+    }));
+    await writeFile(join(sandboxPackDir, 'build.cjs'), [
+      "const fs = require('node:fs');",
+      "fs.mkdirSync('dist', { recursive: true });",
+      "fs.appendFileSync('dist/build.txt', 'built\\n');",
+    ].join('\n'));
+
+    const metadata = await exportPackSandboxTarball({
+      monorepoRoot: root,
+      packageRelDir: 'packages/fixture',
+      destinationDir,
+      createPackSandboxImpl: async () => sandboxRoot,
+    });
+    const extracted = spawnSync('tar', [
+      '-xOf', join(destinationDir, metadata.tarball.name), 'package/dist/build.txt',
+    ], { encoding: 'utf8' });
+    assert.equal(extracted.status, 0, extracted.stderr);
+    assert.equal(extracted.stdout, 'built\n');
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
 test('exportPackSandboxTarball persists exact validated bytes and returns path-free bounded metadata', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pack-test-export-'));
   const sandboxRoot = join(root, 'sandbox');
@@ -1068,7 +1104,15 @@ test('exportPackSandboxTarball runs public API governance against the transforme
   }
 });
 
+test('exportPackSandboxTarball resolves declared dependencies when checking the final tarball', async () => {
+  await checkFinalTarballDeclarations({ changeDeclaration: false });
+});
+
 test('exportPackSandboxTarball rejects API declaration drift introduced only in the exact final tarball', async () => {
+  await checkFinalTarballDeclarations({ changeDeclaration: true });
+});
+
+async function checkFinalTarballDeclarations({ changeDeclaration }) {
   const root = await mkdtemp(join(tmpdir(), 'pack-test-final-api-governance-'));
   const sandboxRoot = join(root, 'sandbox');
   const sandboxPackDir = join(sandboxRoot, 'packages', 'plugin-ui');
@@ -1078,6 +1122,8 @@ test('exportPackSandboxTarball rejects API declaration drift introduced only in 
   const candidateVersion = '0.1.0-preview.12';
   const tarballName = `happier-dev-plugin-ui-${candidateVersion}.tgz`;
   const tarballPath = join(sandboxPackDir, tarballName);
+  const preparedDeclaration = 'export interface Candidate { value: string; env: NodeJS.PackFixtureEnv; }\n';
+  const typesDir = join(sandboxPackDir, 'node_modules', '@types', 'node');
   const runTar = (args, options = {}) => {
     const result = spawnSync('tar', args, {
       cwd: options.cwd,
@@ -1091,11 +1137,22 @@ test('exportPackSandboxTarball rejects API declaration drift introduced only in 
   try {
     await mkdir(join(sandboxPackDir, 'dist'), { recursive: true });
     await mkdir(destinationDir);
+    await mkdir(typesDir, { recursive: true });
+    await writeFile(join(typesDir, 'package.json'), JSON.stringify({
+      name: '@types/node',
+      version: '22.0.0',
+      types: './index.d.ts',
+    }));
+    await writeFile(
+      join(typesDir, 'index.d.ts'),
+      'declare namespace NodeJS { interface PackFixtureEnv { KEY?: string; } }\n',
+    );
     await writeFile(join(sandboxPackDir, 'package.json'), JSON.stringify({
       name: '@happier-dev/plugin-ui',
       version: '0.0.0',
       private: true,
       type: 'module',
+      dependencies: { '@types/node': '^22.0.0' },
       happier: { publicSdkRelease: { posture: 'prepublish_hold' } },
       exports: {
         '.': {
@@ -1106,7 +1163,7 @@ test('exportPackSandboxTarball rejects API declaration drift introduced only in 
     }));
     await writeFile(
       join(sandboxPackDir, 'dist', 'index.d.ts'),
-      'export interface Candidate { value: string; }\n',
+      preparedDeclaration,
     );
     await writeFile(join(sandboxPackDir, 'dist', 'index.js'), 'export {};\n');
     // Governance compares prepared declarations against the author-owned
@@ -1114,68 +1171,77 @@ test('exportPackSandboxTarball rejects API declaration drift introduced only in 
     await mkdir(join(sandboxPackDir, 'src'), { recursive: true });
     await writeFile(
       join(sandboxPackDir, 'src', 'index.public.ts'),
-      'export interface Candidate { value: string; }\n',
+      preparedDeclaration,
     );
 
-    await assert.rejects(
-      () => exportPackSandboxTarball({
-        monorepoRoot: root,
-        packageRelDir: 'packages/plugin-ui',
-        destinationDir,
-        packageVersion: candidateVersion,
-        publication: {
-          expectedPackageName: '@happier-dev/plugin-ui',
-          requiredFiles: ['API.md', 'dist/index.d.ts'],
-          apiGovernance: { profileId: 'plugin-ui' },
-        },
-        createPackSandboxImpl: async () => sandboxRoot,
-        preparePublicationApiGovernanceImpl: async () => {
-          const report = await runApiGovernance({
-            profileId: 'plugin-ui',
-            packageRoot: sandboxPackDir,
-            packageRootKind: 'source-complete-publication-sandbox',
-            write: true,
-          });
-          return {
-            summary: {
-              status: report.status,
-              previousVersion: null,
-              removedSymbolsAreBreaking: false,
-              humanReviewRequired: false,
-            },
-          };
-        },
-        runCaptureImpl: async (command, args, options) => {
-          if (command === 'npm' && args[0] === 'run') return '';
-          if (command === 'npm' && args.includes('--dry-run')) return 'dry-run';
-          if (command === 'npm') {
-            await writeFile(
-              join(sandboxPackDir, 'dist', 'index.d.ts'),
-              'export interface Candidate { value: number; }\n',
-            );
-            await mkdir(archivePackageDir, { recursive: true });
-            for (const relativePath of [
-              'package.json',
-              'API.md',
-              'dist',
-            ]) {
-              await cp(join(sandboxPackDir, relativePath), join(archivePackageDir, relativePath), {
-                recursive: true,
-              });
-            }
-            runTar(['-czf', tarballPath, '-C', archiveRoot, 'package']);
-            return tarballName;
+    const exportCandidate = () => exportPackSandboxTarball({
+      monorepoRoot: root,
+      packageRelDir: 'packages/plugin-ui',
+      destinationDir,
+      packageVersion: candidateVersion,
+      publication: {
+        expectedPackageName: '@happier-dev/plugin-ui',
+        requiredFiles: ['API.md', 'dist/index.d.ts'],
+        apiGovernance: { profileId: 'plugin-ui' },
+      },
+      createPackSandboxImpl: async () => sandboxRoot,
+      preparePublicationApiGovernanceImpl: async () => {
+        const report = await runApiGovernance({
+          profileId: 'plugin-ui',
+          packageRoot: sandboxPackDir,
+          packageRootKind: 'source-complete-publication-sandbox',
+          write: true,
+        });
+        const preparedReport = await readFile(join(sandboxPackDir, 'api-declarations.md'), 'utf8');
+        assert.match(preparedReport, /@types\/node#PackFixtureEnv/u);
+        return {
+          summary: {
+            status: report.status,
+            previousVersion: null,
+            removedSymbolsAreBreaking: false,
+            humanReviewRequired: false,
+          },
+        };
+      },
+      runCaptureImpl: async (command, args, options) => {
+        if (command === 'npm' && args[0] === 'run') return '';
+        if (command === 'npm' && args.includes('--dry-run')) return 'dry-run';
+        if (command === 'npm') {
+          await mkdir(archivePackageDir, { recursive: true });
+          for (const relativePath of [
+            'package.json',
+            'API.md',
+            'dist',
+          ]) {
+            await cp(join(sandboxPackDir, relativePath), join(archivePackageDir, relativePath), {
+              recursive: true,
+            });
           }
-          if (command === 'tar') return runTar(args, options);
-          throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
-        },
-      }),
-      /exact final tarball API governance.*drift/u,
-    );
+          if (changeDeclaration) {
+            await writeFile(
+              join(archivePackageDir, 'dist', 'index.d.ts'),
+              preparedDeclaration.replace('value: string', 'value: number'),
+            );
+          }
+          runTar(['-czf', tarballPath, '-C', archiveRoot, 'package']);
+          return tarballName;
+        }
+        if (command === 'tar') return runTar(args, options);
+        throw new Error(`unexpected command: ${command} ${args.join(' ')}`);
+      },
+    });
+    if (changeDeclaration) {
+      await assert.rejects(exportCandidate, /exact final tarball API governance.*drift/u);
+    } else {
+      const result = await exportCandidate();
+      assert.equal(result.ok, true);
+      const packedFiles = runTar(['-tf', join(destinationDir, result.tarball.name)]);
+      assert.doesNotMatch(packedFiles, /node_modules\/@types\/node/u);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
+}
 
 test('exportPackSandboxTarball runs the declared public candidate lifecycle before governance and ignored-script packing', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pack-test-public-sdk-prepack-lifecycle-'));

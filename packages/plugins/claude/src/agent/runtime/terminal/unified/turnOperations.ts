@@ -1,3 +1,4 @@
+import { RoleWorkspaceWritesV1Schema, type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import { createClaudeRuntimeAuthIdentity, type ClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
 import { extractToolResultBlocksFromSdkMessage } from '../../remote/sdk/streamEvents.js';
 import { releaseUsageLimitDialogBeforePromptInjection } from './usageLimitPromptInjection.js';
@@ -79,7 +80,7 @@ import { createClaudeTaskCauseLedger, readNotifiedClaudeTasks, type ClaudeTaskCa
 import { stripConnectedServiceRuntimeMetadata } from '../../../auth/services/runtime/env.js';
 import {
   readClaudeSignInFailure,
-  createClaudeConnectedServiceRuntimeAuthAdapter,
+  classifyClaudeSubscriptionRefusal,
   readClaudeSubscriptionRuntimeAuthSelectionFromEnv,
 } from '../../../auth/services/runtime/index.js';
 import {
@@ -318,8 +319,6 @@ export type ClaudeUnifiedTerminalContext = ClaudePermissionContext & Readonly<{
   }>;
 }>;
 
-const claudeUnifiedTerminalRuntimeAuthAdapter = createClaudeConnectedServiceRuntimeAuthAdapter();
-
 function isJsonRecord(value: JsonValue): value is Readonly<Record<string, JsonValue>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -333,7 +332,7 @@ async function reportClaudeUnifiedTerminalStopFailureRuntimeAuth(params: Readonl
   ctx: ClaudeUnifiedTerminalContext;
   happierSessionId: string;
   issue: Pick<ClaudeSessionRuntimeIssue, 'code' | 'source'>;
-  observedAtMs: number;
+  occurredAt: number | null;
   launchEnv: Readonly<Record<string, string>>;
   runtimeAuthIdentity: ClaudeRuntimeAuthIdentity;
   nativeSessionId: string | null;
@@ -343,14 +342,12 @@ async function reportClaudeUnifiedTerminalStopFailureRuntimeAuth(params: Readonl
   if (typeof refreshRuntimeAuth !== 'function') return;
   const launchSelection = readClaudeSubscriptionRuntimeAuthSelectionFromEnv(params.launchEnv);
   if (!launchSelection) return;
-  const requestIdentity = params.runtimeAuthIdentity.readFailure(params.observedAtMs, params.nativeSessionId);
+  const requestIdentity = params.runtimeAuthIdentity.readFailure(params.occurredAt, params.nativeSessionId);
   const selection = {...launchSelection, ...requestIdentity,
     activeProfileId: requestIdentity?.profileId ?? null,
     generation: requestIdentity?.groupGeneration ?? null};
-  const classification = claudeUnifiedTerminalRuntimeAuthAdapter.classifyRuntimeAuthFailure({
-    target: { agentId: 'claude' },
-    selection,
-    error: params.issue,
+  const classification = classifyClaudeSubscriptionRefusal({
+    selection, error: params.issue, occurredAt: params.occurredAt,
   });
   // Only genuine auth failures route to recovery; usage/rate/capacity classifications stay on the
   // existing usage-snapshot path.
@@ -422,6 +419,7 @@ function sanitizeTurnEndProbeDelaysMs(delays: readonly number[] | undefined): re
 const MAX_RECENT_PROVIDER_PROMPT_SUBMISSIONS = 64;
 
 export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
+  readNativeUsageLimitWaiting?: () => false | undefined;
   ctx: ClaudeUnifiedTerminalContext;
   activeInput?: Pick<
     AgentSessionRuntimeContext['session']['services']['activeInput'],
@@ -453,7 +451,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
   responseLocations?: ReturnType<typeof resolveClaudeUnifiedTerminalResponseLocations>;
   knownProviderSession?: Readonly<{
@@ -1868,6 +1866,20 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // on this static capability, so it must land before the first steered send.
     inFlightConfigApplySupported: isTuiRuntimeControlFeatureEnabled(),
   });
+  let usageLimitDialogRelease: Promise<boolean> | undefined;
+  function releaseUsageLimitDialog(handle: TerminalHostHandle): Promise<boolean> {
+    // Exact application and prompt injection can overlap while the pane repaints.
+    usageLimitDialogRelease ??= (async () => {
+      const port = await params.ctx.agentRuntime.terminalHost.controlPort(handle);
+      if (!port) return false;
+      await releaseUsageLimitDialogBeforePromptInjection({
+        port, wait: waitMs,
+        settleMs: params.tuiControl?.timings?.commandSettleMs ?? DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS.commandSettleMs,
+      });
+      return true;
+    })().finally(() => { usageLimitDialogRelease = undefined; });
+    return usageLimitDialogRelease;
+  }
   const arbiter = createClaudeUnifiedInputArbiter({
     wake,
     onPromptDeferred: ensureReadinessWake,
@@ -1895,13 +1907,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
         return { status: 'deferred', reason: 'provider_starting', recoverable: true, observedAt: Date.now() };
       }
       try {
-        const port = await params.ctx.agentRuntime.terminalHost.controlPort(handle);
-        if (port) {
-          await releaseUsageLimitDialogBeforePromptInjection({
-            port, wait: waitMs,
-            settleMs: params.tuiControl?.timings?.commandSettleMs ?? DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS.commandSettleMs,
-          });
-        } else if (lastReadinessKind === 'usage_limit_dialog') {
+        const hasControlPort = await releaseUsageLimitDialog(handle);
+        if (!hasControlPort && lastReadinessKind === 'usage_limit_dialog') {
           throw new Error('claude_usage_dialog_control_port_unavailable');
         }
       } catch (error) {
@@ -2247,10 +2254,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const nativePermissionMode = resolveClaudePermissionModeFromRuntimeMode({
         permissionMode: launchPermissionMode ?? 'default',
         agentModeId: launchAgentModeId,
+        workspaceWrites: launchWorkspaceWrites,
       });
       const resumeId = requestedResumeProviderSessionId ?? state.providerSessionId
         ?? params.knownProviderSession?.providerSessionId;
       launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
+        nativeUsageLimitWaiting: params.readNativeUsageLimitWaiting?.(),
         args: [
           ...nativeLaunchArgs.read(Boolean(resumeId)),
           ...(resumeId ? ['--resume', resumeId] : []),
@@ -4487,6 +4496,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
     async connectedServiceApplicationSettled(): Promise<void> {
       if (state.disposed) return;
+      const handle = state.handle;
+      if (handle) {
+        try {
+          if (tuiController) await tuiController.whenControlIdle();
+          await releaseUsageLimitDialog(handle);
+        } catch (error) {
+          params.ctx.logger.warn('[ClaudeUnifiedTerminal] usage-limit dialog release after connected-service application failed', { error });
+        }
+      }
+      if (state.disposed) return;
       pendingProviderUnavailableDeliveryBlocker = false;
       resetUserDraftStarvation();
       ensureReadinessWake();
@@ -4649,12 +4668,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const update = configurationUpdate.modeId === null
         ? { ...configurationUpdate, modeId: 'default' }
         : configurationUpdate;
-      if ((update.workspaceWrites === 'allow' || update.workspaceWrites === 'deny')
-        && update.workspaceWrites !== launchWorkspaceWrites) {
+      const workspaceWritesUpdate = RoleWorkspaceWritesV1Schema.safeParse(update.workspaceWrites);
+      if (workspaceWritesUpdate.success
+        && workspaceWritesUpdate.data !== launchWorkspaceWrites) {
         if (state.handle) return rememberRuntimeConfigUpdateOutcome(Object.freeze({
           status: 'requires_restart', reason: 'role_policy_restart_required',
         } as const), 'runtime_config_blocked');
-        launchWorkspaceWrites = update.workspaceWrites;
+        launchWorkspaceWrites = workspaceWritesUpdate.data;
       }
       const nextProviderModel = update.providerBinding === undefined
         ? undefined
@@ -5103,7 +5123,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
               ctx: params.ctx,
               happierSessionId: params.happierSessionId,
               issue: signIn,
-              observedAtMs: (isRecord(failureEvidence) ? readClaudeJsonlRowTimestampMs(failureEvidence) : null) ?? Date.now(),
+              occurredAt: isRecord(failureEvidence) ? readClaudeJsonlRowTimestampMs(failureEvidence) : null,
               launchEnv: params.launchEnv,
             });
           }
@@ -5119,13 +5139,19 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const allocateFailedTurn = !state.activeTurnId;
         state.dispatchAttemptInFlight = false;
         const failureQuotaWindows = runtimeAuthIdentity.readQuotaWindows();
-        await recordClaudeRuntimeProviderAccountUsageSnapshot({
+        // Quota evidence belongs to this failed request. Resolving its account
+        // source can outlive the native turn and must not hold terminal readiness.
+        void recordClaudeRuntimeProviderAccountUsageSnapshot({
           ctx: params.ctx,
           evidence: failureEvidence,
           runtimeAuthIdentity,
           sessionId: params.happierSessionId,
           launchEnv: params.launchEnv,
           policyDisposition: 'evidence_only',
+        }).catch((error: unknown) => {
+          params.ctx.logger.warn('[ClaudeUnifiedTerminal] failed to qualify terminal failure quota evidence', {
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
         });
         const issue = buildClaudeUnifiedTurnFailureIssue({
           evidence: failureEvidence,
@@ -5139,7 +5165,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           ctx: params.ctx,
           happierSessionId: params.happierSessionId,
           issue,
-          observedAtMs: issue.occurredAt,
+          occurredAt: issue.occurredAt,
           launchEnv: params.launchEnv,
         });
         const usageLimit = recordPrimaryProviderUnavailableForPromptDelivery(failureEvidence, Date.now());

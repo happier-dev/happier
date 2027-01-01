@@ -1,8 +1,9 @@
 import * as React from 'react';
-import type { TriageActionSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1, type TriageActionSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import {
   Action,
   Button,
+  ContentInset,
   EmptyState,
   Item,
   ItemGroup,
@@ -18,7 +19,7 @@ import {
 } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 } from '../../actions/actionsCatalogProtocol.js';
-import { readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
+import { canTriageActionTakeTaskV1, readTriageActionTakesTaskV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
 import {
   triageCreateActionInputV1,
   triageDeleteActionInputV1,
@@ -97,6 +98,9 @@ export type TriageActionsEditorPropsV1 = Readonly<{
 type EditorTarget =
   | Readonly<{ kind: 'create'; baseRevision: string }>
   | Readonly<{ kind: 'update'; actionId: string; baseRevision: string }>;
+
+const isTriageEntrySubject = (subject: TriageActionSubjectV1): boolean =>
+  TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1.some(candidate => candidate === subject);
 
 const SUBJECT_LABELS: Readonly<Record<TriageActionSubjectV1, Readonly<{ key: string; text: string }>>> = {
   pullRequest: { key: 'plugins.triage.surface.actions.subject.pullRequest', text: 'Pull requests' },
@@ -182,6 +186,11 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
   }, [actions.actions, actions.revision]);
   const target = editor?.target ?? null;
   const draft = editor?.draft ?? null;
+  const shippedTake = draft !== null && target?.kind === 'update'
+    && readTriageActionTakesTaskV1({
+      actionId: target.actionId, appliesTo: draft.appliesTo, target: draft.target, workspaceMode: draft.workspaceMode,
+    });
+  const takesTaskLabel = translate('plugins.triage.surface.actions.field.takesTask', 'Takes the task');
   const setDraft = React.useCallback((next: TriageActionEditorDraftV1) => {
     setEditor((current) => current === null ? null : { ...current, draft: next });
   }, []);
@@ -194,20 +203,15 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
    * the editor.
    */
   const held = draft?.target.promptInvocationId ?? null;
-  const promptOptions = React.useMemo(() => triagePromptInvocationEditorOptionsV1({
-    heldInvocationId: held,
+  const promptOptionsFor = React.useCallback((heldInvocationId: string | null) => triagePromptInvocationEditorOptionsV1({
+    heldInvocationId,
     invocations: invocations.invocations,
     coverage: invocations.coverage,
     noPromptLabel: translate('plugins.triage.surface.actions.field.promptNone', 'No prompt'),
-    missingPromptLabel: translate(
-      'plugins.triage.surface.actions.field.promptMissing',
-      'Prompt no longer in your library',
-    ),
-    sessionOnlyPromptLabel: translate(
-      'plugins.triage.surface.actions.field.promptRequiresSession',
-      'Requires an existing Session',
-    ),
-  }), [held, invocations, translate]);
+    missingPromptLabel: translate('plugins.triage.surface.actions.field.promptMissing', 'Prompt no longer in your library'),
+    sessionOnlyPromptLabel: translate('plugins.triage.surface.actions.field.promptRequiresSession', 'Requires an existing Session'),
+  }), [invocations, translate]);
+  const promptOptions = React.useMemo(() => promptOptionsFor(held), [held, promptOptionsFor]);
   const promptAllowsArgs = held !== null && (
     invocations.invocations.find((invocation) => invocation.id === held)?.allowArgs === true
     || draft?.target.promptArgsText !== undefined
@@ -226,7 +230,7 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
    * explicit choice the person makes.
    */
   const heldProfileId = draft?.profileId ?? null;
-  const profileOptions = React.useMemo(() => {
+  const profileOptionsFor = React.useCallback((heldProfileId: string | null) => {
     const rows = profiles.profiles.map((profile) => ({ value: profile.id, label: profile.name }));
     const missing = heldProfileId !== null && !rows.some((row) => row.value === heldProfileId)
       ? [{
@@ -256,7 +260,8 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
       ...rows,
       ...missing,
     ];
-  }, [heldProfileId, profiles, translate]);
+  }, [profiles, translate]);
+  const profileOptions = React.useMemo(() => profileOptionsFor(heldProfileId), [heldProfileId, profileOptionsFor]);
 
   const close = React.useCallback(() => {
     setEditor(null);
@@ -301,6 +306,16 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
    */
   const busy = actions.busy || actions.unavailableReason !== null || actions.revision === null;
   const blocker = draft === null ? null : triageActionDraftBlockerV1(draft);
+  const taskDefaults = actions.read.value.taskDefaults;
+  const handoverTitle = translate('plugins.triage.tasks.handover.press', 'Hand over…');
+  const changesTitle = translate('plugins.triage.tasks.returned.askChange', 'Request changes');
+  const saveTaskDefault = (key: 'handoverPrompt' | 'requestChangesPrompt' | 'handoverProfile', value: unknown) => {
+    if (actions.revision === null) return;
+    const { [key]: _previous, ...otherDefaults } = taskDefaults ?? {};
+    const id = firstString(value);
+    void actions.administer({ v: 1, kind: 'taskDefaults', expectedRevision: actions.revision,
+      taskDefaults: id ? { ...otherDefaults, [key]: id } : otherDefaults });
+  };
   const restoreTitle = translate('plugins.triage.surface.actions.restore', 'Restore defaults');
   const restoreDescription = translate(
     'plugins.triage.surface.actions.restoreDescription',
@@ -457,10 +472,12 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
       </ItemGroup>
 
       {actions.notice === null ? null : (
-        <Status
-          tone={actions.notice.tone}
-          label={actions.notice.message}
-        />
+        <ContentInset>
+          <Status
+            tone={actions.notice.tone}
+            label={actions.notice.message}
+          />
+        </ContentInset>
       )}
 
       {draft === null || target === null ? null : (
@@ -627,7 +644,17 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 />
               </FieldRow>
             )}
+            {canTriageActionTakeTaskV1(draft) ? <Item
+              title={takesTaskLabel}
+              subtitle={translate('plugins.triage.surface.actions.field.takesTaskDetail',
+                'The issue shows who works on it, and nobody else starts it. When off, the session is only linked.')}
+              accessoryOutsidePressable
+              accessory={<Toggle label={takesTaskLabel} value={shippedTake || draft.takesTask === true} disabled={shippedTake}
+                onChange={(takesTask) => { setDraft({ ...draft, takesTask }); }} />}
+            /> : null}
           </ItemGroup>
+          <ContentInset>
+          <Stack gap="small">
           {blocker === null ? null : (
             <Status
               tone="muted"
@@ -701,8 +728,32 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               onPress={close}
             />
           </Row>
+          </Stack>
+          </ContentInset>
         </Stack>
       )}
+
+      <ItemGroup title={handoverTitle} description={translate('plugins.triage.surface.actions.handoverDefaults',
+        'What the next agent is told first. You can still change it each time.')}>
+        <FieldRow title={translate('plugins.triage.surface.actions.field.profileId', 'Preset')}>
+          <Select presentation="field" label={translate('plugins.triage.surface.actions.field.profileId', 'Preset')}
+            options={profileOptionsFor(taskDefaults?.handoverProfile ?? null)} value={taskDefaults?.handoverProfile ?? ''} disabled={busy}
+            onChange={(value) => saveTaskDefault('handoverProfile', value)} />
+        </FieldRow>
+        <FieldRow title={translate('plugins.triage.surface.actions.field.prompt', 'Prompt')}>
+          <Select presentation="field" label={handoverTitle}
+            options={promptOptionsFor(taskDefaults?.handoverPrompt ?? null)} value={taskDefaults?.handoverPrompt ?? ''} disabled={busy}
+            onChange={(value) => saveTaskDefault('handoverPrompt', value)} />
+        </FieldRow>
+      </ItemGroup>
+      <ItemGroup title={changesTitle} description={translate('plugins.triage.surface.actions.changesDefaults',
+        'What a request for changes starts with. You can still change it each time.')}>
+        <FieldRow title={translate('plugins.triage.surface.actions.field.prompt', 'Prompt')}>
+          <Select presentation="field" label={changesTitle}
+            options={promptOptionsFor(taskDefaults?.requestChangesPrompt ?? null)} value={taskDefaults?.requestChangesPrompt ?? ''} disabled={busy}
+            onChange={(value) => saveTaskDefault('requestChangesPrompt', value)} />
+        </FieldRow>
+      </ItemGroup>
     </Stack>
     </ScrollArea>
   );
@@ -744,6 +795,7 @@ function TriageActionRow(props: TriageActionRowProps): React.ReactElement {
   const titleKey = readTriageActionTitleKeyV1(action);
   const title = titleKey === null ? action.label : translate(titleKey, action.label);
   const arm = TARGET_LABELS[action.target.kind];
+  const everything = TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1.every(subject => action.appliesTo.includes(subject));
   const subtitle = [
     // An edited plugin record whose plugin is off or removed stays the person's; it says why it is offered nowhere.
     ...(action.unavailable === undefined ? [] : [`${translate(
@@ -751,12 +803,17 @@ function TriageActionRow(props: TriageActionRowProps): React.ReactElement {
       'Unavailable: the plugin that adds this action is off or removed',
     )} (${action.unavailable.pluginId})`]),
     arm === undefined ? action.target.kind : translate(arm.key, arm.text),
-    action.appliesTo
-      .map((subject) => {
+    [
+      ...(everything ? [translate('plugins.triage.surface.actions.subject.everything', 'Everything')] : []),
+      ...action.appliesTo.filter(subject => !everything || !isTriageEntrySubject(subject)).map((subject) => {
         const label = SUBJECT_LABELS[subject];
         return label === undefined ? subject : translate(label.key, label.text);
-      })
-      .join(', '),
+      }),
+    ].join(', '),
+    // A pull request is never taken, so an action that is offered there too says where it does take.
+    ...(!readTriageActionTakesTaskV1(action) ? [] : [action.appliesTo.includes('pullRequest')
+      ? translate('plugins.triage.surface.actions.takesTaskOnTasks', 'Takes the task on issues and tasks')
+      : translate('plugins.triage.surface.actions.field.takesTask', 'Takes the task')]),
   ].join(' · ');
   return (
     <Item

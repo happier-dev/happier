@@ -1,3 +1,4 @@
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createStore } from 'zustand/vanilla';
 
 import type { SessionServerLookupStateLike } from '@/sync/domains/session/listing/sessionListLookupState';
@@ -591,8 +592,14 @@ export function createVoiceSessionBindingStore() {
 export const voiceSessionBindingStore = createVoiceSessionBindingStore();
 
 /** Creates a fresh opaque owner for one runtime-attempt binding lifetime. */
-export function createVoiceRuntimeAttemptBindingOwner(): object {
-    return Object.freeze({});
+export function createVoiceRuntimeAttemptBindingOwner(accountLifetime?: ServerAccountScopeLifetime | null): object {
+    return Object.freeze({ accountLifetime });
+}
+
+export function readVoiceRuntimeAttemptBindingAccountLifetime(binding: VoiceSessionBinding): ServerAccountScopeLifetime | null {
+    return (readRuntimeAttemptBindingOwner(binding) as Readonly<{
+        accountLifetime?: ServerAccountScopeLifetime | null;
+    }> | null)?.accountLifetime ?? null;
 }
 
 /**

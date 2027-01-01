@@ -5,7 +5,7 @@ import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCu
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
-import { readTeamSeatSubscriptionRefusalMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readTeamSeatSubscriptionRefusalMessage, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /**
@@ -115,6 +115,9 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
         case 'provider_unavailable': return t('teams.seats.checkoutFailed');
         case 'group_archived': return t('teams.groups.archivedReadOnly');
         case 'plan_capacity_reached': return t('planSurface.planFullRefusal');
+        case 'setting_declaration_unavailable':
+        case 'setting_target_mismatch':
+        case 'invalid_setting_value': return resolveActionExecutionErrorMessage(failure, t('common.saveError'), { closedCodesOnly: true });
     }
     if (failure.code === 'managed_default_machine_not_member_usable') return t('teams.settings.memberDefaults.machineNotMemberUsable');
     if (failure.code === 'team_authentication_required') return context === 'authentication_policy'

@@ -1,5 +1,6 @@
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { stripVTControlCharacters } from 'node:util';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
@@ -15,6 +16,7 @@ import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/g
 import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/mtlsMappingReviewV1';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -37,7 +39,7 @@ import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/p
 import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
+import { describeDirectSharedSignInRefusal, describeTeamCredentialRefusal } from './teamCredentialRefusalText';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { formatHomeSignInAgain } from '@/auth/formatHomeSignInAgain';
 
@@ -111,6 +113,17 @@ export function resolveActionFailureMessage(
   details?: unknown,
   options?: CliActionFailurePresentationOptions,
 ): string | undefined {
+  const spawnDetail = isRecord(details) ? normalizeSpawnSessionErrorDetail(details.errorDetail) : undefined;
+  if (spawnDetail?.kind === 'session_creation_team_credential_refused') {
+    const teamLaunchRefusal = describeTeamCredentialRefusal(readSpawnSessionRefusalCode(spawnDetail), spawnDetail);
+    if (teamLaunchRefusal) return teamLaunchRefusal;
+  }
+  const launchCode = isRecord(details) && isRecord(details.launchError) ? details.launchError.code : undefined;
+  const sharedSignIn = describeDirectSharedSignInRefusal(launchCode)
+    ?? describeDirectSharedSignInRefusal(readSpawnSessionRefusalCode(spawnDetail))
+    ?? describeDirectSharedSignInRefusal(failureCause?.errorCode)
+    ?? describeDirectSharedSignInRefusal(errorCode);
+  if (sharedSignIn) return sharedSignIn;
   switch (readManagedWakeFailureCopyKind(failureCause)) {
     case 'startFailed':
       return managedWakeFailureEnglish.startFailed();
@@ -171,11 +184,21 @@ export function resolveActionFailureMessage(
   if (errorCode === 'workspace_unavailable' && options?.reviewStart && (!message || message === errorCode)) {
     return 'A Review reads changes from a Git repository, and none was found in this Session’s folder.';
   }
+  if (options?.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && errorCode === 'encryption_material_unavailable' && (!message || message === errorCode)) {
+    return 'Session encryption material is unavailable';
+  }
+  if (options?.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+    && errorCode === 'target_not_local' && isRecord(details) && details.phase === 'target_session_locality'
+    && (!message || message === errorCode)) {
+    return 'This Run has to start on the computer of its Session. Start it from the Session in Happier.';
+  }
   if (errorCode === 'target_unavailable' && (!message || message === errorCode)
     && MachineAvailabilityDiagnosticV1Schema.safeParse(isRecord(details) ? details.diagnostic ?? details : details).data?.reason === 'machine_offline') {
     return formatOfflineActionMachineMessage();
   }
   if (errorCode === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
+    && details.errorCode !== PROFILE_UPGRADE_REQUIRED_V1
     && typeof details.presetId === 'string' && typeof details.presetName === 'string') {
     return `The Preset “${details.presetName}” is unavailable. Choose another setup for this Crew member.`;
   }
@@ -212,7 +235,7 @@ export function resolveActionFailureMessage(
     return details.recovery.instruction;
   }
   if (options?.actionId === SESSION_OPEN_ACTION_ID_V1 || options?.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const detailCode = isRecord(details) ? readSpawnSessionRefusalCode(normalizeSpawnSessionErrorDetail(details.errorDetail)) : null;
+    const detailCode = readSpawnSessionRefusalCode(spawnDetail);
     const diagnostics = isRecord(details) && isRecord(details.failureCause) ? details.failureCause : null;
     if ([errorCode, failureCause?.errorCode, detailCode, diagnostics?.errorCode].includes('AGENT_RESUME_PROVIDER_STATE_MISSING')) {
       return 'The Agent could not reopen this conversation. Open this Session in the Happier app and choose Continue with history.';
@@ -240,8 +263,17 @@ export function resolveActionFailureMessage(
   if (errorCode === 'artifact_encryption_material_unavailable' && (!message || message === errorCode)) {
     return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
   }
+  if ((!message || message === errorCode) && errorCode === 'deployment_access_denied'
+    && isRecord(details) && details.reason === DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1) {
+    return readDeploymentRefusalRecoveryV1(errorCode, details)?.remedy ?? message;
+  }
   if (isDeploymentTelemetryNotSetUpV1(errorCode, details) && (!message || message === errorCode)
     && typeof details === 'object' && details !== null && 'remedy' in details && typeof details.remedy === 'string') return details.remedy;
+  if (options?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && errorCode === 'requester_account_material_unavailable' && (!message || message === errorCode)) {
+    const projected = projectActionFailureForAgentV1({ ok: false, errorCode, error: errorCode, failureCause });
+    return projected.error === errorCode ? WORKFLOW_OPERATION_PROBLEM_COPY_V1[errorCode].text : projected.error;
+  }
   const replacement = readDeploymentInstallationReplacementRefusalV1(errorCode, details);
   return replacement && (!message || message === errorCode) ? replacement.remedy : message;
 }

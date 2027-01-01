@@ -1,4 +1,3 @@
-import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -22,8 +21,10 @@ import type {
   SessionAuthoringControlFacts,
   SessionAuthoringFieldId,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
+import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { FieldValueInsetContext, FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -31,7 +32,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
+import { findRoleDisplayName, resolveRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
@@ -49,6 +50,7 @@ import { WorkflowTestFilesField } from './WorkflowTestFilesField';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspector';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
+import { describeWorkflowPullRequestChoices } from './useWorkflowPullRequestChoices';
 
 /**
  * The long tail every step inherits, in the registry's order: every Session field beside the engine
@@ -102,10 +104,6 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('meta'),
     color: theme.colors.text.tertiary,
   },
-  readOnlyValue: {
-    ...Typography.variant('label'),
-    color: theme.colors.text.primary,
-  },
   dispatchField: { gap: theme.space.s4 },
 }));
 
@@ -134,18 +132,20 @@ function formatDispatchSummary(dispatch: WorkflowTriggerDispatchControl, only?: 
 
 const readDefaults = (draft: WorkflowEditorDraft) => draft.defaults;
 const readRoles = (draft: WorkflowEditorDraft) => draft.roles;
+const readPullRequests = (draft: WorkflowEditorDraft) => draft.purpose === undefined ? undefined : draft.pullRequests;
 /** The rows of More settings that read the draft itself, named while they hold a choice (one stable string). */
 const readChosenDraftFields = (draft: WorkflowEditorDraft): string => [
   ...(draft.observationFingerprint === undefined ? [] : ['observation']),
   ...(draft.purpose === 'test' && (draft.pathPatterns?.length ?? 0) > 0 ? ['testFiles'] : []),
-  ...(draft.purpose !== undefined && !readWorkflowPullRequestPolicyV1(draft.pullRequests).posts ? ['noResults'] : []),
   ...(draft.purpose === 'suite' && draft.automaticLocatorRepair === false ? ['noRepair'] : []),
   ...(readSuiteRepairAgentPlace(draft) === 'repairs' && workflowDefaultsChooseAgent(draft.defaults) ? ['repairAgent'] : []),
 ].join(' ');
 
-function roleNames(roles: WorkflowEditorDraft['roles']): string {
+/** The workflow's Roles by name; only one the workflow doesn't name itself reads the Account's list. */
+function useWorkflowRoleNames(roles: WorkflowEditorDraft['roles']): string {
+  const catalog = useRoleCatalog(undefined, undefined, (roles ?? []).some((role) => findRoleDisplayName(role.roleId, roles) === null));
   return (roles ?? [])
-    .map((role) => findRoleDisplayName(role.roleId, roles) ?? role.roleId)
+    .map(({ roleId }) => resolveRoleDisplayName(roleId, roles, { ...catalog, entry: catalog.entries.find((entry) => entry.roleId === roleId) ?? null }))
     .join(', ');
 }
 
@@ -156,11 +156,13 @@ export function useWorkflowMoreSettingsSummary(
     authoringFacts: SessionAuthoringControlFacts | undefined;
     triggerDispatch?: WorkflowTriggerDispatchControl;
     description?: string;
+    inSettingsPanel?: boolean;
   }>,
 ): Readonly<{ all: string; chosen: readonly string[]; roleNames: string }> {
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
   const chosenFields = useWorkflowEditorSelector(props.draftStore, readChosenDraftFields);
+  const pullRequests = useWorkflowEditorSelector(props.draftStore, readPullRequests);
   const values = React.useMemo(
     () => resolveWorkflowStepSelectionV1({ defaults, purpose: 'authoring' }).selection,
     [defaults],
@@ -175,17 +177,17 @@ export function useWorkflowMoreSettingsSummary(
     namesOthers: true,
     ...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts }),
   });
-  const names = roleNames(roles);
+  const names = useWorkflowRoleNames(roles);
   const { triggerDispatch } = props;
   const settings = [
     ...fieldSummary,
-    ...(names.length === 0 ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
+    ...(names.length === 0 || props.inSettingsPanel === true ? [] : [t('workflows.page.sections.rolesRow') + ': ' + names]),
     ...(chosenFields.includes('observation') ? [t('workflows.page.sections.observationFingerprint')] : []),
     ...(chosenFields.includes('testFiles') ? [t('workflows.page.sections.testFiles')] : []),
-    ...(chosenFields.includes('noResults') ? [`${t('workflowSuites.settings.pullRequest')}: ${t('common.off')}`] : []),
+    ...describeWorkflowPullRequestChoices(pullRequests),
     ...(chosenFields.includes('noRepair') ? [`${t('workflowSuites.settings.repair')}: ${t('common.off')}`] : []),
     ...(chosenFields.includes('repairAgent') ? [t('workflowSuites.settings.repairAgent')] : []),
-    ...(props.description?.trim() ? [t('workflows.page.descriptionLabel')] : []),
+    ...(props.description?.trim() && props.inSettingsPanel !== true ? [t('workflows.page.descriptionLabel')] : []),
   ];
   return {
     all: [...(triggerDispatch === undefined ? [] : formatDispatchSummary(triggerDispatch)), ...settings].join(' · '),
@@ -242,6 +244,8 @@ export function WorkflowMoreSettings(
     onChangeDescription?: (next: string) => void;
     /** A press on the Starts card's Roles opens this group and brings Roles into view. */
     reveal?: WorkflowSettingsReveal | null;
+    /** In Workflow settings, Roles, the description and the last run stand on tabs of their own. */
+    inSettingsPanel?: boolean;
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -283,7 +287,7 @@ export function WorkflowMoreSettings(
           )}
           {/* Each field on the card's label track, named by its canonical title (round 1116b review). */}
           <SessionAuthoringControls
-            presentation="selects"
+            presentation={readOnly ? 'values' : 'selects'}
             renderFieldRow={renderWorkflowCardFieldRow}
             disabled={readOnly}
             fields={MORE_SESSION_FIELDS}
@@ -296,7 +300,7 @@ export function WorkflowMoreSettings(
               : { facts: props.authoringFacts })}
             testIDPrefix={`${id}-session`}
           />
-          {renderWorkflowCardFieldRow('roles', t('workflows.page.sections.rolesRow'),
+          {props.inSettingsPanel === true ? null : renderWorkflowCardFieldRow('roles', t('workflows.page.sections.rolesRow'),
             <WorkflowRolesValue draftStore={props.draftStore} names={names} onChange={onChange}
               editable={!readOnly} reveal={reveal} testID={`${id}-roles`} />)}
           <WorkflowObservationFingerprintField draftStore={props.draftStore} onChange={onChange}
@@ -305,24 +309,43 @@ export function WorkflowMoreSettings(
             editable={!readOnly} testID={`${id}-test-files`} />
           <WorkflowSuiteSettingsFields draftStore={props.draftStore} onChange={onChange} authoringFacts={props.authoringFacts}
             editable={!readOnly} reveal={reveal} testIDPrefix={id} />
-          {props.description === undefined && props.onChangeDescription === undefined ? null
-            : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
-              <FieldTextInput
-                value={props.description ?? ''}
-                multiline
-                editable={!readOnly && props.onChangeDescription !== undefined}
-                placeholder={t('workflows.page.descriptionPlaceholder')}
-                accessibilityLabel={t('workflows.page.descriptionLabel')}
-                onChangeText={(next) => props.onChangeDescription?.(next)}
-                testID={`${id}-description`}
-              />)}
-          {props.workflowDefinitionId === undefined ? null
-            : renderWorkflowCardFieldRow('last-run', t('workflows.page.sections.lastRun'),
-              <WorkflowLastRun definitionId={props.workflowDefinitionId} testID={`${id}-last-run`} />)}
+          {props.inSettingsPanel === true ? null : <>
+            {renderWorkflowDescriptionRow({ ...props, testIDPrefix: id })}
+            {renderWorkflowLastRunRow({ ...props, testIDPrefix: id })}
+          </>}
         </View>
       )}
     </View>
   );
+}
+
+/** The workflow's description, edited in place; absent where the host has none. */
+export function renderWorkflowDescriptionRow(props: Readonly<{
+  description?: string;
+  onChangeDescription?: (next: string) => void;
+  documentEditable: boolean;
+  testIDPrefix: string;
+}>): React.ReactNode {
+  if (props.description === undefined && props.onChangeDescription === undefined) return null;
+  const testID = `${props.testIDPrefix}-description`;
+  return renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
+    !props.documentEditable || props.onChangeDescription === undefined
+      ? <FieldValueText testID={testID}>{props.description?.trim() || t('workflows.page.blocks.notSet')}</FieldValueText>
+      : <FieldTextInput
+        value={props.description ?? ''}
+        multiline
+        placeholder={t('workflows.page.descriptionPlaceholder')}
+        accessibilityLabel={t('workflows.page.descriptionLabel')}
+        onChangeText={props.onChangeDescription}
+        testID={testID}
+      />);
+}
+
+/** A saved workflow's last run; an unsaved draft has none. */
+export function renderWorkflowLastRunRow(props: Readonly<{ workflowDefinitionId?: string; testIDPrefix: string }>): React.ReactNode {
+  return props.workflowDefinitionId === undefined ? null
+    : renderWorkflowCardFieldRow('last-run', t('workflows.page.sections.lastRun'),
+      <WorkflowLastRun definitionId={props.workflowDefinitionId} testID={`${props.testIDPrefix}-last-run`} />);
 }
 
 const PRIORITY_IDS: readonly AutomationV3RulePriority[] = ['normal', 'high'];
@@ -361,9 +384,9 @@ function WorkflowTriggerDispatchRows(
   return (
     <>
       {renderWorkflowCardFieldRow('priority', t('workflows.page.sections.priorityRow'), dispatch.onChange === undefined ? (
-        <Text testID={`${id}-priority-readonly`} style={styles.readOnlyValue}>
+        <FieldValueText testID={`${id}-priority-readonly`}>
           {dispatch.priority === 'high' ? t('workflows.page.sections.priorityHigh') : t('workflows.page.sections.priorityNormal')}
-        </Text>
+        </FieldValueText>
       ) : (
         <View style={styles.dispatchField}>
           <SegmentedTabBar<AutomationV3RulePriority>
@@ -378,11 +401,12 @@ function WorkflowTriggerDispatchRows(
           <Text style={styles.note}>{t('workflows.page.sections.priorityNote')}</Text>
         </View>
       ))}
-      {renderWorkflowCardFieldRow('concurrency', t('workflows.page.sections.concurrencyRow'), (
+      {renderWorkflowCardFieldRow('concurrency', t('workflows.page.sections.concurrencyRow'), dispatch.onChange === undefined ? (
+        <FieldValueText testID={`${id}-concurrency`}>{savedText || t('workflows.page.sections.concurrencyNoLimit')}</FieldValueText>
+      ) : (
         <View style={styles.dispatchField}>
           <FieldTextInput
             value={text}
-            editable={dispatch.onChange !== undefined}
             placeholder={t('workflows.page.sections.concurrencyNoLimit')}
             accessibilityLabel={t('workflows.page.sections.concurrencyRow')}
             keyboardType="number-pad"
@@ -416,13 +440,15 @@ function WorkflowRolesValue(
   const [open, setOpen] = React.useState(false);
   const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
   useWorkflowSettingsReveal(anchorRef, 'roles', props.reveal);
+  const valueInset = React.useContext(FieldValueInsetContext);
   return (
     <>
       <View
         ref={anchorRef}
         testID={`${props.testID}-row`}
         collapsable={false}
-        style={{ alignSelf: 'flex-start' }}
+        // Level with its name, as every other value on the card.
+        style={{ alignSelf: 'flex-start', paddingVertical: valueInset }}
       >
         <HappierPressable
           testID={props.testID}
@@ -492,8 +518,8 @@ function WorkflowRolesValue(
   );
 }
 
-/** Mounted only while the roles popover is open: the editor reads the whole draft it edits. */
-function WorkflowRolesEditorHost(
+/** Mounted only while roles are on screen (the popover, Workflow settings' Roles tab): the editor reads the whole draft it edits. */
+export function WorkflowRolesEditorHost(
   props: Readonly<{
     draftStore: WorkflowEditorDraftStore;
     onChange: (next: WorkflowEditorDraft) => void;

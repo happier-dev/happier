@@ -1,3 +1,5 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
@@ -9,7 +11,10 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 /** Enough for a card on a dense screen; the full picture is never held for one. */
 const PICTURE_MAX_BYTES = 48 * 1024;
 
+export const STILL_PAGE_WIDTH = 800;
 export const STILL_PAGE_MIME = 'text/html';
+/** The Home gives this reader none of the entry, they hold no key to it, or it is gone. */
+export const PICTURE_WITHHELD = 'not_found';
 /** Read, and there is nothing to draw: the icon stays and it isn't read again. */
 const NOTHING_TO_DRAW = { text: '', mimeType: 'text/plain' } as const;
 
@@ -21,6 +26,13 @@ export async function buildStillPage(bundle: ArtifactHtmlBundleV1): Promise<stri
     const { body } = new DOMParser().parseFromString(html, 'text/html');
     for (const unseen of body.querySelectorAll('script, style, noscript, template')) unseen.remove();
     return body.textContent?.trim() || body.querySelector('img, svg, picture') ? html : '';
+}
+
+/** The Home has it for this person, but they hold no key. Any other failure may pass by itself. */
+function holdsNoKey(error: unknown): boolean {
+    const details = parseActionExecuteFailure(error)?.details;
+    const reason = details && typeof details === 'object' ? Reflect.get(details, 'reason') : null;
+    return reason === 'key_not_held' || reason === 'plain_account';
 }
 
 let turn: Promise<unknown> = Promise.resolve();
@@ -37,13 +49,18 @@ function inTurn<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
 
 /** What a small picture of exactly this version shows, opened on this device through the entry's own read. */
 export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVersion: number }>, lifetime: ServerAccountScopeLifetime,
-    canDrawPages: boolean, signal: AbortSignal): Promise<ResourceFilePreviewBytes> {
+    canDrawPages: boolean, signal: AbortSignal,
+    onChecks?: (checks: ArtifactRevisionProvenanceV1['checks']) => void): Promise<ResourceFilePreviewBytes> {
     return inTurn(signal, async () => {
         const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion });
+        const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion }).catch((error: unknown) => {
+            if (holdsNoKey(error)) return null;
+            throw error;
+        });
         signal.throwIfAborted();
-        if (!read) throw new Error('artifact_picture_unavailable');
+        if (!read) throw Object.assign(new Error('artifact_picture_unavailable'), { code: PICTURE_WITHHELD });
         const { artifact, binaryBytes, htmlPreview } = read;
+        onChecks?.(artifact.provenance?.checks);
         if (htmlPreview) {
             const html = canDrawPages ? await buildStillPage(htmlPreview.bundle) : '';
             return html ? { text: html, mimeType: STILL_PAGE_MIME } : NOTHING_TO_DRAW;
@@ -53,6 +70,13 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
             // A drawing (SVG) has no pixels to make fewer of; it is shown as it is.
             return encodeImageToFit(binaryBytes, mimeType, PICTURE_MAX_BYTES).catch(() => ({ bytes: binaryBytes, mimeType }));
         }
+        if (binaryBytes && mimeType === 'application/pdf' && canDrawPages) {
+            const { readPdfFirstPage } = await import('@/components/ui/media/pdf/readPdfFirstPage');
+            const page = await readPdfFirstPage(binaryBytes, STILL_PAGE_WIDTH, signal);
+            return page ? encodeImageToFit(page, 'image/png', PICTURE_MAX_BYTES).catch(() => ({ bytes: page, mimeType: 'image/png' })) : NOTHING_TO_DRAW;
+        }
+        // A retained body has the current header. An empty edition has no excerpt of its own.
+        if (artifact.body === undefined || artifact.body === null || artifact.body === '') return NOTHING_TO_DRAW;
         const preview = readArtifactPreview(artifact);
         if (preview.kind === 'table') return { text: deriveArtifactExcerptV1(artifact.body ?? null) ?? '', mimeType: 'text/csv' };
         return preview.kind === 'markdown' || preview.kind === 'code'

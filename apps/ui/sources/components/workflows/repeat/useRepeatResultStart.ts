@@ -23,7 +23,7 @@ export function useRepeatResultStart({ row, sessionId, form, surface }: Readonly
     }, [form, retainedRequest, runNow, sessionId]);
     return {
         confirm,
-        canConfirm: retainedRequest !== null || form.then.prompt.trim() !== '',
+        canConfirm: retainedRequest !== null || (form.then.kind === 'sendPrompt' && form.then.prompt.trim() !== ''),
         retainedPeriod: readRepeatResultInputPeriod(retainedRequest?.input.inputs),
         pending: controller.pendingRunId !== null && controller.isPending(controller.pendingRunId),
         pendingStop: controller.pendingStop,

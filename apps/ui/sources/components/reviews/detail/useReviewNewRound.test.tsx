@@ -15,6 +15,7 @@ import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/cat
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ScmComparisonSource } from '@happier-dev/protocol/scm/comparison';
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -203,16 +204,17 @@ it.each(['native', 'Workflow'] as const)('retains the Team resource when confirm
 it.each([
   ['starts it', null, null],
   ['refused for a reader', 'run_access_denied', null],
+  ['refused by an older Machine', 'invalid_parameters', 'pluginRuntime.invalidParameters'],
   ['refused for this round', 'review_reviewer_retry_unavailable', 'reviewWalkthrough.detail.tryIt.failedOnlyUnavailable'],
 ] as const)('tries again only what failed: %s', async (_case, errorCode, words) => {
   const scope = await restoreRoundAccount();
   const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
   const launches: unknown[] = [];
   await answerExternalActionAccountForHome(account.home, scope.serverId, {
-    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
     execute(input) {
       launches.push(input);
-      return errorCode ? null : { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId, ownerAccountId: scope.accountId,
+      return errorCode ? null : { run: createWorkflowRunSummaryFixture({ id: '22222222-2222-4222-8222-222222222222', ownerAccountId: scope.accountId,
         origin: { kind: 'direct' }, machineId: 'selected-machine' }), admission: 'created' };
     },
     ...(errorCode ? { failure: () => ({ errorCode, error: errorCode, effectAttempted: false }) } : {}),
@@ -223,7 +225,7 @@ it.each([
     let result: Awaited<ReturnType<NonNullable<ReturnType<typeof useReviewNewRound>['tryAgain']>>> | undefined;
     await act(async () => { result = await hook.getCurrent().tryAgain!('failed_only'); });
     expect(launches).toHaveLength(1);
-    expect(launches[0]).toMatchObject({ source: { replay: { runId: record.rounds[0]!.runs[0]!.runId, tryItScope: 'failed_only' } } });
+    expect(launches[0]).toMatchObject({ runId: record.rounds[0]!.runs[0]!.runId, continuedReviewId: record.reviewId, tryItScope: 'failed_only' });
     if (errorCode === null) {
       expect(result).toEqual({ ok: true });
       expect(hook.getCurrent().starting).toBe(true);
@@ -484,6 +486,38 @@ it('shows both scopes again when the observed pull request head moves after a re
     expect(screen.findByTestId('review-new-commits:refusal:no_changes_in_scope')).toBeNull();
     expect(screen.findByTestId('review-new-commits:new-commits')).not.toBeNull();
     expect(screen.findByTestId('review-new-commits:all-changes')).not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it('asks a Restricted computer for the reviewers of the Session a Run belongs to, not of the whole computer', async () => {
+  const custodian = { accountId: 'computer-owner', displayName: 'Owner' };
+  await account.restore({ machines: [{ ...machines[0]!, isShared: true, accessClass: 'restricted',
+    access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } }], currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  storage.getState().applySessions([createSessionFixture({ id: 'own-session', serverId: scope.serverId, active: true, activeAt: Date.now(),
+    metadata: { machineId: 'selected-machine', path: '/repo', host: 'selected' } })]);
+  modelReads.set(`own-session:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`, ExecutionRunGetResponseSchema.parse({
+    run: { runId: 'retained-run', callId: 'call', sidechainId: 'sidechain', intent: 'review',
+      backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: 'bounded', ioMode: 'streaming', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 } }));
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
+    custodian, accessClass: 'restricted', execute: () => ({ items: [] }) });
+  // Home decides from the target it is asked for: only the guest's own Session is theirs on such a computer.
+  const targets: unknown[] = [];
+  account.home.answer(scope.serverId, `POST ${bindExternalActionExecutionAuthorizationHttpPathV1('review.engines.list')}`, { select: body => {
+    targets.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.target);
+    return { status: 403, body: { error: 'action_forbidden' } };
+  } });
+  const inSession: ReviewArtifactV1 = { ...review, rounds: [{ ...review.rounds[0]!,
+    runs: [{ kind: 'execution', machineId: 'selected-machine', runId: 'retained-run', sessionId: 'own-session' }] }] };
+  const screen = await renderScreen(<Harness scope={scope} record={inSession} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(targets, screen.getTextContent()).toEqual([{ kind: 'session', sessionId: 'own-session' }]));
   } finally { await screen.unmount(); }
 });
 

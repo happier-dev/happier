@@ -6,10 +6,10 @@ import type { PlanTaskSaveState } from './planTaskSaveState';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(async () => { await standardCleanup(); });
 
-const BUTTONS = ['check', 'compare', 'new', 'open'] as const;
+const BUTTONS = ['check', 'compare', 'new', 'open', 'cancel'] as const;
 async function show(state: PlanTaskSaveState) {
-    const on = { check: vi.fn(), new: vi.fn(), open: vi.fn(), compare: vi.fn() };
-    const screen = await renderScreen(<PlanTaskSave state={state} count={3} onCheck={on.check} onSaveAsNew={on.new} onOpen={on.open} onCompare={on.compare} testID="save" />);
+    const on = { check: vi.fn(), new: vi.fn(), open: vi.fn(), compare: vi.fn(), cancel: vi.fn() };
+    const screen = await renderScreen(<PlanTaskSave state={state} count={3} onCheck={on.check} onSaveAsNew={on.new} onOpen={on.open} onCompare={on.compare} onCancelChoice={on.cancel} testID="save" />);
     return { screen, on, offered: BUTTONS.filter(name => screen.findByTestId(`save-${name}`)) };
 }
 
@@ -18,6 +18,7 @@ describe('PlanTaskSave', () => {
     it.each<[PlanTaskSaveState, readonly string[]]>([
         [{ kind: 'unsaved' }, []],
         [{ kind: 'saving' }, []],
+        [{ kind: 'choosing', title: 'Fix the total' }, ['cancel']],
         [{ kind: 'unsure' }, ['check']],
         [{ kind: 'checking' }, []],
         [{ kind: 'absent' }, []],

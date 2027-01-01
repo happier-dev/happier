@@ -55,8 +55,6 @@ function importsExactlyBindings(source: string, specifier: string, allowedBindin
 const NEUTRAL_PRESENTATION_LEAVES: Readonly<Record<string, Readonly<{ specifier: string; bindings: Readonly<Record<string, boolean>> }>>> = {
   'account/AccountByline.tsx': { specifier: '@happier-dev/protocol/account/accountDisplayProfileV1',
     bindings: { AccountActorLabelClassificationV1: true } },
-  'artifacts/ArtifactPreviewCard.tsx': { specifier: '@happier-dev/protocol/messages/markdownPlainText',
-    bindings: { stripMarkdown: false } },
   'data/dataModel.ts': { specifier: '@happier-dev/protocol/usage/usageFormatting',
     bindings: { formatUsageSharePercent: false } },
   'form/ThemePalettePreview.tsx': { specifier: '@happier-dev/protocol/account/settings/themeColor',
@@ -529,6 +527,7 @@ describe('author package boundary', () => {
           { from: './usage/charts/UsageDayHorizon.js', names: ['UsageDayHorizon', 'UsageLaterHorizon', 'usageDayHorizonCapacity', 'usageLaterHorizonCapacity', 'UsageDayHorizonRow', 'UsageDayHours'], typeOnly: false },
           { from: './usage/charts/UsageWorkFlow.js', names: ['UsageWorkFlow', 'UsageWorkFlowLabels'], typeOnly: false },
           { from: './usage/charts/usageWorkFlowLayout.js', names: ['UsageWorkFlowCell', 'UsageWorkFlowEntry', 'UsageWorkFlowModel'], typeOnly: true },
+          { from: './usage/charts/UsageSessionToMerge.js', names: ['UsageSessionToMerge', 'UsageSessionToMergeLabels', 'UsageSessionToMergeModel'], typeOnly: false },
           { from: './capabilities/StoreListingCard.js', names: ['HappierStoreListingCard', 'HappierStoreListingCardProps'], typeOnly: false },
           { from: '../components/WorkflowWaitCard.js', names: ['WorkflowWaitCard', 'WorkflowWaitSummary', 'projectWorkflowWaitV1', 'WorkflowWaitCardProps', 'WorkflowWaitSummaryProps', 'WorkflowWaitPresentation'], typeOnly: false },
           { from: './status/ComposerStatusBadge.js', names: ['HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH'], typeOnly: false },
@@ -562,6 +561,7 @@ describe('author package boundary', () => {
           { from: './automations/AutomationsSection.js', names: ['HappierAutomationsSection', 'HappierAutomationsSectionBindings'], typeOnly: false },
           { from: './automations/AutomationSubjectPicker.js', names: ['HappierAutomationSubjectPicker', 'HappierAutomationSubjectPickerRow'], typeOnly: false },
           { from: './collection/MediaGrid.js', names: ['HAPPIER_MEDIA_GRID_METRICS', 'HappierMediaFolderTile', 'HappierMediaGridFootLine', 'HappierMediaGridHeading', 'HappierMediaGridRow', 'HappierMediaTile', 'HappierMediaTileSkeleton', 'buildHappierMediaGridLines', 'resolveHappierMediaGridGeometry', 'HappierMediaGridLine', 'HappierMediaGridSection'], typeOnly: false },
+          { from: './data/CountedGroups.js', names: ['HappierCountedGroupRequestState'], typeOnly: true },
         ] : []),
       ]);
     }

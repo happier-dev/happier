@@ -11,7 +11,7 @@ export {
     readHostedSocialOAuthAuthorizationOrigin, socialHostedOAuth,
 } from './accounts.js';
 export {
-    historyError, recordedPublicationTime, retainedScheduledPublication,
+    historyError, publicationTimeFields, recordedPublicationTime, retainedScheduledPublication,
     scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, withScheduledOutcome,
 } from './postRecords.js';
 export { detectSocialMediaType } from './media.js';

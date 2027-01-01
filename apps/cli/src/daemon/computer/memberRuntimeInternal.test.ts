@@ -163,6 +163,15 @@ describe('member Computer private child', () => {
           expect(native.tools.filter(tool => tool.name === 'press_key')).toMatchObject([{ arguments: { key: 'Tab' } }]);
         } finally { releaseOld.resolve(); }
 
+        let windowClosed = false;
+        native.call.mockImplementation(async ({ name }) => name === 'list_windows' ? { structuredContent: { windows: [] } }
+          : name === 'get_window_state' && windowClosed
+            ? { isError: true, structuredContent: { refusal: { code: 'window_not_found' } } }
+            : captureResult());
+        await expect(viewerSource.resolveTarget()).resolves.toMatchObject({ target });
+        windowClosed = true;
+        await expect(viewerSource.resolveTarget()).rejects.toMatchObject({ code: 'target_not_found' });
+
         native.call.mockResolvedValue(backgroundTextRefusalResult());
         expect(await driver.input(target, null, { kind: 'type', text: 'a' }))
           .toEqual({ status: 'interrupted', completion: 'unknown', code: 'background_unavailable' });

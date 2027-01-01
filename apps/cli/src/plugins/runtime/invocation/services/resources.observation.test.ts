@@ -923,6 +923,81 @@ describe('dynamic Resource HostAccess callback binding (SDK-RESOURCE-01)', () =>
         }
     });
 
+    it('gives each viewer of a Connected Account Resource only the bytes read for them', async () => {
+        const values = new Map([['alice', 'alice-1'], ['bob', 'bob-1']]);
+        const invalidations = new Map<string, () => void>();
+        const owner = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution('acme.alpha', 'checks', 'surface', ['read-account'])]),
+            generations: new Map(),
+            dynamicOccurrenceIdsByPluginId: dynamicGenerationIds(),
+            // The Action executor selects the credential from the admitted actor.
+            bindDynamicResourceActions: ({ approvalContext }) => {
+                const actor = approvalContext?.machineAdmission?.actorAccountId ?? 'installed-owner';
+                return {
+                    readAction: async () => ({ ok: true, result: values.get(actor) ?? actor }),
+                    observeAction: async (_ref, _input, invalidate) => {
+                        invalidations.set(actor, invalidate);
+                        return { dispose: () => undefined };
+                    },
+                };
+            },
+            dynamicProducers: [{
+                pluginId: 'acme.alpha',
+                localId: 'checks',
+                hostAccessRequests: [{
+                    required: true,
+                    request: {
+                        id: 'read-account',
+                        capability: 'connectedAccounts',
+                        reason: 'Read the selected service',
+                        scope: { serviceRefs: [{ pluginId: 'acme.alpha', localId: 'bearer' }], operations: ['use'] },
+                    },
+                }],
+                runtime: {
+                    read: async options => JSON.stringify(
+                        await options.readAction({ pluginId: 'acme.alpha', localId: 'read' }, options.context.kind)),
+                    observe: async (invalidate, options) => await options.observeAction(
+                        { pluginId: 'acme.alpha', localId: 'read' }, options.context.kind, () => invalidate()),
+                },
+            }],
+        });
+        const lifetime = new AbortController();
+        const mount = async (accountId: string) => {
+            const service = await owner.bindForResource({
+                pluginId: 'acme.alpha', resourceId: 'checks', signal: lifetime.signal, isOccurrenceCurrent: () => true,
+                requesterAccountId: accountId,
+                requesterContext: { approvalContext: { machineAdmission: {
+                    actorAccountId: accountId, custodianAccountId: 'installed-owner', machineId: 'machine',
+                    installationId: 'installation', role: 'use', encryptionMode: 'plain',
+                } } },
+                context: { kind: 'surface', mountInstanceKey: `mount-${accountId}`, launchInput: null, target: { kind: 'app' } },
+            });
+            const changed = vi.fn();
+            await service.watch('checks', changed);
+            const read = async () => JSON.parse(Buffer.from((await service.read('checks')).bytes).toString('utf8'));
+            return { changed, read };
+        };
+        try {
+            const alice = await mount('alice');
+            const bob = await mount('bob');
+            expect(await Promise.all([alice.read(), bob.read()])).toEqual([
+                { ok: true, result: 'alice-1' }, { ok: true, result: 'bob-1' },
+            ]);
+            alice.changed.mockClear();
+            bob.changed.mockClear();
+
+            values.set('bob', 'bob-2');
+            invalidations.get('bob')!();
+            await vi.waitFor(() => expect(bob.changed).toHaveBeenCalled());
+            expect(alice.changed).not.toHaveBeenCalled();
+            expect(await Promise.all([alice.read(), bob.read()])).toEqual([
+                { ok: true, result: 'alice-1' }, { ok: true, result: 'bob-2' },
+            ]);
+        } finally {
+            lifetime.abort();
+        }
+    });
+
     it('does not bind Account storage or invoke a globally stale producer during admission', async () => {
         const bindAccountStorage = vi.fn();
         const read = vi.fn(() => new Uint8Array(Buffer.from('must-not-run')));
@@ -3119,6 +3194,40 @@ describe('dynamic resource invalidation is owed to observers, not to the last re
         await settle();
 
         expect(changes).toEqual([{ digest: digest(Buffer.from('B')) }]);
+    });
+
+    it('reads again for a change that arrives while an earlier read is still running', async () => {
+        let current = 'A';
+        let notify: (() => void) | undefined;
+        let hold: Promise<void> | undefined;
+        const owner = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution('acme.alpha', 'live')]),
+            generations: new Map(), dynamicOccurrenceIdsByPluginId: dynamicGenerationIds(),
+            dynamicProducers: [{ pluginId: 'acme.alpha', localId: 'live', runtime: {
+                async read() { const captured = current; await hold; return captured; },
+                observe(invalidate) { notify = () => invalidate(); return { dispose() {} }; },
+            } }],
+        });
+        const controller = new AbortController();
+        const service = owner.bind({ pluginId: 'acme.alpha', signal: controller.signal, isOccurrenceCurrent: () => true });
+        const changes: string[] = [];
+        const watch = await service.watch('live', change => { changes.push(change.digest); });
+        try {
+            await service.read('live');
+            let release: (() => void) | undefined;
+            hold = new Promise<void>(resolve => { release = resolve; });
+            const earlier = service.read('live');
+            await settle();
+            current = 'B';
+            notify!();
+            await settle();
+            release!();
+            await earlier;
+            await expect.poll(() => changes.at(-1)).toBe(digest(Buffer.from('B')));
+        } finally {
+            controller.abort();
+            await watch.dispose();
+        }
     });
 
     it('does not drop an invalidation a producer raises synchronously from observe', async () => {

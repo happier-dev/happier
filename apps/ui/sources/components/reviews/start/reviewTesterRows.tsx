@@ -5,6 +5,7 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 import { executableParticipantOptionId } from '@/components/discussions/useExecutableParticipantSections';
 import type { ContextualStartComposerBody, ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
 import { participantStartAsKey } from '@/components/sessions/authoring/useParticipantStartAs';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 import { describeReviewTester } from './ReviewTesterOptions';
 import { readReviewTesterSizes, type ReviewTryItStep } from './reviewTryItDraft';
@@ -22,14 +23,16 @@ export function toggleReviewParticipant(
   return reviewers.some(has) ? reviewers.filter(reviewer => !has(reviewer)) : [...reviewers, selection];
 }
 
-/** Another setup for the same tester keeps what it tries the app on. */
+/** Another setup for the same participant; a tester keeps what it tries the app on. A step can be read anew in between, so its content names it. */
 export function replaceReviewTester(
   reviewers: readonly ReviewReviewerSelectionV1[],
   previous: ReviewReviewerSelectionV1,
   next: AuthoredExecutableParticipantSelectionV1,
 ): ReviewReviewerSelectionV1[] {
-  return reviewers.map(reviewer => reviewer !== previous ? reviewer
-    : 'targetIds' in previous ? Object.assign({}, next, { targetIds: previous.targetIds }) : next);
+  const same = reviewers.indexOf(previous);
+  const at = same >= 0 ? same : reviewers.findIndex(reviewer => retainDeep(reviewer, previous) === reviewer);
+  return reviewers.map((reviewer, index) => index !== at ? reviewer
+    : 'targetIds' in reviewer ? Object.assign({}, next, { targetIds: reviewer.targetIds }) : next);
 }
 
 /** A chosen tester's own options hang from its row's line, whatever kind of row it is. */
@@ -47,7 +50,7 @@ export function bindReviewTesterRows(
     const id = reviewer.kind === 'session' || reviewer.kind === 'agent' ? executableParticipantOptionId(reviewer) : null;
     return id ? [[id, index] as const] : [];
   }));
-  const line = (index: number, own: string | undefined) => describeReviewTester(own, readReviewTesterSizes(step, index));
+  const line = (index: number, own: string | null | undefined) => describeReviewTester(own, readReviewTesterSizes(step, index));
   const addedPositions = reviewers.flatMap((reviewer, index) => reviewer.kind === 'model' ? [index] : []);
   return {
     sections: rows.size === 0 ? sections : sections.map(entry => entry.section.kind !== 'static' ? entry : { ...entry, section: { ...entry.section,
@@ -56,7 +59,7 @@ export function bindReviewTesterRows(
         return index === undefined ? option : { ...option, subtitle: line(index, option.subtitle) };
       }) } }),
     details: new Map([...rows].map(([id, index]) => [id, () => renderOptions(index)] as const)),
-    added: addedPositions.length > 0 ? { line: (at, recipe) => line(addedPositions[at] ?? 0, recipe),
+    added: addedPositions.length > 0 ? { line: (at, model) => line(addedPositions[at] ?? 0, model),
       render: at => addedPositions[at] === undefined ? null : renderOptions(addedPositions[at]) } : undefined,
   };
 }

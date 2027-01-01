@@ -705,6 +705,25 @@ describe('Usage chart models', () => {
     expect(score.rows[0]!.hours[0]![11]).toBe(60);
   });
 
+  it('says how long an Agent was busy in the hour, never two Sessions side by side added up, and keeps their agent time', () => {
+    const query = normalizeUsageQuery({ period: { startMs: START, endMs: START + DAY }, includeActivity: true });
+    // Two Codex Sessions share 09:00–09:50; Claude works 09:30–10:00.
+    const facts = [['a', 'codex', 0, 50], ['b', 'codex', 0, 50], ['c', 'claude', 30, 60]] as const;
+    const slice = resolveUsagePageAggregation({ queries: [query], howYouWork: [{ query, detail: { status: 'available', facts: facts.map(([id, agentId, from, to]) => ({
+      workId: id, evidenceId: id, agentId, machineId: null, kind: 'busy' as const, startMs: START + 9 * HOUR + from * MINUTE, endMs: START + 9 * HOUR + to * MINUTE,
+    })) } }] }, bundledUsageModelPriceCatalog).results[0]!;
+    const { agentCalendar, intervals } = slice.howYouWork!;
+    const score = projectUsageScoreModel(agentCalendar!, undefined, intervals)!;
+    expect(score.busyInHour).toBe(true);
+    expect(score.rows.map(row => [row.agentId, row.hours[0]![9]])).toEqual([['codex', 50], ['claude', 30]]);
+    expect(score.combineHours!(['codex', 'claude'])[0]![9]).toBe(60);
+    expect(score.agentMinutes).toBe(130);
+    // Without the spans the hour can only be added up, and the chart then says agent time.
+    const added = projectUsageScoreModel(agentCalendar!, undefined)!;
+    expect(added.busyInHour).toBe(false);
+    expect(added.rows[0]!.hours[0]![9]).toBe(100);
+  });
+
   it('keeps work from both calendar weeks in a rolling seven-day Score', () => {
     const hour = 3_600_000;
     const query = normalizeUsageQuery({

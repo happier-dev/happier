@@ -7,6 +7,9 @@ export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
 export const RECONNECT_ALARM_NAME = 'happier-reconnect';
 const TAB_GROUP_RECENT_STEP_MS = 60_000;
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
+// A tab ID is unique within this browser session. Its flag outlives debugger attachments.
+const CONFIDENTIAL_TAB_KEY_PREFIX = 'happierConfidentialTab:';
+const confidentialTabKey = (tabId) => CONFIDENTIAL_TAB_KEY_PREFIX + tabId;
 const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
 /** `true` from a connection until the person presses Disconnect, then `false` until they press Reconnect. */
 const STAY_CONNECTED_STORAGE_KEY = 'happierStayConnected';
@@ -126,6 +129,8 @@ export function createExtensionController(chromeApi) {
   // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
   /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, attachmentId?: string, viewId: string, captureSessionId?: string, groupId: number, mine: boolean, suspended?: 'setup' | 'move' | 'departure' }>} */
   const attachedTabs = new Map();
+  /** @type {Map<number, Promise<void> | null>} A write to settle before attaching, or a flag restored from storage. */
+  const confidentialTabs = new Map();
   /** Attach requests per tab, oldest first. A pending creation has a key until Chrome assigns its tab ID. */
   const tabsBeingAttached = new Map();
   const pausedTabs = new Map();
@@ -233,9 +238,26 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  function markConfidentialTab(tabId) {
+    const existing = confidentialTabs.get(tabId);
+    if (existing !== undefined) return existing;
+    const persisted = chromeApi.storage.session.set({ [confidentialTabKey(tabId)]: true }).catch(error => {
+      // Keep the in-memory hold while letting the next explicit attempt persist it.
+      if (confidentialTabs.get(tabId) === persisted) confidentialTabs.set(tabId, undefined);
+      throw error;
+    });
+    confidentialTabs.set(tabId, persisted);
+    return persisted;
+  }
+
   async function restoreAttachedTabs() {
     if (!chromeApi.storage?.session) return;
-    const data = await chromeApi.storage.session.get(STORAGE_SESSION_KEY);
+    const data = await chromeApi.storage.session.get(null);
+    for (const [key, value] of Object.entries(data)) {
+      if (value === true && key.startsWith(CONFIDENTIAL_TAB_KEY_PREFIX)) {
+        confidentialTabs.set(Number(key.slice(CONFIDENTIAL_TAB_KEY_PREFIX.length)), null);
+      }
+    }
     const entries = Array.isArray(data?.[STORAGE_SESSION_KEY]) ? data[STORAGE_SESSION_KEY] : [];
     const skipped = new Map();
     attachedTabs.clear();
@@ -399,7 +421,8 @@ export function createExtensionController(chromeApi) {
   }
 
   function skipTab(group, tab, reason) {
-    const title = (typeof tab.title === 'string' && tab.title.trim()) || 'new';
+    // Chrome names a page without a title after its address, which may hold the filled text.
+    const title = (!confidentialTabs.has(tab.id) && typeof tab.title === 'string' && tab.title.trim()) || 'new';
     group.skippedTabs.set(tab.id, { tabId: tab.id, title, reason });
   }
 
@@ -557,6 +580,7 @@ export function createExtensionController(chromeApi) {
       browser: supportsCdpAutomation ? 'chromium' : 'firefox',
       capabilities: {
         cdpAutomation: supportsCdpAutomation,
+        confidentialText: supportsCdpAutomation && Boolean(chromeApi.storage?.session),
         activeTabCapture: true,
       },
       // Reconnect keeps the original address during a move. The worker refuses its commands until rollback.
@@ -627,18 +651,20 @@ export function createExtensionController(chromeApi) {
     if (groups !== sessionGroups) throw new EndedTabAttachment('user_revoked');
   }
 
-  function hasPendingTabAttachment() {
-    return [...tabsBeingAttached.values()].some(queue => queue.some(operation => operation.groups === sessionGroups));
+  function hasPendingTabAttachment(ownerSessionId) {
+    return [...tabsBeingAttached.values()].some(queue => queue.some(operation =>
+      operation.groups === sessionGroups
+      && (ownerSessionId === undefined || operation.ownerSessionId === ownerSessionId)));
   }
 
-  function beginTabAttachment(key, requestId, groups) {
+  function beginTabAttachment(key, requestId, groups, ownerSessionId) {
     const queue = tabsBeingAttached.get(key) ?? [];
     const previous = queue.at(-1)?.done;
     let finish;
     const done = new Promise((resolve) => { finish = resolve; });
     const controller = new AbortController();
     const operation = {
-      requestId, controller, signal: controller.signal, done, groups, previous,
+      requestId, controller, signal: controller.signal, done, groups, ownerSessionId, previous,
       groupId: undefined, editingGroup: false,
       bindCreatedTab(tabId) {
         if (tabsBeingAttached.has(tabId) || attachedTabs.has(tabId) || pausedTabs.has(tabId)) {
@@ -651,7 +677,10 @@ export function createExtensionController(chromeApi) {
       finish() {
         queue.splice(queue.indexOf(operation), 1);
         if (!queue.length) tabsBeingAttached.delete(key);
-        if (groups === sessionGroups && !hasPendingTabAttachment()) publishPopupStatus();
+        if (groups === sessionGroups) {
+          finishSessionGroupSetup(ownerSessionId);
+          if (!hasPendingTabAttachment()) publishPopupStatus();
+        }
         finish();
       },
     };
@@ -668,20 +697,36 @@ export function createExtensionController(chromeApi) {
     }
   }
 
-  async function closeUntouchedCreatedTab(created) {
+  function matchesCreatedTabSnapshot(created, current) {
+    const url = created.pendingUrl || created.url;
+    return current.groupId === -1 && current.pinned === false
+      && current.active === created.active && current.highlighted === (created.highlighted ?? false)
+      && typeof created.lastAccessed === 'number' && current.lastAccessed === created.lastAccessed
+      && current.windowId === created.windowId && current.index === created.index
+      && Boolean(url) && (current.pendingUrl || current.url) === url;
+  }
+
+  async function closeUntouchedCreatedTab(created, attachment) {
     const { id } = created;
+    // A group change observed while Chrome was editing can have been suppressed.
     const current = await chromeApi.tabs.get(id).catch(() => null);
-    // The creation reply is Chrome's snapshot from before the tab could be used.
-    // Without a matching, never-foregrounded tab, leave it with the person.
-    if (!current || tabsBeingAttached.has(id) || attachedTabs.has(id) || pausedTabs.has(id)
-      || created.active !== false || current.active !== false || current.highlighted !== false
-      || typeof created.lastAccessed !== 'number' || current.lastAccessed !== created.lastAccessed
-      || current.groupId !== -1 || current.pinned !== false
-      || current.windowId !== created.windowId || current.index !== created.index
-      || (current.pendingUrl || current.url) !== (created.pendingUrl || created.url)
-      || !(created.pendingUrl || created.url)) return;
+    if (attachment) {
+      assertSessionTabGroupLifecycle(attachment.groups);
+      if (attachment.signal.reason instanceof EndedTabAttachment) throw attachment.signal.reason;
+      if (pausedTabs.has(id)) throw new EndedTabAttachment('user_revoked');
+      if (!current) return;
+      const stillOwned = attachment.groupId === undefined
+        ? matchesCreatedTabSnapshot(created, current)
+        : current.groupId === attachment.groupId;
+      if (!stillOwned) throw new EndedTabAttachment('group_exit');
+    } else {
+      // A withdrawn create was never bound. Leave it if it could have been used or claimed.
+      if (!current || tabsBeingAttached.has(id) || attachedTabs.has(id) || pausedTabs.has(id)
+        || created.active !== false || current.highlighted !== false
+        || !matchesCreatedTabSnapshot(created, current)) return;
+    }
     await chromeApi.tabs.remove(id).catch(() => {
-      // Cleanup never replaces the refusal of the withdrawn open.
+      // Cleanup never replaces the original open failure.
     });
   }
 
@@ -741,7 +786,7 @@ export function createExtensionController(chromeApi) {
     const previousServerId = !captureSessionId || captureSessionId === current?.captureSessionId
       ? current?.captureSessionServerId : undefined;
     const group = {
-      skippedTabs: new Map(), ...current, groupId, sessionLabel: label,
+      ...(current ?? { skippedTabs: new Map(), provisional: true }), groupId, sessionLabel: label,
       ...(current?.groupId === groupId ? {} : { lastStep: undefined, lastStepTabId: undefined }),
       captureSessionId: captureSessionId || current?.captureSessionId,
       captureSessionServerId: (typeof captureSessionServerId === 'string' && captureSessionServerId.trim()) || previousServerId,
@@ -761,9 +806,17 @@ export function createExtensionController(chromeApi) {
       await editAttachmentGroup(attachment, () => chromeApi.tabs.ungroup(tabId));
       return;
     }
+    const groupTab = (groupId) => editAttachmentGroup(attachment, () => chromeApi.tabs.group({ tabIds: [tabId], groupId }));
+    if (groups !== sessionGroups) {
+      const restored = await joinExistingNativeGroup(groupTab, previousGroupId);
+      if (restored === undefined && await readTabInGroup(tabId, attachment.groupId)) {
+        await editAttachmentGroup(attachment, () => chromeApi.tabs.ungroup(tabId));
+      }
+      return;
+    }
     const original = source && groups.get(source.ownerSessionId);
     if (attachedTabs.get(tabId) !== source || original?.groupId !== previousGroupId) {
-      await editAttachmentGroup(attachment, () => chromeApi.tabs.group({ tabIds: [tabId], groupId: previousGroupId }));
+      await groupTab(previousGroupId);
       return;
     }
     // A transfer can have taken the last tab from Alpha. Reuse its Session group and attachment address.
@@ -790,6 +843,10 @@ export function createExtensionController(chromeApi) {
   async function reconcileAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment) {
     if (attachment.groups !== sessionGroups) return;
     const current = await rollBackNativeAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment);
+    const paused = pausedTabs.get(tabId);
+    if (paused && current?.groupId !== paused.groupId) {
+      departPausedTab(paused, current ? 'group_exit' : 'tab_closed');
+    }
     if (!source || attachedTabs.get(tabId) !== source) return;
     if (current?.groupId === source.groupId) {
       delete source.suspended;
@@ -842,8 +899,8 @@ export function createExtensionController(chromeApi) {
   }
 
   async function setAgentPointerVisible(visible) {
-    agentPointerVisible = visible;
     await chromeApi.storage.local.set({ [AGENT_POINTER_STORAGE_KEY]: visible });
+    agentPointerVisible = visible;
     if (!visible) await Promise.all([...attachedTabs.keys()].map(clearPointerOverlay));
     publishPopupStatus();
   }
@@ -860,8 +917,14 @@ export function createExtensionController(chromeApi) {
 
   async function attachDebuggerToTab({
     tabId, ownerSessionId, viewId, captureSessionId, groupId, mine, attachmentId = crypto.randomUUID(), attachment,
+    retryConfidentialMark,
   }) {
     const { signal, groups } = attachment;
+    if (confidentialTabs.has(tabId)) {
+      const persisted = retryConfidentialMark ? markConfidentialTab(tabId) : confidentialTabs.get(tabId);
+      if (persisted === undefined) throw new Error('The browser could not persist the confidential tab marker.');
+      await persisted;
+    }
     signal.throwIfAborted();
     assertSessionTabGroupLifecycle(groups);
     await chromeApi.debugger.attach({ tabId }, '1.3');
@@ -895,6 +958,13 @@ export function createExtensionController(chromeApi) {
           .catch(() => {
             // Non-fatal if browser version does not support Runtime.enable.
           }),
+        // Arm beforeunload events while attaching. Enabling Page during Close can
+        // get queued behind a navigation that Close needs to interrupt.
+        ...(record.mine ? [
+          chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {
+            // Non-fatal if the Page domain is unavailable.
+          }),
+        ] : []),
         persistAttachedTabs(),
       ]);
       await assertAttachmentMembership(tabId, groupId, attachment);
@@ -926,13 +996,15 @@ export function createExtensionController(chromeApi) {
     return record;
   }
 
-  function pruneEmptySessionGroup(ownerSessionId, hadExistingGroup) {
-    if (hadExistingGroup) return;
-    // A paused tab keeps its group, or its Hand back would have nowhere to show.
-    for (const member of [...attachedTabs.values(), ...pausedTabs.values()]) {
-      if (member.ownerSessionId === ownerSessionId) return;
-    }
-    sessionGroups.delete(ownerSessionId);
+  function finishSessionGroupSetup(ownerSessionId) {
+    const group = sessionGroups.get(ownerSessionId);
+    if (!group?.provisional) return;
+    const inGroup = member => member.ownerSessionId === ownerSessionId && member.groupId === group.groupId;
+    // A setup awaiting Chrome can still fail. A live, paused, or skipped member establishes the group.
+    const hasMembers = group.skippedTabs.size > 0 || [...pausedTabs.values()].some(inGroup)
+      || [...attachedTabs.values()].some(member => member.suspended !== 'setup' && inGroup(member));
+    if (hasMembers) delete group.provisional;
+    else if (!hasPendingTabAttachment(ownerSessionId)) sessionGroups.delete(ownerSessionId);
   }
 
   function describeAttachedTab(record) {
@@ -943,6 +1015,7 @@ export function createExtensionController(chromeApi) {
       ...(record.attachmentId ? { attachmentId: record.attachmentId } : {}),
       ...(record.viewId ? { viewId: record.viewId } : {}),
       mine: record.mine,
+      ...(confidentialTabs.has(record.tabId) ? { confidentialityHeld: true } : {}),
     };
   }
 
@@ -957,6 +1030,16 @@ export function createExtensionController(chromeApi) {
 
   function readTabEnd(tabId, whileOpen) {
     return chromeApi.tabs.get(tabId).then(() => whileOpen, () => 'tab_closed');
+  }
+
+  function departPausedTab(record, reason) {
+    pausedTabs.delete(record.tabId);
+    void Promise.resolve(reason).then(detachReason => {
+      publishDetachedTab(record, detachReason);
+      releaseIdleNativeConnection();
+    });
+    void persistDetachedTabs();
+    publishTabGroups();
   }
 
   function publishDetachedTab(record, reason) {
@@ -1023,7 +1106,12 @@ export function createExtensionController(chromeApi) {
     const { tabId } = record;
     const events = chromeApi.debugger.onEvent;
     if (!events) return chromeApi.tabs.remove(tabId);
-    await chromeApi.debugger.sendCommand({ tabId }, 'Page.enable', {}).catch(() => {});
+    // This browser-side query stays responsive while the page is waiting for a document.
+    await chromeApi.debugger.sendCommand({ tabId }, 'Target.getTargetInfo', {}).catch(error => {
+      if (isPendingDebuggerDetach(record, error instanceof Error ? error.message : String(error))) {
+        throw new EndedTabAttachment('debugger_detached');
+      }
+    });
     // The person can take the tab or hand it over during that call. It is no longer ours to remove then.
     assertCommandAttachment(record);
     let beforeUnload = false;
@@ -1098,6 +1186,7 @@ export function createExtensionController(chromeApi) {
                 ok: false,
                 errorCode: typeof message.errorCode === 'string' ? message.errorCode : 'capture_target_unavailable',
                 error: typeof message.error === 'string' ? message.error : 'Capture target is unavailable.',
+                ...(message.kind === 'capture_ack' && message.details ? { details: message.details } : {}),
               },
         );
       }
@@ -1119,6 +1208,7 @@ export function createExtensionController(chromeApi) {
     };
 
     let cdpTarget;
+    const confidentialText = kind === 'cdp_command' && message.method === 'Input.insertText' && message.confidential === true;
     try {
       if (kind === 'open_tab') {
         if (!supportsCdpAutomation) {
@@ -1130,11 +1220,10 @@ export function createExtensionController(chromeApi) {
           return;
         }
         const groups = sessionGroups;
-        const attachment = beginTabAttachment(Symbol(), requestId, groups);
         // A legacy frame's sessionId identified the Browser group only.
         const ownerSessionId = resolveOwnerSessionId(message.browserSessionId ?? message.sessionId);
+        const attachment = beginTabAttachment(Symbol(), requestId, groups, ownerSessionId);
         const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
-        const hadExistingGroup = groups.has(ownerSessionId);
         let tab;
         try {
           tab = await chromeApi.tabs.create({ url: message.url, active: Boolean(message.focus) });
@@ -1158,22 +1247,8 @@ export function createExtensionController(chromeApi) {
           replyOk(describeAttachedTab(record));
         } catch (error) {
           assertSessionTabGroupLifecycle(groups);
-          pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
           if (error instanceof EndedTabAttachment || !tab) throw error;
-          const { signal } = attachment;
-          if (signal.aborted) {
-            // A caller withdrawal can close its abandoned Open only while it still owns the grouped tab.
-            if (signal.reason instanceof EndedTabAttachment) throw signal.reason;
-            const current = await readTabInGroup(tab.id, attachment.groupId);
-            assertSessionTabGroupLifecycle(groups);
-            if (!current) throw signal.reason;
-          }
-          if (pausedTabs.has(tab.id)) throw new EndedTabAttachment('user_revoked');
-          try {
-            await chromeApi.tabs.remove(tab.id);
-          } catch {
-            // Cleanup never replaces the original attach/open failure.
-          }
+          await closeUntouchedCreatedTab(tab, attachment);
           throw error;
         } finally {
           attachment.finish();
@@ -1192,13 +1267,11 @@ export function createExtensionController(chromeApi) {
           return;
         }
         const groups = sessionGroups;
-        const attachment = beginTabAttachment(tabId, requestId, groups);
-        const { signal } = attachment;
         const ownerSessionId = resolveOwnerSessionId(message.browserSessionId ?? message.sessionId);
+        const attachment = beginTabAttachment(tabId, requestId, groups, ownerSessionId);
+        const { signal } = attachment;
         const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
         let previousGroupId = -1;
-        let assignedGroupId;
-        let hadExistingGroup;
         let source;
         try {
           // A retry can arrive while the previous request is undoing its Chrome debugger attach.
@@ -1231,14 +1304,10 @@ export function createExtensionController(chromeApi) {
             replyOk(describeAttachedTab(record));
             return;
           }
-          hadExistingGroup = groups.has(ownerSessionId);
           if (source) source.suspended = 'move';
           const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, {
             sessionLabel: message.sessionLabel, captureSessionId, captureSessionServerId: message.captureSessionServerId,
-          }, attachment, (id) => {
-            assignedGroupId = id;
-            signal.throwIfAborted();
-          });
+          }, attachment, () => signal.throwIfAborted());
           if (source) {
             const record = await transferAttachedTab(source, { ownerSessionId, groupId, viewId: message.viewId, captureSessionId }, attachment);
             replyOk(describeAttachedTab(record));
@@ -1252,17 +1321,19 @@ export function createExtensionController(chromeApi) {
             groupId,
             attachment,
             mine: false,
+            retryConfidentialMark: true,
           });
           replyOk(describeAttachedTab(record));
         } catch (error) {
-          if (groups !== sessionGroups && assignedGroupId !== undefined) {
+          const { groupId } = attachment;
+          if (groups !== sessionGroups && groupId !== undefined) {
             // A Chrome edit can finish after Detach all. Undo the move without restoring the attachment.
-            await rollBackNativeAttachmentGroup(tabId, assignedGroupId, previousGroupId, undefined, attachment);
+            await rollBackNativeAttachmentGroup(tabId, groupId, previousGroupId, undefined, attachment);
           }
           assertSessionTabGroupLifecycle(groups);
-          if (hadExistingGroup !== undefined) pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
-          if (source || (!(error instanceof EndedTabAttachment) && assignedGroupId !== undefined)) {
-            await reconcileAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment);
+          if (source || (groupId !== undefined
+            && (pausedTabs.has(tabId) || !(error instanceof EndedTabAttachment)))) {
+            await reconcileAttachmentGroup(tabId, groupId, previousGroupId, source, attachment);
           }
           throw error;
         } finally {
@@ -1374,6 +1445,14 @@ export function createExtensionController(chromeApi) {
           }
         }
         assertCommandAttachment(cdpTarget);
+        if (confidentialText) {
+          if (!chromeApi.storage?.session) {
+            replyError('adapter_unavailable', 'Browser session storage is unavailable.');
+            return;
+          }
+          await markConfidentialTab(cdpTarget.tabId);
+          assertCommandAttachment(cdpTarget);
+        }
         const result = await chromeApi.debugger.sendCommand(
           { tabId: cdpTarget.tabId },
           message.method,
@@ -1392,7 +1471,7 @@ export function createExtensionController(chromeApi) {
         else if (mouse?.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
         else if (message.method === 'Input.insertText'
           || (message.method === 'Input.dispatchKeyEvent' && message.params?.type !== 'keyUp')) recordStep(cdpTarget, 'type');
-        replyOk(result ?? {});
+        replyOk(confidentialText ? {} : result ?? {});
         return;
       }
 
@@ -1407,7 +1486,8 @@ export function createExtensionController(chromeApi) {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (cdpTarget && isPendingDebuggerDetach(cdpTarget, message)) return;
-      replyError(error instanceof EndedTabAttachment ? error.code : 'bridge_command_failed', message);
+      replyError(error instanceof EndedTabAttachment ? error.code : 'bridge_command_failed',
+        confidentialText ? 'Confidential browser input could not be completed.' : message);
     }
   }
 
@@ -1580,7 +1660,7 @@ export function createExtensionController(chromeApi) {
   async function handBackTab(paused) {
     const tabUnavailable = { ok: false, errorCode: 'debugger_detached', error: 'That tab is no longer paused in a Happier group.' };
     if (tabsBeingAttached.has(paused.tabId)) return tabUnavailable;
-    const attachment = beginTabAttachment(paused.tabId, undefined, sessionGroups);
+    const attachment = beginTabAttachment(paused.tabId, undefined, sessionGroups, paused.ownerSessionId);
     attachment.groupId = paused.groupId;
     try {
       const tab = await assertAttachmentMembership(paused.tabId, paused.groupId, attachment);
@@ -1601,7 +1681,7 @@ export function createExtensionController(chromeApi) {
       }
       if (pausedTabs.get(paused.tabId) !== paused) return tabUnavailable;
       // The same attachment as before Cancel, so the tab keeps its address.
-      const record = await attachDebuggerToTab({ ...paused, attachment });
+      const record = await attachDebuggerToTab({ ...paused, attachment, retryConfidentialMark: true });
       publishAttachedTab(record, tab.url);
       return { ok: true };
     } catch (error) {
@@ -1626,7 +1706,7 @@ export function createExtensionController(chromeApi) {
     }
     if (source) source.suspended = 'move';
     const connection = connect();
-    const attachment = beginTabAttachment(tabId, undefined, sessionGroups);
+    const attachment = beginTabAttachment(tabId, undefined, sessionGroups, ownerSessionId);
     attachment.groupId = newGroupId;
     const { groups, signal } = attachment;
     void (async () => {
@@ -1776,6 +1856,16 @@ export function createExtensionController(chromeApi) {
       }));
     }
 
+    if (chromeApi.tabs?.onCreated) {
+      chromeApi.tabs.onCreated.addListener(onceRestored((tab) => {
+        if (typeof tab.id !== 'number' || !confidentialTabs.has(tab.openerTabId)) return;
+        // Remember the opener now. Group changes and explicit attachment can arrive while storage is settling.
+        void markConfidentialTab(tab.id)?.catch(() => {
+          // Attachment also waits for this write and will refuse if it failed.
+        });
+      }));
+    }
+
     if (chromeApi.tabs?.onUpdated) {
       chromeApi.tabs.onUpdated.addListener(onceRestored((tabId, changeInfo, tab) => {
         if (changeInfo.status === 'loading' || 'url' in changeInfo) {
@@ -1803,15 +1893,7 @@ export function createExtensionController(chromeApi) {
         const existing = attachedTabs.get(tabId);
         const paused = pausedTabs.get(tabId);
         if (paused && newGroupId === paused.groupId) return;
-        if (paused) {
-          pausedTabs.delete(tabId);
-          void readTabEnd(tabId, 'group_exit').then((reason) => {
-            publishDetachedTab(paused, reason);
-            releaseIdleNativeConnection();
-          });
-          void persistDetachedTabs();
-          publishTabGroups();
-        }
+        if (paused) departPausedTab(paused, readTabEnd(tabId, 'group_exit'));
 
         // Drag-out: user dragged attached tab out of its happier · <session> group. A closing tab leaves its group first too.
         if (existing && newGroupId !== existing.groupId && !attachment) {
@@ -1843,6 +1925,11 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.tabs?.onRemoved) {
       chromeApi.tabs.onRemoved.addListener(onceRestored((tabId) => {
         tabConsoleErrors.delete(tabId);
+        if (confidentialTabs.delete(tabId)) {
+          void chromeApi.storage.session.remove(confidentialTabKey(tabId)).catch(() => {
+            console.warn('Happier could not remove a closed tab’s confidential flag.');
+          });
+        }
         if (unskipTab(tabId)) {
           publishTabGroups();
           void persistDetachedTabs();

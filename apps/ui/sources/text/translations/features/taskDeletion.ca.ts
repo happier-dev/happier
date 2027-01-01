@@ -19,5 +19,13 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Converteix en tasca',
     made: 'Aquest pas ja és una tasca',
+    already: 'Ja hi ha una tasca d’aquest pas',
     failed: 'No s’ha pogut convertir aquest pas en tasca. No s’ha desat res.',
+    saveUnsure: 'No s’ha confirmat el desament. Torna a prémer «Converteix en tasca».',
+    undoUnsure: 'Potser la tasca encara hi és. Mira-ho a Tasques.',
+}, {
+    ready: ({ title }) => `«${title}» és a punt per revisar`,
+    accept: 'Accepta-la o digues què ha de canviar',
+    merge: 'Fusiona-la o digues què ha de canviar',
+    several: ({ count }) => `${count} tasques`,
 });

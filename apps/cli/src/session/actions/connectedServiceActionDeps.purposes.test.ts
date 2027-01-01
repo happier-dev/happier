@@ -33,7 +33,10 @@ describe('connected purpose Action dependency port', () => {
       credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [] }] });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
       expect(request.url).toBe(`${base}/v1/account/profile`);
-      return { status: 200, data: profile };
+      return { status: 200, data: { ...profile, linkedProviders: [{
+        id: 'github', login: 'example', displayName: null, avatarUrl: null, profileUrl: null,
+        showOnProfile: false, displayHint: 'verified',
+      }] } };
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;

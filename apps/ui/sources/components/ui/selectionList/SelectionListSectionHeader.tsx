@@ -20,7 +20,7 @@ import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGly
 import { buildSelectionListSectionHeaderGridA11yProps } from './buildSelectionListOptionA11yProps';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from './_constants';
 import { SelectionListPageTextEdgeContext } from './SelectionListPageTextEdgeContext';
-import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListRosterContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
+import { SELECTION_LIST_SELECTED_MARK_GAP_PX, SelectionListOptionPresentationContext, SelectionListPartedSectionContext, SelectionListRosterContext, SelectionListSelectedMarkContext } from './SelectionListOptionPresentationContext';
 import type { SelectionListSectionAction } from './_types';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -67,6 +67,8 @@ export type SelectionListSectionHeaderProps = Readonly<{
     measureMode?: boolean;
     /** Stable testID anchor (e.g. `<sectionTestId>:header`). */
     testID?: string;
+    /** Whose header this is, so one section can be parted ({@link SelectionListPartedSectionContext}). */
+    sectionId?: string;
     /** A section is drawn before this one: in a {@link SelectionListRosterContext} roster it opens with the rule. */
     followsSection?: boolean;
     /** Optional host-owned layout override; typography and accessory behavior remain canonical here. */
@@ -177,6 +179,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginTop: theme.space.s6,
         backgroundColor: theme.colors.border.default,
     },
+    // Outside a menu the hairline spans the choices it closes.
+    parted: {
+        marginHorizontal: 0,
+    },
     // A roster's titles stand the same step under the line above them, the search field's or a section's rule.
     rosterContainer: {
         paddingTop: theme.space.s14,
@@ -233,14 +239,16 @@ export function SelectionListSectionHeader(
     const isCard = presentation === 'card';
     const density = useResolvedItemDensity();
     const roster = React.useContext(SelectionListRosterContext);
+    const parted = React.useContext(SelectionListPartedSectionContext);
     const pageTextEdge = React.useContext(SelectionListPageTextEdgeContext);
     const inCheckboxList = React.useContext(SelectionListSelectedMarkContext) === 'checkbox';
     // A menu's untitled group after another (its operations after its choices) starts with the menu's group
     // separator, as `SelectableMenuResults` draws it, so it never reads as the group above. A roster keeps its rule.
     const rule = props.followsSection !== true ? null
         : roster ? <View style={styles.rule} />
-        : presentation === 'menu' && (props.title === undefined || props.title.length === 0)
-            ? <MenuGroupSeparator testID={props.testID === undefined ? undefined : `${props.testID}:group-separator`} />
+        : (presentation === 'menu' || (parted !== null && props.sectionId === parted)) && (props.title === undefined || props.title.length === 0)
+            ? <MenuGroupSeparator testID={props.testID === undefined ? undefined : `${props.testID}:group-separator`}
+                style={presentation === 'menu' ? undefined : styles.parted} />
             : null;
     if (props.title === undefined || props.title.length === 0) return rule;
     const title = props.title;

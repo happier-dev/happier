@@ -56,6 +56,8 @@ export const DiscussionSecondOpinionPreviewV1Schema = lazyZodSchema(() => z.stri
   missingDiscussionSourceAccountIds: z.array(DiscussionIdSchema),
   discussionDisclosure: DiscussionSecondOpinionDisclosureV1Schema,
   canGrantSource: z.boolean(),
+  /** The person's App starts these reviewers after the Agent's Ask is approved. */
+  requesterAppStartsReviewers: z.optional(z.literal(true)),
   publisher: z.optional(z.strictObject({
     sessionId: DiscussionSessionParticipantRefV1Schema.shape.sessionId,
     answerPolicy: z.literal('when_addressed'),
@@ -87,15 +89,30 @@ export function isDiscussionSecondOpinionSourceGrantRepairableV1(audience: Reado
     && (audience.disclosure.ok || audience.disclosure.reason === 'destination_audience_broader');
 }
 
+/** Only a new reviewer's computer gets this reason: it is another person's, and this Account is encrypted. */
+export function isDiscussionReviewerOnForeignMachineRefusedV1(reviewer: Readonly<{
+  selection: Readonly<{ kind: DiscussionSecondOpinionReviewerV1['selection']['kind'] }>;
+  disclosure: DiscussionSecondOpinionPreviewV1['discussionDisclosure'];
+}>): boolean {
+  return reviewer.selection.kind !== 'session' && !reviewer.disclosure.ok
+    && reviewer.disclosure.reason === 'destination_runtime_not_allowed';
+}
+
 /** Shared by the preview's Ask gate and execution. This plans real grants; it never commits them. */
-export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: DiscussionSecondOpinionPreviewV1):
-  | Readonly<{ ok: true; accountIds: string[] }>
+export function resolveDiscussionSecondOpinionSourceGrantsV1(
+  preview: DiscussionSecondOpinionPreviewV1,
+  ownerApprovedPublication = false,
+):
+  | Readonly<{ ok: true; accountIds: string[]; publishWithoutSession?: true }>
   | Readonly<{ ok: false; errorCode: 'encryption_material_unavailable' | 'discussion_access_forbidden' }> {
   if (!preview.sourceContentReady) return { ok: false, errorCode: 'encryption_material_unavailable' };
+  let publishWithoutSession = false;
   if (preview.publisher) {
     const discussionAudience = new Set(preview.discussionAudienceAccountIds);
-    if (!preview.publisher.disclosure.ok || !preview.publisher.audienceAccountIds.every(accountId => discussionAudience.has(accountId))) {
-      return { ok: false, errorCode: 'discussion_access_forbidden' };
+    if (!preview.publisher.disclosure.ok) return { ok: false, errorCode: 'discussion_access_forbidden' };
+    if (!preview.publisher.audienceAccountIds.every(accountId => discussionAudience.has(accountId))) {
+      if (!ownerApprovedPublication) return { ok: false, errorCode: 'discussion_access_forbidden' };
+      publishWithoutSession = true;
     }
   }
   const audiences = [{ disclosure: preview.discussionDisclosure,
@@ -106,7 +123,8 @@ export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: Discussion
       return { ok: false, errorCode: 'discussion_access_forbidden' };
     }
   }
-  return { ok: true, accountIds: [...new Set(audiences.flatMap(audience => audience.missingSourceAccountIds))] };
+  return { ok: true, accountIds: [...new Set(audiences.flatMap(audience => audience.missingSourceAccountIds))],
+    ...(publishWithoutSession ? { publishWithoutSession: true as const } : {}) };
 }
 export const DiscussionSecondOpinionPreviewResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), value: DiscussionSecondOpinionPreviewV1Schema }),

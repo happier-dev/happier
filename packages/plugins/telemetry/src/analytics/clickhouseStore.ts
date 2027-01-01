@@ -1,15 +1,15 @@
 import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
-import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
+import { ANALYTICS_CAMPAIGN_KEYS, ANALYTICS_DIRECT_SOURCE_KEY, ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
+import { projectVersionComparison, evidenceThrough, withRetentionGap, type ScopedVersionComparisonQuery } from './versionComparison.js';
 import { goalRateCohort } from './goalRate.js';
-import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
-    type VersionBreakdownDimension } from './versionComparisonQuery.js';
+import { comparisonArrivals, comparisonQuery, withComparisonArrivals, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+    versionContextScope, type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -130,9 +130,9 @@ function matchesStep({ propertyFilter }: AnalyticsFunnelStepV1, index: number, e
     return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
 }
 
-function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+function versionDialect(input: ScopedVersionComparisonQuery, dimension?: VersionBreakdownDimension) {
     const through = evidenceThrough(input);
-    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? ('visitorGroup' in input && input.visitorGroup ? 'device' : undefined);
     const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
     let bindings = 0;
     const bind = (value: string | number) => {
@@ -141,15 +141,15 @@ function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakd
         return `{${name}:${typeof value === 'string' ? 'String' : 'Int64'}}`;
     };
     const dialect = {
+        arrivalScope: `SELECT name, path, properties, version_context != '' AS hasVersion
+            FROM analytics_events FINAL WHERE ${where}`,
         scope: `SELECT name, path, properties, id AS eventId, ${millisecond} AS sampleAt,
             ${field ? `${field},` : ''}
             JSONExtractString(ctx, 'visitorId') AS visitorId, JSONExtractString(ctx, 'version') AS contextVersion,
             JSONExtractString(ctx, 'outcome') AS outcome
             FROM (SELECT * FROM analytics_events FINAL WHERE ${where} AND version_context != '')
             ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
-            WHERE JSONExtractString(ctx, 'testId') = ${bind(input.testId)}
-                AND JSONExtractInt(ctx, 'round') = ${bind(input.round)}
-                AND JSONExtractInt(ctx, 'allocationRevision') = ${bind(input.allocationRevision)}`,
+            WHERE ${versionContextScope(input, bind, (name, type) => `JSONExtract${type === 'text' ? 'String' : 'Int'}(ctx, '${name}')`)}`,
         bind,
         firstValue: (field: string, window: string) => `tupleElement(FIRST_VALUE(tuple(${field})) OVER (${window}), 1)`,
         day: (timestamp: string) => `intDiv(${timestamp}, ${versionCohortDayMs}) * ${versionCohortDayMs}`,
@@ -225,16 +225,18 @@ type ActorErasurePreparation = (findStoredEvents: (ids: readonly string[]) => Pr
 
 const erasureScope = 'partition = {partition:String} AND inserted_at < fromUnixTimestamp64Nano({beforeNs:Int64})';
 const erasureActor = `${erasureScope} AND actor_id = {actorId:String}`;
-const testVisitorIdentity = (ctx: string) => `toJSONString((JSONExtractString(${ctx}, 'testId'), JSONExtractString(${ctx}, 'visitorId')))`;
+const versionVisitorIdentity = (ctx: string) => `toJSONString((JSONExtractString(${ctx}, 'kind'),
+    if(JSONExtractString(${ctx}, 'kind') = 'test', JSONExtractString(${ctx}, 'testId'), JSONExtractString(${ctx}, 'key')),
+    JSONExtractString(${ctx}, 'visitorId')))`;
 const actorVisitorLinks = `
-    SELECT DISTINCT ${testVisitorIdentity('ctx')} AS identity
+    SELECT DISTINCT ${versionVisitorIdentity('ctx')} AS identity
     FROM (SELECT version_context FROM analytics_events FINAL WHERE ${erasureActor} AND version_context != '')
     ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
-    WHERE JSONExtractString(ctx, 'kind') = 'test'`;
+    WHERE JSONExtractString(ctx, 'visitorId') != ''`;
 const linkedAnonymous = (identities: string) =>
-    `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test'
+    `arrayExists(ctx -> JSONExtractString(ctx, 'visitorId') != ''
         AND (actor_id = '' OR JSONExtractBool(ctx, 'anonymous'))
-        AND ${testVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
+        AND ${versionVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
 
 function httpError(status?: number, clickhouseCode?: string | null) {
     if (status === undefined || status >= 500) {
@@ -418,6 +420,26 @@ export function createClickHouseAnalyticsStore(options: {
                 value = 'true', '1', value = 'false', '0', value)`;
             source = `WITH ${raw} AS value SELECT ${key} AS key, actor_id
                 FROM analytics_events FINAL WHERE ${where} AND value != ''`;
+        } else if (dimension.kind === 'referrer') {
+            const campaignKeys = ANALYTICS_CAMPAIGN_KEYS.map(key => `'${key}'`).join(', ');
+            const directPageview = `isNull(referrer) AND isNull(utm_source) AND isNull(utm_medium) AND isNull(utm_campaign)
+                AND NOT hasAny(mapKeys(properties), [${campaignKeys}])`;
+            source = `WITH
+                scoped AS (SELECT * FROM analytics_events FINAL WHERE ${where}),
+                direct_actors AS (
+                    SELECT actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                    GROUP BY actor_id
+                    HAVING countIf(${directPageview}) = count()
+                ),
+                referrer_sources AS (
+                    SELECT referrer AS key, actor_id FROM scoped
+                    UNION ALL
+                    SELECT '${ANALYTICS_DIRECT_SOURCE_KEY}' AS key, actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                        AND actor_id IN (SELECT actor_id FROM direct_actors)
+                )
+                SELECT key, actor_id FROM referrer_sources`;
         } else {
             source = `SELECT ${columnByDimension[dimension.kind]} AS key, actor_id FROM analytics_events FINAL WHERE ${where}`;
         }
@@ -691,13 +713,34 @@ export function createClickHouseAnalyticsStore(options: {
         },
         async queryOverviewBreakdowns(input) {
             const { where, params } = selection(input);
-            const dimExprs = input.kinds.map(kind => `('${kind}', ${columnByDimension[kind]})`).join(', ');
+            const ordinaryKinds = input.kinds.filter(kind => kind !== 'referrer');
+            const ctes = [`scoped AS (SELECT * FROM analytics_events FINAL WHERE ${where})`];
+            const sources: string[] = [];
+            if (ordinaryKinds.length) {
+                const dimExprs = ordinaryKinds.map(kind => `('${kind}', ${columnByDimension[kind]})`).join(', ');
+                sources.push(`SELECT pair.1 AS dim, pair.2 AS key, actor_id
+                    FROM (SELECT arrayJoin([${dimExprs}]) AS pair, actor_id FROM scoped)`);
+            }
+            if (input.kinds.includes('referrer')) {
+                const campaignKeys = ANALYTICS_CAMPAIGN_KEYS.map(key => `'${key}'`).join(', ');
+                const directPageview = `isNull(referrer) AND isNull(utm_source) AND isNull(utm_medium) AND isNull(utm_campaign)
+                    AND NOT hasAny(mapKeys(properties), [${campaignKeys}])`;
+                ctes.push(`direct_actors AS (
+                    SELECT actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                    GROUP BY actor_id
+                    HAVING countIf(${directPageview}) = count()
+                )`);
+                sources.push(`SELECT 'referrer' AS dim, referrer AS key, actor_id FROM scoped
+                    UNION ALL
+                    SELECT 'referrer' AS dim, '${ANALYTICS_DIRECT_SOURCE_KEY}' AS key, actor_id FROM scoped
+                    WHERE name = '${pageview}' AND actor_id != ''
+                        AND actor_id IN (SELECT actor_id FROM direct_actors)`);
+            }
             const rows = await query<{ dim: string; key: string; events: number; actors: number }>(`
+                WITH ${ctes.join(',\n')}
                 SELECT dim, key, ${counts}
-                FROM (
-                    SELECT arrayJoin([${dimExprs}]) AS pair, pair.1 AS dim, pair.2 AS key, actor_id
-                    FROM analytics_events FINAL WHERE ${where}
-                )
+                FROM (${sources.join(' UNION ALL\n')})
                 WHERE key IS NOT NULL
                 GROUP BY dim, key
                 ORDER BY dim ASC, events DESC, key ASC
@@ -781,11 +824,13 @@ export function createClickHouseAnalyticsStore(options: {
             const cutoff = retainedSince(input.readAt);
             if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
             const through = evidenceThrough(input);
-            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            if (through <= input.enrollmentStartsAt) return projectVersionComparison(input, []);
             const { dialect, params } = versionDialect(input);
-            const querySpec = comparisonQuery(input, dialect);
-            const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
-            return compareVersions(input, querySpec.project(rows));
+            const comparison = comparisonQuery(input, dialect);
+            const querySpec = 'flag' in input ? { ...comparison, source: 'grouped' } : withComparisonArrivals(input, dialect, comparison);
+            const rows = await query<Parameters<typeof querySpec.project>[0][number]>(
+                `${querySpec.grouped} SELECT * FROM ${querySpec.source} ORDER BY at, version`, params, input.signal);
+            return projectVersionComparison(input, querySpec.project(rows), 'flag' in input ? [] : comparisonArrivals(rows, input));
         },
         async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();

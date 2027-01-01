@@ -156,7 +156,7 @@ process.stdout.write(JSON.stringify({
   contractTests.run = contractTests.run.slice(unsetPrefix.length);
   assert.doesNotMatch(
     JSON.stringify(candidateWithoutTestIsolation),
-    /secrets\.|create-github-app-token|MINISIGN_|NODE_AUTH_TOKEN|NPM_TOKEN|id-token/,
+    /secrets\.|create-github-app-token|MINISIGN2?_|NODE_AUTH_TOKEN|NPM_TOKEN|id-token/,
   );
 
   const checkouts = checkoutSteps(candidate);

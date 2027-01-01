@@ -2,15 +2,17 @@ import { AppState, Platform } from 'react-native';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { navigateToSession, type SessionNavigationRouter } from '@/hooks/session/useNavigateToSession';
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
+import type { buildNumberCheckHref } from '@/components/workflows/checks/numberCheckRoute';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
-import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { readBoundServerCredentials, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { resolveNotificationSavedHome as findSavedServerProfile } from '../resolveNotificationSavedHome';
+import type { ProtectedNumberCheckTap } from '../notificationRouting';
 
 import type { ActivityQuestionTarget } from '@/activity/actions/activityQuestionTarget';
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
@@ -22,6 +24,7 @@ export type NotificationAccountNavigationTarget = Readonly<{
     accountId?: string | null;
     expectedScope?: ServerAccountScope;
     questionTarget?: ActivityQuestionTarget;
+    protectedNumberCheck?: ProtectedNumberCheckTap;
 }>;
 
 let latestNavigationIntent: symbol | null = null;
@@ -38,7 +41,7 @@ export function claimNotificationNavigationIntent(): NotificationNavigationInten
 /** Admits the notification's original Home and Account again before navigation. */
 export async function navigateWithNotificationAccount({ target, navigate, refreshAuth, isDisposed, intent: requestedIntent, unavailableMessage }: Readonly<{
     target: NotificationAccountNavigationTarget;
-    navigate: (href?: Parameters<SessionNavigationRouter['navigate']>[0],
+    navigate: (href?: Parameters<SessionNavigationRouter['navigate']>[0] | ReturnType<typeof buildNumberCheckHref>,
         options?: Parameters<SessionNavigationRouter['navigate']>[1]) => void;
     refreshAuth: (() => Promise<void>) | null;
     isDisposed: () => boolean;
@@ -63,7 +66,12 @@ export async function navigateWithNotificationAccount({ target, navigate, refres
             || (target.expectedScope && !areServerAccountScopesEqual(admitted.scope, target.expectedScope))) {
             throw new Error('Notification Account unavailable');
         }
-        const route = new URL(target.route, 'https://internal.invalid');
+        const check = target.protectedNumberCheck;
+        const credentials = check ? readBoundServerCredentials(admitted) : undefined;
+        const crossingHref = check && credentials
+            ? await (await import('../openProtectedNumberCheckTap')).openProtectedNumberCheckTap(check, admitted.scope.serverId, credentials)
+            : null;
+        const route = new URL(crossingHref ?? target.route, 'https://internal.invalid');
         const routeServerId = readSessionRouteServerId({
             serverId: route.searchParams.get('serverId'),
         });
@@ -109,7 +117,8 @@ export async function navigateWithNotificationAccount({ target, navigate, refres
                 activeHomeScope: current.scope,
             });
             if (!opened) throw new Error('Notification Home switch blocked');
-        } else navigate();
+        } else if (crossingHref) navigate(crossingHref);
+        else navigate();
     } catch {
         if (isInactive()) return;
         console.warn('[notifications] Session navigation Account unavailable');

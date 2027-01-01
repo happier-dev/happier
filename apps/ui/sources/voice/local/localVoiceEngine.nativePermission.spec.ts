@@ -17,7 +17,17 @@ import {
 } from './localVoiceEngine.testHarness';
 
 const createMicVad = vi.hoisted(() => vi.fn(async () => ({ start() {}, pause() {} })));
-vi.mock('@/voice/runtime/input/WebVadController', () => import('@/voice/runtime/input/WebVadController.web'));
+vi.mock('@/voice/runtime/input/WebVadController', async (importOriginal) => {
+  const [nativeVad, browserVad] = await Promise.all([
+    importOriginal<typeof import('@/voice/runtime/input/WebVadController')>(),
+    import('@/voice/runtime/input/WebVadController.web'),
+  ]);
+  const currentVad = () => localVoiceSpeechOutputBoundary.platform.value === 'web' ? browserVad : nativeVad;
+  return {
+    createWebVadController: (...args: Parameters<typeof nativeVad.createWebVadController>) => currentVad().createWebVadController(...args),
+    supportsRecordedVoiceHandsFree: () => currentVad().supportsRecordedVoiceHandsFree(),
+  };
+});
 vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
   loadWebVad: async () => ({ MicVAD: { new: createMicVad }, assetBaseUrl: 'https://app.example/voice-vad/' }),
 }));
@@ -419,6 +429,49 @@ describe('native Voice permission input', () => {
         expect(read).not.toHaveBeenCalled();
       }
     } finally { clock?.mockRestore(); playback(); await lifecycle.stop(controlSessionId); }
+  });
+
+  it('speaks two queued Done answers from different Sessions and coalesces the same message', async () => {
+    const storage = await getStorage();
+    const state = storage.getState();
+    const config = readLocalConversationVoiceSettings(state.settings.voice);
+    storage.__setState({ settings: { ...state.settings, voice: { ...state.settings.voice,
+      providerId: 'local_conversation', canApproveRequests: true,
+      welcome: { ...state.settings.voice.welcome, enabled: false },
+      providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
+        config: { ...config, conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
+          tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } },
+    } } });
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    setVoiceSessionLifecycleController(lifecycle);
+    lifecycle.setConfiguredProviderId('local_conversation');
+    await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' });
+    const controlSessionId = lifecycle.getSnapshot().sessionId!;
+    const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
+    await voiceAgentSessions.ensureRunning(controlSessionId);
+    const { getVoiceContextSinkForSession } = await import('@/voice/context/getVoiceContextSinkForSession');
+    const { executeVoiceSpeechAction } = await import('@/sync/ops/actions/voiceSpeechAction');
+    const hold = localVoiceSpeechOutputBoundary.holdNextPlayback('device');
+    const speaking = executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Keep speaking.' });
+    try {
+      await hold.started;
+      for (const sessionId of ['Willow', 'Cedar', 'Willow']) {
+        const address = { serverId: localVoiceHomeId, sessionId };
+        const sink = getVoiceContextSinkForSession(sessionId);
+        if (!sink?.announceAssistantText) throw new Error('Expected a local speech sink');
+        sink.announceAssistantText(address.sessionId, 'Done.', undefined, { address, localId: 'asked-from-voice' });
+      }
+    } finally {
+      hold();
+      await speaking;
+    }
+    await vi.waitFor(() => expect(expoSpeechSpeak.mock.calls.map(([text]) => text))
+      .toEqual(['Keep speaking.', 'Done.', 'Done.']));
   });
 
   it.each([false, true])('retains a delayed native permission transcript without replacing newer Say playback (announcement waits: %s)', async announcementWaits => {

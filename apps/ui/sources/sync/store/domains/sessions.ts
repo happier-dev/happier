@@ -107,6 +107,7 @@ import {
     finalizeSessionListRenderablePublication,
     saveWarmSessionCacheForState,
     type OrdinarySessionMembershipChange,
+    type SessionListIndexFinalizationWarmCache,
 } from './sessionListIndexFinalization';
 import { resolveSessionListRenderableChangeImpact } from './sessionListRenderableChange';
 import { publishSessionListBotSelection, type SessionListBotRowsByServerId } from './sessionListBotSelection';
@@ -632,6 +633,7 @@ function resolveOrderedSessionApply(
     if (incomingSession.hasOtherNamedCollaborator === undefined && previousSession.hasOtherNamedCollaborator !== undefined) {
         applyPatch({ hasOtherNamedCollaborator: previousSession.hasOtherNamedCollaborator });
     }
+    if (incomingSession.ownerAccountId === undefined && previousSession.ownerAccountId !== undefined) applyPatch({ ownerAccountId: previousSession.ownerAccountId });
 
     return nextSession;
 }
@@ -801,7 +803,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
 }: {
     set: StoreSet<S>;
     get: StoreGet<S>;
-}): SessionsDomain {
+}): SessionsDomain & { sessionListWarmCache: SessionListIndexFinalizationWarmCache<S> } {
     let sessionLocalStateScope: ServerAccountScope | null = null;
     let sessionPermissionModes = loadSessionPermissionModes();
     let sessionModelModes = loadSessionModelModes();
@@ -860,6 +862,12 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             );
         }, SESSION_LIST_WARM_CACHE_PROGRESS_SAVE_DEBOUNCE_MS);
     };
+    const sessionListWarmCache: SessionListIndexFinalizationWarmCache<S> = {
+        deferImmediateSaveWhenAlreadyWarm: true,
+        scheduleDeferredSave: scheduleWarmSessionCacheSave,
+        saveImmediately: saveWarmSessionCacheImmediately,
+    };
+
     const hydrateSessionLocalStateScope = (scope: ServerAccountScope) => {
         sessionLocalStateScope = scope;
         sessionPermissionModes = loadSessionPermissionModes(scope);
@@ -1045,6 +1053,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
     });
 
     return {
+        sessionListWarmCache,
         sessionArchiveOperations: {},
         beginSessionArchive: (address) => {
             const captured = resolveSessionArchiveAddress(address);
@@ -1434,8 +1443,6 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     }
                 }
 
-                if (hasTerminalPrimaryTurnProjection) optimisticThinkingTimeouts.cancel(session.id);
-
                 const activityAdvanced =
                     (session.latestTurnStatusObservedAt ?? 0) > (previousSession?.latestTurnStatusObservedAt ?? 0)
                     || (session.meaningfulActivityAt ?? 0) > (previousSession?.meaningfulActivityAt ?? 0)
@@ -1445,10 +1452,20 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     && existingOptimisticThinkingAt !== null
                     && runtimePresence.thinking !== true
                     && !activityAdvanced;
-                const mergedOptimisticThinkingAt = runtimePresence.thinking
-                    || (hasTerminalPrimaryTurnProjection && !preserveOptimisticWakeAcrossPassiveReconnect)
-                    ? null
-                    : existingOptimisticThinkingAt;
+                // Compare Home turn facts. The local send timestamp is only for the expiry.
+                const terminalTurnAdvanced = hasTerminalPrimaryTurnProjection && (
+                    !hasTerminalPrimaryTurnStatus(previousSession?.latestTurnStatus)
+                    || (session.latestTurnId != null && previousSession?.latestTurnId != null
+                        ? session.latestTurnId !== previousSession.latestTurnId
+                        : (session.latestTurnStatusObservedAt ?? 0) > (previousSession?.latestTurnStatusObservedAt ?? 0))
+                );
+                const clearOptimisticThinking = runtimePresence.thinking || (existingResumingAt !== null
+                    ? hasTerminalPrimaryTurnProjection && !preserveOptimisticWakeAcrossPassiveReconnect
+                    : terminalTurnAdvanced);
+                if (clearOptimisticThinking && existingOptimisticThinkingAt !== null) {
+                    optimisticThinkingTimeouts.cancel(session.id);
+                }
+                const mergedOptimisticThinkingAt = clearOptimisticThinking ? null : existingOptimisticThinkingAt;
                 let mergedResumingAt = existingResumingAt;
                 if (existingResumingAt !== null) {
                     const isLiveOwner = presence === 'online' && session.active === true;
@@ -1752,7 +1769,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     if (updated.messageChanges.length > 0) messageChanges.set(session.id, updated.messageChanges);
                     didToolMessagesChange ||= hasSessionMessageToolChanges(updated.messageChanges);
                     updatedSessionUserMessageHistory = applySessionUserMessageHistory(
-                        updatedSessionUserMessageHistory, session.id, updated.sessionMessages, updated.messageChanges,
+                        updatedSessionUserMessageHistory, session.id, updated.sessionMessages, updated.messageChanges, session.ownerAccountId,
                     );
                     let nextSessionMessagesEntry = existingSessionMessages;
                     if (updated.sessionMessages !== existingSessionMessages) {
@@ -1967,11 +1984,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 didAnyImmediateWarmCacheRelevantRenderableChange,
                 didAnyDeferredWarmCacheRelevantRenderableChange,
                 undefined,
-                {
-                    deferImmediateSaveWhenAlreadyWarm: true,
-                    scheduleDeferredSave: scheduleWarmSessionCacheSave,
-                    saveImmediately: saveWarmSessionCacheImmediately,
-                },
+                sessionListWarmCache,
                 {
                     changedSessionIds: Array.from(changedRenderableSessionIds),
                     removedSessionIds: [],

@@ -282,6 +282,17 @@ it('refuses reviewed Setup before the start when the person may only use the com
   });
 });
 
+it('refuses a repository file before a Restricted Workflow can start', () => {
+  const request = { source: { kind: 'repo', workflow: 'repo:.happier/workflows/review.yaml' } };
+  const expected = { errorCode: 'requester_account_material_unavailable', effectAttempted: false };
+  const machine = { machineId: 'restricted', machineRole: 'use' } as const;
+  for (const kind of ['repo', 'catalog']) {
+    expect(readRestrictedWorkflowActionRefusalV1({
+      ...machine, request: { source: { ...request.source, kind } }, savedSources: [],
+    })).toMatchObject(expected);
+  }
+});
+
 it('names the Account-only step before a Restricted Workflow can start', () => {
   const definition = WorkflowDefinitionV1Schema.parse({
     version: 1, inputs: [], defaults: {}, blocks: [

@@ -1,7 +1,10 @@
 import { z } from '../zodRuntimePolicy.js';
 import { readActionErrorCodeV1 } from '../actions/actionErrorClassV1.js';
-import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ActionActorV1Schema, type ActionActorV1 } from '../actions/actionActorV1.js';
+import { ARTIFACT_VIEW_ONLY_V1, type ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
+import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { ReviewTryItComparisonLinkV1Schema, type ReviewTryItComparisonAddressV1, type ReviewTryItComparisonLinkV1 } from './reviewTryItV1.js';
 import { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../artifacts/artifactOwnerV1.js';
 import { ArtifactProjectSourceV1Schema, nameArtifactProjectSourceV1 } from '../artifacts/artifactProjectSourceV1.js';
@@ -22,7 +25,8 @@ import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
-import { normalizeReviewTryItStepAddressV1, projectReviewTryItExpectationsV1, retriedReviewTryItExpectationsV1,
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
+import { normalizeReviewTryItStepAddressV1, projectReviewTryItExpectationsV1, projectReviewTryItRetryV1, reviewTryItExpectationKeyV1,
   type ReviewTryItReportV1, type ReviewTryItRetryV1 } from './reviewTryItV1.js';
 export { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 export type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
@@ -60,6 +64,8 @@ export const ReviewMetadataV1Schema = z.strictObject({
    * message seq at round start, so later turns are not covered by this round. */
   sourceSessionId: z.optional(z.nullable(z.string())),
   sourceSessionSeq: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
+  /** Address only. Opening a missing Task never gates the Review read. */
+  owningTask: z.optional(z.nullable(TaskResourceAddressV1Schema)),
 });
 export type ReviewMetadataV1 = z.infer<typeof ReviewMetadataV1Schema>;
 
@@ -80,6 +86,7 @@ export const ReviewRoundSettlementMetadataV1Schema = z.strictObject({
   state: z.enum(['completed', 'partial', 'failed', 'cancelled']), finishedAt: z.number(),
 });
 const { workflowRunId: _workflowRunId, sourceSessionId: _sourceSessionId, sourceSessionSeq: _sourceSessionSeq,
+  owningTask: _owningTask,
   ...reviewRoundStartIdentityShape } = ReviewMetadataV1Schema.shape;
 /** The writer names the run and source Session; only the server reads the Session's position. */
 const reviewRoundStartShape = { ...reviewRoundStartIdentityShape,
@@ -87,11 +94,19 @@ const reviewRoundStartShape = { ...reviewRoundStartIdentityShape,
   composedWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   sourceSessionId: z.optional(z.string().check(z.minLength(1))),
   originRunId: z.optional(z.string().check(z.trim(), z.minLength(1))) };
+const reviewRoundRunningShape = { ...reviewRoundStartShape, state: z.literal('running'), finishedAt: z.null() };
+const reviewRoundCompletedShape = { ...reviewRoundStartShape, state: z.literal('completed'), finishedAt: z.number() };
 export const ReviewRoundStartMetadataV1Schema = z.union([
-  z.strictObject({ ...reviewRoundStartShape, state: z.literal('running'), finishedAt: z.null() }),
-  z.strictObject({ ...reviewRoundStartShape, state: z.literal('completed'), finishedAt: z.number() }),
+  z.strictObject(reviewRoundRunningShape),
+  z.strictObject(reviewRoundCompletedShape),
 ]);
 export type ReviewRoundStartMetadataV1 = z.infer<typeof ReviewRoundStartMetadataV1Schema>;
+/** A Task address is admitted on creation and retained across subsequent rounds. */
+export const ReviewCreateMetadataV1Schema = z.union([
+  z.strictObject({ ...reviewRoundRunningShape, owningTask: z.optional(TaskResourceAddressV1Schema) }),
+  z.strictObject({ ...reviewRoundCompletedShape, owningTask: z.optional(TaskResourceAddressV1Schema) }),
+]);
+export type ReviewCreateMetadataV1 = z.infer<typeof ReviewCreateMetadataV1Schema>;
 /** Explicit non-content mutation projection; settlement cannot overwrite source identity. */
 export const ReviewMetadataWriteV1Schema = z.union([ReviewRoundStartMetadataV1Schema, ReviewRoundSettlementMetadataV1Schema]);
 export type ReviewMetadataWriteV1 = z.infer<typeof ReviewMetadataWriteV1Schema>;
@@ -137,20 +152,37 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
   tryIt: ReviewReviewerOutcomeV1Schema.shape.tryIt,
 }));
 export type ReviewRoundReviewerOutcomeV1 = z.infer<typeof ReviewRoundReviewerOutcomeV1Schema>;
-/** File coverage and independence recorded by the round's settlement owner. */
-const ReviewSubjectCoverageV1Schema = z.strictObject({
-  filesRead: z.number().check(z.int(), z.nonnegative()),
+// Capturing the comparison establishes its size before any reviewer reads it.
+const ReviewCapturedCoverageV1Schema = z.strictObject({
   totalFiles: z.number().check(z.int(), z.nonnegative()),
-  scope: z.enum(['whole', 'partial']),
-  independent: z.boolean(),
-}).check(z.refine(({ filesRead, totalFiles, scope }) => filesRead <= totalFiles
-  && (scope !== 'whole' || filesRead === totalFiles)));
+  lineChanges: z.optional(z.strictObject({
+    additions: z.number().check(z.int(), z.nonnegative()),
+    deletions: z.number().check(z.int(), z.nonnegative()),
+  })),
+});
+const ReviewSubjectCoverageV1Schema = z.union([
+  z.strictObject({
+    ...ReviewCapturedCoverageV1Schema.shape,
+    filesRead: z.number().check(z.int(), z.nonnegative()),
+    scope: z.enum(['whole', 'partial']),
+    independent: z.boolean(),
+  }).check(z.refine(({ filesRead, totalFiles, scope }) => filesRead <= totalFiles
+    && (scope !== 'whole' || filesRead === totalFiles))),
+  ReviewCapturedCoverageV1Schema,
+]);
+
+const ReviewTaskReturnBindingV1Schema = z.strictObject({
+  task: TaskResourceAddressV1Schema,
+  version: z.number().check(z.int(), z.nonnegative()),
+});
+export type ReviewTaskReturnBindingV1 = z.infer<typeof ReviewTaskReturnBindingV1Schema>;
 
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
   subject: z.optional(ReviewDocumentSubjectV1Schema),
   ordinal: z.number().check(z.int(), z.minimum(1)), comparisonId: z.optional(z.string()),
   comparisonCapture: z.optional(ReviewRoundComparisonCaptureV1Schema),
   reviewedHead: z.optional(z.string().check(z.minLength(1))),
+  taskReturn: z.optional(ReviewTaskReturnBindingV1Schema),
   subjectCoverage: z.optional(ReviewSubjectCoverageV1Schema),
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
@@ -242,7 +274,7 @@ function medianReviewerScore(reviewers: readonly ReviewRoundReviewerQualityV1[])
 
 type Revision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 type Opened = Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: unknown; revision: Revision;
-  update?: ReviewArtifactTransportV1['update'] }>;
+  access?: ArtifactCallerAccessV1; update?: ReviewArtifactTransportV1['update'] }>;
 /** Internal mutation result; only reviewRound crosses an Action or Workflow boundary. */
 export type ReviewRecordStartResultV1 = Readonly<{ reviewRound: ReviewRoundBindingV1;
   retryFromRuns?: Readonly<Record<string, string>>;
@@ -260,18 +292,21 @@ export interface ReviewArtifactTransportV1 {
   /** One bounded read/transform/CAS operation reuses its admitted resource and Account mode. */
   withUpdate?<T>(artifactId: string, operation: (row: Opened | null, update: ReviewArtifactTransportV1['update']) => Promise<T>,
     options?: Readonly<{ signal?: AbortSignal }>): Promise<T>;
-  create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
+  create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewCreateMetadataV1; signal?: AbortSignal }>): Promise<Opened>;
   /** Older Homes reject the metadata-only form before applying an effect. */
   linkWorkflowRun?(input: ReviewWorkflowLinkV1): Promise<ReviewWorkflowLinkResultV1>;
-  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
+  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<
+    { ok: true; revision: Revision } | { ok: false; errorCode: string; failureCause?: ActionExecuteFailure['failureCause'] }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
-  requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1;
+  requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1; owningTask?: ReviewCreateMetadataV1['owningTask'];
   sourceKind: ReviewSourceKindV1; projectSourceId?: string; projectOwner?: ArtifactOwnerV1;
   workflowId?: string; workflowRunId?: string; comparisonId?: string;
   /** The composed round can run in a child of the source Workflow. */
   roundWorkflowRunId?: string;
   comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; originRunId?: string; reviewedHead?: string;
+  taskReturn?: ReviewTaskReturnBindingV1;
+  subjectCoverage?: z.infer<typeof ReviewCapturedCoverageV1Schema>;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
@@ -334,27 +369,25 @@ function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds
   if (!source || source.state === 'running') return refuseTryItRetry();
   const retry: ReviewTryItRetryV1 = {};
   const carried: ReviewRoundReviewerOutcomeV1[] = [];
-  for (const { reviewerId, displayName, agentId, engineId, outcome, tryIt } of source.reviewerOutcomes ?? []) {
-    if (!tryIt || !roster.includes(reviewerId)) continue;
-    const failed = retriedReviewTryItExpectationsV1(tryIt);
-    const retried = new Set(failed.map(group => group.key));
-    if (failed.length) retry[reviewerId] = failed.map(({ scenarioId, targetId, row, title, steps }) => ({
-      scenarioId, targetId, ...(row === undefined ? {} : { row }), title,
-      steps: steps.map(({ stepId, occurrence, title, expected }) => ({
-        stepId, occurrence, title, ...(expected === undefined ? {} : { expected }),
-      })),
-    }));
+  const outcomes = (source.reviewerOutcomes ?? []).filter(({ reviewerId }) => roster.includes(reviewerId));
+  const selected = projectReviewTryItRetryV1(outcomes.flatMap(({ tryIt }) => tryIt ? [tryIt] : []));
+  for (const { reviewerId, displayName, agentId, engineId, outcome, tryIt } of outcomes) {
+    if (!tryIt) continue;
+    const failed = selected.get(tryIt) ?? [];
+    const retried = new Set(failed.map(reviewTryItExpectationKeyV1));
+    if (failed.length) retry[reviewerId] = [...failed];
     const steps = projectReviewTryItExpectationsV1(tryIt).filter(group => !retried.has(group.key))
       .flatMap(group => group.all.map(step => ({ ...step, carriedFrom: step.carriedFrom ?? {
         reviewId, roundOrdinal: source.ordinal, reviewerId, ...normalizeReviewTryItStepAddressV1(step),
       } })));
-    if (!steps.length) continue;
-    const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
     const scenarioIds = new Set(steps.map(step => step.scenarioId));
-    const { sourceTurn: _sourceTurn, ...report } = tryIt;
+    const scenarios = tryIt.scenarios.filter(scenario => scenario.reason !== undefined || scenarioIds.has(scenario.scenarioId));
+    if (!scenarios.length && !steps.length) continue;
+    const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
+    const { sourceTurn: _sourceTurn, comparison: _comparison, ...report } = tryIt;
     carried.push({ reviewerId, displayName, agentId, engineId, outcome, tryIt: {
       ...report, steps, recordings: report.recordings.filter(recording => recordingIds.has(recording.recordingId)),
-      scenarios: report.scenarios.filter(scenario => scenarioIds.has(scenario.scenarioId)),
+      scenarios,
     } });
   }
   if (Object.keys(retry).length === 0) return refuseTryItRetry();
@@ -363,12 +396,16 @@ function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds
 
 function mergeRetriedTryItReport(carried: ReviewTryItReportV1 | undefined, current: ReviewTryItReportV1 | undefined) {
   const steps = carried?.steps.filter(step => step.carriedFrom) ?? [];
-  if (!carried || !steps.length) return current;
+  if (!carried || (!steps.length && !carried.scenarios.some(scenario => scenario.reason !== undefined))) return current;
   if (!current) return { ...carried, steps };
   const recordings = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
-  const scenarios = new Map([...carried.scenarios, ...current.scenarios].map(scenario => [scenario.scenarioId, scenario]));
+  const scenarios = new Map(carried.scenarios.map(scenario => [scenario.scenarioId, scenario]));
+  for (const scenario of current.scenarios) {
+    if (scenarios.get(scenario.scenarioId)?.reason === undefined) scenarios.set(scenario.scenarioId, scenario);
+  }
   const targets = new Map([...carried.targets, ...current.targets].map(target => [target.targetId, target]));
-  return { ...current, steps: [...steps, ...current.steps], scenarios: [...scenarios.values()], targets: [...targets.values()],
+  const appOrigin = current.appOrigin ?? carried.appOrigin;
+  return { ...current, ...(appOrigin ? { appOrigin } : {}), steps: [...steps, ...current.steps], scenarios: [...scenarios.values()], targets: [...targets.values()],
     recordings: [...current.recordings, ...carried.recordings.filter(recording => recordings.has(recording.recordingId))] };
 }
 
@@ -407,7 +444,10 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
     ...(finishes.length ? { finishedAt: Math.max(...finishes) } : {}) };
 }
-function refused(code: string): never { throw Object.assign(new Error(code), { code }); }
+function refused(code: string, failureCause?: ActionExecuteFailure['failureCause']): never {
+  if (failureCause) throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, failureCause });
+  throw Object.assign(new Error(code), { code });
+}
 
 /** Seals one start and one whole-round terminal projection over the existing Artifact CAS.
  * Native/workflow lifecycle owners supply the outcome; the server relation owns current state.
@@ -418,6 +458,40 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
     transport.withUpdate ? transport.withUpdate(artifactId, operation, { signal })
       : transport.read(artifactId, { signal }).then(row => operation(row, transport.update));
   return {
+    async startTryItComparison(address: ReviewTryItComparisonAddressV1,
+      start: (report: ReviewTryItReportV1, review: ReviewArtifactV1) => Promise<{ ok: true; comparison: ReviewTryItComparisonLinkV1 } | ActionExecuteFailure>,
+      signal?: AbortSignal) {
+      return withUpdate(address.reviewId, async (row, update) => {
+        if (!row) refused('artifact_not_found');
+        if (!hasResourceAccessLevelV1(row.access ?? null, 'edit')) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: ARTIFACT_VIEW_ONLY_V1,
+            error: ARTIFACT_VIEW_ONLY_V1, effectAttempted: false });
+        }
+        const record = openReviewArtifactV1(row);
+        const round = record.rounds.find(item => item.ordinal === address.roundOrdinal);
+        const tester = round?.reviewerOutcomes?.find(item => item.reviewerId === address.reviewerId);
+        const report = tester?.tryIt;
+        if (!report) refused('artifact_content_unavailable');
+        signal?.throwIfAborted();
+        const started = await start(report, record);
+        if (!started.ok) return started;
+        const comparison = ReviewTryItComparisonLinkV1Schema.parse(started.comparison);
+
+        const rounds = record.rounds.map(item => item !== round ? item : {
+          ...item,
+          reviewerOutcomes: item.reviewerOutcomes?.map(outcome => outcome !== tester ? outcome : {
+            ...outcome, tryIt: { ...report, comparison },
+          }),
+        });
+        // The accepted Run remains visible if this exact revision loses its write.
+        const saved = await update({ artifactId: address.reviewId, header: row.header,
+          body: content({ ...record, rounds }).body, expectedRevision: row.revision, signal });
+        if (!saved.ok) throw createActionExecuteFailureError({
+          ok: false, errorCode: saved.errorCode, error: saved.errorCode, effectAttempted: true,
+        });
+        return { ok: true as const, comparison };
+      }, signal);
+    },
     async read(reviewId: string, signal?: AbortSignal): Promise<ReviewArtifactV1 | null> {
       const row = await transport.read(reviewId, { signal });
       return row ? openReviewArtifactV1(row) : null;
@@ -496,6 +570,8 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(input.subject ? { subject: input.subject } : {}),
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
+            ...(input.taskReturn ? { taskReturn: input.taskReturn } : {}),
+            ...(input.subjectCoverage ? { subjectCoverage: input.subjectCoverage } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...reviewerIds],
             ...(input.summary === undefined ? {} : { summary: input.summary }),
@@ -513,7 +589,11 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             const created = await transport.create({
               artifactId: input.reviewId,
               ...nextContent,
-              reviewMetadata: { ...reviewMetadata, ...(input.originRunId ? { originRunId: input.originRunId } : {}) },
+              reviewMetadata: {
+                ...reviewMetadata,
+                ...(input.originRunId ? { originRunId: input.originRunId } : {}),
+                ...(input.owningTask ? { owningTask: input.owningTask } : {}),
+              },
               signal: input.signal,
             });
             // Same-id creates may acknowledge an incumbent rather than our proposed content.
@@ -702,7 +782,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             }, input.signal);
           }
         }
-        return refused(result.errorCode);
+        return refused(result.errorCode, result.failureCause);
       };
       return input.updateHandle ? settle(input.updateHandle, input.updateHandle.update ?? transport.update, false)
         : withUpdate(input.reviewId, (row, update) => settle(row, update, true), input.signal);

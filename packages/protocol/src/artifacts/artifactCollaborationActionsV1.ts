@@ -1,3 +1,6 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import type { NonPersonAcceptanceActorV1 } from '../todos/acceptanceActorV1.js';
+import type { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DiscussionCommentItemModeV1Schema } from '../discussions/artifactCommentRecipientsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -260,7 +263,7 @@ export function readArtifactDeleteHeaderV1(artifactId: string, value: unknown) {
 
 /** The incumbent Artifact host dispatch, with internal prepared decision intents rather than new public inputs. */
 export type ArtifactHostActionInvocationV1 = Readonly<{
-  actionId: ArtifactActionIdV1;
+  actionId: Exclude<ArtifactActionIdV1, typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1>;
   input: unknown;
   /** `artifact.get` repairs no recipient keys. `artifact.export` only answers whether it could write: null, or its refusal. */
   readOnly?: true;
@@ -270,6 +273,7 @@ export type ArtifactHostActionInvocationV1 = Readonly<{
   /** `artifact.publish_from_file` from the host that is about to commit a worker's report. */
   returnPublication?: ArtifactReturnPublicationV1;
 }>
+  | Readonly<{ actionId: typeof ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1; input: unknown; acceptanceActor: NonPersonAcceptanceActorV1 | undefined }>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
   | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>;
 
@@ -300,11 +304,11 @@ export function prepareDocEditAcceptanceV1(input: Readonly<{
 }
 
 /** Both decisions return the actual settled message state, including opposite-decision retries. */
-export const DocEditDecisionResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const DocEditDecisionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   proposalRef: DiscussionMessageRefV1Schema,
   docEditProposalDispositionV1: DocEditProposalDispositionV1Schema,
 }).check(z.refine(value => value.docEditProposalDispositionV1.state !== 'open',
-  'A successful decision must return a settled proposal')));
+  'A successful decision must return a settled proposal'))));
 export type DocEditDecisionResultV1 = z.infer<typeof DocEditDecisionResultV1Schema>;
 
 export const DocCollaborationActionInputSchemasV1 = {

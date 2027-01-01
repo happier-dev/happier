@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { normalizeMachineFileSystemPath } from '@/sync/domains/fileSystem/normalizeFileSystemPath';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
@@ -34,15 +35,15 @@ export function buildNewSessionLaunchScopeKey(params: Readonly<{
     machineId: string | null;
     serverId: string | null;
     selectedPath: string;
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     selectedMachineMetadata?: NewSessionLaunchScopeMachineMetadata;
     selectedProfileId: string | null;
 }>): string {
     return [
         `machine:${normalizeLaunchScopePart(params.machineId)}`,
         `server:${normalizeLaunchScopePart(params.serverId)}`,
-        params.directoryKind === 'managed'
-            ? 'directory:managed'
+        params.directoryKind && params.directoryKind !== 'path'
+            ? `directory:${params.directoryKind}`
             : `path:${normalizeNewSessionLaunchPath(params.selectedPath, params.selectedMachineMetadata)}`,
         `profile:${normalizeLaunchScopePart(params.selectedProfileId)}`,
     ].join('|');

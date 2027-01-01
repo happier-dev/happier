@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { connect, createServer as createTcpServer, type Socket } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { createHostedServerProviderWeb } from '../../../../apps/server/sources/app/workers/hostedServerProviderWeb.testkit';
-import { fakeClaudeFixturePath } from './fakeClaude';
+import { fakeClaudeFixturePath, renderFakeClaudeInstallerDownload } from './fakeClaude';
 import { repoRootDir } from './paths';
 import { createServerContainerNetwork, docker } from './sshServerContainer';
 
@@ -46,13 +47,15 @@ export async function startDockerServers(scratch: string, token: string) {
       const { users: [login], ssh_keys: keys } = JSON.parse(userData.replace('#cloud-config\n', ''));
       started.add(id);
       await network.start(id, address(id));
-      // Bind mounts under /home/happier create its parent as root, before the daemon account is created.
-      const prepareMountedHome = network.sourceMounts.some(path => path.startsWith('/home/happier/'))
-        ? 'useradd -M -d /home/happier -U -s /bin/bash happier; usermod --lock happier; chown happier:happier /home/happier'
+      // The fixture CLI loads the read-only worker source and dependencies at their original paths.
+      // Keep those mounts outside the daemon home, which bootstrap makes private to happier.
+      const prepareDaemonHome = network.sourceMounts.some(path => path.startsWith('/home/happier/'))
+        ? 'useradd -m -d /var/lib/happier-fixture-daemon -U -s /bin/bash happier; usermod --lock happier'
         : '';
       // What cloud-init does with the same document on a rented server.
       await network.script(id, `set -eu
-${prepareMountedHome}
+${prepareDaemonHome}
+install -m 755 /opt/journey/curl /usr/local/bin/curl
 useradd -m -s ${login.shell} ${login.name}
 install -d -m 700 -o ${login.name} -g ${login.name} /home/${login.name}/.ssh
 printf '%s\\n' '${login.ssh_authorized_keys[0]}' > /home/${login.name}/.ssh/authorized_keys
@@ -76,16 +79,18 @@ systemctl restart ssh || true
   const deleteServer = web.servers.delete.bind(web.servers);
   // A Run that ends deletes its server, so what it said last is kept first.
   let last = Promise.resolve('no server');
+  const readDaemonHome = 'daemon_home="$(getent passwd happier | cut -d: -f6)"';
   const bootstrapFacts = [
+    readDaemonHome,
     'test ! -d /run/systemd/system || echo fixture-systemd-running',
     'id happier >/dev/null 2>&1 && echo fixture-daemon-user-exists',
-    'test "$(stat -c %u /home/happier)" = "$(id -u happier)" && echo fixture-daemon-home-owned',
+    'test -n "$daemon_home" && test "$(stat -c %u "$daemon_home")" = "$(id -u happier)" && echo fixture-daemon-home-owned',
     'ldconfig -p | grep -q libatomic.so.1 && echo fixture-libatomic-present',
     'runuser -u happier -- test -r /opt/journey/home-ca.pem && echo fixture-home-ca-readable',
     'runuser -u happier-bootstrap -- sudo -n true >/dev/null 2>&1 && echo fixture-bootstrap-sudo-ready',
   ].join('; ');
   const evidence = (id: number) => docker('exec', container(id), 'sh', '-c',
-    bootstrapFacts + '; cat /tmp/journey-failed-*; systemctl --failed --no-pager; journalctl --no-pager -n 150; tail -n 60 /home/happier/.happier*/logs/*').catch(error => String(error));
+    bootstrapFacts + '; cat /tmp/journey-failed-*; systemctl --failed --no-pager; journalctl --no-pager -n 150; if test -n "$daemon_home"; then for log in "$daemon_home"/.happier*/logs/*.log; do test ! -f "$log" || tail -n 60 "$log"; done; fi').catch(error => String(error));
   web.servers.delete = id => {
     last = evidence(id);
     removals.set(id, last.then(async () => {
@@ -139,6 +144,7 @@ createServer(client => {
 export HAPPIER_E2E_FAKE_CLAUDE_LOG=/tmp/newplace-vendor.jsonl HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN=0
 exec node "${fakeClaudeFixturePath()}" "$@"
 `, { mode: 0o755 });
+      await writeFile(join(files, 'curl'), renderFakeClaudeInstallerDownload('/opt/journey/claude'), { mode: 0o755 });
       const payload = join(scratch, 'package', 'happier');
       await writeFile(join(payload, 'happier'), `#!/bin/sh
 export NODE_EXTRA_CA_CERTS=/opt/journey/home-ca.pem HAPPIER_CLAUDE_PATH=/opt/journey/claude HAPPIER_LOG_LEVEL=debug DEBUG=1 HAPPIER_NO_BROWSER_OPEN=1 TSX_TSCONFIG_PATH="${root}/apps/cli/tsconfig.json"
@@ -155,6 +161,12 @@ cat "$errors" >&2
 rm -f "$errors"; exit "$status"
 `, { mode: 0o755 });
       await writeFile(join(payload, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.0' }));
+      // Isolated Agents resolve the native MCP relay beside the installed CLI.
+      const holder = resolveSessionHolderExecutablePath();
+      if (!holder) throw new Error('The Docker server fixture needs the native Session holder');
+      const native = join(payload, 'node_modules', '@happier-dev', 'iroh-native', 'native');
+      await mkdir(native, { recursive: true });
+      await copyFile(holder, join(native, basename(holder)));
       const archivePath = join(scratch, 'package', 'happier.tar.gz');
       await run('tar', ['-czf', archivePath, '-C', join(scratch, 'package'), 'happier']);
       const sha256 = createHash('sha256').update(await readFile(archivePath)).digest('hex');
@@ -171,7 +183,7 @@ rm -f "$errors"; exit "$status"
     },
     async inspectRunningGuest(id: number) {
       const processes = await docker('exec', container(id), 'ps', '-eo', 'pid,ppid,stat,comm').catch(() => 'process snapshot unavailable');
-      const command = `find /home/happier -maxdepth 6 -type f -path "*/logs/*.log" -exec sh -c 'for log do echo "=== \${log##*/}"; tail -n 900 "$log"; done' sh {} +; if test -f /tmp/newplace-vendor.jsonl; then cat /tmp/newplace-vendor.jsonl; fi`;
+      const command = `${readDaemonHome}; if test -n "$daemon_home"; then find "$daemon_home" -maxdepth 6 -type f -path "*/logs/*.log" -exec sh -c 'for log do echo "=== \${log##*/}"; tail -n 900 "$log"; done' sh {} +; fi; if test -f /tmp/newplace-vendor.jsonl; then cat /tmp/newplace-vendor.jsonl; fi`;
       const logs = await docker('exec', container(id), 'sh', '-c', command).catch(() => 'guest logs unavailable');
       await writeFile(join(scratch, `guest-private-${id}.log`), logs, { mode: 0o600 });
       const lines = logs.split('\n');

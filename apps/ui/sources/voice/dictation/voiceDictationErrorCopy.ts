@@ -1,11 +1,14 @@
-import type { VoiceDictationFailureReason } from './VoiceDictationController';
+import type { VoiceDictationFailure, VoiceDictationFailureReason } from './VoiceDictationController';
+import { t } from '@/text';
 import { HOSTED_VOICE_START_COPY, isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { HOSTED_VOICE_STOP_COPY } from '@/voice/minutes/hostedVoiceStopCopy';
+import { presentUnrecognisedSpeechLanguage } from '@/voice/settings/panels/voiceProviderReadinessPresentation';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS, VOICE_MACHINE_ERROR_TRANSLATION_KEYS } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 
 const FAILURE_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_START_COPY,
+    too_many_sessions: VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.too_many_sessions,
     ...HOSTED_VOICE_STOP_COPY,
     [SERVER_UNREACHABLE_ERROR_CODE]: VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[SERVER_UNREACHABLE_ERROR_CODE],
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
@@ -51,6 +54,15 @@ export function resolveVoiceDictationFailureTranslationKey(
     reason: VoiceDictationFailureReason,
 ): VoiceDictationErrorTranslationKey {
     return FAILURE_TRANSLATION_KEYS[reason];
+}
+
+/** What the person reads for a failure: a refused language is named with the model that can't recognise it. */
+export function presentVoiceDictationFailure(
+    failure: Pick<VoiceDictationFailure, 'reason' | 'unrecognisedSpeechLanguage'>,
+): string {
+    return failure.unrecognisedSpeechLanguage
+        ? presentUnrecognisedSpeechLanguage(failure.unrecognisedSpeechLanguage)
+        : t(resolveVoiceDictationFailureTranslationKey(failure.reason));
 }
 
 export function resolveVoiceDictationStartErrorTranslationKey(

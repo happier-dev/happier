@@ -620,6 +620,7 @@ describe('ScmDiffSummaryProfile', () => {
   });
 
   it.each([
+    { prior: false, code: 'codex_tool_restriction_unsupported_runtime', message: 'Codex cannot verify its native tool inventory.' },
     { prior: false, code: 'provider_input_too_large', message: 'The provider rejected input that exceeds its character limit.' },
     { prior: true, code: 'provider_request_rejected', message: 'The provider rejected the start request.' },
   ])('keeps inventory and prior prose on a typed input refusal ($code, prior output: $prior)', async ({ prior, code, message }) => {

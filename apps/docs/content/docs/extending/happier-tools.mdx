@@ -72,6 +72,14 @@ In 0.3 development builds, an Agent with Happier Tools enabled can call
 work can continue. Use `continue` with an assumption when work can proceed.
 Supply the request ID when withdrawing a question that is no longer needed.
 
+To say which Task a question is about, add `task` with its `taskId`. To ask for a
+key, add `projectSecret` with the variable `name` and the `choiceId` of the choice
+that gives it. The person pastes the key into that choice. Happier keeps it as
+their Saved Secret and gives it to the Project the asking Session works in.
+Agents never see the value, and only Sessions started afterwards can use it. The
+Project has to know the variable first: the Agent asks to add its name with
+`projects.setup.set` and the `addVariableNames` intent.
+
 To illustrate a question, first publish an image or a self-contained HTML file
 with `artifact.publish_from_file`. Give a choice or question a `picture`, or put
 the HTML Artifact in the question's `page`. Set `artifactId`, the published
@@ -125,7 +133,8 @@ The important user-facing result is the same:
 
 In 0.3 development builds, both delivery paths honor the Session's effective
 [Read-only or Plan permission](/sessions/permissions#permission-modes) for Happier
-Actions. A call that would write fails with `permission_exceeds_ceiling`. Under
+Actions. A call that would write fails with `permission_exceeds_ceiling`. An Agent
+that works on a workflow step can still publish the draft of its own step. Under
 Plan permission, the Agent can still switch the mode of its own Session, set
 that Session's goal, or clear it.
 
@@ -246,6 +255,11 @@ app or a headless client. Use the returned `anchor` with `settings.get` or
 `settings.set`, and check `allowedValues` when present. A result marked
 `client_unavailable` requires a connected app for the indicated access.
 Settings changes follow the existing approval policy.
+
+For [how agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development),
+`settings.get`, `settings.set` and `settings.reset` can also address a project,
+Team, Group, Home or Bot. So you can say “in this project, always show me the plan
+first”, and the agent saves it for that project.
 
 This is the default posture for in-session agents and, in unreleased 0.3
 development, external MCP clients. Happier-managed review, plan, delegate, and

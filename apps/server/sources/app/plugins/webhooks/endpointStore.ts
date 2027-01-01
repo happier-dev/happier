@@ -1,5 +1,6 @@
 import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { projectBrokerWebhookVerifier } from "./privateWebhookCredential";
+import { StoredSharedGitHubWebhookBindingV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { randomBytes as nodeRandomBytes, randomUUID } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -20,11 +21,12 @@ import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMa
 import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
 import { hasHomeHeartbeatCheckInTx } from "./homeHeartbeatEndpoint";
 import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata";
-import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
-import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND, isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from './routeStore';
 import { publishHomeDiscordBindingChangeAfterCommit } from "./homeDiscordBindingChange";
 import { isPluginWebhookSignedVerifierKindV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -55,6 +57,12 @@ export function fingerprintManagedSep3415WebhookWatcher(
     return fingerprint(encryptedSourceInstanceId === undefined ? transport : { transport, encryptedSourceInstanceId });
 }
 
+const MANAGED_SEP3415_OPAQUE_ROUTE_PREFIX = "opaque_sep3415_";
+
+export function isManagedSep3415OpaqueRoute(opaqueRouteId: string | undefined): boolean {
+    return opaqueRouteId?.startsWith(MANAGED_SEP3415_OPAQUE_ROUTE_PREFIX) ?? false;
+}
+
 /** Owns the verification-only endpoint enrolled by the Automation transaction. */
 export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Readonly<{
     accountId: string;
@@ -62,9 +70,10 @@ export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Reado
     triggerRevision: number;
     sourceInstanceId: string;
     saveFingerprint?: string;
+    privateVerifier?: boolean;
     target?: Readonly<{ machineId: string; installationId: string; materializationId: string; pluginVersion?: string }>;
 }>) {
-    const opaqueRouteId = `opaque_sep3415_${randomUUID()}`;
+    const opaqueRouteId = `${MANAGED_SEP3415_OPAQUE_ROUTE_PREFIX}${randomUUID()}`;
     const endpointId = formatPluginWebhookEndpointIdV1(nodeRandomBytes(16));
     const route = await tx.pluginWebhookRoute.create({
         data: { opaqueRouteId, routingKind: "accountEndpoint", verifierKind: "standard_webhooks_v1", policyVersion: 1 },
@@ -90,6 +99,7 @@ export async function stageManagedSep3415WebhookEndpointTx(tx: Tx, params: Reado
         select: { id: true },
     });
     await tx.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: endpointId }, select: { id: true } });
+    if (params.privateVerifier) return { endpointId, routeId: route.id, opaqueRouteId };
     const credential = createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind: "standard_webhooks_v1" });
     await createInitialPluginWebhookCredentialTxV1(tx, { routeId: route.id, ...credential });
     return { endpointId, routeId: route.id, opaqueRouteId, signingSecret: credential.secret };
@@ -308,7 +318,7 @@ export async function findBoundProviderInstallationV1(
                 routingKind: contribution.routingKind,
             },
         },
-        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true },
+        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true, targetMachineId: true, targetMaterializationId: true },
     });
 }
 
@@ -321,6 +331,32 @@ export async function findConnectedProviderInstallationV1(
     const { sourceInstanceId } = bound ?? {};
     return bound && sourceInstanceId && bound.accountId === accountId && bound.enabled && bound.revokedAt === null
         ? { ...bound, sourceInstanceId } : null;
+}
+
+/** A hosted Workflow attaches to the Account's existing Broker GitHub App endpoint. */
+export async function readBrokerGithubPushWebhookEndpointInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    webhookEndpointId: string;
+    sourceInstanceId: string;
+}>) {
+    const contribution = GITHUB_APP_WEBHOOK_CONTRIBUTION_V1;
+    const active = activePluginWebhookEndpointWithRouteWhereV1;
+    const endpoint = await tx.pluginWebhookEndpoint.findFirst({
+        where: {
+            ...active,
+            id: input.webhookEndpointId,
+            accountId: input.accountId,
+            sourceInstanceId: input.sourceInstanceId,
+            setupKind: 'githubSharedInstallationV1',
+            providerInstallationId: { not: null },
+            route: { ...active.route, operatorPluginId: contribution.pluginId,
+                operatorWebhookContributionId: contribution.localId, routingKind: 'providerInstallation' },
+        },
+        select: { providerInstallationId: true, providerRepositoryHookId: true, brokerEventPermissions: true,
+            route: { select: { id: true, verifierKind: true, privateBrokerCredential: true } } },
+    });
+    return endpoint && projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId,
+        { installationId: endpoint.providerInstallationId, brokerEventPermissions: endpoint.brokerEventPermissions });
 }
 
 async function readEnsureDeterministicConflictV1(params: Readonly<{
@@ -493,6 +529,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
             }
 
             const isDiscordGateway = params.contribution.verifierKind === DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1;
+            const isSharedGitHub = params.input.setup.kind === 'githubSharedInstallationV1';
             const sharedRoute = shared ? await tx.pluginWebhookRoute.findFirst({
                 where: {
                     operatorPluginId: params.contribution.pluginId,
@@ -501,11 +538,14 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     routingKind: params.contribution.routingKind,
                     enabled: true,
                     revokedAt: null,
-                    currentCredentialId: isDiscordGateway ? null : { not: null },
+                    ...(isSharedGitHub ? {} : { currentCredentialId: isDiscordGateway ? null : { not: null } }),
                 },
-                select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true },
+                select: { id: true, opaqueRouteId: true, enabled: true, revokedAt: true,
+                    currentCredentialId: true, privateBrokerCredential: true },
             }) : null;
-            const installation = shared && sharedRoute ? await params.authorizeSharedInstallation?.({
+            const hasSharedVerifier = sharedRoute && (!isSharedGitHub || sharedRoute.currentCredentialId !== null
+                || StoredSharedGitHubWebhookBindingV1Schema.safeParse(sharedRoute.privateBrokerCredential).success);
+            const installation = shared && sharedRoute && hasSharedVerifier ? await params.authorizeSharedInstallation?.({
                 tx,
                 accountId: params.accountId,
                 routeId: sharedRoute.id,
@@ -675,12 +715,14 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             webhookContributionId: true,
             sourceInstanceId: true,
             routingKind: true,
+            providerInstallationId: true,
             setupKind: true,
             enabled: true,
             revokedAt: true,
             providerConfirmedAt: true,
             handlerActionId: true,
             routingPolicy: true,
+            brokerEventPermissions: true,
             providerRepositoryHookId: true,
             createdAt: true,
             targetMachineId: true,
@@ -700,13 +742,14 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
     }
     const { sourceInstanceId } = endpoint;
+    const hostedRepository = endpoint.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND;
     const homeKept = endpoint.targetMachineId === null && endpoint.setupKind === "capabilityUrlV1" && endpoint.handlerActionId === null;
     const targetMaterialization = endpoint.targetMachineId === null || endpoint.targetMaterializationId === null ? null : {
         machineId: endpoint.targetMachineId,
         materializationId: endpoint.targetMaterializationId,
         pluginId: endpoint.pluginId,
     };
-    if (!homeKept && (!targetMaterialization || endpoint.targetMachineInstallationId === null || endpoint.targetPluginVersion === null)) {
+    if (!homeKept && !hostedRepository && (!targetMaterialization || endpoint.targetMachineInstallationId === null || endpoint.targetPluginVersion === null)) {
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
     }
     const resolved = targetMaterialization && await params.resolveTarget({
@@ -716,16 +759,19 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
     // The frozen target is what a claim authenticates against, so a resolved
     // materialization that no longer carries the frozen installation/version is
     // not this endpoint's target.
-    const targetStatus = (homeKept
+    const targetStatus = (hostedRepository || (homeKept
         ? await inReadSnapshot(tx => hasHomeHeartbeatCheckInTx(tx, params.accountId, sourceInstanceId))
         : resolved?.machineInstallationId === endpoint.targetMachineInstallationId
-            && resolved?.pluginVersion === endpoint.targetPluginVersion)
+            && resolved?.pluginVersion === endpoint.targetPluginVersion))
         ? "current" as const
         : "unavailable" as const;
     const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);
     const routingPolicy = readPublicWebhookRoutingPolicyV1(endpoint.pluginId, endpoint.webhookContributionId, endpoint.routingPolicy);
-    const brokerVerifier = params.includeBrokerVerifier && endpoint.routingKind === 'accountEndpoint'
-        ? projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId) : undefined;
+    const brokerVerifier = params.includeBrokerVerifier
+        ? projectBrokerWebhookVerifier(endpoint.route, endpoint.providerRepositoryHookId,
+            endpoint.routingKind === 'providerInstallation' ? { installationId: endpoint.providerInstallationId,
+                brokerEventPermissions: endpoint.brokerEventPermissions } : undefined)
+        : undefined;
     return PluginWebhookEndpointReadResultV1Schema.parse({
         ...(brokerVerifier ? { brokerVerifier } : {}),
         webhookEndpointId: endpoint.id,

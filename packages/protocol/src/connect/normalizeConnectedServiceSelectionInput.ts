@@ -1,4 +1,5 @@
 import { isRecord } from '../inputs/inputRecords.js';
+import { parseConnectedServicesLaunchAuth } from './resolveConnectedServicesLaunchAuthV1.js';
 import {
     ConnectedServiceAuthGroupIdSchema,
     ConnectedServiceBindingsV2IngressSchema,
@@ -33,6 +34,7 @@ import {
  *      - `"<serviceId>:group:<groupId>"`     → bind to that account pool/group (auto-rotates when the
  *                                              pool has autoSwitch enabled). Group ids are strict and
  *                                              never contain `:`.
+ *      - `"cs:<serviceId>:profile:<profileId>"` or `"cs:<serviceId>:group:<groupId>"` → the same explicit pins.
  *      - `"<serviceId>:native"`              → opt out for that service; use its native auth.
  *  - a full `{ v: 2, bindingsByServiceId: { ... } }` object (the canonical power form).
  *
@@ -58,6 +60,7 @@ export type NormalizeConnectedServiceSelectionForRunStartResult =
 export const CONNECTED_SERVICE_SELECTION_VALID_FORMS =
     'Valid forms: "native" (use no connected services), "<serviceId>" (account default), "<serviceId>:<profileId>", '
     + '"<serviceId>:profile:<profileId>", "<serviceId>:group:<groupId>", "<serviceId>:native", '
+    + '"cs:<serviceId>:profile:<id>", "cs:<serviceId>:group:<id>", '
     + 'an array of those, or a full { v: 2, bindingsByServiceId: {...} } object. '
     + 'serviceId is e.g. "openai-codex".';
 
@@ -74,8 +77,19 @@ type TokenParse =
     | Readonly<{ ok: false; error: string }>;
 
 function parseSelectionToken(rawToken: string): TokenParse {
-    const token = rawToken.trim();
+    let token = rawToken.trim();
     if (!token) return invalid('Empty connected-services selection.');
+    if (token.startsWith('cs:')) {
+        try {
+            const intent = parseConnectedServicesLaunchAuth(token);
+            if (intent.kind !== 'connected' || !intent.serviceId || !intent.selection) {
+                return invalid(`"${token}" must name a service and a profile or group.`);
+            }
+            token = `${intent.serviceId}:${intent.selection}:${intent.id}`;
+        } catch {
+            return invalid(`Invalid connected-services selection "${token}".`);
+        }
+    }
 
     // Preserve the ENTIRE remaining suffix as the value: only the service prefix and an optional
     // recognised kind keyword are consumed. profileId legally contains ':' — group ids never do.

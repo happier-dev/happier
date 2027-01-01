@@ -16,6 +16,19 @@ import { BrokerPermissionRefV1Schema } from './brokerPermissionV1.js';
 export const BROKER_OAUTH_STATE_PLACEHOLDER_V1 = 'happier-broker-state';
 export const BROKER_OAUTH_CALLBACK_PATH_V1 = '/v1/broker/oauth/callback';
 
+export const BrokerOAuthStartErrorCodeV1Schema = lazyZodSchema(() => z.enum([
+    'broker_not_configured',
+    'broker_operation_unavailable',
+    'broker_operation_outcome_uncertain',
+]));
+export type BrokerOAuthStartErrorCodeV1 = z.infer<typeof BrokerOAuthStartErrorCodeV1Schema>;
+
+export function readBrokerOAuthStartErrorCodeV1(value: unknown): BrokerOAuthStartErrorCodeV1 | null {
+    const candidate = value instanceof Error ? value.message : typeof value === 'string' ? value : null;
+    const parsed = BrokerOAuthStartErrorCodeV1Schema.safeParse(candidate);
+    return parsed.success ? parsed.data : null;
+}
+
 export function readBrokerOAuthCallbackV1(value: string): URL | null {
     try {
         const url = new URL(value);
@@ -44,6 +57,7 @@ export const BrokerSignInRequestV1Schema = lazyZodSchema(() => z.discriminatedUn
     z.extend(BrokerScopedAddressV1Schema, {
         kind: z.literal('signIn.start'), entryDigest: brokerDigestSchemaV1, actionId: QualifiedPluginActionIdSchema,
         permission: BrokerPermissionRefV1Schema, binding: StrictJsonValueSchema,
+        homeEntryDigest: z.optional(brokerDigestSchemaV1),
     }),
     z.strictObject({
         ...brokerScopeFieldsV1(), kind: z.literal('signIn.read'), attemptDigest: brokerDigestSchemaV1,
@@ -65,6 +79,8 @@ export const BrokerSignInOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
         email: z.optional(signInIdentityField()), emailVerified: z.optional(z.boolean()),
         organizationId: z.optional(signInIdentityField()), connectionId: z.optional(signInIdentityField()),
         idpId: z.optional(z.nullable(signInIdentityField())),
+        groups: z.optional(z.nullable(z.readonly(z.array(signInIdentityField())))),
+        groupsIncomplete: z.optional(z.boolean()),
     }),
     membership: z.enum(['allowed', 'denied']),
 }));

@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 export { classifyManagedMachineAllocationV1, type ManagedMachineAllocationPresentationV1 } from './managedAllocationPresentationV1.js';
 import { ManagedMachineBirthSourceV1Schema } from './birthSourceV1.js';
@@ -21,7 +22,7 @@ import { MachineSetupSourceFactsMapV1Schema } from '../setup/machineSetupSourceF
 import { ManagedMachineEnrollmentIdentityV1Schema } from './enrollmentIdentityV1.js';
 import { GuestCliIdentityV1Schema } from '../../features/payload/capabilities/guestCliIdentityV1.js';
 import { MachineAccessRoleV1Schema } from '../machineAccessV1.js';
-import { MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema } from '../identity/installationKeySchemas.js';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationRecipientPublicationV1Schema } from '../identity/installationKeySchemas.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 export { ManagedMachineEnrollmentIdentityV1Schema, resolveManagedMachineEnrollmentAdminAccessV1, matchesManagedMachineEnrollmentAdminAccessV1,
   MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1, resolveManagedMachineEnrollmentAgentIsolationV1, matchesManagedMachineEnrollmentAgentIsolationV1,
@@ -83,7 +84,7 @@ export const ManagedCreationScopeRetentionV1Schema = lazyDefinition(() => z.stri
 export type ManagedCreationScopeRetentionV1 = z.infer<typeof ManagedCreationScopeRetentionV1Schema>;
 /** Public carrier for one admitted preset/resource, never ordinary Machine access. */
 export const ManagedControllerAccessV1Schema = lazyDefinition(() => z.strictObject({
-  installationPublicKey: MachineInstallationPublicKeySchema,
+  installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
   recipient: z.optional(MachineInstallationRecipientPublicationV1Schema),
   custodian: z.strictObject({ accountId: id() }),
 }));
@@ -194,18 +195,18 @@ export function createManagedMachineV1BaseShape<Launch extends z.core.$ZodType, 
       configurationRevision: z.optional(z.int().check(z.gte(0))), setupRevision: z.optional(z.int().check(z.gte(0))),
       contentEncryptionMode: AccountEncryptionModeSchema })),
     launch: createRetainedManagedLaunchSnapshotV1Schema(launch),
-    controllerAccess: z.optional(ManagedControllerAccessV1Schema),
-    enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
+    controllerAccess: z.optional(exactAnswerPart(ManagedControllerAccessV1Schema)),
+    enrollmentIdentity: z.optional(exactAnswerPart(ManagedMachineEnrollmentIdentityV1Schema)),
     guestActivityRole: z.optional(MachineAccessRoleV1Schema),
     reviewedFacts: z.optional(createManagedConfigurationFactsV1Schema(launch)),
     machineSetup: z.optional(ManagedMachineSetupV1Schema),
     creationState: z.enum(['active', 'canceled']),
-    nativeOperationRef: z.optional(z.strictObject({ ...ManagedNativeOperationReferenceV1Schema.shape, value: nativeOperation ?? PluginJsonValueV2Schema })),
+    nativeOperationRef: z.optional(exactAnswerPart(z.strictObject({ ...ManagedNativeOperationReferenceV1Schema.shape, value: nativeOperation ?? PluginJsonValueV2Schema }))),
     recovery: z.optional(ManagedRecoveryHintV1Schema),
     bootstrapCredentialRef: z.optional(SharedSavedSecretRefV1Schema),
     /** Successful CLI installation on the retained resource; absence is unknown. */
     bootstrapInstalled: z.optional(z.literal(true)),
-    resource: z.optional(z.strictObject({ ...ManagedResourceV1Schema.shape, value: native })),
+    resource: z.optional(exactAnswerPart(z.strictObject({ ...ManagedResourceV1Schema.shape, value: native }))),
     devcontainerChild: z.optional(DevcontainerChildProjectionV1Schema),
     enrolledMachineId: z.optional(id()), desired: SupportedNativeIntentSchema,
     desiredWhen: z.enum(['now', 'after-idle']), desiredAfterMs: z.optional(RetentionV1Schema.def.options[1].def.shape.afterMs),
@@ -226,8 +227,8 @@ export function createManagedMachineV1Schema<Launch extends z.core.$ZodType, Nat
     ...base,
     ...managedHomeControlFieldsV1(),
   }).check(z.superRefine((value, context) => {
-    if (value.machineSetup && !value.preset) {
-      context.addIssue({ code: 'custom', path: ['machineSetup'], message: 'Setup requires its admitted preset.' });
+    if (value.machineSetup && !value.preset && value.controller) {
+      context.addIssue({ code: 'custom', path: ['machineSetup'], message: 'Controller setup requires its admitted preset.' });
     }
     if ((value.resource?.devcontainerObservation || value.devcontainerChild) && !value.controller) {
       context.addIssue({ code: 'custom', path: ['controller'], message: 'A local child requires its physical controller.' });

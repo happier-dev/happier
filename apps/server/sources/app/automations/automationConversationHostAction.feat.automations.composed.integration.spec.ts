@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -160,7 +161,7 @@ describe("Conversation admission through the real host Action executor (integrat
                 resources: [],
             },
         });
-        keyPair = tweetnacl.sign.keyPair();
+        keyPair = installationKeyPairFixture();
         await db.account.create({ data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" } });
         await db.machine.create({
             data: {
@@ -168,7 +169,7 @@ describe("Conversation admission through the real host Action executor (integrat
                 accountId: ACCOUNT_ID,
                 metadata: "{}",
                 installationId: MACHINE_INSTALLATION_ID,
-                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                 pluginMaterializationRevision: 1n,
             },
         });

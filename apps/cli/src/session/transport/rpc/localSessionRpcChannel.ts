@@ -1,4 +1,5 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { RestrictedStartLaunchProfileV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
@@ -18,6 +19,10 @@ import { chmod, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/p
 import { createServer, request as httpRequest, type Agent, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
+import {
+  SessionExecutionRunBrokerAuthorityRequestV1Schema, SessionExecutionRunBrokerAuthorityResponseV1Schema,
+  type SessionExecutionRunBrokerAuthorityResponseV1,
+} from '@happier-dev/protocol/daemon/executionRuns';
 import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
 import { z } from 'zod/mini';
@@ -44,7 +49,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import type { AgentRuntimeRunnerBootstrapV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import type { SessionInputLiveWork } from '@/agent/runtime/session/input/_types';
 import { SessionInputLiveWorkSchema } from '@/agent/runtime/session/input/sessionInputLiveWorkSchema';
-import { createLocalSessionRpcAgent, LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS } from './localSessionRpcAgent';
+import { createLocalSessionRpcAgent } from './localSessionRpcAgent';
 
 /**
  * Same-machine Session RPC channel.
@@ -74,6 +79,11 @@ const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
 const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
+// The daemon can attest a live Run for Home even when the runner cannot serve owner Session RPC.
+const RUN_BROKER_AUTHORITY_PATH = '/v1/session-rpc/run-broker-authority';
+const LocalRunBrokerAuthorityRequestSchema = z.pick(SessionExecutionRunBrokerAuthorityRequestV1Schema, {
+  v: true, executionRunId: true, expectedIntent: true, expectedOccurrenceId: true,
+});
 const RUNNER_RESTART_ADMISSION_PATH = '/v1/session-rpc/runner-restart-admission';
 const CONTENT_CONTEXT_PATH = '/v1/session-rpc/content-context';
 const LocalSessionContentContextSchema = z.discriminatedUnion('mode', [
@@ -94,9 +104,9 @@ type LocalCallerAuthority = 'present_user' | 'account_automation';
 export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   'surface' | 'authority' | 'actionCaller' | 'actionRequestId' | 'actionRequestAttributionV1' | 'callerPermissionMode' | 'causalPermissionAuthority'
   | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
-  | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
-  | 'admittedWorkflowRunNativeRequester' | 'reviewedQuestionAnswerDigest'
-  | 'admittedSessionRunStarter' | 'executionRunLaunchOrigin'>> & Readonly<{
+  | 'workflowTriggerAsk' | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
+  | 'admittedWorkflowRunNativeRequester' | 'admittedWorkflowRunLaunchPreset' | 'reviewedQuestionAnswerDigest'
+  | 'admittedSessionRunStarter' | 'executionRunLaunchOrigin' | 'admittedRestrictedSessionRunStart'>> & Readonly<{
     admittedReview?: Readonly<{
       authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
       serverId: string;
@@ -193,7 +203,7 @@ export type LocalSessionRpcTarget = Readonly<{
   runnerRestartAdmission?: (request: unknown, signal: AbortSignal) => Promise<unknown>;
   readContentContext?: () => SessionStoredContentCryptoContext | null;
   /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
-  keepStopReason?: (reason: SessionLifecycleStateReason | null, stoppedByPerson: boolean) => void;
+  keepStopReason?: (stop: SessionHostStopOptions) => void;
   publishIdleStopNotice?: (request: SessionGuardNoticeRequestV1) => Promise<boolean>;
   /**
    * False when this runtime writes the Session's transcript but its Session RPC must keep the
@@ -433,7 +443,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
     && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH
-    && request.url !== RUNNER_RESTART_ADMISSION_PATH
+    && request.url !== RUNNER_RESTART_ADMISSION_PATH && request.url !== RUN_BROKER_AUTHORITY_PATH
     && request.url !== CONTENT_CONTEXT_PATH && request.url !== STOP_REASON_PATH && request.url !== IDLE_SESSION_STOP_NOTICE_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
@@ -500,6 +510,32 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
     return;
   }
+  if (request.url === RUN_BROKER_AUTHORITY_PATH) {
+    const { sessionId, accountId, request: authorityRequest } = readRecord(body);
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered || !registered.accountId || registered.accountId !== accountId || typeof sessionId !== 'string') {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    const method = SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1;
+    const authorization = resolveSocketRpcSameAccountSessionAuthorizationV1(method, sessionId);
+    const parsed = LocalRunBrokerAuthorityRequestSchema.safeParse(authorityRequest);
+    if (!parsed.success || !authorization) {
+      reply(response, 400, { error: 'Invalid Run broker authority request', errorCode: 'RPC_FORBIDDEN' });
+      return;
+    }
+    reply(response, 200, await registered.target.handleRequest({
+      method: `${sessionId}:${method}`,
+      params: parsed.data,
+      authorization,
+      callerAuthority: 'account_automation',
+    }));
+    return;
+  }
   if (request.url === RUNNER_RESTART_ADMISSION_PATH) {
     const { sessionId, request: admission } = readRecord(body);
     const target = typeof sessionId === 'string' ? current.targets.get(sessionId)?.target : undefined;
@@ -547,8 +583,8 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.url === STOP_REASON_PATH) {
-    const { sessionId, reason, stoppedByPerson } = (body && typeof body === 'object' ? body : {}) as {
-      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown };
+    const { sessionId, reason, stoppedByPerson, endOpenRuns, hostStopping } = (body && typeof body === 'object' ? body : {}) as {
+      sessionId?: unknown; reason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown; hostStopping?: unknown };
     const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
     if (!registered?.target.keepStopReason) {
       reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
@@ -559,11 +595,16 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     const parsed = SessionLifecycleStateReasonSchema.safeParse(reason);
-    if (!parsed.success && stoppedByPerson !== true) {
+    if (!parsed.success && stoppedByPerson !== true && endOpenRuns !== true && hostStopping !== true) {
       reply(response, 400, { error: 'Invalid stop reason', errorCode: 'RPC_FORBIDDEN' });
       return;
     }
-    registered.target.keepStopReason(parsed.success ? parsed.data : null, stoppedByPerson === true);
+    registered.target.keepStopReason({
+      ...(parsed.success ? { lifecycleStateReason: parsed.data } : {}),
+      ...(stoppedByPerson === true ? { stoppedByPerson: true } : {}),
+      ...(endOpenRuns === true ? { endOpenRuns: true } : {}),
+      ...(hostStopping === true ? { hostStopping: true } : {}),
+    });
     reply(response, 200, { ok: true });
     return;
   }
@@ -611,6 +652,12 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     || (!admittedRunStartWait && unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
       && !isAdmittedAutomationPermissionLocalContext(unscopedPacketMethod, admittedContext as LocalSessionRpcActionContext)))) {
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
+    return;
+  }
+  const workflowPreset = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedWorkflowRunLaunchPreset;
+  if (workflowPreset !== undefined && (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START
+    || !RestrictedStartLaunchProfileV1Schema.safeParse(workflowPreset).success)) {
+    reply(response, 403, { error: 'Invalid local Workflow Preset', errorCode: 'RPC_FORBIDDEN' });
     return;
   }
   const carrier = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedReview;
@@ -662,7 +709,9 @@ async function startIngress(): Promise<Ingress> {
       endpointPath: directory ? join(directory, ENDPOINT_SOCKET_NAME) : `\\\\.\\pipe\\happier-session-rpc-${randomBytes(16).toString('hex')}`,
       windowsPipePrefix: 'happier-session-rpc-',
     });
-    const server = createServer({ keepAliveTimeout: LOCAL_SESSION_RPC_SERVER_KEEP_ALIVE_TIMEOUT_MS });
+    // Only the caller closes an idle connection. If the host closed it too, a caller whose process
+    // was busy could send on a connection that is already gone and not know whether its call ran.
+    const server = createServer({ keepAliveTimeout: 0 });
     const current: Ingress = { server, endpoint, directory, targets: new Map(), sockets: new Set() };
     // Kernel-proven peer of each accepted connection (SO_PEERCRED / LOCAL_PEERPID+LOCAL_PEERCRED via
     // the shipped process-custody helper), observed once per connection before HTTP parsing starts.
@@ -1003,6 +1052,22 @@ export async function readLocalSessionLiveWork(input: Readonly<{
   return response?.status === 200 && parsed.success ? parsed.data : null;
 }
 
+/** Read broker authority from the exact adopted requester runner through its daemon-only channel. */
+export async function readLocalSessionRunBrokerAuthority(input: Readonly<{
+  sessionId: string;
+  accountId: string;
+  expectedHostPid: number;
+  request: z.infer<typeof LocalRunBrokerAuthorityRequestSchema>;
+  signal?: AbortSignal;
+}>): Promise<SessionExecutionRunBrokerAuthorityResponseV1 | null> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.accountId !== input.accountId || descriptor.pid !== input.expectedHostPid) return null;
+  const response = await postJson(descriptor, RUN_BROKER_AUTHORITY_PATH,
+    { sessionId: input.sessionId, accountId: input.accountId, request: input.request }, input.signal).catch(() => null);
+  const parsed = SessionExecutionRunBrokerAuthorityResponseV1Schema.safeParse(response?.body);
+  return response?.status === 200 && parsed.success ? parsed.data : null;
+}
+
 /** Take or observe the existing restart hold through the exact runner's daemon-only channel. */
 export async function callLocalSessionRunnerRestartAdmission(input: Readonly<{
   sessionId: string;
@@ -1042,13 +1107,14 @@ export async function handOverLocalSessionStopReason(input: Readonly<{
   sessionId: string;
   expectedHostPid: number;
   reason?: SessionLifecycleStateReason;
-  stoppedByPerson?: true;
   signal: AbortSignal;
-}>): Promise<boolean> {
+}> & Omit<SessionHostStopOptions, 'lifecycleStateReason'>): Promise<boolean> {
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor || descriptor.pid !== input.expectedHostPid) return false;
   const response = await postJson(descriptor, STOP_REASON_PATH,
-    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson }, input.signal).catch(() => null);
+    { sessionId: input.sessionId, reason: input.reason, stoppedByPerson: input.stoppedByPerson,
+      endOpenRuns: input.endOpenRuns, hostStopping: input.hostStopping },
+    input.signal).catch(() => null);
   return response?.status === 200;
 }
 
@@ -1269,6 +1335,16 @@ export class SessionHostClosingError extends Error {
   readonly code = SESSION_HOST_CLOSING;
 }
 
+export type SessionHostStopOptions = Readonly<{
+  lifecycleStateReason?: SessionLifecycleStateReason;
+  /** A person requested the stop and the Session reports that its answer was stopped. */
+  stoppedByPerson?: true;
+  /** Settle this Session's open Runs instead of releasing them for another host. */
+  endOpenRuns?: true;
+  /** This Session is retiring as part of the daemon's own drain. */
+  hostStopping?: true;
+}>;
+
 export type LocalSessionHostEndResult = Readonly<{
   status: 'termination_requested' | 'not_hosted' | 'termination_unavailable' | 'peer_refused' | 'host_unavailable';
 }>;
@@ -1282,7 +1358,7 @@ export type LocalSessionHostAdmission = Readonly<{
   holdHomeFeatures?(serverId: string, signal: AbortSignal): (features: FeaturesResponse | null) => void;
   holdAccountCurrentness?(scope: SessionHostAccountCurrentnessScope, signal: AbortSignal): AccountCurrentnessListener;
   /** Ask one hosted Session to end, distinguishing absence from unavailable termination. */
-  endSession(trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason, stoppedByPerson?: true): LocalSessionHostEndResult;
+  endSession(trackingKey: string, stop?: SessionHostStopOptions): LocalSessionHostEndResult;
   /** This running Session's end (same result as its add), or null when this host does not run it. */
   watchSession(trackingKey: string): Promise<SessionHostCommandEnd> | null;
   /** This running Session's current live work (unparsed), or null when it has none to report. */
@@ -1459,10 +1535,15 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
   const trackingKey = (body as { trackingKey?: unknown } | null)?.trackingKey;
   if (request.url === HOST_END_PATH) {
     // Only this host's daemon reaches here; the reason it names rides on the Session's exit write.
-    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown } | null;
+    const told = body as { lifecycleStateReason?: unknown; stoppedByPerson?: unknown; endOpenRuns?: unknown; hostStopping?: unknown } | null;
     const reason = SessionLifecycleStateReasonSchema.safeParse(told?.lifecycleStateReason);
     reply(response, 200, typeof trackingKey === 'string'
-      ? host.endSession(trackingKey, reason.success ? reason.data : undefined, told?.stoppedByPerson === true ? true : undefined)
+      ? host.endSession(trackingKey, {
+        ...(reason.success ? { lifecycleStateReason: reason.data } : {}),
+        ...(told?.stoppedByPerson === true ? { stoppedByPerson: true } : {}),
+        ...(told?.endOpenRuns === true ? { endOpenRuns: true } : {}),
+        ...(told?.hostStopping === true ? { hostStopping: true } : {}),
+      })
       : { status: 'not_hosted' });
     return;
   }
@@ -1812,11 +1893,13 @@ export function holdLocalSessionHost(input: Readonly<{ hostPid: number; kind?: '
 }
 
 /** Ask the session host to end one Session, retaining its refusal or transport outcome. */
-export async function endLocalSessionHostSession(input: Readonly<{ hostPid: number; trackingKey: string;
-  lifecycleStateReason?: SessionLifecycleStateReason; stoppedByPerson?: true; signal?: AbortSignal }>): Promise<LocalSessionHostEndResult> {
-  const result = await callLocalSessionHost(input.hostPid, HOST_END_PATH, { trackingKey: input.trackingKey,
-    ...(input.lifecycleStateReason ? { lifecycleStateReason: input.lifecycleStateReason } : {}),
-    ...(input.stoppedByPerson ? { stoppedByPerson: true } : {}) }, input.signal);
+export async function endLocalSessionHostSession(
+  { hostPid, trackingKey, ...stop }: SessionHostStopOptions & Readonly<{
+    hostPid: number;
+    trackingKey: string;
+  }>,
+): Promise<LocalSessionHostEndResult> {
+  const result = await callLocalSessionHost(hostPid, HOST_END_PATH, { trackingKey, ...stop });
   if (result?.errorCode === LOCAL_SESSION_PEER_REFUSED) return { status: 'peer_refused' };
   const status = result?.status;
   if (status === 'termination_requested' || status === 'not_hosted' || status === 'termination_unavailable') return { status };

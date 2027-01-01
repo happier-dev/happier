@@ -11,6 +11,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { getStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
 import { t } from '@/text';
@@ -57,10 +58,12 @@ function describeCandidateFacts(session: PutUnderCandidatePresentation): string 
     return joinHappierFacts(session.roleName, activity ?? formatRelativeTime(session.updatedAt));
 }
 
-type PutUnderSessionModalProps = CustomModalInjectedProps & Readonly<{
+type PutUnderSessionAddress = Readonly<{
     sessionId: string;
     serverId: string | null;
+    binding?: ServerAccountScopeLifetime;
 }>;
+type PutUnderSessionModalProps = CustomModalInjectedProps & PutUnderSessionAddress;
 
 export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
     const { theme } = useUnistyles();
@@ -78,7 +81,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
         const state = getStorage().getState();
         const sessions = selectSessionRelationRecords(state.sessions, props.serverId, state.sessionListRowsByServerId);
         return { sessions, sessionId: props.sessionId, serverId: props.serverId,
-            lifetime: captureActiveServerAccountScopeLifetime() };
+            lifetime: props.binding ?? captureActiveServerAccountScopeLifetime() };
     });
     React.useEffect(() => {
         if (!snapshot.lifetime || snapshot.lifetime.scope.serverId !== snapshot.serverId || !snapshot.lifetime.isCurrent()) {
@@ -104,6 +107,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
             serverId: props.serverId,
             sessionId: props.sessionId,
             candidateSessionIds,
+            accountId: snapshot.lifetime.scope.accountId,
             signal: abort.signal,
         }).then((next) => {
             if (abort.signal.aborted) {
@@ -288,6 +292,6 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
     );
 }
 
-export function showPutUnderSessionModal(params: Readonly<{ sessionId: string; serverId: string | null }>): void {
+export function showPutUnderSessionModal(params: PutUnderSessionAddress): void {
     Modal.show({ component: PutUnderSessionModal, props: params });
 }

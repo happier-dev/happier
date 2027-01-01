@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 
 import { HappierPictureComparison, resolveHappierTypeScale, type HappierPictureComparisonSide, type HappierPictureComparisonView } from '@happier-dev/plugin-ui/components';
 
-import { errorMessage } from '../designMessages.js';
+import { designBuildPictureFailureText, errorMessage } from '../designMessages.js';
 import { formatDesignDay } from '../designIntlCache.js';
 import { say } from '../designText.js';
 import { DESIGN_COMPARISON_COLORS } from '../editor/designCollaboration.js';
@@ -11,7 +11,7 @@ import { DesignIcon } from '../editor/designIcons.js';
 import { designBuiltBy, designBuiltName, designBuiltTime } from './DesignBuiltSwitch.js';
 import {
     designBuiltLook, designBuiltMark, designBuiltSeen, designDrawingLook, designDrawingPlace,
-    type DesignBuiltAudience, type DesignBuiltSide, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair,
+    type DesignBuiltAudience, type DesignBuiltSide, type DesignBuiltControls, type DesignBuiltDrawing, type DesignBuiltObservation, type DesignBuiltOpened, type DesignBuiltPair, type DesignBuiltPicture,
 } from './designBuiltView.js';
 
 const FAILED = () => say('plugins.design.built.failed', 'That didn’t work. Try again.');
@@ -23,10 +23,13 @@ type PageProps = Readonly<{
     onNumber: (number: number) => void;
     /** The size to open at, from a link to one picture. */
     viewId?: string;
+    frameId?: string;
+    followNewest: boolean;
+    onPictureTarget?: (target: Readonly<{ number: number; viewId: string }> | undefined) => void;
     /** The design's version now. */
     designVersion: number;
     /** The design as it is today, drawn in the frame of one pair; nothing when that screen is gone. */
-    drawToday: (pair: DesignBuiltPair) => ReactNode;
+    drawToday: (pair: DesignBuiltPair) => Readonly<{ size: DesignBuiltPicture; picture: ReactNode }> | null;
     placement: 'page' | 'phone';
     /** The person asked for this version to go, in the list of versions. */
     deleting: boolean;
@@ -36,8 +39,10 @@ type PageProps = Readonly<{
 }>;
 
 /** What stays as the person set it from one version to the next. */
-type Looking = Readonly<{ size?: string; view?: HappierPictureComparisonView }>;
-const sizeKey = ({ frameId, viewportId, modeId }: DesignBuiltPair) => [frameId, viewportId, modeId].join(' ');
+type LookedAt = Pick<DesignBuiltPair, 'id' | 'frameId' | 'viewportId' | 'modeId'> & Readonly<{ number: number; link?: string }>;
+type Looking = Readonly<{ pair?: LookedAt; view?: HappierPictureComparisonView }>;
+const sameSize = (left: DesignBuiltPair, right: LookedAt) =>
+    left.frameId === right.frameId && left.viewportId === right.viewportId && left.modeId === right.modeId;
 
 /** What was built of the design, beside the design it was made from. */
 export function DesignBuiltPage(props: PageProps) {
@@ -47,15 +52,15 @@ export function DesignBuiltPage(props: PageProps) {
     useLayoutEffect(() => { page.current?.focus({ preventScroll: true }); }, [number]);
     const [looking, setLooking] = useState<Looking>({});
     const [drawing, setDrawing] = useState(false);
-    // A new version comes into view by itself, but never under a drawing.
+    // An announced version only comes into view when following, and never under a drawing.
     const newest = controls.versions[0];
-    const seen = useRef(newest?.number);
+    const seen = useRef(newest?.number ?? 0);
     useEffect(() => {
         if (drawing || !newest) return;
-        const came = seen.current !== undefined && newest.number > seen.current;
+        const previous = seen.current;
         seen.current = newest.number;
-        if (!came) return;
-        props.onNumber(newest.number);
+        if (newest.number <= previous) return;
+        if (props.followNewest && number === previous) props.onNumber(newest.number);
         props.onNotice?.(newest.added && newest.by?.you ? say('plugins.design.built.yourPictureIs', 'Your picture is {built}', { built: designBuiltName(newest.number) })
             : say('plugins.design.built.isHere', '{built} is here', { built: designBuiltName(newest.number) }));
     }, [newest?.number, drawing]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new number, or the end of a drawing, moves the page
@@ -95,7 +100,8 @@ function useOperation() {
             await operation();
             return true;
         } catch (error) {
-            if (mounted.current) setFailure(errorMessage(error, FAILED()));
+            const words = id === 'add' ? await designBuildPictureFailureText(error) : errorMessage(error, FAILED());
+            if (mounted.current) setFailure(words);
             return false;
         } finally {
             if (mounted.current) setBusy(null);
@@ -116,7 +122,7 @@ function AddPicture(props: Readonly<{ className: string; disabled?: boolean; onF
     </>;
 }
 
-function NothingBuilt({ controls, onNumber }: PageProps) {
+function NothingBuilt({ controls }: PageProps) {
     const { busy, failure, run } = useOperation();
     const { working } = controls;
     if (working) return <Empty icon="split" title={say('plugins.design.built.isBuilding', '{agent} is building it', { agent: working.agent })}
@@ -127,7 +133,7 @@ function NothingBuilt({ controls, onNumber }: PageProps) {
         text={controls.missed?.reason ?? say('plugins.design.built.nothingYetText', 'An agent builds it in your project, looks at it and puts the pictures here, beside the design.')}>
         {controls.missed && controls.onTryAgain ? <button type="button" className="dce-btn primary" disabled={Boolean(busy)} onClick={() => void run('again', controls.onTryAgain!)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button>
             : controls.onBuild ? <button type="button" className="dce-btn primary" disabled={Boolean(busy)} onClick={() => void run('build', controls.onBuild!)}>{say('plugins.design.built.buildThis', 'Build this')}</button> : null}
-        {controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={(file) => void run('add', async () => onNumber(await controls.onAddPicture!(file, undefined)))} /> : null}
+        {controls.canAddCurrentPicture && controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={(file) => void run('add', () => controls.onAddPicture!(file, undefined))} /> : null}
     </Empty>;
 }
 
@@ -139,28 +145,37 @@ function usePictures(controls: DesignBuiltControls, number: number, pair: Design
     const [, show] = useState(0);
     const [attempt, setAttempt] = useState(0);
     const { picture } = controls;
-    const load = useRef(picture);
-    load.current = picture;
+    const load = useRef({ picture, references: pair?.references });
+    load.current = { picture, references: pair?.references };
+    const id = pair?.id;
+    const hasDesign = pair?.design !== undefined;
+    const hasBuilt = pair?.built !== undefined;
     useEffect(() => {
-        if (!pair || read.current.get(pair.id)) return;
+        if (id === undefined || read.current.get(id)) return;
         const stop = new AbortController();
         const keep = (part: Pictures) => {
             if (stop.signal.aborted) return;
-            read.current.set(pair.id, { ...read.current.get(pair.id), ...part });
+            read.current.set(id, { ...read.current.get(id), ...part });
             show((count) => count + 1);
         };
         const fetch = async (side: DesignBuiltSide) => {
-            try { keep({ [side]: await load.current(number, pair.id, side, stop.signal) }); } catch { keep({ failed: true }); }
+            const { picture, references } = load.current;
+            const reference = references?.[side];
+            try {
+                const address = await (reference ? picture(number, id, side, stop.signal, reference)
+                    : picture(number, id, side, stop.signal));
+                keep({ [side]: address });
+            } catch { keep({ failed: true }); }
         };
-        if (pair.design) void fetch('design');
-        if (pair.built) void fetch('built');
+        if (hasDesign) void fetch('design');
+        if (hasBuilt) void fetch('built');
         return () => {
             stop.abort();
-            const kept = read.current.get(pair.id);
-            if ((pair.design && !kept?.design) || (pair.built && !kept?.built)) read.current.delete(pair.id);
+            const kept = read.current.get(id);
+            if ((hasDesign && !kept?.design) || (hasBuilt && !kept?.built)) read.current.delete(id);
         };
-    }, [number, pair, attempt]);
-    return [pair ? read.current.get(pair.id) ?? {} : {}, () => { if (pair) read.current.delete(pair.id); setAttempt((count) => count + 1); }];
+    }, [number, id, hasDesign, hasBuilt, attempt]);
+    return [id === undefined ? {} : read.current.get(id) ?? {}, () => { if (id !== undefined) read.current.delete(id); setAttempt((count) => count + 1); }];
 }
 
 /** “Two things”, the way a person says a small number. */
@@ -193,12 +208,30 @@ function BuiltVersion(props: PageProps & Readonly<{
             (error: unknown) => { if (!stop.signal.aborted) setUnread(errorMessage(error, say('plugins.design.built.couldNotOpen', 'It couldn’t be opened.'))); });
         return () => stop.abort();
     }, [controls.open, number, attempt]); // eslint-disable-line react-hooks/exhaustive-deps -- `open` is the subscription's identity
-    const observations = useMemo(() => opened?.observations.filter(({ state }) => state !== 'fine') ?? [], [opened]);
+    const repair = controls.working?.repair;
+    const repairingObservationId = repair?.number === number ? repair.observationId : undefined;
+    const observations = useMemo(() => (opened?.observations ?? []).flatMap((item): DesignBuiltObservation[] => {
+        if (item.state === 'fine') return [];
+        if (item.state === 'open' && item.rightSince === undefined && item.id === repairingObservationId) {
+            return [{ ...item, state: 'repairing' }];
+        }
+        return [item];
+    }), [opened, repairingObservationId]);
     const fine = opened?.observations.filter(({ state }) => state === 'fine') ?? [];
-    const pair = opened?.pairs.find((item) => sizeKey(item) === looking.size) ?? (looking.size === undefined ? opened?.pairs.find(({ id }) => id === props.viewId) : undefined) ?? opened?.pairs.find(({ id }) => id === observations[0]?.viewId) ?? opened?.pairs[0];
-    const { onLooking } = props;
-    // The size in view stays when its last difference is answered, and in the next version.
-    useEffect(() => { if (pair && looking.size === undefined) onLooking({ ...looking, size: sizeKey(pair) }); }, [pair, looking, onLooking]);
+    const { onLooking, viewId: link } = props;
+    const previous = looking.pair;
+    const picked = previous?.number === number && previous.link === link ? previous.id : link;
+    const pair = opened?.pairs.find(({ id }) => id === picked)
+        ?? (props.frameId === undefined ? undefined : opened?.pairs.find(({ frameId }) => frameId === props.frameId))
+        ?? (previous && opened?.pairs.find((item) => sameSize(item, previous)))
+        ?? opened?.pairs.find(({ id }) => id === observations[0]?.viewId)
+        ?? opened?.pairs[0];
+    const lookAt = ({ id, frameId, viewportId, modeId }: DesignBuiltPair) =>
+        onLooking({ ...looking, pair: { number, link, id, frameId, viewportId, modeId } });
+    // The exact picture stays in this Built. Another Built starts at a comparable size.
+    useEffect(() => {
+        if (pair && (previous?.id !== pair.id || previous.number !== number || previous.link !== link)) lookAt(pair);
+    }, [pair, previous, number, link]); // eslint-disable-line react-hooks/exhaustive-deps -- remember the selected picture
     // Small differences can't be seen in a whole page: a phone starts each size at its first one, and so does somebody's own picture.
     const startsAtFirst = phone || version.added === true;
     const [chosen, setChosen] = useState<string | null>();
@@ -226,22 +259,35 @@ function BuiltVersion(props: PageProps & Readonly<{
     const mayDecide = Boolean(controls.onFine || controls.onRepair || controls.onChangeDesign);
     const missing = Boolean(pair && (!pair.built || !pair.design));
     const own = pair?.built?.source?.kind === 'added';
-    const shown: HappierPictureComparisonView = missing && view === 'slider' ? phone ? 'after' : 'side' : view ?? (phone ? 'after' : 'side');
+    // The page may have been turned from a phone into a wide window since: only the divider is a choice in both, a wide page always has both pictures.
+    const shown: HappierPictureComparisonView = view === 'slider' && !missing ? 'slider' : !phone ? 'side' : view === 'before' ? 'before' : 'after';
     const changed = version.designVersion !== undefined && version.designVersion !== props.designVersion;
     const stopDrawing = () => { setDrawing(false); setDrawn(null); drawButton.current?.focus({ preventScroll: true }); };
-    const pickSize = (next: DesignBuiltPair) => { props.onLooking({ ...looking, size: sizeKey(next) }); setChosen(phone ? undefined : null); setDrawn(null); };
+    // Nothing is picked: each width starts at what it opens with. All of a picture somebody added stays.
+    const unpicked = phone || !version.added ? undefined : null;
+    const pickSize = (next: DesignBuiltPair) => { lookAt(next); setChosen(unpicked); setDrawn(null); };
     const choose = (item: DesignBuiltObservation) => {
         setChosen(selected?.id === item.id ? null : item.id);
         const home = opened?.pairs.find(({ id }) => id === item.viewId);
-        if (home && !designBuiltSeen(item, pair?.id)) props.onLooking({ ...looking, size: sizeKey(home) });
+        if (home && !designBuiltSeen(item, pair?.id)) lookAt(home);
         setDrawing(false);
         setDrawn(null);
-        if (phone && view === 'before') setView(undefined);
+        if (view === 'before') setView(undefined);
     };
-    const addPicture = (file: File) => void run('add', async () => props.onNumber(await controls.onAddPicture!(file, pair?.id)));
+    const { onAddPicture } = controls;
+    const { onPictureTarget } = props;
+    const pictureViewId = onAddPicture && pair?.design ? pair.id : undefined;
+    useLayoutEffect(() => {
+        onPictureTarget?.(pictureViewId === undefined ? undefined : { number, viewId: pictureViewId });
+        return () => onPictureTarget?.(undefined);
+    }, [number, onPictureTarget, pictureViewId]);
+    const addPicture = onAddPicture && pictureViewId !== undefined ? (file: File) => void run('add', async () => {
+        await onAddPicture(file, { number, viewId: pictureViewId });
+    }) : undefined;
 
     const count = observations.length;
-    const heading = !opened ? designBuiltName(number)
+    // Nobody compared a picture that a person only added, so nothing is said about it.
+    const heading = !opened || version.added && !count && !fine.length ? designBuiltName(number)
         : missed && count ? count === 1 ? say('plugins.design.built.1Repaired', 'One thing is repaired, not looked at yet') : say('plugins.design.built.manyRepaired', '{things} are repaired, not looked at yet', { things: things(count), count })
             : count && older ? count === 1 ? say('plugins.design.built.1Different', 'One thing was different') : say('plugins.design.built.manyDifferent', '{things} were different', { things: things(count), count })
                 : count && observations.every(({ state }) => state === 'repairing') ? count === 1 ? say('plugins.design.built.1Repairing', 'One thing is being repaired') : say('plugins.design.built.manyRepairing', '{things} are being repaired', { things: things(count), count })
@@ -263,10 +309,14 @@ function BuiltVersion(props: PageProps & Readonly<{
         {why ? <span>{why}</span> : null}
         {children ? <span className="ac">{children}</span> : null}
     </div>;
+    const now = pair && today ? props.drawToday(pair) : null;
+    // A comment keeps its place on the design, whichever picture it was drawn on.
+    const commentPins = (of: DesignBuiltPair) => opened?.comments?.filter((comment) => comment.viewId === of.id)
+        .map((pin) => <span key={pin.id} className={`dce-builtpin${pin.cleared ? ' off' : ''}`} role="img"
+            aria-label={pin.cleared ? say('plugins.design.built.clearedCommentPin', 'Cleared comment: {text}', { text: pin.text }) : say('plugins.design.built.commentPin', 'Comment: {text}', { text: pin.text })}
+            style={{ left: `${(pin.place.x + pin.place.width / 2) * 100}%`, top: `${(pin.place.y + pin.place.height / 2) * 100}%` }}><DesignIcon name="said" size={13} /></span>);
     const designSide = (of: DesignBuiltPair): HappierPictureComparisonSide => {
-        const now = today ? props.drawToday(of) : null;
         const { width, height } = of.design ?? of.screen;
-        const pins = opened?.comments?.filter(({ viewId }) => viewId === of.id) ?? [];
         const of_ = today ? props.designVersion : version.designVersion;
         const revision = of_ === undefined ? undefined : say('plugins.design.ui.revision', 'version {revision}', { revision: of_ });
         return {
@@ -275,12 +325,10 @@ function BuiltVersion(props: PageProps & Readonly<{
                 : today ? say('plugins.design.built.versionToday', '{version}, as it is today', { version: revision })
                     : changed ? say('plugins.design.built.versionBuiltFrom', '{version}, the one it was built from', { version: revision }) : revision,
             ...(phone && shown !== 'slider' ? { caption: null } : {}),
-            size: { width, height, screen: width * of.screen.height / of.screen.width },
-            ...(today ? { picture: { draw: () => now ?? <div className="dce-builtwait">{say('plugins.design.built.screenGone', 'This screen isn’t in the design any more.')}</div> } } : of.design ? read(pictures.design)
+            size: now?.size ?? { width, height, screen: width * of.screen.height / of.screen.width },
+            ...(today ? { picture: { draw: () => now?.picture ?? <div className="dce-builtwait">{say('plugins.design.built.screenGone', 'This screen isn’t in the design any more.')}</div> } } : of.design ? read(pictures.design)
                 : { placeholder: nothing(of.missing?.design) }),
-            ...(pins.length ? { overlay: pins.map((pin) => <span key={pin.id} className={`dce-builtpin${pin.cleared ? ' off' : ''}`} role="img"
-                aria-label={pin.cleared ? say('plugins.design.built.clearedCommentPin', 'Cleared comment: {text}', { text: pin.text }) : say('plugins.design.built.commentPin', 'Comment: {text}', { text: pin.text })}
-                style={{ left: `${(pin.place.x + pin.place.width / 2) * 100}%`, top: `${(pin.place.y + pin.place.height / 2) * 100}%` }}><DesignIcon name="said" size={13} /></span>) } : {}),
+            overlay: today ? undefined : commentPins(of),
         };
     };
     const builtSide = (of: DesignBuiltPair): HappierPictureComparisonSide => {
@@ -289,7 +337,7 @@ function BuiltVersion(props: PageProps & Readonly<{
         const caption = phone && shown !== 'slider' ? { caption: null } : {};
         if (!built) return { label, detail: say('plugins.design.built.noPicture', 'no picture yet'), size: of.screen, ...caption,
             placeholder: nothing(of.missing?.built ?? (version.added ? say('plugins.design.built.addedFromPhone', 'You added one from a phone.') : undefined),
-                controls.onAddPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={addPicture} /> : null) };
+                addPicture ? <AddPicture className="secondary" disabled={Boolean(busy)} onFile={addPicture} /> : null) };
         const { source } = built;
         const name = source?.name;
         const drawings = drawn ? [drawn] : drawing ? [] : observations.flatMap(({ viewId, drawing: lines }) => viewId === of.id && lines ? [lines] : []);
@@ -309,11 +357,12 @@ function BuiltVersion(props: PageProps & Readonly<{
         };
     };
     const seen = selected && pair ? designBuiltSeen(selected, pair.id) : undefined;
-    const natural = pair ? pair.screen.width / pair.screen.height : 1;
+    const screen = now?.size ?? pair?.screen;
+    const natural = screen ? screen.width / screen.height : 1;
     const lookShape = Math.max(natural, phone ? 1 : 0.8);
     const look = drawn ? drawn.length && pair?.built ? designDrawingLook(drawn, pair.built) : undefined : seen && pair ? designBuiltLook(seen, pair, lookShape) : undefined;
     const looks = !look ? {} : own ? { before: seen?.designLook, after: look } : { before: look, after: look };
-    const canDraw = Boolean(controls.onSay && pair?.built && !own && !missed);
+    const canDraw = Boolean(controls.prepareSay && pair?.built && !own && !missed);
     // Under the pictures stays room for the first difference and its answers, and above them for a note.
     const tall = Math.min(640, Math.max(340, room - (missed || drawn && older ? 244 : 164)));
     const comments = opened?.comments?.filter(({ viewId }) => viewId === pair?.id) ?? [];
@@ -355,7 +404,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                 <button type="button" className="dce-btn secondary danger" autoFocus disabled={Boolean(busy)} onClick={() => void run('delete', async () => { await controls.onDelete!(number); props.onDeletingChange(false); })}>{say('plugins.design.built.deleteIt', 'Delete {built}', { built: designBuiltName(number) })}</button>
             </Note> : null}
             {missed ? <Note icon="note" role="status" title={missed.title} text={missed.reason}>
-                {controls.onAddPicture ? <AddPicture className="ghost" disabled={Boolean(busy)} onFile={addPicture} /> : null}
+                {addPicture ? <AddPicture className="ghost" disabled={Boolean(busy)} onFile={addPicture} /> : null}
                 {controls.onTryAgain ? <button type="button" className="dce-btn primary" disabled={Boolean(busy)} onClick={() => void run('again', controls.onTryAgain!)}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button> : null}
             </Note> : null}
             {opened?.answersMissing && observations.length && !drawn ? <Note icon="note" role="status" text={say('plugins.design.built.answersMissing', 'Answers from other versions could not all be read. Something accepted or repaired may show as open.')} /> : null}
@@ -379,7 +428,8 @@ function BuiltVersion(props: PageProps & Readonly<{
             </div> : !unread ? <div className="dce-builtwait" role="status">{say('plugins.design.built.opening', 'Opening {built}…', { built: designBuiltName(number) })}</div> : null}
             {drawn && pair ? <SayIt part={drawn.length ? controls.partAt?.(pair, designDrawingPlace(drawn)) : undefined} audiences={controls.audiences ?? ['agent', 'design']} busy={busy === 'say'} failure={failure}
                 older={older ? { number, next: newest + 1, newest } : undefined} onClose={() => setDrawn(null)}
-                onSend={(text, to) => run('say', () => controls.onSay!(number, { viewId: pair.id, drawing: drawn, place: designDrawingPlace(drawn), text, to })).then((sent) => {
+                onPrepare={(text, to) => controls.prepareSay!(number, { viewId: pair.id, drawing: drawn, place: designDrawingPlace(drawn), text, to })}
+                onSend={(post, to) => run('say', post).then((sent) => {
                     if (!sent) return;
                     stopDrawing();
                     if (to === 'design') props.onNotice?.(say('plugins.design.built.commentIsThere', 'Your comment is on the design'));
@@ -405,7 +455,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                                     : <><i className="dce-spin" />{say('plugins.design.built.repairing', 'Being repaired')}</>}</span>
                                     : mayDecide && (!phone || on) ? <span className="ac">
                                         {act('repair', controls.onRepair && (() => controls.onRepair!(number, item.id)), say('plugins.design.built.repair', 'Repair'), 'secondary')}
-                                        {act('fine', controls.onFine && (async () => { await controls.onFine!(number, item.id, true); setChosen(phone ? undefined : null); }), say('plugins.design.built.fineSo', 'It’s fine so'), 'ghost')}
+                                        {act('fine', controls.onFine && (async () => { await controls.onFine!(number, item.id, true); setChosen(unpicked); }), say('plugins.design.built.fineSo', 'It’s fine so'), 'ghost')}
                                         {act('change', controls.onChangeDesign && (() => controls.onChangeDesign!(number, item.id)), say('plugins.design.built.changeTheDesign', 'Change the design'), 'ghost')}
                                     </span> : null}
                         </li>;
@@ -413,7 +463,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                     {comments.map((comment) => <li key={comment.id} className={comment.cleared ? 'said off' : 'said'}>
                         <span className="chg"><span className="num cm"><DesignIcon name="said" size={11} /></span><span><b>{comment.text}</b>
                             <em>{comment.cleared ? say('plugins.design.built.commentCleared', 'Cleared. Its place on the design stays.') : comment.mine ? say('plugins.design.built.yourComment', 'Your comment on the design') : say('plugins.design.built.aComment', 'A comment on the design')}</em></span></span>
-                        {controls.onClearComment ? <span className="ac"><button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run(`clear:${comment.id}`, () => controls.onClearComment!(comment.id, !comment.cleared))}>
+                        {controls.onClearComment && comment.canClear ? <span className="ac"><button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run(`clear:${comment.id}`, () => controls.onClearComment!(comment.id, !comment.cleared))}>
                             {comment.cleared ? say('plugins.design.built.bringItBack', 'Bring it back') : say('plugins.design.ui.clear', 'Clear')}</button></span> : null}
                     </li>)}
                 </ul> : null}
@@ -471,22 +521,34 @@ function DrawingLayer({ drawings, active, width, height, onStart, onLine, onWhol
 }
 
 function SayIt(props: Readonly<{ part: string | undefined; audiences: readonly DesignBuiltAudience[]; busy: boolean; failure: string | null; older: Readonly<{ number: number; next: number; newest: number }> | undefined;
-    onClose: () => void; onSend: (text: string, to: DesignBuiltAudience) => Promise<void> }>) {
-    const [text, setText] = useState('');
-    const [to, setTo] = useState<DesignBuiltAudience>(props.audiences[0] ?? 'design');
+    onClose: () => void; onPrepare: (text: string, to: DesignBuiltAudience) => () => Promise<void>;
+    onSend: (post: () => Promise<void>, to: DesignBuiltAudience) => Promise<void> }>) {
+    const [draft, setDraft] = useState<{ text: string; to: DesignBuiltAudience; commentPost?: () => Promise<void> }>({
+        text: '', to: props.audiences[0] ?? 'design',
+    });
+    const { text, to } = draft;
     const agent = to === 'agent';
     const title = props.part ?? say('plugins.design.built.whatYouMarked', 'What you marked');
-    const send = () => { if (text.trim() && !props.busy) void props.onSend(text, to); };
+    const send = () => {
+        if (!text.trim() || props.busy) return;
+        void props.onSend(async () => {
+            const commentPost = agent ? undefined : draft.commentPost;
+            const post = commentPost ?? props.onPrepare(text, to);
+            // Retry an unchanged comment with its original Action input and identity.
+            if (!agent && !commentPost) setDraft({ ...draft, commentPost: post });
+            await post();
+        }, to);
+    };
     return <div className="dce-flt dce-builtsay" role="dialog" aria-label={title}
         onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); props.onClose(); } }}>
         <header><DesignIcon name="draw" size={15} /><b>{title}</b><span className="sp" />
             <button type="button" className="dce-ib" aria-label={say('plugins.design.built.takeBack', 'Take the drawing back')} onClick={props.onClose}><DesignIcon name="x" size={18} /></button></header>
-        {props.audiences.length > 1 ? <Segmented<DesignBuiltAudience> name={say('plugins.design.built.whoReads', 'Who reads it')} value={to} onPick={setTo}
+        {props.audiences.length > 1 ? <Segmented<DesignBuiltAudience> name={say('plugins.design.built.whoReads', 'Who reads it')} value={to} onPick={(next) => { if (to !== next) setDraft({ ...draft, to: next }); }}
             options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['design', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]} /> : null}
         <div className="compose">
             <textarea rows={1} autoFocus value={text} readOnly={props.busy} aria-label={say('plugins.design.ui.whatShouldChange', 'What should change?')}
                 placeholder={agent ? say('plugins.design.ui.whatShouldChange', 'What should change?') : say('plugins.design.built.whatToSay', 'What do you want to say?')}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => setDraft({ text: event.target.value, to })}
                 onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} />
             <button type="button" className="dce-btn primary" disabled={!text.trim() || props.busy} aria-busy={props.busy} onClick={send}>{agent ? say('plugins.design.built.repair', 'Repair') : say('plugins.design.ui.comment', 'Comment')}</button>
         </div>
@@ -585,6 +647,9 @@ export const DESIGN_BUILT_CSS = `
 .dce-builtview .dce-btn.ghost:hover{color:var(--dce-text)}
 .dce-builtview :is(.dce-builtleft,.dce-builtwait,.dce-builtnote) .dce-btn{height:28px;padding:0 10px;font-size:var(--dce-meta-size)}
 .dce-builtview :is(.st,.rpn,.em)>svg,.dce-builtnote>svg,.dce-builtlist svg{stroke-width:1.75}
+/* A button that waits keeps its size: the ring stands where its words were. */
+.dce-builtview .dce-builtleft .dce-btn:has(>.dce-spin){position:relative;color:transparent;opacity:1}
+.dce-builtleft .dce-btn>.dce-spin{position:absolute;inset:0;margin:auto}
 .dce-builtview .dce-spin{width:14px;height:14px;border:1.75px solid var(--dce-builtedge);border-top-color:var(--dce-text2);flex:none}
 .dce-builtview .dce-propfoot{padding:8px 16px 8px 20px}
 .dce-builtview .dce-propfoot .st{gap:7px;font-variant-numeric:normal}

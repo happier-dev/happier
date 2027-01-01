@@ -15,7 +15,7 @@ import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccou
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/spawnSessionNonce';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readSessionSpawnFailureTechnicalDetails, readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
+import { isCrewMemberFolderMissing, readSessionSpawnFailureTechnicalDetails, readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
     resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { executeSessionSpawnNewAction, type SessionSpawnNewActionResult, type StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { t } from '@/text';
@@ -25,11 +25,13 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 /**
  * Starts a row of this Session's Crew using its saved Role and Setup. The lead supplies the fallback place.
  * A row whose saved account can't be used offers the person's own for this one start.
+ * A row without the folder it needs leads to its own Setup through `onOpenSetup`.
  * When they have none for it either, `onAccountMissing` says so on the row. `null` while this Session's Machine cannot
  * take a start.
  */
 export function useStartCrewMember(sessionId: string, serverId: string | null,
-    onAccountMissing?: (crewRowId: string, purpose: QualifiedConnectedAccountPurposeV1) => void): ((crewRowId: string) => void) | null {
+    onAccountMissing?: (crewRowId: string, purpose: QualifiedConnectedAccountPurposeV1) => void,
+    onOpenSetup?: (crewRowId: string) => void): ((crewRowId: string) => void) | null {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const { target } = useSessionStartMachineTarget(sessionId, serverId);
     const router = useRouter();
@@ -84,7 +86,8 @@ export function useStartCrewMember(sessionId: string, serverId: string | null,
             if (!recoveryPurpose) return alertActionFailure({ title: t('session.startFailure.title'), reason: message, code: result.errorCode,
                 requestId: result.requestId, failureCause: result.failureCause, context: {
                     ...readSafeFailureDetails(result.details), ...readSessionSpawnFailureTechnicalDetails(result),
-                } });
+                }, ...(onOpenSetup && isCrewMemberFolderMissing(result)
+                    ? { recovery: { label: t('crews.openSetup'), onPress: () => onOpenSetup(crewRowId) } } : {}) });
             if (!await Modal.confirm(t('session.startFailure.title'), message, { confirmText: t('newSession.startAs.useOwnAccount') })) return;
             // Refused before anything was created, so the start on another account is a new one.
             attempts.current.delete(attemptKey);

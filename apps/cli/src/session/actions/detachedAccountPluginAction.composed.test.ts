@@ -109,7 +109,7 @@ it('creates and edits a Design Work through the detached Agent catalog', async (
             async invokeContributedAction() { throw new Error('Expected the canonical action.invoke path'); },
         });
         mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), exec, actions },
-            machineId, placement, directory: projectRoot, signal: lifetime.signal, readPermission: () => ({ mode: 'default', witness: null }) });
+            machineId, placement, directory: projectRoot, signal: lifetime.signal, runId: 'run', readPermission: () => ({ mode: 'default', witness: null }) });
         const sessionContext = mcp.readContext();
         const call = (toolName: string, args: unknown) => callSessionMcpTool({ source: 'happier', toolName, args, sessionContext });
         const qualifiedAction = (localId: string) => formatQualifiedPluginActionId({ pluginId: designManifest.id, localId });

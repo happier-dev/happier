@@ -374,11 +374,12 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
         const current = getVoiceConversationRuntimeSnapshot();
         const isConnected = current.controlSessionId === controlSessionId
             && deriveLocalVoiceRuntimeProjection(current).sessionStatus === 'connected';
+        const isListening = current.controlSessionId === controlSessionId && current.state === 'listening';
         applyStateTransition({
             controlSessionId,
-            // Rearming capture does not reconnect an established call. Keep
-            // input unavailable until its producer confirms readiness below.
-            toState: isConnected ? 'connected' : 'acquiring_mic',
+            // A call that listened keeps saying so while its microphone reopens.
+            // Otherwise input stays unavailable until its producer confirms readiness below.
+            toState: isListening ? 'listening' : isConnected ? 'connected' : 'acquiring_mic',
             clearError: true,
         });
 

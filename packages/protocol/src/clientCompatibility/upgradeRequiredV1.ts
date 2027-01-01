@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -31,10 +32,10 @@ export const SessionOrganizationUpgradeRequiredV1Schema = lazyZodSchema(() => z.
   }),
 }));
 
-export const AnyClientUpgradeRequiredV1Schema = lazyZodSchema(() => z.union([
+export const AnyClientUpgradeRequiredV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   AccountStoredContentUpgradeRequiredV1Schema,
   SessionOrganizationUpgradeRequiredV1Schema,
-]));
+])));
 
 export type AnyClientUpgradeRequiredV1 = z.infer<
   typeof AnyClientUpgradeRequiredV1Schema

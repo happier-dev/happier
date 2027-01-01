@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import axios, { AxiosHeaders } from 'axios';
 import nacl from 'tweetnacl';
@@ -17,7 +18,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema, ExternalActionResponseEnvelopeV1Schema,
   bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -42,7 +43,7 @@ it.each(['unchanged', 'unchanged from Account CLI', 'changed before Ask', 'chang
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(11));
   const target = { kind: 'machine' as const, machineId: workspace.machineId };
   const setupReview = { kind: 'pendingApproval' as const, code: 'project_setup_consent_required' as const,
     reviewedEffectDigest: 'reviewed', reviewedEffect: { commands: ['printf setup'] } };
@@ -110,7 +111,7 @@ it.each(['unchanged', 'unchanged from Account CLI', 'changed before Ask', 'chang
     });
     if (url.endsWith('/v1/machines/machine')) return reply({ machine: { id: 'machine', kind: 'persistent', active: true,
       metadata: '{}', metadataVersion: 1, daemonState: '{}', daemonStateVersion: 1,
-      installationId: 'installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
+      installationId: 'installation', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } });
     throw new Error(`Unexpected Home read ${url}`);
   });

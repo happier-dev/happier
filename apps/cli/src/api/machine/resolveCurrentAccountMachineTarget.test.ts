@@ -13,7 +13,8 @@ vi.mock('@/api/clientCompatibility/cliClientCompatibility', () => ({
   }),
 }));
 
-import { listCurrentAccountAdministrationMachines, listCurrentAccountMachines, resolveCurrentAccountMachineTarget } from './resolveCurrentAccountMachineTarget';
+import { listCurrentAccountAdministrationMachines, listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, resolveCurrentAccountMachineTarget } from './resolveCurrentAccountMachineTarget';
+import { machinePublication, machinePublicationWithNewField } from '@/testkit/http/machinePublication';
 import { PluginAvailabilityMaterializationsReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 import { createMachineContentCodec } from './machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -86,6 +87,31 @@ describe('plugin-aware Account administration Machine selection', () => {
 });
 
 describe('resolveCurrentAccountMachineTarget', () => {
+  it.each([{ path: 'control', data: machinePublication }, ...machinePublicationWithNewField])(
+    'reads Run Start host facts from the Home Machine publication at $path', async ({ data }) => {
+      const inventory = await readCurrentAccountMachineHostFactsFromPublication({
+        publication: Promise.resolve({ status: 200, data }),
+        machineId: machinePublication.machine.id, serverHttpBaseUrl: 'https://api.example.test',
+      });
+      expect(inventory).toMatchObject([{ id: machinePublication.machine.id, active: true }]);
+      expect(inventory[0]?.access).toEqual(machinePublication.machine.access);
+    },
+  );
+
+  it.each(['role', 'accessState', 'effectiveAccessClass', 'sessionStart', 'resourceMode'] as const)(
+    'refuses a Machine publication with an unknown %s value', async (field) => {
+      const machine = { ...machinePublication.machine,
+        access: { ...machinePublication.machine.access, [field]: 'future_value' } };
+      await expect(readCurrentAccountMachineHostFactsFromPublication({
+        publication: Promise.resolve({ status: 200, data: { machine } }),
+        machineId: machine.id, serverHttpBaseUrl: 'https://api.example.test',
+      })).rejects.toMatchObject({
+        code: 'machine_inventory_unavailable',
+        cause: { issues: [expect.objectContaining({ code: 'invalid_value', path: ['machine', 'access', field] })] },
+      });
+    },
+  );
+
   it('uses the admitted requester for the selected watcher’s current Home presence', async () => {
     const machine = { ...currentMachine('watcher-b'), presenceProtocolVersion: 1 };
     boundaries.axiosGet.mockResolvedValue({ status: 200, data: { machine } });
@@ -173,7 +199,7 @@ describe('resolveCurrentAccountMachineTarget', () => {
       { ...currentMachine('reachable'), activeAt: nowMs },
     ] });
 
-    expect(await resolveCurrentAccountMachineTarget({ token: 'token' })).toMatchObject({
+    expect(await resolveCurrentAccountMachineTarget({ token: 'token', allowSoleInactiveMachine: true })).toMatchObject({
       kind: 'selected', target: { machineId: 'reachable' },
     });
   });
@@ -308,6 +334,16 @@ describe('resolveCurrentAccountMachineTarget', () => {
     expect(await resolveCurrentAccountMachineTarget({ token: 'token' })).toMatchObject({ kind: 'unavailable', code: 'no_current_machine' });
     boundaries.axiosGet.mockResolvedValue({ data: [{ ...currentMachine('shared'), access: { ...access, accessState: 'ready' } }] });
     expect(await resolveCurrentAccountMachineTarget({ token: 'token' })).toMatchObject({ kind: 'selected', target: { machineId: 'shared' } });
+  });
+
+  it('chooses the sole eligible inactive Machine even with a pending shared Machine in inventory', async () => {
+    const pending = { ...machinePublication.machine, id: 'pending', active: false, metadata: null, daemonState: null,
+      access: { ...machinePublication.machine.access, accessState: 'key_pending' } };
+    const offline = { ...currentMachine('offline'), active: false };
+    boundaries.axiosGet.mockResolvedValue({ data: [pending, offline] });
+    expect(await resolveCurrentAccountMachineTarget({ token: 'token', allowSoleInactiveMachine: true })).toMatchObject({
+      kind: 'selected', target: { machineId: 'offline' },
+    });
   });
 
   it('projects the complete signed Account inventory without hiding revoked machines', async () => {

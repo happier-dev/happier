@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -74,10 +75,9 @@ import { createWorkspaceMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/work
 import { readSessionHandoffRuntimeConfig, resolveSessionHandoffTransferTimeoutMs } from '@/api/machine/sessionHandoff/runtimeConfig';
 import type { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
-import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
-import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
-import { readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
+import { reportGuestStartRefusal, type GuestStart, type GuestStartRefusalCause } from '../sessions/refuseGuestStart';
+import { openScopedDiscussionReceiver, readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
 import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
@@ -87,6 +87,10 @@ import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follo
 import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   createPendingSessionActivationRecovery, readOwnedWaitingActivation,
   activateRequesterPendingSession,
@@ -103,6 +107,7 @@ import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/r
 import { requestDeadRunnerMessageStart } from '@/daemon/sessions/requestDeadRunnerMessageStart';
 import { resumeOrphanedCloudTurn } from '@/daemon/sessions/resumeOrphanedCloudTurn';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1, WorkflowRunRevisionDispatchV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import { createMachineRoleActivationRuntime, type MachineRoleActivationRuntime, type MachineRoleContexts } from '../roles/machineRoleActivation';
@@ -215,6 +220,8 @@ import type { WorkflowRecoveryTrigger } from '@/daemon/workflows/recovery';
 import { runMachineReconnectPhase } from './reconnectPhase';
 import { recoverPendingFollowReceivers } from './recoverPendingFollowReceivers';
 
+const updateBodyReader = answerReader(UpdateBodySchema);
+
 function readAccountSettingsChangedHintVersion(update: unknown): number | null {
   if (!update || typeof update !== 'object') return null;
   const body = (update as { body?: unknown }).body;
@@ -234,7 +241,7 @@ function projectAutomationRunStateChangedHostEvent(
   isShuttingDown: () => boolean,
 ): boolean {
   if (!update || typeof update !== 'object') return false;
-  const body = UpdateBodySchema.safeParse((update as { body?: unknown }).body);
+  const body = updateBodyReader.safeParse((update as { body?: unknown }).body);
   if (!body.success || body.data.t !== 'automation-run-state-changed') return false;
   if (isShuttingDown()) return true;
   const payload = parseHostEventPayloadV1(
@@ -654,7 +661,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
   spawnSessionForInternalResume: PendingSessionResumePort;
   onActivationRejected?: (event: PendingInactiveSessionActivationRejected) => Promise<void>;
-  stopSession: (sessionId: string) => Promise<StopSessionResult>;
+  stopSession: Parameters<typeof subscribeManagedSessionDirectoryRemoval>[0]['stopSession'];
   purgeBrowserStorageForSessionDeleted?: (sessionId: string) => Promise<void>;
   sessionRunnerStatus?: MachineRpcHandlerDeps['sessionRunnerStatus'];
   awaitAgentSessionOpen?: SessionLifecycleMachineDeps['awaitAgentSessionOpen'];
@@ -725,6 +732,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   teamCredentialShareAdmission?: Pick<import('@/providers/broker/teamCredentialShareAdmission').TeamCredentialShareAdmission, 'admit'>;
   teamCredentialNativeSource?: import('@/providers/modelManagement/nativeProviderSource').TeamCredentialNativeSourceContext;
   listProviderConnectedAccountProfiles?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountProfiles'];
+  listProviderConnectedAccountGroups?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountGroups'];
   readConnectedPoolBrokerSelection?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['readConnectedPoolBrokerSelection'];
   observeConnectedAccountTargetAvailability?: Parameters<
     typeof createRuntimeProviderModelManagementServices
@@ -1109,7 +1117,9 @@ export async function bootstrapMachineSyncRuntime(
       machineConnectionStateCleanup = await timeWebLatencyPhase('machine.bootstrap.sessionRemoval', () => subscribeManagedSessionDirectoryRemoval({
         directories: createManagedSessionDirectories(),
         token: storedCredentials.token,
+        machineId: params.machineId,
         stopSession: params.stopSession,
+        readBoundHomeId: params.resolveCurrentServerIdentityId,
         purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
         onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {
           await listener(change);
@@ -1142,6 +1152,13 @@ export async function bootstrapMachineSyncRuntime(
     automationWorker = await timeWebLatencyPhase('machine.bootstrap.automation',
       () => params.startAutomationWorkerForMachine(params.machineId));
     const activeAutomationWorker = automationWorker;
+    const submitRunRevision = activeAutomationWorker?.submitWorkflowRunRevision;
+    if (submitRunRevision) {
+      connectedApiMachine.getMachineRoleRpcHandlerManager().registerHandler(WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1, async raw => {
+        const request = WorkflowRunRevisionDispatchV1Schema.safeParse(raw);
+        return request.success ? submitRunRevision(request.data) : { kind: 'coordinator_unavailable' };
+      });
+    }
     // Role activation is the code-loading boundary: each active split role's entry loads by
     // import() here, before the changes carrier connects and before core RPC registration.
     // The role set's owner (P03-ROLES-POLICY) reconciles the same runtime on metadata changes.
@@ -1263,6 +1280,7 @@ export async function bootstrapMachineSyncRuntime(
       happyHomeDir: configuration.happyHomeDir,
       featureGate: providerFeatureGate,
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
+      listProviderConnectedAccountGroups: params.listProviderConnectedAccountGroups,
       readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
       ...(storedCredentials ? { openDirectCatalogMaterial: async request => {
         const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
@@ -2032,13 +2050,15 @@ export async function bootstrapMachineSyncRuntime(
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
         const context = await params.resolveRequesterSessionRuntimeContext?.(sessionId, binding.attribution);
+        // Without their sign-in here (their access was lowered, or their App has not brought it again) the Session runs on its signed start.
         if (!context || !params.releaseRequesterSessionRuntimeContext) {
           if (requireCurrent) throw new Error('manager_notice_requester_context_unavailable');
-          return;
+          return reconcileScoped?.();
         }
         try {
           if (await context.isCurrent()) await reconcile(context);
-          else if (requireCurrent) throw new PluginError({ code: 'manager_notice_requester_context_retired',
+          else if (!requireCurrent) await reconcileScoped?.();
+          else throw new PluginError({ code: 'manager_notice_requester_context_retired',
             message: 'manager_notice_requester_context_retired', retryable: false });
         } finally {
           await params.releaseRequesterSessionRuntimeContext(context);
@@ -2052,6 +2072,18 @@ export async function bootstrapMachineSyncRuntime(
             const observed = await readScopedSessionFollowObservations({ destinationSessionId: sessionId, home,
               machineId: params.machineId, signal: followLifetime.signal });
             if (!observed || followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const questions = observed.observations.filter(observation => 'source' in observation);
+            const scoped = questions.length ? await openScopedDiscussionReceiver({ destinationSessionId: sessionId, home,
+              machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
+              signal: followLifetime.signal, resolveServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.() }) : null;
+            if (scoped) {
+              const intake = createDiscussionFollowInputIntake({ credentials: { token: home.token, encryption: null }, scoped, session: {
+                sessionId, getServerBinding: () => followHome, getServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.(),
+                getMachineAdmissionTransport: () => undefined,
+                runSessionFollowSourceRequest: ({ request }) => runWithServerHttpBaseUrl(followHome.serverUrl, request),
+              } });
+              for (const observation of questions) await intake({ observation, signal: followLifetime.signal });
+            }
             const observations = observed.observations.filter((observation): observation is SessionFollowSessionPendingObservationV1 =>
               'sourceSessionId' in observation && !('kind' in observation) && observation.relation !== 'rule');
             await params.dispatchSessionFollowOccurrence?.({ destinationSessionId: sessionId, observations,
@@ -2293,18 +2325,19 @@ export async function bootstrapMachineSyncRuntime(
         deviceLocalSecretStorage: params.deviceLocalSecretStorage, spawnSession: params.spawnSessionForInternalResume,
         settleMessageSends: params.sessionLaunchActivity?.settleMessageSends,
         retryAfterEndpointPublication, awaitSourceHandoff, signal: followLifetime.signal,
-        refuseStart: async (sessionId: string) => {
-          const start = await readWaitingGuestStart(sessionId);
-          if (start) await connectedApiMachine.refuseGuestStart(start);
+        refuseStart: async (sessionId: string, request?: ScopedReopenRequest) => {
+          const start = request ? { sessionId, ...request } : await readWaitingGuestStart(sessionId);
+          if (start) await refuseGuestStart(start, 'signed-start-refused');
         } });
       const readWaitingGuestStart = async (sessionId: string) =>
         (await connectedApiMachine.listWaitingGuestStarts()).find(start => start.sessionId === sessionId);
-      const refuseGuestStart = (start: GuestStart) => refuseGuestStartIfNothingIsKept({
+      const refuseGuestStart = (start: GuestStart, cause: GuestStartRefusalCause = 'nothing-kept') => reportGuestStartRefusal({
         readCredentialBindings: params.readRequesterSessionCredentialBindings,
         listHandOvers: sessionId => connectedApiMachine.listPendingRequesterSessionBootstraps(sessionId),
         settleMessageSends: params.sessionLaunchActivity?.settleMessageSends,
         settleExistingSessionLaunch: params.sessionLaunchActivity?.settleExistingSessionLaunch,
-        refuse: input => connectedApiMachine.refuseGuestStart(input) }, start);
+        isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+        refuse: input => connectedApiMachine.refuseGuestStart(input) }, start, cause);
       const refuseWaitingGuestStarts = async (): Promise<void> => {
         for (const start of await connectedApiMachine.listWaitingGuestStarts()) await refuseGuestStart(start);
       };
@@ -2450,7 +2483,13 @@ export async function bootstrapMachineSyncRuntime(
             }
           })).catch(error => logger.warn('[DAEMON RUN] Requester Follow recovery remains pending', serializeAxiosErrorForLog(error)));
           // One read for the whole pass; its cost must not grow with the number of sign-ins.
-          const pendingRecovery = listKeptScopedSessionIds().then(kept => Promise.all([...bindings.values()].map(async binding => {
+          const keptScopedSessions = listKeptScopedSessionIds();
+          // The Account read lists only this computer owner's Sessions; a guest's is asked for by the start kept of it.
+          const guestFollowRecovery = keptScopedSessions.then(kept => Promise.all([...kept].map(sessionId =>
+            reconcileFollowReceiver(sessionId, undefined, true).catch(error => logger.warn('[DAEMON RUN] Guest Follow recovery remains pending', {
+              sessionId, error: serializeAxiosErrorForLog(error),
+            })))));
+          const pendingRecovery = keptScopedSessions.then(kept => Promise.all([...bindings.values()].map(async binding => {
             await Promise.all([
               connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
                 .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error)),
@@ -2469,7 +2508,7 @@ export async function bootstrapMachineSyncRuntime(
               })(),
             ]);
           })));
-          await Promise.all([followRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
+          await Promise.all([followRecovery, guestFollowRecovery, pendingRecovery, reopenWaitingScopedSessions(scopedReopenHost(retryAfterEndpointPublication))
             .catch(error => logger.warn('[DAEMON RUN] Stopped scoped Sessions could not be checked for waiting messages', serializeAxiosErrorForLog(error)))]);
           await refuseWaitingGuestStarts()
             .catch(error => logger.warn('[DAEMON RUN] Waiting guest starts could not be read', serializeAxiosErrorForLog(error)));
@@ -2561,7 +2600,7 @@ export async function bootstrapMachineSyncRuntime(
       }
     });
     connectedApiMachine.onUpdate((update) => {
-      const body = UpdateBodySchema.safeParse(update?.body);
+      const body = updateBodyReader.safeParse(update?.body);
       if (body.success && body.data.t === 'account-change' && !params.isShuttingDown()) {
         const receiptChange = body.data;
         const resolveReceiptOrigin = params.resolveCurrentMachineExecutionOriginContext
@@ -2718,13 +2757,17 @@ export async function bootstrapMachineSyncRuntime(
       }
 
       const operation = runMachineReconnectPhase('metadata-publication', async () => {
-        // Requesters verify the Home-delivered installation key against this E2EE copy before sealing.
-        const installationPublicKey = readInstallationIdentityIfExistsSync()?.publicKey;
+        // Requesters verify both Home-delivered installation keys against this E2EE copy before sealing.
+        const installation = readInstallationIdentityIfExistsSync();
+        const installationKeys = installation ? computeMachineInstallationKeyFingerprintsV1({
+          installationMlDsa65PublicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
+          installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url') }) : undefined;
         // A computer upgraded from 0.2 has no copy yet, and nobody can send it work until it does.
-        // Looking for the installed Agents takes seconds, so the key goes first.
+        // Looking for the installed Agents takes seconds, so the keys go first.
         const known = params.machine.metadata;
-        if (known && installationPublicKey && known.installationPublicKey !== installationPublicKey) {
-          await connectedApiMachine.updateMachineMetadata(metadata => ({ ...known, ...metadata, installationPublicKey }));
+        if (known && installationKeys && (known.installationKeyFingerprint !== installationKeys.installationKeyFingerprint
+          || known.installationXWingKeyFingerprint !== installationKeys.installationXWingKeyFingerprint)) {
+          await connectedApiMachine.updateMachineMetadata(metadata => ({ ...known, ...metadata, ...installationKeys }));
         }
         const cliUpdate = params.readCliUpdateFacts?.();
         const cliSnapshot = await detectCliSnapshotOnDaemonPath({});
@@ -2740,7 +2783,7 @@ export async function bootstrapMachineSyncRuntime(
             happyHomeDir: params.happyHomeDir,
             happyLibDir: params.happyLibDir,
             ...(params.organizationPolicySummaryV1 ? { organizationPolicySummaryV1: params.organizationPolicySummaryV1 } : {}),
-            ...(installationPublicKey ? { installationPublicKey } : {}),
+            ...installationKeys,
             ...(cliUpdate ? { cliUpdate } : {}),
           });
         }, { agentInventoryObservation: { snapshot: cliSnapshot, checkedAt: agentInventoryCheckedAt } });

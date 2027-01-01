@@ -5,6 +5,9 @@ import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
+import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../../plugins/telemetry/src/analytics/ingest.ts';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../plugins/telemetry/src/analytics/sqliteStore.ts';
+import { createCaptureSqliteFixture } from '../../plugins/telemetry/src/testing/sqlite.ts';
 
 let server;
 let browser;
@@ -25,6 +28,11 @@ let onOldQuestion;
 const requests = [];
 const questions = [];
 const captured = [];
+const flagKey = 'checkout-offer';
+const flagPartition = 'environment:flag-evidence';
+const normalize = createAnalyticsEventNormalizer();
+let analytics;
+let fixture;
 
 before(async () => {
   const built = await build({
@@ -49,6 +57,9 @@ before(async () => {
     bundle: true, write: false, format: 'iife', conditions: ['happier-source'],
   });
   installedBundle = installed.outputFiles[0].text;
+  fixture = createCaptureSqliteFixture();
+  for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+  analytics = createSqliteAnalyticsStore(fixture.db, () => {});
   server = createServer((req, res) => {
     const url = new URL(req.url, origin);
     requests.push(url.pathname);
@@ -63,21 +74,35 @@ before(async () => {
         const input = JSON.parse(body);
         if (url.pathname === '/events') {
           captured.push(...input.events);
-          res.writeHead(202).end();
+          const batch = parseAnalyticsIngestBatch(input);
+          if (!batch.ok) {
+            res.writeHead(batch.status).end();
+            return;
+          }
+          void analytics.ingest(flagPartition, normalize(batch.events, {
+            now: Date.now(), partition: flagPartition, browser: true,
+          })).then(() => res.writeHead(202).end(), () => res.writeHead(500).end());
           return;
         }
         questions.push(input);
         const key = input.path.slice(1);
         const assigned = key.startsWith('withdraw-') && input.consent === 'allowed';
+        const flag = key.startsWith('flag-evidence-');
+        const recordFlag = flag && input.consent === 'allowed' && key !== 'flag-evidence-only-us';
+        const flagVersion = key === 'flag-evidence-good' ? 'good' : 'bad';
+        const failed = key === 'flag-evidence-failed';
         const visitorId = key === 'withdraw-pending' ? 'late-visitor' : 'active-visitor';
         const assignment = { testId: 'published-test', round: 1, allocationRevision: 1, versionId: 'published', visitorId, untilMs: null };
         const answer = JSON.stringify({
-          ...(assigned ? { visitorId } : {}),
+          ...(assigned ? { visitorId } : recordFlag ? { visitorId: key } : {}),
           versions: [{
-            key, revision: 1, versionId: 'published',
+            key: flag ? flagKey : key, revision: 1, versionId: flag ? flagVersion : 'published',
             value: { kind: 'page', address: origin + file('revision/' + key, 'json') },
             ...(assigned ? { assignment } : {}),
-          }],
+          }, ...(failed ? [{
+            key: 'other-flag', revision: 1, versionId: 'published',
+            value: { kind: 'page', address: origin + file('revision/flag-evidence-ready', 'json') },
+          }] : [])],
         });
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'private, no-store' });
         const send = () => res.end(answer);
@@ -92,7 +117,9 @@ before(async () => {
     } else if (filePaths.get(url.pathname)?.name.startsWith('revision/')) {
       const key = filePaths.get(url.pathname).name.split('/').pop();
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(revision(key, {
-        paths: [`/${key}`], edits: [text(key)], events: [
+        paths: [key === 'flag-evidence-ready' ? '/flag-evidence-failed' : `/${key}`],
+        edits: [text(key, target(key === 'flag-evidence-failed' ? 'absent' : key === 'flag-evidence-ready' ? 'chosen' : 'heading'))],
+        events: [
           { id: 'open', kind: 'pageOpen', name: `Opened ${key}` },
           ...(key === 'form' || key === 'form-next' ? [{
             id: 'sent', kind: 'submitConfirmed', name: 'Sent form',
@@ -123,7 +150,7 @@ before(async () => {
   origin = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({ executablePath: process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE, chromiumSandbox: true });
 });
-after(async () => { await browser?.close(); server?.close(); });
+after(async () => { await browser?.close(); server?.close(); fixture?.close(); });
 
 const target = (id) => ({ kind: 'id', id, matchCount: 1 });
 const text = (value, selector = target('heading')) => ({ id: 'text', kind: 'text', target: selector, text: value });
@@ -379,6 +406,42 @@ test('installed tag keeps ordinary page changes with tracking refused or no even
   }
   assert.equal(questions.find(({ path }) => path === '/refused').consent, 'refused');
   assert.equal(captured.some(event => event.name === 'Opened refused' || event.name === 'Opened noevents'), false);
+});
+
+test('installed flag page counts only confirmed displays in SQLite', async () => {
+  const since = Date.now();
+  for (const [visit, heading, option] of [
+    ['good', 'flag-evidence-good', ''],
+    ['bad', 'flag-evidence-bad', ''],
+    ['failed', 'Original', ''],
+    ['only-us', 'flag-evidence-only-us', ''],
+    ['refused', 'flag-evidence-refused', '&consent=refused'],
+  ]) {
+    const page = await browser.newPage();
+    try {
+      const flags = '/flag-evidence-' + visit;
+      const before = captured.length;
+      await page.goto(`${origin}${flags}?installed${option}`);
+      await page.waitForFunction(value => document.querySelector('#heading').textContent === value, heading);
+      if (visit === 'failed') {
+        await page.waitForFunction(() => document.querySelector('#chosen').textContent === 'flag-evidence-ready');
+      }
+      assert.equal(await page.locator('#heading').textContent(), heading);
+      if (visit === 'good') await page.evaluate(() => window.happierAnalytics.capture('buy'));
+      await page.evaluate(() => window.happierAnalytics.flush());
+      if (visit === 'refused') assert.equal(captured.length, before);
+    } finally { await page.close(); }
+  }
+  const cutoff = Date.now() + 1;
+  const reading = await analytics.queryVersionComparison({
+    partition: flagPartition, flag: { key: flagKey, firstRevision: 1, lastRevision: 1 },
+    readAt: cutoff, enrollmentStartsAt: since, enrollmentEndsAt: cutoff, evidenceEndsAt: cutoff,
+    versions: [{ version: 'good' }, { version: 'bad' }],
+    goal: { id: 'buy', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'buy' }, windowMs: 1000 },
+    furtherGoals: [], limits: [], gaps: [],
+  });
+  assert.deepEqual(reading.versions.map(({ displayed, couldntShow }) => [displayed, couldntShow]), [[1, 0], [1, 1]]);
+  assert.deepEqual(reading.goals[0].versions.map(({ n, value }) => [n, value]), [[1, 1], [1, 0]]);
 });
 
 test('a second live match takes the edit off the original element', async () => {

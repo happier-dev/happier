@@ -1,18 +1,22 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1,
-    signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  encodeReviewedActionChildHttpProofV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -41,12 +45,12 @@ describe('signed Session Agent readiness children', () => {
     it.each(['terminal', 'account'] as const)('keeps a terminal Session root on its selected installation when the Account has two Machines (%s transport)', async transport => {
         const f = await createSignedDiscussionHttpFixture();
         try {
-            const secondKey = nacl.sign.keyPair();
+            const secondKey = installationKeyPairFixture();
             const second = await db.machine.create({ data: {
                 id: randomUUID(), accountId: f.account.id, metadata: f.machine.metadata,
                 dataEncryptionKey: f.machine.dataEncryptionKey, metadataVersion: 1,
                 daemonState: null, daemonStateVersion: 0, installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(secondKey.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(secondKey.publicKey),
             } });
             // The same terminal originates both requests, even when the second installation is selected.
             const terminalToken = await createMachineTerminalTokenForTests({ accountId: f.account.id, machineId: f.machine.id });
@@ -183,7 +187,7 @@ describe('signed Session Agent readiness children', () => {
                 await expect(verify({ reviewedChild: { ...reviewedChild, role: 'unreviewed' } })).resolves.toBeNull();
                 await expect(verify({ reviewedChild, method: `${randomUUID()}:${child.method}` })).resolves.toBeNull();
                 await expect(verify({ reviewedChild, installationId: randomUUID() })).resolves.toBeNull();
-                await expect(verify({ reviewedChild, signature: 'A'.repeat(86) })).resolves.toBeNull();
+                await expect(verify({ reviewedChild, signature: 'A'.repeat(4412) })).resolves.toBeNull();
                 await expect(f.verify(root, { method: 'GET', path: `/v1/machines/${f.machine.id}`, reviewedChild }, child.action))
                     .resolves.toMatchObject({ effectActionId: child.action });
                 const path = `/v1/machines/${f.machine.id}`;

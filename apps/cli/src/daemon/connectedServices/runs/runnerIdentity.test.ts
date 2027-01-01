@@ -21,6 +21,7 @@ import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runn
 import { withPendingRunTeamAccount } from './pendingRunTeamAccount';
 import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RunTeamConnectedAccountV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 let directory: string;
@@ -153,21 +154,24 @@ it('reopens a resting detached Run with the replacement controller occurrence', 
   expect(await capture({ ...request, controllerOccurrenceId: 'resuming-controller' })).toBeNull();
 }, 90_000);
 
-it.each([true, false])("gives a guest Workflow's background Agent the accounts of its Run and never this computer's (encrypted: %s)", async encrypted => {
+it.each([
+  { placement: 'encrypted guest', encrypted: true, ownMachine: false, lends: true },
+  { placement: 'plain guest', encrypted: false, ownMachine: false, lends: false },
+  { placement: 'encrypted owner', encrypted: true, ownMachine: true, lends: false },
+])('chooses the account route for a detached Workflow Run of an $placement', async ({ encrypted, ownMachine, lends }) => {
   const { originWorkflowRunId, ...running } = { ...run('running'), originWorkflowRunId: 'workflow-1' };
   const { installationId } = await readOrCreateInstallationIdentity();
   const attribution = { ...running.requesterWorkAttributionV1!, installationId };
   await retainExecutionRunState({ ...running, originWorkflowRunId, requesterWorkAttributionV1: attribution });
   const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
-  const bootstrap = { attribution, isCurrent: async () => true, credentials: encrypted
+  const bootstrap = { attribution, allowNativeAccountCredentials: ownMachine, isCurrent: async () => true, credentials: encrypted
     ? bindHeldWorkflowRun(credentials, { runId: 'workflow-1', birth: { runDataKey: 'unused', dataEncryptionKey: 'unused' } } as never) : credentials };
   const captured = await createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
-    externalActionAccountId: 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
-    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ workflowRunId: 'workflow-1', bootstrap, isCurrent: () => true }),
+    externalActionAccountId: ownMachine ? attribution.accountId : 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ workflowRunId: 'workflow-1', attribution, bootstrap, isCurrent: () => true }),
       captureExecutionRunResumeMaterialization: () => null }) as unknown as ApiMachineClient })({ runnerPid: process.pid, runId: 'run-b' });
   expect(captured).toMatchObject({ requesterSessionBootstrap: { attribution: { accountId: 'account-b' } } });
-  // A person whose sign-in is here keeps using their own accounts.
-  expect(captured && 'lentConnectedAccounts' in captured).toBe(encrypted);
+  expect(captured && 'lentConnectedAccounts' in captured).toBe(lends);
 });
 
 it.each([
@@ -274,7 +278,7 @@ it.each([
   expect(identity.lentAccountsOwnMachine).toBe(ownMachine);
 });
 
-it("reopens only the helper Agent's named loan and respects withdrawal", async () => {
+it.each(['e2ee', 'plain'] as const)("opens the helper Agent's named loan only for the admitted guest and respects withdrawal (%s)", async accountEncryptionMode => {
   const running = run('running');
   const target = readBackendTargetKeyV2(running.backendTarget)!;
   const serviceId = 'happier.agent.codex/openai-codex';
@@ -287,12 +291,26 @@ it("reopens only the helper Agent's named loan and respects withdrawal", async (
     content: { kind: 'connectedService' as const, authenticationModeId: 'oauth',
       credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1 as const, values: { accessToken: 'lent-fixture' } } },
   };
-  const requester = { attribution: running.requesterWorkAttributionV1!, homeServerIdentityId: 'home',
-    guestWorkKey: 'work-key', startValues: { defaultsByAgentTargetKey: { [target]: selection(account.accountId) } } };
+  const attribution = running.requesterWorkAttributionV1!;
+  const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
+    accountId: attribution.accountId, custodianAccountId: 'computer-owner', serverIdentityId: 'srv_helper_home',
+    machineId: 'machine', installationId: 'installation', requestId: 'start-guest-agent', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'machine', machineId: 'machine' }, restrictedTarget: true,
+    ...(accountEncryptionMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+  } });
+  const requester = { attribution, homeServerIdentityId: 'home', start,
+    ...(accountEncryptionMode === 'e2ee' ? { guestWorkKey: 'work-key' } : {}), startValues: {
+      sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: [target] },
+      defaultsByAgentTargetKey: { [target]: selection(account.accountId) },
+    } };
   const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242,
     processStartTimeMs: 1, startedBy: 'daemon', happySessionId: 'session', scopedSessionRequester: requester,
     lentConnectedAccounts: new Map() };
-  await retainExecutionRunState({ ...running, sessionId: 'session' });
+  await retainExecutionRunState({ ...running, sessionId: 'session', admittedAccountId: requester.attribution.accountId });
+  const ownerRun = { ...running, runId: 'owner-run', admittedAccountId: 'computer-owner',
+    requesterWorkAttributionV1: { ...requester.attribution, accountId: 'computer-owner' } };
+  await retainExecutionRunState({ ...ownerRun, sessionId: 'session' });
   let withdrawn = false;
   const readHelperGrants = vi.fn(async () => withdrawn ? { connectedAccountMissing: true as const }
     : { grants: { environment: {}, teamCredentials: [], connectedServices: new Map([[serviceId, granted]]) },
@@ -302,13 +320,17 @@ it("reopens only the helper Agent's named loan and respects withdrawal", async (
     isCurrent: () => true, getApiMachineForSessions: () => null, readHelperGrants });
   const identity = await capture({ runnerPid: 4242, runId: running.runId });
   if (!identity || !('identity' in identity) || !identity.lentConnectedAccounts) throw new Error('The loan reader was not captured');
-  await expect(identity.lentConnectedAccounts(selection(account.accountId))).resolves.toMatchObject({ ok: true, accounts: new Map([[serviceId, granted]]) });
+  expect(await identity.lentConnectedAccounts(selection(account.accountId))).toMatchObject({ ok: true, accounts: new Map([[serviceId, granted]]) });
   const credential = { kind: 'connectedService', ...account };
   expect(readHelperGrants).toHaveBeenLastCalledWith('session', { ...requester, startConnectedAccounts: [credential] }, [
     { serviceId, credential },
   ]);
-  await expect(identity.lentConnectedAccounts(selection('account-named-by-the-computer')))
-    .resolves.toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+  expect(await identity.lentConnectedAccounts(selection('account-named-by-the-computer')))
+    .toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+  const owner = await capture({ runnerPid: 4242, runId: ownerRun.runId });
+  if (!owner || !('identity' in owner) || !owner.lentConnectedAccounts) throw new Error('The owner Run was not captured');
+  expect(await owner.lentConnectedAccounts(selection(account.accountId)))
+    .toMatchObject({ ok: false, code: 'connected_account_not_lent' });
   expect(readHelperGrants).toHaveBeenCalledOnce();
   withdrawn = true;
   await expect(identity.lentConnectedAccounts(selection(account.accountId))).rejects.toMatchObject({ code: 'credential_unavailable' });

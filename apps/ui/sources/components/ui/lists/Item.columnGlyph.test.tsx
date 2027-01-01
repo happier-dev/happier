@@ -63,3 +63,49 @@ describe('Item glyph in a navigation column', () => {
     );
   });
 });
+
+/** A row in or outside a side pane: its glyph's size, how its box holds the mark, and where the title starts. */
+async function lead(input: Readonly<{ pane: boolean; mark: 'glyph' | 'avatar'; density?: 'compact'; page?: boolean }>) {
+  const { Item } = await import('./Item');
+  const { ListPresentationProvider, SidePaneBodyProvider } = await import('./listPresentation');
+  const { StyleSheet, View } = await import('react-native');
+  const row = (
+    <Item
+      title="Compare delivery prices"
+      density={input.density}
+      showChevron={false}
+      {...(input.mark === 'glyph'
+        ? { icon: <Glyph name="tree-structure" /> }
+        : { leftElement: <View testID="row-glyph" style={{ width: 24, height: 24 }} /> })}
+    />
+  );
+  const placed = input.page === false ? row : <ListPresentationProvider value="page">{row}</ListPresentationProvider>;
+  const screen = await renderScreen(input.pane ? <SidePaneBodyProvider>{placed}</SidePaneBodyProvider> : placed);
+  const mark = screen.findByTestId('row-glyph')!;
+  let box = mark.parent;
+  while (box && typeof StyleSheet.flatten(box.props?.style)?.marginRight !== 'number') box = box.parent;
+  const style = StyleSheet.flatten(box!.props.style);
+  const width = typeof style.width === 'number' ? style.width : style.minWidth;
+  return { size: mark.props.size, align: style.alignItems, titleStart: width + (style.marginLeft ?? 0) + style.marginRight };
+}
+
+describe('Item glyph in a side pane', () => {
+  it('draws every row glyph at one size from the text edge and keeps one title edge beside avatars', async () => {
+    const { SIDE_PANE_ROW_GLYPH_PX } = await import('./listPresentation');
+    const page = await lead({ pane: true, mark: 'glyph' });
+    const list = await lead({ pane: true, mark: 'glyph', density: 'compact', page: false });
+    const avatar = await lead({ pane: true, mark: 'avatar' });
+    expect(page).toEqual({ size: SIDE_PANE_ROW_GLYPH_PX, align: 'flex-start', titleStart: avatar.titleStart });
+    expect(list).toEqual(page);
+    // An avatar stays centred on the glyph column.
+    expect(avatar.align).toBe('center');
+  });
+
+  it('leaves rows outside a side pane as they are', async () => {
+    const { PAGE_LIST_METRICS } = await import('./pageListMetrics');
+    const { ITEM_ICON_GLYPH_SIZE } = await import('./itemDensityMetrics');
+    expect(await lead({ pane: false, mark: 'glyph' })).toMatchObject({ size: PAGE_LIST_METRICS.rowIconGlyphPx, align: 'center' });
+    expect(await lead({ pane: false, mark: 'glyph', density: 'compact', page: false }))
+      .toMatchObject({ size: ITEM_ICON_GLYPH_SIZE.compact, align: 'center' });
+  });
+});

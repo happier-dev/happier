@@ -823,7 +823,8 @@ export async function buildTypeScriptPackageDist({
       if (!explicitOutputDir) {
         await rm(stagedDistDir, { recursive: true, force: true }).catch(() => {});
       }
-      if (isolateCompilerState) {
+      // In a checkout that goes after one use nothing builds on it: it is as large as the output itself.
+      if (isolateCompilerState || commandEnv.HAPPIER_WORKSPACE_CHECKOUT_ONCE === '1') {
         await rm(compilerWorkTree.workDir, { recursive: true, force: true }).catch(() => {});
       }
       await rm(backupDir, { recursive: true, force: true }).catch(() => {});

@@ -102,7 +102,7 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
     }>;
     model: Pick<
         NewSessionSimplePanelProps,
-        'permissionMode' | 'nativeSandbox' | 'permissionModeLock' | 'allowedPermissionModes' | 'permissionModeAttribution' | 'handlePermissionModeChange' | 'modelMode' | 'setModelMode' | 'modelOptions' | 'modelPickerProps' | 'modelPickerPresentation'
+        'permissionMode' | 'nativeSandbox' | 'permissionModeLock' | 'allowedPermissionModes' | 'permissionModeAttribution' | 'approvalInvolvement' | 'chosenForStart' | 'handlePermissionModeChange' | 'modelMode' | 'setModelMode' | 'modelOptions' | 'modelPickerProps' | 'modelPickerPresentation'
     > & Readonly<{
         modelOptionsProbeState: ModelOptionsProbeState;
     }>;

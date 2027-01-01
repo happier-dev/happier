@@ -74,22 +74,21 @@ it('compiles language recognition with zero Shiki payload modules and preserves 
 });
 
 it('starts the plugin hosts with the Design identity and none of its render or Work modules', async () => {
-    const designRoot = resolve(process.cwd(), '../../packages/plugins/design');
-    const designExports: Record<string, Record<string, string>> = JSON.parse(readFileSync(resolve(designRoot, 'package.json'), 'utf8')).exports;
-    const staticImports = async (entryPoints: string[]) => {
-        const result = await build({ entryPoints, bundle: false, format: 'esm', platform: 'browser', outdir: 'unwritten', metafile: true, write: false });
-        return Object.values(result.metafile!.outputs).flatMap(output => output.imports)
-            .filter(dependency => dependency.kind !== 'dynamic-import').map(dependency => dependency.path);
-    };
-    const designPackage = '@happier-dev/plugins-design';
-    const designImports = new Set((await staticImports([
-        'hostedWeb/PluginHostedWebPane.tsx', 'surfaces/PluginSurfaceHost.tsx', 'surfaces/pluginSurfaceActionDispatch.ts',
-    ].map(file => resolve(process.cwd(), 'sources/components/plugins', file))))
-        .filter(specifier => specifier === designPackage || specifier.startsWith(`${designPackage}/`)));
-    expect(designImports.size).toBeGreaterThan(0);
-    for (const specifier of designImports) {
-        const source = designExports[`.${specifier.slice(designPackage.length)}`]['happier-source'];
-        expect(await staticImports([resolve(designRoot, source)]), `${specifier} loads more than the identity`).toEqual([]);
+    const designIdentityImport = '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+    const designIdentitySource = resolve(process.cwd(), '../../packages/protocol/src/artifacts/artifactDesignBuildActionIdsV1.ts');
+    const hosts = ['hostedWeb/PluginHostedWebPane.tsx', 'surfaces/PluginSurfaceHost.tsx', 'surfaces/pluginSurfaceActionDispatch.ts'];
+    const result = await build({
+        entryPoints: [...hosts.map(file => resolve(process.cwd(), 'sources/components/plugins', file)), designIdentitySource],
+        bundle: false, format: 'esm', platform: 'browser', outdir: 'unwritten', metafile: true, write: false,
+    });
+    for (const output of Object.values(result.metafile!.outputs)) {
+        const staticImports = output.imports.filter(dependency => dependency.kind !== 'dynamic-import').map(dependency => dependency.path);
+        if (output.entryPoint && resolve(process.cwd(), output.entryPoint) === designIdentitySource) {
+            expect(staticImports).toEqual([]);
+        } else {
+            expect(staticImports).toContain(designIdentityImport);
+            expect(staticImports.filter(specifier => specifier.startsWith('@happier-dev/plugins-design'))).toEqual([]);
+        }
     }
 });
 
@@ -106,3 +105,30 @@ it('does not allocate parallel lazy entries for Expo-owned workspace routes', ()
     visit(ast);
     expect(parallelEntries).toEqual([]);
 });
+
+it('starts with the shapes of computer and connection proofs and without the ML-DSA library that makes and checks them', async () => {
+    const protocol = resolve(process.cwd(), '../../packages/protocol/src');
+    const { metafile } = await build({
+        entryPoints: [resolve(process.cwd(), 'index.ts'), resolve(process.cwd(), 'sources/app/(app)/_layout.tsx')],
+        bundle: true, format: 'esm', platform: 'browser', outdir: 'unwritten', metafile: true, write: false, jsx: 'automatic', logLevel: 'silent',
+        conditions: ['happier-source'], resolveExtensions: ['.web.tsx', '.web.ts', '.tsx', '.ts', '.js', '.json'],
+        // Only what loads at once is followed, in the App and in this repository's packages. A checkout may lack the generated files.
+        plugins: [{ name: 'start-graph', setup: ({ onResolve }) => onResolve({ filter: /.*/ }, ({ kind, path }) => {
+            if (kind === 'entry-point') return undefined;
+            const followed = kind !== 'dynamic-import' && /^(?:@\/|\.|@happier-dev\/)/.test(path)
+                && !/\.(?:css|gif|html|jpe?g|lottie|mp3|png|riv|svg|ttf|wasm|wav|webp|woff2?|generated(?:\.js)?)$/.test(path);
+            return followed ? undefined : { path, external: true };
+        }) }],
+    });
+    const loaded = Object.entries(metafile!.inputs).map(([file, { imports }]) => ({ file: resolve(process.cwd(), file), imports }));
+    const files = new Set(loaded.map(({ file }) => file));
+    for (const shapes of ['machines/identity/installationKeySchemas.ts', 'machines/identity/installationIdentity.ts', 'crypto/accountMlDsa65.ts',
+        'machines/machineStoredContent.ts', 'ephemeralRunner/activation.ts', 'machines/peer/mediation/ephemeralPeerRouteProofV2.ts']) {
+        expect(files.has(resolve(protocol, shapes)), shapes).toBe(true);
+    }
+    for (const checker of ['ephemeralRunner/runnerStatements.ts', 'crypto/mlDsa65.ts']) {
+        expect(files.has(resolve(protocol, checker)), checker).toBe(false);
+    }
+    expect(loaded.flatMap(({ file, imports }) => imports.filter(({ kind, path }) =>
+        kind !== 'dynamic-import' && path.startsWith('@noble/post-quantum/')).map(({ path }) => `${file} -> ${path}`))).toEqual([]);
+}, 60_000);

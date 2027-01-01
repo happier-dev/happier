@@ -5,6 +5,7 @@ export {
     ConversationChannelRelationIdV1ProtocolSchema,
     ConversationCollectionRowRevisionV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
+export { CHANNEL_STATE_INGRESS_SELECTOR_V1 } from './actionIds.js';
 
 export const ConversationChannelRelationIdV1Schema = ConversationChannelRelationIdV1ProtocolSchema;
 export type ConversationChannelRelationIdV1 = ReturnType<

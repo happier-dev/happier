@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import { TeamErrorV1Schema } from '../../teams/errors.js';
 import { HomeGovernanceErrorV1Schema } from './errors.js';
@@ -132,7 +133,7 @@ export const HomeComputeProviderRemoveInputV1Schema = lazyZodSchema(() => z.stri
 export type HomeComputeProviderRemoveInputV1 = z.infer<typeof HomeComputeProviderRemoveInputV1Schema>;
 
 const teamScope = () => ({ teamId: TeamRefInputV1Schema.shape.teamId });
-export const TeamComputeErrorV1Schema = lazyZodSchema(() => z.union([TeamErrorV1Schema, HomeGovernanceErrorV1Schema]));
+export const TeamComputeErrorV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([HomeGovernanceErrorV1Schema, TeamErrorV1Schema])));
 const teamProviderPolicyRead = () => ({ ...providerPolicyRead(), includeMemberOverrides: z.optional(z.literal(true)) });
 export const TeamComputeGetInputV1Schema = lazyZodSchema(() => z.strictObject({ ...teamScope(), ...teamProviderPolicyRead() }));
 const standardHoursPerMemberPerMonth = () => z.nullable(z.number().check(z.minimum(0)));
@@ -173,8 +174,9 @@ export const TeamComputeProviderKeyReplaceInputV1Schema = lazyZodSchema(() => z.
   z.strictObject({ ...replaceKeyFields(), ...teamProviderPolicyRead(), brokerJob: BrokerJobV1Schema, ...teamScope() }),
 ]));
 export const TeamComputeProviderRemoveInputV1Schema = lazyZodSchema(() => z.extend(z.omit(HomeComputeProviderRemoveInputV1Schema, {
-  withdrawal: true, abandonment: true, removeWithoutBrokerWithdrawal: true,
+  abandonment: true,
 }), { ...teamScope(), ...teamProviderPolicyRead() }));
+export type TeamComputeProviderRemoveInputV1 = z.infer<typeof TeamComputeProviderRemoveInputV1Schema>;
 export const INVALID_COMPUTE_PROVIDER_ENTRY = 'invalid_compute_provider_entry';
 export const TeamComputeReadV1Schema = lazyZodSchema(() => z.extend(z.omit(HomeComputeReadV1Schema, { access: true, plansDecide: true }), {
   memberLimit: TeamComputeMemberLimitV1Schema,

@@ -9,6 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import { describeExperimentReason } from './experimentCopy';
+import { describeExperimentTryQuestion } from './experimentQuestionTitles';
 import type { ExperimentTry, ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
@@ -16,21 +17,23 @@ import type { ExperimentAnswering } from './useExperimentAnswer';
 export function ExperimentQuestion(props: ExperimentAnswering & Readonly<{ view: ExperimentView; item: ExperimentTry }>) {
     const { view, item, onAnswer, answering } = props;
     const { theme } = useUnistyles();
-    const title = item.value === null ? item.name : t('experiments.rounds.askTitle', { name: item.name, value: view.measure.format(item.value) });
+    // Only a better try can be built on; after one that nobody could decide, the person says whether it goes on at all.
+    const better = item.outcome === 'kept';
+    const refusal = better ? 'leave_out' : 'finish';
     return (
         <View testID="experiment-question" style={styles.root}>
             <View style={styles.mark}><Icon name="hand" size={ICON_SIZE.md} color={theme.colors.text.primary} /></View>
             <View style={styles.body}>
                 <View style={styles.words}>
-                    <Text variant="body" emphasis="semiBold">{title}</Text>
-                    <Text variant="body" style={styles.quiet}>{item.outcome === 'kept' ? t('experiments.rounds.fromThis')
+                    <Text variant="body" emphasis="semiBold">{describeExperimentTryQuestion(view, item)}</Text>
+                    <Text variant="body" style={styles.quiet}>{better ? t('experiments.rounds.fromThis')
                         : t('experiments.rounds.next', { reason: describeExperimentReason(item, view).replace(/[.\u3002]$/, '') })}</Text>
                     {props.problem ? <FieldErrorText testID="experiment-question-problem">{props.problem}</FieldErrorText> : null}
                 </View>
                 {onAnswer ? (
                     <View style={styles.buttons}>
-                        <RoundButton testID="experiment-finish" size="small" display="secondary" title={t('experiments.rounds.finish')} loading={answering === 'finish'} disabled={answering !== null} onPress={() => onAnswer('finish')} />
-                        <RoundButton testID="experiment-continue" size="small" title={t('experiments.resume')} loading={answering === 'continue'} disabled={answering !== null} onPress={() => onAnswer('continue')} />
+                        <RoundButton testID={better ? 'experiment-leave-out' : 'experiment-finish'} size="small" display="secondary" title={better ? t('common.no') : t('experiments.rounds.finish')} loading={answering === refusal} disabled={answering !== null} onPress={() => onAnswer(refusal)} />
+                        <RoundButton testID="experiment-continue" size="small" title={better ? t('common.yes') : t('experiments.resume')} loading={answering === 'continue'} disabled={answering !== null} onPress={() => onAnswer('continue')} />
                     </View>
                 ) : null}
             </View>

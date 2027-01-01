@@ -1,3 +1,4 @@
+import { readWorkspaceWritesTighteningV1, resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { randomUUID } from 'node:crypto';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { SessionRolesConfigurationSetRpcV1Schema, readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -65,7 +66,7 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
       }
       const currentWrites = await (params.readCallerWorkspaceWrites?.(callerContext) ?? null);
       if (currentWrites === null) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-      callerWrites = currentWrites === 'deny' || context.sessionActionOrigin?.workspaceWrites === 'deny' ? 'deny' : currentWrites;
+      callerWrites = resolveWorkspaceWritesV1(currentWrites, context.sessionActionOrigin?.workspaceWrites);
     }
     const overridesRead = await params.readSettingsOverrides?.(context?.signal)
       ?? { status: 'unavailable' as const, reason: 'source-unavailable' };
@@ -94,8 +95,8 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
       const nextMetadata = writeSessionRoleConfigurationV1ToMetadata(metadata as Record<string, unknown>, request.configuration);
       if (authority !== 'present_user') {
         const current = readSessionRolesV1(metadata);
-        if ((callerWrites === 'deny' || readSessionWorkspaceWritesV1(metadata, { roleSourceInventory, settingsOverrides }) === 'deny')
-          && readSessionWorkspaceWritesV1(nextMetadata, { roleSourceInventory, settingsOverrides }) !== 'deny') {
+        const nextWrites = readSessionWorkspaceWritesV1(nextMetadata, { roleSourceInventory, settingsOverrides }) ?? 'allow';
+        if (resolveWorkspaceWritesV1(callerWrites, readSessionWorkspaceWritesV1(metadata, { roleSourceInventory, settingsOverrides }), nextWrites) !== nextWrites) {
           return { ok: false, errorCode: 'role_policy_denied', error: 'role_policy_denied' } as const;
         }
         const roleIds = new Set([...Object.keys(request.configuration.overrides), ...Object.keys(request.configuration.sessionRoles),
@@ -104,10 +105,8 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
         for (const roleId of roleIds) {
           const before = resolveRoleSelectionV1({ roleId, roleSourceInventory, settingsOverrides, sessionRoles: current ?? undefined });
           const after = resolveRoleSelectionV1({ roleId, roleSourceInventory, settingsOverrides, sessionRoles: request.configuration });
-          if (callerWrites === 'deny' && after.ok && after.selection.workspaceWrites === 'allow') {
-            return { ok: false, errorCode: 'role_policy_denied', error: 'role_policy_denied' } as const;
-          }
-          if (before.ok && before.selection.workspaceWrites === 'deny' && (!after.ok || after.selection.workspaceWrites !== 'deny')) {
+          const nextRoleWrites = after.ok ? after.selection.workspaceWrites : 'allow';
+          if (resolveWorkspaceWritesV1(callerWrites, before.ok ? before.selection.workspaceWrites : undefined, nextRoleWrites) !== nextRoleWrites) {
             return { ok: false, errorCode: 'role_policy_denied', error: 'role_policy_denied' } as const;
           }
         }
@@ -119,16 +118,15 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
     };
     let candidate = await readCandidate();
     if (!candidate.ok) return candidate;
-    let preparedDeny = false;
+    const preparedWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
     // Never relax native policy until the registered metadata owner has accepted
     // the new configuration and the host synchronizes at prompt admission.
-    if (candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny' && params.prepareWorkspaceWritesPolicy) {
-      const prepared = await params.prepareWorkspaceWritesPolicy('deny', {
+    if (preparedWorkspaceWrites && params.prepareWorkspaceWritesPolicy) {
+      const prepared = await params.prepareWorkspaceWritesPolicy(preparedWorkspaceWrites, {
         authority, surface: context?.localActionContext?.surface ?? 'rpc', ...(context?.signal ? { signal: context.signal } : {}),
       });
       if (!prepared.ok) return { ok: false, errorCode: prepared.errorCode, error: prepared.errorCode };
-      preparedDeny = true;
-    } else if (candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny') {
+    } else if (preparedWorkspaceWrites) {
       return { ok: false, errorCode: 'role_policy_unenforceable', error: 'role_policy_unenforceable' };
     }
     if (isCopyTargetCurrent && !await isCopyTargetCurrent()) {
@@ -136,11 +134,12 @@ export function registerSessionRoleConfigurationHandler(params: Readonly<{
     }
     candidate = await readCandidate();
     if (!candidate.ok) return candidate;
-    if (!preparedDeny && candidate.workspaceWrites === 'deny' && candidate.previousWorkspaceWrites !== 'deny') {
+    const nextWorkspaceWrites = readWorkspaceWritesTighteningV1(candidate.workspaceWrites, candidate.previousWorkspaceWrites);
+    if (nextWorkspaceWrites && nextWorkspaceWrites !== preparedWorkspaceWrites) {
       if (!params.prepareWorkspaceWritesPolicy) {
         return { ok: false, errorCode: 'role_policy_unenforceable', error: 'role_policy_unenforceable' };
       }
-      const prepared = await params.prepareWorkspaceWritesPolicy('deny', {
+      const prepared = await params.prepareWorkspaceWritesPolicy(nextWorkspaceWrites, {
         authority, surface: context?.localActionContext?.surface ?? 'rpc', ...(context?.signal ? { signal: context.signal } : {}),
       });
       if (!prepared.ok) return { ok: false, errorCode: prepared.errorCode, error: prepared.errorCode };

@@ -115,7 +115,7 @@ const nativeBack = vi.hoisted(() => {
     type HardwareBackHandler = () => boolean | null | undefined;
     let handlers: HardwareBackHandler[] = [];
     return {
-        platformOS: 'web' as 'web' | 'android',
+        platformOS: 'web' as 'web' | 'android' | 'ios',
         addEventListener: (eventName: string, handler: HardwareBackHandler) => {
             if (eventName !== 'hardwareBackPress') {
                 throw new Error(`Unexpected native BackHandler event: ${eventName}`);
@@ -325,6 +325,7 @@ vi.mock('expo-router', async () => {
             push: (value: unknown) => { routerPushes.push(value); },
             replace: (value: unknown) => { routerReplacements.push(value); },
             back: routerBack,
+            canGoBack: () => false,
         },
         stackOptionsCapture: {
             record: (options: StackScreenOptionsInput) => {
@@ -1396,6 +1397,31 @@ describe('plugin app page host route (EU-5b)', () => {
             expect(taskBack.props.label).toBe('Tasks');
             await taskBack.props.onPress();
             expect(routerReplacements.at(-1)).toBe(`${root}/${encodeURIComponent('tasks,mine')}?view=tasks`);
+            await task.unmount();
+
+            // Opened from somewhere else, Back returns there and says so; without a known origin it names nothing.
+            const pageRef = { kind: 'plugin:happier.triage:triage', params: { pluginId, localId } };
+            for (const [origin, label] of [
+                [{ target: { kind: 'inbox', params: {} }, title: 'Inbox' }, 'Inbox'],
+                [{ target: pageRef, title: 'PRs & Issues' }, 'Tasks'],
+                [undefined, undefined],
+            ] as const) {
+                const back = vi.fn();
+                const opened = await renderPage({ pluginId, localId, subPath: taskPath, view: 'tasks',
+                    projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' }, headerStyle: 'toolbar', tasksView: true }),
+                    wrap: children => <AuthProvider initialCredentials={pageConnection!.credentials}>
+                        <DestinationInstanceHost tabId="phone-triage" ref={pageRef}
+                            pathname={`${root}/${taskPath.split('/').map(encodeURIComponent).join('/')}`} phone focused visible
+                            navigation={{ push() {}, replace() {}, back, canGoBack: () => true, readBackPlace: () => origin }}>
+                            {children}
+                        </DestinationInstanceHost>
+                    </AuthProvider> });
+                const openedBack = opened.findByTestId('workspace-destination-header')!.findByType(DefaultBackButton);
+                expect(openedBack.props.label).toBe(label);
+                await openedBack.props.onPress();
+                expect(back).toHaveBeenCalledOnce();
+                await opened.unmount();
+            }
         } finally {
             window.mockRestore();
             releaseRead();
@@ -1450,6 +1476,37 @@ describe('plugin app page host route (EU-5b)', () => {
         }
     });
 
+    it.each([
+        [{ target: { kind: 'inbox', params: {} }, title: 'Inbox' }, 'Inbox'],
+        [undefined, 'PRs & Issues'],
+    ] as const)('names where the history leads on Back, before the list the page declares behind an item (%j)', async (origin, label) => {
+        const { Dimensions } = await import('react-native');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const pluginId = 'happier.triage';
+        const localId = 'triage';
+        const entry = buildTriageEntryRouteSegmentV1({
+            source: { pluginId: 'happier.scm.forge.github', localId: 'github-forge' }, kindId: 'issue', collisionScope: 'github:1', entryId: '54',
+        });
+        try {
+            const page = await renderPage({ pluginId, localId, subPath: entry, projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' } }),
+                wrap: children => <AuthProvider initialCredentials={pageConnection!.credentials}>
+                    <DestinationInstanceHost tabId="phone-triage" ref={{ kind: 'plugin:happier.triage:triage', params: { pluginId, localId } }}
+                        pathname={`/plugins/${pluginId}/${localId}/${encodeURIComponent(entry)}`} phone focused visible
+                        navigation={{ push() {}, replace() {}, back() {}, canGoBack: () => true, readBackPlace: () => origin }}>
+                        {children}
+                    </DestinationInstanceHost>
+                </AuthProvider> });
+            await vi.waitFor(() => expect(reactNativeSurfaceProps.length).toBeGreaterThan(0));
+            await act(async () => { await readRenderContext().hostApi.replacePageLocation(entry, { backLocation: 'lens' }); });
+            expect(page.findByTestId('workspace-destination-header')!.findByType(DefaultBackButton).props.label).toBe(label);
+        } finally {
+            window.mockRestore();
+        }
+    });
+
     it('draws no Back on a rail page\'s own place, and draws it over a detail the page pushed', async () => {
         // A main screen (the rail destination's own route) is left through the tab bar, never Back (owner 11-10).
         // Its own place is its location's root, wherever its search or lens moved the location; a detail it
@@ -1469,6 +1526,57 @@ describe('plugin app page host route (EU-5b)', () => {
             await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
         });
         expect(stackOptions.at(-1)?.headerBackVisible).not.toBe(false);
+    });
+
+    it.each(['ios', 'android'] as const)("names what an open Task stands inside after Back in the %s phone's own bar", async (platform) => {
+        const { Dimensions } = await import('react-native');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+        const { DestinationTitlePublication } = await import('../workspace/DestinationInstanceHost');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        nativeBack.platformOS = platform;
+        await restorePageAccount();
+        const { pluginId, localId } = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        await primePageArtifact(pluginId);
+        const task = 'tasks,mine/' + buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'ship',
+        });
+        const model = composeAppProjection(daemonProjection({ primaryPage: { pluginId, localId, label: 'Tasks' } }));
+        // The phone's own stack draws the bar: the page can only tell it its tab's name and its options.
+        const render = await createPageRenderer({ pluginId, localId, wrap: children => <NavigationTitleChromeProvider showsTitle>
+            <DestinationTitlePublication instance={null}>{children}</DestinationTitlePublication>
+        </NavigationTitleChromeProvider> });
+        const screen = await renderScreen(render(model, task));
+        type Place = readonly Readonly<{ key: string; label: string; onPress: () => void }>[];
+        const readChrome = () => (reactNativeSurfaceProps.at(-1) as Readonly<{ privateHostBindings?: Readonly<{ presentationHost?: Readonly<{
+            pageChrome?: Readonly<{ publishBack?: unknown; publishPlace?: (place: Place | null) => void }> }> }> }> | undefined)?.privateHostBindings?.presentationHost?.pageChrome;
+        const bar = async () => {
+            const left = stackOptions.at(-1)?.headerLeft as (() => React.ReactElement) | undefined;
+            if (left === undefined) return null;
+            const drawn = await renderScreen(left());
+            const words = ['Tasks', 'New checkout', 'Build'].filter(word => drawn.root.findAll(node => node.props.children === word).length > 0);
+            await drawn.unmount();
+            return words;
+        };
+        try {
+            await vi.waitFor(() => expect(readChrome()?.publishPlace).toBeTypeOf('function'));
+            expect(readChrome()?.publishBack).toBeUndefined();
+            expect(await bar()).toEqual(['Tasks']);
+
+            const publish = readChrome()!.publishPlace!;
+            await act(async () => { publish([{ key: 'job', label: 'New checkout', onPress: () => undefined }]); });
+            expect(await bar()).toEqual(['Tasks', 'New checkout']);
+
+            // The Task closes, and the next one opened stands in nothing: the old place is gone.
+            await act(async () => { publish(null); });
+            await screen.update(render(model, 'tasks,mine'));
+            expect(await bar()).toBeNull();
+            await screen.update(render(model, task));
+            expect(await bar()).toEqual(['Tasks']);
+        } finally {
+            viewport.mockRestore();
+        }
     });
 
     it('tells a mounted phone toolbar page that its navigation leaves the name to the page\'s large title', async () => {
@@ -2314,6 +2422,71 @@ describe('plugin app page host route (EU-5b)', () => {
             browser.restore();
             viewport.mockRestore();
         }
+    });
+
+    it('names what a Task opened over another page stands inside, after the Back that returns there', async () => {
+        const { Dimensions } = await import('react-native');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        await restorePageAccount();
+        const { pluginId, localId } = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        await primePageArtifact(pluginId);
+        const subPath = 'tasks,mine/' + buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'ship',
+        });
+        const back = vi.fn();
+        const screen = await renderPage({ pluginId, localId, subPath,
+            projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'Tasks' } }),
+            wrap: children => <AuthProvider initialCredentials={pageConnection!.credentials}>
+                <DestinationInstanceHost tabId="task-over-board" ref={{ kind: `plugin:${pluginId}:${localId}`, params: {} }}
+                    pathname={buildPluginAppPageRoutePath({ pluginId, localId, subPath })} phone focused visible
+                    navigation={{ push() {}, replace() {}, back, canGoBack: () => true }}>{children}</DestinationInstanceHost>
+            </AuthProvider> });
+        const readChrome = () => (reactNativeSurfaceProps.at(-1) as Readonly<{ privateHostBindings?: Readonly<{ presentationHost?: Readonly<{
+            pageChrome?: Readonly<{ publishPlace?: (place: readonly Readonly<{ key: string; label: string; onPress: () => void }>[]) => void }> }> }> }> | undefined)
+            ?.privateHostBindings?.presentationHost?.pageChrome;
+        const names = () => screen.findByTestId('workspace-destination-header')!.findAll(node => node.props.children === 'New checkout').length;
+        try {
+            await vi.waitFor(() => expect(readChrome()?.publishPlace).toBeTypeOf('function'));
+            expect(names()).toBe(0);
+            await act(async () => { readChrome()!.publishPlace!([{ key: 'job', label: 'New checkout', onPress: () => undefined }]); });
+            expect(names()).toBeGreaterThan(0);
+            await act(async () => { screen.findByType(DefaultBackButton).props.onPress(); });
+            expect(back).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+            viewport.mockRestore();
+        }
+    });
+
+    it('keeps the comment an address leads to while the page settles on its entry, and drops it for another entry', async () => {
+        const { act } = await import('react-test-renderer');
+        const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        const { pluginId, localId } = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        await primePageArtifact(pluginId);
+        // The link names the owner's Account; the owner's own page writes it as personal.
+        const entry = (entryId: string, collisionScope = 'personal') => buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope, entryId });
+        const linked = entry('ship', 'account:owner');
+        const replace = vi.fn();
+        await renderPage({ pluginId, localId, subPath: linked,
+            projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'Tasks' } }),
+            wrap: children => <DestinationInstanceHost tabId="task-comment" focused visible
+                ref={{ kind: `plugin:${pluginId}:${localId}`, params: { commentId: 'comment-3' } }}
+                pathname={buildPluginAppPageRoutePath({ pluginId, localId, subPath: linked, commentId: 'comment-3' })}
+                navigation={{ push() {}, replace, back() {} }}>{children}</DestinationInstanceHost> });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        await act(async () => { await readRenderContext().hostApi.replacePageLocation(`tasks,mine/${entry('ship')}`); });
+        const settled = new URL(replace.mock.lastCall![0], 'https://happier.test');
+        expect(decodeURIComponent(settled.pathname)).toContain(`tasks,mine/${decodeURIComponent(entry('ship'))}`);
+        expect(settled.searchParams.get('commentId')).toBe('comment-3');
+        await act(async () => { await readRenderContext().hostApi.replacePageLocation(`tasks,mine/${entry('sail')}`); });
+        expect(replace).toHaveBeenLastCalledWith(buildPluginAppPageRoutePath({ pluginId, localId, subPath: `tasks,mine/${entry('sail')}` }));
     });
 
     it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {

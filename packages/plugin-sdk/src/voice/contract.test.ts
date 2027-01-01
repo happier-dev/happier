@@ -532,7 +532,7 @@ describe('Voice author source contract', () => {
       .toEqualTypeOf<Promise<AgentSessionRealtimeAvailability>>();
     expectTypeOf<Parameters<PluginVoiceAgentSessionRealtimeService['start']>>()
       .toEqualTypeOf<[
-        input: AgentSessionRealtimeStartInput,
+        input: Pick<AgentSessionRealtimeStartInput, 'transport'>,
         options?: Readonly<{ signal?: AbortSignal }>,
       ]>();
     expectTypeOf<ReturnType<PluginVoiceAgentSessionRealtimeService['start']>>()

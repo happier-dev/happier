@@ -6,7 +6,7 @@ const PLACES = [['Your server', 'happier home create --ssh shop.example.com', 's
 
 export const html = ({ id, more }) => `<div class="ow sc__two">${head({ id, more, left: true, h2: 'It’s yours.<br>Take it.', p: 'Happier is open source and free to run. Put all of it on your own server with one command, and move it whenever you like.',
     extra: `<div class="eng" role="group" aria-label="Where it runs">${PLACES.map(([name], i) => `<button type="button" aria-pressed="${!i}">${name}</button>`).join('')}</div>` })}
-  <div class="ow__t card"><p class="ow__c"><i>$</i><span>${PLACES[0][1]}</span></p><ul><li>Encrypted storage</li><li>Private address, no open ports</li><li>${CONNECTED}</li></ul><p class="ow__d"><b>${PLACES[0][2]}</b><span>Your Home is running</span></p></div></div>`;
+  <div class="ow__t card"><p class="ow__c"><i>$</i><span>${PLACES[0][1]}</span></p><ul><li>Stored on your own computer</li><li>Private address, no open ports</li><li>${CONNECTED}</li></ul><p class="ow__d"><b>${PLACES[0][2]}</b><span>Your Home is running</span></p></div></div>`;
 
 export function mount(el) {
   const command = el.querySelector('.ow__c span'), facts = [...el.querySelectorAll('.ow__t li')], result = el.querySelector('.ow__d'), buttons = [...el.querySelectorAll('.eng button')]; let at = 0, was = 0;

@@ -3,12 +3,13 @@ import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
-import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
+import { SessionPlanOfferInputV1Schema, SessionPlanOfferOutputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
+import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema, type SessionUserActionDispositionV1 } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionPermissionRemoteGrantRevokeInputV1Schema, SessionPermissionRemoteGrantRevokeOutputV1Schema, SessionPermissionRemoteGrantsListInputV1Schema, SessionPermissionRemoteGrantsListOutputV1Schema, SessionPermissionRemotePendingListInputV1Schema, SessionPermissionRemotePendingListOutputV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionPermissionRemoteRespondOutputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionUserActionRemoteAnswerOutputV1Schema } from '../../../sessions/permissions/v1.js';
 import { VoiceTrackedTargetsActionResultV1Schema } from '../../../sessions/follow/voiceTrackedTargetsCompatibilityV1.js';
@@ -72,7 +73,9 @@ export const SessionUserActionAnswerItemSchema = lazyZodSchema(() =>
 export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
-    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    disposition?: SessionUserActionDispositionV1;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
+    requestId?: string;
     handover?: unknown;
     handoverLocalId?: string;
     requestCreatedAt?: number;
@@ -88,11 +91,24 @@ export function validateSessionUserActionAnswer(
   }>,
   ctx: z.core.$RefinementCtx,
 ): void {
+  if (value.answerConsentOutcome !== undefined) {
+    if (value.requestId === undefined || value.requestCreatedAt === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'A consent outcome requires the exact question occurrence' });
+    }
+    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined
+      || value.disposition !== undefined || value.handover !== undefined || value.handoverLocalId !== undefined || value.reason !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'A consent outcome is a complete answer' });
+    }
+    return;
+  }
   if ((value.disposition === 'hand_over') !== (value.handover !== undefined)) {
     ctx.addIssue({ code: 'custom', path: ['handover'], message: 'handover belongs to hand_over' });
   }
   if (value.disposition !== undefined) {
     const given = value.disposition !== 'pass_up';
+    if (value.disposition === 'later' && (value.requestId === undefined || value.handoverLocalId !== undefined || value.reason !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'Later requires the original question occurrence' });
+    }
     if (given && value.requestCreatedAt === undefined) {
       ctx.addIssue({ code: 'custom', path: ['requestCreatedAt'], message: 'Name the question by its creation time' });
     }
@@ -173,12 +189,13 @@ export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictOb
   sessionId: z.optional(z.string().check(z.minLength(1))),
   requestId: z.optional(z.string().check(z.minLength(1))),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
-  disposition: z.optional(z.enum(['pass_up', 'hand_over', 'take_back'])),
+  disposition: z.optional(z.enum(['pass_up', 'hand_over', 'take_back', 'later'] satisfies SessionUserActionDispositionV1[])),
   /** Only a present person gives a question away; the message itself is posted by the giver's client afterwards. */
   handover: z.optional(SessionQuestionHandoverChangeV1Schema),
   handoverLocalId: z.optional(SessionQuestionHandoverMessageV1Schema.shape.localId),
   reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
+  answerConsentOutcome: z.optional(SessionAnswerConsentOutcomeV1Schema),
   updatedPermissions: z.optional(StrictJsonValueSchema),
   // Activity question taps stamp their notification turn, as for permission answers.
   turnId: SessionPermissionRespondInputSchema.shape.turnId,
@@ -189,7 +206,7 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
   const shape = userActionAnswerItemShape();
   const item = z.strictObject({ ...shape, question: z.optional(shape.question) })
     .check(z.superRefine(validateUserActionAnswerItem));
-  const { handover: _handover, ...answerShape } = SessionUserActionAnswerInputSchema.shape;
+  const { handover: _handover, answerConsentOutcome: _answerConsentOutcome, ...answerShape } = SessionUserActionAnswerInputSchema.shape;
   return z.strictObject({
     ...answerShape,
     disposition: z.optional(z.literal('pass_up')),
@@ -570,9 +587,27 @@ function createSessionInteractionActionSpecs() {
     inputSchema: SessionPermissionRemoteGrantRevokeInputV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
+    id: SESSION_PLAN_OFFER_ACTION_ID_V1, approval: { result: 'none' },
+    title: 'Offer a plan',
+    description: 'Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Set plan.trackerDestination to the configured tracker address only if the person asked to track the job there. Publishing creates no Tasks.',
+    sideEffectClass: 'write', changesAccount: false,
+    executionPlacement: 'session', agentMachineReach: 'outside',
+    safety: 'safe', placements: [],
+    toolExposure: { agent: 'direct', mcp: 'direct' },
+    bindings: { mcpToolName: 'session_plan_offer', rpcMethod: SESSION_PLAN_OFFER_ACTION_ID_V1 },
+    surfaces: { ui: false, voice: false, agent: true, mcp: false, cli: false, rpc: false },
+    inputHints: { fields: [
+      { path: 'mode', title: 'Mode', widget: 'select', options: [{ value: 'wait', label: 'Wait' }, { value: 'continue', label: 'Continue' }] },
+      { path: 'plan', title: 'Plan', widget: 'json' },
+      { path: 'begunParts', title: 'Begun parts', widget: 'json' },
+    ] },
+    inputSchema: SessionPlanOfferInputV1Schema,
+    outputSchema: SessionPlanOfferOutputV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
     id: 'session.needs_you.raise', approval: { result: 'optional', flow: 'deferred' },
     title: 'Ask the user',
-    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send.',
+    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send. To ask for a key, token or password, set projectSecret and ask from a Session in the Project where the work will run; never ask anybody to write a value into the chat or an answer.',
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe',
@@ -591,6 +626,8 @@ function createSessionInteractionActionSpecs() {
       { path: 'title', title: 'Title', widget: 'text' },
       { path: 'questions', title: 'Questions', widget: 'json', description: 'A question needs an answer unless you set required: false. Set picture on a choice or question, or page on a question. Use { artifactId, bodyVersion, description } with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.' },
       { path: 'assumption', title: 'Continue-mode assumption', widget: 'text', prompt: 'A few words that finish “Continuing with …”, for example “server totals”.' },
+      { path: 'task', title: 'Task', widget: 'json', description: 'The Task the question is about: { taskId, ownerAccountId }. Leave ownerAccountId out for a Task of the Account this Session works for.' },
+      { path: 'projectSecret', title: 'Key for the Project', widget: 'json', description: 'One choice where the person adds the secret this Project asks for by name: { name, choiceId }. Use exactly one singleChoice question with at least two choices, without allowCustom, allowNote, isSecret or questionKind. Name what the key is for in that choice’s label and what needs it in its description. Declare the name first with projects.setup.set and intent {"kind":"addVariableNames","names":[name]}, which the person confirms and which reports names that are already there; a key for an undeclared name reaches nobody. Sessions started later get the key, this one doesn’t. An answer is no proof that the key was added or works.' },
       { path: 'recommendation', title: 'Recommendation', widget: 'text' },
       { path: 'reason', title: 'Reason', widget: 'text' },
       { path: 'lasting', title: 'Lasting decision', widget: 'boolean' },

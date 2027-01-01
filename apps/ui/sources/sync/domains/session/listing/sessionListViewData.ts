@@ -39,7 +39,7 @@ import { isManagedWorkspaceRefV2, type QualifiedProjectKeyV1, type WorkspaceRefV
 import { createSessionProjectKeyResolverV1, resolveSessionProjectKeyV1, resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
-import { buildProjectGroupDisplayIndex, projectGroupIdentityKey, type SessionListFallbackGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
+import { buildProjectGroupDisplayIndex, projectGroupIdentityKey, qualifySessionListFallbackTitles, type SessionListFallbackGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { resolveWorkspaceDisplayPresentation } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import { buildSessionWorkspaceFallbackOrderKey, readSessionWorkspaceFallbackIdentity } from './sessionWorkspaceOrderKeys';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
@@ -54,6 +54,7 @@ export type SessionListViewItem =
         presentationAnchorGroupKey?: string;
         workspaceKey?: string;
         projectKey?: QualifiedProjectKeyV1;
+        fallbackGroupDisplay?: SessionListFallbackGroupDisplay;
         seedSessionId?: string | null;
         workspaceScopeHint?: Readonly<{ serverId: string; machineId: string; rootPath: string }> | null;
         serverId?: string;
@@ -456,6 +457,7 @@ function pushProjectGroupsToList(params: Readonly<{
     const getUniqueMachineByHomeDir = () => (
         uniqueMachineByHomeDir ?? (uniqueMachineByHomeDir = buildUniqueMachineByHomeDir(params.machines))
     );
+    const fallbackDisplays = resolveFallbackGroupDisplays(params.groups);
     for (const group of params.groups) {
         // A folder header already shows its rows' path; a group without a folder leaves the row subtitle in place.
         const headerShowsPath = group.displayPath !== null;
@@ -483,6 +485,7 @@ function pushProjectGroupsToList(params: Readonly<{
                 groupKey,
                 workspaceKey,
                 ...(group.projectKey ? { projectKey: group.projectKey } : {}),
+                fallbackGroupDisplay: fallbackDisplays.get(group.key),
                 seedSessionId: group.sessions[0]?.id ?? null,
                 workspaceScopeHint,
                 machine: group.machine,
@@ -493,18 +496,31 @@ function pushProjectGroupsToList(params: Readonly<{
             sessions: group.sessions,
             workspacesBySessionId: group.workspacesBySessionId,
             projectKeysBySessionId: group.projectKeysBySessionId,
-            fallbackGroupDisplay: resolveFallbackGroupDisplay(group),
+            fallbackGroupDisplay: fallbackDisplays.get(group.key),
             variant,
             serverScopeMeta: params.serverScopeMeta,
         });
     }
 }
 
-function resolveFallbackGroupDisplay(group: ProjectGroup): SessionListFallbackGroupDisplay | undefined {
-    if (group.projectKey || group.bucket === 'shared' || !group.displayPath) return undefined;
-    return { groupKey: group.key, title: resolveWorkspaceDisplayPresentation({
-        scope: null, workspaceRefs: [], fallbackPathLabel: group.displayPath,
-    }).displayTitle };
+function resolveFallbackGroupDisplays(groups: readonly ProjectGroup[]): ReadonlyMap<string, SessionListFallbackGroupDisplay> {
+    return qualifySessionListFallbackTitles(groups.flatMap(group => {
+        if (group.bucket === 'shared' || !group.displayPath) return [];
+        // Before the Project list arrives, an accepted Project is known here only by a Session's folder.
+        const workspace = group.workspacesBySessionId.values().next().value;
+        const place = group.baseline ?? (workspace?.t === 'workspaceScope' ? workspace : undefined);
+        const rootPath = place?.rootPath;
+        const acceptedTitle = group.baseline ? group.displayPath : rootPath ? resolveWorkspacePathBasenameV1(rootPath) : null;
+        return [{
+            groupKey: group.key,
+            machineId: place?.machineId ?? group.machine.id,
+            accepted: group.projectKey !== undefined,
+            title: group.projectKey ? acceptedTitle ?? group.displayPath : resolveWorkspaceDisplayPresentation({
+                scope: null, workspaceRefs: [], fallbackPathLabel: group.displayPath,
+            }).displayTitle,
+            rootPath,
+        }];
+    }));
 }
 
 function resolveWorkspaceScopeHintForGroup(params: Readonly<{
@@ -688,10 +704,11 @@ function pushSessionSectionToList(params: Readonly<{
     const workspacesBySessionId = new Map<string, SessionFolderWorkspaceRefV1>();
     const projectKeysBySessionId = new Map<string, QualifiedProjectKeyV1>();
     const fallbackGroupDisplaysBySessionId = new Map<string, SessionListFallbackGroupDisplay>();
+    const fallbackDisplays = resolveFallbackGroupDisplays(projectGroups);
     for (const group of projectGroups) {
         for (const [id, workspace] of group.workspacesBySessionId) workspacesBySessionId.set(id, workspace);
         if (group.projectKey) for (const session of group.sessions) projectKeysBySessionId.set(session.id, group.projectKey);
-        const fallbackDisplay = resolveFallbackGroupDisplay(group);
+        const fallbackDisplay = fallbackDisplays.get(group.key);
         if (fallbackDisplay) for (const session of group.sessions) fallbackGroupDisplaysBySessionId.set(session.id, fallbackDisplay);
     }
     const dateGroupedSessions = sortSessionListRenderableSessionsNewestUpdatedFirstIfNeeded([...params.sessions]);

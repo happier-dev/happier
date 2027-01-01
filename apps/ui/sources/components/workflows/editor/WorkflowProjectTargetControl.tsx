@@ -10,6 +10,7 @@ import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happie
 
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { SessionPlacementChips, useSessionPlacementPopovers, type SessionPlacementChipsHandle, type SessionPlacementChipTrigger, type SessionPlacementChoiceProps } from '@/components/sessions/new/placement/SessionPlacementChips';
+import { formatProjectFolderChipLabel } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
 import type { CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
 import { readBundledConfiguredSandboxType } from '@/components/machines/security/isolation/machineIsolationSummary';
 import type { ConfiguredSandboxSelection } from '@/components/sessions/new/placement/configuredSandboxMachineChoices';
@@ -29,6 +30,7 @@ import { useSessionAuthoringChipRenderContext } from '@/components/sessions/auth
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
+import { FieldValueText } from '@/components/ui/forms/FieldValueText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -49,13 +51,16 @@ import {
     isWorkflowPoolProject,
     isWorkflowProjectTarget,
     isWorkflowTriggerProject,
+    startsInContainerProjectFolder,
     workflowCloudProject,
     workflowPoolProject,
     type WorkflowAuthoringTarget,
+    type WorkflowConversation,
     type WorkflowPoolProject,
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { hasUnresolvedRequesterDirectories, resolveDefaultDirectoryForMachine, resolveMachineHomeDirectory } from '@/utils/sessions/machineDefaultDirectory';
 import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
@@ -67,6 +72,7 @@ import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAcco
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import type { WorkflowApprovalStarts } from '../presentation/workflowApprovalStarts';
+import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { Modal } from '@/modal';
 
 /**
@@ -118,9 +124,6 @@ const styles = StyleSheet.create((theme) => ({
     fixedPath: {
         ...Typography.mono(),
     },
-    path: {
-        ...Typography.mono(),
-    },
     chip: { maxWidth: '100%', flexShrink: 1 },
     chipLabel: { minWidth: 0, flexShrink: 1 },
 }));
@@ -142,10 +145,14 @@ export function useWorkflowPlace(params: Readonly<{
     target: WorkflowAuthoringTarget | WorkflowPoolProject | null | undefined;
     machineName: string | null;
     machineHomeDir?: string | null;
+    /** The definition's conversation, which keeps a Dev Container preset's project folder. */
+    conversation?: WorkflowConversation;
 }>): Readonly<{
     machineName: string | null;
-    /** `null`: the work has no folder or repository. */
+    /** A concrete folder or repository, when one is saved. */
     code: Readonly<{ kind: 'repository' | 'directory'; value: string; label: string }> | null;
+    folderLabel: string | null;
+    projectFolder: Readonly<{ kind: 'project_folder' }> | undefined;
     summary: string | null;
     /** The saved cloud computer chosen here, once it is read. */
     preset: OpenedManagedMachinePresetV1 | null;
@@ -172,13 +179,17 @@ export function useWorkflowPlace(params: Readonly<{
         : directory ? { kind: 'directory' as const, value: directory, label: formatPathRelativeToHome(directory, machineHomeDir, {
             homeLabel: t('workspacePresentation.homeFolder'),
         }) } : null;
+    const projectFolder = target && code === null && startsInContainerProjectFolder(target, params.conversation)
+        ? { kind: 'project_folder' as const } : undefined;
+    const folderLabel = code?.label ?? (projectFolder ? formatProjectFolderChipLabel(projectFolder) : null);
+    const shownFolder = folderLabel ?? (target && (made || typeof target.directory !== 'string') ? t('newSession.folder.noFolder') : null);
     const summary = !target || machineName === null ? null : [
         machineName,
-        ...(code ? [code.label] : made || typeof target.directory !== 'string' ? [t('newSession.folder.noFolder')] : []),
+        ...(shownFolder === null ? [] : [shownFolder]),
         ...(configuredSandbox ? [held?.name ?? readBundledConfiguredSandboxType(configuredSandbox)
             ?? t('homeSettings.choices.sandbox')] : []),
     ].join(' · ');
-    return { machineName, code, summary, preset: preset ? held : null, presetLoading: preset !== null && held === null && heldLoading };
+    return { machineName, code, folderLabel, projectFolder, summary, preset: preset ? held : null, presetLoading: preset !== null && held === null && heldLoading };
 }
 
 export type WorkflowWhereRowRenderer = (row: 'machine' | 'folder' | 'workspace', label: string, control: React.ReactNode) => React.ReactNode;
@@ -210,7 +221,11 @@ type WorkflowProjectTargetControlProps = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     purpose?: 'workflow' | 'trigger' | 'background';
     allowRestrictedSchedule?: boolean;
+    /** The work waits for a computer of the person: one that is off can be chosen, and nothing that is made for a Run is offered. */
+    waitsForOwnComputer?: boolean;
     target: WorkflowAuthoringTarget | null | undefined;
+    /** The definition's conversation, which keeps a Dev Container preset's project folder. */
+    conversation?: WorkflowConversation;
     /** With `onChangePool`: the host can start on a Machine Pool, so Pools are offered; `pool` is the one it holds instead of `target`. */
     pool?: WorkflowPoolProject | null;
     onChangePool?: (target: WorkflowPoolProject) => void;
@@ -277,7 +292,8 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         ? undefined
         : props.machines?.find((candidate) => candidate.id === target.machineId);
     const machineHomeDir = machine?.metadata?.homeDir ?? props.machineHomeDir ?? undefined;
-    const place = useWorkflowPlace({ target: props.pool ?? target, machineName: props.machineName, machineHomeDir });
+    const place = useWorkflowPlace({ target: props.pool ?? target, machineName: props.machineName, machineHomeDir,
+        conversation: props.conversation });
     const machineEditable = props.machines !== undefined || props.machineEditable === true;
     const editable = props.onChange !== undefined && (machineEditable || props.directoryEditable === true);
     // Machine and folder are New Session's two chips and pickers (owner 2026-11-12); the checkout follows.
@@ -289,6 +305,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             accountLifetime={props.accountLifetime}
             purpose={props.purpose}
             allowRestrictedSchedule={props.allowRestrictedSchedule}
+            waitsForOwnComputer={props.waitsForOwnComputer}
             target={target ?? null}
             pool={props.pool}
             onChangePool={props.onChangePool}
@@ -297,6 +314,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             machineEditable={props.machineEditable}
             machineName={props.pool ? place.machineName : props.machineName}
             machineHomeDir={machineHomeDir ?? null}
+            projectFolder={place.projectFolder}
             onChange={props.onChange}
             testIDPrefix={testIDPrefix}
             {...(props.part === undefined ? {} : { part: props.part })}
@@ -364,16 +382,15 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         // Read-only: what is, on the same rows (FIN-DESIGN-REVIEW M7).
         return (
             <>
-                {props.renderRow('machine', t('newSession.wizardSection.machine'), <Text testID={`${testIDPrefix}-machine`}
-                    style={place.machineName === null ? styles.unresolved : styles.value}>
+                {props.renderRow('machine', t('newSession.wizardSection.machine'), <FieldValueText testID={`${testIDPrefix}-machine`}>
                     {place.machineName ?? (target === undefined || target === null ? t('workflows.editor.targetNotChosen') : t('workflows.editor.targetOtherMachine'))}
-                </Text>)}
+                </FieldValueText>)}
                 {target === undefined || target === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
-                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? [styles.value, styles.path] : styles.value}>
-                        {place.code?.label ?? t('newSession.folder.noFolder')}
-                    </Text>)}
+                    <FieldValueText testID={`${testIDPrefix}-project-directory-readonly`} mono={place.code?.kind === 'directory'}>
+                        {place.folderLabel ?? t('newSession.folder.noFolder')}
+                    </FieldValueText>)}
                 {props.workspace === undefined ? null : props.renderRow('workspace', t('workflows.workspace.title'),
-                    <Text testID={`${testIDPrefix}-workspace-readonly`} style={styles.value}>{workflowWorkspaceFieldLabel(props.workspace.value)}</Text>)}
+                    <FieldValueText testID={`${testIDPrefix}-workspace-readonly`}>{workflowWorkspaceFieldLabel(props.workspace.value)}</FieldValueText>)}
             </>
         );
     }
@@ -389,7 +406,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             {props.renderChip?.({ field: 'machine', title: t('newSession.wizardSection.machine'), value: place.machineName,
                 placeholder: t('workflows.editor.targetNotChosen'), anchorRef: React.createRef<View>(), open: false, disabled: true, onPress: noop,
                 testID: `${testIDPrefix}-machine` })}
-            {props.renderChip?.({ field: 'folder', title: t('newSession.wizardSection.folder'), value: place.code?.label ?? null,
+            {props.renderChip?.({ field: 'folder', title: t('newSession.wizardSection.folder'), value: place.folderLabel,
                 placeholder: t('newSession.folder.noFolder'), anchorRef: React.createRef<View>(), open: false, disabled: true, onPress: noop,
                 testID: `${testIDPrefix}-project-directory-readonly` })}
         </>;
@@ -403,7 +420,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                     <Text testID={`${testIDPrefix}-project-directory-readonly`} style={styles.fixed} numberOfLines={2}>
                         {target === undefined || target === null ? t('newSession.folder.chooseMachineFirst')
                             : place.code ? <Text style={place.code.kind === 'directory' ? styles.fixedPath : undefined}>{place.code.label}</Text>
-                                : t('newSession.folder.noFolder')}
+                                : place.folderLabel ?? t('newSession.folder.noFolder')}
                     </Text>
                 ) : (
                     // A fixed place is a fact of the start, said in one quiet line (lab flRun: the
@@ -416,7 +433,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                         {target === undefined || target === null ? null : <>
                             {' \u00B7 '}
                             <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? styles.fixedPath : undefined}>
-                                {place.code?.label ?? t('newSession.folder.noFolder')}
+                                {place.folderLabel ?? t('newSession.folder.noFolder')}
                             </Text>
                         </>}
                     </Text>
@@ -464,17 +481,22 @@ function WhereChipIcon(): React.ReactElement {
     return <Icon name="desktop" size={14} color={theme.colors.text.secondary} />;
 }
 
+type SessionPlacementProjectFolder = Parameters<typeof SessionPlacementChips>[0]['projectFolder'];
+
 type WorkflowWhereInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** `workflow` and `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
     purpose?: 'workflow' | 'trigger' | 'background';
     allowRestrictedSchedule?: boolean;
+    waitsForOwnComputer?: boolean;
     target: WorkflowAuthoringTarget | null;
     /** The host's eligible Machines; absent with `machineEditable`: this Home's Machines resolved when opened. */
     machines?: readonly Machine[];
     machineEditable?: boolean;
     machineName: string | null;
     machineHomeDir: string | null;
+    /** The work starts in the Dev Container's own project folder. */
+    projectFolder?: SessionPlacementProjectFolder;
     /** Absent: the place is decided (an accepted Run) and only shown. */
     onChange?: (target: WorkflowAuthoringTarget) => void;
 }>;
@@ -598,11 +620,12 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         // A folder or repository already chosen for a cloud computer or another Pool stays chosen.
         onChangePool?.(workflowPoolProject({ homeId, poolId: chosen.poolId }, pool?.sessionPlacement ?? presetPlacement ?? undefined));
     }, [onChangePool, pool, presetPlacement]);
-    const latest = React.useRef({ target, pool, serverId, workspaceRefs, onChange, onChangePool });
-    latest.current = { target, pool, serverId, workspaceRefs, onChange, onChangePool };
+    const latest = React.useRef({ target, pool, serverId, machineHomeDir, workspaceRefs, onChange, onChangePool });
+    latest.current = { target, pool, serverId, machineHomeDir, workspaceRefs, onChange, onChangePool };
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
         if (latest.current.target !== openedFor) return;
-        latest.current.onChange?.(setWorkflowProjectDirectory({ current: openedFor, directory,
+        const selectedDirectory = resolveAbsolutePath(directory, latest.current.machineHomeDir);
+        latest.current.onChange?.(setWorkflowProjectDirectory({ current: openedFor, directory: selectedDirectory,
             serverId: latest.current.serverId, workspaceRefs: latest.current.workspaceRefs }));
     }, []);
     const selectPath = React.useCallback((directory: string) => {
@@ -617,10 +640,11 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: selectMachine,
             ...(props.purpose === 'workflow' || detachedPress || (props.purpose === 'trigger' && props.allowRestrictedSchedule)
-                ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
+                ? {} : { resolveMachineAvailability: props.waitsForOwnComputer ? waitingMachineAvailability : workflowMachineAvailability }),
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
-            ...(!detachedPress ? { managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project } : {}),
-            ...(!detachedPress && serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
+            ...(!detachedPress ? { managedPlacementPreset: presetPlacement,
+                ...(props.waitsForOwnComputer ? {} : { onSelectManagedPreset: selectManagedPreset, project }) } : {}),
+            ...(!detachedPress && !props.waitsForOwnComputer && serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
                 workKind: WORKFLOW_ISOLATION_WORK_KIND, selected: sandboxPlacement?.configuredSandbox, onSelect: selectConfiguredSandbox,
             } } : {}) } : {}),
         onSelectPath: selectPath,
@@ -644,6 +668,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
                 ...(filesPlacement.projectFiles.gitHubApp ? { gitHubApp: filesPlacement.projectFiles.gitHubApp } : {}) } : null,
         selectedFolder: filesPlacement.projectFilesSource ?? null,
         noFolderSelected: filesPlacement.projectFiles?.kind === 'none',
+        // Listed while it is the choice, so the open picker says what its field says; choosing it again keeps it.
+        ...(props.projectFolder ? { projectFolderOption: { selected: true, onSelect: () => {} } } : {}),
         onSelectRepository: selected => {
             if (selected.branch) changeFiles({
                 kind: 'git_clone', source: selected.source, branch: selected.branch,
@@ -724,6 +750,7 @@ function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
     return (
         <SessionPlacementChips
             {...choice}
+            projectFolder={props.projectFolder}
             // The open picker reads this Home's Pools itself, beside its Machines.
             {...(props.onChangePool === undefined && props.machinePoolPurpose === undefined ? {} : {
                 machinePoolChoice: { groups: NO_POOL_GROUPS,
@@ -801,6 +828,8 @@ const EMPTY_RECENT_PATHS: readonly string[] = [];
 /** Placement for work that requires a computer with Full access. */
 const workflowMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = machine => machine.accessClass === 'restricted'
     ? { selectable: false, detail: t('errors.restrictedMachineOperationUnsupported') } : undefined;
+const waitingMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = (machine, serverId) =>
+    workflowMachineAvailability?.(machine, serverId) ?? { selectable: true };
 const NO_POOL_GROUPS: ReturnType<typeof useMachinePoolGroups> = [];
 
 /** The canonical checkout picker for the selected project folder, when it is a Git repository. */
@@ -1073,5 +1102,7 @@ export type WorkflowStepPlace = Pick<React.ComponentProps<typeof WorkflowStepWor
         approvals?: WorkflowApprovalStarts;
         /** What the places behind the workflow say for its work, so a step can say which value counts. */
         workSettings?: WorkSettingsReading | null;
+        /** "Each step runs in": where a step runs that says nothing itself. */
+        executionTarget?: WorkflowRunAsTargetKind;
     }>;
 export const WorkflowStepPlaceContext = React.createContext<WorkflowStepPlace | null>(null);

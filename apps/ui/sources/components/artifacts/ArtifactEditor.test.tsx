@@ -867,8 +867,8 @@ describe('ArtifactEditor', () => {
                 expect(Modal.alert).toHaveBeenLastCalledWith('approvals.technicalDetails', expect.stringContaining('not_found'));
             } else {
                 await vi.waitFor(() => expect(screen.findByTestId('artifact-editor:conflict')).not.toBeNull());
-                const writes = homes.requestsFor(path).filter(request => request.method === 'POST');
-                expect(writes.at(-1)?.input).toMatchObject({ expectedHeaderVersion: 1, expectedBodyVersion: 1 });
+                // The reread already shows a newer version, so the old draft is never sent.
+                expect(homes.requestsFor(path).filter(request => request.method === 'POST')).toEqual([]);
             }
             expect(draft()).toBe('My unsaved draft');
             expect(persisted.readPlainBody(id)).toBe(outcome === 'deleted' ? null : 'Concurrent body');

@@ -28,7 +28,7 @@ describe('a suite asks for what its tests need', () => {
 
     it('keeps a question of the same name that means something else', () => {
         const other = { name: 'app_url', valueType: 'json', required: true } as const;
-        const suite = addWorkflowSuiteTest({ ...createWorkflowSuiteDraft('suite'), inputs: [other] }, test('builtin:first', [address]));
+        const suite = addWorkflowSuiteTest({ ...createWorkflowSuiteDraft('suite'), inputs: [other] }, test('builtin:first', [address])).draft;
         expect(suite.inputs).toEqual([other, { ...address, name: 'app_url_2' }]);
         expect(suite.blocks).toMatchObject([{ input: { app_url: { kind: 'input', name: 'app_url_2' } } }]);
     });

@@ -1,9 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { allocateUsageOutcomes, summarizeUsageSessionToMerge } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { ScmWorkEvidenceReadResponseSchema, type ScmBranchWorkEvidence, type ScmPullRequestSummary, type ScmPullRequestWorkEvidence } from '@happier-dev/protocol/scm';
 import { createDeploymentGitRegistry } from '@/deployments/targets/ownServer/exactCommitRelease.testkit';
 import { createGithubForgeHttpFixture } from '@/testkit/scm/githubForgeHttp';
@@ -43,7 +44,8 @@ function recordCommands(commands: ScmCommandInput[]) {
     });
 }
 
-async function commitWitnessedChange(cwd: string, sessionId: string, turnId: string, file: string, contents: string): Promise<string> {
+async function retainWitnessedChange(cwd: string, sessionId: string, turnId: string, file: string, contents: string,
+    attributionScope: 'shared_worktree' | 'no_happier_checkpoint_overlap_observed' = 'shared_worktree'): Promise<void> {
     const scopeId = `${sessionId}:${runGit(cwd, ['rev-parse', '--show-toplevel'])}`;
     const refs = buildRepositoryCheckpointRefs({ scopeId, turnId });
     const context = { cwd, projectKey: 'repo', detection: { isRepo: true, rootPath: cwd, mode: '.git' as const } };
@@ -56,16 +58,44 @@ async function commitWitnessedChange(cwd: string, sessionId: string, turnId: str
         status: 'completed', files: [], provider: 'agent', derivedAt: 1,
         repositoryCheckpoint: {
             version: 1, scopeId, startRef: refs.turnStart!.ref, finalRef: refs.turnFinal!.ref,
-            baseRefSource: 'turn_start', contentConfidence: 'exact', attributionScope: 'shared_worktree',
+            baseRefSource: 'turn_start', contentConfidence: 'exact', attributionScope,
             receipts: [...before.receipts, ...after.receipts],
         },
     } });
+}
+async function commitWitnessedChange(cwd: string, sessionId: string, turnId: string, file: string, contents: string,
+    attributionScope?: Parameters<typeof retainWitnessedChange>[5]): Promise<string> {
+    await retainWitnessedChange(cwd, sessionId, turnId, file, contents, attributionScope);
     runGit(cwd, ['add', '--', file]);
     runGit(cwd, ['commit', '-m', contents.trim()]);
     return runGit(cwd, ['rev-parse', 'HEAD']);
 }
 
 describe('SCM batched work evidence', () => {
+    it('offers positive checkpoint change and dirty checkout facts only to admitted Sessions', async () => {
+        const cwd = realpathSync(createGitWorkspace('happier-work-facts-'));
+        try {
+            runGit(cwd, ['symbolic-ref', 'HEAD', 'refs/heads/feature']);
+            runGit(cwd, ['commit', '--allow-empty', '-m', 'base']);
+            const headSha = runGit(cwd, ['rev-parse', 'HEAD']);
+            await retainWitnessedChange(cwd, 'allowed', 'change', 'change.txt', 'changed',
+                'no_happier_checkpoint_overlap_observed');
+            await retainWitnessedChange(cwd, 'allowed', 'shared', 'shared.txt', 'other');
+            await retainWitnessedChange(cwd, 'allowed', 'unselected', 'unselected.txt', 'other',
+                'no_happier_checkpoint_overlap_observed');
+            const { call } = createTestGitRpcManager({ workingDirectory: cwd });
+            const sessions = [{ sessionId: 'allowed', cwd, turnIds: ['change', 'shared'] },
+                { sessionId: 'refused', cwd, turnIds: ['change'] }];
+            const extended = ScmWorkEvidenceReadResponseSchema.parse(await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ,
+                { sessions }, { kind: 'scm.workEvidence.admitted', admissions: [{ kind: 'session.write', sessionId: 'allowed' }] }));
+            expect(extended.sessions[0]).toMatchObject({ sessionId: 'allowed', changedTurnIds: ['change'],
+                pendingBranch: { repositoryKey: expect.any(String), branch: { ref: 'refs/heads/feature', headSha } } });
+            expect(extended.sessions[1]).toMatchObject({ sessionId: 'refused', status: 'error' });
+            expect(extended.sessions[1]).not.toHaveProperty('pendingBranch');
+            expect(extended.sessions[1]).not.toHaveProperty('changedTurnIds');
+        } finally { rmSync(cwd, { recursive: true, force: true }); }
+    });
+
     it('keeps all PR-state witnesses when branches are unsupported and preserves the exact turn selection', () => {
         const states = ['open', 'closed', 'merged'] as const;
         const evidence = states.map(state => ({ ...pullRequest, pullRequest: { ...pullRequest.pullRequest, state } }));
@@ -136,7 +166,7 @@ describe('SCM batched work evidence', () => {
             // provenance and graph commands remain per Session.
             const setupLaunches = (reads: readonly ScmCommandInput[], cwd: string) => reads.filter(command =>
                 command.cwd === cwd && (command.args.includes('--is-inside-work-tree')
-                    || command.args.includes('--format=%(refname:short)\t%(HEAD)\t%(upstream:short)')
+                    || (command.args[0] === 'for-each-ref' && command.args.includes('refs/heads'))
                     || command.args.includes('--show-stash')
                     || command.args.includes('worktree') || command.args.includes('remote')
                     || command.args.includes('refs/remotes/*/HEAD') || command.args.includes('MERGE_HEAD')));
@@ -150,7 +180,8 @@ describe('SCM batched work evidence', () => {
             expect.soft(numstatLaunches(singleCheckoutCommands, cwd)).toEqual([]);
             expect.soft(numstatLaunches(commands, cwd)).toEqual([]);
             const dirtyDiffs = numstatLaunches(commands, other);
-            expect.soft(dirtyDiffs).toHaveLength(2);
+            // Hosting discovery and the Work dirt fact each read status once for this checkout.
+            expect.soft(dirtyDiffs).toHaveLength(4);
             expect.soft(dirtyDiffs).toEqual(expect.arrayContaining([
                 ['diff', '--cached', '--numstat', '-z'],
                 ['diff', '--numstat', '-z'],
@@ -170,9 +201,18 @@ describe('SCM batched work evidence', () => {
             runGit(cwd, ['commit', '--allow-empty', '-m', 'base']);
             const baseSha = runGit(cwd, ['rev-parse', 'HEAD']);
             runGit(cwd, ['worktree', 'add', '-b', 'feature', worktree, baseSha]);
+            const firstOwnAuthorSeconds = 946_684_800;
+            const lateSessionStartSeconds = firstOwnAuthorSeconds + 86_400;
+            const rebasedCommitterSeconds = lateSessionStartSeconds + 86_400;
+            const firstOwnCommit = execFileSync('git', ['commit-tree', 'HEAD^{tree}', '-p', baseSha, '-m', 'first own commit'], {
+                cwd: worktree, encoding: 'utf8', env: { ...process.env,
+                    GIT_AUTHOR_DATE: `@${firstOwnAuthorSeconds} +0000`, GIT_COMMITTER_DATE: `@${rebasedCommitterSeconds} +0000` },
+            }).trim();
+            runGit(worktree, ['update-ref', 'HEAD', firstOwnCommit, baseSha]);
             const heads = {
                 main: await commitWitnessedChange(cwd, 'main-session', 'main-turn', 'main.txt', 'main change\n'),
-                feature: await commitWitnessedChange(worktree, 'feature-session', 'feature-turn', 'feature.txt', 'feature change\n'),
+                feature: await commitWitnessedChange(worktree, 'feature-session', 'feature-turn', 'feature.txt', 'feature change\n',
+                    'no_happier_checkpoint_overlap_observed'),
             };
             runGit(cwd, ['worktree', 'add', '--detach', detached, heads.feature]);
             const nameWithOwner = 'owner/linked-parity';
@@ -180,18 +220,19 @@ describe('SCM batched work evidence', () => {
             runGit(cwd, ['remote', 'add', 'origin', cloneUrl]);
             runGit(cwd, ['update-ref', 'refs/remotes/origin/main', heads.main]);
             runGit(cwd, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+            const mergedAtMs = Date.now();
             const missingHead = 'f'.repeat(40);
             const missingBase = 'e'.repeat(40);
             const forge = createGithubForgeHttpFixture({ nameWithOwner, cloneUrl, listPullRequests: query => {
                 const head = query.get('head');
-                if (query.get('state') !== 'open' || (head !== 'owner:main' && head !== 'owner:feature')) return [];
+                if (query.get('state') !== 'closed' || (head !== 'owner:main' && head !== 'owner:feature')) return [];
                 const headBranch = head === 'owner:main' ? 'main' : 'feature';
                 return [
                     { baseSha, headSha: heads[headBranch] },
                     { baseSha, headSha: missingHead },
                     { baseSha: missingBase, headSha: heads.feature },
                 ].map((range, index): ScmPullRequestSummary => ({
-                    provider: forge.provider, number: index + 1, title: `Range ${index}`, state: 'open',
+                    provider: forge.provider, number: index + 1, title: `Range ${index}`, state: 'merged', mergedAtMs,
                     url: `https://github.com/${nameWithOwner}/pull/${index + 1}`, headBranch,
                     baseBranch: 'release', ...range,
                 }));
@@ -211,12 +252,26 @@ describe('SCM batched work evidence', () => {
             const separate = (await Promise.all(selectors.map(selector => read([selector])))).flatMap(result => result.sessions);
             expect(JSON.stringify(batched.sessions)).toBe(JSON.stringify(separate));
             for (const [index, headSha] of [heads.main, heads.feature].entries()) {
-                expect(batched.sessions[index]).toMatchObject({
-                    evidence: [{ commitSha: headSha, pullRequest: { headSha } }],
-                    branchEvidence: [{ commitSha: headSha, branch: { headSha } }],
-                });
-                expect(batched.sessions[index]).not.toHaveProperty('pullRequestsRead');
+                // Closed and merged hosting lists can both contain the same merged PR.
+                const session = batched.sessions[index];
+                if (!session?.evidence) throw new Error(`Missing pull request evidence for ${selectors[index]?.sessionId}`);
+                expect(new Set(session.evidence.map(witness => witness.pullRequest.number))).toEqual(new Set([1]));
+                expect(session.evidence.every(witness => witness.commitSha === headSha && witness.pullRequest.headSha === headSha)).toBe(true);
+                expect(session.branchEvidence).toMatchObject([{ commitSha: headSha, branch: { headSha } }]);
+                expect(session).not.toHaveProperty('pullRequestsRead');
             }
+            const period = { startMs: mergedAtMs - 1000, endMs: mergedAtMs + 1000 };
+            const feature = allocateUsageOutcomes({ evidence: batched.sessions[1]?.evidence ?? [],
+                contributions: [{ id: 'feature-cost', sessionId: 'feature-session', turnId: 'feature-turn',
+                    observedAtMs: mergedAtMs, agentId: null, modelId: null, machineId: null, projectKey: null, workspaceId: null,
+                    source: 'runtime', tokens: { input: 1, output: 0, total: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+                    cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } }] });
+            expect(summarizeUsageSessionToMerge(feature, [
+                { sessionId: 'feature-session', startedAtMs: firstOwnAuthorSeconds * 1000 },
+            ], period)).toMatchObject({ counted: 1, total: 1 });
+            expect(summarizeUsageSessionToMerge(feature, [
+                { sessionId: 'feature-session', startedAtMs: lateSessionStartSeconds * 1000 },
+            ], period)).toBeUndefined();
             expect(batched.sessions[2]).toMatchObject({ status: 'error', evidence: [], branchEvidence: [] });
             expect(batched.sessions[2]).not.toHaveProperty('pullRequestsRead');
         } finally {

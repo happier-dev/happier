@@ -159,6 +159,8 @@ export const SkillListItemV1Schema = lazyZodSchema(() => z.strictObject({
   creator: z.optional(ArtifactSavedByV1Schema),
   owner: z.optional(ArtifactOwnerV1Schema), ownerDisplayName: ArtifactHeaderV1Schema.shape.ownerDisplayName,
   skillId: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)), description: z.nullable(z.string()), revision: SkillRevisionV1Schema,
+  /** What people call the Skill when that differs from `name`, as released 0.2 kept it. Agents read `name`. */
+  title: z.optional(z.string().check(z.minLength(1))),
   rules: z.array(SkillRuleV1Schema), trust: SkillTrustV1Schema, cost: SkillCostV1Schema,
   provenance: SkillProvenanceV1Schema, modified: z.boolean(), updatePolicy: z.enum(['manual', 'auto', 'pinned']), upstream: z.optional(RegistryUpstreamV1Schema),
   lastUsedAt: z.optional(z.number().check(z.int(), z.nonnegative())), createdAt: z.number().check(z.int(), z.nonnegative()), migratedFromContext: z.boolean(), userInvocable: z.boolean(), folderId: z.nullable(z.string()),
@@ -174,6 +176,18 @@ export type SkillUnavailableItemV1 = z.infer<typeof SkillUnavailableItemV1Schema
 
 export const SKILL_NAME_PATTERN_V1 = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 export const SkillNameV1Schema = lazyZodSchema(() => z.string().check(z.regex(SKILL_NAME_PATTERN_V1)));
+const SKILL_NAME_MAX_LENGTH_V1 = 64;
+/** A title in the characters of a Skill's name, neither cut nor trimmed. */
+export function skillNameCharactersV1(title: string): string {
+  return title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+}
+/** The name a new Skill takes from a title, cut at a word; null when no character of it can be in a name. */
+export function skillNameFromTitleV1(title: string): string | null {
+  const name = skillNameCharactersV1(title).replace(/^-|-$/g, '');
+  if (name.length <= SKILL_NAME_MAX_LENGTH_V1) return name || null;
+  const word = name.lastIndexOf('-', SKILL_NAME_MAX_LENGTH_V1);
+  return name.slice(0, word > 0 ? word : SKILL_NAME_MAX_LENGTH_V1);
+}
 const SkillFrontmatterV1Schema = lazyZodSchema(() => z.object({
   name: z.optional(SkillNameV1Schema),
   description: z.optional(z.string()),
@@ -234,7 +248,9 @@ function readFrontmatter(markdown: string, stored: boolean): SkillFrontmatterV1 
     if (opened.document.contents !== null && !isMap(opened.document.contents)) return out;
     try { value = opened.document.toJS(); } catch { return out; }
   }
-  const decoded = SkillFrontmatterV1Schema.safeParse(value);
+  let decoded = SkillFrontmatterV1Schema.safeParse(value);
+  // A stored 0.2 name such as `My Skill` isn't usable, but its description and flags are.
+  if (!decoded.success && stored) decoded = SkillFrontmatterV1Schema.safeParse({ ...(value as object), name: undefined });
   if (!decoded.success) return out;
   if (decoded.data.name) out.name = decoded.data.name;
   if (decoded.data.description) out.description = decoded.data.description;

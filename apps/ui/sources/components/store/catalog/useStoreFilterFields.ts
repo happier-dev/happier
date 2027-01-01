@@ -5,7 +5,7 @@ import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { t } from '@/text';
 import { storeEditorialGroupKey, type StoreColumnField } from './storeColumnAdapter';
 import { storeKinds, type StoreKind } from './storeKinds';
-import { kindCopy } from './storeKindCopy';
+import { kindCopy, storeListingCategoryLabel } from './storeKindCopy';
 import { useAppShellPluginUiProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -44,7 +44,7 @@ export function useStoreFilterFieldsForSources(
             } },
             source,
             verified: { label: t('capabilities.store.community.listing.verified'), icon: 'shield' as const, valueLabel: () => t('capabilities.store.community.listing.verified') },
-            category: { label: t('capabilities.store.search.category'), icon: 'tag' as const, valueLabel: value => categories.get(value) ?? value },
+            category: { label: t('capabilities.store.search.category'), icon: 'tag' as const, valueLabel: value => categories.get(value) ?? storeListingCategoryLabel(value) },
             job: { label: t('capabilities.store.discover.jobsTitle'), icon: 'task' as const, valueLabel: value => jobs.get(value) ?? value },
         };
     }, [curation, source, contributedKinds, localize]);

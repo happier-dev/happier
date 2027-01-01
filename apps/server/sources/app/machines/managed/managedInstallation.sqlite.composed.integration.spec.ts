@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import {
   afterAll,
@@ -10,7 +11,6 @@ import {
 } from 'vitest';
 import axios from 'axios';
 import type { Socket } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import {
@@ -71,13 +71,13 @@ describe('managed installation requester transport (real SQLite)', () => {
     const stranger = await db.account.create({
       data: { encryptionMode: 'plain' },
     });
-    const controllerKeys = tweetnacl.sign.keyPair();
+    const controllerKeys = installationKeyPairFixture();
     const controller = await db.machine.create({
       data: {
         id: randomUUID(),
         accountId: owner.id,
         installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
         active: true,
         metadata: encodePlainMachineStoredContent({
           host: 'controller',
@@ -488,8 +488,8 @@ describe('managed installation requester transport (real SQLite)', () => {
         id: randomUUID(),
         accountId: requester.id,
         installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(
-          tweetnacl.sign.keyPair().publicKey,
+        installationMlDsa65PublicKey: new Uint8Array(
+          installationKeyPairFixture().publicKey,
         ),
         active: true,
         metadata: controller.metadata,

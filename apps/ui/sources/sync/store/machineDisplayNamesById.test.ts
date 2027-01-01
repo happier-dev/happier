@@ -18,15 +18,15 @@ afterEach(() => {
 const named = (id: string, displayName: string) =>
   createMachineFixture({
     id,
-    metadata: createMachineMetadataFixture({ displayName, host: 'nldw6' }),
+    metadata: createMachineMetadataFixture({ displayName, host: 'node6' }),
   });
 
 // QA-DEPLOY-1114 #11: a fact line ("Healthy · {machine}", a Domain's route, a receipt) names a Machine the way the
-// Machine list does, so 14 same-named Machines are not all "NLDW6-3-11-20".
+// Machine list does, so 14 same-named Machines are not all "NODE6-3-11-20".
 it('names Machines in fact lines as the Machine list does: same-named ones told apart, a unique one unchanged', () => {
   const machines = [
-    named('2e0f09b5-aaaa', 'NLDW6-3-11-20'),
-    named('87520e99-bbbb', 'NLDW6-3-11-20'),
+    named('2e0f09b5-aaaa', 'NODE6-3-11-20'),
+    named('87520e99-bbbb', 'NODE6-3-11-20'),
     named('c0ffee00-cccc', 'Studio'),
   ];
   storage

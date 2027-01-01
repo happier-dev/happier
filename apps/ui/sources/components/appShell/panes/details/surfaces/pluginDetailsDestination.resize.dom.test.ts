@@ -1,4 +1,11 @@
 // @vitest-environment jsdom
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
+import { buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import * as React from 'react';
 import { act } from 'react';
@@ -265,7 +272,10 @@ describe('Session plugin File responsive presentation', () => {
             const { storage } = await import('@/sync/domains/state/storage');
             const session = storage.getState().sessions['session-1'];
             if (!session) throw new Error('Expected the seeded Session');
-            storage.getState().applySessions([{ ...session, active: true, activeAt: Date.now() }]);
+            // As a Home sends it: where the Session works stands in its owner's part only.
+            const owner = readSessionOwnerMetadataView(session)!;
+            storage.getState().applySessions([{ ...session, active: true, activeAt: Date.now(), metadataLayoutVersion: 1,
+                metadata: projectSessionSharedMetadataV1({ metadata: owner }) as unknown as typeof session.metadata, ownerMetadataView: owner }]);
         }
         viewport.width = 1280;
         viewport.measure = true;
@@ -386,6 +396,79 @@ describe('Session plugin File responsive presentation', () => {
                         const chatScene = dock?.querySelector('[data-testid="session-cockpit-scene:chat"]');
                         expect(chatScene).not.toBeNull();
                         expect(chatScene?.closest('[inert]')).toBeNull();
+                        // Live under the file from the start, in sight only while the message holds a place of this file.
+                        const inSight = (part: Element | null = dock) => {
+                            for (let node = part; node && node !== container; node = node.parentElement) {
+                                if (getComputedStyle(node).display === 'none') return false;
+                            }
+                            return container.contains(part);
+                        };
+                        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                        const attachment = (key: string, placePath: string, pointed: boolean) => ({
+                            v: 1, instanceId: key, attachment: { pluginId: placement.pluginId, localId: 'place' }, key, value: {},
+                            presentation: { label: key, typeLabel: 'Place', openFile: { kind: 'workspace_file', workspaceId: 'workspace-1',
+                                machineId: 'machine-1', path: placePath, ...(pointed ? { filePosition: { pluginId: placement.pluginId, position: { at: 1 } } } : {}) } },
+                        });
+                        const hold = async (...attachments: ReturnType<typeof attachment>[]) => {
+                            await act(async () => { writeExistingSessionDraft({ scope, sessionId: 'session-1', patch: { attachments }, materializationIntent: 'userEdit' }); });
+                        };
+                        const other = attachment('elsewhere', `other${extension}`, true);
+                        const whole = attachment('whole-file', path, false);
+                        expect(inSight(), 'a draft without a place').toBe(false);
+                        await hold(other, whole);
+                        expect(inSight(), 'places of another file').toBe(false);
+                        await hold(other, whole, attachment('here', path, true));
+                        expect(inSight(), 'a place of this file').toBe(true);
+                        await hold(other, whole);
+                        expect(inSight(), 'the place taken out').toBe(false);
+                        // A question of the Session stands under the file by itself; the message field comes with a place of this file.
+                        const field = dock!.querySelector('[data-testid="agent-input-attachment-drop-target"]');
+                        expect(field).not.toBeNull();
+                        const question = () => dock!.querySelector('[data-testid="agentInput.permissionRequests.fixed"]');
+                        const { storage } = await import('@/sync/domains/state/storage');
+                        const ask = async (requests: Record<string, { tool: string; kind: 'permission'; arguments: object; createdAt: number }>) => {
+                            await act(async () => {
+                                storage.getState().applySessions([{ ...storage.getState().sessions['session-1']!,
+                                    pendingPermissionRequestCount: Object.keys(requests).length, pendingUserActionRequestCount: 0,
+                                    pendingRequestObservedAt: Date.now(), agentState: { requests, completedRequests: null } }]);
+                            });
+                        };
+                        await ask({ ask: { tool: 'Bash', kind: 'permission', arguments: { command: 'ls' }, createdAt: Date.now() } });
+                        await vi.waitFor(() => expect(inSight(question()), 'the question').toBe(true));
+                        expect(inSight(field), 'the field beside a question alone').toBe(false);
+                        await hold(other, whole, attachment('here', path, true));
+                        expect(inSight(question()), 'the question beside a place').toBe(true);
+                        expect(inSight(field), 'the field for the place').toBe(true);
+                        await hold(other, whole);
+                        expect(inSight(field), 'the field once the place is out').toBe(false);
+                        await ask({});
+                        await vi.waitFor(() => expect(inSight(), 'the question answered').toBe(false));
+                        // A change of an Office file is asked at that file only.
+                        const askAbout = async (asked: string | null, version: number) => {
+                            const request = TargetActionApprovalRequestV1Schema.parse({
+                                v: 1, kind: 'plugin_target_action', status: asked ? 'open' : 'canceled', createdAtMs: 5, updatedAtMs: 5,
+                                createdBy: { surface: 'session_agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+                                qualifiedActionId: formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit), summary: 'Change the file',
+                                input: { address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-1', machineId: 'machine-1', path: asked ?? path },
+                                    sha256: 'c'.repeat(64), label: 'The place', place: { format: 'docx', paragraph: 1, text: 'Words' } }, operations: [] },
+                                sourceCustody: { kind: 'development', registeredRootId: 'office' },
+                                policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+                            });
+                            await act(async () => {
+                                storage.getState().applyArtifacts([{ id: 'change-file', title: 'Change the file', draft: false,
+                                    header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request), sessions: ['session-1'],
+                                    sourceServerId: runtime.serverId, headerVersion: version, bodyVersion: version, seq: version, createdAt: 5, updatedAt: 5 + version,
+                                    isDecrypted: true } as DecryptedArtifact]);
+                            });
+                        };
+                        await askAbout(path, 1);
+                        await vi.waitFor(() => expect(inSight(question()), 'a question about this file').toBe(true));
+                        await askAbout(`other${extension}`, 2);
+                        await vi.waitFor(() => expect(inSight(), 'a question about another file').toBe(false));
+                        await askAbout(null, 3);
+                        expect(dock!.querySelector('[data-testid="agent-input-attachment-drop-target"]')).toBe(field);
+                        expect(container.querySelector('[data-testid="session-cockpit-scene:chat"]')).toBe(chatScene);
+                        expect(read()).toMatchObject({ status: 'ready', snapshot: { text, attachments: [{ key: 'elsewhere' }, { key: 'whole-file' }] } });
                     } finally {
                         handlers.dispose();
                     }

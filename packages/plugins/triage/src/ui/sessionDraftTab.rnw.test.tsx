@@ -249,3 +249,120 @@ it.each([
     }
   },
 );
+
+it.each([
+  { button: 'Cancel', creates: 0 },
+  { button: 'Create and start', creates: 1 },
+])('retains a Discussion task draft across both Details remounts and settles via $button', async ({ button, creates }) => {
+  const shared = createTriageEphemeralSharedScopeOriginFixture();
+  const pageScope = shared.forExecutionOrigin('page');
+  const staged = stageTriageTaskDraft(pageScope, {
+    title: 'Initial title', body: 'Initial notes',
+    originDiscussion: { serverId: 'home-a', discussionId: 'discussion-a', title: 'Release checklist', quotes: [
+      { messageId: 'alice', author: 'Alice', text: 'Keep this quote' },
+      { messageId: 'bob', author: 'Bob', text: 'Leave this quote out' },
+    ] },
+  });
+  if (staged === null) throw new Error('The draft could not be staged');
+  const { collections, control } = createTestkitCorpusCollections();
+  const source = createTriageSourceV1Fixture();
+  control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: `r${'0'.repeat(42)}`,
+    sourceQualifiedId: `${source.configuredInstance.instance.source.pluginId}/${source.configuredInstance.instance.source.localId}`,
+    lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: source.configuredInstance }));
+  const accountKv = createTestkitAccountKv();
+  const dataClient: PluginUiDataClient = {
+    collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
+      const collection = definition.id === 'source-instances' ? collections.sourceInstances
+        : definition.id === 'session-links' ? collections.sessionLinks
+          : definition.id === 'user-marks' ? collections.userMarks : null;
+      if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
+      return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
+    },
+    async watchAccountData() { return { dispose() {} }; },
+    accountKv: accountKv.kv,
+    openCollectionQuery: async () => { throw new Error('This mount opens no UI query'); },
+  };
+  const destination = { pluginId: PLUGIN_MANIFEST.id, localId: 'discussion-task-details' };
+  const choice = { kind: 'crew', crewId: 'incident-crew', crewRowId: 'backend', label: 'Backend' } as const;
+  const settlements: PluginUiEphemeralInputSettlementV1[] = [];
+  let createWrites = 0;
+  let opened = 0;
+  const makePage = async (mountNonce: string, launchInput?: typeof staged.input) => createPluginUiTestkit({
+    identity: { instanceId: 'session-draft-remount', mountNonce },
+    authorPlugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+    surface: context => React.cloneElement(renderListSurface(context) as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient }),
+    ...(launchInput === undefined ? {} : { launchInput }),
+    surfaceContext: createSurfaceContextFixture({
+      accountScope: { serverId: 'home-a', accountId: 'my-account' },
+      mount: { kind: 'destination', destination, container: 'detailsTab', instanceKey: staged.input.draftId },
+      targetedContributions: createCapableSource(source),
+    }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: shared.forExecutionOrigin(mountNonce), overlays: true }),
+    handlers: {
+      publishCurrentUiContext: () => {},
+      selectActionInput: () => ({ kind: 'taskParticipant', choice }),
+      settleEphemeralInput: ({ settlement }) => { settlements.push(settlement); },
+      openSurface: () => { opened += 1; },
+      executeAction: async ({ action, input }) => {
+        if (action === 'tasks/create-v1' || action === 'create') {
+          createWrites += 1;
+          return { kind: 'applied', observation: source.getResult };
+        }
+        if (action === TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1) return await listTriageEntries(
+          TriageListEntriesInputV1Schema.parse(input), {
+            sourceInstances: collections.sourceInstances, readSourceSnapshot: async () => ({ contributions: [] }),
+            executeScan: async () => { throw new Error('No source has been configured'); },
+          });
+        if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return await listTriagePinnedEntries(
+          TriageListPinnedEntriesInputV1Schema.parse(input), { collections, nowMs: () => Date.now() });
+        if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) return await readTriageSavedViewsForSurface(
+          TriageReadSavedViewsInputV1Schema.parse(input), { catalog: accountKv.catalog(TRIAGE_SAVED_VIEWS_ACCOUNT_KV_KEY_V1), mintViewId: () => 'unused' });
+        if (action === TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1) return await readTriageActionsForSurface(
+          TriageReadActionsInputV1Schema.parse(input), { catalog: accountKv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
+        throw new Error(`Unexpected Action ${String(action)}`);
+      },
+    },
+  });
+  const title = () => document.querySelector<HTMLTextAreaElement>('[data-testid="triage-task-draft-title"] textarea, textarea[data-testid="triage-task-draft-title"]');
+  const notes = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+  function edit(input: HTMLTextAreaElement | null, value: string) {
+    if (input === null) throw new Error('The draft input did not mount');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  const originalWidth = window.innerWidth;
+  function resize(width: number) {
+    window.innerWidth = width;
+    window.dispatchEvent(new Event('resize'));
+  }
+  resize(1440);
+  let page = await makePage('first-wide', staged.input);
+  try {
+    await expect(page.getByText(DRAFT_PURPOSE)).resolves.toEqual({ content: DRAFT_PURPOSE });
+    await act(async () => { await page.press(await page.findByRole('button', { name: 'Issue' })); });
+    await act(async () => {
+      edit(title(), 'Typed before resize');
+      edit(notes(), 'Edited notes before resize');
+    });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Leave out what Bob said' })); });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Who does it' })); });
+    for (const width of [390, 1440]) {
+      await act(async () => { await page.dispose(); });
+      resize(width);
+      page = await makePage(String(width));
+      expect(title()?.value).toBe('Typed before resize');
+      expect(notes()?.value).toBe('Edited notes before resize');
+      await expect(page.getByText('Keep this quote')).resolves.toBeDefined();
+      await expect(page.queryByText('Leave this quote out')).resolves.toBeUndefined();
+      await expect(page.getByText('1 message left out')).resolves.toBeDefined();
+      await expect(page.getByRole('button', { name: 'Who does it, Backend' })).resolves.toBeDefined();
+    }
+    await act(async () => { await page.press(await page.getByRole('button', { name: button })); });
+    expect(createWrites).toBe(creates);
+    expect(opened).toBe(creates);
+    expect(settlements).toEqual([{ kind: 'cancelled' }]);
+  } finally {
+    await act(async () => { await page.dispose(); });
+    resize(originalWidth);
+  }
+});

@@ -39,7 +39,7 @@ export function ApiTokenCreateRecovery({ controller, tokenId }: Readonly<{
             <Text accessibilityLiveRegion="polite" style={styles.guidance}>{t('settingsApiTokens.encryption.outcomeUnknown')}</Text>
             <Text selectable style={styles.selector}>{tokenId}</Text>
             <RoundButton size="normal" display="inverted" title={t('common.refresh')}
-                testID="settings-api-tokens-create-recovery-refresh" action={controller.refresh} />
+                testID="settings-api-tokens-create-recovery-refresh" action={() => controller.refresh()} />
             <RoundButton size="normal" display="inverted" title={t('settingsApiTokens.revoke.confirm')}
                 action={async () => {
                     if (controller.getState().recoveryTokenId === tokenId) await controller.revokeToken(tokenId);

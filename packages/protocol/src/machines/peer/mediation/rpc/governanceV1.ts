@@ -248,6 +248,8 @@ const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
   [RPC_METHODS.SCM_BLAME_FILE]: 'scm.blame.get',
   [RPC_METHODS.SCM_FILE_READ]: 'scm.file.read',
   [RPC_METHODS.SCM_PULL_REQUEST_GET]: 'scm.pullRequest.get',
+  [RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES]: 'scm.commit.createForFiles',
+  [RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES]: 'scm.pullRequest.openForFiles',
   [RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE]: 'scm.pullRequest.openOrReuse',
   [RPC_METHODS.SCM_PULL_REQUEST_OPEN_COMPOSE]: 'scm.pullRequest.openCompose',
   [RPC_METHODS.SCM_PULL_REQUEST_CHECKOUT]: 'scm.pullRequest.checkout',
@@ -416,6 +418,7 @@ const PMS5_DIRECT_INTERNAL_METHODS = new Set<string>([
   RPC_METHODS.DAEMON_AGENTS_INSTALL_CANCEL,
   RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST,
   RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET,
+  RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1,
   RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_V2_GET,
   RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART,
   RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2,
@@ -437,7 +440,7 @@ const TEAM_CREDENTIAL_BROKER_INTERNAL_METHODS = new Set<string>([
 ]);
 
 // L1 simulator-relay (SIM-P0-1): the viewer→daemon delivery of the server-minted, signed
-// live-stream startRequest is bounded internal transport (the server re-verifies the Ed25519
+// live-stream startRequest is bounded internal transport (the server re-verifies the
 // authorization when the daemon echoes the start), not an ActionSpec action surface.
 const SIMULATOR_RELAY_INTERNAL_METHODS = new Set<string>([
   RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START,

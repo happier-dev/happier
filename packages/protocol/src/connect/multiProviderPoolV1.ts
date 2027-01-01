@@ -2,7 +2,7 @@ import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../ag
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import { CallerInputConstraintsV1Schema } from '../auth/callerInputConstraintsV1.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
@@ -175,6 +175,17 @@ export type MultiProviderPoolLaunchRoute = Readonly<{
   serviceId: string;
   groupId: string;
 }>;
+
+/** Lists each Agent identity a Pool may select, once per qualified identity. */
+export function readMultiProviderPoolAgentIdentitiesV1(pool: MultiProviderPoolV1): readonly PluginContributionIdentityV1[] {
+  const identities = new Map<string, PluginContributionIdentityV1>();
+  for (const model of [...pool.legs.map(leg => leg.fallback), ...pool.models.flat()]) {
+    if (!model) continue;
+    const identity = model.agentTarget.identity;
+    identities.set(buildQualifiedPluginContributionKey(identity), identity);
+  }
+  return [...identities.values()];
+}
 
 type PoolError = 'multi_provider_pool_unavailable' | 'multi_provider_pool_selection_incompatible' | 'multi_provider_pool_mapping_unavailable';
 

@@ -50,6 +50,11 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { buildUpdatedSessionListRenderablePatchFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import type { WorkflowRunListPage } from '@/sync/domains/workflows/workflowRunListActions';
+import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { TaskResourceV1Schema, buildTaskResourceChangeEntityIdV1,
+    type TaskResourceAddressV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useSessionManagedWorkflowRuns, type SessionManagedWorkflowRunsState } from '@/components/workflows/run/useContextManagedWorkflowRuns';
@@ -136,7 +141,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 const discussionBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const artifactReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 const reviewReadBoundary = vi.hoisted(() => ({ request: vi.fn() }));
-const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), rules: vi.fn() }));
+const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), follows: vi.fn(), setFollow: vi.fn(), rules: vi.fn() }));
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let noticeReadRefusalId: string | undefined;
@@ -177,6 +182,7 @@ let model: InboxModel | null = null;
 let executionRunCount: number | null = null;
 let managedMachines: ManagedMachineV1[] = [];
 let readPersonalSessions: (() => Promise<Response>) | undefined;
+let readInboxTasks: ((selection: string | null) => Response) | undefined;
 let readInboxFeatures: (() => Promise<Response>) | undefined;
 let inboxHomeFeatures: ReturnType<typeof createRootLayoutFeaturesResponse>;
 const pendingCensusSessions = new Map<string, ReturnType<typeof createSessionFixture>>();
@@ -301,14 +307,14 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Inbox requires a current Account');
         const publication = availability === 'coverage-only' ? createAppShellPluginUiProjectionPublication() : null;
-        const sections = ['resourcesById', 'actionsById', 'familiesById.pluginUi'] as const;
+        const sections = ['resourcesById'] as const;
         const report = { pluginUiProjection: null, pluginBrowserProjection: null, phase: 'establishing' as const,
             interactionEnabled: false, machineId, serverId, platform: 'web' as const, accountLifetime };
         if (publication) {
             publication.publishSources({ accountLifetime, availabilityInputs: readPluginAccountAvailability(scope).readUiProjectionInputs(),
                 hostBundledUiEnabled: false, activeServerId: serverId, serverProfilesGeneration: 1, activeInventoryLoaded: true,
                 onlineMachineIds: [machineId], selectableMachineIds: [machineId] });
-            publication.publishMachineCurrentness(machineId, accountLifetime, { ...report, currentPresentationSections: sections.slice(0, -1) });
+            publication.publishMachineCurrentness(machineId, accountLifetime, { ...report, currentPresentationSections: ['actionsById'] });
         }
         try {
             const host = <VoiceSessionRuntimeHost />;
@@ -342,7 +348,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const { cancelledRead, read } = reads;
                 await vi.waitFor(() => expect(described).toHaveLength(1));
                 expect(described[0]).toMatchObject({
-                    machineId, sectionDemand: ['resourcesById', 'actionsById', 'familiesById.pluginUi'],
+                    machineId, sectionDemand: ['resourcesById'],
                 });
                 expect(settled).toBe(false);
                 await act(async () => cancelled.abort());
@@ -1350,6 +1356,61 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const { withChannelStateSessionIdentity } = await import('../../../../../packages/plugins/channels/src/collectionMigrations');
         const { sessionPullRequestBindingFixture } =
             await import('../../../../../packages/plugins/channels/src/testkit/sessionPullRequestBindingFixture');
+        const attempt = { sessionId: 'linked-session', runId: 'returned' };
+        const issue = { source: { pluginId: 'happier.scm.github', localId: 'issues' },
+            kindId: 'issue', collisionScope: 'acme/widgets', entryId: '12' };
+        const makeTask = (id: string, title: string, ownerAccountId = lifetime.scope.accountId, {
+            state = 'ready_for_review', issueRef = issue, access = 'owner', deploy = false, merge = false, parentId,
+        }: { parentId?: string; state?: 'ready_for_review' | 'completed'; issueRef?: typeof issue;
+            access?: 'view' | 'edit' | 'owner'; deploy?: boolean; merge?: boolean } = {}) => TaskResourceV1Schema.parse({
+            taskId: id, ownerAccountId, access, version: 3, encryptionMode: 'plain', encryptedDataKey: null,
+            ...(ownerAccountId === lifetime.scope.accountId ? {} : { ownerDisplayName: 'Nora' }),
+            content: { t: 'plain', v: {
+                id, title, about: issueRef, ...(parentId ? { parentId } : {}), state, done: state === 'completed', createdAt: 1, updatedAt: 30,
+                settledClaim: { attempt, expectedVersion: 2 }, report: `What ${id} did`,
+                ...(deploy || merge ? { handoff: {
+                    kind: 'mark_completed_on_merge', taskId: id, attempt, returnVersion: 3,
+                    prRef: { url: 'https://github.com/acme/widgets/pull/42' },
+                    ...(deploy ? { requireCleanDeployment: true, mergeCommitSha: 'a'.repeat(40),
+                        deployTo: { projectSourceId: 'widgets', environmentId: 'production' } } : {}),
+                } } : {}),
+            } },
+        });
+        const own = makeTask('own', 'Returned widgets');
+        const shared = makeTask('shared', 'Returned widgets', 'colleague', { access: 'view' });
+        const finished = makeTask('finished', 'Completed return', lifetime.scope.accountId, { state: 'completed' });
+        const deploying = makeTask('deploy', 'Waiting for deployment', lifetime.scope.accountId, {
+            issueRef: { ...issue, collisionScope: 'acme/payments' }, deploy: true, parentId: 'phase',
+        });
+        const job = makeTask('job', 'Spring release', lifetime.scope.accountId, { state: 'completed' });
+        const phase = makeTask('phase', 'Payments phase', lifetime.scope.accountId, { state: 'completed', parentId: 'job' });
+        const merging = makeTask('merge', 'Ready to merge', lifetime.scope.accountId, {
+            issueRef: { ...issue, collisionScope: 'acme/shipping' }, merge: true,
+        });
+        let returnedTasks: ReturnType<typeof makeTask>[] = [];
+        let taskReadFails = false;
+        const taskReads: (readonly TaskResourceAddressV1[] | null)[] = [];
+        readInboxTasks = selection => {
+            const selected = selection === null ? null : TaskResourceSelectionV1Schema.parse(JSON.parse(selection)).tasks;
+            taskReads.push(selected);
+            if (taskReadFails) return Response.json({ error: 'unavailable' }, { status: 503 });
+            return Response.json({
+                ...(selected ? { selectionApplied: true } : {}),
+                tasks: selected ? returnedTasks.filter(row => selected.some(task =>
+                    task.ownerAccountId === row.ownerAccountId && task.taskId === row.taskId)) : returnedTasks,
+            });
+        };
+        let cursor = 0;
+        const changeTask = (task: TaskResourceAddressV1) => act(async () => {
+            publishActivePluginCollectionChanges([{ cursor: ++cursor, kind: 'kv', changedAt: cursor,
+                entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: task.ownerAccountId, taskId: task.taskId }) }],
+            undefined, lifetime.scope);
+        });
+        let inventoryStatus: ReturnType<typeof useAccountTaskInventory>['status'];
+        function OtherInventoryReader() {
+            inventoryStatus = useAccountTaskInventory(lifetime).status;
+            return null;
+        }
         const state = new MemoryCollection();
         let prSessionUnavailable = false;
         for (const [id, number] of [['one', 1], ['two', 2]] as const) {
@@ -1461,8 +1522,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 phase: 'establishing', interactionEnabled: false, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
                 reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
             const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
-            const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
-                <AppShellPluginUiProjectionValueProvider value={value}><InboxModelProvider><Probe /><MountedInboxContent view="updates" /></InboxModelProvider>
+            let plugins = value;
+            const view = (active: boolean, readInventory = false, shown: 'needs_you' | 'updates' = 'updates', detail?: React.ReactNode) => <PluginSurfaceFocusEligibilityProvider active={active}>
+                <AppShellPluginUiProjectionValueProvider value={plugins}>
+                    {readInventory && <OtherInventoryReader />}
+                    <InboxModelProvider><Probe /><MountedInboxContent view={shown} />{detail}</InboxModelProvider>
                 </AppShellPluginUiProjectionValueProvider></PluginSurfaceFocusEligibilityProvider>;
             screen = await renderScreen(view(false));
             expect(queries).not.toHaveBeenCalled();
@@ -1565,6 +1629,100 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(await readInbox()).toMatchObject(current);
             await screen.update(onDemand);
             expect(await readOnDemand()).toMatchObject(current);
+
+            await screen.update(view(true, true));
+            await vi.waitFor(() => expect(inventoryStatus).toBe('ready'));
+            const initialInventoryReads = [...taskReads];
+            const beforeTaskChanges = watchReads.length;
+            returnedTasks = [job, phase, own, shared, finished, deploying, merging];
+            // Reuse the production change publisher and the same admitted inventory as the second reader.
+            for (const task of returnedTasks) await changeTask(task);
+            await vi.waitFor(() => expect(taskReads.at(-1)).toEqual([
+                { ownerAccountId: merging.ownerAccountId, taskId: merging.taskId },
+            ]));
+            const returnRows = () => model!.items.filter(row => row.focus.kind === 'task_return');
+            expect.soft(returnRows().map(({ title, view }) => [title, view]), 'Only live returns appear, once per full issue').toEqual([
+                ['Ready to merge', 'needs_you'], ['Returned widgets', 'needs_you'], ['Waiting for deployment', 'updates'],
+            ]);
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.ready', { title: 'Waiting for deployment' }));
+            expect.soft(screen.getTextContent(), 'The job, not the phase in between').toContain('Spring release');
+            expect.soft(screen.getTextContent()).not.toContain('Payments phase');
+            await screen.update(view(true, true, 'needs_you'));
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.ready', { title: 'Returned widgets' }));
+            const { isSessionListRowVisible } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+            expect.soft(isSessionListRowVisible(attempt.sessionId, serverId), 'The row reads a worker the Session list lacks, for its mark').toBe(true);
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.several', { count: 2 }));
+            expect.soft(screen.getTextContent()).toContain(t('taskReturned.accept'));
+            expect.soft(screen.getTextContent(), 'A return that only needs its merge does not ask for an Accept').toContain(t('taskReturned.merge'));
+            await screen.update(view(true, true));
+            expect.soft(returnRows().find(row => row.title === 'Ready to merge')?.pageRoute, 'One Task opens itself').toContain('/e%2C');
+            expect.soft(returnRows().find(row => row.title === 'Returned widgets')?.pageRoute, 'Two Tasks open the choice').toMatch(/^\/inbox\?item=/);
+            expect.soft(returnRows().find(row => row.title === 'Waiting for deployment')?.view,
+                'A merged PR waiting for deployment is not a review').toBe('updates');
+            expect.soft(returnRows().find(row => row.title === 'Returned widgets'), 'Two admitted Tasks keep distinct targets and a shared owner')
+                .toMatchObject({ taskReturnTargets: [
+                    expect.objectContaining({ pageRoute: expect.stringContaining('own'), report: 'What own did',
+                        worker: { serverId, sessionId: attempt.sessionId } }),
+                    expect.objectContaining({ pageRoute: expect.stringContaining('shared'), owner: 'Nora', report: 'What shared did' }),
+                ] });
+            expect.soft(initialInventoryReads).toEqual([null]);
+            // One read for the changed Task, then one for each Task above it: a job's pause and access decide its readiness.
+            const readsPerChange = [[job], [phase, job], [own], [shared], [finished], [deploying, phase, job], [merging]];
+            expect.soft(taskReads.slice(initialInventoryReads.length)).toEqual(readsPerChange.flat().map(({ taskId, ownerAccountId }) =>
+                [{ taskId, ownerAccountId }]));
+            expect.soft(watchReads).toHaveLength(beforeTaskChanges);
+
+            taskReadFails = true;
+            await changeTask(own);
+            await vi.waitFor(() => expect(inventoryStatus).toBe('unavailable'));
+            expect.soft(returnRows().map(row => row.title), 'A failed Task read keeps the last return groups').toContain('Returned widgets');
+            expect.soft(model!.items.some(item => item.focus.id === session.id), 'A failed Task read keeps the PR').toBe(true);
+            expect.soft(model!.isComplete, 'A refused Task read is incomplete even while the PR source is ready').toBe(false);
+            expect.soft(model!.showCaughtUp).toBe(false);
+            expect.soft(screen.findHostByTestId('inbox.artifacts_stale')).not.toBeNull();
+            expect.soft(await readInbox()).toMatchObject({ ok: true, result: { status: 'partial', refreshFailed: true } });
+            // A page opened on returns this read never delivered offers the same Retry, not a dead end.
+            const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+            await screen.update(view(true, true, 'needs_you',
+                <InboxItemDetail focus={{ kind: 'task_return', id: 'unread', serverId }} onClose={() => {}} />));
+            expect.soft(screen.findHostByTestId('inbox.task-returns.retry')).not.toBeNull();
+
+            expect.soft(taskReads.slice(initialInventoryReads.length + readsPerChange.flat().length)).toEqual([
+                [{ ownerAccountId: own.ownerAccountId, taskId: own.taskId }],
+            ]);
+            const readsBeforeRetry = taskReads.length;
+            taskReadFails = false;
+            await screen.pressByTestIdAsync('inbox.artifacts_retry');
+            await vi.waitFor(() => expect(inventoryStatus).toBe('ready'));
+            expect(taskReads.slice(readsBeforeRetry), 'Retry reads the inventory once without waiting for another change').toEqual([null]);
+            expect(screen.findHostByTestId('inbox.artifacts_stale')).toBeNull();
+            expect(screen.findHostByTestId('inbox.task-returns.retry')).toBeNull();
+            expect(screen.findHostByTestId('inbox.task-returns.over'), 'Read again, and nothing is left to decide').not.toBeNull();
+
+            const beforeWithdrawal = taskReads.length;
+            returnedTasks = [own, deploying, merging];
+            await changeTask(shared);
+            await vi.waitFor(() => expect(returnRows().find(row => row.title === 'Returned widgets')).toMatchObject({
+                taskReturnTargets: [expect.objectContaining({ pageRoute: expect.stringContaining('own') })],
+            }));
+            expect.soft(taskReads.slice(beforeWithdrawal)).toEqual([[{ ownerAccountId: shared.ownerAccountId, taskId: shared.taskId }]]);
+            expect.soft(watchReads).toHaveLength(beforeTaskChanges);
+
+            // The Home holds the Tasks: an unreadable plugin list hides no return, and never reads as "nothing needs you".
+            plugins = { ...value, pluginUiProjection: null, phase: 'unavailable' };
+            await screen.update(view(true, true));
+            expect(returnRows().map(row => row.title)).toContain('Returned widgets');
+            plugins = value;
+            await screen.update(view(true, true));
+
+            await changePr(true, 2);
+            await vi.waitFor(() => expect(model!.isComplete).toBe(false));
+            expect.soft(returnRows().map(row => row.title), 'Failure of PR Watch keeps the readable Task return').toContain('Returned widgets');
+            expect.soft(await readInbox()).toMatchObject({ ok: true, result: { status: 'partial', refreshFailed: true } });
+            returnedTasks = [makeTask('own', 'Returned widgets', lifetime.scope.accountId, { state: 'completed' }), deploying, merging];
+            await changeTask(own);
+            await vi.waitFor(() => expect(returnRows().map(row => row.title)).not.toContain('Returned widgets'));
+            expect.soft(model!.isComplete, 'A successful Task read does not clear a failure of PR Watch').toBe(false);
         } finally { await screen?.unmount(); unpublish(); await composition.invalidatePlugin(pluginId); await channels.dispose(); }
     });
 
@@ -1760,6 +1918,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         pendingCensusSessions.clear();
         readPersonalSessions = undefined;
         readInboxFeatures = undefined;
+        readInboxTasks = undefined;
         pendingCensusBatches.length = 0;
         pendingCensusQueueReads.length = 0;
         pendingCensusListReads.length = 0;
@@ -1857,6 +2016,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             });
             if (path.startsWith('/v1/friends/') && friendRequestRefusal) return friendRequestRefusal.clone();
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/tasks') return readInboxTasks?.(requestUrl.searchParams.get('selection')) ?? Response.json({ tasks: [] });
+            if (path === '/v1/kv/bulk' && readInboxTasks) return Response.json({ values: [] });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
                 accountSignInListQueries.push(new URL(String(url)).search);
@@ -1881,6 +2042,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             }
             if (path === '/v2/account/session-follows') return Response.json(
                 ListAccountSessionFollowsResponseV1Schema.parse(await executionRunBoundary.follows()));
+            if (path === '/v2/account/follows/sources' && init?.method === 'PUT') return Response.json(executionRunBoundary.setFollow(JSON.parse(String(init.body))));
             if (path === '/v2/account/session-follow-rules') return Response.json(await executionRunBoundary.rules());
             const pendingCensusSession = pendingCensusSessions.get(path.split('/').at(-1)!);
             if (pendingCensusSession && path.startsWith('/v2/sessions/')) {
@@ -2162,12 +2324,12 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
         applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef] });
-        const returns = Array.from({ length: count }, (_, index): DecryptedArtifact => {
+        const returns = Array.from({ length: count }, (_, index): Extract<DecryptedArtifact, { isDecrypted: true }> => {
             const id = `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`;
             const title = `Project result ${index}`;
             return { id, title, sourceServerId: serverId, isDecrypted: true, headerVersion: 1, bodyVersion: 1,
                 seq: index + 1, createdAt: 1, updatedAt: count - index,
-                rawHeader: { kind: 'markdown', title, projectKey: 'anchor',
+                rawHeader: { kind: 'markdown', title }, provenance: { projectKey: 'anchor',
                     returned: { v: 1, at: count - index, by: { kind: 'workflow_run', id: `project-result-${index}` } } } };
         });
         seedArtifacts(Object.fromEntries(returns.map(result => [result.id, result])));
@@ -2184,7 +2346,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (count > shown) {
                 const hidden = returns.at(-1)!;
                 await act(async () => storage.getState().updateArtifact({
-                    ...hidden, headerVersion: 2, rawHeader: { ...hidden.rawHeader,
+                    ...hidden, headerVersion: 2, provenance: { ...hidden.provenance,
                         returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'replaced-hidden-result' } } },
                 }));
                 await flushHookEffects();
@@ -2420,6 +2582,36 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await act(async () => { publishHomeAccountChange(serverId, ['shared-session'], { feedPageConsumed: true, changeKinds: ['session'] }); });
         await vi.waitFor(() => expect(model!.items.filter(item => item.source.kind === 'execution_run')).toEqual([]));
         expect(executionRunBoundary.list.mock.calls.length - reads).toBe(1);
+    });
+
+    it('lists a failed Run once under Updates, and opening it brings no failed start into Needs you', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const run = ExecutionRunPublicStateSchema.parse({ runId: 'failed-run', callId: 'call', sidechainId: 'sidechain',
+            intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, display: { title: 'Review' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            status: 'failed', startedAtMs: 100, finishedAtMs: 200, error: { code: 'claude_error_during_execution' } });
+        const source = { kind: 'execution_run', sessionId: 'run-session', runId: run.runId } as const;
+        const follow = { source, following: false, persistent: false, policy: { preset: 'custom', events: {} }, once: null };
+        executionRunBoundary.follows.mockResolvedValue({ follows: [{ ...follow,
+            onceDeliveries: [{ original: { source, terminalEventId: 'terminal-one' }, event: { kind: 'finished' } }] }] });
+        executionRunBoundary.setFollow.mockReturnValue({ changed: true, follow: { ...follow, onceDeliveries: [] } });
+        executionRunBoundary.get.mockResolvedValue({ run });
+        const failed = (operationId: string, machineId: string) => ({ version: 1, operationId, revision: 1, actionId: 'execution.run.start', state: 'failed',
+            scope: { accountId: 'account-a', machineId }, title: 'Start execution run', createdAt: 100, startedAt: 100, settledAt: 200,
+            error: { errorCode: 'claude_error_during_execution', error: 'claude_error_during_execution' }, cancellation: 'supported' } as const);
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [failed(run.runId, 'machine-a'), failed('never-started', 'machine-b')] });
+        const screen = await renderModel();
+        const failedStarts = () => model!.actionOperationEntries.map(entry => entry.operation.snapshot.operationId);
+        const row = () => model!.items.find(item => item.focus.id === run.runId);
+        try {
+            await vi.waitFor(() => expect(row()).toMatchObject({ view: 'updates', title: 'Review' }));
+            expect(failedStarts()).toEqual(['never-started']);
+            await act(async () => model!.markItemOpened(row()!));
+            expect(executionRunBoundary.setFollow).toHaveBeenCalledWith({ clearOnceDeliveries: true });
+            await vi.waitFor(() => expect(row()).toBeUndefined());
+            expect(failedStarts()).toEqual(['never-started']);
+        } finally { await screen.unmount(); actionOperationStore.reset(); }
     });
 
     it('reads a delivered terminal Run only while its Inbox details can be shown', async () => {
@@ -3111,6 +3303,67 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(screen.getTextContent()).not.toContain('"v":1');
         if (body) expect(screen.getTextContent()).toContain(body);
         await screen.unmount();
+    });
+
+    it('names a Task’s comments after the Task and keeps that Task open once reading them took their row away', async () => {
+        listRuns.mockResolvedValue(page([]));
+        enableDiscussionReads();
+        const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { serverId } = lifetime.scope;
+        // Without its Task the pane falls back to the bare conversation's page, empty here.
+        registerWorkspaceRouteContext(async () => ({ WorkspaceRouteBody: () => null }));
+        readInboxTasks = () => Response.json({ tasks: [TaskResourceV1Schema.parse({ taskId: 'fence', ownerAccountId: 'colleague', access: 'view',
+            version: 1, encryptionMode: 'plain', encryptedDataKey: null,
+            content: { t: 'plain', v: { id: 'fence', title: 'Order the fence', done: false, createdAt: 1, updatedAt: 1 } } })] });
+        const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('fence', 'colleague') };
+        const latestMessage = { id: 'sizes', localId: null, seq: 1, authorAccountId: 'colleague', accountActor: null, producerV1: null, createdAt: 1 };
+        const message = DiscussionMessageV1Schema.parse({ ...latestMessage, discussionId: 'fence-comments', mentionedAccountIds: [],
+            content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Sticks of two metres' }] } } });
+        let lastReadSeq = 0;
+        const summary = () => DiscussionSummaryV1Schema.parse({ id: 'fence-comments', ownerAccountId: 'colleague', encryptionMode: 'plain',
+            anchor: { kind: 'task', entry }, access: 'comment', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+            titleContent: { t: 'plain', v: { v: 1, title: defaultDiscussionTaskTitleV1(entry) } }, latestMessage, messageSeq: 1, lastReadSeq,
+            unreadCount: 1 - lastReadSeq, unreadMentionCount: 0, recentAuthorAccountIds: ['colleague'], archivedAt: null,
+            capabilities: { postMessages: true, rename: false, archive: false, restore: false, askAgent: false, sendToSession: false,
+                manageAccess: false, leave: false } });
+        discussionBoundary.request.mockImplementation(async (requestPath: string) => {
+            const path = new URL(requestPath, 'https://home.invalid').pathname;
+            if (path === '/v1/discussions/attention') return Response.json({ nextCursor: null, incomplete: false, discussions: lastReadSeq === 0
+                ? [{ discussion: summary(), occurrences: [{ message, type: 'update' }] }] : [] });
+            if (path === '/v1/discussions/fence-comments') return Response.json({ discussion: summary() });
+            if (path === '/v1/discussions/fence-comments/messages') return Response.json({ messages: [message], hasMoreOlder: false, messageSeq: 1 });
+            if (path === '/v1/discussions/fence-comments/read') {
+                lastReadSeq = 1;
+                return Response.json(DiscussionReadResponseV1Schema.parse({ discussionId: 'fence-comments', lastReadSeq, didChange: true }));
+            }
+            return null;
+        });
+        const value: AppShellPluginUiProjectionValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
+        const row = () => model?.items.find(item => item.source.kind === 'discussion');
+        let opened: InboxItemFocus | null = null;
+        function OpenedFromItsRow() {
+            const { items } = useInboxModel();
+            opened ??= items.find(item => item.source.kind === 'discussion')?.focus ?? null;
+            return opened ? <InboxItemDetail focus={opened} onClose={() => {}} /> : null;
+        }
+        const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={value}><InboxModelProvider><Probe />
+            <OpenedFromItsRow /></InboxModelProvider></AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+        try {
+            // The Tasks page isn't installed here, so its fallback stands for the Task's page.
+            const onTask = () => screen.findByTestId('plugin-app-page-unavailable') !== null;
+            await vi.waitFor(() => expect(onTask()).toBe(true));
+            const title = await vi.waitFor(() => { expect(row()?.title).toBe('Order the fence'); return row()?.title; }).catch(() => row()?.title);
+            await act(async () => { await model!.markItemOpened(row()!); });
+            await vi.waitFor(() => expect(row()).toBeUndefined());
+            expect({ title, staysOnTask: onTask() }).toEqual({ title: 'Order the fence', staysOnTask: true });
+        } finally { await screen.unmount(); }
     });
 
     it('keeps the page a notice opened after its cause withdraws the notice, and says nothing of one that never showed', async () => {

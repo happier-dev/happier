@@ -1,0 +1,1 @@
+ALTER TABLE `DeploymentVersion` ADD COLUMN `askedByMask` INT NOT NULL DEFAULT 0;

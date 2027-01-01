@@ -17,6 +17,7 @@ import {
     TRIAGE_ACTION_DRAFT_MEMBERS_V1,
     TriageActionIdV1Schema,
     TriageActionReadRecordsV1Schema,
+    TriageTaskTextDefaultsV1Schema,
     TriageAccountKvRevisionV1Schema,
 } from '../settings/actions.js';
 
@@ -75,6 +76,7 @@ export const TriageReadActionsResultV1Schema = defineProtocolObject({
     availability: TriageActionsAvailabilityV1Schema,
     shippedFix: defineProtocolLiteral(true).optional(),
     actions: triageActions,
+    taskDefaults: TriageTaskTextDefaultsV1Schema.optional(),
     /**
      * The revision this catalogue was read at, returned so the editor can state
      * WHICH set its next write means.
@@ -117,6 +119,12 @@ const TriageActionDraftV1WireSchema = TRIAGE_ACTION_DRAFT_MEMBERS_V1;
  */
 export const TriageAdministerActionInputV1Schema = defineProtocolUnion([
     TriageSaveActionDefaultsInputV1Schema,
+    defineProtocolObject({
+        v: defineProtocolLiteral(1),
+        kind: defineProtocolLiteral('taskDefaults'),
+        expectedRevision: TriageAccountKvRevisionV1Schema,
+        taskDefaults: TriageTaskTextDefaultsV1Schema,
+    }, { policy: 'closed' }),
     defineProtocolObject({
         v: defineProtocolLiteral(1),
         kind: defineProtocolLiteral('reset'),
@@ -184,6 +192,7 @@ export const TriageAdministerActionResultV1Schema = defineProtocolObject({
     ]).optional(),
     /** The authoritative catalog after an applied write; omitted otherwise. */
     actions: triageActions.optional(),
+    taskDefaults: TriageTaskTextDefaultsV1Schema.optional(),
     /**
      * The revision the applied value now sits at, so the caller's next write
      * names the set it just created rather than the one it replaced. Omitted

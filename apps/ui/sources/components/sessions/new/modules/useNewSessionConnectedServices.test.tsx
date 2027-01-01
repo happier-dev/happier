@@ -1297,18 +1297,31 @@ describe('useNewSessionConnectedServices', () => {
         const selection = { ...resource.providerModels[0]!.selection, source: 'team_resource' as const };
         const scope = { serverId: activeHomeId, accountId: storage.getState().profile!.id };
         applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'unavailable', reason: 'forbidden' }, true);
-        const hook = await renderHook((props: Readonly<{ current: boolean; installed: boolean; selected: boolean; revision: number }>) => useNewSessionConnectedServices({
+        // The same model where its Team's catalog says the Team's key is needed.
+        const paid = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+            sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 } },
+            providerModels: [{ ...resource.providerModels[0]!, sourceFacts: {
+                endpoint: { id: 'responses', protocol: 'openai-responses', capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } },
+                credential: { kind: 'apiKey', transports: [{ id: 'bearer', protocols: ['openai-responses'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' }, uses: ['runtime'] }] } } }] });
+        type Props = Readonly<{ current: boolean; installed: boolean; selected: boolean; revision: number; paid?: boolean }>;
+        const hook = await renderHook<ReturnType<typeof useNewSessionConnectedServices>, Props>(props => useNewSessionConnectedServices({
             agentCore: null, defaultAuthAgentId: 'codex', defaultAuthConsumer: { pluginId: 'happier.agent.codex', localId: 'codex' },
             connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }], agentOptionState: null,
             machineAgent: { ...agent, installed: props.installed }, nativeAgentTargetKey: target,
             modelSelection: props.selected ? { ...selection, expectedResourceRevision: props.revision } : null,
-            teamCredentialResources: [resource], teamCredentialResourceStatusByKey: new Map((props.current ? ['engineering:shared-model'] : []).map(key => [key, { kind: 'current' as const }])),
+            teamCredentialResources: [props.paid ? paid : resource], teamNameById: { engineering: 'Harbor Studio' }, teamCredentialDisplayNames: { 'shared-model': 'Engineering key' },
+            teamCredentialResourceStatusByKey: new Map((props.current ? ['engineering:shared-model'] : []).map(key => [key, { kind: 'current' as const }])),
             settings: { connectedServicesDefaultProfileByServiceId: {} }, targetServerId: activeHomeId,
             router: { push() {} }, setAgentOptionStateForCurrentAgent() {},
         }), { initialProps: { current: true, installed: true, selected: true, revision: 2 } });
         expect(hook.getCurrent().connectedAccountDefaultsStatus).toBe('ready');
         expect(() => hook.getCurrent().requireConnectedAccountDefaultsReady()).not.toThrow();
         expect(isMachineAgentReady(hook.getCurrent().selectedCredentialMachineAgent)).toBe(true);
+        // The start names who pays only where the catalog says so.
+        expect(hook.getCurrent().startAccount).toMatchObject({ withModel: true });
+        expect(hook.getCurrent().startAccount?.paidBy).toBeUndefined();
+        await hook.rerender({ current: true, installed: true, selected: true, revision: 2, paid: true });
+        expect(hook.getCurrent().startAccount).toEqual({ value: expect.stringMatching(/^Harbor Studio.*Engineering key$/), paidBy: true, withModel: true });
         await hook.rerender({ current: true, installed: false, selected: true, revision: 2 });
         expect(hook.getCurrent().selectedCredentialMachineAgent?.state).toBe('notInstalled');
         await hook.rerender({ current: false, installed: true, selected: true, revision: 2 });
@@ -2357,15 +2370,21 @@ describe('useNewSessionConnectedServices', () => {
         const shown = () => ({ label: requireCollapsedContentPopover(hook.getCurrent().connectedServicesAuthChip).label,
             used: hook.getCurrent().connectedServicesBindingsPayload?.bindingsByServiceId[CLAUDE_SERVICE_KEY] });
         expect(shown()).toEqual({ label: expect.stringContaining('Work'), used: own });
+        // The details of the start say the same account and who chose it; only a person's own account has limits to show.
+        const usageRef = { service, accountId: 'work' };
+        expect(hook.getCurrent().startAccount).toEqual({ value: expect.stringContaining('Work'), source: 'member', usageRef });
 
         await hook.rerender({ setup: team, shared: true, picked: false });
         expect(shown()).toEqual({ label: expect.stringContaining('Studio key'), used: selection });
+        expect(hook.getCurrent().startAccount).toEqual({ value: expect.stringContaining('Studio key'), source: 'preset' });
 
         await hook.rerender({ setup: team, shared: false, picked: false });
         expect(shown()).toEqual({ label: expect.stringContaining('common.unavailable'), used: undefined });
+        expect(hook.getCurrent().startAccount).toBeNull();
 
         await hook.rerender({ setup: team, shared: true, picked: true });
         expect(shown()).toEqual({ label: expect.stringContaining('Work'), used: own });
+        expect(hook.getCurrent().startAccount).toEqual({ value: expect.stringContaining('Work'), source: 'request', usageRef });
         expect(hook.getCurrent().authoredConnectedServices?.bindingsByServiceId).toEqual({ [CLAUDE_SERVICE_KEY]: own });
         await hook.unmount();
     });

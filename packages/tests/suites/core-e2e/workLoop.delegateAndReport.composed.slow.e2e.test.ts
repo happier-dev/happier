@@ -2,28 +2,38 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFailed } from 'vitest';
+import { connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
 
+import { AccountKvMutationRequestSchema } from '@happier-dev/protocol/account/accountJsonKv';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { INTERNAL_TASK_CREATE_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
-import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { ProjectSourcesReadOutputV1Schema, ProjectSourcesUpdateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { DelegateOutputV1Schema } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TranscriptRawRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { readRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TEAM_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -41,20 +51,232 @@ import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../plugins/scm-github/src/
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeTurnWaitMs = 60_000;
-const journeyTimeoutMs = 480_000;
+// On a full worker, starting the Home and the computer alone took five minutes; the longest journey was not done after ten.
+const journeyTimeoutMs = 900_000;
 const quietIntervalMinutes = 1;
 const quietIntervalMs = quietIntervalMinutes * 60_000;
 
-it('organises two helpers from ordinary Send and reopens their combined answer', {
+it('returns a Workflow failure through the Run that started it and reopens the Session answer', { timeout: journeyTimeoutMs }, async () => {
+  let checkpoint = 'start the Home and computer';
+  onTestFailed(() => { console.info(`Nested return checkpoint: ${checkpoint}`); });
+  const testDir = run.testDir('work-loop-nested-return');
+  const features = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
+  const home = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', serverEnv: features,
+  });
+  let traceNestedReturn: (() => Promise<void>) | undefined;
+  try {
+    const account = await home.createAccount('nested-return');
+    const native = await createIsolatedFakeClaudeControlShim({
+      testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'organise-nested-return',
+    });
+    const machine = await home.enrollDaemon(account, { env: { ...features, HAPPIER_CLAUDE_PATH: native.executablePath } });
+    const { sessionId } = await home.assertKnownGoodSessionControl(account, machine, {
+      surface: 'person', permissionMode: 'default',
+    });
+    const context = { defaultSessionId: sessionId };
+    const request = 'Check whether the offer can be published.';
+    checkpoint = 'send the request and let the two Agents start their own work';
+    await account.withPersonActionClient(async (_execute, compose) => {
+      expect(await compose(sessionId, request)).toMatchObject({ type: 'success' });
+    });
+    const log = () => readFakeClaudeLogEvents(native.logPath);
+    const readStart = async (requestId: string) => {
+      const start = () => log().then(events => events.find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === requestId));
+      await waitFor(async () => (await start()) !== undefined,
+        { context: `${requestId} is attempted`, timeoutMs: nativeTurnWaitMs });
+      const event = (await start())!;
+      const result = ActionExecuteResultSchema.parse(event.result);
+      if (!result.ok) throw new Error(`${requestId} refused: ${JSON.stringify(result)}`);
+      return { result, invocationId: event.invocationId };
+    };
+    const delegation = await readStart('nested-return-run');
+    const completion = prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, delegation.result);
+    if (completion.kind !== 'awaiting' || completion.state.awaitedRuns?.length !== 1) {
+      throw new Error(`Expected an admitted Run: ${JSON.stringify(completion)}`);
+    }
+    const runId = completion.state.awaitedRuns[0]!.runId;
+    const workflowStart = await readStart('nested-return-workflow');
+    expect(workflowStart.invocationId).not.toBe(delegation.invocationId);
+    const { artifactId, actionId } = ActionApprovalRequestCreatedResultSchema.parse(workflowStart.result.result);
+    expect(actionId).toBe('workflow.run.start');
+
+    checkpoint = 'observe that the waiting helper Run retains its continuation';
+    await account.withPersonActionClient(async execute => {
+      const settled = await execute('execution.run.wait', {
+        sessionId, runId, condition: 'terminal', timeoutSeconds: 60,
+      }, context);
+      expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true });
+      const observed = await execute('execution.run.get', { sessionId, runId }, context);
+      expect(observed, JSON.stringify(observed)).toMatchObject({
+        ok: true, result: { run: { runId, status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } } },
+      });
+    });
+
+    checkpoint = 'approve the Workflow that the helper Run asked to start';
+    const workflowId = await account.withPersonActionClient(async execute => {
+      const observed = await execute('approval.request.get', { artifactId }, context);
+      if (!observed.ok) throw new Error(`The Run’s Ask could not be opened: ${observed.errorCode}`);
+      expect(ApprovalRequestGetResultV1Schema.parse(observed.result).request).toMatchObject({
+        status: 'open', actionId: 'workflow.run.start', executionOriginV1: {
+          surface: 'agent', sessionId, runId, caller: { kind: 'session', sessionId },
+        },
+      });
+      const decision = await execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
+      expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+      const receipt = await execute('approval.request.get', { artifactId }, context);
+      if (!receipt.ok) throw new Error(`The Run’s approval could not be reopened: ${receipt.errorCode}`);
+      const { request: settled } = ApprovalRequestGetResultV1Schema.parse(receipt.result);
+      return WorkflowRunStartResultV1Schema.parse(settled.execution?.result).run.id;
+    });
+
+    checkpoint = 'observe the approved Workflow reaching terminal failure';
+    await account.withPersonActionClient(async execute => {
+      const workflow = await execute('workflow.run.wait', {
+        runId: workflowId, conditions: ['terminal'], timeoutSeconds: 180,
+      }, context);
+      expect(workflow, JSON.stringify(workflow)).toMatchObject({
+        ok: true, result: { observation: 'terminal', run: { id: workflowId, state: 'failed', errorCode: 'command_failed' } },
+      });
+    });
+    checkpoint = 'observe the helper Run receiving its exact Workflow failure';
+    const isFailurePrompt = (text: string) => text.includes(`worker_id=${JSON.stringify(workflowId)}`)
+      && text.includes('owner_state="failed"');
+    traceNestedReturn = async () => {
+      const events = await log();
+      const helperInvocations = new Set([workflowStart.invocationId]);
+      for (const event of events) {
+        if (event.type === 'sdk_stdin' && event.invocationId !== delegation.invocationId
+          && typeof event.userText === 'string' && isFailurePrompt(event.userText)) {
+          helperInvocations.add(event.invocationId);
+        }
+      }
+      for (const event of events) {
+        if (!helperInvocations.has(event.invocationId) || typeof event.turn !== 'number') continue;
+        const identity = { invocationId: event.invocationId, turn: event.turn };
+        if (event.type === 'sdk_stdin' && typeof event.userText === 'string') {
+          const afterContext = event.userText.split('</happier_session_run>')[1]?.trimStart().slice(0, 300);
+          console.info('Nested return helper turn', JSON.stringify({ ...identity, input: event.userText.slice(0, 200),
+            submittedPrompt: event.submittedPromptPreview, updateFields: event.submittedUpdateFields, afterContext }));
+        } else if (event.messageType === 'assistant' || event.messageType === 'result') {
+          console.info('Nested return helper turn', JSON.stringify({ ...identity,
+            answer: event.assistantText, result: event.resultText, subtype: event.messageSubtype }));
+        }
+      }
+    };
+    try {
+      await waitFor(async () => (await log()).some(event => event.type === 'sdk_stdin'
+        && event.invocationId !== delegation.invocationId && typeof event.userText === 'string'
+        && isFailurePrompt(event.userText)),
+      { context: 'the helper Run gets its Workflow failure', timeoutMs: nativeTurnWaitMs });
+    } catch (error) {
+      const turns = (await log()).filter(event => event.type === 'sdk_stdin').map(event => {
+        const input = typeof event.userText === 'string' ? event.userText : '';
+        return {
+          invocationId: event.invocationId,
+          lead: event.invocationId === delegation.invocationId,
+          originalHelper: event.invocationId === workflowStart.invocationId,
+          exactWorkflow: input.includes(workflowId),
+          failurePrompt: isFailurePrompt(input),
+          updates: input.split(/\r?\n/u).filter(line => /^(worker_kind|worker_id|owner_state|meant_for)=/u.test(line)),
+        };
+      });
+      console.info('Nested return turns', JSON.stringify(turns));
+      await account.withPersonActionClient(async execute => {
+        const response = await execute('execution.run.get', { sessionId, runId, includeStructured: true }, context);
+        const run = response.ok ? ExecutionRunGetResponseSchema.parse(response.result).run : undefined;
+        console.info('Nested return Run', JSON.stringify(run
+          ? { status: run.status, lifecycle: run.lifecycle, error: run.error }
+          : { errorCode: response.ok ? undefined : response.errorCode }));
+      }).catch(diagnosticError => { console.info('Nested return Run read failed', diagnosticError); });
+      throw error;
+    }
+
+    checkpoint = 'observe the reply retained by the exact starting Run';
+    const failureReport = 'NESTED_RETURN_WORKFLOW_FAILURE';
+    await account.withPersonActionClient(async execute => {
+      let observed: unknown;
+      try {
+        await waitFor(async () => {
+          const response = await execute('execution.run.get', { sessionId, runId, includeStructured: true }, context);
+          if (!response.ok) throw new Error(`The helper Run could not be opened: ${response.errorCode}`);
+          const { run, structuredMeta } = ExecutionRunGetResponseSchema.parse(response.result);
+          const report = DelegateOutputV1Schema.safeParse(structuredMeta?.payload).data;
+          observed = { status: run.status, lifecycle: run.lifecycle, error: run.error, summary: report?.summary ?? run.summary };
+          return run.status === 'succeeded' && report?.summary === failureReport;
+        }, { context: 'the exact starting Run retains its Workflow failure report', timeoutMs: nativeTurnWaitMs });
+      } catch (error) {
+        console.info('Nested return settled Run', JSON.stringify(observed));
+        throw error;
+      }
+    });
+    checkpoint = 'observe the original Session receiving the exact Run’s report';
+    const leadReports = async () => (await log()).filter(event => event.type === 'sdk_stdin'
+      && event.invocationId === delegation.invocationId && typeof event.userText === 'string'
+      && event.userText.includes(failureReport) && event.userText.includes(`worker_id=${JSON.stringify(runId)}`));
+    try {
+      await waitFor(async () => (await leadReports()).length > 0,
+        { context: 'the original Session receives the exact Run report', timeoutMs: nativeTurnWaitMs });
+    } catch (error) {
+      const turns = (await log()).filter(event => event.type === 'sdk_stdin').map(event => {
+        const input = typeof event.userText === 'string' ? event.userText : '';
+        return {
+          lead: event.invocationId === delegation.invocationId, exactRun: input.includes(runId),
+          failureReport: input.includes(failureReport),
+          returnedAnswer: input.includes('<happier_returned_answer v="1">'),
+          updates: input.split(/\r?\n/u).filter(line => /^(worker_kind|worker_id|owner_state)=/u.test(line)),
+        };
+      });
+      console.info('Nested return report delivery', JSON.stringify(turns));
+      throw error;
+    }
+
+    checkpoint = 'reopen the Session answer after its Run reports';
+    const answer = 'The offer cannot be published because the workflow failed.';
+    await account.withPersonActionClient(async execute => {
+      const transcript = async () => {
+        const response = await execute('session.transcript.get', { sessionId, scope: 'main' }, context);
+        if (!response.ok) throw new Error(`Reopening the return refused: ${response.errorCode}`);
+        return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items;
+      };
+      await waitFor(async () => (await transcript()).some(item => item.role === 'assistant' && item.text === answer),
+        { context: 'the starting Session answers after the Run report', timeoutMs: nativeTurnWaitMs });
+      const reopened = await transcript();
+      expect(reopened.filter(item => item.role === 'assistant' && item.text === answer)).toHaveLength(1);
+      expect(reopened.some(item => item.role === 'user' && item.text === request)).toBe(true);
+    });
+    expect(await leadReports()).toHaveLength(1);
+  } finally {
+    await traceNestedReturn?.().catch(error => { console.info('Nested return helper trace could not be read', error); });
+    await home.stop();
+  }
+});
+
+it('organises two helpers from ordinary Send and takes each saved Task before provider input with Always', {
   timeout: journeyTimeoutMs + 2 * quietIntervalMs,
 }, async () => {
   let checkpoint = 'start the disposable SQLite Home';
   onTestFailed(() => { console.info(`Ordinary Send checkpoint: ${checkpoint}`); });
   const testDir = run.testDir('work-loop-ordinary-send');
   const home = await startProjectDaemonFixture({
-    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
+    testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction', advertiseRequestObservationEndpoint: true,
+    personActionClient: { connectUiPersonActionClient, connectUiSignedInActionClient },
+    requestObservation: {
+      captureRequestBody: request => request.method === 'POST'
+        && (request.path === '/v1/kv' || request.path === '/v1/tasks/batch'),
+    },
   });
   try {
+    const requestProxy = home.requestProxy;
+    if (!requestProxy) throw new Error('Home requests were not observed');
+    const countAppSettingsReads = () => requestProxy.count(request => {
+      if (request.method !== 'GET' || request.path !== '/v2/account/settings') return false;
+      // Daemon bootstrap and Session Host skill preparation can overlap the App's Send.
+      const origin = readRequestOrigin(request.headers[REQUEST_ORIGIN_HEADER]);
+      return origin?.process !== 'daemon' && origin?.process !== 'session-host';
+    });
+    checkpoint = 'pair the Account and its Daemon';
     const account = await home.createAccount('ordinary-send-lead');
     const releaseQuestions = join(testDir, 'release-offer-workers');
     const native = await createIsolatedFakeClaudeControlShim({
@@ -78,6 +300,10 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
       repository: { nameWithOwner: 'example/campaign-offer', cloneUrl }, protocol: 'https',
     };
     const source = await account.withPersonActionClient(async execute => {
+      for (const actionId of [INTERNAL_TASK_CREATE_ACTION_ID_V1, INTERNAL_TASK_TRANSITION_ACTION_ID_V1]) {
+        const policy = await executeAction(execute, 'actions.policy.set', { actionId, audience: 'agent', mode: 'allowed' });
+        expect(policy).toMatchObject({ actionId, mode: 'allowed' });
+      }
       const { id: teamId } = TeamSummaryV1Schema.parse(await executeAction(execute, TEAM_CREATE_ACTION_ID_V1, {
         v: 1, name: 'Campaign shop', requestKey: randomUUID(), initialOwnerAccountId: accountId,
       }));
@@ -132,6 +358,8 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         if (!response.ok) throw new Error(`Reopening the conversation failed: ${response.errorCode}`);
         return SessionTranscriptGetSemanticSuccessSchema.parse(response.result).items;
       };
+    let sourceRevision = source.revision;
+    let defaultsRevision: number | 'absent' = 'absent';
     for (const season of ['spring', 'autumn']) {
       const answer = await account.withPersonActionClient(async (execute, compose) => {
         const messages = transcript(execute);
@@ -141,8 +369,8 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
           return response.result;
         };
         const listRuns = async () => ExecutionRunListResponseSchema.parse(await act('execution.run.list', { sessionId })).runs;
-        const send = async (message: string) => {
-          expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
+        const send = async (message: string, projectDefaults?: Parameters<typeof compose>[5]) => {
+          expect(await compose(sessionId, message, undefined, undefined, undefined, projectDefaults)).toMatchObject({ type: 'success' });
         };
         const waitForAnswer = async (text: string) => {
           await waitFor(async () => (await messages()).some(item => item.role === 'assistant' && item.text === text),
@@ -166,7 +394,20 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         const previousRunIds = new Set((await listRuns()).map(run => run.runId));
         const currentRuns = async () => (await listRuns()).filter(run => !previousRunIds.has(run.runId));
         const request = `Prepare the ${season} offer. Check the sale page and recommend pictures for the campaign.`;
-        await send(request);
+        const saveAsTasks = season === 'spring' ? 'always' : 'when_it_helps';
+        const written = ProjectSourcesUpdateOutputV1Schema.parse(await act(PROJECT_SOURCE_UPDATE_ACTION_ID_V1, {
+          serverId, sourceId: linkedSource.sourceId, expectedRevision: sourceRevision, patch: {
+            sessionDefaults: { expectedRevision: defaultsRevision, defaults: { settings: { coordinationSaveAsTasks: saveAsTasks } } },
+          },
+        }));
+        if (!written.ok || !written.sessionDefaults) throw new Error('Project Task choice was not saved');
+        sourceRevision = written.source.revision;
+        defaultsRevision = written.sessionDefaults.revision;
+        const observed = ProjectSessionDefaultsGetOutputV1Schema.parse(await act('projects.sessionDefaults.get', projectContext));
+        expect(observed.context.projectDefaults?.settings?.coordinationSaveAsTasks).toBe(saveAsTasks);
+        const appSettingsReadsBeforeSend = countAppSettingsReads();
+        await send(request, observed.context);
+        expect(countAppSettingsReads()).toBe(appSettingsReadsBeforeSend);
         const progress = `The ${season} sale page report is in. The pictures are still in progress.`;
         const combined = `Combined ${season} answer: sale page verified; pictures ready for existing customers.`;
         await waitForAnswer(progress);
@@ -196,7 +437,69 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         const { runId } = ExecutionRunStartResponseSchema.parse(pictures.result);
         const attached = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId }));
         expect(attached.run.status).toBe('running');
-        expect(await currentRuns()).toHaveLength(2);
+        if (season === 'spring') {
+          checkpoint = 'replay the pictures Action and verify the same Run and one Task for each helper';
+          const replay = await startResult('spring-pictures-replay');
+          expect(replay).toMatchObject({ ok: true, result: { runId } });
+          expect(await currentRuns()).toHaveLength(2);
+          checkpoint = 'match each Always Task claim with the actual helper before its first provider input';
+          const page = await startResult('spring-sale-page');
+          const completion = prepareActionCompletionV1(getActionSpec('subagents.delegate.start').completion, page);
+          const pageRunId = completion.kind === 'awaiting' ? completion.state.awaitedRuns?.[0]?.runId : undefined;
+          if (!pageRunId) throw new Error('The sale-page helper did not expose a Run');
+          const inventory = InternalTaskListOutputSchema.parse(await act('tasks.internal.list', {}));
+          if (inventory.status !== 'ok') throw new Error('Could not read the Task inventory');
+          // The second helper's Task gives the first one company: both become parts of one job, the only row at the top.
+          const jobs = inventory.todos.filter(row => row.parentId === undefined);
+          expect(jobs).toEqual([expect.objectContaining({ group: true })]);
+          const parts = inventory.todos.filter(row => row.parentId === jobs[0]!.id);
+          expect(parts).toHaveLength(2);
+          expect(inventory.todos).toHaveLength(3);
+          const helperInputs = [
+            { runId: pageRunId, prompt: 'Check the spring offer sale page.' },
+            { runId, prompt: 'Recommend the spring offer pictures.' },
+          ];
+          for (const helper of helperInputs) {
+            await waitForFakeClaudeUserText(native.logPath, text => text.includes(helper.prompt),
+              { timeoutMs: nativeTurnWaitMs });
+            const worker = (await readLog()).find(event => event.type === 'sdk_stdin'
+              && event.invocationId !== leadTurn?.invocationId
+              && typeof event.userText === 'string' && event.userText.includes(helper.prompt));
+            const receivedAt = worker?.ts;
+            if (typeof receivedAt !== 'number') throw new Error('The helper did not receive its provider input');
+            const tasks = inventory.todos.filter(row => row.attemptBinding?.runId === helper.runId);
+            expect(tasks).toEqual([expect.objectContaining({
+              state: 'started', attemptBinding: { sessionId, runId: helper.runId },
+            })]);
+            const task = tasks[0]!;
+            const writesBeforeProvider = requestProxy.entries().filter(entry => entry.statusCode !== null
+              && entry.statusCode >= 200 && entry.statusCode < 300
+              && entry.endedAtMs !== null && entry.endedAtMs <= receivedAt);
+            const savedAt = writesBeforeProvider.findIndex(entry => {
+              if (entry.method !== 'POST' || !entry.body?.complete) return false;
+              if (entry.path === '/v1/kv') {
+                const { mutations } = AccountKvMutationRequestSchema.parse(JSON.parse(entry.body.text));
+                return mutations.some(row => row.key === `todo.${task.id}` && row.version === -1);
+              }
+              if (entry.path === '/v1/tasks/batch') {
+                const { writes } = TaskPlanBatchRequestV1Schema.parse(JSON.parse(entry.body.text));
+                return writes.some(row => row.taskId === task.id && row.expectedVersion === -1);
+              }
+              return false;
+            });
+            expect(savedAt).toBeGreaterThanOrEqual(0);
+            const tookTask = writesBeforeProvider.slice(savedAt + 1).some(entry => {
+              if (entry.method === 'PUT') return entry.path.startsWith('/v1/tasks/')
+                && entry.path.endsWith(`/${encodeURIComponent(task.id)}`);
+              if (entry.method !== 'POST' || entry.path !== '/v1/kv' || !entry.body?.complete) return false;
+              const { mutations } = AccountKvMutationRequestSchema.parse(JSON.parse(entry.body.text));
+              return mutations.some(row => row.key === `todo.${task.id}` && row.version >= 0);
+            });
+            expect(tookTask).toBe(true);
+          }
+        } else {
+          expect(await currentRuns()).toHaveLength(2);
+        }
         await writeFile(`${releaseQuestions}.${season}`, '');
 
         checkpoint = `observe both ${season} reports and the combined answer`;
@@ -212,7 +515,7 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
         expect((await leadEvents()).filter(event => event.type === 'session_mcp_action_result'
           && typeof event.requestId === 'string' && event.requestId.startsWith(`${season}-`))
           .map(event => event.requestId)).toEqual([
-          `${season}-sale-page`, `${season}-pictures`, ...(season === 'autumn' ? ['autumn-pictures-retry'] : []),
+          `${season}-sale-page`, `${season}-pictures`, season === 'spring' ? 'spring-pictures-replay' : 'autumn-pictures-retry',
         ]);
         const result = await startResult(`${season}-sale-page`);
         if (!result.ok) throw new Error(`The sale-page helper was refused: ${result.errorCode}`);
@@ -464,15 +767,13 @@ it('organises two helpers from ordinary Send and reopens their combined answer',
       const { artifactId, bodyVersion } = winterResult;
       const { artifact } = ArtifactActionOutputSchemasV1['artifact.get'].parse(
         await executeAction(execute, 'artifact.get', { artifactId, revision: { bodyVersion } }));
-      expect(artifact).toMatchObject({ body: original, revision: { bodyVersion } });
+      expect(artifact).toMatchObject({ body: original, revision: { bodyVersion },
+        provenance: { returned: { by: { kind: 'execution_run', id: winterRuns.pictures } } } });
+      expect(readReturnedBodyVersionV1(readArtifactReturnedV1(artifact?.provenance)!)).toBe(bodyVersion);
       const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(
-        await executeAction(execute, 'artifact.list', {}));
+        await executeAction(execute, 'artifact.list', { returned: { sessionIds: [sessionId] } }));
       expect(inventory.nextCursor).toBeUndefined();
-      const outputs = inventory.items.filter(item => {
-        const by = readArtifactReturnedV1(item.header)?.by;
-        return by?.kind === 'execution_run' && by.id === winterRuns.pictures;
-      });
-      expect(outputs.map(item => item.artifactId)).toEqual([artifactId]);
+      expect(inventory.items.filter(item => item.artifactId === artifactId)).toHaveLength(1);
       await assertWinterTranscript(execute);
     });
     checkpoint = 'open the kept edition with the computer off';
@@ -677,15 +978,14 @@ async function assertIdleLeadWake(agentId: 'claude' | 'codex', accountMode: 'pla
         expect(reopened.artifact?.revision.bodyVersion).toBe(bodyVersion);
         expect(reopened.artifact?.body).toBe(original);
 
-        const listed = await execute('artifact.list', {});
+        const listed = await execute('artifact.list', { returned: { sessionIds: [sessionId] } });
         expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true });
         const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(listed.ok ? listed.result : undefined);
         expect(inventory.nextCursor).toBeUndefined();
-        const outputs = inventory.items.filter(item => {
-          const by = readArtifactReturnedV1(item.header)?.by;
-          return by?.kind === 'execution_run' && by.id === runId;
-        });
-        expect(outputs.map(item => item.artifactId)).toEqual([artifactId]);
+        const returned = readArtifactReturnedV1(reopened.artifact?.provenance);
+        expect(returned?.by).toMatchObject({ kind: 'execution_run', id: runId });
+        expect(readReturnedBodyVersionV1(returned!)).toBe(bodyVersion);
+        expect(inventory.items.filter(item => item.artifactId === artifactId)).toHaveLength(1);
       });
     }
     if (codex) {

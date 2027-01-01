@@ -45,7 +45,7 @@ describe('IdentityConnectionGroupMappings list refusals', () => {
     async function renderMappings(serverId: string) {
         return renderScreen(<IdentityConnectionGroupMappings
             scope={{ serverId, accountId: 'owner' }} address={{ serverId, teamId: 'team-1' }}
-            connectionId="connection-1" mutationsAvailable requestApproval={() => undefined}
+            connectionId="connection-1" connectionEnabled mutationsAvailable requestApproval={() => undefined}
         />);
     }
 
@@ -122,7 +122,7 @@ describe('IdentityConnectionGroupMappings acknowledged writes', () => {
         harness.answer(serverId, `GET ${LIST_PATH}`, { body: { items: [], nextCursor: null } });
         const screen = await renderScreen(<IdentityConnectionGroupMappings
             scope={{ serverId, accountId: 'owner' }} address={{ serverId, teamId: 'team-1' }}
-            connectionId="connection-1" mutationsAvailable requestApproval={() => undefined}
+            connectionId="connection-1" connectionEnabled mutationsAvailable requestApproval={() => undefined}
         />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('identity-group-map-existing')).not.toBeNull());
         expect(screen.findByTestId('identity-group-map-create')).toBeNull();
@@ -142,7 +142,7 @@ describe('IdentityConnectionGroupMappings acknowledged writes', () => {
         harness.answer(serverId, `DELETE ${PATH}/binding-1`, { body: { v: 1, outcome: 'removed' } });
         const screen = await renderScreen(<IdentityConnectionGroupMappings
             scope={{ serverId, accountId: 'owner' }} address={{ serverId, teamId: 'team-1' }}
-            connectionId="connection-1" mutationsAvailable requestApproval={() => undefined}
+            connectionId="connection-1" connectionEnabled mutationsAvailable requestApproval={() => undefined}
         />);
         await vi.waitFor(() => expect(harness.requestsFor(LIST_PATH), screen.getTextContent()).toHaveLength(1));
         if (operation === 'set') {

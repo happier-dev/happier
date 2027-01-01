@@ -284,7 +284,7 @@ test('release-npm uses source contract evidence before packing without retesting
 
   assert.doesNotMatch(
     raw,
-    /MINISIGN_|bootstrap-minisign|release-prepare-binary-assets/,
+    /MINISIGN2?_|bootstrap-minisign|release-prepare-binary-assets/,
     'npm candidate packing must not cross the binary-signing trust boundary',
   );
   assert.ok(contractsIndex >= 0 && contractsIndex < packIndex, 'source contract validation must precede npm packing');

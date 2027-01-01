@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  removeServerProfile,
+  setServerProfileIdentityForUrl,
+  upsertServerProfile,
+} from '@/sync/domains/server/serverProfiles';
+import {
   resolveVoiceSessionRef,
+  resolveVoiceSessionReference,
   resolveVoiceSessionReferenceFromTitle,
 } from './sessionReference';
 
@@ -167,5 +173,39 @@ describe('resolveVoiceSessionRef', () => {
         title: 'Unique',
       }),
     });
+  });
+
+  it('resolves a Home-qualified sessionTitle when serverId is a profile alias for the canonical Home scope', async () => {
+    const serverUrl = 'https://voice-alias-home.example.test';
+    const canonicalId = 'srv_canonical_alias_home';
+    const profile = await upsertServerProfile({ serverUrl, name: 'Alias Home' });
+    try {
+      const bound = await setServerProfileIdentityForUrl(serverUrl, canonicalId);
+      expect(bound?.serverIdentityId).toBe(canonicalId);
+      expect(profile.id).not.toBe(canonicalId);
+      const resolution = resolveVoiceSessionReference(
+        { sessionTitle: 'Willow', serverId: profile.id },
+        {
+          sessionListRowsByServerId: {
+            [canonicalId]: {
+              s_willow: { id: 's_willow', updatedAt: 5, metadata: { summaryText: 'Willow' } },
+            },
+          },
+          ordinarySessionListMembershipByServerId: { [canonicalId]: ['s_willow'] },
+          concurrentSessionListCacheByServerId: { [canonicalId]: { serverName: 'Alias Home' } },
+        },
+        { coverage: 'complete', knownServerIds: [canonicalId] },
+      );
+      expect(resolution).toEqual({
+        kind: 'unique',
+        address: { serverId: canonicalId, sessionId: 's_willow' },
+        candidate: expect.objectContaining({
+          address: { serverId: canonicalId, sessionId: 's_willow' },
+          title: 'Willow',
+        }),
+      });
+    } finally {
+      await removeServerProfile(profile.id).catch(() => {});
+    }
   });
 });

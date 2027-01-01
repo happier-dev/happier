@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createServer } from 'node:http';
@@ -8,7 +10,7 @@ import { onTestFinished } from 'vitest';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcRequest } from '@/api/rpc/types';
-import { signMachineInstallationProof, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
@@ -48,7 +50,8 @@ export function createInstalledMachineRpcDatabaseBoundary(input: Readonly<{
     const machine = { id: input.machineId, kind: 'persistent', accountId: input.ownerAccountId,
         account, installationId: input.installation?.installationId ?? null,
         installationPublicKey: input.installation ? Buffer.from(input.installation.publicKey, 'base64url') : null,
-        installationXWingPublicKey: input.installation ? installationXWingPublicKeyFixture(Buffer.from(input.installation.publicKey, 'base64url')) : null,
+        installationMlDsa65PublicKey: input.installation ? Buffer.from(readInstallationMlDsa65PublicKey(input.installation), 'base64url') : null,
+        installationXWingPublicKey: input.installation ? installationXWingPublicKeyFixture(Buffer.from(readInstallationMlDsa65PublicKey(input.installation), 'base64url')) : null,
         metadata: encodePlainMachineStoredContent(input.metadata ?? {}), metadataVersion: 0,
         daemonState: null, daemonStateVersion: 0,
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -111,13 +114,13 @@ export async function createInstalledMachineRpcRelay(input: Readonly<{
     const installationVerificationPath = '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
     const installationVerifier: Readonly<{
         resolveVerifiedMachineSocketInstallationId(params: Readonly<{ accountId: string; machineId: string;
-            machine: Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null }>;
+            machine: Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null; installationMlDsa65PublicKey: Uint8Array | null }>;
             socketAuth: unknown }>): string | null;
     }> | undefined = input.ui ? await import(installationVerificationPath) : undefined;
     const databasePath = '../../../../server/sources/storage/db';
     const database: Readonly<{ db: Readonly<{ machine: Readonly<{
         findUnique(query: Readonly<{ where: Readonly<{ id: string }> }>): Promise<Readonly<{
-            installationId: string | null; installationPublicKey: Uint8Array | null }> | null>;
+            installationId: string | null; installationPublicKey: Uint8Array | null; installationMlDsa65PublicKey: Uint8Array | null }> | null>;
     }> }> }> | undefined = input.ui ? await import(databasePath) : undefined;
     const ownerAccountId = input.ui?.ownerAccountId ?? input.transportOwnerAccountId;
     const compatibilityPath = '../../../../server/sources/app/clientCompatibility/accountStoredContentCompatibility';

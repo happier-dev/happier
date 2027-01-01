@@ -33,7 +33,7 @@ export type ConnectedAccountSettingsRouteResolution = Readonly<{
 export type ConnectedServiceSetupTarget =
     | Readonly<{ kind: 'catalog' }>
     | Readonly<{ kind: 'service'; serviceKey: string; resumeAttemptId?: string }>
-    | Readonly<{ kind: 'reconnect'; serviceKey: string; accountId: string; repair?: 'configuration'; resumeAttemptId?: string }>;
+    | Readonly<{ kind: 'reconnect'; serviceKey: string; accountId: string; repair?: 'configuration'; modeId?: string; resumeAttemptId?: string }>;
 
 export function buildConnectedServiceSetupRoute(target: ConnectedServiceSetupTarget) {
     return { pathname: '/(app)/settings/connected-services/connect' as const, params: {

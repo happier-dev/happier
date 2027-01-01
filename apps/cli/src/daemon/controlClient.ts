@@ -1,3 +1,4 @@
+import type { UsageLimitRecoveryAdmissionV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 /**
@@ -12,17 +13,22 @@ import type {
 import type { PushedSessionLiveWork } from './lifecycle/sessionLiveWorkProducer';
 export type { SessionActivityChangedResult } from './sessions/sessionActivityChangedContract';
 import type { ActionExecuteResult } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { MachinePoolWorkerStartV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { Metadata, SessionCreationOutcome } from '@/api/types';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type {
   BirthResult,
   ForegroundAgentRuntimeAdmissionRequestV1,
+  ForegroundAgentRuntimeJoinRequestV1,
+  ForegroundAgentRuntimeJoinResponseV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
   ForegroundAgentRuntimeClaimRequestV1,
   ForegroundAgentRuntimeClaimResponseV1,
@@ -205,14 +211,35 @@ export async function releaseSkillSessionDirsHttp(ownerKey: string, options: Dae
   throw Object.assign(new Error('Skill folder release is unavailable'), { code });
 }
 
-/** Ask the daemon's current admission owner; no state is copied into the Session host. */
-export async function admitDaemonExecutionRunStart(options: DaemonControlRequestOptions = {}): Promise<void> {
+export type DaemonExecutionRunWorker = Readonly<{ runId: string; sessionId: string | null }>;
+
+async function sendDaemonExecutionRunAdmission(
+  body: import('./lifecycle/admissionDrain').ExecutionRunDaemonWorkerEvent | Record<string, never>,
+  options: DaemonControlRequestOptions,
+): Promise<void> {
   const { EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema } = await import('./lifecycle/admissionDrain');
   const response = ExecutionRunDaemonAdmissionResponseSchema.safeParse(await daemonPost(EXECUTION_RUN_ADMISSION_PATH, {}, {
     ...options, authScope: 'connected-service-run-materialize',
   }));
   if (!response.success) throw Object.assign(new Error('Daemon admission is unavailable'), { code: 'daemon_admission_unavailable' });
-  if (!response.data.admitted) throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
+  if (response.data.admitted) return;
+  if ('wait' in response.data) {
+    const { wait } = response.data;
+    const reason = wait.blockers[0].reason;
+    throw createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason, details: { machinePoolCapacityWait: wait } });
+  }
+  throw Object.assign(new Error(response.data.reason), { code: response.data.reason });
+}
+
+/** Ask the daemon's current admission owner; no state is copied into the Session host. */
+export async function admitDaemonExecutionRunStart(options: DaemonControlRequestOptions = {}, worker?: DaemonExecutionRunWorker & {
+  poolWorkerStart?: MachinePoolWorkerStartV1;
+}): Promise<void> {
+  return await sendDaemonExecutionRunAdmission(worker ? { ...worker, event: 'start', runnerPid: process.pid } : {}, options);
+}
+
+export async function settleDaemonExecutionRunStart(worker: DaemonExecutionRunWorker): Promise<void> {
+  return await sendDaemonExecutionRunAdmission({ ...worker, event: 'settled', runnerPid: process.pid }, {});
 }
 const EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_ENV_KEY = 'HAPPIER_EXECUTION_RUN_CS_MATERIALIZE_TIMEOUT_MS';
 
@@ -461,6 +488,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     reportId: string;
     sessionId: string;
     switchesThisTurn?: number;
+    usageLimitRecoveryPreference?: UsageLimitRecoveryAdmissionV1;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification?: unknown;
     modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
@@ -475,6 +503,7 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     reportId: body.reportId,
     sessionId: body.sessionId,
     switchesThisTurn: body.switchesThisTurn ?? 0,
+    ...(body.usageLimitRecoveryPreference ? { usageLimitRecoveryPreference: body.usageLimitRecoveryPreference } : {}),
     ...(body.resumePromptMode ? { resumePromptMode: body.resumePromptMode } : {}),
     ...(body.requestedSwitch ? { requestedSwitch: true } : {}),
     ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
@@ -567,6 +596,14 @@ export async function notifyDaemonSessionHolder(body: Readonly<{
  * Activity change with the runner transport owner's optional provider-input availability fact.
  * `liveWork` carries the runner's current live work; without it the daemon rereads that runner.
  */
+export async function notifyDaemonSessionFirstWorkerTurn(sessionId: string): Promise<void> {
+  const response: unknown = await daemonPost('/session-activity-changed', { sessionId, firstWorkerTurnBy: process.pid });
+  const { SessionActivityChangedResponseSchema } = await import('./sessions/sessionActivityChangedContract');
+  if (!SessionActivityChangedResponseSchema.safeParse(response).success) {
+    throw new Error('session_activity_notification_unavailable');
+  }
+}
+
 export async function notifyDaemonSessionActivityChanged(sessionId: string | null, followOccurrence?: SessionFollowOccurrenceNotification,
   executionRunId?: string, providerInputAdmissionReady?: boolean, liveWork?: PushedSessionLiveWork,
   options: DaemonControlRequestOptions & Readonly<{ executionAuthorizationToken?: string }> = {}): Promise<SessionActivityChangedResult> {
@@ -649,16 +686,17 @@ export async function notifyDaemonProviderAccountUsageAdoption(
 
 export async function stopDaemonSession(
   sessionId: string,
-  options: DaemonControlRequestOptions & { stopIntent?: SessionStopIntent } = {},
+  options: DaemonControlRequestOptions & { stopIntent?: SessionStopIntent; stoppedByPerson?: true } = {},
 ): Promise<StopSessionResult | typeof DAEMON_CONTROL_NOT_SENT_NO_DAEMON> {
   const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
-  const { stopIntent, ...requestOptions } = options;
+  const { stopIntent, stoppedByPerson, ...requestOptions } = options;
   const result: unknown = await daemonPost('/stop-session', {
     sessionId,
-    ...(stopIntent === 'lifecycle_control' ? { stopIntent } : {}),
+    ...(stoppedByPerson && stopIntent !== 'lifecycle_control'
+      ? { stoppedByPerson } : { stopIntent: 'lifecycle_control' }),
   }, {
     ...requestOptions,
-    allowLocalSessionControl: true,
+    ...(stoppedByPerson && stopIntent !== 'lifecycle_control' ? { allowLocalSessionControl: true } : {}),
     reportNoDaemonBeforeDispatch: true,
   });
   if (result === DAEMON_CONTROL_NOT_SENT_NO_DAEMON) return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
@@ -800,6 +838,32 @@ async function throwIfDaemonAdmissionRefused(result: unknown): Promise<void> {
   throw Object.assign(new Error(message), { code: code.data });
 }
 
+export async function waitForForegroundHomeConnection(
+  request: import('./agentRuntime/foregroundAdmissionContract').ForegroundHomeConnectionRequest,
+  options: DaemonControlRequestOptions,
+) {
+  const { FOREGROUND_HOME_CONNECTION_PATH, ForegroundHomeConnectionSchema } =
+    await import('./agentRuntime/foregroundAdmissionContract');
+  const result = await daemonPost(FOREGROUND_HOME_CONNECTION_PATH, request, {
+    ...options, timeoutMs: null, includeFailureDiagnostics: true,
+  });
+  await throwIfDaemonAdmissionRefused(result);
+  return ForegroundHomeConnectionSchema.parse(result?.httpStatus ? result.response : result);
+}
+
+export async function joinDaemonForegroundAgentRuntime(
+  request: ForegroundAgentRuntimeJoinRequestV1,
+  options: DaemonControlRequestOptions,
+): Promise<ForegroundAgentRuntimeJoinResponseV1> {
+  const { FOREGROUND_AGENT_RUNTIME_JOIN_PATH, ForegroundAgentRuntimeJoinResponseV1Schema } =
+    await import('./agentRuntime/foregroundAdmissionContract');
+  const result = await daemonPost(FOREGROUND_AGENT_RUNTIME_JOIN_PATH, request, {
+    ...options, timeoutMs: null, mutation: true, includeFailureDiagnostics: true,
+  });
+  await throwIfDaemonAdmissionRefused(result);
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeJoinResponseV1Schema, result);
+}
+
 export async function admitDaemonForegroundAgentRuntime(
   request: ForegroundAgentRuntimeAdmissionRequestV1,
   options: DaemonControlRequestOptions = {},
@@ -842,7 +906,10 @@ function readForegroundAdmissionAnswer<Answer>(
       error: {
         kind: 'launch_error',
         code: 'daemon_unavailable',
-        message: `Could not reach foreground admission on the Happier daemon${detail}.`,
+        // An older daemon answers, but doesn't know this request.
+        message: httpStatus === 404
+          ? `The Happier daemon that is running is too old for this. Run \`${readCliToolName()} doctor repair\`, then try again.`
+          : `Could not reach foreground admission on the Happier daemon${detail}.`,
       },
     };
   }
@@ -994,7 +1061,7 @@ export async function readAppliedParentConnectedServices(
   return parsed.success ? parsed.data : { status: 'unavailable' };
 }
 
-type ExecutionRunConnectedServicesRefusal = { ok?: false; error?: string; errorCode?: string; errorMessage?: string; uxDiagnostic?: ConnectedServiceUxDiagnosticV1; failureCause?: SessionRuntimeIssueV1["failureCause"] };
+type ExecutionRunConnectedServicesRefusal = { ok?: false; error?: string; errorCode?: string; errorMessage?: string; poolName?: string; uxDiagnostic?: ConnectedServiceUxDiagnosticV1; failureCause?: SessionRuntimeIssueV1["failureCause"] };
 
 /** Why the daemon did not give a Run what it asked for, without secrets. */
 async function readExecutionRunConnectedServicesRefusal(response: unknown, fallbackMessage: string): Promise<ExecutionRunConnectedServicesRefusal> {
@@ -1006,6 +1073,7 @@ async function readExecutionRunConnectedServicesRefusal(response: unknown, fallb
   const refusal = ConnectedServiceRunRejectedStartResultSchema.safeParse(failure?.response ?? response);
   if (refusal.success && !refusal.data.ok) {
     return { ok: false, errorCode: refusal.data.errorCode,
+      ...(refusal.data.poolName ? { poolName: refusal.data.poolName } : {}),
       ...(refusal.data.uxDiagnostic ? { uxDiagnostic: refusal.data.uxDiagnostic } : {}),
       ...(refusal.data.failureCause ? { failureCause: refusal.data.failureCause } : {}),
       ...(typeof failure?.error === 'string' ? { error: sanitizeConnectedServiceDiagnosticString(failure.error) } : {}),

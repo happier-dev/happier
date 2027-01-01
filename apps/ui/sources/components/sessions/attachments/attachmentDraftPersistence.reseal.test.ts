@@ -27,7 +27,7 @@ describe('attachment source sealing cost', () => {
         const seals = vi.spyOn(crypto, 'encryptSecretString');
         const encodes = vi.spyOn(base64, 'encodeBase64');
         const owner = await import('./attachmentDraftPersistence');
-        const drafts = ['a', 'b', 'c', 'd'].map(image);
+        const drafts = [image('a'), { ...image('b'), inline: true as const }, image('c'), image('d')];
         for (let count = 1; count <= drafts.length; count++) {
             await owner.writeAttachmentDraftRecord('sequential', scope, drafts.slice(0, count));
         }
@@ -53,6 +53,7 @@ describe('attachment source sealing cost', () => {
         const reloaded = await import('./attachmentDraftPersistence');
         const restored = await reloaded.readAttachmentDraftRecord('sequential', scope);
         expect(restored.map(draft => draft.id)).toEqual(['b', 'c', 'd']);
+        expect(restored.map(draft => draft.inline)).toEqual([true, undefined, undefined]);
         expect(restored.map(draft => draft.source)).toMatchObject(drafts.slice(1).map(draft => draft.source));
         reloadedEncodes.mockClear(); // Restoring image preview URIs is separate from persistence encoding.
         await reloaded.writeAttachmentDraftRecord('sequential', scope, restored);

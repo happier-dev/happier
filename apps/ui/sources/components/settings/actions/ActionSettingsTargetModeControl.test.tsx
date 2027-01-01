@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_ACTIONS_SETTINGS_V1} from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActionApprovalOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { ASK_ME_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installNavigationCommonModuleMocks } from '@/components/ui/navigation/navigationTestHelpers';
 import { applyActionSettingsTargetControlState, resolveActionSettingsTargetControlState } from './resolveActionSettingsControlState';
@@ -68,6 +71,36 @@ describe('ActionSettingsTargetModeControl', () => {
         expect(screen.findByTestId('confirmation:mode:useDefault')).toBeNull();
         const inherited = ['ask_first', 'allowed'].map((id) => screen.findByTestId(`confirmation:mode:${id}`)).find((node) => node?.props.accessibilityState.checked);
         expect(inherited?.props.accessibilityLabel).toContain('capabilities.detail.inheritedValue');
+    });
+
+    it('lets a saved Session agent Allowed answer personal Ask me and restores the question on Use default', async () => {
+        const actionId = 'session.title.set';
+        const targetId = 'agent';
+        let saved = DEFAULT_ACTIONS_SETTINGS_V1;
+        function TitleControl() {
+            const [settings, setSettings] = React.useState(saved);
+            return <ActionSettingsTargetModeControl testIDPrefix="title" accessibilityLabel="Session title"
+                controlState={resolveActionSettingsTargetControlState({ settings, actionId, targetId })}
+                onChange={(value) => {
+                    saved = applyActionSettingsTargetControlState({ settings, actionId, targetId, value });
+                    setSettings(saved);
+                }}
+            />;
+        }
+        const asks = (approvalProfileTeamOrGroupDerived = false) => resolveActionApprovalRouting({
+            actionId, spec: getActionSpec(actionId), settings: saved,
+            input: { sessionId: 'session', title: 'Release notes' },
+            context: { surface: 'agent', authority: 'account_automation',
+                approvalProfileId: ASK_ME_APPROVAL_PROFILE_ID, approvalProfileTeamOrGroupDerived },
+        }).required;
+        const screen = await renderScreen(<TitleControl />);
+        expect(asks()).toBe(true);
+        await screen.pressByTestIdAsync('title:mode:allowed');
+        expect(asks(true)).toBe(true);
+        expect(asks()).toBe(false);
+        await screen.pressByTestIdAsync('title:mode:useDefault');
+        expect(asks()).toBe(true);
+        expect(screen.findByTestId('title:mode:useDefault')).toBeNull();
     });
 
     it('chooses what the inherited default resolves to and says once that it is the default', async () => {

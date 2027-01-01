@@ -1,4 +1,6 @@
 import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
+import { buildTriageEntryPageV1, triageEntryRowKey } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import type { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
@@ -8,13 +10,14 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { taskAskNoticeTitle } from './taskAskNoticeTitle';
-import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { sharedCheckNoticeText, type SharedCheckNotice } from './sharedCheckNoticeText';
+import { isWorkSuggestionNoticeV1, projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { rankPendingRequest, type PendingOccurrenceOrder, type PendingOccurrenceRank } from '@/activity/presentation/rankPendingOccurrences';
 import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelection';
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
-import { deploymentVersionQuestionNoticeText } from './deploymentVersionQuestionNoticeText';
+import { deploymentVersionAnswerNoticeText, deploymentVersionQuestionNoticeText } from './deploymentVersionQuestionNoticeText';
 import { deploymentVersionResultNoticeText, type DeploymentVersionResultSubject } from './deploymentVersionResultNoticeText';
 import { teamUsageBudgetNoticeText } from './teamUsageBudgetNoticeText';
 import { readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
@@ -29,7 +32,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
-import { readDiscussionMessagePreview } from '@/components/discussions/discussionTimelineProjection';
+import { readDiscussionForwardedGuest, readDiscussionMessagePreview } from '@/components/discussions/discussionTimelineProjection';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from './sessionAttention/inboxSessionPrivacy';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
@@ -150,7 +153,7 @@ function classifyInboxExecutionRunWithOnceDeliveries(
 export function classifyInboxExecutionRunEntry(entry: InboxExecutionRun): InboxItemType | null {
     return classifyInboxExecutionRunWithOnceDeliveries(entry, readInboxExecutionRunOnceDeliveries(entry));
 }
-export type InboxItem = Readonly<{
+export type InboxItem = Readonly<SharedCheckNotice & {
     /** Exact readable operation explaining this existing health condition. */
     expectedDuring?: AccountNoticeArtifact['expectedDuring'];
     appearanceColor?: SessionAppearanceColor | null;
@@ -170,6 +173,8 @@ export type InboxItem = Readonly<{
     remindAt?: number;
     focus: Exclude<InboxItemFocus, { kind: 'cause' }>;
     pageRoute: string;
+    taskReturnTargets?: readonly Readonly<{ id: string; title: string; pageRoute: string; owner?: string | null;
+        worker: SessionAddress; report?: string }>[];
     workStatus?: WorkStatusPresentation;
     phase?: 'attention' | 'live';
     /** The owning record, never a mirrored Inbox lifecycle. */
@@ -345,9 +350,11 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const pending = readInboxSessionTopRequest(item.entry);
             const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, pending?.questionV1?.type);
             if (type === null || view === null) continue;
-            const questions = pending?.questionV1 ? buildAgentRequestSemanticSummary({
+            const semantic = pending?.questionV1 ? buildAgentRequestSemanticSummary({
                 kind: 'user_action', toolName: pending.tool, toolInput: pending.arguments, questionV1: pending.questionV1,
-            }).questions : [];
+            }) : null;
+            const questions = semantic?.questions ?? [];
+            const proposalHeadline = semantic && semantic.questions.length === 0 ? semantic.firstQuestionText : null;
             const captions = questions.flatMap(({ question, pictureDescription, pageDescription, choices }) => {
                 const descriptions = [
                     pictureDescription,
@@ -360,7 +367,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
             rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
-                context: [candidate.subtitle, ...captions].filter(Boolean).join('\n') || null, read: false, focus,
+                context: [candidate.subtitle, proposalHeadline, ...captions].filter(Boolean).join('\n') || null, read: false, focus,
                 createdAt: pending?.createdAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
                 ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,
@@ -394,6 +401,23 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                     displayName: title,
                     ...(workflowFailureSeen ? { workflowFailureSeen } : {}),
                     ...(onceDeliveries?.length ? { onceDeliveries } : {}) } });
+        } else if (item.kind === 'task_return') {
+            const focus = { kind: 'task_return', id: item.key, serverId: item.serverId } as const;
+            const type = item.reviewAt === undefined ? 'update' : 'decision';
+            const view = inboxItemView(type);
+            const { title, at } = item.returns[0];
+            const targets = item.returns.map(row => ({
+                id: triageEntryRowKey(row.task), title: row.title, owner: row.owner,
+                worker: { serverId: row.serverId, sessionId: row.worker }, ...(row.report === undefined ? {} : { report: row.report }),
+                pageRoute: buildPluginAppPageRoutePath(buildTriageEntryPageV1(row.task)),
+            }));
+            rows.push({ key: item.key, producer: 'live', type, view, title, context: null,
+                createdAt: item.reviewAt ?? at ?? 0, read: type === 'update',
+                ...(type === 'decision' ? { pending: { kind: 'other', createdAt: item.reviewAt ?? null, requestId: item.key } } : {}),
+                // One Task opens itself; several about the same issue open the choice between them.
+                focus, pageRoute: targets.length === 1 ? targets[0]!.pageRoute : resolveInboxItemPageRoute(focus, { view }),
+                taskReturnTargets: targets,
+                source: { kind: 'task_return', id: item.key, serverId: item.serverId } });
         } else if (item.kind === 'automation_run') {
             const run = item.row.automation;
             const serverId = group.root.kind === 'automation' ? group.root.serverId : null;
@@ -474,7 +498,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             producer: 'live', type, view: inboxItemView(type), title, context: null,
             createdAt: run.startedAtMs, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
             // The question itself is its own row for whoever can answer it.
-            phase: needsYou ? 'attention' : run.waitingFor ? undefined : 'live',
+            phase: needsYou ? 'attention' : isExecutionRunActive(run) && !run.waitingFor ? 'live' : undefined,
             workStatus: resolveAgentActivityStatusPresentation(activityStatus, isExecutionRunActive(run),
                 entry.unavailable ? false : undefined, !needsYou && run.waitingFor ? 'someone' : null).workStatus,
             source: { kind: 'execution_run', id: run.runId, serverId: address.serverId, displayName: title,
@@ -509,7 +533,9 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         } : {};
         const copy = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget)
             : deploymentVersionQuestionNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
-                ?? deploymentVersionResultNoticeText(entry.header, input.deploymentQuestionSubjects);
+                ?? deploymentVersionAnswerNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
+                ?? deploymentVersionResultNoticeText(entry.header, input.deploymentQuestionSubjects)
+                ?? sharedCheckNoticeText(row, input.reviewRequesterNames);
         const limit = computer?.cause === 'spending_limit' ? computer.target : null;
         // A provider's own limit, else that of the Team or the Home which pays for all of them.
         const limitCopy = limit === null ? null : limit.period === 'month' && limit.providerId !== undefined ? 'monthlyLimit'
@@ -532,10 +558,12 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
         const title = row.taskAsk ? taskAskNoticeTitle(row.taskAsk) : computerTitle ?? checkTitle;
         rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
+            // A way to help asks for a choice, like a question.
+            ...(isWorkSuggestionNoticeV1(entry.header) ? { type: 'decision' as const } : {}),
             ...(title ? { title } : {}),
             ...(copy ? { title: copy.title, context: copy.body, excerpt: copy.body } : {}),
             ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
-            ...(computer ? { wrapNoticeCopy: true as const } : {}),
+            ...(computer || row.sharedChartCheckConsent ? { wrapNoticeCopy: true as const } : {}),
             ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
     }
     if (input.discussions) {
@@ -546,7 +574,9 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         >();
         for (const { discussion, message, type, newMessageCount, askedRequest } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
-                ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
+                ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId)
+                : input.discussions.taskDisplayNames?.get(discussion.id)) || discussion.title;
+            const guest = readDiscussionForwardedGuest(message);
             const producerName = message.producerV1?.kind === 'agent'
                 ? input.discussions.sessionDisplayNames?.get(message.producerV1.sessionId) : null;
             const focus = { kind: 'discussion', serverId: scope.serverId, id: discussion.id, messageId: message.id } as const;
@@ -569,7 +599,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 createdAt: message.createdAt, read: discussion.lastReadSeq !== null && message.seq <= discussion.lastReadSeq,
                 focus, pageRoute: resolveInboxItemPageRoute(focus, { discussionAnchor: discussion.anchor }),
                 source: { kind: 'discussion', id: discussion.id, serverId: scope.serverId, displayName: title },
-                author: message.producerV1 ? producerName ? { name: producerName } : null
+                author: guest ? { name: guest.name ?? t('teams.role.guest') } : message.producerV1 ? producerName ? { name: producerName } : null
                     : message.accountActor && message.accountActor.accountId === message.authorAccountId
                         ? resolveAccountActorPresentation({ ...message.accountActor, serverId: scope.serverId }, scope) : null,
                 excerpt: readDiscussionMessagePreview(message.content, {
@@ -731,6 +761,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
         && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
         && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
+        && sameOptionalArrayOfJson(left.taskReturnTargets, right.taskReturnTargets)
         && shallow(left.source.workflowFailureSeen, right.source.workflowFailureSeen)
         && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
         && shallow(left.addressedInput, right.addressedInput)

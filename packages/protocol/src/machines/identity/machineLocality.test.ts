@@ -70,16 +70,16 @@ describe('machine identity locality', () => {
 
   it('requires normalized host and home equality for machine locality', () => {
     expect(isSameLocality({
-      sessionHost: 'LEEROY-MBP.local',
+      sessionHost: 'STUDIO-MAC.local',
       sessionHomeDir: '~/work/',
-      currentHost: 'leeroy-mbp',
+      currentHost: 'studio-mac',
       currentHomeDir: '/Users/leeroy/work',
       homeDir: '/Users/leeroy',
       platform: 'posix',
     })).toBe(true);
 
     expect(isSameLocality({
-      sessionHost: 'LEEROY-MBP.local',
+      sessionHost: 'STUDIO-MAC.local',
       sessionHomeDir: '/Users/leeroy/work',
       currentHost: 'imac',
       currentHomeDir: '/Users/leeroy/work',

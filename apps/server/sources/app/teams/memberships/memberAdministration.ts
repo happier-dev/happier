@@ -35,6 +35,7 @@ import {
     countActiveTeamOwnersInTx,
     qualifyTeamOperationAuthenticationInTx,
     resolveTeamActorContextInTx,
+    resolveTeamActorContextsInTx,
     type TeamActorContext,
     type TeamOperationAuthenticationContext,
 } from "../actorContext";
@@ -49,7 +50,6 @@ import { resolveTeamMembershipCapabilitiesV1 } from "../capabilities";
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, hasPendingTeamSeatRequestInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, withdrawWaitingTeamSeatRequestInTx, writeTeamMembershipRolesInTx, type TeamMemberSeatPending } from "./membershipService";
 import { assertTeamCanGrowInTx, assertTeamCanReactivateMemberInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
-import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -211,23 +211,30 @@ async function resolveTeamRosterReaderInTx(tx: Tx, input: Readonly<{
     return visible.ok ? qualifyTeamRosterReaderInTx(tx, { context: visible.value, authentication: input.authentication }) : visible;
 }
 
-export async function readCurrentTeamMemberDisplayNamesInTx(tx: Tx, input: Readonly<{
-    teamId: string; actorAccountId: string; authentication?: TeamOperationAuthenticationContext; accountIds: readonly string[];
-}>): Promise<ReadonlyMap<string, string>> {
-    const names = new Map<string, string>();
-    const authorized = await resolveTeamRosterReaderInTx(tx, input);
-    if (!authorized.ok) return names;
-    for (const ids of portableQueryChunks({ values: input.accountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-        const members = await tx.teamMembership.findMany({
-            where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, teamId: input.teamId, accountId: { in: [...ids] } },
-            select: { accountId: true, account: { select: { name: true, username: true } } },
-        });
-        for (const member of members) {
-            const name = resolveAccountDisplayLabelV1(member.account);
-            if (name) names.set(member.accountId, name);
+/** Current memberships an already admitted caller may learn through the Team roster. */
+export async function readCurrentTeamRosterMembershipsInTx(tx: Tx, input: Readonly<{
+    teamIds: readonly string[]; actorAccountId: string; authentication?: TeamOperationAuthenticationContext; accountIds: readonly string[];
+}>): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+    const membersByTeam = new Map<string, Set<string>>();
+    if (!input.accountIds.length) return membersByTeam;
+    const contexts = await resolveTeamActorContextsInTx(tx, input);
+    const readableTeams = await Promise.all([...contexts].map(async ([id, context]) =>
+        context.readsTeamForRecovery
+        && (await qualifyTeamRosterReaderInTx(tx, { context, authentication: input.authentication })).ok ? [id] : []));
+    for (const teamIds of portableQueryChunks({ values: readableTeams.flat(), bindingsPerValue: 2, fixedBindings: 3 })) {
+        for (const accountIds of portableQueryChunks({ values: input.accountIds, bindingsPerValue: 1, fixedBindings: teamIds.length + 3 })) {
+            const members = await tx.teamMembership.findMany({
+                where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, teamId: { in: [...teamIds] }, accountId: { in: [...accountIds] } },
+                select: { teamId: true, accountId: true },
+            });
+            for (const { teamId, accountId } of members) {
+                const team = membersByTeam.get(teamId) ?? new Set<string>();
+                team.add(accountId);
+                membersByTeam.set(teamId, team);
+            }
         }
     }
-    return names;
+    return membersByTeam;
 }
 
 async function readMembershipRowInTx(

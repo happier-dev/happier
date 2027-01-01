@@ -600,7 +600,7 @@ describe('registered workspace replace transport', () => {
       const filesystemEffect = client.createFilesystemActionExecutor(serverId);
       const { executor, deps } = createCliActionExecutorHarness({ token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
         serverId, serverIdentityId, serverHttpBaseUrl: origin,
-        actionsSettingsProvider: createActionSettingsProvider({ accountSettings, allowEnvironmentOverride: false }),
+        actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
       }, {
         // The direct transport supplies this Home's current Machine proof;
         // native owners and the approved invocation's original authority stay real.
@@ -934,7 +934,7 @@ describe('registered workspace replace transport', () => {
     await writeFile(dest, 'old');
     await chmod(dest, 0o444);
     const result = await apply({ kind: 'replace', matcher, files: [{ path: 'a.txt', expectedHash: hash(Buffer.from('old')) }] });
-    expect(result).toMatchObject({ results: [{ status: 'failed', reason: 'file_replace_failed' }] });
+    expect(result).toMatchObject({ results: [{ status: 'failed', reason: 'EACCES' }] });
     expect(await readFile(dest, 'utf8')).toBe('old');
   });
 

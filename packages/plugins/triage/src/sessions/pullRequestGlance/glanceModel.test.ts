@@ -311,7 +311,7 @@ describe('PR glance projection', () => {
           },
         }),
       ).watch,
-    ).toEqual({ kind: 'paused', mode: 'notify', machine: 'MacBook Pro' });
+    ).toEqual({ kind: 'paused', mode: 'notify', machineId: 'm' });
   });
 
   it.each([

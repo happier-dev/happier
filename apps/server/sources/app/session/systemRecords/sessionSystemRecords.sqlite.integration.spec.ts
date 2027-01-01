@@ -19,7 +19,7 @@ import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { runSessionSystemRecordFinalContractBackfill } from "./sessionSystemRecordBackfillExecution";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
-import { backfillSessionSystemRecordAddressesPage } from "./backfillSessionSystemRecordAddresses";
+import { auditSessionSystemRecordAddressesPage, backfillSessionSystemRecordAddressesPage } from "./backfillSessionSystemRecordAddresses";
 import {
     initializeSessionSystemRecordsProtocolV1Activation,
     resetSessionSystemRecordsProtocolV1ActivationForTests,
@@ -35,6 +35,11 @@ import {
 } from "./sessionSystemRecordService";
 
 const authentication = createPresentUserSessionAccessAuthentication();
+
+const backfillPages: Pick<Parameters<typeof runSessionSystemRecordBackfillOperator>[0], "runPage" | "runAuditPage"> = {
+    runPage: page => inTx(tx => backfillSessionSystemRecordAddressesPage({ db: tx, ...page })),
+    runAuditPage: page => inTx(tx => auditSessionSystemRecordAddressesPage({ db: tx, ...page })),
+};
 
 
 async function createAccountAndSession(suffix: string) {
@@ -917,6 +922,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             await expect(runSessionSystemRecordBackfillOperator({
                 pageSize: 100,
                 timeBudgetMs: 10_000,
+                ...backfillPages,
             })).resolves.toMatchObject({
                 outcome: "drained",
                 processed: 0,
@@ -931,6 +937,7 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             await expect(runSessionSystemRecordBackfillOperator({
                 pageSize: 100,
                 timeBudgetMs: 10_000,
+                ...backfillPages,
             })).resolves.toMatchObject({
                 outcome: "verification_failed",
                 audit: { nullRows: 0, mismatchedRows: 1 },

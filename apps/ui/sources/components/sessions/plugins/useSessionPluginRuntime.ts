@@ -3,7 +3,7 @@ import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projection
 
 import type { PaneSurfaceScope } from '@/components/appShell/panes/types';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
-import { useSessionMachineDisplayTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionPluginMachineId } from '@/components/sessions/model/useSessionMachineTarget';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/url';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -55,15 +55,14 @@ export function useSessionPluginRuntime(params: Readonly<{
     platform?: LocalServicePreviewPlatform;
 }>): SessionPluginRuntimeState {
     const hasRegisteredPaneScope = params.paneSurfaceScope !== undefined;
-    const machineTarget = useSessionMachineDisplayTarget(
+    const directMachineId = useSessionPluginMachineId(
         hasRegisteredPaneScope ? '' : params.address?.sessionId ?? '',
-        hasRegisteredPaneScope ? null : params.address?.serverId,
+        hasRegisteredPaneScope ? null : params.address?.serverId ?? null,
     );
     const registeredPaneScope = admitSessionPaneSurfaceScopeForAddress(
         params.address,
         params.paneSurfaceScope,
     );
-    const directMachineId = params.address ? machineTarget?.machineId ?? null : null;
     const directServerId = params.address?.serverId ?? null;
     // Keep the direct-route hooks unconditional. Once AppPane passes a scope,
     // disable their projection path entirely: its target is null, so the

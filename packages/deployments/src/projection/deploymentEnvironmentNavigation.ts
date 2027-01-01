@@ -23,6 +23,19 @@ export type DeploymentEnvironmentDestinationV1 = Readonly<{
     statefulService?: string;
 }>;
 
+/** Pure App address for an Environment or one of its deployment receipts. */
+export type DeploymentEnvironmentHrefInputV1 = Readonly<{
+    serverId: string;
+    projectSourceId: string;
+    environmentId: string;
+    deploymentId?: string;
+}>;
+
+export function buildDeploymentEnvironmentHrefV1(input: DeploymentEnvironmentHrefInputV1): `/deployments/${string}?${string}` {
+    const deployment = input.deploymentId === undefined ? '' : `&deployment=${encodeURIComponent(input.deploymentId)}`;
+    return `/deployments/${encodeURIComponent(input.projectSourceId)}?serverId=${encodeURIComponent(input.serverId)}&deploymentEnvironment=${encodeURIComponent(input.environmentId)}${deployment}`;
+}
+
 const TABS: ReadonlySet<string> = new Set(DEPLOYMENT_ENVIRONMENT_TABS_V1);
 const SECTIONS: ReadonlySet<string> = new Set(DEPLOYMENT_ENVIRONMENT_SETTINGS_SECTIONS_V1);
 const OVERVIEW_SECTIONS: ReadonlySet<string> = new Set(DEPLOYMENT_ENVIRONMENT_OVERVIEW_SECTIONS_V1);

@@ -1,4 +1,5 @@
-import { createCanonicalJsonSigningInput, type PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk';
+import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
+import type { PluginWorktreeDatabaseMemberV1 } from '@happier-dev/plugin-sdk/database';
 import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
 import { startPostgresProxy } from './proxy.js';
 import type { CapturePartition, CaptureRuntime } from './runtime.js';

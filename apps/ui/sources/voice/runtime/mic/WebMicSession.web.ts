@@ -138,16 +138,36 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
     };
 
     const scheduleLevelFrame = () => {
+        if (!analyserNode || muted || levelFrameHandle !== null) {
+            return;
+        }
         levelFrameHandle = requestLevelFrame(() => {
             levelFrameHandle = null;
-            // A teardown between schedule and fire clears the analyser; bail so a
-            // stale queued frame never emits a level after capture stopped.
-            if (!analyserNode) {
+            // A teardown or mute between schedule and fire disables metering; bail so a
+            // stale queued frame never emits a level after capture stopped or muted.
+            if (!analyserNode || muted) {
                 return;
             }
             sampleLevel();
             scheduleLevelFrame();
         });
+    };
+
+    const syncLevelMeteringPause = () => {
+        if (!analyserNode) {
+            return;
+        }
+        if (muted) {
+            if (levelFrameHandle !== null) {
+                cancelLevelFrame(levelFrameHandle);
+                levelFrameHandle = null;
+            }
+            options.onLevel?.(0);
+            return;
+        }
+        if (levelFrameHandle === null) {
+            scheduleLevelFrame();
+        }
     };
 
     const startLevelMetering = (mediaStream: MediaStream) => {
@@ -168,7 +188,9 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
             levelBuffer = typeof analyser.getFloatTimeDomainData === 'function'
                 ? new Float32Array(analyser.fftSize)
                 : new Uint8Array(analyser.fftSize);
-            scheduleLevelFrame();
+            if (!muted) {
+                scheduleLevelFrame();
+            }
         } catch {
             stopLevelMetering();
         }
@@ -424,8 +446,12 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         ensureActive,
         reportsTrackEnd: options.onFailure !== undefined,
         setMuted: (nextMuted) => {
+            const changed = muted !== nextMuted;
             muted = nextMuted;
             syncTrackMute();
+            if (changed) {
+                syncLevelMeteringPause();
+            }
         },
         isMuted: () => muted,
         teardown: async () => {
@@ -461,6 +487,11 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         },
         getStream: () => stream,
         getAudioContext: () => audioContext,
+        ensurePlaybackContext: () => {
+            const context = ensureAudioContext();
+            resumeAudioContext();
+            return context;
+        },
         getCaptureInvalidation: () => lifecycleInvalidated.invalidated,
     };
 }

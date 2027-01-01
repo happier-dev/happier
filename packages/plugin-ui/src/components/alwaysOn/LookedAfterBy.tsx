@@ -142,7 +142,7 @@ export function resolveLookedAfterByOptions(
     choice: { kind: 'home' },
     label: offer.homeName,
     description: deploy
-      ? t(`${K}.deploy.home`, 'Deploys around the clock, even when your devices are off')
+      ? t(`${K}.deploy.home`, 'Always-On deploys around the clock, even when your devices are off')
       : oneOff
       ? offer.kind === 'selfHosted'
         ? t(`${K}.oneOff.selfHostedHome`, 'Your Home creates and wakes it, even when your devices are off')
@@ -164,7 +164,8 @@ export type LookedAfterByFieldProps = Readonly<{
   offer: AlwaysOnOffer;
   machines: readonly LookedAfterByMachine[];
   canControlPower: boolean;
-  value: LookedAfterByChoice;
+  /** Null until the person chooses: the field then reads "Choose…". */
+  value: LookedAfterByChoice | null;
   onChange: (choice: LookedAfterByChoice) => void;
   alreadyLookedAfterByHome?: boolean;
   disabled?: boolean;
@@ -199,7 +200,7 @@ export function LookedAfterByField(
     }),
     [props.offer, props.machines, props.canControlPower, unit, t, props.alreadyLookedAfterByHome, props.purpose],
   );
-  const selectedId = lookedAfterByChoiceId(props.value);
+  const selectedId = props.value === null ? null : lookedAfterByChoiceId(props.value);
   const chosen = useMemo(() => options.find((option) => option.id === selectedId) ?? null, [options, selectedId]);
   const label = props.label ?? t(`${K}.label`, 'Looked after by');
   const groups = useMemo<MenuGroup[]>(() => {
@@ -382,6 +383,8 @@ export type HomeTokenInformationProps = Readonly<{
    * not. The field above it already names the bot, so the block names no provider.
    */
   | { purpose: 'statusNotice' }
+  /** A chat bot token the Home reads to send the checks and reports the person approved to the chat chosen for each. */
+  | { purpose: 'automationResult' }
 )>;
 
 /**
@@ -397,7 +400,9 @@ export function HomeTokenInformation(
   const T = 'happier.plugin-ui.alwaysOn.token';
   const glyph = (name: IconName) => <LeaderGlyph name={name} />;
   const home = props.offer.homeName;
-  const usedFor = props.purpose === 'statusNotice'
+  const usedFor = props.purpose === 'automationResult'
+    ? t(`${T}.usedFor.automationResult`, 'sends the checks and reports you approve to the Telegram chat you choose for each')
+    : props.purpose === 'statusNotice'
     ? t(`${T}.usedFor.statusNotice`, 'tells your chat when {home} wakes your machine or can’t start it', { home })
     : props.purpose === 'deploy'
     ? t(`${T}.usedFor.deploy`, 'deploys to {provider}, even when your devices are off', { provider: props.providerName })
@@ -411,7 +416,7 @@ export function HomeTokenInformation(
       frame="quiet"
       theme={theme}
       testID={props.testID ?? 'home-token-information'}
-      title={props.purpose === 'statusNotice'
+      title={props.purpose === 'statusNotice' || props.purpose === 'automationResult'
         ? t(`${T}.title.unnamed`, 'How {home} protects this token', { home })
         : t(`${T}.title`, 'How {home} protects this {provider} token', {
           home,
@@ -433,7 +438,7 @@ export function HomeTokenInformation(
             glyph: glyph('locked'),
             value: props.purpose === 'deploy'
               ? t(`${T}.readable.value`, '{home} can read it to deploy; it is not end-to-end encrypted', { home })
-              : props.purpose === 'statusNotice'
+              : props.purpose === 'statusNotice' || props.purpose === 'automationResult'
                 ? t(`${T}.readable.statusNotice`, '{home} can read it to send only those messages; it is not end-to-end encrypted', { home })
                 : t(`${T}.readable.act`, '{home} can read it to act for you; it is not end-to-end encrypted', { home }),
           },

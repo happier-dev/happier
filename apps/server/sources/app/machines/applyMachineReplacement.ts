@@ -13,7 +13,7 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import type { Tx } from "@/storage/inTx";
 import type { MachineReplacementSource } from "./validateMachineReplacement";
 import { validateMachineReplacement } from "./validateMachineReplacement";
-import { matchesMachineInstallationIdentity } from "./installationProof";
+import { machineInstallationPublicKeysEqual, matchesMachineInstallationIdentity } from "./installationProof";
 import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/machineDeclarationRemoval";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { catchUpAutomationRunLifecycleSourcesForRestoredMachineTx } from "@/app/automations/automationRunLifecycleAdmission";
@@ -62,6 +62,7 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
             revokedAt: true,
             installationId: true,
             installationPublicKey: true,
+            installationMlDsa65PublicKey: true,
             contentPublicKeyFingerprint: true,
             replacedByMachineId: true,
             signInId: true,
@@ -109,11 +110,9 @@ export async function applyMachineReplacement(params: ApplyMachineReplacementPar
     // replaced machine out of new admission and claim while this marker is
     // present; permanent revoke remains the sole destructive Automation
     // assignment cleanup and stranded-Run settlement boundary.
-    const sameInstallation = !!oldMachine && !!replacementMachine?.installationId && !!replacementMachine.installationPublicKey
-        && matchesMachineInstallationIdentity(oldMachine, {
-            installationId: replacementMachine.installationId,
-            installationPublicKey: replacementMachine.installationPublicKey,
-        });
+    // Names alone are readable by other computers of the Account; only an equal proven key is the same installation here.
+    const sameInstallation = !!oldMachine && !!replacementMachine && matchesMachineInstallationIdentity(oldMachine, replacementMachine)
+        && machineInstallationPublicKeysEqual(oldMachine.installationMlDsa65PublicKey, replacementMachine.installationMlDsa65PublicKey);
     if (params.source === "automatic") {
         // A fresh reauthentication of the same installation retires its previous recorded sign-in.
         const retiredPredecessorSignIn = params.reason === "reauth" && oldMachine && oldSignInId

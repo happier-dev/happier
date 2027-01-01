@@ -1,4 +1,4 @@
-import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { AnalyticsViewReadAdmissionV1Schema, SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_V1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseOperationResultV1, DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
@@ -7,12 +7,36 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewSeriesInputV1, type AnalyticsViewSourceEstimateV1 } from './viewContract.js';
 import { projectFailedViewSourceResult, retainViewSourceBillingOperand } from './viewSourceBilling.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
-import { readProductAnalyticsSeries } from './viewProductAnalytics.js';
+import { readProductAnalyticsSeries, readProductAnalyticsSeriesAdmission } from './viewProductAnalytics.js';
 import { readPinnedAnalyticsView } from './viewStorage.js';
 
 type SeriesReadContext = Pick<PluginAccountActionContext, 'signal' | 'invokedAtMs' | 'caller'> & {
     services: { actions: Pick<ActionsService, 'execute'> };
 };
+
+function viewSavedQueryOperand(
+    view: Extract<Awaited<ReturnType<typeof readPinnedAnalyticsView>>, { source: { kind: 'database-query' } }>,
+    range: AnalyticsViewSeriesInputV1['range'],
+    pricing: AnalyticsViewSeriesInputV1['pricing'],
+): DatabaseStatementReadSavedQueryInputV1 {
+    return {
+        operation: 'statement.run', mode: 'read', savedQuery: view.source.savedQuery, parameters: [...(view.parameters ?? [])],
+        range: { ...range, binding: 'if-declared' },
+        ...(pricing === undefined ? {} : { pricing }),
+    };
+}
+
+export async function readAnalyticsViewSeriesAdmission(
+    context: SeriesReadContext & Pick<PluginAccountActionContext, 'accountScope'>,
+    { viewRef, range }: AnalyticsViewSeriesInputV1,
+) {
+    const view = await readPinnedAnalyticsView(context, viewRef);
+    if (!isDatabaseQueryAnalyticsViewV1(view)) return readProductAnalyticsSeriesAdmission(view, range, context);
+    if (!view.presentation.series) return { kind: 'view-only', refusal: 'period_measure_mapping_required' } as const;
+    return AnalyticsViewReadAdmissionV1Schema.parse(await context.services.actions.execute(
+        SAVED_DATABASE_QUERY_READ_ADMISSION_ACTION_V1, viewSavedQueryOperand(view, range, undefined), { signal: context.signal },
+    ));
+}
 
 export async function readAnalyticsViewSeries(
     context: SeriesReadContext,
@@ -28,15 +52,11 @@ export async function readAnalyticsViewSeries(
         if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
         return readProductAnalyticsSeries(view, input, context);
     }
-    const { parameters, presentation: { series: mapping }, source: { savedQuery: queryRef } } = view;
+    const { presentation: { series: mapping }, source: { savedQuery: queryRef } } = view;
     const provenance = { queryRef };
     if (!mapping) return pricing?.kind === 'estimate' ? { kind: 'source-estimate' }
         : { unavailable: 'period_measure_mapping_required', provenance };
-    const operand: DatabaseStatementReadSavedQueryInputV1 = {
-        operation: 'statement.run', mode: 'read', savedQuery: queryRef, parameters: [...(parameters ?? [])],
-        range: { ...range, binding: 'if-declared' },
-        ...(pricing === undefined ? {} : { pricing }),
-    };
+    const operand = viewSavedQueryOperand(view, range, pricing);
     let output: unknown;
     try {
         output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });

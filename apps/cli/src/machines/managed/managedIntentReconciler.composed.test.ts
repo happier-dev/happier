@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { createServer } from 'node:http';
 import { Server } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,7 +14,6 @@ import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, ManagedControllerReportV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveMachineRetentionNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
-import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { Machine } from '@/api/types';
 import type { ManagedActivityBridgeResultV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { MANAGED_POLICY_PROOF_HEADER, ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, decodeManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -103,7 +103,7 @@ function signedIdle(machine: ReturnType<typeof ManagedMachineV1Schema.parse>, si
     return { context, method, managedTarget, decision, proof: signMachineInstallationProof({
         payload: { version: 1, accountId: 'owner', machineId: 'guest', installationId: 'guest-installation',
             rpcAdmission: { context, method, managedTarget, managedIdleDecision: decision } },
-        privateKey: tweetnacl.sign.keyPair().secretKey,
+        privateKey: installationKeyPairFixture().secretKey,
     }) };
 }
 function setup(decision: { kind: 'idle'; since: number } | { kind: 'busy' | 'unknown'; reasons: ['finite'] } = { kind: 'idle', since: 0 },
@@ -127,7 +127,7 @@ function setup(decision: { kind: 'idle'; since: number } | { kind: 'busy' | 'unk
         }, ...nativeFixtureOptions });
     const homeId = 'srv_managed_intent';
     const controller = { machineId: 'controller', installationId: 'installation' };
-    const installationKeys = tweetnacl.sign.keyPair();
+    const installationKeys = installationKeyPairFixture();
     if (intent === 'delete' && !vi.isMockFunction(axios.get)) vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };

@@ -94,7 +94,7 @@ describe('app managed enrollment', () => {
                 releaseRequests.push(String(url));
                 const release = { tag_name: 'cli-v0.3.4', draft: false, prerelease: false, assets: [
                     { name: 'checksums-happier-v0.3.4.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
-                    { name: 'checksums-happier-v0.3.4.txt.minisig', browser_download_url: 'https://downloads.example/checksums.txt.minisig' },
+                    { name: 'checksums-happier-v0.3.4.txt.minisig2', browser_download_url: 'https://downloads.example/checksums.txt.minisig2' },
                     { name: 'happier-v0.3.4-linux-x64.tar.gz', browser_download_url: 'https://downloads.example/cli.tar.gz' },
                 ] };
                 return Response.json(String(url).includes('/releases/tags/') ? release : [release]);
@@ -208,7 +208,7 @@ describe('app managed enrollment', () => {
                         if (command.includes('managed_guest_cli_absent')) return { status: 0, stdout: 'managed_guest_cli_absent\n', stderr: '' };
                         if (command.includes('download ') && command.includes('checksums.txt')) {
                             integrityReads++;
-                            return { status: 0, stdout: command.includes('.minisig') ? 'invalid signature'
+                            return { status: 0, stdout: command.includes('.minisig2') ? 'invalid signature'
                                 : `${'c'.repeat(64)}  happier-v0.3.4-linux-x64.tar.gz\n`, stderr: '' };
                         }
                         if (command.includes("'auth' 'request'")) {

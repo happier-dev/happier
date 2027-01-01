@@ -204,6 +204,7 @@ export type ScmDiffSummaryFailurePresentation =
     | Readonly<{ reason: 'generationFailed'; messageKey: 'walkthrough.notice.failedGeneric' | 'session.startFailure.cause.invalid_output'; nextAction: 'retry'; nextActionKey: 'walkthrough.notice.tryAgain' }>
     | Readonly<{ reason: 'inputTooLarge'; messageKey: 'walkthrough.generationFailure.inputTooLarge'; nextAction: 'narrowChange'; nextActionKey: 'walkthrough.generationFailure.narrowChange' }>
     | Readonly<{ reason: 'contextTooSmall'; messageKey: 'walkthrough.generationFailure.contextTooSmall'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
+    | Readonly<{ reason: 'toolLimit'; messageKey: 'walkthrough.generationFailure.toolLimit'; nextAction: 'chooseModel'; nextActionKey: 'walkthrough.notice.chooseModel' }>
     | Readonly<{ reason: 'endedPartway'; messageKey: 'walkthrough.notice.endedPartway'; nextAction: 'retry'; nextActionKey: 'walkthrough.notice.tryAgain' }>;
 
 /** A walkthrough that stopped for a reason nobody classified; the native reason and code stay in diagnostics. */
@@ -242,7 +243,8 @@ function presentScmDiffSummaryFailure(error: NonNullable<ScmDiffSummaryEntry['er
             nextAction: 'reviewRequest', nextActionKey: 'walkthrough.generationFailure.reviewRequest' };
     }
     const reason = error.reasonCode;
-    switch (reason === 'invalid_output' || reason === 'FreeUsageLimitError' || reason === 'native_sign_in_required' ? reason : error.code) {
+    switch (reason === 'invalid_output' || reason === 'FreeUsageLimitError' || reason === 'native_sign_in_required'
+        || reason === 'codex_tool_restriction_unsupported_runtime' ? reason : error.code) {
         case 'native_sign_in_required':
             return { ...SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE_FAILURE, messageKey: 'session.startFailure.cause.agent_own_model_unavailable' };
         case 'FreeUsageLimitError':
@@ -270,6 +272,10 @@ function presentScmDiffSummaryFailure(error: NonNullable<ScmDiffSummaryEntry['er
             return SCM_DIFF_SUMMARY_MODEL_UNAVAILABLE_FAILURE;
         case 'agent_context_window_exceeded':
             return { reason: 'contextTooSmall', messageKey: 'walkthrough.generationFailure.contextTooSmall',
+                nextAction: 'chooseModel', nextActionKey: 'walkthrough.notice.chooseModel' };
+        // A person's, Role's or Workflow's tool limit that Codex cannot prove it keeps; the same picker offers other agents.
+        case 'codex_tool_restriction_unsupported_runtime':
+            return { reason: 'toolLimit', messageKey: 'walkthrough.generationFailure.toolLimit',
                 nextAction: 'chooseModel', nextActionKey: 'walkthrough.notice.chooseModel' };
         // The runtime's own input limit: another model reads through the same runtime, so no model choice and no plain retry fixes it.
         case 'provider_input_too_large':

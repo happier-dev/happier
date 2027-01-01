@@ -5,7 +5,6 @@ import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/session
 import type { MessageActionReferenceV1, SessionMessageDeliveryResolutionV1, SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
 import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { isSessionReactionWakeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
-import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { TranscriptAccountActorMetadata } from "./transcriptAccountActor.js";
 
 /** Server row presentation metadata, independent of decrypted transcript content. */
@@ -32,7 +31,7 @@ export type TranscriptObservationMetadata = {
 
 export function applyTranscriptObservationMetadata(
     target: TranscriptObservationMetadata,
-    source: Readonly<TranscriptObservationMetadata & { inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> | null | undefined,
+    source: Readonly<TranscriptObservationMetadata & { inputAdmissionReceipt?: unknown }> | null | undefined,
 ): void {
     if (source?.toolOutputAvailability !== undefined) target.toolOutputAvailability = source.toolOutputAvailability;
     if (source?.sourceCreatedAt !== undefined) target.sourceCreatedAt = source.sourceCreatedAt;

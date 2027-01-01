@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { db } from '@/storage/db';
@@ -70,7 +70,7 @@ describe('managedRead set-read SQL cost', () => {
                     metadata: '{}',
                     kind: 'persistent',
                     installationId,
-                    installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(index + 1)).publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture(new Uint8Array(32).fill(index + 1)).publicKey),
                 },
             });
             await db.machineGrant.create({

@@ -1,4 +1,4 @@
-import { MachineVitalsSnapshotV1Schema } from './machineVitalsRpcV1.js';
+import { MachineVitalsSnapshotV1AnswerSchema } from './machineVitalsRpcV1.js';
 import { MachineVitalsHostFactsV1Schema, type MachineVitalsHostFactsV1 } from './machineVitalsSampleV1.js';
 import { isRpcMethodNotFoundError, isRpcMethodNotFoundResult, readRpcErrorCode } from '../../rpc/errors.js';
 import { readActionErrorCodeV1 } from '../../actions/actionErrorClassV1.js';
@@ -66,7 +66,7 @@ export async function listMachineVitalsSummariesV1(input: Readonly<{
       const raw = await input.readSummary(machine.machineId);
       input.signal?.throwIfAborted();
       if (isRpcMethodNotFoundResult(raw)) return { ...base, state: 'not_reporting' };
-      const parsed = MachineVitalsSnapshotV1Schema.safeParse(raw);
+      const parsed = MachineVitalsSnapshotV1AnswerSchema.safeParse(raw);
       if (parsed.success) {
         if (parsed.data.reason === 'monitoring_off') return { ...base, state: 'monitoring_off' };
         const summary = projectMachineResourceSummaryV1({ ...parsed.data, attention: machine.resources.attention }, machine.resources.host);

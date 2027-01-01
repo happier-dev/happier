@@ -159,6 +159,58 @@ describe('an unreadable Source', () => {
   });
 });
 
+describe('a Source whose Team wants another sign-in', () => {
+  const signIn = { ok: false, error: 'team_authentication_required', signInTeamId: 'team-acme' };
+  it.each([
+    // The Home lists no Environments of a Source it refuses.
+    { place: 'Project', selected: false, refusal: signIn, card: 'project-deployments.source.teamSignIn' },
+    { place: 'Environment', selected: true, refusal: signIn, card: 'project-deployments.environment.teamSignIn' },
+    { place: 'Environment without a named Team', selected: true,
+      refusal: { ok: false, error: 'team_authentication_required' }, card: null },
+  ])('says so once on the page and leads to that Team\'s sign-in ($place)', async ({ selected, refusal, card }) => {
+    const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://source-team-sign-in.test', accountId: 'dana', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const controller = createDeploymentReadControllerV1({ scope: { ...account.accountLifetime.scope, projectSourceId: 'source-app' },
+      transport: createDeploymentReadTransport(account.accountLifetime) });
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources/source-app', { status: 403, body: refusal });
+      homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+      homes.answer(serverId, 'GET /v1/deployments/environments/environment-staging', { status: 403, body: refusal });
+      const screen = await renderScreen(
+        <DestinationInstanceContext.Provider value={{
+          tabId: 'project-tab', focused: true, visible: true, isFocused: () => true,
+          pathname: '/deployments/source-app', navigation: destinationNavigation,
+          ref: { kind: 'deployments', params: { serverId, projectSourceId: 'source-app',
+            workspacePathname: '/deployments/source-app', ...(selected ? { deploymentEnvironment: 'environment-staging' } : {}) } },
+        }}>
+          <ProjectDeploymentsView lifetime={account.accountLifetime} sourceId="source-app"
+            controller={controller} demand={{ mounted: true, visible: true, focused: true }} accountId="dana" serverId={serverId}
+            actions={createDeploymentActions(account.accountLifetime, 'source-app')} />
+        </DestinationInstanceContext.Provider>,
+      );
+      const { t } = await import('@/text');
+      if (!card) {
+        await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.environment.state'), node => node !== null);
+        expect(screen.getTextContent()).toContain(t('projects.deployments.environmentErrorTitle'));
+        expect(screen.findByTestId('project-deployments.environment.teamSignIn')).toBeNull();
+      } else {
+        await waitForTestEvent(screen.subscribe, () => screen.findByTestId(card), node => node !== null);
+        const text = screen.getTextContent();
+        expect(text.split(t('teams.entry.ssoRequiredTitle'))).toHaveLength(2);
+        for (const other of ['projects.sources.unavailable', 'projects.deployments.environmentErrorTitle', 'projects.deployments.emptyTitle'] as const)
+          expect(text).not.toContain(t(other));
+        routerMock.spies.push.mockClear();
+        await screen.pressByTestIdAsync(`${card}-action`);
+        const target = new URL(String(routerMock.spies.push.mock.calls[0]?.[0]), 'https://app.test');
+        expect(target.pathname).toBe('/teams/team-acme/sign-in');
+        expect(target.searchParams.get('serverId')).toBe(serverId);
+      }
+      await screen.unmount();
+    } finally { standardCleanup(); controller.retire(); account.dispose(); storage.setState(previous); }
+  });
+});
+
 describe('a Home that is not answering', () => {
   it.each([false, true])('says the Home outage once even if a direct Environment is open (selected=%s, R2-D3)', async selected => {
     const serverId = await homes.addHome({ name: 'Project', serverUrl: 'https://source-away.test', accountId: 'erin', currentAccount: true });

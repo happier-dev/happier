@@ -36,7 +36,7 @@ import { TranscriptJumpAttention } from '@/components/sessions/transcript/naviga
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { ToolRowPinAction } from '@/components/sessions/transcript/toolCalls/ToolCallPinAction';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
-import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
+import { hasLoadableToolTranscriptSidechain, resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
 import {
     SidechainHydrationInlineStatus,
     shouldShowSidechainHydrationInlineStatus,
@@ -63,8 +63,9 @@ import { readHappierActionCallId } from '@/components/sessions/transcript/refere
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
 import { formatApprovalStatusLabel, formatToolPermissionDecisionLabel, resolveNativePermissionAnswer } from '@/components/approvals/approvalStatusLabel';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
-import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
-import { questionBodySaysItEnded } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { buildApprovalToolCallLocation, selectScriptChildApprovalRequest, selectMatchingToolApprovalRequests, selectToolResultApprovalRequests, readDeclinedApprovalAtCall, readToolOutputText } from './toolApprovalPromptMatching';
+import { isRaisedQuestion, questionBodySaysItEnded } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { QuestionStandsAlone } from '@/components/tools/renderers/workflow/QuestionCard';
 import { isAskUserQuestionToolName } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveToolPermissionTerminalErrorMessage } from '@/components/tools/shell/permissions/resolveToolPermissionTerminalErrorMessage';
 import {
@@ -250,6 +251,8 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             }),
         [normalizedToolName, props.approvalRequests, props.messageId, props.sessionId, toolForRendering],
     );
+    const resultApprovalRequests = selectToolResultApprovalRequests({
+        matching: matchingApprovalRequests, requests: props.approvalRequests, tool: toolForRendering });
     const declinedApproval = readDeclinedApprovalAtCall(matchingApprovalRequests);
     const declinedApprovalShown = declinedApproval !== null;
     const statusText = headerModel.statusText;
@@ -305,7 +308,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     // Whoever answers a plan reads all of it, whatever the row shows of other calls.
     const planWaits = normalizedToolName === 'ExitPlanMode' && toolForRendering.permission?.status === 'pending'
         && toolForRendering.state !== 'completed' && !isPendingUserAction;
-    const effectiveIsExpanded = forceExpandedForPendingUserAction || planWaits || pendingLandingToken !== undefined ? true : isExpanded;
+    // A question the agent raised is part of the conversation, not a call of a tool: it is always there to read, without a tool's name.
+    const questionStandsAlone = isRaisedQuestion(toolForRendering);
+    const effectiveIsExpanded = forceExpandedForPendingUserAction || planWaits || questionStandsAlone || pendingLandingToken !== undefined ? true : isExpanded;
 
     const transcriptSidechainId = React.useMemo(() => {
         return resolveToolTranscriptSidechainId({ tool: toolForRendering, normalizedToolName });
@@ -316,11 +321,12 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     );
     const isSubAgentTranscriptTool = isSubAgentTranscriptToolName(normalizedToolName);
 
+    const hasLoadableSidechain = hasLoadableToolTranscriptSidechain(normalizedToolName, toolForRendering);
     const sidechainHydration = useEnsureSidechainsLoaded({
         enabled:
             effectiveIsExpanded &&
             transcriptSource.loadSidechain !== null &&
-            isSubAgentTranscriptTool,
+            hasLoadableSidechain,
         sessionId: props.sessionId,
         loadSidechain: transcriptSource.loadSidechain,
         sidechainIds,
@@ -331,12 +337,13 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         : sidechainHydration.status;
     const showSidechainHydrationStatus =
         effectiveIsExpanded &&
-        isSubAgentTranscriptTool &&
+        hasLoadableSidechain &&
         shouldShowSidechainHydrationInlineStatus({
             messageCount: toolMessages.length,
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
             toolFinished: props.tool.state !== 'running',
+            normalizedToolName,
         });
 
     const effectiveDetailLevel = effectiveIsExpanded ? (findBodyReveal ? 'full' : expandedDetailLevel) : collapsedDetailLevel;
@@ -382,6 +389,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     );
     // A plan is one card, whether it waits or was answered, so no row stands above it.
     const planCardSaysIt = planWaits || (planAnswer !== null && isBodyVisible && !shouldHideBodyPermanently && inlineDetailLevel !== 'full');
+    const bodySaysItAll = planCardSaysIt || questionStandsAlone;
     const bodyShowsReason = errorDisplay?.reasonInRenderer || (errorDisplay?.reasonOnly && errorDisplay.append !== null);
     const terminalStatusSummary = answerSaysHowItEnded ? null
         : isBodyVisible && !shouldHideBodyPermanently && questionBodySaysItEnded(toolForRendering, normalizedToolName) ? null
@@ -468,7 +476,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     // A question says itself below its header where it waits, or shows its form there.
     const pendingUserActionStatusText = !isPendingUserAction || answerWaits || (asksQuestion && canAnswer)
         ? null
-        : !canAnswer ? t('session.sharing.permissionApprovalsDisabledTitle') : t('status.actionRequired');
+        : !canAnswer ? t(asksQuestion ? 'session.sharing.questionWaitsForAnswer' : 'session.sharing.permissionApprovalsDisabledTitle') : t('status.actionRequired');
     const headerStatusText = effectiveDetailLevel === 'title' ? null : (pendingUserActionStatusText ?? statusText);
     // Whoever answers here reads all of what is asked, however little the row shows otherwise.
     const asksPermissionHere = showPermissionPromptsInTranscript && isWaitingForPermission;
@@ -563,7 +571,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
             radius={TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS}
             style={styles.container}
         >
-            {planCardSaysIt ? null : projectCommandCall ? (
+            {bodySaysItAll ? null : projectCommandCall ? (
                 <ProjectCommandToolTimelineRowHeader
                     header={headerProps}
                     call={projectCommandCall}
@@ -574,13 +582,14 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
 
             {shouldHideBodyPermanently ? null : (
                 <TranscriptCollapsible id={collapsibleId} createdAt={toolForRendering.createdAt} expanded={isBodyVisible}>
-                    <View testID="tool-timeline-body" style={[styles.body, planCardSaysIt ? styles.bodyAlone : null]}>
+                    <View testID="tool-timeline-body" style={[styles.body, bodySaysItAll ? styles.bodyAlone : null]}>
                         {showSidechainHydrationStatus ? (
                             <SidechainHydrationInlineStatus
                                 testID="tool-sidechain-loading"
                                 status={sidechainHydrationStatus}
                             />
                         ) : null}
+                        <QuestionStandsAlone.Provider value={questionStandsAlone}>
                         <ToolInlineBody
                             mode="timeline"
                             readDetachedOutput={isBodyVisible && (expandedByUser || (isExpanded && toolViewTimelineFeedDefaultExpanded === true)
@@ -596,18 +605,19 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                             messageId={props.messageId}
                             interaction={interaction}
                             detailLevel={renderBodyDetailLevel}
-                            setHeaderActions={setHeaderActions}
+                            setHeaderActions={questionStandsAlone ? undefined : setHeaderActions}
                             declinedApprovalShown={declinedApprovalShown}
                             answerSaysHowItEnded={answerSaysHowItEnded}
                             answerNotSent={keptAnswer.notSentInBody}
                         />
+                        </QuestionStandsAlone.Provider>
                         {effectiveIsExpanded ? props.children : null}
                     </View>
                 </TranscriptCollapsible>
             )}
 
             <TranscriptToolResultCard tool={toolForRendering} sessionId={props.sessionId} serverId={props.serverId} messageId={props.messageId}
-                approvalRequests={matchingApprovalRequests}
+                approvalRequests={resultApprovalRequests}
                 mediaPreviewEnabled={'canPreviewMedia' in interaction && interaction.canPreviewMedia === true} />
 
             <McpAlwaysAllowSettledLineReporter.Provider value={setCatalogSettledLineShown}>

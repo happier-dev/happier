@@ -3,6 +3,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { withVerifiedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
@@ -24,6 +25,7 @@ import {
 import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { isAbortError } from '@/sync/http/abortError';
+import { runtimeFetch } from '@/utils/system/runtimeFetch';
 
 import {
     classifyHomeDomainHttpFailure,
@@ -282,7 +284,10 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
             const result = await carry(requestAuthority);
             return requestAuthority.isAccountCurrent?.() === true ? projectResult(result) : result;
         }
-        const requestScoped = () => runWithServerRequestAuthorityForServerAccountScope({
+        // The Demo's Home answers in this process and has no stored sign-in to capture.
+        const requestScoped = () => isDemoRuntimeInstalled() ? carry({
+            request: (path, init, options) => runtimeFetch(path, init, options?.onIssued),
+        }) : runWithServerRequestAuthorityForServerAccountScope({
             scope: params.scope,
             // A Home-family intent is always explicitly addressed. Falling back
             // to the focused Home would silently retarget it.

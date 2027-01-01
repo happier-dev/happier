@@ -105,6 +105,7 @@ type MessageEligibilityResult = Readonly<{
 type CachedMessageEligibilityEntry = Readonly<{
     text: unknown;
     meta: unknown;
+    ownerAccountId: string | undefined;
     result: MessageEligibilityResult;
 }>;
 
@@ -113,7 +114,7 @@ type CachedMessageEligibilityEntry = Readonly<{
 // completes), and cached entries validate `text`/`meta` references so in-place mutations never stale.
 const messageEligibilityCache = new WeakMap<Message, Array<CachedMessageEligibilityEntry | undefined>>();
 
-function resolveMessageEligibility(message: Message, discarded: boolean, hiddenThinking: boolean, debugInformationEnabled: boolean): MessageEligibilityResult {
+function resolveMessageEligibility(message: Message, discarded: boolean, hiddenThinking: boolean, debugInformationEnabled: boolean, ownerAccountId: string | undefined): MessageEligibilityResult {
     const isTextMessage = message.kind === 'user-text' || message.kind === 'agent-text';
     if (isTextMessage && !discarded && isAgentTextMessageActivelyStreamingForSelection(message)) {
         // Active assistant segments change text very frequently. Their selection eligibility cannot
@@ -126,7 +127,7 @@ function resolveMessageEligibility(message: Message, discarded: boolean, hiddenT
     const meta = message.meta;
     let slots = messageEligibilityCache.get(message);
     const cached = slots?.[flagSlot];
-    if (cached !== undefined && cached.text === text && cached.meta === meta) {
+    if (cached !== undefined && cached.text === text && cached.meta === meta && cached.ownerAccountId === ownerAccountId) {
         return cached.result;
     }
 
@@ -147,6 +148,7 @@ function resolveMessageEligibility(message: Message, discarded: boolean, hiddenT
             const selectable = resolveSelectableMessageText({
                 message,
                 isStructuredOnly: false,
+                ownerAccountId,
             });
             eligible = selectable != null;
             token = `${message.id}:${message.kind}:${eligible ? 'eligible' : 'empty'}`;
@@ -158,7 +160,7 @@ function resolveMessageEligibility(message: Message, discarded: boolean, hiddenT
         slots = new Array<CachedMessageEligibilityEntry | undefined>(8);
         messageEligibilityCache.set(message, slots);
     }
-    slots[flagSlot] = { text, meta, result };
+    slots[flagSlot] = { text, meta, ownerAccountId, result };
     return result;
 }
 
@@ -300,14 +302,15 @@ export type SelectTranscriptSelectionEligibleMessageIdsParams = Readonly<{
 }>;
 
 export function selectTranscriptSelectionEligibleMessageIds(
-    state: Pick<StorageState, 'sessionMessages'>,
+    state: Pick<StorageState, 'sessionMessages'> & Partial<Pick<StorageState, 'sessions'>>,
     params: SelectTranscriptSelectionEligibleMessageIdsParams,
 ): readonly string[] {
     const thinkingVisibilitySignature = normalizeTranscriptSelectionThinkingVisibility(params.sessionThinkingDisplayMode);
     const hiddenThinking = thinkingVisibilitySignature === 'hidden';
     const discardedLocalIdsSignature = params.discardedLocalIdsSignature
         ?? buildDiscardedMessageLocalIdsSignature(params.metadata ?? null);
-    const variantKey = `${discardedLocalIdsSignature}\0thinking:${thinkingVisibilitySignature}\0debug:${params.debugInformationEnabled ? 'on' : 'off'}`;
+    const ownerAccountId = state.sessions?.[params.sessionId]?.ownerAccountId;
+    const variantKey = `${discardedLocalIdsSignature}\0thinking:${thinkingVisibilitySignature}\0debug:${params.debugInformationEnabled ? 'on' : 'off'}\0owner:${ownerAccountId ?? ''}`;
     const cacheKey = `${params.sessionId}\0${variantKey}`;
     const sessionMessages = state.sessionMessages[params.sessionId];
 
@@ -345,7 +348,7 @@ export function selectTranscriptSelectionEligibleMessageIds(
             && typeof message.localId === 'string'
             && discardedLocalIds !== null
             && discardedLocalIds.has(message.localId);
-        const eligibility = resolveMessageEligibility(message, discarded, hiddenThinking, params.debugInformationEnabled);
+        const eligibility = resolveMessageEligibility(message, discarded, hiddenThinking, params.debugInformationEnabled, ownerAccountId);
         signatureParts.push(eligibility.token);
         if (eligibility.eligible) eligibleIds.push(message.id);
     };
@@ -411,7 +414,7 @@ export function useTranscriptSelectionEligibleMessageIds(
     );
     // Only this Session's transcript can change the result while active; idle readers hold 0 subscriptions.
     const subscriptionScope = React.useMemo(
-        () => (active ? { sessionMessages: [sessionId] } : IDLE_SUBSCRIPTION_SCOPE),
+        () => (active ? { sessionMessages: [sessionId], sessions: [sessionId] } : IDLE_SUBSCRIPTION_SCOPE),
         [active, sessionId],
     );
     const selector = React.useCallback((state: StorageState): readonly string[] => {

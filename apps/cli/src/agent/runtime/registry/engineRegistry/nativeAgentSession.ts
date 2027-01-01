@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { PROJECT_SETUP_LEFT_OUT_NOTICE } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readNativeForkCopiedHistoryBeforeMs } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
@@ -23,7 +24,7 @@ import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import { CODEX_NATIVE_HOME } from '@happier-dev/protocol/agents/codex/native-home-policy';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider } from './leftOutConnectedAccounts';
+import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider, type ProviderAuthIsolation } from './leftOutConnectedAccounts';
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionAgentPath, resolveSessionAgentSkills } from '@/subprocess/supervision/sessionTargetRelay';
@@ -65,6 +66,7 @@ import {
     clearAcpSessionModeIntentSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataWriters';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { readSessionTargetWorkspacePlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
@@ -96,7 +98,9 @@ import {
     resolvePermissionIntentFromSessionMetadata,
     type TerminalHostHandle,
 } from '@happier-dev/agents';
-import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { NativeExternalTranscriptSourceSchema, readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { readAcpConfigOptionIntentFromMetadata, readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -111,6 +115,8 @@ import type {
 } from '@/agent/runtime/session/terminal/contract';
 import {
     HostTerminalTranscriptFollowAdmissionError,
+    TERMINAL_FOLLOW_JOIN_ENDED_CODE,
+    TERMINAL_FOLLOW_SERVICE_TAKEOVER_FAILED_CODE,
 } from '@/agent/runtime/session/terminal/contract';
 import type {
     AgentRuntime,
@@ -1251,13 +1257,13 @@ function assertNativeProviderHandoffMatchesModel(
     });
 }
 
-function buildNativeAgentSessionOpenInputs(
+async function buildNativeAgentSessionOpenInputs(
     agentId: string,
     input: PluginSessionBindingInput,
     metadata: Readonly<Record<string, unknown>>,
     providerBindingHandoff: ProviderBindingLaunchHandoffV1 | undefined,
     hostPermissionMode: string,
-    getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | undefined,
+    getWorkspaceWrites: (() => RoleWorkspaceWritesV1 | undefined) | undefined,
     buildOptions: Readonly<{
         agent: EngineResolutionAgent;
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
@@ -1266,10 +1272,11 @@ function buildNativeAgentSessionOpenInputs(
         openingExistingBinding?: boolean;
         nativeSignIn?: Parameters<typeof omitNativeSignInStandIns>[1];
         admittedPermissionIntent?: AgentSessionConfigurationSnapshot['permissionIntent'];
+        providerAuthIsolation?: ProviderAuthIsolation;
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
         idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
     }>,
-): Readonly<{
+): Promise<Readonly<{
     sessionDirectoryKind: NonNullable<AgentSessionOpenRequest['sessionDirectoryKind']>;
     launchEnvironment: NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
     runtimeDescriptorV1?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
@@ -1278,7 +1285,7 @@ function buildNativeAgentSessionOpenInputs(
     connectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
     providerBinding?: NonNullable<AgentSessionOpenRequest['providerBinding']>;
     idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
-}> {
+}>> {
     const sessionDirectoryKind = readSessionDirectoryKind(metadata);
     const stateSharing = resolveNativeAgentSessionStateSharingPolicy(agentId);
     const environmentValues = { ...(input.bootstrap.environmentVariables ?? {}) };
@@ -1302,8 +1309,11 @@ function buildNativeAgentSessionOpenInputs(
         ? { ...modelSelection.ref, providerConnectionId: readSessionModelSelectionProviderConnectionId(modelSelection) }
         : undefined;
     const providerConnectionId = modelSelection ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
-    const { accounts: sessionConnectedAccounts, environmentKeys: replacedAccountKeys } = omitAccountsReplacedByProvider({
-        handoff: providerBindingHandoff, accounts: buildOptions.sessionConnectedAccounts, agent: buildOptions.agent });
+    const { accounts: sessionConnectedAccounts, environmentKeys: replacedAccountKeys } = await omitAccountsReplacedByProvider({
+        authIsolation: buildOptions.providerAuthIsolation ?? providerBindingHandoff?.sessionBindingMetadata?.runtimeBindingBasis?.agentSupport.authIsolation,
+        accounts: buildOptions.sessionConnectedAccounts,
+        agent: buildOptions.agent,
+    });
     for (const key of replacedAccountKeys) delete environmentValues[key];
     // The daemon unset these when the Session started with a pick; a Session can also get one while it runs.
     const picked = providerBindingHandoff || providerConnectionId !== null || sessionConnectedAccounts?.length;
@@ -1321,7 +1331,8 @@ function buildNativeAgentSessionOpenInputs(
     const admittedBinding = providerBindingHandoff?.providerBinding;
     const admittedProviderModel = admittedBinding?.model ?? providerBindingHandoff?.sessionBindingMetadata?.model;
     const providerModelOptions = admittedProviderModel ? admittedProviderModel.modelOptions ?? null : undefined;
-    const workspaceWrites = requiresReadOnlyPlanWorkspace(agentId, metadata as Metadata)
+    const readOnlyPlan = requiresReadOnlyPlanWorkspace(agentId, metadata as Metadata);
+    const workspaceWrites = readOnlyPlan
         ? 'deny' : getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
     const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
     const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
@@ -1343,7 +1354,9 @@ function buildNativeAgentSessionOpenInputs(
         ...(metadata.nativeSandbox === undefined ? {} : { nativeSandbox: metadata.nativeSandbox }),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
         mode: {
-            value: (chosenMode ? chosenMode.modeId : startMode?.id) || null,
+            // The Agent can be in Plan by itself. It opens confined then, so it has to be told Plan as well.
+            value: readOnlyPlan ? getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId))?.planModeId ?? null
+                : (chosenMode ? chosenMode.modeId : startMode?.id) || null,
             updatedAtMs: chosenMode?.updatedAt ?? startMode?.updatedAt ?? 0,
         },
         model: {
@@ -1628,6 +1641,7 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
 type NativeTranscriptSource = NonNullable<ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>>;
 
 type NativeAgentSessionDirectFacets = Omit<PortableSessionDirectFacets, 'createCloudTranscriptProjection'> & Readonly<{
+    sendRunInput?: AgentSessionRuntime['send'];
     keepPartialTurnResult?: () => boolean;
     cloudTranscriptProjection?: Omit<Parameters<typeof createCloudTranscriptObservation>[0],
         'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'>;
@@ -1780,7 +1794,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
     usagePublisher?: NativeAgentSessionUsagePublisher;
     publications?: NativeAgentSessionPublications;
     keepPartialTurnResult?: () => boolean;
-}>): PluginRuntimeHookOperations {
+}>, send?: AgentSessionRuntime['send']): PluginRuntimeHookOperations {
     const capabilities = params.capabilities;
     return createNativeAgentSessionOperations(
         params.session,
@@ -1797,6 +1811,7 @@ export function createNativeAgentSessionInteractionOperations(params: Readonly<{
             providerBinding: params.providerBinding,
             goals: resolveNativeAgentSessionGoals(params.session, capabilities),
             keepPartialTurnResult: params.keepPartialTurnResult,
+            sendRunInput: send,
             capabilities,
             cancellation: resolveNativeAgentSessionCancellation(
                 params.context.agent.id,
@@ -1843,7 +1858,6 @@ export function createNativeAgentSessionOperations(
     bindActiveTurnReaders?: Parameters<typeof createPortableOperations>[0]['bindActiveTurnReaders'],
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver,
     runtimeIncarnationId = randomUUID(),
-    freshOwnerSession?: boolean,
 ): PluginRuntimeHookOperations {
     const canWriteOwnerMetadata = interactionLifecycle?.canWriteOwnerMetadata ?? (() => true);
     const hasOwnerMetadataAuthority = interactionLifecycle?.hasOwnerMetadataAuthority ?? (() => true);
@@ -1899,11 +1913,10 @@ export function createNativeAgentSessionOperations(
         sanitizeDisposeError,
         authorizeNewTurn,
         bindActiveTurnReaders,
-        freshOwnerSession,
         toolExecutionLifecycle,
         runtimeIncarnationId,
         keepPartialTurnResult: directFacets?.keepPartialTurnResult,
-    });
+    }, directFacets?.sendRunInput);
     const placementControls: Pick<PluginRuntimeHookOperations, 'runScmCommand' | 'runScmCheckpointPhase'
         | 'managedProviderRunServices' | 'prepareRunTeamCredentialProviderBinding' | 'readExecutionRunRolePolicy'> = directFacets ? {
         async runScmCommand(input) {
@@ -2298,7 +2311,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 sessionInput,
                 metadata: hostRuntimeParams.metadata,
             });
-            let openInputs: ReturnType<typeof buildNativeAgentSessionOpenInputs>;
+            let openInputs: Awaited<ReturnType<typeof buildNativeAgentSessionOpenInputs>>;
             let resolvedLateEnvironmentValues:
                 Readonly<Record<string, string>> | null = null;
             let resolvedLateLaunchSecretValues: readonly string[] = [];
@@ -2320,6 +2333,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             )) ?? sessionInput.resume.sessionAttachSecret?.snapshot?.acceptedTeamCredentialBinding;
             // While a shared account pays, its Team's broker is the binding, also behind the person's own gateway.
             const paidByTeam = teamCredentialBinding?.slot.kind === 'provider_model' && teamCredentialBinding.resourceId !== null;
+            const teamAuthIsolation = paidByTeam ? params.agent.richDefinition?.definition.providerRequirements?.authIsolation : undefined;
             const selectedProviderConnectionId =
                 modelSelection && !paidByTeam ? readSessionModelSelectionProviderConnectionId(modelSelection) : null;
             let launchHandoff = hostRuntimeParams.providerBindingLaunchHandoff;
@@ -2361,8 +2375,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (!prepareReplacement) {
                     throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider replacement requires runner custody');
                 }
+                const requesterProviderConnection = hostRuntimeParams.replacementRequesterProviderConnection;
                 const successor = await openPhases.measureHostService('provider_binding_replacement', () => prepareReplacement({
                     selection,
+                    ...(requesterProviderConnection ? { requesterProviderConnection } : {}),
                     signal,
                 }));
                 successorProviderBindingCleanup = successor.cleanup;
@@ -2574,7 +2590,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         ordinaryNativeHome,
                         standInEnvKeys: material.nativeSignInStandInEnvKeys,
                     } : undefined;
-                openInputs = buildNativeAgentSessionOpenInputs(
+                openInputs = await buildNativeAgentSessionOpenInputs(
                     identity.agentId,
                     sessionInputForOpen,
                     hostRuntimeParams.metadata,
@@ -2584,6 +2600,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     { agent: params.agent, runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
                         admittedModelSelection, nativeSignIn, openingExistingBinding,
                         allowPendingProviderBinding: useRunnerManagedProviderBinding || paidByTeam,
+                        providerAuthIsolation: teamAuthIsolation,
                         ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
                 );
             } catch (error) {
@@ -2621,8 +2638,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 directory: cwd,
                 signal,
             });
-            const externalSessionHostOperations =
+            let externalSessionHostOperations =
                 params.externalSessionHostOperations?.bindSession(sessionId) ?? null;
+            const waitForJoinedAuthority = externalSessionHostOperations ? undefined : hostRuntimeParams.waitForJoinedAuthority;
+            let joinedFacets: ReturnType<typeof import('../../session/process/runnerAgentDaemonFacets').createRunnerAgentDaemonFacets> | undefined;
             let disposeExternalSessions: (() => Promise<void>) | null = null;
             let followProviderSession: Parameters<typeof createHostTerminalTranscriptFollowService>[0]['followProviderSession'] | null = null;
             const providerOps = readConfiguredExternalSessionProviderOps(params.executionSurfaces?.externalSession);
@@ -2725,10 +2744,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         });
                         return { sessionId: linked.sessionId };
                     },
-                    ...(externalSessionHostOperations
+                    ...(externalSessionHostOperations || waitForJoinedAuthority
                         ? {
                             followTranscript: async ({ ref, source, options, listener }) =>
-                                await externalSessionHostOperations.executeFollow({
+                                await externalSessionHostOperations!.executeFollow({
                                     ref,
                                     source,
                                     options,
@@ -2875,7 +2894,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
             if (
                 !followProviderSession
-                && externalSessionHostOperations
+                && (externalSessionHostOperations || waitForJoinedAuthority)
             ) {
                 followProviderSession = async (
                     request,
@@ -2883,7 +2902,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ) => {
                     // This route is admitted by the stored identity as well.
                     await hostRuntimeParams.waitForProviderSessionIdPublication?.(request.providerSessionId, request.signal);
-                    return await externalSessionHostOperations.executeProviderSessionFollow({
+                    return await externalSessionHostOperations!.executeProviderSessionFollow({
                         agentId: request.agentId,
                         providerSessionId: request.providerSessionId,
                         ...(providerSessionFollowOps
@@ -2964,7 +2983,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let readActiveTurnAdmissionWitness = ():
                 NativeAgentNewTurnAdmissionWitness | null => null;
             let readObservedActiveTurnId = (): string | null => null;
-            let readUnattributedApproval = (_phase?: 'idle'): AbortSignal | 'refuse' | null => null;
+            let readUnattributedApproval: NonNullable<HostCurrentSessionUiServices['readUnattributedApproval']> = () => null;
             // Owner facts a Session runner sends to its daemon once this Open is recorded
             // (permission mode, terminal binding, work state, rollback ranges).
             let deferredForkAttestation: ReturnType<typeof Promise.withResolvers<boolean>> | undefined;
@@ -2978,7 +2997,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     return await attestOpenOutcome('commit', { ownerRuntimeFacts });
                 }
                 : undefined;
-            const preparePermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['preparePermissionModeIntent']> = (toolName) => {
+            const preparePermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['preparePermissionModeIntent']> = (toolName, planExitChoiceId) => {
                 const session = hostRuntimeParams.session;
                 const exitsPlan = toolName !== undefined && (toolName === 'ExitPlanMode'
                     || resolveCanonicalToolNameAliasV2(toolName, undefined) === 'ExitPlanMode');
@@ -2988,8 +3007,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 // The approval belongs to the Plan selected when the request was opened.
                 const requestMetadata = planModeId ? session.getMetadataSnapshot() : null;
                 const plan = requestMetadata && readAcpSessionModeIntentFromMetadata(requestMetadata);
-                return async ({ mode: permissionMode, decision }) => {
-                    let completedMode = decision === 'approved' && plan?.modeId && plan.modeId === planModeId ? plan : null;
+                return async ({ mode: permissionMode, decision, personRefused, nativeChoice }) => {
+                    const chosePlanExit = decision === 'denied' && personRefused === true
+                        && planExitChoiceId !== undefined && nativeChoice?.choiceId === planExitChoiceId;
+                    let completedMode = (decision === 'approved' || chosePlanExit) && plan?.modeId && plan.modeId === planModeId ? plan : null;
                     if (!completedMode && permissionMode === 'acceptEdits') {
                         const metadata = session.getMetadataSnapshot();
                         if (metadata && resolveSessionModeKind(metadata) === 'ask-first') {
@@ -3166,7 +3187,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             }),
                         }),
                     });
-                openInputs = buildNativeAgentSessionOpenInputs(
+                openInputs = await buildNativeAgentSessionOpenInputs(
                     identity.agentId,
                     lateInput,
                     hostRuntimeParams.metadata,
@@ -3302,7 +3323,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             });
             const services = withoutAccountsReplacedByProvider(operationServices
                 ? bindNativeAgentSessionServices(operationServices, sessionServices)
-                : sessionServices, resolvedLateProviderBindingHandoff ?? launchHandoff);
+                : sessionServices, teamAuthIsolation ?? (resolvedLateProviderBindingHandoff ?? launchHandoff)
+                    ?.sessionBindingMetadata?.runtimeBindingBasis?.agentSupport.authIsolation);
             const releaseMcpExecBinding = hostRuntimeParams.bindMcpExecService?.(services.exec);
             const terminalHostLaunchTransformerBinding =
                 sessionHostServices.terminalHost
@@ -3365,7 +3387,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const readCopiedForkHistoryBeforeMs = () => openIntent.kind === 'fork'
                 ? nativeForkCopiedBeforeMs ?? Date.now()
                 : readNativeForkCopiedHistoryBeforeMs(hostRuntimeParams.session.getMetadataSnapshot?.()?.forkV1);
-            const terminalTranscriptFollowService = followProviderSession
+            const followService = followProviderSession
                 ? createHostTerminalTranscriptFollowService({
                     followProviderSession,
                     ...(fetchCommittedTranscriptLocalIdBaseline ? {
@@ -3415,6 +3437,38 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }),
                 })
                 : null;
+            const terminalTranscriptFollowService: HostTerminalTranscriptFollowService | null = !waitForJoinedAuthority || !followService
+                ? followService
+                : {
+                    releaseActiveBindings: followService.releaseActiveBindings,
+                    async bindProviderSession(request) {
+                        if (!externalSessionHostOperations) {
+                            const lifetime = request.signal ?? signal;
+                            const join = await waitForJoinedAuthority(request.waitForHome
+                                ? AbortSignal.any([lifetime, request.waitForHome]) : lifetime);
+                            if (join.status === 'ended') {
+                                return { status: 'unavailable', code: TERMINAL_FOLLOW_JOIN_ENDED_CODE, retryable: false };
+                            }
+                            if (join.status === 'service_takeover_failed') {
+                                return {
+                                    status: 'unavailable',
+                                    code: join.code ?? TERMINAL_FOLLOW_SERVICE_TAKEOVER_FAILED_CODE,
+                                    retryable: false,
+                                    foregroundJoinRefused: true,
+                                };
+                            }
+                            const { authority } = join;
+                            joinedFacets ??= import('../../session/process/runnerAgentDaemonFacets').then(
+                                ({ createRunnerAgentDaemonFacets }) => createRunnerAgentDaemonFacets({
+                                    authority, resolveRetainedExternalSessionProviderOps: async () => providerSessionFollowOps,
+                                }),
+                            );
+                            const facets = await joinedFacets;
+                            externalSessionHostOperations ??= facets.externalSessionHostOperations.bindSession(sessionId);
+                        }
+                        return await followService.bindProviderSession(request);
+                    },
+                };
             currentTerminalTranscriptFollowService = terminalTranscriptFollowService;
             let cleanupRuntimeScopePromise: Promise<void> | null = null;
             const sanitizeBoundaryError = (error: unknown) =>
@@ -3443,6 +3497,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 } finally {
                                     try {
                                         await externalSessionHostOperations?.retire();
+                                        await (await joinedFacets)?.dispose();
                                     } finally {
                                         terminalHostLaunchTransformerBinding
                                             ?.dispose();
@@ -3477,7 +3532,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let beforeToolExecution: ((toolName: string) => Promise<void>) | null = null;
             // Read before the Session's first Agent launch consumes the hand-off.
             const adoptsHeldAgent = hasSessionHolderAdoptToken();
-            const nativeHostSessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
+            const nativeHostSessionServices = Object.freeze({
+                readNativeUsageLimitWaiting: () => hostRuntimeParams.session.readAdmittedUsageLimitRecoveryPreference?.() === 'ask'
+                    ? false as const : undefined,
+                ...createNativeAgentSessionHostServices({
                     owners: sessionHostServices,
                     auth: currentSessionHandle.auth,
                     agentId: identity.agentId,
@@ -3606,6 +3664,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }),
                 protocols: createPublicAcpRuntimeProtocols({
                     onSessionOpening: () => hostRuntimeParams.onToolNormalizationSource?.(acpToolNormalizationSource),
+                    ...(sessionProcessEnvironment()[SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY] === '1' ? { workflowTriggerAsk: true } : {}),
                     nativeLaunch,
                     pluginId: identity.pluginId,
                     agentId: identity.agentId,
@@ -3613,6 +3672,17 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     isCurrent: identity.isCurrent,
                     services,
                     interactions: currentSessionUi.interactions,
+                    enqueuePlanRevision: async (localId, text, accountId) => {
+                        const session = hostRuntimeParams.session;
+                        if (!identity.isCurrent() || signal.aborted || session.ownAccountId !== accountId) {
+                            return { status: 'rejected', code: 'session_input_target_unavailable' };
+                        }
+                        // The Session input owner dispatches this only after the current turn ends.
+                        // That ACP turn is still waiting for its elicitation response.
+                        return await session.enqueueSessionUserMessageWithDisposition({
+                            localId, text, requestedAction: { v: 1, kind: 'enqueue' },
+                        });
+                    },
                     transcripts: nativeHostSessionServices.transcripts,
                     resolveMemberTranscriptFilesystem: async () => hostRuntimeParams.memberTranscriptFilesystem,
                     planWorkState: () => workState.publisher('acp-plan'),
@@ -3620,7 +3690,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     configOptionMetadata: hostRuntimeParams.session,
                     media: currentSessionHandle.media,
                     models: publications.services.models,
-                    modes: publications.services.modes,
+                    modes: { ...publications.services.modes, prepareObservation },
                     publishWorkStatus: publications.services.publishWorkStatus,
                     ...(transformAgentChildLaunchEnvironment
                         ? { transformAgentChildLaunchEnvironment }
@@ -3664,6 +3734,23 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const mcpToolPolicy = hostRuntimeParams.mcpToolPolicy;
             const restoreSavedModel = (hostRuntimeParams.restoreSavedModel && !replacementReason)
                 || replacementReason === 'runtime_recovery';
+            const retainedMetadata = hostRuntimeParams.metadata;
+            const canRecoverMissingNativeState = resumeId !== null && !strictNativeResumeIdentity
+                && sessionCapabilities.open.includes('create')
+                && !readSessionTargetWorkspacePlacement(sessionProcessEnvironment())
+                && retainedMetadata.machineId === hostRuntimeParams.machineId
+                && typeof retainedMetadata.path === 'string'
+                && canonicalAbsolutePathsEqual(retainedMetadata.path, cwd)
+                && hostRuntimeParams.session.hasOwnerMetadataAuthority?.();
+            const retainedNativeAddress = canRecoverMissingNativeState
+                ? NativeExternalTranscriptSourceSchema.safeParse(
+                    readRuntimeDescriptorV1FromMetadata(retainedMetadata)?.nativeExternalTranscriptSource,
+                ).data
+                : undefined;
+            const retainedNativeTranscriptSource = retainedNativeAddress
+                && retainedNativeAddress.machineId === hostRuntimeParams.machineId
+                && retainedNativeAddress.remoteSessionId === resumeId
+                ? retainedNativeAddress.source : undefined;
             const nativeArgs = params.sessionInput.bootstrap.nativeArgs;
             const nativeArgInput = nativeArgs?.length ? { nativeArgs } : {};
             const buildOpenRequest = (): AgentSessionOpenRequest =>
@@ -3685,6 +3772,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionId,
                         cwd: agentCwd,
                         providerSessionId: resumeId,
+                        ...(retainedNativeTranscriptSource ? { retainedNativeTranscriptSource } : {}),
                         ...nativeArgInput,
                         ...(restoreSavedModel ? { restoreSavedModel: true as const } : {}),
                         ...(strictNativeResumeIdentity
@@ -3736,7 +3824,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 }>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
-                const { nativeArgs: _privateLaunchArgs, ...attestedRequest } = openRequest;
+                // Only the Agent reads these two; the service's closed request doesn't name them.
+                const { nativeArgs: _privateLaunchArgs, retainedNativeTranscriptSource: _privateTranscriptSource, ...attestedRequest } = {
+                    retainedNativeTranscriptSource: undefined, ...openRequest,
+                };
                 return await params.attestSessionOpen?.({
                     phase,
                     request: attestedRequest,
@@ -3945,6 +4036,52 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     await attestOpenOutcome('prepare');
                     session = await openWithStartupFallback();
                 }
+                if (retainedNativeTranscriptSource && openRequest?.kind === 'resume'
+                    && session.confirmsMissingNativeState && await session.confirmsMissingNativeState()) {
+                    const { buildNativeStateMissingActivationBrief } = await import(
+                        '@/session/agentTransition/buildSessionAgentTransitionActivationBrief'
+                    );
+                    const recovery = await buildNativeStateMissingActivationBrief({
+                        session: hostRuntimeParams.session,
+                        credentials: params.sessionInput.credentials,
+                        sourceMetadata: retainedMetadata,
+                        accountSettings: hostRuntimeParams.accountSettings ?? null,
+                        agentId: identity.agentId,
+                        retiredProviderSessionId: openRequest.providerSessionId,
+                        signal,
+                    }).catch(() => null);
+                    assertGenerationCurrent();
+                    signal.throwIfAborted();
+                    if (recovery) {
+                        const missingConversation = session;
+                        await cleanUpAfterOpen('session', () => missingConversation.dispose('runtime_recovery'));
+                        replacesProviderSessionId = openRequest.providerSessionId;
+                        resumeId = null;
+                        openRequest = buildOpenRequest();
+                        await attestOpenOutcome('prepare');
+                        assertGenerationCurrent();
+                        const replacement = await openWithStartupFallback();
+                        try {
+                            await replacement.awaitEagerStartup?.();
+                            assertGenerationCurrent();
+                            signal.throwIfAborted();
+                            await hostRuntimeParams.session.retainNativeRecoveryReplaySeed(recovery.seed);
+                            if (!recovery.dividerAlreadyPublished) {
+                                await hostRuntimeParams.session.commitRouteModelTransitionDivider(replacesProviderSessionId, {
+                                    v: 1,
+                                    fromAgentId: identity.agentId,
+                                    toAgentId: identity.agentId,
+                                    reason: 'native_state_missing',
+                                    sourceCutoffSeqInclusive: recovery.seed.sourceCutoffSeqInclusive,
+                                }, signal);
+                            }
+                            session = replacement;
+                        } catch (error) {
+                            await cleanUpAfterOpen('session', () => replacement.dispose('runtime_recovery'));
+                            throw error;
+                        }
+                    }
+                }
             } catch (error) {
                 const boundaryError = await sanitizeOpenFailure(error);
                 ownedAbortController.abort(boundaryError);
@@ -4089,14 +4226,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const appliesNativePlanLive = areSameAgentRoutingIdentity(identity.agentId, 'claude');
             const runnerSession: RunnerMcpSessionWithContext<typeof hostRuntimeParams.session> = hostRuntimeParams.session;
             applyRunnerMcpSessionContext(hostRuntimeParams.session, {
-                async applySessionPlanConfinement(modeId) {
+                async applySessionPlanConfinement(modeId, prepareContinuation = true) {
                     if (signal.aborted || !identity.isCurrent()) return false;
                     if (!appliesNativePlanLive && !appliesNativePlanOnNextTurn) return false;
-                    const continuation = appliesNativePlanOnNextTurn ? runnerSession.prepareSessionPlanContinuation?.() : undefined;
-                    if (appliesNativePlanOnNextTurn && !continuation) return false;
+                    const needsContinuation = prepareContinuation && appliesNativePlanOnNextTurn;
+                    const continuation = needsContinuation ? runnerSession.prepareSessionPlanContinuation?.() : undefined;
+                    if (needsContinuation && !continuation) return false;
                     const outcome = await operations.updateSessionRuntimeConfig({ modeId });
                     if (outcome?.status !== 'applied' || signal.aborted || !identity.isCurrent()) return false;
-                    return continuation ?? true;
+                    return continuation ?? (appliesNativePlanLive ? true : 'next_turn');
                 },
             });
             const enqueueSessionTurnMutation = hostRuntimeParams.session.enqueueSessionTurnMutation?.bind(hostRuntimeParams.session);
@@ -4416,7 +4554,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : undefined,
                 },
                 sanitizeBoundaryError,
-                params.authorizeNewTurn,
+                params.authorizeNewTurn && ((witness, options) => {
+                    const usageLimitRecoveryPreference = hostRuntimeParams.session.readAdmittedUsageLimitRecoveryPreference?.();
+                    return params.authorizeNewTurn!(witness, usageLimitRecoveryPreference === undefined ? options
+                        : { ...options, usageLimitRecoveryPreference });
+                }),
                 (readAdmissionWitness, readObservedTurnId, readLateApproval) => {
                     readObservedActiveTurnId = readObservedTurnId;
                     readUnattributedApproval = readLateApproval;
@@ -4443,8 +4585,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     }
                     : undefined,
                 runtimeIncarnationId,
-                openIntent.kind === 'create' && openRequest.kind === 'create' && !openingExistingBinding
-                    && hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === true,
             );
             if (!unavailableSavedModel && !signal.aborted && bindingConfiguration.discardedReasoningEffort) {
                 await publishDiscardedReasoningEffort(bindingConfiguration.discardedReasoningEffort);
@@ -4575,7 +4715,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 throw error;
             }
             } catch (error) {
-                if (!predecessorDisposed) throw error;
+                if (!predecessorDisposed) {
+                    const details = isPluginError(error) ? error.data.details : undefined;
+                    if (isPluginError(error) && details && typeof details === 'object' && 'providerError' in details) {
+                        throw new PluginError({ ...error.data, effectAttempted: false });
+                    }
+                    throw error;
+                }
                 const failure = unwrapTerminalHostCreationError(originalConstructionFailure ?? error);
                 const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure,
                     startupPhase: 'client_start' });
@@ -4829,6 +4975,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     },
                 };
                 const terminalProjection = createTerminalRuntimeProjectionHostService({
+                    isAwaitingSessionBirth: runtimeParams.isAwaitingSessionBirth,
                     session: runtimeParams.session,
                     ...(created.publishOwnerRuntimeFacts ? { publishOwnerRuntimeFacts: created.publishOwnerRuntimeFacts } : {}),
                 });
@@ -4867,9 +5014,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             return await terminalRuntime.launch!({
                                 ...request,
                                 preparedLaunchPlan: presentation.plan,
-                                ...(runtime.observeTerminalExecution
-                                    ? { observeTerminalExecution: (input: Parameters<NonNullable<AgentSessionRuntime['observeTerminalExecution']>>[0]) => runtime.observeTerminalExecution!(input) }
-                                    : {}),
+                                observeTerminalExecution: async (input: Parameters<NonNullable<AgentSessionRuntime['observeTerminalExecution']>>[0]) => {
+                                    if (input.kind === 'started') runtimeParams.onAgentOpened?.();
+                                    await runtime.observeTerminalExecution?.(input);
+                                },
                             });
                         },
                     },

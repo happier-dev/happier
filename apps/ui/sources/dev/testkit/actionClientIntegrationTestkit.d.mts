@@ -24,6 +24,19 @@ import type { DecryptedArtifact } from '../../sync/domains/artifacts/artifactTyp
 import type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
 export type { BundledPluginUiAppArtifactInventory, PluginHostBundledUiDeclaration } from '../../sync/domains/plugins/availability/bundledPluginUiArtifactInventory.js';
 
+export function saveUiConnectedAccountCredential(
+    ref: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef,
+    authenticationModeId: string,
+    payload: import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope').QualifiedConnectedAccountCredentialPayloadV1,
+): Promise<void>;
+
+export function pickUiGuestSessionConnectedAccount(
+    input: Omit<import('@happier-dev/protocol/actions/actionSpecs').PublicActionInputById[
+        typeof import('@happier-dev/protocol/actions/actionIds').SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1
+    ], 'sessionId'> & Readonly<{ sessionId: string }>,
+    execute: (actionId: ActionId, input: unknown, context?: Partial<ActionExecutorContext>) => Promise<ActionExecuteResult>,
+): Promise<import('@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch').SessionConnectedServiceAuthSwitchReceipt>;
+
 export function installBundledPluginUiArtifactsForTests(artifacts: BundledPluginUiAppArtifactInventory): () => void;
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
@@ -115,6 +128,7 @@ export function mountUiTriageComposerAttachmentJourney(input: TriageComposerAtta
 
 export function mountUiTriageDispatchComposer(input: Readonly<{
     machineId: string;
+    sessionId?: string;
     text: string;
     selection: NonNullable<import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1['selection']>;
     publishSnapshot(ref: import('@happier-dev/protocol/plugins/ui/composerRef').ComposerRefV1,
@@ -124,12 +138,25 @@ export function mountUiTriageDispatchComposer(input: Readonly<{
     readSnapshot(): import('@happier-dev/protocol/plugins/ui/composer').ComposerSnapshotV1;
     readStructuredInput(): unknown;
     hostHandlers: Required<Pick<import('@happier-dev/plugin-sdk/testing').PluginUiTestkitHostHandlers, 'readComposer' | 'applyComposer' | 'watchComposer'>>;
+    submitDraft(): Promise<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure | Readonly<{ ok: true; result: unknown }>>;
+    enqueueDraft(localId: string, retainForRetry?: true): Promise<import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure
+        | Readonly<{ ok: true; ack?: unknown }>>;
     close(): void;
 }>>;
 
 export function mountUiManagedMachineDetail(params: Readonly<{ serverId: string; managedId: string }>): Promise<Readonly<{
     readControls(): Readonly<{ delete: boolean; stop: boolean; remove: boolean }>;
     close(): Promise<void>;
+}>>;
+export function pressUiWorkflowStart(params: Omit<
+    import('../../components/workflows/run/useWorkflowRunNowController.js').WorkflowRunNowRequest,
+    'source' | 'reviewedDefinition'
+> & Readonly<{
+    definition: import('@happier-dev/protocol/workflows/workflowV1').WorkflowDefinitionV1;
+    definitionId: string;
+}>): Promise<Readonly<{
+    run: import('@happier-dev/protocol/workflows/actionsV1').WorkflowRunStartResultV1 | null;
+    refusal: import('../../components/workflows/presentation/workflowProblemPresentation.js').WorkflowProblemPresentation | null;
 }>>;
 export function mountUiRetainedProjectTerminal(workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1): Promise<Readonly<{
     scopeId: string;
@@ -259,30 +286,8 @@ export function createUiTeamSharedSecretReference(teamId: string,
     content: Extract<import('@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1').SavedSecretResourceContentV1, { v: 2 }>,
 ): Promise<Readonly<{ resourceRef: string; revision: number }>>;
 
-type UiVoiceAgentAddress = Readonly<{ sessionId: string; voiceAgentId: string }>;
-type UiVoiceAgentTurn = UiVoiceAgentAddress & Readonly<{ userText: string }>;
-type UiDaemonVoiceAgent = Readonly<{
-    start(params: Readonly<{
-        sessionId: string;
-        agentId: string;
-        chatModelId: string;
-        commitModelId: string;
-        permissionIntent: import('@happier-dev/agents').PermissionIntent;
-        retentionPolicy: 'resumable';
-        idleTtlSeconds: number;
-        initialContext: string;
-        verbosity: 'short';
-        existingRunId?: string;
-    }>): Promise<Readonly<{
-        voiceAgentId: string;
-        voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
-    }>>;
-    sendTurn(params: UiVoiceAgentTurn): Promise<Readonly<{ assistantText: string }>>;
-    startTurnStream(params: UiVoiceAgentTurn): Promise<Readonly<{ streamId: string }>>;
-    cancelTurnStream(params: UiVoiceAgentAddress & Readonly<{ streamId: string }>): Promise<Readonly<{ ok: true }>>;
-    commit(params: UiVoiceAgentAddress & Readonly<{ kind: 'session_instruction'; maxChars: number }>): Promise<Readonly<{ commitText: string }>>;
-    stop(params: UiVoiceAgentAddress): Promise<Readonly<{ ok: true }>>;
-}>;
+type UiDaemonVoiceAgent = Pick<import('../../voice/agent/daemonVoiceAgentClient.js').DaemonVoiceAgentClient,
+    'start' | 'sendTurn' | 'startTurnStream' | 'cancelTurnStream' | 'commit' | 'stop' | 'welcome'>;
 
 type PortableActionExecutor = ReturnType<typeof createActionExecutor>;
 
@@ -306,6 +311,9 @@ export function connectUiActionClient(params: Readonly<{
         Promise<import('../../sync/domains/session/input/types.js').SubmitSessionUserMessageResult>;
     openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
+        readPending(): Promise<void>;
+        keptAnswerId(request: Readonly<{ id: string; turnId?: string; createdAt: number }>): Promise<string | null>;
+        renderKeptAnswer(request: Readonly<{ id: string; turnId?: string; createdAt: number }>): Promise<Readonly<{ text: string; waiting: boolean }>>;
         settledQuestion(request: Readonly<{ id: string; createdAt: number }>): Promise<string | null>;
         requestCreatedAt(requestId: string, turnId?: string): number | undefined;
         questions(): Promise<import('@happier-dev/session-core/pending').SessionPendingRequest[]>;
@@ -321,6 +329,7 @@ export function connectUiActionClient(params: Readonly<{
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
     executeVoiceSpawn(input: unknown, effectId: string): Promise<string>;
     openDaemonVoiceAgent(): Promise<UiDaemonVoiceAgent>;
+    openSessionPresetCatalog(presetId: string): Promise<string | null>;
     isAccountReady(): boolean;
     waitForConnectedAccountProfile(ref: import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef): Promise<void>;
     waitForPluginAccountAvailability(): Promise<void>;
@@ -456,7 +465,9 @@ export function resolveServerCredentialAccountScope(serverId: string): Promise<B
 }>>;
 export function captureServerCredentialAccountScopeLifetime(resolution: BoundProjectSetupScope): ProjectSetupScopeLifetime;
 type ProjectSetupActionExecute = Awaited<ReturnType<typeof connectUiActionClient>>['execute'];
-export function createFrontDoorActionExecute(): ProjectSetupActionExecute;
+export function createFrontDoorActionExecute(executor?: undefined, options?: Readonly<{
+    presentUserActionConfirmation?: Parameters<typeof createActionExecutor>[0]['presentUserActionConfirmation'];
+}>): ProjectSetupActionExecute;
 export function readProjectSourcesCatalog(lifetime: ProjectSetupScopeLifetime, execute: ProjectSetupActionExecute): Readonly<{
     read(search: string, selectedId?: string): Readonly<{load(): Promise<void>; getSnapshot(): unknown}>;
 }>;

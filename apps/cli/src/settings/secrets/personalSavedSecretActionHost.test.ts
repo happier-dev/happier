@@ -21,7 +21,7 @@ import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOper
 import { createSavedSecretMaterializerFromSnapshotV1 } from './savedSecretCatalog';
 import { readSavedSecretCatalogForOperation } from './savedSecretCatalogRead';
 import { prepareSavedSecretResourceCreateForOperation } from './hydrateSavedSecretCatalog';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -79,7 +79,7 @@ describe('personal Saved Secret key rotation', () => {
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
             serverHttpBaseUrl: 'https://finite.example.test', isCurrent: async () => true,
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
-                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [] } });
+                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [] } });
         const resources = Array.from({ length: 20 }, (_, index): SavedSecretResourceMaterialV1 => ({
             resourceId: `item-${index}`, encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: 'Fixture', kind: 'apiKey', value: 'synthetic-fixture' } },
@@ -100,6 +100,12 @@ describe('personal Saved Secret key rotation', () => {
                         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
             }
         }
+        const settingsContent = account ? { t: 'encrypted' as const,
+            c: sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                kind: 'account_settings', material: account.encryption, payload: {},
+                randomBytes: length => new Uint8Array(length).fill(11),
+            }) } : { t: 'plain' as const, v: {} };
         const reads: (readonly string[] | undefined)[] = [];
         const started = new Set<string>();
         let releaseSource: (() => void) | undefined;
@@ -127,7 +133,7 @@ describe('personal Saved Secret key rotation', () => {
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
             if (path === '/v2/account/settings') {
                 await sourcePending;
-                return { status: 200, data: { version: settingsVersion, content: { t: 'plain', v: {} } } };
+                return { status: 200, data: { version: settingsVersion, content: settingsContent } };
             }
             if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
             if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: profileRows, nextCursor: null,
@@ -196,7 +202,7 @@ describe('personal Saved Secret key rotation', () => {
                     expect(retiredKey?.some(byte => byte !== 0)).toBe(true);
                     operationContext.withdrawCatalog();
                     await readSavedSecretCatalogForOperation({ operationContext, refreshCatalog: true,
-                        expectedScopeKey: resolveAccountSettingsScopeKeyForToken(fixture.credentials.token) });
+                        expectedScopeKey: resolveAccountSettingsScopeKey({ token: fixture.credentials.token }) });
                     expect(retiredKey?.every(byte => byte === 0)).toBe(true);
                 }
                 return { ok: true, account: input.account, reference: 'fixture://stored' };
@@ -281,6 +287,16 @@ describe('personal Saved Secret key rotation', () => {
             .resolves.toMatchObject({ secrets: expect.arrayContaining([expect.objectContaining({ secretId: 'item-1', name: 'Fixture' })]) });
     });
 
+    it('reads only the requested encrypted Saved Secret materials for an exact list', async () => {
+        const fixture = await finiteFixture('e2ee', false);
+        const execute = createCliPersonalSavedSecretActionExecute({ ...fixture,
+            home: async () => { throw new Error('List must not mutate'); } });
+        await expect(execute({ actionId: 'secrets.list', input: { secretId: 'item-1' }, context: { surface: 'cli' } }))
+            .resolves.toMatchObject({ secrets: [{ secretId: 'item-1', name: 'Fixture' }] });
+        expect(fixture.reads.length).toBeGreaterThan(0);
+        expect(fixture.reads.every(ids => ids?.length === 1 && ids[0] === 'item-1')).toBe(true);
+    });
+
     it('lists an exact Saved Secret after Profile deletion advances the retained Settings revision', async () => {
         const fixture = await finiteFixture();
         fixture.observeDeletedProfile();
@@ -314,7 +330,7 @@ describe('personal Saved Secret key rotation', () => {
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
             serverHttpBaseUrl: 'https://preset-delete.example.test', isCurrent: async () => true,
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
-                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [] } });
+                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [] } });
         const ref = formatSharedSavedSecretRefV1('one');
         const content = (referenced: boolean) => ({ v: 1, name: 'Saved computer', setup: { secretRefs: { v: 1,
             bindings: { TOKEN: { ref: referenced ? ref : formatSharedSavedSecretRefV1('another'), revision: 1 } } } } });
@@ -393,7 +409,7 @@ describe('personal Saved Secret key rotation', () => {
             { owner: 'deploymentEnvironment', path: 'deploymentEnvironments.bindings' }]
             : target === 'unavailable' || target === 'unavailable-with-snapshot' ? null : [] });
         expect(axios.get).toHaveBeenCalledWith(expect.stringContaining('/saved-secrets/resources/materials'),
-            expect.objectContaining({ params: { includeReferenceCensus: true } }));
+            expect.objectContaining({ params: { includeReferenceCensus: true, resourceIds: ['one'] } }));
         vi.mocked(axios.post).mockClear();
         // A received credential reads no presets here and gets no name, so its answer can't say "not used" either.
         await expect(createCliPersonalSavedSecretActionExecute({ credentials, operationContext, home: vi.fn() })(
@@ -451,7 +467,7 @@ describe('personal Saved Secret key rotation', () => {
     it.each(['agent', 'mcp'] as const)('stores a person-entered value through %s MCP → private approval RPC → Saved Secret owner without disclosing it', async surface => {
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'secret-owner' })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null };
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token)!;
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token })!;
         const snapshot = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {},
             settingsVersion: 0, loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] };
         setActiveAccountSettingsSnapshot(snapshot);
@@ -567,7 +583,7 @@ describe('personal Saved Secret key rotation', () => {
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
             serverHttpBaseUrl: 'https://describe.example.test', isCurrent: async () => true,
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
-                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [] } });
+                loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [] } });
         const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' };
         const resource: SavedSecretResourceMaterialV1 = { resourceId: 'one', encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: 'Key', kind: 'apiKey', value: 'dummy-test-key' } },
@@ -653,7 +669,7 @@ describe('personal Saved Secret key rotation', () => {
             const otherContext = createInvocationSavedSecretOperationContextV1({ credentials: otherCredentials,
                 serverHttpBaseUrl: 'https://describe.example.test', isCurrent: async () => true,
                 snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
-                    loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(otherToken), settingsSecretsReadKeys: [] } });
+                    loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: otherToken }), settingsSecretsReadKeys: [] } });
             const otherExecutor = createActionExecutor({ personalSavedSecretActionExecute: createCliPersonalSavedSecretActionExecute({
                 credentials: otherCredentials, operationContext: otherContext, serverIdentityId: 'describe-home',
                 home: async () => { throw new Error('Used-by must not mutate'); } }) });
@@ -687,7 +703,7 @@ describe('personal Saved Secret key rotation', () => {
             const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, secretSources: source.host,
                 serverHttpBaseUrl: 'https://list.example.test', isCurrent: async () => true,
                 snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
-                    loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [] } });
+                    loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [] } });
             vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
             vi.mocked(axios.get).mockImplementation(async rawUrl => {
                 const path = new URL(String(rawUrl)).pathname;
@@ -711,7 +727,7 @@ describe('personal Saved Secret key rotation', () => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const account = mode === 'plain' ? null : await createEnrolledAccountFixture({ homeId: 'srv_link_home', accountId });
         const credentials = { token, encryption: account?.encryption ?? null };
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token });
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://link.example.test',
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
                 loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
@@ -804,7 +820,7 @@ describe('personal Saved Secret key rotation', () => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const account = await createEnrolledAccountFixture({ homeId: 'srv_rotate_home', accountId });
         const credentials = { token, encryption: account.encryption };
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+        const scopeKey = resolveAccountSettingsScopeKey({ token: token });
         const resourceId = 'held-cloud-key';
         const ref = formatSharedSavedSecretRefV1(resourceId);
         const createdByPlugin = { pluginId: 'acme.cloud', secretId: 'cloud-api' };

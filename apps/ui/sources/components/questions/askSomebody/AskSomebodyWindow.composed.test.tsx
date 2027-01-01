@@ -507,6 +507,20 @@ it.each([
     expect(grantRequests(home)).toHaveLength(0);
 });
 
+it('keeps everybody who was offered in place while the question is on its way', async () => {
+    const { screen, home, serverId } = await openWindow({ advisers: ['first-adviser'], people: [ada] });
+    await vi.waitFor(() => expect(radio(screen, 'session:first-adviser')).not.toBeNull());
+    await chooseVisibleAda(screen);
+    const posted = createDeferred<void>();
+    home.http.answer(serverId, 'POST /v1/discussions', { respondAfter: posted.promise, status: 403, body: { error: 'discussion_access_forbidden' } });
+    const sending = screen.pressByTestIdAsync('ask-somebody.ask');
+    await vi.waitFor(() => expect(posts(home)).toHaveLength(1));
+    try {
+        expect(radio(screen, 'session:first-adviser')).not.toBeNull();
+        expect(askButton(screen)?.props.disabled).toBe(true);
+    } finally { await act(async () => { posted.resolve(); await sending; }); }
+});
+
 it.each([
     ['refuses it', { status: 403, body: { error: 'discussion_access_forbidden' } }, true],
     ['leaves it unknown', { dispatchThenFail: true }, false],

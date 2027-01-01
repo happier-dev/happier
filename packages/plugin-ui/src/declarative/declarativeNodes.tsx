@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { readPluginUiResourceError, type PluginUiResourceError } from '../hostApi/resourceStore.js';
 import { Button } from '../components/Button.js';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
 import { HappierActionPanel, HappierActionPanelSection } from '../presentation/interaction/ActionPanel.js';
@@ -8,7 +9,7 @@ import { StackedSeriesChart, type StackedSeriesPlot } from '../presentation/data
 import { createHappierSeriesCategoryPoint, type HappierSeriesPoint } from '../presentation/data/dataModel.js';
 import { HappierDataMetric } from '../presentation/data/Metric.js';
 import { HappierDataRows, HappierDataTable } from '../presentation/data/DataRows.js';
-import { HappierCountedGroups, type HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
+import { HappierCountedGroups, type HappierCountedGroupRequest, type HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
 import { HappierHeading, HappierMetadata } from '../presentation/content/Foundation.js';
 import { HAPPIER_STATE_LINE_METRICS, HappierInfoState, HappierInfoTile, HappierStateLine } from '../presentation/state/InfoState.js';
 import { HappierList, HappierListItem, HappierListSection } from '../presentation/collection/List.js';
@@ -18,7 +19,10 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
-import type { PluginDeclarativeCountedGroupStateV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginJsonValueV2 } from '@happier-dev/plugin-sdk';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { readPluginDeclarativeChartCategoryLabelV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginDeclarativeCountedGroupStateV1, PluginDeclarativeCountedGroupsNodeV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
 type PluginDeclarativeStateV2 = Extract<PluginDeclarativeNodeV2, { kind: 'state' }>['state'];
 
@@ -191,6 +195,8 @@ export type DeclarativeRenderingHost = Readonly<{
     toneAccessibilityLabel: (tone: unknown) => string | null;
     incompleteText: string;
     countedGroupsWords: HappierCountedGroupsWords;
+    /** A service's own mark beside its name. An author names the service; that grants nothing. */
+    renderServiceMark?: (service: NonNullable<PluginDeclarativeCountedGroupsNodeV1['sourceService']>) => React.ReactNode;
     readDataNode: (value: unknown) => PluginDeclarativeNodeV2 | null;
     readDataField: (value: unknown, field: Extract<PluginDeclarativeNodeV2, { kind: 'metric' }>['value']) => string | number | boolean;
     readDataRows: (value: unknown, field: readonly string[]) => readonly unknown[];
@@ -203,11 +209,16 @@ export type DeclarativeTablePaging = Readonly<{
     read: (input: JsonValue, signal: AbortSignal) => Promise<unknown>;
     more: string;
     loadMore: string;
-    failed: string;
+    failed: string | ((error: PluginUiResourceError) => string);
 }>;
 
 export type DeclarativeNodeRenderContext = Readonly<{
+    resolveCountedGroupRequest?: (
+        node: Extract<PluginDeclarativeNodeV2, { kind: 'countedGroups' }>,
+        row: unknown,
+    ) => HappierCountedGroupRequest | undefined;
     tablePaging?: DeclarativeTablePaging;
+    registerShownTable?: (path: string, read: () => TableNode) => () => void;
     host: DeclarativeRenderingHost;
     presentationTheme: HappierUiTheme;
     widgetPresentation?: RenderContext['widgetPresentation'];
@@ -429,7 +440,8 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
         next: TableNode['next'];
         incomplete: TableNode['incomplete'];
         rows?: readonly unknown[];
-        status?: 'loading' | 'failed';
+        status?: 'loading';
+        error?: PluginUiResourceError;
     }>();
     React.useEffect(() => () => {
         request.current?.abort();
@@ -438,6 +450,20 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
     const current = page?.base === base && page.read === paging.read ? page : undefined;
     const next = current ? current.next : initial.next;
     const incomplete = current ? current.incomplete : initial.incomplete;
+    const shownRows = current?.rows;
+    const registerShownTable = context.registerShownTable;
+    React.useLayoutEffect(() => {
+        if (!registerShownTable || !shownRows) return;
+        return registerShownTable(path, () => ({
+            ...initial,
+            // The transport projection creates a fresh JSON value for this document.
+            data: { kind: 'value', value: projectNativeJsonValueForTransport(shownRows) as PluginJsonValueV2 },
+            rows: [],
+            next,
+            incomplete: next !== undefined || incomplete === true,
+        }));
+    }, [initial, incomplete, next, path, registerShownTable, shownRows]);
+
     async function loadMore() {
         if (next === undefined || request.current) return;
         const controller = new AbortController();
@@ -456,8 +482,8 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
             const shown = current?.rows ?? readDataRows(initial.data.value, initial.rows);
             const incoming = readDataRows(parsed.data.value, parsed.rows);
             setPage({ ...attempt, next: parsed.next, incomplete: parsed.incomplete, rows: [...shown, ...incoming] });
-        } catch {
-            if (!controller.signal.aborted) setPage({ ...attempt, status: 'failed' });
+        } catch (error) {
+            if (!controller.signal.aborted) setPage({ ...attempt, error: readPluginUiResourceError(error) });
         } finally {
             if (request.current === controller) request.current = null;
         }
@@ -467,7 +493,7 @@ function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonl
         {next === undefined ? null : <>
             <context.host.Text>{paging.more}</context.host.Text>
             <Button title={paging.loadMore} variant="secondary" busy={current?.status === 'loading'} onPress={loadMore} />
-            {current?.status === 'failed' ? <context.host.Text>{paging.failed}</context.host.Text> : null}
+            {current?.error ? <context.host.Text>{typeof paging.failed === 'string' ? paging.failed : paging.failed(current.error)}</context.host.Text> : null}
         </>}
     </HappierStack>;
 }
@@ -517,6 +543,10 @@ function renderParsedDeclarativeData(
         }
         const rows = paging?.rows ?? readPluginDeclarativeDataRowsV1(data, node.rows);
         if (node.kind === 'chart') {
+            const categoryLabel = (row: unknown) => {
+                const label = readPluginDeclarativeChartCategoryLabelV1(node, row);
+                return label === undefined ? {} : { label: context.localize(label) };
+            };
             // Each bucket opens the host's lens, the same owner its Usage charts use.
             const renderPlotOverlay = context.host.renderSeriesLens;
             if ('series' in node) {
@@ -526,8 +556,8 @@ function renderParsedDeclarativeData(
                     const name = String(readPluginDeclarativeDataFieldV1(row, node.series));
                     let entry = series.get(name);
                     if (!entry) { entry = { id: name, label: name, points: [] }; series.set(name, entry); }
-                    const point = createHappierSeriesCategoryPoint(
-                        readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value)));
+                    const point = { ...createHappierSeriesCategoryPoint(
+                        readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value))), ...categoryLabel(row) };
                     entry.points.push(point);
                     if (!categories.has(point.id)) categories.set(point.id, point);
                 }
@@ -548,17 +578,24 @@ function renderParsedDeclarativeData(
                 {...(node.partial ? { partialLabel: context.localize(node.partial.label) } : {})}
                 points={rows.map((row) => {
                     const x = readPluginDeclarativeDataFieldV1(row, node.x);
-                    return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)),
+                    return { x: typeof x === 'boolean' ? String(x) : x, y: Number(readPluginDeclarativeDataFieldV1(row, node.y)), ...categoryLabel(row),
                         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) === true } : {}) };
                 })} />;
         }
         if (node.kind === 'countedGroups') {
             return <HappierCountedGroups key={key} testID={testID} theme={theme} label={context.localize(node.label)}
                 words={context.host.countedGroupsWords} width={context.widgetPresentation?.geometry?.width}
-                groups={rows.map((row) => ({ name: String(readPluginDeclarativeDataFieldV1(row, node.name)),
-                    count: Number(readPluginDeclarativeDataFieldV1(row, node.count)),
-                    ...(node.example ? { example: String(readPluginDeclarativeDataFieldV1(row, node.example)) } : {}),
-                    state: readPluginDeclarativeDataFieldV1(row, node.state) as PluginDeclarativeCountedGroupStateV1 }))} />;
+                sourceName={node.sourceName} sourceMark={node.sourceService ? context.host.renderServiceMark?.(node.sourceService) : undefined} total={node.total} reading={node.reading}
+                groups={rows.map((row) => {
+                    const request = context.resolveCountedGroupRequest?.(node, row);
+                    return {
+                        name: String(readPluginDeclarativeDataFieldV1(row, node.name)),
+                        count: Number(readPluginDeclarativeDataFieldV1(row, node.count)),
+                        ...(node.example ? { example: String(readPluginDeclarativeDataFieldV1(row, node.example)) } : {}),
+                        state: readPluginDeclarativeDataFieldV1(row, node.state) as PluginDeclarativeCountedGroupStateV1,
+                        ...(request ? { request } : {}),
+                    };
+                })} />;
         }
         const cells = rows.map((row) => node.columns.map((column) => readPluginDeclarativeDataFieldV1(row, column.field)));
         const shared = { ...collection!, rows: cells,

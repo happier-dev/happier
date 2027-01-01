@@ -3,6 +3,7 @@ import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/se
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { TrackedSession } from "@/daemon/types";
+import { stripInheritedConnectedServiceEnvironment } from "@/daemon/connectedServices/connectedServiceChildEnvironment";
 import { readTrackedSessionDirectory } from "../readTrackedSessionDirectory";
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { resolveSessionRuntimeSnapshot } from "@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot";
@@ -92,5 +93,14 @@ export async function resolveRespawnSessionOptionsWithRuntimeSnapshot(
     trackedSpawnOptions: input.spawnOptions,
     trackedVendorResumeId: input.vendorResumeId,
   }).spawnOptions : incomingOptions;
-  return observedRespawnVendorResumeId ? { ...spawnOptions, observedRespawnVendorResumeId } : spawnOptions;
+  // The retained runner's materialized homes and credentials describe its
+  // applied sign-in. A replacement launches from the current Session binding,
+  // just as wake does, and materializes that binding in the spawn pipeline.
+  return {
+    ...spawnOptions,
+    ...(spawnOptions.environmentVariables ? {
+      environmentVariables: stripInheritedConnectedServiceEnvironment(spawnOptions.environmentVariables),
+    } : {}),
+    ...(observedRespawnVendorResumeId ? { observedRespawnVendorResumeId } : {}),
+  };
 }

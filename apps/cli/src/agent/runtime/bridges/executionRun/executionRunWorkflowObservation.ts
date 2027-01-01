@@ -49,11 +49,15 @@ export type ExecutionRunWorkflowObservationSink = Readonly<{
   /** Host-authored identity from the admitted Workflow invocation owner. */
   workflowRunId?: string;
   invocationPath?: import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowProgressEnvelopeV1['invocationPath'];
+  /** Commit the Workflow's existing admission checkpoint before publishing a new native Run. */
+  beforeInputAdmission?: () => Promise<void>;
   commit(observation: ExecutionRunWorkflowObservation): Promise<void>;
   /** One host-private read of the images already selected for this input. */
   openInputImages?: (signal: AbortSignal) => Promise<readonly ExecutionRunWorkflowInputImage[]>;
   /** Whether the current claim still needs this exact interrupted input. */
   canResumeInterruptedInput?: () => boolean;
+  /** Observes the exact input's live request state through the existing Run wait. */
+  onInputAttention?: (waiting: boolean) => Promise<void>;
 }>;
 
 export type ExecutionRunWorkflowInputImage = AgentSessionVerifiedImageInput & Readonly<{ id: string }>;

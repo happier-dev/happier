@@ -52,14 +52,15 @@ export function readApprovalDecisionFailure(error: unknown) {
  * deliberate Technical details, including when the approved effect has a recorded failure.
  */
 export function alertApprovalFailure(error: unknown, fallbackMessage = t('approvals.decisionError'),
-    /** Offered only when nothing ran and the same answer can be given again. */ retry?: () => void): void {
+    /** Offered only when nothing ran and the same answer can be given again. */ retry?: () => void,
+    /** What the settled request itself says about its failure (`presentApprovalFailureOutcome`). */ settledReason?: string | null): void {
     // A confirmed cancellation is already visible in the approval or execution receipt.
     if (error instanceof HappyError && (error.code === 'approval_canceled'
         || error instanceof ApprovalExecutionError && error.code === 'cancelled')) return;
     const { reason, code } = presentApprovalFailure(error, fallbackMessage);
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
     const { transient, uncertain } = readApprovalDecisionAvailability(code, diagnostic?.failureCause);
-    alertActionFailure({ reason, code, requestId: diagnostic?.requestId,
+    alertActionFailure({ reason: settledReason ?? reason, code, requestId: diagnostic?.requestId,
         ...(isAccessChangedCode(code) ? { title: t('approvals.couldntRun') } : {}),
         ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
             ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),
@@ -169,6 +170,7 @@ export function useApprovalDecisionHandler(
         && areServerProfileIdentifiersEquivalent(artifact.sourceServerId, serverId) ? artifact.ownerAccountId : undefined;
     const executor = React.useMemo(
         () => createDefaultActionExecutor({
+            ...(approval ? { shownApprovalRequest: { artifactId: artifact.id, request: approval } } : {}),
             resolveServerIdForSessionId: (targetSessionId) => resolvePreferredServerIdForSessionId(targetSessionId) ?? null,
             // An allowed Agent/MCP Saved Secret reveal is displayed once, here, to the person who allowed it;
             // the replay and the requester receive only the value-free outcome.
@@ -178,7 +180,7 @@ export function useApprovalDecisionHandler(
                 return await presentApprovedSavedSecretReveal(context.serverId, input);
             },
         }),
-        [],
+        [artifact.id, approval],
     );
     const mounted = React.useRef(true);
     // Callers already observe this Artifact. Join that observation rather than

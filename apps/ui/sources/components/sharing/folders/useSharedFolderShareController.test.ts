@@ -85,9 +85,9 @@ describe('useSharedFolderShareController', () => {
         if (request.method === 'GET') return Response.json({ folder, grants });
 
         const input = request.method === 'DELETE'
-          ? ArtifactSharedFolderGrantRemoveInputV1Schema.parse(request.body)
+          ? { ...ArtifactSharedFolderGrantRemoveInputV1Schema.parse(request.body), accessLevel: null }
           : ArtifactSharedFolderGrantSetInputV1Schema.parse(request.body);
-        const accessLevel = 'accessLevel' in input ? input.accessLevel : null;
+        const accessLevel = input.accessLevel;
         const target = input.principal.kind === 'account' ? input.principal.accountId : null;
         if (target === principalA.accountId) {
           if (lateA === 'refuse') {

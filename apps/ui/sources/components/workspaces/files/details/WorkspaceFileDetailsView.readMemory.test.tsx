@@ -311,7 +311,7 @@ it.each([
         if (pinned) {
             readFails = true;
             await act(async () => { liveRead.resolve(); });
-            await vi.waitFor(() => expect(screen.findAllByTestId('file-preview-unavailable-banner').length).toBeGreaterThan(0));
+            await vi.waitFor(() => expect(screen.findAllHostsByTestId('file-details-freshness')).toHaveLength(1));
             expect(screen.findByType(FileChangesSection).props.review.status).toBe('ready');
             expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(1);
         }

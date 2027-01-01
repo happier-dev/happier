@@ -324,6 +324,7 @@ describe('GitLab prepared review workspace', () => {
       {
         cwd: '/workspaces/selected-repository',
         displayName: 'feature/from-fork',
+        targetRepository: { kind: 'gitlab', deployment: 'https://gitlab.com', repository: 'maintainer/repository' },
         connectedAccount: { providerId: GITLAB_SCM_HOSTING_PROVIDER_ID, account: GITLAB_TEST_ACCOUNT },
         sourceTip: {
           repository: {
@@ -339,7 +340,6 @@ describe('GitLab prepared review workspace', () => {
       },
       { signal: context.signal },
     );
-    expect(JSON.stringify(execute.mock.calls)).not.toContain('maintainer/repository');
     expect(JSON.stringify(execute.mock.calls)).not.toContain('merge-requests/7/head');
   });
 
@@ -368,6 +368,7 @@ describe('GitLab prepared review workspace', () => {
       withMaterializer(transport.context, execute),
     )).resolves.toMatchObject({ kind: 'prepared', branch: 'feature' });
 
+    expect(execute.mock.calls[0]?.[1]).not.toHaveProperty('targetRepository');
     expect(execute).toHaveBeenCalledWith(
       'scm.reviewWorkspace.materializePrepared',
       expect.objectContaining({

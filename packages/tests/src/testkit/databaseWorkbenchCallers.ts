@@ -20,11 +20,11 @@ import {
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import {
-  createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV2,
+  createApiTokenEmbedSessionRecipientV1, wrapApiTokenEncryptionAccessV2,
 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveLimitedApiTokenSecretV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { deriveApiTokenPermissionKeyHashV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 
@@ -89,11 +89,11 @@ export async function withEncryptedMint(
     recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
     binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Neon caller fixture',
   });
-  const wrappingSecret = randomBytes(32);
   const contentRoot = deriveAccountContentRootV2(owner.auth.accountSigningSeed);
+  const wrappingSecret = limited ? deriveLimitedApiTokenSecretV1(contentRoot, { homeId: serverId, accountId, tokenId }) : randomBytes(32);
   try {
     let access: AccountApiTokenEncryptionAccess;
-    let permissionPublicKey: string | undefined;
+    let permissionKeyHash: string | undefined;
     if (limited) {
       // The owner's token settings sign the grant and the confirmed recipient of the chosen Machine.
       const machines = MachineReadBatchResponseV1Schema.parse(await readJson(
@@ -108,12 +108,10 @@ export async function withEncryptedMint(
       const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
       try {
         const recipientPublicKey = Buffer.from(recipient.publicKey).toString('base64url');
-        const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
-        proof.secretKey.fill(0);
-        permissionPublicKey = deriveApiTokenPermissionPublicKeyV1(contentRoot);
-        const binding = signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
+        permissionKeyHash = await deriveApiTokenPermissionKeyHashV1(contentRoot);
+        const binding = await signEmbedSessionRecipientBindingV2({ contentRoot, randomBytes, payload: {
           v: 2, homeId: serverId, accountId, tokenId, recipientPublicKey,
-          proofPublicKey: Buffer.from(proof.publicKey).toString('base64url'), grant: limited.grant, expiresAt: null,
+          grant: limited.grant, expiresAt: null,
           computers: [{ machineId, installationId, installationXWingPublicKey }],
         } });
         access = { v: 3, serverIdentityId: serverId, contentPublicKey,
@@ -129,9 +127,9 @@ export async function withEncryptedMint(
       });
     }
     await use({ tokenId, label, access, formatCredential: bearer => formatAccountApiTokenCredentialV1({
-      ...context, bearer, wrappingSecret: wrappingSecret.toString('base64url'),
+      ...context, bearer, wrappingSecret: Buffer.from(wrappingSecret).toString('base64url'),
       ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}),
-      ...(permissionPublicKey ? { permissionPublicKey } : {}),
+      ...(permissionKeyHash ? { permissionKeyHash } : {}),
     }) });
   } finally {
     wrappingSecret.fill(0);

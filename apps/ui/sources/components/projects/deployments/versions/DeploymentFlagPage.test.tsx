@@ -36,7 +36,7 @@ it('opens the page with the address the Home gave for this person, and says it w
         return known ? Response.json({ url: `${url}#known` }) : Response.json({ error: 'not_found' }, { status: 404 });
     });
     const nothing = () => {};
-    const screen = await renderScreen(<DeploymentFlagPage lifetime={lifetime} projectSourceId="site-project" pageAddress="https://shop.example.test/" change={createVisitorChange({ environments: [version] })}
+    const screen = await renderScreen(<DeploymentFlagPage lifetime={lifetime} projectSourceId="site-project" demand={{ mounted: true, visible: true, focused: true }} counted={false} pageAddress="https://shop.example.test/" change={createVisitorChange({ environments: [version] })}
         environmentId={version.environmentId} actions={createVisitorVersionActions()} nowMs={VISITOR_VERSIONS_NOW} onBack={nothing} onSelectEnvironment={nothing} onOpenTest={nothing} onOpenApproval={nothing} />);
     await screen.pressByTestIdAsync('visitor-flag.openPage');
     await act(async () => { await vi.waitFor(() => expect(modal.spies.alert).toHaveBeenCalledWith(t('visitorVersions.openToLook'), t('visitorVersions.pageNotOpened'))); });

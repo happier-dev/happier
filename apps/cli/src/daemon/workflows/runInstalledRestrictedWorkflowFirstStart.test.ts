@@ -99,6 +99,39 @@ async function createComputer(
   return { home, worker, claimRun, failRun, results, errors, starts, giveOut };
 }
 
+it('ends restricted cleanup when a terminal wake follows the first Stop', async () => {
+  const { home, worker, starts, results } = await createComputer(async claim => {
+    const { storageSignal, cleanupStop } = claim;
+    if (!storageSignal || !cleanupStop) throw new Error('Missing cleanup lifetime');
+    const unregister = cleanupStop.registerStep(new AbortController());
+    try {
+      await new Promise<void>(resolve => storageSignal.addEventListener('abort', () => resolve(), { once: true }));
+      return { state: 'cancelled' };
+    } finally {
+      unregister();
+    }
+  });
+  const control = (seq: number, state: 'running' | 'cancelled', attempt: number, workflowControl?: 'cancel_requested') =>
+    worker.handleServerUpdate({ id: String(seq), seq, createdAt: 1, body: { t: 'automation-run-updated',
+      runId, automationId: 'automation-1', machineId: 'machine-1', targetMachineId: 'machine-1', state,
+      attempt, scheduledAt: 1, updatedAt: 1, ...(workflowControl ? { workflowControl } : {}),
+    } });
+  try {
+    expect(starts).toHaveLength(1);
+    control(1, 'running', home.attempt, 'cancel_requested');
+    expect(starts[0]?.signal?.aborted).toBe(true);
+    expect(starts[0]?.storageSignal?.aborted).toBe(false);
+    control(2, 'cancelled', home.attempt - 1);
+    expect(starts[0]?.storageSignal?.aborted).toBe(false);
+    control(3, 'cancelled', home.attempt);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toEqual([{ state: 'cancelled' }]);
+    expect(starts).toHaveLength(1);
+  } finally {
+    await worker.stop();
+  }
+});
+
 function createPressedComputer(
   claimNext: () => { runId: string; attempt: number } | null,
   coordinate: (claim: WorkflowClaimForCoordination, start: PressedRestrictedWorkflowStart) => Promise<WorkflowClaimCoordinationResult>,

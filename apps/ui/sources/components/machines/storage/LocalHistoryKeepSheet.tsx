@@ -3,7 +3,8 @@ import type { LocalHistorySessionRowV1 } from '@happier-dev/protocol/storage/loc
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { KEEP_OR_LET_GO_CHROME, KeepOrLetGoAllSet, KeepOrLetGoFrame, KeepOrLetGoPreviewLine } from '@/components/sessions/keepOrLetGo/KeepOrLetGoSheet';
-import { KeepStack, type KeepStackItem } from '@/components/sessions/keepOrLetGo/KeepStack';
+import { formatLeavingDate } from '@/components/sessions/keepOrLetGo/keepOrLetGoCopy';
+import { KeepStack, type KeepStackItem, type KeepStackOutcome } from '@/components/sessions/keepOrLetGo/KeepStack';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -16,8 +17,10 @@ import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/exter
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { formatStorageDay } from './storageCategoryText';
-import { describeNeverRetention, formatLocalHistoryDays, localHistoryFailureMessage, localHistorySourceKey, readNeverRetentionChoice, type LocalHistorySourceStatus } from './localHistoryPresentation';
+import {
+    describeLocalHistoryCard, describeLocalHistoryReviewResult, describeNeverRetention, formatLocalHistoryDays, isLocalHistoryKeptOpenEnded, localHistoryFailureMessage,
+    localHistorySourceKey, readLocalHistoryKeepDays, readLocalHistoryReviewAgent, readNeverRetentionChoice, type LocalHistorySourceStatus,
+} from './localHistoryPresentation';
 
 export function localHistoryRowKey(row: LocalHistorySessionRowV1): string {
     return JSON.stringify([localHistorySourceKey(row.source), row.remoteSessionId]);
@@ -29,6 +32,8 @@ type SheetProps = Readonly<{
     target: Pick<ReturnType<typeof useMachineLocalHistory>, 'key' | 'keep' | 'letGo' | 'setNever'>;
     beginDueReview: ReturnType<typeof useLocalHistoryDue>['beginReview'];
     onChanged?: () => void;
+    /** Set for the review of kept logs whose date has come near: the computer they leave (lab `lhKeep`). */
+    dueOnMachine?: string | null;
 }>;
 
 export function showLocalHistoryKeepSheet(props: SheetProps): void {
@@ -36,7 +41,7 @@ export function showLocalHistoryKeepSheet(props: SheetProps): void {
 }
 
 function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
-    const [done, setDone] = React.useState(false);
+    const [done, setDone] = React.useState<KeepStackOutcome | null>(null);
     const [decided, setDecided] = React.useState(0);
     const [savingRetention, setSavingRetention] = React.useState(false);
     const [reads] = React.useState(() => ({ current: new Map<string, Promise<string | null>>() }));
@@ -96,18 +101,25 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         reads.current.set(id, pending);
         return pending;
     }, [key, rows]);
+    const reviewAgent = React.useMemo(() => props.dueOnMachine ? readLocalHistoryReviewAgent(props.rows, sources) : null,
+        [props.dueOnMachine, props.rows, sources]);
+    const openEnded = props.rows.every(isLocalHistoryKeptOpenEnded);
     const items = React.useMemo(() => props.rows.map(row => {
         const sourceKey = localHistorySourceKey(row.source);
         const source = sources.get(sourceKey);
-        const days = source?.retention?.currentDays ?? source?.retention?.defaultDays ?? source?.olderThanDays;
+        const days = readLocalHistoryKeepDays(row, source);
         return {
             id: localHistoryRowKey(row),
             title: row.title || row.remoteSessionId,
-            subtitle: row.project ?? source?.label ?? null,
-            meta: row.leavesAtMs === null ? null : t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs) }),
-            keepLabel: days == null ? undefined : t('machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
+            agentId: row.source.agentId,
+            subtitle: props.dueOnMachine
+                ? `${props.dueOnMachine} · ${t('keepOrLetGo.cardLastActive', { date: formatLeavingDate(row.updatedAtMs, Date.now()) })}`
+                : row.project ?? source?.label ?? null,
+            ...describeLocalHistoryCard(row, source),
+            keepLabel: days === null ? undefined : t(row.kept ? 'machineStorage.localHistory.keepAgain' : 'machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
+            keepHint: t(days === null ? 'machineStorage.localHistory.keepOpenEndedHint' : 'machineStorage.localHistory.keepHint'),
         };
-    }), [props.rows, sources]);
+    }), [props.dueOnMachine, props.rows, sources]);
 
     async function writeChange<T>(write: () => Promise<MachineStorageResult<T>>, changed: (value: T) => boolean) {
         const batch = changes.current;
@@ -126,7 +138,8 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     async function decide(items: readonly KeepStackItem[], choice: 'keep' | 'letGo') {
         const selected = items.flatMap(item => {
             const row = rows.get(item.id);
-            return row && (choice === 'keep' || row.kept)
+            // Kept without a date is already what Keep would make it.
+            return row && (choice === 'keep' ? !isLocalHistoryKeptOpenEnded(row) : row.kept)
                 ? [{ source: row.source, remoteSessionId: row.remoteSessionId }] : [];
         });
         if (selected.length === 0) return { ok: true as const };
@@ -142,11 +155,12 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         const row = rows.get(item.id);
         const source = row && sources.get(localHistorySourceKey(row.source));
         const choice = readNeverRetentionChoice(source?.retention ?? null);
-        if (!source || !choice) return null;
-        const label = t('machineStorage.localHistory.keepNever');
-        const { source: sourceRef } = source;
+        if (reviewAgent) return retentionFooter(t('machineStorage.localHistory.letGoOnItsDate', { label: reviewAgent.label }), source && choice ? source : null);
+        return source && choice ? retentionFooter(describeNeverRetention(source.label, choice.neverDays), source) : null;
+    }
 
-        async function setNever() {
+    function retentionFooter(note: string, neverFor: LocalHistorySourceStatus | null) {
+        async function setNever({ source: sourceRef }: LocalHistorySourceStatus) {
             setSavingRetention(true);
             try {
                 const result = await writeChange(() => props.target.setNever(sourceRef), () => true);
@@ -162,29 +176,35 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         }
 
         return <View style={styles.retentionFooter}>
-            <Text style={styles.retentionNote}>{describeNeverRetention(source.label, choice.neverDays)}</Text>
-            <TextLinkButton label={label} size="meta" testID="local-history-keep-never" disabled={savingRetention}
-                onPress={() => fireAndForget(setNever(), { tag: 'LocalHistoryKeepSheet.setNever' })} />
+            <Text style={styles.retentionNote}>{note}</Text>
+            {neverFor ? <TextLinkButton label={t('machineStorage.localHistory.keepNever')} size="meta" testID="local-history-keep-never" disabled={savingRetention}
+                onPress={() => fireAndForget(setNever(neverFor), { tag: 'LocalHistoryKeepSheet.setNever' })} /> : null}
         </View>;
     }
 
     return (
         <KeepOrLetGoFrame testID="local-history-keep-sheet" setChrome={props.setChrome}
-            title={done ? undefined : t('machineStorage.localHistory.keepTitle', { count: items.length })}
+            title={done ? undefined : openEnded ? t('machineStorage.localHistory.keptTitle')
+                : reviewAgent && props.dueOnMachine ? t('machineStorage.localHistory.dueTitle', { count: items.length, machine: props.dueOnMachine })
+                    : t('machineStorage.localHistory.keepTitle', { count: items.length })}
+            subtitle={done || !reviewAgent ? undefined : t('machineStorage.localHistory.dueExplained', reviewAgent)}
             progress={done ? undefined : { decided, total: items.length }}>
-            {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
+            {done ? <KeepOrLetGoAllSet summary={reviewAgent
+                ? describeLocalHistoryReviewResult(done.kept.length, reviewAgent.keepDays, done.letGo.flatMap(item => rows.get(item.id)?.leavesAtMs ?? []))
+                : t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
                 : <KeepStack items={items} onKeep={item => decide([item], 'keep')} onLetGo={items => decide(items, 'letGo')}
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
                     renderDeckFooter={renderRetentionChoice}
-                    onComplete={() => { finish(); setDone(true); }} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}
-                    letGoHint={t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
+                    onComplete={outcome => { finish(); setDone(outcome); }} onProgress={setDecided}
+                    letGoHint={openEnded ? undefined : t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
         </KeepOrLetGoFrame>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
-    retentionFooter: { gap: 4 },
-    retentionNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+    // One line where both fit (lab `lhKeep`); a phone puts the link under the note.
+    retentionFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 16, rowGap: 4 },
+    retentionNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexGrow: 1, flexShrink: 1, flexBasis: 280 },
 }));
 
 function LocalHistoryKeepTail(props: Readonly<{ id: string; read: (id: string) => Promise<string | null> | null }>) {

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import nacl from 'tweetnacl';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -10,9 +11,10 @@ import { encodeBase64, encrypt } from '@/api/encryption';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { handleSessionCommand } from '@/cli/commands/session';
 import { reloadConfiguration } from '@/configuration';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { sealSessionMessageContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { pairReplacedRecoveryMachine, REPLACED_RECOVERY_MACHINE_ENV_KEYS } from '@/testkit/auth/replacedRecoverySessionRows';
-import { createSessionNotificationContextFixture, createSessionRuntimeManagedSubtreeRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRuntimeManagedSubtreeRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
@@ -32,7 +34,7 @@ it.each([
   { label: 'mixed custody with unavailable history', current: 2, retained: 2, historyStatus: 503 },
 ])('lists the latest readable messages without reopening the Session ($label)', async ({ current, retained, historyStatus }) => {
   await withTempDir('session-list-preview-', async dir => {
-    const { home, store, credentials } = await pairReplacedRecoveryMachine({
+    const { account, home, store, credentials } = await pairReplacedRecoveryMachine({
       dir, homeId: 'srv_12345678901234567890123456789016', accountId: 'preview-owner', patchEnv: values => env.patch(values),
     });
     onTestFinished(() => home.close());
@@ -53,7 +55,8 @@ it.each([
       return { id, text, envelope: Buffer.from(dataEncryptionKey, 'base64'), readable: writer === 'current' || historyStatus === 200 };
     }));
     const rows: { id: string; text: string; readable: boolean }[] = [...ownRows];
-    if (retained > 0) {
+    const retainedPlainId = retained > 0 ? sessionId(rows.length + 3) : undefined;
+    if (retainedPlainId) {
       const recipientPublicKey = await readOwnAccountXWingPublicKey(credentials);
       if (!recipientPublicKey) throw new Error('Expected the paired Account recipient');
       const sharedId = sessionId(rows.length + 1);
@@ -70,6 +73,22 @@ it.each([
       home.state.sessions.set(plainId, { ...createSessionNotificationContextFixture(plainId), encryptionMode: 'plain', metadata: '{}' });
       saveMessage(plainId, 'plain message', { mode: 'plain', ctx: null });
       rows.push({ id: plainId, text: 'plain message', readable: true });
+
+      const fields = buildSessionMetadataEnvelopeCreateFields({
+        credentials: { token: credentials.token, encryption: { type: 'legacy', secret: account.original } },
+        accountEncryptionMode: 'e2ee',
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.currentness.accountScopedWriteV2At }),
+        storedContentMode: 'plain',
+        metadata: { summary: { text: 'Retained plaintext Session', updatedAt: 1 }, path: '/projects/retained' },
+        agentState: null,
+      });
+      home.state.sessions.set(retainedPlainId, createCurrentSessionProjectionRecordFixture({
+        ...createSessionNotificationContextFixture(retainedPlainId), encryptionMode: 'plain', dataEncryptionKey: null,
+        metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+        ownerMetadata: fields.ownerMetadata, agentState: null,
+      }));
+      saveMessage(retainedPlainId, 'retained plain message', { mode: 'plain', ctx: null });
+      rows.push({ id: retainedPlainId, text: 'retained plain message', readable: true });
     }
 
     const requests: URL[] = [];
@@ -109,6 +128,7 @@ it.each([
         && envelope.subarray(1, 1 + nonce.byteLength).equals(nonce)
         && envelope.subarray(1 + nonce.byteLength).equals(ciphertext)).length);
       return {
+        retainedPlain: payload.data.sessions.find(session => session.id === retainedPlainId),
         previews: payload.data.sessions.map(session => ({ id: session.id, text: session.lastMessagePreview?.text }))
           .sort((left, right) => left.id.localeCompare(right.id)),
         messages,
@@ -133,6 +153,16 @@ it.each([
     expect.soft(preview.previews).toEqual(rows.map(({ id, text, readable }) => ({ id, text: readable ? text : undefined })));
     expect.soft(preview.messages).toEqual(rows.filter(row => row.readable).map(row => ({ path: `/v1/sessions/${row.id}/messages`,
       query: { limit: '1', scope: 'main', roles: SESSION_LIST_PREVIEW_MESSAGE_ROLES.join(',') } })));
+    if (retainedPlainId) {
+      if (historyStatus === 200) {
+        expect(summary.retainedPlain).toMatchObject({
+          id: retainedPlainId, title: 'Retained plaintext Session', path: '/projects/retained',
+        });
+      } else {
+        expect(summary.retainedPlain?.id).toBe(retainedPlainId);
+        expect(summary.retainedPlain?.path).toBeUndefined();
+      }
+    }
     expect(preview.work).toEqual(summary.work);
     expect(preview.settingsReads).toBeLessThanOrEqual(summary.settingsReads);
   });

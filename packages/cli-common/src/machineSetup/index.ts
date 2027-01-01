@@ -298,6 +298,12 @@ export function readMachineSetupPotentialEffectStepsV1(input: Readonly<{
         });
     });
 }
+export function machineSetupPlansAreSatisfiedV1(
+    plans: readonly Pick<MachineSetupEffectPlanV1, 'steps' | 'nativeFacts'>[],
+): boolean {
+    return plans.every(plan => readMachineSetupPotentialEffectStepsV1({ plans: [plan] })[0]!.length === 0);
+}
+
 export async function applyMachineSetupEffectPlan(input: Readonly<{
     plan: MachineSetupEffectPlanV1; backend: MachineSetupBackend;
     onProgress?: (event: MachineSetupProgressV1) => void; signal?: AbortSignal;
@@ -315,6 +321,8 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
     signal?: AbortSignal;
     daemonUsername?: string;
     administratorEstablishment?: MachineSetupAdministratorEstablishmentV1;
+    /** Re-observe the reviewed recipe without authorizing any native effects. */
+    verificationOnly?: boolean;
     /** The same invocation retains original undo across the entire reviewed list. */
     onStaged?: (stage: MachineSetupStagedFirewallV1) => Promise<MachineSetupStageDecisionV1>;
 }> & (Readonly<{ plans: readonly Readonly<{ plan: MachineSetupEffectPlanV1 }>[] }>
@@ -431,6 +439,16 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
             }
             initialPresence.push(readMachineSetupInitialPresenceV1(current) ?? 'unknown');
             programs.push({ plan: reviewed ?? current, nativeFacts, ...(administratorStep ? { administratorStep } : {}) });
+        }
+        if (input.verificationOnly) {
+            if (input.signal?.aborted) return result('cancelled');
+            if (!machineSetupPlansAreSatisfiedV1(programs.map(({ plan, nativeFacts }) => ({ steps: plan.steps, nativeFacts })))) {
+                return result('plan_changed', undefined, 'plan_stale');
+            }
+            for (const [planIndex, { nativeFacts }] of programs.entries()) {
+                for (const fact of nativeFacts) captureHostKey(planIndex, fact);
+            }
+            return result('applied');
         }
         const potentialEffectSteps = readMachineSetupPotentialEffectStepsV1({
             plans: programs.map(({ plan, nativeFacts }) => ({ steps: plan.steps, nativeFacts })),

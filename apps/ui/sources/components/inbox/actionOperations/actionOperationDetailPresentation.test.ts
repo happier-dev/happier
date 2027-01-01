@@ -7,6 +7,9 @@ import type { ActionOperationProjection } from '@/sync/domains/actionOperations/
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { projectOpenProjectRefusalV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { presentRecordedApprovalFailure } from '@/components/tools/shell/approvals/approvalFailurePresentation';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { storage } from '@/sync/domains/state/storage';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 
@@ -68,6 +71,27 @@ describe('action operation detail presentation', () => {
         })));
         expect(failure?.reason).toBe(`${t('projects.open.destinationExists')}\n${t('projects.open.destinationExistsHint')}`);
     });
+
+    it.each(['approval_absent', 'root_fingerprint.component_unavailable'])(
+        'says what happened to the files of a copy refused for %s', nativeErrorReason => {
+            const refusal = { kind: 'refused' as const, code: 'approval_stale', effectAttempted: false,
+                failureCause: { phase: 'workspace_sync.target_bootstrap.approval', errorClass: 'Error' as const,
+                    errorCode: 'approval_stale', httpStatus: null, nativeErrorReason } };
+            const { ok: _ok, ...error } = projectOpenProjectRefusalV1(refusal);
+            const occupied = nativeErrorReason === 'approval_absent';
+            const sentence = t('projects.open.copyDestinationOccupied');
+            for (const result of [refusal, undefined]) {
+                const shown = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+                    actionId: 'projects.open', state: 'failed', settledAt: 2_000, error, ...(result ? { result } : {}),
+                })));
+                if (occupied) expect(shown?.reason).toBe(sentence);
+                else expect(shown?.reason).not.toBe(sentence);
+            }
+            expect(presentRecordedApprovalFailure(error).reason)
+                .toBe(occupied ? sentence : t('approvals.staleFailure'));
+            expect(resolveActionExecutionFailureMessage({ ok: false, ...error }, ''))
+                .toBe(occupied ? sentence : t('approvals.staleFailure'));
+        });
 
     it('shows the typed recovery for a settled deployment activation failure', () => {
         // Round 17's failed staging activation, with fixture identities and no raw Compose output.
@@ -551,7 +575,7 @@ describe('action operation detail presentation', () => {
         await preloadTranslations('fr');
         const language = getPreferredLanguage();
         const machineDisplayById = storage.getState().machineDisplayById;
-        const code = 'database_target_unavailable';
+        const code = 'database_connection_wrong_machine';
         const message = 'This database is saved on another computer. The Session must run there.';
         const persisted = JSON.stringify(operation({
             actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, state: 'failed', settledAt: 2_000,

@@ -13,7 +13,7 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { HostConnectedAccountAuthenticationContext, HostConnectedAccountReadContext, HostConnectedAccountRuntime } from '@/plugins/runtime/connectedAccounts/hostRuntime';
 import type { HostConnectedAccountRuntimeRegistration } from '@/plugins/runtime/connectedAccounts/contributionRegistry';
-import { isMcpOAuthInvalidClientError } from '@/mcp/sdk/protocolBoundary';
+import { isMcpOAuthInvalidClientError } from '@/mcp/sdk/oauthErrors';
 
 export const MCP_SIGN_IN_AUTHENTICATION_MODE_ID = 'oauth';
 const completionKey = 'mcpOAuthCompletion';

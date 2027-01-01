@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -6,6 +6,7 @@ import {
     createActionExecuteFailureError,
     isActionOutcomeUnknownErrorCodeV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import {
     readActionOperationTerminalResultV1,
     type ActionOperationSnapshotV1,
@@ -53,7 +54,7 @@ export type ConnectedOfficeEditorState =
     | Readonly<{ kind: 'unreachable'; wasOpen?: true }>
     | Readonly<{ kind: 'open'; launch: OfficeEditorLaunch }>
     | Readonly<{ kind: 'openElsewhere' | 'closing'; review: Review }>
-    | Readonly<{ kind: 'ended'; review: Review; neverOpened?: true; outcome: Outcome }>;
+    | Readonly<{ kind: 'ended'; review: Review; neverOpened?: true; cause?: ActionFailureCauseV1; outcome: Outcome }>;
 
 type Mount = Readonly<{ key: string; lifetime: ServerAccountScopeLifetime }>;
 
@@ -103,7 +104,8 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
     const attempt = useRef<Attempt | null>(null);
     const [view, setView] = useState<{ mount: Mount; state: ConnectedOfficeEditorState } | null>(null);
 
-    useLayoutEffect(() => {
+    // A suspended App tab runs layout cleanups but keeps passive effects: only a real end may let go.
+    useEffect(() => {
         mounted.current = mount;
         setView(previous => previous?.mount === mount ? previous : null);
         if (!mount) return;
@@ -156,7 +158,9 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
     const open = async ({ title, destination, selection }: ConnectedOfficeEditorSelection) => {
         if (!input || !mount || mounted.current !== mount || !mount.lifetime.isCurrent()) return;
         const previous = attempt.current;
-        if (previous && (previous.watching || (previous.state.kind !== 'ended' && previous.state.kind !== 'unreachable'))) return;
+        // An opening that its computer never recorded may be asked for again; a recorded one is still being followed.
+        if (previous && ((previous.watching && previous.operation)
+            || (previous.state.kind !== 'ended' && previous.state.kind !== 'unreachable'))) return;
         previous?.controller.abort();
 
         const review = { title, destination };
@@ -174,9 +178,9 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
         const signal = current.controller.signal;
         // Only an admitted opening is observed; every refusal before that is a document that never opened.
         let observed = false;
-        const conclude = (outcome: Outcome) => publish(current, { kind: 'ended', review: current.review,
-            ...(!observed && outcome.kind === 'refused' && { neverOpened: true as const }), outcome });
-        const refuse = (code: string) => conclude({ kind: 'refused', code, edition });
+        const conclude = (outcome: Outcome, cause?: ActionFailureCauseV1) => publish(current, { kind: 'ended', review: current.review,
+            ...(!observed && outcome.kind === 'refused' && { neverOpened: true as const }), ...(cause && { cause }), outcome });
+        const refuse = (code: string, cause?: ActionFailureCauseV1) => conclude({ kind: 'refused', code, edition }, cause);
         const finishWithoutSave = (opened: OfficeEditorOpenInput['edition']) => {
             if (current.stopReason === 'close') {
                 conclude({ kind: 'unchanged', edition: opened });
@@ -220,7 +224,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 },
                 onUnavailable(code) {
                     // Once the editor has opened, a read that can't be made is no result of the editing.
-                    if (current.editorOrigin !== null || isActionOutcomeUnknownErrorCodeV1(code)) return;
+                    if (current.editorOrigin !== null) return;
                     refuse(code);
                 },
             }).then(operation => {
@@ -266,7 +270,7 @@ export function useConnectedOfficeEditor(input: ConnectedOfficeEditorInput | nul
                 else publish(current, { kind: 'unreachable' });
             } else {
                 if (current.stopReason && result.errorCode === 'cancelled') finishWithoutSave(edition);
-                else refuse(result.errorCode);
+                else refuse(result.errorCode, result.failureCause);
                 current.controller.abort();
             }
             return;

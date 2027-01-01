@@ -54,7 +54,7 @@ it('shows what was answered, asks again when it looks different, and keeps marks
     const actions = {
         list: async () => [{ number: 3, createdAt: 3, bytes: 30 }], read: async () => ({ ...saved, decisions }), picture: async () => ({ data: 'AA==', mime: 'image/png' }),
         accept: vi.fn(async (_number: number, id: string, accepted: boolean) => { decisions = accepted ? { ...decisions, [id]: { state: 'accepted', fromBuild: 3 } } : {}; }),
-        comment: vi.fn(async () => {}),
+        prepareComment: vi.fn(() => async () => {}),
     };
     const stop = new AbortController();
     const source = createDesignBuiltSource({ actions, work: () => work, threads: () => threads, signal: stop.signal, onChange: vi.fn() });
@@ -69,28 +69,25 @@ it('shows what was answered, asks again when it looks different, and keeps marks
     expect(source.controls()!.open).not.toBe(before.open);
     expect((await source.controls()!.open(3, stop.signal)).observations[0]).toMatchObject({ id: 'one', state: 'fine' });
 
-    await before.onSay!(3, { viewId: 'a', drawing: [[[.1, .2]]], place: { x: .1, y: .2, width: 0, height: 0 }, text: 'Here', to: 'design' });
-    expect(actions.comment).toHaveBeenCalledExactlyOnceWith(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
+    await before.prepareSay!(3, { viewId: 'a', drawing: [[[.1, .2]]], place: { x: .1, y: .2, width: 0, height: 0 }, text: 'Here', to: 'design' })();
+    expect(actions.prepareComment).toHaveBeenCalledExactlyOnceWith(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
 });
 
 it('carries an answer again when somebody else answered in between, and keeps a comment with the picture it was drawn on', async () => {
     const calls: [string, unknown][] = [];
     let taken = true;
-    const posted = vi.fn(async () => {}), cleared = vi.fn();
+    const posted = vi.fn(async () => {});
     const actions = designBuiltActions(async (id, input) => {
         calls.push([id, input]);
         if (id === 'built/accept' && taken) { taken = false; throw Object.assign(new Error('taken'), { code: 'artifact_design_build_decisions_conflict' }); }
         return {};
-    }, { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: true, comment: { revision: () => ({ headerVersion: 1, bodyVersion: 4 }), posted, cleared } });
+    }, { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: true, comment: { revision: () => ({ headerVersion: 1, bodyVersion: 4 }), posted } });
     await actions.accept!(3, 'one', false);
     expect(calls.map(([id]) => id)).toEqual(['built/accept', 'built/accept']);
     expect(calls[1]![1]).toMatchObject({ number: 3, observationId: 'one', accepted: false });
-    await actions.comment!(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
+    await actions.prepareComment!(3, 'a', [[{ x: .1, y: .2 }]], 'Here')();
     expect(calls[2]).toEqual(['comments/reply', expect.objectContaining({ build: { number: 3, viewId: 'a', picture: 'built', strokes: [[{ x: .1, y: .2 }]] }, content: { v: 1, parts: [{ t: 'text', text: 'Here' }] } })]);
     expect(posted).toHaveBeenCalledOnce();
-    await actions.clear!('thread', true);
-    expect(calls[3]).toEqual(['discussion.archive', { discussionId: 'thread' }]);
-    expect(cleared).toHaveBeenCalledWith('thread', true);
     expect(designBuiltActions(async () => ({}), { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: false })).not.toHaveProperty('accept');
 });
 
@@ -113,7 +110,9 @@ it('reads a Session that built only once somebody looks, then names it for each 
     expect(readSession).not.toHaveBeenCalled();
     const { id, at, look, designLook, also } = observation;
     expect((await source.controls()!.open(3, stop.signal)).observations).toMatchObject([{ id, at, look, designLook, also }]);
-    expect(source.controls()!.versions).toMatchObject([{ number: 3, added: true }, { number: 2, by: { name: 'Claude' } }]);
+    await vi.waitFor(() => expect(source.controls()!.versions).toMatchObject([
+        { number: 3, added: true }, { number: 2, by: { name: 'Claude' } },
+    ]));
 });
 
 it('says what is being repaired while its Session works on the newest build, and what went wrong after it', async () => {
@@ -134,9 +133,10 @@ it('says what is being repaired while its Session works on the newest build, and
         session: { read: async () => ({ agent: 'Claude', working }), watch: (_id, listener) => { changed = listener; }, open: vi.fn() },
     });
     await source.refresh();
+    await source.controls()!.open(3, stop.signal);
+    await vi.waitFor(() => expect(source.controls()).toMatchObject({ working: { agent: 'Claude' }, versions: [{ by: { name: 'Claude' } }, {}] }));
     const newest = await source.controls()!.open(3, stop.signal);
     expect(newest.observations.map(({ id, state }) => [id, state])).toEqual([['one', 'repairing'], ['two', 'open']]);
-    expect(source.controls()).toMatchObject({ working: { agent: 'Claude' }, versions: [{ by: { name: 'Claude' } }, {}] });
     expect(source.controls()!.missed).toBeUndefined();
 
     const older = await source.controls()!.open(2, stop.signal);
@@ -169,6 +169,7 @@ it('sends each answer to the Session that built it, and shows it at work at once
     const revision = { headerVersion: 1, bodyVersion: 7 }, nextSelection = { ref: { serverId: 'home', artifactId: 'design' }, revision, frameId: Object.keys(work.frames)[0]!, frameRevision: 2 };
     const source = createDesignBuiltSource({
         actions: { list: async () => [{ number: 3, createdAt: 3, bytes: 1 }], read: async (number) => builds[number]!, picture: async () => ({ data: 'AA==', mime: 'image/png' }), accept,
+            findChange: async () => ({ number: 3, observationId: 'one' }),
             ask: async (request) => { asked.push(request); return reached; } },
         work: () => work, designVersion: () => designVersion, pin: async () => nextSelection, changeDesign, signal: stop.signal, onChange: vi.fn(),
         session: { read: async () => ({ agent: 'Claude', working }), watch: (_id, listener) => { changed = listener; }, open },
@@ -188,7 +189,7 @@ it('sends each answer to the Session that built it, and shows it at work at once
     await source.controls()!.onRepair!(3, 'one');
     expect(asked.at(-1)).toEqual({ intent: 'repair', number: 3, viewId: 'a', feedback: { kind: 'observation', observationId: 'one' } });
     await rest();
-    await source.controls()!.onSay!(3, { viewId: 'a', drawing: [[[.1, .2], [.3, .4]]], place: { x: .1, y: .2, width: .2, height: .2 }, text: 'CTA is cut off', to: 'agent' });
+    await source.controls()!.prepareSay!(3, { viewId: 'a', drawing: [[[.1, .2], [.3, .4]]], place: { x: .1, y: .2, width: .2, height: .2 }, text: 'CTA is cut off', to: 'agent' })();
     expect(asked.at(-1)).toEqual({ intent: 'tell_agent', number: 3, viewId: 'a', feedback: { kind: 'drawing', side: 'built', drawing: [[[.1, .2], [.3, .4]]], text: 'CTA is cut off' } });
     await rest();
 
@@ -208,10 +209,84 @@ it('sends each answer to the Session that built it, and shows it at work at once
     await source.controls()!.onChangeDesign!(3, 'one');
     expect(changeDesign).toHaveBeenCalledExactlyOnceWith({ number: 3, observationId: 'one', frameId: expect.any(String), text: 'First', sessionId: 'make' });
     designVersion = 5;
-    source.takenOver(3, 'one', 5);
+    await source.takenOver({ sourceSessionId: 'make', sourceInputId: 'input' }, 5);
     expect(accept).toHaveBeenCalledExactlyOnceWith(3, 'one', true);
     expect(source.controls()!.designChanged).toMatchObject({ by: { you: true }, takenOver: true });
     // Any later change is an ordinary one.
     designVersion = 6;
     expect(source.controls()!.designChanged).toBeUndefined();
+});
+
+
+it('routes repair and change-design to the requested Built even when the observation id recurs', async () => {
+    const old = { ...saved, author: { kind: 'agent', accountId: 'me', sessionId: 'old-author' } as const,
+        observations: [{ id: 'one', number: 1, viewId: 'b', text: 'What was in Built 2' }] };
+    const ask = vi.fn(async () => undefined), changeDesign = vi.fn(async () => {});
+    const signal = new AbortController().signal;
+    const source = createDesignBuiltSource({
+        actions: { list: async () => [3, 2].map((number) => ({ number, createdAt: number, bytes: 1 })),
+            read: async (number) => number === 2 ? old : saved, picture: async () => ({ data: 'AA==', mime: 'image/png' }), ask },
+        work: () => work, signal, changeDesign, onChange() {},
+    });
+    await source.refresh();
+    await source.controls()!.open(3, signal);
+    await source.controls()!.open(2, signal);
+    await source.controls()!.onRepair!(2, 'one');
+    await source.controls()!.onChangeDesign!(2, 'one');
+    expect.soft(ask).toHaveBeenCalledWith({ intent: 'repair', number: 2, viewId: 'b', feedback: { kind: 'observation', observationId: 'one' } });
+    expect(changeDesign).toHaveBeenCalledWith({ number: 2, observationId: 'one', frameId: 'gone', text: 'What was in Built 2', sessionId: 'old-author' });
+});
+
+it.each(['unrelated', 'author'])('opens the pair while the %s Session read is pending, then publishes repair and agent details', async (pending) => {
+    const author = { kind: 'agent', accountId: 'me', sessionId: 'author' } as const;
+    const other = { ...author, sessionId: 'unrelated' };
+    const details = Promise.withResolvers<{ agent: string; working: boolean }>();
+    const never = new Promise<null>(() => {});
+    const signal = new AbortController().signal;
+    const source = createDesignBuiltSource({
+        actions: { list: async () => [{ number: 3, createdAt: 3, bytes: 1, author }, { number: 2, createdAt: 2, bytes: 1, author: other }],
+            read: async () => ({ ...saved, author, repairs: [{ kind: 'repair', sessionId: 'author', at: 1, observationId: 'one' }] }),
+            picture: async () => ({ data: 'AA==', mime: 'image/png' }) },
+        work: () => work, signal, onChange() {},
+        session: { read: (id) => pending === 'unrelated'
+            ? id === 'unrelated' ? never : Promise.resolve({ agent: 'Claude', working: true })
+            : id === 'author' ? details.promise : Promise.resolve(null), watch() {} },
+    });
+    await source.refresh();
+    const opened = vi.fn();
+    void source.controls()!.open(3, signal).then(opened);
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({ pairs: expect.arrayContaining([expect.objectContaining({ id: 'a' })]) })));
+    const before = source.controls()!.open;
+    if (pending === 'author') {
+        expect(opened.mock.calls[0]?.[0].observations[0].state).toBe('open');
+        details.resolve({ agent: 'Claude', working: true });
+    }
+    await vi.waitFor(() => expect(source.controls()).toMatchObject({ working: { agent: 'Claude' }, versions: [{ by: { name: 'Claude' } }, {}] }));
+    if (pending === 'author') expect(source.controls()!.open).not.toBe(before);
+    expect((await source.controls()!.open(3, signal)).observations[0]).toMatchObject({ id: 'one', state: 'repairing' });
+});
+
+it('projects frozen labels and screen geometry after the design changes a breakpoint with the same id', async () => {
+    const currentWork = { ...work, viewports: work.viewports.map((viewport) => viewport.id === 'desktop'
+        ? { ...viewport, name: 'Current desktop', width: 1200, height: 600 }
+        : viewport) };
+    const seen = saved.views[0]!;
+    const record = { ...saved, views: [seen, {
+        ...seen, id: 'named', label: 'Original desktop',
+        built: { ...seen.built!, measuredViewport: { width: 1440, height: 810 } },
+    }] };
+    const actions = {
+        list: async () => [{ number: 2, createdAt: 2, bytes: 20 }, { number: 1, createdAt: 1, bytes: 10 }],
+        read: async () => record,
+        picture: async () => ({ data: 'AA==', mime: 'image/png' }),
+    };
+    const { signal } = new AbortController();
+    const source = createDesignBuiltSource({ actions, work: () => currentWork, signal, onChange() {} });
+    await source.refresh();
+
+    const opened = await source.controls()!.open(1, signal);
+    expect(opened.pairs).toMatchObject([
+        { label: '1440', screen: { width: 1440, height: 900 }, design: { width: 1440, height: 2000 } },
+        { label: 'Original desktop', screen: { width: 1440, height: 810 }, design: { width: 1440, height: 2000 } },
+    ]);
 });

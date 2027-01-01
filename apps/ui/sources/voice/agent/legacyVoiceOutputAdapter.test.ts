@@ -44,6 +44,12 @@ describe('createLegacyVoiceOutputAdapter', () => {
       { v: 1, kind: 'speech_segment', turnId: 'stream-1', seq: 0, segmentId: 'stream-1:legacy:segment:0', text: 'Open index.ts at 10:30.' },
     ]);
   });
+  it('speaks the first clause before its sentence is complete', () => {
+    const adapter = createLegacyVoiceOutputAdapter({ streamId: 'stream-1' });
+    expect(adapter.ingest(0, { t: 'delta', textDelta: 'It costs 29.9 euros in v0.3, all' })).toMatchObject([
+      { kind: 'speech_segment', text: 'It costs 29.9 euros in v0.3,' },
+    ]);
+  });
   it('maps legacy delta/done/actions into one ordered provider-neutral event stream', () => {
     const adapter = createLegacyVoiceOutputAdapter({ streamId: 'stream-1' });
     expect(adapter.ingest(0, { t: 'delta', textDelta: 'Hello ' })).toEqual([]);

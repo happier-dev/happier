@@ -28,11 +28,11 @@ describe('daemon terminal listing V1', () => {
     const warning = { v: 1, kind: 'stopping', stopAt: 300_000, rule: 'idle_terminals' };
     expect(DaemonTerminalListResponseV1Schema.parse({ ok: true, terminals: [{ ...terminal, terminalGuardStateV1: warning }] }))
       .toEqual({ ok: true, terminals: [{ ...terminal, terminalGuardStateV1: warning }] });
-    expect(DaemonTerminalListResponseV1Schema.safeParse({ ok: true, terminals: [{ ...terminal,
-      terminalGuardStateV1: { ...warning, sessionId: 'unrelated-session' } }] }).success).toBe(false);
-    expect(DaemonTerminalListResponseV1Schema.safeParse({ ok: true, terminals: [{ ...terminal, env: { TOKEN: 'secret' } }] }).success).toBe(false);
-    expect(DaemonTerminalListResponseV1Schema.safeParse({ ok: true, terminals: [{ ...terminal, exit: { exitCode: 1, signal: null, detail: 'secret' } }] }).success).toBe(false);
-    expect(DaemonTerminalListResponseV1Schema.safeParse({ ok: false, errorCode: 'terminal_disabled', error: 'disabled', extra: true }).success).toBe(false);
+    expect(DaemonTerminalListResponseV1Schema.parse({ ok: true, terminals: [{ ...terminal,
+      terminalGuardStateV1: { ...warning, sessionId: 'unrelated-session' } }] })).toEqual({ ok: true, terminals: [{ ...terminal, terminalGuardStateV1: warning }] });
+    expect(DaemonTerminalListResponseV1Schema.parse({ ok: true, terminals: [{ ...terminal, env: { TOKEN: 'secret' } }] })).toEqual({ ok: true, terminals: [terminal] });
+    expect(DaemonTerminalListResponseV1Schema.parse({ ok: true, terminals: [{ ...terminal, exit: { exitCode: 1, signal: null, detail: 'secret' } }] })).toEqual({ ok: true, terminals: [terminal] });
+    expect(DaemonTerminalListResponseV1Schema.parse({ ok: false, errorCode: 'terminal_disabled', error: 'disabled', terminals: [terminal] })).toEqual({ ok: false, errorCode: 'terminal_disabled', error: 'disabled' });
   });
 });
 

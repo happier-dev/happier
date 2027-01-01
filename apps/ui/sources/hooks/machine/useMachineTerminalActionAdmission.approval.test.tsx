@@ -61,7 +61,7 @@ async function setup() {
     const serverUrl = 'https://project-approval-continuity.test';
     // An installed daemon publishes its installation key; terminal Actions are sealed to it and relayed by the Home.
     const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' }),
-        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
     harness.answer(serverId, '/v1/machines', { body: [machine] });
     harness.answer(serverId, 'GET /v1/machines/machine', { body: { machine } });
     const relay = await createServedTerminalActionRelay({ machineIds: ['machine'], machineRpc: request => rpc(request),

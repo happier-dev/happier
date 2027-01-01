@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 
 import {
     WORKFLOW_INVOCATION_LIFECYCLES_V1,
@@ -20,7 +21,7 @@ import {
     isWorkflowAttentionInvocation,
     resolveWorkflowRunPrimaryAction,
     canStartWorkflowAnotherRound,
-    canStartWorkflowRunAgain,
+    resolveWorkflowRunReuseAvailability,
 } from './workflowLifecyclePresentation';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -69,10 +70,10 @@ describe('describeWorkflowInvocationLifecycle', () => {
             variant: 'danger', terminal: true, marker: { kind: 'icon', icon: 'warning-circle' } });
         expect(describeWorkflowRunState('succeeded').marker).toEqual({ kind: 'icon', icon: 'check-circle' });
     });
-    it('presents a successful Run with failed steps from its public summary alone', () => {
-        const run = { state: 'succeeded', hasFailedSteps: true } as const;
+    it.each(['succeeded', 'skipped'] as const)('presents a Run that ended %s with failed steps from its public summary alone', state => {
+        const run = { state, hasFailedSteps: true as const };
         expect(describeWorkflowRunState(run)).toMatchObject({
-            state: 'succeeded', label: 'workflows.runState.completed_with_failures', variant: 'danger',
+            state, label: 'workflows.runState.completed_with_failures', variant: 'danger',
             terminal: true, marker: { kind: 'icon', icon: 'warning-circle' },
         });
     });
@@ -88,6 +89,14 @@ describe('describeWorkflowInvocationLifecycle', () => {
         // A test's code on a Run that did not end that way changes nothing.
         expect(describeWorkflowRunState({ state: 'cancelled', errorCode: 'workflow_not_set_up' }).label)
             .toBe('workflows.runState.cancelled');
+    });
+    it.each([[false, 'skipped'], [true, 'cancelled']] as const)('a schedule date stopped by a person (taken by a computer: %s) is %s', (wasTaken, word) => {
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'timer', triggerRevision: 0,
+            triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } });
+        const presented = describeWorkflowRunState({ ...createWorkflowRunSummaryFixture({ state: 'cancelled', workflowCustodyState: null,
+            origin: { kind: 'automation', automationId: 'auto-1', cause } }), wasTaken });
+        expect(presented).toMatchObject({ label: `workflows.runState.${word}`, terminal: true });
+        expect(presented.marker).toEqual(describeWorkflowRunState(word).marker);
     });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
@@ -271,15 +280,16 @@ describe('summarizeWorkflowInvocationCoverage', () => {
     });
 });
 
-describe('canStartWorkflowRunAgain', () => {
+describe('resolveWorkflowRunReuseAvailability', () => {
     it('withholds Run again while the Run\'s Machine is unreachable: it repeats on that Machine (offline Run, one next step)', () => {
         const base = { run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
             canEdit: true, hasAcceptedContext: true };
-        expect(canStartWorkflowRunAgain(base)).toBe(true);
-        expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
-        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
+        expect(resolveWorkflowRunReuseAvailability(base).canRepeatExactly).toBe(true);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, repeatExactly: false })).toEqual({ canOpenReuse: true, canRepeatExactly: false });
+        expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: true }).canRepeatExactly).toBe(true);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: false }).canRepeatExactly).toBe(false);
         // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.
-        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false, makesNewMachine: true })).toBe(true);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: false, makesNewMachine: true }).canRepeatExactly).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true, machineReachable: false })).toBe(false);
     });

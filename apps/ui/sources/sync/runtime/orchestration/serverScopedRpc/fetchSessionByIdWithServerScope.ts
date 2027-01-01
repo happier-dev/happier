@@ -133,7 +133,6 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
     createAccountContentHistoryReader?: SessionByIdEncryption['createAccountContentHistoryReader'];
     borrowAdmittedRotatedContentRoot?: SessionByIdEncryption['borrowAdmittedRotatedContentRoot'];
     beginSessionRecoveryHistoryRead?: SessionByIdEncryption['beginSessionRecoveryHistoryRead'];
-    readAdmittedAccountResealHistory?: SessionByIdEncryption['readAdmittedAccountResealHistory'];
     initializeSessions: SessionByIdEncryption['initializeSessions'];
     getSessionEncryption: (sessionId: string) => unknown;
     removeSessionEncryption?: (sessionId: string) => void;
@@ -153,16 +152,13 @@ export function getScopedSessionByIdEncryption(context: Readonly<{
             copyCurrentAccountContentRoot: () => context.copyCurrentAccountContentRoot!(),
         } : {}),
         ...(context.createAccountContentHistoryReader ? {
-            createAccountContentHistoryReader: signal => context.createAccountContentHistoryReader!(signal),
+            createAccountContentHistoryReader: (signal, read) => context.createAccountContentHistoryReader!(signal, read),
         } : {}),
         ...(context.borrowAdmittedRotatedContentRoot ? {
             borrowAdmittedRotatedContentRoot: fingerprint => context.borrowAdmittedRotatedContentRoot!(fingerprint),
         } : {}),
         ...(context.beginSessionRecoveryHistoryRead ? {
             beginSessionRecoveryHistoryRead: () => context.beginSessionRecoveryHistoryRead!(),
-        } : {}),
-        ...(context.readAdmittedAccountResealHistory ? {
-            readAdmittedAccountResealHistory: (fingerprint, signal, read) => context.readAdmittedAccountResealHistory!(fingerprint, signal, read),
         } : {}),
         initializeSessions: (keys, options) => context.initializeSessions(keys, options),
         removeSessionEncryption: (sessionId) => context.removeSessionEncryption?.(sessionId),
@@ -602,6 +598,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     sessionId: string;
     prefetched?: SessionByIdPrefetchedRead;
     contentDemand?: SessionByIdContentDemand;
+    includeHelpersOut?: true;
     isHistoricalSessionDemandCurrent?: () => boolean;
     serverId?: string | null;
     activeCredentials: AuthCredentials;
@@ -652,7 +649,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         return await fetchAndApplySessionById({
             sessionId: params.sessionId, serverId: params.serverId,
             prefetched: params.prefetched,
-            contentDemand: params.contentDemand,
+            contentDemand: params.contentDemand, includeHelpersOut: params.includeHelpersOut,
             credentials: params.activeCredentials, sessionKey: params.sessionKey, admittedE2ee: params.admittedE2ee,
             composerOptionsInput: params.composerOptionsInput ?? null,
             composerOptionsGrant: params.composerOptionsGrant ?? null,
@@ -718,7 +715,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         const readParams = {
             sessionId: params.sessionId,
             prefetched: params.prefetched,
-            contentDemand: params.contentDemand,
+            contentDemand: params.contentDemand, includeHelpersOut: params.includeHelpersOut,
             isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
             serverId: params.serverId ?? null,
             credentials: params.activeCredentials,
@@ -806,7 +803,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     const readParams = {
         sessionId: params.sessionId,
         prefetched: params.prefetched,
-        contentDemand: params.contentDemand,
+        contentDemand: params.contentDemand, includeHelpersOut: params.includeHelpersOut,
         isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         serverId: context.targetServerId,
         credentials: context.credentials,

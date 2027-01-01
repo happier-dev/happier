@@ -203,8 +203,8 @@ export function usageQueryToAnalyticsRequest(value: UsageQuery, nowMs = Date.now
     deferUnconvertedTranscripts: _deferTranscripts, includeWorkEvidence: _workEvidence, workProjection: _workProjection, breakdown,
     modelIds, workspaceIds, backendModes, population, ...clauses } = query;
   const selected = (values: string[]) => values.length ? values : undefined;
-  // Accounting consumers reprice locally. Scope inventory only reads distinct keys.
-  return UsageAnalyticsQueryRequestSchema.parse({ ...clauses, includePriceCatalog: clauses.includePriceCatalog === false ? undefined : true,
+  // An explicit opt-out lets the Home send computed prices without local repricing operands.
+  return UsageAnalyticsQueryRequestSchema.parse({ ...clauses, includePriceCatalog: clauses.includePriceCatalog !== false,
     ...(population === 'public_eligible_personal' ? { population } : {}),
     dateRange: resolveUsageQueryPeriod(query, nowMs), costMode: costBasis, breakdowns: breakdown,
     filters: { agentIds: selected(agents), machineIds: selected(machines),
@@ -216,8 +216,8 @@ export function usageQueryToAnalyticsRequest(value: UsageQuery, nowMs = Date.now
 }
 
 export function usageAnalyticsRequestToQuery(value: z.input<typeof UsageAnalyticsQueryRequestSchema>, presentation: Readonly<{ metric?: UsageQuery['metric'] }> = {}): UsageQuery {
-  const { dateRange, filters, costMode, breakdowns, includePriceCatalog: _catalog, ...clauses } = UsageAnalyticsQueryRequestSchema.parse(value);
-  return normalizeUsageQuery({ ...clauses, period: dateRange, agents: filters?.agentIds, machines: filters?.machineIds,
+  const { dateRange, filters, costMode, breakdowns, includePriceCatalog, ...clauses } = UsageAnalyticsQueryRequestSchema.parse(value);
+  return normalizeUsageQuery({ ...clauses, includePriceCatalog, period: dateRange, agents: filters?.agentIds, machines: filters?.machineIds,
     projects: filters?.projectKeys, sources: filters?.sources, ...(filters?.execution === undefined ? {} : { execution: filters.execution }), session: filters?.sessionIds ?? null,
     costBasis: costMode, breakdown: breakdowns, modelIds: filters?.modelIds, workspaceIds: filters?.workspaceIds,
     backendModes: filters?.backendModes, ...presentation });

@@ -72,7 +72,6 @@ export function PhoneTabsSpecimen(props: Readonly<{ frame: string | null }>) {
     const value = React.useMemo((): WorkspaceNavigationContextValue | null => (outer ? {
         ...outer,
         state,
-        tabSyncStatus: 'synced',
         phone: {
             catalog,
             onTab: true,
@@ -85,7 +84,7 @@ export function PhoneTabsSpecimen(props: Readonly<{ frame: string | null }>) {
     if (!value) return null;
     const header = HEADERS[frame];
     return (
-        <WorkspaceNavigationProvider value={value}>
+        <WorkspaceNavigationProvider value={value} tabSyncStatus="synced">
             <View style={styles.root}>
                 <SessionPaneHeader title={header.title} subtitle={header.subtitle} onBackPress={() => {}} />
                 <PhoneOpenTabsRail />

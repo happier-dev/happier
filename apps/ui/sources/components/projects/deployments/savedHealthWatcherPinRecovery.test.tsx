@@ -1,9 +1,9 @@
+import { installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { Pressable } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -11,7 +11,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -41,11 +41,12 @@ it('finishes a failed pin write after closing and retries the same saved check a
     const { environment } = detail;
     const watcherId = 'saved-watcher';
     const installationId = 'fixture-installation';
-    const publicKey = new Uint8Array(32).fill(17);
+    const { publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const watcher = createHydratedPlainMachineFixture({ id: watcherId, accountId,
         machine: { active: true, activeAt: Date.now(), installationId,
-            installationPublicKey: encodeBase64(publicKey), presenceProtocolVersion: 1 } });
+            installationMlDsa65PublicKey: encodeBase64(publicKey, 'base64url'), presenceProtocolVersion: 1 } });
     await publishMachineInventoryForTest(lifetime.scope, [watcher]);
+    const row = createPlainMachineRowFixture({ id: watcherId, accountId, machine: watcher });
     const account = await captureLazyActionAccountContext(serverId);
     try {
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
@@ -75,11 +76,11 @@ it('finishes a failed pin write after closing and retries the same saved check a
     let finishFirst!: () => void;
     const firstWrite = new Promise<void>(resolve => { finishFirst = resolve; });
     const revisions: number[] = [];
-    await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+    const controller = await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
         actionId: 'deployments.environments.update', tokenEpoch: 0, execute: async raw => {
             const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
             expect(input.patch?.savedHealthWatcherPin).toEqual({ machineId: watcherId, installationId,
-                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(publicKey) });
+                ...installationKeyFingerprintsFixture(publicKey) });
             revisions.push(input.expectedRevision);
             if (revisions.length === 1) {
                 await firstWrite;
@@ -87,6 +88,10 @@ it('finishes a failed pin write after closing and retries the same saved check a
             }
             return { ok: true, environmentId: environment.id, revision: revision + 1 };
         } });
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (input, request) => ({
+        body: await createMachineReadBatchResponseFixture(input, id => id === watcherId ? row
+            : id === controller.machine.id ? controller.projectMachineRow(request.init) : null).json(),
+    }) });
     function Editor({ reopen }: { reopen?: boolean }) {
         const pin = useSavedHealthWatcherPin(reopen ? { lifetime, triggerId } : undefined);
         return pin.recoveryProps

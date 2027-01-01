@@ -116,8 +116,6 @@ beforeEach(async () => {
   notices = [];
   taskHome = await createTempDir('happier-project-context-plan-');
   vi.stubEnv('HAPPIER_HOME_DIR', taskHome);
-  // These cases exercise Account policy, independently of the invoking Agent's launch override.
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', '');
   for (const key of ['HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_SERVER_ID', 'HAPPIER_WEBAPP_URL']) vi.stubEnv(key, '');
   const workspace = { id: 'checkout', serverId, machineId: 'context-machine', rootPath: '/tmp/project', createdAtMs: 1,
     projectKey: 'project', get source() { return sourceLinked ? { sourceId: 'source', revision: 1 } : undefined; } };
@@ -691,7 +689,7 @@ async function retireAdmittedPromptAccount() {
   const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
   const snapshot = getActiveAccountSettingsSnapshot();
   if (!snapshot?.scopeKey) throw new Error('Account was not admitted');
-  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-account', encryption: null }) });
+  setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-account' }) });
 }
 
 it('keeps a ready-empty plan current without a native startup instruction marker', async () => {

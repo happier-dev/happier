@@ -77,7 +77,7 @@ export type ExecutionRunProviderLaunchRequest = Readonly<{
     backgroundTaskDirect?: true | 'voice_auto';
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerConnectedServices?: ConnectedServiceBindingsV2;
-    expectedAccountSettingsScopeKey: string;
+    expectedAccountSettingsScopeKey?: string;
 }>;
 
 export type ExecutionRunProviderLaunchServices = Readonly<{

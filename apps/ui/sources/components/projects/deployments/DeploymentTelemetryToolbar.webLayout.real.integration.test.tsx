@@ -71,7 +71,7 @@ it.each([358, 1268])('stands the tabs, the controls and the quiet status on one 
 
 it.each([
   ['a withdrawn collector', { reason: 'The machine that keeps this telemetry is no longer available to you.', action: 'Choose another machine' }],
-  ['an offline collector', { presentation: 'chip', reason: 'NLDW6-3-11-20 with a long computer name is offline', action: 'Open machine' }],
+  ['an offline collector', { presentation: 'chip', reason: 'NODE6-3-11-20 with a long computer name is offline', action: 'Open machine' }],
 ] as const)('keeps the status of %s inside a phone, its action within reach', async (_name, status) => {
   const host = document.createElement('div');
   document.body.append(host);

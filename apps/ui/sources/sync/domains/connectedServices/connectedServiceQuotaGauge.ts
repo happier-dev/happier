@@ -12,7 +12,6 @@ import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/c
 import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress, readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readConnectedServiceLimitCategoryV1 } from '@happier-dev/protocol/connect/connected-service-limit-category';
-import { isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { resolveConnectedServiceQuotaMeterLabel } from '@happier-dev/protocol/connect/connectedServiceQuotaMeterLabel';
 
 import { getAgentCore, resolveAgentIdFromFlavor } from '@happier-dev/agents';
@@ -27,10 +26,9 @@ import { isConnectedServiceQuotaMeterVisible } from './connectedServiceQuotaMete
 import { presentConnectedServiceQuotaReportedAmount, type ConnectedServiceQuotaReportedAmount } from './accountUsage/presentProviderConnectionUsage';
 
 import { resolveQuotaGaugeWindowModes, type ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
-import { projectConnectedServiceQuotaSnapshotForLimitSelection } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
+import { projectConnectedServiceQuotaSnapshotForLimitSelection, selectQuotaMetersForModel } from './projectConnectedServiceQuotaSnapshotForLimitSelection';
 import { readQuotaResetOffers } from './connectedServiceQuotaResetOffers';
 import { readConnectedServiceQuotaObservation } from './presentConnectedServiceQuotaFreshness';
-import { resolveConnectedServiceUsageModelFamily } from './connectedServiceRegistry';
 export type { ConnectedServiceQuotaGaugeWindowMode } from './quotaGaugeWindows';
 export { isConnectedServiceQuotaMeterPercentRankable, selectComparableConnectedServiceQuotaMeters } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 
@@ -303,16 +301,10 @@ export function computeConnectedServiceQuotaGaugeViewModel(_params: Readonly<{
     if (_params.quotaLimitSelection === null) return null;
     const selectedSnapshot = projectConnectedServiceQuotaSnapshotForLimitSelection(_params.snapshot, _params.quotaLimitSelection);
     if (!selectedSnapshot) return null;
-    // Account windows remain account facts. A model reading is eligible only for its exact active
-    // identity, a model-family window only for its declared families.
-    const activeModelId = _params.activeModelId?.trim() || null;
-    const activeModel = {
-        modelId: activeModelId,
-        modelFamily: resolveConnectedServiceUsageModelFamily(selectedSnapshot.ref?.service ?? selectedSnapshot.serviceId, activeModelId),
-    };
     const snapshot = _params.activeModelId === undefined ? selectedSnapshot : {
         ...selectedSnapshot,
-        meters: selectedSnapshot.meters.filter(meter => isConnectedServiceQuotaMeterApplicableToModel(meter, activeModel)),
+        meters: selectQuotaMetersForModel(
+            selectedSnapshot.meters, selectedSnapshot.ref?.service ?? selectedSnapshot.serviceId, _params.activeModelId),
     };
     const params = { ..._params, snapshot };
 

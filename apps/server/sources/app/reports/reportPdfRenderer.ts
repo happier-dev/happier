@@ -1,7 +1,7 @@
 /// <reference path="../../types/bidi-js.d.ts" />
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import { publicProfileFontRuns, reportFontRuns, readPublicProfileFont, REPORT_FONT_SCRIPT, REPORT_RTL_SCRIPT, type PublicProfileFontFace } from '../account/profile/render/publicProfileFonts';
-import { REPORT_CHART_LAYOUT } from './reportChartLayout';
+import { REPORT_CHART_KEY_ATTRIBUTE, REPORT_CHART_LAYOUT } from './reportChartLayout';
 
 type Node = DefaultTreeAdapterMap['childNode'];
 type Element = DefaultTreeAdapterMap['element'];
@@ -60,9 +60,16 @@ const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** The report's own document, laid out on pages: same words, numbers and pictures as the mail. */
 export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg?: string; asOf: string }>): Promise<Readonly<{ title: string; bytes: Uint8Array }>> {
     const document = parseFragment(input.markup);
-    const charts = input.chartSvg ? descendants(parseFragment(input.chartSvg), 'svg').slice(0, 1).flatMap(elements) : [];
+    const charts = new Map<string, { chart: Element; bandIndex: number }>();
+    const svg = input.chartSvg ? descendants(parseFragment(input.chartSvg), 'svg')[0] : undefined;
+    if (svg) {
+        for (const [bandIndex, chart] of elements(svg).entries()) {
+            const key = attribute(chart, REPORT_CHART_KEY_ATTRIBUTE);
+            if (key !== undefined) charts.set(key, { chart, bandIndex });
+        }
+    }
     const documentText = allText(document);
-    const axisText = charts.flatMap(chart => elements(chart))
+    const axisText = Array.from(charts.values(), ({ chart }) => elements(chart)).flat()
         .filter(mark => mark.tagName === 'text' && attribute(mark, 'text-anchor') === 'end').map(allText).join(' ');
     const hasScript = REPORT_FONT_SCRIPT.test(documentText) || REPORT_FONT_SCRIPT.test(axisText);
     const bidi = hasScript && (REPORT_RTL_SCRIPT.test(documentText) || REPORT_RTL_SCRIPT.test(axisText))
@@ -298,12 +305,11 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
         y += 8;
     };
 
-    let nextChart = 0;
     const chartScale = Math.min(1, width / REPORT_CHART_LAYOUT.width);
-    const drawChart = (chart: Element, index: number) => {
+    const drawChart = (chart: Element, bandIndex: number) => {
         const number = (element: Element, name: string) => Number(attribute(element, name) ?? 0);
         const hatches = new Map(descendants(chart, 'pattern').map(pattern => [`url(#${attribute(pattern, 'id')})`, attribute(descendants(pattern, 'rect')[0]!, 'fill')!]));
-        doc.save().translate(left, y - (index * REPORT_CHART_LAYOUT.bandHeight + REPORT_CHART_LAYOUT.nameY) * chartScale).scale(chartScale);
+        doc.save().translate(left, y - (bandIndex * REPORT_CHART_LAYOUT.bandHeight + REPORT_CHART_LAYOUT.nameY) * chartScale).scale(chartScale);
         for (const mark of elements(chart)) {
             if (mark.tagName === 'defs') continue;
             const fill = attribute(mark, 'fill');
@@ -347,7 +353,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 case 'h1': paragraph(text(18, 'semiBold'), 0, 0, 30); break;
                 case 'h2':
                     // A chart is as tall as a third of the page, so its section starts where the chart fits.
-                    ensure(element.parentNode && descendants(element.parentNode, 'h3').length > 0 ? REPORT_CHART_LAYOUT.chartHeight * chartScale + 120 : 90);
+                    ensure(element.parentNode && descendants(element.parentNode, 'h3').some(heading => attribute(heading, REPORT_CHART_KEY_ATTRIBUTE) !== undefined) ? REPORT_CHART_LAYOUT.chartHeight * chartScale + 120 : 90);
                     if (y > MARGIN) {
                         y += 12;
                         doc.moveTo(left, y).lineTo(left + width, y).lineWidth(0.5).strokeColor(HAIRLINE).stroke();
@@ -355,10 +361,10 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                     paragraph(text(13.5, 'semiBold'), 12, 4, 40);
                     break;
                 case 'h3': {
-                    const chart = charts[nextChart];
-                    paragraph(text(10.5, 'semiBold'), 6, 4, chart ? REPORT_CHART_LAYOUT.chartHeight * chartScale + 20 : 20);
-                    if (chart) drawChart(chart, nextChart);
-                    nextChart += 1;
+                    const key = attribute(element, REPORT_CHART_KEY_ATTRIBUTE);
+                    const band = key === undefined ? undefined : charts.get(key);
+                    paragraph(text(10.5, 'semiBold'), 6, 4, band ? REPORT_CHART_LAYOUT.chartHeight * chartScale + 20 : 20);
+                    if (band) drawChart(band.chart, band.bandIndex);
                     break;
                 }
                 case 'h4': paragraph(text(9, 'semiBold'), 4, 2, 14); break;

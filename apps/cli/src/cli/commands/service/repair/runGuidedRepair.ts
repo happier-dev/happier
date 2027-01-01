@@ -161,6 +161,7 @@ export async function runGuidedRepair(params: Readonly<{
       printRecommendationsHeaderOnce();
       separateFromPreviousFinding();
       for (const line of formatFindingHeader(finding)) console.log(line);
+      if (finding.registrationBlocker) continue;
       const lines = guidanceLinesFor(finding, params.currentCli.invoker);
       if (lines) for (const line of indentFindingBodyLines(lines)) console.log(line);
       const yes = await promptConfirmYesNo(`${FINDING_BODY_INDENT}${bold('Start the daemon now to register this machine?')}`, { default: 'yes' });

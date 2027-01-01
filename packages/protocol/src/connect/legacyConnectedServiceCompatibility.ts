@@ -20,6 +20,7 @@ import {
     type ConnectedServiceQuotaRecoveryCreditsV1,
     type ConnectedServiceQuotaSnapshotV1,
 } from './connectedServiceSchemas.js';
+import { readStoredBuiltInLegacyConnectedServiceId } from './connectedServiceBindings.js';
 import {
     ProviderAccountUsageSnapshotV1Schema,
     type ProviderAccountUsageSnapshotV1,
@@ -312,22 +313,10 @@ function findLegacyCompatibilityForRef(
     serviceId: BuiltInLegacyConnectedServiceId;
     compatibility: BuiltInLegacyConnectedAccountCompatibility;
 }> | null {
-    for (const [serviceId, compatibility] of Object.entries(
-        BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
-    ) as Array<[
-        BuiltInLegacyConnectedServiceId,
-        typeof BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
-            BuiltInLegacyConnectedServiceId
-        ],
-    ]>) {
-        if (
-            compatibility.service.pluginId === ref.service.pluginId
-            && compatibility.service.localId === ref.service.localId
-        ) {
-            return { serviceId, compatibility };
-        }
-    }
-    return null;
+    const serviceId = readStoredBuiltInLegacyConnectedServiceId(ref.service);
+    return serviceId
+        ? { serviceId, compatibility: BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[serviceId] }
+        : null;
 }
 
 // Persisted predecessor ids include storage-only mappings that never belonged
@@ -345,6 +334,22 @@ const BuiltInLegacyStoredCredentialRecordV1Schema = z.lazy(() => {
 });
 
 type BuiltInLegacyStoredCredentialRecordV1 = z.infer<typeof BuiltInLegacyStoredCredentialRecordV1Schema>;
+
+/** Reads the plaintext record of a 0.2 credential row, bound to the service and profile that the row names. */
+export function parseBuiltInLegacyStoredCredentialRecordV1(params: Readonly<{
+    serviceId: string;
+    profileId: string;
+    plaintext: unknown;
+}>): BuiltInLegacyStoredCredentialRecordV1 {
+    const record = createStoredReadSchema(BuiltInLegacyStoredCredentialRecordV1Schema).safeParse(params.plaintext);
+    if (!record.success) {
+        throw new BuiltInLegacyConnectedServiceCompatibilityError('connected_service_credential_invalid');
+    }
+    if (record.data.serviceId !== params.serviceId || record.data.profileId !== params.profileId) {
+        throwLegacyAssertionMismatch();
+    }
+    return record.data;
+}
 
 function readNonEmptyValue(
     values: Readonly<Record<string, string>>,
@@ -366,10 +371,12 @@ function readNonnegativeIntegerValue(
     return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
+const legacyTokenKeys = ['token', 'apiKey', 'setupToken'] as const;
+
 function selectVisibleToken(
     values: Readonly<Record<string, string>>,
 ): string | null {
-    const candidates = ['token', 'apiKey', 'setupToken']
+    const candidates = legacyTokenKeys
         .map((key) => readNonEmptyValue(values, key))
         .filter((value): value is string => value !== null);
     if (candidates.length === 0) return null;
@@ -502,68 +509,6 @@ function throwLegacyAssertionMismatch(): never {
     throw new BuiltInLegacyConnectedServiceCompatibilityError(
         'connected_account_credential_legacy_assertion_mismatch',
     );
-}
-
-function assertLegacyVisibleCredentialMatchesEmbeddedPayload(
-    record: BuiltInLegacyStoredCredentialRecordV1,
-    payload: QualifiedConnectedAccountCredentialPayloadV1,
-    metadata: QualifiedCredentialMetadata | undefined,
-): void {
-    if (record.kind === 'token') {
-        const visibleToken = selectVisibleToken(payload.values);
-        const expectedProviderAccountId =
-            readNonEmptyValue(payload.values, 'providerAccountId')
-            ?? readNonEmptyValue(payload.values, 'identity')
-            ?? metadata?.providerIdentity?.accountId
-            ?? null;
-        const expectedProviderEmail =
-            readNonEmptyValue(payload.values, 'providerEmail')
-            ?? metadata?.providerIdentity?.email
-            ?? null;
-        if (
-            !visibleToken
-            || record.token.token !== visibleToken
-            || record.token.providerAccountId !== expectedProviderAccountId
-            || record.token.providerEmail !== expectedProviderEmail
-        ) {
-            throwLegacyAssertionMismatch();
-        }
-        return;
-    }
-
-    const expectedExpiresAt =
-        readNonnegativeIntegerValue(payload.values, 'expiresAtMs');
-    const expectedScope =
-        readNonEmptyValue(payload.values, 'scopes')
-        ?? (
-            metadata?.scopes && metadata.scopes.length > 0
-                ? metadata.scopes.join(' ')
-                : null
-        );
-    const expectedProviderAccountId =
-        readNonEmptyValue(payload.values, 'providerAccountId')
-        ?? metadata?.providerIdentity?.accountId
-        ?? null;
-    const expectedProviderEmail =
-        readNonEmptyValue(payload.values, 'providerEmail')
-        ?? metadata?.providerIdentity?.email
-        ?? null;
-    if (
-        record.oauth.accessToken
-            !== readNonEmptyValue(payload.values, 'accessToken')
-        || record.oauth.refreshToken
-            !== readNonEmptyValue(payload.values, 'refreshToken')
-        || record.oauth.idToken
-            !== readNonEmptyValue(payload.values, 'idToken')
-        || record.oauth.tokenType
-            !== readNonEmptyValue(payload.values, 'tokenType')
-        || record.expiresAt !== expectedExpiresAt
-        || record.oauth.scope !== expectedScope
-        || record.oauth.providerAccountId !== expectedProviderAccountId
-        || record.oauth.providerEmail !== expectedProviderEmail
-    ) {
-        throwLegacyAssertionMismatch();
-    }
 }
 
 /**
@@ -704,14 +649,32 @@ export function parseQualifiedConnectedAccountCredentialPlaintextV1(params: Read
     ) {
         throwLegacyAssertionMismatch();
     }
-    const payload =
-        embedded.data.happierQualifiedConnectedAccountCredentialV1.payload;
-    assertLegacyVisibleCredentialMatchesEmbeddedPayload(
-        record.data,
-        payload,
-        params.metadata,
-    );
-    return payload;
+    const payload = embedded.data.happierQualifiedConnectedAccountCredentialV1.payload;
+    const embeddedAccountId = readNonEmptyValue(payload.values, 'providerAccountId')
+        ?? (record.data.kind === 'token' ? readNonEmptyValue(payload.values, 'identity') : null);
+    const visibleAccountId = record.data.kind === 'oauth'
+        ? record.data.oauth.providerAccountId
+        : record.data.token.providerAccountId;
+    if (embeddedAccountId && visibleAccountId && embeddedAccountId !== visibleAccountId) {
+        throwLegacyAssertionMismatch();
+    }
+
+    const values = { ...payload.values };
+    // A released writer can renew the visible credentials while keeping the raw bag.
+    if (record.data.kind === 'oauth') {
+        values.accessToken = record.data.oauth.accessToken;
+        values.refreshToken = record.data.oauth.refreshToken;
+        if (!embeddedAccountId && visibleAccountId?.trim()) values.providerAccountId = visibleAccountId;
+        if (record.data.oauth.idToken === null) delete values.idToken;
+        else values.idToken = record.data.oauth.idToken;
+        if (record.data.expiresAt === null) delete values.expiresAtMs;
+        else values.expiresAtMs = String(record.data.expiresAt);
+    } else {
+        for (const key of legacyTokenKeys) {
+            if (readNonEmptyValue(values, key) !== null) values[key] = record.data.token.token;
+        }
+    }
+    return { ...payload, values };
 }
 
 export function parseBuiltInLegacyConnectedServiceQuotaSnapshotV1(

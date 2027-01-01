@@ -96,7 +96,7 @@ describe('useAttachableRemoteWorkspaces (listAll per-provider failure isolation)
         const binding = createBinding();
         controllerScopeMock.mockReturnValue({
             controller: { machineId: 'ctrl-1', installationId: 'inst-1' },
-            machine: { id: 'ctrl-1', metadata: { displayName: 'NLDW3-5-36-33' } },
+            machine: { id: 'ctrl-1', metadata: { displayName: 'NODE3-5-36-33' } },
             machineList: 'settled',
             hasCandidates: true,
             hasOnlineCandidate: true,
@@ -207,7 +207,7 @@ describe('useAttachableRemoteWorkspaces (listAll per-provider failure isolation)
         const binding = createBinding();
         controllerScopeMock.mockReturnValue({
             controller: { machineId: 'ctrl-1', installationId: 'inst-1' },
-            machine: { id: 'ctrl-1', metadata: { displayName: 'NLDW3-5-36-33' } },
+            machine: { id: 'ctrl-1', metadata: { displayName: 'NODE3-5-36-33' } },
             machineList: 'settled',
             hasCandidates: true,
             hasOnlineCandidate: true,
@@ -286,7 +286,7 @@ describe('useAttachableRemoteWorkspaces (listAll per-provider failure isolation)
         const binding = createBinding();
         controllerScopeMock.mockReturnValue({
             controller: { machineId: 'ctrl-1', installationId: 'inst-1' },
-            machine: { id: 'ctrl-1', metadata: { displayName: 'NLDW3-5-36-33' } },
+            machine: { id: 'ctrl-1', metadata: { displayName: 'NODE3-5-36-33' } },
             machineList: 'settled',
             hasCandidates: true,
             hasOnlineCandidate: true,
@@ -402,7 +402,7 @@ describe('useAttachableRemoteWorkspaces (listAll per-provider failure isolation)
         let activeBinding = createBinding('server-1');
         controllerScopeMock.mockReturnValue({
             controller: { machineId: 'ctrl-1', installationId: 'inst-1' },
-            machine: { id: 'ctrl-1', metadata: { displayName: 'NLDW3-5-36-33' } },
+            machine: { id: 'ctrl-1', metadata: { displayName: 'NODE3-5-36-33' } },
             machineList: 'settled',
             hasCandidates: true,
             hasOnlineCandidate: true,

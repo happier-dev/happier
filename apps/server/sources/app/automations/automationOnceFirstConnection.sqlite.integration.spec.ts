@@ -1,6 +1,8 @@
+import { machineRegistrationKeys } from "../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { io } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import {
@@ -8,7 +10,6 @@ import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
@@ -44,10 +45,9 @@ it.each([
         const ownerHeaders = { ...headers, authorization: `Bearer ${ownerToken}` };
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
-        const installationPublicKey = Buffer.from(keys.publicKey).toString('base64url');
+        const keys = installationKeyPairFixture();
         const installationProof = signMachineInstallationProof({
-            payload: { version: 1, accountId, machineId, installationId },
+            payload: { version: 1, ...machineRegistrationKeys(keys), accountId, machineId, installationId },
             privateKey: keys.secretKey,
         });
 
@@ -61,7 +61,7 @@ it.each([
                 method: 'POST', url: '/v1/machines',
                 headers: { ...headers, authorization: `Bearer ${machineToken}` },
                 payload: {
-                    id: machineId, installationId, installationPublicKey, installationProof,
+                    id: machineId, installationId, ...machineRegistrationKeys(keys), installationProof,
                     metadata: encodePlainMachineStoredContent({ host: 'first-connection', platform: 'linux',
                         happyCliVersion: '0.3.0', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -96,7 +96,8 @@ it.each([
             const socket = io(origin, {
                 path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
                 auth: {
-                    ...buildMachineScopedSocketAuth({ token: machineToken, machineId, installationId, installationPublicKey, installationProof }),
+                    ...buildMachineScopedSocketAuth({ token: machineToken, machineId, installationId,
+                        installationProof: signMachineInstallationProof({ payload: { version: 1, accountId, machineId, installationId }, privateKey: keys.secretKey }) }),
                     ...buildAccountStoredContentCompatibilitySocketAuthV1(compatibility),
                 },
             });

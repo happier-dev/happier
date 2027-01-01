@@ -166,21 +166,27 @@ export function encodeVoiceInferenceWorkerFrame(
 ): Buffer {
   const synthesis = frame.kind === 'result' && frame.result.kind === 'synthesize' ? frame.result : null;
   const tail = frame.kind === 'stt_stream_append' ? frame.pcm16Bytes : synthesis?.bytes ?? null;
-  const header = frame.kind === 'stt_stream_append' ? { ...frame, pcm16Bytes: undefined }
+  const header = frame.kind === 'stt_stream_append'
+    ? { kind: 'stt_stream_append', id: frame.id, sessionId: frame.sessionId, seq: frame.seq }
     : synthesis ? { ...frame, result: { ...synthesis, bytes: undefined } } : frame;
-  const json = Buffer.from(JSON.stringify(header), 'utf8');
-  const payloadBytes = tail ? BINARY_TAIL_HEADER_BYTES + json.byteLength + tail.byteLength : json.byteLength;
+  const jsonText = JSON.stringify(header);
+  const jsonBytes = Buffer.byteLength(jsonText, 'utf8');
+  const payloadBytes = tail ? BINARY_TAIL_HEADER_BYTES + jsonBytes + tail.byteLength : jsonBytes;
   if (payloadBytes > maxFrameBytes) {
     throw new Error('voice_inference_worker_frame_too_large');
   }
-  const head = Buffer.alloc(LENGTH_PREFIX_BYTES + (tail ? BINARY_TAIL_HEADER_BYTES : 0));
-  head.writeUInt32BE(payloadBytes, 0);
+  const out = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES + payloadBytes);
+  out.writeUInt32BE(payloadBytes, 0);
   if (!tail) {
-    return Buffer.concat([head, json]);
+    out.write(jsonText, LENGTH_PREFIX_BYTES, jsonBytes, 'utf8');
+    return out;
   }
-  head.writeUInt8(BINARY_TAIL_MARKER, LENGTH_PREFIX_BYTES);
-  head.writeUInt32BE(json.byteLength, LENGTH_PREFIX_BYTES + 1);
-  return Buffer.concat([head, json, tail]);
+  out.writeUInt8(BINARY_TAIL_MARKER, LENGTH_PREFIX_BYTES);
+  out.writeUInt32BE(jsonBytes, LENGTH_PREFIX_BYTES + 1);
+  const jsonOffset = LENGTH_PREFIX_BYTES + BINARY_TAIL_HEADER_BYTES;
+  out.write(jsonText, jsonOffset, jsonBytes, 'utf8');
+  out.set(tail, jsonOffset + jsonBytes);
+  return out;
 }
 
 /**
@@ -319,6 +325,22 @@ const VoiceInferenceWorkerResponseFrameSchema = z.discriminatedUnion('kind', [
  * terminates the channel so the supervisor respawns a clean child.
  */
 export function parseVoiceInferenceWorkerResponseFrame(value: unknown): VoiceInferenceWorkerResponseFrame {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    if (raw.kind === 'result') {
+      const id = raw.id;
+      const result = raw.result;
+      if (typeof id === 'string' && typeof result === 'object' && result !== null && !Array.isArray(result)) {
+        const payload = result as Record<string, unknown>;
+        if (payload.kind === 'stt_stream_append') {
+          const events = payload.events;
+          if (Array.isArray(events) && events.length === 0) {
+            return { kind: 'result', id, result: { kind: 'stt_stream_append', events: [] } };
+          }
+        }
+      }
+    }
+  }
   return VoiceInferenceWorkerResponseFrameSchema.parse(value);
 }
 
@@ -439,5 +461,23 @@ const VoiceInferenceWorkerRequestFrameSchema = z.discriminatedUnion('kind', [
  * hook) rather than casting it into the engine boundary.
  */
 export function parseVoiceInferenceWorkerRequestFrame(value: unknown): VoiceInferenceWorkerRequestFrame {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const raw = value as Record<string, unknown>;
+    if (raw.kind === 'stt_stream_append') {
+      const { id, sessionId, seq, pcm16Bytes } = raw;
+      if (
+        typeof id === 'string'
+        && typeof sessionId === 'string'
+        && sessionId.length > 0
+        && typeof seq === 'number'
+        && Number.isSafeInteger(seq)
+        && seq >= 0
+        && pcm16Bytes instanceof Uint8Array
+        && pcm16Bytes.byteLength > 0
+      ) {
+        return { kind: 'stt_stream_append', id, sessionId, seq, pcm16Bytes };
+      }
+    }
+  }
   return VoiceInferenceWorkerRequestFrameSchema.parse(value);
 }

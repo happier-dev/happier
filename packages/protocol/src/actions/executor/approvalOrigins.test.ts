@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { ApprovalExecutionOriginV1Schema, ApprovalRequestV2Schema } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecutorContext } from './types.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionExecutionAuthorization.js';
 import { buildApprovalExecutionOriginV1, isPresentUserApprovalDecisionForOrigin, resolveApprovalRequestingSessionId } from './approvalOrigins.js';
 import { projectDeploymentPreparationAdmissionV1 } from '../../deployments/deploymentPreparationAdmissionV1.js';
 import { buildMachineSetupTargetApplyInput } from '../../machines/managed/actionsV1.js';
@@ -35,7 +36,7 @@ it.each([
   { surface: 'mcp', authority: 'account_automation', expectedSurface: 'ui' },
 ] as const)('retains signed Account $surface/$authority provenance in a required approval', ({ surface, authority, expectedSurface }) => {
   const actionId = 'machines.setup.apply' as const;
-  const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const input = { homeId: 'home', machineId: 'machine', targets: [{ homeId: 'home', machineId: 'machine',
     desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct', setup: {} }] }] };
@@ -127,7 +128,7 @@ describe('reviewed native root approval origin', () => {
       protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', definition: { from: 'catalogApp',
         templateRef: { sourceId: 'apps', itemId: 'web', version: '1', ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } } } }, retained: true },
   ] as const)('retains the ingress deployment root envelope for $actionId', ({ actionId, input, retained }) => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const envelope = { v: 1 as const, requestId: 'deployment-request', target, input };
     const authorization = { v: 1 as const, token: 'verified-at-ingress', binding: {
@@ -151,7 +152,7 @@ describe('reviewed native root approval origin', () => {
 
   it('signs the transported input when native preparation retains an omitted optional member', () => {
     const actionId = 'machines.setup.plan' as const;
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const input = { homeId: 'home', machineId: 'machine', sources: undefined };
     const authorization = { v: 1 as const, token: 'verified-at-ingress', binding: {
@@ -174,7 +175,7 @@ describe('reviewed native root approval origin', () => {
 
   it.each(['machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove', 'action.operations.cancel'] as const)(
     'retains the exact signed %s envelope so replay can reopen its reviewed effect', actionId => {
-      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
       const target = { kind: 'machine' as const, machineId: 'machine' };
       const envelope = { v: 1 as const, requestId: 'setup-request', target, input: actionId === 'action.operations.cancel'
         ? { serverId: 'home', machineId: 'machine', operationId: 'retained-operation' }
@@ -199,7 +200,7 @@ describe('reviewed native root approval origin', () => {
   // approval resumes that same root, so its reviewed children reopen it identically.
   it.each(['ordinary', 'cloud'] as const)('retains the exact signed %s Session spawn for review replay', source => {
     const actionId = 'session.spawn_new' as const;
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const input = SessionSpawnNewActionInputV2Schema.parse({

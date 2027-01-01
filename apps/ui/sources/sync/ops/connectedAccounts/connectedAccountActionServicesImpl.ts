@@ -51,7 +51,8 @@ export function createUiConnectedAccountActionServicesImpl(
             actionId: string;
             signal: AbortSignal;
         }>) => Promise<T>,
-        invokeTeam?: (permission: TeamPermission, actionId: string) => Promise<T>) => {
+        invokeTeam?: (permission: TeamPermission, actionId: string) => Promise<T>,
+        readUnselected?: (port: PurposePort, selection: Parameters<PurposePort['bind']>[0], actionId: string) => Promise<T | null>) => {
         const cancellation = mergeAbortSignals([input.signal, options.signal]);
         let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
         try {
@@ -126,9 +127,11 @@ export function createUiConnectedAccountActionServicesImpl(
                         registerRawForRedaction: input.registerRawForRedaction });
                 },
             });
-            const binding = await port.bind({ purpose: purposeRef,
-                serviceRefs: scope.serviceRefs, purposeBindings, signal: cancellation.signal,
-                ...(options.expectedAccount ? { expectedAccount: options.expectedAccount } : {}) });
+            const selection = { purpose: purposeRef, serviceRefs: scope.serviceRefs, purposeBindings,
+                signal: cancellation.signal, ...(options.expectedAccount ? { expectedAccount: options.expectedAccount } : {}) };
+            const unselected = readUnselected && await readUnselected(port, selection, action.id);
+            if (unselected !== null && unselected !== undefined) return unselected;
+            const binding = await port.bind(selection);
             return await invoke(binding, { account, actionId: action.id, signal: cancellation.signal });
         } finally { account?.dispose(); cancellation.dispose(); }
     };
@@ -206,7 +209,16 @@ export function createUiConnectedAccountActionServicesImpl(
         },
         async listAccounts(request, options = {}) {
             const limit = readConnectedAccountListLimit(request.limit);
-            return read(request.purpose, options, binding => binding.listAccounts({ ...(limit === undefined ? {} : { limit }) }));
+            const page = limit === undefined ? {} : { limit };
+            return read(request.purpose, options, binding => binding.listAccounts(page), undefined,
+                async (port, selection, actionId) => {
+                    // This Action discovers deployments before it has a repository or a source instance.
+                    if (captured) return null;
+                    const gitlab = await import('@happier-dev/plugins-scm-gitlab');
+                    if (input.pluginId !== gitlab.manifest.id || actionId !== gitlab.GITLAB_TRIAGE_ACTION_IDS.listInstances
+                        || request.purpose !== gitlab.GITLAB_CONNECTED_ACCOUNT_PURPOSE) return null;
+                    return port.listUnselectedConfiguredAccounts({ ...selection, ...page });
+                });
         },
         async materializeListedAccount(request, options = {}) {
             const account = QualifiedConnectedAccountRefSchema.parse(request.account);

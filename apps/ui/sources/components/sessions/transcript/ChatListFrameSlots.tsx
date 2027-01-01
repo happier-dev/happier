@@ -7,6 +7,7 @@ import { useTranscriptFindClearance } from '@/components/sessions/transcript/fin
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { SessionGoalCard, SessionGoalOpeningLine } from '@/components/sessions/workState/SessionGoalInConversation';
+import { BotSetupInConversation } from '@/components/sessions/bots/templates/BotSetupInConversation';
 import { BotConversationOpening } from '@/components/sessions/bots/BotConversationOpening';
 import { TranscriptSessionActivityLine } from './TranscriptSessionActivityLine';
 import { SessionReportsChip } from './SessionReportsChip';
@@ -58,6 +59,8 @@ export const ChatListFooterWithKeyboardInset = React.memo((props: {
 }) => {
     return (
         <View>
+            {/* What a new Bot still needs, one thing at a time (lab agents-at-work, story 5). */}
+            <BotSetupInConversation sessionId={props.sessionId} serverId={props.serverId ?? null} />
             {/* What the Session's Goal still needs, under the latest message (lab `s=8&w=goal`). */}
             <SessionGoalCard sessionId={props.sessionId} serverId={props.serverId ?? null} />
             {props.showToolCalls === false && props.serverId ? (

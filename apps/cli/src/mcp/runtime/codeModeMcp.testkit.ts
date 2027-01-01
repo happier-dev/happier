@@ -1,6 +1,6 @@
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { accountSettingsParse, FeaturesResponseSchema, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -123,10 +123,11 @@ export async function openCodeModeMcpFixture(input: Readonly<{
     enqueueSessionEventCommitted: input.session?.enqueueSessionEventCommitted
       ?? (async () => ({ persisted: true, delivered: true })),
   };
-  const profile = await runWithServerHttpBaseUrl(serverUrl, async () => {
+  const binding = session.getServerBinding();
+  const profile = await runWithServerHttpBaseUrl({ serverId: binding.serverId, serverApiUrl: binding.serverUrl }, async () => {
     const snapshot: ActiveAccountSettingsSnapshot = {
       source: 'network', settings: accountSettingsParse({ mcpServersStrictMode: input.strictMode ?? false }), rawSettings: {}, settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: {
         v: 1, servers: [...input.servers],
         bindings: input.servers.map(server => ({ id: `binding-${server.id}`, serverId: server.id,

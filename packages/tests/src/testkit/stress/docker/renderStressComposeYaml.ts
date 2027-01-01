@@ -12,10 +12,6 @@ export type StressComposeSecrets = Readonly<{
 
 export type StressComposePeerMediation = Readonly<{
   allowedPorts: readonly number[];
-  routeGrantSigningKeyId: string;
-  routeGrantSigningPrivateKey: string;
-  routeGrantSigningPublicKey: string;
-  routeGrantSigningExpiresAt: string;
 }>;
 
 export function renderStressComposeYaml(params: {
@@ -64,10 +60,6 @@ ${stressLabels}
       HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1"
       HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1"
       HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "${peerMediation.allowedPorts.join(',')}"
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: ${peerMediation.routeGrantSigningKeyId}
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: ${peerMediation.routeGrantSigningPrivateKey}
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: ${peerMediation.routeGrantSigningPublicKey}
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: ${peerMediation.routeGrantSigningExpiresAt}
       HANDY_MASTER_SECRET: ${secrets.masterSecret}
       HAPPIER_FILES_BACKEND: ${config.filesBackend}
       S3_HOST: minio
@@ -174,10 +166,6 @@ ${stressLabels}
       HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1"
       HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1"
       HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: "${peerMediation.allowedPorts.join(',')}"
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: ${peerMediation.routeGrantSigningKeyId}
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: ${peerMediation.routeGrantSigningPrivateKey}
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: ${peerMediation.routeGrantSigningPublicKey}
-      HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: ${peerMediation.routeGrantSigningExpiresAt}
       HANDY_MASTER_SECRET: ${secrets.masterSecret}
       HAPPIER_FILES_BACKEND: ${config.filesBackend}
       S3_HOST: minio

@@ -755,7 +755,8 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(storage.getState().sessionPending[call.address.sessionId]?.messages.map(({ text }) => text)).toEqual(['Add a test']);
       expect(storage.getState().sessionPending[call.secondSessionId]?.messages.map(({ text }) => text)).toEqual(['Update the changelog']);
       expect(call.pending.map(boundary => boundary.enqueued.size)).toEqual([1, 1]);
-      expect(call.messages.filter(message => message.path !== `/v2/sessions/${XAI_HISTORY_SESSION_ID}/messages`)).toEqual([]);
+      // Messages an earlier case left waiting for its own Session may still be delivered here.
+      expect(call.messages.filter(({ path }) => [call.address.sessionId, call.secondSessionId].some(id => path.includes(`/${id}/`)))).toEqual([]);
     } finally { await call.dispose(); }
   });
 
@@ -917,24 +918,22 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(new URL(FakeWebSocket.instances[1]!.url).searchParams.get(
         'conversation_id',
       )).toBe('conv-durable');
-      expect(composed.hostLease.host.canPersistProviderConversationState?.({
-        providerId: 'happier.voice.openai/realtime-openai',
-        conversationSessionId: XAI_HISTORY_SESSION_ID,
-      })).toBe(false);
+      const providerOwner = { providerId: 'happier.voice.xai/realtime-grok', conversationSessionId: XAI_HISTORY_SESSION_ID };
+      const resolveLifetime = composed.hostLease.host.resolveProviderConversationAccountLifetime;
+      expect(resolveLifetime({ ...providerOwner, providerId: 'happier.voice.openai/realtime-openai' })).toBeNull();
+      const accountLifetime = resolveLifetime(providerOwner);
+      if (!accountLifetime) throw new Error('Expected conversation Account');
 
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
-      expect(composed.hostLease.host.canPersistProviderConversationState?.({
-        providerId: 'happier.voice.xai/realtime-grok',
-        conversationSessionId: XAI_HISTORY_SESSION_ID,
-      })).toBe(false);
+      expect(resolveLifetime(providerOwner)).toBeNull();
       const writeProviderConversationState =
         composed.hostLease.host.writeProviderConversationState;
       if (!writeProviderConversationState) {
         throw new Error('provider conversation persistence host missing');
       }
       await expect(writeProviderConversationState({
-        providerId: 'happier.voice.xai/realtime-grok',
-        conversationSessionId: XAI_HISTORY_SESSION_ID,
+        ...providerOwner,
+        accountLifetime,
         state: { conversationId: 'stale-after-stop' },
       })).rejects.toThrow('voice_provider_conversation_persistence_unavailable');
       expect(readVoiceProviderConversationMetadata(
@@ -1052,6 +1051,49 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
+    }
+  });
+
+  it.each(['original', 'alternate'] as const)('scopes words spoken after Grok reconnect to the hearing account (%s)', async recipient => {
+    await environment.installSettings(false);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({
+      sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+      conversationSelection: { kind: 'continue', conversationSessionAddress: {
+        serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID,
+      } },
+    });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+    const record = async (socket: FakeWebSocket, itemId: string, text: string) => {
+      socket.emit('message', { data: JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed', item_id: itemId,
+        event_id: itemId + '-done', transcript: text,
+      }) });
+      await waitForTestEvent(storage.subscribe, () => expect(
+        selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+          .map(entry => entry.text),
+      ).toContain(text));
+    };
+    try {
+      await start();
+      await record(FakeWebSocket.instances[0]!, 'before-reconnect', 'Words before reconnect');
+      await environment.installSettings(false, 'alternate');
+      FakeWebSocket.instances[0]!.emit('close', { code: 1006, reason: '' });
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(2));
+      await waitForTestEvent(composed.runtime.adapter.subscribe!, () => {
+        expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      });
+      await record(FakeWebSocket.instances[1]!, 'after-reconnect', 'Words after reconnect');
+      await stop();
+
+      await environment.installSettings(false, recipient);
+      await start();
+      const items = FakeWebSocket.instances[2]!.sent.map(frame => JSON.parse(frame))
+        .filter(frame => frame.type === 'conversation.item.create')
+        .flatMap(frame => frame.item.content.map((part: { text?: string }) => part.text));
+      expect(items).toEqual(recipient === 'alternate' ? ['Words after reconnect'] : []);
+    } finally {
+      await composed.dispose();
     }
   });
 

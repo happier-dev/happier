@@ -4,7 +4,7 @@ import {
     type SessionAddress,
 } from '@/sync/domains/session/sessionAddress';
 import { ExecutionRunSessionUpdateStateSchema, type ExecutionRunPublicState, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1, ExecutionRunMachineActivityEphemeralV1Schema } from '@happier-dev/protocol/execution/runs/activityV1';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -22,6 +22,8 @@ import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/syn
  */
 export type ExecutionRunActivityNotification = Readonly<{
     runId: string | null;
+    /** A detached journal changed; only the open exact Run needs its contents. */
+    transcriptChanged?: true;
     /** Sanitized state from a validated Session socket update. */
     state?: ExecutionRunSessionUpdateState;
     /** Only a validated Session socket update can prove terminal settlement. */
@@ -44,7 +46,7 @@ function normalizeActivityAddress(address: ExecutionRunActivityAddress): Executi
     const machineId = address.machineId.trim();
     return serverId && machineId ? { serverId, machineId } : null;
 }
-const listenersByAddress = new Map<string, { address: ExecutionRunActivityAddress; listeners: Set<Listener> }>();
+const listenersByAddress = new Map<string, { address: ExecutionRunActivityAddress; listeners: Map<Listener, string | undefined> }>();
 
 const EMPTY_RUNNING_RUNS: readonly ExecutionRunPublicState[] = Object.freeze([]);
 export type RunningExecutionRunRosterSnapshot = Readonly<{
@@ -289,7 +291,8 @@ export function notifyExecutionRunActivity(
     if (!listeners || listeners.size === 0) return;
 
     // Defensive copy: listeners may add/remove subscriptions while handling the notification.
-    for (const listener of Array.from(listeners)) {
+    for (const [listener, transcriptRunId] of Array.from(listeners)) {
+        if (notification.transcriptChanged && transcriptRunId !== notification.runId) continue;
         try {
             listener(notification);
         } catch {
@@ -308,7 +311,12 @@ export function notifyExecutionRunActivityFromUpdate(
 ): void {
     if (update && typeof update === 'object' && 'machineId' in update) {
         const parsed = ExecutionRunMachineActivityEphemeralV1Schema.safeParse(update);
-        if (parsed.success && typeof serverId === 'string') notifyExecutionRunActivity({ serverId, machineId: parsed.data.machineId }, { runId: parsed.data.runId });
+        if (parsed.success && typeof serverId === 'string') {
+            const { type, machineId, runId } = parsed.data;
+            notifyExecutionRunActivity({ serverId, machineId }, type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1
+                ? { runId, transcriptChanged: true }
+                : { runId });
+        }
         return;
     }
     if (!update || typeof update !== 'object'
@@ -333,13 +341,13 @@ export function notifyExecutionRunActivityReconnect(serverId: string): void {
     }
 }
 
-export function subscribeExecutionRunActivity(address: ExecutionRunActivityAddress, listener: Listener): () => void {
+export function subscribeExecutionRunActivity(address: ExecutionRunActivityAddress, listener: Listener, transcriptRunId?: string): () => void {
     const normalizedAddress = normalizeActivityAddress(address);
     if (!normalizedAddress) return () => {};
 
     const key = activityAddressKey(normalizedAddress);
-    const entry = listenersByAddress.get(key) ?? { address: normalizedAddress, listeners: new Set<Listener>() };
-    entry.listeners.add(listener);
+    const entry = listenersByAddress.get(key) ?? { address: normalizedAddress, listeners: new Map<Listener, string | undefined>() };
+    entry.listeners.set(listener, transcriptRunId);
     listenersByAddress.set(key, entry);
 
     return () => {

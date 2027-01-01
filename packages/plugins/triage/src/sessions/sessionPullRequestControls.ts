@@ -12,9 +12,9 @@ import { withTriageMergeMessageChoiceV1 } from '@happier-dev/triage-sources/ui';
 import { resolveTriageSourceDescriptorV1 } from '../ui/detail/sourceSurface.js';
 import {
     SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1, SESSION_PULL_REQUEST_WATCH_SETTINGS,
-    SessionPullRequestWatchPolicyV1Schema, SessionPullRequestFixAttemptLimitV1Schema,
+    SessionPullRequestWatchModeV1Schema,
     SessionPullRequestWatchInputV1Schema, SessionPullRequestWatchResultV1Schema,
-    type SessionPullRequestWatchPolicyV1, type SessionPullRequestWatchReadResultV1, type SessionPullRequestWatchResultV1,
+    type SessionPullRequestWatchModeV1, type SessionPullRequestWatchReadResultV1, type SessionPullRequestWatchResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import type { TriageSessionPullRequestBindingV1 } from './sessionPullRequestStatus.js';
 
@@ -56,7 +56,7 @@ export async function executeTriageSessionPullRequestOperationV1(
 
 type Binding = Extract<SessionPullRequestWatchReadResultV1, { kind: 'ready' }>['bindings'][number];
 export type TriagePullRequestWatchDefaultsResultV1 = Readonly<{
-    kind: 'ready'; policy: SessionPullRequestWatchPolicyV1; fixAttemptLimit: number | null;
+    kind: 'ready'; policy: Readonly<{ mode: SessionPullRequestWatchModeV1 }>;
 }> | Readonly<{ kind: 'unavailable'; failure?: Readonly<{ code: string; requestId?: string }> }> | ActionApprovalRequestCreatedResult;
 export async function readTriageSessionPullRequestWatchDefaultsV1(
     host: Pick<PluginUiHostApi, 'executeAction'>,
@@ -74,12 +74,8 @@ export async function readTriageSessionPullRequestWatchDefaultsV1(
         if (!('ok' in response) || !response.ok || response.kind !== 'plugins.settings.list'
             || response.data.scope.kind !== 'account' || response.data.target.kind !== 'account') return { kind: 'unavailable' };
         const fields = new Map(response.data.fields.flatMap(field => field.secret ? [] : [[field.localId, field.value] as const]));
-        const policy = SessionPullRequestWatchPolicyV1Schema.safeParse({
-            mode: fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.defaultMode),
-            archiveAfterMerge: fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.archiveAfterMerge),
-        });
-        const limit = SessionPullRequestFixAttemptLimitV1Schema.safeParse(fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit));
-        return policy.success && limit.success ? { kind: 'ready', policy: policy.data, fixAttemptLimit: limit.data } : { kind: 'unavailable' };
+        const mode = SessionPullRequestWatchModeV1Schema.safeParse(fields.get(SESSION_PULL_REQUEST_WATCH_SETTINGS.defaultMode));
+        return mode.success ? { kind: 'ready', policy: { mode: mode.data } } : { kind: 'unavailable' };
     } catch (error) {
         throwIfAborted(options?.signal);
         if (!isPluginError(error)) throw error;
@@ -94,7 +90,7 @@ export type TriagePullRequestWatchAcceptanceResultV1 = SessionPullRequestWatchRe
     | Readonly<{ kind: 'unavailable'; reason: 'sessionUnavailable' }>;
 export type TriagePullRequestWatchOfferV1 = Readonly<{
     kind: 'offer'; session: ActionSessionAddressV1; bindingId: string; expectedRevision: number;
-    policy: SessionPullRequestWatchPolicyV1;
+    policy: Readonly<{ mode: SessionPullRequestWatchModeV1 }>;
 }>;
 type SessionState = NonNullable<Awaited<ReturnType<PluginUiHostApi['readSession']>>>;
 export type TriagePullRequestControlHostV1 = Readonly<{
@@ -109,11 +105,11 @@ export type TriagePullRequestLocalCauseV1 = Omit<SourceLocalCause, 'repository'>
 export function projectTriagePullRequestWatchOfferV1(
     session: ActionSessionAddressV1,
     binding: Binding,
-    defaultPolicy: SessionPullRequestWatchPolicyV1,
+    defaultPolicy: TriagePullRequestWatchOfferV1['policy'],
 ): TriagePullRequestWatchOfferV1 | null {
     if (defaultPolicy.mode === 'off' || binding.watch.policy.mode !== 'off'
         || binding.link.state === 'merged' || binding.link.state === 'closed') return null;
-    return { kind: 'offer', session, bindingId: binding.bindingId, expectedRevision: binding.revision, policy: defaultPolicy };
+    return { kind: 'offer', session, bindingId: binding.bindingId, expectedRevision: binding.revision, policy: { mode: defaultPolicy.mode } };
 }
 
 /** The explicit Watch press uses the existing Action, preserving revision and confirmation policy. */

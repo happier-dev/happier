@@ -221,8 +221,8 @@ describe("W10-A server Workflow SQL cost and portable-bind contracts (sqlite)", 
 
         const fillerIds = Array.from({ length: 1_050 }, (_, index) => `w10a-filler-run-${index}`);
         const frontierRuns = [
-            { id: eligibleRunId, state: "interrupted", workflowCustodyState: "pending" },
-            ...fillerIds.map((id) => ({ id, state: "interrupted", workflowCustodyState: "pending" })),
+            { id: eligibleRunId, state: "interrupted", errorCode: null, workflowCustodyState: "pending" },
+            ...fillerIds.map((id) => ({ id, state: "interrupted", errorCode: null, workflowCustodyState: "pending" })),
         ];
         const attentionRuns = [attentiveRunId, ...fillerIds].map(id => ({
             id, accountId: ownerId, originKind: "direct", causeKind: null, state: "interrupted",

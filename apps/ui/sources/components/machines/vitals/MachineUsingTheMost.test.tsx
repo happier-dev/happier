@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 
@@ -8,7 +9,7 @@ import { measureMountedCollections } from '@/dev/testkit/render/renderInCollecti
 import {
   createProcessesAnswer,
   PROCESSES_FIXTURE_BYTES,
-} from '@/components/machines/processes/testkit/processesAnswerFixture';
+} from '@/dev/testkit/fixtures/processesAnswerFixture';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
 
@@ -19,6 +20,14 @@ vi.mock('@/sync/sync', async () => ({
 }));
 
 const { MB, GB } = PROCESSES_FIXTURE_BYTES;
+
+/** The section as the Overview holds it: opening an owner brings `tree`, the Processes tab's own answer. */
+function UsingTheMost({ tree = null, ...props }: Omit<React.ComponentProps<typeof MachineUsingTheMost>, 'branches' | 'tree'>
+  & Readonly<{ tree?: React.ComponentProps<typeof MachineUsingTheMost>['tree'] }>) {
+  const [open, setOpen] = React.useState<ReadonlySet<string>>(new Set());
+  return <MachineUsingTheMost {...props} tree={open.size > 0 ? tree : null}
+    branches={{ open, onOpenChange: (key, isOpen) => setOpen(isOpen ? new Set([key]) : new Set()) }} />;
+}
 afterEach(() => standardCleanup());
 
 function answerWithFiveOwners() {
@@ -28,6 +37,7 @@ function answerWithFiveOwners() {
     rowId: `service:${id}`,
     owner: { kind: 'service' as const, serviceId: id },
     totals: { processCount: 1, memoryBytes, cpuPercent: 0.1 },
+    members: [],
   });
   return {
     ...base,
@@ -59,10 +69,10 @@ it('shows the four biggest owners read-only, closes with the totals, and every w
   const answer = answerWithFiveOwners();
   const open = vi.fn();
   const screen = await renderScreen(
-    <ItemList><MachineUsingTheMost
+    <ItemList><UsingTheMost
       serverId="server"
       machineId="machine"
-      machineName="leeroy-mbp"
+      machineName="studio-mac"
       sample={sample}
       cpuCapacityCores={18}
       processes={answer}
@@ -98,8 +108,12 @@ it('shows the four biggest owners read-only, closes with the totals, and every w
 
   const text = screen.getTextContent();
   expect(text).toContain('Happier in total');
+  // Each owner says how many processes it holds, although the Overview does not list them (lab b1).
+  const held = Math.max(...answer.owners.map((owner) => owner.totals.processCount));
+  expect(held).toBeGreaterThan(1);
+  expect(text).toContain(`${held} processes`);
   expect(text).toContain(`${answer.totals.happier.processCount} in Processes`);
-  expect(text).toContain('Everything else on leeroy-mbp');
+  expect(text).toContain('Everything else on studio-mac');
 
   await screen.pressByTestIdAsync('machine-using-the-most-count');
   await screen.pressByTestIdAsync('machine-using-the-most-open');
@@ -111,10 +125,10 @@ const renderWith = (
   processesStatus: React.ComponentProps<typeof MachineUsingTheMost>['processesStatus'] = processes ? 'ready' : 'loading',
   offline = false,
 ) => renderScreen(
-  <ItemList><MachineUsingTheMost
+  <ItemList><UsingTheMost
     serverId="server"
     machineId="machine"
-    machineName="leeroy-mbp"
+    machineName="studio-mac"
     sample={sample}
     cpuCapacityCores={18}
     processes={processes}
@@ -151,4 +165,51 @@ it('says an offline machine has no census to read, instead of calling it a faile
   expect(offline.findByTestId('machine-using-the-most-offline')).toBeTruthy();
   expect(offline.findByTestId('machine-using-the-most-unavailable')).toBeNull();
   expect(offline.findByTestId('machine-using-the-most-reading')).toBeNull();
+});
+
+it('draws the CPU trend beside each owner from the one watched answer, and shows its memory order without offering another', async () => {
+  const answer = answerWithFiveOwners();
+  const samples = (spread: number) => Array.from({ length: 6 }, (_, index) => ({ capturedAtMs: 1_000 * index, cpuPercent: 1 + spread * (index % 2), memoryBytes: 1 }));
+  const screen = await renderWith({ ...answer, history: { 'session:refactor': samples(4), 'service:website': samples(0) } });
+  await measureMountedCollections(screen, { width: 1200 });
+  const trends = (key: string) => screen.findByTestId(`machine-processes-row-${key}`)!
+    .findAll((node) => node.props.variant === 'line' && node.props.size === 'inline').length;
+  expect(trends('o:session:refactor')).toBeGreaterThan(0);
+  // The row is the control: its trend offers none inside it.
+  const drawn = screen.findByTestId('machine-processes-row-o:session:refactor')!
+    .findAll((node) => node.props.variant === 'line' && node.props.size === 'inline')[0]!;
+  expect(drawn.findAll((node) => node.props.accessibilityRole === 'button' || node.props.role === 'button' || node.props.accessible === true)).toHaveLength(0);
+  // A flat line says nothing.
+  expect(trends('o:service:website')).toBe(0);
+  expect(screen.getTextContent()).toContain('Memory ↓');
+  expect(screen.findAll((node) => String(node.props.testID ?? '').startsWith('machine-using-the-most:sort:'))).toHaveLength(0);
+  expect(screen.findAll((node) => String(node.props.accessibilityLabel ?? '').includes('sorted by memory')).length).toBeGreaterThan(0);
+});
+
+/** The chevron's press does not reach its row, whose own press opens Processes. */
+const toggleRefactor = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+  await act(async () => { screen.findByTestId('machine-processes-row-o:session:refactor:branch')!.props.onPress({ stopPropagation: () => {} }); });
+};
+
+it('opens an owner in place onto its processes without leaving for Processes', async () => {
+  const answer = answerWithFiveOwners();
+  const open = vi.fn();
+  const mount = (tree: ReturnType<typeof createProcessesAnswer> | null) => renderScreen(<ItemList><UsingTheMost serverId="server" machineId="machine"
+    machineName="studio-laptop" sample={sample} cpuCapacityCores={18} processes={answer} processesStatus="ready" offline={false} tree={tree} onOpenProcesses={open} /></ItemList>);
+  const screen = await mount(createProcessesAnswer());
+  await measureMountedCollections(screen, { width: 1200 });
+  // One process opens too: every program has its chevron (lab b1).
+  expect(screen.findByTestId('machine-processes-row-o:service:website:branch')).not.toBeNull();
+  expect(screen.findByTestId('machine-processes-row-p:tsgo')).toBeNull();
+  await toggleRefactor(screen);
+  expect(screen.findByTestId('machine-processes-row-p:tsgo')).not.toBeNull();
+  expect(screen.findByTestId('machine-processes-row-l:left-next')).toBeNull();
+  await toggleRefactor(screen);
+  expect(screen.findByTestId('machine-processes-row-p:tsgo')).toBeNull();
+  expect(open).not.toHaveBeenCalled();
+
+  const reading = await mount(null);
+  await measureMountedCollections(reading, { width: 1200 });
+  await toggleRefactor(reading);
+  expect(reading.findByTestId('machine-processes-row-f:o:session:refactor')).not.toBeNull();
 });

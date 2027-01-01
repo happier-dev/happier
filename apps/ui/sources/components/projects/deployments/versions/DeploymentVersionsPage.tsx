@@ -23,6 +23,7 @@ import { DeploymentFlagPage } from './DeploymentFlagPage';
 import { DeploymentNewChangePage } from './DeploymentNewChangePage';
 import { DeploymentTestsView, deploymentTestEntries } from './DeploymentTestsView';
 import { DeploymentTestPage } from './DeploymentTestPage';
+import { DeploymentVersionPictures } from './DeploymentVersionPictures';
 import type { DeploymentVersionActions, DeploymentVersionEffectResult } from './deploymentVersionViews';
 import { flagTidy } from './flagTidy';
 import { loadFlagCodeLines } from './loadFlagCodeLines';
@@ -34,7 +35,7 @@ import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { useAddEvent } from './useAddEvent';
 import { useChangeOnPage } from './useChangeOnPage';
 import { useDeploymentTestReading } from './useDeploymentTestReading';
-import { useDeploymentTestReadings } from './useDeploymentTestReadings';
+import { useVersionPictureChoices } from './useDeploymentVersionPicture';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 import { choiceByResults, versionNow } from './testNow';
 import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
@@ -49,6 +50,7 @@ type Props = Readonly<{
     /** The one change that is open. */
     changeKey: string | undefined;
     round?: number;
+    fromEvent?: string;
     open: (subPath: string) => void;
 }>;
 
@@ -67,7 +69,11 @@ function useSettledActions(actions: DeploymentVersionActions, refresh: () => Pro
 }
 
 /** Tests and flags of one Environment, with or without Analytics. */
-export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, open }: Props) {
+export function DeploymentVersionsPage(props: Props) {
+    return <DeploymentVersionPictures lifetime={props.lifetime} projectSourceId={props.projectSourceId}><VersionsPage {...props} /></DeploymentVersionPictures>;
+}
+
+function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, round: asked, fromEvent, open }: Props) {
     const { serverId, accountId } = lifetime.scope;
     const router = useRouter();
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
@@ -83,11 +89,13 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         const places = lens === 'flags' ? changes.find((change) => change.key === key)?.environments ?? [] : [];
         open(deploymentInsightsPath({ ...address, id: deploymentFlagEnvironmentId(address.id, places) }, lens, key));
     }, [address, changes, lens, open]);
-    const back = React.useCallback(() => open(deploymentInsightsPath(address, lens)), [address, lens, open]);
     const mayDeploy = environment.snapshot.value?.environment.capabilities.deploy === true;
     const create = React.useCallback(() => open(deploymentInsightsPath(address, lens === 'tests' ? 'newTest' : 'newFlag')), [address, lens, open]);
     const nowMs = React.useMemo(() => Date.now(), [changes]);
-    const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
+    const pictureChoices = useVersionPictureChoices();
+    const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => ({
+        ...versionNow(version, nowMs), choices: pictureChoices(version, version.choices),
+    })) })), [changes, nowMs, pictureChoices]);
     const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
     const { address: live } = useDeploymentLiveAddress(project.controller, environmentId, environment.snapshot.value?.runtimeTargetLink?.activeDeploymentId ?? null, demand);
     const openEditor = useOpenPageEditor(lifetime);
@@ -100,14 +108,14 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const numberSource = { lifetime, projectSourceId, demand };
     const change = items.find(candidate => candidate.key === changeKey);
     const version = change?.environments.find(candidate => candidate.environmentId === environmentId);
+    // A roundless link can open either kind of change. Only a test has a round to open.
+    const detailLens = lens === 'tests' && asked === undefined && version && !version.test ? 'flags' : lens;
+    const back = React.useCallback(() => open(fromEvent ? deploymentInsightsPath(address, 'events', fromEvent) : deploymentInsightsPath(address, detailLens)), [address, detailLens, fromEvent, open]);
     // A link to the round that still runs opens the test itself.
     const round = asked !== undefined && version?.test?.reading?.state === 'live' && version.test.reading.comparison.round === asked ? undefined : asked;
     const frozen = round === undefined ? undefined : version?.countedRounds?.find(({ comparison }) => comparison.round === round);
-    const showLive = lens === 'tests' && round === undefined && Boolean(version);
+    const showLive = detailLens === 'tests' && round === undefined && Boolean(version);
     const latest = useDeploymentTestReading(showLive ? lifetime : null, readingAddress, showLive ? version ?? null : null, demand);
-    const showList = lens === 'tests' && changeKey === undefined;
-    const versions = React.useMemo(() => showList ? entries.map(entry => entry.version) : [], [entries, showList]);
-    const readings = useDeploymentTestReadings(showList ? lifetime : null, readingAddress, versions, demand);
 
     const askAgent = async (kind: 'removePrompt' | 'askPrompt', keys: readonly string[]) => {
         const flags = items.filter((change) => keys.includes(change.key)).map((change) => `${changeTitle(change)} (${change.key})`).join(', ');
@@ -135,7 +143,7 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         // The empty page of flags asks the question of New flag.
         if (lens === 'flags' && mayDeploy && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
         return lens === 'tests'
-            ? <DeploymentTestsView entries={entries} readings={readings} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
+            ? <DeploymentTestsView entries={entries} readingSource={{ lifetime, address: readingAddress, demand }} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
@@ -156,14 +164,15 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
         </TestMaking>;
     }
     if (!change || !version || (round !== undefined && !frozen)) {
-        return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
+        return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(fromEvent ? 'visitorVersions.events' : lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
     }
-    if (lens === 'flags') {
-        const start = () => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent });
+    if (detailLens === 'flags') {
+        const start = () => void openTestStart({ change, version, actions, counted, numberSource, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval, onAddEvent,
+            onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')) });
         return <TestMaking key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} made={version} onStart={start}>
-            {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} pageAddress={live?.url ?? null} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+            {(making) => <DeploymentFlagPage lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} counted={counted} onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} pageAddress={live?.url ?? null} change={change} making={making} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
                 onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
-                onTryWithVisitors={start}
+                onTryWithVisitors={making.nextStep.start}
                 onRemoveFromCode={() => removeFlags([changeKey])}
                 onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />}
         </TestMaking>;
@@ -174,10 +183,11 @@ export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, envi
     const selected = historical ? historicalVersion(version, frozen) : version;
     // Ended by hand before its date, it is saved as a record too, and its steps stay open.
     const readOnly = historical || choiceByResults(version.test) === 'nothingKept';
-    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+    return <DeploymentTestPage key={`${changeKey}:${round ?? ''}`} lifetime={lifetime} projectSourceId={projectSourceId} demand={demand} round={round} change={change} version={selected} actions={actions} counted={counted} nowMs={nowMs} fromEvent={fromEvent !== undefined} onBack={back} onOpenApproval={openApproval}
         onTakeOut={() => removeFlags([changeKey])}
         reading={settled ?? latest.reading} readOnly={readOnly}
-        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval, onAddEvent })}
+        onStart={() => void openTestStart({ change, version, actions, counted, numberSource, onOpenApproval: openApproval, onAddEvent,
+            onTurnOnInsights: () => open(deploymentInsightsPath(address, 'enable')) })}
         onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
 }
 

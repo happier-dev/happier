@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowProgressEnvelopeV1Schema, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 
@@ -27,6 +28,27 @@ describe('the tests of a suite', () => {
             { id: 'pay', name: 'Pay', outcome: 'failed', rows: [{ outcome: 'passed' }, { outcome: 'failed' }] }] });
         expect(tests.map(({ rowIndex, status, stoppedInvocationId }) => [rowIndex, status, stoppedInvocationId])).toEqual([
             [0, 'passed', null], [1, 'failed', 'test-pay-1-check']]);
+    });
+
+    it.each([1, 2])('names rows from %i saved Run sizes before invocation rows are available', count => {
+        const rows = ([{ outcome: 'passed' }, { outcome: 'failed' }] as const).slice(0, count);
+        const { definition, memberResults } = createWorkflowSuiteRunFixture({
+            state: 'failed', tests: [{ id: 'pay', outcome: 'failed', rows }],
+        });
+        const blocks = definition.blocks.map(block => block.kind === 'loop' && block.repetition.kind === 'items'
+            ? { ...block, repetition: { ...block.repetition, items: {
+                kind: 'literal' as const, value: [
+                    { name: 'Phone', emulation: { kind: 'custom', width: 390, height: 844 } },
+                    { name: '900 x 700', emulation: { kind: 'custom', width: 900, height: 700 } },
+                ].slice(0, count),
+            } }, body: block.body.map(member => member.kind === 'workflow' ? { ...member, input: {
+                ...member.input, browser_size: { kind: 'item' as const, field: 'value' as const, path: ['emulation'] },
+            } } : member) } : block);
+        const tests = projectWorkflowSuiteTests({ definition: { ...definition, blocks }, settled: true,
+            memberResults, invocations: [], structure: new Map() });
+        expect(tests).toMatchObject([
+            { rowLabel: 'Phone', status: 'passed' }, { rowLabel: '900 x 700', status: 'failed' },
+        ].slice(0, count));
     });
 
     it('keeps a test nobody asked for apart from one the Run never reached', () => {
@@ -76,6 +98,53 @@ describe('the tests of a suite', () => {
         }).get(id);
         expect(status).toMatchObject({ variant: 'neutral', named: true, marker: { icon } });
         expect(status?.label.split(':')[0]).toBe(label);
+    });
+
+    it.each([
+        ['a question', { execution: { kind: 'session' } }, 'tools.askUserQuestion.trayWaits'],
+        ['a permission', { execution: { kind: 'session' }, sessionPermissionPending: true }, undefined],
+        ['an approval of an Action', { execution: { kind: 'action' } }, undefined],
+    ] as const)('says that a step waits for an answer only for %s of its Session', (_name, progress, label) => {
+        const statuses = projectWorkflowRecordedStatuses({ definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_approval' })],
+            progressById: new Map([['held', { blockKind: 'step', ...progress } as unknown as WorkflowProgressEnvelopeV1]]) });
+        expect(statuses.get('held')?.label).toBe(label);
+    });
+
+    const blocker = (machineId: string, reason: 'machine_busy' | 'session_target_reached' = 'machine_busy') => ({ machineId, reason });
+    it.each([
+        ['one busy computer', [blocker('m1')], 'busy:{"names":"Studio","count":1}'],
+        ['one at its limit', [blocker('m1', 'session_target_reached')], 'sessionLimit:{"names":"Studio","count":1}'],
+        ['both causes', [blocker('m1'), blocker('m2', 'session_target_reached')], 'busy:{"names":"Studio","count":1} · workflows.run.roomWait.sessionLimit:{"names":"Laptop","count":1}'],
+        ['one that is off', [blocker('m1'), blocker('m3')], 'busy:{"names":"Studio","count":1} · workflows.run.roomWait.offline:{"names":"Attic","count":1}'],
+        ['one this person can’t name', [blocker('gone')], 'busy:{"names":"workflows.run.roomWait.unnamed:{\\"count\\":1}","count":1}'],
+    ])('names the computers a step waits for: %s', (_name, blockers, reason) => {
+        const id = 'step';
+        const status = (poolCapacityWait?: unknown) => projectWorkflowRecordedStatuses({ definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_capacity' })], roomWaitMachines: { names: { m1: 'Studio', m2: 'Laptop', m3: 'Attic' }, offlineIds: ['m3'] },
+            progressById: new Map([[id, { blockKind: 'step', poolCapacityWait } as unknown as WorkflowProgressEnvelopeV1]]) }).get(id);
+        expect(status({ kind: 'waiting_for_capacity', poolId: 'pool', blockers })).toMatchObject({ detail: 'workflows.run.roomWait.title',
+            label: `workflows.run.roomWait.title · workflows.run.roomWait.${reason}`, reason: `workflows.run.roomWait.${reason}`, variant: 'neutral', named: true, marker: { icon: 'hourglass' } });
+        // The Workflow's own limit has no computer to name and keeps the lifecycle's word.
+        expect(status()).toBeUndefined();
+    });
+
+    it('names the start of a Session after its approval hold is released', () => {
+        const id = 'start';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', invocationPath: { blockId: id, scope: [] }, blockKind: 'action', attempt: '0',
+            logicalInvocationRecordId: id, execution: {
+                kind: 'action', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionRequestId: 'request', localInputId: 'request',
+                input: { creationKey: 'request' }, awaitedOperations: [{ key: 'startup', serverId: 'home', machineId: 'computer', operationId: 'op' }],
+            },
+        });
+        const status = (lifecycle: 'running' | 'waiting_for_approval' | 'completed') => projectWorkflowRecordedStatuses({
+            definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id, lifecycle })], progressById: new Map([[id, progress]]),
+        }).get(id);
+        expect(status('waiting_for_approval')).toBeUndefined();
+        expect(status('running')).toMatchObject({ label: 'workflows.start.starting' });
+        expect(status('completed')).toBeUndefined();
     });
 
     it('marks a test and its setup "Not set up" on their step rows, and leaves the step that stopped its own state', () => {

@@ -11,6 +11,7 @@ import { parseGithubResourceUrl } from '../../triage/locator.js';
 import { useGithubCiBindingV1 } from '../actions/useGithubCiBinding.js';
 import { openGithubCiJob } from '../actions/openGithubCiJob.js';
 import { useGithubCiFixV1 } from '../actions/useGithubCiFix.js';
+import { useGithubDeploymentBannerV1 } from '../actions/useGithubDeploymentBanner.js';
 import { GithubRunDeploymentReview } from './deployments/GithubRunDeploymentReview.js';
 import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
 import { GITHUB_RESOURCE_RUN_PAGE_ID_V1 } from './surfaceIds.js';
@@ -88,6 +89,9 @@ function ResourceRunDetail({ context, selection, url, appPage }: Readonly<{ cont
   const scope = usePluginUiEphemeralSharedScope();
   React.useEffect(() => (scope && view ? bindGithubCiMountedViewV1(scope, view, context.signal) : undefined), [scope, view, context.signal]);
   const state = useForgeCiMountedViewStateV1(view);
+  // The same pending environments the run's review card reads.
+  const reviewRuns = React.useMemo(() => loadedRun === null || state?.job != null ? [] : [loadedRun], [loadedRun, state?.job]);
+  const { entries: deployments } = useGithubDeploymentBannerV1({ reads: ci.reads, repository: run.repository, runs: reviewRuns, enabled: true, signal: context.signal });
   return <Stack gap="none">
     {loadedRun === null && runStatus.snapshot?.failure ? <Button title={t('plugins.github.resourceRun.onGithub', 'On GitHub')} variant="secondary"
       onPress={() => host.openExternalLink(url, { signal: context.signal })} /> : null}
@@ -98,6 +102,7 @@ function ResourceRunDetail({ context, selection, url, appPage }: Readonly<{ cont
     selectedJobId={state?.job?.jobId ?? null}
     onOpenJob={job => { void openGithubCiJob(view, job); }}
     onOpenSummary={() => view?.openSummary()}
+    waitsForViewer={deployments.length > 0}
     deploymentReview={value => <GithubRunDeploymentReview reads={ci.reads} repository={run.repository} run={value} />} />
   </Stack>;
 }

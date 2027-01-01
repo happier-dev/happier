@@ -42,6 +42,7 @@ type InstalledProjectAgentDaemonFixtureOwners = Readonly<{
   connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry;
   spawnAwaiterByKey: Map<SessionTrackingKey, (tracked: TrackedSession) => void>;
   daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>;
+  restartDaemonControl(whileStopped?: () => void): Promise<Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>>;
   sessionsRoleFamily: MachineRpcLifecycleRegistration['sessionsRoleFamily'];
   resolveRequesterRuntime: ResolveRequesterSessionRuntimeContext;
   readRequesterRecoveryStage(): string;
@@ -58,7 +59,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   requesterOptions?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveQualifiedConnectedAccountV4Support'>>
   & { reattachedFromDiskMarker?: true }
     & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'resolveCurrentMachineExecutionOriginContext' | 'resolveSessionSpawnDirectTargetTransport' | 'processEnv' | 'openTeamCredentialProviderBinding' | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'admissionDrain' | 'isShuttingDown' | 'isWaitingForAccountKey' | 'isAccountKeyReceived' | 'onMachineAccessLossReceiverReady'>>
-    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'activatePurposeBindings' | 'agentIsolation' | 'managedProviderOperationAuthority'
+    & Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0], 'credentials' | 'externalActionAccountId' | 'requesterSessionCustodyServerId' | 'activatePurposeBindings' | 'agentIsolation' | 'managedProviderOperationAuthority'
       | 'releaseSessionOwnedNativeBindings' | 'getApiMachineForSessions' | 'onLocalServicesRoutesReady' | 'resolveServerFeaturesSnapshot' | 'currentMachineHost' | 'externalSessionHostOperationOwner' | 'runtimeActionExecute' | 'projectProviderModelsForAccount' | 'pluginChangeService'>>
     & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse' | 'additionalAccountCredentials' | 'beforeEnvironmentProduction'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
@@ -68,7 +69,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       installedSignIn?: (installationId: string) => StoredCredentials | Promise<StoredCredentials>;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
       /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
-      pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
+      pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; ordinaryAccountSessionId?: string; retainIncompleteRequesterCustody?: boolean;
       /** Process-census boundary authors the runner before tracked authority is constructed. */
       runnerIdentity?: (happyHomeDir: string) => InstalledProjectAgentDaemonFixtureOwners['runner'];
     }): Promise<InstalledProjectAgentDaemonFixture> {
@@ -145,7 +146,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   const runner = requesterOptions?.runnerIdentity?.(f.directory)
     ?? { pid: process.pid, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64),
       snapshotIdentity: `path:${resolve(fileURLToPath(new URL('../../../', import.meta.url)))}` };
-  const sessionId = requesterOptions?.ordinaryAccountSession ? 'ordinary-native-owner' : 'project-session';
+  const sessionId = requesterOptions?.ordinaryAccountSession
+    ? requesterOptions.ordinaryAccountSessionId ?? 'ordinary-native-owner' : 'project-session';
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, sessionRunnerPid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
     ...(requesterOptions?.reattachedFromDiskMarker ? { reattachedFromDiskMarker: true } : {}),
     ...(requesterOptions?.ordinaryAccountSession ? {} : { requesterWorkAttributionV1: f.bootstrap.attribution }),
@@ -183,7 +185,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     await skillStore.releaseSkillSessionDirs(sessionId);
     await skillStore.collectSkillCache({ libraryDigests: [] });
   });
-  const daemon = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId, serverBaseUrl: serverUrl,
+  const daemonParams: Parameters<typeof startDaemonSessionControlRuntime>[0] = { machineId: 'machine', serverId, serverBaseUrl: serverUrl,
     resolveSessionSpawnDirectTargetTransport: requesterOptions?.resolveSessionSpawnDirectTargetTransport,
     externalSessionHostOperationOwner: requesterOptions?.externalSessionHostOperationOwner,
     agentIsolation: requesterOptions?.agentIsolation,
@@ -207,6 +209,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     activatePurposeBindings: requesterOptions?.activatePurposeBindings,
     pluginChangeService: requesterOptions?.pluginChangeService,
     resolveQualifiedConnectedAccountV4Support: requesterOptions?.resolveQualifiedConnectedAccountV4Support,
+    requesterSessionCustodyServerId: requesterOptions?.requesterSessionCustodyServerId,
     externalActionAccountId: requesterOptions?.externalActionAccountId ?? 'custodian', credentials: daemonCredentials,
     api: { getOrCreateSession: requesterOptions?.getOrCreateSession } as never,
     deviceLocalSecretStorage,
@@ -224,7 +227,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     },
     connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
     onHappySessionWebhook: createOnHappySessionWebhook({ trackedSessionsByKey, spawnAwaiterByKey, deviceLocalSecretStorage }),
-    requestShutdown() {}, processEnv: { NODE_ENV: 'test', ...requesterOptions?.processEnv } });
+    requestShutdown() {}, processEnv: { NODE_ENV: 'test', ...requesterOptions?.processEnv } };
+  let daemon = await startDaemonSessionControlRuntime(daemonParams);
   onTestFinished(async () => {
     // The test process owns both ends of the loopback transport.
     await closeDaemonControlHttpDispatcher();
@@ -277,6 +281,18 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       isCurrent: async () => true, signal: callerSignal ? AbortSignal.any([signal, callerSignal]) : signal }));
   const operationBase = (invocationId = 'cold-invocation') => ({ invocationId, requestId: `request-${++sequence}` });
   return { ...fixture, signal, cwd, dispatch, operationBase, sessionId, retainedAgent, requester, runner, tracked, plugin, trackedSessionsByKey, connectedServiceRuntimeRegistry, spawnAwaiterByKey, daemon,
+    async restartDaemonControl(whileStopped) {
+      await daemon.stopControlServer();
+      whileStopped?.();
+      const replacementMachine = fixture.createMachine();
+      daemon = await startDaemonSessionControlRuntime({
+        ...daemonParams,
+        getApiMachineForSessions: () => replacementMachine,
+        trackedSessionsByKey: new Map(trackedSessionsByKey),
+        connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      });
+      return daemon;
+    },
     sessionsRoleFamily: machineRpcLifecycle.sessionsRoleFamily,
     resolveRequesterRuntime,
     readRequesterRecoveryStage: () => requesterRecoveryStage,

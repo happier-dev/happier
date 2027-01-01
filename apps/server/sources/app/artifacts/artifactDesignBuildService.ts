@@ -1,5 +1,7 @@
+import { ArtifactDesignBuildAudienceScopeV1Schema, type ArtifactDesignBuildAudiencePrincipalV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { DesignBuildDecisionsV1Schema, type ArtifactDesignBuildStoredV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { DesignBuildDecisionsV1Schema, type ArtifactDesignBuildStoredV1, type ArtifactDesignBuildSummaryV1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -7,6 +9,7 @@ import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGr
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discardAfterRefusal } from '@/storage/privateFiles/accountPrivateFileCustody';
 import type { PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
@@ -27,18 +30,21 @@ type BuildRequest = Readonly<{
 
 export type BuildBlob = Readonly<{ blobId: string; content?: PrivateBinaryContentInput }>;
 
-type AdmittedBuildSources = Readonly<{
+type AdmittedBuildSources = 'direct_picture' | Readonly<{
     admittedSourceAudiences: readonly (readonly PrincipalRefV1[])[];
-    approvedAudience?: readonly PrincipalRefV1[];
 }>;
 
-type BuildAppendMetadata = BuildRequest & Readonly<{
+type BuildAdmission = BuildRequest & Readonly<{
     requestId: string;
+    sessionId?: string;
+    /** Internal authority established by this request's signed, executing review receipt. */
+    approvedPrincipals?: readonly ArtifactDesignBuildAudiencePrincipalV1[];
+    admitSourcesInTx: (tx: Tx) => Promise<AdmittedBuildSources | null>;
+}>;
+type BuildAppendMetadata = BuildAdmission & Readonly<{
     manifest: StoredJsonContentEnvelope;
     blobs: readonly Pick<BuildBlob, 'blobId'>[];
     pictureModes: readonly ('plain' | 'encrypted')[];
-    /** Internal authority from Home admission and exact Action replay. The wire carries source identities only. */
-    admitSourcesInTx: (tx: Tx) => Promise<AdmittedBuildSources | null>;
 }>;
 type BuildAppend = Omit<BuildAppendMetadata, 'pictureModes' | 'blobs'> & Readonly<{ blobs: readonly BuildBlob[] }>;
 
@@ -53,28 +59,93 @@ async function admitDesignInTx(tx: Tx, input: BuildRequest) {
     return design.artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1 ? design : missingArtifact;
 }
 
-async function prepareDesignBuildAppendInTx(tx: Tx, input: BuildAppendMetadata, blobIds: ReadonlySet<string>,
-    admittedSources?: AdmittedBuildSources) {
+/** Find only the freshest live consent for this requester's repair on this Design. */
+async function readPreviousBuildAudience(tx: Tx, input: BuildAdmission, sessionId: string) {
+    const { sql, identifier, dialect } = storageSql();
+    const scope = identifier('audienceApproval');
+    const exact = (key: 'requesterAccountId' | 'sessionId', value: string) => {
+        if (dialect === 'sqlite') return sql.sql`json_extract(${scope}, ${'$.' + key}) = ${value}`;
+        if (dialect === 'mysql') {
+            return sql.sql`CAST(JSON_UNQUOTE(JSON_EXTRACT(${scope}, ${'$.' + key})) AS BINARY) = CAST(${value} AS BINARY)`;
+        }
+        return sql.sql`(${scope} ->> ${key}::text) = ${value}`;
+    };
+    const [row] = await tx.$queryRaw<{ number: number }[]>(sql.sql`
+        SELECT ${identifier('number')} FROM ${identifier('ArtifactDesignBuild')}
+        WHERE ${identifier('artifactId')} = ${input.artifactId} AND ${identifier('deletedAt')} IS NULL
+          AND ${exact('requesterAccountId', input.actorAccountId)} AND ${exact('sessionId', sessionId)}
+        ORDER BY ${identifier('number')} DESC LIMIT 1
+    `);
+    if (!row) return [];
+    const retained = await tx.artifactDesignBuild.findUnique({
+        where: { artifactId_number: { artifactId: input.artifactId, number: row.number } }, select: { audienceApproval: true },
+    });
+    const parsed = ArtifactDesignBuildAudienceScopeV1Schema.safeParse(retained?.audienceApproval);
+    return parsed.success ? parsed.data.principals : [];
+}
+
+async function readNextDesignBuildNumberInTx(tx: Tx, artifactId: string): Promise<number> {
+    const highest = await tx.artifactDesignBuild.findFirst({ where: { artifactId },
+        orderBy: { number: 'desc' }, select: { number: true } });
+    return (highest?.number ?? 0) + 1;
+}
+
+async function prepareDesignBuildAudienceInTx(tx: Tx, input: BuildAdmission, admittedSources?: AdmittedBuildSources) {
     const design = await admitDesignInTx(tx, input);
     if (!design.ok) return design;
     const { artifact } = design;
     if (!hasResourceAccessLevelV1(artifact.access, 'edit')) return { ok: false as const, error: ARTIFACT_VIEW_ONLY_V1 };
     const incumbent = await tx.artifactDesignBuild.findUnique({
         where: { artifactId_requestId: { artifactId: input.artifactId, requestId: input.requestId } },
-        select: { number: true, deletedAt: true },
+        select: { number: true, deletedAt: true, audienceApproval: true },
     });
-    if (incumbent) return incumbent.deletedAt ? deletedBuild : { ok: true as const, number: incumbent.number };
-    if (!isStoredJsonContentEnvelopeModeCompatible(artifact.encryptionMode, input.manifest)
-        || input.pictureModes.some(mode => ('plain' === artifact.encryptionMode) !== ('plain' === mode))) return unavailable;
     const sources = admittedSources ?? await input.admitSourcesInTx(tx);
     if (!sources) return unavailable;
-    const audience = await isArtifactAudienceContainedInTx(tx, { ...sources, destination: 'designBuild',
-        artifactId: input.artifactId, actorAccountId: input.actorAccountId });
+    if (incumbent) return incumbent.deletedAt ? deletedBuild : {
+        ok: true as const, number: incumbent.number, incumbentAudience: incumbent.audienceApproval,
+    };
+    if (sources === 'direct_picture') return { artifact, sources, audienceApproval: undefined };
+    const sessionId = input.sessionId;
+    const approvedAudience: ArtifactDesignBuildAudiencePrincipalV1[] = sessionId ? await readPreviousBuildAudience(tx, input, sessionId) : [];
+    for (const principal of input.approvedPrincipals ?? []) {
+        if (!approvedAudience.some(existing => sameStrictJsonValue(existing, principal))) approvedAudience.push(principal);
+    }
+    const audience = await isArtifactAudienceContainedInTx(tx, { ...sources, approvedAudience, destination: 'designBuild',
+        artifactId: input.artifactId, actorAccountId: input.actorAccountId,
+        access: { owner: artifact.owner, level: artifact.access, canManageGrants: artifact.canManageGrants },
+        ...(sessionId ? { retainCurrentApproval: true } : {}) });
     if (audience.kind === 'unavailable') return unavailable;
-    if (audience.kind === 'widened') return { ok: false as const, error: 'artifact_design_build_audience_widened' as const, readers: audience.readers };
+    if (audience.kind === 'widened') return { ok: false as const, error: 'artifact_design_build_audience_widened' as const,
+        buildNumber: await readNextDesignBuildNumberInTx(tx, input.artifactId), readers: audience.readers };
+    const audienceApproval = sessionId ? {
+        sessionId, requesterAccountId: input.actorAccountId, principals: audience.retainedApproval ?? [],
+    } : undefined;
+    return { artifact, sources, audienceApproval };
+}
+
+export async function inspectArtifactDesignBuildAudience(input: BuildAdmission) {
+    return inReadSnapshot(async tx => {
+        const result = await prepareDesignBuildAudienceInTx(tx, input);
+        if (result.ok === false) return result;
+        if (result.ok !== true) return { ok: true as const };
+        const saved = ArtifactDesignBuildAudienceScopeV1Schema.safeParse(result.incumbentAudience);
+        const savedBuildNumber = saved.success
+            && saved.data.requesterAccountId === input.actorAccountId && saved.data.sessionId === input.sessionId
+            ? result.number : undefined;
+        return { ok: true as const, savedBuildNumber };
+    });
+}
+
+async function prepareDesignBuildAppendInTx(tx: Tx, input: BuildAppendMetadata, blobIds: ReadonlySet<string>,
+    admittedSources?: AdmittedBuildSources) {
+    const prepared = await prepareDesignBuildAudienceInTx(tx, input, admittedSources);
+    if (prepared.ok === true) return { ok: true as const, number: prepared.number };
+    if (prepared.ok === false) return prepared;
+    if (!isStoredJsonContentEnvelopeModeCompatible(prepared.artifact.encryptionMode, input.manifest)
+        || input.pictureModes.some(mode => ('plain' === prepared.artifact.encryptionMode) !== ('plain' === mode))) return unavailable;
     const references = input.manifest.t === 'plain' ? readArtifactDesignBuildManifestBlobReferences(input.manifest, blobIds) : undefined;
     if (references === null || references?.some(reference => reference.mime !== 'image/png')) return unavailable;
-    return { artifact, references, sources };
+    return { ...prepared, references };
 }
 
 export async function inspectArtifactDesignBuildAppend(input: BuildAppendMetadata) {
@@ -111,7 +182,7 @@ export async function appendArtifactDesignBuild(input: BuildAppend,
             // Grants to the destination can change while finite bytes are received. The source admission stays fixed.
             const admitted = await prepareDesignBuildAppendInTx(tx, metadata, blobIds, preflight.sources);
             if (admitted.ok !== undefined) return admitted;
-            const { artifact, references } = admitted;
+            const { artifact, references, audienceApproval } = admitted;
             const reused = input.blobs.filter(blob => !blob.content);
             if (reused.length > 0) {
                 const retainedIds = await readArtifactDesignBuildBlobIdsInTx(tx, input.artifactId);
@@ -131,9 +202,7 @@ export async function appendArtifactDesignBuild(input: BuildAppend,
                         || row.encryptionMode !== artifact.encryptionMode;
                 })) return unavailable;
             }
-            const highest = await tx.artifactDesignBuild.findFirst({ where: { artifactId: input.artifactId },
-                orderBy: { number: 'desc' }, select: { number: true } });
-            const number = (highest?.number ?? 0) + 1;
+            const number = await readNextDesignBuildNumberInTx(tx, input.artifactId);
             const manifest = storeArtifactDesignBuildManifest({ owner: artifact.owner, artifactId: input.artifactId,
                 number, mode: artifact.encryptionMode, manifest: input.manifest });
             if (!manifest) return unavailable;
@@ -147,7 +216,7 @@ export async function appendArtifactDesignBuild(input: BuildAppend,
                 await tx.artifactBlob.createMany({ data: pictures.map(picture => picture.row) });
             }
             await tx.artifactDesignBuild.create({ data: { artifactId: input.artifactId, number, requestId: input.requestId,
-                manifest, blobIds: [...blobIds], storedSizeBytes: BigInt(manifest.byteLength) } });
+                manifest, blobIds: [...blobIds], audienceApproval, storedSizeBytes: BigInt(manifest.byteLength) } });
             await markAccountsChanged(tx, { accountIds: await resolveArtifactAudienceInTx(tx, input.artifactId), kind: 'artifact', entityId: input.artifactId });
             return { ok: true as const, number, created: true as const };
         }, { transactionClass: 'artifact-design-build-append' });
@@ -159,10 +228,11 @@ export async function appendArtifactDesignBuild(input: BuildAppend,
     }
 }
 
-const buildProjection = { number: true, createdAt: true, deletedAt: true, manifest: true, blobIds: true, storedSizeBytes: true } as const;
-type BuildRow = Readonly<{ number: number; createdAt: Date; deletedAt: Date | null; manifest: Uint8Array; blobIds: unknown; storedSizeBytes: bigint }>;
+const buildSummaryProjection = { number: true, createdAt: true, blobIds: true, storedSizeBytes: true } as const;
+const buildProjection = { ...buildSummaryProjection, deletedAt: true, manifest: true } as const;
+type BuildSummaryRow = Readonly<{ number: number; createdAt: Date; blobIds: unknown; storedSizeBytes: bigint }>;
 
-async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, rows: readonly BuildRow[]) {
+async function projectBuildSummariesInTx(tx: Tx, artifact: ArtifactListItemForCaller, rows: readonly BuildSummaryRow[]) {
     const ids = [...addArtifactDesignBuildBlobIds(new Set<string>(), rows)];
     const sizes = new Map<string, bigint>();
     for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
@@ -170,21 +240,45 @@ async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, ro
             select: { id: true, storedSizeBytes: true } });
         for (const blob of blobs) sizes.set(blob.id, blob.storedSizeBytes);
     }
-    const builds: ArtifactDesignBuildStoredV1[] = [];
+    const builds: ArtifactDesignBuildSummaryV1[] = [];
     for (const row of rows) {
-        if (row.deletedAt) continue;
-        const manifest = openArtifactDesignBuildManifest({ owner: artifact.owner, artifactId: artifact.id, number: row.number,
-            mode: artifact.encryptionMode, content: row.manifest });
-        if (!manifest) return unavailable;
         let bytes = row.storedSizeBytes;
         for (const id of addArtifactDesignBuildBlobIds(new Set<string>(), [row])) {
             const size = sizes.get(id);
             if (size === undefined) return unavailable;
             bytes += size;
         }
-        builds.push({ number: row.number, manifest, bytes: Number(bytes), createdAt: row.createdAt.getTime() });
+        builds.push({ number: row.number, bytes: Number(bytes), createdAt: row.createdAt.getTime() });
     }
     return { ok: true as const, builds };
+}
+
+async function projectBuildsInTx(tx: Tx, artifact: ArtifactListItemForCaller, rows: readonly (BuildSummaryRow & Readonly<{ manifest: Uint8Array }>)[]) {
+    const summaries = await projectBuildSummariesInTx(tx, artifact, rows);
+    if (!summaries.ok) return summaries;
+    const builds: ArtifactDesignBuildStoredV1[] = [];
+    for (const [index, row] of rows.entries()) {
+        const manifest = openArtifactDesignBuildManifest({ owner: artifact.owner, artifactId: artifact.id, number: row.number,
+            mode: artifact.encryptionMode, content: row.manifest });
+        if (!manifest) return unavailable;
+        builds.push({ ...summaries.builds[index]!, manifest });
+    }
+    return { ok: true as const, builds };
+}
+
+/** The live Design canvas only needs the version picker facts. */
+export async function listArtifactDesignBuildSummaries(input: BuildRequest & Readonly<{ projection?: 'newest' }>) {
+    return inReadSnapshot(async tx => {
+        const admitted = await admitDesignInTx(tx, input);
+        if (!admitted.ok) return admitted;
+        const where = { artifactId: input.artifactId, deletedAt: null };
+        if (input.projection === 'newest') {
+            const row = await tx.artifactDesignBuild.findFirst({ where, orderBy: { number: 'desc' }, select: { number: true } });
+            return { ok: true as const, builds: [], newestBuildNumber: row?.number ?? null };
+        }
+        const rows = await tx.artifactDesignBuild.findMany({ where, orderBy: { number: 'desc' }, select: buildSummaryProjection });
+        return projectBuildSummariesInTx(tx, admitted.artifact, rows);
+    });
 }
 
 export async function listArtifactDesignBuilds(input: BuildRequest) {

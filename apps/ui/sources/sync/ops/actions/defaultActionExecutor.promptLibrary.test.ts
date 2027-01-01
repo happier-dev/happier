@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +14,7 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
 import {
-    DIRECT_ROUTE_GRANT_AUDIENCE_V1} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV1';
+    DIRECT_ROUTE_GRANT_AUDIENCE_V1} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import {
     DIRECT_ROUTE_GRANT_TTL_MS} from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import {
@@ -411,7 +412,7 @@ async function servePromptTransfers() {
             machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope,
             iat: now, exp: now + request.ttlMs, aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1, endpointFingerprint: request.endpointFingerprint,
             iroh: request.iroh, proofKind: request.kind, ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
-            signature: { keyId: 'fixture-key', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 2).toString('base64url') } });
+            signature: { keyId: 'fixture-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 2).toString('base64url') } });
         return { body: { ok: true, grant } };
     } });
     const exportedBytes = new TextEncoder().encode(JSON.stringify(registryFixture.files));
@@ -601,7 +602,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
         const { default: nacl } = await import('tweetnacl');
         const machine = { ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account-a' }),
-            installationId: 'template-update-installation', installationPublicKey: Buffer.from(nacl.box.keyPair().publicKey).toString('base64') };
+            installationId: 'template-update-installation', installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
         homes.answer(serverId, '/v1/machines', { body: [machine] });
         homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
         vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) => homes.request(url, init));
@@ -1198,7 +1199,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const originFor = (machineId: string) => ({ serverIdentityId: account.serverIdentityId!,
             materializationRef: { machineId, pluginId, materializationId: machineId } });
         const published = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }),
-            installationId: 'plugin-installation', installationPublicKey: Buffer.from(nacl.box.keyPair().publicKey).toString('base64'),
+            installationId: 'plugin-installation', installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
             metadata: encodePlainMachineStoredContent(machine.metadata), daemonState: encodePlainMachineStoredContent(machine.daemonState) };
         homes.answer(serverId, '/v1/machines', { body: [published] });
         homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: published } });
@@ -1671,12 +1672,14 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(rpc.session).not.toHaveBeenCalled();
     });
 
-    it.each([
+    it.each<Readonly<{ deliveryMode: 'brokered' | 'direct' | 'vendor-native'; applyTiming?: 'immediate' | 'next_prompt'; explicit: boolean; saved?: true }>>([
         { deliveryMode: 'brokered', applyTiming: 'next_prompt', explicit: true },
         { deliveryMode: 'brokered', applyTiming: 'immediate', explicit: false },
-        { deliveryMode: 'direct', applyTiming: 'next_prompt', explicit: false },
+        { deliveryMode: 'direct', applyTiming: 'immediate', explicit: false },
+        { deliveryMode: 'direct', applyTiming: undefined, explicit: true, saved: true },
+        { deliveryMode: 'direct', applyTiming: 'next_prompt', explicit: false, saved: true },
         { deliveryMode: 'vendor-native', applyTiming: 'next_prompt', explicit: false },
-    ] as const)('requires restart for an active Team change: %j', async ({ deliveryMode, applyTiming, explicit }) => {
+    ])('asks for a restart only when the next message would not use the active Team change: %j', async ({ deliveryMode, applyTiming, explicit, saved }) => {
         const ref = { source: 'team_resource' as const, resourceId: 'resource-1', teamId: 'team-1',
             expectedResourceRevision: 0, deliveryMode,
             agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'muse-spark-1.2' };
@@ -1684,11 +1687,12 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         if (deliveryMode === 'direct') await admitDirectTeamModelOnOwnMachine();
         const { source: _source, ...retainedSelection } = ref;
         const result = await createDefaultActionExecutor().execute('session.model.set', {
-            sessionId: 'session_1', applyTiming,
+            sessionId: 'session_1', ...(applyTiming ? { applyTiming } : {}),
             ...(explicit ? { teamCredentialModel: { kind: 'team_credential_provider_model' as const,
                 ...retainedSelection, modelId: 'muse-spark-1.3' } } : { modelId: 'muse-spark-1.3' }),
         }, { serverId, surface: 'ui' });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'restart_required' });
+        expect(result, JSON.stringify(result)).toMatchObject(saved
+            ? { ok: true, result: { status: 'intent_updated' } } : { ok: false, errorCode: 'restart_required' });
         expect(SessionModelSelectionV2Schema.parse(remote.readMetadata().modelSelectionIntentV2).ref).toEqual({ ...ref, modelId: 'muse-spark-1.3' });
         const [write] = remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input));
         if (deliveryMode !== 'vendor-native') {

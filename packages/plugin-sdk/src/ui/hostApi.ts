@@ -680,6 +680,8 @@ export interface PluginUiHostApi {
     pageBack?(options?: PluginCancellationOptions): Promise<void>;
     /** Open Event authoring or the requested source setup form. The person still submits any change. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
+    /** Open the Account's assignment switch. Opening does not create or start anything. */
+    openAssignmentStart?(options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */
     settleEphemeralInput(
         settlement: PluginUiEphemeralInputSettlementV1,
@@ -958,6 +960,8 @@ export interface PluginUiHostApi {
         includeActivity?: boolean;
         /** Adds `modelSelection`: the model and connection this Session runs on, when the viewer owns that choice. */
         includeModelSelection?: boolean;
+        /** Include the stop word for an archived Session that ended by stopping. */
+        includeArchivedStop?: true;
         /** Include waiting answers on pending permissions when the Home still holds them. */
         includeWaitingAnswer?: true;
     }>): Promise<SessionStateV1 | null>;
@@ -983,6 +987,8 @@ export interface PluginUiHostApi {
         options?: PluginCancellationOptions & Readonly<{
             /** Match the read's activity demand; false ignores transcript-only changes. Defaults to true. */
             includeActivity?: boolean;
+            /** Match the read's demand for archived stop evidence. */
+            includeArchivedStop?: true;
             /** Match the read's demand for waiting-answer changes. */
             includeWaitingAnswer?: true;
         }>,
@@ -1017,6 +1023,11 @@ export interface PluginUiHostApi {
     diagnostic(data: PluginDiagnosticData): void;
     readClipboard(options?: PluginCancellationOptions): Promise<string>;
     writeClipboard(value: string, options?: PluginCancellationOptions): Promise<void>;
+    /**
+     * Copy one picture (PNG, base64 without a data-URI prefix). Installed only where the person's App can put a
+     * picture on its clipboard; rejects when the App or browser refuses. Call it from the press that asks for it.
+     */
+    writeClipboardImage?(pngBase64: string, options?: PluginCancellationOptions): Promise<void>;
     openExternalLink(url: string, options?: PluginCancellationOptions): Promise<void>;
     /**
      * Open an exact integration resource using the Account's preferred destination. A Share presentation hangs from

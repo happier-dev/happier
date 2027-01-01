@@ -1,10 +1,71 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 
 import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshotRefreshLoop';
-import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
+import { observePluginUiFeatureDecisions } from '@/features/featureDecisionService';
+import { createServerFeaturesSnapshotStore, createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
+import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createLocalServicesDaemonFeatureGate } from './local/services/featureGate';
 
 describe('startServerFeaturesSnapshotRefreshLoop', () => {
+  it('invalidates once for READY decision changes and ignores a retained READY answer across a Home outage', async () => {
+    let enabled = false;
+    let homeAvailable = true;
+    const fetchSnapshot = vi.fn(async (): Promise<CliServerFeaturesSnapshot> => {
+      if (!homeAvailable) throw new Error('Home temporarily unavailable');
+      return {
+        status: 'ready',
+        provenance: 'authenticated',
+        features: FeaturesResponseSchema.parse({
+          features: {
+            plugins: {
+              enabled: true,
+              ui: {
+                enabled: true,
+                hostedWeb: { enabled },
+                reactNativeBundles: { enabled },
+              },
+            },
+          },
+          capabilities: {},
+        }),
+      };
+    });
+    const invalidateProjection = vi.fn();
+    const store = createServerFeaturesSnapshotStore({ fetchSnapshot });
+    const unsubscribe = observePluginUiFeatureDecisions(store.subscribe, invalidateProjection);
+    const loop = startServerFeaturesSnapshotRefreshLoop({
+      refresh: async () => { await store.refresh(); },
+      hasReadySnapshot: () => store.getSnapshot()?.status === 'ready',
+      isTransitionActive: store.isRefreshTransitionActive,
+      transitionIntervalMs: 30_000,
+    });
+    try {
+      await loop.refresh();
+      expect(invalidateProjection).toHaveBeenCalledOnce();
+      homeAvailable = false;
+      await loop.refresh();
+      expect(store.getSnapshot()?.status).toBe('ready');
+      expect(invalidateProjection).toHaveBeenCalledOnce();
+      homeAvailable = true;
+      await loop.refresh();
+      expect(invalidateProjection).toHaveBeenCalledOnce();
+      enabled = true;
+      await loop.refresh();
+      expect(invalidateProjection).toHaveBeenCalledTimes(2);
+      await loop.refresh();
+      expect(invalidateProjection).toHaveBeenCalledTimes(2);
+      enabled = false;
+      await loop.refresh();
+      expect(invalidateProjection).toHaveBeenCalledTimes(3);
+      await loop.refresh();
+      expect(invalidateProjection).toHaveBeenCalledTimes(3);
+    } finally {
+      unsubscribe();
+      loop.stop();
+    }
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();

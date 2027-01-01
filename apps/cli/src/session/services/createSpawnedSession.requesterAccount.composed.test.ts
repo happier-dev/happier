@@ -1,16 +1,18 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import axios, { AxiosHeaders } from 'axios';
 import { randomBytes } from 'node:crypto';
-import nacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createApiSessionSocketStub, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
-import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema, SessionSpawnNewInputV2Schema, accountSettingsParse } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -29,7 +31,7 @@ import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -73,13 +75,28 @@ afterEach(async () => {
 });
 
 it.each([
-  { mode: 'plain', credentialAccountId: 'custodian' },
-  { mode: 'e2ee', credentialAccountId: 'custodian' },
-  { mode: 'e2ee', credentialAccountId: 'requester' },
-] as const)('creates only with the no-box PAT requester Account custody ($mode, $credentialAccountId)', async ({ mode, credentialAccountId }) => {
+  { mode: 'plain', credentialAccountId: 'custodian', quietMinutes: undefined },
+  { mode: 'plain', credentialAccountId: 'custodian', quietMinutes: null },
+  { mode: 'e2ee', credentialAccountId: 'custodian', quietMinutes: undefined },
+  { mode: 'e2ee', credentialAccountId: 'requester', quietMinutes: undefined },
+  ...(['plain', 'e2ee'] as const).flatMap(mode => [undefined, 3, 8].map(quietMinutes => ({
+    mode, credentialAccountId: 'requester' as const, quietMinutes, receiverLock: true,
+  }))),
+] as const)('creates only with the no-box PAT requester Account custody ($mode, $credentialAccountId, quiet: $quietMinutes, company lock: $receiverLock)', async row => {
+  const { mode, credentialAccountId, quietMinutes } = row;
+  const receiverLock = 'receiverLock' in row;
+  if (receiverLock) {
+    const original = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+    Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: {
+      status: 'loaded', policy: { schemaVersion: 2, organization: 'Receiver company', sessionDefaults: {
+        locked: true, values: { settings: { coordinationHelperQuietReport: { afterMinutes: 8 } } },
+      } },
+    } });
+    onTestFinished(() => { Object.defineProperty(configuration, 'organizationPolicy', original); });
+  }
   cancellation = new AbortController();
-  const sessionId = `requester-${mode}-${credentialAccountId}-session`;
-  const keys = nacl.sign.keyPair();
+  const sessionId = `requester-${mode}-${credentialAccountId}-${quietMinutes}-session`;
+  const keys = installationKeyPairFixture();
   // Socket.IO is the remote Machine boundary used for directory preflight.
   // The published Machine is Plain independently of the requester's Account mode.
   vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({
@@ -118,7 +135,15 @@ it.each([
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'requester-birth',
     executionTarget: { serverId: 'home-a', machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false });
+    connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false,
+    ...(receiverLock ? { manager: { sessionId: 'lead-session' } } : {}),
+    ...(quietMinutes !== undefined ? { startSettings: { coordinationHelperQuietReport: { afterMinutes: quietMinutes } } } : {}),
+  });
+  if (receiverLock) retainRestrictedSessionBirthCarrier(authorization, { startValues: { crewLeadMemoryEnabled: false } });
+  const senderContext = { homeDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } };
+  const senderBirthSettings = resolveSessionBirthSettingsV1({
+    ...senderContext, nearer: [{ source: 'request', settings: input.startSettings }],
+  }, {}, { record: {} });
   const signed = { authorizationToken: authorization.token, effectActionId: 'template.instantiate',
     target: authorization.binding.target, installationId: 'installation-1', requestId: authorization.binding.requestId,
     publicKey: keys.publicKey };
@@ -136,7 +161,7 @@ it.each([
       expect(verifyExternalActionMachineRequestV1({ ...signed, effectActionId: 'home.governance.get',
         method: 'POST', path: url.pathname, body: config.data,
         signature: String(headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) })).toBe(true);
-      return { status: 200, data: { homeDefaults: null } };
+      return { status: 200, data: { homeDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } } };
     }
     unexpectedRequests.push(`REQUEST ${url}`);
     throw new Error(`Unexpected HTTP request ${url}`);
@@ -260,6 +285,8 @@ it.each([
   });
   const context: ActionExecutorContext = { surface: 'rpc', authority: 'account_automation', actionCaller: { kind: 'host' }, signal: cancellation.signal,
     runtimeAccountId: 'requester', serverId: 'home-a', serverIdentityId: 'home-a', actionRequestId: 'requester-birth',
+    ...(receiverLock || mode === 'plain' ? { sessionCreationDefaults: { context: senderContext, authoredChoices: { executionTarget: input.executionTarget },
+      ...senderBirthSettings } } : {}),
     externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target,
     externalActionCredential: { accountId: 'requester', principalId: 'requester', credentialId: 'pat', grant },
     machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'machine-1',
@@ -274,10 +301,42 @@ it.each([
   });
   runningInvocation = invocation;
   const result = await invocation;
+  if (receiverLock && quietMinutes === 3) {
+    expect(result).toMatchObject({ ok: false, errorCode: 'organization_policy_locked', effectAttempted: false });
+    expect(births).toEqual([]);
+    expect(spawn).not.toHaveBeenCalled();
+    return;
+  }
+  if (receiverLock) {
+    expect(result, JSON.stringify({ result, events, unexpectedRequests })).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+    expect(births).toHaveLength(1);
+    const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode,
+      envelope: bornSession?.ownerMetadata, material: credentials.encryption });
+    expect(opened).toMatchObject({ ok: true, ownerMetadata: { runtime: { tellLeadWhenQuietAfterMs: 480_000 } } });
+    if (!opened.ok) throw new Error('Expected the requester to open the birth');
+    expect(opened.ownerMetadata.work?.sessionStartSettingsV1).toMatchObject({
+      coordinationHelperQuietReport: { value: { afterMinutes: 8 }, source: 'policy', fixed: true },
+    });
+    return;
+  }
   if (mode === 'plain' || credentialAccountId === 'requester') {
     expect(result, JSON.stringify({ result, currentnessReads, birthCount: births.length, events, unexpectedRequests })).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
     expect(currentnessReads).toEqual(['requester', 'requester']);
     expect(births).toHaveLength(1);
+    if (mode === 'plain') {
+      if (quietMinutes === undefined) {
+        expect(bornSession?.ownerMetadata).toMatchObject({ t: 'plain',
+          v: { work: { sessionStartSettingsV1: { coordinationHelperQuietReport: { value: { afterMinutes: 3 }, source: 'home' } } } },
+        });
+      } else {
+        expect(bornSession?.ownerMetadata).toMatchObject({
+          t: 'plain',
+          v: { work: { sessionStartSettingsV1: { coordinationHelperQuietReport: {
+            value: { afterMinutes: quietMinutes }, source: 'request',
+          } } } },
+        });
+      }
+    }
     expect(unexpectedRequests).toEqual([]);
     expect(events).toEqual(['birth', 'machine-binding-read', 'machine-binding-write', 'onboarding']);
     expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: sessionId, freshSessionCreation: true }),
@@ -298,7 +357,7 @@ it.each([
 
 // A guest starts a Session on another person's Machine. Home answers the guest's signed Start and hides
 // the Session from the Machine owner's credential alone, as its Session detail route does.
-async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; homeKeyAfterLaunch?: true; retry?: true | 'unreadable' } = {}) {
+async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?: false; withholdKeyAfterLaunch?: true; homeKeyAfterLaunch?: true; retry?: true | 'unreadable'; guestCapacity?: { first: number; onRetry: number }; nativeResume?: true } = {}) {
   return await withRestrictedMachineStartupClient(async installed => {
     const [sessionId, machineId, homeId, serverHttpBaseUrl] = ['guest-session', 'owner-machine', 'srv_cliFixture', 'http://home.test'];
     const { installationId } = installed;
@@ -336,11 +395,11 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
       sealedStart = sealManagedControllerActionCodecV1({ authorization: minted, restrictedSessionBirth: birth,
         material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-        ...await loadInstallationKeysV1({ installationPublicKey: installed.installationEd25519Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes });
+        ...await loadInstallationKeysV1({ installationMlDsa65PublicKey: installed.installationMlDsa65Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes });
       const recoverySecret = randomBytes(32);
       const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
       const recipient = { v: 1 as const, homeId, machineId, installationId, accountId: 'machine-owner',
-        installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+        installationMlDsa65Pk: installed.installationMlDsa65Pk, installationXWingPk: installed.installationXWingPk };
       const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
       const sealSessionKey = async (key: Uint8Array) => {
         const sealed = paired && await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: key, binding: paired, expected: recipient,
@@ -384,7 +443,7 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
       if (path.startsWith('/v2/sessions')) {
         const signature = AxiosHeaders.from(config?.headers).get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER);
         if (!signature || !verifyExternalActionMachineRequestV1({ authorizationToken: 'home-signed-start', effectActionId: 'session.spawn_new',
-          target, installationId, requestId: 'guest-request', publicKey: decodeBase64(installation.publicKey, 'base64url'),
+          target, installationId, requestId: 'guest-request', publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
           method: 'GET', path, signature: String(signature) })) {
           ownerReads.push(path);
           return { status: 404, data: { error: 'Session not found' } };
@@ -424,6 +483,13 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
     };
     const start = () => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createSpawnedSession({ credentials, serverIdentityId: homeId,
       directory: '/repo', machineId, accountEncryptionCurrentness: null, sessionCreationTag: creationTag,
+      ...(options.nativeResume ? { resume: 'retained-provider-session' } : {}),
+      ...(options.guestCapacity ? {
+        startSettingsApplied: { coordinationWorkAtOnce: {
+          value: { limit: retrying ? options.guestCapacity.onRetry : options.guestCapacity.first }, source: 'request' as const,
+        } },
+        accountSettings: { coordinationWorkAtOnce: { limit: 9 } },
+      } : {}),
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       initialInput: { text: 'Start here.' },
       // The Start Action hands over only a root that carries the signed first-input tag.
@@ -441,8 +507,11 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
         return { type: 'success', sessionId, sessionCreationOutcome: committed.session.sessionCreationOutcome };
       } } }));
     const retry = () => { launched = false; retrying = true; return start(); };
+    const first = await start();
+    const firstMetadata = bornSession?.ownerMetadata;
+    const retried = options.retry ? await retry() : undefined;
     return { sessionId, homeId, machineId, creationTag, authorization, dataKey, admitted, ownerReads,
-      first: await start(), retried: options.retry ? await retry() : undefined };
+      first, retried, firstMetadata, reopenedMetadata: bornSession?.ownerMetadata };
   });
 }
 
@@ -463,6 +532,23 @@ it.each(['plain', 'e2ee'] as const)("admits a guest's first message as the guest
   expect(f.admitted).toHaveLength(2);
   expect(f.admitted[1]!.request.requestEqualityEvidenceV1).toEqual(f.admitted[0]!.request.requestEqualityEvidenceV1);
   expect(f.ownerReads).toEqual([]);
+});
+
+it('leaves capacity absent when continuing a native Provider Session', async () => {
+  const birth = await startAsGuest('plain', { nativeResume: true, guestCapacity: { first: 3, onRetry: 7 } });
+  expect(birth.first).toMatchObject({ disposition: 'created' });
+  const metadata = birth.firstMetadata;
+  if (metadata?.t !== 'plain') throw new Error('Expected plain Session metadata');
+  expect(metadata.v).not.toHaveProperty('workCapacityV1');
+});
+
+it("keeps the guest's own initial capacity when reopening on another person's Machine", async () => {
+  const birth = await startAsGuest('plain', { retry: true, guestCapacity: { first: 3, onRetry: 7 } });
+  expect(birth.first).toMatchObject({ disposition: 'created' });
+  expect(birth.firstMetadata).toMatchObject({ t: 'plain', v: { workCapacityV1: { v: 1, limit: 3 } } });
+  expect(birth.retried).toMatchObject({ disposition: 'rejoined' });
+  expect(birth.reopenedMetadata).toEqual(birth.firstMetadata);
+  expect(birth.ownerReads).toEqual([]);
 });
 
 it.each(['plain', 'e2ee'] as const)("refuses a first message the guest did not sign instead of sending it as the Machine owner (%s)", async mode => {

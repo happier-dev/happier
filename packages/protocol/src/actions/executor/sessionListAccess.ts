@@ -1,5 +1,6 @@
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isAgentCurrentSessionPermissionActionIdV1, isWorkflowReviewSessionScopeAction, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
+import { isOriginlessPrivateAccountWorkflowInvocationV1 } from '../invocationAuthority.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
 import { isUnapprovedWorkForAnotherPersonV1, readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
 import { normalizeSessionTargetV1, type SessionTargetV1 } from '../sessionTargetV1.js';
@@ -63,10 +64,14 @@ export function isAutonomousSessionListSurface(surface: unknown): boolean {
 }
 
 /** Selects Home's requester Session corpus for Account-backed Agent Actions. */
-export function usesRequesterSessionCorpus(context: ActionExecutorContext): boolean {
+export function usesRequesterSessionCorpus(context: ActionExecutorContext, requestedRoot?: unknown): boolean {
+  if (context.surface !== 'agent' || context.sessionListAccess !== undefined) return false;
   // Normalizing a Session caller to the Agent surface preserves its host's corpus.
-  return context.surface === 'agent' && context.actionCaller?.kind !== 'workflowRun'
-    && context.sessionListAccess === undefined;
+  const caller = context.actionCaller;
+  if (caller?.kind !== 'workflowRun') return true;
+  // The Workflow step names the exact root Session. Home checks access to it for this Account.
+  return typeof requestedRoot === 'string' && requestedRoot.trim().length > 0
+    && isOriginlessPrivateAccountWorkflowInvocationV1(context);
 }
 
 /** Input fields that address a Happier Session. Browser, provider and imported sessions carry their own field names. */
@@ -203,6 +208,10 @@ export function resolveActionSessionListAccessFailure(
   }
   if (!isAutonomousSessionListSurface(context?.surface)) return null;
   if (hasMountedUiPluginOrigin(context)) return null;
+  if (context?.actionCaller?.kind === 'workflowRun') {
+    const request = readRecord(input);
+    if (usesRequesterSessionCorpus(context, request.underSessionId ?? readRecord(request.query).underSessionId)) return null;
+  }
   // A connected assistant, or an MCP client that uses this computer's own sign-in, lists for its Account.
   // Home admits the read and narrows it to a restricted key's Sessions.
   if (context?.surface === 'mcp' && (context.actionCaller?.kind ?? 'host') === 'host'

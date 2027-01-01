@@ -89,7 +89,7 @@ describe('installVersionedPayload default release-channel persistence', () => {
         }
     });
 
-    it('keeps the installed default channel when another channel is installed or self-updated, and sets it on first install or explicit selection', async () => {
+    it('keeps the default from the first install when another channel is installed or self-updated', async () => {
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-install-versioned-payload-channel-'));
         const env = { ...process.env, HAPPIER_HOME_DIR: homeDir };
         const statePath = resolveDefaultManagedReleaseChannelStatePath({ processEnv: env });
@@ -113,15 +113,31 @@ describe('installVersionedPayload default release-channel persistence', () => {
                 expect(await readJsonReleaseChannel(statePath)).toBe('stable');
                 expect(await readFile(defaultShimPath, 'utf8')).toBe('stable-version');
             }
+        } finally {
+            await rm(homeDir, { recursive: true, force: true });
+        }
+    });
 
-            // The installer's explicit channel choice still selects the default.
+    it('sets the default to the explicitly selected channel during install', async () => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'happier-install-versioned-payload-selection-'));
+        const env = { ...process.env, HAPPIER_HOME_DIR: homeDir };
+        const statePath = resolveDefaultManagedReleaseChannelStatePath({ processEnv: env });
+        const binaryName = process.platform === 'win32' ? 'happier.exe' : 'happier';
+
+        try {
+            await installVersionedPayload({
+                componentId: 'happier-cli', versionId: '1.0.0', processEnv: env,
+                payloadRoot: await createPayload(homeDir, '1.0.0', 'stable-version', binaryName),
+            });
+            expect(await readJsonReleaseChannel(statePath)).toBe('stable');
+
             await installVersionedPayload({
                 componentId: 'happier-cli', versionId: '2.0.0-preview.3', channel: 'preview', processEnv: env,
                 payloadRoot: await createPayload(homeDir, '2.0.0-preview.3', 'preview-selected', binaryName),
                 selectAsDefaultReleaseChannel: true,
             });
             expect(await readJsonReleaseChannel(statePath)).toBe('preview');
-            expect(await readFile(defaultShimPath, 'utf8')).toBe('preview-selected');
+            expect(await readFile(join(homeDir, 'bin', binaryName), 'utf8')).toBe('preview-selected');
         } finally {
             await rm(homeDir, { recursive: true, force: true });
         }

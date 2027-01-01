@@ -29,7 +29,7 @@ afterEach(() => {
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 type Node = ReturnType<Screen['findAll']>[number];
 
-const TITLE = 'NLDW3-5-36-33';
+const TITLE = 'NODE3-5-36-33';
 
 async function renderRailRow(yields: boolean) {
   const { Item } = await import('./Item');

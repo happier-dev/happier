@@ -83,6 +83,63 @@ describe('AgentInput (chip ordering)', () => {
         expect(chip?.findByType(Icon).props.name).toBe('code');
     }, 90_000);
 
+    it('stands in ink only where the person chose something for this start', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const iconColors = async (chosen: boolean) => {
+            const screen = await renderScreen(<AgentInput value="" placeholder="Message"
+                onChangeText={() => {}} onSend={() => {}} autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                profileSelectionLabel="Code" onProfileClick={() => {}} machineName="Mac" onMachineClick={() => {}}
+                agentType="opencode" permissionMode="read-only" onPermissionClick={() => {}} onPermissionModeChange={() => {}}
+                onAcpSessionModeChange={() => {}} acpSessionModeSelectedIdOverride={chosen ? 'plan' : null}
+                acpSessionModeOptionsOverride={[{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }]}
+                chosenForStart={{ startAs: chosen, agent: chosen, permission: chosen, machine: chosen }} />);
+            return Object.fromEntries(['profile', 'permission', 'session-mode', 'machine'].map(id =>
+                [id, screen.findByTestId(`agent-input-${id}-chip`)?.findByType(Icon).props.color]));
+        };
+        const { lightTheme } = await import('@/theme');
+        const all = (color: string) => ({ profile: color, permission: color, 'session-mode': color, machine: color });
+        expect(await iconColors(false)).toEqual(all(lightTheme.colors.composer.chipTint));
+        expect(await iconColors(true)).toEqual(all(lightTheme.colors.text.primary));
+    }, 90_000);
+
+    it('names a hand-picked permission mode, and on a phone the session mode, only to a screen reader', async () => {
+        const { Dimensions } = await import('react-native');
+        const { AgentInput } = await import('./AgentInput');
+        const { Icon } = await import('@/components/ui/icons/Icon');
+        const window = vi.spyOn(Dimensions, 'get');
+        const chipsAt = async (width: number, level?: 'own', agentType = 'opencode') => {
+            window.mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+            const screen = await renderScreen(<AgentInput value="" placeholder="Message"
+                onChangeText={() => {}} onSend={() => {}} autocompleteKinds={[]} autocompleteSuggestions={async () => []}
+                agentType={agentType} permissionMode={level ? 'default' : 'read-only'} onPermissionModeChange={() => {}}
+                approvalInvolvement={level ? { value: level, refusal: null, onChange: () => {} } : undefined}
+                onAcpSessionModeChange={() => {}} acpSessionModeSelectedIdOverride="plan"
+                acpSessionModeOptionsOverride={[{ id: 'build', name: 'Build' }, { id: 'plan', name: 'Plan' }]} />);
+            const read = (id: string) => {
+                const chip = screen.findByTestId(id)!;
+                return { name: chip.props.accessibilityLabel, icon: chip.findByType(Icon).props.name,
+                    drawn: chip.findAll(node => typeof node.type === 'string' && typeof node.children[0] === 'string').map(node => node.children[0]) };
+            };
+            return { permission: read('agent-input-permission-chip'), mode: read('agent-input-session-mode-chip') };
+        };
+        try {
+            const desktop = await chipsAt(1440);
+            expect(desktop.permission).toMatchObject({ name: expect.stringMatching(/readOnly/i), icon: 'shield-check', drawn: [] });
+            expect(desktop.mode).toEqual({ name: 'Plan', icon: 'rocket-launch', drawn: ['Plan'] });
+            const phone = await chipsAt(390);
+            expect(phone.permission.drawn).toEqual([]);
+            expect(phone.mode).toEqual({ name: 'Plan', icon: 'rocket-launch', drawn: [] });
+            // An Agent the person added themselves has no wording of its own, so the shared name is heard.
+            expect((await chipsAt(1440, undefined, 'registry-f6f3c5c8f04a-goose')).permission)
+                .toMatchObject({ name: expect.stringMatching(/readOnly/i), drawn: [] });
+            // A level other than the usual keeps its name where there is room for it.
+            expect((await chipsAt(1440, 'own')).permission.drawn).toEqual(['leveledSettings.involvement.own']);
+        } finally {
+            window.mockRestore();
+        }
+    }, 90_000);
+
     it('keeps machine on the secondary wrap row before path/resume, with the trailing cluster read last', async () => {
         const { AgentInput } = await import('./AgentInput');
 

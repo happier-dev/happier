@@ -8,14 +8,15 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import type { PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
+import { settlePluginAccountExecution, type PluginAccountExecutionAdmission } from '@/sync/domains/plugins/availability/reader';
+import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable,
     type PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
-import { mergeInstalledPluginUiProjections } from '@/sync/domains/plugins/ui/projectionUnion';
+import { mergeInstalledPluginUiProjections, readCurrentDaemonPluginActivationFailureCode } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readEnvironmentTelemetryActionCarrier } from '@/sync/ops/machinePluginActionRequest';
 import { isMachineAvailabilityProjectionFailure } from '@/sync/ops/machineContributionRegistryProjection';
 import type { DispatchPluginSurfaceActionInput, PluginSurfaceContributedActionBinding } from './pluginSurfaceActionDispatch';
-import { createPluginSurfaceActionFailure as failure } from './actionFailure';
+import { createPluginSurfaceActionPreInvocationFailure as preInvocationFailure } from './actionFailure';
 
 export function isPresentedPluginSurfaceActionControl(input: DispatchPluginSurfaceActionInput): boolean {
     const context = input.hostAction?.context;
@@ -102,7 +103,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
     identity: PluginContributionIdentityV1, machine?: PluginSurfaceContributedActionBinding,
     accountLifetime = input.actionAccountLifetime ?? machine?.accountLifetime,
     accountDeclaration?: PluginAccountExecutionAdmission,
-): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
     // Explicitly addressed Environment reads use the admitted collector or watcher.
     if (machine) {
         const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'telemetry');
@@ -112,7 +113,15 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
         const availability = readPluginAccountAvailability(accountLifetime.scope);
         // A nested caller can supply the declaration it just read for placement.
         // The projection and its occurrence still come from the current owner.
-        const accountExecution = accountDeclaration ?? await availability.ensureCurrentAccountExecution(identity.pluginId);
+        let accountExecution = accountDeclaration ?? await availability.ensureCurrentAccountExecution(identity.pluginId);
+        const signal = input.signal;
+        if (input.waitForAccountReadiness && signal && accountExecution.kind === 'unavailable'
+            && accountExecution.code === 'account_availability_not_loaded') {
+            const settled = await withActionAccountRequestSignal({ accountLifetime }, signal,
+                requestSignal => settlePluginAccountExecution(availability, identity.pluginId, requestSignal ?? signal));
+            if (!settled) return null;
+            accountExecution = settled;
+        }
         const account = availability.readAccountUiProjection();
         const resolveAccount = createPluginUiProjectedActionResolver(account?.actionsById);
         const accountAction = resolveAccount(identity);
@@ -126,7 +135,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
                     && candidate.localId === identity.localId ? action : input.resolveContributedAction?.(candidate) ?? null,
             };
             const acquiredAction = resolveProjectedContributedAction(acquired, identity);
-            if (!acquiredAction) return failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
+            if (!acquiredAction) return preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
             if (input.settleAcquiredAccountClientAction && acquiredAction.execution.target === 'client') {
                 await input.settleAcquiredAccountClientAction(acquiredAction);
             }
@@ -140,7 +149,7 @@ export async function acquirePluginSurfaceContributedAction(input: DispatchPlugi
 export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime = input.actionAccountLifetime ?? machine.accountLifetime,
-): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
     const telemetry = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'telemetry');
     return telemetry ?? acquireProjectedMachineAction(input, identity, machine, accountLifetime);
 }
@@ -148,28 +157,33 @@ export async function acquirePluginSurfaceMachineAction(input: DispatchPluginSur
 async function acquireProjectedMachineAction(input: DispatchPluginSurfaceActionInput,
     identity: PluginContributionIdentityV1, machine: PluginSurfaceContributedActionBinding,
     accountLifetime: PluginSurfaceContributedActionBinding['accountLifetime'],
-): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof failure> | null> {
+): Promise<DispatchPluginSurfaceActionInput | ReturnType<typeof preInvocationFailure> | null> {
     // Reuse this plugin's Actions at the current revision. The daemon still
     // checks the expected occurrence before execution.
     const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.machineId, serverId: machine.serverId,
         accountLifetime, signal: input.signal,
         sections: [daemonProjectionPluginSectionId('actionsById', identity.pluginId)], reuseFreshReady: true });
-    const unavailable = () => failure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
+    const unavailable = () => preInvocationFailure('unavailable', 'plugin_surface_action_projection_unavailable', { retryable: false });
     if (loaded?.kind === 'error' && loaded.reason === 'access-denied') {
         const database = acquireUnpinnedEnvironmentCarrierAction(input, identity, machine, 'database');
         if (database) return database;
     }
     // Machine admission's availability fact is the typed cause; it passes through.
-    if (loaded?.kind === 'error' && isMachineAvailabilityProjectionFailure(loaded.reason)) return failure('unavailable', loaded.reason);
+    if (loaded?.kind === 'error' && isMachineAvailabilityProjectionFailure(loaded.reason)) return preInvocationFailure('unavailable', loaded.reason);
     if (loaded?.kind === 'unsupported' || (loaded?.kind === 'error' && loaded.retryAtMs === null)) return unavailable();
     if (loaded?.kind !== 'ready') return null;
-    if (!loaded.inputs.pluginUiProjection) return unavailable();
-    const projection = mergeInstalledPluginUiProjections(input.pluginUiProjection ? [input.pluginUiProjection] : [], loaded.inputs.pluginUiProjection);
+    const machineProjection = loaded.inputs.pluginUiProjection;
+    if (!machineProjection) return unavailable();
+    const machineAction = createPluginUiProjectedActionResolver(machineProjection.actionsById)(identity);
+    if (!isPluginProjectedActionExecutable(machineAction)) {
+        const activationFailureCode = readCurrentDaemonPluginActivationFailureCode(machineProjection, identity.pluginId);
+        return activationFailureCode ? preInvocationFailure('unavailable', activationFailureCode, { retryable: true }) : unavailable();
+    }
+    const projection = mergeInstalledPluginUiProjections(input.pluginUiProjection ? [input.pluginUiProjection] : [], machineProjection);
     if (!projection) return unavailable();
-    const resolveMachine = createPluginUiProjectedActionResolver(loaded.inputs.pluginUiProjection.actionsById);
     const resolveMerged = createPluginUiProjectedActionResolver(projection.actionsById);
     const acquired = { ...input, pluginUiProjection: projection,
         resolveContributedAction: (candidate: PluginContributionIdentityV1) => candidate.pluginId === identity.pluginId
-            && candidate.localId === identity.localId ? resolveMachine(candidate) : resolveMerged(candidate) };
+            && candidate.localId === identity.localId ? machineAction : resolveMerged(candidate) };
     return resolveProjectedContributedAction(acquired, identity) ? acquired : unavailable();
 }

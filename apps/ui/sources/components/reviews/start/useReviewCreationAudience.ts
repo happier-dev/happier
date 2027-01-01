@@ -120,13 +120,22 @@ function readReviewStartProject(
     const context = readSessionAcceptedWorkspaceContext(subject.session, scope, rows);
     return { source: projectSourceFact(context.projectContextSource), key: context.projectKey };
   }
-  const placement = { machineId: subject.machineId, path: subject.directory };
-  const resolution = rows.sessionProjectKeyResolver?.(placement, scope.serverId)
-    ?? resolveSessionProjectKeyV1(placement, scope.serverId, workspaceRefs, workspaceRefResolutionContextV1());
+  const resolution = readReviewStartDetachedProject(rows, scope, subject);
   return {
     source: projectSourceFact(resolveSessionProjectContextSourceV1({ resolution, workspaceRefs: workspaceRefs ?? [] })),
     key: resolution.kind === 'resolved' ? resolution.projectKey : undefined,
   };
+}
+
+export function readReviewStartDetachedProject(
+  rows: ProjectAccountRowsSnapshot,
+  scope: ServerAccountScope,
+  subject: Extract<ReviewStartProjectSubject, { kind: 'detached' }>,
+) {
+  const placement = { machineId: subject.machineId, path: subject.directory };
+  return rows.sessionProjectKeyResolver?.(placement, scope.serverId)
+    ?? resolveSessionProjectKeyV1(placement, scope.serverId, readProjectAccountWorkspaceRefs({ projectAccountRows: rows }),
+      workspaceRefResolutionContextV1());
 }
 
 /** One comparable fact, so the selector's result stays equal across unrelated Project pushes. */

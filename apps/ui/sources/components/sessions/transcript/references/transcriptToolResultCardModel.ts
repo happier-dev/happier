@@ -1,6 +1,7 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
-import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readContributedActionCall } from '@happier-dev/protocol/actions/happierActionToolResult';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { isTranscriptSessionBoardItemReplyCallV1 } from '@happier-dev/protocol/sessions/board';
 import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -10,16 +11,15 @@ import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/a
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isMemoryWriteActionV1, MemoryMutationResultV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
-import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionExecuteActionId, readHappierActionToolPayload, readHappierActionToolResultCandidates } from './happierActionToolResult';
+import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHappierActionToolResultCandidates } from './happierActionToolResult';
 import { readTranscriptBrowserActionIdentity } from './transcriptBrowserActionReference';
 import { resolveTranscriptComputerActionReference } from './transcriptComputerActionReference';
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
+import { readArtifactBodyVersionRouteParam } from '@/components/artifacts/artifactViewRoute';
+import { isChannelAnswerCall } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { isTranscriptDeploySuggestionCheckCall } from './transcriptDeploySuggestionReference';
 import { OFFICE_ACTION_REFS, OfficeEditResultSchema } from '@happier-dev/plugins-document-previews/office-action-contract';
-
-const officeEditActionId = formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit);
-
-import { readDesignBuildActionResultReference } from './designBuildActionResultModel';
+import { isDesignBuildSaveAction, readDesignBuildActionResultReference } from './designBuildActionResultModel';
 
 export { readDesignBuildActionResultReference };
 
@@ -36,29 +36,46 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
         case WORKFLOW_TRIGGER_ADD_ACTION_ID: return 'automation-draft';
     }
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
-    if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
-    if (readHappierActionExecuteActionId(tool.name, tool.input, isDesignPanelStartActionId)) return 'design-panel';
-    if (readDesignBuildActionResultReference(tool)) return 'design-build';
+    if (isChannelAnswerCall(tool)) return 'channel-answer';
+    if (actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
+        && readTranscriptDesignProposalOutputs(tool).some(output => isRecord(output) && 'designName' in output && 'changeCount' in output)) return 'design-proposal';
+    const action = readContributedActionCall(tool.name, tool.input)?.action;
+    if (action?.pluginId === DESIGN_PLUGIN_ID) {
+        if (action.localId === DESIGN_ACTION_IDS.proposalsCreate) return 'design-proposal';
+        if (action.localId === DESIGN_ACTION_IDS.panelStart) return 'design-panel';
+        if (isDesignBuildSaveAction(action)) return 'design-build';
+    }
     if (isTranscriptWorkflowDefinitionWrite(tool)) return 'workflow-definition';
     if (isTranscriptDeploySuggestionCheckCall(tool)) return 'deploy-suggestion';
-    if (readTranscriptOfficeEditReference(tool)) return 'office-edit';
+    if (readOfficeEditReference(tool, action)) return 'office-edit';
     if (readTranscriptBrowserActionIdentity({ toolName: tool.name, input: tool.input })) return 'browser';
     if (resolveTranscriptComputerActionReference({ toolName: tool.name, state: tool.state, input: tool.input, result: tool.result })) return 'computer';
     if (isTranscriptSessionBoardItemReplyCallV1({ toolName: tool.name, state: tool.state, input: tool.input, result: tool.result })) return 'board';
     return null;
 }
 
-/** A working-file edit points back to its checkout and its first changed place. */
+/** An edit points back to its file and its first changed place: a kept file at the version the edit made, a checkout's file as it is now. */
 export function readTranscriptOfficeEditReference(tool: ToolCall) {
-    if (tool.state !== 'completed' || !readHappierActionExecuteActionId(tool.name, tool.input,
-        (id): id is typeof officeEditActionId => id === officeEditActionId)) return null;
+    return readOfficeEditReference(tool, readContributedActionCall(tool.name, tool.input)?.action);
+}
+
+function readOfficeEditReference(tool: ToolCall, action: PluginContributionIdentityV1 | undefined) {
+    if (tool.state !== 'completed' || action?.pluginId !== OFFICE_ACTION_REFS.edit.pluginId
+        || action.localId !== OFFICE_ACTION_REFS.edit.localId) return null;
     for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
         const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
         const result = OfficeEditResultSchema.safeParse(output);
         if (!result.success || result.data.kind !== 'edited') continue;
         const { source, changes, after } = result.data.change;
         const place = changes[0]?.place;
-        if (source.kind !== 'workspaceFile' || !place) return null;
+        if (!place) return null;
+        // The page compares the version it opens with this one, so an older row doesn't pass off a later file as its own result.
+        const filePosition = { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: { place, sha256: after.sha256 } };
+        if (source.kind === 'artifact') {
+            const bodyVersion = readArtifactBodyVersionRouteParam(after.revision);
+            return bodyVersion === undefined ? null
+                : { name: null, format: place.format, sha256: after.sha256, resource: { kind: 'artifact' as const, artifactId: source.artifactId, bodyVersion, filePosition } };
+        }
         return {
             name: source.path.split(/[\\/]/).at(-1) || source.path,
             format: place.format,
@@ -68,7 +85,7 @@ export function readTranscriptOfficeEditReference(tool: ToolCall) {
                 workspaceId: source.workspaceId,
                 machineId: source.machineId,
                 path: source.path,
-                filePosition: { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: place },
+                filePosition,
             },
         };
     }
@@ -94,30 +111,11 @@ export function readTranscriptArtifactUpdateReference(tool: ToolCall) {
     return null;
 }
 
-/** An agent proposes a Design change through the Action itself, or through the command the open design publishes for it. */
-function isDesignProposalCall(tool: ToolCall, actionId: string | null): boolean {
-    if (actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID) {
-        return readTranscriptDesignProposalOutputs(tool).some(output => isRecord(output) && 'designName' in output && 'changeCount' in output);
-    }
-    return readHappierActionExecuteActionId(tool.name, tool.input, isDesignProposalCreateActionId) !== null;
-}
-
-function isDesignProposalCreateActionId(id: string): id is string {
-    const action = parseQualifiedPluginActionId(id);
-    return action?.pluginId === DESIGN_PLUGIN_ID && action.localId === DESIGN_ACTION_IDS.proposalsCreate;
-}
-
-function isDesignPanelStartActionId(id: string): id is string {
-    const action = parseQualifiedPluginActionId(id);
-    return action?.pluginId === DESIGN_PLUGIN_ID && action.localId === DESIGN_ACTION_IDS.panelStart;
-}
-
 /** The panel a start call drew: its Run is also its card on the Board. A refusal or a waiting approval has none. */
 export function readTranscriptDesignPanelReference(tool: ToolCall) {
     for (const output of readTranscriptDesignProposalOutputs(tool)) {
         if (!isRecord(output) || !isRecord(output.run) || typeof output.run.id !== 'string') continue;
-        const payload = readHappierActionToolPayload(tool.input);
-        const input = isRecord(payload) ? readHappierActionToolPayload(payload.input) : null;
+        const input = readContributedActionCall(tool.name, tool.input)?.input;
         return { itemId: output.run.id, brief: isRecord(input) && typeof input.brief === 'string' ? input.brief.trim() : '' };
     }
     return null;

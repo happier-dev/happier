@@ -24,7 +24,6 @@ import type {
   PublicProfilePreparedAppearanceV1,
 } from '@happier-dev/protocol/account/publicProfilePublication';
 import type { PublicProfilePreviewAdmission } from '@happier-dev/protocol/actions/executor/publicProfileActions';
-import type { BuiltinUsagePublicPresentationV1 } from '@happier-dev/protocol/widgets';
 
 import { AtmospherePreview, PublicPictureBand } from '@/components/atmosphere/look/AtmospherePreview';
 import { pictureCreditLine } from '@/components/atmosphere/look/pictureCredit';
@@ -96,29 +95,6 @@ const OWNER_POLICY: PublicProfilePolicyV1 = {
     PUBLIC_PROFILE_FIELDS_V1.map((field) => [field, true]),
   ) as PublicProfilePolicyV1['fields'],
 };
-const BLOCK_TITLE_KEYS = {
-  usage_period_summary: 'totals',
-  usage_parallel: 'parallel',
-  usage_rhythm: 'sky',
-  usage_breakdowns: 'crew',
-  usage_planet: 'planet',
-  usage_orbit: 'orbit',
-  usage_outcomes: 'shipped',
-} as const;
-
-function blockTitle(
-  presentation: BuiltinUsagePublicPresentationV1,
-): string | undefined {
-  if (presentation.widgetId === 'usage_flow') return t('usage.board.charts.inputRiver');
-  if (presentation.widgetId === 'usage_run_length' && presentation.inputs.style === 'runLength') {
-    return t('publicIdentity.publicData.fields.sessionDurations');
-  }
-  // Rhythm's hour forms are their own blocks: Night owl's "When agents work" and "Week tide".
-  const key = presentation.widgetId === 'usage_rhythm' && presentation.inputs.style === 'weekdayHour' ? 'hours'
-    : presentation.widgetId === 'usage_rhythm' && presentation.inputs.style === 'weekTide' ? 'tide'
-      : BLOCK_TITLE_KEYS[presentation.widgetId as keyof typeof BLOCK_TITLE_KEYS];
-  return key ? t(`publicIdentity.blocks.${key}`) : undefined;
-}
 
 function blockIds(view: PublicProfileEditorView | null): ReadonlySet<string> {
   return new Set(
@@ -197,7 +173,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
   const areaPeriod = privateDraft?.period ?? createPublicProfileDraft(record, { layout: { v: 1, items: [] } }).period;
   const areaUsage = usePublicProfileUsageContext(areaPeriod);
   const presetNames = React.useMemo(publicProfilePresetNames, []);
-  const widgetArea = usePublicProfileWidgetArea(serverId, execution, blockTitle, areaUsage.context, presetNames);
+  const widgetArea = usePublicProfileWidgetArea(serverId, execution, areaUsage.context, presetNames);
   const draft = React.useMemo(() => privateDraft && widgetArea.candidate
     ? { ...privateDraft, layout: widgetArea.candidate.layout } : privateDraft, [privateDraft, widgetArea.candidate?.layout]);
   const [mode, setMode] = React.useState<'edit' | 'preview'>('edit');

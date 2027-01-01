@@ -1,10 +1,9 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -101,10 +100,10 @@ it('lets the recipient list and create pull requests using the custodian DIRECT 
     app.addHook('onRequest', async request => { if (request.url.endsWith('/direct-material')) materialReads += 1; });
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const token = await createAccountTokenForTests(selected.recipient.id, { kind: 'account', authority: 'present_user' });
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     await db.machine.update({ where: { id: selected.machine.id }, data: {
-        installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
+        installationId, installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
         pluginMaterializationRevision: BigInt(1),
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
     } });

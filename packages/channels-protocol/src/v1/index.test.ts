@@ -1,3 +1,6 @@
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     AutomationResultDeliveryInputV1JsonSchema,
@@ -97,5 +100,49 @@ describe('Channels V1 public barrel', () => {
             const sessionTarget: ConversationSessionBindingTargetV1 = target;
             expect(sessionTarget.policy.newSession).toEqual({ kind: 'enabled', recipe });
         }
+    });
+
+    it('allows bundlers to tree-shake all channel JSON Schema builders when only static constants are imported', async () => {
+        const require = createRequire(import.meta.url);
+        const esbuild = require('esbuild') as typeof import('esbuild');
+        const resolveDir = dirname(fileURLToPath(import.meta.url));
+        const result = await esbuild.build({
+            stdin: {
+                contents: [
+                    'import {',
+                    '  CHANNELS_PLUGIN_ID,',
+                    '  SEND_CHANNEL_ANSWER_ACTION_REF,',
+                    '  CHANNEL_STATE_INGRESS_SELECTOR_V1,',
+                    '  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,',
+                    '  CHANNEL_INGRESS_SUPERVISOR_ID_V1,',
+                    '  CONVERSATION_CORE_PLUGIN_ID_V1,',
+                    '  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,',
+                    '  CONVERSATION_MANAGEMENT_ACTION_IDS_V1,',
+                    "} from './index.ts';",
+                    'export const used = {',
+                    '  CHANNELS_PLUGIN_ID,',
+                    '  SEND_CHANNEL_ANSWER_ACTION_REF,',
+                    '  CHANNEL_STATE_INGRESS_SELECTOR_V1,',
+                    '  CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,',
+                    '  CHANNEL_INGRESS_SUPERVISOR_ID_V1,',
+                    '  CONVERSATION_CORE_PLUGIN_ID_V1,',
+                    '  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,',
+                    '  CONVERSATION_MANAGEMENT_ACTION_IDS_V1,',
+                    '};',
+                ].join('\n'),
+                resolveDir,
+                loader: 'ts',
+            },
+            bundle: true,
+            format: 'esm',
+            treeShaking: true,
+            write: false,
+            external: ['@happier-dev/plugin-sdk', '@happier-dev/plugin-sdk/*'],
+        });
+        const code = result.outputFiles[0]?.text ?? '';
+        expect(result.warnings).toEqual([]);
+        expect(code).toContain('happier.channels');
+        expect(code).not.toContain('.jsonSchema');
+        expect(code).not.toContain('defineProtocolObject');
     });
 });

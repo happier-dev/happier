@@ -10,6 +10,8 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { invokeHostReviewedChildV1, readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -438,7 +440,7 @@ describe('detached execution-run Machine composition', () => {
     const actionOperations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'requester',
       custodyBinding: { serverId: 'session-home', installationId: f.installation.installationId } });
     const actionsSettingsProvider = createActionSettingsProvider({ getAccountSettings: () => readSnapshot().settings,
-      scopeKey: readSnapshot().scopeKey, allowEnvironmentOverride: false });
+      scopeKey: readSnapshot().scopeKey });
     const filesystemEffectAdmission = createFilesystemEffectAdmission({
       readAgentIsolation: agentIsolation.read, resolveHomeServerIdentityId: async () => 'srv_session_home',
       resolveHostIdentity: async () => ({ machineId: 'machine', installationId: f.installation.installationId, custodianAccountId }),
@@ -656,7 +658,7 @@ describe('detached execution-run Machine composition', () => {
       }
       expect(action, JSON.stringify(action)).toMatchObject({ runId: expect.any(String) });
       const runs = ExecutionRunListResponseSchema.parse(await deps.executionRunList(null, {}, options));
-      expect(runs).toMatchObject({ runs: [expect.objectContaining({ intent: 'review', permissionMode: 'read-only' })] });
+      expect(runs).toMatchObject({ runs: [expect.objectContaining({ intent: 'review', permissionMode: 'read_only' })] });
       const runId = runs.runs[0]!.runId;
       onTestFinished(async () => {
         await deps.executionRunStop(null, { runId }, options);
@@ -664,7 +666,7 @@ describe('detached execution-run Machine composition', () => {
       });
       await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: {
         runId, sessionId: null, roleId: 'custom-review', intent: 'review',
-        permissionMode: 'read-only', workspaceWrites: 'allow',
+        permissionMode: 'read_only', workspaceWrites: 'allow',
       } }));
       return;
     }
@@ -749,13 +751,13 @@ describe('detached execution-run Machine composition', () => {
     if (roleId) {
       phase = 'admitted Role Run projection';
       expect(await deps.executionRunGet(null, { runId }, options)).toMatchObject({ run: {
-        runId, intent: 'task', permissionMode: 'read-only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+        runId, intent: 'task', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
       } });
       // The real persisted Run records the canonical admission output.
       await vi.waitFor(async () => {
         expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: {
           runId, sessionId: null, roleId: 'scout', intent: 'task', depth: 0,
-          permissionMode: 'read-only', workspaceWrites: 'deny',
+          permissionMode: 'read_only', workspaceWrites: 'deny',
         } });
       });
       await deps.executionRunStop(null, { runId }, options);
@@ -823,25 +825,22 @@ describe('detached execution-run Machine composition', () => {
     expect(h.nativeEffects()).toBe(1);
     expect(h.accountReads()).not.toContain('Bearer custodian-token');
 
-    phase = 'resumable native Run admission';
-    const retainedStart = await deps.executionRunStart(null, { intent: 'agent', backendTarget: { kind: 'backend', backendId: `${pluginId}/agent` },
-      instructions: 'Prepare the retained native Run.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }, options);
-    expect(retainedStart, JSON.stringify(retainedStart)).toMatchObject({ runId: expect.any(String) });
-    const retainedRunId = ExecutionRunStartResponseSchema.parse(retainedStart).runId;
-    onTestFinished(async () => {
-      await deps.executionRunStop(null, { runId: retainedRunId }, options);
-      await deps.executionRunWait(null, { runId: retainedRunId }, options);
-    });
-    phase = 'retained native Run checkpoint and idle';
-    await vi.waitFor(async () => {
-      expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
-        run: { runId: retainedRunId, turnInFlight: false, resumeHandle: { kind: 'provider_session.v1', providerSessionId: 'native-project-thread' } },
-      });
-    }, { timeout: 30_000 });
     for (const method of ['ensure', 'send'] as const) {
+      // Each cold entry needs a terminal Run. Stop on a reopened Run only acts on its current turn.
+      phase = `resumable native Run admission for cold ${method}`;
+      const retainedStart = await deps.executionRunStart(null, { intent: 'agent', backendTarget: { kind: 'backend', backendId: `${pluginId}/agent` },
+        instructions: 'Prepare the retained native Run.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }, options);
+      expect(retainedStart, JSON.stringify(retainedStart)).toMatchObject({ runId: expect.any(String) });
+      const retainedRunId = ExecutionRunStartResponseSchema.parse(retainedStart).runId;
+      phase = `retained native Run checkpoint and idle before cold ${method}`;
+      await vi.waitFor(async () => {
+        expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
+          run: { runId: retainedRunId, turnInFlight: false, resumeHandle: { kind: 'provider_session.v1', providerSessionId: 'native-project-thread' } },
+        });
+      }, { timeout: 30_000 });
       phase = `native Run stop before cold ${method}`;
-      expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true });
-      await deps.executionRunWait(null, { runId: retainedRunId }, options);
+      expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true, status: 'cancelled' });
+      expect(await deps.executionRunWait(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true, status: 'cancelled' });
       currentIngress.abort();
       currentIngress = new AbortController();
       const beforeResume = h.nativeEffects();
@@ -854,8 +853,14 @@ describe('detached execution-run Machine composition', () => {
       const resumedChild = JSON.parse(await readFile(receipt, 'utf8'));
       expect(resumedChild.args).toEqual(['--cold-run', 'resume']);
       expect(parseProcessOwnerTag(resumedChild.owner)?.owner).toEqual({ kind: 'run', runId: retainedRunId });
+      if (method === 'ensure') {
+        phase = 'Stop with no active turn on a reopened native Run';
+        expect(await deps.executionRunStop(null, { runId: retainedRunId }, options)).toMatchObject({ ok: true });
+        expect(await deps.executionRunGet(null, { runId: retainedRunId }, options)).toMatchObject({
+          run: { runId: retainedRunId, status: 'running', turnInFlight: false },
+        });
+      }
     }
-    await deps.executionRunStop(null, { runId: retainedRunId }, options);
     const nativeBeforeSetup = h.nativeEffects();
 
     await h.requireSetup();
@@ -891,13 +896,23 @@ describe('detached execution-run Machine composition', () => {
     const prepare = incoming.get(RPC_METHODS.DAEMON_PROJECTS_PREPARE);
     if (!prepare) throw new Error('Missing production preparation decision registration');
     phase = 'retained setup decision and native setup spawn';
-    const decision = prepare({ workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: cwd },
-      phase: 'setup', heldOperationId: heldRunId, expectedEffectDigest: held.operation.setupReview.reviewedEffectDigest, consentScope: 'thisTime' },
+    const setupInput = {
+      workspace: { serverId: 'session-home', machineId: 'machine', workspaceId: 'workspace', rootPath: cwd },
+      phase: 'setup', heldOperationId: heldRunId, expectedEffectDigest: held.operation.setupReview.reviewedEffectDigest, consentScope: 'thisTime',
+    };
+    const actionRequestId = randomUUID();
+    const setupMachineAdmission = { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
+      installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' } as const;
     // The approving Account is separately admitted; Session-write credentials
     // may observe the Run but cannot supply a human setup decision.
-    { signal: h.signal, callerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user', actionRequestId: randomUUID() },
-      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine',
-        installationId: f.installation.installationId, role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: f.bootstrap.isCurrent });
+    const decision = prepare(setupInput, {
+      signal: h.signal, callerAuthority: 'present_user', machineAdmission: setupMachineAdmission, verifyMachineAdmissionCurrent: f.bootstrap.isCurrent,
+      localActionContext: { surface: 'rpc', authority: 'present_user', actionRequestId, presentUserApproval: {
+        actionId: PROJECT_PREPARE_ACTION_ID_V1, requestId: actionRequestId,
+        decidingAccountId: setupMachineAdmission.actorAccountId,
+        inputDigest: computeActionInputApprovalDigestV1(PROJECT_PREPARE_ACTION_ID_V1, setupInput),
+      } },
+    });
     let decisionResult: unknown;
     void decision.then(result => { decisionResult = result; });
     await vi.waitFor(() => expect(ptyBoundary.spawns, JSON.stringify(decisionResult)).toHaveLength(1), { timeout: 30_000 });

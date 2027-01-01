@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import type { ManagedPluginWebhookOriginV1 } from '../plugins/webhooks/managedRepositoryWebhookRpcV1.js';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, RestrictedMachineCredentialScopeV1Schema } from '../auth/authToken.js';
@@ -136,7 +137,8 @@ export function readOriginalActionEnvelopeMachineRpcKindV1(input: Readonly<{
     case 'session_workspace_return_capture':
       return typeof params === 'string' || isSessionWorkspaceReturnCaptureChildOperandV1({ reviewedChild: execution.reviewedChild,
         machineId, params, ...(envelope.v === 1 ? { rootInput: envelope.input } : {}) }) ? 'child' : null;
-    case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': case 'fleet_vitals': return 'child';
+    case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': case 'fleet_vitals':
+    case 'registry_agent_install': return 'child';
     case null: break;
   }
   if (root === 'action.operations.cancel') return exactMachineRoot && method === ACTION_OPERATION_RPC_METHODS_V1.cancel ? 'root' : null;
@@ -226,6 +228,7 @@ export function isSessionActionRpcMethodV1(method: string): boolean {
   return (unscoped.startsWith('session.') && isRoleActionIdV1(unscoped))
     || unscoped === CREW_UPDATE_ACTION_ID_V1
     || unscoped === 'skills.read'
+    || unscoped === SESSION_RPC_METHODS.SESSION_PLAN_OFFER
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
@@ -498,14 +501,14 @@ export const HandoffFiniteExportPrepareV1Schema = lazyZodSchema(() => z.strictOb
   root: z.optional(z.strictObject({ requestId: handoffCarrierId(), requestEnvelopeDigest: handoffCarrierId() })),
 }));
 export type HandoffFiniteExportPrepareV1 = z.infer<typeof HandoffFiniteExportPrepareV1Schema>;
-export const HandoffFiniteExportPreparedV1Schema = lazyZodSchema(() => z.strictObject({
+export const HandoffFiniteExportPreparedV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true),
   transferId: handoffCarrierId(),
   expiresAt: z.number().check(z.int(), z.nonnegative()),
   endpointCandidates: z.array(TransferEndpointCandidateSchema),
   sizeBytes: z.number().check(z.int(), z.nonnegative()),
   manifestHash: handoffCarrierId(),
-}));
+})));
 export const HANDOFF_FINITE_EXPORT_SERVER_ORIGIN = Object.freeze({ kind: 'handoff_finite_export_server_origin' as const });
 export function isHandoffFiniteExportServerOrigin(value: unknown): value is typeof HANDOFF_FINITE_EXPORT_SERVER_ORIGIN {
   return value !== null && typeof value === 'object'
@@ -631,6 +634,8 @@ export const SocketRpcSessionWriteAuthorizationContextSchema = lazyZodSchema(() 
   sessionId: z.string().check(z.minLength(1)),
   /** Server-proven owner classification for an operation that requires this fact. Never caller-authored. */
   authority: z.optional(z.literal('sessionOwner')),
+  /** Server-proven permission approval for a present user's plan offer answer. */
+  approveRuntimePermissions: z.optional(z.literal(true)),
 }));
 export type SocketRpcSessionWriteAuthorizationContext = Readonly<z.infer<typeof SocketRpcSessionWriteAuthorizationContextSchema>>;
 
@@ -652,6 +657,14 @@ export const SessionPermissionDecisionAuthenticationV1Schema = lazyZodSchema(() 
   evidence: z.optional(AuthTokenAuthenticationEvidenceSnapshotV1Schema),
 }));
 export type SessionPermissionDecisionAuthenticationV1 = z.infer<typeof SessionPermissionDecisionAuthenticationV1Schema>;
+
+export type SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext = Readonly<{
+  kind: typeof SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.WORKFLOW_RUN_REVISION_SERVER_ORIGIN;
+}>;
+
+export const WORKFLOW_RUN_REVISION_SERVER_ORIGIN: SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext = Object.freeze({
+  kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.WORKFLOW_RUN_REVISION_SERVER_ORIGIN,
+});
 
 /**
  * A server-only transport origin for the one Automation reply-handoff daemon
@@ -759,6 +772,7 @@ export type SocketRpcAuthorizationContext =
   | SocketRpcSessionAuthorizationContext
   | SessionFollowSourceKeyPrepareAuthorizationV1
   | SocketRpcAutomationReplyHandoffServerOriginAuthorizationContext
+  | SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext
   | SocketRpcSessionServerStartServerOriginAuthorizationContext
   | ManagedPluginWebhookOriginV1
   | SocketRpcActionApiServerOriginAuthorizationContext
@@ -769,6 +783,14 @@ export type SocketRpcAuthorizationContext =
   | SocketRpcCurrentSessionPresentationOriginAuthorizationContext;
 
 const SOCKET_RPC_AUTHORIZATION_SESSION_ID_MAX_LENGTH = 512;
+
+export function isSocketRpcWorkflowRunRevisionServerOriginAuthorizationContext(
+  value: unknown,
+): value is SocketRpcWorkflowRunRevisionServerOriginAuthorizationContext {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && Object.keys(value).length === 1 && Object.hasOwn(value, 'kind')
+    && Reflect.get(value, 'kind') === WORKFLOW_RUN_REVISION_SERVER_ORIGIN.kind;
+}
 
 export function isSocketRpcAutomationReplyHandoffServerOriginAuthorizationContext(
   value: unknown,
@@ -848,7 +870,7 @@ export function isSocketRpcCurrentSessionPresentationOriginAuthorizationContext(
 
 export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSessionAuthorizationContext | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as { kind?: unknown; sessionId?: unknown; actor?: unknown; authentication?: unknown; authority?: unknown };
+  const candidate = value as { kind?: unknown; sessionId?: unknown; actor?: unknown; authentication?: unknown; authority?: unknown; approveRuntimePermissions?: unknown };
   if (candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_BROWSER) {
     const parsed = SocketRpcSessionBrowserAuthorizationContextSchema.safeParse(value);
     return parsed.success ? parsed.data : null;
@@ -865,8 +887,10 @@ export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSes
     || candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE) {
     const isRead = candidate.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ;
     if (!Object.hasOwn(candidate, 'kind') || !Object.hasOwn(candidate, 'sessionId')
-      || Object.keys(candidate).some((key) => key !== 'kind' && key !== 'sessionId' && (isRead || key !== 'authority'))) return null;
+      || Object.keys(candidate).some((key) => key !== 'kind' && key !== 'sessionId' && (isRead || (key !== 'authority' && key !== 'approveRuntimePermissions')))) return null;
     if ('authority' in candidate && (isRead || !Object.hasOwn(candidate, 'authority') || candidate.authority !== 'sessionOwner')) return null;
+    if ('approveRuntimePermissions' in candidate
+      && (isRead || !Object.hasOwn(candidate, 'approveRuntimePermissions') || candidate.approveRuntimePermissions !== true)) return null;
     if (typeof candidate.sessionId !== 'string') return null;
     const sessionId = candidate.sessionId.trim();
     if (!sessionId || sessionId.length > SOCKET_RPC_AUTHORIZATION_SESSION_ID_MAX_LENGTH) return null;
@@ -875,6 +899,7 @@ export function parseSocketRpcAuthorizationContext(value: unknown): SocketRpcSes
       kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
       sessionId,
       ...(candidate.authority === 'sessionOwner' ? { authority: 'sessionOwner' as const } : {}),
+      ...(candidate.approveRuntimePermissions === true ? { approveRuntimePermissions: true as const } : {}),
     };
   }
   if (candidate.kind !== SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND) return null;

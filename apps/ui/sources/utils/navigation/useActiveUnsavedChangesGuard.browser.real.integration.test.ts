@@ -77,9 +77,13 @@ describe('workspace history with a lazily mounted editor in Chromium', () => {
             console.info('DESIGN12 states loaded-owner projection', { phone, theme, ...layout });
             expect(layout.rootHeight).toBe(layout.viewportHeight);
             expect(layout.selectedFont).toContain('Inter-Regular');
-            for (const family of ['Inter-Regular', 'Inter-Medium', 'Inter-SemiBold', 'BricolageGrotesque-Bold', 'IBMPlexMono-Regular']) {
+            for (const family of ['Inter-Regular', 'Inter-SemiBold']) {
                 expect(layout.fonts).toContainEqual({ family, status: 'loaded' });
             }
+            // Registered faces load when the current surface uses them.
+            expect(layout.fonts.map(face => face.family)).toEqual(expect.arrayContaining([
+                'Inter-Medium', 'BricolageGrotesque-Bold', 'IBMPlexMono-Regular',
+            ]));
             expect(layout.lineHeight).toBeGreaterThanOrEqual(32);
             expect.soft(layout.alignment).toBeLessThanOrEqual(1);
             await page.evaluate(() => (window as unknown as StatesHarness).themeHarness.failTriggerReads());

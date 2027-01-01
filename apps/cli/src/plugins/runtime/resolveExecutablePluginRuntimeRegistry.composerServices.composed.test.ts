@@ -77,6 +77,8 @@ import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from
 import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2MessageByLocalIdFromServer, type PendingQueueWriteBody } from '@/api/session/pendingQueueV2Transport';
 import { UserMessageSchema } from '@/api/types';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createNativeAgentExecutionRunContextLeaseFactory } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
+import type { WithAttachmentRequesterAccount } from './lifecycle/contributions/targetComposerAttachments';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import { readCurrentAccountPluginExecutionSelection } from './accountPluginActivationSource';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -435,15 +437,31 @@ describe('declared Composer callback services through admitted runtime compositi
         { kind: 'entry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'selectedForgeEvidence', sourceExecution: 'daemon', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'plain' },
+        { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'plain', deliveryTarget: 'panel-run' },
+        { kind: 'entry', sourceExecution: 'accountNative', requester: 'guest', encryptionMode: 'plain', deliveryTarget: 'panel-run' },
         { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'e2ee' },
+        { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'plain', carryForGuest: true },
+        { kind: 'entry', sourceExecution: 'accountNative', requester: 'owner', encryptionMode: 'e2ee', carryForGuest: true },
         { kind: 'telemetry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'plain' },
         { kind: 'telemetry', sourceExecution: 'account', requester: 'owner', encryptionMode: 'e2ee' },
-    ] as const)('dispatches the real Triage delivery producer through activation, Account storage and the admitted source ($kind/$sourceExecution/$requester/$encryptionMode/$credentialFailure)', async testCase => {
+    ] as const)('dispatches the real Triage delivery producer through activation, Account storage and the admitted source ($kind/$sourceExecution/$requester/$encryptionMode/$credentialFailure/$carryForGuest/$deliveryTarget)', async testCase => {
         const { kind, sourceExecution, requester, encryptionMode } = testCase;
+        const carryForGuest = 'carryForGuest' in testCase;
+        const runDispatch = 'deliveryTarget' in testCase;
         const credentialFailure = 'credentialFailure' in testCase ? testCase.credentialFailure : undefined;
         const warnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
         const selectedOccurrence = kind === 'sentry' || kind === 'posthog' ? occurrenceFixture(kind, credentialFailure) : null;
-        const baseFixture = createTriageSourceV1Fixture();
+        const protocolFixture = createTriageSourceV1Fixture();
+        let baseFixture = protocolFixture;
+        if (runDispatch && protocolFixture.getResult.kind === 'present') {
+            const localRef = { ...protocolFixture.getResult.localRef, kindId: 'issue' };
+            const locator = { ...protocolFixture.getResult.locator, webUrl: 'https://github.com/example/repository/issues/17' };
+            baseFixture = {
+                ...protocolFixture,
+                getInput: { ...protocolFixture.getInput, localRef, lastKnownLocator: locator },
+                getResult: { ...protocolFixture.getResult, localRef, locator },
+            };
+        }
         const sourceFixture = selectedOccurrence ? { ...baseFixture, configuredInstance: selectedOccurrence.instance,
             getResult: { ...baseFixture.getResult, localRef: selectedOccurrence.localRef } } : baseFixture;
         const configuredInstance = sourceExecution === 'accountNative' ? {
@@ -536,6 +554,7 @@ describe('declared Composer callback services through admitted runtime compositi
         // Every source reads the Account's mode from its Home.
         const accountHome = { accountId: 'composer-fixture-account', serverId: 'srv_composer_fixture' };
         const machineId = 'composer-fixture-machine';
+        const leadMachineId = runDispatch ? 'composer-fixture-lead-machine' : machineId;
         if (encryptionMode === 'plain') registerAccountHomeHttp(app, accountHome);
         else {
             const sealRecipient = await createAccountSealCurrentnessFixture(requesterCredentials, accountHome.serverId);
@@ -576,7 +595,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             app.get('/v2/sessions/cmwircsyq0152mcnzs977nj4b', async () => ({ session: {
                 id: 'cmwircsyq0152mcnzs977nj4b', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1, encryptionMode,
                 metadata: keys ? encryptSessionPayload({ ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
-                    payload: { machineId } }) : JSON.stringify({ machineId }),
+                    payload: { machineId: leadMachineId } }) : JSON.stringify({ machineId: leadMachineId }),
                 metadataVersion: 1, dataEncryptionKey: keys?.type === 'dataKey' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
                     purpose: 'session',
                     suite: 'legacy',
@@ -588,7 +607,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
         let exceptionRow: PluginCollectionRowV1 | null = null;
         const issueReads: string[] = [];
         let issueStoreUnavailable = false;
-        if (telemetry) {
+        if (telemetry || carryForGuest) {
             let pendingInput: { localId: string; content: unknown } | undefined;
             const pendingPath = '/v2/sessions/cmwircsyq0152mcnzs977nj4b/pending';
             app.post<{ Body: PendingQueueWriteBody }>(pendingPath, async ({ body }) => {
@@ -597,6 +616,8 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 return { didWrite: true, message: { localId: body.localId } };
             });
             app.get(pendingPath, async () => ({ pending: pendingInput ? [pendingInput] : [] }));
+        }
+        if (telemetry) {
             app.post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, async (request, reply) => {
                 const input = PluginCollectionGetRequestV1Schema.parse(request.body);
                 expect(input.collectionId).toBe(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.id);
@@ -776,10 +797,12 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 authored = openNewSession.mock.calls[0]![0].attachments ?? [];
                 expect(authored).toHaveLength(1);
             }
-            const admission = await admitPluginSessionInputAttachmentsV1({
-                attachments: subject.registry.composerAttachments!, caller: { kind: 'plugin', pluginId: TRIAGE_PLUGIN.manifest.id },
-                sessionId: 'cmwircsyq0152mcnzs977nj4b', messageLocalId: 'triage-input', text: delivery.text, authored,
-            });
+            const admission = await runWithServerHttpBaseUrl('https://composer-account.example.test', () =>
+                admitPluginSessionInputAttachmentsV1({
+                    attachments: subject.registry.composerAttachments!, caller: { kind: 'plugin', pluginId: TRIAGE_PLUGIN.manifest.id },
+                    sessionId: 'cmwircsyq0152mcnzs977nj4b', messageLocalId: 'triage-input', text: delivery.text, authored,
+                    ...(carryForGuest ? { requesterSide: true as const, requesterAccountId: accountHome.accountId } : {}),
+                }));
             expect(admission.status).toBe('admitted');
             if (admission.status !== 'admitted') throw new Error('Triage input was not admitted');
             if (kind === 'selectedForgeEvidence') {
@@ -792,7 +815,7 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             } else expect(readSessionInputForgeEvidenceV1(admission.meta)).toBeNull();
             let text = delivery.text;
             let structuredInput;
-            if (telemetry) {
+            if (telemetry || carryForGuest) {
                 const sessionCrypto: SessionStoredContentCryptoContext = encryptionMode === 'e2ee'
                     ? { mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } }
                     : { mode: 'plain', ctx: null };
@@ -821,9 +844,38 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                 }] } : { v: 1, composerAttachments: admission.attachments });
             }
             if (!structuredInput) throw new Error('Expected structured input for dispatch');
-            expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
+            if (!carryForGuest) expect(JSON.stringify(structuredInput)).not.toContain(source.getResult.snapshot.title);
+            if (runDispatch) {
+                const runId = 'panel-synthesis-run';
+                const runInput = { text, structuredInput };
+                const dispatch = (withComposerAttachmentRequester?: WithAttachmentRequesterAccount) => {
+                    const { resolveStructuredInputForDispatch } = createNativeAgentExecutionRunContextLeaseFactory({
+                        lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'happier.agent.codex/codex',
+                            localAgentId: 'codex', occurrenceId: 'panel-step-agent', isCurrent: () => true },
+                        runId, start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral',
+                            ioMode: 'request_response', withComposerAttachmentRequester }, permissionMode: 'read-only',
+                        controllerOccurrenceId: 'panel-step', callId: 'synthesize', sidechainId: 'panel',
+                        runtimeRegistry: subject.registry, directory: home, machineId, accountSettings: null,
+                    });
+                    return dispatchAccountReads.run(account.reads, () => runWithServerHttpBaseUrl('https://composer-account.example.test',
+                        () => resolveStructuredInputForDispatch({ input: runInput, localId: 'triage-input', signal: new AbortController().signal })));
+                };
+                if (requester === 'guest') {
+                    await expect(dispatch(consume => consume(requesterAccount))).rejects.toMatchObject({ code: 'plugin_action_caller_unavailable' });
+                    await expect(dispatch(consume => consume(null))).rejects.toMatchObject({ code: 'triage_account_storage_unavailable' });
+                    expect(account.reads).toEqual([]);
+                    expect(reads).toEqual([]);
+                    expect(rpc).not.toHaveBeenCalled();
+                } else {
+                    const prepared = await dispatch();
+                    expect(prepared.text).toContain(source.getResult.snapshot.title);
+                    expect(reads).toEqual([source.getInput]);
+                }
+                return;
+            }
             let telemetryResolution: unknown;
             let telemetryError: unknown;
+            let receivingComputerTriedToResolve = false;
             const prepare = () => dispatchAccountReads.run(account.reads, () => prepareSessionInputForProviderDispatch({
                 prompt: { text, localId: 'triage-input', structuredInput }, transformedUserText: text,
                 providerNativeCommand: false, signal: new AbortController().signal, localId: 'triage-input',
@@ -838,6 +890,11 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
                         }
                     },
                     resolveComposerAttachmentForDispatch: async input => {
+                        if (carryForGuest) {
+                            receivingComputerTriedToResolve = true;
+                            throw new PluginError({ code: 'plugin_action_caller_unavailable',
+                                message: 'This computer cannot act in the guest’s Account.' });
+                        }
                         try {
                             const result = await runWithServerHttpBaseUrl('https://composer-account.example.test',
                                 () => subject.registry.composerAttachments!.resolveForDispatch({ ...input, requesterAccount }));
@@ -897,6 +954,14 @@ export function activate(registrar) { registrar.actions.register('${getActionId}
             }
             expect(prepared.requiredPrompt).toContain(kind === 'entry' ? source.getResult.snapshot.title : selectedOccurrence ? 'TypeError' : 'Retain this failing assertion');
             expect(reads).toEqual(kind === 'entry' && sourceExecution !== 'account' ? [source.getInput] : []);
+            if (carryForGuest) {
+                // A later dispatch uses the same durable envelope without another source read.
+                const replay = await prepare();
+                expect(replay.requiredPrompt).toBe(prepared.requiredPrompt);
+                expect(receivingComputerTriedToResolve).toBe(false);
+                expect(account.reads).toEqual([]);
+                expect(reads).toEqual([source.getInput]);
+            }
         } finally {
             warnings.mockRestore();
             rpc?.mockRestore();

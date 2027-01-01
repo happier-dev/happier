@@ -74,6 +74,9 @@ export function projectAccountEncryptionCurrentnessFromRow(
         settingsVersion: account.settingsVersion,
         ...(account.pqSigningPublicKey && currentness.currentness.encryptionMode === 'e2ee'
             ? { pqEnrollmentAvailable: true as const } : {}),
+        // Only a recovery-key sign-in has a locator to prove. A password, passkey or provider alone never enrolls.
+        ...(currentness.currentness.encryptionMode === 'plain' && account.publicKey !== null && isAccountPqUnenrolledRow(account)
+            ? { signingKeyEnrollmentRequired: true as const } : {}),
         ...(account.accountScopedWriteV2At || (currentness.currentness.encryptionMode === 'e2ee' && account.accountScopedWriteV2At !== undefined)
             ? { accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null } : {}),
         ...(account.accountScopedWriteV2At && account.accountScopedResealComplete && currentness.currentness.encryptionMode === 'e2ee'

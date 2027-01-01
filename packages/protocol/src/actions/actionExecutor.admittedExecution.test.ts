@@ -157,12 +157,23 @@ it.each(profileStartCases)('retains the parent danger requirement after omitted 
     expect(fixture.deploymentEffects()).toBe(0);
   });
 
-it.each(profileStartCases)('retains the admitted profile through deferred approval and replay of $actionId',
-  async ({ actionId, surface }) => {
+it.each([
+  ...profileStartCases.map(testCase => ({ ...testCase, connectedAccount: false })),
+  { actionId: 'subagents.delegate.start', surface: 'agent', connectedAccount: true } as const,
+])('retains the admitted profile through deferred approval and replay of $actionId (account=$connectedAccount)',
+  async ({ actionId, surface, connectedAccount }) => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    let accountInventoryReads = 0;
+    let profileIds = ['work'];
+    const binding = { source: 'connected', selection: 'profile', profileId: 'work' };
     let stored: ApprovalRequest | null = null;
     let currentProfileId: string | null = 'danger-requires-review';
     let replayStartContext: ActionExecutorContext['agentStartContext'];
     const fixture = createProfiledRunStartFixture(surface, {
+      ...(connectedAccount ? { spawnConnectedServicesList: async () => {
+        accountInventoryReads++;
+        return { supportedServiceIds: [serviceId], items: [{ serviceId, profiles: profileIds.map(profileId => ({ profileId })) }] };
+      } } : {}),
       // Only authenticated Artifact storage and host Session reads are replaced.
       readActionApprovalProfileId: async () => ({ approvalProfileId: currentProfileId, approvalProfileTeamOrGroupDerived: false }),
       readApprovalProfile: profileReader('Review all work', {
@@ -191,10 +202,18 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
       defaultSessionMachineId: 'guest', interactivePresentation: undefined,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
     };
-    expect(await fixture.executor.execute(actionId, fixture.inputFor(actionId), parent)).toMatchObject({
+    expect(await fixture.executor.execute(actionId, {
+      ...fixture.inputFor(actionId), ...(connectedAccount ? { connectedServices: 'cs:work' } : {}),
+    }, parent)).toMatchObject({
       ok: true, result: { kind: 'approval_request_created', artifactId: 'run-start-approval' },
     });
     expect(fixture.requests).toEqual([]);
+    if (connectedAccount) {
+      expect(stored).toMatchObject({ actionArgs: { connectedServicesByBackendTargetKey: {
+        'agent:happier.agent.codex/codex': { v: 2, bindingsByServiceId: { [serviceId]: binding } },
+      } } });
+      profileIds = ['different-account'];
+    }
     // Later Session preferences do not rewrite the child selection that was reviewed.
     currentProfileId = null;
     const decided = await fixture.executor.execute('approval.request.decide', {
@@ -204,6 +223,10 @@ it.each(profileStartCases)('retains the admitted profile through deferred approv
       ok: true, result: { execution: { ok: true } },
     });
     expect(fixture.requests).toMatchObject([{ approvalProfileId: fixture.profileId }]);
+    if (connectedAccount) {
+      expect(fixture.requests).toMatchObject([{ connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: binding } } }]);
+      expect(accountInventoryReads).toBe(1);
+    }
     expect(await fixture.executor.execute('deployments.deploy', fixture.deployment, {
       ...fixture.parent, defaultSessionId: 'child-session', agentStartContext: undefined,
       approvalProfileId: fixture.requests[0]?.approvalProfileId,
@@ -532,4 +555,68 @@ it.each([
   expect(result).toMatchObject(allowed ? { ok: true, result: receipt }
     : { ok: false, errorCode: 'action_interactive_review_required' });
   expect(effects).toBe(allowed ? 1 : 0);
+});
+
+it.each(['direct', 'approval'] as const)('asks for workspace writes from a Workflow helper started through %s', async entry => {
+  const starts: unknown[] = [];
+  let stored: ApprovalRequest | null = null;
+  const runId = '00000000-0000-4000-8000-000000000ef1';
+  const actionId = 'execution.run.start';
+  const parent: ActionExecutorContext = {
+    ...context, serverIdentityId: 'home-identity', authority: 'account_automation', surface: 'agent',
+    actionCaller: { kind: 'workflowRun', runId, authorization: {
+      principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo',
+    } },
+    actionRequestAttributionV1: {
+      requestRef: 'original', requester: { accountId: 'owner', serverId: 'home-identity' },
+      persona: { serverId: 'home-identity', sessionId: 'parent-session' }, origin: null,
+    },
+    defaultSessionId: 'parent-session', defaultSessionMachineId: 'guest',
+    executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, workflowTriggerAsk: true,
+    actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, ...(entry === 'approval' ? {
+      actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } },
+    } : { approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }),
+  };
+  const executor = createActionExecutor({
+    resolveAgentStartContext: async () => ({
+      caller: { kind: 'originless', runId, runDepth: 0 }, baseline: { machineId: 'guest', directory: '/workspace' },
+      ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo',
+      acceptedStep: { workflowTriggerAsk: true },
+    }),
+    isApprovalExecutionOriginCurrent: async () => true,
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'guest' }),
+    executionRunStart: async (_sessionId, request, options) => {
+      starts.push({ permissionMode: request.permissionMode, workspaceWrites: options?.workspaceWrites });
+      return { runId: 'helper', callId: 'call', sidechainId: 'call' };
+    },
+    approvalsCreate: async ({ request }) => {
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { artifactId: 'workflow-helper-approval' };
+    },
+    approvalsGet: async () => stored && structuredClone(stored),
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      if (!stored) throw new Error('Missing Workflow approval');
+      const next = ApprovalRequestV2Schema.parse(request);
+      const transition = decideApprovalRequestTransition(stored, next, { expectedStatus });
+      if (!transition.ok) return transition;
+      stored = next;
+      return { ok: true };
+    },
+  });
+  const result = await executor.execute(actionId, {
+    sessionId: 'parent-session', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+    instructions: 'Update the files', permissionMode: 'workspace_write', retentionPolicy: 'ephemeral',
+    runClass: 'bounded', ioMode: 'request_response',
+  }, parent);
+  if (entry === 'approval') {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(starts).toEqual([]);
+    const decided = await executor.execute('approval.request.decide', {
+      artifactId: 'workflow-helper-approval', decision: 'approve',
+    }, { ...context, serverIdentityId: 'home-identity', actionRequestId: 'approve-helper' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { execution: { ok: true } } });
+  } else {
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  }
+  expect(starts).toEqual([{ permissionMode: 'workspace_write', workspaceWrites: 'ask' }]);
 });

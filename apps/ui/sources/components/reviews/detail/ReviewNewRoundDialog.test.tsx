@@ -74,7 +74,8 @@ it('starts another Workflow round with the edited option, without a question abo
     onRetire: () => ({ dispose: onClose }) };
   const screen = await renderScreen(<ModalChromeHost>{setChrome =>
     <WorkflowReviewNewRoundDialog previousRound={1} reviewId="review" runId={runId}
-      lifetime={lifetime} roster={reviewRosterOf([])} people={[]} execute={execute} onClose={onClose} setChrome={setChrome} />
+      lifetime={lifetime} roster={reviewRosterOf([])} people={[]} execute={execute} onClose={onClose} setChrome={setChrome}
+      subject={{ kind: 'document', artifactId: 'letter', bodyVersion: 3 }} />
   }</ModalChromeHost>);
   try {
     await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:reviewer:step-1-reviewer-2:header')).not.toBeNull());
@@ -88,7 +89,7 @@ it('starts another Workflow round with the edited option, without a question abo
     await act(async () => fields!.props.onPatch({ detail: 'full' }));
     await screen.pressByTestIdAsync('review-new-round:start');
     await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('review.new_round', {
-      runId, continuedReviewId: 'review',
+      runId, continuedReviewId: 'review', subject: { kind: 'document', artifactId: 'letter', bodyVersion: 3 },
       reviewers: { 'step-1-reviewer-1': { kind: 'options', options: { detail: 'full' } } },
     }, { externalActionTarget: { kind: 'machine', machineId: 'machine-a' } }));
   } finally {

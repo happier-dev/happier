@@ -1,7 +1,6 @@
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { RunnerActivationBindingV1Schema, type RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerActivationProjectionV1Schema, runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
-import { verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseHappierRunnerActivationFileV1 } from '@happier-dev/protocol/ephemeralRunner/activationFile';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -34,6 +33,7 @@ export async function readRunnerActivationExportFile(input: Readonly<{
         throw new Error('runner_activation_binding_mismatch');
     }
     if (projection.data.claim !== null) {
+        const { verifyRunnerClaimV1 } = await import('@happier-dev/protocol/ephemeralRunner/runnerStatements');
         if (!verifyRunnerClaimV1({ claim: projection.data.claim, expectedBinding: binding.data })) {
             throw new Error('runner_activation_invalid_claim');
         }

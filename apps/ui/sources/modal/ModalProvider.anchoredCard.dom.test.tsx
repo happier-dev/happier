@@ -19,6 +19,8 @@ vi.mock('@/utils/web/radixCjs', async () => {
     const { createRadixCjsRealModule } = await import('@/dev/testkit/mocks/radixCjs');
     return await createRadixCjsRealModule();
 });
+// The browser's host: outside Metro, './ModalDialogHost' resolves to the native one.
+vi.mock('./ModalDialogHost', async () => await import('./ModalDialogHost.web'));
 vi.mock('react-native-keyboard-controller', async () => {
     const { View } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
     return { KeyboardAvoidingView: View };
@@ -27,6 +29,7 @@ vi.mock('react-native-keyboard-controller', async () => {
 // Resolve the real component graph during collection, outside behavior-test deadlines.
 const { ModalProvider } = await import('./ModalProvider');
 const { Modal } = await import('./ModalManager');
+const { useDeviceType } = await import('@/utils/platform/responsive');
 const { useIsInsideModalBoundary } = await import('./context/ModalBoundaryContext');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
@@ -548,9 +551,10 @@ it.each([390, 1440].flatMap(width => (['picker', 'confirm'] as const).map(kind =
 });
 
 it.each([
-    { head: 'question' as const, closes: true },
-    { head: undefined, closes: false },
-])('draws the close of a card hung from its trigger only under a flow head (head=$head)', async ({ head, closes }) => {
+    { head: 'question' as const, asked: false, closes: true },
+    { head: undefined, asked: true, closes: true },
+    { head: undefined, asked: false, closes: false },
+])('draws the close of a card hung from its trigger under a flow head or where the card asks for it (head=$head, asked=$asked)', async ({ head, asked, closes }) => {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -562,7 +566,7 @@ it.each([
         await act(async () => root.render(<ModalProvider><div /></ModalProvider>));
         await act(async () => {
             Modal.show({ component: () => <div data-testid="setup-body" />, onRequestClose, chrome: { kind: 'card', title: 'Set up Telegram',
-                anchor, closeButtonTestID: 'setup-close', ...(head ? { header: head } : {}) } });
+                anchor, closeButtonTestID: 'setup-close', ...(head ? { header: head } : {}), ...(asked ? { closeWhenAnchored: true } : {}) } });
         });
         await vi.waitFor(() => expect(body()?.closest('[id^="popover-"]')).toBeTruthy());
         expect(close() !== null).toBe(closes);
@@ -614,6 +618,44 @@ it('hangs a card opened with its trigger anchor from that trigger, without a scr
         await act(async () => root.unmount());
         measure.mockRestore();
         container.remove();
+    }
+});
+
+it('centres a phone sheet, with its scrim, when the growing window replaces the header its control stood in', async () => {
+    const resize = (width: number) => act(async () => {
+        Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+        window.dispatchEvent(new Event('resize'));
+    });
+    await resize(390);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    function Harness() {
+        const phoneTrigger = React.useRef<HTMLButtonElement>(null);
+        const phone = useDeviceType() === 'phone';
+        return <ModalProvider>
+            {phone ? <button key="phone" ref={phoneTrigger} data-testid="phone-share" onClick={() => Modal.show({
+                component: () => <button data-testid="share-body">Copy link</button>,
+                chrome: { kind: 'card', title: 'Share Weekly report', phonePresentation: 'sheet',
+                    anchor: { kind: 'view', ref: phoneTrigger } },
+            })}>More</button> : <button key="desktop" data-testid="desktop-share">Share</button>}
+        </ModalProvider>;
+    }
+    const body = () => document.querySelector('[data-testid="share-body"]')!;
+    try {
+        await act(async () => root.render(<Harness />));
+        const trigger = document.querySelector<HTMLButtonElement>('[data-testid="phone-share"]')!;
+        await act(async () => trigger.click());
+        await vi.waitFor(() => expect(body().closest('[data-happy-modal-layer]')).not.toBeNull());
+        await resize(1440);
+        expect(trigger.isConnected).toBe(false);
+        await vi.waitFor(() => expect(body().closest('[data-happy-modal-layer]')).not.toBeNull());
+        expect(body().closest('[id^="popover-"]')).toBeNull();
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        await resize(1440);
     }
 });
 

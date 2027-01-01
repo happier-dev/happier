@@ -10,8 +10,8 @@ import { ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV
 import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentMutationBatchRequestV1Schema, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readReviewCommentPreparationReceipt } from "./mutations";
-import tweetnacl from "tweetnacl";
 
 import {
     createReviewCommentOperations,
@@ -21,6 +21,8 @@ import {
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
+import { readAdmittedReviewTaskLinksInTx } from "../reviewListService";
 import { ReviewCommentOperationError } from "./errors";
 import type { ReviewAccessCapability, ReviewCommentPrincipal } from "./permissions";
 import { createSqlReviewCommentStore } from "./store";
@@ -230,25 +232,14 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         || machine.revokedAt
         || machine.replacedByMachineId
         || machine.installationId !== proof.installationId
-        || !machine.installationPublicKey
+        || !machine.installationMlDsa65PublicKey
     ) {
         throw new ReviewCommentOperationError(
             "review_comment_permission_denied",
             "Review-comment plugin principal proof machine is not trusted",
         );
     }
-    const publicKey = new Uint8Array(machine.installationPublicKey);
-    const signature = Buffer.from(proof.signatureBase64Url, "base64url");
-    if (
-        publicKey.length !== tweetnacl.sign.publicKeyLength
-        || signature.length !== tweetnacl.sign.signatureLength
-    ) {
-        throw new ReviewCommentOperationError(
-            "review_comment_permission_denied",
-            "Review-comment plugin principal proof signature is invalid",
-        );
-    }
-    const verified = tweetnacl.sign.detached.verify(
+    const verified = verifyMachineInstallationStatement(
         createReviewCommentPrincipalSigningInputV1({
             actor: params.headerPrincipal.actor,
             ...(currentIntent ? { currentIntent } : {}),
@@ -265,8 +256,8 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
                 bodySha256Base64Url: proof.bodySha256Base64Url,
             },
         }),
-        new Uint8Array(signature),
-        publicKey,
+        proof.signatureBase64Url,
+        machine.installationMlDsa65PublicKey,
     );
     if (!verified) {
         throw new ReviewCommentOperationError(
@@ -613,14 +604,21 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
     app.get("/v1/reviews/comments", { preHandler: app.authenticate }, async (request, reply) => {
         try {
             const decoded = parseReviewCommentRouteQuery(request.query ?? {}) as Record<string, unknown>;
-            const { stored, ...query } = decoded;
+            const { stored, includeTaskLink, ...query } = decoded;
             const input = parseReviewCommentRouteInput(ReviewCommentListRequestV1Schema, query, "review_comment_invalid_filter");
             const principal = await resolvePrincipal({
                 ...withPrincipalRouteBinding(request, "GET", "/v1/reviews/comments"),
                 query: input,
             });
             const list = stored === "true" || stored === true ? operations.listStored : operations.list;
-            return await list({ ...principal, input });
+            const listed = await list({ ...principal, input });
+            const access = principal.reviewAccess;
+            if ((includeTaskLink !== "true" && includeTaskLink !== true) || !access || !input.reviewId
+                || input.reviewId !== access.reviewId || !access.currentRoundOrdinal || !access.owningTask) return listed;
+            const taskLinks = await inReadSnapshot(tx => readAdmittedReviewTaskLinksInTx(tx, {
+                actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
+            }, [{ reviewId: access.reviewId, owningTask: access.owningTask }]));
+            return { ...listed, taskLink: { currentRoundOrdinal: access.currentRoundOrdinal, ...taskLinks.get(access.reviewId) } };
         } catch (error) {
             return sendOperationError(reply, error);
         }

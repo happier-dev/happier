@@ -16,6 +16,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { defineProtocolJsonValue } from '../plugins/actions/protocolComposableSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
+import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
 import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
 import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
@@ -404,6 +405,9 @@ export function hasConflictingReviewScope(input: Readonly<Record<string, unknown
       || (Array.isArray(input.selectedFiles) && input.selectedFiles.length > 0));
 }
 
+/** "No limit" for `automaticFixRounds`. The loop's safe-integer count includes the initial Review. */
+export const REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1 = Number.MAX_SAFE_INTEGER - 1;
+
 export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     inlineThreshold: z.optional(ReviewFindingSeveritySchema),
     roleId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -417,7 +421,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     steps: z.optional(z.array(ReviewStepV1Schema).check(z.minLength(1))),
     habitTryIt: z.optional(ReviewHabitTryItV1Schema),
     then: z.optional(z.enum(['report', 'fix', 'improve'])),
-    automaticFixRounds: z.optional(z.number().check(z.int(), z.positive())),
+    automaticFixRounds: z.optional(z.number().check(z.int(), z.gte(0))),
     // Host-bound leaves reuse the admitted round; composition inputs retain only reviewId.
     reviewRound: z.optional(ReviewRoundBindingV1Schema),
     reviewReviewerId: z.optional(z.string().check(z.minLength(1))),
@@ -426,6 +430,7 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     newRoundCostConsent: z.optional(z.nullable(z.boolean())),
     instructions: z.string().check(z.trim(), z.minLength(1)),
     subject: z.optional(ReviewDocumentSubjectV1Schema),
+    owningTask: z.optional(TaskResourceAddressV1Schema),
     // The explicit scope makes older hosts refuse a Document request before any SCM work.
     scope: z._default(z.union([ReviewScopeSchema, z.literal('document')]), 'changes'),
     sourceSession: z.optional(ActionSessionAddressV1Schema),
@@ -482,6 +487,9 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
       || value.sourceSession || value.outputs?.includes('walkthrough') || value.narrator || (value.then && value.then !== 'report'))) {
       ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A saved Document edition is reviewed on its own.' });
     }
+    if (value.then === 'improve' && reviewExecutableRosterForStartV1(value).length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['then'], message: 'Improve requires a reviewer that runs automatically.' });
+    }
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });
     }
@@ -528,6 +536,16 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
   ;
 export const ReviewStartInputSchema = ReviewStartInputFieldsSchema;
 export type ReviewStartInput = z.infer<typeof ReviewStartInputSchema>;
+
+export function readReviewReviewerListsV1<T>(input: Readonly<{
+  reviewers: readonly T[]; steps?: readonly Readonly<{ reviewers: readonly T[] }>[];
+}>): readonly (readonly T[])[] {
+  return [input.reviewers, ...(input.steps ?? []).map(step => step.reviewers)];
+}
+
+export function readReviewEnginePresetIdV1<T>(input: { launchProfileId?: T }, reviewer: { launchProfileId?: T }): T | undefined {
+  return reviewer.launchProfileId ?? input.launchProfileId;
+}
 
 /** Normalize a new Review recipe without rewriting older inputs or approval artifacts. */
 export function omitLegacyReviewCostFieldsV1(input: ReviewStartInput): ReviewStartInput {

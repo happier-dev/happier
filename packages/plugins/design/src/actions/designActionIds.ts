@@ -1,18 +1,19 @@
-import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/plugin-sdk/actions/design-build-identity';
+import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1, DESIGN_BUILD_SAVE_ACTION_REF_V1, DESIGN_REPO_LIST_LOCAL_IDS_V1 } from '@happier-dev/plugin-sdk/actions/design-build-identity';
 
 export const DESIGN_PLUGIN_ID = DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId;
 export const DESIGN_PLUGIN_VERSION = '0.0.0';
 export const DESIGN_HOME_ID = 'design-home';
-export { DESIGN_MIX_ATTACHMENT_ID, DESIGN_AUTOMATIC_BUILD_INTENT } from './designAttachmentIds.js';
+export const DESIGN_PAGE_ID = 'project-design';
+export { DESIGN_MIX_ATTACHMENT_ID, DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_EXPLORE_INTENT } from './designAttachmentIds.js';
 export const DESIGN_BLOCK_ACTION_IDS = {
     list: 'system/blocks/list', put: 'system/blocks/put', delete: 'system/blocks/delete',
     insert: 'work/insert-block', refresh: 'work/refresh-block', insertImage: 'work/insert-image',
 } as const;
 export const DESIGN_ACTION_IDS = {
-    guide: 'guide',
+    guide: 'guide', requestData: 'request-data',
     list: 'work/list', create: 'work/create', read: 'work/read', update: 'work/update', duplicate: 'work/duplicate',
-    listRepo: 'work/list-repo', copyToRepo: 'work/copy-to-repo', copyToAccount: 'work/copy-to-account',
-    repoRead: 'repo/read', repoSave: 'repo/save', repoCreate: 'repo/create', repoList: 'repo/list',
+    listRepo: DESIGN_REPO_LIST_LOCAL_IDS_V1.fromProject, copyToRepo: 'work/copy-to-repo', copyToAccount: 'work/copy-to-account',
+    repoRead: 'repo/read', repoSave: 'repo/save', repoCreate: 'repo/create', repoList: DESIGN_REPO_LIST_LOCAL_IDS_V1.onCheckout,
     templateApply: 'template/apply',
     storeAdopt: 'store/adopt',
     pages: 'pages/update', frame: 'frame/put', layout: 'layout/update', viewports: 'viewports/update', modes: 'modes/update',
@@ -26,6 +27,7 @@ export const DESIGN_ACTION_IDS = {
     commentsList: 'comments/list', commentsReply: 'comments/reply', commentsAskAgent: 'comments/ask-agent',
     proposalsCreate: 'proposals/create', proposalsDecide: 'proposals/decide',
     builtPrepareRepo: 'built/prepare-repo',
+    builtAddPicture: DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1.localId,
     builtSave: DESIGN_BUILD_SAVE_ACTION_REF_V1.localId, builtList: 'built/list', builtRead: 'built/read', builtAccept: 'built/accept', builtDelete: 'built/delete',
     previewPublish: 'preview/publish', previewList: 'preview/list', previewFreeze: 'preview/freeze',
     assetsImport: 'assets/import', assetsAdd: 'assets/add', assetsRemoveBackground: 'assets/remove-background', fontsAdd: 'fonts/add',

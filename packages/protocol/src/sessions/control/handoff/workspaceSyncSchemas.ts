@@ -7,7 +7,7 @@ import { HandoffTargetReplacementApprovalV1Schema } from './handoffTargetReplace
 import { MachineInstallationPublicIdentityV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../../../machines/identity/installationKeySchemas.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { readWorkspacePathSpellingV1, WorkspacePathSpellingV1Schema } from '../../../workspaces/workspacePathSpellingV1.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../../../json/storedReadSchema.js';
 import { ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 import { OpenProjectRefusalV1Schema } from '../../../projects/openProjectRefusalV1.js';
 import { WorkspaceManifestSchema, WorkspaceManifestRelativePathSchema } from '../../../workspaces/manifestSchema.js';
@@ -370,13 +370,13 @@ const WorkspaceSyncConflictPageDataV1Schema = lazyZodSchema(() => z.strictObject
   }
 })));
 
-export const WorkspaceSyncConflictPageV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const WorkspaceSyncConflictPageV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   WorkspaceSyncConflictPageDataV1Schema,
   z.strictObject({
     status: z.literal('cursor_invalidated'),
     relationshipId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
   }),
-]));
+])));
 export type WorkspaceSyncConflictPageV1 = z.infer<typeof WorkspaceSyncConflictPageV1Schema>;
 
 /**
@@ -501,7 +501,7 @@ export const WorkspaceSyncConflictResolutionEndpointResultV1Schema = lazyZodSche
 ]));
 export type WorkspaceSyncConflictResolutionEndpointResultV1 = z.infer<typeof WorkspaceSyncConflictResolutionEndpointResultV1Schema>;
 
-export const WorkspaceSyncConflictResolutionResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncConflictResolutionResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   endpoints: z.readonly(z.array(WorkspaceSyncConflictResolutionEndpointResultV1Schema).check(z.minLength(1))),
   preserved: z.optional(z.readonly(z.array(z.strictObject({
     alternativeIndex: z.number().check(z.int(), z.nonnegative()),
@@ -522,7 +522,7 @@ export const WorkspaceSyncConflictResolutionResultV1Schema = lazyZodSchema(() =>
       z.strictObject({ status: z.literal('recovery_needed'), recoveryPath: z.string().check(z.minLength(1), z.maxLength(MAX_PATH_LENGTH)) }),
     ]),
   })))),
-}));
+})));
 export type WorkspaceSyncConflictResolutionResultV1 = z.infer<typeof WorkspaceSyncConflictResolutionResultV1Schema>;
 
 /**
@@ -562,10 +562,10 @@ export const WorkspaceSyncRelationshipIdV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkspaceSyncRelationshipIdV1 = z.infer<typeof WorkspaceSyncRelationshipIdV1Schema>;
 
-export const WorkspaceSyncRelationshipTerminateRpcResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncRelationshipTerminateRpcResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   uncheckedMachineIds: z.optional(z.array(exactBoundedString(MAX_MACHINE_ID_LENGTH))),
-}));
+})));
 export type WorkspaceSyncRelationshipTerminateRpcResultV1 = z.infer<typeof WorkspaceSyncRelationshipTerminateRpcResultV1Schema>;
 
 /** Private two-phase target effect: transfer/capture settles before engine pause. */
@@ -629,10 +629,10 @@ export const WorkspaceSyncTargetConflictRecoverV1Schema = lazyZodSchema(() => z.
 }));
 export type WorkspaceSyncTargetConflictRecoverV1 = z.infer<typeof WorkspaceSyncTargetConflictRecoverV1Schema>;
 
-export const WorkspaceSyncTargetConflictRecoverResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const WorkspaceSyncTargetConflictRecoverResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('settled') }),
   z.strictObject({ status: z.literal('recovery_needed'), recoveryPath: z.string().check(z.minLength(1), z.maxLength(MAX_PATH_LENGTH)) }),
-]));
+])));
 export type WorkspaceSyncTargetConflictRecoverResultV1 = z.infer<typeof WorkspaceSyncTargetConflictRecoverResultV1Schema>;
 
 export const ReadWorkspaceSyncFileV1Schema = lazyZodSchema(() => z.strictObject({
@@ -695,16 +695,16 @@ export const WorkspaceSyncPhysicalEndpointV1Schema = lazyZodSchema(() => z.stric
 }));
 export type WorkspaceSyncPhysicalEndpointV1 = Readonly<z.infer<typeof WorkspaceSyncPhysicalEndpointV1Schema>>;
 
-export const HandoffTargetReplacementPreflightResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('not_required'), physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
+export const HandoffTargetReplacementPreflightResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('not_required'), physicalEndpoint: z.optional(exactAnswerPart(WorkspaceSyncPhysicalEndpointV1Schema)),
     targetWorkspace: z.optional(WorkspaceRefV1Schema) }),
   z.strictObject({
     type: z.literal('approval_required'),
-    approval: HandoffTargetReplacementApprovalV1Schema,
-    physicalEndpoint: z.optional(WorkspaceSyncPhysicalEndpointV1Schema),
+    approval: exactAnswerPart(HandoffTargetReplacementApprovalV1Schema),
+    physicalEndpoint: z.optional(exactAnswerPart(WorkspaceSyncPhysicalEndpointV1Schema)),
     targetWorkspace: z.optional(WorkspaceRefV1Schema),
   }),
-]));
+])));
 export type HandoffTargetReplacementPreflightResultV1 = z.infer<typeof HandoffTargetReplacementPreflightResultV1Schema>;
 
 /**
@@ -844,10 +844,10 @@ export const WorkspaceSyncTargetBootstrapReleaseV1Schema = lazyZodSchema(() => z
 }));
 export type WorkspaceSyncTargetBootstrapReleaseV1 = z.infer<typeof WorkspaceSyncTargetBootstrapReleaseV1Schema>;
 
-export const WorkspaceSyncTargetBootstrapReleaseResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncTargetBootstrapReleaseResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   released: z.boolean(),
-}));
+})));
 export type WorkspaceSyncTargetBootstrapReleaseResultV1 = z.infer<typeof WorkspaceSyncTargetBootstrapReleaseResultV1Schema>;
 
 export const WorkspaceSyncTargetFileReadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -861,7 +861,7 @@ export type WorkspaceSyncTargetFileReadV1 = z.infer<typeof WorkspaceSyncTargetFi
 
 const WorkspaceSyncFileSizeV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 
-export const ReadWorkspaceSyncFileResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const ReadWorkspaceSyncFileResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('text'),
     text: z.string().check(maxCodeUnits(WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES)),
@@ -883,7 +883,7 @@ export const ReadWorkspaceSyncFileResultV1Schema = lazyZodSchema(() => z.discrim
     status: z.literal('changed'),
     actualDigest: z.optional(WorkspaceSyncFileDigestV1Schema),
   }),
-]));
+])));
 export type ReadWorkspaceSyncFileResultV1 = z.infer<typeof ReadWorkspaceSyncFileResultV1Schema>;
 
 /**
@@ -1021,7 +1021,7 @@ export function areWorkspaceSyncEntryExpectationsEqual(
   }
 }
 
-export const WorkspaceSyncConflictInspectRpcResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncConflictInspectRpcResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   controllerMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   hubWorkspaceRefId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH)),
   path: WorkspaceSyncRelativePathV1Schema,
@@ -1090,7 +1090,7 @@ export const WorkspaceSyncConflictInspectRpcResultV1Schema = lazyZodSchema(() =>
       });
     }
   }
-})));
+}))));
 export type WorkspaceSyncConflictInspectRpcResultV1 = z.infer<typeof WorkspaceSyncConflictInspectRpcResultV1Schema>;
 
 /** The same domain projection serves the Action and its controller transport. */
@@ -1145,10 +1145,10 @@ export const WorkspaceSyncStatusWatchSnapshotV1Schema = lazyZodSchema(() => z.st
   statuses: z.readonly(z.array(WorkspaceSyncStatusV1Schema)),
 }));
 export type WorkspaceSyncStatusWatchSnapshotV1 = z.infer<typeof WorkspaceSyncStatusWatchSnapshotV1Schema>;
-export const WorkspaceSyncStatusWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
+export const WorkspaceSyncStatusWatchResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ changed: z.literal(false) }),
   z.strictObject({ changed: z.literal(true), snapshot: WorkspaceSyncStatusWatchSnapshotV1Schema }),
-]));
+])));
 export type WorkspaceSyncStatusWatchResultV1 = z.infer<typeof WorkspaceSyncStatusWatchResultV1Schema>;
 
 /**
@@ -1199,7 +1199,7 @@ const WorkspaceSyncDerivedSetV1Schema = lazyZodSchema(() => z.strictObject({
   relationshipIds: z.readonly(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))).check(z.minLength(1))),
 }));
 
-export const WorkspaceSyncRelationshipsListRpcResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkspaceSyncRelationshipsListRpcResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   controllerMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
   sets: z.readonly(z.array(WorkspaceSyncDerivedSetV1Schema)),
   relationships: z.readonly(z.array(WorkspaceSyncRelationshipWithStatusV1Schema)),
@@ -1255,7 +1255,7 @@ export const WorkspaceSyncRelationshipsListRpcResultV1Schema = lazyZodSchema(() 
       seenRelationshipIds.add(relationshipId);
     }
   }
-})));
+}))));
 export type WorkspaceSyncRelationshipsListRpcResultV1 = z.infer<typeof WorkspaceSyncRelationshipsListRpcResultV1Schema>;
 
 /**
@@ -1465,7 +1465,7 @@ export type WorkspaceSyncRelationshipCreateRpcRequestV1 = z.infer<
 >;
 
 /** Read-back of an admitted operation; never authorizes creation or bootstrap. */
-export const WorkspaceSyncRelationshipCreationObservationV1Schema = lazyZodSchema(() => z.discriminatedUnion('outcome', [
+export const WorkspaceSyncRelationshipCreationObservationV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('outcome', [
   z.strictObject({ outcome: z.literal('unknown') }),
   z.strictObject({ outcome: z.literal('failed'), errorCode: z.enum([
     'workspace_sync_relationship_not_committed', 'workspace_sync_copy_absent',
@@ -1473,7 +1473,7 @@ export const WorkspaceSyncRelationshipCreationObservationV1Schema = lazyZodSchem
   z.strictObject({ outcome: z.literal('succeeded'), relationshipId: exactBoundedString(MAX_RELATIONSHIP_ID_LENGTH),
     controllerMachineId: exactBoundedString(MAX_MACHINE_ID_LENGTH), sourceWorkspaceRefId: exactBoundedString(MAX_WORKSPACE_REF_ID_LENGTH),
     targetWorkspaceRefId: exactBoundedString(MAX_WORKSPACE_REF_ID_LENGTH) }),
-]));
+])));
 export type WorkspaceSyncRelationshipCreationObservationV1 = z.infer<typeof WorkspaceSyncRelationshipCreationObservationV1Schema>;
 
 const WorkspaceSyncReadyComponentV1Schema = lazyZodSchema(() => z.strictObject({ state: z.literal('ready') }));
@@ -1523,7 +1523,7 @@ export const WorkspaceSyncCleanupWarningV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkspaceSyncCleanupWarningV1 = z.infer<typeof WorkspaceSyncCleanupWarningV1Schema>;
 
-export const WorkspaceSyncLegacyStateInspectionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const WorkspaceSyncLegacyStateInspectionV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('absent') }),
   z.strictObject({
     status: z.literal('preserved'),
@@ -1541,7 +1541,7 @@ export const WorkspaceSyncLegacyStateInspectionV1Schema = lazyZodSchema(() => z.
     path: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
     reason: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_ERROR_CODE_LENGTH)),
   }),
-]));
+])));
 export type WorkspaceSyncLegacyStateInspectionV1 = z.infer<typeof WorkspaceSyncLegacyStateInspectionV1Schema>;
 
 /**
@@ -1679,7 +1679,7 @@ const WorkspaceSyncTraversedRelationshipV1Schema = lazyZodSchema(() => z.strictO
   policyDigest: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   status: WorkspaceSyncStatusV1Schema,
 }));
-export const WorkspaceSyncPrepareBetweenResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const WorkspaceSyncPrepareBetweenResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     traversed: z.readonly(z.array(WorkspaceSyncTraversedRelationshipV1Schema).check(z.maxLength(2))),
@@ -1691,7 +1691,7 @@ export const WorkspaceSyncPrepareBetweenResultV1Schema = lazyZodSchema(() => z.d
     blockedRelationshipId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))),
     blockedStatus: z.optional(WorkspaceSyncStatusV1Schema),
   }),
-]));
+])));
 export type WorkspaceSyncPrepareBetweenResultV1 = z.infer<typeof WorkspaceSyncPrepareBetweenResultV1Schema>;
 
 export const WorkspaceSyncHandoffPreparedV1Schema = lazyZodSchema(() => z.strictObject({

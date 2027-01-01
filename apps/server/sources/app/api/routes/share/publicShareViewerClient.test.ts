@@ -1,11 +1,12 @@
+import { WORKFLOW_PUBLICATION_INDEXED_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sealSessionMessageDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { describe, expect, it, vi } from "vitest";
 import { createContext, runInContext, runInNewContext } from "node:vm";
 import { encodePlainArtifactStoredContent, sealPublicShareDataKeyV1,
     sealSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, frameSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, encodeBase64 } from "@happier-dev/protocol/sharing/public-viewer";
-import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyWriterInputV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
-import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { artifactPublicCopyIdentityV1, artifactPublicCopyWriterInputV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
+import { PUBLIC_PAGE_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash } from 'node:crypto';
 import { buildTrustedHostSessionInputAdmissionV1, withSessionInputAuthorityV1, type SessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -36,7 +37,7 @@ interface ElementBoundary {
     style: { cssText: string; minHeight?: string }; attributes: Record<string, string>;
     childNodes: ElementBoundary[];
     readonly firstElementChild?: ElementBoundary | null;
-    append(...children: ElementBoundary[]): void;
+    append(...children: Array<ElementBoundary | string>): void;
     replaceChildren(...children: ElementBoundary[]): void;
     insertBefore?(child: ElementBoundary, next: ElementBoundary): void;
     removeChild?(child: ElementBoundary): void;
@@ -64,6 +65,7 @@ interface DocumentBoundary { getElementById(): RootBoundary; createElement(tag: 
 function createBrowserBoundary(delivery?: string) {
     const elements: ElementBoundary[] = [];
     const detached: string[] = [];
+    const textNode = (value: string): ElementBoundary => ({ tag: "#text", textContent: value, ownerDocument: document, value: '', hidden: false, disabled: false, style: { cssText: '' }, attributes: {}, childNodes: [], append() {}, replaceChildren() {}, getBoundingClientRect: () => ({ height: 240 }), setAttribute() {}, hasAttribute: () => false, toggleAttribute: () => false, removeAttribute() {}, addEventListener() {} });
     const document: DocumentBoundary = { getElementById: () => root, addEventListener() {}, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
@@ -73,7 +75,7 @@ function createBrowserBoundary(delivery?: string) {
             if (!attribute) throw new Error(`Unsupported test DOM selector: ${selector}`);
             return attachedElements(this.childNodes).find(child => child.hasAttribute(attribute)) ?? null;
         },
-        append(...children) { this.childNodes.push(...children); },
+        append(...children) { this.childNodes.push(...children.map(child => typeof child === 'string' ? textNode(child) : child)); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
         insertBefore(child, next) { this.childNodes.splice(this.childNodes.indexOf(next), 0, child); },
         removeChild(child) { this.childNodes.splice(this.childNodes.indexOf(child), 1); },
@@ -107,7 +109,7 @@ function createBrowserBoundary(delivery?: string) {
             if (id) detached.push(id);
         },
         append: (element: ElementBoundary) => elements.push(element),
-        set textContent(value: string) { elements.splice(0, elements.length, { tag: "#text", textContent: value, ownerDocument: document, value: '', hidden: false, disabled: false, style: { cssText: '' }, attributes: {}, childNodes: [], append() {}, replaceChildren() {}, getBoundingClientRect: () => ({ height: 240 }), setAttribute() {}, hasAttribute: () => false, toggleAttribute: () => false, removeAttribute() {}, addEventListener() {} }); } };
+        set textContent(value: string) { elements.splice(0, elements.length, textNode(value)); } };
     return { elements, document, root, detached };
 }
 
@@ -134,6 +136,66 @@ describe("isolated public viewer browser boundary", () => {
         }
     });
 
+    /** A public page as a guest reads it: each heading, paragraph, list and list item with its words, in order. */
+    async function readPublicPage(body: Readonly<{ of: string; title: string; description?: string; sections: readonly object[] }>, extra: object = {}) {
+        const header = { kind: PUBLIC_PAGE_ARTIFACT_KIND_V1, v: 1, title: body.title,
+            ...(body.description === undefined ? {} : { description: body.description }) };
+        const result = await loadPublicShareViewerContent({ location,
+            fetch: async () => new Response(JSON.stringify({ ...plain, content: {
+                ...plain.content, header: encodePlainArtifactStoredContent(header),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, sharedAtMs: Date.UTC(2027, 0, 1, 12), ...body, ...extra }) }),
+            } })),
+        });
+        const browser = createBrowserBoundary();
+        renderPublicShareViewer(browser.root as unknown as HTMLElement, result);
+        const words = (element: ElementBoundary): string => (element.textContent ?? '') + element.childNodes.map(words).join('');
+        const shown = attachedElements(browser.elements);
+        return { result, time: shown.find(element => element.tag === 'time'),
+            read: shown.filter(element => ['h1', 'h2', 'p', 'pre', 'ul', 'li'].includes(element.tag))
+                .map(element => element.tag === 'ul' ? ['ul', element.childNodes.length] : [element.tag, words(element)]) };
+    }
+    const copyNote = ['p', "A copy from 1 January 2027. It doesn't change when the original does."];
+
+    it('opens a public page with its description and the day it was copied, and refuses an unexpected field', async () => {
+        const profile = { of: 'launch_profile', title: 'Careful reviewer', description: 'Reads a change twice.', sections: [] };
+        const page = await readPublicPage(profile);
+        expect(page.read).toEqual([['h1', 'Careful reviewer'], ['p', 'Reads a change twice.'], copyNote]);
+        expect(page.time).toMatchObject({ dateTime: '2027-01-01T12:00:00.000Z' });
+        expect((await readPublicPage(profile, { accountId: 'private' })).result).toEqual({ status: 'unavailable' });
+    });
+
+    it('reads a Memory as topics, and leaves out a topic that holds nothing', async () => {
+        const { read } = await readPublicPage({ of: 'memory', title: 'Website', sections: [
+            { kind: 'facts', title: 'Deploys', rows: [{ label: 'summary', value: 'Published by hand.' },
+                { label: 'fact', value: 'Takes four minutes.' }, { label: 'fact', value: 'Runs once a day.' }] },
+            { kind: 'facts', title: 'Nothing yet', rows: [{ label: 'summary', value: '' }] },
+            { kind: 'facts', title: 'Testing', rows: [{ label: 'summary', value: 'Checked on a phone.' }] },
+        ] });
+        expect(read).toEqual([['h1', 'Website'], copyNote,
+            ['h2', 'Deploys'], ['p', 'Published by hand.'], ['ul', 2], ['li', 'Takes four minutes.'], ['li', 'Runs once a day.'],
+            ['h2', 'Testing'], ['p', 'Checked on a phone.']]);
+    });
+
+    it('reads a Skill as its text, then its other files', async () => {
+        const skill = (names: readonly string[]) => readPublicPage({ of: 'prompt_bundle', title: 'release-notes', sections: [
+            { kind: 'text', markdown: 'Write the notes.' }, { kind: 'names', names }] });
+        const text = [['h1', 'release-notes'], copyNote, ['pre', 'Write the notes.']];
+        expect((await skill(['scripts/collect.mjs'])).read).toEqual([...text, ['h2', 'Other files'], ['ul', 1], ['li', 'scripts/collect.mjs']]);
+        expect((await skill([])).read).toEqual(text);
+    });
+
+    it('reads a Board from its top left, or in its own order when a place is missing', async () => {
+        const board = async (lastPlace?: Readonly<{ x: number; y: number }>) => (await readPublicPage({ of: 'board', title: 'Release week', sections: [{ kind: 'layout', boxes: [
+            { title: 'Deploys', size: 'wide', position: { x: 0, y: 420 } },
+            { title: null, size: 'small', position: { x: 432, y: 0 } },
+            { title: 'Open work', size: 'medium', ...(lastPlace ? { position: lastPlace } : {}) },
+        ] }] })).read;
+        const read = (...titles: readonly string[]) => [['h1', 'Release week'], copyNote,
+            ['ul', 3], ...titles.map(title => ['li', title]), ['p', "Live content isn't shown here."]];
+        expect(await board({ x: 0, y: 0 })).toEqual(read('Open work', 'Widget', 'Deploys'));
+        expect(await board()).toEqual(read('Deploys', 'Widget', 'Open work'));
+    });
+
     it('uses the saved title of a frozen Workflow in the guest page heading', async () => {
         const title = 'Release Playbook';
         const revision = { headerVersion: 1, bodyVersion: 1 };
@@ -149,7 +211,8 @@ describe("isolated public viewer browser boundary", () => {
                 }] },
             }),
         };
-        const copy = workflowPublicLinkCopyWriterInputV1(source, workflowPublicLinkCopyIdentityV1(source), undefined);
+        const copy = artifactPublicCopyWriterInputV1(source, WORKFLOW_PUBLICATION_INDEXED_KIND_V1,
+            artifactPublicCopyIdentityV1(source, WORKFLOW_PUBLICATION_INDEXED_KIND_V1), undefined);
         const payload = { ...plain, subject: { kind: 'artifact', id: copy.artifactId }, content: {
             ...plain.content, header: encodePlainArtifactStoredContent(copy.header),
             body: encodePlainArtifactStoredContent({ body: copy.body }),
@@ -759,7 +822,7 @@ describe("isolated public viewer browser boundary", () => {
         const hostLine = (id: string, seq: number, localId: string, text: string, extra: Partial<SessionInputRequestV1> = {}) => {
             const { permission: _requested, ...request } = { ...admission.request, ...extra };
             return { id, publishedSessionId: 'session', seq, localId, createdAt: seq, reference: null,
-                raw: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: admission.provenance,
+                raw: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: admission.provenance, sentFrom: 'cli', source: 'ui',
                     ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }) } } };
         };
         const person = (id: string, seq: number, text: string) => ({ id, publishedSessionId: 'session', seq, localId: id, createdAt: seq, reference: null,
@@ -771,18 +834,20 @@ describe("isolated public viewer browser boundary", () => {
             hostLine('receipt', 2, 'approval-result:internal-approval-id', receipt),
             hostLine('follow', 3, 'follow-1', 'Worker internal-worker-id finished.', { followDeliveryV1: { v: 1, delivery: 'next_turn',
                 original: { sourceSessionId: 'internal-worker-id', sourceTurn: { id: 'turn-1', status: 'completed' } }, event: { kind: 'finished' } } }),
-            { ...person('manager', 4, 'Session internal-manager-id manages you now.'),
-                localId: deriveManagerNoticeLocalId({ sessionId: 'session', version: 1, managerSessionId: 'internal-manager-id' }) },
+            hostLine('manager', 4, deriveManagerNoticeLocalId({ sessionId: 'session', version: 1, managerSessionId: 'internal-manager-id' }),
+                'Session internal-manager-id manages you now.'),
             hostLine('answer', 5, 'question-reply-v1:1', 'Use the blue one', { returnedAnswer: { requestSessionId: 'session', requestLocalId: 'ask',
                 outcome: 'answer', delivery: 'wake' } }),
             hostLine('agent-sent', 6, 'action-request:request-1', 'A note from a colleague’s Agent'),
             // Words that only look like a receipt stay the person's own.
             person('pasted', 7, '{"status":"executed"}'),
+            { ...person('review', 8, 'Please continue with the review.'),
+                localId: deriveManagerNoticeLocalId({ sessionId: 'session', version: 2, managerSessionId: null }) },
         ];
         const { root, elements } = createBrowserBoundary();
         renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
             messages, nextBeforeSeq: null, messagesAccessToken: null });
-        const said = ['Share the page', 'Use the blue one', 'A note from a colleague’s Agent', '{"status":"executed"}'];
+        const said = ['Share the page', 'Use the blue one', 'A note from a colleague’s Agent', '{"status":"executed"}', 'Please continue with the review.'];
         expect(openedTexts(elements)).toEqual(said);
         expect(readPublicSessionTranscriptText(messages)).toBe(said.join('\n\n'));
     });
@@ -1160,13 +1225,20 @@ describe("isolated public viewer browser boundary", () => {
     it.each([['e2ee', true], ['plain', false]] as const)('heads a %s per-kind viewer with the title and a truthful encryption line', async (mode, encrypted) => {
         const key = new Uint8Array(32).fill(7);
         const seal = async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key));
-        const header = { title: 'Pricing page refresh', kind: 'design_preview.v1' };
+        const header = { title: 'Pricing page refresh', kind: 'design_preview.v1', reviewQuestion: 'Which photo should go first?', sharerName: 'Nora' };
         const payload = { ...plain, encryptionMode: mode, encryptedDataKey: mode === 'plain' ? null
             : sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }),
             content: { ...plain.content, header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await seal({ ...header, sealedFor: { artifactId: plain.subject.id } }),
                 body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'frames' }) : await seal({ body: 'frames' }) } };
         const result = await loadPublicShareViewerContent({ location, fetch: vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload))) });
-        expect(result).toMatchObject({ status: 'ready', encrypted });
+        expect(result).toMatchObject({ status: 'ready', encrypted, reviewQuestion: header.reviewQuestion, sharerName: header.sharerName });
+        const foreignHeader = { ...header, reviewQuestion: { text: 'foreign' }, sharerName: 7 };
+        const foreign = { ...payload, content: { ...payload.content,
+            header: encrypted ? await seal({ ...foreignHeader, sealedFor: { artifactId: plain.subject.id } }) : encodePlainArtifactStoredContent(foreignHeader) } };
+        const foreignResult = await loadPublicShareViewerContent({ location, fetch: async () => Response.json(foreign) });
+        expect(foreignResult).toMatchObject({ status: 'ready', title: header.title });
+        expect(foreignResult).not.toHaveProperty('reviewQuestion');
+        expect(foreignResult).not.toHaveProperty('sharerName');
         // What the header was sealed for never reaches a viewer.
         expect(result).toHaveProperty('artifact.header', header);
         const { root, elements } = createBrowserBoundary('isolated-origin');

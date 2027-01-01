@@ -1,3 +1,4 @@
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import * as React from 'react';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import { SessionSectionResultV1Schema } from '@happier-dev/protocol/actions/sessionFolders';
@@ -48,7 +49,7 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
     executionTarget: SessionExecutionTargetV1 | null;
     directory: string;
     /** `managed`: a no-folder draft, placed in its machine's Chats scope. */
-    directoryKind?: 'path' | 'managed';
+    directoryKind?: SessionDirectoryIntentV1['kind'];
     initialPlacement?: SessionOrganizationPlacementV1 | null;
     initialSpaceMembership?: SessionSpaceMembershipTargetV1 | null;
     /**
@@ -142,7 +143,7 @@ export function useNewSessionOrganizationPlacement(params: Readonly<{
         return projectSessionFolderSelectionTargets(resolveSessionSectionProjects(sections, projectRows?.workspaceRefs), serverId, {
             projectKey: project?.kind === 'resolved' ? project.projectKey : null,
             workspaceId: project?.kind === 'resolved' ? project.ref?.id : null,
-            workspace: normalizeSessionFolderWorkspaceRef(params.directoryKind === 'managed'
+            workspace: normalizeSessionFolderWorkspaceRef(params.directoryKind && params.directoryKind !== 'path'
                 ? { t: 'managedSessions', serverId, machineId }
                 : { t: 'workspaceScope', serverId, machineId, rootPath: params.directory }),
         }, undefined, projectDisplay);

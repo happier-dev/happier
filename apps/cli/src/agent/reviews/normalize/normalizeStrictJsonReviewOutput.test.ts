@@ -7,6 +7,28 @@ import { buildNativeReviewOutputSchema } from './nativeReviewOutputSchema';
 import { normalizeParsedReviewContent, normalizeStrictJsonReviewOutput } from './normalizeStrictJsonReviewOutput';
 
 describe('normalizeParsedReviewContent', () => {
+  const fullTestEvidence = { kind: 'test', testResultRef: 'check-1', status: 'failed',
+    summary: 'Ran the check.', expected: 'Open', observed: 'All' };
+  it.each([
+    ['complete', fullTestEvidence, fullTestEvidence],
+    ['null', null, undefined],
+    ['no result reference', { ...fullTestEvidence, testResultRef: undefined }, undefined],
+    ['empty observed', { ...fullTestEvidence, observed: '' }, undefined],
+    ['picture as a path', { ...fullTestEvidence, picture: 'shots/a.png' }, undefined],
+    ['one extra field', { ...fullTestEvidence, command: 'run check' }, undefined],
+    ['a sentence', 'Ran the check and it failed', undefined],
+  ])('keeps both findings when the test evidence is %s', (_name, test, retained) => {
+    const first = { id: 'f1', title: 'First', severity: 'high', category: 'correctness', summary: 'Fix it.' };
+    const second = { ...first, id: 'f2', title: 'Second', suggestion: 'Compare the values.' };
+    const answer = normalizeParsedReviewContent({ generatedAtMs: 1, value: {
+      summary: 'Reviewed.', reviewOutcome: 'complete', findings: [first, { ...second, test }],
+    } });
+    expect(answer?.findings).toEqual([
+      { ...first, scopeAttribution: 'unknown' },
+      { ...second, scopeAttribution: 'unknown', ...(retained === undefined ? {} : { test: retained }) },
+    ]);
+  });
+
   it('normalizes Session content without trusting native run identity or host-owned materialization', () => {
     const content = normalizeParsedReviewContent({ generatedAtMs: 42, intentInput: { comparisonId: 'captured' }, value: {
       summary: 'Reviewed.', reviewOutcome: 'complete', generatedAtMs: 999, comparisonId: 'spoofed',

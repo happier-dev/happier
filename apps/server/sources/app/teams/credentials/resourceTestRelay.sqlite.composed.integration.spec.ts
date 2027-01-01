@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import axios from "axios";
 
+import { verifyPeerTcpTunnelRelayAuthorizationV2 } from "@happier-dev/protocol/machines/peer/mediation/tunnel/authorization";
 import {
     PeerTcpTunnelRelayAuthorizationPayloadV2Schema,
     PeerTcpTunnelRelayEnvelopeSchema,
     decodePeerTcpTunnelBinaryFrameV2,
     PEER_TCP_TUNNEL_ACK_AFTER_MS,
-    verifyPeerTcpTunnelRelayAuthorizationV2,
     type PeerTcpTunnelRelayEnvelope,
 } from "@happier-dev/protocol";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -27,6 +27,7 @@ import { createQualifiedConnectedAccountIdentityDigest, createQualifiedConnected
 import { createConnectedServiceCredentialRevision } from "@/app/api/routes/connect/credentials/credentialRevision";
 import { TeamCredentialTestActionOutputV1Schema } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import { TEAM_CREDENTIAL_RESOURCE_TEST_ADMISSION_HTTP_PATH_V1, TeamCredentialResourceTestAdmissionV1Schema, TeamCredentialResourceTestAdmissionResponseV1Schema } from "@happier-dev/protocol/teams/credentials/externalProviderApiV1";
+import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
 describe("Resource Test relay composition (SQLite integration)", () => {
     afterEach(() => vi.restoreAllMocks());
@@ -169,8 +170,7 @@ describe("Resource Test relay composition (SQLite integration)", () => {
                 bodyBase64: Buffer.from(JSON.stringify({ model: "gpt-5", input: "Reply with OK.", max_output_tokens: 16 })).toString("base64") },
         } });
         const signing = peerMediationGrantSigningEnv();
-        const trustRoots = [{ keyId: signing.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID!,
-            publicKeyBase64Url: signing.HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY! }];
+        const trustRoots = readPeerMediationFeatureEnv(signing).grantSigningKeys;
         const relaySocketId = "initial-resource-relay";
         let admitted = false;
         let receive: ((envelope: PeerTcpTunnelRelayEnvelope) => void) | undefined;

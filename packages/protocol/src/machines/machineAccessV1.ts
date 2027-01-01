@@ -6,7 +6,7 @@ export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
   type MachinePresenceTransitionsV1 } from './machinePresenceTransitionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { MachinePresenceAutomationOccurrenceV1Schema } from './machinePresenceTransitionsV1.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, answerReader, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamGroupNameProjectionV1Schema } from '../teams/groupLabel.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
@@ -24,6 +24,8 @@ export const ACCOUNT_CLOUD_MACHINE_DEFAULT_ACCESS_PATH_V1 = '/v1/account/cloud-m
 export const CloudMachineDefaultAccessV1Schema = lazyZodSchema(() => z.strictObject({
   cloudMachineDefaultAccess: MachineAccessClassV1Schema,
 }));
+export const CloudMachineDefaultAccessV1AnswerSchema: typeof CloudMachineDefaultAccessV1Schema =
+  createAnswerReadSchema(CloudMachineDefaultAccessV1Schema);
 export type CloudMachineDefaultAccessV1 = z.infer<typeof CloudMachineDefaultAccessV1Schema>;
 
 export const MachineAccessRoleV1Schema = lazyZodSchema(() => z.enum(['use', 'manage']));
@@ -65,7 +67,7 @@ export type MachineAccessRefusalCodeV1 = MachineAccessRefusalCode;
 export const MachineCustodianV1Schema = lazyZodSchema(() => z.strictObject({ accountId: z.string().check(z.minLength(1)), displayName: z.string() }));
 /** Machine access read projection. Drop unrecognized fields while validating declared facts. */
 export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
-  custodian: MachineCustodianV1Schema, role: MachineAccessRoleV1Schema,
+  custodian: createStoredReadSchema(MachineCustodianV1Schema), role: MachineAccessRoleV1Schema,
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
   /**
@@ -130,7 +132,8 @@ export type MachineAccessGrantRemoveInputV1 = z.infer<typeof MachineAccessGrantR
 export type MachineAccessLeaveInputV1 = MachineTargetV1;
 export type MachineAccessPrepareKeysInputV1 = MachineTargetV1;
 
-export const MachineAccessRefusalV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('refused'), code: MachineAccessRefusalCodeV1Schema }));
+export const MachineAccessRefusalV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ kind: z.literal('refused'), code: MachineAccessRefusalCodeV1Schema })));
+export const MachineAccessRefusalV1Reader = answerReader(MachineAccessRefusalV1Schema);
 export type MachineAccessRefusalV1 = z.infer<typeof MachineAccessRefusalV1Schema>;
 export const MachinePresenceReadResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('present'), machineId: z.string().check(z.minLength(1)),
@@ -163,6 +166,7 @@ export const MachineAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.str
 }));
 export type MachineAccessGrantsListResponseV1 = z.infer<typeof MachineAccessGrantsListResponseV1Schema>;
 export const MachineAccessGrantsListResultV1Schema = lazyZodSchema(() => z.union([MachineAccessGrantsListResponseV1Schema, MachineAccessRefusalV1Schema]));
+export const MachineAccessGrantsListResultV1Reader = answerReader(MachineAccessGrantsListResultV1Schema);
 export type MachineAccessGrantsListResultV1 = z.infer<typeof MachineAccessGrantsListResultV1Schema>;
 
 export const MachineAccessMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -174,6 +178,7 @@ export const MachineAccessMutationResultV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ kind: z.literal('inherited_access_remains'), role: MachineAccessRoleV1Schema }),
   MachineAccessRefusalV1Schema,
 ]));
+export const MachineAccessMutationResultV1Reader = answerReader(MachineAccessMutationResultV1Schema);
 export type MachineAccessMutationResultV1 = z.infer<typeof MachineAccessMutationResultV1Schema>;
 /** A Home refusal, or this device's required native crypto worker failing to open the key. */
 export const MachineKeyPreparationUnavailableCodeV1Schema = lazyZodSchema(() => z.union([
@@ -187,10 +192,21 @@ export const MachineKeyPreparationResultV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type MachineKeyPreparationResultV1 = z.infer<typeof MachineKeyPreparationResultV1Schema>;
 
+export const MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC = {
+  reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine',
+} as const;
+
+export const MachineOfflineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
+  reason: z.literal(MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC.reason),
+  requiredFact: z.literal(MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC.requiredFact),
+  remedy: z.literal(MACHINE_OFFLINE_AVAILABILITY_DIAGNOSTIC.remedy),
+  machineId: z.optional(z.string().check(z.minLength(1))),
+}));
+
 /** Content-free availability facts decided by Machine admission, with matching recovery. */
-export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union([
+export const MachineAvailabilityDiagnosticV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ reason: z.literal('machine_setup_requires_manage'), requiredFact: z.literal('machine_manage_role'), remedy: z.literal('request_machine_manage_access') }),
-  z.strictObject({ reason: z.literal('machine_offline'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
+  MachineOfflineAvailabilityDiagnosticV1Schema,
   z.strictObject({ reason: z.literal('machine_operation_capability_unconfirmed'), requiredFact: z.literal('machine_operation_capability'), remedy: z.literal('reconnect_machine') }),
   z.strictObject({ reason: z.literal('machine_stopped'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
   z.strictObject({ reason: z.literal('machine_suspended'), requiredFact: z.literal('machine_online'), remedy: z.literal('reconnect_machine') }),
@@ -198,8 +214,14 @@ export const MachineAvailabilityDiagnosticV1Schema = lazyZodSchema(() => z.union
   z.strictObject({ reason: z.literal('machine_revoked'), requiredFact: z.literal('machine_registration'), remedy: z.literal('register_machine') }),
   z.strictObject({ reason: z.literal('machine_replaced'), requiredFact: z.literal('current_machine'), remedy: z.literal('select_current_machine') }),
   z.strictObject({ reason: z.literal('machine_serves_run_only'), requiredFact: z.literal('admitted_run'), remedy: z.literal('start_from_run') }),
-]));
+])));
 export type MachineAvailabilityDiagnosticV1 = z.infer<typeof MachineAvailabilityDiagnosticV1Schema>;
+
+export function readMachineAvailabilityDiagnosticV1(details: unknown): MachineAvailabilityDiagnosticV1 | undefined {
+  return MachineAvailabilityDiagnosticV1Schema.safeParse(
+    typeof details === 'object' && details !== null && 'diagnostic' in details ? details.diagnostic ?? details : details,
+  ).data;
+}
 
 /** Internal result only; no public parser can mint an admission. */
 export type MachineAdmission =

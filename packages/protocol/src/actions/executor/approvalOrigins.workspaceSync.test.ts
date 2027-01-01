@@ -1,11 +1,12 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from '../externalActionMachineSignature.js';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionExecutionAuthorization.js';
 import { buildApprovalExecutionOriginV1 } from './approvalOrigins.js';
 
 it.each(['workspace.sync.relationship.create'] as const)(
   'retains the original signed %s root through approval replay', actionId => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'machine' as const, machineId: 'source-machine' };
     const input = { v: 1, sourceWorkspaceRefId: 'source-ref', targetMachineId: 'target-machine',
       targetPath: '/target', mode: 'mirror_exactly', purpose: 'worker_clean_copy',

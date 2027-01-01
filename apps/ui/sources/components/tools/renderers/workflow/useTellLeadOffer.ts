@@ -1,7 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { hasTerminalPrimaryTurnStatusV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -110,7 +111,7 @@ async function sendTellLeadNote(home: ServerAccountScope, leadSessionId: string,
         }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: home.serverId, expectedAccountId: home.accountId });
         if (!result.ok) return failure(isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? 'unconfirmed' : 'failed', result);
-        if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
             return { status: 'unconfirmed', text };
         }
         const admission = readSessionComposerMessageAdmission(result.result);

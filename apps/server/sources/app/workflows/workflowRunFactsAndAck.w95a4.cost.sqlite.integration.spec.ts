@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
@@ -12,7 +13,9 @@ import {
     resolveWorkflowRunAccessInTx,
     resolveWorkflowRunRecipientAccountIdsInTx,
 } from "./workflowRunAccess";
-import { ackWorkflowRunOriginDelivery } from "./workflowRunService";
+import { SqliteDriverAdapterFactory } from "@/storage/sqliteDriverAdapter";
+import { readWorkflowRunOriginWakeCandidatesInTx } from "./workflowRunAttention";
+import { ackWorkflowRunOriginDelivery, listWorkflowRuns, pullWorkflowRunOriginDelivery } from "./workflowRunService";
 
 type SqlSummary = Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"];
 type SqlFingerprint = NonNullable<NonNullable<SqlSummary>["sqlFingerprints"]>[number];
@@ -38,6 +41,8 @@ const ACCOUNT_TABLE_RE = /\b(?:from|join)\s+(?:[`"]?main[`"]?\.)?[`"]?Account[`"
 describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost contracts (sqlite)", () => {
     let harness: LightSqliteHarness;
     let activeSqlSink: string[] | null = null;
+    let captureRunQuery: ((query: { sql: string; args: readonly unknown[] }) => void) | undefined;
+    let restoreConnect: (() => void) | undefined;
     let ownerId: string;
     let e2eeOwnerId: string;
     let teamMemberId: string;
@@ -58,6 +63,27 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
     }
 
     beforeAll(async () => {
+        const originalConnect = SqliteDriverAdapterFactory.prototype.connect;
+        const spy = vi.spyOn(SqliteDriverAdapterFactory.prototype, "connect").mockImplementation(async function (this: SqliteDriverAdapterFactory) {
+            const adapter = await originalConnect.call(this);
+            const queryRaw = adapter.queryRaw.bind(adapter);
+            adapter.queryRaw = query => {
+                captureRunQuery?.(query);
+                return queryRaw(query);
+            };
+            const startTransaction = adapter.startTransaction.bind(adapter);
+            adapter.startTransaction = async isolationLevel => {
+                const tx = await startTransaction(isolationLevel);
+                const queryRaw = tx.queryRaw.bind(tx);
+                tx.queryRaw = query => {
+                    captureRunQuery?.(query);
+                    return queryRaw(query);
+                };
+                return tx;
+            };
+            return adapter;
+        });
+        restoreConnect = () => spy.mockRestore();
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-wf-w95a4-sql-",
             initAuth: false,
@@ -123,6 +149,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
     }, 120_000);
 
     afterAll(async () => {
+        restoreConnect?.();
         await harness?.close();
     });
 
@@ -299,6 +326,10 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
     it("ackWorkflowRunOriginDelivery uses 2 AutomationRun SQL statements on advancing ack, 1 on stale/duplicate ack, handles concurrent race, and preserves typed errors", async () => {
         const now = new Date();
         const runId = randomUUID();
+        const { id: sessionId } = await db.session.create({
+            data: { accountId: ownerId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain" },
+            select: { id: true },
+        });
         await db.automationRun.create({
             data: {
                 id: runId,
@@ -307,6 +338,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
                 causeKind: null,
                 state: "succeeded",
                 revision: 5,
+                originSessionId: sessionId,
                 originDeliveryAckRevision: 0,
                 scheduledAt: now,
                 dueAt: now,
@@ -317,7 +349,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
 
         // 1. Advancing ack (0 -> 3): 1 tx, 2 AutomationRun statements (findFirst + updateMany, 0 trailing findUniqueOrThrow).
         const advanceCapture = await captureSql(() =>
-            ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: 3 }),
+            ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: 3 }),
         );
         expect(advanceCapture.result).toEqual({ acknowledgedRevision: 3 });
         expect(advanceCapture.summary?.txCount).toBe(1);
@@ -328,7 +360,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
 
         // 2. Duplicate ack (3 <= 3): 1 tx, 1 AutomationRun statement (findFirst only; 0 UPDATE, 0 trailing SELECT).
         const dupCapture = await captureSql(() =>
-            ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: 3 }),
+            ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: 3 }),
         );
         expect(dupCapture.result).toEqual({ acknowledgedRevision: 3 });
         expect(dupCapture.summary?.txCount).toBe(1);
@@ -338,7 +370,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
 
         // 3. Stale ack (1 < 3): 1 tx, 1 AutomationRun statement (findFirst only).
         const staleCapture = await captureSql(() =>
-            ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: 1 }),
+            ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: 1 }),
         );
         expect(staleCapture.result).toEqual({ acknowledgedRevision: 3 });
         expect(staleCapture.summary?.txCount).toBe(1);
@@ -384,7 +416,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
             );
         }) as typeof db.$transaction;
         try {
-            const raceResult = await ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: 4 });
+            const raceResult = await ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: 4 });
             expect(raceResult).toEqual({ acknowledgedRevision: 5 });
         } finally {
             mutableDb.$transaction = originalTransaction;
@@ -393,14 +425,14 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
 
         // 5. Invalid, not-found, and cross-account errors remain exact.
         const badRevCapture = await captureSql(async () => {
-            await expect(ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: -1 })).rejects.toMatchObject({ code: "invalid_input" });
-            await expect(ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: 1.5 })).rejects.toMatchObject({ code: "invalid_input" });
+            await expect(ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: -1 })).rejects.toMatchObject({ code: "invalid_input" });
+            await expect(ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: 1.5 })).rejects.toMatchObject({ code: "invalid_input" });
         });
         expect(badRevCapture.summary?.txCount).toBe(0);
 
-        await expect(ackWorkflowRunOriginDelivery({ accountId: ownerId, runId, revision: 6 })).rejects.toMatchObject({ code: "invalid_input" });
-        await expect(ackWorkflowRunOriginDelivery({ accountId: strangerId, runId, revision: 5 })).rejects.toMatchObject({ code: "run_not_found" });
-        await expect(ackWorkflowRunOriginDelivery({ accountId: ownerId, runId: randomUUID(), revision: 0 })).rejects.toMatchObject({ code: "run_not_found" });
+        await expect(ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId, revision: 6 })).rejects.toMatchObject({ code: "invalid_input" });
+        await expect(ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: strangerId, runId, revision: 5 })).rejects.toMatchObject({ code: "run_not_found" });
+        await expect(ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId: randomUUID(), revision: 0 })).rejects.toMatchObject({ code: "run_not_found" });
 
         const nonDeliveryRunId = randomUUID();
         await db.automationRun.create({
@@ -411,6 +443,7 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
                 causeKind: null,
                 state: "succeeded",
                 revision: 2,
+                originSessionId: sessionId,
                 originDeliveryAckRevision: null,
                 scheduledAt: now,
                 dueAt: now,
@@ -418,6 +451,56 @@ describe("W95A-4 workflow run facts select trim & origin delivery ack SQL cost c
                 workflowAcceptedSnapshotEnvelope: "{}",
             },
         });
-        await expect(ackWorkflowRunOriginDelivery({ accountId: ownerId, runId: nonDeliveryRunId, revision: 1 })).rejects.toMatchObject({ code: "invalid_input" });
+        await expect(ackWorkflowRunOriginDelivery({ recipientSessionId: sessionId, accountId: ownerId, runId: nonDeliveryRunId, revision: 1 })).rejects.toMatchObject({ code: "invalid_input" });
     });
+
+    it("indexes Workflow delivery pull and wake for an empty Session in an Account with 20,000 runs", async () => {
+        const sessions = Array.from({ length: 101 }, () => randomUUID());
+        const emptySession = sessions.pop()!;
+        const accountId = (await db.account.create({ data: { encryptionMode: "plain" } })).id;
+        await db.session.createMany({ data: [...sessions, emptySession].map(id => ({
+            id, accountId, tag: id, metadata: "{}", encryptionMode: "plain",
+        })) });
+        const now = new Date();
+        await db.automationRun.createMany({ data: Array.from({ length: 20_000 }, (_, i) => ({
+            id: randomUUID(), accountId, linkedAccountId: accountId, originKind: "direct", causeKind: null, state: "succeeded",
+            revision: 1, originDeliveryAckRevision: 0, scheduledAt: now, dueAt: now, workflowCustodyState: "settled",
+            workflowAcceptedSnapshotEnvelope: "{}", originSessionId: sessions[i % sessions.length],
+            resultRecipientSessionId: i % 2 === 0 ? null : sessions[(i + 1) % sessions.length],
+        })) });
+        await db.$executeRawUnsafe("ANALYZE");
+
+        const checkPlan = async (label: string, run: () => Promise<readonly unknown[]>) => {
+            const queries: Array<{ sql: string; args: readonly unknown[] }> = [];
+            captureRunQuery = query => { queries.push(query); };
+            try {
+                expect(await run()).toEqual([]);
+            } finally {
+                captureRunQuery = undefined;
+            }
+            const candidateQueries = queries.filter(({ sql }) => /\bFROM\s+(?:[`"]?main[`"]?\.)?[`"]?AutomationRun\b/iu.test(sql));
+            expect(candidateQueries.length, queries.map(query => query.sql).join("\n")).toBeGreaterThan(0);
+            const details = [];
+            for (const { sql, args } of candidateQueries) {
+                const plan = await db.$queryRawUnsafe<{ detail: string }[]>(`EXPLAIN QUERY PLAN ${sql}`, ...args);
+                details.push(...plan.map(row => row.detail));
+            }
+            console.info(`Workflow ${label} for empty Session with 20,000 runs`, details);
+            expect(details).toEqual(expect.arrayContaining([
+                expect.stringMatching(/SEARCH .*AutomationRun_originSession_created_id_idx .*originSessionId=\?/u),
+                expect.stringMatching(/SEARCH .*AutomationRun_resultRecipient_created_id_idx .*resultRecipientSessionId=\?/u),
+            ]));
+            expect(details).not.toContainEqual(expect.stringMatching(/SCAN .*AutomationRun/u));
+        };
+        await checkPlan("pull", async () => (await pullWorkflowRunOriginDelivery({
+            accountId, originSessionId: emptySession, pageByteLimit: 65536,
+        })).runs);
+        await checkPlan("Work list", async () => (await listWorkflowRuns({
+            accountId, workSessionId: emptySession, includeActiveWaits: true, pageByteLimit: 65536,
+            authentication: createPresentUserSessionAccessAuthentication(),
+        })).runs);
+        await checkPlan("wake census", () => inReadSnapshot(tx => readWorkflowRunOriginWakeCandidatesInTx(tx, {
+            accountIds: [accountId], originSessionIds: [emptySession],
+        })));
+    }, 120_000);
 });

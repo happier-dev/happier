@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createSessionDataKeyCipher, encodeBase64 } from '@/api/encryption';
 import {
-  SessionFollowSourceKeyPrepareResponseV1Schema,
+  sessionFollowSourceKeyPrepareAnswer,
   buildSessionFollowSourceKeyPrepareRequestV1,
   prepareSessionFollowGuestSourceKeyV1,
   resolveSessionFollowSourceKeyPreparationFailureV1,
@@ -74,7 +74,7 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
       ...(input.serverUrl ? { serverUrl: input.serverUrl } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     });
-    if (!SessionFollowSourceKeyPrepareResponseV1Schema.safeParse(response).success) {
+    if (!sessionFollowSourceKeyPrepareAnswer.safeParse(response).success) {
       return { kind: 'waiting', reason: 'runner_unreachable', cause: 'machine_rpc_invalid_response' };
     }
     return { kind: 'prepared' };

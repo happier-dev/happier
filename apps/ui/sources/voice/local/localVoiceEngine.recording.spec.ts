@@ -21,6 +21,7 @@ import {
     speechRecStart,
     localVoicePendingEnqueue,
     localVoiceSpeechTranscription,
+    localVoiceModelPackFilesystem,
     localVoiceSpeechOutputBoundary,
     registerLocalVoiceEngineHarnessHooks,
     readLocalVoiceMachinePrerequisites,
@@ -57,7 +58,7 @@ describe('local voice engine recording lifecycle', () => {
         }));
     });
 
-    it('sends what a person said with the speech model on the computer that hears a whole utterance at once', async () => {
+    it.each(['speech', 'empty'] as const)('settles %s recorded audio on the computer', async (recording) => {
         const packId = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
         const storage = await getStorage();
         const voice = storage.getState().settings.voice;
@@ -74,6 +75,8 @@ describe('local voice engine recording lifecycle', () => {
         // The receiving computer: this pack answers a whole recording and refuses a live stream.
         machineRpcWithServerScope.mockImplementation(async (request: any) => {
             switch (request?.method) {
+                case RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM:
+                    return { ok: true, models: [] };
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START:
                     return { ok: false, errorCode: 'runtime_unavailable', error: 'runtime_unavailable' };
                 case RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT:
@@ -94,10 +97,23 @@ describe('local voice engine recording lifecycle', () => {
             }
         });
 
-        const { toggleLocalVoiceTurn, getLocalVoiceState } = await loadLocalVoiceEngineWithCompatState();
-        await toggleLocalVoiceTurn('s1');
-        expect(getLocalVoiceState()).toMatchObject({ status: 'recording', error: null });
-        await toggleLocalVoiceTurn('s1');
+        const engine = await loadLocalVoiceEngineWithCompatState();
+        if (recording === 'empty') {
+            await engine.toggleLocalVoiceTurn('s1', undefined, undefined, undefined, undefined, undefined, true);
+            localVoiceModelPackFilesystem.files.set('file:///tmp/rec.m4a', new Uint8Array(0));
+
+            const hold = engine.beginLocalVoiceHold('s1')!;
+            expect(await hold.ready).toBe(true);
+            await hold.release();
+
+            expect(engine.getLocalVoiceState()).toMatchObject({ status: 'idle', error: null });
+            expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+            return;
+        }
+
+        await engine.toggleLocalVoiceTurn('s1');
+        expect(engine.getLocalVoiceState()).toMatchObject({ status: 'recording', error: null });
+        await engine.toggleLocalVoiceTurn('s1');
 
         expect(localVoicePendingEnqueue).toHaveBeenCalledWith(expect.objectContaining({
             sessionId: 's1', body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({

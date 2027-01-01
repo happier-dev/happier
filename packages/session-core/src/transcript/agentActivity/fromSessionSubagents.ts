@@ -65,6 +65,7 @@ export function toLocalAgentActivityEntry(params: Readonly<{
     const { subagent } = params;
     const attentionKinds = params.attentionKinds ?? NO_SESSION_AGENT_ACTIVITY_ATTENTION;
     const origin = subagent.runRef?.launchOrigin;
+    const backendId = subagent.kind === 'execution_run' ? subagent.runRef?.backendId : undefined;
     return {
         id: subagent.id,
         kind: resolveSessionSubagentActivityKind(subagent),
@@ -82,6 +83,7 @@ export function toLocalAgentActivityEntry(params: Readonly<{
         updatedAtMs: readInstant(subagent.timestamps.updatedAtMs),
         endedAtMs: readInstant(subagent.timestamps.finishedAtMs),
         runId: subagent.runRef?.runId ?? null,
+        ...(backendId ? { backendId } : {}),
         sidechainId: subagent.transcript.sidechainId ?? null,
         subagentId: subagent.id,
         ...(origin?.kind === 'session' && origin.crewRowId ? { crewRowId: origin.crewRowId } : {}),

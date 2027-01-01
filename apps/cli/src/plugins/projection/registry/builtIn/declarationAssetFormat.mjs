@@ -149,7 +149,7 @@ function resolveDefinitionReferences(value, prefix, definitions) {
     return value;
 }
 
-function readUtf8(fd, offset, length) {
+export function readBundledDeclarationUtf8Range(fd, offset, length) {
     const bytes = Buffer.allocUnsafe(length);
     let done = 0;
     while (done < length) {
@@ -199,7 +199,7 @@ function decodePublication(size, read, consume) {
 export function withIndexedBundledDeclaration(path, consume) {
     const fd = openSync(path, 'r');
     try {
-        return decodePublication(fstatSync(fd).size, (offset, length) => readUtf8(fd, offset, length), consume);
+        return decodePublication(fstatSync(fd).size, (offset, length) => readBundledDeclarationUtf8Range(fd, offset, length), consume);
     } finally {
         closeSync(fd);
     }

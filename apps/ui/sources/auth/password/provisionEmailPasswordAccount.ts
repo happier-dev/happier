@@ -5,7 +5,7 @@ import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTer
 import { z } from 'zod/mini';
 
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
-import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
+import { confirmAlternateIssuedHomeAddress, prepareHomeChallengePath, readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
@@ -127,7 +127,15 @@ export async function provisionEmailPasswordAccount(
         const operation = createNativeEmailProvisionContinuationV1(input);
         if (!operation) throw new HappyError('Account creation failed', false, { kind: 'auth' });
         const credentialKind = input.credentialTarget ?? 'account';
-        const issueResponse = await request('/v1/auth/challenge', {
+        const origin = canonicalizeKeyChallengeV2AudienceOrigin(input.target.addressAnchorUrl);
+        if (!origin) throw new HappyError('Account creation failed', false, { kind: 'config' });
+        const expectedAudience = { origin, serverIdentityId: input.target.serverIdentityId };
+        const contactedAddress = credentialKind === 'account' ? readContactedHomeAddress(endpointRequest, input.target.homeCarrier) : null;
+        const readReportedAddress = () => readReportedHomeAddress(request);
+        const challengePath = await prepareHomeChallengePath(
+            '/v1/auth/challenge', contactedAddress, origin, readReportedAddress,
+        );
+        const issueResponse = await request(challengePath, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ continuation: operation }),
@@ -138,21 +146,19 @@ export async function provisionEmailPasswordAccount(
             });
         }
         const challenge = KeyChallengeV2IssueResponseSchema.parse(await issueResponse.json());
-        const origin = canonicalizeKeyChallengeV2AudienceOrigin(input.target.addressAnchorUrl);
-        if (!origin) throw new HappyError('Account creation failed', false, { kind: 'config' });
-        const expectedAudience = { origin, serverIdentityId: input.target.serverIdentityId };
         const acceptAlternateOrigin =
             challenge.audience.origin !== expectedAudience.origin
             && await confirmAlternateIssuedHomeAddress({
                 issued: challenge.audience,
                 expected: expectedAudience,
+                contactedAddress,
             });
         assertCurrent();
         const assertion = await authChallengeProofV3(secret, {
             proofSuite: "ed25519", purpose: operation.kind, credentialKind,
             challenge,
             expectedAudience,
-            readReportedAddress: () => readReportedHomeAddress(request),
+            readReportedAddress,
             continuation: { operation, credentialKind },
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });

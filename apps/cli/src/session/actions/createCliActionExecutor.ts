@@ -1,3 +1,6 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { projectRequesterReviewKey, readRequesterReviewKey, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal, rebindRequestPluginCollectionQuery, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -36,7 +39,7 @@ import type {
 } from './externalSessions/pluginExternalSessionAdmissionOwner';
 import type { AccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
@@ -46,10 +49,12 @@ import { isHomeAdmittedPresentUserHostInvocation, resolveInvocationAuthority } f
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isFilesystemActionId } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { prepareDeploymentSaveApprovalKeyEvidence } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import { prepareDeploymentSaveApprovalKeyEvidence, prepareNestedApprovalKeyEvidence } from '@/daemon/externalActions/approvalRootKeyEvidence';
+import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -67,11 +72,12 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isSameRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { readAdmittedLimitedTokenReviewWorkflowV1 } from '@happier-dev/protocol/actions/executor/hostRootInputCredentialAction';
 import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { ExecutionRunStartInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { publishesReviewDecisionV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNewRoundRunActionV1, isReviewRecordWriteActionIdV1, isReviewTriageRunActionV1, isReviewTryItComparisonActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { canUseLocalRuntimeReviewAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 
 type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>[0]
@@ -312,9 +318,10 @@ export function createCliActionHost(params: CliActionExecutorParams):
           ?? { ok: false, errorCode: 'contributed_action_unavailable', error: 'contributed_action_unavailable' };
       }
     : invokeHostContributedAction;
-  const actionSettingsProvider = params.actionsSettingsProvider ?? createActionSettingsProvider({
-    scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
-  });
+  const actionSettingsProvider = params.actionsSettingsProvider ?? runWithServerHttpBaseUrl(
+    params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
+    () => createActionSettingsProvider({ scopeKey: params.credentials ? resolveAccountSettingsScopeKey(params.credentials) : null }),
+  );
   const runtimeAccountId = readAccountIdFromToken(params.token) ?? undefined;
   const unreadSettingsFailure = (actionId: ActionId, context: ActionExecutorContext) =>
     actionSettingsProvider.areAccountSettingsUnread?.() && !readExternalActionRequesterPolicy(actionId, context)
@@ -345,7 +352,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       || isReviewTriageRunActionV1(actionId, runActionId)
       // Review record writes spend this executor's Account only without a requester
       // authorization; with one, the transport signs for the requester's own Account.
-      || (isReviewRecordWriteActionIdV1(actionId) || isReviewNewRoundRunActionV1(actionId, runActionId))
+      || (isReviewRecordWriteActionIdV1(actionId) || isReviewTryItComparisonActionIdV1(actionId)
+        || isReviewNewRoundRunActionV1(actionId, runActionId))
         && !context?.externalActionExecutionAuthorization)
       && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId, { id: actionId, input })) {
       // The raw comment port spends this executor's Account credentials. Machine
@@ -914,7 +922,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
             && !isScmRefineSavedSessionScopeV1(approvalAuthorization, { actionId, target, input })) throw new Error('approval_origin_unavailable');
         return signExternalActionApprovalInputV1({ authorizationToken: approvalAuthorization.token,
           actionId, input, target, privateKey, ...(requesterConfirmation ? { requesterConfirmation } : {}),
-          ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) });
+          ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }, signCliMachineInstallationMessage);
       } : undefined);
     if (authorization && reviewKey && !readRequesterReviewKey(authorization)) retainRequesterReviewKey(authorization, reviewKey);
     const requesterPolicy = restrictedCopyPress ?? readExternalActionRequesterPolicy(actionId, context);
@@ -924,18 +932,27 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && isSameRetainedVerifiedExternalActionRequester(previousRequester.authorization, authorization)
       ? { ...previousRequester, ...readRetainedVerifiedExternalActionRequester(authorization) }
       : undefined;
+    const originalEnvelope = context?.originalActionEnvelope;
+    const prepareChildEvidence: ActionExecutorContext['prepareNestedApprovalKeyEvidence'] =
+      canSignOriginalSessionApproval && authorization && credentials && originalEnvelope && !context.prepareNestedApprovalKeyEvidence
+        ? root => {
+            const encryption = projectInstalledAccountEncryption(credentials);
+            return encryption?.accountContentEncryption
+              ? prepareNestedApprovalKeyEvidence(authorization, originalEnvelope, encryption.material, false)(root) : undefined;
+          }
+        : undefined;
     return ({
     ...(context ?? {}),
     ...(restrictedCopyPress ? { externalRequesterPolicy: restrictedCopyPress } : {}),
     ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
     ...(verifiedRequester ? { verifiedExternalActionRequester: verifiedRequester } : {}),
     ...((currentWorkspaceWrites || context?.workspaceWrites) ? {
-      workspaceWrites: currentWorkspaceWrites === 'deny' || context?.workspaceWrites === 'deny'
-        ? 'deny' as const : currentWorkspaceWrites ?? context?.workspaceWrites,
+      workspaceWrites: resolveWorkspaceWritesV1(currentWorkspaceWrites, context?.workspaceWrites),
     } : {}),
     surface,
     authority,
     ...(signExternalActionApprovalInput ? { signExternalActionApprovalInput } : {}),
+    ...(prepareChildEvidence ? { prepareNestedApprovalKeyEvidence: prepareChildEvidence } : {}),
     ...(canSignOriginalSessionApproval && authorization && credentials && context?.originalActionEnvelope
       ? { prepareDeploymentSaveApprovalKeyEvidence: prepareDeploymentSaveApprovalKeyEvidence(
           authorization, context.originalActionEnvelope, credentials) } : {}),
@@ -982,11 +999,18 @@ export function createCliActionHost(params: CliActionExecutorParams):
       return await quote(input, resolved, budget);
     },
     resolveReviewServices: async context => {
-      const reviewKey = await resolveReviewKey(context?.externalActionExecutionAuthorization);
-      if (!reviewKey && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
+      const authorization = context?.externalActionExecutionAuthorization;
+      const reviewKey = await resolveReviewKey(authorization);
+      const signedWorkflowReview = authorization?.requesterHttpProjection
+        && readRestrictedWorkflowReviewStartBindingV1(authorization.binding);
+      // The Run a limited token started for its own Review may still close that Review when it fails, as its settle step does otherwise.
+      const ownTokenReview = context !== undefined && authorization?.binding.accountId === runtimeAccountId
+        && readAdmittedLimitedTokenReviewWorkflowV1(context) !== undefined;
+      if (!reviewKey && !signedWorkflowReview && !ownTokenReview
+        && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};
       const resolvedContext = await resolveContext(context);
       if (!resolvedContext) return {};
-      const comments = reviewKey ? undefined : harness.deps.reviewCommentAction;
+      const comments = reviewKey || signedWorkflowReview || ownTokenReview ? undefined : harness.deps.reviewCommentAction;
       const invoke = <T>(operation: () => T): T => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, operation) : operation();
       const boundComments: ActionExecutorDeps['reviewCommentAction'] = comments ? Object.assign(
@@ -1026,7 +1050,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (localWorkflowAction && actionId === ACTION_INVOKE_ACTION_ID_V1) return prepared;
       if (prepared.kind !== 'ready') return prepared;
       return { ...prepared, invocation: { ...prepared.invocation,
-        run: () => awaitCliActionResult(() => prepared.invocation.run(), context?.signal),
+        run: () => awaitCliActionResult(() => prepared.invocation.run(), context?.signal, actionId === REVIEW_START_ACTION_ID_V1),
       } };
     },
     execute: async (actionId, input, context) => {
@@ -1037,8 +1061,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (!resolvedContext) return actionStartTargetUnavailableV1(context, 'cli_context', 'requester_projection_unavailable');
       const unread = unreadSettingsFailure(actionId, resolvedContext);
       if (unread) return unread;
-      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext),
-        context?.signal, retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
+      // An admitted Review settles its own round after its caller leaves, while the requester's custody is still held.
+      return await awaitCliActionResult(() => pluginExecutor.execute(actionId, input, resolvedContext), context?.signal,
+        actionId === REVIEW_START_ACTION_ID_V1 || retainAutomaticPaidActionResultAfterStop(actionId, input, resolvedContext));
     },
     continueConfidentialApprovalRequest: async (input, context) => {
       const resolvedContext = await measureActionStartPhaseV1(context, 'cli_context', () => resolveContext(context));

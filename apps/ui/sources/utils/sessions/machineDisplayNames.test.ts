@@ -30,8 +30,8 @@ describe('getMachineDisplayName', () => {
     });
 
     it('keeps a selected machine as distinguishable as its inventory row', () => {
-        const machines = [m('2cd4-machine', 'NLDW4-5-40-40'), m('ae13-machine', 'NLDW4-5-40-40')];
-        expect(getMachineDisplayName(machines[0]!, machines)).toBe('NLDW4-5-40-40 · 2cd4');
+        const machines = [m('2cd4-machine', 'NODE4-5-40-40'), m('ae13-machine', 'NODE4-5-40-40')];
+        expect(getMachineDisplayName(machines[0]!, machines)).toBe('NODE4-5-40-40 · 2cd4');
         expect(getMachineDisplayName(m('third-machine', 'Laptop'), machines)).toBe('Laptop');
         expect(getMachineDisplayName(null, machines)).toBeNull();
     });
@@ -58,10 +58,10 @@ describe('getMachineDisplayNameParts', () => {
         expect(getMachineDisplayNameParts(right, [left, right])).toEqual({ name: 'Build', hint: 'Bob' });
     });
     it('keeps the telling suffix apart from a same-named machine\'s name, so a chip can shorten only the name', () => {
-        const left = { id: 'aaaa1111', metadata: { displayName: 'NLDW3-5-36-33', host: 'NLDW3-5-36-33' } };
-        const right = { id: 'bbbb2222', metadata: { displayName: 'NLDW3-5-36-33', host: 'NLDW3-5-36-33' } };
+        const left = { id: 'aaaa1111', metadata: { displayName: 'NODE3-5-36-33', host: 'NODE3-5-36-33' } };
+        const right = { id: 'bbbb2222', metadata: { displayName: 'NODE3-5-36-33', host: 'NODE3-5-36-33' } };
         const parts = getMachineDisplayNameParts(left, [left, right]);
-        expect(parts.name).toBe('NLDW3-5-36-33');
+        expect(parts.name).toBe('NODE3-5-36-33');
         expect(parts.hint).toBeTruthy();
         // One owner: the formatted name is exactly these two parts.
         expect(getMachineDisplayName(left, [left, right])).toBe(`${parts.name} · ${parts.hint}`);
@@ -274,15 +274,15 @@ describe('getMachineSentenceName', () => {
     });
 
     it('lets a sentence wrap before a hyphenated host name, never inside it', () => {
-        const name = getMachineSentenceName(m('a-1', undefined, 'NLDW3-5-36-33'));
+        const name = getMachineSentenceName(m('a-1', undefined, 'NODE3-5-36-33'));
         // The text stays the host name; a word joiner after each hyphen removes the browser's break opportunity.
-        expect(name.replaceAll('\u2060', '')).toBe('NLDW3-5-36-33');
-        expect(name).toBe('NLDW3-\u20605-\u206036-\u206033');
+        expect(name.replaceAll('\u2060', '')).toBe('NODE3-5-36-33');
+        expect(name).toBe('NODE3-\u20605-\u206036-\u206033');
         expect(getMachineSentenceName(m('a-2', 'Studio Mac'))).toBe('Studio Mac');
     });
 
     it('puts the telling suffix in brackets inside a sentence, never a list separator', async () => {
-        // DESIGN-ACCEPT-152 fix 29 (#46): "your access to NLDW4-5-40-40 · ru2-kit6-owner was withdrawn".
+        // DESIGN-ACCEPT-152 fix 29 (#46): "your access to NODE4-5-40-40 · ru2-kit6-owner was withdrawn".
         const { registerMachineNameInventory } = await import('./machineDisplayNames');
         const left = { id: 'aaaa1111', metadata: { displayName: 'Build', host: 'build.local' }, access: { custodian: { displayName: 'Alice' } } };
         const right = { id: 'bbbb2222', metadata: { displayName: 'Build', host: 'build.local' }, access: { custodian: { displayName: 'Bob' } } };
@@ -321,16 +321,16 @@ describe('getSessionMachineLabel', () => {
     it('names the machine from the inventory when it is listed', () => {
         expect(getSessionMachineLabel({
             machineId: SESSION_MACHINE, machine: m(SESSION_MACHINE, 'Studio', 'studio.local'),
-            session: { machineId: SESSION_MACHINE, host: 'NLDW3' },
+            session: { machineId: SESSION_MACHINE, host: 'NODE3' },
         })).toBe('Studio');
     });
 
     it('names a machine whose details are still locked or loading by the host its own session published', () => {
         const locked = { id: SESSION_MACHINE, metadata: null, availability: { kind: 'locked' } };
         const hydrating = { id: SESSION_MACHINE, metadata: null };
-        const session = { machineId: SESSION_MACHINE, host: 'NLDW3-5-36-33' };
-        expect(getSessionMachineLabel({ machineId: SESSION_MACHINE, machine: locked, session })).toBe('NLDW3-5-36-33');
-        expect(getSessionMachineLabel({ machineId: SESSION_MACHINE, machine: hydrating, session })).toBe('NLDW3-5-36-33');
+        const session = { machineId: SESSION_MACHINE, host: 'NODE3-5-36-33' };
+        expect(getSessionMachineLabel({ machineId: SESSION_MACHINE, machine: locked, session })).toBe('NODE3-5-36-33');
+        expect(getSessionMachineLabel({ machineId: SESSION_MACHINE, machine: hydrating, session })).toBe('NODE3-5-36-33');
         // Without a published host the placeholder stays what it is.
         expect(getSessionMachineLabel({ machineId: SESSION_MACHINE, machine: locked, session: { machineId: SESSION_MACHINE } }))
             .toBe(t('machine.lockedMachine'));
@@ -338,14 +338,14 @@ describe('getSessionMachineLabel', () => {
 
     it('reads the session\'s own host when its machine is not in the inventory, never the raw id', () => {
         const label = getSessionMachineLabel({
-            machineId: SESSION_MACHINE, machine: null, session: { machineId: SESSION_MACHINE, host: 'NLDW3-5-36-33' },
+            machineId: SESSION_MACHINE, machine: null, session: { machineId: SESSION_MACHINE, host: 'NODE3-5-36-33' },
         });
-        expect(label).toBe('NLDW3-5-36-33');
+        expect(label).toBe('NODE3-5-36-33');
     });
 
     it('does not borrow the session host for a different machine the session reaches', () => {
         const label = getSessionMachineLabel({
-            machineId: 'other-machine', machine: null, session: { machineId: SESSION_MACHINE, host: 'NLDW3-5-36-33' },
+            machineId: 'other-machine', machine: null, session: { machineId: SESSION_MACHINE, host: 'NODE3-5-36-33' },
         });
         expect(label).toBe(t('machine.unlistedMachine'));
         expect(label).not.toContain('other-machine');
@@ -362,8 +362,8 @@ describe('getSessionMachineLabel', () => {
 describe('getMachineDisplayName without a caller inventory', () => {
     it('qualifies a same-named Machine from the registered Home lists, and leaves a unique name alone', async () => {
         const { registerMachineNameInventory } = await import('./machineDisplayNames');
-        const first = { id: '2e0f09b5-aaaa', metadata: { displayName: 'NLDW6-3-11-20', host: 'nldw6' } };
-        const second = { id: '87520e99-bbbb', metadata: { displayName: 'NLDW6-3-11-20', host: 'nldw6' } };
+        const first = { id: '2e0f09b5-aaaa', metadata: { displayName: 'NODE6-3-11-20', host: 'node6' } };
+        const second = { id: '87520e99-bbbb', metadata: { displayName: 'NODE6-3-11-20', host: 'node6' } };
         const unique = { id: 'c0ffee00-cccc', metadata: { displayName: 'Studio', host: 'studio' } };
         const lists = { 'home-a': [first, second, unique] };
         registerMachineNameInventory(() => lists);
@@ -374,7 +374,7 @@ describe('getMachineDisplayName without a caller inventory', () => {
             expect(getMachineDisplayName(first)).not.toBe(getMachineDisplayName(second));
             expect(getMachineDisplayName(unique)).toBe('Studio');
             // A caller's own inventory still decides when it passes one.
-            expect(getMachineDisplayName(first, [first])).toBe('NLDW6-3-11-20');
+            expect(getMachineDisplayName(first, [first])).toBe('NODE6-3-11-20');
         } finally {
             registerMachineNameInventory(null);
         }

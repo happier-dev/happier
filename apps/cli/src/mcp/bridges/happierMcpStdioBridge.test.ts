@@ -22,7 +22,7 @@ describe('Happier MCP stdio bridge', () => {
     let discoveryAvailable = true;
     const accountSettings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: { 'session.list': { enabled: false } } } });
     const isActionEnabled = createMcpActionEnablement({ surface: 'mcp',
-      actionSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings, allowEnvironmentOverride: false }) });
+      actionSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettings }) });
     const upstream = createServer(async (request, response) => {
       const mcp = new McpServer({ name: 'test-title-upstream', version: '1.0.0' });
       mcp.server.registerCapabilities({ tools: {} });

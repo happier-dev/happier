@@ -97,14 +97,14 @@ async function fixture(crossMachine = false, captureOrigin = false, providerUrl?
         },
         runtimeOptions: {
             scopedActionRuntime: { credentials,
-                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }) },
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }) },
             resolveCurrentMachineId: () => machineId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId }),
         },
     });
     const executor = createCliActionExecutor({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
         pluginActionExecutionOwner: 'current_process',
-        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }),
+        actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }),
         listContributedActionDefinitions: selection => listRuntimeContributedActionDefinitions(runtime.registry, selection),
         invokeContributedAction: createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => {
             const lease = runtime.controller.tryAcquireRuntimeRegistry();
@@ -222,7 +222,7 @@ describe('daemon plugin caller execution placement', () => {
             files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: plugin.activate }) });
         const runtimeOptions = {
             scopedActionRuntime: { credentials: { token: 'fixture-token', encryption: null },
-                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null, allowEnvironmentOverride: false }) },
+                actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => null }) },
             resolveCurrentMachineId: () => machineId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId, machineId }),
         };

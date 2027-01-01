@@ -48,13 +48,16 @@ export type MaterializeNextPendingResult =
       createdAt?: number;
       updatedAt?: number;
       deliveryState?: PendingMaterializationDeliveryState;
+      collectionSuccessorLocalId?: string;
+      collectionReleased?: true;
     }
   | { type: 'no_pending' }
   | { type: 'retryable_transport'; retryAfterMs?: number }
   | { type: 'unsupported'; code: 'session_input_target_update_required' }
   | { type: 'auth_failure' }
   | { type: 'deferred'; reason: 'supervisor_offline' | 'supervisor_auth_failed' | 'runtime_activity_active' | 'runtime_activity_unknown' | 'waiting_for_quota_reset'
-      | typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE };
+      | typeof REQUESTER_ADMITTED_FACTS_UNAVAILABLE }
+  | { type: 'deferred'; reason: 'collecting_session_messages'; collectUntilMs: number; collectionWaitMs: number };
 
 export type PendingMaterializationDiagnosticPhase =
   | 'materialize.pending_snapshot'
@@ -74,6 +77,10 @@ export type MaterializeNextPendingOptions = {
   togetherTurn?: Readonly<{ localId: string; signal: AbortSignal }>;
   deliveryTiming?: PendingMaterializationDeliveryTiming;
   expectedRuntimeActivityRevision?: number;
+  collectAfterMinutes?: number | null;
+  /** Originals held for the exact continuation Home offered. */
+  collectedSessionMessageLocalIds?: readonly string[];
+  collectionExpectedLocalId?: string;
   /** Locally held Follow wakes whose source Home uses to constrain the next claim. */
   retainedFollowWakeLocalIds?: readonly string[];
   onDiagnosticPhase?: (phase: PendingMaterializationDiagnosticPhase) => void;
@@ -101,7 +108,7 @@ export interface SessionClientPort {
   readQuestionWaitTurnId?(): string | null;
   /** Re-evaluates one completed-turn candidate on Home publication or reconnect. */
   observeFinishedTurn?(turnId: string, onFinished: () => void): () => void;
-  clearQuestionWaitTurn?(sourceTurnIds?: readonly string[]): void | Promise<void>;
+  clearQuestionWaitTurn?(sourceTurnIds?: readonly string[], action?: 'complete' | 'cancel', cancellationReason?: 'user' | 'explicit_stop'): void | Promise<void>;
 
   enqueueSessionEventCommitted?(
     event: SessionEventMessage,

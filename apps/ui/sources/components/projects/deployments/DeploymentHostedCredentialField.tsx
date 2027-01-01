@@ -30,6 +30,8 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   disabled?: boolean;
   brokerCustody?: boolean;
   checkRefused?: boolean;
+  /** The Team that owns the Environment. */
+  teamId?: string;
 }>) {
   const { lifetime } = props;
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -37,7 +39,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   const [token, setToken] = React.useState('');
   const { read, retry, choose, save: saveToken, saving, saveFailed, offer, sessionsEndToEndEncrypted } = useHostedWorkerSecretChoice({
     lifetime, consent: HOME_DEPLOY_TOKEN_CONSENT, value: props.value, onChange: props.onChange,
-    ...(props.brokerCustody ? {} : { discloseSessionEncryption: true }),
+    ...(props.brokerCustody ? {} : { discloseSessionEncryption: true }), teamId: props.teamId,
   });
   const value = props.value;
 
@@ -85,7 +87,8 @@ export function DeploymentHostedCredentialField(props: Readonly<{
         }}
         itemTrigger={{
           title: t('projects.deployments.platformLink.homeToken'),
-          ...(value || adding ? {} : { subtitle: t('projects.deployments.platformLink.homeTokenChoose') }),
+          ...(adding ? {} : !value ? { subtitle: t('projects.deployments.platformLink.homeTokenChoose') }
+            : value.teamCredentialResourceId ? { subtitle: t('projects.deployments.platformLink.homeTokenTeam') } : {}),
           itemProps: { disabled },
         }}
       /> : null}

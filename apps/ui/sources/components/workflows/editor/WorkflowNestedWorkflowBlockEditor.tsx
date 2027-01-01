@@ -13,6 +13,8 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 
 import { Text, TextInput } from '@/components/ui/text/Text';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { WORKFLOW_BROWSER_SIZE_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { readWorkflowSuiteBrowserSizes } from '@/sync/domains/workflows/workflowSuiteDraft';
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
@@ -22,8 +24,9 @@ import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockHeading, type WorkflowBlockNameEditor } from './WorkflowBlockHeading';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { isWorkflowChoiceInput, isWorkflowPersonInput, resolveWorkflowInputCopy } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
+import { isWorkflowBrowserSizeInput, isWorkflowChoiceInput, isWorkflowPersonInput, resolveWorkflowInputCopy } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { useWorkflowActionCatalogScope } from '@/components/workflows/presentation/useWorkflowActionCatalog';
+import { WorkflowBrowserSizeField } from '@/components/workflows/run/WorkflowBrowserSizeField';
 import { isReviewerChoiceInput, useReviewerInputOptions } from '@/components/workflows/run/reviewerInputOptions';
 import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
@@ -74,7 +77,7 @@ function formatChildInputDefault(
         const label = optionLabel(input.default);
         if (label !== undefined) return label;
     }
-    return formatWorkflowBindingLiteral(draft, { kind: 'literal', value: input.default });
+    return formatWorkflowBindingLiteral(draft, { kind: 'literal', value: input.default }, isWorkflowBrowserSizeInput(input) ? input.name : undefined);
 }
 
 type NestedChoiceFieldProps = Readonly<{
@@ -182,6 +185,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
     const { resolveOptions } = useInputFieldOptions({ requests, machineId: catalogScope.machineId, sessionId: catalogScope.sessionId,
         serverId: catalogScope.serverId, enabled: readsChoices });
     const rowPrefix = `${testIDPrefix}-workflow-${block.id}`;
+    const suiteChoosesSize = React.useMemo(() => readWorkflowSuiteBrowserSizes(props.draft).length > 0, [props.draft]);
     // Unnamed, the heading carries the card's identity (mark, title, Built-in, Open ›); the card shows its rows.
     const headingCarriesCard = props.heading !== false && resolveWorkflowUnnamedHeading(block) === 'card';
     const openAction = known === null ? undefined
@@ -206,7 +210,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                 {...(headingCarriesCard && known?.origin === 'builtin' ? { sourceLabel: t('workflows.page.blocks.builtin') } : {})}
                 {...(headingCarriesCard && openAction !== undefined ? { trailing: openAction } : {})}
                 accessibilityLabel={t('workflows.a11y.stepContext', { block: displayName, position: props.ordinal, total: props.total })}
-                actions={editable ? props.actions : []}
+                actions={props.actions}
                 accessory={props.slots?.state}
                 onSelect={props.onSelect}
                 testID={`${rowPrefix}-label`}
@@ -252,6 +256,15 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                         // The start names this Session, so an unset one already has its value.
                         ?? (fromOrigin ? t('workflows.page.inspector.originSession') : undefined);
                     const choice = choices.get(name);
+                    // A suite that runs at chosen sizes gives every test its size: that is said here, and changed there.
+                    if (name === WORKFLOW_BROWSER_SIZE_INPUT_V1 && suiteChoosesSize) return (
+                        <WorkflowBindingRow key={name} testID={fieldId} label={formatWorkflowFieldLabel(name)} binding={undefined}
+                            defaultLabel={t('workflowSuites.sizes.chosen')} draft={props.draft} editable={false} />
+                    );
+                    const sizeField = declaration === undefined || !isWorkflowBrowserSizeInput(declaration) ? undefined
+                        : (value: unknown, onChange: (next: unknown) => void) => (
+                            <WorkflowBrowserSizeField testID={`${fieldId}-literal`} value={value as JsonValue} disabled={!editable} onChange={onChange} />
+                        );
                     const reviewers = declaration !== undefined && isReviewerChoiceInput(declaration);
                     const serverId = catalogScope.serverId ?? null;
                     const required = declaration?.required === true && !fromOrigin;
@@ -263,7 +276,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                         const field = { hint, value, onChange, resolveOptions, editable, testID: `${fieldId}-literal` };
                         return reviewers ? <NestedReviewersField {...field} serverId={serverId} /> : <NestedChoiceField {...field} />;
                     };
-                    const renderLiteral = choice !== undefined ? choiceField(choice) : declaration?.valueType === 'string'
+                    const renderLiteral = sizeField ?? (choice !== undefined ? choiceField(choice) : declaration?.valueType === 'string'
                         ? (value: unknown, onChange: (next: unknown) => void) => (
                             <TextInput testID={`${fieldId}-input-0-literal`}
                                 style={workflowEditorStyles.inlineValue} editable={editable}
@@ -272,7 +285,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                                 accessibilityLabel={t('workflows.condition.valuePlaceholder')}
                                 onChangeText={(text) => onChange(parseWorkflowInputTextDraft(declaration, text).value ?? '')} />
                         )
-                        : undefined;
+                        : undefined);
                     // A required list nobody chose from is blank, as an Action step's is, so it can't be saved as an answer.
                     const initialLiteral = choice?.widget === 'multiselect' && !required ? [] : '';
                     return (
@@ -284,6 +297,7 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                             binding={binding}
                             {...(defaultLabel === undefined ? {} : { defaultLabel })}
                             draft={props.draft}
+                            {...(sizeField === undefined ? {} : { fieldName: name })}
                             editable={editable}
                             editing={props.selected === true}
                             onEdit={props.onSelect}
@@ -298,7 +312,8 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                                 if (value !== undefined) setBinding(name, { kind: 'literal', value });
                                 props.onSelect();
                             }}
-                            renderEditor={() => binding === undefined ? choice === undefined || defaultLabel === undefined ? null : (
+                            renderEditor={() => binding === undefined && sizeField !== undefined ? sizeField(declaration?.default, bindLiteral)
+                                : binding === undefined ? choice === undefined || defaultLabel === undefined ? null : (
                                 // Unset, the choice reads its default as its value; choosing one binds it.
                                 <WorkflowValueReferenceEditor
                                     reference={{ kind: 'literal', value: initialLiteral }}

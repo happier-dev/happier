@@ -14,7 +14,7 @@ type RuntimeInput = Parameters<typeof resolveSessionViewRuntimeDisplayState>[0];
 const importingFooter = resolveSessionViewExternalControlFooter({
     externalSessionLink: { machineId: 'machine-1' },
     externalSessionRuntimePresentation: null,
-    externalSessionIdentity: { agentLabel: 'Muse', machineLabel: 'NLDW4' },
+    externalSessionIdentity: { agentLabel: 'Muse', machineLabel: 'NODE4' },
     takeoverRequired: true,
     materializeNeeded: true,
     hasWriteAccess: true,
@@ -39,7 +39,7 @@ function resolveRuntime(overrides: Partial<RuntimeInput>) {
         externalOperationBlocksNewOperation: false,
         externalControlFooter: null,
         providerName: 'Muse',
-        machineName: 'NLDW4',
+        machineName: 'NODE4',
         machineAccessRemoved: false,
         machineListing: 'listed',
         ...overrides,
@@ -87,9 +87,9 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         });
         // One message per state: the title names it, the body says which Machine, by name.
         expect(resolveNotice({ session, machineAccessRemoved: true })).toEqual({
-            title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: 'NLDW4' }),
+            title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: 'NODE4' }),
         });
-        expect(t('session.accessWithdrawnBody', { machine: 'NLDW4' })).toContain('NLDW4');
+        expect(t('session.accessWithdrawnBody', { machine: 'NODE4' })).toContain('NODE4');
         expect(resolveNotice({ session: { ...session, metadata: { ...session.metadata!, lifecycleStateReason: undefined } } }))
             .not.toEqual(expect.objectContaining({ title: t('session.accessWithdrawn') }));
     });
@@ -114,7 +114,7 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
     it('names removed access, not missing Agent support, when only the Home could record the end', () => {
         const session = createSessionFixture({ active: false, lifecycleStateReason: 'machine_access_withdrawn' });
         expect(resolveNotice({ session, isResumable: false, machineAccessRemoved: true })).toEqual({
-            title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: 'NLDW4' }),
+            title: t('session.accessWithdrawn'), body: t('session.accessWithdrawnBody', { machine: 'NODE4' }),
         });
         // Access is back: the record alone says nothing any more, and the message box is there.
         const back = resolveRuntime({ session, isResumable: true, machineAccessRemoved: false });
@@ -122,7 +122,16 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         expect(back.inactiveUi).toMatchObject({ shouldShowInput: true, inactiveStatusTextKey: 'session.inactiveResumable' });
     });
 
-    it('reads the deletion reason only from the Home lifecycle projection', () => {
+    it('distinguishes a revoked computer from a replaced computer or withdrawn access', () => {
+        const machine = { revokedAt: 123 };
+        expect(resolveNotice({ machine })).toMatchObject({ title: t('session.machineDeleted') });
+        expect(resolveNotice({ machine: { ...machine, replacedByMachineId: 'replacement' } }))
+            .toMatchObject({ title: t('session.inactiveNotResumableNoticeTitle') });
+        expect(resolveNotice({ machine, machineAccessRemoved: true }))
+            .toMatchObject({ title: t('session.accessWithdrawn') });
+    });
+
+    it('reads the Session deletion reason from the Home lifecycle projection', () => {
         const session = createSessionFixture({ active: false,
             metadata: { path: '/repo', host: 'host', lifecycleState: 'stopped', lifecycleStateReason: 'machine_deleted' },
         });
@@ -163,7 +172,7 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
             providerName: 'OpenCode', isMachineReachable: false, machineReachability: 'unreachable',
         })).toEqual({
             title: t('session.machineOfflineNoticeTitle'),
-            body: t('session.machineOfflineNoticeBody', { machine: 'NLDW4' }),
+            body: t('session.machineOfflineNoticeBody', { machine: 'NODE4' }),
         });
     });
 

@@ -6,7 +6,7 @@ import type { createGuardWatch, GuardViewRequester } from '@/daemon/guard/view/g
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { RpcActionExecutorContext } from './_actionDispatchAdapter';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureAnswerSchema, ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { MachineProcessesStartAgainResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
@@ -136,7 +136,7 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
     const result = await executeCanonicalAction(wayBack.actionId, input.data);
     await admitted.assertCurrent();
     if (!result.ok) return result;
-    const nestedFailure = ActionExecuteFailureSchema.safeParse(result.result);
+    const nestedFailure = ActionExecuteFailureAnswerSchema.safeParse(result.result);
     if (nestedFailure.success) return nestedFailure.data;
     const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (deferred.success) return deferred.data.actionId === wayBack.actionId

@@ -6,6 +6,8 @@ import { acquireBetterOfficeExecutable, betterOfficeWordReaderId, type BetterOff
 import type { ReplaceTextOperation } from './contracts.js';
 import { docxParagraphAt, docxParagraphIndexFromRef } from './docxAddress.js';
 import { textSpan } from './typing/textSpan.js';
+import { nameParagraph } from './viewer/wordNames.js';
+import { otherParagraphName, otherPresentContent } from './refusal.js';
 
 type Place = Extract<OfficePlace, { format: 'docx' }>;
 type TextRun = { id: string; text: string };
@@ -13,7 +15,7 @@ type FixedRun = { id: string; kind: string };
 type RunParagraph = { ref: string; revision: number; text: string; runs: (TextRun | FixedRun)[] };
 
 const invalidReply = () => new PluginError({ code: 'office_engine_invalid_result' });
-const staleTarget = () => new PluginError({ code: 'STALE_TARGET' });
+const staleTarget = (message = otherPresentContent) => new PluginError({ code: 'STALE_TARGET', message });
 const unsupportedTarget = () => new PluginError({ code: 'UNSUPPORTED_TARGET' });
 
 function record(value: unknown): Record<string, unknown> {
@@ -33,11 +35,13 @@ function parseParagraph(value: unknown): RunParagraph {
     }) };
 }
 
-/** The installed Agents companion exposes run handles that the public CLI omits from read. */
-async function withWordReader<T>(context: PluginInvocationContext, path: string, use: (reader: {
+type WordReader = {
     runs(offset: number, limit: number): Promise<RunParagraph[]>;
     outline(): Promise<{ paragraph: number; text: string; level: number }[]>;
-}) => Promise<T>): Promise<T> {
+};
+
+/** The installed Agents companion exposes run handles that the public CLI omits from read. */
+async function withWordReader<T>(context: PluginInvocationContext, path: string, use: (reader: WordReader) => Promise<T>): Promise<T> {
     const { signal, services } = context;
     const executable = await acquireBetterOfficeExecutable(context, betterOfficeWordReaderId);
     const handle = await services.exec.clients.spawn({
@@ -89,19 +93,34 @@ async function withWordReader<T>(context: PluginInvocationContext, path: string,
     }
 }
 
-function expectedParagraph(paragraphs: readonly RunParagraph[], place: Place): RunParagraph {
+function expectedParagraph(paragraphs: readonly RunParagraph[], place: Place, asItIsNow = false): RunParagraph {
     const target = paragraphs.find(paragraph => paragraph.ref === docxParagraphAt(place.paragraph).ref);
-    if (!target || target.text !== place.text) throw staleTarget();
+    if (!target || (!asItIsNow && target.text !== place.text)) throw staleTarget();
     return target;
 }
 
-export function inspectDocx(context: PluginInvocationContext, path: string, place: Place) {
+/** What the question calls this paragraph: the count the page shows, under the same heading. */
+async function readShownAs(reader: WordReader, outline: Awaited<ReturnType<WordReader['outline']>>, paragraph: number): Promise<ReplaceTextOperation['shownAs']> {
+    const headings = new Set(outline.map(heading => heading.paragraph));
+    const first = Math.max(0, ...[...headings].filter(heading => heading <= paragraph));
+    const paragraphs: { paragraph: number; text: string; heading: boolean }[] = [];
+    while (first + paragraphs.length <= paragraph) {
+        const offset = first + paragraphs.length;
+        const read = await reader.runs(offset, Math.min(200, paragraph - offset + 1));
+        if (!read.length) throw invalidReply();
+        paragraphs.push(...read.map(({ text }, index) => ({ paragraph: offset + index, text, heading: headings.has(offset + index) })));
+    }
+    const name = nameParagraph(paragraphs, paragraph);
+    return name && { paragraph: name.nth, ...(name.heading && { under: name.heading }) };
+}
+
+export function inspectDocx(context: PluginInvocationContext, path: string, place: Place, asItIsNow: boolean) {
     return withWordReader(context, path, async reader => {
         const offset = Math.max(0, place.paragraph - 1);
         const paragraphs = await reader.runs(offset, place.paragraph === 0 ? 2 : 3);
-        expectedParagraph(paragraphs, place);
+        const { text } = expectedParagraph(paragraphs, place, asItIsNow);
         const outline = await reader.outline();
-        return { outline, paragraphs: paragraphs.map(({ text }, index) => ({ paragraph: offset + index, text })) };
+        return { place: { ...place, text }, shownAs: await readShownAs(reader, outline, place.paragraph), outline, paragraphs: paragraphs.map(({ text }, index) => ({ paragraph: offset + index, text })) };
     });
 }
 
@@ -140,11 +159,14 @@ export async function editDocx(
     const planned = await withWordReader(context, beforePath, async reader => {
         const plans = [];
         const paragraphs = new Set<number>();
+        const outline = await reader.outline();
         for (const operation of operations) {
-            const { place } = operation;
+            const { place, shownAs } = operation;
             if (place.format !== 'docx' || paragraphs.has(place.paragraph)) throw unsupportedTarget();
             paragraphs.add(place.paragraph);
             const paragraph = expectedParagraph(await reader.runs(place.paragraph, 1), place);
+            const present = await readShownAs(reader, outline, place.paragraph);
+            if (present?.paragraph !== shownAs?.paragraph || present?.under !== shownAs?.under) throw staleTarget(otherParagraphName);
             const { runs, after } = replaceTextRuns(paragraph, operation);
             plans.push({ place, before: paragraph.text, after, edit: {
                 op: 'set_runs', paragraph: paragraph.ref, revision: paragraph.revision, runs,

@@ -47,7 +47,9 @@ export default defineConfig({
       'scripts/**/*.integration.test.ts',
       'scripts/**/*.real.integration.test.ts',
       // Share these contracts with the PostgreSQL and MySQL database lane.
-      ...(dbProvider === 'sqlite' ? ['sources/app/economics/operatorEconomics.dbcontract.spec.ts',
+      ...(dbProvider === 'sqlite' ? ['sources/app/artifacts/artifactAcceptance.dbcontract.spec.ts',
+        'sources/app/artifacts/artifactRevisionRetention.dbcontract.spec.ts',
+        'sources/app/economics/operatorEconomics.dbcontract.spec.ts',
         'sources/app/discussions/commentKeysAtConversion.dbcontract.spec.ts'] : []),
     ],
     exclude: [

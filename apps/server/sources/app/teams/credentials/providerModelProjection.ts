@@ -9,8 +9,10 @@ import {
     type MachinePoolSelectableMemberV1,
 } from "@happier-dev/protocol/machines/pools";
 
+export type TeamCredentialProviderSource = Exclude<TeamCredentialSourceBindingV1, { kind: 'saved_secret' }>;
+
 /** Project the already resolved Home source into the custodian's catalog request. */
-export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSourceBindingV1,
+export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialProviderSource,
     share?: Readonly<{ teamId: string | null; resourceId: string; modelId?: string; sourceRevision?: string }>): Pick<
     DaemonProviderModelProjectionRequestV1, 'providerConnection' | 'connectedAccountTarget' | 'connectedAccountSourcePurpose' | 'connectedPoolShare'
 > {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit, type PluginUiTestkitHostHandlers,
@@ -8,10 +8,12 @@ import type { UiHost } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 
+import type { AppMap } from './appMap.js';
 import german from './i18n/de.json' with { type: 'json' };
+import { LEDGER, LEDGER_MAP, ledgerFeature, NO_MAP, NO_TESTS } from './appMapFixtures.testSupport.js';
 import { answerQaRead, LEDGER_AND_STORE, NOW, run, savedRow, type QaHostFixture } from './qaFixtures.testSupport.js';
 import { readQaOverview, type QaHostApi, type QaOverview } from './overview.js';
-import { QaOverviewPage } from './QaOverviewPage.js';
+import { QaOverviewPage, type QaAppView } from './QaOverviewPage.js';
 import { listQaTests } from './qaTests.js';
 import { renderSurface } from './QaPage.js';
 
@@ -25,12 +27,14 @@ afterEach(async () => {
     window.dispatchEvent(new Event('resize'));
 });
 
-async function mount(fixture: QaHostFixture, handlers: PluginUiTestkitHostHandlers = {}, translations?: Readonly<Record<string, string>>) {
+async function mount(fixture: QaHostFixture, handlers: PluginUiTestkitHostHandlers = {}, translations?: Readonly<Record<string, string>>,
+    beforeRead?: (action: unknown, input: unknown) => Promise<void> | undefined) {
     const opened: string[] = [];
     // The testkit's own handler doesn't receive the folder an Action is addressed to, so the host answers here.
     const executeAction = (async (action: unknown, input: unknown, options?: ActionOptions) => {
         if (action === 'workspace.tabs.open') { opened.push((input as { href: string }).href); return { ok: true }; }
         const target = options?.externalActionTarget as { project?: { directory?: string } } | undefined;
+        await beforeRead?.(action, input);
         return answerQaRead(fixture, action, input, target?.project?.directory);
     }) as UiHost['executeAction'];
     let page!: PluginUiTestkit;
@@ -115,14 +119,49 @@ describe('QA overview page', () => {
                 results: { r1: red(9, saveFilter), r2: red(8, saveFilter), r3: red(7, { failedStepInvocationId: 'step-3' }), r4: red(6, { outcome: 'not_set_up', failedStepTitle: undefined }) },
             });
             await vi.waitFor(() => expect(row('saved:pay')).toContain('Didn’t pass at “Pay”'));
-            expect(row('saved:filter')).toContain('“Save filter” wasn’t found');
-            expect(row('saved:filter')).toContain('2 tests stopped here');
-            expect(row('saved:rename')).toBe('');
-            expect(row('saved:setup')).toContain('Couldn’t start');
             const section = byId('qa.needsYou')!.textContent!;
+            expect(section).toContain('“Save filter” wasn’t found');
+            expect(section).toContain('2 tests stopped here');
+            expect(section.match(/“Save filter” wasn’t found/g)).toHaveLength(1);
+            expect(row('saved:setup')).toContain('Couldn’t start');
             expect(section.indexOf('Test ask')).toBeLessThan(section.indexOf('Save filter'));
             await press('qa.needsYou.saved:pay');
             expect(opened).toEqual(['/workflows/runs/r3?invocationId=step-3&serverId=home']);
+        });
+
+        it('opens the newest failed Run as a grouped problem gains another test, and keeps the first result reachable', async () => {
+            const older = run('older', 'failed', 10);
+            const newer = run('newer', 'failed', 20, { finishedAt: at(1) });
+            const skipped = Array.from({ length: 7 }, (_, index) => run(`skipped-${index}`, 'succeeded', index + 2));
+            const releaseNextPage = Promise.withResolvers<void>();
+            const { opened } = await mount({
+                saved: ['rename', 'filter', 'other'].map(id => savedRow(id, `Test ${id}`, 'test')),
+                runs: { rename: older, filter: newer, other: skipped },
+                results: { older: red(10, saveFilter), newer: red(1, saveFilter),
+                    ...Object.fromEntries(skipped.map(run => [run.runId, { outcome: 'skipped' }])) },
+            }, {}, undefined, (action, input) => action === 'workflow.run.list' && (input as { cursor?: string }).cursor
+                ? releaseNextPage.promise : undefined);
+            const groupedResult = () => document.querySelector<HTMLElement>('[data-testid^="qa.needsYou."][data-testid*="Save filter"]');
+            try {
+                await vi.waitFor(() => expect(groupedResult()?.textContent).toContain('Test rename'));
+                const group = groupedResult()!;
+                await act(async () => group.click());
+                expect(opened).toEqual(['/workflows/runs/older?serverId=home']);
+            } finally {
+                await act(async () => releaseNextPage.resolve());
+            }
+            await vi.waitFor(() => expect(groupedResult()?.textContent).toContain('2 tests stopped here'));
+            expect(document.querySelectorAll('[data-testid^="qa.needsYou."][data-testid*="Save filter"]')).toHaveLength(1);
+            await act(async () => groupedResult()!.click());
+
+            const firstTest = byId('qa.test.saved:rename')!;
+            await act(async () => firstTest.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+            await choose('Open last result');
+            expect(opened).toEqual([
+                '/workflows/runs/older?serverId=home',
+                '/workflows/runs/newer?serverId=home',
+                '/workflows/runs/older?serverId=home',
+            ]);
         });
 
         it('says quietly that a red test may be missing, and shows no count then', async () => {
@@ -282,5 +321,163 @@ describe('QA overview page', () => {
         });
         mounted.push(directPage);
         expect(pagePass.getReads()).toBe(singlePass.getReads());
+    });
+});
+
+describe('Your app', () => {
+    type Given = Partial<Omit<QaAppView, 'mapOf'>> & Readonly<{ overview?: QaOverview; map?: AppMap | undefined }>;
+
+    /** The page with a map beside its tests; it answers the switch and the Project like the page that owns the map. */
+    async function mountApp({ overview = NO_TESTS, ...rest }: Given = {}) {
+        const { map, ...given } = { map: LEDGER_MAP, ...rest };
+        const mapOf = map === undefined ? undefined : () => map;
+        vi.spyOn(Date, 'now').mockReturnValue(NOW);
+        const opened: unknown[] = [];
+        const App = () => {
+            const [view, setView] = useState(given.view ?? 'app');
+            const [featureName, setFeatureName] = useState<string | undefined>(given.featureName);
+            return <QaOverviewPage overview={overview} openFailed={false} onOpenTest={open => opened.push(open)} onOpenRun={run => opened.push(run)}
+                onNewSuite={() => {}} onRetry={() => {}} onTry={async () => {}}
+                app={{ projects: [LEDGER], project: LEDGER, onProjectChange: () => {}, mapOf, read: 'ready', pictures: new Map([['signin', 'data:image/png;base64,AA==']]),
+                    onRetry: () => opened.push('retry'), ...given, view, onViewChange: setView, featureName, onFeatureChange: name => setFeatureName(name ?? undefined) }} />;
+        };
+        const Surface = defineUiSurface(App);
+        let page!: PluginUiTestkit;
+        await act(async () => {
+            page = await createPluginUiTestkit({
+                identity: { instanceId: 'qa-app', mountNonce: 'mount-3' }, authorPlugin: { id: 'happier.qa', version: '0.1.0' },
+                surface: context => Surface({ ...context, activity: { active: true } }),
+                surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web', accountScope: { serverId: 'home', accountId: 'alice' } }),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }), handlers: { executeAction: () => null },
+            });
+        });
+        mounted.push(page);
+        return { opened };
+    }
+    const shown = () => [...document.querySelectorAll('[data-testid="qa.map"] [data-testid^="qa.map."][aria-label]:not([data-testid*=":"])')].map(tile => tile.getAttribute('aria-label')).filter(label => label !== 'Try again');
+
+    it('says in one sentence what is missing and puts what needs somebody first, with one line at most', async () => {
+        await mountApp();
+        expect(byId('qa.map.sentence')?.textContent).toBe('Three features have no test linked yet, one had a test that failed yesterday, and the test of one was moved or renamed.');
+        expect(shown()).toEqual([
+            'Invite somebody, No test linked yet', 'Sign in', 'Bring in payments from a file',
+            'Keep a filter, Test failed yesterday', 'Split a payment, Its test was moved or renamed', 'Find a payment',
+            'Set a budget, No test linked yet', 'Take a month as a file',
+            'Change your plan, No test linked yet, only the owner sees it, and the account signed in was ledger-dev.',
+        ]);
+        expect(byId('qa.map.picture.signin')).not.toBeNull();
+        expect(byId('qa.map.budget')?.textContent).toContain('The category says how much is left of the new amount.');
+        expect(byId('qa.map.changed')?.textContent).toBe('Last changed by Mika Tanaka yesterday.');
+    });
+
+    it('leaves only the features a part of the sentence is about, and shows all again', async () => {
+        await mountApp();
+        await press('qa.map.only.moved');
+        expect(shown()).toEqual(['Split a payment, Its test was moved or renamed']);
+        expect(byId('qa.map.only.moved')?.getAttribute('aria-pressed')).toBe('true');
+        await press('qa.map.only.moved');
+        await type('Search your app', 'refund');
+        expect(byId('qa.map.noMatch')?.textContent).toContain('Nothing in your app is called “refund”.');
+        await press('qa.map.showAll');
+        expect(shown()).toHaveLength(9);
+    });
+
+    it('opens a feature with its tests, what failed first, and comes back to its picture', async () => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+        window.dispatchEvent(new Event('resize'));
+        const { opened } = await mountApp();
+        await press('qa.map.filter');
+        expect(document.activeElement).toBe(byId('qa.feature.back'));
+        expect(text()).toContain('You know it works when only the payments you asked for are left, also after a reload.');
+        expect(text()).toContain('Picture from December 28, 2025');
+        expect([...byId('qa.feature.way')!.querySelectorAll('[role="listitem"]')].map(step => step.textContent)).toEqual([
+            '1Narrow the list, for example to Dining over $40', '2Press Save filter and give it a name', '3Choose it in the side column']);
+        const tests = byId('qa.feature.tests')!.textContent!;
+        expect(tests.indexOf('Renaming keeps')).toBeLessThan(tests.indexOf('Search narrows'));
+        expect(tests).toContain('Didn’t pass at “Press Enter”');
+        expect(tests).toContain('Failed yesterday');
+        await press('qa.feature.test..happier/workflows/rename.yaml');
+        await press('qa.feature.failure');
+        expect(opened).toEqual([{ kind: 'repository', workflow: 'repo:.happier/workflows/rename.yaml', workspaceId: 'ref-ledger' }, expect.objectContaining({ runId: 'run-rename' })]);
+        await press('qa.feature.back');
+        expect(document.activeElement).toBe(byId('qa.map.filter'));
+    });
+
+    it('leaves the way back to the bar of the App on a phone', async () => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(390);
+        window.dispatchEvent(new Event('resize'));
+        await mountApp();
+        await press('qa.map.filter');
+        expect(byId('qa.feature')).not.toBeNull();
+        expect(byId('qa.feature.back')).toBeNull();
+    });
+
+    it('offers a test only where there is none, and no control nobody answers', async () => {
+        vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
+        window.dispatchEvent(new Event('resize'));
+        const made: string[] = [];
+        await mountApp({ onMakeTest: ({ page }) => made.push(page.name), onTryNow: ({ page }) => made.push(`try ${page.name}`) });
+        await press('qa.map.invite');
+        await press('qa.feature.make');
+        await press('qa.feature.try');
+        expect(made).toEqual(['invite', 'try invite']);
+        await press('qa.feature.back');
+        await press('qa.map.plan');
+        expect(byId('qa.feature.make')).toBeNull();
+        expect(byId('qa.feature.notReached')?.textContent).toBe('Not reached. Only the owner sees it, and the account signed in was ledger-dev.');
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mountApp();
+        await press('qa.map.invite');
+        expect(byId('qa.feature.make')).toBeNull();
+        expect(byId('qa.feature.try')).toBeNull();
+    });
+
+    it('goes between the two views with the keyboard and keeps the focus on the switch', async () => {
+        await mountApp({ view: 'tests' });
+        const tab = () => document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
+        await act(async () => tab().focus());
+        await act(async () => { tab().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
+        await vi.waitFor(() => expect(byId('qa.map')).not.toBeNull());
+        expect(document.activeElement).toBe(tab());
+        expect(tab().textContent).toBe('Your app');
+    });
+
+    it('keeps the way in without a test, and offers no button nobody answers', async () => {
+        const asked: string[] = [];
+        await mountApp({ view: 'tests', map: NO_MAP, onMakeMap: () => asked.push('make') });
+        expect(byId('qa.try')).not.toBeNull();
+        await press('qa.map.make');
+        expect(asked).toEqual(['make']);
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mountApp({ view: 'tests', map: NO_MAP });
+        expect(byId('qa.map.make')).toBeNull();
+        expect([...document.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['Tests', 'Your app']);
+    });
+
+    it('says why there is no map, and keeps the one that was there while the computer is offline', async () => {
+        const { opened } = await mountApp({ map: undefined, read: 'unreadable' });
+        expect(byId('qa.map.unreadable')?.textContent).toContain('The files of ledger couldn’t be read');
+        expect(shown()).toEqual([]);
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mountApp({ read: 'offline' });
+        expect(byId('qa.map.offline')).not.toBeNull();
+        expect(shown()).toHaveLength(9);
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mountApp({ map: undefined, read: 'loading' });
+        expect(byId('qa.map.loading')).not.toBeNull();
+        expect(opened).toEqual([]);
+    });
+
+    it('says it once when no feature has a test, and that all passed only when all did', async () => {
+        const only = (...features: ReturnType<typeof ledgerFeature>[]) => ({ groups: [{ features }], notReached: [], unreadable: 0 });
+        await mountApp({ map: only(ledgerFeature('a', 'A', 'no_test'), ledgerFeature('b', 'B', 'no_test')) });
+        expect(byId('qa.map.sentence')?.textContent).toBe('No feature has a test linked yet.');
+        expect(shown()).toEqual(['A', 'B']);
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mountApp({ map: only(ledgerFeature('a', 'A', 'passed'), ledgerFeature('b', 'B', 'passed')) });
+        expect(byId('qa.map.sentence')?.textContent).toBe('Every feature has a test, and all of them passed yesterday.');
+        for (const page of mounted.splice(0)) await page.dispose();
+        await mountApp({ map: only(ledgerFeature('a', 'A', 'passed'), ledgerFeature('b', 'B', 'not_run')) });
+        expect(byId('qa.map.sentence')?.textContent).toBe('The test of one feature hasn’t run yet.');
     });
 });

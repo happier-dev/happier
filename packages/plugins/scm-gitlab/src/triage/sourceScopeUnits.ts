@@ -6,12 +6,26 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { decodeGitlabConfiguration } from './configuration.js';
 import { resolveGitlabConfiguredInstance, authorizeGitlabConfiguredInstance } from './configuredInstance.js';
-import { buildGitlabProjectCollisionScope } from './identity.js';
+import { buildGitlabProjectCollisionScope, readGitlabRepositoryRoutingToken } from './identity.js';
+import type { GitlabConfiguredOrigin } from './origin.js';
 import { createGitlabHttpFetcher, readGitlabConnectedAccounts } from './invocation.js';
 import { buildGitlabApiUrl, requestGitlabJson, GITLAB_REST_MAX_PAGE_SIZE } from './http/gitlabClient.js';
 import { selectGitlabNextPageUrl } from './http/gitlabLink.js';
 import { projectGitlabSourceFailure } from './sourceFailure.js';
 import { boundGitlabText } from './mapping/bounded.js';
+
+function projectScopeUnit(origin: GitlabConfiguredOrigin, value: unknown) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const row = value as Readonly<Record<string, unknown>>;
+  if (typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id < 1) return null;
+  const id = String(row.id);
+  const label = typeof row.path_with_namespace === 'string' ? boundGitlabText(row.path_with_namespace).text : '';
+  const name = typeof row.name === 'string' ? boundGitlabText(row.name).text : '';
+  const unit = TriageSourceScopeUnitV1Schema.safeParse({ id, label,
+    ...(name !== '' && name !== label ? { secondaryText: name } : {}),
+    collisionScope: buildGitlabProjectCollisionScope(origin, id) });
+  return unit.success ? unit.data : null;
+}
 
 export async function listGitlabScopeUnitsAction(input: unknown, context: PluginAccountActionContext): Promise<TriageListScopeUnitsResultV1> {
   const parsed = TriageSourceConnectedAccountInputsV1.listScopeUnits.safeParse(input);
@@ -54,21 +68,24 @@ export async function listGitlabScopeUnitsAction(input: unknown, context: Plugin
     ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
     connectedAccounts: readGitlabConnectedAccounts(context), signal: context.signal });
   if (authorized.kind === 'failed') return { kind: 'failed', failure: projectGitlabSourceFailure(authorized.failure) };
-  const result = await requestGitlabJson({ invocation: authorized.resolved.invocation, url,
+  const read = (url: string) => requestGitlabJson({ invocation: authorized.resolved.invocation, url,
     fetcher: createGitlabHttpFetcher(context), signal: context.signal, nowMs: Date.now() });
+  const repository = cursor === undefined ? readGitlabRepositoryRoutingToken(query.toLowerCase()) : null;
+  if (repository !== null) {
+    // The full namespaced path is a direct GitLab project locator.
+    const exact = await read(buildGitlabApiUrl(resolved.origin, `/projects/${encodeURIComponent(repository)}`));
+    if (exact.kind === 'ok') {
+      const unit = projectScopeUnit(resolved.origin, exact.response.body);
+      return unit === null ? invalid : { kind: 'page', status: 'complete', selection, units: [unit] };
+    }
+    if (exact.failure.code !== 'not-found') return { kind: 'failed', failure: projectGitlabSourceFailure(exact.failure) };
+  }
+  const result = await read(url);
   if (result.kind === 'failed') return { kind: 'failed', failure: projectGitlabSourceFailure(result.failure) };
   if (!Array.isArray(result.response.body)) return invalid;
   const listed = result.response.body.flatMap((value: unknown) => {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return [];
-    const row = value as Readonly<Record<string, unknown>>;
-    if (typeof row.id !== 'number' || !Number.isSafeInteger(row.id) || row.id < 1) return [];
-    const id = String(row.id);
-    const label = typeof row.path_with_namespace === 'string' ? boundGitlabText(row.path_with_namespace).text : '';
-    const name = typeof row.name === 'string' ? boundGitlabText(row.name).text : '';
-    const unit = TriageSourceScopeUnitV1Schema.safeParse({ id, label,
-      ...(name !== '' && name !== label ? { secondaryText: name } : {}),
-      collisionScope: buildGitlabProjectCollisionScope(resolved.origin, id) });
-    return unit.success ? [unit.data] : [];
+    const unit = projectScopeUnit(resolved.origin, value);
+    return unit === null ? [] : [unit];
   });
   const next = selectGitlabNextPageUrl(result.response.headers, resolved.origin.normalized);
   const nextToken = next.kind === 'next' && next.url !== url && admits(next.url) ? encodeTriagePagingTokenV1({

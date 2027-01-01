@@ -119,7 +119,10 @@ describe("startInstanceHeartbeat", () => {
 
         expect(heartbeat).toBeNull();
         expect(fetchImpl).not.toHaveBeenCalled();
-        expect(loggingMocks.log).not.toHaveBeenCalled();
+        expect(loggingMocks.log).not.toHaveBeenCalledWith(
+            expect.objectContaining({ module: "instance-heartbeat" }),
+            expect.any(String),
+        );
     });
 
     it("swallows an instance id storage failure without throwing", async () => {

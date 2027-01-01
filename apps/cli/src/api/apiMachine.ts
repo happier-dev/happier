@@ -1,4 +1,9 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
 import { readDaemonStartLimitReachedAt } from '@/daemon/service/readDaemonStartLimitReachedAt';
+import { MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, MachinePoolPressureWatchV1Schema, machinePoolPressurePolicyKeyV1, type MachinePoolPressureWatchV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, type MachineAutomaticRestartReportV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { readCliMachineOwnerShareMaterial } from '@/api/machine/machineOwnerShareMaterial';
 import { hasLegacyCatalogSettingsSource, readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
@@ -11,7 +16,7 @@ import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRep
 import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
 import type { SessionHostDeliveryPresenceFrame } from '@/session/transport/rpc/localSessionRpcChannel';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
-import { AccountKvChangeHintV1Schema } from '@happier-dev/protocol/changes/accountKv';
+import { safeReadAccountKvChangeHintV1 } from '@happier-dev/protocol/changes/accountKv';
 import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
@@ -44,8 +49,8 @@ import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/
 import type { AutomationAssignmentChanges } from '@/daemon/automation/automationTypes';
 import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, buildMachineAutomationAssignmentResidencyChangeEntityIdV1, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
-import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { safeParsePluginDomainChangeEntry } from '@happier-dev/protocol/changes/pluginDomain';
+import { safeReadManagedMachinePolicyChangeHintV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { projectManagedActivityPresenceV1, type ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -56,7 +61,7 @@ import { readDiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema,
     DiscussionAgentApprovedReplayResponseV1Schema, type DiscussionAgentPostPublicationV1,
     type DiscussionAgentPostResponseV1, type DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
-import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, TimedPendingResetStartsReadRequestV1Schema, TimedPendingResetStartsReadResponseV1Schema, type PendingResetStartBindingV1, type TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { MalformedStoredPendingRequestedActionError, SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, TimedPendingResetStartsReadRequestV1Schema, TimedPendingResetStartsReadResponseV1Schema, type PendingResetStartBindingV1, type TimedPendingResetStartV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createMachineDaemonStatePublication, projectMachineDaemonRunningState } from './machine/machineDaemonStatePublication';
 import { projectMachineSetupAppliedObservation, projectMachineSetupUpdatesObservation } from './machine/machineSetupObservation';
 import { projectMachineMetadataChange, publishMachineMetadataOnce, publishMachineMetadataUpdate, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
@@ -151,7 +156,7 @@ import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError } from '@ha
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { isSessionDataKeyNamedByOwner } from '@/api/client/openSessionDataEncryptionKey';
 import { WorkspaceSyncPhysicalEndpointV1Schema, type WorkspaceSyncPhysicalEndpointV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { createOwnMachineAccountKeysFailure, installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { ProjectWorkerDependencyV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
 import { isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, WorkspaceSyncSeedCarrierV1Schema,
     type WorkspaceSyncSeedCarrierV1 } from '@happier-dev/protocol/socketRpc';
@@ -203,11 +208,10 @@ import { RestrictedSessionBirthPublishedSchema } from '@happier-dev/protocol/dep
 import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1, type WaitingRequesterStartV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutationV1Schema,
-    SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SessionMessageReplyMutationResultV1Reader, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 
-import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody } from './types';
-import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
+import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody, UpdateSchema } from './types';
 import type { SessionActionRpcTransport } from '@/session/actions/createCliActionDeps';
 import { readRpcErrorCode, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -346,7 +350,7 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machin
 import type { ExternalSessionTranscriptInvalidationV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, ExternalSessionStatusDemandDaemonMessageV1, MachineLiveStreamRelayEnvelopeV1, PeerTcpTunnelRelayEnvelope, ExactSessionTurnEndMutationV1 } from '@happier-dev/protocol';
 import { fetchChanges, fetchChangesAccountId } from './changes';
 import { hasUsablePushedChangesPage, MACHINE_ACCOUNT_CHANGE_KINDS, takePushedChangesPage, type QueuedPushedChangesPage } from './machine/machineAccountChangePages';
-import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowChangeHintV1Schema, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { readProjectAccountRowChangeHintV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { readAccountChangesCursor, writeAccountChangesCursor } from '@/persistence';
 import {
     publishPluginAccountCollectionWatchInvalidation,
@@ -360,7 +364,7 @@ import {
 } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
@@ -389,7 +393,7 @@ import {
     resolveServerSocketIoTransports,
     runWithServerHttpBaseUrl,
 } from './client/serverHttpBaseUrl';
-import { createAuthenticationHttpStatusError, isAuthenticationError, isAuthenticationStatus, readHttpStatus } from './client/httpStatusError';
+import { createAuthenticationHttpStatusError, HomeGatewayPageError, isAuthenticationError, isAuthenticationStatus, readHomeGatewayPageError, readHttpStatus, readServerRefusalCode } from './client/httpStatusError';
 import { MachineKeyUnconfirmedError } from './machine/installedMachineKey';
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from './client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog';
@@ -457,7 +461,6 @@ import type { MachineWorkSummaryRpcOwner } from './machine/rpcHandlers.machineWo
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createLiveWorkProducerGroup, sameActivityDecision, type LiveWorkInventoryV1 } from '@/daemon/lifecycle/managedActivity';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { projectMachineRpcTransportAcknowledgement } from './machine/projectMachineRpcTransportAcknowledgement';
 import { resolveMachineRpcWorkingDirectory } from './machine/resolveMachineRpcWorkingDirectory';
@@ -483,7 +486,7 @@ import {
     CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1,
     publishMachineOperationProtocolCapabilitiesOnSocket,
 } from '@/api/machine/publishMachineOperationProtocolCapabilities';
-import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
+import { enqueueSessionPendingByMachineOnSocket, type MachinePendingEnqueueRequest } from '@/api/machine/enqueueSessionPendingByMachine';
 import { publishSessionFollowWakeInvalidation, publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { readSessionFollowReceiverChangeV1, SessionFollowReceiverWakeV1Schema } from '@happier-dev/protocol/sessions/follow/changes';
 import { readMachineOwnerConflictFromSocketError, type MachineOwnerConflictDetails } from '@/api/machine/machineOwnerConflict';
@@ -491,6 +494,7 @@ import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/a
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { attestTeamControllerArmingKeyV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readPairedAccountSigningKey } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import {
@@ -508,11 +512,29 @@ import {
 } from './session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, MachineSessionTerminalCaptureResponseV1Schema, MachineSessionTerminalFinalizeResponseV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SESSION_SERVER_START_DAEMON_RPC_METHOD_V1, SESSION_SERVER_START_INGRESS_EVENT_V1, SessionServerStartDispatchResultV1Schema, SessionServerStartIngressRequestV1Schema, SessionServerStartIngressResponseV1Schema } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
-import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, MachineOperationProtocolCapabilitiesV1, MachineSessionTerminalAuthorityV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeResponseV1, SessionPendingEnqueueByMachineRequestV1, SessionServerStartDispatchResultV1, SessionServerStartIngressRequestV1 } from '@happier-dev/protocol';
+import type { MachineOperationProtocolCapabilitiesV1, MachineSessionTerminalAuthorityV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeResponseV1, SessionServerStartDispatchResultV1, SessionServerStartIngressRequestV1 } from '@happier-dev/protocol';
 import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACCOUNT_STORED_CONTENT_SESSION_SPAWN_PLACEMENT_ORIGIN_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
+
+const terminalCaptureAnswer = answerReader(MachineSessionTerminalCaptureResponseV1Schema);
+const terminalFinalizeAnswer = answerReader(MachineSessionTerminalFinalizeResponseV1Schema);
+const machineMaintenanceAnswer = answerReader(MachineMaintenanceGetResultV1Schema);
+const pendingActivationHintAnswer = answerReader(SessionPendingActivationCoalescedHintV1Schema);
+const machineBatchAnswer = answerReader(MachineReadBatchResponseV1Schema);
+const pendingRequesterBootstrapAnswer = answerReader(SessionPendingRequesterBootstrapResponseV1Schema);
+const pendingActivationRequestedUpdate = answerReader(PendingActivationRequestedEphemeralV1Schema);
+const sessionReplyPendingUpdate = answerReader(SessionMessageReplyPendingHintV1Schema);
+const restrictedSessionBirthUpdate = answerReader(RestrictedSessionBirthPublishedSchema);
+const sessionFollowReceiverWakeUpdate = answerReader(SessionFollowReceiverWakeV1Schema);
+const pluginWebhookHeartbeatReceiptUpdate = answerReader(PluginWebhookHeartbeatReceiptEphemeralV1Schema);
+const teamCredentialExternalProviderOperationRetireAnswer = answerReader(TeamCredentialExternalProviderOperationRetireResponseV1Schema);
+const discussionAgentApprovedReplayAnswer = answerReader(DiscussionAgentApprovedReplayResponseV1Schema);
+const timedPendingResetStartsReadAnswer = answerReader(TimedPendingResetStartsReadResponseV1Schema);
+const pendingResetStartReleaseAnswer = answerReader(PendingResetStartReleaseResponseV1Schema);
+const sessionServerStartIngressAnswer = answerReader(SessionServerStartIngressResponseV1Schema);
+const machinePoolPressureWatchAnswer = answerReader(MachinePoolPressureWatchV1Schema);
 export { createActionOperationSnapshotPublisher, emitActionOperationSnapshotV1 } from './machine/actionOperationSnapshotPublisher';
 
 export type AccountSettingsVersionHintSource = 'changes' | 'cursor-gone' | 'page-limit';
@@ -635,9 +657,14 @@ export type ConnectedServicesProjectionNotification = Readonly<{
     onDeferredFailure?: (error: unknown) => void;
     connectedServicesV2: unknown;
     connectedServiceCredentialRevisionsV1: unknown;
+    connectedAccountsV4?: unknown;
     connectedAccountGroupsV4: unknown;
     /** Absent means all services (including startup, reconnect and retained self hints). */
     connectedServiceRefs?: readonly QualifiedConnectedAccountServiceRef[];
+    liveSignIn?: Readonly<{
+        accounts: NonNullable<Update['connectedAccountSignIns']>;
+        isCurrent: () => boolean;
+    }>;
     quotaRefreshRecordIds?: readonly string[];
     quotaRefreshOnly?: boolean;
 }>;
@@ -670,6 +697,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     }>;
     readSpawnFailureLimits?: MachineRpcHandlerDeps['readSpawnFailureLimits'];
     ownerRemainder?: MachineRpcHandlerDeps['ownerRemainder'];
+    waitForSessionStop?: (sessionId: string) => Promise<void>;
     agentIsolation?: MachineRpcHandlerDeps['agentIsolation'];
     readMachineEffectiveCores?: MachineRpcHandlerDeps['readMachineEffectiveCores'];
     requesterSessionRuntime?: MachineRpcHandlerDeps['requesterSessionRuntime'];
@@ -842,6 +870,7 @@ type WorkspaceSyncPrepareBetweenCall = Readonly<{ method: typeof RPC_METHODS.DAE
 
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
+    private socketLifetime: AbortController | null = null;
     private readonly executionRunUpdateReplay = new ExecutionRunUpdateReplay<ExecutionRunMachineActivityV1>();
     private accountDeliveryPresence: ReturnType<typeof createAccountDeliveryPresence> | undefined;
     private readonly deliveryPresenceListeners = new Set<(frame: SessionHostDeliveryPresenceFrame) => void>();
@@ -1039,6 +1068,32 @@ export class ApiMachineClient {
         synchronizeIrohMachineEndpointAuthority: (state, hadEndpoint) => this.synchronizeIrohMachineEndpointAuthority(state, hadEndpoint),
     });
     private machineVitalsSampler: DaemonMachineVitalsRoutes['sampler'] | undefined;
+    private readonly fullPoolPressure = new Map<string, MachinePoolPressureWatchV1>();
+    private stopPoolPressureObservation: (() => void) | undefined;
+
+    readPoolStartPressure(policy: MachinePoolPressureWatchV1) {
+        return this.machineVitalsSampler?.readPlacementCapacity(policy) ?? 'unreported';
+    }
+
+    private forgetFullPoolPressure(key: string) {
+        this.fullPoolPressure.delete(key);
+        if (this.fullPoolPressure.size > 0) return;
+        this.stopPoolPressureObservation?.();
+        this.stopPoolPressureObservation = undefined;
+    }
+
+    private armPoolPressureRecovery(key: string, policy: MachinePoolPressureWatchV1) {
+        this.fullPoolPressure.set(key, policy);
+        this.stopPoolPressureObservation ??= this.machineVitalsSampler?.subscribePlacementRecovery(() => {
+            const socket = this.socket;
+            if (!socket?.connected) return;
+            for (const [fullKey, fullPolicy] of this.fullPoolPressure) {
+                if (this.readPoolStartPressure(fullPolicy) !== 'room') continue;
+                this.forgetFullPoolPressure(fullKey);
+                socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...fullPolicy, verdict: 'room' });
+            }
+        });
+    }
     private machineServicesBinding: ReturnType<typeof createApiMachineServicesBinding> | null = null;
     private scheduledObservation: ReturnType<typeof registerDaemonScheduledRpcHandlers> | null = null;
     private machineRebootAction: ReturnType<typeof createMachineRebootAction> | null = null;
@@ -1391,8 +1446,16 @@ export class ApiMachineClient {
     private readonly wakeMachineContentRootUpgrades: (signal: AbortSignal,
         options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
     private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal,
-        options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
-    private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
+        options?: Readonly<{
+            startAfterInFlight?: boolean;
+            beforeRequest?: () => void;
+            onRowFailure?: (error: unknown, machineId: string) => boolean;
+        }>) => Promise<void>;
+    private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal,
+        options: Readonly<{
+            beforeRequest: () => void;
+            onRowFailure: (error: unknown, sessionId: string) => boolean;
+        }>) => Promise<void>;
     private machineContentContext: Readonly<{ codec: MachineContentCodec; ready: boolean }>;
     private machineKeyUnconfirmed = false;
     private get machineContentCodec(): MachineContentCodec { return this.machineContentContext.codec; }
@@ -1410,7 +1473,6 @@ export class ApiMachineClient {
     private stopAgentIsolationRootsSubscription: (() => void) | undefined;
     private startupAgentIsolation: {
         settlement: DeferredPromise<boolean>;
-        controller: AbortController;
         started: boolean;
     } | null = null;
 
@@ -1460,6 +1522,10 @@ export class ApiMachineClient {
         try {
             return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon };
         } finally { await closeFilesystemEffectAfterResult(requester.dispose, context.actionRequestId); }
+    }
+
+    admitRequesterArtifactCheckout(context: RpcActionExecutorContext, ownSessionRunsAsMember?: true) {
+        return this.filesystemEffectAdmission.admitRequesterCheckout(context, ownSessionRunsAsMember);
     }
 
     async executeNativeReviewCount(request: Readonly<{
@@ -1646,6 +1712,10 @@ export class ApiMachineClient {
         return this.actionOperationRuntime.runner.waitForCompletion(...args);
     }
 
+    observeSignedSessionStart(...args: Parameters<HostActionOperationRuntime['observeSignedSessionStart']>) {
+        return this.actionOperationRuntime.observeSignedSessionStart(...args);
+    }
+
     findActionOperationByRequestIdentity(...args: Parameters<HostActionOperationRuntime['store']['findByRequestIdentity']>) {
         return this.actionOperationRuntime.store.findByRequestIdentity(...args);
     }
@@ -1743,7 +1813,8 @@ export class ApiMachineClient {
         this.accountDeliveryPresence?.dispose();
         this.accountDeliveryPresence = undefined;
         this.machineAdminAccessInspectedTransport = null;
-        this.startupAgentIsolation?.controller.abort();
+        this.socketLifetime?.abort();
+        this.socketLifetime = null;
         this.startupAgentIsolation?.settlement.resolve(false);
         this.startupAgentIsolation = null;
         this.sessionMessageReplyRecovery?.controller.abort();
@@ -1889,7 +1960,7 @@ export class ApiMachineClient {
                                 const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
                                     requestSessionId: request.requestSessionId, requestLocalId: request.requestLocalId,
                                     operation: { kind: 'returned', returnedInputLocalId: request.returnedInputLocalId } });
-                                return SessionMessageReplyMutationResultV1Schema.parse(await emitSocketWithAck({ socket,
+                                return SessionMessageReplyMutationResultV1Reader.parse(await emitSocketWithAck({ socket,
                                     event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal: active.controller.signal }));
                             },
                         }));
@@ -2121,6 +2192,13 @@ export class ApiMachineClient {
         return `${this.machine.id}:${unprefixedMethod}`;
     }
 
+    private get settingsScopeKey(): string | null {
+        const credentials = this.lifecycleDependencies.installedCredentials;
+        return credentials ? runWithServerHttpBaseUrl({
+            serverId: this.machineRuntimeServerId, serverApiUrl: this.machineRuntimeServerHttpBaseUrl,
+        }, () => resolveAccountSettingsScopeKey(credentials)) : null;
+    }
+
     constructor(
         private token: string,
         private machine: Machine,
@@ -2195,13 +2273,14 @@ export class ApiMachineClient {
             if (!authority?.credential.encryption) return;
             const { credential, accountId, isCurrent } = authority;
             const serverHttpBaseUrl = readMachineRuntimeServerHttpBaseUrl();
+            options?.beforeRequest?.();
             const response = await axios.post<unknown>(`${serverHttpBaseUrl}/v1/machines/read-batch`,
                 MachineReadBatchRequestV1Schema.parse({ machineIds: [...new Set(machineIds)] }), {
                     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credential.token}` },
                     timeout: configuration.sessionControlHttpTimeoutMs, signal,
                 });
             if (!await isCurrent()) return;
-            const { results } = MachineReadBatchResponseV1Schema.parse(response.data);
+            const { results } = machineBatchAnswer.parse(response.data);
             const [{ prepareMachineAccessKeyEnvelopes }, { runSessionDataKeyPreparationDetached }] = await Promise.all([
                 import('./machineAccessGrantEnvelopeHost'),
                 import('@happier-dev/protocol/sessions/encryption/sessionDataKeyPreparationPass'),
@@ -2221,15 +2300,19 @@ export class ApiMachineClient {
                     const result = eligibleMachines[nextMachineIndex++]!;
                     if (result.status !== 'found') continue;
                     const { machineId, machine } = result;
+                    const onRowFailure = options?.onRowFailure;
                     await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'machine-data-key-envelopes', machineId]),
                         () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
                             serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
                             serverIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? undefined,
-                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }), options);
+                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true,
+                            beforeRequest: options?.beforeRequest,
+                            onRequestFailure: onRowFailure ? error => onRowFailure(error, machineId) : undefined,
+                        }), options);
                 }
             }));
         };
-        this.prepareSessionRecipientEnvelopes = async (sessionIds, signal) => {
+        this.prepareSessionRecipientEnvelopes = async (sessionIds, signal, options) => {
             if (sessionIds.length === 0) return;
             const authority = await captureRecipientPreparationAuthority(signal);
             // A Plain Account holds no content key, so it has nothing to deliver.
@@ -2250,11 +2333,12 @@ export class ApiMachineClient {
                         await runSessionDataKeyPreparationDetached(JSON.stringify([machineRuntimeServerId, accountId, 'session-data-key-envelopes', sessionId]),
                             () => prepareSessionRecipientEnvelopes({ credentials: credential, sessionId, signal,
                                 serverHttpBaseUrl: readMachineRuntimeServerHttpBaseUrl(),
+                                beforeRequest: options.beforeRequest,
                                 isScopeCurrent: () => !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration) }));
                     } catch (error) {
                         signal.throwIfAborted();
-                        // Delivery never holds the Account cursor: a queued `share` can outlive this
-                        // holder's Manage access, and an undelivered key stays visibly pending.
+                        if (options.onRowFailure(error, sessionId)) continue;
+                        // A queued share can outlive this holder's Manage access.
                         logger.warn('[API MACHINE] Session recipient key delivery stopped', {
                             sessionId, code: error instanceof Error && 'code' in error ? error.code : 'unknown',
                         });
@@ -2267,7 +2351,6 @@ export class ApiMachineClient {
             createSessionSyncPendingInputServerContractController({
                 get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                 token: this.token,
-                readHomeFeaturesSnapshot: this.lifecycleDependencies.getServerFeaturesSnapshot,
             });
         const rpcTransportConfig = this.machine.encryptionMode === 'plain'
             ? { encryptionMode: 'plain' as const }
@@ -2664,7 +2747,7 @@ export class ApiMachineClient {
                 const accountMlDsa65Pk = await readPairedAccountSigningKey({ homeId, accountId, machineId: this.machine.id });
                 if (!accountMlDsa65Pk) throw scheduledProjectFilesUnavailable();
                 const sourceRecipient = { machineId: this.machine.id, installationId: installation.installationId,
-                    installationPublicKey: installation.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(installation) };
+                    installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation), installationXWingPublicKey: await readInstallationXWingPublicKey(installation) };
                 const actionKey = decodeBase64(actionKeyBase64, 'base64');
                 if (actionKey.byteLength !== 32) throw scheduledProjectFilesUnavailable();
                 try {
@@ -3184,7 +3267,7 @@ export class ApiMachineClient {
             return credentials?.token === this.token ? credentials : null;
         } });
         const actionsSettingsProvider = deps?.actionsSettingsProvider ?? createActionSettingsProvider({
-            scopeKey: resolveAccountSettingsScopeKeyForToken(this.token),
+            scopeKey: this.settingsScopeKey,
         });
         this.sessionSpawnV1OutcomeRequired = sessionSpawnV1OutcomeRequired === true;
         this.sessionPendingResetStartInstalled = deps?.sessionPendingResetStartInstalled === true;
@@ -3341,7 +3424,7 @@ export class ApiMachineClient {
                                     version: 1, machineId: this.machine.id, installationId: installation.installationId,
                                     accountId: context.machineAdmission.custodianAccountId,
                                     rpcAdmission: { context: context.machineAdmission, method, managedTarget, managedIdleDecision: decision },
-                                } }),
+                                } }, signCliMachineInstallationMessage),
                             };
                         },
                     } satisfies ManagedActivityRpcOwner,
@@ -3366,9 +3449,12 @@ export class ApiMachineClient {
                     if (!installation || installation.installationId !== scope.delegate.installationId
                         || this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined
                         || signal.aborted) return null;
+                    const credentials = this.lifecycleDependencies.installedCredentials;
+                    const own = credentials ? readOwnContentRoot(credentials) : null;
+                    if (!own) return createOwnMachineAccountKeysFailure();
                     const installationSecretKey = decodeBase64(installation.privateKey, 'base64url');
                     try {
-                        const attestation = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey });
+                        const attestation = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey, contentRoot: own.contentRoot });
                         return signal.aborted || this.projectionSchedulingClosed
                             || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId
                             ? null : attestation;
@@ -3395,6 +3481,7 @@ export class ApiMachineClient {
                 },
                 currentServerId: configuration.activeServerId,
                 ...(executionRunRuntimeAccountId ? { executionRunRuntimeAccountId } : {}),
+                onDetachedRunTranscriptChanged: (runId, token) => this.emitDetachedRunTranscriptChanged(runId, token),
                 executionRunApprovalDeps,
                 materializeMemberRunConnectedServices: this.materializeMemberRunConnectedServices,
                 executionRunAccountSettings: {
@@ -3420,7 +3507,7 @@ export class ApiMachineClient {
                         } : {}),
                     } : {}),
                     actionsSettingsProvider: createActionSettingsProvider({
-                        scopeKey: resolveAccountSettingsScopeKeyForToken(this.token),
+                        scopeKey: this.settingsScopeKey,
                         getAccountSettings: () => executionRunAccountSettings,
                     }),
                 },
@@ -4521,6 +4608,7 @@ export class ApiMachineClient {
         return createNativeSessionDeleteAction({ machineId: this.machine.id, ingress,
             resolveRuntime: context => this.resolveProjectFiniteRuntime(context),
             isSessionActive: registration.isSessionActive,
+            waitForSessionStop: this.lifecycleDependencies.waitForSessionStop,
             stopLinksOfFolder: async directory => this.lifecycleDependencies.workspaceSync?.stopLinksOfFolder?.(directory, ingress),
             retireRequesterCustody: async sessionId => {
                 const { retireRequesterSessionCredentialCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
@@ -4574,6 +4662,12 @@ export class ApiMachineClient {
                     ?? (environmentIds => this.selectReadableServiceEnvironments(environmentIds, admitted.context)),
             }),
         });
+    }
+
+    registerWorkflowSessionInputRecovery(
+        handler: ReturnType<typeof import('@/daemon/workflows/sessionInputRecoveryTransport').createWorkflowSessionInputRecoveryReceiver>,
+    ): void {
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_SESSION_INPUT_USAGE_LIMIT_RECOVERY_V1, handler);
     }
 
     registerDeploymentChildRoutes(daemonWorkSignal: AbortSignal,
@@ -4796,8 +4890,8 @@ export class ApiMachineClient {
         const effects = this.agentIsolationEffects;
         const socket = this.socket;
         const generation = this.activeTransportGeneration;
-        if (!startup || startup.started || !effects || !socket?.connected || this.machineControlRunningGeneration !== generation) return;
-        const signal = startup.controller.signal;
+        const signal = this.socketLifetime?.signal;
+        if (!startup || startup.started || !effects || !socket?.connected || !signal || this.machineControlRunningGeneration !== generation) return;
         const snapshot = this.getAgentIsolationSnapshot();
         if (!canObserveAgentIsolationNativeReadiness(snapshot, effects)) {
             // Nobody waits for a policy or folder list that may never come. Its arrival runs the check.
@@ -5064,6 +5158,13 @@ export class ApiMachineClient {
         return () => { this.sessionFollowRulesChangedListeners.delete(listener); };
     }
 
+    /** Reads what waits for another person's Session here: when their Home says so, and when the Session has just started. */
+    readWaitingForGuestSession(sessionId: string): void {
+        void this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverSessionIds: [sessionId], requesterOnly: true })
+            .catch(error => logger.warn('[API MACHINE] Waiting Session wake failed; it is asked for again on the next connect',
+                serializeAxiosErrorForLog(error)));
+    }
+
     private async notifySessionFollowRulesChanged(change: SessionFollowSourceInvalidation, discussionAudience?: HostEventAccountAudience): Promise<void> {
         // Start synchronous projection invalidations before any subscriber's
         // awaited recovery resumes. One failed consumer must not prevent a
@@ -5146,7 +5247,7 @@ export class ApiMachineClient {
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'list', ...(sessionId ? { sessionId } : {}) });
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
-        const result = SessionPendingRequesterBootstrapResponseV1Schema.parse(response);
+        const result = pendingRequesterBootstrapAnswer.parse(response);
         if (!result.ok || !('bootstraps' in result)) throw new Error('Pending requester recovery was not authorized.');
         return result.bootstraps;
     }
@@ -5156,14 +5257,14 @@ export class ApiMachineClient {
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'consume', ...input });
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request);
-        if (!SessionPendingRequesterBootstrapResponseV1Schema.parse(response).ok) throw new Error('Pending requester consumption was not authorized.');
+        if (!pendingRequesterBootstrapAnswer.parse(response).ok) throw new Error('Pending requester consumption was not authorized.');
     }
 
     /** Starts that wait for this computer and belong to other people. */
     async listWaitingGuestStarts(): Promise<readonly WaitingRequesterStartV1[]> {
         if (!this.socket?.connected) throw new Error('Machine socket is unavailable for waiting guest starts.');
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'list_waiting_starts' });
-        const result = SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+        const result = pendingRequesterBootstrapAnswer.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request));
         if (!result.ok || !('waitingStarts' in result)) throw new Error('Waiting guest starts were not authorized.');
         return result.waitingStarts;
@@ -5173,7 +5274,7 @@ export class ApiMachineClient {
     async refuseGuestStart({ sessionId, requestId, requestedAt }: Readonly<{ sessionId: string; requestId: string; requestedAt: number }>): Promise<boolean> {
         if (!this.socket?.connected) throw new Error('Machine socket is unavailable for a guest start refusal.');
         const request = SessionPendingRequesterBootstrapRequestV1Schema.parse({ v: 1, operation: 'refuse_start', sessionId, requestId, requestedAt });
-        return SessionPendingRequesterBootstrapResponseV1Schema.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
+        return pendingRequesterBootstrapAnswer.parse(await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, request)).ok;
     }
 
@@ -5253,7 +5354,8 @@ export class ApiMachineClient {
             try {
                 await Promise.resolve(listener(hint));
             } catch (error) {
-                if (hint.source === 'changes') throw error;
+                // Keep unreadable stored rows in custody while other Sessions advance.
+                if (hint.source === 'changes' && !(error instanceof MalformedStoredPendingRequestedActionError)) throw error;
                 logger.warn('[API MACHINE] Pending session activation listener failed; Pending custody retained', {
                     sessionId: hint.sessionId,
                     requestId: hint.requestId,
@@ -5386,13 +5488,38 @@ export class ApiMachineClient {
         };
     }
 
+    private async repairConnectedAccountSignIn(
+        accounts: NonNullable<Update['connectedAccountSignIns']>,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const isCurrent = () => !signal.aborted && !this.projectionSchedulingClosed && this.socket?.connected === true;
+        if (!isCurrent()) return;
+        try {
+            await this.connectedServicesProjectionListener?.({
+                source: 'live',
+                executionAuthority: 'runtime_recovery',
+                signal,
+                liveSignIn: { accounts, isCurrent },
+                connectedServicesV2: undefined,
+                connectedServiceCredentialRevisionsV1: undefined,
+                connectedAccountGroupsV4: undefined,
+            });
+        } catch (error) {
+            if (!signal.aborted) {
+                logger.warn('[API MACHINE] Connected-account sign-in repair failed', serializeAxiosErrorForLog(error));
+            }
+        }
+    }
+
     private async reconcileConnectedServicesProjection(
         notification: Omit<
             ConnectedServicesProjectionNotification,
             | 'signal'
             | 'onDeferredFailure'
+            | 'liveSignIn'
             | 'connectedServicesV2'
             | 'connectedServiceCredentialRevisionsV1'
+            | 'connectedAccountsV4'
             | 'connectedAccountGroupsV4'
         >,
         signal: AbortSignal,
@@ -5422,6 +5549,7 @@ export class ApiMachineClient {
                 },
                 connectedServicesV2: profile?.connectedServicesV2,
                 connectedServiceCredentialRevisionsV1: profile?.connectedServiceCredentialRevisionsV1,
+                connectedAccountsV4: profile?.connectedAccountsV4,
                 connectedAccountGroupsV4: profile?.connectedAccountGroupsV4,
             });
         } catch (error) {
@@ -5489,6 +5617,11 @@ export class ApiMachineClient {
             this.connectionStateListeners.delete(listener);
         };
     }
+
+    readonly homeReadConnection = {
+        read: () => this.currentConnectionState,
+        subscribe: (listener: (state: ManagedConnectionState) => void) => this.onConnectionStateChange(listener),
+    };
 
     /**
      * Whether this daemon can currently serve the machine-control RPCs the server dispatches
@@ -5614,16 +5747,32 @@ export class ApiMachineClient {
     }
 
     emitExecutionRunSourceUpdated(runId: string, executionAuthorizationToken?: ExecutionRunMachineActivityV1['executionAuthorizationToken']): void {
+        this.publishExecutionRunSourceUpdate(runId, { executionAuthorizationToken });
+    }
+
+    emitDetachedRunTranscriptChanged(runId: string, executionAuthorizationToken?: string): void | Promise<void> {
+        return this.publishExecutionRunSourceUpdate(runId, { transcriptChanged: true, executionAuthorizationToken });
+    }
+
+    private publishExecutionRunSourceUpdate(runId: string, options: Readonly<Pick<
+        ExecutionRunMachineActivityV1, 'executionAuthorizationToken' | 'transcriptChanged'
+    >>): void | Promise<void> {
         const installationId = this.machineRuntimeInstallationId;
         if (this.projectionSchedulingClosed || configuration.activeServerId !== this.machineRuntimeServerId
             || !installationId) return;
         const payload: ExecutionRunMachineActivityV1 = { machineId: this.machine.id, installationId, runId,
-            ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}) };
-        this.executionRunUpdateReplay.remember(runId, payload);
-        if (this.socket?.connected) this.sendExecutionRunSourceUpdate(this.socket, payload);
+            ...(options.executionAuthorizationToken ? { executionAuthorizationToken: options.executionAuthorizationToken } : {}),
+            ...(options.transcriptChanged ? { transcriptChanged: true } : {}) };
+        // A transcript hint cannot replace a lifecycle hint, which can have a different requester.
+        this.executionRunUpdateReplay.remember(`${options.transcriptChanged ? 'transcript' : 'lifecycle'}:${runId}`, payload);
+        if (this.socket?.connected) return this.sendExecutionRunSourceUpdate(this.socket, payload);
     }
 
-    private sendExecutionRunSourceUpdate(socket: NonNullable<ApiMachineClient['socket']>, payload: ExecutionRunMachineActivityV1): void {
+    private sendExecutionRunSourceUpdate(socket: NonNullable<ApiMachineClient['socket']>, payload: ExecutionRunMachineActivityV1): void | Promise<void> {
+        if (payload.transcriptChanged && payload.executionAuthorizationToken) {
+            // Hold the trailing publication until Home handles this frame or the socket disconnects.
+            return socket.emitWithAck('execution-run-updated', payload).then(() => undefined, () => undefined);
+        }
         socket.emit('execution-run-updated', payload);
     }
 
@@ -5649,7 +5798,7 @@ export class ApiMachineClient {
         const request = TeamCredentialExternalProviderOperationRetireV1Schema.parse({ v: 1, ...input });
         const response = await this.socket.timeout(resolveSessionControlSocketAckTimeoutMs())
             .emitWithAck(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, request);
-        const result = TeamCredentialExternalProviderOperationRetireResponseV1Schema.parse(response);
+        const result = teamCredentialExternalProviderOperationRetireAnswer.parse(response);
         if (!result.ok) throw new Error('Broker operation retirement was not authorized.');
     }
 
@@ -6188,7 +6337,7 @@ export class ApiMachineClient {
         receiver: SocketRpcWorkflowProjectFilesCopyAdmissionV1;
         operand: import('@happier-dev/protocol/socketRpc').SocketRpcWorkflowProjectFilesCopyOperandV1;
         encrypted?: Readonly<{
-            source: Readonly<{ machineId: string; installationId: string; installationPublicKey: string; installationXWingPublicKey: string }>;
+            source: Readonly<{ machineId: string; installationId: string; installationMlDsa65PublicKey: string; installationXWingPublicKey: string }>;
             request: unknown;
         }>;
         signal?: AbortSignal;
@@ -6336,7 +6485,7 @@ export class ApiMachineClient {
             const readMachine = this.lifecycleDependencies.readWorkspaceSyncParentMachine;
             try {
                 if (!publication) throw recipientUnavailable(destination.machineId);
-                const recipient = await loadInstallationKeysV1({ ...publication, installationPublicKey: destination.installationPublicKey });
+                const recipient = await loadInstallationKeysV1({ ...publication, installationMlDsa65PublicKey: destination.installationMlDsa65PublicKey });
                 const executorKeyPin = useBoundRecipient || !credentials || this.getMachineEncryptionMode() === 'plain' ? undefined
                     : await readRecipientMachineExecutorKeyPin({
                     credentials, machineId: destination.machineId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
@@ -6535,11 +6684,10 @@ export class ApiMachineClient {
             if (restrictedWriterRecipient && (destination.machineId !== restrictedWriterRecipient.machineId
                 || destination.installationId !== restrictedWriterRecipient.installationId)) throw unavailable();
             const publication = restrictedWriterRecipient
-                ? { installationXWingPublicKey: restrictedWriterRecipient.installationXWingPublicKey,
-                    installationXWingKeySignature: restrictedWriterRecipient.installationXWingKeySignature }
+                ? { installationXWingPublicKey: restrictedWriterRecipient.installationXWingPublicKey }
                 : retainedWriterRelease ? input.physicalEndpoint?.recipient : verified?.destinationRecipient;
             const physicalEndpoint = { ...destination,
-                ...(restrictedWriterRecipient ? { installationPublicKey: restrictedWriterRecipient.installationPublicKey } : {}),
+                ...(restrictedWriterRecipient ? { installationMlDsa65PublicKey: restrictedWriterRecipient.installationMlDsa65PublicKey } : {}),
                 recipient: publication };
             const { content, recipient } = await sealToDestination(physicalEndpoint, writerTarget, publication,
                 retainedWriterRelease || restrictedWriterRecipient !== undefined);
@@ -6668,7 +6816,7 @@ export class ApiMachineClient {
     /** The same trusted publisher for reviewed bodies and accepted Workflow returns after runner exit. */
     async postAgentDiscussionMessage(
         publication: DiscussionAgentPostPublicationV1 | DiscussionWorkflowPostPublicationV1,
-        options?: Readonly<{ signal?: AbortSignal }>,
+        options?: Readonly<{ signal?: AbortSignal; requesterAuthorizationToken?: string }>,
     ): Promise<DiscussionAgentPostResponseV1> {
         options?.signal?.throwIfAborted();
         const socket = this.socket;
@@ -6680,11 +6828,13 @@ export class ApiMachineClient {
         const request = DiscussionMachinePublicationV2Schema.safeParse({
             v: operation === 'terminal_return' ? 2 : 1, operation,
             machineId: this.machine.id, publication,
+            ...(operation === 'approved_replay' && options?.requesterAuthorizationToken
+                ? { requesterAuthorizationToken: options.requesterAuthorizationToken } : {}),
         });
         if (!request.success) return { v: 1 as const, ok: false as const, error: 'discussion_machine_publication_invalid' as const };
         const raw = await emitSocketWithAck({ socket, event: DISCUSSION_AGENT_POST_EVENT_V1,
             payload: request.data, timeoutMs: null, ...(options?.signal ? { signal: options.signal } : {}) });
-        const result = DiscussionAgentApprovedReplayResponseV1Schema.parse(raw);
+        const result = discussionAgentApprovedReplayAnswer.parse(raw);
         if (!result.ok && result.error === 'outcome_unknown') {
             // The canonical Action owner records uncertainty; it must not be
             // converted into a no-effect refusal or left awaiting a lost ACK.
@@ -6715,7 +6865,7 @@ export class ApiMachineClient {
             // independently while the same transport still awaits its outcome.
             timeoutMs: null,
         });
-        return MachineSessionTerminalCaptureResponseV1Schema.parse(raw);
+        return terminalCaptureAnswer.parse(raw);
     }
 
     async finalizeMachineSessionTerminal(
@@ -6734,7 +6884,7 @@ export class ApiMachineClient {
             },
             timeoutMs: null,
         });
-        return MachineSessionTerminalFinalizeResponseV1Schema.parse(raw);
+        return terminalFinalizeAnswer.parse(raw);
     }
 
     /**
@@ -6755,7 +6905,7 @@ export class ApiMachineClient {
     async readTimedPendingResetStarts(sessionId?: string): Promise<TimedPendingResetStartV1[]> {
         if (!this.socket) throw new Error('Machine socket is not connected');
         const payload = TimedPendingResetStartsReadRequestV1Schema.parse({ v: 1, ...(sessionId ? { sessionId } : {}) });
-        const response = TimedPendingResetStartsReadResponseV1Schema.parse(await emitSocketWithAck({
+        const response = timedPendingResetStartsReadAnswer.parse(await emitSocketWithAck({
             socket: this.socket, event: SESSION_PENDING_TIMED_RESET_STARTS_READ_EVENT_V1, payload,
         }));
         if (!response.ok) throw Object.assign(new Error(response.reason), { code: response.reason });
@@ -6765,7 +6915,7 @@ export class ApiMachineClient {
     async releasePendingResetStart(request: Readonly<{ sessionId: string; localId: string; reset: PendingResetStartBindingV1 }> | TimedPendingResetStartV1): Promise<void> {
         if (!this.socket) throw new Error('Machine socket is not connected');
         const payload = PendingResetStartReleaseRequestV1Schema.parse({ v: 1, ...request });
-        const response = PendingResetStartReleaseResponseV1Schema.parse(await emitSocketWithAck({
+        const response = pendingResetStartReleaseAnswer.parse(await emitSocketWithAck({
             socket: this.socket, event: SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, payload,
         }));
         if (!response.ok) throw Object.assign(new Error(response.reason), { code: response.reason });
@@ -6804,7 +6954,7 @@ export class ApiMachineClient {
     }
 
     async enqueueSessionPendingByMachine(
-        request: SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2,
+        request: MachinePendingEnqueueRequest,
         options?: Readonly<{
             signal?: AbortSignal;
             timeoutMs?: number;
@@ -6849,7 +6999,7 @@ export class ApiMachineClient {
                 payload: payload.data,
                 ...(options?.signal ? { signal: options.signal } : {}),
             });
-            const response = SessionServerStartIngressResponseV1Schema.safeParse(raw);
+            const response = sessionServerStartIngressAnswer.safeParse(raw);
             if (!response.success) {
                 // The server may have already submitted the effect, so only the
                 // canonical creation key can resolve a malformed acknowledgement.
@@ -7300,7 +7450,7 @@ export class ApiMachineClient {
             { machineId: this.machine.id }, {
                 headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${this.token}` },
                 timeout: configuration.sessionControlHttpTimeoutMs, signal,
-            }).then(response => MachineMaintenanceGetResultV1Schema.parse(response.data).policy);
+            }).then(response => machineMaintenanceAnswer.parse(response.data).policy);
         this.maintenancePolicy = reading;
         reading.catch(() => { if (this.maintenancePolicy === reading) this.maintenancePolicy = null; });
         return reading;
@@ -7751,11 +7901,14 @@ export class ApiMachineClient {
         }
     };
 
-    async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
+    async enqueueDaemonTerminalExactTurnEnd(
+        ...args: Parameters<DaemonSessionClientDurableMutationOutbox['enqueueExactTurnEnd']>
+    ): Promise<void> {
+        const [mutation] = args;
         const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);
         entry.pendingAdmissions += 1;
         try {
-            await entry.outbox.enqueueExactTurnEnd(mutation);
+            await entry.outbox.enqueueExactTurnEnd(...args);
         } finally {
             entry.pendingAdmissions -= 1;
             this.retireDaemonTerminalSessionMutationOutbox(mutation.sessionId);
@@ -7884,8 +8037,8 @@ export class ApiMachineClient {
                     socket.io?.on?.('ping', () => {
                         if (this.socket === socket && socket.connected) this.executionRunUpdateReplay.onHeartbeat(socket);
                     });
-                    this.startupAgentIsolation = { settlement: Promise.withResolvers<boolean>(),
-                        controller: new AbortController(), started: false };
+                    this.socketLifetime = new AbortController();
+                    this.startupAgentIsolation = { settlement: Promise.withResolvers<boolean>(), started: false };
                     this.installSocketEventHandlers(
                         socket,
                         transportGeneration,
@@ -8187,6 +8340,27 @@ export class ApiMachineClient {
             params?.onOwnershipConflict?.(ownershipConflict);
         });
 
+        socket.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (message, ack) => {
+            if (!this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket
+                || typeof ack !== 'function') return;
+            const parsed = machinePoolPressureWatchAnswer.safeParse(message);
+            if (!parsed.success) { ack(null); return; }
+            const { reportRoom, ...policy } = parsed.data;
+            const key = machinePoolPressurePolicyKeyV1(policy);
+            const verdict = this.readPoolStartPressure(policy);
+            const watching = this.fullPoolPressure.has(key);
+            if (verdict === 'room') {
+                if (reportRoom || watching) {
+                    this.forgetFullPoolPressure(key);
+                    socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...policy, verdict });
+                }
+            } else if (!watching && (verdict === 'full' || reportRoom)) {
+                this.armPoolPressureRecovery(key, policy);
+                if (verdict === 'full') socket.emit(MACHINE_POOL_PRESSURE_CHANGE_EVENT_V1, { ...policy, verdict });
+            }
+            ack(verdict === 'full' || verdict === 'room' ? verdict : null);
+        });
+
         socket.on(SOCKET_RPC_EVENTS.REQUEST, async (data: { method: string, params: unknown }, callback: (response: unknown) => void) => {
             const isCurrentTransport = () => (
                 this.isActiveTransportGeneration(transportGeneration)
@@ -8306,7 +8480,7 @@ export class ApiMachineClient {
 
         socket.on('ephemeral', (raw: unknown) => {
             if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket) return;
-            const receipt = PluginWebhookHeartbeatReceiptEphemeralV1Schema.safeParse(raw);
+            const receipt = pluginWebhookHeartbeatReceiptUpdate.safeParse(raw);
             if (receipt.success) {
                 const { type: _type, ...payload } = receipt.data;
                 for (const listener of this.healthCheckHeartbeatReceiptListeners) {
@@ -8320,7 +8494,7 @@ export class ApiMachineClient {
                 }
                 return;
             }
-            const replyHint = SessionMessageReplyPendingHintV1Schema.safeParse(raw);
+            const replyHint = sessionReplyPendingUpdate.safeParse(raw);
             if (replyHint.success) {
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration);
                 this.requestSessionMessageReplyRecovery(socket, transportGeneration, replyHint.data.sessionId);
@@ -8333,7 +8507,7 @@ export class ApiMachineClient {
                 }
                 return;
             }
-            const birth = RestrictedSessionBirthPublishedSchema.safeParse(raw);
+            const birth = restrictedSessionBirthUpdate.safeParse(raw);
             if (birth.success) {
                 for (const listener of this.restrictedSessionBirthPublishedListeners) {
                     listener(birth.data.sessionId);
@@ -8343,15 +8517,13 @@ export class ApiMachineClient {
                 });
                 return;
             }
-            const receiver = SessionFollowReceiverWakeV1Schema.safeParse(raw);
+            const receiver = sessionFollowReceiverWakeUpdate.safeParse(raw);
             if (receiver.success) {
                 if (receiver.data.machineId !== this.machine.id) return;
-                void this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverSessionIds: [receiver.data.sessionId], requesterOnly: true })
-                    .catch(error => logger.warn('[API MACHINE] Waiting Session wake failed; it is asked for again on the next connect',
-                        serializeAxiosErrorForLog(error)));
+                this.readWaitingForGuestSession(receiver.data.sessionId);
                 return;
             }
-            const hint = PendingActivationRequestedEphemeralV1Schema.safeParse(raw);
+            const hint = pendingActivationRequestedUpdate.safeParse(raw);
             if (!hint.success || hint.data.target.machineId !== this.machine.id) return;
             void this.notifyPendingSessionActivationHint({ sessionId: hint.data.target.sessionId,
                 target: hint.data.target, requestId: hint.data.requestId, requestedAt: hint.data.requestedAt,
@@ -8453,11 +8625,13 @@ export class ApiMachineClient {
             ) {
                 const pushed = data.body.t === 'account-change' ? readPushedAccountChangesPageV1(data.body) : undefined;
                 if (pushed === null) logger.warn('[API MACHINE] Malformed pushed Account change page; reading the feed');
+                const signInWake = data.body.t === 'account-change' && data.connectedAccountSignIns !== undefined
+                    ? UpdateSchema.safeParse(data).data?.connectedAccountSignIns : undefined;
                 this.startChangesSyncWithRetry({ reason: 'live',
                     ...(data.body.t === 'account-change' && Number.isSafeInteger(data.seq) && data.seq >= 0
                         ? { requestedCursor: data.seq } : {}),
                     ...(pushed ? { pushedPages: [{ transportGeneration, pushed }] } : {}),
-                });
+                }, signInWake);
             }
             if (!handled && process.env.DEBUG) {
                 logger.debug(`[API MACHINE] Ignored update type: ${(data.body as any).t}`);
@@ -8510,12 +8684,16 @@ export class ApiMachineClient {
 
     async shutdown() {
         logger.debug('[API MACHINE] Shutting down');
+        this.stopPoolPressureObservation?.();
+        this.stopPoolPressureObservation = undefined;
+        this.fullPoolPressure.clear();
         await this.retireProjectFiniteExecution();
         this.externalActionIngressOwner = null;
         // Socket reconnects retain this Account scope; process-terminal
         // shutdown is the canonical point that retires its Collection cursor
         // retention and active local observers.
-        retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKeyForToken(this.token));
+        const scopeKey = this.settingsScopeKey;
+        if (scopeKey) retirePluginAccountCollectionWatchScope(scopeKey);
         this.projectionSchedulingClosed = true;
         this.stopAgentIsolationRootsSubscription?.();
         this.localServiceStartObservationCleanup?.();
@@ -8716,7 +8894,8 @@ export class ApiMachineClient {
                 }
                 try {
                     const currentness = await observation.read(signal);
-                    if (currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+                    const signingKeyOnly = currentness.mode === 'plain' && currentness.signingKeyEnrollmentRequired === true;
+                    if (signingKeyOnly || (currentness.mode === 'e2ee' && !currentness.pqEnrollmentAvailable)) {
                         const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
                         if (homeId) {
                             const token = this.token;
@@ -8727,7 +8906,7 @@ export class ApiMachineClient {
                                 && configuration.activeServerId === serverId && this.machineRuntimeServerHttpBaseUrl === serverBaseUrl
                                 && this.lifecycleDependencies.resolveCurrentServerIdentityId?.() === homeId;
                             void import('@/auth/enrollAccountPqFromStoredCredentials').then(({ enrollAccountPqFromStoredCredentials }) =>
-                                enrollAccountPqFromStoredCredentials({ accountId, homeId, serverId, serverBaseUrl, token, signal, isCurrent }),
+                                enrollAccountPqFromStoredCredentials({ accountId, homeId, serverId, serverBaseUrl, token, signal, isCurrent, signingKeyOnly }),
                             ).catch(error => {
                                 if (isCurrent()) logger.warn('[API MACHINE] Account proof enrollment did not complete', {
                                     code: error instanceof Error && 'code' in error ? error.code : 'unknown',
@@ -8907,10 +9086,11 @@ export class ApiMachineClient {
         const transportGeneration = this.activeTransportGeneration;
         // A new daemon must observe the existing receipt row before it can know
         // which installs demand the catalog. This is the same key-demand owner.
+        const scopeKey = this.settingsScopeKey;
         let prepared = false;
         if (machineInstallDemand && input.initializeMachineInstallDemand && captured
             && active?.promptLibraryCatalog === undefined
-            && captured.scopeKey === resolveAccountSettingsScopeKeyForToken(this.token)) {
+            && captured.scopeKey === scopeKey) {
             const credentials = await readStoredCredentials();
             input.signal.throwIfAborted();
             if (credentials?.token === this.token) {
@@ -8919,13 +9099,13 @@ export class ApiMachineClient {
             }
         }
         const catalog = prepared ? getActiveAccountSettingsSnapshot()?.promptLibraryCatalog
-            : await refreshDemandedActivePromptLibraryCatalog({ token: this.token, signal: input.signal,
+            : await refreshDemandedActivePromptLibraryCatalog({ token: this.token, scopeKey, signal: input.signal,
                 ...(machineInstallDemand ? { machineInstallDemand } : {}) });
         input.signal.throwIfAborted();
         if (!machineInstallDemand || !captured || !isActiveAccountSettingsSnapshotLifetimeCurrent(captured)
             || !this.isActiveTransportGeneration(transportGeneration)
             || (catalog?.status !== 'ready' && catalog?.status !== 'partial')
-            || readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand }).length === 0) return;
+            || readActiveMachineSkillInstallArtifactIds({ scopeKey, machineInstallDemand }).length === 0) return;
         await machineInstallDemand.refresh({ signal: input.signal,
             ...(input.artifactIds ? { artifactIds: input.artifactIds } : {}) });
         input.signal.throwIfAborted();
@@ -9010,7 +9190,7 @@ export class ApiMachineClient {
         const accountId = await this.getAccountId(signal);
         signal.throwIfAborted();
         if (!accountId) throw new Error('account_changes_account_id_unavailable');
-        const accountScopeKey = resolveAccountSettingsScopeKeyForToken(this.token);
+        const accountScopeKey = this.settingsScopeKey;
         if (opts.reason !== 'live' && !transportRecovered && peekObservedAccountEncryptionCurrentness({
             token: this.token, serverBaseUrl: this.machineRuntimeServerHttpBaseUrl,
         })?.pqEnrollmentAvailable) {
@@ -9033,6 +9213,7 @@ export class ApiMachineClient {
         const automationWorkIds = new Set<string>();
         const automationDefinitionIds = new Set<string>();
         let reason = opts.reason;
+        let passFailed = false;
         try {
             while (!this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
                 signal.throwIfAborted();
@@ -9050,6 +9231,39 @@ export class ApiMachineClient {
                     this.accountChangesObserverTransportGeneration = null;
                 }
 
+                const consumption: {
+                    refusal?: { cursor: number; cause: unknown };
+                    rateLimit?: { cause: unknown; retryAfterMs: number };
+                } = {};
+                const beforeRecipientRequest = () => {
+                    if (consumption.rateLimit) throw consumption.rateLimit.cause;
+                };
+                const onRowFailure = (error: unknown, cursor: number | undefined): boolean => {
+                    if (cursor === undefined) return false;
+                    const failure = classifyServerEndpointError(error, {
+                        allowMessageHeuristics: false, allowRetryableHint: false,
+                    });
+                    const errorRecord = asRecord(error);
+                    const response = asRecord(errorRecord?.response);
+                    const gateway = error instanceof HomeGatewayPageError || errorRecord?.cause instanceof HomeGatewayPageError
+                        || (response && 'data' in response && failure.statusCode !== undefined
+                            && readHomeGatewayPageError(failure.statusCode, response.data));
+                    const code = readServerRefusalCode(response?.data) ?? errorRecord?.code ?? errorRecord?.errorCode;
+                    const rowAuthenticationFailure = code === 'team_authentication_unavailable'
+                        || code === 'session_access_authentication_unavailable';
+                    if (!gateway && failure.statusCode !== 429 && !(failure.statusCode === 503 && !rowAuthenticationFailure)
+                        && failure.kind !== 'network' && failure.kind !== 'timeout') return false;
+                    if (failure.kind === 'rate_limited') {
+                        const retryAfterMs = failure.retryAfterMs ?? 0;
+                        if (!consumption.rateLimit || retryAfterMs > consumption.rateLimit.retryAfterMs) {
+                            consumption.rateLimit = { cause: error, retryAfterMs };
+                        }
+                    }
+                    if (!consumption.refusal || cursor < consumption.refusal.cursor) {
+                        consumption.refusal = { cursor, cause: error };
+                    }
+                    return true;
+                };
                 if (result.status === 'cursor-gone') {
                     void this.accountDeliveryPresence?.refresh();
                     await this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true });
@@ -9060,14 +9274,17 @@ export class ApiMachineClient {
                     signal.throwIfAborted();
                     await this.refreshMachineFromServer(signal);
                     signal.throwIfAborted();
-                    await this.prepareMachineRecipientEnvelopes([this.machine.id], signal);
+                    await this.prepareMachineRecipientEnvelopes([this.machine.id], signal).catch(() => {
+                        signal.throwIfAborted();
+                        logger.debug('[API MACHINE] Own Machine recipient probe failed during cursor recovery');
+                    });
                     signal.throwIfAborted();
                     await this.notifyAccountProjectRowsChanged({ source: 'cursor-gone', signal });
                     await this.notifyAccountSettingsVersionHint({ settingsVersion: null, source: 'cursor-gone' });
                     await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
                     signal.throwIfAborted();
                     publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
-                    publishPluginAccountCollectionWatchInvalidation({
+                    if (accountScopeKey) publishPluginAccountCollectionWatchInvalidation({
                         accountScopeKey,
                         kind: 'reset',
                         changeCursor: result.currentCursor,
@@ -9146,17 +9363,17 @@ export class ApiMachineClient {
                 if (pageFull && nextCursor <= after) {
                     throw new Error('account_changes_cursor_not_advanced');
                 }
-                publishPluginAccountKvChanges(accountScopeKey, changes);
+                if (accountScopeKey) publishPluginAccountKvChanges(accountScopeKey, changes);
                 const followSourcesFull = reason !== 'live' || changes.some(change => change.kind === 'account'
                     && asRecord(change.hint)?.sessionFollows === true);
                 const workflowRunIds = changes.flatMap(change => {
                     if (change.kind !== 'account' || !change.entityId.startsWith('workflow-run:')) return [];
                     if (reason === 'live') {
                         const hint = readWorkflowRunChangeHintV1(change.hint);
-                        // Intermediate non-attention step progress writes cannot produce a
-                        // Follow occurrence. Unknown/absent hints or coalesced windows that
-                        // replaced an unseen cursor retain the canonical Follow route read.
-                        if (hint !== null && hint.summary === null && hint.attentionChanged === false
+                        // Progress and origin delivery ACKs cannot produce a Follow occurrence.
+                        // Unknown hints or replaced unseen cursors still require the exact route read.
+                        if (hint !== null && (hint.summary === null || hint.originDeliveryAckOnly === true)
+                            && hint.attentionChanged === false
                             && (hint.previousCursor === null || (hint.previousCursor < change.cursor && hint.previousCursor <= after))) {
                             return [];
                         }
@@ -9232,7 +9449,7 @@ export class ApiMachineClient {
                 let hasPresetAcquisitionChange = false;
                 const managedPolicyIds = changes.flatMap(change => {
                     if (change.kind !== 'account' || asRecord(change.hint)?.managedMachinePolicy !== true) return [];
-                    const hint = ManagedMachinePolicyChangeHintV1Schema.safeParse(change.hint);
+                    const hint = safeReadManagedMachinePolicyChangeHintV1(change.hint);
                     if (!hint.success || (hint.data.machineId !== undefined && hint.data.machineId !== this.machine.id
                         && !hint.data.wakeMachineIds?.includes(this.machine.id))) return [];
                     if (hint.data.presetAcquisition) {
@@ -9277,16 +9494,14 @@ export class ApiMachineClient {
                 }))];
                 const hasAutomationSourceChange = changes.some(isAutomationDefinitionChangeV1);
                 const webhookAdmissionPluginIds = [...new Set(changes.flatMap(change => {
-                    const parsed = PluginDomainChangeEntrySchema.safeParse(change);
+                    const parsed = safeParsePluginDomainChangeEntry(change);
                     return parsed.success && (parsed.data.hint.pluginDomain === 'webhook'
                         || parsed.data.hint.pluginDomain === 'availability') ? [parsed.data.hint.pluginId] : [];
                 }))];
                 const hasWebhookAdmissionChange = webhookAdmissionPluginIds.length > 0;
                 const changedProjectRowKeys = changes.flatMap((change) => {
-                    if (change.kind !== 'account') return [];
-                    const hint = ProjectAccountRowChangeHintV1Schema.safeParse(change.hint);
-                    return hint.success
-                        && change.entityId === buildProjectAccountRowPhysicalKeyV1(hint.data.key) ? [hint.data.key] : [];
+                    const hint = readProjectAccountRowChangeHintV1(change);
+                    return hint ? [hint.key] : [];
                 });
                 const savedSecretCatalogChange = readSavedSecretCatalogInvalidation(changes);
                 const hasConnectedMetadataCatalogChange = changes.some(change => change.kind === 'account'
@@ -9299,7 +9514,7 @@ export class ApiMachineClient {
                 const hasPromptLibraryRowChange = catalogPlan.includes('promptLibrary');
                 const machineSkillInstalls = this.lifecycleDependencies.machineSkillInstalls;
                 const installedArtifactIds = new Set(machineSkillInstalls?.target.machineId === this.machine.id
-                    ? readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand: machineSkillInstalls }) : []);
+                    ? readActiveMachineSkillInstallArtifactIds({ scopeKey: this.settingsScopeKey, machineInstallDemand: machineSkillInstalls }) : []);
                 const changedInstalledArtifactIds = [...new Set(changes.filter(change => change.kind === 'artifact'
                     && installedArtifactIds.has(change.entityId)).map(change => change.entityId))];
                 const hasPromptLibraryChange = hasPromptLibraryRowChange || changedInstalledArtifactIds.length > 0;
@@ -9322,7 +9537,7 @@ export class ApiMachineClient {
                         || readAuthoritativeSessionDeletionChangeV1(change)) return [];
                     const hint = asRecord(change.hint);
                     if (!hint) return [];
-                    const retained = SessionPendingActivationCoalescedHintV1Schema.safeParse(hint.pendingActivationHint);
+                    const retained = pendingActivationHintAnswer.safeParse(hint.pendingActivationHint);
                     if (retained.success && (retained.data.afterCursor <= after || retained.data.afterCursor > change.cursor)) return [];
                     const requestId = retained.success ? retained.data.requestId.trim()
                         : typeof hint.pendingActivationRequestId === 'string' ? hint.pendingActivationRequestId.trim() : '';
@@ -9370,20 +9585,6 @@ export class ApiMachineClient {
                     await this.refreshMachineFromServer(signal);
                     signal.throwIfAborted();
                 }
-                // Grant and Team changes wake current Manage holders. Content changes can also
-                // make pending keys deliverable. The batch projects current recipient work for both.
-                // An own `machine` row this daemon already holds is its own content write (the same
-                // proof that skips the refresh above): it changed no recipient.
-                await this.prepareMachineRecipientEnvelopes([
-                    ...(reason !== 'live' ? [this.machine.id] : []),
-                    ...changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
-                        && !(change.kind === 'machine' && change.entityId === this.machine.id && !hasRelevantMachineChange))
-                        .map(change => change.entityId),
-                ], signal);
-                signal.throwIfAborted();
-                await this.prepareSessionRecipientEnvelopes(
-                    changes.filter(change => change.kind === 'share').map(change => change.entityId), signal);
-                signal.throwIfAborted();
                 if (reason !== 'live' || changedProjectRowKeys.length > 0) {
                     await this.notifyAccountProjectRowsChanged({
                         source: reason === 'live' ? 'changes' : reason,
@@ -9456,13 +9657,13 @@ export class ApiMachineClient {
                     await refreshDemandedActiveConnectedAccountCatalogs({ token: this.token, signal });
                     signal.throwIfAborted();
                 }
-                publishPluginAccountAvailabilityChanges(accountScopeKey, changes,
+                if (accountScopeKey) publishPluginAccountAvailabilityChanges(accountScopeKey, changes,
                     reason === 'live' ? undefined : { accountReadable: true });
                 for (const invalidation of pluginAccountSettingsInvalidations) {
                     publishPluginAccountSettingsWatchInvalidation(invalidation);
                 }
                 for (const invalidation of pluginAccountCollectionInvalidations) {
-                    publishPluginAccountCollectionWatchInvalidation({
+                    if (accountScopeKey) publishPluginAccountCollectionWatchInvalidation({
                         ...invalidation,
                         accountScopeKey,
                     });
@@ -9581,7 +9782,7 @@ export class ApiMachineClient {
                 if (hasTeamChange || connectedServicesChanges.some(change => change.sharedSource === true)) facts.push('teams');
                 if (hasTeamCredentialMaterialChange) facts.push('team-credential-material');
                 if (changes.some(change => {
-                    const hint = change.kind === 'kv' ? AccountKvChangeHintV1Schema.safeParse(change.hint) : null;
+                    const hint = change.kind === 'kv' ? safeReadAccountKvChangeHintV1(change.hint) : null;
                     return hint !== null && (!hint.success || 'full' in hint.data || hint.data.keys.includes(TEAM_CREDENTIAL_SHARES_KV_KEY_V1));
                 })) facts.push('team-credential-shares');
                 if (hasConnectedServicesChange) facts.push('connected-services');
@@ -9653,13 +9854,35 @@ export class ApiMachineClient {
                 const approvalReplay = approvalIngress?.executor.replayApprovedApprovalRequest;
                 const serverIdentityId = approvalReplay ? this.lifecycleDependencies.resolveCurrentServerIdentityId?.() : null;
                 if (approvalIngress && approvalReplay && serverIdentityId) {
-                    const approvalArtifactIds = new Set(changes.filter(change => change.kind === 'artifact'
+                    const approvalChanges = changes.filter(change => change.kind === 'artifact'
                         && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
-                            Object.values(APPROVAL_ARTIFACT_KINDS_V1))).map(change => change.entityId));
-                    for (const artifactId of approvalArtifactIds) {
+                            Object.values(APPROVAL_ARTIFACT_KINDS_V1)));
+                    const screened = approvalChanges.length === 0 ? undefined : await approvalIngress.screenApprovalReplayPage?.({
+                        changes: approvalChanges, machineId: this.machine.id, serverIdentityId, signal,
+                    });
+                    for (const [index, change] of approvalChanges.entries()) {
                         signal.throwIfAborted();
-                        await approvalReplay({ artifactId, signal, publishRecordedResultForMachineId: this.machine.id,
-                            currentAccount: { accountId, serverId: approvalIngress.currentServerId, serverIdentityId } });
+                        const observed = screened?.[index];
+                        if (observed?.status === 'fulfilled' && !observed.value) continue;
+                        if (observed?.status === 'rejected' && classifyServerEndpointError(observed.reason, {
+                            allowMessageHeuristics: false, allowRetryableHint: false,
+                        }).kind === 'rate_limited') {
+                            onRowFailure(observed.reason, change.cursor);
+                            break;
+                        }
+                        let homeUnavailable = false;
+                        const replayed = await approvalReplay({ artifactId: change.entityId, signal,
+                            publishRecordedResultForMachineId: this.machine.id,
+                            currentAccount: { accountId, serverId: approvalIngress.currentServerId, serverIdentityId },
+                            onUnconsumedFailure: error => {
+                                const retain = onRowFailure(error, change.cursor);
+                                if (retain) homeUnavailable = true;
+                                return retain;
+                            } });
+                        if (!replayed.ok && !homeUnavailable) {
+                            logger.warn('[API MACHINE] Approval change could not be replayed', { code: replayed.errorCode });
+                        }
+                        if (consumption.rateLimit) break;
                     }
                     signal.throwIfAborted();
                 }
@@ -9674,13 +9897,54 @@ export class ApiMachineClient {
                         signal.throwIfAborted();
                     }
                 }
-                const entities = projectAccountEntitiesInvalidationForHost({ t: 'account-change',
-                    entityIds: [...new Set(changes.map(change => change.entityId))],
-                    rows: { v: 1, after, page: result.response } });
-                if (entities) publishDaemonHostEvent(entities, () => this.projectionSchedulingClosed);
-                this.accountEncryptionCurrentness?.consumeOwnedFeedPage({ after, changes, nextCursor });
-                after = nextCursor;
-                consumedPage = true;
+                // Grant and Team changes wake current Manage holders. Content changes can also
+                // make pending keys deliverable. The batch projects current recipient work for both.
+                // An own `machine` row this daemon already holds is its own content write (the same
+                // proof that skips the refresh above): it changed no recipient.
+                const machineRows = changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
+                    && !(change.kind === 'machine' && change.entityId === this.machine.id && !hasRelevantMachineChange));
+                await this.prepareMachineRecipientEnvelopes([
+                    ...(reason !== 'live' ? [this.machine.id] : []),
+                    ...machineRows.map(change => change.entityId),
+                ], signal, {
+                    // An explicit Machine share pass may already be running without this page's failure observer.
+                    startAfterInFlight: true,
+                    beforeRequest: beforeRecipientRequest,
+                    onRowFailure: (error, machineId) =>
+                        onRowFailure(error, machineRows.find(change => change.entityId === machineId)?.cursor),
+                }).catch(error => {
+                    signal.throwIfAborted();
+                    if (machineRows.length === 0) {
+                        logger.debug('[API MACHINE] Own Machine recipient probe failed during reconnect');
+                        return;
+                    }
+                    if (!onRowFailure(error, machineRows[0]!.cursor)) throw error;
+                });
+                signal.throwIfAborted();
+                const shareRows = changes.filter(change => change.kind === 'share');
+                await this.prepareSessionRecipientEnvelopes(shareRows.map(change => change.entityId), signal, {
+                    beforeRequest: beforeRecipientRequest,
+                    onRowFailure: (error, sessionId) =>
+                        onRowFailure(error, shareRows.find(change => change.entityId === sessionId)?.cursor),
+                });
+                signal.throwIfAborted();
+                const { refusal } = consumption;
+                const prefix = refusal ? changes.filter(change => change.cursor < refusal.cursor) : changes;
+                const consumedThrough = refusal ? prefix.at(-1)?.cursor ?? after : nextCursor;
+                if (!refusal || consumedThrough > after) {
+                    const witness = result.response.sessionAccessWitness;
+                    const page = refusal ? { ...result.response, changes: prefix, nextCursor: consumedThrough, full: true,
+                        ...(witness ? { sessionAccessWitness: { ...witness, throughCursor: consumedThrough,
+                            entries: witness.entries.filter(entry => entry.cursor <= consumedThrough) } } : {}),
+                    } : result.response;
+                    const entities = projectAccountEntitiesInvalidationForHost({ t: 'account-change',
+                        entityIds: [...new Set(prefix.map(change => change.entityId))],
+                        rows: { v: 1, after, page } });
+                    if (entities) publishDaemonHostEvent(entities, () => this.projectionSchedulingClosed);
+                    this.accountEncryptionCurrentness?.consumeOwnedFeedPage({ after, changes: prefix, nextCursor: consumedThrough });
+                    after = consumedThrough;
+                    consumedPage = true;
+                }
                 for (const change of changes) {
                     if (change.kind === 'account' && change.entityId === residencyChangeEntityId) {
                         assignmentResidencyChanged = true;
@@ -9705,6 +9969,7 @@ export class ApiMachineClient {
                 }
                 if (opts.reason !== 'live' && workflowRunIds.length > 0) automationWorkNeedsCatchUp = true;
                 for (const runId of workflowRunIds) automationWorkRunIds.add(runId);
+                if (refusal) throw (consumption.rateLimit ?? refusal).cause;
                 if (connectedServicesPageDiagnostic) {
                     logger.debug('[API MACHINE] Connected service Account page', {
                         phase: 'settled', ...connectedServicesPageDiagnostic,
@@ -9720,21 +9985,32 @@ export class ApiMachineClient {
                 // Classify subsequent pages without repeating reconnect recovery.
                 reason = 'live';
             }
+        } catch (error) {
+            passFailed = true;
+            throw error;
         } finally {
             // Retain work demand before acknowledging a consumed prefix, even
             // when a later page fails. The incumbent feed retry owns refusal.
             if ((assignmentResidencyChanged || automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)
                 && !signal.aborted && !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
-                await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
-                    kind: 'exact',
-                    runIds: [...automationWorkRunIds],
-                    automationIds: [...automationWorkIds],
-                    definitionIds: [...automationDefinitionIds],
-                    ...(assignmentResidencyChanged ? { assignmentResidencyChanged: true as const } : {}),
-                });
+                try {
+                    await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
+                        kind: 'exact',
+                        runIds: [...automationWorkRunIds],
+                        automationIds: [...automationWorkIds],
+                        definitionIds: [...automationDefinitionIds],
+                        ...(assignmentResidencyChanged ? { assignmentResidencyChanged: true as const } : {}),
+                    });
+                } catch (error) {
+                    if (!passFailed) throw error;
+                    // Keep the durable prefix behind undrained work and preserve the original refusal.
+                    logger.warn('[API MACHINE] Account automation work could not be retained after a page failure');
+                    after = persistedCursor;
+                    consumedPage = false;
+                }
             }
             // Publish once at the operation boundary, including on failure or
-            // cancellation, and never acknowledge a partially materialized page.
+            // cancellation, and never acknowledge past a refusal.
             // A crash before publication replays from the previous checkpoint.
             if (after !== persistedCursor) await writeAccountChangesCursor(accountId, after);
             signal.throwIfAborted();
@@ -9745,10 +10021,15 @@ export class ApiMachineClient {
         }
     }
 
-    private startChangesSyncWithRetry(opts: AccountChangesSyncDemand): void {
+    private startChangesSyncWithRetry(opts: AccountChangesSyncDemand, signInWake?: Update['connectedAccountSignIns']): void {
         if (opts.reason !== 'live') this.maintenancePolicy = null;
         // A Restricted Machine consumes admitted work, not the custodian's Account feed.
         if (this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined) return;
+        const socketSignal = this.socketLifetime?.signal;
+        if (signInWake?.length && socketSignal) {
+            // A live sign-in belongs to this socket and runs independently of the feed retry.
+            void this.repairConnectedAccountSignIn(signInWake, socketSignal);
+        }
         const demand = this.pendingChangesSyncDemand ?? { ...opts };
         if (this.pendingChangesSyncDemand) {
             if (opts.reason !== 'live') demand.reason = opts.reason;

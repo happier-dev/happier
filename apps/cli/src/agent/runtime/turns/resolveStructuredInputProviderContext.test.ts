@@ -1112,3 +1112,21 @@ describe('resolveStructuredInputProviderContext', () => {
     ]);
   });
 });
+
+it('renders page editor draft context from the admitted composer envelope in the provider prompt', async () => {
+  const localId = 'page-editor-send';
+  const prepared = await prepareSessionInputForProviderDispatch({
+    prompt: { text: 'Change the heading', localId, structuredInput: envelope({
+      pageEditorDraft: { serverId: 'draft-home', projectSourceId: 'source', environmentId: 'preview', key: 'cart', versionId: 'b', revision: 12 },
+    }) },
+    transformedUserText: 'Change the heading',
+    providerNativeCommand: false,
+    localId,
+    signal: new AbortController().signal,
+    services: { sessionId: 'session-1' },
+  });
+  expect(prepared.requiredPrompt).toContain('"environmentId":"preview"');
+  expect(prepared.requiredPrompt).toContain('"revision":12');
+  expect(prepared.requiredPrompt).toContain('deployment.version.save');
+  expect(prepared.requiredPrompt).toContain('<needs_code>');
+});

@@ -24,6 +24,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createHomeHubAccountStore } from './homeHubAccountStore';
 import { executeHomeHubLayoutIntent } from './homeHubActionWriter';
+import { listHiddenHomeSetupSteps } from './homeHubLayout';
 import { createActionApprovalContinuationObserver } from '@/components/approvals/actionApprovalContinuation';
 import { observeActionApprovalContinuation } from '@/components/approvals/observeActionApprovalContinuation';
 import { router } from 'expo-router';
@@ -289,6 +290,16 @@ export function useHomeHubBuiltinWidgetShown(id: string): boolean {
         return flattenWidgetLayoutWidgetsV1(visibleItems).some(({ instance }) =>
             instance.definition.kind === 'builtin' && instance.definition.id === id && !hidden.has(instance.id));
     }, [id, store]);
+    return React.useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
+}
+
+/** Whether one Home setup step is dismissed; re-renders only when that step's boolean flips. */
+export function useHomeHubSetupStepHidden(stepId: string): boolean {
+    const store = useHomeHubAccountStore();
+    const getSnapshot = React.useCallback(
+        () => listHiddenHomeSetupSteps(store.getSnapshot().layout).includes(stepId),
+        [stepId, store],
+    );
     return React.useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
 }
 

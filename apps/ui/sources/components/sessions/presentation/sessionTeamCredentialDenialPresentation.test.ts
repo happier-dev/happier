@@ -52,6 +52,15 @@ describe('presentSessionTeamCredentialDenial', () => {
         }
     });
 
+    it('says the whole refusal in one line: the reason follows the title unless the title is the reason', () => {
+        const refused = presentSessionTeamCredentialDenial({ resolveResourceDisplayName,
+            issue: runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'reasoning_effort_not_allowed' } }) });
+        expect(refused?.line).toBe(`${refused?.title} · ${refused?.body}`);
+        const off = presentSessionTeamCredentialDenial({ resolveResourceDisplayName,
+            issue: runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'shared_connection_off' } }) });
+        expect(off?.line).toBe(off?.title);
+    });
+
     it('says who changed the shared connection, not that the provider refused', () => {
         const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'shared_connection_changed' } });
         expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.title)

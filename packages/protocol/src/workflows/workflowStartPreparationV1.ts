@@ -1,4 +1,10 @@
-import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from './workflowStarterOriginV1.js';
+import { readSavedExperimentCommandsV1 } from './builtins/experimentCommandBindingsV1.js';
+import { findWorkflowVisitorGoalMeasureV1, WorkflowVisitorAddressInputV1Schema, WorkflowVisitorComparisonV1Schema,
+  WorkflowVisitorSharesV1Schema, WorkflowVisitorTimingV1Schema } from './workflowVisitorReleaseV1.js';
+import { WorkflowGoalConditionWithoutSourceV1Schema } from './workflowGoalConditionsV1.js';
+import { planWorkflowVisitorDurationV1, planWorkflowVisitorTimingV1 } from './workflowVisitorRoundsV1.js';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from './workflowStarterOriginV1.js';
+export { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from './workflowStarterOriginV1.js';
 import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -15,7 +21,8 @@ import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationS
 import { parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import type { WorkflowAcceptedTestSelectionV1, WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
 import type { WorkflowIngressContextV1 } from './workflowV1.js';
-import { findWorkflowStepRefusingSessionV1 } from './workflowInputSessionV1.js';
+import type { WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
+import { findWorkflowStepRefusingSessionV1, isWorkflowSessionListInputV1, readWorkflowInputSessionListV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -61,6 +68,42 @@ export function createWorkflowSuiteTestLocatorV1(definition: WorkflowDefinitionV
     return member && (scope === undefined || sameStrictJsonValue(locate({ blockId, scope })?.block, member))
       ? member : undefined;
   };
+}
+
+/** The suite's own test that holds an invocation, however deep inside it that is. Shared setup and cleanup are in none. */
+export function createWorkflowEnclosingSuiteTestLocatorV1(definition: WorkflowDefinitionV1) {
+  const locate = createWorkflowSuiteTestLocatorV1(definition);
+  return ({ scope }: WorkflowInvocationPathV1): WorkflowInvocationPathV1 | undefined => {
+    // The first call from the suite encloses every call made inside the test.
+    const callIndex = scope.findIndex(marker => marker.kind === 'workflow');
+    const call = scope[callIndex];
+    const test = call && { blockId: call.blockId, scope: scope.slice(0, callIndex) };
+    return test && locate(test) ? test : undefined;
+  };
+}
+
+/**
+ * A reused occurrence path identifies an authored list item by position.
+ * A retry may use that position only if it still selects the same value.
+ */
+export function workflowSuiteTestRowsMatchV1(previous: WorkflowDefinitionV1, current: WorkflowDefinitionV1,
+  tests: readonly WorkflowSelectedTestV1[]): boolean {
+  const locatePrevious = createWorkflowAuthoredOccurrenceLocatorV1(previous, {});
+  const locateCurrent = createWorkflowAuthoredOccurrenceLocatorV1(current, {});
+  const literalItems = (block: WorkflowBlock | undefined) => {
+    const repetition = block?.kind === 'loop' ? block.repetition : undefined;
+    if (repetition?.kind !== 'items' || repetition.items.kind !== 'literal') return undefined;
+    return Array.isArray(repetition.items.value) ? repetition.items.value : undefined;
+  };
+  return tests.every(({ scope = [] }) => scope.every((marker, depth) => {
+    if (marker.kind !== 'iteration') return true;
+    const path = { blockId: marker.blockId, scope: scope.slice(0, depth) };
+    const previousItems = literalItems(locatePrevious(path)?.block);
+    if (!previousItems) return true;
+    const currentItems = literalItems(locateCurrent(path)?.block);
+    return currentItems !== undefined && marker.index < previousItems.length && marker.index < currentItems.length
+      && sameStrictJsonValue(previousItems[marker.index], currentItems[marker.index]);
+  }));
 }
 
 /** Freeze the selection against the same source reads used by Run materialization. */
@@ -116,7 +159,16 @@ export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
   return { request, testBlockIds, tests: selected };
 }
 
-export const WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 = 'previousRoundContext';
+
+export async function readWorkflowContinuationFromOutcomesV1(
+  definition: Pick<WorkflowDefinitionV1, 'starterOrigin'>, outcomes: readonly unknown[],
+) {
+  if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) {
+    const { readWorkflowExperimentRoundContextV1 } = await import('./workflowExperimentV1.js');
+    const { decision } = readWorkflowExperimentRoundContextV1(outcomes);
+    if (decision?.status === 'kept') return decision.revision;
+  }
+}
 
 /** Authored support only; access, terminal state and control eligibility remain caller facts. */
 export function supportsWorkflowAnotherRoundV1(definition: Pick<WorkflowDefinitionV1, 'inputs'>): boolean {
@@ -429,6 +481,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
   definition: WorkflowDefinitionV1;
   acceptedContext?: WorkflowRunAcceptedContextV1 | WorkflowAcceptedSnapshotV1;
   inputs?: Readonly<Record<string, JsonValue>>;
+  frozenChildren?: Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>['frozenChildren'];
   replay?: NonNullable<Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>['replay']>;
 }>): WorkflowRunStartPreparationV1 {
   const accepted = params.acceptedContext;
@@ -462,6 +515,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
         ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
         ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }),
       },
+      ...(params.frozenChildren === undefined ? {} : { frozenChildren: params.frozenChildren }),
       ...(params.replay === undefined ? {} : { replay: params.replay }),
     },
     ...(reviewReviewers === undefined ? {} : { reviewReviewers }),
@@ -478,7 +532,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
 }
 
 /** Declared input/default admission shared by every start surface. */
-export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinitionV1, 'inputs' | 'starterOrigin'>, supplied: Readonly<Record<string, JsonValue>> | undefined): Record<string, JsonValue> {
+export function resolveWorkflowRunStartInputsV1(definition: WorkflowInputStepsV1, supplied: Readonly<Record<string, JsonValue>> | undefined, admission?: 'trigger'): Record<string, JsonValue> {
   const inputs: Record<string, JsonValue> = {};
   const known = new Set(definition.inputs.map(input => input.name));
   for (const key of Object.keys(supplied ?? {})) if (!known.has(key)) throw workflowInputErrorV1(key, 'invalid_input');
@@ -492,7 +546,55 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
       || (input.valueType === 'number' && typeof value !== 'number')
       || (input.valueType === 'boolean' && typeof value !== 'boolean')
       || (input.enum !== undefined && (typeof value !== 'string' || !input.enum.includes(value)))) throw workflowInputErrorV1(input.name, 'invalid_input');
-    inputs[input.name] = value;
+    if (isWorkflowSessionListInputV1(input)) {
+      const addresses = readWorkflowInputSessionListV1(value, input);
+      if (!addresses) throw workflowInputErrorV1(input.name, 'invalid_input');
+      inputs[input.name] = addresses;
+    } else {
+      inputs[input.name] = value;
+    }
+  }
+  if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && known.has('answer')) {
+    if (inputs.answer === undefined) {
+      if (!(supplied && Object.hasOwn(supplied, 'measurement')) && !readSavedExperimentCommandsV1(definition).measurement) {
+        throw workflowInputErrorV1('measurement', 'missing_reference');
+      }
+    } else {
+      if (!WorkflowVisitorAddressInputV1Schema.safeParse(inputs.answer).success) throw workflowInputErrorV1('answer', 'invalid_input');
+      if (!WorkflowVisitorSharesV1Schema.safeParse(inputs.shares).success) throw workflowInputErrorV1('shares', 'invalid_input');
+      const comparison = WorkflowVisitorComparisonV1Schema.safeParse(inputs.comparison);
+      if (!comparison.success) throw workflowInputErrorV1('comparison', 'invalid_input');
+      if (inputs.goodEnough != null) {
+        const measures = [comparison.data.goal, ...comparison.data.furtherGoals];
+        if (!findWorkflowVisitorGoalMeasureV1(WorkflowGoalConditionWithoutSourceV1Schema.safeParse(inputs.goodEnough).data, measures)) {
+          throw new WorkflowInputErrorV1('goodEnough', 'invalid_input', { blockId: 'visitor-plan',
+            message: `goodEnough must be a measure with proof "self" that names what the site counts, in its own unit: ${
+              measures.map(({ id, unit }) => `measure "${id}", unit "${unit}"`).join(' or ')}. A rate is a share from 0 to 1.` });
+        }
+      }
+      if (typeof inputs.maxRounds !== 'number' || !Number.isSafeInteger(inputs.maxRounds) || inputs.maxRounds < 1) {
+        throw workflowInputErrorV1('maxRounds', 'invalid_input');
+      }
+      for (const name of ['roundDays', 'readingAfterDays'] as const) {
+        if (inputs[name] === undefined) throw workflowInputErrorV1(name, 'missing_reference');
+      }
+      const bindOnStart = admission === 'trigger';
+      if (!bindOnStart && inputs.endsAtMs == null) throw workflowInputErrorV1('endsAtMs', 'missing_reference');
+      if (bindOnStart && inputs.visitorDurationMs == null) throw workflowInputErrorV1('visitorDurationMs', 'missing_reference');
+      const endsAtMs = bindOnStart ? null : inputs.endsAtMs;
+      const timing = WorkflowVisitorTimingV1Schema.safeParse({
+        roundDays: inputs.roundDays, readingAfterDays: inputs.readingAfterDays, endsAtMs, durationMs: inputs.visitorDurationMs,
+      });
+      if (!timing.success) throw workflowInputErrorV1(timing.error.issues[0]?.path[0]?.toString() ?? 'endsAtMs', 'invalid_input');
+      const plan = timing.data.endsAtMs === null
+        ? planWorkflowVisitorDurationV1(timing.data)
+        : planWorkflowVisitorTimingV1({ ...timing.data, endsAtMs: timing.data.endsAtMs }, Date.now());
+      if (!plan.ok) {
+        const name = plan.reason === 'reading_before_enrollment_end' ? 'readingAfterDays' : plan.reason === 'invalid_duration' ? 'roundDays' : 'endsAtMs';
+        throw new WorkflowInputErrorV1(name, 'invalid_input', { message: plan.reason, blockId: 'visitor-plan' });
+      }
+      inputs.endsAtMs = timing.data.endsAtMs;
+    }
   }
   if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && inputs.keepVersion) {
     const { keepVersion, mode, versions } = inputs;

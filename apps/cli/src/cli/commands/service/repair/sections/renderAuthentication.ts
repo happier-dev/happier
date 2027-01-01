@@ -1,5 +1,6 @@
 import { code, glyph, sectionHeader, severity } from '@/ui/format/styles';
 import type { AuthProfileSnapshot } from '@/diagnostics/doctorRepair';
+import { OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 
 const SECTION_HEADER = 'Authentication';
 
@@ -121,7 +122,9 @@ function remedyFor(p: AuthProfileSnapshot, status: ProfileStatus, invoker: strin
     case 'signed-in': return null;
     case 'stored-unverified': return null;
     case 'expired': return `re-sign in: ${code(`${invoker} auth login${p.isRuntimeOnly ? '' : ` --server ${p.serverId}`}`)}`;
-    case 'not-registered': return `register: ${code(`${invoker}${p.isRuntimeOnly ? '' : ` --server ${p.serverId}`} daemon start`)}`;
+    case 'not-registered': return p.registrationBlocker
+      ? OLDER_HOME_MESSAGE
+      : `register: ${code(`${invoker}${p.isRuntimeOnly ? '' : ` --server ${p.serverId}`} daemon start`)}`;
     case 'not-signed-in': return `sign in: ${code(`${invoker} auth login${p.isRuntimeOnly ? '' : ` --server ${p.serverId}`}`)}`;
   }
 }

@@ -1,3 +1,4 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
@@ -82,7 +83,7 @@ export function validatePrivateLabelStoredForModeV1(params: Readonly<{
 }
 
 /** Reader projection: the server returns at most the envelope for the requesting Account. */
-export const PrivateLabelReadV1Schema = lazyZodSchema(() => z.strictObject({
+export const PrivateLabelReadV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   content: PrivateLabelContentV1Schema,
   recipientEnvelope: z.nullable(SavedSecretResourceRecipientEnvelopeV1Schema),
   // Read-only provenance for raw pre-envelope rows; never accepted by stored writes.
@@ -94,7 +95,7 @@ export const PrivateLabelReadV1Schema = lazyZodSchema(() => z.strictObject({
   if (value.content.t === 'plain' && value.recipientEnvelope !== null) {
     context.addIssue({ code: 'custom', message: 'Plain private labels cannot carry a reader envelope' });
   }
-})));
+}))));
 export type PrivateLabelReadV1 = Readonly<z.infer<typeof PrivateLabelReadV1Schema>>;
 
 /** Removes the recipient audience from a server response without reinterpreting content. */

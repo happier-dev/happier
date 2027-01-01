@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import { HOME_CHANNEL_APP_RETURN_PARAMS_V1, SLACK_HOME_APP_INSTALLATION_V1, SlackHomeAppInstallationCompletedV1Schema } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { DISCORD_HOME_BOT_INSTALL_PATH_V1, HOME_CHANNEL_APP_RETURN_PARAMS_V1, SLACK_HOME_APP_INSTALLATION_V1, SlackHomeAppInstallationCompletedV1Schema } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -102,6 +102,64 @@ describe('shared app installation eligibility', () => {
             }
         },
     );
+
+    it('approves Discord with an own Home’s bot and refuses the same values on Happier Cloud', async () => {
+        const { id } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const applicationId = '123456789012345678';
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://happier.example',
+            HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: applicationId, HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: 'fixture-token',
+            HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: 'fixture-secret',
+        };
+        const provider = vi.fn<typeof fetch>(async (input, init) => {
+            const { pathname } = new URL(input instanceof Request ? input.url : input);
+            if (pathname.endsWith('/oauth2/token')) return Response.json({ access_token: 'person-token', token_type: 'Bearer' });
+            if (pathname.endsWith('/oauth2/applications/@me')) return Response.json({ id: applicationId, flags: 0 });
+            return Response.json(new Headers(init?.headers).get('authorization') === 'Bearer person-token'
+                ? { id: '144000000000000001' } : { id: '144000000000000005', bot: true, username: 'Happier' });
+        });
+        const app = createAuthenticatedTestApp();
+        registerDiscordSharedInstallationOAuthRoutes(app, { env, request: provider });
+        const offered = () => resolvePluginsFeature(env).capabilities?.plugins?.homeChannelApps ?? [];
+        const start = () => app.inject({ method: 'POST', url: DISCORD_HOME_BOT_INSTALL_PATH_V1,
+            headers: { 'x-test-user-id': id }, payload: { kind: 'directMessage' } });
+        const approve = async () => {
+            const response = await start();
+            expect(response.statusCode).toBe(200);
+            const authorize = new URL(response.json().authorizeUrl);
+            const callback = new URL(authorize.searchParams.get('redirect_uri')!);
+            callback.searchParams.set('state', authorize.searchParams.get('state')!);
+            callback.searchParams.set('code', 'provider-code');
+            return async () => {
+                const returned = await app.inject({ method: 'GET', url: callback.pathname + callback.search });
+                expect(returned.statusCode).toBe(302);
+                return new URL(returned.headers.location!).searchParams;
+            };
+        };
+        try {
+            expect(offered()).toContain('happier.channel.discord');
+            const installed = (await (await approve())()).get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation);
+            expect(JSON.parse(installed!)).toMatchObject({ applicationId, scope: { kind: 'directMessage', userId: '144000000000000001' } });
+            const callback = await approve();
+            provider.mockClear();
+
+            env.HAPPIER_CANONICAL_SERVER_URL = HAPPIER_CLOUD_ORIGIN;
+
+            expect.soft(offered()).not.toContain('happier.channel.discord');
+            const keysBefore = await db.repeatKey.count();
+            const refusedStart = await start();
+            expect.soft(refusedStart.statusCode).toBe(503);
+            expect.soft(refusedStart.json()).toEqual({ error: 'broker_operation_unavailable' });
+            expect.soft(await db.repeatKey.count()).toBe(keysBefore);
+            const returned = await callback();
+            expect.soft(returned.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe('broker_operation_unavailable');
+            expect.soft(returned.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
+            expect(provider).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
 
     it.each(['slack', 'discord'] as const)('checks the Home entitlement before creating a %s OAuth attempt', async (provider) => {
         const free = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

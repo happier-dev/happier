@@ -2,15 +2,17 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { createMachineFixture, renderHook, standardCleanup, flushHookEffects } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
 installApprovalCommonModuleMocks();
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { useManagedEnrolledMachine } = await import('./ManagedMachineSections');
+const { useStartInstallsAgentDecision } = await import('@/components/machines/agents/useStartInstallsAgent');
 const { useManagedMachineInventory } = await import('./useManagedMachineInventory');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -18,6 +20,42 @@ beforeEach(async () => { await harness.reset(); });
 afterEach(() => standardCleanup());
 
 describe('enrolled managed association demand', () => {
+    it.each([false, true])('keeps Start setup unknown until the enrolled computer answers (Home-made=%s)', async homeMade => {
+        const homeId = 'srv_start_install';
+        const accountId = 'owner';
+        const machine = { id: 'guest', managedMachineRef: { homeId, managedId: 'managed-guest' } };
+        const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://start-install.test',
+            serverIdentityId: homeId, accountId, currentAccount: true });
+        const managed = ManagedMachineV1Schema.parse({
+            id: machine.managedMachineRef.managedId, homeId, custodianAccountId: accountId, enrolledMachineId: machine.id,
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            ...(homeMade ? {} : { controller: { machineId: 'controller', installationId: 'installation' } }),
+            allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        const answer = createDeferred<void>();
+        harness.answer(serverId, '/v1/machines/managed/actions/list', {
+            select: async () => { await answer.promise; return { body: { machines: [managed] } }; },
+        });
+        const agent = {
+            agentId: 'claude', title: 'Claude', state: 'notInstalled', installed: false,
+            version: null, latestVersion: null, update: null,
+            signIn: { status: 'signedOut', via: null, nativeLogin: 'terminal', connectedServices: [] },
+            platform: { supported: true },
+            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null, requiresVendorConsent: false },
+            dependencies: [], job: null, stale: false,
+        } satisfies MachineAgent;
+        const hook = await renderHook(() => useStartInstallsAgentDecision({ agent, machine, serverId, accountId }));
+        try {
+            await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/managed/actions/list')).toHaveLength(1));
+            const pending = hook.getCurrent();
+            answer.resolve();
+            await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ startInstallsAgent: homeMade, isResolved: true }));
+            expect(pending).toEqual({ startInstallsAgent: false, isResolved: false });
+        } finally { answer.resolve(); await hook.unmount(); }
+    });
+
     it.each([false, true])('selects one enrolled Machine without unrelated transfers and reuses an admitted inventory (warm=%s)', async warm => {
         const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://enrolled-cost.test',
             serverIdentityId: 'srv_enrolled_cost', accountId: 'owner', currentAccount: true });

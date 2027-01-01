@@ -154,9 +154,11 @@ describe('resolveSessionSubagentVisibleMessages', () => {
                 happierProvenanceV1: { v: 1, kind: 'happierApp', actor: { kind: 'owner' } } } } satisfies Message;
         const run = createToolMessage({ id: 'run', name: 'SubAgentRun', state: 'completed', input: { runId: routing.payload.recipient.runId } });
         const module = await import('./resolveSessionSubagentVisibleMessages');
-        const direct = module.resolveExecutionRunVisibleMessages({ runId: routing.payload.recipient.runId, messages: [], focusedMessages: [host, question] });
+        const session = { ownerAccountId: 'owner-account', metadata: { flavor: 'codex' } };
+        const direct = module.resolveExecutionRunVisibleMessages({ runId: routing.payload.recipient.runId,
+            ownerAccountId: session.ownerAccountId, messages: [], focusedMessages: [host, question] });
         expect(direct.map(row => row.realID)).toEqual([question.realID]);
-        expect(await resolveVisibleMessages({ session: { metadata: { flavor: 'codex' } }, tool: run.tool,
+        expect(await resolveVisibleMessages({ session, tool: run.tool,
             messages: [run], focusedMessages: [host, question] })).toEqual(direct);
         expect(direct[0]).toMatchObject({ kind: 'user-text', text: question.text });
     });

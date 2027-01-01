@@ -4,6 +4,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { projectTeamCreationPolicy } from '@/app/teams/creationPolicy';
+import { readStoredTeamRequiredReviewerAccountIds } from '@/app/teams/storedPolicyDocument';
 import { validateResourceGrantPrincipalsInTx } from '@/app/teams/resourceGrantAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { classifySubjectsExternalToTeamsInTx, enforceTeamsExternalSharingPolicyInTx } from '@/app/session/access/sessionAccessExternalSharingPolicy';
@@ -22,29 +23,44 @@ function teamIdsFromProjectSourceAccess(
         .flatMap(principal => principal.kind === 'account' ? [] : [principal.teamId]))];
 }
 
-/** A new Review chooses its audience once; updates and exact-id retries do not call this owner. */
+/** A new Review chooses its audience and required people once. Updates and exact-id retries do not call this owner. */
 export async function resolveReviewCreationPolicyInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; projectSourceId: string | null; authentication?: SessionAccessAuthentication;
 }>) {
     const teams: ReviewCreationAudienceV1['teams'] = [];
-    if (input.projectSourceId === null) return { ok: true as const, teams };
+    const requiredReviewerPolicySources: NonNullable<ReviewCreationAudienceV1['requiredReviewerPolicySources']> = [];
+    const requiredReviewerAccountIds = new Set<string>();
+    if (input.projectSourceId === null) return { ok: true as const, teams, requiredReviewerAccountIds, requiredReviewerPolicySources };
     const access = await resolveProjectSourceAccessInTx(tx, input.actorAccountId, input.projectSourceId,
         projectSourceAuthentication(input.authentication));
     if (!access.ok) return { ok: false as const, error: access.failure.error };
+    if (access.requiredReviewerAccountIds?.length) {
+        requiredReviewerPolicySources.push('project');
+        for (const accountId of access.requiredReviewerAccountIds) requiredReviewerAccountIds.add(accountId);
+    }
+    let teamPolicyRequiresReviewers = false;
     const teamIds = teamIdsFromProjectSourceAccess(access);
     for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.team.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true, reviewCreationPolicy: true } });
+        const rows = await tx.team.findMany({ where: { id: { in: [...ids] } },
+            select: { id: true, name: true, reviewCreationPolicy: true, managedDefaults: true } });
         for (const team of rows) {
             const decision = projectTeamCreationPolicy(team.reviewCreationPolicy);
             if (decision.defaultGrant) teams.push({ teamId: team.id, name: team.name,
                 accessLevel: decision.defaultGrant.accessLevel, requiredByTeamPolicy: decision.requiredByPolicy });
+            const parsed = readStoredTeamRequiredReviewerAccountIds(team.managedDefaults);
+            if (!parsed.success) return { ok: false as const, error: 'source_invalid' as const };
+            if (parsed.data?.length) {
+                teamPolicyRequiresReviewers = true;
+                for (const accountId of parsed.data) requiredReviewerAccountIds.add(accountId);
+            }
         }
     }
+    if (teamPolicyRequiresReviewers) requiredReviewerPolicySources.push('team');
     const error = teams.length > 0 ? await validateResourceGrantPrincipalsInTx(tx, {
         actorAccountId: input.actorAccountId, ownerAccountId: input.actorAccountId,
         principals: teams.map(({ teamId }) => ({ kind: 'team', teamId })), hasExistingGrant: false,
     }) : null;
-    return error ? { ok: false as const, error } : { ok: true as const, teams };
+    return error ? { ok: false as const, error } : { ok: true as const, teams, requiredReviewerAccountIds, requiredReviewerPolicySources };
 }
 
 function principalKey(principal: PrincipalRefV1): string {

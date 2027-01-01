@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { encodeBase64 } from '@happier-dev/protocol';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema } from '@happier-dev/protocol/plugins/installations/manifests';
 import * as currentMachineInstallation from '@/daemon/identity/currentMachineInstallation';
@@ -13,11 +14,36 @@ vi.mock('axios', async importOriginal => {
 import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol';
+import { WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { captureServerHttpBaseUrl, publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 describe('workflow Run storage client', () => {
   beforeEach(() => { get.mockReset(); post.mockReset(); });
+
+  it('reads the same invocation again after an HTTP timeout with the managed connection online', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const state = { phase: 'online', lastConnectedAt: 1 } as const;
+    const client = createWorkflowRunStorageClient({ token: 'requester', serverHttpBaseUrl: 'https://home.test',
+      homeReadConnection: { read: () => state, subscribe(listener) { listener(state); return () => {}; } },
+    });
+    const operation = { operation: 'invocations.get', runId: 'test-run', invocationId: 'peer-input' } as const;
+    const saved = { index: { id: 'peer-input', lifecycle: 'completed' }, contentEnvelope: 'saved-answer' };
+    post.mockRejectedValueOnce(Object.assign(new Error('HTTP request timed out'), { code: 'ETIMEDOUT' }))
+      .mockResolvedValueOnce({ data: saved });
+    const result = client.execute(operation, { signal: controller.signal });
+    void result.catch(() => {});
+    try {
+      await vi.advanceTimersByTimeAsync(DEFAULT_MANAGED_CONNECTION_POLICY.backoffMinMs);
+      expect(post.mock.calls.map(([, body]) => body)).toEqual([operation, operation]);
+      await expect(result).resolves.toEqual(saved);
+    } finally {
+      controller.abort();
+      await result.catch(() => {});
+      vi.useRealTimers();
+    }
+  });
 
   it('only sends the film format to a Home advertising it', async () => {
     const client = createWorkflowRunStorageClient({
@@ -38,6 +64,38 @@ describe('workflow Run storage client', () => {
       Authorization: 'Bearer requester',
       [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: 'signed-publisher',
     });
+  });
+
+  it('never starts a visitor test without its Stop address when the Home cannot be asked what it knows', async () => {
+    const client = createWorkflowRunStorageClient({ token: 'requester', machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-publisher' });
+    const onStop = { actionId: 'deployment.version.stop', input: { allocationRevision: 7 } };
+    get.mockRejectedValueOnce(new Error('connection lost'));
+    post.mockResolvedValue({ data: {} });
+    await client.execute({ operation: 'invocations.fact', runId: 'test-run', onStop });
+    expect(post.mock.calls[0]?.[1]).toMatchObject({ onStop });
+  });
+
+  it('asks a cancelled Run what became of its visitors, and nothing else for that', async () => {
+    const client = createWorkflowRunStorageClient({ token: 'requester', serverHttpBaseUrl: 'https://home.test' });
+    post.mockResolvedValue({ data: {} });
+    await client.execute({ operation: 'cancel', runId: 'test-run', expectedRevision: 3 });
+    await client.execute({ operation: 'pause', runId: 'test-run', expectedRevision: 3 });
+    expect(post.mock.calls[0]?.[2].headers).toHaveProperty('Accept', WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1);
+    expect(post.mock.calls[1]?.[2].headers).not.toHaveProperty('Accept');
+  });
+
+  it('sends a cleared Stop address only to a Home that knows it', async () => {
+    const client = createWorkflowRunStorageClient({ token: 'requester', machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-publisher' });
+    const operation = { operation: 'invocations.fact', runId: 'test-run', onStop: null } as const;
+    get.mockResolvedValueOnce({ data: { workflowRunFilm: 1 } });
+    get.mockResolvedValueOnce({ data: { workflowRunFilm: 1, workflowRunOnStop: 1 } });
+    post.mockResolvedValue({ data: {} });
+    await client.execute(operation);
+    await client.execute(operation);
+    expect(post.mock.calls[0]?.[1]).not.toHaveProperty('onStop');
+    expect(post.mock.calls[1]?.[1]).toHaveProperty('onStop', null);
   });
 
   it('follows an explicit live Home binding when its carrier is replaced', async () => {

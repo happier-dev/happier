@@ -1,8 +1,6 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import type { DeploymentTargetLinkHeaderWithContentV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
@@ -56,8 +54,8 @@ afterEach(async () => {
 });
 
 async function seedEnvironmentFixture(environmentId: string, seedByte: number) {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seedByte));
-    const installationKeyFingerprint = computeMachineInstallationKeyFingerprintV1(installation.publicKey);
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(seedByte));
+    const fingerprints = installationKeyFingerprintsFixture(installation.publicKey);
     const detail = createDeploymentEnvironmentDetailV1();
     const contentArtifactId = `artifact-${environmentId}-${seedByte}`;
     const header = createDeploymentEnvironmentHeaderV1({
@@ -69,7 +67,7 @@ async function seedEnvironmentFixture(environmentId: string, seedByte: number) {
     });
     const collector = {
         machineId,
-        installationKeyFingerprint,
+        ...fingerprints,
     };
     const contentBody = {
         ...detail.content,
@@ -110,14 +108,13 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         const guestRecipient = ownerMode === 'e2ee'
             ? await makeSignedAccountResourceRecipient({ homeId, accountId: guestId, recoverySecret: guestSecret }) : undefined;
         const owner = await captureLazyActionAccountContext(sharedHome);
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(18));
         const collector = { machineId, installationId: 'collector-installation',
-            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) };
+            ...installationKeyFingerprintsFixture(installation.publicKey) };
         const items: DeploymentEnvironmentHeaderV1[] = [];
         const runtimeTargetLinks: DeploymentTargetLinkHeaderWithContentV1[] = [];
         const kind = DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1;
         try {
-            const { encryption } = await owner.resolveAccountEncryption();
             for (let index = 0; index < count; index += 1) {
                 const environmentId = `shared-env-${index}`;
                 const link = createDeploymentTargetLinkHeaderV1({ id: `link-${index}`, environmentId, contentArtifactId: `link-content-${index}` });
@@ -144,22 +141,14 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                     });
                     continue;
                 }
-                if (!encryption) throw new Error('Expected the owner to have encryption');
                 const opened = await owner.readArtifactPublicLinkResource(link.contentArtifactId, undefined, { prepareRecipientKeys: false });
                 if (!opened?.dataKey) throw new Error('Expected the owner to open the sealed Link');
-                const privateKey = await encryption.decryptEncryptionKey(stored.provenanceDataEncryptionKey!, {
-                    dataKeyPurpose: 'artifact-provenance',
+                const content = await sealAccountRecipientDataKey({
+                    recipient: { kind: 'other' as const, recipient: guestRecipient.verified },
+                    purpose: resolveArtifactDataKeyPurposeV1(kind), dataKey: opened.dataKey, randomBytes: getRandomBytes,
                 });
-                if (!privateKey) throw new Error('Expected the owner to open the Link private metadata key');
-                const recipient = { kind: 'other' as const, recipient: guestRecipient.verified };
-                const [content, provenance] = await Promise.all([
-                    sealAccountRecipientDataKey({ recipient, purpose: resolveArtifactDataKeyPurposeV1(kind),
-                        dataKey: opened.dataKey, randomBytes: getRandomBytes }),
-                    sealAccountRecipientDataKey({ recipient, purpose: 'artifact-provenance', dataKey: privateKey, randomBytes: getRandomBytes }),
-                ]);
                 homes.answer(sharedHome, `/v1/artifacts/${link.contentArtifactId}`, { body: projectArtifactBoundaryReadRow({
                     ...stored, access: 'view', dataEncryptionKey: content.encryptedDataKey,
-                    provenanceDataEncryptionKey: provenance.encryptedDataKey,
                 }) });
             }
         } finally { owner.dispose(); }
@@ -396,10 +385,10 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         }));
 
         try {
-            const otherInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+            const otherInstallation = installationKeyPairFixture(new Uint8Array(32).fill(29));
             const otherCollector = {
                 machineId: 'collector-other',
-                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(otherInstallation.publicKey),
+                ...installationKeyFingerprintsFixture(otherInstallation.publicKey),
             };
             const otherDetail = createDeploymentEnvironmentDetailV1();
             const otherArtifactId = 'artifact-other-29';
@@ -473,7 +462,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
         const e2eeAccount = await captureLazyActionAccountContext(e2eeServerId);
         try {
             const watchers = [1, 2, 3].map((index) => {
-                const keyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(40 + index));
+                const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(40 + index));
                 const machineId = `watcher-${index}`;
                 const installationId = `install-${index}`;
                 return {
@@ -484,7 +473,7 @@ describe('externalActionAccountTransport telemetry collector key-pin coalescing'
                     pin: {
                         machineId,
                         installationId,
-                        installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keyPair.publicKey),
+                        ...installationKeyFingerprintsFixture(keyPair.publicKey),
                     },
                 };
             });

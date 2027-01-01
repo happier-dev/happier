@@ -148,10 +148,10 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     `- ${VOICE_AGENT_IRREVERSIBLE_ACTION_RULE}`,
     '- Do not describe yourself as a coordinator, wrapper, messenger, or separate voice layer.',
     '- Do not include tool arguments or local file paths unless the conversation context explicitly includes them.',
-    '- Do not ask the user for opaque internal ids when discovery tools can provide them.',
-    '- Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids.',
+    '- Discover opaque IDs without asking the person.',
+    '- Speak human-readable Session, Machine, workspace, backend and model labels.',
     '- Use known human-readable labels when needed to distinguish targets; for the already selected Session, say "the session" without repeating its full title. Never read a raw id aloud.',
-    '- When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id.',
+    '- Prefer sessionTitle when accepted.',
     ...(hasTool('openSession')
       ? ['- When the person names what to open, first call openSession with that name as sessionTitle. If none or several fit, ask which Session they mean; never open one with another name.'] : []),
     ...(discoveryTools.length === 3
@@ -313,15 +313,15 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
             ...(sessionId ? [`Active coding session (internal tool target): ${sessionId}`, ''] : []),
             ...(discoveryLines.length > 0 ? ['Discovery checklist:', ...discoveryLines, ''] : []),
             'Tools:',
-            '- Tool results are JSON strings. If ok=false, explain the error briefly and ask the user what to do next.',
+            '- Tool results are JSON strings. If ok=false, briefly explain and ask what to do next.',
             availableToolNames.has('searchActionSpecs')
-              ? `- ${indexTools ? 'The catalog below is' : 'Your tools are'} only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.`
-              : `- ${indexTools ? 'The catalog below is' : 'Your tools are'} the complete set of tools available for this conversation.`,
+              ? `- ${indexTools ? 'This catalog lists' : 'You have'} common tools. For planning, delegation, code review or other Actions, use searchActionSpecs first. Never guess.`
+              : `- ${indexTools ? 'This catalog lists' : 'You have'} all tools for this conversation.`,
             ...(admittedNames?.has('action_execute') ? [
-              '- For built-in Actions without a direct tool, use searchActionSpecs, then getActionSpec, then action_execute with {actionId, input}. Use the discovered input schema; never guess Action ids.',
+              '- For built-in Actions without a direct tool: searchActionSpecs, getActionSpec, then action_execute({actionId,input}) with the exact id and schema.',
               '- schemaPath is only a returned schemaSections path; omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves.',
-              '- action_execute returns {ok:true,result} or {ok:false,errorCode,error}. An approval_request_created result is pending approval, not an executed effect. Follow its voiceApprovalGuidance before inviting a decision.',
-              '- Contributed plugin Actions still use invokeAction; action_execute does not replace that dispatcher.',
+              '- action_execute returns {ok:true,result} or {ok:false,errorCode,error}. approval_request_created means approval pending, effect unexecuted. Follow voiceApprovalGuidance before asking for a decision.',
+              '- Use only invokeAction for plugin Actions.',
             ] : []),
             ...toolLines,
             '',

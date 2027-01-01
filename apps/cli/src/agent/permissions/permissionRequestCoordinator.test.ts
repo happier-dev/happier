@@ -1031,6 +1031,28 @@ describe('PermissionRequestCoordinator', () => {
         await coordinator.dispose();
     });
 
+    it('lets the person answer finish when native approval resolves during that answer claim', async () => {
+        const { coordinator, session } = createHarness();
+        const pending = coordinator.requestDecision(bashRequest);
+        const context = coordinator.getResponseContext(bashRequest.requestId)!;
+        const person = { result: approve(), completedRequest: { status: 'approved', decision: 'approved' } };
+        const response = coordinator.withResponseClaim(bashRequest.requestId, async () => {
+            await expect(coordinator.completeObservedResponse({ context, completion: {
+                result: { decision: 'approved' }, completedRequest: { status: 'approved', decision: 'approved' },
+            } })).resolves.toBe(false);
+            return await coordinator.handleResponse({ requestId: bashRequest.requestId,
+                buildCompletion: () => person });
+        });
+
+        await expect(response).resolves.toBe(true);
+        await expect(pending).resolves.toEqual(person.result);
+        expect(session.agentState.requests?.[bashRequest.requestId]).toBeUndefined();
+        expect(session.agentState.completedRequests?.[bashRequest.requestId]).toMatchObject({
+            status: 'approved', decision: 'approved',
+        });
+        await coordinator.dispose();
+    });
+
     it.each(['conflict', 'refusal'] as const)('retains the actual observed native decision after application %s', async outcome => {
         const { coordinator, session } = createHarness();
         const pending = coordinator.requestDecision(bashRequest);

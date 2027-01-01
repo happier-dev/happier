@@ -33,6 +33,7 @@ import {
 } from "@happier-dev/protocol/teams";
 
 import { readTeamArtifactCustodyLossInTx } from "@/app/artifacts/artifactTeamCustody";
+import { readPrivateDeploymentBrokerOrigin } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
@@ -476,7 +477,7 @@ type ProjectedSourceRow = Parameters<typeof projectTeamDirectorySourceSummary>[0
 async function projectSourcesInTx(tx: Tx, sources: readonly ProjectedSourceRow[], now?: Date): Promise<TeamDirectorySourceSummaryV1[]> {
     const hasWorkosSources = sources.some((source) => source.kind === "workos_directory");
     const homeOrganizationIds = hasWorkosSources ? await readHomeWorkosOrganizationIdsInTx(tx) : new Set<string>();
-    const env = hasWorkosSources && readWorkosBrokerHomeConfiguration(process.env)
+    const env = hasWorkosSources && readPrivateDeploymentBrokerOrigin(process.env)
         ? await readHomeConfigEnvInTx(tx) : undefined;
     return sources.map((source) => {
         const organizationId = readWorkosOrganizationId(source.identityConnection?.externalReference);

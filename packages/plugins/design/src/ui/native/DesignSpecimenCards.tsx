@@ -17,10 +17,11 @@ import {
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { CollectionRowVisibility } from '@happier-dev/plugin-ui/advanced';
+import { usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui/data';
 import type { PluginUiHostApi, PluginUiPlatform } from '@happier-dev/plugin-sdk/ui';
 
 import type { DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
-import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { collectDesignFrameAssetIds, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import {
   readDesignSystemDocument,
   readDesignWorkDocument,
@@ -41,8 +42,8 @@ import {
   type DesignWorkCoverMedia,
 } from './designCatalog.js';
 import { designExecute } from './designNativeActions.js';
-import { DESIGN_FRAME_PAPER } from '../../render/renderDesignFrame.js';
-import { DesignFramePreview, designImageResolver } from '../designPanelCard.js';
+import { DESIGN_FRAME_PAPER, type DesignFontFace } from '../../render/renderDesignFrame.js';
+import { DesignFramePreview } from '../designPanelCard.js';
 import { say } from '../designText.js';
 
 export type DesignSystemFace = Readonly<{
@@ -54,7 +55,7 @@ export type DesignSystemFace = Readonly<{
 export type DesignCover =
   | Readonly<{ kind: 'work'; cover: DesignWorkCover }>
   | Readonly<{ kind: 'system'; face: DesignSystemFace }>
-  /** The record could not be drawn here (a packaged Work's bytes travel only to the Studio): its card stays quiet. */
+  /** The record could not be drawn here; its card stays quiet. */
   | Readonly<{ kind: 'none' }>;
 
 /** The covers read while a page is open, each published to the card that shows it. */
@@ -106,10 +107,49 @@ export function designSystemLine(face: DesignSystemFace) {
   ].filter(Boolean).join(' · ');
 }
 
+function matchesCoverVersion(
+  row: Pick<DesignCatalogRow, 'seq' | 'updatedAt'>,
+  artifact: Readonly<{ seq: number; updatedAt: number }>,
+) {
+  return row.seq === undefined ? artifact.updatedAt === row.updatedAt : artifact.seq === row.seq;
+}
+
+function coverMedia(
+  work: DesignWorkV1,
+  frames: DesignWorkCover['frames'],
+  media: DesignWorkCoverMedia,
+): DesignWorkCover['media'] {
+  const imageIds = frames.flatMap(({ id }) => collectDesignFrameAssetIds(work.frames[id]!));
+  const ids = new Set([...imageIds, ...media.fontFaces.map(face => face.assetId)]);
+  if (ids.size === 0) return undefined;
+  const urls = new Map<string, string>();
+  for (const id of ids) {
+    const asset = media.assets.get(id);
+    if (!asset) continue;
+    const { bytes, mime } = asset;
+    const data = bytes.buffer instanceof ArrayBuffer ? bytes as Uint8Array<ArrayBuffer> : new Uint8Array(bytes);
+    urls.set(id, URL.createObjectURL(new Blob([data], { type: mime })));
+  }
+  const fonts: DesignFontFace[] = media.fontFaces.flatMap(({ assetId, ...face }) => {
+    const url = urls.get(assetId);
+    return url ? [{ ...face, url }] : [];
+  });
+  // Only painted media has a browser address. The transfer and decoded package can be collected here.
+  return {
+    resolveAsset: id => urls.get(id) ?? null,
+    fonts,
+    release() {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
+    },
+  };
+}
+
 async function readCover(
   execute: ReturnType<typeof designExecute>,
   row: DesignCatalogRow,
   live: boolean,
+  binary: DesignArtifactBinary | undefined,
   signal: AbortSignal,
 ): Promise<DesignCover | undefined> {
   let answered = false;
@@ -118,27 +158,38 @@ async function readCover(
     answered = true;
     return answer;
   };
+  const carrier: DesignArtifactBinary | undefined = binary && {
+    releaseRead: address => binary.releaseRead(address),
+    async read(...call) {
+      answered = false;
+      const bytes = await binary.read(...call);
+      answered = true;
+      return bytes;
+    },
+  };
   try {
     if (row.kind === 'work') {
       const { artifact, work, media } = await readDesignWorkDocument(
         read,
-        undefined,
+        carrier,
         row.id,
         { includeAssets: live },
         { signal },
       );
-      if (row.seq !== undefined && artifact.seq !== row.seq) return undefined;
-      return { kind: 'work', cover: designWorkCover(work, live ? media : undefined) };
+      if (!matchesCoverVersion(row, artifact)) return undefined;
+      const cover = designWorkCover(work);
+      const paint = media && coverMedia(work, cover.frames, media);
+      return { kind: 'work', cover: paint ? { ...cover, media: paint } : cover };
     }
-    const { system, seq } = await readDesignSystemDocument(
+    const document = await readDesignSystemDocument(
       read,
-      undefined,
+      carrier,
       row.id,
       {},
       { signal },
     );
-    if (row.seq !== undefined && seq !== row.seq) return undefined;
-    return { kind: 'system', face: designSystemFace(system) };
+    if (!matchesCoverVersion(row, document)) return undefined;
+    return { kind: 'system', face: designSystemFace(document.system) };
   } catch {
     // A record that was read but cannot be drawn here stays quiet; one that could not be read may be, the next time.
     return answered ? { kind: 'none' } : undefined;
@@ -171,7 +222,7 @@ type PhoneWorkCover = Readonly<{
 }>;
 type PhoneWorkRow = Pick<DesignCatalogRow, 'id' | 'seq' | 'updatedAt'>;
 
-function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean) {
+function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boolean, binary: DesignArtifactBinary | undefined) {
   const read = new Map<string, DesignCover>();
   const inFlight = new Map<string, AbortController>();
   const phoneWork = new Map<string, {
@@ -187,7 +238,7 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
   };
 
   return {
-    preparePhoneWork(row: PhoneWorkRow, binary: DesignArtifactBinary | undefined) {
+    preparePhoneWork(row: PhoneWorkRow) {
       const key = designCoverKey({ ...row, kind: 'work' });
       const existing = phoneWork.get(key);
       if (existing) return existing.ready;
@@ -195,7 +246,7 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       const ready = readDesignWorkDocument(execute, binary, row.id, { includeAssets: true }, { signal: controller.signal })
         .then(({ artifact, work, media }) => {
           if (controller.signal.aborted) return null;
-          if (row.seq === undefined ? artifact.updatedAt !== row.updatedAt : artifact.seq !== row.seq) return null;
+          if (!matchesCoverVersion(row, artifact)) return null;
           const tiles = designWorkCover(work);
           publish(key, { kind: 'work', cover: tiles });
           return { tiles, media };
@@ -219,20 +270,27 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
       };
     },
     request(row: DesignCatalogRow) {
-      if (row.hasBinaryBody) return;
+      if (!live && row.hasBinaryBody) return;
       const key = designCoverKey(row);
       if (read.has(key) || inFlight.has(key) || phoneWork.has(key)) return;
       const controller = new AbortController();
       inFlight.set(key, controller);
-      void readCover(execute, row, live, controller.signal).then(cover => {
-        if (controller.signal.aborted) return;
+      void readCover(execute, row, live, live ? binary : undefined, controller.signal).then(cover => {
+        if (controller.signal.aborted) {
+          if (cover?.kind === 'work') cover.cover.media?.release();
+          return;
+        }
         inFlight.delete(key);
         if (cover) publish(key, cover);
       });
     },
     /** Retire reads and covers of records the catalog no longer lists at this version. */
     keep(listed: ReadonlySet<string>) {
-      for (const key of read.keys()) if (!listed.has(key)) read.delete(key);
+      for (const [key, cover] of read) {
+        if (listed.has(key)) continue;
+        if (cover.kind === 'work') cover.cover.media?.release();
+        read.delete(key);
+      }
       for (const [key, controller] of inFlight) {
         if (listed.has(key)) continue;
         inFlight.delete(key);
@@ -250,7 +308,8 @@ function createDesignCovers(execute: ReturnType<typeof designExecute>, live: boo
 /** The covers of the listed records, read once each as their cards come into view; superseded in-flight reads abort. */
 export function useDesignCovers(hostApi: PluginUiHostApi, rows: readonly DesignCatalogRow[]): DesignCovers {
   const live = drawsLive(useSurfaceContext().platform);
-  const covers = useMemo(() => createDesignCovers(designExecute(hostApi), live), [hostApi, live]);
+  const binary = usePluginUiDataClientOrNull()?.artifactBinary;
+  const covers = useMemo(() => createDesignCovers(designExecute(hostApi), live, binary), [hostApi, live, binary]);
   useEffect(() => { covers.keep(new Set(rows.map(designCoverKey))); }, [covers, rows]);
   useEffect(() => () => covers.keep(new Set()), [covers]);
   return covers;
@@ -367,10 +426,9 @@ const BLOCK_HEIGHT = { heading: 5, text: 3, action: 7, media: 16 } as const;
  * the card under it (the frame's shadow root resets `pointer-events`) and keeps the design's own controls out of focus.
  */
 function LiveCoverFrame(
-  props: Readonly<{ work: DesignWorkV1; frameId: string; media: DesignWorkCoverMedia | undefined }>,
+  props: Readonly<{ work: DesignWorkV1; frameId: string; media: DesignWorkCover['media'] }>,
 ) {
   const { media } = props;
-  const resolveAsset = useMemo(() => designImageResolver(() => media?.assets), [media]);
   return (
     <div inert style={{ height: '100%' }}>
       <DesignFramePreview
@@ -378,8 +436,8 @@ function LiveCoverFrame(
         frameId={props.frameId}
         modeId={null}
         height="100%"
-        resolveAsset={resolveAsset}
-        {...(media ? { fonts: media.fontFaces } : {})}
+        resolveAsset={media?.resolveAsset}
+        fonts={media?.fonts}
       />
     </div>
   );

@@ -131,10 +131,6 @@ export const PlanChecklistRowDetails = React.memo(function PlanChecklistRowDetai
         ? <Text style={styles.emptyText}>{String(detailsNode)}</Text>
         : detailsNode;
 
-    if (!hasDetails && !hasLogs && !hasError && !hasChildrenContent) {
-        return null;
-    }
-
     const handleCopyDiagnostics = React.useCallback(() => {
         void Promise.resolve(props.onCopyDiagnostics?.()).then((copied) => {
             if (copied === true) {
@@ -142,6 +138,10 @@ export const PlanChecklistRowDetails = React.memo(function PlanChecklistRowDetai
             }
         });
     }, [copyFeedback, props.onCopyDiagnostics]);
+
+    if (!hasDetails && !hasLogs && !hasError && !hasChildrenContent) {
+        return null;
+    }
 
     return (
         <View testID={props.testID} style={styles.root}>

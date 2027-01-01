@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionApprovalRequestCreatedResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectSetupConsentFailureV1, type ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 
@@ -106,7 +107,7 @@ export async function executeLocalServiceActionWithAdmission(input: Readonly<{
                 })
                 : input.execute(args));
             if (!isLocalServiceActionAdmissionCurrent(admission)) return { value: retired() };
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(value);
             if (!approval.success) return { value };
             if (approval.data.actionId !== request.actionId) return { value: { ok: false, errorCode: 'approval_binding_mismatch', error: 'approval_binding_mismatch' } };
             // Legacy callers without a mounted continuation retain the truthful pending receipt.

@@ -1,3 +1,5 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_CANCEL_TURN_ACTION_ID_V1, EXECUTION_RUN_STREAM_CANCEL_ACTION_ID_V1, EXECUTION_RUN_STREAM_READ_ACTION_ID_V1, EXECUTION_RUN_STREAM_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -6,11 +8,16 @@ import { readExecutionRunInputRefusal } from '@/agent/runtime/bridges/executionR
 import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
+import { projectInheritedRunProfile, withoutInheritedProfile } from './runStartApprovalProfile';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
 import { EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
-import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseAnswerSchema, withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { loadInstallationRecipientV1, verifyFullGuestSessionMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { sealSessionRunStartWorkKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -26,11 +33,11 @@ import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand } from '@happier-dev/protocol/actions/invocationAuthority';
-import { isAdmittedReviewStartBindingV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { isOriginalAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isAdmittedReviewStartBindingV1, isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isOriginalAccountActionCustody, isOriginalOwnAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readWorkflowRunLaunchProfileV1, usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readCliActionBoundSessionId } from '../cliActionBoundSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
@@ -178,18 +185,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
 
   const requiresDirectExecutionRunTransport = (opts?: ExecutionRunActionTransportOptions) =>
     opts?.workDepth !== undefined || opts?.startedCrewRow !== undefined
-      || opts?.workspaceWrites !== undefined || opts?.permissionRequestStore !== undefined
+      || opts?.workspaceWrites !== undefined || opts?.workflowTriggerAsk || opts?.permissionRequestStore !== undefined
       || opts?.workflowObservationSink !== undefined || opts?.workflowRunId !== undefined
       || opts?.runtimeAccountContext?.actionRequestAttributionV1 !== undefined
       || opts?.requesterWorkAttributionV1 !== undefined || opts?.causalPermissionAuthority !== undefined
       || opts?.effectiveCallerPermissionMode !== undefined || opts?.reviewVerification !== undefined;
-
-  /** The context beside this request names an inherited profile; repeated in the request it would read as the caller's choice. */
-  const withoutInheritedProfile = (request: unknown, opts?: ExecutionRunActionTransportOptions): unknown => {
-    if (!opts?.approvalProfileInherited || !request || typeof request !== 'object') return request;
-    const { approvalProfileId: _inherited, ...authored } = request as Readonly<Record<string, unknown>>;
-    return authored;
-  };
 
   /** The admitting host reads the profile with its requester's access. The receiver may hold another Account's. */
   const refuseUnresolvedApprovalProfile = async (profileId: string | null | undefined, opts?: ExecutionRunActionTransportOptions) => {
@@ -235,9 +235,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(opts?.effectiveCallerPermissionMode !== undefined
         ? { callerPermissionMode: opts.effectiveCallerPermissionMode } : {}),
       ...(opts?.workspaceWrites === undefined ? {} : { agentStartWorkspaceWrites: opts.workspaceWrites }),
-      // What the caller inherited, so the receiver can still tell a different choice in the request.
-      ...(opts?.approvalProfileId === undefined ? {} : { approvalProfileId: opts.approvalProfileId }),
-      ...((opts?.runtimeAccountContext ?? opts)?.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...(opts?.workflowTriggerAsk ? { workflowTriggerAsk: opts.workflowTriggerAsk } : {}),
+      ...projectInheritedRunProfile(opts),
       ...(opts?.executionRunLaunchOrigin ? { executionRunLaunchOrigin: opts.executionRunLaunchOrigin } : {}),
       ...(opts?.startedCrewRow ? { startedCrewRunRow: opts.startedCrewRow, startedCrewRunRole: opts.startedCrewRole } : {}),
       ...(opts?.workflowRunId ? { executionRunWorkflowRunId: opts.workflowRunId } : {}),
@@ -265,10 +264,15 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const authorization = readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.authorization;
     if (!authorization) return undefined;
     const { binding, requesterHttpProjection } = authorization;
-    if (requesterHttpProjection?.admittedSessionId === sessionId
-      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
-      && binding.installationId === params.externalActionMachineInstallationId
-      && isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+    if (requesterHttpProjection?.admittedSessionId !== sessionId
+      || binding.machineId !== params.machineActionDirectTargetTransport?.machineId
+      || binding.installationId !== params.externalActionMachineInstallationId) return undefined;
+    if (isAdmittedReviewStartBindingV1(binding)) return { authorization, requesterHttpProjection };
+    const runtime = opts?.runtimeAccountContext;
+    if (runtime && isHomeAdmittedPresentUserHostInvocation(runtime, REVIEW_START_ACTION_ID_V1)
+      && isOriginalOwnAccountActionCustody(binding) && binding.accountId === readAccountIdFromToken(params.token)) {
+      return { authorization, own: true as const };
+    }
     return undefined;
   };
 
@@ -277,8 +281,16 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (method !== SESSION_RPC_METHODS.EXECUTION_RUN_START || readRecord(request).intent !== 'review') return undefined;
     const admitted = readAdmittedAttachedReviewAuthorization(sessionId, opts);
     if (!admitted) return undefined;
-    const { authorization, requesterHttpProjection } = admitted;
+    const { authorization } = admitted;
     const { binding } = authorization;
+    if (admitted.own) {
+      // The signed initial round gives the Session's Run owner the same start key on replay.
+      const round = ReviewRoundBindingV1Schema.safeParse(readRecord(readRecord(request).intentInput).reviewRound);
+      if (!round.success || round.data.roundOrdinal !== 1 || round.data.reviewId !== opts?.actionRequestId) return undefined;
+      return { ...projectExecutionRunContext(opts), bypassApprovals: true,
+        admittedSessionRunStarter: { sessionId, accountId: binding.accountId } };
+    }
+    const { requesterHttpProjection } = admitted;
     const { v, token, requesterAccountContext } = authorization;
     const reviewerId = readRecord(readRecord(request).intentInput).reviewReviewerId;
     return {
@@ -286,7 +298,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...(binding.restrictedTarget ? {
         actionRequestId: typeof reviewerId === 'string' ? `${binding.requestId}:review:${reviewerId}` : binding.requestId,
       } : {}),
-      admittedSessionRunStarter: { sessionId, accountId: binding.accountId },
+      admittedSessionRunStarter: { sessionId, accountId: binding.accountId,
+        guestWorkKey: readRetainedVerifiedExternalActionRequester(authorization)?.guestWorkKey },
       admittedReview: { authorization: { v, token, binding,
         ...(binding.restrictedReviewStartCodec && requesterAccountContext ? { requesterAccountContext } : {}) },
         serverId: requesterHttpProjection.serverId, serverHttpBaseUrl: requesterHttpProjection.serverHttpBaseUrl },
@@ -296,6 +309,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   const admitExecutionRunContext = async (
     opts?: ExecutionRunActionTransportOptions,
     sessionId?: string,
+    launchProfileId?: string | null,
   ): Promise<LocalSessionRpcActionContext | null> => {
     const context = opts?.runtimeAccountContext;
     const direct = params.machineActionDirectTargetTransport;
@@ -311,8 +325,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         actionContext: context,
         hostHomeServerIdentityId: requester.homeServerIdentityId ?? null,
       }));
+      const heldRun = requester.credentials.heldWorkflowRun;
+      const launchPreset = heldRun?.runId === workflowRunId && launchProfileId
+        ? readWorkflowRunLaunchProfileV1(heldRun.birth, launchProfileId) : undefined;
       return {
         ...projectExecutionRunContext({ ...opts, admittedHostWorkflowRequester: undefined }),
+        ...(launchPreset ? { admittedWorkflowRunLaunchPreset: launchPreset } : {}),
         admittedWorkflowRunNativeRequester: identity.kind === 'isolated' ? identity : null,
       };
     }
@@ -377,6 +395,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!isHiddenGuestSession(code) || (!review && code !== 'encryption_material_unavailable')) return null;
     if (!review && !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
+    const guestWorkKey = method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+      ? readRetainedVerifiedExternalActionRequester(opts?.externalActionExecutionAuthorization)?.guestWorkKey : undefined;
     const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
       && binding?.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     const admitted: LocalSessionRpcActionContext | undefined = review ?? (binding && isKeptRunContinuationActionIdV1(binding.actionId)
@@ -384,7 +404,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...projectExecutionRunContext(opts),
         ...((method === SESSION_RPC_METHODS.EXECUTION_RUN_START || waitsForAdmittedStart)
           && binding && isAdmittedGuestRunStart(opts)
-          ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}),
+          ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId, guestWorkKey } } : {}),
       });
     const route = admitted && resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
       ...executionRunAuthorityCeiling(opts), localActionContext: admitted });
@@ -436,7 +456,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }, startRun);
     } : startRun;
     return await withPendingRunReviewSignIns({
-      ...scope,
+      ...scope, reviewId: deriveAdmittedDetachedReviewIdV1(binding),
       signIns: signIns && { defaultsByAgentTargetKey: {}, teamConnectedAccount: signIns.teamConnectedAccount,
         accounts: signIns.accounts.filter(({ account }) => choices.some(choice => sameQualifiedConnectedAccountRef(account, choice))) },
     }, startWithProvider);
@@ -526,6 +546,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       foreignTargetOnly: 'run_content', detachedWorkObservation, ...(opts?.signal ? { signal: opts.signal } : {}) });
     if (!sent) return null;
     if (sent.ok) return { result: sent.result };
+    // A Restricted computer can receive an inherited start on the Session channel.
+    // The signed route has proved there was no effect and the Run needs no Account material.
+    if (sent.effectAttempted === false && isSessionWithoutRequesterSignInCauseV1(sent.failureCause)
+      && isAttachedExecutionRunStartV1(actionId, input) && 'intent' in input
+      && (input.intent === 'delegate' || input.intent === 'agent')
+      && !startsSessionRunOnPersonsAccountV1(actionId, input)) return null;
     const refusal = projectExecutionRunMachineAdmissionFailure(sent);
     if (actionId !== 'execution.run.start') return { result: refusal };
     return { result: { ...refusal, details: withExecutionRunStartFailureDetails(sent.details,
@@ -823,6 +849,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
         });
+        const actionId = isStart ? EXECUTION_RUN_START_ACTION_ID_V1 : requesterActionId;
+        const schema = actionId && getActionSpec(actionId).outputSchema;
+        const parsed = schema && answerReader(schema).safeParse(result);
+        if (parsed?.success) result = parsed.data;
       }
     } catch (error) {
       const unsupported = isPassiveRead ? readExecutionRunMissingMethodRefusal(error) : null;
@@ -912,10 +942,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   };
   const admittedRetainedRunScope = (sessionId: string, opts?: ExecutionRunActionTransportOptions) => {
     const context = opts?.runtimeAccountContext;
-    const binding = context?.verifiedExternalActionRequester?.authorization.binding;
+    const authorization = context?.verifiedExternalActionRequester?.authorization;
+    const binding = authorization?.binding;
     if (context?.externalActionTarget?.kind !== 'machine' || binding?.target?.kind !== 'machine'
-      || binding.accountId === binding.custodianAccountId) return null;
-    return { sessionId, requesterAccountId: binding.accountId, signal: opts?.signal };
+      || context.externalActionTarget.machineId !== binding.target.machineId
+      || binding.machineId !== binding.target.machineId || binding.accountId === binding.custodianAccountId) return null;
+    const ingress = readRetainedVerifiedExternalActionRequester(authorization);
+    return { sessionId, requesterAccountId: binding.accountId, signal: opts?.signal,
+      scopedWorkProof: ingress?.scopedWorkProof ?? null, allowKeyless: binding.accountEncryptionMode === 'plain' };
   };
   const dispatchInactiveRunRead = async (
     actionId: typeof EXECUTION_RUN_GET_ACTION_ID_V1 | typeof EXECUTION_RUN_LIST_ACTION_ID_V1 | typeof EXECUTION_RUN_WAIT_ACTION_ID_V1,
@@ -952,7 +986,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       opts?.signal?.throwIfAborted();
       return offline ? { ...read, errorCode: 'machine_offline', error: formatOfflineSessionResumeMessage(offline) } : read;
     }
-    const kept = ExecutionRunGetResponseSchema.safeParse(read.result);
+    const kept = ExecutionRunGetResponseAnswerSchema.safeParse(read.result);
     if (!kept.success) return executionRunActionFailure('execution_run_not_found', 'Run not found.');
     if (operation === 'input') {
       const refusal = readExecutionRunInputRefusal(kept.data.run);
@@ -1027,18 +1061,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         );
       }
       const review = readAdmittedAttachedReview(sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_START, request, opts);
-      const localActionContext = review ?? (requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId) : undefined);
+      const localActionContext = review ?? (requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId, request.launchProfileId) : undefined);
       const unavailable = (reason: ExecutionRunStartTargetUnavailableReason) => ({
         ok: false as const,
         code: 'execution_run_target_unavailable',
         details: withExecutionRunStartFailureDetails({ reason }, 'noRunCreated'),
       });
-      if (localActionContext === null) return unavailable('local_account_admission_unavailable');
+      // The signed requester can already start in their own Session process.
+      // Keep that route available when the request also has local launch context.
+      if (localActionContext === null && !isAdmittedGuestRunStart(opts)) {
+        return unavailable('local_account_admission_unavailable');
+      }
       // Only the exact local daemon can carry an already-admitted start; public Session RPC cannot
       // retain these facts. Refuse what no Resume can fix before it, and check the Session's own
       // local route after it: a stopped Session has no host to route to until Resume spawns one.
-      if (localActionContext) {
-        if (!params.machineActionDirectTargetTransport) return unavailable('direct_machine_transport_unavailable');
+      if (localActionContext && !params.machineActionDirectTargetTransport) return unavailable('direct_machine_transport_unavailable');
+      if (localActionContext !== undefined) {
         if (opts?.permissionRequestStore !== undefined) return unavailable('permission_request_store_unsupported');
         if (opts?.workflowObservationSink !== undefined) return unavailable('workflow_observation_sink_unsupported');
       }
@@ -1074,12 +1112,14 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : await withRequesterRunStartHandover(sessionId, opts, () => start(withSignInsBroughtAlong(sessionId, request, opts)),
               request, undefined, ownProcess.hostPid);
         }
+        if (localActionContext === null) return unavailable('local_account_admission_unavailable');
         return {
           ...refuseWithoutTransport(transport.code, sessionId, opts, review),
           ...(transport.candidates ? { candidates: transport.candidates } : {}),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };
       }
+      if (localActionContext === null) return unavailable('local_account_admission_unavailable');
       const machineId = readExecutionRunTransportMachineId(transport);
       const role = readSessionAccessProjectionRoleV1(transport.rawSession);
       const usesSessionSelection = role === 'recipient' && (request.intent === 'delegate' || request.intent === 'agent');
@@ -1089,7 +1129,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }
       if (localActionContext && machineId !== params.machineActionDirectTargetTransport?.machineId) {
-        return unavailable('direct_machine_mismatch');
+        return { ok: false, code: 'target_not_local',
+          details: withExecutionRunStartFailureDetails({ phase: 'target_session_locality' }, 'noRunCreated') };
       }
       const admittedMachineId = normalizeStringValue(opts?.exactMachineId);
       if (admittedMachineId && machineId !== admittedMachineId) {
@@ -1134,6 +1175,45 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         }
         request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       }
+      let handoff: ReturnType<typeof sealSessionRunStartWorkKeyV1> | undefined;
+      if (!localActionContext && !('externalAction' in rpcAuthority && rpcAuthority.externalAction) && role === 'owner' && machineId
+        && transport.rawSession.encryptionMode === 'e2ee' && transport.accountEncryptionCurrentness?.mode === 'e2ee'
+        && opts?.surface === 'cli'
+        && isPresentUserHostInvocation(opts) && params.credentials) {
+        const { readExternalActionInstalledMachineResult, readOwnContentRoot, readOwnInstalledExecutorKeyPin } =
+          await import('@/api/externalActionExecutionAuthorization');
+        const installed = await readExternalActionInstalledMachineResult({
+          serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), machineId,
+          headers: { Authorization: `Bearer ${params.token}`, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' },
+          signal: opts.signal,
+        });
+        if (installed.ok && installed.machine.accessClass === 'full') {
+          const { machine } = installed;
+          const custodianAccountId = machine.access?.custodian.accountId;
+          const accountId = readAccountIdFromToken(params.token);
+          if (accountId && custodianAccountId && custodianAccountId !== accountId) {
+            const own = readOwnContentRoot(params.credentials);
+            const homeId = transport.homeServerIdentityId;
+            if (!own || own.accountId !== accountId || !homeId) return unavailable('local_account_admission_unavailable');
+            const scope = { homeId, accountId, sessionId: transport.sessionId, machineId, installationId: machine.installationId };
+            const verified = await verifyFullGuestSessionMachineRowRecipientV1({
+              ...scope, serverIdentityId: homeId, custodianAccountId,
+            }, machine);
+            if (!verified) return unavailable('admitted_machine_mismatch');
+            const recipient = await loadInstallationRecipientV1(verified);
+            const executorKeyPin = await readOwnInstalledExecutorKeyPin(machine, params.credentials, 'e2ee');
+            opts.signal?.throwIfAborted();
+            const guestWorkKey = deriveScopedWorkProofKeyV1(own.contentRoot, scope);
+            try {
+              handoff = sealSessionRunStartWorkKeyV1({
+                ...scope, ...recipient, request, requestId: randomUUID(), guestWorkKey, executorKeyPin, randomBytes,
+              });
+            } finally {
+              guestWorkKey.fill(0);
+            }
+          }
+        }
+      }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
       const start = (input: ExecutionRunStartRequest) => startExecutionRun({
         ...transport,
@@ -1142,7 +1222,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ...rpcAuthority,
         // This Start is already decided here; its profile goes on deciding inside the Run.
         localActionContext: localActionContext && { ...localActionContext, bypassApprovals: true },
-        request: localActionContext ? withoutInheritedProfile(input, opts) as typeof input : input,
+        request: localActionContext ? withoutInheritedProfile(input, opts) : handoff ? { ...input, guestWorkKeyHandoff: handoff } : input,
         ...(opts?.signal ? { signal: opts.signal } : {}),
       });
       const started = review && localRoute ? await startAdmittedAttachedReview(transport.sessionId, localRoute.hostPid, review, request, opts, start)

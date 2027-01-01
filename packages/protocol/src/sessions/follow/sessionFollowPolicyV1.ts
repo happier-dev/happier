@@ -25,7 +25,7 @@ export type FollowEventMapV1 = Partial<Record<Exclude<FollowEventKindV1, 'needs_
   needs_you?: Partial<Record<'decision' | 'approval' | 'blocked', FollowEventDeliveryV1>>;
 };
 export type FollowPolicyV1 =
-  | { preset: 'everything' | 'important' | 'quiet'; voice?: boolean }
+  | { preset: 'everything' | 'important' | 'quiet'; voice?: boolean; suppressRoutineStepReports?: true }
   | { preset: 'custom'; events: FollowEventMapV1 };
 const FollowEventDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
   delivery: z.enum(['off', 'quiet', 'interrupt']),
@@ -48,10 +48,14 @@ const FollowEventMapV1Schema = lazyZodSchema(() => z.strictObject({
 
 /** Closed mutation policy. Unselected Custom events are off. */
 export const FollowPolicyV1Schema: z.ZodMiniType<FollowPolicyV1, FollowPolicyV1> = lazyZodSchema(() => z.discriminatedUnion('preset', [
-  z.strictObject({ preset: z.enum(FOLLOW_POLICY_PRESET_KINDS_V1), voice: z.optional(z.boolean()) }),
+  z.strictObject({
+    preset: z.enum(FOLLOW_POLICY_PRESET_KINDS_V1),
+    voice: z.optional(z.boolean()),
+    suppressRoutineStepReports: z.optional(z.literal(true)),
+  }),
   z.strictObject({ preset: z.literal('custom'), events: FollowEventMapV1Schema }),
 ]));
-defineStoredReadProjection(FollowPolicyV1Schema, () => FollowPolicyV1Schema);
+defineStoredReadProjection(FollowPolicyV1Schema, () => FollowPolicyV1Schema, { storedOnly: true });
 
 /** Schema-order serialization makes policy currentness independent of input key order. */
 export function serializeFollowPolicyV1(policy: FollowPolicyV1): string {
@@ -140,6 +144,7 @@ function resolveRoute(policy: FollowPolicyV1, event: FollowEventV1) {
       ? policy.events.needs_you?.[event.type]
       : policy.events[event.kind];
   }
+  if (policy.suppressRoutineStepReports && (event.kind === 'finished' || event.kind === 'update_posted')) return undefined;
   if (event.kind === 'message' && policy.preset !== 'everything') return { delivery: 'off' as const, voice: policy.voice };
   const urgent = event.kind === 'failed_or_stopped' || event.kind === 'stalled'
     || event.kind === 'needs_you' && event.mode !== 'continue';
@@ -152,9 +157,11 @@ function resolveRoute(policy: FollowPolicyV1, event: FollowEventV1) {
 export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): FollowDeliveryDecisionV1 {
   let selected = false;
   let interrupt = false;
-  let wakeForOwnWorker = false;
+  let wake = false;
   let pushForSettledSession = false;
   let voice = false;
+  // A person answers an approval, so Important leaves the Session asleep; a request a manager holds still wakes it.
+  const awaitsPerson = params.event.kind === 'needs_you' && params.event.type === 'approval' && params.event.handling !== 'manager';
   const quietWorkerReport = params.muted && params.ownWorker && params.event.kind === 'update_posted';
   if ((!params.muted || params.ownWorker) && !params.causalEcho) {
     for (const policy of params.policies) {
@@ -163,8 +170,10 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
       voice ||= route.voice === true;
       if (route.delivery === 'off') continue;
       selected = true;
-      interrupt ||= !quietWorkerReport && route.delivery === 'interrupt';
-      wakeForOwnWorker ||= params.ownWorker === true && policy.preset === 'important'
+      const interrupts = !quietWorkerReport && route.delivery === 'interrupt';
+      interrupt ||= interrupts;
+      wake ||= interrupts && !(awaitsPerson && policy.preset === 'important');
+      wake ||= params.ownWorker === true && policy.preset === 'important'
         && (params.event.kind === 'finished' || params.event.kind === 'update_posted' && !quietWorkerReport);
       pushForSettledSession ||= params.event.kind === 'finished'
         && (params.settledSessionPerson === 'top_level_owner' || params.settledSessionPerson === 'offline_manager_pass_up')
@@ -175,6 +184,7 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
     if (hasDirectDiscussionAnswerObligation(params.discussionInput)) {
       selected = true;
       interrupt = true;
+      wake = true;
     }
   }
   const managerHandling = params.event.kind === 'needs_you' && params.event.handling === 'manager';
@@ -183,7 +193,7 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
     selected, interrupt, voice,
     person: { inbox: selected, push: (interrupt || pushForSettledSession) && !managerHandling && !workerFinished,
       voice: voice && !managerHandling },
-    session: { nextTurn: selected && !interrupt && !wakeForOwnWorker, wake: interrupt || wakeForOwnWorker },
+    session: { nextTurn: selected && !wake, wake },
   };
 }
 

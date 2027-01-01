@@ -1,7 +1,7 @@
 import { isPluginActionApprovalRequestCreated, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, type RegistryItemPointerV1Schema } from '@happier-dev/plugin-sdk/resources';
-import type { z } from 'zod/v4';
+import type { z } from 'zod';
 import type { DesignSystemV1 } from '../artifacts/designSystemV1.js';
 import { openPinnedStoreDesignItem } from '../artifacts/publishedDesignContentV1.js';
 import type { DesignEvidenceV1 } from './designEvidenceV1.js';

@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -392,13 +392,11 @@ it.each([
     const item = { kind: 'softwareRecipe' as const, selection: {
         ref: { pluginId: 'example.software', recipeId: 'owned', revision: '1' }, inputs: {},
     } };
-    const { default: sodium } = await import('libsodium-wrappers');
     const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-    await sodium.ready;
-    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(23));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const sources = [{ kind: 'direct' as const, setup: { items: [item] } }];
     const sourceFacts = { direct: { firstPresence: { [machineSetupItemKeyV1(item)]: 'absent' as const } } };
-    const machines = ['software-a', 'software-b'].slice(0, count).map(id => createMachineFixture({ id, activeAt: Date.now(), installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'), metadata: {
+    const machines = ['software-a', 'software-b'].slice(0, count).map(id => createMachineFixture({ id, activeAt: Date.now(), installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'), metadata: {
         ...createMachineFixture().metadata!, displayName: id,
         agentInventory: { checkedAt: 1, installedAgentIds: [] },
         setup: { version: 1, revision: 1, sources, sourceFacts, exclusions: [] },
@@ -455,7 +453,7 @@ it.each([
                 serverIdentityId: captured.serverIdentityId, machineId: envelope.target.machineId, custodianAccountId: scope.accountId,
                 installationId: 'test-installation', accountEncryptionMode: 'plain', actionId,
                 requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-            }, installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.publicKey, secretKey: installationKey.privateKey }, 'test-installation') }) };
+            }, installationRecipient: installationRecipientAnswerFixture(installationKey, 'test-installation') }) };
         } });
     }
     const removals: unknown[] = [];

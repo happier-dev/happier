@@ -15,6 +15,7 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { toServerHostDisplay, toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 
@@ -31,12 +32,22 @@ export function resolveHomeDisplayAddress(profile: HomeDisplayProfile): string {
 }
 
 /**
- * The address this device connects through when it is not the one shared with other devices (the
- * canonical address), else null.
+ * The address to hand to other devices: the canonical one, which survives a Keep on this device. A
+ * canonical address that only works on the Home's own machine (localhost) reaches nobody else, so the
+ * address this device connects at stands in for it.
  */
+export function resolveHomeSharedAddress(profile: HomeDisplayProfile): string {
+    const connection = resolveHomeConnectionAddress(profile);
+    return toServerUrlDisplay(resolvePreferredShareableServerUrl({
+        canonicalServerUrl: profile.canonicalServerUrl ?? profile.serverUrl,
+        activeServerUrl: connection,
+    }) ?? connection);
+}
+
+/** The address this device connects through when it is not the one shared with other devices, else null. */
 export function resolveHomeDeviceOnlyAddress(profile: HomeDisplayProfile): string | null {
     const device = resolveHomeDisplayAddress(profile);
-    return device !== toServerUrlDisplay(profile.canonicalServerUrl ?? profile.serverUrl) ? device : null;
+    return device !== resolveHomeSharedAddress(profile) ? device : null;
 }
 
 /**

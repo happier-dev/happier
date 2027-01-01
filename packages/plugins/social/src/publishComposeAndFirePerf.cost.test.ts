@@ -147,10 +147,14 @@ function createHarness(options: Readonly<{
         get: rawStore.get,
     };
 
+    let actionHost: Awaited<ReturnType<typeof createPluginTestkit>>;
     const services = {
         storage: { account: { collection: () => collection } },
         actions: {
-            execute: async (id: string, raw: unknown) => {
+            execute: async (id: string | { pluginId: string; localId: string }, raw: unknown, options?: { signal?: AbortSignal }): Promise<unknown> => {
+                if (typeof id !== 'string' && id.pluginId === SOCIAL_PLUGIN_ID && id.localId === SOCIAL_ACTIONS.scheduleOnComputer) {
+                    return actionHost.invokeAction(id.localId, raw as JsonValue, invocationOptions({ signal: options?.signal }));
+                }
                 if (id === 'workflow.trigger.add') {
                     const parsed = getActionSpec(id).inputSchema.parse(raw);
                     const automationId = `automation-${automations.size + 1}`;
@@ -247,11 +251,12 @@ function createHarness(options: Readonly<{
     }
 
     async function openHost() {
-        return createPluginTestkit({
+        actionHost = await createPluginTestkit({
             manifest: social.manifest,
             module: social.plugin,
             services: services as unknown as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']>,
         });
+        return actionHost;
     }
 
     return {
@@ -458,7 +463,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         const host = await harness.openHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
-            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
+            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
                 project,
                 scheduledAt: 2000,
                 targets: [
@@ -519,7 +524,7 @@ describe('Social multi-target publishCompose & scheduled fire concurrency cost c
         const host = await harness.openHost();
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
-            await host.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
+            await host.invokeAction(SOCIAL_ACTIONS.schedule, {
                 project,
                 scheduledAt: 2000,
                 targets: [

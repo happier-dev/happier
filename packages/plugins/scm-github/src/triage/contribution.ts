@@ -1,3 +1,4 @@
+import { GITHUB_COMMENT_CREATE_ACTION_LOCAL_ID_V1 } from '../connectedAccounts/commentActionIds.js';
 import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
 import { githubDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
 import { LOCAL_ACT_ACTION_IDS } from '../actions/local/contracts.js';
@@ -146,7 +147,7 @@ export const GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 = Object.freeze({
   issueLabelRemove: 'github/issue/label-remove',
   commentEdit: 'github/comment/edit',
   commentDelete: 'github/comment/delete',
-  commentCreate: 'github/comment/create',
+  commentCreate: GITHUB_COMMENT_CREATE_ACTION_LOCAL_ID_V1,
 });
 
 /**

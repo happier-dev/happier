@@ -50,10 +50,12 @@ export function useProcessRowExit() {
       }, delay);
       timers.add(timer);
     };
-    schedule(delayMs, () => {
+    const begin = () => {
       schedule(PROCESS_ROW_EXIT_MS, finish);
       start();
-    });
+    };
+    if (delayMs > 0) schedule(delayMs, begin);
+    else begin();
   }, []);
 }
 

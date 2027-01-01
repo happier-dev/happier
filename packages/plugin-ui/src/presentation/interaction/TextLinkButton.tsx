@@ -1,16 +1,20 @@
 import type { ComponentType, ReactNode } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import type { HappierFocusable, HappierPortableStyle } from '../portableTypes.js';
 import { happierFocusRingStyle } from './focusVisible.js';
 import { HappierPressable } from './Pressable.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from './pressFeedback.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import { HappierText } from '../text/Text.js';
 
 export type HappierTextLinkButtonProps = Readonly<{
   label: string;
-  /** Links within prose retain its ink and stay underlined at rest. */
-  presentation?: 'standalone' | 'inline';
+  /**
+   * An `inline` link keeps its line's ink and stays underlined at rest. A `prose` link is that link among the words of
+   * one text, and breaks across lines with them.
+   */
+  presentation?: 'standalone' | 'inline' | 'prose';
   onPress: () => unknown;
   accessibilityLabel?: string;
   expanded?: boolean;
@@ -42,6 +46,7 @@ export type HappierTextLinkButtonProps = Readonly<{
 
 /** One inline operation owner for host links and Find notes, with host-bound text and theme. */
 export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactNode {
+  if (props.presentation === 'prose') return <ProseLink {...props} />;
   const action = (
     <HappierPressable
       testID={props.testID}
@@ -86,4 +91,43 @@ export function HappierTextLinkButton(props: HappierTextLinkButtonProps): ReactN
     </HappierPressable>
   );
   return props.note ? <props.Text style={props.note.style}>{`${props.note.text} · `}{action}</props.Text> : action;
+}
+
+/** A glyph in a text stands on the baseline; this centres it on the words. */
+const PROSE_GLYPH = { transform: [{ translateY: 2 }] } as const;
+
+/** A box inside a text is one unbreakable block on every platform, so this link has none: it is text in the text. */
+function ProseLink(props: HappierTextLinkButtonProps): ReactNode {
+  const words = <>
+    <props.Text style={{ ...props.labelStyle, textDecorationLine: 'underline' }}>{props.label}</props.Text>
+    {props.trailing ? <>{'\u00a0'}<View style={PROSE_GLYPH}>{props.trailing}</View></> : null}
+  </>;
+  if (Platform.OS !== 'web') return (
+    <HappierText testID={props.testID} nativeID={props.nativeID} accessibilityRole="link"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      {...(props.disabled ? { style: { opacity: 0.4 } } : { onPress: () => { void props.onPress(); } })}>{words}</HappierText>
+  );
+  return (
+    <HappierPressable
+      testID={props.testID}
+      nativeID={props.nativeID}
+      controlRef={props.controlRef}
+      accessibilityRole="link"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      expanded={props.expanded}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      // Its neighbours are the sentence's own lines, so the hit area stays on the words.
+      hitReach={{ left: 0, right: 0, top: 0, bottom: 0 }}
+      style={(state) => ({
+        // The web's own value: React Native's style type doesn't know it, React Native Web lays it out.
+        display: 'inline' as never,
+        borderRadius: 4,
+        opacity: state.disabled ? 0.4 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
+        ...happierFocusRingStyle({ visible: state.focused, color: props.focusColor }),
+      })}
+    >
+      {words}
+    </HappierPressable>
+  );
 }

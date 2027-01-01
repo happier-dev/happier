@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { deriveSessionAuthoringSnapshot } from '@/sync/domains/sessionAuthoring/deriveSessionAuthoringSnapshot';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { resolveSessionInputModes } from '@/sync/store/domains/resolveSessionInputModes';
+import type { Session } from '@/sync/domains/state/storageTypes';
+
+import { buildLiveSessionAuthoringContext } from './buildLiveSessionAuthoringContext';
 import type { LiveSessionAuthoringContext } from './sessionAuthoringContext';
 import { resolveSessionComposerStateFromAuthoringContext } from './resolveSessionComposerStateFromAuthoringContext';
 
@@ -28,6 +34,37 @@ const BASE_SESSION = {
 } as const;
 
 describe('resolveSessionComposerStateFromAuthoringContext', () => {
+    it('displays Automatic after opening an App-authored Gemini Session', () => {
+        const session = createSessionFixture({
+            ...BASE_SESSION,
+            metadata: {
+                ...BASE_SESSION.metadata,
+                flavor: 'gemini',
+                modelOverrideV1: { v: 1, updatedAt: 42, modelId: 'auto' },
+            },
+            modelMode: 'auto',
+        });
+        const modes = resolveSessionInputModes({ session, nowMs: 43 });
+        expect(resolveSessionComposerStateFromAuthoringContext({
+            kind: 'liveSession', session,
+            snapshot: deriveSessionAuthoringSnapshot({ session }),
+        }).modelMode).toBe('default');
+        expect(modes.modelModeUpdatedAt).toBe(42);
+    });
+
+    it('displays Automatic using shared Agent presentation in a bounded Gemini composer', () => {
+        const context = buildLiveSessionAuthoringContext({
+            session: {
+                ...BASE_SESSION,
+                metadataLayoutVersion: 1,
+                metadata: { v: 1, agentPresentation: { agentId: 'gemini' } } as unknown as Session['metadata'],
+                ownerMetadataView: null,
+                composerOptionsInput: { modelOverrideV1: { v: 1, updatedAt: 42, modelId: 'auto' } },
+            },
+        });
+        expect(resolveSessionComposerStateFromAuthoringContext(context).modelMode).toBe('default');
+    });
+
     it('uses the fallback agent when the live-session snapshot agent is blank', () => {
         const context: LiveSessionAuthoringContext = {
             kind: 'liveSession',

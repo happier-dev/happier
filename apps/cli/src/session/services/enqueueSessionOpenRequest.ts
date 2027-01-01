@@ -4,10 +4,11 @@ import {
   SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
   SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 
 import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
-import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2DeliveryEntryByLocalIdFromServer, type PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
+import { enqueuePendingQueueV2MessageViaHttp, readPendingQueueV2DeliveryEntryByLocalIdFromServer, settlePendingQueueV2ResumeFailure, type PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -42,6 +43,8 @@ export async function readSessionStartSignInHold(params: Parameters<typeof readP
   const hold = projectSessionStartSignInHold(request);
   return hold ? { ...hold, message: 'Your sign-in for this Session has to be renewed. Open the Happier app once, then the Session starts.' } : null;
 }
+
+type RequestedSessionStartResult = InactiveSessionResumeResult & Readonly<{ details?: PendingActivationFailureDetailsV1 }>;
 
 type SessionStartObservation = Readonly<{
   token: string; sessionId: string; machineId?: string; signal?: AbortSignal; deadlineMs?: number;
@@ -96,19 +99,22 @@ export async function waitForReplacementSessionStart(params: SessionStartObserva
 export async function waitForRequestedSessionStart(params: Readonly<{
   token: string; sessionId: string; localId: string; machineId?: string; describeOffline?: () => Promise<string | null>;
   signal?: AbortSignal;
-}>): Promise<InactiveSessionResumeResult> {
-  return await observeSessionStart<InactiveSessionResumeResult>(params, async () => {
+}>): Promise<RequestedSessionStartResult> {
+  return await observeSessionStart<RequestedSessionStartResult>(params, async () => {
     const request = await readPendingQueueV2DeliveryEntryByLocalIdFromServer(params);
     const session = await fetchSessionById({ ...params, reason: 'session-action' });
     if (!session) return { ok: false, code: 'session_not_found', message: 'Session not found' };
     const start = session.pendingActivationAuthorization;
     if (start?.status === 'failed' && start.requestId === params.localId) {
       const failure = session.pendingActivationFailureDetails;
-      return { ok: false, code: 'resume_failed',
+      const result = { ok: false as const, code: 'resume_failed' as const,
         message: 'The computer of this Session could not start it',
         ...(failure ? { details: failure } : {}),
         ...(failure?.spawnErrorCode ? { spawnErrorCode: failure.spawnErrorCode } : {}),
         ...(failure?.runtimeReason ? { runtimeFailureReason: failure.runtimeReason } : {}) };
+      await settlePendingQueueV2ResumeFailure({ token: params.token, sessionId: params.sessionId, localId: params.localId,
+        ...(params.signal ? { signal: params.signal } : {}), reason: 'resume_failed' }).catch(() => undefined);
+      return result;
     }
     if (request === null || request.status === 'discarded') {
       return session.active === true ? { ok: true }

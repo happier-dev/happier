@@ -4,9 +4,10 @@ import {
   type BrowserAutomationActionRequestV1,
 } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserCommandDispatchResultV1 } from '@happier-dev/protocol';
+import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { describe, expect, it, vi } from 'vitest';
 
-import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { createBrowserAutomationDaemonService } from './service';
 import type { BrowserAutomationAdapter } from './adapters/types';
@@ -153,6 +154,23 @@ describe('browser automation daemon service', () => {
     } finally { release(); service.dispose(); }
   });
 
+  it('masks registered secrets in the Browser check result handed to a Workflow', async () => {
+    const secret = 'fixture private value for Workflow check';
+    const release = registerTranscriptSecret(secret);
+    const service = createBrowserAutomationDaemonService({ adapter: {
+      ...readOnlyAdapter(),
+      execute: async () => ({ status: 'succeeded', fidelity: 'cdp', trustedInput: true,
+        resultSummary: { check: { met: false, expected: 'A ready invoice', observed: `Invoice for ${secret}` } } }),
+    } });
+    try {
+      const result = await service.execute(request({
+        requestedBy: 'system', actionKind: 'check',
+        payload: { locator: '#invoice', expect: { kind: 'text', match: 'equals', value: 'A ready invoice' } },
+      }), { workflowAction: true }, BROWSER_AUTOMATION_CHECK_ACTION_ID_V1);
+      expect(result.check).toEqual({ met: false, expected: 'A ready invoice', observed: `Invoice for ${TRANSCRIPT_SECRET_REDACTED}` });
+    } finally { release(); service.dispose(); }
+  });
+
   it('uses the Browser event as the chapter identity and withholds proof for a reused request ID', async () => {
     const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
     const chapters: string[] = [];
@@ -214,8 +232,7 @@ describe('browser automation daemon service', () => {
       else if (boundary === 'handBack') await service.handBack({ ...view, authority: 'present_user' });
       else if (boundary === 'close') service.closeView(view);
       else service.dispose();
-      await Promise.resolve();
-      expect(pointerHeld).toBe(false);
+      await vi.waitFor(() => expect(pointerHeld).toBe(false));
     } finally { service.dispose(); }
   });
 
@@ -341,10 +358,13 @@ describe('browser automation daemon service', () => {
       adapterKind: 'chromiumSidecar',
       execute: async input => {
         physicalActions.push(input.actionKind);
-        if (input.actionKind === 'click') await click;
-        return { status: input.actionKind === 'click' || snapshotSucceeds ? 'succeeded' : 'failed',
+        if (input.actionKind === 'click') {
+          await click;
+          return { status: 'canceled', fidelity: 'cdp', trustedInput: true, errorCode: 'user_canceled', interruptionCompletion: 'uncertain' };
+        }
+        return { status: snapshotSucceeds ? 'succeeded' : 'failed',
           fidelity: 'cdp', trustedInput: true,
-          ...(input.actionKind === 'snapshot' && !snapshotSucceeds ? { errorCode: 'runtime_unavailable' as const } : {}) };
+          ...(!snapshotSucceeds ? { errorCode: 'runtime_unavailable' as const } : {}) };
       },
     } });
     const events: unknown[] = [];
@@ -469,7 +489,7 @@ describe('browser automation daemon service', () => {
       expect(await service.execute(request())).toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
     } finally { service.dispose(); }
   });
-  it('publishes the active target only while its admitted action owns the page', async () => {
+  it('names what the action works on until that action settles, also while a person stops it', async () => {
     let release: () => void = () => undefined;
     const pending = new Promise<void>(resolve => { release = resolve; });
     const target = { x: 0.5, y: 0.5, width: 0.2, height: 0.1 };
@@ -486,8 +506,11 @@ describe('browser automation daemon service', () => {
       const action = service.execute(request({ actionKind: 'click', payload: { selector: '#go' } }));
       expect(service.getStatus(view)).toMatchObject({ activeActionKind: 'click', activeTarget: target });
       const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
-      expect(service.getStatus(view).activeTarget).toBeUndefined();
-      release(); await action; await takeover;
+      expect(service.getStatus(view)).toMatchObject({ controller: 'human', interruptionSettling: true, activeTarget: target });
+      release();
+      // It was finished before it could be stopped: said as done, or the Agent would do it again.
+      expect(await action).toMatchObject({ status: 'succeeded', resultSummary: { interruptionCause: 'human_interrupted' } });
+      expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
       expect(service.getStatus(view).activeTarget).toBeUndefined();
       expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'controllerChanged', state: expect.objectContaining({ activeTarget: target }) })]));
     } finally { release(); service.dispose(); }
@@ -590,7 +613,7 @@ describe('browser automation daemon service', () => {
       adapterKind: 'chromiumSidecar',
       execute: vi.fn(async () => {
         await gate;
-        return { status: 'succeeded' as const, fidelity: 'cdp' as const, trustedInput: false };
+        return { status: 'canceled' as const, fidelity: 'cdp' as const, trustedInput: false, errorCode: 'user_canceled' as const, interruptionCompletion: 'uncertain' as const };
       }),
     };
     const service = createBrowserAutomationDaemonService({ adapter });
@@ -626,7 +649,7 @@ describe('browser automation daemon service', () => {
         adapterKind: 'chromiumSidecar',
         execute: vi.fn(async () => {
           await gate;
-          return { status: 'succeeded' as const, fidelity: 'cdp' as const, trustedInput: false };
+          return { status: 'canceled' as const, fidelity: 'cdp' as const, trustedInput: false, errorCode: 'user_canceled' as const, interruptionCompletion: 'uncertain' as const };
         }),
       },
     });

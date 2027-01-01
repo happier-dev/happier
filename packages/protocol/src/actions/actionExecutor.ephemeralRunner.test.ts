@@ -1,5 +1,5 @@
+import { runnerActivationKeyFixture } from '../ephemeralRunner/runnerActivationKey.testkit.js';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
 
@@ -16,7 +16,7 @@ const createRequest = {
   draftId: 'draft-runner-action',
   homeServerIdentityId: 'srv_runner_action',
   activationSigningPublicKey: encodeBase64(
-    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
+    runnerActivationKeyFixture(new Uint8Array(32).fill(7)).publicKey,
     'base64url',
   ),
   activationExpiresAt: null,

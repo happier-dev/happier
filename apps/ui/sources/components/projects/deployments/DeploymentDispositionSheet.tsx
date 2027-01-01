@@ -32,7 +32,6 @@ import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import type { createDeploymentActions } from './deploymentActions';
 import { deploymentTeardownVolumeKey, DeploymentActionFailureV1Schema, DeploymentTeardownRefusalDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTabState } from './DeploymentTabState';
-import { offerPendingBrokerGrantCloses } from './DeploymentBrokerGrantWithdrawal';
 import { deploymentVolumeConfirmationText as volumeConfirmationText, deploymentVolumeLabel as volumeLabel } from './deploymentPresentation';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -97,8 +96,6 @@ export type DeploymentDispositionSheetInput = Readonly<{
   onApproval: (artifactId: string) => void;
   /** The receipt owns the state and provider facts for the submitted removal. */
   onRemovalReceipt?: (deploymentId: string) => void;
-  /** Retries the platform access closes a removal left pending, from this result. */
-  closeBrokerGrants?: ReturnType<typeof createDeploymentActions>['closeBrokerGrants'] | null;
   /** The subject is gone; the page leaves it. */
   onDone: (outcome: Extract<DeploymentEnvironmentDeletionOutcome, { kind: 'deleted' | 'unlinked' }>) => void;
 }>;
@@ -244,7 +241,6 @@ function DeploymentDispositionSheet(
         }
       }
       onDone(outcome);
-      await offerPendingBrokerGrantCloses(props.closeBrokerGrants ?? null, outcome.pendingBrokerGrantCloses);
       return;
     }
     if (outcome.kind === 'approval') {
@@ -371,6 +367,12 @@ function DeploymentDispositionSheet(
             key: 'frees',
             label: t('projects.deployments.factFrees'),
             value: t('projects.deployments.factFreesValue', { machine }),
+          }] : []),
+          // Nothing is stopped there now, so the volumes an earlier stop kept stay as they are.
+          ...(!props.running && !teardownRequired && !props.neverDeployed && props.machine ? [{
+            key: 'keeps-running',
+            label: t('projects.deployments.factKeepsRunning'),
+            value: t('projects.deployments.factKeepsRunningValue', { machine }),
           }] : []),
           // A never-deployed Environment has no history or backups to keep.
           ...(props.neverDeployed ? [] : [{

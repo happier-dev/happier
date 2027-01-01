@@ -21,7 +21,7 @@ export function createExtensionTabHandoff(input: Readonly<{
         browserContext: captureBrowserContext(redactExtensionBridgeCapturePayload({
           mode: 'tab', destination: 'active_session', payload: {},
           ...(title === undefined ? {} : { title }), ...(url === undefined ? {} : { url }),
-        })),
+        }), { includeTabHandoffReference: true }),
         ...(sessionId ? { sessionId } : {}),
       },
       context: input.context,

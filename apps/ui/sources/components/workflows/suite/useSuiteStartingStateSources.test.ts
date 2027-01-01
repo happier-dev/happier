@@ -80,7 +80,7 @@ async function openSources(databases = false) {
     return hook.getCurrent()!;
 }
 
-it('offers the scripts of the Project whose folder the suite runs in', async () => {
+it('offers only named scripts of the Project whose folder the suite runs in', async () => {
     const asked: unknown[] = [];
     const manifest = { version: 1, scripts: { 'db:reset': { execution: 'portable', source: { kind: 'command', command: 'pnpm db:reset' } } } };
     homes.answer(homeId, 'POST /v1/actions/projects.inspect', { select: body => {
@@ -88,7 +88,8 @@ it('offers the scripts of the Project whose folder the suite runs in', async () 
         asked.push(envelope.input);
         return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId, execution: { ok: true,
             result: ProjectDefinitionInspectOutputSchema.parse({ revision: 'one', importCandidates: [],
-                detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+                detection: { entries: [{ usage: 'script', source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'test' } }],
+                    toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
                 definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest } },
                 effectiveDefinition: { effectiveManifest: manifest, origins: [] } }) } }) };
     } });

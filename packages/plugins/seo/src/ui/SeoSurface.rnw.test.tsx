@@ -3423,7 +3423,6 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     // No post was tagged, so nothing asked whether Social is there.
     expect(mounted.byTestId('seo-referral-posts')?.textContent).not.toContain('Social is not installed');
     } else {
-      expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
       const actions = executeAction.mock.calls.map(([call]) => call.action);
       expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(collector ? 0 : 1);
       await vi.waitFor(() => expect(mounted!.byTestId('seo-bots')?.textContent)
@@ -3592,7 +3591,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         // The post is not on the first page of the history, and another one is.
         return json((call.input as { cursor?: string }).cursor === undefined
           ? { items: [{ publicToken: 'post.other', parts: [{ text: 'Another post' }], outcome: null }], nextCursor: 'more' }
-          : { items: [{ publicToken: publicationKey, parts: [{ text: 'The first roses\n\nare open.' }, { text: 'Second part' }],
+          : { items: [{ publicToken: publicationKey, parts: [{ text: 'The first roses\n\nare open: https://fernhill.example/roses?utm_source=x&happier_post=post.exact' }, { text: 'Second part' }],
             outcome: { status: 'published', publishedAt } }], nextCursor: 'never-read' });
       }
       if (localId === SEO_ACTION_IDS.sitesList)
@@ -3638,15 +3637,17 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     })]]);
     // Each row is named by its post, from Social's own history, read only until every counted post is found.
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referral-posts')?.textContent)
-      .toContain(discoveryRefusal ? 'Social post' : `The first roses are open.${formatSeoWeekdayDay(publishedAt, createSurfaceContextFixture().locale)} · `));
+      .toContain(discoveryRefusal ? 'Social post' : `The first roses are open${formatSeoWeekdayDay(publishedAt, createSurfaceContextFixture().locale)} · `));
     expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
       .toHaveLength(discoveryRefusal ? 1 : 2);
     expect(openSurface).not.toHaveBeenCalled();
     if (!goal) expect(mounted.text()).toContain('Choose a goal');
-    const postLine = one ? '1 visit · 1 conversionOpen post' : goal ? '3 visits · 0 conversions' : '3 visits';
+    const postLine = one ? '1 visit · 1 conversion' : goal ? '3 visits · 0 conversions' : '3 visits';
     const destination = expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey } });
     expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain(postLine);
-    await mounted.pressByName('Open post');
+    const openRow = (await mounted.kit.getAllByRole('button'))
+      .find(({ name }) => name?.includes(discoveryRefusal ? 'Social post' : 'The first roses are open'));
+    await act(async () => mounted!.kit.press(openRow!));
     expect(openSurface).toHaveBeenCalledExactlyOnceWith(destination);
     if (outage) {
       expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');

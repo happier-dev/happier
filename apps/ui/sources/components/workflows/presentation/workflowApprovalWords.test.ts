@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { buildAskMeApprovalProfileIdV1, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { t } from '@/text';
 
@@ -34,6 +34,8 @@ describe('what a step without its own approval profile says', () => {
 
     it('names where a chosen profile comes from', () => {
         expect(format({ workflow: careful.id, starts: [runNow, { trigger: null }] })).toEqual({ label: fromWorkflow('Careful') });
+        expect(format({ workflow: buildAskMeApprovalProfileIdV1(careful.id), starts: [runNow] }))
+            .toEqual({ label: fromWorkflow(`${t('leveledSettings.involvement.ask')} · Careful`) });
         // Account settings chosen on the workflow are a real choice, never "nothing chosen".
         expect(format({ workflow: null, starts: [runNow] }, 'Hands off')).toEqual({ label: yourSettings });
     });

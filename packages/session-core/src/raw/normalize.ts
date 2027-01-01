@@ -1,5 +1,6 @@
 import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { TranscriptQuestionFormV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { formatClaudeShellOutputMarkdown, readClaudeAssistantModelId, readClaudeRelayedShellRow, readClaudeShellOutputText } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
@@ -17,7 +18,7 @@ import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/m
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { CHANGED_PLAN_OPENING, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ToolCall } from '../messages/messageTypes.js';
 import { z } from 'zod/mini';
 
@@ -55,7 +56,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability' | 'nativeChoice' | 'questionFormV1' | 'revisesPlanRequestId' | 'kind'>;
         name: string;
         input: any;
         description: string | null;
@@ -1234,6 +1235,8 @@ function normalizeParsedRawRecord(
                 const pending = ownPermission?.status === 'pending' ? ownPermission : null;
                 const choices = ownPermission?.nativeChoices !== undefined
                     ? NativePermissionChoicesV1Schema.safeParse(ownPermission.nativeChoices) : null;
+                const questionForm = pending?.questionFormV1 === undefined
+                    ? null : TranscriptQuestionFormV1Schema.safeParse(pending.questionFormV1);
                 const nativeChoice = outcome && ownPermission?.nativeChoice !== undefined
                     ? NativePermissionChoiceAnswerV1Schema.safeParse(ownPermission.nativeChoice) : null;
                 const availability = pending ? getNativePermissionChoiceAvailabilityListSchema().safeParse(pending.nativeChoiceAvailability) : null;
@@ -1241,18 +1244,27 @@ function normalizeParsedRawRecord(
                 const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
                     && (turnId || structuredSidechain.sidechainId)
                     ? { toolCallId: ownPermission.toolCallId, ...(turnId ? { turnId } : {}) } : {};
-                const reason = outcome === 'denied' ? readWorkspaceWriteRefusalReasonV1(ownPermission?.reason) : undefined;
+                const reason = outcome !== 'denied' ? undefined
+                    : ownPermission?.reason === CHANGED_PLAN_OPENING ? CHANGED_PLAN_OPENING
+                    : readWorkspaceWriteRefusalReasonV1(ownPermission?.reason);
+                const revisesPlanRequestId = ownPermission?.revisesPlanRequestId;
+                const revision = typeof revisesPlanRequestId === 'string' && revisesPlanRequestId.length > 0
+                    ? { revisesPlanRequestId } : {};
+                const structuredQuestion = pending !== null && isStructuredAgentQuestion({ toolName });
                 const permission = outcome ? {
-                    status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
+                    ...revision, status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
                     ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...(nativeChoice?.success ? { nativeChoice: nativeChoice.data } : {}),
-                } : pending && (choices?.success || isStructuredAgentQuestion({ toolName })) ? {
-                    status: 'pending' as const,
+                } : pending && (choices?.success || structuredQuestion) ? {
+                    ...revision, status: 'pending' as const,
+                    // A native choice bundle is an ordinary permission offer unless it asks a structured question.
+                    ...(choices?.success && !structuredQuestion ? { kind: 'permission' as const } : {}),
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),
                     ...(choices?.success ? { nativeChoices: choices.data } : {}),
                     ...link,
                     ...(availability?.success ? { nativeChoiceAvailability: availability.data } : {}),
+                    ...(questionForm?.success ? { questionFormV1: questionForm.data } : {}),
                 } : undefined;
                 if (shouldSuppressEmptyCanonicalTurnDiffToolCall({
                     toolName,

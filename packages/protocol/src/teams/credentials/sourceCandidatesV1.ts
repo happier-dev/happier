@@ -17,6 +17,7 @@ import {
   QualifiedConnectedAccountPurposeBindingAccountTargetV1Schema,
   QualifiedConnectedAccountPurposeBindingGroupTargetV1Schema,
 } from '../../connect/connectedAccountPurposeBindings.js';
+import { DeploymentIdentifierV1Schema } from '../../deployments/deploymentIdentifiersV1.js';
 import { ProviderConnectionIdSchema } from '../../providers/ids.js';
 
 /**
@@ -41,6 +42,7 @@ export const TeamCredentialSourceLocatorV1Schema = lazyZodSchema(() => z.discrim
     kind: z.literal('provider_connection'),
     connectionId: ProviderConnectionIdSchema,
   }),
+  z.strictObject({ v: z.literal(1), kind: z.literal('saved_secret'), resourceId: DeploymentIdentifierV1Schema }),
 ]));
 export type TeamCredentialSourceLocatorV1 = z.infer<typeof TeamCredentialSourceLocatorV1Schema>;
 
@@ -105,6 +107,8 @@ export function teamCredentialSourceLocatorV1(
       return { v: 1, kind: source.kind, target: source.target };
     case 'provider_connection':
       return { v: 1, kind: source.kind, connectionId: source.connectionId };
+    case 'saved_secret':
+      return { v: 1, kind: source.kind, resourceId: source.resourceId };
   }
 }
 
@@ -118,6 +122,8 @@ export function teamCredentialSourceLocatorKeyV1(source: TeamCredentialSourceLoc
         source.target.service.localId, source.target.groupId]);
     case 'provider_connection':
       return JSON.stringify(['provider_connection', source.connectionId]);
+    case 'saved_secret':
+      return JSON.stringify(['saved_secret', source.resourceId]);
   }
 }
 
@@ -201,7 +207,7 @@ export type TeamCredentialSourceCandidateListInputV1 = z.infer<
  */
 export const TeamCredentialSourceCandidateListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   candidates: z.array(TeamCredentialSourceCandidateV1Schema),
-  supportedKinds: z.array(z.enum(['connected_account', 'connected_pool', 'provider_connection'])),
+  supportedKinds: z.array(z.enum(['connected_account', 'connected_pool', 'provider_connection', 'saved_secret'])),
   /** Members whose Account is Plain: direct delivery would give them a readable copy. Empty for a Plain sharer. */
   unencryptedMembers: z._default(z.array(z.strictObject({
     teamMembershipId: z.string().check(z.minLength(1)),
@@ -253,5 +259,7 @@ export function teamCredentialSourceCandidateIdV1(
         source.credentialSlotId,
         source.connectionSecurityFingerprint,
       ]);
+    case 'saved_secret':
+      return JSON.stringify(['saved_secret', source.resourceId, source.resourceRevision]);
   }
 }

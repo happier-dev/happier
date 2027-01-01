@@ -11,7 +11,7 @@ import { t } from '@/text';
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { VersionPicture } from './VersionPicture';
 
-const FANNED = 4;
+const FANNED = 5, FANNED_PHONE = 3;
 
 /** Flags that can go together: a small fan of them, what they have in common, and one thing to do. */
 export const FlagPile = React.memo(function FlagPile({ testID, title, body, pictures, action, phone, children }: Readonly<{
@@ -24,15 +24,16 @@ export const FlagPile = React.memo(function FlagPile({ testID, title, body, pict
     children: React.ReactNode;
 }>) {
     const [open, setOpen] = React.useState(false);
+    const fanned = phone ? FANNED_PHONE : FANNED;
     return (
         <View testID={testID} style={styles.pile}>
             <ExpandableItem expanded={open} onExpandedChange={setOpen} showDivider={false} header={() => (
                 <View style={[styles.head, phone ? styles.headPhone : null]}>
-                    {phone ? null : <View style={styles.fan} pointerEvents="none" importantForAccessibility="no-hide-descendants" aria-hidden>
-                        {pictures.slice(0, FANNED).map((picture, index) => <View key={index} style={[styles.card, { left: index * 34 }]}><VersionPicture version={picture} heightPx={56} /></View>)}
-                    </View>}
+                    <View style={[styles.fan, { width: 84 + (Math.min(fanned, pictures.length) - 1) * 34 }]} pointerEvents="none" importantForAccessibility="no-hide-descendants" aria-hidden>
+                        {pictures.slice(0, fanned).map((picture, index) => <View key={index} style={[styles.card, { left: index * 34 }]}><VersionPicture version={picture} heightPx={56} /></View>)}
+                    </View>
                     <View style={styles.words}>
-                        <Text variant="label" emphasis="semiBold" style={styles.title}>{title}</Text>
+                        <Text variant="heading" emphasis="semiBold" style={styles.title}>{title}</Text>
                         <Text variant="body" style={styles.body}>{body}</Text>
                     </View>
                     <View style={styles.buttons}>
@@ -51,11 +52,11 @@ const styles = StyleSheet.create((theme) => ({
     pile: { borderRadius: theme.borderRadius.xl, backgroundColor: theme.colors.surface.inset, paddingHorizontal: theme.space.s14, marginHorizontal: -theme.space.s14 },
     head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s20, paddingVertical: theme.space.s14 },
     headPhone: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s10 },
-    fan: { width: 84 + (FANNED - 1) * 34, height: 56 },
+    fan: { height: 56 },
     card: { position: 'absolute', top: 0, width: 84, borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.base },
     words: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary },
     body: { color: theme.colors.text.secondary },
-    buttons: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
+    buttons: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s16 },
     rows: { paddingBottom: theme.space.s8 },
 }));

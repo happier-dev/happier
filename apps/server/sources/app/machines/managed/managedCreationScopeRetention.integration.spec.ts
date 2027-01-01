@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
@@ -23,7 +25,6 @@ import {
     MachineProvisionerPowerResultV1Schema,
     defineMachineProvisionerSchemas,
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedMetadataControlAdmissionOutputV1Schema, type ManagedCommittedIdleEvidenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent, submitManagedIntent } from './managedMutations';
@@ -422,14 +423,14 @@ describe('creation scope retention at the real archive owner', () => {
 
     it.each(['retention policy', 'marked Workflow completion'] as const)('uses the controller and signed guest idle evidence for %s', async scenario => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controller = await db.machine.create({
             data: {
                 id: randomUUID(),
                 accountId: custodian.id,
                 active: true,
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
                 metadata: '{}',
                 pluginMaterializationRevision: BigInt(1),
             },
@@ -513,7 +514,7 @@ describe('creation scope retention at the real archive owner', () => {
         const resource = { contributionRef: provider, schemaVersion: 1, value: {} };
 
         const makeGuest = async () => {
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machineId = randomUUID();
             const installationId = randomUUID();
             await db.machine.create({
@@ -522,7 +523,7 @@ describe('creation scope retention at the real archive owner', () => {
                     accountId: custodian.id,
                     metadata: '{}',
                     installationId,
-                    installationPublicKey: new Uint8Array(keys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 },
             });
             return { keys, machineId, installationId };

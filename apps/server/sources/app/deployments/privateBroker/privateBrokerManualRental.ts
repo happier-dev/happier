@@ -1,3 +1,5 @@
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
@@ -44,7 +46,7 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
         if (!homeUrl || Date.now() >= deadlineAt) return reply.code(409).send(brokerUnavailable());
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: rental.account_id, managedId, installationId: installation.installationId });
         if (target.machineId !== machineId || target.installationId !== installation.installationId
-            || target.installationEd25519Pk !== installation.installationEd25519Pk
+            || target.installationMlDsa65Pk !== installation.installationMlDsa65Pk
             || target.installationXWingPk !== installation.installationXWingPk) {
             return reply.code(409).send(brokerFailure('machine_identity_mismatch'));
         }
@@ -74,11 +76,14 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
                 };
                 const guestStart = { executor: provisioned.nativeExecutor, service: provisioned.service, signal };
                 if (registration) {
+                    const seed = settings.rentalReceiptSeed;
+                    const rentalBroker = seed ? { brokerId: settings.brokerId,
+                        receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') } : undefined;
                     await runHostedGuestBootstrap({
                         ...guestStart,
                         homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
                         managedEnrollment: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: operationId },
-                        registration: { ...registration, renterTrust: rental.renter_encryption_public_key === null ? { kind: 'plain' } : {
+                        registration: { ...registration, rentalBroker, renterTrust: rental.renter_encryption_public_key === null ? { kind: 'plain' } : {
                             accountMlDsa65Pk: rental.renter_signing_public_key,
                             accountXWingPk: rental.renter_encryption_public_key,
                         } },

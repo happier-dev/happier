@@ -6,6 +6,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 
 import { renderScreen } from '@/dev/testkit';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -14,6 +15,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
 import { ResultPicture } from './ResultPicture';
+import { ReturnedEdition } from './ReturnedEdition';
 import { ReturnedResults } from './ReturnedResults';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -132,6 +134,46 @@ describe('ResultPicture', () => {
         expect(closed()).not.toContain('Words from the shared edition');
         expect(screen.getTextContent()).not.toContain('Newest words');
         expect(screen.getTextContent()).not.toContain('Private stored title');
+        await screen.unmount();
+    });
+
+    it('says of a copy its Home keeps from the reader that it can’t be opened, and not of one that only failed to load', async () => {
+        const reads: string[] = [];
+        const served = await serveActionHomes({ homes: [
+            { key: 'closed', serverUrl: 'https://closed-copy.test', accountId: 'nora', currentAccount: true },
+            { key: 'down', serverUrl: 'https://down-copy.test', accountId: 'tom' },
+            { key: 'keyless', serverUrl: 'https://keyless-copy.test', accountId: 'ana' },
+        ], route: request => {
+            // Ana has access, and the Home-managed storage of her Account holds no key: the Home sends what it is, not what it says.
+            if (request.home === 'keyless' && request.path === '/v1/artifacts/copy') return Response.json({ error: 'recipient_key_unavailable', reason: 'plain_account' }, { status: 409 });
+            if (request.home === 'keyless' && request.path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body, artifactId => ({ artifactId, ok: true,
+                artifact: { id: artifactId, ownerAccountId: 'ella', access: 'view', publicAudience: 'none', encryptionMode: 'e2ee', kindHint: 'html',
+                    availability: { kind: 'locked', reason: 'encryption_material_unavailable' }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
+            if (request.path.startsWith('/v1/artifacts/copy')) {
+                reads.push(request.home);
+                return request.home === 'closed' ? Response.json({ error: 'Artifact not found' }, { status: 404 })
+                    : Response.json({ error: 'internal' }, { status: 500 });
+            }
+            const init = { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, init) ?? undefined;
+        } });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const row = (key: 'closed' | 'down' | 'keyless') => <ReturnedEdition testID={key} serverId={served.homes[key]!.id} artifactId="copy" bodyVersion={1} title="Stock list" posted />;
+        const screen = await renderScreen(<View>{row('closed')}{row('down')}{row('keyless')}</View>, { createNodeMock: () => ({}) });
+        await act(async () => { [...screenOf.values()].forEach(notify => notify(true)); });
+        await waitForHomeGovernance(() => {
+            expect(reads).toContain('down');
+            expect(screen.getTextContent(screen.findByTestId('closed')!)).toContain('sessionWork.cameBack.copyWithheld');
+            expect(screen.getTextContent(screen.findByTestId('keyless')!)).toContain('sessionWork.cameBack.copyWithheld');
+        });
+        expect(screen.findByTestId('keyless')!.props.onPress).toBeUndefined();
+        expect(screen.getTextContent(screen.findByTestId('closed')!)).toContain('Stock list');
+        expect(screen.findByTestId('closed')!.props.onPress).toBeUndefined();
+        expect(screen.getTextContent(screen.findByTestId('down')!)).not.toContain('sessionWork.cameBack.copyWithheld');
+        expect(screen.findByTestId('down')!.props.onPress).toBeTypeOf('function');
+        // Nothing asks again for what stays closed.
+        expect(reads.filter(home => home === 'closed')).toHaveLength(1);
         await screen.unmount();
     });
 

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
 import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
@@ -94,6 +96,9 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
         boundary.openUrl.mockResolvedValue(undefined);
         boundary.request.mockImplementation(async (input) => {
             const url = new URL(String(input));
+            if (url.pathname === '/v1/features') return Response.json(
+                createRootLayoutFeaturesResponse({ capabilities: { server: { webappUrl: 'https://private-app.example.test' } } }),
+            );
             if (url.pathname === '/v1/connect/external/github/params') return Response.json({
                 url: 'https://github.example.test/authorize?state=connect',
                 purpose: 'team_admission', teamId: 'team-1', admissionReference: 'connect-attempt-1',
@@ -154,10 +159,13 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
         // One authenticated connect start at the exact Home, proven by the saved bearer;
         // the provisioning start (whose fresh seed would become a new Account) never runs.
         expect(requests().map(({ url }) => `${url.origin}${url.pathname}`)).toEqual([
+            'http://127.0.0.1:49151/v1/features',
             'http://127.0.0.1:49151/v1/connect/external/github/params',
         ]);
-        const [connect] = requests();
-        expect(Object.fromEntries(connect!.url.searchParams)).toEqual({ purpose: 'team_admission', teamId: 'team-1', origin: 'team' });
+        const [, connect] = requests();
+        expect(Object.fromEntries(connect!.url.searchParams)).toEqual({
+            purpose: 'team_admission', teamId: 'team-1', origin: 'team', desktopCallbackScheme: resolveAppUrlScheme(),
+        });
         const headers = new Headers(connect!.init?.headers);
         expect(headers.get('Authorization')).toBe('Bearer existing-account-token');
         expect(headers.get('x-happier-home-client-certificate-admission')).toBe('local-certificate-admission');
@@ -188,9 +196,10 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
 
         expect(boundary.alert).not.toHaveBeenCalled();
         expect(requests().map(({ url }) => `${url.origin}${url.pathname}`)).toEqual([
+            `${endpoint}/v1/features`,
             `${endpoint}/v1/auth/external/github/params`,
         ]);
-        const [start] = requests();
+        const [, start] = requests();
         // The keyed start carries a freshly minted public key for the new Account.
         expect(start!.url.searchParams.get('publicKey')).toEqual(expect.any(String));
         expect(start!.url.searchParams.get('proofHash')).toMatch(/^[a-f0-9]{64}$/);

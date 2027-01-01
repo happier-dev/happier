@@ -70,9 +70,9 @@ it.each([390, 1440])('right-aligns the Machine action in the title row at %i px'
     }
 });
 
-it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390, 366, 'Design panel', 'NLDW3-5-36-33'],
+it.each([[390, 322, 'Analytics view', 'Studio Mac for Product Analytics'], [390, 366, 'Design panel', 'NODE3-5-36-33'],
     // A Session Board in a desktop side pane: the window is wide, the card is not.
-    [1440, 284, 'Design panel', 'NLDW3-5-36-33'], [1440, 284, 'Analytics view', 'Studio Mac for Product Analytics']])('gives a narrow Board title the row when a named Machine takes too much space (%i px window, %i px card, %s)', async (width, cardWidth, frameTitle, machineName) => {
+    [1440, 284, 'Design panel', 'NODE3-5-36-33'], [1440, 284, 'Analytics view', 'Studio Mac for Product Analytics']])('gives a narrow Board title the row when a named Machine takes too much space (%i px window, %i px card, %s)', async (width, cardWidth, frameTitle, machineName) => {
     const height = 844;
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height, scale: 1, fontScale: 1 });
     const { WidgetFrameHeaderAction } = await import('./widgetFrameHeaderBinding');
@@ -118,8 +118,8 @@ it.each([[272, 'Heap used'], [272, 'p95 request time'], [360, 'Heap used']])('ke
     const render = (picker: boolean) => root.render(<View style={{ width: cardWidth }}><WidgetFrame testID="metric" placement="home" frameStyle="card" mark="chart-line"
         title={name} source="Liveapp Walk 4 · Production" meta="last 24 h" menu={<View testID="metric-menu" style={{ width: 32, height: 28 }} />}
         body={{ kind: 'content', children: picker ? <WidgetFrameHeaderAction>{() => <SelectionListFilterChip filter={{
-            id: 'run-on', label: 'Run on', valueLabel: 'NLDW6-3-11-20', testID: 'metric-machine',
-            options: [{ id: 'one', label: 'NLDW6-3-11-20' }], onChange: () => {},
+            id: 'run-on', label: 'Run on', valueLabel: 'NODE6-3-11-20', testID: 'metric-machine',
+            options: [{ id: 'one', label: 'NODE6-3-11-20' }], onChange: () => {},
         }} />}</WidgetFrameHeaderAction> : <View /> }} /></View>);
     const measure = () => measureWebLayout(container, { viewport: { width: 1440, height: 844 }, settle: replay => act(replay) });
     try {

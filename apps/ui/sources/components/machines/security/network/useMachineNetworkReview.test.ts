@@ -67,7 +67,7 @@ beforeEach(async () => {
       accountId: 'network-owner',
     }),
     installationId: 'installation-a',
-    installationPublicKey: await servedMachineActionRelayInstallationPublicKey(),
+    installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(),
   };
   homes.answer(serverId, 'POST /v1/machines/read-batch', {
     select: async (body) => ({

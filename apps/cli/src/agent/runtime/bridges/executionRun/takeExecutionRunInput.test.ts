@@ -82,3 +82,27 @@ describe('what a finished Run lets its Session do', () => {
     expect(await finishedAfter(context, outcome)).toEqual(expected);
   });
 });
+
+it('keeps a sender’s limits with the request they came with, until another request is taken', async () => {
+  const runs = new Map<string, ExecutionRunState>([['run', { runId: 'run', callId: 'call', sidechainId: 'side', sessionId: 'lead', depth: 0,
+    intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'acme' }, backendId: 'acme', instructions: 'Work', permissionMode: 'read_only',
+    retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 }]]);
+  const limitedAfter = async (context: ExecutionRunNativeInputContext | undefined, status: AgentSessionSendResult['status'] = 'admitted', checkpoint = false) => {
+    // The Agent's own process is the boundary.
+    await dispatchExecutionRunInput({ runs, runId: 'run', backend: { deliverInput: async () => ({ status }) } as unknown as ExecutionRunHostRuntime,
+      runtimeId: 'native', operation: 'deliverInput', input: { text: 'Go on' }, context,
+      ...(checkpoint ? { checkpointInputWork: async () => {} } : {}) });
+    return runs.get('run')?.launch?.workLimitedBySender;
+  };
+  const token = { ...guest, requestRef: 'token-input' };
+  const limits = { permissionModes: ['read-only'] } as const;
+  expect(await limitedAfter({ actionRequestAttributionV1: guest })).toBeUndefined();
+  expect(await limitedAfter({ actionRequestAttributionV1: token, senderLimits: { permissionModes: null } })).toBeUndefined();
+  expect(await limitedAfter({ actionRequestAttributionV1: token, senderLimits: { permissionModes: [...limits.permissionModes] } }, 'rejected', true)).toBeUndefined();
+  expect(await limitedAfter({ senderLimits: { permissionModes: [...limits.permissionModes] } })).toBe(true);
+  expect(await limitedAfter(undefined)).toBe(true);
+  expect(await limitedAfter({ actionRequestAttributionV1: token, senderLimits: { permissionModes: [...limits.permissionModes] } })).toBe(true);
+  expect(await limitedAfter({ actionRequestAttributionV1: token })).toBe(true);
+  expect(await limitedAfter({ actionRequestAttributionV1: guest }, 'rejected', true)).toBe(true);
+  expect(await limitedAfter({ actionRequestAttributionV1: guest })).toBeUndefined();
+});

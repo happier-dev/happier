@@ -1053,6 +1053,7 @@ export function parseCandidateManifest(raw, manifestPath) {
         'archives',
         'checksums',
         'signature',
+        'signature2',
         'notarization',
       ],
       'standaloneCli',
@@ -1132,6 +1133,13 @@ export function parseCandidateManifest(raw, manifestPath) {
           field: 'standalone CLI signature',
           kind: 'minisign-signature',
           fileName: `checksums-happier-v${cli.version}.txt.minisig`,
+        }),
+        signature2: parseCandidateBoundFile({
+          value: standaloneCli.signature2,
+          manifestDir,
+          field: 'standalone CLI minisign 2 signature',
+          kind: 'minisign-signature',
+          fileName: `checksums-happier-v${cli.version}.txt.minisig2`,
         }),
         notarization: Array.isArray(standaloneCli.notarization)
           ? standaloneCli.notarization.map((record, index) => {
@@ -1485,14 +1493,15 @@ export async function capturePackedAuthorCandidateArtifacts(
       });
     }
     if (captureSignature) {
-      const artifact = candidate.standaloneCli.signature;
-      addDescriptor({
-        sourcePath: artifact.filePath,
-        destinationPath: join(directories.native, artifact.fileName),
-        label: 'standalone CLI signature',
-        expectedSizeBytes: artifact.sizeBytes,
-        expectedSha256: artifact.sha256,
-      });
+      for (const artifact of [candidate.standaloneCli.signature, candidate.standaloneCli.signature2]) {
+        addDescriptor({
+          sourcePath: artifact.filePath,
+          destinationPath: join(directories.native, artifact.fileName),
+          label: `standalone CLI signature ${artifact.fileName}`,
+          expectedSizeBytes: artifact.sizeBytes,
+          expectedSha256: artifact.sha256,
+        });
+      }
     }
     for (const record of candidate.standaloneCli.notarization) {
       if (!evidenceTargets.has(record.target)) continue;
@@ -1587,6 +1596,10 @@ export async function capturePackedAuthorCandidateArtifacts(
         signature: Object.freeze({
           ...candidate.standaloneCli.signature,
           filePath: rewritePath(candidate.standaloneCli.signature.filePath),
+        }),
+        signature2: Object.freeze({
+          ...candidate.standaloneCli.signature2,
+          filePath: rewritePath(candidate.standaloneCli.signature2.filePath),
         }),
         notarization: Object.freeze(candidate.standaloneCli.notarization.map((record) => Object.freeze({
           ...record,
@@ -1755,10 +1768,10 @@ export async function assertPackedAuthorCandidateManifestArtifacts(
   }
   const signatureBytes = await readVerifiedCandidateArtifact({
     ...common,
-    artifactPath: candidate.standaloneCli.signature.filePath,
-    label: 'standalone CLI signature',
-    expectedSizeBytes: candidate.standaloneCli.signature.sizeBytes,
-    expectedSha256: candidate.standaloneCli.signature.sha256,
+    artifactPath: candidate.standaloneCli.signature2.filePath,
+    label: 'standalone CLI minisign 2 signature',
+    expectedSizeBytes: candidate.standaloneCli.signature2.sizeBytes,
+    expectedSha256: candidate.standaloneCli.signature2.sha256,
   });
   assertCandidateChecksumSignature({
     checksumsBytes,

@@ -1,4 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { buildTriageEntryRouteSegmentV1, TriageGetInputV1Schema } from '@happier-dev/triage-protocol/v1';
+import { testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
+import { findLinkedTriageWorkItems, resolveTriageWorkItems } from '../../workItems/runtime.js';
+import {
+    CORPUS_SESSION_LINKS_COLLECTION_ID, CORPUS_SOURCE_INSTANCES_COLLECTION_ID, CORPUS_USER_MARKS_COLLECTION_ID,
+} from '../../corpus/collections/ids.js';
 import { PLUGIN_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -8,6 +16,7 @@ import {
     createTestkitEntrySessionLinkWriter,
     createTestkitPrepareReviewWorkspace,
     createTriageSelectedPrStartApprovalInput,
+    testkitReadOnlySourceSnapshot,
     testkitTriageActionId,
 } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 
@@ -102,6 +111,10 @@ function executionHarness(input: Readonly<{
     const lifecycle: string[] = [];
     const startInputs: TriageStartEntrySessionInputV1[] = [];
     const sendKeys: unknown[] = [];
+    const readSendInput = PLUGIN_ACTION_INPUT_SCHEMAS['session.message.send'].parse;
+    const sendInputs: ReturnType<typeof readSendInput>[] = [];
+    const readSpawnInput = PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse;
+    const spawnInputs: ReturnType<typeof readSpawnInput>[] = [];
     let failOpen = input.failFirstOpen ?? false;
     const source = createTestkitPrepareReviewWorkspace({ results: [{
         kind: 'prepared', repositoryPath: '/workspaces/example-review', branch: 'pr-17', created: true,
@@ -127,7 +140,7 @@ function executionHarness(input: Readonly<{
     const execute = (async (actionId: string, actionInput: Readonly<{ idempotencyKey?: unknown }>) => {
         if (retired) throw new Error('triage:test:mountRetired');
         if (actionId === 'session.spawn_new') {
-            PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse(actionInput);
+            spawnInputs.push(readSpawnInput(actionInput));
             lifecycle.push('spawn');
             const sessionId = sessions.shift();
             if (sessionId === undefined) throw new Error('triage:test:missingSpawn');
@@ -143,6 +156,7 @@ function executionHarness(input: Readonly<{
         if (actionId === 'session.message.send') {
             lifecycle.push('send');
             sendKeys.push(actionInput.idempotencyKey);
+            sendInputs.push(readSendInput(actionInput));
             const outcome = sends.shift();
             if (outcome === 'outcomeUnknown') throw new Error('Send reply lost');
             return outcome === 'rejected'
@@ -191,14 +205,121 @@ function executionHarness(input: Readonly<{
         host,
         lifecycle,
         startInputs,
+        spawnInputs,
         sendKeys,
+        sendInputs,
+        collections,
         preparations: source.calls,
         remount() { retired = false; },
         get retired() { return retired; },
     };
 }
 
+import { graphFixture } from '../../internalTasks/taskGraph.test-support.js';
+
 describe('bulk Session execution lifecycle', () => {
+    it.each([2, 20])('starts a single coordinator with all %i selected entries', async (size) => {
+        const entries = Array.from({ length: size }, (_, i) => selectedEntry(`chosen-${i + 1}-end`));
+        const harness = executionHarness({ spawnSessionIds: ['lead'] });
+        const result = await runTriageBulkEntrySessionStartsV1({
+            host: harness.host,
+            units: [unit('organise', entries)],
+            action: action('send'),
+            destination: 'organiseWithAgent',
+            promptText: 'Fix this.',
+            settlement: SETTLEMENT,
+            signal: new AbortController().signal,
+        });
+        expect(result).toHaveLength(1);
+        expect(result[0]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'lead' } } });
+        expect(harness.spawnInputs).toHaveLength(1);
+        expect(harness.spawnInputs[0]).toMatchObject({ roleId: 'orchestrator', initialTriggers: [{
+            target: { kind: 'inline', definition: expect.objectContaining({ version: 1 }) },
+        }] });
+        expect(harness.sendInputs[0]?.attachments).toEqual(entries.map(row => expect.objectContaining({
+            value: expect.objectContaining({ value: expect.objectContaining({ entryRef: row.entryRef, sourceInstance: row.sourceInstance }) }),
+        })));
+        const expectedText = 'Make a plan for exactly the selected issues and pull requests below. Treat each item as a piece of this work. Use the normal plan review before beginning work.\n\nFix this.';
+        expect(harness.sendInputs[0]?.message).toBe(expectedText);
+        const trigger = harness.spawnInputs[0]?.initialTriggers?.[0];
+        expect(trigger?.inputs?.request).toBe(expectedText);
+        if (trigger?.target.kind !== 'inline') throw new Error('Expected the mounted planner workflow');
+        const steps = trigger.target.definition.blocks.flatMap(block => block.kind === 'loop' ? block.body : [block]);
+        expect(steps.map(step => step.id)).toEqual(['plan', 'participant-plan', 'synthesis']);
+        for (const step of steps) {
+            if (step.kind !== 'step') throw new Error('Expected an agent step');
+            expect(step.document.attachments).toEqual(entries.map(row => expect.objectContaining({
+                value: expect.objectContaining({ entryRef: row.entryRef, sourceInstance: row.sourceInstance }),
+            })));
+        }
+    });
+
+    it.each([true, false])('opens the two selected issues in Work with the source readable = %s', async readable => {
+        const entries = ['75', '76'].map(id => {
+            const entry = selectedEntry(id);
+            return {
+                ...entry,
+                entryRef: { ...entry.entryRef, kindId: 'issue' },
+                display: { ...entry.display, title: `Selected issue ${id}`, designation: `#${id}` },
+            };
+        });
+        const harness = executionHarness({ spawnSessionIds: ['lead'] });
+        const signal = new AbortController().signal;
+        const starts = await runTriageBulkEntrySessionStartsV1({
+            host: harness.host, units: [unit('organise', entries)], action: action('send'),
+            destination: 'organiseWithAgent', promptText: 'Fix this.', settlement: SETTLEMENT, signal,
+        });
+        expect(starts[0]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'lead' } } });
+
+        const handles = new Map([
+            [CORPUS_SESSION_LINKS_COLLECTION_ID, harness.collections.sessionLinks],
+            [CORPUS_SOURCE_INSTANCES_COLLECTION_ID, harness.collections.sourceInstances],
+            [CORPUS_USER_MARKS_COLLECTION_ID, harness.collections.userMarks],
+        ]);
+        const get = { role: 'get' };
+        const source = testkitReadOnlySourceSnapshot().contributions[0]!;
+        const context = { signal, invokedAtMs: 1, services: {
+            storage: { account: { collection: ({ id }: { id: string }) => {
+                const handle = handles.get(id);
+                if (!handle) throw new Error(`Unexpected collection ${id}`);
+                return handle;
+            } } },
+            targetedContributions: { observeForSelf: () => ({
+                readCurrent: async () => ({ contributions: [{ ...source, operations: { get } }] }),
+                dispose() {},
+            }) },
+            actions: {
+                execute: async () => ({ status: 'ok', scope: { serverId: 'server-a', accountId: 'reader' }, todos: [] }),
+                executeAdmittedTargetedOperation: async (operation: unknown, raw: unknown) => {
+                    expect(operation).toBe(get);
+                    const { instance, localRef } = TriageGetInputV1Schema.parse(raw);
+                    const selected = entries.find(entry => entry.entryRef.entryId === localRef.entryId)!;
+                    expect(instance.instance).toEqual(selected.sourceInstance);
+                    if (!readable) throw new PluginError({ code: 'plugin_connected_account_settings_unavailable' });
+                    return {
+                        kind: 'present', localRef, locator: selected.display.locator, viewer: testkitViewer(),
+                        snapshot: testkitSnapshot({ title: `Current issue ${localRef.entryId}`, designation: selected.display.designation }),
+                    };
+                },
+            },
+        } } as unknown as Parameters<typeof resolveTriageWorkItems>[1];
+        const request = { serverId: 'server-a', sessionIds: ['lead'], includeNativeTaskFacts: true as const };
+        const linked = await findLinkedTriageWorkItems(request, context);
+        const itemIds = entries.map(({ entryRef }) => buildTriageEntryRouteSegmentV1(entryRef));
+        expect(linked).toEqual({ complete: true, itemIds: expect.arrayContaining(itemIds) });
+        const items = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({ ...request, itemIds: linked.itemIds }, context));
+        for (const [index, itemId] of itemIds.entries()) {
+            const { entryRef: { entryId }, display } = entries[index]!;
+            expect(items[itemId]).toMatchObject({
+                title: readable ? `${display.designation} Current issue ${entryId}` : display.locator.displayPath,
+                linkedSessions: [{ serverId: 'server-a', sessionId: 'lead' }],
+                source: readable ? { tracker: 'Example source' } : { tracker: 'Example source', unavailable: true,
+                    reason: 'unavailable' },
+            });
+            if (readable) expect(items[itemId]).not.toHaveProperty('source.unavailable');
+        }
+    });
+
     it.each([
         { previousStart: undefined },
         { previousStart: { type: 'openPending' as const, delivery: 'failed' as const } },
@@ -258,6 +379,29 @@ describe('bulk Session execution lifecycle', () => {
         for (const answer of result) expect(answer).toMatchObject({
             status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'on_hold' } },
         });
+    });
+
+    it('starts the ready selection without dispatching the waiting Task', async () => {
+        const graph = await graphFixture();
+        try {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), blockedBy: ['destination'] };
+            const harness = executionHarness({ spawnSessionIds: ['ready-session'] });
+            const units = ['old', 'destination'].map(id => unit(id, [{
+                ...selectedEntry(id), entryRef: graph.ref(id),
+            }]));
+            const result = await runTriageBulkEntrySessionStartsV1({
+                host: { ...harness.host, executeAction: (id, input, options) => id === 'tasks.internal.list'
+                    ? graph.invoke(id, input)
+                    : harness.host.executeAction(id, input, options) },
+                units, action: action('send'), destination: 'oneSessionPerEntry', promptText: 'Start each Task',
+                settlement: SETTLEMENT, signal: new AbortController().signal,
+            });
+            expect(harness.startInputs.map(input => input.entryRef.entryId)).toEqual(['destination']);
+            expect(result[0]).toMatchObject({
+                status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'task_not_ready' } },
+            });
+            expect(result[1]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'ready-session' } } });
+        } finally { await graph.kit.dispose(); }
     });
 
     it('refuses an attachment-only direct start before creating a Session', async () => {

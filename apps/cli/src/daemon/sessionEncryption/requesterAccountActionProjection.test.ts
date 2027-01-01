@@ -1,4 +1,6 @@
-import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -33,7 +35,6 @@ import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import * as persistence from '@/persistence';
 import { prepareRequesterSessionBootstrap, projectRequesterAccountActionAuthorization } from './requesterSessionCredentials';
 import { createExternalActionMachineRpcExecution, createExternalActionAuthorizedRequestHeaders, dispatchOriginalAccountAction, projectExternalActionRequesterHttpAuthorization, isReviewedSessionActionCreationChild, createReviewedSecondOpinionSessionCreationAuthorization, isReviewedDeploymentChild } from '@/api/externalActionExecutionAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildDiscussionModelSessionCreationProofPayloadV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -84,7 +85,7 @@ import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS, type SocketRpcRequestPaylo
 import type { RpcHandler } from '@/api/rpc/types';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeDeploymentChildExecutionV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeDeploymentChildExecutionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createDeploymentEnvironmentV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -93,7 +94,7 @@ import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployment
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
-import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { captureRequesterCurrentnessRefusal, createDaemonBoundHomeIdentityReader } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { createMachineAccessReadFixture } from '@/daemon/workflows/machineAccessRead.testkit';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -634,8 +635,8 @@ describe('admitted requester Action projection', () => {
       latestMessage: { id: 'quote', localId: 'opinion-quote', seq: 1, authorAccountId: null, accountActor: null, producerV1: null, createdAt: 1 },
       messageSeq: 1, lastReadSeq: 0, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
       capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
-    const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(51));
+    const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(52));
     const credentials = { token: 'bob-private', encryption: null };
     vi.spyOn(persistence, 'readSignedInHomeIdentityId').mockImplementation(id => id === 'home-profile' ? 'stable-home' : null);
     vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, activeServerId: 'home-profile',
@@ -759,7 +760,7 @@ describe('admitted requester Action projection', () => {
         import('@/api/rpc/RpcHandlerManager'), import('@/api/machine/machineRpcAuthorization'),
       ]);
       const installation = { version: 1 as const, installationId: 'model-installation', createdAt: 1,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
       vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
       const nativeDiagnostics: unknown[] = [];
       const rpc = new RpcHandlerManager({ scopePrefix: 'model-machine', localMachineId: 'model-machine',
@@ -806,7 +807,7 @@ describe('admitted requester Action projection', () => {
           ...installationRecipientFixture(keys), randomBytes: nacl.randomBytes });
         const execution = createExternalActionMachineRpcExecution({ context: { externalActionExecutionAuthorization: sealed,
           externalActionTarget: root.binding.target }, effectActionId: 'session.spawn_new', installationId: root.binding.installationId,
-          method, requestId: 'native-opinion', params: value, privateKey: nacl.sign.keyPair().secretKey });
+          method, requestId: 'native-opinion', params: value, privateKey: installationKeyPairFixture().secretKey });
         if (!execution) throw new Error('Missing installed source proof');
         return rpc.handleRequest({ method, params: value, requestId: 'native-opinion', originalActionEnvelope: envelope,
           callerAuthority: 'present_user', callerInputAuthorization: sealed,
@@ -834,7 +835,7 @@ describe('admitted requester Action projection', () => {
     { mode: 'plain', failure: 'authorization', expected: 'invalid_token' },
     { mode: 'e2ee', failure: 'authorization', expected: 'invalid_token' },
   ] as const)('preserves unavailable Home admission without accepting refused custody ($mode/$failure)', async ({ mode, failure, expected }) => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(45));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(45));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token,
@@ -923,7 +924,7 @@ describe('admitted requester Action projection', () => {
       serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true });
     if (!admitted) throw new Error('Missing admitted requester custody');
     const input = { serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
-      target: root.binding.target, installationId: 'installation', privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey };
+      target: root.binding.target, installationId: 'installation', privateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey };
     try {
       const carrier = await projectExternalActionRequesterHttpAuthorization({ ...input, authorization: admitted.authorization });
       if (!carrier?.requesterHttpProjection) throw new Error('Missing requester HTTP port');
@@ -1120,20 +1121,23 @@ describe('admitted requester Action projection', () => {
       const source = readFileSync(sourcePath, 'utf8');
       const initializer = source.match(/const resolveCurrentMachineExecutionOriginContext\s*=\s*(createCurrentMachineExecutionOriginContextResolver\(\{[\s\S]*?\}\));/u)?.[1];
       if (!initializer) throw new Error('Missing production origin composition');
-      // The daemon shares this lexical resolver with its Machine target owner;
-      // evaluate its production body too rather than replacing it in the fixture.
-      const homeIdentityHelper = source.match(/const resolveBoundHomeServerIdentityId = \(\) => \{[\s\S]*?\n {4}\};/u)?.[0] ?? '';
       const homeTransportCancellation = new AbortController();
       const serverFeaturesSnapshotStore = createServerUrlServerFeaturesSnapshotStore({
         serverUrl: resolveServerHttpBaseUrl(), token: credentials.token,
       });
       await serverFeaturesSnapshotStore.refresh();
-      const resolveOrigin = new Function('createCurrentMachineExecutionOriginContextResolver', 'configuration',
-        'readManagedPolicyServerHttpBaseUrl', 'readMachineRuntimeServerHttpBaseUrl', 'machineId', 'homeTransportCancellation', 'homeTarget', 'homeIrohTransport', 'serverFeaturesSnapshotStore',
-        `${homeIdentityHelper}\nreturn ${initializer};`).call({ machine: { id: 'machine' }, lifecycleDependencies: {} },
-          createCurrentMachineExecutionOriginContextResolver, configuration, resolveServerHttpBaseUrl, resolveServerHttpBaseUrl, 'machine',
-          homeTransportCancellation, { homeServerIdentityId: null }, null, serverFeaturesSnapshotStore) as
-          ReturnType<typeof createCurrentMachineExecutionOriginContextResolver>;
+      const resolveBoundHomeServerIdentityId = createDaemonBoundHomeIdentityReader(homeTransportCancellation.signal, () => {
+        const snapshot = serverFeaturesSnapshotStore.getSnapshot();
+        return snapshot?.status === 'ready'
+          ? snapshot.features.capabilities.serverIdentity.serverIdentityId ?? null
+          : null;
+      });
+      const resolveOrigin = new Function('createCurrentMachineExecutionOriginContextResolver',
+        'readManagedPolicyServerHttpBaseUrl', 'readMachineRuntimeServerHttpBaseUrl', 'machineId', 'resolveBoundHomeServerIdentityId',
+        `return ${initializer};`).call({
+          machine: { id: 'machine' }, lifecycleDependencies: { resolveCurrentServerIdentityId: resolveBoundHomeServerIdentityId },
+        }, createCurrentMachineExecutionOriginContextResolver, resolveServerHttpBaseUrl, resolveServerHttpBaseUrl, 'machine',
+        resolveBoundHomeServerIdentityId) as ReturnType<typeof createCurrentMachineExecutionOriginContextResolver>;
       const executor = createActionExecutor(createUnavailableActionTransportDeps());
       prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
         machineId: 'machine', serverId: 'fx18-test-profile', serverHttpBaseUrl: resolveServerHttpBaseUrl(),
@@ -1231,7 +1235,7 @@ describe('admitted requester Action projection', () => {
     try {
       const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
         serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
-        target: root.binding.target, installationId: 'source-installation', privateKey: nacl.sign.keyPair().secretKey });
+        target: root.binding.target, installationId: 'source-installation', privateKey: installationKeyPairFixture().secretKey });
       const http = carrier?.requesterHttpProjection;
       if (!http) throw new Error('Missing local Move HTTP port');
       const read = () => http.createRequestHeaders({ effectActionId: root.binding.actionId,
@@ -1249,9 +1253,9 @@ describe('admitted requester Action projection', () => {
   });
 
   it('separates installed Move recipient custody from its fresh retained SOURCE proof', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(30));
     const installed = { version: 1 as const, installationId: 'recipient-installation', createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'move-root', binding: {
       accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -1319,9 +1323,9 @@ describe('admitted requester Action projection', () => {
     const [{ createSecretSourceHostFixture }, { createUnavailablePluginServices }, { definePlugin }, { resolveProjectRequesterSecretEnvironment }] = await Promise.all([
       import('@/plugins/testkit/secretSources'), import('@/plugins/runtime/invocation/services/unavailable'),
       import('@happier-dev/plugin-sdk'), import('@/workspaces/projectSetup/projectSetupRequesterInputs')]);
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(33));
     const installed = { version: 1 as const, installationId: 'recipient-installation', createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
     let vaultReads = 0;
     const services = createUnavailablePluginServices();
@@ -1379,9 +1383,9 @@ describe('admitted requester Action projection', () => {
   });
 
   it.each([['account', false], ['terminal', false], ['environment-token', false], ['account', true]] as const)('keeps the %s deployment root on installed receiver HTTP without substituting backing Account authority (semantic=%s)', async (kind, semantic) => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const installed = { version: 1 as const, installationId: 'receiver-installation', createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
     const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: 'deployments.deploy',
       machineId: 'receiver', installationId: installed.installationId, phase: 'activate', deploymentId: 'deployment',
@@ -1416,7 +1420,7 @@ describe('admitted requester Action projection', () => {
     const packet = { method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, requestId: 'child-request', params: job,
       originalActionEnvelope: envelope, externalActionExecution: { v: 1 as const, authorization: sealed,
         effectActionId: root.binding.actionId, target: root.binding.target, installationId: root.binding.installationId,
-        machineSignature: 'a'.repeat(86), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } };
+        machineSignature: 'a'.repeat(4412), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } };
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
@@ -1479,6 +1483,11 @@ describe('admitted requester Action projection', () => {
         .toMatchObject({ actorAccountId: 'bob', custodianAccountId: 'ann' });
       await retained?.dispose();
     } finally { await prepared.dispose(); }
+    // Once the custody is gone, the caller keeps its own refusal.
+    const { createAdmittedWorkRequestHeaders } = await import('./requesterAccountActionContext');
+    await expect(createAdmittedWorkRequestHeaders(prepared.authorization, {
+      effectActionId: prepared.authorization.binding.actionId, method: 'GET', path: '/v1/artifacts/review',
+    })).resolves.toBeNull();
   });
 
   it.each(['own', 'foreign', 'foreign, steered from the own computer,'] as const)('uses installed custody when opening an E2EE archive on an %s receiver', async placement => {
@@ -1494,9 +1503,9 @@ describe('admitted requester Action projection', () => {
     const { receiver, installed, secret, bob, receivingCredentials, machineKey, job, root, envelope } = fixture;
     const archiveOrigin = { environmentId: 'environment', deploymentId: 'deployment',
       holderMachineId: 'holder', holderInstallationId: 'holder-installation' };
-    const holder = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(75));
+    const holder = installationKeyPairFixture(new Uint8Array(32).fill(75));
     const holderInstallation = { version: 1 as const, createdAt: 1, installationId: 'holder-installation',
-      publicKey: Buffer.from(holder.publicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
+      publicKey: Buffer.from(holder.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
     // The Home hands over the requester's key copy, which this computer doesn't use.
     const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(77),
       recipientPublicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, randomBytes: nacl.randomBytes })).toString('base64');
@@ -1644,10 +1653,10 @@ describe('admitted requester Action projection', () => {
       import('@/api/rpc/workspaceSyncTargetContent'), import('@happier-dev/sync-client'),
       import('@happier-dev/protocol/actions/projectActionFamily'), import('@happier-dev/protocol/socketRpc'),
     ]);
-    const controller = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61));
-    const worker = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(62));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(61));
+    const worker = installationKeyPairFixture(new Uint8Array(32).fill(62));
     const installation = { version: 1 as const, installationId: 'controller-installation', createdAt: 1,
-      publicKey: Buffer.from(controller.publicKey).toString('base64url'), privateKey: Buffer.from(controller.secretKey).toString('base64url') };
+      publicKey: Buffer.from(controller.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(controller.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     const admission = { actorAccountId: 'bob', custodianAccountId: 'source-owner', machineId: 'source',
       installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const };
@@ -1793,9 +1802,9 @@ describe('admitted requester Action projection', () => {
   });
 
   it('opens finite preparation custody at its controller, keeps the worker root, and retires its private Account reads', async () => {
-    const controller = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(30));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: 'controller-installation', createdAt: 1, publicKey: Buffer.from(controller.publicKey).toString('base64url'),
+      installationId: 'controller-installation', createdAt: 1, publicKey: Buffer.from(controller.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(controller.secretKey).toString('base64url') });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'finite-root', binding: {
       accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'terminal', tokenEpoch: 1 },
@@ -1861,10 +1870,10 @@ describe('admitted requester Action projection', () => {
     const home = 'stable-home';
     const controller = { machineId: 'copy-source', installationId: 'copy-source-installation' };
     const receiver = { machineId: 'copy-receiver', installationId: 'copy-receiver-installation' };
-    const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
-    const receiverKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(64));
+    const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(63));
+    const receiverKeys = installationKeyPairFixture(new Uint8Array(32).fill(64));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: controller.installationId, createdAt: 1, publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
+      installationId: controller.installationId, createdAt: 1, publicKey: Buffer.from(controllerKeys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(controllerKeys.secretKey).toString('base64url') });
     const receivingInstallation = { ...receiver, ...installationRecipientAnswerFixture(receiverKeys, receiver.installationId) };
     const sourceRow = { id: 'copy-source-ref', serverId: home, machineId: controller.machineId, rootPath: '/guest/source', createdAtMs: 1 };
@@ -1937,7 +1946,7 @@ describe('admitted requester Action projection', () => {
     const sourcePlaintext = { v: 1, authorization: root, purpose, restrictedCopySource: { rows, receivingInstallation } };
     const missingProof = sealAtSource(sourcePlaintext, context);
     const exchangedInstallation = { ...receiver,
-      ...installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(66)), receiver.installationId) };
+      ...installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(66)), receiver.installationId) };
     const exchangedKey = sealAtSource({ ...sourcePlaintext, restrictedCopySource: { rows, receivingInstallation: exchangedInstallation,
       accountKeyProof: opened.provenRequest.proof } }, context);
     for (const requesterAccountContext of [missingProof, exchangedKey]) {
@@ -1955,10 +1964,10 @@ describe('admitted requester Action projection', () => {
     const { createDaemonShutdownCancellationDomains } = await import('@/daemon/startup/shutdownCancellationDomains');
     const shutdown = createDaemonShutdownCancellationDomains();
     const refusals = vi.spyOn(logger, 'warnLocalFile');
-    const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey;
-    const installation = nacl.sign.keyPair.fromSecretKey(privateKey);
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey;
+    const installation = installationKeyPairFixture(privateKey.slice(0, 32));
     const identity = { version: 1 as const, installationId: 'installation', createdAt: 1,
-      publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(privateKey).toString('base64url') };
+      publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(privateKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'rollback-root', binding: {
       accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },
@@ -2038,9 +2047,9 @@ describe('admitted requester Action projection', () => {
       await createArtifactOwnerRecipientFixture({ homeId, accountId: 'bob', accountSecret: accountSecrets[key] });
     const guestPublicKey = encodeBase64(Buffer.from((await proof('guest')).signedXWingRecipient.binding.xWingDraft11Pk, 'base64url'));
     const homeProof = await proof(named);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(43));
     const installed = { version: 1 as const, installationId: 'installation', createdAt: 1,
-      publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') };
+      publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationXWingSeedFixture(installation.publicKey));
     const contentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45));
@@ -2114,6 +2123,10 @@ describe('admitted requester Action projection', () => {
   });
 
   it.each([
+    { name: 'a comparison for its own Discussion', actionId: 'review.tryIt.compare.start',
+      input: { reviewId: 'discussion-x' }, refused: null },
+    { name: 'a comparison for another Discussion', actionId: 'review.tryIt.compare.start',
+      input: { reviewId: 'discussion-y' }, refused: 'review_key_mismatch' },
     { name: 'a start for its own Discussion', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-x', roundOrdinal: 1 } } }, refused: null },
     { name: 'a start for another Discussion', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-y', roundOrdinal: 1 } } }, refused: 'review_key_mismatch' },
     { name: 'other Run work', input: { intent: 'delegate' }, refused: 'review_key_mismatch' },
@@ -2131,7 +2144,7 @@ describe('admitted requester Action projection', () => {
       input: { sessionId: 'session', runId: 'run-other', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: 'review_record_unavailable' },
     { name: 'a general follow-up without a key', actionId: 'execution.run.action',
       input: { sessionId: 'session', runId: 'run-x', actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why?' } }, keyless: true, refused: null },
-  ] satisfies { name: string; actionId?: 'review.new_round' | 'execution.run.action'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
+  ] satisfies { name: string; actionId?: 'review.new_round' | 'execution.run.action' | 'review.tryIt.compare.start'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -2141,9 +2154,9 @@ describe('admitted requester Action projection', () => {
     const homeId = 'srv_current_machine_fixture';
     const accountSecret = new Uint8Array(32).fill(41);
     const homeProof = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'bob', accountSecret });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(43));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
-      publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
+      publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationXWingSeedFixture(installation.publicKey));
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -2167,7 +2180,19 @@ describe('admitted requester Action projection', () => {
     const reviewRunKey = { discussionId: 'discussion-x', reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(
       sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact', contentRoot: accountSecret, dataKey: reviewDataKey, randomBytes: nacl.randomBytes })) };
     const purpose = { kind: 'external_action' } as const;
-    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, ...(keyless ? {} : { reviewRunKey }),
+    const comparison = actionId === 'review.tryIt.compare.start';
+    const { createWorkflowRunBirthKeysV1 } = await import('@happier-dev/protocol/workflows/workflowRunDataKeyV1');
+    const { readWorkflowStartRunIdV1 } = await import('@happier-dev/protocol/workflows/workflowInvocationIdentityV1');
+    const runId = comparison ? readWorkflowStartRunIdV1(root.binding) : undefined;
+    if (comparison && !runId) throw new Error('Missing the comparison Run identity');
+    const workflowRunBirth = runId ? {
+      ...createWorkflowRunBirthKeysV1({ contentRoot: accountSecret, dataKey: nacl.randomBytes(32), homeId, runId, randomBytes: nacl.randomBytes }),
+      runId,
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+      reviewKey: reviewRunKey,
+    } : undefined;
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, workflowRunBirth,
+      ...(keyless || comparison ? {} : { reviewRunKey }),
       credentials: { token: fixtureAccountToken('bob', 'bob-guest'),
         accountXWingPublicKey: encodeBase64(Buffer.from(homeProof.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url')) },
       invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
@@ -2192,7 +2217,8 @@ describe('admitted requester Action projection', () => {
       if (!prepared) throw new Error('Missing the admitted guest Review');
       try {
         const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared.authorization);
-        expect(admitted?.reviewRunKey).toEqual(keyless ? undefined : reviewRunKey);
+        expect(admitted?.reviewRunKey).toEqual(keyless || comparison ? undefined : reviewRunKey);
+        if (comparison) expect(admitted?.credentials.heldWorkflowRun?.runId).toBe(runId);
         // Whatever prints or forwards the sign-in never carries the Discussion's key.
         expect(inspect(admitted?.credentials, { depth: null })).not.toContain(reviewRunKey.reviewDataKey);
         const refusal = await readReviewRunKeyRefusal(actionId, input, prepared.authorization);
@@ -2210,9 +2236,9 @@ describe('admitted requester Action projection', () => {
       const { readRequesterActionChoices, rememberRequesterActionChoices } = await import('@/settings/accountSettings/withheldRequesterAccountSettings');
       const guest = `guest-of-${sender}-knowing-${known}`.replace(/ /g, '-');
       if (known !== 'none') rememberRequesterActionChoices(guest, { settings: { v: 1, actions: {} }, settingsVersion: 2 });
-      const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+      const installation = installationKeyPairFixture(new Uint8Array(32).fill(43));
       vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
-        publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
+        publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
       vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: guest } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
@@ -2254,8 +2280,8 @@ describe('admitted requester Action projection', () => {
     });
 
   it('admits a foreign-requester finite wake once and keeps it on local custody and cancel afterwards', async () => {
-    const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37)).secretKey;
-    const installation = nacl.sign.keyPair.fromSecretKey(privateKey);
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(37)).secretKey;
+    const installation = installationKeyPairFixture(privateKey.slice(0, 32));
     const wakeTarget = { homeId: 'srv_current_machine_fixture', managedId: 'managed', enrolledMachineId: 'private-guest',
       expectedIntentRevision: 1, controller: { machineId: 'machine', installationId: 'installation' },
       origin: { kind: 'finite-command' as const, actionRequestId: 'private-finite' }, reason: 'admitted-work' as const };
@@ -2276,7 +2302,7 @@ describe('admitted requester Action projection', () => {
     const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const verifies = () => posts.mock.calls.filter(([url]) => String(url).endsWith('/verify')).length;
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(privateKey).toString('base64url') });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_current_machine_fixture' } },
@@ -2315,7 +2341,7 @@ describe('admitted requester Action projection', () => {
     // Bob's own computer: its installed sign-in and the root name the same person.
     const root = { ...authorization, binding: { ...authorization.binding, custodianAccountId: 'bob', accountEncryptionMode: 'plain' as const,
       serverIdentityId: 'srv_current_machine_fixture', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } };
-    const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey;
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey;
     const actionsSettingsV1 = { v: 1, actions: { 'machines.setup.plan': { enabled: false } } };
     const reads = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -2325,9 +2351,9 @@ describe('admitted requester Action projection', () => {
       throw new Error(`Unexpected requester GET ${url}`);
     });
     const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
-    const installation = nacl.sign.keyPair.fromSecretKey(privateKey);
+    const installation = installationKeyPairFixture(privateKey.slice(0, 32));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(privateKey).toString('base64url') });
     const purpose = { kind: 'external_action' } as const;
     let homeIdentity = 'srv_current_machine_fixture';
@@ -2484,7 +2510,7 @@ describe('admitted requester Action projection', () => {
     });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization,
       binding: { ...authorization.binding, accountEncryptionMode: mode } });
-    const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey;
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey;
     const admitted = await requesterAccountOwner.admitRequesterAccountActionContext({ authorization: root,
       credentials: { token: 'bob-ordinary', encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null },
       serverId: 'home-profile', serverIdentityId: 'stable-home',
@@ -2530,7 +2556,7 @@ describe('admitted requester Action projection', () => {
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
     const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentRoot = new Uint8Array(32).fill(92);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(93));
     const purpose = { kind: 'external_action' as const };
     const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
     const material = { type: 'contentRoot' as const, contentRoot };
@@ -2595,7 +2621,7 @@ describe('admitted requester Action projection', () => {
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
     const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentRoot = new Uint8Array(32).fill(95);
-    const peerInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(96));
+    const peerInstallation = installationKeyPairFixture(new Uint8Array(32).fill(96));
     const job = DeploymentChildRpcV1Schema.parse({
       v: 1, kind: 'review', actionId: 'deployments.deploy',
       machineId: 'peer-machine', installationId: 'peer-installation',
@@ -2687,7 +2713,7 @@ describe('admitted requester Action projection', () => {
     vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const input: Parameters<typeof requesterAccountOwner.prepareRequesterAccountActionContext>[0] = {
       authorization: root, purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation',
-      installationPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey,
+      installationPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey,
       serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
       ownCredentials: credentials, isCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
       createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
@@ -2748,7 +2774,7 @@ describe('admitted requester Action projection', () => {
     const account = await projectRequesterAccountActionAuthorization(accountInput);
     expect(account?.requesterAccountProjection).toMatchObject({ accountId: 'bob', accountEncryptionMode: mode });
     if (!account) throw new Error('Expected admitted Project Open Account custody');
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const seal = account.requesterAccountProjection?.sealRequesterAccountContext;
     if (!seal) throw new Error('Expected admitted requester sealing port');
     const sealInput = { authorization: root, purpose: { kind: 'external_action' as const }, ...installationRecipientFixture(installation) };
@@ -2774,7 +2800,7 @@ describe('admitted requester Action projection', () => {
     }
     const httpInput = { authorization: account, serverId: 'home-profile', serverIdentityId: 'stable-home',
       serverHttpBaseUrl: 'https://requester-home.test', target: root.binding.target, installationId: 'installation',
-      privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey };
+      privateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey };
     const carrier = await projectExternalActionRequesterHttpAuthorization(httpInput);
     expect(carrier?.requesterHttpProjection).toMatchObject({ accountId: 'bob', serverIdentityId: 'stable-home',
       accountEncryptionMode: mode });
@@ -2821,7 +2847,7 @@ describe('admitted requester Action projection', () => {
     expect(await projected?.requesterAccountProjection?.isCurrent()).toBe(true);
     const http = projected && await projectExternalActionRequesterHttpAuthorization({ authorization: projected,
       serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
-      target: authorization.binding.target, installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey,
+      target: authorization.binding.target, installationId: 'installation', privateKey: installationKeyPairFixture().secretKey,
       isCurrent: async () => true });
     expect(http).not.toBeNull();
     updatedAt = 2;
@@ -2855,7 +2881,7 @@ describe('admitted requester Action projection', () => {
       prepared = await requesterAccountOwner.prepareRequesterAccountActionContext({
         authorization: outcome === 'denied' ? { ...root, binding: { ...root.binding, installationId: 'other-installation' } } : root,
         purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation',
-        installationPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey,
+        installationPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey,
         serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
         requesterSessionBootstrap: { ...bootstrap(source.credentials, source.isCurrent), getBoundSessionId: () => sessionId,
           release: source.dispose },
@@ -2957,7 +2983,7 @@ describe('admitted requester Action projection', () => {
     const prepare = (wire: typeof root, isRetainedCustodyCurrent: () => Promise<boolean>) =>
       requesterAccountOwner.prepareRequesterAccountActionContext({ authorization: wire,
         purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation',
-        installationPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey,
+        installationPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey,
         serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
         ownCredentials: { token: fixtureAccountToken('bob', 'bob-ordinary'), encryption: null }, isCurrent: async () => true,
         isRetainedCustodyCurrent, createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()),
@@ -3045,7 +3071,7 @@ describe('admitted requester Action projection', () => {
     const verify = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const prepared = await requesterAccountOwner.prepareRequesterAccountActionContext({ authorization: root,
       purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation',
-      installationPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31)).secretKey,
+      installationPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(31)).secretKey,
       serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
       ownCredentials: { token: fixtureAccountToken('bob', 'bob-ordinary'), encryption: null }, isCurrent: async () => true,
       isRetainedCustodyCurrent: async () => installedCurrent, signal: ingress.signal,
@@ -3163,6 +3189,34 @@ describe('admitted requester Action projection', () => {
     expect(await runner.waitForTerminal(scope, 'private-operation')).toMatchObject({ state: 'succeeded', result: { requesterCurrent: true } });
     expect(await admitted.authorization.requesterAccountProjection.isCurrent()).toBe(false);
   });
+
+  it('does not report a custody refusal after an admitted send retires orderly', async () => {
+    const phaseLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      throw new Error(`Unexpected orderly-retirement read: ${url}`);
+    });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
+      ...authorization.binding, custodianAccountId: 'bob', accountEncryptionMode: 'plain', actionId: 'session.message.send',
+    } });
+    let current = true;
+    const admitted = await requesterAccountOwner.admitRequesterAccountActionContext({ authorization: root,
+      credentials: { token: 'bob-ordinary', encryption: null }, serverId: 'home-profile', serverIdentityId: 'stable-home',
+      serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => current });
+    expect(admitted).not.toBeNull();
+    current = false;
+    expect(await admitted?.authorization.requesterAccountProjection?.isCurrent()).toBe(false);
+    expect(phaseLog.mock.calls.some(([, value]) => value && typeof value === 'object' && 'phase' in value
+      && value.phase === 'requester_projection_custody')).toBe(true);
+    phaseLog.mockClear();
+    await admitted?.dispose();
+    expect(phaseLog.mock.calls.some(([, value]) => value && typeof value === 'object' && 'phase' in value
+      && value.phase === 'requester_projection_custody')).toBe(false);
+  });
+
   it('admits an arbitrary-Machine Account invocation without creating a Session or changing daemon settings', async () => {
     const admit = Reflect.get(requesterAccountOwner, 'admitRequesterAccountActionContext');
     expect(typeof admit).toBe('function');
@@ -3200,7 +3254,7 @@ describe('admitted requester Action projection', () => {
       const authorizationHeaders = async (request: { method: string; path: string; body?: unknown }) => ({
         ...createExternalActionAuthorizedRequestHeaders({ authorization: context.authorization,
           effectActionId: context.authorization.binding.actionId, target: context.authorization.binding.target,
-          installationId: 'installation', privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43)).secretKey,
+          installationId: 'installation', privateKey: installationKeyPairFixture(new Uint8Array(32).fill(43)).secretKey,
           ...request }),
       });
       await runWithServerHttpBaseUrl('https://requester-home.test', () => artifacts.create({ artifactId: 'requester-receipt',
@@ -3305,7 +3359,7 @@ describe('admitted requester Action projection', () => {
   });
 
   it('retains the original requester HTTP proof while attaching private Account ports on the same carrier', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     let live = true;
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
@@ -3464,7 +3518,7 @@ describe('admitted requester Action projection', () => {
         body: encodePlainArtifactStoredContent({ body: candidate.artifact.body }),
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
     });
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const signed = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
       serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
       target: root.binding.target, installationId: 'installation', privateKey: keys.secretKey, isCurrent: async () => live });
@@ -3508,7 +3562,7 @@ describe('admitted requester Action projection', () => {
     expect(root.binding.deploymentPreparationAdmission).toMatchObject({ operation: 'setup', deployments: [{
       candidate: { contentArtifactId: candidate.artifact.artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
     }] });
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     let live = true;
     vi.spyOn(axios, 'post').mockImplementation(async url => {
       expect(String(url)).toBe(`https://requester-home.test/v1/actions/${actionId}/execution-authorization/verify`);

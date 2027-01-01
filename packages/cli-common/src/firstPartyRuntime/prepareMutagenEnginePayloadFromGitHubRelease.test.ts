@@ -1,4 +1,3 @@
-import { generateKeyPairSync, sign } from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
@@ -7,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MUTAGEN_ENGINE_VERSION, resolveMutagenEngineReleaseAssetBundle } from './mutagenEngineArtifact.js';
 import { prepareMutagenEnginePayloadFromGitHubRelease } from './prepareMutagenEnginePayloadFromGitHubRelease.js';
+import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -29,7 +29,7 @@ describe('pinned Mutagen release acquisition without REST metadata', () => {
       url: `${base}happier-mutagen-v${MUTAGEN_ENGINE_VERSION}-${targetTriple}.${extension}`,
     });
     expect(bundle.checksums.url).toBe(`${base}checksums-happier-mutagen-v${MUTAGEN_ENGINE_VERSION}.txt`);
-    expect(bundle.checksumsSig.url).toBe(`${bundle.checksums.url}.minisig`);
+    expect(bundle.checksumsSig.url).toBe(`${bundle.checksums.url}.minisig2`);
   });
 
   it.each(['signature', 'digest'] as const)('still rejects an invalid %s when REST quota is exhausted', async (invalid) => {
@@ -37,27 +37,16 @@ describe('pinned Mutagen release acquisition without REST metadata', () => {
     const checksumsName = `checksums-happier-mutagen-v${MUTAGEN_ENGINE_VERSION}.txt`;
     const checksums = `${'0'.repeat(64)}  ${archiveName}\n`;
     // A real ephemeral signing key exercises the production Minisign verifier.
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-    const rawKey = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url');
-    const keyId = Buffer.alloc(8, 1);
-    const pubkeyFile = `untrusted comment: test\n${Buffer.concat([Buffer.from('Ed'), keyId, rawKey]).toString('base64')}\n`;
-    const signature = sign(null, Buffer.from(checksums), privateKey);
-    const trusted = 'test';
-    const globalSignature = sign(null, Buffer.concat([signature, Buffer.from(trusted)]), privateKey);
-    const sigFile = invalid === 'signature' ? 'invalid signature' : [
-      'untrusted comment: test',
-      Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-      `trusted comment: ${trusted}`,
-      globalSignature.toString('base64'),
-      '',
-    ].join('\n');
+    const signer = createMinisignTestSigner();
+    const pubkeyFile = signer.publicKeyFile;
+    const sigFile = invalid === 'signature' ? 'invalid signature' : signer.sign(checksums);
     const requested: URL[] = [];
     const resetAt = Math.floor(Date.now() / 1000) + 3600;
     const server = http.createServer((req, res) => {
       if (req.url?.startsWith('/repos/')) {
         res.writeHead(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetAt) });
         res.end('{"message":"API rate limit exceeded"}');
-      } else if (req.url?.endsWith(`${checksumsName}.minisig`)) {
+      } else if (req.url?.endsWith(`${checksumsName}.minisig2`)) {
         res.end(sigFile);
       } else if (req.url?.endsWith(checksumsName)) {
         res.end(checksums);
@@ -89,7 +78,7 @@ describe('pinned Mutagen release acquisition without REST metadata', () => {
       expect(requested.filter((url) => url.hostname === 'api.github.com')).toHaveLength(0);
       expect(requested.map((url) => url.pathname)).toEqual([
         `/happier-dev/mutagen/releases/download/mutagen-v${MUTAGEN_ENGINE_VERSION}/${checksumsName}`,
-        `/happier-dev/mutagen/releases/download/mutagen-v${MUTAGEN_ENGINE_VERSION}/${checksumsName}.minisig`,
+        `/happier-dev/mutagen/releases/download/mutagen-v${MUTAGEN_ENGINE_VERSION}/${checksumsName}.minisig2`,
         ...(invalid === 'digest' ? [`/happier-dev/mutagen/releases/download/mutagen-v${MUTAGEN_ENGINE_VERSION}/${archiveName}`] : []),
       ]);
     } finally {

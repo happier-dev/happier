@@ -1,4 +1,5 @@
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema, type ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
@@ -193,6 +194,7 @@ export function createActionOperationStore(options?: Readonly<{
     }
   };
   const invocationMetadata = new Map<string, RetainedInvocationInput & Readonly<{ deploymentChildIdentity?: string;
+    sessionStartRequestDigest?: string;
     deploymentTokenOrigin?: DeploymentTokenOperationOrigin; requesterWorkAttributionV1?: RequesterWorkAttributionV1;
     backupInput?: DeploymentBackupOperation['input']; backupTargetKey?: string; retainedTeardown?: RetainedTeardownExecution;
     requesterOperationAuthorization?: ExternalActionExecutionAuthorizationV1;
@@ -748,10 +750,13 @@ export function createActionOperationStore(options?: Readonly<{
         && authorization.binding.requestId === input.requestId);
       const publicationAuthorization = input.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && authorizationMatchesInvocation
         ? authorization : undefined;
+      const sessionStartRequestDigest = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && authorizationMatchesInvocation
+        && authorization?.binding.actionId === input.actionId ? authorization.binding.requestEnvelopeDigest : undefined;
       const environmentOwnerAccountId = isDeploymentBackupEvidenceActionIdV1(input.actionId) && authorizationMatchesInvocation
         ? authorization?.binding.deploymentEnvironmentOwnerAccountId : undefined;
       snapshots.set(input.operationId, snapshot);
       retainInvocation(snapshot, { inputIdentity: input.inputIdentity,
+        ...(sessionStartRequestDigest ? { sessionStartRequestDigest } : {}),
         ...(input.preparedInput !== undefined ? { preparedInput: input.preparedInput } : {}),
         ...(publicationAuthorization ? { requesterOperationAuthorization: publicationAuthorization } : {}),
         ...(environmentOwnerAccountId ? { environmentOwnerAccountId } : {}),
@@ -970,6 +975,13 @@ export function createActionOperationStore(options?: Readonly<{
     ): ActionOperationSnapshotV1 | null {
       prune();
       return findByRequestIdentity(scope, actionId, requestId);
+    },
+
+    findSignedSessionStart(scope: ActionOperationQueryScope, requestId: string, requestEnvelopeDigest: string): ActionOperationSnapshotV1 | null {
+      prune();
+      const snapshot = findByRequestIdentity(scope, SESSION_SPAWN_NEW_ACTION_ID_V1, requestId);
+      return snapshot && invocationMetadata.get(snapshot.operationId)?.sessionStartRequestDigest === requestEnvelopeDigest
+        ? snapshot : null;
     },
 
     findServiceAdoptionContinuation(scope: ActionOperationQueryScope,

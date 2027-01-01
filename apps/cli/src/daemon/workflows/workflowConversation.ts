@@ -2,6 +2,7 @@ import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionE
 import type {
   WorkflowConversationSelection,
   WorkflowProgressEnvelopeV1,
+  WorkflowRetainedRuntimeSelectionV1,
   WorkflowScopeFrameV1,
   WorkflowStepExecutionSelection,
 } from '@happier-dev/protocol/workflows';
@@ -16,7 +17,7 @@ export class WorkflowSessionCompositionError extends Error {
     readonly launchFailure?: SessionLaunchRetiredV1, readonly runtimeIssueV1?: SessionRuntimeIssueV1,
     readonly failureCause?: ActionFailureCauseV1) {
     super(message);
-    if (details?.code === 'workflow_conversation_unavailable') logger.infoFile(JSON.stringify({ event: 'workflow_conversation_refused', errorCode: code, ...details }));
+    if (details && 'code' in details && details.code === 'workflow_conversation_unavailable') logger.infoFile(JSON.stringify({ event: 'workflow_conversation_refused', errorCode: code, ...details }));
   }
 }
 
@@ -120,4 +121,29 @@ export function resolveWorkflowConversationSelection(params: Readonly<{
     targetClass: params.executionTarget?.kind ?? 'session',
   });
   return binding.kind === 'input' ? { kind: 'unavailable' } : { kind: 'select', binding };
+}
+
+/** Keep the requested pool beside an applied personal member or a borrowed Team model. */
+export function retainWorkflowStepPoolChoices(
+  requested: WorkflowRetainedRuntimeSelectionV1['connectedServices'],
+  applied: WorkflowRetainedRuntimeSelectionV1['connectedServices'],
+  sharedPoolServiceId?: string,
+): WorkflowRetainedRuntimeSelectionV1['connectedServices'] {
+  if (!requested) return undefined;
+  const bindingsByServiceId: NonNullable<WorkflowRetainedRuntimeSelectionV1['connectedServices']>['bindingsByServiceId'] = {
+    ...applied?.bindingsByServiceId,
+  };
+  let retainedPool = false;
+  for (const [serviceId, binding] of Object.entries(requested.bindingsByServiceId)) {
+    if (binding.source !== 'connected' || binding.selection !== 'group') continue;
+    const profile = applied?.bindingsByServiceId[serviceId];
+    if (profile?.source === 'connected' && profile.selection === 'profile') {
+      bindingsByServiceId[serviceId] = { ...binding, appliedProfileId: profile.profileId };
+      retainedPool = true;
+    } else if (serviceId === sharedPoolServiceId) {
+      bindingsByServiceId[serviceId] = binding;
+      retainedPool = true;
+    }
+  }
+  return retainedPool ? { v: 2, bindingsByServiceId } : undefined;
 }

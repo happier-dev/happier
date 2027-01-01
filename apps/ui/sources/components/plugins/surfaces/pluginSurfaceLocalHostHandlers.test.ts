@@ -9,6 +9,7 @@ import { t } from '@/text';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { router } from 'expo-router';
+import { readReviewTaskRouteParam } from '@/components/artifacts/artifactViewRoute';
 import { expect, it, vi } from 'vitest';
 
 import { createConsoleDeviceStorage } from '../../../../../../packages/plugins/database-workbench/src/ui/consoleDeviceStorage';
@@ -52,7 +53,7 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     const executeAction = vi.fn(async (_request: unknown): Promise<{ artifact: ReturnType<typeof ArtifactDocumentV1Schema.parse> | null }> => ({
         artifact: {
             artifactId: 'design-artifact', ownerAccountId: 'author', access: 'owner', publicAudience: 'none',
-            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', projectKey: 'project-checkout' }, seq: 1, createdAt: 1, updatedAt: 1,
+            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', reviewQuestion: 'Which photo?' }, provenance: { projectKey: 'project-checkout' }, seq: 1, createdAt: 1, updatedAt: 1,
             revision: { headerVersion: 1, bodyVersion: 1 }, body: '{}',
         },
     }));
@@ -66,13 +67,14 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
         requestSurface: workbench, installedMethods: host.installedMethods, handleRequest: host.handleRequest,
     });
     try {
-        const intent = { kind: 'artifact', artifactId: 'design-artifact', presentation: 'share', projectSourceId: 'source' } as const;
+        const intent = { kind: 'artifact', artifactId: 'design-artifact', presentation: 'share', projectSourceId: 'source', photoCount: 3 } as const;
         await adapter.api.openResource(intent);
         expect(executeAction.mock.calls[0]?.[0]).toMatchObject({
             method: 'executeAction', payload: { action: 'artifact.get', input: { artifactId: intent.artifactId, projectSourceId: intent.projectSourceId } },
         });
         expect(showDocumentShareSheet).toHaveBeenCalledWith(expect.objectContaining({
             artifactId: intent.artifactId, kind: 'design_work.v1', name: 'Pricing', scope, projectKey: 'project-checkout',
+            designAlbum: { photoCount: 3, reviewQuestion: 'Which photo?' },
         }));
         executeAction.mockResolvedValueOnce({ artifact: null });
         await expect(adapter.api.openResource(intent)).rejects.toMatchObject({ code: 'unavailable' });
@@ -265,6 +267,28 @@ function mountDeviceState(serverId: string, accountId: string, requestSurface = 
         },
     };
 }
+
+it('opens the addressed Review for a linked Task in the invoking Home', async () => {
+    const mount = mountDeviceState('review-home', 'sender');
+    const task = { ownerAccountId: 'task-owner', taskId: 'same/task' };
+    vi.mocked(router.push).mockClear();
+    try {
+        await mount.api.openResource({ kind: 'artifact', artifactId: 'private/review', task });
+        const href = vi.mocked(router.push).mock.lastCall?.[0];
+        expect(typeof href).toBe('string');
+        const reopened = new URL(String(href), 'https://app.test');
+        expect(reopened.pathname).toBe('/reviews/private%2Freview');
+        expect(Object.fromEntries(reopened.searchParams)).toEqual({
+            serverId: 'review-home', taskOwnerAccountId: task.ownerAccountId, taskId: task.taskId,
+        });
+        expect(readReviewTaskRouteParam(Object.fromEntries(reopened.searchParams))).toEqual(task);
+        reopened.searchParams.delete('serverId');
+        expect(readReviewTaskRouteParam(Object.fromEntries(reopened.searchParams))).toBeUndefined();
+        await expect(mount.api.openResource({ kind: 'artifact', artifactId: 'private/review',
+            task: { ...task, taskId: 'index' } })).rejects.toMatchObject({ code: 'invalid_payload' });
+        expect(router.push).toHaveBeenCalledTimes(1);
+    } finally { mount.dispose(); }
+});
 
 it('opens the canonical shared folder sheet for the Project mount’s captured Home', async () => {
     const scope = { serverId: 'project-home', accountId: 'project-requester' };

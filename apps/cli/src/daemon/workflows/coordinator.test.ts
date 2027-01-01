@@ -1,3 +1,6 @@
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1, SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
@@ -9,7 +12,7 @@ import {
   createActionExecutor, createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations,
 } from '@happier-dev/protocol/actions';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskReadInputSchema, InternalTaskReadOutputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
@@ -182,6 +185,35 @@ describe('workflow coordinator', () => {
       definition: definition([action]), inputs: {}, executionTarget, authorization }))).resolves.toMatchObject({ state });
     expect(received).toEqual(responses);
     expect(store.list().filter(row => row.blockId === 'profiles').map(row => row.lifecycle)).toEqual(lifecycles);
+  });
+
+  it.each([
+    { httpStatus: 503, providerErrorCode: 'service_unavailable', state: 'succeeded', attempts: ['superseded', 'superseded', 'completed'] },
+    { httpStatus: 403, providerErrorCode: 'permission_denied', state: 'interrupted', attempts: ['failed'] },
+  ])('uses the typed Session failure to retry inventory ($httpStatus)', async ({ httpStatus, providerErrorCode, state, attempts }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    let attempt = 0;
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace,
+      executeStep: async params => {
+        await params.beforeInputAdmission();
+        await params.onInputAccepted({ kind: 'session', sessionId: 'inventory-session', localInputId: `inventory-${attempt}` });
+        if (++attempt === 3) return { kind: 'completed', result: 'Inventory refreshed.' };
+        return {
+          kind: 'failed',
+          code: 'acp_turn_failed',
+          runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'acp_turn_failed', occurredAt: 1798811464584, agentId: 'custom-acp',
+            failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode, httpStatus },
+          },
+        };
+      },
+    });
+    const inventory = { ...freshStep('inventory'), retry: { maxAttempts: 3, allowSideEffects: true as const } };
+    await expect(coordinator.run({ runId: 'inventory-refresh', definition: definition([inventory]),
+      inputs: {}, executionTarget, authorization })).resolves.toMatchObject({ state });
+    expect(store.list().filter(row => row.blockId === 'inventory').map(row => row.lifecycle)).toEqual(attempts);
   });
 
   it('recovers a reclaimed policy read as an interrupted Run without dispatching the old invocation again', async () => {
@@ -392,6 +424,73 @@ describe('workflow coordinator', () => {
       { kind: 'item', index: '5', displayLabel: 'false' },
     ]);
   });
+  it.each(['literal', 'private result'] as const)('keeps new, unanswered Discussion requests private with a %s message', async message => {
+    const { DISCUSSION_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/discussions/actionIds');
+    const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+    const { readWorkflowPrivateNotice } = await import('./workflowActionAdmission');
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const runId = 'list-check-run';
+    const discussionId = '018f768d-7a8a-7aa0-8d11-111111111111';
+    const serverId = 'srv_original_home';
+    const sourceInput = { discussionId, askedRequestFields: ['question'] };
+    const seen = { id: 'existing', fields: { question: 'Existing question' }, answered: false };
+    const newAnswered = { id: 'answered', fields: { question: 'Already answered' }, answered: true };
+    const row = { id: 'new', fields: { question: 'Private question' }, answered: false };
+    const read = (rows: readonly typeof row[]) => ({ v: 1 as const, discussionId, serverId, messages: [], incomplete: false,
+      messageSeq: 4, hasMoreOlder: false, askedRequests: { kind: 'list' as const, complete: true, subject: 'selected-list', rows: [...rows] } });
+    const workflow = definition([
+      { kind: 'action', id: 'requests', actionId: DISCUSSION_READ_ACTION_ID_V1, input: {
+        discussionId: { kind: 'literal', value: discussionId },
+        askedRequestFields: { kind: 'literal', value: ['question'] },
+      } },
+      { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+        input: { message: message === 'literal' ? { kind: 'literal', value: 'Inbox update' } : {
+          kind: 'result', producer: { blockId: 'requests', scope: { kind: 'current' } },
+          path: ['askedRequests', 'rows', 0, 'fields', 'question'],
+        } },
+        onlyWhen: { kind: 'list_changed', producer: { blockId: 'requests', scope: { kind: 'current' } }, change: 'new_unanswered' } },
+    ]);
+    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule',
+      triggerId: '11111111-1111-4111-8111-111111111111', triggerRevision: 1, occurredAt: 2,
+      evidence: { scheduledFor: 2 }, occurrenceKey: 'A'.repeat(43) });
+    const delivered: unknown[] = [];
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace, executeStep: async () => { throw new Error('No step expected'); },
+      readPriorWorkflowActionLook: (blockId, actionId, input) => {
+        if (blockId !== 'requests' || actionId !== DISCUSSION_READ_ACTION_ID_V1) return;
+        expect(input).toMatchObject(sourceInput);
+        return { listReading: {
+          reading: read([seen]).askedRequests,
+          source: { kind: 'discussion', discussion: { discussionId, serverId }, invocation: {
+            runId: 'older-list-run', invocationRecordId: 'older-source', invocationAttempt: '0',
+          } },
+        } };
+      },
+      action: {
+        executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          discussionAction: async () => read([row, newAnswered, seen]),
+          notificationsNotifyMe: async (input, context) => {
+            delivered.push({ input, material: readWorkflowPrivateNotice(context) });
+            return { attemptedChannels: 1, deliveredChannels: 1 };
+          },
+        }),
+        buildContext: async () => ({ surface: 'agent', actionCaller: { kind: 'workflowRun', runId, authorization } }),
+        observeRun: async () => { throw new Error('No detached Run expected'); },
+      },
+    });
+    const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization, automationCause });
+    if (message === 'private result') {
+      expect(delivered).toEqual([]);
+      expect(result, JSON.stringify(result)).toMatchObject({ state: 'failed', reason: 'invalid_reference_scope' });
+      return;
+    }
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded' });
+    expect(delivered).toEqual([{ input: { message: 'Inbox update', open: { kind: 'workflow_run', runId } }, material: {
+      kind: 'list',
+      items: [{ ...row, open: { kind: 'discussion', discussion: { serverId, discussionId }, messageId: row.id } }],
+    } }]);
+  });
+
   it.each([['', true], ['A report', true], ['A report', false]] as const)("binds Notify me's evaluated onlyWhen to the exact result (%j, enabled %j), rather than the final step", async (report, enabled) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const rootKey = workflowInvocationKey({ runId: 'quiet-provenance', blockId: '$root', scope: [], attempt: 0 });
@@ -667,21 +766,63 @@ describe('workflow coordinator', () => {
     expect(sourceRequests[0]).toMatchObject({ input: { viewRef, range: { from: 8 * day, to: 80 * day } },
       requester: 'requester-account' });
   });
-  it('runs only the selected metric source for Check now and persists its reading', async () => {
-    const sourceActionId = 'happier.analytics-views/actions/read-series';
-    const source = { kind: 'action' as const, id: 'series', actionId: sourceActionId, input: {
+  it('selects the App-authored named script number for Check now', () => {
+    const source = {
+      kind: 'action', id: 'reading', actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, report: { kind: 'reading' },
+      input: {
+        workspace: { kind: 'literal', value: { serverId: 'home', workspaceId: 'project', machineId: 'machine', rootPath: '/project' } },
+        selection: { kind: 'literal', value: { kind: 'named', name: 'live86-number' } },
+        expectedReading: { kind: 'literal', value: { measure: 'LIVE-86 number', unit: 'count', subject: 'live86' } },
+        choice: { kind: 'literal', value: { kind: 'primary' } },
+      },
+    } as const;
+    const condition = {
+      kind: 'threshold' as const, series: { kind: 'result' as const,
+        producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: [WORKFLOW_READING_RESULT_FIELD_V1] },
+      cooldownMs: 0, direction: 'above' as const, threshold: 2, seasonality: 'none' as const,
+    };
+    const notice = { kind: 'action' as const, id: 'notice', actionId: 'notifications.notify_me',
+      input: { message: { kind: 'literal' as const, value: 'Metric changed' } }, onlyWhen: condition };
+    expect(selectWorkflowMetricCheckNow(definition([source, notice]))).toEqual({ source, condition });
+    expect(selectWorkflowMetricCheckNow(definition([{ ...source, report: undefined }, notice]))).toBeUndefined();
+  });
+
+  it.each([{ addressed: false }, { addressed: true }])('runs only the selected metric source for Check now and persists its reading ($addressed)', async ({ addressed }) => {
+    const chartAction = { pluginId: 'happier.test-chart', localId: 'read-series' };
+    const sourceActionId = addressed ? `${chartAction.pluginId}/actions/${chartAction.localId}` : 'happier.analytics-views/actions/read-series';
+    const directInput = {
       viewRef: { kind: 'literal' as const, value: { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 1 } } },
       range: { kind: 'metric_series_range' as const, granularity: 'day' as const, seasonality: 'none' as const, previewDays: 30 as const },
       filters: { kind: 'object' as const, fields: { country: { kind: 'literal' as const, value: 'NL' } } },
-    } };
+    };
+    type ActionBlock = Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'action' }>;
+    const addressedInput = {
+      action: { kind: 'literal', value: chartAction },
+      requiredReadOnly: { kind: 'literal', value: true },
+      input: { kind: 'object', fields: { ...directInput,
+        filters: { kind: 'literal', value: { country: 'NL' } },
+      } },
+    } satisfies ActionBlock['input'];
+    const source: ActionBlock = { kind: 'action', id: 'series',
+      ...(addressed ? { actionId: ACTION_INVOKE_ACTION_ID_V1, report: { kind: 'reading' }, input: addressedInput }
+        : { actionId: sourceActionId, input: directInput }),
+    };
     const condition = { kind: 'threshold' as const, series: { kind: 'result' as const,
-      producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: [] },
+      producer: { blockId: source.id, scope: { kind: 'current' as const } }, path: addressed ? [WORKFLOW_READING_RESULT_FIELD_V1] : [] },
     cooldownMs: 0, direction: 'above' as const, threshold: 20, seasonality: 'none' as const };
     const authored = definition([source,
       { kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: condition },
       step('never-run'),
     ]);
     expect(selectWorkflowMetricCheckNow(authored)).toEqual({ source, condition });
+    if (addressed) {
+      const notice = authored.blocks[1]!;
+      const { requiredReadOnly: _, ...withoutReadOnly } = addressedInput;
+      expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: withoutReadOnly }, notice]))).toBeUndefined();
+      expect(selectWorkflowMetricCheckNow(definition([{ ...source, input: { ...addressedInput,
+        input: { kind: 'object', fields: { viewRef: directInput.viewRef } },
+      } }, notice]))).toBeUndefined();
+    }
 
     const store = createInMemoryWorkflowCoordinatorStore();
     const runId = 'metric-check-now';
@@ -695,11 +836,12 @@ describe('workflow coordinator', () => {
       inputSchema: { type: 'object' }, outputSchema: { type: 'object' } });
     const notify = vi.fn();
     let sourceFailure = false;
+    const series = { periods: [{ period: { from: 0, to: 1 }, value: 10 }],
+      provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } };
     const runSource = vi.fn(async () => sourceFailure
       ? { ok: false as const, errorCode: 'source_unavailable', error: 'Source unavailable' }
-      : { ok: true as const, result: { periods: [
-        { period: { from: 0, to: 1 }, value: 10 },
-      ], provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } } } });
+      : { ok: true as const, result: addressed ? { kind: 'series', measure: 'visits', unit: 'count',
+        subject: 'selected-chart', period: { from: 0, to: 1 }, series } : series });
     const runStep = vi.fn(async () => ({ kind: 'completed' as const, result: 'unexpected' }));
     const createCoordinator = (coordinatorStore: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>,
       rootInvocationRecordId: string, actionRunId: string) => createWorkflowCoordinator({
@@ -716,7 +858,7 @@ describe('workflow coordinator', () => {
     const coordinator = createCoordinator(store, rootRecordId, runId);
     const materializedLeaves: WorkflowMaterializedLeafV1[] = [{ sourceKey: '$root', blockId: source.id,
       kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget,
-      actionId: sourceActionId, actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } }];
+      actionId: source.actionId, actionContract: { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } } }];
 
     await expect(coordinator.run({ runId, definition: definition([source]), inputs: {}, executionTarget,
       authorization, checkNow: condition, materializedLeaves })).resolves.toMatchObject({ state: 'succeeded' });
@@ -747,7 +889,7 @@ describe('workflow coordinator', () => {
       kind: 'api' as const, accountId: 'requester-account', principalId: 'requester-principal', credentialId: 'requester-credential',
     } };
     const sourceActionId = 'happier.analytics-views/actions/read-series';
-    const workflow = definition([
+    const makeWorkflow = (notifyOnMissingUpdates: boolean) => definition([
       { kind: 'action', id: 'series', actionId: sourceActionId, input: {
         viewRef: { kind: 'literal', value: viewRef },
         range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 },
@@ -766,14 +908,17 @@ describe('workflow coordinator', () => {
       placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true },
       inputHints: null, ...actionContract });
     const listDefinitions = () => [sourceDefinition];
-    const materializedLeaves = workflow.blocks.map(block => ({
+    const materializedLeaves = makeWorkflow(notifyOnMissingUpdates).blocks.map(block => ({
       sourceKey: '$root', blockId: block.id, kind: 'action' as const,
       selection: {}, authoredWorkspace: { kind: 'inherit' as const }, executionTarget,
       actionId: block.kind === 'action' ? block.actionId : '', actionContract,
     }));
     const deliveries: string[] = [];
     let previousState: WorkflowProgressEnvelopeV1['alertConditionStates'];
-    const run = async (runId: string, scheduledDay: number, lastReadingDay: number, value: number, complete = true) => {
+    const run = async (
+      runId: string, scheduledDay: number, lastReadingDay: number, value: number, complete = true,
+      notify = notifyOnMissingUpdates,
+    ) => {
       const store = createInMemoryWorkflowCoordinatorStore();
       const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root',
@@ -804,7 +949,7 @@ describe('workflow coordinator', () => {
           bypassApprovals: true }),
           observeRun: async () => { throw new Error('No detached Run expected'); } },
       });
-      const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget,
+      const result = await coordinator.run({ runId, definition: makeWorkflow(notify), inputs: {}, executionTarget,
         authorization, automationCause: cause, materializedLeaves });
       expect(result.state, JSON.stringify(result)).toBe('succeeded');
       const current = store.records.get(rootKey);
@@ -821,22 +966,27 @@ describe('workflow coordinator', () => {
     expect(previousState?.notice?.missingUpdatesSince).toBeUndefined();
 
     const missing = await run('first-missed-day', 81, 80, 40);
-    expect(missing).toEqual({ at: 81 * day, outcome: 'failed', reason: 'missing_updates' });
+    expect(missing).toEqual({ at: 81 * day, outcome: 'failed', reason: 'missing_updates', told: false });
     const firstLapse = notifyOnMissingUpdates ? ['Orders', 'Orders stopped updating'] : ['Orders'];
     expect(deliveries).toEqual(firstLapse);
     expect(previousState?.notice).toMatchObject({
       signal: 'active', lastDeliveredAt: breach?.lastDeliveredAt, lastObservedPeriodTo: 80 * day,
     });
+    expect(previousState?.notice).toHaveProperty('unavailableSince', 80 * day);
     expect(previousState?.notice?.missingUpdatesSince).toBe(notifyOnMissingUpdates ? 80 * day : undefined);
     await run('second-missed-day', 82, 80, 40);
     expect(deliveries).toEqual(firstLapse);
+    await run('enabled-during-the-same-lapse', 82, 80, 40, true, true);
+    const enabledLapse = ['Orders', 'Orders stopped updating'];
+    expect(deliveries).toEqual(enabledLapse);
 
     const resumed = await run('new-outside-reading', 83, 83, 44);
     expect(resumed).toMatchObject({ at: 83 * day, outcome: 'crossed', value: 44 });
-    expect(deliveries).toEqual(firstLapse);
+    expect(deliveries).toEqual(enabledLapse);
     expect(previousState?.notice?.missingUpdatesSince).toBeUndefined();
+    expect(previousState?.notice).not.toHaveProperty('unavailableSince');
     await run('another-missed-day', 84, 83, 44);
-    expect(deliveries).toEqual(notifyOnMissingUpdates ? [...firstLapse, 'Orders stopped updating'] : firstLapse);
+    expect(deliveries).toEqual(notifyOnMissingUpdates ? [...enabledLapse, 'Orders stopped updating'] : enabledLapse);
 
     previousState = undefined;
     deliveries.length = 0;
@@ -1208,7 +1358,7 @@ describe('workflow coordinator', () => {
     expect(executions).toEqual(['first']);
   });
 
-  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim', 'builder-declines', 'release-failure'] as const)(
+  it.each(['acquire-failure', 'work-failure', 'cancel-after-claim', 'builder-declines', 'release-failure', 'task-gone'] as const)(
     'settles the labelled Task queue claim after %s', async scenario => {
       const store = createInMemoryWorkflowCoordinatorStore();
       const runId = `real-task-cleanup-${scenario}`;
@@ -1218,11 +1368,14 @@ describe('workflow coordinator', () => {
         defaults: { ...WORK_A_LABELLED_QUEUE_EXAMPLE_V1.defaults, agentTarget } };
       const transitions: { input: ReturnType<typeof InternalTaskTransitionInputSchema.parse>; claimant: unknown }[] = [];
       const scope = { serverId: 'home', accountId: 'owner' };
+      const address = { taskId: 'task-1', ownerAccountId: 'owner' };
+      const executedSteps: string[] = [];
       const snapshot = (version: number, state: 'unstarted' | 'started') => InternalTaskSnapshotSchema.parse({
         id: 'task-1', title: 'The labelled Task', done: false, createdAt: 1, updatedAt: 1, version, state,
       });
       const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
         executeStep: async ({ step: current, onSessionReady }) => {
+          executedSteps.push(current.id);
           if (current.id === 'acquire-work-session') {
             if (scenario === 'acquire-failure') return { kind: 'failed', code: 'acquire_failed' };
             if (!onSessionReady) throw new Error('Expected the acquired Session producer');
@@ -1240,8 +1393,16 @@ describe('workflow coordinator', () => {
             // Action executor, reference resolver and coordinator beneath it.
             internalTaskAction: async ({ actionId, input, claimant }) => {
               if (actionId === 'tasks.internal.read') {
-                expect(InternalTaskReadInputSchema.parse(input)).toEqual({ taskId: 'task-1', ownerAccountId: 'owner' });
-                return { status: 'applied', scope, todo: snapshot(17, 'unstarted') };
+                expect(InternalTaskReadInputSchema.parse(input)).toEqual({ ...address, start: {} });
+                // The start read precedes the claim. Settlement uses the take result.
+                expect(transitions).toEqual([]);
+                if (scenario === 'task-gone') {
+                  return InternalTaskReadOutputSchema.parse({ status: 'refused', reason: 'task_not_found' });
+                }
+                const todo = snapshot(17, 'unstarted');
+                return InternalTaskReadOutputSchema.parse({ status: 'applied', scope, todo,
+                  start: { task: address, scope, version: todo.version, base: { source: 'project' } },
+                });
               }
               if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
               const parsed = InternalTaskTransitionInputSchema.parse(input);
@@ -1278,7 +1439,10 @@ describe('workflow coordinator', () => {
         await expect(coordinator.run({ ...run, cancelCleanup: true })).resolves.toEqual({ state: 'cancelled' });
       } else {
         const outcome = await coordinator.run(run);
-        if (scenario === 'builder-declines') {
+        if (scenario === 'task-gone') {
+          expect(outcome).toEqual({ state: 'failed', reason: 'task_not_found' });
+          expect(executedSteps).toEqual([]);
+        } else if (scenario === 'builder-declines') {
           expect(transitions.at(-1)?.input.claim).toEqual({ kind: 'release' });
           expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
         } else if (scenario === 'release-failure') {
@@ -1288,7 +1452,7 @@ describe('workflow coordinator', () => {
             reason: scenario === 'acquire-failure' ? 'acquire_failed' : 'work_failed' });
         }
       }
-      expect(transitions).toEqual(scenario === 'acquire-failure' ? [] : [
+      expect(transitions).toEqual(scenario === 'acquire-failure' || scenario === 'task-gone' ? [] : [
         { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 17, state: 'started', claim: { kind: 'take' } },
           claimant: { sessionId: 'task-worker-session', runId } },
         { input: { taskId: 'task-1', ownerAccountId: 'owner', expectedVersion: 18, state: 'unstarted', claim: { kind: 'release' } },
@@ -1336,6 +1500,22 @@ describe('workflow coordinator', () => {
       expect(executed).toEqual(kind === 'completed' ? ['first', 'cleanup'] : ['first']);
       expect(result.state).toBe(kind === 'completed' ? 'succeeded' : kind);
     }
+  });
+
+  it('reports missing accepted test content as unavailable content', async () => {
+    const test = { kind: 'workflow' as const, id: 'test', workflowRef: 'repo:.happier/workflows/test.yaml', input: {} };
+    const coordinator = createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async () => { throw new Error('test content must be available before execution'); },
+    });
+    const materializedLeaves: WorkflowMaterializedLeafV1[] = [{
+      sourceKey: '$root', blockId: test.id, kind: 'workflow', authoredWorkspace: { kind: 'inherit' },
+      selection: { agentTarget }, executionTarget, childRef: test.workflowRef,
+    }];
+
+    await expect(coordinator.run({ runId: 'missing-test-content', definition: { ...definition([test]), purpose: 'suite' },
+      inputs: {}, executionTarget, authorization, materializedLeaves }))
+      .resolves.toMatchObject({ state: 'interrupted', reason: 'content_unavailable' });
   });
 
   it('handles a persisted failure inside a frozen nested workflow after the daemon rejoins', async () => {
@@ -2172,6 +2352,40 @@ describe('workflow coordinator', () => {
     expect(selected).toEqual([`conversation:${rootSource?.recordId}`, `workspace:${rootSource?.recordId}`]);
   });
 
+  it.each([
+    { actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED' },
+    { actionId: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1, stage: 'pullRequest', errorCode: 'FEATURE_UNSUPPORTED' },
+  ])('stops after $actionId returns a partial result', async ({ actionId, stage, errorCode }) => {
+    const output = { kind: 'partial', stage, errorCode, writtenPaths: ['page.md'] };
+    const workflow = definition([
+      { kind: 'action', id: 'save', actionId, input: {
+        cwd: { kind: 'literal', value: '/repo' }, baseCommit: { kind: 'literal', value: 'a'.repeat(40) },
+        baseBranch: { kind: 'literal', value: 'main' }, title: { kind: 'literal', value: 'Update map' },
+        ...(actionId === SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1
+          ? { branchName: { kind: 'literal' as const, value: 'map' } } : {}),
+        files: { kind: 'literal', value: [{ path: 'page.md', content: 'new page',
+          ...(actionId === SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1 ? { expectedHash: null } : {}) }] },
+      } },
+      step('publish'),
+    ]);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executeStep = vi.fn<WorkflowStepExecutor>(async () => ({ kind: 'completed', result: 'published' }));
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep,
+      action: {
+        executor: createActionExecutor(createUnavailableActionTransportDeps()),
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation' }),
+        prepareStep: async () => ({ kind: 'settled', result: { ok: true, result: output } }),
+        observeRun: async () => { throw new Error('SCM does not launch a native Run'); },
+      },
+    });
+    const outcome = await coordinator.run({ runId: 'partial-map-workflow', definition: workflow, inputs: {}, executionTarget, authorization });
+    expect.soft(outcome).toMatchObject({ reason: errorCode });
+    expect.soft(store.list().find(row => row.blockId === 'save')).toMatchObject({
+      lifecycle: 'failed', reason: errorCode, result: { writtenPaths: output.writtenPaths },
+    });
+    expect(executeStep).not.toHaveBeenCalled();
+  });
+
   it('uses the acquired Session as the trusted Action caller for a Task claim', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const claimants: unknown[] = [];
@@ -2601,7 +2815,7 @@ describe('workflow coordinator', () => {
 
     await expect(coordinator.run({
       runId: 'run-cancelled-usage', definition: definition([step('work')]), inputs: {}, executionTarget, authorization,
-    })).resolves.toEqual({ state: 'cancelled', reason: 'provider_cancelled' });
+    })).resolves.toEqual({ state: 'cancelled', reason: 'provider_cancelled', terminalCancellation: 'child_cancelled' });
 
     expect(store.read(workflowInvocationKey({
       runId: 'run-cancelled-usage', blockId: 'work', scope: [], attempt: 0,

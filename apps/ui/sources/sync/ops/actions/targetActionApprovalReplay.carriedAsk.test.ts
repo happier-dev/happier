@@ -56,9 +56,10 @@ function openAsk(requesterAccountId: string, asked: Partial<Pick<TargetActionApp
 describe('an encrypted Account deciding its own Ask on another person\u2019s Machine', () => {
     it.each([
         { machine: 'another person\u2019s', asker: 'self', carries: true },
+        { machine: 'another person\u2019s', asker: 'self', carries: true, replaced: true },
         { machine: 'another person\u2019s', asker: 'another Account', carries: false },
         { machine: 'its own', asker: 'self', carries: false },
-    ] as const)('on $machine Machine, carries the Ask\u2019s content key only for a foreign Machine and an Ask requested by $asker', async ({ machine: placement, asker, carries }) => {
+    ] as const)('on $machine Machine, carries the Ask\u2019s content key only for a foreign Machine and an Ask requested by $asker', async ({ machine: placement, asker, carries, ...ask }) => {
         const foreign = placement !== 'its own';
         const credentials = {
             token: createAccountTokenForTests(accountId, { currentAccount: true }),
@@ -68,11 +69,13 @@ describe('an encrypted Account deciding its own Ask on another person\u2019s Mac
         const dataKey = new Uint8Array(32).fill(47);
         const cipher = new ArtifactEncryption(dataKey);
         const request = openAsk(asker === 'self' ? accountId : 'another-account');
+        // That Machine writes the Ask, so it can change between the two reads of one answer.
+        const stored = 'replaced' in ask ? { ...request, input: { operation: 'rotate', idempotencyKey: 'never-read' } } : request;
         const row = {
             id: artifactId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none',
             kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 3, bodyVersion: 5,
-            header: await cipher.encryptHeader(buildTargetActionApprovalArtifactHeaderV1(request)),
-            body: await cipher.encryptBody({ body: JSON.stringify(request) }),
+            header: await cipher.encryptHeader(buildTargetActionApprovalArtifactHeaderV1(stored)),
+            body: await cipher.encryptBody({ body: JSON.stringify(stored) }),
             dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
         };
         const delivered: unknown[] = [];
@@ -111,13 +114,20 @@ describe('an encrypted Account deciding its own Ask on another person\u2019s Mac
                 update: async () => { throw new Error('The deciding Machine owns this Ask\u2019s transition'); },
                 hasLocalInvocation: () => false });
 
+            const narrowedInput = carries ? { text: 'Final answer' } : undefined;
             const result = await replay({ artifactId, decision: 'approve',
+                ...(narrowedInput !== undefined ? { narrowedInput } : {}),
                 context: { surface: 'ui', authority: 'present_user', actionRequestId: 'decide-1' } });
 
+            if ('replaced' in ask) {
+                expect({ result, delivered }).toMatchObject({ result: { ok: false, errorCode: 'approval_stale', effectAttempted: false }, delivered: [] });
+                return;
+            }
             expect(result).toMatchObject({ ok: true });
             expect(delivered).toHaveLength(1);
             const decided = delivered[0] as Record<string, unknown>;
             expect(decided).toMatchObject({ artifactId, decision: 'approve' });
+            if (narrowedInput !== undefined) expect(decided.narrowedInput).toEqual(narrowedInput);
             if (carries) {
                 // Exactly this stored row: its own wrapped key, revision and body hash, and nothing of the Account root.
                 expect(decided.openedAsk).toEqual({ dataKey: expect.any(String), dataEncryptionKey: row.dataEncryptionKey,

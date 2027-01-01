@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ActionId } from '@happier-dev/protocol';
+import { resolveNativeSteerAuthority } from '@happier-dev/agent-session-host/nativeSessionInput';
+import type { ActionId, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readToolPermissionFacts, resolveImmediateToolPermission, type ToolPermissionCallContext } from './providerEnforced/immediatePolicy';
 import { createHappierActionIngressExecutor } from './happierActionPermission';
@@ -38,6 +39,79 @@ describe('Try it Action ingress', () => {
     expect(await ingress.execute('browser.view.open', open)).toMatchObject(refused);
   });
 
+  it('keeps the running attempt open when its person adds an expectation, and gives another person no part in it', async () => {
+    const attributionOf = (accountId: string) => ({ requestRef: accountId, requester: { serverId: 'home', accountId }, persona: callerSession, origin: null });
+    const admitted = { inputId: 'try-it', turnId: 'turn', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: attributionOf('owner'),
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const, reviewVerification: scope } };
+    const added = (accountId: string, reviewVerification?: ReviewVerificationScopeV1) => resolveNativeSteerAuthority(admitted, {
+      inputId: 'added', actionRequestAttributionV1: attributionOf(accountId),
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', ...(reviewVerification ? { reviewVerification } : {}) },
+    });
+    const ingressAfter = (causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1 | undefined) => createHappierActionIngressExecutor({
+      executor: { execute: async () => targetResult }, callerSession,
+      readPermission: () => ({ mode: 'read-only', witness: { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}) } }),
+    });
+
+    const joined = added('owner');
+    expect(joined?.inputId).toBe('try-it');
+    const ingress = ingressAfter(joined?.permissionAuthority);
+    expect(await ingress.execute('browser.automation.tap', view)).toEqual(targetResult);
+    expect(await ingress.execute('browser.automation.tap', { ...view, viewId: 'other-attempt' })).toMatchObject(refused);
+    expect(await ingress.execute('scm.suggestion.apply', { path: '/repo/file', content: 'changed' })).toMatchObject(refused);
+    const ownScope = { ...scope, tryIt: { ...scope.tryIt, viewIds: ['later-view'] } };
+    expect(added('owner', ownScope)).toMatchObject({ inputId: 'added', permissionAuthority: { reviewVerification: ownScope } });
+    expect(added('other')).toBeNull();
+  });
+
+  it('tells the tester that its input was not readable JSON', async () => {
+    expect(await ingressFor().execute('browser.automation.check', JSON.stringify(view).slice(0, -1))).toMatchObject({
+      ...refused, error: expect.stringContaining('valid JSON'),
+    });
+  });
+
+  it('explains why the observed Try it open without an engine was refused', async () => {
+    const round1View = {
+      browserSessionId: '4e49b04f-3a85-4c7c-94a0-93a653398648',
+      viewId: '44151a78-47a0-561f-8f35-0f939b819366',
+    };
+    const ledgerOrigin = 'http://127.0.0.1:39430';
+    const missingEngine = { ...round1View, commandId: `open-${round1View.viewId}`, kind: 'openView', platform: 'web',
+      target: { kind: 'externalUrl', targetId: 'ledger', url: `${ledgerOrigin}/` } };
+    const ingress = ingressFor(() => ({ ...scope, tryIt: {
+      browserSessionId: round1View.browserSessionId, viewIds: [round1View.viewId], origin: ledgerOrigin,
+    } }));
+
+    expect(await ingress.execute('browser.view.open', missingEngine)).toMatchObject({
+      ...refused, error: expect.stringContaining('engineOverride "managed"'),
+    });
+    const corrected = { ...missingEngine, engineOverride: 'managed' };
+    expect(await ingress.execute('browser.view.open', corrected)).toEqual(targetResult);
+    expect(await ingress.execute('browser.view.open', { ...corrected, viewId: 'foreign-view' })).toMatchObject({
+      ...refused, error: expect.stringContaining(`viewId "${round1View.viewId}"`),
+    });
+    expect(await ingress.execute('browser.view.open', {
+      ...corrected, target: { ...corrected.target, url: 'https://other.example.test/' },
+    })).toMatchObject({ ...refused, error: expect.stringContaining(`Open only ${ledgerOrigin}`) });
+  });
+
+  it('names the assigned address when the observed Try it check supplies an empty object', async () => {
+    const round2View = {
+      browserSessionId: 'a25be4f5-57f7-4535-be87-0fba797cf1e8',
+      viewId: 'cbd4aff7-b6fe-57a4-a934-7168130a90fd',
+    };
+    const ingress = ingressFor(() => ({ ...scope, tryIt: {
+      browserSessionId: round2View.browserSessionId, viewIds: [round2View.viewId], origin: 'http://127.0.0.1:39430',
+    } }));
+
+    expect(await ingress.execute('browser.automation.check', {})).toMatchObject({
+      ...refused, error: expect.stringContaining(`Pass browserSessionId "${round2View.browserSessionId}" and viewId "${round2View.viewId}"`),
+    });
+    expect(await ingress.execute('browser.automation.check', round2View)).toEqual(targetResult);
+    const generic = { ...refused, error: 'permission_exceeds_ceiling: This Action is unavailable in read-only mode.' };
+    expect(await ingressFor(() => undefined).execute('browser.automation.check', {})).toMatchObject(generic);
+    expect(await ingress.execute('browser.diagnostics.eval', {})).toMatchObject(generic);
+  });
+
   it('reloads only the admitted Try it view', async () => {
     const ingress = ingressFor();
     expect(await ingress.execute('browser.automation.reload', view)).toEqual(targetResult);
@@ -58,7 +132,7 @@ describe('Try it Action ingress', () => {
     expect(await ingress.execute('browser.view.open', { ...open, currentUrl: 'https://other.example.test' })).toMatchObject(refused);
     expect(await ingress.execute('browser.automation.check', { ...view, browserSessionId: 'other-session' })).toMatchObject(refused);
     expect(await ingress.execute('browser.recording.stop', { recordingId: 'recording' })).toMatchObject({
-      ...refused, error: expect.stringContaining('Pass expectedView with the recording view’s browserSessionId and viewId.'),
+      ...refused, error: expect.stringContaining('Pass expectedView with browserSessionId "caller-session" and viewId "attempt-view".'),
     });
     expect(await ingress.execute('browser.diagnostics.eval', view)).toMatchObject(refused);
     expect(await ingress.execute('scm.suggestion.apply', { path: '/repo/file', content: 'changed' })).toMatchObject(refused);
@@ -194,6 +268,92 @@ describe('a Read only or Plan member reporting to its lead', () => {
     expect(await ingress(mode, false).execute('session.update.post', report, own)).toMatchObject(refused);
     expect(await ingress(mode, true).execute('session.message.send', { sessionId: callerSession.sessionId, message: 'Go', reply: 'none' }, own))
       .toMatchObject(refused);
+  });
+});
+
+describe('a Read only or Plan step publishing its draft', () => {
+  const draft = 'workflow.run.invocations.publish_draft';
+  const refused = { ok: false, errorCode: 'permission_exceeds_ceiling' };
+  const publish = (runId: string, recordId: string) => ({ runId, invocation: { recordId }, expectedContentRevision: '1', value: 'One idea' });
+  /** The Run as its host keeps it: each record names who was given that step's input. */
+  const executions: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
+    'run/own': { kind: 'session', sessionId: callerSession.sessionId, localInputId: 'input' },
+    'run/other-step': { kind: 'session', sessionId: 'other-session', localInputId: 'input' },
+    'run/opening': { kind: 'session_ready', sessionId: callerSession.sessionId },
+    'run/background': { kind: 'detached_run', runId: 'background-run', localInputId: 'input' },
+    'run/action': { kind: 'action', actionId: 'session.stop', actionRequestId: callerSession.sessionId, input: {} },
+    'run/not-started': {},
+    'other-run/step': { kind: 'session', sessionId: 'other-session', localInputId: 'input' },
+  };
+  function step(caller: Partial<Parameters<typeof createHappierActionIngressExecutor>[0]>,
+    permission: Partial<ReturnType<Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission']>> = {}) {
+    const ran: unknown[] = [];
+    const ingress = createHappierActionIngressExecutor({
+      executor: { execute: async (actionId, input) => {
+        if (actionId !== 'workflow.run.invocations.get') { ran.push([actionId, input]); return targetResult; }
+        const { runId, invocationId } = input as { runId: string; invocationId: string };
+        const execution = executions[`${runId}/${invocationId}`];
+        if (!execution) return { ok: false, errorCode: 'run_not_found', error: 'run_not_found' };
+        return { ok: true, result: { invocation: { index: { id: invocationId, runId, lifecycle: 'running' }, parentRevision: 1,
+          progress: 'kind' in execution ? { execution } : {} } } };
+      } },
+      readPermission: () => ({ mode: 'read-only', witness: null, ...permission }), ...caller,
+    });
+    return { ran, execute: (actionId: ActionId, input: unknown) => ingress.execute(actionId, input, { defaultSessionId: callerSession.sessionId }) };
+  }
+  const session = { callerSession, callerIsSession: true };
+
+  it.each(['read-only', 'plan'] as const)('publishes the step its own Session was given and no other one (%s)', async mode => {
+    const own = step(session, { mode });
+    expect(await own.execute(draft, publish('run', 'own'))).toEqual(targetResult);
+    expect(own.ran).toEqual([[draft, publish('run', 'own')]]);
+    for (const [runId, recordId] of [['run', 'other-step'], ['run', 'background'], ['run', 'opening'], ['run', 'action'],
+      ['run', 'not-started'], ['other-run', 'step']] as const) {
+      expect(await own.execute(draft, publish(runId, recordId)), `${runId}/${recordId}`)
+        .toMatchObject({ ...refused, error: expect.stringContaining('own step') });
+    }
+    expect(own.ran).toHaveLength(1);
+  });
+
+  it('refuses whoever the host does not know as that step’s Agent, whatever the input claims', async () => {
+    const claimed = { ...publish('run', 'own'), sessionId: callerSession.sessionId, execution: executions['run/own'] };
+    for (const caller of [
+      { callerSession: { ...callerSession, sessionId: 'ordinary-session' }, callerIsSession: true },
+      // A helper Run has its lead's Session.
+      { callerSession, callerIsSession: false },
+      { callerSession },
+      {},
+      { callerRunId: 'another-background-run' },
+    ]) {
+      const other = step(caller);
+      expect(await other.execute(draft, publish('run', 'own'))).toMatchObject(refused);
+      expect(await other.execute(draft, claimed)).toMatchObject(refused);
+      expect(await other.execute(draft, {})).toMatchObject(refused);
+      expect(other.ran).toEqual([]);
+    }
+  });
+
+  it('lets a background Run publish its own step only', async () => {
+    const run = step({ callerRunId: 'background-run' });
+    expect(await run.execute(draft, publish('run', 'background'))).toEqual(targetResult);
+    expect(await run.execute(draft, publish('run', 'own'))).toMatchObject(refused);
+    expect(run.ran).toHaveLength(1);
+  });
+
+  it('keeps every other write of that step’s Agent refused, also completing its own review', async () => {
+    const own = step(session);
+    const review = { runId: 'run', invocation: { recordId: 'own' }, expectedContentRevision: '1', mode: 'use_result' };
+    for (const [actionId, input] of [['workflow.run.invocations.complete_review', review], ['workflow.run.cancel', { runId: 'run' }],
+      ['workflow.run.update', { runId: 'run' }]] as const) {
+      expect(await own.execute(actionId, input)).toMatchObject(refused);
+    }
+    expect(own.ran).toEqual([]);
+    const waiting = step(session, { sessionModeKind: 'plan', waitingPlanOffer: true });
+    expect(await waiting.execute(draft, publish('run', 'own'))).toMatchObject(refused);
+  });
+
+  it('answers with the Run’s own refusal when the step cannot be read', async () => {
+    expect(await step(session).execute(draft, publish('run', 'gone'))).toMatchObject({ ok: false, errorCode: 'run_not_found' });
   });
 });
 

@@ -97,6 +97,8 @@ type ConnectedAccountManualFormProps = Readonly<{
     onCancel?: () => void;
     /** Why the last submission failed, shown above the submit button; `resubmit` sends the values on screen again. */
     renderFailure?: (resubmit: () => void) => React.ReactNode;
+    /** Values on screen, for a host that takes the form away while its Machine is gone and shows it again. */
+    onDraftChange?: (draft: ConnectedAccountManualDraft) => void;
     onSubmit(input: Readonly<ConnectedAccountManualDraft & {
         configuration?: ConnectedAccountConfigurationSubmission;
     }>): Promise<boolean | void> | boolean | void;
@@ -183,6 +185,12 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         () => props.initialDraft?.selectedSecrets ?? {},
     );
     const [displayName, setDisplayName] = React.useState(() => props.initialDraft?.displayName ?? '');
+    const { onDraftChange } = props;
+    React.useEffect(() => onDraftChange?.({
+        fields: draft,
+        ...(Object.keys(selectedSecrets).length > 0 ? { selectedSecrets } : {}),
+        ...(displayName ? { displayName } : {}),
+    }), [draft, selectedSecrets, displayName, onDraftChange]);
     const [revealed, setRevealed] = React.useState(false);
     // New key | Saved key: offered only when the Account has a saved secret to pick; one of the two at a time.
     const hasOwnedSavedSecret = useHasOwnedSavedSecretReference(props.accountLifetime?.scope ?? null);
@@ -314,6 +322,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         />;
     };
     const guided = props.guided;
+    const namesKey = guided !== undefined && fields.some((field) => field.secret === true);
     // The primary waits for every field that must be filled; a filled value that misses its shape says so on press.
     const missingRequired = fields.some((field) => !selectedSecrets[field.id] && !(draft[field.id] ?? '')
         && !isValidPluginJsonSchemaValue(validators.get(field.id)!, ''));
@@ -437,13 +446,14 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
             {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
             {basicFields.map(renderFieldRow)}
             {props.configuration ? configuration.basicContent : null}
-            {guided && inSheet ? (
+            {/* The name tells one key from another; a connection without a key has its own. */}
+            {!namesKey ? null : inSheet ? (
                 <HappierField theme={pluginTheme} label={t('connectedServicesSettings.keyName')} aside={t('common.optional')}>
                     <FieldTextInput testID="connected-account-manual:name" value={displayName} onChangeText={setDisplayName}
                         placeholder={t('connectedServicesSettings.keyNamePlaceholder')}
                         accessibilityLabel={t('connectedServicesSettings.keyName')} editable={!props.submitting} style={styles.field} />
                 </HappierField>
-            ) : guided ? (
+            ) : (
                 <Item
                     title={t('connectedServicesSettings.keyName')}
                     subtitle={t('connectedServicesSettings.keyNameOptional')}
@@ -456,7 +466,7 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                         value={displayName} onChangeText={setDisplayName} accessibilityLabel={t('connectedServicesSettings.keyName')}
                         editable={!props.submitting} style={styles.field} />}
                 />
-            ) : null}
+            )}
             {props.configuration ? configuration.advancedContent : null}
             {advancedFields.length > 0 ? (
                 <ConnectedAccountAdvancedFields

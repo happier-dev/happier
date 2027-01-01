@@ -15,10 +15,10 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
         ...(typeof fragment.additionalItems === 'object'
             ? { additionalItems: withTaskFactsWitness(fragment.additionalItems) } : {}),
         ...(fragment.properties === undefined ? {} : { properties: Object.fromEntries(
-            // Provider-sized labels, automation repository selectors, preview branch names and
+            // Provider-sized labels, the names of open blockers, automation repository selectors, preview branch names and
             // retained source pages use the real Action envelope. They have no independent finite quota.
             Object.entries(fragment.properties)
-                .filter(([key]) => !['labels', 'labelColors', 'pullRequestAutomation', 'previewHead', 'retained'].includes(key))
+                .filter(([key]) => !['labels', 'labelColors', 'blockerTitles', 'pullRequestAutomation', 'previewHead', 'retained'].includes(key))
                 .map(([key, child]): [string, PluginJsonSchema] => [key,
                 ['configuredSources', 'lanes', 'continuations'].includes(key) && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: MAX_TRIAGE_LIST_SOURCE_BATCH_V1 }
@@ -33,7 +33,7 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
                     editFields: ['title'], transitions: [{ id: 'start', label: 'Start', state: { presentation: 'active', stage: 'started' } }],
                 } } : key === 'taskReadiness' && child.anyOf !== undefined
                     // A Task hold includes a native free-form reason. Keep the finite readiness arms here.
-                    ? { ...child, anyOf: child.anyOf.filter(arm => arm.properties?.reason?.const !== 'on_hold') }
+                    ? { ...child, anyOf: child.anyOf.filter(arm => arm.properties?.reason?.const !== 'on_hold').map(withTaskFactsWitness) }
                     : key === 'facts' && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: 4 }
                     : withTaskFactsWitness(child),

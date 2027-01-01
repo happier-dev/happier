@@ -2,12 +2,14 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema, type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '../../tools/structuredQuestionAnswersV1.js';
 
-import { SessionQuestionHandoverMessageV1Schema, SessionQuestionHandoverRecipientV1Schema } from './questionV1.js';
+import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionQuestionHandoverMessageV1Schema, SessionQuestionHandoverRecipientV1Schema } from './questionV1.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondPayloadV1Schema,
   type SessionPermissionRespondActionDecisionV1 } from './nativeChoicesV1.js';
 export * from './nativeChoicesV1.js';
 
 export const DECLINED_PLAN_OPENING = 'The person decided against this plan.';
+/** Opens the person's changed plan. Alone, it tells the other readers that the plan was changed, without the words. */
+export const CHANGED_PLAN_OPENING = 'The person changed your plan.';
 
 /** A denied plan with feedback is a revision unless the answer explicitly ends the plan. */
 export function isNativePlanRevisionFeedback(words?: string | null): boolean {
@@ -62,32 +64,61 @@ export const SessionUserActionPassUpRpcParamsV1Schema = lazyZodSchema(() => z.st
 }));
 export type SessionUserActionPassUpRpcParamsV1 = z.infer<typeof SessionUserActionPassUpRpcParamsV1Schema>;
 
-const handoverOccurrence = {
+const exactQuestionOccurrence = {
   id: z.string().check(z.trim(), z.minLength(1)),
   turnId: z.optional(z.string()),
   requestCreatedAt,
 };
 /** A present person gives the waiting question away or takes it back; neither answers it. */
 export const SessionUserActionHandoverRpcParamsV1Schema = lazyZodSchema(() => z.discriminatedUnion('disposition', [
-  z.strictObject({ ...handoverOccurrence, disposition: z.literal('hand_over'),
+  z.strictObject({ ...exactQuestionOccurrence, disposition: z.literal('hand_over'),
     handover: SessionQuestionHandoverChangeV1Schema, handoverLocalId: z.optional(handoverLocalId) }),
-  z.strictObject({ ...handoverOccurrence, disposition: z.literal('take_back'), handoverLocalId }),
+  z.strictObject({ ...exactQuestionOccurrence, disposition: z.literal('take_back'), handoverLocalId }),
 ]));
 export type SessionUserActionHandoverRpcParamsV1 = z.infer<typeof SessionUserActionHandoverRpcParamsV1Schema>;
 
+export const SessionUserActionLaterRpcParamsV1Schema = lazyZodSchema(() => z.strictObject({
+  ...exactQuestionOccurrence, disposition: z.literal('later'),
+}));
+export type SessionUserActionLaterRpcParamsV1 = z.infer<typeof SessionUserActionLaterRpcParamsV1Schema>;
+export type SessionUserActionDispositionRpcParamsV1 = SessionUserActionPassUpRpcParamsV1
+  | SessionUserActionHandoverRpcParamsV1 | SessionUserActionLaterRpcParamsV1;
+export type SessionUserActionDispositionV1 = SessionUserActionDispositionRpcParamsV1['disposition'];
+
+const SessionAnswerConsentResponseRpcParamsV1Schema = lazyZodSchema(() => z.strictObject({
+  ...exactQuestionOccurrence,
+  approved: z.literal(true),
+  answerConsentOutcome: SessionAnswerConsentOutcomeV1Schema,
+  answers: z.optional(z.never()),
+  answerDetails: z.optional(z.never()),
+  answeringClientCategory: SessionPermissionRespondPayloadV1Schema.shape.answeringClientCategory,
+}));
+
+export function buildSessionAnswerConsentResponseRpcParamsV1(input: Readonly<{
+  id: string; turnId?: string; requestCreatedAt?: number; answerConsentOutcome: SessionAnswerConsentOutcomeV1;
+}>): z.infer<typeof SessionAnswerConsentResponseRpcParamsV1Schema> {
+  return SessionAnswerConsentResponseRpcParamsV1Schema.parse({ ...input, approved: true });
+}
+
 export const SessionUserActionAnswerRpcParamsV1Schema = lazyZodSchema(() => z.union([
   SessionPermissionRespondRpcParamsV1Schema,
+  SessionAnswerConsentResponseRpcParamsV1Schema,
   SessionUserActionPassUpRpcParamsV1Schema,
   SessionUserActionHandoverRpcParamsV1Schema,
+  SessionUserActionLaterRpcParamsV1Schema,
 ]));
 export type SessionUserActionAnswerRpcParamsV1 = z.infer<typeof SessionUserActionAnswerRpcParamsV1Schema>;
-export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionPassUpRpcParamsV1 | SessionUserActionHandoverRpcParamsV1>;
+export type SessionUserActionResponseRpcParamsV1 = SessionPermissionRespondRpcParamsV1;
 
 /** The Action-to-RPC form of a disposition, shared by both first-party hosts. Throws on a malformed one. */
 export function buildSessionUserActionDispositionRpcParamsV1(input: Readonly<{
-  id: string; disposition: 'pass_up' | 'hand_over' | 'take_back'; reason?: string;
+  id: string; disposition: SessionUserActionDispositionV1; reason?: string;
   turnId?: string; requestCreatedAt?: number; handover?: SessionQuestionHandoverChangeV1; handoverLocalId?: string;
-}>): SessionUserActionPassUpRpcParamsV1 | SessionUserActionHandoverRpcParamsV1 {
+}>): SessionUserActionDispositionRpcParamsV1 {
+  if (input.disposition === 'later') {
+    return SessionUserActionLaterRpcParamsV1Schema.parse({ id: input.id, disposition: input.disposition,
+      ...(input.turnId === undefined ? {} : { turnId: input.turnId }), requestCreatedAt: input.requestCreatedAt });
+  }
   const held = input.handoverLocalId === undefined ? {} : { handoverLocalId: input.handoverLocalId };
   if (input.disposition === 'pass_up') {
     const reason = input.reason?.trim();

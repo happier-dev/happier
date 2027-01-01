@@ -125,8 +125,14 @@ export function resolveViewerSessionContentReadAvailability(
     viewerAccountId: string,
 ): boolean {
     if (row.encryptionMode === "plain") return true;
-    if (row.encryptionMode === "e2ee" && row.accountId === viewerAccountId && row.dataKeyEnvelopes.length === 0) {
-        return deriveAccountRecipientEnvelopeReadinessFromRow(row.account).status === "available";
+    if (row.encryptionMode === "e2ee" && row.accountId === viewerAccountId) {
+        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(row.account);
+        // Turning encryption off keeps the owner's keys on their devices and their Sessions as they are.
+        const keepsKeys = readiness.status === "unavailable" && readiness.reason === "plain_account"
+            && row.account.contentPublicKey !== null;
+        const envelope = row.dataKeyEnvelopes[0];
+        if (!envelope) return readiness.status === "available" || keepsKeys;
+        if (keepsKeys) return readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) !== null;
     }
     return readCurrentViewerEnvelopeTag(row, deriveAccountRecipientEnvelopeReadinessFromRow) !== null;
 }

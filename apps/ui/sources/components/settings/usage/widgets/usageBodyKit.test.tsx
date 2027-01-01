@@ -488,7 +488,7 @@ describe('shared Usage identity and dependent coverage', () => {
         expect(usageAgentTitle('legacy')).toBe(t('usage.board.page.agentNotReported'));
         expect(usageAgentTitle('unknown', 'Unknown agent')).toBe(usageAgentTitle(''));
         expect(usageDimensionLabel('agent', 'legacy', 'Legacy')).toBe(t('usage.board.page.agentNotReported'));
-        expect(usageAgentTitle('custom-acp')).toBe('Custom ACP Agent');
+        expect(usageAgentTitle('custom-acp')).toBe(t('crews.customAgent'));
     });
     it('projects known accounting producers as usage, not technical ingestion names', () => {
         for (const source of ['legacy', 'legacy_usage_report']) {

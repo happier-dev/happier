@@ -4,9 +4,8 @@ import { Terminal } from '@xterm/xterm';
 
 const assets = vi.hoisted(() => ({ bundle: '', css: '' }));
 
-// The generated bundle is a build artifact; tests choose its contents per case.
+// The generated CSS asset is a build artifact; tests choose bundle and CSS contents per case.
 vi.mock('./xtermWebViewAssets.generated', () => ({
-    get XTERM_WEBVIEW_BUNDLE_JS() { return assets.bundle; },
     get XTERM_WEBVIEW_CSS() { return assets.css; },
 }));
 
@@ -20,6 +19,7 @@ function buildHtml(overrides: Partial<Parameters<typeof buildXtermWebViewHtml>[0
         lineHeightPx: 18,
         maxChunkBytes: 64_000,
         allowCdnFallback: false,
+        embeddedBundle: assets.bundle,
         ...overrides,
     });
 }

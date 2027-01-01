@@ -13,7 +13,7 @@ export type ReviewRoundThread = Readonly<{
 export function projectReviewRoundThreads(input: Readonly<{
   reviewId: string;
   rounds: readonly Pick<ReviewArtifactBodyV1['rounds'][number], 'ordinal' | 'state' | 'reviewerIds' | 'comparisonCapture' | 'reviewerEngineIds' | 'reviewerAgentIds'>[];
-  rows: readonly Readonly<{ rowId: string; finding: Readonly<{ title: string }>; decision: ReviewFindingDecision | 'undecided'; fixed?: boolean }>[];
+  rows: readonly Readonly<{ rowId: string; finding: Readonly<{ title: string }>; decision: ReviewFindingDecision | 'undecided'; fixed?: boolean; foundAgain?: boolean }>[];
   commentById: ReadonlyMap<string, ReviewCommentV1>;
   /** The next round's fix is being made; it takes the accepted findings that are still open. */
   fixing?: boolean;
@@ -28,7 +28,7 @@ export function projectReviewRoundThreads(input: Readonly<{
     const gone = comment && input.rounds.find(round => round.ordinal > lastSeen
       && projectReviewFindingRoundStatusV1(comment, { ...round, reviewId: input.reviewId, roundOrdinal: round.ordinal }, input.rounds) === 'looks_addressed');
     return { rowId: row.rowId, title: row.finding.title, from,
-      state: gone ? { kind: 'gone', round: gone.ordinal } : row.fixed ? { kind: 'fixed' }
+      state: gone ? { kind: 'gone', round: gone.ordinal } : row.fixed && !row.foundAgain ? { kind: 'fixed' }
         : row.decision === 'reject' ? { kind: 'left' } : row.decision === 'defer' ? { kind: 'later' }
           : input.fixing && row.decision === 'accept' ? { kind: 'fixing' }
           : from === last && last > 1 ? { kind: 'new' } : { kind: 'open' } };

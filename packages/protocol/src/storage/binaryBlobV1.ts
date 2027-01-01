@@ -1,13 +1,14 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { readPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 export const PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 = 'private_storage_unavailable';
 export const PrivateBinaryStorageUnavailableReasonV1Schema = z.enum(['s3_private_bucket_missing', 'backend_unavailable']);
-export const PrivateBinaryStorageUnavailableResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const PrivateBinaryStorageUnavailableResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   error: z.literal(PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1),
   reason: PrivateBinaryStorageUnavailableReasonV1Schema,
-}));
+})));
 export type PrivateBinaryStorageUnavailableResponseV1 = z.infer<typeof PrivateBinaryStorageUnavailableResponseV1Schema>;
 
 /** Private binary identity; sensitive descriptors belong inside the resource content envelope. */

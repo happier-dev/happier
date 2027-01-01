@@ -1,10 +1,11 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { computeTeamCredentialNativeBindingReadDigestV1, type TeamCredentialNativeBindingReadResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -84,7 +85,7 @@ export async function readDaemonSessionTeamCredentialNativeBinding(input: Readon
   const proof = signMachineInstallationProof({ payload: { version: 1, accountId,
     machineId: request.machineId, installationId: request.installationId,
     nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(request) } },
-    privateKey: identity.privateKey });
+    privateKey: identity.privateKey }, signCliMachineInstallationMessage);
   const result = await fetchTeamCredentialNativeBinding({ request: { ...request, proof }, signal: input.signal,
     token: requester?.credentials.token ?? dependencies.credentials.token,
     serverUrl: requester?.serverHttpBaseUrl ?? dependencies.serverHttpBaseUrl });

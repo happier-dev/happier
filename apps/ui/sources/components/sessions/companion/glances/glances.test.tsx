@@ -1,10 +1,12 @@
 import { projectSessionTaskProgressV1, type SessionWorkDisplayItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import * as React from 'react';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import type { ScmWorkingEntry, ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { LocalServiceInventoryRow } from '@/sync/domains/local/services/inventory/store';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
@@ -377,7 +379,7 @@ describe('Local services glance', () => {
         await flushHookEffects({ cycles: 2 });
         expect(empty.findByTestId('services.empty')?.props).toMatchObject({ numberOfLines: 1, children: 'widgetGlances.appEmptyTitle' });
         const outage = { kind: 'machineOutage' as const, machineId: 'm1',
-            outage: { kind: 'offline' as const, sentence: 'leeroy-mbp is offline.' } };
+            outage: { kind: 'offline' as const, sentence: 'studio-mac is offline.' } };
         // An offline machine replaces the promise with the reason, said once.
         const offline = await renderScreen(<LocalServicesGlanceView testID="offline" frameStyle="plain" machineName={null}
             state={app([outage])} />);
@@ -387,6 +389,28 @@ describe('Local services glance', () => {
             state={app([outage], 1)} />);
         await flushHookEffects({ cycles: 2 });
         expect(partial.findByTestId('partial.empty')?.props).toMatchObject({ numberOfLines: 1, children: outage.outage.sentence });
+    });
+
+    it('draws the empty state its neighbours draw in a regular Home card, and keeps one line for a short card or an unread machine', async () => {
+        const unread = [{ kind: 'machineOutage' as const, machineId: 'm1', outage: { kind: 'offline' as const, sentence: 'studio-mac is offline.' } }];
+        const card = async (testID: string, room: 'small' | 'medium', degraded: typeof unread) => {
+            const screen = await renderScreen(<WidgetFrame testID={testID} frameStyle="card" placement="home" mark="hard-drives" title="Local services"
+                widgetPresentation={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', room)! }}
+                body={{ kind: 'content', children: <LocalServicesGlanceView testID={`${testID}.body`} frameStyle="plain" presentation="body" machineName={null}
+                    state={{ kind: 'ready', scope: 'app', rows: [], runningCount: 0, degraded, listedMachineCount: 1 }} /> }} />);
+            await flushHookEffects({ cycles: 2 });
+            return screen;
+        };
+        const regular = await card('regular', 'medium', []);
+        expect(regular.findByTestId('regular.body.empty-scene')).toBeTruthy();
+        expect(regular.getTextContent()).toContain('widgetGlances.appEmptyTitle');
+        expect(regular.getTextContent()).toContain('widgetGlances.appEmptyReason');
+        const short = await card('short', 'small', []);
+        expect(short.findByTestId('short.body.empty-scene')).toBeNull();
+        expect(short.findByTestId('short.body.empty')?.props).toMatchObject({ numberOfLines: 1, children: 'widgetGlances.appEmptyTitle' });
+        const offline = await card('offline', 'medium', unread);
+        expect(offline.findByTestId('offline.body.empty-scene')).toBeNull();
+        expect(offline.findByTestId('offline.body.empty')?.props).toMatchObject({ numberOfLines: 1, children: 'studio-mac is offline.' });
     });
 
     it('starts no machine feed while the Companion only measures its cards', async () => {

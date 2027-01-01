@@ -1,18 +1,18 @@
 import { z } from '../zodRuntimePolicy.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema, type ResourceCurrentAccountRecipientV1 } from '../teams/resourceGrantAccessV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema } from './machineAccessV1.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { RunnerMachineContentKeyBindingV1Schema } from '../ephemeralRunner/machineContentKeyBindingSchema.js';
-import { MachineOperationProtocolCapabilitiesV1Schema } from './operationProtocolCapabilitiesV1.js';
+import { MachineOperationProtocolCapabilitiesV1StoredReadSchema } from './operationProtocolCapabilitiesV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import type { AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { deriveAccountXWingDraft11PublicKey } from '../crypto/xWingDraft11.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ContentPublicKeyFingerprintSchema } from './identity/contentPublicKeyFingerprint.js';
-import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema } from './identity/installationKeySchemas.js';
 import { MachineInstallationKeySelfBindingV1Schema, MachineInstallationStoredBindingSchema } from './identity/machineInstallationBindingV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { type createMachineDataEncryptionKeyV1, isMachineDataEncryptionKeyTransferableV1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from './machineStoredContent.js';
@@ -22,11 +22,11 @@ import { ManagedMachineRefV1Schema, ManagedMachineRefReadV1Schema, ManagedMachin
 import { MachinePresenceTransitionsV1Schema } from './machinePresenceTransitionsV1.js';
 
 /** The persisted owner envelope and both revisions form one content identity. */
-export const MachineKeyBasisV1Schema = lazyZodSchema(() => z.strictObject({
+export const MachineKeyBasisV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   dataEncryptionKey: z.nullable(z.string().check(z.minLength(1))),
   metadataVersion: z.number().check(z.int(), z.nonnegative()),
   daemonStateVersion: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 export const MachineKeyBasisStoredReadV1Schema = createStoredReadSchema(MachineKeyBasisV1Schema);
 export type MachineKeyBasisV1 = z.infer<typeof MachineKeyBasisV1Schema>;
 
@@ -97,14 +97,15 @@ const MachinePublishedRowCanonicalV1Schema = lazyZodSchema(() => z.strictObject(
   kind: z.optional(MachineKindFromLegacyProjectionSchema),
   installationId: z.optional(z.nullable(z.string())),
   installationPublicKey: z.optional(z.nullable(z.string())),
+  /** Absent until the updated computer has registered it. */
+  installationMlDsa65PublicKey: z.optional(MachineInstallationMlDsa65PublicKeySchema),
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
-  installationXWingKeySignature: z.catch(z.optional(MachineInstallationXWingKeySignatureV1Schema), undefined),
   /** Account-signed binding of the installation keys; sealers verify it against their trusted Account key. */
   installationBinding: z.optional(MachineInstallationStoredBindingSchema),
   installationKeySelfBindingV1: z.catch(z.optional(MachineInstallationKeySelfBindingV1Schema), undefined),
   contentPublicKeyFingerprint: z.optional(z.nullable(z.string())),
   runnerContentKeyBinding: z.optional(z.nullable(RunnerMachineContentKeyBindingV1Schema)),
-  operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1Schema)), null),
+  operationProtocolCapabilities: z.catch(z.optional(z.nullable(MachineOperationProtocolCapabilitiesV1StoredReadSchema)), null),
   operationProtocolCapabilitiesRevision: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   replacedByMachineId: z.optional(z.nullable(z.string())),
   replacedAt: z.optional(z.nullable(z.number())),
@@ -124,6 +125,8 @@ export const MachinePublishedRowV1Schema = createStoredReadSchema(MachinePublish
 export type MachinePublishedRowV1 = z.infer<typeof MachinePublishedRowV1Schema>;
 /** The same row parser with a closed wire envelope and a bounded public declaration. */
 export const MachinePublishedRowWireV1Schema: z.ZodMiniType<MachinePublishedRowV1> = MachinePublishedRowCanonicalV1Schema;
+export const MachinePublishedRowV1Reader: ReturnType<typeof answerReader<typeof MachinePublishedRowWireV1Schema>> =
+  answerReader(MachinePublishedRowWireV1Schema);
 export const MachineContentKeyTransitionSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   machine: MachinePublishedRowV1Schema,
   accountRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),

@@ -13,6 +13,7 @@ import { ProviderBrokerOpenResponseV1Schema, PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
 import { TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceSummaryV1Schema,
   TeamCredentialResourceAudienceInputV1Schema, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema,
   DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema, DaemonProviderTeamCredentialRequestPolicySupportRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createLightSqliteHarness, createAccountTokenForTests,
@@ -30,6 +31,9 @@ import { mutateQualifiedConnectedServiceCredential } from '../../../../apps/serv
 import { createServiceAccountTokenIdentityFields } from '../../../../apps/server/sources/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { writeSessionTeamCredentialBindingsInTx } from '../../../../apps/server/sources/app/teams/credentials/sessionBinding';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
+import { readSessionCreationTerminalSpawnErrorDetail } from '../../../../apps/cli/src/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { projectCliActionFailure } from '../../../../apps/cli/src/cli/commands/session/shared/projectCliActionFailure';
+import { projectSessionSpawnFailure } from '../../../../apps/cli/src/session/creation/projectSessionSpawnFailure';
 import { createConnectedAccountPurposeBindingOwner } from '../../../../apps/cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountModelObserver } from '../../../../apps/cli/src/providers/modelManagement/connectedAccountModelObservation';
 import { projectDaemonProviderTeamCredentialRequestPolicySupportV1 } from '../../../../apps/cli/src/providers/modelManagement/runtimeServices';
@@ -66,6 +70,21 @@ beforeAll(async () => {
 });
 
 afterAll(async () => { await app?.close(); await harness?.close(); });
+
+async function expectSharedModelRefusal(
+  attempt: Promise<unknown>,
+  reason: 'model_not_allowed' | 'access_removed',
+  message: string,
+) {
+  const error = await attempt.catch((failure: unknown) => failure);
+  const result = projectSessionSpawnFailure({
+    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+    errorMessage: error instanceof Error ? error.message : error,
+    errorDetail: readSessionCreationTerminalSpawnErrorDetail(error),
+  });
+  expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason });
+  expect(projectCliActionFailure({ errorCode: result.code, details: result }).message).toBe(message);
+}
 
 it.each(['model', 'service', 'qualified purpose'] as const)(
   'shares Muse through Meta into recipient Pi via %s and refuses the next launch after revocation', async (entry) => {
@@ -235,9 +254,9 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
   const admitted = await normalize();
   expect(applications.length).toBeGreaterThan(1);
   expect(eligibilityReads - beforeLaunch).toBe(1);
-  await expect(readCatalog({ teamIds: [team.id], resourceId: resource.id, applications,
-    brokerModel: { resourceId: resource.id, modelId: 'not-shared-by-owner' } }, 403))
-    .rejects.toMatchObject({ code: 'model_not_allowed' });
+  await expectSharedModelRefusal(readCatalog({ teamIds: [team.id], resourceId: resource.id, applications,
+    brokerModel: { resourceId: resource.id, modelId: 'not-shared-by-owner' } }, 403), 'model_not_allowed',
+    "This share doesn't allow that model. Choose another one.");
   const binding = admitted.options.teamCredentialBindings?.find(intent => intent.slot.kind === 'provider_model');
   expect(binding).toMatchObject({ resourceId: resource.id, teamId: team.id, deliveryMode: 'brokered',
     providerModelSelection: { agentTargetKey: piTarget, modelId, executionMachineId: worker.id, application },
@@ -271,7 +290,7 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
           const signing = resolvePeerMediationGrantSigningConfig(process.env);
           if (!signing.ok) throw new Error('Home has no signing capability');
           expect(verifyProviderBrokerRouteGrantSignatureV1({ authority: result.authority,
-            signingCapability: signing.capability, nowMs: Date.now() })).toBe(true);
+            trustRoots: signing.trustRoots, nowMs: Date.now() })).toBe(true);
         }
         return result;
       },
@@ -306,9 +325,8 @@ it.each(['model', 'service', 'qualified purpose'] as const)(
       resourceId: resource.id, expectedRevision: resources[0]!.resourceRevision, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
     }));
     expect(await readCatalog()).toEqual([]);
-    await expect(normalize()).rejects.toMatchObject(entry === 'model'
-      ? { code: 'session_team_credential_binding_rejected', reason: 'access_removed' }
-      : { code: 'resource_unavailable' });
+    await expectSharedModelRefusal(normalize(), 'access_removed',
+      'You no longer have access to this shared model. Choose another model.');
   } finally {
     await new Promise<void>((resolve, reject) => endpoint.close(error => error ? reject(error) : resolve()));
     await runtime.dispose();

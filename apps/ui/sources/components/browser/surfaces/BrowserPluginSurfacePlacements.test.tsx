@@ -19,6 +19,7 @@ import { initializeTerminalRouteRuntimeForTests, installTerminalRouteCommonModul
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
@@ -273,7 +274,7 @@ async function withBrowserPanelHarness(
         // Allow hosted-frame bridge effects to settle before dispatching.
         await flushHookEffects({ cycles: 3 });
         if (options.panelOpen !== false && (options.isFeatureEnabled?.('plugins.ui.hostedWeb') ?? true)) {
-            await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-frame')).toBeTruthy());
+            await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
         }
         const frame = screen.root.findAllByType('iframe')[0];
         const nonce = new URL(String(frame?.props.src ?? 'https://unused.test/')).searchParams.get('happierBridgeNonce') ?? '';
@@ -298,6 +299,8 @@ async function withBrowserPanelHarness(
 
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 beforeEach(async () => {
+    const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    resetServerFeaturesClientForTests();
     const { invalidateAccountEncryptionModeCache } = await import(
         '@/sync/api/account/apiAccountEncryptionMode'
     );
@@ -310,8 +313,16 @@ beforeEach(async () => {
         const path = new URL(String(input)).pathname;
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
         if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+        if (path === '/v1/features' || path === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse({ features: {
+                plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } },
+                },
+            } }));
+        }
         return new Response('{}', { status: 404 });
     } });
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    await getServerFeaturesSnapshot({ serverId: account.home.id, force: true });
     storage.getState().applyMachines([createMachineFixture({ id: 'machine-admitted', activeAt: Date.now() })], true,
         { sourceServerId: account.home.id });
 });

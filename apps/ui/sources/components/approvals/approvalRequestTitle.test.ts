@@ -17,6 +17,15 @@ import { readActionApprovalReview } from './actionApprovalReview';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 
 describe('resolveApprovalRequestTitle', () => {
+    it('names a Run start as the App does, with the Agent it starts', () => {
+        const spec = getActionSpec('execution.run.start');
+        const actionArgs = { intent: 'agent', instructions: 'Check the checkout page', permissionMode: 'default', retentionPolicy: 'resumable',
+            runClass: 'long_lived', ioMode: 'request_response',
+            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const { title } = resolveApprovalRequestTitle({ actionId: spec.id, actionArgs, storedTitle: buildApprovalPreviewSummary(spec, actionArgs) });
+        expect(title.startsWith(t('actionPresentation.titles.execution_run_start'))).toBe(true);
+    });
+
     it('localizes a generated private-entry title retained from a Session request', async () => {
         await preloadTranslations('de');
         const language = getPreferredLanguage();

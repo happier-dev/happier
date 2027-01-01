@@ -195,7 +195,14 @@ function SavedSystem({
     <Shell phone={phone}>
       {!signedInLink && !opened.readOnly && copy ? <DesignStoreUpdate
         kind="designSystem" copy={copy} artifactId={artifactId} serverId={serverId}
-        readSaved={() => ({ body: opened.document.system, copy, revision: opened.revision })}
+        readSaved={async readSignal => {
+          const saved = await readDesignSystemDocument(
+            executeAction, binary, artifactId, { includeAssets: true, ...scope }, { signal: readSignal },
+          );
+          if (saved.storeCopy && saved.access !== 'view') {
+            return { body: saved.system, media: saved.media, copy: saved.storeCopy, revision: saved.revision };
+          }
+        }}
         executeAction={executeAction} signal={signal} theme={theme}
         onReplaced={onStoreReplace} onCopy={onStoreCopy}>
         {preview}

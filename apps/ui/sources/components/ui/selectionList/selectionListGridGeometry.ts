@@ -31,6 +31,7 @@
  */
 
 import { isSelectionListSingleColumnSection } from './selectionListSectionDisclosure';
+import { SELECTION_LIST_WIDE_TILE_MAX_COLUMNS } from './_constants';
 
 export type SelectionListGridArrowKey =
     | 'ArrowUp'
@@ -48,6 +49,8 @@ export type SelectionListGridGeometryOption = Readonly<{
     focusable: boolean;
     /** A command row (Show all): in a tile list a section of commands alone stays one column. */
     command?: boolean;
+    /** A tile with more than one line of fact needs the wider tile. */
+    subtitleLines?: number;
 }>;
 
 /** One rendered section. Groups never share a visual row. */
@@ -148,16 +151,18 @@ const COLUMNS_LIST_GRID: SelectionListSectionGrid = { listTiles: false, listColu
 /** One section's layout in the list's grid: whether it draws tiles, its columns and each cell's span. */
 export function resolveSelectionListSectionLayout(
     sectionId: string,
-    options: ReadonlyArray<Readonly<{ id: string; command?: boolean }>>,
-    columnCount: number,
+    options: ReadonlyArray<Readonly<{ id: string; command?: boolean; subtitleLines?: number }>>,
+    listColumnCount: number,
     grid: SelectionListSectionGrid = COLUMNS_LIST_GRID,
 ): Readonly<{ tiles: boolean; columnCount: number; columnSpan: number }> {
     const tiles = grid.listTiles || grid.tileSectionIds.has(sectionId);
+    const columnCount = tiles && options.some(option => (option.subtitleLines ?? 1) > 1)
+        ? Math.min(listColumnCount, SELECTION_LIST_WIDE_TILE_MAX_COLUMNS) : listColumnCount;
     const singleColumn = (!grid.listColumns && !tiles) || isSelectionListSingleColumnSection(options, tiles);
     return {
         tiles,
         columnCount: resolveSelectionListSectionColumnCount(options.length, columnCount, singleColumn, tiles),
-        columnSpan: resolveSelectionListSectionColumnSpan(options.length, columnCount, singleColumn, tiles),
+        columnSpan: resolveSelectionListSectionColumnSpan(options.length, listColumnCount, singleColumn, tiles),
     };
 }
 

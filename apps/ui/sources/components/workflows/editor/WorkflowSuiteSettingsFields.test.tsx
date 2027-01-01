@@ -4,12 +4,16 @@ import { afterEach, expect, it } from 'vitest';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import { Switch } from '@/components/ui/forms/Switch';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { t } from '@/text';
 
+import { WorkflowSuitePullRequestSection } from '../suite/WorkflowSuitePullRequestSection';
 import { createWorkflowEditorReadable } from './workflowEditorDraftStore';
 import { WorkflowMoreSettings } from './WorkflowMoreSettings';
+import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 
 afterEach(standardCleanup);
 
@@ -26,33 +30,99 @@ const FACTS = { agentTargets: getResolvedBackendCatalogEntries({ enabledAgentIds
     { id: entry.backendTargetKey, label: entry.title, target: agent(entry.agentId!), agentId: entry.agentId!, pickerEntry: entry })) };
 const suite = (fields: Partial<WorkflowEditorDraft> = {}) => ({ ...createWorkflowEditorDraft({ draftId: 'suite' }), purpose: 'suite' as const, ...fields });
 
-it('shows both on for a suite that says nothing, and keeps each choice through save and reopen', async () => {
+const LABELS = { comment: 'workflowSuites.settings.comment', pictures: 'workflowSuites.settings.pictures' } as const;
+const choice = (screen: Awaited<ReturnType<typeof open>>['screen'], key: keyof typeof LABELS) =>
+    screen.findAllByType(SegmentedTabBar).find(node => node.props.accessibilityLabel === t(LABELS[key]));
+type Policy = WorkflowEditorDraft['pullRequests'];
+
+/** Opens a definition with this policy, presses one answer after the other, and reads what is saved. */
+async function press(pullRequests: Policy, ...answers: readonly (readonly [keyof typeof LABELS, string])[]): Promise<Policy> {
+    const { screen, store } = await open(suite({ pullRequests }));
+    for (const [key, id] of answers) await act(async () => { choice(screen, key)!.props.onSelectTab(id); });
+    return buildWorkflowDefinitionCandidate(store.get()).pullRequests;
+}
+
+it('looks for repairs until switched off, and keeps that through save and reopen', async () => {
     const { store, control, set } = await open(suite());
     const untouched = buildWorkflowDefinitionCandidate(store.get());
-    expect([control('pull-requests')!.props.value, control('locator-repair')!.props.value]).toEqual([true, true]);
-    await set('pull-requests', false);
+    expect(control('locator-repair')!.props.value).toBe(true);
     await set('locator-repair', false);
     const saved = buildWorkflowDefinitionCandidate(store.get());
-    expect(saved).toMatchObject({ pullRequests: { status: false, comment: 'off' }, automaticLocatorRepair: false });
-
+    expect(saved).toMatchObject({ automaticLocatorRepair: false });
     const again = await open(buildWorkflowEditorDraftFromDefinition({ draftId: 'again', name: 'Shop tests', definition: saved }));
-    expect([again.control('pull-requests')!.props.value, again.control('locator-repair')!.props.value]).toEqual([false, false]);
-    await again.set('pull-requests', true);
+    expect(again.control('locator-repair')!.props.value).toBe(false);
     await again.set('locator-repair', true);
     expect(buildWorkflowDefinitionCandidate(again.store.get())).toEqual(untouched);
 });
 
-it('stays on while a file still posts a status or a comment', async () => {
-    const { control } = await open(suite({ pullRequests: { status: false } }));
-    expect(control('pull-requests')!.props.value).toBe(true);
+it('comments when something fails and sends no pictures until somebody chooses, and keeps each choice through save and reopen', async () => {
+    const { screen, store } = await open(suite());
+    const untouched = buildWorkflowDefinitionCandidate(store.get());
+    const shown = (at: typeof screen) => [choice(at, 'comment')!.props.activeTabId, choice(at, 'pictures')!.props.activeTabId];
+    expect(shown(screen)).toEqual(['on_failure', 'none']);
+    // The answer says it all: no line repeats it.
+    expect(screen.findByTestId('wf-more-settings-comment-note')).toBeNull();
+    expect(screen.findByTestId('wf-more-settings-pictures-note')).toBeNull();
+    await act(async () => { choice(screen, 'comment')!.props.onSelectTab('always'); });
+    await act(async () => { choice(screen, 'pictures')!.props.onSelectTab('failed'); });
+    // Who will see them is said once there are any.
+    expect(screen.findByTestId('wf-more-settings-pictures-note')).not.toBeNull();
+    const saved = buildWorkflowDefinitionCandidate(store.get());
+    expect(saved.pullRequests).toEqual({ comment: 'always', pictures: 'failed' });
+
+    const again = await open(buildWorkflowEditorDraftFromDefinition({ draftId: 'again', name: 'Shop tests', definition: saved }));
+    expect(shown(again.screen)).toEqual(['always', 'failed']);
+    await act(async () => { choice(again.screen, 'comment')!.props.onSelectTab('on_failure'); });
+    await act(async () => { choice(again.screen, 'pictures')!.props.onSelectTab('none'); });
+    expect(buildWorkflowDefinitionCandidate(again.store.get())).toEqual(untouched);
+});
+
+it('takes the commit status along with Never, and gives back what the file said', async () => {
+    expect(await press(undefined, ['comment', 'off'])).toEqual({ status: false, comment: 'off' });
+    expect(await press({ status: false, comment: 'off' }, ['comment', 'on_failure'])).toBeUndefined();
+    // A file that switched only the status off keeps that through every other choice, Never included.
+    expect(await press({ status: false, comment: 'always' }, ['comment', 'on_failure'], ['pictures', 'all'])).toEqual({ status: false, pictures: 'all' });
+    expect(await press({ status: false, comment: 'always' }, ['comment', 'off'], ['comment', 'always'])).toEqual({ status: false, comment: 'always' });
+    expect(await press({ pictures: 'failed' }, ['comment', 'off'], ['comment', 'on_failure'])).toEqual({ pictures: 'failed' });
+});
+
+it('says that the status still shows where a file switches only the comment off, and offers no pictures without a comment', async () => {
+    const { screen } = await open(suite({ pullRequests: { comment: 'off' } }));
+    expect(screen.findByTestId('wf-more-settings-comment-note')?.props.children).toBe(t('workflowSuites.settings.statusOnly'));
+    expect(choice(screen, 'pictures')!.props.disabled).toBe(true);
+    expect((await open(suite({ pullRequests: { status: false, comment: 'off' } }))).screen.findByTestId('wf-more-settings-comment-note')).toBeNull();
+});
+
+it('shares the whole row between the answers once they stand under their label, and keeps their own width beside it', async () => {
+    const store = createWorkflowEditorReadable(suite());
+    const props = { draftStore: store, onChange: () => {}, editable: true };
+    const sizing = (screen: Awaited<ReturnType<typeof open>>['screen']) => choice(screen, 'comment')!.props.segmentSizing;
+    const settings = (stacked: boolean) => renderScreen(
+        <WorkflowKindCardLabelTrack.Provider value={stacked ? WORKFLOW_STACKED_LABEL_TRACK : { width: 120, report: () => {} }}>
+            <WorkflowMoreSettings {...props} documentEditable authoringFacts={FACTS} reveal={{ part: 'suite' }} testIDPrefix="wf" />
+        </WorkflowKindCardLabelTrack.Provider>);
+    expect(sizing(await settings(true))).toBe('equal-or-label');
+    expect(sizing(await settings(false))).toBe('content');
+
+    // The suite's page: its row decides by its own width.
+    const page = await renderScreen(<WorkflowSuitePullRequestSection {...props} testIDPrefix="suite" />);
+    const measure = (width: number) => act(async () => {
+        // The row's own measured view is the outermost one in it.
+        page.findHostByTestId('suite-comment-row')!.findAll(({ type, props: { onLayout } }) => typeof type === 'string' && typeof onLayout === 'function')[0]!
+            .props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 44 } } });
+    });
+    await measure(350);
+    expect(sizing(page)).toBe('equal-or-label');
+    await measure(900);
+    expect(sizing(page)).toBe('content');
 });
 
 it('offers a test only what a test does, and an ordinary Workflow nothing', async () => {
     const test = await open(suite({ purpose: 'test' }));
-    expect(test.control('pull-requests')).toBeDefined();
+    expect(choice(test.screen, 'comment')).toBeDefined();
     expect(test.control('locator-repair')).toBeUndefined();
     const ordinary = await open(suite({ purpose: undefined }));
-    expect(ordinary.control('pull-requests')).toBeUndefined();
+    expect(choice(ordinary.screen, 'comment')).toBeUndefined();
 });
 
 const REPAIR_AGENT = 'wf-more-settings-locator-repair-agent';

@@ -1,6 +1,6 @@
 import type { z } from 'zod/mini';
 import { isAnalyticsViewVisitMeasureV1 } from '@happier-dev/database-protocol/v1';
-import type { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import type { BrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { areComparableMetricPeriods, planMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
 import { nativeAnalyticsConversionPeriodMs, projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries,
@@ -11,7 +11,7 @@ import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, re
     type HostedDataViewDeadlines, type HostedDataViewEffectLimits, type HostedDataViewEffectRefusal, type HostedDataViewEffectResult,
     type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
 
-type HostedAnalyticsViewSource = z.output<typeof PrivateBrokerAnalyticsViewDefinitionV1Schema>;
+type HostedAnalyticsViewSource = z.output<typeof BrokerAnalyticsViewDefinitionV1Schema>;
 type HostedAnalyticsViewEffectInput = HostedDataViewDeadlines & Readonly<{
     view: HostedDataViewEffectLimits & Readonly<{ id: string; revision: number }>;
     source: HostedAnalyticsViewSource;

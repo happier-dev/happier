@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { McpServer } from "@/mcp/sdk/server";
 import { randomUUID } from 'node:crypto';
 
@@ -61,6 +62,8 @@ import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFea
 import { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { logger } from '@/ui/logger';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 const REGISTRY_ACTION_ID_SET: ReadonlySet<string> = new Set(REGISTRY_ACTION_IDS_V1);
 function relaySignedRootApproval(observer: ActionExecutorContext['operationOwnerUpdate']) {
@@ -463,7 +466,7 @@ export function createExternalMcpServer(params: Readonly<{
   const shouldCommit = () => !settingsLifetime.signal.aborted;
   observation?.subscribeAccountSettings(event => {
     if (event.kind === 'disconnected') return;
-    const update = event.kind === 'settings' ? AccountSettingsV2GetResponseSchema.safeParse(event.update) : null;
+    const update = event.kind === 'settings' ? accountSettingsV2Answer.safeParse(event.update) : null;
     void runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
       if (update?.success) {
         await applyAccountSettingsV2Update({ credentials: params.credentials, update: update.data, shouldCommit });

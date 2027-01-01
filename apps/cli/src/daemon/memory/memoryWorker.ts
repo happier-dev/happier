@@ -755,7 +755,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true
           && hasAdmittedSessionWork(sessionId)) {
           const pending = pendingRevisions.get(sessionId);
-          const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === sessionId)?.[1];
+          const observed = pending?.eligibility ? pending.eligibility.observedSeq : snapshot.observedSeqBySessionId.find(([id]) => id === sessionId)?.[1];
           if (observed !== undefined && pushedSeq <= observed) continue;
           const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
           pushedAdmissions.set(sessionId, { ...held, eligibility });
@@ -816,18 +816,18 @@ export async function prepareMemoryWorker(params: Readonly<{
         }
         if (owner.mode === null) continue;
         const pending = pendingRevisions.get(change.sessionId);
-        const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
+        const observed = pending?.eligibility ? pending.eligibility.observedSeq : snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
         const acceptsCommittedRows = readSessionAccessProjectionRoleV1(session) === 'owner';
         if (!acceptsCommittedRows) committedRowsBySessionId.delete(change.sessionId);
         const rollbackRangeCount = owner.rollbackRanges.length;
         // Rewind appends owner ranges without advancing the physical transcript.
         const rewound = rollbackRangeCount > (pushedAdmissions.get(change.sessionId)?.rollbackRangeCount ?? 0);
         pushedAdmissions.set(change.sessionId, { basis, eligibility, acceptsCommittedRows, rollbackRangeCount });
-        if (!rewound && observed === eligibility.observedSeq) continue;
+        if (!rewound && observed !== undefined && observed === eligibility.observedSeq) continue;
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
-          seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
+          seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq ?? 0), eligibility,
           revised: rewound || pending?.revised,
-          indexableAppendUnchangedAfterSeq: change.transcriptSuffix?.observedSeq === eligibility.observedSeq
+          indexableAppendUnchangedAfterSeq: change.transcriptSuffix && change.transcriptSuffix.observedSeq === eligibility.observedSeq
             ? change.transcriptSuffix.unchangedAfterSeq : undefined,
           cryptoInputs: { encryptionMode: owner.mode, dataEncryptionKey: session.dataEncryptionKey,
             effectiveAccess: session.effectiveAccess, share: session.share,
@@ -977,6 +977,7 @@ export async function prepareMemoryWorker(params: Readonly<{
       if (stopped || !desired.enabled || desired.indexMode !== 'deep' || !held?.acceptsCommittedRows || held.basis !== desired
         || !hasAdmittedSessionWork(batch.sessionId)) return false;
       const frontier = held.eligibility.observedSeq;
+      if (frontier === undefined) return false;
       const incoming = batch.rows.filter(row => row.seq > frontier);
       if (!incoming.length) return false;
       const bySeq = new Map((committedRowsBySessionId.get(batch.sessionId) ?? [])

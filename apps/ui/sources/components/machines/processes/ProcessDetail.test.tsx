@@ -6,7 +6,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 
 import { ProcessDetail } from './ProcessDetail';
-import { processRow } from './testkit/processesAnswerFixture';
+import { processRow } from '@/dev/testkit/fixtures/processesAnswerFixture';
 import { ProcessOwnerMark } from './processOwnerIdentity';
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -21,7 +21,7 @@ async function mountDetail(row: ReturnType<typeof processRow>) {
         row={row}
         owner={null}
         ownerTitle="Happier"
-        machineName="leeroy-mbp"
+        machineName="studio-mac"
         platform="linux"
         samples={undefined}
         onCopyCommand={null}

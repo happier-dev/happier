@@ -9,9 +9,9 @@ This guide applies to 0.3 development builds with Design enabled.
 
 ## Choose a starting format
 
-In Design Home, choose **Blank** from **New design** or from the starter list. Keep **Responsive screen** or choose a preset such as **Instagram portrait**. To file the design, open **Folder** and search or browse your personal folders. Choose **Create design** to open the design in Studio.
+In Design Home, choose **New design**. The arrow beside it lists the other ways to start. On your phone or with an empty library, choose **Blank** from the list. Keep **Responsive screen** or choose a preset such as **Instagram portrait**. To file the design, open **Folder** and search or browse your personal folders. Choose **Create design** to open the design in Studio.
 
-When browsing your library in Design Home, choose **New folder** to create a personal folder. Open a folder first to create the new folder inside it.
+When browsing your library in Design Home, open **More** and choose **New folder** to create a personal folder. Open a folder first to create the new folder inside it.
 
 ## Set up a template
 
@@ -39,9 +39,11 @@ Start with a design that has parameters. The **Fill** switch appears on designs 
 
 1. Open the design in Studio and switch from **Design** to **Fill**.
 2. Enter the values the template exposes. Each format previews the same values. On your phone, swipe across the formats above the form.
-3. Choose **Create design**. Studio creates a new design from a template stored in Happier. For a design backed by a repository, the same command updates the design in the checkout.
+3. Choose **Create design**. Studio creates a new design from a template stored in Happier. For a design backed by a repository, the same command fills the existing frames in the checkout and keeps the design’s title and page layout.
 
 In an editable template, choose **Add a format** on the canvas and select a preset to copy the selected frame into that size.
+
+Choose **Export / Code** to copy the code or save images of the design as you filled it, before you create it. On your phone, it is in the **More** menu. In **Bulk**, it exports the selected row. To export a PDF, create the design first.
 
 Choose **Send to Social** to review the filled formats in the Social Composer. Design needs a connected Machine to capture the formats. You can review the images while setting up a publishing account.
 
@@ -50,7 +52,7 @@ Choose **Send to Social** to review the filled formats in the Social Composer. D
 1. In **Fill**, choose **Bulk**. Choose **Add row** to start a list, open a CSV or JSON file, or choose **Paste rows**. Include a header row for CSV. For JSON, use an array of objects with one object per slide.
 2. Studio matches source columns to parameter keys. On desktop, you can review or change the mapping and set extra columns to **Not used**.
 3. Choose the format if the design has multiple formats. Select any row to see its slide. On desktop, press a cell to edit it. On your phone, select a row in the **Rows** sheet to edit its values.
-4. Fix flagged values, then choose **Create slides**. Choose **One design per row** if each slide should open as its own design. Repository templates create those designs in the same checkout. Studio points to the row and parameter when a value is missing or invalid.
+4. Fix flagged values, then choose **Create slides**. With multiple rows, Studio creates a new design for the slides. Choose **One design per row** if each slide should open as its own design. For repository templates, new designs are saved beside the original in the same checkout. A single row combined in one design fills the selected format in place. Studio points to the row and parameter when a value is missing or invalid.
 
 If some designs are created and other rows fail, Studio shows the result beside each row. Choose **Retry failed rows** to try those rows again. If Studio could not confirm a write, check whether the design was created before trying again.
 

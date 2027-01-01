@@ -1,12 +1,10 @@
-# The 1.1.0 crates are published before an upstream 1.1.0 container image.
-# Build the published relay source against its lock with the rustls security update.
+# Build the published relay source against its own lockfile.
 FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
-ARG IROH_RELAY_VERSION=1.1.0
+ARG IROH_RELAY_VERSION=1.7.0
 RUN cargo info "iroh-relay@${IROH_RELAY_VERSION}" --registry crates-io \
     && cp -R "${CARGO_HOME}"/registry/src/*/"iroh-relay-${IROH_RELAY_VERSION}" /tmp/iroh-relay \
     && cd /tmp/iroh-relay \
-    && cargo update -p rustls --precise 0.23.46 \
-    && cargo install --path . --locked --features server \
+    && cargo install --path . --locked --features server,tls-aws-lc-rs \
     && mkdir -p /licenses \
     && cp LICENSE-BSD3 /licenses/THIRD-PARTY-NOTICES \
     && cp README.md /licenses/UPSTREAM-README.md

@@ -1,19 +1,24 @@
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import tweetnacl from 'tweetnacl';
+
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
+import { deriveApiTokenChildStatementKeyV1 } from '../crypto/keyDerivation.js';
 import type { EmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema, ApiTokenHomeIdentitySchema, ApiTokenUuidV4Schema, ApiTokenXWingContentPublicKeySchema } from './accountApiTokenCredentialV1.js';
+import { ApiTokenChildStatementStringV1Schema, ApiTokenHomeIdentitySchema, ApiTokenUuidV4Schema, ApiTokenXWingContentPublicKeySchema } from './accountApiTokenCredentialV1.js';
 import { isApiTokenGrantWithinV1 } from './apiTokenGrant.js';
 import { ApiTokenGrantReadV1Schema, type ApiTokenGrantV1 } from './apiTokenGrantSchemaV1.js';
 
 /**
- * What a limited token or an Embed signs about a token it makes.
+ * What a limited token or an Embed states about a token it makes, with a keyed hash.
  *
- * The owner's statement names the maker's key; the maker signs this with it. A computer checks both, so a token made by
- * another token can prove its calls while the Home can't make one up. Only the owner's own statement can stand above it,
- * so a token made this way can't make a further one.
+ * The key comes from the maker's secret, which the owner's computers derive again from the Account's content root. They
+ * check this and the owner's statement about the maker, so a token made by another token can prove its calls while the
+ * Home can't make one up. The token itself doesn't have this key: it can neither check nor change what stands here. Only
+ * the owner's own statement can stand above it, so a token made this way can't make a further one.
  */
 const DOMAIN = 'happier:api-token-child:v1';
 
@@ -23,8 +28,6 @@ const PayloadSchema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   parentTokenId: ApiTokenUuidV4Schema,
   tokenId: ApiTokenUuidV4Schema,
-  /** Checks the signature on each of this token's calls. */
-  proofPublicKey: accountApiTokenCanonicalBytesSchema(32, 'base64url'),
   /** Receives the key of each Session this token starts. Without it, as for an Embed, its maker receives them. */
   recipientPublicKey: z.optional(ApiTokenXWingContentPublicKeySchema),
   grant: ApiTokenGrantReadV1Schema,
@@ -33,11 +36,14 @@ const PayloadSchema = lazyZodSchema(() => z.strictObject({
 export type ApiTokenChildStatementV1 = z.infer<typeof PayloadSchema>;
 
 const utf8 = new TextEncoder();
-const signedBytes = (payload: string) => utf8.encode(`${DOMAIN}\0${payload}`);
+function computeMac(payload: string, makerSecret: Uint8Array): Uint8Array {
+  const key = deriveApiTokenChildStatementKeyV1(makerSecret);
+  try { return hmac(sha256, key, utf8.encode(`${DOMAIN}\0${payload}`)); } finally { key.fill(0); }
+}
 
-export function signApiTokenChildStatementV1(input: Readonly<{ payload: ApiTokenChildStatementV1; parentProofSecretKey: Uint8Array }>): string {
+export function createApiTokenChildStatementV1(input: Readonly<{ payload: ApiTokenChildStatementV1; makerSecret: Uint8Array }>): string {
   const payload = encodeBase64(utf8.encode(createCanonicalJsonSigningInput(PayloadSchema.parse(input.payload))), 'base64url');
-  return `c1.${payload}.${encodeBase64(signEd25519Message(signedBytes(payload), input.parentProofSecretKey), 'base64url')}`;
+  return `c1.${payload}.${encodeBase64(computeMac(payload, input.makerSecret), 'base64url')}`;
 }
 
 /** Which token's owner statement this one needs. It proves nothing by itself. */
@@ -50,18 +56,25 @@ export function readUnverifiedApiTokenChildStatementV1(statement: unknown): ApiT
   } catch { return null; }
 }
 
-/** The statement about exactly this token, signed by the token the owner's statement is about, or null. */
-export function verifyApiTokenChildStatementV1(input: Readonly<{
+type ApiTokenChildStatementSubject = Readonly<{
   statement: unknown;
   tokenId: string;
-  parent: Pick<EmbedSessionRecipientBindingV2, 'homeId' | 'accountId' | 'tokenId' | 'proofPublicKey'>;
-}>): ApiTokenChildStatementV1 | null {
-  const stated = readUnverifiedApiTokenChildStatementV1(input.statement);
-  if (!stated || stated.tokenId !== input.tokenId || stated.parentTokenId !== input.parent.tokenId
-    || stated.homeId !== input.parent.homeId || stated.accountId !== input.parent.accountId) return null;
-  const [, payload, signature] = (input.statement as string).split('.') as [string, string, string];
-  return verifyEd25519Signature(signedBytes(payload), decodeBase64(signature, 'base64url'),
-    decodeBase64(input.parent.proofPublicKey, 'base64url')) ? stated : null;
+  parent: Pick<EmbedSessionRecipientBindingV2, 'homeId' | 'accountId' | 'tokenId'>;
+}>;
+
+/** For the token itself, which can't check its maker's hash: the statement if it is about this token and this maker. */
+export function readUnverifiedApiTokenChildStatementAboutV1({ statement, tokenId, parent }: ApiTokenChildStatementSubject): ApiTokenChildStatementV1 | null {
+  const stated = readUnverifiedApiTokenChildStatementV1(statement);
+  return stated && stated.tokenId === tokenId && stated.parentTokenId === parent.tokenId
+    && stated.homeId === parent.homeId && stated.accountId === parent.accountId ? stated : null;
+}
+
+/** The statement about exactly this token, made by the token the owner's statement is about, or null. */
+export function verifyApiTokenChildStatementV1(input: ApiTokenChildStatementSubject & Readonly<{ makerSecret: Uint8Array }>): ApiTokenChildStatementV1 | null {
+  const stated = readUnverifiedApiTokenChildStatementAboutV1(input);
+  if (!stated) return null;
+  const [, payload, mac] = (input.statement as string).split('.') as [string, string, string];
+  return tweetnacl.verify(computeMac(payload, input.makerSecret), decodeBase64(mac, 'base64url')) ? stated : null;
 }
 
 /** The rules the Home adds to a token that nobody picked the Actions for: one made by another token, or an Embed. */

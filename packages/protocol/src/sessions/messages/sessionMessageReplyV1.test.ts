@@ -1,6 +1,30 @@
 import { expect, it } from 'vitest';
 import { SessionMessageReplyOperationV1Schema, SessionMessageReplyOutcomeV1Schema, SessionMessageReplyResolvedOutcomeV1Schema,
-  SessionMessageReplyAccountMutationV1Schema } from './sessionMessageReplyV1.js';
+  SessionMessageReplyAccountMutationV1Schema, SessionMessageReplyAdmissionV1Schema,
+  SessionMessageReplyReadResultV1Reader, SessionMessageReplyWaitResultV1Reader } from './sessionMessageReplyV1.js';
+
+it('projects newer attribution fields out of reply answers while preserving strict admission', () => {
+  const attribution = { requestRef: 'input', origin: null, fromAnotherPerson: true,
+    requester: { serverId: 'home', accountId: 'requester' },
+    persona: { serverId: 'home', sessionId: 'session' } };
+  const extended = { ...attribution, label: 'new field',
+    requester: { ...attribution.requester, label: 'new field' },
+    persona: { ...attribution.persona, label: 'new field' } };
+  const progress = { v: 1, mode: 'wait', disposition: 'inline', acceptedTurnId: 'turn',
+    outcome: { kind: 'answer', result: { sessionId: 'session', messageId: 'answer' } } };
+  const replyWith = (actionRequestAttributionV1: unknown) =>
+    ({ v: 1, status: 'available', progress: { ...progress, actionRequestAttributionV1 } });
+  const heldWith = (actionRequestAttributionV1: unknown) =>
+    ({ v: 1, settled: 'reply', reply: replyWith(actionRequestAttributionV1) });
+  expect(SessionMessageReplyAdmissionV1Schema.parse({ mode: 'wait', actionRequestAttributionV1: attribution }))
+    .toEqual({ mode: 'wait', actionRequestAttributionV1: attribution });
+  expect(SessionMessageReplyAdmissionV1Schema.safeParse({ mode: 'wait', actionRequestAttributionV1: extended }).success).toBe(false);
+  expect(SessionMessageReplyReadResultV1Reader.parse(replyWith(extended))).toEqual(replyWith(attribution));
+  expect(SessionMessageReplyWaitResultV1Reader.parse(heldWith(extended))).toEqual(heldWith(attribution));
+  expect(SessionMessageReplyWaitResultV1Reader.safeParse(heldWith({
+    ...extended, requester: { ...extended.requester, accountId: null },
+  })).success).toBe(false);
+});
 
 it.each([
   { code: 'action_disabled', retryable: false }, { code: 'discussions_unavailable', retryable: true },

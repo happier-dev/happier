@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import type { EffectiveInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderOptionsV1';
 import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
@@ -27,7 +27,7 @@ export async function presentArtifactFolderActionFailure(
   scope: AccountSettingsScope | null,
   openApproval: (href: string) => void,
 ): Promise<void> {
-  const pending = ActionApprovalRequestCreatedResultSchema.safeParse(
+  const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(
     error instanceof HappyError ? error.details : null,
   );
   if (pending.success) {

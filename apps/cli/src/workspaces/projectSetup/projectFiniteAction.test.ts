@@ -11,7 +11,7 @@ import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegi
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import { createGithubScmHostingProviderAdapter } from '../../../../../packages/plugins/scm-github/src/adapter';
 import { createGithubRestAdapter } from '../../../../../packages/plugins/scm-github/src/pullRequests/restAdapter';
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
@@ -53,6 +53,7 @@ import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/regist
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
@@ -259,7 +260,7 @@ describe('authenticated finite Project Action owner', () => {
         const workerAdmission = createProjectWorkerAdmission({ machineId: 'machine', admissionDrain: createDaemonAdmissionDrain(),
             readMemory: () => availableMemory,
             readPolicy: async () => ({ status: 'ready', policy: { accepting, runAtMost }, source: 'stored', metadataVersion: 1 }) });
-        const receivingInstallation = nacl.sign.keyPair();
+        const receivingInstallation = installationKeyPairFixture();
         const context: RpcHandlerContext = { signal: new AbortController().signal, transportRequestId: 'transport',
             machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: async () => true };
@@ -675,9 +676,9 @@ describe('authenticated finite Project Action owner', () => {
                 loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
             })); },
         });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         let nativeReads = 0;
         let nativeValue = 'private-finite-value';
@@ -1580,7 +1581,7 @@ describe('authenticated finite Project Action owner', () => {
         try {
             const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
                 serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example',
-                target: authorization.binding.target, installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey,
+                target: authorization.binding.target, installationId: 'installation', privateKey: installationKeyPairFixture().secretKey,
                 isCurrent: admitted.isCurrent });
             if (!carrier?.requesterHttpProjection) throw new Error('Requester HTTP custody not admitted');
             const headers = (method: string, path: string, effectActionId = 'projects.worker.status') =>
@@ -1638,7 +1639,7 @@ describe('authenticated finite Project Action owner', () => {
             serverId: profileId, serverIdentityId, serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true });
         if (!admitted) throw new Error('Requester custody not admitted');
         try {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         // Home verification and row IO are HTTP boundaries; custody/crypto/finite logic remain real.
         const rowPost = h.post.getMockImplementation()!;
         h.post.mockImplementation(async (url, body, options) => String(url).endsWith('/verify')
@@ -1750,7 +1751,7 @@ describe('authenticated finite Project Action owner', () => {
                 ...(String(url).includes('/admission/verify') ? { v: 1 } : {}), ok: true,
             } };
         });
-        const privateKey = nacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: async () =>
                 await h.runtime.isCurrent!() && await verifyExternalActionExecutionAuthorizationCurrent({ authorization,
@@ -2154,7 +2155,7 @@ describe('authenticated finite Project Action owner', () => {
             ? { status: 200, data: { ok: true } } : rowPost(url, body, options));
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
-            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+            installationId: 'installation', privateKey: installationKeyPairFixture().secretKey, isCurrent: admitted.isCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         const { credentials: _owner, ...ports } = h.runtime;
         const runtime: ProjectFiniteActionRuntime = { ...ports, sessionCustody: undefined, carriedProject: undefined, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent };
@@ -2573,7 +2574,7 @@ describe('authenticated finite Project Action owner', () => {
             const manifestPath = join(h.root, '.happier/project.json');
             await writeFile(manifestPath, automatic ? JSON.stringify(manifest('echo changed')) : '{');
 
-            const check = { automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow',
+            const check = { automationId: 'review', triggerId: AutomationTriggerIdSchema.parse('before'), triggerRevision: 1, workflowId: 'workflow',
                 workflowRevision: 1, ownerAccountId: 'owner', actionIds: [actionId],
                 phase: 'before', mode: 'wait', onFailure: override ? 'ask' : 'refuse' } as const;
             const port = createActionAutomationPortV1({
@@ -2985,6 +2986,47 @@ describe('authenticated finite Project Action owner', () => {
             for (const { pty } of h.spawned) pty.exit(0);
             await h.operationRuntime.runner.retireProjectFiniteOperations();
         }
+    });
+
+    it('keeps a reviewed script current across new readings and refuses a changed command', async () => {
+        const manifest = (command: string) => ({ version: 1, scripts: { checked: { source: { kind: 'command', command } } } });
+        const h = await harness(manifest('echo reviewed'));
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        const selection = { kind: 'named', name: 'checked' };
+        const firstReading = { value: 18, period: '2026-03-01' };
+        const nextReading = { value: 42, period: '2026-03-08' };
+        const input = { workspace: h.address, selection };
+        const run = (id: string, scriptInput: typeof firstReading, expectedEffectDigest: string) =>
+            h.rpcInvoke('projects.script.run', { ...input, scriptInput, expectedEffectDigest },
+                { ...h.context, transportRequestId: id });
+
+        expect(await run('review', firstReading, '0'.repeat(64))).toMatchObject({ operation: { operationId: 'operation' } });
+        const review = await h.operationRuntime.runner.waitForTerminal(scope, 'operation');
+        expect(review).toMatchObject({ state: 'failed', error: { errorCode: 'project_script_effect_changed' } });
+        const details = review?.error?.details;
+        if (!details || typeof details !== 'object' || !('reviewedEffectDigest' in details)
+            || typeof details.reviewedEffectDigest !== 'string') throw new Error('Expected the current script review');
+        const { reviewedEffectDigest } = details;
+
+        expect(await run('first-reading', firstReading, reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation-2' } });
+        await expect.poll(() => h.spawned[0]?.params.options.env?.HAPPIER_SCRIPT_INPUT)
+            .toBe(JSON.stringify(firstReading));
+        h.spawned[0]!.pty.exit(0);
+        expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-2')).toMatchObject({ state: 'succeeded' });
+
+        expect(await run('next-reading', nextReading, reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation-3' } });
+        await expect.poll(() => h.spawned[1]?.params.options.env?.HAPPIER_SCRIPT_INPUT)
+            .toBe(JSON.stringify(nextReading));
+        h.spawned[1]!.pty.exit(0);
+        expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-3')).toMatchObject({ state: 'succeeded' });
+
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest('echo changed')));
+        expect(await run('changed-command', nextReading, reviewedEffectDigest)).toMatchObject({ operation: { operationId: 'operation-4' } });
+        expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-4')).toMatchObject({
+            state: 'failed', error: { errorCode: 'project_script_effect_changed',
+                details: { kind: 'pendingApproval', reviewedEffect: { command: { source: { command: 'echo changed' } } } } },
+        });
+        expect(h.spawned).toHaveLength(2);
     });
 
     it('revalidates the exact script after queued admission and refuses changed native bytes without a second launch', async () => {
@@ -3638,13 +3680,13 @@ describe('authenticated finite Project Action owner', () => {
             metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'SOURCE', platform: 'linux',
                 happyCliVersion: 'test', homeDir: h.root, happyHomeDir: join(h.root, '.happier') })), metadataVersion: 1,
             daemonState: null, daemonStateVersion: 0, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
-        const sourceKeys = nacl.sign.keyPair();
+        const sourceKeys = installationKeyPairFixture();
         h.get.mockImplementation(async url => {
             if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
             if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
             if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-            const published = { ...sourceRow, ...installationKeysAnswerFixture(sourceKeys, 'source-installation'), installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64') };
+            const published = { ...sourceRow, ...installationKeysAnswerFixture(sourceKeys, 'source-installation'), installationPublicKey: Buffer.from(sourceKeys.ed25519PublicKey).toString('base64') };
             if (String(url).endsWith('/v1/machines')) return { status: 200, data: [published] };
             if (String(url).endsWith('/v1/machines/source-machine')) return { status: 200, data: { machine: published } };
             if (String(url).endsWith('/v1/machines/machine')) return { status: 200, data: { machine: { ...published,
@@ -3665,13 +3707,13 @@ describe('authenticated finite Project Action owner', () => {
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials, serverId: 'home', serverIdentityId: homeId,
             serverHttpBaseUrl: 'https://home.example', isCurrent: async () => authorityCurrent, isCustodyCurrent: h.runtime.isCurrent });
         if (!admitted) throw new Error('Requester custody not admitted');
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
             installationId: 'installation', privateKey: keys.secretKey, isCurrent: admitted.isCustodyCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const rowPost = h.post.getMockImplementation()!;
         const sourceAction = createProjectDefinitionAction({ serverId: 'home', machineId: 'source-machine', workingDirectory: h.root,
             accessPolicy: { kind: 'restrictedRoots', roots: [h.root] }, nativeIo: h.runtime.nativeIo });
@@ -3780,7 +3822,7 @@ describe('authenticated finite Project Action owner', () => {
             provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: 'source', targetWorkspaceRefId: 'accepted' } };
         const rootFingerprint = await computeWorkspaceSyncRootFingerprint(h.root);
         const installation = { version: 1 as const, installationId: 'installation', createdAt: 1,
-            publicKey: Buffer.from(h.receivingInstallation.publicKey).toString('base64url'),
+            publicKey: Buffer.from(h.receivingInstallation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(h.receivingInstallation.secretKey).toString('base64url') };
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
         await writeWorkspaceSyncFinalReadyFact(receiptPath.replace(/\.json$/, '.ready.json'), {
@@ -4376,7 +4418,7 @@ describe('authenticated finite Project Action owner', () => {
                 const machine = machineRows.find(row => String(url) === `https://home.example/v1/machines/${row.id}`);
                 if (machine) return { status: 200, data: { machine: { ...machine,
                     ...installationKeysAnswerFixture(installation, machine.installationId!),
-                    installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } } };
+                    installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64') } } };
                 if (String(url) === 'https://home.example/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
                 if (String(url) === 'https://home.example/v1/account/profile') return { status: 200, data: { id: 'owner' } };
                 if (String(url) === 'https://home.example/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };

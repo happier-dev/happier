@@ -20,6 +20,8 @@ import {
 } from '@/components/ui/selectionList';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from '@/components/ui/selectionList/_constants';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { TeamSignInRequiredLines } from '@/components/teams/entry/TeamSignInRequiredLines';
+import type { TeamSignInRequirement } from '@/components/teams/entry/teamSignInRequirement';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
@@ -42,6 +44,7 @@ export { OptionPickerBandRow } from './OptionPickerSelectedControls';
 
 const CUSTOM_EDITOR_ESCAPE_PRIORITY = ESCAPE_LAYER_PRIORITIES.modal + 1;
 const EMPTY_NOTES: readonly string[] = Object.freeze([]);
+const EMPTY_TEAM_SIGN_INS: readonly TeamSignInRequirement[] = Object.freeze([]);
 const NOOP_REQUEST_CLOSE = () => {};
 
 const SELECTED_OPTION_CONTROLS = <OptionPickerSelectedControls />;
@@ -166,6 +169,8 @@ export type OptionPickerProbeState = Readonly<{
     refreshErrorMessage?: string;
     diagnosticDetail?: string;
     failureCause?: CapabilityInvokeFailure['failureCause'];
+    /** Teams whose models wait for their own sign-in. What is listed stays usable, so this is no failure. */
+    teamSignIns?: readonly TeamSignInRequirement[];
     onRefresh?: () => void;
     refreshAccessibilityLabel?: string;
     loadingAccessibilityLabel?: string;
@@ -404,6 +409,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     // A provider names its own code as text or as a number.
     const probeFailureCode = probeFailureCause?.code ?? probeFailureCause?.providerErrorCode
         ?? probeActionCause?.errorCode ?? probeFailureCause?.failureReason;
+    const teamSignIns = props.probe?.teamSignIns ?? EMPTY_TEAM_SIGN_INS;
     // The state line is the failure's one voice, in a pane and a popover alike: it has the Retry a note cannot carry.
     const notes = props.notes ?? EMPTY_NOTES;
     const headerNotes = multiColumn ? EMPTY_NOTES : notes;
@@ -788,8 +794,9 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     );
     // A grid shows its status line after the options only while it has something to say. In a content-sized
     // grid it sits below the scroll area, so notices can wrap without moving the cards' starting position.
-    const hasFooterStatus = (multiColumn && notes.length > 0) || Boolean(props.footerContent) || probeFailureMessage !== null;
-    const noteLines = probeFailureMessage !== null || (fillsPane && multiColumn && notes.length > 0) ? (
+    const hasFooterStatus = (multiColumn && notes.length > 0) || Boolean(props.footerContent) || probeFailureMessage !== null
+        || teamSignIns.length > 0;
+    const noteLines = probeFailureMessage !== null || teamSignIns.length > 0 || (fillsPane && multiColumn && notes.length > 0) ? (
         <HappierBodyEdgeContext.Provider value>
             <View style={[styles.paneLines, multiColumn ? null : styles.listTextEdge]}>
                 {probeFailureMessage !== null ? (
@@ -809,6 +816,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                         action={probe?.onRefresh ? { label: t('common.retry'), onPress: probe.onRefresh } : undefined}
                     />
                 ) : null}
+                <TeamSignInRequiredLines testIDPrefix="model-picker-overlay" signIns={teamSignIns} />
                 {multiColumn && fillsPane ? notes.map((note, index) => <Text key={`${index}:${note}`} style={styles.noteText}>{note}</Text>) : null}
             </View>
         </HappierBodyEdgeContext.Provider>
@@ -831,7 +839,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
     );
     // Empty is a settled verdict: while the catalog loads, the header's loading line is the only status,
     // and a failure says itself in its own state line rather than as an empty catalog.
-    const emptyStateNode = !props.canEnterCustomValue && probeInFlightLabel === null && probeFailureMessage === null ? (
+    const emptyStateNode = !props.canEnterCustomValue && probeInFlightLabel === null && probeFailureMessage === null && teamSignIns.length === 0 ? (
         props.emptyContent ?? <SurfaceStateCard testID="model-picker-overlay-empty" size="line" kind="empty" title={props.emptyText} />
     ) : null;
     const paneLeading = fillsPane ? paneSlots?.leading : null;

@@ -14,6 +14,7 @@ import {
     formatTranscriptProjectCommandStartTitle,
     readTranscriptProjectCommandCall,
 } from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
+import { isRaisedQuestion } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { projectTurnChangesCardDisplayText } from '@/components/sessions/files/turnChanges/turnChangesCardDisplayText';
 
 export type ToolFindTextContext = ToolDisplayTextContext & Readonly<{
@@ -42,6 +43,9 @@ export function projectToolFindText(tool: ToolCall, context: ToolFindTextContext
     const title = projectCommand?.kind === 'start'
         ? formatTranscriptProjectCommandStartTitle(projectCommand)
         : header.title;
+    if (context.toolViewTimelineChromeMode === 'activity_feed' && isRaisedQuestion(normalized)) {
+        return getToolDisplayTextProjector(header.normalizedToolName)(normalized, context.metadata ?? null, { ...context, questionStandsAlone: true });
+    }
     const blocks: ToolDisplayTextBlock[] = [{ id: 'tool-title', text: title, format: 'plain', kind: 'toolTitle' }];
     // Question and answer matches reveal their body blocks, including when a title-only tool is closed.
     if (header.normalizedToolName !== 'AskUserQuestion' && header.subtitle) {

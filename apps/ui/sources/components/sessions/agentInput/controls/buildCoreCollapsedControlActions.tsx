@@ -1,5 +1,5 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
-import type { AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
+import { formatProjectFolderChipLabel, type AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
 import * as React from 'react';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
@@ -10,7 +10,7 @@ import { hapticsLight } from '@/components/ui/theme/haptics';
 import { t } from '@/text';
 
 import type { AgentInputControlId } from './agentInputControlTypes';
-import { resolveSessionModeChipPresentation } from './resolveSessionModeChipPresentation';
+import { SESSION_MODE_CONTROL_ICON } from './agentInputControlRegistry';
 import { formatResumeChipLabel, RESUME_CHIP_ICON_NAME, RESUME_CHIP_ICON_SIZE } from '../layout/ResumeChip';
 import { Icon, type IconName, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -126,15 +126,10 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
     }
 
     if (overflowIds.has('mode') && opts.sessionModeLabel && opts.onSessionModeClick) {
-        const sessionModePresentation = resolveSessionModeChipPresentation({
-            options: [],
-            selectedId: opts.sessionModeLabel,
-            label: opts.sessionModeLabel,
-        });
         controlActionsById.mode = [{
             id: 'mode',
             label: opts.sessionModeLabel,
-            icon: <Icon name={sessionModePresentation.iconName} size={ICON_SIZE.sm} color={opts.tint} />,
+            icon: <Icon name={SESSION_MODE_CONTROL_ICON} size={ICON_SIZE.sm} color={opts.tint} />,
             onPress: () => {
                 hapticsLight();
                 opts.dismiss();
@@ -176,8 +171,10 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
                 : labelState.kind === 'launch_preparable'
                     ? t('newSession.folder.workspaceOnStart')
                     : labelState.kind === 'machine_required'
-                        ? t('newSession.folder.chooseMachineFirst')
-                        : labelState.lastKnownPath ?? t('newSession.folder.a11y.loading');
+                            ? t('newSession.folder.chooseMachineFirst')
+                            : labelState.kind === 'project_folder'
+                                ? formatProjectFolderChipLabel(labelState)
+                                : labelState.lastKnownPath ?? t('newSession.folder.a11y.loading');
         const pathActions: ActionListItem[] = [{
             id: 'path',
             label: pathLabel,

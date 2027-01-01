@@ -36,7 +36,7 @@ describe('demanded Review list through the real Action and Account transport', (
         const requests = { list: 0, history: 0 };
         homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
             requests.list += 1;
-            return { body: { items: [listedRow('selected')], cursor: null } };
+            return { body: { items: [{ ...listedRow('selected'), future: true }], cursor: null, future: true } };
         } });
         homes.answer(serverId, 'POST /v1/reviews/history/list', { select: () => {
             requests.history += 1;

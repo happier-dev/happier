@@ -1,0 +1,19 @@
+/* A chalet that is a bunker: a meadow in the Alps, by day in light, in the last light in dark. Used on Home and on /security. */
+.sc--swiss, .ed--security .nsw-ed { --rock: #8fa3c4; --snow: #fff; --far: #a9d488; --grass: #7fbd63; --path: #e6d3a4; --pine: #3f7a55; --wire: #6d7f9c; }
+.sc--swiss { color: #14304a; background: linear-gradient(#9fd6f2, #d9f0f8 62%, #7fbd63 86%); }
+:root:not([data-theme="light"]) :is(.sc--swiss, .ed--security .nsw-ed) { --rock: #4a4f86; --snow: #f7c9c4; --far: #2f5a55; --grass: #234a44; --path: #6d6358; --pine: #17332f; --wire: #8a86b8; }
+:root:not([data-theme="light"]) .sc--swiss { color: #fff3ea; background: linear-gradient(#1c2450, #57407c 48%, #c56a7d 70%, #234a44 86%); }
+.ed--security .nsw-ed { padding-top: 40px; color: #14304a; background: linear-gradient(#9fd6f2, #d9f0f8 50%, #7fbd63 80%); } .ed--security .nsw-ed .nsw__do p { max-width: none; color: inherit; } .ed--security .nsw-ed button:not([aria-pressed="true"]) { color: inherit; } :root:not([data-theme="light"]) .ed--security .nsw-ed { color: #fff3ea; background: linear-gradient(#1c2450, #57407c 40%, #c56a7d 62%, #234a44 80%); }
+.scenes .sc--swiss :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.nsw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: calc(-30 * var(--u)); overflow-x: clip; }
+.nsw .crw__d, .nsw.crw .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.nsw :is(.nsw__w, .nsw__say) { position: absolute; z-index: 2; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); margin: 0; white-space: nowrap; opacity: 0; transition: opacity .16s, transform .28s cubic-bezier(.3, 1.6, .5, 1); }
+.nsw .is-on { opacity: 1; transform: none; }
+.nsw__w { padding: 9px 15px 10px; border-radius: 11px; font-size: 17px; font-weight: 600; line-height: 1.3; background: #1d2b38; color: #fff; transform: translateY(8px); } .nsw__w small { display: block; font-size: 13px; font-weight: 500; opacity: .86; } .nsw__w--a { translate: -100% -50%; } .nsw__w--b { translate: 0 -50%; background: #ffd34d; color: #2b1f05; }
+.nsw__say { translate: -50% -100%; padding: 10px 17px 11px; border-radius: 17px; background: #fffaf0; color: #1c1a17; font-size: 18px; font-weight: 600; line-height: 1.3; transform: translateY(8px) scale(.9); transform-origin: 50% 100%; }
+.nsw__say::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); width: 18px; height: 11px; margin-left: -9px; background: inherit; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.nsw__hiker { opacity: 0; }
+.nsw__do { position: relative; padding: 22px 24px clamp(46px, 6vh, 70px); text-align: center; background: var(--grass); } .nsw__do p { margin: 0; min-height: 1.5em; font-size: 18px; font-weight: 500; line-height: 1.5; text-wrap: balance; }
+.nsw__do div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; } .nsw__do button { min-height: 46px; padding: 0 20px; border-radius: 23px; font-size: 16px; font-weight: 600; color: inherit; box-shadow: inset 0 0 0 1.5px currentColor; transition: transform .12s; } .nsw__do button:active { transform: scale(.97); }
+.nsw__do button[aria-pressed="true"] { background: #14304a; color: #fff; box-shadow: none; } :root:not([data-theme="light"]) .nsw__do button[aria-pressed="true"] { background: #fff3ea; color: #1b2f2c; } .nsw__do button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+@media (max-width: 819px) { .nsw { --u: .66px; margin-top: 56px; } .nsw :is(.nsw__w, .nsw__say) { font-size: 15px; } .nsw__w { --y: -26 !important; padding: 7px 11px 8px; } .nsw__w--a { --x: -8 !important; } .nsw__w--b { --x: 8 !important; } .nsw__say { --x: 120 !important; --y: 268 !important; } .nsw__do p { min-height: 3em; font-size: 17px; } }

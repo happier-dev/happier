@@ -1,8 +1,10 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { HomeBillingPlanSetResultV1Schema } from "@happier-dev/protocol/home/governance";
 import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { registerHomeBillingRoutes } from "@/app/api/routes/home/homeBillingRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerHomePlanEditorRoutes } from "@/app/plans/registerHomePlanEditorRoutes";
 import { db } from "@/storage/db";
@@ -406,17 +408,20 @@ describe("authenticated billing sessions", () => {
         };
         let currentProductId = entryProductId;
         let currentAmount = 299;
-        let failOrderRead = interruptRead;
+        let failOrderRead = false;
+        const periodStart = new Date(Date.now() - 3 * 86_400_000).toISOString();
+        const providerSubscription = () => ({
+            id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month",
+            recurring_interval_count: 1, amount: currentAmount, currency: "usd",
+            started_at: periodStart, current_period_start: periodStart, current_period_end: periodEnd.toISOString(),
+            cancel_at_period_end: ending, metadata: { reference_id: member.id }, customer: { external_id: member.id },
+        });
         let ending = false;
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
                 return Response.json({
-                    items: [{
-                        id: "sub-live-entry", status: "active", product_id: currentProductId, recurring_interval: "month", amount: currentAmount,
-                        current_period_end: periodEnd.toISOString(), cancel_at_period_end: ending, metadata: { reference_id: member.id },
-                        customer: { external_id: member.id },
-                    }],
+                    items: [providerSubscription()],
                     pagination: { total_count: 1, max_page: 1 },
                 });
             }
@@ -429,7 +434,8 @@ describe("authenticated billing sessions", () => {
                 } else {
                     currentProductId = update.product_id;
                 }
-                return Response.json({ id: "sub-live-entry", status: "active", product_id: currentProductId, cancel_at_period_end: ending });
+                if (currentProductId === productId) currentAmount = 699;
+                return Response.json(providerSubscription());
             }
             if (url.pathname === "/v1/orders/") {
                 if (failOrderRead) return new Response("{}", { status: 503 });
@@ -485,12 +491,27 @@ describe("authenticated billing sessions", () => {
                     .toMatchObject({ plan: "plus", planRenews: true });
                 return;
             }
+            const subject = { subjectKind: "account", subjectId: member.id };
+            const occupancy = () => db.planSubscriberOccupancy.findMany({ where: subject, select: { planId: true, endsAt: true } });
+            const periods = () => db.planSubscriberPeriod.findMany({ where: subject });
+            if (interruptRead) {
+                const restored = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
+                expect(restored.statusCode, restored.body).toBe(200);
+                expect(await occupancy()).toEqual([{ planId: "entry", endsAt: periodEnd }]);
+                expect(await periods()).toMatchObject([{ planId: "entry", endedMonth: null }]);
+                failOrderRead = true;
+            }
             const first = await changePlan();
             if (interruptRead) {
                 // Polar made the change; a failed read afterwards must not send the person to buy again.
                 expect(first.statusCode, first.body).toBe(200);
                 expect(first.json()).toEqual({ status: "changed" });
-                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "entry" });
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ plan: "plus" });
+                expect.soft(await occupancy()).toEqual([{ planId: "plus", endsAt: periodEnd }]);
+                expect.soft(await periods()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ planId: "entry", endedByChange: true }),
+                    expect.objectContaining({ planId: "plus", startedByChange: true, endedMonth: null }),
+                ]));
                 failOrderRead = false;
             }
             if (interruptRead) {
@@ -516,6 +537,150 @@ describe("authenticated billing sessions", () => {
             const [, last] = fetchImpl.mock.calls.filter(([, init]) => init?.method === "PATCH").at(-1) ?? [];
             expect(JSON.parse(String(last?.body))).toEqual({ product_id: entryProductId, proration_behavior: "prorate" });
         });
+    });
+
+    it.each([
+        { scenario: "Plans change now", useHome: false, otherPlus: false, effectiveAt: "now" },
+        { scenario: "Home Set plan now with another live Plus", useHome: true, otherPlus: true, effectiveAt: "now" },
+        { scenario: "Home Set plan at renewal", useHome: true, otherPlus: false, effectiveAt: "renewal" },
+    ] as const)("reconciles subscriber rows when Polar orders are unavailable ($scenario)", async ({ useHome, otherPlus, effectiveAt }) => {
+        const entryProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
+        const storeProductId = "happier_plus_monthly";
+        const baseline = readPlansConfig(env);
+        if (!baseline.ok || !baseline.config) throw new Error("Missing test plans configuration");
+        const [plus] = baseline.config.plans;
+        const entry = { ...plus, id: "entry", name: "Entry", prices: [
+            { interval: "month", amountMinor: 300, currency: "usd", polarProductId: entryProductId },
+        ] };
+        harness.resetEnv({
+            ...env,
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...baseline.config, supporter: null, plans: [
+                entry, { ...plus, prices: plus.prices.map(price => ({ ...price, storeProductId })) },
+            ] }),
+            REVENUECAT_SECRET_KEY: otherPlus ? "fixture" : undefined,
+        });
+        const member = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const owner = useHome ? await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } }) : null;
+        const memberHeaders = { "x-test-user-id": member.id };
+        const subject = { subjectKind: "account", subjectId: member.id };
+        const subscriberRows = async () => ({
+            occupancy: await db.planSubscriberOccupancy.findMany({ where: subject, orderBy: { planId: "asc" },
+                select: { planId: true, endsAt: true } }),
+            periods: await db.planSubscriberPeriod.findMany({ where: subject, orderBy: { planId: "asc" } }),
+        });
+        const dayMs = 86_400_000;
+        const now = Date.now();
+        const periodStart = new Date(now - 3 * dayMs).toISOString();
+        const periodEnd = new Date(now + dayMs);
+        const storeEnd = new Date(now + 2 * dayMs);
+        const subscriptionId = "sub-live-plus";
+        let currentProductId = productId;
+        let pendingProductId: string | null = null;
+        let failOrderRead = false;
+        let orderReadFailed = false;
+        const providerSubscription = () => ({
+            id: subscriptionId, status: "active", product_id: currentProductId, recurring_interval: "month",
+            recurring_interval_count: 1, started_at: periodStart, current_period_start: periodStart,
+            current_period_end: periodEnd.toISOString(), cancel_at_period_end: false,
+            pending_update: pendingProductId ? { product_id: pendingProductId } : null,
+            metadata: { reference_id: member.id }, customer: { external_id: member.id },
+        });
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const url = new URL(String(input));
+            if (otherPlus && url.hostname === "api.revenuecat.com") {
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: storeProductId } },
+                    subscriptions: { [storeProductId]: {
+                        purchase_date: new Date(now - 4 * dayMs).toISOString(),
+                        expires_date: storeEnd.toISOString(), store: "app_store", is_sandbox: false,
+                    } },
+                    non_subscriptions: {},
+                } });
+            }
+            if (url.pathname === "/v1/subscriptions/") {
+                return Response.json({ items: [providerSubscription()], pagination: { total_count: 1, max_page: 1 } });
+            }
+            if (url.pathname === `/v1/subscriptions/${subscriptionId}` && init?.method === "PATCH") {
+                const update = JSON.parse(String(init.body));
+                if (update.proration_behavior === "next_period") pendingProductId = update.product_id;
+                else currentProductId = update.product_id;
+                return Response.json(providerSubscription());
+            }
+            if (url.pathname === "/v1/orders/") {
+                if (failOrderRead) {
+                    orderReadFailed = true;
+                    return new Response("{}", { status: 503 });
+                }
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
+            return new Response("{}", { status: 404 });
+        });
+        vi.stubGlobal("fetch", fetchImpl);
+        try {
+            await withAuthenticatedTestApp(app => {
+                billingRoutes(app, { fetchImpl });
+                registerHomeBillingRoutes(app);
+            }, async app => {
+                const refresh = async () => {
+                    const result = await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: memberHeaders });
+                    expect(result.statusCode, result.body).toBe(200);
+                };
+                await refresh();
+                const before = await subscriberRows();
+                const plusOccupancy = { planId: "plus", endsAt: otherPlus ? storeEnd : periodEnd };
+                expect(before.occupancy).toEqual([plusOccupancy]);
+                expect(before.periods).toMatchObject([{ planId: "plus", endedMonth: null }]);
+
+                failOrderRead = true;
+                const reviewedSource = { subscriptionId, planId: "plus", interval: "month", endsAt: periodEnd.getTime(), renews: true };
+                if (owner) {
+                    const result = await app.inject({
+                        method: "POST", url: homeDomainActionPathForMethod("home.billing.plan.set", "POST"),
+                        headers: { "x-test-user-id": owner.id },
+                        payload: { accountId: member.id, planId: "entry", effectiveAt, reviewedSource },
+                    });
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(HomeBillingPlanSetResultV1Schema.parse(result.json())).toEqual({
+                        kind: "polar", subscriptionId, providerRecoveryNeeded: true,
+                    });
+                } else {
+                    const result = await app.inject({
+                        method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: memberHeaders,
+                        payload: { offerId: "entry", reviewedSource },
+                    });
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(BillingPlanChangeResultV1Schema.parse(result.json())).toEqual({ status: "changed" });
+                }
+                expect(orderReadFailed).toBe(true);
+                const after = await subscriberRows();
+                if (effectiveAt === "renewal") {
+                    expect(pendingProductId).toBe(entryProductId);
+                    expect.soft(after).toEqual(before);
+                } else {
+                    expect(currentProductId).toBe(entryProductId);
+                    expect.soft(after.occupancy).toEqual([
+                        { planId: "entry", endsAt: periodEnd }, ...(otherPlus ? [plusOccupancy] : []),
+                    ]);
+                    if (otherPlus) {
+                        expect.soft(after.periods).toEqual(before.periods);
+                    } else {
+                        expect.soft(after.periods).toMatchObject([
+                            { planId: "entry", startedByChange: true, endedMonth: null },
+                            { planId: "plus", endedByChange: true, endedMonth: expect.any(String) },
+                        ]);
+                    }
+                }
+                expect(await db.account.findUniqueOrThrow({ where: { id: member.id } }))
+                    .toMatchObject({ plan: otherPlus || effectiveAt === "renewal" ? "plus" : "entry" });
+
+                failOrderRead = false;
+                await refresh();
+                expect(await subscriberRows()).toEqual(after);
+            });
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it.each([3, 12])("keeps a live %i-month Polar obligation visible to checkout and cancellation", async recurringIntervalCount => {

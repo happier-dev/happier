@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -9,12 +10,12 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { admitAccountWritePolicy, API_TOKEN_FULL_GRANT_V1, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealAutomationTriggerDefinitionStoredEnvelopeV1, AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol';
 import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
-import { backfillAutomationManagedTargetsV1, createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { readAutomationEventStoredDefinitionsV1 } from '@/app/automations/automationEventStoredDefinitionService';
-import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionCreateRequestSchema, type AutomationDefinitionPatchRequest, AutomationDefinitionReconcileRequestSchema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationSavedHealthWatchersResponseV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -30,6 +31,10 @@ import { deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDis
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
 import { createAutomation, createAutomationTrigger, deleteAutomation, getAutomation, updateAutomation, reconcileAutomationDefinition, runAutomationNow } from '@/app/automations/automationCrudService';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
+import { admitAutomationDeploymentAssignmentsInTx } from '@/app/automations/automationDeploymentEnvironment';
+import { AutomationRunAdmissionCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -364,7 +369,7 @@ describe('Environment-owned Automation controller assignment', () => {
         const custodianKeys = nacl.box.keyPair();
         const custodian = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(custodianKeys.publicKey) } });
         const watcher = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
-            installationId: crypto.randomUUID(), active: true, installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey),
+            installationId: crypto.randomUUID(), active: true, installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
             metadata: 'encrypted', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
                 purpose: 'machine', suite: 'legacy', dataKey: nacl.randomBytes(32),
                 recipientPublicKey: custodianKeys.publicKey, randomBytes: nacl.randomBytes,
@@ -398,89 +403,77 @@ describe('Environment-owned Automation controller assignment', () => {
         });
     });
 
-    it('reads retained and new preview enrollments through the Environment and withdraws their receipt watchers on removal', async () => {
-        const retained = await seedSavedChecksEnvironment(serverId);
-        const created = await seedSavedChecksEnvironment(serverId);
+    it('reads preview enrollments through the Environment and withdraws their receipt watchers on removal', async () => {
+        const { owner, controller, reference, environment } = await seedSavedChecksEnvironment(serverId);
         const previewEvent = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
-            for (const [fixture, legacy] of [[retained, true], [created, false]] as const) {
-                const { owner, controller, reference, environment } = fixture;
-                const headers = { 'x-test-user-id': owner.id };
-                const listDetails: Parameters<typeof backfillAutomationManagedTargetsV1>[0]['automations']['listDetails'] = async selection => {
-                    const response = await app.inject({ method: 'POST', url: '/v3/automations/query', headers,
-                        payload: { details: true, ...selection } });
-                    expect(response.statusCode, response.body).toBe(200);
-                    return AutomationDefinitionDetailsResponseSchema.parse(response.json());
-                };
-                const resolveEncryption = async () => ({ kind: 'available' as const,
-                    witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } });
-                const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Preview fixture' });
-                if (recipe.workflow.t !== 'plain') throw new Error('Expected the plain Account fixture');
-                const seeds = [];
-                for (const kind of ['admission', 'receipt', 'ordinary'] as const) {
-                    const receipt = kind !== 'admission';
-                    const ordinary = kind === 'ordinary';
-                    const unlinked = legacy && !ordinary;
-                    const eventRef = receipt ? DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 : previewEvent;
-                    const attachment = receipt ? reference : { ...reference, previewRole: 'preview_admission' };
-                    const saved = await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
-                        automationId: crypto.randomUUID(), name: kind, enabled: true,
-                        assignments: [{ machineId: controller.id }], triggers: [], executionRecipe: {
-                            ...recipe, managedTarget: null, ...(unlinked ? {} : { deploymentEnvironment: attachment }),
-                            workflow: { t: 'plain', v: { ...recipe.workflow.v,
-                                ...(legacy && !receipt ? { deploymentPreview: { serverId, environmentId: reference.environmentId } } : {}),
-                                ...(receipt && !ordinary ? { inlineDefinition: {
-                                    version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'preview-status',
-                                        actionId: 'deployments.environments.get', input: {
-                                            serverId: { kind: 'literal', value: serverId },
-                                            templateEnvironmentId: { kind: 'literal', value: reference.environmentId },
-                                        } }],
-                                } } : {}),
-                            } },
-                        },
-                    }) });
-                    const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
-                    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
-                    const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
-                        binding: { v: 1, automationId: saved.id, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
-                        definition: { v: 1, sourceInstanceId: kind, displayLabel: kind, filter: null,
-                            maximumObservationAgeMs: null, sourceConfig: receipt ? {
-                                v: 1, serverId, environmentId: reference.environmentId, observingSince: 1,
-                                ...(ordinary ? {} : { previewChildren: true }),
-                            } : {} },
-                    });
-                    // Seed the durable Event selection and its original definition as retained at the cutover.
-                    await db.automationTrigger.create({ data: { id: triggerId, automationId: saved.id, kind: 'pluginEvent',
-                        enabled: true, revision: 0, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId,
-                        sourceContractVersion: 1, observationTransport: 'checkpointedPull', watcherMachineId: controller.id,
-                        watcherMachineInstallationId: controller.installationId, watcherPluginId: eventRef.pluginId,
-                        watcherMaterializationId: `daemon-selected:${eventRef.pluginId}`, definitionEnvelope: JSON.stringify(envelope) } });
-                    if (!ordinary) seeds.push({ id: saved.id, triggerId, sourceSelectorId, attachment });
-                }
-                const unused = async (): Promise<never> => { throw new Error('Unexpected Automation operation'); };
-                const automations = { listDetails, list: unused, get: unused, create: unused, delete: unused, reconcile: unused,
-                    async patch(id: string, input: AutomationDefinitionPatchRequest, beforeWrite?: () => Promise<void>) {
-                        await beforeWrite?.();
-                        const response = await app.inject({ method: 'PATCH', url: `/v3/automations/${id}`, headers, payload: input });
-                        expect(response.statusCode, response.body).toBe(200);
-                        return AutomationDefinitionDetailSchema.parse(response.json());
+            const headers = { 'x-test-user-id': owner.id };
+            const resolveEncryption = async () => ({ kind: 'available' as const,
+                witness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } });
+            const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Preview fixture' });
+            if (recipe.workflow.t !== 'plain') throw new Error('Expected the plain Account fixture');
+            const seeds = [];
+            for (const kind of ['admission', 'receipt', 'ordinary'] as const) {
+                const receipt = kind !== 'admission';
+                const ordinary = kind === 'ordinary';
+                const eventRef = receipt ? DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 : previewEvent;
+                const attachment = receipt ? reference : { ...reference, previewRole: 'preview_admission' };
+                const saved = await createAutomation({ accountId: owner.id, input: AutomationDefinitionCreateRequestSchema.parse({
+                    automationId: crypto.randomUUID(), name: kind, enabled: true,
+                    assignments: [{ machineId: controller.id }], triggers: [], executionRecipe: {
+                        ...recipe, managedTarget: null, deploymentEnvironment: attachment,
+                        workflow: { t: 'plain', v: { ...recipe.workflow.v,
+                            ...(receipt && !ordinary ? { inlineDefinition: {
+                                version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'preview-status',
+                                    actionId: 'deployments.environments.get', input: {
+                                        serverId: { kind: 'literal', value: serverId },
+                                        templateEnvironmentId: { kind: 'literal', value: reference.environmentId },
+                                    } }],
+                            } } : {}),
+                        } },
                     },
-                };
-                const migration = { automations, randomBytes, resolveEncryption };
-                if (legacy) expect(await backfillAutomationManagedTargetsV1(migration)).toEqual({ updated: 2, unresolved: 0 });
-                const actions = createAccountWorkflowTriggerActions({ ...migration, newId: crypto.randomUUID, resolveWorkflow: unused });
-                const result = await actions.list({ deploymentPreviewEnrollment: { serverId, environmentId: reference.environmentId } });
-                expect(result.sets).toHaveLength(2);
-                for (const row of seeds) expect(result.sets).toContainEqual(expect.objectContaining({ automationId: row.id, enabled: true,
-                    deploymentEnvironment: row.attachment, triggers: [expect.objectContaining({ id: row.triggerId,
-                        revision: 0, sourceSelectorId: row.sourceSelectorId })] }));
-                const withdrawn = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, owner.id, {
-                    serverId, environmentId: environment.environmentId, expectedRevision: environment.revision, requestKey: crypto.randomUUID(),
-                }));
-                expect(withdrawn).toMatchObject({ ok: true });
-                for (const row of seeds) expect(await getAutomation({ accountId: owner.id, automationId: row.id }))
-                    .toMatchObject({ enabled: false });
+                }) });
+                const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+                const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+                const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, automationId: saved.id, triggerId, triggerRevision: 0, triggerKind: 'pluginEvent', eventRef, sourceSelectorId },
+                    definition: { v: 1, sourceInstanceId: kind, displayLabel: kind, filter: null,
+                        maximumObservationAgeMs: null, sourceConfig: receipt ? {
+                            v: 1, serverId, environmentId: reference.environmentId, observingSince: 1,
+                            ...(ordinary ? {} : { previewChildren: true }),
+                        } : {} },
+                });
+                await db.automationTrigger.create({ data: { id: triggerId, automationId: saved.id, kind: 'pluginEvent',
+                    enabled: true, revision: 0, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId,
+                    sourceContractVersion: 1, observationTransport: 'checkpointedPull', watcherMachineId: controller.id,
+                    watcherMachineInstallationId: controller.installationId, watcherPluginId: eventRef.pluginId,
+                    watcherMaterializationId: `daemon-selected:${eventRef.pluginId}`, definitionEnvelope: JSON.stringify(envelope) } });
+                if (!ordinary) seeds.push({ id: saved.id, triggerId, sourceSelectorId, attachment });
             }
+            const unused = async (): Promise<never> => { throw new Error('Unexpected Automation operation'); };
+            const actions = createAccountWorkflowTriggerActions({
+                randomBytes, resolveEncryption, newId: crypto.randomUUID, resolveWorkflow: unused,
+                automations: {
+                    list: unused, get: unused, create: unused, patch: unused, delete: unused, reconcile: unused,
+                    async listDetails(selection) {
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations/query', headers,
+                            payload: { details: true, ...selection } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailsResponseSchema.parse(response.json());
+                    },
+                },
+            });
+            const result = await actions.list({ deploymentPreviewEnrollment: { serverId, environmentId: reference.environmentId } });
+            expect(result.sets).toHaveLength(2);
+            for (const row of seeds) expect(result.sets).toContainEqual(expect.objectContaining({ automationId: row.id, enabled: true,
+                deploymentEnvironment: row.attachment, triggers: [expect.objectContaining({ id: row.triggerId,
+                    revision: 0, sourceSelectorId: row.sourceSelectorId })] }));
+            const withdrawn = await inTx(tx => deleteDeploymentEnvironmentInTx(tx, owner.id, {
+                serverId, environmentId: environment.environmentId, expectedRevision: environment.revision, requestKey: crypto.randomUUID(),
+            }));
+            expect(withdrawn).toMatchObject({ ok: true });
+            for (const row of seeds) expect(await getAutomation({ accountId: owner.id, automationId: row.id }))
+                .toMatchObject({ enabled: false });
         });
     });
 
@@ -554,6 +547,67 @@ describe('Environment-owned Automation controller assignment', () => {
             expect(home).not.toHaveProperty('placement');
         });
 
+    });
+
+    it('places a hosted Deploy on push without a controller and leaves deployment to the hosted executor', async () => {
+        const f = await seedSavedChecksEnvironment(serverId, undefined, undefined, true);
+        const [pluginId, targetKind] = VERCEL_DEPLOYMENT_TARGET_KEY_V1.split('/');
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: f.reference.environmentId, role: 'runtime', sourceKind: 'plugin', pluginId,
+            targetKind: targetKind!, contributionLocalId: 'runtime', state: 'configured', contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        await db.deploymentEnvironment.update({ where: { id: f.reference.environmentId }, data: { runtimeTargetLinkId: link.id } });
+
+        const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'deploy-on-push');
+        if (!starter) throw new Error('Deploy on push starter unavailable');
+        const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+        const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+        const definition = {
+            v: 2, templateVersion: 1, placement: 'hosted_deploy_on_push', deploymentEnvironment: f.reference,
+            workflow: { t: 'plain', v: {
+                executionTarget: { kind: 'detached_run' }, inlineDefinition: starter.definition,
+                inputs: { serverId, environmentId: f.reference.environmentId, targetLinkId: link.id },
+                deploymentTriggers: [{ triggerId, branch: 'main', brokerManaged: true }],
+            } },
+            triggerEvidence: null,
+        } as const;
+        const saved = await db.automation.create({ data: {
+            accountId: f.owner.id, name: 'Hosted Deploy on push', templateVersion: 1,
+            templateCiphertext: JSON.stringify(definition), deploymentEnvironmentId: f.reference.environmentId,
+            triggers: { create: { id: triggerId, revision: 1, kind: 'pluginEvent', observationTransport: 'durablePush',
+                eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceContractVersion: 1,
+                sourceSelectorId, definitionEnvelope: '{}', webhookEndpointId: 'repository-webhook',
+                observationStartsAt: new Date(), } },
+        } });
+        const admit = (assignments: readonly { machineId: string }[] = []) => inTx(tx => admitAutomationDeploymentAssignmentsInTx(tx, {
+            accountId: f.owner.id, automationId: saved.id, assignments,
+        }));
+        await expect(admit()).resolves.toBe(true);
+        await expect(admit([{ machineId: f.controller.id }])).rejects.toBeInstanceOf(AutomationValidationError);
+
+        const now = new Date();
+        await expect(inTx(tx => admitAutomationRunTx({ tx, accountId: f.owner.id, automationId: saved.id, now,
+            runTargetMachineId: f.controller.id,
+            cause: AutomationRunAdmissionCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+                occurrenceKey: Buffer.alloc(32, 1).toString('base64url'), occurredAt: now.getTime(),
+                evidence: { eventRef, sourceSelectorId } }),
+        }))).resolves.toMatchObject({ kind: 'ineligible', reason: 'target_unavailable' });
+        expect(await db.automationRun.count({ where: { automationId: saved.id } })).toBe(0);
+
+        await db.automation.update({ where: { id: saved.id }, data: {
+            templateCiphertext: JSON.stringify({ ...definition, workflow: { t: 'plain', v: {
+                ...definition.workflow.v, actionAsks: [triggerId],
+            } } }),
+        } });
+        await expect(admit()).resolves.toBe(true);
+
+        await db.automation.update({ where: { id: saved.id }, data: {
+            templateCiphertext: JSON.stringify({ ...definition, placement: undefined, workflow: { t: 'plain', v: {
+                ...definition.workflow.v, workspace: { directory: '/workspace/app' },
+            } } }),
+        } });
+        await expect(admit()).rejects.toBeInstanceOf(AutomationValidationError);
     });
 
     it('disables the dedicated Deploy on push after deleting its Environment', async () => {
@@ -853,9 +907,9 @@ describe('Environment-owned Automation controller assignment', () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
         await db.deploymentEnvironment.update({ where: { id: f.environment.environmentId },
             data: { telemetryMachineId: f.controller.id } });
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         await db.machine.update({ where: { id: f.alternate.id }, data: { active: true, lastActiveAt: new Date(),
-            installationPublicKey: installation.publicKey } });
+            installationMlDsa65PublicKey: installation.publicKey } });
         const authored = f.create(f.alternate.id, 'receipt', true);
         const triggerId = authored.triggers[0]!.triggerId;
         const observation = await createAutomation({ accountId: f.owner.id,

@@ -71,8 +71,10 @@ export type WorkflowRunListFilter = Readonly<{
     origin?: 'automation' | 'direct';
     automationId?: string;
     triggerId?: string;
+    occurrenceKey?: WorkflowRunListRequestV1['occurrenceKey'];
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string;
+    workSessionId?: string;
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
     includeAnsweredReviews?: WorkflowRunListRequestV1['includeAnsweredReviews'];
     originDiscussionId?: string;
@@ -355,7 +357,7 @@ export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
 
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
 export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention', 'experiments'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'answered-reviews' | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'answered-reviews' | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `session-work:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -381,8 +383,9 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('subject:')) return {
         subject: WorkflowRunListRequestV1Schema.shape.subject.parse(JSON.parse(id.slice('subject:'.length))), includeActiveWaits: true,
     };
-    if (id.startsWith('discussion-origin:')) return { originDiscussionId: id.slice('discussion-origin:'.length) };
+    if (id.startsWith('discussion-origin:')) return { originDiscussionId: id.slice('discussion-origin:'.length), includeActiveWaits: true };
     if (id.startsWith('session-origin:')) return { originSessionId: id.slice('session-origin:'.length), includeActiveWaits: true };
+    if (id.startsWith('session-work:')) return { workSessionId: id.slice('session-work:'.length), includeActiveWaits: true };
     if (id.startsWith('session-destination:')) return { targetSessionId: id.slice('session-destination:'.length) };
     if (id.startsWith('exact:')) return { runIds: WorkflowRunListRequestV1Schema.shape.runIds.parse(JSON.parse(id.slice('exact:'.length))) };
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };

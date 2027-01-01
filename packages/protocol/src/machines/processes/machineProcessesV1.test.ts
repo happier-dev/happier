@@ -46,8 +46,8 @@ describe('Machine Processes V1 wire privacy and identity', () => {
         serviceStart: { ...result.serviceStart, [field]: 'secret' } }).success).toBe(false);
       expect(MachineProcessesStartAgainResultV1Schema.safeParse({ ...result,
         serviceStart: { request: { ...request, [field]: 'secret' }, response } }).success).toBe(false);
-      expect(MachineProcessesStartAgainResultV1Schema.safeParse({ ...result,
-        serviceStart: { request, response: { ...response, [field]: 'secret' } } }).success).toBe(false);
+      expect(MachineProcessesStartAgainResultV1Schema.parse({ ...result,
+        serviceStart: { request, response: { ...response, [field]: 'secret' } } })).toEqual(result);
     }
     expect(MachineProcessesStartAgainResultV1Schema.safeParse({ ...result,
       serviceStart: { request: { ...request, machineId: 'other' }, response } }).success).toBe(false);

@@ -11,10 +11,10 @@ import {
   WorkflowStepSchema, WorkflowActionLeafV1Schema, WorkflowInsertBlockV1Schema, WorkflowBlockNameV1Schema,
   walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1,
 } from './workflowV1.js';
-import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowValueReference } from './workflowReferenceV1.js';
+import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowLexicalScope, WorkflowValueReference } from './workflowReferenceV1.js';
 import type { WorkflowActionLeafV1 } from './workflowLeafV1.js';
 import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
-import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowBlockResultFields, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD, type WorkflowResultField } from './workflowResultFieldsV1.js';
+import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowBlockResultFields, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD, type WorkflowResultField, type WorkflowResultListItemType } from './workflowResultFieldsV1.js';
 import type {
   WorkflowBlock,
   WorkflowDefinitionV1,
@@ -338,82 +338,90 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
   blockId: string,
   update: (block: WorkflowBlock) => WorkflowBlock,
 ): TDraft {
-  let changed = false;
-  const rewriteList = (list: readonly WorkflowBlock[]): readonly WorkflowBlock[] => {
+  return rewriteWorkflowBlocks(draft, block => block.id === blockId ? update(block) : block);
+}
+
+/** Applies descendant edits before their container edits, preserving untouched subtree identity. */
+export function workflowSequenceKeyV1(
+  owner: string, list: 'body' | 'branch' | 'then' | 'otherwise' | 'evaluator' | 'failure' | 'always', branch?: string,
+): string {
+  return JSON.stringify([owner, list, branch]);
+}
+export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
+  draft: TDraft,
+  update: (block: WorkflowBlock) => WorkflowBlock,
+  updateSequence?: (list: readonly WorkflowBlock[], key: string, offset: number) => readonly WorkflowBlock[],
+): TDraft {
+  const rewriteList = (list: readonly WorkflowBlock[], key: string, offset = 0): readonly WorkflowBlock[] => {
+    const sequence = updateSequence?.(list, key, offset) ?? list;
     let listChanged = false;
-    const next = list.map((block): WorkflowBlock => {
-      if (block.id === blockId) {
-        const replacement = update(block);
-        if (replacement === block) return block;
-        listChanged = true;
-        changed = true;
-        return replacement;
-      }
-      switch (block.kind) {
-        case 'step':
-        case 'action':
-        case 'workflow':
-        case 'wait':
-        case 'code': {
-          if (!block.onFailure?.steps) return block;
-          const steps = rewriteList(block.onFailure.steps);
-          if (steps === block.onFailure.steps) return block;
-          listChanged = true;
-          return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
-        }
-        case 'finish':
-          return block;
-        case 'parallel': {
-          let branchChanged = false;
-          const branches = block.branches.map((branch): WorkflowParallelBranch => {
-            const inner = rewriteList(branch.blocks);
-            if (inner === branch.blocks) return branch;
-            branchChanged = true;
-            return { ...branch, blocks: inner };
-          });
-          if (!branchChanged) return block;
-          listChanged = true;
-          return { ...block, branches };
-        }
-        case 'loop': {
-          const body = rewriteList(block.body);
-          let repetition = block.repetition;
-          if (block.repetition.kind === 'evaluate') {
-            const evaluator = block.repetition.evaluator;
-            const replacement = evaluator.id === blockId ? update(evaluator) : rewriteList([evaluator])[0]!;
-            if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
-              repetition = { ...block.repetition, evaluator: replacement };
-              changed = true;
-            }
-          }
-          if (body === block.body && repetition === block.repetition) return block;
-          listChanged = true;
-          return { ...block, body, repetition };
-        }
-        case 'if': {
-          const thenBlocks = rewriteList(block.then);
-          const otherwiseBlocks = rewriteList(block.otherwise);
-          if (thenBlocks === block.then && otherwiseBlocks === block.otherwise) return block;
-          listChanged = true;
-          return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
-        }
-        case 'group': {
-          const body = rewriteList(block.body);
-          const always = block.always && rewriteList(block.always);
-          if (body === block.body && always === block.always) return block;
-          listChanged = true;
-          return { ...block, body, ...(always === undefined ? {} : { always }) };
-        }
-      }
+    const next = sequence.map(block => {
+      const replacement = update(rewriteChildren(block));
+      listChanged ||= replacement !== block;
+      return replacement;
     });
-    return listChanged ? next : list;
+    return listChanged ? next : sequence;
   };
 
-  const blocks = rewriteList(draft.blocks);
-  const onRunFailure = draft.onRunFailure && rewriteList(draft.onRunFailure);
-  const alwaysAtEnd = draft.alwaysAtEnd && rewriteList(draft.alwaysAtEnd);
-  return changed ? { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
-    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) } : draft;
+  const rewriteChildren = (block: WorkflowBlock): WorkflowBlock => {
+  switch (block.kind) {
+    case 'step':
+    case 'action':
+    case 'workflow':
+    case 'wait':
+    case 'code': {
+      if (!block.onFailure?.steps) return block;
+      const steps = rewriteList(block.onFailure.steps, workflowSequenceKeyV1(block.id, 'failure'));
+      if (steps === block.onFailure.steps) return block;
+      return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
+    }
+    case 'finish':
+      return block;
+    case 'parallel': {
+      let branchChanged = false;
+      const branches = block.branches.map((branch): WorkflowParallelBranch => {
+        const inner = rewriteList(branch.blocks, workflowSequenceKeyV1(block.id, 'branch', branch.id));
+        if (inner === branch.blocks) return branch;
+        branchChanged = true;
+        return { ...branch, blocks: inner };
+      });
+      if (!branchChanged) return block;
+      return { ...block, branches };
+    }
+    case 'loop': {
+      const body = rewriteList(block.body, workflowSequenceKeyV1(block.id, 'body'));
+      let repetition = block.repetition;
+      if (block.repetition.kind === 'evaluate') {
+        const evaluator = block.repetition.evaluator;
+        const replacement = update(rewriteChildren(evaluator));
+        if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
+          repetition = { ...block.repetition, evaluator: replacement };
+        }
+      }
+      if (body === block.body && repetition === block.repetition) return block;
+      return { ...block, body, repetition };
+    }
+    case 'if': {
+      const thenBlocks = rewriteList(block.then, workflowSequenceKeyV1(block.id, 'then'));
+      const otherwiseBlocks = rewriteList(block.otherwise, workflowSequenceKeyV1(block.id, 'otherwise'));
+      if (thenBlocks === block.then && otherwiseBlocks === block.otherwise) return block;
+      return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
+    }
+    case 'group': {
+      const body = rewriteList(block.body, workflowSequenceKeyV1(block.id, 'body'));
+      const always = block.always && rewriteList(block.always, workflowSequenceKeyV1(block.id, 'always'), block.body.length);
+      if (body === block.body && always === block.always) return block;
+      return { ...block, body, ...(always === undefined ? {} : { always }) };
+    }
+  }
+  };
+
+  const blocks = rewriteList(draft.blocks, workflowSequenceKeyV1('$root', 'body'));
+  const onRunFailure = draft.onRunFailure && rewriteList(draft.onRunFailure, workflowSequenceKeyV1('$root', 'failure'), draft.blocks.length);
+  const alwaysAtEnd = draft.alwaysAtEnd && rewriteList(draft.alwaysAtEnd, workflowSequenceKeyV1('$root', 'always'), draft.blocks.length + (draft.onRunFailure?.length ?? 0));
+  return blocks === draft.blocks && onRunFailure === draft.onRunFailure && alwaysAtEnd === draft.alwaysAtEnd
+    ? draft : { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
+      ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) };
 }
 
 /** The editor and edit Action share the same authored-name mutation. */
@@ -498,6 +506,12 @@ export function createWorkflowReferenceMapper(
   function reference(ref: WorkflowValueReference): WorkflowValueReference {
     // Let path rewrites resolve against the original producer before remapping its identity.
     const mapped = rewrite.reference(ref);
+    if (mapped.kind === 'session_context' && mapped.session) {
+      const session = reference(mapped.session);
+      if (session.kind === 'result' || (session.kind === 'session' && session.field === 'sessionId')) {
+        return session === mapped.session ? mapped : { ...mapped, session: session.kind === 'session' ? { ...session, field: 'sessionId' } : session };
+      }
+    }
     if (!('producer' in mapped)) return mapped;
     const source = producer(mapped.producer);
     return source === mapped.producer ? mapped : { ...mapped, producer: source };
@@ -517,6 +531,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
   const condition = (value: WorkflowCondition): WorkflowCondition => {
     if (isWorkflowSeriesCondition(value)) return { ...value, series: reference(value.series) as typeof value.series };
     switch (value.kind) {
+      case 'list_changed': return { ...value, producer: producer(value.producer) };
       case 'exists': return { ...value, value: reference(value.value) };
       case 'compare': return { ...value, left: reference(value.left), right: reference(value.right) };
       case 'all':
@@ -549,6 +564,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
       ...(selection.workspace.source.kind === 'step' ? { source: {
         ...selection.workspace.source, producer: producer(selection.workspace.source.producer),
       } } : {}),
+      ...(selection.workspace.taskStart ? { taskStart: producer(selection.workspace.taskStart) } : {}),
       ...(selection.workspace.baseRevision ? { baseRevision: {
         ...selection.workspace.baseRevision, producer: producer(selection.workspace.baseRevision.producer),
       } } : {}),
@@ -557,24 +573,36 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
       ...selection.workspace, producer: producer(selection.workspace.producer),
     } } : {}),
   } };
+  const rewriteMetricReaction = <T extends { notifyBlockId: string }>(reaction: T): T => ({
+    ...reaction, notifyBlockId: producer({ blockId: reaction.notifyBlockId, scope: { kind: 'current' } }).blockId,
+  });
   switch (block.kind) {
     case 'step': return {
       ...block, ...guarded, ...failure, ...execution,
       input: block.input.map(reference),
       ...(block.imageInputs ? { imageInputs: block.imageInputs.map(image => reference(image) as typeof image) } : {}),
       ...(block.discussionReplyTo ? { discussionReplyTo: producer(block.discussionReplyTo) } : {}),
+      ...(block.metricReaction && 'notifyBlockId' in block.metricReaction
+        ? { metricReaction: rewriteMetricReaction(block.metricReaction) } : {}),
     };
     case 'action': return {
       ...block, ...guarded, ...failure, ...execution,
+      ...(block.metricReaction && 'notifyBlockId' in block.metricReaction
+        ? { metricReaction: rewriteMetricReaction(block.metricReaction) } : {}),
       ...(block.canvasDiscussionPublication ? { canvasDiscussionPublication: {
         result: producer(block.canvasDiscussionPublication.result),
       } } : {}),
       input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key,
         mapWorkflowActionFieldReferencesV1(value, (item) => item.kind === 'origin_session_id' ? item : reference(item))])),
     };
-    case 'workflow': return { ...block, ...guarded, ...failure, ...execution, input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])) };
+    case 'workflow': return { ...block, ...guarded, ...failure, ...execution,
+      ...(block.metricReaction && 'notifyBlockId' in block.metricReaction
+        ? { metricReaction: rewriteMetricReaction(block.metricReaction) } : {}),
+      input: Object.fromEntries(Object.entries(block.input).map(([key, value]) => [key, reference(value)])),
+    };
     case 'wait': return { ...block, ...guarded, ...failure, ...execution,
-      ...(block.input === undefined ? {} : { input: block.input.map(reference) }) };
+      ...(block.input === undefined ? {} : { input: block.input.map(reference) }),
+      ...(block.waitEndsAtFrom === undefined ? {} : { waitEndsAtFrom: reference(block.waitEndsAtFrom) }) };
     case 'code': return { ...block, ...guarded, ...failure, ...execution, input: block.input.map(reference) };
     case 'finish': return { ...block, ...guarded,
       ...(block.summary === undefined ? {} : { summary: reference(block.summary) }) };
@@ -747,6 +775,16 @@ export function resolveWorkflowResultPathTarget(
   return producer !== undefined && 'kind' in producer ? { block: producer, pathIndex } : null;
 }
 
+export function resolveWorkflowBranchLeafResultPathTarget(
+  branch: WorkflowParallelBranch,
+  path: readonly (string | number)[],
+): ReturnType<typeof resolveWorkflowResultPathTarget> {
+  let members = 0;
+  const target = resolveWorkflowResultPathTarget(branch, path, () => { members += 1; });
+  // A nested loop or parallel occurrence needs another scope marker.
+  return target?.pathIndex === members ? target : null;
+}
+
 export function resolveWorkflowDraftResultPathTarget(
   draft: WorkflowDraftLists,
   producerId: string,
@@ -761,7 +799,7 @@ export function readWorkflowAuthoredComparisonField(
   reference: WorkflowResultPathReference,
   target?: NonNullable<ReturnType<typeof resolveWorkflowResultPathTarget>>,
   projection = target === undefined ? null : projectWorkflowBlockResultFields(target.block),
-): Pick<WorkflowResultField, 'type' | 'choices'> | undefined {
+): Pick<WorkflowResultField, 'type' | 'choices' | 'itemType'> | undefined {
   if (reference.kind === 'loop_trailing_count') return { type: 'number' };
   if (target === undefined) return undefined;
   const { block, pathIndex } = target;
@@ -773,9 +811,42 @@ export function readWorkflowAuthoredComparisonField(
     const type = readWorkflowMetricSeriesValueTypeV1(block.actionId, path);
     if (type !== undefined) return { type };
   }
-  return projection?.kind === 'fields'
-    ? projection.fields.find(field => sameStrictJsonValue(field.path, path))
-    : undefined;
+  if (projection?.kind !== 'fields') return undefined;
+  const selector = path.at(-1);
+  if (typeof selector === 'number' || selector === 'last') {
+    const listPath = path.slice(0, -1);
+    const list = projection.fields.find(field => field.type === 'list' && sameStrictJsonValue(field.path, listPath));
+    if (list?.itemType !== undefined) return { type: list.itemType };
+  }
+  return projection.fields.find(field => sameStrictJsonValue(field.path, path));
+}
+
+/** Read the list of the nearest enclosing For each, even through a nested Repeat. */
+export function resolveWorkflowItemsReferenceInScope(
+  draft: WorkflowDraftLists,
+  levels: readonly WorkflowLexicalScope[],
+): WorkflowValueReference | undefined {
+  const scope = levels.filter(level => level.loop?.kind === 'items').at(-1);
+  if (scope?.loop === undefined) return undefined;
+  const loop = getWorkflowDraftBlockIndex(draft).blocksById.get(scope.loop.blockId);
+  return loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
+}
+
+export function readWorkflowAuthoredItemType(
+  draft: WorkflowDraftLists,
+  source: WorkflowValueReference | undefined,
+): WorkflowResultListItemType | undefined {
+  if (source?.kind === 'literal' && Array.isArray(source.value) && source.value.length > 0) {
+    const type = typeof source.value[0];
+    if ((type === 'string' || type === 'number' || type === 'boolean')
+      && source.value.every(item => typeof item === type)) return type === 'string' ? 'text' : type;
+  }
+  if (source?.kind === 'result') {
+    const target = resolveWorkflowDraftResultPathTarget(draft, source.producer.blockId, source.path);
+    const field = readWorkflowAuthoredComparisonField(source, target ?? undefined);
+    if (field?.type === 'list') return field.itemType;
+  }
+  return undefined;
 }
 
 /** Resolve an authored result path through container outputs to its leaf field. */

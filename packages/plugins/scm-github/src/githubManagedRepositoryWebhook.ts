@@ -1,6 +1,6 @@
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { createGithubApiClient, decodeGithubJsonResponse, type GithubApiResponseV1 } from './observations/githubApiClient.js';
+import { createGithubApiClient, decodeGithubJsonResponse, type GithubApiClientV1, type GithubApiResponseV1 } from './observations/githubApiClient.js';
 import type { GithubHttpInvocationContextV1 } from './observations/githubHttpInvocation.js';
 import { githubRepositoryUrl } from './observations/githubRepositoryResolution.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from './observations/githubResponseFailure.js';
@@ -9,7 +9,6 @@ import { createGithubRepositorySourceConfig, GITHUB_API_ORIGIN, GithubAutomation
 /** Private writer input. The host binds it to the authenticated endpoint operation before invocation. */
 type ManagedRepositoryWebhookOperation = Readonly<{
   repositoryId: string;
-  credentialRef: ConnectedAccountActionFormSelectionV1;
 }> & (
   | Readonly<{ kind: 'register'; publicUrl: string; signingSecret: string; includePullRequests?: boolean }>
   | Readonly<{ kind: 'remove'; hookId: string }>
@@ -43,13 +42,21 @@ function projectGithubWebhookRefusal(response: GithubApiResponseV1, writableReso
 /** GitHub is the one owner of provider semantics. Only its sanitized result crosses the Home RPC. */
 export async function writeGithubManagedRepositoryWebhook(
   context: GithubHttpInvocationContextV1,
+  { credentialRef, ...operation }: ManagedRepositoryWebhookOperation & { credentialRef: ConnectedAccountActionFormSelectionV1 },
+): Promise<ManagedRepositoryWebhookResult> {
+  return writeGithubRepositoryWebhook(operation, context.signal, () => createGithubApiClient(context, credentialRef));
+}
+
+export async function writeGithubRepositoryWebhook(
   operation: ManagedRepositoryWebhookOperation,
+  signal: AbortSignal,
+  openClient: () => Promise<Pick<GithubApiClientV1, 'request'>>,
 ): Promise<ManagedRepositoryWebhookResult> {
   if (tryReadGithubPositiveDecimal(operation.repositoryId) === null
     || operation.kind !== 'register' && tryReadGithubPositiveDecimal(operation.hookId) === null) return unavailable('github_webhook_source_invalid');
   try {
-    context.signal.throwIfAborted();
-    const client = await createGithubApiClient(context, operation.credentialRef);
+    signal.throwIfAborted();
+    const client = await openClient();
     const byId = await client.request({ url: new URL(`/repositories/${operation.repositoryId}`, GITHUB_API_ORIGIN).toString() });
     if (byId.status !== 200) return projectGithubWebhookRefusal(byId, false);
     const repository = createGithubRepositorySourceConfig(decodeGithubJsonResponse(byId));
@@ -95,7 +102,7 @@ export async function writeGithubManagedRepositoryWebhook(
     }
     return { kind: 'registered', hookId: operation.hookId };
   } catch (error) {
-    context.signal.throwIfAborted();
+    signal.throwIfAborted();
     const refusal = classifyGithubTransportFailure(error);
     return unavailable(refusal.class === 'authentication'
       ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired

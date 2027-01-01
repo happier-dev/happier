@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import {
     computePluginUiArtifactFileSetSha256DigestV1,
     computePluginUiArtifactSha256DigestV1,
@@ -10,7 +10,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createPluginAccountAvailabilityReaderStore } from '@/sync/domains/plugins/availability/reader';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 
@@ -52,7 +52,7 @@ it('serves the verified before edition through the mounted Word refs on the reta
     const { readArtifactBinaryForAccount } = await import('@/sync/ops/actions/actionAccountContext');
     const { createArtifactOpenableContentBinding, createPluginSurfaceOpenableContentHandlers } =
         await import('@/components/plugins/surfaces/pluginSurfaceOpenableContent');
-    const { readArtifactWordReviewMarker, resolveArtifactWordReviewBinding } = await import('./artifactWordReviewBinding');
+    const { readArtifactWordReviewMarker, createArtifactWordReviewBinding } = await import('./artifactWordReviewBinding');
     const { resolveArtifactFileViewer } = await import('./artifactFileViewer');
     const { manifest: sourceManifest } = await import('@happier-dev/plugins-document-previews/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(sourceManifest);
@@ -91,25 +91,37 @@ it('serves the verified before edition through the mounted Word refs on the reta
         writableRevision: { bodyVersion: 3, headerVersion: 3 },
     });
     expect(selected?.placement).toMatchObject({ descriptorId: 'docx-app-file', renderer: { kind: 'hostedWeb', contributionId: 'office-kept-word' } });
-    const current = selected?.bind(signal) ?? createArtifactOpenableContentBinding(input);
     await homes.addHome({ name: 'Other Home', serverUrl: 'https://other-word-editions.test',
         accountId: 'other-account', currentAccount: true });
 
-    const mount = (selected = marker!) => resolveArtifactWordReviewBinding({ artifactId, name, scope, signal, marker: selected, writable: true }, current);
-    expect(selected?.prepare).toBeDefined();
-    const mounted = await selected!.prepare!(current, signal);
-    const handlers = createPluginSurfaceOpenableContentHandlers({ binding: mounted.binding });
-    const call = (method: 'readOpenableContent' | 'statOpenableContent', payload: object) => handlers[method]!(
-        PluginUiHostApiRequestEnvelopeV1Schema.parse({ version: 1, requestId: method, method, payload, surface: {
-            pluginId: 'happier.document-previews', contributionId: 'docx-app-file', surfaceId: 'viewer', placement: 'sessionPane',
-            platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
-        } }),
-    );
-    expect(mounted.launch.beforeRef).toMatchObject({ kind: 'artifact', handle: expect.stringMatching(/^artifact_/) });
-    expect(mounted.launch.beforeRef).not.toEqual(current.ref);
+    const mounted = selected!.bind(signal);
+    const asks = (binding: typeof mounted) => {
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
+        return (method: 'readOpenableContent' | 'statOpenableContent', payload: object) => handlers[method]!(
+            PluginUiHostApiRequestEnvelopeV1Schema.parse({ version: 1, requestId: method, method, payload, surface: {
+                pluginId: 'happier.document-previews', contributionId: 'docx-app-file', surfaceId: 'viewer', placement: 'sessionPane',
+                platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+            } }),
+        );
+    };
+    const call = asks(mounted);
+    const readNamed = async (ask = call, ref = mounted.reviewRef) => {
+        const stat = await ask('statOpenableContent', { ref });
+        if (!stat || typeof stat !== 'object' || !('revision' in stat)) throw new Error('The review is unavailable');
+        const read = await ask('readOpenableContent', { ref, expectedRevision: stat.revision, maxBytes: 100_000 });
+        return JSON.parse(new TextDecoder().decode(decodeBase64((read as { content: { base64: string } }).content.base64, 'base64')));
+    };
+    /** What a page mounted now is told about the same version. */
+    const mountNamed = (officeWordReview: unknown = review) => {
+        const opened = createArtifactWordReviewBinding({ ...input, scope, signal, officeWordReview }, createArtifactOpenableContentBinding(input));
+        return readNamed(asks(opened), opened.reviewRef);
+    };
+    const first = await readNamed();
+    expect(first).toEqual({ change: review, beforeRef: { kind: 'artifact', handle: expect.stringMatching(/^artifact_/) } });
+    expect(first.beforeRef).not.toEqual(mounted.ref);
     for (const [ref, version, reference, bytes] of [
-        [mounted.launch.beforeRef, 2, before, beforeBytes],
-        [current.ref, 3, after, afterBytes],
+        [first.beforeRef, 2, before, beforeBytes],
+        [mounted.ref, 3, after, afterBytes],
     ] as const) {
         const revision = `artifact:${version}:${reference.sha256}`;
         await expect(call('readOpenableContent', { ref, expectedRevision: revision, maxBytes: reference.sizeBytes }))
@@ -117,21 +129,41 @@ it('serves the verified before edition through the mounted Word refs on the reta
     }
     await expect(call('statOpenableContent', { ref: { kind: 'artifact', handle: 'other-artifact' } }))
         .resolves.toEqual({ status: 'unsupported' });
-    await expect(mount({ ...marker!, beforeSha256: after.sha256 }))
-        .resolves.toMatchObject({ launch: { beforeFailure: 'version_mismatch' } });
+    await expect(mountNamed({ ...review, before: { ...review.before, sha256: after.sha256 } }))
+        .resolves.toMatchObject({ beforeFailure: 'version_mismatch' });
+
+    // The next version carries its own change; what the page still shows keeps the version before it.
+    const nextBytes = new Uint8Array([0x50, 0x4b, 3, 4, 4]);
+    const next = { blobId: 'c6f2914d-6d3e-4128-aee1-4f842ed1efae', mime, sizeBytes: nextBytes.length, sha256: hashArtifactBinaryContent(nextBytes) };
+    homes.answer(serverId, `${base}/blobs/${next.blobId}`, { body: { blobId: next.blobId, content: { t: 'plain', v: encodeBase64(nextBytes) } } });
+    homes.answer(serverId, `${base}/revisions/3`, { body: { bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: after }), createdAt: 3, sizeBytes: after.sizeBytes } });
+    const nextReview = { ...review, source: { ...review.source, revision: '3' }, before: { revision: '3', sha256: after.sha256 }, after: { sha256: next.sha256 } };
+    const told = vi.fn();
+    mounted.watch!(told);
+    expect(mounted.follow({ revision: { headerVersion: 4, bodyVersion: 4 }, reference: next, name, officeWordReview: nextReview })).toBe(true);
+    expect(told).toHaveBeenCalled();
+    const named = await readNamed();
+    expect(named).toMatchObject({ change: nextReview, beforeRef: { kind: 'artifact' } });
+    for (const [ref, version, reference, bytes] of [
+        [first.beforeRef, 2, before, beforeBytes], [named.beforeRef, 3, after, afterBytes], [mounted.ref, 4, next, nextBytes],
+    ] as const) await expect(call('readOpenableContent', { ref, expectedRevision: `artifact:${version}:${reference.sha256}`, maxBytes: 100 }))
+        .resolves.toMatchObject({ status: 'ready', content: { base64: encodeBase64(bytes) } });
+    // A version somebody typed has no change to show.
+    mounted.follow({ revision: { headerVersion: 5, bodyVersion: 5 }, reference: after, name, officeWordReview: undefined });
+    await expect(readNamed()).resolves.toEqual({});
 
     homes.answer(serverId, earlierRoute, { status: 404 });
-    const gone = await mount();
-    expect(gone.launch).toMatchObject({ beforeFailure: 'earlier_version_gone' });
-    expect(gone.launch).not.toHaveProperty('beforeRef');
+    const gone = await mountNamed();
+    expect(gone).toMatchObject({ beforeFailure: 'earlier_version_gone' });
+    expect(gone).not.toHaveProperty('beforeRef');
     homes.answer(serverId, earlierRoute, { status: 503 });
-    const unavailable = await mount();
-    expect(unavailable.launch).toHaveProperty('beforeFailure');
-    expect(unavailable.launch.beforeFailure).not.toBe('earlier_version_gone');
-    expect(unavailable.launch).not.toHaveProperty('beforeRef');
+    const unavailable = await mountNamed();
+    expect(unavailable).toHaveProperty('beforeFailure');
+    expect(unavailable.beforeFailure).not.toBe('earlier_version_gone');
+    expect(unavailable).not.toHaveProperty('beforeRef');
 
     homes.answer(serverId, base, { status: 404, body: { error: 'Artifact not found' } });
-    const withdrawn = await mount();
-    expect(withdrawn.launch).toMatchObject({ beforeFailure: 'not_found' });
-    expect(withdrawn.launch).not.toHaveProperty('beforeRef');
+    const withdrawn = await mountNamed();
+    expect(withdrawn).toMatchObject({ beforeFailure: 'not_found' });
+    expect(withdrawn).not.toHaveProperty('beforeRef');
 });

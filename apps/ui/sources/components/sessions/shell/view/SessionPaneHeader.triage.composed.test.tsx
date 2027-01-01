@@ -25,6 +25,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_WORK_EVENT_LOCAL_ID_PREFIX, SESSION_WORK_EVENT_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
+import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -65,7 +66,11 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 afterEach(async () => { await standardCleanup(); await homes.reset(); });
 
-it.each([false, true])('reads linked and assigned Work Tasks together, including after reopen (different Machine version: %s)', async (versionSkew) => {
+it.each([
+    { name: 'reads linked and assigned Work Tasks together, including after reopen (same Machine version)', versionSkew: false, filterCrew: false },
+    { name: 'reads linked and assigned Work Tasks together, including after reopen (different Machine version)', versionSkew: true, filterCrew: false },
+    { name: 'filters a Crew out of the Work List while keeping saved Tasks and their selection', versionSkew: false, filterCrew: true },
+])('$name', async ({ versionSkew, filterCrew }) => {
     const { prepareAuthenticationInventory } = await import('@/dev/testkit/fixtures/connectedAccountAuthentication');
     const { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } =
         await import('../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
@@ -425,6 +430,84 @@ it.each([false, true])('reads linked and assigned Work Tasks together, including
             expect(reopened.findAll(node => node.props.accessibilityLabel === hiddenTitle)).toHaveLength(0);
             expect(beforeUnmount?.projection.pieceDependencyEdges).toEqual([{ from: pieceKeyFor(title), to: pieceKeyFor(pushedTitle) }]);
         } finally { await reopened.unmount(); }
+
+        if (filterCrew) {
+            hasHiddenTaskAccess = true;
+            const work = await mount(<AppPaneProvider>
+                <PluginSurfaceFocusEligibilityProvider active>
+                    <SessionWorkView sessionId={sessionId} serverId={account.scope.serverId}
+                        scopeId={createSessionPaneScopeId(sessionId, account.scope.serverId)} />
+                </PluginSurfaceFocusEligibilityProvider>
+            </AppPaneProvider>);
+            try {
+                const crewRows = [
+                    { rowId: 'build', as: 'session' as const, label: 'Builder', job: 'Implement the design' },
+                    { rowId: 'review', as: 'session' as const, label: 'Reviewer', job: 'Read the design' },
+                ] as const;
+                const now = Date.now();
+                const workingTurn = { active: true, activeAt: now, presence: 'online',
+                    latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now } as const;
+                const roles = { overrides: {}, sessionRoles: {}, notes: '' };
+                const current = storage.getState().sessions;
+                const crewLead = current[sessionId]!;
+                const crewHelper = (id: string, row: typeof crewRows[number], running: boolean) => {
+                    const worker = current[id]!;
+                    return { ...worker, metadataVersion: worker.metadataVersion + 1,
+                        ...(running ? workingTurn : { latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: now }),
+                        metadata: { ...worker.metadata!, name: row.label, work: { sessionRolesV1: SessionRolesV1Schema.parse({
+                            ...roles, startedCrewRow: { rowId: row.rowId, title: row.label, job: row.job },
+                        }) } } };
+                };
+                await act(async () => storage.getState().applySessions([
+                    { ...crewLead, ...workingTurn, metadataVersion: crewLead.metadataVersion + 1,
+                        viewer: createSessionOwnerViewerFixture(crewLead),
+                        metadata: { ...crewLead.metadata!, work: { sessionRolesV1: SessionRolesV1Schema.parse({
+                            ...roles, crew: { source: { kind: 'account' }, rows: crewRows },
+                        }) } } },
+                    crewHelper(helperA, crewRows[0], true),
+                    crewHelper(helperB, crewRows[1], false),
+                ]));
+
+                await work.pressByTestIdAsync('session-work-view:list');
+                const chooseShow = async (choice: 'everything' | 'work' | 'agents') => {
+                    await work.pressByTestIdAsync('session-work-show');
+                    await work.pressByTestIdAsync(`session-work-show:${choice}`);
+                };
+                await vi.waitFor(() => {
+                    expect(beforeUnmount?.taskItems?.items.complete).toBe(true);
+                    expect(pieceKeyFor(title)).toBeDefined();
+                });
+                const key = pieceKeyFor(title);
+                const taskRow = () => work.findHostByTestId(`session-work-piece:${key}`);
+                const taskChoice = `session-work-choose:${key}`;
+                const checked = (testId: string) => work.findHostByTestId(testId)?.props.accessibilityState?.checked;
+                const crew = ['session-crew-tree', `session-crew-open:session:${helperA}`,
+                    `session-crew-open:session:${helperB}`, 'session-crew-stop-all'];
+                await chooseShow('everything');
+                expect(taskRow()).not.toBeNull();
+                for (const id of crew) expect(work.findHostByTestId(id), id).not.toBeNull();
+                await work.pressByTestIdAsync(taskChoice);
+                expect(checked(taskChoice)).toBe(true);
+
+                await chooseShow('work');
+                expect(taskRow()?.props.accessibilityLabel).toContain(crewRows[0].label);
+                expect(work.findHostByTestId('session-work-progress')).not.toBeNull();
+                for (const id of crew) expect.soft(work.findHostByTestId(id) === null, id).toBe(true);
+                expect(checked(taskChoice)).toBe(true);
+                await work.pressByTestIdAsync('session-work-view:board');
+                expect(checked(`session-work-board-choose:${key}`)).toBe(true);
+                await work.pressByTestIdAsync('session-work-view:list');
+                expect(checked(taskChoice)).toBe(true);
+                expect.soft(work.findHostByTestId('session-crew-tree') === null, 'crew tree on return to List').toBe(true);
+
+                await chooseShow('agents');
+                expect(taskRow()).toBeNull();
+                for (const id of crew) expect(work.findHostByTestId(id), id).not.toBeNull();
+            } finally {
+                await work.unmount();
+            }
+            return;
+        }
 
         const { useSessionReadAlong } = await import('../../composer/useSessionReadAlong');
         const { router } = await import('expo-router');

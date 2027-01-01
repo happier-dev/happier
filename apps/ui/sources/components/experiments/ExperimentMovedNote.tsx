@@ -9,6 +9,7 @@ import { useWorkflowRun } from '@/sync/domains/state/storage';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { t } from '@/text';
 
+import { describeExperimentConfirmation } from './experimentCopy';
 import { readExperimentBestValue, type ExperimentView } from './experimentView';
 import { useExperimentRunView } from './useExperimentRunView';
 
@@ -27,8 +28,12 @@ export function ExperimentMovedNote(props: Readonly<{ view: ExperimentView; befo
     const fromStart = before === null ? moved.sameAsToday : before.kept === null;
     const value = moved.value === null ? null : measure.format(moved.value);
     const there = before?.kept?.value == null ? null : measure.format(before.kept.value);
-    const [title, line] = value === null
-        ? [t(fromStart ? 'experiments.moved.startUnmeasured' : 'experiments.moved.unmeasured'), t('experiments.moved.unmeasuredLine', { reason: moved.reason?.replace(/[.。]$/u, '') ?? null })]
+    const status = moved.confirmationStatus;
+    const couldNotMeasure = t('experiments.moved.unmeasuredLine', { reason: moved.reason?.replace(/[.。]$/u, '') ?? null });
+    const [title, line] = status !== undefined && status !== 'held'
+        ? [describeExperimentConfirmation(status, false), value === null ? couldNotMeasure : t('experiments.moved.otherLine', { value })]
+        : value === null
+        ? [t(fromStart ? 'experiments.moved.startUnmeasured' : 'experiments.moved.unmeasured'), couldNotMeasure]
         : fromStart ? [t('experiments.moved.start', { going }), t('experiments.moved.startLine', { value })]
         : value === there ? [t('experiments.moved.same', { value, going }), t('experiments.moved.sameLine')]
         : [t('experiments.moved.other', { value, there, going }), t('experiments.moved.otherLine', { value })];

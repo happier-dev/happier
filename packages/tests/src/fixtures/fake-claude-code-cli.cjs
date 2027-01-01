@@ -67,7 +67,22 @@ const invocationId =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID ||
   process.env.HAPPY_E2E_FAKE_CLAUDE_INVOCATION_ID ||
   `fake-claude-${randomUUID()}`;
-const resumeSessionId = findArgValue(argv, '--resume');
+const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAPPY_E2E_FAKE_CLAUDE_SCENARIO || '';
+let resumeSessionId = findArgValue(argv, '--resume');
+if (scenario === 'terminal-resume' && argv.includes('--continue')) {
+  const projectDir = resolveClaudeProjectDirForCwd(process.cwd());
+  const transcripts = fs.existsSync(projectDir)
+    ? fs.readdirSync(projectDir, { withFileTypes: true })
+      .filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
+      .map(entry => ({ name: entry.name, modifiedAt: fs.statSync(path.join(projectDir, entry.name)).mtimeMs }))
+    : [];
+  transcripts.sort((left, right) => right.modifiedAt - left.modifiedAt);
+  if (!transcripts[0]) {
+    process.stderr.write('No conversation found to continue\n');
+    process.exit(1);
+  }
+  resumeSessionId = path.basename(transcripts[0].name, '.jsonl');
+}
 const sessionId =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_SESSION_ID ||
   process.env.HAPPY_E2E_FAKE_CLAUDE_SESSION_ID ||
@@ -97,7 +112,6 @@ function captureEnvironmentAttestation() {
   }));
 }
 
-const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAPPY_E2E_FAKE_CLAUDE_SCENARIO || '';
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
 const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
@@ -224,9 +238,12 @@ safeAppendJsonl(logPath, {
   pid: process.pid,
   ts: Date.now(),
   cwd: process.cwd(),
-  // The MCP driver reads its Session transport in the vendor process. Keep
-  // launch arguments and any advertised relay configuration out of its log.
-  argv: usesPrivateMcpConfig ? [] : argv,
+  // The MCP driver reads its Session transport in the vendor process. Keep its
+  // relay configuration out of the log; the chosen model and permission are safe to show.
+  argv: usesPrivateMcpConfig ? ['--model', '--permission-mode'].flatMap((name) => {
+    const value = findArgValue(argv, name);
+    return value ? [name, value] : [];
+  }) : argv,
   claudeConfigDir: resolveClaudeConfigDir(),
   // A file-backed configuration can contain credentials. The invocation observer only needs its server names.
   ...(recordsMcpServerNames ? { mcpServerNames: Object.keys(mergedMcpServers) }
@@ -340,9 +357,9 @@ function readSubmittedPromptText(msg) {
   return parts.length > 0 ? parts.join('') : null;
 }
 
-// Stdin lines in arrival order, except control_responses to this CLI's own control_requests, which settle
-// the waiting request immediately (the real CLI blocks a turn on its hook callbacks while reading stdin).
-function createSdkStdinReader() {
+// Process live mode changes, queued interrupts, and hook replies while a turn is waiting.
+// Keep the remaining stdin lines in arrival order.
+function createSdkStdinReader(consumeControlRequest) {
   const rl = readline.createInterface({ input: process.stdin });
   const pendingControlResponses = new Map();
   const queuedLines = [];
@@ -351,6 +368,7 @@ function createSdkStdinReader() {
   rl.on('line', (line) => {
     try {
       const parsed = JSON.parse(String(line || '').trim());
+      if (parsed?.type === 'control_request' && consumeControlRequest(parsed)) return;
       const requestId = parsed?.type === 'control_response' ? parsed.response?.request_id : null;
       const pending = typeof requestId === 'string' ? pendingControlResponses.get(requestId) : undefined;
       if (pending) {
@@ -394,11 +412,22 @@ function createSdkStdinReader() {
 }
 
 async function runSdkStreamUntilEof() {
-  const stdinReader = createSdkStdinReader();
+  let interruptPoolContinuation;
+  const stdinReader = createSdkStdinReader(msg => {
+    if (msg.request?.subtype === 'set_permission_mode') {
+      handleSdkControlRequest(msg);
+      return true;
+    }
+    const request = msg.request;
+    if (!interruptPoolContinuation || request?.subtype !== 'interrupt' || request.cancel_queued !== true) return false;
+    interruptPoolContinuation();
+    return true;
+  });
   // Callback ids the host registered for UserPromptSubmit in initialize.hooks.
   let userPromptSubmitCallbackIds = [];
   let initialized = false;
   let turn = 0;
+  let nestedReturnInputTurn = 0;
   let triageCurrentUiPhase = null;
   let stagedTriageCurrentUiCommand = null;
   let turnUserMessageUuids = [];
@@ -406,13 +435,25 @@ async function runSdkStreamUntilEof() {
   function emitSdk(obj, { persist = true } = {}) {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
     // Claude's partial SDK packets are live-only. The assembled assistant message is durable.
-    if (persist && obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
+    if (persist && obj?.type !== 'stream_event') {
+      const row = scenario === 'daemon-runtime-continuity' && obj?.type === 'assistant'
+        ? { ...obj, timestamp: new Date().toISOString() }
+        : obj;
+      safeAppendTranscriptJsonl(row);
+    }
     safeAppendJsonl(logPath, {
       type: 'sdk_stdout',
       invocationId,
       ts: Date.now(),
       messageType: obj?.type ?? null,
       messageSubtype: obj?.subtype ?? null,
+      ...(scenario === 'organise-nested-return' && nestedReturnInputTurn > 0 && {
+        turn: nestedReturnInputTurn,
+        ...(obj.type === 'assistant' && {
+          assistantText: obj.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
+        }),
+        ...(obj.type === 'result' && { resultText: obj.result }),
+      }),
     });
   }
 
@@ -508,7 +549,8 @@ async function runSdkStreamUntilEof() {
     return {
       type: 'system',
       subtype: 'init',
-      apiKeySource: 'project',
+      apiKeySource: scenario === 'auth-refused-while-stale-key' && process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL
+        ? 'ANTHROPIC_API_KEY' : 'project',
       claude_code_version: '0.0.0-fake',
       cwd: process.cwd(),
       tools,
@@ -604,6 +646,66 @@ async function runSdkStreamUntilEof() {
     return result;
   }
 
+  let failedNestedWorkflowId;
+  async function answerNestedReturnPrompt(prompt) {
+    const failureReport = JSON.stringify({ summary: 'NESTED_RETURN_WORKFLOW_FAILURE', deliverables: [] });
+    const updates = Array.from(prompt.matchAll(/<worker_update>\r?\n([\s\S]*?)\r?\n<\/worker_update>/gu), ([, update]) => update);
+    let reply;
+    if (updates.some(update => /^worker_kind="execution_run"$/mu.test(update)
+      && update.includes('NESTED_RETURN_WORKFLOW_FAILURE'))) {
+      reply = 'The offer cannot be published because the workflow failed.';
+    } else if (updates.some(update => /^worker_kind="workflow_run"$/mu.test(update)
+      && /^owner_state="failed"$/mu.test(update))) {
+      const failure = updates.find(update => /^worker_kind="workflow_run"$/mu.test(update)
+        && /^owner_state="failed"$/mu.test(update));
+      failedNestedWorkflowId = /^worker_id="([^"]+)"$/mu.exec(failure)?.[1];
+      reply = failureReport;
+    } else if (prompt.includes('<happier_session_run>') && prompt.includes('"actionId":"workflow.run.start"')
+      && prompt.includes('"status":"executed"') && prompt.includes('"artifactId":')) {
+      // The separate approval receipt can arrive after this same Workflow has already failed.
+      reply = failedNestedWorkflowId && prompt.includes(JSON.stringify(failedNestedWorkflowId))
+        ? failureReport : 'NESTED_RETURN_WAITING';
+    } else if (prompt.includes('Check whether the offer can be published.')) {
+      const delegate = await executeRecordedSessionAction({
+        requestId: 'nested-return-run',
+        actionId: 'subagents.delegate.start',
+        input: {
+          backendTargetKeys: ['agent:claude'],
+          instructions: 'Check the nested offer publication.',
+          permissionMode: 'default',
+          retentionPolicy: 'resumable',
+          notifyParentOnCompletion: true,
+        },
+      });
+      reply = delegate.ok ? 'The offer check is in progress.' : `The offer check could not start (${delegate.errorCode}).`;
+    } else if (prompt.includes('Check the nested offer publication.')) {
+      const workflow = await executeRecordedSessionAction({
+        requestId: 'nested-return-workflow',
+        actionId: 'workflow.run.start',
+        input: {
+          executionTarget: { kind: 'session' },
+          source: { kind: 'inline', definition: {
+            version: 1,
+            inputs: [],
+            blocks: [{
+              kind: 'action',
+              id: 'fail-publish',
+              actionId: 'machines.command.run',
+              onFailure: { then: 'stop' },
+              input: { command: { kind: 'literal', value: 'exit 7' } },
+            }],
+          } },
+        },
+      });
+      reply = workflow.ok ? 'NESTED_RETURN_WAITING' : `The nested Workflow could not start (${workflow.errorCode}).`;
+    } else {
+      return false;
+    }
+    emitSdk(createAssistantMessage([{ type: 'text', text: reply }]));
+    emitSdk(createResultSuccess());
+    return true;
+  }
+
   const offerReports = new Set();
   let winterPageRunId;
   async function answerOfferPrompt(prompt) {
@@ -645,12 +747,17 @@ async function runSdkStreamUntilEof() {
         : { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
       const instructions = `Recommend the ${season} offer pictures.`
         + (winterQuiet ? ' Return winter-pictures.md.' : '');
-      const pictures = await executeRecordedSessionAction({
+      const picturesRequest = {
         requestId: retry ? 'autumn-pictures-retry' : `${season}-pictures`, actionId: 'execution.run.start',
+        ...(season === 'spring' ? { actionRequestId: randomUUID() } : {}),
         input: { backendTarget: target, intent: 'delegate', instructions,
           permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
           notifyParentOnCompletion: true },
-      }, { native: true });
+      };
+      const pictures = await executeRecordedSessionAction(picturesRequest, { native: true });
+      if (pictures.ok && season === 'spring') {
+        await executeRecordedSessionAction({ ...picturesRequest, requestId: 'spring-pictures-replay' }, { native: true });
+      }
       reply = pictures.ok ? 'The helpers are working.'
         : `The ${season} pictures could not start (${pictures.errorCode}). The sale page check continued.`;
     } else if (prompt.includes('What is two plus two?')) {
@@ -750,6 +857,28 @@ async function runSdkStreamUntilEof() {
     emitSdk(createResultSuccess());
   }
 
+  function handleSdkControlRequest(msg) {
+    const requestId = typeof msg.request_id === 'string' ? msg.request_id : null;
+    safeAppendJsonl(logPath, {
+      type: 'sdk_stdin',
+      invocationId,
+      ts: Date.now(),
+      messageType: msg?.type ?? null,
+      controlSubtype: msg?.request?.subtype ?? null,
+      requestId,
+      hasUserText: false,
+    });
+    if (msg.request?.subtype === 'initialize') {
+      const matchers = Array.isArray(msg.request?.hooks?.UserPromptSubmit) ? msg.request.hooks.UserPromptSubmit : [];
+      userPromptSubmitCallbackIds = matchers.flatMap((matcher) => (
+        Array.isArray(matcher?.hookCallbackIds) ? matcher.hookCallbackIds.filter((id) => typeof id === 'string') : []
+      ));
+    }
+    if (requestId) {
+      emitSdk(createControlResponse(requestId));
+    }
+  }
+
   for await (const line of stdinReader.lines()) {
     const trimmed = String(line || '').trim();
     if (!trimmed) continue;
@@ -760,35 +889,23 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    // Respond to Agent SDK control requests (initialize, set_permission_mode, etc).
-    if (msg && typeof msg === 'object' && msg.type === 'control_request') {
-      const requestId = typeof msg.request_id === 'string' ? msg.request_id : null;
-      safeAppendJsonl(logPath, {
-        type: 'sdk_stdin',
-        invocationId,
-        ts: Date.now(),
-        messageType: msg?.type ?? null,
-        controlSubtype: msg?.request?.subtype ?? null,
-        requestId,
-        hasUserText: false,
-      });
-      if (msg.request?.subtype === 'initialize') {
-        const matchers = Array.isArray(msg.request?.hooks?.UserPromptSubmit) ? msg.request.hooks.UserPromptSubmit : [];
-        userPromptSubmitCallbackIds = matchers.flatMap((matcher) => (
-          Array.isArray(matcher?.hookCallbackIds) ? matcher.hookCallbackIds.filter((id) => typeof id === 'string') : []
-        ));
-      }
-      if (requestId) {
-        emitSdk(createControlResponse(requestId));
-      }
+    if (msg?.type === 'control_request') {
+      handleSdkControlRequest(msg);
       continue;
     }
 
     const promptText = extractUserTextFromSdkMessage(msg);
+    const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
     safeAppendJsonl(logPath, {
       type: 'sdk_stdin',
       invocationId,
       ts: Date.now(),
+      ...(scenario === 'organise-nested-return' && promptText && {
+        turn: ++nestedReturnInputTurn,
+        submittedPromptPreview: submittedPrompt.slice(0, 200),
+        submittedUpdateFields: submittedPrompt.split(/\r?\n/u).filter(line =>
+          /^(<\/?worker_update>|worker_kind=|worker_id=|owner_state=)/u.test(line)),
+      }),
       messageType: msg?.type ?? null,
       messageRole: msg?.message?.role ?? null,
       hasUserText: Boolean(promptText),
@@ -802,6 +919,25 @@ async function runSdkStreamUntilEof() {
       await waitForRuntimeContinuityReleaseFile();
     }
 
+    if (scenario === 'auth-refused-while-stale-key' && promptText.includes('REFUSE_STALE_KEY_AND_EXIT_')
+        && !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '')) {
+      safeAppendJsonl(logPath, { type: 'sdk_auth_refused', invocationId, sessionId,
+        userText: readSubmittedPromptText(msg) ?? promptText, ts: Date.now() });
+      process.stderr.write('API Error: 401 Invalid API key.\n', () => process.exit(1));
+      return;
+    }
+
+    if (scenario === 'auth-exit-before-receipt') {
+      const inference = await fetch(process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL, {
+        method: 'POST',
+        body: JSON.stringify({ accessToken: readNativeOauthAccessToken(), userText: readSubmittedPromptText(msg) ?? promptText }),
+      });
+      if (inference.status === 401) {
+        process.stderr.write('API Error: 401 OAuth token has expired.\n', () => process.exit(1));
+        return;
+      }
+    }
+
     // Custody is acknowledged before UserPromptSubmit can await the host's
     // accepted Turn publication. Generation and the user replay stay after the hook.
     const submittedUuid = msg && msg.type === 'user' && typeof msg.uuid === 'string' && msg.uuid ? msg.uuid : null;
@@ -809,11 +945,12 @@ async function runSdkStreamUntilEof() {
     if (replayUserMessages && submittedUuid) {
       emitSdk({ type: 'command_lifecycle', command_uuid: submittedUuid, state: 'started', uuid: randomUUID(), session_id: sessionId });
     }
-    const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
     const sessionActionMarker = 'SESSION_MCP_ACTION_JSON:';
     const sessionActionIndex = promptText.indexOf(sessionActionMarker);
     // The real CLI finishes SessionStart before it takes the first message.
     if (scenario === 'auth-refused-while-stale-token' || scenario === 'usage-limit-once' || scenario === 'usage-limit-on-pool-account'
+        || scenario === 'delegate-json' || scenario === 'delegate-evidence-json' || scenario === 'voice-resume'
+        || scenario === 'organise-nested-return'
         || echoesAndDrivesSessionMcp) await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
@@ -939,9 +1076,11 @@ async function runSdkStreamUntilEof() {
     }
 
     // Fake only Claude's SDK transport: the real daemon owns recovery and Pending.
+    const limitPromptPrefix = process.env.HAPPIER_E2E_FAKE_CLAUDE_LIMIT_PROMPT_PREFIX;
     if (scenario === 'usage-limit-once') {
       const previousEvents = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
-      if (!previousEvents.includes('"type":"sdk_usage_limit"')) {
+      const limitReported = previousEvents.includes('"type":"sdk_usage_limit"');
+      if (!limitReported && (!limitPromptPrefix || submittedPrompt.trimEnd().split('\n').at(-1)?.startsWith(limitPromptPrefix))) {
         const resetAtMs = now + Number(process.env.HAPPIER_E2E_FAKE_CLAUDE_RESET_DELAY_MS || '8000');
         safeAppendJsonl(logPath, { type: 'sdk_usage_limit', invocationId, sessionId, resetAtMs, ts: now });
         emitSdk({
@@ -953,18 +1092,20 @@ async function runSdkStreamUntilEof() {
         emitSdk({ ...createResultSuccess(), subtype: 'error_during_execution', is_error: true, errors: ['Usage limit reached'], result: 'Usage limit reached' });
         continue;
       }
-      const acceptSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL;
-      const acceptTimeoutMs = Number(process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS);
-      if (acceptSignal && (!Number.isFinite(acceptTimeoutMs) || acceptTimeoutMs <= 0)) {
-        throw new Error('continuation_accept_signal_timeout_not_configured');
+      if (limitReported) {
+        const acceptSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_SIGNAL;
+        const acceptTimeoutMs = Number(process.env.HAPPIER_E2E_FAKE_CLAUDE_CONTINUATION_ACCEPT_TIMEOUT_MS);
+        if (acceptSignal && (!Number.isFinite(acceptTimeoutMs) || acceptTimeoutMs <= 0)) {
+          throw new Error('continuation_accept_signal_timeout_not_configured');
+        }
+        const acceptDeadline = Date.now() + acceptTimeoutMs;
+        while (acceptSignal && !fs.existsSync(acceptSignal)) {
+          const remainingMs = acceptDeadline - Date.now();
+          if (remainingMs <= 0) throw new Error('continuation_accept_signal_timeout');
+          await new Promise((resolveWait) => setTimeout(resolveWait, Math.min(20, remainingMs)));
+        }
+        safeAppendJsonl(logPath, { type: 'sdk_continuation_accepted', invocationId, sessionId, ts: Date.now() });
       }
-      const acceptDeadline = Date.now() + acceptTimeoutMs;
-      while (acceptSignal && !fs.existsSync(acceptSignal)) {
-        const remainingMs = acceptDeadline - Date.now();
-        if (remainingMs <= 0) throw new Error('continuation_accept_signal_timeout');
-        await new Promise((resolveWait) => setTimeout(resolveWait, Math.min(20, remainingMs)));
-      }
-      safeAppendJsonl(logPath, { type: 'sdk_continuation_accepted', invocationId, sessionId, ts: Date.now() });
     }
 
     if (scenario === 'usage-limit-on-pool-account' || scenario === 'credit-refusal-on-pool-account') {
@@ -973,15 +1114,30 @@ async function runSdkStreamUntilEof() {
         : readNativeOauthAccessToken();
       const account = accessToken === 'pool-continuation-account-a' ? 'a'
         : accessToken === 'pool-continuation-account-b' ? 'b' : 'unexpected';
-      const input = submittedPrompt.trimEnd().split('\n').at(-1);
+      // Resumed dispatch can put the single-line prompt before its input context.
+      const trimmedPrompt = submittedPrompt.trimEnd();
+      const trailingContext = trimmedPrompt.endsWith('</happier_input_context>')
+        ? trimmedPrompt.lastIndexOf('\n<happier_input_context v="1">') : -1;
+      const promptWithoutTrailingContext = trailingContext < 0 ? trimmedPrompt : trimmedPrompt.slice(0, trailingContext).trimEnd();
+      const input = promptWithoutTrailingContext.split('\n').at(-1);
       const refused = account === 'a' && input?.startsWith('pool continuation birch');
-      safeAppendJsonl(logPath, { type: 'sdk_pool_input', input, refused, account, model: sdkModel, invocationId, ts: now });
+      safeAppendJsonl(logPath, { type: 'sdk_pool_input', input, refused, account, model: sdkModel, invocationId, sessionId, resumeSessionId, ts: now });
       const continuationSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_POOL_CONTINUATION_SIGNAL;
       if (account === 'b' && input === 'Continue where you left off' && continuationSignal) {
         const deadline = Date.now() + 30_000;
-        while (!fs.existsSync(continuationSignal)) {
-          if (Date.now() >= deadline) throw new Error('pool_continuation_signal_timeout');
-          await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        let interrupted = false;
+        interruptPoolContinuation = () => { interrupted = true; };
+        try {
+          while (!interrupted && !fs.existsSync(continuationSignal)) {
+            if (Date.now() >= deadline) throw new Error('pool_continuation_signal_timeout');
+            await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+          }
+        } finally {
+          interruptPoolContinuation = undefined;
+        }
+        if (interrupted) {
+          emitSdk({ ...createResultSuccess(), subtype: 'error_during_execution', is_error: true, errors: ['Interrupted'] });
+          continue;
         }
       }
       if (refused) {
@@ -1026,15 +1182,37 @@ async function runSdkStreamUntilEof() {
     }
 
     if (scenario === 'auth-refused-while-stale-key') {
-      const refused = !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '');
-      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
+      const apiKey = process.env.ANTHROPIC_API_KEY ?? '';
+      const inferenceUrl = process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL;
+      let userText = submittedPrompt;
+      let refused = !submittedPrompt.includes('ACCEPT_BEFORE_KEY_REFUSAL_')
+        && !/^sk-ant-synthetic-renewed-/u.test(apiKey);
+      if (inferenceUrl) {
+        if (resumeSessionId && submittedPrompt.trimEnd().endsWith('Continue where you left off')) {
+          const userRows = fs.readFileSync(transcriptPath, 'utf8').trimEnd().split('\n')
+            .map(line => JSON.parse(line)).filter(row => row.type === 'user');
+          userText = readSubmittedPromptText(userRows.at(-2)) ?? userText;
+        }
+        const infer = () => fetch(inferenceUrl, { method: 'POST', body: JSON.stringify({ apiKey, userText }) });
+        // The native CLI retries a refused API key once before returning the turn error.
+        let response = await infer();
+        if (response.status === 401) response = await infer();
+        if (!response.ok && response.status !== 401) throw new Error(`Unexpected stand-in inference status ${response.status}`);
+        refused = response.status === 401;
+      }
+      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText, ts: now });
       if (refused) {
+        if (inferenceUrl) {
+          emitSdk({ type: 'system', subtype: 'api_retry', error: 'authentication_failed', error_status: 401,
+            attempt: 1, max_retries: 10, retry_delay_ms: 502, uuid: randomUUID(), session_id: sessionId });
+          continue;
+        }
         const text = 'API Error: 401 Invalid API key.';
         emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), error: 'authentication_failed',
           api_error_type: 'authentication_error', api_error_status: 401 });
         emitSdk({ ...createResultSuccess(), is_error: true, api_error_status: 401, result: text });
       } else {
-        emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(submittedPrompt) }]));
+        emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(userText) }]));
         emitSdk(createResultSuccess());
       }
       continue;
@@ -1197,6 +1375,8 @@ async function runSdkStreamUntilEof() {
       emitSdk(createResultSuccess());
       continue;
     }
+
+    if (scenario === 'organise-nested-return' && await answerNestedReturnPrompt(submittedPrompt)) continue;
 
     const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn|winter) offer sale page\./u.exec(submittedPrompt);
     const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn|winter) offer pictures\./u.exec(submittedPrompt);
@@ -1619,8 +1799,34 @@ async function runSdkStreamUntilEof() {
     if (sessionActionIndex >= 0) {
       // The fixture command is one JSON line. Native dispatch can append live-work context.
       const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
-      await executeRecordedSessionAction(JSON.parse(commandLine));
-      emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
+      const request = JSON.parse(commandLine);
+      if (request.useOfficeSelection === true) {
+        // An attachment reaches the Agent as one quoted reference line.
+        const context = /^context=("Slide .+")$/mu.exec(promptText);
+        const match = context && /^Office address: (.+)$/mu.exec(JSON.parse(context[1]));
+        if (!match) throw new Error('The Office selection address did not reach the Agent');
+        const address = JSON.parse(match[1]);
+        // An edit names its place as the question shows it: paragraphs and slides count from 1.
+        const { paragraph, slide, ...named } = address.place;
+        request.input = {
+          address,
+          operations: [{ kind: 'replaceText', text: request.input.text, place: {
+            ...named, ...(slide === undefined ? { paragraphNumber: paragraph + 1 } : { slideNumber: slide + 1 }),
+          } }],
+        };
+      }
+      await executeRecordedSessionAction(request, { native: request.native === true });
+      if (request.holdStartingRun === true) await waitForRuntimeContinuityReleaseFile();
+      const answer = request.native === true
+        ? JSON.stringify({ summary: 'Child Session start answered', deliverables: [] })
+        : `FAKE_CLAUDE_OK_${turn}`;
+      emitSdk(createAssistantMessage([{ type: 'text', text: answer }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (scenario === 'delegate-evidence-json' && submittedPrompt.includes('worker_kind="session"')) {
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({ summary: 'Child Session result handled', deliverables: [] }) }]));
       emitSdk(createResultSuccess());
       continue;
     }
@@ -2029,7 +2235,7 @@ async function runSdkStreamUntilEof() {
 
     if (submittedPrompt.includes('AUTOMATION_V3_STOCK_LIST')) {
       const path = 'stock-list.html';
-      const reportForm = submittedPrompt.match(/When you made files for the person, answer only with (.+)\. Otherwise answer normally\./);
+      const reportForm = submittedPrompt.match(/When you made files for the person, answer only with (\{[^\r\n]*?\})\.(?=\s|$)/u);
       const sessionId = reportForm ? JSON.parse(reportForm[1]).deliverables[0].sessionId : undefined;
       if (!sessionId) throw new Error('Missing Workflow report Session address');
       fs.writeFileSync(path, '<!doctype html><h1>Stock list</h1>');
@@ -2153,6 +2359,22 @@ if (isSdkStreamJson) {
   if (scenario === 'terminal-resume') {
     const input = readline.createInterface({ input: process.stdin, terminal: false });
     let parentUuid = null;
+    if (resumeSessionId) {
+      // A resumed Claude prompt continues from the existing conversation's leaf.
+      try {
+        const previousRows = fs.readFileSync(transcriptPath, 'utf8').trimEnd().split('\n');
+        for (const encoded of previousRows.reverse()) {
+          if (!encoded) continue;
+          const row = JSON.parse(encoded);
+          if (row.isSidechain !== true && (row.type === 'user' || row.type === 'assistant') && typeof row.uuid === 'string') {
+            parentUuid = row.uuid;
+            break;
+          }
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
     void (async () => {
       void sessionStartReported.then(renderLocalIdleComposer);
       for await (const line of input) {
@@ -2168,6 +2390,10 @@ if (isSdkStreamJson) {
             invocationId,
           });
         };
+        const credential = readNativeOauthAccessToken();
+        const account = credential === 'terminal-resume-account-a' ? 'a'
+          : credential === 'terminal-resume-account-b' ? 'b' : null;
+        if (account) safeAppendJsonl(logPath, { type: 'terminal_pool_input', account, input: prompt });
         await forward('UserPromptSubmit', { prompt });
         const append = (type, message, evidence = {}) => {
           const uuid = randomUUID();
@@ -2177,7 +2403,7 @@ if (isSdkStreamJson) {
           });
           parentUuid = uuid;
         };
-        append('user', { role: 'user', content: prompt });
+        append('user', { role: 'user', content: prompt }, { origin: { kind: 'human' } });
         const refusal = prompt === 'test exhausted credits'
           ? { error: 'billing_error', text: 'Credit balance is too low', status: 400 }
           : prompt === 'test dated usage limit'

@@ -10,7 +10,7 @@ import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionE
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
-import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { FollowListActionOutputV1Schema } from '@happier-dev/protocol/sessions/follow/actions';
 import { SetOtherAccountFollowResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
@@ -328,11 +328,14 @@ it('answers a worker from Run Follow, reopens its other question and delivers it
     const noticeTitle = 'Work Loop';
     const noticeMessage = 'An explicit send still uses the delivery Action.';
     const sent = await account.execute(NOTIFICATION_NOTIFY_ME_ACTION_ID, {
-      title: noticeTitle, message: noticeMessage,
+      title: noticeTitle, message: noticeMessage, channels: [BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID],
     }, { presentUserConfirmation: { actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID },
       externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
     if (!sent.ok) throw new Error(`The explicit notice failed with ${sent.errorCode}`);
-    expect(NotificationsNotifyMeResultV1Schema.parse(sent.result).attemptedChannels).toBe(0);
+    expect(NotificationsNotifyMeResultV1Schema.parse(sent.result)).toMatchObject({
+      attemptedChannels: 1, deliveredChannels: 1,
+      reached: [{ channelId: BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID }],
+    });
     const noticeReceiver = await connectUiPersonActionClient({
       serverUrl: home.server.baseUrl,
       accountSecret: account.auth.accountSigningSeed,

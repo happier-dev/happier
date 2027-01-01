@@ -1,5 +1,8 @@
+import { signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { StoredCredentials } from '@/persistence';
-import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -7,7 +10,7 @@ import tweetnacl from 'tweetnacl';
 import axios, { AxiosHeaders, type AxiosRequestConfig } from 'axios';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { MachineInstallationProofPayloadV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, type WorkspaceSyncTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
@@ -59,7 +62,6 @@ import {
   API_TOKEN_FULL_GRANT_V1,
   ExternalActionMachineRpcExecutionV1Schema,
   ExternalActionExecutionAuthorizationV1Schema,
-  verifyExternalActionMachineRpcRequestV1,
   computeWorkspaceSyncPolicyDigest,
 } from '@happier-dev/protocol';
 import { MachineMetadataSchema, type Machine } from '@/api/types';
@@ -157,9 +159,9 @@ describe('ApiMachineClient machine admission transport', () => {
     const installationStore = await import('@/daemon/identity/store');
     const installationReads = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync');
     const previousIdentity = identityStore.identity;
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
     identityStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
     onTestFinished(() => { identityStore.identity = previousIdentity; installationReads.mockRestore(); });
     const client = new ApiMachineClient('daemon-token', createMachine());
     const socket = createApiSessionSocketStub({ connected: true });
@@ -195,12 +197,12 @@ describe('ApiMachineClient machine admission transport', () => {
         import('@/api/externalActionExecutionAuthorization'), import('@/api/encryption'),
       ]);
       const ordinary = variant.startsWith('ordinary');
-      const installed = tweetnacl.sign.keyPair();
-      const writer = tweetnacl.sign.keyPair();
+      const installed = installationKeyPairFixture();
+      const writer = installationKeyPairFixture();
       const machineKey = new Uint8Array(32).fill(37);
       const previousIdentity = identityStore.identity;
       identityStore.identity = { version: 1, installationId: 'project-target-installation', createdAt: 1,
-        publicKey: Buffer.from(installed.publicKey).toString('base64url'), privateKey: Buffer.from(installed.secretKey).toString('base64url') };
+        publicKey: Buffer.from(installed.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installed.secretKey).toString('base64url') };
       onTestFinished(() => { identityStore.identity = previousIdentity; });
       const token = [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
         Buffer.from(JSON.stringify({ sub: 'target-owner', session: 'installed-daemon-terminal',
@@ -295,7 +297,7 @@ describe('ApiMachineClient machine admission transport', () => {
         // Real Root issuance and current grants are exercised by the server suite.
         if (!body.workspaceSyncSourceExecution) return { status: 403, data: { error: 'access_denied' } };
         expect(body.workspaceSyncSourceExecution).toEqual(packet);
-        expect(signing.verifyExternalActionMachineRpcRequestV1({ authorizationToken: root.token, effectActionId: 'projects.open',
+        expect(verifyExternalActionMachineRpcRequestV1({ authorizationToken: root.token, effectActionId: 'projects.open',
           target: root.binding.target, installationId: admission.installationId, event: SOCKET_RPC_EVENTS.CALL,
           method: packet.method, requestId: packet.requestId, params: packet.params, workspaceSyncSourceRouting: source,
           publicKey: installed.publicKey, signature: packet.externalActionExecution.machineSignature })).toBe(true);
@@ -316,7 +318,7 @@ describe('ApiMachineClient machine admission transport', () => {
       const content = ordinary ? { mode: 'e2ee' as const, cipher: {
         encryptRaw: async (value: unknown) => accountCipher.encodeBase64(accountCipher.encrypt(machineKey, 'dataKey', value)),
         decryptRaw: async (value: string) => accountCipher.decrypt(machineKey, 'dataKey', accountCipher.decodeBase64(value)),
-      } } : createWorkspaceSyncTargetContent({ destination: { machineId, installationId: admission.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(identityStore.identity.publicKey, 'base64url') }), method, routing });
+      } } : createWorkspaceSyncTargetContent({ destination: { machineId, installationId: admission.installationId }, recipient: installationRecipientFixture(identityStore.identity), method, routing });
       const callId = 'b'.repeat(32);
       const reply = await rpc.handleRequest({ method, params: await socketRpcCodec.encodeParams(content, params, { method, callId }),
         machineAdmission: admission, callerAuthority: 'account_automation', callerInputConstraints: constraints,
@@ -346,11 +348,11 @@ describe('ApiMachineClient machine admission transport', () => {
       import('@/daemon/sessionEncryption/requesterAccountActionProjection'),
       import('@/api/rpc/workspaceSyncTargetContent'),
     ]);
-    const chosenKey = tweetnacl.sign.keyPair();
-    const sourceKey = tweetnacl.sign.keyPair();
+    const chosenKey = installationKeyPairFixture();
+    const sourceKey = installationKeyPairFixture();
     const priorIdentity = identityStore.identity;
     const identity = (installationId: string, key: typeof chosenKey) => ({ version: 1 as const, installationId, createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
     identityStore.identity = identity('target-child-installation', chosenKey);
     onTestFinished(() => { identityStore.identity = priorIdentity; });
     const credentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
@@ -381,8 +383,8 @@ describe('ApiMachineClient machine admission transport', () => {
               workspaceSyncSourceRouting: raw.workspaceSyncSourceRouting,
               callerInputAuthorization: raw.callerInputAuthorization } }) })).toBe(true);
         return { status: 200, data: { v: 1, ok: true, destinationInstallation: { machineId: destination === 'admitted' ? fixture.sourceRef.machineId : 'other-machine',
-          installationId: fixture.controller.installationId, installationPublicKey: Buffer.from(sourceKey.publicKey).toString('base64url') },
-          destinationRecipient: (({ installationPublicKey: _named, ...recipient }) => recipient)(
+          installationId: fixture.controller.installationId, installationMlDsa65PublicKey: Buffer.from(sourceKey.publicKey).toString('base64url') },
+          destinationRecipient: (({ installationMlDsa65PublicKey: _named, ...recipient }) => recipient)(
             installationKeysAnswerFixture(sourceKey, fixture.controller.installationId)),
           receivingMachineAdmission: { actorAccountId: 'project-owner', custodianAccountId: controllerCustodian,
             machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId, role: 'use', encryptionMode: 'plain' } } };
@@ -483,11 +485,11 @@ describe('ApiMachineClient machine admission transport', () => {
       import('@happier-dev/protocol/actions/externalActionExecutionAuthorization'), import('@happier-dev/protocol/actions/externalActionApi'),
       import('@happier-dev/protocol/socketRpc'),
     ]);
-    const targetKey = tweetnacl.sign.keyPair();
-    const parentKey = tweetnacl.sign.keyPair();
+    const targetKey = installationKeyPairFixture();
+    const parentKey = installationKeyPairFixture();
     const priorIdentity = identityStore.identity;
     const installedIdentity = (installationId: string, key: typeof targetKey) => ({ version: 1 as const, installationId, createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') });
     const targetIdentity = installedIdentity('target-child-installation', targetKey);
     const parentIdentity = installedIdentity('parent-installation', parentKey);
     identityStore.identity = targetIdentity;
@@ -642,7 +644,7 @@ describe('ApiMachineClient machine admission transport', () => {
             const signed = http.get(headers.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER) === root.token
               && http.get(headers.EXTERNAL_ACTION_EFFECT_ACTION_HEADER) === root.binding.actionId
               && http.get(headers.EXTERNAL_ACTION_RESOLVED_TARGET_HEADER) === signing.encodeExternalActionResolvedTargetV1(root.binding.target)
-              && signing.verifyExternalActionMachineRequestV1({ authorizationToken: root.token,
+              && verifyExternalActionMachineRequestV1({ authorizationToken: root.token,
                 effectActionId: root.binding.actionId, target: root.binding.target, installationId: targetIdentity.installationId,
                 requestId: root.binding.requestId, method: 'POST', path: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
                 body, publicKey: targetKey.publicKey, signature: String(http.get(headers.EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) });
@@ -700,7 +702,7 @@ describe('ApiMachineClient machine admission transport', () => {
         }
         if (url.endsWith('/projects.open/execution-authorization/verify')) {
           const http = readHttpHeaders(config?.headers);
-          expect(signing.verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: 'projects.open',
+          expect(verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: 'projects.open',
             target: root.binding.target, installationId: fixture.targetChildInstallationId, requestId: root.binding.requestId, method: 'POST',
             path: new URL(url).pathname, body, publicKey: targetKey.publicKey,
             signature: String(http.get(headers.EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) })).toBe(true);
@@ -726,12 +728,12 @@ describe('ApiMachineClient machine admission transport', () => {
           expect(raw.workspaceSyncSourceExecution).toBeDefined();
           sourceHomeVerified = true;
         }
-        const { installationPublicKey: _key, ...parentRecipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
+        const { installationMlDsa65PublicKey: _key, ...parentRecipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
         // This is the already independently verified Home response boundary;
         // genuine original-D issuance and packet validation have their SQL suite.
         return { status: 200, data: { v: 1, ok: true, ...(!parent && raw.workspaceSyncSourceRouting ? {
           destinationInstallation: { machineId: 'source-parent', installationId: parentIdentity.installationId,
-            installationPublicKey: parentIdentity.publicKey },
+            installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(parentIdentity) },
           destinationRecipient: parentRecipient,
           ...(encryptedGuest ? { receivingMachineAdmission: root.binding.workspaceSyncAdmission?.source } : {}) } : {}) } };
       },
@@ -885,7 +887,7 @@ describe('ApiMachineClient machine admission transport', () => {
     };
     const signSourcePacket = (signed: ReturnType<typeof ExternalActionMachineRpcExecutionV1Schema.parse>, authorization: typeof root, call: {
       method: string; requestId: string; params: unknown; routing: ReturnType<typeof WorkspaceSyncSourceRoutingV1Schema.parse>;
-    }) => ({ ...signed, authorization, machineSignature: signing.signExternalActionMachineRpcRequestV1({
+    }) => ({ ...signed, authorization, machineSignature: signExternalActionMachineRpcRequestV1({
         authorizationToken: root.token, effectActionId: signed.effectActionId, target: signed.target, installationId: signed.installationId,
         event: SOCKET_RPC_EVENTS.CALL, method: call.method, requestId: call.requestId, params: call.params,
         requesterAccountContext: authorization.requesterAccountContext, workspaceSyncSourceRouting: call.routing,
@@ -1129,9 +1131,9 @@ describe('ApiMachineClient machine admission transport', () => {
 
   it('refuses an owned child Session handoff before quiescence when Home cannot admit it', async () => {
     const priorIdentity = identityStore.identity;
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     identityStore.identity = { version: 1, installationId: 'child-installation', createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
     onTestFinished(() => { identityStore.identity = priorIdentity; vi.unstubAllGlobals(); });
     const sessionId = 'owned-child-session';
     const sessionResponse = V2SessionByIdResponseSchema.parse({ session: {
@@ -1201,7 +1203,7 @@ describe('ApiMachineClient machine admission transport', () => {
     await withTempDir('happier-workspace-guest-profile-', async homeDir => {
       const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
       const priorIdentity = identityStore.identity;
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const homeId = 'srv_immutable_physical_home';
       const guestProfileId = 'guest-local-profile';
       const homeUrl = 'https://physical-home.invalid';
@@ -1209,7 +1211,7 @@ describe('ApiMachineClient machine admission transport', () => {
         HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
       reloadConfiguration();
       identityStore.identity = { version: 1, installationId: 'target-child-installation', createdAt: 1,
-        publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
+        publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
       let restoreApiSpy: (() => void) | undefined;
       const parentBearers: unknown[] = [];
       let refuseParent = false;
@@ -1314,16 +1316,16 @@ describe('ApiMachineClient machine admission transport', () => {
 
   it.each(['owner', 'company'])('uses the installed target child socket and %s controller codec without borrowing source Session hosting', async parentAccountId => {
     installWorkspaceHomeFeaturesBoundary(workspaceTransportHomeId);
-    const key = tweetnacl.sign.keyPair();
-    const parentKey = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
+    const parentKey = installationKeyPairFixture();
     const parentIdentity = { version: 1 as const, installationId: 'parent-installation', createdAt: 1,
-      publicKey: Buffer.from(parentKey.publicKey).toString('base64url'), privateKey: Buffer.from(parentKey.secretKey).toString('base64url') };
+      publicKey: Buffer.from(parentKey.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(parentKey.secretKey).toString('base64url') };
     const priorIdentity = identityStore.identity;
     identityStore.identity = { version: 1, installationId: 'target-child-installation', createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
     const childIdentity = identityStore.identity;
-    const { installationPublicKey, ...recipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
-    const physicalEndpoint = { machineId: 'parent', installationId: parentIdentity.installationId, installationPublicKey, recipient };
+    const { installationMlDsa65PublicKey, ...recipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
+    const physicalEndpoint = { machineId: 'parent', installationId: parentIdentity.installationId, installationMlDsa65PublicKey, recipient };
     const credentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
     const client = new ApiMachineClient(credentials.token, { ...createMachine('plain'), id: 'target-child' });
@@ -1419,13 +1421,13 @@ describe('ApiMachineClient machine admission transport', () => {
     { kind: 'requester-owned', targetAccountId: 'borrower', sourceAccountId: 'borrower', parentAccountId: 'company', callerAuthority: 'present_user' },
   ] as const)('admits the requester-owned TARGET hop and refuses a borrowed child without isolation ($kind)', async ({ kind, targetAccountId, sourceAccountId, parentAccountId, callerAuthority }) => {
     installWorkspaceHomeFeaturesBoundary(workspaceTransportHomeId);
-    const child = tweetnacl.sign.keyPair();
-    const parent = tweetnacl.sign.keyPair();
+    const child = installationKeyPairFixture();
+    const parent = installationKeyPairFixture();
     const priorIdentity = identityStore.identity;
     const childIdentity = { version: 1 as const, installationId: 'chosen-child-installation', createdAt: 1,
-      publicKey: Buffer.from(child.publicKey).toString('base64url'), privateKey: Buffer.from(child.secretKey).toString('base64url') };
+      publicKey: Buffer.from(child.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(child.secretKey).toString('base64url') };
     const parentIdentity = { version: 1 as const, installationId: 'target-parent-installation', createdAt: 1,
-      publicKey: Buffer.from(parent.publicKey).toString('base64url'), privateKey: Buffer.from(parent.secretKey).toString('base64url') };
+      publicKey: Buffer.from(parent.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(parent.secretKey).toString('base64url') };
     identityStore.identity = childIdentity;
     const credentials = { token: [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub: targetAccountId })).toString('base64url'), 'fixture-signature'].join('.'), encryption: null };
@@ -1458,8 +1460,8 @@ describe('ApiMachineClient machine admission transport', () => {
       targetContext: { machineAdmission: targetAdmission, callerAuthority,
         ...(constraints ? { callerInputConstraints: constraints } : {}), workspaceWrites: 'allow' } });
     const physicalEndpoint = { machineId: 'target-parent', installationId: parentIdentity.installationId,
-      installationPublicKey: parentIdentity.publicKey };
-    const { installationPublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
+      installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(parentIdentity) };
+    const { installationMlDsa65PublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(parentIdentity, parentIdentity.installationId);
     const request = HandoffTargetReplacementPreflightV1Schema.parse({ v: 1, operationId: root.binding.requestId,
       serverId: workspaceTransportHomeId, machineId: targetAdmission.machineId, targetPath: routing.target.targetRootPath });
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT;
@@ -1541,7 +1543,7 @@ describe('ApiMachineClient machine admission transport', () => {
     }));
     const incomingMethod = `${targetAdmission.machineId}:${method}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: targetAdmission.machineId,
-      installationId: childIdentity.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(childIdentity.publicKey, 'base64url') }), method: incomingMethod, routing });
+      installationId: childIdentity.installationId }, recipient: installationRecipientFixture(childIdentity), method: incomingMethod, routing });
     const callId = 'c'.repeat(32);
     try {
       const result = await chosen.handleRequest({ method: incomingMethod,
@@ -1564,10 +1566,10 @@ describe('ApiMachineClient machine admission transport', () => {
   });
 
   it.each([1, 2] as const)('signs the exact V%s machine admission payload with the original input proof', async (version) => {
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
     identityStore.identity = {
       version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url'),
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url'),
     };
     const authorization = { v: 1 as const, token: 'verified-home-proof', binding: {
       serverIdentityId: 'home', accountId: 'account', principalId: 'account',
@@ -1613,7 +1615,7 @@ describe('ApiMachineClient machine admission transport', () => {
     expect(emitWithAck).not.toHaveBeenCalled();
     // A root signed for another Machine is a different cause under the same published code.
     identityStore.identity = { version: 1, installationId: authorization.binding.installationId, createdAt: 1,
-      publicKey: Buffer.from(key.publicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
+      publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(key.secretKey).toString('base64url') };
     await expect(client.enqueueSessionPendingByMachine(parsedRequest, { callerInputAuthorization: {
       ...authorization, binding: { ...authorization.binding, machineId: 'another-machine' } } }))
       .resolves.toMatchObject({ status: 'rejected', code: 'session_input_unauthorized',

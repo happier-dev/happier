@@ -73,6 +73,25 @@ it('renders a native breakdown digest with only its saved measure', async () => 
     expect(rendered.attachments).toEqual([expect.objectContaining({ mime: 'image/png' })]);
 });
 
+it('draws the quiet hours of the scheduled day, not of the day the View was saved', () => {
+    const view = { id: randomUUID(), accountId: randomUUID(), revision: 1, outputBytesLimit: 65536 };
+    const hour = 60 * 60 * 1000;
+    const savedDay = Date.UTC(2027, 0, 1);
+    const reportedDay = savedDay + 24 * hour;
+    const report = freezeHostedDataViewReport(view, reportedDay + 24 * hour, { sourceKind: 'analytics_view', projection: {
+        totalEvents: 7, uniqueActors: null, buckets: [{ at: reportedDay + 5 * hour, events: 7, uniqueActors: null }],
+    } }, {
+        kind: 'analytics', definition: { operation: 'trend', measure: 'events', input: {
+            serverId: 'fixture-home', environmentId: randomUUID(), since: savedDay, until: reportedDay, bucketMs: hour,
+        } },
+    });
+    expect(report?.snapshot.preview.document.root).toMatchObject({ kind: 'chart', data: { kind: 'value',
+        value: Array.from({ length: 24 }, (_, index) => ({
+            x: new Date(reportedDay + index * hour).toISOString(), y: index === 5 ? 7 : 0, partial: false,
+        })),
+    } });
+});
+
 it('preserves the incomplete bucket from a due native trend through freeze and rendering', async () => {
     const view = { id: randomUUID(), accountId: randomUUID(), revision: 1, outputBytesLimit: 65536 };
     const firstBucket = Date.UTC(2026, 11, 12);

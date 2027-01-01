@@ -1,4 +1,4 @@
-import { parsePermissionIntentAlias, type PermissionIntent } from './permissions/index.js';
+import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { CHANGE_TITLE_TOOL_NAME_ALIASES } from '@happier-dev/protocol/tools/v2/aliases';
 import { listHappierToolAutoApprovedNamesV1, listHappierToolAutoApprovedNameSpellingsV1 } from '@happier-dev/protocol/tools/happierToolAutoApprovalV1';
 
@@ -26,7 +26,7 @@ type AgentAcpToolNameInference = Readonly<{
   investigationToolKinds?: readonly string[];
 }>;
 
-type AgentAcpPermissionIntent = PermissionIntent;
+type AgentAcpPermissionIntent = AgentPermissionIntentV1;
 
 export const ACP_AGENT_CLI_TRANSPORT_TIMEOUTS = Object.freeze({
   initMs: 90_000,
@@ -70,7 +70,8 @@ export function normalizeAcpPermissionIntent(
   permissionMode: string | null | undefined,
   fallback: AgentAcpPermissionIntent = 'default',
 ): AgentAcpPermissionIntent {
-  return parsePermissionIntentAlias(permissionMode ?? fallback) ?? fallback;
+  const intent = permissionMode ?? fallback;
+  return typeof intent === 'string' ? parseAgentPermissionIntentV1Alias(intent) ?? fallback : fallback;
 }
 
 type AgentAcpToolPermissionValue = 'allow' | 'ask' | 'deny';

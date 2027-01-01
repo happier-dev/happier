@@ -916,10 +916,11 @@ describe('Follow exact Home Action transport', () => {
             ));
             const value = url.endsWith('session-follow-preferences') ? preferences
                 : init?.method === 'DELETE' ? { changed: false }
-                    : url.includes('/follows/sessions/') ? { changed: true, source }
-                        : init?.method === 'PUT' ? { changed: true, follow, voiceInitialSnapshotPending: true }
-                            : { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false };
-            return new Response(JSON.stringify(value), { status: 200 });
+                    : url.includes('/follows/sessions/') ? { changed: true,
+                        source: { ...source, policy: { ...source.policy, futureField: true }, futureField: true } }
+                        : init?.method === 'PUT' ? { changed: true, follow: { ...follow, futureField: true }, voiceInitialSnapshotPending: true }
+                            : { follow: null, isSessionOwner: false, capabilities: { manageFollow: true, futureField: true }, voiceInitialSnapshotPending: false };
+            return new Response(JSON.stringify({ ...value, futureField: true }), { status: 200 });
         }));
         await expect(api.sessionFollowGet(address)).resolves.toEqual({ kind: 'ok', value: { follow: null, isSessionOwner: false, capabilities: { manageFollow: true }, voiceInitialSnapshotPending: false } });
         await expect(api.sessionFollowSet(address, { policy: { preset: 'quiet', voice: true } })).resolves.toEqual({ kind: 'ok', value: { changed: true, follow, voiceInitialSnapshotPending: true } });
@@ -961,7 +962,7 @@ describe('Follow exact Home Action transport', () => {
         const address = { serverId: env.target.id, sessionId: 'same' };
         env.request.mockImplementation(async () => new Response(JSON.stringify({ error: 'session_archived' }), { status: 409 }));
         await expect(api.sessionFollowSet(address, { policy: { preset: 'important', voice: false } })).resolves.toEqual({ kind: 'failed', error: 'session_archived' });
-        env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: true, frontier: 'private' }), { status: 200 }));
+        env.request.mockImplementation(async () => new Response(JSON.stringify({ changed: 'yes' }), { status: 200 }));
         await expect(api.sessionFollowRemove(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
         env.request.mockImplementation(async () => new Response(JSON.stringify({ error: 'session_follow_source_forbidden' }), { status: 403 }));
         await expect(api.sessionFollowGet(address)).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
@@ -975,6 +976,14 @@ describe('Follow exact Home Action transport', () => {
             response: { changed: true },
             result: { kind: 'ok', value: { changed: true } },
             nextAccountId: 'follow-target',
+        },
+        {
+            name: 'cancels a Follow removal when its inactive target Home changes Account',
+            method: 'DELETE',
+            path: SESSION_FOLLOW_HTTP_PATHS_V1.follow.replace(':sessionId', 'same'),
+            response: { changed: true },
+            result: { kind: 'failed', error: 'unavailable', actionFailure: { ok: false, error: 'unavailable', errorCode: 'network_error' } },
+            nextAccountId: 'replacement-account',
         },
         {
             name: 'cancels a delayed Voice inclusion replacement when the target Home changes Account',
@@ -1019,16 +1028,6 @@ describe('Follow exact Home Action transport', () => {
         } finally {
             try { await restored?.dispose(); } finally { await homes.reset(); }
         }
-    });
-
-    it('cancels on a credential change at an inactive target Home', async () => {
-        const env = await setup();
-        const api = await import('./sessionFollowApi');
-        env.request.mockImplementation(async () => {
-            await env.TokenStorage.setCredentialsForServerUrl('https://target.example', { serverId: env.target.id }, { token: env.token('new-target-account') });
-            return new Response(JSON.stringify({ changed: true }), { status: 200 });
-        });
-        await expect(api.sessionFollowRemove({ serverId: env.target.id, sessionId: 'same' })).resolves.toMatchObject({ kind: 'failed', error: 'unavailable' });
     });
 
     it('rejects a saved projection for a different Session', async () => {

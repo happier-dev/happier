@@ -4,10 +4,12 @@ import * as zMini from '../../zodRuntimePolicy.js';
 import {
   AutomationAuthoredPullRequestTriggerSchema,
   AutomationSessionLifecycleAuthoredTriggerInputSchema,
-  AutomationTriggerDefinitionInputSchema,
+  AutomationPluginEventDefinitionTriggerInputSchema,
+  AutomationScheduleTriggerInputSchema,
 } from '../../automations/automationTriggerDefinition.js';
 import { AutomationWorkflowTriggerContextV1Schema } from '../../automations/automationWorkflowTriggerContextV1.js';
 import { AutomationPullRequestTriggerSchema } from '../../automations/pullRequestTrigger.js';
+import { AutomationRunLifecycleTriggerInputSchema } from '../../automations/automationRunLifecycle.js';
 import { AutomationSessionLifecyclePolicySchema } from '../../automations/automationSessionLifecycle.js';
 import { WorkflowRunsOnTargetV1Schema } from '../workflowWorkspaceV1.js';
 import { TriggerTargetV1Schema } from './triggerTargetSchemaV1.js';
@@ -19,13 +21,13 @@ export const SessionPullRequestTriggerSchema = lazyZodSchema(() => (<T extends z
 
 /** Birth owns the source Session identity; a turn cannot exist before birth. */
 export const SessionInitialTriggerDefinitionV1Schema = lazyZodSchema(() => z.union([
-  AutomationTriggerDefinitionInputSchema._zod.def.options[0],
-  AutomationTriggerDefinitionInputSchema._zod.def.options[1],
+  AutomationScheduleTriggerInputSchema,
+  AutomationPluginEventDefinitionTriggerInputSchema,
   z.strictObject({
     ...zMini.omit(AutomationSessionLifecycleAuthoredTriggerInputSchema, { subject: true }).shape,
     policy: z.union(AutomationSessionLifecyclePolicySchema._zod.def.options.filter(policy => policy.shape.kind._zod.def.values[0] !== 'currentTurn')),
   }),
-  AutomationTriggerDefinitionInputSchema._zod.def.options[3],
+  AutomationRunLifecycleTriggerInputSchema,
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(SessionPullRequestTriggerSchema, { enabled: z.boolean() })),
 ]));
 export type SessionInitialTriggerDefinitionV1 = z.infer<typeof SessionInitialTriggerDefinitionV1Schema>;

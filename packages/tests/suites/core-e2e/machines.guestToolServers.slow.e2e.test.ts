@@ -75,8 +75,8 @@ it.each(['plain', 'encrypted'] as const)("lets a guest's Agent call the guest's 
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, scenario: 'session-mcp-tool', logFullStdin: false,
     captureEnvironmentKeys: ['OWN_TOOLS_KEY', 'HAPPIER_SESSION_TOOL_KEY_1'] });
   const machine = await fixture.enrollDaemon(owner, { preserveRuntimeOnRestart: true, env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
-  await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
-    principal: { kind: 'account', accountId: accountIdOf(guest) } }), 'Full share');
+  expect(await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } }), 'Full share')).toMatchObject({ kind: 'saved' });
   if (!plain) await settle(owner.executeAsPerson('machines.access.prepareKeys', machine.target), 'Machine key delivery');
 
   // The guest's own tool servers: one that needs a key of theirs, and one that needs none.

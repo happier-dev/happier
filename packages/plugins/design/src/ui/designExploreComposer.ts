@@ -43,7 +43,10 @@ export function createDesignExploreComposer(
             const active = current.explore;
             // Edit Brief restores a request with no parts. Keep the current picks available to Send.
             if (recovery?.restore && active && (
-                (next.previous.editBrief && active.parts.length > 0)
+                active.mode !== next.mode
+                || (next.previous.editBrief ? active.parts.length > 0
+                    : active.parts.length !== next.parts.length
+                        || active.parts.some((part, index) => designExplorePartKey(part) !== designExplorePartKey(next.parts[index]!)))
                 || active.previous.runId !== next.previous.runId
                 || (active.previous.recoveryRunId !== undefined && active.previous.recoveryRunId !== next.previous.recoveryRunId)
             )) {

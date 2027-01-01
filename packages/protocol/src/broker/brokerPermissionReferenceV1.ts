@@ -27,6 +27,7 @@ export const BrokerEventWorkflowTriggerV1Schema = lazyZodSchema(() => z.strictOb
     automationId: brokerIdentifierSchemaV1,
     triggerId: AutomationTriggerIdSchema,
     triggerRevision: AutomationTriggerRevisionSchema,
+    automationTemplateVersion: z.optional(DeploymentRevisionV1Schema),
 }));
 export type BrokerEventWorkflowTriggerV1 = z.output<typeof BrokerEventWorkflowTriggerV1Schema>;
 

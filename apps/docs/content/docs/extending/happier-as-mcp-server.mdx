@@ -185,7 +185,7 @@ doesn't have to keep looking:
 | --- | --- | --- |
 | `session.needs_you` | A Session asks you a question or for an approval | The Session's state, the question or approval, and the Agent's last message |
 | `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's final message for that turn, if available |
-| `run.finished` | A Workflow Run ended | The Run and its result |
+| `run.finished` | A Workflow Run ended and had something to report | The Run and its result |
 
 Each event also has a link that opens the Session or Run in Happier. The assistant
 gets events for Sessions you own, or for one Session it names that it may read,
@@ -197,18 +197,33 @@ The content comes from one of your computers. When none that can
 open it is online, the event arrives without the content. In a
 `session.needs_you` event, the list of pending requests includes only the
 request that triggered it, if that request is still open when Home reads it.
+Separate requests in the same turn have distinct event IDs even if the Agent
+reuses a request ID.
 
-There is nothing to switch on in Happier: the assistant subscribes, and
-disconnecting it ends its events. Whether an assistant uses events depends on the
-app. Home follows the MCP Events proposal (SEP-3415) and offers both its ways, an
-open stream (`events/stream`) and signed calls to an `https` address
-(`events/subscribe`). Each open stream delivers events in order. Signed calls
+The assistant subscribes if its app supports events. Home offers two ways to
+subscribe, an open stream (`events/stream`) and signed calls to an `https` address
+(`events/subscribe`). Polling a listed event returns the MCP Events unsupported
+delivery error (`-32026`). Each open stream delivers events in order. Signed calls
 can arrive out of order. When content exceeds the 256 KiB signed delivery
 limit, the event carries `contentTruncated: true` and a link to open the full
 content. A signed-call subscription lasts up to 30 minutes.
 Renewing before it expires keeps pending retries active. Expiration stops
 retries, and subscribing again starts a fresh subscription. When a Home
-restarts, events until the next renewal are lost.
+restarts, events until the next renewal are lost. If a Home runs on several
+servers and the renewal reaches another one, retries still waiting are lost.
+The Session or Run itself stays readable.
+
+A Run that finds nothing new or nothing to do ends quietly and sends no
+`run.finished` event. An assistant that needs every ending waits for the Run
+itself with `workflow.run.wait`.
+
+Revoking a connection or its parent credential ends its subscriptions. Deleting
+a Session ends subscriptions addressed to that Session. If the connection loses
+access to a shared Session, Home ends any open stream addressed to that Session.
+All-Session subscriptions continue and deliver events for Sessions the connection
+can still read. Home sends a terminal notice when it ends an open stream. For a
+webhook subscription that ends on credential revocation or Session deletion, Home
+makes one signed terminal call and ends the subscription even if delivery fails.
 
 ### Choose what an assistant can do
 

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { eventRouter } from '@/app/events/connectionEventRouter';
@@ -10,11 +12,14 @@ import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
     sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
-import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1,
-    computeExternalActionRequestEnvelopeDigestV1,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionDaemonDispatchRequestSchema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
@@ -67,11 +72,11 @@ describe('external after-idle retained guest authority (real SQLite)', () => {
             ...(mode === 'e2ee' ? createSignedAccountContentBinding(requesterContent.publicKey) : {}) } });
         const dataKey = tweetnacl.randomBytes(32);
         const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: ownerContent.publicKey, randomBytes: tweetnacl.randomBytes });
-        const keys = tweetnacl.sign.keyPair();
-        const guestKeys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
+        const guestKeys = installationKeyPairFixture();
         const createMachine = (publicKey: Uint8Array, guest = false) => db.machine.create({ data: {
             id: randomUUID(), accountId: guest && requesterGuest ? requester.id : owner.id, installationId: randomUUID(), active: true,
-            installationPublicKey: publicKey,
+            installationMlDsa65PublicKey: publicKey,
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'managed', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }) : 'encrypted-metadata',
             dataEncryptionKey: mode === 'plain' ? new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'))

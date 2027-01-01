@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { buildTriageJob, buildTriageJobContext, phaseNeighbours, readTriageTaskPlaceV1 } from './jobModel.js';
+import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, readTriageTaskPlaceV1 } from './jobModel.js';
+
+import { readPhaseReuse, createPhaseReuseKeep } from './phaseReuse.js';
+import { triageJobPhaseMarks, triageJobPhaseTally } from './jobWords.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
 export const ref = (id: string, owner?: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
@@ -14,6 +17,64 @@ export const inventory = (todos: TaskList['todos']): TaskList => ({
 });
 
 describe('Triage job model', () => {
+  it('uses the same saved Tasks in the picture, phase list and Flow through nested phases', () => {
+    const list = inventory([
+      task('job', { group: true }),
+      task('done', { group: true, parentId: 'job', state: 'completed', done: true }),
+      task('done-one', { group: true, parentId: 'done' }), task('done-two', { group: true, parentId: 'done' }),
+      task('inside', { group: true, parentId: 'done-one' }),
+      task('a', { parentId: 'inside', state: 'completed', done: true }),
+      task('b', { parentId: 'done-two', state: 'completed', done: true }),
+      task('half', { group: true, parentId: 'job', state: 'started' }),
+      task('half-one', { group: true, parentId: 'half' }), task('half-two', { group: true, parentId: 'half' }),
+      task('c', { parentId: 'half-one', state: 'completed', done: true }), task('d', { parentId: 'half-two' }),
+      task('mixed', { group: true, parentId: 'job' }), task('part', { group: true, parentId: 'mixed' }),
+      task('e', { parentId: 'part', blockedBy: ['d'] }), task('f', { parentId: 'part' }),
+      task('direct', { parentId: 'mixed' }),
+      task('empty', { group: true, parentId: 'job' }), task('empty-part', { group: true, parentId: 'empty' }),
+    ]);
+    const model = buildTriageJob(list, ref('job'))!;
+    expect(model.pieces.map(piece => piece.ref.entryId)).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'direct']);
+    expect(readTriageJobProgressPieces(model)).toBe(model.pieces);
+    const part = model.phases.find(phase => phase.task?.ref.entryId === 'part');
+    expect(part?.parentKey).toBe(triageEntryRowKey(ref('mixed')));
+    expect(part?.pieces.map(piece => piece.ref.entryId)).toEqual(['e', 'f']);
+    const mixed = model.childPhases.find(phase => phase.key === part?.parentKey)!;
+    expect(triageJobPhaseMarks(mixed).map(mark => mark.key))
+      .toEqual(model.pieces.slice(-3).map(piece => piece.key));
+    const flow = readTriageJobFlow(model);
+    expect(flow.rows.flat().find(row => row.id === part?.key)?.members).toEqual(part?.pieces.map(piece => piece.key));
+    expect(flow.edges).toContainEqual({ from: triageEntryRowKey(ref('d')), to: triageEntryRowKey(ref('e')) });
+    expect(buildTriageJob(list, ref('mixed'))?.childPhases.find(phase => phase.key === part?.key)?.pieces.map(piece => piece.ref.entryId))
+      .toEqual(['e', 'f']);
+  });
+
+  it('keeps the existing flat job tally and piece identities after a refresh', () => {
+    const list = inventory([task('job', { group: true }),
+      task('done', { parentId: 'job', state: 'completed', done: true }), task('open', { parentId: 'job' })]);
+    const before = buildTriageJob(list, ref('job'))!;
+    const after = buildTriageJob(inventory(list.todos.map(row => ({ ...row }))), ref('job'), { previous: before })!;
+    expect(readTriageJobProgressPieces(after)).toBe(after.pieces);
+    expect(readTriageJobProgressPieces(after.phases[0]!)).toBe(after.phases[0]!.pieces);
+    expect(triageJobPhaseTally(readTriageJobProgressPieces(after))).toMatchObject({ done: 1, total: 2 });
+    expect(after.pieces[0]).toBe(before.pieces[0]);
+    expect(after.pieces[1]).toBe(before.pieces[1]);
+  });
+
+  it('defers a drag hint to the writer when a blocker is unreadable', () => {
+    const list = inventory([
+      task('job', { group: true }), task('source', { parentId: 'job' }),
+      task('target', { parentId: 'job', state: 'started', blockedBy: ['hidden'] }),
+    ]);
+    const model = buildTriageJob(list, ref('job'))!;
+    const source = triageEntryRowKey(ref('source'));
+    const target = triageEntryRowKey(ref('target'));
+    expect(previewTriageJobConnection(model, source, target)).toBeNull();
+
+    const visible = buildTriageJob(inventory([...list.todos, task('hidden')]), ref('job'))!;
+    expect(previewTriageJobConnection(visible, source, target)).toBe('task_blocker_added_after_start');
+  });
+
   it('links a returned Session from the Task and its job only in its own Account and without a Run or claim', () => {
     const assignee = { kind: 'session', sessionId: 'helper' } as const;
     const returned = { parentId: 'job', assignee, lastReturned: { by: { sessionId: 'helper' }, version: 1 } };
@@ -131,10 +192,14 @@ it('offers only Parent candidates with a known chain outside the opened subtree'
 it('says which job a Task belongs to, and counts a phase only while all its Tasks can be seen', () => {
   const list = inventory([
     task('job', { group: true, title: 'New checkout' }), task('build', { group: true, parentId: 'job' }), task('empty', { group: true, parentId: 'job' }),
-    task('basket', { parentId: 'build' }), task('address', { parentId: 'build' }), task('alone'),
+    task('basket', { parentId: 'build' }), task('nested', { parentId: 'build', group: true }),
+    task('address', { parentId: 'nested' }), task('pickup', { parentId: 'nested', state: 'canceled' }),
+    task('basket-detail', { parentId: 'basket' }), task('alone'),
   ]);
   const place = (id: string, from: TaskList | undefined = list) => readTriageTaskPlaceV1(from, ref(id));
-  expect(place('build')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 2 });
+  const progress = triageJobPhaseTally(readTriageJobProgressPieces(buildTriageJob(list, ref('build'))!));
+  expect(progress).toMatchObject({ total: 3, done: 1 });
+  expect(place('build')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: progress.total });
   expect(place('empty')).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: 0 });
   expect(place('basket')).toEqual({ job: 'New checkout', ref: ref('job'), phase: false, tasks: null });
   expect(place('job')).toBeNull();
@@ -142,4 +207,85 @@ it('says which job a Task belongs to, and counts a phase only while all its Task
   expect(readTriageTaskPlaceV1(undefined, ref('build'))).toBeNull();
   const partly: TaskList = { ...list, unavailableTasks: [{ ownerAccountId: 'owner', id: 'secret' }] as unknown as TaskList['unavailableTasks'] };
   expect(place('build', partly)).toEqual({ job: 'New checkout', ref: ref('job'), phase: true, tasks: null });
+});
+
+describe('using a phase again', () => {
+  it('uses the readable finished phase only, with local waits and authored tests', () => {
+    const list = inventory([
+      task('job', { group: true }),
+      task('finished', { group: true, parentId: 'job', state: 'completed', done: true }),
+      task('first-private-id', { title: 'First task', parentId: 'finished', state: 'completed', done: true,
+        howTested: 'Check the response', report: 'Secret result' }),
+      task('second-private-id', { title: 'Second task', parentId: 'finished', state: 'completed', done: true,
+        blockedBy: ['first-private-id', 'elsewhere', 'not-readable', 'inside-group'] }),
+      task('inside-group', { group: true, parentId: 'finished', state: 'completed', done: true }),
+      task('deeper', { group: true, parentId: 'inside-group', state: 'completed', done: true }),
+      task('nested-task', { parentId: 'deeper', state: 'completed', done: true }),
+      task('cancelled', { parentId: 'finished', state: 'canceled' }),
+      task('unfinished', { group: true, parentId: 'job' }), task('elsewhere', { parentId: 'unfinished' }),
+    ]);
+    const model = readPhaseReuse(buildTriageJob(list, ref('finished'))!);
+    expect(model?.waitsLeftOut).toBe(1);
+    const first = model?.tasks.find(task => task.title === 'First task');
+    const nested = model?.tasks.find(task => task.title === 'nested-task');
+    expect(first?.howTested).toBe('Check the response');
+    expect(nested).toBeDefined();
+    expect(model?.tasks.find(task => task.title === 'Second task')?.blockedBy).toEqual([first?.id, nested?.id]);
+    expect(readPhaseReuse(buildTriageJob(list, ref('unfinished'))!)).toBeNull();
+    expect(readPhaseReuse(buildTriageJob(list, ref('job'))!)).toBeNull();
+  });
+
+  it('cannot reuse a finished phase from a partial inventory', () => {
+    const list = inventory([
+      task('job', { group: true }), task('phase', { group: true, parentId: 'job', state: 'completed', done: true }),
+      task('visible', { parentId: 'phase', state: 'completed', done: true }),
+    ]);
+    const partial: typeof list = { ...list, unavailableTasks: [{
+      ownerAccountId: 'owner', taskId: 'unreadable', error: 'task_content_unavailable', reason: 'task_content_invalid',
+    }] };
+    expect(readPhaseReuse(buildTriageJob(list, ref('phase'))!)?.tasks).toHaveLength(1);
+    expect(readPhaseReuse(buildTriageJob(partial, ref('phase'))!)).toBeNull();
+  });
+
+  it('shows only named completion actors and published linked issues, and brands the copied agent kind', () => {
+    const done = { parentId: 'phase', state: 'completed', done: true } as const;
+    const author = { kind: 'person', accountId: 'owner' } as const;
+    const about = { source: { pluginId: 'happier.linear', localId: 'linear-issues' }, kindId: 'issue',
+      collisionScope: 'linear', entryId: 'opaque-issue' };
+    const phase = buildTriageJob(inventory([
+      task('job', { group: true }), task('phase', { group: true, parentId: 'job', ...{ state: 'completed' }, done: true }),
+      task('mine', { ...done, about, completedBy: author, planWorker: {
+        agent: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      } }),
+      task('also-mine', { ...done, about, completedBy: author }),
+      task('someone-else', { ...done, completedBy: { kind: 'person', accountId: 'guest' } }),
+      task('uncredited', { ...done, assignee: { kind: 'person', accountId: 'guest' }, about: { ...about, entryId: 'unreadable' } }),
+    ]), ref('phase'))!;
+    const model = readPhaseReuse(phase, undefined, {
+      readIssue: ref => ref.entryId === about.entryId ? { designation: 'SHOP-12' } : undefined,
+      personName: id => id === 'guest' ? 'Mara' : undefined,
+    });
+    expect(model?.people).toEqual([{ name: null, count: 2 }, { name: 'Mara', count: 1 }]);
+    expect(model?.issues).toEqual([{ source: 'happier.linear', label: 'SHOP-12' }]);
+    expect(model?.agentCounts).toEqual([{ agent: 'codex', brandPluginId: 'happier.agent.codex', count: 1 }, { count: 3 }]);
+    expect(model?.tasks[0]).toEqual({ id: 'task-1', title: 'mine', agent: { kind: 'backend', backendId: 'codex' } });
+  });
+
+  it('coalesces double presses and retries a lost reply using the same private Workflow id', async () => {
+    const created = new Set<string>();
+    const calls: string[] = [];
+    const keep = createPhaseReuseKeep('fixed-id', async id => {
+      created.add(id);
+      calls.push(id);
+      if (calls.length === 1) throw new Error('lost reply');
+    });
+    const first = keep();
+    expect(keep()).toBe(first);
+    await expect(first).rejects.toThrow('lost reply');
+    await keep();
+    expect(calls).toEqual(['fixed-id', 'fixed-id']);
+    expect([...created]).toEqual(['fixed-id']);
+    await keep();
+    expect(calls).toEqual(['fixed-id', 'fixed-id']);
+  });
 });

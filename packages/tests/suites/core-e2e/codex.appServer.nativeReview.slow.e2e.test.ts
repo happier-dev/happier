@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import {
@@ -26,6 +26,7 @@ import {
   writeFakeCodexAppServerScript,
 } from '../../src/testkit/codexAppServerRemoteHarness';
 import { fetchAllSidechainMessages } from '../../src/testkit/sessions';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const run = createRunDirs({ runLabel: 'core' });
 const nativeReviewTextMarker = 'Native Codex review completed.';
@@ -65,7 +66,14 @@ describe('core e2e: Codex app-server native review', () => {
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const workspaceDir = resolve(join(testDir, 'workspace'));
     await mkdir(daemonHomeDir, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
+    await initGitRepo({ repoDir: workspaceDir });
+    const reviewFile = join(workspaceDir, 'src', 'nativeReview.ts');
+    await writeFile(reviewFile, 'export const reviewPasses = 1;\n');
+    execGit(workspaceDir, ['add', 'src/nativeReview.ts']);
+    execGit(workspaceDir, ['commit', '-m', 'Create Review baseline']);
+    await writeFile(reviewFile, 'export const reviewPasses = 2;\n');
+    execGit(workspaceDir, ['add', 'src/nativeReview.ts']);
+    execGit(workspaceDir, ['commit', '-m', 'Record a change to review']);
 
     await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
 
@@ -131,7 +139,8 @@ describe('core e2e: Codex app-server native review', () => {
 
     try {
       const content = await readDecryptedSessionMetadataV2({
-        baseUrl: serverBaseUrl, token: auth.token, sessionId, machineKeys: [auth.accountMachineKey],
+        baseUrl: serverBaseUrl, token: auth.token, sessionId,
+        credentials: { token: auth.token, encryption: { type: 'legacy', secret: auth.accountSigningSeed } },
       });
       if (!content.selectedSecret) throw new Error('Created Session content key is unavailable');
       const contentKey = content.selectedSecret;
@@ -164,7 +173,7 @@ describe('core e2e: Codex app-server native review', () => {
           reviewers: [{ kind: 'engine', engineId: 'codex' }],
           instructions,
           changeType: 'committed',
-          base: { kind: 'none' },
+          base: { kind: 'commit', baseCommit: 'HEAD~1' },
         },
       }));
 

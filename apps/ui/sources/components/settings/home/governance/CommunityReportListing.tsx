@@ -11,6 +11,7 @@ import { StorePayloadPreview } from '@/components/store/catalog/StorePayloadPrev
 import { showStoreAssetPackComparison } from '@/components/store/StoreAssetPackComparison';
 import { StoreListingDetails } from '@/components/store/StoreListingDetails';
 import { StoreListingMediaGallery } from '@/components/store/StoreListingGallery';
+import { StoreListingByline } from '@/components/store/community/StoreListingByline';
 import { StoreListingVersionRow } from '@/components/store/community/StoreListingVersionRow';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -73,8 +74,13 @@ export function useCommunityReportListing(
     setResult(null);
     readAgain();
   }, []);
-  const refreshIfVersionChanged = useEventCallback((version: string) => {
-    if (result?.kind === 'succeeded' && result.value.preview?.summary.version !== version) readAgain();
+  const applyComparisonRead = useEventCallback((listing: CommunityIndexReportedListingV1) => {
+    if (!lifetime?.isCurrent()) return;
+    const previous = result?.kind === 'succeeded' ? result.value : undefined;
+    const previousKeys = previous?.preview?.listingDetails?.galleryKeys;
+    const nextKeys = listing.preview?.listingDetails?.galleryKeys;
+    setResult({ kind: 'succeeded', value: { ...listing, gallery: previous?.gallery } });
+    if (JSON.stringify(previousKeys ?? []) !== JSON.stringify(nextKeys ?? [])) readAgain();
   });
 
   React.useLayoutEffect(() => { setResult(null); }, [lifetime, reportId]);
@@ -91,15 +97,15 @@ export function useCommunityReportListing(
     );
     return () => controller.abort();
   }, [lifetime, reportId, attempt, readAt]);
-  return { result, retry, refreshIfVersionChanged };
+  return { result, retry, applyComparisonRead };
 }
 
-export function CommunityReportListing({ lifetime, reportId, result, retry, refreshIfVersionChanged }: Readonly<{
+export function CommunityReportListing({ lifetime, reportId, result, retry, applyComparisonRead }: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   reportId: string;
   result: ReturnType<typeof useCommunityReportListing>['result'];
   retry: () => void;
-  refreshIfVersionChanged: (version: string) => void;
+  applyComparisonRead: (listing: CommunityIndexReportedListingV1) => void;
 }>) {
   const router = useRouter();
   const compareRequest = React.useRef<AbortController | null>(null);
@@ -125,12 +131,12 @@ export function CommunityReportListing({ lifetime, reportId, result, retry, refr
         void Modal.alertAsync(t('common.error'), homeGovernanceFailureNotice(outcome.failure, { effect: 'read' }).body);
         return;
       }
+      applyComparisonRead(outcome.value);
       const { preview, comparison } = outcome.value;
       if (!preview || !comparison) {
         void Modal.alertAsync(t('common.error'), t('capabilities.store.community.listing.previewUnavailable'));
         return;
       }
-      if (preview.summary.version) refreshIfVersionChanged(preview.summary.version);
       const title = preview.summary.title;
       const subtitle = `${comparison.summary.version} → ${preview.summary.version}`;
       if (comparison.payload.kind === 'asset' && preview.payload.kind === 'asset') {
@@ -170,11 +176,22 @@ export function CommunityReportListing({ lifetime, reportId, result, retry, refr
   const { value: listing } = result;
   const status = listing.status === 'restricted' || listing.status === 'withdrawn' || listing.status === 'live'
     ? t(`capabilities.store.community.mine.status.${listing.status}`) : undefined;
-  const currentVersion = listing.preview?.summary.version;
+  const summary = listing.preview?.summary;
+  const currentVersion = summary?.version;
   const details = listing.preview?.listingDetails;
   const now = Date.now();
   return <>
     <ItemGroup title={t('common.preview')} description={status}>
+      {summary ? <Item
+        testID="home-community-report-summary"
+        title={summary.title}
+        subtitle={summary.description}
+        subtitleLines={0}
+        showChevron={false}
+        mode="info"
+        accessoryLayout="stacked"
+        rightElement={<StoreListingByline summary={summary} follow={null} showLikes />}
+      /> : null}
       <ListingPreview item={listing.preview} lifetime={lifetime} />
       {listing.gallery?.length || details && (details.markdownDescription.trim() || details.tags.length > 0) ? (
         <Item title={null} showChevron={false} mode="info" accessoryLayout="stacked" rightElement={

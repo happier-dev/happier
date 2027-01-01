@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'Encaja más de un control',
     stoppedTests: ({ count }) => count === 1 ? '1 prueba se detuvo aquí' : `${count} pruebas se detuvieron aquí`,
     stoppedPlaces: ({ count }) => count === 1 ? 'Se detuvo aquí una vez' : `Se detuvo aquí en ${count} sitios`,
-    onlyShown: 'Abarca los pasos cargados hasta ahora.',
+    onlyShown: 'No se pudieron cargar algunas pruebas fallidas. El arreglo solo abarca las que se muestran.',
+    moreToLoad: 'Aún no se han cargado todas las pruebas fallidas.',
+    testName: ({ name }) => `«${name}»`,
+    moreTests: ({ count }) => `${count} más`,
     before: 'Al guardarlo', now: 'Ahora', nothingFits: 'Nada que encaje',
     inContext: ({ context }) => `en «${context}»`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA está buscando qué cambió', body: 'La ejecución ha terminado. Solo esta parte usa IA.' },
     found: {
         title: ({ name }) => `Usar «${name}» en su lugar`, titleUnnamed: 'QA encontró el control',
-        checksStay: 'Lo que comprueba la prueba no cambia.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'Lo que comprueba la prueba no cambia.' : `Lo que comprueban las ${count} pruebas no cambia.`,
         partly: ({ count, total }) => `Encontrado para ${count} de ${total} paradas. Las demás quedan como están.`,
+        changes: ({ tests }) => `Al aceptar, este paso cambia en ${tests}.`, changesTitle: 'Pruebas que cambian',
+        leftOut: ({ tests }) => `Queda fuera: ${tests}.`, leftOutTitle: 'Pruebas que quedan fuera',
+        notSearched: 'La búsqueda no lo incluyó.', stepChanged: 'El paso se cambió después de la ejecución.', stepUnread: 'No se pudo leer la prueba.',
+        unread: 'No se pudieron cargar algunas de las pruebas que cambian, así que aún no se pueden nombrar.',
     },
     nothing: {
         title: 'Nada en esta página hace lo mismo', body: 'Puede que el control se quitara por error.',
@@ -40,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Solo quien inició esta ejecución puede arreglarla.',
     offline: ({ machine }) => `${machine} está sin conexión. El arreglo lo necesita.`,
     action: {
-        find: 'Buscar un arreglo', again: 'Buscar otra vez', accept: 'Aceptar y ejecutar otra vez', saveRest: 'Guardar el resto',
+        find: 'Buscar un arreglo', again: 'Buscar otra vez', accept: 'Aceptar y ejecutar otra vez',
+        acceptTests: ({ count }) => count === 1 ? 'Aceptar y ejecutar la prueba otra vez' : `Aceptar y ejecutar ${count} pruebas otra vez`,
+        saveRest: 'Guardar el resto',
         start: 'Iniciar la nueva ejecución', openRun: 'Abrir la nueva ejecución', openSearch: 'Abrir la búsqueda',
     },
     details: { title: 'Cómo lo encuentra la prueba', before: 'Localizador guardado', now: 'Localizador nuevo' },

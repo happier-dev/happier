@@ -8,7 +8,7 @@ import * as persistence from '@/persistence';
 import { createTeamCredentialShareAdmission, subscribeTeamCredentialShareChanges } from '@/providers/broker/teamCredentialShareAdmission';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { ApiMachineClient } from './apiMachine';
 
@@ -47,7 +47,7 @@ it.each([
   let cursor = 3;
   clearActiveAccountSettingsSnapshot();
   setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
-    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+    loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
   // Only HTTP and device-local credential/cursor persistence are substituted.
   const get = vi.spyOn(axios, 'get').mockImplementation(async input => {
     const path = new URL(String(input)).pathname;

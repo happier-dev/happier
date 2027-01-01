@@ -49,6 +49,11 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     rootCollapsed: {
         minHeight: 0,
     },
+    /** While an answer runs, its line changes words under the person's eyes: a second line grows upward, and nothing moves. */
+    rootHoldingLine: {
+        height: INSTRUMENT_STRIP_LINE_HEIGHT_PX,
+        alignContent: 'flex-end',
+    },
     // The status line takes the room the instruments leave and gives way first (owner 2026-11-10): from a zero
     // basis it can never push the trailing gauge onto a row of its own, so the strip stays one line on a phone.
     connectionGroup: {
@@ -72,14 +77,36 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         flexGrow: 1,
         flexBasis: 200,
     },
+    connectionActions: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        columnGap: theme.space.s12,
+        rowGap: theme.space.s6,
+        flexBasis: '100%',
+        // Under the sentence's first letter, not under its dot.
+        paddingLeft: theme.space.s12,
+        paddingBottom: theme.space.s6,
+    },
+    /** On a phone a badge's touch area rises above its chip: this room keeps it off the links above it. */
+    connectionActionsAboveBadges: {
+        paddingBottom: theme.space.s6 + theme.space.s12,
+    },
     connectionDot: {
         marginRight: 0,
+    },
+    /** With its reason beneath, the dot belongs to the first line, not to the middle of the block. */
+    connectionDotAtFirstLine: {
+        alignSelf: 'flex-start',
+        marginTop: theme.space.s10,
     },
     connectionText: {
         fontSize: 12,
         color: theme.colors.text.secondary,
         flexShrink: 1,
         minWidth: 0,
+    },
+    connectionReason: {
+        color: theme.colors.text.secondary,
     },
     /** Its second line fills the strip, so the room a single line has above and below comes from the text itself. */
     connectionTextLines: {
@@ -108,6 +135,13 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     /** A dismissible item's wrapper keeps the item's own floor, so its × slot never spills over its neighbour. */
     connectionWorkItemDismissible: {
         minWidth: HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH,
+    },
+    /** Takes what the line leaves free, and none of its gap. */
+    connectionFreeRoom: {
+        flexGrow: 1,
+        flexBasis: 0,
+        minWidth: 0,
+        marginLeft: -theme.space.s6,
     },
     /** The tooltip host around a line that carries a detail: it shrinks like the text it wraps. */
     connectionTextHost: {

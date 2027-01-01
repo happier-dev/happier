@@ -16,6 +16,7 @@ import type {
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
+import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '../hostApi/sessionStartReadiness.public.js';
 import type { HostChangedFilesDisplay } from '../hostApi/changedFilesDisplay.public.js';
 import type { HappierFocusable } from '../presentation/portableTypes.js';
 import type { PluginUiEphemeralSharedScope } from '../hostApi/ephemeralSharedScope.public.js';
@@ -25,6 +26,7 @@ import type { HappierChangedFilesReviewRequest } from '../presentation/content/C
 import { Text } from '../components/Text.js';
 import type { WorkerUpdateCardProps } from '../components/WorkerUpdateCard.js';
 import type { AnchoredDiscussionThreadProps } from '../components/AnchoredDiscussionThread.js';
+import type { CommentWalkProps } from '../components/CommentWalk.js';
 import { createPluginUiActionBindingPresentation, type PluginUiActionBindingCommit } from '../presentationHost/actionBindingPresentation.js';
 import {
   PluginUiPresentationHostProviderInternal,
@@ -72,6 +74,11 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    */
   hostWork?: boolean;
   /**
+   * Present `CommentWalk` with this in place of the host's own walk, which is app composition and never runs here. A
+   * test reads the comments it is given and calls its answers. Omitted, it draws nothing, as in a host without a walk.
+   */
+  commentWalk?: (props: CommentWalkProps) => ReactNode;
+  /**
    * The host's Viewed owner for a pull request (`useScmFileViewed`): the source a same-realm host would join for
    * this request. Omitted, the surface has no Viewed source, as in a host without one.
    */
@@ -82,6 +89,9 @@ export type PluginUiRnwSemanticSurfaceAdapterOptions = Readonly<{
    * Omitted, the surface has none, as in a host without one.
    */
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
+  /** What the host's start window says about a Machine (`useHostSessionStartReadiness`), called as the same-realm hook would be. */
+  sessionStartReadiness?: (machine: HostSessionStartMachine) => HostSessionStartReadiness | null;
+  sessionStartSetupReadiness?: (setup: HostSessionStartSetup | null) => readonly HostSessionStartSetupBlock[];
   /** The host's change list display (`useHostChangedFilesDisplay`), called as the same-realm hook would be. */
   changedFilesDisplay?: () => HostChangedFilesDisplay;
   /**
@@ -160,6 +170,7 @@ function SemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadPr
   const sendLabel = external?.sendLabel ?? 'Send';
   return (
     <View role="group" aria-label={name}>
+      {input.itemActivity?.fallback}
       {input.readOnly ? null : <>
         <TextInput aria-label="Comment" placeholder={external?.placeholder} value={draft} onChangeText={setDraft} />
         {input.externalComment === undefined ? null : (
@@ -233,6 +244,8 @@ function createSemanticPresentationHost(input: Readonly<{
       useScmIncludeCoAuthoredBy: () => input.options.scmIncludeCoAuthoredBy === true,
     }),
     ...(input.options.peopleDirectory === undefined ? {} : { usePeopleDirectory: input.options.peopleDirectory }),
+    ...(input.options.sessionStartReadiness === undefined ? {} : { useSessionStartReadiness: input.options.sessionStartReadiness }),
+    ...(input.options.sessionStartSetupReadiness === undefined ? {} : { useSessionStartSetupReadiness: input.options.sessionStartSetupReadiness }),
     ...(input.options.changedFilesDisplay === undefined ? {} : { useChangedFilesDisplay: input.options.changedFilesDisplay }),
     ...(input.options.changedFilesReview === true ? { renderChangedFilesReview: (request: HappierChangedFilesReviewRequest) => {
       input.options.observeChangedFilesReview?.(request);
@@ -266,6 +279,7 @@ function createSemanticPresentationHost(input: Readonly<{
     // A glyph draws nothing here; one its author named keeps that name, so a test can find which mark was chosen.
     renderIcon: (icon: Readonly<{ testID?: string }>) => icon.testID === undefined ? null : <View testID={icon.testID} />,
     ...(input.options.sessions === true ? { renderSessionPart: renderSemanticSessionPart } : {}),
+    ...(input.options.commentWalk === undefined ? {} : { renderCommentWalk: input.options.commentWalk }),
     ...(input.options.hostWork === true ? {
       renderWorkerUpdateCard: renderSemanticWorkerUpdateCard,
       renderAnchoredDiscussionThread: renderSemanticAnchoredDiscussionThread,
@@ -668,6 +682,8 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
         && options.scmFileViewed === undefined
         && options.scmIncludeCoAuthoredBy === undefined
         && options.peopleDirectory === undefined
+        && options.sessionStartReadiness === undefined
+        && options.sessionStartSetupReadiness === undefined
         && options.changedFilesDisplay === undefined
         && options.changedFilesReview !== true
         && options.find === undefined
@@ -677,6 +693,7 @@ export function createPluginUiRnwSemanticSurfaceAdapter(
         && options.overlays !== true
         && options.sessions !== true
         && options.hostWork !== true
+        && options.commentWalk === undefined
         && detailsPane === undefined
         && paneHeader === undefined
         ? undefined

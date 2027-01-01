@@ -33,13 +33,18 @@ export function workflowChangesAccount(definition: unknown): boolean {
   return containsStartThatChangesAccount(definition) || containsSavedSecret(definition);
 }
 
+/** What a later check runs or reads for a condition, whatever its kind. That happens with the owner's sign-in. */
+function readGoalConditionSource(condition: unknown): unknown {
+  return readRecord(condition).source ?? null;
+}
+
 /**
- * A Goal with a source that a later check measures. The check counts it as the owner's own step, so only the owner or
- * their Agent puts one into a Goal.
+ * A Goal with a source that a later check runs or reads. The check counts it as the owner's own step, so only the
+ * owner or their Agent puts one into a Goal.
  */
 export function goalChangesAccount(goal: unknown): boolean {
   const { conditions } = readRecord(goal);
-  return Array.isArray(conditions) && conditions.some(condition => readRecord(condition).source != null);
+  return Array.isArray(conditions) && conditions.some(condition => readGoalConditionSource(condition) !== null);
 }
 
 /** Compare the Goal's sources at their existing condition IDs before accepting somebody else's edit. */
@@ -49,9 +54,10 @@ export function readGoalConditionOwnerSourceChangeV1(
 ): 'none' | 'retained' | 'introduced' {
   let retained = false;
   for (const condition of next ?? []) {
-    if (condition.kind !== 'measure' || condition.source === undefined) continue;
-    if (!previous?.some(current => current.id === condition.id && current.kind === 'measure'
-      && sameStrictJsonValue(current.source, condition.source))) return 'introduced';
+    const source = readGoalConditionSource(condition);
+    if (source === null) continue;
+    if (!previous?.some(current => current.id === condition.id
+      && sameStrictJsonValue(readGoalConditionSource(current), source))) return 'introduced';
     retained = true;
   }
   return retained ? 'retained' : 'none';

@@ -21,6 +21,7 @@ import { readAccountNoticeArtifactV1, AccountNoticePushDataV1Schema, ServiceHeal
 import { RunFollowUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
 
 import { logger } from '@/ui/logger';
+import type { ExpoPushActivityNotificationSender } from './sendExpoPushActivityNotification';
 import type {
   PinnedHttpStreamRequest,
   PinnedHttpStreamResponse,
@@ -123,6 +124,36 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(expect.any(String), expect.any(String),
       { topic: event.topic, sessionId: event.sessionId, serviceId: event.serviceId, profileId: event.profileId, status: event.status }, expect.anything());
     expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('Research');
+  });
+
+  it.each([
+    { topic: 'connected_service_credential_health' as const, status: 'reconnect_required' as const },
+    { topic: 'connected_service_quota_recovered' as const, recoveryReason: 'automatic_quota_reset' as const, issueFingerprint: 'health-startup' },
+  ])('omits an absent Session before the real plugin channel validates $topic data', async eventDetails => {
+    const requests: unknown[] = [];
+    const pluginNotifications = createStablePluginNotificationsOwner({
+      categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'credential-health', kind: 'plugin', title: 'Credential health', defaultEnabled: true } }],
+      activateChannel: async () => {},
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => {
+          requests.push(request);
+          return { deliveryId: request.deliveryId, channelId: request.channelId, status: 'accepted' as const, evidence: 'provider' as const };
+        } }),
+    });
+
+    await expect(dispatchActivityNotificationAsync({
+      settings: accountSettingsParse({}),
+      pluginNotifications,
+      channels: ['acme.delivery/credential-health'],
+      event: { ...eventDetails, serviceId: 'acme.accounts/work', profileId: 'primary' },
+      dedupeWindowMs: 0,
+    })).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(requests[0]).toMatchObject({ data: {
+      topic: eventDetails.topic, serviceId: 'acme.accounts/work', profileId: 'primary',
+    } });
+    expect(requests[0]).not.toHaveProperty('data.sessionId');
   });
 
   it('lists vault signing references without acquisition and acquires each selected reference once per notification', async () => {
@@ -453,16 +484,33 @@ describe('dispatchActivityNotificationAsync', () => {
       occurrenceId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0, failedChannels: 0, channels: [] });
     expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
   });
-  it.each([[false, 1], [true, 0]] as const)('leaves the Finished push to the Home only for a Session with a lead (%s)', async (managed, pushes) => {
+  it.each([
+    { name: 'top-level', managed: false, offline: false, muted: false, pushes: 1, webhooks: 1 },
+    { name: 'lead online', managed: true, offline: false, muted: false, pushes: 0, webhooks: 0 },
+    { name: 'lead offline', managed: true, offline: true, muted: false, pushes: 0, webhooks: 1 },
+    { name: 'lead offline with the worker muted', managed: true, offline: true, muted: true, pushes: 0, webhooks: 0 },
+  ])('delivers settled Finished for $name', async ({ managed, offline, muted, pushes, webhooks }) => {
     const sends: unknown[][] = [];
-    const context = { ...createSessionNotificationContextFixture('finished-source'),
-      ...(managed ? { manager: { sessionId: 'its-lead' } } : {}) };
-    await dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
+    const context = {
+      ...createSessionNotificationContextFixture('finished-source'),
+      ...(managed ? { manager: { sessionId: 'its-lead' } } : {}),
+      ...(offline ? { finishedPersonRoute: 'offline_manager_pass_up' as const } : {}),
+    };
+    const settings = accountSettingsParse({ notificationChannelsV1: [{
+      v: 1, id: 'worker-finished-webhook', kind: 'webhook', enabled: true,
+      url: 'https://hooks.example.test/worker-finished', topics: { ready: true },
+    }] });
+    await dispatchActivityNotificationAsync({
+      settings, pluginNotifications: null, webhookNetwork,
       fetchSessionNotificationContext: async () => context, settledFinished: true,
+      readAccountSessionDeliveryMutedScopes: async () => muted
+        ? [{ kind: 'source', source: { kind: 'session', sessionId: context.id } }]
+        : [],
       expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { sends.push(args); return true; } },
       event: { topic: 'ready', sessionId: context.id, waitingForCommandLabel: 'Agent', committedLocalId: 'finished', committedSequence: 5 },
     });
     expect(sends).toHaveLength(pushes);
+    expect(webhookRequests).toHaveLength(webhooks);
   });
   it('keeps a detached Run output notification bound to its actual Machine source', () => {
     const event = RunFollowUpdateNotificationV1Schema.parse({ topic: 'follow_update', follow: {
@@ -942,7 +990,7 @@ describe('dispatchActivityNotificationAsync', () => {
   it('keeps idle-stop warning details private while retaining the action route', async () => {
     const delivered: unknown[][] = [];
     const event = { topic: 'guard_stop_warning' as const, machineId: 'machine-1', sessionId: 'tidy-session', stopAt: 300_001,
-      idleMs: 6_900_000, rule: 'idle_sessions' as const, sessionTitle: 'Tidy fixtures', machineName: 'leeroy-mbp' };
+      idleMs: 6_900_000, rule: 'idle_sessions' as const, sessionTitle: 'Tidy fixtures', machineName: 'studio-mac' };
     const input = {
       settings: accountSettingsParse({}), pluginNotifications: null, event,
       notificationChannelCatalog: { status: 'ready' as const, revision: 1, diagnostics: [], channels: [
@@ -1621,7 +1669,7 @@ describe('dispatchActivityNotificationAsync', () => {
   });
 
   it.each([undefined, 'session-reset'])('delivers automatic reset receipts without inventing a session (%s)', async (sessionId) => {
-    const sendToAllDevicesAsync = vi.fn(async () => { return true; });
+    const sendToAllDevicesAsync = vi.fn<ExpoPushActivityNotificationSender['sendToAllDevicesAsync']>().mockResolvedValue(true);
     const sendLiveActivityRemoteUpdateAsync = vi.fn(async (_request: LiveActivityRemoteUpdateRequestV1) => true as const);
     const event = {
       topic: 'connected_service_quota_recovered' as const,
@@ -1656,9 +1704,11 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(sendToAllDevicesAsync.mock.calls[0]).toEqual([
       expect.stringContaining('reset credit used'),
       'Happier automatically used a reset credit.',
-      expect.objectContaining({ recoveryReason: 'automatic_quota_reset', issueFingerprint: event.issueFingerprint, sessionId }),
+      expect.objectContaining({ recoveryReason: 'automatic_quota_reset', issueFingerprint: event.issueFingerprint }),
       expect.any(Object),
     ]);
+    if (sessionId) expect(sendToAllDevicesAsync.mock.calls[0]?.[2]).toHaveProperty('sessionId', sessionId);
+    else expect(sendToAllDevicesAsync.mock.calls[0]?.[2]).not.toHaveProperty('sessionId');
     expect(webhookRequestBody(webhookRequests[0])).toMatchObject({
       topic: 'connected_service_quota_recovered',
       content: { body: 'Happier automatically used a reset credit.' },

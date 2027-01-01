@@ -1,3 +1,4 @@
+import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -76,8 +77,9 @@ describe('Session envelope scope refusal', () => {
   it.each([
     { payload: { error: 'credential_scope_denied' }, code: 'credential_scope_denied' },
     { payload: { error: 'credential_scope_denied', details: {} }, code: 'credential_scope_denied' },
-    { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'not_authenticated' },
-  ])('preserves only a strict scope refusal: $code', async ({ payload, code }) => {
+    { payload: { error: 'credential_scope_denied', unknownTransitFact: true }, code: 'credential_scope_denied' },
+    { payload: { error: 'credential_scope_denied', requestId: 42 }, code: 'not_authenticated' },
+  ])('preserves the typed scope refusal: $code', async ({ payload, code }) => {
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 403, data: payload });
     await expect(prepareSessionInitialAccessDataKeyEnvelopes({
       fields: { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } },
@@ -118,6 +120,7 @@ it('names every ineligible Account from the existing encrypted recipient prepara
 
 describe('Session creation recipient pass key binding', () => {
   afterEach(() => {
+    resetServerFeaturesClientForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -140,7 +143,10 @@ describe('Session creation recipient pass key binding', () => {
     return { result, sealed };
   };
 
-  it('seals the returned Session key that opens its shared metadata to the Team member', async () => {
+  it.each([
+    { unavailable: false, outcome: 'seals the returned Session key for the Team member' },
+    { unavailable: true, outcome: 'finishes creation when the Home identity probe returns 503' },
+  ])('$outcome', async ({ unavailable }) => {
     const session = returnedRow(sessionKey, encodeBase64(encrypt(sessionKey, 'dataKey', { v: 1, teamShareStatementV1: { v: 1, teamIds: ['team-1'] } })));
 
     const recipient = await createXWingDraft11Recipient(getRandomBytes(32));
@@ -150,9 +156,9 @@ describe('Session creation recipient pass key binding', () => {
       ed25519Pk: encodeBase64(incumbent.publicKey, 'base64url'),
       mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
       xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url') };
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {},
-      capabilities: { serverIdentity: { serverIdentityId: binding.homeId } },
-    })));
+    vi.stubGlobal('fetch', vi.fn(async () => unavailable
+      ? Response.json({}, { status: 503 })
+      : Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: binding.homeId } } })));
     const pass = runPass(session, {
       recipientEd25519Pk: binding.ed25519Pk,
       signedXWingRecipient: { binding,
@@ -163,6 +169,10 @@ describe('Session creation recipient pass key binding', () => {
       },
     });
     await pass.result;
+    if (unavailable) {
+      expect(pass.sealed).toEqual([]);
+      return;
+    }
     const kem = await loadXWingDraft11();
     expect(pass.sealed.map(envelope => openEncryptedDataKeyEnvelopeV1({
       envelope: decodeBase64(envelope), recipient, kem, purpose: 'session',

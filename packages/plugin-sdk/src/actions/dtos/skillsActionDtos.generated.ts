@@ -171,6 +171,7 @@ export type SkillsActionResultById = {
             creator?: ActionDtoShape_21583f7362cf6a1f;
             owner?: ActionDtoShape_7329bd0273040256;
             ownerDisplayName?: null | string | undefined;
+            title?: string | undefined;
             upstream?: ActionDtoShape_f382815f6c60f738;
             lastUsedAt?: number | undefined;
         }[];

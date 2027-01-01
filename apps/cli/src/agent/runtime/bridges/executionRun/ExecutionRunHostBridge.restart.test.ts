@@ -31,6 +31,7 @@ import { createRetainedRunRestartState } from './testkit/retainedRunRestartState
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { RetainedExecutionRunRecordSchema, projectExecutionRunHostLoss, projectRetainedExecutionRunState } from './retainedState';
 import { buildReviewFindingsV2Payload } from '@/agent/reviews/normalize/buildReviewFindingsV2Payload';
+import { projectExecutionRunGetResponse, projectExecutionRunPublicState } from './publicState';
 
 // The observation transport is unavailable after the host has died. All
 // retained-state parsing, ownership and fallback selection remain real.
@@ -390,6 +391,78 @@ describe('execution lifecycle restart recovery', () => {
       expect(projectExecutionRunHostLoss(reopened, 22).state)
         .toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
     }
+  });
+
+  it('publishes a finished answer before transcript custody settles', async () => {
+    const firstTurn = { turnId: 'first-turn', inputIds: ['first-input'], state: 'completed' as const };
+    const waiting: ExecutionRunState = { ...state(null, 'resumable'), inputTurns: { occurrenceId: 'old-occurrence', last: firstTurn } };
+    const terminal = Promise.withResolvers<void>();
+    const controller = {
+      kind: 'backend', controllerOccurrenceId: 'old-occurrence', backend: createTestExecutionRunHostRuntime(),
+      backendSupportsResume: true, runtimeId: 'exact-thread', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '',
+      streamWriter: null, cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: true, turnCancelReason: null,
+      turnCancelEpoch: null, admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      terminalPromise: terminal.promise, resolveTerminal: terminal.resolve,
+    } satisfies ExecutionRunBackendController;
+    const runs = new Map([[waiting.runId, waiting]]);
+    const firstTranscript = Promise.withResolvers<void>();
+    const firstTranscriptEntered = Promise.withResolvers<void>();
+    const sendAcp = vi.fn(async () => {
+      firstTranscriptEntered.resolve();
+      await firstTranscript.promise;
+    });
+    const firstPublication = publishExecutionRunTurn({
+      runId: waiting.runId, turnId: firstTurn.turnId, rawText: 'First answer', finishedAtMs: 15,
+      controller, controllers: new Map([[waiting.runId, controller]]), runs, sendAcp, parentProvider: 'test.agent',
+    });
+    await firstTranscriptEntered.promise;
+    const read = () => projectExecutionRunGetResponse(runs.get(waiting.runId)!, { includeLatestToolResult: true }, {
+      projectPublicState: run => projectExecutionRunPublicState(run, controller), projectReviewFindings: async () => null,
+    });
+    expect.soft((await read()).latestToolResult).toBe('First answer');
+    firstTranscript.resolve();
+    await expect(firstPublication).resolves.toBe(true);
+
+    const secondTurn = { turnId: 'second-turn', inputIds: ['second-input'], state: 'completed' as const };
+    runs.set(waiting.runId, { ...runs.get(waiting.runId)!, inputTurns: { occurrenceId: 'old-occurrence', last: secondTurn } });
+    const secondTranscript = Promise.withResolvers<void>();
+    const secondTranscriptEntered = Promise.withResolvers<void>();
+    sendAcp.mockImplementationOnce(async () => {
+      secondTranscriptEntered.resolve();
+      await secondTranscript.promise;
+    });
+    const secondPublication = publishExecutionRunTurn({
+      runId: waiting.runId, turnId: secondTurn.turnId, rawText: 'Second answer', finishedAtMs: 16,
+      controller, controllers: new Map([[waiting.runId, controller]]), runs, sendAcp, parentProvider: 'test.agent',
+    });
+    await secondTranscriptEntered.promise;
+    expect.soft((await read()).latestToolResult).toBe('Second answer');
+    // A computer that stops now has not stored this answer yet.
+    expect(runs.get(waiting.runId)?.publishedTurn?.turnId).toBe('first-turn');
+    secondTranscript.resolve();
+    await expect(secondPublication).resolves.toBe(true);
+
+    const thirdTurn = { turnId: 'third-turn', inputIds: ['third-input'], state: 'completed' as const };
+    runs.set(waiting.runId, { ...runs.get(waiting.runId)!, intent: 'review',
+      structuredMeta: { kind: 'review_findings.v2', payload: buildReviewFindingsV2Payload({
+        ...waiting, summary: 'Earlier report', generatedAtMs: 16, findings: [] }) },
+      inputTurns: { occurrenceId: 'old-occurrence', last: thirdTurn } });
+    const thirdTranscript = Promise.withResolvers<void>();
+    const thirdTranscriptEntered = Promise.withResolvers<void>();
+    sendAcp.mockImplementationOnce(async () => {
+      thirdTranscriptEntered.resolve();
+      await thirdTranscript.promise;
+    });
+    const thirdPublication = publishExecutionRunTurn({
+      runId: waiting.runId, turnId: thirdTurn.turnId,
+      rawText: JSON.stringify({ summary: 'Third report', findings: [] }), finishedAtMs: 17,
+      controller, controllers: new Map([[waiting.runId, controller]]), runs, sendAcp, parentProvider: 'test.agent',
+    });
+    await thirdTranscriptEntered.promise;
+    expect.soft(runs.get(waiting.runId)).toMatchObject({ latestToolResult: { summary: 'Third report' },
+      structuredMeta: { payload: { summary: 'Third report' } } });
+    thirdTranscript.resolve();
+    await expect(thirdPublication).resolves.toBe(true);
   });
 
   it('restores a finished answer without publishing bare files again after host loss', async () => {

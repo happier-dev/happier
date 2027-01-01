@@ -2,6 +2,10 @@ import * as React from 'react';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionWorkTimelineHistory, type SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
+import { storage } from '@/sync/domains/state/storage';
+import { retainWorkflowRunReadDemand } from '@/sync/domains/workflows/workflowRunReadDemand';
+import { readWorkflowRunAccountChangeRunId } from '@/sync/runtime/orchestration/changesPlanner';
+import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { serverFetch } from '@/sync/http/client';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -37,6 +41,7 @@ export function useSessionWorkTimelineHistory(input: Readonly<{
         const signal = new AbortController();
         const retirement = lifetime.onRetire(() => signal.abort());
         let historyMembers = new Set([sessionId]);
+        let returnedRecipients = new Map<string, string>();
         let projectedMembers: ReadonlySet<string> | null = null;
         let reading = false;
         let pending = false;
@@ -78,6 +83,8 @@ export function useSessionWorkTimelineHistory(input: Readonly<{
             guard.check();
             if (history?.kind === 'ready') {
                 historyMembers = new Set(history.pages.flatMap(page => page.members.map(member => member.sessionId)));
+                returnedRecipients = new Map(history.pages.flatMap(page =>
+                    (page.workflowReturns ?? []).map(row => [row.runId, row.recipientSessionId] as const)));
             }
             if (lifetime.isCurrent() && !signal.signal.aborted) setResult({ lifetime, sessionId, history });
         })).catch(cause => {
@@ -85,16 +92,30 @@ export function useSessionWorkTimelineHistory(input: Readonly<{
                 setResult({ lifetime, sessionId, history: { kind: 'unavailable', status: 0, cause } });
             }
         });
+        const isWorkMember = (id: string) => historyMembers.has(id) || projectedMembers?.has(id) === true;
+        const releaseRunDemand = retainWorkflowRunReadDemand(lifetime);
         const unsubscribe = subscribeHomeAccountChange(event => {
             const timeline = event.sessionWorkTimeline;
-            if (timeline?.accountId === lifetime.scope.accountId
-                && (historyMembers.has(timeline.sessionId) || projectedMembers?.has(timeline.sessionId))) refresh();
+            if (timeline?.accountId === lifetime.scope.accountId && isWorkMember(timeline.sessionId)) refresh();
+            // The recipient can be outside this Work. The acknowledged Run update still reaches its starter.
+            if (event.workflowRunsMaterialized && event.entityIds?.some(entityId => {
+                const id = readWorkflowRunAccountChangeRunId(entityId);
+                if (!id) return false;
+                const run = storage.getState().workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary;
+                return run?.state === 'succeeded' && run.resultOutstanding === false
+                    && (run.originDeliveryAckRevision ?? 0) > 0
+                    && 'originSessionId' in run.origin && run.origin.originSessionId !== undefined
+                    && run.resultRecipientSessionId !== undefined && !isWorkMember(run.resultRecipientSessionId)
+                    && isWorkMember(run.origin.originSessionId)
+                    && returnedRecipients.get(id) !== run.resultRecipientSessionId;
+            })) refresh();
             if (event.source === 'snapshot' || (event.source === 'connected' && !event.firstConnect)) refresh();
         }, { serverIds: [lifetime.scope.serverId], reconnect: 'refresh', sessionWorkTimeline: true });
         refresh();
         return () => {
             observeProjectedMembers.current = null;
             unsubscribe();
+            releaseRunDemand();
             retirement.dispose();
             signal.abort();
         };

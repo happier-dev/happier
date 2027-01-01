@@ -283,10 +283,10 @@ describe('prepareSessionCreationTarget', () => {
       return result.ok ? result.checkout?.branchName : result;
     };
     try {
-      const first = await prepare('a');
+      const [first, second] = await Promise.all([prepare('a'), prepare('b')]);
       expect(first).toMatch(/^session-[0-9a-f]{8}$/);
       expect(await prepare('a')).toBe(first);
-      expect(await prepare('b')).not.toBe(first);
+      expect(second).not.toBe(first);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -294,11 +294,13 @@ describe('prepareSessionCreationTarget', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
     const createCheckout = vi.fn(async () => ({ success: false as const, errorCode: 'NOT_REPOSITORY' as const }));
     const draft = { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new' } as const;
-    const prepare = (path: string, automatic: boolean) => prepareSessionCreationTarget({ createCheckout, request: {
-      directory: { kind: 'path', path }, checkoutCreationDraft: { ...draft, ...(automatic ? { automatic: true as const } : {}) } } });
+    const prepare = (path: string, automatic: boolean, required?: true) => prepareSessionCreationTarget({ createCheckout, request: {
+      directory: { kind: 'path', path }, checkoutCreationDraft: { ...draft, ...(automatic ? { automatic: true as const } : {}), required } } });
     try {
       await expect(prepare(root, true)).resolves.toEqual({ ok: true, directory: root, directoryKind: 'path', directoryCreationRequired: false, checkout: null });
       await expect(prepare(root, false)).rejects.toMatchObject({ rpcErrorCode: 'checkout_unavailable' });
+      await expect(prepare(root, true, true)).rejects.toMatchObject({ rpcErrorCode: 'checkout_unavailable',
+        failureCause: { errorCode: 'NOT_REPOSITORY' } });
       createCheckout.mockClear();
       await expect(prepare(join(root, 'later'), true)).resolves.toMatchObject({ ok: true, directoryCreationRequired: true, checkout: null });
       expect(createCheckout).not.toHaveBeenCalled();
@@ -310,11 +312,13 @@ describe('prepareSessionCreationTarget', () => {
     const failure = { code: 'ref_unavailable' };
     const createCheckout = vi.fn(async () => { throw Object.assign(new Error('The selected Git ref is unavailable'), failure); });
     const draft = { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new' } as const;
-    const prepare = (automatic: boolean) => prepareSessionCreationTarget({ createCheckout, request: {
-      directory: { kind: 'path', path: root }, checkoutCreationDraft: { ...draft, ...(automatic ? { automatic: true as const } : {}) } } });
+    const prepare = (automatic: boolean, required?: true) => prepareSessionCreationTarget({ createCheckout, request: {
+      directory: { kind: 'path', path: root }, checkoutCreationDraft: { ...draft, ...(automatic ? { automatic: true as const } : {}), required } } });
     try {
       await expect(prepare(true)).resolves.toEqual({ ok: true, directory: root, directoryKind: 'path', directoryCreationRequired: false, checkout: null });
       await expect(prepare(false)).rejects.toMatchObject({ rpcErrorCode: 'checkout_failed' });
+      await expect(prepare(true, true)).rejects.toMatchObject({ rpcErrorCode: 'checkout_failed',
+        failureCause: { errorCode: 'ref_unavailable' } });
       failure.code = 'EACCES';
       await expect(prepare(true)).rejects.toMatchObject({ rpcErrorCode: 'checkout_failed' });
     } finally { await rm(root, { recursive: true, force: true }); }

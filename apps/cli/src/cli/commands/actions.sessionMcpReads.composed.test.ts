@@ -183,7 +183,12 @@ it('creates and reads a child through the inherited Session connection without s
       };
       expect(await invoke(['create', '--path', directory, '--agent', 'opencode',
         '--prompt', 'Child prompt', '--wait', '--timeout', '30'])).toEqual({
-        v: 1, ok: true, kind: 'session_create', data: { created: true, session: { id: childId }, initialInput: firstInput },
+        v: 1, ok: true, kind: 'session_create', data: {
+          created: true,
+          session: { id: childId },
+          initialInput: firstInput,
+          initialTurn: { kind: 'final_text', text: 'Child answer' },
+        },
       });
       expect(await invoke(['history', childId])).toMatchObject({
         ok: true, kind: 'session_history', data: { sessionId: childId, messages: [expect.objectContaining({ text: 'Child answer' })] },

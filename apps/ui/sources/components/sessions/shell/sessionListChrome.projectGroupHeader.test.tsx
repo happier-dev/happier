@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -137,7 +137,7 @@ const { renderScreen, standardCleanup } = await import('@/dev/testkit');
 const { HappierDisclosureChevron, HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
 const { ProjectGroupHeader, CollapsibleSectionHeader, SessionSectionHeader } = await import('./sessionListChrome');
 const { clearWorkspaceFaviconCacheForTests } = await import('@/sync/ops/workspaceFavicon');
-const { layoutHitArea, hitAreaOverlap } = await import('@/dev/testkit/harness/hitFrameReach');
+const { layoutHitArea, hitAreaOverlap, readHitArea } = await import('@/dev/testkit/harness/hitFrameReach');
 const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
 
 function flattenStyle(style: unknown): Record<string, unknown> {
@@ -775,7 +775,7 @@ describe('ProjectGroupHeader menu items', () => {
         expect(flattenStyle(row.props.style).borderWidth).toBeUndefined();
     });
 
-    it('keeps the folder disclosure visible at rest without an unlabeled offline rollup', async () => {
+    it('opens folder Work from its title and menu and folds with the visible chevron', async () => {
         platformOs = 'web';
         vi.stubGlobal('matchMedia', (query: string) => ({
             matches: query === '(pointer: fine)' || query === '(hover: hover)',
@@ -816,11 +816,82 @@ describe('ProjectGroupHeader menu items', () => {
             expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(false);
             expect.soft(chevronOpacity()).not.toBe(0);
             expect.soft(screen.findHostByTestId(`${headerId}:rollup`) === null).toBe(true);
-            // The one press target names the folder; its expanded state already says what pressing does.
+            const { router } = await import('expo-router');
+            const href = '/session-folder/folder_geometry?serverId=server_a';
             expect.soft(screen.findByProps({ testID: `${headerId}:open` }).props.accessibilityLabel).toBe('geometry');
             await act(async () => screen.findByProps({ testID: `${headerId}:open` }).props.onPress());
+            expect(router.push).toHaveBeenLastCalledWith(href);
+            expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(false);
+            const menu = dropdownMenuSpy.mock.lastCall?.[0];
+            expect(menu?.items).toContainEqual(expect.objectContaining({ id: 'open-work' }));
+            await act(async () => menu.onSelect('open-work'));
+            expect(router.push).toHaveBeenLastCalledWith(href);
+            await act(async () => screen.findByProps({ testID: `${headerId}:fold` }).props.onPress());
             expect(screen.findByType(HappierDisclosureChevron).props.expanded).toBe(true);
             expect(chevronOpacity()).not.toBe(0);
+        } finally {
+            await standardCleanup();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('marks the folder whose Work is the open tab, and no other', async () => {
+        const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+        const state = createWorkspaceState({ id: 'tab', target: { kind: 'sessions.folder', params: { folderId: 'folder_open', serverId: 'server_a' } }, pinned: false, preview: false });
+        const folder = (folderId: string) => (
+            <SessionSectionHeader title={folderId} icon={null} collapsed onToggleCollapse={() => {}} onRename={() => {}} onChangeIcon={() => {}} onRemove={() => {}}
+                item={{ type: 'header', title: folderId, headerKind: 'folder', folderId, serverId: 'server_a',
+                    workspace: { t: 'workspaceRef', serverId: 'server_a', workspaceRefId: 'workspace_a' } }} />
+        );
+        const value: React.ComponentProps<typeof WorkspaceNavigationProvider>['value'] = {
+            active: true, state, catalog: [], canGoBack: false, canGoForward: false, openHref: () => false,
+            activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+            navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+            registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+        };
+        const screen = await renderScreen(<WorkspaceNavigationProvider value={value}>{folder('folder_open')}{folder('folder_other')}</WorkspaceNavigationProvider>);
+        const selected = (id: string) => screen.findByProps({ testID: `session-folder-header-${id}:open` }).props.selected === true;
+        expect(selected('folder_open')).toBe(true);
+        expect(selected('folder_other')).toBe(false);
+    });
+
+    it('gives the folder disclosure a full touch target in a 390 point column', async () => {
+        platformOs = 'web';
+        vi.stubGlobal('matchMedia', (query: string) => ({
+            matches: query === '(pointer: coarse)', addEventListener() {}, removeEventListener() {},
+        }));
+        try {
+            const screen = await renderScreen(
+                <View style={{ width: 390 }}>
+                    <SessionSectionHeader title="Planning" collapsed={true} icon={null}
+                        item={{ type: 'header', title: 'Planning', headerKind: 'folder', folderId: 'touch',
+                            serverId: 'server_a', workspace: { t: 'workspaceRef', serverId: 'server_a', workspaceRefId: 'workspace_a' } }}
+                        onToggleCollapse={vi.fn()} onRename={() => {}} onNewSession={vi.fn()} onChangeIcon={() => {}} onRemove={() => {}} />
+                </View>,
+            );
+            const fold = screen.findHostByTestId('session-folder-header-touch:fold');
+            expect(fold).toBeTruthy();
+            const row = screen.findHostByTestId('session-folder-header-touch');
+            expect(row).toBeTruthy();
+            const rowStyle = flattenStyle(row!.props.style);
+            const drawn = readHitArea(fold!).drawn;
+            expect.soft(drawn.height).toBe(16);
+            expect.soft(Math.max(Number(rowStyle.minHeight), drawn.height + Number(rowStyle.paddingTop ?? 0)
+                + Number(rowStyle.paddingBottom ?? 0))).toBe(28);
+            const foldHit = readHitArea(fold!);
+            expect(foldHit.drawn.width).toBe(16);
+            expect(foldHit.width).toBe(44);
+            expect(foldHit.height).toBe(44);
+            expect(foldHit.insets.left).toBe(0);
+            const menu = screen.findHostByTestId('session-folder-menu-trigger-touch')!;
+            const create = screen.findHostByTestId('session-folder-new-session-touch')!;
+            const spacer = row!.children.find(node => typeof node !== 'string' && flattenStyle(node.props.style).flex === 1);
+            expect(spacer).toBeTruthy();
+            const gap = Number(flattenStyle(typeof spacer === 'object' ? spacer.props.style : undefined).minWidth)
+                + Number(flattenStyle(menu.props.style).marginLeft);
+            expect(hitAreaOverlap(foldHit, readHitArea(menu), { axis: 'horizontal', gap })).toBe(0);
+            expect(hitAreaOverlap(readHitArea(menu), readHitArea(create), { axis: 'horizontal', gap: 6 })).toBe(0);
         } finally {
             await standardCleanup();
             vi.unstubAllGlobals();
@@ -1148,7 +1219,7 @@ describe('ProjectGroupHeader menu items', () => {
                 item={{
                     type: 'header',
                     title: '/repo',
-                    subtitle: 'leeroy-mbp',
+                    subtitle: 'studio-mac',
                     headerKind: 'project',
                     groupKey: 'project:repo',
                     workspaceKey: 'legacy_repo',
@@ -1163,7 +1234,7 @@ describe('ProjectGroupHeader menu items', () => {
                 displayTitle="Important Repo"
                 hasCustomLabel={true}
                 canOpenProject={true}
-                machineDetail={{ name: 'leeroy-mbp', end: 'Offline' }}
+                machineDetail={{ name: 'studio-mac', end: 'Offline' }}
                 onOpenProject={vi.fn()}
                 onCreateSession={vi.fn()}
                 onAddFolder={vi.fn()}
@@ -1175,7 +1246,7 @@ describe('ProjectGroupHeader menu items', () => {
         );
 
         expect(screen.getTextContent()).toContain('Important Repo');
-        expect(screen.getTextContent()).toContain('leeroy-mbp');
+        expect(screen.getTextContent()).toContain('studio-mac');
         expect(screen.getTextContent()).toContain('· Offline');
     });
 

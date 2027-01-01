@@ -959,7 +959,7 @@ describe('provider machine RPC contracts', () => {
     }).success).toBe(false);
   });
 
-  it('defines a strict redacted exact-target model projection contract', () => {
+  it('reads model projection additions and preserves exact-target constraints', () => {
     const request = {
       machineId: 'machine-1',
       agentTargetKey: 'backend:codex',
@@ -1032,6 +1032,12 @@ describe('provider machine RPC contracts', () => {
       }],
     } as const;
     expect(DaemonProviderModelProjectionResponseV1Schema.parse(response)).toEqual(response);
+    expect(DaemonProviderModelProjectionResponseV1Schema.parse({
+      ...response, displayHint: 'available', groups: [{
+        ...response.groups[0], displayHint: 'available',
+        rows: [{ ...response.groups[0].rows[0], displayHint: 'available' }],
+      }],
+    })).toEqual(response);
     const combinedResponse = {
       ...response,
       combinedProjection: {
@@ -1040,13 +1046,13 @@ describe('provider machine RPC contracts', () => {
       },
     };
     expect(DaemonProviderModelProjectionResponseV1Schema.parse(combinedResponse)).toEqual(combinedResponse);
-    expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
+    expect(DaemonProviderModelProjectionResponseV1Schema.parse({
       ...combinedResponse,
       combinedProjection: {
         ...combinedResponse.combinedProjection,
         savedConnections: { ...combinedResponse.combinedProjection.savedConnections, currentSelectionRecovery: null },
       },
-    }).success).toBe(false);
+    })).toEqual(combinedResponse);
     expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
       ...response,
       groups: [{
@@ -1055,9 +1061,9 @@ describe('provider machine RPC contracts', () => {
       }],
     }).success).toBe(true);
     expect(JSON.stringify(response)).not.toContain('secret');
-    expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
+    expect(DaemonProviderModelProjectionResponseV1Schema.parse({
       ...response, groups: [{ ...response.groups[0], endpointUrl: 'https://private.example' }],
-    }).success).toBe(false);
+    })).toEqual(response);
 
     const policySupport = {
       application: {
@@ -1115,7 +1121,7 @@ describe('provider machine RPC contracts', () => {
     } as const;
     expect(DaemonProviderModelProjectionResponseV1Schema.parse(supportedResponse))
       .toEqual(supportedResponse);
-    expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
+    expect(DaemonProviderModelProjectionResponseV1Schema.parse({
       ...supportedResponse,
       groups: [{
         ...supportedResponse.groups[0],
@@ -1124,7 +1130,7 @@ describe('provider machine RPC contracts', () => {
           requestPolicySupport: { ...policySupport, endpointUrl: 'https://private.example' },
         }],
       }],
-    }).success).toBe(false);
+    })).toEqual(supportedResponse);
     expect(DaemonProviderModelProjectionResponseV1Schema.safeParse({
       ...supportedResponse,
       groups: [{

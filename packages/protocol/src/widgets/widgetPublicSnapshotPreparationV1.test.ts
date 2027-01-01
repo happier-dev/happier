@@ -6,6 +6,7 @@ import { admitWidgetCatalogueOffersV1 } from './widgetPublicProfileAdmissionV1.j
 import { createWorkBoardArtifactBoundary } from '../boards/workBoardArtifactV1.testkit.js';
 import { createWidgetDefinitionArtifactPortV1, type WidgetDefinitionArtifactTransportV1 } from './widgetDefinitionArtifactV1.js';
 import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from './widgetDefinitionV1.js';
+import { PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1 } from './publicProfileWidgetPresetsV1.js';
 import { compileWidgetAreaPublicProfileLayoutV1 } from './widgetPublicSnapshotPreparationV1.js';
 import { WidgetPublicSnapshotPresentationV1Schema } from './widgetPublicSnapshotV1.js';
 import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, WidgetAreaLayoutV1Schema, type WidgetAreaLayoutV1 } from './widgetSurfaceArtifactV1.js';
@@ -19,7 +20,7 @@ const definition = (): WidgetDefinitionV1 => WidgetDefinitionV1Schema.parse({ v:
     body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Private live body' } } },
     provenance: { source: { kind: 'authored' } } });
 const area = (): WidgetAreaLayoutV1 => WidgetAreaLayoutV1Schema.parse({ v: 1,
-    surface: { serverId: 'home', accountId: 'owner', owner: { kind: 'corePage', pageId: 'public-profile', area: 'main' } },
+    surface: { serverId: 'home', accountId: 'owner', owner: { kind: 'corePage', pageId: 'public-profile', area: 'main', layoutId: PUBLIC_PROFILE_LAYOUT_PRESET_IDS_V1[0] } },
     items: [{ kind: 'group', id: 'group', title: 'Shared facts', width: 'full', frameStyle: 'plain', dividers: 'none',
         children: [{ kind: 'widget', instance: { v: 1, id: 'days', definition: { kind: 'artifact', artifactId: 'shared-days' }, bindings: {} } }] }] });
 
@@ -65,10 +66,13 @@ describe('public widget snapshot preparation', () => {
             .toMatchObject({ instance });
         expect(reopened.items.find(item => item.kind === 'widget' && item.instance.id === instance.id))
             .not.toHaveProperty('instance.networkOverride');
-        expect(await compileWidgetAreaPublicProfileLayoutV1(reopened, {
+        const compiled = await compileWidgetAreaPublicProfileLayoutV1(reopened, {
             resolveDefinition: () => definitions.get(saved.id), resolveInstalledView: () => null,
-        })).toMatchObject({ items: [{ id: instance.id, presentation: kind === 'html' ? presentation
-            : { kind: 'usage', widgetId: 'usage_rhythm', inputs: { style: 'sky' } } }] });
+        });
+        expect(compiled.items.find(item => item.id === instance.id)).toMatchObject({
+            presentation: kind === 'html' ? presentation
+                : { kind: 'usage', widgetId: 'usage_rhythm', inputs: { style: 'sky' } },
+        });
     });
 
 
@@ -93,6 +97,7 @@ describe('public widget snapshot preparation', () => {
                 validateValue: async () => ({ status: 'valid' }),
             }),
         });
+        const originalItems = (await from.read()).items;
         const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: surface.serverId };
         expect(await executor.execute('widgets.item.add', { surface, instance }, context)).toMatchObject({ ok: true });
         expect(await executor.execute('widgets.item.move', { ref: { surface, instanceId: instance.id },
@@ -102,7 +107,7 @@ describe('public widget snapshot preparation', () => {
         expect((await homeHubArtifacts.read()).items).toContainEqual(expect.objectContaining({
             instance: { ...instance, networkOverride: { network: 'none' } },
         }));
-        expect((await from.read()).items).toHaveLength(0);
+        expect((await from.read()).items).toEqual(originalItems);
     });
 
     it('copies an authored Artifact declaration and leaves the reviewed edition independent of later edits and deletion', async () => {
@@ -119,7 +124,7 @@ describe('public widget snapshot preparation', () => {
         const copied = await compileWidgetAreaPublicProfileLayoutV1(area(), sources);
         expect(copied).toEqual({ v: 1, items: [{ kind: 'group', id: 'group', title: 'Shared facts', width: 'full',
             frameStyle: 'plain', dividers: 'none', children: [{ kind: 'widget', id: 'days', title: 'Days', size: 'medium',
-                frameStyle: 'card', presentation }] }] });
+                frameStyle: 'plain', presentation }] }] });
         expect(JSON.stringify(copied)).not.toContain('Private live body');
         await port.update('shared-days', { publicPresentation: null });
         expect(await port.get('shared-days')).not.toHaveProperty('publicPresentation');
@@ -127,6 +132,14 @@ describe('public widget snapshot preparation', () => {
             code: 'widget_public_presentation_unavailable', instanceId: 'days' });
         await port.delete('shared-days');
         expect(copied.items[0]).toMatchObject({ children: [{ presentation }] });
+    });
+
+    it('leaves a built-in without a name of its own for the page to name, and copies the name a person gave', async () => {
+        const named = (id: string, displayName?: string) => ({ kind: 'widget' as const, instance: { v: 1 as const, id,
+            definition: { kind: 'builtin' as const, id: 'usage_daily' }, bindings: {}, ...(displayName ? { displayName } : {}) } });
+        const compiled = await compileWidgetAreaPublicProfileLayoutV1({ ...area(), items: [named('default'), named('own', 'My days')] },
+            { resolveDefinition: () => null, resolveInstalledView: () => null });
+        expect(compiled.items.map(item => item.title)).toEqual([undefined, 'My days']);
     });
 
     it('copies builtin presentation choices and refuses private pins, group contexts and unsupported bodies', async () => {
@@ -189,9 +202,12 @@ describe('public widget snapshot preparation', () => {
         expect(written).toMatchObject({ ok: true });
         const reopened = await layout.read();
         expect(reopened.items).toContainEqual(expect.objectContaining({ id: input.group.id, children: [{ kind: 'widget', instance, size: 'full' }] }));
-        expect(await compileWidgetAreaPublicProfileLayoutV1(reopened, {
+        const compiled = await compileWidgetAreaPublicProfileLayoutV1(reopened, {
             resolveDefinition: ref => definitions.get(ref.artifactId), resolveInstalledView: () => null,
-        })).toMatchObject({ items: [{ id: input.group.id, children: [{ id: instance.id, size: 'full', presentation }] }] });
+        });
+        expect(compiled.items.find(item => item.id === input.group.id)).toMatchObject({
+            children: [{ id: instance.id, size: 'full', presentation }],
+        });
     });
 
     it('keeps the public declaration closed and rejects executable and precomputed private data', () => {

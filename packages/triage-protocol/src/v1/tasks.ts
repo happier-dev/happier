@@ -9,7 +9,7 @@ import {
     TriageSourceScopeUnitIdV1Schema,
 } from './identity.js';
 import { TriageConfiguredSourceInstanceV1Schema, TriageConfiguredSourceConnectedAccountInstanceV1Schema, TriageConfiguredSourceCredentialInstanceV1Schema } from './instances.js';
-import { TriageSourcePresentObservationV1Fields } from './observations.js';
+import { TriageSourcePresentObservationV1Fields, TriageTaskFieldV1Schema } from './observations.js';
 import { TriageSourceFailureV1Schema } from './diagnostics.js';
 import { TRIAGE_SINGLE_LINE_STRING_PATTERN_V1 } from './bounds.js';
 import { TriageTaskVersionV1Schema } from './listSourceSchemas.js';
@@ -24,6 +24,7 @@ const taskLabelValue = defineProtocolString({ minLength: 1, pattern: TRIAGE_SING
 const taskFields = {
     title: defineProtocolString({ minLength: 1 }).optional(),
     body: defineProtocolString().optional(),
+    howTested: defineProtocolString().optional(),
     assigneeIds: TriageAssigneeIdsV1Schema.optional(),
     labelIds: defineProtocolArray(taskLabelValue).optional(),
     // A scope may be a provider route (GitHub owner/repository is up to 140
@@ -65,6 +66,8 @@ function createInput<TInput, TOutput>(instance: ProtocolComposableSchema<TInput,
         placeId: TriageSourceScopeUnitIdV1Schema.optional(),
         /** A source-owned initialStatuses id; omission retains the source's default. */
         initialStatusId: TriageIdentifierV1ProtocolSchema.optional(),
+        /** Caller-generated issue UUID for sources that support exact create recovery. */
+        requestedId: defineProtocolString({ pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' }).optional(),
     }, { policy: 'closed' });
 }
 const taskVersionPrecondition = { expectedVersion: TriageTaskVersionV1Schema.optional() };
@@ -122,9 +125,27 @@ export const TriageTaskWriteInvocationFailureV1Schema = defineProtocolUnion([tas
 export type TriageTaskWriteInvocationFailureV1 = ReturnType<typeof TriageTaskWriteInvocationFailureV1Schema.parse>;
 
 export const TriageTaskWriteResultV1Schema = defineProtocolUnion([
-    defineProtocolObject({ kind: defineProtocolLiteral('applied'), observation }, { policy: 'closed' }),
+    defineProtocolObject({
+        kind: defineProtocolLiteral('applied'), observation, unappliedNotes: defineProtocolString().optional(),
+        unappliedFields: defineProtocolArray(TriageTaskFieldV1Schema).optional(),
+    }, { policy: 'closed' }),
     taskWriteRefusedSchema,
     taskWriteUncertainSchema,
     defineProtocolObject({ kind: defineProtocolLiteral('failed'), failure: TriageSourceFailureV1Schema }, { policy: 'closed' }),
 ]);
 export type TriageTaskWriteResultV1 = ReturnType<typeof TriageTaskWriteResultV1Schema.parse>;
+
+/** The edition that the current return can merge. The write still checks permission and the Task version. */
+export function projectTriageTaskReturnMergeV1(todo: Readonly<{
+    state?: string;
+    access?: string;
+    version?: number;
+    lastReturned?: Readonly<{ version: number }>;
+    handoff?: Readonly<{ returnVersion?: number; mergeCommitSha?: string; prRef: Readonly<{ url: string }> }>;
+}>) {
+    const { handoff, lastReturned, version } = todo;
+    if (todo.access === 'view' || todo.state !== 'ready_for_review' || version === undefined
+      || handoff === undefined || lastReturned === undefined || handoff.returnVersion !== lastReturned.version
+      || handoff.mergeCommitSha !== undefined) return null;
+    return { returnVersion: lastReturned.version, pullRequestUrl: handoff.prRef.url, expectedVersion: version };
+}

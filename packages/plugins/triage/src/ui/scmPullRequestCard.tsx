@@ -5,7 +5,7 @@ import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type {
   SessionPullRequestBindingResultV1,
   SessionPullRequestVisitorTextV1,
-  SessionPullRequestWatchPolicyV1,
+  SessionPullRequestWatchInputPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 import {
   Button,
@@ -34,6 +34,7 @@ import { usePullRequestWatchConfigureV1 } from '../sessions/pullRequestGlance/us
 import { PendingApprovalLine } from '../sessions/pullRequestGlance/PendingApprovalLine.js';
 import { usePullRequestGlanceNavigationV1 } from '../sessions/pullRequestGlance/useGlanceNavigation.js';
 import { usePullRequestOperationsV1 } from '../sessions/pullRequestGlance/usePullRequestOperations.js';
+import { TriageMergedTaskLeftOpen } from './detail/taskReturned.js';
 import { TriageSourceWriteCluster } from './header/sourceWriteCluster.js';
 
 function branchChecksText(text: ReturnType<typeof usePluginTranslation>, state: string): string {
@@ -306,7 +307,7 @@ function BoundBody(
     sessionId: string | null;
     linkEvent: LinkEvent | undefined;
     configuring: boolean;
-    onConfigure(policy: SessionPullRequestWatchPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
+    onConfigure(policy: SessionPullRequestWatchInputPolicyV1, visitorText?: SessionPullRequestVisitorTextV1): void;
     onUnlink(): void;
     onContinueFixing(): unknown;
     onOpenLatest: (() => void) | null;
@@ -322,7 +323,7 @@ function BoundBody(
     () => (serverId !== null && props.sessionId !== null ? { serverId, sessionId: props.sessionId } : null),
     [props.sessionId, serverId],
   );
-  const { primaryWrite } = usePullRequestOperationsV1(props.sessionId, props.binding.bindingId, props.signal);
+  const { primaryWrite, mergedTask } = usePullRequestOperationsV1(props.sessionId, props.binding.bindingId, props.signal);
   return (
     <Stack gap="medium">
       {props.linkEvent !== undefined && session !== null ? (
@@ -348,6 +349,7 @@ function BoundBody(
         onOpenProvider={props.onOpenProvider}
         onReconnect={props.onReconnect}
       />
+      <TriageMergedTaskLeftOpen task={mergedTask} signal={props.signal} />
       {primaryWrite === null ? null : <TriageSourceWriteCluster write={primaryWrite} />}
       {primaryWrite?.feedback}
     </Stack>

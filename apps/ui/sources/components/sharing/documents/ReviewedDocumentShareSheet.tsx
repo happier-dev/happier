@@ -15,7 +15,8 @@ import type { ShareGrantRowModel, SharePrincipalPresentation, ShareSheetActions,
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
-import { createDocumentShareAdapter, documentShareAccessLabel } from './documentShareAdapter';
+import { createDocumentShareAdapter } from './documentShareAdapter';
+import { documentShareAccessLabel } from './documentShareLevels';
 import { useDocumentShareController } from './useDocumentShareController';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
 import { CopyValueField } from '@/components/ui/copy/CopyValueField';
@@ -33,7 +34,7 @@ export type ReviewedDocumentShareSelection = Readonly<{
         shown: React.ReactNode | ((chosen: readonly SharePrincipalPresentation[],
             readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => React.ReactNode);
         /** It goes back to a Task: its readers are chosen by name, never through a link. */
-        toTask?: Readonly<{ suggested: readonly SharePrincipalPresentation[]; ready: boolean;
+        toTask?: Readonly<{ suggested: readonly SharePrincipalPresentation[]; ready: (selected: readonly SharePrincipalPresentation[]) => boolean;
             /** Who was given the copy although it isn't on the Task yet; `again` finishes that return. */
             given?: readonly string[]; /** All of `given` can open the copy already. */ open: boolean; again: boolean }>;
     }>;
@@ -112,7 +113,8 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const profile = useShareViewerProfile(props.scope);
     // A version goes out as a copy of the person's own, so who can't open it is known before anybody gets it.
     const readiness = useShareRecipientReadiness(props.scope, version ? selected : NOBODY);
-    const baseAdapter = createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description,
+    const baseAdapter = createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind,
+            description: [props.description, props.previousPictureMayRemain ? t('files.pane.page.previousPictureMayRemain') : undefined].filter(Boolean).join('\n') || undefined,
             grants: owned ? audience.grants : EMPTY_GRANTS, loading: audience.loading, ...(audience.issue && !unreleased ? { issue: audience.issue } : {}),
             ...(notice ? { notice } : {}),
             readOnly: !audience.loading && !audience.issue && !owned, retryContent: audience.retryContent });
@@ -154,7 +156,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     // This sheet shares a version; levels are changed on the template's page.
     const levelHeld: ShareUiReason = { code: 'level_held_while_sharing', message: t(version ? 'shareSheet.documents.version.level' : 'botTemplates.levelHeldWhileSharing') };
     // A new version reaches everyone who has it already; a first release needs somebody to reach.
-    const canSubmit = editable && (toTask ? toTask.ready && selected.length > 0 : owned || selected.length > 0 || signedInLink);
+    const canSubmit = editable && (toTask ? selected.length > 0 && toTask.ready(selected) : owned || selected.length > 0 || signedInLink);
     const submit = async () => {
         if (!canSubmit) return;
         setPending(true); setFailureMessage(null);

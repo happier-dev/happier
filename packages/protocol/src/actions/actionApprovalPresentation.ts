@@ -1,6 +1,7 @@
-import { DiscussionAddressV1Schema } from '../discussions/references.js';
+import { DiscussionAddressV1Schema, DiscussionSessionParticipantRefV1Schema } from '../discussions/references.js';
+import { DiscussionModelParticipantRefV1Schema } from '../discussions/participants.js';
 import { ManagedSessionPlacementV1Schema } from '../teams/managedSessionDefaultsV1.js';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from './actionIds.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { MachineReachabilityConfigureResultV1Schema, readMachineReachabilityResultWarnings } from '../machines/reachability/actionsV1.js';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '../machines/reachability/actionIdsV1.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -36,7 +37,7 @@ import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../s
 import { StoredApprovalRequestSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, type StoredApprovalRequestV2, type ApprovalExecutionOriginV1, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '../approvals/targetActionApprovalRequestV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
-import { evaluateInputPredicate, InputPathSchema, readInputPath } from '../inputs/inputPredicates.js';
+import { evaluateInputPredicate, InputPathSchema, readInputPath, readInputPredicatePaths } from '../inputs/inputPredicates.js';
 import type { PluginActionConfirmationV2 } from '../plugins/actions/v2.js';
 import type { PluginLocalizedStringV2 } from '../plugins/contributions/publicTypes.js';
 import { resolvePluginLocalizedStringV2Text } from '../plugins/contributions/publicTypes.js';
@@ -79,7 +80,9 @@ import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.j
 import { CREW_CREATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import { ROLE_CREATE_ACTION_ID_V1 } from '../prompts/roles/roleActionIdsV1.js';
 import { PROFILE_CREATE_ACTION_ID_V1 } from '../profiles/profileActionIdsV1.js';
-import { ARTIFACT_FOLDER_CREATE_ACTION_ID_V1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { ARTIFACT_FOLDER_CREATE_ACTION_ID_V1, isSharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
+import { PluginCollectionContractRefV1Schema } from '../plugins/data/collectionContractRefV1.js';
+import { isPluginCollectionSharingActionIdV1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { MACHINE_POOL_ACTION_IDS_V1, MACHINE_POOL_CREATE_ACTION_ID_V1 } from '../machines/pools/actionIdsV1.js';
 import { MachinePoolUpdateActionInputV1Schema } from '../machines/pools/v1.js';
 import {
@@ -175,7 +178,7 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
       : projectTargetActionApprovalInput(input, target.data.secretInputPaths)?.input ?? null;
     // Public readers check a closed schema. The approval review reads the stored request.
     const { answeringApp: _answeringApp, messageActionReference: _message, askedForSavedData: _askedForSavedData,
-      ...disclosed } = target.data;
+      approvalPreparation: _preparation, ...disclosed } = target.data;
     return {
       ...disclosed,
       input: projectInput(target.data.input),
@@ -196,6 +199,7 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   const disclosed: Record<string, unknown> = Object.fromEntries(Object.keys(builtIn.v === 2 ? ApprovalRequestV2Schema.shape : ApprovalRequestV1Schema.shape)
     .filter(key => key !== 'environmentApprovalScope' && key !== 'settledReceiptV1' && key !== 'launchProfile'
       && key !== 'admittedPresetSecretBindingsV1' && key !== 'admittedSessionRolesV1'
+      && key !== 'admittedSessionBirthSettings'
       && key !== 'startedCrewRunRow' && key !== 'startedCrewRunRole' && Object.hasOwn(builtIn, key))
     .map(key => [key, Reflect.get(builtIn, key)]));
   const actionId = ActionIdSchema.safeParse(builtIn.actionId);
@@ -287,7 +291,7 @@ export type ApprovalActionFieldRow =
     /** A schema version argument: present, but read only when asked for. */
     technical?: true;
     /** The Action's author lifts this operand above a folded question's Details line. */
-    lead?: true;
+    lead?: boolean;
     /** Several matches of a lifted operand, one reading each, so a folded question can show the first few. */
     values?: readonly string[];
   }>
@@ -313,12 +317,24 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'homeAccount'; id: string }>
   /** A Discussion, read by the title its viewer can read. */
   | Readonly<{ kind: 'discussion'; id: string }>
+  /** An agent started for a Discussion, read by the name that Discussion shows for it. */
+  | Readonly<{ kind: 'discussionParticipant'; id: string; discussionId: string }>
+  /** One message of a Discussion, read by its first words. */
+  | Readonly<{ kind: 'discussionMessage'; id: string; discussionId: string }>
+  /** A file in one message of a Discussion, read by its name. */
+  | Readonly<{ kind: 'discussionFile'; id: string; discussionId: string; messageId: string }>
+  /** A Task or another source's item on a Board, by the Board's own address for it. */
+  | Readonly<{ kind: 'boardTask'; id: string; serverId: string }>
+  /** What a Project shares from, read by the Project's name. */
+  | Readonly<{ kind: 'projectSource'; id: string }>
   /** A review comment, read by its finding's title or the first line it says. */
   | Readonly<{ kind: 'reviewComment'; id: string }>
   /** A Store listing, read by its public title. `elsewhere`: it isn't on the reviewing Home's Index, so only its link name says which. */
   | Readonly<{ kind: 'storeListing'; id: string; elsewhere?: true }>
-  /** A saved database connection, read by the name its owner gave it. */
-  | Readonly<{ kind: 'databaseConnection'; id: string; ownerAccountId: string }>
+  /** One item a plugin keeps (a saved database connection), read by the name its owner gave it. Without an owner it is the reviewer's own. */
+  | Readonly<{ kind: 'collectionItem'; id: string; pluginId: string; collectionId: string; ownerAccountId?: string }>
+  /** A shared folder, read by the name every person it is shared with sees. */
+  | Readonly<{ kind: 'artifactSharedFolder'; id: string }>
   /** A saved Home layout item, read through the presenting Account's existing layout projection. */
   | Readonly<{ kind: 'homeLayoutItem'; id: string }>
   | Readonly<{ kind: 'homeSetupStep'; id: string }>
@@ -363,8 +379,10 @@ export type ApprovalActionReference =
   /** `makesMachine`: approving makes a machine from it, so its row also says where, how big and who pays. */
   | Readonly<{ kind: 'machinePreset'; id: string; homeId?: string; makesMachine?: true }>
   | Readonly<{ kind: 'machinePool'; id: string }>
-  /** A Session preset, saved or built in, read by its name. */
-  | Readonly<{ kind: 'launchProfile'; id: string }>
+  /** A Session preset, saved or built in, read by its name; `displayName` is the name the request recorded. */
+  | Readonly<{ kind: 'launchProfile'; id: string; displayName?: string }>
+  /** A Role, read by its name. */
+  | Readonly<{ kind: 'role'; id: string }>
   | Readonly<{ kind: 'artifact' | 'skill'; id: string; unavailableWithoutName?: true }>
   | Readonly<{ kind: 'mcpServer' | 'project' | 'agent' | 'registrySource' | 'builtinWidget'; id: string }>
   /** A usage source, named live by its Machine. Its folder path never travels in the request. */
@@ -386,12 +404,15 @@ export type ApprovalActionReference =
 const SESSION_REFERENCE_KEYS = new Set([
   'sessionId', 'managerSessionId', 'expectedManagerSessionId', 'leadSessionId', 'expectedLeadSessionId',
   'sourceSessionId', 'targetSessionId', 'returnToSessionId',
-  'underSessionId', 'parentSessionId', 'originSessionId',
+  'underSessionId', 'parentSessionId', 'originSessionId', 'workSessionId', 'mentionedSessionIds',
 ]);
 
 const PRINCIPAL_OPERAND_REFERENCES = new Map<string, 'account' | 'team'>([
   ['initialOwnerAccountId', 'account'],
   ['recipientAccountId', 'account'],
+  ['ownerAccountId', 'account'],
+  ['mentionedAccountIds', 'account'],
+  ['requiredReviewerAccountIds', 'account'],
   ['primaryTeamId', 'team'],
 ]);
 
@@ -521,6 +542,15 @@ function readApprovalDiscussionReference(value: unknown): ApprovalActionReferenc
   return address.success ? { kind: 'discussion', id: address.data.discussionId } : undefined;
 }
 
+/** A Discussion's Session reads by its title; an agent it started, by the name the Discussion shows for that slot. */
+function readApprovalDiscussionParticipantReference(value: unknown, input: unknown): ApprovalActionReference | undefined {
+  const session = DiscussionSessionParticipantRefV1Schema.safeParse(value);
+  if (session.success) return { kind: 'session', id: session.data.sessionId };
+  const agent = DiscussionModelParticipantRefV1Schema.safeParse(value);
+  return agent.success && isRecord(input) && typeof input.discussionId === 'string'
+    ? { kind: 'discussionParticipant', id: agent.data.participantSlotId, discussionId: input.discussionId } : undefined;
+}
+
 /** An identifier assigned by this request cannot be used to read an existing record. */
 function describeCreatedIdentityPath(actionId: string): string | undefined {
   switch (actionId) {
@@ -538,6 +568,7 @@ function describeCreatedIdentityPath(actionId: string): string | undefined {
 
 /** A host Action's own reading of one of its operands, ahead of the readings every Action shares. */
 function describeActionSpecificApprovalReference(actionId: string, field: ActionInputFieldHint, value: unknown, input: unknown): ApprovalActionReference | undefined {
+  if (actionId.startsWith('discussion.') && field.path === 'participant') return readApprovalDiscussionParticipantReference(value, input);
   if (typeof value !== 'string' || !value.trim()) return undefined;
   if (field.path === 'taskId' && INTERNAL_TASK_ACTION_IDS.some(id => id === actionId)) {
     const ownerAccountId = isRecord(input) && typeof input.ownerAccountId === 'string' ? input.ownerAccountId.trim() : '';
@@ -556,6 +587,19 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     return { kind: field.path === 'groupId' ? 'group' : 'teamMembership', id: value.trim(), teamId: input.teamId.trim() };
   }
   if (actionId.startsWith('artifact.') && field.path === 'artifactId') return { kind: 'artifact', id: value };
+  if (actionId.startsWith('artifact.') && field.path === 'projectSourceId') return { kind: 'projectSource', id: value };
+  if (isSharedArtifactFolderActionIdV1(actionId) && (field.path === 'folderId' || field.path === 'parentId')) return { kind: 'artifactSharedFolder', id: value };
+  if (isPluginCollectionSharingActionIdV1(actionId) && field.path === 'rowId' && isRecord(input)) {
+    const collection = PluginCollectionContractRefV1Schema.safeParse(input.collectionRef);
+    return collection.success
+      ? { kind: 'collectionItem', id: value, pluginId: collection.data.pluginId, collectionId: collection.data.collectionId } : undefined;
+  }
+  if (actionId.startsWith('discussion.') && isRecord(input) && typeof input.discussionId === 'string') {
+    if (field.path === 'messageId') return { kind: 'discussionMessage', id: value, discussionId: input.discussionId };
+    if (field.path === 'blobId' && typeof input.messageId === 'string') {
+      return { kind: 'discussionFile', id: value, discussionId: input.discussionId, messageId: input.messageId };
+    }
+  }
   if (actionId.startsWith('crews.') && field.path === 'crewId') return { kind: 'artifact', id: value };
   // A saved Role is its Artifact; a built-in one has a readable id and is changed through roles.override.*.
   if ((actionId === 'roles.update' || actionId === 'roles.delete') && field.path === 'roleId') return { kind: 'artifact', id: value };
@@ -927,6 +971,10 @@ type ApprovalStructuredReferences = Readonly<{
   technicalPaths?: readonly string[];
 }>;
 
+const LEADING_ITEM_MEMBERS = [['teamGroupId', 'approvals.teamFields.group'], ['teamMembershipId', 'teams.credentials.limits.subject.member'],
+  ['accountId', 'shareSheet.person'], ['sessionId', 'widgetAdd.inputLabels.session'],
+  ['profileId', 'Preset'], ['roleId', 'Role'], ['agentTarget', 'Agent']] as const;
+
 function appendApprovalStructuredEntries(
   key: string | undefined,
   label: string,
@@ -953,7 +1001,9 @@ function appendApprovalStructuredEntries(
   const declaredReference = references?.referenceForField?.(references.path, value, references.input, references.parent)
     ?? (field ? readApprovalSavedSecretReference('', undefined, value, field.inputType) : undefined);
   if (declaredReference) {
-    output.push({ label, value: formatApprovalEntryValue(key, value), depth, reference: declaredReference });
+    // An address of several parts has no literal of its own: its exact value is the id it names.
+    output.push({ label, value: isRecord(value) && 'id' in declaredReference && declaredReference.id ? declaredReference.id
+      : formatApprovalEntryValue(key, value), depth, reference: declaredReference });
     return;
   }
   // The placement uses its ordinary name and keeps the address of the Home it belongs to.
@@ -971,13 +1021,18 @@ function appendApprovalStructuredEntries(
     output.push({ label: 'common.homeProductName', value: homeId, depth, reference: { kind: 'home', id: homeId } });
     return;
   }
-  const groupId = key === undefined && isRecord(value) && typeof value.teamGroupId === 'string' ? value.teamGroupId : null;
-  const groupReference = groupId !== null ? references?.referenceForField?.(`${references.path}.teamGroupId`, groupId, references.input, value) : undefined;
-  if (groupReference?.kind === 'group' && isRecord(value)) {
-    output.push({ label: 'approvals.teamFields.group', value: null, depth, reference: groupReference });
-    const { teamGroupId: _named, ...members } = value;
-    appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
-    return;
+  // An item of a list that names whom or what it is about leads with that name, not with its place in the list.
+  const lead = key === undefined && isRecord(value) ? LEADING_ITEM_MEMBERS.find(([member]) => typeof value[member] === 'string'
+    || member === 'agentTarget' && isRecord(value[member])) : undefined;
+  if (lead && isRecord(value)) {
+    const [member, leadLabel] = lead;
+    const { [member]: id, ...members } = value;
+    const reference = references?.referenceForField?.(`${references.path}.${member}`, id, references.input, value);
+    if (reference) {
+      output.push({ label: leadLabel, value: reference.kind === 'group' ? null : isRecord(id) && 'id' in reference ? reference.id : String(id), depth, reference });
+      appendApprovalStructuredMembers(members, depth + 1, output, widgetStructure, references);
+      return;
+    }
   }
   const selectedOptions = field ? readApprovalSelectedOptions(field, [value], references?.context?.localizeFieldChoice) : undefined;
   if (selectedOptions) {
@@ -1059,10 +1114,11 @@ function appendApprovalStructuredEntries(
     });
     return;
   }
-  const account = !widgetStructure ? readApprovalConnectedAccountTarget(value) : undefined;
+  const account = !widgetStructure
+    ? readApprovalConnectedAccountTarget(value)?.reference ?? readApprovalConnectedAccountReference(value) : undefined;
   if (account) {
-    // A connected-service binding reads as the Account or pool it names; its plugin, local and group ids stay in Technical details.
-    output.push({ label, value: account.id, depth, reference: account.reference });
+    // A connected-service binding or reference reads as the Account or pool it names; its plugin, local and group ids stay in Technical details.
+    output.push({ label, value: account.id, depth, reference: account });
     return;
   }
   const stamped = !widgetStructure ? readApprovalStampedValue(value) : null;
@@ -1455,10 +1511,17 @@ function describeUndeclaredContributedInput(value: unknown, localId: string, pat
 
 function readApprovalSelectedOptions(field: ActionInputFieldHint, values: readonly unknown[],
   localize?: ApprovalPresentationContext['localizeFieldChoice']): readonly Pick<ActionInputOption, 'label' | 'labelKey'>[] | undefined {
-  const localizeOption = (option: ActionInputOption): Pick<ActionInputOption, 'label' | 'labelKey'> => {
+  const localizeOption = (option: Pick<ActionInputOption, 'label' | 'labelKey'>): Pick<ActionInputOption, 'label' | 'labelKey'> => {
     const label = option.labelKey ? undefined : localize?.(option.label);
     return label && label !== option.label ? { label } : option;
   };
+  // Emptied, this list ends a rule: that is the change under review, never an empty value to put aside.
+  if (field.path.split('.').at(-1) === 'requiredReviewerAccountIds' && values.length === 1 && isEmptyApprovalValue(values[0])) {
+    return [{ label: 'Nobody', labelKey: 'teams.settings.option.nobody' }];
+  }
+  if (field.emptyValue && values.length === 1 && values[0] === field.emptyValue.value) {
+    return [localizeOption(field.emptyValue)];
+  }
   if (field.widget === 'select' && values.length === 1) {
     const option = field.options?.find(candidate => candidate.value === values[0]);
     return option ? [localizeOption(option)] : undefined;
@@ -1489,6 +1552,8 @@ type ReviewedWorkflowTrigger = NonNullable<WorkflowTriggerApproval['trigger']>;
 export type WorkflowTriggerApprovalLabels = Readonly<{
   when: string; folder: string; runsOn: string; disabled: string;
   summarize: (trigger: ReviewedWorkflowTrigger) => string;
+  /** The title an Action's own declaration gives it, or null when this reader does not know the Action. */
+  actionTitle?: (actionId: string) => string | null;
 }>;
 
 function formatReviewedTrigger(trigger: ReviewedWorkflowTrigger): string {
@@ -1544,6 +1609,28 @@ export function formatWorkflowTriggerApprovalSummary(change: WorkflowTriggerAppr
   return change.added?.trigger.enabled === false ? `${summary} · ${labels.disabled}` : summary;
 }
 
+/**
+ * The Actions a request's own steps run, when every step only passes the request's inputs on: their declared titles and
+ * the inputs then say all of it. A step that carries a value of its own (a command, a message) keeps its whole definition in view.
+ */
+function readTriggerPassThroughActionIds(target: NonNullable<WorkflowTriggerApproval['added']>['target']): readonly string[] | null {
+  if (target?.kind !== 'inline') return null;
+  const actionIds = target.definition.blocks.flatMap(block => block.kind === 'action'
+    && Object.values(block.input ?? {}).every(value => isRecord(value) && value.kind === 'input') ? [block.actionId] : []);
+  return actionIds.length > 0 && actionIds.length === target.definition.blocks.length ? actionIds : null;
+}
+
+/** The connected accounts these inputs name, or null when they say anything else than accounts and record ids. */
+function readInputAccountReferences(value: unknown, key?: string): readonly ApprovalActionReference[] | null {
+  const account = readApprovalConnectedAccountTarget(value)?.reference ?? readApprovalConnectedAccountReference(value);
+  if (account) return [account];
+  if (typeof value === 'string' && key !== undefined && /[a-z]Id$/.test(key)) return [];
+  if (!Array.isArray(value) && !isRecord(value)) return null;
+  const members = Array.isArray(value) ? value.map(item => readInputAccountReferences(item))
+    : Object.entries(value).map(([member, item]) => readInputAccountReferences(item, member));
+  return members.every(member => member !== null) ? members.flat() : null;
+}
+
 /** One disclosure of admitted trigger operands, used by review cards and text readers. */
 function presentWorkflowTriggerApproval(
   input: WorkflowTriggerApprovalInput,
@@ -1555,10 +1642,26 @@ function presentWorkflowTriggerApproval(
   if (!change) return presentation;
   const { added, updated } = change;
   const value = formatWorkflowTriggerApprovalSummary(change, labels);
+  const actionIds = readTriggerPassThroughActionIds(added?.target);
+  const display = added && 'display' in added ? added.display : undefined;
+  const accounts = actionIds && added && 'inputs' in added ? readInputAccountReferences(added.inputs) : null;
+  // What a request with steps of its own says about itself, and the accounts it uses, are what the person decides about.
+  const description = added?.target?.kind === 'inline' ? display?.description?.trim() : undefined;
+  const lead = description ? { lead: true as const } : {};
   return { ...presentation, rows: [
-    ...(value ? [{ kind: 'value' as const, path: 'trigger.summary', title: labels.when, value }] : []),
+    ...(description ? [{ kind: 'value' as const, path: 'display.description', title: 'Description', value: description, ...lead }] : []),
+    ...(accounts?.length ? [{ kind: 'value' as const, path: 'inputs.accounts', title: 'Account', value: accounts.map(({ id }) => id).join(', '), ...lead,
+      entries: accounts.map((reference, index) => ({ label: String(index + 1), value: reference.id, depth: 0, reference })) }] : []),
+    ...(value ? [{ kind: 'value' as const, path: 'trigger.summary', title: labels.when, value, ...lead }] : []),
+    ...(actionIds ? [{ kind: 'value' as const, path: 'target.steps', title: 'Steps',
+      value: actionIds.map(id => labels.actionTitle?.(id) ?? findActionSpec(id)?.title ?? id).join(', ') }] : []),
     ...presentation.rows.flatMap((row): typeof presentation.rows => {
       if (row.kind !== 'value') return [row];
+      if (row.path === 'target' && actionIds || row.path === 'inputs' && accounts?.length) return [{ ...row, technical: true,
+        ...(row.entries ? { entries: row.entries.map(entry => ({ ...entry, technical: true as const })) } : {}) }];
+      if (row.path === 'display' && description && display) return [{ ...row, technical: true },
+        // The steps' own titles already say what runs; a name beside them would say it twice.
+        ...(actionIds ? [] : [{ kind: 'value' as const, path: 'display.name', title: 'Name', value: display.name }])];
       if (row.path === 'project' && added?.project) {
         const reference = describeWorkflowRunsOnReference(added.project);
         return [{ ...row, technical: true },
@@ -1687,7 +1790,7 @@ export function describeApprovalActionFields(input: Readonly<{
     return { rows: [], unrepresentable: { path: '', reason: 'missing_required_context' } };
   }
   if (input.actionId === 'action.invoke') {
-    const contributed = describeContributedActionInvocation(input.actionArgs, input.preview);
+    const contributed = describeContributedActionInvocation(resolveApprovalPresentationInput(input), input.preview);
     if (contributed) return contributed;
   }
   if (input.actionId === 'session.permission.respond' && isRecord(input.actionArgs)
@@ -1793,6 +1896,7 @@ export function describeApprovalActionFields(input: Readonly<{
   const createdIdentityPath = describeCreatedIdentityPath(input.actionId);
   const technicalPaths = [
     ...(createdIdentityPath ? [createdIdentityPath] : []),
+    ...(review?.technicalInputPathsForInput?.(presentationInput) ?? []),
     ...(spec.approvalPresentation?.technicalInputPaths ?? []).flatMap((entry: ApprovalTechnicalInputPath) => {
       if (typeof entry === 'string') return [entry];
       const discriminant = getApprovalFieldValues(presentationInput, entry.when.path);
@@ -1869,7 +1973,7 @@ export function describeApprovalActionFields(input: Readonly<{
       appendApprovalStructuredEntries(undefined, field.title, null, 0, entries, false, { path: field.path, fields: referenceFields,
         input: presentationInput, referenceForField, clearPaths: review.clearInputPaths, absentPaths: review.absentInputPaths });
       rows.push({ kind: 'value', path: field.path, title: field.title, value: 'null', valueFormat: 'clear',
-        ...(entries.length > 1 ? { entries } : {}) });
+        ...(entries.length > 1 ? { entries } : {}), ...(technicalPaths.includes(field.path) ? { technical: true as const } : {}) });
       continue;
     }
     // Text the Action declares for full review reads exactly as it will apply: indentation and last line included.
@@ -1935,7 +2039,7 @@ export function describeApprovalActionFields(input: Readonly<{
       ? readApprovalKindValue(values[0]) : null;
     // A list whose every value the Action can name reads as those names, like one value does.
     const list: readonly unknown[] | null = values.length === 1 && Array.isArray(values[0]) && values[0].length > 0 ? values[0] : null;
-    const namedList = list?.every(value => referenceForField?.(field.path, value, presentationInput) !== undefined) ? list : null;
+    const namedList = !reference && list?.every(value => referenceForField?.(field.path, value, presentationInput) !== undefined) ? list : null;
     // A typed reference already reads by its name; entries are for values nothing else can read.
     let entries = review?.homeSettingMapInputPaths?.includes(field.path) && isRecord(values[0])
       ? describeHomeSettingsApprovalEntries(values[0])
@@ -1995,7 +2099,7 @@ export function describeApprovalActionFields(input: Readonly<{
       || values.length > 0 && values.every(value => value === null)
       // Emptied defaults still read what they drop.
       || values.length > 0 && values.every(isEmptyApprovalValue) && !(rulesAction && field.path === 'change.rules')
-        && !entries?.some(entry => entry.reference)
+        && !entries?.some(entry => entry.reference) && !selectedOptions?.length
       // The visual summary already names this item. Preserve its exact identity
       // in Details, rather than adding an opaque id to that first reading.
       || field.path === 'itemId' && Boolean(readApprovalVisualItem(input.actionId, presentationInput)?.title?.trim())
@@ -2023,6 +2127,8 @@ export function describeApprovalActionFields(input: Readonly<{
         : values.length === 1 && isApprovalTimestamp(field.path.split('.').at(-1), values[0]) ? { valueFormat: 'timestamp' as const } : {}),
       ...(entries ? { entries } : {}),
       ...(formattedChoice?.note ? { note: formattedChoice.note } : {}),
+      ...(input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && field.path === 'source.definition' && entries
+        ? { lead: true as const } : {}),
       ...(technical || lifted ? { technical: true as const } : {}),
     });
     // The Preset reads by its name; files the start brings along stay their own fact.
@@ -2236,9 +2342,10 @@ export function resolveTargetActionConfirmationPresentation(
 ): (Omit<Pick<PluginActionConfirmationV2, 'title' | 'body' | 'confirmLabel' | 'inputFields'>, 'title'>
   & { title: PluginLocalizedStringV2 }) | undefined {
   const variant = confirmation?.variant;
-  const presentation = variant && projection && evaluateInputPredicate(variant.when, projection.input) ? variant : confirmation;
+  const presentation = variant && projection && !readInputPredicatePaths(variant.when).some(projection.isConfidential)
+    && evaluateInputPredicate(variant.when, projection.input) ? variant : confirmation;
   const numberedTitle = presentation?.numberedTitle;
-  if (!numberedTitle || !projection) return presentation;
+  if (!numberedTitle || !projection || projection.isConfidential(numberedTitle.path)) return presentation;
   const number = readInputPath(projection.input, numberedTitle.path);
   if (typeof number !== 'number') return presentation;
   const title = { ...numberedTitle.text, params: { number } };
@@ -2247,7 +2354,7 @@ export function resolveTargetActionConfirmationPresentation(
 
 /** Declared operands shared by immediate confirmations and retained target Action reviews. */
 export function projectTargetActionApprovalOperandRows(
-  projection: NonNullable<ReturnType<typeof projectTargetActionApprovalInput>>,
+  projection: Pick<NonNullable<ReturnType<typeof projectTargetActionApprovalInput>>, 'input' | 'confidentialPaths'>,
   fields: readonly TargetActionApprovalInputField[],
   resolveText: (text: TargetActionApprovalInputField['title']) => string = resolvePluginLocalizedStringV2Text,
   formatValue?: (path: string, value: unknown) => string | null,
@@ -2362,18 +2469,20 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       if (threads.length > 0) previewPaths.add(`input.${field.path}`);
       return threads;
     });
-    const fallback = request.inputFields?.length ? undefined : context?.targetActionFieldPresentation;
-    const resolveText = context?.resolvePluginConfirmationText ?? resolvePluginLocalizedStringV2Text;
+    const fieldPresentation = context?.targetActionFieldPresentation;
+    const storedFields = request.inputFields ?? [];
+    const authoredFields = fieldPresentation?.localizeField ? storedFields.map(fieldPresentation.localizeField) : storedFields;
+    const fallback = authoredFields.length ? undefined : fieldPresentation;
     const declaredRows = projectTargetActionApprovalOperandRows(projection,
-      fallback?.fields ?? request.inputFields ?? [], resolveText, context?.targetActionFieldPresentation?.formatValue)
+      fallback?.fields ?? authoredFields, undefined, fieldPresentation?.formatValue)
       .map(row => previewPaths.has(row.path) ? { ...row, technical: true as const } : row);
     const declaredPaths = declaredRows.map(row => row.path);
     // The author can name hidden values too: every value of one declared operand then reads as that one hidden fact.
     const namedConfidentialPaths = new Set<string>();
-    const namedConfidentialRows = (request.inputFields ?? []).flatMap(field => {
+    const namedConfidentialRows = authoredFields.flatMap(field => {
       const paths = confidentialPaths.filter(path => path && matchesConfidentialInputPath(field.path.split('.'), path.split('.')));
       paths.forEach(path => namedConfidentialPaths.add(path));
-      return paths.length > 0 ? [confidentialRow(paths[0]!, resolveText(field.title))] : [];
+      return paths.length > 0 ? [confidentialRow(paths[0]!, resolvePluginLocalizedStringV2Text(field.title))] : [];
     });
     const rows: ApprovalActionFieldRow[] = [
       // The facts an author chose lead; what stays hidden follows them.

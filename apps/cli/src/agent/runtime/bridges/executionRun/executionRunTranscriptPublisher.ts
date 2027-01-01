@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createRetainedExecutionRunTranscriptAppender } from '@/daemon/executionRunRegistry';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { logger } from '@/ui/logger';
+import { createCoalescedAsyncPass } from '@/utils/async/createCoalescedAsyncPass';
 import { readExecutionRunErrorCode } from './errors';
+import { isInstalledAccountExecutionRun } from './requesterScope';
 import { projectExecutionRunPublicLaunchOrigin } from './publicState';
 import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/prepareAcpTranscriptDispatch';
 import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
@@ -10,6 +13,7 @@ import { redactTranscriptSecrets } from '@/api/session/client/transport/transcri
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { CommittedTranscriptAdmission, CommittedTranscriptMessageOptions, TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
+import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunStartResult, ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol';
@@ -33,9 +37,48 @@ export type ExecutionRunTranscriptPublisher = (
   opts?: Partial<Pick<CommittedTranscriptMessageOptions, 'localId' | 'meta' | 'toolNormalizationSource' | 'retainOnPersistenceFailure'>>,
 ) => Promise<void>;
 
+export type DetachedExecutionRunTranscriptChanged = (runId: string, executionAuthorizationToken?: string) => void | Promise<void>;
+
+export type ReadDetachedExecutionRunTranscriptPublisher = (
+  run: ExecutionRunState,
+  profile: ExecutionRunIntentProfile,
+  launch?: ExecutionRunProjectLaunchContext,
+) => ExecutionRunTranscriptPublisher | undefined;
+
+/** A replay of a submitted input keeps its answer's place in the retained conversation. */
+export function detachedExecutionRunAnswerId(inputId: string | undefined, occurrenceId: string, turnId: string): string {
+  return inputId ? `answer:input:${inputId}` : `answer:turn:${occurrenceId}:${turnId}`;
+}
+
 /** Uses the Session row codec at the same committed publication boundary. */
-export function createDetachedExecutionRunTranscriptPublisher(runId: string, rootSidechainId: string): ExecutionRunTranscriptPublisher {
+export function createDetachedExecutionRunTranscriptPublisher(
+  runId: string,
+  rootSidechainId: string,
+  admission?: Readonly<{
+    run: NonNullable<Parameters<typeof isInstalledAccountExecutionRun>[0]['run']>
+      & Pick<ExecutionRunState, 'retainedExecutionAuthorizationToken'>;
+    launch?: Parameters<typeof isInstalledAccountExecutionRun>[0]['launch'];
+    installedAccountId: string | undefined;
+    onTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
+  }>,
+): ExecutionRunTranscriptPublisher {
   const append = createRetainedExecutionRunTranscriptAppender(runId);
+  let notify: (() => void | Promise<void>) | undefined;
+  const onTranscriptChanged = admission?.onTranscriptChanged;
+  if (admission && onTranscriptChanged) {
+    const { run, launch } = admission;
+    if (!run.retainedExecutionAuthorizationToken && isInstalledAccountExecutionRun(admission)
+      && hasInstalledRuntimeAccountCustody(launch?.ingress?.machineAdmission,
+        launch?.ingress?.callerInputAuthorization, run.executionAuthorization)) {
+      notify = () => onTranscriptChanged(runId);
+    } else {
+      const token = run.retainedExecutionAuthorizationToken ?? run.executionAuthorization?.token;
+      if (token) {
+        notify = createCoalescedAsyncPass(async () => { await onTranscriptChanged(runId, token); }).trigger;
+      }
+    }
+  }
+  const reportHintFailure = () => logger.debug('[ExecutionRun] Detached transcript remains in retained Run custody');
   const toolMaps: TranscriptDispatchToolMaps = {
     toolCallCanonicalNameByProviderAndId: new Map(),
     permissionToolCallRawInputByProviderAndId: new Map(),
@@ -58,10 +101,19 @@ export function createDetachedExecutionRunTranscriptPublisher(runId: string, roo
       createdAt: now,
       updatedAt: now,
     };
+    let committed: boolean;
     try {
-      await append(row);
+      committed = await append(row);
     } catch (error) {
       logger.warn('[ExecutionRun] Could not append detached transcript', { code: readExecutionRunErrorCode(error) ?? 'unknown' });
+      return;
+    }
+    if (committed && notify) {
+      try {
+        const publication = notify();
+        if (publication) void publication.catch(reportHintFailure);
+      }
+      catch { reportHintFailure(); }
     }
   };
 }

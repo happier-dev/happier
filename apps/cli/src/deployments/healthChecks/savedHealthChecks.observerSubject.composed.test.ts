@@ -1,9 +1,8 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { createServer, type Server } from 'node:http';
 import { Server as SocketIoServer } from 'socket.io';
 import { randomUUID } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -204,8 +203,7 @@ async function createSubjectHomeServer(options: Readonly<{
     }>) => ActionExecuteResult;
 }>) {
     const seed = new Uint8Array(32).fill(41);
-    const publicKey = ed25519.getPublicKey(seed);
-    const privateKey = new Uint8Array([...seed, ...publicKey]);
+    const { publicKey, secretKey: privateKey } = installationKeyPairFixture(seed);
     const subjectInstallationId = `${options.subjectMachineId}-installation`;
     const authHeaders: Array<{ path: string; accountId: string | null }> = [];
     let deliveredBody: unknown;
@@ -263,7 +261,7 @@ async function createSubjectHomeServer(options: Readonly<{
                 createdAt: Date.now(),
                 updatedAt: Date.now(),
                 seq: 1,
-                metadata: JSON.stringify({ installationId: subjectInstallationId, installationPublicKey: Buffer.from(publicKey).toString('base64') }),
+                metadata: JSON.stringify({ installationId: subjectInstallationId }),
                 metadataVersion: 1,
                 daemonState: null,
                 daemonStateVersion: 0,
@@ -271,7 +269,6 @@ async function createSubjectHomeServer(options: Readonly<{
                 encryptionMode: 'plain',
                 installationId: subjectInstallationId,
                 ...installationKeysAnswerFixture({ publicKey, secretKey: privateKey }, subjectInstallationId),
-                installationPublicKey: Buffer.from(publicKey).toString('base64'),
                 access: {
                     accessState: 'ready',
                     resourceMode: 'plain',
@@ -430,7 +427,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
             const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1,
                 token: 'observer-root-proof',
-                installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
+                installationRecipient: installationRecipientAnswerFixture({ secretKey: home.privateKey }, f.observer.installationId), binding: {
                     accountId: 'requester-bob',
                     custodianAccountId: 'installed-observer-owner',
                     actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -479,7 +476,6 @@ describe('saved health-check observer -> subject machines.services.detail reques
                                 machineId: subjectMachineId,
                                 installationId: home.subjectInstallationId,
                                 ...installationKeysAnswerFixture({ publicKey: home.publicKey, secretKey: home.privateKey }, home.subjectInstallationId),
-                                installationPublicKey: Buffer.from(home.publicKey).toString('base64'),
                                 codec: { mode: 'plain' },
                                 access: {
                                     accessState: 'ready',
@@ -635,7 +631,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const eveRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'eve-observer-proof',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
+            installationRecipient: installationRecipientAnswerFixture({ secretKey: home.privateKey }, f.observer.installationId), binding: {
                 accountId: 'outsider-eve',
                 custodianAccountId: 'installed-observer-owner',
                 actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -751,7 +747,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'observer-root-proof',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
+            installationRecipient: installationRecipientAnswerFixture({ secretKey: home.privateKey }, f.observer.installationId), binding: {
                 accountId: 'requester-bob',
                 custodianAccountId: 'installed-observer-owner',
                 actionId: ACTION_INVOKE_ACTION_ID_V1,
@@ -802,7 +798,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
 
             // Generic callExactMachineRpc STILL refuses sending the observer-root proof to subjectMachineId
             const observerKeySeed = new Uint8Array(32).fill(9);
-            const observerKeyPair = new Uint8Array([...observerKeySeed, ...ed25519.getPublicKey(observerKeySeed)]);
+            const observerKeyPair = installationKeyPairFixture(observerKeySeed).secretKey;
             await expect(callExactMachineRpc({
                 credentials: bobCreds,
                 serverUrl: home.url,
@@ -941,7 +937,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         const observerRootAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'observer-root-agent-fallback',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: home.privateKey.slice(32), secretKey: home.privateKey }, f.observer.installationId), binding: {
+            installationRecipient: installationRecipientAnswerFixture({ secretKey: home.privateKey }, f.observer.installationId), binding: {
                 accountId: 'requester-bob',
                 custodianAccountId: 'installed-observer-owner',
                 actionId: ACTION_INVOKE_ACTION_ID_V1,

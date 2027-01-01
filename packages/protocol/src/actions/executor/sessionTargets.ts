@@ -409,6 +409,7 @@ export async function admitActionSessionReadSet(
   const targets: ActionSessionAddressV1[] = [];
   const failures: ActionSessionReadSetFailureV1[] = [];
   const refused = { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } as const;
+  const notFound = { ...refused, details: { cause: 'session_not_found' } } as const;
   const cancelled = { ok: false, errorCode: 'cancelled', error: 'cancelled' } as const;
   const expected = context.expectedSessionAddress;
   const home = context.serverId;
@@ -416,18 +417,20 @@ export async function admitActionSessionReadSet(
   for (const sessionId of new Set<string>(raw.map(value => value.trim()))) {
     if (context.signal?.aborted) return cancelled;
     let target: ActionSessionAddressV1 | undefined;
+    let failure: ActionSessionReadSetFailureV1['result'] = refused;
     try {
       if (home && matchesBoundHome && (!expected || expected.sessionId === sessionId) && !await args.scoped(sessionId)) {
-        const resolved = await resolveActionSessionAddress(deps, { sessionId }, context, actionId, 'scope-admitted');
+        const resolved = await resolveActionSessionAddress(deps, { sessionId, exact: true }, context, actionId, 'scope-admitted');
         if (resolved.kind === 'unique' && resolved.address.sessionId === sessionId
           && args.sameHome(resolved.address.serverId, home)) target = resolved.address;
+        if (resolved.kind === 'none') failure = notFound;
       }
     } catch (error) {
       recordSessionTargetCause(deps, error, 'action.session_targets.read_set');
     }
     if (context.signal?.aborted) return cancelled;
     if (target) targets.push(target);
-    else failures.push({ sessionId, result: refused });
+    else failures.push({ sessionId, result: failure });
   }
   return {
     input: replaceActionSessionTargetField(args.input, field, targets.map(target => target.sessionId)),

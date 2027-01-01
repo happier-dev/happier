@@ -6,7 +6,6 @@ import { connect as connectTcp, type Socket } from 'node:net';
 import { join, resolve } from 'node:path';
 
 import { io as socketIo, type Socket as SocketIoClient } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
 
 import {
   FeaturesResponseSchema,
@@ -40,10 +39,6 @@ type PreviewApp = Readonly<{
   upgrades: string[];
   stop: () => Promise<void>;
 }>;
-
-function toBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64url');
-}
 
 function writePreviewResponse(req: IncomingMessage, res: ServerResponse, requests: string[]): void {
   const url = req.url ?? '/';
@@ -280,7 +275,6 @@ describe('core e2e: local service preview over production PMS relay', () => {
     const previewPort = await reserveAvailablePort();
     previewApp = await startPreviewApp(previewPort);
 
-    const keyPair = tweetnacl.sign.keyPair();
     server = await startServerLight({
       testDir,
       dbProvider: 'sqlite',
@@ -299,10 +293,6 @@ describe('core e2e: local service preview over production PMS relay', () => {
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_FRAME_BYTES: `${64 * 1024}`,
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_RAW_PAYLOAD_BYTES: `${64 * 1024}`,
         HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_FRAMED_MESSAGE_BYTES: `${128 * 1024}`,
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'preview-e2e-grant-key',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(keyPair.secretKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(keyPair.publicKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(Date.now() + 60 * 60 * 1000),
       },
     });
 

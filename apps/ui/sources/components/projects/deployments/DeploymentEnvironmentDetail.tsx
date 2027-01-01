@@ -11,6 +11,7 @@ import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 }
 import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readFailedDeploymentActivationV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
+import { describeHostedDeploymentPushRefusal } from '@/components/workflows/triggers/deploymentPushSetup';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -26,6 +27,7 @@ import type {
   DeploymentEnvironmentTabV1,
   DeploymentReadControllerV1,
   DeploymentReadDemandV1,
+  DeploymentEnvironmentReadDetailV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
@@ -72,6 +74,8 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { StatusPill, StatusWord } from '@/components/ui/status/StatusPill';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
+import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -136,6 +140,8 @@ import {
   deploymentHealthFact,
   deploymentEnvironmentAttention,
   deploymentEnvironmentHealthKind,
+  deploymentServingOutage,
+  deploymentServingOutageLabel,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
   deploymentReadIssue,
@@ -144,8 +150,10 @@ import {
   readManagedDatabaseBackupRebind,
   deploymentCardRunWords,
   deploymentStrategyLabel,
+  isTeamPlatformWithoutMachine,
 } from './deploymentPresentation';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
+import { DeploymentMissingVolumesNotice, selectDeploymentWithMissingVolumes } from './DeploymentMissingVolumesNotice';
 import {
   useDeploymentPress,
   useDeploymentChangePress,
@@ -255,7 +263,8 @@ import { DomainStateLine } from './DeploymentDomainRow';
 import { readPlatformResourceName } from './platformTargetLink';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { pinProjectService } from '@/sync/ops/actions/projectWorkspaceActions';
-import { resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { isHomeUnreachableFailureCode, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const DeploymentSecretRequests = React.lazy(() => import('./DeploymentSecretRequests').then(module => ({ default: module.DeploymentSecretRequests })));
 const DeploymentVariablesPanel = React.lazy(() => import('./DeploymentVariablesPanel').then(module => ({ default: module.DeploymentVariablesPanel })));
@@ -325,7 +334,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       onNavigate?: (destination: DeploymentEnvironmentDestinationV1) => void;
       /** The Action owner's target-membership Actions (Delete environment, Link and Unlink target); absent where the page cannot write. */
       disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
-        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment'>> | null;
+        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment' | 'readStoppedTargets'>> | null;
       detachReview?: Readonly<{ targetLinkId: string; onOpened: () => void }>;
       proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1 | null;
       onDismissProposedServiceEdit?: () => void;
@@ -420,6 +429,8 @@ export const DeploymentEnvironmentDetail = React.memo(
           network: privateServiceExportReachLabel(entry) }))
       : undefined, [detailEnvironmentId, serviceExports]);
     const runtime = detail?.runtimeTargetLink ?? null;
+    const teamWithoutMachine = isTeamPlatformWithoutMachine(detail);
+    const readLogs = teamWithoutMachine ? null : props.readLogs ?? null;
     const activeId = runtime?.activeDeploymentId ?? null;
     // The address under the title (lab d1) and maintenance state apply to a serving Environment or the Domains tab;
     // an undeployed Overview defers the Domains read until the Domains tab is opened or a deployment is active.
@@ -571,13 +582,13 @@ export const DeploymentEnvironmentDetail = React.memo(
         && failurePolicyDraft.environmentId === props.environmentId
         ? failurePolicyDraft.value : DEFAULT_DEPLOYMENT_ON_FAILURE_V1
       : undefined;
+    const selectedSourceMethod = platform?.sourceMethods.includes('upload')
+      ? currentMethodCheck?.outcome?.kind === 'ready' ? 'gitIntegration'
+        : selectedMethod !== null && selectedMethod.targetLinkId === runtime?.id && platform.sourceMethods.includes(selectedMethod.value)
+          ? selectedMethod.value : undefined
+      : undefined;
     const sourceMethod = platform?.sourceMethods.includes('upload')
-      ? resolveDeploymentSourceMethodV1({
-        explicit: currentMethodCheck?.outcome?.kind === 'ready' ? 'gitIntegration'
-          : selectedMethod !== null && selectedMethod.targetLinkId === runtime?.id && platform.sourceMethods.includes(selectedMethod.value)
-          ? selectedMethod.value : undefined,
-        recorded: runtimeContent?.sourceMethod,
-      })
+      ? resolveDeploymentSourceMethodV1({ explicit: selectedSourceMethod, recorded: runtimeContent?.sourceMethod })
       : undefined;
     // Its Triggers run where it is deployed (OPS-AUTOMATIONS-1102 D2), or on its controller before anything is.
     const triggerMachineId = machineIds[0] ?? controllerMachineId;
@@ -598,7 +609,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const automationsReveal = useSettingReveal(tab === ENVIRONMENT_AUTOMATIONS_DESTINATION.tab
       && settingsSection === ENVIRONMENT_AUTOMATIONS_DESTINATION.section ? settingsSection : null, REVEAL_DELAY_MS);
     const buildDeploymentId = history.result.items.find(receipt => receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1)?.id ?? activeId;
-    const logsOffered = detail !== null && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
+    const logsOffered = detail !== null && !teamWithoutMachine && (buildDeploymentId !== null || (machineIds.length === 1 && runtime?.source.kind === 'host'));
     const navigation = useEnvironmentNavigation({ scope: navigationScope, environmentId: props.environmentId,
       companions: logsOffered ? LOGS_COMPANION : NO_COMPANION,
       destination: props.destination ?? ownDestination, phone: props.phone,
@@ -624,6 +635,19 @@ export const DeploymentEnvironmentDetail = React.memo(
     // The draft lives with the page, so a tab switch keeps unsaved Variables edits.
     const addCheck = detail?.environment.capabilities.manage ? () => openTab('settings', 'checks-alerts') : null;
     const hosted = detail?.environment.controllerMachineId === null;
+    // Deploy on push without a controller: offered, or said why not to whoever manages the Environment.
+    const ownEnvironment = detail?.environment.owner.kind === 'account' && detail.environment.owner.accountId === props.accountId;
+    const hostedPushTarget = hosted && detail.environment.capabilities.manage && detail.content?.definition.kind === 'repository'
+      && runtime?.source.kind === 'plugin' && (detail.hostedBrokerEntry || !ownEnvironment)
+      ? { pluginId: runtime.source.contribution.pluginId, targetKind: runtime.targetKind } : null;
+    const hostedPushRefusal = hostedPushTarget ? describeHostedDeploymentPushRefusal({
+      ownEnvironment, target: hostedPushTarget, source: projectSource.source?.source,
+      platformGit: runtimeContent ? runtimeContent.preparedNative?.gitSource ?? null : undefined,
+    }) : null;
+    const nativePushGit = runtimeContent?.preparedNative?.gitSource;
+    const hostedPushRepositoryId = sourceRepository?.provider.kind === 'github' && nativePushGit?.type === 'github'
+      ? nativePushGit.repoId : sourceRepository?.provider.kind === 'gitlab' && nativePushGit?.type === 'gitlab'
+        ? nativePushGit.projectId : null;
     // Once opened, the answer stays with the page as the draft does: a Deploy from another tab saves that draft first.
     const variablesOpened = React.useRef(false);
     if (tab === 'variables') variablesOpened.current = true;
@@ -632,10 +656,10 @@ export const DeploymentEnvironmentDetail = React.memo(
     // A Machine can't use the key a platform was linked with before the Environment had one.
     const variablesNeedRelink = !hosted && runtimePrincipal?.kind === 'account' && runtimePrincipal.target.kind === 'hosted';
     // Without a linked platform nothing takes them either; the page's own notice offers one.
-    const variablesReadOnly = variablesNeedRelink || hosted && (runtime === null
+    const variablesReadOnly = variablesNeedRelink || hosted && (runtime === null || teamWithoutMachine
       || !canSendHostedDeploymentVariables(hostedVariablesPlacement, detail.hostedBrokerEntry));
     const variablesNeed = !runtime || !detail?.environment.capabilities.manageBindings ? null : variablesNeedRelink ? 'relink'
-      : hosted ? hostedDeploymentVariablesNeed(hostedVariablesPlacement, detail.hostedBrokerEntry) : null;
+      : teamWithoutMachine ? 'machine' : hosted ? hostedDeploymentVariablesNeed(hostedVariablesPlacement, detail.hostedBrokerEntry) : null;
     const bindings = useEnvironmentSecretBindingsDraft({
       environmentId: props.environmentId,
       lifetime: props.lifetime ?? null,
@@ -737,6 +761,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       void refreshEnvironment();
     }, [refreshEnvironment]);
 
+    const signInTeamId = detail ? null : readSignInTeamId(environment.snapshot.failure?.details);
+    const signInCard = signInTeamId ? <TeamSignInRequiredCard testID="project-deployments.environment.teamSignIn"
+      teamId={signInTeamId} serverId={props.serverId} /> : null;
     if (tab === 'telemetry' && props.lifetime && !detail && environment.snapshot.status === 'unavailable') {
       const loading = <SurfaceStateCard kind="loading" title={t('common.loading')} />;
       return <ItemList testID="project-deployments.environment.state">
@@ -745,7 +772,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           <DeploymentEnvironmentSourceCapture lifetime={props.lifetime} environmentId={props.environmentId}
             projectSourceId={props.controller?.scope.projectSourceId}
             active={props.demand.mounted && props.demand.visible}
-            fallback={<SurfaceStateCard kind="unavailable"
+            fallback={signInCard ?? <SurfaceStateCard kind="unavailable"
               title={t('deploymentTelemetry.unavailable.title')} diagnosticCode={environment.snapshot.failure?.code} />} />
         </React.Suspense>
       </ItemList>;
@@ -761,7 +788,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       return (
         <ItemList testID="project-deployments.environment.state">
           <EnvironmentPageNavigation navigation={navigation} phone={props.phone} onSelect={selectPage} />
-          {environment.snapshot.status === 'unavailable' ? (
+          {signInCard ?? (environment.snapshot.status === 'unavailable' ? (
             <SurfaceStateCard
               kind="error"
               title={t(homeUnreachable ? 'projects.deployments.unavailableTitle' : 'projects.deployments.environmentErrorTitle')}
@@ -778,7 +805,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               kind="loading"
               title={t('common.loading')}
             />
-          )}
+          ))}
         </ItemList>
       );
     }
@@ -909,8 +936,11 @@ export const DeploymentEnvironmentDetail = React.memo(
     const deployedServices = !activeId && historyPage && !historyPage.hasPreviousPage && !historyPage.hasNextPage && historyPage.coverage !== 'partial'
       && historyPage.items.length === 0 ? NO_STARTED_SERVICES
       : readDeploymentNativeServiceRoster(detail.environment.id, runtime, activeReceipt);
-    // An address whose Domain needs a look never leads as plainly live; its recovery does.
-    const firstServing = liveUrl !== null && !liveAddress?.attention && historyPage !== null && !historyPage.hasNextPage
+    const servingOutage = platformRef
+      ? deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down' ? 'down' : null
+      : deploymentServingOutage(detail.healthFeed?.members, liveAddress?.domain?.service ?? null);
+    // An address whose Domain needs a look never leads as plainly live; its recovery does. While it is down, Deploy leads.
+    const firstServing = liveUrl !== null && !servingOutage && !liveAddress?.attention && historyPage !== null && !historyPage.hasNextPage
       && historyPage.coverage !== 'partial'
       && historyPage.items.every(receipt => receipt.operation === 'teardown' || receipt.id === activeId);
     // Declared edges only (#23): the page's one Domains read and the stored template, never a per-resource read.
@@ -1014,36 +1044,68 @@ export const DeploymentEnvironmentDetail = React.memo(
         })
       : null;
     const deployAction = props.deploy;
-    const deploy = deployAction ? async (...args: Parameters<typeof deployAction>) => {
-      const [input] = args;
-      // Unsaved Compose and Variables edits are part of what the person deploys: a save that is refused or waits stops here.
-      if (environmentEditing && definitionDocument.changed && detail.content?.definition.kind === 'stored') {
-        const update = await saveStoredDefinitionDocument(environmentEditing.actions, detail.environment, detail.content.definition, definitionDocument.document);
-        if (!update.ok) return update;
-        environmentEditing.onChanged();
+    const readEnvironmentForDeploy = async (refresh: boolean) => {
+      if (refresh) await environment.refresh();
+      else {
+        await environment.joinRefresh();
+        // An earlier background read that failed must not hold this press.
+        if (environment.getSnapshot().status !== 'ready') await environment.refresh();
       }
-      const saved = await bindings.save();
-      if (saved && !saved.ok) return saved;
-      const unsaved = saved?.providerVariables?.failures[0];
-      if (unsaved) throw new HappyError(unsaved.code, false, { code: unsaved.code });
-      if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, detail,
-        projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
-      return deployAction(...args);
-    } : null;
-    // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
-    const pressOnOverview = (run: (requestKey: string) => ReturnType<Parameters<typeof press>[0]>) => {
-      if (!overview) openTab('overview');
-      const requestKey = randomUUID();
-      return press(() => run(requestKey), { controlKey: requestKey });
+      const snapshot = environment.getSnapshot();
+      if (snapshot.status !== 'ready' || !snapshot.value) {
+        const code = snapshot.failure?.code ?? 'deployment_unavailable';
+        throw new HappyError(code, false, { code, failureCause: snapshot.failure?.failureCause,
+          effectAttempted: snapshot.failure?.effectAttempted, requestId: snapshot.failure?.requestId });
+      }
+      return snapshot.value;
     };
-    const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
-      if (!deploy || !targetLinkId) return;
-      const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
-      const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
-      const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry
-        || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
-      await pressOnOverview(requestKey => deploy(hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
-        : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
+    const refreshEnvironmentForSave = () => readEnvironmentForDeploy(true);
+    // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
+    const pressOnOverview = (buildInput: (requestKey: string, current: DeploymentEnvironmentReadDetailV1) =>
+      Parameters<NonNullable<typeof deployAction>>[0], request?: NonNullable<Parameters<typeof press>[1]>['request']) => {
+      if (!deployAction) return;
+      if (!overview) openTab('overview');
+      const start = (reviewAgain: boolean): Promise<void> => {
+        const requestKey = randomUUID();
+        return press(async () => {
+          let current = await readEnvironmentForDeploy(reviewAgain);
+          // A fresh review uses the Environment as saved. The original Deploy also takes open edits with it.
+          const definition = current.content?.definition;
+          const draft = environmentEditing && definition?.kind === 'stored' ? definitionDocument.readDraft(definition) : null;
+          if (reviewAgain) draft?.review();
+          else {
+            if (environmentEditing && draft !== null) {
+              const update = await saveStoredDefinitionDocument(environmentEditing.actions, refreshEnvironmentForSave, draft.base, draft.document);
+              if (!update.ok) return update;
+              current = await readEnvironmentForDeploy(true);
+            }
+            const saved = await bindings.save();
+            if (saved && !saved.ok) return saved;
+            const unsaved = saved?.providerVariables?.failures[0];
+            if (unsaved) throw new HappyError(unsaved.code, false, { code: unsaved.code });
+            if (saved) current = await readEnvironmentForDeploy(false);
+          }
+          const input = buildInput(requestKey, current);
+          if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, current,
+            projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : undefined);
+          return deployAction(input);
+        }, { controlKey: requestKey, ...(request ? { request } : {}), reviewAgain: () => start(true) });
+      };
+      return start(false);
+    };
+    const pressDeploy = async (explicitTargetLinkId?: string) => {
+      const initialTargetLinkId = explicitTargetLinkId ?? (availability.kind === 'ready' ? availability.targetLinkId : null);
+      if (!initialTargetLinkId) return;
+      await pressOnOverview((requestKey, current) => {
+        const targetLinkId = explicitTargetLinkId ?? current.runtimeTargetLink?.id ?? initialTargetLinkId;
+        const definition = current.content?.definition;
+        const branch = definition?.kind === 'repository' ? definition.ref : undefined;
+        const hosted = readHostedDeploymentTarget(current, targetLinkId, { operation: 'vercel.deploy', branch }, { source: projectSource.source?.source });
+        const usesSelectedBranch = hosted?.brokerReview || hosted?.hostedBrokerEntry || hosted?.hostedCredential.teamCredentialResourceId
+          || hosted?.hostedReview?.target === RAILWAY_DEPLOYMENT_TARGET_KEY_V1;
+        return hosted ? { environmentId, ...hosted, requestKey, ...(usesSelectedBranch && branch ? { branch } : {}) }
+          : { environmentId, targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), ...(selectedSourceMethod ? { sourceMethod: selectedSourceMethod } : {}) };
+      });
     };
     const noSingleVersion = fleetServing !== 'several' ? null
       : new Set(servingVersions.flatMap(version => version?.deploymentId ?? [])).size > 1
@@ -1057,15 +1119,17 @@ export const DeploymentEnvironmentDetail = React.memo(
       && activeReceipt.content.images.some(image => image.registryReference !== undefined);
     const canRedeploy = hostedRuntime ? hostedSource !== null : liveSha !== null || redeployStoredImage;
     const pressRedeploy = async () => {
-      if (!deploy || availability.kind !== 'ready') return;
+      if (availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
-        const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource }, { source: projectSource.source?.source });
-        await pressOnOverview(requestKey => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource, requestKey }));
+        await pressOnOverview((requestKey, current) => {
+          const reviewed = readHostedDeploymentTarget(current, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource }, { source: projectSource.source?.source });
+          return { environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource, requestKey };
+        });
       } else if (redeployStoredImage) {
         await pressDeploy();
       } else if (liveSha) {
-        await pressOnOverview(requestKey => deploy({ environmentId, targetLinkId: availability.targetLinkId, requestKey,
-          ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
+        await pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey,
+          ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(selectedSourceMethod ? { sourceMethod: selectedSourceMethod } : {}) }));
       }
     };
     const deployBlocked =
@@ -1122,8 +1186,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       );
     // Earlier settled teardowns are named to the removal, which admits them as proof nothing of it still runs.
     const settledTeardowns = (history.snapshot.value?.items ?? [])
-      .filter((receipt) => receipt.operation === 'teardown' && receipt.state === 'succeeded')
-      .map((receipt) => receipt.id);
+      .filter((receipt) => receipt.operation === 'teardown' && receipt.state === 'succeeded');
     const knownHistory = historyPage;
     const historyScope = knownHistory
       ? { items: knownHistory.items, complete: !knownHistory.hasNextPage && knownHistory.coverage !== 'partial' }
@@ -1131,22 +1194,29 @@ export const DeploymentEnvironmentDetail = React.memo(
     const hasNoDeploymentHistory = (targetLinkId: string | null) => knownHistory !== null && !knownHistory.hasNextPage
       && knownHistory.coverage !== 'partial' && !knownHistory.items.some(receipt => receipt.operation !== 'teardown'
         && receipt.state !== DEPLOYMENT_SKIPPED_STATE_V1 && (!targetLinkId || receipt.targetLinkId === targetLinkId));
-    const openDisposition = (targetLinkId: string | null, initialChoice?: 'detach') => {
+    const openDisposition = async (targetLinkId: string | null, initialChoice?: 'detach') => {
       const links = disposition.review.retainedTargets;
       const subject = targetLinkId ? links.find((link) => link.id === targetLinkId) ?? null : null;
-      const running = subject ? subject.activeDeploymentId !== null : links.some((link) => link.activeDeploymentId !== null);
       const machines = subject ? subject.machines : machineIds;
       const dispositionRow = detail.targetLinks.find(row => row.targetLink.id === (targetLinkId ?? detail.environment.runtimeTargetLinkId));
       // An adoption can have native resources before its first Happier receipt. Ask the teardown owner to review it.
       const imported = dispositionRow?.content?.nativeOrigin !== undefined;
-      const neverDeployed = !imported && !running && hasNoDeploymentHistory(targetLinkId);
       const subjectLinks = targetLinkId
         ? detail.targetLinks.filter(row => row.targetLink.id === targetLinkId).map(row => row.targetLink)
         : detail.targetLinks.map(row => row.targetLink);
-      const requiresTeardown = imported || subjectLinks.some(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope,
-        detail.targetLinks.map(row => row.targetLink)));
-      const { onDeleted } = props;
       const dispositionLink = dispositionRow?.targetLink;
+      const teardownLinks = subjectLinks.filter(link => deploymentTargetLinkRequiresTeardownV1(link, historyScope,
+        detail.targetLinks.map(row => row.targetLink)));
+      // These headers can't prove a finished stop, and earlier servers keep their last deploy. Home decides it from the
+      // signed stops, so a stopped app goes without its Machine. Anything it can't confirm keeps the full review.
+      const stopped = !imported && knownHistory !== null && teardownLinks.length > 0
+        && dispositionLink?.source.kind !== 'plugin' && dispositionLink?.activeDeploymentId === undefined
+        && await props.disposition?.readStoppedTargets?.(detail.environment.id).then(
+          ids => teardownLinks.every(link => ids.includes(link.id)), () => false) === true;
+      const requiresTeardown = imported || (teardownLinks.length > 0 && !stopped);
+      const running = !stopped && (subject ? subject.activeDeploymentId !== null : links.some((link) => link.activeDeploymentId !== null));
+      const neverDeployed = !imported && !running && hasNoDeploymentHistory(targetLinkId);
+      const { onDeleted } = props;
       const dispositionPlatformRef = dispositionLink?.source.kind === 'plugin' ? dispositionLink.source.contribution : null;
       const dispositionPlatform = platforms.state.status === 'ready' && dispositionPlatformRef
         ? platforms.state.targets.find(target => target.pluginId === dispositionPlatformRef.pluginId
@@ -1205,17 +1275,17 @@ export const DeploymentEnvironmentDetail = React.memo(
             : choice === 'remove' && requiresTeardown && (targetLinkId !== null || detail.environment.runtimeTargetLinkId != null)
             ? disposition.stopAndRemove(targetLinkId, undefined, volumes)
             : targetLinkId
-              ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' } : { kind: 'afterTeardown' },
+              ? disposition.unlink(targetLinkId, choice === 'detach' ? { kind: 'detachKeepRunning' }
+                : { kind: 'afterTeardown', deploymentId: settledTeardowns.find(receipt => receipt.targetLinkId === targetLinkId)?.id },
                 { confirmed: true })
               : disposition.deleteEnvironment(choice === 'detach'
                 ? { kind: 'detachKeepRunning' }
-                : { kind: 'afterTeardown', deploymentIds: settledTeardowns },
+                : { kind: 'afterTeardown', deploymentIds: settledTeardowns.map(receipt => receipt.id) },
               { confirmed: true }),
           recovery: { controller: props.controller, environmentId: props.environmentId, environment: detail,
             cancel: props.cancel ?? null, review, onOpenReceipt: props.onOpenReceipt,
             onHistory: () => onNavigate({ tab: 'history', section: null }) },
           onApproval: review.request,
-          closeBrokerGrants: disposition.closeBrokerGrants,
           onDone: (outcome) => {
             if (outcome.kind !== 'deleted') return;
             if (outcome.nativeCleanupWarnings?.length) {
@@ -1319,6 +1389,7 @@ export const DeploymentEnvironmentDetail = React.memo(
           projectSourceId: detail.environment.projectSourceId, controllerMachineId,
           definition: environmentContent.definition.kind === 'repository' ? environmentContent.definition : { kind: 'stored' } },
         ownerAccountId: props.accountId,
+        ...(detail.environment.owner.kind === 'team' ? { teamId: detail.environment.owner.teamId } : {}),
         lifetime,
         actions: platformLink,
         onApproval: review.request,
@@ -1546,8 +1617,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     });
     // "Deploy when finished" runs the repository's newest commit after the running one; a stored definition has no newer
     // source to wait for, so it is offered only where a repository can move ahead (R16-D2).
-    const deployWhenFinished = ready && deploy && availability.kind === 'ready' && detail.content.definition.kind === 'repository' ? () => {
-      void pressOnOverview(requestKey => deploy({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(sourceMethod ? { sourceMethod } : {}) }));
+    const deployWhenFinished = ready && deployAction && availability.kind === 'ready' && detail.content.definition.kind === 'repository' ? () => {
+      void pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId, requestKey, ...(onFailure ? { onFailure } : {}), whenBusy: 'supersede', ...(selectedSourceMethod ? { sourceMethod: selectedSourceMethod } : {}) }));
     } : null;
     const liveDomain = liveAddress?.attention ? liveAddress.domain : null;
     const checkDomainHealth = canDeploy ? props.domainActions?.checkDomainHealth : undefined;
@@ -1606,7 +1677,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const running = attention.kind !== 'latestFailed';
       const failure = latest?.failure ?? null;
       // Running, the commit subject it deploys (the title already names its revision); failed, the cause in words.
-      const words = deploymentCardRunWords(latest, running ? 'running' : 'failed', failure);
+      const words = deploymentCardRunWords(latest, running ? 'running' : 'failed', failure, knownMachine);
       const lead = words.lead;
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
@@ -1614,7 +1685,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       const band = (placement: StyleProp<ViewStyle>) => (
         <DeploymentReceiptLogBand testID="project-deployments.environment.run.log" serverId={props.serverId}
           controller={props.controller} environmentId={detail.environment.id} deploymentId={runId} demand={props.demand}
-          running={running} facts={historyFacts} readLogs={props.readLogs ?? null} lines={RUN_LOG_LINES} style={placement} />
+          running={running} facts={historyFacts} readLogs={readLogs} lines={RUN_LOG_LINES} style={placement} />
       );
       if (running) {
         return {
@@ -1650,13 +1721,14 @@ export const DeploymentEnvironmentDetail = React.memo(
         secondaryAction: action ? openRun : null,
         recovery: railpackFix?.editor,
         ...(failedRunningSource ? { caption: {
-          text: `${t('projects.deployments.servingNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
+          text: `${servingOutage ? deploymentServingOutageLabel(servingOutage) : t('projects.deployments.servingNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
         } } : {}),
       };
     })();
     const refusalDetails = outcome?.kind === 'refused' ? outcome.failure?.details : undefined;
     const refusedSecretScope = refusalDetails && typeof refusalDetails === 'object' && 'secretScope' in refusalDetails
       ? DeploymentEnvironmentSecretScopeV1Schema.safeParse(refusalDetails.secretScope).data : undefined;
+    const refusedSignInTeamId = readSignInTeamId(refusalDetails);
     const secretScopeNotice = <DeploymentSecretBindingsNotice serverId={props.serverId}
       secretScope={refusedSecretScope ?? detail.secretScope}
       canManageBindings={detail.environment.capabilities.manageBindings}
@@ -1736,6 +1808,8 @@ export const DeploymentEnvironmentDetail = React.memo(
             />
           );
         case 'actionRefused':
+          if (refusedSignInTeamId) return <TeamSignInRequiredCard testID="project-deployments.environment.deploy.teamSignIn"
+            teamId={refusedSignInTeamId} serverId={props.serverId} />;
           if (refusedSecretScope) return tab === 'variables' && detail.secretScope?.reason === refusedSecretScope.reason
             ? null : secretScopeNotice;
           // Fall through to the generic Action presentation.
@@ -1938,6 +2012,11 @@ export const DeploymentEnvironmentDetail = React.memo(
           {copyRestoreChange.outcome ? <DeployOutcomeBanner controller={copyRestoreChange.banner} machine={machineLabel} copy="setting" /> : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
+          {/* Beside the slot, as an unfinished data restore is: it lasts until the next good deploy, and in the slot it
+              would hide a withdrawn secret or a failing service for as long. */}
+          {overview ? <DeploymentMissingVolumesNotice testID="project-deployments.environment.missingVolumes"
+            value={selectDeploymentWithMissingVolumes(receipts, activeReceipt)} machineName={machineName}
+            onOpenBackups={detail.content.backup ? () => openTab('settings', 'backups') : undefined} /> : null}
           {(disposition.outcome?.kind === 'linked' || disposition.outcome?.kind === 'reinstalled') && disposition.outcome.secretRecipients
             ? <DeploymentSecretRecipientsNotice recipients={disposition.outcome.secretRecipients}
                 serverId={props.serverId} testID="project-deployments.environment.link.secrets-sent" /> : null}
@@ -1950,7 +2029,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               detail={detail}
               proposedEdit={props.proposedServiceEdit}
               updateEnvironment={props.environmentActions?.updateEnvironment ?? null}
-              onDeploy={deploy && availability.kind === 'ready' ? () => pressDeploy() : null}
+              onDeploy={deployAction && availability.kind === 'ready' ? () => pressDeploy() : null}
               review={review}
               machine={machineLabel}
               onDismiss={props.onDismissProposedServiceEdit ?? (() => {})}
@@ -1989,7 +2068,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     <DeploymentServingReceipt receipt={fleetServing === 'one' ? activeReceipt ?? null : null}
                       noSingleVersion={noSingleVersion}
                       still={fleetServing === 'one' && attention?.kind === 'latestFailed' && !failedActivation}
-                      down={platformRef !== null && deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down'}
+                      outage={servingOutage}
                       address={liveUrl && failedActivation?.runningDeploymentId !== null ? {
                         text: formatDeploymentLiveAddress(liveUrl),
                         // The Domain's own line, as the Domains tab says it, at the address it is about.
@@ -1997,7 +2076,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                         actions: liveActions(liveUrl),
                       } : null}
                       // Serving on its Machine with no address: the same line and Add address the deploy result shows.
-                      noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun && runningServerNames ? {
+                      noAddress={!liveUrl && !servingOutage && activeReceipt && !platformRef && !cardRun && runningServerNames ? {
                         machine: runningServerNames,
                         healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
                         ...(manage ? { onAddAddress: () => {
@@ -2229,11 +2308,11 @@ export const DeploymentEnvironmentDetail = React.memo(
                 compose={detail.content.definition.compose} railpack={detail.content.definition.railpack}
                 serverId={props.serverId} accountId={props.accountId}
                 disabled={!ready || deployBlocked} onDeploy={canDeploy ? async sourceIntent => {
-                  if (!deploy || availability.kind !== 'ready') return;
+                  if (availability.kind !== 'ready') return;
                   // This press asked for an exact pull-request head; its refusal's remedy speaks to that head.
-                  const requestKey = randomUUID();
-                  await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey }),
-                    { controlKey: requestKey, ...(sourceIntent.pullRequestHead ? { request: { pullRequestHead: true } } : {}) });
+                  await pressOnOverview(requestKey => ({ environmentId, targetLinkId: availability.targetLinkId,
+                    ...(onFailure ? { onFailure } : {}), sourceIntent, requestKey }),
+                    sourceIntent.pullRequestHead ? { pullRequestHead: true } : undefined);
                 } : null} /> : null}
               {runtime && runtime.members.length > 1 ? (
                 <EnvironmentServersSection
@@ -2268,7 +2347,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   }
                 >
                   <SectionContentRow>
-                    <DeploymentActivityTimeline receipts={recentReceipts} accountId={props.accountId}
+                    <DeploymentActivityTimeline receipts={recentReceipts} machineNames={machineNames} accountId={props.accountId}
                       lifetime={props.lifetime ?? null} onOpen={openReceipt} />
                   </SectionContentRow>
                 </ItemGroup>
@@ -2276,10 +2355,10 @@ export const DeploymentEnvironmentDetail = React.memo(
               {/* Once something serves, they are a titled section of their own beside the Environment's other agent work. */}
               {arrival.agentActions === 'secondary' ? environmentAgentActions : null}
               {/* Triggers (with push setup) and Deploy from CI close the Overview (dEnvOv KEEP lede). */}
-              {triggerSubject ? (
+              {triggerSubject || hostedPushRefusal || hosted && runtime?.source.kind === 'plugin' && detail.hostedBrokerEntry ? (
                 <View ref={automationsReveal.hostRef} collapsable={false}>
-                <SubjectTriggersSection subject={triggerSubject} contextSubjects={backupContext}
-                  automations={triggerAutomations}
+                <SubjectTriggersSection subject={triggerSubject ?? { kind: 'environment', serverId: props.serverId, environmentId: props.environmentId }}
+                  contextSubjects={backupContext} automations={triggerSubject ? triggerAutomations : undefined}
                   subjectName={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
                   deploymentEnvironment={triggerDeploymentEnvironment}
                   canManageEnvironment={detail.environment.capabilities.manage}
@@ -2298,7 +2377,18 @@ export const DeploymentEnvironmentDetail = React.memo(
                       ? { repository: sourceRepository.repository.nameWithOwner } : {}),
                     ...(sourceRepository?.provider.kind === 'gitlab'
                       ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
-                  } : undefined} />
+                  } : hostedPushTarget && !hostedPushRefusal && runtime
+                    && sourceRepository && hostedPushRepositoryId ? {
+                    hosted: true,
+                    environment: { serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
+                      environmentId: detail.environment.id },
+                    targetLinkId: runtime.id,
+                    repository: sourceRepository.repository.nameWithOwner,
+                    repositoryId: hostedPushRepositoryId,
+                    ...(sourceRepository.provider.kind === 'gitlab'
+                      ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
+                  } : undefined}
+                  pushRefusal={hostedPushRefusal} />
                 </View>
               ) : null}
               {/* Deploy from CI is a section of its own (lab ci/box): what it lets CI do, then the one token row. */}
@@ -2319,6 +2409,11 @@ export const DeploymentEnvironmentDetail = React.memo(
               ) : null}
               </>}
               </>}
+              {/* Only the Home's own plain copy is readable there; an encrypted Team Environment stays unreadable without a Machine. */}
+              {hosted && detail.environment.owner.kind === 'team' && detail.contentStorageMode === 'plain' ? (
+                <ItemGroup testID="project-deployments.environment.homeCanRead" surface="none"
+                  description={t('projects.deployments.platformLink.homeCanRead')} />
+              ) : null}
             </>
           ) : tab === 'history' ? (
             <DeploymentHistoryPage
@@ -2330,6 +2425,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               activeId={uniformId}
               removalSubject={deploymentEnvironmentSubject(props.project?.name, detail.content.name)}
               detail={detail}
+              machineNames={machineNames}
               phone={props.phone}
               onOpen={openReceipt}
             />
@@ -2356,7 +2452,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               providerTargetLinkId={runtime?.source.kind === 'plugin' ? runtime.id : null}
               providerTargetKind={runtime?.source.kind === 'plugin' ? runtime.targetKind : null}
               // Only a Home that keeps the key can still read what it can't change; otherwise the notice says it once.
-              providerVariablesActive={(!variablesNeed || variablesNeed === 'machine' && hostedCustody === 'home') && props.demand.mounted && props.demand.visible && props.demand.focused}
+              providerVariablesActive={!teamWithoutMachine && (!variablesNeed || variablesNeed === 'machine' && hostedCustody === 'home') && props.demand.mounted && props.demand.visible && props.demand.focused}
               providerDatabase={props.platformLink && platforms.state.status === 'ready'
                 ? { detail, declarations: platforms.state.declarations, inspect: props.platformLink.inspectPlatformTarget } : undefined}
               secretScope={detail.secretScope}
@@ -2432,6 +2528,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               previewAvailability={previewAvailability}
               previewBindings={previewBindings}
               definitionDocument={definitionDocument}
+              readEnvironmentForSave={refreshEnvironmentForSave}
               pagesBuildSettings={pagesBuildSettings}
               phone={props.phone}
               controller={props.controller}
@@ -2478,7 +2575,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               controller={props.controller}
               deploymentId={buildDeploymentId}
               demand={props.demand}
-              readLogs={props.readLogs ?? null}
+              readLogs={readLogs}
               controllerMachineId={controllerMachineId ?? undefined}
               platformRuntime={platformRuntime}
               platformLogFollow={platform?.logFollow}
@@ -2638,7 +2735,13 @@ export function DeployOutcomeBanner(
   const details = outcome.failure?.details;
   const blockingAction = backupBusy && isRecord(details) && typeof details.blockingOperationKind === 'string'
     ? findActionSpec(details.blockingOperationKind) : undefined;
-  const recovery = backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
+  // Only the controller reads a platform, so an unavailable computer is that one: it has to come back, nothing is set up wrong.
+  const checkMachineAway = props.copy === 'check'
+    ? resolveMachineTargetUnavailableReasonCopy(outcome.failure?.details, props.controllerMachine) : null;
+  // Checking a receipt reads an existing result. A fresh change review cannot settle that read.
+  const reviewForRead = props.copy === 'check' && typedRecovery?.nextAction.destination === 'review';
+  const recovery = checkMachineAway || reviewForRead || backupBusy || leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns
+    ? null : typedRecovery;
   const recoveryMachineId = recovery?.nextAction.machineId
     ?? (recovery?.nextAction.destination === 'machines' ? props.machineId : undefined);
   const storedRemedy = failure?.technicalDetails.find(line => line.key === 'failure-remedy')?.value;
@@ -2656,7 +2759,7 @@ export function DeployOutcomeBanner(
       tone={
         needsReview
           ? 'warning'
-          : unsupported || outcome.reason === 'machine'
+          : unsupported || checkMachineAway || outcome.reason === 'machine'
           ? 'neutral'
           : 'danger'
       }
@@ -2676,6 +2779,8 @@ export function DeployOutcomeBanner(
               ? t('projects.deployments.promotion.refused')
             : cancel
               ? t('projects.deployments.cancelFailedTitle')
+              : props.copy === 'check'
+                ? t('projects.deployments.services.backupUnchecked')
               : backup
                 ? t('projects.deployments.databaseHistoryFailed', { action: t(`projects.deployments.${backup}`) })
               : setting
@@ -2693,7 +2798,8 @@ export function DeployOutcomeBanner(
           : rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
           : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
-          : readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
+          : reviewForRead ? t('projects.deployments.receipt.checkStillUnknown')
+          : checkMachineAway ?? readDeploymentComputerNotShared(outcome.failure?.failureCause, props.controllerMachine ?? null) ?? canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
           : outcome.reason === 'machine' && props.machine !== null
             ? t('projects.deployments.machineOffline', {
@@ -2710,7 +2816,7 @@ export function DeployOutcomeBanner(
         ? { action: { label: rebind.label, onPress: props.onRebindManagedDatabase } }
         : rollbackResponseUnavailable ? { action: { label: t('common.retry'), onPress: controller.retry } }
         : recovery?.nextAction.destination === 'review'
-        ? { action: { label: recovery.nextAction.label, onPress: controller.retry } }
+        ? { action: { label: recovery.nextAction.label, onPress: controller.reviewAgain ?? controller.retry } }
         : recovery && openRecovery ? { action: { label: recovery.nextAction.label,
           onPress: () => openRecovery(recovery.nextAction.destination,
             recovery.nextAction.statefulService ? { statefulService: recovery.nextAction.statefulService }
@@ -2723,7 +2829,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (backupBusy || rebind || unconfirmedSetting || unconfirmedDns || reviewForRead || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );
@@ -2736,7 +2842,10 @@ export function DeployOutcomeBanner(
 function refusalConsequence(code: string): string | undefined {
   if (code === 'outcome_unknown') return t('projects.deployments.unknownBody');
   if (code === 'deployment_failed' || code === 'cancelled') return undefined;
-  return t('projects.deployments.nothingChanged');
+  const unchanged = t('projects.deployments.nothingChanged');
+  return isHomeUnreachableFailureCode(code)
+    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: code }, unchanged) ?? unchanged
+    : unchanged;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -2883,6 +2992,8 @@ export function describeReceipt(
   return parts.join(' · ');
 }
 
+type MachineNames = ReturnType<typeof useMachineDisplayNamesById>;
+
 const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
   props: Readonly<{
     receipt: DeploymentReceiptHeaderV1 & Readonly<{ title?: string; failure?: DeploymentReceiptFailureV1 | null;
@@ -2890,6 +3001,8 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
     live: boolean;
     /** What a settled removal removed ("Team Wiki Production"): its row reads "… removed", never "Removed <sha>". */
     removalSubject?: string | null;
+    /** Names the server an attempt added. */
+    machineNames?: MachineNames;
     /** Who acted, first on the facts line (dHist KEEP "by"): "by you", a name, an agent or a workflow; never guessed. */
     actor: string | null;
     phone: boolean;
@@ -2926,7 +3039,7 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
       // The receipt's own title names what was deployed; without one its state is the title.
       // What the operation did to which version ("Rolled back to 302cf72"), so same-revision rows read apart.
       title={deploymentRemovalTitle(receipt, props.removalSubject)
-        ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source))
+        ?? (receipt.source ? deploymentReceiptTitle(receipt, deploymentRevisionLabel(receipt.source), machineId => props.machineNames?.[machineId] ?? null)
           : receipt.title ?? (headerOnly ? deploymentOperationLabel(receipt.operation) : deploymentReceiptTitle(receipt, null)))}
       accessibilityRole={onOpen ? 'button' : undefined}
       titleAccessory={
@@ -2979,6 +3092,7 @@ function DeploymentHistoryPage(
     /** What a settled removal in this History removed ("Team Wiki Production"), for its row's title. */
     removalSubject: string | null;
     detail?: DeploymentEnvironmentDetailV1;
+    machineNames?: MachineNames;
     phone: boolean;
     onOpen?: (deploymentId: string) => void;
   }>,
@@ -3081,6 +3195,7 @@ function DeploymentHistoryPage(
                 receipt={row.receipt}
                 live={row.receipt.id === props.activeId}
                 removalSubject={props.removalSubject}
+                machineNames={props.machineNames}
                 actor={actor}
                 age={age}
                 phone={props.phone}

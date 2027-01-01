@@ -5,7 +5,7 @@ import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/wo
 
 import { t } from '@/text';
 
-import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts, projectSessionGoalHeadline } from './sessionGoalConditionViews';
+import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts, projectSessionGoalHeadline, type GoalReviewReads } from './sessionGoalConditionViews';
 
 const words: WorkflowGoalConditionV1 = { id: 'offer', name: 'Offer and dates', kind: 'qualitative', words: 'The same everywhere', mustStay: false, proof: 'self' };
 const orders: WorkflowGoalConditionV1 = {
@@ -17,6 +17,32 @@ const goal: SessionWorkStateItem = {
     id: 'goal', kind: 'goal', origin: 'happier', status: 'active', title: 'Sell the spring sale', updatedAt: 1, revision: 'r2',
     conditions: [words, orders],
 };
+
+describe('a condition whose number a connected source reads', () => {
+    const from = { kind: 'reading' as const, binding: { action: { pluginId: 'happier.analytics-views', localId: 'read-analytics-selection' }, inputs: { selection: 'signups' },
+        measure: 'conversionFromStart', unit: 'ratio', subject: 'env-1', granularity: 'week' as const, rangeInput: 'range' } };
+    const draft = { id: 'signups', name: 'Signups', target: '5.5', proof: 'self' as const,
+        source: { from, comparator: 'gte' as const, unit: 'ratio', measures: null, chosen: true as const, called: 'Signups per week' } };
+
+    it('is written in percent, stored as the source reports it, and opens again unchanged', () => {
+        const [condition] = goalConditionsFromDrafts([], [draft])!;
+        expect(condition).toMatchObject({ kind: 'measure', target: '0.055', unit: 'ratio', measure: 'conversionFromStart', subject: 'env-1', source: from });
+        // Every check reads the latest complete period, so no period is stored.
+        expect(condition).not.toHaveProperty('source.range');
+        const saved = { ...goal, conditions: [condition!] };
+        expect(buildSessionGoalConditionViews(saved, () => {}).items[0]!.target).toBe(t('goalControl.conditions.targetGte', { value: '5.5%' }));
+        const [reopened] = goalConditionDrafts(saved);
+        expect(reopened).toMatchObject({ target: '5.5', source: { unit: 'ratio', comparator: 'gte' } });
+        expect(goalConditionsFromDrafts([condition!], [reopened!])).toBeNull();
+        expect(goalConditionsFromDrafts([condition!], [{ ...reopened!, target: '6' }])).toMatchObject([{ target: '0.06', source: from }]);
+    });
+
+    it('keeps a measured share with no source a measure when its number is edited', () => {
+        const share: WorkflowGoalConditionV1 = { ...orders, unit: 'ratio', target: '0.05' };
+        const [shown] = goalConditionDrafts({ ...goal, conditions: [share] });
+        expect(goalConditionsFromDrafts([share], [{ ...shown!, target: shown!.target.replace('5', '7') }])).toMatchObject([{ kind: 'measure', target: '0.07' }]);
+    });
+});
 
 describe('the conditions of a Goal', () => {
     it('keeps showing what was said about a condition nobody changed, and says that it has to be said again', () => {
@@ -33,6 +59,20 @@ describe('the conditions of a Goal', () => {
         expect(looked).toMatchObject({ state: { kind: 'met', needsYou: true }, open: 'missing', personAnswer: null });
         expect(lines(at('r2', 'r2')).map(line => line.open)).toEqual([undefined, undefined]);
         expect(projectSessionGoalHeadline(at('r1', 'r1')).coverage).toBeUndefined();
+    });
+
+    it('preserves the selected Review round when editing a condition’s words', () => {
+        const linked = { ...words, proof: 'independent' as const,
+            source: { kind: 'review' as const, round: { reviewId: 'review-1', roundOrdinal: 2 } } };
+        const drafts = goalConditionDrafts({ ...goal, conditions: [linked] });
+        expect(goalConditionsFromDrafts([linked], drafts.map(draft => ({ ...draft, target: 'All findings resolved' }))))
+            .toEqual([{ ...linked, words: 'All findings resolved' }]);
+        expect(goalConditionsFromDrafts([linked], drafts)).toBeNull();
+        expect(goalConditionsFromDrafts([linked], drafts.map(draft => ({ ...draft, review: { reviewId: 'review-1', roundOrdinal: 3 } }))))
+            .toEqual([{ ...linked, source: { kind: 'review', round: { reviewId: 'review-1', roundOrdinal: 3 } } }]);
+        // Somebody else says so now: the round goes with the Review.
+        expect(goalConditionsFromDrafts([linked], drafts.map(({ review: _review, ...draft }) => ({ ...draft, proof: 'person' as const }))))
+            .toEqual([{ ...words, proof: 'person' }]);
     });
 
     it('counts only an answer to the Goal as it reads now', () => {
@@ -77,6 +117,28 @@ describe('the conditions of a Goal', () => {
         expect(openRun).not.toHaveBeenCalled();
     });
 
+    it('lets only a Review that was just read settle its condition, and says why it could not be read', () => {
+        const round = { reviewId: 'payments-review', roundOrdinal: 1 };
+        const reviewed: WorkflowGoalConditionV1 = { ...words, id: 'reviewed', kind: 'qualitative', words: 'Review is clear', proof: 'independent', source: { kind: 'review', round } };
+        const answer = { conditionId: 'reviewed', invocation, revision: 'r2', verdict: 'met' as const,
+            condition: { kind: 'qualitative' as const, name: reviewed.name, words: 'Review is clear' } };
+        const openReview = vi.fn();
+        const line = (conditionAnswers: SessionWorkStateItem['conditionAnswers'], verdicts: GoalReviewReads['verdicts'] = [], reading: GoalReviewReads['reading'] = []) =>
+            buildSessionGoalConditionViews({ ...goal, conditions: [reviewed], conditionAnswers }, () => {}, undefined, openReview, { verdicts, reading }).items[0]!;
+        expect(line([answer])).toMatchObject({ state: { kind: 'met' }, open: 'checkedAgain' });
+        expect(line([answer], [{ conditionId: 'reviewed', status: 'met' }])).not.toHaveProperty('open');
+        expect(line([answer], [{ conditionId: 'reviewed', status: 'not_met', reason: 'review_requested_changes' }])).toMatchObject({ state: { kind: 'notMet', detail: t('goalControl.conditions.reviewAsksChanges') }, open: 'missing' });
+        expect(line(undefined, [{ conditionId: 'reviewed', status: 'not_known', reason: 'proof_missing' }]).state.detail).toBe(t('goalControl.conditions.reviewUnclear'));
+        // A first read says nothing yet, and doesn't hide what a check has said.
+        expect(line(undefined, [], ['reviewed'])).toMatchObject({ state: { loading: true } });
+        expect(line([answer], [], ['reviewed'])).toMatchObject({ state: { kind: 'met' }, open: 'checkedAgain' });
+        const unread = line(undefined, [{ conditionId: 'reviewed', status: 'not_known', reason: 'no_access', detail: 'permission_denied' }]);
+        expect(unread).toMatchObject({ open: 'missing', stuck: true, state: { kind: 'notKnown', detail: t('errors.permissionDenied') } });
+        expect(unread).not.toHaveProperty('unanswered');
+        unread.onOpen?.();
+        expect(openReview.mock.calls).toEqual([[round]]);
+    });
+
     it('says what is missing for an answer, and how much of a list holds, instead of the host\'s own reasons', () => {
         const alone: WorkflowGoalConditionV1 = { ...words, id: 'mine', proof: 'person' };
         const measured: WorkflowGoalConditionV1 = { ...orders, proof: 'self' };
@@ -91,6 +153,15 @@ describe('the conditions of a Goal', () => {
             { conditionId: 'mine', revision: 'r2', invocation, verdict: 'not_known', reason: 'Host words', evidenceReason: 'proof_missing', condition: snapshot },
             { conditionId: 'offer', revision: 'r2', invocation, verdict: 'not_met', reason: 'Host words', coverage: { passed: 33, checked: 34, total: 34 }, condition: snapshot },
         ] })).toEqual([...missing, t('goalControl.conditions.covered', { passed: 33, total: 34 })]);
+    });
+
+    it('says that the first check has yet to read a chosen number, and that a check found none', () => {
+        const from = { kind: 'reading' as const, binding: { action: { pluginId: 'happier.views', localId: 'read' }, inputs: {}, measure: 'orders', subject: 'spring sale', unit: 'orders', granularity: 'day' as const, rangeInput: 'range' } };
+        const chosen: WorkflowGoalConditionV1 = { ...orders, proof: 'self', source: from };
+        const detail = (saved: Partial<SessionWorkStateItem>) => buildSessionGoalConditionViews({ ...goal, conditions: [chosen], ...saved }, () => {}).items[0]!.state.detail;
+        expect(detail({})).toBe(t('goalControl.conditions.notReadYet'));
+        expect(detail({ conditionAnswers: [{ conditionId: 'orders', revision: 'r2', invocation, verdict: 'not_known', reason: 'Host words', evidenceReason: 'reading_missing',
+            condition: { kind: 'measure', name: orders.name, unit: 'orders', comparator: 'gte', target: '120' } }] })).toBe(t('goalControl.conditions.noMeasurement'));
     });
 
     it('shows what a person said, who and when, and a no leaves the condition open', () => {

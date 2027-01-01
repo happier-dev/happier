@@ -254,6 +254,8 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     runningElsewhere?: boolean;
     /** Sanitized read-only public seam, produced from this exact host model. */
     publicPresentation?: VoiceAttemptPresentation;
+    /** False when talking over a reply is not heard. Omitted by static previews. */
+    hearsWhileSpeaking?: boolean;
     statusWord: string;
     statusLabel: string;
     elapsedStartedAt: number | null;
@@ -297,6 +299,7 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
      * attempt and the glance subtitle read it, never their own translation. Omitted by static previews.
      */
     failureMessage?: string | null;
+    presentedAttemptId?: string | null;
     /** "Can't reach Studio" while the call is connecting and its Home doesn't answer. Omitted by static previews. */
     homeUnreachable?: string | null;
     /** The presented service, including an active attempt that outlives a settings selection. Omitted by static previews. */
@@ -495,7 +498,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     const startSessionId = startSessionAddress?.sessionId ?? null;
     const runtimePlatform = resolveCurrentVoiceRuntimePlatform(Platform.OS);
     const providerSettings = credentialEntry?.providerSettings ?? null;
-    const voiceExecutionMachine = useVoiceExecutionMachinePresentation();
+    const needsExecutionMachine = providerId === 'local_conversation'
+        || (!expectedAttempt && capabilities?.agentRuntime != null);
+    const voiceExecutionMachine = useVoiceExecutionMachinePresentation(needsExecutionMachine);
     const capturedAccount = providerId === 'local_conversation' ? captureActiveServerAccountScopeLifetime() : null;
     const catalogAccount = capturedAccount && areServerAccountScopesEqual(currentAccountScope, capturedAccount.scope)
         ? capturedAccount : null;
@@ -958,9 +963,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'interrupt' }, 'VoiceAttemptControl.interrupt');
     }, [canBargeIn, executeControl, expectedAttempt]);
     const onCancelTurn = React.useCallback(() => {
-        if (!canCancelTurn || !expectedAttempt) return;
+        if (!expectedAttempt) return;
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'cancel' }, 'VoiceAttemptControl.cancel');
-    }, [canCancelTurn, executeControl, expectedAttempt]);
+    }, [executeControl, expectedAttempt]);
     const refusalReasonKey = startAdmission.refusal?.reasonKey;
     const refusalRecoveryAction = startAdmission.refusal?.recoveryAction;
     const recoverStart = React.useCallback(() => {
@@ -1199,6 +1204,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             startRefusal,
             quotaRecovery,
             publicPresentation,
+            hearsWhileSpeaking: capabilities?.hearsWhileSpeaking !== false,
             statusWord,
             statusLabel,
             elapsedStartedAt,
@@ -1226,6 +1232,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             inputDeviceLabel: snap.inputDeviceLabel,
             captionLabel,
             failureMessage,
+            presentedAttemptId: expectedAttempt,
             homeUnreachable,
             onPrimaryAction,
             ...(newConversationOffered ? { onNewConversation } : {}),
@@ -1253,6 +1260,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             statusWord,
             serviceTitle,
             capabilities?.canUseBrowserTools,
+            capabilities?.hearsWhileSpeaking,
             snap.status,
             snap.inUseVoice,
             snap.inputDeviceLabel,
@@ -1293,6 +1301,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             micStateLabel,
             captionLabel,
             failureMessage,
+            expectedAttempt,
             homeUnreachable,
         ],
     );

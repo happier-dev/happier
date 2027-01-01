@@ -168,7 +168,7 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
         let adapter: ReturnType<typeof createSessionActionConfirmationAdapter> | undefined;
         try {
             await runWithServerHttpBaseUrl(origin, async () => {
-                let publicationError: unknown;
+                const published = Promise.withResolvers<void>();
                 // The persistence port writes through the real CLI tuple producer,
                 // strict HTTP route and SQLite transaction; request custody stays real.
                 const store = new AgentStateRequestStore({ logPrefix: '[shared-confirmation-composed]', target: {
@@ -184,9 +184,13 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
                                 const next = updater(current);
                                 return { ...metadata, actionConfirmationsV1: SessionActionConfirmationsV1Schema.parse({ v: 1,
                                     requests: next.requests ?? {}, completedRequests: next.completedRequests ?? {} }) } as Metadata;
-                            } } }).catch((error: unknown) => { publicationError = error; throw error; });
+                            } } }).catch((error: unknown) => {
+                                published.reject(error);
+                                throw error;
+                            });
                         if (updated.mode !== 'shared_editor') throw new Error('Shared writer changed authority');
                         snapshot = updated;
+                        if (Object.keys(updated.value.sharedMetadata.actionConfirmationsV1?.requests ?? {}).length > 0) published.resolve();
                     },
                 } });
                 adapter = createSessionActionConfirmationAdapter({ sessionId: session.id, store, sessionSignal: lifetime.signal,
@@ -195,14 +199,12 @@ describe('shared-editor Action confirmation → cold viewer → Next (SQLite)', 
                     preview: { sessionId: session.id }, context: { surface: 'agent', authority: 'account_automation', defaultSessionId: session.id,
                         sessionInputSource: { sourceSessionId: session.id, sourceTurnId: 'turn-1', via: 'action' } } },
                 { turnId: 'turn-1', lifetimeSignal: lifetime.signal, isCurrent: () => true });
-                // Await the actual storage publication rather than a request-store call count.
-                await expect.poll(async () => {
-                    // The request store is best-effort; expose the real tuple
-                    // boundary error instead of reporting only an empty row.
-                    if (publicationError) throw publicationError;
-                    return Object.keys((await readRaw()).metadata === session.metadata ? {}
-                        : snapshot.value.sharedMetadata.actionConfirmationsV1?.requests ?? {}).length;
-                }).toBe(1);
+                // Wait for the acknowledged write, then verify the persisted confirmation in a fresh read.
+                await Promise.race([published.promise, pending.then(({ decision }) => {
+                    throw new Error(`Confirmation ended before publication: ${decision}`);
+                })]);
+                const stored = readSessionMetadataSharedEditorTupleSnapshot({ ...crypto, rawSession: await readRaw() });
+                expect(Object.keys(stored.value.sharedMetadata.actionConfirmationsV1?.requests ?? {})).toHaveLength(1);
                 const viewer = await readViewer();
                 expect(viewer?.attention.reasons).toContain('permission_required');
                 expect(viewer?.attention.reasons).not.toContain('user_action_required');

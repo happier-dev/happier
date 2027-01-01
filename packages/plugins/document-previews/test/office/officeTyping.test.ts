@@ -52,8 +52,6 @@ async function setup(initial = blank, kept = false, canWrite?: () => boolean, by
             if (request.as === 'copy') {
                 copies.push(saved);
                 result = { status: 'saved', revision: revisionOf(saved), name: 'copy' };
-            } else if (kept && revisionOf(saved) === revisionOf(bytes)) {
-                result = confirmed;
             } else if (request.expectedRevision !== revisionOf(bytes)) {
                 result = { status: 'changed', ...(kept ? { latest } : {}), ...(by ? { by } : {}) };
             } else {
@@ -174,6 +172,38 @@ it('keeps a second writer, reapplies only to the reviewed revision, and copies t
     expect(file().cells).toEqual({ B6: 11, C6: 16, B7: 30 });
 });
 
+it.each([
+    { title: 'the newer file already has the draft value', matching: true, second: false },
+    { title: 'the newer file has a different value', matching: false, second: false },
+    { title: 'only one of two drafts matches', matching: true, second: true },
+])('reviews a changed kept file when $title', async ({ matching, second }) => {
+    const { typing, host, external, latest, asked, publish, file, viewer } = await setup(blank, true, undefined, 'Sam');
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    if (second) {
+        await typing.begin(cell('B7'));
+        typing.type('21');
+    }
+    const cells = { B6: matching ? 19 : 9, C6: matching ? 24 : 14, B7: 25 };
+    const revision = external({ ...blank, cells });
+    await typing.save();
+    await typing.reviewLatest();
+    expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
+    expect(viewer()).toEqual(file());
+    if (matching && !second) {
+        expect(typing.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [] });
+        expect(asked).toEqual([]);
+        expect(publish).toHaveBeenCalledWith(expect.objectContaining({ ref: latest, revision }), undefined);
+    } else {
+        const place = cell(second ? 'B7' : 'B6');
+        const draft = { place, typed: second ? '21' : '19' };
+        expect(typing.get().drafts).toEqual([expect.objectContaining(draft)]);
+        expect(typing.get().phase).toMatchObject({ kind: 'changed', reviewing: true, by: 'Sam',
+            places: [{ draft, now: second ? '25' : '9' }] });
+        expect(asked).toEqual([{ kind: 'asked', place }]);
+    }
+});
+
 it('tints the cell two people typed in until the person answers', async () => {
     const { typing, asked, external } = await setup();
     await typing.begin(cell('B6'));
@@ -208,7 +238,7 @@ it('opens the version somebody saved meanwhile when the person cancels', async (
     await typing.cancel();
     expect(viewer().cells.B6).toBe(9);
     expect(typing.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [], editing: null });
-    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ revision }));
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ revision }), undefined);
 });
 
 it('closes the field at Save, so nothing typed afterwards is dropped silently', async () => {
@@ -275,7 +305,10 @@ it('reviews and saves through the new kept-file handle while the original still 
     typing.type('30');
     await typing.save();
     expect(host.saveOpenableContent.mock.calls.map(([request]) => request.ref)).toEqual([openedRef, latest, savedRef]);
-    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ ref: savedRef }));
+    expect(publish).toHaveBeenLastCalledWith(
+        expect.objectContaining({ ref: savedRef }),
+        host.saveOpenableContent.mock.calls[2][0].expectedRevision,
+    );
     expect(file().cells.B7).toBe(30);
 });
 
@@ -610,7 +643,7 @@ it('reconciles an unconfirmed replacement from stat and adopts the exact submitt
     expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
     await typing.checkAgain();
     expect(typing.get().phase).toEqual({ kind: 'saved' });
-    expect(publish).toHaveBeenCalledWith({ bytes: lastBytes(), revision: revisionOf(lastBytes()), ref });
+    expect(publish).toHaveBeenCalledWith({ bytes: lastBytes(), revision: revisionOf(lastBytes()), ref }, revisionOf(encode(blank)));
     expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
     expect(host.readOpenableContent).not.toHaveBeenCalled();
 });
@@ -644,6 +677,24 @@ it('retries Use mine against the reviewed edition after the host refuses it', as
     expect(typing.get().phase.kind).toBe('saved');
 });
 
+it('repeats Use mine when the file could not be made the first time', async () => {
+    const { typing, host, adapter, external, file } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    external({ ...blank, cells: { B6: 11, B7: 25, C6: 16 } });
+    await typing.save();
+    await typing.reviewLatest();
+    host.saveOpenableContent.mockClear();
+    vi.spyOn(adapter, 'save').mockRejectedValueOnce(new Error('the viewer could not write the file'));
+    await typing.useMine();
+    expect(typing.get().phase.kind).toBe('refused');
+    expect(host.saveOpenableContent).not.toHaveBeenCalled();
+    await Promise.all([typing.save(), typing.save()]);
+    expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
+    expect(file().cells).toEqual({ B6: 19, B7: 25, C6: 24 });
+    expect(typing.get().phase.kind).toBe('saved');
+});
+
 it.each([false, true])('retries a refused copy without replacing the open file (reviewed: %s)', async reviewed => {
     const { typing, host, external, file, copies } = await setup();
     await typing.begin(cell('B6'));
@@ -665,7 +716,7 @@ it.each([false, true])('retries a refused copy without replacing the open file (
 });
 
 it.each([false, true])('checks an unconfirmed kept replacement through the guarded request (second writer: %s)', async changedAfter => {
-    const { typing, host, external, publish, loseReply, lastBytes, latest, savedRef } = await setup(blank, true);
+    const { typing, host, external, publish, loseReply, lastBytes, latest } = await setup(blank, true);
     await typing.begin(cell('B6'));
     typing.type('19');
     loseReply();
@@ -674,14 +725,13 @@ it.each([false, true])('checks an unconfirmed kept replacement through the guard
     if (changedAfter) external({ ...blank, cells: { ...blank.cells, B6: 11 } });
     await typing.checkAgain();
     expect(host.saveOpenableContent.mock.calls.map(([request]) => request)).toEqual(Array(2).fill(host.saveOpenableContent.mock.calls[0][0]));
+    await typing.reviewLatest();
+    expect(host.statOpenableContent.mock.calls[0][0]).toEqual(latest);
     if (changedAfter) {
-        await typing.reviewLatest();
         expect(typing.get().phase).toMatchObject({ kind: 'changed', places: [{ now: '11' }] });
-        expect(host.statOpenableContent.mock.calls[0][0]).toEqual(latest);
     } else {
-        expect(typing.get().phase.kind).toBe('saved');
-        expect(publish).toHaveBeenCalledWith(expect.objectContaining({ bytes: lastBytes(), ref: savedRef }));
-        expect(host.statOpenableContent).not.toHaveBeenCalled();
+        expect(typing.get()).toMatchObject({ phase: { kind: 'ready' }, drafts: [] });
+        expect(publish).toHaveBeenCalledWith(expect.objectContaining({ bytes: lastBytes(), ref: latest }), undefined);
     }
 });
 
@@ -701,6 +751,41 @@ it('describes a lost copy explicitly and lets the person save a copy again', asy
     expect(file().cells.B6).toBe(7);
 });
 
+it.each(['save', 'saveCopy'] as const)('writes once when %s is pressed twice and its reply is lost or refused', async action => {
+    for (const reply of [{ status: 'unconfirmed', current: 'original', canApplyAgain: false },
+        { status: 'refused', errorCode: 'approval_required', approvalArtifactId: 'approval' }] as const) {
+        const { typing, host } = await setup();
+        await typing.begin(cell('B6'));
+        typing.type('19');
+        host.saveOpenableContent.mockResolvedValueOnce(reply);
+        await Promise.all([typing[action](), typing[action]()]);
+        expect(typing.get().phase.kind).toBe(reply.status);
+        expect(typing.get().drafts).toMatchObject([{ typed: '19' }]);
+        expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
+
+        // Seeing that answer and pressing again twice is one more try.
+        await Promise.all([typing[action](), typing[action]()]);
+        expect(host.saveOpenableContent).toHaveBeenCalledTimes(2);
+        expect(typing.get().phase.kind).toBe('saved');
+    }
+});
+
+it('repeats a failed save with what the person typed last', async () => {
+    const { typing, host, file } = await setup();
+    await typing.begin(cell('B6'));
+    typing.type('19');
+    host.saveOpenableContent.mockRejectedValueOnce(new Error('connection lost'));
+    host.statOpenableContent.mockResolvedValueOnce({ status: 'unavailable' });
+    await typing.save();
+    await typing.checkAgain();
+    expect(typing.get().drafts).toMatchObject([{ typed: '19' }]);
+    await typing.checkAgain();
+    expect(typing.get().phase).toMatchObject({ kind: 'unconfirmed', current: 'original' });
+    await Promise.all([typing.save(), typing.save()]);
+    expect(file().cells.B6).toBe(19);
+    expect(host.saveOpenableContent).toHaveBeenCalledTimes(2);
+});
+
 it('adopts the approved bytes observed by refresh without a host read or another save', async () => {
     const { typing, host, external, publish, lastBytes } = await setup();
     await typing.begin(cell('B6'));
@@ -715,7 +800,7 @@ it('adopts the approved bytes observed by refresh without a host read or another
     expect(typing.get().drafts).toEqual([]);
     expect(host.saveOpenableContent).toHaveBeenCalledTimes(1);
     expect(host.readOpenableContent).not.toHaveBeenCalled();
-    expect(publish).toHaveBeenCalledWith({ bytes: lastBytes(), revision, ref });
+    expect(publish).toHaveBeenCalledWith({ bytes: lastBytes(), revision, ref }, revisionOf(encode(blank)));
 });
 
 it('keeps the last applied draft when the adapter rejects queued keystrokes', async () => {
@@ -743,6 +828,40 @@ it('shows a typed host rejection as refused and retries the newer replacement dr
     typing.type('21');
     await typing.save();
     expect(file().cells.B6).toBe(21);
+});
+
+it('says saved as soon as the file is, also while it is drawn anew and when that fails', async () => {
+    const { typing, adapter, file, publish } = await setup();
+    await typing.begin(para(1, 'target'));
+    typing.type('We pay the postage');
+    const drawing = Promise.withResolvers<void>();
+    vi.spyOn(adapter, 'open').mockReturnValueOnce(drawing.promise);
+    const saving = typing.save();
+    await vi.waitFor(() => expect(typing.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] }));
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ revision: revisionOf(encode(file())) }), revisionOf(encode(blank)));
+    const recorded = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    drawing.reject(new Error('the viewer is gone, "We pay the postage"'));
+    await saving;
+    expect(recorded.mock.calls.flat().join(' ')).not.toContain('postage');
+    recorded.mockRestore();
+    expect(typing.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] });
+    expect(file().paragraphs[1]).toBe('We pay the postage');
+});
+
+it('records where an unexpected failure came from without the words, and keeps them to be saved again', async () => {
+    const { typing, adapter, file } = await setup();
+    await typing.begin(para(1, 'target'));
+    typing.type('We pay the postage');
+    const recorded = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(adapter, 'save').mockRejectedValueOnce(new TypeError('no place for "We pay the postage"\nWe pay the postage'));
+    await typing.save();
+    const said = recorded.mock.calls.flat().join(' ');
+    recorded.mockRestore();
+    expect(said).toMatch(/office_typing_unavailable TypeError\s+at .*officeTyping\.test/su);
+    expect(said).not.toContain('postage');
+    expect(typing.get()).toMatchObject({ phase: { kind: 'refused' }, drafts: [{ typed: 'We pay the postage' }] });
+    await typing.save();
+    expect(file().paragraphs[1]).toBe('We pay the postage');
 });
 
 it('keeps the draft on denied approval and only adopts the portion subsequently approved', async () => {

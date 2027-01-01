@@ -13,6 +13,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { BrowserPresenceCapsule } from '@/components/browser/copresence/BrowserPresenceCapsule';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { withComputerPngNativeGeometry } from '@happier-dev/protocol/computer/v1';
+import type { VoiceVisualComputerBinding } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createComputerControlClient, getComputerSessionProjection, publishComputerStreamInputFailure } from '@/sync/domains/computer/computerControlClient';
@@ -77,7 +79,7 @@ it.each([
   ['while the page tree around the call is hidden', false],
 ])('reads only the marked region %s across resize, Stop and remount', async (_where, presented) => {
   const { ActiveComputerWatch } = await import('./ComputerWatchRuntime');
-  const { startComputerRegionWatch } = await import('./computerPicture');
+  const { openComputerRegionWatch } = await import('./computerPicture');
   const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
   const { getStorage } = await import('@/sync/domains/state/storage');
   const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
@@ -114,6 +116,8 @@ it.each([
   const outside = await picture(6, [...corners, [0, 1], [5, 4]]);
   const outsideAgain = await picture(6, [...corners, [2, 0], [3, 5]]);
   const resized = await picture(10);
+  const resizedOutside = await picture(10, [[1, 2]]);
+  const resizedInside = await picture(10, [[1, 2], [2, 2]]);
   const Canvas = OffscreenCanvas;
   const readbacks: number[] = [];
   vi.stubGlobal('OffscreenCanvas', class extends Canvas {
@@ -160,7 +164,8 @@ it.each([
   let started: Promise<string | null> | undefined;
   try {
     await vi.waitFor(() => expect(admissions).toHaveLength(1));
-    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
+    feature.regionWatch.offer(binding, () => openComputerRegionWatch(binding, stream));
+    await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(2));
     const activeStream = admissions[1]!;
     expect(deliveries.size).toBe(1);
@@ -194,11 +199,11 @@ it.each([
     await act(async () => screen.update(<App viewer={false} />));
     for (const [index, changed] of cornerFrames.entries()) {
       await relay(index + 2, changed);
-      await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: index + 1 }));
+      await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ kind: 'region', status: 'watching', changes: index + 1 }));
     }
     await relay(6, outside);
     await vi.waitFor(() => expect(readbacks).toEqual(Array(6).fill(64)));
-    expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 4 });
+    expect(feature.regionWatch.read(binding)).toMatchObject({ kind: 'region', status: 'watching', changes: 4 });
     expect(admissions).toHaveLength(2);
 
     const resizing = holdNextDecode();
@@ -206,10 +211,17 @@ it.each([
     await resizing.started.promise;
     await relay(8, resized);
     resizing.gate.resolve();
-    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'unavailable', code: 'region_geometry_changed' }));
-    expect(readbacks.slice(-2)).toEqual([4 * 4 * 4, 6 * 6 * 4]);
+    await vi.waitFor(() => expect(readbacks.slice(6)).toEqual([4 * 4 * 4, 6 * 6 * 4]));
+    expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'watching', changes: 4 });
+    await relay(9, resizedOutside);
+    await vi.waitFor(() => expect(readbacks.slice(8)).toEqual([6 * 6 * 4]));
+    expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'watching', changes: 4 });
+    await relay(10, resizedInside);
+    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'watching', changes: 5 }));
+    expect(admissions).toHaveLength(2);
+    await act(async () => feature.stopWatching(binding));
 
-    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
+    await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(3));
     const cancelling = holdNextDecode();
     await relay(1, baseline, admissions[2]);
@@ -224,15 +236,15 @@ it.each([
 
     await act(async () => screen.update(<></>));
     await act(async () => screen.update(<App viewer={false} />));
-    await act(() => { started = startComputerRegionWatch(feature.regionWatch, binding, stream); });
+    await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(4));
     const previousReadbacks = readbacks.length;
     await relay(1, cornerFrames[0]!, admissions.at(-1));
     await expect(started).resolves.toBeNull();
     await vi.waitFor(() => expect(readbacks.slice(previousReadbacks)).toEqual([64]));
-    expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching' });
+    expect(feature.regionWatch.read(binding)).toMatchObject({ kind: 'region', status: 'watching' });
     await relay(2, cornerFrames[1]!, admissions.at(-1));
-    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toEqual({ kind: 'region', status: 'watching', changes: 1 }));
+    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ kind: 'region', status: 'watching', changes: 1 }));
   } finally {
     attempt.abort();
     await screen.unmount();
@@ -275,6 +287,89 @@ function pictureStage(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('ComputerScreenViewer', () => {
+  it('uses the pixels at the displayed arrow, including the arrowhead, to retire guidance', async () => {
+    const { createVoicePictureMarks } = await import('../../../../../packages/voice-visual/src/computerSharing');
+    const { createComputerDesktopGuidanceSource } = await import('../../../../../packages/voice-visual/src/desktopGuidancePresentation');
+    const { showDesktopGuidance } = await import('../../../../../packages/voice-visual/src/desktopGuidance');
+    const { createComputerGuidancePicture } = await import('./computerPicture');
+    const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+    await installVoicePictureCanvas();
+    const attempt = new AbortController();
+    const marks = createVoicePictureMarks(attempt.signal);
+    const binding: VoiceVisualComputerBinding = {
+      accountScope: { serverId: 'home', accountId: 'requester' },
+      source: { machineId: 'machine', provider: 'cua', target: { kind: 'window', displayId: 'main', windowId: 'window', pid: 12 } },
+      access: 'see', processingDestination: 'Voice', sourceId: 'source', signal: attempt.signal, marks,
+      release: () => attempt.abort(),
+    };
+    const makePng = async (caret: boolean, scroll: boolean) => {
+      const canvas = new OffscreenCanvas(100, 100);
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, 100, 100);
+      context.fillStyle = '#000000';
+      if (caret) context.fillRect(85, 80, 1, 10);
+      if (scroll) context.fillRect(43, 36, 1, 1);
+      return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+    };
+    const held = { id: 'held', image: { width: 100, height: 100, scale: 1 },
+      uri: `data:image/png;base64,${Buffer.from(await makePng(false, false)).toString('base64')}`,
+      geometry: { captureWidth: 100, captureHeight: 100, nativeWidth: 100, nativeHeight: 100, originX: 20, originY: 40,
+        scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 100, height: 100 } } };
+    marks.present(held);
+    marks.update(held, 'voice', [{ id: 'arrow', kind: 'arrow', from: { x: 20, y: 30 }, to: { x: 60, y: 30 }, color: 'blue', size: 's' }]);
+    marks.update(held, 'person', [{ id: 'caret', kind: 'step', at: { x: 85, y: 80 }, color: 'red', size: 's' }]);
+
+    const picture = createComputerGuidancePicture();
+    const viewer = async (x: number, caret: boolean, scroll: boolean, decodedFrames: number) => {
+      const png = await makePng(caret, scroll);
+      const frame = withComputerPngNativeGeometry(png, { kind: 'window', bounds: { x, y: 40, width: 100, height: 100 }, scaleFactor: 1 });
+      return <ComputerScreenViewer {...props({
+        onPictureChange: picture.report, onFrameChange: picture.reportFrame,
+        stream: { machineName: 'machine', input: null,
+          playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+            lastFrameUrl: `data:image/jpeg;base64,${Buffer.from(frame).toString('base64')}`, decodedFrames, droppedFrames: 0, bufferedBytes: 0 } },
+      })} />;
+    };
+    const screen = await renderScreen(await viewer(20, false, false, 1));
+    const Canvas = OffscreenCanvas;
+    let compared = 0;
+    vi.stubGlobal('OffscreenCanvas', class extends Canvas {
+      constructor(width: number, height: number) {
+        super(width, height);
+        const context = this.getContext('2d')!;
+        const read = context.getImageData.bind(context);
+        context.getImageData = (...args) => {
+          const pixels = read(...args);
+          compared += 1;
+          return pixels;
+        };
+      }
+    });
+    try {
+      const source = createComputerDesktopGuidanceSource(binding, { ...picture, primaryDisplayHeight: 900 }, attempt.signal, () => 'point');
+      if (!source) throw new Error('Expected native guidance for the live window');
+      const invoke = vi.fn(async (_command: string, _args?: unknown) => {});
+      const shown = await showDesktopGuidance(invoke, source, { route: '/desktop/voice-guidance', releaseShortcut: 'Escape' });
+      if (!shown.ok) throw new Error('Expected the live overlay to open');
+      await vi.waitFor(() => expect(compared).toBe(2));
+      await screen.update(await viewer(20, true, false, 2));
+      await vi.waitFor(() => expect(compared).toBe(3));
+      expect(shown.point({ pictureKey: held.id, point: { x: 40, y: 30 } })).toBe(true);
+      await screen.update(await viewer(60, true, false, 3));
+      await vi.waitFor(() => expect(compared).toBe(4));
+      await vi.waitFor(() => expect(invoke).toHaveBeenLastCalledWith('desktop_native_overlay_set_bounds', { bounds: [60, 760, 100, 100] }));
+      await shown.setInput('pointer');
+      expect(shown.point({ pictureKey: held.id, point: { x: 40, y: 30 } })).toBe(true);
+      await screen.update(await viewer(60, true, true, 4));
+      await expect(shown.done).resolves.toEqual({ code: 'picture_retired' });
+    } finally {
+      attempt.abort();
+      await screen.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('maps input to the newly displayed frame when a shared window resizes', async () => {
     const send = vi.fn();
     const target = (lastFrameUrl: string) => <ComputerScreenViewer {...props({
@@ -310,6 +405,121 @@ describe('ComputerScreenViewer', () => {
       await click(100, 150);
       await vi.waitFor(() => expect(send.mock.calls.map(([event]) => event).filter(event => event.kind === 'tap')).toEqual([tap]));
     } finally { await screen.unmount(); }
+  });
+
+  it.each(['replace', 'remove', 'remove without Annotate', 'reset'] as const)('handles %s across captures while Voice guidance is held', async change => {
+    const { AnnotatorCanvas } = await import('@/components/ui/media/annotation/AnnotatorCanvas');
+    const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
+    const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
+    const { useMachineComputerVoiceShare } = await import('./useMachineComputerVoiceShare');
+    const attempt = new AbortController();
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const accountLifetime = { scope, isCurrent: () => !attempt.signal.aborted, onRetire: () => ({ dispose() {} }) };
+    const feature = await registerVoiceVisualFeature({ attemptId: 'repeat-guidance', signal: attempt.signal, readAccountScope: () => scope });
+    if (!feature.available) throw new Error('Expected the mounted visual attempt');
+    const source = { machineId: 'machine', provider: 'cua', target: { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } } as const;
+    const binding = await feature.reviewComputerShare({ source, access: 'use', processingDestination: 'Voice' }, {
+      sourceId: 'shared-window', signal: attempt.signal, accountLifetime,
+    }).share();
+    if (!('marks' in binding)) throw new Error('Expected the shared window');
+    const execute = createActionExecutor(createActionExecutorBoundaryFixture({
+      mediaAnnotation: async request => feature.executeComputerAnnotation(request),
+    })).execute;
+    const context = { surface: 'voice', voiceActionTransport: 'mounted_client', authority: 'account_automation',
+      serverId: scope.serverId, expectedAccountId: scope.accountId, runtimeAccountId: scope.accountId } as const;
+    const geometry = { captureWidth: 120, captureHeight: 80, nativeWidth: 120, nativeHeight: 80,
+      originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 120, height: 80 } };
+    const capture = async (captureId: string, base64: string, shared = binding) => {
+      const result = await feature.executeComputerAction('computer.capture', {}, scope, async () => ({ ok: true, result: {
+        status: 'captured', sourceId: shared.sourceId, target: shared.source.target, provider: shared.source.provider, captureId, geometry,
+        frame: { mimeType: 'image/png', base64 },
+      } }));
+      if (!result.ok || !result.result || typeof result.result !== 'object' || !('target' in result.result)) {
+        throw new Error('Expected the capture target returned to Voice');
+      }
+      return result.result.target;
+    };
+    const Viewer = () => {
+      const voice = useMachineComputerVoiceShare({ feature, accountLifetime,
+        scope: { serverId: scope.serverId, machineId: source.machineId, source: { kind: 'machine-person', personId: scope.accountId } },
+        selection: { sourceId: binding.sourceId, selectedTarget: source.target, provider: source.provider, access: 'use',
+          consentGranted: true, approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
+        execute,
+      });
+      return <><ComputerScreenViewer {...props({ heldAnnotation: voice.heldAnnotation })} />{voice.controls}</>;
+    };
+    const screen = await renderScreen(<Viewer />);
+    const arrow = (id: string, x: number) => ({ kind: 'mark.add', mark: { id, kind: 'arrow', color: 'blue', size: 'm',
+      from: { x: 100, y: 100 }, to: { x, y: 500 } } } as const);
+    async function apply(target: unknown, edit: object) {
+      let result: Awaited<ReturnType<typeof execute>> | undefined;
+      await act(async () => { result = await execute('media.annotation.apply', { scope, target, ...edit }, context); });
+      return result;
+    }
+    async function layOutHeldPicture() {
+      const stage = screen.findHostByTestId('computer-held-annotation')?.findAll(
+        node => typeof node.type === 'string' && typeof node.props.onLayout === 'function',
+      )[0];
+      if (!stage) throw new Error('Expected the held picture viewport');
+      await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } }));
+    }
+    const canvas = () => screen.root.findByType(AnnotatorCanvas).props;
+    try {
+      const first = await capture('first', 'AQID');
+      const firstDraw = await apply(first, { operations: [arrow('voice-arrow', 500)] });
+      expect(firstDraw, JSON.stringify(firstDraw)).toMatchObject({ ok: true, result: { status: 'replaced' } });
+      await layOutHeldPicture();
+      expect(canvas().guidance?.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 60, y: 40 } }]);
+
+      let second: unknown;
+      await act(async () => { second = await capture('second', 'BAUG'); });
+      expect(second).not.toEqual(first);
+      expect(await apply(second, { operations: [arrow('voice-arrow', 750)] })).toMatchObject({ ok: true, result: { status: 'replaced' } });
+      await layOutHeldPicture();
+      expect(canvas().annotator.source.uri).toBe('data:image/png;base64,BAUG');
+      expect(canvas().guidance?.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 90, y: 40 } }]);
+      if (change === 'replace') return;
+
+      // Voice's mark already holds the picture, so the person can draw there without pressing Annotate.
+      if (change !== 'remove without Annotate') await screen.pressByTestIdAsync('computer-voice-mark');
+      const { annotator } = screen.root.findByType(AnnotatorPalette).props;
+      const personMark = { ...arrow('person-arrow', 200).mark, to: { x: 80, y: 50 }, from: { x: 10, y: 10 } };
+      await act(async () => annotator.apply([{ kind: 'mark.add', mark: personMark }]));
+      // The old address must still be rejected for geometry-dependent operations.
+      expect(await apply(first, { operations: [arrow('stale-add', 250)] })).toMatchObject({
+        result: { status: 'unavailable', reason: 'annotation.targetUnavailable' },
+      });
+      expect(await apply(first, change === 'reset' ? { reset: true } : { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] }))
+        .toMatchObject({ ok: true, result: { status: change === 'reset' ? 'reverted' : 'replaced' } });
+      expect(canvas().guidance?.marks).toEqual([]);
+      expect(annotator.store.getState().document.marks).toEqual([personMark]);
+
+      // Done is what lets the next question see the live window again.
+      binding.marks.didSendDrawing(binding.marks.read()!.person);
+      expect(binding.marks.shouldReusePicture('automatic')).toBe(true);
+      await screen.pressByTestIdAsync('computer-voice-mark');
+      expect(binding.marks.shouldReusePicture('automatic')).toBe(false);
+
+      const next = await feature.reviewComputerShare({
+        source: { ...source, machineId: 'other-machine' }, access: 'use', processingDestination: 'Voice',
+      }, { sourceId: 'other-window', signal: attempt.signal, accountLifetime }).share();
+      if (!('marks' in next)) throw new Error('Expected the other shared window');
+      const third = await capture('third', 'BwgJ', next);
+      expect(await apply(third, { operations: [arrow('voice-arrow', 750)] })).toMatchObject({ ok: true, result: { status: 'replaced' } });
+      const held = next.marks.read()!;
+      next.marks.update(held.picture, 'person', [personMark]);
+      for (const obsolete of [second, { kind: 'capture', captureRef: 'invented' }]) {
+        const remove = { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] };
+        for (const edit of [remove, { reset: true }, { operations: [{ kind: 'reset' }] }]) {
+          expect(await apply(obsolete, edit)).toMatchObject({ result: { status: 'unavailable', reason: 'annotation.targetUnavailable' } });
+          expect(next.marks.read()?.voice.marks).toMatchObject([{ id: 'voice-arrow' }]);
+          expect(next.marks.read()?.person.marks).toEqual([personMark]);
+        }
+      }
+    } finally {
+      await screen.unmount();
+      attempt.abort();
+    }
   });
 
   it('uses the existing annotation palette over a held picture and leaves no live input surface beneath it', async () => {
@@ -643,21 +853,30 @@ describe('ComputerScreenViewer', () => {
     expect(screen.findHostByTestId('v-input-controls')).toBeFalsy();
     await screen.unmount();
   });
-  it('allows hover only while this source is controlled by the person, preserving tap takeover', async () => {
+  it('allows hover only while this source is controlled by the person, preserving right-tap takeover', async () => {
+    const send = vi.fn();
     const inputProps = props({ stream: { machineName: 'machine',
-      input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+      input: { sourceId: 'computer-source', streamId: 'stream', send },
       playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
         lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 },
     } });
     const screen = await renderScreen(<ComputerScreenViewer {...inputProps} />);
     await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 800, height: 600 } } }));
-    const supports = () => screen.root.findByType(LiveStreamInputLayer).props.supports;
-    expect(supports()('tap')).toBe(true);
-    expect(supports()('move')).toBe(false);
+    const inputLayer = () => screen.root.findByType(LiveStreamInputLayer).props as React.ComponentProps<typeof LiveStreamInputLayer>;
+    expect(inputLayer().supports('tap', 'right')).toBe(true);
+    expect(inputLayer().supports('move')).toBe(false);
+    const geometry = { viewport: { width: 800, height: 600 }, content: { x: 0, y: 0, width: 800, height: 600 },
+      orientation: 'portrait' as const };
+    await act(async () => inputLayer().onGesture({ eventId: 'right', action: {
+      ...geometry, kind: 'tap', button: 'right', point: { x: 0.4, y: 0.43 },
+    } }));
+    expect(send.mock.calls.map(([control]) => control)).toEqual([
+      expect.objectContaining({ kind: 'tap', button: 'right', x: 0.4, y: 0.43 }),
+    ]);
     await screen.update(<ComputerScreenViewer {...inputProps} presence={{ kind: 'human', controlEpoch: 1, interruptedCompletion: null }} />);
-    expect(supports()('move')).toBe(true);
+    expect(inputLayer().supports('move')).toBe(true);
     await screen.update(<ComputerScreenViewer {...inputProps} />);
-    expect(supports()('move')).toBe(false);
+    expect(inputLayer().supports('move')).toBe(false);
   });
   it('shows connecting while the share selection is unread, then shows a confirmed empty selection', async () => {
     const screen = await renderScreen(<ComputerScreenViewer {...props({ shared: false, selectionPending: true })} />);
@@ -724,6 +943,23 @@ describe('ComputerScreenViewer', () => {
       expect(onRepairDriver).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('says the driver is being installed while the installation runs, not that it is unavailable', async () => {
+    const screen = await renderScreen(
+      <ComputerScreenViewer
+        {...props({ shared: false })}
+        failure="driver_unavailable"
+        actionFailure={{ ok: false, errorCode: 'driver_unavailable', error: 'driver_unavailable', details: {
+          installHint: { actionId: 'machines.capabilities.install', capabilityId: 'dep.computer-agent-desktop' },
+        } }}
+        onRepairDriver={vi.fn()}
+        repairingDriver
+      />,
+    );
+    expect(screen.findByTestId('v-recovery')).toBeTruthy();
+    expect(screen.getTextContent()).toContain('computerUse.presentation.driverInstalling');
+    expect(screen.getTextContent()).not.toContain('computerUse.presentation.driverMissing');
+  });
 
   it.each(['stale_capture', 'human_input_interruption_uncertain'] as const)(
     'keeps the frame and recaptures without input replay for %s',
@@ -809,6 +1045,16 @@ describe('ComputerScreenViewer', () => {
     const use = resolveComputerPresenceCapsule(props({ access: 'use' }));
     expect(use.onTakeControl).toBeDefined();
     expect(use.agentNote).toBeUndefined();
+  });
+
+  it('tells the person who clicked into a window nobody else has that no agent has it, not that one waits', async () => {
+    const human = { kind: 'human', controlEpoch: 1, interruptedCompletion: null } as const;
+    const own = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', openHereOnly: true, presence: human })} />);
+    expect(own.getTextContent()).toContain('computerUse.presentation.openHereDetail');
+    expect(own.getTextContent()).not.toContain('browserPresence.pausedUntilHandBack');
+    expect(own.findByTestId('v-presence-hand-back')).toBeTruthy();
+    const session = await renderScreen(<ComputerScreenViewer {...props({ access: 'use', presence: human })} />);
+    expect(session.getTextContent()).toContain('browserPresence.pausedUntilHandBack');
   });
 
   it('says in its bar what the person allowed, and names what a stop is letting go of (lab computer LV, K)', async () => {
@@ -911,6 +1157,45 @@ describe('ComputerScreenViewer', () => {
     );
     await paused.pressByTestIdAsync('v-stalled-action');
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the picture again from the line that says why it stopped, although the share itself is fine', async () => {
+    const onRetry = vi.fn();
+    const onRefresh = vi.fn();
+    const stoppedBy = (reasonCode: string) => props({ onRefresh, stream: { machineName: 'mac-vm-1', onRetry,
+      playerState: { phase: 'error', selectedCodec: null, activeRenderer: null, avccChunks: [new Uint8Array([0])],
+        lastFrameUrl: 'blob:last-frame', lastFrameAtMs: Date.UTC(2026, 9, 10, 14, 2), decodedFrames: 1, droppedFrames: 0,
+        bufferedBytes: 0, diagnostic: { reasonCode } } } });
+    // Without an install hint the driver line had no way out; the Machine's own check never restarts the picture.
+    for (const reasonCode of ['driver_unavailable', 'machine_unreachable']) {
+      onRetry.mockClear();
+      const screen = await renderScreen(<ComputerScreenViewer {...stoppedBy(reasonCode)} />);
+      await screen.pressByTestIdAsync('v-recovery-action');
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      await screen.unmount();
+    }
+    expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('keeps a way back when the Machine also says its driver is down and nothing can be installed', async () => {
+    const onRetry = vi.fn();
+    const onRefresh = vi.fn();
+    const driverDown = { failure: 'driver_unavailable', onRefresh,
+      actionFailure: { ok: false, errorCode: 'driver_unavailable', error: 'driver_unavailable' } } as const;
+    const stopped = await renderScreen(<ComputerScreenViewer {...props({ ...driverDown, stream: { machineName: 'mac-vm-1', onRetry,
+      playerState: { phase: 'error', selectedCodec: null, activeRenderer: null, avccChunks: [new Uint8Array([0])],
+        lastFrameUrl: 'blob:last-frame', lastFrameAtMs: Date.UTC(2026, 9, 10, 14, 2), decodedFrames: 1, droppedFrames: 0,
+        bufferedBytes: 0, diagnostic: { reasonCode: 'driver_unavailable' } } } })} />);
+    // Opening the picture starts the driver, and the Machine is asked again, so its old answer goes too.
+    await stopped.pressByTestIdAsync('v-recovery-action');
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    await stopped.unmount();
+    // Before a window is known there is no picture to open: the Machine is asked again.
+    const unshared = await renderScreen(<ComputerScreenViewer {...props({ ...driverDown, shared: false })} />);
+    await unshared.pressByTestIdAsync('v-recovery-action');
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(2);
   });
 
   it('never says a Machine that answers isn\u2019t answering when its screen read fails before anything is shared', async () => {
@@ -1053,15 +1338,15 @@ describe('ComputerScreenViewer', () => {
   it('uses the canonical reachability explanation in the offline card', async () => {
     const screen = await renderScreen(<ComputerScreenViewer {...props({
       machineOnline: false,
-      offlineReason: 'NLDW4-5-40-40 is out of reach',
+      offlineReason: 'NODE4-5-40-40 is out of reach',
     })} />);
-    expect(screen.getTextContent()).toContain('NLDW4-5-40-40 is out of reach');
+    expect(screen.getTextContent()).toContain('NODE4-5-40-40 is out of reach');
     expect(screen.getTextContent()).not.toContain('computerUse.presentation.offlineBody');
     await screen.update(<ComputerScreenViewer {...props({
       machineOnline: false, failure: 'machine_unreachable',
-      offlineReason: 'NLDW4-5-40-40 is out of reach',
+      offlineReason: 'NODE4-5-40-40 is out of reach',
     })} />);
-    expect(screen.getTextContent()).toContain('NLDW4-5-40-40 is out of reach');
+    expect(screen.getTextContent()).toContain('NODE4-5-40-40 is out of reach');
     expect(screen.getTextContent()).not.toContain('computerUse.presentation.offlineBody');
   });
 

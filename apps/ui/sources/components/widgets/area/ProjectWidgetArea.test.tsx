@@ -13,6 +13,7 @@ import {
   WidgetDefinitionV1Schema,
   buildWidgetSurfaceArtifactHeaderV1,
   buildWidgetSurfaceArtifactIdV1,
+  USAGE_WIDGET_PRESET_IDS,
   WidgetAreaLayoutV1Schema,
   WidgetSurfaceRefV1Schema,
   type WidgetAreaLayoutV1,
@@ -378,8 +379,9 @@ it.each(['vitals', 'sessions', 'summary', 'changes', 'readme', 'usage', 'about',
       { kind: 'widget', area: 'main', instance: { v: 1, id: 'release', definition: flow === 'about' || flow === 'Home removal'
         ? { kind: 'inline', definition } : { kind: 'artifact', artifactId: definition.id }, bindings: {} } },
     ] };
+    const [usageLayoutId] = USAGE_WIDGET_PRESET_IDS;
     const gridSurface: WidgetSurfaceRefV1 = { serverId, accountId: surface.accountId,
-      owner: { kind: 'corePage', pageId: 'usage', area: 'main' } };
+      owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: usageLayoutId } };
     const gridId = buildWidgetSurfaceArtifactIdV1(gridSurface);
     if (flow === 'size') {
       const gridLayout: WidgetAreaLayoutV1 = { v: 1, surface: gridSurface, items: [
@@ -418,7 +420,7 @@ it.each(['vitals', 'sessions', 'summary', 'changes', 'readme', 'usage', 'about',
     const gridContext = {};
     function UsageGrid() {
       const { port } = useCorePageWidgetAreaBinding({ serverId, pageId: 'usage', area: 'main',
-        authority: binding.port!.accountLifetime, context: gridContext });
+        authority: binding.port!.accountLifetime, initialLayoutId: usageLayoutId, context: gridContext });
       return <WidgetArea port={port} context={gridContext} geometry="grid" title="Usage" surfaceName="Usage" testID="usage-grid" />;
     }
     const overview = flow === 'size' ? <UsageGrid /> : flow === 'Home removal' || showBody

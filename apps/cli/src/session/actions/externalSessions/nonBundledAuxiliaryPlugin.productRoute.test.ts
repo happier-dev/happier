@@ -57,6 +57,7 @@ import {
   resolveExternalSessionSourceKeyOwner,
   resolveExternalSessionSourceSurface,
   resolveExternalSessionSurfaceOps,
+  resolveOccurrenceBoundExternalSessionFollowSurface,
 } from './providerOpsResolution';
 import {
   executeExternalSessionTranscriptPageAction,
@@ -856,6 +857,59 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
     } finally {
       custodyWarning.mockRestore();
       await runtimeRegistry?.dispose();
+      await rm(happyHomeDir, { recursive: true, force: true });
+      await rm(pluginRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('admits External Session source and Follow operations after the runtime owner restores the plugin', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-external-startup-home-'));
+    const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-external-startup-plugin-'));
+    const restore = Promise.withResolvers<void>();
+    let initialization: Promise<void> | undefined;
+    const runtimeInput = {
+      happyHomeDir,
+      externalSessionsActiveServerDir: happyHomeDir,
+      resolveExternalSessionCurrentMachineId: () => 'machine-product-route',
+    };
+    const publish = async () => {
+      const registry = await resolveExecutablePluginRuntimeRegistry(runtimeInput);
+      await pluginReloadController.adoptPreparedRuntimeRegistry({
+        registry,
+        changedPluginIds: [PLUGIN_ID],
+        durableRevision: pluginReloadController.readCurrentDurableRevision() + 1,
+        runningSessionDisposition: 'retainRunningSessions',
+      });
+      controllerOwnsRegistry = true;
+    };
+    try {
+      await publish();
+      await materializeAuxiliaryOnlyPlugin(pluginRoot, '1.0.0', PLUGIN_ID, true);
+      initialization = restore.promise.then(async () => {
+        await seedCurrentLocalPathPluginFixture({
+          happyHomeDir,
+          pluginRoot,
+          pluginId: PLUGIN_ID,
+          manifestVersion: '1.0.0',
+        });
+        await publish();
+      });
+      pluginReloadController.setRuntimeInitialization(initialization);
+
+      const source = resolveExternalSessionSourceSurface(AGENT_ID, SOURCE);
+      const follow = resolveOccurrenceBoundExternalSessionFollowSurface(AGENT_ID, '41')
+        .catch((error: unknown) => error);
+      // Let both calls reach executable admission while restoration is held.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      restore.resolve();
+
+      const [sourceResult, followResult] = await Promise.all([source, follow]);
+      expect(sourceResult).toMatchObject({ ok: true, source: SOURCE });
+      expect(followResult).toMatchObject({ resource: { linkGeneration: '41' }, providerOps: expect.any(Object) });
+    } finally {
+      restore.resolve();
+      await initialization;
+      pluginReloadController.setRuntimeInitialization(Promise.resolve());
       await rm(happyHomeDir, { recursive: true, force: true });
       await rm(pluginRoot, { recursive: true, force: true });
     }

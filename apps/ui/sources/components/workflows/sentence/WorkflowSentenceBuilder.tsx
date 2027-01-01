@@ -14,7 +14,6 @@ import {
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
-import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 import { Popover } from '@/components/ui/popover/Popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -24,7 +23,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { firstBlockingWorkflowIssue, readWorkflowApprovalProfileId, readWorkflowBlockShape, toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { EMPTY_WORKFLOW_EDITOR_VIEW_STATE, selectWorkflowBlock, setWorkflowInspectorGroupExpanded } from '@/sync/domains/workflows/workflowEditorDraft';
-import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject, type WorkflowAuthoringTarget, type WorkflowConversation } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -56,6 +55,7 @@ import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
 import { readWorkflowCommandFacts, validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
+import { WorkflowTriggerInspectorBoundary } from '../triggers/WorkflowTriggerSentenceLines';
 import { WorkflowSentenceRowsContext } from './WorkflowSentenceChip';
 import { WorkflowSentenceView } from './WorkflowSentenceView';
 
@@ -68,6 +68,7 @@ const NO_INPUTS: readonly never[] = [];
 const noRunSelection = () => {};
 const readBlocks = (draft: { blocks: readonly WorkflowBlock[] }) =>
   draft.blocks;
+const readConversation = (draft: { defaults: { conversation?: WorkflowConversation } }) => draft.defaults.conversation;
 const readName = (draft: { name: string }) => draft.name;
 const sameRetainedValue = <T,>(left: T, right: T): boolean =>
   retainDeep(left, right) === left;
@@ -220,7 +221,8 @@ function WorkflowSentenceBuilderBody(
     machineId: project?.machineId ?? null, scope: lifetime.scope });
   const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
     [triggers.triggerEvents, triggers.valuesNeedSetup]);
-  const { summary: whereSummary } = useWorkflowPlace({ target: project, machineName });
+  const conversation = useWorkflowEditorSelector(draftStore, readConversation);
+  const { summary: whereSummary } = useWorkflowPlace({ target: project, machineName, conversation });
   const whenClause = (
     <WorkflowTriggerSection
       presentation="sentence"
@@ -510,12 +512,7 @@ function WorkflowSentenceBuilderBody(
  */
 function BuilderOverlayLayer(props: Readonly<{ own: boolean; children: React.ReactNode }>): React.ReactElement {
   if (!props.own) return <>{props.children}</>;
-  return (
-    <OverlayPortalProvider>
-      {props.children}
-      <OverlayPortalHost />
-    </OverlayPortalProvider>
-  );
+  return <WorkflowTriggerInspectorBoundary>{props.children}</WorkflowTriggerInspectorBoundary>;
 }
 
 /** The host names what it automates; without one the builder says "Automate this". */

@@ -45,6 +45,7 @@ it.each<PermissionMode | null>(['default', null])('announces selected and unsele
     const option = (value: PermissionMode) => container.querySelector<HTMLElement>(`[data-testid="permission-mode-${value}"]`);
     try {
         await act(async () => root.render(<Picker />));
+        expect(container.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('Permission mode');
         expect(option('default')?.getAttribute('role')).toBe('radio');
         expect(option('default')?.getAttribute('aria-label')).toBe('Default, Ask before acting');
         expect(option('yolo')?.getAttribute('role')).toBe('radio');

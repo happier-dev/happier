@@ -75,7 +75,7 @@ it.skipIf(!executable)('activates buttons and submits forms with native keys whi
                 routeKind: 'server_relay', sourceMachineId: 'machine', targetMachineId: 'machine', streamId: 'human',
                 streamFamily: 'browser.streamed', sourceId, iat: now, exp: now + 60_000,
                 aud: 'happier-live-stream-relay-authorization' },
-                signature: { keyId: 'key', alg: 'Ed25519', valueBase64Url: 'AQID' } } }, 'present_user'))
+                signature: { keyId: 'key', alg: 'ml-dsa-65', valueBase64Url: 'AQID' } } }, 'present_user'))
             .toMatchObject({ ok: true });
         await act(async () => root.render(React.createElement(HappierLiveStreamInputLayer, {
             inputAccepted: true, supports: () => true, testID: 'native-viewer', viewport: { width: 800, height: 600 },

@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { BrowserStreamedSurfaceRuntime } from '../adapters/BrowserStreamedTarget';
 
 type BrowserStreamedChrome = Pick<BrowserStreamedSurfaceRuntime,
-    'machineName' | 'firstUse' | 'firstUseTargetUrl' | 'firstUseFailure' | 'unavailableReason' | 'onRetry' | 'closedAfterRestart' | 'onReopen'> & Readonly<{
+    'machineName' | 'firstUse' | 'firstUseTargetUrl' | 'firstUseFailure' | 'unavailableReason' | 'onRetry' | 'closedAfterRestart' | 'missingView' | 'onReopen'> & Readonly<{
     /** This viewer is the person in control (the daemon's per-stream projection); null until it says. */
     viewerControlling: boolean | null;
     /** This viewer's live stream, by which it asks for control. */
@@ -32,13 +32,14 @@ export function BrowserStreamedSurfaceScope(props: Readonly<{
     const unavailableReason = runtime?.unavailableReason;
     const onRetry = runtime?.onRetry;
     const closedAfterRestart = runtime?.closedAfterRestart;
+    const missingView = runtime?.missingView;
     const onReopen = runtime?.onReopen;
     const viewerControlling = viewerControllingOf(runtime);
     const viewerId = runtime?.input?.streamId;
     const viewport = runtime?.input?.viewport;
     const chrome = React.useMemo<BrowserStreamedChrome | null>(() => present
-        ? { machineName, firstUse, firstUseTargetUrl, firstUseFailure, unavailableReason, onRetry, closedAfterRestart, onReopen, viewerControlling, viewerId, viewport } : null,
-    [present, machineName, firstUse, firstUseTargetUrl, firstUseFailure, unavailableReason, onRetry, closedAfterRestart, onReopen, viewerControlling, viewerId, viewport]);
+        ? { machineName, firstUse, firstUseTargetUrl, firstUseFailure, unavailableReason, onRetry, closedAfterRestart, missingView, onReopen, viewerControlling, viewerId, viewport } : null,
+    [present, machineName, firstUse, firstUseTargetUrl, firstUseFailure, unavailableReason, onRetry, closedAfterRestart, missingView, onReopen, viewerControlling, viewerId, viewport]);
     return <ChromeContext.Provider value={chrome}>
         <PictureContext.Provider value={runtime}>{props.children}</PictureContext.Provider>
     </ChromeContext.Provider>;

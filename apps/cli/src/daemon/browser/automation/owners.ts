@@ -30,6 +30,7 @@ export type BrowserAutomationOwnerRegistry = Readonly<{
   getControlEpoch(view: BrowserAutomationViewRef): number;
   getInputControl(view: BrowserAutomationViewRef): SurfaceInputControl;
   acquireConfidentiality(view: BrowserAutomationViewRef): Promise<void>;
+  restoreConfidentiality(view: BrowserAutomationViewRef): void;
   isObservationHeld(view: BrowserAutomationViewRef): boolean;
   setConfidentialitySafetyCheck(view: BrowserAutomationViewRef, check: () => Promise<boolean>): void;
   tryReleaseConfidentiality(view: BrowserAutomationViewRef): Promise<boolean>;
@@ -41,6 +42,8 @@ export type BrowserAutomationOwnerRegistry = Readonly<{
 export function createBrowserAutomationOwnerRegistry(options: Readonly<{ now?: () => number }> = {}): BrowserAutomationOwnerRegistry {
   const now = options.now ?? Date.now;
   const entries = new Map<string, { browserSessionId: string; control: SurfaceInputControl; lastUsedAt: number; safetyCheck?: () => Promise<boolean> }>();
+
+  const retainedTabIsSafe = async () => false;
 
   function entryFor(view: BrowserAutomationViewRef): SurfaceInputControl {
     const key = browserViewKey(view);
@@ -87,6 +90,13 @@ export function createBrowserAutomationOwnerRegistry(options: Readonly<{ now?: (
     },
     getInputControl: entryFor,
     acquireConfidentiality: view => entryFor(view).beginConfidentialityHold(),
+    restoreConfidentiality(view) {
+      // The surviving Chrome tab supplied the hold. A later unsuccessful fill cannot release it.
+      const control = entryFor(view);
+      const entry = entries.get(browserViewKey(view));
+      if (entry) entry.safetyCheck = retainedTabIsSafe;
+      void control.beginConfidentialityHold().catch(() => { /* The hold is set before draining. */ });
+    },
     isObservationHeld: view => entryFor(view).isObservationHeld(),
     setConfidentialitySafetyCheck(view, check) {
       entryFor(view);
@@ -94,6 +104,7 @@ export function createBrowserAutomationOwnerRegistry(options: Readonly<{ now?: (
       if (entry) {
         // A later known nondelivery cannot erase an older delivered/unknown secret's hold.
         const previous = entry.safetyCheck;
+        if (previous === retainedTabIsSafe) return;
         entry.safetyCheck = previous ? async () => await previous() && await check() : check;
       }
     },

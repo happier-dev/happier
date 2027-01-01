@@ -3,19 +3,27 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { listSessionMarkers, readKeptScopedSession } from '@/daemon/sessionRegistry';
+import { listSessionMarkers, readKeptScopedSession, readKeptScopedSessionConnectedServices } from '@/daemon/sessionRegistry';
 import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import type { StoredCredentials } from '@/persistence';
-import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowRunAcceptedContentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { listSelectedProviderSessionGrantsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { openWorkflowStartEnvironmentsV1, readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataViewFromOpenedContent } from '@/session/transport/encryption/sessionEncryptionContext';
 
+import type { refreshWorkflowPoolSignIns } from '../connectedServices/sessionGrants/lendConnectedAccounts';
 import { WorkflowSessionCompositionError } from './workflowConversation';
+
+/** Whose Run these credentials carry. On a Restricted computer the sign-in itself belongs to the computer's owner. */
+export function readWorkflowRunRequesterAccountId(credentials: Pick<StoredCredentials, 'token' | 'heldWorkflowRun' | 'pressedWorkflowRun'>): string | null {
+  return credentials.pressedWorkflowRun?.requesterAccountId ?? credentials.heldWorkflowRun?.requesterAccountId
+    ?? readAccountIdFromToken(credentials.token);
+}
 
 /** Opens the start values a held Workflow brought for the exact installation that runs its step. */
 export async function readHeldWorkflowStartEnvironments(input: Readonly<{
@@ -46,22 +54,27 @@ export function deriveHeldWorkflowStepSessionId(runDataKey: Uint8Array, creation
  * itself before it asked for a Session; a name it never recorded, or a block the definition doesn't have, starts nothing.
  * Agent steps start Sessions, and so does the Action step "Create Session". Any other Action names itself.
  */
-export function readAcceptedWorkflowStep(input: Readonly<{
+export async function readAcceptedWorkflowStep(input: Readonly<{
   runId: string;
   creationKey: string;
   actionId?: string;
-  materializedLeaves: readonly Pick<WorkflowMaterializedLeafV1, 'kind' | 'blockId' | 'actionId'>[];
-  readRecordedStep: (recordId: string) => Readonly<{ progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'> }> | undefined;
+  accepted: Pick<WorkflowRunAcceptedContentV1, 'definition' | 'inputs' | 'frozenChildren' | 'materializedLeaves'>;
+  revisions: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['revisions'];
+  readRecordedStep: (recordId: string) => WorkflowInvocationBindingRowV1 | undefined;
+  readInvocation: Parameters<typeof resolveWorkflowRunAdmittedLeafV1>[0]['readInvocation'];
 }>) {
   const prefix = `workflow:${input.runId}:`;
-  const progress = input.creationKey.startsWith(prefix) ? input.readRecordedStep(input.creationKey.slice(prefix.length))?.progress : undefined;
-  return progress !== undefined && input.materializedLeaves.some(leaf => leaf.kind === progress.blockKind
-    && (leaf.kind === 'step' ? input.actionId === undefined : leaf.actionId === (input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1)) && leaf.blockId === progress.invocationPath.blockId)
-    ? progress.invocationPath : undefined;
-}
-
-export function isAcceptedWorkflowStep(input: Parameters<typeof readAcceptedWorkflowStep>[0]): boolean {
-  return readAcceptedWorkflowStep(input) !== undefined;
+  if (!input.creationKey.startsWith(prefix)) return undefined;
+  const invocation = input.readRecordedStep(input.creationKey.slice(prefix.length));
+  if (!invocation || (invocation.progress.blockKind !== 'step' && invocation.progress.blockKind !== 'action')) return undefined;
+  const admitted = await resolveWorkflowRunAdmittedLeafV1({ ...input.accepted, invocation,
+    readInvocation: input.readInvocation, revisions: input.revisions, keyOfInvocation: row => row.index.id });
+  if (!admitted?.materializedLeaf || admitted.definitionRevision === undefined) return undefined;
+  const { leaf } = admitted;
+  const actionId = input.actionId ?? SESSION_SPAWN_NEW_ACTION_ID_V1;
+  return (leaf.kind === 'step' && input.actionId === undefined
+    || leaf.kind === 'action' && leaf.actionId === actionId && admitted.materializedLeaf.actionId === actionId)
+    ? invocation.progress.invocationPath : undefined;
 }
 
 /** Whether this is the Session that exactly this step of the held Run started on this computer. */
@@ -79,6 +92,24 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
 export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
   selection: Parameters<typeof readWorkflowStepAccountsV1>[0]): ReturnType<typeof readWorkflowStepAccountsV1> {
   return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns ?? credentials?.pressedWorkflowRun?.signIns);
+}
+
+/** Refresh one new step with the requester's verified sign-in; the admitted launch retains the resulting choice. */
+export async function refreshHeldWorkflowStepPools(
+  scope: Parameters<typeof refreshWorkflowPoolSignIns>[0] & Readonly<{ machineId: string; ownMachine: boolean }>,
+  saved: Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined,
+  selection: Parameters<typeof readWorkflowStepAccountsV1>[0],
+  requireSealedPersonalGrants?: Parameters<typeof refreshWorkflowPoolSignIns>[1]['requireSealedPersonalGrants'],
+): Promise<Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined> {
+  const agentTarget = selection.agentTarget;
+  const connectedServices = readWorkflowStepAccountsV1(selection, saved);
+  if (!saved || !agentTarget || !connectedServices) return saved;
+  const lending = await import('../connectedServices/sessionGrants/lendConnectedAccounts');
+  return lending.refreshWorkflowPoolSignIns(scope, {
+    choices: [connectedServices],
+    poolModelChoices: [{ agentTarget, connectedServices, useAgentDefault: false, modelRef: readAuthoredSessionModelSelection(selection)?.ref }],
+    ...(requireSealedPersonalGrants ? { requireSealedPersonalGrants } : {}),
+  }, saved, scope.machineId, scope.ownMachine);
 }
 
 /** The Provider connection a step's model names, as the Run brought it. Only a computer made for the Run is the person's own. */
@@ -103,6 +134,7 @@ export function isSessionNamedByHeldWorkflowStart(credentials: StoredCredentials
 type HeldWorkflowStepSession = Readonly<{
   metadata: Record<string, unknown>;
   personStoppedAt?: number;
+  keptForReopen?: true;
 }>;
 
 /** What this computer keeps of a stopped scoped Session. */
@@ -116,10 +148,11 @@ async function readStoppedHeldSession(sessionId: string, accountId: string | nul
     metadata: {
       machineId: scopedSessionRequester.attribution.machineId,
       path: directory,
+      connectedServices: kept.respawn.workflowConnectedServices ?? readKeptScopedSessionConnectedServices(kept),
       ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
       ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
     },
-    ...(kept.personStoppedAt === undefined ? {} : { personStoppedAt: kept.personStoppedAt }),
+    ...(kept.personStoppedAt === undefined ? { keptForReopen: true as const } : { personStoppedAt: kept.personStoppedAt }),
   };
 }
 
@@ -135,10 +168,10 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
   /** A step observing its input can use the stopped record if it started this Session. */
   stoppedStepCreationKey?: string;
 }>): Promise<HeldWorkflowStepSession | null> {
-  const { credentials: { heldWorkflowRun, token }, sessionId, creationKey, stoppedStepCreationKey } = input;
+  const { credentials: { heldWorkflowRun }, sessionId, creationKey, stoppedStepCreationKey } = input;
   if (!heldWorkflowRun) return null;
   if (creationKey !== undefined && !isHeldWorkflowStepSession(heldWorkflowRun, sessionId, creationKey)) return null;
-  const accountId = heldWorkflowRun.requesterAccountId ?? readAccountIdFromToken(token);
+  const accountId = readWorkflowRunRequesterAccountId(input.credentials);
   const marker = (await listSessionMarkers()).find(({ happySessionId, scopedSessionRequester }) => happySessionId === sessionId
     && scopedSessionRequester !== undefined && scopedSessionRequester.attribution.accountId === accountId);
   if (!marker) {
@@ -149,13 +182,15 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
   const metadata: unknown = marker.metadata;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   return {
-    metadata: metadata as Record<string, unknown>,
+    metadata: { ...(metadata as Record<string, unknown>),
+      ...(marker.respawn?.workflowConnectedServices ? { connectedServices: marker.respawn.workflowConnectedServices } : {}),
+    },
     ...(marker.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }),
   };
 }
 
 /** A Session's private facts for these credentials: this computer's own record for an encrypted guest's Run, the Session's otherwise. */
-export async function readSessionOwnerMetadata(input: Parameters<typeof tryDecryptSessionOwnerMetadataView>[0] & Readonly<{
+export async function readSessionOwnerMetadata(input: Parameters<typeof readSessionOwnerMetadataViewFromOpenedContent>[0] & Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   creationKey?: string;
@@ -163,5 +198,5 @@ export async function readSessionOwnerMetadata(input: Parameters<typeof tryDecry
 }>): Promise<Record<string, unknown> | null> {
   return input.credentials.heldWorkflowRun
     ? (await readHeldWorkflowStepSession(input))?.metadata ?? null
-    : tryDecryptSessionOwnerMetadataView(input);
+    : await readSessionOwnerMetadataViewFromOpenedContent(input);
 }

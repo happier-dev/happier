@@ -99,7 +99,7 @@ const { MultiPaneHost } = await import('@/components/ui/panels/MultiPaneHost');
 const { FloatingChromeClearedFrame } = await import('@/components/ui/layout/FloatingChromeClearedFrame');
 const { RetainedPresentationSlotBinder, RetainedPresentationSlotsProvider } =
   await import('@/components/ui/presentation/retainedPresentationSlots');
-const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
+const { PagePinnedBar, usePageFieldOpen } = await import('@/components/ui/layout/PagePinnedBar');
 await import('../NewSessionScreen');
 
 afterEach(async () => {
@@ -494,7 +494,8 @@ it('keeps the dock clearance and scroll room in the column that opened it', asyn
 it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and restores the same footer on close', async (width) => {
   dimensions.width = width;
   dimensions.pathname = '/first-task';
-  const footer = <PagePinnedBar testID="page-owned-bar"><button type="button">Continue</button></PagePinnedBar>;
+  const PageHead = () => <p data-testid="page-head">{usePageFieldOpen() ? 'field open' : 'page acts'}</p>;
+  const footer = <PagePinnedBar testID="page-owned-bar"><button type="button">Continue</button><PageHead /></PagePinnedBar>;
   const viewport = vi.spyOn(Dimensions, 'get').mockImplementation(() => ({
     width, height: WINDOW_HEIGHT, scale: 1, fontScale: 1,
   }));
@@ -502,10 +503,13 @@ it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and 
   try {
     page = await renderDockedPage(footer);
     const dock = page;
+    const head = () => dock.host.querySelector('[data-testid="page-head"]')?.textContent;
+    expect(head()).toBe('page acts');
     const bar = dock.host.querySelector<HTMLElement>('[data-testid="page-owned-bar"]')!;
     await React.act(async () => { expect(interceptNewSessionEntry('/new?draftId=page-owned-test', null, true)).toBe(true); });
     await vi.waitFor(() => expect(dock.host.querySelector('[data-testid="new-session-docked-host"]')).not.toBeNull());
     expect(dock.host.querySelector('[data-testid="page-owned-bar"]')).toBe(bar);
+    expect(head()).toBe('field open');
     expect(getComputedStyle(bar).display === 'none').toBe(width === 390);
     expect(bar.getAttribute('aria-hidden') === 'true').toBe(width === 390);
     if (width === 390) {
@@ -523,6 +527,7 @@ it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and 
     await React.act(async () => dismiss!.click());
     await vi.waitFor(() => expect(getComputedStyle(bar).display).not.toBe('none'));
     expect(bar.getAttribute('aria-hidden')).not.toBe('true');
+    await vi.waitFor(() => expect(head()).toBe('page acts'));
     if (width === 390) {
       await React.act(async () => { expect(interceptNewSessionEntry('/new?draftId=page-owned-test', null, true)).toBe(true); });
       expect(getComputedStyle(bar).display).toBe('none');
@@ -539,7 +544,8 @@ it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and 
 });
 
 
-it.each([false, true])('restores the originating phone footer only when Send hands off the draft (accepted=%s)', async (accepted) => {
+it.each([false, true, 'needs model'] as const)('restores the originating phone footer only when Send hands off the draft (accepted=%s)', async (outcome) => {
+  const accepted = outcome === true;
   const [{ createProviderSettingsHarness, installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary },
     { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture, createSessionFixture },
     { RPC_METHODS }, { socketRpcCodec },
@@ -593,7 +599,9 @@ it.each([false, true])('restores the originating phone footer only when Send han
               executionTarget: { serverId: account.serverId, machineId: machine.id },
               organizationPlacement: { folderId: null, tagIds: [] },
               initialInput: { status: 'accepted', localId: 'page-owned-input' },
-            } : { type: 'error', code: 'permission_denied', retryable: false });
+            } : outcome === 'needs model' ? { type: 'error', code: 'spawn_failed', retryable: true, launchError: {
+              kind: 'launch_error', code: 'team_credential_model_selection_required', message: 'Choose a Team model before starting this session.',
+            } } : { type: 'error', code: 'permission_denied', retryable: false });
           return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId) };
         };
       },
@@ -632,6 +640,13 @@ it.each([false, true])('restores the originating phone footer only when Send han
       expect(composer().textContent).toBe(prompt);
       expect(getComputedStyle(bar).display).toBe('none');
       expect(bar.getAttribute('aria-hidden')).toBe('true');
+      // Trying again can't answer "choose a model"; the line leads to the models instead.
+      expect(find('new-session-start-failure-retry')).toBeFalsy();
+      expect(Boolean(find('new-session-start-failure-choose-model'))).toBe(outcome === 'needs model');
+      if (outcome === 'needs model') {
+        await React.act(async () => find('new-session-start-failure-choose-model').click());
+        await vi.waitFor(() => expect(document.querySelector('[data-testid^="model-picker"], [data-testid*="model-picker"]')).toBeTruthy());
+      }
     }
   } finally {
     await page?.close();
@@ -675,7 +690,7 @@ async function pressPageOwnedMenuTestElement(testId: string) {
 }
 
 async function openPageOwnedMenuTestDraft(payload: { prompt?: string; taskComposer?: 'question';
-  pageOwned?: { title: string; detail?: string; placeholder?: string }; actionDefault?: {
+  pageOwned?: { title: string; detail?: string; placeholder?: string; placeOpen?: true }; actionDefault?: {
   pluginId: string; configuredActionId: string; label: string; launchMode: 'review' | 'start';
 } }) {
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -724,6 +739,68 @@ it.each([1440, 390])('says over the message what a page\'s own field is for, and
     await page?.close();
     dimensions.width = 1440;
     restoreLayout();
+  }
+});
+
+it.each([
+  { width: 1440, placeOpen: true }, { width: 390, placeOpen: true }, { width: 1440, placeOpen: undefined },
+] as const)('shows the folder beside the computer only while the place is open (width $width, open $placeOpen)', async ({ width, placeOpen }) => {
+  const { ModalProvider } = await import('@/modal/ModalProvider');
+  const restoreLayout = mockPageOwnedMenuBrowserLayout();
+  dimensions.width = width;
+  let page: Awaited<ReturnType<typeof renderDockedPage>> | undefined;
+  try {
+    page = await renderDockedPage(<ModalProvider>{null}</ModalProvider>);
+    await openPageOwnedMenuTestDraft({ taskComposer: 'question', pageOwned: { title: 'Fix #7', ...(placeOpen ? { placeOpen } : {}) } });
+    await vi.waitFor(() => expect(findPageOwnedMenuTestElement('new-session-page-field-head')).toBeTruthy());
+    const folder = () => document.querySelector('[data-testid="agent-input-path-chip"]');
+    if (placeOpen) await vi.waitFor(() => expect(folder()).toBeTruthy());
+    else expect(folder()).toBeNull();
+  } finally {
+    await page?.close();
+    dimensions.width = 1440;
+    restoreLayout();
+  }
+});
+
+it.each([
+  { place: 'open', namesake: undefined, name: 'work' },
+  { place: 'open', namesake: '/Users/tester/old/work', name: 'shop/work' },
+  { place: 'settled', namesake: undefined, name: null },
+] as const)('leads with the folder by its name while the place is $place (namesake $namesake)', async ({ place, namesake, name }) => {
+  const { createProviderSettingsHarness, installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary } =
+    await import('@/dev/testkit/harness/providerSettingsHarness');
+  const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { WorkspaceRefV1Schema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
+  const { openOrdinaryNewSessionSeed } = await import('../newSessionSeedNavigation');
+  const rpc = createProviderSettingsHarness();
+  installProviderSettingsRpcBoundary(rpc);
+  installBundledProviderDeclarationsRpcBoundary(rpc);
+  const machine = rpc.state.machines[0]!;
+  const page = await renderDockedPage(null, { machines: [machine] });
+  try {
+    await React.act(async () => {
+      if (namesake) applyProjectAccountRowsFixture(storage, { workspaceRefs: [WorkspaceRefV1Schema.parse({
+        id: 'other', serverId: page.scope.serverId, machineId: machine.id, rootPath: namesake, createdAtMs: 1 })] });
+      expect((await openOrdinaryNewSessionSeed({
+        seed: { prompt: 'Fix this.', placement: { kind: 'exactTarget', serverId: page.scope.serverId, machineId: machine.id, directory: '/Users/tester/shop/work' } },
+        scope: page.scope, isCurrent: () => true, pageOwned: { title: 'Fix #7', ...(place === 'open' ? { placeOpen: true } : {}) },
+      })).kind).toBe('opened');
+    });
+    const find = (id: string) => page.host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await vi.waitFor(() => expect(find('agent-input-machine-chip')).toBeTruthy());
+    if (name === null) {
+      expect(find('agent-input-path-chip')).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(find('agent-input-path-chip')?.textContent).toBe(name));
+    // A screen reader still gets the whole path, and the computer comes right after the folder.
+    expect(find('agent-input-path-chip')!.getAttribute('aria-label')).toContain('shop/work');
+    const chips = [...page.host.querySelectorAll<HTMLElement>('[data-testid="agent-input-path-chip"], [data-testid="agent-input-machine-chip"]')];
+    expect(chips.map(chip => chip.dataset.testid)).toEqual(['agent-input-path-chip', 'agent-input-machine-chip']);
+  } finally {
+    await page.close();
   }
 });
 

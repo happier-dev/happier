@@ -92,7 +92,7 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
             {startedAt !== null && !hero ? (
                 <VoiceElapsed startedAt={startedAt} fontSize={metrics.fontSize} lineHeight={metrics.lineHeight} />
             ) : null}
-            {failureReason && !unnamedFailure && failureReason !== props.voice.statusWord ? (
+            {failureReason && !unnamedFailure ? (
                 <Text numberOfLines={1} style={[styles.nextStep, styles.reason, { fontSize: metrics.fontSize, lineHeight: metrics.lineHeight }]}>
                     {failureReason}
                 </Text>

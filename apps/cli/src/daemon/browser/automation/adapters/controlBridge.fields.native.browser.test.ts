@@ -1,5 +1,11 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { buildReviewTest, readReviewTestSteps } from '../../../../../../ui/sources/components/reviews/keepTest/reviewTestDraft';
+import { joinReviewTryItReport } from '../../../workflows/reviewTryItReport';
+import { readBrowserAutomationReviewEvidence } from '../actions';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +57,7 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
             await vi.waitFor(async () => expect(await evaluate('Boolean(document.querySelector("iframe").contentDocument?.querySelector("#framed"))')).toBe(true));
             const bridge = createControlAdapterAutomationTransport({ adapter, contextCapture: {
                 transport: cdp, interactions, resolvePageHandle: adapter.resolvePageHandle, getNavigationState: adapter.getNavigationState,
+                awaitInitialDocument: adapter.awaitInitialDocument,
             } });
             type Edit = 'click' | 'tap' | 'type' | 'setValue' | 'select' | 'focus' | 'press' | 'upload';
             const managed = (actionKind: Edit, payload: Record<string, unknown>) => bridge.dispatchInputCommand!({
@@ -76,6 +83,58 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 })});
                 return { ok: page.lastReply?.ok, errorCode: page.lastReply?.errorCode };
             })()`);
+            for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
+                await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                    '<div class="type-fixture"><div id="ordinary" tabindex="0"><b>Original</b></div>' +
+                    '<input id="readonly" readonly value="Original"><fieldset disabled><input id="disabled" value="Original"></fieldset>' +
+                    '<input id="aria-disabled" aria-disabled="true" value="Original">' +
+                    '<div id="rich" contenteditable><b id="rich-child">ab</b><i>cd</i></div></div>');`);
+                for (const field of ['ordinary', 'readonly', 'disabled', 'aria-disabled']) {
+                    expect.soft(await execute('type', { locator: '#' + field, text: 'X' }), carrier)
+                        .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                }
+                expect.soft(await evaluate('document.querySelector("#ordinary").innerHTML')).toBe('<b>Original</b>');
+                expect.soft(await evaluate('Array.from(document.querySelectorAll(".type-fixture input"), el => el.value)'))
+                    .toEqual(['Original', 'Original', 'Original']);
+                await evaluate(`(() => {
+                    const rich = document.querySelector('#rich');
+                    rich.focus();
+                    getSelection().collapse(rich.firstChild.firstChild, 1);
+                })()`);
+                expect.soft(await execute('type', { locator: '#rich-child', text: 'X' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('[document.querySelector("#rich b")?.textContent, document.querySelector("#rich i")?.textContent]'), carrier)
+                    .toEqual(['aXb', 'cd']);
+                await evaluate(`document.querySelector('#rich').addEventListener('beforeinput', event => {
+                    event.preventDefault();
+                    const tail = event.target.querySelector('i');
+                    if (tail) tail.append('!' + event.data);
+                }, { once: true });`);
+                expect.soft(await execute('type', { locator: '#rich', text: 'Y' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('document.querySelector("#rich").textContent'), carrier).toBe('aXbcd!Y');
+                await evaluate(`(() => {
+                    const host = document.querySelector('.type-fixture');
+                    const root = host.attachShadow({ mode: 'open' });
+                    root.innerHTML = '<div contenteditable><b>ab</b><i>cd</i></div>';
+                    root.firstElementChild.focus();
+                    root.getSelection().collapse(root.querySelector('b').firstChild, 1);
+                })()`);
+                expect.soft(await execute('type', { text: 'X' }), carrier).toMatchObject({ ok: true });
+                expect.soft(await evaluate('Array.from(document.querySelector(".type-fixture").shadowRoot.querySelectorAll("b, i"), el => el.textContent)'), carrier)
+                    .toEqual(['aXb', 'cd']);
+                await evaluate('document.querySelector(".type-fixture").remove()');
+            }
+            await evaluate(`document.body.insertAdjacentHTML("beforeend", '<input id="focused-readonly" readonly>'); document.querySelector("#focused-readonly").focus()`);
+            expect.soft(await managed('type', { text: 'X' })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+            expect.soft(await installed('type', { text: 'X' })).toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+            await evaluate('document.querySelector("#focused-readonly").remove()');
+            // A keyboard editor can leave focus on a textarea hidden offscreen instead of its visible surface.
+            await evaluate(`document.body.insertAdjacentHTML('beforeend',
+                '<textarea id="editor-input" style="position:fixed;left:-1000px"></textarea>');
+                document.querySelector('#editor-input').focus();`);
+            expect.soft(await managed('type', { text: 'X' })).toMatchObject({ ok: true });
+            expect.soft(await evaluate('document.querySelector("#editor-input").value')).toBe('X');
+            await evaluate('document.querySelector("#editor-input").remove()');
+
             const observations: unknown[] = [];
             for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
                 expect(await execute('type', { selector: '#single', text: 'ok' })).toMatchObject({ ok: true });
@@ -113,8 +172,37 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
             await evaluate(`document.body.insertAdjacentHTML('beforeend',
                 '<input id="pass" type="password"><input id="code" autocomplete="one-time-code">' +
                 '<div data-private><select id="marked"><option>b</option></select></div>')`);
-            expect(await managed('type', { locator: '#pass', text: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
-            expect(await managed('setValue', { locator: '#code', value: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
+            const privateText = 'native-fixture-password';
+            const protectedType = await managed('type', { locator: '#pass', text: privateText });
+            expect(protectedType).toEqual({ ok: true, protectedOperand: true, protectedFieldLocator: '#pass' });
+            const requestId = 'type-password';
+            const actionId = 'browser.automation.type';
+            const evidence = readBrowserAutomationReviewEvidence({
+                ...view, v: 1, automationRequestId: requestId, actionKind: 'type',
+                navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'session', id: view.browserSessionId },
+                timeoutMs: 1000, payload: { locator: '#pass', text: privateText },
+            }, protectedType.protectedOperand, protectedType.protectedFieldLocator);
+            expect(evidence).toEqual({ withheldOperand: { protection: 'protected', locator: '#pass' } });
+            const round = { reviewId: 'review', roundOrdinal: 1 };
+            const reviewerId = 'tester';
+            const scenario = { scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 };
+            const { tryIt } = joinReviewTryItReport({
+                round, reviewerId, tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] },
+                answer: { tryIt: { notCovered: [], scenarios: [{ scenarioId: 'sign-in', title: 'Sign in', steps: [{
+                    stepId: 'enter-password', targetId: 'desktop', title: 'Enter the password', verdict: 'passed',
+                    requestIds: [requestId],
+                }] }] } },
+                views: new Map([['desktop', { actions: [{ requestId, actionId, status: 'succeeded', ...evidence }], recordings: [] }]]),
+            });
+            const draft = captureWorkflowReviewV1({ scenarios: [scenario] }, tryIt).drafts[0]!;
+            const { definition } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, tryIt.steps),
+                decisions: { 'enter-password': 'secret' }, address: '', agentId: null });
+            expect(definition.blocks.find(block => block.kind === 'action' && block.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1))
+                .toMatchObject({ input: { locator: { kind: 'literal', value: '#pass' },
+                    savedSecretReference: { kind: 'input', name: 'saved_secret' } } });
+            expect(JSON.stringify([tryIt, definition])).not.toContain(privateText);
+            expect(await managed('setValue', { locator: '#code', value: 'sample' }))
+                .toEqual({ ok: true, protectedOperand: true, protectedFieldLocator: '#code' });
             expect(await managed('select', { locator: '#marked', value: 'b' })).toMatchObject({ ok: true, protectedOperand: true });
             expect(await managed('type', { locator: '#single', text: 'sample' })).toEqual({ ok: true });
             await evaluate(`document.body.insertAdjacentHTML('beforeend',
@@ -136,7 +224,9 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 ['document.querySelector("#single")', false],
             ] as const) {
                 await evaluate(`${field}.focus()`);
-                const expected = protectedOperand ? { ok: true, protectedOperand: true } : { ok: true };
+                const expected = protectedOperand
+                    ? { ok: true, protectedOperand: true, ...(field.includes('#pass') ? { protectedFieldLocator: '#pass' } : {}) }
+                    : { ok: true };
                 expect.soft(await managed('type', { text: 'sample' }), field).toEqual(expected);
                 expect.soft(await managed('press', { key: '7' }), field).toEqual(expected);
                 expect.soft(await managed('press', { key: 'ArrowLeft' }), field).toEqual({ ok: true });
@@ -164,6 +254,36 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 staging.style.visibility = 'hidden';
                 window.keys = [];
                 document.addEventListener('keydown', e => window.keys.push(e.target.closest('section')?.id));`);
+            for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
+                for (const [action, key] of [['tap', undefined], ['press', 'Enter'], ['press', ' ']] as const) {
+                    const label = carrier + ' ' + (key === ' ' ? 'Space' : key ?? action);
+                    await evaluate(`(() => {
+                        document.querySelector('#activation')?.remove();
+                        document.body.insertAdjacentHTML('beforeend', '<main id="activation">' +
+                            '<section><h3>Staging</h3><button>Apply</button></section>' +
+                            '<section><h3>Production</h3><button>Apply</button></section></main>');
+                        const [first, second] = document.querySelectorAll('#activation h3');
+                        const firstButton = first.nextElementSibling;
+                        const activation = document.querySelector('#activation');
+                        window.activationEvents = [];
+                        activation.addEventListener(${JSON.stringify(action === 'press' ? 'keydown' : 'click')}, e => {
+                            activationEvents.push(e.target.closest('section').querySelector('h3').textContent);
+                        });
+                        firstButton.addEventListener('focus', () => {
+                            first.textContent = 'Production';
+                            second.textContent = 'Staging';
+                        }, { once: true });
+                    })()`);
+                    const payload = { locator: 'role=button[name="Apply"][context="Staging"]', ...(key ? { key } : {}) };
+                    expect.soft(await execute(action, payload), label)
+                        .toMatchObject({ ok: false, errorCode: 'selector_not_found' });
+                    expect.soft(await evaluate('window.activationEvents.splice(0)'), label).toEqual([]);
+                    expect.soft(await execute(action, payload), label).toMatchObject({ ok: true });
+                    expect.soft(await evaluate('window.activationEvents'), label).toEqual(['Staging']);
+                }
+            }
+            await evaluate('document.querySelector("#activation").remove()');
+
             const selector = 'role=textbox[name="Replicas"]';
             for (const [carrier, execute] of [['managed', managed], ['installed', installed]] as const) {
                 for (const [hideStaging, hideProduction] of [[false, false], [true, false], [true, true]]) {
@@ -229,6 +349,57 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 .toEqual(['native frame', 'fixture.txt']);
             expect(await managed('upload', { selector: '#managed-file', files: [{ name: 'fixture.txt', text: 'file' }] })).toMatchObject({ ok: true });
             expect(await evaluate('document.querySelector("#managed-file").files[0].name')).toBe('fixture.txt');
+            // Hold the original document in loading, then release a late field or navigate through a redirect.
+            const server = createServer((request, response) => {
+                if (request.url === '/redirect') {
+                    response.writeHead(302, { Location: '/destination' }).end();
+                } else if (request.url === '/destination') {
+                    response.writeHead(200, { 'Content-Type': 'text/html' }).end('<input id="late">');
+                } else if (request.url === '/start') {
+                    response.writeHead(200, { 'Content-Type': 'text/html' });
+                    response.write('<!doctype html><body>Waiting for the field');
+                    pendingDocument = response;
+                } else {
+                    response.writeHead(404).end();
+                }
+            });
+            let pendingDocument: import('node:http').ServerResponse | undefined;
+            server.listen(0, '127.0.0.1');
+            await once(server, 'listening');
+            try {
+                const address = server.address();
+                if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+                const origin = 'http://127.0.0.1:' + address.port;
+                const trace = vi.spyOn(cdp, 'dispatchPageCommand');
+                try {
+                    for (const redirects of [false, true]) {
+                        await cdp.dispatchPageCommand({ ...handle, method: 'Page.navigate', params: { url: origin + '/start' } });
+                        await vi.waitFor(async () => expect(await evaluate('location.pathname + ":" + document.readyState')).toBe('/start:loading'));
+                        trace.mockClear();
+                        const input = bridge.dispatchInputCommand!({
+                            ...view, actionKind: 'type', navigationGeneration: adapter.getNavigationState(view)!.navigationGeneration,
+                            deadlineMs: Date.now() + 5_000, payload: { locator: '#late', text: 'arrived' },
+                        });
+                        await vi.waitFor(() => expect(trace.mock.calls.some(([call]) =>
+                            call.method === 'Runtime.evaluate' && call.params?.expression === 'document.readyState')).toBe(true));
+                        if (redirects) {
+                            await evaluate('void (location.href = "/redirect")');
+                            await vi.waitFor(async () => expect(await evaluate('location.pathname')).toBe('/destination'));
+                        } else {
+                            pendingDocument!.end('<input id="late">');
+                        }
+                        expect.soft(await input).toMatchObject(redirects
+                            ? { ok: false, errorCode: 'stale_navigation' } : { ok: true });
+                        expect.soft(await evaluate('document.querySelector("#late").value')).toBe(redirects ? '' : 'arrived');
+                        pendingDocument?.end();
+                    }
+                } finally {
+                    trace.mockRestore();
+                }
+            } finally {
+                server.closeAllConnections();
+                await new Promise<void>(resolve => server.close(() => resolve()));
+            }
         } finally {
             try {
                 await interactions.dispose();

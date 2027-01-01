@@ -93,7 +93,7 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
   const writes: string[] = [];
   const kv = new Map<string, Readonly<{ key: string; value: string; version: number }>>();
   const recordReads: string[] = [];
-  const bodies = new Map<string, unknown>();
+  const revisions = new Map<string, { bodyVersion: number; body: unknown; provenance?: unknown; createdAt: number; sizeBytes: number }>();
   const json = (status: number, data: unknown) => ({ status, data });
   return { rows, envelopes, keyCommits, writes, kv, recordReads,
     grant: (recipientAccountId: string) => { grants.add(recipientAccountId); },
@@ -126,7 +126,6 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
       if (method !== 'GET') writes.push(`${method} ${pathname}`);
       if (method === 'POST' && pathname === '/v1/artifacts') {
         const id = String(mutation.id);
-        bodies.set(`${id}:1`, mutation.body);
         const { recipientKeyEnvelopes, owner, expectedOwnerContentPublicKeyFingerprint: _expected, idScope: _idScope, ...stored } = mutation as {
           recipientKeyEnvelopes?: ArtifactRecipientKeyEnvelopeInputV1[]; owner?: unknown; expectedOwnerContentPublicKeyFingerprint?: unknown; idScope?: unknown };
         for (const envelope of recipientKeyEnvelopes ?? []) envelopes.set(`${id}:${envelope.recipientAccountId}`, envelope);
@@ -146,7 +145,17 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
       const [, , , id, , leaf] = pathname.split('/') as string[];
       const row = rows.get(id!);
       if (!row) return json(404, { error: 'artifact_not_found' });
-      if (method === 'GET' && pathname.includes('/revisions/')) return json(200, { bodyVersion: Number(leaf), body: bodies.get(`${id}:${leaf}`), createdAt: 1, sizeBytes: 8 });
+      if (method === 'GET' && pathname.includes('/revisions/')) {
+        const bodyVersion = Number(leaf);
+        const version = bodyVersion === row.bodyVersion
+          ? { bodyVersion, body: row.body, provenance: row.provenance, createdAt: row.createdAt, sizeBytes: 8 }
+          : revisions.get(`${id}:${leaf}`);
+        return version ? json(200, version) : json(404, { error: 'artifact_not_found' });
+      }
+      if (method === 'GET' && pathname.endsWith('/revisions')) {
+        return json(200, { retentionCount: 10, revisions: [...revisions]
+          .filter(([key]) => key.startsWith(`${id}:`)).map(([, revision]) => revision) });
+      }
       if (method === 'GET' && leaf === undefined) return caller !== accountId && !envelopes.has(`${id}:${caller}`)
         ? json(409, { error: 'artifact_content_unavailable' }) : json(200, serve(id!));
       if (method === 'PUT' && leaf === 'grants') {
@@ -186,7 +195,10 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
       // Each part keeps its own version, so a save of the header alone leaves the body where it was.
       const headerVersion = Number(row.headerVersion) + (mutation.header === undefined ? 0 : 1);
       const bodyVersion = Number(row.bodyVersion) + (mutation.body === undefined ? 0 : 1);
-      if (mutation.body !== undefined) bodies.set(`${id}:${bodyVersion}`, mutation.body);
+      if (mutation.body !== undefined) {
+        const prior = Number(row.bodyVersion);
+        revisions.set(`${id}:${prior}`, { bodyVersion: prior, body: row.body, provenance: row.provenance, createdAt: 1, sizeBytes: 8 });
+      }
       rows.set(id!, { ...row, ...saved, id, headerVersion, bodyVersion, seq: Number(row.seq) + 1, updatedAt: Number(row.updatedAt) + 1 });
       return json(200, { success: true, headerVersion, bodyVersion });
     } };

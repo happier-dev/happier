@@ -1,6 +1,9 @@
-import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS, SessionCreationTerminalSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_CREATION_HOME_REFUSAL_PHASE, SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS, SessionCreationTerminalSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { SessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol';
+import { readSessionRuntimeIssueCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionManagerRefusalV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { isSessionCreationCorrespondenceConflictError } from './sessionCreationCorrespondenceConflictError';
@@ -15,6 +18,23 @@ import { SessionCreationInitialTriggerError } from './sessionCreationInitialTrig
 import { AccountEncryptionCurrentnessUnavailableError } from '../client/accountEncryptionCurrentness';
 import { classifyServerEndpointError } from '../client/classifyServerEndpointError';
 import { HttpStatusError } from '../client/httpStatusError';
+
+export class SessionCreationManagerRefusedError extends Error {
+  constructor(readonly refusal: SessionManagerRefusalV1) {
+    super(refusal.error);
+  }
+}
+
+/** A refusal observed in the Home's response to the Session creation request. */
+export class SessionCreationHomeRefusalError extends HttpStatusError {
+  constructor(
+    status: number,
+    readonly code: string,
+    message = `Failed to get or create session: ${code}`,
+  ) {
+    super(status, message, code);
+  }
+}
 
 const accountRecipientRefusalMessages: Record<AccountRecipientKeyUnavailableError['reason'], string> = {
   encryption_setup_required: 'Finish setting up Account encryption before starting a Session.',
@@ -58,9 +78,28 @@ export function readSessionCreationTerminalSpawnErrorDetail(
     if (error.code === SESSION_MANAGED_TARGET_BUSY_CODE) {
       return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY, code: error.code };
     }
-    if (error.response.status === 409 && error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) {
+    if (error.response.status === 409 && (error.code === SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE
+      || error.code === 'discussion_participant_launch_unavailable')) {
       return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR, code: error.code, message: error.message };
     }
+  }
+  if (error instanceof SessionCreationHomeRefusalError) {
+    return {
+      kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR,
+      code: error.code,
+      message: error.message,
+      failureCause: {
+        phase: 'client_start',
+        failureReason: 'unknown',
+        code: readSessionRuntimeIssueCode(error.code) ?? undefined,
+        httpStatus: error.response.status,
+        retryable: false,
+        actionCause: projectActionFailureCauseV1(error, SESSION_CREATION_HOME_REFUSAL_PHASE, { allowUnknownErrorCode: true }),
+      },
+    };
+  }
+  if (error instanceof SessionCreationManagerRefusedError) {
+    return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED, refusal: error.refusal };
   }
   if (error instanceof SessionTeamCredentialBindingRejectedError) {
     return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED,

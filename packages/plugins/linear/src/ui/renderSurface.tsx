@@ -7,6 +7,7 @@ import {
 import {
   TriageActivityTimeline, TriageDetailInstance, TriageDetailPanel, TriageSourceCommentComposer, TriageSourcePartialReadBanner,
   useTriageDetailRequest, type TriageActivityEventV1,
+  findTriageIssueCommentV1, projectTriageSourceWriteSettlementV1, useTriageIssueCommentOffer, type TriageIssueCommentOfferV1,
 } from '@happier-dev/triage-sources/ui';
 import {
   TriageDetailSurfaceInputV1Schema, triagePagedPanelInitialState, triagePagedPanelReducer,
@@ -22,6 +23,43 @@ const action = { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_ACTIONS.detail };
 const commentAction = { pluginId: LINEAR_PLUGIN_ID, localId: LINEAR_ACTIONS.comment };
 type Entry = ReturnType<typeof LinearDetailEntrySchema.parse>;
 type Section = LinearDetailInput['section'];
+
+function buildLinearComment(request: ReturnType<typeof useTriageDetailRequest>, body: string) {
+  const parsed = LinearCommentInputSchema.safeParse({ v: 1, ...request, body });
+  return parsed.success ? parsed.data : null;
+}
+
+function LinearIssueCommentOffer({ input }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): null {
+  const request = useTriageDetailRequest(input);
+  const { execute: post } = useExecutePluginAction(commentAction);
+  const { execute: read } = useExecutePluginAction(action);
+  const offer = React.useMemo<TriageIssueCommentOfferV1>(() => ({
+    sourceName: 'Linear',
+    prepare(body) {
+      const prepared = buildLinearComment(request, body);
+      if (prepared === null) return null;
+      return {
+        async post(signal) {
+          return projectTriageSourceWriteSettlementV1(await post(prepared, { signal }));
+        },
+        find: signal => findTriageIssueCommentV1(async after => {
+          const execution = await read({ v: 1, ...request, section: 'comments',
+            ...(after === undefined ? {} : { after }) }, { signal });
+          const parsed = execution.status === 'success' ? LinearDetailResultSchema.safeParse(execution.result) : null;
+          if (!parsed?.success || parsed.data.kind !== 'ready') return null;
+          return {
+            match: parsed.data.entries.some(row => row.byViewer === true && row.body === prepared.body),
+            incomplete: parsed.data.truncated === true || parsed.data.entries.some(row => row.byViewer === undefined),
+            unmatchedOwn: parsed.data.entries.some(row => row.byViewer === true),
+            cursor: parsed.data.continuation,
+          };
+        }, signal),
+      };
+    },
+  }), [post, read, request]);
+  useTriageIssueCommentOffer(offer);
+  return null;
+}
 
 const reduceDetailPanel = (
   state: TriagePagedPanelStateV1<Entry, TriageSourceFailureV1>,
@@ -73,7 +111,7 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
   }
   const webUrl = input.observation.locator.webUrl;
   if (section === 'comments') return <TriageSourceCommentComposer action={commentAction}
-    buildInput={(body) => { const parsed = LinearCommentInputSchema.safeParse({ v: 1, ...request, body }); return parsed.success ? parsed.data : null; }}
+    buildInput={body => buildLinearComment(request, body)}
     sourceName="Linear" {...(webUrl === undefined ? {} : { sourceUrl: webUrl })} onPublished={() => load()}
     refreshFirstPage={load}
     renderWithRefresh={(composer, retry) => <LinearActivity state={state} load={load} composer={composer} retry={retry} />}
@@ -140,9 +178,11 @@ function LinearActivity({ state, load, composer, retry }: Readonly<{
 
 function LinearDetail(context: RenderContext): React.ReactElement {
   const text = usePluginTranslation();
-  const parsed = TriageDetailSurfaceInputV1Schema.safeParse(context.launchInput);
+  const parsed = React.useMemo(() => TriageDetailSurfaceInputV1Schema.safeParse(context.launchInput), [context.launchInput]);
   if (!parsed.success) return <ErrorState title={text('plugins.linear.detail.unavailable')} />;
-  return <TriageDetailInstance scrollOwner={parsed.data.panelScrollOwner}><TriageDetailPanel scrollOwner={parsed.data.panelScrollOwner} panel={parsed.data.panel ?? 'overview'} ariaLabel="Linear"
+  return <TriageDetailInstance scrollOwner={parsed.data.panelScrollOwner}>
+    {parsed.data.panel === 'overview' ? <LinearIssueCommentOffer input={parsed.data} /> : null}
+    <TriageDetailPanel scrollOwner={parsed.data.panelScrollOwner} panel={parsed.data.panel ?? 'overview'} ariaLabel="Linear"
     panels={Object.fromEntries(LINEAR_DETAIL_SECTIONS.map((section) => [section === 'comments' ? 'activity' : section,
       section === 'comments' ? <DetailSection key={section} input={parsed.data} section={section} />
         : <ScrollArea key={section}><DetailSection input={parsed.data} section={section} /></ScrollArea>,

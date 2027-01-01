@@ -1,3 +1,6 @@
+// The report renderer writes the same item key on the heading and its SVG band.
+export const REPORT_CHART_KEY_ATTRIBUTE = 'data-report-chart';
+
 /** The chart picture of a report, shared by the mail's picture and the PDF: one band per chart, its name above its marks. */
 export const REPORT_CHART_LAYOUT = {
     width: 640,

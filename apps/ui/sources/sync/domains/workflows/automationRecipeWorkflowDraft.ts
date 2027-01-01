@@ -49,7 +49,7 @@ function oneShotExecutionSelection(
         ...buildWorkflowSelectionFromServerStartSpawnDraftV1(target.spawn),
         ...(checkout ? { workspace: { kind: 'new_worktree', source: { kind: 'original' },
             displayName: checkout.displayName, baseRef: checkout.baseRef } } : {}),
-        conversation: { kind: 'fresh', ...(target.spawn.directory.kind === 'managed' ? { directory: target.spawn.directory } : {}) },
+        conversation: { kind: 'fresh', ...(target.spawn.directory.kind !== 'path' ? { directory: target.spawn.directory } : {}) },
     };
 }
 

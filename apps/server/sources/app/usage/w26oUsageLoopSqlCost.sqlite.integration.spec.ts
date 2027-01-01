@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -12,7 +13,7 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
-import { recordNativeUsageEventBatch } from './usageWriteService';
+import { recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
 import { recordTeamCredentialAdmissionCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from './usageSourceClassifier';
 import {
@@ -133,24 +134,51 @@ describe('W26-O Server usage/analytics/quota SQL cost contracts (SQLite)', () =>
             return { ...parsed, subject: parsed.subject! };
         });
 
-        let witnessQueries = 0;
+        const missing = { ...events[0]!, externalKey: 'missing-witness', subject: {
+            ...events[0]!.subject, sourceRootKey: 'different-root',
+        } };
+        let singleSearches = 0;
         const stop = observeSqliteRequests({
             before(request) {
-                if (request.model === 'UsageEvent' && request.action === 'findFirst') {
-                    witnessQueries++;
-                }
-                if (request.action === 'queryRaw' && JSON.stringify(request.args).includes('accountingSubject')) {
-                    witnessQueries++;
-                }
+                if (request.model === 'UsageEvent' && request.action === 'findFirst') singleSearches++;
             },
         });
+        const prepared: Array<{ sql: string; args: Parameters<ReturnType<DatabaseSync['prepare']>['all']> }> = [];
+        const prototype = DatabaseSync.prototype;
+        const prepare = prototype.prepare;
+        const spy = vi.spyOn(prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+            const statement = prepare.call(this, sql);
+            if (/^\s*SELECT\b/i.test(sql) && sql.includes('UsageEvent') && sql.includes('captureOrigin')) {
+                const all = statement.all;
+                statement.all = function (...args) {
+                    prepared.push({ sql, args });
+                    return all.apply(this, args);
+                };
+            }
+            return statement;
+        });
+        const expectSubjectSeeks = async () => {
+            for (const { sql, args } of prepared.splice(0)) {
+                const plan = await db.$queryRawUnsafe<Array<{ detail: string }>>('EXPLAIN QUERY PLAN ' + sql, ...args);
+                expect(plan.map(row => row.detail)).toEqual(expect.arrayContaining([
+                    expect.stringMatching(/SEARCH .*UsageEvent_account_native_subject_idx.*accountId=\?.*<expr>=\?.*<expr>=\?/),
+                ]));
+            }
+        };
         try {
             const result = await recordNativeUsageEventBatch(account.id, events, () => false, events.length);
             expect(result.acknowledgedCount).toBe(sessionCount);
             expect(result.refusal).toBeUndefined();
-            // O(1) batched witness read instead of 12 N+1 findFirst queries.
-            expect(witnessQueries).toBeLessThanOrEqual(1);
+            expect(prepared).toHaveLength(1);
+            await expectSubjectSeeks();
+            // Without the external key, the ordinary writer must use the same indexed witness read.
+            const { externalKey: _externalKey, ...single } = missing;
+            await expect(recordUsageEvent(account.id, single)).resolves.toEqual({ ok: false, error: 'native-link-not-found' });
+            expect(prepared).toHaveLength(1);
+            await expectSubjectSeeks();
+            expect(singleSearches).toBe(0);
         } finally {
+            spy.mockRestore();
             stop();
         }
     });

@@ -22,6 +22,10 @@ import {
 import { NewSessionDockMoveFrame } from '@/components/sessions/new/components/NewSessionDockMoveFrame';
 import { resolveNewSessionDockMoveGeometry, type NewSessionDockMove } from '@/components/sessions/new/components/newSessionDockMove';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { buildRequesterDisclosureStatusBadge } from '@/components/machines/managed/managedComposerBadges';
+import { useNewSessionBackgroundLaunchStatus } from '@/components/sessions/new/components/useNewSessionBackgroundLaunchStatus';
+import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
+import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { TurnView } from '@/components/sessions/transcript/turns/TurnView';
 import { buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -44,7 +48,8 @@ import { BOT_DRAFT_STARTS, BOT_DRAFT_STATES } from './botDraftStates';
  * the dock's band and card seat (`DockedBackdrop`, `useDockedCardTop`), the draft and dock actions, the Bot header and
  * `AgentInput` with an attachment chip. The dock moves, and folds to its pill as the retained real one does. No Account
  * reads or writes; every other action is inert.
- * `?kind=bot|session&page=home|transcript&theme=light|dark`; a Bot made from a template takes `&state=` (`BOT_DRAFT_STATES`).
+ * `?kind=bot|session&page=home|transcript&theme=light|dark`; `&failure=short|refused|output|long` leaves a failed
+ * background start above an empty composer on a shared computer. A Bot made from a template takes `&state=` (`BOT_DRAFT_STATES`).
  */
 export function DockedComposerSpecimen(
   props: Readonly<{
@@ -52,6 +57,7 @@ export function DockedComposerSpecimen(
     page: 'home' | 'transcript';
     theme: 'light' | 'dark';
     state?: string;
+    failure?: string;
   }>,
 ) {
   return (
@@ -60,7 +66,7 @@ export function DockedComposerSpecimen(
         <ScrollView contentContainerStyle={styles.page}>
           {props.page === 'home' ? <HomePage /> : <TranscriptPage />}
         </ScrollView>
-        <Dock kind={props.kind} state={props.state} />
+        <Dock kind={props.kind} state={props.state} failure={readLaunchFailure(props.failure)} />
       </View>
     </ScopedTheme>
   );
@@ -80,7 +86,35 @@ const ATTACHMENTS = [
   }),
 ];
 
-function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
+const startFailed = (providerErrorMessage: string) => resolveSessionSpawnNewResultFailureMessage({
+  type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+    kind: 'launch_error', code: 'agent_startup_failed', message: 'Session launch failed',
+    failureCause: { code: 'agent_startup_failed', phase: 'client_start', failureReason: 'unknown', providerErrorMessage },
+  },
+}, undefined, 'details');
+/** The reasons a start left to the background can come back with, in the words their presenter gives them. */
+const LAUNCH_FAILURES = {
+  short: () => t('newSession.noMachineSelected'),
+  refused: () => 'This Agent cannot run as this member. Install its Happier-managed runtime.',
+  output: () => startFailed('x Error\n  MCP execution cannot use the current requester transport'),
+  long: () => startFailed(Array.from({ length: 12 }, (_, line) => `x Error\n  at step ${line + 1}: MCP execution cannot use the current requester transport`).join('\n')),
+} as const;
+type LaunchFailure = keyof typeof LAUNCH_FAILURES;
+function readLaunchFailure(value: string | undefined): LaunchFailure | undefined {
+  return (Object.keys(LAUNCH_FAILURES) as LaunchFailure[]).find((key) => key === value);
+}
+const NO_ACTIONS = { openSession: noop, openDraft: noop };
+
+function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string; failure?: LaunchFailure }>) {
+  const { failure } = props;
+  React.useEffect(() => {
+    if (!failure) return;
+    newSessionBackgroundLaunches.failed(LAUNCH_FAILURES[failure](), 'specimen-draft', null, undefined, t('session.startFailure.title'));
+    return () => newSessionBackgroundLaunches.dismiss();
+  }, [failure]);
+  const launchStatus = useNewSessionBackgroundLaunchStatus(NO_ACTIONS);
+  const sharedComputer = React.useMemo(() => failure
+    ? [buildRequesterDisclosureStatusBadge({ owner: 'J6 Owner', machine: 't-1815bd97', signIn: 'full' })] : undefined, [failure]);
   const { width, height } = useWindowDimensions();
   const [move, setMove] = React.useState<NewSessionDockMove | null>(null);
   const [lifted, setLifted] = React.useState(false);
@@ -98,6 +132,7 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
   const template = props.kind === 'bot' && state ? BOT_DRAFT_STATES[state] ?? (BOT_DRAFT_STARTS[state] ? BOT_DRAFT_STATES.needs : undefined) : undefined;
   const [prompt, setPrompt] = React.useState(template ? 'Read the last failed checks on my branches and tell me why they failed.' : '');
   const [instructions, setInstructions] = React.useState('Find why a check failed before changing anything. Say it in one sentence, then propose the smallest fix.');
+  const [upkeepSkipped, setUpkeepSkipped] = React.useState(false);
   const nameStore = React.useMemo(
     () => createComposerTextStore(template?.name ?? 'Release captain'),
     [template?.name],
@@ -114,11 +149,13 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
   // The composer's trailing actions as a docked draft has them: the draft's own, then the dock's way out.
   const actions = (
     <>
-      <NewSessionDraftComposerActions
-        deleteDisabled={false}
-        onStartAnother={noop}
-        onDelete={noDelete}
-      />
+      {failure ? null : (
+        <NewSessionDraftComposerActions
+          deleteDisabled={false}
+          onStartAnother={noop}
+          onDelete={noDelete}
+        />
+      )}
       <DockedHostActions phone={phone} onFold={() => setFolded(true)} onClose={noop} />
     </>
   );
@@ -169,7 +206,9 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
                   placeholder={
                     bot ? t('bots.create.placeholder') : t('session.inputPlaceholder')
                   }
-                  attachmentRowItems={template ? [] : ATTACHMENTS}
+                  attachmentRowItems={template || failure ? [] : ATTACHMENTS}
+                  connectionStatus={failure ? launchStatus : undefined}
+                  statusBadges={sharedComputer}
                   cardNotice={state === 'undelivered' ? <UndeliveredFirstMessageNotice /> : botDraftCardNotice({ template, start: state ? BOT_DRAFT_STARTS[state] : undefined })}
                   statusTrailingActions={bot ? undefined : actions}
                   collapseEmptyStatusRow={bot}
@@ -179,7 +218,8 @@ function Dock(props: Readonly<{ kind: 'bot' | 'session'; state?: string }>) {
                   messageHistory="none"
                   contentPaddingHorizontal={0}
                 />
-                {template ? <BotDraftFootLine template={template} instructions={{ value: instructions, onChange: setInstructions }} /> : null}
+                {bot ? <BotDraftFootLine template={template} instructions={{ value: template ? instructions : '', onChange: setInstructions }}
+                  upkeep={template?.upkeep === 'startsOff' ? undefined : { skipped: upkeepSkipped, onChange: setUpkeepSkipped }} /> : null}
               </View>
             </NewSessionDockMoveFrame>
           </View>

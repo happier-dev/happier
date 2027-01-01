@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -197,7 +198,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         await createRealLaunchablePreset(account.id, presetId);
-        const signing = tweetnacl.sign.keyPair();
+        const signing = tweetnacl.sign.keyPair(), installation = installationKeyPairFixture();
         const content = tweetnacl.box.keyPair();
         const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
             homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
@@ -205,7 +206,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const { machine: managed } = await admitHostedPresetSandbox({ job });
         const enroll = () =>
             inTx(tx => enrollHostedPresetSandboxInTx(tx, {
-                job, managedId: managed.id, installationPublicKey: signing.publicKey,
+                job, managedId: managed.id, installationMlDsa65PublicKey: installation.publicKey,
                 nativeResource: { vmId: 'e2ee' },
             }));
         await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
@@ -231,14 +232,14 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         await createRealLaunchablePreset(account.id, presetId);
-        const signing = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
             homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
         }));
         const { machine: managed } = await admitHostedPresetSandbox({ job });
-        const enroll = () => inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationPublicKey: signing.publicKey,
+        const enroll = () => inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationMlDsa65PublicKey: installation.publicKey,
             nativeResource: { vmId: 'plain' }, hostedInstallation: { installationId: 'plain-guest',
-                installationEd25519Pk: Buffer.from(signing.publicKey).toString('base64url'),
+                installationMlDsa65Pk: Buffer.from(installation.publicKey).toString('base64url'),
                 installationXWingPk: Buffer.alloc(1216, 7).toString('base64url') } }));
         expect((await enroll()).nativeRegistration).toMatchObject({ kind: 'hosted-plain' });
         expect((await enroll()).nativeRegistration).toMatchObject({ kind: 'hosted-plain' });
@@ -266,9 +267,9 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId },
             select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
 
-        const signing = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const enroll = () =>
-            inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationPublicKey: signing.publicKey,
+            inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationMlDsa65PublicKey: installation.publicKey,
                 nativeResource: { vmId: 'enrolled-unrotated' } }));
 
         const { enrolledMachineId } = await enroll();
@@ -288,14 +289,14 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             const presetId = randomUUID();
             await createRealLaunchablePreset(plainAccount.id, presetId);
             const rotated = await createRotatedE2eeAccount({ seed: 47, existingAccountId: plainAccount.id });
-            const signing = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, presetId, requesterAccountId: rotated.accountId, requestId: randomUUID(),
             }));
             const { machine: managed } = await admitHostedPresetSandbox({ job });
             const enroll = () =>
                 inTx(tx => enrollHostedPresetSandboxInTx(tx, {
-                    job, managedId: managed.id, installationPublicKey: signing.publicKey,
+                    job, managedId: managed.id, installationMlDsa65PublicKey: installation.publicKey,
                     nativeResource: { vmId: 'rotated' },
                 }));
 
@@ -323,7 +324,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             const rotated = await createRotatedE2eeAccount({ seed, existingAccountId: account.id });
             const current = await inTx(tx => readCurrentAccountPqBindingInTx(tx, account.id));
             if (!current) throw new Error('Expected the rotated Account binding');
-            const guestSigning = tweetnacl.sign.keyPair();
+            const guestSigning = installationKeyPairFixture();
             const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
@@ -331,7 +332,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             const { machine: managed } = await admitHostedPresetSandbox({ job });
             const facts = {
                 installationId: randomUUID(),
-                installationEd25519Pk: encodeBase64(guestSigning.publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(guestSigning.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url'),
             };
             const scope = { homeId, accountId: account.id, machineId: randomUUID(), installationId: facts.installationId };
@@ -343,7 +344,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             if (!binding) throw new Error('Expected a signed guest binding');
             const pinnedResource = { vmId: 'pinned-restricted' };
             const enroll = (installation = facts, nativeResource = pinnedResource) => inTx(tx => enrollHostedPresetSandboxInTx(tx, {
-                job, managedId: managed.id, installationPublicKey: guestSigning.publicKey, nativeResource,
+                job, managedId: managed.id, installationMlDsa65PublicKey: guestSigning.publicKey, nativeResource,
                 restrictedInstallation: { machineId: scope.machineId, installation, binding },
             }));
             await expect(enroll()).rejects.toMatchObject({ code: 'resource_mismatch' });
@@ -461,12 +462,12 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             requestId: admitted.run.id,
             presetId,
         }));
-        const sandboxKeys = tweetnacl.sign.keyPair();
+        const sandboxKeys = installationKeyPairFixture();
         await expect(inTx(tx => enrollHostedPresetSandboxInTx(tx, {
             job: foreignJob,
             managedId: acquireFirst.machine.id,
             nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
-            installationPublicKey: sandboxKeys.publicKey,
+            installationMlDsa65PublicKey: sandboxKeys.publicKey,
         }))).rejects.toMatchObject({ code: 'admission_unavailable' });
 
         // 5. Enroll the fresh sandbox Machine under Home's job-scoped capability + verify idempotent replay.
@@ -474,14 +475,14 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             job,
             managedId: acquireFirst.machine.id,
             nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
-            installationPublicKey: sandboxKeys.publicKey,
+            installationMlDsa65PublicKey: sandboxKeys.publicKey,
         }));
         expect(enrolled.alreadyEnrolled).toBeUndefined();
         const enrolledReplay = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
             job,
             managedId: acquireFirst.machine.id,
             nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
-            installationPublicKey: sandboxKeys.publicKey,
+            installationMlDsa65PublicKey: sandboxKeys.publicKey,
         }));
         expect(enrolledReplay).toEqual({
             managedId: acquireFirst.machine.id,
@@ -489,16 +490,16 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             installationId: enrolled.installationId,
             alreadyEnrolled: true,
         });
-        const differentKey = tweetnacl.sign.keyPair().publicKey;
+        const differentKey = installationKeyPairFixture().publicKey;
         const replayWithDifferentKey = () => inTx(tx => enrollHostedPresetSandboxInTx(tx, {
             job,
             managedId: acquireFirst.machine.id,
             nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, value: { vmId: 'vm-1' } },
-            installationPublicKey: differentKey,
+            installationMlDsa65PublicKey: differentKey,
         }));
         await expect(replayWithDifferentKey()).rejects.toMatchObject({ code: 'enrollment_retired' });
         const retainedGuest = await db.machine.findUniqueOrThrow({ where: { id: enrolled.enrolledMachineId } });
-        expect(Buffer.from(retainedGuest.installationPublicKey!)).toEqual(Buffer.from(sandboxKeys.publicKey));
+        expect(Buffer.from(retainedGuest.installationMlDsa65PublicKey!)).toEqual(Buffer.from(sandboxKeys.publicKey));
 
         // 6. Bind the enrolled sandbox directly to the waiting Automation Run.
         const bound = await inTx(tx => bindHostedPresetSandboxToAutomationRunInTx(tx, {

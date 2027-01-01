@@ -1,3 +1,4 @@
+import { ReviewTaskHandoverBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundAddressV1';
 import type {
     NewSessionComposerAttachmentSeedV1,
     NewSessionDraft,
@@ -33,9 +34,11 @@ export type NewSessionDraftLocalState = Readonly<Pick<NewSessionDraft,
     | 'placementProjectQuery'
     | 'teamCredentialBindings'
     | 'composerAttachmentSeeds'
+    | 'reviewHandover'
     | 'authoringOrigin'
     | 'actionDefault'
     | 'postCreateAction'
+    | 'workSuggestion'
     | 'creationReview'
     | 'taskComposer'
     | 'spaceMembership'
@@ -86,8 +89,12 @@ export function buildNewSessionDraftLocalState(draft: NewSessionDraft): NewSessi
             actionDefault: PluginUiNewSessionActionDefaultV1Schema.parse(draft.actionDefault),
         }),
         ...(draft.postCreateAction === undefined ? {} : { postCreateAction: draft.postCreateAction }),
+        ...(draft.workSuggestion === undefined ? {} : { workSuggestion: draft.workSuggestion }),
         ...(draft.creationReview === undefined ? {} : { creationReview: draft.creationReview }),
         ...(draft.taskComposer === true ? { taskComposer: true } : {}),
+        ...(draft.reviewHandover === undefined ? {} : {
+            reviewHandover: ReviewTaskHandoverBindingV1Schema.parse(draft.reviewHandover),
+        }),
         ...(draft.authoringOrigin === undefined ? {} : {
             authoringOrigin: PluginUiNewSessionSeedOriginV1Schema.parse(draft.authoringOrigin),
         }),

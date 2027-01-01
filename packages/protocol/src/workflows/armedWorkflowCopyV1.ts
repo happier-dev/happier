@@ -87,9 +87,11 @@ export const KeptWorkflowWorkSettingsV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type KeptWorkflowWorkSettingsV1 = z.infer<typeof KeptWorkflowWorkSettingsV1Schema>;
 
-const KeptWorkflowSavedSettingsV1Schema = lazyZodSchema(() => z.strictObject({
+export const KeptWorkflowSavedSettingsV1Schema = lazyZodSchema(() => z.strictObject({
   savedAt: z.number().check(z.int(), z.nonnegative()),
   sharedProjectId: z.optional(z.string().check(z.minLength(1))),
+  /** An Account-owned Source. A Team-owned Source uses the existing sharedProjectId. */
+  accountProjectSourceId: z.optional(z.string().check(z.minLength(1))),
   privateSettings: KeptWorkflowWorkSettingsV1Schema,
 }));
 export type KeptWorkflowSavedSettingsV1 = z.infer<typeof KeptWorkflowSavedSettingsV1Schema>;

@@ -77,13 +77,14 @@ function identity(localId: string, _generation: number): PluginReactNativeBundle
     });
 }
 
-function artifactGraph() {
+function artifactGraph(artifactId: string = target.artifactId) {
+    const entry = `react-native/${artifactId}/entry.cjs.bundle`;
     return PluginUiArtifactsManifestEntryV2Schema.parse({
-        artifactId: target.artifactId,
+        artifactId,
         tier: 'reactNative',
-        entry: 'react-native/shared-runtime/entry.cjs.bundle',
+        entry,
         files: [{
-            relativePath: 'react-native/shared-runtime/entry.cjs.bundle',
+            relativePath: entry,
             digest: 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
             byteSize: 1,
         }],
@@ -470,6 +471,68 @@ describe('projected client executable complete-set reconciliation', () => {
         expect(composition.read(address({ family: 'voiceProviders', localId: 'conversation', generation: 13 }))).not.toBeNull();
         expect(activate).toHaveBeenCalledTimes(2);
         await composition.unload();
+    });
+
+    it.each(['missing artifact', 'activation failure'] as const)(
+      'settles a Work Items demand on %s while unrelated Voice bytes are still pending', async (outcome) => {
+        installedRuntime.cache = createPluginReactNativeBundleCache();
+        const source = projection({ generation: 12, action: false });
+        installArtifact(source.voiceIdentity);
+        const available = availableArtifact();
+        const taskId = `${pluginId}/work-items`;
+        const taskArtifactId = 'tasks';
+        const taskContributionId = 'workItems/work-items';
+        const taskBundleId = `reactNativeBundle:${pluginId}:${taskContributionId}`;
+        const definition = PluginContributesV2Schema.parse({ workItems: [{
+            id: 'work-items', client: { artifactId: taskArtifactId, exportName: target.exportName }, platforms: [target.platform],
+        }] }).workItems[0]!;
+        const voiceBundle = Object.values(source.model.reactNativeBundlesById)[0]!;
+        const taskIdentity = { ...identity(taskContributionId, 12), artifactId: taskArtifactId };
+        const model: PluginUiProjectionModel = {
+            ...source.model,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: pluginId, version: '1.0.0', enabled: true,
+                source: { kind: 'local', locator: pluginId } } },
+            workItemsById: { [taskId]: { id: taskId, pluginId, pluginVersion: '1.0.0', definition,
+                occurrenceId: occurrenceIdForGeneration(12), [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: voiceBundle[PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY] } },
+            reactNativeBundlesById: { ...source.model.reactNativeBundlesById,
+                ...(outcome === 'activation failure' ? { [taskBundleId]: { ...voiceBundle,
+                    id: taskBundleId, contributionId: taskContributionId,
+                    generatedOwnerKind: 'clientContribution', artifactGraph: artifactGraph(taskArtifactId),
+                } } : {}) },
+        };
+        installArtifact(taskIdentity);
+        let finishVoice: ((value: typeof available.handle) => void) | undefined;
+        let finishTasks: ((value: typeof available.handle) => void) | undefined;
+        artifactAvailabilitySpy.mockImplementation(({ artifactGraph: graph }) => new Promise<typeof available.handle>(resolve => {
+            if (graph.artifactId === taskArtifactId) finishTasks = resolve;
+            else finishVoice = resolve;
+        }));
+        const host = createPluginUiExecutableModuleHost();
+        const publishPendingConsumerDemand = vi.fn<(pending: ReadonlySet<string>) => void>();
+        const demand = {
+            consumerDemand: new Set([`workItems/${taskId}`]),
+            publishPendingConsumerDemand,
+        };
+        const activate = vi.fn(() => { throw new Error('test activation failure'); });
+        const pending = reconcileProjectedPluginUiClientExecutables({
+            ...reconciliationInput({ model, host, loaderBackend: backend(activate) }),
+            ...demand,
+        });
+        try {
+            await vi.waitFor(() => expect(finishVoice).toBeDefined());
+            if (outcome === 'activation failure') {
+                await vi.waitFor(() => expect(finishTasks).toBeDefined());
+                expect(publishPendingConsumerDemand).toHaveBeenLastCalledWith(demand.consumerDemand);
+                finishTasks?.(available.handle);
+            }
+            await vi.waitFor(() => expect(publishPendingConsumerDemand).toHaveBeenLastCalledWith(new Set()));
+            if (outcome === 'activation failure') expect(activate).toHaveBeenCalledOnce();
+        } finally {
+            finishTasks?.(available.handle);
+            finishVoice?.(available.handle);
+            await pending;
+            await getPluginUiClientExecutableComposition(host).unload();
+        }
     });
 
     it('releases a late generic Artifact acquisition without loading or publishing it', async () => {

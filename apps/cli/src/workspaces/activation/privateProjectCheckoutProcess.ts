@@ -24,7 +24,8 @@ export type PrivateProjectNativeProcessInput = Readonly<{
   effect: WorkspaceCheckoutEffect;
   launch: Omit<Launch, 'launch'>;
   managedHappierBinaryPath: string;
-  connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>;
+  connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>
+    & Partial<Pick<StablePluginConnectedAccountsOwner, 'listConfiguredAccounts'>>;
   admittedAction?: Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; input: unknown }>;
   verifyCurrent(): Promise<void>;
   onEffectsIssued(): void;

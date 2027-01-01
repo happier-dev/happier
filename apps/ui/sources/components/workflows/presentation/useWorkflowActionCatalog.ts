@@ -104,7 +104,7 @@ export function useProjectedWorkflowActionCatalog(
     const localize = usePluginLocalizedTextResolver({ projection: uiProjection, locale: language, enabled });
     const specs = React.useMemo(() => {
         if (!enabled) return EMPTY_SPECS;
-        const listed = listWorkflowStepActionSpecs(current, uiProjection, localize, offered, purpose);
+        const listed = listWorkflowStepActionSpecs(current, uiProjection, localize, offered, purpose, { includeForms: false });
         // This Machine answers for its own plugins; of those, a preset's computer has only the ones shipped with Happier.
         return runsOnPreset ? listed.filter(spec => !spec.plugin
             || current?.installedPackagesById[spec.plugin.id]?.source.kind === 'bundled') : listed;

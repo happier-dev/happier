@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 
 import { isStoredJsonContentEnvelopeModeCompatible, type StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { z } from "zod/mini";
+import { isCloudSafePlainConnectedAccountAttemptContent } from "@happier-dev/cli-common/connectedAccounts";
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { areAccountScopedWritesAllowedForFence } from "@/app/encryption/accountScopedWritePolicy";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { isHappierCloudCredentialDeployment } from "@/app/serverUrls/effectiveServerUrls";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import {
     decodeAccountContentFromAtRestStorage,
@@ -52,7 +54,8 @@ export type ConnectedAccountAttemptTransactionMutationResult =
             | "not_found"
             | "conflict"
             | "storage_mode_mismatch"
-            | "unreadable";
+            | "unreadable"
+            | "broker_operation_unavailable";
     }>;
 
 export type ConnectedAccountAttemptTransactionReadResult =
@@ -136,7 +139,14 @@ async function readAccountEnvelopeAdmission(
         : admission;
 }
 
-async function admitAccountEnvelopeWrite(tx: Tx, accountId: string, content: StoredJsonContentEnvelope) {
+async function admitAccountEnvelopeWrite(
+    tx: Tx,
+    { accountId, kind, content }: Readonly<{
+        accountId: string;
+        kind: ConnectedAccountAttemptTransactionKind;
+        content: StoredJsonContentEnvelope;
+    }>,
+) {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
     if (fence.status !== "ready") return { status: "storage_mode_mismatch" as const };
     const accountMode = fence.account.currentness.encryptionMode;
@@ -145,6 +155,10 @@ async function admitAccountEnvelopeWrite(tx: Tx, accountId: string, content: Sto
             kind: "qualified_connected_account_attempt_transaction", ciphertext: content.c,
         }]))) {
         return { status: "storage_mode_mismatch" as const };
+    }
+    if (content.t === "plain" && isHappierCloudCredentialDeployment()
+        && !isCloudSafePlainConnectedAccountAttemptContent(kind, content.v)) {
+        return { status: "broker_operation_unavailable" as const };
     }
     return { status: "ok" as const, accountMode };
 }
@@ -344,11 +358,7 @@ export async function createConnectedAccountAttemptTransaction(input: Readonly<{
     const keyPath = transactionStorageKeyPath(input);
     try {
         const admission = await inTx(async (tx) => {
-            const result = await admitAccountEnvelopeWrite(
-                tx,
-                input.accountId,
-                input.content,
-            );
+            const result = await admitAccountEnvelopeWrite(tx, input);
             if (result.status !== "ok") return result.status;
             await tx.repeatKey.create({
                 data: {
@@ -364,7 +374,7 @@ export async function createConnectedAccountAttemptTransaction(input: Readonly<{
             return "ok" as const;
         });
         if (admission !== "ok") {
-            return Object.freeze({ status: "storage_mode_mismatch" });
+            return Object.freeze({ status: admission });
         }
     } catch (error) {
         if (isPrismaErrorCode(error, "P2002")) {
@@ -491,13 +501,9 @@ export async function replaceConnectedAccountAttemptTransaction(input: Readonly<
     nowMs: number;
 }>): Promise<ConnectedAccountAttemptTransactionMutationResult> {
     return await inTx(async (tx) => {
-        const admission = await admitAccountEnvelopeWrite(
-            tx,
-            input.accountId,
-            input.content,
-        );
+        const admission = await admitAccountEnvelopeWrite(tx, input);
         if (admission.status !== "ok") {
-            return Object.freeze({ status: "storage_mode_mismatch" as const });
+            return Object.freeze({ status: admission.status });
         }
         const key = transactionKey(input);
         const keyPath = transactionStorageKeyPath(input);

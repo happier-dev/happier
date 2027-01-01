@@ -1,11 +1,11 @@
 import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, createUsageSelectedCostFold, readUsageSelectedCostOperand, resolveUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { readUsageCostTotalBound, resolveUsageCostBasis, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { projectUsageCostBucket, projectUsageSelectedCostBucket, readUsageCostTotalBound, resolveUsageCostBasis, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageContributionCount } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageQueryResultSlice, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { UsageQueryResultSlice, UsageQuerySourceState, UsageWorkCheckoutFact } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { SCM_OPERATION_ERROR_CODES, type ScmPullRequestSummary } from '@happier-dev/protocol/scm';
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
@@ -65,7 +65,7 @@ export function usageWorkContributionAmount(
 ): number | null {
   const contribution = allocation.contribution;
   return basis.metric === 'cost'
-    ? resolveUsageCostBasis(contribution.cost, basis.costBasis)?.amountUsd ?? null
+    ? projectUsageCostBucket(contribution.cost, basis.costBasis).amountUsd
     : resolveUsageMeasuredTokens(contribution.tokens).total;
 }
 
@@ -123,6 +123,8 @@ export type UsageWorkProjectRow = MoneyDisplay & Readonly<{
   unallocated: number | null;
   allocatedBasis: UsageWorkMoneyBasis | null;
   unallocatedBasis: UsageWorkMoneyBasis | null;
+  /** Why this project's unlinked part is not linked, largest first; reasons nothing carries are left out. */
+  unallocatedReasons: readonly (MoneyDisplay & Readonly<{ reason: UsageWorkUnallocatedReason; amount: number | null }>)[];
   sessionIds: readonly string[];
   /** Machines that contributed to this project, in id order; what tells same-named folders on two machines apart. */
   machineIds: readonly string[];
@@ -148,6 +150,12 @@ export type UsageWorkSessionRow = MoneyDisplay & Readonly<{
   /** Any witnessed PR evidence, even when the amount stayed unallocated. */
   witnessed: boolean;
   unallocatedReasons: readonly UsageWorkUnallocatedReason[];
+  /**
+   * Lines this Session's witnessed commits added that the branch or PR they are on still holds; null when nothing was
+   * compared. Commits are added up only against one comparison target, and the Session's fullest target is the count, so
+   * a commit that sits on two branches never counts twice. `partial`: files changed since are left out, so it is a least.
+   */
+  linesKept: Readonly<{ lines: number; partial: boolean }> | null;
 }>;
 
 export type UsageWorkSessionIdentity = Pick<UsageWorkSessionRow, 'sessionId' | 'machineIds' | 'lastObservedAtMs'>;
@@ -346,20 +354,24 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
   unallocated: number | null;
   allocatedBasis: UsageWorkMoneyBasis | null;
   unallocatedBasis: UsageWorkMoneyBasis | null;
-  unallocatedReasonBases: Readonly<Record<UsageWorkUnallocatedReason, UsageWorkMoneyBasis | null>>;
-  unallocatedByReason: Readonly<Record<UsageWorkUnallocatedReason, number | null>>;
   outcomes: readonly UsageWorkOutcomeRow[];
   branches: readonly UsageWorkBranchRow[];
   projects: readonly UsageWorkProjectRow[];
   sessions: readonly UsageWorkSessionRow[];
   /** The same records split by Agent, Project and outcome at once; together they are the total. */
   flow: readonly UsageWorkFlowSum[];
+  /** Current dirty checkouts grouped by exact local repository, branch ref and head. */
+  uncommittedBranches: readonly NonNullable<UsageWorkCheckoutFact['pendingBranch']>[];
   /** Agents by their exact amount, largest first (the scatter's identity slots). */
   agents: readonly (MoneyDisplay & Readonly<{ agentId: string; amount: number | null }>)[];
   funnel: Readonly<{
     sessions: number;
+    /** Lower bound from admitted checkpoint changes and commits. Absent without positive evidence. */
+    changedFiles?: number;
+    /** Sessions with a witnessed commit, on a branch or in a PR. */
+    committed: number;
+    /** Sessions with a witnessed commit in a PR. */
     witnessed: number;
-    allocated: number;
   }>;
 }>;
 
@@ -368,14 +380,19 @@ export function usageWorkAmountPer(amount: number | null, count: number | null):
   return amount !== null && count !== null && count > 0 ? amount / count : null;
 }
 
+/** The PRs merged in the period. A read with its Work rows counts them in its merged outcomes, a summary read in its summary. */
+export function readUsageMergedInPeriodCount(slice: Partial<Pick<UsageQueryResultSlice, 'workSummary' | 'mergedOutcomes'>>): number | null {
+  return slice.workSummary?.mergedInPeriodCount ?? slice.mergedOutcomes?.mergedInPeriodCount ?? null;
+}
+
 /** How many PRs the period's cost is divided over: those merged in it. Null when the owner has no exact count, or a linked merge has no date. */
-export function readUsagePeriodMergeDivisor(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>): number | null {
+export function readUsagePeriodMergeDivisor(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary' | 'mergedOutcomes'>): number | null {
   const undated = slice.work?.outcomes.some(({ pullRequest }) => pullRequest.state === 'merged' && pullRequest.mergedAtMs == null);
-  return undated ? null : slice.workSummary?.mergedInPeriodCount ?? null;
+  return undated ? null : readUsageMergedInPeriodCount(slice);
 }
 
 /** The period's cost per PR merged in it, as Efficiency and Recap say it: a cost that can only be too low leaves a lower bound. */
-export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>, session: UsageQuery['session'],
+export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary' | 'mergedOutcomes'>, session: UsageQuery['session'],
   pageCost: Pick<UsagePageCostProjection, 'amountUsd' | 'selection' | 'accounting'> | undefined): Readonly<{ amountUsd: number; atLeast: boolean }> | null {
   if (typeof session === 'string' || session?.length === 1) return null;
   const amountUsd = usageWorkAmountPer(pageCost?.amountUsd ?? null, readUsagePeriodMergeDivisor(slice));
@@ -388,7 +405,7 @@ export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, '
  * the PRs merged in the period as Efficiency divides it. A branch shipped when one of its linked PRs merged. The median
  * needs every shipped branch's amount in the total's own basis.
  */
-export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>): Readonly<{
+export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary' | 'mergedOutcomes'>): Readonly<{
   mergedPrs: number | null; perMergedPr: number | null;
   branches: number; medianBranch: number | null;
   commits: number; perCommit: number | null;
@@ -401,7 +418,7 @@ export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<
   const medianBranch = amounts.length === 0 || amounts.length !== shipped.length ? null
     : amounts.length % 2 ? amounts[middle]! : (amounts[middle - 1]! + amounts[middle]!) / 2;
   const commits = new Set(summary.branches.flatMap(row => row.commits)).size;
-  return { mergedPrs: slice.workSummary?.mergedInPeriodCount ?? null, perMergedPr: usageWorkAmountPer(summary.total, readUsagePeriodMergeDivisor(slice)),
+  return { mergedPrs: readUsageMergedInPeriodCount(slice), perMergedPr: usageWorkAmountPer(summary.total, readUsagePeriodMergeDivisor(slice)),
     branches: shipped.length, medianBranch, commits, perCommit: usageWorkAmountPer(summary.total, commits) };
 }
 
@@ -457,11 +474,11 @@ function finishAmounts(amounts: Iterable<AmountAccumulator>, basis: UsageWorkAmo
       target.tokensFromParts = measured.fromParts;
       continue;
     }
-    const selected = target.costAccumulator
-      ? target.costAccumulator.value().selected
-      : resolveUsageCostBasis(aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis), basis.costBasis);
-    target.amount = selected?.amountUsd ?? null;
-    target.moneyBasis = selected ? { kind: selected.kind, currency: selected.currency } : null;
+    const { amountUsd, basis: selected } = target.costAccumulator
+      ? projectUsageSelectedCostBucket(target.costAccumulator.value())
+      : projectUsageCostBucket(aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis), basis.costBasis);
+    target.amount = amountUsd;
+    target.moneyBasis = selected && amountUsd !== null ? { kind: selected.kind, currency: selected.currency } : null;
   }
 }
 
@@ -524,16 +541,31 @@ export function partitionUsageWorkMoneyRows<Row extends MoneyDisplay>(rows: read
   return [...groups.values()];
 }
 
-/** Scatter fallback rows belong to the ledger; a plot needs a witnessed outcome axis. */
-export function projectUsageSessionValuePlots(rows: readonly UsageWorkSessionRow[], metric: UsageWorkAmount['metric']) {
-  return partitionUsageWorkMoneyRows(rows.filter((row): row is UsageWorkSessionRow & { amount: number } =>
-    row.amount !== null && row.outcomes.length > 0), metric).map(plot => {
-      const amounts = plot.rows.map(row => row.amount).sort((left, right) => left - right);
-      const middle = Math.floor(amounts.length / 2);
-      const medianAmount = amounts.length <= 1 ? null : amounts.length % 2 ? amounts[middle]!
-        : amounts[middle - 1]! + (amounts[middle]! - amounts[middle - 1]!) / 2;
-      return { ...plot, medianAmount };
-    });
+type ComparedSessionRow = UsageWorkSessionRow & Readonly<{ amount: number; linesKept: NonNullable<UsageWorkSessionRow['linesKept']> }>;
+/** How many Sessions each end of the ranking names (lab d2work "Most worth it" / "Least"). */
+const SESSION_WORTH_ROWS = 3;
+
+/**
+ * What each Session cost beside the lines of it that were kept (lab d2work "by cost per line kept"). Only Sessions with
+ * an amount and a compared commit take part; the others stay in the list. Amounts of one money basis share a plot, and
+ * the two ends of the ranking come from the basis most of those Sessions have.
+ */
+export function projectUsageSessionWorth(rows: readonly UsageWorkSessionRow[], metric: UsageWorkAmount['metric']) {
+  const compared = rows.filter((row): row is ComparedSessionRow => row.amount !== null && row.linesKept !== null);
+  const plots = partitionUsageWorkMoneyRows(compared, metric).map(plot => {
+    const ranked = plot.rows.filter(row => row.linesKept.lines > 0)
+      .map(row => ({ row, perLine: row.amount / row.linesKept.lines }))
+      .sort((left, right) => left.perLine - right.perLine);
+    const middle = Math.floor(ranked.length / 2);
+    const medianPerLine = ranked.length <= 1 ? null : ranked.length % 2 ? ranked[middle]!.perLine
+      : (ranked[middle - 1]!.perLine + ranked[middle]!.perLine) / 2;
+    return { ...plot, ranked: ranked.map(({ row }) => row), medianPerLine };
+  });
+  const ranked = plots.reduce<readonly ComparedSessionRow[]>((best, plot) => plot.ranked.length > best.length ? plot.ranked : best, []);
+  // One Session alone has nothing to be compared with.
+  const most = ranked.length < 2 ? [] : ranked.slice(0, Math.min(SESSION_WORTH_ROWS, Math.ceil(ranked.length / 2)));
+  const least = ranked.length < 2 ? [] : ranked.slice(-Math.min(SESSION_WORTH_ROWS, Math.floor(ranked.length / 2))).reverse();
+  return { plots, most, least };
 }
 
 type OutcomeGroup = Marks & { outcome: UsageWorkOutcome; amount: AmountAccumulator; parts: Map<string, AmountAccumulator>;
@@ -619,16 +651,11 @@ export function summarizeUsageWork(
    * with before it joined a Project counts under that Project.
    */
   anchorOf?: (key: string) => string,
+  checkoutFacts?: readonly UsageWorkCheckoutFact[],
 ): UsageWorkSummary {
   const hasReportedTotalScope = contributions.some(contribution => contribution.cost.reportedTotalContributionIds !== undefined);
   const anchor = (key: string | null) => key === null || !anchorOf ? key : anchorOf(key);
   const displayProjectKey = (key: string | null) => usageProjectDisplayKey(key, namedProjectKeys, anchorOf);
-  const unallocatedAmounts: Record<UsageWorkUnallocatedReason, AmountAccumulator> = {
-    missing_turn: newAmount(),
-    missing_evidence: newAmount(),
-    ambiguous_outcome: newAmount(),
-    uncertain_writers: newAmount(),
-  };
   const total = newAmount();
   const allocated = newAmount();
   const unallocated = newAmount();
@@ -647,6 +674,7 @@ export function summarizeUsageWork(
       outcomes: Map<string, OutcomeGroup>;
       parts: Map<string, AmountAccumulator>;
       projectKeys: Set<string | null>;
+      reasons: Map<UsageWorkUnallocatedReason, AmountAccumulator>;
     }
   >();
   const sessionRows = new Map<
@@ -659,6 +687,8 @@ export function summarizeUsageWork(
       providers: Map<string, UsageWorkProvider>;
       outcomes: Map<string, UsageWorkOutcome>;
       witnessed: boolean;
+      committed: boolean;
+      kept: Map<string, Map<string, SessionRetainedChange>>;
       reasons: Set<UsageWorkUnallocatedReason>;
     }
   >();
@@ -686,12 +716,14 @@ export function summarizeUsageWork(
     if (basis.metric === 'cost') missingMoneyCount += missingCount;
     const projectKey = displayProjectKey(contribution.projectKey);
     const branchAllocation = graph.branchAllocations[index];
-    if (branchAllocation?.branch) {
-      const part = { branch: branchAllocation.branch, contribution, evidence: branchAllocation.evidence,
-        outcomeEvidence: row.evidence, admittedSelection };
-      branchParts.push(part);
+    const branchPart = branchAllocation?.branch
+      ? { branch: branchAllocation.branch, contribution, evidence: branchAllocation.evidence,
+          outcomeEvidence: row.evidence, admittedSelection }
+      : undefined;
+    if (branchPart) {
+      branchParts.push(branchPart);
       const parts = branchesByProject.get(projectKey) ?? [];
-      parts.push(part);
+      parts.push(branchPart);
       branchesByProject.set(projectKey, parts);
     }
     const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
@@ -714,6 +746,7 @@ export function summarizeUsageWork(
       outcomes: new Map(),
       parts: new Map(),
       projectKeys: new Set<string | null>(),
+      reasons: new Map(),
     };
     project.projectKeys.add(contribution.projectKey);
     accumulate(project.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
@@ -734,6 +767,8 @@ export function summarizeUsageWork(
         providers: new Map(),
         outcomes: new Map(),
         witnessed: false,
+        committed: false,
+        kept: new Map(),
         reasons: new Set(),
       };
       accumulate(session.amount, contribution, basis, hasReportedTotalScope, admittedSelection);
@@ -741,14 +776,30 @@ export function summarizeUsageWork(
       if (contribution.agentId) session.agents.add(contribution.agentId);
       if (provider && providerKey && !session.providers.has(providerKey)) session.providers.set(providerKey, provider);
       session.witnessed ||= row.evidence.length > 0;
+      // Missing turns and evidence cannot contribute commits or retained lines.
+      const branchEvidence = branchPart?.evidence
+        ?? (branchAllocation?.reason === 'missing_turn' || branchAllocation?.reason === 'missing_evidence'
+          ? undefined
+          : branchAllocation?.evidence);
+      session.committed ||= row.evidence.length > 0 || (branchEvidence?.length ?? 0) > 0;
+      for (const evidence of [row.evidence, branchEvidence ?? []]) for (const { commitSha, retainedChange } of evidence) {
+        if (!retainedChange) continue;
+        const atTarget = session.kept.get(retainedChange.targetSha) ?? new Map<string, SessionRetainedChange>();
+        atTarget.set(commitSha, retainedChange);
+        session.kept.set(retainedChange.targetSha, atTarget);
+      }
       if (row.outcome) session.outcomes.set(row.outcome.key, row.outcome);
       if (row.reason !== 'allocated') session.reasons.add(row.reason);
       sessionRows.set(contribution.sessionId, session);
     }
     if (row.reason !== 'allocated' || !row.outcome) {
-      if (row.reason !== 'allocated') accumulate(unallocatedAmounts[row.reason], contribution, basis, hasReportedTotalScope, admittedSelection);
       accumulate(unallocated, contribution, basis, hasReportedTotalScope, admittedSelection);
       accumulate(project.unallocated, contribution, basis, hasReportedTotalScope, admittedSelection);
+      if (row.reason !== 'allocated') {
+        const reason = project.reasons.get(row.reason) ?? newAmount();
+        accumulate(reason, contribution, basis, hasReportedTotalScope, admittedSelection);
+        project.reasons.set(row.reason, reason);
+      }
       continue;
     }
     accumulate(allocated, contribution, basis, hasReportedTotalScope, admittedSelection);
@@ -766,9 +817,9 @@ export function summarizeUsageWork(
       rows.set(outcomeKey, outcome);
     }
   }
-  finishAmounts([total, allocated, unallocated, ...Object.values(unallocatedAmounts), ...agentAmounts.values()], basis);
+  finishAmounts([total, allocated, unallocated, ...agentAmounts.values()], basis);
   for (const row of flowRows.values()) finishAmounts([row.amount], basis);
-  for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values()], basis);
+  for (const row of projectRows.values()) finishAmounts([row.amount, row.allocated, row.unallocated, ...row.parts.values(), ...row.reasons.values()], basis);
   for (const row of sessionRows.values()) finishAmounts([row.amount], basis);
   const projects = [...projectRows.entries()]
     .map(([projectKey, row]): UsageWorkProjectRow => ({
@@ -781,6 +832,9 @@ export function summarizeUsageWork(
       unallocated: row.unallocated.amount,
       allocatedBasis: row.allocated.moneyBasis,
       unallocatedBasis: row.unallocated.moneyBasis,
+      unallocatedReasons: [...row.reasons].map(([reason, amount]) => ({ reason, amount: amount.amount,
+        moneyBasis: amount.moneyBasis, tokensFromParts: amount.tokensFromParts }))
+        .filter(part => part.amount === null || part.amount > 0).sort(byAmount),
       sessionIds: sorted(row.sessions),
       machineIds: sorted(row.machines),
       agentIds: sorted(row.agents),
@@ -801,8 +855,23 @@ export function summarizeUsageWork(
       outcomes: [...row.outcomes.values()],
       witnessed: row.witnessed,
       unallocatedReasons: [...row.reasons].sort(),
+      linesKept: sessionLinesKept(row.kept.values()),
     }))
     .sort(byAmount);
+  const changedSessions = new Set<string>();
+  for (const [sessionId, row] of sessionRows) {
+    if (row.committed) changedSessions.add(sessionId);
+  }
+  const committed = changedSessions.size;
+  const uncommittedBranches = new Map<string, NonNullable<UsageWorkCheckoutFact['pendingBranch']>>();
+  for (const { sessionId, changed, pendingBranch } of checkoutFacts ?? []) {
+    if (!sessionRows.has(sessionId)) continue;
+    if (changed) changedSessions.add(sessionId);
+    if (pendingBranch) {
+      const { repositoryKey, branch: { ref, headSha } } = pendingBranch;
+      uncommittedBranches.set(JSON.stringify([repositoryKey, ref, headSha]), pendingBranch);
+    }
+  }
   return {
     total: total.amount,
     moneyBasis: total.moneyBasis,
@@ -812,22 +881,20 @@ export function summarizeUsageWork(
     missingMoneyCount,
     unallocated: unallocated.amount,
     unallocatedBasis: unallocated.moneyBasis,
-    unallocatedReasonBases: { missing_turn: unallocatedAmounts.missing_turn.moneyBasis, missing_evidence: unallocatedAmounts.missing_evidence.moneyBasis,
-      ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.moneyBasis, uncertain_writers: unallocatedAmounts.uncertain_writers.moneyBasis },
-    unallocatedByReason: { missing_turn: unallocatedAmounts.missing_turn.amount, missing_evidence: unallocatedAmounts.missing_evidence.amount,
-      ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.amount, uncertain_writers: unallocatedAmounts.uncertain_writers.amount },
     outcomes: finishOutcomeRows(outcomeRows, basis),
     branches: groupBranches(branchParts, basis, hasReportedTotalScope, anchor),
     projects,
     sessions,
+    uncommittedBranches: [...uncommittedBranches.values()],
     flow: [...flowRows.values()].map(({ amount, ...row }): UsageWorkFlowSum => ({ ...row, amount: amount.amount,
       moneyBasis: amount.moneyBasis, tokensFromParts: amount.tokensFromParts })).sort(byAmount),
     agents: sessionParts(agentAmounts).map((row) => ({ agentId: row.sessionId, amount: row.amount,
       moneyBasis: row.moneyBasis, tokensFromParts: row.tokensFromParts })),
     funnel: {
       sessions: sessions.length,
+      ...(changedSessions.size > 0 ? { changedFiles: changedSessions.size } : {}),
+      committed,
       witnessed: sessions.filter((row) => row.witnessed).length,
-      allocated: sessions.filter((row) => row.outcomes.length > 0).length,
     },
   };
 }
@@ -857,6 +924,29 @@ function retainedChanges(evidence: readonly RepositoryCheckpointCommitEvidence[]
   return [...new Map(evidence.flatMap(row => row.retainedChange ? [[JSON.stringify([row.commitSha, row.retainedChange]),
     { commitSha: row.commitSha, ...row.retainedChange }] as const] : [])).values()];
 }
+
+type SessionRetainedChange = NonNullable<RepositoryCheckpointCommitEvidence['retainedChange']>;
+/** One Session's commits against each target; the fullest comparison is the count (see `UsageWorkSessionRow.linesKept`). */
+function sessionLinesKept(targets: Iterable<ReadonlyMap<string, SessionRetainedChange>>): UsageWorkSessionRow['linesKept'] {
+  let kept: UsageWorkSessionRow['linesKept'] = null;
+  for (const changes of targets) {
+    const lines = [...changes.values()].reduce((sum, change) => sum + change.addedLines, 0);
+    if (kept === null || lines > kept.lines) kept = { lines, partial: [...changes.values()].some(change => change.status === 'partial') };
+  }
+  return kept;
+}
+
+/** One branch's kept lines by the same rule: against its own head where that was compared, else its fullest target. */
+export function usageWorkBranchLinesKept(row: Pick<UsageWorkBranchRow, 'branch' | 'retainedChanges'>): UsageWorkSessionRow['linesKept'] {
+  const targets = new Map<string, Map<string, SessionRetainedChange>>();
+  for (const { commitSha, ...change } of row.retainedChanges) {
+    const commits = targets.get(change.targetSha) ?? new Map<string, SessionRetainedChange>();
+    targets.set(change.targetSha, commits.set(commitSha, change));
+  }
+  const atHead = targets.get(row.branch.branch.headSha);
+  return sessionLinesKept(atHead ? [atHead] : targets.values());
+}
+
 export type UsageWorkSessionAutopsy = UsageWorkIdentities & Readonly<{
   turns: readonly UsageWorkTurnRow[];
   outcomes: readonly UsageWorkOutcome[];
@@ -885,18 +975,19 @@ function groupUsageWorkTurns(
   }
   return [...groups.values()].flatMap((parts): UsageWorkTurnRow[] => {
     const first = parts[0]!;
-    let selected: ReturnType<typeof resolveUsageCostBasis> = null;
+    let selected: ReturnType<typeof projectUsageCostBucket> | null = null;
     if (basis.metric === 'cost') {
       if (hasReportedTotalScope) {
-        selected = resolveUsageCostBasis(aggregateUsageContributionCosts(parts.map(part => contributionOf(part.contributionId)), basis.costBasis), basis.costBasis);
+        selected = projectUsageCostBucket(aggregateUsageContributionCosts(parts.map(part => contributionOf(part.contributionId)), basis.costBasis), basis.costBasis);
       } else {
         const accumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost);
         for (const part of parts) accumulator.add(contributionOf(part.contributionId).cost);
-        selected = resolveUsageCostBasis(accumulator.value(), basis.costBasis);
+        selected = projectUsageCostBucket(accumulator.value(), basis.costBasis);
       }
     }
     const measured = basis.metric === 'cost' ? null : measureTokens(parts.map(part => contributionOf(part.contributionId)));
     const amount = measured ? measured.total : selected?.amountUsd ?? null;
+    const moneyBasis = amount === null ? null : selected?.basis ?? null;
     if (first.turnId === null && amount === 0) return [];
     const unique = <T,>(values: readonly T[]) => [...new Set(values)];
     const withOutcome = parts.find(part => part.outcome !== null);
@@ -904,7 +995,7 @@ function groupUsageWorkTurns(
       ...first,
       contributionIds: parts.map(part => part.contributionId),
       amount,
-      moneyBasis: selected ? { kind: selected.kind, currency: selected.currency } : null,
+      moneyBasis: moneyBasis && { kind: moneyBasis.kind, currency: moneyBasis.currency },
       tokensFromParts: measured?.fromParts ?? false,
       outcome: withOutcome?.outcome ?? null,
       reason: withOutcome?.reason ?? first.reason,

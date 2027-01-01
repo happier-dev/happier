@@ -5,7 +5,7 @@ import { markAccountSettingsHeadUnverified } from '@/sync/engine/settings/accoun
 import type { Socket } from 'socket.io-client';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { projectClaudeJsonlLineToDirectMessages } from '../../../../../packages/plugins/claude/src/agent/transcripts/projection';
-import { SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SessionMessageV1Schema, SessionMessagesPageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema, SessionConsumptionReplaceAckV1Schema } from '@happier-dev/protocol/sessions';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -56,7 +56,7 @@ import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1AnswerSchema, projectSessionSpawnNewActionResultV1, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { buildSessionTurnsProjectionV1, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -561,7 +561,7 @@ export async function publishLocalVoiceAssistantMessage(input: Readonly<{
 /** Model the server's committed user row before the Agent's reply, using the actual admitted payload. */
 export async function publishLocalVoiceSubmittedUserMessage(request: Parameters<typeof localVoicePendingEnqueue>[0]) {
     if (typeof request.body.localId !== 'string' || !request.body.localId) throw new Error('Expected admitted Voice input identity');
-    await publishLocalVoiceTranscriptMessage({ sessionId: request.sessionId, id: `user-${request.body.localId}`,
+    return await publishLocalVoiceTranscriptMessage({ sessionId: request.sessionId, id: `user-${request.body.localId}`,
         localId: request.body.localId, messageRole: 'user', content: request.body.content });
 }
 
@@ -586,7 +586,7 @@ export async function publishLocalVoiceTranscriptMessage(input: Readonly<{
     if (update.body.t !== 'new-message' || update.body.delivery !== 'full') {
         throw new Error('Expected incoming full Voice transcript message');
     }
-    localVoiceRemoteMessages.set(remoteKey, [...messages, update.body.message]);
+    localVoiceRemoteMessages.set(remoteKey, [...messages, SessionMessageV1Schema.parse(update.body.message)]);
     await publishLocalVoiceSocketUpdate(update);
     if (input.messageRole === 'agent' && input.settlesTurn !== false) {
         const user = messages.slice().reverse().find(message => message.messageRole === 'user');
@@ -791,7 +791,7 @@ async function createLocalVoiceAccountHarness() {
                     publishLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.SESSION_SPAWN_NEW}`);
                     const result = await responding;
                     const failed = ActionExecuteFailureSchema.safeParse(result);
-                    return failed.success ? failed.data : projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1Schema.parse(result));
+                    return failed.success ? failed.data : projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1AnswerSchema.parse(result));
                 },
                 failure(result) {
                     const failed = ActionExecuteFailureSchema.safeParse(result);
@@ -930,7 +930,7 @@ async function createLocalVoiceAccountHarness() {
                             daemonStateVersion: machine.daemonStateVersion,
                             revokedAt: machine.revokedAt ?? null, replacedByMachineId: machine.replacedByMachineId ?? null,
                             ...(machine.installationId ? { installationId: machine.installationId } : {}),
-                            installationPublicKey: primaryActions[0].machine.installationPublicKey,
+                            installationMlDsa65PublicKey: primaryActions[0].machine.installationMlDsa65PublicKey,
                             ...(machine.operationProtocolCapabilities ? { operationProtocolCapabilities: machine.operationProtocolCapabilities,
                                 operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision } : {}),
                             metadata: machine.metadata ? encodePlainMachineStoredContent(machine.metadata) : null,

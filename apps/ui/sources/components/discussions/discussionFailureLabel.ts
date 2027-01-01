@@ -61,8 +61,10 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_post_denied': return inSession ? t('session.collaboration.discussion.postDenied') : t('errors.permissionDenied');
         case 'discussion_task_share_required': return t('session.collaboration.discussion.controls.taskShareRequired');
         case 'discussion_access_forbidden':
+        case 'discussion_publication_read_only':
         case 'discussion_manage_denied': return t('errors.permissionDenied');
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
+        case 'discussion_participant_launch_unavailable': return t('session.collaboration.discussion.controls.inviteAgentAgain');
         case 'discussion_participant_start_requires_inviter': return t('session.collaboration.discussion.controls.crewInviterFirst');
         case 'discussion_participant_reads_only': return t('session.collaboration.discussion.controls.crewReadsAlong');
         case 'discussion_invalid_content': return t('session.collaboration.discussion.invalidContent');
@@ -70,6 +72,9 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_audience_changed': return t('session.collaboration.discussion.reviewedAudience.changed');
         case 'discussion_archived': return t('session.collaboration.discussion.archivedNotice');
         case 'discussion_encryption_mode_mismatch': return t('session.collaboration.discussion.locked');
+        case 'encryption_material_unavailable': return t('machine.lockedReason.missingKey');
+        case 'machine_key_changed': return t('homeGovernance.compute.refusedMachineChanged');
+        case 'discussion_creation_required': return t('session.collaboration.discussion.participantNeedsNewDiscussion');
         case 'discussion_idempotency_conflict': return t('session.collaboration.discussion.idempotencyConflict');
         case 'discussion_not_found':
         case 'discussions_unavailable': return t('session.collaboration.discussion.unavailable');

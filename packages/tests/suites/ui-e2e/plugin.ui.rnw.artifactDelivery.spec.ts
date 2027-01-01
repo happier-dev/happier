@@ -4,7 +4,6 @@ import { execFile } from 'node:child_process';
 import { appendFile, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import tweetnacl from 'tweetnacl';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -486,20 +485,12 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
             });
         }
         directPeerBindPort = await reserveAvailablePort();
-        const signingKeys = tweetnacl.sign.keyPair();
         server = await startServerLight({
             testDir: suiteDir,
             dbProvider: 'sqlite',
             extraEnv: {
                 NODE_ENV: process.env.NODE_ENV ?? 'test',
                 ...buildVoiceBrowserQaRouteFeatureEnv(routeProfile, directPeerBindPort),
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'plugin-rnw-route-key',
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY:
-                    Buffer.from(signingKeys.secretKey).toString('base64url'),
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY:
-                    Buffer.from(signingKeys.publicKey).toString('base64url'),
-                HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT:
-                    String(Date.now() + 60 * 60 * 1000),
             },
         });
         const uiEnv = {
@@ -524,7 +515,12 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
             currentCliLaunchSpec = await resolveCliTestLaunchSpec(
                 {
                     testDir: suiteDir,
-                    env: process.env,
+                    // This suite examines the built program.
+                    env: {
+                        ...process.env,
+                        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '0',
+                        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
+                    },
                 },
                 {
                     snapshotDir: join(suiteDir, 'cli-runtime'),

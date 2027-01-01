@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
-import { markInboxItemDecided, useNeedsYouPane } from '@/activity/source/pendingNavigationRuntime';
+import { useNeedsYouPane } from '@/activity/source/pendingNavigationRuntime';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -23,17 +23,21 @@ import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback'
 import { useOptionalInboxModel } from '@/hooks/inbox/useInboxModel';
 import { useInboxItemResolved } from '@/hooks/inbox/useInboxItemResolved';
 import { InboxPluginAvailability } from '../InboxPluginAvailability';
+import { InboxProducerMark } from '../InboxProducerMark';
 import { InboxCauseDetail } from '../sharedCause/InboxCauseDetail';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { findInboxItemForFocus, moveInboxItem } from '../inboxItemNavigation';
-import { selectInboxItemsForView } from '../inboxItems';
+import { selectInboxItemsForView, type InboxItem } from '../inboxItems';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { alertInboxNoticeDismissalFailure } from '../noticeDismissalFailure';
+import { WayToHelpNotice } from '@/components/sessions/ways/WayToHelpNotice';
+import { readWayToHelp, wayQuestion } from '@/components/sessions/ways/wayToHelp';
 import { InvestigationOutcomeBanner } from './InvestigationOutcomeBanner';
+import { useInboxPanePage } from './useInboxPanePage';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -55,7 +59,7 @@ import { buildSettingHref } from '@/components/settings/catalog/settingDeclarati
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { t } from '@/text';
 
-import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemDetailContext, type InboxItemFocus } from '../inboxItemFocus';
+import { INBOX_ITEM_DETAIL_REGISTRY, createInboxItemRoute, hasInboxItemOwnPage, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, resolveInboxNoticeSubjectRoute, type InboxItemDetailContext, type InboxItemFocus } from '../inboxItemFocus';
 
 function describeOpenPage(focus: InboxItemFocus): string {
   return t(INBOX_ITEM_DETAIL_REGISTRY[focus.kind].openLabel);
@@ -73,7 +77,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     onClose: () => void;
     /** False when the item is not Inbox work here (a Board's ordinary card): nothing was answered to report. */
     resolvedReceipt?: boolean;
-    /** True in Inbox → Needs you, which moves on to its next item after an answer or Settle here. */
+    /** True in Inbox → Needs you, which moves on to its next item after a Settle here; an answer leaves its item open. */
     needsYou?: boolean;
     /** The whole phone page: the navigation bar above it carries the way back, so nothing here closes a pane. */
     asPage?: boolean;
@@ -100,9 +104,12 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const openedNotice = React.useRef<Readonly<{ id: string; header: NonNullable<InboxItemDetailContext['notice']> }> | null>(null);
   if (listedNotice) openedNotice.current = { id: focus.id, header: listedNotice };
   const notice = listedNotice ?? (focus.kind === 'notice' && openedNotice.current?.id === focus.id ? openedNotice.current.header : null);
-  const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor: selected?.discussion?.anchor });
-  // A notice that points nowhere, or a shared cause, is its own content: the pane is its page, so there is nothing to open.
-  const hasOwnPage = focus.kind !== 'cause' && focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
+  // Opening a Discussion reads it, which takes its row out of Updates: the pane stays on what it opened.
+  const openedDiscussion = React.useRef<Readonly<{ id: string; anchor: InboxItemDetailContext['discussionAnchor'] }> | null>(null);
+  if (selected?.discussion) openedDiscussion.current = { id: focus.id, anchor: selected.discussion.anchor };
+  const discussionAnchor = focus.kind === 'discussion' && openedDiscussion.current?.id === focus.id ? openedDiscussion.current.anchor : undefined;
+  const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor });
+  const hasOwnPage = hasInboxItemOwnPage(focus, notice);
   const openLabel = describeOpenPage(focus);
   const renderControls = React.useCallback(
     () => (
@@ -132,7 +139,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
   const presented = useLayoutPresentationActive();
   const primaryFocusRef = usePrimaryFocusReturn(focusKey, presented);
-  // In Needs you an answer here moves on to the next row in this pane, beside the list (one rule, its runtime's).
+  // In Needs you a Settle here moves on to the next row in this pane, beside the list (one rule, its runtime's).
   const openInPane = React.useCallback((next: InboxItemFocus) => router.replace(createInboxItemRoute(next, view) as never), [router, view]);
   useNeedsYouPane(props.needsYou === true && presented ? focus : null, openInPane);
 
@@ -151,6 +158,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
           focus={focus}
           pageRoute={pageRoute}
           notice={notice}
+          taskReturnTargets={selected?.taskReturnTargets}
           onClose={onClose}
         />
         </View>
@@ -164,21 +172,16 @@ type DetailBodyProps = Readonly<{
     pageRoute: string;
     /** The selected notice, also after it was withdrawn while open here. */
     notice: InboxItemDetailContext['notice'];
+    taskReturnTargets?: InboxItem['taskReturnTargets'];
     onClose: () => void;
 }>;
 
 function ApprovalDetailAdapter(props: DetailBodyProps) {
-  const { focus } = props;
-  // A request that failed after the answer stays open here: this page is where the person reads why.
-  const onDecisionRecorded = React.useCallback((_decision: string, failed: boolean) => {
-    if (!failed) markInboxItemDecided(focus);
-  }, [focus]);
   return props.focus.kind === 'approval' ? (
         <ApprovalDetailScreen
           artifactId={props.focus.id}
           serverId={props.focus.serverId || undefined}
           onBack={props.onClose}
-          onDecisionRecorded={onDecisionRecorded}
         />
       ) : null;
 }
@@ -254,11 +257,13 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
   const signIns = model.accountSignIns;
   const name = signInId ? signIns?.names.get(signInId) : undefined;
   const signInAction = signInId && name && signIns?.ready ? () => signIns.signOut(signInId, name) : undefined;
-  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? name ?? null}
+  const way = readWayToHelp(entry.header);
+  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={way ? wayQuestion(way) : item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? name ?? null}
     source={item?.source.displayName ?? null} createdAt={item?.createdAt ?? entry.artifact.createdAt}
     serverId={props.focus.serverId} subject={subject} investigation={investigation}
     subjectRoute={resolveInboxNoticeSubjectRoute(entry.header)}
     recovery={recovery}
+    answers={way ? <WayToHelpNotice testID="inbox.notice.way" entry={entry} serverId={props.focus.serverId} titled /> : undefined}
     accountSignIn={listed && signInId ? { signOut: signInAction, followUps: <SignInNoticeFollowUps /> } : undefined}
     onDismiss={async () => { await model.dismissAccountNotice(entry); props.onClose(); }} />;
   return entry.header.source.kind === 'plugin'
@@ -280,6 +285,8 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
   recovery?: Readonly<{ entry: AccountNoticeArtifact; binding: React.ComponentProps<typeof AccountNoticeRecoveryChoices>['recovery'] }> | null;
   /** A new sign-in: Sign out leads, "It was me" answers it; `followUps` holds what to do if it wasn't (its own section). */
   accountSignIn?: Readonly<{ signOut?: () => Promise<void>; followUps?: React.ReactNode }>;
+  /** A notice with answers of its own (a way to help): they stand under its title, in place of Dismiss. */
+  answers?: React.ReactNode;
 }>) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -323,13 +330,14 @@ export const InboxNoticeDetail = React.memo(function InboxNoticeDetail(props: Re
             ) : null}
             {props.accountSignIn?.signOut ? <RoundButton testID="inbox.notice.sign-out"
               loading={signOutPending} disabled={pending} title={t('settingsAccount.deviceSignIns.signOut')} onPress={signOut} /> : null}
-            <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending || signOutPending}
-              title={t(props.accountSignIn ? 'settingsAccount.deviceSignIns.itWasMe' : 'inbox.actionOperations.dismiss')} onPress={dismiss} />
+            {props.answers ? null : <RoundButton testID="inbox.notice.dismiss" display="secondary" disabled={pending || signOutPending}
+              title={t(props.accountSignIn ? 'settingsAccount.deviceSignIns.itWasMe' : 'inbox.actionOperations.dismiss')} onPress={dismiss} />}
           </>
         )}
         actionsPlacement="page"
       />
       {props.accountSignIn?.followUps ?? null}
+      {props.answers ? <ItemGroup surface="none">{props.answers}</ItemGroup> : null}
       {investigation.showOutcome && investigation.outcome ? <InvestigationOutcomeBanner outcome={investigation.outcome} serverId={props.serverId} onChoosePlacement={investigation.investigateWithPlacement} pending={investigation.pending} /> : null}
       {props.recovery ? (
         // The decisions the notice offers lead; its owner decides which exist and runs them.
@@ -391,9 +399,8 @@ const renderNoSession = () => null;
 function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly<{ id: string; name: string }> }>) {
   const catalog = useCompactAppDestinations();
   const router = useRouter();
-  const target = React.useMemo(() => resolveDestinationRefFromHref(catalog, props.pageRoute), [catalog, props.pageRoute]);
-  const navigation = React.useMemo<DestinationNavigation>(() => ({ push: router.push, replace: router.replace, back: props.onClose }),
-    [router.push, router.replace, props.onClose]);
+  const { pathname, navigation } = useInboxPanePage(props.pageRoute, props.onClose);
+  const target = React.useMemo(() => resolveDestinationRefFromHref(catalog, pathname), [catalog, pathname]);
   if (!target) {
     const plugin = props.plugin;
     return plugin ? <PluginSurfaceFallback testID="plugin-app-page-unavailable"
@@ -403,13 +410,34 @@ function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly
       } }} /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
   }
   return <DestinationInstanceHost tabId={`inbox-detail:${props.focus.kind}:${props.focus.id}`} ref={target}
-    pathname={props.pageRoute} focused visible navigation={navigation}>
-    <WorkspaceDestinationBody target={target} pathname={props.pageRoute} renderSession={renderNoSession} renderSessionDetails={renderNoSession} />
+    pathname={pathname} focused visible navigation={navigation}>
+    <WorkspaceDestinationBody target={target} pathname={pathname} renderSession={renderNoSession} renderSessionDetails={renderNoSession} />
   </DestinationInstanceHost>;
 }
 
 // Rendering mechanisms only; every source-to-adapter/page decision belongs to the registry above.
-const DETAIL_ADAPTERS = { session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, cause: CauseDetailAdapter, page: PageDetailAdapter };
+function TaskReturnsDetailAdapter({ taskReturnTargets }: DetailBodyProps) {
+  const router = useRouter();
+  const model = useOptionalInboxModel();
+  if (!taskReturnTargets?.length) {
+    if (model?.retryTaskReturns) return <SurfaceStateCard kind="unavailable" title={t('inbox.work.stale.sourcesTitle')}
+      reason={t('inbox.work.stale.sources')} action={{ label: t('common.retry'), onPress: model.retryTaskReturns, testID: 'inbox.task-returns.retry' }} />;
+    return model?.isLoading ? <PaneLoadingFallback />
+      : <SurfaceStateCard testID="inbox.task-returns.over" kind="success" title={t('inbox.resolvedReceipt')} />;
+  }
+  return <ItemList><ItemGroup>
+    {taskReturnTargets.map(target => {
+      // Tasks about one issue often share its title: who brought each back, and what it says it did, tell them apart.
+      const state = target.report ?? t('status.readyForReview');
+      const subtitle = target.owner === undefined ? state : `${state} · ${target.owner ?? t('common.unknown')}`;
+      return <Item key={target.id} title={target.title} subtitle={subtitle} subtitleLines={2}
+        icon={<InboxProducerMark session={target.worker} />}
+        onPress={() => router.push(target.pageRoute as never)} />;
+    })}
+  </ItemGroup></ItemList>;
+}
+
+const DETAIL_ADAPTERS = { task_return: TaskReturnsDetailAdapter, session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, cause: CauseDetailAdapter, page: PageDetailAdapter };
 const InboxItemDetailBody = React.memo(function InboxItemDetailBody(props: DetailBodyProps) {
   const Adapter = DETAIL_ADAPTERS[INBOX_ITEM_DETAIL_REGISTRY[props.focus.kind].detail];
   return <Adapter {...props} />;

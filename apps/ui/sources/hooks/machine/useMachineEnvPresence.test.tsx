@@ -15,6 +15,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const presenceByOrigin = new Map<string, boolean>();
 let previewError: string | undefined;
+let legacyPreview = false;
 let heldPreview: ReturnType<typeof createDeferred<void>> | undefined;
 let heldSignal: AbortSignal | undefined;
 installSessionActionRpcBoundary(async (request, context) => {
@@ -26,6 +27,10 @@ installSessionActionRpcBoundary(async (request, context) => {
         await heldPreview.promise;
     }
     if (previewError) return { error: 'Preview unavailable', errorCode: previewError };
+    if (legacyPreview && request.params && typeof request.params === 'object'
+        && 'keys' in request.params && Array.isArray(request.params.keys) && request.params.keys.length === 0) {
+        return { policy: 'full', values: {} };
+    }
     const isSet = presenceByOrigin.get(origin) ?? false;
     return {
         policy: 'redacted',
@@ -76,6 +81,7 @@ describe('useMachineEnvPresence', () => {
         invalidateMachineEnvPresence();
         presenceByOrigin.clear();
         previewError = undefined;
+        legacyPreview = false;
         heldSignal = undefined;
         vi.restoreAllMocks();
     });
@@ -150,6 +156,62 @@ describe('useMachineEnvPresence', () => {
             });
             await reopened.unmount();
         }
+    });
+
+    it('leaves presence unknown when an older Machine ignores the presence request', async () => {
+        legacyPreview = true;
+        const hook = await renderHook(() => useMachineEnvPresence('m1', REQUIRED_KEYS, { serverId: serverB, presenceOnly: true }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                isLoading: false, meta: {}, isPreviewEnvSupported: false,
+            }));
+        } finally { await hook.unmount(); }
+    });
+
+    it('withdraws a confirmed absence when a refresh fails', async () => {
+        const hook = await renderHook(() => useMachineEnvPresence('m1', REQUIRED_KEYS, { serverId: serverB, presenceOnly: true }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().meta.OPENAI_API_KEY?.isSet).toBe(false));
+            previewError = RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
+            hook.getCurrent().refresh();
+            await flushHookEffects();
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                isLoading: false, refreshedAt: null,
+            }));
+            expect(hook.getCurrent().meta).toEqual({});
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps the last known presence when a regular preview refresh fails', async () => {
+        presenceByOrigin.set(originB, true);
+        const hook = await renderHook(() => useMachineEnvPresence('m1', REQUIRED_KEYS, { serverId: serverB }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().meta.OPENAI_API_KEY?.isSet).toBe(true));
+            heldPreview = createDeferred<void>();
+            previewError = RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE;
+            hook.getCurrent().refresh();
+            await vi.waitFor(() => expect(heldSignal).toBeDefined());
+            heldPreview.resolve();
+            await vi.waitFor(() => expect(hook.getCurrent().isLoading).toBe(false));
+            expect(hook.getCurrent().meta.OPENAI_API_KEY?.isSet).toBe(true);
+        } finally {
+            heldPreview?.resolve();
+            heldPreview = undefined;
+            await hook.unmount();
+        }
+    });
+
+    it('keeps a Job’s unknown presence on an older Machine out of the New Session cache', async () => {
+        legacyPreview = true;
+        const opts = { serverId: serverA, ttlMs: 60_000 };
+        const job = await renderHook(() => useMachineEnvPresence('m1', REQUIRED_KEYS, { ...opts, presenceOnly: true }));
+        try {
+            await vi.waitFor(() => expect(job.getCurrent()).toMatchObject({
+                isLoading: false, isPreviewEnvSupported: false, meta: {}, refreshedAt: expect.any(Number),
+            }));
+        } finally { await job.unmount(); }
+
+        await readPresence(serverA, true);
     });
 
     it('refreshes every Home cache entry for a Machine when invalidating by Machine id', async () => {

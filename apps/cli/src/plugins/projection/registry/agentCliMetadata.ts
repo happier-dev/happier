@@ -87,6 +87,10 @@ export function createNativeAgentCliAuthStaticProbe(
     });
 }
 
+export function createNativeAgentCliAuthLoader(cli: PluginAgentCliMetadata) {
+    return async () => createNativeAgentCliAuthSpec(cli);
+}
+
 export function createNativeAgentCliAuthSpec(
     cli: PluginAgentCliMetadata,
     nativeHome?: Parameters<typeof resolveNativeAgentCliAuthPaths>[1],
@@ -204,7 +208,7 @@ export function createManifestAgentCatalogEntry(params: Readonly<{
         ...(cli
             ? {
                 ...(cli.commandPolicy ? { cliCommandPolicy: Object.freeze({ ...cli.commandPolicy }) } : {}),
-                getCliAuthSpec: async () => createNativeAgentCliAuthSpec(cli),
+                getCliAuthSpec: createNativeAgentCliAuthLoader(cli),
             }
             : {}),
     });

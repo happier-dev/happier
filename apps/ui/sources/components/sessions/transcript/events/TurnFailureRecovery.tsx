@@ -20,6 +20,16 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useRuntimeIssueCoveredByVisibleUsageLimitCard } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 
+/** The Session's failed Turn behind a failure row, and whether no later one went on from it. */
+export function useFailedTurn(issue: SessionRuntimeIssueV1): Readonly<{ failed: SessionTurnV1; newest: boolean }> | null {
+    const turns = useSessionTranscriptSource().useSessionTurns?.();
+    const failed = turns?.find(candidate => candidate.status === 'failed'
+        && candidate.lastRuntimeIssue?.occurredAt === issue.occurredAt
+        && candidate.lastRuntimeIssue.code === issue.code);
+    // A later turn went on from here, including when a limit reset by itself.
+    return failed ? { failed, newest: !turns?.some(turn => turn.startedAt > failed.startedAt) } : null;
+}
+
 /** An accepted turn is history. Recovery creates a new input through the transcript's normal submit owner. */
 export function TurnFailureRecovery({ issue, address, currentTurnAction, offerResend = true }: Readonly<{
     issue: SessionRuntimeIssueV1;
@@ -28,13 +38,9 @@ export function TurnFailureRecovery({ issue, address, currentTurnAction, offerRe
     offerResend?: boolean;
 }>) {
     const recoveryIsOnCard = useRuntimeIssueCoveredByVisibleUsageLimitCard(issue);
-    const turns = useSessionTranscriptSource().useSessionTurns?.();
-    const failed = turns?.find(candidate => candidate.status === 'failed'
-        && candidate.lastRuntimeIssue?.occurredAt === issue.occurredAt
-        && candidate.lastRuntimeIssue.code === issue.code);
-    if (!failed || !address || recoveryIsOnCard) return null;
-    // A later turn went on from here, including when a limit reset by itself.
-    const newest = !turns?.some(turn => turn.startedAt > failed.startedAt);
+    const turn = useFailedTurn(issue);
+    if (!turn || !address || recoveryIsOnCard) return null;
+    const { failed, newest } = turn;
     return <>
         {newest ? currentTurnAction : null}
         {offerResend ? <TurnFailureRecoveryActions issue={issue} address={address} failed={failed} newest={newest} /> : null}

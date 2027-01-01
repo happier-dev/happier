@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import { normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { CodexTerminalPermissionPolicy } from './invocation.js';
@@ -13,7 +14,7 @@ export type CodexTerminalPermissionMode =
 
 export function resolveCodexTerminalPermissionPolicy(
   permissionMode: CodexTerminalPermissionMode | string,
-  workspaceWrites?: 'allow' | 'deny',
+  workspaceWrites?: RoleWorkspaceWritesV1,
   unlistedTools?: 'ask' | 'deny',
   nativeSandbox?: 'on' | 'off',
 ): CodexTerminalPermissionPolicy {
@@ -21,6 +22,11 @@ export function resolveCodexTerminalPermissionPolicy(
   if (workspaceWrites === 'deny' || unlistedTools === 'deny') {
     const approvalsReviewer = mode === 'safe-yolo' ? 'auto_review' : 'user';
     return { approvalPolicy: 'never', sandbox: 'read-only', ...(mode === 'yolo' ? {} : { approvalsReviewer }) };
+  }
+  if (workspaceWrites === 'ask') {
+    // The writable sandbox would let commands write without an approval offer.
+    return { approvalPolicy: mode === 'read-only' || mode === 'plan' ? 'never' : 'on-request',
+      sandbox: 'read-only', approvalsReviewer: 'user' };
   }
   const writableSandbox = nativeSandbox === 'off' ? 'danger-full-access' : 'workspace-write';
   switch (mode) {

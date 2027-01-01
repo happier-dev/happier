@@ -5,9 +5,9 @@ import {
     Screen, ScrollArea, Stack, Text, useHappierPageName, usePluginTheme, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
     type PluginTranslate,
 } from '@happier-dev/plugin-ui';
-import { renderDeclarativeView } from '@happier-dev/plugin-ui/declarative';
+import { createDeclarativeTextResolver, renderDeclarativeView } from '@happier-dev/plugin-ui/declarative';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1, type PluginActionExecution, type PluginUiResourceError } from '@happier-dev/plugin-ui/hostApi';
 
 import { activateAnalyticsViewDetail, analyticsViewContext, databaseViewQueryFailure } from './viewDetail.js';
 import { useAnalyticsViewDetail } from './viewDetailRead.js';
@@ -36,6 +36,17 @@ function sourceFact(sourceKind: 'database-query' | 'product-analytics', trustSta
     }
 }
 
+function resourceFailureText(error: PluginUiResourceError | undefined, t: PluginTranslate): string | undefined {
+    if (!error) return undefined;
+    const cause = error.failureCause;
+    for (const code of [cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined, cause?.errorCode, error.code, ...(error.diagnostics ?? [])]) {
+        if (!code) continue;
+        const message = t(`happier.plugin-ui.resource.failure.${code}`);
+        if (message) return message;
+    }
+    return undefined;
+}
+
 const stackOf = (children: readonly unknown[]) => ({ kind: 'stack', gap: 'large', children });
 
 export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SavedViewSurface({ hostApi, launchInput, subPath }) {
@@ -58,6 +69,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
     const name = result?.page.title;
     useHappierPageName(name);
+    const localize = useMemo(() => createDeclarativeTextResolver(t), [t]);
     const nodes = result?.page.children;
     // One value per answer: the rows a person already loaded belong to it, and stay until the next answer.
     const content = useMemo(() => nodes && stackOf(localizeAnalyticsViewData(nodes, locale, t)), [nodes, locale, t]);
@@ -76,10 +88,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         || error?.code === databaseViewQueryFailure.code || error?.diagnostics?.includes(databaseViewQueryFailure.code);
     const queryFailure = queryFailed ? <ErrorState titleKey={databaseViewQueryFailure.title.key}
         title={databaseViewQueryFailure.title.fallback} onRetry={refresh} /> : null;
-    const databaseUnavailable = error?.code === 'database_target_unavailable' || error?.failureCause?.errorCode === 'database_target_unavailable'
-        ? t('plugins.analyticsViews.page.databaseUnavailable', 'This database isn’t available. Check its connection and its Machine, then try again.') : undefined;
+    const resourceFailure = resourceFailureText(error, t);
     if (!result && error) return queryFailure ?? <ErrorState title={t('plugins.analyticsViews.page.openFailed', 'Couldn’t open this Data View')}
-        description={databaseUnavailable} resourceError={error} onRetry={refresh} />;
+        description={resourceFailure} resourceError={error} onRetry={refresh} />;
     if (!result) return <LoadingState title={t('plugins.analyticsViews.page.opening', 'Opening Data View')} />;
     const { page, detail } = result;
     const canEditChart = result.canEditChart && detail.sourceKind === 'database-query' && detail.chartSelection !== undefined;
@@ -129,8 +140,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 {error || queryFailed ? null : <Button title={t('plugins.analyticsViews.page.refresh', 'Refresh')} variant="secondary" onPress={refresh} />}
                 {queryFailed ? null : <Button title={t('plugins.analyticsViews.page.askAgent', 'Ask agent')} variant="secondary" disabled={opening} onPress={askAgent} />}
                 {queryFailed || name === undefined ? null : <>
-                    <Button title={t('plugins.analyticsViews.page.check', 'Tell me when…')} variant="secondary"
-                        onPress={() => openForm('check', name)} />
+                    {result.watchable ? <Button title={t('plugins.analyticsViews.page.check', 'Tell me when…')} variant="secondary"
+                        onPress={() => openForm('check', name)} /> : null}
                     <Button title={t('plugins.analyticsViews.page.schedule', 'Schedule')} variant="secondary" onPress={() => openForm('schedule', name)} />
                 </>}
                 {canEditChart ? <Button title={t('plugins.analyticsViews.page.editChart', 'Edit chart')} variant="secondary" onPress={openChartEditor} /> : null}
@@ -141,8 +152,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             'Couldn’t open the schedule here. In Workflows, choose New schedule.')} /> : null}
         {!queryFailed && unopened === 'check' ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.checkFailed',
             'This App can’t open checks yet. Update it, then try again.')} /> : null}
-        {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey={databaseUnavailable === undefined ? 'happier.plugin-ui.state.stale' : undefined}
-            reason={databaseUnavailable ?? 'Plugin content may be out of date'}
+        {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey={resourceFailure === undefined ? 'happier.plugin-ui.state.stale' : undefined}
+            reason={resourceFailure ?? 'Plugin content may be out of date'}
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
         {queryFailure ?? <>
             {page.notice ? <ContentInset><Text tone="secondary" value={noticeText(page.notice, t)} /></ContentInset> : null}
@@ -150,8 +161,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
                 read: readRows,
                 more: t('plugins.analyticsViews.page.moreAtSource', 'More results are available from the source.'),
                 loadMore: t('plugins.analyticsViews.page.loadMore', 'Load more'),
-                failed: t('plugins.analyticsViews.page.loadMoreFailed', 'Couldn’t load more results.'),
-            } : undefined)}</ContentInset>}
+                failed: error => resourceFailureText(error, t)
+                    ?? t('plugins.analyticsViews.page.loadMoreFailed', 'Couldn’t load more results.'),
+            } : undefined, localize)}</ContentInset>}
             {page.described && detail.sourceRevision !== undefined ? <ContentInset><Text variant="meta" tone="secondary"
                 value={t('plugins.analyticsViews.page.revision', 'Saved query revision {revision}', { revision: String(detail.sourceRevision) })} /></ContentInset> : null}
         </>}

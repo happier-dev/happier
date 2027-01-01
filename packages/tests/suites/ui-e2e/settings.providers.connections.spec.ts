@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { readCliAccessKey } from '../../src/testkit/cliAccessKey';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import {
   buildLmStudioProviderUiE2eSettings,
   hasProviderUiE2eConnectionGrant,
@@ -61,7 +61,7 @@ test.describe('ui e2e: Provider connections settings', () => {
   let uiBaseUrl: string | null = null;
 
   test.beforeAll(async () => {
-    test.setTimeout(900_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     await mkdir(cliHomeDir, { recursive: true });
     server = await startServerLight({
       testDir: suiteDir,

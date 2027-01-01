@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_0b0bf12c35139713, ActionDtoShape_11ee155875e3b704, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_25faab656a26ee80, ActionDtoShape_35693e0100483c46, ActionDtoShape_38b542fcb8190d85, ActionDtoShape_3bba8b2c923b962b, ActionDtoShape_611e53e9ae424252, ActionDtoShape_67bb29e1e5e4d69b, ActionDtoShape_86ed0cfaf9ee1ed9, ActionDtoShape_9372d2aaf5e56dd8, ActionDtoShape_9ae36a1b09f35466, ActionDtoShape_9b5701f87e1e8d3e, ActionDtoShape_a4d42991ae6475f8, ActionDtoShape_a6d56f9a5d8c9b4c, ActionDtoShape_b312890baf85d4ad, ActionDtoShape_b88c3950f28bb73d, ActionDtoShape_bf1652f02ae710ed, ActionDtoShape_c86dee5e02cf6265, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_e105e678e3a6dba8, ActionDtoShape_ef7664a170ecaebf, ActionDtoShape_f0c0466bf80d890b, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_11ee155875e3b704, ActionDtoShape_18d82ea2481c929f, ActionDtoShape_25faab656a26ee80, ActionDtoShape_35693e0100483c46, ActionDtoShape_38b542fcb8190d85, ActionDtoShape_4004e11985b954ce, ActionDtoShape_611e53e9ae424252, ActionDtoShape_67bb29e1e5e4d69b, ActionDtoShape_690f6bbf17783ae3, ActionDtoShape_7af4ccc7a536382e, ActionDtoShape_86ed0cfaf9ee1ed9, ActionDtoShape_9372d2aaf5e56dd8, ActionDtoShape_9ae36a1b09f35466, ActionDtoShape_9b5701f87e1e8d3e, ActionDtoShape_a4d42991ae6475f8, ActionDtoShape_a6d56f9a5d8c9b4c, ActionDtoShape_b312890baf85d4ad, ActionDtoShape_b88c3950f28bb73d, ActionDtoShape_bf1652f02ae710ed, ActionDtoShape_c86dee5e02cf6265, ActionDtoShape_d2fd43c9cdda0ffc, ActionDtoShape_dd929b0846fe45f9, ActionDtoShape_ef7664a170ecaebf, ActionDtoShape_f7c802bc8bcea2f3 } from './pluginActionDtoShapes.generated.js';
 
 export type ComputerControlActionInputById = {
     readonly "computer.targets.list": {
@@ -248,23 +248,23 @@ export type ComputerControlActionResultById = {
     readonly "computer.target.close": ActionDtoShape_9ae36a1b09f35466;
     readonly "computer.recording.start": {
         status: 'started';
-        recording: ActionDtoShape_3bba8b2c923b962b;
+        recording: ActionDtoShape_7af4ccc7a536382e;
     } | ActionDtoShape_f7c802bc8bcea2f3;
     readonly "computer.recording.stop": {
         status: 'failed';
-        recording: ActionDtoShape_3bba8b2c923b962b;
+        recording: ActionDtoShape_7af4ccc7a536382e;
         reason: 'capture_failed' | 'capture_unavailable' | 'expired' | 'logout' | 'media_persistence_failed' | 'permission_denied' | 'policy_revoked' | 'retention_limit' | 'session_closed' | 'unsupported' | 'user_canceled' | 'user_discarded' | 'user_stopped';
         failureCause?: ActionFailureCauseV1 | undefined;
         requestId?: string | undefined;
         saveFailure?: 'transcript_attach_failed' | 'workspace_write_failed' | undefined;
     } | {
         status: 'finalized';
-        recording: ActionDtoShape_3bba8b2c923b962b;
+        recording: ActionDtoShape_7af4ccc7a536382e;
     } | ActionDtoShape_f7c802bc8bcea2f3;
-    readonly "computer.recording.cancel": ActionDtoShape_0b0bf12c35139713;
-    readonly "computer.recording.status": null | ActionDtoShape_e105e678e3a6dba8 | ActionDtoShape_f0c0466bf80d890b;
-    readonly "computer.recording.listForTarget": (ActionDtoShape_3bba8b2c923b962b)[];
-    readonly "computer.recording.discard": ActionDtoShape_0b0bf12c35139713;
+    readonly "computer.recording.cancel": ActionDtoShape_dd929b0846fe45f9;
+    readonly "computer.recording.status": null | ActionDtoShape_690f6bbf17783ae3 | ActionDtoShape_4004e11985b954ce;
+    readonly "computer.recording.listForTarget": (ActionDtoShape_7af4ccc7a536382e)[];
+    readonly "computer.recording.discard": ActionDtoShape_dd929b0846fe45f9;
     readonly "computer.recording.cleanupExpired": ActionDtoShape_18d82ea2481c929f;
     readonly "computer.recording.attachToComposer": {
         ok: true;

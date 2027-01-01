@@ -50,7 +50,7 @@ function createNativeBoundary(input: Readonly<{ actualFingerprint?: string; fail
             }
             if (request.command.includes('download ') && request.command.includes('checksums.txt')) {
                 phases.push('integrity-read');
-                return { exitCode: 0, stdout: request.command.includes('.minisig') ? 'invalid signature'
+                return { exitCode: 0, stdout: request.command.includes('.minisig2') ? 'invalid signature'
                     : `${'c'.repeat(64)}  happier-v0.3.4-linux-x64.tar.gz\n`, stderr: '' };
             }
             const payloadCommand = readNativeSshPayloadProcessResult(request.command, input.failInstall ? 1 : 0);
@@ -100,7 +100,7 @@ describe('native SSH bootstrap host pinning', () => {
             releaseRequests.push(String(url));
             const release = { tag_name: 'cli-v0.3.4', draft: false, prerelease: false, assets: [
                 { name: 'checksums-happier-v0.3.4.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
-                { name: 'checksums-happier-v0.3.4.txt.minisig', browser_download_url: 'https://downloads.example/checksums.txt.minisig' },
+                { name: 'checksums-happier-v0.3.4.txt.minisig2', browser_download_url: 'https://downloads.example/checksums.txt.minisig2' },
                 { name: 'happier-v0.3.4-linux-x64.tar.gz', browser_download_url: 'https://downloads.example/cli.tar.gz' },
             ] };
             return Response.json(String(url).includes('/releases/tags/') ? release : [release]);

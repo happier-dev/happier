@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 import { expect, it, vi } from 'vitest';
 
 import { withCustomAcpEngine, withDevinEngine } from './acp';
@@ -39,3 +41,29 @@ it('advertises forms and returns the selected schema value in a configured ACP s
     await session.dispose();
   }
 }));
+
+it.each([undefined, 'ask'] as const)('handles the first configured ACP edit in YOLO with workspace writes set to %s', workspaceWrites =>
+  withCustomAcpEngine(async engine => {
+    const { cwd, vendor } = engine;
+    const session = await openSession({ ...engine, workspaceWrites }, 'Edit the sample file', undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const response = vendor.askForFileEdit({ path: join(cwd, 'sample.txt'), oldText: '', newText: 'Sample\n' });
+      const first = await Promise.race([
+        response,
+        vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked'),
+      ]);
+      if (workspaceWrites === 'ask') {
+        expect(first).toBe('asked');
+        await session.answer('approved');
+        await expect(response).resolves.toBe('allowed');
+      } else {
+        expect(first).toBe('allowed');
+        expect(session.openAsks).toBe(0);
+      }
+      await vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    } finally {
+      await session.dispose();
+    }
+  }));

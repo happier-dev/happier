@@ -32,7 +32,7 @@ export type TeamsDirectoryRow = Readonly<{
 export type TeamsDirectoryUnavailableHome = Readonly<{
     serverId: string;
     homeName: string;
-    reason: 'loading' | 'offline' | 'error' | 'denied' | 'sign_in_outdated' | 'unsupported' | 'disabled'
+    reason: 'loading' | 'offline' | 'error' | 'denied' | 'sign_in_required' | 'sign_in_outdated' | 'unsupported' | 'disabled'
         | 'turned_off' | 'credential_unreadable' | 'invalid_request' | 'cursor_expired' | 'authentication_unavailable';
     retryable: boolean;
 }>;
@@ -83,6 +83,8 @@ export function teamsUnavailableReason(
     if (error.code === 'teams_unavailable') return { reason: 'disabled', retryable: false };
     if (error.code === 'invalid_team_input') return { reason: 'invalid_request', retryable: false };
     if (error.code === 'invalid_team_cursor') return { reason: 'cursor_expired', retryable: false };
+    // The Team's own sign-in is the way forward; asking again could only be refused again.
+    if (error.code === 'team_authentication_required') return { reason: 'sign_in_required', retryable: false };
     if (error.code === 'team_authentication_unavailable') return { reason: 'authentication_unavailable', retryable: false };
     if (error.kind === 'forbidden' || error.kind === 'unauthorized') {
         return { reason: 'denied', retryable: false };
@@ -95,6 +97,7 @@ export function teamsUnavailableHomeReason(home: Pick<TeamsDirectoryUnavailableH
     switch (home.reason) {
         case 'loading': return t('teams.directory.loading');
         case 'denied': return t('errors.permissionDenied');
+        case 'sign_in_required': return t('session.access.authenticationRequired');
         case 'sign_in_outdated': return t('teams.errors.signInOutdated');
         case 'unsupported': return t('teams.unavailable.updateRequired');
         case 'disabled': return t('teams.unavailable.disabled');
@@ -155,6 +158,7 @@ export function teamsUnavailableHomeStateKind(home: Pick<TeamsDirectoryUnavailab
         case 'unsupported':
         case 'disabled':
         case 'authentication_unavailable':
+        case 'sign_in_required':
         case 'sign_in_outdated':
         case 'turned_off': return 'unavailable';
         default: return 'error';

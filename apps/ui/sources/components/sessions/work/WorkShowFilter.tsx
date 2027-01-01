@@ -8,17 +8,19 @@ import { selectWorkPieces, type WorkPiece, type WorkPieceFilter } from './workPi
 import type { WorkProjection } from './workProjection';
 import { useWorkShowPreference } from './workViewPreference';
 
-const PIECE_NOUN = { task: 'tasks', source: 'issues', workflow_item: 'pieces', assignment: 'pieces' } as const;
+const PIECE_NOUN = { session: 'sessions', task: 'tasks', source: 'issues', workflow_item: 'pieces', assignment: 'pieces' } as const;
 
 /** The job's own word for its pieces; a mixed job has only the general one. */
-export function readWorkPieceNoun(pieces: readonly WorkPiece[]): 'tasks' | 'issues' | 'pieces' {
+export function readWorkPieceNoun(pieces: readonly WorkPiece[]): 'sessions' | 'tasks' | 'issues' | 'pieces' {
     const nouns = new Set(pieces.map(({ ref }) => PIECE_NOUN[ref.kind]));
     const [only] = nouns;
     return nouns.size === 1 && only ? only : 'pieces';
 }
 
 export function describeWorkPieces(pieces: readonly WorkPiece[]): string {
-    return t(`sessionWork.show.${readWorkPieceNoun(pieces)}`);
+    const noun = readWorkPieceNoun(pieces);
+    // A folder's Sessions are its own agents, so Show is never offered for them.
+    return t(`sessionWork.show.${noun === 'sessions' ? 'pieces' : noun}`);
 }
 
 /** Show: everything, only the work, or only the agents. Offered where a job has both; every view keeps it. */

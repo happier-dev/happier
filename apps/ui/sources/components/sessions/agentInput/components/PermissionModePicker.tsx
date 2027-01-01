@@ -8,6 +8,7 @@ import type { EffectivePermissionModeDescription } from '@/sync/domains/permissi
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useAgentInputChipPickerRovingFocus } from './useAgentInputChipPickerRovingFocus';
 
 
 export type PermissionModePickerOption<T extends string = PermissionMode> = Readonly<{
@@ -37,6 +38,8 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
     /** What applies now, for a running target; a start has none yet. */
     effectivePermissionLabel?: string;
     effectivePermissionPolicy?: EffectivePermissionModeDescription;
+    /** Quiet lines under the title that count for every row. */
+    notes?: readonly string[];
     disabled?: boolean;
     /** Prefix for per-option test ids (`${testIDPrefix}${value}`). */
     testIDPrefix?: string;
@@ -44,6 +47,11 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
     const testIDPrefix = props.testIDPrefix ?? 'permission-mode-';
+    const { options, disabled } = props;
+    const roving = useAgentInputChipPickerRovingFocus({
+        options: React.useMemo(() => options.map(({ value }) => ({ id: value, disabled })), [disabled, options]),
+        currentOptionId: props.selected,
+    });
 
     return (
         <View style={props.styles.overlaySection}>
@@ -60,7 +68,12 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                     ))}
                 </View>
             ) : null}
-            {props.options.map((option) => {
+            {props.notes?.length ? (
+                <View testID={`${testIDPrefix}notes`} style={{ paddingHorizontal: 16 }}>
+                    {props.notes.map((note) => <Text key={note} style={props.styles.overlayOptionDescription}>{note}</Text>)}
+                </View>
+            ) : null}
+            <View accessibilityRole="radiogroup" accessibilityLabel={props.title}>{props.options.map((option, index) => {
                 const isSelected = props.selected === option.value;
                 return (
                     <HappierPressable
@@ -71,10 +84,13 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                         accessibilityLabel={option.description ? `${option.label}, ${option.description}` : option.label}
                         checked={isSelected}
                         disabled={props.disabled}
+                        tabIndex={roving.tabIndexFor(index)}
+                        controlRef={(target) => roving.registerTarget(index, target)}
+                        onKeyDown={(key) => roving.onKeyDown(index, key)}
                         onPress={() => props.onSelect(option.value)}
                         style={({ pressed }) => [props.styles.overlayOptionRow, pressed ? props.styles.overlayOptionRowPressed : null]}
                     >
-                        <HappierRadioMark selected={isSelected} theme={presentationTheme} style={{ marginRight: theme.space.s12 }} />
+                        <HappierRadioMark selected={isSelected} theme={presentationTheme} style={{ marginRight: theme.space.s12, marginTop: theme.space.s2 }} />
                         <View style={{ flex: 1 }}>
                             <Text
                                 style={[
@@ -86,7 +102,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                             </Text>
                             {option.description ? <Text style={props.styles.overlayOptionDescription}>{option.description}</Text> : null}
                         </View>
-                        {option.attribution ? (
+                        {option.attribution && isSelected ? (
                             <Text testID={`${testIDPrefix}${option.value}-attribution`} numberOfLines={1}
                                 style={[props.styles.overlayOptionDescription, { marginLeft: theme.space.s12, alignSelf: 'flex-start' }]}>
                                 {option.attribution}
@@ -94,7 +110,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                         ) : null}
                     </HappierPressable>
                 );
-            })}
+            })}</View>
         </View>
     );
 }

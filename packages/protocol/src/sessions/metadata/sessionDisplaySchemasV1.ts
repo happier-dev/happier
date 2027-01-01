@@ -1,3 +1,4 @@
+import { SessionExplicitStopV1Schema } from './sessionExplicitStopV1.js';
 import { SessionForkDisplayV1Schema } from './sessionForkV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionLifecycleStateReasonSchema } from '../control/sessionLifecycleStateReason.js';
@@ -156,6 +157,7 @@ export const SessionOwnerDisplayV1Schema = lazyZodSchema(() => z.strictObject({
     ...z.pick(createSessionTerminalControlServiceabilityV1Schema(z), { v: true, state: true, observedAt: true, reason: true }).shape,
   })),
   sessionUsageLimitRecoveryV1: z.optional(SessionUsageLimitRecoveryDisplayV1Schema),
+  personExplicitStopAtMs: z.optional(SessionExplicitStopV1Schema.shape.requestedAtMs),
   workDisplay: z.optional(SessionWorkDisplayV1Schema),
   work: z.optional(z.strictObject(sessionAuthoredDisplayShape())),
   sessionAgentActivityHeadlineV1: z.optional(AgentActivityDisplayV1Schema),

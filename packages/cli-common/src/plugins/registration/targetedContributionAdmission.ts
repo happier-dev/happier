@@ -11,7 +11,7 @@ import { rehydratePluginContributionPointSemanticsV1 } from '@happier-dev/protoc
 import type { JsonValue, PluginActionSurfaceV2, PreparedPluginJsonSchema, RehydratedPluginContributionPointOperationV1, RehydratedPluginContributionPointSemanticsV1, RehydratedPluginContributionPointSurfaceV1 } from '@happier-dev/protocol';
 import { PLUGIN_UI_TARGETED_CONTRIBUTIONS_MAX_V1 } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { forwardDeclarationField, isDeclarationFieldJsonObject } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
+import { readPrecomputedDeclarationField, forwardDeclarationField, isDeclarationFieldJsonObject } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
 
 type TargetedOperationSource = Readonly<{ occurrenceId: string; localId: string; unavailable?: true }>;
 
@@ -528,24 +528,41 @@ function surfaceValidationKey(
     ].join('\u0000');
 }
 
+type TargetSurface = NonNullable<TargetPointProtocol['surfaces']>[string];
+
+function prepareSurfaceSchema(surface: TargetSurface): PreparedPluginJsonSchema | null {
+    const published = readPrecomputedDeclarationField(surface, 'admittedTargetSurface')?.value as
+        Readonly<{ surface: TargetSurface; jsonSchema: PreparedPluginJsonSchema['jsonSchema'] }> | undefined;
+    if (published?.surface === surface) {
+        let prepared: PreparedPluginJsonSchema | undefined;
+        return Object.freeze({
+            jsonSchema: published.jsonSchema,
+            get validate() {
+                prepared ??= preparePluginJsonSchema(published.jsonSchema);
+                return prepared.validate;
+            },
+        });
+    }
+    try {
+        return preparePluginJsonSchema(surface.inputSchema);
+    } catch {
+        return null;
+    }
+}
+
 function prepareSurfaceValidation(
     validationsByLifecycleKey: Map<string, PreparedPluginJsonSchema | null>,
     candidate: Candidate,
     protocol: TargetPointProtocol,
     role: string,
-    inputSchema: Parameters<typeof preparePluginJsonSchema>[0],
+    surface: TargetSurface,
 ): PreparedPluginJsonSchema | null {
     const key = surfaceValidationKey(candidate, protocol, role);
     const cached = validationsByLifecycleKey.get(key);
     if (cached !== undefined || validationsByLifecycleKey.has(key)) return cached ?? null;
-    try {
-        const prepared = preparePluginJsonSchema(inputSchema);
-        validationsByLifecycleKey.set(key, prepared);
-        return prepared;
-    } catch {
-        validationsByLifecycleKey.set(key, null);
-        return null;
-    }
+    const prepared = prepareSurfaceSchema(surface);
+    validationsByLifecycleKey.set(key, prepared);
+    return prepared;
 }
 
 function oneDiagnostic(
@@ -595,6 +612,115 @@ export function dropTargetedContributionAdmissionDiagnostics<TDiagnostic extends
                 : [];
         }),
     ));
+}
+
+/** Both publication and live admission check the same schema and descriptor pair.
+ * Occurrences, role bindings and contributor availability are always decided live. */
+function admitTargetSchemas(
+    declaration: TargetedContributionDeclaration,
+    pointProtocol: TargetPointProtocol,
+    semanticSchemasByPointProtocol: Map<TargetPointProtocol, TargetSemanticSchemas | null>,
+    descriptorValidationsByPointProtocol: Map<TargetPointProtocol, PreparedPluginJsonSchema | null>,
+    diagnostics: TargetedContributionAdmissionDiagnostic[],
+) {
+    const definition = declaration.definition;
+    let semanticSchemas: TargetSemanticSchemas | undefined;
+    if (requiresTargetSemanticProjection(pointProtocol)) {
+        const cached = semanticSchemasByPointProtocol.get(pointProtocol);
+        if (cached !== undefined || semanticSchemasByPointProtocol.has(pointProtocol)) {
+            semanticSchemas = cached ?? undefined;
+        } else {
+            semanticSchemas = rehydratePluginContributionPointSemanticsV1(pointProtocol) ?? undefined;
+            semanticSchemasByPointProtocol.set(pointProtocol, semanticSchemas ?? null);
+        }
+        if (!semanticSchemas) {
+            oneSemanticDiagnostic(
+                diagnostics,
+                declaration,
+                'target_semantics_unavailable',
+            );
+            return null;
+        }
+    }
+    let normalizedDescriptor: JsonValue | undefined;
+    const published = readPrecomputedDeclarationField(definition, 'admittedTargetDescriptor')?.value as
+        Readonly<{ definition: object; protocol: object; value: JsonValue }> | undefined;
+    if (published?.definition === definition && published.protocol === pointProtocol) {
+        normalizedDescriptor = published.value;
+    } else if (definition.descriptor !== undefined) {
+        if (pointProtocol.descriptor === undefined) {
+            oneDiagnostic(diagnostics, declaration, 'descriptor_unsupported');
+            return null;
+        }
+        // The target's executable parser owns descriptor semantics and
+        // normalization. The emitted schema then confirms projection parity
+        // over that normalized output; it is not a pre-parser gate, which
+        // would mask the parser-owned diagnostic and admit a value the
+        // exact generation never validated.
+        const parsed = semanticSchemas?.descriptor?.safeParse(definition.descriptor);
+        if (!parsed?.success) {
+            oneSemanticDiagnostic(
+                diagnostics,
+                declaration,
+                'descriptor_semantic_invalid',
+            );
+            return null;
+        }
+        const descriptorValidation = prepareDescriptorValidation(
+            descriptorValidationsByPointProtocol,
+            pointProtocol,
+        );
+        if (!descriptorValidation
+            || !isValidPluginJsonSchemaValue(descriptorValidation.validate, parsed.data)) {
+            oneDiagnostic(diagnostics, declaration, 'descriptor_invalid');
+            return null;
+        }
+        normalizedDescriptor = parsed.data;
+    } else if (pointProtocol.descriptor !== undefined) {
+        // Declaring a descriptor schema IS the requirement: the protocol
+        // carries no optionality flag, so an omitted descriptor is as
+        // inadmissible as a missing required operation role.
+        oneDiagnostic(diagnostics, declaration, 'descriptor_missing');
+        return null;
+    }
+    return { semanticSchemas, normalizedDescriptor };
+}
+
+/** Build only. Preserve successful, immutable declaration facts, never a runtime admission. */
+export function projectPublishedTargetSchemas(
+    points: readonly TargetedContributionPointDeclaration[],
+    contributions: readonly TargetedContributionDeclaration[],
+) {
+    const declarations = new Map(points.map(point => [snapshotKey(point.pluginId, point.definition.id), point]));
+    const schemas = new Map<TargetPointProtocol, TargetSemanticSchemas | null>();
+    const descriptors = new Map<TargetPointProtocol, PreparedPluginJsonSchema | null>();
+    const fields = new Map<object, Readonly<Record<string, unknown>>>();
+    const deferredSchemas = new Map<object, string>();
+    for (const contribution of contributions) {
+        const { definition } = contribution;
+        const point = declarations.get(snapshotKey(definition.target.pluginId, definition.target.pointId));
+        const protocol = point?.definition.protocols.find(p =>
+            p.id === definition.protocol.id && p.version === definition.protocol.version);
+        if (!protocol) continue;
+        const result = admitTargetSchemas(contribution, protocol, schemas, descriptors, []);
+        if (!result?.semanticSchemas) continue;
+        if (!fields.has(protocol)) {
+            fields.set(protocol, { admittedTargetProtocol: protocol });
+            for (const operation of Object.values(protocol.operations)) {
+                deferredSchemas.set(operation, 'resultSchema');
+                if (operation.input.kind === 'protocolDefined') deferredSchemas.set(operation.input, 'schema');
+            }
+            for (const surface of Object.values(protocol.surfaces ?? {})) {
+                const prepared = prepareSurfaceSchema(surface);
+                // Failed preparations still produce the live point-local diagnostic.
+                if (prepared) fields.set(surface, { admittedTargetSurface: { surface, jsonSchema: prepared.jsonSchema } });
+            }
+        }
+        if (result.normalizedDescriptor !== undefined) {
+            fields.set(definition, { admittedTargetDescriptor: { definition, protocol, value: result.normalizedDescriptor } });
+        }
+    }
+    return { fields, deferredSchemas };
 }
 
 /**
@@ -756,61 +882,10 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
             continue;
         }
         const needsTargetSemanticProjection = requiresTargetSemanticProjection(pointProtocol);
-        let semanticSchemas: TargetSemanticSchemas | undefined;
-        if (needsTargetSemanticProjection) {
-            const cached = semanticSchemasByPointProtocol.get(pointProtocol);
-            if (cached !== undefined || semanticSchemasByPointProtocol.has(pointProtocol)) {
-                semanticSchemas = cached ?? undefined;
-            } else {
-                semanticSchemas = rehydratePluginContributionPointSemanticsV1(pointProtocol) ?? undefined;
-                semanticSchemasByPointProtocol.set(pointProtocol, semanticSchemas ?? null);
-            }
-            if (!semanticSchemas) {
-                oneSemanticDiagnostic(
-                    diagnostics,
-                    candidate.declaration,
-                    'target_semantics_unavailable',
-                );
-                continue;
-            }
-        }
-        let normalizedDescriptor: JsonValue | undefined;
-        if (definition.descriptor !== undefined) {
-            if (pointProtocol.descriptor === undefined) {
-                oneDiagnostic(diagnostics, candidate.declaration, 'descriptor_unsupported');
-                continue;
-            }
-            // The target's executable parser owns descriptor semantics and
-            // normalization. The emitted schema then confirms projection parity
-            // over that normalized output; it is not a pre-parser gate, which
-            // would mask the parser-owned diagnostic and admit a value the
-            // exact generation never validated.
-            const parsed = semanticSchemas?.descriptor?.safeParse(definition.descriptor);
-            if (!parsed?.success) {
-                oneSemanticDiagnostic(
-                    diagnostics,
-                    candidate.declaration,
-                    'descriptor_semantic_invalid',
-                );
-                continue;
-            }
-            const descriptorValidation = prepareDescriptorValidation(
-                descriptorValidationsByPointProtocol,
-                pointProtocol,
-            );
-            if (!descriptorValidation
-                || !isValidPluginJsonSchemaValue(descriptorValidation.validate, parsed.data)) {
-                oneDiagnostic(diagnostics, candidate.declaration, 'descriptor_invalid');
-                continue;
-            }
-            normalizedDescriptor = parsed.data;
-        } else if (pointProtocol.descriptor !== undefined) {
-            // Declaring a descriptor schema IS the requirement: the protocol
-            // carries no optionality flag, so an omitted descriptor is as
-            // inadmissible as a missing required operation role.
-            oneDiagnostic(diagnostics, candidate.declaration, 'descriptor_missing');
-            continue;
-        }
+        const admittedSchemas = admitTargetSchemas(candidate.declaration, pointProtocol,
+            semanticSchemasByPointProtocol, descriptorValidationsByPointProtocol, diagnostics);
+        if (!admittedSchemas) continue;
+        const { semanticSchemas, normalizedDescriptor } = admittedSchemas;
         const knownRoles = Object.keys(pointProtocol.operations).sort();
         const requiredRole = knownRoles.find((role) => (
             pointProtocol.operations[role]!.required
@@ -905,7 +980,7 @@ export function resolveAdmittedTargetedContributions<TRenderer extends TargetedC
                     candidate,
                     pointProtocol,
                     role,
-                    requirement.inputSchema,
+                    requirement,
                 );
                 if (!inputValidation) {
                     failure = 'surface_schema_invalid';

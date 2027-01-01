@@ -33,6 +33,18 @@ describe('server runtime issue credential recovery', () => {
         expect(resolveSessionRuntimeIssueSignInRecovery(published, 'qa-machine')).toBeNull();
     });
 
+    it.each([
+        ['attachment_unavailable', { code: 'composer_attachment_resolution_failed',
+            preparationCause: { code: 'plugin_account_execution_artifact_unavailable', stage: 'dispatch' } }, /read the attachment.*try again/i],
+        ['preparation_pending', { preparationCause: { code: 'triage_account_storage_unavailable', stage: 'dispatch' } }, /get the Agent ready.*Try again/],
+        ['dependency_failure', {}, /^The agent stopped with an error\.$/],
+    ] as const)('tells command-line readers what failed and what to do (%s)', (code, cause, words) => {
+        const { sanitizedPreview } = projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+            code, source: 'dependency_failure', sanitizedPreview: 'Private words', failureCause: { phase: 'turn_start', failureReason: 'unknown', ...cause } });
+        expect(sanitizedPreview).toMatch(words);
+        expect(sanitizedPreview).not.toMatch(/_unavailable|dependency/i);
+    });
+
     it('says that a message stopped before the Agent read it was not sent', () => {
         expect(projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
             code: 'input_stopped_before_read', source: 'agent_session_error', inputRejected: true }))

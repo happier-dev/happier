@@ -10,7 +10,7 @@ import { DISCORD_GATEWAY_BACKGROUND_SERVICE_ID, DISCORD_GATEWAY_WORKER_ATTEMPT_A
   createDiscordChannelEndpointId } from '../../channel-discord/src/discordPluginConstants.js';
 import { DISCORD_MESSAGE_CONTENT_INTENT } from '../../channel-discord/src/discordSetup.js';
 import { createConversationSessionProjectionFrontierRow } from './sessionProjection.js';
-import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 import { gatewaySocket } from './testkit/discordGatewaySocket.js';
 
@@ -86,6 +86,7 @@ describe('Discord while the Automation Event catalog is unavailable', () => {
         return { status: 'accepted', localId: 'input-1' };
       },
     } : null } as unknown as PluginServices['sessions'];
+    sessions.forChannelIngress = boundSessionIngressFixture(sessions.get);
 
     const provider = await createPluginTestkit({ manifest: DISCORD_MANIFEST, module: { activate: activateDiscord },
       resolveCurrentPluginMaterializationRef: () => materialization, services: { http, connectedAccounts,

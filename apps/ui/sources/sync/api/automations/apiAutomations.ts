@@ -1,14 +1,34 @@
+import {
+    startHomeViewCheckResponsePathV1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
+    type StartHomeViewCheckResponseInputV1, type StartHomeViewCheckResponseResultV1,
+} from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { z } from 'zod/v4';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
+import { AUTOMATION_SHARED_CHART_CHECKS_PATH_V1, AutomationSharedChartChecksResponseV1Schema,
+    AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2, AutomationSchedulePreviewResultV2Schema } from '@happier-dev/protocol/automations/automationSchedule';
+import {
+    WorkflowScheduleSpendingAmountV1Schema, type WorkflowScheduleSpendingAmountV1, type WorkSpendingLimitV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
+import {
+    AutomationTriggerSuccessorRequestSchema, AutomationTriggerSuccessorResponseSchema, type AutomationTriggerReferenceV1,
+} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import {
+    sharedChartCheckConsentPathV1,
+    SharedChartCheckConsentMutationV1Schema,
+    SharedChartCheckConsentRefusalV1Schema,
+    SharedChartCheckConsentSuccessV1Schema,
+    type SharedChartCheckConsentMutationV1,
+    type SharedChartCheckConsentResultV1,
+} from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH,
     AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY,
     AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
     AutomationAssignmentUpdateRequestSchema,
@@ -71,6 +91,19 @@ export type AutomationAssignmentInput = Readonly<{
     enabled?: boolean;
     priority?: number;
 }>;
+
+export async function listSharedChartChecks(
+    credentials: AuthCredentials,
+    artifactId: string,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+) {
+    return AutomationSharedChartChecksResponseV1Schema.parse(await readAutomationApiJson(
+        `${AUTOMATION_SHARED_CHART_CHECKS_PATH_V1}?artifactId=${encodeURIComponent(artifactId)}`, {
+            headers: getAutomationAuthHeaders(credentials), signal,
+        }, { includeAuth: false }, context, context.request, credentials,
+    )).checks;
+}
 
 /** Read only the installed watcher operands admitted by the Environment owner. */
 export async function listEnvironmentSavedHealthWatchers(
@@ -257,6 +290,15 @@ export async function readAutomationTriggerEventDeclarations(credentials: AuthCr
     return AutomationTriggerEventDeclarationsResponseSchema.parse(raw);
 }
 
+export async function readAutomationTriggerSuccessor(credentials: AuthCredentials, successorTriggerId: string,
+    context: AutomationRequestContext, signal?: AbortSignal) {
+    const raw = await readAutomationApiJson('/v3/automations/query', {
+        method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }), signal,
+        body: JSON.stringify(AutomationTriggerSuccessorRequestSchema.parse({ successorTriggerId })),
+    }, { includeAuth: false }, context, context.request ?? serverFetch, credentials);
+    return AutomationTriggerSuccessorResponseSchema.parse(raw).triggerId;
+}
+
 export async function listAutomationDefinitionDetails(
     credentials: AuthCredentials,
     params: Readonly<Partial<AutomationDefinitionListRequest>> = {},
@@ -329,6 +371,29 @@ export async function updateAutomationSettings(
     return AutomationV3SettingsSchema.parse(raw);
 }
 
+export type ScheduleSpendingUsageRequest = Readonly<{
+    automationId: string;
+    triggerId: string;
+    basis: WorkSpendingLimitV1['basis'];
+    timeZoneOffsetMinutes: number;
+}>;
+
+export async function getAutomationScheduleSpendingUsage(
+    credentials: AuthCredentials,
+    input: ScheduleSpendingUsageRequest,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<WorkflowScheduleSpendingAmountV1> {
+    const path = AUTOMATION_V3_SCHEDULE_SPENDING_USAGE_PATH
+        .replace(':id', encodeURIComponent(input.automationId))
+        .replace(':triggerId', encodeURIComponent(input.triggerId));
+    const query = new URLSearchParams({ basis: input.basis, timeZoneOffsetMinutes: String(input.timeZoneOffsetMinutes) });
+    const raw = await readAutomationApiJson(`${path}?${query}`, {
+        headers: getAutomationAuthHeaders(credentials), signal,
+    }, { includeAuth: false }, context, context.request, credentials);
+    return WorkflowScheduleSpendingAmountV1Schema.parse(raw);
+}
+
 /** Direct authenticated definition read; this is the only UI API that returns private Event authoring content. */
 export async function getAutomationDefinition(
     credentials: AuthCredentials,
@@ -345,6 +410,67 @@ export async function getAutomationDefinition(
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
     return AutomationDefinitionDetailSchema.parse(raw);
+}
+
+export type SharedChartCheckConsentOutcome = SharedChartCheckConsentResultV1
+    | { ok: false; error: 'present_user_required' };
+
+function readSharedChartCheckConsentRefusal(error: unknown): SharedChartCheckConsentOutcome {
+    if (error instanceof AutomationApiError) {
+        if (error.code === 'present_user_required') return { ok: false, error: error.code };
+        const refusal = SharedChartCheckConsentRefusalV1Schema.safeParse({ ok: false, error: error.code });
+        if (refusal.success) return refusal.data;
+    }
+    throw error;
+}
+
+export async function readSharedChartCheckConsent(
+    credentials: AuthCredentials,
+    checkRef: AutomationTriggerReferenceV1,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<SharedChartCheckConsentOutcome> {
+    try {
+        const raw = await readAutomationApiJson(sharedChartCheckConsentPathV1(checkRef), {
+            headers: getAutomationAuthHeaders(credentials), signal,
+        }, { includeAuth: false }, context, context.request, credentials);
+        return SharedChartCheckConsentSuccessV1Schema.parse(raw);
+    } catch (error) {
+        return readSharedChartCheckConsentRefusal(error);
+    }
+}
+
+export async function startHomeViewCheckResponse(
+    credentials: AuthCredentials,
+    trigger: AutomationTriggerReferenceV1,
+    input: StartHomeViewCheckResponseInputV1,
+    context: AutomationRequestContext,
+): Promise<StartHomeViewCheckResponseResultV1> {
+    context.assertCurrent?.();
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, startHomeViewCheckResponsePathV1(trigger), {
+        method: 'POST',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(StartHomeViewCheckResponseInputV1Schema.parse(input)),
+    }), raw => StartHomeViewCheckResponseResultV1Schema.parse(raw));
+}
+
+export async function updateSharedChartCheckConsent(
+    credentials: AuthCredentials,
+    checkRef: AutomationTriggerReferenceV1,
+    mutation: SharedChartCheckConsentMutationV1,
+    context: AutomationRequestContext,
+): Promise<SharedChartCheckConsentOutcome> {
+    const body = SharedChartCheckConsentMutationV1Schema.parse(mutation);
+    context.assertCurrent?.();
+    try {
+        return await readAutomationMutationReceipt(requestAutomation(credentials, context, sharedChartCheckConsentPathV1(checkRef), {
+            method: 'POST',
+            headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+            body: JSON.stringify(body),
+        }), raw => SharedChartCheckConsentSuccessV1Schema.parse(raw));
+    } catch (error) {
+        return readSharedChartCheckConsentRefusal(error);
+    }
 }
 
 export async function createAutomationDefinition(
@@ -421,11 +547,11 @@ export async function runAutomationDefinitionNow(
     context?: AutomationRequestContext,
     options?: Readonly<AutomationRunNowBodyV1 & { idempotencyKey?: string; authorityCeiling?: 'account_automation' }>,
 ): Promise<AutomationV3RunMutationResponse> {
-    const { checkTriggerId, brokerRental, privateProvisionPress, scheduledSocialDraftRevision, socialBrokerPress } = options ?? {};
+    const { checkTriggerId, hostedCheckPress, brokerRental, privateProvisionPress, scheduledSocialDraftRevision, socialBrokerPress } = options ?? {};
     const scheduledSocialPostId = options?.scheduledSocialPostId || undefined;
-    const body = checkTriggerId === undefined && scheduledSocialPostId === undefined && privateProvisionPress === undefined
+    const body = checkTriggerId === undefined && hostedCheckPress === undefined && scheduledSocialPostId === undefined && privateProvisionPress === undefined
         && scheduledSocialDraftRevision === undefined && socialBrokerPress === undefined && brokerRental === undefined
-        ? undefined : JSON.stringify({ checkTriggerId, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress, socialBrokerPress, brokerRental });
+        ? undefined : JSON.stringify({ checkTriggerId, hostedCheckPress, scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress, socialBrokerPress, brokerRental });
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined

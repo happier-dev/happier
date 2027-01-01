@@ -2,7 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
 import { processFactToCensusRow } from '@/processes/classification/projectProcessLineage';
-import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import {
+    DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema,
+    LocalServiceInventorySnapshotV1Schema,
+    type LocalServiceSessionProgramSummaryV1,
+} from '@happier-dev/protocol/local/services/inventory/v1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag } from '@/processes/ownerTag';
@@ -10,6 +18,8 @@ import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification
 import { applyLocalServiceInventorySnapshot, createLocalServiceInventoryState } from '../../../../../../apps/ui/sources/sync/domains/local/services/inventory/store';
 import { buildLocalServiceRows } from '../../../../../../apps/ui/sources/sync/domains/local/services/serviceRow';
 
+import { createLocalServicesDaemonRuntimeActionExecutor } from './actions/runtimeActionExecutor';
+import { createLocalServicesDaemonFeatureGate } from './featureGate';
 import { createLocalServicesDaemonRuntime } from './runtime';
 import { createLocalServiceEndpointEnricher } from './inventory/endpoint';
 import { projectLocalServiceInventorySnapshotV1 } from './inventory/wire';
@@ -240,7 +250,7 @@ describe('Services inventory admission', () => {
         }
     });
 
-    it('surfaces and stops a proven non-listening worker from an ordinary Session without a PTY', async () => {
+    it('reports when an ordinary Session worker list cannot refresh and recovers without a PTY', async () => {
         const machineId = 'machine-agent-worker';
         const sessionId = 'session-ordinary';
         const workspacePath = '/tmp/agent-worker';
@@ -253,14 +263,19 @@ describe('Services inventory admission', () => {
         const facts = new Map<number, LocalServiceProcessFact>();
         for (const [pid, ppid, processStartTimeMs, command] of [
             [process.pid, 1, 1, 'daemon'], [1001, 1, 100, 'session runner'],
-            [1002, 1001, 150, 'python worker.py'], [1003, 1, 200, 'python unrelated.py'],
+            [1005, 1001, 125, 'agent'], [1002, 1005, 150, 'python worker.py'],
+            [1003, 1, 200, 'python unrelated.py'],
         ] as const) {
             const fact = { pid, ppid, processStartTimeMs, command, cwd: workspacePath };
             facts.set(pid, { ...fact, censusRow: { ...processFactToCensusRow(fact), principal: { kind: 'uid', value: 'test-user' } } });
         }
         let clock = 1_000_000;
+        let scanUnavailable = true;
         const scan = vi.fn(async () => ({
-            listeners: [], processes: new Map(), workspaces: [], diagnostics: [],
+            listeners: [], processes: new Map(), workspaces: [],
+            diagnostics: scanUnavailable ? [{
+                code: 'linux_procfs_scan_failed', severity: 'warning' as const, message: 'Machine scan fixture detail',
+            }] : [],
             readProcessFacts: async (seeds: readonly number[]) => {
                 expect(seeds).toEqual([root.pid]);
                 return facts;
@@ -282,15 +297,90 @@ describe('Services inventory admission', () => {
             if (!listed.changed) throw new Error('missing program list');
             return listed.snapshot.programs?.map(program => program.pid);
         };
+        const featureGate = createLocalServicesDaemonFeatureGate({
+            env: {}, resolveServerFeaturesSnapshot: () => ({
+                status: 'ready',
+                features: FeaturesResponseSchema.parse({
+                    features: { localServices: { enabled: true, inventory: { enabled: true } } }, capabilities: {},
+                }),
+            }),
+        });
+        await featureGate.refresh();
+        const execute = createLocalServicesDaemonRuntimeActionExecutor({
+            routes: { inventoryRoutes: runtime.inventoryRoutes }, featureGate,
+        });
+        const listPrograms = () => execute({
+            actionId: 'localServices.inventory.list', input: { machineId, sessionId, projection: 'session_programs' },
+            context: { surface: 'agent' },
+        });
+        const unavailable = {
+            ok: false, errorCode: 'local_service_inventory_unavailable', error: 'Session programs could not be refreshed',
+        };
+
+        const handlers = new Map<string, RpcHandler>();
+        registerDaemonLocalServicesMachineRpcHandlers({
+            registerHandler: (method, handler) => { handlers.set(method, handler); },
+        }, { machineId, localServicesInventory: runtime.inventoryRoutes });
+        const watchRpc = handlers.get(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH);
+        if (!watchRpc) throw new Error('Expected the registered Session summary watch');
+        const readWatch = async (held?: LocalServiceSessionProgramSummaryV1) =>
+            DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(await watchRpc({
+                machineId, sessionProgramSummary: { sessionId, includePrograms: true, held },
+            }));
+        const afterWatchRefresh = async (held: LocalServiceSessionProgramSummaryV1, failScan: boolean) => {
+            const abort = new AbortController();
+            const watching = runtime.inventoryRoutes.watchSessionProgramSummary({
+                sessionId, includePrograms: true, held, signal: abort.signal,
+            });
+            try {
+                const scansBefore = scan.mock.calls.length;
+                // Give the watch a turn to park before publishing the scan.
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(scan).toHaveBeenCalledTimes(scansBefore);
+                scanUnavailable = failScan;
+                clock += 60_000;
+                await runtime.refreshInventoryNow();
+                await new Promise<void>(resolve => setImmediate(resolve));
+                expect(scan).toHaveBeenCalledTimes(scansBefore + 1);
+            } finally { abort.abort(); }
+            return await watching;
+        };
         try {
             // Showing the count never scans; asking for the programs reads what runs now.
             await expect(runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId }))
                 .resolves.toEqual({ changed: true, snapshot: { runningCount: 0, ports: [] } });
             expect(scan).not.toHaveBeenCalled();
+
+            const cold = await listPrograms();
+            scanUnavailable = false;
+            clock += 60_000;
+            const worker = await listPrograms();
+            expect(worker).toMatchObject({ summary: {
+                runningCount: 1, programs: [{ pid: 1002, ports: [] }],
+            } });
+            expect.soft(cold).toEqual(unavailable);
+
             expect(await listPids()).toEqual([1002]);
-            expect(await listPids()).toEqual([1002]);
-            expect(scan).toHaveBeenCalledTimes(1);
-            const lateWorker = { pid: 1004, ppid: 1001, processStartTimeMs: 300, command: 'python late.py', cwd: workspacePath };
+            expect(scan).toHaveBeenCalledTimes(2);
+            const ready = await readWatch();
+            if (!ready.changed) throw new Error('Expected the held worker');
+            const failed = await afterWatchRefresh(ready.summary, true);
+            expect.soft(failed).toEqual({
+                changed: true, snapshot: { ...ready.summary, refreshUnavailable: true },
+            });
+            if (failed.changed) {
+                const status = await readWatch(ready.summary);
+                expect(status).toEqual({ protocolVersion: 1, changed: true, summary: failed.snapshot });
+                expect(await afterWatchRefresh(failed.snapshot, false)).toEqual({ changed: true, snapshot: ready.summary });
+            } else {
+                // A missing failure publication must still allow the finite recovery assertions to run.
+                scanUnavailable = false;
+                clock += 60_000;
+                await runtime.refreshInventoryNow();
+            }
+
+            const scansWithWorker = scan.mock.calls.length;
+            const lateWorker = { pid: 1004, ppid: 1005, processStartTimeMs: 300, command: 'python late.py', cwd: workspacePath };
             facts.set(1004, { ...lateWorker, censusRow: { ...processFactToCensusRow(lateWorker), principal: { kind: 'uid', value: 'test-user' } } });
             clock += 60_000;
             const abort = new AbortController();
@@ -298,9 +388,9 @@ describe('Services inventory admission', () => {
                 sessionId, includePrograms: true, held: { runningCount: 0, ports: [], programs: [] }, signal: abort.signal,
             });
             await expect(held).resolves.toMatchObject({ changed: true, snapshot: { runningCount: 1 } });
-            expect(scan).toHaveBeenCalledTimes(1);
+            expect(scan).toHaveBeenCalledTimes(scansWithWorker);
             expect((await listPids())?.sort()).toEqual([1002, 1004]);
-            expect(scan).toHaveBeenCalledTimes(2);
+            expect(scan).toHaveBeenCalledTimes(scansWithWorker + 1);
             facts.delete(1004);
             clock += 60_000;
             const inventory = LocalServiceInventorySnapshotV1Schema.parse(
@@ -309,11 +399,18 @@ describe('Services inventory admission', () => {
             expect(inventory.backgroundPrograms).toEqual([expect.objectContaining({ sessionId, pid: 1002, ports: [] })]);
             const program = inventory.backgroundPrograms![0]!;
             expect(program.terminalId).toBeUndefined();
+            scanUnavailable = true;
             await expect(runtime.actionRoutes.execute({
                 requestId: 'stop-ordinary-session-worker', action: 'terminate_detected',
                 target: { kind: 'inventory_entry', inventoryEntryId: program.id, machineId, sessionId },
             })).resolves.toMatchObject({ status: 'succeeded' });
             expect([...facts.keys()]).toContain(1003);
+            clock += 60_000;
+            const afterRemoval = await listPrograms();
+            scanUnavailable = false;
+            clock += 60_000;
+            expect(await listPrograms()).toEqual({ summary: { runningCount: 0, ports: [], programs: [] } });
+            expect.soft(afterRemoval).toEqual(unavailable);
         } finally { await runtime.stop(); }
     });
 

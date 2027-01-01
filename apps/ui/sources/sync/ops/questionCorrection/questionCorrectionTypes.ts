@@ -20,5 +20,9 @@ export type QuestionCorrectionsResult = Readonly<{
     eligibility: QuestionCorrectionEligibility;
     pending: boolean;
 }>;
-export type SendQuestionCorrection = (row: DecisionHistoryRow, draft: QuestionCorrectionDraft) => Promise<QuestionCorrectionDelivery>;
+export type QuestionCorrectionTarget = Pick<DecisionHistoryRow,
+    'occurrence' | 'source' | 'kind' | 'questions' | 'answer' | 'askingSession' | 'workflowReview' | 'currentCorrection'>;
+export type RetainedSentenceCorrection = Readonly<{ factId: string; text: string }>;
+export type SendQuestionCorrection = (row: QuestionCorrectionTarget, draft: QuestionCorrectionDraft,
+    retainedSentence?: RetainedSentenceCorrection) => Promise<QuestionCorrectionDelivery>;
 export type UseLatestQuestionCorrection = (row: DecisionHistoryRow) => QuestionCorrection | undefined;

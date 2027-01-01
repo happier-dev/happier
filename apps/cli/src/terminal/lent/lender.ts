@@ -67,12 +67,8 @@ function readService(location: Awaited<ReturnType<typeof resolveLightweightDaemo
   return { httpPort: state.httpPort, controlToken: state.controlToken };
 }
 
-/**
- * Without a running service a typed Agent start waits for one that it starts after sign-in and settings. It starts
- * now instead, and what the command loads after that wait loads during it. Someone who still has to sign in, or a
- * command that names its own Home or token, settles that first.
- */
-export async function startServiceAhead(args: readonly string[], start = startServiceAndLoadSessionStart): Promise<void> {
+// Preload only. The invocation knows when it needs the service or has opened the Agent.
+export async function preloadTypedSession(args: readonly string[], preload = preloadSessionStart): Promise<void> {
   if (!startsAgent(args) || ![0, 1, 2].every(fd => isatty(fd))) return;
   const location = await resolveLightweightDaemonStateLocation();
   if (readService(location)) return;
@@ -82,13 +78,11 @@ export async function startServiceAhead(args: readonly string[], start = startSe
   applyDaemonAutostartEnvForInvocation({ args: [...args], env });
   if (!shouldAutoStartDaemonAfterAuth({ env, isDaemonProcess: false, startedBy: 'terminal' })) return;
   if (hasAmbientCliApiTokenEnv(process.env) || argvBeforeOptionTerminator(args).some(isHomeSelectionFlag)) return;
-  // The command asks for the service and loads this code itself, and reports what fails then.
-  void start().catch(() => undefined);
+  // The command loads these modules itself and reports any failure there.
+  void preload().catch(() => undefined);
 }
 
-async function startServiceAndLoadSessionStart(): Promise<void> {
-  const { ensureDaemonRunningForSessionCommand } = await import('@/daemon/ensureDaemon');
-  void ensureDaemonRunningForSessionCommand().catch(() => undefined);
+async function preloadSessionStart(): Promise<void> {
   await (await import('@/agent/runtime/lifecycle/sessionRunnerPreload')).preloadSessionRunner();
   await (await import('@/agent/runtime/lifecycle/sessionRuntimePreload')).preloadSessionRuntime();
   await (await import('./commandPreload')).preloadTypedCommand();

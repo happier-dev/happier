@@ -144,7 +144,7 @@ export function createComputerRecording(input: Readonly<{
       }
       const candidate = 'recordingId' in request ? service.getRecordingStatus(request.recordingId) : null;
       const recording = sourceId ? candidate && owns(candidate) ? candidate : null
-        : 'recordingId' in request ? service.readRetainedCaptureForRequester(request.recordingId, requesterAccountId!) : null;
+        : 'recordingId' in request ? (service.readRetainedCaptureForRequester(request.recordingId, requesterAccountId!)?.recording ?? null) : null;
       if (!recording) {
         if (actionId === ids.status) return null;
         return { ok: false, errorCode: 'computer_recording_missing', error: 'computer_recording_missing' } as const;

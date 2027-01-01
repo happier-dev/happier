@@ -7,7 +7,7 @@ import {
   type PermissionHookResponse,
   type SessionHookData,
 } from '../../hooks/protocol.js';
-import { isSidechainSessionHook } from '../../hooks/sidechain.js';
+import { readSessionHookSidechainAgentId } from '../../hooks/sidechain.js';
 import { isAskUserQuestionToolName } from '../../permissions/askUserQuestion.js';
 import type { ClaudeUnifiedTerminalResponseLocation } from '@happier-dev/plugin-sdk/agents';
 import {
@@ -155,6 +155,7 @@ export function createClaudePermissionHookHandler(
     const question = isAskUserQuestionToolName(toolName);
     const location = ingress?.responseLocations[question ? 'question' : 'permission'];
     const hookEventName = readPermissionHookEventName(data);
+    const agentId = readSessionHookSidechainAgentId(data);
     const inputChanged = !isDeepStrictEqual(input, transformedInput);
     // Confined calls must reach the existing host permission authority: its policy
     // decides allowedTools/unlistedTools. Native passthrough cannot enforce it.
@@ -164,7 +165,7 @@ export function createClaudePermissionHookHandler(
       // PermissionRequest applies rewrites only with an explicit allow decision.
       // Preserve the host rewrite through that owner instead of native passthrough.
       && (hookEventName === 'PreToolUse' || !inputChanged)
-      && !isSidechainSessionHook(data);
+      && !agentId;
     if (native) {
       // AskUserQuestion emits both hooks; only PreToolUse has its exact tool-use ID.
       if (!question || hookEventName === 'PreToolUse') {
@@ -191,6 +192,7 @@ export function createClaudePermissionHookHandler(
       const result = await permissionEngine.canCallTool(toolName, transformedInput, {
         requestId: toolUseId,
         toolUseId,
+        agentId,
         // Claude gives ordinary and protected writes the same acceptEdits suggestion here.
         allowSessionEditGrant: false,
         ...(hookEventName === 'PreToolUse' ? { preToolUse: true } : {}),

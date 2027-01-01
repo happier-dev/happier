@@ -6,11 +6,14 @@ import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { Console } from 'node:console';
 import { createServer } from 'node:http';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { writeDaemonState } from '@/persistence';
 import axios from 'axios';
 import { decodeBase64, decrypt, encodeBase64, encrypt, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { ApprovalProfileArtifactV1Schema, buildApprovalProfileArtifactHeaderV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { machinePublication, machinePublicationWithNewField } from '@/testkit/http/machinePublication';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -40,6 +43,7 @@ import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
+import { createDisconnectedTerminalHostResumeLifecycle } from '@/daemon/startup/disconnectedTerminalHostResumeLifecycle';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { ExternalActionRequestEnvelopeSchema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
@@ -63,6 +67,10 @@ import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 
 const boundary = vi.hoisted(() => ({
   socket: null as unknown, mode: 'timeout', connections: 0, stopAcknowledgement: undefined as unknown,
@@ -137,6 +145,7 @@ describe('requestSessionStop machine transport', () => {
   let forwardedTimeout: unknown;
   let issuedMethods: string[];
   let issuedRequestIds: string[];
+  let receivedStops: unknown[];
   let active = false;
   let sessionMetadata: Record<string, unknown>;
   let metadataVersion: number;
@@ -203,6 +212,7 @@ describe('requestSessionStop machine transport', () => {
     forwardedTimeout = undefined;
     issuedMethods = [];
     issuedRequestIds = [];
+    receivedStops = [];
     metadataVersion = 0;
     afterPhysicalStop = undefined;
     receiveOnMachine = undefined;
@@ -276,6 +286,7 @@ describe('requestSessionStop machine transport', () => {
         return;
       }
       const decoded = await socketRpcCodec.decodeRequestParams(content, request.params, request.method);
+      if (request.method === 'owning-machine:stop-session') receivedStops.push(decoded.params);
       if (boundary.mode === 'no_runtime') {
         const executor = createMachineSessionStopLifecycleActionExecutor({ stopSession: createStopSession({
           trackedSessionsByKey: new Map(),
@@ -336,6 +347,44 @@ describe('requestSessionStop machine transport', () => {
     resetActiveAccountSettingsSnapshotForTests();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it('stops an encrypted Session for a limited API token, whose call has no Account keys', async () => {
+    active = true;
+    boundary.mode = 'delete_stopped';
+    const tokenId = '11111111-1111-4111-8111-111111111111';
+    const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-execution', binding: {
+      serverIdentityId: 'srv_stop_home', accountId: 'stop-owner', principalId: 'stop-owner', credentialId: tokenId,
+      grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.stop'] } },
+      accountEncryptionMode: 'e2ee', machineId: 'owning-machine', installationId: 'installation-a', custodianAccountId: 'stop-owner',
+      actionId: 'session.stop', requestId: 'limited-stop', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'session', sessionId },
+    } }), requesterHttpProjection: {
+      accountId: 'stop-owner', serverId: 'srv_stop_home', serverIdentityId: 'srv_stop_home', serverHttpBaseUrl: 'https://stop.test',
+      accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }),
+    } };
+    const publicKey = encodeBase64(new Uint8Array(32).fill(5));
+    const release = retainApiTokenDeploymentContentAccess(authorization, {
+      contentPublicKey: publicKey, wrappingSecret: encodeBase64(new Uint8Array(32).fill(3), 'base64url') });
+    // The sealed-call admission already proved this token and this exact Session.
+    const admitted = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true,
+      limitedToken: { request: { input: { sessionId } }, invocationKey: new Uint8Array(32),
+        recipientTokenId: tokenId, recipientPublicKey: publicKey,
+        sessionDataKey: new Uint8Array(32).fill(4), keylessSessionStatusTarget: undefined } });
+    try {
+      expect(admitted).not.toBeNull();
+      const deps = createCliActionDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
+        credentials: { token: credentials.token, encryption: null,
+          encryptionUnavailable: { ok: false, error: 'client_required', errorCode: 'client_required' } },
+        serverIdentityId: 'srv_stop_home', installedCredentials: credentials, externalActionMachineInstallationId: 'installation-a',
+        externalActionMachineRequestPrivateKey: encodeBase64(new Uint8Array(64).fill(7), 'base64url') });
+      await expect(deps.sessionStop!({ sessionId, stopIntent: 'explicit_stop', context: {
+        surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, runtimeAccountId: 'stop-owner',
+        actionRequestId: 'limited-stop', serverId: configuration.activeServerId, externalActionTarget: { kind: 'session', sessionId },
+        actionsSettings: normalizeActionsSettingsV1({ v: 1 }), externalActionExecutionAuthorization: authorization,
+      } })).resolves.toMatchObject({ ok: true, sessionId, stopped: true });
+      expect(issuedMethods).toEqual([`owning-machine:${RPC_METHODS.STOP_SESSION}`]);
+    } finally { admitted?.dispose(); release(); }
   });
 
   it('records a person Stop from a paired CLI with a fixed Home and an explicit remote Machine', async () => {
@@ -621,9 +670,27 @@ describe('requestSessionStop machine transport', () => {
     },
   );
 
-  it.each(['agent', 'stop-require'] as const)('keeps one real Delete review for %s before Delete or Stop', async variant => {
-    active = true;
+  it.each(['agent', 'stop-require', 'startup-retiring'] as const)('keeps one real Delete review for %s before Delete or Stop', async variant => {
+    active = variant !== 'startup-retiring';
     boundary.mode = 'delete_stopped';
+    const startupRetirement = createDisconnectedTerminalHostResumeLifecycle({
+      unresolvedTerminalHostSessionIds: new Set(),
+      clearUnresolvedTerminalHostSession: () => {},
+      findDisconnectedCandidate: () => null,
+      resolveResumeGateForCandidate: async () => { throw new Error('No disconnected candidate'); },
+      retireCandidate: () => {},
+    });
+    let finishCleanup!: () => void;
+    let reachedDeletionBoundary!: () => void;
+    const enteredDeletionBoundary = new Promise<void>(resolve => { reachedDeletionBoundary = resolve; });
+    let cleanupFinished = false;
+    let inspectedBeforeCleanup = false;
+    const cleanup = new Promise<void>(resolve => { finishCleanup = resolve; });
+    const stopping = variant === 'startup-retiring' ? startupRetirement.runStop(sessionId, async () => {
+      await cleanup;
+      cleanupFinished = true;
+      return { stopResult: { status: 'stopped' } };
+    }) : undefined;
     const http = mockDeleteHttp();
     let reviews = 0;
     const rows = new Map<string, Record<string, unknown>>();
@@ -676,7 +743,15 @@ describe('requestSessionStop machine transport', () => {
     const nativeDelete = createNativeSessionDeleteAction({ machineId: 'owning-machine', ingress: { signal: new AbortController().signal },
       // This Session has no managed directory or member process to retire.
       resolveRuntime: async () => { throw new Error('Unexpected Project runtime for an unmanaged Session'); },
-      isSessionActive: async () => active,
+      waitForSessionStop: (id: string) => {
+        reachedDeletionBoundary();
+        return startupRetirement.waitForStop(id);
+      },
+      isSessionActive: async () => {
+        if (stopping && !cleanupFinished) inspectedBeforeCleanup = true;
+        reachedDeletionBoundary();
+        return active;
+      },
       retireRequesterCustody: async () => true,
       nativeOperationRuntime: { readMemberFolderOwner: async () => null,
         prepareNativeOperation: async () => { throw new Error('Unexpected member process for an unmanaged Session'); } },
@@ -709,17 +784,25 @@ describe('requestSessionStop machine transport', () => {
     const deciding = { ...deleteContext(false), surface: 'cli' as const,
       ...(variant === 'stop-require' ? { actionsSettings: requiringStop } : {}) };
     const decision = executor.execute('approval.request.decide', { artifactId: pending.result.artifactId, decision: 'approve' }, deciding);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      if (stopping) await enteredDeletionBoundary;
+    } finally {
+      finishCleanup();
+      await stopping;
+    }
     await vi.advanceTimersByTimeAsync(0);
     const settled = await decision;
+    expect(inspectedBeforeCleanup).toBe(false);
     expect(settled, JSON.stringify({ settled, issuedMethods, calls }))
       .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
     expect(reviews).toBe(1);
     // The native owner observes the active runner before Home deletion, so Stop precedes the sole DELETE.
     expect(http.mock.calls.filter(([request]) => request.method === 'DELETE')).toHaveLength(1);
-    expect(issuedMethods).toEqual(['owning-machine:stop-session']);
+    expect(issuedMethods).toEqual(stopping ? [] : ['owning-machine:stop-session']);
     expect(calls.filter(event => event === 'delete' || event === SOCKET_RPC_EVENTS.CALL))
-      .toEqual([SOCKET_RPC_EVENTS.CALL, 'delete']);
-    expect(readPersistedStop()).toMatchObject({ cause: 'explicit_stop' });
+      .toEqual(stopping ? ['delete'] : [SOCKET_RPC_EVENTS.CALL, 'delete']);
+    if (!stopping) expect(readPersistedStop()).toMatchObject({ cause: 'explicit_stop' });
   });
 
   it.each([
@@ -1039,6 +1122,25 @@ describe('requestSessionStop machine transport', () => {
     }]);
   });
 
+  it.each([{ path: 'control', data: machinePublication }, ...machinePublicationWithNewField])(
+    'stops through the owning daemon with a Home Machine publication at $path', async ({ data }) => {
+      active = true;
+      boundary.mode = 'delete_stopped';
+      const get = vi.mocked(axios.get);
+      const readOtherRows = get.getMockImplementation()!;
+      get.mockImplementation((url, config) =>
+        String(url).endsWith('/v1/machines/owning-machine')
+          ? Promise.resolve({ status: 200, data })
+          : readOtherRows(url, config));
+      const token = `fixture.${Buffer.from(JSON.stringify({ sub: machinePublication.machine.access.custodian.accountId })).toString('base64url')}.fixture`;
+      const stopped = await requestSessionStop({ credentials: { ...credentials, token }, idOrPrefix: sessionId,
+        stopIntent: 'lifecycle_control' });
+      expect.soft(stopped).toMatchObject({ ok: true, stopped: true });
+      expect.soft(issuedMethods).toContain(`owning-machine:${RPC_METHODS.STOP_SESSION}`);
+      expect(active).toBe(false);
+    },
+  );
+
   it('keeps incidental lifecycle cleanup outside the persisted person Stop contract', async () => {
     boundary.mode = 'stopped';
     await expect(requestSessionStop({ credentials, idOrPrefix: sessionId, stopIntent: 'lifecycle_control' }))
@@ -1161,6 +1263,7 @@ describe('requestSessionStop machine transport', () => {
       }
       expect(issuedMethods).toEqual(refused ? [] : ['owning-machine:stop-session']);
       if (caller === 'own-child' || caller === 'grandchild') {
+        expect(receivedStops).toEqual([{ sessionId }]);
         const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
         expect(rawSession).not.toBeNull();
         if (!rawSession) throw new Error('Expected the exact stopped Session');
@@ -1422,6 +1525,65 @@ describe('requestSessionStop machine transport', () => {
     ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable',
     machineAvailabilityDiagnostic: offlineDiagnostic,
   };
+  it.each(['person', 'manager', 'automatic'] as const)(
+    'preserves the %s Stop authority through the online local HTTP fallback', async caller => {
+      vi.useRealTimers();
+      const homeDirectory = await createTempDir('happier-stop-online-');
+      vi.stubEnv('HAPPIER_HOME_DIR', homeDirectory);
+      reloadConfiguration();
+      const physicalStops: string[] = [];
+      const app = createDaemonControlApp({
+        getChildren: () => [], machineId: 'owning-machine', controlToken: 'test-token',
+        spawnSession: async () => ({ type: 'success', sessionId }),
+        onHappySessionWebhook: () => {}, requestShutdown: () => {},
+        stopSession: async (target, intent) => {
+          expect(target).toBe(sessionId);
+          physicalStops.push(intent);
+          active = false;
+          return { status: 'stopped' };
+        },
+      });
+      try {
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const address = app.server.address();
+        if (!address || typeof address === 'string') throw new Error('Expected HTTP address');
+        writeDaemonState({ pid: process.pid, httpPort: address.port,
+          startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test-token' });
+        await updateMachineRegistration(() => ({ machineId: 'owning-machine' }));
+        boundary.stopAcknowledgement = offlineAtAdmission;
+        active = true;
+        sessionMetadata.manager = { sessionId: 'lead-session' };
+        const agentStartContext = resolveCliAgentStartContextV1({
+          sessionId: 'lead-session', machineId: 'owning-machine', directory: '/repo',
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+          metadata: {}, starterDepth: 0, turnDepth: 1, callerPermissionMode: 'default',
+          settings: accountSettingsParse({}), roles: {},
+        });
+        if (!agentStartContext || 'ok' in agentStartContext) throw new Error('Expected admitted caller context');
+        await expect(requestSessionStop({ credentials, idOrPrefix: sessionId, stopIntent: 'explicit_stop',
+          actionContext: caller === 'person' ? { surface: 'ui', authority: 'present_user' } : {
+            surface: 'agent', authority: 'account_automation',
+            ...(caller === 'manager' ? { agentStartContext,
+              actionCaller: { kind: 'session', sessionId: 'lead-session', starterDepth: 0, turnDepth: 1 },
+            } : {}),
+          },
+        })).resolves.toMatchObject({ ok: true, stopped: true });
+        expect(physicalStops).toEqual([caller === 'person' ? 'explicit_stop' : 'lifecycle_control']);
+        if (caller === 'automatic') expect(readPersistedStop()).toBeNull();
+        else if (caller === 'manager') expect(readPersistedStop()).toMatchObject({ managerSessionId: 'lead-session' });
+        else {
+          expect(readPersistedStop()).toMatchObject({ cause: 'explicit_stop' });
+          expect(readPersistedStop()).not.toHaveProperty('managerSessionId');
+        }
+      } finally {
+        await app.close();
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+        await removeTempDir(homeDirectory);
+      }
+    },
+  );
+
   it.each([
     { name: 'Home refused admission', acknowledgement: offlineAtAdmission, local: true, stopped: true },
     { name: 'Home found the socket gone', acknowledgement: socketVanished, local: true, stopped: true },

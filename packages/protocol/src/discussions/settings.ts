@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { AutonomousExchangeStateV1Schema } from '../sessions/messages/autonomousExchangeV1.js';
 import { DiscussionModelParticipantRefV1Schema } from './participants.js';
 import { DiscussionIdSchema, DiscussionSessionParticipantRefV1Schema } from './references.js';
@@ -33,13 +33,13 @@ export const DiscussionSettingsReadV1Schema = lazyZodSchema(() => z.extend(Discu
 export type DiscussionSettingsReadV1 = z.infer<typeof DiscussionSettingsReadV1Schema>;
 
 export const DiscussionSettingsSetRequestV1Schema = lazyZodSchema(() => z.strictObject({ settings: DiscussionSettingsReadV1Schema }));
-export const DiscussionSettingsResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionSettingsResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema, settings: z.omit(DiscussionSettingsV1Schema, { defaultResponder: true }),
-}));
+})));
 export type DiscussionSettingsResponseV1 = z.infer<typeof DiscussionSettingsResponseV1Schema>;
 
 /** Accept either settings projection when reading from Homes that may predate negotiation. */
-export const DiscussionSettingsNegotiatedResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const DiscussionSettingsNegotiatedResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema, settings: DiscussionSettingsReadV1Schema,
-}));
+})));
 export type DiscussionSettingsNegotiatedResponseV1 = z.infer<typeof DiscussionSettingsNegotiatedResponseV1Schema>;

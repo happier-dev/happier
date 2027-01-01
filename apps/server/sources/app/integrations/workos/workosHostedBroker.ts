@@ -19,7 +19,7 @@ import {
     createWorkosPortalOperandContext, WORKOS_PORTAL_ANSWER, WORKOS_BROKER_ACTIONS, WORKOS_BROKER_PLUGIN_ID,
     WORKOS_BROKER_SERVICE_ID as serviceId, WORKOS_BROKER_KEY_MODE as keyMode, WORKOS_BROKER_TEAM_MODE as teamMode,
     WORKOS_BROKER_SIGN_IN_MODE as signInMode, TeamIdentityWorkosConnectionCandidateV1Schema,
-    WorkosBrokerPlatformBindingV1Schema, WorkosBrokerSignInBindingV1Schema, WorkosBrokerSignInLinkV1Schema,
+    WorkosBrokerPlatformBindingV1Schema, WorkosBrokerPlatformConnectInputV1Schema, WorkosBrokerSignInBindingV1Schema, WorkosBrokerSignInLinkV1Schema,
 } from '@happier-dev/protocol/teams';
 import { organizationOwnsWorkosDirectory, readWorkosDirectoryPage, WorkosDirectoryBrokerBindingSchema, WorkosDirectoryPageRequestSchema } from './workosDirectoryAdapter';
 import { resolveWorkosPlatformConfig, resolveWorkosPlatformRequestPolicy, type WorkosPlatformConfigResolution } from './workosPlatform';
@@ -187,7 +187,8 @@ async function workosSignInAdapter(input: Parameters<HostedBrokerSignIn['begin']
     const selection = selectedConnection.safeParse(await input.readRetainedResult(binding.data.bindOperationId));
     if (!selection.success || selection.data.signIn?.entryDigest !== input.entryDigest
         || !sameStrictJsonValue(selection.data.signIn.binding, binding.data)) throw linkRequired();
-    const operator = await input.openHomeCredential(settings.data.operator);
+    if (!input.homeEntryDigest) throw platformUnavailable();
+    const operator = await input.openHomeCredential({ ...settings.data.operator, entryDigest: input.homeEntryDigest });
     if (operator?.authenticationModeId !== keyMode || !operator.credentialValues.apiKey) throw platformUnavailable();
     return createWorkosOAuthAdapter({
         providerInstanceId: serviceId,
@@ -263,7 +264,7 @@ export function createWorkosHostedBrokerContribution(): HostedBrokerContribution
             defineBrokerHostedOperation({
                 id: 'connect-platform', actionId: WORKOS_BROKER_ACTIONS.connectPlatform,
                 allowsScopedOwner: true, effect: 'read', authenticationModeIds: operatorModes,
-                inputSchema: z.strictObject({ owner: z.strictObject({ kind: z.literal('home') }), ...BrokerPermissionRefV1Schema.shape }),
+                inputSchema: WorkosBrokerPlatformConnectInputV1Schema,
                 async run({ credentials, input, openScopedCredential }) {
                     const { owner, permissionId, permissionDigest } = input;
                     const entry = onlyCredential(credentials, owner);

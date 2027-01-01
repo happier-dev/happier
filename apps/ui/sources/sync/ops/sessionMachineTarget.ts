@@ -10,6 +10,9 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import type { LazyActionAccountContext } from './actions/actionAccountContext';
 import {
     resolveDisplayIdentityForSessionFromState,
     resolveDisplayMachineTargetForSessionFromState,
@@ -78,6 +81,18 @@ export async function readMachineControlTargetForSessionAuthority(
     return { session, target: resolveMachineControlTargetForSessionFromState({
         ...storage.getState(), sessions: { [input.sessionId]: session }, sessionListRowsByServerId: {},
     }, { ...input.authority.scope, sessionId: input.sessionId }) };
+}
+
+/** Read the Session's control target under the captured Action Account. */
+export async function readAccountSessionControlTarget(account: LazyActionAccountContext, sessionId: string, signal?: AbortSignal) {
+    const result = await runWithServerRequestAuthorityForServerAccountScope({
+        scope: account.accountLifetime.scope, activeRequest: account.request,
+    }, authority => readMachineControlTargetForSessionAuthority({
+        authority, sessionId, signal, isCurrent: account.accountLifetime.isCurrent,
+    }));
+    account.assertCurrent();
+    throwIfAborted(signal);
+    return result;
 }
 
 export function readDisplayMachineIdForSession(input: Readonly<{

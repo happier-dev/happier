@@ -5,28 +5,17 @@ import {
     type RunnerReviewedFileV1,
 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
 import type { VerifiedRunnerArtifactV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionAuthoringValueV1Schema, type SessionAuthoringValueV1 } from '@happier-dev/protocol/sessions/authoring/index';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { ExpectedMarketplaceListingV1 } from '@happier-dev/protocol/marketplace/internal';
 import { RunnerEndpointFactsRecipientV1Schema, type RunnerEndpointFactsRecipientV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 
-import {
-    isDataKeyAuthCredentials,
-    isLegacyAuthCredentials,
-    isRotatedContentAuthCredentials,
-    isTokenOnlyAuthCredentials,
-    type AuthCredentials,
-} from '@/auth/storage/tokenStorage';
+import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
-import { decodeBase64, encodeBase64 } from '@/encryption/base64';
-import sodium from '@/encryption/libsodium.lib';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
-import { Encryption } from '@/sync/encryption/encryption';
+import type { Encryption } from '@/sync/encryption/encryption';
 import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { withRunnerCurrentAccountRecipient } from './runnerCurrentAccountRecipient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -64,8 +53,7 @@ export class RunnerAgentPluginDistributionError extends Error {
 export type RunnerCreatorRecipientAuthorityErrorCode =
     | 'runner_creator_scope_mismatch'
     | 'runner_creator_recipient_mismatch'
-    | 'runner_account_encryption_mismatch'
-    | 'runner_account_signing_authority_unavailable';
+    | 'runner_account_encryption_mismatch';
 
 export class RunnerCreatorRecipientAuthorityError extends Error {
     constructor(readonly code: RunnerCreatorRecipientAuthorityErrorCode) {
@@ -119,123 +107,33 @@ function assertRunnerAgentPluginDistribution(
     return distribution;
 }
 
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-    return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-
-async function deriveCreatorEndpointFactsRecipient(input: Readonly<{
+/**
+ * The Home carries the Account's own signed current key, and it is admitted here
+ * only when this device holds the matching private key. A Home without such a key
+ * refuses the read itself, before anything starts.
+ */
+async function assertCreatorEndpointFactsRecipient(input: Readonly<{
     scope: ServerAccountScope;
     credentials: AuthCredentials;
     encryption: Encryption | null;
-    /** The Home's projection of this Account's own published recipient. */
     homeRecipient: RunnerEndpointFactsRecipientV1;
     homeServerIdentityId: string;
-}>): Promise<RunnerEndpointFactsRecipientV1> {
-    const recipient = input.homeRecipient;
-    if (recipient.mode !== 'e2ee' || !recipient.accountRecipient) {
-        return await deriveClassicalCreatorEndpointFactsRecipient(input);
+}>): Promise<void> {
+    const { homeRecipient: recipient, scope, credentials, encryption } = input;
+    if (recipient.creatorAccountId !== scope.accountId) {
+        throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
     }
-    const { accountRecipient, ...classical } = recipient;
-    if (accountRecipient.signedXWingRecipient.binding.v === 1) {
-        const admitted = await deriveClassicalCreatorEndpointFactsRecipient({ ...input, homeRecipient: classical });
-        if (createCanonicalJsonSigningInput(admitted) !== createCanonicalJsonSigningInput(classical)) {
-            throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
+    if (recipient.mode === 'plain') {
+        if (!isTokenOnlyAuthCredentials(credentials) || encryption !== null) {
+            throw new RunnerCreatorRecipientAuthorityError('runner_account_encryption_mismatch');
         }
+        return;
     }
-    if (!input.encryption || !await withRunnerCurrentAccountRecipient({
-        envelopeRecipient: recipient, homeId: input.homeServerIdentityId, accountId: input.scope.accountId,
-        credentials: input.credentials, encryption: input.encryption,
+    if (!encryption || !await withRunnerCurrentAccountRecipient({
+        envelopeRecipient: recipient, homeId: input.homeServerIdentityId, accountId: scope.accountId, credentials, encryption,
     }, () => true).catch(() => null)) {
         throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
     }
-    return recipient;
-}
-
-async function deriveClassicalCreatorEndpointFactsRecipient(input: Readonly<{
-    scope: ServerAccountScope;
-    credentials: AuthCredentials;
-    encryption: Encryption | null;
-    /** The Home's projection of this Account's own published recipient. */
-    homeRecipient: RunnerEndpointFactsRecipientV1;
-}>): Promise<RunnerEndpointFactsRecipientV1> {
-    if (isRotatedContentAuthCredentials(input.credentials)
-        || (isLegacyAuthCredentials(input.credentials) && input.credentials.recoveryLocator)) {
-        throw new RunnerCreatorRecipientAuthorityError('runner_account_signing_authority_unavailable');
-    }
-    // The remaining credential shapes are mutually exclusive, but token-only is a
-    // structural supertype of both key-bearing shapes, so only the exact
-    // key-bearing checks narrow. They therefore run before the token-only
-    // remainder; the accepted outcome per shape is unchanged.
-    if (isLegacyAuthCredentials(input.credentials)) {
-        if (!input.encryption) {
-            throw new RunnerCreatorRecipientAuthorityError('runner_account_encryption_mismatch');
-        }
-        const seed = decodeBase64(input.credentials.secret, 'base64url');
-        if (seed.length !== 32) {
-            seed.fill(0);
-            throw new RunnerCreatorRecipientAuthorityError('runner_account_signing_authority_unavailable');
-        }
-        try {
-            const rederivedEncryption = await Encryption.create(seed);
-            if (!equalBytes(input.encryption.contentDataKey, rederivedEncryption.contentDataKey)) {
-                throw new RunnerCreatorRecipientAuthorityError('runner_account_encryption_mismatch');
-            }
-            const signingKeyPair = sodium.crypto_sign_seed_keypair(seed);
-            try {
-                const signature = signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: signingKeyPair.privateKey,
-                    contentPublicKey: rederivedEncryption.contentDataKey,
-                });
-                return RunnerEndpointFactsRecipientV1Schema.parse({
-                    mode: 'e2ee',
-                    creatorAccountId: input.scope.accountId,
-                    accountSigningPublicKey: encodeBase64(signingKeyPair.publicKey, 'base64url'),
-                    contentPublicKey: encodeBase64(rederivedEncryption.contentDataKey, 'base64url'),
-                    contentPublicKeySignature: encodeBase64(signature, 'base64url'),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(rederivedEncryption.contentDataKey),
-                });
-            } finally {
-                signingKeyPair.privateKey.fill(0);
-            }
-        } finally {
-            seed.fill(0);
-        }
-    }
-    if (isDataKeyAuthCredentials(input.credentials)) {
-        // A data-key Account keeps no Account signing key on the device, so this
-        // creator cannot re-sign its own content-key binding. It does not have to:
-        // that binding is public material the Account already published, and the
-        // Home merely carries it. `RunnerEndpointFactsRecipientV1Schema` verifies
-        // the signature and its fingerprint, and the decisive creator-side fact is
-        // checked here — the bound content key must be the one this device
-        // actually holds, which is exactly what a substituted recipient cannot
-        // satisfy. Nothing downstream trusts the carried signing key as an
-        // authority: every proof verifier resolves the activation signing identity
-        // from its own scope.
-        if (!input.encryption) {
-            throw new RunnerCreatorRecipientAuthorityError('runner_account_encryption_mismatch');
-        }
-        if (
-            input.homeRecipient.mode !== 'e2ee'
-            || input.homeRecipient.creatorAccountId !== input.scope.accountId
-        ) {
-            throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
-        }
-        if (!equalBytes(
-            decodeBase64(input.homeRecipient.contentPublicKey, 'base64url'),
-            input.encryption.contentDataKey,
-        )) {
-            throw new RunnerCreatorRecipientAuthorityError('runner_account_encryption_mismatch');
-        }
-        return input.homeRecipient;
-    }
-    if (!isTokenOnlyAuthCredentials(input.credentials) || input.encryption !== null) {
-        throw new RunnerCreatorRecipientAuthorityError('runner_account_encryption_mismatch');
-    }
-    return RunnerEndpointFactsRecipientV1Schema.parse({
-        mode: 'plain',
-        creatorAccountId: input.scope.accountId,
-    });
 }
 
 /** Builds the one protocol-owned reviewed submission and binds its device-local key. */
@@ -320,18 +218,9 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
         files: input.files,
         attachmentDestination: input.attachmentDestination,
     });
-    // For a creator that can re-derive its own binding the Home is only a
-    // currentness/equality witness and never selects the recipient. A data-key
-    // creator holds no Account signing key, so the Home carries the Account's own
-    // published binding instead; that arm checks it against the content key this
-    // device holds before returning it, and the equality below is then its own
-    // trivial witness.
     await waitForAccountPqSelfEnrollment(input.scope, { signal: input.signal });
-    const homeRecipient = RunnerEndpointFactsRecipientV1Schema.parse(await input.client.readCreatorRecipient(input.signal));
-    const recipient = await deriveCreatorEndpointFactsRecipient({ ...input, homeRecipient });
-    if (createCanonicalJsonSigningInput(homeRecipient) !== createCanonicalJsonSigningInput(recipient)) {
-        throw new RunnerCreatorRecipientAuthorityError('runner_creator_recipient_mismatch');
-    }
+    const recipient = RunnerEndpointFactsRecipientV1Schema.parse(await input.client.readCreatorRecipient(input.signal));
+    await assertCreatorEndpointFactsRecipient({ ...input, homeRecipient: recipient });
     input.signal?.throwIfAborted();
     const executionTarget = preparedAuthoring.authoring.executionTarget;
     if (executionTarget?.kind !== 'temporary_computer') {

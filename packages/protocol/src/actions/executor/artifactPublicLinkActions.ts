@@ -8,7 +8,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDo
 import { defaultArtifactPublicShareCommentModeV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1, resolveArtifactDataKeyPurposeV1 } from '../../artifacts/artifactKindV1.js';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, PUBLIC_PAGE_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1, readDesignPreviewPhotoDeliveryV1, resolveArtifactDataKeyPurposeV1 } from '../../artifacts/artifactKindV1.js';
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -32,8 +32,8 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema, type AccountRecipientE
 import { deriveMessageReactionEqualityTokenV1 } from '../../expressions/reactionEqualityV1.js';
 import type { MessageReactionV1, ReactionFactV1 } from '../../expressions/reactionsV1.js';
 import {
-  isWorkflowPublicLinkSourceV1, workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyUnavailable,
-  workflowPublicLinkCopyRefreshInputV1, workflowPublicLinkCopyWriterInputV1, type WorkflowPublicLinkCopyWriteV1,
+  readArtifactPublicCopyKindV1, isArtifactPublicCopyHeaderV1, artifactPublicCopyIdentityV1, artifactPublicCopyUnavailable,
+  artifactPublicCopyRefreshInputV1, artifactPublicCopyWriterInputV1, type ArtifactPublicCopyWriteV1,
 } from './workflowPublicLinkCopy.js';
 
 export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
@@ -268,7 +268,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
         ? await params.openReviewDiscussion?.(page.discussionId, signal) ?? null : null;
       const emails = page.comments.map(({ email }) => email?.t === 'plain' ? undefined : email);
       const addresses = emails.some(Boolean) ? await params.openOwnerEmails?.(emails, signal) : undefined;
-      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, guestActorId, content, email, reactions }, index) => {
+      const comments = await Promise.all(page.comments.map(async ({ id, seq, replyTo, createdAt, hidden, author, guestActorId, content, email, reactions }, index) => {
         const opened = content.t === 'plain' ? content.v : await discussion?.open(content) ?? null;
         const text = DiscussionTextMessageContentV1Schema.safeParse(opened);
         const address = email?.t === 'plain' ? email.v : addresses?.[index];
@@ -278,7 +278,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
           if (!reaction || fact.encryptedPayload.t === 'plain' && deriveMessageReactionEqualityTokenV1(fact, reaction, null) !== fact.equalityToken) return null;
           return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine, ...(fact.guest ? { guest: fact.guest } : {}) };
         }))).filter(reaction => reaction !== null);
-        return { id, ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
+        return { id, ...(seq === undefined ? {} : { seq }), ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
           ...(guestActorId ? { guestActorId } : {}),
           content: text.success && text.data.publicReview ? text.data : null, ...(address ? { email: address } : {}),
           ...(openedReactions?.length ? { reactions: openedReactions } : {}) };
@@ -348,8 +348,9 @@ export async function updateArtifactPublicReviewSettingsV1<T>(
 export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & Readonly<{
   read: (artifactId: string, signal: AbortSignal | undefined,
     projection: ArtifactPublicLinkReadProjectionV1) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
-  writeWorkflowPublicCopy?: (input: WorkflowPublicLinkCopyWriteV1) => Promise<void>;
-  commitWorkflowPublicCopy?: <T>(input: WorkflowPublicLinkCopyWriteV1, publish: (mutation: WorkflowPublicShareCopyMutationV1) => Promise<Readonly<{
+  readHomeDesignPreviewWorkArtifactId?: (previewArtifactId: string, signal?: AbortSignal) => Promise<string | undefined>;
+  writePublicCopy?: (input: ArtifactPublicCopyWriteV1) => Promise<void>;
+  commitPublicCopy?: <T>(input: ArtifactPublicCopyWriteV1, publish: (mutation: WorkflowPublicShareCopyMutationV1) => Promise<Readonly<{
     result: T; revision: ArtifactRevisionV1;
   }>>) => Promise<T>;
   request: (request: ArtifactPublicLinkRequestV1) => Promise<unknown>;
@@ -431,25 +432,26 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         error: 'Create the link in the Happier app or an interactive terminal so it can be shown.',
       });
     }
-    const workflowSource = audience === 'anonymous' && isWorkflowPublicLinkSourceV1(resource);
-    const requireWorkflowWriter = () => {
-      if (!workflowSource) throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
-      if (!params.writeWorkflowPublicCopy) throw Object.assign(new Error('action_unavailable'), { code: 'action_unavailable' });
-      return params.writeWorkflowPublicCopy;
+    const copyKind = audience === 'anonymous' ? readArtifactPublicCopyKindV1(resource) : undefined;
+    const requireCopyWriter = () => {
+      if (!copyKind) throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
+      if (!params.writePublicCopy) throw Object.assign(new Error('action_unavailable'), { code: 'action_unavailable' });
+      return params.writePublicCopy;
     };
     const update = args.actionId === 'artifact.public_link.update' ? ArtifactActionInputSchemasV1[args.actionId].parse(input) : undefined;
-    const readWorkflowPublication = async () => {
-      const identity = workflowPublicLinkCopyIdentityV1(resource);
+    const readPublicationCopy = async () => {
+      if (!copyKind) throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
+      const identity = artifactPublicCopyIdentityV1(resource, copyKind);
       const copy = await params.read(identity.artifactId, args.signal, projection);
       args.signal?.throwIfAborted();
       if (copy && (copy.artifactId !== identity.artifactId || copy.access !== 'owner'
-        || !isWorkflowPublicationHeaderV1(copy.header) || copy.encryptionMode !== resource.encryptionMode
-        || !copy.revision)) workflowPublicLinkCopyUnavailable();
+        || !isArtifactPublicCopyHeaderV1(copyKind, copy.header) || copy.encryptionMode !== resource.encryptionMode
+        || !copy.revision)) artifactPublicCopyUnavailable();
       return { identity, copy };
     };
     if (args.actionId === 'artifact.public_link.list') {
-      if (workflowSource) {
-        const { copy } = await readWorkflowPublication();
+      if (copyKind) {
+        const { copy } = await readPublicationCopy();
         return copy ? await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal })
           : { publicShares: [] };
       }
@@ -462,13 +464,14 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     }
     if (update) {
       if ('refreshContent' in update) {
-        const write = requireWorkflowWriter();
-        const { identity, copy } = await readWorkflowPublication();
-        if (!copy?.revision) workflowPublicLinkCopyUnavailable();
+        if (!copyKind) throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
+        const write = requireCopyWriter();
+        const { identity, copy } = await readPublicationCopy();
+        if (!copy?.revision) artifactPublicCopyUnavailable();
         const links = await readArtifactPublicLinksV1({ ...params, artifactId: copy.artifactId, audience, signal: args.signal });
         const publicShare = links.publicShares.find(link => link.id === update.shareId);
         if (!publicShare) throw Object.assign(new Error('public_share_not_found'), { code: 'public_share_not_found' });
-        const next = workflowPublicLinkCopyRefreshInputV1(resource, identity, copy, args.signal);
+        const next = artifactPublicCopyRefreshInputV1(resource, copyKind, identity, copy, args.signal);
         if (next) await write(next);
         return { publicShare };
       }
@@ -503,18 +506,22 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     if (create.designSourceArtifactId !== undefined && resource.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
     }
-    const sourceArtifactId = workflowSource ? resource.artifactId : create.designSourceArtifactId;
+    let sourceArtifactId = copyKind ? resource.artifactId : create.designSourceArtifactId;
+    if (sourceArtifactId === undefined && audience === 'anonymous' && params.readHomeDesignPreviewWorkArtifactId
+      && readDesignPreviewFrozenV1(resource.header)?.version !== undefined) {
+      sourceArtifactId = await params.readHomeDesignPreviewWorkArtifactId(resource.artifactId, args.signal);
+    }
     let publication = resource;
-    let pendingCopy: WorkflowPublicLinkCopyWriteV1 | undefined;
-    if (workflowSource) {
-      const write = requireWorkflowWriter();
-      const { identity, copy } = await readWorkflowPublication();
-      const writeInput = workflowPublicLinkCopyWriterInputV1(resource, identity, copy?.revision, args.signal);
+    let pendingCopy: ArtifactPublicCopyWriteV1 | undefined;
+    if (copyKind) {
+      const write = requireCopyWriter();
+      const { identity, copy } = await readPublicationCopy();
+      const writeInput = artifactPublicCopyWriterInputV1(resource, copyKind, identity, copy?.revision, args.signal);
       if (copy) pendingCopy = writeInput;
       else await write(writeInput);
-      const opened = copy ?? (await readWorkflowPublication()).copy;
+      const opened = copy ?? (await readPublicationCopy()).copy;
       if (!opened || (opened.dataKey && resource.dataKey && encodeBase64(opened.dataKey) === encodeBase64(resource.dataKey))) {
-        workflowPublicLinkCopyUnavailable();
+        artifactPublicCopyUnavailable();
       }
       publication = opened;
     }
@@ -523,9 +530,10 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     const material = generateStoredContentPublicShareMaterialV1(params.randomBytes);
     const encryptedDataKey = publication.dataKey === null ? undefined : sealPublicShareDataKeyV1({ dataKey: publication.dataKey, secret: material.secret, randomBytes: params.randomBytes });
     const { commentMode } = create;
+    const reviewHeader = copyKind === PUBLIC_PAGE_ARTIFACT_KIND_V1 ? pendingCopy?.header ?? publication.header : resource.header;
     const mayPrepareReview = audience === 'anonymous' && resource.encryptionMode === 'e2ee'
       && hasReviewRecipient;
-    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: resource.header }, args.signal) : undefined;
+    const reviewKeys = mayPrepareReview && commentMode !== undefined ? await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: reviewHeader }, args.signal) : undefined;
     args.signal?.throwIfAborted();
     const publish = async (workflowCopyMutation?: WorkflowPublicShareCopyMutationV1) => {
       const body = audience === 'signed_in' ? ArtifactSignedInLinkCreateRequestV1Schema.parse({ artifactId: targetArtifactId,
@@ -552,14 +560,14 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         // for an existing enabled link whose settings the caller left unchanged.
         if (!mayPrepareReview || reviewKeys || !requiresReviewKey(error)) throw error;
         args.signal?.throwIfAborted();
-        return params.request({ ...request, body: { ...body, reviewKeys: await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: resource.header }, args.signal) } });
+        return params.request({ ...request, body: { ...body, reviewKeys: await prepareArtifactPublicReviewKeys(material.secret, { ...params, header: reviewHeader }, args.signal) } });
       });
       return (create.preserveExisting ? ArtifactSignedInLinkEnsureResponseV1Schema : StoredContentPublicShareCreateResponseV1Schema).parse(response);
     };
     let result: Awaited<ReturnType<typeof publish>>;
     if (pendingCopy) {
-      if (!params.commitWorkflowPublicCopy) throw Object.assign(new Error('action_unavailable'), { code: 'action_unavailable' });
-      result = await params.commitWorkflowPublicCopy(pendingCopy, async mutation => {
+      if (!params.commitPublicCopy) throw Object.assign(new Error('action_unavailable'), { code: 'action_unavailable' });
+      result = await params.commitPublicCopy(pendingCopy, async mutation => {
         const acknowledged = await publish(mutation);
         if (!('workflowCopyRevision' in acknowledged) || !acknowledged.workflowCopyRevision) {
           throw Object.assign(new Error('outcome_unknown'), { code: 'outcome_unknown' });

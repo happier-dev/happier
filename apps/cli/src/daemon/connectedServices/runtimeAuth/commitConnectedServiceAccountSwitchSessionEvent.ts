@@ -18,7 +18,9 @@ type ConnectedServiceRuntimeSwitchSessionEvent = Readonly<{
   generation?: number;
 }>;
 
-type ConnectedServiceRuntimeSwitchDeferralSessionEvent = Readonly<{
+type AnnouncedConnectedServiceSwitch = Pick<ConnectedServiceRuntimeSwitchSessionEvent, 'serviceId' | 'groupId' | 'toProfileId'>;
+
+type ConnectedServiceRuntimeSwitchDeferralSessionEvent = Partial<AnnouncedConnectedServiceSwitch> & Readonly<{
   type: 'connected_service_account_switch_deferred';
   occurrenceId: string;
   policy: 'defer_until_turn_boundary' | 'defer_until_idle';
@@ -33,7 +35,7 @@ type ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent = Readonly<{
   reason: 'completed_at_boundary' | 'aborted_after_timeout' | 'switch_cancelled' | 'session_terminated' | 'daemon_shutdown';
 }>;
 
-type ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent = Readonly<{
+type ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent = Partial<AnnouncedConnectedServiceSwitch> & Readonly<{
   type: 'connected_service_account_switch_deferral_superseded';
   occurrenceId: string;
   policy?: 'defer_until_turn_boundary' | 'defer_until_idle';
@@ -147,6 +149,16 @@ function parseDeferralPolicy(value: unknown): 'defer_until_turn_boundary' | 'def
   return value === 'defer_until_turn_boundary' || value === 'defer_until_idle' ? value : null;
 }
 
+/** Only a person's own choice names the account that waits. */
+function readAnnouncedSwitch(record: Partial<Record<string, unknown>>): Partial<AnnouncedConnectedServiceSwitch> {
+  const { serviceId, groupId, toProfileId } = record;
+  return typeof serviceId === 'string' && serviceId ? {
+    serviceId,
+    groupId: typeof groupId === 'string' ? groupId : null,
+    toProfileId: typeof toProfileId === 'string' ? toProfileId : null,
+  } : {};
+}
+
 function parseRuntimeSwitchDeferralEvent(value: unknown): ConnectedServiceRuntimeSwitchDeferralSessionEvent | null {
   const record = asRecord(value);
   if (!record || record.type !== 'connected_service_account_switch_deferred' || typeof record.occurrenceId !== 'string') return null;
@@ -161,6 +173,7 @@ function parseRuntimeSwitchDeferralEvent(value: unknown): ConnectedServiceRuntim
     policy,
     awaitingBoundary: record.awaitingBoundary,
     timeoutMs,
+    ...readAnnouncedSwitch(record),
   };
 }
 
@@ -193,6 +206,7 @@ function parseRuntimeSwitchDeferralSupersededEvent(value: unknown): ConnectedSer
     type: 'connected_service_account_switch_deferral_superseded',
     occurrenceId: record.occurrenceId,
     ...(policy ? { policy } : {}),
+    ...readAnnouncedSwitch(record),
   };
 }
 
@@ -442,6 +456,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
         policy: deferral.policy,
         awaitingBoundary: deferral.awaitingBoundary,
         timeoutMs: deferral.timeoutMs,
+        ...readAnnouncedSwitch(deferral),
       },
     });
     return;
@@ -476,6 +491,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
       data: {
         type: 'connected-service-account-switch-deferral-superseded',
         ...(superseded.policy ? { policy: superseded.policy } : {}),
+        ...readAnnouncedSwitch(superseded),
       },
     });
     return;

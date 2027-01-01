@@ -137,8 +137,10 @@ function buildProvisionalDiscriminator(params: Readonly<{
 export async function recordClaudeRuntimeProviderAccountUsageSnapshot(
   params: ClaudeRuntimeAccountUsageParams,
 ): Promise<void> {
-  let observation = params.runtimeAuthIdentity ? params.runtimeAuthIdentity.observeQuotaEvidence(params.evidence)
+  const requestIdentity = params.runtimeAuthIdentity?.readUsageIdentity();
+  const quotaEvidence = params.runtimeAuthIdentity ? params.runtimeAuthIdentity.observeQuotaEvidence(params.evidence)
     : mapClaudeRuntimeRateLimitsToUsageObservation(params.evidence);
+  let observation = quotaEvidence instanceof Promise ? await quotaEvidence : quotaEvidence;
   if (observation === null) return;
   const evidenceRecord = params.evidence && typeof params.evidence === 'object' && !Array.isArray(params.evidence)
     ? params.evidence as Readonly<Record<string, unknown>> : null;
@@ -166,7 +168,6 @@ export async function recordClaudeRuntimeProviderAccountUsageSnapshot(
     launchEnv: params.launchEnv,
   });
   const claudeConfigDir = readClaudeConfigDir(params.launchEnv);
-  const requestIdentity = params.runtimeAuthIdentity?.readUsageIdentity();
   const nativeContext = requestIdentity ?? await (async () => {
     try {
       const files = await params.ctx.agentRuntime.nativeHome?.readFiles(['.claude.json', '.credentials.json']);

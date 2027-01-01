@@ -1,7 +1,9 @@
+import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type { PermissionIntent } from '@happier-dev/agents';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { SessionConnectedAccountGrantRefV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { retireGoneLocalSessionRpcHost } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -20,15 +22,21 @@ import * as z from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { ExternalSessionsAgentIdSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectScopedSessionRequesterProvider } from './spawn/scopedSessionRequesterProvider';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { SessionMessageCollectBirthV1Schema } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { SessionTeamCredentialBindingIntentsV1Schema, replaceProviderModelCredentialBinding } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
+  DeviceLocalRespawnEnvironmentSchema,
+  openRespawnEnvironmentVariables,
+  sealDeviceLocalRespawnEnvironment,
   SessionRunnerRespawnDescriptorV1Schema,
   type SessionRunnerRespawnDescriptorV1,
+  readAppliedConnectedServiceSelections,
   replaceSessionRunnerRespawnModelBinding,
   writeSessionRunnerRespawnDescriptorForPersistence,
 } from './processSupervision/sessionRunnerRespawnDescriptor';
@@ -57,6 +65,8 @@ import { RequesterWorkAttributionStoredReadV1Schema, RequesterWorkAttributionV1S
 import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
 import { isPidPlaceholderSessionId, parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from './connectedServices/connectedServiceChildEnvironment';
+import type { DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
 
 const RetainedConversationTranscriptSchema = lazyZodSchema(() => z.strictObject({
   agentId: ExternalSessionsAgentIdSchema,
@@ -89,12 +99,13 @@ const SessionCommandSecretCustodySchema = lazyZodSchema(() => z.discriminatedUni
 ]));
 export type StoredSessionCommandSecretCustody = Readonly<z.infer<typeof SessionCommandSecretCustodySchema>>;
 
-/** The person a scoped Session runs for, and what this Machine needs to run it again. It holds no sign-in, key or secret. */
+/** The person a scoped Session runs for, and what this Machine needs to run it again. It holds no sign-in, and of the person's keys only that of the one Discussion the Session answers in. */
 const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   attribution: RequesterWorkAttributionV1Schema, homeServerIdentityId: z.string().check(z.minLength(1)),
   // The start the Home signed for this person and this installation.
   start: z.optional(ExternalActionExecutionAuthorizationV1Schema),
-  startValues: z.optional(z.omit(RestrictedSessionStartValuesV1Schema, { creationSetup: true })),
+  startValues: z.optional(RetainedRestrictedSessionStartValuesV1Schema),
+  tellLeadWhenQuietAfterMs: RestrictedSessionStartValuesV1Schema.shape.tellLeadWhenQuietAfterMs,
   // The Role the start chose, with its text and notes. A change while the Session runs removes it.
   role: z.optional(SessionRolesV1Schema),
   // Which key the person's device sealed for the Session; not the key.
@@ -107,15 +118,34 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
     secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
     teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
   })),
-  // What limits the start: its person's own settings don't open on this Machine. Null sets no limit; a missing value counts as the stricter one.
+  // The requester's start limits stay with the Session because its Account settings don't open here.
+  // Birth settings keep their chosen values, including explicit Off and Never.
   limits: z.optional(z.strictObject({
     allowedTools: z._default(z.nullable(z.readonly(z.array(z.string()))), []),
     unlistedTools: z._default(z.nullable(z.enum(['ask', 'deny'])), 'deny'),
     nativeSandbox: z._default(z.nullable(z.enum(['on', 'off'])), 'on'),
-    workspaceWrites: z._default(z.nullable(z.enum(['allow', 'deny'])), 'deny'),
+    workspaceWrites: z._default(z.nullable(RoleWorkspaceWritesV1Schema), 'deny'),
     approvalProfileId: z._default(z.nullable(ApprovalProfileIdV1Schema), READ_ONLY_APPROVAL_PROFILE_ID),
     approvalProfileTeamOrGroupDerived: z._default(z.nullable(z.boolean()), true),
+    sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
+    tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   })),
+}));
+
+const SessionRespawnEnvironmentOwnerSchema = lazyZodSchema(() => z.strictObject({
+  serverId: z.string().check(z.minLength(1)),
+  accountId: z.string().check(z.minLength(1)),
+  machineId: z.string().check(z.minLength(1)),
+}));
+type SessionRespawnEnvironmentOwner = z.infer<typeof SessionRespawnEnvironmentOwnerSchema>;
+
+export function projectSessionRespawnEnvironmentOwner(accountId: string | null, machineId?: string): SessionRespawnEnvironmentOwner | undefined {
+  return accountId && machineId ? { serverId: configuration.activeServerId, accountId, machineId } : undefined;
+}
+
+const SessionLaunchEnvironmentSchema = lazyZodSchema(() => z.strictObject({
+  owner: SessionRespawnEnvironmentOwnerSchema,
+  sealed: DeviceLocalRespawnEnvironmentSchema,
 }));
 
 const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
@@ -130,6 +160,8 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   linuxLaunchUnit: z.optional(z.string().check(z.refine(unit => unit.startsWith('happier-') && !unit.includes('/') && unit.endsWith('.scope')))),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionStoredReadV1Schema),
   scopedSessionRequester: z.optional(ScopedSessionRequesterSchema),
+  // Only an explicit refusal needs keeping beside the admitted requester.
+  brokerConnectedAccountDeliveryWithheld: z.optional(z.literal(true)),
   // The person of a scoped Session pressed Stop on this runner. Their own record of it doesn't open on this Machine.
   personStoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   // Legacy positive-classification witness and diagnostic snapshot. Mutable command text is not process generation.
@@ -240,7 +272,8 @@ const StoppedSessionRecordSchema = lazyZodSchema(() => z.union([
   z.strictObject({
     v: z.literal(2),
     sessionId: z.string().check(z.minLength(1)),
-    memberPlacement: RequesterWorkAttributionV1Schema,
+    memberPlacement: z.optional(RequesterWorkAttributionV1Schema),
+    launchEnvironment: z.optional(SessionLaunchEnvironmentSchema),
   }),
 ]));
 const StoppedSessionRecordStoredReadSchema = createStoredReadSchema(StoppedSessionRecordSchema);
@@ -279,20 +312,82 @@ export async function readTrackedSessionRecovery(tracked: Pick<TrackedSession, '
   return marker && marker.happySessionId === tracked.happySessionId ? readSessionRecoveryFromMarker(marker) : null;
 }
 
+function matchesRespawnEnvironmentOwner(recorded: SessionRespawnEnvironmentOwner, owner: SessionRespawnEnvironmentOwner): boolean {
+  return recorded.serverId === owner.serverId && recorded.accountId === owner.accountId && recorded.machineId === owner.machineId;
+}
+
+/** Read the original explicit start values independently of runner retirement. */
+export async function readRetainedSessionLaunchEnvironment(input: Readonly<{
+  sessionId: string;
+  owner: SessionRespawnEnvironmentOwner;
+  deviceLocalSecretStorage: DeviceLocalSecretStorage;
+}>): Promise<Record<string, string> | undefined> {
+  const record = await readStoppedSessionRecordFile(stoppedSessionRecordPath(input.sessionId));
+  const environment = record?.v === 2 && record.sessionId === input.sessionId ? record.launchEnvironment : undefined;
+  if (!environment || !matchesRespawnEnvironmentOwner(environment.owner, input.owner)) return undefined;
+  return openRespawnEnvironmentVariables({
+    sealedEnvironmentVariables: environment.sealed, deviceLocalSecretStorage: input.deviceLocalSecretStorage,
+  }) ?? undefined;
+}
+
+async function clearStoppedSessionLaunchEnvironment(path: string, sessionId: string, owner: SessionRespawnEnvironmentOwner): Promise<void> {
+  const stopped = await parseStoppedSessionRecordFile(path);
+  if (stopped?.v !== 2 || stopped.sessionId !== sessionId || !stopped.launchEnvironment
+    || !matchesRespawnEnvironmentOwner(stopped.launchEnvironment.owner, owner)) return;
+  if (stopped.memberPlacement) {
+    await writeJsonAtomic(path, { v: 2, sessionId, memberPlacement: stopped.memberPlacement });
+  } else {
+    await unlink(path);
+  }
+}
+
+/** Home confirmed deletion and the runner's stop already finished. */
+export async function forgetStoppedSessionLaunchEnvironment(sessionId: string, owner: SessionRespawnEnvironmentOwner): Promise<void> {
+  const path = stoppedSessionRecordPath(sessionId);
+  await runWithStoppedSessionMutationLock(path, () => clearStoppedSessionLaunchEnvironment(path, sessionId, owner));
+}
+
+/** Keep explicit values in the existing Session record, even while a runner owns its marker. */
+export async function keepSessionLaunchEnvironment(input: Readonly<{
+  sessionId: string;
+  owner: SessionRespawnEnvironmentOwner;
+  environmentVariables: Record<string, string>;
+  deviceLocalSecretStorage: DeviceLocalSecretStorage;
+}>): Promise<void> {
+  if (isPidPlaceholderSessionId(input.sessionId) || Object.keys(input.environmentVariables).length === 0) return;
+  const path = stoppedSessionRecordPath(input.sessionId);
+  await runWithStoppedSessionMutationLock(path, async () => {
+    const previous = await readStoppedSessionRecordFile(path);
+    if (previous?.v === 1 || previous?.launchEnvironment) return;
+    await writeJsonAtomic(path, {
+      v: 2, sessionId: input.sessionId, memberPlacement: previous?.memberPlacement,
+      launchEnvironment: SessionLaunchEnvironmentSchema.parse({
+        owner: input.owner,
+        sealed: sealDeviceLocalRespawnEnvironment(input.deviceLocalSecretStorage, input.environmentVariables),
+      }),
+    });
+  });
+}
+
 async function keepStoppedSessionRecord(marker: StoredDaemonSessionMarker): Promise<void> {
   const scoped = readStoppedScopedSessionFromMarker(marker);
   const memberPlacement = projectSessionMemberPlacement(marker);
-  const stopped = scoped ?? (memberPlacement && { v: 2 as const, sessionId: marker.happySessionId, memberPlacement });
-  if (!stopped && process.platform !== 'linux') return;
+  if (!scoped && !memberPlacement && process.platform !== 'linux') return;
   const path = stoppedSessionRecordPath(marker.happySessionId);
   await runWithStoppedSessionMutationLock(path, async () => {
-    if (stopped) {
-      await writeJsonAtomic(path, stopped);
+    if (scoped) {
+      await writeJsonAtomic(path, scoped);
       return;
     }
-    // An ordinary runner replaced the member. Keep an existing scoped start intact.
     const previous = await readStoppedSessionRecordFile(path);
-    if (previous && !('scopedSessionRequester' in previous)) await unlink(path);
+    if (!memberPlacement && previous?.v === 2 && !previous.memberPlacement && previous.launchEnvironment) return;
+    const launchEnvironment = previous?.v === 2 ? previous.launchEnvironment : undefined;
+    if (memberPlacement || launchEnvironment) {
+      await writeJsonAtomic(path, { v: 2, sessionId: marker.happySessionId, memberPlacement, launchEnvironment });
+    } else if (previous?.v === 2) {
+      // An ordinary runner replaced the member. Keep an existing scoped start intact.
+      await unlink(path);
+    }
   });
 }
 
@@ -387,6 +482,22 @@ export async function findKeptScopedWorkflowStepSession(input: Readonly<{
 /** What this scoped Session runs again from. Whether a runner is still there is for the start owner to find out. */
 export async function readKeptScopedSession(sessionId: string): Promise<StoppedScopedSession | null> {
   return (await readKeptScopedSessions()).kept.get(sessionId) ?? null;
+}
+
+/** The retained selection is what the Session reopens with. The Start only fills in an absent selection. */
+export function readKeptScopedSessionConnectedServices({
+  respawn, scopedSessionRequester,
+}: Pick<StoppedScopedSession, 'respawn' | 'scopedSessionRequester'>): unknown {
+  if (respawn.connectedServices !== undefined) return respawn.connectedServices;
+  const accounts = scopedSessionRequester.start?.binding.startConnectedAccounts?.map(entry => entry.ref)
+    ?? scopedSessionRequester.startConnectedAccounts;
+  return accounts && ({
+    v: 2,
+    bindingsByServiceId: Object.fromEntries(accounts.map(({ service, accountId }) => [
+      buildQualifiedPluginContributionKey(service),
+      { source: 'connected', selection: 'profile', profileId: accountId },
+    ])),
+  } satisfies ConnectedServicesBindingsV2);
 }
 
 /**
@@ -486,10 +597,14 @@ async function readLatestSessionMarker(sessionId: string): Promise<DaemonSession
 
 /** Read the Session's admitted native placement. A current runner supersedes an earlier stopped record. */
 export async function readOwnSessionMemberPlacement(sessionId: string, requester: RequesterWorkAttributionV1): Promise<boolean> {
+  return matchesSessionMemberPlacement(await readSessionMemberPlacement(sessionId), requester);
+}
+
+/** The native placement of the selected workspace, without changing its admitted requester. */
+export async function readSessionMemberPlacement(sessionId: string): Promise<RequesterWorkAttributionV1 | undefined> {
   const marker = await readLatestSessionMarker(sessionId);
-  const recorded = marker ? projectSessionMemberPlacement(marker)
+  return marker ? projectSessionMemberPlacement(marker)
     : (await readStoppedSessionRecordFile(stoppedSessionRecordPath(sessionId)))?.memberPlacement;
-  return matchesSessionMemberPlacement(recorded, requester);
 }
 
 function matchesSessionMemberPlacement(recorded: RequesterWorkAttributionV1 | undefined, requester: RequesterWorkAttributionV1): boolean {
@@ -846,7 +961,13 @@ async function writeSessionMarkerUnlocked(
         processStartTimeMs: marker.processStartTimeMs,
       },
     );
-  const respawn = marker.respawn ?? (sameStartedRunner ? existingMarkerFromDisk?.respawn : undefined);
+  const incomingRespawn = marker.respawn ?? (sameStartedRunner ? existingMarkerFromDisk?.respawn : undefined);
+  const appliedSelections = readAppliedConnectedServiceSelections(incomingRespawn)
+    ?? (sameStartedRunner ? readAppliedConnectedServiceSelections(existingMarkerFromDisk?.respawn) : undefined);
+  const respawn = incomingRespawn && appliedSelections !== undefined
+    ? { ...incomingRespawn, environmentVariables: { ...incomingRespawn.environmentVariables,
+      [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections } }
+    : incomingRespawn;
   const preservedAuthorityPath = options.preserveAgentRuntimeDaemonServiceAuthorityPath
     && sameStartedRunner && marker.agentRuntimeDaemonServiceAuthorityFilePath === undefined
     ? existingMarkerFromDisk?.agentRuntimeDaemonServiceAuthorityFilePath : undefined;
@@ -905,12 +1026,11 @@ async function writeSessionMarkerUnlocked(
   const incomingRequesterAttribution = marker.requesterWorkAttributionV1
     ? RequesterWorkAttributionV1Schema.parse(marker.requesterWorkAttributionV1)
     : undefined;
-  const existingRequesterAttribution = existingMarkerFromDisk?.requesterWorkAttributionV1
-    && marker.processStartTimeMs !== undefined
+  const sameRequesterProcess = existingMarkerFromDisk && marker.processStartTimeMs !== undefined
     && (canonicalAdoptionRequested || sessionMarkerProcessOwnershipMatches(existingMarkerFromDisk, {
       happySessionId: marker.happySessionId, processStartTimeMs: marker.processStartTimeMs,
-    }))
-      ? existingMarkerFromDisk.requesterWorkAttributionV1 : undefined;
+    }));
+  const existingRequesterAttribution = sameRequesterProcess ? existingMarkerFromDisk?.requesterWorkAttributionV1 : undefined;
   if (incomingRequesterAttribution && existingRequesterAttribution
     && !isDeepStrictEqual(incomingRequesterAttribution, existingRequesterAttribution)) {
     throw new Error('session_marker_requester_attribution_conflict');
@@ -966,6 +1086,8 @@ async function writeSessionMarkerUnlocked(
     ...(controllerWorkspaceRelaySocketPath ? { controllerWorkspaceRelaySocketPath } : {}),
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+    ...(sameRequesterProcess && existingMarkerFromDisk?.brokerConnectedAccountDeliveryWithheld
+      ? { brokerConnectedAccountDeliveryWithheld: true } : {}),
     ...(scopedSessionRequester ? { scopedSessionRequester } : {}),
     ...(retainedConversationTranscript ? { retainedConversationTranscript } : {}),
     ...(keptTranscriptAttestation ? { agentRuntimeDaemonServiceSessionOpenAttestation: keptTranscriptAttestation } : {}),
@@ -1725,6 +1847,12 @@ function projectScopedSessionRespawnChoices(
       v: 2,
       bindingsByServiceId: { ...current.data?.bindingsByServiceId, ...connectedServices.bindingsByServiceId },
     } satisfies ConnectedServicesBindingsV2;
+    if (respawn.workflowConnectedServices) {
+      respawn.workflowConnectedServices = {
+        v: 2,
+        bindingsByServiceId: { ...respawn.workflowConnectedServices.bindingsByServiceId, ...connectedServices.bindingsByServiceId },
+      };
+    }
   }
   return { respawn, scopedSessionRequester };
 }
@@ -1776,6 +1904,27 @@ export async function keepScopedSessionPermissionMode(sessionId: string, permiss
   }
 }
 
+export async function keepSessionMarkerAppliedConnectedServiceSelections(input: Readonly<{
+  trackingKey: SessionTrackingKey;
+  pid: number;
+  sessionId: string;
+  processStartTimeMs: number;
+  processCommandHash: string;
+  selections: string;
+}>): Promise<void> {
+  await runWithSessionMarkerMutationLock(input.trackingKey, async () => {
+    const existing = await readSessionMarker(input.trackingKey);
+    if (!existing?.respawn || !sessionMarkerRunnerMutationMatches(existing, input)) return;
+    if (readAppliedConnectedServiceSelections(existing.respawn) === input.selections) return;
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, respawn, ...rest } = existing;
+    await writeSessionMarkerUnlocked({
+      ...rest,
+      respawn: { ...respawn, environmentVariables: { ...respawn.environmentVariables,
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: input.selections } },
+    });
+  });
+}
+
 /** Keeps the restart record on the model the runner runs now; false when there is no such record. */
 export async function updateSessionMarkerModelBinding(params: Readonly<{
   trackingKey: SessionTrackingKey;
@@ -1783,6 +1932,7 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
   spawnOptions: SpawnSessionOptions;
   /** A scoped Session's kept pick of a shared model, when the runner opened on another one. */
   sharedModelPick?: Parameters<typeof replaceProviderModelCredentialBinding>[1];
+  provider?: NonNullable<StoppedScopedSession['scopedSessionRequester']['startValues']>['provider'];
 }>): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
     const existing = await readSessionMarker(params.trackingKey);
@@ -1791,9 +1941,17 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
     if (!respawn) return false;
     const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
     const requester = existing.scopedSessionRequester;
-    await writeSessionMarkerUnlocked({ ...rest, respawn, ...(requester?.picks?.teamCredentialBindings && params.sharedModelPick !== undefined
-      ? { scopedSessionRequester: { ...requester, picks: { ...requester.picks,
-        teamCredentialBindings: replaceProviderModelCredentialBinding(requester.picks.teamCredentialBindings, params.sharedModelPick) } } } : {}) });
+    const selected = requester && params.provider ? projectScopedSessionRequesterProvider(requester, params.provider) : requester;
+    const picks = selected?.picks;
+    const scopedSessionRequester = selected && {
+      ...selected,
+      ...(picks?.teamCredentialBindings && params.sharedModelPick !== undefined ? { picks: {
+        ...picks,
+        teamCredentialBindings: replaceProviderModelCredentialBinding(picks.teamCredentialBindings, params.sharedModelPick),
+      } } : {}),
+    };
+    await writeSessionMarkerUnlocked({ ...rest, respawn, ...(scopedSessionRequester && (params.provider
+      || (picks?.teamCredentialBindings && params.sharedModelPick !== undefined)) ? { scopedSessionRequester } : {}) });
     return true;
   });
 }

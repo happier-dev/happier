@@ -1,8 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -10,7 +12,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   decodeExternalActionHttpBodyV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveRestrictedSpawnSessionCreationTagV1, projectConnectedServiceSessionGrantContentV1,
   sealRestrictedSpawnSelectedGrantsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -18,15 +19,21 @@ import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountEx
   from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '@happier-dev/plugins-claude/manifest';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
+import { createBrokerRentalSessionSignInSignatureInputV1, sealBrokerRentalSessionSignInV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
+import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1,
   SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
-import { postSessionCreationRequest } from './sessionCreation';
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readInstalledRestrictedSessionGrants } from './restrictedSessionGrantRead';
 
 const binding = {
@@ -36,7 +43,7 @@ const binding = {
 
 describe('installed Restricted Session birth', () => {
   it('only opens revision-pinned Saved Secrets for the just-born Session through its signed grant read', async () => {
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const seed = new Uint8Array(32).fill(23);
     const recipient = await createXWingDraft11Recipient(seed);
     recipient.secretKey.fill(0);
@@ -128,8 +135,8 @@ describe('installed Restricted Session birth', () => {
     }
   });
 
-  it('signs and sends the admitted spawn tag in place of the ordinary creation tag', async () => {
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  it('signs and sends the lead with the admitted spawn tag and preserves Home’s refusal', async () => {
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const authorization = {
       v: 1,
       token: 'fixture-action',
@@ -141,22 +148,30 @@ describe('installed Restricted Session birth', () => {
       },
     } satisfies ExternalActionExecutionAuthorizationV1;
     const received: Array<Readonly<{ body: unknown; method: string | undefined; path: string | undefined }>> = [];
+    let status = 200;
+    const refusal = { ok: false, error: 'manager_forbidden', reason: 'input' } as const;
+    const policyRefusal = { error: 'invalid-params', code: 'storage_policy_requires_e2ee' } as const;
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       received.push({ body: JSON.parse(Buffer.concat(chunks).toString()), method: req.method, path: req.url });
-      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200
+        ? { created: true, session: { id: 'born-session', encryptionMode: 'plain' } }
+        : status === 400 ? policyRefusal : refusal));
     }).listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-      const request = {
-        serverUrl: `http://127.0.0.1:${address.port}`, token: 'fixture-installed',
-        body: { tag: 'ordinary-tag', metadataLayoutVersion: 1 }, restrictedSpawn: binding,
-        authorizeRequest: request => ({
-          Authorization: 'Bearer fixture-installed',
-          ...createExternalActionAuthorizedRequestHeaders({
+      const admitted = { ...authorization, requesterHttpProjection: {
+        accountId: binding.accountId,
+        serverId: 'server',
+        isCurrent: async () => true,
+        serverIdentityId: binding.serverIdentityId,
+        accountEncryptionMode: 'plain' as const,
+        serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+        createRequestHeaders: async (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+          createExternalActionAuthorizedRequestHeaders({
             ...request,
             authorization,
             effectActionId: binding.actionId,
@@ -164,16 +179,21 @@ describe('installed Restricted Session birth', () => {
             installationId: binding.installationId,
             privateKey: installation.secretKey,
           }),
-        }),
-      } satisfies Parameters<typeof postSessionCreationRequest>[0];
-      await postSessionCreationRequest(request);
+      } };
+      const token = 'fixture-installed';
+      const authority = readRestrictedSessionHttpAuthority(admitted, token);
+      if (!authority) throw new Error('Missing fixture authority');
+      const manager = { sessionId: 'lead-session', setByAnotherPerson: true } as const;
+      const request = { authorization: admitted, authority, token, metadata: { path: '/work/repo', host: 'runner' }, manager };
+      await expect(commitRestrictedDaemonSessionBirth(request)).resolves.toMatchObject({ sessionId: 'born-session' });
       expect(received).toHaveLength(1);
       const observed = received[0];
       if (!observed?.method || !observed.path) throw new Error('Missing fixture request');
       const frame = decodeExternalActionHttpBodyV1(observed.body);
       if (!frame) throw new Error('Expected the signed Action HTTP frame');
-      const expected = { tag: deriveRestrictedSpawnSessionCreationTagV1(binding), metadataLayoutVersion: 1 };
-      expect(frame.body).toEqual(expected);
+      expect(frame.body).toMatchObject({
+        tag: deriveRestrictedSpawnSessionCreationTagV1(binding), metadataLayoutVersion: 1, manager,
+      });
       expect(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
       const signature = frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({
@@ -188,16 +208,104 @@ describe('installed Restricted Session birth', () => {
         publicKey: installation.publicKey,
         signature,
       })).toBe(true);
+      status = 403;
+      const result = await commitRestrictedDaemonSessionBirth(request).catch(readSessionCreationTerminalSpawnErrorDetail);
+      expect(result).toMatchObject({ refusal });
+      if (!result || !('kind' in result)) throw new Error('Expected the terminal birth failure');
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(buildSessionCreationTerminalSpawnErrorResult(result))))
+        .toEqual({ type: 'error', code: refusal.error, details: refusal, retryable: false, effectAttempted: false });
+      expect(decodeExternalActionHttpBodyV1(received[1]?.body)?.body).toEqual(frame.body);
+
+      status = 400;
+      const policyError = await commitRestrictedDaemonSessionBirth(request).catch(readSessionCreationTerminalSpawnErrorDetail);
+      if (!policyError || !('kind' in policyError)) throw new Error('Expected the Home policy refusal');
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(buildSessionCreationTerminalSpawnErrorResult(policyError))))
+        .toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false, launchError: { code: policyRefusal.code } });
     } finally {
       server.close();
       server.closeAllConnections();
     }
   });
+  it("reopens a rented computer's Session sign-in through its retained Home grant", async () => {
+    const seed = new Uint8Array(32).fill(41);
+    const recipient = await createXWingDraft11Recipient(seed);
+    recipient.secretKey.fill(0);
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(42));
+    const { serverIdentityId: homeId, accountId, custodianAccountId, installationId } = binding;
+    const managedId = 'ac65d270-0da8-4734-a083-42598d4bdf73';
+    const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: custodianAccountId, managedId, installationId });
+    const target = { kind: 'machine', machineId } as const;
+    const signed = { ...binding, machineId, target, accountEncryptionMode: 'plain',
+      authentication: { kind: 'account', tokenEpoch: 1 } } as const;
+    const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
+    const sessionId = 'rented-session';
+    const facts = { installationId, installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') };
+    const credential = { kind: 'connectedService' as const, accountId: 'rented-account',
+      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } };
+    const scope = { kind: 'rental-session-sign-in' as const, homeId, accountId, managedId, machineId, installationId, sessionId,
+      ref: { service: credential.service, accountId: credential.accountId }, authenticationModeId: 'oauth',
+      brokerId: 'broker', operationId: 'f948908b-3752-4e16-a619-76eb82e3372f',
+      entryDigest: Buffer.alloc(32, 3).toString('base64url'),
+      installationMlDsa65Pk: facts.installationMlDsa65PublicKey, installationXWingPk: facts.installationXWingPublicKey };
+    const payload = { v: 1 as const, values: { accessToken: 'rented-access' } };
+    const sealedCredential = await sealBrokerRentalSessionSignInV1({
+      scope, credential: payload, recipientXWingPublicKey: recipient.publicKey, randomBytes,
+    });
+    const brokerSeed = new Uint8Array(32).fill(43);
+    const receiptPublicKey = Buffer.from(await deriveAccountMlDsa65PublicKey(brokerSeed)).toString('base64url');
+    const message = createBrokerRentalSessionSignInSignatureInputV1(scope, sealedCredential);
+    const signature = Buffer.from(await signAccountMlDsa65(message, brokerSeed, randomBytes)).toString('base64url');
+    const forged = Buffer.from(await signAccountMlDsa65(message, seed, randomBytes)).toString('base64url');
+    const seal = async (signature: string) => {
+      const grants = await sealRestrictedSpawnSelectedGrantsV1({ sessionCipher: null, binding: signed, sessionId, randomBytes,
+        installation: facts, selected: [{ credential, open: async () => ({ kind: 'brokerConnectedService', authenticationModeId: 'oauth',
+          credentialRevision: `csr_${'b'.repeat(22)}`, packet: { scope, sealedCredential, signature } }) }],
+      });
+      if (!grants) throw new Error('Expected the rental grant to seal');
+      return JSON.stringify({ ok: true, grants: grants.grants });
+    };
+    let stored = await seal(signature);
+    expect(stored).not.toContain('rented-access');
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(stored);
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+      const read = (readBinding: Parameters<typeof readInstalledRestrictedSessionGrants>[0]['binding'] = signed,
+        reopenedSessionId = sessionId) => readInstalledRestrictedSessionGrants({
+        rentalBroker: { homeId, machineId, installationId, managedId, brokerId: scope.brokerId, receiptPublicKey },
+        readSessionCipher: async () => null, sessionId: reopenedSessionId, binding: readBinding,
+        serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
+        installationXWingSeed: seed, credentials: [credential],
+        authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
+          effectActionId: binding.actionId, target, installationId, privateKey: installation.secretKey }),
+      });
+      const expected = new Map([[machineSecretGrantSubjectKey({
+        v: 1, kind: 'session', sessionId, machineId, installationId, credential,
+      }), expect.objectContaining({ kind: 'connectedService', brokerRental: true, payload })]]);
+      await expect(read()).resolves.toEqual(expected);
+      const laterBinding = { ...signed, requestId: 'later-message' };
+      await expect(read(laterBinding)).resolves.toEqual(expected);
+      await expect(read({ ...signed, custodianAccountId: 'another-custodian' })).resolves.toBeNull();
+      await expect(read(signed, 'another-session')).resolves.toMatchObject({ missing: [credential] });
+      stored = await seal(forged);
+      await expect(read()).resolves.toBeNull();
+    } finally {
+      seed.fill(0);
+      installation.secretKey.fill(0);
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it("lends a picked sign-in to another person's Machine without its refresh token, and a static key as stored", async () => {
     const seed = new Uint8Array(32).fill(29);
     const recipient = await createXWingDraft11Recipient(seed);
     recipient.secretKey.fill(0);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const sessionId = 'lent-session';
     const nowMs = Date.UTC(2026, 11, 14);
     const expiresAtMs = String(nowMs + 3_600_000);
@@ -227,7 +335,7 @@ describe('installed Restricted Session birth', () => {
     });
     const set = await sealRestrictedSpawnSelectedGrantsV1({ sessionCipher: null, binding: signed, sessionId, selected, randomBytes,
       installation: { installationId: binding.installationId,
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+        installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
         installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') } });
     if (!set) throw new Error('Expected the picked accounts to seal');
     const server = createServer((_req, res) => {

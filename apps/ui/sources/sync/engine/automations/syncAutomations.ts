@@ -257,8 +257,6 @@ export async function fetchAndApplyAutomations(params: {
     /** The incumbent Sync binding supplies both HTTP and feature identity. */
     requestContext?: AutomationRequestContext;
     shouldContinue?: () => boolean;
-    /** A first-read continuation can consume the feature-admitted response. */
-    onDefinitionsRead?: (page: AutomationDefinitionListResponse) => void;
 }): Promise<{ nextCursor: string | null; traversalToken: number | null;
     /** Stored rows on the applied page this client could not read; the read owner keeps them visible. */
     unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }> {
@@ -283,7 +281,6 @@ export async function fetchAndApplyAutomations(params: {
             unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>, project: (value: T) => AutomationDefinition,
     ) => {
         if (!shouldContinue()) return { automations: [], nextCursor: null, unavailableAutomations: undefined };
-        params.onDefinitionsRead?.(page);
         const opened = await openAutomationListDisplays({ credentials: params.credentials!, requestContext: params.requestContext,
             serverId, automations: page.automations, shouldContinue });
         const automations = opened.map(row => {

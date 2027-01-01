@@ -1,10 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { decodePlainArtifactStoredContent, deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol';
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairPrepareResponseV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
@@ -14,8 +17,6 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
@@ -25,7 +26,7 @@ import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { expireAutomaticMachineRestart, readManagedRepairReturn } from '@/app/machines/machineAutomaticRestart';
 import { parseStoredMaintenancePolicy } from '@/app/machines/machineMaintenancePolicy';
 import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
-import { beginManagedRepairSetup, finishManagedRepairSetup } from '@/app/machines/managed/managedRepairCustody';
+import { prepareSignedManagedRepairSetupFixture } from '@/app/machines/managed/managedRepairSetup.testkit';
 import { managedServerEnrollmentKey, setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
 import { createMachinePresenceDeadlineOwner, recordMachineDisconnect, resolvePresenceTimeoutConfig, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
 import { db } from '@/storage/db';
@@ -70,9 +71,9 @@ const successfulSsh = { status: 0, stdout: '', stderr: '' };
 async function installRepair(accountId: string, serviceRestart: 'automatic' | 'ask' | 'off' = 'automatic', setup = true, address = 'repair.example') {
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const keys = deriveEd25519KeyPair(randomBytes(32));
+    const keys = installationKeyPairFixture(randomBytes(32));
     await db.machine.create({ data: {
-        id: machineId, accountId, metadata: '{}', installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+        id: machineId, accountId, metadata: '{}', installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
         active: true, lastActiveAt: new Date(startAt - 700_000),
         maintenancePolicyV1: { v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC', startTime: '22:00', endTime: '02:00' } },
             grants: { reboot: 'automatic', serviceRestart, osUpdates: 'ask', happierUpdates: 'ask' } },
@@ -81,17 +82,11 @@ async function installRepair(accountId: string, serviceRestart: 'automatic' | 'a
     const prepare = async () => {
         const input = { ...request, address, port: 2222 };
         ssh.command.mockResolvedValue(successfulSsh);
-        const begun = await beginManagedRepairSetup(input);
-        if (!begun.ok) throw new Error(begun.error);
-        const body = { ...begun.setup, hostKey: begun.setup.publicKey };
-        const proof = signMachineInstallationProof({
-            privateKey: keys.secretKey,
-            payload: { version: 1, installationId, machineId, accountId,
-                machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) } },
-        });
+        const finish = await prepareSignedManagedRepairSetupFixture(input,
+            { accountId, installationId, privateKey: keys.secretKey });
         return async () => {
             ssh.remote.mockResolvedValueOnce(successfulSsh);
-            expect(await finishManagedRepairSetup({ ...input, receipt: { body, proof } })).toMatchObject({ ok: true });
+            expect(await finish()).toMatchObject({ ok: true });
             ssh.remote.mockClear();
         };
     };
@@ -202,6 +197,7 @@ it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-al
         expect(completed.json()).toMatchObject({ ok: true });
         ssh.remote.mockClear();
     } finally { await f.app.close(); }
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
     ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
     await observe(startAt, 2);
     expect(commands()).toEqual([]);
@@ -383,6 +379,10 @@ it.each([{ name: 'inactive', status: 43 }, { name: 'unknown', status: 1 }])(
 it('allows explicit repair outside the window with grants off and fences only a running SSH command', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const source = await installRepair(await newAccount(), 'off');
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.example.test');
+    vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'fixture-routing-token');
+    await expect(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.get, source.request))
+        .resolves.toEqual({ ok: true, value: { state: 'ready' } });
     const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId }, select: { maintenancePolicyV1: true } });
     const policy = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
     await db.machine.update({ where: { id: source.machineId }, data: {
@@ -467,14 +467,14 @@ it.each(['restart', 'reboot'] as const)('keeps an explicit %s in flight when aut
 it('runs the private repair worker without spending the hosted monitor probe allowance', async () => {
     vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const accountId = await newAccount();
-    const source = await installRepair(accountId, 'automatic', true, '9.9.9.9');
     const plan = 'repair-monitor-budget';
     await db.account.update({ where: { id: accountId }, data: { plan } });
     vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null,
         plans: [{ id: plan, name: 'Repair plan', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
             limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
-                artifactStorageBytes: null, includedServerMonitors: 1, serverMonitorProbesPerMonth: 1 } }],
+                artifactStorageBytes: null, includedManagedServers: 1, includedServerMonitors: 1, serverMonitorProbesPerMonth: 1 } }],
     }));
+    const source = await installRepair(accountId, 'automatic', true, '9.9.9.9');
     ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
     await observe(startAt);
     await observe(startAt + 60_000);
@@ -599,9 +599,9 @@ it.each(['key rotation', 'machine revocation'])('retires the enrolled check and 
 
     if (withdrawal === 'key rotation') {
         const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
-        const replacement = deriveEd25519KeyPair(randomBytes(32));
+        const replacement = installationKeyPairFixture(randomBytes(32));
         await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, {
-            installationPublicKey: Uint8Array.from(replacement.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(replacement.publicKey),
         }));
     } else {
         await expect(inTx(tx => revokeMachineInTx(tx, source))).resolves.toMatchObject({ ok: true });

@@ -1,7 +1,11 @@
 import type { AgentPluginSettingsReadiness } from '@/agents/registry/registryUiBehavior';
 import type { NewSessionAttachmentReadiness } from './useNewSessionComposerDocument';
+import { needsEnrolledSessionProjectFilesOpenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import type { SessionPlacementSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { canCreateSessionWithInitialAccess, type SessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 
 export type NewSessionCreateRequirement = Readonly<{
     ready: boolean;
@@ -9,9 +13,10 @@ export type NewSessionCreateRequirement = Readonly<{
     reason: string | null;
     /** The Home has no machine to run on: Send asks which one should join, rather than being off without a reason. */
     asksForMachine?: true;
-    asksForModel?: true;
     /** Nobody chose an Agent and the default one is still being read: Send keeps the message until it is known. */
     awaitsAgent?: true;
+    /** The reason says what to choose instead, so the line wraps rather than cutting that off. */
+    wrapText?: true;
 }>;
 
 /** The screen's ordered admission requirements, including their user-visible reason. */
@@ -19,14 +24,14 @@ export function resolveNewSessionCreateAdmission(requirements: ReadonlyArray<New
     canCreate: boolean;
     disabledReason: string | null;
     asksForMachine?: true;
-    asksForModel?: true;
     awaitsAgent?: true;
+    wrapText?: true;
 }> {
     const blocker = requirements.find(requirement => !requirement.ready);
     return blocker
         ? { canCreate: false, disabledReason: blocker.reason, ...(blocker.asksForMachine ? { asksForMachine: true as const } : {}),
-            ...(blocker.asksForModel ? { asksForModel: true as const } : {}),
-            ...(blocker.awaitsAgent ? { awaitsAgent: true as const } : {}) }
+            ...(blocker.awaitsAgent ? { awaitsAgent: true as const } : {}),
+            ...(blocker.wrapText ? { wrapText: true as const } : {}) }
         : { canCreate: true, disabledReason: null };
 }
 
@@ -72,6 +77,26 @@ export function resolveNewSessionTargetRequirement(input: Readonly<{
             : input.translate(input.machineMissing ? 'session.machineNoLongerAvailable' : 'newSession.machineUnavailableStatus');
     const asksForMachine = !input.ready && !input.hasTarget && input.hasMachine === false && !input.placedPresetReason;
     return { ready: input.ready, reason, ...(asksForMachine ? { asksForMachine: true as const } : {}) };
+}
+
+/**
+ * Temporary, until a start can bring files across Accounts: somebody else's computer opens the Project with its owner's
+ * sign-in, so it can only read a source computer of that same owner. Every way of bringing the folder opens it there.
+ */
+export function resolveNewSessionProjectFilesRequirement(input: Readonly<{
+    placement: SessionPlacementSelectionV1 | undefined;
+    target: Pick<Machine, 'access'> | null;
+    /** Null while the source computer is unknown, undefined when it has no custodian projection. */
+    sourceCustodianAccountId: string | null | undefined;
+    accountId: string | undefined;
+    reason: string | null;
+}>): NewSessionCreateRequirement {
+    const { placement, target, sourceCustodianAccountId, accountId } = input;
+    const refused = placement?.kind === 'machine' && placement.projectFilesSource !== undefined && sourceCustodianAccountId !== null
+        && readForeignMachineRole(target, accountId) !== undefined
+        && sourceCustodianAccountId !== target?.access?.custodian.accountId
+        && needsEnrolledSessionProjectFilesOpenV1({ placement, executionTarget: placement.target });
+    return refused ? { ready: false, reason: input.reason, wrapText: true } : { ready: true, reason: null };
 }
 
 /** The Account's credential defaults: still arriving is not a problem to report, only a settled failure is. */

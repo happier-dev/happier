@@ -5,16 +5,30 @@ import { useManagedEnrolledMachine } from '@/components/settings/machines/manage
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveAgentSessionStartBlock } from './machineAgentPresentation';
 
-/** A computer the Home made for this person starts without their Agents, so a start there installs a missing one. */
-export function useStartInstallsAgent(input: Readonly<{
+type StartInstallsAgentInput = Readonly<{
     agent: MachineAgent | null;
     machine: Pick<Machine, 'id' | 'managedMachineRef'> | null;
     serverId: string | null;
     accountId: string | null;
-}>): boolean {
+}>;
+
+/** A computer the Home made for this person starts without their Agents, so a start there installs a missing one. */
+export function useStartInstallsAgentDecision(input: StartInstallsAgentInput): Readonly<{
+    startInstallsAgent: boolean;
+    isResolved: boolean;
+}> {
     const { agent, machine, accountId } = input;
     const homeId = machine?.managedMachineRef?.homeId;
     const asks = homeId !== undefined && accountId !== null && resolveAgentSessionStartBlock(agent) === 'notInstalled';
-    const managed = useManagedEnrolledMachine({ serverId: input.serverId ?? '', enrolledMachineId: asks ? machine?.id : undefined }).machine;
-    return Boolean(asks && machine && managed && isHomeMadeMachineOfAccount(managed, { homeId, enrolledMachineId: machine.id, accountId }));
+    const { entry, machine: managed } = useManagedEnrolledMachine({
+        serverId: input.serverId ?? '', enrolledMachineId: asks ? machine?.id : undefined,
+    });
+    return {
+        startInstallsAgent: Boolean(asks && machine && managed && isHomeMadeMachineOfAccount(managed, { homeId, enrolledMachineId: machine.id, accountId })),
+        isResolved: !asks || entry?.status === 'ready',
+    };
+}
+
+export function useStartInstallsAgent(input: StartInstallsAgentInput): boolean {
+    return useStartInstallsAgentDecision(input).startInstallsAgent;
 }

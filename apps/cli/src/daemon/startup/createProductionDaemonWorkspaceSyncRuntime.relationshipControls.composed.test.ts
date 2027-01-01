@@ -164,7 +164,6 @@ describe('Workspace Sync relationship controls from a typed command and from MCP
         serverApiUrl: setup.installed.serverHttpBaseUrl,
         actionsSettingsProvider: createActionSettingsProvider({
           // Default policy: ZERO approvalWaivedSurfaces
-          allowEnvironmentOverride: false,
           accountSettings: accountSettingsParse({}),
         }),
         resolveServerFeaturesSnapshot: () => ({

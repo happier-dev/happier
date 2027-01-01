@@ -1,5 +1,7 @@
 import * as React from 'react';
 import {
+  ContentInset,
+  Stack,
   Status,
   useCollectionSavedViewsControl,
   type CollectionFilterViews,
@@ -62,7 +64,8 @@ export function useTriageViewsControl(props: TriageViewsControlPropsV1): Readonl
   const update = React.useCallback((item: TriageViewItem) => onUpdateView(item.view), [onUpdateView]);
   const remove = React.useCallback((item: TriageViewItem) => onDeleteView(item.view), [onDeleteView]);
   const hasNotices = (namesUnavailableSources && status !== 'unsaved') || unreadable || notice !== null;
-  const notices = !hasNotices ? null : <>
+  // On the page's text edge, under the toolbar.
+  const notices = !hasNotices ? null : <ContentInset><Stack gap="small">
     {!namesUnavailableSources || status === 'unsaved' ? null : <Status
       tone="warning"
       label={text('plugins.triage.surface.views.unavailableSources', 'This view filters on sources you no longer have configured.')}
@@ -72,7 +75,7 @@ export function useTriageViewsControl(props: TriageViewsControlPropsV1): Readonl
       label={text('plugins.triage.surface.views.unreadable', 'These saved views were written by a newer version of Happier, so they were left untouched.')}
     /> : null}
     {notice === null ? null : <Status tone={notice.tone} label={notice.message} />}
-  </>;
+  </Stack></ContentInset>;
   return useCollectionSavedViewsControl({
     // The native/RNW host replaces this facade with its captured Account lifetime.
     scope: hostApi,

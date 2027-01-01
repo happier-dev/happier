@@ -118,6 +118,88 @@ function readCheckpointMeta(messages: readonly ACPMessageData[]): Record<string,
 }
 
 describe('createRepositoryCheckpointPromptLifecycle', () => {
+    // Drive the runtime projector and retained checkpoint reader with the vendors' edit shapes.
+    it.each([
+        { provider: 'claude', shape: 'one fragment', start: 'before cat after\n', final: 'before dog after\n' },
+        { provider: 'claude', shape: 'replace all followed by a fragment', start: 'cat cat\n', final: 'fox dog\n' },
+        { provider: 'codex', shape: 'two positioned patches', start: 'one\ntwo\nthree\n', final: 'ONE\ntwo\nTHREE\n' },
+        { provider: 'opencode', shape: 'a patch followed by a whole-file pair', start: 'one\ntwo\nthree\n', final: 'ONE\ntwo\nTHREE\n' },
+        { provider: 'opencode', shape: 'a whole pair with a different old blob', start: 'one\ntwo\nthree\n', final: 'ONE\npeer\nTHREE\n' },
+    ] as const)('rewinds ordered vendor evidence for $provider ($shape)', async ({ provider, shape, start, final }) => {
+        const repoRoot = await createGitRepo();
+        const filePath = join(repoRoot, 'tracked.txt');
+        const { session } = createMessageCapturingSession(`edits-${provider}`);
+        const source = { protocol: 'native', agent: { pluginId: `happier.agent.${provider}`, localId: provider } } as const;
+        const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider, source });
+        const bridge = createKeyedStreamedTranscriptBridge({ provider, createSessionForStream: () => session });
+        const project = createRuntimeTranscriptProjector();
+        const tracker = new NormalizedToolTurnChangeTracker({ provider });
+        let sequence = 0;
+        const event = (event: Record<string, unknown>) => project({
+            session, provider, runtimeMessageDeltaBridge: bridge, normalizedToolTurnChangeTracker: tracker,
+            toolNormalizationSource: source, publishTurnChangeSet: lifecycle.publishTurnChangeSet,
+            event: AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...event }),
+        });
+        const tool = async (id: string, name: string, input: unknown, result: string) => {
+            await event({ kind: 'tool-call', toolCallId: id, toolName: name, input });
+            await writeFile(filePath, result);
+            await event({ kind: 'tool-result', toolCallId: id, output: { status: 'completed' } });
+        };
+        try {
+            await writeFile(filePath, start);
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
+            await lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 });
+            await event({ kind: 'turn-start', startedBy: 'host' });
+            if (provider === 'claude') {
+                if (shape === 'one fragment') {
+                    await tool('edit', 'Edit', { file_path: filePath, old_string: 'cat', new_string: 'dog', replace_all: false }, final);
+                } else {
+                    await tool('edit-first', 'Edit', { file_path: filePath, old_string: 'cat', new_string: 'dog', replace_all: true }, 'dog dog\n');
+                    await tool('edit-second', 'Edit', { file_path: filePath, old_string: 'dog dog', new_string: 'fox dog', replace_all: false }, final);
+                }
+            } else {
+                const firstPatch = '@@ -1 +1 @@\n-one\n+ONE\n';
+                const secondPatch = '@@ -3 +3 @@\n-three\n+THREE\n';
+                if (provider === 'codex') {
+                    // app-server item/fileChange changes[].diff is a positioned unified diff.
+                    await tool('edit-first', 'Patch', { changes: [{ path: filePath, kind: { type: 'update', move_path: null }, diff: firstPatch }] }, 'ONE\ntwo\nthree\n');
+                    await tool('edit-second', 'Patch', { changes: [{ path: filePath, kind: { type: 'update', move_path: null }, diff: secondPatch }] }, final);
+                } else {
+                    // Runtime file-edit carries the OpenCode fileDiff patch or explicit before/after pair.
+                    await writeFile(filePath, 'ONE\ntwo\nthree\n');
+                    await event({ kind: 'file-edit', editId: 'edit-first', path: filePath, diff: firstPatch });
+                    await writeFile(filePath, final);
+                    await event({ kind: 'file-edit', editId: 'edit-second', path: filePath, oldContent: shape === 'a whole pair with a different old blob'
+                        ? 'ONE\npeer\nthree\n' : 'ONE\ntwo\nthree\n', newContent: final });
+                }
+            }
+            await event({ kind: 'turn-complete' });
+            await lifecycle.onTurnFinal?.({ messageId: 'message', turnId: 'turn', status: 'completed', sequence });
+
+            const refs = buildRepositoryCheckpointRefs({ scopeId: `${session.sessionId}:${repoRoot}`, turnId: 'turn' });
+            const rollback = createRepositoryCheckpointCodeRollback({ session, runtimeDirectory: repoRoot });
+            const result = await rollback({
+                v: 1, sessionId: session.sessionId, turnId: 'turn', cwd: repoRoot,
+                codeMode: 'code_only_without_stash', backupMode: 'happier_checkpoint_only',
+                expectedStartRef: refs.turnStart!.ref, expectedFinalRef: refs.turnFinal!.ref,
+                codeOnlyTranscriptDivergenceConfirmed: true,
+            });
+            if (shape === 'a whole pair with a different old blob') {
+                expect(result).toMatchObject({ status: 'conflict', skippedPaths: ['tracked.txt'],
+                    diagnostics: ['checkpoint_rollback_unattributed_changes'] });
+                expect(await readFile(filePath, 'utf8')).toBe(final);
+            } else {
+                expect(result).toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'],
+                    receipts: ['checkpoint.rollback_backup_captured', 'checkpoint.rollback_applied'] });
+                expect(await readFile(filePath, 'utf8')).toBe(start);
+            }
+        } finally {
+            bridge.clear();
+            await lifecycle.onSessionEnd?.();
+            await rm(repoRoot, { recursive: true, force: true });
+        }
+    });
+
     it.each([
         'hand edits outside the turn',
         'an independent process writing during the turn',
@@ -201,6 +283,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             const rollback = createRepositoryCheckpointCodeRollback({ session, runtimeDirectory: repoRoot });
             const result = await rollback({
                 v: 1, sessionId: session.sessionId, turnId: 'rewound-turn', cwd: repoRoot,
+                includeUnattributedChanges: true,
                 codeMode: 'code_only_without_stash', backupMode: 'happier_checkpoint_only',
                 expectedStartRef: refs.turnStart!.ref, expectedFinalRef: refs.turnFinal!.ref,
                 codeOnlyTranscriptDivergenceConfirmed: true,

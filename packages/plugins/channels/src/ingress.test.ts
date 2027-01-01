@@ -549,7 +549,7 @@ type IngressHarnessOptions = Readonly<{
   connection?: CurrentConversationConnectionFixture;
   sessionSendResult?: SessionSendResult;
   sessionSendResults?: readonly SessionSendResult[];
-  settingsValues?: Readonly<Record<string, JsonValue>>;
+  sessionFixRounds?: number | null;
   sessionSend?: (input: unknown) => Promise<SessionSendResult>;
   availableSessionIds?: readonly string[];
   sessionSummary?: (sessionId: string) => SessionSummary;
@@ -1056,7 +1056,8 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
       executionOrigin,
     };
   });
-  const execute = vi.fn(async (actionId: string, input: JsonValue) => {
+  const execute = vi.fn<(actionId: string, input: JsonValue,
+    callOptions?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions) => Promise<JsonValue>>(async (actionId, input) => {
     if (options.execute === undefined) {
       throw new Error(`Unexpected generic Action '${actionId}'.`);
     }
@@ -1283,12 +1284,28 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
   };
 
   // The fixture supplies only genuine host boundaries: Account collection and Session admission.
+  const getSession = async (sessionId: string) => (options.availableSessionIds ?? ['session-1']).includes(sessionId)
+    ? { send, summary: async () => options.sessionSummary?.(sessionId) ?? {
+      id: sessionId, state: 'idle', runtimeAvailability: { status: 'available' },
+      storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1,
+    } }
+    : null;
+  type SessionAdmission = Awaited<ReturnType<NonNullable<PluginServices['sessions']['forChannelIngress']>>>;
+  const executeWithSessionRounds = async (
+    action: string,
+    value: JsonValue,
+    callOptions?: import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions,
+  ) => {
+    if (action === 'session.status.get' && callOptions?.captureSessionAutomaticFixRounds
+      && value !== null && typeof value === 'object' && 'sessionId' in value) {
+      callOptions.captureSessionAutomaticFixRounds(options.sessionFixRounds === undefined ? 3 : options.sessionFixRounds);
+      return { session: { id: value.sessionId } };
+    }
+    return callOptions === undefined ? execute(action, value) : execute(action, value, callOptions);
+  };
+  const executeNative = execute as PluginServices['actions']['execute'];
   const services = {
     ...noticeServices,
-    settings: { forScope: () => ({ get: async (id: string) => {
-      const value = options.settingsValues?.[id];
-      return value === undefined ? 3 : value;
-    } }) },
     events: {
       host: { subscribe: () => ({ dispose() {} }) },
       plugin: {
@@ -1297,18 +1314,41 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
       },
     } satisfies PluginServices['events'],
     storage: { account: { collection: () => collection } },
-    actions: { execute, executeAdmittedTargetedOperationWithExecutionOrigin,
+    actions: { execute: executeWithSessionRounds, executeAdmittedTargetedOperationWithExecutionOrigin,
       getCurrentExecutionRouting: async () => ({ ...getPluginMachineExecutionRouting(options.getPollExecutionOrigin?.()
         ?? options.pollExecutionOrigin ?? telegramExecutionOrigin), pluginId: 'happier.channels' }) },
     targetedContributions: targetedTelegramPollContribution(options.readAdmittedProviderContributions),
     sessions: {
       watch: () => ({ dispose() {} }),
-      get: async (sessionId: string) => (options.availableSessionIds ?? ['session-1']).includes(sessionId)
-        ? { send, summary: async () => options.sessionSummary?.(sessionId) ?? {
-          id: sessionId, state: 'idle', runtimeAvailability: { status: 'available' },
-          storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1,
-        } }
-        : null,
+      get: getSession,
+      async forChannelIngress(_row: unknown, sessionId?: string) {
+        let spawnedSessionId: string | undefined;
+        return {
+          async get(_options: Parameters<SessionAdmission['get']>[0], target: Parameters<SessionAdmission['get']>[1]) {
+            const id = target === 'spawned' ? spawnedSessionId : sessionId;
+            return id === undefined ? null : getSession(id);
+          },
+          async readLatestTurn() {
+            if (sessionId === undefined) return null;
+            const result = await executeNative('session.status.get', { sessionId });
+            return 'session' in result ? result.session.latestTurnId ?? null : null;
+          },
+          async spawn(input: Parameters<SessionAdmission['spawn']>[0]) {
+            const result = await executeNative('session.spawn_new', input);
+            if ('type' in result && result.type === 'success') spawnedSessionId = result.sessionId;
+            return result;
+          },
+          unarchive(_options: Parameters<SessionAdmission['unarchive']>[0], target: Parameters<SessionAdmission['unarchive']>[1]) {
+            const id = target === 'spawned' ? spawnedSessionId : sessionId;
+            if (id === undefined) throw new Error('Expected an admitted Session to unarchive.');
+            return executeNative('session.unarchive', { sessionId: id });
+          },
+          readSpawnedTranscript(input: Parameters<SessionAdmission['readSpawnedTranscript']>[0]) {
+            if (spawnedSessionId === undefined) throw new Error('Expected a spawned Session to read.');
+            return executeNative('session.transcript.get', { ...input, sessionId: spawnedSessionId });
+          },
+        };
+      },
     },
   } as unknown as PluginServices;
   const context: PluginInvocationContext = {
@@ -1428,6 +1468,7 @@ function routerFixture(
   unmatched = false,
   organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'],
   approvalProfiles?: Readonly<{ recipe?: JsonValue; router?: string | null }>,
+  recipeAdditions?: Readonly<Record<string, JsonValue>>,
 ): void {
   const binding = channelBinding();
   rows.set(binding.id, stateRow({
@@ -1446,6 +1487,7 @@ function routerFixture(
           id: 'intake',
           when: { group: 'sales', forwarded: unmatched ? true : 'any' },
           recipe: {
+            ...recipeAdditions,
             ...(organizationPlacement ? { organizationPlacement } : {}),
             ...(approvalProfiles?.recipe !== undefined ? { approvalProfileId: approvalProfiles.recipe } : {}),
             executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
@@ -1485,6 +1527,40 @@ function threadSpawnBoundary(actionId: string, input: JsonValue): JsonValue {
 }
 
 describe('thread router admission', () => {
+  it.each([true, false])('uses ask-first by default only for a new externally routed Bot (%s)', async isBot => {
+    const harness = createIngressHarness({
+      connection: socketChannelConnection(),
+      availableSessionIds: ['session-2'],
+      execute: threadSpawnWithBirthBoundary,
+    });
+    const inherited = { v: 1, id: 'existing-guidance', revision: 1, instructions: 'Consult the order history.' };
+    routerFixture(harness.rows, false, undefined, undefined, {
+      ...(isBot ? { identity: { bot: { kind: 'bot' }, createdAsBot: true } } : {}),
+      agentSessionStartupInstructionsV1: inherited,
+    });
+    await ingestConversationProviderObservationForInvocation(
+      topicObservation('customer-birth', 'telegram:user:42', 'When will my order arrive?'), harness.context,
+    );
+
+    const childBindings = [...harness.rows.values()]
+      .map(row => record(row.value.payload))
+      .filter(row => row.parentBindingId === 'binding-1');
+    expect(childBindings).toHaveLength(1);
+    const target = record(childBindings[0]?.target);
+    expect(target).toMatchObject({ kind: 'session', sessionId: 'session-2' });
+    const startup = record(harness.execute.mock.calls.find(([id]) => id === 'session.spawn_new')?.[1])
+      .agentSessionStartupInstructionsV1;
+    if (isBot) {
+      expect(target.policy).toHaveProperty('replyMode', 'ask_first');
+    } else {
+      expect(target.policy).not.toHaveProperty('replyMode');
+    }
+    expect(startup).toEqual(inherited);
+    expect(harness.send).toHaveBeenCalledTimes(1);
+    const [request] = harness.send.mock.calls[0]!;
+    expect(sentUserTextRequest(request).text).toBe('When will my order arrive?');
+  });
+
   it.each([
     { name: 'approval settings of the owner', expected: undefined },
     { name: 'router profile', router: 'custom:channel-triage', expected: 'custom:channel-triage' },
@@ -2486,6 +2562,43 @@ function measurementFor(
 }
 
 describe('Conversation provider observation ingress', () => {
+  it.each(['debounced', 'held'] as const)('uses the retargeted binding at first admission for %s Session input', async delayed => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const harness = createIngressHarness({
+        availableSessionIds: ['session-1', 'session-2'],
+        sessionSummary: id => ({ id, state: 'idle', runtimeAvailability: { status: 'available' },
+          storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: now,
+          botPausedAt: delayed === 'held' && id === 'session-1' ? now : null }),
+      });
+      if (delayed === 'debounced') {
+        const binding = channelBinding();
+        harness.rows.set(binding.id, stateRow({ ...binding, payload: { ...binding.payload, inboundDebounceMs: 5_000 } }));
+      }
+      const input = observation({ messageRevision: `first-admission:${delayed}`, messageText: 'Use my current Session' });
+      await ingestConversationProviderObservationForInvocation(input, harness.context);
+      expect(harness.send).not.toHaveBeenCalled();
+      const before = retainedIngressObligation(harness.rows);
+      expect(before.value.payload).toMatchObject({ target: { sessionId: 'session-1' },
+        lifecycle: { phase: delayed === 'held' ? 'heldForBotPause' : 'debounceDue', attemptCount: 0 } });
+
+      supersedeBindingSessionTarget(harness.rows, 'session-2');
+      const dueAt = record(record(before.value.payload).lifecycle).dueAt;
+      if (typeof dueAt !== 'number') throw new Error('Expected retained input due time.');
+      vi.setSystemTime(dueAt);
+      await runConversationIngressDueWorkForInvocation({ now: Date.now() }, harness.context);
+
+      expect(harness.send).toHaveBeenCalledOnce();
+      expect(retainedIngressObligation(harness.rows).value).toMatchObject({
+        'session-id': 'session-2',
+        payload: { disposition: 'admitted', sessionInput: { sessionId: 'session-2' } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['direct', 'thread'] as const)('captures immediate %s Session input and settles it in two Collection batches', async endpoint => {
     const gets: string[] = [];
     const batches: string[][] = [];
@@ -2536,6 +2649,43 @@ describe('Conversation provider observation ingress', () => {
     }
   });
 
+  it('keeps the first admitted binding policy when the same message retries', async () => {
+    vi.useFakeTimers();
+    try {
+      const bindingReads: string[] = [];
+      const harness = createIngressHarness({
+        beforeCollectionGet: ({ rowId }) => {
+          if (rowId === 'binding-1') bindingReads.push(rowId);
+        },
+        sessionSendResults: [
+          { status: 'rejected', code: 'session_input_storage_unavailable' },
+          { status: 'accepted', localId: 'original-policy-input' },
+        ],
+      });
+      const input = observation({ messageRevision: 'admitted-policy-retry', messageText: 'Keep my question' });
+      await expect(ingestConversationProviderObservationForInvocation(input, harness.context))
+        .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled' });
+      const first = sentUserTextRequest(harness.send.mock.calls[0]?.[0]);
+      expect(first.source).toMatchObject({ requestedPermissionCeiling: 'read-only' });
+      expect(bindingReads).toEqual([]);
+
+      replaceBindingPermissionCeiling(harness.rows, 'yolo');
+      const retryAt = record(record(retainedIngressObligation(harness.rows).value.payload).lifecycle).dueAt;
+      if (typeof retryAt !== 'number') throw new Error('Expected retained input due time.');
+      vi.setSystemTime(retryAt);
+      await ingestConversationProviderObservationForInvocation(input, harness.context);
+
+      const replay = sentUserTextRequest(harness.send.mock.calls[1]?.[0]);
+      expect(replay).toMatchObject({ text: first.text, idempotencyKey: first.idempotencyKey, source: first.source });
+      expect(bindingReads).toEqual([]);
+      expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
+        disposition: 'admitted', sessionInput: { localId: 'original-policy-input' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses immediate Session input from the old endpoint when a thread child moves after rejoin', async () => {
     let movedChildId: string | undefined;
     const harness = createIngressHarness({
@@ -2567,6 +2717,15 @@ describe('Conversation provider observation ingress', () => {
     expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
       disposition: 'rejected', nonAdmission: { reason: 'targetUnavailable', senderFeedbackEligible: false },
     });
+  });
+
+  it('refuses chat ingress when the exact binding Session host is unavailable', async () => {
+    const harness = createIngressHarness();
+    const { forChannelIngress: _scoped, ...sessions } = harness.context.services.sessions;
+    const context = { ...harness.context, services: { ...harness.context.services, sessions } };
+    await expect(ingestConversationProviderObservationForInvocation(observation({ messageRevision: 'no-bound-service' }), context))
+      .rejects.toMatchObject({ code: 'plugin_session_scope_unavailable' });
+    expect(harness.send).not.toHaveBeenCalled();
   });
 
   it('holds a Bot paused after routing before it claims immediate Session input', async () => {
@@ -2626,6 +2785,54 @@ describe('Conversation provider observation ingress', () => {
       expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
         disposition: 'rejected', nonAdmission: { reason: 'targetUnavailable' },
       });
+    }
+  });
+
+  it('resumes a thread through its bound Session and replays its saved turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createIngressHarness({ connection: socketChannelConnection(), sessionSendResults: [
+        { status: 'accepted', localId: 'original-input' },
+        { status: 'outcomeUnknown', localId: 'resumed-input', code: 'transport_unknown' },
+        { status: 'alreadyAccepted', localId: 'resumed-input' },
+      ] });
+      const original = topicObservation('resume-scoped-original', undefined, 'Original question');
+      await ingestConversationProviderObservationForInvocation(original, harness.context);
+      const command = topicObservation('resume-scoped-command', undefined, '/resume');
+      const observed = fullTextIngress(command);
+      const input = { ...command, entry: { ...command.entry, observation: { kind: 'fullText' as const,
+        observation: { ...observed, message: { ...observed.message, id: 'resume-scoped-message' } },
+      } } };
+      const sessions = harness.context.services.sessions;
+      const unavailable = async () => { throw new Error('Expected the Channel-bound Session'); };
+      const readLatestTurn = vi.fn(async () => 'failed-turn');
+      const forChannelIngress = vi.fn(async (row: Parameters<NonNullable<PluginServices['sessions']['forChannelIngress']>>[0], sessionId?: string) => {
+        expect(sessionId).toBe('session-1');
+        expect(harness.rows.get(row.rowId)).toMatchObject({ revision: row.revision });
+        return { get: () => sessions.get('session-1'), readLatestTurn,
+          spawn: unavailable, unarchive: unavailable, readSpawnedTranscript: unavailable };
+      });
+      const context = { ...harness.context, services: { ...harness.context.services,
+        sessions: { ...sessions, get: unavailable, forChannelIngress },
+      } };
+
+      await expect(ingestConversationProviderObservationForInvocation(input, context))
+        .rejects.toMatchObject({ code: 'channels_ingress_admission_unsettled' });
+      const before = [...harness.rows.values()].find(row => record(row.value.payload).resumeWitness !== undefined);
+      const retryAt = record(record(before?.value.payload).lifecycle).dueAt;
+      if (typeof retryAt !== 'number') throw new Error('Expected retained resume due time.');
+      vi.setSystemTime(retryAt);
+      await runConversationIngressDueWorkForInvocation({ now: Date.now() }, context);
+
+      expect(forChannelIngress.mock.calls.map(([row]) => row.value['record-kind'])).toEqual(['binding', 'ingress-obligation']);
+      expect(readLatestTurn).toHaveBeenCalledOnce();
+      const first = sentUserTextRequest(harness.send.mock.calls[1]?.[0]);
+      const replay = sentUserTextRequest(harness.send.mock.calls[2]?.[0]);
+      expect(first.source).toMatchObject({ remoteApprovalMaxScope: 'off',
+        recovery: { kind: 'resume', turnId: 'failed-turn', originalLocalId: 'original-input' } });
+      expect(replay).toMatchObject({ idempotencyKey: first.idempotencyKey, source: first.source });
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -2763,7 +2970,7 @@ describe('Conversation provider observation ingress', () => {
       expect(obligations).toHaveLength(2);
       expect(obligations.every(row => row.value.terminal === false)).toBe(true);
       expect([...state.rows.values()].filter(row => row.value['record-kind'] === 'outward-delivery').map(row => row.value.payload))
-        .toMatchObject([{ content: { text: "I'm paused, so your message is held. I'll pick it up when I'm resumed." } }]);
+        .toMatchObject([{ source: { kind: 'controlResponse', controlKind: 'botPaused' } }]);
       botPausedAt = null;
       if (admission === 'resync') publishSession({ kind: 'resyncRequired', revision: '2' });
       else publishSession({ kind: 'upserted', revision: '2', item: sessionSummary('session-1') });
@@ -2775,6 +2982,57 @@ describe('Conversation provider observation ingress', () => {
     } finally {
       generation.abort();
       await running;
+    }
+  });
+
+  it('drains a parked input retargeted to an active Session while another binding stays paused', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const harness = createIngressHarness({
+        availableSessionIds: ['session-1', 'session-2'],
+        sessionSummary: id => ({ id, state: 'idle', runtimeAvailability: { status: 'available' },
+          storagePolicy: 'optional', encryptionMode: 'e2ee', updatedAtMs: now,
+          botPausedAt: id === 'session-1' ? now : null }),
+        execute: (actionId, input) => {
+          if (actionId !== 'session.transcript.get') throw new Error(`Unexpected Action: ${actionId}`);
+          return { ok: true, projection: 'externalShareableV1', sessionId: String(record(input).sessionId),
+            items: [], scannedThroughSeq: 0, hasMore: false };
+        },
+      });
+      const secondEndpoint = 'telegram:chat:101';
+      addBindingForEndpoint({ rows: harness.rows, bindingId: 'binding-2',
+        endpointId: secondEndpoint, sessionId: 'session-1' });
+      await ingestConversationProviderObservationForInvocation(observation({
+        messageRevision: 'stays-paused', messageText: 'Keep waiting',
+      }), harness.context);
+      vi.setSystemTime(now + 1);
+      await ingestConversationProviderObservationForInvocation(observation({
+        endpointId: secondEndpoint, occurrenceId: 'telegram:update:9002',
+        messageId: 'telegram:message:6', messageRevision: 'retargeted-hold', messageText: 'Use the active Session',
+      }), harness.context);
+      await runConversationIngressDueWorkForInvocation({}, harness.context);
+      const parked = [...harness.rows.values()].filter(row => row.value['held-bot-id'] === 'session-1');
+      expect(parked).toHaveLength(2);
+      expect(parked.every(row => record(record(row.value.payload).lifecycle).dueAt === null)).toBe(true);
+      expect(harness.send).not.toHaveBeenCalled();
+
+      const binding = jsonStateRow(harness.rows.get('binding-2'));
+      await expect(updateConversationBindingForInvocation(ConversationBindingUpdateInputV1Schema.parse({
+        bindingId: binding.rowId, expectedRevision: binding.revision,
+        target: { ...channelBinding().payload.target, sessionId: 'session-2' },
+      }), harness.context)).resolves.toMatchObject({ kind: 'updated' });
+      await runConversationIngressDueWorkForInvocation({ heldBotIds: ['session-1'] }, harness.context);
+
+      expect(harness.send).toHaveBeenCalledOnce();
+      expect(sentUserTextRequest(harness.send.mock.calls[0]?.[0]).text).toBe('Use the active Session');
+      expect(parked.map(({ rowId }) => harness.rows.get(rowId)?.value)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ 'binding-id': 'binding-1', 'held-bot-id': 'session-1', terminal: false }),
+        expect.objectContaining({ 'binding-id': 'binding-2', 'session-id': 'session-2', terminal: true,
+          payload: expect.objectContaining({ sessionInput: expect.objectContaining({ sessionId: 'session-2' }) }) }),
+      ]));
+    } finally {
+      vi.useRealTimers();
     }
   });
 
@@ -6691,12 +6949,14 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     }
     else { expect(archived).toBe(true); expect(harness.execute).not.toHaveBeenCalled(); }
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined);
-    if (mode === 'notify') expect(leader?.value).toMatchObject({ terminal: false, payload: { lifecycle: { phase: 'retryDue' } } });
+    // Without an address a phone can open, asking again changes nothing.
+    if (mode === 'notify') expect(leader?.value).toMatchObject({ terminal: true, payload: { lifecycle: { phase: 'terminal' } } });
     else if (mode === 'autoFix') expect(leader?.value).toMatchObject({ terminal: false, payload: { lifecycle: { phase: 'retryDue' } } });
     else expect(leader).toBeUndefined();
   });
 
-  it.each(['no phone', 'unknown', 'quiet'] as const)('sends one Notify push and settles its update when the outcome is %s', async outcome => {
+  it.each(['no phone', 'unknown', 'quiet', 'no Home address a phone can reach'] as const)('sends at most one Notify push and settles its update when the outcome is %s', async outcome => {
+    const reachable = outcome !== 'no Home address a phone can reach';
     const endpoint = { kind: 'githubPullRequest' as const, audience: 'shared' as const,
       id: 'github:repo:77:issue:5', parentId: '77', pullRequest: { repository: 'acme/widgets', number: 5 } };
     const input = observation({ occurrenceId: 'notify-retained', messageRevision: 'notify:1' });
@@ -6711,7 +6971,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     } } };
     let polls = 0;
     const harness = createIngressHarness({
-      sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
+      sessionSummary: id => ({ id, ...(reachable ? { address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' } } : {}),
         state: 'archived', runtimeAvailability: { status: 'unavailable', code: 'session_archived' },
         storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }),
       notificationSend: async () => ({ replayed: false, deliveries: outcome === 'quiet' ? []
@@ -6732,17 +6992,19 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined);
     if (!leader) throw new Error('Expected the retained Notify leader');
-    expect(harness.notify).toHaveBeenCalledTimes(1);
+    expect(harness.notify).toHaveBeenCalledTimes(reachable ? 1 : 0);
     expect(leader.value).toMatchObject({ terminal: true, payload: { lifecycle: { phase: 'terminal' } } });
-    const request = harness.notify.mock.calls[0]![0];
-    expect(request).not.toHaveProperty('type');
-    expect(request).toMatchObject({ clientRequestId: leader.rowId, categoryId: 'session-pull-request-updates',
-      data: { sessionId: 'session-1', serverId: 'srv_home', serverUrl: 'https://home.example' } });
-    expect(request.body).toContain('1 comment');
-    expect(request).not.toHaveProperty('itemId');
+    if (reachable) {
+      const request = harness.notify.mock.calls[0]![0];
+      expect(request).not.toHaveProperty('type');
+      expect(request).toMatchObject({ clientRequestId: leader.rowId, categoryId: 'session-pull-request-updates',
+        data: { sessionId: 'session-1', serverId: 'srv_home', serverUrl: 'https://home.example' } });
+      expect(request.body).toContain('1 comment');
+      expect(request).not.toHaveProperty('itemId');
+    }
     await runConversationIngressDueWorkForInvocation({ now: Date.now() }, harness.context);
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
-    expect(harness.notify).toHaveBeenCalledTimes(1);
+    expect(harness.notify).toHaveBeenCalledTimes(reachable ? 1 : 0);
     expect(harness.send).not.toHaveBeenCalled();
     expect(harness.execute).not.toHaveBeenCalled();
   });
@@ -6777,7 +7039,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     expect(record(harness.rows.get('binding-1')?.value.payload).enabled).toBe(false);
     expect(harness.send).not.toHaveBeenCalled();
     const leader = [...harness.rows.values()].find(row => record(row.value.payload).prUpdate !== undefined);
-    expect(leader?.value).toMatchObject({ terminal: false, payload: { lifecycle: { phase: 'retryDue' }, prUpdate: { events: [expect.objectContaining({ kind })] } } });
+    expect(leader?.value).toMatchObject({ terminal: true, payload: { lifecycle: { phase: 'terminal' }, prUpdate: { events: [expect.objectContaining({ kind })] } } });
   });
 
   it('recovers pre-freeze retained evidence after the provider replaces that revision without losing either accepted input', async () => {
@@ -7155,7 +7417,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     let polls = 0;
     let emitFeedback = true;
     const harness = createIngressHarness({
-      settingsValues: { 'pr-watch-fix-attempt-limit': 3 },
+      sessionFixRounds: 3,
       notificationSend: async () => ({ deliveries: [], replayed: false }),
       sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
         state: 'idle', runtimeAvailability: { status: 'available' }, storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }),
@@ -7315,7 +7577,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     let incoming: 'comment' | 'own' | 'other' | 'unknown' | 'passed' | 'merged' = 'comment';
     const results = new Map<string, JsonValue>();
     const harness = createIngressHarness({
-      settingsValues: { 'pr-watch-fix-attempt-limit': limit },
+      sessionFixRounds: limit,
       notificationSend: async () => ({ deliveries: [], replayed: false }),
       sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
         state: 'idle', runtimeAvailability: { status: 'available' }, storagePolicy: 'optional', encryptionMode: 'plain', updatedAtMs: 1 }),

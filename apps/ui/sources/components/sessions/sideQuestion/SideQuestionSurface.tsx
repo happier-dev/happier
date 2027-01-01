@@ -308,6 +308,7 @@ function SideQuestionBody(
   // The surface's words stand on the composer field's own text inset (optical alignment with the typed line).
   const insetX = resolveComposerCardContentInsetX(theme, windowWidth);
   const source = useSessionTranscriptSource();
+  const { ownerAccountId } = source.useAuthorship();
   const writeClipboard = useClipboardWrite(serverId ?? source.serverId);
   const interaction = source.useInteraction();
   const parentMetadata = source.useMetadata();
@@ -335,11 +336,12 @@ function SideQuestionBody(
       : [
       ...resolveExecutionRunVisibleMessages({
         runId: run.runId,
+        ownerAccountId,
         messages: NO_MESSAGES,
         focusedMessages: sidechainMessages,
       }),
     ],
-    [answeredAtMs, isPrivate, privateText, run.runId, run.sidechainId, sidechainMessages],
+    [answeredAtMs, isPrivate, ownerAccountId, privateText, run.runId, run.sidechainId, sidechainMessages],
   );
   const hydrating =
     messages.length === 0 && (isPrivate

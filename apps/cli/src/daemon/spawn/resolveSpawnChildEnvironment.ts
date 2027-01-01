@@ -192,16 +192,17 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
     } }),
     ...(input.pluginRuntimeRegistry ? { catalogSnapshot: input.pluginRuntimeRegistry.contributes } : {}),
   };
-  if (input.memberAgentCliLaunch && input.pluginRuntimeRegistry
+  const memberUsesSuppliedDefinition = Boolean(input.memberAgentCliLaunch && input.suppliedDefinition);
+  if (input.memberAgentCliLaunch && !memberUsesSuppliedDefinition && input.pluginRuntimeRegistry
     && !requiresAgentSessionCli(input.agentId, input.pluginRuntimeRegistry)) return { ok: true };
   let launchSpec: AgentCliLaunchSpec | null;
   try {
-    launchSpec = input.memberAgentCliLaunch ? await resolveMemberRunnableAgentCliLaunch({
+    launchSpec = input.memberAgentCliLaunch && !memberUsesSuppliedDefinition ? await resolveMemberRunnableAgentCliLaunch({
       agentId: input.agentId, runtimeSpec: resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions),
       processEnv: resolutionOptions.processEnv, memberLaunch: input.memberAgentCliLaunch,
     }) : await resolveAgentCliLaunchSpecForSession(input.agentId, {
       ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
-      suppliedDefinition: input.suppliedDefinition, signal: input.signal,
+      suppliedDefinition: input.suppliedDefinition, memberLaunch: input.memberAgentCliLaunch, signal: input.signal,
       hostProcessEnv: input.hostProcessEnv ?? (input.profileEnvironmentVariables ? input.processEnv : undefined),
     });
   } catch (error) {
@@ -337,6 +338,7 @@ export async function resolveSpawnChildEnvironment(params: {
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
   signal?: AbortSignal;
   admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
+  suppliedDefinition?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['suppliedDefinition'];
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
@@ -398,6 +400,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   memberAgentCliLaunch?: MemberAgentCliLaunchContext;
   signal?: AbortSignal;
   admittedAgentCliLaunch?: AdmittedSpawnAgentCliLaunch;
+  suppliedDefinition?: Parameters<typeof resolveAgentCliLaunchSpecForSession>[1]['suppliedDefinition'];
   savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
   happyHomeDir?: string;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
@@ -717,7 +720,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     return validateSpawnAgentCliLaunch({ agentId, processEnv, options: params.options,
       ...(Object.keys(expandedProfileEnv).length ? { hostProcessEnv: params.processEnv } : {}),
       admittedPresetEnvironment: params.admittedPresetEnvironment, presetLaunchValues: profileEnv,
-      memberAgentCliLaunch: params.memberAgentCliLaunch, signal: params.signal,
+      memberAgentCliLaunch: params.memberAgentCliLaunch, suppliedDefinition: params.suppliedDefinition, signal: params.signal,
       pluginRuntimeRegistry: params.pluginRuntimeRegistry,
       savedSecretOperationContext: params.savedSecretOperationContext });
   }

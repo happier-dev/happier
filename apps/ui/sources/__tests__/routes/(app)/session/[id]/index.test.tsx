@@ -116,7 +116,7 @@ function enableCockpit() {
     storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
 }
 
-function rememberSurface(surface: 'tabs' | 'git') {
+function rememberSurface(surface: 'browse' | 'git') {
     const scope = getActiveServerAccountScope();
     if (!scope) throw new Error('Expected restored Account scope');
     const key = buildRealmQualifiedMobileSurfaceStorageKey('session', scope, 'session-1');
@@ -212,12 +212,12 @@ describe('session route index', () => {
     it('restores only the route Account realm-qualified mobile surface, never the legacy bare entry', async () => {
         enableCockpit();
         routeParams.serverId = runtime.serverId;
-        rememberSurface('tabs');
+        rememberSurface('browse');
         const screen = await renderRoute();
         const shells = screen.findAllByType(SessionCockpitShell);
 
         expect(shells).toHaveLength(1);
-        expect(shells[0]?.props.surface).toBe('tabs');
+        expect(shells[0]?.props.surface).toBe('browse');
     });
 
     it('rehydrates when active server listener reports a new generation', async () => {
@@ -252,6 +252,15 @@ describe('session route index', () => {
             expect(hosts).toHaveLength(1);
             expect(hosts[0]?.props.contentOverride).toBeTruthy();
         });
+    });
+
+    it('opens the chat when the route names a message, although another page was shown last', async () => {
+        enableCockpit();
+        routeParams = { id: 'session-1', serverId: runtime.serverId, jumpSeq: '7' };
+        rememberSurface('git');
+        const screen = await renderRoute();
+
+        expect(screen.findByType(SessionCockpitShell).props).toMatchObject({ surface: 'chat', jumpToSeq: 7 });
     });
 
     it('keeps the cockpit terminal surface when the viewed session server enables terminal', async () => {

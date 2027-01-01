@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as tar from 'tar';
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,6 +16,7 @@ vi.mock('@happier-dev/release-runtime/github', () => ({
 }));
 
 import { prepareFirstPartyComponentPayloadFromGitHubRelease } from './prepareFirstPartyComponentPayloadFromGitHubRelease.js';
+import { createMinisignTestSigner } from '../../../../scripts/testing/releaseArtifactFixtures.mjs';
 afterEach(() => vi.clearAllMocks());
 
 describe('optional runtime release pinning', () => {
@@ -33,17 +34,13 @@ describe('optional runtime release pinning', () => {
       const archive = await readFile(join(scratch, archiveName));
       const checksums = `${createHash('sha256').update(archive).digest('hex')}  ${archiveName}\n`;
       // Exercise the real verifier with an ephemeral publisher key; only the GitHub API is mocked.
-      const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-      const keyId = Buffer.from('0123456789abcdef', 'hex');
-      const rawKey = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url');
-      const minisignPubkeyFile = `untrusted comment: fixture\n${Buffer.concat([Buffer.from('Ed'), keyId, rawKey]).toString('base64')}\n`;
-      const signature = sign(null, Buffer.from(checksums), privateKey);
-      const globalSignature = sign(null, Buffer.concat([signature, Buffer.from('fixture')]), privateKey);
-      const sigFile = `untrusted comment: fixture\n${Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64')}\ntrusted comment: fixture\n${globalSignature.toString('base64')}\n`;
+      const signer = createMinisignTestSigner();
+      const minisignPubkeyFile = signer.publicKeyFile;
+      const sigFile = signer.sign(checksums);
       const setAssets = (bytes: Buffer, signatureText = sigFile) => fetchGitHubReleaseByTagMock.mockResolvedValue({ assets: [
         { name: archiveName, browser_download_url: `data:application/octet-stream;base64,${bytes.toString('base64')}` },
         { name: checksumsName, browser_download_url: `data:text/plain,${encodeURIComponent(checksums)}` },
-        { name: `${checksumsName}.minisig`, browser_download_url: `data:text/plain,${encodeURIComponent(signatureText)}` },
+        { name: `${checksumsName}.minisig2`, browser_download_url: `data:text/plain,${encodeURIComponent(signatureText)}` },
       ] });
       const params = { componentId, versionId, channel: 'preview', os: 'linux', arch: 'x64', minisignPubkeyFile } as const;
       setAssets(archive);
@@ -68,7 +65,7 @@ describe('optional runtime release pinning', () => {
     const version = '0.2.12-preview.2';
     fetchGitHubReleaseByTagMock.mockResolvedValue({ assets: [
       `checksums-${componentId}-v${version}.txt`,
-      `checksums-${componentId}-v${version}.txt.minisig`,
+      `checksums-${componentId}-v${version}.txt.minisig2`,
       `${componentId}-v${version}-linux-x64.tar.gz`,
     ].map((name) => ({ name, browser_download_url: 'data:text/plain,invalid-signature' })) });
     await expect(prepareFirstPartyComponentPayloadFromGitHubRelease({

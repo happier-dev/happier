@@ -124,6 +124,7 @@ export type DaemonRunningInspection =
     status: 'running';
     state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>;
     machineControlReady?: boolean;
+    controlVerified?: true;
   };
 
 async function inspectDaemonLockStartupProgress(): Promise<{ status: 'starting'; pid: number } | null> {
@@ -155,7 +156,10 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
         if (presence.status === 'running') {
           return state.httpPort === 0
             ? { status: 'starting', state, processPresent: true }
-            : { status: 'running', state, machineControlReady: presence.machineControlReady };
+            : {
+              status: 'running', state, machineControlReady: presence.machineControlReady,
+              ...(presence.controlVerified ? { controlVerified: true } : {}),
+            };
         }
         if (presence.status === 'unverified') return { status: 'starting', state };
       }
@@ -184,7 +188,10 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   if (presence.status === 'running') {
     return state.httpPort === 0
       ? { status: 'starting', state, processPresent: true }
-      : { status: 'running', state, machineControlReady: presence.machineControlReady };
+      : {
+          status: 'running', state, machineControlReady: presence.machineControlReady,
+          ...(presence.controlVerified ? { controlVerified: true } : {}),
+        };
   }
   if (presence.status === 'unverified') return { status: 'starting', state };
   // A different successor may own the lock before publishing. The stale PID's
@@ -241,7 +248,7 @@ export async function throwIfDaemonStopRefused(reply: unknown, pid?: number): Pr
     for (const entry of reply.sessionResults) {
       if (typeof entry?.sessionId !== 'string') continue;
       const parsed = StopSessionResultSchema.safeParse(entry.result);
-      if (parsed.success && parsed.data.status === 'incomplete') {
+      if (parsed.success && (parsed.data.status === 'incomplete' || parsed.data.status === 'requested')) {
         incompleteSessions.push({ sessionId: entry.sessionId, result: parsed.data });
       }
     }
@@ -304,7 +311,7 @@ export type DaemonStopSessionProcess = Readonly<{ pid: number; owner: ProcessOwn
 export type DaemonStopSessionSurvivor = DaemonStopSessionProcess & Readonly<{ reasonCode: string }>;
 type DaemonStopIncompleteSession = Readonly<{
   sessionId: string;
-  result: Extract<StopSessionResult, { status: 'incomplete' }>;
+  result: Extract<StopSessionResult, { status: 'incomplete' | 'requested' }>;
 }>;
 
 export type DaemonStopResult = Readonly<
@@ -340,7 +347,7 @@ export class DaemonStopIncompleteError extends Error {
       ? `; Session processes still running: ${input.survivors.map(survivor => `PID ${survivor.pid}`).join(', ')}`
       : '';
     const sessions = input.incompleteSessions?.length
-      ? `; Sessions with incomplete cleanup: ${input.incompleteSessions.map(({ sessionId, result }) => `${sessionId} (${result.reason})`).join(', ')}`
+      ? `; Sessions with incomplete cleanup: ${input.incompleteSessions.map(({ sessionId, result }) => `${sessionId} (${result.status === 'requested' ? 'still stopping' : result.reason})`).join(', ')}`
       : '';
     const recovery = input.incompleteSessions
       ? `. The daemon is still running. Check the Sessions and retry, or run \`${readCliToolName()} daemon stop\` to stop only the daemon.`

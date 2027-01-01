@@ -40,6 +40,7 @@ import type { HappierStoredImageHost } from '../presentation/content/StoredImage
 import type { DragSourceProps, DropTargetProps } from '../components/EntityDragDrop.js';
 import type { EntityFlatReorderListProps } from '../components/EntityFlatReorderList.js';
 import type { PluginUiWidgetAreaPortV1 } from '../hostApi/widgetArea.public.js';
+import type { HostSessionStartMachine, HostSessionStartReadiness, HostSessionStartSetup, HostSessionStartSetupBlock } from '../hostApi/sessionStartReadiness.public.js';
 import type { HostTaskOwnWork } from '../hostApi/taskOwnWork.public.js';
 import type { HostTaskShareSheet } from '../hostApi/taskShareSheet.public.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
@@ -161,8 +162,12 @@ export type PluginUiWidgetAreaPresentation = Readonly<{
   testID?: string;
 }>;
 
-/** A fact on the line under a detail's title; one with `onPress` leads to the thing it names ("Part of New checkout"). */
-export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; onPress: () => void }>;
+/**
+ * A fact on the line under a detail's title; one with `onPress` leads to the thing it names ("Part of New checkout").
+ * `prefix` holds plain words before the link ("From" before a conversation's name), so only the name is the link.
+ * `place` marks what the item stands inside ("Part of New checkout"): where a bar above names it, the way there is the bar's.
+ */
+export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; prefix?: string; place?: true; onPress: () => void }>;
 
 /**
  * Why an item is asking for its reader, said once as the first fact of its header's line: one word in the attention
@@ -353,6 +358,8 @@ export type PluginUiPresentationHost = Readonly<{
     control: PluginUiActionControl | null;
     presentation: PluginUiActionControlPresentation;
     reviewedInput?: JsonValue;
+    /** The height of the Buttons it stands beside; the host's page control height when absent. */
+    size?: 'normal' | 'small' | 'sheet';
   }>): ReactElement | null;
   /** Host-private synchronous press scope; never carried by public Host API requests. */
   runPress?(event: unknown, invoke: () => unknown): unknown;
@@ -362,6 +369,9 @@ export type PluginUiPresentationHost = Readonly<{
   taskOwnWork?: HostTaskOwnWork;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
+  /** Same-realm hook: what the start window says about a Machine now. */
+  useSessionStartReadiness?(machine: HostSessionStartMachine): HostSessionStartReadiness | null;
+  useSessionStartSetupReadiness?(setup: HostSessionStartSetup | null): readonly HostSessionStartSetupBlock[];
   artifactCovers?: ArtifactCoverPresenter;
   /** Renders the Home’s wake steps for the opened connection. */
   renderChannelWake?(input: Readonly<{
@@ -523,18 +533,24 @@ export type PluginUiPresentationHost = Readonly<{
    * The app's one Run report card for an exact Run in the mount's Account. The host reads the retained report;
    * `fallback` is drawn while it has none. No report content crosses this port.
    */
+  renderReturnedArtifactPreview?(input: import('../components/ReturnedArtifactPreview.js').ReturnedArtifactPreviewProps): ReactNode;
   renderWorkerUpdateCard?(input: import('../components/WorkerUpdateCard.js').WorkerUpdateCardProps): ReactNode;
   /**
    * The app's one Discussion timeline and composer for an item-anchored thread in the mount's Account.
    * Keys, decryption, audience and admission stay with the Discussions owner.
    */
   renderAnchoredDiscussionThread?(input: Omit<import('../components/AnchoredDiscussionThread.js').AnchoredDiscussionThreadProps, 'fallback'>): ReactNode;
+  /** The app's one-by-one walk over comments from elsewhere: its lead, its cards and the message at the end. */
+  renderCommentWalk?(input: import('../components/CommentWalk.js').CommentWalkProps): ReactNode;
   renderTaskPersonTop?(input: import('../components/TaskPersonTop.js').TaskPersonTopProps): ReactNode;
+  renderTaskWorkerScreens?(input: import('../components/TaskWorkerScreens.js').TaskWorkerScreensProps): ReactNode;
   /** The first readable question a Session waits with, answered through the Session's own card and grants. */
   renderSessionQuestion?(input: import('../components/SessionQuestion.js').SessionQuestionProps): ReactNode;
   /** One incumbent checklist owns selection, disclosure and log-body presentation. */
   renderPlanChecklistCard?(input: Omit<PlanChecklistCardProps, 'fallback'>): ReactNode;
   renderPageAsideColumns?(input: Omit<PageAsideColumnsProps, 'fallback'>): ReactNode;
+  /** Hook: whether the message field this page opened stands over it. */
+  usePageFieldOpen?(): boolean;
   renderPagePinnedBar?(input: Omit<PagePinnedBarProps, 'fallback'>): ReactNode;
   /** The existing native alpha-mask leaf; web uses the shared CSS mask directly. */
   renderHorizontalScrollEdgeMask?(input: import('../components/HorizontalScrollEdgeMask.js').HorizontalScrollEdgeMaskProps): ReactNode;
@@ -551,6 +567,8 @@ export type PluginUiPresentationHost = Readonly<{
   localDateTimePicker?: import('../presentation/form/LocalDateTimeField.js').HappierLocalDateTimePickerHost;
   /** Qualified row destinations use the incumbent workspace owner; absent hosts keep ordinary activation. */
   renderDestinationRow?(input: NavigationListDestination & Readonly<{
+    /** The row's own title: what the carried card and a composer mention call it. */
+    title?: string;
     children: ReactNode;
     /** Collection rows retain their List.Item menu owner and merge the host's destination actions there. */
     renderWithSecondaryActions?(actions: Readonly<{
@@ -910,6 +928,11 @@ const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
 /** The channel apps this Home runs itself; none where the host doesn't offer them. */
 export function useHomeChannelApps(): PluginUiHomeChannelApps {
   return useOptionalPluginUiPresentationHost()?.useHomeChannelApps?.() ?? NO_HOME_CHANNEL_APPS;
+}
+
+/** Whether the message field this page opened stands over it; the page then leaves acting to the field. */
+export function usePageFieldOpen(): boolean {
+  return useOptionalPluginUiPresentationHost()?.usePageFieldOpen?.() ?? false;
 }
 
 /** Native plugin surfaces use the app's Settings destination owner. */

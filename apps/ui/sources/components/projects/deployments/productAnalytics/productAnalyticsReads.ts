@@ -28,6 +28,8 @@ import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { funnelConversionRate, productAnalyticsBreakdownLimit } from '@happier-dev/plugins-telemetry/capture-views';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { bindProductAnalyticsReadingV1, type ProductAnalyticsSelectionV1 } from '@happier-dev/database-protocol/v1';
+import type { QualifiedCheckSource } from '@/components/workflows/checks/viewCheck';
 import { readTelemetryVisitBounceRateV1 } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { HappyError } from '@/utils/errors/errors';
@@ -242,7 +244,7 @@ function productOverviewInput(selection: ProductSelection) {
   return { ...productTrendInput(selection, 'visitors'), limit: ROWS + 1, includeVisitMetrics: true as const };
 }
 
-export function productViewQuery(input: Readonly<{
+function productViewQuery(input: Readonly<{
   selection: ProductSelection;
   choice: ProductViewChoice;
   address: NonNullable<TelemetryCaptureReads['analyticsViewSource']>['address'];
@@ -282,6 +284,23 @@ export function productViewQuery(input: Readonly<{
       } as const;
     }
   }
+}
+
+export function productViewSelection(input: Parameters<typeof productViewQuery>[0]): ProductAnalyticsSelectionV1 | null {
+  const view = productViewQuery(input);
+  if (!view) return null;
+  return {
+    source: { kind: 'product-analytics', query: view.query,
+      ...(input.collectorMachineId ? { collectorMachineId: input.collectorMachineId } : {}) },
+    presentation: { kind: 'chart', measure: view.measure },
+  };
+}
+
+export function productAnalyticsCheckSource(input: Parameters<typeof productViewQuery>[0]): QualifiedCheckSource | null {
+  const selected = productViewSelection(input);
+  const binding = selected && bindProductAnalyticsReadingV1(selected);
+  return binding ? { kind: 'qualified', binding,
+    ...(input.collectorMachineId ? { machineId: input.collectorMachineId } : {}) } : null;
 }
 
 const EVENT_NAMES_LIMIT = Math.min(50, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1);

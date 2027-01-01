@@ -121,7 +121,7 @@ describe('workflow trigger Action boundary', () => {
       expect(AutomationDeleteResponseSchema.safeParse({ ok: true, removedRevision }).success).toBe(false);
     }
     expect(WorkflowTriggerRemoveResultV1Schema.safeParse({ ...deleted, extra: true }).success).toBe(false);
-    expect(AutomationDeleteResponseSchema.safeParse({ ok: true, extra: true }).success).toBe(false);
+    expect(AutomationDeleteResponseSchema.parse({ ok: true, extra: true })).toEqual({ ok: true });
   });
   it('distinguishes unavailable PR links from a successfully empty projection', () => {
     const unavailable = { sessionId: 'session-one', sets: [], pullRequestLinks: { status: 'unavailable', code: 'target_unavailable' } };

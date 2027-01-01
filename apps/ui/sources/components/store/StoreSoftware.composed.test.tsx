@@ -1,7 +1,7 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import sodium from 'libsodium-wrappers';
 import axios from 'axios';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema,
     PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -12,8 +12,9 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
     projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1,
-    verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -49,7 +50,6 @@ const [{ createCliActionExecutorHarness }, { createHostActionOperationRuntime },
     import('../../../../cli/src/machines/setup/composeMachineSetup'),
     import('../../../../cli/src/machines/setup/prepareMachineSetupPlan'),
 ]);
-await sodium.ready;
 const { storage } = await import('@/sync/domains/state/storage');
 const { StoreKindScreen } = await import('./StoreKindScreen');
 const { getServerProfileById, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -798,9 +798,9 @@ it.each([
     const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
     const account = await captureLazyActionAccountContext(homeId);
     onTestFinished(() => account.dispose());
-    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const readMachine = (machineId: string) => ({ ...createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }),
-        installationPublicKey: encodeBase64(installationKey.publicKey, 'base64') });
+        installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url') });
     network.setHttpResponder(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, readMachine);
@@ -907,7 +907,7 @@ it.each([
         const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
         if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an authenticated Account Machine invocation');
         const deploymentPreparationAdmission = projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope });
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'software-test-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'test-installation'), binding: {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'software-test-authorization', installationRecipient: installationRecipientAnswerFixture(installationKey, 'test-installation'), binding: {
             accountId: 'alice', authentication, serverIdentityId: target.machine.serverIdentityId,
             machineId: envelope.target.machineId, custodianAccountId: 'alice', installationId: 'test-installation',
             accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId, target: envelope.target,
@@ -942,7 +942,7 @@ it.each([
             }
             const requester = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
                 machineId: authorization.binding.machineId, installationId: 'test-installation', serverIdentityId: target.machine.serverIdentityId,
-                installationXWing: installationXWingFixture(installationKey.privateKey), includeInvocation: true });
+                installationXWing: installationXWingFixture(installationKey.secretKey), includeInvocation: true });
             confirmation ??= requester?.invocation?.presentUserConfirmation;
             const execution = await receiver.execute(actionId, envelope.input, { surface: 'ui', authority: 'present_user',
                 serverId: homeId, serverIdentityId: target.machine.serverIdentityId, runtimeAccountId: target.scope.accountId,
@@ -950,7 +950,7 @@ it.each([
                 ...(requester?.invocation?.presentUserConfirmation ? { presentUserConfirmation: requester.invocation.presentUserConfirmation } : {}),
                 actionRequestId: envelope.requestId, externalActionTarget: envelope.target, externalActionExecutionAuthorization: authorization,
                 signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
-                    actionId, input, target, authorizationToken: authorization.token, privateKey: installationKey.privateKey }) });
+                    actionId, input, target, authorizationToken: authorization.token, privateKey: installationKey.secretKey }) });
             return { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
         },
     });

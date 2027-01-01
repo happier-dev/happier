@@ -1,3 +1,4 @@
+import { writeGiverAnswer } from '@/sync/domains/discussions/discussionAskedRequests';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
@@ -365,6 +366,10 @@ describe('one Inbox row projection', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ producer: 'live', type: 'update', view: 'updates', read: false,
             source: { kind: 'execution_run', id: run.runId, onceDeliveries: [onceDelivery] } });
+        // A Run that ended no longer draws the working spinner beside its mark; a Run at work does.
+        expect(rows[0]?.phase).toBeUndefined();
+        expect(buildInboxItems({ ...emptyInput, executionRuns: [{ ...entry, onceDeliveries: [],
+            run: { ...run, status: 'running', finishedAtMs: undefined } }] })[0]?.phase).toBe('live');
         const laterReceipt = RunFollowOccurrenceV1Schema.parse({ ...onceDelivery,
             original: { ...onceDelivery.original, terminalEventId: 'terminal-two' } });
         const changed = buildInboxItems({ ...emptyInput, executionRuns: [{ ...entry, onceDeliveries: [laterReceipt] }] }, rows);
@@ -472,7 +477,7 @@ describe('one Inbox row projection', () => {
         const message = DiscussionOpenedMessageV1Schema.parse({ ...committed,
             content: committed.content.t === 'plain' ? committed.content.v : null,
             messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'thread' }, committed) });
-        const source = (opened = message, discussion = summary, type: 'mention' | 'decision' = 'mention') => ({ scope,
+        const source = (opened = message, discussion = summary, type: 'mention' | 'decision' | 'update' = 'mention') => ({ scope,
             entries: [{ discussion, occurrences: [{ message: opened, type }] }] });
         const before = buildInboxItems({ ...emptyInput, discussions: source() });
         const mention = before.find(item => item.view === 'mentions');
@@ -481,6 +486,13 @@ describe('one Inbox row projection', () => {
             author: resolveAccountActorPresentation({ ...committed.accountActor!, serverId: scope.serverId }, scope),
             discussion: { messageRef: message.messageRef, anchor: summary.anchor } });
         expect(mention?.pageRoute).toBe('/discussions/thread?serverId=home-b&messageId=actual-mention');
+        const forwarded = DiscussionOpenedMessageV1Schema.parse({ ...message, mentionedAccountIds: [], content: {
+            v: 1, parts: [{ t: 'text', text: 'Try the later train.' }], forwardedGuest: { name: 'Lea' },
+        } });
+        const guestRows = buildInboxItems({ ...emptyInput, discussions: source(forwarded, summary, 'update') }, before);
+        expect(guestRows[0]?.author).toEqual({ name: 'Lea' });
+        expect(guestRows[0]?.excerpt).toContain(t('teams.role.guest'));
+        expect(guestRows[0]?.excerpt).toContain('Try the later train.');
         const namedDocSource = { ...source(), docDisplayNames: new Map([['plan-doc', 'Release guide']]) };
         const namedDoc = buildInboxItems({ ...emptyInput, discussions: namedDocSource }, before);
         expect(namedDoc[0]).toMatchObject({ title: 'Release guide', source: { displayName: 'Release guide' } });
@@ -582,7 +594,32 @@ describe('one Inbox row projection', () => {
         expect(read.updates.filter(item => !item.read)).toEqual([]);
         expect(read.count).toBe(0);
     });
-    it('opens a mention in a Task’s comments on that Task, in the Tasks page with it selected', () => {
+    it('leaves the giver’s own answer to the row of the question they gave away', () => {
+        const scope = { serverId: 'home-b', accountId: 'me' };
+        const summary = DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'alice', encryptionMode: 'plain',
+            anchor: null, access: 'edit', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Your pick',
+            latestMessage: { id: 'm3', localId: null, seq: 3, authorAccountId: 'alice', accountActor: null, producerV1: null, createdAt: 3 },
+            messageSeq: 3, lastReadSeq: 1, unreadCount: 2, unreadMentionCount: 1, recentAuthorAccountIds: [], archivedAt: null,
+            capabilities: { postMessages: true, rename: false, archive: false, restore: false, askAgent: true, sendToSession: true, manageAccess: false, leave: true } });
+        const opened = (fields: object, parts: readonly object[]) => {
+            const committed = DiscussionMessageV1Schema.parse({ discussionId: 'thread', authorAccountId: 'alice', accountActor: null, producerV1: null,
+                mentionedAccountIds: [], createdAt: 2, content: { t: 'plain', v: { v: 1, parts } }, ...fields });
+            return DiscussionOpenedMessageV1Schema.parse({ ...committed, content: committed.content.t === 'plain' ? committed.content.v : null,
+                messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'thread' }, committed) });
+        };
+        const asked = opened({ id: 'm2', localId: null, seq: 2, mentionedAccountIds: ['me'] }, [
+            { t: 'mention', participant: { kind: 'account', accountId: 'me' } }, { t: 'text', text: '\n' }, { t: 'text', text: 'Which colour?' }]);
+        const reply = (parts: readonly object[]) => opened({ id: 'm3', localId: null, seq: 3, replyTarget: { kind: 'message', messageId: 'm2' } }, parts);
+        const rows = (parts: readonly object[], read = false) => buildInboxItems({ ...emptyInput, discussions: { scope, entries: [{
+            discussion: read ? { ...summary, lastReadSeq: 2, unreadCount: 1, unreadMentionCount: 0 } : summary,
+            occurrences: [{ message: reply(parts), type: 'update' as const }, ...(read ? [] : [{ message: asked, type: 'mention' as const }])] }] } });
+        expect(rows(writeGiverAnswer('Answered', 'Blue').parts).map(item => item.focus)).toEqual([expect.objectContaining({ messageId: 'm2' })]);
+        // Also once the question was read: only the answer is still unread then.
+        expect(rows(writeGiverAnswer('Answered', 'Blue').parts, true)).toEqual([]);
+        // Anything else they write there is news as always.
+        expect(rows([{ t: 'text', text: 'Blue' }]).map(item => item.view).sort()).toEqual(['needs_you', 'updates']);
+    });
+    it('opens a mention in a Task’s comments on that Task, in the Tasks page with it selected and at that comment', () => {
         const scope = { serverId: 'home-b', accountId: 'me' };
         const entry = { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'task-7' };
         const summary = DiscussionOpenedSummaryV1Schema.parse({ id: 'task-thread', ownerAccountId: 'me', encryptionMode: 'plain',
@@ -599,7 +636,7 @@ describe('one Inbox row projection', () => {
             messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'task-thread' }, committed) });
         const [mention] = buildInboxItems({ ...emptyInput, discussions: { scope, entries: [{ discussion: summary, occurrences: [{ message, type: 'mention' }] }] } });
         expect(mention?.focus).toEqual({ kind: 'discussion', serverId: 'home-b', id: 'task-thread', messageId: 'mention' });
-        expect(mention?.pageRoute).toBe('/plugins/happier.triage/tasks/e%2Chappier.triage%2Cinternal%2Ctask%2Cpersonal%2Ctask-7');
+        expect(mention?.pageRoute).toBe('/plugins/happier.triage/tasks/e%2Chappier.triage%2Cinternal%2Ctask%2Cpersonal%2Ctask-7?commentId=mention');
     });
     it.each(['blocked', 'decision', undefined] as const)('projects the canonical pending question subtype %s', async type => {
         const current = await input({ pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
@@ -630,6 +667,16 @@ describe('one Inbox row projection', () => {
         const unavailable = await input({ pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1 });
         expect(unavailable.sessionPresentation.sessionsNeedingAttention[0]?.pendingUserActions).toEqual([]);
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
+    });
+
+    it('puts a way to help among the decisions that need the person, never among the alerts', () => {
+        const artifact = createAccountNoticeArtifactFixture({ header: { type: 'update', page: undefined,
+            source: { kind: 'host', topic: 'work_suggestion', sourceInstanceId: 'catalogue', subject: 'photos', operation: { kind: 'new_session', target: { serverId: 'home-a' } } },
+            suggestion: { itemTitle: 'Upload the photos', sessionTitle: 'Spring catalogue', reason: { kind: 'item_blocked', sinceMs: 40, statusReason: null },
+                fingerprint: 'stuck', observation: { runId: 'run-1', stepId: 'read-work-state' }, observedAtMs: 45 } } });
+        const items = buildInboxItems({ ...emptyInput, notices: [{ artifact, header: artifact.header }] });
+        expect(items).toMatchObject([{ view: 'needs_you', type: 'decision' }]);
+        expect(countInboxNeedsYouByKind({ items, openApprovals: [], actionOperationEntries: [] } as never)).toMatchObject({ decisions: 1, alerts: 0 });
     });
 
     it.each([undefined, true] as const)('opens a managed computer notice on its source Home and uses local names (grant changed: %s)', grantChanged => {
@@ -805,6 +852,24 @@ describe('one Inbox row projection', () => {
         expect(row({})).toMatchObject({ title: t('visitorVersions.questionNoticeUnnamed', { change: 'gift-note' }), context: t('visitorVersions.questionNoticeBodyHere') });
     });
 
+    it('shows a private decision update without saying what was chosen', async () => {
+        const current = await input();
+        const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type: 'update',
+            source: { kind: 'host', topic: 'deployment_version_answer' },
+            page: { kind: 'host', page: 'deployment_version_answer', versionKey: 'gift-note', deciderAccountId: 'nora',
+                environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
+        const notices = [{ artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }];
+        const row = (known: Partial<Parameters<typeof buildInboxItems>[0]>) => buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', notices, ...known })[0];
+        expect(row({})).toMatchObject({ view: 'updates', title: 'Somebody decided about “gift-note”', context: 'You asked for this decision.' });
+        expect(row({
+            reviewRequesterNames: new Map([['account:nora', 'Nora']]),
+            deploymentQuestionSubjects: new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop' }]]),
+        })).toMatchObject({
+            title: 'Nora decided about “A note with a gift”',
+            context: joinHappierFacts('You asked for this decision.', 'Shop'),
+        });
+    });
+
     it('says what a test brought back, and warns while it still runs', async () => {
         const current = await input();
         const { createVisitorReading } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
@@ -812,7 +877,7 @@ describe('one Inbox row projection', () => {
         const reading = createVisitorReading('one-winner', ['original', 'b']);
         const subjects = new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop', choices: [choice('original'), choice('b')],
             rounds: [{ state: 'settled' as const, choice: { kind: 'ask' as const }, measures: reading.measures, comparison: { ...reading.comparison, testId: 'test-1', round: 2, allocationRevision: 1, arrival: [], display: [] } }] }]]) as never;
-        const row = (warning?: 'worse' | 'few', deploymentQuestionSubjects = subjects, round = 2, type = warning ? 'update' : 'decision') => {
+        const row = (warning?: 'worse' | 'few' | 'stepGuardRestored', deploymentQuestionSubjects = subjects, round = 2, type = warning ? 'update' : 'decision') => {
             const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type,
                 source: { kind: 'host', topic: 'deployment_version_result', ...(warning ? { warning } : {}) },
                 page: { kind: 'host', page: 'deployment_version_result', versionKey: 'gift-note', round, testId: 'test-1', environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
@@ -824,6 +889,7 @@ describe('one Inbox row projection', () => {
         // The Home kept the winner itself: nothing is left to decide.
         expect(row(undefined, subjects, 2, 'update')?.view).toBe('updates');
         expect(row('worse')).toMatchObject({ view: 'updates', title: t('visitorVersions.resultNoticeWorse', { change: 'A note with a gift' }) });
+        expect(row('stepGuardRestored')).toMatchObject({ view: 'updates', title: t('visitorVersions.guardNotice', { change: 'A note with a gift' }), context: joinHappierFacts(t('visitorVersions.guardNoticeBody'), 'Shop') });
         expect(row('few', null as never)?.title).toBe(t('visitorVersions.resultNoticeFew', { change: 'gift-note' }));
     });
 

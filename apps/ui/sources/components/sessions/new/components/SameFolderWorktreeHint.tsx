@@ -1,3 +1,4 @@
+import { readProjectLocalCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import * as React from 'react';
 import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
 import { useProjectSessionDefaults, useProjectSessionDefaultsEditor } from '@/hooks/projects/useProjectSessionDefaults';
@@ -72,7 +73,7 @@ export function SameFolderWorktreeHint(props: Readonly<{
     const saved = available ? editor.defaults.preferredLocalCheckout : undefined;
     const onProjectCheckoutChange = props.onProjectCheckoutChange;
     React.useEffect(() => {
-        onProjectCheckoutChange?.(saved && (saved === 'own_worktree' ? 'create_worktree' : 'reuse_workspace'));
+        onProjectCheckoutChange?.(readProjectLocalCheckoutChoiceV1(saved));
         return () => onProjectCheckoutChange?.(undefined);
     }, [onProjectCheckoutChange, saved]);
     if (!available || props.checkoutCreationDraft) return null;

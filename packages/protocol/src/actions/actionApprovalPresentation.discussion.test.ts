@@ -236,16 +236,17 @@ it('keeps the approved computer and folder beside each reviewer preset', () => {
   } });
   expect(unrepresentable).toBeNull();
   const starts = rows.find(row => row.kind === 'value' && row.path === 'reviewers');
-  const readable = starts?.kind === 'value' ? starts.entries?.filter(entry => !entry.technical
-    && (entry.label === 'Preset name' || entry.label === 'Computer' || entry.label === 'Folder path')) : undefined;
-  expect(readable).toEqual([
-    expect.objectContaining({ label: 'Preset name', value: 'Code' }),
-    expect.objectContaining({ label: 'Computer', reference: { kind: 'machine', id: 'laptop', serverId: 'home',
+  const entries = starts?.kind === 'value' ? starts.entries ?? [] : [];
+  // Each reviewer leads with its name, its own facts beneath it; what the request recorded besides stays technical.
+  const preset = (id: string, displayName: string, machine: string, folder: string) => [
+    expect.objectContaining({ label: 'Preset', value: id, depth: 0, reference: { kind: 'launchProfile', id, displayName } }),
+    expect.objectContaining({ label: 'Computer', value: machine, depth: 1, reference: { kind: 'machine', id: machine, serverId: 'home',
       unavailableWithoutName: true } }),
-    expect.objectContaining({ label: 'Folder path', value: '/work/source' }),
-    expect.objectContaining({ label: 'Preset name', value: 'Review' }),
-    expect.objectContaining({ label: 'Computer', reference: { kind: 'machine', id: 'office', serverId: 'home',
-      unavailableWithoutName: true } }),
-    expect.objectContaining({ label: 'Folder path', value: '/srv/review' }),
+    expect.objectContaining({ label: 'Folder', value: folder, depth: 1 }),
+  ];
+  expect(entries.filter(entry => !entry.technical)).toEqual([
+    ...preset('builtin:code', 'Code', 'laptop', '/work/source'),
+    ...preset('review-profile', 'Review', 'office', '/srv/review'),
   ]);
+  expect(entries.filter(entry => entry.technical).map(entry => entry.value)).toEqual(['Code', 'Review']);
 });

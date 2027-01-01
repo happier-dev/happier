@@ -7,7 +7,7 @@ This folder contains the Tauri (desktop) app for Happier.
 - Automatic updates are implemented via the Tauri v2 updater plugin:
   - Rust registers the updater plugin and exposes Tauri commands used by the UI.
   - `tauri.conf.json` configures the stable update endpoint; `tauri.preview.conf.json` and `tauri.publicdev.conf.json` override it for preview/dev feeds.
-  - GitHub Actions publishes platform updater artifacts plus a `latest.json` feed used by the app.
+  - GitHub Actions publishes platform updater artifacts plus the `latest-v2.json` feed used by the app and the `latest.json` feed used by 0.2 apps.
 
 ## Two different “signing” concepts
 
@@ -23,8 +23,8 @@ Typical setup:
 
 The CI workflow is already pre-wired to pass these secrets if you add them:
 
-- `TAURI_SIGNING_PRIVATE_KEY`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+- `MINISIGN2_SECRET_KEY` and `MINISIGN2_PASSPHRASE`: the release key; signs `latest-v2.json` (minisign 2 signatures)
+- `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: sign `latest.json` for 0.2 apps
 
 ### 2) Code signing (OS trust / installer UX)
 
@@ -41,25 +41,26 @@ We publish UI Desktop component releases:
 
 - Production: tag/release `ui-desktop-vX.Y.Z`
 - Preview (rolling prerelease): tag/release `ui-desktop-preview` (assets replaced on each build)
-- Stable update feed (rolling): tag/release `ui-desktop-stable` (hosts `latest.json` pointing at the latest `ui-desktop-vX.Y.Z` assets)
+- Stable update feed (rolling): tag/release `ui-desktop-stable` (hosts `latest-v2.json` and `latest.json` pointing at the latest `ui-desktop-vX.Y.Z` assets)
 
 Desktop updater artifacts and feeds are published by `.github/workflows/build-tauri.yml` through the centralized publisher `.github/workflows/publish-ui-release.yml`.
 
 ## Implementing auto-updates (recommended approach)
 
-We use the official Tauri updater plugin and a static JSON feed (`latest.json`) published to GitHub Releases.
+We use the official Tauri updater plugin and a static JSON feed (`latest-v2.json`) published to GitHub Releases.
 
 Key pieces:
 
 - Rust: `tauri-plugin-updater` in `Cargo.toml`, registered in `src/lib.rs`.
 - Config: `plugins.updater` in `tauri.conf.json`:
-  - `endpoints` (stable) and `pubkey` (base64-encoded minisign public key; Tauri updater signing uses minisign, not PEM)
+  - `endpoints` (stable) and `pubkey` (base64 of the two lines of the release key in `packages/release-runtime/src/minisign.ts`, the same in all four configs)
   - preview overrides endpoints in `tauri.preview.conf.json`
   - dev overrides endpoints in `tauri.publicdev.conf.json`
 - Local builds: `bundle.createUpdaterArtifacts` is disabled by default so contributors can build the desktop app without updater signing keys.
 - CI: when `TAURI_SIGNING_PRIVATE_KEY` is present, CI enables `bundle.createUpdaterArtifacts` and publishes:
   - platform update bundles (per target)
-  - `latest.json` (dev: `ui-desktop-dev/latest.json`, preview: `ui-desktop-preview/latest.json`, stable: `ui-desktop-stable/latest.json`)
+  - `latest-v2.json` (dev: `ui-desktop-dev/latest-v2.json`, preview: `ui-desktop-preview/latest-v2.json`, stable: `ui-desktop-stable/latest-v2.json`)
+  - `latest.json` at the same places, for 0.2 apps
 
 Notes:
 - For preview vs production update channels, you usually either:

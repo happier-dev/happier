@@ -89,7 +89,12 @@ export type ActionResolvedSessionTargetsV1 = z.infer<typeof ActionResolvedSessio
 /** The host retains refusals outside the handler's admitted operands. */
 export type ActionSessionReadSetFailureV1 = Readonly<{
   sessionId: string;
-  result: Readonly<{ ok: false; errorCode: 'session_target_unavailable'; error: 'session_target_unavailable' }>;
+  result: Readonly<{
+    ok: false;
+    errorCode: 'session_target_unavailable';
+    error: 'session_target_unavailable';
+    details?: Readonly<{ cause: 'session_not_found' }>;
+  }>;
 }>;
 
 function createSessionFanoutSchema<TSchema extends z.core.$ZodType>(singleSchema: TSchema) {

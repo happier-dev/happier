@@ -1,7 +1,9 @@
 import {
     deriveRecoveryContentKey,
+    holdsAccountE2eeMaterial,
     isLegacyAuthCredentials,
     isTokenOnlyAuthCredentials,
+    type AccountE2eeAuthCredentials,
     type AuthCredentials,
     type LegacyAuthCredentials,
 } from '@/auth/storage/tokenStorage';
@@ -28,7 +30,7 @@ type PreparedAccountEncryptionMigrateToE2eeKey = Readonly<{
     }>;
 }> & (
     | { requiresExternalAuthProof: true; credentials: LegacyAuthCredentials }
-    | { requiresExternalAuthProof: false; credentials: AuthCredentials }
+    | { requiresExternalAuthProof: false; credentials: AccountE2eeAuthCredentials }
 );
 
 export function accountEncryptionRestoreRequired(): HappyError {
@@ -119,9 +121,9 @@ export async function prepareAccountEncryptionMigrateToE2eeKey(
                 keyProof,
             }
             : {
-                credentials: isTokenOnlyAuthCredentials(params.credentials)
-                    ? { token: params.credentials.token, encryption: deriveRecoveryContentKey(seed) }
-                    : params.credentials,
+                credentials: holdsAccountE2eeMaterial(params.credentials)
+                    ? params.credentials
+                    : { token: params.credentials.token, encryption: deriveRecoveryContentKey(seed) },
                 seed,
                 requiresExternalAuthProof: false,
                 keyProof,

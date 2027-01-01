@@ -8,15 +8,31 @@ const LIMIT = { value: 50, direction: 'below' } as const;
 const look = (day: number, value: number | null, state: MetricCheckReading['state'] = value === null ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine'): MetricCheckReading =>
     ({ runId: `check-test-run-${day}`, at: (day + 1) * DAY, period: { from: day * DAY, to: (day + 1) * DAY }, value: value === null ? { kind: 'unavailable' } : { kind: 'available', value }, state });
 
-it('counts one telling for each time the number passes its limit, not for each day it stays there', () => {
-    const facts = readNumberCheckFacts([look(0, 60), look(1, 40), look(2, 30), look(3, null), look(4, 35), look(5, 60), look(6, 44)], LIMIT);
-    // The day it couldn't be read is neither good again nor a further telling.
-    expect(facts.told).toBe(2);
-    expect(facts.toldFrom).toEqual([DAY, 6 * DAY]);
-    expect(facts.counted).toEqual({ count: 6, average: 45 });
-    expect(facts.lastPast).toEqual({ at: 7 * DAY, from: 6 * DAY, value: 44 });
-    expect(facts.unit).toBe('day');
-    expect(facts.curve).toMatchObject({ limit: { side: 'below', value: 50 }, pointIndex: 5 });
+it('counts the Inbox notices actually written, even when the crossed state does not change', () => {
+    const skipped = { ...look(1, 40), told: false };
+    const corrected = { ...look(1, 35), at: 2 * DAY + 1, told: false };
+    const quiet = [look(0, 60), skipped, corrected];
+    expect(readNumberCheckFacts(quiet, LIMIT)).toMatchObject({
+        told: 0, toldFrom: [], lastTold: null,
+        curve: { points: [{ value: 60 }, { value: 35 }] },
+    });
+    const delivered = { ...look(2, 44), told: true };
+    const newerSkipped = { ...look(3, 32), told: false };
+    const correctedDelivered = { ...look(2, 38), at: 3 * DAY + 1, told: false };
+    expect(readNumberCheckFacts([...quiet, delivered, correctedDelivered, newerSkipped], LIMIT)).toMatchObject({
+        told: 1, toldFrom: [2 * DAY], lastTold: delivered,
+        unit: 'day', curve: { limit: { side: 'below', value: 50 }, pointIndex: 3 },
+    });
+});
+
+it('marks the period named by the sent notice when it differs from the look’s period', () => {
+    const earlier = { ...look(1, 40), told: false };
+    const delivered = { ...look(2, 45), told: { title: 'Daily orders', curve: {
+        points: [{ value: 40, periodStart: DAY, periodEnd: 2 * DAY }], pointIndex: 0,
+    } } };
+    expect(readNumberCheckFacts([earlier, delivered], LIMIT)).toMatchObject({
+        told: 1, toldFrom: [DAY], lastTold: delivered,
+    });
 });
 
 it('gives the average no more decimals than the numbers have', () => {
@@ -39,9 +55,13 @@ it('gives each of the last days its worst look, and none to a day it did not loo
 });
 
 it('counts the looks of an encrypted Account’s check without numbers, and what they told', () => {
-    const unnumbered = (day: number, state: MetricCheckReading['state']) => ({ ...look(day, null, state) });
-    const facts = readNumberCheckFacts([unnumbered(0, 'fine'), unnumbered(1, 'crossed'), unnumbered(2, 'crossed')], null);
-    expect(facts).toMatchObject({ sealed: true, looks: 3, told: 1, curve: null, unit: 'day', counted: { count: 0, average: null } });
+    const unnumbered = (day: number, state: MetricCheckReading['state'], told = false) => ({ ...look(day, null, state), told });
+    const skipped = [unnumbered(0, 'fine'), unnumbered(1, 'crossed'), unnumbered(1, 'crossed')];
+    expect(readNumberCheckFacts(skipped, null).told).toBe(0);
+    const delivered = unnumbered(2, 'crossed', true);
+    expect(readNumberCheckFacts([...skipped, delivered], null)).toMatchObject({
+        sealed: true, looks: 3, told: 1, lastTold: delivered, curve: null, unit: 'day', counted: { count: 0, average: null },
+    });
     // A check that never reached its numbers isn't an encrypted one.
     expect(readNumberCheckFacts([look(0, null)], LIMIT).sealed).toBe(false);
 });

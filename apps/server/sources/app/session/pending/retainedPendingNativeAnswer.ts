@@ -23,7 +23,7 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { logger } from '@/utils/logging/log';
 import { applyPendingSessionStateChange } from './applyPendingSessionStateChange';
 import { fenceExactCurrentPublisherAuthorityInTx } from './hasExactCurrentPublisherAuthorityInTx';
-import { pendingNativeAnswerWhere } from './pendingQueueVisibility';
+import { NATIVE_ANSWER_WITHDRAWN_REASON, pendingNativeAnswerWhere } from './pendingQueueVisibility';
 import { emitPendingChanged } from './publishPendingMutation';
 import { inPendingQueuePositionTx, peekNextPendingQueuePosition } from './reserveNextPendingQueuePosition';
 import { readRetainedPendingNativeAnswerReceipt, type RetainedPendingNativeAnswerReceipt } from './retainedPendingNativeAnswerReceipt';
@@ -38,17 +38,35 @@ function refusal(errorCode: RetainedAnswerRefusal) {
 async function publishNativeAnswerChangeInTx(tx: Tx, input: Readonly<{
     sessionId: string; changedByAccountId: string; position?: number;
 }>) {
-    const state = await applyPendingSessionStateChange({ tx, sessionId: input.sessionId, pendingQueueSeq: input.position });
-    const remainingNativeRequestCountsV1 = await readRemainingNativeRequestCountsInTx(tx, input.sessionId);
+    const state = await applyNativeAnswerChangeInTx(tx, input.sessionId, input.position);
     afterTx(tx, () => {
         void emitPendingChanged({
-            ...state, remainingNativeRequestCountsV1, sessionId: input.sessionId, changedByAccountId: input.changedByAccountId,
+            ...state, sessionId: input.sessionId, changedByAccountId: input.changedByAccountId,
             recipientCursors: resolveSessionAccountChangePublications(state.recipientCursors),
         })
             .catch(error => logger.warn({ module: 'session-pending-publication', sessionId: input.sessionId, error },
                 'Failed to publish native answer Pending change'));
     });
     return state;
+}
+
+async function applyNativeAnswerChangeInTx(tx: Tx, sessionId: string, position?: number) {
+    const state = await applyPendingSessionStateChange({ tx, sessionId, pendingQueueSeq: position });
+    const remainingNativeRequestCountsV1 = await readRemainingNativeRequestCountsInTx(tx, sessionId);
+    return { ...state, remainingNativeRequestCountsV1 };
+}
+
+export async function withdrawRetainedPendingNativeAnswerInTx(tx: Tx, input: Readonly<{
+    sessionId: string; localId: string; authorAccountId: string;
+}>) {
+    const { sessionId } = input;
+    // Keep the receipt for idempotent answer replay. An answer already read by a runner cannot be taken back.
+    const removed = await tx.sessionPendingMessage.updateMany({
+        where: { ...input, targetExecutionRunId: null, status: 'queued', deliveryState: null, ...pendingNativeAnswerWhere() },
+        data: { status: 'discarded', discardedReason: NATIVE_ANSWER_WITHDRAWN_REASON, discardedAt: new Date() },
+    });
+    if (removed.count === 0) return null;
+    return { ok: true as const, ...(await applyNativeAnswerChangeInTx(tx, sessionId)), outcome: 'removed' as const };
 }
 
 export async function retainPendingNativeAnswer(input: Readonly<{

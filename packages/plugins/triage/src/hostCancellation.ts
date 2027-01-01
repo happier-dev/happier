@@ -9,13 +9,11 @@
  *
  * The signal is checked first because a caller that aborted knows it did so
  * regardless of which error shape the boundary happened to reject with, and
- * cancellation reaches this plugin in three shapes: an aborted signal, a
- * `DOMException` named `AbortError`, and a host error carrying `cancelled` or
- * `aborted` as its code.
+ * host cancellation also arrives as an `AbortError` or a typed host error.
  */
 export function isHostCancellation(error: unknown, signal: AbortSignal | undefined): boolean {
     if (signal?.aborted === true) return true;
     if (error instanceof DOMException) return error.name === 'AbortError';
     const code = (error as Readonly<{ code?: unknown }> | null)?.code;
-    return code === 'cancelled' || code === 'aborted';
+    return code === 'cancelled' || code === 'aborted' || code === 'plugin_collection_cancelled';
 }

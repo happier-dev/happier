@@ -68,7 +68,7 @@ async function transferOpenSshFile(params: Parameters<typeof transferOpenSshFile
   } catch (error) {
     params.signal?.throwIfAborted();
     throw sshCommandFailure(error instanceof Error ? error : '', undefined, phase,
-      { target: params.target, mode: params.auth.mode });
+      { target: params.target, hostName: params.hostName, mode: params.auth.mode });
   }
 }
 
@@ -190,7 +190,7 @@ async function runSshCommand(params: Readonly<{
 }>): Promise<string> {
   const result = await runSshCommandResult(params);
   if (result.status !== 0) throw sshCommandFailure(result.stderr || result.stdout, result, undefined,
-    { target: params.ssh.target, mode: params.auth.mode });
+    { target: params.ssh.target, hostName: params.ssh.hostName, mode: params.auth.mode });
   return result.stdout;
 }
 
@@ -208,7 +208,7 @@ async function runSshCommandResult(params: Readonly<{
   input?: string;
   onStderrChunk?: (text: string) => void;
 }>): Promise<RemoteCommandResult> {
-  const login = { target: params.ssh.target, mode: params.auth.mode };
+  const login = { target: params.ssh.target, hostName: params.ssh.hostName, mode: params.auth.mode };
   if ((params.knownHostsMode ?? 'app') === 'app' && params.knownHostsPath) {
     mkdirSync(dirname(params.knownHostsPath), { recursive: true });
   }
@@ -216,6 +216,7 @@ async function runSshCommandResult(params: Readonly<{
     const result = await runOpenSshRemoteCommand({
       target: params.ssh.target,
       port: params.ssh.port,
+      hostName: params.ssh.hostName,
       sshConfigFile: params.ssh.sshConfigFile,
       remoteCommand: params.remoteCommand,
       knownHostsPath: params.knownHostsPath,
@@ -269,7 +270,7 @@ async function runSshJson<T extends JsonRecord>(params: Readonly<{
     throw sshCommandError('ssh_invalid_response', result, params.phase);
   }
   throw sshCommandFailure(result.stderr || stdout, result, params.phase,
-    { target: params.ssh.target, mode: params.auth.mode });
+    { target: params.ssh.target, hostName: params.ssh.hostName, mode: params.auth.mode });
 }
 
 async function runSshPosixJson<T extends JsonRecord>(params: Readonly<{
@@ -435,7 +436,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
       await transferOpenSshFile({
         direction: 'upload', target: ssh.target, localPath, remotePath, recursive: true,
         sshConfigFile: ssh.sshConfigFile, knownHostsPath: transportKnownHostsPath, knownHostsMode,
-        auth: params.auth, port: ssh.port, connectTimeoutSec: 10,
+        auth: params.auth, port: ssh.port, hostName: ssh.hostName, connectTimeoutSec: 10,
         serverAliveIntervalSec: 15, serverAliveCountMax: 2,
         signal: params.signal, timeoutMs: null,
       });
@@ -482,7 +483,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
           await transferOpenSshFile({
             direction: 'upload', target: ssh.target, localPath, remotePath, recursive: true,
             sshConfigFile: ssh.sshConfigFile, knownHostsPath: transportKnownHostsPath, knownHostsMode,
-            auth: params.auth, port: ssh.port, connectTimeoutSec: 10,
+            auth: params.auth, port: ssh.port, hostName: ssh.hostName, connectTimeoutSec: 10,
             serverAliveIntervalSec: 15, serverAliveCountMax: 2,
             signal: params.signal, timeoutMs: null,
           }, 'relay.runtime.install');
@@ -525,6 +526,7 @@ export async function resolveLiveRemoteHostTrust(params: Readonly<{
   const knownHostsPath = resolveKnownHostsPath(params.ssh, params.knownHostsMode);
   const existingKnownHostsText = readKnownHostsText(knownHostsPath);
   const parsedTarget = await systemTasks.resolveSshEndpoint({ ssh: params.ssh, signal: params.signal });
+  const endpoint = { target: parsedTarget.target, hostName: parsedTarget.host, port: parsedTarget.port };
   let scanned: ReturnType<typeof systemTasks.extractFirstScannedSshKnownHostLine>;
   const unavailable = (resultClass: Extract<MachineProvisionerNativeCauseV1, { localCause: 'ssh_keyscan_failed' }>['resultClass']) =>
     Object.assign(new ManagedMachineControllerError('native_ssh_host_key_unavailable', undefined,
@@ -562,7 +564,7 @@ export async function resolveLiveRemoteHostTrust(params: Readonly<{
       throw new systemTasks.SystemTaskExecutionError('host_key_evidence_mismatch', 'The SSH host does not match the reported bootstrap evidence.');
     }
   }
-  if (params.knownHostsMode === 'system') return { status: 'trusted' };
+  if (params.knownHostsMode === 'system') return { status: 'trusted', endpoint };
   const trust = systemTasks.resolveSshKnownHostTrust({
     knownHostsText: existingKnownHostsText,
     scannedHostKeyLine,
@@ -576,10 +578,11 @@ export async function resolveLiveRemoteHostTrust(params: Readonly<{
   }
   if (trust.status === 'trusted') {
     systemTasks.persistSshKnownHostTrust({ knownHostsPath, trust, trustedHostKey: params.ssh.trustedHostKey });
-    return { status: 'trusted' };
+    return { status: 'trusted', endpoint };
   }
   return {
     status: 'prompt',
+    endpoint,
     promptKind: trust.promptKind,
     promptMessage: trust.promptKind === 'ssh.replaceHostKey' ? 'Replace the saved SSH host key?' : 'Trust this SSH host?',
     promptData: {
@@ -642,7 +645,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
         const { data } = systemTasks.parseStrictPersonalHomeTaskFinalResult(text.stdout);
         if (getRestoreOutcomeFailure(restoreOperation, data)) return data;
       }
-      throw sshCommandFailure(text.stderr || text.stdout, text, undefined, { target: ssh.target, mode: auth.mode });
+      throw sshCommandFailure(text.stderr || text.stdout, text, undefined, { target: ssh.target, hostName: ssh.hostName, mode: auth.mode });
     }
     const result = await executor.runHappierJson(
           args,
@@ -666,6 +669,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
       knownHostsMode,
       auth: auth as SshAuth,
       port: ssh.port,
+      hostName: ssh.hostName,
       connectTimeoutSec: 10,
       serverAliveIntervalSec: 15,
       serverAliveCountMax: 2,
@@ -926,6 +930,7 @@ export function createLiveRemoteSshBootstrapTaskKind(options: Pick<systemTasks.R
           sshBin: 'ssh',
           target: parsed.ssh.target,
           port: parsed.ssh.port,
+          hostName: parsed.ssh.hostName,
           sshConfigFile: parsed.ssh.sshConfigFile,
           auth: tunnelAuth,
           knownHostsPath,

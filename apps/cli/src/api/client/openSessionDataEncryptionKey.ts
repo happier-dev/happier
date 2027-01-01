@@ -5,7 +5,7 @@ import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/cr
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveChildSessionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { readOwnSessionMachineIdV1, sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -127,6 +127,8 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   session: ServedSessionKeyRow;
   signal?: AbortSignal;
   history?: ResourceDataKeyHistory;
+  beforeRequest?: () => void;
+  expectedOwnerMachineId?: string;
 }>): Promise<(ProvenSessionDataKey & Readonly<{ renewedDataEncryptionKey?: string }>) | null> {
   const { credential, session, signal } = params;
   const open = async (history: ResourceDataKeyHistory) => {
@@ -137,7 +139,7 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
       const { isOwnServedSession, refreshOwnSessionDataKey } = await import('../session/refreshOwnSessionDataKey');
       if (!readProtectedSessionDataKeyScope(credential) && isOwnServedSession(session)) {
         renewedDataEncryptionKey = await refreshOwnSessionDataKey({
-          credentials: credential, sessionId: session.id, session, history, signal,
+          credentials: credential, sessionId: session.id, session, history, signal, beforeRequest: params.beforeRequest,
         });
         if (renewedDataEncryptionKey) {
           opened = await openServedSessionDataEncryptionKey({ credential, session: { ...session, dataEncryptionKey: renewedDataEncryptionKey } });
@@ -146,7 +148,8 @@ export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
     }
     const proven = proveServedSessionDataKey(session, opened?.key ?? null);
     if (!proven) return null;
-    if (!await sessionDataKeyAgreesWithServedOwnerMetadata({ credential, session, dataKey: proven.dataKey, authoredBy: opened?.authoredBy, history })) {
+    if (!await sessionDataKeyAgreesWithServedOwnerMetadata({ credential, session, dataKey: proven.dataKey,
+      authoredBy: opened?.authoredBy, history, expectedOwnerMachineId: params.expectedOwnerMachineId })) {
       proven.dataKey.fill(0);
       return null;
     }
@@ -165,15 +168,17 @@ export async function sessionDataKeyAgreesWithServedOwnerMetadata(params: Readon
   dataKey: Uint8Array;
   authoredBy?: 'account';
   history?: ResourceDataKeyHistory;
+  expectedOwnerMachineId?: string;
 }>): Promise<boolean> {
-  const { credential, session, dataKey, authoredBy, history, sessionId = typeof session.id === 'string' ? session.id : undefined } = params;
+  const { credential, session, dataKey, authoredBy, history, sessionId = typeof session.id === 'string' ? session.id : '' } = params;
   const provenance = { authoredBy, metadataLayoutVersion: session.metadataLayoutVersion };
-  if (!sessionId || !session.ownerMetadata) return sessionKeyAgreesWithOwnerMetadataV1(null, sessionId ?? '', dataKey, provenance);
-  const { readSessionOwnerMetadataWithHistory } = await import('@/session/transport/encryption/sessionEncryptionContext');
-  const ownerMetadata = await readSessionOwnerMetadataWithHistory({
-    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee', history,
-  });
-  return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey, provenance);
+  const ownerMetadata = sessionId && session.ownerMetadata
+    ? await (await import('@/session/transport/encryption/sessionEncryptionContext')).readSessionOwnerMetadataWithHistory({
+        credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee', history,
+      })
+    : null;
+  return (params.expectedOwnerMachineId === undefined || readOwnSessionMachineIdV1(sessionId, ownerMetadata) === params.expectedOwnerMachineId)
+    && sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey, provenance);
 }
 
 /**
@@ -185,12 +190,13 @@ export async function isSessionDataKeyNamedByOwner(params: Readonly<{
   session: ServedSessionKeyRow;
   sessionId: string;
   dataKey: Uint8Array;
+  history?: ResourceDataKeyHistory;
 }>): Promise<boolean> {
-  const { credential, session, sessionId, dataKey } = params;
+  const { credential, session, sessionId, dataKey, history } = params;
   if (session.dataEncryptionKey == null) return true;
   const { readSessionOwnerMetadataWithHistory } = await import('@/session/transport/encryption/sessionEncryptionContext');
   const ownerMetadata = await readSessionOwnerMetadataWithHistory({
-    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee',
+    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee', history,
   });
   // A digest without the Session's id only repeats the key the Home served for an older Session.
   return ownerMetadata?.sessionId === sessionId && ownerMetadata.sessionKeyDigest !== undefined

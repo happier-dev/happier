@@ -46,7 +46,7 @@ const baseStartRequest = {
     },
     signature: {
       keyId: 'relay_key_1',
-      alg: 'Ed25519',
+      alg: 'ml-dsa-65',
       valueBase64Url: 'AbCdEf012_-',
     },
   },

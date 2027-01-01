@@ -113,7 +113,7 @@ it.each([390, 1440])('keeps a source status together and aligns wrapped actions 
     }
 });
 
-const fOriginName = 'NLDW3-5-36-33';
+const fOriginName = 'NODE3-5-36-33';
 const fRouteKey = 'f-tasks';
 
 function FOriginChip() {
@@ -336,6 +336,66 @@ it.each([
         await act(async () => root.unmount());
         host.remove();
         matchMedia.unstubAllGlobals();
+    }
+});
+
+function SelectableCards({ presentation, ownActions, preview, flat }: { presentation: 'grid' | 'board'; ownActions: boolean; preview: boolean; flat?: boolean }) {
+    const model = useHappierCollection({ items, keyOf, selection: 'multiple', window: { kind: 'complete' }, openKey: null, onOpenChange: () => {},
+        ...(presentation === 'board' ? { groups } : {}) });
+    return <CoreCollectionScope>
+        <Collection model={model} accessibilityLabel="Entries" presentation={presentation} detail="none"
+            {...(flat ? { boardLayout: 'stackedFlat' as const } : {})}
+            minListWidth={300} minDetailWidth={300} preferredListRatio={0.5} testID="collection"
+            anatomy={{ ...anatomy, testID: keyOf, byline: () => 'Work folder', age: () => '6d',
+                // A post names its time beside its account, so its card shows facts and no age.
+                ...(flat ? { card: { facts: () => 'Scheduled' } } : {}),
+                ...(preview ? { preview: () => <View testID="picture" style={{ width: '100%', height: '100%' }} /> } : {}) }}
+            useRowActions={() => ownActions ? { secondaryActions: [{ id: 'pin', label: 'Pin' }], onSecondaryAction: () => {} } : {}} />
+    </CoreCollectionScope>;
+}
+
+// On touch the ⋯ is always drawn. A card whose only action is the list's own Select must hold it like any other card.
+it.each([
+    { card: 'an Artifact card', presentation: 'grid', ownActions: false, preview: true },
+    { card: 'a card without a picture', presentation: 'grid', ownActions: false, preview: false },
+    { card: 'a card with its own actions', presentation: 'grid', ownActions: true, preview: true },
+    { card: 'a Board card (Tasks)', presentation: 'board', ownActions: true, preview: false },
+    { card: 'a stacked Board card (Social posts)', presentation: 'board', ownActions: true, preview: false, flat: true },
+    { card: 'a Board card with Select alone', presentation: 'board', ownActions: false, preview: false },
+] as const)('holds the picture and the ⋯ inside the frame of $card on a phone', async ({ presentation, ownActions, preview, ...rest }) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    // A finger: neither a fine pointer nor hover.
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    try {
+        await act(async () => root.render(<View style={{ width: 390, height: 844 }}>
+            <SelectableCards presentation={presentation} ownActions={ownActions} preview={preview} {...('flat' in rest ? { flat: rest.flat } : {})} /></View>));
+        const options = { viewport: { width: 390, height: 844 }, texts: 'flat' in rest ? [] : ['6d'], settle: (replay: () => Promise<void>) => act(replay) };
+        await measureWebLayout(host, options);
+        const row = host.querySelector<HTMLElement>('[data-testid="a"]')!.closest<HTMLElement>('[role="row"]')!;
+        row.querySelector<HTMLElement>('[aria-label="More actions"]')!.dataset.testid = 'card-more';
+        for (let node: HTMLElement | null = row.querySelector<HTMLElement>('[data-testid="card-more"]'); node && node !== row; node = node.parentElement)
+            expect(getComputedStyle(node).opacity).not.toBe('0');
+        const layout = await measureWebLayout(host, options);
+        const frame = layout.rect('a:chrome');
+        const more = layout.rect('card-more');
+        const parts = preview ? [more, layout.rect('a:preview')] : [more];
+        for (const part of parts) {
+            expect(part.left, JSON.stringify({ frame, part })).toBeGreaterThanOrEqual(frame.left - 1);
+            expect(part.right, JSON.stringify({ frame, part })).toBeLessThanOrEqual(frame.right + 1);
+        }
+        // The age keeps its own place: the ⋯ is never drawn over it.
+        for (const age of layout.textRects('6d'))
+            expect(age.right <= more.left || age.left >= more.right || age.bottom <= more.top || age.top >= more.bottom, JSON.stringify({ age, more })).toBe(true);
+        // The card's rim is one pixel on each side.
+        if (presentation === 'grid') expect(frame.width).toBeGreaterThanOrEqual(layout.rect('a:card').width - 2);
+    } finally {
+        await act(async () => root.unmount());
+        dimensions.mockRestore();
+        vi.unstubAllGlobals();
+        host.remove();
     }
 });
 

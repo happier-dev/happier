@@ -18,3 +18,16 @@ it('loads the Automation API before the occurrence Action specifications', () =>
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
 }, 60_000);
+
+it('loads Workflow sign-ins first on a cold Session child', () => {
+  const result = spawnSync(process.execPath, [
+    '--conditions=happier-source', '--import', './packages/cli-common/registerSourceRuntime.mjs', '--input-type=module', '-e',
+    `const { WorkflowRunSignInsV1Schema } = await import('./packages/protocol/src/workflows/workflowRunSignInsV1.ts');
+     WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [] });`,
+  ], {
+    cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
+    encoding: 'utf8',
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+}, 60_000);

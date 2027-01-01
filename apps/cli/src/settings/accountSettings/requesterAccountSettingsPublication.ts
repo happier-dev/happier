@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { acquireRequesterAccountEncryptionCurrentness, waitForObservation,
@@ -7,6 +8,8 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { applyAccountSettingsV2Update, bootstrapAccountSettingsContext } from './bootstrapAccountSettingsContext';
 import { normalizeAccountSettingsVersionHint } from './accountSettingsVersion';
 import type { ActiveAccountSettingsKeys } from './activeAccountSettingsSnapshot';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 /** Settings belongs to the captured Account/Home lifetime, independently of catalog demand. */
 export function createRequesterAccountSettingsPublication(input: Readonly<{
@@ -30,7 +33,7 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
   const observe = (event: RequesterAccountSettingsObservation, reobserve = false) => {
     if (retirement.signal.aborted) return;
     if (event.kind === 'disconnected') { needsFreshSettingsWitness = true; invalidate(); publishConvergence(null); return; }
-    const update = event.kind === 'settings' ? AccountSettingsV2GetResponseSchema.safeParse(event.update) : null;
+    const update = event.kind === 'settings' ? accountSettingsV2Answer.safeParse(event.update) : null;
     highestVersion = Math.max(highestVersion, context.readSnapshot()?.settingsVersion ?? 0);
     const version = normalizeAccountSettingsVersionHint(update?.success ? update.data.version
       : event.kind === 'hint' ? event.version : undefined);

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { afterEach, expect, it } from 'vitest';
 import { connectUiActionClient, TokenStorage } from '@happier-tests/ui-action-client';
-import { createPersistentTokenGenerator } from 'privacy-kit';
+import { createPersistentToken } from 'privacy-kit';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, AccountRefreshCredentialResponseV1Schema } from '@happier-dev/protocol/auth/refreshCredential';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -69,7 +69,7 @@ it('a Session the app starts on the person’s own computer keeps working after 
     headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' }, body: '{}' });
   const signIn = AccountRefreshCredentialResponseV1Schema.parse(issued.data);
   const { sub, iss: _iss, iat: _iat, nbf: _nbf, exp: _exp, jti: _jti, ...extras } = readPayload(signIn.token);
-  const generator = await createPersistentTokenGenerator({ service: 'handy', seed: signingKey.secret, keyId: signingKey.id });
+  const generator = await createPersistentToken({ service: 'handy', seed: signingKey.secret, keyId: signingKey.id });
   const launchToken = await generator.new({ user: sub, extras, expiresInSeconds: APP_TOKEN_LIFETIME_SECONDS });
   const launch = readPayload(launchToken);
   const ui = await connectUiActionClient({ serverUrl: bed.actionServerApiUrl, addressAnchorUrl: bed.server.baseUrl,

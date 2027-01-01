@@ -1,4 +1,4 @@
-import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import { homedir } from 'node:os';
@@ -8,11 +8,12 @@ import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionRoleRpcOrigin } from '../actions/sessionRoleRpcOrigin';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorContext } from '@happier-dev/protocol';
 import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRefusal';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isAuthenticationError, readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { isAuthenticationError, isHomeGatewayPageStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
@@ -23,7 +24,7 @@ import type { resolveSessionTransportContext } from '@/session/services/resolveS
 import { enqueueSessionOpenRequest, readSessionStartSignInHold, waitForRequestedSessionStart } from '@/session/services/enqueueSessionOpenRequest';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readSessionStopHoldCauseV1, resolveSessionResumeControlIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerMetadataViewFromOpenedContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { callSessionRpc, resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -40,7 +41,9 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projectAdmission';
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionTransportContext, resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readActionSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+
+export const APPROVAL_ORIGIN_SESSION_READ_PHASE = 'approval_origin.session_read';
 
 export function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
   return {
@@ -83,8 +86,10 @@ export function createSessionRpcAuthority(
 export type CliSessionActionTransport = Readonly<{
   sessionRpcAuthority: (effectActionId: string, context?: ActionExecutorContext) => SessionRpcAuthority;
   readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+  readTransportSessionOwnerMetadataForResume: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => Promise<Record<string, unknown> | null>;
   readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
   resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<SessionActionTransportResolution>;
+  readApprovalOriginSessionTransport: (sessionId: string, signal?: AbortSignal) => Promise<SessionActionTransportResolution>;
   resumeInactiveSessionTransport: (input: Readonly<{
     transport: ResolvedSessionTransport;
     localId: string;
@@ -97,6 +102,7 @@ export type CliSessionActionTransport = Readonly<{
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
     admittedReplacement?: AdmittedResumeReplacement;
+    openedOwnerMetadata?: Record<string, unknown> | null;
   }>) => Promise<InactiveSessionResumeResult>;
   callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null, authority?: SessionRpcAuthority) => Promise<unknown>;
   readSessionActionRpcOrigin: (method: string, context: ActionExecutorContext) => SessionActionRpcOriginV1;
@@ -132,8 +138,7 @@ export function createCliSessionActionTransport(
   // Another person's work runs only as their own admitted Account; the installed Account never stands in.
   // Without their custody the refusal names that cause, as the Session's own lifecycle owner does.
   const credentialsForRequester = (context?: ActionExecutorContext) => {
-    const requester = readRequesterAccountActionTransportContext(context?.externalActionExecutionAuthorization)
-      ?? resolveReceivedSessionRequester(context);
+    const requester = readActionSessionRequester(context);
     return requester === 'unavailable'
       ? { credentials: null, code: 'requester_session_custody_unavailable' } as const
       : { credentials: requester?.credentials ?? params.credentials ?? null, code: 'not_authenticated' } as const;
@@ -152,12 +157,8 @@ export function createCliSessionActionTransport(
 
   const readCurrentMachineControlIdentity = async (): Promise<CurrentMachineControlIdentity> => {
     currentMachineControlIdentityPromise ??= (async () => {
-      let machineId: string | null = null;
-      try {
-        machineId = await readActiveMachineId();
-      } catch {
-        machineId = null;
-      }
+      const registration = await readMachineRegistration().catch(() => null);
+      const machineId = registration ? resolveRegisteredMachineId(registration) : null;
 
       let host: string | null = null;
       try {
@@ -169,6 +170,7 @@ export function createCliSessionActionTransport(
 
       return {
         machineId,
+        custodianAccountId: registration?.accountId,
         host,
         homeDir: normalizeStringValue(homedir()),
       };
@@ -178,7 +180,8 @@ export function createCliSessionActionTransport(
 
   const resolveTransportForSession = async (idOrPrefix: string, operationSignal?: AbortSignal,
     caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>,
-    expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']): Promise<SessionActionTransportResolution> => {
+    expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress'],
+    options?: Readonly<{ exact: true }>): Promise<SessionActionTransportResolution> => {
     const signal = operationSignal ?? caller?.context.signal;
     signal?.throwIfAborted();
     const requester = credentialsForRequester(caller?.context);
@@ -209,6 +212,7 @@ export function createCliSessionActionTransport(
       reason: 'session-action',
       credentials,
       idOrPrefix: normalized,
+      ...(options?.exact ? { exact: true as const } : {}),
       ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
       ...(exactSessionAddress ? { expectedSessionAddress: exactSessionAddress } : {}),
       ...(caller?.context.actionRequestId ? { actionRequestId: caller.context.actionRequestId } : {}),
@@ -254,9 +258,38 @@ export function createCliSessionActionTransport(
     return {
       ...transport,
       heldSessionOwnerMetadata: ownerMetadata ?? held?.metadata ?? null,
+      ...(held?.keptForReopen ? { heldSessionKeptForReopen: true as const } : {}),
       ...(held?.personStoppedAt === undefined ? {} : { heldSessionPersonStoppedAt: held.personStoppedAt }),
     };
   };
+
+  const readApprovalOriginSessionTransport = async (sessionId: string, signal?: AbortSignal) => {
+    try {
+      return await resolveTransportForSession(sessionId, signal, undefined, undefined, { exact: true });
+    } catch (error) {
+      signal?.throwIfAborted();
+      const { kind, statusCode } = classifyServerEndpointError(error, {
+        allowMessageHeuristics: false, allowRetryableHint: false,
+      });
+      const gatewayPage = statusCode !== undefined
+        && isHomeGatewayPageStatus(statusCode) && readHomeRefusalCode(error) === null;
+      if (kind !== 'network' && kind !== 'timeout' && !gatewayPage) throw error;
+      // This exact lookup precedes both approval creation and Action dispatch.
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: false,
+        failureCause: { ...projectActionFailureCauseV1(error, APPROVAL_ORIGIN_SESSION_READ_PHASE),
+          phase: APPROVAL_ORIGIN_SESSION_READ_PHASE } });
+    }
+  };
+
+  const readResumeOwnerMetadata = async (transport: ResolvedSessionTransport, credentials: CliActionDepsParams['credentials'] | null) => {
+    if (transport.heldSessionOwnerMetadata !== undefined) return transport.heldSessionOwnerMetadata;
+    return credentials ? readSessionOwnerMetadataViewFromOpenedContent({
+      credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
+      ctx: transport.ctx ?? undefined,
+    }) : null;
+  };
+  const readTransportSessionOwnerMetadataForResume = (transport: ResolvedSessionTransport, context?: ActionExecutorContext) =>
+    withProjectHome(() => readResumeOwnerMetadata(transport, credentialsForRequester(context).credentials));
 
   const resumeInactiveSessionTransport = async (input: Readonly<{
     transport: ResolvedSessionTransport;
@@ -270,6 +303,7 @@ export function createCliSessionActionTransport(
     approvedNewDirectoryCreation?: boolean;
     resumeRequest?: SessionResumeRequestV1;
     admittedReplacement?: AdmittedResumeReplacement;
+    openedOwnerMetadata?: Record<string, unknown> | null;
   }>): Promise<InactiveSessionResumeResult> => withProjectHome(async () => {
     if (input.transport.rawSession.active === true && !input.resumeRequest) {
       return { ok: true } as const;
@@ -289,15 +323,25 @@ export function createCliSessionActionTransport(
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal });
     };
     if (input.effectActionId === 'execution.run.start'
-      && readSessionAccessProjectionRoleV1(input.transport.rawSession) === 'recipient') {
-      // Let the Home admit the Session's wake, just as it does for a colleague's message.
+      && (input.transport.heldSessionKeptForReopen || readSessionAccessProjectionRoleV1(input.transport.rawSession) === 'recipient')) {
+      // Use the Home-admitted wake for a scoped Session, so its keeper can reopen the saved conversation.
       const request = { token: credentials.token, sessionId: input.transport.sessionId, localId: input.localId, ...signal };
       await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
         executionAuthority: input.executionAuthority ?? input.context?.authority ?? 'account_automation' });
-      const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId);
-      return await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
+      const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId)
+        ?? normalizeStringValue(input.transport.heldSessionOwnerMetadata?.machineId);
+      const resumed = await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
+      if (resumed.ok) return resumed;
+      const failure = resumed.details;
+      // A failure from scoped spawn can also describe a managing Session's Stop.
+      if (failure?.reason === 'ineligible' && failure.runtimeReason === 'held_by_person' && failure.spawnErrorCode === undefined) {
+        return { ...resumed, message: 'The owner stopped this Session. Ask them to start it again, then start the Run.' };
+      }
+      return resumed;
     }
-    const metadata = readTransportSessionOwnerMetadata(input.transport, input.context) ?? {};
+    const metadata = (input.openedOwnerMetadata === undefined
+      ? await readResumeOwnerMetadata(input.transport, credentials) : input.openedOwnerMetadata) ?? {};
+    input.signal?.throwIfAborted();
     const selectedWorkspaceDirectory = input.effectActionId === 'session.open' && input.context?.authority === 'present_user'
       && input.resumeRequest?.attachMetadataIdentityPolicy === 'replace_with_runtime_identity'
       ? input.resumeRequest.directory : undefined;
@@ -317,8 +361,11 @@ export function createCliSessionActionTransport(
       ? authorization.requestedAt : undefined;
     const automaticWake = input.effectActionId === 'session.user_action.answer' || input.effectActionId === 'session.message.send'
       || input.effectActionId === SESSION_ROLLBACK_ACTION_ID_V1;
-    // Answer, message and rewind may wake their lost host. Explicit Resume owns clearing Stop.
-    const executionAuthority = automaticWake ? 'account_automation' as const : input.executionAuthority ?? input.context?.authority;
+    // Attachment preparation wakes before the confirmed Send can enter Pending.
+    const pressedMessageWake = input.effectActionId === 'session.message.send'
+      && input.context?.presentUserSessionSend === input.transport.sessionId;
+    const executionAuthority = pressedMessageWake ? 'present_user' : automaticWake ? 'account_automation'
+      : input.executionAuthority ?? input.context?.authority;
     const author = { ...(executionAuthority ? { executionAuthority } : {}),
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
     const localPersonStopAt = input.transport.heldSessionPersonStoppedAt;
@@ -447,7 +494,8 @@ export function createCliSessionActionTransport(
 
   const readSessionActionRpcOrigin = (method: string, context: ActionExecutorContext): SessionActionRpcOriginV1 => {
     const raisesQuestion = method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE;
-    const questionMethod = raisesQuestion || method === RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+    const questionMethod = raisesQuestion || method === RPC_METHODS.SESSION_USER_ACTION_ANSWER
+      || method === SESSION_RPC_METHODS.SESSION_PLAN_OFFER;
     const origin = questionMethod && context.readSessionActionRpcOrigin
       ? context.readSessionActionRpcOrigin()
       : resolveSessionRoleRpcOrigin(context);
@@ -614,5 +662,5 @@ export function createCliSessionActionTransport(
     if (transport.sessionId !== sessionId) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
     return await callSessionActionRpc(transport, method, request, context);
   };
-  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
+  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, readCurrentMachineControlIdentity, resolveTransportForSession, readApprovalOriginSessionTransport, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
 }

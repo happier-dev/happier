@@ -44,12 +44,13 @@ async function hasFirstMessageArrived({ scope, ...message }: Readonly<{
  * Delivers a held first turn under its original id. The launch, retry notice and unchanged composer
  * all use this path so Home can recognise an input it already has.
  */
-export async function resendNewSessionFirstTurn({ sessionId, scope, localId, executor, signal, onRefusal }: Readonly<{
+export async function resendNewSessionFirstTurn({ sessionId, scope, localId, executor, signal, onRefusal, onFirstTurnAccepted }: Readonly<{
     sessionId: string;
     scope: ServerAccountScope;
     localId: string;
     executor: Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'>;
     signal?: AbortSignal;
+    onFirstTurnAccepted?: () => void;
     /** Return true when the source composer retains this turn for a new Send. */
     onRefusal?: () => Promise<boolean>;
 }>): Promise<boolean> {
@@ -79,7 +80,7 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, localId, exe
             }
         }
         return await resend({
-            sessionId, scope, message, executor, drafts, readRow, signal, onRefusal,
+            sessionId, scope, message, executor, drafts, readRow, signal, onRefusal, onFirstTurnAccepted,
             settlePictures: () => { if (key && drafts) settleAttachmentDraftsForKey(key, drafts); },
         });
     } finally {
@@ -87,7 +88,7 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, localId, exe
     }
 }
 
-async function resend({ sessionId, scope, message, executor, drafts, readRow, signal, onRefusal, settlePictures }: Readonly<{
+async function resend({ sessionId, scope, message, executor, drafts, readRow, signal, onRefusal, onFirstTurnAccepted, settlePictures }: Readonly<{
     sessionId: string;
     scope: ServerAccountScope;
     message: RetryableNewSessionFirstTurn;
@@ -96,11 +97,13 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, si
     readRow(): RetryableNewSessionFirstTurn | undefined;
     signal?: AbortSignal;
     onRefusal?: () => Promise<boolean>;
+    onFirstTurnAccepted?: () => void;
     settlePictures(): void;
 }>): Promise<boolean> {
     const address = { kind: 'session' as const, sessionId };
     const text = message.text;
-    const savedText = getSessionComposerDraftSnapshot(scope, address)?.composer.text.value;
+    const snapshot = getSessionComposerDraftSnapshot(scope, address);
+    const savedText = snapshot?.composer.text.value;
     const currentness = savedText === text.trim()
         ? captureSessionDraftCurrentness({ scope, address, fieldIds: ['composer.text'] }) : null;
     const meta = message.rawRecord?.meta;
@@ -127,13 +130,14 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, si
         ...(structuredInput.success ? { structuredInput: structuredInput.data } : {}),
         ...(!pictureSubmission || hasAuthoredMessageMeta ? { messageMeta: { displayText: message.displayText, happier: meta?.happier } } : {}),
     } as const;
-    const execute = pictureSubmission ? createFrontDoorActionExecute(undefined, {
+    const hasComposerAttachments = structuredInput.success && Boolean(structuredInput.data.composerAttachments?.length);
+    const execute = pictureSubmission || hasComposerAttachments ? createFrontDoorActionExecute(undefined, {
         sessionMessageAuthoringInput: () => input,
-        sessionMessageComposerSubmission: {
+        ...(pictureSubmission ? { sessionMessageComposerSubmission: {
             sourceComposerRef: address,
             isCurrent: () => readRow()?.pendingLaunch.homePictures?.draftIds === homePictures?.draftIds,
             homePictureSubmission: pictureSubmission,
-        },
+        } } : {}),
     }) : executor.execute;
     const result = await execute(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, {
         surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId, signal,
@@ -148,6 +152,7 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, si
         scope, sessionId, localId: message.localId, message: text,
         expectedHomePictureUploadIds: pictureSubmission ? attemptedUploadIds ?? [] : undefined,
     });
+    if (admission?.kind === 'accepted' || arrived) onFirstTurnAccepted?.();
     // Without an answer the ordinary queue keeps the message and its id, and delivers it itself.
     const queued = !pictureSubmission && hasOrdinaryRowForFirstTurn(
         storage.getState().sessionPending[sessionId]?.messages ?? [], message.localId, scope,

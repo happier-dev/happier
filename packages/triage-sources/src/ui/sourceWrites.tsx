@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   PluginUiActionControlController,
   PluginUiActionControlExecution,
@@ -68,6 +68,7 @@ function sourceWriteSettlesQuietly(code: string): boolean {
     code === 'cancelled' ||
     code === 'canceled' ||
     code.endsWith('_declined') ||
+    isActionApprovalDeclinedErrorCode(code) ||
     code === 'plugin_action_current_intent_rejected'
   );
 }
@@ -124,6 +125,29 @@ export function projectTriageSourceWriteSettlementV1(
       return { kind: 'uncertain' };
     case 'failed':
       return { kind: 'failed', failure: result.data.failure };
+  }
+}
+
+/** What a write that wasn't applied says about itself, in the person's words. */
+export function describeUnsettledTriageSourceWriteV1(
+  settlement: Exclude<TriageSourceWriteSettlementV1, Readonly<{ kind: 'applied' }>>,
+  source: string,
+  text: ReturnType<typeof usePluginTranslation>,
+): Readonly<{ title: string; description?: string }> {
+  switch (settlement.kind) {
+    case 'approval': return { title: text('plugins.triage.sourceWrite.approval', 'Waiting for approval') };
+    case 'refused': return { title: text('plugins.triage.sourceWrite.refused', '{source} did not accept this change.', { source }) };
+    case 'uncertain': return {
+      title: text('plugins.triage.sourceWrite.uncertain', '{source} may already have made this change.', { source }),
+      description: text('plugins.triage.sourceWrite.uncertain.description', 'Check it there before trying again.'),
+    };
+    case 'failed': {
+      const fallback = text('plugins.triage.sourceWrite.failed', '{source} could not make this change.', { source });
+      return {
+        title: settlement.failure === undefined ? fallback : describeTriageSourceFailureV1(settlement.failure, fallback, text),
+        ...(settlement.message === undefined ? {} : { description: settlement.message }),
+      };
+    }
   }
 }
 
@@ -292,55 +316,28 @@ export function TriageSourceWrites({
       notice = (
         <Banner
           tone="neutral"
-          title={text(
-            'plugins.triage.sourceWrite.approval',
-            'Waiting for approval',
-          )}
+          {...describeUnsettledTriageSourceWriteV1(settlement, sourceName, text)}
         />
       );
     } else if (settlement?.kind === 'refused') {
       notice = (
         <Banner
           tone="warning"
-          title={text(
-            'plugins.triage.sourceWrite.refused',
-            '{source} did not accept this change.',
-            values,
-          )}
+          {...describeUnsettledTriageSourceWriteV1(settlement, sourceName, text)}
         />
       );
     } else if (settlement?.kind === 'failed') {
-      const fallback = text(
-        'plugins.triage.sourceWrite.failed',
-        '{source} could not make this change.',
-        values,
-      );
       notice = (
         <Banner
           tone="danger"
-          title={
-            settlement.failure === undefined
-              ? fallback
-              : describeTriageSourceFailureV1(settlement.failure, fallback, text)
-          }
-          {...(settlement.message === undefined
-            ? {}
-            : { description: settlement.message })}
+          {...describeUnsettledTriageSourceWriteV1(settlement, sourceName, text)}
         />
       );
     } else if (settlement?.kind === 'uncertain') {
       notice = (
         <Banner
           tone="warning"
-          title={text(
-            'plugins.triage.sourceWrite.uncertain',
-            '{source} may already have made this change.',
-            values,
-          )}
-          description={text(
-            'plugins.triage.sourceWrite.uncertain.description',
-            'Check it there before trying again.',
-          )}
+          {...describeUnsettledTriageSourceWriteV1(settlement, sourceName, text)}
           {...(sourceUrl === undefined
             ? {}
             : {

@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import type {
   AgentRuntimeFacetsV1,
   AgentSessionRuntimeEvent,
@@ -69,7 +70,7 @@ export type RuntimeTurnConfigUpdate = Readonly<{
   providerBinding?: AgentSessionProviderBinding;
   permissionMode?: string | null;
   /** Host-resolved role ceiling, independent of permission intent. */
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   configOption?: Readonly<{
     id: string;
     value: string | number | boolean | null;
@@ -111,6 +112,8 @@ export function projectNativePendingPresentWriter(input: Readonly<{
 }
 
 export type RuntimeTurnPromptMeta = Readonly<{
+  workStartPlanModeUpdatedAt?: number;
+  workStartPreferencesV1?: AgentInvocationTurnAdmissionWitness['workStartPreferencesV1'];
   discussionAddressing?: import('@happier-dev/protocol/discussions/participants').DiscussionAddressingV1;
   /** Exact host-admitted request cause; never Agent-authored send options. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
@@ -269,8 +272,12 @@ export type RuntimeTurnOperations = Readonly<{
   /** The opened runtime can withdraw explicit cancellation while still supporting local disposal. */
   explicitTurnCancellationSupported?: boolean;
   /** The result is present when the runtime owns the terminal outcome of this Stop request. */
-  /** `waitForStart` keeps the promise open until an input still on its way has started and been cancelled, or was refused. */
-  cancelTurn: (reason?: RuntimeTurnCancelReason, options?: Readonly<{ waitForStart?: boolean }>) => Promise<void | 'runtime_reports_outcome'>;
+  cancelTurn: (reason?: RuntimeTurnCancelReason, options?: Readonly<{
+    /** Wait for an input still on its way to start or be refused. */
+    waitForStart?: boolean;
+    /** Publish cancellation upon an accepted vendor Stop when retiring the publisher. */
+    settleOnProviderAcceptance?: boolean;
+  }>) => Promise<void | 'runtime_reports_outcome'>;
   /**
    * Read-only projection of the canonical active-turn admission witness for
    * host-internal consumers such as the per-Session MCP bridge. `null` means
@@ -279,6 +286,7 @@ export type RuntimeTurnOperations = Readonly<{
   readActiveTurnPermissionWitness?: () => RuntimeActiveTurnPermissionWitness | null;
   /** Exact local input identity that admitted the currently active parent turn. */
   readActiveTurnInputId?: () => string | null;
+  hasOtherActiveTurnInputs?: () => boolean;
   /** Exact initial native input for a canonical started turn; later steers cannot replace it. */
   readTurnStartingInputId?: (turnId: string) => string | null;
   /** Native owner selects the input supplying the currently enforced approval profile. */

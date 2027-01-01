@@ -18,7 +18,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 describe('Machine sign-in credential source Account custody', () => {
   it.each([true, false])('uses requester purpose defaults, with requester connected=%s, instead of daemon defaults', async requesterConnected => {
@@ -36,7 +36,7 @@ describe('Machine sign-in credential source Account custody', () => {
     const catalog = (connected: boolean): ConnectedAccountCatalogRecordV1 => ({ key: 'purposes', value: { v: 1, bindings: connected
       ? [{ purpose: { consumer, purpose: 'github.cli' }, target: { kind: 'account', account: { service, accountId: 'unavailable-selected' } } }]
       : [] } });
-    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(alice.token),
+    setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: alice.token }),
       settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
       connectedPurposeCatalog: { status: 'ready', revision: 1, record: catalog(!requesterConnected) } });
     const requests: string[] = [];

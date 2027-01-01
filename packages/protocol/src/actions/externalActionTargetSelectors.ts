@@ -12,6 +12,7 @@ import { isProjectFiniteActionIdV1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from './
 import { readLocalServiceControlActionRequest } from './specs/localServices.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
 import { isSessionStateFieldActionId } from './sessionStateFieldActions.js';
+import { readBotSettingActionTargetV1 } from './settingsDeclarationGetInputV1.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, isDeploymentActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { readDeploymentExecutionMachineOperandV1 } from '../deployments/deploymentActionsV1.js';
 import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '../machines/managed/actionsV1.js';
@@ -65,6 +66,9 @@ export function readExternalActionSessionSelectionV1(
   if (MACHINE_PROCESSES_ACTION_IDS.some((id) => id === actionId) && getActionSpec(actionId).sideEffectClass === 'read') {
     return { kind: 'none' };
   }
+
+  const bot = readBotSettingActionTargetV1(actionId, input);
+  if (bot) return { kind: 'exact', target: { kind: 'session', sessionId: bot.sessionId }, bindsEnvelopeSession: true };
 
   const followSessionId = readSessionFollowReadSessionIdV1(actionId, input);
   const isExactRetainedTranscript = isRetainedSessionTranscriptActionIdV1(actionId)

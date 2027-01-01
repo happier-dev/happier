@@ -1,3 +1,4 @@
+import { isGitLabForkCheckout, readForkCheckoutTarget } from './pullRequestForkBranch.js';
 import {
   SCM_OPERATION_ERROR_CODES,
   normalizeScmOperationOutcome,
@@ -16,8 +17,8 @@ import { readCurrentHostingProviderRuntimeServices as readCurrentScmHostingProvi
 
 import type { ScmBackendContext } from '../types.js';
 import { getGitSnapshot } from '../repository.js';
-import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
-import { defaultPrStatusCache, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
+import { readPullRequestHeadRepository, resolveCheckoutPullRequestHeadBranch } from '../reviewBranch.js';
+import { defaultPrStatusCache, readPrStatusProjectionScope, type PrStatusCache, type PrStatusCacheKey } from '../hostingProviders/prStatusCache.js';
 import { classifyHostingProviderError } from '../hostingProviders/providerFailure.js';
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
 import type { ResolvedScmHostingProviderRegistry } from '../hostingProviders/types.js';
@@ -35,7 +36,8 @@ import {
 } from './pullRequestAuthChain.js';
 import { readPullRequestTemplate } from './pullRequestTemplate.js';
 
-type PullRequestWriteRegistry = Pick<ResolvedScmHostingProviderRegistry, 'getPullRequests' | 'buildCompareUrl'>;
+type PullRequestWriteRegistry = Pick<ResolvedScmHostingProviderRegistry, 'getPullRequests' | 'buildCompareUrl'>
+    & Partial<Pick<ResolvedScmHostingProviderRegistry, 'detectRemote'>>;
 
 export type GitPullRequestOpenOrReuseOperation = Readonly<{
     openOrReuse(input: Readonly<{
@@ -231,7 +233,8 @@ export function createGitPullRequestOpenOrReuseOperation(
                 return errorResponse('No supported SCM hosting provider detected for this repository', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
             }
             const resolvedProvider = provider;
-            const headBranch = resolvePullRequestHeadBranch(snapshot, request.head);
+            const fork = await readForkCheckoutTarget(context.cwd, snapshot.branch.head);
+            const headBranch = resolveCheckoutPullRequestHeadBranch(snapshot, fork, request.head);
             if (!headBranch || snapshot.branch.detached) {
                 return errorResponse('Cannot open a pull request without an active branch', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
             }
@@ -241,14 +244,20 @@ export function createGitPullRequestOpenOrReuseOperation(
                 return errorResponse('Cannot open a pull request without a base branch', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST);
             }
             const resolvedBaseBranch = baseBranch;
-            if (request.head?.trim() === resolvedBaseBranch
-                || (resolvedHeadBranch !== snapshot.branch.head && resolvedHeadBranch === resolvedBaseBranch)) {
+            if (await isGitLabForkCheckout(context.cwd, snapshot, resolvedProvider.kind, request.head)) {
+                return errorResponse('GitLab pull request creation requires a source project', SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED);
+            }
+            const forkRegistry = fork?.source ? await readRegistry() : undefined;
+            const trackedFork = readPullRequestHeadRepository(snapshot, resolvedProvider,
+                forkRegistry?.detectRemote ? { detectRemote: forkRegistry.detectRemote } : undefined, fork, request.head);
+            if (!trackedFork && (request.head?.trim() === resolvedBaseBranch
+                || (resolvedHeadBranch !== snapshot.branch.head && resolvedHeadBranch === resolvedBaseBranch))) {
                 return errorResponse(
                     'Create a feature branch before opening a pull request from the default branch',
                     SCM_OPERATION_ERROR_CODES.INVALID_REQUEST,
                 );
             }
-            const requestedHeadRepositoryNameWithOwner = request.headRepositoryNameWithOwner?.trim() || undefined;
+            const requestedHeadRepositoryNameWithOwner = request.headRepositoryNameWithOwner?.trim() || trackedFork;
             const policy = evaluateDefaultBranchPullRequestPolicy({
                 policy: request.defaultBranchPushPolicy ?? snapshot.capabilities.defaultBranchPushPolicy ?? 'deny',
                 currentBranch: snapshot.branch.head,
@@ -264,7 +273,7 @@ export function createGitPullRequestOpenOrReuseOperation(
                 );
             }
 
-            const registry = await readRegistry();
+            const registry = forkRegistry ?? await readRegistry();
             const writeAdapter = registry.getPullRequests(resolvedProvider.id) ?? null;
             const authProfileKey = readAuthProfileKey(writeAdapter, resolvedProvider);
             const buildResolvedCacheKey = (profileKey?: string): PrStatusCacheKey =>
@@ -277,11 +286,14 @@ export function createGitPullRequestOpenOrReuseOperation(
                     ...(requestedHeadRepositoryNameWithOwner ? { headRepositoryNameWithOwner: requestedHeadRepositoryNameWithOwner } : {}),
                     authProfileKey: profileKey,
                 });
+            const projectionScope = readPrStatusProjectionScope();
             const readCurrentCacheKey = (): PrStatusCacheKey | null => {
                 const currentAuthProfileKey =
                     readAuthProfileKey(writeAdapter, resolvedProvider);
-                return currentAuthProfileKey
-                    ? buildResolvedCacheKey(currentAuthProfileKey)
+                if (currentAuthProfileKey) return buildResolvedCacheKey(currentAuthProfileKey);
+                // The host authenticated this observation without a reusable credential identity.
+                return projectionScope === 'localOwner'
+                    ? { ...buildResolvedCacheKey(), localOwnerObservation: true }
                     : null;
             };
             const cacheKey = buildResolvedCacheKey(authProfileKey);

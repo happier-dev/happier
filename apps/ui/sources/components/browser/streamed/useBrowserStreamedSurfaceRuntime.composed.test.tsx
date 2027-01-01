@@ -38,7 +38,8 @@ import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessio
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import { createMachineLiveStreamRelayAuthorizationSigningInputV1, MACHINE_LIVE_STREAM_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { openMachineLiveStreamEnvelopeV1, sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { selectBrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import { createBrowserSidecarCdpControlAdapter, type BrowserSidecarCdpEventSubscriber, type BrowserSidecarCdpControlTransport } from '../../../../../cli/src/daemon/browser/sidecar/controlAdapter';
 import { createBrowserSidecarCdpControlAdapterFactory } from '../../../../../cli/src/daemon/browser/sidecar/controlAdapterFactory';
@@ -230,7 +231,8 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         [deriveSessionBrowserProfileId(view.browserSessionId), false, false, false],
         [undefined, false, true, false],
         ['saved-profile', false, false, true],
-    ] as const)('reads a real restarted daemon page as closed, retaining its open command for recovery (%s, window=%s, new view=%s, renewal=%s)', async (profileId, asWindow, openNewView, renewWhileReopening) => {
+        [undefined, false, false, false, true],
+    ] as const)('reads a real restarted daemon page as closed, retaining its open command for recovery (%s, window=%s, new view=%s, renewal=%s, editor=%s)', async (profileId, asWindow, openNewView, renewWhileReopening, editor) => {
         const root = await mkdtemp(join(tmpdir(), 'browser-restart-'));
         const makeStore = () => createBrowserProfileStore({ storageRootDirectory: root,
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
@@ -257,6 +259,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     },
                     connectTransport: async () => ({ transport: {
                         openPage: async () => ({ targetId: 'target', sessionId: 'page' }),
+                        installPreparedRequests: async () => {},
                         dispatchPageCommand: async () => ({}), dispatchBrowserCommand: async command => {
                             if (command.method === 'Browser.close') closeProcess();
                             return { success: true };
@@ -274,6 +277,13 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         const releaseOpen = createDeferred<void>();
         let openIssued = false;
         try {
+            if (editor) {
+                const { emptyPageEditorRequestRules } = await import('@/sync/domains/browser/pageEdits/previewDelivery');
+                const rules = emptyPageEditorRequestRules(new URL(view.currentUrl!).origin);
+                expect(await original.requestRules.set(command.browserSessionId, rules, {
+                    liveAnswers: true, readRecording: async () => { throw new Error('Empty live answers have no recording'); },
+                })).toMatchObject({ ok: true });
+            }
             if (asWindow) expect(await original.localWindow?.showAsWindow(command)).toMatchObject({ ok: true });
             else expect(await original.adapter.dispatchCommand(command)).toMatchObject({ status: 'dispatched' });
             await mkdir(join(profileDirectories[0]!, 'Default'), { recursive: true });
@@ -312,15 +322,33 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 onBrowserEvent: event => { retainedState = applyBrowserControlEvent(retainedState, event); } }), { initialProps: { selectedView: view } });
             hook = rendered;
             await flushHookEffects();
+            if (editor) {
+                expect(status.views).toEqual([]);
+                const { BrowserStreamedTarget } = await import('../adapters/BrowserStreamedTarget');
+                const { t } = await import('@/text');
+                const screen = await renderScreen(<BrowserStreamedTarget runtime={rendered.getCurrent()} agentName="" agentless testID="lost-editor" />);
+                try {
+                    const card = screen.findByType(SurfaceStateCard);
+                    expect(card.props.reason).toBe(t('browserPresence.stream.endedBody'));
+                    expect(card.props.action).toBeDefined();
+                    expect(card.props.diagnosticCode).toBeUndefined();
+                } finally {
+                    await screen.unmount();
+                }
+                return;
+            }
             expect(rendered.getCurrent()).toMatchObject({ closedAfterRestart: command, playerState: null });
             expect(status.views).toMatchObject([{ closedAfterRestart: command }]);
             // Somebody who may only watch sees that the page is closed, without a button that would be refused.
             await rendered.rerender({ selectedView: view, interactionEnabled: false });
             expect(rendered.getCurrent()).toMatchObject({ closedAfterRestart: command });
             expect(rendered.getCurrent()?.onReopen).toBeUndefined();
+            expect(rendered.getCurrent()?.onRetry).toBeUndefined();
             await rendered.rerender({ selectedView: view });
             expect(rendered.getCurrent()?.input).toBeUndefined();
-            expect(retainedState.viewsById[view.viewId]).toBeUndefined();
+            expect(retainedState.viewsById[view.viewId]).toMatchObject({
+                viewId: view.viewId, lastError: 'daemon_restarted',
+            });
             const activeDaemon = restarted;
             const checkRefusal = !profileId && !asWindow && !openNewView && !renewWhileReopening;
             let refusal: 'browser_limit_reached' | 'sandbox_unavailable' | null = checkRefusal ? 'browser_limit_reached' : null;
@@ -551,8 +579,10 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             await act(async () => { await vi.waitFor(() => expect(lists()).toBeGreaterThan(before)); });
         } finally { await hook.unmount(); }
     });
-    it('keeps Reopen in an open Session Browser tab after Try again retires its page', async () => {
-        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+    it('keeps the displayed Session Browser page stopped when discovery reports its restart retirement', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { closeMountedDetailsTabs, detailsTabNavigationKey, DetailsTabLifetimeScope } =
+            await import('@/components/appShell/panes/details/workspace/detailsTabLifetime');
         const live = daemonView();
         const command = { kind: 'openView', commandId: 'original-open', browserSessionId: view.browserSessionId,
             viewId: view.viewId, platform: 'web', target: view.target, focus: true };
@@ -563,11 +593,14 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         const watch = createDeferred<unknown>();
         boundary.views = [live];
         boundary.watchViews = async () => watch.promise;
-        const screen = await renderScreen(<BrowserSurfaceHost
-            browserSessionId={view.browserSessionId} platform="web"
-            initialBrowserState={applyBrowserControlEvent(createBrowserControlState(), live.events[0])}
-            pluginBrowserActionContext={{ sessionId: 'coding-session', machineId: 'machine_1', serverId }}
-            policy={{ browserEnabled: true, viewTargetsEnabled: true }} />);
+        const screen = await renderScreen(<AppPaneProvider>
+            <DetailsTabLifetimeScope scopeId="browser-session" tabKey="restart-page">
+                <BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web"
+                    initialBrowserState={applyBrowserControlEvent(createBrowserControlState(), live.events[0])}
+                    pluginBrowserActionContext={{ sessionId: 'coding-session', machineId: 'machine_1', serverId }}
+                    policy={{ browserEnabled: true, viewTargetsEnabled: true }} />
+            </DetailsTabLifetimeScope>
+        </AppPaneProvider>);
         try {
             await flushHookEffects();
             // The old Machine transport ends its watch. Its replacement serves the retained page to the existing tab.
@@ -577,9 +610,88 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(retry).toBeDefined();
             await act(async () => retry.onPress());
             await flushHookEffects();
-            expect(screen.findByType(BrowserLaunchpad).props.agentBrowser).toMatchObject({
-                reasonCode: 'daemon_restarted', onRetry: expect.any(Function),
+            expect(screen.findByType(BrowserShell).props.viewId).toBe(view.viewId);
+            expect(screen.findByType(SurfaceStateCard).props.action?.onPress).toBeTypeOf('function');
+            const finishClose = vi.fn();
+            await act(async () => {
+                await closeMountedDetailsTabs([detailsTabNavigationKey('browser-session', 'restart-page')], finishClose);
             });
+            expect(finishClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['retry', 'reload', 'address'] as const)('reopens the displayed page through %s when discovery only knows an older page', async (entry) => {
+        const previousUrl = 'http://localhost:5173/previous';
+        const enteredUrl = 'http://localhost:5173/entered';
+        const olderTarget = { kind: 'externalUrl', targetId: 'older', url: 'http://localhost:5173/older' };
+        const live = daemonView();
+        const opened = live.events[0];
+        if (opened?.kind !== 'viewOpened') throw new Error('Expected the daemon opening event');
+        const reopenedSourceId = 'reopened';
+        const capture = { v: 1, sourceId: reopenedSourceId, sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
+            inputMode: 'shared', sidebands: [], health: { status: 'available' } };
+        const retired = { ...live, viewId: 'older', sourceId: 'restarted:older', target: olderTarget,
+            closedAfterRestart: { kind: 'openView', commandId: 'old-open', browserSessionId: view.browserSessionId,
+                viewId: 'older', platform: 'web', target: olderTarget, focus: true },
+            events: [{ kind: 'viewClosed', eventId: 'restarted:older', browserSessionId: view.browserSessionId,
+                viewId: 'older', occurredAt: 2, reasonCode: 'daemon_restarted' }],
+        };
+        boundary.views = [retired];
+        const sent: { actionId: string; input: unknown }[] = [];
+        boundary.actionDispatch = async (actionId, input) => {
+            sent.push({ actionId, input });
+            const { BrowserOpenViewCommandV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
+            const command = BrowserOpenViewCommandV1Schema.parse(input);
+            boundary.views = [{ ...live, sourceId: reopenedSourceId, captureSource: capture, target: command.target, events: [
+                { ...opened, target: command.target, currentUrl: command.target.kind === 'externalUrl' ? command.target.url : undefined,
+                    eventId: 'reopened-view' },
+            ] }];
+            if (entry === 'retry') throw new TypeError('Open response lost');
+            return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+        };
+        const actionHome = await network.addHome(home.serverUrl, home.accountId, { serverIdentityId: 'srv_browser_stream' });
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        await restoreServerAccountForTest({ serverUrl: home.serverUrl, serverIdentityId: 'srv_browser_stream',
+            credentials: { token: actionHome.token }, request: network.request });
+        const state = applyBrowserControlEvent(
+            applyBrowserControlEvent(createBrowserControlState(), { ...opened, kind: 'viewOpened', viewId: 'older',
+                target: olderTarget, eventId: 'older-view' }),
+            { ...opened, kind: 'viewOpened', currentUrl: previousUrl });
+        // The tab opened on the displayed page before learning there was another view in the Session.
+        const initialBrowserState = { ...state, viewsById: {
+            [view.viewId]: state.viewsById[view.viewId]!, older: state.viewsById.older!,
+        } };
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            <BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web" testID="restart-browser"
+                initialBrowserState={initialBrowserState}
+                pluginBrowserActionContext={{ sessionId: view.browserSessionId, machineId: 'machine_1', serverId }}
+                policy={{ browserEnabled: true, viewTargetsEnabled: true }} />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await flushHookEffects();
+            expect(screen.findByType(BrowserShell).props.viewId).toBe(view.viewId);
+            if (entry === 'retry') {
+                const action = screen.findByType(SurfaceStateCard).props.action;
+                await act(async () => { await action.onPress(); });
+            } else if (entry === 'reload') {
+                await screen.pressByTestIdAsync('restart-browser-reload');
+            } else {
+                const address = () => screen.findHostByTestId('restart-browser-address')!;
+                await act(async () => { await invokeTestInstanceHandler(address(), 'onChangeText', enteredUrl); });
+                await act(async () => { await invokeTestInstanceHandler(address(), 'onSubmitEditing'); });
+            }
+            await flushHookEffects();
+            const expectedUrl = entry === 'address' ? enteredUrl : previousUrl;
+            expect(sent, JSON.stringify(network.httpRequests.map(request => ({
+                method: request.method, path: new URL(request.url).pathname,
+            })))).toEqual([{ actionId: 'browser.view.open', input: expect.objectContaining({
+                browserSessionId: view.browserSessionId, viewId: view.viewId, target: expect.objectContaining({ url: expectedUrl }),
+            }) }]);
+            expect(screen.findByType(BrowserShell).props.viewId).toBe(view.viewId);
+            const lists = boundary.requests.filter(request =>
+                (request as { method: string }).method === RPC_METHODS.DAEMON_BROWSER_VIEW_LIST);
+            expect(lists).toHaveLength(2);
+            expect(screen.findByType(BrowserShell).props.state.viewsById[view.viewId]).toMatchObject({ currentUrl: expectedUrl });
         } finally { await screen.unmount(); }
     });
 
@@ -752,7 +864,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     viewerSocketId: request.viewerSocketId, codecId: request.codecId, viewerCodecs: request.viewerCodecs,
                     iat: now, exp: now + DIRECT_ROUTE_GRANT_TTL_MS.serverRelayedLiveStream,
                     aud: 'happier-live-stream-relay-authorization' },
-                signature: { keyId: 'network-boundary', alg: 'Ed25519', valueBase64Url: 'AbCdEf012_-' },
+                signature: { keyId: 'network-boundary', alg: 'ml-dsa-65', valueBase64Url: 'AbCdEf012_-' },
             }) });
         });
         boundary.views = [];
@@ -1159,9 +1271,10 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 role, resourceMode: 'plain', accessState: 'ready' } } : {}),
         })], false, { sourceServerId: serverId });
         const { MachineInstallationIdentityV1Schema } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
-        const keys = tweetnacl.sign.keyPair();
+        const keys = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
+        const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(102));
         const installation = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId: 'installation', createdAt: 0,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            publicKey: Buffer.from(installationKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installationKeys.secretKey).toString('base64url') });
         const admission = { machineId: 'machine_1', installationId: 'installation', actorAccountId: home.accountId,
             custodianAccountId: 'machine-owner', role: role === 'owner' ? 'manage' as const : role, encryptionMode: 'plain' as const };
         boundary.watchViews = async ({ payload, signal }) => {
@@ -1190,15 +1303,15 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         boundary.sharedViewer = role === 'owner' ? false : role;
         const relay = createMachineLiveStreamRelayTerminator({ machineId: 'machine_1', nowMs: Date.now,
             accountId: 'machine-owner', sourceMachineInstallationId: 'installation',
-            resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'viewer-test', publicKey: installation.publicKey }],
+            resolveRelayAuthorizationTrustRoots: () => [{ keyId: 'viewer-test', publicKey: Buffer.from(keys.publicKey).toString('base64url') }],
             captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry),
             emitEnvelope: envelope => { for (const listener of boundary.listeners) listener(envelope); } });
         client.registerLiveStreamRelayRoutes(relay);
         boundary.startRelay = async payload => {
             const { startRequest } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(payload);
             // The HTTP boundary returns the grant; the production daemon still verifies its signature.
-            if (startRequest.authorization) startRequest.authorization.signature = { keyId: 'viewer-test', alg: 'Ed25519',
-                valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(
+            if (startRequest.authorization) startRequest.authorization.signature = { keyId: 'viewer-test', alg: 'ml-dsa-65',
+                valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(
                     startRequest.authorization.payload)), keys.secretKey)).toString('base64url') };
             return rpc.invokeLocal(startRequest.authorization?.payload.v === 2
                 ? RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START : RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START,
@@ -1488,7 +1601,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                         liveStreamSourceAdmission: { homeServerIdentityId: serverId, actorAccountId: home.accountId,
                             streamFamily: 'browser.streamed', sourceId: source.sourceId, sourceOccurrenceId: 'occurrence',
                             sessionBrowserSessionId: view.browserSessionId } },
-                    proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64, 1).toString('base64url') },
+                    proof: { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.alloc(3309, 1).toString('base64url') },
                 } },
             };
             if (request.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_PERSONAL_RELAY_START) {
@@ -1743,6 +1856,20 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             viewId: view.viewId, eventId: 'parent-open', occurredAt: 1, platform: 'web', adapterKind: 'chromiumSidecar',
             engineKind: 'streamedSurface', target: view.target, adapterCapabilities: view.adapterCapabilities });
         const initialBrowserState = applyBrowserControlEvent(createBrowserControlState(), parentOpened);
+        const openRequests: unknown[] = [];
+        if (closePath === 'adapter-unavailable-empty') {
+            boundary.actionDispatch = async (_actionId, input) => {
+                const { BrowserOpenViewCommandV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
+                const command = BrowserOpenViewCommandV1Schema.parse(input);
+                openRequests.push(command);
+                return { v: 1, commandId: command.commandId, status: 'failed', adapterKind: 'chromiumSidecar',
+                    completion: 'known', error: { code: 'browser_limit_reached', message: 'Browser limit reached.', retryable: true } };
+            };
+            const actionHome = await network.addHome(home.serverUrl, home.accountId, { serverIdentityId: 'srv_browser_stream' });
+            const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+            await restoreServerAccountForTest({ serverUrl: home.serverUrl, serverIdentityId: 'srv_browser_stream',
+                credentials: { token: actionHome.token }, request: network.request });
+        }
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId={view.browserSessionId} platform="web"
             initialBrowserState={initialBrowserState}
             pluginBrowserActionContext={{ machineId: 'machine_1', serverId, sessionId: 'session_1' }}
@@ -1862,12 +1989,24 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             }
             if (unavailable) {
                 const readsBeforeRetry = discoveryReadCount();
-                await act(async () => { screen.findByType(SurfaceStateCard).props.action.onPress(); });
+                await act(async () => { await screen.findByType(SurfaceStateCard).props.action.onPress(); });
                 await flushHookEffects({ cycles: 6, turns: 6 });
-                expect(discoveryReadCount()).toBe(readsBeforeRetry + 1);
+                if (closePath === 'adapter-unavailable-empty') {
+                    expect(openRequests).toEqual([expect.objectContaining({ viewId: 'popup', engineOverride: 'managed' })]);
+                    expect(discoveryReadCount()).toBe(readsBeforeRetry);
+                } else {
+                    expect(discoveryReadCount()).toBe(readsBeforeRetry + 1);
+                }
                 expect(details.tabsByKey[tab.key]).toBeDefined();
                 expect(screen.findByType(SurfaceStateCard).props.diagnosticCode).toBe('cdp_transport_closed');
                 expect(screen.findByType(BrowserShell).props.state.viewsById.popup.loadingState).toBe('failed');
+                if (closePath === 'adapter-unavailable-empty') {
+                    // The computer no longer has the page, so Close removes the tab without asking it.
+                    const { BrowserViewHost } = await import('../BrowserViewHost');
+                    await act(async () => { await screen.findByType(BrowserViewHost).props.onClosePage(); });
+                    await flushHookEffects({ cycles: 6, turns: 6 });
+                    expect(details.tabsByKey[tab.key]).toBeUndefined();
+                }
             }
         } finally {
             boundary.relaySend = null;
@@ -2083,7 +2222,8 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(hook.getCurrent()).toBeNull();
     });
 
-    it.each(['hover', 'wheel', 'modifiers', 'alert', 'confirm', 'prompt', 'download'] as const)('delivers viewer %s through the real input layer and stream runtime to CDP', async kind => {
+    it.each(['hover', 'wheel', 'modifiers', 'alert', 'confirm', 'prompt', 'download', 'reopen-stop-first', 'reopen-start-first'] as const)('delivers viewer %s through the real input layer and stream runtime to CDP', async kind => {
+        const reopening = kind === 'reopen-stop-first' || kind === 'reopen-start-first';
         const frames: FrameRequestCallback[] = [];
         if (kind === 'hover') {
             vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
@@ -2145,34 +2285,114 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 for (const listener of boundary.listeners) listener(envelope);
             } });
         const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
-        function Probe() {
-            const runtime = useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId });
-            return <BrowserStreamedTarget runtime={runtime} agentName="Agent" testID="input-contract" />;
+        const measured = vi.fn();
+        let current: ReturnType<typeof useBrowserStreamedSurfaceRuntime>;
+        function Probe({ enabled = true }: { enabled?: boolean }) {
+            const runtime = useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId, enabled });
+            current = runtime;
+            return <BrowserStreamedTarget runtime={runtime} agentName="Agent" onPageRectChange={reopening ? measured : undefined} testID="input-contract" />;
         }
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             await created.adapter.dispatchCommand({ kind: 'openView', commandId: 'open', focus: true,
                 browserSessionId: view.browserSessionId, viewId: view.viewId, platform: 'web', target: view.target });
+            if (reopening) emit('Page.frameNavigated', { frame: { id: 'main-frame', loaderId: 'original-page', url: view.currentUrl } });
             const sourceId = browserViewKey(view);
             const source = registry.resolve({ sourceId });
             if (!source.ok) throw new Error('Missing capture');
             boundary.views = [{ ...daemonView(source.source.capabilities), sourceId }];
-            boundary.relaySend = raw => { relay.applyControl(MachineLiveStreamDecodedEnvelopeV1Schema.parse(raw)); };
+            let delayedStop: ReturnType<typeof MachineLiveStreamDecodedEnvelopeV1Schema.parse> | undefined;
+            let holdStop = kind === 'reopen-start-first';
+            const taps: Array<{ streamId: string; result: ReturnType<typeof relay.applyControl> }> = [];
+            boundary.relaySend = raw => {
+                const envelope = MachineLiveStreamDecodedEnvelopeV1Schema.parse(raw);
+                const { message } = envelope;
+                if (holdStop && message.kind === 'control' && message.control.kind === 'stop') {
+                    delayedStop = envelope;
+                    return;
+                }
+                const result = relay.applyControl(envelope);
+                if (message.kind === 'sideband_control' && message.control.kind === 'tap') {
+                    taps.push({ streamId: message.control.streamId, result });
+                }
+            };
+            const starts: Array<Awaited<ReturnType<typeof relay.start>>> = [];
+            if (reopening) boundary.startRelay = async payload => {
+                const { startRequest } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(payload);
+                const result = await relay.start(startRequest, 'present_user');
+                starts.push(result);
+                return { protocolVersion: 1, result };
+            };
             screen = await renderScreen(<Probe />, { createNodeMock: element =>
                 element.props.testID === 'input-contract-input-capture' ? wheelTarget : null });
             await flushHookEffects({ cycles: 6, turns: 6 });
             await waitForStreamAdmission();
             const call = boundary.requests.find(request => (request as { method: string }).method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START);
             const { startRequest } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse((call as { payload: unknown }).payload);
-            await act(async () => { expect(await relay.start(startRequest, 'present_user')).toMatchObject({ ok: true }); });
+            if (reopening) {
+                await vi.waitFor(() => expect(starts).toEqual([{ ok: true, streamId: startRequest.streamId }]));
+            } else {
+                await act(async () => { expect(await relay.start(startRequest, 'present_user')).toMatchObject({ ok: true }); });
+            }
             await act(async () => { emit('Page.screencastFrame', { sessionId: 1, data: 'AQID', metadata: { deviceWidth: 400, deviceHeight: 200 } }); });
             await act(async () => { screen?.findHostByTestId('input-contract-live')?.props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }); });
             const capture = () => screen!.findHostByTestId('input-contract-input-capture')!;
-            const click = async () => act(async () => {
+            const click = async (x = 400, y = 200) => act(async () => {
                 capture().props.onFocus();
-                capture().props.onResponderStart({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
-                capture().props.onResponderRelease({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 2 } });
+                capture().props.onResponderStart({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+                capture().props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
             });
+            if (reopening) {
+                const imageLoaded = (width: number, height: number) => act(async () => {
+                    screen?.findHostByTestId('input-contract-player-frame')?.props.onLoad({
+                        nativeEvent: { source: { width, height } },
+                    });
+                });
+                expect(current?.playerState?.lastFrameUrl).toContain('AQID');
+                await imageLoaded(400, 200);
+                expect(measured.mock.lastCall?.[0]).toMatchObject({ pageSize: { width: 400, height: 200 } });
+                await act(async () => { screen?.findHostByTestId('input-contract-live')?.props.onLayout({ nativeEvent: { layout: { width: 400, height: 200 } } }); });
+                await click(200, 100);
+                await vi.waitFor(() => expect(taps).toMatchObject([{ streamId: startRequest.streamId, result: { ok: true } }]));
+                const releases = () => commands.filter(command => command.method === 'Input.dispatchMouseEvent'
+                    && command.params?.type === 'mouseReleased');
+                await vi.waitFor(() => expect(releases()).toHaveLength(1));
+                const oldEpoch = automation.getStatus(view).controlEpoch;
+                await screen.update(<Probe enabled={false} />);
+                await flushHookEffects();
+                if (holdStop) expect(delayedStop).toBeDefined();
+                else await vi.waitFor(() => expect(automation.getStatus(view).controller).toBe('none'));
+                await screen.update(<Probe />);
+                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                holdStop = false;
+                if (delayedStop) await act(async () => { relay.applyControl(delayedStop!); });
+                expect(starts[1], 'A fresh relay must start even if the old socket stop arrives after its RPC').toMatchObject({ ok: true });
+                await vi.waitFor(() => {
+                    const epoch = automation.getStatus(view).controlEpoch;
+                    expect(epoch).not.toBe(oldEpoch);
+                    expect(current?.input?.viewerInput?.controlEpoch).toBe(epoch);
+                });
+                const newStreamId = current?.input?.streamId;
+                expect(newStreamId).toBeTruthy();
+                expect(newStreamId).not.toBe(startRequest.streamId);
+                await act(async () => { emit('Page.screencastFrame', { sessionId: 2, data: 'BAUG', metadata: { deviceWidth: 300, deviceHeight: 300 } }); });
+                await vi.waitFor(() => expect(current?.playerState?.lastFrameUrl).toContain('BAUG'));
+                await act(async () => { screen?.findHostByTestId('input-contract-live')?.props.onLayout({ nativeEvent: { layout: { width: 300, height: 300 } } }); });
+                await imageLoaded(300, 300);
+                const pageRect = measured.mock.lastCall?.[0];
+                expect(pageRect).toMatchObject({ pageSize: { width: 300, height: 300 } });
+                expect(pageRect.width).toBe(pageRect.height);
+                await click(pageRect.x + pageRect.width / 2, pageRect.y + pageRect.height / 2);
+                await vi.waitFor(() => expect(releases()).toHaveLength(2));
+                await flushHookEffects();
+                expect(releases().at(-1)?.params).toMatchObject({ x: 150, y: 150 });
+                expect(taps).toMatchObject([
+                    { streamId: startRequest.streamId, result: { ok: true } },
+                    { streamId: newStreamId, result: { ok: true } },
+                ]);
+                expect(releases()).toHaveLength(2);
+                return;
+            }
             if (kind === 'download') {
                 const firstViewer = { ...view, viewerId: 'first-interactive-viewer' };
                 await act(async () => {
@@ -2261,6 +2481,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             if (kind === 'hover') vi.unstubAllGlobals();
             finishDialogClick?.();
             boundary.relaySend = null;
+            boundary.startRelay = null;
             await screen?.unmount(); await relay.dispose(); registration.dispose(); await producer.dispose(); automation.dispose(); await created.dispose?.();
         }
     });
@@ -2303,7 +2524,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         sourceSocket.data = { clientType: 'machine-scoped', machineId: 'machine_1', verifiedMachineInstallationId: TEST_MACHINE_INSTALLATION_ID };
         const viewerSocket = createFakeSocket({ id: 'tab_1' });
         viewerSocket.data = { clientType: 'user-scoped' };
-        const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(19)), secretKey: new Uint8Array(32).fill(19) };
         let transit = Promise.resolve();
         const enqueue = (work: () => Promise<void>) => { transit = transit.then(work); };
         const flushTransit = async () => {
@@ -2316,7 +2537,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             resolveAccountEncryptionMode: async () => 'plain' as const,
             serverRoutedLiveStreamEnabled: true,
             relayCaps: {},
-            relayAuthorizationTrustRoots: [{ keyId: 'static-page-key', publicKeyBase64Url: Buffer.from(signingKey.publicKey).toString('base64url') }],
+            relayAuthorizationTrustRoots: [{ keyId: 'static-page-key', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }],
             verifyViewerSocketOwnership: async ({ accountId }: { accountId: string }) => accountId === home.accountId,
             io: { to: (room: string) => ({ emit: (_event: string, wire: unknown) => {
                 enqueue(async () => {
@@ -2382,7 +2603,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             const { resolveMachineAdmission } = await import('../../../../../server/sources/app/machines/machineAccess');
             expect(await resolveMachineAdmission({ actorAccountId: home.accountId, machineId: 'machine_1' }))
                 .toMatchObject({ kind: 'admitted', installationId: TEST_MACHINE_INSTALLATION_ID });
-            startRequest.authorization.signature = { keyId: 'static-page-key', alg: 'Ed25519', valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+            startRequest.authorization.signature = { keyId: 'static-page-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.from(signMlDsa65(
                 Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(startRequest.authorization.payload), 'utf8'), signingKey.secretKey,
             )).toString('base64url') };
             await act(async () => { expect(await relay.start(startRequest, 'present_user')).toEqual({ ok: true, streamId: admittedStreamId }); });
@@ -2777,7 +2998,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await hook.rerender(true);
         await flushHookEffects({ cycles: 6, turns: 6 });
         expect(boundary.listeners.size).toBe(1);
-        expect(hook.getCurrent()?.input?.streamId).toBe(input?.streamId);
+        expect(hook.getCurrent()?.input?.streamId).not.toBe(input?.streamId);
         expect(boundary.disconnect).not.toHaveBeenCalled();
         await hook.unmount();
         expect(boundary.listeners.size).toBe(0);

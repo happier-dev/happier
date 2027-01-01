@@ -68,7 +68,7 @@ describe('MemoryStatusV1Schema', () => {
     const native = { source: { type: 'external_transcript', agentId: 'pi', sourceKey: 'local' }, state: 'ready' };
     expect(MemoryStatusV1Schema.parse({ ...parsed, sources: [native] }).sources).toEqual([native]);
     expect(MemoryStatusV1Schema.safeParse({ ...parsed, sources: [{ ...native, state: 'unknown' }] }).success).toBe(false);
-    expect(MemoryStatusV1Schema.safeParse({ ...parsed, sources: [{ ...native, source: { ...native.source, nativeSessionId: 'wrong-granularity' } }] }).success).toBe(false);
+    expect(MemoryStatusV1Schema.parse({ ...parsed, sources: [{ ...native, source: { ...native.source, nativeSessionId: 'wrong-granularity' } }] })).toEqual({ ...parsed, sources: [native] });
     expect(parsed.indexMode).toBe('deep');
     expect(parsed.activeIndexReady).toBe(true);
     expect(parsed.activeIndexSearchable).toBe(true);

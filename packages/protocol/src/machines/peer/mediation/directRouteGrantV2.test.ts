@@ -10,7 +10,7 @@ import {
 
 import { createTcpTunnelServiceExportCommitmentV1, TcpTunnelServiceExportBindingV1Schema } from './directRouteGrantScopesV1';
 
-const publicKeyBase64Url = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE';
+const publicKeyBase64Url = 'A'.repeat(2603);
 const sourceEndpointId = 'a'.repeat(64);
 const targetEndpointId = 'b'.repeat(64);
 
@@ -46,12 +46,47 @@ function payload() {
     exp: 2_000,
     aud: 'happier-daemon-route-grant' as const,
     endpointFingerprint: 'endpoint-1',
-    proofKind: 'ephemeral_ed25519' as const,
+    proofKind: 'ephemeral_ml_dsa_65' as const,
     ephemeralPublicKeyBase64Url: publicKeyBase64Url,
   };
 }
 
 describe('DirectRouteGrantV2', () => {
+  it('admits a live-stream scope without implicit bitrate or duration caps', () => {
+    const scope = { kind: 'live_stream', streamId: 'stream-1', streamFamily: 'screen' };
+    const grant = { ...payload(), flowKind: 'live_stream', scope };
+    expect(DirectRouteGrantPayloadV2Schema.safeParse(grant).success).toBe(true);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, scope: { ...scope, maxBitrateBps: 0 } }).success).toBe(false);
+  });
+
+  it('binds a TCP grant to its ports and expiry without an active lifetime', () => {
+    const scope = { kind: 'tcp_tunnel', tunnelId: 'tunnel-1', allowedPorts: [3000] };
+    const grant = { ...payload(), flowKind: 'tcp_tunnel', scope };
+    expect(DirectRouteGrantPayloadV2Schema.safeParse(grant).success).toBe(true);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, exp: grant.iat }).success).toBe(false);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, scope: { ...scope, maxDurationMs: 300_000 } }).success).toBe(false);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, flowKind: 'machine_rpc' }).success).toBe(false);
+    expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...grant, routeKind: 'server_relay' }).success).toBe(false);
+  });
+
+  it('admits a Voice scope that names its application and no TCP port', () => {
+    const scope = {
+      kind: 'voice_media', tunnelId: 'voice-tunnel-1', applicationKind: 'speech_transcription',
+      applicationAttemptId: 'attempt-1', applicationAuthorityDigest: `sha256:${'ab'.repeat(32)}`,
+      maxIdleMs: 30_000, maxDurationMs: 600_000, maxTotalBytes: 8_388_608,
+    };
+    expect(DirectRouteGrantPayloadV2Schema.parse({ ...payload(), flowKind: 'voice_media', scope }).scope).toEqual(scope);
+  });
+
+  it('signs one canonical text whatever the order of the fields', () => {
+    const signed = payload();
+    const reordered = Object.fromEntries(Object.entries(signed).reverse()) as typeof signed;
+    expect(createDirectRouteGrantSigningInputV2(reordered)).toBe(createDirectRouteGrantSigningInputV2(signed));
+    expect(createDirectRouteGrantSigningInputV2(signed)).toBe(
+      `{"accountId":"account-1","aud":"happier-daemon-route-grant","endpointFingerprint":"endpoint-1","ephemeralPublicKeyBase64Url":"${publicKeyBase64Url}","exp":2000,"flowKind":"machine_rpc","grantFamilyId":"family-v2","grantId":"grant-v2","iat":1000,"machineId":"machine-1","proofKind":"ephemeral_ml_dsa_65","routeKind":"loopback_direct","scope":{"allowedMethods":["daemon.getState"],"kind":"machine_rpc","maxIdleMs":30000,"rpcScopeId":"machine-1:daemon.getState"},"v":2}`,
+    );
+  });
+
   it('admits a method-scoped RPC grant without a call budget and rejects the removed budget field', () => {
     const scope = payload().scope;
     const reusable = { ...payload(), scope };
@@ -103,7 +138,7 @@ describe('DirectRouteGrantV2', () => {
     };
     const request = {
       v: 2 as const,
-      kind: 'ephemeral_ed25519' as const,
+      kind: 'ephemeral_ml_dsa_65' as const,
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: irohBinding.target.machineId,
       flowKind: 'bounded_transfer' as const,
@@ -120,7 +155,7 @@ describe('DirectRouteGrantV2', () => {
       iat: 1_000,
       exp: 2_000,
       aud: 'happier-daemon-route-grant' as const,
-      proofKind: 'ephemeral_ed25519' as const,
+      proofKind: 'ephemeral_ml_dsa_65' as const,
     };
     const { kind: _kind, ttlMs: _ttlMs, ...payloadFields } = grantPayload;
     void _kind;
@@ -141,7 +176,7 @@ describe('DirectRouteGrantV2', () => {
   it('owns the strict machine/1 binding validation on V2', () => {
     const request = {
       v: 2 as const,
-      kind: 'ephemeral_ed25519' as const,
+      kind: 'ephemeral_ml_dsa_65' as const,
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: irohBinding.target.machineId,
       flowKind: 'bounded_transfer' as const,
@@ -177,7 +212,7 @@ describe('DirectRouteGrantV2', () => {
     };
     const request = {
       v: 2 as const,
-      kind: 'ephemeral_ed25519' as const,
+      kind: 'ephemeral_ml_dsa_65' as const,
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: accountClientBinding.target.machineId,
       flowKind: 'bounded_transfer' as const,
@@ -204,7 +239,7 @@ describe('DirectRouteGrantV2', () => {
   it('rejects operation and byte claims on a finite-transfer carrier grant', () => {
     const request = {
       v: 2 as const,
-      kind: 'ephemeral_ed25519' as const,
+      kind: 'ephemeral_ml_dsa_65' as const,
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: irohBinding.target.machineId,
       flowKind: 'bounded_transfer' as const,
@@ -245,7 +280,7 @@ describe('DirectRouteGrantV2', () => {
 
     expect(DirectRouteGrantRequestV2Schema.safeParse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: accountClientWorkspaceBinding.target.machineId,
       flowKind: 'machine_rpc',
@@ -265,7 +300,7 @@ describe('DirectRouteGrantV2', () => {
   it('parses a complete strict V2 request and signed grant without changing V1', () => {
     expect(DirectRouteGrantRequestV2Schema.parse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: 'machine-1',
       flowKind: 'machine_rpc',
@@ -273,14 +308,14 @@ describe('DirectRouteGrantV2', () => {
       endpointFingerprint: 'endpoint-1',
       ttlMs: 1_000,
       scope: payload().scope,
-    })).toMatchObject({ v: 2, kind: 'ephemeral_ed25519' });
+    })).toMatchObject({ v: 2, kind: 'ephemeral_ml_dsa_65' });
 
     expect(SignedDirectRouteGrantV2Schema.parse({
       payload: payload(),
       signature: {
         keyId: 'server-key',
-        alg: 'Ed25519',
-        valueBase64Url: 'AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg',
+        alg: 'ml-dsa-65',
+        valueBase64Url: 'A'.repeat(4412),
       },
     }).payload.ephemeralPublicKeyBase64Url).toBe(publicKeyBase64Url);
   });
@@ -289,7 +324,7 @@ describe('DirectRouteGrantV2', () => {
     expect(DirectRouteGrantPayloadV2Schema.safeParse({ ...payload(), extra: true }).success).toBe(false);
     expect(DirectRouteGrantRequestV2Schema.safeParse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: `${publicKeyBase64Url}=`,
       machineId: 'machine-1',
       flowKind: 'machine_rpc',
@@ -304,7 +339,7 @@ describe('DirectRouteGrantV2', () => {
     }).success).toBe(false);
     expect(DirectRouteGrantRequestV2Schema.safeParse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: 'machine-1',
       flowKind: 'machine_rpc',
@@ -317,7 +352,7 @@ describe('DirectRouteGrantV2', () => {
 
   it('canonicalizes every parsed V2 grant binding', () => {
     const reordered = {
-      proofKind: 'ephemeral_ed25519' as const,
+      proofKind: 'ephemeral_ml_dsa_65' as const,
       endpointFingerprint: 'endpoint-1',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       aud: 'happier-daemon-route-grant' as const,
@@ -347,7 +382,7 @@ describe('DirectRouteGrantV2', () => {
     };
     expect(DirectRouteGrantRequestV2Schema.parse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: 'machine-1',
       flowKind: 'voice_media',
@@ -359,7 +394,7 @@ describe('DirectRouteGrantV2', () => {
 
     expect(DirectRouteGrantRequestV2Schema.safeParse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: 'machine-1',
       flowKind: 'tcp_tunnel',
@@ -371,7 +406,7 @@ describe('DirectRouteGrantV2', () => {
 
     expect(DirectRouteGrantRequestV2Schema.safeParse({
       v: 2,
-      kind: 'ephemeral_ed25519',
+      kind: 'ephemeral_ml_dsa_65',
       ephemeralPublicKeyBase64Url: publicKeyBase64Url,
       machineId: 'machine-1',
       flowKind: 'voice_media',

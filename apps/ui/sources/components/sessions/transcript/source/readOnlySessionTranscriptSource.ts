@@ -126,8 +126,9 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
             return cache.current.value;
         });
     }
+    const emptyPending = { permissionRequests: [], userActionRequests: [] };
     const defaultUseAgentState = () => useSelected((snapshot) => snapshot.agentState);
-    const defaultUsePendingRequests = () => useSelected((snapshot) => snapshot.pending);
+    const defaultUsePendingRequests = (enabled = true) => useSelected((snapshot) => enabled ? snapshot.pending : emptyPending);
     return {
         kind: 'readOnly', sessionId: input.sessionId, serverId: input.serverId ?? null,
         useInteraction: () => interaction,

@@ -1,13 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import {
-    ExternalActionExecutionAuthorizationV1Schema,
-    bindExternalActionExecutionAuthorizationHttpPathV1,
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    type ExternalActionRequestEnvelopeV1,
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  type ExternalActionRequestEnvelopeV1,
 } from '@happier-dev/protocol/actions';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -15,7 +16,6 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { auth } from '@/app/auth/auth';
 import { verifyExternalActionDomainExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
@@ -62,13 +62,13 @@ afterAll(async () => {
 
 async function createFixture() {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey),
+        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
     } });
     const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: plainPrivateLabel('ordinary') });
     const envelope: ExternalActionRequestEnvelopeV1 = { v: 1, requestId: crypto.randomUUID(),
@@ -92,10 +92,10 @@ describe('admitted read-root requester reads', () => {
         const fixture = await createFixture();
         // A Team member's Machine hosts one of the requester's Sessions under a shared-Machine grant.
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const hostKeys = tweetnacl.sign.keyPair();
+        const hostKeys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(hostKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(hostKeys.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: host.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const session = await db.session.create({ data: { accountId: fixture.account.id,
@@ -338,10 +338,10 @@ describe('admitted read-root requester reads', () => {
         const fixture = await createFixture();
         const homeId = await getOrCreateServerIdentityId();
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const hostKeys = tweetnacl.sign.keyPair();
+        const hostKeys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(hostKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(hostKeys.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: host.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const callerSession = await db.session.create({ data: { accountId: fixture.account.id,
@@ -413,6 +413,34 @@ describe('admitted read-root requester reads', () => {
                 expect(response.statusCode, `${label}: ${response.body}`).toBe(401);
                 expect(response.json(), label).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'verification_purpose' });
             };
+
+            const restrictedKeys = installationKeyPairFixture();
+            const restricted = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id,
+                metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey, accessClass: 'restricted',
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(restrictedKeys.publicKey) } });
+            const restrictedBound = { machineId: restricted.id, installationId: restricted.installationId!, privateKey: restrictedKeys.secretKey };
+            const compare = {
+                actionId: 'review.tryIt.compare.start',
+                input: { reviewId: 'review-1', roundOrdinal: 1, reviewerId: 'reviewer-1', baseUrl: 'https://example.test' },
+                credential: accountToken,
+                withSessionOrigin: false,
+            };
+            for (const path of ['/v2/sessions/' + otherSession.id, '/v1/sessions/' + otherSession.id + '/messages']) {
+                expectHttpAdmitted(await mintAndGetHttp(compare, path), 'comparison reads the requester Session on their own computer');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, bound: foreignBound }, path),
+                    'comparison grants the foreign computer no requester Session read');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, bound: restrictedBound }, path),
+                    'comparison grants a restricted computer of one\'s own no Session read');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, withSessionOrigin: true }, path),
+                    'comparison started by an Agent reads no other Session');
+                // A terminal doesn't even get the authorization to start one: the refusal comes before any read.
+                await expect(mintAndGetHttp({ ...compare, credential: terminalToken }, path)).rejects.toThrow('machine_reach_denied');
+                expectHttpPurposeRefused(await mintAndGetHttp({ ...compare, bound: foreignBound, actionId: 'review.tryIt.compare.get',
+                    input: { reviewId: 'review-1', roundOrdinal: 1, reviewerId: 'reviewer-1' } }, path),
+                    'reading a comparison on a foreign computer reads no Session');
+            }
+            expectHttpPurposeRefused(await mintAndGetHttp(compare, '/v2/sessions'),
+                'comparison grants no Session list');
 
             const envListInput = { serverId: homeId };
             // RT6: Session-origin and standalone-terminal read roots cannot GET another requester Session's transcript route.
@@ -505,10 +533,10 @@ describe('admitted read-root requester reads', () => {
     it('admits unrestricted PAT read-root POST on own Machine and refuses foreign-custodian Machine (RT7 / F4)', async () => {
         const fixture = await createFixture();
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const hostKeys = tweetnacl.sign.keyPair();
+        const hostKeys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(hostKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(hostKeys.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: host.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const app = createApp(async () => fixture.machine.id);
@@ -551,7 +579,7 @@ describe('admitted read-root requester reads', () => {
         const accountId = fixture.account.id;
         const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const sessionOn = async (machine: Readonly<{ id: string; installationId: string | null }>) => {
             const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain',
                 metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }) } });
@@ -601,7 +629,7 @@ describe('admitted read-root requester reads', () => {
                 if (path.startsWith(detail)) expect.soft(read.json().session, path).toMatchObject({ id: held.id, ownerMetadata: expect.anything() });
             }
             // Whoever holds the token gets none of it: the request needs the computer's own signature.
-            const otherSigner = await send('GET', detail, undefined, tweetnacl.sign.keyPair().secretKey);
+            const otherSigner = await send('GET', detail, undefined, installationKeyPairFixture().secretKey);
             expect.soft(otherSigner.statusCode, otherSigner.body).toBe(401);
             const holder = await app.inject({ method: 'GET', url: detail, headers: {
                 ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${fixture.pat.token}` } });

@@ -10,9 +10,12 @@ export default defineConfig({
   // Compose the real CLI's complete workspace closure from current source.
   plugins: [workspacePackageSourcesPlugin, serverWorkspacePackageSourcesPlugin],
   optimizeDeps: { exclude: workspacePackageOptimizationExcludes },
-  resolve: { alias: [createWorkspaceHostSourceAlias(
-    resolve(__dirname, '../../..'), resolve(__dirname, '../../../apps/cli/src'),
-  )] },
+  resolve: { alias: [
+    createWorkspaceHostSourceAlias(resolve(__dirname, '../../..'), resolve(__dirname, '../../../apps/cli/src')),
+    { find: /^react-native$/u, replacement: resolve(__dirname, '../../../apps/ui/sources/dev/reactNativeStub.ts') },
+    { find: /^expo$/u, replacement: resolve(__dirname, '../../../apps/ui/sources/dev/expoStub.ts') },
+    { find: /^react-native-mmkv$/u, replacement: resolve(__dirname, '../../../apps/ui/sources/dev/reactNativeMmkvStub.ts') },
+  ] },
   test: { ...resolveVitestWorkers(), environment: 'node',
     env: createTestHomeEnvironment().env,
     setupFiles: [resolve(__dirname, '../../../scripts/testing/vitestHomeSetup.mjs')],

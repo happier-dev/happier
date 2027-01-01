@@ -54,6 +54,8 @@ export async function answerDeploymentTargetInspectForHome(params: Readonly<{
 /** A third-party plugin declaring two runtime platforms, Alpha and Beta, through the public deployment target contract. */
 export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: (name: string, input: JsonValue) => Promise<void> = async () => {},
   options: Readonly<{ emptyChoices?: boolean; upload?: boolean; create?: boolean; teardown?: boolean; database?: boolean; plans?: boolean; reviewNotice?: string; createProductionBranch?: boolean;
+    /** The platform Beta stands in for; the private Broker serves Vercel's only. */
+    betaTargetKind?: string;
     createSourceMethod?: 'gitIntegration' | 'upload';
     /** Beta declares its existing-resource field and Create's name field as one resource (Setup's card). */
     createResourceField?: boolean;
@@ -166,7 +168,7 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
       alpha: { role: 'runtime', title: 'Alpha runtime', targetKind: 'alpha', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
         ...declaredPlans,
         actions: { inspect: 'inspect-alpha', link: 'link', deploy: 'deploy', observe: 'observe' } },
-      beta: { role: 'runtime', title: 'Beta runtime', targetKind: 'beta', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
+      beta: { role: 'runtime', title: 'Beta runtime', targetKind: options.betaTargetKind ?? 'beta', icon: 'server-outline', targetSchema: closed, linkSchema: closed, nativeSelectorSchema,
         ...declaredPlans,
         ...(options.createResourceField ? { createResourceField: { existingPath: betaResourcePath, namePath: 'resourceName', label: 'Beta project',
           ...(options.createNameRule ? { nameRule: options.createNameRule } : {}) } } : {}),

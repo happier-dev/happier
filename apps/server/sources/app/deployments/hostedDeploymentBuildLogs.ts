@@ -7,19 +7,19 @@ import { createHostedDeploymentHttp } from '@/app/workers/hostedDeploymentTarget
 import { readPlatformDeploymentTarget, runPlatformTargetRole } from '@/app/workers/platformTargetRole';
 import { inTx } from '@/storage/inTx';
 import { deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
-import { admitHostedDeploymentReceiptReadInTx } from './hostedDeploymentReceiptRead';
-import { isPrivateDeploymentBrokerConfigured } from './privateBroker/submitPrivateBrokerOperation';
+import { admitHostedDeploymentBuildLogsInTx } from './hostedDeploymentReceiptRead';
+import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 
 type Input = Extract<DeploymentLogsReadInputV1, { kind: 'build' }>;
 
 export async function readHostedDeploymentBuildLogs(accountId: string, authentication: DeploymentAuthentication,
     input: Input, requestId: string, signal: AbortSignal) {
-    if (isPrivateDeploymentBrokerConfigured() || input.machineId !== undefined || input.installationId !== undefined) {
+    if (readDeploymentCredentialCustody() === 'broker' || input.machineId !== undefined || input.installationId !== undefined) {
         return deploymentFailure('unsupported_action');
     }
     const { serverId, environmentId, deploymentId, cursor, ref, tail } = input;
     const role = 'logs.build';
-    const admitted = await inTx(tx => admitHostedDeploymentReceiptReadInTx(tx, accountId, authentication, input, role, requestId));
+    const admitted = await inTx(tx => admitHostedDeploymentBuildLogsInTx(tx, accountId, authentication, input, requestId));
     if (!admitted.ok) return admitted;
     const { selected, row, receipt, providerDeploymentId, environmentRevision, secret } = admitted;
     const { target, claim } = selected.target;

@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import { ed25519 } from '@noble/curves/ed25519';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema,
@@ -24,7 +23,7 @@ it.each(['ui', 'cli'] as const)('routes compact platform logs from %s through th
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const controller = { id: '6440', kind: 'persistent', active: true, installationId: 'controller-installation',
     revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
-    installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(19))).toString('base64'),
+    installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey).toString('base64url'),
     access: { custodian: { accountId: 'deployment-account', displayName: 'Owner' }, role: 'manage',
       resourceMode: 'plain', accessState: 'ready' } };
   const environment = createDeploymentEnvironmentHeaderV1({ id: retained.environmentId,
@@ -51,7 +50,7 @@ it.each(['ui', 'cli'] as const)('routes compact platform logs from %s through th
       expect(request.envelope).toEqual({ v: 1, requestId: 'platform-log-request',
         target: { kind: 'machine', machineId: controller.id }, input });
       if (String(url).endsWith('/execution-authorization')) return { status: 200,
-        data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(19)) }, controller.installationId), binding: {
+        data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(19)), controller.installationId), binding: {
           accountId: 'deployment-account', authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
           serverIdentityId: 'srv_deployment_home', custodianAccountId: 'deployment-account', machineId: controller.id,
           installationId: controller.installationId, actionId, requestId: request.envelope.requestId,

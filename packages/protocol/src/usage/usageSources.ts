@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from './usageSourcesActionIdsV1.js';
 export { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID,
   USAGE_SOURCE_GET_ACTION_ID } from './usageSourcesActionIdsV1.js';
@@ -135,9 +136,9 @@ export const UsageSourcesActionListV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type UsageSourcesActionListV1 = z.infer<typeof UsageSourcesActionListV1Schema>;
 export const UsageSourceResultV1Schema = lazyZodSchema(() => z.strictObject({ source: UsageSourceV1Schema }));
-export const UsageSourceDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const UsageSourceDeleteResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true), deletedEventCount: z.number().check(z.int(), z.nonnegative()),
-}));
+})));
 /** Durable Machine effects when the subsequent Home delete cannot be acknowledged. */
 export const UsageSourceDeleteLocalSettlementV1Schema = lazyZodSchema(() => z.strictObject({
   consent: z.literal('disabled'),

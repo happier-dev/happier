@@ -19,5 +19,13 @@ export const taskDeletion = createTaskDeletionTranslations({
 }, {
     makeTask: 'Als Aufgabe anlegen',
     made: 'Aus diesem Schritt eine Aufgabe gemacht',
+    already: 'Aus diesem Schritt gibt es schon eine Aufgabe',
     failed: 'Aus diesem Schritt konnte keine Aufgabe werden. Es wurde nichts gespeichert.',
+    saveUnsure: 'Das Speichern wurde nicht bestätigt. Wähle erneut „Als Aufgabe anlegen“.',
+    undoUnsure: 'Die Aufgabe ist vielleicht noch da. Sieh unter „Aufgaben“ nach.',
+}, {
+    ready: ({ title }) => `„${title}“ ist bereit für Review`,
+    accept: 'Nimm sie an oder sag, was sich ändern soll',
+    merge: 'Merge sie oder sag, was sich ändern soll',
+    several: ({ count }) => `${count} Aufgaben`,
 });

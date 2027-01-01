@@ -89,6 +89,30 @@ describe('HappierSelectionActionBar', () => {
     }
   });
 
+  it('asks with a card for each answer and keeps the other verbs under its menu', async () => {
+    const pressed: string[] = [];
+    const card = (id: string, picture: 'oneForAll' | 'sorted', description: string, primary = false): HappierSelectionActionBarAction => ({
+      id, label: id, renderIcon: glyph(id), card: { picture, description }, ...(primary ? { emphasis: 'primary' as const } : {}), onPress: () => pressed.push(id),
+    });
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="3 chosen." question="Who should look after them?" count={3}
+      actions={[{ id: 'pin', label: 'Pin', renderIcon: glyph('pin'), onPress: () => pressed.push('pin') },
+        card('One for all', 'oneForAll', 'One after the other'), card('Organise', 'sorted', 'What belongs together', true)]}
+      colors={COLORS} host={host} reducedMotion moreLabel="More" dismiss={{ label: 'Clear', onPress: () => pressed.push('clear') }} />);
+    try {
+      expect(mounted.container.textContent).toContain('Who should look after them?');
+      const organise = buttonNamed(mounted.container, 'Organise')!;
+      expect(document.getElementById(organise.getAttribute('aria-describedby')!)?.textContent).toBe('What belongs together');
+      await click(organise);
+      await click(buttonNamed(mounted.container, 'One for all'));
+      const menu = mounted.container.querySelector('[data-testid="overflow-menu"]')!;
+      const listed = Array.from(menu.querySelectorAll<HTMLElement>('button[type="button"]'));
+      expect(listed.map(item => item.textContent).filter(name => name !== '⋯')).toEqual(['Pin']);
+      await click(listed.find(item => item.textContent === 'Pin'));
+      await click(buttonNamed(mounted.container, 'Clear'));
+      expect(pressed).toEqual(['Organise', 'One for all', 'pin', 'clear']);
+    } finally { mounted.unmount(); }
+  });
+
   it('uses the desktop glyph slot for both rendered verbs and width folding', () => {
     const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="2 selected" count={2}
       actions={actions(() => {})} colors={COLORS} host={host} reducedMotion />);

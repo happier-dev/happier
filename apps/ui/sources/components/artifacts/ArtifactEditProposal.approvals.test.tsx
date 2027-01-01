@@ -172,10 +172,11 @@ async function addHome(approvalRequired = true): Promise<string> {
   });
   harness.answer(serverId, 'POST /v1/artifacts/doc-1/revisions/14/restore', {
     select: async (input) => {
-      const write = input as { body: string; provenance?: string };
+      // The Home restores its own stored body; the request names only the version and the new details.
+      const write = input as { provenance?: string };
       const current = artifacts.read('doc-1');
       if (!current) throw new Error('Expected the accepted Doc before restoring it');
-      artifacts.replaceStoredRow({ ...current, bodyVersion: 16, body: write.body, provenance: write.provenance });
+      artifacts.replaceStoredRow({ ...current, bodyVersion: 16, body: encodePlainArtifactStoredContent({ body: 'Two rows.!' }), provenance: write.provenance });
       return { status: 200, body: { success: true, headerVersion: 3, bodyVersion: 16 } };
     },
   });

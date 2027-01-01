@@ -1,9 +1,12 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
+import type { SessionManagerRefusalV1 } from '../follow/sessionManagerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { SCM_OPERATION_ERROR_CODES } from '../../scm/operationError.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING } from '../../machines/machineAccessV1.js';
 import { isRpcMachineAdmissionUnavailable, readRpcMachineOfflineRefusal, readRpcErrorCode, RPC_ERROR_CODES } from '../../rpc/errors.js';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/creationFieldsV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
@@ -70,11 +73,13 @@ export type SessionCreationPreparedCheckoutV1 = z.infer<
   typeof SessionCreationPreparedCheckoutV1Schema
 >;
 
-export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const SessionCreationTargetPreparationResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     ok: z.literal(true),
     directory: SessionDirectoryPathIntentV1Schema,
     directoryKind: z.enum(['path', 'managed']),
+    /** The requested container project folder was unavailable and preparation used a private folder. */
+    devcontainerWorkspaceUnavailable: z.optional(z.literal(true)),
     /** Whether this direct target requires user authorization before mkdir. */
     directoryCreationRequired: z.boolean(),
     checkout: z.nullable(SessionCreationPreparedCheckoutV1Schema),
@@ -90,7 +95,7 @@ export const SessionCreationTargetPreparationResultV1Schema = lazyZodSchema(() =
     /** The requester's typed isolation refusal and remedy; PluginError RPC replies drop details. */
     launchError: z.optional(SessionSpawnLaunchErrorV1Schema),
   }),
-]));
+])));
 export type SessionCreationTargetPreparationResultV1 = z.infer<
   typeof SessionCreationTargetPreparationResultV1Schema
 >;
@@ -161,6 +166,12 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
   }
   if (code === 'checkout_failed' || code === 'checkout_unavailable') {
     const cause = failureEvidence.failureCause;
+    if (code === 'checkout_failed' && cause && !('kind' in cause) && cause.phase === 'session.target_preparation'
+      && cause.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE) {
+      return { type: 'error', code: 'spawn_failed', retryable: false, ...failureEvidence,
+        launchError: { kind: 'launch_error', code: cause.errorCode,
+          message: 'The selected worktree branch or folder is already in use' } };
+    }
     if (code === 'checkout_failed' && cause && !('kind' in cause)
       && cause.phase === 'session.target_preparation' && cause.errorCode === 'ENOSPC') {
       return { type: 'error', code: 'spawn_failed', retryable: true, ...failureEvidence,
@@ -178,7 +189,7 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
 /** Creation adapters preserve the target's closed refusal vocabulary identically. */
 export function projectSessionCreationTargetPreparationFailureV1(
   failure: Extract<SessionCreationTargetPreparationResultV1, { ok: false }>,
-): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
+): Exclude<Extract<SessionSpawnNewResultV1, { type: 'error' }>, { code: 'waiting_for_capacity' | SessionManagerRefusalV1['error'] }> {
   switch (failure.code) {
     case 'invalid_directory':
       return { type: 'error', code: 'spawn_failed', retryable: false,
@@ -205,12 +216,32 @@ export function needsSessionCreationDirectoryApprovalPreflightV1(
   return input.directory.kind === 'path' && !input.checkoutCreationDraft;
 }
 
-/** UI and CLI retain the same target-produced proof before asking for consent. */
+export const SessionStartFolderMissingDetailsSchema = lazyZodSchema(() => z.object({
+  missing: z.literal('directory'),
+  directory: z.optional(z.string()),
+}));
+
+export function createSessionStartFolderMissingFailure(directory?: string): ActionExecuteFailure {
+  const details: z.infer<typeof SessionStartFolderMissingDetailsSchema> = {
+    missing: 'directory', ...(directory === undefined ? {} : { directory }),
+  };
+  return {
+    ok: false,
+    errorCode: 'invalid_parameters',
+    error: 'invalid_parameters',
+    details,
+    effectAttempted: false,
+  };
+}
+
+/** A saved Crew folder needs to exist. An ordinary new Session can ask to create its folder. */
 export function projectSessionCreationDirectoryApprovalV1(
-  executionTarget: SessionExecutionTargetV1,
+  input: Pick<SessionSpawnNewInputV2, 'executionTarget' | 'crewRowId'>,
   preparedTarget: Extract<SessionCreationTargetPreparationResultV1, { ok: true }>,
 ): SessionCreationDirectoryApprovalV1 | null {
-  return preparedTarget.directoryCreationRequired
-    ? { v: 1, executionTarget, directory: preparedTarget.directory }
-    : null;
+  if (!preparedTarget.directoryCreationRequired) return null;
+  if (input.crewRowId) {
+    throw createActionExecuteFailureError(createSessionStartFolderMissingFailure(preparedTarget.directory));
+  }
+  return { v: 1, executionTarget: input.executionTarget, directory: preparedTarget.directory };
 }

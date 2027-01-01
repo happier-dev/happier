@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ConnectedAccountDirectExportProjectionV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -167,10 +168,10 @@ export const QualifiedConnectedAccountCredentialDeleteV4Schema = lazyZodSchema((
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 
-export const QualifiedConnectedAccountCredentialDeleteResponseV4Schema = lazyZodSchema(() => z.union([
+export const QualifiedConnectedAccountCredentialDeleteResponseV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   QualifiedConnectedAccountSuccessV4Schema,
   z.strictObject({ status: z.literal('ready') }),
-]));
+])));
 
 export const QualifiedConnectedAccountCredentialMutationSupersededV4Schema =
   lazyZodSchema(() => z.strictObject({
@@ -186,7 +187,7 @@ export const QualifiedConnectedAccountCredentialMutationSupersededV4Schema =
     configurationRevision: z.nullable(RevisionSchema),
   }));
 
-export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(() => z.union([
+export const QualifiedConnectedAccountCredentialErrorV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   ConnectedAccountManagedResourcesReviewRequiredSchema,
   z.strictObject({ error: z.literal('invalid-params') }),
   z.strictObject({ error: z.literal('connect_credential_not_found') }),
@@ -208,7 +209,7 @@ export const QualifiedConnectedAccountCredentialErrorV4Schema = lazyZodSchema(()
   }),
   z.strictObject({ error: z.literal('connect_credential_saved_secret_reference_invalid') }),
   QualifiedConnectedAccountCredentialMutationSupersededV4Schema,
-]));
+])));
 
 export const QualifiedConnectedAccountCredentialHealthPatchV4Schema = lazyZodSchema(() => {
   const basis = {
@@ -288,9 +289,9 @@ export const QualifiedProviderAccountUsageReadFailureV4Schema = lazyZodSchema(()
   QualifiedProviderAccountUsageOwnershipErrorV4Schema,
 ]));
 
-export const QualifiedConnectedAccountSuccessV4Schema = lazyZodSchema(() => z.strictObject({
+export const QualifiedConnectedAccountSuccessV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true),
-}));
+})));
 
 export const QualifiedConnectedAccountRefreshLeaseResponseV4Schema = lazyZodSchema(() => z.strictObject({
   acquired: z.boolean(),
@@ -302,15 +303,15 @@ export const QualifiedConnectedAccountRefreshLeaseResponseV4Schema = lazyZodSche
 export const QualifiedConnectedAccountQuotaSnapshotV4Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ConnectedServiceQuotaSnapshotV1Schema, { serviceId: true, profileId: true }), { ref: asProtocolZod(QualifiedConnectedAccountRefSchema) })));
 
-export const QualifiedConnectedServiceUsageSourceResolutionV4Schema = lazyZodSchema(() => z.strictObject({
+export const QualifiedConnectedServiceUsageSourceResolutionV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   source: QualifiedConnectedServiceUsageSourceV4Schema,
   recordId: ProviderAccountUsageRecordIdSchema,
   providerAccountId: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
   fetchedAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   staleAfterMs: z.nullable(z.number().check(z.int(), z.nonnegative())),
-}));
+})));
 
-export const QualifiedConnectedAccountQuotaResponseV4Schema = lazyZodSchema(() => z.strictObject({
+export const QualifiedConnectedAccountQuotaResponseV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
   sourceResolution:
     QualifiedConnectedServiceUsageSourceResolutionV4Schema,
@@ -319,7 +320,7 @@ export const QualifiedConnectedAccountQuotaResponseV4Schema = lazyZodSchema(() =
       t: z.literal('plain'),
       v: QualifiedConnectedAccountQuotaSnapshotV4Schema,
     }),
-    ProviderAccountUsageEncryptedContentV4Schema,
+    exactAnswerPart(ProviderAccountUsageEncryptedContentV4Schema),
   ]),
   metadata: z.strictObject({
     fetchedAt: z.number().check(z.int(), z.nonnegative()),
@@ -327,7 +328,7 @@ export const QualifiedConnectedAccountQuotaResponseV4Schema = lazyZodSchema(() =
     status: z.enum(['ok', 'unavailable', 'estimated', 'error']),
     refreshRequestedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   }),
-}));
+})));
 
 export type QualifiedConnectedAccountQuotaSnapshotV4 = z.infer<
   typeof QualifiedConnectedAccountQuotaSnapshotV4Schema
@@ -455,10 +456,10 @@ export const QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema = lazyZodSch
   }),
 ]));
 
-export const QualifiedProviderAccountUsageWriteSuccessV4Schema = lazyZodSchema(() => z.strictObject({
+export const QualifiedProviderAccountUsageWriteSuccessV4Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   success: z.literal(true),
   source: z.optional(QualifiedProviderAccountUsageSourceLinkOutcomeV4Schema),
-}));
+})));
 
 /**
  * `sources` is derived, not independently sized: one entry per account binding plus
@@ -506,14 +507,22 @@ export function readActiveSharedPoolMemberV4(group: QualifiedConnectedAccountGro
 
 export type ActiveConnectedAccountPoolMemberV4 =
   | Readonly<{ kind: 'personal'; accountId: string }>
-  | Readonly<{ kind: 'shared'; teamCredential: ActiveSharedPoolMemberV4['teamCredential'] }>;
+  | Readonly<{ kind: 'shared'; teamCredential: ActiveSharedPoolMemberV4['teamCredential']; poolName: string }>;
 
 /** The account the Home selected for this Pool, including a Team's shared account. */
 export function readActiveConnectedAccountPoolMemberV4(group: QualifiedConnectedAccountGroupV4 | null | undefined): ActiveConnectedAccountPoolMemberV4 | null {
   if (!group) return null;
   if (group.activeConnectedAccountId) return { kind: 'personal', accountId: group.activeConnectedAccountId };
   const shared = readActiveSharedPoolMemberV4(group);
-  return shared ? { kind: 'shared', teamCredential: shared.teamCredential } : null;
+  return shared ? { kind: 'shared', teamCredential: shared.teamCredential, poolName: group.displayName ?? group.ref.groupId } : null;
+}
+
+/** The same for a start, which names a Pool that has no account to use. Null only for a Pool that isn't there. */
+export type ConnectedAccountPoolStartMemberV4 = ActiveConnectedAccountPoolMemberV4 | Readonly<{ kind: 'empty'; poolName: string }>;
+
+export function readConnectedAccountPoolStartMemberV4(group: QualifiedConnectedAccountGroupV4 | null | undefined): ConnectedAccountPoolStartMemberV4 | null {
+  return readActiveConnectedAccountPoolMemberV4(group)
+    ?? (group ? { kind: 'empty', poolName: group.displayName ?? group.ref.groupId } : null);
 }
 
 export type QualifiedConnectedServiceUsageSourceV4 = z.infer<

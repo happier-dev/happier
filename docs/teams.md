@@ -561,7 +561,10 @@ field before anything is written and commits wholly or not at all.
 In 0.3 development source, one nullable JSON column stores the strict `ManagedDefaultsV1`
 document `{ team, groups: { [teamGroupId]: defaults } }`. The shared schema and per-field
 precedence owner are `packages/protocol/src/teams/managedDefaults.ts`. Values cover placement,
-Agent permission intent, model selection, approval profile, and qualified connected-service purposes. New
+Agent permission intent, model selection, approval profile, qualified connected-service purposes, and a sparse
+`settings` map of work-setting choices keyed by setting id. The Team layer also has `fixedSettings`, the
+values its members can't override. Value schemas, defaults and the places each bundled setting supports are
+declared in `packages/protocol/src/teams/leveledSettingsV1.ts`. New
 Session reads the member-qualified context through `useManagedSessionDefaults`. Without a primary
 Team context, a draft shared with one Team (directly or through its Groups) reads that Team's
 defaults; sharing with several Teams does not choose one by grant order. Its placement,
@@ -625,12 +628,43 @@ target remains in place until explicitly changed or cleared.
 
 Defaults preselect choices without copying them into Account settings. Locked policy values
 outrank explicit choices; otherwise precedence is explicit choice, deliberate member defaults, agreeing Group,
-Team, Home, then unlocked policy. Disagreeing Groups fall through per field/purpose. Only the
+Team, Home, then unlocked policy. Disagreeing Groups fall through per field/purpose. For placement,
+permission, model, approval profile and connected services, only the
 [organization policy file](organization-policy.md#session-defaults) locks controls. Existing
 Team-change push and member-qualified Team snapshots supply updates; no additional polling
 or defaults storage is introduced by the precedence resolver. Home defaults are stored in
 `HomeGovernancePolicy.sessionDefaults` and projected in Team policy as `homeDefaults`;
 machine policy remains a separate source.
+
+Work settings use the same resolver (`resolveLeveledSettingV1`) with more layers. From highest to
+lowest: locked policy, the Team's `fixedSettings`, this request, Workflow step, Workflow, Automation,
+Bot, Preset, Crew row, Role, the lead that started the work, the person's own Project choice, the shared
+Project choice, the person's own choice, agreeing Groups, Team, Home, unlocked policy, then the
+setting's declared default. Crew rows and Roles can't choose what happens at an account limit. Groups,
+Projects and Homes can't fix a value. A start keeps the admitted values and their sources, and
+**Started with** in Session Info shows them.
+
+When the choice that controls quiet reports is unreadable, a new helper Session
+can still start. It keeps the failed source with its creation defaults and sends
+no quiet report. A Workflow's accepted start keeps that outcome on replay.
+A readable company lock still applies. An attached Run refuses the affected choice.
+
+A fork or replay uses the starting person's own Collect setting, even when a
+Team fixed a value. If that person has no saved choice, the interval is two
+minutes. A change to a Bot's Collect setting applies from its next new start on
+another person's computer. A Session moved to another person's computer does
+not collect messages. An encrypted guest start keeps the inherited Collect value
+of the person who asked, even when the receiving computer's company policy fixes
+another one. A different value chosen for that start is refused.
+
+In 0.3 development, an eligible Account-scoped plugin field can opt into
+managed work settings through [`levels`](plugin-platform.md). An Agent field can name
+Home, Team, Group, Project and Preset; a plugin's own field can name Home. Those owners keep
+its choice under the field's qualified id, using the same rights and precedence
+as bundled work settings. A missing declaration leaves the saved choice
+unavailable and resettable. For an Agent field, a start keeps the chosen value
+and source for reopening. If the deciding level is unreadable, the start uses
+the field's declared default and retains the failure source.
 
 An approval-profile default references a readable `approval-profile.v1` Artifact;
 sharing the profile uses its existing Artifact grants. The committed 0.3 development

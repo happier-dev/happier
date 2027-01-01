@@ -49,6 +49,11 @@ export type HappierDataColumn = Readonly<{
   marks?: boolean;
   /** In a table, the column whose cells end in the row's `rowTags` state word ("#2471 Merged", lab d2work). */
   tag?: boolean;
+  /**
+   * In a table, how loud the column's cells are: `true` draws counts in the quiet ink behind the figures the rows are
+   * about, `false` draws words as such a figure ("$60", lab d2work). Absent: numbers in the text ink, words quiet.
+   */
+  quiet?: boolean;
 }>;
 
 /**

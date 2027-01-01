@@ -16,21 +16,23 @@ import {
     SessionAgentActivityHeadlineV1Schema,
 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 
+import { ReviewListHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import type { Message } from '@happier-dev/session-core/messages';
+import { createReviewListResponseFixture, type ReviewRoundsFixture } from '@/dev/testkit/fixtures/reviewListFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -76,6 +78,9 @@ let runListStatus = 200;
 let runListReads = 0;
 const exactRunReads: string[][] = [];
 let queuedRuns: WorkflowRunSummaryV1[] = [];
+let reviewRounds: Readonly<Record<string, ReviewRoundsFixture>> = {};
+const reviewReads: unknown[] = [];
+let reviewStatus = 200;
 let homeHelper: Session | null;
 let returned: Extract<DecryptedArtifact, { isDecrypted: true }> | null;
 let workflowReturns: readonly Extract<DecryptedArtifact, { isDecrypted: true }>[];
@@ -88,6 +93,16 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (homeHelper && url.pathname === `/v2/sessions/${homeHelper.id}`) {
             return Response.json(createPlainSessionByIdResponseFixture(homeHelper));
+        }
+        if (url.pathname === '/v1/reviews/list' && init?.body) {
+            const query = ReviewListHttpBodyV1Schema.parse(JSON.parse(String(init.body)));
+            reviewReads.push(query);
+            if (reviewStatus !== 200) return Response.json({ error: 'Forbidden' }, { status: reviewStatus });
+            const reviews = createReviewListResponseFixture(Object.entries(reviewRounds)
+                .filter(([reviewId]) => query.reviewIds?.includes(reviewId) ?? true)
+                .map(([reviewId, rounds]) => ({ reviewId, sourceSessionId: leadId, rounds })), accountId);
+            return Response.json(query.scope === 'needsYou'
+                ? { ...reviews, items: reviews.items.filter(row => row.needsYou.needsYou) } : reviews);
         }
         if (url.pathname === '/v3/automations/runs/workflow-storage' && init?.body) {
             const body = JSON.parse(String(init.body));
@@ -128,6 +143,9 @@ beforeEach(() => {
     runListReads = 0;
     exactRunReads.length = 0;
     queuedRuns = [];
+    reviewRounds = {};
+    reviewReads.length = 0;
+    reviewStatus = 200;
     returned = null;
     workflowReturns = [];
     homeHelper = null;
@@ -231,7 +249,8 @@ function heldReturn(sessionId = leadId) {
     returned = {
         id: returnedId, title: 'Kept document', isDecrypted: true, sourceServerId: runtime.serverId,
         headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 2,
-        rawHeader: { kind: 'markdown', title: 'Kept document', returned: { v: 1, at: 2, by: { kind: 'session', id: sessionId } } },
+        rawHeader: { kind: 'markdown', title: 'Kept document' },
+        provenance: { returned: { v: 1, at: 2, by: { kind: 'session', id: sessionId } } },
     };
     storage.getState().addArtifact(returned);
 }
@@ -424,7 +443,8 @@ describe('Session Overview groups', () => {
             return { id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
                 title, isDecrypted: true, sourceServerId: runtime.serverId, headerVersion: 1, bodyVersion: 1, seq: index + 1,
                 createdAt: 1, updatedAt: count - index,
-                rawHeader: { kind: 'markdown', title, returned: { v: 1, at: count - index, forSessionId: leadId,
+                rawHeader: { kind: 'markdown', title },
+                provenance: { returned: { v: 1, at: count - index, forSessionId: leadId,
                     by: { kind: 'workflow_run', id: `overview-result-${index}`, sessionId: leadId } } } };
         });
         const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
@@ -432,6 +452,85 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(screen.findByTestId(`overview-came-back:${workflowReturns[0]!.id}`)).not.toBeNull());
             await flushHookEffects();
             expect(exactRunReads.map(ids => ids.length)).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows each finished round of a Review once, among what was returned, and opens that round', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        heldReturn();
+        reviewRounds = {
+            letter: [{ state: 'completed', finishedAt: 1 }, { state: 'completed', finishedAt: 3 }],
+            prices: [{ state: 'completed', finishedAt: 4 }, { state: 'running', finishedAt: null }],
+            // The person's answer is still owed: these two wait, they didn't come back.
+            labels: [{ state: 'completed', finishedAt: 5, asksYou: true }],
+            boxes: [{ state: 'completed', finishedAt: 6, toDecide: 2 }],
+        };
+        const rows = ['review:prices:1', 'review:letter:2', returnedId, 'review:letter:1'].map(key => `overview-came-back:${key}`);
+        const frame = (demanded: boolean) => <runtime.Wrapper><Groups demanded={demanded} /></runtime.Wrapper>;
+        const screen = await renderScreen(frame(false));
+        try {
+            await flushHookEffects();
+            expect(reviewReads).toEqual([]);
+            await screen.update(frame(true));
+            await vi.waitFor(() => expect(testIdsInOrder(screen, [...rows, 'overview-came-back:review:prices:2', 'overview-came-back:review:labels:1', 'overview-came-back:review:boxes:1'])).toEqual(rows));
+            expect(reviewReads).toMatchObject([
+                { sourceSessionId: leadId }, { sourceSessionId: leadId, scope: 'needsYou' },
+                { reviewIds: ['labels', 'boxes', 'letter', 'prices'] },
+            ]);
+            expect(testIdsInOrder(screen, ['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]!]))
+                .toEqual(['overview-needs-you:review:labels', 'overview-needs-you:review:boxes', rows[0]]);
+            expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
+            await screen.pressByTestIdAsync('overview-needs-you:review:labels');
+            expect(router.push).toHaveBeenLastCalledWith(reviewViewRoute('labels', { serverId: runtime.serverId }));
+            expect(screen.getTextContent(screen.findByTestId(rows[1]!)!)).toContain('Look at letter');
+            expect(screen.getTextContent(screen.findByTestId(rows[1]!)!)).toContain(t('reviewWalkthrough.detail.round', { round: 2 }));
+            await screen.pressByTestIdAsync(rows[3]!);
+            expect(router.push).toHaveBeenLastCalledWith(reviewViewRoute('letter', { serverId: runtime.serverId, roundOrdinal: 1 }));
+        } finally { await screen.unmount(); }
+    });
+
+    it('leads to All results from a finished Review alone', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        reviewRounds = { letter: [{ state: 'completed', finishedAt: 3 }] };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back-all')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it('offers Retry when the Reviews could not be read and keeps what was returned', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        heldReturn();
+        reviewStatus = 403;
+        reviewRounds = { letter: [{ state: 'completed', finishedAt: 3 }] };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back-failed-action')).not.toBeNull());
+            expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull();
+            // An unread Review may be asking.
+            expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
+            reviewStatus = 200;
+            await screen.pressByTestIdAsync('overview-came-back-failed-action');
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back:review:letter:1')).not.toBeNull());
+            expect(screen.findByTestId('overview-came-back-failed-action')).toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
+        } finally { await screen.unmount(); }
+    });
+
+    it('opens the returned version from an Artifact shared with a Session viewer', async () => {
+        storage.getState().applySessions([session(leadId, { access: createSessionAccessFixture('view') })]);
+        returned = {
+            id: returnedId, title: 'Shared return', isDecrypted: true, sourceServerId: runtime.serverId,
+            headerVersion: 1, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt: 2,
+            access: 'view', ownerAccountId: 'return-owner',
+            rawHeader: { kind: 'markdown', title: 'Shared return' },
+            provenance: { returned: { v: 1, at: 2, bodyVersion: 4, by: { kind: 'session', id: leadId } } },
+        };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`overview-came-back:${returnedId}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`overview-came-back:${returnedId}`);
+            expect(router.push).toHaveBeenCalledWith(artifactViewRoute(returnedId, { serverId: runtime.serverId, bodyVersion: 4 }));
         } finally { await screen.unmount(); }
     });
 
@@ -522,7 +621,7 @@ describe('Session Overview groups', () => {
             session(leadId), session('failed-helper', { latestTurnStatus: 'completed', latestTurnStatusObservedAt: now }),
         ]);
         let observed: SessionWorkSources | undefined;
-        const screen = await renderScreen(<runtime.Wrapper><Groups onSources={value => { observed = value; }} /></runtime.Wrapper>);
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded onSources={value => { observed = value; }} /></runtime.Wrapper>);
         const ids = ['overview-nothing-waits', 'overview-didnt-work', 'overview-history'];
         try {
             await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
@@ -536,14 +635,14 @@ describe('Session Overview groups', () => {
     it('says nothing about what waits while the Session itself waits for an answer that is not read yet', async () => {
         storage.getState().applySessions([session(leadId)]);
         let observed: SessionWorkSources | undefined;
-        const withStatus = (state: 'action_required' | 'ready') => <runtime.Wrapper><Groups status={{ state, statusText: '', quiet: false }}
+        const withStatus = (state: 'action_required' | 'ready') => <runtime.Wrapper><Groups demanded status={{ state, statusText: '', quiet: false }}
             onSources={value => { observed = value; }} /></runtime.Wrapper>;
         const screen = await renderScreen(withStatus('action_required'));
         try {
             await vi.waitFor(() => expect(observed?.managedRuns.phase).toBe('loaded'));
             expect(screen.findByTestId('overview-nothing-waits')).toBeNull();
             await screen.update(withStatus('ready'));
-            expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('overview-nothing-waits')).not.toBeNull());
         } finally { await screen.unmount(); }
     });
 

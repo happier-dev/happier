@@ -13,6 +13,8 @@ import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/compon
 import type { DropdownMenuItem, DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
 type StartsAs = NonNullable<LaunchProfileV2['startsAs']>;
@@ -107,7 +109,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
             ? notShared(t('roles.rail.title')) : t('common.unavailable');
     };
     const selectedId = crewId !== null ? `crew:${crewId}` : roleId !== null ? `role:${roleId}` : '';
-    const selectedName = !selectedId ? t('profilesPage.usesDefaults') : teamId
+    const selectedName = !selectedId ? t('roles.settings.engineYourPick') : teamId
         ? teamChoices.find(choice => choice.item.id === selectedId)?.item.title
             ?? (teamCatalog.status === 'loading' ? t('common.loading') : t('common.unavailable'))
         : crewId !== null ? crewName() : roleName();
@@ -122,6 +124,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
         selectedId,
         itemTrigger: {
             itemProps: { disabled: readOnly, testID: triggerTestId },
+            icon: React.createElement(Icon, { name: crewId !== null ? 'users' : START_AS_ICONS.role }),
             title: crewId !== null ? t('crews.crew') : roleId !== null ? t('crews.role') : t('profilesPage.roleOrCrew'),
             subtitle: selectedPurpose,
             showSelectedSubtitle: false,
@@ -129,7 +132,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
             field: { quietValue: startsAs === null },
         },
         items: [
-            { id: '', title: t('profilesPage.usesDefaults') },
+            { id: '', title: t('roles.settings.engineYourPick') },
             ...choices.map(choice => choice.item),
             ...(crewControl ? [crewControl.item] : []),
         ],

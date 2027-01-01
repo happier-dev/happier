@@ -1,10 +1,11 @@
-import { formatClaudeShellOutputMarkdown } from '@happier-dev/protocol/agents/claude';
+import { formatClaudeShellOutputMarkdown } from '@happier-dev/plugin-sdk/agents';
 
 import { isClaudeProgressUpdate } from './thinkingDisplay.js';
 import { projectClaudeTaskLifecycleToolResult } from './taskNotification.js';
 
 import {
     AgentExternalSessionTranscriptRawRecordSchema,
+    type AgentExternalSessionsInvocation,
     type AgentExternalSessionTranscriptItem,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
@@ -120,6 +121,15 @@ function isRootClaudeUserFact(row: Readonly<{
     return row.type === 'user' && row.isSidechain !== true && row.isMeta !== true;
 }
 
+/**
+ * Claude Code adds bookkeeping rows beside the conversation in nearly every release. They have no
+ * body and no place in the conversation: in real files only conversation rows carry `parentUuid`.
+ * A row with either can hold speech we can't read, so its loss stays visible.
+ */
+function isUnknownBookkeepingRecord(record: unknown): boolean {
+    return isRecord(record) && record.message == null && record.content == null && !('parentUuid' in record);
+}
+
 function unsupportedContentMessage(
     source: 'content' | 'image' | 'thinking' | 'tool_result' | 'tool_use',
 ): string {
@@ -172,6 +182,8 @@ type ClaudeJsonlLineRecordParams = Readonly<{
     classification?: ClaudeNativeTranscriptRowClassification;
     /** Caller already correlated REPL inner tool calls on `lineValue`. */
     alreadyCorrelated?: boolean;
+    /** Hears the type of each record or block we don't know, never its content. */
+    logger?: AgentExternalSessionsInvocation['logger'];
 }>;
 
 type ClaudeJsonlContentSearchProjection = Readonly<{
@@ -310,11 +322,17 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
             withheldEveryPart: false,
         } : noItems;
     }
-    const unsupportedRecord = (): ClaudeJsonlLineProjection => ({
-        items: [createExternalSessionUnsupportedTranscriptItem({ agentId: 'claude', id: stableId, localId, createdAtMs })],
-        withheldEveryPart: false,
-        unsupportedRecord: true,
+    const logUnknown = (shown: boolean, blocks?: readonly string[]) => params.logger?.debug('claude.transcript.unknown_record', {
+        type: classification.rawType, shown, ...(blocks ? { blocks } : {}),
     });
+    const unsupportedRecord = (): ClaudeJsonlLineProjection => {
+        logUnknown(true);
+        return {
+            items: [createExternalSessionUnsupportedTranscriptItem({ agentId: 'claude', id: stableId, localId, createdAtMs })],
+            withheldEveryPart: false,
+            unsupportedRecord: true,
+        };
+    };
     // Interactive Claude marks its native output display-only. The SDK delivers its
     // own command response as assistant text; its JSONL copy must not appear twice.
     const displayOnlyLocalOutput = classification.content.kind === 'local_command_output'
@@ -325,7 +343,10 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
         && classification.rawType !== 'assistant'
         && !displayOnlyLocalOutput
     ) {
-        return classification.knownNonTranscriptRecord ? noItems : unsupportedRecord();
+        if (classification.knownNonTranscriptRecord) return noItems;
+        if (!isUnknownBookkeepingRecord(classification.rawObject)) return unsupportedRecord();
+        logUnknown(false);
+        return noItems;
     }
 
     if (classification.content.kind === 'opaque') return classification.knownNonTranscriptRecord ? noItems : unsupportedRecord();
@@ -401,6 +422,7 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
     let countedEventIndices: number[] | undefined;
     let preservedTextIdentity = false;
     let withheldPart = false;
+    const unknownBlocks: string[] = [];
     for (const [index, part] of classification.semanticParts.entries()) {
         const preserveBaseIdentity = part.kind === 'text' && !preservedTextIdentity;
         if (part.kind === 'text') preservedTextIdentity = true;
@@ -495,6 +517,7 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
             unsupportedContentMessage(fallbackSource),
         );
         if (!admittedRaw) continue;
+        if (raw === null || data === null) unknownBlocks.push(part.kind === 'unsupported' ? part.type ?? part.source : part.kind);
         items.push({
             ...identity,
             createdAtMs,
@@ -504,6 +527,7 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
             raw: admittedRaw,
         });
     }
+    if (unknownBlocks.length > 0) logUnknown(true, unknownBlocks);
     const maxItems = params.maxItems === undefined
         ? null
         : Math.max(1, Math.trunc(params.maxItems));

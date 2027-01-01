@@ -37,6 +37,7 @@ const mounted: PluginUiTestkit[] = [];
 async function mountHeader(titles = ['Route repair', 'Parser cleanup'], options: Readonly<{
   surface?: typeof renderHeader;
   onRead?: (sessionId: string) => void;
+  missingSessionId?: string;
   onWatch?: (sessionId: string, signal: AbortSignal) => void;
 }> = {}) {
   calls.length = 0;
@@ -53,6 +54,7 @@ async function mountHeader(titles = ['Route repair', 'Parser cleanup'], options:
     handlers: {
       readSession: ({ sessionId }) => {
         options.onRead?.(sessionId);
+        if (sessionId === options.missingSessionId) return null;
         return {
           sessionId, title: titles[sessionId === 'session-linked' ? 0 : sessionId === 'session-other' ? 1 : 2],
           lifecycle: 'active', runtime: 'waiting', operational: 'ready',
@@ -137,6 +139,54 @@ describe('common-header linked Sessions', () => {
     // The shared name stays readable beneath, and a name of its own still leads.
     expect(document.querySelector('[data-testid="triage-session-card-a"]')?.textContent).toContain('planted-defects');
     await expect(header.getByRole('button', { name: 'Route repair' })).resolves.toBeDefined();
+  });
+  it('keeps an open stopped Session before the archived history and labels each card', async () => {
+    const stopped = {
+      sessionId: 'held', title: 'Pick the header colours', lifecycle: 'cancelled' as const, runtime: 'offline' as const,
+      operational: 'none' as const, pendingPermissions: [],
+      workStatus: { state: 'stopped', bucket: 'idle' as const, tone: 'neutral' as const, attentionType: null, word: 'Stopped' },
+    };
+    const archived = { ...stopped, sessionId: 'past', title: 'Earlier attempt', lifecycle: 'archived' as const,
+      workStatus: { ...stopped.workStatus, state: 'archived', word: 'Archived' }, archivedStopWord: 'Stopped' };
+    const states = new Map([['held', { status: 'ready' as const, state: stopped }], ['past', { status: 'ready' as const, state: archived }]]);
+    const surface = defineUiSurface(function StoppedWorker() {
+      return <TriageLinkedSessions hasMore={false} states={states} sessions={[{ sessionId: 'past' }, { sessionId: 'held' }]} />;
+    });
+    await mountHeader(undefined, { surface });
+    const cards = [...document.querySelectorAll('[data-testid="triage-session-card-held"], [data-testid="triage-session-card-past"]')];
+    expect(cards.map(card => card.getAttribute('data-testid'))).toEqual(['triage-session-card-held', 'triage-session-card-past']);
+    expect(cards[0]?.textContent).toContain('Stopped');
+    expect(cards[1]?.textContent).toContain('Archived');
+  });
+  it('says that a returned Task waits for a look on its worker alone, never on a helper or a stopped worker', async () => {
+    const state = (sessionId: string, stopped: boolean) => ({ status: 'ready' as const, state: {
+      sessionId, title: sessionId, lifecycle: stopped ? 'cancelled' as const : 'active' as const, runtime: 'waiting' as const,
+      operational: stopped ? 'none' as const : 'ready' as const, pendingPermissions: [],
+      workStatus: { state: stopped ? 'stopped' : 'ready', bucket: 'idle' as const, tone: 'neutral' as const, attentionType: null, word: stopped ? 'Stopped' : 'Ready' },
+    } });
+    const card = (id: string) => document.querySelector(`[data-testid="triage-session-card-${id}"]`)?.textContent;
+    const surface = (stopped: boolean) => defineUiSurface(function ReturnedWorker() {
+      return <TriageLinkedSessions hasMore={false} returnedSessionId="worker" sessions={[{ sessionId: 'worker' }, { sessionId: 'helper' }]}
+        states={new Map([['worker', state('worker', stopped)], ['helper', state('helper', false)]])} />;
+    });
+    await mountHeader(undefined, { surface: surface(false) });
+    expect(card('worker')).toContain('Ready for you to look at');
+    expect(card('helper')).toContain('Finished');
+    await mounted.pop()!.dispose();
+    await mountHeader(undefined, { surface: surface(true) });
+    expect(card('worker')).toContain('Stopped');
+    expect(card('worker')).not.toContain('Ready for you to look at');
+  });
+  it('drops Open for a linked Session that the reader reports missing when the Task reopens', async () => {
+    const initial = await mountHeader();
+    await expect(initial.getByRole('button', { name: 'Open Route repair' })).resolves.toBeDefined();
+    await mounted.pop()!.dispose();
+
+    const reopened = await mountHeader(undefined, { missingSessionId: 'session-linked' });
+    await expect(reopened.getByText('Session not found')).resolves.toBeDefined();
+    await expect(reopened.queryByRole('button', { name: 'Open Route repair' })).resolves.toBeUndefined();
+    await expect(reopened.queryByRole('button', { name: 'Route repair' })).resolves.toBeUndefined();
+    await expect(reopened.getByRole('button', { name: 'Open Parser cleanup' })).resolves.toBeDefined();
   });
   it('names linked Session controls from the current public host snapshot', async () => {
     const header = await mountHeader(['Current investigation', 'Current parser cleanup']);

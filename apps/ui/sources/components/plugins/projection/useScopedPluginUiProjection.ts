@@ -14,6 +14,11 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
 import {
+    EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES,
+    readCurrentAppShellPluginUiExecutionOriginCandidates,
+    subscribeCommittedAppShellPluginUiExecutionOriginCandidates,
+} from '@/components/appShell/plugins/committedPluginUiProjection';
+import {
     createInstalledPluginUiProjectionPublication,
     createPluginUiProjectionUnionPublication,
     projectPluginUiProjectionAvailability,
@@ -93,12 +98,39 @@ export function useScopedPluginUiProjection(params: Readonly<{
         [accountLifetime, interactionEnabled, machine, phase, pluginUiProjection, unavailableReasonCode]);
 }
 
-type ScopedPluginUiPublication = Readonly<{
+export type ScopedPluginUiPublication = Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     publication: AppShellPluginUiProjectionPublication;
 }>;
 
 export const ScopedPluginUiOriginPublicationContext = React.createContext<ScopedPluginUiPublication | null>(null);
+
+/** Read and hold origin demand against the publication that serves this surface. */
+export function usePluginUiExecutionOriginFacts(
+    pluginId: string,
+    active: boolean,
+    addressed?: ScopedPluginUiPublication | null,
+    scope?: ServerAccountScopeLifetime['scope'],
+) {
+    const readCurrentCandidates = React.useCallback(() => {
+        if (addressed === undefined) {
+            return readCurrentAppShellPluginUiExecutionOriginCandidates(pluginId, scope && { scope, declarationsOnly: true });
+        }
+        return addressed?.publication.readExecutionOriginCandidates(pluginId) ?? EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES;
+    }, [addressed, pluginId, scope]);
+    const readPresentedCandidates = React.useCallback(() => active ? readCurrentCandidates()
+        : EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, [active, readCurrentCandidates]);
+    const subscribeCandidates = React.useCallback((listener: () => void) => {
+        if (!active) return () => {};
+        if (addressed === undefined) return subscribeCommittedAppShellPluginUiExecutionOriginCandidates(pluginId, listener);
+        if (addressed === null) return () => {};
+        const release = addressed.publication.acquireExecutionOriginDemand(pluginId);
+        const unsubscribe = addressed.publication.subscribe(listener);
+        return () => { unsubscribe(); release(); };
+    }, [active, addressed, pluginId]);
+    const supplied = React.useSyncExternalStore(subscribeCandidates, readPresentedCandidates, readPresentedCandidates);
+    return { supplied, readCurrentCandidates };
+}
 
 /** What a mounted addressed Home publishes, for a surface inside that Home's page. */
 export function useScopedPluginUiPublicationProjection({ accountLifetime, publication }: ScopedPluginUiPublication) {
@@ -119,29 +151,35 @@ export function useScopedPluginUiPublicationProjection({ accountLifetime, public
 }
 
 /** The same declarative union as the shell, scoped to an admitted addressed Home. */
-export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccountScopeLifetime) {
-    const { serverId } = accountLifetime.scope;
-    const presented = useLayoutPresentationActive();
-    const hostBundledUiEnabled = useFeatureEnabled('plugins.ui.reactNativeBundles', { scopeKind: 'spawn', serverId });
-    const availabilityInputs = usePluginAccountUiProjectionInputs(accountLifetime.scope, {
+export function useScopedPluginAccountUiPublication(accountLifetime: ServerAccountScopeLifetime): ScopedPluginUiPublication;
+export function useScopedPluginAccountUiPublication(accountLifetime: ServerAccountScopeLifetime | null): ScopedPluginUiPublication | null;
+export function useScopedPluginAccountUiPublication(accountLifetime: ServerAccountScopeLifetime | null) {
+    const serverId = accountLifetime?.scope.serverId ?? null;
+    const presented = useLayoutPresentationActive(accountLifetime !== null);
+    const hostBundledUiEnabled = useFeatureEnabled(accountLifetime ? 'plugins.ui.reactNativeBundles' : null, { scopeKind: 'spawn', serverId });
+    const availabilityInputs = usePluginAccountUiProjectionInputs(accountLifetime?.scope ?? null, {
         addressedCensus: true, observeOnly: !presented,
     });
     const activeInventoryLoaded = useIsMachineListSettled(serverId);
-    const { onlineMachineIds, selectableMachineIds } = useMachinePresenceMembership(serverId, accountLifetime);
-    const serverProfilesGeneration = useServerProfilesGeneration();
-    const publication = React.useMemo(() => createAppShellPluginUiProjectionPublication(), [accountLifetime]);
-    const binding = React.useMemo(() => ({ accountLifetime, publication }), [accountLifetime, publication]);
-    const published = useScopedPluginUiPublicationProjection(binding);
+    const { onlineMachineIds, selectableMachineIds } = useMachinePresenceMembership(serverId, accountLifetime, accountLifetime !== null);
+    const serverProfilesGeneration = useServerProfilesGeneration(accountLifetime !== null);
+    const binding = React.useMemo(() => accountLifetime
+        ? { accountLifetime, publication: createAppShellPluginUiProjectionPublication() } : null, [accountLifetime]);
     React.useLayoutEffect(() => {
-        publication.publishSources({ accountLifetime, availabilityInputs, activeServerId: serverId,
+        binding?.publication.publishSources({ accountLifetime, availabilityInputs, activeServerId: serverId,
             serverProfilesGeneration, hostBundledUiEnabled, activeInventoryLoaded, onlineMachineIds, selectableMachineIds });
-    }, [accountLifetime, activeInventoryLoaded, availabilityInputs, hostBundledUiEnabled, onlineMachineIds,
-        publication, selectableMachineIds, serverId, serverProfilesGeneration]);
-    React.useEffect(() => () => publication.dispose(), [publication]);
+    }, [accountLifetime, activeInventoryLoaded, availabilityInputs, binding, hostBundledUiEnabled, onlineMachineIds,
+        selectableMachineIds, serverId, serverProfilesGeneration]);
+    React.useEffect(() => () => binding?.publication.dispose(), [binding]);
     React.useEffect(() => {
-        if (presented && accountLifetime.isCurrent() && !activeInventoryLoaded) {
+        if (serverId && presented && accountLifetime?.isCurrent() && !activeInventoryLoaded) {
             void getSyncSingleton().refreshMachines({ serverId }).catch(() => undefined);
         }
     }, [accountLifetime, activeInventoryLoaded, presented, serverId]);
-    return { binding, ...published };
+    return binding;
+}
+
+export function useScopedPluginAccountUiProjection(accountLifetime: ServerAccountScopeLifetime) {
+    const binding = useScopedPluginAccountUiPublication(accountLifetime);
+    return { binding, ...useScopedPluginUiPublicationProjection(binding) };
 }

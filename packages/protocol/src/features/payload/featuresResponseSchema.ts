@@ -1,3 +1,4 @@
+import { answerReader } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -64,6 +65,8 @@ export const HomeHostFactSchema = lazyZodSchema(() => z.discriminatedUnion('kind
 ]));
 export type HomeHostFact = z.infer<typeof HomeHostFactSchema>;
 
+const homeHostFactAnswer = answerReader(HomeHostFactSchema);
+
 function coerceFeaturesResponsePayload(raw: unknown): unknown {
   if (!isRecord(raw)) return raw;
 
@@ -74,7 +77,7 @@ function coerceFeaturesResponsePayload(raw: unknown): unknown {
     ['signInService', HomeSignInServicePolicyV1Schema],
     ['accountServicePresentation', AccountServicePresentationV1Schema],
     ['homePresentation', HomePresentationV1Schema],
-    ['homeHostFact', HomeHostFactSchema],
+    ['homeHostFact', homeHostFactAnswer],
   ] as const) {
     if (next[key] !== undefined) {
       const parsed = schema.safeParse(next[key]);

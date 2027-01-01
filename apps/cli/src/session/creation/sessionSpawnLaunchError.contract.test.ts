@@ -36,6 +36,7 @@ import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/se
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
+import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 
 describe('Session launch cause transport', () => {
   it('retains the Home sign-in refusal through daemon control and the strict Action result', () => {
@@ -391,6 +392,41 @@ describe('Session launch cause transport', () => {
     }));
     expect(result).toMatchObject({ type: 'error', retryable: true,
       launchError: { code: failureCause.code, failureCause, message: expect.stringMatching(/account settings.*retry/i) } });
+  });
+
+  it('retains the configured ACP Account Settings refusal from the runner through the strict start result', async () => {
+    clearActiveAccountSettingsSnapshot();
+    const refusal = await resolveAccountConfiguredAcpLaunch('j6-stand-in').then(
+      () => { throw new Error('Expected configured ACP lookup to refuse'); },
+      (error: unknown) => error,
+    );
+    expect(refusal).toMatchObject({ code: 'ACP_CATALOG_UNAVAILABLE', reason: 'account-settings-unavailable' });
+    let captured: ReturnType<typeof appendBoundedChildStderr> = { head: '', tail: '' };
+    const output = vi.spyOn(console, 'error').mockImplementation((...values: unknown[]) => {
+      captured = appendBoundedChildStderr(captured, `${values.join(' ')}\n`);
+    });
+    const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+    const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+    try {
+      expect(reportSessionRunnerFailure(refusal)).toBe(1);
+    } finally {
+      output.mockRestore();
+      info.mockRestore();
+      fatal.mockRestore();
+    }
+    const child = buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
+      stderrHead: captured.head, stderrTail: captured.tail, failureCause: captured.failureCause });
+    const response = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(child));
+    const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+      errorCode: response.errorCode!, errorMessage: response.error, errorDetail: response.errorDetail,
+    }));
+    expect(result).toMatchObject({
+      type: 'error', code: 'spawn_failed', launchError: {
+        code: 'ACP_CATALOG_UNAVAILABLE', failureCause: {
+          code: 'ACP_CATALOG_UNAVAILABLE', phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'account-settings-unavailable',
+        },
+      },
+    });
   });
 
   it('preserves a typed launch cause through the daemon response and strict public creation result', () => {

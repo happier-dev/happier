@@ -2,6 +2,8 @@ import { PassThrough, Writable } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createBrowserDaemonControlRoutes } from '../control/routes';
 import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
 import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
 import { connectBrowserSidecarCdpTransport, createBrowserSidecarCdpTransport } from './cdpTransport';
@@ -107,7 +109,10 @@ function responseFor(message: SentMessage, result: unknown): Readonly<{ id: numb
     return { id: message.id, result };
 }
 
-function createWebsiteViewFixture(interrupt?: (method: string, pageNumber: number) => void) {
+function createWebsiteViewFixture(
+    interrupt?: (method: string, pageNumber: number) => void,
+    navigation?: { reply?: Record<string, unknown>; loading?: true; downloadEvent?: true },
+) {
     const nativePages = new Set<string>();
     let pageNumber = 0;
     // Chromium's JSON-RPC is the boundary. Track target lifetime separately from the adapter's binding.
@@ -131,8 +136,12 @@ function createWebsiteViewFixture(interrupt?: (method: string, pageNumber: numbe
             }
             case 'Page.getFrameTree':
                 return { frameTree: { frame: { id: 'main-frame', loaderId: 'website-loader', url: 'https://website.example.test/' } } };
+            case 'Page.navigate':
+                if (navigation?.downloadEvent) chromium.emit({ method: 'Page.downloadWillBegin',
+                    sessionId: message.sessionId, params: { frameId: 'main-frame' } });
+                return navigation ? navigation.reply : {};
             case 'Runtime.evaluate':
-                return { result: { value: 'complete' } };
+                return { result: { value: navigation?.loading ? 'loading' : 'complete' } };
             default:
                 return {};
         }
@@ -189,6 +198,91 @@ describe('Browser sidecar Website view native page cleanup', () => {
             }
         },
     );
+});
+
+describe('Browser sidecar Workflow navigation', () => {
+    it.each([
+        { errorText: 'net::ERR_ABORTED' },
+        { isDownload: true },
+        { isDownload: true, errorText: 'net::ERR_ABORTED' },
+    ])('accepts an aborted or download first open and reports the same reply on navigate (%j)', async reply => {
+        const { open, view, adapter, dispose } = createWebsiteViewFixture(undefined, { reply });
+        const scope = { workflowAction: true } as const;
+        try {
+            expect(await adapter.dispatchCommand(open, scope)).toMatchObject({ status: 'dispatched' });
+            await expect(adapter.dispatchCommand({ ...view, kind: 'navigate', commandId: 'next',
+                url: open.target.url }, scope)).resolves.toMatchObject({
+                status: 'failed', error: { navigationFailure: 'errorText' in reply
+                    ? { kind: 'network', errorText: reply.errorText } : { kind: 'download' } },
+            });
+        } finally {
+            dispose();
+        }
+    });
+
+    it('keeps the download reason when Chromium emits it before the navigate reply', async () => {
+        const { open, view, adapter, dispose } = createWebsiteViewFixture(undefined, { downloadEvent: true });
+        try {
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            await expect(adapter.dispatchCommand({ ...view, kind: 'navigate', commandId: 'download',
+                url: open.target.url }, { workflowAction: true })).resolves.toMatchObject({
+                status: 'failed', completion: 'known', error: { navigationFailure: { kind: 'download' } },
+            });
+        } finally {
+            dispose();
+        }
+    });
+
+    it('keeps a loading first open successful when only the Action context has a deadline', async () => {
+        const { open, adapter, dispose } = createWebsiteViewFixture(undefined, { reply: {}, loading: true });
+        const broker = createBrowserDaemonControlBroker();
+        broker.registerAdapter(adapter);
+        const context = {
+            deadlineAtMs: Date.now() - 1,
+            actionCaller: { kind: 'workflowRun', runId: 'run',
+                authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } } },
+        } as const;
+        try {
+            await expect(createBrowserDaemonControlRoutes({ broker }).dispatchCommand(open, context))
+                .resolves.toMatchObject({ status: 'dispatched', events: expect.arrayContaining([
+                    expect.objectContaining({ kind: 'navigationStateChanged', loadingState: 'loading' }),
+                ]) });
+        } finally {
+            dispose();
+        }
+    });
+
+    it('keeps the raw refusal and retires the failed first-open target', async () => {
+        const errorText = 'net::ERR_CONNECTION_REFUSED';
+        const { open, view, nativePages, adapter, dispose } = createWebsiteViewFixture(undefined, { reply: { errorText } });
+        const failure = { status: 'failed', error: { navigationFailure: { kind: 'network', errorText } } };
+        try {
+            expect(await adapter.dispatchCommand(open, { workflowAction: true })).toMatchObject(failure);
+            expect(nativePages.size).toBe(0);
+            expect(adapter.resolvePageHandle(view)).toBeNull();
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            await expect(adapter.dispatchCommand({ ...view, kind: 'navigate', commandId: 'next',
+                url: open.target.url }, { workflowAction: true })).resolves.toMatchObject(failure);
+        } finally {
+            dispose();
+        }
+    });
+
+    it('keeps an existing sidecar navigate deadline failure and records its reason', async () => {
+        vi.useFakeTimers();
+        const { open, view, adapter, dispose } = createWebsiteViewFixture(undefined, {});
+        try {
+            expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
+            const navigation = adapter.dispatchCommand({ ...view, kind: 'navigate', commandId: 'next',
+                url: open.target.url }, { workflowAction: true, deadlineMs: Date.now() + 1000 });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(await navigation).toMatchObject({ status: 'failed', completion: 'unknown',
+                error: { navigationFailure: { kind: 'timeout' } } });
+        } finally {
+            dispose();
+            vi.useRealTimers();
+        }
+    });
 });
 
 function startCdpPipeServer(onMessage: (message: Record<string, unknown>) => unknown | string) {

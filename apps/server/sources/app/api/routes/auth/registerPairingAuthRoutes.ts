@@ -2,7 +2,7 @@ import { inTx } from "@/storage/inTx";
 import { z } from "zod/mini";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { getHomeEnrollmentTokenRecipientProfile, readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as privacyKit from "privacy-kit";
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { HOME_QR_CONSUME_INTENTS, HomeQrPairingStatusV2Schema, verifyHomeQrRendezvousSecretV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -218,11 +218,6 @@ export function registerPairingAuthRoutes(app: Fastify): void {
             }
 
             const bindingProof = String(request.body.bindingProof);
-            if (recipient.profile !== getHomeEnrollmentTokenRecipientProfile()) {
-                return session.requestedPublicKey === publicKeyRaw && session.requestedBindingProof === bindingProof
-                    ? reply.send({ state: "requested" })
-                    : reply.code(426).send({ error: "client_update_required" });
-            }
             const deviceLabel = sanitizeDeviceLabel(request.body.deviceLabel);
             const updated = await db.authPairingSession.updateMany({
                 where: {

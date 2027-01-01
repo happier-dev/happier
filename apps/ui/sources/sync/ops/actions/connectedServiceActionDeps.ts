@@ -11,6 +11,8 @@ import { QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedAccountCred
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { log } from '@/log';
+import { t } from '@/text';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import type { PreparedConnectedMetadataCleanup } from '@/sync/api/account/apiConnectedMetadataCatalog';
@@ -68,6 +70,7 @@ export function createUiConnectedServiceAction(
         const localSettings = actionId === 'connectedServices.identityPrivacy.set'
             ? (await import('@/sync/domains/state/storageStore')).storage : null;
         let mutationIssued = false;
+        let keptByBroker = false;
         let preparedMetadataCleanup: PreparedConnectedMetadataCleanup | undefined;
         try {
             const { createUiConnectedServiceConfigurationCatalogHost } = await import('@/sync/api/account/apiConnectedAccountCatalog');
@@ -99,6 +102,7 @@ export function createUiConnectedServiceAction(
                         && context.presentUserConfirmation?.actionId === CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1)) {
                         fail('broker_signer_unavailable');
                     }
+                    keptByBroker = !withdrawn;
                 } } : {}),
                 ...(homeDomainAction && context.surface === 'ui' && context.authority === 'present_user' ? {
                     renewPoolSharesForAccount: async (pool: QualifiedConnectedAccountGroupRef, accountId: string) => {
@@ -108,6 +112,11 @@ export function createUiConnectedServiceAction(
                 } : {}),
                 sealAccountCredential: async payload => {
                     const mode = await content.resolveAccountMode('fresh-authority');
+                    if (mode === 'plain') {
+                        const broker = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+                        await broker.requireEncryptionForHomeHeldSignIn(
+                            broker.inspectUiDeploymentBrokerProfileCustody(account.serverId, account), async () => mode);
+                    }
                     assertCurrent();
                     return content.seal('credential', mode, payload);
                 },
@@ -190,6 +199,10 @@ export function createUiConnectedServiceAction(
                                     account, replacement.data.ref, definiteCredentialCreate.data.credentialRevision, signal))
                                 .catch(() => log.log('Could not refresh the key for an existing Cloud Sessions permission'));
                         }
+                    }
+                    if (keptByBroker && definiteDelete && account.accountLifetime.isCurrent()) {
+                        publishPresentationNotice({ key: 'connected-account-access-may-remain', severity: 'warning',
+                            message: t('standingPermissions.accessMayRemain') });
                     }
                     if (!definiteDelete && !definiteCredentialCreate?.success) account.assertCurrent();
                     return definiteDelete ?? (definiteCredentialCreate?.success ? definiteCredentialCreate.data : result);

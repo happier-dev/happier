@@ -2,6 +2,7 @@ import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/in
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveBrowserContextPrivacyDenial } from '@happier-dev/protocol/browser/context/privacy';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import type { BrowserContextCapabilities } from '@happier-dev/protocol/features/payload/capabilities/browserCapabilities';
 import {
@@ -22,7 +23,7 @@ import type { BrowserContextPrivacyState } from '@/sync/domains/browser/context/
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { createPageEditorSessionBinding, PageEditorSessionError, type PageEditorSessionSubmission } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { PageEditorPart, PageEditorPartTarget } from '@/sync/domains/browser/pageEdits/types';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { randomUUID } from '@/platform/randomUUID';
 import { buildBrowserContextMessageMetaOverrides } from '@/sync/domains/session/input/browserContext';
@@ -30,10 +31,9 @@ import { buildBrowserContextMessageMetaOverrides } from '@/sync/domains/session/
 export type PageEditorSayBrowserContext = Readonly<{
     view: Pick<BrowserControlViewState, 'adapterCapabilities' | 'viewId' | 'navigationGeneration' | 'target' | 'currentUrl' | 'title' | 'faviconUrl'>;
     browserContextEnabled: boolean;
-    contextCapabilities: BrowserContextCapabilities;
 } & (
-    | { capturePage(signal: AbortSignal): Promise<ActionExecuteResult>; privacyState?: never }
-    | { capturePage?: never; privacyState: BrowserContextPrivacyState | null }
+    | { contextCapabilities?: BrowserContextCapabilities; capturePage(signal: AbortSignal): Promise<ActionExecuteResult>; privacyState?: never }
+    | { contextCapabilities: BrowserContextCapabilities; capturePage?: never; privacyState: BrowserContextPrivacyState | null }
 )>;
 
 export type PageEditorSayAgent = Readonly<{ agentId: string; agentName: string }>;
@@ -54,12 +54,11 @@ export type PageEditorNewSession = Readonly<{
 
 /** Keep the incumbent first-input settlement attached to this one page message. */
 export function submitPageEditorFirstMessage(
-    submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null,
+    submit: (options: HandleCreateSessionOptions) => Promise<void>,
     { text, structuredInput, withoutMessage, signal }: Parameters<PageEditorNewSession['submit']>[0],
 ): Promise<PageEditorSessionSubmission> {
     const retired = { kind: 'blocked', errorCode: 'action_account_scope_changed' } as const;
     if (signal.aborted) return Promise.resolve(retired);
-    if (!submit) return Promise.resolve({ kind: 'blocked', errorCode: 'session_authoring_unavailable' });
     return new Promise((resolve, reject) => {
         const abort = () => resolve(retired);
         const release = () => signal.removeEventListener('abort', abort);
@@ -75,6 +74,8 @@ export function submitPageEditorFirstMessage(
                     resolve({ kind: 'blocked',
                         errorCode: (settlement.status === 'rejected' ? settlement.errorCode : undefined) ?? 'session_first_input_unaccepted',
                         ...(settlement.sessionId ? { sessionId: settlement.sessionId } : {}),
+                        ...(settlement.status === 'rejected' && settlement.failure ? { failure: settlement.failure } : {}),
+                        ...(settlement.status === 'rejected' && settlement.personTold ? { personTold: true } : {}),
                     });
                 }
             },
@@ -101,6 +102,7 @@ export type PageEditorRoundMessage = Readonly<{ pageAddress: string; attachment:
 
 type SayOptions = Readonly<{
     lifetime: ServerAccountScopeLifetime;
+    draftKey?: string;
     readBrowser: () => PageEditorSayBrowserContext | null;
     readNewSession: () => Pick<PageEditorNewSession, 'agent' | 'submit'> | null;
     files?: StagedFiles;
@@ -125,13 +127,13 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
     const { view, browserContextEnabled, contextCapabilities } = browser;
     const { viewId, navigationGeneration, currentUrl, title, faviconUrl, adapterCapabilities, target } = view;
     const capturedAtMs = Date.now();
-    const facts = { browserContextEnabled, contextCapabilities, adapterCapabilities };
+    const facts = { browserContextEnabled, adapterCapabilities };
     const privacyState = browser.privacyState ?? null;
     let state = createBrowserContextState();
     let pageId: string;
     if (browser.capturePage) {
         const reply = await browser.capturePage(signal);
-        if (!reply.ok) return { ok: false, code: reply.errorCode } as const;
+        if (!reply.ok) return { ok: false, code: reply.errorCode, failure: reply } as const;
         const parsed = BrowserContextItemV1Schema.safeParse(reply.result);
         if (!parsed.success || parsed.data.kind !== 'browserPageReference') {
             return { ok: false, code: 'browser_context_capture_failed' } as const;
@@ -141,12 +143,16 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
             return { ok: false, code: 'browser_context_navigation_stale' } as const;
         }
         if (page.lifecycleState !== 'available' || page.redactionLevel === 'blocked') {
-            return { ok: false, code: page.disabledReason ?? 'browser_context_denied' } as const;
+            const lifecycle = page.lifecycleState;
+            const privacy = lifecycle === 'sensitiveOrigin' || lifecycle === 'sensitiveFieldsPresent' || lifecycle === 'ephemeralOnly'
+                ? resolveBrowserContextPrivacyDenial(lifecycle) : null;
+            return { ok: false, code: privacy?.reasonCode ?? (lifecycle === 'adapterUnavailable'
+                ? 'browser_context_capability_unavailable' : 'browser_context_denied') } as const;
         }
         state = upsertContextItem(state, page);
         pageId = page.contextId;
     } else {
-        const page = captureBrowserPageReference({ ...facts, state, viewId, target,
+        const page = captureBrowserPageReference({ ...facts, contextCapabilities: browser.contextCapabilities, state, viewId, target,
             page: { url: currentUrl, title, faviconUrl, navigationGeneration, capturedAtMs, privacyState } });
         if (page.status !== 'captured') return { ok: false, code: page.reason.reasonCode } as const;
         pageId = page.itemId;
@@ -154,7 +160,8 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
     }
     const references = [pageId];
     if (part) {
-        const selected = captureBrowserSelectedElementReference({ ...facts, state, capturedAtMs, privacyState,
+        if (!contextCapabilities) return { ok: false, code: 'browser_context_capability_unavailable' } as const;
+        const selected = captureBrowserSelectedElementReference({ ...facts, contextCapabilities, state, capturedAtMs, privacyState,
             selection: { status: 'selected', viewId, navigationGeneration, selectorPath: partSelector(part.target),
                 ...(part.partName ? { accessibleName: part.partName } : {}), rect: part.rect } });
         if (selected.status !== 'captured') return { ok: false, code: selected.reason.reasonCode } as const;
@@ -173,7 +180,7 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
 }
 
 /** Use the same input attachment and admission owners as ordinary Session Send. */
-export function createPageEditorSay({ lifetime, readBrowser, readNewSession, files, readRound, takeRound, executeAction }: SayOptions) {
+export function createPageEditorSay({ lifetime, draftKey, readBrowser, readNewSession, files, readRound, takeRound, executeAction }: SayOptions) {
     const runAction: SessionActionExecute = executeAction ?? (async (id, input, context, withFiles) => {
         if (withFiles) {
             const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
@@ -193,12 +200,12 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
     });
     /** One message keeps its id until it is taken, so a try whose answer was lost doesn't arrive twice. */
     let attempt: Readonly<{ message: string; localId: string }> | null = null;
-    const session = createPageEditorSessionBinding({ lifetime, readPageAddress: () => readBrowser()?.view.currentUrl ?? readRound?.()?.pageAddress ?? null,
+    const session = createPageEditorSessionBinding({ lifetime, draftKey, readPageAddress: () => readBrowser()?.view.currentUrl ?? readRound?.()?.pageAddress ?? null,
         readNavigationKey: () => {
             const view = readBrowser()?.view;
             return view ? JSON.stringify([view.viewId, view.navigationGeneration]) : null;
         },
-        async submit({ sessionId, pageAddress, text, part, signal }) {
+        async submit({ sessionId, pageAddress, text, part, signal, prepareDraft }) {
             const round = readRound?.();
             const browser = readBrowser();
             let structuredInput: RawIngressStructuredInputV1;
@@ -207,11 +214,22 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
             } else {
                 if (!browser || browser.view.currentUrl !== pageAddress) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
                 const captured = await buildPageContext(browser, part, signal);
-                if (!captured.ok) return { kind: 'blocked', errorCode: captured.code };
+                if (!captured.ok) return { kind: 'blocked', errorCode: captured.code,
+                    ...('failure' in captured && captured.failure ? { failure: captured.failure } : {}) };
                 structuredInput = captured.input;
             }
             const staged = await files?.prepare();
             if (round && readRound?.() !== round) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
+            if (prepareDraft) {
+                const facts = await prepareDraft(signal);
+                if (signal.aborted) return { kind: 'blocked', errorCode: 'action_account_scope_changed' };
+                const current = readBrowser()?.view;
+                if (round ? readRound?.() !== round : !browser || !current || current.viewId !== browser.view.viewId
+                    || current.navigationGeneration !== browser.view.navigationGeneration) {
+                    return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
+                }
+                structuredInput = { ...structuredInput, pageEditorDraft: { serverId: lifetime.scope.serverId, ...facts } };
+            }
             const withFiles = staged && staged.drafts.length > 0 ? staged : undefined;
             let target = sessionId;
             if (!target) {
@@ -235,7 +253,7 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
             const sent = await runAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId: target, message: text,
                 ...(withFiles && attempt ? { localId: attempt.localId } : {}),
                 structuredInput: withFiles ? { ...structuredInput, sessionAttachments: [] } : structuredInput }, context(target, signal), withFiles);
-            if (!sent.ok) return { kind: 'blocked', errorCode: sent.errorCode, sessionId: target, ...(withFiles ? { failure: sent } : {}) };
+            if (!sent.ok) return { kind: 'blocked', errorCode: sent.errorCode, sessionId: target, failure: sent };
             const admission = readSessionComposerMessageAdmission(sent.result);
             if (admission.kind === 'unaccepted') return { kind: 'blocked', errorCode: admission.code, sessionId: target };
             if (round) takeRound?.(round);
@@ -258,12 +276,12 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
     } };
 }
 
-export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRound' | 'takeRound'> & Readonly<{
+export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRound' | 'takeRound' | 'draftKey'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     draftIdentity: PageEditorSayDraftIdentity | null;
     newSession: PageEditorNewSession | null;
 }>) {
-    const { lifetime, draftIdentity, newSession } = input;
+    const { lifetime, draftIdentity, draftKey, newSession } = input;
     const owner = newSession?.lifetime === lifetime && newSession.draftIdentity === draftIdentity ? newSession : null;
     const readBrowser = useEventCallback(input.readBrowser);
     const readRound = useEventCallback(() => input.readRound?.() ?? null);
@@ -294,6 +312,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRo
         let retirement = new AbortController();
         const scopedLifetime: ServerAccountScopeLifetime = {
             scope: lifetime.scope,
+            accountLifetime: readServerAccountScopeOwnerLifetime(lifetime),
             isCurrent: () => !retirement.signal.aborted && lifetime.isCurrent(),
             onRetire(listener) {
                 const { signal } = retirement;
@@ -303,7 +322,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRo
             },
         };
         return {
-            ...createPageEditorSay({ lifetime: scopedLifetime, readBrowser, readNewSession, readRound, takeRound, files: { prepare, taken } }),
+            ...createPageEditorSay({ lifetime: scopedLifetime, draftKey, readBrowser, readNewSession, readRound, takeRound, files: { prepare, taken } }),
             attach() {
                 if (retirement.signal.aborted) retirement = new AbortController();
                 const current = retirement;
@@ -315,7 +334,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRo
                 };
             },
         };
-    }, [lifetime, draftIdentity, readBrowser, readNewSession, readRound, takeRound, prepare, taken]);
+    }, [lifetime, draftIdentity, draftKey, readBrowser, readNewSession, readRound, takeRound, prepare, taken]);
     useLayoutEffect(() => binding?.attach(), [binding]);
     return { session: binding?.session ?? null, stop: binding?.stop ?? null, agent: binding ? owner?.agent ?? null : null, files: binding ? files : null, stageRoundPicture, removeRoundPicture: taken };
 }

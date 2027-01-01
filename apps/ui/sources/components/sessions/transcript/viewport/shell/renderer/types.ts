@@ -288,7 +288,8 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
     webDomObservation: WebDomScrollObservation;
     platformInteractionProps?: TranscriptListShellPlatformInteractionProps;
     onLoad?: (info: { elapsedTimeInMs: number }) => void;
-    onCommitLayoutEffect?: () => void;
+    /** The renderer’s last committed content and viewport heights, when measured. */
+    onCommitLayoutEffect?: (contentHeight?: number | null, viewportHeight?: number | null) => void;
     onLayout?: FlatListProps<TItem>['onLayout'];
     onContentSizeChange?: FlatListProps<TItem>['onContentSizeChange'];
     onScroll?: (
@@ -330,6 +331,13 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
 }>;
 
 export type TranscriptListShellProps<TItem> = TranscriptListRendererProps<TItem> & Readonly<{
+    /** Position the transcript in the existing page viewport. */
+    page?: Readonly<{
+        active: boolean;
+        revealKey?: string;
+        /** The reader asked for older rows: the row under their eyes stays where it is when those arrive. */
+        keepsPlaceOnPrepend?: boolean;
+    }>;
     olderLoadOverlay?: React.ReactNode;
     catchUpOverlay?: React.ReactNode;
     /**

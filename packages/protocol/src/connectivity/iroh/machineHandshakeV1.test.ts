@@ -11,11 +11,11 @@ import {
 const SOURCE_ENDPOINT_ID = 'a'.repeat(64);
 const TARGET_ENDPOINT_ID = 'b'.repeat(64);
 /** Canonical unpadded base64url placeholders with the exact decoded lengths the schemas require. */
-const EPHEMERAL_PUBLIC_KEY = 'A'.repeat(43); // 32 bytes
-const GRANT_SIGNATURE = 'A'.repeat(86); // 64 bytes
+const EPHEMERAL_PUBLIC_KEY = 'A'.repeat(2603); // 1,952 bytes
+const GRANT_SIGNATURE = 'A'.repeat(4412); // 3,309 bytes
 const PROOF_DIGEST = 'A'.repeat(43); // 32 bytes
 const PROOF_NONCE = 'A'.repeat(22); // 16 bytes
-const PROOF_SIGNATURE = 'A'.repeat(86); // 64 bytes
+const PROOF_SIGNATURE = 'A'.repeat(4412); // 3,309 bytes
 
 function grantPayload() {
   return {
@@ -45,7 +45,7 @@ function grantPayload() {
       },
       operationKind: 'finite_transfer' as const,
     },
-    proofKind: 'ephemeral_ed25519' as const,
+    proofKind: 'ephemeral_ml_dsa_65' as const,
     ephemeralPublicKeyBase64Url: EPHEMERAL_PUBLIC_KEY,
   };
 }
@@ -55,7 +55,7 @@ function grant() {
     payload: grantPayload(),
     signature: {
       keyId: 'key-1',
-      alg: 'Ed25519' as const,
+      alg: 'ml-dsa-65' as const,
       valueBase64Url: GRANT_SIGNATURE,
     },
   };
@@ -64,7 +64,7 @@ function grant() {
 function proof() {
   return {
     v: 2 as const,
-    kind: 'ephemeral_ed25519' as const,
+    kind: 'ephemeral_ml_dsa_65' as const,
     signedGrantDigestBase64Url: PROOF_DIGEST,
     nonceBase64Url: PROOF_NONCE,
     signatureBase64Url: PROOF_SIGNATURE,

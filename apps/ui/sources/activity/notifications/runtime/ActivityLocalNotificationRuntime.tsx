@@ -228,7 +228,8 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
             // Browser notifications remain clickable after their delivering effect retires.
             isDisposed: () => false,
             navigate: (href, options) => {
-                router.navigate(href ?? command.route, options);
+                if (href === undefined) router.navigate(command.route, options);
+                else router.navigate(href, options);
             },
         }), { tag: 'ActivityLocalNotificationRuntime.admitSession' });
     };

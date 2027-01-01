@@ -13,6 +13,7 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import type { BrokeredActionExecutionInput, ExecuteTeamCredentialBrokerAction as ExecutePurposeBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { logger } from '@/ui/logger';
 import { providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
+import type { createTeamCredentialDeploymentSourceHandoff } from './teamCredentialDeploymentSourceHandoff';
 
 export type TeamCredentialBrokerActionInput = Readonly<{
   teamId: string | null;
@@ -30,6 +31,7 @@ type TeamCredentialBrokerActionTransport = Readonly<{
   openTunnel(request: Readonly<{ brokerOpen: Extract<ProviderBrokerActionOpenResponseV3, { ok: true }>;
     signal: AbortSignal }>): Promise<ProviderBrokerMachineCarrierTunnel>;
   fetchImpl?: typeof fetch;
+  deploymentSourceHandoff?: ReturnType<typeof createTeamCredentialDeploymentSourceHandoff>;
 }>;
 
 /** Uses the admitted root's signed HTTP projection for the one Home open. */
@@ -90,12 +92,17 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
     || !sameStrictJsonValue(payload.consumer, consumer)) {
     throw new PluginError({ code: 'broker_binding_changed', message: 'Broker Action authority does not match this operation' });
   }
+  const { deploymentSource, deploymentSourceHandoff } = input;
+  if (deploymentSource && (payload.target.machineId !== input.initiatorMachineId || !deploymentSourceHandoff)) {
+    throw new PluginError({ code: 'deployment_target_role_unavailable' });
+  }
   input.signal.throwIfAborted();
   const guestHostPrivateKey = await input.readGuestHostPrivateKey?.();
   input.signal.throwIfAborted();
   await input.beforeHandlerInvocation?.();
   input.signal.throwIfAborted();
   const tunnel = await input.openTunnel({ brokerOpen: opened, signal: input.signal });
+  const releaseDeploymentSource = deploymentSource && deploymentSourceHandoff?.retain(opened.authority, deploymentSource);
   try {
     input.signal.throwIfAborted();
     const response = await fetchWithCredentialRedirectRefusal(
@@ -111,6 +118,7 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
     if (!response.ok) throw new PluginError({ code: 'broker_unavailable', message: 'Broker Action transport failed' });
     return result.data.execution;
   } finally {
+    releaseDeploymentSource?.();
     // A finite Action has no retained inference claim to retire. Closing the
     // carrier releases its sole stream and its cancellation lifetime.
     try { await tunnel.close(); }

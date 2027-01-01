@@ -4,6 +4,7 @@ import type { ActionSurfaceAvailabilityReason } from './actionSurfaceAvailabilit
 import { DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 } from '../deployments/deploymentBrokerRecoveryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readTeamCreationPolicyRefusalV1 } from '../teams/errors.js';
+import { COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE } from '../sessions/creation/sessionMachineEncryptionCopyV1.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowValidationIssueV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -11,6 +12,7 @@ export const AutomaticCheckStartRefusalV1Schema = z.strictObject({
   kind: z.literal('automatic_check_start_refusal'),
   automationId: z.string().check(z.minLength(1)),
   triggerId: z.string().check(z.minLength(1)),
+  name: z.optional(z.string()),
   reason: z.string().check(z.minLength(1)),
 });
 
@@ -83,6 +85,9 @@ export function projectActionFailureForAgentV1(
   const presentation = readActionFailurePresentationV1(failure.errorCode, failure.details);
   if (!presentation) {
     if (failure.error !== failure.errorCode) return failure;
+    if (failure.errorCode === 'computer_owner_encryption_disabled') {
+      return { ...failure, error: COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE };
+    }
     if (failure.errorCode === 'workspace_write_denied') {
       return { ...failure, error: 'Workspace writes are disabled for this request.' };
     }

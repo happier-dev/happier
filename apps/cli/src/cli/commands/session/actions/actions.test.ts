@@ -1,3 +1,6 @@
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import type {
@@ -42,7 +45,7 @@ const {
 
 function mockBootstrapWithCliDisabledReviewStart(): void {
   bootstrapAccountSettingsContext.mockImplementationOnce(async () => {
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('token_test', {
       v: 1,
       actions: {
         'review.start': {
@@ -89,6 +92,7 @@ vi.mock('@/features/serverFeaturesClient', () => ({
 
 describe('happier session actions (unit)', () => {
   beforeEach(() => {
+    resetActiveAccountSettingsSnapshotForTests();
     resolveSessionTransportContext.mockReset();
     execute.mockReset();
     createCliActionExecutor.mockClear();
@@ -98,7 +102,6 @@ describe('happier session actions (unit)', () => {
       status: 'unsupported',
       reason: 'endpoint_missing',
     });
-    delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
   });
 
   it('binds current Session resolution to the selected Home feature projection', async () => {
@@ -543,7 +546,7 @@ describe('happier session actions (unit)', () => {
       mode: 'plain' as const,
     });
     createCliActionExecutor.mockImplementationOnce(() => {
-      expect(process.env.HAPPIER_ACTIONS_SETTINGS_V1).toContain('review.start');
+      expect(getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1?.actions['review.start']?.disabledSurfaces).toContain('cli');
       return { execute };
     });
     execute.mockResolvedValueOnce({ ok: true, result: { started: true } });
@@ -639,8 +642,7 @@ describe('happier session actions (unit)', () => {
   });
 
   it('filters disabled actions from actions list on the cli surface', async () => {
-    const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('token_test', {
       v: 1,
       actions: {
         'review.start': {
@@ -659,15 +661,13 @@ describe('happier session actions (unit)', () => {
       expect(parsed.kind).toBe('session_actions_list');
       expect(parsed.data.actionSpecs.some((spec: { id: string }) => spec.id === 'review.start')).toBe(false);
     } finally {
-      if (previous === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previous;
+      resetActiveAccountSettingsSnapshotForTests();
       output.restore();
     }
   });
 
   it('returns a JSON error envelope when actions describe targets a cli-disabled action', async () => {
-    const previous = process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-    process.env.HAPPIER_ACTIONS_SETTINGS_V1 = JSON.stringify({
+    publishAccountActionSettings('token_test', {
       v: 1,
       actions: {
         'review.start': {
@@ -688,8 +688,7 @@ describe('happier session actions (unit)', () => {
       expect(parsed.kind).toBe('session_actions_describe');
       expect(parsed.error?.code).toBe('unsupported');
     } finally {
-      if (previous === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
-      else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = previous;
+      resetActiveAccountSettingsSnapshotForTests();
       output.restore();
     }
   });

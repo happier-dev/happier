@@ -1,4 +1,5 @@
-import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1AnswerSchema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionGoalControlFailureV1Schema, SessionWorkStateGetResponseV1Schema,
     type SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
@@ -24,7 +25,7 @@ export function readGoalOperationResult(response: unknown): SessionGoalOperation
         if (raw.ok === true) return { ok: true };
         if (typeof raw.error === 'string') {
             const goalControlFailure = SessionGoalControlFailureV1Schema.safeParse(raw.goalControlFailure);
-            const failureCause = ActionFailureCauseV1Schema.safeParse(raw.failureCause);
+            const failureCause = ActionFailureCauseV1AnswerSchema.safeParse(raw.failureCause);
             return { ok: false, error: raw.error, ...(typeof raw.errorCode === 'string' ? { errorCode: raw.errorCode } : {}),
                 ...(goalControlFailure.success ? { goalControlFailure: goalControlFailure.data } : {}),
                 ...(failureCause.success ? { failureCause: failureCause.data } : {}),

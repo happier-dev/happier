@@ -1,3 +1,4 @@
+import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -19,7 +20,9 @@ export async function readReviewRunKeyRefusal(actionId: string, input: unknown,
   if (!requester || !binding || !('custodianAccountId' in binding) || binding.accountId === binding.custodianAccountId
     || binding.accountEncryptionMode !== 'e2ee') return null;
   const request = readReviewRunRequestV1(actionId, input);
-  const key = requester.reviewRunKey;
+  const comparison = actionId === REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1;
+  if (comparison && requester.reviewRunKey) return refuse('review_key_mismatch');
+  const key = comparison ? requester.credentials.heldWorkflowRun?.birth.reviewKey : requester.reviewRunKey;
   if (!request) return key ? refuse('review_key_mismatch') : null;
   if (!key) return request.kind === 'follow_up' ? null : refuse('requester_account_material_unavailable');
   if (request.kind === 'start') return request.discussionId === key.discussionId ? null : refuse('review_key_mismatch');

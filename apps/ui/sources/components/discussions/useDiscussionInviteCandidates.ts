@@ -153,6 +153,9 @@ export function useDiscussionInviteCandidates(input: Readonly<{
             signal.removeEventListener('abort', abort);
         }
     }, [accountLifetime, enabled, peopleSource, project, teamMatches]);
+    // Whoever joins or leaves changes who can be offered, so a list that keeps its last answer asks again.
+    const peopleRosterKey = React.useMemo(() => (input.roster?.grants ?? [])
+        .flatMap(grant => grant.principal.kind === 'account' ? [grant.principal.accountId] : []).join(','), [input.roster?.grants]);
     const candidates = React.useMemo(() => enabled ? project(peopleSource?.candidates ?? [],
         previousCandidates.current?.accountLifetime === accountLifetime ? previousCandidates.current.candidates : undefined) : [],
     [accountLifetime, enabled, peopleSource?.candidates, project]);
@@ -164,7 +167,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
     [addresses.length, enabled, scope.serverId, sessionState, settlingHomeServerId, source.coverageComplete]);
     return React.useMemo(() => ({ candidates,
         people: { status: peopleSource?.status ?? 'idle', error: peopleSource?.error, hasMore: enabled && (peopleSource?.hasMore ?? false),
-            loadingMore: peopleSource?.loadingMore ?? false, resolverKey: peopleSource?.resolverKey,
+            loadingMore: peopleSource?.loadingMore ?? false, resolverKey: peopleSource?.resolverKey, rosterKey: peopleRosterKey,
             resolve: resolvePeople, loadMore: () => { if (enabled && accountLifetime.isCurrent()) directory.loadMore('account'); },
             retry: () => { if (enabled && accountLifetime.isCurrent()) directory.retry('account'); } },
         sessions: { state: sessionState, complete: enabled && source.coverageComplete, ...choices,
@@ -173,7 +176,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
                 if (!enabled || !accountLifetime.isCurrent()) return;
                 await source.retry();
             } },
-    }), [accountLifetime, candidates, choices, directory, enabled, peopleSource, resolvePeople, scope.serverId, sessionState, source]);
+    }), [accountLifetime, candidates, choices, directory, enabled, peopleRosterKey, peopleSource, resolvePeople, scope.serverId, sessionState, source]);
 }
 
 export type DiscussionInviteCandidateSource = ReturnType<typeof useDiscussionInviteCandidates>;

@@ -6,25 +6,20 @@ import { COORDINATOR_KEEP_VALUES, resolveCoordinatorKeepDefault } from '@happier
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { showOnlyCoordinatorsInSessionList } from '@/components/sessions/shell/search/useSessionListViewFilters';
-import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
-import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
-import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
+import { autonomousCheckInWords, coordinatorKeepWords } from '@/components/settings/levels/coordinationWords';
 import { LeveledSettingPlaceLinks } from '@/components/settings/levels/LeveledSettingPlaceLinks';
-import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
+import { WorkSettingRow } from '@/components/settings/levels/WorkSettingRow';
+import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
+import { FieldCountStepper } from '@/components/ui/forms/FieldValueItem';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import { useSettingMutable } from '@/sync/domains/state/storage';
-import { t } from '@/text';
+import { t, type TranslationKeyNoParams } from '@/text';
 
 import { parseCheckInTurns, withNeverPause } from './coordinationCheckIn';
 import { COORDINATION_SETTINGS } from './coordinationSettings';
@@ -33,11 +28,8 @@ import { CoordinatorKeepListPreview } from './CoordinatorKeepPreviews';
 
 const SETTINGS = COORDINATION_SETTINGS.settings;
 const DEFAULT_CHECK_IN_TURNS = settingsDefaults.coordinationAutonomousCheckIn.afterTurns ?? 1;
-
-const FIXED_KEEP_TITLES = {
-    list_pin: 'settingsCoordination.keepList',
-    none: 'settingsCoordination.keepNone',
-} as const satisfies Record<(typeof COORDINATOR_KEEP_VALUES)[number], string>;
+/** The row's title already says "Pause after". */
+const CHECK_IN_WORDS = { ...autonomousCheckInWords, field: autonomousCheckInWords.short };
 
 export const CoordinationSettingsView = React.memo(function CoordinationSettingsView() {
     const popoverBoundaryRef = React.useRef<ScrollView>(null);
@@ -47,9 +39,10 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
             <ShowCoordinatorsGroup />
             <LeveledSettingPlaceLinks testID="settings-coordination-place" />
             <WhileAgentsWorkGroup popoverBoundaryRef={popoverBoundaryRef} />
+            <HowWorkStartsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <NewCoordinatorsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <CoordinationFollowPreferences popoverBoundaryRef={popoverBoundaryRef} />
-            <CheckInGroup />
+            <CheckInGroup popoverBoundaryRef={popoverBoundaryRef} />
         </ItemList>
     );
 });
@@ -84,7 +77,33 @@ function WhileAgentsWorkGroup(props: Readonly<{ popoverBoundaryRef: React.RefObj
         <SettingSection section={COORDINATION_SETTINGS.sectionRefs.whileAgentsWork}>
             <ItemGroup title={t('leveledSettings.whileAgentsWork')}>
                 <SettingAnchor setting={SETTINGS.helperQuietReport}>
-                    <HelperQuietReportRow testID="settings-coordination-helper-quiet" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                    <WorkSettingRow id="coordinationHelperQuietReport" testID="settings-coordination-helper-quiet" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+                <SettingAnchor setting={SETTINGS.sessionMessageCollect}>
+                    <WorkSettingRow id="sessionMessageCollect" testID="settings-coordination-collect-messages" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+                {/* Its place in Search is Sessions > Provider limits. */}
+                <WorkSettingRow id="usageLimitRecoveryPreference" testID="settings-coordination-account-limit" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                <SettingAnchor setting={SETTINGS.workAtOnce}>
+                    <WorkSettingRow id="coordinationWorkAtOnce" testID="settings-coordination-work-at-once" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+                <SettingAnchor setting={SETTINGS.automaticFixRounds}>
+                    <WorkSettingRow id="automaticFixRounds" testID="settings-coordination-fix-rounds" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+            </ItemGroup>
+        </SettingSection>
+    );
+}
+
+function HowWorkStartsGroup(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollView | null> }>) {
+    return (
+        <SettingSection section={COORDINATION_SETTINGS.sectionRefs.howWorkStarts}>
+            <ItemGroup title={t('leveledSettings.howWorkStarts')}>
+                <SettingAnchor setting={SETTINGS.bigWork}>
+                    <WorkSettingRow id="coordinationBigWork" testID="settings-coordination-big-work" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+                <SettingAnchor setting={SETTINGS.saveAsTasks}>
+                    <WorkSettingRow id="coordinationSaveAsTasks" testID="settings-coordination-save-as-tasks" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
                 </SettingAnchor>
             </ItemGroup>
         </SettingSection>
@@ -92,188 +111,108 @@ function WhileAgentsWorkGroup(props: Readonly<{ popoverBoundaryRef: React.RefObj
 }
 
 function NewCoordinatorsGroup(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollView | null> }>) {
-    const [keep, setKeep] = useSettingMutable('coordinationCoordinatorKeep');
-    const [suggestProjectRule, setSuggestProjectRule] = useSettingMutable('coordinationCoordinatorSuggestProjectRule');
-    const [suggestHomeRule, setSuggestHomeRule] = useSettingMutable('coordinationCoordinatorSuggestHomeRule');
-    const [answersWorkerQuestions, setAnswersWorkerQuestions] = useSettingMutable('coordinationCoordinatorAnswersWorkerQuestions');
     return (
         <SettingSection section={COORDINATION_SETTINGS.sectionRefs.newCoordinatorDefaults}>
             <ItemGroup
                 title={t(SETTINGS.newCoordinatorRole.sectionTitleKey ?? 'settingsCoordination.newCoordinatorDefaults')}
                 description={t('settingsCoordination.newCoordinatorsDescription')}
             >
-                <RoleRow popoverBoundaryRef={props.popoverBoundaryRef} />
+                <SettingAnchor setting={SETTINGS.newCoordinatorRole}>
+                    <WorkSettingRow id="coordinationCoordinatorRoleId" testID="settings-coordination-role" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
                 <SettingAnchor setting={SETTINGS.newCoordinatorKeep}>
-                    <Item
-                        testID="settings-coordination-keep"
-                        title={t(SETTINGS.newCoordinatorKeep.titleKey)}
-                        subtitle={t('settingsCoordination.keepDescription')}
-                        subtitleLines={0}
-                        accessoryLayout="stacked"
-                        showChevron={false}
-                        rightElement={<View style={styles.keepControls}>
+                    <WorkSettingRow id="coordinationCoordinatorKeep" testID="settings-coordination-keep" place={ME} popoverBoundaryRef={props.popoverBoundaryRef}
+                        own={{ control: (keep, choose) => ({ below: true, node: <View style={styles.keepControls}>
                             <SelectionTiles
                                 variant="visual"
                                 tileSizing="fill"
                                 accessibilityLabel={t(SETTINGS.newCoordinatorKeep.titleKey)}
                                 testIdPrefix="settings-coordination-keep"
                                 value={resolveCoordinatorKeepDefault(keep)}
-                                onChange={(next) => { if (next) setKeep(next); }}
-                                options={COORDINATOR_KEEP_VALUES.map((value) => ({
+                                onChange={next => { if (next) choose(next); }}
+                                options={COORDINATOR_KEEP_VALUES.map(value => ({
                                     id: value,
-                                    title: t(FIXED_KEEP_TITLES[value]),
+                                    title: coordinatorKeepWords.field(value),
                                     preview: <CoordinatorKeepListPreview pinned={value === 'list_pin'} />,
                                 }))}
                             />
-                        </View>}
-                    />
+                        </View> }) }} />
                 </SettingAnchor>
-                <SettingRow
-                    testID="settings-coordination-suggest-project-rule"
-                    setting={SETTINGS.suggestProjectRule}
-                    subtitle={t('settingsCoordination.suggestProjectRuleDescription')}
-                    subtitleLines={0}
-                    showChevron={false}
-                    rightElement={<Switch
-                        accessibilityLabel={t(SETTINGS.suggestProjectRule.titleKey)}
-                        value={suggestProjectRule}
-                        onValueChange={setSuggestProjectRule}
-                    />}
-                />
-                <SettingRow
-                    testID="settings-coordination-suggest-home-rule"
-                    setting={SETTINGS.suggestHomeRule}
-                    subtitle={t('settingsCoordination.suggestHomeRuleDescription')}
-                    subtitleLines={0}
-                    showChevron={false}
-                    rightElement={<Switch
-                        accessibilityLabel={t(SETTINGS.suggestHomeRule.titleKey)}
-                        value={suggestHomeRule}
-                        onValueChange={setSuggestHomeRule}
-                    />}
-                />
-                <SettingRow
-                    testID="settings-coordination-answers-worker-questions"
-                    setting={SETTINGS.newCoordinatorAnswersWorkerQuestions}
-                    subtitle={t('settingsCoordination.answersWorkerQuestionsDescription')}
-                    subtitleLines={0}
-                    showChevron={false}
-                    rightElement={<Switch
-                        accessibilityLabel={t(SETTINGS.newCoordinatorAnswersWorkerQuestions.titleKey)}
-                        value={answersWorkerQuestions}
-                        onValueChange={setAnswersWorkerQuestions}
-                    />}
-                />
+                <SettingAnchor setting={SETTINGS.suggestProjectRule}>
+                    <WorkSettingRow id="coordinationCoordinatorSuggestProjectRule" testID="settings-coordination-suggest-project-rule" place={ME} popoverBoundaryRef={props.popoverBoundaryRef}
+                        own={onOffSwitch(SETTINGS.suggestProjectRule.titleKey)} />
+                </SettingAnchor>
+                <SettingAnchor setting={SETTINGS.suggestHomeRule}>
+                    <WorkSettingRow id="coordinationCoordinatorSuggestHomeRule" testID="settings-coordination-suggest-home-rule" place={ME} popoverBoundaryRef={props.popoverBoundaryRef}
+                        own={onOffSwitch(SETTINGS.suggestHomeRule.titleKey)} />
+                </SettingAnchor>
+                <SettingAnchor setting={SETTINGS.newCoordinatorAnswersWorkerQuestions}>
+                    <WorkSettingRow id="coordinationCoordinatorAnswersWorkerQuestions" testID="settings-coordination-answers-worker-questions" place={ME} popoverBoundaryRef={props.popoverBoundaryRef}
+                        own={onOffSwitch(SETTINGS.newCoordinatorAnswersWorkerQuestions.titleKey)} />
+                </SettingAnchor>
             </ItemGroup>
         </SettingSection>
     );
 }
 
-/** The role a new coordinator starts with, chosen from the same Role catalog every role picker reads. */
-function RoleRow(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollView | null> }>) {
-    const [roleId, setRoleId] = useSettingMutable('coordinationCoordinatorRoleId');
-    const [open, setOpen] = React.useState(false);
-    const catalog = useRoleCatalog();
-    const mark = useRoleMark();
-    const choices = catalog.entries.filter((entry) => entry.role.enabled || entry.roleId === roleId);
-    const selected = choices.find((entry) => entry.roleId === roleId);
-    const items: DropdownMenuItem[] = [
-        ...listRolesByOrigin(choices).map(({ entry, category }) => ({ id: entry.roleId, title: roleDisplayName(entry.role), category, icon: mark(entry.role, 20, entry.roleId) })),
-        ...(catalog.status === 'loading' ? [{ id: 'status', title: t('common.loading'), disabled: true }] : []),
-        ...(catalog.status === 'failed' ? [{ id: 'status', title: t('roles.settings.loadFailed'), disabled: true }, { id: 'retry', title: t('common.retry') }] : []),
-    ];
-    return (
-        <SettingAnchor setting={SETTINGS.newCoordinatorRole}>
-            <DropdownMenu
-                testID="settings-coordination-role"
-                open={open}
-                onOpenChange={setOpen}
-                variant="selectable"
-                search={false}
-                selectedId={selected ? roleId : null}
-                showCategoryTitles
-                matchTriggerWidth={true}
-                connectToTrigger={true}
-                rowKind="item"
-                popoverBoundaryRef={props.popoverBoundaryRef}
-                itemTrigger={{
-                    title: t(SETTINGS.newCoordinatorRole.titleKey),
-                    subtitle: t('settingsCoordination.roleDescription'),
-                    showSelectedSubtitle: false,
-                    detailFormatter: () => selected ? roleDisplayName(selected.role) : (
-                        catalog.status === 'loading' ? t('common.loading')
-                            : catalog.status === 'failed' ? t('roles.settings.loadFailed')
-                                : t('common.unavailable')
-                    ),
-                    field: selected ? { leading: mark(selected.role, 16, selected.roleId) } : undefined,
-                    itemProps: { subtitleLines: 0 },
-                }}
-                items={items}
-                onSelect={(id) => {
-                    if (id === 'retry') { catalog.refresh(); return; }
-                    if (id === 'status') return;
-                    setRoleId(id);
-                    setOpen(false);
-                }}
-            />
-        </SettingAnchor>
-    );
-}
-
-function CheckInGroup() {
-    const [checkIn, setCheckIn] = useSettingMutable('coordinationAutonomousCheckIn');
-    const neverPause = checkIn.afterTurns === null;
+function CheckInGroup(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollView | null> }>) {
     // Never pause keeps no count; turning it off brings back the one shown, so the stepper never goes blank.
-    const lastTurns = React.useRef(checkIn.afterTurns ?? DEFAULT_CHECK_IN_TURNS);
-    if (checkIn.afterTurns !== null) lastTurns.current = checkIn.afterTurns;
+    const lastTurns = React.useRef(DEFAULT_CHECK_IN_TURNS);
     return (
         <SettingSection section={COORDINATION_SETTINGS.sectionRefs.checkIn}>
             <ItemGroup title={t('settingsCoordination.checkInTitle')} description={t('settingsCoordination.checkInDescription')}>
                 <SettingAnchor setting={SETTINGS.autonomousCheckIn}>
-                    <FieldValueItem
-                        testID="settings-coordination-pause-after"
-                        fieldTestID="settings-coordination-pause-after-input"
-                        title={t('settingsCoordination.pauseAfter')}
-                        subtitle={neverPause ? t('settingsCoordination.pauseAfterOff') : t('settingsCoordination.pauseAfterDescription')}
-                        subtitleLines={0}
-                        kind="integer"
-                        stepper={{ min: 1, step: 1 }}
-                        compactStepper
-                        disabled={neverPause}
-                        value={String(lastTurns.current)}
-                        onCommit={(draft) => {
-                            const turns = parseCheckInTurns(draft);
-                            if (turns === null) return String(lastTurns.current);
-                            setCheckIn({ afterTurns: turns });
-                            return String(turns);
-                        }}
-                    />
+                    <WorkSettingRow id="coordinationAutonomousCheckIn" testID="settings-coordination-pause-after" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} own={{
+                        title: 'settingsCoordination.pauseAfter',
+                        description: 'settingsCoordination.pauseAfterDescription',
+                        words: CHECK_IN_WORDS,
+                        control: ({ afterTurns }, choose) => {
+                            if (afterTurns !== null) lastTurns.current = afterTurns;
+                            const neverPause = afterTurns === null;
+                            const subtitle = t(neverPause ? 'settingsCoordination.pauseAfterOff' : 'settingsCoordination.pauseAfterDescription');
+                            return { subtitle, resting: neverPause, node: <FieldCountStepper
+                                testID="settings-coordination-pause-after-input" title={t('settingsCoordination.pauseAfter')} description={subtitle}
+                                stepper={{ min: 1, step: 1 }} disabled={neverPause} value={String(lastTurns.current)}
+                                onCommit={draft => {
+                                    const turns = parseCheckInTurns(draft);
+                                    if (turns === null) return String(lastTurns.current);
+                                    choose({ afterTurns: turns });
+                                    return String(turns);
+                                }} /> };
+                        },
+                        after: ({ afterTurns }, choose) => [
+                            choose ? <Item
+                                key="never"
+                                testID="settings-coordination-never-pause"
+                                title={t('settingsCoordination.neverPause')}
+                                subtitle={t(afterTurns === null ? 'settingsCoordination.neverPauseWarning' : 'settingsCoordination.neverPauseDescription')}
+                                subtitleLines={0}
+                                showChevron={false}
+                                rightElement={<Switch accessibilityLabel={t('settingsCoordination.neverPause')} value={afterTurns === null}
+                                    onValueChange={next => choose(withNeverPause(next, lastTurns.current))} />}
+                            /> : null,
+                            afterTurns === null ? null : <Item
+                                key="preview"
+                                testID="settings-coordination-check-in-preview"
+                                title={t('settingsCoordination.checkInPreview')}
+                                accessoryLayout="stacked"
+                                showChevron={false}
+                                rightElement={<ExchangeCheckInBannerPreview count={afterTurns} />}
+                            />,
+                        ],
+                    }} />
                 </SettingAnchor>
-                <Item
-                    testID="settings-coordination-never-pause"
-                    title={t('settingsCoordination.neverPause')}
-                    subtitle={neverPause ? t('settingsCoordination.neverPauseWarning') : t('settingsCoordination.neverPauseDescription')}
-                    subtitleLines={0}
-                    showChevron={false}
-                    rightElement={<Switch
-                        accessibilityLabel={t('settingsCoordination.neverPause')}
-                        value={neverPause}
-                        onValueChange={(next) => setCheckIn(withNeverPause(next, lastTurns.current))}
-                    />}
-                />
-                {neverPause ? null : (
-                    <Item
-                        testID="settings-coordination-check-in-preview"
-                        title={t('settingsCoordination.checkInPreview')}
-                        accessoryLayout="stacked"
-                        showChevron={false}
-                        rightElement={<ExchangeCheckInBannerPreview count={lastTurns.current} />}
-                    />
-                )}
             </ItemGroup>
         </SettingSection>
     );
 }
+
+/** A switch for a setting that is on or off, in the shared row. */
+const onOffSwitch = (titleKey: TranslationKeyNoParams) => ({
+    control: (value: boolean, choose: (value: boolean) => void) => ({
+        node: <Switch accessibilityLabel={t(titleKey)} value={value} onValueChange={choose} />,
+    }),
+});
 
 const styles = StyleSheet.create((theme) => ({
     keepControls: { gap: theme.space.s12 },

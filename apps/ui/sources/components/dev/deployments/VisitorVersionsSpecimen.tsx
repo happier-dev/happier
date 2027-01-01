@@ -8,6 +8,7 @@ import { DeploymentFlagsView } from '@/components/projects/deployments/versions/
 import { DeploymentFlagView } from '@/components/projects/deployments/versions/DeploymentFlagView';
 import { DeploymentTestsView, deploymentTestEntries } from '@/components/projects/deployments/versions/DeploymentTestsView';
 import { DeploymentTestView } from '@/components/projects/deployments/versions/DeploymentTestView';
+import type { DeploymentTestReading } from '@/components/projects/deployments/versions/testReading';
 import type { TestNumberParts } from '@/components/projects/deployments/versions/TestNumbers';
 import { openChangeShares } from '@/components/projects/deployments/versions/openChangeShares';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
@@ -21,15 +22,20 @@ import { openFlagWhy } from '@/components/projects/deployments/versions/openFlag
 import type { PageEditorEntry } from '@/sync/domains/browser/pageEdits/types';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createVisitorEvents } from '@/dev/testkit/fixtures/visitorEventsFixtures';
-import { createManyVisitorFlags, createManyVisitorTests, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, createUnvisitedReading, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { BASKET_WORDS, createComingPictures, createGuardedSteps, createManyVisitorFlags, createManyVisitorTests, createScopedVisitorReading, createVisitorChange, createVisitorChanges, createVisitorDrafts, createVisitorFlags, createVisitorReading, createVisitorStartNumbers, createVisitorSteps, createVisitorTest, createVisitorTestDates, createVisitorTestPart, createVisitorTestWay, createVisitorVersion, createVisitorVersionActions, createUnversionedReading, createUnvisitedReading, UNSEEN_PAGES, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
 /** After the merge: how the release with the change is doing. */
 const ONLINE_STATES = ['draft-waits', 'draft-running', 'draft-failed', 'draft-unknown', 'draft-online', 'draft-online-page', 'draft-asks', 'draft-unread', 'flag-made-waits', 'flag-made-running', 'flag-made-failed', 'flag-made-unknown', 'flag-made-online', 'flag-made-newer', 'flag-made-unread'] as const;
 const VISITOR_ANSWERS = ['one-winner', 'several-winners', 'too-close', 'too-few', 'limit-uncertain', 'limit-exceeded', 'uneven', 'display-gap', 'missing-evidence', 'in-order'] as const;
-export const VISITOR_VERSIONS_STATES = ['test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-try', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
+export const VISITOR_VERSIONS_STATES = ['guard-ten', 'guard-auto', 'guard-nodata', 'guard-rise', 'guard-rise-share', 'guard-first', 'guard-away', 'guard-unseen', 'guard-uncounted', 'guard-tested', 'guard-refused', 'test', 'running', 'stopped', 'stopped-numbers', 'ended-keep', 'refused', 'uncounted', 'choose', 'last-visitors', 'four', 'numbers', 'numbers-some', 'numbers-begun', 'numbers-round', 'numbers-way-refused', 'between', 'numbers-two', 'start', 'start-slow', 'start-rule', 'start-filter', 'start-by-hand', 'start-words', 'start-off', 'start-away', 'start-denied', 'start-collector', 'start-nothing', 'close-pending', 'close-away', 'close-off', 'close-nobody', ...VISITOR_ANSWERS, 'nobody-came', 'unversioned', 'unversioned-limit', 'numbers-unversioned', 'numbers-unversioned-limit', 'kept', 'kept-page', 'tests', 'tests-empty', 'flags', 'flags-empty', 'flags-drafts', 'draft', 'draft-page', 'draft-open', 'draft-merged', 'draft-closed', 'draft-refused', 'flag-made', 'flag-made-merged', ...ONLINE_STATES, 'flag', 'flag-half', 'flag-ten', 'flag-fifty', 'flag-from-thirty', 'flag-steps-tested', 'flag-old', 'flag-number', 'flag-tested', 'flag-off-tested', 'flag-refused', 'flag-full', 'flag-closed', 'flag-away', 'closed', 'flag-page', 'flag-page-off', 'flag-page-some', 'flag-page-all', 'flag-page-coming', 'flag-page-unseen', 'start-coming', 'flag-try', 'flag-try-some', 'flag-try-few', 'flag-try-uncounted', 'why', 'removal', 'flags-many', 'tests-many', 'events', 'events-empty'] as const;
 export type VisitorVersionsSpecimenState = (typeof VISITOR_VERSIONS_STATES)[number];
 
 const NOOP = () => {};
+/** The test is for some visitors of one group. */
+const SOME = { participation: 10, groupIds: ['trade'], groups: [{ id: 'trade', name: 'Trade customers' }] } as const;
+
+/** One word, three, and a long German line, above their shares. */
+const LONG_WORDS = [{ ...BASKET_WORDS[0], value: { kind: 'text', text: 'Kaufen' } }, BASKET_WORDS[1], { ...BASKET_WORDS[1], id: 'b', value: { kind: 'text', text: 'Jetzt unverbindlich Beratungstermin vereinbaren' } }] as const;
 
 function useSpecimenParts(reading: ReturnType<typeof createVisitorReading> | null, wayRefused = false): TestNumberParts | undefined {
     const [group, setGroup] = React.useState<TestNumberParts['group']>('all');
@@ -47,7 +53,7 @@ const REFUSED = { status: 'refused', reason: 'noRight', code: 'forbidden', failu
 export function VisitorVersionsSpecimen({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
     return <View testID="visitor-versions-specimen" style={styles.root}>{state === 'closed' ? <ClosedEnvironment environment={CLOSED} action={{ label: 'Feature flags', onPress: NOOP }} />
         : state === 'tests-many' ? <ManyTests />
-        : state === 'events' || state === 'events-empty' ? <DeploymentEventsView events={state === 'events' ? createVisitorEvents() : []} nowMs={VISITOR_VERSIONS_NOW} onAdd={() => openAddEvent({ onPoint: NOOP, onLetAgent: async () => {} })}
+        : state === 'events' || state === 'events-empty' ? <DeploymentEventsView events={state === 'events' ? createVisitorEvents() : []} nowMs={VISITOR_VERSIONS_NOW} onAdd={() => openAddEvent({ onPoint: NOOP, onLetAgent: async () => false })}
             onOpenUse={NOOP} onPointAgain={NOOP} onMakePartOfCode={NOOP} onUseInTest={NOOP} onTellMe={NOOP} />
         : state === 'flags-many' || state === 'removal' ? <DeploymentFlagsView nowMs={VISITOR_VERSIONS_NOW} changes={createManyVisitorFlags()} visible onOpen={NOOP} onNew={NOOP} onAskAgent={NOOP}
             onRemoveFromCode={(keys) => openFlagsRemoval({ flags: createManyVisitorFlags().filter((change) => keys.includes(change.key)).map((change) => ({ change, version: change.environments[1]! })), nowMs: VISITOR_VERSIONS_NOW,
@@ -55,7 +61,7 @@ export function VisitorVersionsSpecimen({ state }: Readonly<{ state: VisitorVers
         : state.startsWith('draft') ? <DeploymentDraftView {...(state === 'draft-page' ? { onChangeOnPage: NOOP } : state === 'draft-online-page' ? { onSeeOnline: NOOP } : {})} making={state === 'draft' || state === 'draft-page' ? { links: [], nextStep: { kind: 'none' } } : makingOf(state)} draft={createVisitorDrafts()[1]!} actions={createVisitorVersionActions()} onBack={NOOP} onOpenApproval={NOOP} />
         : state === 'flags' || state === 'flags-empty' || state === 'flags-drafts'
         ? <DeploymentFlagsView nowMs={VISITOR_VERSIONS_NOW} changes={state === 'flags-empty' ? [] : createVisitorFlags()} drafts={state === 'flags-drafts' ? createVisitorDrafts() : []} onOpenDraft={NOOP} visible onOpen={NOOP} onNew={NOOP} />
-        : state.startsWith('flag') ? <Flag key={state} state={state} /> : <Body key={state} state={state} />}</View>;
+        : state.startsWith('flag') || state.startsWith('guard') ? <Flag key={state} state={state} /> : <Body key={state} state={state} />}</View>;
 }
 
 const CLOSED = { environmentId: 'env-production', environmentName: 'Production', production: true, askNames: ['Nora', 'Sam'] } as const;
@@ -65,6 +71,38 @@ const HISTORY = [
     { id: '2', atMs: VISITOR_VERSIONS_NOW - 90_000_000, byName: 'Sam', kind: 'turnedOff', audience: null },
     { id: '1', atMs: VISITOR_VERSIONS_NOW - 180_000_000, byName: 'Nora', kind: 'created', audience: null },
 ] as const;
+const STEP_HISTORY = [
+    { id: '7', atMs: VISITOR_VERSIONS_NOW - 3_600_000, byName: 'Nora', kind: 'audience', stepKind: 'stepAdvanced', audience: { us: true, people: [], groups: [], share: 50 } },
+    { id: '6', atMs: VISITOR_VERSIONS_NOW - 90_000_000, byName: 'Sam', kind: 'audience', stepKind: 'stepRestored', audience: { us: true, people: [], groups: [], share: 10 } },
+    { id: '5', atMs: VISITOR_VERSIONS_NOW - 120_000_000, byName: 'Sam', kind: 'audience', stepKind: 'stepsEnded', audience: { us: true, people: [], groups: [], share: 30 } },
+    ...HISTORY.slice(-1),
+] as const;
+const GUARD_HISTORY = [
+    { id: '9', atMs: VISITOR_VERSIONS_NOW - 1_440_000, byName: 'Nora', kind: 'audience', stepKind: 'stepGuardRestored', audience: { us: false, people: [], groups: [], share: 0 },
+        guardReading: { measure: { kind: 'rate', id: 'limit:0', unit: 'rate', direction: 'lower', windowMs: 604_800_000, step: { event: 'exception' } }, judgment: 'worse',
+            original: { versionId: 'original', value: 1 / 129, people: 129 }, challenger: { versionId: 'new', value: 5 / 14, people: 14 } } },
+    { id: '8', atMs: VISITOR_VERSIONS_NOW - 90_000_000, byName: 'Nora', kind: 'audience', stepKind: 'stepAdvanced', audience: { us: true, people: [], groups: [], share: 10 } },
+    ...HISTORY,
+] as const;
+const FLAG_STEPS: Readonly<Partial<Record<VisitorVersionsSpecimenState, readonly [share: number, before: number]>>> = { 'flag-ten': [10, 0], 'flag-fifty': [50, 10], 'flag-from-thirty': [50, 30], 'flag-steps-tested': [50, 10] };
+/** What looks after a step (story 15, "ten", "auto", "nodata" and "rise"). */
+const GUARDED: Readonly<Partial<Record<VisitorVersionsSpecimenState, Readonly<{ share: number; automatic?: boolean; looked?: boolean; hold?: NonNullable<DeploymentVersionView['steps']>['hold'] }>>>> = {
+    'guard-ten': { share: 10, hold: 'uncertain' }, 'guard-auto': { share: 10, automatic: true, hold: 'uncertain' }, 'guard-nodata': { share: 10, automatic: true, hold: 'evidence_gap' },
+    'guard-rise': { share: 0, hold: 'restored' }, 'guard-rise-share': { share: 10, hold: 'restored' }, 'guard-first': { share: 10, looked: false }, 'guard-away': { share: 50, automatic: true, hold: 'evidence_unavailable' },
+    'guard-unseen': { share: 50, hold: 'no_reading' }, 'guard-uncounted': { share: 10, automatic: true, hold: 'evidence_unavailable' }, 'guard-tested': { share: 10, automatic: true }, 'guard-refused': { share: 0 },
+};
+function guardedFlag(flag: DeploymentChangeView, state: VisitorVersionsSpecimenState, { share, ...input }: NonNullable<(typeof GUARDED)[VisitorVersionsSpecimenState]>): DeploymentChangeView {
+    return { ...flag, environments: flag.environments.map((version) => {
+        if (!version.production) return version;
+        const at = createVisitorVersion({ ...version, serving: undefined, off: state === 'guard-rise', audience: { us: state !== 'guard-rise', people: [], groups: [], share },
+            ...(state === 'guard-tested' ? { test: { ...createVisitorTest('running', version.choices), ...createVisitorTestDates(false) } } : {}) });
+        return state === 'guard-refused' ? { ...at, supportsSteps: true, supportsStepGuards: true } : createGuardedSteps(at, input);
+    }) };
+}
+function stepsFlag(flag: DeploymentChangeView, [share, before]: readonly [number, number], tested: boolean): DeploymentChangeView {
+    return { ...flag, environments: flag.environments.map((version) => version.production ? createVisitorSteps(createVisitorVersion({ ...version, serving: undefined, off: false, audience: { us: true, people: [], groups: [], share },
+        ...(tested ? { test: { ...createVisitorTest('running', version.choices), ...createVisitorTestDates(false) } } : {}) }), before ? { kind: 'share', versionId: version.choices[1]!.id, percent: before } : { kind: 'off' }) : version) };
+}
 const answerWhy = (visitor: { personId: string | null }) => ({ status: 'ready' as const, retry: NOOP, value: { versionId: visitor.personId === 'nora' ? 'new' : 'original', reason: visitor.personId === 'nora' ? 'team' as const : 'noRule' as const, groupName: null, ranAtMs: VISITOR_VERSIONS_NOW } });
 
 const LINKS: TestMakingFacts['links'] = [
@@ -108,9 +146,10 @@ const pagePicture = (title: string, fill: string) => ({ uri: `data:image/svg+xml
 function pageFlag(state: VisitorVersionsSpecimenState): DeploymentChangeView {
     const flag = createVisitorFlags()[0]!;
     const share = state === 'flag-page-some' ? 10 : state === 'flag-page-all' ? 100 : 0;
-    return { ...flag, title: 'Teapot, for slow mornings', sentence: 'The page of the teapot, changed by hand.', environments: flag.environments.filter((version) => version.production).map((version) => ({ ...version, off: state === 'flag-page-off',
+    return { ...flag, title: 'Teapot, for slow mornings', sentence: 'The page of the teapot, changed by hand.', environments: flag.environments.filter((version) => version.production).map((version) => createVisitorVersion({ ...version, serving: undefined, off: state === 'flag-page-off',
         audience: { us: state !== 'flag-page-off', people: [], groups: [], share },
-        choices: version.choices.map((choice) => ({ ...choice, picture: choice.original ? pagePicture('Teapot', '#e9b48a') : pagePicture('A teapot for slow mornings', '#cf8a5c') })) })) };
+        choices: state === 'flag-page-coming' ? createComingPictures(UNSEEN_PAGES.slice(0, 2)).choices : state === 'flag-page-unseen' ? UNSEEN_PAGES.slice(0, 2)
+            : version.choices.map((choice) => ({ ...choice, picture: choice.original ? pagePicture('Teapot', '#e9b48a') : pagePicture('A teapot for slow mornings', '#cf8a5c') })) })) };
 }
 
 /** Everybody has had it for more than a month. */
@@ -122,27 +161,46 @@ function oldFlag(flag: DeploymentChangeView): DeploymentChangeView {
 const US = { people: [{ id: 'account-nora', name: 'Nora', avatarUrl: null }, { id: 'account-sam', name: 'Sam', avatarUrl: null }], more: null };
 
 function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
-    const [change, setChange] = React.useState(() => {
+    const [change, setChange] = React.useState<DeploymentChangeView>(() => {
         const flag = createVisitorFlags()[state === 'flag-half' ? 1 : state === 'flag-number' ? 2 : 0]!;
         if (state.startsWith('flag-page')) return pageFlag(state);
+        if (GUARDED[state]) return guardedFlag(flag, state, GUARDED[state]);
+        if (FLAG_STEPS[state]) return stepsFlag(flag, FLAG_STEPS[state], state === 'flag-steps-tested');
         if (state === 'flag-old') return oldFlag(flag);
+        if (state === 'flag-try-few') return { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, audience: { us: true, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } } : version) };
+        if (state === 'flag-try-some') return { ...flag, environments: flag.environments.map((version) => {
+            if (!version.production) return version;
+            const { id, shares } = createVisitorTest('stopped', version.choices);
+            return { ...version, serving: { ...version.serving, test: { id, ruleId: 'original', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: VISITOR_VERSIONS_NOW - 10 * 86_400_000, newVisitorsUntilMs: null, resultOnMs: null,
+                endedAtMs: VISITOR_VERSIONS_NOW - 86_400_000, keptVersionId: null, shares: [...shares], participation: 10 } } };
+        }) };
         if (state === 'flag-closed') return { ...flag, environments: flag.environments.slice(0, 1) };
         if (state === 'flag-full') return { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, offFor: { us: false, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 0 } } : version) };
         return state !== 'flag-tested' && state !== 'flag-off-tested' ? flag : { ...flag, environments: flag.environments.map((version) => version.production ? { ...version, off: state === 'flag-off-tested', test: { ...createVisitorTest('running', version.choices), ...createVisitorTestDates(false) } } : version) };
     });
     const page = state.startsWith('flag-page');
     const [environmentId, setEnvironmentId] = React.useState('env-production');
+    const guarded = GUARDED[state] !== undefined;
+    const numbers = React.useMemo(() => createVisitorStartNumbers(), []);
     const answer = createVisitorVersionActions(state === 'flag-refused' ? REFUSED : undefined);
     const update = (id: string, next: Partial<DeploymentVersionView>) => setChange((current) => ({ ...current, environments: current.environments.map((version) =>
         version.environmentId === id ? { ...version, ...next, revision: version.revision + 1, changedAtMs: VISITOR_VERSIONS_NOW } : version) }));
-    const tryIt = () => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, 1), counted: true, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) });
-    return <DeploymentFlagView change={change} us={US} {...(state.startsWith('flag-made') ? { making: makingOf(state, tryIt) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} {...(page ? { pageChange: { entries: PAGE_ENTRIES, onChange: NOOP, onLook: NOOP, onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} groups={[{ id: 'testers', name: 'Testers' }]}
-        {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: page ? HISTORY.slice(-1) : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
+    const tryIt = () => void openTestStart({ change, version: change.environments.at(-1)!, fromFlag: change.environments.slice(0, -1), counted: state !== 'flag-try-uncounted', onTurnOnInsights: NOOP, actions: { start: createVisitorVersionActions().start }, numbers: createVisitorStartNumbers(false) });
+    const opens = React.useRef(state.startsWith('flag-try'));
+    React.useEffect(() => { if (opens.current) tryIt(); opens.current = false; });
+    return <DeploymentFlagView change={change} us={US} {...(guarded ? { guarding: { counted: state !== 'guard-uncounted', numbers }, onLookInto: NOOP, onTurnOnInsights: NOOP } : {})} {...(state.startsWith('flag-made') ? { making: makingOf(state, tryIt) } : {})} closedEnvironments={state === 'flag-closed' ? [CLOSED] : undefined} environmentId={environmentId === 'env-production' && state === 'flag-closed' ? 'env-test' : environmentId} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onSelectEnvironment={setEnvironmentId} {...(page ? { pageChange: { entries: PAGE_ENTRIES, onChange: NOOP, onLook: NOOP, onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} groups={[{ id: 'testers', name: 'Testers' }]}
+        {...(state === 'flag-away' ? { groupsAgain: NOOP, historyAgain: NOOP } : state === 'flag' ? {} : { history: state === 'guard-rise' ? GUARD_HISTORY : page ? HISTORY.slice(-1) : FLAG_STEPS[state] ? STEP_HISTORY : HISTORY, code: CODE, onWhy: () => openFlagWhy({ change, version: change.environments.at(-1)!, nowMs: VISITOR_VERSIONS_NOW, groups: [{ id: 'testers', name: 'Testers' }], useExplanation: answerWhy }) })}
         onTryWithVisitors={tryIt} {...(state === 'flag-old' ? { onRemoveFromCode: NOOP } : {})}
         onOpenPage={NOOP} onOpenTest={NOOP} onOpenApproval={NOOP} actions={{
             setAudience: async (input) => {
-                const result = await answer.setAudience(input);
-                if (result.status === 'done') update(input.environmentId, { off: false, audience: input.audience });
+                const result: DeploymentVersionEffectResult = state === 'guard-refused' && input.steps?.guards ? STEP_CHECK_REFUSED : await answer.setAudience(input);
+                const version = change.environments.find((candidate) => candidate.environmentId === input.environmentId)!;
+                const broad = input.rules?.find((rule) => !rule.off && rule.versionId === version.choices[1]!.id && (rule.kind === 'share' || rule.kind === 'everyone'));
+                const audience = input.audience ?? { ...version.audience, us: true, share: broad?.kind === 'share' ? broad.percent : broad ? 100 : 0 };
+                const next = createVisitorVersion({ ...version, serving: undefined, off: false, audience });
+                const { share } = version.audience;
+                if (result.status === 'done') update(input.environmentId, { ...next, steps: guarded && input.steps ? createGuardedSteps(next, { automatic: input.steps.advance === 'automatic', looked: false, guards: input.steps.guards ?? [] }).steps
+                    : input.steps ? createVisitorSteps(next, share > 0 ? { kind: 'share', versionId: version.choices[1]!.id, percent: share } : { kind: 'off' }).steps : undefined });
                 return result;
             },
             save: answer.save, keepOnPurpose: answer.keepOnPurpose,
@@ -153,6 +211,7 @@ function Flag({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
             } }} />;
 }
 
+const STEP_CHECK_REFUSED: DeploymentVersionEffectResult = { status: 'refused', reason: 'stepCheckAway', code: 'deployment_conflict', failure: { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' } };
 const CLOSES: Readonly<Record<string, Partial<DeploymentVersionTestView>>> = {
     'close-pending': { countedClosePending: true }, 'close-away': { countedClosePending: true, countedCloseRefusal: 'analytics_store_unavailable' },
     'close-off': { countedCloseUnavailable: true, countedCloseRefusal: 'hosted_analytics_not_configured' }, 'close-nobody': { countedCloseUnavailable: true },
@@ -162,44 +221,52 @@ const FILTER_REFUSED: DeploymentVersionEffectResult = { status: 'refused', reaso
 
 const isAnswer = (state: string): state is (typeof VISITOR_ANSWERS)[number] => (VISITOR_ANSWERS as readonly string[]).includes(state);
 
+const UNVERSIONED: Readonly<Partial<Record<VisitorVersionsSpecimenState, DeploymentTestReading>>> = {
+    unversioned: createUnversionedReading('signup', 3), 'unversioned-limit': createUnversionedReading('orders', 1),
+    'numbers-unversioned': createUnversionedReading('signup', 3, 'collecting'), 'numbers-unversioned-limit': createUnversionedReading('orders', 14, 'collecting'),
+};
 const isEndedEarly = (state: string) => state === 'stopped-numbers' || state === 'ended-keep';
 const readingFirstDay = () => { const reading = createVisitorReading('collecting'); return { ...reading, comparison: { ...reading.comparison, cohorts: reading.comparison.cohorts.slice(-1) } }; };
 const readingEndedEarly = () => { const reading = createVisitorReading('collecting'); return { ...reading, comparison: { ...reading.comparison, case: 'stopped' as const } }; };
 
 function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
-    const four = state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'numbers-begun' || state === 'numbers-round' || state === 'numbers-way-refused' || state === 'between' || isEndedEarly(state) || state.startsWith('kept') || isAnswer(state) || state === 'nobody-came';
-    const [version, setVersion] = React.useState<DeploymentVersionView>(() => createVisitorVersion({
+    const four = UNVERSIONED[state] !== undefined || state === 'four' || state === 'start' || state === 'start-slow' || state === 'start-filter' || state.startsWith('close') || state === 'numbers' || state === 'numbers-some' || state === 'numbers-begun' || state === 'numbers-round' || state === 'numbers-way-refused' || state === 'between' || isEndedEarly(state) || state.startsWith('kept') || isAnswer(state) || state === 'nobody-came';
+    const [version, setVersion] = React.useState<DeploymentVersionView>(() => { const made = createVisitorVersion({
         test: createVisitorTest(state === 'running' || state === 'uncounted' || state === 'numbers-two' ? 'running' : state === 'choose' ? 'decide' : state === 'last-visitors' ? 'lastVisitors' : state === 'stopped' ? 'stopped' : 'draft'),
         ...(four ? (({ choices, test }) => ({ choices, test: state.startsWith('close') ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, ...CLOSES[state] }
             : state === 'nobody-came' ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, shares: UNSEEN_PAGES.map(({ id }, index) => ({ versionId: id, percent: index === 0 ? 34 : 33 })) }
-            : isAnswer(state) ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
+            : isAnswer(state) || state.startsWith('unversioned') ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const }
             : state.startsWith('kept') ? { ...test!, ...createVisitorTestDates(true), state: 'kept' as const, keptVersionId: 'b', endedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : isEndedEarly(state) ? { ...test!, ...createVisitorTestDates(false), endedAtMs: VISITOR_VERSIONS_NOW, ...(state === 'ended-keep' ? { state: 'kept' as const, keptVersionId: 'b' } : { state: 'stopped' as const }) }
-                : state === 'numbers' || state === 'numbers-way-refused' ? { ...test!, ...createVisitorTestDates(false) } : state === 'numbers-round' ? { ...test!, ...createVisitorTestDates(false), endsAtMs: VISITOR_VERSIONS_NOW + 60 * 86_400_000 } : state === 'numbers-begun' ? { ...test!, ...createVisitorTestDates(false), startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
+                : state === 'numbers-some' ? { ...test!, ...createVisitorTestDates(false), ...SOME } : state === 'numbers' || state.startsWith('numbers-unversioned') || state === 'numbers-way-refused' ? { ...test!, ...createVisitorTestDates(false) } : state === 'numbers-round' ? { ...test!, ...createVisitorTestDates(false), endsAtMs: VISITOR_VERSIONS_NOW + 60 * 86_400_000 } : state === 'numbers-begun' ? { ...test!, ...createVisitorTestDates(false), startedAtMs: VISITOR_VERSIONS_NOW - 3_600_000 }
                 : state === 'between' ? { ...test!, ...createVisitorTestDates(true), state: 'decide' as const, endsAtMs: VISITOR_VERSIONS_NOW + 30 * 86_400_000, shares: test!.shares.map((share, index) => ({ ...share, percent: index === 0 ? 70 : 10 })) } : state.startsWith('start') ? createVisitorTest('draft', choices) : test }))(createVisitorChanges()[1]!.environments[0]!) : {}),
-        ...(state === 'nobody-came' ? { choices: UNSEEN_PAGES } : {}),
+        ...(state === 'nobody-came' ? { choices: UNSEEN_PAGES } : state === 'start-coming' ? { choices: createComingPictures(UNSEEN_PAGES).choices } : {}),
         ...(state.startsWith('kept') || state === 'ended-keep' ? { audience: { us: false, people: [], groups: [], share: 100 } } : {}),
+        ...(state === 'start-words' ? { choices: LONG_WORDS, test: createVisitorTest('draft', LONG_WORDS) } : {}),
         ...(state === 'start-rule' ? { audience: { us: false, people: [], groups: [{ id: 'trade', name: 'Trade customers' }], share: 10 } } : {}),
-    }));
-    const reading = React.useMemo(() => state === 'nobody-came' ? createUnvisitedReading(UNSEEN_PAGES.map(({ id }) => id)) : isAnswer(state) ? createVisitorReading(state) : state.startsWith('kept') ? createVisitorReading('one-winner')
-        : isEndedEarly(state) ? readingEndedEarly() : state === 'between' ? createVisitorReading('too-close') : state === 'numbers' || state === 'numbers-round' || state === 'numbers-way-refused' ? createVisitorReading('collecting') : state === 'numbers-begun' ? readingFirstDay() : state === 'numbers-two' ? createVisitorReading('collecting', ['original', 'a']) : null, [state]);
+    }); return state === 'start-by-hand' ? { ...made, serving: { ...made.serving, test: { id: 'test-1', ruleId: 'original', round: 1, allocationRevision: 1, state: 'stopped', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+        endedAtMs: 2, keptVersionId: null, shares: made.choices.map(({ id }) => ({ versionId: id, percent: 100 / made.choices.length })), participation: SOME.participation, groupIds: [...SOME.groupIds] } } } : made; });
+    const reading = React.useMemo(() => UNVERSIONED[state] ? UNVERSIONED[state] : state === 'nobody-came' ? createUnvisitedReading(UNSEEN_PAGES.map(({ id }) => id)) : isAnswer(state) ? createVisitorReading(state) : state.startsWith('kept') ? createVisitorReading('one-winner')
+        : isEndedEarly(state) ? readingEndedEarly() : state === 'between' ? createVisitorReading('too-close') : state === 'numbers-some' ? createScopedVisitorReading() : state === 'numbers' || state === 'numbers-round' || state === 'numbers-way-refused' ? createVisitorReading('collecting') : state === 'numbers-begun' ? readingFirstDay() : state === 'numbers-two' ? createVisitorReading('collecting', ['original', 'a']) : null, [state]);
     const behind = useSpecimenParts(state === 'nobody-came' ? null : reading, state === 'numbers-way-refused');
     if (state === 'tests' || state === 'tests-empty') {
         return <DeploymentTestsView entries={state === 'tests' ? deploymentTestEntries(createVisitorChanges(), 'env-production') : []}
-            nowMs={VISITOR_VERSIONS_NOW} visible onOpen={NOOP} onNew={NOOP} onChangePage={NOOP} />;
+            nowMs={VISITOR_VERSIONS_NOW} visible onOpen={NOOP} onNew={NOOP} onChangePage={NOOP} onTakeOut={NOOP} removable={new Set(['hello'])} />;
     }
-    const counted = state !== 'uncounted';
+    const counted = state !== 'uncounted' && state !== 'start-off';
     const change = createVisitorChange(four ? { title: createVisitorChanges()[1]!.title } : {});
     const answer = createVisitorVersionActions(state === 'refused' ? REFUSED : undefined);
+    const refusesFilter = state === 'start-filter' || state === 'start-by-hand';
     const start = async () => {
-        await openTestStart({ change, version, counted, onAddEvent: () => openAddEvent({ onPoint: NOOP, onLetAgent: async () => {} }), numbers: state === 'start-filter' ? { ...createVisitorStartNumbers(), events: createVisitorStartNumbers().events.map((event) => ({ ...event, conditions: [{ key: 'plan', value: 'pro', title: 'Plan is Pro' }] })) } : state === 'start' || state === 'start-slow' ? createVisitorStartNumbers(state === 'start-slow') : null, actions: { start: async (input) => {
-            const result = state === 'start-filter' && input.counted?.plan.comparison.goal.step?.propertyFilter ? FILTER_REFUSED : await answer.start(input);
+        await openTestStart({ change, version, counted, onTurnOnInsights: NOOP, onAddEvent: () => openAddEvent({ onPoint: NOOP, onLetAgent: async () => false }), numbers: refusesFilter ? { ...createVisitorStartNumbers(), events: createVisitorStartNumbers().events.map((event) => ({ ...event, conditions: [{ key: 'plan', value: 'pro', title: 'Plan is Pro' }] })) } : state === 'start-away' ? { status: 'unavailable', retry: NOOP } : state === 'start-denied' ? { status: 'denied' } : state === 'start-collector' ? { status: 'collector' }
+            : state === 'start-nothing' ? { ...createVisitorStartNumbers(), events: [] } : createVisitorStartNumbers(state === 'start-slow'), actions: { start: async (input) => {
+            const result = refusesFilter && input.counted?.plan.comparison.goal.step?.propertyFilter ? FILTER_REFUSED : await answer.start(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...createVisitorTest('running', current.choices), startedAtMs: VISITOR_VERSIONS_NOW, shares: input.shares } }));
             return result;
         } } });
     };
     return <DeploymentTestView change={change} version={version} counted={counted} reading={reading} {...(behind ? { behind } : {})} anotherRound={() => async () => {}} nowMs={VISITOR_VERSIONS_NOW} onBack={NOOP} onTurnOnInsights={NOOP} onOpenApproval={NOOP}
-        onStart={() => void start()} {...(state === 'kept-page' ? { onPage: { onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} onTellMe={NOOP} onShare={NOOP} links={TEST_LINKS}
+        onStart={() => void start()} {...(state === 'kept-page' ? { onPage: { onMakePartOfCode: () => openPartOfCode({ entries: PAGE_ENTRIES, onStart: async () => {} }) } } : {})} onTellMe={NOOP} onShare={NOOP} onAskAboutEvent={NOOP} links={TEST_LINKS}
         check={state === 'kept' ? { goal: 'Sends the sign-up form', counts: 'people', on: { side: 'below', limit: 320 }, onOpen: NOOP } : null}
         onChangeShares={() => openChangeShares({ change, version, reading, onOpenApproval: NOOP, actions: { start: async (input) => {
             const result = await answer.start(input);

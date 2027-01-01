@@ -1,21 +1,18 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { STUB_PROVIDER_PRESET_IDS, resolveProviderRunPreset } from '../../packages/tests/src/testkit/providers/presets/presets.mjs';
+import { STUB_PROVIDER_PRESET_IDS } from '../../packages/tests/src/testkit/providers/presets/presets.mjs';
 
-import { AFFECTED_TEST_USAGE, allowsEmptyAffectedFileSelection, readAffectedFileSelection, readOption } from './affectedFileSelection.mjs';
-import { runCommandSuite, type CommandSuiteEntry } from './lib/runCommandSuite.ts';
-import { runPnpmCommand } from './lib/runPnpmCommand.ts';
 import { CORE_E2E_SLOW_TEST_SUFFIX } from './lib/testFileNames.mjs';
 import { discoverWorkspaceManifests, resolveOwningWorkspaceDirectory } from './lib/workspaceManifests.ts';
-import { resolveRootUnitCommandOwners, runRootTests } from './runRootTests.ts';
-import { resolveTestRustEnvironment } from './testHomeEnvironment.mjs';
+import { resolveRootUnitCommandOwners } from './runRootTests.ts';
 
 /**
- * `pnpm test:affected`: the tests that reach a change, selected by Vitest's own related mode
- * (the import graph of every test file), run through each suite's existing runner.
+ * For CI: the tests that reach a change, selected by Vitest's own related mode
+ * (the import graph of every test file). CI runs them through each suite's own runner.
  *
  * Journey tests (packages/tests: contracts, core-layer, core-e2e fast and slow, ui-e2e, agents) and the
  * owner unit tests whose import graph reaches a changed file (selectGraphUnitTests) are selected. The import graph stops at a
@@ -49,43 +46,6 @@ export const CORE_JOURNEYS = [
 type ProviderMatrixEntry = { preset: string; tier: 'smoke' | 'extended'; scenarios: string[] };
 
 const VITEST_CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs', 'vitest.config.js'];
-
-type AffectedCommand = CommandSuiteEntry & { env?: Record<string, string>; rootUnitFiles?: readonly string[] };
-
-function toTestsRelative(file: string): string {
-  return file.slice(TESTS_DIR.length + 1);
-}
-
-/** Repo-relative selected files → one command per owning suite runner. */
-export function planAffectedTestCommands(selection: Readonly<{
-  journeyFiles: readonly string[];
-  unitFiles: readonly string[];
-  agentFiles?: readonly string[];
-  providerMatrix?: readonly ProviderMatrixEntry[];
-}>): AffectedCommand[] {
-  const journey = [...new Set(selection.journeyFiles)].sort();
-  const ui = journey.filter(file => file.startsWith(UI_E2E_PREFIX));
-  const slow = journey.filter(file => !file.startsWith(UI_E2E_PREFIX) && file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX));
-  const fast = journey.filter(file => !ui.includes(file) && !slow.includes(file) && file !== DBW_NATIVE_DEPLOYMENT);
-  const commands: AffectedCommand[] = [];
-  if (fast.length) commands.push({ id: 'core-e2e fast',
-    args: ['--dir', TESTS_DIR, 'run', 'test:core:fast', ...fast.map(toTestsRelative)] });
-  if (slow.length) commands.push({ id: 'core-e2e slow', args: ['--dir', TESTS_DIR, 'exec', 'node',
-    'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts', ...slow.map(toTestsRelative)] });
-  if (ui.length) commands.push({ id: 'ui-e2e', args: ['--dir', TESTS_DIR, 'run', 'test:ui:e2e', ...ui.map(toTestsRelative)] });
-  if (journey.includes(DBW_NATIVE_DEPLOYMENT)) commands.push({ id: 'native deployment telemetry',
-    args: ['run', 'test:db-contract:postgres:docker', '--contract-workspace', 'cli',
-      '--contract-file', DBW_NATIVE_DEPLOYMENT.slice('apps/cli/'.length)],
-    env: { HAPPIER_RUN_DBW_TELEMETRY_F14: '1', ...resolveTestRustEnvironment() } });
-  if (selection.agentFiles?.length) commands.push({ id: 'agents', args: ['--dir', TESTS_DIR, 'run', 'test:agents', ...selection.agentFiles.map(toTestsRelative)], env: resolveProviderRunPreset('codex_acp_stub', 'smoke')!.env });
-  for (const entry of selection.providerMatrix ?? []) commands.push({
-    id: `providers:${entry.preset}:${entry.tier}`,
-    args: ['--dir', TESTS_DIR, 'run', 'test:agents', toTestsRelative(MATRIX_FILE)],
-    env: { ...resolveProviderRunPreset(entry.preset, entry.tier)!.env, HAPPIER_E2E_PROVIDER_SCENARIOS: entry.scenarios.join(',') },
-  });
-  if (selection.unitFiles.length) commands.push({ id: 'owner unit', rootUnitFiles: [...selection.unitFiles].sort(), args: [] });
-  return commands;
-}
 
 /** Vitest's related mode over one config; returns repo-relative test files. */
 async function selectRelated(params: Readonly<{
@@ -265,7 +225,7 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
 }> = {}) {
   const related = changedFiles.map(file => resolve(rootDir, file)).filter(existsSync);
   // The Gate's unit plan runs beside journey-select, which walks the journeys itself.
-  const allJourneys = related.length === 0 || options.unitsOnly ? [] : await selectRelated({ rootDir, workspaceDir: TESTS_DIR, config: 'vitest.core.config.ts', related, include: [
+  const allJourneys = related.length === 0 || options.unitsOnly ? [] : await selectRelated({ rootDir, workspaceDir: TESTS_DIR, config: 'vitest.agents.config.ts', related, include: [
     'suites/contracts/**/*.test.ts', 'suites/core-layer/**/*.test.ts', 'suites/core-e2e/**/*.test.ts',
     'suites/runtime-unification/**/*.test.ts', 'src/testkit/**/*.{test,spec}.ts', 'suites/ui-e2e/**/*.spec.ts', 'suites/agents/**/*.test.ts',
   ] });
@@ -456,9 +416,23 @@ export function addCoreJourneys(journeyFiles: readonly string[], changedFiles: r
   return productChanged ? [...new Set([...journeyFiles, ...CORE_JOURNEYS])] : [...journeyFiles];
 }
 
-export async function runAffectedTests(args: readonly string[], rootDir = process.cwd()): Promise<void> {
-  const { files: changedFiles } = readAffectedFileSelection(rootDir, args);
-  if (changedFiles.length === 0 && !allowsEmptyAffectedFileSelection(args)) throw new Error(AFFECTED_TEST_USAGE);
+function readOption(args: readonly string[], name: string): string | null {
+  const index = args.indexOf(name);
+  if (index < 0) return null;
+  const value = args[index + 1];
+  if (!value || value.startsWith('--')) throw new Error(`${name} requires a value`);
+  return value;
+}
+
+/** Prints one JSON line: `--units` for the unit gate, `--journeys` for the journey jobs. */
+export async function printAffectedTests(args: readonly string[], rootDir = process.cwd()): Promise<void> {
+  const base = readOption(args, '--base');
+  if (!base || args.includes('--units') === args.includes('--journeys')) {
+    throw new Error('Usage: runAffectedTests.ts --base <tree-ish> (--units [--owners <a,b>] | --journeys)');
+  }
+  const git = (...gitArgs: string[]) => execFileSync('git', gitArgs, { cwd: rootDir, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const revision = git('rev-parse', '--verify', '--end-of-options', `${base}^{tree}`).trim();
+  const changedFiles = git('diff', '--no-renames', '--name-only', '-z', revision, 'HEAD', '--').split('\0').filter(Boolean);
   if (args.includes('--units')) {
     // CI unit gate: one JSON line, per unit owner either its selected files or the whole package.
     const requested = readOption(args, '--owners');
@@ -475,54 +449,24 @@ export async function runAffectedTests(args: readonly string[], rootDir = proces
     process.stdout.write(`${JSON.stringify({ units: owners })}\n`);
     return;
   }
-  const selection = await selectAffectedTests(rootDir, changedFiles, { journeysOnly: args.includes('--journeys') });
-  for (const { owner, reason } of selection.fullUnitOwners) {
-    process.stdout.write(`[affected] ${owner}: whole package needed (${reason}); run its test:unit\n`);
-  }
-  if (args.includes('--plan')) {
-    // CI: one JSON line for the journey jobs; UI specs come pre-sharded by the UI shard owner.
-    const { listUiE2eSpecs, planSelectedUiE2eShards } = await import('../ci/select-ui-e2e-shard.mjs');
-    const journeyFiles = addCoreJourneys(selection.journeyFiles, changedFiles);
-    const ui = journeyFiles.filter(file => file.startsWith(UI_E2E_PREFIX));
-    const core = journeyFiles.filter(file => !ui.includes(file) && file !== DBW_NATIVE_DEPLOYMENT).sort();
-    process.stdout.write(`${JSON.stringify({
-      agentFiles: selection.agentFiles,
-      providerMatrix: selection.providerMatrix,
-      coreFast: core.filter(file => !file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)),
-      coreSlow: core.filter(file => file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)),
-      dbwNativeDeployment: selection.journeyFiles.includes(DBW_NATIVE_DEPLOYMENT),
-      uiShards: planSelectedUiE2eShards({ selected: ui, all: listUiE2eSpecs(rootDir) }),
-    })}\n`);
-    return;
-  }
-  const commands = planAffectedTestCommands(selection);
-  for (const command of commands) {
-    const files = command.rootUnitFiles ?? command.args.filter(arg => /\.(?:test|spec)\.ts$/u.test(arg));
-    process.stdout.write(`[affected] ${command.id}: ${files.length} file(s)\n`);
-  }
-  if (commands.length === 0) {
-    process.stdout.write('[affected] no test reaches these files through imports\n');
-    return;
-  }
-  if (args.includes('--list')) {
-    for (const command of commands) process.stdout.write(`${command.id}\n  ${(command.rootUnitFiles ?? command.args).join('\n  ')}\n`);
-    return;
-  }
-  // Journeys start the CLI from source, as dev stacks do, unless the caller chose: a CLI dist
-  // rebuild in the e2e global setup waited 47 min for package-dist admission on nl1 and then
-  // failed (2026-11-16 baseline).
-  const env = { ...process.env, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT ?? '1' };
-  await runCommandSuite<AffectedCommand>({
-    commands,
-    suiteName: 'Affected tests',
-    runCommand: command => command.rootUnitFiles
-      ? runRootTests('unit', command.rootUnitFiles, rootDir)
-      : runPnpmCommand(command, rootDir, { ...env, ...command.env }),
-  });
+  const selection = await selectAffectedTests(rootDir, changedFiles, { journeysOnly: true });
+  // UI specs come pre-sharded by the UI shard owner.
+  const { listUiE2eSpecs, planSelectedUiE2eShards } = await import('../ci/select-ui-e2e-shard.mjs');
+  const journeyFiles = addCoreJourneys(selection.journeyFiles, changedFiles);
+  const ui = journeyFiles.filter(file => file.startsWith(UI_E2E_PREFIX));
+  const core = journeyFiles.filter(file => !ui.includes(file) && file !== DBW_NATIVE_DEPLOYMENT).sort();
+  process.stdout.write(`${JSON.stringify({
+    agentFiles: selection.agentFiles,
+    providerMatrix: selection.providerMatrix,
+    coreFast: core.filter(file => !file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)),
+    coreSlow: core.filter(file => file.endsWith(CORE_E2E_SLOW_TEST_SUFFIX)),
+    dbwNativeDeployment: selection.journeyFiles.includes(DBW_NATIVE_DEPLOYMENT),
+    uiShards: planSelectedUiE2eShards({ selected: ui, all: listUiE2eSpecs(rootDir) }),
+  })}\n`);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  void runAffectedTests(process.argv.slice(2)).catch((error: unknown) => {
+  void printAffectedTests(process.argv.slice(2)).catch((error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
   });

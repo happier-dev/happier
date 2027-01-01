@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readForgeCiSelectionRunV1 } from '@happier-dev/forge-ci/runtime';
+import { forgeCiRunKeyV1, readForgeCiSelectionRunV1 } from '@happier-dev/forge-ci/runtime';
 import {
   useForgeCiQueryStatusV1,
   useForgeCiPagedQueryV1,
@@ -58,6 +58,8 @@ import {
 import { WorkflowsCollection } from './WorkflowsCollection.js';
 import { GithubRunDeploymentReview } from '../deployments/GithubRunDeploymentReview.js';
 import { GithubDeploymentBanner } from '../deployments/GithubDeploymentBanner.js';
+import { useGithubDeploymentBannerV1 } from '../../actions/useGithubDeploymentBanner.js';
+import { GithubLocalRunButton } from './LocalRunButton.js';
 import { useGithubLocalRunOpenV1, type GithubLocalRunOpenV1 } from './localRun.js';
 import { githubRunCollectionKeyV1, useGithubRunsCollectionV1 } from './runsCollectionModel.js';
 import { GITHUB_ACTIONS_PAGE_ID_V1 } from '../surfaceIds.js';
@@ -559,6 +561,8 @@ type HeaderRender = React.ComponentProps<typeof Collection>['header'];
 type QueryStatus = ReturnType<typeof useForgeCiQueryStatusV1>;
 type Go = (subPath: string, backLocation: string) => ReturnType<typeof replaceGithubActionsLocationV1>;
 
+const NO_RUNS: readonly ForgeCiRunV1[] = [];
+
 function attemptSelection(
   repository: ScmHostingRepositoryIdentityV1,
   runId: string,
@@ -629,18 +633,30 @@ function RunsCollection({
     },
     [go],
   );
-  const { anatomy, model, selection, selectionBar } = useGithubRunsCollectionV1({ page, ci, scopeKey: JSON.stringify(repository), translate, workflowNames, filter, openKey, onOpenChange, more });
-  const rows = page?.rows ?? [];
+  const rows = page?.rows ?? NO_RUNS;
+  const selected =
+    location.kind === 'run'
+      ? (rows.find((run) => githubRunCollectionKeyV1(run) === openKey) ?? null)
+      : null;
+  // A full page shows one run: only the environments its own review card reads are asked for.
+  const fullPage = location.kind === 'run' && location.presentation === 'page';
+  const jobOpen = location.kind === 'run' && location.jobId !== undefined;
+  const reviewRuns = React.useMemo(
+    () => !fullPage ? rows : selected === null || jobOpen ? NO_RUNS : [selected],
+    [fullPage, jobOpen, rows, selected],
+  );
+  const { entries: deployments } = useGithubDeploymentBannerV1({ reads: ci.reads, repository, runs: reviewRuns, enabled: true, signal });
+  const waitsForViewer = React.useCallback(
+    (run: ForgeCiRunV1) => deployments.some((entry) => forgeCiRunKeyV1(entry.run.ref) === forgeCiRunKeyV1(run.ref)),
+    [deployments],
+  );
+  const { anatomy, model, selection, selectionBar } = useGithubRunsCollectionV1({ page, ci, scopeKey: JSON.stringify(repository), translate, workflowNames, waitsForViewer, filter, openKey, onOpenChange, more });
   const failure = status.snapshot?.failure ?? null;
   const detailLocations =
     location.kind === 'run'
       ? githubActionsPaneLocationsV1(
           `runs/${location.runId}/attempts/${location.attempt}${location.jobId === undefined ? '' : `/jobs/${location.jobId}`}`,
         )
-      : null;
-  const selected =
-    location.kind === 'run'
-      ? (rows.find((run) => githubRunCollectionKeyV1(run) === openKey) ?? null)
       : null;
   // The pane's header row names the run (lab a9); the detail body then starts at the run controls.
   const runHeader = useForgeCiRunPaneHeaderV1(selected);
@@ -651,12 +667,12 @@ function RunsCollection({
   );
   // 08's Reproduce locally beside the selected job, seeded with this run's admitted workflow and commit only.
   const renderJobAction = localRun === null ? undefined : ({ run }: Readonly<{ run: ForgeCiRunV1 }>) => (
-    <Button variant="secondary" size="small"
+    <GithubLocalRunButton open={localRun} size="small"
       title={translate('plugins.github.actions.reproduceLocally', 'Reproduce locally')}
-      onPress={() => localRun({
+      facts={{
         ...(run.workflow?.path === undefined ? {} : { workflowPath: run.workflow.path }),
         ...(run.headSha === undefined ? {} : { sourceHeadSha: run.headSha }),
-      })} />
+      }} />
   );
 
   if (location.kind === 'run' && location.presentation === 'page') {
@@ -668,6 +684,7 @@ function RunsCollection({
         pageKind={{ pluginId: GITHUB_PLUGIN_ID, localId: `${GITHUB_ACTIONS_PAGE_ID_V1}/run` }}
         {...(renderJobAction === undefined ? {} : { renderJobAction })}
         deploymentReview={deploymentReview}
+        waitsForViewer={selected !== null && waitsForViewer(selected)}
         selection={attemptSelection(
           repository,
           location.runId,
@@ -732,8 +749,7 @@ function RunsCollection({
           <GithubDeploymentBanner
             reads={ci.reads}
             repository={repository}
-            runs={rows}
-            signal={signal}
+            entries={deployments}
             translate={translate}
           />
           {failure !== null && page !== null ? (
@@ -832,6 +848,7 @@ function RunsCollection({
             identity={runHeader === null ? 'body' : 'host'}
             {...(renderJobAction === undefined ? {} : { renderJobAction })}
         deploymentReview={deploymentReview}
+            waitsForViewer={selected !== null && waitsForViewer(selected)}
             selection={attemptSelection(
               repository,
               location.runId,

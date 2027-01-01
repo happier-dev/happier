@@ -75,7 +75,7 @@ describe('sibling checkouts in the chip menu, by place (HUNT line 18)', () => {
   const managed = (id: string, managedId: string): WorkspaceRefV1 => ({ v: 2, kind: 'managed', id, serverId: 's', managedId,
     controller, rootPath: '/home/coder/api', createdAtMs: 1 });
   const onMachine = (id: string, machineId: string): WorkspaceRefV1 => ({ id, serverId: 's', machineId, rootPath: '/repo', createdAtMs: 1 });
-  const naming = { machineName: (id: string) => (id === 'm-nl3' ? 'nl3' : id === 'm-mbp' ? 'leeroy-mbp' : ''),
+  const naming = { machineName: (id: string) => (id === 'm-nl3' ? 'nl3' : id === 'm-mbp' ? 'studio-mac' : ''),
     managedName: (id: string) => (id === 'api-dev' ? 'api-dev' : null) };
 
   it('tells two attached workspaces on one controller apart, and either from a checkout on that controller', () => {
@@ -99,6 +99,6 @@ describe('sibling checkouts in the chip menu, by place (HUNT line 18)', () => {
       icon: 'hard-drives',
     });
     expect(describeSiblingCheckoutPlace(onMachine('c', 'm-mbp'), naming)).toEqual({
-      subtitle: 'leeroy-mbp · /repo', category: t('projects.checkouts.otherMachines'), icon: 'desktop' });
+      subtitle: 'studio-mac · /repo', category: t('projects.checkouts.otherMachines'), icon: 'desktop' });
   });
 });

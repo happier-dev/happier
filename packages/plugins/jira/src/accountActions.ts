@@ -7,7 +7,8 @@ import { listTriageIssueSubjectPageV1 } from '@happier-dev/triage-sources/runtim
 import { JIRA_ACCOUNT_PURPOSE, JIRA_ACTIONS, JIRA_PLUGIN_ID, JIRA_SOURCE_ID } from './contracts.js';
 import { getJiraEntry, listJiraInstances, listJiraScopeUnits, scanJiraSource } from './source/operations.js';
 import { JIRA_TASK_FIELDS } from './source/metadata.js';
-import { JiraDetailResultSchema, readJiraDetail } from './source/detail.js';
+import { readJiraDetail } from './source/detail.js';
+import { JiraDetailInputSchema, JiraDetailResultSchema } from './source/detailContract.js';
 import { JiraCommentInputSchema, createJiraIssue, editJiraIssue, transitionJiraIssue, commentJiraIssue } from './source/writes.js';
 import { listJiraIssueTypes } from './source/configuration.js';
 import { JiraIssueTypesInputSchema, JiraIssueTypesResultSchema } from './source/configurationContract.js';
@@ -165,7 +166,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.jira.text.readJiraIssueDetails', fallback: 'Read Jira issue details' }, surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
         placementBindings: [], dangerLevel: 'safe', hostAccess: access, connectedAccountPurposeBindings: bindings,
-        inputSchema: TriageSourceConnectedAccountInputsV1.get.jsonSchema,
+        inputSchema: JiraDetailInputSchema.jsonSchema,
         resultSchema: JiraDetailResultSchema.jsonSchema, run: readJiraDetail,
     }
 } as const;

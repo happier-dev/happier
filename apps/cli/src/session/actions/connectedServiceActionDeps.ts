@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, CONNECTED_SERVICE_POOL_SHARE_RENEWAL_WARNING_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
@@ -57,6 +58,8 @@ import { isConnectedAccountStatusConsented } from '@/daemon/connectedServices/co
 import { encodeQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import type { ConnectedMetadataCatalogV1 } from '@happier-dev/protocol/connect/connectedMetadataCatalogV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+
+const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema);
 
 export function createCliConnectedServiceQuotaAccountRead(input: Readonly<{
   credentials: StoredCredentials;
@@ -193,7 +196,7 @@ export function createCliConnectedServiceAction(params: Readonly<{
         const settingsRead = (async () => {
           const fetched = await host.request({ path: '/v2/account/settings', method: 'GET' });
           await assertReadCurrent();
-          return AccountSettingsV2GetResponseSchema.parse(fetched);
+          return accountSettingsV2Answer.parse(fetched);
         })().then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }));
         const storage = await storageRead;
         await assertReadCurrent();

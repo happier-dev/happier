@@ -17,14 +17,18 @@ export const en = {
     automations: { detail: { runMeta: { cause: { pluginEvent: 'Event' } } } },
     workflows: workflowTranslationsEnglish.en,
     workflowPreview,
-    // A step run by a built-in role names it.
-    roles: { builtInNames: roles.builtInNames, settings: { secondOpinionTitle: roles.settings.secondOpinionTitle } },
+    // A step run by a built-in role names it; any other is only called a role.
+    roles: { rail: { title: roles.rail.title }, builtInNames: roles.builtInNames, settings: { secondOpinionTitle: roles.settings.secondOpinionTitle } },
     actionPresentation: actionPresentationTranslations.en,
 };
 
 /** The language the page is written in, whatever the reader's device prefers. */
 export function getPreferredLanguage(): 'en' {
     return 'en';
+}
+
+export function usePreferredLanguage(): 'en' {
+    return getPreferredLanguage();
 }
 
 export function getTranslationValue(key: string): unknown {

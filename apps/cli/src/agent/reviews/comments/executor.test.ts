@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { encryptWithDataKey, encodeBase64 } from '@/api/encryption';
 import { sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -556,7 +557,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
         expect(decoded.currentIntent).toEqual(currentIntent);
         expect(decoded.proof).toEqual(expect.objectContaining({
             v: 1,
-            alg: 'ed25519-machine-installation-v1',
+            alg: 'ml-dsa-65-machine-installation-v1',
             machineId: 'machine-1',
             installationId: 'installation-1',
             method: 'POST',
@@ -572,8 +573,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
             .update(stringifyReviewCommentPrincipalCanonicalJsonV1(requestBody))
             .digest('base64url'));
 
-        const signature = Buffer.from(decoded.proof!.signatureBase64Url, 'base64url');
-        expect(tweetnacl.sign.detached.verify(
+        expect(verifyMachineInstallationStatement(
             createReviewCommentPrincipalSigningInputV1({
                 actor: decoded.actor,
                 currentIntent: decoded.currentIntent,
@@ -589,8 +589,8 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                     bodySha256Base64Url: decoded.proof!.bodySha256Base64Url,
                 },
             }),
-            signature,
-            installationKeyPair.publicKey,
+            decoded.proof!.signatureBase64Url,
+            deriveMachineInstallationMlDsa65PublicKey(installationKeyPair.secretKey),
         )).toBe(true);
     });
 

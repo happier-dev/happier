@@ -14,10 +14,10 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 // remove once every QA/dev daemon runs a bundle with CD31 producers
 // Removal requires the orchestrator's reload confirmation.
 const text = () => z.string().check(z.trim(), z.minLength(1));
-const legacyOptionsSchema = z.strictObject({
+const legacyOptionsSchema = z.object({
     code: z.optional(z.literal('provider_unavailable')),
     nativeCause: z.optional(MachineProvisionerNativeCauseV1Schema),
-    choices: z.array(z.strictObject({ id: text(), title: PluginLocalizedStringV2Schema,
+    choices: z.array(z.object({ id: text(), title: PluginLocalizedStringV2Schema,
         launch: z.optional(PluginJsonValueV2Schema), available: z.optional(z.boolean()),
         prices: z.optional(z.array(ProviderPriceV1Schema)), retention: z.optional(RetentionCapabilitiesV1Schema),
         nativeFacts: z.optional(ProviderNativeOptionFactsV1Schema), effectReview: z.optional(DevcontainerEffectReviewV1Schema),
@@ -56,10 +56,14 @@ function readLegacyOptions(value: unknown): MachineProvisionerOptionsResultV1 | 
 /** One response reader for immediate native results and approval continuations. */
 export function readManagedMachineActionOutputV1<T extends ManagedMachineActionIdV1>(actionId: T, value: unknown):
     Readonly<{ success: true; data: ManagedMachineActionOutputV1<T> }> | Readonly<{ success: false }> {
+    const isOptions = actionId === 'machines.provisioners.options';
+    if (isOptions && value !== null && typeof value === 'object' && 'choices' in value && 'dimensions' in value) {
+        return { success: false };
+    }
     const schema = ManagedMachineActionOutputSchemasV1[actionId];
     const current = schema.safeParse(value);
     if (current.success) return { success: true, data: current.data as ManagedMachineActionOutputV1<T> };
-    if (actionId !== 'machines.provisioners.options') return { success: false };
+    if (!isOptions) return { success: false };
     const legacy = readLegacyOptions(value);
     if (!legacy) return { success: false };
     // The action id and its exact indexed schema establish this generic result.

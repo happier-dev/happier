@@ -31,6 +31,7 @@ import type { FastifyRequest } from "fastify";
 import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/machines/enrollmentV1";
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from "@happier-dev/protocol/automations/automationTriggerDispositionV1";
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
 import { bindWorkflowRunFilmHttpPathV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_FILM_HTTP_PATH, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
@@ -42,7 +43,7 @@ import {
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
-import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1, ProviderBrokerOpenRequestV1Schema } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
@@ -51,8 +52,10 @@ import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions
 import { SessionWorkDepthV1Schema } from "@happier-dev/protocol/sessions/creation/sessionCreateOriginV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
+import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
+import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { isCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1,
     readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -74,7 +77,7 @@ export type RestrictedMachineSessionAdmission =
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
     | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-quota-retry" | "follow-inactive-observation" } & RestrictedMachineSessionPlacement>
-    | Readonly<{ kind: "runtime-call"; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
+    | Readonly<{ kind: "runtime-call"; sessionId: string; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
 
 export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
@@ -120,6 +123,8 @@ export function readRestrictedMachineSessionSignedRequest(request: Authenticated
 const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMetadata", "ownerMetadata",
     "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth", "currentStorageState",
     "managedCreation"]);
+/** A person's start for one place in a Discussion. The birth writer checks that place, its reservation and that the start is theirs. */
+const discussionBirthFields = new Set(["discussionParticipant", "discussionParticipantLaunch"]);
 
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
 export async function admitRestrictedMachineActionRoute(
@@ -130,7 +135,8 @@ export async function admitRestrictedMachineActionRoute(
     sessionRoute: RestrictedMachineSessionRoute | undefined,
 ): Promise<true | false | RestrictedMachineSessionAdmission> {
     const opensTeamBroker = sessionRoute === "team_model" && request.routeOptions?.url === PROVIDER_BROKER_OPEN_HTTP_PATH_V1;
-    if (opensTeamBroker && (action.binding.enrolledWorkflowRunStep || !("authentication" in action.binding))) return false;
+    const step = action.binding.enrolledWorkflowRunStep;
+    if (opensTeamBroker && (step && !step.teamModel || !("authentication" in action.binding))) return false;
     // Another Action of the enrolled Run, which the Home signed for this step. It works like any Action, while this computer runs the Run.
     if (action.binding.enrolledWorkflowRunStep && action.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
         return action.boundMachineSigned === true && (action.binding.enrolledWorkflowRunStep.pressed
@@ -172,7 +178,7 @@ export async function admitRestrictedMachineActionRoute(
 
     const start = readRestrictedSpawnSessionIdentityV1(binding);
     if (sessionRoute === "follow-inactive-observation") {
-        if (!installation || binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== "e2ee"
+        if (!installation || binding.accountId === binding.custodianAccountId
             || binding.nativeCredentialSpawnChild || binding.enrolledWorkflowRunStep || binding.movesSession) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
     }
@@ -184,6 +190,10 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
+        // A place names the computer it is kept for. A Crew or sealed launch names no computer, so nothing is compared here.
+        const placeMachineId = readRecord(readRecord(body?.discussionParticipantLaunch)?.executionTarget)?.machineId;
+        const answersInDiscussion = body?.originKind === "discussion" && !binding.enrolledWorkflowRunStep
+            && (placeMachineId === undefined || placeMachineId === machineId);
         // A requester-sealed birth carries the admitted depth without identifying the parent Session.
         const hasScopedWorkDepth = body?.workDepth !== undefined
             && binding.accountEncryptionMode === "e2ee" && binding.accountId !== binding.custodianAccountId
@@ -202,10 +212,11 @@ export async function admitRestrictedMachineActionRoute(
         }
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
             || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
-                    && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint")
+                    && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint" || field === "manager")
                 // The person's device names an encrypted Session: it seals the owner record to that id.
-                || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
-            || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none"
+                || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee"
+                || answersInDiscussion && discussionBirthFields.has(field))
+            || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none" && !answersInDiscussion
                 || body.workDepth !== undefined && body.workDepth !== 0 && !hasScopedWorkDepth)
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
             || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
@@ -226,7 +237,15 @@ export async function admitRestrictedMachineActionRoute(
         let teamId = body.teamId;
         let resourceId = body.resourceId;
         if (opensTeamBroker) {
-            if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || consumer?.kind !== "session" || body.initiatorMachineId !== machineId) return false;
+            if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1
+                || (consumer?.kind !== "session" && consumer?.kind !== "execution_run")
+                || body.initiatorMachineId !== machineId) return false;
+            if (step?.teamModel) {
+                const exact = ProviderBrokerOpenRequestV1Schema.safeParse(body);
+                if (!exact.success || exact.data.consumer.kind !== "session" || exact.data.poolMember !== undefined
+                    || exact.data.resourceId !== step.teamModel.resourceId
+                    || exact.data.modelId !== step.teamModel.modelId || exact.data.application.agentTargetKey !== step.teamModel.agentTargetKey) return false;
+            }
         } else {
             if (body.executionMachineId !== machineId || body.cursor !== undefined || body.observeSource !== undefined) return false;
             if (request.url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
@@ -241,7 +260,10 @@ export async function admitRestrictedMachineActionRoute(
                 teamSessionId, { admittedWork: true })) return false;
             const recorded = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, teamSessionId);
             return !!recorded && recorded.resourceId !== null && recorded.resourceId === resourceId
-                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === teamId);
+                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === teamId)
+                && (!opensTeamBroker || !step?.teamModel || recorded.teamId === step.teamModel.teamId
+                    && recorded.providerModelSelection?.agentTargetKey === step.teamModel.agentTargetKey
+                    && recorded.providerModelSelection.modelId === step.teamModel.modelId);
         }) ? { kind: sessionRoute } : false;
     }
 
@@ -269,9 +291,8 @@ export async function admitRestrictedMachineActionRoute(
                 ? await admitEnrolledStepInput(tx, binding, { ...scope, sessionId }, params.localId, call?.method === "GET")
                 : true;
             if (stepInput === false) return false;
-            return stepInput === "reply-unavailable"
-                ? { kind: sessionRoute, ...scope, stepReplyUnavailable: true }
-                : { kind: sessionRoute, ...scope };
+            return quotaRetry ? { kind: "runtime-quota-retry", ...scope }
+                : { kind: "runtime-call", sessionId, ...scope, ...(stepInput === "reply-unavailable" ? { stepReplyUnavailable: true as const } : {}) };
         });
     }
     if (sessionRoute === "session_key") {
@@ -283,8 +304,9 @@ export async function admitRestrictedMachineActionRoute(
         if (request.body !== undefined || params.machineId !== machineId
             || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(machineId)}`) return false;
     } else if (request.url !== `/v1/sessions/${encodedSessionId}/machine-secret-grants`
-        // Everybody else's accounts come from their own device. A cold computer gives its enrolled step those of the person's sealed start.
-        || body?.operation !== "read" && !(body?.operation === "set" && binding.enrolledWorkflowRunStep)
+        // An enrolled step can publish the person's sealed grants or record the model lent to this step.
+        || body?.operation !== "read" && !(body?.operation === "set" && step)
+            && !(body?.operation === "pick" && step?.teamModel && body.modelChange === undefined)
         || body.sessionId !== sessionId || body.machineId !== machineId
         || body.installationId !== installationId) return false;
 
@@ -297,17 +319,21 @@ export async function admitRestrictedMachineActionRoute(
         installationId, ...(binding.startSavedSecrets || binding.startConnectedAccounts ? { apiTokenStart: binding } : {}) };
 }
 
-/** The signed start binds placement. The retained input binds the invocation within the Run. */
+/** The signed start binds placement. The retained input binds the invocation within the Run, or the Discussion that asked this Session. */
 async function admitEnrolledStepInput(tx: Tx, binding: VerifiedExternalActionExecutionRequest["binding"], placement: SessionInputMachineTargetV1,
     localId: unknown, readsReply: boolean): Promise<boolean | "reply-unavailable"> {
     const step = binding.enrolledWorkflowRunStep;
-    if (!step || typeof localId !== "string") return false;
-    if (!readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return false;
-    if (!step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
+    if (typeof localId !== "string" || !step && !readsReply) return false;
+    if (step && !readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return false;
+    if (step && !step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
         machineId: binding.machineId }, tx)) return false;
     const address = { where: { sessionId_localId: { sessionId: placement.sessionId, localId } },
         select: { replyProgress: true, inputAdmissionReceipt: true } };
     const input = await tx.sessionPendingMessage.findUnique(address) ?? await tx.sessionMessage.findUnique(address);
+    if (!step) {
+        const progress = SessionMessageReplyProgressV1Schema.safeParse(input?.replyProgress).data;
+        return progress?.discussion?.participantSessionId === placement.sessionId && !progress.workflow;
+    }
     if (!input) return readsReply ? "reply-unavailable" : true;
     return readPlacedWorkflowInputInvocation(input, step.runId, placement) !== undefined;
 }
@@ -548,13 +574,13 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team" | "film";
+    | "invocations.record_admission" | "invocations.read_admission" | "started" | "usage.spending" | "named-plugins" | "run-team" | "film";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
 const TEAM_READ_ROUTE = homeDomainActionTransportV1("teams.get").path;
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
-const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
+const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "run-revisions.read", "invocations.current", "invocations.get",
     "invocations.list", "invocations.admit", "invocations.fact", "invocations.recover", "observation.reserve", "transition", "usage.month", "usage.settle"]);
 
 export type RestrictedMachineRunAdmission = Readonly<{
@@ -590,6 +616,7 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.routeOptions?.url === WORKFLOW_RUN_FILM_HTTP_PATH) return "film";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
+    if (operation === "usage.spending") return operation;
     if (startedRestrictedRunOperations.has(operation)) return "started";
     return operation === "accepted-snapshot.resolve" || operation === "initialize"
         || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
@@ -619,9 +646,10 @@ async function resolvePressedMachineRunAdmission(
         return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId,
             ...(scope.managedEnrollment ? { rental: scope.managedEnrollment } : {}) } };
     }
-    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve" && route !== "usage.spending") return undefined;
     const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
     const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
+    const spendingRefusal = refusal && body.errorCode === WORK_SPENDING_LIMIT_REACHED_V1;
     const stepActionId = readEnrolledRunStepActionId(request);
     const step = stepActionId === undefined ? undefined : readRecord(body.enrolledWorkflowRunStep);
     const runId = heartbeat || refusal ? readRecord(request.params)?.runId : step ? step.runId : body.runId;
@@ -630,7 +658,7 @@ async function resolvePressedMachineRunAdmission(
         || (scope?.managedEnrollment && scope.managedEnrollment.requestId !== runId)
         || body.prepareAdmission !== undefined || body.retainedHistory !== undefined
         || body.restrictedRunGrant !== undefined) return undefined;
-    if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+    if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1 || spendingRefusal
         : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
         || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
     if (!scope && !step && request.headers[PRESSED_WORKFLOW_RUN_HEADER_V1] !== runId) return undefined;
@@ -644,7 +672,7 @@ async function resolvePressedMachineRunAdmission(
         }
     }
     if (!installationId) return undefined;
-    const keptStartOnly = route === "accepted-snapshot.resolve";
+    const keptStartOnly = route === "accepted-snapshot.resolve" || route === "usage.spending" || spendingRefusal;
     const beforeBegin = heartbeat || refusal || route === "initialize" || keptStartOnly
         || body.operation === "get" || body.operation === "run-key.census";
     const stepRecordId = readPressedWorkflowStepRecordId(runId, step?.creationKey);
@@ -682,7 +710,7 @@ async function resolveWorkflowFilmMachineAdmission(
 export async function resolvePressedFullMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     const route = readRestrictedMachineRunRoute(request);
     if (route === "film") return resolveWorkflowFilmMachineAdmission(request);
-    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve" && route !== "usage.spending") return undefined;
     const body = readRecord(request.body);
     return body ? resolvePressedMachineRunAdmission(request, route, body) : undefined;
 }
@@ -715,19 +743,21 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
             accountId: request.userId, request, machineId: scope.machineId, path: TEAM_READ_ROUTE });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }
-    if (route === "started") {
+    if (route === "started" || route === "usage.spending") {
         // This computer's lease on the enrolled Run is the whole right: it ends with the Run.
         const runId = enrollment.requestId;
         const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
         // It says why it refused the start: a code of the fixed list, no text. A Run that has begun ends another way.
         const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
-        if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+        if (refusal && (!(body.terminalState === "skipped"
+            ? body.errorCode === WORKFLOW_START_FILTERED_V1 || body.errorCode === WORK_SPENDING_LIMIT_REACHED_V1
             : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
             || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
         const stepActionId = readEnrolledRunStepActionId(request);
         const stepStart = stepActionId !== undefined;
         // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease, reads or refuses.
-        const beforeBegin = heartbeat || refusal || body.operation === "get" || body.operation === "run-key.census";
+        const beforeBegin = heartbeat || refusal || route === "usage.spending"
+            || body.operation === "get" || body.operation === "run-key.census";
         if ((heartbeat || refusal ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
             || (heartbeat || refusal || stepStart ? body.machineId : body.publisherMachineId) !== scope.machineId
             || !await holdsRun(request.userId, runId, scope.machineId, !beforeBegin)) return undefined;
@@ -857,7 +887,9 @@ export function readRestrictedCredentialRouteField(
         }
         case "body.consumer.sessionId": {
             const consumer = readRecord(body?.consumer);
-            return consumer?.kind === "session" ? consumer.sessionId : undefined;
+            return consumer?.kind === "session"
+                || (consumer?.kind === "execution_run" && request.routeOptions?.url === PROVIDER_BROKER_OPEN_HTTP_PATH_V1)
+                ? consumer.sessionId : undefined;
         }
         case "query.sessionId":
             return query?.sessionId;
@@ -1011,6 +1043,11 @@ export function isRestrictedAuthTokenDeniedForRoute(
             const scope = request.authRestrictedMachine;
             if (!scope) return true;
             if (runRoute) return request.restrictedMachineRunAdmission?.route !== runRoute;
+            if (request.method === "POST" && request.routeOptions?.url === HOME_BROKER_JOBS_PATH_V1
+                && readRecord(readRecord(request.body)?.delivery)?.run !== undefined) {
+                // The jobs route checks the held Run and the Broker verifies the exact signed delivery.
+                return !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)?.managedEnrollment;
+            }
             if (request.method === "GET") {
                 const path = request.routeOptions?.url;
                 // Before registration, the signed scope is present but its sign-in has no Machine binding.

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionDeleteRequestV1Schema, WorkflowDefinitionDeleteResultV1Schema, WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowDefinitionUpdateRequestV1Schema, WorkflowDefinitionUpdateResultV1Schema, type WorkflowDefinitionCreateRequestV1, type WorkflowDefinitionCreateResultV1, type WorkflowDefinitionDeleteResultV1, type WorkflowDefinitionGetResultV1, type WorkflowDefinitionListResultV1, type WorkflowDefinitionUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowIntendedTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -59,7 +60,7 @@ function callSessionCaptureAction<TResult>(input: WorkflowSessionCaptureRequestV
 export async function exportSavedWorkflowDocument(params: Readonly<{ definitionId: string; signal?: AbortSignal }>): Promise<Extract<WorkflowDefinitionExportResultV1, { definitionId: string }>> {
     return callDefinitionAction({ actionId: 'workflow.definition.export',
         input: WorkflowDefinitionGetRequestV1Schema.parse({ definitionId: params.definitionId }),
-        parseResult: (value) => WorkflowDefinitionExportResultV1Schema.def.options[0].parse(value), ...signalOption(params.signal) });
+        parseResult: (value) => answerReader(WorkflowDefinitionExportResultV1Schema.def.options[0]).parse(value), ...signalOption(params.signal) });
 }
 
 /**
@@ -183,13 +184,13 @@ export async function readWorkflowDefinitionRevision(params: Readonly<{
  */
 /** Reserve the identity when the caller must keep it through a save retry. */
 export async function allocateWorkflowDefinitionId(
-    lifetime: ServerAccountScopeLifetime, owner?: WorkflowDefinitionCreateRequestV1['owner'], signal?: AbortSignal,
+    lifetime: ServerAccountScopeLifetime, owner?: WorkflowDefinitionCreateRequestV1['owner'], signal?: AbortSignal, source?: string,
 ): Promise<string> {
     if (owner?.kind === 'team') return randomUUID();
     const { scope } = lifetime;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
-    return account.allocateLibraryArtifactId(undefined, signal).finally(() => account.dispose());
+    return account.allocateLibraryArtifactId(source, signal).finally(() => account.dispose());
 }
 
 export async function createWorkflowDefinition(params: Readonly<{

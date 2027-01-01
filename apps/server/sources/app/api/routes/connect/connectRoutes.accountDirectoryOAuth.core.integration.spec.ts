@@ -29,7 +29,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { authRoutes } from "@/app/api/routes/auth/authRoutes";
 import { accountRoutes } from "@/app/api/routes/account/accountRoutes";
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, buildAccountDirectoryHomeLoginAssertionHttpPathV1, HomeConnectionDescriptorV1Schema, getHomeLoginAdmissionId, HOME_LOGIN_HTTP_PATH_V1, HomeLoginAssertionResponseV1Schema, HomeLoginRedemptionResponseV1Schema } from "@happier-dev/protocol/auth/accountDirectory";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import { openDirectoryHomeLoginToken } from "@happier-dev/cli-common/accountService";
 import { projectAuthenticationMethodCatalogFromAuthEntry } from "@happier-dev/cli-common/authentication/authMethodCatalog";
 import { fetchCliHomeAuthEntry } from "../../../../../../cli/src/auth/accountService/cliAuthEntryClient";
@@ -149,8 +149,7 @@ async function readHomeModeAfterDirectoryLogin(
     serverIdentityId: string,
     directoryToken: string,
 ) {
-    const recipient = await createHomeEnrollmentTokenRecipient(
-        getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
+    const recipient = await createHomeEnrollmentTokenRecipient((size) => new Uint8Array(randomBytes(size)));
     const post = (path: string, body: object, token?: string) => request(path, {
         method: "POST", body: JSON.stringify(body),
         headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
@@ -161,7 +160,6 @@ async function readHomeModeAfterDirectoryLogin(
     const assertion = HomeLoginAssertionResponseV1Schema.parse(await assertionResponse.json());
     const entered = await post(HOME_LOGIN_HTTP_PATH_V1, { v: 1, assertion });
     const redemption = HomeLoginRedemptionResponseV1Schema.parse(await entered.json());
-    if (!("homeAccountId" in redemption)) throw new Error("The Home did not name its Account");
     const home = await openDirectoryHomeLoginToken({
         redemption, assertion, secretKey: recipient.secretKey,
         admission: { homeId: serverIdentityId, accountId: redemption.homeAccountId, admissionId: getHomeLoginAdmissionId(assertion) },
@@ -1101,8 +1099,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
                 method: "POST", body: JSON.stringify(body),
                 headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
             });
-            const recipient = await createHomeEnrollmentTokenRecipient(
-                getHomeEnrollmentTokenRecipientProfile(), (size) => new Uint8Array(randomBytes(size)));
+            const recipient = await createHomeEnrollmentTokenRecipient((size) => new Uint8Array(randomBytes(size)));
             const issued = await serviceRequest(buildAccountDirectoryHomeLoginAssertionHttpPathV1(homeIdentityId),
                 post({
                     v: 1, homeServerIdentityId: homeIdentityId,

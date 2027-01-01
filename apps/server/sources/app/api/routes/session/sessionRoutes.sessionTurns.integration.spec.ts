@@ -44,6 +44,49 @@ describe("sessionRoutes session turns (integration)", () => {
         ]);
     });
 
+    it.each(["running", "unrelated", "continuing", "continuing through a second wait"] as const)(
+        "withdraws the exact waiting question with %s work",
+        async scenario => {
+            const account = await db.account.create({ data: { publicKey: "pk-turn-withdraw", encryptionMode: "plain" } });
+            const session = await db.session.create({
+                data: { tag: "turn-withdraw", accountId: account.id, encryptionMode: "plain",
+                    metadata: JSON.stringify({ t: "plain", v: {} }) },
+            });
+            await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
+                let observedAt = 100;
+                const mutate = async (data: { turnId: string; action: "begin" | "wait" | "cancel";
+                    reason?: string; transcriptAnchors?: { continuesTurnId: string } }) => {
+                    const response = await app.inject({
+                        method: "POST", url: `/v1/sessions/${session.id}/turns/mutations`,
+                        headers: { "x-test-user-id": account.id },
+                        payload: { v: 1, sessionId: session.id, mutationId: String(++observedAt), observedAt, ...data },
+                    });
+                    expect(response.statusCode).toBe(200);
+                };
+                await mutate({ turnId: "waiting", action: "begin" });
+                if (scenario !== "running") {
+                    await mutate({ turnId: "waiting", action: "wait" });
+                    const chained = scenario === "continuing through a second wait";
+                    if (chained) {
+                        await mutate({ turnId: "second", action: "begin", transcriptAnchors: { continuesTurnId: "waiting" } });
+                        await mutate({ turnId: "second", action: "wait" });
+                    }
+                    await mutate({ turnId: "current", action: "begin",
+                        ...(scenario === "unrelated" ? {} : { transcriptAnchors: { continuesTurnId: chained ? "second" : "waiting" } }),
+                    });
+                }
+                await mutate({ turnId: "waiting", action: "cancel", reason: "question_withdrawn" });
+                expect(await db.sessionTurn.findUniqueOrThrow({ where: {
+                    sessionId_turnId: { sessionId: session.id, turnId: "waiting" },
+                } })).toMatchObject({ status: scenario === "running" ? "in_progress" : scenario === "unrelated" ? "cancelled" : "waiting" });
+                if (scenario !== "running") {
+                    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+                        .toMatchObject({ latestTurnId: "current", latestTurnStatus: "in_progress" });
+                }
+            });
+        },
+    );
+
     it.each(["Stop first", "same time", "refusal first"] as const)(
         "keeps the stopped refusal off the Session when the writes arrive %s",
         async (order) => {

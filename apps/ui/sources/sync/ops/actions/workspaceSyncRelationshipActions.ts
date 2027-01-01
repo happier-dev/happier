@@ -1,4 +1,5 @@
-import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     WorkspaceSyncRelationshipDisableActionOutputV1Schema,
     WorkspaceSyncRelationshipEnableActionOutputV1Schema,
@@ -39,7 +40,7 @@ async function executeRelationshipAction<T>(
                 });
             })();
         if (!outcome.ok) return outcome;
-        const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);
+        const deferred = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(outcome.result);
         if (deferred.success) return { ok: true as const, ...deferred.data };
         const parsed = outputSchema.parse(outcome.result);
         return { ok: true as const, ...parsed };

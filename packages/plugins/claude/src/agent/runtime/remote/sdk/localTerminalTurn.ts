@@ -86,7 +86,7 @@ export function createClaudeLocalTerminalTurn(params: Readonly<{
                 settle({ kind: 'turn-complete' });
             } else if (observation?.type === 'turn_failed') {
                 settle({ kind: 'turn-failed', issue: buildClaudeRuntimeIssue({
-                    evidence: payload, occurredAt: Date.now(), usesConfiguredProvider: params.readUsesConfiguredProvider(),
+                    evidence: payload, occurredAt: readClaudeJsonlRowTimestampMs(payload), usesConfiguredProvider: params.readUsesConfiguredProvider(),
                 }) });
             }
         },

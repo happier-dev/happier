@@ -16,6 +16,7 @@ import { listAutomationDefinitionRuns } from '@/sync/api/automations/apiAutomati
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { mustCreateHostedDataViewAutomationAgain, newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { openHostedDataViewRunResult } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -23,7 +24,7 @@ import { t } from '@/text';
 import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
 
 type ReadState = { kind: 'closed' | 'loading' | 'unavailable' | 'failed' }
-    | { kind: 'open'; result: Extract<HostedDataViewReadResultV1, { ok: true }> };
+    | { kind: 'open'; result: Extract<HostedDataViewReadResultV1, { ok: true; projection: unknown }> };
 type RenewalState = { kind: 'ready' | 'renewing' | 'renewed' } | { kind: 'failed'; message: string };
 type RenewalTarget = Readonly<{ automationId: string; artifactId: string; triggerId?: string; runCreatedAt: number; reason: string }>;
 
@@ -162,7 +163,9 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
             });
             const parsed = response.ok ? HostedDataViewReadResultV1Schema.safeParse(response.result) : null;
             if (parsed?.success && parsed.data.ok) {
-                update({ kind: 'open', result: parsed.data });
+                const opened = 'sealedProjection' in parsed.data
+                    ? await openHostedDataViewRunResult(parsed.data, { accountLifetime, signal: controller.signal }) : parsed.data;
+                update(opened ? { kind: 'open', result: opened } : { kind: 'unavailable' });
                 return;
             }
             const code = parsed?.success && !parsed.data.ok ? parsed.data.code : !response.ok ? response.errorCode : undefined;

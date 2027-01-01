@@ -11,7 +11,7 @@ import type { BrokerRentalCloseSigningProjectionV1 } from '@happier-dev/protocol
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import type { BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEntryV1, BrokerJobV1, BrokerPressV1, BrokerSealedSecretV1, BrokerScopedEntryHeaderV1, BrokerScopedEntryV1, SignedBrokerEntryV1,
     SignedBrokerWithdrawalV1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof,
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof, verifyAccountMlDsa65,
     signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealPrivateBrokerCredentialV1, sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -26,8 +26,11 @@ import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { deriveAccountSigningSeedV2, deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { RequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { createOwnMachineAccountKeysFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import {
     AutomationArmingResourceV1Schema,
@@ -39,7 +42,6 @@ import {
     type RestrictedArmingDelegationScopeV1,
     type RestrictedArmingDelegationV1,
     type TeamControllerArmingInstallationReadRequestV1,
-    type TeamControllerArmingKeyProof,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -169,29 +171,51 @@ export async function withInstalledBrokerJobSigningSeed<T>(authority: InstalledB
     }
 }
 
+export function plainBrokerSignerOnAnotherDevice({ homeId, accountId }: Pick<InstalledBrokerJobAuthority, 'homeId' | 'accountId'>): never {
+    const code = 'plain_broker_signer_on_another_device';
+    throw createActionExecuteFailureError({
+        ok: false, errorCode: code, error: code, details: { recoveryAction: 'use_this_device', homeId, accountId }, effectAttempted: false,
+    });
+}
+
 /** Publishes discovery for this device. Existing Broker entries and permissions retain their original pins. */
 export async function publishInstalledPlainBrokerSigner(
     account: Pick<LazyActionAccountContext, 'accountId' | 'serverIdentityId' | 'credentials' | 'request' | 'accountLifetime' | 'invocationSignal'>,
     authority: InstalledBrokerJobAuthority,
-    expectedPriorSigningPublicKey: string | null = null,
+    predecessor: string | null | Readonly<{ kind: 'read_current_on_confirmation' }> = null,
     signal: AbortSignal | undefined = authority.signal,
 ): Promise<'published' | 'plain_broker_signer_changed' | 'broker_signer_unavailable'> {
     if (authority.encryptionMode !== 'plain' || authority.accountId !== account.accountId
         || authority.homeId !== account.serverIdentityId) return 'broker_signer_unavailable';
     const {
         ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, createPlainBrokerSigningNominationInputV1,
-        PlainBrokerSigningNominationConflictV1Schema, SignedPlainBrokerSigningNominationV1Schema,
+        PlainBrokerSigningCurrentV1Schema, PlainBrokerSigningNominationConflictV1Schema, SignedPlainBrokerSigningNominationV1Schema,
     } = await import('@happier-dev/protocol/broker/plainBrokerSigningDirectoryV1');
     const { withActionAccountRequestSignal } = await import('./actionAccountContext');
     return await withActionAccountRequestSignal(account, signal, async ownedSignal => {
+        let expectedPriorSigningPublicKey: string | null;
+        const confirmed = predecessor !== null && typeof predecessor === 'object';
+        if (confirmed) {
+            const response = await account.request(ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, {
+                method: 'GET', signal: ownedSignal, headers: { Authorization: `Bearer ${account.credentials.token}` },
+            }, { includeAuth: false, retry: 'none' });
+            ownedSignal?.throwIfAborted();
+            const current = PlainBrokerSigningCurrentV1Schema.safeParse(await response.json().catch(() => null));
+            if (!response.ok || !current.success) return 'broker_signer_unavailable';
+            expectedPriorSigningPublicKey = current.data.signingPublicKey;
+        } else {
+            expectedPriorSigningPublicKey = predecessor;
+        }
         const nomination = await withInstalledBrokerJobSigningSeed({ ...authority, signal: ownedSignal }, true, async (homeId, seed) => {
+            const signingPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
+            if (confirmed && signingPublicKey === expectedPriorSigningPublicKey) return 'published' as const;
             const statement = {
-                v: 1 as const, homeId, accountId: authority.accountId, expectedPriorSigningPublicKey,
-                signingPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'),
+                v: 1 as const, homeId, accountId: authority.accountId, expectedPriorSigningPublicKey, signingPublicKey,
             };
             const signature = await signAccountMlDsa65(createPlainBrokerSigningNominationInputV1(statement), seed, getRandomBytes);
             return SignedPlainBrokerSigningNominationV1Schema.safeParse({ statement, signature: encodeBase64(signature, 'base64url') });
         });
+        if (nomination === 'published') return nomination;
         if (!nomination?.success) return 'broker_signer_unavailable';
         const response = await account.request(ACCOUNT_PLAIN_BROKER_SIGNING_KEY_PATH_V1, {
             method: 'PUT', signal: ownedSignal,
@@ -232,7 +256,8 @@ type InstalledBrokerEntryInput = Readonly<{
     brokerId: string;
     wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
     entry: Omit<BrokerEntryHeaderV1, 'v' | 'brokerId' | 'homeId' | 'accountId' | 'ownerSigningPublicKey'>;
-    previousOwnerSigningPublicKey?: string;
+    /** Replaces an entry the person already has, so a device without a signing key gets none for it. */
+    renews?: boolean;
 }>;
 
 export async function prepareInstalledBrokerEntry(authority: InstalledBrokerJobAuthority,
@@ -244,9 +269,8 @@ async function prepareSignedInstalledBrokerEntry(authority: InstalledBrokerJobAu
     secret: JsonValue, completion?: BrokerEntryV1['completion']): Promise<PreparedBrokerEntry | null> {
     if (!decodeCanonicalBase64UrlFixedLength(input.wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES)) return null;
     const { BrokerEntryHeaderV1Schema } = await import('@happier-dev/protocol/broker/brokerJobV1');
-    return withInstalledBrokerJobSigningSeed(authority, input.previousOwnerSigningPublicKey === undefined, async (homeId, seed) => {
+    return withInstalledBrokerJobSigningSeed(authority, !input.renews, async (homeId, seed) => {
         const ownerSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
-        if (input.previousOwnerSigningPublicKey !== undefined && ownerSigningPublicKey !== input.previousOwnerSigningPublicKey) return null;
         const parsed = BrokerEntryHeaderV1Schema.safeParse({
             ...input.entry, v: 1, brokerId: input.brokerId, homeId, accountId: authority.accountId, ownerSigningPublicKey,
         });
@@ -431,18 +455,18 @@ export async function prepareInstalledScopedBrokerOAuthEntry(authority: Installe
     };
 }
 
+/** The record is whole. The entry names the key that signed it; only the Broker knows whether a later key took over from it. */
 export async function verifySelectedBrokerEntry(selected: SelectedBrokerEntry,
-    scope: Readonly<Pick<BrokerEntryHeaderV1, 'brokerId' | 'homeId' | 'accountId'>>, ownerSigningPublicKey: string) {
+    scope: Readonly<Pick<BrokerEntryHeaderV1, 'brokerId' | 'homeId' | 'accountId'>>) {
     const { SignedBrokerEntryV1Schema, computeBrokerEntryDigestV1, createBrokerEntrySigningInputV1, verifyBrokerOwnerSignatureV1 }
         = await import('@happier-dev/protocol/broker/brokerJobV1');
     const parsed = SignedBrokerEntryV1Schema.safeParse(selected.signedEntry);
     if (!parsed.success) return null;
     const { entry, signature } = parsed.data;
-    if (entry.brokerId !== scope.brokerId || entry.homeId !== scope.homeId || entry.accountId !== scope.accountId
-        || entry.ownerSigningPublicKey !== ownerSigningPublicKey) return null;
+    if (entry.brokerId !== scope.brokerId || entry.homeId !== scope.homeId || entry.accountId !== scope.accountId) return null;
     const entryDigest = computeBrokerEntryDigestV1(entry);
     if (entryDigest !== selected.entryDigest
-        || !await verifyBrokerOwnerSignatureV1(ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
+        || !await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) return null;
     return { entry, entryDigest };
 }
 
@@ -470,7 +494,7 @@ export async function prepareInstalledBrokerPress(authority: InstalledBrokerJobA
         input.entries.every(entry => verified.has(entry)) ? body.data : undefined);
 }
 
-/** Build a batch input from the entries verified for the installed signer. */
+/** Build a batch input from the entries whose records are whole. */
 export async function prepareInstalledBrokerPressForVerifiedEntries(authority: InstalledBrokerJobAuthority,
     input: InstalledBrokerPressInput, projectInput: (verified: ReadonlySet<SelectedBrokerEntry>) => JsonValue | undefined,
 ): Promise<BrokerJobV1 | null> {
@@ -478,10 +502,9 @@ export async function prepareInstalledBrokerPressForVerifiedEntries(authority: I
         const { brokerId } = input;
         const accountId = authority.accountId;
         const scope = { brokerId, homeId, accountId };
-        const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
         const verified = new Set<SelectedBrokerEntry>();
         for (const selected of input.entries) {
-            if (await verifySelectedBrokerEntry(selected, scope, publicKey)) verified.add(selected);
+            if (await verifySelectedBrokerEntry(selected, scope)) verified.add(selected);
         }
         const body = projectInput(verified);
         if (body === undefined) return null;
@@ -555,8 +578,7 @@ export async function prepareInstalledBrokerWithdrawal(authority: InstalledBroke
     return withInstalledBrokerJobSigningSeed(authority, false, async (homeId, seed) => {
         const { brokerId } = input;
         const accountId = authority.accountId;
-        const publicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
-        const verified = await verifySelectedBrokerEntry(input.entry, { brokerId, homeId, accountId }, publicKey);
+        const verified = await verifySelectedBrokerEntry(input.entry, { brokerId, homeId, accountId });
         if (!verified) return null;
         const { entry, entryDigest } = verified;
         let target = { entryId: entry.entryId, entryDigest, entryVersion: entry.entryVersion };
@@ -617,17 +639,22 @@ async function openInstalledBrokerWithdrawalAnswer<T>(seed: Uint8Array, withdraw
 
 export async function verifyInstalledBrokerWithdrawalReceipt(authority: InstalledBrokerJobAuthority,
     withdrawal: SignedBrokerWithdrawalV1, receipt: unknown): Promise<boolean> {
+    return Boolean(await readInstalledBrokerWithdrawalReceipt(authority, withdrawal, receipt));
+}
+
+export async function readInstalledBrokerWithdrawalReceipt(authority: InstalledBrokerJobAuthority,
+    withdrawal: SignedBrokerWithdrawalV1, receipt: unknown) {
     const { BrokerWithdrawalReceiptV1Schema, BrokerWithdrawalAnswerV1Schema, BROKER_WITHDRAWAL_ANSWER_KIND_V1 }
         = await import('@happier-dev/protocol/broker/brokerJobV1');
     const { request } = withdrawal;
     const parsed = BrokerWithdrawalReceiptV1Schema.safeParse(receipt);
     if (!parsed.success || parsed.data.entryDigest !== request.entryDigest || !request.answerKey
-        || request.homeId !== authority.homeId || request.accountId !== authority.accountId) return false;
+        || request.homeId !== authority.homeId || request.accountId !== authority.accountId) return null;
     return await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => {
         const answer = await openInstalledBrokerWithdrawalAnswer(seed, withdrawal, BROKER_WITHDRAWAL_ANSWER_KIND_V1,
             parsed.data.sealedAnswer, BrokerWithdrawalAnswerV1Schema);
-        return answer?.entryDigest === request.entryDigest;
-    }) === true;
+        return answer?.entryDigest === request.entryDigest ? answer : null;
+    });
 }
 
 export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId'>
@@ -702,7 +729,7 @@ type ExpectedArmingScope = Readonly<{
     scope: ArmedWorkflowRunMaterialScopeV1;
     resources: RestrictedArmingDelegationScopeV1['resources'];
     requesterBinding: AccountPqCurrentBindingProof;
-    installation?: TeamControllerArmingKeyProof['installation'];
+    installation?: Pick<DeviceArm['installation'], 'homeId' | 'accountId' | 'machineId' | 'installationId'>;
 }>;
 
 /** The captured Account client is the sole custodian of the recovery signing key. */
@@ -710,7 +737,7 @@ export async function signScopedAutomationArmingDelegation(
     authority: InstalledAccountSigningAuthority,
     expected: ExpectedArmingScope,
     requested: RestrictedArmingDelegationScopeV1,
-    proof?: TeamControllerArmingKeyProof,
+    proof?: RequesterAccountKeyProofV1,
 ): Promise<RestrictedArmingDelegationV1 | null> {
     const admitted = readInstalledAccountSigningAuthority(authority);
     if (!admitted) return null;
@@ -726,11 +753,10 @@ export async function signScopedAutomationArmingDelegation(
         || createCanonicalJsonSigningInput(scope) !== createCanonicalJsonSigningInput(exactScope)) return null;
 
     if (expected.installation) {
-        if (!sealedContentDigest || proof?.installation.installationEd25519Pk !== expected.installation.installationEd25519Pk
+        if (!sealedContentDigest || !proof
             || delegate.kind !== 'teamController' || expected.installation.homeId !== homeId
             || delegate.accountId !== expected.installation.accountId || delegate.machineId !== expected.installation.machineId
-            || delegate.installationId !== expected.installation.installationId
-            || !verifyControllerArmingKeyProofV1(parsed.data, proof)) return null;
+            || delegate.installationId !== expected.installation.installationId) return null;
     } else if (proof || sealedContentDigest || delegate.kind !== 'home' || delegate.keyId !== scope.armingGrantId) {
         return null;
     }
@@ -749,6 +775,9 @@ export async function signScopedAutomationArmingDelegation(
 
         const delegation = await signRestrictedArmingDelegationV1({ scope: parsed.data, recoverySecret, randomBytes: getRandomBytes,
             accountMlDsa65Pk: binding.binding.mlDsa65Pk, teamControllerProof: proof });
+        if (!delegation && proof && !verifyControllerArmingKeyProofV1(parsed.data, proof, recoverySecret)) {
+            throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+        }
         return authority.isCurrent() ? delegation : null;
     } finally {
         recoverySecret.fill(0);
@@ -782,12 +811,15 @@ export async function prepareScopedAutomationArmingGrant(
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
     if (!material.success || material.data.scope.homeId !== admitted.homeId
         || material.data.scope.accountId !== admitted.accountId) return null;
-    const resources: RestrictedArmingDelegationScopeV1['resources'] = [];
+    const inputResources: RestrictedArmingDelegationScopeV1['resources'] = [];
     for (const resource of input.resources) {
         const parsed = AutomationArmingResourceV1Schema.safeParse(resource);
         if (!parsed.success) return null;
-        resources.push(parsed.data);
+        if (parsed.data.kind === 'connectedService' && parsed.data.brokerPin) return null;
+        inputResources.push(parsed.data);
     }
+    const resources = input.kind === 'hosted-workflow' && input.brokerRental
+        ? await input.brokerRental.pinResources(inputResources) : inputResources;
     const own = await readOwnRecipient();
     if (!own || !authority.isCurrent()) return null;
 
@@ -831,6 +863,9 @@ export async function prepareScopedAutomationArmingGrant(
 
         return await prepare({ kind: 'personal-device', installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
             const attestation = await invoke({ id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope });
+            if (attestation?.ok === false && attestation.error.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+                throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+            }
             return attestation?.ok ? attestation.result : null;
         } });
     }).catch(error => {
@@ -843,4 +878,27 @@ export async function prepareScopedAutomationArmingGrant(
         if (code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return null;
         throw error;
     });
+}
+
+/** Signs an operator-pinned credential intent for the installed Account. */
+export async function signInstalledBrokerConsent(account: LazyActionAccountContext,
+    binding: Readonly<{ homeId: string; accountId: string }>, publicKey: string | null, message: Uint8Array, signal?: AbortSignal) {
+    const homeId = account.serverIdentityId;
+    if (!homeId || homeId !== binding.homeId || account.accountId !== binding.accountId
+        || account.credentialAuthorityKind !== 'account') return null;
+    const mode = await account.resolveAccountMode(signal);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const authority = { homeId, accountId: account.accountId, credentials: account.credentials,
+        isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted };
+    const signature = mode === 'plain'
+        ? await withInstalledBrokerJobSigningSeed({ ...authority, encryptionMode: mode, signal }, false, async (_homeId, seed) => {
+            const signed = await signAccountMlDsa65(message, seed, getRandomBytes);
+            return publicKey === null || await verifyAccountMlDsa65(message, signed, decodeBase64(publicKey, 'base64url'))
+                ? encodeBase64(signed, 'base64url') : null;
+        })
+        : await signInstalledPrivateBrokerProof(authority, publicKey, message);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    return signature;
 }

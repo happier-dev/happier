@@ -6,6 +6,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionId
 import { DeploymentDomainFailureDetailsV1Schema } from './deploymentDomainFailureV1.js';
 import { DeploymentTemplateInstantiationPartialV1Schema } from './deploymentTemplateInstantiationV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
+import { DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 
 it('uses Machine recovery for fresh and retained missing Buildx failures', () => {
     const code = 'docker_buildx_not_installed';
@@ -26,6 +27,15 @@ it('routes bare credential_unavailable refusals to connectedAccounts recovery (Q
         nextAction: { destination: 'connectedAccounts', label: 'Reconnect service account' },
     });
     expect(recovery?.remedy).toMatch(/connected account/i);
+});
+
+it('explains that an unchecked deployment address must be checked under Environment Domains', () => {
+    expect(readDeploymentRefusalRecoveryV1('deployment_access_denied', {
+        reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1,
+    })).toMatchObject({
+        remedy: "This address isn't checked yet. Only an address that everybody can open by https can be checked. Add it under Domains of this Environment and check it there.",
+        nextAction: { destination: 'domains' },
+    });
 });
 
 it('says a connected Vercel key has no access to the chosen Team, and leads to the connected accounts', () => {

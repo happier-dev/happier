@@ -2,7 +2,8 @@ import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testki
 import Fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { authRoutes } from './authRoutes';
@@ -140,9 +141,9 @@ describe('Finding #12 security-boundary proof: app.authenticate rejects revoked/
                 kind: 'account',
                 authority: 'present_user',
             });
-            const reqKey = randomBytes(32);
-            const reqKeyB64 = reqKey.toString('base64');
-            const reqKeyHex = reqKey.toString('hex');
+            const { publicKey } = await createHomeEnrollmentTokenRecipient(randomBytes);
+            const reqKeyB64 = Buffer.from(publicKey).toString('base64');
+            const reqKeyHex = createHash('sha256').update(publicKey).digest('hex');
             const pairing = await db.authPairingSession.create({
                 data: {
                     accountId: account.id,
@@ -153,7 +154,13 @@ describe('Finding #12 security-boundary proof: app.authenticate rejects revoked/
                 },
                 select: { id: true },
             });
-            await db.accountAuthRequest.create({ data: { publicKey: reqKeyHex } });
+            const requested = await app.inject({
+                method: 'POST',
+                url: '/v2/auth/account/request',
+                payload: { publicKey: reqKeyB64, pairId: pairing.id, homeServerIdentityId },
+            });
+            expect(requested.statusCode).toBe(200);
+            expect(requested.json()).toEqual({ state: 'requested' });
 
             revokeApproverOnAuth = true;
             const response = await app.inject({

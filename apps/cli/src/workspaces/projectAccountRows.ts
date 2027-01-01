@@ -1,4 +1,5 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { randomBytes } from 'node:crypto';
@@ -59,6 +60,10 @@ import {
 } from './activeProjectAccountRowsSnapshot';
 export { getActiveProjectAccountRowsSnapshot, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot,
   type ProjectAccountRowsSnapshotListener } from './activeProjectAccountRowsSnapshot';
+
+const projectRowListAnswer = answerReader(ProjectAccountRowListResponseV1Schema);
+const projectRowReadAnswer = answerReader(ProjectAccountRowReadResponseV1Schema);
+const projectRowMutationAnswer = answerReader(ProjectAccountRowMutationResponseV1Schema);
 
 export type OpenedProjectAccountRow = Readonly<{ key: ProjectAccountRowKeyV1; revision: number; payload: ProjectAccountRowPayloadV1 | null }>;
 function payloadHasKind<K extends ProjectAccountRowKeyV1['kind']>(payload: ProjectAccountRowPayloadV1, kind: K):
@@ -315,8 +320,12 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
     request: () => axios.get(`${baseUrl(input)}/v1/account/encryption`, {
     headers: headers(input.credentials), validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}),
   }) });
-  if (result.kind === 'http_error') throw createHttpStatusError(result.status, 'Project Account mode is unavailable',
-    result.status >= 500 ? 'project_account_rows_unavailable' : 'project_account_mode_unavailable');
+  if (result.kind === 'http_error') {
+    const { status, refusalCode } = result;
+    const message = 'Project Account mode is unavailable';
+    if (status < 500) throw createHttpStatusError(status, message, 'project_account_mode_unavailable');
+    throw createHttpStatusError(status, message, refusalCode ?? 'project_account_rows_unavailable', refusalCode ?? null);
+  }
   if (result.kind !== 'resolved') throw rowError('project_account_mode_unavailable');
   if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError(
     'These Projects are encrypted, and this computer does not have the key to open them. Run this on a computer signed in with your own Account key to use them.');
@@ -380,7 +389,7 @@ function projectRowsHttpRefusal(response: Readonly<{ status: number; data: unkno
   const errorCode = typedCode ?? 'project_account_rows_unavailable';
   const authReason = isAuthenticationStatus(response.status) && response.data && typeof response.data === 'object'
     ? Reflect.get(response.data, 'authorizationRefusal') : undefined;
-  const error = Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode), {
+  const error = Object.assign(createHttpStatusError(response.status, 'Project rows are unavailable', errorCode, typedCode ?? null), {
     failureCause: readActionFailureCauseV1({ phase, errorClass: 'HttpStatusError', errorCode,
       httpStatus: response.status, nativeErrorReason: authReason }),
   });
@@ -418,7 +427,7 @@ async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedPro
     throw rowError('project_account_row_outcome_unknown');
   }
   try {
-    const result = ProjectAccountRowMutationResponseV1Schema.parse(response.data);
+    const result = projectRowMutationAnswer.parse(response.data);
     if (result.status !== 'updated') return result;
     const pending = new Map(input.request.mutations.map(mutation => [buildProjectAccountRowPhysicalKeyV1(mutation.key), mutation]));
     const openedRows = result.rows.map(row => {
@@ -468,7 +477,7 @@ async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowLis
   if (response.status !== 200) throw projectRowsHttpRefusal(response, 'project_rows.read').error;
   let selectedRows: readonly ProjectAccountRowV1[];
   if ('key' in selection) {
-    const result = ProjectAccountRowReadResponseV1Schema.parse(response.data);
+    const result = projectRowReadAnswer.parse(response.data);
     if (result.status === 'present') {
       if (buildProjectAccountRowPhysicalKeyV1(result.row.key) !== buildProjectAccountRowPhysicalKeyV1(selection.key)) {
         throw rowError('project_account_row_invalid');
@@ -478,7 +487,7 @@ async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowLis
     else if (result.status === 'absent') selectedRows = [];
     else throw rowError(`project_account_rows_${result.status}`);
   } else {
-    const result = ProjectAccountRowListResponseV1Schema.parse(response.data);
+    const result = projectRowListAnswer.parse(response.data);
     if (result.status !== 'listed') throw rowError(`project_account_rows_${result.status}`);
     selectedRows = result.rows;
   }

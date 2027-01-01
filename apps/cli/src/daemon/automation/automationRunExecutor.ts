@@ -1,9 +1,12 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema, WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { PROFILE_UPGRADE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
-import { ActionApprovalRequestCreatedResultSchema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
@@ -59,6 +62,7 @@ type AutomationV3RunFailureSettlement = Readonly<{
   producedSessionId?: string | null;
   errorCode: string;
   terminalState?: 'skipped';
+  spendingLimitPausedUntil?: number;
   pressedWorkflowRun?: boolean;
   errorDetailEnvelope: string | null;
   errorMessage?: never;
@@ -190,6 +194,18 @@ export type ExecuteClaimedRunResult = Readonly<{
   custodySettled: boolean;
 }>;
 
+function readWorkflowSpendingLimitDisposition(result: WorkflowClaimCoordinationResult) {
+  if (!('spendingLimitPausedUntil' in result)) return undefined;
+  return { terminalState: 'skipped' as const, errorCode: WORK_SPENDING_LIMIT_REACHED_V1,
+    spendingLimitPausedUntil: result.spendingLimitPausedUntil, errorDetailEnvelope: null };
+}
+
+export function resolveScopedWorkflowStartRefusal(result: WorkflowClaimCoordinationResult) {
+  return readWorkflowSpendingLimitDisposition(result) ?? (result.state === 'skipped'
+    ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
+    : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' });
+}
+
 export function isCleanlySettledWorkflowCoordinationResult(result: WorkflowClaimCoordinationResult): boolean {
   if (!result || typeof result !== 'object') return false;
   if ('admission' in result && result.admission === 'refused') return true;
@@ -221,7 +237,7 @@ export async function executeClaimedRun(params: {
   registerReviewHoldRefresh?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['registerReviewHoldRefresh'];
   acquireMachineStartCapacity?: Parameters<ReturnType<typeof createProductionWorkflowRunCoordinator>>[0]['acquireMachineStartCapacity'];
   /** Applies this computer's own unfinished creation setup; its failure ends the Run before any work starts. */
-  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => ReturnType<typeof import('@/machines/setup/managedCreationSetup').finishOwnCreationSetup>;
+  finishOwnCreationSetup?: (requestId: string, signal: AbortSignal) => Promise<ActionExecuteFailure | null>;
   claimed: ClaimableRunPayload;
 }): Promise<ExecuteClaimedRunResult> {
   const {
@@ -248,12 +264,18 @@ export async function executeClaimedRun(params: {
     params.signal?.addEventListener('abort', abortFromWorker, { once: true });
   }
   const isCurrent = () => !executionController.signal.aborted;
+  const workflowCustodyResult = (result: WorkflowClaimCoordinationResult): ExecuteClaimedRunResult => ({
+    // Renewal can be refused after the same claim's terminal write. The
+    // worker's own cancellation still transfers custody to recovery.
+    custodySettled: !params.signal?.aborted
+      && isCleanlySettledWorkflowCoordinationResult(result)
+      && (isCurrent() || result.settledTerminalCustody === true),
+  });
   const claimedAutomationId = claimed.run.automationId;
   const scopedStart = Boolean(claimed.pressedWorkflowStart || claimed.keptStart);
   const settleScopedStart = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('admission' in result || 'preInitializationFailure' in result)) return;
-    const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
-      : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+    const outcome = resolveScopedWorkflowStartRefusal(result);
     await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
       accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
   };
@@ -342,7 +364,7 @@ export async function executeClaimedRun(params: {
         });
         if (scopedStart) await settleScopedStart(result);
         else await settleUninitializedRun(result);
-        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        return workflowCustodyResult(result);
       }
       if (!scopedStart && params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {
         const failure = await params.finishOwnCreationSetup(claimed.run.id, executionController.signal);
@@ -369,10 +391,14 @@ export async function executeClaimedRun(params: {
         });
         if (scopedStart) {
           await settleScopedStart(result);
-          return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+          return workflowCustodyResult(result);
         }
         await settleUninitializedRun(result);
-        if ('admission' in result && result.admission === 'refused') {
+        const spendingLimitDisposition = readWorkflowSpendingLimitDisposition(result);
+        if (spendingLimitDisposition) {
+          if (isCurrent()) await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
+            accountCurrentness: claimed.accountCurrentness, ...spendingLimitDisposition });
+        } else if ('admission' in result && result.admission === 'refused') {
           const previewSaveRequired = result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && result.stage === 'preview_source';
           const issueFields = result.workflowActionInputFields === undefined ? '' : ` (${result.workflowActionInputFields.join(', ')})`;
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
@@ -392,7 +418,10 @@ export async function executeClaimedRun(params: {
             diagnostic: { reason: result.targetUnavailableReason,
               ...(result.targetUnavailablePlatformReason === undefined ? {}
                 : { platformReason: result.targetUnavailablePlatformReason }),
-              ...(result.targetUnavailableAgentId === undefined ? {} : { agentId: result.targetUnavailableAgentId }) },
+              ...(result.targetUnavailableAgentId === undefined ? {} : { agentId: result.targetUnavailableAgentId }),
+              ...(result.targetUnavailableSettingSource === undefined ? {}
+                : { settingSource: result.targetUnavailableSettingSource }),
+              ...(result.targetUnavailableSettingId === undefined ? {} : { settingId: result.targetUnavailableSettingId }) },
           } : result.workflowInputReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input', httpStatus: null,
             workflowInputReason: result.workflowInputReason,
@@ -403,13 +432,15 @@ export async function executeClaimedRun(params: {
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
             endsWithoutKey: params.requesterRun,
-            errorCode: result.reason,
+            // Lists read only the code; the sealed detail stays with the Run's own page.
+            errorCode: failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === PROFILE_UPGRADE_REQUIRED_V1
+              ? PROFILE_UPGRADE_REQUIRED_V1 : result.reason,
             ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
             errorMessage: `${result.message ?? refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });
         }
-        return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+        return workflowCustodyResult(result);
       };
       if (claimed.run.recipeKind === 'action-v1') {
         const encryption = await resolveMatchingAutomationCurrentness({
@@ -476,7 +507,7 @@ export async function executeClaimedRun(params: {
           actionCaller: { kind: 'automationRun', runId: claimed.run.id,
             automationId: claimed.run.automationId, cause: claimed.run.cause } });
         if (!isCurrent()) return { custodySettled: false };
-        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+        if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
           await fail('approval_required', 'Automation Action requires present-user approval');
         } else if (result.ok) {
           await claimClient.succeedRun({ protocol: 'v3', runId: claimed.run.id,

@@ -67,10 +67,6 @@ type ControlledCaptureSession = Readonly<{
   stopCount: () => number;
 }>;
 
-function toBase64Url(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64url');
-}
-
 function toBase64(bytes: Uint8Array | string): string {
   return Buffer.from(bytes).toString('base64');
 }
@@ -263,7 +259,6 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
 
   it('delivers JPEG bytes, resets stale device state, stops capture on unmount, and isolates viewer tabs', async () => {
     const testDir = run.testDir(`simulator-relay-product-path-${randomUUID()}`);
-    const grantSigningKeyPair = tweetnacl.sign.keyPair();
     server = await startServerLight({
       testDir,
       dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
@@ -279,10 +274,6 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_ACCOUNT: '4',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_SOCKET: '2',
         HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__MAX_CONCURRENT_STREAMS_PER_MACHINE: '2',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'relay-product-path-grant-key',
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: toBase64Url(grantSigningKeyPair.secretKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: toBase64Url(grantSigningKeyPair.publicKey),
-        HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: String(Date.now() + 60 * 60 * 1000),
       },
     });
 
@@ -347,7 +338,7 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
         token: sourceTerminal.token,
         machineId: sourceMachineId,
         installationId: installation.installationId,
-        installationPublicKey: installation.publicKeyBase64,
+        installationPublicKey: installation.ed25519PublicKeyBase64,
         installationProof: buildMachineInstallationProof({
           installationId: installation.installationId,
           machineId: sourceMachineId,

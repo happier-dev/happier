@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 
-import { resolveServerWorkspaceRoot, runPrismaCli } from "./prismaCli";
+import { ensurePrismaCliReady, resolveServerWorkspaceRoot, runPrismaCli } from "./prismaCli";
 import { resolveServerPrismaInstallLayout } from "./prismaInstallLayout.mjs";
 import { runCommand } from "./runCommand";
 
@@ -306,37 +306,23 @@ async function main(): Promise<void> {
         );
     }
 
-    // Always generate the default client (postgres schema).
-    await generateDefaultClient(serverRoot, env);
-
-    if (providers.has("sqlite")) {
+    const generateFileClient = async (provider: "sqlite" | "mysql"): Promise<void> => {
         await runPrismaCli({
             serverRoot,
-            args: ["generate", "--schema", "prisma/sqlite/schema.prisma"],
-            env: {
-                ...env,
-                DATABASE_URL: prismaGenerateDatabaseUrlForProvider("sqlite"),
-            },
+            args: ["generate", "--schema", `prisma/${provider}/schema.prisma`],
+            env: { ...env, DATABASE_URL: prismaGenerateDatabaseUrlForProvider(provider) },
         });
         await writePrismaSourceSchemaStamp({
-            sourcePath: join(serverRoot, "prisma", "sqlite", "schema.prisma"),
-            generatedClientDir: join(serverRoot, "generated", "sqlite-client"),
+            sourcePath: join(serverRoot, "prisma", provider, "schema.prisma"),
+            generatedClientDir: join(serverRoot, "generated", `${provider}-client`),
         });
-    }
-    if (providers.has("mysql")) {
-        await runPrismaCli({
-            serverRoot,
-            args: ["generate", "--schema", "prisma/mysql/schema.prisma"],
-            env: {
-                ...env,
-                DATABASE_URL: prismaGenerateDatabaseUrlForProvider("mysql"),
-            },
-        });
-        await writePrismaSourceSchemaStamp({
-            sourcePath: join(serverRoot, "prisma", "mysql", "schema.prisma"),
-            generatedClientDir: join(serverRoot, "generated", "mysql-client"),
-        });
-    }
+    };
+    await ensurePrismaCliReady({ serverRoot, env });
+    // Each writes its own folder. The default client (postgres schema) is always generated.
+    await Promise.all([
+        generateDefaultClient(serverRoot, env),
+        ...(["sqlite", "mysql"] as const).filter((provider) => providers.has(provider)).map(generateFileClient),
+    ]);
     await invalidateServerTypeScriptBuildInfo({ serverRoot });
 }
 

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HappierBreadcrumb, HappierDetailPlaceContext, happierPageTextMetrics, type HappierDetailPlace } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, HappierDetailPlaceContext, happierPageTextMetrics, useHappierCollectionDetailWidth, type HappierDetailPlace } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -84,13 +84,14 @@ function sameHeaderFacts(left: DetailsPaneSlotFrame['subtitle'], right: DetailsP
     if (typeof left !== 'object' || typeof right !== 'object') return false;
     return left.length === right.length && left.every((fact, index) => {
         const other = right[index];
-        return typeof fact === 'string' || typeof other !== 'object' ? fact === other : fact.key === other.key && fact.text === other.text;
+        return typeof fact === 'string' || typeof other !== 'object' ? fact === other : fact.key === other.key && fact.text === other.text && fact.prefix === other.prefix;
     });
 }
 
-function subtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly PaneHeaderLineSegment[] {
+/** A plugin detail's facts as the pane header's line: words stay words, a fact that leads somewhere is a link. */
+export function detailsPaneSubtitleSegments(subtitle: DetailsPaneSlotFrame['subtitle']): readonly PaneHeaderLineSegment[] {
     return subtitle === undefined ? [] : typeof subtitle === 'string' ? (subtitle ? [subtitle] : [])
-        : subtitle.map(fact => typeof fact === 'string' ? fact : { text: fact.text, link: true, onPress: fact.onPress });
+        : subtitle.map(fact => typeof fact === 'string' ? fact : { text: fact.text, link: true, ...(fact.prefix === undefined ? {} : { prefix: fact.prefix }), onPress: fact.onPress });
 }
 
 /**
@@ -205,6 +206,8 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
     const actions = routeActions == null ? body?.actions : <>{body?.actions}{routeActions}</>;
     const testID = props.frame.testID ?? 'details-pane';
     // The header says the detail's path only while the page it was opened from is hidden; beside it the detail does.
+    // An item shown in another list's pane (the Inbox) has that pane's Close.
+    const inOtherListsPane = useHappierCollectionDetailWidth() !== null && props.frame.companion !== true;
     const namesPath = usePaneMainRestoreChipVisible() && Boolean(props.frame.title) && props.frame.companion !== true
         && props.frame.titlePresentation !== 'crumb';
     const [place, setPlace] = React.useState<HappierDetailPlace | null>(null);
@@ -233,13 +236,13 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                         // Each fact is its own segment, so the line wraps between facts rather than inside an id.
                         : { line: { ...(body?.subtitleLeading === undefined ? {} : { leading: body.subtitleLeading }),
                             ...(props.frame.subtitleAttention === undefined ? {} : { attention: props.frame.subtitleAttention }),
-                            segments: subtitleSegments(props.frame.subtitle) } })}
+                            segments: detailsPaneSubtitleSegments(props.frame.subtitle) } })}
                     leading={body?.leading}
                     mainRestoreChip
                     {...(namesPath ? { path: { items: place?.items ?? NO_PLACE, ruled: place?.ruled === true } } : {})}
                     actions={actions}
                     headingRef={body?.headingRef}
-                    onClose={props.store.close}
+                    onClose={inOtherListsPane ? undefined : props.store.close}
                 />
             ) : null}
             <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>

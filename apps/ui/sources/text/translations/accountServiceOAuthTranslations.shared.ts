@@ -16,6 +16,7 @@ export const en = {
         waitingApproval: 'Waiting for Home approval',
     },
     keylessDisabled: 'This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.',
+    cancelledOrRefused: 'Sign-in didn’t finish. Try again. If you didn’t cancel it, ask your administrator whether your account is allowed.',
     errors: {
         notFinished: { title: 'Sign-in didn’t finish', body: 'Try again.' },
         provider: { title: 'The provider did not complete sign-in', body: 'Start the sign-in again.' },

@@ -50,7 +50,7 @@ describe('Personal Home server artifact capability contract', () => {
     fetchRelease.mockResolvedValueOnce({ assets: [
       { name: archiveName, browser_download_url: `data:application/octet-stream;base64,${archive.toString('base64')}` },
       { name: checksumsName, browser_download_url: `data:text/plain,${encodeURIComponent(checksums)}` },
-      { name: `${checksumsName}.minisig`, browser_download_url: `data:text/plain,${encodeURIComponent(signer.sign(checksums))}` },
+      { name: `${checksumsName}.minisig2`, browser_download_url: `data:text/plain,${encodeURIComponent(signer.sign(checksums))}` },
     ] });
     const prepared = await prepareFirstPartyComponentPayloadFromGitHubRelease({
       componentId: 'happier-server', channel: 'preview', os: 'linux', arch: 'x64',

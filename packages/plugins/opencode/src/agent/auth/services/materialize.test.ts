@@ -114,7 +114,7 @@ describe('OpenCode connected-account auth materialization', () => {
       await writeFile(legacyCapabilityPath, '{"token":"legacy"}', 'utf8');
 
       const { env, configPart } = await materializeOpenCodeAuthEnvironment({
-        openaiCodex: buildOauth('openai-codex', 'profile-a', 'account-a'),
+        ...{ openaiCodex: buildOauth('openai-codex', 'profile-a', 'account-a') },
         connectedAccountMaterializationAuthority: 'qualified',
         materializationId: 'request-auth-openai',
         rootDir,
@@ -203,7 +203,7 @@ describe('OpenCode connected-account auth materialization', () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'happier-opencode-request-auth-'));
     try {
       const { env } = await materializeOpenCodeAuthEnvironment({
-        claudeSubscription: buildOauth('claude-subscription', 'profile-a', 'account-a'),
+        ...{ claudeSubscription: buildOauth('claude-subscription', 'profile-a', 'account-a') },
         connectedAccountMaterializationAuthority: 'qualified',
         materializationId: 'request-auth-anthropic',
         rootDir,
@@ -259,57 +259,17 @@ describe('OpenCode connected-account auth materialization', () => {
     }
   });
 
-  it('keeps setup tokens and direct API keys on OpenCode native auth', async () => {
-    const rootDir = await mkdtemp(join(tmpdir(), 'happier-opencode-direct-'));
-    try {
-      const setupToken = await materializeOpenCodeAuthEnvironment({
-        claudeSubscription: buildToken('claude-subscription', 'setup', 'sk-ant-oat01-setup'),
-        connectedAccountMaterializationAuthority: 'legacy_unfenced_one_shot',
-        materializationId: 'legacy-setup-token',
-        rootDir,
-      });
-      expect(JSON.parse(setupToken.env.OPENCODE_AUTH_CONTENT)).toEqual({
-        anthropic: { type: 'api', key: 'sk-ant-oat01-setup' },
-      });
-      expect(setupToken.env[OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV]).toBeUndefined();
-
-      const direct = await materializeOpenCodeAuthEnvironment({
-        openai: buildToken('openai', 'platform', 'sk-openai'),
-        anthropic: buildToken('anthropic', 'console', 'sk-anthropic'),
-        connectedAccountMaterializationAuthority: 'legacy_unfenced_one_shot',
-        materializationId: 'legacy-direct-keys',
-        rootDir,
-      });
-      expect(JSON.parse(direct.env.OPENCODE_AUTH_CONTENT)).toEqual({
-        openai: { type: 'api', key: 'sk-openai' },
-        anthropic: { type: 'api', key: 'sk-anthropic' },
-      });
-      expect(direct.env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
-      expect(direct.configPart).toEqual({
-        providers: {
-          openai: { settings: { apiKey: 'sk-openai' } },
-          anthropic: { settings: { apiKey: 'sk-anthropic' } },
-        },
-        plugins: [],
-      });
-      expect(direct.env[OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV]).toBeUndefined();
-    } finally {
-      await rm(rootDir, { recursive: true, force: true });
-    }
-  });
-
   it('keeps the qualified pre-materializer secret-free and uses only the host materialization identity', async () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'happier-opencode-qualified-direct-'));
     try {
       const { env } = await materializeOpenCodeAuthEnvironment({
-        openai: buildToken('openai', 'platform-profile-must-not-own-identity', 'sk-openai-must-not-leak'),
-        anthropic: buildToken('anthropic', 'anthropic-profile-must-not-own-identity', 'sk-anthropic-must-not-leak'),
+        ...{
+          openai: buildToken('openai', 'platform-profile-must-not-own-identity', 'sk-openai-must-not-leak'),
+          anthropic: buildToken('anthropic', 'anthropic-profile-must-not-own-identity', 'sk-anthropic-must-not-leak'),
+        },
         connectedAccountMaterializationAuthority: 'qualified',
         materializationId: 'host-materialization-identity',
         rootDir,
-      } as Parameters<typeof materializeOpenCodeAuthEnvironment>[0] & {
-        connectedAccountMaterializationAuthority: 'qualified';
-        materializationId: string;
       });
 
       expect(env).toMatchObject({
@@ -338,7 +298,7 @@ describe('OpenCode connected-account auth materialization', () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'happier-opencode-no-leak-'));
     try {
       const materialized = await materializeOpenCodeAuthEnvironment({
-        openaiCodex: buildOauth('openai-codex', 'profile-a', 'account-a'),
+        ...{ openaiCodex: buildOauth('openai-codex', 'profile-a', 'account-a') },
         connectedAccountMaterializationAuthority: 'qualified',
         materializationId: 'qualified-no-leak',
         rootDir,
@@ -360,7 +320,7 @@ describe('OpenCode connected-account auth materialization', () => {
     try {
       const materializeIdentity = async (profileId: string, accountId: string) => (
         await materializeOpenCodeAuthEnvironment({
-          openaiCodex: buildOauth('openai-codex', profileId, accountId),
+          ...{ openaiCodex: buildOauth('openai-codex', profileId, accountId) },
           connectedAccountMaterializationAuthority: 'qualified',
           materializationId: 'logical-pool-a',
           rootDir,
@@ -380,7 +340,7 @@ describe('OpenCode connected-account auth materialization', () => {
     try {
       const materializeIdentity = async (profileId: string, accountId: string, now: number) => (
         await materializeOpenCodeAuthEnvironment({
-          openaiCodex: buildOauth('openai-codex', profileId, accountId, now, `-rotation-${now}`),
+          ...{ openaiCodex: buildOauth('openai-codex', profileId, accountId, now, `-rotation-${now}`) },
           connectedAccountMaterializationAuthority: 'qualified',
           materializationId: profileId,
           rootDir,
@@ -395,20 +355,6 @@ describe('OpenCode connected-account auth materialization', () => {
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
-  });
-
-  it('fails closed for unsupported credential kinds', () => {
-    const invalidOpenAi = buildOauth('openai-codex', 'profile-a', 'account-a');
-    expect(() => buildOpenCodeAuthContent({
-      openai: { ...invalidOpenAi, serviceId: 'openai' },
-      connectedAccountMaterializationAuthority: 'legacy_unfenced_one_shot',
-    })).toThrow(/API key/i);
-  });
-
-  it('does not admit raw records without the exact legacy one-shot authority', () => {
-    expect(buildOpenCodeAuthContent({
-      openai: buildToken('openai', 'platform', 'sk-must-not-be-admitted'),
-    })).toBe('{}');
   });
 
   it('does not admit request-auth authority without the qualified discriminator', async () => {

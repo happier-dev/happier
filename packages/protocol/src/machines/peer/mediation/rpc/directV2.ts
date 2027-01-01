@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 
@@ -21,7 +22,7 @@ export const PeerMachineRpcDirectRequestV2Schema = lazyZodSchema(() => z.strictO
   endpointFingerprint: z.string().check(z.minLength(1)),
 }));
 
-export const PeerMachineRpcDirectResponseV2Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+export const PeerMachineRpcDirectResponseV2Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({
     v: z.literal(2),
     ok: z.literal(true),
@@ -42,7 +43,7 @@ export const PeerMachineRpcDirectResponseV2Schema = lazyZodSchema(() => z.discri
     method: z.string().check(z.minLength(1)),
     reasonCode: PeerMachineRpcDirectFallbackReasonCodeV1Schema,
   }),
-]));
+])));
 
 export type PeerMachineRpcDirectRequestV2 = z.infer<typeof PeerMachineRpcDirectRequestV2Schema>;
 export type PeerMachineRpcDirectResponseV2 = z.infer<typeof PeerMachineRpcDirectResponseV2Schema>;

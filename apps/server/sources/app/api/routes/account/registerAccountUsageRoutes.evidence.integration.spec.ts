@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { request as requestHttp } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
+import { seedCountedUsageFacts as seedCountedFacts } from '@/testkit/countedUsageFacts';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests, pauseSqliteRequest } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -10,25 +12,6 @@ import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 const query = { granularity: 'day', includeSeries: true };
 const payload = { queries: [query], contributionQueries: [query], sessionQueries: [query] };
 const acceptEvidence = 'application/x-ndjson; contribution-projection=evidence';
-
-async function seedCountedFacts(accountId: string, execution: 'outside' | 'happier',
-    rows: ReadonlyArray<{ id: string; observedAtMs: number; sessionId?: string; turnId?: string }>) {
-    const { usageCountedAmountMask, usageCountedSourceIdentity } = await import('@/app/usage/counted/usageCountedRow');
-    const conversation = await db.usageCountedConversation.create({ data: {
-        accountId, id: randomUUID(), generation: randomUUID(), subject: '[]', written: 1, counted: 1, firstCount: false,
-    } });
-    const path = execution === 'outside' ? 'native' : 'runtime';
-    const facts = rows.map(row => ({ accountId, conversationId: conversation.id, contributionId: row.id,
-        observedAt: new Date(row.observedAtMs), createdAt: new Date(row.observedAtMs), lastAt: new Date(row.observedAtMs),
-        inputTokens: 3, totalTokens: 3, events: 1, contributions: 1, estimatedPicoUsd: 100_000_000_000n,
-        sessionId: row.sessionId, turnId: row.turnId }));
-    const dimensions = { path, execution, publicEligible: false, currency: 'USD', modelId: 'claude-haiku-4-5', agentId: 'codex' };
-    const first = { ...facts[0]!, ...dimensions };
-    const amountMask = usageCountedAmountMask(first);
-    const source = await db.usageCountedSource.create({ data: { accountId, ...dimensions,
-        identity: usageCountedSourceIdentity(first, amountMask), amountMask } });
-    await db.usageCounted.createMany({ data: facts.map(row => ({ ...row, sourceId: source.id })) });
-}
 
 const isDetailSelect = ({ rawSql }: { rawSql?: string }) => rawSql?.includes('AS "contributionId"') === true
     && rawSql.includes('ORDER BY') && rawSql.includes('"UsageCounted"');
@@ -50,20 +33,34 @@ describe('counted Usage evidence delivery', () => {
         await seedCountedFacts(account.id, 'outside', outside);
         expect(await db.usageCounted.count({ where: { accountId: account.id } })).toBe(outside.length);
         let detailRowsFromDatabase = 0;
+        const chartRowsPerStatement: number[] = [];
+        const chartTimeBoundsPerStatement: number[] = [];
+        const dayMs = 86_400_000;
+        const datedQuery = { ...query, dateRange: { startMs: 0, endMs: 5 * dayMs + 36 * 900_000 } };
         const stop = observeSqliteRequests({ after(request, result) {
-            if (isDetailSelect(request) && Array.isArray(result)) detailRowsFromDatabase += result.length;
+            if (!Array.isArray(result)) return;
+            if (isDetailSelect(request)) detailRowsFromDatabase += result.length;
+            if (request.rawSql?.includes('"usageGroups"')) {
+                const chartRows = result.filter(row => Number(row.shape) === 1).length;
+                if (chartRows) {
+                    chartRowsPerStatement.push(chartRows);
+                    // SQLite chooses the first index bound for each side. Repeating the original
+                    // date range here makes each chart statement walk the whole period.
+                    chartTimeBoundsPerStatement.push([...request.rawSql.matchAll(/f\."observedAt"\s*(?:>=|<)\s*\?/g)].length);
+                }
+            }
         } });
         try {
             await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
-                    headers: { 'x-test-user-id': account.id, accept: acceptEvidence }, payload });
+                    headers: { 'x-test-user-id': account.id, accept: acceptEvidence },
+                    payload: { queries: [datedQuery], contributionQueries: [datedQuery], sessionQueries: [datedQuery] } });
                 expect(response.statusCode).toBe(200);
                 const frames = response.body.trim().split('\n').map(parseLine);
                 expect(frames.flatMap(frame => frame.results)).toMatchObject([{ value: { totals: {
                     eventCount: outside.length, tokens: { total: outside.length * 3 },
                 } } }]);
                 const summary = frames.flatMap(frame => frame.results)[0];
-                const dayMs = 86_400_000;
                 expect.soft(summary).toMatchObject({ value: { summary: { execution: { groups: [{
                     execution: 'outside', tokens: outside.length * 3,
                     buckets: [95, 96, 96, 96, 96, 34].map((facts, day) => ({ bucketStartMs: day * dayMs,
@@ -71,8 +68,52 @@ describe('counted Usage evidence delivery', () => {
                 }] } } } });
                 expect.soft(frames.flatMap(frame => frame.contributionPages ?? [])).toMatchObject([{ totalCount: 0, rows: [] }]);
                 expect(detailRowsFromDatabase).toBe(0);
+                expect(chartRowsPerStatement).toEqual([1, 1, 1, 1, 1, 1]);
+                expect(chartTimeBoundsPerStatement).toEqual([2, 2, 2, 2, 2, 2]);
             });
         } finally { stop(); }
+    });
+
+    it('returns a complete Session breakdown for 1,000 Sessions with Usage', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const sessions = Array.from({ length: 1_000 }, (_, i) => ({
+            id: `usage-scale-${i}`, accountId: account.id, tag: `scale-${i}`, metadata: '{}',
+        }));
+        await db.session.createMany({ data: sessions });
+        await seedCountedFacts(account.id, 'happier', sessions.map(({ id }, index) => ({
+            id, sessionId: id, observedAtMs: (index + 1) * 900_000,
+        })));
+        // Counted history can carry an id even when Session access can no longer admit it.
+        await db.session.delete({ where: { id: sessions.at(-1)!.id } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const read = async (options: object) => {
+                const started = performance.now();
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                    headers: { 'x-test-user-id': account.id }, payload: { queries: [{ granularity: 'day', includeSeries: false, ...options }] } });
+                const elapsedMs = performance.now() - started;
+                expect(response.statusCode, response.body).toBe(200);
+                return { elapsedMs, bytes: Buffer.byteLength(response.body),
+                    result: UsageAnalyticsQueryBatchResponseSchema.parse(response.json()).results[0] };
+            };
+            const scoped = { filters: { sessionIds: sessions.slice(0, 3).map(({ id }) => id) } };
+            const all = { breakdowns: ['session'], topLimit: Number.MAX_SAFE_INTEGER };
+            const warmScoped = await read(scoped);
+            const warmAll = await read(all);
+            expect(warmScoped.result).toMatchObject({ value: { totals: { tokens: { total: 9 } } } });
+            const samples = [];
+            for (let i = 0; i < 5; i++) {
+                const narrow = await read(scoped);
+                const broad = await read(all);
+                samples.push({ scopedMs: narrow.elapsedMs, breakdownMs: broad.elapsedMs, scopedBytes: narrow.bytes, breakdownBytes: broad.bytes });
+            }
+            console.info('Former worker Usage route (SQLite, 3 / 1000 Sessions)', JSON.stringify(samples));
+            expect(warmAll.result).toMatchObject({ value: { coverage: { ranked: expect.arrayContaining([
+                { dimension: 'session', complete: true, totalEntries: 1_000, returnedEntries: 1_000 },
+            ]) } } });
+            const rows = warmAll.result && 'value' in warmAll.result ? warmAll.result.value.breakdowns?.session : undefined;
+            expect(rows).toHaveLength(1_000);
+            expect(new Set(rows?.map(row => row.key))).toEqual(new Set(sessions.map(session => session.id)));
+        });
     });
 
     it('keeps the accounting buckets for Coach evidence when ordinary series are disabled', async () => {
@@ -90,6 +131,77 @@ describe('counted Usage evidence delivery', () => {
                 }] }] } },
             } }]);
         });
+    });
+
+    it('slices counted context acquisition without changing the latest values', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const dayMs = 86_400_000;
+        const size = 4_103;
+        await seedCountedFacts(account.id, 'outside', Array.from({ length: size }, (_, i) =>
+            ({ id: 'context-' + i, observedAtMs: i < 2_500 ? 100 : dayMs + 100 })));
+        await db.$executeRaw`
+            UPDATE "UsageCounted" SET "contextCreatedAt" = "createdAt", "contextOrderId" = "contributionId",
+                "contextUsedTokens" = CASE WHEN "observedAt" < ${dayMs} THEN 10 ELSE 20 END,
+                "contextWindowTokens" = CASE WHEN "observedAt" < ${dayMs} THEN 100 ELSE 200 END
+            WHERE "accountId" = ${account.id}`;
+        const pageSizes: number[] = [];
+        const stop = observeSqliteRequests({ after({ rawSql }, result) {
+            if (rawSql?.includes('AS "contextId"') && Array.isArray(result)) pageSizes.push(result.length);
+        } });
+        try {
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch',
+                    headers: { 'x-test-user-id': account.id }, payload: { queries: [query] } });
+                expect(response.statusCode).toBe(200);
+                expect(parseLine(response.body).results).toMatchObject([{ value: {
+                    totals: { eventCount: size, context: { usedTokens: 20, windowTokens: 200 } },
+                    series: [{ context: { usedTokens: 10, windowTokens: 100 } },
+                        { context: { usedTokens: 20, windowTokens: 200 } }],
+                } }]);
+                expect(pageSizes).toEqual([2048, 2048, 7]);
+            });
+        } finally { stop(); }
+    });
+
+    it('stops counted detail after the socket closes during a page', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const size = 4_103;
+        await seedCountedFacts(account.id, 'outside', Array.from({ length: size }, (_, i) =>
+            ({ id: 'disconnect-' + i, observedAtMs: i })));
+        let pages = 0;
+        const closed = Promise.withResolvers<void>();
+        const reached = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const stop = observeSqliteRequests({ async after(request) {
+            if (!isDetailSelect(request) || ++pages !== 1) return;
+            reached.resolve();
+            await release.promise;
+        } });
+        try {
+            await withAuthenticatedTestApp(app => {
+                app.addHook('onRequest', (_request, reply, done) => {
+                    reply.raw.once('close', closed.resolve);
+                    done();
+                });
+                registerAccountUsageRoutes(app);
+            }, async app => {
+                const address = await app.listen({ host: '127.0.0.1', port: 0 });
+                const client = requestHttp(address + '/v2/usage/query-batch', { method: 'POST', headers: {
+                    'content-type': 'application/json', 'x-test-user-id': account.id, accept: 'application/x-ndjson',
+                } }, response => response.resume());
+                client.on('error', () => {});
+                client.end(JSON.stringify(payload));
+                try {
+                    await reached.promise;
+                    client.destroy();
+                    await closed.promise;
+                } finally {
+                    client.destroy();
+                    release.resolve();
+                }
+            });
+            expect(pages).toBe(1);
+        } finally { release.resolve(); stop(); }
     });
 
     it('streams the summary during the detail read and keeps only exact Session-turn evidence', async () => {

@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { Machine, MachineMetadata } from '../types';
@@ -10,6 +11,8 @@ import { MachineUpdateMetadataResponseSchema } from '@happier-dev/protocol/machi
 import { parseMachinePublishedMetadataV1, StoredMachinePublishedMetadataV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { MachineFinitePolicyFieldV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { MachineServiceWatchesFieldV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
+
+const machineMetadataUpdateAnswer = answerReader(MachineUpdateMetadataResponseSchema);
 
 export type MachineMetadataChange = Readonly<{
   serviceWatchesChanged: boolean;
@@ -121,7 +124,7 @@ export async function publishMachineMetadataOnce(context: MachineMetadataPublica
     return snapshot.status === 'ready' ? { ...snapshot, status: 'conflict' } : snapshot;
   }
   const published = prepareMachineMetadataPublication(codec, input, machine);
-  const answer = MachineUpdateMetadataResponseSchema.parse(await emitSocketWithAck({
+  const answer = machineMetadataUpdateAnswer.parse(await emitSocketWithAck({
     socket: context.socket, event: 'machine-update-metadata', timeoutMs: null, payload: {
       machineId: machine.id, metadata: codec.encodeStored(published), expectedVersion: input.expectedMetadataVersion,
       expectedDataEncryptionKey: context.expectedDataEncryptionKey,

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { ProjectTrustMutationRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
@@ -78,7 +80,6 @@ import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/v
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
 import { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
@@ -637,7 +638,7 @@ it('uses the admitted Member’s own comparison through detached Review and Work
     const serverId = configuration.activeServerId;
     const serverUrl = configuration.serverUrl;
     const target = { kind: 'machine', machineId: f.machineId, project: { machineId: f.machineId, directory: cwd } } as const;
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const signedFreshRequest = 'member-signed-fresh';
     let signedFreshCaptures = 0;
     const direct: MachineActionDirectTargetTransport = {
@@ -1246,7 +1247,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
     const foreignSession = 'c222222222222222222222222';
     const sharedSession = 'c333333333333333333333333';
     let sharedAccess: 'edit' | 'view' | 'none' = 'edit';
-    const signingKeys = nacl.sign.keyPair();
+    const signingKeys = installationKeyPairFixture();
     const nativeRoots = new Map<string, typeof root>();
     const nativeSessionReads = new Map<string, number>();
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -1371,7 +1372,7 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
         const admission = f.authorizeRequest.mock.results.at(-1);
         expect(admission?.type).toBe('return');
         await expect(admission?.value).resolves.toMatchObject({
-          ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, admissionPredicate: 'machine_admission',
+          ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, admissionPredicate: 'requester_workspace_placement',
         });
       }
 

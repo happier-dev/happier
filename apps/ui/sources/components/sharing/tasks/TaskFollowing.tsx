@@ -5,7 +5,10 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import type { SessionViewEmbeddedPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { projectSessionBlockedSurfacePresentation } from '@/components/sessions/shell/sessionBlockedSurfaceState';
+import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
+import { OnTaskPageContext } from '@/components/sessions/work/sessionWorkTaskItems';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -16,7 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
+import { readBlockedSessionContentAvailability, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -118,7 +121,7 @@ function Face({ follower }: Readonly<{ follower: TaskFollower }>) {
 function ScreenBar({ agentId, title, working }: Readonly<{ agentId: string | null; title: string; working?: React.ReactNode }>) {
     return <View style={styles.bar}>
         {agentId ? <AgentIcon agentId={agentId} size={16} /> : null}
-        <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.barTitle}>{title}</Text>
+        <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={styles.barTitle}>{title}</Text>
         {working}
     </View>;
 }
@@ -135,17 +138,30 @@ export function readLeaveSentence(followers: readonly TaskFollower[] | null): st
     return able.length === 0 ? t('sessionWork.cameBack.person.leaveAlone') : t('sessionWork.cameBack.person.leaveShared', namesOf(able));
 }
 
+/** The Session's own transcript, only to look at. */
+export function TaskSessionContent({ session: { sessionId, serverId }, transcriptViewport }: Readonly<{
+    session: SessionAddress;
+    transcriptViewport?: SessionViewEmbeddedPresentation['transcriptViewport'];
+}>) {
+    // Its transcript is not the Task's page: how far it has moved says nothing about the page's own head.
+    return <PaneHeaderScrollIsolation><OnTaskPageContext.Provider value>
+        <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} transcriptViewport={transcriptViewport} /></React.Suspense>
+    </OnTaskPageContext.Provider></PaneHeaderScrollIsolation>;
+}
+
 /** The Task's Session at work, as its own transcript shows it. The whole screen opens the Session. */
-export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label: string; onOpen: () => void }>) {
+export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label: string; onOpen: () => void; height?: number;
+    /** What the screen is headed with instead of the Session's own title. */
+    title?: string }>) {
     const { serverId, sessionId } = props.session;
     const { session, awareness } = useSessionAwareness(sessionId, serverId);
     const state = session && awareness ? presentSessionAwarenessV1({ ...awareness, viewer: session.viewer }).state : null;
     return <View>
-        <OpenScreen testID="task-person:live-screen" height={252}>
-            <ScreenBar agentId={session ? readSessionPresentationAgentId(session) : null} title={sessionDisplayTitle(session ?? null, serverId) ?? t('common.loading')}
+        <OpenScreen testID="task-person:live-screen" height={props.height ?? 252}>
+            <ScreenBar agentId={session ? readSessionPresentationAgentId(session) : null} title={props.title ?? sessionDisplayTitle(session ?? null, serverId) ?? t('common.loading')}
                 working={state === 'thinking' || state === 'background_active' ? <ActivitySpinner size="small" animationEnabled={awareness?.freshness === 'live'} /> : undefined} />
             <View style={styles.live} pointerEvents="none" aria-hidden>
-                <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>
+                <TaskSessionContent session={props.session} />
             </View>
         </OpenScreen>
         <HappierPressable testID="task-person:open-session" accessibilityRole="link" accessibilityLabel={props.label} onPress={props.onOpen} style={styles.hit} />
@@ -181,7 +197,7 @@ export function TaskFollowedLine(props: Readonly<{ followers: readonly TaskFollo
     const line = <><Icon name={shared || sharedWithOthers ? 'eye' : 'lock'} size={14} color={theme.colors.text.secondary} /><Text variant="meta" style={styles.lineWords}>{words}</Text></>;
     return <View testID="task-person:followed" style={styles.followed}>
         <View style={styles.line}>
-            {followers.length > 0 ? <HappierPressable testID="task-person:followers" accessibilityRole="button" accessibilityState={{ expanded: open }}
+            {followers.length > 0 ? <HappierPressable testID="task-person:followers" accessibilityRole="button" expanded={open}
                 accessibilityLabel={words} onPress={() => setOpen(value => !value)} style={styles.lineSaid}>{line}</HappierPressable>
                 : <View style={styles.lineSaid}>{line}</View>}
             {shared || sharedWithOthers ? <StopSharing pressed={pressed} byHand={props.losesView.length === 0} onStop={stop} onSharing={props.onSharing} />
@@ -205,7 +221,8 @@ function useSharingPress(losesView: readonly VisibleTaskRecipient[], onStop: Sto
     const stop = async () => {
         const people = losesView.map(({ principal, name }) => {
             const { key, displayName } = presentSharePrincipal({ ref: principal, name });
-            return { id: key, name: displayName };
+            // The dialog draws the face of this id: the same one as on the page.
+            return { id: principal.kind === 'account' ? principal.accountId : key, name: displayName };
         });
         if (await Modal.confirm(t('sessionWork.cameBack.person.stopAsk'), t('sessionWork.cameBack.person.stopAskWhy'), {
             destructive: true, confirmText: t('sessionWork.cameBack.person.stopNow'),
@@ -237,8 +254,8 @@ export function TaskReadAlongLine({ locked }: Readonly<{ locked?: SessionAddress
 
 function LockedReason({ session: address }: Readonly<{ session: SessionAddress }>) {
     const { session } = useSessionAwareness(address.sessionId, address.serverId);
-    const availability = session ? readSessionContentAvailability(session) : 'ready';
-    if (availability === 'ready') return null;
+    const availability = session ? readBlockedSessionContentAvailability(readSessionContentAvailability(session)) : null;
+    if (availability === null) return null;
     return <Text variant="meta" style={styles.lineWords}>{`· ${projectSessionBlockedSurfacePresentation({ kind: 'content_blocked', availability }, { collaborationAvailable: false }).title}`}</Text>;
 }
 

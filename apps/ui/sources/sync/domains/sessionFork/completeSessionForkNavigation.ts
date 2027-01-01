@@ -3,8 +3,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionMetadataLayoutVersion } from '@/sync/domains/session/parsePlainSessionPayload';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { getSessionDraftSnapshot, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { sync } from '@/sync/sync';
 import { requireLocalSessionVisibleForRoute } from '@/sync/runtime/orchestration/serverScopedRpc/localSessionRouteReadiness';
@@ -19,6 +19,7 @@ export type CompleteSessionForkNavigationParams = Readonly<{
     childSessionId: string;
     parentSessionId: string;
     serverId?: string | null;
+    accountLifetime: ServerAccountScopeLifetime | null;
     navigate: (childSessionId: string, options?: ForkNavigationOptions) => void | Promise<void>;
     acknowledgedDraftFallback?: Readonly<{
         forkPoint: SessionForkPoint;
@@ -44,16 +45,20 @@ function isExpectedForkChild(session: Session, parentSessionId: string): boolean
 }
 
 function writeRestoredDraft(input: Readonly<{ childSessionId: string; parentSessionId: string; text: string;
-    sourceMessageId?: string | null; serverId?: string | null; accountLifetime?: ServerAccountScopeLifetime }>): void {
+    sourceMessageId?: string | null; accountLifetime: ServerAccountScopeLifetime | null;
+    sourceAccountLifetime?: ServerAccountScopeLifetime }>): void {
     try {
-        if (input.accountLifetime && !input.accountLifetime.isCurrent()) return;
-        const activeScope = input.accountLifetime?.scope ?? getActiveServerAccountScope();
-        if (!activeScope) return;
-        const scope = input.accountLifetime?.scope
-            ?? { serverId: normalizeServerId(input.serverId) ?? activeScope.serverId, accountId: activeScope.accountId };
+        const account = input.accountLifetime;
+        if (!account?.isCurrent()) return;
+        const scope = account.scope;
+        const sourceAccount = input.sourceAccountLifetime;
+        if (sourceAccount && sourceAccount !== account
+            && (!areServerAccountScopesEqual(scope, sourceAccount.scope) || !sourceAccount.isCurrent())) return;
         if (getSessionDraftSnapshot(scope, { kind: 'session', sessionId: input.childSessionId })) return;
         const source = input.sourceMessageId
-            ? storage.getState().sessionMessages[input.parentSessionId]?.messagesById[input.sourceMessageId] : null;
+            ? readStoredSessionTranscriptForAddress(storage.getState(), {
+                serverId: scope.serverId, sessionId: input.parentSessionId,
+            })?.messagesById[input.sourceMessageId] : null;
         const draft = hydrateComposerDraftReferencesFromMessage({ text: input.text,
             meta: source?.kind === 'user-text' ? source.meta : undefined });
         writeExistingSessionDraft({
@@ -94,7 +99,7 @@ export async function completeSessionForkNavigation(
             ...params,
             text: draft.text,
             sourceMessageId: draft.sourceMessageId,
-            accountLifetime: draft === fallback ? fallback?.accountLifetime : undefined,
+            sourceAccountLifetime: draft === fallback ? fallback?.accountLifetime : undefined,
         });
     }
     await params.navigate(

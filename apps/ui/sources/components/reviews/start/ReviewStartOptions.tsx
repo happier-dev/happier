@@ -9,12 +9,14 @@ import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { FieldErrorText, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { Text } from '@/components/ui/text/Text';
 import type { ReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import { t } from '@/text';
 
@@ -36,6 +38,8 @@ export type ReviewStartOptionsProps = Readonly<{
   /** Fixing and reviewing again needs a reviewer that works by itself: people are asked once. */
   improvable?: boolean;
   walkthrough: boolean;
+  /** How many times Improve goes round: what stands here is what Start uses. Without `onChange` a start is under way and it only reads. */
+  automaticFixRounds?: Readonly<{ text: string; noLimit: boolean; invalid: boolean; onChange?: (text: string) => void }>;
   /** Null when what this start returns has no place for a walkthrough, so nothing is asked. */
   onWalkthroughChange: ((walkthrough: boolean) => void) | null;
   /**
@@ -84,10 +88,11 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     props.counts?.length ? t('reviewWalkthrough.start.countFiles') : null,
   ].filter(value => value !== null);
   const onThenChange = props.onThenChange;
+  const fixRounds = props.then === 'improve' && onThenChange ? props.automaticFixRounds : undefined;
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [...(onThenChange ? [{
     key: 'review.start.then',
     title: t('reviewWalkthrough.start.then'),
-    description: 'review.start.then — Choose what follows the Review with {value: "report" | "fix" | "improve"}.',
+    description: `review.start.then — Choose what follows the Review with {value: ${thenOptions.map(option => `"${option.id}"`).join(' | ')}}.`,
     invoke: (input: PluginUiJsonValueV1 | undefined) => {
       if (!isJsonObject(input)) return false;
       const option = thenOptions.find(option => option.id === input.value);
@@ -126,8 +131,10 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
             accessibilityLabel={t('reviewWalkthrough.start.then')}>
             {thenOptions.map((option, index) => <Item key={option.id} testID={`review-start-then:${option.id}`}
               title={option.label} subtitle={option.line} subtitleLines={0} showChevron={false} showDivider={false}
-              leftElement={<HappierRadioMark selected={props.then === option.id} disabled={props.disabled} theme={radioTheme} />}
+              icon={<HappierRadioMark selected={props.then === option.id} disabled={props.disabled} theme={radioTheme} />}
               accessibilityRole="radio" accessibilityChecked={props.then === option.id} itemGroupRadioIndex={index} selected={props.then === option.id} selectedFill={false}
+              bottomElement={option.id === 'improve' && fixRounds ? <ReviewStartFixRounds rounds={fixRounds} disabled={props.disabled} /> : undefined}
+              bottomElementInset="text" bottomElementOutsidePressable
               disabled={props.disabled} onPress={() => { void commands.invoke('review.start.then', { value: option.id }); }} />)}
           </ItemGroup>
         </ListPresentationProvider>
@@ -200,6 +207,22 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     </View>
     </HappierBodyEdgeContext.Provider>
   );
+}
+
+/** How many times it fixes and reviews again, under the choice it belongs to and on that choice's own text edge. */
+function ReviewStartFixRounds({ rounds, disabled }: Readonly<{ rounds: NonNullable<ReviewStartOptionsProps['automaticFixRounds']>; disabled?: boolean }>) {
+  const label = t('reviewImprove.improveTimes');
+  const refusal = rounds.invalid ? t('workflows.editor.wholeNumberRequired') : undefined;
+  return <View style={styles.fixRounds}>
+    <View style={styles.fixRoundsLine}>
+      <Text variant="body" style={styles.fixRoundsLabel}>{label}</Text>
+      <FieldTextInput testID="review-start-automatic-fix-rounds" accessibilityLabel={`${label}, ${t('reviewImprove.improve')}`}
+        value={rounds.text} onChangeText={text => rounds.onChange?.(text)} editable={!disabled && rounds.onChange !== undefined} inputMode="numeric" style={styles.fixRoundsField}
+        placeholder={rounds.noLimit ? t('planSurface.noLimit') : undefined}
+        placeholderIsValue invalid={rounds.invalid} accessibilityHint={refusal} />
+    </View>
+    {refusal === undefined ? null : <FieldErrorText testID="review-start-automatic-fix-rounds.error">{refusal}</FieldErrorText>}
+  </View>;
 }
 
 function ReviewStartCountRow({ count, disabled }: Readonly<{ count: ReviewStartCount; disabled?: boolean }>) {
@@ -282,4 +305,9 @@ function ReviewStartNarratorRow(props: Readonly<{ narrator: NonNullable<ReviewWa
 
 const styles = StyleSheet.create((theme) => ({
   advanced: { paddingBottom: theme.space.s8 },
+  fixRounds: { gap: theme.space.s4 },
+  fixRoundsLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s4 },
+  fixRoundsLabel: { color: theme.colors.text.primary },
+  // Room for "No limit" in every language; the number itself is short.
+  fixRoundsField: { width: 148 },
 }));

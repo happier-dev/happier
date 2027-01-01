@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { projectPortableSessionSetupV1 } from '../artifacts/portableStartArtifactsV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -43,7 +44,7 @@ const unresolvedSchema = lazyZodSchema(() => z.strictObject({
   dependencyId: z.optional(WorkflowSessionCaptureItemIdV1Schema),
   inputName: z.optional(WorkflowInputNameSchema),
 }));
-export const WorkflowSessionCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowSessionCaptureResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   kind: z.literal('session'),
   status: z.enum(['ready', 'needs_review']),
   name: WorkflowDefinitionTitleV1Schema,
@@ -60,7 +61,7 @@ export const WorkflowSessionCaptureResultV1Schema = lazyZodSchema(() => z.strict
   unresolved: z.array(unresolvedSchema),
   provenance: WorkflowSessionCaptureProvenanceV1Schema,
 }).check(z.refine(value => value.status === 'ready'
-  ? value.definition !== null && value.unresolved.length === 0 : value.unresolved.length > 0)));
+  ? value.definition !== null && value.unresolved.length === 0 : value.unresolved.length > 0))));
 export type WorkflowSessionCaptureResultV1 = z.infer<typeof WorkflowSessionCaptureResultV1Schema>;
 
 type DraftRequest = Extract<WorkflowSessionCaptureRequestV1, { itemIds: string[] }>;

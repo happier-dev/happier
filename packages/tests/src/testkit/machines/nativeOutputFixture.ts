@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import { registerDaemonMachineIsolationRpcHandlers } from '../../../../../apps/cli/src/rpc/handlers/daemonMachineIsolation';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { listMachineVitalsSummariesV1 } from '@happier-dev/protocol/machines/vitals/listMachineVitalsSummariesV1';
@@ -74,6 +76,10 @@ export async function createNativeOutputFixture() {
         return { status: 'applied', metadata, metadataVersion };
       },
     };
+    registerDaemonMachineIsolationRpcHandlers(manager, { target: () => target,
+      captureMetadataPort: () => port,
+      validateConfiguredSandboxes: async () => { throw new Error('The isolation policy has no native sandbox references'); },
+    });
     const roles = createMachineRolesRuntime({ port }); cleanup.push(() => roles.stop()); await roles.reload();
     registerDaemonMachineRolesRpcHandlers(manager, { roles, target: () => target });
     registerDaemonMachineAgentIsolationRpcHandlers(manager, { target: () => target,
@@ -87,7 +93,7 @@ export async function createNativeOutputFixture() {
       accountId: target.custodianAccountId, observation: scheduled });
 
     const invoke = (actionId: ActionId, input: unknown) => invokeNativeOutput(manager, actionId, input);
-    return { target: inputTarget, resources, roles, invoke,
+    return { target: inputTarget, resources, roles, invoke, readIsolation: () => getMachineIsolationV1(port),
       summaries: () => listMachineVitalsSummariesV1({ machines: [{ machineId: target.machineId,
         name: 'Native contract fixture', online: true, resources: { vitals: { state: 'reporting' },
           ...(sampler.host() ? { host: sampler.host()! } : {}) } }],
@@ -110,6 +116,12 @@ export const nativeOutputCases = new Map<ActionId, NativeCase>([
   } }],
   ['machines.roles.set', { input: f => ({ ...f.target, expectedPolicy: { active: [] },
     expectedMetadataVersion: 1, policy: { active: [] } }) }],
+  ['machines.isolation.set', { input: async f => {
+    const current = await f.readIsolation();
+    if (current.status !== 'ready') throw new Error('Fixture isolation metadata unavailable');
+    return { ...f.target, expectedMetadataVersion: current.metadataVersion, expectedPolicy: current.policy,
+      policy: { ...current.policy, agentNativeSandboxEnabled: !current.policy.agentNativeSandboxEnabled } };
+  } }],
   ['machines.agentIsolation.status', { input: f => f.target }],
   // A Machine without configured isolation effects settles inside the real
   // domain owner; this is its declared terminal outcome, after RPC admission.

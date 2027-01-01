@@ -257,6 +257,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
   port?: number;
+  hostName?: string;
   connectTimeoutSec?: number;
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
@@ -290,6 +291,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
     knownHostsMode: params.knownHostsMode,
     auth: params.auth,
     port: params.port,
+    hostName: params.hostName,
     connectTimeoutSec: params.connectTimeoutSec,
     serverAliveIntervalSec: params.serverAliveIntervalSec,
     serverAliveCountMax: params.serverAliveCountMax,
@@ -326,6 +328,7 @@ export async function transferOpenSshFile(params: Readonly<{
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
   port?: number;
+  hostName?: string;
   connectTimeoutSec?: number;
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
@@ -345,6 +348,7 @@ export async function transferOpenSshFile(params: Readonly<{
     knownHostsMode: params.knownHostsMode,
     auth: params.auth,
     port: params.port,
+    hostName: params.hostName,
     connectTimeoutSec: params.connectTimeoutSec,
     serverAliveIntervalSec: params.serverAliveIntervalSec,
     serverAliveCountMax: params.serverAliveCountMax,

@@ -29,7 +29,7 @@ export { BotTemplateInstanceSchema, BotTemplateInstanceV1Schema, BotTemplateInst
 export { BOT_TEMPLATE_ACTION_IDS_V1 } from './botTemplateActionIdsV1.js';
 export const BotTemplateActionIdV1Schema = lazyZodSchema(() => z.enum(BOT_TEMPLATE_ACTION_IDS_V1));
 export type BotTemplateActionIdV1 = z.infer<typeof BotTemplateActionIdV1Schema>;
-export const BotTemplateDraftInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const BotTemplateAuthoredDraftInputV1Schema = lazyZodSchema(() => z.strictObject({
   sourceSessionRef: BotTemplateSourceSessionRefV1Schema,
   draftArtifactId: z.optional(ArtifactCreateIdV1Schema),
   /** The owner for a new draft. Existing drafts keep their admitted owner. */
@@ -40,6 +40,14 @@ export const BotTemplateDraftInputV1Schema = lazyZodSchema(() => z.strictObject(
   expectedRevision: z.optional(ArtifactRevisionV1Schema),
   content: BotTemplateContentV1AuthoringSchema, candidates: z.optional(BotTemplateCandidatesV1Schema),
 }));
+export type BotTemplateAuthoredDraftInputV1 = z.infer<typeof BotTemplateAuthoredDraftInputV1Schema>;
+export const BotTemplateDraftInputV1Schema = lazyZodSchema(() => z.union([
+  BotTemplateAuthoredDraftInputV1Schema,
+  z.strictObject({
+    sourceSessionRef: BotTemplateSourceSessionRefV1Schema,
+    messageIds: z.array(z.string().check(z.trim(), z.minLength(1))),
+  }),
+]));
 export const BotTemplateReleaseInputV1Schema = lazyZodSchema(() => z.strictObject({
   draftArtifactId: ArtifactCreateIdV1Schema, expectedRevision: ArtifactRevisionV1Schema,
   version: BotTemplateVersionV1Schema, changelog: z.string(),

@@ -74,17 +74,19 @@ describe('Score on a phone', () => {
   );
   const dotAt = (chart: ReturnType<typeof mountPhone>, hour: number) => {
     const dots = [...chart.container.querySelectorAll('svg[width="360"] circle')].sort((a, b) => Number(a.getAttribute('cx')) - Number(b.getAttribute('cx')));
-    // Unread hours draw nothing, so the drawn dots are hours 1–23 in order.
-    expect(dots).toHaveLength(23);
-    const dot = dots[hour - 1]!;
+    // Every hour of the day keeps its dot (lab u3ens-P).
+    expect(dots).toHaveLength(24);
+    const dot = dots[hour]!;
     return { fill: dot.getAttribute('fill'), size: Number(dot.getAttribute('r')), strength: Number(dot.getAttribute('fill-opacity') ?? 1) };
   };
 
-  it('draws an idle hour as a track dot and an unread hour not at all', () => {
+  it('draws an idle hour as a pale dot, and an unread hour paler still', () => {
     const chart = mountPhone('minutes');
     try {
       expect(dotAt(chart, 1).size).toBe(dotAt(chart, 2).size);
       expect(dotAt(chart, 1).fill).not.toBe(dotAt(chart, 2).fill);
+      expect(dotAt(chart, 0).fill).toBe(dotAt(chart, 1).fill);
+      expect(dotAt(chart, 0).strength).toBeLessThan(dotAt(chart, 1).strength);
       expect(dotAt(chart, 3).strength).toBeGreaterThan(dotAt(chart, 2).strength);
     } finally {
       chart.unmount();
@@ -102,11 +104,12 @@ describe('Score on a phone', () => {
       const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
       const ticks = [...chart.container.querySelectorAll('svg[width="360"] circle')];
       const moveToHour = (hour: number) => {
-        const tick = ticks[hour - 1]!;
+        const tick = ticks[hour]!;
         const clientX = Number(tick.getAttribute('cx'));
         act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: 3 })));
         return chart.container.querySelector(`[data-testid="chart.hour.0.0.${hour}"]`);
       };
+      expect(moveToHour(0)).toBeNull();
       expect(moveToHour(1)).toBeNull();
       expect(moveToHour(2)).not.toBeNull();
       expect(moveToHour(3)).not.toBeNull();

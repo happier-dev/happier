@@ -151,6 +151,16 @@ describe('cold public-profile document', () => {
         if (widgetId === 'usage_footprint') expect(html).toContain(PUBLIC_USAGE_ORIGINAL_COPY_EN.howYouWork.footprintInsufficientTitle);
         if (widgetId === 'usage_outcomes') expect(html).toContain('0');
     });
+    it('says a block’s default name in the page’s own language and keeps the name its owner gave', () => {
+        const { view } = published();
+        const block = (id: string, widgetId: string, inputs: object, title?: string) => ({ kind: 'widget', id, size: 'medium', frameStyle: 'plain',
+            ...(title ? { title } : {}), presentation: { kind: 'usage', widgetId, inputs } });
+        const html = renderPublicProfileHtml({ kind: 'published', view: PublicProfileViewV1Schema.parse({ ...view, layout: { v: 1, items: [
+            block('daily', 'usage_daily', {}), block('crew', 'usage_breakdowns', { style: 'crew' }), block('own', 'usage_daily', {}, 'Meine Tage'),
+        ] } }) });
+        const title = (id: string) => html.match(new RegExp(`data-testid="public-profile-block-${id}\\.title"[^>]*>([^<]*)<`))?.[1];
+        expect([title('daily'), title('crew'), title('own')]).toEqual(['Usage over time', 'Agents', 'Meine Tage']);
+    });
     it('contains the actual placed shared body and CSS before client layout or hydration, using prefixed server-owned font and metadata URLs', () => {
         const html = renderPublicProfileHtml(published());
         expect(html).toContain('Shared work');

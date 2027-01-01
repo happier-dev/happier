@@ -1,4 +1,6 @@
-import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1, TRIAGE_TASKS_TRANSITION_ACTION_REF_V1 } from '../actions/internalTaskActionIdsV1.js';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
 import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { ComputerActionResultV1Schema } from '../computer/v1.js';
@@ -6,9 +8,12 @@ import { projectReturnedDatabaseFailureV1 } from '../actions/databaseActionMetad
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '../execution/runs/responseSchemas.js';
+import { InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { INTERNAL_TASK_READ_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '../local/services/launcher/v1.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
+import { ScmRepositoryFilesActionFailureV1Schema } from '../scm/repositoryFilesPullRequest.js';
 import {
   ReviewCommentPublicationPlanV1Schema,
   ReviewCommentPublicationResultV1Schema,
@@ -21,6 +26,8 @@ import {
   isActionOutcomeUnknownErrorCodeV1,
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
+import { SessionMessageSendResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { readSpawnSessionRefusalCode } from '../sessions/spawnSession.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
@@ -32,6 +39,7 @@ export type WorkflowActionOutputRefusalV1 = Readonly<{
   failureCause?: ActionFailureCauseV1;
   lifecycle?: 'outcome_uncertain' | 'cancelled';
   message?: string;
+  writtenPaths?: readonly string[];
 }>;
 
 /** Every code host's review publication carries the shared plan and returns the shared result; their own schemas identify them. */
@@ -79,6 +87,35 @@ function readUncheckedRestoreRefusal(output: Readonly<Record<string, unknown>>, 
     ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
 }
 
+function readSessionDeliveryRejection(record: Readonly<Record<string, unknown>>): WorkflowActionOutputRefusalV1 | null {
+  if (record.status !== 'rejected') return null;
+  const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
+    record.code,
+  );
+  if (!code.success) return null;
+  const failureCause =
+    record.failureCause === undefined
+      ? undefined
+      : ActionFailureCauseV1Schema.safeParse(record.failureCause);
+  return {
+    code: code.data,
+    ...(failureCause?.success ? { failureCause: failureCause.data } : {}),
+  };
+}
+
+function readTriageEntryDeliveryRejection(result: Readonly<Record<string, unknown>>): WorkflowActionOutputRefusalV1 | null {
+  if (result.delivery !== 'rejected') return null;
+  const receipt = readSessionDeliveryRejection(readRecord(result.deliveryResult));
+  if (receipt) return receipt;
+
+  const failure = readRecord(result.deliveryFailure);
+  const codes = readRecord(failure.diagnostic).codes;
+  const code: unknown = Array.isArray(codes) ? codes[0] : undefined;
+  if (typeof code !== 'string' || !code) return null;
+  const failureCause = ActionFailureCauseV1Schema.safeParse(failure.failureCause);
+  return { code, ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
+}
+
 export function isWorkflowExecutionRunStartAndWaitV1(actionId: string, input: unknown): boolean {
   return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && readRecord(input).waitForCompletion === true;
 }
@@ -95,6 +132,13 @@ export function readWorkflowActionOutputRefusalV1(
   purpose?: WorkflowDefinitionV1['purpose'],
 ): WorkflowActionOutputRefusalV1 | null {
   if (!output || typeof output !== 'object') return null;
+  if (actionId === INTERNAL_TASK_READ_ACTION_ID_V1 && readRecord(input).start !== undefined) {
+    const result = InternalTaskReadOutputSchema.safeParse(output);
+    if (result.success) {
+      if ('reason' in result.data) return { code: result.data.reason };
+      if (result.data.status === 'unavailable') return { code: 'task_unavailable' };
+    }
+  }
   if (actionId === LOCAL_SERVICE_START_ACTION_ID_V1) {
     const result = DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(output);
     if (result.success && result.data.reasonCode) {
@@ -165,8 +209,8 @@ export function readWorkflowActionOutputRefusalV1(
     return { code: cancellation ? 'cancelled' : 'review_output_unavailable', ...cancellation };
   }
   const record = output as Readonly<Record<string, unknown>>;
+  const invocation = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input });
   if (record.ok === false && typeof record.code === 'string') {
-    const invocation = readWorkflowActionInvocationEffect({ kind: 'action', actionId, input });
     if (invocation) {
       const databaseFailure = projectReturnedDatabaseFailureV1(invocation.actionId, invocation.input, record);
       if (databaseFailure) return {
@@ -180,8 +224,26 @@ export function readWorkflowActionOutputRefusalV1(
       }
     }
   }
+  const invokedActionId = invocation?.actionId;
+  // Triage can return the entry start directly or carry it beside a configured handoff.
+  const triageAction = parseQualifiedPluginActionId(invokedActionId);
+  if (triageAction?.pluginId === TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.pluginId) {
+    if (triageAction.localId === TRIAGE_SESSION_HANDOFF_ACTION_REF_V1.localId) {
+      const handoff = readRecord(record.handoff);
+      const refusal = handoff.kind === 'sendResult' ? readSessionDeliveryRejection(readRecord(handoff.result)) : null;
+      return refusal ?? readTriageEntryDeliveryRejection(readRecord(record.result));
+    }
+    const refusal = readTriageEntryDeliveryRejection(record);
+    if (refusal) return refusal;
+  }
+  const isTriageTransition = invokedActionId === formatQualifiedPluginActionId(TRIAGE_TASKS_TRANSITION_ACTION_REF_V1);
+  if (isTriageTransition && record.kind === 'refused' && typeof record.reason === 'string') {
+    const detail = readRecord(readRecord(record.details).failure).detail;
+    const message = typeof record.message === 'string' ? record.message : detail;
+    return { code: record.reason, ...(typeof message === 'string' ? { message } : {}) };
+  }
   if ((record.kind === 'failed' || record.kind === 'uncertain')
-    && readWorkflowActionInvocationEffect({ kind: 'action', actionId, input })?.actionId === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1) {
+    && (isTriageTransition || invokedActionId === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1)) {
     const { code, detail } = readRecord(record.failure);
     const uncertain = record.kind === 'uncertain';
     return {
@@ -192,24 +254,28 @@ export function readWorkflowActionOutputRefusalV1(
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
   // Source control Actions answer a failed push, commit or pull request as data; the step did not do its work.
-  if (isScmActionIdV1(actionId) && record.success === false) {
-    return { code: typeof record.errorCode === 'string' && record.errorCode ? record.errorCode : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
-      ...(typeof record.error === 'string' && record.error ? { message: record.error } : {}) };
+  if (isScmActionIdV1(actionId)) {
+    const scmFilesFailure = ScmRepositoryFilesActionFailureV1Schema.safeParse({ actionId, result: output });
+    if (scmFilesFailure.success) {
+      const { errorCode, writtenPaths } = scmFilesFailure.data.result;
+      return { code: errorCode, ...(writtenPaths === undefined ? {} : { writtenPaths }) };
+    }
+    if (record.success === false) {
+      return { code: typeof record.errorCode === 'string' && record.errorCode ? record.errorCode : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        ...(typeof record.error === 'string' && record.error ? { message: record.error } : {}) };
+    }
   }
   const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;
   // A Fix hands its message to the Session and returns that message's own receipt.
-  if ((actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && actionId !== 'review.apply') || record.status !== 'rejected') return null;
-  const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
-    record.code,
-  );
-  if (!code.success) return null;
-  const failureCause =
-    record.failureCause === undefined
-      ? undefined
-      : ActionFailureCauseV1Schema.safeParse(record.failureCause);
-  return {
-    code: code.data,
-    ...(failureCause?.success ? { failureCause: failureCause.data } : {}),
-  };
+  if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && actionId !== REVIEW_APPLY_ACTION_ID_V1) return null;
+  if (record.status === 'failed' && record.code === 'resume_failed') {
+    const receipt = SessionMessageSendResultV1Schema.safeParse(output);
+    if (!receipt.success || receipt.data.status !== 'failed' || receipt.data.code !== 'resume_failed') return null;
+    const failure = receipt.data;
+    const detail = failure.errorDetail;
+    const cause = detail?.kind === 'launch_error' ? detail.failureCause?.actionCause : undefined;
+    return { code: readSpawnSessionRefusalCode(detail) ?? failure.code, ...(cause ? { failureCause: cause } : {}) };
+  }
+  return readSessionDeliveryRejection(record);
 }

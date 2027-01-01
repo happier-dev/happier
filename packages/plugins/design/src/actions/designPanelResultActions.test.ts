@@ -4,6 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { saveDesignImprovementRound } from '../ui/designImproveResults.js';
@@ -116,11 +117,17 @@ it.each([false, true])('carries the judged picture only with its saved environme
 });
 
 it.each([
-    { choice: 'automatic', alreadyInstalled: false },
-    { choice: 'automatic', alreadyInstalled: true },
-    { choice: 'manual after a size and theme change', alreadyInstalled: false },
-])('reopens the chosen draft font after Undo ($choice, already installed: $alreadyInstalled)', async ({ choice, alreadyInstalled }) => {
-    const manual = choice !== 'automatic';
+    { manual: false, alreadyInstalled: false, dependency: 'font' },
+    { manual: false, alreadyInstalled: true, dependency: 'font' },
+    { manual: true, alreadyInstalled: false, dependency: 'font' },
+    { manual: false, alreadyInstalled: false, dependency: 'picture' },
+    { manual: true, alreadyInstalled: false, dependency: 'picture' },
+    { manual: false, alreadyInstalled: false, dependency: 'alternate appearance font' },
+    { manual: true, alreadyInstalled: false, dependency: 'alternate appearance font' },
+])('reopens the chosen draft with its $dependency after Undo (manual=$manual, already installed=$alreadyInstalled)', async ({ manual, alreadyInstalled, dependency }) => {
+    const picture = dependency === 'picture';
+    const alternate = dependency === 'alternate appearance font';
+    const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 1));
     const siblingFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 2));
     const spareFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 3));
@@ -130,7 +137,7 @@ it.each([
     const spareFace = { assetId: spareFont.assetId, family: 'Brand Face', style: 'italic' };
     const unusedFace = { assetId: unusedFont.assetId, family: 'Unused Face' };
     const home = await createDesignMixFixture({
-        pictures: [font, siblingFont, spareFont, unusedFont], fontFaces: [face, siblingFace, spareFace, unusedFace],
+        pictures: [font, siblingFont, spareFont, unusedFont, image], fontFaces: [face, siblingFace, spareFace, unusedFace],
     });
     onTestFinished(home.dispose);
     const { ref } = pinned('destination');
@@ -139,8 +146,9 @@ it.each([
     before.frames[frameId]!.modeId = 'dark';
     before.viewports = [{ id: 'mobile', name: 'Mobile', width: manual ? 412 : 390, height: 844 }];
     before.themeModes = [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: {
-        '--sc-font': '"Brand Face"', '--sc-background': manual ? '#ffaa00' : '#141a17',
+        '--sc-font': alternate ? 'Arial' : '"Brand Face"', '--sc-background': manual ? '#ffaa00' : '#141a17',
     } }];
+    if (alternate) before.themeModes.push({ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-font': '"Brand Face"' } });
     before.assets = [siblingFont.assetId, spareFont.assetId, ...(alreadyInstalled ? [font.assetId] : [])];
     before.roots.push('other');
     before.nodes.other = { kind: 'frame', title: 'Unrelated', children: [] };
@@ -149,7 +157,11 @@ it.each([
     const seed = structuredClone(before);
     seed.viewports[0]!.width = 390;
     seed.themeModes[0]!.tokens['--sc-background'] = '#141a17';
-    seed.assets = [font.assetId, unusedFont.assetId];
+    seed.assets = [font.assetId, unusedFont.assetId, ...(picture ? [image.assetId] : [])];
+    if (picture) seed.frames[frameId]!.layerTree = importDesignHtml(
+        `<section>Old copy<img data-design-asset-id="${image.assetId}" alt="Team"></section>`,
+        { repo: { issue: () => undefined } },
+    );
     home.advance(ref.artifactId, seed);
     const seedRevision = home.revisions.get(ref.artifactId)!;
     await home.invoke(DESIGN_ACTION_IDS.restore, { ref, expectedRevision: seedRevision, bodyVersion: beforeRevision.bodyVersion });
@@ -159,8 +171,10 @@ it.each([
         best: { ref: typeof ref; revision: typeof seedRevision; scene: typeof seed };
         saveRevision: typeof seedRevision;
     };
+    const html = picture ? `<section>New copy<img data-design-asset-id="${image.assetId}" alt="Team"></section>`
+        : '<section style="font-family:var(--sc-font)">New copy</section>';
     const { draft } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
-        source, best, draft: { title: 'Reviewed', html: '<section style="font-family:var(--sc-font)">New copy</section>', hypothesis: 'Clearer.' },
+        source, best, draft: { title: 'Reviewed', html, hypothesis: 'Clearer.' },
     }) as { draft: typeof seed };
     const draftImage = { ...ref, artifactId: 'image-of-draft', revision: seedRevision };
     const { best: evaluated, ...review } = DesignPanelImproveEvaluationSchema.parse(await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
@@ -181,9 +195,10 @@ it.each([
 
     const { bytes } = home.storedBodyAt(ref.artifactId, chosen.revision);
     const reopened = decodeDesignPackageV1(bytes!);
-    expect(reopened.fontFaces).toHaveLength(3);
-    expect(reopened.fontFaces).toEqual(expect.arrayContaining([face, siblingFace, spareFace]));
-    expect(reopened.assets.get(font.assetId)?.bytes).toEqual(font.bytes);
+    expect(reopened.fontFaces).toHaveLength(picture ? 2 : 3);
+    expect(reopened.fontFaces).toEqual(expect.arrayContaining([siblingFace, spareFace, ...(picture ? [] : [face])]));
+    if (picture) expect(reopened.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+    else expect(reopened.assets.get(font.assetId)?.bytes).toEqual(font.bytes);
     expect(reopened.assets.get(siblingFont.assetId)?.bytes).toEqual(siblingFont.bytes);
     expect(reopened.assets.get(spareFont.assetId)?.bytes).toEqual(spareFont.bytes);
     expect(reopened.assets.has(unusedFont.assetId)).toBe(false);

@@ -19,6 +19,11 @@ function collectProductionSourceFiles(directory: string): string[] {
     });
 }
 
+function usesProjectedWorkPalette(contents: string): boolean {
+    return contents.includes("import { useWorkTheme } from '@/components/work/workTheme';")
+        && contents.includes('const { colors, base } = useWorkTheme();');
+}
+
 describe('theme token reference audit', () => {
     it('does not leave direct production references to removed grouped or surface tokens', () => {
         const offenders = collectProductionSourceFiles(sourceRoot).flatMap((filePath) => {
@@ -42,10 +47,13 @@ describe('theme token reference audit', () => {
         // surface holds as `presentationTheme`); only the Happier theme lacks it.
         const offenders = collectProductionSourceFiles(sourceRoot).flatMap((filePath) => {
             const contents = readFileSync(filePath, 'utf8');
-            const matches = Array.from(contents.matchAll(/\b(?:theme\.colors|props\.theme\.colors|colors)\.danger\b/g));
-            const hasHappierThemeReference = matches.some((match) => {
-                const leadingContext = contents.slice(Math.max(0, (match.index ?? 0) - 24), match.index ?? 0);
-                return !/presentationTheme\.$/.test(leadingContext);
+            const matches = contents.matchAll(/\b(?:theme\.colors|props\.theme\.colors|colors)\.danger\b/g);
+            const projectedWorkPalette = usesProjectedWorkPalette(contents);
+            const hasHappierThemeReference = Array.from(matches).some((match) => {
+                const leadingContext = contents.slice(Math.max(0, match.index - 24), match.index);
+                if (/presentationTheme\.$/.test(leadingContext)) return false;
+                // Work's projected state tone comes from App state.danger.
+                return !(projectedWorkPalette && match[0] === 'colors.danger' && !leadingContext.endsWith('.'));
             });
             return hasHappierThemeReference ? [path.relative(process.cwd(), filePath)] : [];
         });
@@ -59,9 +67,14 @@ describe('theme token reference audit', () => {
         ]);
         const offenders = collectProductionSourceFiles(sourceRoot).flatMap((filePath) => {
             const contents = readFileSync(filePath, 'utf8');
-            return contents.match(/\b(?:theme\.colors|props\.theme\.colors|colors)\.(?:warningCritical|deleteAction|textDestructive|success|warning)\b/g)
-                ? [path.relative(process.cwd(), filePath)]
-                : [];
+            const matches = Array.from(contents.matchAll(/\b(?:theme\.colors|props\.theme\.colors|colors)\.(?:warningCritical|deleteAction|textDestructive|success|warning)\b/g));
+            const projectedWorkPalette = usesProjectedWorkPalette(contents);
+            const hasLegacyActionColor = matches.some((match) => {
+                const leadingContext = contents.slice(Math.max(0, match.index - 24), match.index);
+                // The projected plugin palette reads success from App state.success.foreground.
+                return !(projectedWorkPalette && match[0] === 'colors.success' && /(?:^|[^\w.])base\.$/.test(leadingContext));
+            });
+            return hasLegacyActionColor ? [path.relative(process.cwd(), filePath)] : [];
         }).filter((filePath) => !allowlistedOffenders.has(filePath));
 
         expect(offenders).toEqual([]);

@@ -3,6 +3,14 @@ import { readSessionFollowReceiverAvailabilityChangedV1, readSessionFollowSource
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { automationRunCauseSelect } from '@/app/automations/automationPersistenceSelect';
+import { decodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
+import { encodeAutomationSessionLifecycleConfiguration } from '@/app/automations/automationSessionLifecycleConfigurationCodec';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
@@ -134,6 +142,56 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
             await deadlines.stop();
             vi.useRealTimers();
         }
+    });
+
+    it('settles an expiry batch when a stalled Session starts an Automation with a separate Workflow audience', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const workflowReader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const unrelatedOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const observedFence = new Date(Date.now() - 15 * 60_000);
+        const turnId = randomUUID();
+        const stalled = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: '{}', active: true, lastActiveAt: observedFence, latestTurnId: turnId, latestTurnStatus: 'in_progress' } });
+        const unrelated = await db.session.create({ data: { accountId: unrelatedOwner.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: '{}', active: true, lastActiveAt: observedFence } });
+        const workflow = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind: 'workflow-definition.v1',
+            header: Buffer.from(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' }), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+            grants: { create: { principalKind: 'account', accountId: workflowReader.id, accessLevel: 'view',
+                createdByAccountId: owner.id } },
+        } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/tmp', prompt: 'Handle stalled turn' });
+        const automation = await db.automation.create({ data: { accountId: owner.id, name: 'Stalled turn', enabled: true,
+            workflowDefinitionId: workflow.id, templateCiphertext: JSON.stringify(recipe), templateVersion: 1,
+            assignments: { create: { machineId: machine.id, enabled: true } } } });
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const definition = {
+            kind: 'sessionLifecycle', subject: { kind: 'session', serverId: process.env.HAPPIER_SERVER_IDENTITY_ID!, sessionId: stalled.id },
+            events: ['sessionIdle'], policy: { kind: 'everyMatch' },
+        } satisfies AutomationSessionLifecycleTrigger;
+        await db.automationTrigger.create({ data: {
+            id: triggerId, automationId: automation.id, kind: definition.kind, enabled: true, revision: 1,
+            definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 1, triggerKind: definition.kind },
+                definition,
+            })),
+            ...encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition)),
+        } });
+
+        await expect.soft(expireSessionPublisherCandidates({
+            candidates: [stalled, unrelated].map(({ id: sessionId }) => ({ sessionId, observedFence })),
+        })).resolves.toMatchObject([
+            { status: 'expired', sessionId: stalled.id },
+            { status: 'expired', sessionId: unrelated.id },
+        ]);
+        expect.soft(await db.session.count({ where: { id: { in: [stalled.id, unrelated.id] }, active: false } })).toBe(2);
+        const runs = await db.automationRun.findMany({ where: { triggerId }, select: automationRunCauseSelect });
+        expect(runs.map(decodeAutomationRunCause)).toMatchObject([{
+            kind: 'trigger', triggerId, evidence: { event: 'sessionIdle', sourceSessionId: stalled.id, sourceTurnId: turnId },
+        }]);
     });
 
     it('retires the exact foreign publisher after requester grant loss without rereading requester keys', async () => {

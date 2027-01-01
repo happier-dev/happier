@@ -1,3 +1,4 @@
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildSessionRunnerUnavailableRefusal } from '@happier-dev/protocol/rpcErrors';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -28,11 +29,11 @@ import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createEx
 import type { StoredCredentials } from '@/persistence';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
-    createActionSettingsProvider,
+    createSnapshotActionSettingsProvider,
     type RuntimeActionSettingsProvider,
 } from '@/settings/actionsSettingsProvider';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, readAccountRoleOverridesFromSnapshot,
     type AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveAccountRoleOverrides } from '@/settings/prompts/hydratePromptLibraryCatalog';
@@ -83,6 +84,7 @@ import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/man
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createLiveGoalReviewReader } from '@/session/goalControls/liveGoalReviewReader';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import {
     createRestrictedCurrentSessionListActionDependency,
@@ -190,7 +192,7 @@ export function registerSessionClientRuntimeHandlers(
         getCurrentSessionSkillItems?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getCurrentSessionSkillItems'];
         readRoleSources?: RoleSourceReader;
         getCurrentResolvedRoles?: () => import('@happier-dev/protocol').ResolvedRolesSnapshotV1;
-        getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+        getCurrentWorkspaceWrites?: () => RoleWorkspaceWritesV1 | undefined;
         prepareWorkspaceWritesPolicy?: RoleWorkspaceWritesPolicyPreparer;
         sessionRuntimeControls?: SessionRuntimeControls | null;
         revalidateExplicitUserRequest?: NonNullable<Parameters<typeof registerSessionHandlers>[2]>['revalidateExplicitUserRequest'];
@@ -250,7 +252,7 @@ export function registerSessionClientRuntimeHandlers(
 ): ReturnType<typeof registerSessionHandlers> & Readonly<{
     refreshDemandedMcpCatalog(signal?: AbortSignal): Promise<void>;
     restrictedCurrentSessionList: ActionExecutorDeps['sessionList'];
-    disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void>;
+    disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void>;
 }> {
     if (params.session) {
         registerDiscussionAgentPublisher({ rpcHandlerManager: params.rpcHandlerManager, serverId: params.serverId,
@@ -269,20 +271,9 @@ export function registerSessionClientRuntimeHandlers(
         registerSessionMessageReplyObservation({ rpcHandlerManager: params.rpcHandlerManager, session: params.session });
     }
     const readOwnerAccountCredentials = params.readOwnerAccountCredentials;
-    const roleAccountScopeKey = runWithServerHttpBaseUrl(params.serverUrl,
-        () => resolveAccountSettingsScopeKeyForToken(params.token));
     const roleAccountLifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-    const actionsSettingsProvider: RuntimeActionSettingsProvider = params.actionsSettingsProvider ?? {
-        ...createActionSettingsProvider({
-        scopeKey: roleAccountScopeKey,
-        getAccountSettings: () => ownerAccountSettingsForRuntime,
-        }),
-        getAccountRoleOverrides: () => {
-            const snapshot = ownerAccountSettingsForRuntime ? ownerAccountOperationContext?.readSnapshot() : null;
-            return snapshot ? readAccountRoleOverridesFromSnapshot(snapshot)
-                : { status: 'unavailable', reason: 'source-unavailable' };
-        },
-    };
+    const actionsSettingsProvider = params.actionsSettingsProvider
+        ?? createSnapshotActionSettingsProvider(() => ownerAccountOperationContext?.readSnapshot() ?? null);
     const approvalServerId = params.serverId;
     const approvalServerApiUrl = params.serverUrl;
     const tokenAccountId = readAccountIdFromToken(params.token);
@@ -295,24 +286,27 @@ export function registerSessionClientRuntimeHandlers(
         })
         : null;
     // Account G's Session on Account M's Machine: G is the runtime principal, the token is M's bearer.
-    const guestSession = params.runtimePrincipalAccountId !== undefined && restrictedRuntimeAdmission === null;
+    const guestSessionRequesterAccountId = restrictedRuntimeAdmission === null ? params.runtimePrincipalAccountId : undefined;
     const runtimeAccountId = params.runtimePrincipalAccountId !== undefined
         ? restrictedRuntimeAdmission?.accountId
         : tokenAccountId ?? undefined;
     const markerReadScope = Object.freeze({ happyHomeDir: configuration.happyHomeDir,
         publicReleaseRing: configuration.publicReleaseRing });
     const readRequesterWorkAttributionV1 = async () => {
-        if (!runtimeAccountId) return null;
-        const credentials = await readOwnerAccountCredentials();
-        if (!credentials || credentials.token !== params.token) return null;
-        const scope = credentials.requesterSessionCredentialScope;
-        if (scope && (scope.serverId !== params.serverId
-            || scope.serverHttpBaseUrl !== normalizeServerHttpBaseUrl(params.serverUrl))) return null;
-        const child = scope?.requesterSession;
-        if (child) {
-            return child.sessionId === params.sessionId
-                && child.attribution.serverId === params.serverId
-                && child.attribution.accountId === runtimeAccountId ? child.attribution : null;
+        const requesterAccountId = runtimeAccountId ?? guestSessionRequesterAccountId;
+        if (!requesterAccountId) return null;
+        if (runtimeAccountId) {
+            const credentials = await readOwnerAccountCredentials();
+            if (!credentials || credentials.token !== params.token) return null;
+            const scope = credentials.requesterSessionCredentialScope;
+            if (scope && (scope.serverId !== params.serverId
+                || scope.serverHttpBaseUrl !== normalizeServerHttpBaseUrl(params.serverUrl))) return null;
+            const child = scope?.requesterSession;
+            if (child) {
+                return child.sessionId === params.sessionId
+                    && child.attribution.serverId === params.serverId
+                    && child.attribution.accountId === requesterAccountId ? child.attribution : null;
+            }
         }
         // Ordinary daemon-launched custody already has a canonical accepted
         // marker. Only its exact live process generation may supply this fact.
@@ -321,10 +315,13 @@ export function registerSessionClientRuntimeHandlers(
         const [marker, identity] = await Promise.all([
             readSessionMarker(trackingKey, markerReadScope), readProcessIdentityByPid(process.pid),
         ]);
-        const stamp = marker?.requesterWorkAttributionV1;
+        // A scoped start records its requester under the signed Home identity.
+        const scopedRequester = guestSessionRequesterAccountId ? marker?.scopedSessionRequester : undefined;
+        const stamp = guestSessionRequesterAccountId ? scopedRequester?.attribution : marker?.requesterWorkAttributionV1;
+        const requesterServerId = guestSessionRequesterAccountId ? params.session?.getServerIdentityId() : params.serverId;
         if (!marker || !identity || !stamp || marker.pid !== process.pid
             || marker.happySessionId !== params.sessionId
-            || stamp.serverId !== params.serverId || stamp.accountId !== runtimeAccountId
+            || stamp.serverId !== requesterServerId || stamp.accountId !== requesterAccountId
             || marker.processStartTimeMs === undefined || identity.processStartTimeMs === undefined
             || !processGenerationMatches(marker.processStartTimeMs, identity.processStartTimeMs)
             || !marker.processCommandHash || marker.processCommandHash !== hashProcessCommand(identity.command)) return null;
@@ -378,7 +375,6 @@ export function registerSessionClientRuntimeHandlers(
             },
         })
         : null;
-    let ownerAccountSettingsForRuntime: AccountSettings | null = null;
     let ownerAccountOperationContext: SavedSecretOperationContextV1 | undefined;
     let disposed = false;
     const runtimeControlsLifetime = new AbortController();
@@ -391,7 +387,7 @@ export function registerSessionClientRuntimeHandlers(
     };
     const ownerAccountSnapshots = createExecutionRunAccountSettingsSnapshotResolver({ machineId: sessionMachineId, serverHttpBaseUrl: params.serverUrl,
         readCredentials: async () => await ownerAccountIsCurrent() ? await readOwnerAccountCredentials() : null,
-        isOwnerCurrent: () => !disposed, onSettings: settings => { ownerAccountSettingsForRuntime = settings; } });
+        isOwnerCurrent: () => !disposed });
     const resolveOwnerAccountSettingsSnapshot = Object.assign(async (input?: Parameters<AccountSettingsSnapshotResolver>[0]) => {
         const snapshot = await ownerAccountSnapshots(input).catch((error: unknown) => {
             // The reader refuses because this Session is ending, not because its Account changed.
@@ -517,8 +513,9 @@ export function registerSessionClientRuntimeHandlers(
     const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
         protectedRequesterLaunch ? async (context) => {
             const signal = context?.signal;
+            const admittedStart = context?.admittedRestrictedSessionRunStart;
             const caller = withoutSessionOwnerReceipt(params.sessionId, context);
-            const requesterAccountId = readAdmittedActionRequesterAccountId(caller)
+            const requesterAccountId = admittedStart?.accountId ?? readAdmittedActionRequesterAccountId(caller)
                 ?? (caller !== context && context?.authority === 'present_user' && !context.agentAuthoredContent
                     && !context.actionRequestAttributionV1 && !carriesNonLocalRequesterAuthority(caller)
                     && (!context.actionCaller || context.actionCaller.kind === 'host')
@@ -535,7 +532,10 @@ export function registerSessionClientRuntimeHandlers(
                 return projectProtectedSessionRunSettings(snapshot);
             }
             const resolver = await readRunAccountResolver(signal);
-            const facts = await resolver.readAdmittedFacts?.({ kind: 'execution_run_settings' }, signal);
+            const facts = await resolver.readAdmittedFacts?.({
+                kind: 'execution_run_settings',
+                ...(admittedStart ? { admittedRestrictedSessionRunStart: admittedStart } : {}),
+            }, signal);
             assertRunAccountResolverCurrent(resolver, signal);
             if (facts?.kind !== 'execution_run_settings') {
                 throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,
@@ -543,6 +543,11 @@ export function registerSessionClientRuntimeHandlers(
             }
             return facts.settings;
         } : undefined;
+    // A guest's Session without their sign-in: this computer kept what the guest brought for the admitted helper.
+    const readGuestHelperRunSettings: ExecutionRunRpcHandlerContext['readGuestHelperRunSettings'] =
+        guestSessionRequesterAccountId && !protectedRequesterLaunch ? async (start, signal) =>
+            await (await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient'))
+                .readCurrentRunnerGuestHelperRunSettings(start, signal, runnerEnvironment) : undefined;
     const isSessionRunContributor = (requesterAccountId: string | undefined) => protectedRequesterLaunch
         ? isProtectedSessionContributor(requesterAccountId)
         : requesterAccountId !== undefined && requesterAccountId !== runtimeAccountId;
@@ -1078,7 +1083,9 @@ export function registerSessionClientRuntimeHandlers(
             ? { resolveServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
             : {}),
         sessionId: params.sessionId,
+        runtimeActionMachineId: params.localMachineId?.trim() || undefined,
         getCurrentSessionMetadata: params.getSessionMetadata,
+        readRestrictedSessionDetail: signal => parentSessionForTools?.readRestrictedSessionDetail?.(signal),
         getCurrentSessionProjectKey: () => parentSessionForTools?.getProjectKey(),
         readCurrentSessionManagedDefaults: async () => await parentSessionForTools?.readCurrentManagedDefaults?.(),
         ...(parentSessionForTools ? {
@@ -1149,7 +1156,7 @@ export function registerSessionClientRuntimeHandlers(
         const [{ createInvocationSavedSecretOperationContextV1 }, { createWithheldRequesterAccountSettings }] = await Promise.all([
             import('@/settings/secrets/savedSecretOperationContext'), import('@/settings/accountSettings/withheldRequesterAccountSettings')]);
         return createInvocationSavedSecretOperationContextV1({ credentials, settingsWithheld: true, serverHttpBaseUrl: approvalServerApiUrl,
-            snapshot: { ...createWithheldRequesterAccountSettings(credentials, 0), scopeKey: roleAccountScopeKey }, isCurrent: async () => {
+            snapshot: createWithheldRequesterAccountSettings(credentials, 0), isCurrent: async () => {
                 // The daemon renews this sign-in while the Session runs, so the person counts here, not the token.
                 const current = await readOwnerAccountCredentials();
                 return !disposed && current !== null && readAccountIdFromToken(current.token) === runtimeAccountId;
@@ -1161,6 +1168,7 @@ export function registerSessionClientRuntimeHandlers(
             await ownerAccountOperationContext?.isCurrent();
             return roleOverridesUnavailable(credentials ? 'account-mismatch' : 'credentials-unavailable');
         }
+        const roleAccountScopeKey = resolveAccountSettingsScopeKey(credentials);
         const sessionRoles = parentSessionForTools?.getSessionRoleContext?.();
         // The Session's prepared Account holder is authoritative once installed.
         // Finite/standalone receivers retain their existing credentialed holder.
@@ -1221,10 +1229,8 @@ export function registerSessionClientRuntimeHandlers(
             serverId: approvalServerId, serverHttpBaseUrl: approvalServerApiUrl, readRoleSources,
             // A live runner already prepared this Account through its Role holder;
             // do not read the registrar's unused, independent settings holder.
-            actionsSettingsProvider: params.actionsSettingsProvider ?? createActionSettingsProvider({
-                scopeKey: roleAccountScopeKey, allowEnvironmentOverride: false,
-                getAccountSettings: () => operationContext.readSnapshot()?.settings ?? null,
-            }),
+            actionsSettingsProvider: params.actionsSettingsProvider
+                ?? createSnapshotActionSettingsProvider(() => operationContext.readSnapshot()),
             ...(sessionRoles ? { getSessionRoleContext: () => sessionRoles, getCurrentWorkspaceWrites: sessionRoles.readWorkspaceWrites } : {}),
             readReadyAccountRoleOverrides,
             ...(operationContext.settingsWithheld ? { readAgentStartPolicy: async (readSignal?: AbortSignal) =>
@@ -1372,6 +1378,11 @@ export function registerSessionClientRuntimeHandlers(
             : {}),
         getSessionMetadata: () => params.getSessionMetadata(),
         goalConditionWriter: params.session,
+        readGoalReviewRound: createLiveGoalReviewReader({
+            sessionId: params.sessionId, accountId: runtimeAccountId, serverId: approvalServerId,
+            serverHttpBaseUrl: approvalServerApiUrl, readServerIdentityId: () => params.session?.getServerIdentityId?.(),
+            readAccountCredentials: readOwnerAccountCredentials,
+        }),
         isUsageLimitRecoveryEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: params.serverUrl }),
         sessionRuntimeControls: params.sessionRuntimeControls ?? null,
         revalidateExplicitUserRequest: params.revalidateExplicitUserRequest,
@@ -1472,6 +1483,7 @@ export function registerSessionClientRuntimeHandlers(
     const executionRunHandlersRegistration = registerExecutionRunHandlers(params.rpcHandlerManager, {
         readRetainedCrewRunStarts,
         sessionId: params.sessionId,
+        getSessionMetadata: params.getSessionMetadata,
         resolveExecutionRunProfileCatalog: async (...input) => {
             // Explicit child selection skips applied-parent model readiness, but
             // native children still consume the owning Session's permission handler.
@@ -1560,7 +1572,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         sessionList,
         ...(runtimeAccountId ? { runtimeAccountId } : {}),
-        guestSession,
+        ...(guestSessionRequesterAccountId ? { guestSessionRequesterAccountId } : {}),
         cwd: workingDirectory,
         ...(sessionMachineId.length > 0
             ? { machineId: sessionMachineId }
@@ -1693,6 +1705,7 @@ export function registerSessionClientRuntimeHandlers(
         },
         resolveAccountSettingsSnapshot: resolveRunAccountSettingsSnapshot,
         ...(readProtectedRunSettings ? { readProtectedRunSettings } : {}),
+        ...(readGuestHelperRunSettings ? { readGuestHelperRunSettings } : {}),
         ...(resolveProtectedVoicePromptPreparation ? { resolveProtectedVoicePromptPreparation } : {}),
         get savedSecretOperationContext() { return ownerAccountOperationContext; },
         actionsSettingsProvider,
@@ -1702,10 +1715,10 @@ export function registerSessionClientRuntimeHandlers(
         }),
     });
     let executionRunsDisposal: Promise<void> | null = null;
-    const disposeExecutionRuns = (reason?: ExecutionRunHostDisposeReason): Promise<void> => {
+    const disposeExecutionRuns = (reason?: ExecutionRunHostDisposeReason, endOpenRuns?: true): Promise<void> => {
         disposed = true;
         runtimeControlsLifetime.abort();
-        executionRunsDisposal ??= Promise.resolve().then(() => executionRunManager?.dispose?.(reason));
+        executionRunsDisposal ??= Promise.resolve().then(() => executionRunManager?.dispose?.(reason, endOpenRuns));
         return executionRunsDisposal;
     };
     let disposePromise: Promise<void> | null = null;

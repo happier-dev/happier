@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -7,7 +8,6 @@ import {
   MachineAgentIsolationSetResultV1Schema,
   type MachineAgentIsolationPreviewResultV1,
 } from '@happier-dev/protocol/machines/agentIsolationV1';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectWorkspaceForgetOutputV1Schema } from '@happier-dev/protocol/projects/projectWorkspaceActionsV1';
 import type { MachineElevatedNotAppliedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 
@@ -186,7 +186,7 @@ export function useSeparateUsersChange(
         setPhase({ kind: 'settled', tone: 'error', message: resolveActionExecutionErrorMessage(result, failed) });
         return;
       }
-      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(
+      const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(
         result.result,
       );
       if (approval.success) {
@@ -268,7 +268,7 @@ export function useSeparateUsersChange(
     const previous = phase;
     setPhase({ ...previous, forgettingWorkspace: true });
     const result = await guestExecution.forgetWorkspace(phase.workspaceFailure.workspaceId).catch(() => null);
-    const approval = result?.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
+    const approval = result?.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result) : null;
     if (approval?.success) {
       setPhase({ kind: 'approval', artifactId: approval.data.artifactId });
       return;

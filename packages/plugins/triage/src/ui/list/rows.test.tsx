@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
+import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { TriageTextResolverV1 } from '../shell/windowState.js';
 import {
   planTriageListContinuationV1,
@@ -15,6 +17,7 @@ import {
   readTriageAgentCellMarkV1,
   readTriageRowMarkV1,
   readTriageSignalCellMarkV1,
+  triageIssueWorkMenuV1,
   triageListRowItemProps,
   triageListRowSecondaryActionsV1,
   triageListRowTestId,
@@ -81,6 +84,36 @@ describe('the table\u2019s compact Age', () => {
 });
 
 describe('a PRs & Issues entry row\u2019s secondary actions', () => {
+  it('opens only the selected account-qualified Task from a joined issue', () => {
+    const row = displayRow();
+    const personal = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') };
+    const shared = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task', 'another-account') };
+    const open = vi.fn();
+    const menu = triageIssueWorkMenuV1({
+      key: triageEntryRowKey(row.entryRef), row, group: 'started', statusGroup: 'started', summary: null, signal: null, agent: null,
+      issueWork: { about: row.entryRef, tasks: [
+        { entryRef: personal, title: 'Update docs', status: 'In progress' },
+        { entryRef: shared, title: 'Add a regression test', status: 'Done' },
+      ] },
+    }, (_key, fallback) => fallback ?? '', open);
+    menu.select(menu.actions.find(action => action.label === 'Add a regression test')!.id);
+    expect(open.mock.calls).toEqual([[shared]]);
+  });
+  it('offers every Task by itself when the row itself is one of several, and none when it is the only one', () => {
+    const personal = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') };
+    const second = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('second') };
+    const row = { ...displayRow(), entryRef: personal };
+    const tasks = [
+      { entryRef: personal, title: 'Checkout is slow', status: 'In progress', jobTitle: 'New checkout' },
+      { entryRef: second, title: 'Checkout is slow', status: 'To do' },
+    ];
+    const menu = (shown: typeof tasks) => triageIssueWorkMenuV1({
+      key: triageEntryRowKey(personal), row, group: 'started', statusGroup: 'started', summary: null, signal: null, agent: null,
+      issueWork: { about: displayRow().entryRef, tasks: shown },
+    }, (_key, fallback) => fallback ?? '', vi.fn()).actions.map(action => 'subtitle' in action ? action.subtitle : null);
+    expect(menu(tasks)).toEqual(['New checkout · In progress', 'To do']);
+    expect(menu(tasks.slice(0, 1))).toEqual([]);
+  });
   it('offers Pin by its short verb and leaves Select to the shared row menu', () => {
     // The shared List adds Select/Deselect to every selectable row; a Triage copy listed it twice. The menu is
     // already named for its row, so the item is the verb alone.

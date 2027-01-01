@@ -2,6 +2,7 @@ import {
   fetchServerFeaturesSnapshot,
   readAuthenticatedServerIdentityIdFromFeaturesSnapshot,
   type FetchServerFeaturesSnapshotParams,
+  type CliServerFeaturesSnapshot,
 } from './serverFeaturesClient';
 
 /**
@@ -10,7 +11,9 @@ import {
  */
 export async function readAuthenticatedHomeServerIdentityId(
   params: Pick<FetchServerFeaturesSnapshotParams, 'serverUrl' | 'token' | 'resolveAuthorizationHeaders' | 'signal' | 'timeoutMs'>,
+  observe?: (snapshot: CliServerFeaturesSnapshot) => void,
 ): Promise<string | null> {
-  return readAuthenticatedServerIdentityIdFromFeaturesSnapshot(
-    await fetchServerFeaturesSnapshot({ ...params, projection: 'authenticated' }));
+  const snapshot = await fetchServerFeaturesSnapshot({ ...params, projection: 'authenticated' });
+  observe?.(snapshot);
+  return readAuthenticatedServerIdentityIdFromFeaturesSnapshot(snapshot);
 }

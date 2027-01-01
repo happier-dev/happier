@@ -2,8 +2,9 @@ import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/ex
 import { READ_ONLY_WORKSPACE_SHELL_COMMANDS } from '@/agent/permissions/workspaceWritePolicy';
 import type { ExecutionRunIntentProfile, ExecutionRunProfileStartParams } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunState } from './executionRunTypes';
-import { readScmAccountScope, runWithScmAccountScope } from '@/scm/accountScope';
+import { readScmAccountScope, runWithScmAccountScope, runWithoutScmAccountScope } from '@/scm/accountScope';
 import { runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOperations';
+import { resolveExecutionRunRequesterAccountId } from './requesterScope';
 
 export function withRunShellGuidance(prompt: string, permissionMode: string): string {
   if (permissionMode.trim().toLowerCase() === 'no_tools') return prompt;
@@ -20,6 +21,7 @@ export function buildExecutionRunProfileStartParams(run: ExecutionRunState): Exe
   return {
     ...(run.executionAuthorization ? { executionAuthorization: run.executionAuthorization } : {}),
     ...(run.scmComparisonOperations ? { scmComparisonOperations: run.scmComparisonOperations } : {}),
+    ...(run.admittedAccountId !== undefined ? { admittedAccountId: run.admittedAccountId } : {}),
     ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
     ...(run.workflowOriginSessionId ? { workflowOriginSessionId: run.workflowOriginSessionId } : {}),
     sessionId: run.sessionId,
@@ -42,16 +44,25 @@ export function buildExecutionRunProfileStartParams(run: ExecutionRunState): Exe
   };
 }
 
-/** Publication/recovery uses the retained Run's requester, including after restart. */
+type ExecutionRunScmRequester = Pick<ExecutionRunProfileStartParams, 'admittedAccountId' | 'requesterWorkAttributionV1'>;
+
+/** Starts and retained Runs use the same recorded requester for SCM evidence. */
+export function readExecutionRunScmRequesterAccountId(run: ExecutionRunScmRequester | undefined): string | null | undefined {
+  if (!run) return undefined;
+  return run.admittedAccountId === undefined ? resolveExecutionRunRequesterAccountId(run) : run.admittedAccountId;
+}
+
 export function runWithScmExecutionRunAccountScope<T>(
-  run: Pick<ExecutionRunProfileStartParams, 'requesterWorkAttributionV1' | 'scmComparisonOperations' | 'executionAuthorization'
-    | 'workflowOriginSessionId'> | undefined,
+  run: (ExecutionRunScmRequester & Pick<ExecutionRunProfileStartParams, 'scmComparisonOperations' | 'executionAuthorization'
+    | 'workflowOriginSessionId'>) | undefined,
   effect: () => T,
 ): T {
   const originSessionId = run?.workflowOriginSessionId;
-  // A detached Workflow Run can read origin Session evidence only under its retained requester.
-  const accountId = run?.requesterWorkAttributionV1?.accountId ?? (originSessionId ? undefined : readScmAccountScope());
+  const requester = readExecutionRunScmRequesterAccountId(run);
   const execute = () => run?.scmComparisonOperations ? runWithScmComparisonOperations(run.scmComparisonOperations, effect) : effect();
+  if (requester === null && !originSessionId) return runWithoutScmAccountScope(execute);
+  // A detached Workflow Run can read origin Session evidence only under its retained requester.
+  const accountId = requester ?? (originSessionId ? undefined : readScmAccountScope());
   return accountId || originSessionId ? runWithScmAccountScope(accountId, execute, run?.executionAuthorization, originSessionId) : execute();
 }
 

@@ -63,7 +63,8 @@ export function HappierBreadcrumb(props: HappierBreadcrumbProps) {
               onPress={item.onPress}
               hitReach={props.linkHitReach}
               style={({ hovered, pressed, focused }) => [
-                { flexShrink: 1, minWidth: 0 },
+                // The place itself keeps its name; the ones before it end in dots first.
+                { flexShrink: index === props.items.length - 1 ? 1 : 100_000, minWidth: 0 },
                 props.linkStyle,
                 colors ? happierFocusRingStyle({ visible: focused, color: colors.focus }) : null,
                 (hovered || pressed) && colors ? { backgroundColor: colors.hover } : null,

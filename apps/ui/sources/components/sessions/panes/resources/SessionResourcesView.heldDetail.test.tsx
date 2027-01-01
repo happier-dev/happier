@@ -21,7 +21,7 @@ const { CorePluginUiPresentationScope } = await import('@/components/plugins/sur
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { useProcessesController } = await import('@/components/machines/processes/useProcessesController');
 const { buildMachineProcessesView } = await import('@/components/machines/processes/processesPresentation');
-const { createProcessesAnswer, processRow } = await import('@/components/machines/processes/testkit/processesAnswerFixture');
+const { createProcessesAnswer, processRow } = await import('@/dev/testkit/fixtures/processesAnswerFixture');
 const { SessionResourcesBody } = await import('./SessionResourcesView');
 // The hosted Session's viewer scope is selected by a lazy import in the real destination.
 await import('@/components/sessions/viewer/SessionViewerDestinationScope');
@@ -94,6 +94,20 @@ it('offers Session Stop when the Session runs in the shared process and has no p
     expect(screen.findHostByTestId('session-resources-kill-tree')).toBeNull();
     expect(screen.findHostByTestId('session-resources-open-processes')).not.toBeNull();
     expect(screen.getTextContent()).not.toContain(t('session.rightPanel.resources.emptyTitle'));
+  } finally { await screen.unmount(); }
+});
+
+it.each(['tab-live', 'tab-shared-process'])('says a Session its computer is ending is stopping, and offers no Stop (%s)', async (name) => {
+  const { detail } = SESSION_RESOURCES_SPECIMEN_SCENES[name]!;
+  if (detail?.state !== 'live' || !detail.sessionOwner) throw new Error('Expected a live Session');
+  const screen = await renderScreenWithHappierUi(hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box" presentation="page"
+      memoryTotal={null} cores={null} detail={{ ...detail, sessionOwner: { ...detail.sessionOwner, state: 'stopping' } }} connection="live" active
+      binding={null} onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />));
+  try {
+    expect(screen.getTextContent()).toContain(t('machineProcesses.owners.stopping'));
+    expect(screen.getTextContent()).not.toContain(t('session.rightPanel.resources.sharedProcess'));
+    expect(screen.findHostByTestId('session-resources-stop')?.props.accessibilityState?.disabled).toBe(true);
   } finally { await screen.unmount(); }
 });
 

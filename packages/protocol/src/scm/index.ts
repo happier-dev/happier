@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { ScmGitIdentitySchema, ScmGitIdentityResolutionSchema } from './gitIdentity.js';
 import { readSshHostKeyFailure } from '../ssh/commandFailure.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -191,7 +192,7 @@ export const SCM_LOG_QUERY_MAX_LENGTH = 512;
 export const ScmBackendDescribeRequestSchema = ScmRequestBaseSchema;
 export type ScmBackendDescribeRequest = z.infer<typeof ScmBackendDescribeRequestSchema>;
 
-export const ScmBackendDescribeResponseSchema = lazyZodSchema(() => z.object({
+export const ScmBackendDescribeResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.object({
   gitIdentity: z.optional(z.nullable(ScmGitIdentitySchema)),
   gitIdentityResolution: z.optional(ScmGitIdentityResolutionSchema),
   success: z.boolean(),
@@ -201,7 +202,7 @@ export const ScmBackendDescribeResponseSchema = lazyZodSchema(() => z.object({
   capabilities: z.optional(ScmCapabilitiesSchema),
   error: z.optional(z.string()),
   errorCode: z.optional(ScmOperationErrorCodeSchema),
-}));
+})));
 export type ScmBackendDescribeResponse = z.infer<typeof ScmBackendDescribeResponseSchema>;
 
 export * from './changeCounting.js';

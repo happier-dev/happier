@@ -21,7 +21,9 @@ import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { readReturnedArtifactReference } from '@/components/results/returnedResult';
 import { useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useReturnedResults, type ReturnedResultsScope } from '@/components/results/useReturnedResults';
-import { ResultSheet, ReturnedResults, type ReturnedResultsItem } from '@/components/results/ReturnedResults';
+import { ResultSheet, ReturnedResults } from '@/components/results/ReturnedResults';
+import { newestCameBack, useProjectReviews } from '@/components/results/useFinishedReviews';
+import { WaitingReviewCard } from '@/components/results/WaitingReviewCard';
 import { KeptPagesSection } from '@/components/sessions/board/kept/KeptPagesGroup';
 import { useKeptPages } from '@/components/sessions/board/kept/useKeptPages';
 import { OverviewGroup, OverviewRowCard } from '@/components/sessions/companion/overview/OverviewGroup';
@@ -81,13 +83,15 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const phone = useDeviceType() === 'phone';
     const pictures = phone ? 'small' : 'regular';
     const { serverId } = scope;
-    const { needsYou, didntWork, belongsToProject, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
+    const { needsYou, didntWork, belongsToProject, sessionIds, loading, failedSources, retry } = useProjectSinceYouWereHere({ workspaceRef, enabled: presented });
     const waitingWork = React.useMemo(() => [{ items: needsYou.filter(row => 'kind' in row) }], [needsYou]);
     const results = useReturnedResults(scope, { enabled: presented, reuseCurrent: true });
     const navigate = React.useCallback((route: string) => { router.push(route as never); }, [router]);
     const shown = React.useMemo(() => results.rows.slice(0, GROUP_ROWS), [results.rows]);
     useReturnedRunsRead(shown, presented);
-    const items = React.useMemo(() => shown.map((row): ReturnedResultsItem => ({
+    const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
+    const reviews = useProjectReviews({ serverId, projectKey: scope.projectKey, sessionIds, enabled: presented, limit: GROUP_ROWS });
+    const items = React.useMemo(() => newestCameBack(shown.map(row => ({
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
@@ -96,14 +100,25 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
             return true;
         },
-    })), [navigate, shown, testID]);
-    const keptHere = React.useCallback((sessionId: string) => belongsToProject({ serverId, sessionId }), [belongsToProject, serverId]);
+    })), reviews.rounds.map(round => ({
+        key: round.key,
+        testID: `${testID}.cameBack.${round.key}`,
+        reference: round.reference,
+        cameBack: { at: round.at, to: { serverId, sessionId: round.sessionId } },
+        onOpen: () => {
+            navigate(round.route);
+            return true;
+        },
+    })), GROUP_ROWS), [navigate, reviews.rounds, serverId, shown, testID]);
     const kept = useKeptPages({ serverId, belongs: keptHere, enabled: presented });
-    const waiting = loading || !results.loaded || kept.loading;
+    const waiting = loading || !results.loaded || kept.loading || reviews.loading;
     useWidgetFrameResourceActivity(waiting);
-    const failed = failedSources.length > 0 || results.failed;
+    const failed = failedSources.length > 0 || results.failed || reviews.failed;
     const repeats = useFailureRepeats(didntWork, navigate, presented);
-    const empty = needsYou.length + repeats.rows.length + kept.entries.length + items.length === 0;
+    const waitingCount = needsYou.length + reviews.waitingCount;
+    // A Review counts as soon as the Home names it; its row comes once it is opened. No heading stands alone until then.
+    const asks = waitingCount > GROUP_ROWS || needsYou.length + reviews.waiting.length > 0;
+    const empty = waitingCount + repeats.rows.length + kept.entries.length + items.length === 0;
     const lastVisit = useLastProjectVisit(scope, presented);
     useWidgetFrameBodyCaption(lastVisit === null ? false : describeVisit(lastVisit, Date.now()));
     const [allFailures, showAllFailures] = React.useState(false);
@@ -116,16 +131,17 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
     const failures = allFailures ? repeats.rows : repeats.rows.slice(0, GROUP_ROWS);
     return (
         <View testID={testID} style={[styles.groups, phone && styles.groupsOnPhone]}>
-            {needsYou.length > 0 ? (
+            {asks ? (
                 <OverviewGroup testID={`${testID}.needsYou`} title={describeWorkStatusBucket('needs_you')} history={history}>
-                    {needsYou.length > GROUP_ROWS ? (
+                    {waitingCount > GROUP_ROWS ? (
                         // Many questions are answered in the Inbox: one card keeps what else happened in sight.
                         <OverviewRowCard><InboxWorkRow testID={`${testID}.needsYou.inbox`} mark={<Icon name="tray" size={18} />}
-                            title={t('sessionCompanion.overview.waitInInbox', { count: needsYou.length })} onPress={() => navigate('/inbox')}
+                            title={t('sessionCompanion.overview.waitInInbox', { count: waitingCount })} onPress={() => navigate('/inbox')}
                             trailingAccessory={<Icon name="caret-right" size={15} color={theme.colors.text.primary} />} /></OverviewRowCard>
-                    ) : <QuestionsLeftToYou serverId={serverId} groups={waitingWork}>{needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}</QuestionsLeftToYou>}
+                    ) : <><QuestionsLeftToYou serverId={serverId} groups={waitingWork}>{needsYou.map(row => <ResultSheet key={rowKey(row)}><WaitingRow row={row} serverId={serverId} navigate={navigate} /></ResultSheet>)}</QuestionsLeftToYou>
+                        {reviews.waiting.map(review => <WaitingReviewCard key={review.key} review={review} testID={`${testID}.needsYou.${review.key}`} />)}</>}
                 </OverviewGroup>
-            ) : waiting || failedSources.length > 0 || failures.length > 0 ? null : (
+            ) : waiting || waitingCount > 0 || failedSources.length > 0 || reviews.failed || failures.length > 0 ? null : (
                 // Said only once every source answered, and never above a failure. Earlier answers stay one press away.
                 <OverviewGroup testID={`${testID}.empty`} title={t('sessionCompanion.overview.nothingNeedsYou')} history={history}>
                     {empty && !failed ? <Text variant="body" style={styles.quiet}>{lastVisit === null ? t('sessionCompanion.overview.nothingHappened')
@@ -133,7 +149,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                 </OverviewGroup>
             )}
             {failures.length > 0 ? (
-                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')} history={needsYou.length > 0 ? undefined : history}
+                <OverviewGroup testID={`${testID}.didntWork`} title={t('sessionCompanion.overview.didntWork')} history={asks ? undefined : history}
                     all={failures.length < repeats.rows.length ? {
                         testID: `${testID}.didntWork.all`, label: t('sessionCompanion.overview.showAll', { count: repeats.rows.length }),
                         onPress: () => showAllFailures(true),
@@ -154,7 +170,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
                 // What could be read stays usable; only the rest is missing.
                 <View style={styles.failed}>
                     <SurfaceStateCard testID={`${testID}.failed`} size="line" kind="error" title={t('projects.widgets.sinceYouWereHerePartly')}
-                        action={{ label: t('common.retry'), onPress: () => { if (failedSources.length > 0) retry(); if (results.failed) results.retry(); } }} />
+                        action={{ label: t('common.retry'), onPress: () => { if (failedSources.length > 0) retry(); if (results.failed) results.retry(); if (reviews.failed) reviews.retry(); } }} />
                 </View>
             ) : null}
         </View>

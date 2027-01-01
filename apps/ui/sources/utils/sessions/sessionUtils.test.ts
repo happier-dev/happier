@@ -978,7 +978,6 @@ describe('getSessionStatus', () => {
                 latestTurnStatus: 'completed',
                 meaningfulActivityAt: 500,
                 thinking: true,
-                optimisticThinkingAt: 999,
             }),
             latestTurnStatusObservedAt: 1_000,
         };
@@ -1130,20 +1129,21 @@ describe('getSessionStatus', () => {
         expect(status.isPulsing).toBe(false);
     });
 
-    it('does not return thinking when optimisticThinkingAt is recent', async () => {
+    it('shows working after a send even after it leaves the pending queue', async () => {
         const { getSessionStatus } = await import('./sessionUtils');
         const now = 1_000_000;
         const session = createBaseSession({ optimisticThinkingAt: now - 1_000 });
         const status = getSessionStatus(session, now, 0);
-        expect(status.state).toBe('waiting');
+        expect(status.state).toBe('thinking');
     });
 
-    it('returns thinking when a recent optimistic send still has a pending outbound user message', async () => {
+    it.each(['completed', 'cancelled'] as const)('shows working for a fresh local queue entry after a %s turn', async (latestTurnStatus) => {
         const { getSessionStatus } = await import('./sessionUtils');
         const now = 1_000_000;
-        const session = createBaseSession({ optimisticThinkingAt: now - 1_000 });
+        const session = createBaseSession({ latestTurnStatus });
         const status = getSessionStatus(session, now, {
             hasPendingUserMessages: true,
+            optimisticPendingUserMessageAt: now - 1_000,
         });
         expect(status.state).toBe('thinking');
         expect(status.statusText).toBe('status.working');
@@ -1429,6 +1429,7 @@ describe('listPendingPermissionRequests', () => {
                 kind: 'permission',
                 arguments: { command: 'printf hello > hello.txt' },
                 createdAt: 2,
+                createdAtIsTranscriptOnly: true,
             },
         ]);
     });

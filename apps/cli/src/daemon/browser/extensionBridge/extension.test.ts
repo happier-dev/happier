@@ -11,6 +11,13 @@ import { createExtensionBridgeActionHandler } from './extensionBridgeActionHandl
 import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 import { createExtensionBridgeControlAdapter, redactExtensionBridgeCapturePayload } from './extensionBridgeBrokerAdapter';
 import { createBrowserDaemonControlBroker } from '../control/broker';
+import { createBrowserDaemonControlRoutes } from '../control/routes';
+import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
+import { createBrowserAutomationDaemonService } from '../automation/service';
+import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
+import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
+import { createSnapshotCaptureTestRoutes, createSnapshotMaskingFixture } from '../context/cdp/snapshotMasking.testkit';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_DIR = join(__dirname, '../../../../../browser-extension');
@@ -321,6 +328,135 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it('sets phone emulation before the first destination navigation on Open', async () => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const steps: string[] = [];
+    let failAt: 'viewport' | 'navigation' | undefined;
+    const createTab = mock.chrome.tabs.create.getMockImplementation()!;
+    mock.chrome.tabs.create.mockImplementation(async options => {
+      steps.push('create:' + options.url);
+      return createTab(options);
+    });
+    mock.chrome.debugger.attach.mockImplementation(async () => { steps.push('attach'); });
+    const originalSend = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      if (method.startsWith('Emulation.')) steps.push(method);
+      if (method === 'Page.navigate') {
+        steps.push('navigate:' + params?.url);
+        if (failAt === 'navigation') return { errorText: 'net::ERR_NAME_NOT_RESOLVED' };
+      }
+      if (failAt === 'viewport' && method === 'Emulation.setDeviceMetricsOverride') {
+        throw new Error('Chrome refused device metrics');
+      }
+      if (method === 'Runtime.evaluate') return { result: { value: 'Mozilla/5.0 Chrome/130.0.0.0' } };
+      return originalSend(target, method, params);
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const url = 'https://example.test/';
+    const open = (viewId: string, phone: boolean) => broker.dispatchCommand({
+      kind: 'openView', commandId: viewId, browserSessionId: 'browser-session',
+      viewId, platform: 'web', focus: true, engineOverride: 'userBrowser',
+      target: { kind: 'externalUrl', targetId: viewId, url },
+      ...(phone ? { emulation: { kind: 'preset', presetId: 'phone' } } as const : {}),
+    }, { requester });
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await expect(open('plain', false)).resolves.toMatchObject({ status: 'dispatched' });
+      expect(steps.filter(step => step.startsWith('create:') || step.startsWith('navigate:'))).toEqual(['create:' + url]);
+      steps.length = 0;
+      await expect(open('phone', true)).resolves.toMatchObject({ status: 'dispatched' });
+      expect(steps.filter(step => step !== 'Emulation.setFocusEmulationEnabled')).toEqual([
+        'create:about:blank', 'attach', 'Emulation.setUserAgentOverride', 'Emulation.setTouchEmulationEnabled',
+        'Emulation.setDeviceMetricsOverride', 'navigate:' + url,
+      ]);
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([
+        { viewId: 'plain' }, { viewId: 'phone' },
+      ]);
+      const currentTabs = Array.from(mock.tabs.keys());
+      failAt = 'viewport';
+      steps.length = 0;
+      await expect(open('viewport-rejected', true)).resolves.toMatchObject({ status: 'failed' });
+      expect(steps.some(step => step.startsWith('navigate:'))).toBe(false);
+      expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
+      failAt = 'navigation';
+      steps.length = 0;
+      await expect(open('unreachable', true)).resolves.toMatchObject({ status: 'failed' });
+      expect(steps.filter(step => step.startsWith('navigate:'))).toEqual(['navigate:' + url]);
+      expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([
+        { viewId: 'plain' }, { viewId: 'phone' },
+      ]);
+    } finally {
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
+  it('removes a newly created phone tab when Open is aborted during stalled navigation', async () => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const abort = new AbortController();
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    let navigationStarted!: () => void;
+    const navigating = new Promise<void>(resolve => { navigationStarted = resolve; });
+    let finishNavigation!: () => void;
+    const navigation = new Promise<void>(resolve => { finishNavigation = resolve; });
+    let navigationPending = false;
+    const send = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      if (target.tabId === 11 && method === 'Page.navigate') {
+        navigationPending = true;
+        navigationStarted();
+        await navigation;
+        navigationPending = false;
+        return { errorText: 'net::ERR_ABORTED' };
+      }
+      // Chromium queues Page.enable behind this navigation, while tabs.remove can still close it.
+      if (target.tabId === 11 && method === 'Page.enable' && navigationPending) await navigation;
+      if (method === 'Runtime.evaluate') return { result: { value: 'Mozilla/5.0 Chrome/130.0.0.0' } };
+      return send(target, method, params);
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    const open = (viewId: string, phone: boolean, signal?: AbortSignal) => broker.dispatchCommand({
+      kind: 'openView', commandId: viewId, browserSessionId: 'browser-session',
+      viewId, platform: 'web', focus: true, engineOverride: 'userBrowser',
+      target: { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' },
+      ...(phone ? { emulation: { kind: 'preset', presetId: 'phone' } } as const : {}),
+    }, { requester, signal });
+    let opening: ReturnType<typeof open> | undefined;
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await expect(open('unaffected', false)).resolves.toMatchObject({ status: 'dispatched' });
+      opening = open('stalled', true, abort.signal);
+      await navigating;
+      abort.abort();
+      await vi.waitFor(() => expect([...mock.tabs.keys()]).toEqual([10]));
+      await expect(opening).resolves.toMatchObject({ status: 'failed' });
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([{ viewId: 'unaffected' }]);
+    } finally {
+      finishNavigation();
+      await opening;
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it.each(['cancel', 'abort'] as const)('settles an interrupted open during debugger setup (%s)', async (interruption) => {
     const accountId = 'browser-owner';
     const mock = createMockChrome();
@@ -518,6 +654,273 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       }
     } finally {
       controller.disconnect(); disconnect(); actions.dispose(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
+  it('keeps a filled Chrome tab and its new child tabs confidential through rebinding', async () => {
+    const accountId = 'browser-owner';
+    const browserSessionId = 'browser-session';
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const context = { authenticatedLocalRootCustody: {
+      accountId, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } };
+    const mock = createMockChrome();
+    const origin = 'https://example.test';
+    const secret = 'fixture-saved-secret';
+    for (const id of [77, 78]) mock.tabs.set(id, { id, url: origin + '/', title: 'Page', groupId: -1, windowId: 1 });
+    const sendCommand = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    const inserted: unknown[] = [];
+    let markerAtDelivery: Record<string, unknown> = {};
+    let captureCount = 0;
+    let fieldIsCurrent = true;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      switch (method) {
+        case 'Page.getFrameTree':
+          return { frameTree: { frame: { id: 'main-frame', loaderId: 'document', securityOrigin: origin, url: mock.tabs.get(target.tabId)?.url ?? origin + '/' } } };
+        case 'Runtime.evaluate':
+          return { result: params?.returnByValue === false ? { objectId: 'field' } : { value: false } };
+        case 'DOM.describeNode':
+          return { node: { backendNodeId: 41 } };
+        case 'Runtime.callFunctionOn':
+          return { result: { value: String(params?.functionDeclaration).includes('const names') ? '#login' : fieldIsCurrent } };
+        case 'DOMSnapshot.captureSnapshot':
+          captureCount++;
+          return createSnapshotMaskingFixture();
+        case 'Input.insertText':
+          markerAtDelivery = await mock.chrome.storage.session.get(null);
+          inserted.push(params?.text);
+          return { echoed: params?.text }; // The confidential acknowledgement must carry no CDP payload.
+        default:
+          return sendCommand(target, method, params);
+      }
+    });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    let controller = createExtensionController(mock.chrome);
+    let nativeConnection = 0;
+    let requestId = 0;
+    const framesCarryingText: unknown[] = [];
+    const send = mock.nativePort.postMessage.getMockImplementation()!;
+    function newDaemon() {
+      const owners = createBrowserAutomationOwnerRegistry();
+      const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+      const adapter = createExtensionBridgeControlAdapter({
+        bridge, custodianAccountId: accountId, resolveInputControl: owners.getInputControl,
+        restoreConfidentiality: owners.restoreConfidentiality,
+        featureGate: { isEnabled: () => true },
+        readSessionBrowserPolicy: async sessionId => ({ sessionId, userBrowserExtension: 'allow' }),
+      });
+      const broker = createBrowserDaemonControlBroker();
+      const unregister = broker.registerAdapter(adapter);
+      const actions = createExtensionBridgeActionHandler({ bridge, adapter, custodianAccountId: accountId, featureGate: { isEnabled: () => true } });
+      const transport = createControlAdapterAutomationTransport({
+        adapter, contextCapture: adapter.contextCapture, browserContext: createSnapshotCaptureTestRoutes(adapter.contextCapture),
+      });
+      const automation = createBrowserAutomationDaemonService({
+        adapter: createBrowserAutomationCdpAdapter({ transport }), owners, subscribeViewLifecycle: adapter.subscribeViewLifecycle,
+      });
+      const execute = createBrowserDaemonRuntimeActionExecutor({
+        control: createBrowserDaemonControlRoutes({ broker }),
+        featureGate: { isEnabled: () => true, refresh: async () => {} },
+      });
+      return {
+        broker, actions, automation, transport,
+        listViews: () => execute({
+          actionId: 'browser.view.list', input: { browserSessionId, machineId: 'browser-machine' }, context,
+        }),
+        connect() {
+          const id = `native-${++nativeConnection}`;
+          mock.nativePort.postMessage.mockImplementation(frame => { bridge.handleIncomingBridgeMessage(frame, id); send(frame); });
+          return bridge.attachBridgeWriter(frame => {
+            if (JSON.stringify(frame).includes(secret)) framesCarryingText.push([frame.kind, frame.method]);
+            mock.emitNativeMessage(frame);
+          }, { id, close: mock.emitNativeDisconnect });
+        },
+        dispose() { automation.dispose(); actions.dispose(); unregister(); adapter.dispose(); bridge.dispose(); },
+      };
+    }
+    const filledView = { browserSessionId, viewId: 'held-tab' };
+    const siblingView = { browserSessionId, viewId: 'ordinary-tab' };
+    let daemon = newDaemon();
+    let disconnect = daemon.connect();
+    const popupConnect = () => mock.sendPopupMessage({ kind: 'popup_connect' });
+    const attach = (tabId: number, viewId: string) =>
+      daemon.actions.execute('browser.bridge.attachTab', { browserSessionId, tabId, viewId }, context);
+    const snapshot = (view: typeof filledView) => daemon.automation.execute({
+      v: 1, ...view, automationRequestId: `snapshot-${++requestId}`, requestedBy: 'agent',
+      requesterRef: { kind: 'agent', id: 'agent' }, actionKind: 'snapshot', payload: {},
+      navigationGeneration: daemon.transport.getNavigationGeneration?.(view) ?? 0, timeoutMs: 10_000,
+    });
+    async function expectHeld(stage: string, view = filledView) {
+      expect(daemon.broker.ownsView(view), stage).toBe(true);
+      const before = captureCount;
+      await expect.soft(snapshot(view), stage).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
+      expect.soft(captureCount, stage).toBe(before);
+    }
+    async function expectAddressHidden(stage: string, view = filledView) {
+      const listing = await daemon.listViews();
+      expect(listing, stage).toMatchObject({ views: expect.arrayContaining([expect.objectContaining(view)]) });
+      expect.soft(JSON.stringify(listing), stage).not.toContain(secret);
+    }
+    function openFromTab(id: number, openerTabId: number, groupId: number, url = origin + '/popup', title = 'Popup') {
+      mock.emitTabCreated({ id, openerTabId, groupId, url, title, windowId: 1 });
+      if (groupId >= 0) mock.emitTabUpdated(id, { groupId });
+    }
+    async function joinedView(tabId: number) {
+      const view = await vi.waitFor(() => {
+        const viewId = (controller.getAttachedTabs().get(tabId) as { viewId?: string } | undefined)?.viewId;
+        if (!viewId || !daemon.broker.ownsView({ browserSessionId, viewId })) throw new Error('Expected attached Chrome tab');
+        return { browserSessionId, viewId };
+      });
+      return view;
+    }
+    try {
+      await controller.init();
+      await popupConnect();
+      await expect(attach(77, filledView.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expect(attach(78, siblingView.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expect(snapshot(filledView)).resolves.toMatchObject({ status: 'succeeded' });
+      const field = await daemon.transport.readFocusedCredentialTarget?.(filledView);
+      if (!field) throw new Error('Expected the installed Chrome field to be offered');
+      const fill = await daemon.automation.prepareConfidentialFill({
+        ...field, serverId: 'browser-home', sessionId: 'session', machineId: 'browser-machine', purpose: 'Sign in',
+      });
+      if ('status' in fill) throw new Error('Expected the reviewed field to be fillable');
+      mock.chrome.storage.session.set.mockRejectedValueOnce(new Error('Chrome session storage unavailable'));
+      expect(await fill.fill(new TextEncoder().encode(secret))).not.toMatchObject({ status: 'filled' });
+      await fill.finish();
+      expect(inserted).toEqual([]);
+      expect(framesCarryingText.splice(0)).toEqual([['cdp_command', 'Input.insertText']]);
+      await expectHeld('after the marker write failed');
+
+      mock.emitDebuggerDetach(77, 'canceled_by_user');
+      await vi.waitFor(() => expect(daemon.broker.ownsView(filledView)).toBe(false));
+      await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: browserSessionId })).resolves.toMatchObject({ ok: true });
+      const restoredField = await daemon.transport.readFocusedCredentialTarget?.(filledView);
+      if (!restoredField) throw new Error('Expected the field after explicit Hand back');
+      const retryFill = await daemon.automation.prepareConfidentialFill({
+        ...restoredField, serverId: 'browser-home', sessionId: 'session', machineId: 'browser-machine', purpose: 'Sign in',
+      });
+      if ('status' in retryFill) throw new Error('Expected to review the field again');
+      await expect(retryFill.fill(new TextEncoder().encode(secret))).resolves.toEqual({ status: 'filled', code: 'filled' });
+      await retryFill.finish();
+      expect(inserted).toEqual([secret]);
+      const mark = Object.keys(markerAtDelivery).find(key => markerAtDelivery[key] === true);
+      expect.soft(mark, 'a flag already persisted when CDP received the text').toBeDefined();
+      await expectHeld('after fill');
+      const extensionRecords = {
+        messages: mock.postedNativeMessages, sessionWrites: mock.chrome.storage.session.set.mock.calls,
+        localWrites: mock.chrome.storage.local.set.mock.calls,
+      };
+      expect(framesCarryingText).toEqual([['cdp_command', 'Input.insertText']]);
+      expect.soft(JSON.stringify(extensionRecords).includes(secret), 'extension messages and stored records exclude the text').toBe(false);
+
+      disconnect();
+      disconnect = daemon.connect();
+      await popupConnect();
+      await expectHeld('native reconnect');
+
+      disconnect();
+      daemon.dispose();
+      daemon = newDaemon();
+      disconnect = daemon.connect();
+      await popupConnect();
+      await expectHeld('new daemon with the same extension');
+
+      disconnect();
+      mock.stopWorker();
+      controller = createExtensionController(mock.chrome);
+      disconnect = daemon.connect();
+      await controller.init();
+      await popupConnect();
+      await expectHeld('resumed extension worker');
+      const reboundField = await daemon.transport.readFocusedCredentialTarget?.(filledView);
+      if (!reboundField) throw new Error('Expected the same field on the rebound view');
+      const retry = await daemon.automation.prepareConfidentialFill({
+        ...reboundField, serverId: 'browser-home',
+        sessionId: 'session', machineId: 'browser-machine', purpose: 'Sign in',
+      });
+      if ('status' in retry) throw new Error('Expected the held view to admit a reviewed fill');
+      fieldIsCurrent = false;
+      await expect(retry.fill(new TextEncoder().encode(secret))).resolves.toEqual({ status: 'refused', code: 'target_changed' });
+      await retry.finish();
+      fieldIsCurrent = true;
+      expect(inserted).toEqual([secret]);
+      await expectHeld('failed second fill cannot clear the restored hold');
+
+      const submittedAddress = origin + '/login?password=' + secret;
+      mock.tabs.get(77)!.url = submittedAddress;
+      mock.emitDebuggerEvent(77, 'Page.frameNavigated', {
+        frame: { id: 'main-frame', loaderId: 'get-result', securityOrigin: origin, url: submittedAddress },
+      });
+      await expectAddressHidden('address from a GET submit on an already bound view');
+      mock.emitDebuggerDetach(77, 'canceled_by_user');
+      await vi.waitFor(() => expect(daemon.broker.ownsView(filledView)).toBe(false));
+      await expect(mock.sendPopupMessage({ kind: 'popup_handback', groupKey: browserSessionId })).resolves.toMatchObject({ ok: true });
+      await expectHeld('Chrome Cancel and Hand back');
+      await expectAddressHidden('GET result after Chrome Cancel and Hand back');
+      mock.tabs.get(77)!.url = origin + '/';
+      await expect(daemon.broker.dispatchCommand({ kind: 'focusView', commandId: 'person-focus', ...filledView }, { requester }))
+        .resolves.toMatchObject({ status: 'dispatched' });
+      expect(mock.chrome.debugger.sendCommand).toHaveBeenCalledWith({ tabId: 77 }, 'Page.bringToFront', {});
+
+      await expect(daemon.broker.dispatchCommand({ kind: 'closeView', commandId: 'close-held', ...filledView }, { requester }))
+        .resolves.toMatchObject({ status: 'dispatched' });
+      expect(mock.tabs.has(77)).toBe(true);
+      await expect(attach(77, filledView.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expectHeld('Close borrowed view and attach');
+
+      await expect(daemon.actions.execute('browser.bridge.detachAll', {}, context)).resolves.toMatchObject({ status: 'detached' });
+      await expect(attach(77, filledView.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expectHeld('Detach all and attach');
+      await expect(attach(78, siblingView.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expect(snapshot(siblingView)).resolves.toMatchObject({ status: 'succeeded' });
+
+      const groupId = mock.tabs.get(77)!.groupId;
+      openFromTab(79, 77, groupId, submittedAddress);
+      const groupPopup = await joinedView(79);
+      await expectHeld('held opener and group attachment', groupPopup);
+      await expectAddressHidden('held group popup address', groupPopup);
+
+      openFromTab(80, 77, -1, submittedAddress);
+      const directPopup = { browserSessionId, viewId: 'explicit-popup' };
+      await expect(attach(80, directPopup.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expectHeld('held opener and explicit attachment', directPopup);
+      await expectAddressHidden('held explicitly attached popup address', directPopup);
+
+      // Chrome names a page without a title after its address.
+      mock.chrome.storage.session.set.mockRejectedValueOnce(new Error('Chrome session storage unavailable'));
+      openFromTab(82, 77, groupId, submittedAddress, submittedAddress);
+      const skippedHeldTab = await vi.waitFor(async () => {
+        const status = await daemon.actions.execute('browser.bridge.status', {}, context);
+        expect(status).toMatchObject({ groups: expect.arrayContaining([
+          expect.objectContaining({ skippedTabs: expect.arrayContaining([expect.objectContaining({ tabId: 82 })]) }),
+        ]) });
+        return JSON.stringify(status);
+      });
+      expect.soft(skippedHeldTab, 'title of a held tab that could not join').not.toContain(secret);
+      expect(mock.chrome.debugger.attach).not.toHaveBeenCalledWith({ tabId: 82 }, '1.3');
+      const recoveredChild = { browserSessionId, viewId: 'explicit-child-retry' };
+      await expect(attach(82, recoveredChild.viewId)).resolves.toMatchObject({ status: 'attached' });
+      await expectHeld('held child after explicit attachment retry', recoveredChild);
+
+      openFromTab(81, 78, groupId);
+      await expect(snapshot(await joinedView(81))).resolves.toMatchObject({ status: 'succeeded' });
+
+      const agentView = { browserSessionId, viewId: 'agent-opened' };
+      await expect(daemon.broker.dispatchCommand({
+        kind: 'openView', commandId: 'agent-opened', ...agentView, platform: 'desktop',
+        focus: false, engineOverride: 'userBrowser',
+        target: { kind: 'externalUrl', targetId: 'agent-opened', url: origin + '/agent' },
+      }, { requester })).resolves.toMatchObject({ status: 'dispatched' });
+      await expect(snapshot(agentView)).resolves.toMatchObject({ status: 'succeeded' });
+
+      mock.emitTabRemoved(77);
+      await vi.waitFor(async () => {
+        const records = await mock.chrome.storage.session.get(null);
+        if (mark) expect(records[mark]).toBeUndefined();
+      });
+    } finally {
+      controller.disconnect(); disconnect(); daemon.dispose();
     }
   });
 
@@ -1035,7 +1438,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(payload.errors[0]?.text).toContain('ReferenceError: boom');
     expect(payload.errors.some((e) => e.text.includes('ignored info log'))).toBe(false);
 
-    // Navigation clears stored errors
+    // Navigation clears stored errors, but capture can still find a failed request in the page.
     mock.emitTabUpdated(30, { status: 'loading' });
     mock.postedNativeMessages.length = 0;
     await controller.triggerActiveTabCapture({
@@ -1046,6 +1449,28 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       (m) => (m as Record<string, unknown>).kind === 'capture_submit',
     ) as Record<string, unknown>;
     expect((afterNav.payload as { errors: unknown[] }).errors).toHaveLength(0);
+
+    const bridge = createExtensionCdpControlTransport();
+    try {
+      bridge.subscribeCaptures(capture => { captureBrowserContext(redactExtensionBridgeCapturePayload(capture)); });
+      await expect(bridge.handleCaptureSubmit(afterNav)).resolves.toMatchObject({
+        captured: false,
+        errorCode: 'capture_console_empty',
+      });
+
+      mock.chrome.scripting.executeScript.mockResolvedValueOnce([{
+        result: { kind: 'console', errors: [{ source: 'resource', text: 'HTTP 500 /data' }] },
+      }]);
+      mock.postedNativeMessages.length = 0;
+      await controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' });
+      const failedRequest = mock.postedNativeMessages.find(
+        (m) => (m as Record<string, unknown>).kind === 'capture_submit',
+      );
+      await expect(bridge.handleCaptureSubmit(failedRequest)).resolves.toEqual({ captured: true });
+    } finally {
+      bridge.dispose();
+      controller.disconnect();
+    }
   });
 
   it('catches drag-in attachDebuggerToTab rejection without throwing unhandled rejection', async () => {

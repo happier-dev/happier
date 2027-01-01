@@ -175,6 +175,16 @@ describe('WorkBoardV1', () => {
         expect(state.boards[0]!.positionsByItemRef[key]).toBeUndefined();
         expect(state.boards[0]!.source).toEqual(board.source);
     });
+    it('keeps one card when a device that names this Home differently adds the same widget again', () => {
+        const instance = { v: 1, id: 'copy-a', definition: { kind: 'builtin', id: 'changes' }, bindings: {} } as const;
+        const add = (serverId: string, accountId: string) => WorkBoardIntentV1Schema.parse({ kind: 'widget_add', boardId: 'b1', instance,
+            ref: { surface: { serverId, accountId, owner: { kind: 'workBoard', boardId: 'b1' } }, instanceId: instance.id } });
+        const placed = applied(applyWorkBoardIntentV1(boardsWith(createWorkBoardV1({ id: 'b1', name: 'B' })), add('home-by-address', 'owner')));
+        expect(() => applyWorkBoardIntentV1(placed, add('home-by-identity', 'owner')))
+            .toThrow(expect.objectContaining({ code: 'widget_instance_already_exists' }));
+        // Another Account's instance is a different one, even when its id is equal.
+        expect(applied(applyWorkBoardIntentV1(placed, add('home-by-identity', 'member'))).boards[0]!.widgets).toHaveLength(2);
+    });
     it('preserves omitted source settings and custody while explicitly clearing either setting', () => {
         const filter = normalizeSessionListFilterV1();
         const base = boardsWith({ ...createWorkBoardV1({ id: 'b1', name: 'B' }), source: {

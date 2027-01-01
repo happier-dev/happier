@@ -33,6 +33,7 @@ export type DeploymentWorkflowOriginInput = Readonly<{
     deploymentCandidatePublication?: ExternalActionExecutionAuthorizationBindingV1['deploymentCandidatePublication'];
     deploymentPreparationAdmission?: ExternalActionExecutionAuthorizationBindingV1['deploymentPreparationAdmission'];
     deploymentLinkAdmission?: Pick<NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentLinkAdmission']>, 'environmentId' | 'replacement'>;
+    contributedActionId?: ExternalActionExecutionAuthorizationBindingV1['contributedActionId'];
     workflowActionOrigin?: ExternalActionExecutionAuthorizationBindingV1['workflowActionOrigin'];
 }>;
 

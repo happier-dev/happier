@@ -35,6 +35,15 @@ it.each(['schedule', 'check'] as const)('asks a live host for the %s form of a n
     expect(PluginUiOpenResourceIntentV1Schema.safeParse(resource).success).toBe(false);
 });
 
+it('carries a Review publication launch only as a host request', () => {
+    const resource = { kind: 'pullRequest', url: 'https://forge.test/org/repo/pull/1',
+        publishReview: { reviewId: 'review', commentIds: ['first', 'third'] } };
+    expect(parsePluginUiOpenResourceRequestV1(resource)).toEqual({ resource });
+    expect(parsePluginUiOpenResourceRequestV1({ ...resource, publishReview: { ...resource.publishReview, extra: true } })).toBeNull();
+    expect(PluginUiOpenResourceIntentV1Schema.safeParse(resource).success).toBe(false);
+    expect(PluginUiResourceIntentV1Schema.safeParse(resource).success).toBe(false);
+});
+
 describe('SCM resource link contribution', () => {
   it('admits typed URL handlers only on the SCM inline seam', () => {
     const view = { id: 'scm', renderer: 'native', container: 'scmPullRequest', target: { kind: 'session' },

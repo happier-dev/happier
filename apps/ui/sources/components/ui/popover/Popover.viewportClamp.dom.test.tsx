@@ -25,6 +25,7 @@ installPopoverCommonModuleMocks({
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 const { Popover } = await import('./Popover');
+const { PopoverBoundaryProvider } = await import('./PopoverBoundary');
 const { View } = await import('react-native');
 
 afterEach(() => {
@@ -96,6 +97,60 @@ it('gives a popover only the room the window shows when its boundary reaches pas
       ? top
       : viewport.height - bottom - givenMaxHeight;
     expect(shownTop).toBeGreaterThanOrEqual(0);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+it('opens a menu at its button inside a window that left the sidebar it was opened from', async () => {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  // jsdom has no layout: the sidebar, the two buttons and the menu get their window rects here.
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement) {
+      if (this.dataset.testid === 'sidebar') return new DOMRect(48, 0, 320, 577);
+      if (this.dataset.testid === 'sidebar-add') return new DOMRect(330, 10, 28, 28);
+      if (this.dataset.testid === 'when') return new DOMRect(600, 200, 120, 32);
+      return new DOMRect(0, 0, 240, 120);
+    },
+  );
+  function Harness() {
+    const sidebar = React.useRef<React.ComponentRef<typeof View>>(null);
+    const add = React.useRef<React.ComponentRef<typeof View>>(null);
+    const when = React.useRef<React.ComponentRef<typeof View>>(null);
+    const [menuOpen, setMenuOpen] = React.useState(false);
+    return (
+      <>
+        <View ref={sidebar} testID="sidebar" />
+        <PopoverBoundaryProvider boundaryRef={sidebar}>
+          <View ref={add} testID="sidebar-add" />
+          <Popover open anchorRef={add} boundaryRef={null} placement="bottom" maxWidthCap={560}
+            portal={{ web: true, matchAnchorWidth: false }} onRequestClose={() => {}}>
+            {() => (
+              <>
+                <View ref={when} testID="when" />
+                <button type="button" data-testid="open-menu" onClick={() => setMenuOpen(true)} />
+                <Popover open={menuOpen} anchorRef={when} placement="bottom" maxWidthCap={240}
+                  portal={{ web: true, matchAnchorWidth: false }} onRequestClose={() => {}}>
+                  {() => <div data-testid="menu">Every day</div>}
+                </Popover>
+              </>
+            )}
+          </Popover>
+        </PopoverBoundaryProvider>
+      </>
+    );
+  }
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+  try {
+    await act(async () => root.render(<Harness />));
+    await settle();
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="open-menu"]')!.click());
+    await settle();
+    const panel = document.querySelector<HTMLElement>('[data-testid="menu"]')!.closest<HTMLElement>('[id^="popover-"]');
+    expect(Number.parseFloat(panel!.style.left)).toBe(600);
   } finally {
     await act(async () => root.unmount());
     container.remove();

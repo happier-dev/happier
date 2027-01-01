@@ -1,3 +1,4 @@
+import { validateLeveledPluginChoicesInTx, type LeveledPluginChoiceError } from '@/app/plugins/availability/validateLeveledPluginChoices';
 import { HOME_TEAM_CREATION_POLICY_DEFAULT_V1, HOME_TEAMS_VISIBLE_TO_MEMBERS_DEFAULT_V1, readHomeAuthenticationPolicyV1, readHomeIdentityNetworkPolicyV1, readHomeTeamProviderPolicyV1, readTeamCreationPolicyV1, type HomeAuthenticationPolicyReadV1, type HomeAuthenticationPolicyV1, type HomeGovernancePolicySetInputV1, type HomeIdentityNetworkPolicyReadV1, type HomeTeamProviderPolicyReadV1, type ManagedIdentityProviderKindV1, type TeamCreationPolicyV1 } from '@happier-dev/protocol/home/governance';
 import { StoredManagedSessionDefaultsV1Schema, readManagedDefaultsV1, replaceStoredSessionDefaultsV1, type ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import { type HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -169,7 +170,7 @@ export type HomeGovernancePolicySetResult =
     | Readonly<{ status: "revision_conflict"; policy: HomeGovernancePolicyRecord }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "invalid_policy" }>
-    | Readonly<{ status: "refused"; code: Extract<HomeGovernanceErrorCodeV1, "managed_default_machine_not_member_usable"> | CertificatePolicyRefusal }>
+    | Readonly<{ status: "refused"; code: Extract<HomeGovernanceErrorCodeV1, "managed_default_machine_not_member_usable"> | CertificatePolicyRefusal | LeveledPluginChoiceError }>
     /**
      * The patch lets anyone create an account without `confirmWidening`; nothing was
      * written. The route admits that operand only from a present person (never automation authority).
@@ -529,6 +530,13 @@ export async function setHomeGovernancePolicyInTx(
     )) {
         const audience = await managedPlacementAudienceInTx(tx, { kind: "home" }, input.patch.sessionDefaults.placement);
         if (!audience.ok) return { status: "refused", code: audience.error };
+    }
+
+    if (input.patch.sessionDefaults?.settings !== undefined) {
+        const error = await validateLeveledPluginChoicesInTx(tx, input.actorAccountId, [{
+            place: 'home', previous: projectPolicyRow(current).sessionDefaults?.settings, next: input.patch.sessionDefaults.settings,
+        }]);
+        if (error) return { status: "refused", code: error };
     }
 
     const sessionDefaults = input.patch.sessionDefaults === undefined ? undefined

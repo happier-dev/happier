@@ -22,11 +22,13 @@ import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUt
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { initializeMobileOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { adoptHomeProfile, clearTabActiveServerId, removeServerProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
@@ -194,7 +196,7 @@ describe('executeHomeAuthentication native mTLS', () => {
     function directoryIntent(serverIdentityId: string) {
         const capability = {
             version: 1, homeDirectory: true, homeEnrollment: true,
-            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+            homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(2603) },
         } as const;
         const service: VerifiedAccountServiceAuthority = {
             endpointUrl: serviceEndpoint, canonicalServerUrl: serviceEndpoint, serverIdentityId, capability,
@@ -1021,6 +1023,102 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
+    it.each([
+        { label: 'a current member', route: 'iroh' },
+        { label: 'an invitation', route: 'iroh', invitation: true },
+        { label: 'an address kept with Iroh advertised first', route: 'kept', irohFirst: true },
+        { label: 'an address kept with HTTPS advertised first', route: 'kept' },
+        { label: 'a Home using fixed HTTPS', route: 'https' },
+        { label: 'a listener answering for another Home', route: 'iroh', mismatch: true },
+    ] as const)('prepares browser certificate proof over the Home route for $label', async (scenario) => {
+        const gateway = 'https://native-team-gateway.example.test:8443/happier';
+        const kept = 'https://native-team-kept.example.test:9443/other';
+        const loopback = 'http://127.0.0.1:49162';
+        const serverIdentityId = 'srv_native_team_browser';
+        const endpointId = 'a'.repeat(64);
+        const httpsEndpoint = { kind: 'https', url: gateway } as const;
+        const irohEndpoint = { kind: 'iroh', endpointId } as const;
+        const endpoints = scenario.route === 'https' ? [httpsEndpoint]
+            : 'irohFirst' in scenario ? [irohEndpoint, httpsEndpoint] : [httpsEndpoint, irohEndpoint];
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway, endpoints },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            ...(scenario.route === 'kept' ? { addressSelection: {
+                serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false,
+            } } : {}),
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: profile.id };
+        const target = { serverId: profile.id, serverUrl: gateway };
+        const invitation = 'invitation' in scenario;
+        const memberToken = createAccountTokenForTests('native-team-member');
+        if (!invitation) expect(await TokenStorage.setCredentialsForServerUrl(gateway, target, { token: memberToken })).toBe(true);
+        const action = invitation ? request.action : { id: 'connect', mode: 'keyed' } as const;
+        const ordinary = scenario.route === 'iroh' ? loopback : scenario.route === 'kept' ? kept : gateway;
+        const authorization = (init?: RequestInit) => new Headers(init?.headers).get('authorization');
+        const prepareRequests: Array<{ url: string; memberBearer: boolean; hasInvitation: boolean }> = [];
+        const ensureHomeTunnel = vi.fn(async () => ({
+            leaseId: 'native-team-browser-lease', homeServerIdentityId: serverIdentityId, homeEndpointId: endpointId,
+            runtimeOrigin: loopback, carrier: 'iroh' as const, observedPath: 'direct' as const, startedAtMs: 1,
+        }));
+        getIrohHomeTunnelRuntime({ native: { ensureHomeTunnel, releaseHomeTunnel: async () => {} } });
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/auth/mtls/start')) {
+                const body = JSON.parse(String(init?.body));
+                prepareRequests.push({ url, memberBearer: authorization(init) === 'Bearer ' + memberToken,
+                    hasInvitation: body.admission?.kind === 'team_invitation' });
+                if (url !== ordinary + '/v1/auth/mtls/start') return new Response(null, { status: 400 });
+                return Response.json(invitation
+                    ? { startUrl: '/v1/auth/mtls/start?admissionReference=team-admission', admissionReference: 'team-admission' }
+                    : { startUrl: '/v1/auth/mtls/start?purpose=account_identity_connect&handoffReference=member-handoff' });
+            }
+            if (url === gateway + '/v1/features' && scenario.route !== 'https') throw new TypeError('Network request failed');
+            if (url === ordinary + '/v1/features') return Response.json({
+                features: {}, capabilities: { serverIdentity: {
+                    serverIdentityId: 'mismatch' in scenario ? 'srv_other_home' : serverIdentityId,
+                }, server: { canonicalServerUrl: gateway } },
+            });
+            if (url === ordinary + '/health' || url === ordinary + '/v1/auth/ping') return Response.json({});
+            return new Response(null, { status: 404 });
+        });
+        if (scenario.route === 'kept') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        try {
+            const outcome = await executeHomeAuthentication({
+                request: { ...request, method: { id: 'mtls', enabledActions: [action] }, action,
+                    authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                loginWithCredentials: vi.fn(),
+                returnTo: '/teams/team-1/sign-in',
+                confirmCertificateGateway: true,
+                teamAdmission: { teamId: 'team-1', ...(invitation ? { invitationToken: 'team-invitation' } : { accountSelection: 'current' }) },
+            });
+            if ('mismatch' in scenario) {
+                expect(outcome).toMatchObject({ kind: 'certificate_failed' });
+                expect(prepareRequests).toEqual([]);
+                expect(boundary.request.mock.calls.every(([, init]) => !authorization(init))).toBe(true);
+                expect(boundary.openUrl).not.toHaveBeenCalled();
+                expect(ensureHomeTunnel).toHaveBeenCalledOnce();
+                return;
+            }
+            expect(prepareRequests).toEqual([{
+                url: ordinary + '/v1/auth/mtls/start', memberBearer: !invitation, hasInvitation: invitation,
+            }]);
+            expect(outcome).toEqual({ kind: 'handled' });
+            expect(ensureHomeTunnel).toHaveBeenCalledTimes(scenario.route === 'iroh' ? 1 : 0);
+            expect(boundary.openUrl).toHaveBeenCalledOnce();
+            const start = new URL(boundary.openUrl.mock.calls[0]![0]);
+            expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+            expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(gateway, target)).value?.teamContinuation)
+                .toMatchObject({ teamId: 'team-1', homeServerIdentityId: serverIdentityId,
+                    purpose: invitation ? 'team_admission' : 'account_identity_connect' });
+        } finally {
+            await TokenStorage.clearPendingExternalAuth(target);
+            await TokenStorage.removeCredentialsForServerUrl(gateway, target);
+            await disposeIrohHomeTunnelRuntime();
+            await removeServerProfile(profile.id);
+        }
+    });
+
     it('reviews the Team certificate at the named gateway and claims it through the kept address', async () => {
         const serverIdentityId = 'srv_team_connect_with_kept_address';
         const gateway = 'https://team-connect-certificate.example.test:8443/happier';
@@ -1221,6 +1319,105 @@ describe('executeHomeAuthentication native mTLS', () => {
             storage.restore();
             locks.restore();
             if (decision !== 'Home changed') await removeServerProfile(home.id);
+        }
+    });
+
+    it.each([
+        { label: 'a member', answer: 'unreadable', approve: true, invitationToken: undefined },
+        { label: 'an invitation', answer: 'unreadable', approve: true, invitationToken: 'invitation-secret' },
+        { label: 'an invitation after Cancel', answer: 'unreadable', approve: false, invitationToken: 'invitation-secret' },
+        { label: 'an invitation at a gateway of another Home', answer: 'another Home', approve: true, invitationToken: 'invitation-secret' },
+        { label: 'a saved Account', answer: 'unreadable', approve: true, connect: 'same Home' },
+        { label: 'a saved Account at another kept Home', answer: 'unreadable', approve: true, connect: 'another Home' },
+    ] satisfies ReadonlyArray<{ label: string; answer: string; approve: boolean; invitationToken?: string; connect?: string }>)('prepares the Team at the kept address before the browser opens an unreadable gateway for $label', async ({ label, answer, approve, invitationToken, connect }: {
+        label: string; answer: string; approve: boolean; invitationToken?: string; connect?: string;
+    }) => {
+        const suffix = label.toLowerCase().replaceAll(' ', '-');
+        const serverIdentityId = `srv_team_mixed_${suffix}`;
+        const gateway = `https://${suffix}.team-gateway.example.test:8443/happier`;
+        const kept = connect ? `http://192.168.40.${connect === 'same Home' ? 21 : 22}:9443` : `https://${suffix}.kept-team-address.example.test:9443/other`;
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: gateway,
+                endpoints: [{ kind: 'https', url: gateway }, { kind: 'iroh', endpointId: 'a'.repeat(64) }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: gateway, useCanonical: false },
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        const location = { origin: 'https://app.example.test', assign: vi.fn() };
+        vi.stubGlobal('location', location);
+        vi.stubGlobal('window', { location });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        vi.mocked(Modal.confirm).mockImplementationOnce(async (_title, message) => {
+            expect(message).toContain(gateway);
+            return approve;
+        });
+        if (connect) expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id },
+            { token: createAccountTokenForTests('team-member') })).toBe(true);
+        const connectAction = { id: 'connect', mode: 'keyed' } as const;
+        const prepared: Array<Readonly<{ url: string; body: unknown }>> = [];
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = String(input);
+            if (url.startsWith(gateway)) {
+                if (answer === 'unreadable') throw new TypeError('Failed to fetch');
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_other_home' } } });
+            }
+            if (url.endsWith('/v1/auth/mtls/start')) {
+                prepared.push({ url, body: JSON.parse(String(init?.body)) });
+                return Response.json(connect ? { startUrl: '/v1/auth/mtls/start?handoffReference=mtls-handoff-1' } : {
+                    startUrl: '/v1/auth/mtls/start?admissionReference=mtls-admission-1', admissionReference: 'mtls-admission-1',
+                });
+            }
+            return Response.json({ features: {}, capabilities: { serverIdentity: {
+                serverIdentityId: connect === 'another Home' ? 'srv_other_home' : serverIdentityId,
+            } } });
+        });
+        try {
+            const signIn = executeHomeAuthentication({
+                request: { ...request, ...(connect ? { method: { id: 'mtls', enabledActions: [connectAction] }, action: connectAction } : {}),
+                    authority: { purpose: 'home', target: saved }, intendedHome: saved },
+                loginWithCredentials: vi.fn(),
+                returnTo: '/teams/team-1/sign-in',
+                confirmCertificateGateway: true,
+                teamAdmission: { teamId: 'team-1', ...(invitationToken ? { invitationToken } : {}) },
+            });
+            if (connect === 'another Home') expect(await signIn).toMatchObject({ kind: 'certificate_failed', reason: 'request_failed' });
+            else expect(await signIn).toEqual(answer === 'another Home'
+                ? { kind: 'certificate_failed', reason: 'destination_unavailable' } : { kind: 'handled' });
+            const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(gateway, { serverId: home.id });
+            if (!approve || answer === 'another Home' || connect === 'another Home') {
+                expect(prepared).toEqual([]);
+                expect(location.assign).not.toHaveBeenCalled();
+                expect(pending.value).toBeNull();
+                return;
+            }
+            expect(prepared).toEqual([{ url: `${kept}/v1/auth/mtls/start`, body: {
+                returnTo: 'https://app.example.test/mtls',
+                proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+                teamId: 'team-1',
+                ...(connect ? { purpose: 'account_identity_connect' } : {}),
+                ...(invitationToken ? { admission: { kind: 'team_invitation', token: invitationToken } } : {}),
+            } }]);
+            expect(location.assign).toHaveBeenCalledOnce();
+            const start = new URL(String(location.assign.mock.calls[0]?.[0]));
+            expect(start.origin + start.pathname).toBe(`${gateway}/v1/auth/mtls/start`);
+            expect(Object.fromEntries(start.searchParams)).toEqual({
+                ...(connect ? { handoffReference: 'mtls-handoff-1' } : { admissionReference: 'mtls-admission-1' }),
+                expectedHomeServerIdentityId: serverIdentityId,
+            });
+            expect(pending.value).toMatchObject({ provider: 'mtls', teamContinuation: {
+                ...(connect ? { purpose: 'account_identity_connect' } : { purpose: 'team_admission', admissionReference: 'mtls-admission-1' }),
+                teamId: 'team-1', homeServerIdentityId: serverIdentityId,
+            } });
+        } finally {
+            Platform.OS = originalOs;
+            vi.unstubAllGlobals();
+            storage.restore();
+            locks.restore();
+            await removeServerProfile(home.id);
         }
     });
 

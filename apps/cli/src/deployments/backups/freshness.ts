@@ -10,6 +10,7 @@ export type BackupFreshnessHost = BackupNoticeHost & Readonly<{
         BackupNoticeEnvironment & Readonly<{
             backupTarget?: DeploymentBackupRunInputV1;
         }>>;
+    onBackupTargetsObserved?: (hasBackupTargets: boolean) => void;
     readBackupHistory(target: DeploymentBackupRunInputV1): Promise<DeploymentBackupHistoryResultV1 | undefined>;
 }>;
 
@@ -19,12 +20,13 @@ export async function publishBackupFreshnessNotices(host: BackupFreshnessHost,
     observation: z.infer<typeof WorkflowTriggerListResultV1Schema>,
     delivery?: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>): Promise<void> {
     const signal = host.signal ?? new AbortController().signal;
+    const targets = (observation.backupEnvironments ?? []).filter(target => target.serverId === host.serverId);
+    host.onBackupTargetsObserved?.(targets.length > 0);
     const missed = observation.sets.filter(set => set.enabled && set.health === 'available')
         .flatMap(set => (set.missedSchedules ?? []).map(occurrence => ({ automationId: set.automationId, ...occurrence })))
         .sort((left, right) => right.dueAt - left.dueAt);
     if (!missed.length || signal.aborted) return;
     const publish = createBackupSettlementNotices(host);
-    const targets = (observation.backupEnvironments ?? []).filter(target => target.serverId === host.serverId);
     // Open two same-Home Environment paths at a time and preserve publication order.
     const environmentsPerBatch = 2;
     let firstReadFailure: PromiseRejectedResult | undefined;

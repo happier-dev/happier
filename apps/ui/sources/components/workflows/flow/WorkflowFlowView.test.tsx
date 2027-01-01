@@ -6,6 +6,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { renderScreen } from '@/dev/testkit';
 import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowRecordedStatuses } from '../run/workflowSuiteResult';
 import { projectWorkflowFlowRunStates, projectWorkflowInvocationStructure } from '../run/workflowInvocationStructure';
 
 import { WorkflowFlowView } from './WorkflowFlowView';
@@ -105,6 +106,24 @@ describe('WorkflowFlowView accessibility structure', () => {
         expect(occurrences.map((node) => node.props['aria-current'])).toEqual(['page', undefined]);
         await screen.pressByTestIdAsync('flow-node-wait-occurrence-held-2');
         expect(onSelectOccurrence.mock.calls.at(-1)?.[0]).toBe('held-2');
+    });
+
+    it('says beside a step that it waits for a computer, and why on a line of its own', async () => {
+        const definition: WorkflowDefinitionV1 = { ...nestedDefinition(), blocks: [step('analyze')] };
+        const invocation = createWorkflowInvocationIndexFixture({ id: 'waiting', lifecycle: 'waiting_for_capacity' });
+        const recorded = projectWorkflowRecordedStatuses({ definition, reviewers: new Map(), tests: [], structure: new Map(), invocations: [invocation],
+            progressById: new Map([['waiting', WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+                invocationPath: { blockId: 'analyze', scope: [] }, attempt: '0', logicalInvocationRecordId: 'waiting',
+                poolCapacityWait: { kind: 'waiting_for_capacity', poolId: '11111111-1111-4111-8111-111111111111', blockers: [{ machineId: 'm1', reason: 'machine_busy' }] } })]]),
+            roomWaitMachines: { names: { m1: 'Studio' }, offlineIds: [] } }).get('waiting');
+        const screen = await renderScreen(React.createElement(WorkflowFlowView, {
+            projection: projectWorkflowFlow(definition), selectedNodeId: null, testIDPrefix: 'flow',
+            runStates: new Map([['analyze', [{ nodeId: 'analyze', invocationId: 'waiting', lifecycle: 'waiting_for_capacity' as const, statusPresentation: recorded }]]]),
+        }));
+        const reason = 'workflows.run.roomWait.busy:{"names":"Studio","count":1}';
+        expect(screen.root.findByType(WorkflowLifecycleStatus).props.presentation?.label).toBe('workflows.run.roomWait.title');
+        expect(screen.findByTestId('flow-node-analyze-reason')?.props.children).toBe(reason);
+        expect(screen.findByTestId('flow-node-analyze')?.props.accessibilityLabel).toContain('workflows.run.roomWait.title · workflows.run.roomWait.busy');
     });
 
     it('rings a node whose items wait for you, even when no single item is selected (07 §2.3 item 1)', async () => {

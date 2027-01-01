@@ -63,6 +63,7 @@ function ExactModelChoiceModal(
     providerProjectionResolving: boolean;
     projectionError: SessionModelPickerProps['projectionError'];
     projectionFailures: SessionModelPickerProps['projectionFailures'];
+    pendingAccountSources: SessionModelPickerProps['pendingAccountSources'];
     retryProjection: SessionModelPickerProps['retryProjection'];
     projectionApproval: SessionModelPickerProps['projectionApproval'];
     combinedProjection?: DaemonProviderCombinedModelProjectionV1;
@@ -102,6 +103,7 @@ function ExactModelChoiceModal(
       providerProjectionResolving={props.providerProjectionResolving}
       projectionError={props.projectionError}
       projectionFailures={props.projectionFailures}
+      pendingAccountSources={props.pendingAccountSources}
       retryProjection={props.retryProjection}
       projectionApproval={props.projectionApproval}
       combinedProjection={props.combinedProjection}
@@ -320,6 +322,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       providerProjectionResolving: providersEnabled && projection.status === 'pending',
       projectionError: providersEnabled ? projection.error : null,
       projectionFailures: providersEnabled ? projection.refreshFailures : undefined,
+      pendingAccountSources: providersEnabled ? shownData?.pendingAccountSources : undefined,
       retryProjection: providersEnabled ? projection.refresh : null,
       projectionApproval: providersEnabled ? projection.pendingApproval : null,
       combinedProjection: shownData?.combinedProjection,

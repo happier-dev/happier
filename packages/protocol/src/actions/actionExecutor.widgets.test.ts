@@ -176,7 +176,7 @@ describe('configured widget Actions', () => {
     const boundary = createWorkBoardArtifactBoundary();
     const target = { ...surface, owner: kind === 'project' ? { kind, projectId: 'project' }
       : kind === 'pluginArea' ? { kind, pluginId: 'example', pageId: 'overview', area: 'pinned' }
-      : { kind, pageId: 'usage', area: 'main' } };
+      : { kind, pageId: 'usage', area: 'main', layoutId: 'overview' } };
     const store = createWidgetSurfaceArtifactPortV1(boundary.forAccount(surface.accountId), { surface: target, isCurrent: () => true });
     const port = createWidgetAreaActionPortV1(() => store);
     const executor = createActionExecutor({ widgetAccountScope: () => ({ serverId: surface.serverId, accountId: surface.accountId }),

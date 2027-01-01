@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { build, transform } from 'esbuild';
-import { createWorkspaceSourceResolver, readCliSourceEntries, readWorkspacePackages, SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { createWorkspaceSourceResolver, readCliSourceEntries, readLazySourceEntries, readWorkspacePackages, SOURCE_CONDITION, SOURCE_RUNTIME_COMMONJS_BANNER, SOURCE_RUNTIME_COMMONJS_DEFINE } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
 
 test('bundled public Protocol initializes Action admission and WorkBoard preview contracts', async () => {
   const repoDir = resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
@@ -91,6 +91,67 @@ test('split CLI output initializes Protocol schemas and loads required catalogs 
       assert.equal(voice.VoiceAssistantActionSchema.safeParse({ t: 'unknown', args: {} }).success, false);
       const lazy = await load('lazy/actionSpecs');
       assert.equal(createRequire(process.cwd() + '/package-dist/chunks/x.js')('../lazy/actionSpecs.js').getActionSpec, lazy.getActionSpec);
+      assert.equal(typeof (await load('lazy/workflowPluginSourceV1')).normalizePluginWorkflowContributionV1, 'function');
+    ` });
+    assert.equal(loaded.status, 0, loaded.stderr);
+  } finally {
+    await rm(outdir, { recursive: true, force: true });
+  }
+});
+
+test('split server output initializes barrel-reexported Protocol bindings without __esm wrappers', async () => {
+  const repoDir = resolve(fileURLToPath(new URL('../../../../', import.meta.url)));
+  const serverDir = join(repoDir, 'apps/server');
+  const outdir = await mkdtemp(join(serverDir, '.split-protocol-'));
+  try {
+    const lazy = await readLazySourceEntries({ repoDir, publicPrefix: 'sources', chunkDir: 'src/chunks' });
+    await writeFile(join(outdir, 'package.json'), '{"type":"module"}');
+    const result = await build({
+      absWorkingDir: repoDir, outdir, logLevel: 'silent', metafile: true,
+      entryPoints: {
+        ...lazy.entries,
+        'sources/githubContracts': join(repoDir, 'packages/plugins/scm-github/src/observations/githubProviderContracts.ts'),
+        'sources/analyticsViewDef': join(serverDir, 'sources/app/dataViews/hostedAnalyticsViewDefinition.ts'),
+        'sources/analyticsViewV1': join(repoDir, 'packages/database-protocol/src/v1/analyticsViewV1.ts'),
+        'sources/designUnsplash': join(repoDir, 'packages/plugins/design/src/artifacts/designUnsplashPhoto.ts'),
+        'sources/voice': join(repoDir, 'packages/protocol/src/voice/actions.ts'),
+        'sources/workflowLookup': join(repoDir, 'packages/protocol/src/workflows/workflowActionSpecLookup.ts'),
+      },
+      bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node20',
+      chunkNames: 'src/chunks/[name]-[hash]', conditions: [SOURCE_CONDITION],
+      banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER }, define: SOURCE_RUNTIME_COMMONJS_DEFINE,
+      plugins: [lazy.resolver, createWorkspaceSourceResolver({
+        workspacePackages: await readWorkspacePackages(repoDir), requireFromProject: createRequire(join(serverDir, 'package.json')),
+      })],
+    });
+    for (const rel of Object.keys(result.metafile.outputs).filter(path => path.endsWith('.js'))) {
+      const code = await readFile(resolve(repoDir, rel), 'utf8');
+      assert.equal(/=\s*__esm\(/.test(code), false, `unexpected __esm wrapper in split server output ${rel}`);
+    }
+    const env = { ...process.env };
+    delete env.NODE_OPTIONS;
+    const loaded = spawnSync(process.execPath, ['--input-type=module'], { cwd: outdir, encoding: 'utf8', env, input: `
+      import assert from 'node:assert/strict';
+      import { createRequire } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const load = name => import(pathToFileURL(process.cwd() + '/sources/' + name + '.js').href);
+      const gh = await load('githubContracts');
+      assert.equal(typeof gh.GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID, 'string');
+      assert.equal(typeof gh.GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID, 'string');
+      const def = await load('analyticsViewDef');
+      assert.equal(def.HostedAnalyticsViewSourceSchema.safeParse({ operation: 'trend', input: {} }).success, true);
+      const v1 = await load('analyticsViewV1');
+      assert.equal(v1.AnalyticsViewHostedConsentResultV1Schema.safeParse({}).success, false);
+      const unsplash = await load('designUnsplash');
+      assert.equal(unsplash.readDesignUnsplashPhoto({ kind: 'element', id: 'l1', namespace: 'html', tag: 'img', assetId: 'a1', attributes: { [unsplash.DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: '{"assetId":"a1"}' }, children: [] }), undefined);
+      const voice = await load('voice');
+      assert.equal(voice.VoiceAssistantActionSchema.safeParse({ t: 'unknown', args: {} }).success, false);
+      const workflowLookup = await load('workflowLookup');
+      const lookup = workflowLookup.resolveWorkflowActionSpecLookupSync();
+      assert.equal(typeof lookup, 'function');
+      const lazyActionSpecs = await load('lazy/actionSpecs');
+      assert.equal(lookup, lazyActionSpecs.findActionSpec);
+      assert.equal(createRequire(process.cwd() + '/src/chunks/x.js')('../../sources/lazy/actionSpecs.js').getActionSpec, lazyActionSpecs.getActionSpec);
       assert.equal(typeof (await load('lazy/workflowPluginSourceV1')).normalizePluginWorkflowContributionV1, 'function');
     ` });
     assert.equal(loaded.status, 0, loaded.stderr);

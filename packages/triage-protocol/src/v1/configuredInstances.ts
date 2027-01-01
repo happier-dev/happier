@@ -3,11 +3,17 @@ import {
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolUnion,
+    ScmHostingRepositoryIdentityV1ProtocolSchema,
 } from '@happier-dev/plugin-sdk/protocol';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/plugin-sdk/contributions';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from './bounds.js';
+import { TriageCollisionScopeV1ProtocolSchema } from './identity.js';
+import { TriageSelectedWorkspaceScopeV1Schema } from './workspace.js';
 import { TriageConfiguredSourceInstanceV1Schema } from './instances.js';
+import { TriageInitialScanPageV1Schema, TriageScanConnectedAccountInputV1Schema } from './operations.js';
 import { TriageConfigureSourceOfferV1Schema } from './sourceAdministration.js';
 
 /** The person's configured name, with the recognizable key for older rows. */
@@ -53,8 +59,23 @@ export const TriageReadConfiguredSourceInstancesInputV1Schema = defineProtocolOb
     source: PluginContributionIdentityV1Schema.optional(),
     /** Restrict this read to sources declaring Issue Watch support. */
     purpose: defineProtocolLiteral('issueWatch').optional(),
+    /** Choose the Account workspace first, then admit the source at the selected Machine. */
+    forReviewWorkspace: defineProtocolUnion([
+        defineProtocolObject({
+            kind: defineProtocolLiteral('workspaceChoices'),
+            repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
+        }, { policy: 'closed' }),
+        defineProtocolObject({
+            kind: defineProtocolLiteral('source'),
+            repository: ScmHostingRepositoryIdentityV1ProtocolSchema,
+            repositoryScope: TriageCollisionScopeV1ProtocolSchema,
+            credentialRef: QualifiedConnectedAccountRefSchema,
+        }, { policy: 'closed' }),
+    ]).optional(),
     /** Existing private tuple witness for currentness reads; never a new stored identity. */
     exact: TriageConfiguredSourceInstanceV1Schema.optional(),
+    /** With a named source, also prepare this initial scan for its active connected Account instances. */
+    initialScanPage: TriageInitialScanPageV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageReadConfiguredSourceInstancesInputV1 = ReturnType<
     typeof TriageReadConfiguredSourceInstancesInputV1Schema.parse
@@ -83,6 +104,10 @@ export const TriageConfiguredSourceInstanceRecordV1Schema = defineProtocolObject
         defineProtocolLiteral('retired'),
     ]),
     configured: TriageConfiguredSourceInstanceV1Schema,
+    /** Opt-in scan input to pass unchanged. Credentials are opened by the source at execution. */
+    sourceRead: TriageScanConnectedAccountInputV1Schema.optional(),
+    /** Present when the current source admitted this Event's repository for Prepare. */
+    prepareReviewWorkspaceSelection: PluginTargetedContributionSelectionV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageConfiguredSourceInstanceRecordV1 = ReturnType<
     typeof TriageConfiguredSourceInstanceRecordV1Schema.parse
@@ -105,6 +130,8 @@ export const TriageReadConfiguredSourceInstancesResultV1Schema = defineProtocolU
         instances: defineProtocolArray(TriageConfiguredSourceInstanceRecordV1Schema),
         /** The admitted setup page for a selected source with no active instance. */
         configureSource: TriageConfigureSourceOfferV1Schema.optional(),
+        /** Reachable workspaces of the selected Event's repository. */
+        reviewWorkspaces: defineProtocolArray(TriageSelectedWorkspaceScopeV1Schema).optional(),
         status: defineProtocolUnion([
             defineProtocolLiteral('complete'),
             defineProtocolLiteral('truncated'),

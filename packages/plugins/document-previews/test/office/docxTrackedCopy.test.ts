@@ -1,12 +1,12 @@
 import { readFile } from 'node:fs/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { RuntimeLoader } from '../../src/office/createTrackedCopy.js';
 import { attribute, descendants, parseXml, textContent } from '../../src/formats/xml.js';
 
-const assetDirectory = process.env.HAPPIER_TEST_DOCXODUS_ASSET_DIRECTORY;
+const installedRuntime = new URL('./wasm/', import.meta.resolve('docxodus/core'));
 const documentPart = 'word/document.xml';
 const options = { signal: new AbortController().signal };
 
@@ -26,14 +26,14 @@ function serveRuntime() {
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it.skipIf(!assetDirectory)('makes a separate Word copy with old revisions and the new deletion and insertion', { timeout: 60_000 }, async () => {
+it('makes a separate Word copy with old revisions and the new deletion and insertion', { timeout: 60_000 }, async () => {
     const before = await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url));
     const parts = unzipSync(before);
     parts[documentPart] = strToU8(strFromU8(parts[documentPart]!).replace('>before<', '>after<'));
     const after = zipSync(parts);
     const originalBefore = Uint8Array.from(before);
     const originalAfter = Uint8Array.from(after);
-    const trackedCopy = await copyWith(pathToFileURL(`${assetDirectory}/wasm/`));
+    const trackedCopy = await copyWith(installedRuntime);
 
     const network = serveRuntime();
     const make = () => trackedCopy({ before: originalBefore.buffer, after: originalAfter.buffer, author: 'Change author' }, options);
@@ -79,9 +79,9 @@ it('reports when the page cannot load the comparison', async () => {
         .resolves.toEqual({ code: 'could_not_load' });
 });
 
-it.skipIf(!assetDirectory)('reports when the loaded runtime cannot compare the supplied bytes', { timeout: 60_000 }, async () => {
+it('reports when the loaded runtime cannot compare the supplied bytes', { timeout: 60_000 }, async () => {
     serveRuntime();
-    const copy = await copyWith(pathToFileURL(`${assetDirectory}/wasm/`));
+    const copy = await copyWith(installedRuntime);
     await expect(copy({ before: new ArrayBuffer(0), after: new ArrayBuffer(0), author: undefined }, options))
         .resolves.toEqual({ code: 'could_not_compare' });
 });

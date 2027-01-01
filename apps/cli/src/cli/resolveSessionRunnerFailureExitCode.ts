@@ -1,3 +1,4 @@
+import { SessionStartupHomeReadInterruptedError } from '@/api/client/retryHomeOperation';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { HostTerminalTranscriptFollowAdmissionError } from '@/agent/runtime/session/terminal/contract';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -43,8 +44,9 @@ export function resolveSessionRunnerFailureExitCode(error: unknown): number {
 export function reportSessionRunnerFailure(error: unknown): number {
   const exitCode = resolveSessionRunnerFailureExitCode(error);
   const { originalCode, failureCause: preparationCause } = readSessionPreparationFailureDiagnostic(error);
-  const failureCause: SessionRuntimeIssueV1['failureCause'] = preparationCause
-    ?? (error instanceof SessionModelSelectionResolutionError
+  const failureCause: SessionRuntimeIssueV1['failureCause'] = error instanceof SessionStartupHomeReadInterruptedError
+    ? error.failureCause
+    : preparationCause ?? (error instanceof SessionModelSelectionResolutionError
       ? { code: error.code, phase: 'client_start', failureReason: 'model_selection_invalid' }
       : undefined);
   const scope = readHostedSessionScope();

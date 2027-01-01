@@ -107,6 +107,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
       pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
       recoveryKind?: ConnectedServiceRuntimeAuthFailureKind | null;
       afterUsageLimitReset?: boolean;
+      continueBeforeQueuedInput?: true;
       runtimeAuthRecovery?: RuntimeAuthRecoveryContinuationAdmission;
       isCurrent?: Parameters<typeof sendSessionMessage>[0]['canAdmitPendingInput'];
     }>): Promise<ConnectedServiceContinuationOutcome> {
@@ -149,7 +150,8 @@ export function createConnectedServiceContinuationMessageDispatcher(
             onContinuationRejected: record,
           } : {}),
           ...(queuedInputOnly ? { queuedInputOnly } : {}),
-          continueBeforeQueuedInput: input.recoveryKind === 'usage_limit' && input.interruption === 'provider_failed_turn',
+          continueBeforeQueuedInput: input.continueBeforeQueuedInput === true
+            || (input.recoveryKind === 'usage_limit' && input.interruption === 'provider_failed_turn'),
           ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
         });
         return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : {

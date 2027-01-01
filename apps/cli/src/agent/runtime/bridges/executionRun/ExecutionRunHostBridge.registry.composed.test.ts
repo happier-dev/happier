@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
+import { configuration } from '@/configuration';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -43,6 +44,7 @@ import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContri
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createExecutionRunRpcActionDeps, createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -88,7 +90,11 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
   it.each(['session', 'detached'] as const)('counts a reported Claude command after the %s Run answers', async scope => {
+    let holdTranscriptAck = false;
+    let releaseTranscriptAck!: () => void;
+    const transcriptAck = new Promise<void>(resolve => { releaseTranscriptAck = resolve; });
     await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      beforeTranscriptAck: async () => { if (holdTranscriptAck) await transcriptAck; },
       machineRunAgentIsolation: requester => ({
         requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
         read: () => undefined,
@@ -112,7 +118,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           } },
         })));
         const { runId } = await fixture.start({ ...(scope === 'detached' ? { sessionId: null, intent: 'agent' } : {}), instructions: '',
-          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
           requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
         const openInventory = () => createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
         let inventory = openInventory();
@@ -127,9 +133,17 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         };
         let messageNumber = 0;
         const sendMessage = (message: string) => fixture.bridge!.send(runId, { message, localInputId: `message-${++messageNumber}` });
-        const startCommand = (taskId: string) => emit({
-          type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: `toolu_${taskId}`, task_type: 'local_bash',
-        });
+        const startCommand = async (taskId: string) => {
+          const toolUseId = `toolu_${taskId}`;
+          await emit({ type: 'assistant', uuid: `call-${taskId}`, message: { role: 'assistant', stop_reason: 'tool_use', content: [
+            { type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: 'sleep 120', run_in_background: true } },
+          ] } });
+          await emit({ type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: toolUseId,
+            task_type: 'local_bash', is_backgrounded: true });
+          await emit({ type: 'user', uuid: `launch-${taskId}`, message: { role: 'user', content: [
+            { type: 'tool_result', tool_use_id: toolUseId, content: 'Background command started.' },
+          ] }, tool_use_result: { backgroundTaskId: taskId, stdout: '', stderr: '', interrupted: false } });
+        };
         try {
           const first = await sendMessage('Answer without background work');
           expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
@@ -149,7 +163,21 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
 
           await expect(sendMessage('Answer again while it runs')).resolves.toMatchObject({ ok: true });
           await answer('Still running');
-          await emit({ type: 'system', subtype: 'task_notification', task_id: 'reported-command', tool_use_id: 'toolu_reported-command', status: 'completed' });
+          // The SDK announces command exit and a final tool result together. Home can acknowledge the result later.
+          holdTranscriptAck = scope === 'session';
+          await emit({ type: 'system', subtype: 'task_notification', uuid: 'command-completed',
+            task_id: 'reported-command', tool_use_id: 'toolu_reported-command', status: 'completed', summary: 'Command finished.' });
+          if (scope === 'session') {
+            await vi.waitFor(async () => {
+              const retained = (await readRetainedExecutionRunRecord(runId))?.state;
+              expect(retained).toBeDefined();
+              expect(retained?.nativeRuntimeActivity).toBeUndefined();
+            });
+          }
+          releaseTranscriptAck();
+          await vi.waitFor(async () => expect(await readRun(fixture, runId)).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } },
+          }));
           await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
 
           await expect(sendMessage('Leave one more command running')).resolves.toMatchObject({ ok: true });
@@ -159,6 +187,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' });
           await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
         } finally {
+          releaseTranscriptAck();
           inventory.dispose();
           await stop(fixture, runId);
         }
@@ -454,7 +483,8 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
               intentInput: ReviewStartInputSchema.parse({ sessionId, cwd: repo.rootPath, scope: 'changes',
                 changeType: 'committed', source: { kind: 'commit', commit },
                 reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: nested }),
-            });
+            }, { runtimeAccountContext: { surface: 'rpc', authority: 'present_user',
+              runtimeAccountId: fixture.requesterWorkAttributionV1.accountId } });
             expect(result, `Session Run admission: ${JSON.stringify({ result, daemon: fixture.daemonObservations })}`).toMatchObject({ runId: expect.any(String) });
             const { runId } = ExecutionRunStartResponseSchema.parse(result);
             try {
@@ -767,6 +797,115 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       } finally { await fixture.bridge!.stop(started.runId); await fixture.bridge!.waitForTerminal(started.runId); }
     } });
   });
+  it('retains the Team fixed recovery choice on a Session Run without a Preset or Bot', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      accountSettings: { usageLimitRecoverySettingsV1: { mode: 'auto_wait' } },
+      parentProject: { projectKey: 'work', defaults: {}, readByLead: {
+        primaryTeamId: 'team-one', teamName: 'Work',
+        teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'ask' } }, groups: {} },
+      } },
+      run: async fixture => {
+        const started = await fixture.start({ retentionPolicy: 'resumable' });
+        try {
+          expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('ask');
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.usageLimitRecoveryPreference).toBe('ask');
+        } finally {
+          await stop(fixture, started.runId);
+          await wait(fixture, started.runId);
+        }
+      },
+    });
+  });
+
+  it('retains automatic recovery when an ordinary Session Run setting cannot be read', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      parentProject: { projectKey: 'work', defaults: {}, readByLead: new Error('The Home did not answer') },
+      run: async fixture => {
+        const started = await fixture.start({ retentionPolicy: 'resumable', tellLeadWhenQuietAfterMs: null });
+        try {
+          expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('inherit');
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.usageLimitRecoveryPreference).toBe('inherit');
+        } finally {
+          await stop(fixture, started.runId);
+          await wait(fixture, started.runId);
+        }
+      },
+    });
+  });
+
+  it('retains company fixed recovery on a detached Run without requester credentials', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy')!;
+    Object.defineProperty(configuration, 'organizationPolicy', { ...descriptor, value: {
+      status: 'loaded',
+      policy: { schemaVersion: 2, organization: 'Example', sessionDefaults: { locked: true,
+        values: { settings: { usageLimitRecoveryPreference: 'ask' } },
+      } },
+    } });
+    try {
+      await withAdmittedSessionRun({ directOwner: true, resume: true,
+        accountSettings: { usageLimitRecoverySettingsV1: { mode: 'auto_wait' } },
+        machineRunOwner: true, agentNativeHome: true,
+        run: async fixture => {
+          const started = await fixture.start({ sessionId: null, intent: 'agent', retentionPolicy: 'resumable',
+            promptCredentials: undefined, requesterWorkAttributionV1: undefined });
+          try {
+            expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('ask');
+          } finally {
+            await stop(fixture, started.runId);
+            await wait(fixture, started.runId);
+          }
+        },
+      });
+    } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', descriptor);
+    }
+  });
+
+  it('retains the admitted kept Workflow choice in its detached Run', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true, agentNativeHome: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const deps = createExecutionRunRpcActionDeps({
+          manager: bridge,
+          context: { cwd: fixture.directory, sessionId: null, serverId: fixture.requesterWorkAttributionV1.serverId,
+            serverUrl: fixture.serverHttpBaseUrl, readPromptCredentials: () => fixture.credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy(),
+        });
+        const workflowRunId = 'kept-workflow-run';
+        const workflowContext = {
+          surface: 'rpc',
+          actionCaller: {
+            kind: 'workflowRun',
+            runId: workflowRunId,
+            authorization: { admittedPermissionCeiling: 'yolo', principal: { kind: 'host' } },
+          },
+          admittedWorkflowStepStart: EXECUTION_RUN_START_ACTION_ID_V1,
+          executionRunWorkflowRunId: workflowRunId,
+          workflowUsageLimitRecoveryPreference: 'ask',
+        } as const;
+        const runtimeAccountContext = buildActionExecutorContextForRpc({
+          actionId: EXECUTION_RUN_START_ACTION_ID_V1, localActionContext: workflowContext,
+        });
+        const started = ExecutionRunStartResponseSchema.parse(await deps.executionRunStart!(null, {
+          sessionId: null, intent: 'agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+          instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded',
+          ioMode: 'request_response', modelSelection: null, connectedServices: null, workflowOwnsRunFailure: true,
+        }, { runtimeAccountContext, requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 }));
+        try {
+          expect(bridge.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('ask');
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.usageLimitRecoveryPreference).toBe('ask');
+        } finally {
+          await bridge.stop(started.runId);
+          await bridge.waitForTerminal(started.runId);
+        }
+      } });
+  });
+
   it('reads the Machine isolation policy for a detached Run started through the registered handlers', async () => {
     await withAdmittedSessionRun({ directOwner: true, run: async fixture => {
       let manager: ExecutionRunHostBridge | undefined;

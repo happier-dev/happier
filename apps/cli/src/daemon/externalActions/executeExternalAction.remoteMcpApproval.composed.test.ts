@@ -1,11 +1,10 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
 import { createRemoteAssistantConsentProofV2 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
@@ -70,13 +69,13 @@ it.each(['approved', 'consent withdrawn'] as const)('holds an assistant write as
     const { accountId } = account;
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     await db.machine.create({ data: { id: machineId, accountId, installationId,
-      installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)), metadata: 'opaque', active: true,
+      installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)), metadata: 'opaque', active: true,
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,
-      publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url'), createdAt: 1 });
+      publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url'), createdAt: 1 });
     const dispatch = createExternalActionDaemonDispatcher({ io });
     const clientId = 'https://claude.ai/oauth/mcp/client-metadata.json';
     const redirectUri = 'https://claude.ai/api/mcp/auth_callback';

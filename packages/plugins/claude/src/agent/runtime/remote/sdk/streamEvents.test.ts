@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { extractToolResultBlocksFromSdkMessage } from './streamEvents.js';
 
 import {
-    hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
+    readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence,
     hasClaudeAgentSdkRuntimeAuthFailureEvidence,
     readClaudeAgentSdkResultFailure,
     readClaudeAgentSdkResultText,
@@ -19,6 +19,17 @@ describe('Claude remote SDK stream event helpers', () => {
         })).toEqual([{ toolUseId: 'call', output: { content, tool_use_result: native } }]);
     });
 
+    it('gives the answers of a question on its live result, as the saved transcript does', () => {
+        const question = 'Which paper?';
+        const native = { questions: [{ question, header: 'Paper', multiSelect: false,
+            options: [{ label: 'White card', description: '' }, { label: 'Brown card', description: '' }] }], answers: { [question]: 'Brown card' } };
+        const message = (isError?: boolean) => ({ type: 'user', tool_use_result: native, message: { content: [{ type: 'tool_result', tool_use_id: 'call',
+            content: 'User has answered your questions.', ...(isError === undefined ? {} : { is_error: isError }) }] } });
+        expect(extractToolResultBlocksFromSdkMessage(message())).toEqual([{ toolUseId: 'call',
+            output: { content: 'User has answered your questions.', tool_use_result: native, answers: { [question]: ['Brown card'] } } }]);
+        expect(extractToolResultBlocksFromSdkMessage(message(true))[0]?.output).not.toHaveProperty('answers');
+    });
+
     it('keeps plain SDK text blocks as strings and exact native bodies once', () => {
         const message = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'call',
             content: [{ type: 'text', text: 'bo' }, { type: 'text', text: 'dy' }] }] } };
@@ -26,6 +37,18 @@ describe('Claude remote SDK stream event helpers', () => {
         const native = { stdout: 'body', stderr: '', backgroundTaskId: 'job-1' };
         expect(extractToolResultBlocksFromSdkMessage({ ...message, toolUseResult: native }))
             .toEqual([{ toolUseId: 'call', output: native }]);
+    });
+
+    it('preserves independent JSON text blocks in a native MCP result', () => {
+        const content = [
+            { type: 'text', text: JSON.stringify({ kind: 'accepted', answer: { status: 'sent_automatically' } }) },
+            { type: 'text', text: JSON.stringify({ allowedInSession: true }) },
+        ];
+        const message = { type: 'user', message: { content: [
+            { type: 'tool_result', tool_use_id: 'call', content },
+        ] } };
+
+        expect(extractToolResultBlocksFromSdkMessage(message)).toEqual([{ toolUseId: 'call', output: content }]);
     });
 
     it('normalizes result text and redacted failure detail', () => {
@@ -90,31 +113,31 @@ describe('Claude remote SDK stream event helpers', () => {
             parent_tool_use_id: null,
         })).toBe(true);
 
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             ...incidentMessage,
             isSidechain: true,
-        })).toBe(false);
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        })).toBeNull();
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             ...incidentMessage,
             isSidechain: true,
             message: {
                 content: [{ type: 'text', text: 'Please run /login · API Error: 401 OAuth access token has been revoked.' }],
             },
-        })).toBe(true);
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        })).toMatchObject({ source: 'auth_error' });
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             type: 'assistant',
             isSidechain: true,
             message: {
                 content: [{ type: 'text', text: 'Please run /login · API Error: 401 OAuth access token has been revoked.' }],
             },
-        })).toBe(false);
-        expect(hasClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
+        })).toBeNull();
+        expect(readClaudeAgentSdkDefinitiveSubagentRuntimeAuthFailureEvidence({
             type: 'assistant',
             isSidechain: true,
             message: {
                 content: [{ type: 'text', text: 'The logs mention: API Error: 401 OAuth access token has been revoked.' }],
             },
-        })).toBe(false);
+        })).toBeNull();
     });
 
     it('keeps provider-owned Claude SDK 401 retries out of runtime auth evidence', () => {

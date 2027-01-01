@@ -235,14 +235,13 @@ describe('recipient Project Open through the real UI, Home, installed daemon and
         const pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
             controller: pluginReloadController, runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
         onTestFinished(() => pluginRuntime.dispose());
-        const registrationIdentity = await resolveMachineRegistrationIdentity({ machineId: machine.id, token: terminalToken });
-        if (!registrationIdentity.installationXWingPublicKey || !registrationIdentity.installationXWingKeySignature) {
+        const registrationIdentity = await resolveMachineRegistrationIdentity({ machineId: machine.id, token: terminalToken, row: null });
+        if (!registrationIdentity.installationXWingPublicKey) {
             throw new Error('Registered installation recipient is unavailable');
         }
         await db.machine.update({ where: { id: machine.id }, data: { installationId: registrationIdentity.installationId,
-            installationPublicKey: decodeBase64(registrationIdentity.installationPublicKey, 'base64url'),
-            installationXWingPublicKey: decodeBase64(registrationIdentity.installationXWingPublicKey, 'base64url'),
-            installationXWingKeySignature: decodeBase64(registrationIdentity.installationXWingKeySignature, 'base64url') } });
+            installationMlDsa65PublicKey: decodeBase64(registrationIdentity.installationMlDsa65PublicKey, 'base64url'),
+            installationXWingPublicKey: decodeBase64(registrationIdentity.installationXWingPublicKey, 'base64url') } });
         await writeCredentialsTokenOnlyForServerId(homeId, { token: terminalToken });
         const ownerApi = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create(daemonCredentials));
         const publishedMachine = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.getMachine(machine.id));

@@ -21,6 +21,7 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
+import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { bindWorkflowValueToken } from './workflowPromptSuggestions';
 
 /** Draft and focus callbacks belong to the page, never to a row that may become a summary. */
@@ -32,6 +33,10 @@ export function useWorkflowEditorComposerCustody(input: Readonly<{
     scope: AuthoringComposerScope;
     seeds?: readonly AuthoringComposerSeed[];
     editable: boolean;
+    /** The fields of a step that still change while the document around it only reads. */
+    openFields?: (blockId: string) => WorkflowDocumentStepSlots['openFields'];
+    /** This person's own new step in such a document, which is theirs to write. */
+    ownNew?: (blockId: string) => WorkflowDocumentStepSlots['ownNew'];
     onChange: (next: WorkflowEditorDraft, label?: string, committed?: boolean) => void;
     onSelect: (blockId: string) => void;
     focusPrompt: (blockId: string) => void;
@@ -49,7 +54,7 @@ export function useWorkflowEditorComposerCustody(input: Readonly<{
     // The synchronous composer publication carries the typed input with its token in one draft edit.
     const inserting = React.useRef<{ blockId: string; input: WorkflowValueReference[] } | null>(null);
     const host = React.useMemo<AuthoringComposerHostBinding>(() => ({
-        editable: () => latest.current.editable,
+        editable: blockId => latest.current.editable || latest.current.ownNew?.(blockId) !== undefined || latest.current.openFields?.(blockId)?.has('instructions') === true,
         presented: () => latest.current.presented,
         readDocument: blockId => {
             const block = findWorkflowBlock(latest.current.readDraft(), blockId);
@@ -90,7 +95,7 @@ export function useWorkflowEditorComposerCustody(input: Readonly<{
         const current = latest.current;
         const draft = current.readDraft();
         const step = findWorkflowBlock(draft, blockId);
-        if (!current.editable || step?.kind !== 'step') return;
+        if (!(current.editable || current.ownNew?.(blockId) !== undefined) || step?.kind !== 'step') return;
         const entry = custody.entryFor(blockId);
         const snapshot = readComposerPresentationSnapshot(entry.ref);
         if (snapshot === null && entry.readDocument() !== null) return;

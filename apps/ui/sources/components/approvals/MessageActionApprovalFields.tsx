@@ -44,7 +44,7 @@ export function MessageActionApprovalFields({ presentation, reference, serverId,
         : remote.value ?? [];
     let preview: string | null = null;
     for (const message of messages) {
-        preview = readTranscriptNavigationMessagePreview(message);
+        preview = readTranscriptNavigationMessagePreview(message, undefined, session?.ownerAccountId);
         if (preview) break;
     }
     const message = preview?.replace(/\s*[\r\n]+\s*/g, ' ')

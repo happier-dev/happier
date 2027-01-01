@@ -1383,7 +1383,7 @@ describe('Account encryption historical material custody', () => {
             await vi.waitFor(() => expect(h.migrations).toHaveLength(1));
             expect(h.migrations[0]?.toMode).toBe('e2ee');
             await vi.waitFor(async () => expect(await h.readCredentials()).toEqual({ token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature',
-                secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }));
+                secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), encryptionOffAtMs: expect.any(Number) }));
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 });

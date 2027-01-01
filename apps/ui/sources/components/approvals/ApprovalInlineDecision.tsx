@@ -18,7 +18,7 @@ import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { Text } from '@/components/ui/text/Text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
-function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
+export function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
   return 'kind' in request && request.kind === 'plugin_target_action';
 }
 
@@ -33,6 +33,26 @@ export type InlineApprovalDecision = {
   answer: (decision: ApprovalDecision) => Promise<void>;
   decidesHere: boolean;
 };
+
+/** One answer at a time: while it is on its way both choices wait, and a failed one stays to be tried again. */
+export function useInlineDecisionAnswer(decide: (decision: ApprovalDecision) => Promise<boolean>): Pick<InlineApprovalDecision, 'deciding' | 'failure' | 'answer'> {
+  const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
+  const [failure, setFailure] = React.useState<InlineApprovalDecision['failure']>(null);
+  const answer = React.useCallback(async (decision: ApprovalDecision) => {
+    if (deciding !== null) return;
+    setDeciding(decision);
+    setFailure(null);
+    try {
+      // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
+      if (!await decide(decision)) setFailure({ decision, cause: null });
+    } catch (error) {
+      setFailure({ decision, cause: error });
+    } finally {
+      setDeciding(null);
+    }
+  }, [decide, deciding]);
+  return { deciding, failure, answer };
+}
 
 /**
  * Deciding a request in place, outside a Session transcript (a Discussion thread): the same decision
@@ -50,25 +70,17 @@ export function useInlineApprovalDecision(
   prepareApprove?: (() => Promise<Pick<ApprovalDecisionOptions, 'narrowedInput'>>) | null,
 ): InlineApprovalDecision {
   const decide = useApprovalDecisionHandler(artifact, request, sessionId, serverId);
-  const [deciding, setDeciding] = React.useState<InlineApprovalDecision['deciding']>(null);
-  const [failure, setFailure] = React.useState<InlineApprovalDecision['failure']>(null);
   // A plugin target-action request has no shared built-in review; it keeps its page.
   const builtIn = isTargetActionRequest(request) ? null : request;
   const review = useActionApprovalReview(builtIn, serverId);
+  const { deciding, failure, answer: decideHere } = useInlineDecisionAnswer(React.useCallback(async (decision: ApprovalDecision) => {
+    const options = decision === 'approve' ? await prepareApprove?.() : undefined;
+    return decide(decision, { ...options, onExecution: () => onDecided?.(decision) });
+  }, [prepareApprove, decide, onDecided]));
   const answer = React.useCallback(async (decision: ApprovalDecision) => {
-    if (deciding !== null || decision === 'approve' && prepareApprove === null) return;
-    setDeciding(decision);
-    setFailure(null);
-    try {
-      // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
-      const options = decision === 'approve' ? await prepareApprove?.() : undefined;
-      if (!await decide(decision, { ...options, onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
-    } catch (error) {
-      setFailure({ decision, cause: error });
-    } finally {
-      setDeciding(null);
-    }
-  }, [prepareApprove, decide, deciding, onDecided]);
+    if (decision === 'approve' && prepareApprove === null) return;
+    await decideHere(decision);
+  }, [decideHere, prepareApprove]);
   const fields = React.useMemo(
     () => (builtIn && review?.simple ? review.admission?.presentation ?? describeApprovalRequestFields(builtIn) : null),
     [builtIn, review],
@@ -108,7 +120,9 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   useCurrentUiContextLocalCommands(!decision.decidesHere && decision.deciding === null ? [{
     key: 'approval.review.open', title: props.openPageLabel, invoke: props.onOpenPage,
   }] : [], { contextKey: props.testIDPrefix });
-  const failure = decision.failure ? presentApprovalFailure(decision.failure.cause, notArrived?.reason, notArrived?.reason) : null;
+  // Those words are about the answer that was to go out; declining sends nothing.
+  const unsent = decision.failure?.decision === 'approve' ? notArrived : undefined;
+  const failure = decision.failure ? presentApprovalFailure(decision.failure.cause, unsent?.reason, unsent?.reason) : null;
   const refusal = readApprovalDecisionFailure(decision.failure?.cause);
   const diagnosticDetail = refusal && failure?.code
     ? presentActionExecutionFailure(refusal, failure.reason, { closedCodesOnly: true }).technicalDetails
@@ -116,10 +130,10 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
     : undefined;
   const retried = failure && decision.failure ? decision.failure.decision : null;
   // Only a failure without words of its own is "it didn't arrive"; a named refusal says what it is.
-  const lost = notArrived !== undefined && failure?.reason === notArrived.reason;
+  const lost = unsent !== undefined && failure?.reason === unsent.reason;
   const bar = <ApprovalDecisionBar
       size={props.leading && props.layout === 'stacked' ? 'normal' : 'small'}
-      quiet={props.leading ? 'reject' : undefined}
+      quiet={props.leading ? 'rejectSecondary' : undefined}
       primaryFills={props.leading !== undefined}
       layout={props.leading ? 'inline' : props.layout}
       disabled={decision.deciding !== null}
@@ -146,11 +160,11 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
       testID={`${props.testIDPrefix}-failure`}
       size="line"
       kind="error"
-      title={lost ? notArrived.title : failure.reason}
-      titleContent={lost ? <Text variant="meta" emphasis="semiBold" style={styles.lost}>{notArrived.title}</Text> : undefined}
+      title={lost ? unsent.title : failure.reason}
+      titleContent={lost ? <Text variant="meta" emphasis="semiBold" style={styles.lost}>{unsent.title}</Text> : undefined}
       reason={lost ? failure.reason : undefined}
-      diagnosticCode={failure.code}
-      diagnosticDetail={diagnosticDetail}
+      diagnosticCode={lost ? undefined : failure.code}
+      diagnosticDetail={lost ? undefined : diagnosticDetail}
       // More readers than were shown: they are named above now, and the answer is a new one.
       action={refusal?.errorCode === 'discussion_audience_changed' || notArrived && retried === 'approve'
         || retried === 'approve' && props.approveDisabled ? undefined
@@ -170,7 +184,7 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
 }
 
 const styles = StyleSheet.create((theme) => ({
-  line: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: theme.space.s12 },
+  line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s12 },
   stacked: { gap: theme.space.s10 },
   lost: { color: theme.colors.state.danger.foreground },
 }));

@@ -16,15 +16,13 @@ export function isSideChatOpenPresented(result: SideChatOpenResult | Readonly<{ 
     return result.status === 'applied' || result.reason === 'route_claim_refused';
 }
 
-/**
- * Whether the window an open left on screen is still pinned to another record than the one the caller asked for.
- * What belongs to the caller's record must not go into that chat's composer before an explicit reclaim.
- */
-export function isSideChatPinnedToOtherRecord(
+/** The mounted window's pin after opening, including a transcript without any pin. */
+export function readSideChatRecordMatch(
     chats: readonly SideChat[], sessionId: string, record: CurrentUiContextRecordRef,
-): boolean {
+): 'unpinned' | 'matching' | 'different' {
     const pin = chats.find(chat => chat.address.sessionId === sessionId)?.recordRef;
-    return pin !== undefined && (pin.kind !== record.kind || pin.id !== record.id);
+    if (!pin) return 'unpinned';
+    return pin.kind === record.kind && pin.id === record.id ? 'matching' : 'different';
 }
 
 export function isSideChatBodyVisible(chat: SideChat, pageTookSeat: boolean): boolean {

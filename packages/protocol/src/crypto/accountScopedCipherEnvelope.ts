@@ -10,6 +10,8 @@ export type AccountScopedBlobKind =
   | 'account_pet_metadata'
   | 'account_pet_spritesheet'
   | 'account_session_follow_rule'
+  | 'account_managed_one_off_setup'
+  | 'discussion_participant_launch'
   | 'authoring_memory'
   | 'account_profile_record'
   | 'account_profile_transfer'
@@ -134,9 +136,11 @@ export const ACCOUNT_SCOPED_KIND_BYTE = Object.freeze({
   machine_owner_share_statement: 55,
   deployment_secret_recipients: 56,
   account_encryption_off: 57,
+  account_managed_one_off_setup: 59,
+  discussion_participant_launch: 60, // The next free kind byte is 61.
 } satisfies Record<AccountScopedBlobKind, number>);
 
-/** Signs with a byte from the same table, outside it because it seals no blob. 58 is taken; the next kind is 59. */
+/** Signs with a byte from the same table, outside it because it seals no blob. The byte 58 is reserved for signing. */
 export const WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE = 58;
 
 /**

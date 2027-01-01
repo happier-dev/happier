@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,26 +8,10 @@ import { build } from 'esbuild';
 import fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RunnerArtifactAvailabilityProjectionV1Schema } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
+import { createMinisignTestSigner } from '../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 // Test-only minisign keys; the operator's real source key never enters a test.
-function minisignSigner(keyIdByte: number) {
-    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-    const keyId = Buffer.alloc(8, keyIdByte);
-    const publicKeyFile = `untrusted comment: minisign public key\n${Buffer.concat([
-        Buffer.from('Ed'), keyId, publicKey.export({ type: 'spki', format: 'der' }).subarray(-32),
-    ]).toString('base64')}\n`;
-    return {
-        publicKeyFile,
-        sign(text: string) {
-            const signature = sign(null, Buffer.from(text), privateKey);
-            const comment = 'happier-runner 0.3.0 source';
-            return ['untrusted comment: signature from minisign secret key',
-                Buffer.concat([Buffer.from('Ed'), keyId, signature]).toString('base64'),
-                `trusted comment: ${comment}`,
-                sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey).toString('base64'), ''].join('\n');
-        },
-    };
-}
+const minisignSigner = (keyIdByte: number) => createMinisignTestSigner({ keyIdByte, trustedComment: 'happier-runner 0.3.0 source' });
 
 const BASE_URL = 'https://home.example.test';
 const ROUTE = '/v1/ephemeral-runners/source-publication/:name';
@@ -56,7 +40,7 @@ beforeAll(async () => {
     await writeFile(join(publicationDir, archiveName), archiveBytes);
     await writeFile(join(publicationDir, checksumsName), checksumsText);
     // Signed offline by the operator; only the signature file reaches the Stack.
-    await writeFile(join(publicationDir, `${checksumsName}.minisig`), operator.sign(checksumsText));
+    await writeFile(join(publicationDir, `${checksumsName}.minisig2`), operator.sign(checksumsText));
 });
 
 afterAll(async () => { await rm(root, { recursive: true, force: true }); });
@@ -122,7 +106,7 @@ describe('source Runner publication', () => {
         const artifacts = await server.availability.readPublishedRunnerArtifacts(source);
         expect(artifacts).toEqual([{
             identity, channel: 'stable', url: `${routeBase}/${archiveName}`,
-            checksumsUrl: `${routeBase}/${checksumsName}`, checksumsSignatureUrl: `${routeBase}/${checksumsName}.minisig`,
+            checksumsUrl: `${routeBase}/${checksumsName}`, checksumsSignatureUrl: `${routeBase}/${checksumsName}.minisig2`,
             sizeBytes: archiveBytes.byteLength, entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 21, mode: 0o755 }],
         }]);
         expect(RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts })).toBeTruthy();
@@ -136,7 +120,7 @@ describe('source Runner publication', () => {
         expect(archive.registered).toBe(true);
         expect(archive.response.statusCode).toBe(200);
         expect(archive.response.rawPayload.equals(archiveBytes)).toBe(true);
-        expect((await serve(server, `${checksumsName}.minisig`)).response.statusCode).toBe(200);
+        expect((await serve(server, `${checksumsName}.minisig2`)).response.statusCode).toBe(200);
         for (const refused of ['../runner/' + archiveName, 'operator.key', '.hidden', 'happier-runner-v0.3.0-linux-x64.zip.part']) {
             expect((await serve(server, refused)).response.statusCode).toBe(404);
         }

@@ -1,4 +1,6 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ASK_ME_APPROVAL_PROFILE_ID, readSessionApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { commitReceivedStart } from '@/session/creation/teamAsk.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -21,7 +23,9 @@ import { encodeRequesterCredentials, updateSettings, writeStoredCredentialsForSe
 import { configuration } from '@/configuration';
 import { withCliApiToken } from '@/auth/cliApiToken';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { admitSessionSpawnNewActionInputV2, isSessionSpawnNewHomeActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRequesterHttpAuthorization } from './externalActionExecutionAuthorization';
@@ -50,7 +54,7 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openManagedCreationActionCodecV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -90,7 +94,7 @@ import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit'
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
-const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(8));
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
 const predecessorPublicKey = nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
 const predecessorCredentials = { token: 'requester-token', encryption: { ...material, publicKey: predecessorPublicKey } };
@@ -178,7 +182,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const askRequests: unknown[] = [];
         const executor = createCliActionExecutorHarness({ token: credentials.token, credentials, mode: 'plain', ctx: null,
             sessionId: '', serverId: 'home-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
-            actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({
+            actionsSettingsProvider: createActionSettingsProvider({ accountSettings: AccountSettingsSchema.parse({
                 actionsSettingsV1: { v: 1, actions: { 'machines.setup.plan': { approvalRequiredSurfaces: ['ui'] } } },
             }) }),
         }, { machineSetupPlan: createMachineSetupPlanAction({ apiMachine: machine, homeId: 'srv_home', machineId: 'guest' }),
@@ -321,7 +325,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const installs: string[] = [];
         const spawnExecutor = createCliActionExecutorHarness({ token: credentials.token, credentials,
             ...(presetSurface ? { actionsSettingsProvider: createActionSettingsProvider({
-                allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse({
+                accountSettings: AccountSettingsSchema.parse({
                     actionsSettingsV1: { v: 1,
                         actions: missingAgent
                             ? { [installAction]: { approvalRequiredSurfaces: ['ui'] } }
@@ -532,7 +536,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 ...createUnavailableActionTransportDeps(),
                 actionAutomations: createEmptyActionAutomationPort('account'),
                 readActionsSettings: () => createActionSettingsProvider({
-                    allowEnvironmentOverride: false, accountSettings: AccountSettingsSchema.parse(presetSurface === 'ui' ? {} : {
+                    accountSettings: AccountSettingsSchema.parse(presetSurface === 'ui' ? {} : {
                         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: {
                             'machines.managed.acquire': ['cli', 'mcp', 'agent'], 'session.spawn_new': ['cli', 'mcp', 'agent'],
                         } },
@@ -604,6 +608,80 @@ describe('managed continuation through the ordinary public Action transport', ()
         }
     });
 
+    it('carries the collection choice to the managed guest', async () => {
+        const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
+        const target = { kind: 'machine' as const, machineId: 'guest' };
+        const decision = { status: 'available', value: { afterMinutes: null }, source: 'member', lock: null, groupConflict: false } as const;
+        const received: (ExternalActionRequesterInvocationV1 | undefined)[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/controller/context')) return {
+                status: 200,
+                data: { requestId: 'creation',
+                    enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') } },
+            };
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, binding: {
+                ...parent.binding, custodianAccountId: 'account', actionId: 'session.spawn_new', machineId: target.machineId,
+                installationId: 'guest-installation', target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
+                    acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest },
+            } });
+            received.push(openManagedCreationActionCodecV1({ authorization, envelope, machineId: target.machineId,
+                installationId: 'guest-installation', serverIdentityId: 'srv_home',
+                installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true })?.invocation);
+            return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
+        });
+        await dispatchManagedSessionStart({ input, continuation, authorization: parent,
+            invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                sessionCreationDefaults: { context: {}, authoredChoices: {}, sessionMessageCollect: decision } },
+            installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
+        expect(received[0]?.sessionCreationDefaults).toEqual({
+            context: {}, authoredChoices: {}, sessionMessageCollect: decision,
+        });
+    });
+
+    it('opens an Ask me start on a newly made managed computer, which asks', async () => {
+        const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
+        const target = { kind: 'machine' as const, machineId: 'guest' };
+        const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        let opened: { start: unknown; invocation: ExternalActionRequesterInvocationV1 | undefined } | undefined;
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/controller/context')) return {
+                status: 200,
+                data: { requestId: 'creation',
+                    enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') } },
+            };
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, binding: {
+                ...parent.binding, custodianAccountId: 'account', actionId: 'session.spawn_new', machineId: target.machineId,
+                installationId: 'guest-installation', target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
+                    acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest },
+            } });
+            opened = { start: 'input' in envelope ? envelope.input : undefined, invocation: openManagedCreationActionCodecV1({ authorization, envelope,
+                machineId: target.machineId, installationId: 'guest-installation', serverIdentityId: 'srv_home',
+                installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true })?.invocation };
+            return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
+        });
+        const sent = await dispatchManagedSessionStart({ input: { ...input, agentTarget, creationKey: SessionCreationKeyV1Schema.parse('creation'), startSettings: { approvalInvolvement: 'ask' } },
+            continuation, authorization: parent,
+            invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                sessionCreationDefaults: { context: {}, authoredChoices: {} } },
+            installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
+        if (!opened?.invocation) throw new Error(JSON.stringify(sent));
+        // The new computer runs what it opened, and nothing else says how much this Session asks.
+        const { caller, ...context } = opened.invocation;
+        let metadata: Awaited<ReturnType<typeof commitReceivedStart>> | undefined;
+        const received = await createActionExecutor({ sessionSpawnNew: async birth => {
+            metadata = await commitReceivedStart(birth, { ...context, actionCaller: caller });
+            return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+        } }).execute('session.spawn_new', opened.start, { ...context, actionCaller: caller, serverId: 'srv_home' });
+        expect(metadata, JSON.stringify([received, opened.start])).toMatchObject({ approvalProfileId: ASK_ME_APPROVAL_PROFILE_ID });
+        expect(readSessionApprovalInvolvementV1({ approvalProfileId: metadata!.approvalProfileId, permissionMode: metadata!.permissionMode })).toBe('ask');
+    });
+
     it('uses an installation-sealed fresh child codec rather than requester or controller Account material', async () => {
         const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
         let delivered: unknown;
@@ -633,7 +711,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 expect(config?.headers).toMatchObject({ Authorization: 'Bearer requester-token' });
                 return { status: 200, data: { machine: { id: 'guest', kind: 'persistent', storageMode: 'plain',
                     ...installationKeysAnswerFixture(keyPair, 'guest-installation'),
-                    installationId: 'guest-installation', installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'),
+                    installationId: 'guest-installation', installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                     access: { custodian: { accountId: 'guest-owner', displayName: 'Guest owner' }, role,
                         resourceMode: 'plain', accessState: 'ready' } } } };
@@ -747,9 +825,9 @@ describe('managed continuation through the ordinary public Action transport', ()
         const rootMaterial = { type: 'dataKey' as const, machineKey: rootActionId === 'machines.setup.remove'
             ? nacl.randomBytes(32) : deriveAccountMachineKeyFromRecoverySecret(secret) };
         for (const [index, child] of targets.entries()) {
-            const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51 + index));
+            const keys = installationKeyPairFixture(new Uint8Array(32).fill(51 + index));
             const installation = { version: 1 as const, createdAt: 1, installationId: `${child.machineId}-installation`,
-                publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+                publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
             installed.mockReturnValue(installation);
             const sourceMachineId = rootActionId === 'machines.setup.remove' ? child.machineId : 'controller';
             const sourceInstallationId = rootActionId === 'machines.setup.remove' ? installation.installationId : 'installation';
@@ -1128,9 +1206,9 @@ describe('managed continuation through the ordinary public Action transport', ()
             admissionFacts = request.envelope.sessionSpawnAdmission;
             return { status: 200, data: prepareExternalActionResponseV2({ binding, request: request.envelope,
                 material, randomBytes: length => new Uint8Array(length).fill(4), executedMachineId: 'guest',
-                execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'real-session',
+                execution: { ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'real-session',
                     executionTarget: canonicalInput.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
-                    initialInput: { status: 'accepted', localId: 'first-message' } } } }).response };
+                    initialInput: { status: 'accepted', localId: 'first-message' } }) } }).response };
         });
         await expect(dispatchManagedSessionStart({ input, continuation, authorization: root,
             serverHttpBaseUrl: 'https://home.example', installationId: 'installation', privateKey: keyPair.secretKey,
@@ -1147,9 +1225,10 @@ describe('managed continuation through the ordinary public Action transport', ()
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(request.envelope.v).toBe(1);
             return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
-                execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'plain-session',
-                    executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
-                    initialInput: { status: 'accepted', localId: 'first-message' } } } } };
+                execution: { ok: true, result: projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId: 'plain-session',
+                    executionTarget: { ...input.executionTarget, serverId: root.binding.serverIdentityId },
+                    organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: 'first-message' } }) } } };
         });
         const args = { input, continuation, authorization: root, serverHttpBaseUrl: 'https://home.example',
             installationId: 'installation', privateKey: keyPair.secretKey };

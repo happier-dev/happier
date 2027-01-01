@@ -34,7 +34,8 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { usePluginUiChangedFilesDisplay } from './usePluginUiChangedFilesDisplay';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
-import { useServerScopedMachine } from '@/sync/domains/state/storage';
+import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { subscribeServerScopedMachineReadableTransitions } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -46,6 +47,7 @@ import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/d
 import { createDatabaseStatsLastLook } from '@/sync/domains/databases/lastLook';
 import type { HostDatabaseWorkbench, HostTaskOwnWork, HostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TaskPersonTop } from '@/components/sharing/tasks/TaskPersonTop';
+import { TaskWorkerScreens } from '@/components/sharing/tasks/TaskWorkerScreens';
 import { showTaskOwnWork } from '@/components/sharing/tasks/showTaskOwnWork';
 import { showTaskShareSheet } from '@/components/sharing/tasks/showTaskShareSheet';
 import { PluginUiMenuPresentation } from './pluginUiMenuPresentation';
@@ -144,7 +146,7 @@ import { createScrollViewNearViewportTracker } from '@/components/widgets/nearVi
 import { resolveAppLocalDateTimePicker } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { PageAsideColumns } from '@/components/ui/layout/PageAsideColumns';
-import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
+import { PagePinnedBar, usePageFieldOpen } from '@/components/ui/layout/PagePinnedBar';
 import { HorizontalScrollEdgeMask } from '@/components/ui/scroll/HorizontalScrollEdgeMask';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import type { BotFaceProps, PageAsideColumnsProps, PagePinnedBarProps, KeyboardStickyFooterProps } from '@happier-dev/plugin-ui/components';
@@ -177,6 +179,12 @@ const LazySessionQuestion = retryableLazy(async () => ({
 const LazyItemDiscussionThread = retryableLazy(async () => ({
     default: (await import('@/components/discussions/ItemDiscussionThread')).ItemDiscussionThread,
 }));
+const LazyReturnedArtifactPreview = retryableLazy(async () => ({
+    default: (await import('@/components/artifacts/ArtifactCardPreview')).ReturnedArtifactPreview,
+}));
+const LazyReturnedArtifactGallery = retryableLazy(async () => ({
+    default: (await import('@/components/artifacts/ReturnedArtifactGallery')).ReturnedArtifactGallery,
+}));
 const LazyRunReportCard = retryableLazy(async () => ({
     default: (await import('@/components/sessions/work/RunReportCard')).RunReportCard,
 }));
@@ -207,6 +215,9 @@ const LazyReviewFindingPluginContent = retryableLazy(async () => ({
     default: (await import('@/components/reviews/plugins/ReviewPluginContent')).ReviewFindingPluginContent,
 }));
 
+const LazyCommentWalk = retryableLazy(async () => ({
+    default: (await import('@/components/reviews/comments/CommentWalk')).CommentWalk,
+}));
 const LazyReviewRoundChanges = retryableLazy(async () => ({
     default: (await import('@/components/reviews/ReviewRoundChanges')).ReviewRoundChanges,
 }));
@@ -313,6 +324,7 @@ export type PluginUiPrivateTargetedSurfacePresentation = Readonly<{
 type PluginUiPrivateBrandPresentationInput = Omit<InstalledPluginBrandPresentationInput, 'installedPackage'>;
 
 export type PluginDestinationRowInput = NavigationListDestination & Readonly<{
+    title?: string;
     children: React.ReactNode;
     renderWithSecondaryActions?(actions: Readonly<{
         secondaryActions: NonNullable<ItemProps['secondaryActions']>;
@@ -573,8 +585,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     useShareGrantRowPresentation,
     taskShareSheet: {
-        open({ taskRef, title, anchor }) {
-            showTaskShareSheet({ ...taskRef, title,
+        open({ taskRef, anchor }) {
+            showTaskShareSheet({ ...taskRef,
                 anchor: resolvePressTriggerAnchor({ currentTarget: anchor?.current }),
             });
         },
@@ -648,6 +660,7 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     renderPageAsideColumns(input: Omit<PageAsideColumnsProps, 'fallback'>) {
         return <PageAsideColumns {...input} />;
     },
+    usePageFieldOpen,
     renderPagePinnedBar(input: Omit<PagePinnedBarProps, 'fallback'>) {
         return <PagePinnedBar {...input} style={input.style as StyleProp<ViewStyle>} />;
     },
@@ -659,6 +672,9 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     },
     renderFlowSheet(input: import('@happier-dev/plugin-ui/components').FlowSheetProps) {
         return <PluginFlowSheet {...input} />;
+    },
+    renderCommentWalk(input: import('@happier-dev/plugin-ui/components').CommentWalkProps) {
+        return <React.Suspense fallback={null}><LazyCommentWalk {...input} /></React.Suspense>;
     },
     useModalCardFooterSlot() {
         return React.useContext(PluginModalCardFooterSlotContext);
@@ -1041,7 +1057,11 @@ export function createPluginUiPrivatePresentationHost(
                         return Boolean(folder) && filename === manifest && tail.length === 0;
                     })) onChange();
                 });
-                const stop = () => { stopDirectories(); stopWrites(); };
+                const stopMachine = subscribeServerScopedMachineReadableTransitions(storage.getState,
+                    [{ serverId: checkout.serverId, machineId: checkout.machineId }], () => {
+                        if (isCurrent()) onChange();
+                    });
+                const stop = () => { stopDirectories(); stopWrites(); stopMachine(); };
                 const retirement = lifetime.onRetire(stop);
                 return () => { stop(); retirement.dispose(); };
             },
@@ -1097,11 +1117,21 @@ export function createPluginUiPrivatePresentationHost(
                     <LazyPluginAutomationSubjectPicker {...input} {...automations} />
                 </React.Suspense>;
             },
+            renderReturnedArtifactPreview(input: import('@happier-dev/plugin-ui/components').ReturnedArtifactPreviewProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime) return input.fallback ?? null;
+                const { gallery, ...preview } = input;
+                return <React.Suspense fallback={null}>
+                    {gallery === undefined ? <LazyReturnedArtifactPreview {...preview} lifetime={lifetime} />
+                        : <LazyReturnedArtifactGallery key={JSON.stringify([lifetime.scope, input.results])} results={input.results}
+                            gallery={gallery} fallback={input.fallback} lifetime={lifetime} />}
+                </React.Suspense>;
+            },
             renderWorkerUpdateCard(input: import('@happier-dev/plugin-ui/components').WorkerUpdateCardProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return input.fallback ?? null;
                 return <React.Suspense fallback={input.fallback ?? null}>
-                    <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} />
+                    <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} taskResult={input.taskResult} />
                 </React.Suspense>;
             },
             renderSessionQuestion(input: Parameters<NonNullable<PluginUiPresentationHost['renderSessionQuestion']>>[0]) {
@@ -1115,10 +1145,14 @@ export function createPluginUiPrivatePresentationHost(
                     || lifetime.scope.accountId !== input.taskRef.scope.accountId) return input.otherwise;
                 return <TaskPersonTop {...input} accountLifetime={lifetime} />;
             },
+            renderTaskWorkerScreens({ workers, otherwise }: import('@happier-dev/plugin-ui/components').TaskWorkerScreensProps) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                return lifetime ? <TaskWorkerScreens workers={workers} scope={lifetime.scope} /> : otherwise;
+            },
             renderAnchoredDiscussionThread(input: Parameters<NonNullable<PluginUiPresentationHost['renderAnchoredDiscussionThread']>>[0]) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return null;
-                return <React.Suspense fallback={null}>
+                return <React.Suspense fallback={input.itemActivity?.fallback ?? null}>
                     <LazyItemDiscussionThread serverId={lifetime.scope.serverId} {...input} />
                 </React.Suspense>;
             },

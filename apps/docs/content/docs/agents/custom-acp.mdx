@@ -60,6 +60,12 @@ Use **Custom ACP** when you want to:
 
 ### Session resume
 
+In 0.3 development, when a Custom ACP Agent uses Happier's permission settings, switching to
+**Read only** or **Plan** after choosing **Always allow** needs session resume.
+This also applies if you choose the mode for one message. If the Agent cannot
+resume, the message stays unsent. You can continue in **Default** or start a new
+Session in the mode you chose.
+
 In unreleased 0.3 development source, the custom ACP backend editor includes **Supports session resume** (off by default). Enable it before starting a session with an agent that supports ACP `session/load`. Enabling it does not recover older sessions whose native resume identity was never recorded, and a failed explicit resume reports an error rather than silently starting a new conversation.
 
 ## Troubleshooting

@@ -1,6 +1,6 @@
 import { readRecord } from '../../inputs/inputRecords.js';
 import { phrase } from './approvalPhrase.js';
-import { ProjectDefaultsApprovalHistorySchema, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
+import { ProjectDefaultsApprovalHistorySchema, projectDefaultsReviewFields, readProjectDefaultsApprovalReference, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
@@ -52,10 +52,16 @@ const ProjectOrganizationApprovalHistorySchema = lazyZodSchema(() => z.strictObj
   sessionDefaults: z.optional(ProjectDefaultsApprovalHistorySchema),
 }));
 
+const projectSetupSetDescription = 'Accept or detach one reviewed Shared setup, edit private setup overrides, or add variable names with {"kind":"addVariableNames","names":["BUILD_KEY"]}. New declarations are optional secrets. Inherited declarations keep their kind and requirement status. Keeps personal bindings. Approval grants no execution consent.';
+
 function createProjectContextActionSpecs() {
   return Object.freeze([
   {
     id: PROJECT_SETUP_SET_ACTION_ID_V1, approval: { result: 'required' }, title: 'Change Project setup',
+    approvalPolicy: {
+      uiConfirmation: 'policy',
+      uiConfirmationForInput: () => false,
+    },
     hostReviewedChildren: (input: unknown): HostReviewedChildrenPlanV1['children'] => {
       const { intent, workspace } = ProjectSetupSetInputV1Schema.parse(input);
       return [
@@ -69,7 +75,14 @@ function createProjectContextActionSpecs() {
           scopeInput: { header: { kind: PROJECT_SETUP_ARTIFACT_KIND_V1 } } },
       ];
     },
-    description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.',
+    description: projectSetupSetDescription,
+    approvalPresentation: {
+      summary: input => {
+        const { data } = ProjectSetupSetInputV1Schema.safeParse(input);
+        return data?.intent.kind === 'addVariableNames' ? [...new Set(data.intent.names)].join(', ') : null;
+      },
+      technicalInputPaths: [{ path: 'intent', when: { path: 'intent.kind', equals: 'addVariableNames' } }],
+    },
     safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
     automationPrimarySubject: { kind: 'project', field: 'projectRef' },
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectSetupSetInputV1Schema.parse(input).projectRef }] }) },
@@ -78,7 +91,7 @@ function createProjectContextActionSpecs() {
     cli: { commands: [{ path: ['projects', 'setup', 'set'], visibility: 'canonical' }] },
     inputSchema: lazyZodSchema(() => ProjectSetupSetInputV1Schema), outputSchema: lazyZodSchema(() => ProjectSetupSetOutputV1Schema),
     invocationServerIdForInput: actionInputServerId(lazyZodSchema(() => ProjectSetupSetInputV1Schema), input => input.projectRef.serverId),
-    inputHints: { description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.', fields: [
+    inputHints: { description: projectSetupSetDescription, fields: [
       { path: 'projectRef', title: 'Project', widget: 'json', required: true },
       { path: 'workspace', title: 'Accepted checkout', widget: 'json', required: true },
       { path: 'expectedRevision', title: 'Reviewed organization revision', widget: 'json', required: true },
@@ -191,10 +204,7 @@ function createProjectContextActionSpecs() {
         && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
         : path === 'sessionDefaults.defaults.[]'
           ? readReplacedDefaultsApprovalReference(value, readRecord(input).expectedRevision !== undefined ? parent : undefined)
-        : path === 'sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
-        : path !== 'sessionDefaults.defaults.approvalProfileId' ? undefined
-        : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
-        : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined,
+        : readProjectDefaultsApprovalReference(path, value, 'sessionDefaults.defaults', 'accountSettings'),
       clearInputPaths: ['sessionDefaults.defaults'],
       absentInputPaths: ['sessionDefaults.defaults.approvalProfileId', 'sessionDefaults.defaults.[]'],
       inputHints: { fields: [
@@ -204,8 +214,7 @@ function createProjectContextActionSpecs() {
         { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
         { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'sessionDefaults.defaults', title: 'approvals.projectFields.yourDefaults', widget: 'json' },
-        { path: 'sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
-        { path: 'sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' },
+        ...projectDefaultsReviewFields('sessionDefaults.defaults'),
       ] },
     },
   } satisfies PreNormalizedActionSpec,

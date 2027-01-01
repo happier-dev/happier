@@ -80,6 +80,7 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
         mkdirSync(directory);
         const readyPath = join(root, 'native-ready.json');
         const originalExecPath = process.execPath;
+        const originalExecPathDescriptor = Object.getOwnPropertyDescriptor(process, 'execPath')!;
         const custodyExecutable = resolveProcessCustodySupportExecutable();
         if (!custodyExecutable) throw new Error('Expected the test setup native custody runtime');
         const custodyDir = join(root, 'tools', 'unpacked');
@@ -336,20 +337,23 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             const currentDistManifestChecks = manifestReads.mock.calls.filter(([entrypoint]) => entrypoint === currentEntrypoint);
             expect(currentDistManifestChecks.length, 'current distribution manifest verifications per start').toBe(1);
         } finally {
-            manifestReads.mockRestore();
-            for (const tracked of trackedSessionsByKey.values()) {
-                const child = tracked.childProcess;
-                if (child && child.exitCode === null && child.signalCode === null) {
-                    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
-                    child.kill('SIGTERM');
-                    await exited;
+            try {
+                manifestReads.mockRestore();
+                for (const tracked of trackedSessionsByKey.values()) {
+                    const child = tracked.childProcess;
+                    if (child && child.exitCode === null && child.signalCode === null) {
+                        const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+                        child.kill('SIGTERM');
+                        await exited;
+                    }
                 }
+                for (const timeout of spawnWebhookTimeoutByKey.values()) clearTimeout(timeout);
+                // Exit retirement still owns files beneath this temporary home.
+                await Promise.all(childExitObservations);
+            } finally {
+                Object.defineProperty(process, 'execPath', originalExecPathDescriptor);
+                await runtime.dispose();
             }
-            for (const timeout of spawnWebhookTimeoutByKey.values()) clearTimeout(timeout);
-            // Exit retirement still owns files beneath this temporary home.
-            await Promise.all(childExitObservations);
-            await runtime.dispose();
-            Object.defineProperty(process, 'execPath', { configurable: true, value: originalExecPath });
         }
     });
 });

@@ -16,8 +16,9 @@ import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
 import { SessionOpenDestinationSchema } from '../../actions/sessionOpenDestination.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
+import { ActionInvokeInputSchema, type ActionInvokeInput } from '../../actions/actionInvokeInput.js';
 import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
-import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
+import { ExternalActionTargetV1Schema } from '../../actions/externalActionTargetV1.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
@@ -44,6 +45,7 @@ import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js'
 import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from '../../sessions/control/sessionCompactionAvailabilityV1.js';
 import { ActionSessionAddressV1Schema } from '../../actions/sessionTargetV1.js';
+import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { InputPathSchema, readInputPath } from '../../inputs/inputPredicates.js';
 import { writeInputPath } from '../../inputs/inputFieldRuntime.js';
@@ -385,6 +387,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   taskClaimFacts: z.optional(z.strictObject({
     hostLostAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     questionPending: z.optional(z.literal(true)),
+    /** All open questions have these Task addresses. Omitted when their scope is unknown. */
+    questionTaskAddresses: z.optional(z.array(TaskResourceAddressV1Schema).check(z.minLength(1))),
     terminalRunIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   })),
   /** A recorded explicit Stop hold, independent of runner lifecycle. */
@@ -392,6 +396,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   /** Its latest turn completed and none of the Sessions it manages still works. Absent otherwise and when that isn't known. */
   settled: z.optional(z.literal(true)),
   operational: SessionAwarenessOperationalPrimaryV1Schema,
+  /** Localized stop evidence requested by readers showing a current Task worker. */
+  archivedStopWord: z.optional(z.string()),
   workStatus: z.strictObject({
     state: z.string(),
     bucket: z.enum(SESSION_WORK_STATUS_BUCKETS_V1),
@@ -419,6 +425,8 @@ export const PluginUiReadSessionRequestV1Schema = lazyZodSchema(() => z.strictOb
   includeActivity: z.optional(z.boolean()),
   /** Asked for explicitly, so readers built before this field never receive it. */
   includeModelSelection: z.optional(z.boolean()),
+  /** Opts in to archived stop evidence alongside the ordinary Session status. */
+  includeArchivedStop: z.optional(z.literal(true)),
   /** Opts in to the waiting-answer field on pending permission requests. */
   includeWaitingAnswer: z.optional(z.literal(true)),
 }));
@@ -495,6 +503,13 @@ export const PluginUiHostApiWriteClipboardRequestV1Schema = lazyZodSchema(() => 
 }));
 export type PluginUiHostApiWriteClipboardRequestV1 =
   z.infer<typeof PluginUiHostApiWriteClipboardRequestV1Schema>;
+
+/** One PNG in canonical base64, without a data-URI prefix. */
+export const PluginUiHostApiWriteClipboardImageRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  pngBase64: z.string().check(z.regex(/^iVBORw0KGgo[A-Za-z0-9+\/]*={0,2}$/)),
+}));
+export type PluginUiHostApiWriteClipboardImageRequestV1 =
+  z.infer<typeof PluginUiHostApiWriteClipboardImageRequestV1Schema>;
 
 export const PluginUiHostApiOpenExternalLinkRequestV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.string(),
@@ -928,13 +943,13 @@ export function bindPluginUiNewSessionStartRefusalV1(
   intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
   result: unknown,
   sessionId: string,
-) {
+): ActionInvokeInput | null {
   const refusal = intent.onStartRefused;
   if (!refusal) return null;
   const receipt = readInputPath(result, refusal.receiptPath);
   if (receipt === undefined) return null;
   const input = writeInputPath(refusal.input, refusal.releasePath, receipt);
-  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
+  return ActionInvokeInputSchema.parse({ action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) });
 }
 
 export function rearmPluginUiNewSessionStartPrerequisiteV1(
@@ -955,9 +970,9 @@ export function bindPluginUiNewSessionPostCreateActionV1(
   intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
   sessionId: string,
   sentPrompt: string,
-) {
+): ActionInvokeInput {
   const input = intent.promptPath === undefined ? intent.input : writeInputPath(intent.input, intent.promptPath, sentPrompt);
-  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
+  return ActionInvokeInputSchema.parse({ action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) });
 }
 
 const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1086,6 +1101,8 @@ export const PluginUiPageFieldHeadV1Schema = lazyZodSchema(() => z.strictObject(
   brand: z.optional(z.strictObject({ pluginId: asProtocolZod(PluginIdSchema) })),
   /** The seeded attachment this head already names, by its author key, so the field doesn't show it a second time. */
   attachmentKey: z.optional(z.string().check(z.minLength(1))),
+  /** The page couldn't settle where the work runs: the field shows its folder and worktree instead of keeping them behind +. */
+  placeOpen: z.optional(z.literal(true)),
 }));
 
 /**
@@ -1095,11 +1112,17 @@ export const PluginUiPageFieldHeadV1Schema = lazyZodSchema(() => z.strictObject(
  * selection remains no-invoke and never creates, persists, or navigates to a
  * Session draft as a side effect.
  */
-export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
+const PluginUiPresentedNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
+  /** Open a repository Review with Try it, using the exact checkout placement and prompt. */
+  exploreApp: z.optional(z.strictObject({ workspaceId: WorkspaceAddressV1Schema.shape.workspaceId })),
   /** A Session within the mounted Account. It contributes only its qualified Team model and Agent. */
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   /** The open field belongs to its originating page. With a head, the field says over the message what sending it does. */
   pageOwned: z.optional(z.union([z.literal(true), PluginUiPageFieldHeadV1Schema])),
+}));
+export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiPresentedNewSessionSeedV1Schema, {
+  /** The Session joins this Account record when the person sends. */
+  record: z.optional(SideChatRecordRefV1Schema),
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 export type PluginUiPageFieldV1 = NonNullable<PluginUiOpenNewSessionRequestV1['pageOwned']>;
@@ -1192,7 +1215,7 @@ export type PluginUiResolveExpressionResultV1 = z.infer<typeof PluginUiResolveEx
 export const PluginUiOpenSideChatRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('existing'), serverId: z.string().check(z.trim(), z.minLength(1)),
     sessionId: asProtocolZod(SessionIdSchema), record: z.optional(SideChatRecordRefV1Schema) }),
-  z.strictObject({ kind: z.literal('seed'), seed: PluginUiOpenNewSessionRequestV1Schema, record: z.optional(SideChatRecordRefV1Schema) }),
+  z.strictObject({ kind: z.literal('seed'), seed: PluginUiPresentedNewSessionSeedV1Schema, record: z.optional(SideChatRecordRefV1Schema) }),
 ]));
 export type PluginUiOpenSideChatRequestV1 = z.infer<typeof PluginUiOpenSideChatRequestV1Schema>;
 

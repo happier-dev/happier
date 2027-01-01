@@ -1,7 +1,10 @@
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettingKey } from '../../account/settings/accountSettings.js';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationOperationInputV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
-export * from './leveledSettingsDeclarationAction.js';
-export { executeLeveledTeamSettingDeclaration } from './leveledTeamSettingsDeclarationAction.js';
+import {
+  executeLeveledHomeSetting, executeLeveledProjectSetting,
+  type LeveledSettingActionParams, type LeveledSettingRevision, type LeveledSettingTarget,
+} from './leveledSettingsDeclarationAction.js';
+import { executeLeveledTeamSettingDeclaration } from './leveledTeamSettingsDeclarationAction.js';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from './builtInSettingsMetadata.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';
@@ -15,6 +18,20 @@ import type { SettingNumberDisplayV1 } from './settingNumberDisplay.js';
 import { lazyActionSpecArray, memoizeActionSpecValue } from '../lazyActionSpecValue.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readAppDestinationKeyboardCommandId, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from './keyboardCommandMetadata.js';
+
+export * from './leveledSettingsDeclarationAction.js';
+export { readLeveledSettingDeclarationV1 } from '../settingsDeclarationGetInputV1.js';
+
+export function executeLeveledSettingAtTarget(params: LeveledSettingActionParams & Readonly<{
+  target: LeveledSettingTarget;
+  expectedRevision?: LeveledSettingRevision;
+}>) {
+  const { target } = params;
+  if (target.kind === 'project') return executeLeveledProjectSetting({ ...params, target });
+  const expectedRevision = typeof params.expectedRevision === 'number' ? params.expectedRevision : undefined;
+  if (target.kind === 'home') return executeLeveledHomeSetting({ ...params, expectedRevision });
+  return executeLeveledTeamSettingDeclaration({ ...params, target, expectedRevision });
+}
 
 export type PortableSettingStorageV1 = Readonly<{
   scope: 'account' | 'local' | 'home' | 'team' | 'project';
@@ -171,7 +188,7 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
   return {
     titleKey: 'settingsAccount.turnOffEncryption',
     summaryKey: 'settingsAccount.turnOffEncryptionSummary',
-    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. Work already running in those sessions can’t continue in the App, and requests waiting there can’t be answered. You can still stop it. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.',
+    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews by other people that are stored as part of your items, even if those people no longer have access. People who could read older comments by others on your Documents or Designs only because they had access to the item will lose access to those comments. Your encrypted sessions stay encrypted and become read-only. Work already running in those sessions can’t continue in the App, and requests waiting there can’t be answered. You can still stop it. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Scheduled workflows on cloud or Restricted computers and alerts Happier checks for you need saving again, too. Connected-service usage history is deleted.',
   } as const;
 }
 

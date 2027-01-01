@@ -12,6 +12,7 @@ import { createAccountSecurityActionClient } from './accountSecurityActionClient
 import {
     accountSecurityProjectionScopeKey,
     getLastKnownAccountSecurityProjection,
+    hasAccountSecurityProjectionRefreshFailed,
     observeAccountSecurityProjection,
     readAccountSecurityProjection,
 } from './accountSecurityProjectionStore';
@@ -19,7 +20,12 @@ import {
 export type AccountSecurityProjectionState =
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'unavailable' }>
-    | Readonly<{ kind: 'ready'; projection: AccountSecurityGetResponseV1 }>;
+    | Readonly<{
+        kind: 'ready';
+        projection: AccountSecurityGetResponseV1;
+        /** The Account changed, and reading it again failed: these are the values from before. */
+        refreshFailed?: boolean;
+    }>;
 
 /** Shared presentation state for readers and surfaces fed by an already-mounted reader. */
 export function useScopedAccountSecurityProjection(scopeKey: string | null) {
@@ -29,11 +35,12 @@ export function useScopedAccountSecurityProjection(scopeKey: string | null) {
     }> | null>(null);
     const publishProjection = React.useCallback((projection: AccountSecurityGetResponseV1 | null) => {
         const known = projection ?? (scopeKey ? getLastKnownAccountSecurityProjection(scopeKey) : null);
+        const refreshFailed = scopeKey !== null && hasAccountSecurityProjectionRefreshFailed(scopeKey);
         setSnapshot((previous) => {
             if (previous?.scopeKey === scopeKey && previous.value.kind === 'ready'
-                && previous.value.projection === known) return previous;
+                && previous.value.projection === known && previous.value.refreshFailed === refreshFailed) return previous;
             if (previous?.scopeKey === scopeKey && previous.value.kind === 'unavailable' && !known) return previous;
-            return { scopeKey, value: known ? { kind: 'ready', projection: known } : { kind: 'unavailable' } };
+            return { scopeKey, value: known ? { kind: 'ready', projection: known, refreshFailed } : { kind: 'unavailable' } };
         });
     }, [scopeKey]);
     let state: AccountSecurityProjectionState;

@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { CAPABILITY_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/capabilityRulesActionIdsV1';
@@ -17,6 +20,7 @@ import { randomUUID } from 'node:crypto';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
+import { createReleasedTokenGenerator } from '../../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import * as protocol from '@happier-dev/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentPrepareInputV1Schema, encodeBase64, computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
@@ -28,23 +32,19 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import {
-    bindExternalActionExecutionAuthorizationHttpPathV1,
-    bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    signExternalActionMachineRpcRequestV1,
-    computeExternalActionRequestEnvelopeDigestV1,
-    ExternalActionExecutionAuthorizationV1Schema,
-    externalActionExecutionAuthorizationRequestSchemaForActionV1,
-    EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    type ExternalActionExecutionAuthorizationV1,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
+  encodeExternalActionResolvedTargetV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  ExternalActionExecutionAuthorizationV1Schema,
+  externalActionExecutionAuthorizationRequestSchemaForActionV1,
+  EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions';
-import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -101,7 +101,7 @@ vi.mock('@/storage/prisma', async importOriginal => {
     return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
 });
 
-const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
 const shareableMachineMetadata = encodePlainMachineStoredContent({
     host: 'host', platform: 'linux', happyCliVersion: 'test',
     homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
@@ -906,7 +906,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
                 } });
             };
             expect((await read('account.profile.get')).statusCode).toBe(401);
-            expect((await read(actionId, tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(401);
+            expect((await read(actionId, installationKeyPairFixture().secretKey)).statusCode).toBe(401);
             expect((await read(actionId, installation.secretKey, `${request.path}?accountId=other-account`)).statusCode).toBe(401);
             storage.state.sessionOwners.set('session', 'other-account');
             expect((await read()).statusCode).toBe(401);
@@ -2309,7 +2309,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
         storage.otherAccount.tokenEpoch = 0;
         // Exact ../0.2 createToken(accountId, extras?) payload and privacy-kit
         // signer: no epoch and no provenance marker are fabricated or upgraded.
-        const generator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: 'proposal-admission-test-secret' });
+        const generator = await createReleasedTokenGenerator({ service: 'handy', seed: 'proposal-admission-test-secret' });
         const token = await generator.new({ user: 'account', ...(kind === 'terminal' ? { extras: { session: 'paired-request' } } : {}) });
         const decoded = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8')) as Record<string, unknown>;
         expect(decoded).not.toHaveProperty('tokenEpoch');
@@ -2392,7 +2392,7 @@ describe('installed Session proposal admission at the Home mint route', () => {
             storage.state.publisherBound = false;
             expect((await mint(body)).statusCode).toBe(403);
             storage.state.publisherBound = true;
-            storage.state.publicKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(30)).publicKey;
+            storage.state.publicKey = installationKeyPairFixture(new Uint8Array(32).fill(30)).publicKey;
             expect((await mint(body)).statusCode).toBe(403);
             storage.state.publicKey = installation.publicKey;
             storage.state.revokedAt = new Date();

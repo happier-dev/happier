@@ -2,7 +2,7 @@
 // Lane 06 A7.1 / I10 browser-Iroh feasibility gate.
 //
 // This proves the repository-owned browser seam empirically against the exact
-// pinned Iroh dependency (`iroh = "=1.1.0"`):
+// pinned Iroh dependency (`iroh = "=1.7.0"`):
 //
 //   1. the shared `happier-iroh-core` transport rules compile for
 //      `wasm32-unknown-unknown` (no native TCP/loopback modules);
@@ -33,7 +33,7 @@ export const WASM_CRATE = 'happier-iroh-wasm';
 export const CORE_CRATE = 'happier-iroh-core';
 
 /**
- * Iroh 1.1.0 vocabulary that attaches ambient Number-0 infrastructure: the `N0`
+ * Iroh 1.7.0 vocabulary that attaches ambient Number-0 infrastructure: the `N0`
  * builder preset, the default/staging relay maps, and the DNS/pkarr address
  * lookup services. A7 forbids all of them for the browser carrier, which may
  * only use explicitly supplied descriptor relay URLs.

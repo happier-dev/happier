@@ -1,7 +1,7 @@
 import { AutomationSubjectKindV1Schema } from '../automations/automationSubjectV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PluginSubjectKindContributionV1Schema } from '../plugins/contributions/subjectKinds.js';
-import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
+import { PluginLocalizedStringV2Schema, type PluginLocalizedStringV2 } from '../plugins/contributions/publicTypes.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ActionUiPlacementSchema } from './actionUiPlacements.js';
@@ -22,7 +22,7 @@ import { ActionContextualDefaultsSchema } from './contextualDefaults.js';
 import { ActionSessionTargetDeclarationV1Schema } from './sessionTargetV1.js';
 import { PluginLooseJsonObjectSchema, PluginOptionalStringSchema } from '../plugins/_shared.js';
 import { ActionCompletionContractV1Schema } from './actionCompletion.js';
-import { PluginActionApprovalScopeV2Schema, PluginActionConfirmationV2Schema } from '../plugins/actions/v2.js';
+import { PluginActionApprovalScopeV2Schema, PluginActionConfirmationV2Schema, PluginActionContributionV2Schema } from '../plugins/actions/v2.js';
 
 const LooseJsonObjectSchema = lazyZodSchema(() => PluginLooseJsonObjectSchema);
 const OptionalStringSchema = lazyZodSchema(() => PluginOptionalStringSchema);
@@ -111,6 +111,29 @@ const ActionAutomationChoicesV1Schema = lazyZodSchema(() => z.strictObject({
     primarySubject: z.optional(ActionAutomationPrimarySubjectV1Schema),
   }));
 
+const ContributedActionCatalogTextSchema = lazyZodSchema(() => z.object({
+  title: z.optional(PluginLocalizedStringV2Schema),
+  description: z.optional(PluginLocalizedStringV2Schema),
+  fieldTitles: z.optional(z.record(z.string(), PluginLocalizedStringV2Schema)),
+}));
+
+/** Keep the keyed copy that would otherwise be flattened by a catalog projector. */
+export function projectContributedActionCatalogText(declaration: Readonly<{
+  title: PluginLocalizedStringV2;
+  description?: PluginLocalizedStringV2 | null;
+  inputHints?: Readonly<{ fields?: readonly Readonly<{ path: string; title: PluginLocalizedStringV2 }>[] }>;
+}>): z.infer<typeof ContributedActionCatalogTextSchema> | undefined {
+  const title = typeof declaration.title === 'object' ? declaration.title : undefined;
+  const description = declaration.description && typeof declaration.description === 'object' ? declaration.description : undefined;
+  const fields = declaration.inputHints?.fields?.filter(field => typeof field.title === 'object') ?? [];
+  if (!title && !description && !fields.length) return undefined;
+  return {
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    ...(fields.length ? { fieldTitles: Object.fromEntries(fields.map(field => [field.path, field.title])) } : {}),
+  };
+}
+
 export const ActionDefinitionSummaryV1Schema = lazyZodSchema(() => z.looseObject({
     id: ActionDefinitionIdV1Schema,
     title: z.string().check(z.minLength(1)),
@@ -118,6 +141,8 @@ export const ActionDefinitionSummaryV1Schema = lazyZodSchema(() => z.looseObject
     irreversible: z.optional(z.literal(true)),
     /** A contributed Action's own question; its approval review reads it. Catalog discovery leaves it out. */
     confirmation: z.optional(PluginActionConfirmationV2Schema),
+    localizedApprovalText: z.optional(ContributedActionCatalogTextSchema),
+    secretInputPaths: PluginActionContributionV2Schema.shape.secretInputPaths,
     permissionChanging: z.optional(ActionPermissionChangingSchema),
     description: z.nullable(z.string().check(z.minLength(1))),
     safety: ActionSafetySchema,

@@ -5,7 +5,17 @@ import { HappyError } from '@/utils/errors/errors';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
+import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { SubmitSessionUserMessageOptions } from './types';
 import { readSessionResumeCapabilityOptions, type SessionResumeCapabilityScope } from './readSessionResumeCapabilityOptions';
+
+export function canSessionInputShowOptimisticThinking(
+    input: Pick<SubmitSessionUserMessageOptions, 'recipient' | 'hostAdmissionOrigin' | 'localId'>,
+): boolean {
+    // A review note or an approval's answer waits for the next turn.
+    return !input.recipient && input.hostAdmissionOrigin !== 'file_review_note'
+        && !isApprovalResultLocalIdV1(input.localId);
+}
 
 export const SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE = 'SESSION_NOT_RESUMABLE';
 

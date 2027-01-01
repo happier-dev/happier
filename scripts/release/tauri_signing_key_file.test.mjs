@@ -43,3 +43,12 @@ test('ensureTauriSigningKeyFile supports dry-run without writing', async () => {
   const outPath = await ensureTauriSigningKeyFile({ tmpRoot, keyValue: 'RWabc123', dryRun: true });
   assert.ok(outPath.includes('tauri.signing.key'), 'expected a stable signing key filename');
 });
+
+test('a signing key taken for a path is never repeated in the error', () => {
+  const keyValue = `RWRTY0Iy${'ab/cd+ef'.repeat(24)}`;
+  assert.throws(() => ensureTauriSigningKeyFile({ tmpRoot: tmpdir(), keyValue, dryRun: false }), (error) => {
+    assert.match(error.message, /TAURI_SIGNING_PRIVATE_KEY/);
+    assert.ok(!error.message.includes(keyValue.slice(0, 16)));
+    return true;
+  });
+});

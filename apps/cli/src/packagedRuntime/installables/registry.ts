@@ -53,7 +53,8 @@ export type RuntimeInstallableLaunchCommandParams = Readonly<{
  */
 export type RuntimeInstallableInstallResult =
   | Readonly<{ ok: true; logPath: string | null; checksum?: InstallChecksumStateV1 }>
-  | Readonly<{ ok: false; errorMessage: string; logPath: string | null; errorCode?: RuntimeInstallableInstallErrorCode }>;
+  | Readonly<{ ok: false; errorMessage: string; logPath: string | null; errorCode?: RuntimeInstallableInstallErrorCode;
+      rateLimitResetAtMs?: number | null }>;
 
 export type RuntimeInstallableInstallErrorCode =
   | 'archive-expanded-byte-limit'

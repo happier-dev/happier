@@ -16,6 +16,7 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
     unavailableReason: string;
     cachedContent?: WorkspaceFileShareActionsInput['cachedContent'];
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
+    watchOpenedEdition?: (listener: () => void) => () => void;
     onOpenLatest?: () => void;
     sourceFacts: string;
 }>) {
@@ -28,6 +29,8 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
         sourceWorkspace: context.sourceSessionId && !input.fileRootPath ? null : publicationWorkspace,
         sourceProject: context.sourceProject, filePath: input.filePath,
         expectedSha256: opened?.sha256, mime: opened?.mimeType,
+        ...(input.readOpenedEdition && input.watchOpenedEdition
+            ? { deckEdition: { read: input.readOpenedEdition, watch: input.watchOpenedEdition } } : {}),
         ...(held && opened ? { openedEdition: opened } : {}) });
     const keepCopy = input.accountScope && publicationWorkspace ? (share: boolean) => {
         const sourceScope = input.accountScope;
@@ -60,7 +63,8 @@ export function useFilePageSharing(input: Parameters<typeof useFilePageShareCont
             const opened = input.readOpenedEdition?.();
             if (!opened) return null;
             const fileName = input.filePath.split(/[\\/]/).filter(Boolean).at(-1) ?? input.filePath;
-            return { bytes: opened.bytes, mimeType: opened.mimeType, fileName };
+            return { bytes: opened.bytes, mimeType: opened.mimeType, fileName,
+                ...(opened.previousPictureMayRemain ? { previousPictureMayRemain: opened.previousPictureMayRemain } : {}) };
         } : undefined,
         onSaveAsArtifact: keepCopy ? () => keepCopy(false) : undefined,
     });

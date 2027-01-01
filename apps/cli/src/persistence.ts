@@ -1565,11 +1565,20 @@ export async function writeCredentialsTokenOnlyForServerId(
 export async function writeStoredCredentialsForServerId(
   serverIdRaw: string,
   credentials: StoredCredentials,
-): Promise<void> {
+  compareBeforeSignIn?: Readonly<{ expected: StoredCredentials | null; signal?: AbortSignal }>,
+): Promise<boolean> {
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
   if (!token) throw new Error('Invalid server credential target.');
-  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }, { forSignIn: true }));
+  return await withProfileCredentialMutation(serverId, async (path) => {
+    if (compareBeforeSignIn) {
+      const current = await readStoredProfileCredentialFile(serverId, path, 'custody', true);
+      const { expected, signal } = compareBeforeSignIn;
+      if (signal?.aborted || (expected === null ? current !== null : !sameStoredCredentials(expected, current))) return false;
+    }
+    await writeProfileCredentialFile(serverId, path, { ...credentials, token }, { forSignIn: true });
+    return true;
+  });
 }
 
 /** Rotate one stored sign-in only while its exact token and refresh credential still match. */
@@ -1954,7 +1963,8 @@ async function updateAccountChangesCursors(updater: (current: AccountChangesCurs
   // Reuse the settings persistence owner's existing 5s lock admission / 10s stale
   // contract. CLI commands and session/daemon processes can update different scopes.
   return await withJsonOwnerFileLock({ lockPath: `${path}.lock`, timeoutMs: PERSISTENCE_LOCK_TIMEOUT_MS,
-    staleAfterMs: PERSISTENCE_STALE_LOCK_TIMEOUT_MS, errorCode: 'changes_cursor_lock_timeout' }, async () => {
+    staleAfterMs: PERSISTENCE_STALE_LOCK_TIMEOUT_MS, queueInProcess: true,
+    errorCode: 'changes_cursor_lock_timeout' }, async () => {
     const stored = readAccountChangesCursorsFile();
     const current = stored ?? readLegacyAccountChangesCursors();
     const next = updater(current);

@@ -1,3 +1,7 @@
+import {
+  githubRepositoryCollisionScope,
+  readGithubRepositoryCollisionScopeId,
+} from '@happier-dev/plugin-sdk/scm';
 import { tryReadGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 import {
   MAX_TRIAGE_COLLISION_SCOPE_UTF8_BYTES_V1,
@@ -15,8 +19,6 @@ import type {
  * cannot appear between two read paths.
  */
 
-const GITHUB_COLLISION_SCOPE_PREFIX = 'github:';
-
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).byteLength;
 }
@@ -24,7 +26,7 @@ function utf8ByteLength(value: string): number {
 export function buildGithubCollisionScope(repositoryId: unknown): string | null {
   const id = tryReadGithubPositiveDecimal(repositoryId);
   if (id === null) return null;
-  const scope = `${GITHUB_COLLISION_SCOPE_PREFIX}${id}`;
+  const scope = githubRepositoryCollisionScope(id);
   // The collision scope is a structural key with its own published bound, not a
   // provider identifier: a scope this source cannot emit within it would be rejected
   // at the target, so the row is skipped here instead.
@@ -33,8 +35,8 @@ export function buildGithubCollisionScope(repositoryId: unknown): string | null 
 
 /** Reads the immutable repository id from this source's own collision scope. */
 export function readGithubRepositoryIdFromCollisionScope(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.startsWith(GITHUB_COLLISION_SCOPE_PREFIX)) return null;
-  const repositoryId = tryReadGithubPositiveDecimal(value.slice(GITHUB_COLLISION_SCOPE_PREFIX.length));
+  if (typeof value !== 'string') return null;
+  const repositoryId = tryReadGithubPositiveDecimal(readGithubRepositoryCollisionScopeId(value));
   return repositoryId !== null && buildGithubCollisionScope(repositoryId) === value
     ? repositoryId
     : null;

@@ -76,6 +76,16 @@ function harness(initialPolicy: DiscussionAnswerPolicyV1 = 'drafts_for_approval'
     } };
 }
 
+describe('Task change request Activity input', () => {
+  it.each(['discussion.post', 'discussion.reply'] as const)('refuses the person-only content mark from a Session on %s', async actionId => {
+    const { executor, publications } = harness('when_addressed');
+    const result = await executor.execute(actionId,
+      { ...input, content: { ...input.content, taskChangeRequest: true } }, context);
+    expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required', effectAttempted: false });
+    expect(publications).toHaveLength(0);
+  });
+});
+
 describe('settled Task Discussion draft', () => {
   const title = 'The title when the work finished';
   const finish = { taskId: 'task-8', expectedVersion: 4, state: 'completed',
@@ -216,6 +226,32 @@ describe('settled Task Discussion draft', () => {
     expect(sessionInputs).toEqual([]);
   });
 
+  it.each([
+    ['nobody', null],
+    ['another person', { accountId: 'bob', serverId: 'srv_home' }],
+  ] as const)('lets the present owner turn down, but not post, a retained draft whose turn names %s', async (_name, requester) => {
+    const h = worker();
+    expect(await h.executor.execute('tasks.internal.transition', finish, workerContext)).toMatchObject({ ok: true });
+    const draft = h.stored()!;
+    h.replaceApproval({ ...draft, executionOriginV1: { ...draft.executionOriginV1,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'work-turn', requester,
+        persona: { serverId: 'srv_home', sessionId: 'receiver' }, origin: null }) } });
+    const decide = (decision: 'approve' | 'reject', caller: Partial<ActionExecutorContext> = {}) =>
+      h.executor.execute('approval.request.decide', { artifactId: 'private-draft', decision },
+        { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'alice', ...caller });
+    for (const refused of [
+      await decide('approve'),
+      await decide('reject', { runtimeAccountId: 'bob' }),
+      await decide('reject', { serverId: 'other', serverIdentityId: 'srv_other' }),
+    ]) expect(refused).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    // An Agent's own turn is no person's answer.
+    expect(await decide('reject', { surface: 'agent', authority: 'account_automation' })).toMatchObject({ ok: false });
+    expect(h.stored()).toMatchObject({ status: 'open' });
+    expect(await decide('reject')).toMatchObject({ ok: true });
+    expect(h.stored()).toMatchObject({ status: 'rejected' });
+    expect(h.publications).toHaveLength(0);
+  });
+
   it('keeps the existing draft without a failure notice when the finish replays in a later turn, and creates a new draft for new work', async () => {
     const approvals = new Map<string, ApprovalRequestV2>();
     const h = worker('alice', 'discussion', {
@@ -250,11 +286,17 @@ describe('settled Task Discussion draft', () => {
     });
   });
 
-  it.each(['blank prose', 'another creator', 'removed link'])('makes no approval for %s', async fault => {
+  it.each(['blank prose', 'another creator', 'removed link', 'a colleague\u2019s turn'])('makes no approval for %s', async fault => {
     const h = worker(fault === 'another creator' ? 'bob' : 'alice', fault === 'removed link' ? '' : 'discussion');
     const transition = fault === 'blank prose' ? { ...finish, claim: { kind: 'result', report: '   ' } } : finish;
-    expect(await h.executor.execute('tasks.internal.transition', transition, workerContext))
-      .toMatchObject({ ok: true, result: { status: 'applied' } });
+    const turn = fault === 'a colleague\u2019s turn' ? { ...workerContext,
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'work-turn',
+        requester: { accountId: 'bob', serverId: 'srv_home' },
+        persona: { serverId: 'srv_home', sessionId: 'receiver' }, origin: null }) } : workerContext;
+    const finished = await h.executor.execute('tasks.internal.transition', transition, turn);
+    // A colleague's turn doesn't finish the owner's Task, so there is no result to draft.
+    expect(finished, JSON.stringify(finished)).toMatchObject(fault === 'a colleague\u2019s turn'
+      ? { ok: false, errorCode: 'permission_denied' } : { ok: true, result: { status: 'applied' } });
     expect(h.stored()).toBeNull();
     expect(h.publications).toHaveLength(0);
   });

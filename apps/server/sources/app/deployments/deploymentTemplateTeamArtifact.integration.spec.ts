@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
@@ -25,10 +27,9 @@ import {
     projectDeploymentPreparationAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    encodeReviewedActionChildHttpProofV1,
-    signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  encodeReviewedActionChildHttpProofV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -69,11 +70,11 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 { teamId: sourceTeam.id, accountId: custodian.id, role: 'member' },
                 { teamId: otherTeam.id, accountId: account.id, role: 'owner' },
             ] });
-            const installationKey = nacl.sign.keyPair();
+            const installationKey = installationKeyPairFixture();
             const machineId = randomUUID();
             const installationId = randomUUID();
             await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
-                installationPublicKey: new Uint8Array(installationKey.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'Team carrier', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
@@ -231,11 +232,11 @@ describe('signed deployment preparation for a Team Project Source', () => {
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: account.id, role: 'owner' }, { teamId: team.id, accountId: custodian.id, role: 'member' },
         ] });
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: new Uint8Array(installationKey.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'Team carrier', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
@@ -352,7 +353,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: account.id, role: 'owner' }, { teamId: team.id, accountId: custodian.id, role: 'member' },
         ] });
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         const machineDataKey = nacl.randomBytes(32);
@@ -360,7 +361,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
             ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
             : privacyKit.decodeBase64((await sealEnrolledRecipientKey(custodian.id, machineDataKey, 'machine')).encryptedDataKey);
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: new Uint8Array(installationKey.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
             metadata: encryptionMode === 'plain'
                 ? encodePlainMachineStoredContent({ host: 'Team carrier', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/happier' })
@@ -605,11 +606,11 @@ describe('signed deployment preparation for a Team Project Source', () => {
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: account.id, role: 'owner' }, { teamId: team.id, accountId: custodian.id, role: 'member' },
         ] });
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: new Uint8Array(installationKey.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'Team carrier', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });

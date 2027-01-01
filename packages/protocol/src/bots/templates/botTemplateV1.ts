@@ -2,20 +2,17 @@ import { PetPortableImportSourceV1Schema } from '../../pets/importActionV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BotTemplateVersionV1Schema } from './templateVersionV1.js';
 export { BotTemplateVersionV1Schema, type BotTemplateVersionV1 } from './templateVersionV1.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
-import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
+import { RoleArtifactV1Schema, type RoleArtifactV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
-import { RegistryItemPointerV1Schema } from '../../registries/registryContentRefV1.js';
-import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
+import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleShapeV1.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
-import { RegistryCopyLineageV1Schema, StorePublishedAsV1Schema } from '../../registries/registryCopyLineageV1.js';
 import {
   SetupNeedsV1Schema, SetupNeedV1Schema, SetupSoftwareNeedV1Schema as BotTemplateSoftwareNeedV1Schema,
   SetupAccountNeedV1Schema as BotTemplateAccountNeedV1Schema, SetupMcpNeedV1Schema as BotTemplateMcpNeedV1Schema,
@@ -28,13 +25,23 @@ import { AutomationScheduleTriggerInputSchema,
 import { AutomationPullRequestTriggerSchema } from '../../automations/pullRequestTrigger.js';
 import { AutomationQualifiedPluginContributionRefV1Schema } from '../../automations/automationEventDeclarationV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { AutomationEventFilterV1Schema } from '../../automations/automationEventFilterV1.js';
 import { AutomationSessionLifecyclePolicySchema } from '../../automations/automationSessionLifecycle.js';
 
-export const BOT_TEMPLATE_ARTIFACT_KIND_V1 = 'bot_template.v1' as const;
+import {
+  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, BotTemplateReleaseSourceV2Schema,
+  BotTemplateSourceSessionRefV1Schema, type BotTemplateArtifactHeaderV1, type BotTemplateReleaseSourceV2,
+} from './botTemplateAddressV1.js';
+export {
+  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema, BotTemplateArtifactHeaderV1StoredSchema,
+  BotTemplateArtifactReleaseSourceV1Schema, BotTemplateDraftRefV1Schema, BotTemplatePluginReleaseSourceV1Schema,
+  BotTemplateRegistryReleaseSourceV2Schema, BotTemplateReleaseSourceV1Schema, BotTemplateReleaseSourceV2Schema,
+  BotTemplateSourceSessionRefV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
+  type BotTemplateArtifactHeaderV1, type BotTemplateRegistryReleaseSourceV2, type BotTemplateReleaseSourceV1,
+  type BotTemplateReleaseSourceV2, type BotTemplateSourceSessionRefV1,
+} from './botTemplateAddressV1.js';
+
 const text = () => z.string().check(z.minLength(1));
-export const BotTemplateSourceSessionRefV1Schema = lazyZodSchema(() => z.strictObject({ serverId: text(), sessionId: text() }));
-export type BotTemplateSourceSessionRefV1 = z.infer<typeof BotTemplateSourceSessionRefV1Schema>;
-export const BotTemplateDraftRefV1Schema = lazyZodSchema(() => z.strictObject({ serverId: text(), artifactId: text() }));
 export const BotTemplateMemoryRuleV1Schema = lazyZodSchema(() => z.strictObject({ key: text(), text: text(), topic: z.optional(z.string()) }));
 export const BotTemplateSkillV1Schema = lazyZodSchema(() => z.strictObject({
   key: text(), title: text(), bundleSchemaId: z.literal('skills.skill_md_v1'), entries: z.array(PromptBundleActionEntryV1Schema),
@@ -55,7 +62,11 @@ export const BotTemplateSourceWorkflowV1Schema = lazyZodSchema(() => z.strictObj
     name: text(),
     trigger: z.union([
       z.strictObject({ kind: AutomationPullRequestTriggerSchema.shape.kind }),
-      z.strictObject({ kind: z.literal('pluginEvent'), eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema) }),
+      z.strictObject({
+        kind: z.literal('pluginEvent'),
+        eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+        filter: z.optional(AutomationEventFilterV1Schema),
+      }),
     ]),
   }),
 }));
@@ -80,6 +91,13 @@ export type BotTemplateSoftwareNeedV1 = z.infer<typeof BotTemplateSoftwareNeedV1
 export type BotTemplateAccountNeedV1 = z.infer<typeof BotTemplateAccountNeedV1Schema>;
 export type BotTemplateMcpNeedV1 = z.infer<typeof BotTemplateMcpNeedV1Schema>;
 
+export function createBotTemplateDefaultRoleV1({ name = 'Bot template', engine }: {
+  name?: string; engine?: RoleArtifactV1['engine'];
+}): RoleArtifactV1 {
+  return { name, instructions: [], ...(engine ? { engine } : {}), runsAs: { kind: 'session' },
+    workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+}
+
 const identity = lazyZodSchema(() => z.strictObject({ name: text(), description: z.string(),
   face: z.optional(SessionBotFaceV1Schema), madeFromName: z.optional(z.string()) }));
 const uniqueKeys = (items: readonly { key: string }[]) => new Set(items.map(item => item.key)).size === items.length;
@@ -101,7 +119,9 @@ export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof B
     ...(selection.settings ? { settings: selection.settings } : {}) }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
 }
 
-const workedExample = lazyZodSchema(() => z.strictObject({ request: text(), reply: text() }));
+/** What an example's answer was read from, shown under it with the mark of its kind. */
+const exampleSource = lazyZodSchema(() => z.strictObject({ kind: z.enum(['shop', 'files', 'mail']), name: text() }));
+const workedExample = lazyZodSchema(() => z.strictObject({ request: text(), reply: text(), sources: z.optional(z.array(exampleSource)) }));
 
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), startsAs: BotTemplateStartsAsV1Schema,
@@ -110,7 +130,7 @@ export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   pausedWorkflows: z.optional(z.array(pausedWorkflowStarter).check(z.refine(
     workflows => workflows.filter(workflow => workflow.kind === 'memoryUpkeep').length <= 1, 'Memory upkeep may be suggested once'))),
   workedExample: z.optional(workedExample),
-  moreExamples: z.optional(z.strictObject({ label: z.optional(text()), items: z.array(workedExample) })),
+  moreExamples: z.optional(z.strictObject({ label: z.optional(text()), caption: z.optional(text()), items: z.array(workedExample) })),
   firstTask: z.optional(z.string()),
 }).check(z.refine(value => [value.memoryRules, value.startsAs.skills, value.needs.channels ?? [], value.pausedWorkflows ?? []].every(uniqueKeys), 'Template item keys must be unique within their section')));
 export type BotTemplateContentV1 = z.infer<typeof BotTemplateContentV1Schema>;
@@ -167,45 +187,6 @@ export const BotTemplateReleaseV1AuthoringSchema = lazyZodSchema(() => z.safeExt
 export const BotTemplateReleasedArtifactV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1), state: z.literal('released'), release: BotTemplateReleaseV1Schema }));
 export const BotTemplateArtifactV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [BotTemplateDraftV1Schema, BotTemplateReleasedArtifactV1Schema]));
 export type BotTemplateArtifactV1 = z.infer<typeof BotTemplateArtifactV1Schema>;
-const artifactHeaderFields = () => ({ v: z.literal(1), kind: z.literal(BOT_TEMPLATE_ARTIFACT_KIND_V1),
-  title: text(), description: z.string(), face: z.optional(SessionBotFaceV1Schema),
-  // The ordinary Artifact writer owns this body-derived projection.
-  excerpt: z.optional(z.string()),
-  /** Recipient-owned Store copy lineage; absent on locally authored templates. */
-  storeCopy: z.optional(z.strictObject({ lineage: RegistryCopyLineageV1Schema })),
-  /** Publisher-owned source listing identity so later edits publish v2 to the same listing. */
-  publishedAs: z.optional(StorePublishedAsV1Schema) });
-export const BotTemplateArtifactHeaderV1Schema = lazyZodSchema(() => z.discriminatedUnion('state', [
-  z.strictObject({ ...artifactHeaderFields(), state: z.literal('draft') }),
-  z.strictObject({ ...artifactHeaderFields(), state: z.literal('released'), version: BotTemplateVersionV1Schema, changelog: z.string() }),
-]));
-/** Every reader of a saved header: a field that a newer version added doesn't hide the template. */
-export const BotTemplateArtifactHeaderV1StoredSchema = createStoredReadSchema(BotTemplateArtifactHeaderV1Schema);
-export type BotTemplateArtifactHeaderV1 = z.infer<typeof BotTemplateArtifactHeaderV1Schema>;
-
-export const BotTemplateArtifactReleaseSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('artifact'), serverId: text(), artifactId: text(),
-}));
-export const BotTemplatePluginReleaseSourceV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('plugin'), registryItem: RegistryItemPointerV1Schema, contributionId: text(),
-}));
-/** Source forms persisted by V1 recipient instances. */
-export const BotTemplateReleaseSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  BotTemplateArtifactReleaseSourceV1Schema,
-  BotTemplatePluginReleaseSourceV1Schema,
-]));
-export type BotTemplateReleaseSourceV1 = z.infer<typeof BotTemplateReleaseSourceV1Schema>;
-/** A direct Community source keeps the Store copy's immutable Registry lineage as the authority. */
-export const BotTemplateRegistryReleaseSourceV2Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('registry'), registryItem: RegistryItemPointerV1Schema,
-}));
-export type BotTemplateRegistryReleaseSourceV2 = z.infer<typeof BotTemplateRegistryReleaseSourceV2Schema>;
-export const BotTemplateReleaseSourceV2Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  BotTemplateArtifactReleaseSourceV1Schema,
-  BotTemplatePluginReleaseSourceV1Schema,
-  BotTemplateRegistryReleaseSourceV2Schema,
-]));
-export type BotTemplateReleaseSourceV2 = z.infer<typeof BotTemplateReleaseSourceV2Schema>;
 export const BotTemplateArtifactPresentationV1Schema = lazyZodSchema(() => z.strictObject({
   ownerDisplayName: z.optional(z.nullable(z.string())), shared: z.optional(z.boolean()),
 }));
@@ -215,17 +196,6 @@ export const BotTemplatePreviewResultV1Schema = lazyZodSchema(() => z.strictObje
   presentation: z.optional(BotTemplateArtifactPresentationV1Schema) }));
 export type BotTemplatePreviewResultV1 = z.infer<typeof BotTemplatePreviewResultV1Schema>;
 export type ResolvedBotTemplateReleaseV1 = Readonly<{ release: BotTemplateReleaseV1; source: BotTemplateReleaseSourceV2 }>;
-
-/** The copied Artifact remains the UI entry point; the Store lineage names the update authority. */
-export function resolveBotTemplateArtifactReleaseSourceV2(input: Readonly<{
-  serverId: string; artifactId: string; header: unknown;
-}>): BotTemplateReleaseSourceV2 {
-  const header = BotTemplateArtifactHeaderV1StoredSchema.safeParse(input.header);
-  const source = header.success ? header.data.storeCopy?.lineage.source : undefined;
-  return source ? { kind: 'registry', registryItem: source } : {
-    kind: 'artifact', serverId: input.serverId, artifactId: input.artifactId,
-  };
-}
 
 /** Private candidates can replace, omit or generalize copied items. Only portable fields leave this owner. */
 export function projectBotTemplateDraftPublicationV1(draft: BotTemplateDraftV1) {
@@ -250,6 +220,10 @@ export function projectBotTemplateDraftPublicationV1(draft: BotTemplateDraftV1) 
 
 export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTemplateContentV1 {
   return projectBotTemplateDraftPublicationV1(draft).content;
+}
+
+export function projectPortableBotTemplateDraftV1(draft: BotTemplateDraftV1): BotTemplateDraftV1 {
+  return { ...draft, content: projectBotTemplateContentV1(draft), candidates: { memoryRules: [], skills: [] } };
 }
 
 export function projectBotTemplateReleaseV1(draft: BotTemplateDraftV1,

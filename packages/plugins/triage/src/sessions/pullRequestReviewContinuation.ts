@@ -9,6 +9,7 @@ import {
     type TriagePullRequestReviewChoiceV1,
     type TriageStartPullRequestReviewResultV1,
 } from '../actions/entrySessionProtocol.js';
+import type { TriageFixIssueRefV1 } from '../composer/entryDetailLaunchInput.js';
 import type { TriagePendingPullRequestReviewV1 } from './entrySessionStartController.js';
 import { projectTriageNewSessionFailureV1, type TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { resolveTriageConfiguredActionForExecutionV1 } from './actionResolution.js';
@@ -32,7 +33,7 @@ export async function prepareTriagePullRequestReviewContinuationV1(
     host: TriagePullRequestReviewContinuationHostV1,
     pending: TriagePendingPullRequestReviewV1,
     choice: TriagePullRequestReviewChoiceV1 | undefined,
-    options?: PluginCancellationOptions & Readonly<{ isCurrent?: () => boolean; draft?: ReviewStartInput }>,
+    options?: PluginCancellationOptions & Readonly<{ isCurrent?: () => boolean; draft?: ReviewStartInput; fixIssue?: TriageFixIssueRefV1 }>,
 ): Promise<TriagePreparedPullRequestReviewContinuationV1> {
     const current = () => options?.signal?.aborted !== true && options?.isCurrent?.() !== false;
     const cancellation = options?.signal === undefined ? undefined : { signal: options.signal };
@@ -73,6 +74,10 @@ export async function prepareTriagePullRequestReviewContinuationV1(
         return { kind: 'ready', ...(draft === undefined ? {} : { draft }), input: projectNativeJsonValueForTransport({
                 v: 1, sessionId: pending.sessionId, review: pending.review,
                 ...operand,
+                ...(options?.fixIssue === undefined ? {} : { fixIssue: options.fixIssue }),
+                ...(pending.owningTask !== undefined && operand.reviewInput && typeof operand.reviewInput === 'object'
+                    && !Array.isArray(operand.reviewInput)
+                    ? { reviewInput: { ...operand.reviewInput, owningTask: pending.owningTask } } : {}),
             }) };
     } catch (error) {
         if (!current()) return { kind: 'cancelled' };
@@ -91,7 +96,7 @@ export async function continueTriagePullRequestReviewV1(
     host: TriagePullRequestReviewContinuationHostV1,
     pending: TriagePendingPullRequestReviewV1,
     choice: TriagePullRequestReviewChoiceV1,
-    options?: PluginCancellationOptions & Readonly<{ isCurrent?: () => boolean }>,
+    options?: PluginCancellationOptions & Readonly<{ isCurrent?: () => boolean; fixIssue?: TriageFixIssueRefV1 }>,
 ): Promise<TriagePullRequestReviewContinuationOutcomeV1> {
     const prepared = await prepareTriagePullRequestReviewContinuationV1(host, pending, choice, options);
     if (prepared.kind !== 'ready') return prepared;

@@ -76,14 +76,16 @@ export function useWalkMessage(props: Readonly<{
     React.useEffect(() => {
         if (current?.message && wanted && !started.current) remember(added, current);
     }, [added, current, draftKey, draftLifetime, wanted]);
+    /** Exactly what goes out: the prepared text and under it what the person added. */
+    const text = message ? [message.text, added.trim()].filter(Boolean).join('\n\n') : null;
     const disabled = !message || sendBlocked || delivery !== 'idle';
     const send = async (destination: 'start' | 'elsewhere') => {
-        if (!current || !message || disabled || started.current) return;
+        if (!current || !message || text === null || disabled || started.current) return;
         started.current = true;
         setDelivery('sending');
         let sent = false;
         try {
-            sent = await props.send(destination, current.rowIds, [message.text, added.trim()].filter(Boolean).join('\n\n'), message.preview);
+            sent = await props.send(destination, current.rowIds, text, message.preview);
             if (sent) clearRetainedWalkMessage(draftLifetime, draftKey);
         } finally {
             if (!sent) started.current = false;
@@ -91,7 +93,7 @@ export function useWalkMessage(props: Readonly<{
         }
     };
     return {
-        failed: current !== null && message === null, folder: message?.folder ?? null,
+        failed: current !== null && message === null, folder: message?.folder ?? null, text,
         rows: current?.rows, disabled, starting: delivery === 'sending',
         added, add: (text: string) => { if (delivery !== 'sent') { remember(text, current); setAdded(text); } },
         retry: () => { asked.current = null; setPrepared(null); },

@@ -1,7 +1,8 @@
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { RunnerPublicKeySchema, RunnerResourceIdSchema, RunnerSignatureSchema } from './activation.js';
+import { RunnerActivationSignatureSchema, RunnerActivationSigningPublicKeySchema, RunnerResourceIdSchema } from './activation.js';
 
 export const RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX = 'runner-machine-content-key-sha256:' as const;
 
@@ -36,17 +37,17 @@ export const RunnerMachineContentKeyVerifierFactPayloadV1Schema = lazyZodSchema(
   v: z.literal(1),
   activationId: z.string().check(z.uuid()),
   machineId: RunnerResourceIdSchema,
-  activationSigningPublicKey: RunnerPublicKeySchema,
+  activationSigningPublicKey: RunnerActivationSigningPublicKeySchema,
 }));
 export type RunnerMachineContentKeyVerifierFactPayloadV1 = z.infer<
   typeof RunnerMachineContentKeyVerifierFactPayloadV1Schema
 >;
 
-export const RunnerMachineContentKeyBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RunnerMachineContentKeyBindingPayloadV1Schema, {
-  accountSignatureBase64Url: RunnerSignatureSchema,
+export const RunnerMachineContentKeyBindingV1Schema = exactAnswerPart(lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RunnerMachineContentKeyBindingPayloadV1Schema, {
+  accountSignatureBase64Url: RunnerActivationSignatureSchema,
   /** Account-sealed `RunnerMachineContentKeyVerifierFactPayloadV1`; never signed. */
   creatorVerifierFactCiphertext: z.optional(z.string().check(z.minLength(1), z.maxLength(4096))),
-})));
+}))));
 export type RunnerMachineContentKeyBindingV1 = z.infer<typeof RunnerMachineContentKeyBindingV1Schema>;
 
 /** The non-signature fields the activation signature actually covers. */

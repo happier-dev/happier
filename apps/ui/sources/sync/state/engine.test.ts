@@ -4,6 +4,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
 import type { Metadata } from '@happier-dev/session-core/state';
+import { createOperationAccountIdentitySource } from '../api/account/operationAccountCurrentness';
 import { writeUiSessionStateField } from './engine';
 
 function buildMetadata(overrides: Partial<Metadata> = {}): Metadata {
@@ -222,6 +223,37 @@ describe('writeUiSessionStateField', () => {
 
         expect(result).toEqual({ ok: false, reason: 'forbidden' });
     });
+
+    it.each(['metadata_privacy_upgrade_required', 'account_encryption_currentness_changed'] as const)(
+        'preserves the %s refusal when renaming a session', async code => {
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+                sessionStateFieldSet: async write => {
+                    const result = await writeUiSessionStateField({
+                        sessionId: write.sessionId, fieldId: write.fieldId,
+                        value: { title: String(write.value) }, metadataReason: 'ui-display-title',
+                        updateSessionMetadataWithRetry: async () => {
+                            if (code === 'metadata_privacy_upgrade_required') {
+                                throw Object.assign(new Error('Private metadata transport details'), { code });
+                            }
+                            const identity = createOperationAccountIdentitySource({
+                                credentials: { token: 'test-token' },
+                                request: async () => Response.error(),
+                            });
+                            identity.dispose();
+                            identity.assertCurrent();
+                            return { version: 1 };
+                        },
+                    });
+                    return result.ok ? result : { ok: false, errorCode: result.reason, error: result.reason };
+                },
+            }));
+
+            expect(await executor.execute('session.title.set', { sessionId: 's1', title: 'Renamed' },
+                { surface: 'ui', authority: 'present_user' })).toMatchObject({
+                ok: false, errorCode: code, error: code, failureCause: { errorCode: code },
+            });
+        },
+    );
 
     it('maps canonical forbidden ACK failures to forbidden', async () => {
         const result = await writeUiSessionStateField({

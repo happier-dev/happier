@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -93,6 +94,7 @@ export const SessionRunnerRuntimeStateV1Schema = lazyZodSchema(() => z.strictObj
     plannedRestart: SessionRunnerPlannedRestartStateV1Schema,
   }));
 export type SessionRunnerRuntimeStateV1 = z.infer<typeof SessionRunnerRuntimeStateV1Schema>;
+export const SessionRunnerRuntimeStateV1AnswerSchema = createAnswerReadSchema(SessionRunnerRuntimeStateV1Schema);
 
 /** One target-identity decision after status decoding in CLI and UI refresh. */
 export function readSessionRunnerRuntimeStateForRestartV1(

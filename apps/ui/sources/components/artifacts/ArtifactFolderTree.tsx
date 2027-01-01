@@ -1,3 +1,4 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -12,7 +13,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { isArtifactFolderActionIdV1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PromptFolderEntryV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 import type {
   EntityDragScopeV1,
@@ -502,7 +503,7 @@ export const ArtifactFolderTree = React.forwardRef(function ArtifactFolderTree(
         return { status: 'applied' };
       } catch (error) {
         const code = error instanceof HappyError ? error.code ?? 'unknown' : 'unknown';
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(error instanceof HappyError ? error.details : null);
+        const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(error instanceof HappyError ? error.details : null);
         if (pending.success && scope) {
           router.push(`/inbox/approvals/${encodeURIComponent(pending.data.artifactId)}?serverId=${encodeURIComponent(scope.serverId)}` as never);
         }
@@ -817,7 +818,7 @@ function FolderInlineEditor(props: Readonly<{
       }
       props.onFinish(props.edit);
     } catch (failure) {
-      const pending = ActionApprovalRequestCreatedResultSchema.safeParse(failure instanceof HappyError ? failure.details : null);
+      const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(failure instanceof HappyError ? failure.details : null);
       if (pending.success) setApproval(pending.data);
       else {
         const refusal = readArtifactActionFailure(failure);

@@ -2,10 +2,50 @@ import { describe, expect, it } from 'vitest';
 
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { buildPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 import { createPiAgentRuntime } from './engine.js';
 import { hostBoundaries } from './nativeProcess.test-support.js';
 
 describe('Pi Session resume', () => {
+  it.each([
+    { reason: 'native Pi opens the parent', state: { sessionId: 'native-parent', messageCount: 6 } },
+    { reason: 'native Pi omits its identity', state: { messageCount: 2 } },
+    { reason: 'native Pi opens the parent and cleanup fails', state: { sessionId: 'native-parent', messageCount: 6 }, cleanupFails: true },
+  ])('refuses to reopen a child when $reason', async ({ state, cleanupFails }) => {
+    const childId = 'native-child';
+    const childFile = '/native/child.jsonl';
+    const boundary = hostBoundaries(undefined, { ...state, sessionFile: childFile });
+    if (cleanupFails) {
+      const dispose = boundary.disposeProcess.getMockImplementation()!;
+      boundary.disposeProcess.mockImplementation(async () => {
+        await dispose();
+        throw new Error('Process retirement could not be confirmed');
+      });
+    }
+    const opening = createPiAgentRuntime().sessions.open({
+      kind: 'resume', sessionId: 'child', providerSessionId: childId, cwd: '/workspace',
+      runtimeDescriptorV1: buildPiAgentRuntimeDescriptorV1({
+        resumeStrategy: 'sessionFileAbsolutePreferred', providerSessionId: childId, sessionFile: childFile,
+      }),
+    }, boundary.context);
+    // Dispose a mistaken success too, so a failed assertion leaves no process or extension assets alive.
+    await expect(opening.then(async session => {
+      try {
+        const events: AgentSessionRuntimeEvent[] = [];
+        const watch = session.watch(event => events.push(event));
+        watch.dispose();
+        return events.find(event => event.kind === 'provider-session-id')?.providerSessionId;
+      } finally {
+        await session.dispose();
+      }
+    })).rejects.toMatchObject({ code: 'agent_startup_invalid_state', retryable: false });
+    const args = boundary.spawn.mock.calls[0]![0].launch.args;
+    expect(args.slice(args.indexOf('--session'), args.indexOf('--session') + 2)).toEqual(['--session', childFile]);
+    if (cleanupFails) expect(boundary.context.services.logger.diagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'pi_session_open_cleanup_failed' }),
+    );
+  });
+
   it.each([true, false])('stops and sends again with completed native history: %s', async (completedTurn) => {
     const providerSessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
     const request = { sessionId: 'cmx0bw7z800tc63mcrb0tqaq2', cwd: '/workspace' };

@@ -1,4 +1,6 @@
 import * as React from 'react';
+
+import { WorkConnectedAccountCards } from './WorkFailureCards';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveHappierWorkMapNodePosition, joinHappierFacts, type HappierWorkMapNodePresentation } from '@happier-dev/plugin-ui/presentation';
@@ -69,10 +71,13 @@ type SessionWorkMapViewProps = Readonly<{
 export const SessionWorkMapView = React.memo((props: SessionWorkMapViewProps) => {
     const groups = React.useMemo(() => readWorkMapGroups(props.projection), [props.projection]);
     const lead = props.map.nodesById.get(props.map.rootNodeIds[0] ?? '');
-    return groups && lead?.kind === 'lead'
+    return <>
+        <WorkConnectedAccountCards projection={props.projection} />
+        {groups && lead?.kind === 'lead'
         ? <SessionWorkGroupedMap groups={groups} lead={{ title: lead.label, agentId: lead.agentId }} projection={props.projection} showPieces={!props.agentsOnly}
             testIDPrefix={props.testIDPrefix} onOpenItem={props.onOpenItem} canOpenItem={props.canOpenItem} />
-        : <SessionWorkCardMap {...props} />;
+        : <SessionWorkCardMap {...props} />}
+    </>;
 });
 
 /** A few agents: a card for each, under whoever it reports to. */

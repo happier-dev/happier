@@ -1,3 +1,5 @@
+import { signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { runnerActivationKeyFixture } from '../../../../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,7 +10,6 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
   computeRunnerMachineContentKeyFingerprintV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signRunnerMachineContentKeyBindingV1,
   type SessionFollowSourceKeyPreparationResultV1,
 } from '@happier-dev/protocol';
 import nacl from 'tweetnacl';
@@ -103,7 +104,7 @@ async function useRealRunnerPreparation(credentials: Parameters<typeof createPre
   if (!encryption) throw new Error('Encrypted Runner fixture needs Account material');
   const seed = encryption.type === 'legacy' ? deriveAccountMachineKeyFromRecoverySecret(encryption.secret) : encryption.machineKey;
   const runnerKey = new Uint8Array(32).fill(47);
-  const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(53));
+  const signing = runnerActivationKeyFixture(new Uint8Array(32).fill(53));
   const randomBytes = (length: number) => new Uint8Array(length).fill(59);
   const payload = { v: 1 as const, purpose: 'happier.ephemeral-runner.machine-content-key' as const,
     homeServerIdentityId: 'home-1', creatorAccountId: 'account-1', machineId: 'machine-1',

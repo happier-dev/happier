@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import { hapticsLight } from '@/components/ui/theme/haptics';
-import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 
 import type { ChipOptionInteraction } from '../chipOptionInteraction';
 import type { AgentInputContentPopoverConfig } from '../components/AgentInputContentPopover';
@@ -35,7 +34,7 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
     agentLabel?: string | null;
     hasAgentPickerOptions: boolean;
     onAgentClick?: () => void;
-    onPermissionModeChange?: (mode: PermissionMode) => void;
+    opensPermissionPicker?: boolean;
     onPermissionClick?: () => void;
     sessionModeChipInteraction?: ChipOptionInteraction<string> | null;
     sessionModeSelectedId?: string | null;
@@ -78,7 +77,7 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
 
     const handlePermissionPress = React.useCallback(() => {
         hapticsLight();
-        if (params.onPermissionModeChange) {
+        if (params.opensPermissionPicker) {
             params.setShowActionMenu(false);
             params.toggleSelectionOverlay('permission', 'chip');
             return;
@@ -86,7 +85,7 @@ export function useAgentInputCoreControlHandlers(params: Readonly<{
         params.onPermissionClick?.();
     }, [
         params.onPermissionClick,
-        params.onPermissionModeChange,
+        params.opensPermissionPicker,
         params.setShowActionMenu,
         params.toggleSelectionOverlay,
     ]);

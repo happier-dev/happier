@@ -2,13 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
 
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
 );
 
-const { projectComingUp } = await import('./SessionWorkComingUp');
+const { projectComingUp, projectBotPausePreview } = await import('./SessionWorkComingUp');
 
 /** A trigger row as the Automations owner projects it, with its last Run as the attachment carries it. */
 function row(
@@ -107,5 +108,35 @@ describe('Work › Coming up (read-only automations preview)', () => {
       'on',
     ]);
     expect(preview.hidden).toBe(0);
+  });
+});
+
+describe('Pause Bot preview', () => {
+  it('only holds automatic starts scoped to this Bot and preserves independent holds and admitted work', () => {
+    const trigger = { id: 'monthly', revision: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+      kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 9 1 * *', everyMs: null, timezone: 'Europe/Berlin' },
+      nextRunAt: 1_800_000_000_000 };
+    const automation = { automationId: 'report', scopeSessionId: 'bot-session', revision: 1, enabled: true, health: 'available',
+      name: 'Monthly report', triggers: [trigger, { ...trigger, id: 'off', enabled: false }] };
+    const sets = [
+      WorkflowTriggerSetV1Schema.parse(automation),
+      WorkflowTriggerSetV1Schema.parse({ ...automation, automationId: 'other', scopeSessionId: 'other-session' }),
+      WorkflowTriggerSetV1Schema.parse({ ...automation, automationId: 'disabled', enabled: false, triggers: [trigger] }),
+    ];
+    const active = createWorkflowRunSummaryFixture({ id: 'active' });
+    const waiting = createWorkflowRunSummaryFixture({ id: 'waiting', state: 'queued' });
+    const finished = createWorkflowRunSummaryFixture({ id: 'finished', state: 'succeeded', finishedAt: '2026-09-10T10:00:00.000Z' });
+    const job = { address: { ownerAccountId: 'nora', taskId: 'job' }, title: 'Held job',
+      heldBySpendingLimit: true, pause: 'held' } as const;
+    expect(projectBotPausePreview({ sessionId: 'bot-session', triggerSets: sets, runs: [active, waiting, finished], taskPauses: [job] }))
+      .toEqual({
+        affectedTriggers: [{ set: sets[0], trigger: sets[0]!.triggers[0] }],
+        independentOffTriggers: [
+          { set: sets[0], trigger: sets[0]!.triggers[1] },
+          { set: sets[2], trigger: sets[2]!.triggers[0] },
+        ],
+        admittedRuns: [active, waiting],
+        independentTaskHolds: [job],
+      });
   });
 });

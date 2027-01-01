@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -15,6 +16,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { Modal } from '@/modal';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
@@ -23,7 +25,11 @@ import { t, usePreferredLanguage } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { getDefaultVoiceHistoryConsumer } from './defaultVoiceHistoryConsumer';
-import { useVoiceConversationHistoryRows, type VoiceHistoryPageRow } from './VoiceConversationHistorySection';
+import {
+  useVoiceConversationHistoryRows,
+  VOICE_HISTORY_ACTION_MESSAGE_TEST_ID,
+  type VoiceHistoryPageRow,
+} from './VoiceConversationHistorySection';
 import { useVoiceHistoryPendingRecovery, type VoiceHistoryPendingRecovery } from './useVoiceHistoryPendingRecovery';
 import { useVoiceHistoryRecoveryAddress } from './useVoiceHistoryRecoveryAddress';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -58,6 +64,11 @@ type VoiceHistoryScreenProps = Readonly<{
 
 type InitialLoadState = 'idle' | 'loading' | 'ready' | VoiceHistoryInitialLoadFailureState;
 type VoiceHistoryScreenOperation = 'load_older' | 'export' | 'clear';
+/** What an action had to say, and the row it was asked from: a Session address key names a conversation. */
+type VoiceHistoryActionMessage = Readonly<{
+  at: VoiceHistoryScreenOperation | 'search' | 'recovery' | Readonly<{ conversation: string }>;
+  text: string;
+}>;
 
 const EMPTY_SNAPSHOT: VoiceHistorySnapshot = Object.freeze({
   sessionId: null,
@@ -101,14 +112,6 @@ const VoiceHistoryRowView = React.memo(function VoiceHistoryRowView(
   );
 });
 
-function VoiceHistoryActionMessage(props: Readonly<{ message: string }>) {
-  return (
-    <Text testID="voice-history-action-message" style={styles.actionMessage}>
-      {props.message}
-    </Text>
-  );
-}
-
 /**
  * Retained Voice input that needs a decision is recovered in the carrier Session's existing
  * Pending block; History only flags it and opens that Session. It mounts only while this page
@@ -116,6 +119,7 @@ function VoiceHistoryActionMessage(props: Readonly<{ message: string }>) {
  */
 const VoiceHistoryRecoveryGroup = React.memo(function VoiceHistoryRecoveryGroup(props: Readonly<{
   onOpen: (openAction: VoiceHistoryPendingRecovery['openAction']) => void;
+  message: string | null;
 }>) {
   const { theme } = useUnistyles();
   const recovery = useVoiceHistoryPendingRecovery(useVoiceHistoryRecoveryAddress());
@@ -126,7 +130,8 @@ const VoiceHistoryRecoveryGroup = React.memo(function VoiceHistoryRecoveryGroup(
         testID="voice-history-recovery"
         icon={<Icon name="warning-circle" size={18} color={theme.colors.state.attention.foreground} />}
         title={t('settingsVoice.history.recoveryTitle')}
-        subtitle={t('workStatus.buckets.needs_you')}
+        subtitle={props.message ?? t('workStatus.buckets.needs_you')}
+        subtitleTestID={props.message ? VOICE_HISTORY_ACTION_MESSAGE_TEST_ID : undefined}
         subtitleStyle={{ color: theme.colors.state.attention.textForeground }}
         accessibilityRole="button"
         onPress={() => props.onOpen(recovery.openAction)}
@@ -159,7 +164,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   const [activeOperation, setActiveOperation] = React.useState<VoiceHistoryScreenOperation | null>(
     null,
   );
-  const [actionMessage, setActionMessage] = React.useState<string | null>(null);
+  const [actionMessage, setActionMessage] = React.useState<VoiceHistoryActionMessage | null>(null);
   const requestEpochRef = React.useRef(0);
   const searchEpochRef = React.useRef(0);
   /*
@@ -193,17 +198,19 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     [consumer, loadState, appliedQuery, revision],
   );
 
-  const showOperationError = React.useCallback((error: unknown, fallback: string, operation?: 'export' | 'clear') => {
+  const showOperationError = React.useCallback((error: unknown, text: string, at: VoiceHistoryActionMessage['at']) => {
     if (isVoiceHistoryOperationSupersededError(error)) {
       setLoadFailure('superseded');
       return;
     }
-    if (operation && isVoiceHistoryLoadFailedError(error)) {
-      setLoadFailure(operation);
-      return;
+    if (at === 'export' || at === 'clear') {
+      if (isVoiceHistoryLoadFailedError(error)) {
+        setLoadFailure(at);
+        return;
+      }
+      setLoadFailure(null);
     }
-    if (operation) setLoadFailure(null);
-    setActionMessage(fallback);
+    setActionMessage({ at, text });
   }, []);
 
   const open = React.useCallback(async (refresh = true) => {
@@ -234,7 +241,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     // Collection search never requests bodies for unopened conversations.
     if (consumer.getReadState() !== 'ready') {
       if (!searchAvailable) {
-        setActionMessage(t('ui.pluginUi.actionDenied'));
+        setActionMessage({ at: 'search', text: t('ui.pluginUi.actionDenied') });
         return;
       }
       setAppliedQuery(nextQuery);
@@ -250,7 +257,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         setAppliedQuery(nextQuery);
         return;
       }
-      showOperationError(error, t('settingsVoice.history.loadOlderFailed'));
+      showOperationError(error, t('settingsVoice.history.loadOlderFailed'), 'search');
     });
   }, [consumer, executeAction, searchAvailable, showOperationError]);
 
@@ -273,7 +280,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     try {
       await executeAction('ui.voice_global.history.load_older', { query: appliedQuery });
     } catch (error) {
-      showOperationError(error, t('settingsVoice.history.loadOlderFailed'));
+      showOperationError(error, t('settingsVoice.history.loadOlderFailed'), 'load_older');
     } finally {
       finishOperation('load_older');
     }
@@ -285,7 +292,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     try {
       await executeAction('ui.voice_global.history.export', { range: 'all' });
       setLoadFailure(null);
-      setActionMessage(t('settingsVoice.history.exportSucceeded'));
+      setActionMessage({ at: 'export', text: t('settingsVoice.history.exportSucceeded') });
     } catch (error) {
       showOperationError(error, t('settingsVoice.history.exportFailed'), 'export');
     } finally {
@@ -318,7 +325,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       requestEpochRef.current += 1;
       setQuery('');
       setAppliedQuery('');
-      setActionMessage(t('settingsVoice.history.clearSucceeded'));
+      setActionMessage({ at: 'clear', text: t('settingsVoice.history.clearSucceeded') });
     } catch (error) {
       showOperationError(error, t('settingsVoice.history.clearFailed'), 'clear');
     } finally {
@@ -329,7 +336,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
   const openRecovery = React.useCallback((openAction: VoiceHistoryPendingRecovery['openAction']) => {
     setActionMessage(null);
     void executeAction(openAction.actionId, openAction.input).catch(error => {
-      showOperationError(error, t('settingsVoice.history.recoveryOpenFailed'));
+      showOperationError(error, t('settingsVoice.history.recoveryOpenFailed'), 'recovery');
     });
   }, [executeAction, showOperationError]);
 
@@ -357,13 +364,14 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         return `${t('settingsVoice.history.supersededTitle')}. `
           + t('settingsVoice.history.supersededBody');
       default:
-        return actionMessage ?? '';
+        return actionMessage?.text ?? '';
     }
   })();
   const openConversation = React.useCallback((address: Readonly<{ serverId: string; sessionId: string }>) => {
     setActionMessage(null);
     const actionId = 'ui.voice_global.conversations.open';
-    const showOpenFailure = (failure: unknown) => showOperationError(failure, t('settingsVoice.history.recoveryOpenFailed'));
+    const showOpenFailure = (failure: unknown) => showOperationError(failure, t('settingsVoice.history.recoveryOpenFailed'),
+      { conversation: sessionAddressKey(address) });
     void executeAction(actionId, { conversationSessionAddress: address }).then(result => {
       const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
       if (outcome.status === 'unavailable') showOpenFailure(outcome);
@@ -373,7 +381,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
     setActionMessage(null);
     const showContinueFailure = (failure: unknown) => showOperationError(failure, resolveActionExecutionErrorMessage(
       failure, t('settingsVoice.history.conversationContinueFailed'), { closedCodesOnly: true },
-    ));
+    ), { conversation: sessionAddressKey(address) });
     const actionId = 'ui.voice_global.continue_conversation';
     void executeAction(actionId, { conversationSessionAddress: address, expectedAttempt: null }).then(result => {
       const outcome = VoiceConversationActionOutputSchemas[actionId].parse(result);
@@ -382,7 +390,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       showContinueFailure(error);
     });
   }, [executeAction, showOperationError]);
-  const conversationRows = useVoiceConversationHistoryRows({ query: appliedQuery, onContinue: continueConversation, onOpen: openConversation });
+  const messageAt = actionMessage?.at;
+  const conversations = useVoiceConversationHistoryRows({ query: appliedQuery, onContinue: continueConversation, onOpen: openConversation,
+    messageKey: typeof messageAt === 'object' ? messageAt.conversation : null, message: actionMessage?.text ?? null });
+  const conversationRows = conversations.rows;
 
   const transcriptsTitle = t('settingsVoice.history.transcriptsTitle');
   const actionsHeld = operationInFlight || (loadState !== 'idle' && loadState !== 'ready');
@@ -392,10 +403,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
    * conversation list; a duplicate aggregate must not fetch unopened bodies.
    */
   const transcriptRows = React.useMemo((): readonly TranscriptPageRow[] => {
-    const messageRow: TranscriptPageRow[] = actionMessage
-      ? [{ key: 'transcripts:message', type: 'transcripts-message', render: () => <VoiceHistoryActionMessage message={actionMessage} /> }]
-      : [];
-    if (loadState === 'idle') return messageRow;
+    if (loadState === 'idle') return [];
     // A read still pending says so in place; it never leaves the section silently missing.
     if (loadState === 'loading') return [{
       key: 'transcripts:loading', type: 'transcripts-state',
@@ -432,13 +440,16 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
           </ItemGroup>
         ),
       });
-      if (!retryWholeHistory) return [...failureRows, ...messageRow];
+      if (!retryWholeHistory) return failureRows;
     }
-    const loadOlderRow = snapshot.hasMore !== false ? (
+    // A whole, empty conversation list has nothing older behind it.
+    const loadOlderRow = snapshot.hasMore !== false && !(conversations.empty && snapshot.loadedRowCount === 0) ? (
       <Item
         testID="voice-history-load-older"
         title={loadingOlder ? t('settingsVoice.history.loadingOlder') : t('settingsVoice.history.loadOlderTitle')}
         accessibilityRole="button"
+        subtitle={messageAt === 'load_older' ? actionMessage?.text : undefined}
+        subtitleTestID={messageAt === 'load_older' ? VOICE_HISTORY_ACTION_MESSAGE_TEST_ID : undefined}
         accessibilityLabel={t('settingsVoice.history.loadOlderTitle')}
         disabled={operationInFlight}
         loading={loadingOlder}
@@ -451,10 +462,10 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
       render: () => <ItemGroup virtualizedSegment={{ first: false, last: true }}>{loadOlderRow}</ItemGroup>,
     }] : [];
     // Empty discovery pages can still have an older conversation page.
-    if (snapshot.loadedRowCount === 0) return [...failureRows, ...messageRow, ...older];
+    if (snapshot.loadedRowCount === 0) return [...failureRows, ...older];
     // Loaded turns that a search filtered out entirely.
     if (snapshot.rows.length === 0) {
-      return [...failureRows, ...messageRow, {
+      return [...failureRows, {
         key: 'transcripts:empty', type: 'transcripts-state',
         render: () => (
           <ItemGroup title={transcriptsTitle}>
@@ -494,7 +505,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         </ItemGroup>
       ),
     };
-    if (!openTurns) return [...failureRows, header, ...messageRow];
+    if (!openTurns) return [...failureRows, header];
     const turns: TranscriptPageRow[] = snapshot.rows.map((row, index) => ({
       key: `transcripts:row:${row.id}`, type: 'transcript',
       render: () => (
@@ -503,8 +514,8 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         </ItemGroup>
       ),
     }));
-    return [...failureRows, header, ...turns, ...older, ...messageRow];
-  }, [actionMessage, appliedQuery, clear, exportAll, language, loadErrorBody, loadOlder, loadingOlder, loadState, open, operationInFlight, retryWholeHistory,
+    return [...failureRows, header, ...turns, ...older];
+  }, [actionMessage, appliedQuery, clear, conversations.empty, exportAll, language, loadErrorBody, loadOlder, loadingOlder, loadState, open, operationInFlight, retryWholeHistory,
     snapshot, theme.colors.text.secondary, transcriptFolded, transcriptsTitle]);
   // Export and Clear act on the whole history, so they close the page; Clear is the last row.
   const actionRows = React.useMemo((): readonly TranscriptPageRow[] => [{
@@ -514,7 +525,8 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         <Item
           testID="voice-history-export-row"
           title={t('settingsVoice.history.exportTitle')}
-          subtitle={t('settingsVoice.history.exportSubtitle')}
+          subtitle={messageAt === 'export' ? actionMessage?.text : t('settingsVoice.history.exportSubtitle')}
+          subtitleTestID={messageAt === 'export' ? VOICE_HISTORY_ACTION_MESSAGE_TEST_ID : undefined}
           showChevron={false}
           accessoryLayout="adaptive"
           rightElementOutsidePressable
@@ -534,7 +546,8 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         <Item
           testID="voice-history-clear"
           title={clearing ? t('settingsVoice.history.clearing') : t('settingsVoice.history.clearTitle')}
-          subtitle={t('settingsVoice.history.clearSubtitle')}
+          subtitle={messageAt === 'clear' ? actionMessage?.text : t('settingsVoice.history.clearSubtitle')}
+          subtitleTestID={messageAt === 'clear' ? VOICE_HISTORY_ACTION_MESSAGE_TEST_ID : undefined}
           accessibilityRole="button"
           accessibilityLabel={t('settingsVoice.history.clearTitle')}
           disabled={actionsHeld}
@@ -545,7 +558,7 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         />
       </ItemGroup>
     ),
-  }], [actionsHeld, clear, clearing, exportAll, exporting, language]);
+  }], [actionMessage, actionsHeld, clear, clearing, exportAll, exporting, language]);
   const rows = React.useMemo(() => [...conversationRows, ...transcriptRows, ...actionRows],
     [conversationRows, transcriptRows, actionRows]);
   const listHeader = React.useMemo(() => (
@@ -559,9 +572,17 @@ const VoiceHistoryScreenBody = React.memo(function VoiceHistoryScreenBody(
         placeholder={t('settingsVoice.history.searchPlaceholder')}
         accessibilityLabel={t('settingsVoice.history.searchAccessibilityLabel')}
       />
-      <VoiceHistoryRecoveryGroup onOpen={openRecovery} />
+      {actionMessage && (actionMessage.at === 'search'
+        || typeof actionMessage.at === 'object' && !conversations.messagePlaced) ? (
+        <ItemGroup surface="none">
+          <SectionContentRow showDivider={false}>
+            <Text testID={VOICE_HISTORY_ACTION_MESSAGE_TEST_ID} style={styles.searchMessage}>{actionMessage.text}</Text>
+          </SectionContentRow>
+        </ItemGroup>
+      ) : null}
+      <VoiceHistoryRecoveryGroup onOpen={openRecovery} message={actionMessage?.at === 'recovery' ? actionMessage.text : null} />
     </>
-  ), [language, onSearchChange, openRecovery, query]);
+  ), [actionMessage, conversations.messagePlaced, language, onSearchChange, openRecovery, query]);
 
   return (
     <ListPresentationProvider value="page">
@@ -609,10 +630,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     backgroundColor: theme.colors.surface.base,
   },
-  actionMessage: {
+  searchMessage: {
     color: theme.colors.text.secondary,
-    textAlign: 'center',
-    paddingHorizontal: theme.space.s24,
-    paddingVertical: theme.space.s8,
   },
 }));

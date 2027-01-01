@@ -6,15 +6,16 @@ description: Stage, commit, branch, stash, push and pull from inside a session, 
 Happier can drive Git in the session's workspace, so reviewing a change and
 committing it are the same sitting rather than a context switch to a terminal.
 
-What it deliberately does not do is expose history-editing. There is no reset,
-rebase, cherry-pick or drop in the app. Those are the operations where a
-mistaken tap on a phone destroys work, and they stay where you have a shell and
-your full attention.
+What it deliberately leaves out are the operations where a mistaken tap on a
+phone destroys work. There is no hard reset, cherry-pick or drop in the app;
+they stay where you have a shell and your full attention. In 0.3 development you
+can merge, rebase and undo the last commit, which keeps its changes staged. A
+force push asks first and uses a lease, so it stops if somebody else has pushed.
 
 <Callout type="warn">
   Git **write** actions are gated behind
-  **Settings → Features → Source control operations**, which is experimental and
-  **off by default**. Reading a repository's state and diffs needs nothing —
+  **Settings → Features → Source control operations**, which is **on by
+  default** in 0.3 development and off by default in released 0.2. Reading a repository's state and diffs needs nothing —
   see [Diffs and review](/code/diffs).
 </Callout>
 
@@ -152,7 +153,7 @@ do not establish support certification for every old Git/platform combination.
 <Callout type="info">
   Commit proposals and sequential application are **unreleased 0.3 development
   behavior**. The source and UI owners are implemented; the composed live journey
-  is still awaiting verification. Git writes retain the existing experimental
+  is still awaiting verification. Git writes keep the existing
   Source control operations setting and approval policy, and the machine backend
   must support safe proposal application.
 </Callout>
@@ -376,7 +377,7 @@ Happier refuses an operation rather than attempting one that could lose work:
 - Push, pull and revert are blocked when `HEAD` is detached, and while conflicts are present.
 - Push is blocked when the local branch is behind its upstream.
 - Stale lock recovery removes only a validated `index.lock` inside the repository's own Git directory.
-- Destructive history editing — reset, rebase, cherry-pick, drop — is not exposed in the app at all.
+- A hard reset, cherry-picking and dropping commits aren't in the app at all. In 0.3 development, rebase stops on a conflict until you continue or abort.
 
 ## Limits
 

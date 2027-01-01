@@ -7,6 +7,7 @@ import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accoun
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { MachinePresetWireInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -82,9 +83,10 @@ it('captures two admitted Preset copies through the existing create Action and c
     phase = 'collection-list';
     expect(await client.list()).toMatchObject({ kind: 'succeeded', value: [{ id: 'captured', setup: { scripts: [first, second] } }] });
     phase = 'complete';
-    expect(harness.requestsFor('/v1/machines/read-batch?pairingStatus=1').map(request => request.input)).toEqual([{ machineIds: [machineId] }]);
+    const machineReadPath = `/v1/machines/read-batch?${MACHINE_PAIRING_STATUS_QUERY_V1}=1&${MACHINE_RENTAL_WAKE_OWNER_QUERY_V1}=1`;
+    expect(harness.requestsFor(machineReadPath).map(request => request.input)).toEqual([{ machineIds: [machineId] }]);
     expect(harness.requests.filter(request => request.path.includes('/machines/')).map(request => request.path))
-        .toEqual(['/v1/machines/read-batch?pairingStatus=1', '/v1/machines/presets/recipient-census', '/v1/machines/presets/create', '/v1/machines/presets/list']);
+        .toEqual([machineReadPath, '/v1/machines/presets/recipient-census', '/v1/machines/presets/create', '/v1/machines/presets/list']);
 });
 
 it('refuses conflicting retained setup before creating any Preset', async () => {

@@ -2,10 +2,7 @@ import type { ConnectedServiceCredentialHealthV1 } from '@happier-dev/protocol/c
 import type { QualifiedConnectedAccountCredentialMetadataV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, type ConnectedAccountDirectExportContractV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { ConnectedServiceCredentialRecordV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { assertConnectedServiceCredentialRecordBinding } from '@happier-dev/protocol/connect/connectedServiceCredentialBinding';
-import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
+import { parseBuiltInLegacyStoredCredentialRecordV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 
 import { decryptString } from "@/modules/encrypt";
 import {
@@ -195,7 +192,6 @@ export function decodeLegacyQualifiedConnectedAccountCredentialEnvelope(
         metadata: unknown;
     }>,
 ): StoredJsonContentEnvelope | null {
-    const serviceId = ConnectedServiceIdSchema.parse(params.serviceId);
     if (isConnectedServiceCredentialMetadataV2(params.metadata)) {
         return {
             t: "encrypted",
@@ -213,15 +209,12 @@ export function decodeLegacyQualifiedConnectedAccountCredentialEnvelope(
             new Uint8Array(params.token),
         )
         : UTF8_DECODER.decode(params.token);
-    const record = createStoredReadSchema(ConnectedServiceCredentialRecordV1Schema).parse(
-        JSON.parse(json),
-    );
-    assertConnectedServiceCredentialRecordBinding({
-        binding: {
-            serviceId,
+    return {
+        t: "plain",
+        v: parseBuiltInLegacyStoredCredentialRecordV1({
+            serviceId: params.serviceId,
             profileId: params.profileId,
-        },
-        record,
-    });
-    return { t: "plain", v: record };
+            plaintext: JSON.parse(json),
+        }),
+    };
 }

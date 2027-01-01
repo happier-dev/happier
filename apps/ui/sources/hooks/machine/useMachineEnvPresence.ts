@@ -63,9 +63,9 @@ export function invalidateMachineEnvPresence(params?: { machineId?: string; serv
     }
 }
 
-function makeCacheKey(machineId: string, keys: string[]): string {
+function makeCacheKey(machineId: string, keys: string[], presenceOnly: boolean): string {
     const sorted = [...keys].sort((a, b) => a.localeCompare(b)).join(',');
-    return `${machineId}::${sorted}`;
+    return `${machineId}::${sorted}${presenceOnly ? ':presence' : ''}`;
 }
 
 function makeServerScopedMachineKey(machineId: string, serverId?: string | null): string {
@@ -96,18 +96,20 @@ export function useMachineEnvPresence(
     opts?: {
         ttlMs?: number;
         serverId?: string | null;
+        presenceOnly?: boolean;
     },
 ): UseMachineEnvPresenceResult {
     const ttlMs = opts?.ttlMs ?? 2 * 60_000;
     const serverId = opts?.serverId ?? null;
+    const presenceOnly = opts?.presenceOnly ?? false;
     const [refreshNonce, setRefreshNonce] = React.useState(0);
 
     const normalizedKeys = React.useMemo(() => normalizeKeys(keys), [keys]);
     const cacheKey = React.useMemo(() => {
         if (!machineId || normalizedKeys.length === 0) return null;
         const scopedMachineId = makeServerScopedMachineKey(machineId, serverId);
-        return makeCacheKey(scopedMachineId, normalizedKeys);
-    }, [machineId, normalizedKeys, serverId]);
+        return makeCacheKey(scopedMachineId, normalizedKeys, presenceOnly);
+    }, [machineId, normalizedKeys, presenceOnly, serverId]);
 
     const [state, setState] = React.useState<{
         cacheKey: string;
@@ -129,8 +131,9 @@ export function useMachineEnvPresence(
         let cancelled = false;
         const controller = new AbortController();
         const now = Date.now();
-        const cached = cache.getSnapshot(cacheKey, now).data;
-        const isFresh = cached ? now - cached.updatedAt <= ttlMs : false;
+        const snapshot = cache.getSnapshot(cacheKey, now);
+        const cached = presenceOnly && snapshot.errorUpdatedAt !== null ? null : snapshot.data;
+        const isFresh = cached && (!presenceOnly || ttlMs > 0) && now - cached.updatedAt <= ttlMs;
 
         if (cached && isFresh) {
             setState({ cacheKey, isLoading: false, entry: cached });
@@ -145,8 +148,7 @@ export function useMachineEnvPresence(
 
         const run = async (signal: AbortSignal): Promise<CacheEntry> => {
             const preview = await machinePreviewEnv(machineId, {
-                keys: normalizedKeys,
-                // Never fetch secret values for presence-only checks.
+                ...(presenceOnly ? { presenceOnlyKeys: normalizedKeys } : { keys: normalizedKeys }),
                 sensitiveKeys: normalizedKeys,
             }, {
                 serverId,
@@ -165,10 +167,8 @@ export function useMachineEnvPresence(
             const meta: EnvPresenceMeta = {};
             for (const name of normalizedKeys) {
                 const entry = preview.response.values[name];
-                meta[name] = {
-                    isSet: Boolean(entry?.isSet),
-                    display: entry?.display ?? 'unset',
-                };
+                if (presenceOnly && !entry) continue;
+                meta[name] = { isSet: Boolean(entry?.isSet), display: entry?.display ?? 'unset' };
             }
 
             return {
@@ -180,29 +180,27 @@ export function useMachineEnvPresence(
 
         const p = cache.ensure(cacheKey, run, { force: true, signal: controller.signal });
 
+        const settle = (entry: CacheEntry | null) => {
+            if (cancelled) return;
+            setState((prev) => ({
+                cacheKey, isLoading: false,
+                entry: entry ?? (!presenceOnly && prev?.cacheKey === cacheKey ? prev.entry : null),
+            }));
+        };
         fireAndForget(
             p.then((next) => {
                 if (cancelled) return;
-                if (!next) {
-                    setState((prev) => prev?.cacheKey === cacheKey ? { ...prev, isLoading: false } : prev);
-                    return;
-                }
-                setState({ cacheKey, isLoading: false, entry: next });
+                // The cache can return its last successful data after a failed refresh.
+                settle(presenceOnly && cache.getSnapshot(cacheKey).errorUpdatedAt !== null ? null : next);
             }),
-            {
-                tag: 'useMachineEnvPresence.refresh',
-                onError: () => {
-                    if (cancelled) return;
-                    setState((prev) => prev?.cacheKey === cacheKey ? { ...prev, isLoading: false } : prev);
-                },
-            },
+            { tag: 'useMachineEnvPresence.refresh', onError: () => settle(null) },
         );
 
         return () => {
             cancelled = true;
             controller.abort();
         };
-    }, [cacheKey, machineId, normalizedKeys, refreshNonce, serverId, ttlMs]);
+    }, [cacheKey, machineId, normalizedKeys, presenceOnly, refreshNonce, serverId, ttlMs]);
 
     // Hide the previous scope on the render that changes target, before effects run.
     const current = state?.cacheKey === cacheKey ? state : null;

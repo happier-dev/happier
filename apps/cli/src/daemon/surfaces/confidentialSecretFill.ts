@@ -1,3 +1,5 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { RunBrowserSecretFillRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecutorDeps, ActionExecuteResult } from '@happier-dev/protocol';
 import type { PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
@@ -175,6 +177,9 @@ export function createConfidentialSecretFillExecutor(input: ConfidentialMaterial
 }>): NonNullable<ActionExecutorDeps['confidentialSecretFill']> {
   return async (args) => {
     const machineId = typeof input.machineId === 'function' ? input.machineId() : input.machineId;
+    const sealedRunAnswer = args.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+      && RunBrowserSecretFillRequestV1Schema.safeParse(args.request).success;
+    if (sealedRunAnswer && args.choice.kind !== 'once') return refused('saved_secret_forbidden');
     // A personal reference is meaningful only in its deciding Account. Until a
     // requester-scoped catalog is supplied, never fall back to custodian material.
     if (args.choice.kind === 'saved'
@@ -197,7 +202,7 @@ export function createConfidentialSecretFillExecutor(input: ConfidentialMaterial
         && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime ? snapshot : null;
     };
     if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
-    if (!currentSnapshot() || !await args.isCurrent()) return refused('approval_changed');
+    if ((!sealedRunAnswer && !currentSnapshot()) || !await args.isCurrent()) return refused('approval_changed');
     let target: ConfidentialSecretFillTarget | null = null;
     let bytes: Uint8Array | null = null;
     let issued = false;
@@ -205,7 +210,7 @@ export function createConfidentialSecretFillExecutor(input: ConfidentialMaterial
       // Home profile ids are client-local. Only the host's fresh immutable Home identity
       // may bind a different profile alias to the already-reviewed execution origin.
       if (!await hostIsCurrent()) return refused('target_changed');
-      const mode = await input.readAccountMode(signal);
+      const mode = sealedRunAnswer ? args.accountEncryptionMode : await input.readAccountMode(signal);
       if (mode !== args.accountEncryptionMode) return refused('saved_secret_mode_incompatible');
       const prepared = await input.prepareTarget({ actionId: args.actionId, request: args.request, context: args.context });
       if ('status' in prepared) return prepared;
@@ -213,23 +218,27 @@ export function createConfidentialSecretFillExecutor(input: ConfidentialMaterial
       if (args.actionId === 'browser.automation.secret.fill' && target.nativeObservation !== 'not_observable') {
         return refused('observation_unavailable');
       }
-      // Preparation has synchronously blocked and drained every unsafe observation before any material is resolved.
-      if (args.choice.kind === 'saved') {
-        await refreshSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
-          references: [{ ref: args.choice.ref, ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }],
+      if (sealedRunAnswer && args.choice.kind === 'once') {
+        bytes = Buffer.from(args.choice.value, 'utf8');
+      } else {
+        // Preparation has synchronously blocked and drained every unsafe observation before any material is resolved.
+        if (args.choice.kind === 'saved') {
+          await refreshSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
+            references: [{ ref: args.choice.ref, ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }],
+            ...(signal ? { signal } : {}) });
+        }
+        if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
+        const snapshot = currentSnapshot();
+        if (!snapshot) return refused('approval_changed');
+        const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot,
+          ...(input.secretSources ? { secretSources: input.secretSources } : {}),
+          references: args.choice.kind === 'saved' ? [{ ref: args.choice.ref,
+            ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }] : [],
           ...(signal ? { signal } : {}) });
+        const material = resolvePrivateChoice(materializer, args.choice, mode);
+        if (material.status !== 'ready') return refused(material.code);
+        bytes = Buffer.from(material.value, 'utf8');
       }
-      if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
-      const snapshot = currentSnapshot();
-      if (!snapshot) return refused('approval_changed');
-      const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot,
-        ...(input.secretSources ? { secretSources: input.secretSources } : {}),
-        references: args.choice.kind === 'saved' ? [{ ref: args.choice.ref,
-          ...(args.choice.revision === null ? {} : { revision: args.choice.revision }) }] : [],
-        ...(signal ? { signal } : {}) });
-      const material = resolvePrivateChoice(materializer, args.choice, mode);
-      if (material.status !== 'ready') return refused(material.code);
-      bytes = Buffer.from(material.value, 'utf8');
       if (signal?.aborted) return { status: 'canceled', code: 'canceled' };
       issued = true;
       const filled = await target.fill(bytes, signal);

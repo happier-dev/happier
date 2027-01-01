@@ -1,8 +1,7 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -50,7 +49,7 @@ function RegistryAgentReadProbe(props: { read: { current: ReturnType<typeof useR
     return null;
 }
 let serverId: string;
-const installMachineKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+const installMachineKey = installationKeyPairFixture(new Uint8Array(32).fill(37));
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 beforeEach(async () => {
     resetScopedHomeActionExecutorsForTests();
@@ -61,7 +60,7 @@ beforeEach(async () => {
         id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
         installationId: `${id}-installation`, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-    }), installationPublicKey: encodeBase64(installMachineKey.publicKey) }));
+    }), installationMlDsa65PublicKey: encodeBase64(installMachineKey.publicKey, 'base64url') }));
     homes.answer(serverId, '/v1/machines', { body: machineRows });
     // An external Action's Machine is read by id through the Machine rows reader (a532f4a1e0); the by-id row is a full published row.
     // runnerClaim is bootstrap discovery only; the stored Machine row does not carry it.

@@ -368,7 +368,7 @@ export function SecretsList(props: SecretsListProps) {
                     {ownerSharedEntries.map((entry, idx) => renderSharedEntry(entry, idx, ownerSharedEntries.length))}
                     {props.unreadableOlderSecrets?.map(secret => (
                         <Item key={secret.secretId} testID={`saved-secret-older-unreadable:${secret.secretId}`} title={secret.name}
-                            subtitle={t('secrets.catalog.status.resource_corrupt')} mode="info" disabled showChevron={false}
+                            subtitle={t('secrets.catalog.olderNotMoved')} mode="info" disabled showChevron={false}
                             icon={<Icon name="key" size={29} color={theme.colors.text.secondary} />} />
                     ))}
                     </>

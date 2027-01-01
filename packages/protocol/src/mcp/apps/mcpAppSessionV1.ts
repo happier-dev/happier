@@ -36,8 +36,11 @@ export function readMcpAppToolResultV1(raw: unknown, originalInput?: unknown) {
     const { _meta, ...result } = payload.ok === true && !Array.isArray(payload.content) ? readRecord(payload.result) : payload;
     const { [MCP_APP_TOOL_ITEM_META_KEY]: candidateRef, ...guestMetadata } = readRecord(_meta);
     const appRef = appRefSchema.safeParse(candidateRef);
-    if (!appRef.success || result.isError === true || !Array.isArray(result.content)) continue;
-    return { appRef: appRef.data, result: Object.keys(guestMetadata).length ? { ...result, _meta: guestMetadata } : result };
+    if (!appRef.success || result.isError === true) continue;
+    // Claude may flatten a single text block while retaining the MCP result metadata.
+    const content = typeof result.content === 'string' ? [{ type: 'text', text: result.content }] : result.content;
+    if (!Array.isArray(content)) continue;
+    return { appRef: appRef.data, result: { ...result, content, ...(Object.keys(guestMetadata).length ? { _meta: guestMetadata } : {}) } };
   }
   return null;
 }

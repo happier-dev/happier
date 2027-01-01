@@ -1,15 +1,29 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { injectJson } from "@/testkit/injectJson";
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import nacl from 'tweetnacl';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, computeDeploymentTransitionRequestDigestV1,
-    signMachineInstallationProof, DeploymentTargetLinkResultV1Schema, DeploymentTargetLinksListResultV1Schema,
-    DeploymentDomainMutationResultV1Schema, type DeploymentDomainMutationResultV1, deploymentDomainObservationProofPayloadV1,
-    nativeCaddyDomainRouteIdsV1, nativeCaddyRemovalSigningBytes,
-    DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, type DeploymentChildRpcV1,
-    DeploymentReceiptResultV1Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent,
-    type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
+  computeDeploymentTransitionRequestDigestV1,
+  DeploymentTargetLinkResultV1Schema,
+  DeploymentTargetLinksListResultV1Schema,
+  DeploymentDomainMutationResultV1Schema,
+  type DeploymentDomainMutationResultV1,
+  deploymentDomainObservationProofPayloadV1,
+  nativeCaddyDomainRouteIdsV1,
+  DeploymentChildRpcV1Schema,
+  projectDeploymentChildRoutingV1,
+  type DeploymentChildRpcV1,
+  DeploymentReceiptResultV1Schema,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodePlainMachineStoredContent,
+  type DeploymentTransitionInputV1,
+} from '@happier-dev/protocol';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { db } from '@/storage/db';
@@ -24,12 +38,13 @@ import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymen
 import { linkDeploymentTargetInTx, readDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { readDeploymentMachineReferencesInTx } from './deploymentReadService';
 import { auth } from '@/app/auth/auth';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentInTx, transitionDeploymentInTx } from './deploymentService';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { verifyExternalActionMachineRpcExecution } from '@/app/auth/externalActionExecutionAuthorization';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -513,14 +528,14 @@ describe('current runtime membership replacement', () => {
                 repository: { nameWithOwner: 'owner/joining', cloneUrl: 'https://github.com/owner/joining.git' }, protocol: 'https',
             } }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const { xWingPublicKey } = await machineSecretGrantTestKeys(keys.secretKey);
         const members = await Promise.all(Array.from({ length: count }, (_, index) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: index === 0 ? owner.id : custodian.id, installationId: crypto.randomUUID(), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'Release member', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/release', happyHomeDir: '/home/release/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: new Uint8Array(xWingPublicKey),
         } })));
         const first = members[0]!;
@@ -529,7 +544,7 @@ describe('current runtime membership replacement', () => {
             metadata: encodePlainMachineStoredContent({ host: 'Release builder', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/release', happyHomeDir: '/home/release/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         } }) : first;
         if (team) await db.machineGrant.createMany({ data: [...members, builder].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: machine.accountId }), accessLevel: 'view', machineId: machine.id })) });
         async function artifact(kind: string, value: unknown) {
@@ -934,9 +949,7 @@ describe('current runtime membership replacement', () => {
                             evidence: { v: 1 as const, items: [{ source: { kind: 'alert' as const, label: 'dns' },
                                 author: { kind: 'process' as const }, text: 'Remaining route healthy' }] } } }
                             : { capture, state: 'removed' as const, removal: { kind: 'removed' as const,
-                                placement: capture.placement, routeIds: ids.removalIds, proof: { version: 1 as const, algorithm: 'ed25519' as const,
-                                    signature: encodeBase64(nacl.sign.detached(nativeCaddyRemovalSigningBytes(capture.placement,
-                                        ids.removalIds), keys.secretKey), 'base64url') } } };
+                                placement: capture.placement, routeIds: ids.removalIds } };
                         return { ...observation, proof: signMachineInstallationProof({ privateKey: keys.secretKey,
                             payload: deploymentDomainObservationProofPayloadV1({ expectedDomainRevision: changed.domain.revision, observation }) }) };
                     });
@@ -1268,13 +1281,13 @@ describe('current runtime membership replacement', () => {
                 repository: { nameWithOwner: 'owner/fleet-add', cloneUrl: 'https://github.com/owner/fleet-add.git' }, protocol: 'https' },
         }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const [activeMachine, joiningMachine] = await Promise.all(['Active', 'Joining'].map(host => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(), active: true,
             metadata: encodePlainMachineStoredContent({ host, platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         } })));
         const artifact = async (kind: string, value: unknown = {}) => {
             const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),

@@ -558,6 +558,19 @@ describe('provider model selection contracts', () => {
     })).toEqual({ v: 1, updatedAt: 12, selection: null });
   });
 
+  it('treats released Gemini Auto as Automatic while preserving exact current or non-Gemini selections', () => {
+    const legacy = { v: 1, updatedAt: 20, modelId: 'auto' };
+    const agentTargetKey = 'agent:happier.agent.gemini/gemini';
+    expect(resolveSessionModelSelectionIntentV1({ legacy, agentTargetKey }))
+      .toEqual({ v: 1, updatedAt: 20, selection: null });
+    expect(resolveSessionModelSelectionIntentV1({ legacy, agentTargetKey: 'agent:happier.agent.cursor/cursor' })
+      ?.selection?.modelId).toBe('auto');
+    for (const providerConnectionId of [null, 'pc_work']) {
+      const canonical = { v: 1, updatedAt: 20, selection: { agentTargetKey, providerConnectionId, modelId: 'auto' } };
+      expect(resolveSessionModelSelectionIntentV1({ canonical, legacy, agentTargetKey })).toEqual(canonical);
+    }
+  });
+
   it('never lets newer legacy intent downgrade a canonical Provider-bound selection', () => {
     const providerBound = {
       v: 1,

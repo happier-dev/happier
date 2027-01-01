@@ -12,6 +12,7 @@ import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { log } from '@/log';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
@@ -74,9 +75,10 @@ export async function postInstalledBrokerScheduleEnrollment(bound: Bound, permis
     }
 }
 
-export async function postInstalledBrokerScheduleWithdrawal(bound: Bound, ownerAccountId: string,
+export async function postInstalledBrokerScheduleWithdrawal(bound: Pick<Bound, 'pin' | 'post'>, ownerAccountId: string,
     stop: InstalledBrokerScheduleStop, refuse = brokerScheduleRefusal,
-    withdrawalTarget: InstalledBrokerScheduleWithdrawal = 'schedule'): Promise<void> {
+    withdrawalTarget: InstalledBrokerScheduleWithdrawal = 'schedule',
+    delivery: 'confirmed' | 'background' = 'confirmed'): Promise<void> {
     let failure: { cause: unknown } | undefined;
     for (let current: InstalledBrokerScheduleStop | undefined = stop; current;
         current = withdrawalTarget === 'schedule' ? current.predecessor : undefined) {
@@ -84,8 +86,14 @@ export async function postInstalledBrokerScheduleWithdrawal(bound: Bound, ownerA
         const scope = { ...permission, v: 1 as const, homeId: bound.pin.homeId, brokerId: bound.pin.brokerId };
         try {
             const withdrawal = await signInstalledBrokerPermissionWithdrawal({ ...scope, ownerAccountId }, withdrawalSeed);
-            if (!withdrawal || !await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey },
-                await bound.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal))) refuse('broker_operation_unavailable');
+            if (!withdrawal) refuse('broker_operation_unavailable');
+            const receipt = bound.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal).then(async response => {
+                if (!await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey }, response)) {
+                    refuse('broker_operation_unavailable');
+                }
+            });
+            if (delivery === 'background') fireAndForget(receipt);
+            else await receipt;
         } catch (cause) {
             failure ??= { cause };
         }

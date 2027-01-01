@@ -418,6 +418,9 @@ export type DatabaseValueRangeV1 = SchemaOutput<'databaseValueRangeV1'>;
 export type DatabaseValueV1 = SchemaOutput<'databaseValueV1'>;
 export type DatabaseWorktreeSourceV1 = import('@happier-dev/protocol/databases/databaseTargetIdentityV1').DatabaseWorktreeSourceV1;
 export type DatabaseWorktreeTargetV1 = import('@happier-dev/protocol/databases/databaseTargetIdentityV1').DatabaseWorktreeTargetV1;
+export type PluginWorktreeDatabaseMemberV1 = Omit<DatabaseWorktreeTargetV1, 'source'> & Readonly<{
+    source: Extract<DatabaseWorktreeSourceV1, { kind: 'service' }>;
+}>;
 export type DatabaseWriteStatementInputV1 = SchemaOutput<'databaseWriteStatementInputV1'>;
 export type DatabaseWriteValueV1 = SchemaOutput<'databaseWriteValueV1'>;
 export type TelemetryEnvironmentMetricsReadInputV1 = SchemaOutput<'telemetryEnvironmentMetricsReadInputV1'>;

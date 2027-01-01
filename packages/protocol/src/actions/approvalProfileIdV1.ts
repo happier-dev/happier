@@ -4,8 +4,55 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 
 /** Reference identity is independent of the Action policy overlay and catalog. */
 export const EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID = 'builtin:external_restricted' as const;
+export const ASK_ME_APPROVAL_PROFILE_ID = 'builtin:ask_me' as const;
 export const READ_ONLY_APPROVAL_PROFILE_ID = 'builtin:read_only' as const;
 export const ApprovalProfileIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
+
+export const APPROVAL_INVOLVEMENT_SETTING_ID = 'approvalInvolvement';
+export const ApprovalInvolvementV1Schema = lazyZodSchema(() => z.enum(['ask', 'imp', 'own']));
+export type ApprovalInvolvementV1 = z.infer<typeof ApprovalInvolvementV1Schema>;
+
+const approvalOrder = { ask: 0, imp: 1, own: 2 } satisfies Record<ApprovalInvolvementV1, number>;
+export function loosensApprovalInvolvementV1(before?: ApprovalInvolvementV1 | 'own_rules', after?: ApprovalInvolvementV1): boolean {
+  return before !== undefined && before !== 'own_rules' && after !== undefined && approvalOrder[after] > approvalOrder[before];
+}
+
+// "Ask me on top of <profile id>". A person's own saved Allowed answers their Ask, never the one a Team gives.
+const askMeOnTopPrefixes = { own: `${ASK_ME_APPROVAL_PROFILE_ID}+`, team: `${ASK_ME_APPROVAL_PROFILE_ID}:team+` } as const;
+
+export type ParsedApprovalProfileIdV1 = Readonly<{
+  /** The profile whose rules apply, the only part that names a saved profile. */
+  profileId: string | null;
+  askMe?: 'own' | 'team';
+}>;
+
+/** The only reader of a stored profile reference. Nothing else looks inside the id. */
+export function parseApprovalProfileIdV1(id: string | null | undefined): ParsedApprovalProfileIdV1 {
+  if (id == null) return { profileId: null };
+  if (id === ASK_ME_APPROVAL_PROFILE_ID) return { profileId: null, askMe: 'own' };
+  for (const askMe of ['own', 'team'] as const) {
+    if (id.startsWith(askMeOnTopPrefixes[askMe])) return { profileId: id.slice(askMeOnTopPrefixes[askMe].length) || null, askMe };
+  }
+  return { profileId: id };
+}
+
+/** Puts Ask me on top of a profile reference, whatever it already holds. */
+export function buildAskMeApprovalProfileIdV1(id: string | null | undefined, askMe: 'own' | 'team' = 'own'): string {
+  const inner = parseApprovalProfileIdV1(id);
+  if (inner.profileId === null) return ASK_ME_APPROVAL_PROFILE_ID;
+  return askMeOnTopPrefixes[inner.askMe === 'team' ? 'team' : askMe] + inner.profileId;
+}
+
+/** The same rules at another level: Ask me goes on top of them or comes off. */
+export function withApprovalInvolvementV1(id: string | null | undefined, level: ApprovalInvolvementV1 | undefined): string | null {
+  if (level === undefined) return id ?? null;
+  return level === 'ask' ? buildAskMeApprovalProfileIdV1(id) : parseApprovalProfileIdV1(id).profileId;
+}
+
+export function readApprovalInvolvementChoiceV1(settings: Readonly<Record<string, unknown>> | undefined): ApprovalInvolvementV1 | undefined {
+  const choice = ApprovalInvolvementV1Schema.safeParse(settings?.[APPROVAL_INVOLVEMENT_SETTING_ID]);
+  return choice.success ? choice.data : undefined;
+}
 
 export const ApprovalProfileIdV1ProtocolSchema = projectZodProtocolSchema(ApprovalProfileIdV1Schema);
 

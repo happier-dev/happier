@@ -36,13 +36,14 @@ describe('portable Zod string-check projection', () => {
       lower: z.string().check(z.lowercase()),
       upper: z.string().check(z.uppercase()),
       combined: z.string().check(z.startsWith('/'), z.endsWith('.txt')),
+      digest: z.hash('sha256'),
     });
     const schema = z.strictObject({ first: checks, second: checks });
     const json = zodSchemaToJsonSchemaObject(schema, { target: 'draft-7', reused: 'ref' });
     const validate = compilePluginJsonSchema(json);
-    const valid = { prefix: '/home', suffix: 'file.txt', contains: 'xxneedle', lower: 'abc', upper: 'ABC', combined: '/file.txt' };
+    const valid = { prefix: '/home', suffix: 'file.txt', contains: 'xxneedle', lower: 'abc', upper: 'ABC', combined: '/file.txt', digest: 'a'.repeat(64) };
     expect(validate({ first: valid, second: valid })).toBe(true);
-    for (const [key, value] of Object.entries({ prefix: 'home', suffix: 'file.log', contains: 'needle', lower: 'Abc', upper: 'AbC', combined: '/file.log' })) {
+    for (const [key, value] of Object.entries({ prefix: 'home', suffix: 'file.log', contains: 'needle', lower: 'Abc', upper: 'AbC', combined: '/file.log', digest: 'g'.repeat(64) })) {
       expect(validate({ first: { ...valid, [key]: value }, second: valid }), key).toBe(false);
     }
     // Actual portable formats and literal user data must not be normalized away.

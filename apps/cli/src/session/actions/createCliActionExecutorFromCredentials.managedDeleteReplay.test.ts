@@ -1,3 +1,5 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -10,7 +12,6 @@ import type { ClientToServerEvents } from '@/api/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
@@ -53,9 +54,9 @@ it.each([
                 : { v: 2, kind: 'terminal', authority: 'account_automation',
                     evidence: [{ kind: 'home_method', methodId: 'key_challenge' }] } })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null, ...(!accountBearer ? { credentialProvenance: 'stored_session' as const } : {}) };
-        const installationKeys = nacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         const installation = { version: 1 as const, installationId: 'installation', createdAt: 1,
-            publicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
+            publicKey: encodeBase64(installationKeys.ed25519PublicKey, 'base64url'),
             privateKey: encodeBase64(installationKeys.secretKey, 'base64url') };
         const settings = AccountSettingsSchema.parse({});
         const app = Fastify();
@@ -74,7 +75,7 @@ it.each([
             return { machine: managed, requestId: 'retained-check' };
         });
         const receiver = { id: 'own-machine', kind: 'persistent', active: true, installationId: installation.installationId,
-            installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+            installationPublicKey: encodeBase64(installationKeys.ed25519PublicKey, 'base64'), installationMlDsa65PublicKey: Buffer.from(installationKeys.publicKey).toString('base64url'), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             revokedAt: null, replacedByMachineId: null,
             metadataVersion: 1, metadata: createMachineContentCodec({ encryptionMode: 'plain' }).encodeStored({
                 host: 'own-machine', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
@@ -151,7 +152,7 @@ it.each(([
         const detail = createDeploymentEnvironmentDetailV1();
         const environment = { ...detail.environment, serverId: 'srv_home', controllerMachineId: 'controller',
             owner: { kind: 'account' as const, accountId } };
-        const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+        const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(41));
         const target = { kind: 'machine' as const, machineId: 'controller' };
         // Captured #48 shape: the explicit controller target survives a public
         // approval read even when private execution authorization is absent.
@@ -246,11 +247,11 @@ it.each(([
         const machineCodec = createMachineContentCodec(resource.mode === 'plain' ? { encryptionMode: 'plain' }
             : { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' });
         const machine = { id: 'controller', kind: 'persistent', active: true,
-            installationId: 'installation', installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'),
+            installationId: 'installation', installationPublicKey: encodeBase64(installationKeys.ed25519PublicKey, 'base64'), installationMlDsa65PublicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: resource.dataEncryptionKey, runnerContentKeyBinding: null,
             metadata: machineCodec.encodeStored(MachinePublishedMetadataV1Schema.parse({ host: 'controller', platform: 'linux',
                 happyCliVersion: '0.3', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier',
-                installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url') })), metadataVersion: 1,
+                ...machineMetadataKeysFixture(encodeBase64(installationKeys.publicKey, 'base64url')) })), metadataVersion: 1,
             access: { custodian: { accountId: admissionRefused ? 'foreign-machine-owner' : accountId, displayName: 'Owner' }, role: 'manage', resourceMode: encryptionMode, accessState: 'ready' } };
         app.get('/v1/machines/controller', async () => ({ machine }));
         app.get('/v1/machines', async () => [machine]);
@@ -267,7 +268,7 @@ it.each(([
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverHttpBaseUrl: origin,
                 credentials, accountEncryptionMode: encryptionMode,
                 installation: { version: 1, installationId: 'installation', createdAt: 1,
-                    publicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
+                    publicKey: encodeBase64(installationKeys.ed25519PublicKey, 'base64url'),
                     privateKey: encodeBase64(installationKeys.secretKey, 'base64url') } });
             // The remote receiver acknowledgement is a network boundary, as
             // the legacy Socket.IO acknowledgement below is for retained roots.

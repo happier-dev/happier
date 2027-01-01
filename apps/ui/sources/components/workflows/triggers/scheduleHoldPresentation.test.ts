@@ -1,15 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock();
 });
 
-const { presentScheduleHold, readTriggerScheduleHold } =
+const { presentScheduleHold, presentSpendingLimitPause, readTriggerScheduleHold } =
   await import('./scheduleHoldPresentation');
 const { formatNextScheduledRun, formatNextScheduledRunTime } =
   await import('./formatTriggerSummary');
+
+const { formatCalendarDate } = await import('./triggerSchedule');
+const { t: textKey } = await import('@/text');
 
 const triggerId = AutomationTriggerIdSchema.parse('hourly-trigger');
 const reasonOnly = { triggerId, reason: 'open_occurrence' as const };
@@ -58,6 +62,29 @@ describe('presentScheduleHold', () => {
       readTriggerScheduleHold({ scheduleHolds: [running] }, triggerId),
     ).toBe(running);
     expect(readTriggerScheduleHold({}, triggerId)).toBeUndefined();
+  });
+});
+
+describe('presentSpendingLimitPause', () => {
+  // The first instant of February for a limit set two hours ahead of UTC: still January in UTC.
+  const until = Date.UTC(2027, 0, 31, 22);
+  const paused = (facts: { pausedUntil: number; pauseSource?: 'spending_limit' }, timeZoneOffsetMinutes = 120) => ({
+    triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: until, kind: 'schedule',
+      schedule: { kind: 'cron', scheduleExpr: '0 9 1 * *', everyMs: null, timezone: null }, triggerDefinitionEnvelope: null, ...facts }],
+    context: { executionTarget: { kind: 'session' }, spendingLimits: { [triggerId]: { basis: 'money_billed', unit: 'cost_usd', amount: '5',
+      period: { kind: 'month', timeZoneOffsetMinutes }, response: 'pause' } } },
+  } satisfies Pick<WorkflowTriggerSetV1, 'triggers' | 'context'>);
+
+  it('names the first of the month its limit counts by, until that day comes', () => {
+    const set = paused({ pausedUntil: until, pauseSource: 'spending_limit' });
+    const date = formatCalendarDate({ month: 2, day: 1 });
+    expect(presentSpendingLimitPause(set, triggerId, until - 1)).toEqual({
+      text: textKey('stayInCharge.limitMonthlyPaused', { date }), short: textKey('stayInCharge.limitMonthlyPausedShort', { date }) });
+    expect(presentSpendingLimitPause(set, triggerId, until)).toBeNull();
+  });
+
+  it('says nothing of a limit when a person paused it', () => {
+    expect(presentSpendingLimitPause(paused({ pausedUntil: until }), triggerId, until - 1)).toBeNull();
   });
 });
 

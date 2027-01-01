@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
+import { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, readSavedExperimentCommandsV1 } from '@happier-dev/protocol/workflows/builtins/improveThroughExperiments';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerSetV1Schema, type WorkflowTriggerAddRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { z } from 'zod';
 
@@ -39,7 +39,8 @@ describe('scheduling a reviewed experiment', () => {
         const route = prepareExperimentScheduleEditorEntry({ name: 'Improve checkout speed', definition, project, inputs, roleOverrides }, lifetime);
         if (!route) throw new Error('Expected a Workflow editor route');
         const seed = readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, lifetime.scope);
-        expect(seed).toMatchObject({ definition, initialView: 'sentence' });
+        expect(seed?.initialView).toBe('sentence');
+        expect(seed?.definition && readSavedExperimentCommandsV1(seed.definition)).toEqual({ measurement: './bench' });
         expect(seed?.triggers).toBeDefined();
         if (!seed?.triggers) throw new Error('Expected a trigger draft');
 
@@ -57,7 +58,9 @@ describe('scheduling a reviewed experiment', () => {
         } });
         if (saved.kind === 'failed') throw saved.error;
         expect(saved.kind).toBe('saved');
-        expect(writes).toEqual([expect.objectContaining({ workflow, project, inputs, roleOverrides,
+        const { measurement, ...triggerInputs } = inputs;
+        expect(measurement).toBe('./bench');
+        expect(writes).toEqual([expect.objectContaining({ workflow, project, inputs: triggerInputs, roleOverrides,
             trigger: expect.objectContaining({ kind: 'schedule', enabled: false }) })]);
     });
 });

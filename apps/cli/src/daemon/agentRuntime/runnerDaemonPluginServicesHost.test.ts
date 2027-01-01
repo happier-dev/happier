@@ -3,6 +3,7 @@ import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { resolveScmAccountStorageKey } from '@/scm/accountScope';
 import type {
     JsonValue,
 } from '@happier-dev/plugin-sdk';
@@ -95,7 +96,7 @@ import { createDeclaredPluginSecretsService } from '@/plugins/runtime/context/se
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createHash } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -517,7 +518,7 @@ describe('runner daemon PluginServices host', () => {
         const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'external-field' });
         const ownRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'own-key' });
         let snapshot: ActiveAccountSettingsSnapshot = {
-            source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-token'), settingsVersion: 1, loadedAtMs: 1,
+            source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-token' }), settingsVersion: 1, loadedAtMs: 1,
             settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
             settings: accountSettingsParse(applyAccountSettingsSavedSecretMutation({}, { kind: 'replacePluginSecret', target: { pluginId: 'fixture.plugin', localId: 'token' },
                 expectedSecretId: null, expectedSecretUpdatedAt: null, secretId: ref }).settings),
@@ -1057,6 +1058,23 @@ describe('runner daemon PluginServices host', () => {
         expect(diagnostic).toMatchObject({ providerErrorMessage: expect.stringContaining('Provider binding refused') });
         expect(JSON.stringify(diagnostic)).not.toMatch(/synthetic-private-token|PRIVATE_STDERR/);
         expect(JSON.stringify(projectRunnerDaemonPluginServicesFailure(error))).not.toContain('Provider binding refused');
+    });
+
+    it('preserves the SCM refusal when a Review has no admitted Account scope', () => {
+        let refusal: unknown;
+        try {
+            resolveScmAccountStorageKey();
+        } catch (error) {
+            refusal = error;
+        }
+        const response = AgentRuntimeDaemonServiceResponseV1Schema.parse({
+            ok: false, error: projectRunnerDaemonPluginServicesFailure(refusal),
+        });
+        expect(response).toMatchObject({ ok: false, error: {
+            code: 'DIFF_UNAVAILABLE',
+            cause: { code: 'DIFF_UNAVAILABLE', stage: 'dispatch' },
+            failureCause: { errorCode: 'DIFF_UNAVAILABLE' },
+        } });
     });
 
     it('retains bounded dispatch failure codes and exception types without exposing private exception text', () => {

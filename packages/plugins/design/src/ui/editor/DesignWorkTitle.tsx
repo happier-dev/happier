@@ -14,6 +14,8 @@ import { say } from '../designText.js';
 
 export type DesignWorkPlacement = Readonly<{
   projectKey?: string;
+  /** Not known to this person, so the menu says nothing about it. */
+  projectUnknown?: true;
   listProjects(signal: AbortSignal): ReturnType<typeof listDesignProjects>;
   onRename(title: string): void;
   onPlace(project: DesignProjectChoice | null): void;
@@ -140,7 +142,7 @@ function DesignWorkMenuBody({ title, place, projects, load, close, onViewports, 
       <>
       {head(<b>{say('plugins.design.ui.project', 'Project')}</b>)}
       <div role="menu" aria-label={say('plugins.design.ui.project', 'Project')} className="dce-workprojects">
-        <button
+        {linked || !place.projectUnknown ? <button
           type="button"
           role="menuitemradio"
           aria-checked={!linked}
@@ -153,7 +155,7 @@ function DesignWorkMenuBody({ title, place, projects, load, close, onViewports, 
           <DesignIcon name="lock" size={14} />
           <span className="t">{say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')}</span>
           {linked ? null : <DesignIcon name="check" size={14} />}
-        </button>
+        </button> : null}
         {linked && !current && projects.state !== 'loading' ? (
           <button
             type="button"
@@ -209,7 +211,8 @@ function DesignWorkMenuBody({ title, place, projects, load, close, onViewports, 
       <WorkMenuRow icon="text" text={say('plugins.design.ui.rename', 'Rename')} onPress={() => setPage('name')} />
       <WorkMenuRow icon="folder"
         text={current ? say('plugins.design.ui.projectNamed', 'Project · {name}', { name: current.label }) : say('plugins.design.ui.project', 'Project')}
-        detail={linked ? say('plugins.design.ui.moveToAnotherProject', 'Move to another Project or unlink') : say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')}
+        detail={linked ? say('plugins.design.ui.moveToAnotherProject', 'Move to another Project or unlink')
+          : place.projectUnknown ? undefined : say('plugins.design.ui.notLinkedToAProject', 'Not linked to a Project')}
         onPress={() => setPage('project')} />
       {place.onDuplicate ? <WorkMenuRow icon="copy" text={say('plugins.design.ui.copyTo', 'Copy to')}
         detail={say('plugins.design.ui.copyToDetail', 'A new design with every page, frame and token')} onPress={leave(place.onDuplicate)} /> : null}

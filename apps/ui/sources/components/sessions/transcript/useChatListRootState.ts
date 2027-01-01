@@ -377,8 +377,8 @@ export function useChatListRootState(props: ChatListProps): ChatListRootState {
         })
     ), [indexedEventEmphasis, messageIdsOldestFirst, messagesById, props.session.active]);
     const hostWakeCounts = React.useMemo(() => (
-        resolveTranscriptHostWakeCountByMessageId({ messageIdsOldestFirst, messagesById })
-    ), [messageIdsOldestFirst, messagesById]);
+        resolveTranscriptHostWakeCountByMessageId({ messageIdsOldestFirst, messagesById, ownerAccountId: props.session.ownerAccountId })
+    ), [messageIdsOldestFirst, messagesById, props.session.ownerAccountId]);
     const hostWakeCountsSignature = React.useMemo(
         () => buildNumericRecordSignature(hostWakeCounts),
         [hostWakeCounts],
@@ -395,8 +395,9 @@ export function useChatListRootState(props: ChatListProps): ChatListRootState {
             messagesById,
             workflowRunStarts,
             pendingMessages: visitorPendingMessages,
+            ownerAccountId: props.session.ownerAccountId,
         })
-    ), [messageIdsOldestFirst, messagesById, workflowRunStarts, visitorPendingMessages]);
+    ), [messageIdsOldestFirst, messagesById, workflowRunStarts, visitorPendingMessages, props.session.ownerAccountId]);
     const runtimeIssueRepeatCountsSignature = React.useMemo(
         () => buildNumericRecordSignature(runtimeIssueRepeatCounts),
         [runtimeIssueRepeatCounts],
@@ -569,6 +570,7 @@ export function useChatListRootState(props: ChatListProps): ChatListRootState {
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
+        ownerAccountId: props.session.ownerAccountId,
         pendingUserActionRequests,
         computerUnreachable,
         externalSessionOperationDismissal,
@@ -666,6 +668,7 @@ export function useChatListRootState(props: ChatListProps): ChatListRootState {
             jumpToSeqAtOrBefore: props.jumpToSeqAtOrBefore,
             jumpToMessageId: props.jumpToMessageId ?? null,
             followBottomIntentKey: props.followBottomIntentKey ?? null,
+            transcriptViewport: props.transcriptViewport,
             onJumpLanded: props.onJumpLanded,
             onFirstPaintRevealed: props.onFirstPaintRevealed,
             onViewportChange: props.onViewportChange,

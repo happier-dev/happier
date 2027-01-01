@@ -1,17 +1,18 @@
-import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED, DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
-import { projectWorkflowMetricAvailabilityState } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import type { HostedGscSyncBasis } from '@happier-dev/plugins-seo/hosted';
 
 import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
-    readHostedDataViewDeliveryForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
+    readActiveCloudDataViewLeaseInTx, readHostedDataViewDeliveryForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
     settleCloudAutomationRun, startCloudAutomationRun,
-    type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
+    type CloudAutomationClaim, type CloudAutomationRunOutcome } from '@/app/automations/automationCloudClaimService';
 import type { CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import type { GscSnapshot } from '@/app/growth/growthStore';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
@@ -23,6 +24,7 @@ import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 import { db } from '@/storage/db';
+import { tellSharedChartCheckRecipients } from '@/app/automations/sharedChartCheckNotices';
 
 type GscSyncClaim = Extract<CloudAutomationClaim, { jobKind: 'gsc_sync' }>;
 
@@ -290,8 +292,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         onCommitted: async () => {
                             const { projectSearchDecayNotice } = await import('@happier-dev/plugins-seo/hosted');
                             const notice = projectSearchDecayNotice(claim.siteId, result.decay);
-                            if (notice) await deliverGrowthNotice(claim.requesterAccountId, claim.runId, signal, notice);
-                            if (result.decay?.kind === 'unavailable' && !signal.aborted) {
+                            if (notice) await deliverGrowthNotice(claim.requesterAccountId, claim.runId, controller.signal, notice);
+                            if (result.decay?.kind === 'unavailable' && !controller.signal.aborted) {
                                 warn({ module: 'growth-worker', runId: claim.runId, errorCode: result.decay.code },
                                     'Could not compare finalized Search Console clicks');
                             }
@@ -328,6 +330,25 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         outcome: { kind: 'failed', errorCode: delivery.code } });
                     return;
                 }
+                const tellAfterOwnerNotice = async (
+                    notice: { occurrenceId: string; occurredAtMs: number; kind: 'noticed' | 'recovered' },
+                ): Promise<boolean> => {
+                    if (signal.aborted) return false;
+                    try {
+                        if (await readActiveCloudDataViewLeaseInTx(db, { claim, workerId, now: new Date() })) {
+                            await tellSharedChartCheckRecipients({
+                                automationId: claim.automationId, triggerId: claim.triggerId,
+                                ...notice, expectedChartArtifactId: view.viewArtifactId,
+                            });
+                            return true;
+                        }
+                        return false;
+                    } catch {
+                        warn({ module: 'growth-worker', runId: claim.runId, code: AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED },
+                            'Shared Chart Check notice failed');
+                        return false;
+                    }
+                };
                 if (delivery.kind === 'broker') {
                     const { runBrokerHostedDataViewDelivery } = await import('@/app/dataViews/runBrokerHostedDataViewDelivery');
                     const result = await runBrokerHostedDataViewDelivery(claim, delivery, env, signal);
@@ -339,56 +360,79 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     let outcome = result.outcome;
                     const observed = outcome.alertObservation;
                     const noticeKind = result.privateAlertDecision;
-                    const notices: { kind: 'deliver' | 'deliverRecovery' | 'missingUpdates'; time: number }[] = [];
-                    if (observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')) {
-                        notices.push({ kind: noticeKind, time: observed.lastObservedPeriodTo });
-                    }
+                    const crossingTimes = result.privateAlertCrossings;
+                    const notices = [...delivery.inboxOwed];
+                    const currentNotice = observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')
+                        ? {
+                            originRunId: claim.runId,
+                            kind: noticeKind,
+                            time: crossingTimes?.at(-1) ?? observed.lastObservedPeriodTo,
+                            facts: result.privateAlertFacts,
+                            metricCurve: result.privateAlertMetricCurve,
+                        } : undefined;
+                    if (currentNotice) notices.push(currentNotice);
                     if (result.privateAlertMissingUpdatesSince !== undefined) {
-                        notices.push({ kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
+                        notices.push({ originRunId: claim.runId, kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
                     }
+                    const inboxOwed: typeof notices = [];
+                    const attempted = new Set<string>();
+                    const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
+                    let inboxRefused = false;
+                    let phoneFailed = false;
+                    let delivered = false;
+                    let sharedNoticeFailed = false;
+                    const toldByRunId = new Map<string, true | WorkflowCheckToldNoticeV1>();
+                    let numericDelivered = result.privateAlertChannelDelivered === true;
                     for (const effect of notices) {
+                        const key = `${effect.kind}:${effect.time}`;
+                        if (attempted.has(key)) continue;
+                        attempted.add(key);
+                        if (signal.aborted) return;
                         const { publishHomeDataViewNotice } = await import('./homeMonitorNotices');
-                        const missing = effect.kind === 'missingUpdates';
                         const notice = await publishHomeDataViewNotice({
                             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
-                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision, ...effect,
-                            plainName: delivery.plainName,
-                            facts: missing ? undefined : result.privateAlertFacts,
-                            metricCurve: missing ? undefined : result.privateAlertMetricCurve,
+                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
+                            plainName: delivery.plainName, ...effect,
                         });
-                        const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
-                        if (notice === 'inbox_retry') {
-                            // The expired lease replays the retained Broker decision for this same occurrence.
-                            warn({ module: 'growth-worker', runId: claim.runId, code: inboxErrorCode },
-                                'Data View Inbox notice will be retried');
-                            return;
+                        if (notice.kind === 'inbox_retry' || notice.kind === 'inbox_refused') {
+                            inboxOwed.push(effect);
+                            inboxRefused = true;
+                        } else if (notice.kind === 'delivered' || notice.kind === 'phone_failed') {
+                            delivered = true;
+                            numericDelivered ||= effect.kind !== 'missingUpdates';
+                            phoneFailed ||= notice.kind === 'phone_failed';
+                            if (!toldByRunId.has(effect.originRunId)) toldByRunId.set(effect.originRunId, notice.told);
+                            if (effect.kind !== 'missingUpdates' && !await tellAfterOwnerNotice({
+                                occurrenceId: effect.originRunId, occurredAtMs: effect.time,
+                                kind: effect.kind === 'deliverRecovery' ? 'recovered' : 'noticed',
+                            })) {
+                                sharedNoticeFailed = true;
+                            }
                         }
-                        if (notice === 'inbox_refused' && (missing || !result.privateAlertChannelDelivered)) {
-                            const current = outcome.alertObservation;
-                            const alertObservation = !missing || !current ? undefined : noticeKind === 'recordAvailability'
-                                ? delivery.previousObservation ?? undefined
-                                : projectWorkflowMetricAvailabilityState(current.conditionFingerprint, current);
-                            outcome = !missing || outcome.kind === 'succeeded'
-                                ? { kind: 'failed', errorCode: inboxErrorCode, alertObservation }
-                                : { ...outcome, alertObservation };
+                    }
+                    const told = toldByRunId.get(claim.runId) ?? false;
+                    toldByRunId.delete(claim.runId);
+                    const alertObservation = observed ?? (notices.length > 0 ? delivery.previousObservation ?? undefined : undefined);
+                    if (alertObservation) {
+                        outcome = { ...outcome, alertObservation: numericDelivered
+                            ? { ...alertObservation, lastDeliveredAt: Date.now() } : alertObservation };
+                    }
+                    if (outcome.kind === 'succeeded') {
+                        if (inboxRefused && !delivered && !result.privateAlertChannelDelivered) {
+                            outcome = { kind: 'failed', errorCode: inboxErrorCode, alertObservation: outcome.alertObservation };
                         } else {
-                            if (missing && observed && !outcome.alertObservation) {
-                                // Keep what reached the Inbox without advancing the refused numeric crossing.
-                                outcome = { ...outcome, alertObservation: projectWorkflowMetricAvailabilityState(
-                                    observed.conditionFingerprint, delivery.previousObservation, effect.time,
-                                ) };
-                            } else if (!missing && outcome.alertObservation) {
-                                outcome = { ...outcome, alertObservation: { ...outcome.alertObservation, lastDeliveredAt: Date.now() } };
-                            }
-                            if (outcome.kind === 'succeeded') {
-                                outcome = { ...outcome, deliveryOutcome: 'delivered',
-                                    errorCode: notice === 'inbox_refused' ? inboxErrorCode : outcome.errorCode
-                                        ?? (notice === 'phone_failed' ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
-                            }
+                            outcome = { ...outcome,
+                                deliveryOutcome: delivered ? 'delivered' : outcome.deliveryOutcome,
+                                errorCode: inboxRefused ? inboxErrorCode : outcome.errorCode
+                                    ?? (phoneFailed ? 'hosted_data_view_alert_phone_not_delivered' : undefined)
+                                    ?? (sharedNoticeFailed ? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED : undefined) };
                         }
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome, projection: result.projection, reading: result.reading, sealedReading: result.sealedReading });
+                        outcome, projection: result.projection,
+                        reading: result.reading && { ...result.reading, told }, sealedReading: result.sealedReading,
+                        investigation: result.investigation, dataViewInboxOwed: inboxOwed,
+                        dataViewInboxOwedPermission: delivery.pin.permission, dataViewInboxTold: toldByRunId });
                     return;
                 }
                 if (view.sourceKind === 'broker_delivery') {
@@ -397,7 +441,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     return;
                 }
                 if (delivery.kind === 'ready' && delivery.retry) {
-                    let outcome;
+                    let outcome: CloudAutomationRunOutcome;
                     if (delivery.intent === 'alert') {
                         const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
                         outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, signal });
@@ -409,6 +453,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         const report = readHostedDataViewReport(view, new Uint8Array(delivery.retry));
                         outcome = report ? await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report, signal })
                             : { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
+                    }
+                    if (outcome.kind === 'succeeded' && outcome.deliveryOutcome === 'delivered' && outcome.alertObservation
+                        && !await tellAfterOwnerNotice({
+                            occurrenceId: claim.runId, occurredAtMs: claim.causeScheduledFor,
+                            kind: outcome.alertObservation.signal === 'recovered' ? 'recovered' : 'noticed',
+                        })) {
+                        outcome = { ...outcome, errorCode: outcome.errorCode ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED };
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({
                         runId: claim.runId, workerId, attempt: claim.attempt, outcome,
@@ -424,56 +475,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         return;
                     }
                 }
-                const source = await db.dataView.findFirst({
-                    where: { id: view.id, accountId: view.accountId, revision: claim.dataViewRevision, invalidatedAt: null },
-                    select: { hostedSourceCiphertext: true },
-                });
-                if (!source) {
-                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome: { kind: 'failed', errorCode: 'data_view_revision_invalidated' } });
-                    return;
-                }
-                if (signal.aborted) return;
-                const { runPrivateHostedDataView } = await import('@/app/dataViews/runPrivateHostedDataView');
-                const result = await runPrivateHostedDataView(
-                    { ...view, hostedSourceCiphertext: source.hostedSourceCiphertext },
-                    claim,
-                    env,
-                    signal,
-                    delivery.kind === 'ready' && delivery.intent === 'digest',
-                );
-                if (signal.aborted) return;
-                const cleanupCode = result.cleanupCode;
-                if (cleanupCode) {
-                    warn({ module: 'growth-worker', runId: claim.runId, code: cleanupCode },
-                        'Data View cleanup failed');
-                }
-                let outcome;
-                const projection: Parameters<typeof settleCloudAutomationRun>[0]['projection'] = result.ok
-                    ? { ciphertext: result.projectionCiphertext, rowCount: result.rowCount } : undefined;
-                if (!result.ok) {
-                    outcome = { kind: result.code === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' as const : 'failed' as const,
-                        errorCode: result.code };
-                } else if (delivery.kind === 'ready' && delivery.intent === 'alert') {
-                    const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
-                    outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, series: result.metricSeries, signal });
-                } else if (delivery.kind === 'ready') {
-                    if (result.reportSnapshot) {
-                        const { runArmedHostedDataViewDigest } = await import('./hostedWorkerExecution');
-                        outcome = await runArmedHostedDataViewDigest({
-                            claim, workerId, digest: delivery, report: result.reportSnapshot, signal, projection,
-                        });
-                    } else {
-                        outcome = { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
-                    }
-                } else {
-                    outcome = { kind: 'succeeded' as const };
-                }
-                if (signal.aborted) return;
                 await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                    outcome: outcome.kind === 'succeeded' && cleanupCode ? { ...outcome, errorCode: cleanupCode } : outcome,
-                    projection,
-                });
+                    outcome: { kind: 'failed', errorCode: 'broker_operation_unavailable' } });
                 return;
             }
             const publication: { broker?: boolean } = {};
@@ -587,13 +590,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     if (brokerResults === 'not_due') {
                         return { kind: 'retry', dueAt: Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS };
                     }
-                    const group: { outcome: SocialOccurrenceOutcome; publication: 'none' | 'retained' | 'fresh' } = {
-                        outcome: { kind: 'succeeded' }, publication: 'none',
+                    type Publication = 'none' | 'retained' | 'fresh';
+                    const group: { outcome: SocialOccurrenceOutcome; publication: Publication; uncertainEffect: boolean } = {
+                        outcome: { kind: 'succeeded' }, publication: 'none', uncertainEffect: false,
                     };
-                    const addOutcome = (settled: SocialOccurrenceOutcome, retained = false) => {
-                        if (settled.kind === 'succeeded' && group.publication !== 'fresh') {
-                            group.publication = retained ? 'retained' : 'fresh';
-                        }
+                    const addOutcome = (settled: SocialOccurrenceOutcome, publication: Publication = 'none') => {
+                        if (publication !== 'none' && group.publication !== 'fresh') group.publication = publication;
+                        if (settled.kind === 'outcome_uncertain' && publication === 'none') group.uncertainEffect = true;
                         if (group.outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && group.outcome.kind !== 'outcome_uncertain') {
                             group.outcome = settled;
                         }
@@ -603,7 +606,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             if (result.status === 'failed') {
                                 addOutcome(socialOccurrenceOutcome({ ok: false, error: result.code }, claim.recoveryOnly === true));
                             } else if (result.status === 'published') {
-                                addOutcome({ kind: 'succeeded' });
+                                addOutcome({ kind: 'succeeded' }, 'fresh');
                             } else {
                                 addOutcome({ kind: 'outcome_uncertain', errorCode: result.status === 'partial' ? 'social_partial' : 'social_outcome_unknown' });
                             }
@@ -637,8 +640,9 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
                             if (result.ok && result.value.status === 'cancelled') continue;
                             if (result.ok && 'historyError' in result.value && !await retainReceipt(scheduledPostId, result.value)) return;
+                            const confirmed = result.ok && (result.value.status === 'published' || result.value.status === 'partial');
                             addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true),
-                                result.ok && 'retained' in result.value);
+                                confirmed ? 'retained' in result.value ? 'retained' : 'fresh' : 'none');
                         }
                     }
                     if (brokerResults?.length && brokerResults.every(result => 'retained' in result && result.retained)) {
@@ -647,7 +651,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     const outcome = group.publication !== 'none' && group.outcome.kind === 'failed'
                         ? { kind: 'outcome_uncertain' as const, errorCode: 'social_partial' } : group.outcome;
                     // A replacement attempt can read a retained publication from this same Run.
-                    if (claim.attempt === 1 && group.publication === 'retained' && group.outcome.kind !== 'outcome_uncertain') {
+                    if (claim.attempt === 1 && group.publication === 'retained' && !group.uncertainEffect) {
                         return { ...outcome, retainedSocialPublication: true };
                     }
                     return outcome;
@@ -699,8 +703,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
     if (!target) return { ok: false, error: 'invalid_input' };
     const { siteId, requesterAccountId } = claim;
     const { gscProperty, secret, broker } = target;
-    const { hasPrivateDeploymentBrokerSubmission } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
-    if (!broker && (!secret || secret.issuer === 'private_broker' || hasPrivateDeploymentBrokerSubmission(env))) {
+    if (!broker && (!secret || secret.issuer === 'private_broker' || isHappierCloudCredentialDeployment(env))) {
         return { ok: false, error: 'gsc_rearm_required' };
     }
     const [{ createHostedGrowthStore }, { reserveCloudGrowthOccurrenceUsage }, { selectVerifiedCloudGrowthJob }] = await Promise.all([

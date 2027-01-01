@@ -32,6 +32,7 @@ import {
   resolveWorkspaceBundlesFromPackageJson,
   resolveWorkspaceSourceDir,
 } from '@happier-dev/cli-common/workspaces';
+import { restoreAuthorDeclarations } from '@happier-dev/cli-common/workspaces/authorDeclarationArchive';
 import {
   assertResolvedRuntimeDependencyMatchesDeclaration,
   collectBundledPrepublicationAuthorPackageNames,
@@ -239,6 +240,14 @@ export async function materializePrepublicationAuthorWorkspacePackages(params: R
       rootPackageNames: params.packageNames,
     }, signal ? { signal } : undefined);
     throwIfPluginAuthorAborted(signal);
+    const sdkBundle = params.bundles.find(({ packageName }) => packageName === PLUGIN_SDK_PACKAGE_NAME);
+    if (sdkBundle) {
+      await restoreAuthorDeclarations({
+        sdkDir: sdkBundle.srcDir, nodeModulesDir: join(materializationRoot, 'node_modules'),
+        throwIfAborted: () => throwIfPluginAuthorAborted(signal),
+      });
+      throwIfPluginAuthorAborted(signal);
+    }
     if (params.sourceRuntimeRoot) {
       const runtimeCommand = signal
         ? await defaultEnsureManagedJavaScriptRuntimeCommand(process.env, {}, { signal })

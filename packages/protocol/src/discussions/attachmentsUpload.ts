@@ -7,11 +7,9 @@ import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, Discuss
 import { DiscussionAttachmentBindingV1Schema, DiscussionAttachmentReadRequestV1Schema } from './attachments.js';
 import { DiscussionIdSchema } from './references.js';
 import { DiscussionReplyTargetV1Schema } from './replyTargets.js';
-import { MachineInstallationProofSignatureSchema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationStatementSignatureSchema } from '../machines/identity/installationKeySchemas.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { encodeCanonicalLengthDelimited } from '../crypto/canonicalDigest.js';
-import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
-import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 
 /** Existing AES-GCM byte framing: version byte, nonce and authentication tag. */
 export const DISCUSSION_ATTACHMENT_ENCRYPTED_OVERHEAD_BYTES_V1 = 1 + SESSION_DATA_KEY_NONCE_BYTES + SESSION_DATA_KEY_TAG_BYTES;
@@ -36,7 +34,7 @@ const agentUpload = lazyZodSchema(() => z.strictObject({
     z.omit(DiscussionAgentCreateRequestV1Schema, { request: true, attachmentSources: true }),
     z.omit(DiscussionAgentPostPublicationV1Schema, { request: true, discussionId: true }),
   ]),
-  signature: MachineInstallationProofSignatureSchema,
+  signature: MachineInstallationStatementSignatureSchema,
 }));
 
 /** Alternate byte representation of the same admitted storage mutation, not a second writer. */
@@ -75,7 +73,7 @@ export function readDiscussionAttachmentAgentPublicationV1(metadata: DiscussionA
   return DiscussionAgentPublisherPublicationV1Schema.parse({ ...metadata.agent.publication, discussionId, request });
 }
 
-/** Existing installation identity attests only this exact Home/Account publication and byte framing. */
+/** The computer's statement signature (`installationSignature.ts`) attests only this exact Home/Account publication and byte framing. */
 export function discussionAttachmentAgentSigningPayloadV1(input: Readonly<{
   homeId: string; accountId: string;
   metadata: Pick<DiscussionAttachmentUploadRequestV1, 'operation' | 'input' | 'attachments'> & Readonly<{
@@ -87,16 +85,4 @@ export function discussionAttachmentAgentSigningPayloadV1(input: Readonly<{
   const { signature: _signature, ...agent } = metadata.agent;
   return encodeCanonicalLengthDelimited(['happier-discussion-attachment-upload-v1', input.homeId, input.accountId,
     createCanonicalJsonSigningInput({ ...metadata, agent })]);
-}
-
-export function signDiscussionAttachmentAgentUploadV1(input: Parameters<typeof discussionAttachmentAgentSigningPayloadV1>[0]
-  & Readonly<{ privateKey: Uint8Array }>): string {
-  return encodeBase64(signEd25519Message(discussionAttachmentAgentSigningPayloadV1(input), input.privateKey), 'base64url');
-}
-
-export function verifyDiscussionAttachmentAgentUploadV1(input: Parameters<typeof discussionAttachmentAgentSigningPayloadV1>[0]
-  & Readonly<{ publicKey: Uint8Array; signature: string }>): boolean {
-  try {
-    return verifyEd25519Signature(discussionAttachmentAgentSigningPayloadV1(input), decodeBase64(input.signature, 'base64url'), input.publicKey);
-  } catch { return false; }
 }

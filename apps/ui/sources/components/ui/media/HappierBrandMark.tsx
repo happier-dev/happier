@@ -35,10 +35,14 @@ export function HappierBrandMark(props: Readonly<{
     externallyLabelled?: boolean;
     /** A surface that does not follow the app's theme (a night card in a light app): the mark is drawn for it instead. */
     ground?: Readonly<{ dark: boolean; ink: string }>;
+    /** The ink of the name beside it, for the letter that stands in for a missing logo. */
+    letterInk?: string;
     testID?: string;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
+    const ink = props.ground ? { text: props.ground.ink, secondaryText: props.ground.ink }
+        : props.letterInk ? { secondaryText: props.letterInk } : null;
     return <HappierBrandMarkInternal
         displayName={props.brand.displayName}
         bytes={props.brand.bytes}
@@ -49,7 +53,7 @@ export function HappierBrandMark(props: Readonly<{
         resolving={props.brand.resolving}
         size={props.size ?? (props.pixelSize === undefined ? 'medium' : 'small')}
         pixelSize={props.pixelSize}
-        theme={props.ground ? { ...presentationTheme, colors: { ...presentationTheme.colors, text: props.ground.ink, secondaryText: props.ground.ink } } : presentationTheme}
+        theme={ink ? { ...presentationTheme, colors: { ...presentationTheme.colors, ...ink } } : presentationTheme}
         showName={props.showName}
         externallyLabelled={props.externallyLabelled}
         testID={props.testID}

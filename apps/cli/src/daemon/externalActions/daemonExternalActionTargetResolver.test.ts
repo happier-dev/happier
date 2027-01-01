@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isRecord } from '@/plugins/runtime/lifecycle/utils';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
@@ -9,12 +11,10 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import axios from 'axios';
 import { buildApprovalExecutionOriginV1, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import nacl from 'tweetnacl';
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { ApprovalExecutionOriginV1Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -383,7 +383,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
   });
 
   it('keeps a signed host child Ask current under its own request ID and the retained root', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const target = { kind: 'machine' as const, machineId: 'controller' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-undo-proof', binding: {
       serverIdentityId: 'srv_home', accountId: 'account-1', custodianAccountId: 'account-1',
@@ -436,7 +436,7 @@ describe('createDaemonExternalActionTargetResolver', () => {
   });
 
   it.each([false, true])('rechecks a managed guest Session approval through Home source custody without inventing a guest-local source runner (cause=%s)', async hasCause => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const caller = { kind: 'session' as const, sessionId: 'source-session', starterDepth: 1, turnDepth: 2 };
     const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
     const cause = hasCause ? { requestRef: 'authenticated-input', requester: { serverId: 'srv_home', accountId: 'account-1' },

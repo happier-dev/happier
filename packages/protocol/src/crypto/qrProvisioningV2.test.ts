@@ -321,6 +321,7 @@ describe('Home QR v2 invite strict rejection', () => {
       forwardWirePayload(` ${metadata}`),
       forwardWirePayload(metadata.replace('[null]', '["https://home.example"]')),
       Buffer.from(JSON.stringify(INVITE_FORWARD)).toString('base64url'),
+      forwardWirePayload(metadata, Buffer.concat([Buffer.of(1), Buffer.alloc(64, 7)])),
       ...[Buffer.of(3), Buffer.of(1), Buffer.alloc(31, 7), Buffer.alloc(33, 7)]
         .map((prefix) => Buffer.concat([prefix, Buffer.from(metadata)]).toString('base64url')),
     ];
@@ -444,7 +445,6 @@ describe('Home QR v2 invite direction discriminator', () => {
 describe('Home QR v2 requester-displayed reverse invite material', async () => {
   const reverseInput = {
     home: HOME,
-    recipientProfile: 'xwing-other',
     nowMs: NOW_MS,
   } as const;
 
@@ -471,16 +471,6 @@ describe('Home QR v2 requester-displayed reverse invite material', async () => {
     // The produced material is schema-valid and encodes canonically.
     expect(HomeQrInviteV2Schema.safeParse(material.invite).success).toBe(true);
     expect(() => encodeHomeQrInviteV2Payload(material.invite)).not.toThrow();
-  });
-
-  it('keeps the existing optical request shape for the predecessor recipient profile', async () => {
-    const material = await createHomeQrReverseInviteV2({ ...reverseInput, recipientProfile: 'box-bundle' });
-    const payload = encodeHomeQrInviteV2Payload(material.invite);
-    expect(material.requesterPublicKey).toHaveLength(HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES);
-    expect(parseHomeQrInviteV2Payload(payload, { nowMs: NOW_MS })).toMatchObject({
-      requesterPublicKeyBase64Url: encodeBase64(material.requesterPublicKey, 'base64url'),
-    });
-    expect(material.invite).not.toHaveProperty('requesterKeyCommitmentBase64Url');
   });
 
   it('carries the optional requester-provided device label', async () => {

@@ -157,7 +157,7 @@ export function createGitCheckpointRollbackDependencies(input: Readonly<{
             await applyGitCheckpointReversePatch({
                 context: input.context,
                 request: adapterContext.request,
-                backupCaptured: adapterContext.backupCaptured,
+                withBackup: adapterContext.withBackup,
             })),
     };
 }

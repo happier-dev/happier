@@ -4,10 +4,12 @@ import {
   MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY,
   SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
   SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
+  SESSION_NATIVE_STATE_MISSING_TRANSITION_DIVIDER_MESSAGE,
   SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
   SessionAgentTransitionDividerV1Schema,
   SessionRouteModelTransitionDividerV2Schema,
   buildSessionAgentTransitionDividerLocalId,
+  type SessionAgentTransitionDividerV1,
   type SessionRouteModelTransitionDividerV2,
 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import type { MultiProviderPoolSwitchV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
@@ -162,6 +164,7 @@ export function buildSessionAgentTransitionDividerPayload(
      * for the same fact is a state every reader would have to collapse.
      */
     returningAgentLastSeenSeqInclusive: number | null;
+    reason?: SessionAgentTransitionDividerV1['reason'];
     poolSwitch?: MultiProviderPoolSwitchV1;
   }> | Readonly<{ routeModel: SessionRouteModelTransitionDividerV2 }>) & SessionStoredContentCryptoContext,
 ): SessionAgentTransitionDividerPayload {
@@ -171,6 +174,7 @@ export function buildSessionAgentTransitionDividerPayload(
         v: 1,
         fromAgentId: params.fromAgentId,
         toAgentId: params.toAgentId,
+        ...(params.reason === undefined ? {} : { reason: params.reason }),
         sourceCutoffSeqInclusive: params.sourceCutoffSeqInclusive,
         ...(params.returningAgentLastSeenSeqInclusive === null
           ? {}
@@ -179,6 +183,9 @@ export function buildSessionAgentTransitionDividerPayload(
   // A refused message can be sent again after another model change; that change is a line of its own.
   const localId = buildSessionAgentTransitionDividerLocalId(sidecar.v === 1 ? params.submittedLocalId
     : `${params.submittedLocalId}:${createHash('sha256').update(JSON.stringify([sidecar.from, sidecar.to])).digest('hex').slice(0, 16)}`);
+  const message = sidecar.v === 2 ? SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE
+    : sidecar.reason === 'native_state_missing' ? SESSION_NATIVE_STATE_MISSING_TRANSITION_DIVIDER_MESSAGE
+    : SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE;
   const payload = {
     role: 'agent',
     content: {
@@ -186,7 +193,7 @@ export function buildSessionAgentTransitionDividerPayload(
       id: localId,
       data: {
         type: 'message',
-        message: sidecar.v === 1 ? SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE : SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
+        message,
         [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: sidecar,
         ...('poolSwitch' in params && params.poolSwitch ? { [MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY]: params.poolSwitch } : {}),
       },

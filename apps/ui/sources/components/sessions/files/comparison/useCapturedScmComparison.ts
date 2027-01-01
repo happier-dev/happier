@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { hasProjectedActiveTurnV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import type { ScmComparison } from '@happier-dev/protocol/scm/comparison';
@@ -91,6 +93,10 @@ export function useCapturedScmComparison(params: Readonly<{
     // the same pinned index/file read as a capture opened without a saved result.
     const readyKnown = knownFileNeedsHydration ? null : known;
     const pinnedComparisonId = comparisonId ?? known?.id;
+    const liveTurnId = !pinnedComparisonId && params.comparison.kind === 'turnCheckpoint' ? params.comparison.turnId : undefined;
+    const awaitingTurn = useSessionSelector(liveTurnId ? sessionId ?? '' : '', liveTurnId ? scope?.serverId ?? params.serverId : undefined,
+        session => !!liveTurnId && session?.latestTurnId === liveTurnId && hasProjectedActiveTurnV1(session.latestTurnStatus));
+    const active = params.active !== false && !awaitingTurn;
     const selectorKey = scmComparisonKey(pinnedComparisonId ? { ...params.comparison, comparisonId: pinnedComparisonId } : params.comparison);
     const workspaceKey = capturedScmWorkspaceKey(params.host);
     const selectedKey = JSON.stringify([scope?.serverId, scope?.accountId, sessionId, identity.machineId, basePath, selectorKey, params.filePath, workspaceKey]);
@@ -126,6 +132,12 @@ export function useCapturedScmComparison(params: Readonly<{
     selectorRef.current = params.comparison;
     React.useEffect(() => {
         if (!binding?.isCurrent() || !scope || !machine || params.active === false || knownOnly || !sourceAvailable || !demandReady) return;
+        // A request made before the running status arrived may have cached missing evidence.
+        if (awaitingTurn) {
+            setState(previous => previous && (previous.comparison?.inventory.state === 'unavailable' || previous.error)
+                ? { key, comparison: null, page: null, error: null, loading: false } : previous);
+            return;
+        }
         const abort = new AbortController();
         requestLifetime.current = abort;
         const retirement = binding.onRetire(() => abort.abort());
@@ -190,11 +202,11 @@ export function useCapturedScmComparison(params: Readonly<{
         };
         void read();
         return cleanup;
-    }, [binding, scope?.serverId, scope?.accountId, key, machine?.machineId, machine?.basePath, sessionId, sourceAvailable, params.active, knownOnly, retryToken, demandReady]);
-    const visible = scope && state?.key === key ? state : null;
+    }, [binding, scope?.serverId, scope?.accountId, key, machine?.machineId, machine?.basePath, sessionId, sourceAvailable, params.active, awaitingTurn, knownOnly, retryToken, demandReady]);
+    const visible = !awaitingTurn && scope && state?.key === key ? state : null;
     const loadMore = React.useCallback(async () => {
         const abort = requestLifetime.current;
-        if (!scope || !binding || !abort || params.active === false || !demandReady || visible?.loading || !visible?.comparison || visible.page?.nextCursor == null) return;
+        if (!scope || !binding || !abort || !active || !demandReady || visible?.loading || !visible?.comparison || visible.page?.nextCursor == null) return;
         const current = () => !abort.signal.aborted && binding.isCurrent();
         const previous = visible.comparison;
         const cursor = visible.page.nextCursor;
@@ -219,7 +231,7 @@ export function useCapturedScmComparison(params: Readonly<{
             if (current()) setState(state => state?.key === key ? { ...state, loading: false,
                 error: { ...readCapturedComparisonError(error), failedPageLimit: limit } } : state);
         }
-    }, [scope, binding, visible, key, params.host, params.comparisonSessionId, params.active, demandReady]);
+    }, [scope, binding, visible, key, params.host, params.comparisonSessionId, active, demandReady]);
     const failedPageLimit = visible?.error?.failedPageLimit;
     const retry = React.useCallback(() => {
         if (failedPageLimit !== undefined) void loadMore();

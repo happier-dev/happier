@@ -12,14 +12,18 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
 import type { DeploymentVersionHistoryView } from './deploymentVersionViews';
-import { whoWords } from './versionWords';
+import { guardReadingWords, guardTitle } from './flagGuards';
+import { backWords, whoWords } from './versionWords';
 
 /** A change laid over the live page: what it changes, and the way back to the page to change it again. */
 export type FlagPageChange = Readonly<{ entries: readonly PageEditorEntry[]; onChange?: () => void; /** Shows the live page as different people get it. */ onLook?: () => void; onMakePartOfCode?: () => void; /** It couldn't be read; asks for it again. */ again?: () => void }>;
 
 export type FlagCodeLine = Readonly<{ path: string; line: number; text: string }>;
 
-function historyWords({ kind, audience }: DeploymentVersionHistoryView): string {
+function historyWords({ kind, stepKind, audience }: DeploymentVersionHistoryView): string {
+    if (stepKind === 'stepGuardRestored') return audience && audience.share > 0 ? t('visitorVersions.histGuardShare', { count: audience.share }) : t('visitorVersions.histGuard');
+    if (stepKind === 'stepRestored' && audience) return backWords(audience);
+    if (stepKind === 'stepsEnded') return [...(audience ? [whoWords(audience)] : []), t('visitorVersions.histStepsEnded')].join(' · ');
     switch (kind) {
         case 'created': return t('visitorVersions.histCreated');
         case 'started': return t('visitorVersions.histStarted');
@@ -34,8 +38,15 @@ function historyWords({ kind, audience }: DeploymentVersionHistoryView): string 
     }
 }
 
+const NO_TITLES: ReadonlyMap<string, string> = new Map();
+
+/** Nobody pressed anything: what got worse stands where the name would. */
+function guardFacts({ guardReading }: DeploymentVersionHistoryView, titles: ReadonlyMap<string, string>): string {
+    return guardReading ? [guardTitle(guardReading.measure, titles), guardReadingWords(guardReading)].filter(Boolean).join(': ') : '';
+}
+
 /** Who changed a flag and when, and where the code asks for it or what it changes on the page. */
-export const FlagAbout = React.memo(function FlagAbout({ history, historyAgain, code, page, asked, flagKey, nowMs, onWhy }: Readonly<{
+export const FlagAbout = React.memo(function FlagAbout({ history, historyAgain, code, page, asked, flagKey, nowMs, onWhy, eventTitles = NO_TITLES }: Readonly<{
     history: readonly DeploymentVersionHistoryView[];
     /** It couldn't be read; asks for it again. */
     historyAgain?: () => void;
@@ -48,6 +59,8 @@ export const FlagAbout = React.memo(function FlagAbout({ history, historyAgain, 
     flagKey: string;
     nowMs: number;
     onWhy?: () => void;
+    /** The meaning people gave their events, by name. */
+    eventTitles?: ReadonlyMap<string, string>;
 }>) {
     const { theme } = useUnistyles();
     const [all, setAll] = React.useState(false);
@@ -63,10 +76,11 @@ export const FlagAbout = React.memo(function FlagAbout({ history, historyAgain, 
                     </View> : null}
                     {shown.map((entry, index) => (
                         <View key={entry.id} style={styles.entry}>
-                            <View style={styles.rail}><View style={styles.dot} />{index < shown.length - 1 ? <View style={styles.line} /> : null}</View>
+                            <View style={styles.rail}><View style={[styles.dot, entry.stepKind === 'stepGuardRestored' ? styles.dotWorse : null]} />{index < shown.length - 1 ? <View style={styles.line} /> : null}</View>
                             <View style={styles.words}>
                                 <Text variant="body" emphasis="medium" style={styles.title}>{historyWords(entry)}</Text>
-                                <Text variant="meta" style={styles.quiet}>{[entry.byName, formatMoment(entry.atMs, nowMs)].filter(Boolean).join(', ')}</Text>
+                                {entry.stepKind === 'stepGuardRestored' && entry.guardReading ? <Text variant="meta" style={styles.quiet}>{guardFacts(entry, eventTitles)}</Text> : null}
+                                <Text variant="meta" style={styles.quiet}>{[entry.stepKind === 'stepGuardRestored' ? null : entry.byName, formatMoment(entry.atMs, nowMs)].filter(Boolean).join(', ')}</Text>
                             </View>
                         </View>
                     ))}
@@ -108,6 +122,7 @@ const styles = StyleSheet.create((theme) => ({
     entry: { flexDirection: 'row', gap: theme.space.s12, alignSelf: 'stretch' },
     rail: { width: 9, alignItems: 'center' },
     dot: { width: 9, height: 9, borderRadius: 5, marginTop: theme.space.s14, backgroundColor: theme.colors.text.primary },
+    dotWorse: { backgroundColor: theme.colors.state.warning.foreground },
     line: { flex: 1, width: 1, marginBottom: -theme.space.s14, backgroundColor: theme.colors.border.divider },
     words: { flex: 1, paddingTop: theme.space.s8, paddingBottom: theme.space.s6 },
     changes: { alignSelf: 'stretch', marginTop: theme.space.s6 },

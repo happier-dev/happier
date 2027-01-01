@@ -266,6 +266,12 @@ describe('prepareExecuteSpawnSessionRequest Account-configured ACP resume admiss
                 kind: 'launch_error',
                 code: 'ACP_CATALOG_UNAVAILABLE',
                 message: 'The selected Custom ACP definition is unavailable.',
+                failureCause: {
+                    code: 'ACP_CATALOG_UNAVAILABLE',
+                    phase: 'client_start',
+                    failureReason: 'unknown',
+                    providerErrorCode: 'definition-not-found',
+                },
             },
         });
     });

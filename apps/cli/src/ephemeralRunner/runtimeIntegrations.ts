@@ -3,8 +3,7 @@ import { join } from 'node:path';
 import { resolvePlatformFromNodePlatform } from '@happier-dev/cli-common/agents';
 import { readHomeApplicationCarrierEligibilityFromEnv } from '@happier-dev/cli-common/homeEnrollment';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
-import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
+import { signRunnerActivationProgressUpdateV1, signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import type { RunnerLaunchManifestV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
 import { filterRunnerReviewedEnvironmentVariablesV1 } from '@happier-dev/protocol/ephemeralRunner/runnerEnvironment';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/protocol/ephemeralRunner/principal';
@@ -12,6 +11,7 @@ import { ExpectedMarketplaceListingV1Schema } from '@happier-dev/protocol/market
 import { BUILT_IN_REGISTRY_SOURCES_V1, RegistrySourceDescriptorV1Schema, registryMarketplaceSourceV1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
 
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { openTeamCredentialProviderBroker } from '@/api/client/providerBrokerApi';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
@@ -304,7 +304,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
   let activeConnection: ReturnType<typeof createEphemeralRunnerHttpControlConnection> | null = null;
   let activeRuntimeOrigin: string | null = null;
   const dependencies: EphemeralRunnerDependencies<RunnerLaunchManifestV1, Materialized, Preparation> = {
-    createConnection: async ({ home, binding, activationSecretKey, installation, signal }) => {
+    createConnection: async ({ home, binding, installation, signal }) => {
       const routeProfile = input.homeRouteProfile;
       const target = routeProfile && resolveHomeTargetFromDescriptor({ descriptor: home, authority: 'trusted_enrollment' });
       const acquired = routeProfile && target
@@ -330,9 +330,8 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               launchManifestCommitment,
               creatorTokenEpoch: binding.creatorTokenEpoch,
             },
-            activationSecretKey,
             installationSecretKey,
-          }),
+          }, signCliMachineInstallationMessage),
           createProgressProof: (phase) => signRunnerActivationProgressUpdateV1({
             payload: {
               v: 1,
@@ -343,9 +342,8 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               creatorTokenEpoch: binding.creatorTokenEpoch,
               phase,
             },
-            activationSecretKey,
             installationSecretKey,
-          }),
+          }, signCliMachineInstallationMessage),
           closeTransport: async () => {
             installationSecretKey.fill(0);
             await acquired.close();
@@ -399,7 +397,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       claim,
       manifest,
       launchManifestCommitment,
-      activationSecretKey,
       installationSecretKey,
       homeDirectory,
       preparation,
@@ -413,7 +410,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         claim,
         manifest,
         launchManifestCommitment,
-        activationSecretKey,
         installationSecretKey,
         preparation,
         projection,

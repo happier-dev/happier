@@ -26,6 +26,8 @@ export function projectQualifiedConnectedServiceAuthGroup(
 }
 
 export type ConnectedServiceProjectionSnapshot = Readonly<{
+  qualifiedGroups: readonly QualifiedConnectedAccountGroupV4[];
+  isQualifiedAccountConnected: (serviceId: string, accountId: string) => boolean;
   /** Legacy V2 compatibility projection for scalar runtime bindings. */
   projectsService: (serviceId: ConnectedAccountServiceKey) => boolean;
   groups: readonly ConnectedServiceProjectedAuthGroup[];
@@ -104,12 +106,14 @@ function credentialScopeKey(serviceId: ConnectedAccountServiceKey, profileId: st
 export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
   connectedServicesV2: unknown;
   connectedServiceCredentialRevisionsV1: unknown;
+  connectedAccountsV4?: unknown;
   connectedAccountGroupsV4?: unknown;
 }>): ConnectedServiceProjectionSnapshot {
   const profile = AccountProfileSchema.parse({
     id: 'connected-service-projection',
     connectedServicesV2: input.connectedServicesV2,
     connectedServiceCredentialRevisionsV1: input.connectedServiceCredentialRevisionsV1,
+    connectedAccountsV4: input.connectedAccountsV4,
     connectedAccountGroupsV4: input.connectedAccountGroupsV4,
   });
   const revisions = new Map(profile.connectedServiceCredentialRevisionsV1.flatMap((entry) => {
@@ -140,7 +144,12 @@ export function parseConnectedServiceProjectionSnapshot(input: Readonly<{
       || !group.members.some(member => 'teamCredential' in member)) return [];
     return [projectQualifiedConnectedServiceAuthGroup(group)];
   });
+  const connectedAccounts = new Set(profile.connectedAccountsV4.flatMap(account =>
+    account.status === 'connected' && account.revisionSemantics === 'revisioned'
+      ? [credentialScopeKey(buildQualifiedPluginContributionKey(account.ref.service), account.ref.accountId)] : []));
   return {
+    qualifiedGroups: profile.connectedAccountGroupsV4,
+    isQualifiedAccountConnected: (serviceId, accountId) => connectedAccounts.has(credentialScopeKey(serviceId, accountId)),
     projectsService: (serviceId) => {
       const service = parseQualifiedPluginContributionKey(serviceId);
       return service !== null && readBuiltInLegacyConnectedServiceIdForQualifiedService(service) !== null;

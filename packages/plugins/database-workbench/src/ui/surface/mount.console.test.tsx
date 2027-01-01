@@ -109,8 +109,10 @@ it.each([
         const sql = `${first}${spacing};
 ${second};`;
         const secondStart = first.length + 2;
-        const fields = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of $1"]')];
+        const fields = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label^="Value of $1"]')];
         const shown = () => fields().map(field => field.value);
+        const named = () => fields().map(field => field.getAttribute('aria-label'));
+        const leads = () => document.body.textContent!.split('sent separately from the statement').length - 1;
         const type = (index: number, value: string) => act(async () => {
             const field = fields()[index];
             if (!field) throw new Error(`Expected parameter field ${index}`);
@@ -125,6 +127,12 @@ ${second};`;
             console.setMode(journey === 'read caret' ? 'read' : 'write');
         });
         await type(0, 'alpha');
+        // Each of several statements heads its own values; a single one reads as it always did.
+        expect(leads()).toBe(1);
+        if (writes) {
+            expect(named()).toEqual(['Value of $1 · Line 1', 'Value of $1 · Line 2']);
+            expect(document.body.textContent).toContain(`Line 2${second}`);
+        } else expect(named().at(0)).toBe(journey === 'read caret' ? 'Value of $1' : 'Value of $1 · Line 1');
         if (journey === 'read caret') {
             await act(async () => control.press('Run'));
             expect(action.mock.lastCall?.[0].input).toMatchObject({ statement: operand(first, 'alpha') });
@@ -163,6 +171,7 @@ ${second};`;
             await edit(next);
             if (journey === 'insert a statement') {
                 expect.soft(shown()).toEqual(['', 'alpha', 'beta']);
+                expect.soft(named().at(-1)).toBe('Value of $1 · Line 3');
                 await select(inserted.length + 2, next.length);
             }
             await act(async () => control.press('Run'));

@@ -1,39 +1,43 @@
 import { useEffect, useRef, useState } from 'react';
-import { computeSha256HexDigest, decodeBase64, encodeBase64, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1 } from '@happier-dev/plugin-sdk/protocol';
+import { computeSha256HexDigest, decodeBase64, encodeBase64, isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, readArtifactOpenableContentBodyVersion } from '@happier-dev/plugin-sdk/protocol';
 import type { OpenableContentRef, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { previewOffice } from '../../formats/office.js';
 import { documentFailureCode, previewDocumentBytes, readDocumentBytes, type Preview } from '../../preview.js';
 import type { OfficePlace, OfficeSource } from '../address.js';
-import type { HostedOfficeFormat } from './readOfficeFile.js';
+import { readKeptWordReview, type HostedOfficeFormat, type KeptWordReview } from './readOfficeFile.js';
 import { OfficeEditResultSchema, OfficeInspectResultSchema, type OfficeChange, type OfficeInspectResult } from '../contracts.js';
 import { OFFICE_ACTION_REFS } from '../officeActionIds.js';
 import { rejectPassword } from '../password.js';
 import { createOfficeTyping } from '../typing/createOfficeTyping.js';
+import { typedWordsOnDevice } from '../typing/typedWords.js';
 import type { OfficeTyping } from '../typing/typing.js';
 import type { TrackedCopy, TrackedCopyFailure } from '../trackedCopy.js';
-import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeSelection } from '../viewer/adapter.js';
+import type { CreateOfficeAdapter, OfficeAdapter, OfficeFind, OfficeFontSubstitution, OfficeParagraphName, OfficeParts, OfficeRemarks, OfficeSelection } from '../viewer/adapter.js';
 
 export type OfficeDocumentOptions = {
     host: Pick<PluginUiHostApi, 'statOpenableContent' | 'readOpenableContent' | 'executeAction'>
-        & Partial<Pick<PluginUiHostApi, 'saveOpenableContent'>>;
+        & Partial<Pick<PluginUiHostApi, 'saveOpenableContent' | 'deviceState'>>;
     file: Readonly<{
         ref: OpenableContentRef;
-        source: OfficeSource;
+        /** Absent for a file that is only there to read. */
+        source?: OfficeSource;
         format: HostedOfficeFormat;
         changeId?: string;
-        beforeRef?: OpenableContentRef;
-        change?: OfficeChange;
+        /** Answers which change the newest version of a kept letter carries. */
+        reviewRef?: OpenableContentRef;
         authorName?: string;
         inspectArtifactReview?: true;
-        beforeFailure?: string;
         readOnlySnapshot?: true;
+        previousPictureMayRemain?: true;
     }>;
     container: HTMLElement | null;
     loadAdapter: () => Promise<CreateOfficeAdapter>;
     locale?: string;
     /** Stands over a paragraph as it was, inside the letter. */
     beforeLabel?: string;
+    /** What a comment's place in a letter is called for somebody who doesn't see the mark. */
+    remarksLabel?: string;
     makeTrackedCopy?: TrackedCopy;
     watchFile?: (listener: (changeId?: string) => void) => () => void;
 };
@@ -52,7 +56,8 @@ type Review = {
     change?: OfficeChange;
     code?: string;
     index: number;
-    busy: boolean;
+    /** What was pressed and is still being done. */
+    busy: ReviewOperation | null;
 };
 
 type TrackedCopyPointer = NonNullable<Extract<OfficeInspectResult, { kind: 'no_review' }>['trackedCopy']>;
@@ -64,14 +69,21 @@ const copyFailed = { status: 'failed' } as const;
 const empty = {
     computerAway: false,
     content: { status: 'loading' } as Content,
+    /** The kept file's newer version that couldn't be shown; `content` is the one before it. */
+    unshown: null as Readonly<{ code: string; sizeBytes?: number }> | null,
+    kept: {} as KeptWordReview,
     viewer: { status: 'loading' } as Viewer,
     selection: null as OfficeSelection | null,
+    /** What people wrote at the place that was pressed. */
+    remarks: null as OfficeRemarks | null,
+    remarksPlaceless: false,
     parts: null as OfficeParts | null,
     missingFonts: [] as readonly string[],
     fontSubstitutions: [] as readonly OfficeFontSubstitution[],
     review: null as Review | null,
     changedParagraph: null as Readonly<{ paragraph: number; name: OfficeParagraphName }> | null,
     settledEarlierVersionGone: false,
+    previousPictureMayRemain: undefined as true | undefined,
     typing: null as OfficeTyping | null,
     trackedCopy: null as TrackedCopyPointer | null,
     find: null as OfficeFind | null,
@@ -79,7 +91,12 @@ const empty = {
 
 type ReviewOperation = 'undo' | 'keep' | 'applyAgain';
 
-export function useOfficeDocument({ host, file, container, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel }: OfficeDocumentOptions) {
+function sourceAt(source: OfficeSource | undefined, revision: string | undefined): OfficeSource | undefined {
+    const version = source?.kind === 'artifact' && revision ? readArtifactOpenableContentBodyVersion(revision) : undefined;
+    return source?.kind === 'artifact' && version ? { ...source, revision: version } : source;
+}
+
+export function useOfficeDocument({ host, file, container, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel }: OfficeDocumentOptions) {
     const [state, setState] = useState(empty);
     const active = useRef<{
         adapter: () => OfficeAdapter | undefined;
@@ -89,29 +106,39 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         startViewer: () => Promise<void>;
         copyTrackedChanges: (pointer: TrackedCopyPointer) => Promise<TrackedCopySaveResult>;
     } | null>(null);
-    const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId,
-        file.beforeRef, file.change?.before.sha256, file.change?.after.sha256, file.inspectArtifactReview, file.beforeFailure]);
-    const options = useRef({ file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel });
-    options.current = { file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel };
+    const fileKey = JSON.stringify([file.ref, file.source, file.format, file.changeId, file.reviewRef,
+        file.inspectArtifactReview, file.previousPictureMayRemain]);
+    const options = useRef({ file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel });
+    options.current = { file, host, loadAdapter, makeTrackedCopy, watchFile, locale, beforeLabel, remarksLabel };
 
     useEffect(() => {
         if (!container) return;
         const { file, host, loadAdapter, watchFile } = options.current;
+        const workspaceDeck = file.format === 'pptx' && file.source?.kind === 'workspaceFile' ? file.source : undefined;
         const controller = new AbortController();
         const { signal } = controller;
         const cleanups: (() => void)[] = [];
         let adapter: OfficeAdapter | undefined;
         let typing: OfficeTyping | null = null;
         let typingEdition: AbortController | undefined;
+        const onDevice = file.source ? typedWordsOnDevice(host, file.source) : undefined;
+        const keepWords = () => onDevice?.flush();
         let openedRef = file.ref;
         let revision: string | undefined;
         let changeId = file.changeId;
         let review: Review | null = null;
         let observedSha256: string | undefined;
+        let kept: KeptWordReview = {};
+        let previousPictureMayRemain: true | undefined;
+        let pendingDeckInspection: Promise<void> | undefined;
         let opening: Promise<void> | undefined;
         let dirty = false;
         let computerAway = false;
-        let actionPending = false;
+        let actionPending: ReviewOperation | null = null;
+        /** The answered change of an Undo: its card stays until the words from before are drawn. */
+        let undoing: Review | null = null;
+        /** The version on which a kept file's change was undone, while the restored one is still on its way from the Home. */
+        let awaitsRestored: string | null = null;
         setState(empty);
 
         function publish(patch: Partial<typeof empty> | ((previous: typeof empty) => Partial<typeof empty>)) {
@@ -125,8 +152,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         }
 
         function lostWorkspaceConnection(code: string | undefined): boolean {
-            return file.source.kind === 'workspaceFile' && revision !== undefined
+            return file.source?.kind === 'workspaceFile' && revision !== undefined
                 && (isMachineRequestReachabilityFailureV1({ code }) || isMachineTransferReachabilityFailureCodeV1(code));
+        }
+
+        /** This kept file as the shown version, which a later one may have replaced since the page opened. */
+        function shownSource(): OfficeSource | undefined {
+            return sourceAt(file.source, revision);
         }
 
         function closeTyping() {
@@ -139,12 +171,20 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 (archive, signal) => previewOffice(file.format, archive, signal), signal)).catch(() => null);
         }
 
-        function adoptTypedEdition(edition: { bytes: Uint8Array; revision: string; ref: OpenableContentRef }) {
+        function publishPictureNotice(notice: true | undefined) {
+            previousPictureMayRemain = notice;
+            publish({ previousPictureMayRemain });
+        }
+
+        function adoptTypedEdition(edition: { bytes: Uint8Array; revision: string; ref: OpenableContentRef }, savedFrom?: string) {
             const sha256 = computeSha256HexDigest(edition.bytes);
+            if (savedFrom === undefined || savedFrom !== revision) previousPictureMayRemain = undefined;
+            if (savedFrom !== undefined && file.format === 'pptx') changeId = undefined;
             revision = edition.revision;
             openedRef = edition.ref;
             observedSha256 = sha256;
-            publish({ content: { status: 'ready', revision, sha256, preview: null }, trackedCopy: null });
+            publish({ content: { status: 'ready', revision: edition.revision, sha256, preview: null },
+                trackedCopy: null, previousPictureMayRemain });
             void makePreview(edition.bytes).then(preview => {
                 if (revision === edition.revision && observedSha256 === sha256) {
                     publish({ content: { status: 'ready', revision, sha256, preview } });
@@ -156,7 +196,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
 
         function showReview(next: Review | null) {
             review = next?.state === 'could_not_check' && !changeId ? null : next;
-            publish({ review });
+            publish({ review: review ?? undoing });
             const change = next?.state === 'prepared' ? next.change : undefined;
             const gone = file.format === 'docx' && change?.notices.includes('earlier_version_gone');
             const place = next && change?.changes[next.index]?.place;
@@ -169,22 +209,53 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             ] : []);
         }
 
-        async function inspectReview(requested: string | undefined) {
-            if (signal.aborted || file.readOnlySnapshot || computerAway) return;
+        function inspectReview(requested: string | undefined) {
+            const inspection = readReview(requested);
+            if (!workspaceDeck) return inspection;
+            // The refresh loop serializes inspections. A typed save can share this one.
+            pendingDeckInspection = inspection.finally(() => { pendingDeckInspection = undefined; });
+            return pendingDeckInspection;
+        }
+
+        /** Which change the letter shown now carries. */
+        async function readKeptReview() {
+            const source = shownSource();
+            if (!file.reviewRef || source?.kind !== 'artifact') return;
+            const inspected = revision;
+            const named = await readDocumentBytes(host, file.reviewRef, signal);
+            if (signal.aborted || revision !== inspected || named.status !== 'ready') return;
+            const value: unknown = JSON.parse(new TextDecoder().decode(named.bytes));
+            kept = value && typeof value === 'object' ? readKeptWordReview(value, source, file.ref) : {};
+            publish({ kept });
+        }
+
+        async function readReview(requested: string | undefined) {
+            if (signal.aborted || !file.source || file.readOnlySnapshot || computerAway) return;
             const artifact = file.source.kind === 'artifact';
-            if (artifact && (!file.inspectArtifactReview || !file.change || file.change.after.sha256 !== observedSha256)) return;
+            const keptWord = artifact && file.format === 'docx';
+            if (keptWord) await readKeptReview().catch(() => undefined);
+            if (signal.aborted || (artifact && !file.inspectArtifactReview)) return;
+            if (keptWord && kept.change?.after.sha256 !== observedSha256) {
+                changeId = undefined;
+                if (review) showReview(null);
+                return;
+            }
             const previous = changeId;
-            const selectedChange = requested || (artifact ? file.change?.changeId : undefined);
+            const source = shownSource() ?? file.source;
+            const selectedChange = requested || (artifact ? kept.change?.changeId : undefined);
             const inspectedSha256 = observedSha256;
             try {
                 const result = OfficeInspectResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.inspect, {
-                    source: file.source, ...(selectedChange ? { changeId: selectedChange } : {}),
+                    source, ...(selectedChange ? { changeId: selectedChange } : {}),
                     ...(inspectedSha256 ? { observedSha256: inspectedSha256 } : {}),
                 }, { signal }));
                 if (signal.aborted || changeId !== previous || observedSha256 !== inspectedSha256) return;
                 if (computerAway || (result.kind === 'review' && result.state === 'could_not_check'
                     && lostWorkspaceConnection(result.code))) return;
                 publish({ trackedCopy: !artifact && 'trackedCopy' in result ? result.trackedCopy ?? null : null });
+                if (result.kind === 'no_review' || result.kind === 'review' && result.state !== 'could_not_check') {
+                    publishPictureNotice(result.previousPictureMayRemain);
+                }
                 if (result.kind === 'no_review') {
                     publish({ settledEarlierVersionGone: result.notices?.includes('earlier_version_gone') === true });
                     changeId = artifact ? undefined : result.trackedCopy?.changeId;
@@ -195,16 +266,16 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 let change = result.change ?? review?.change;
                 const index = change && review?.change?.changeId === change.changeId ? review.index : 0;
                 changeId = change?.changeId ?? selectedChange ?? previous;
-                if (artifact && result.state === 'prepared' && change) {
-                    const gone = change.notices.includes('earlier_version_gone') || file.beforeFailure === 'earlier_version_gone';
+                if (keptWord && result.state === 'prepared' && change) {
+                    const gone = change.notices.includes('earlier_version_gone') || kept.beforeFailure === 'earlier_version_gone';
                     if (gone && !change.notices.includes('earlier_version_gone')) {
                         change = { ...change, notices: [...change.notices, 'earlier_version_gone'] };
                     }
                     if (!gone) {
-                        let code: string | undefined = file.beforeFailure ?? 'version_mismatch';
-                        if (file.beforeRef && file.change?.before.sha256 === change.before.sha256
-                            && file.change?.before.revision === change.before.revision) {
-                            const earlier = await readDocumentBytes(host, file.beforeRef, signal);
+                        let code: string | undefined = kept.beforeFailure ?? 'version_mismatch';
+                        if (kept.beforeRef && kept.change?.before.sha256 === change.before.sha256
+                            && kept.change?.before.revision === change.before.revision) {
+                            const earlier = await readDocumentBytes(host, kept.beforeRef, signal);
                             if (signal.aborted || changeId !== change.changeId || observedSha256 !== inspectedSha256) return;
                             code = earlier.status === 'ready'
                                 ? computeSha256HexDigest(earlier.bytes) === change.before.sha256 ? undefined : 'version_mismatch'
@@ -227,51 +298,93 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             }
         }
 
+        /** Words somebody typed keep the opened version in place. An Undo is drawn at once: the words come back from the device after it. */
+        function typingStays(newest: string) {
+            const { drafts, onlyHere } = typing?.get() ?? {};
+            if (actionPending === 'undo' && onDevice && drafts?.length && !onlyHere) {
+                keepWords();
+                return false;
+            }
+            return typing?.fileChanged(newest) === true;
+        }
+
+        /** A kept file that is already drawn keeps its last version when the next one can't be shown. The App ends the page of one this person may no longer read. */
+        function keepsShown(code: string, sizeBytes?: number) {
+            if (file.source?.kind !== 'artifact' || revision === undefined || code === 'cancelled') return false;
+            publish({ unshown: { code, ...(sizeBytes === undefined ? {} : { sizeBytes }) } });
+            return true;
+        }
+
         async function openEdition(requested: string | null) {
             const result = await readDocumentBytes(host, openedRef, signal,
-                observed => observed === revision || typing?.fileChanged(observed) === true);
+                observed => observed === revision || typingStays(observed));
             if (signal.aborted) return;
             if (result.status === 'unavailable' && lostWorkspaceConnection(result.code)) {
                 setComputerAway(true);
                 return;
             }
             setComputerAway(false);
-            if (result.status === 'unchanged') return inspectReview(requested ?? changeId);
+            // The file moved on between its two answers, and the page was told: the next look is already asked for.
+            if (result.status === 'changed' && dirty) return;
+            if (result.status === 'unchanged') {
+                publish({ unshown: null });
+                // The words that were typed already met the restored version, and it was opened for them.
+                if (awaitsRestored !== null && revision !== awaitsRestored) endOperation();
+                return inspectReview(requested ?? changeId);
+            }
             if (result.status !== 'ready') {
+                if (keepsShown('code' in result && result.code ? result.code : result.status, result.status === 'tooLarge' ? result.sizeBytes : undefined)) return;
                 if (typing?.get().drafts.length) return;
                 closeTyping();
                 observedSha256 = undefined;
+                previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: 'code' in result && result.code ? result.code : result.status,
                     ...(result.status === 'tooLarge' ? { sizeBytes: result.sizeBytes } : {}) },
-                    selection: null, typing: null, trackedCopy: null, viewer: { status: 'loading' } });
+                    selection: null, remarks: null, remarksPlaceless: false, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
-            if (typing?.fileChanged(result.revision)) return;
+            if (typingStays(result.revision)) return;
 
             try {
                 rejectPassword(result.bytes);
             } catch (error) {
+                if (keepsShown(documentFailureCode(error, 'unsupported'))) return;
                 closeTyping();
                 observedSha256 = undefined;
+                previousPictureMayRemain = undefined;
                 publish({ content: { status: 'failed', code: documentFailureCode(error, 'unsupported') },
-                    selection: null, typing: null, trackedCopy: null, viewer: { status: 'loading' } });
+                    selection: null, remarks: null, remarksPlaceless: false, typing: null, trackedCopy: null, previousPictureMayRemain: undefined, viewer: { status: 'loading' } });
                 revision = undefined;
                 return inspectReview(requested ?? changeId);
             }
             const sha256 = computeSha256HexDigest(result.bytes);
             const preview = await makePreview(result.bytes);
             if (signal.aborted) return;
-            if (typing?.fileChanged(result.revision) || result.revision === revision) return;
+            if (typingStays(result.revision) || result.revision === revision) return;
             closeTyping();
             revision = result.revision;
             observedSha256 = sha256;
+            const shown = shownSource();
+            previousPictureMayRemain = shown?.kind !== 'artifact' || file.source?.kind === 'artifact' && shown.revision === file.source.revision
+                ? file.previousPictureMayRemain : undefined;
             publish(previous => ({
+                unshown: null,
                 content: { status: 'ready', revision: result.revision, sha256, preview },
-                viewer: file.format === 'docx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
-                selection: null, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
+                viewer: file.format !== 'xlsx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
+                selection: null, remarks: null, remarksPlaceless: false, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
+                previousPictureMayRemain,
             }));
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);
+            if (awaitsRestored !== null) endOperation();
+        }
+
+        function endOperation() {
+            awaitsRestored = null;
+            actionPending = null;
+            undoing = null;
+            if (review?.busy) showReview({ ...review, busy: null });
+            else publish({ review });
         }
 
         /** The edition the viewer didn't open, kept for "Try again". */
@@ -282,20 +395,43 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (!adapter) {
                     const create = await loadAdapter();
                     if (signal.aborted) return;
-                    adapter = create(container!, { signal, beforeLabel: options.current.beforeLabel, onMissingFonts: fonts => publish({
+                    adapter = create(container!, { signal, beforeLabel: options.current.beforeLabel, remarksLabel: options.current.remarksLabel, onMissingFonts: fonts => publish({
                         missingFonts: fonts.map(font => typeof font === 'string' ? font : font.wanted),
                         fontSubstitutions: fonts.filter((font): font is OfficeFontSubstitution => typeof font !== 'string'),
                     }) });
                     cleanups.push(adapter.onSelect(selection => publish({ selection })),
-                        adapter.onParts(parts => publish({ parts })));
+                        adapter.onParts(parts => publish({ parts })),
+                        ...adapter.onRemarks ? [adapter.onRemarks((remarks, remarksPlaceless) => publish({ remarks, remarksPlaceless }))] : []);
                 }
                 await adapter.open(edition.bytes);
                 if (signal.aborted || revision !== edition.revision) return;
-                if (!file.readOnlySnapshot && adapter.read && adapter.following) {
+                if (onDevice && !file.readOnlySnapshot && adapter.read && adapter.following) {
+                    const typedWords = host.saveOpenableContent ? await onDevice.read() : null;
+                    if (signal.aborted || revision !== edition.revision) return;
                     typingEdition = new AbortController();
+                    const typingSignal = typingEdition.signal;
                     typing = createOfficeTyping({ ...edition, adapter: { ...adapter, read: adapter.read, following: adapter.following },
                         host, ref: openedRef, locale: options.current.locale ?? Intl.DateTimeFormat().resolvedOptions().locale,
-                        signal: typingEdition.signal, canWrite: () => !computerAway, onOpened: adoptTypedEdition });
+                        signal: typingSignal, canWrite: () => !computerAway, onOpened: adoptTypedEdition,
+                        replacementNotice: workspaceDeck && {
+                            async warns(before) {
+                                if (before.revision !== revision) return false;
+                                if (pendingDeckInspection) await pendingDeckInspection;
+                                return before.revision === revision && previousPictureMayRemain === true;
+                            },
+                            async prepareReplacement(before, after) {
+                                OfficeEditResultSchema.parse(await host.executeAction(OFFICE_ACTION_REFS.settle, {
+                                    source: workspaceDeck, typedSave: {
+                                        fromSha256: before.revision === revision && observedSha256
+                                            ? observedSha256 : computeSha256HexDigest(before.bytes),
+                                        toSha256: computeSha256HexDigest(after),
+                                    },
+                                }, { signal: typingSignal }));
+                            },
+                        },
+                        typedWords, onTyped: onDevice.keep });
+                    const typedAt = typedWords?.revision === edition.revision ? typedWords.words.at(-1)?.place : undefined;
+                    if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
                 }
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
@@ -346,20 +482,27 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 if (kind === 'undo' && (review.state !== 'prepared' || review.change?.notices.includes('earlier_version_gone'))) return;
                 if (kind === 'applyAgain' && review.state !== 'original') return;
                 const requested = changeId;
-                actionPending = true;
-                showReview({ ...review, busy: true });
+                const pressedOn = revision;
+                actionPending = kind;
+                showReview({ ...review, busy: kind });
                 try {
                     const result = OfficeEditResultSchema.parse(
-                        await host.executeAction(OFFICE_ACTION_REFS.edit, { changeId: requested, operation: { kind } }, { signal }),
+                        await host.executeAction(OFFICE_ACTION_REFS.settle, { changeId: requested, operation: { kind } }, { signal }),
                     );
                     if (signal.aborted || changeId !== requested) return;
                     if (result.kind === 'kept' || result.kind === 'undone') {
-                        changeId = result.kind === 'kept' && file.source.kind === 'workspaceFile' && file.format === 'docx'
+                        changeId = result.kind === 'kept' && file.source?.kind === 'workspaceFile' && file.format === 'docx'
                             ? requested : undefined;
+                        if (result.kind === 'undone') undoing = review;
                         showReview(null);
                     }
-                    if (result.kind === 'undone') publish({ trackedCopy: null });
+                    if (result.kind === 'undone') {
+                        previousPictureMayRemain = undefined;
+                        publish({ trackedCopy: null, previousPictureMayRemain });
+                    }
+                    if (result.kind === 'kept') publishPictureNotice(result.previousPictureMayRemain);
                     if (result.kind !== 'kept') await refresh();
+                    awaitsRestored = result.kind === 'undone' && file.source?.kind === 'artifact' && watchFile !== undefined && revision === pressedOn ? revision ?? null : null;
                 } catch (error) {
                     if (signal.aborted || changeId !== requested) return;
                     await refresh();
@@ -367,7 +510,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         const code = documentFailureCode(error, 'office_edit_unavailable');
                         if (lostWorkspaceConnection(code)) return;
                         const change = review.change;
-                        if (kind === 'undo' && file.source.kind === 'artifact' && code === 'not_found'
+                        if (kind === 'undo' && file.source?.kind === 'artifact' && code === 'not_found'
                             && !change.notices.includes('earlier_version_gone')) {
                             showReview({ ...review, code, change: { ...change, notices: [...change.notices, 'earlier_version_gone'] } });
                         } else {
@@ -375,8 +518,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                         }
                     }
                 } finally {
-                    actionPending = false;
-                    if (review?.busy) showReview({ ...review, busy: false });
+                    if (awaitsRestored === null) endOperation();
                 }
             },
             checkReview: () => refresh(),
@@ -392,13 +534,14 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                 const ref = openedRef;
                 let before: Uint8Array;
                 let after: Uint8Array;
-                if (file.source.kind === 'artifact') {
-                    if (!file.beforeRef || !file.change) return copyFailed;
+                if (file.source?.kind === 'artifact') {
+                    const { beforeRef, change } = kept;
+                    if (!beforeRef || !change) return copyFailed;
                     const [earlier, current] = await Promise.all([
-                        readDocumentBytes(host, file.beforeRef, signal),
+                        readDocumentBytes(host, beforeRef, signal),
                         readDocumentBytes(host, ref, signal),
                     ]);
-                    if (earlier.status !== 'ready' || computeSha256HexDigest(earlier.bytes) !== file.change.before.sha256
+                    if (earlier.status !== 'ready' || computeSha256HexDigest(earlier.bytes) !== change.before.sha256
                         || current.status !== 'ready' || current.revision !== expectedRevision
                         || computeSha256HexDigest(current.bytes) !== afterSha256) return copyFailed;
                     before = earlier.bytes;
@@ -425,8 +568,13 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             },
         };
         const unwatch = watchFile?.(id => { void refresh(id); });
+        container.ownerDocument.addEventListener('focusout', keepWords);
+        window.addEventListener('pagehide', keepWords);
         void refresh();
         return () => {
+            container.ownerDocument.removeEventListener('focusout', keepWords);
+            window.removeEventListener('pagehide', keepWords);
+            keepWords();
             active.current = null;
             controller.abort();
             closeTyping();
@@ -436,25 +584,31 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
         };
     }, [container, fileKey]);
 
-    const keptChange = file.source.kind === 'artifact' && state.content.status === 'ready'
-        && file.change?.after.sha256 === state.content.sha256 ? file.change : undefined;
+    const { kept } = state;
+    const keptChange = file.source?.kind === 'artifact' && state.content.status === 'ready'
+        && kept.change?.after.sha256 === state.content.sha256 ? kept.change : undefined;
     const keptNotices = keptChange?.notices ?? [];
-    const earlierVersionGone = (keptChange !== undefined && file.beforeFailure === 'earlier_version_gone') || keptNotices.includes('earlier_version_gone')
+    const earlierVersionGone = (keptChange !== undefined && kept.beforeFailure === 'earlier_version_gone') || keptNotices.includes('earlier_version_gone')
         || state.settledEarlierVersionGone || state.review?.change?.notices.includes('earlier_version_gone') === true;
-    const artifactCopy = keptChange && file.beforeRef ? {
+    const artifactCopy = keptChange && kept.beforeRef ? {
             changeId: keptChange.changeId, afterSha256: keptChange.after.sha256,
             hadPriorRevisions: keptNotices.includes('tracked_marks_present'),
         } : null;
     const trackedCopy = !makeTrackedCopy || !host.saveOpenableContent || earlierVersionGone
-        ? null : file.source.kind === 'artifact' ? artifactCopy : state.trackedCopy;
+        ? null : file.source?.kind === 'artifact' ? artifactCopy : state.trackedCopy;
     return {
         ...state,
+        /** The file as the version on the page. */
+        source: sourceAt(file.source, state.content.status === 'ready' ? state.content.revision : undefined),
         trackedCopy,
         earlierVersionGone,
         copyTrackedChanges: () => (trackedCopy ? active.current?.copyTrackedChanges(trackedCopy) : undefined) ?? Promise.resolve(copyFailed),
         showPart: (index: number) => active.current?.adapter()?.showPart(index) ?? Promise.resolve(),
         goTo: (place: OfficePlace) => active.current?.adapter()?.goTo(place) ?? Promise.resolve(),
         clearSelection: () => active.current?.adapter()?.clearSelection?.(),
+        openRemarks: () => active.current?.adapter()?.openRemarks?.(),
+        closeRemarks: () => active.current?.adapter()?.closeRemarks?.(),
+        followField: (field: HTMLElement | null) => active.current?.adapter()?.followField?.(field),
         previousChange: () => active.current?.showChange(shown => shown - 1) ?? Promise.resolve(),
         nextChange: () => active.current?.showChange(shown => shown + 1) ?? Promise.resolve(),
         showChange: (index: number) => active.current?.showChange(index) ?? Promise.resolve(),

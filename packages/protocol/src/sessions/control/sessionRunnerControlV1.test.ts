@@ -261,12 +261,12 @@ describe('session runner control contract', () => {
       sessionId: 'sess_123',
       reasonCode: 'unknown_reason',
     }).success).toBe(false);
-    expect(schema.safeParse({
+    expect(schema.parse({
       ok: true,
       status: 'restarted',
       sessionId: 'sess_123',
       previous: { executablePath: '/Users/alice/.happier/cli-dev/versions/1.0.0/happier' },
-    }).success).toBe(false);
+    })).toEqual({ ok: true, status: 'restarted', sessionId: 'sess_123', previous: {} });
   });
 
   it('accepts bulk planned restart results with count fields', () => {
@@ -479,12 +479,12 @@ describe('session runner control contract', () => {
         commandHash: 'private',
       },
     }).success).toBe(false);
-    expect(v2Schema.safeParse({
+    expect(v2Schema.parse({
       v: 2,
       state,
       runnerProcessIdentity: null,
       components: [],
-    }).success).toBe(false);
+    })).toEqual({ v: 2, state, runnerProcessIdentity: null });
   });
 
   it('allows session-runner runtime state in the canonical session metadata field', () => {

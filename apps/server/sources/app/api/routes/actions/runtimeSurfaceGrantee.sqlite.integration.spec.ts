@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -47,7 +48,7 @@ it.each(['plain', 'e2ee'] as const)('issues requester-bound Browser and Computer
             happyCliVersion: 'test', homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }) : 'encrypted-metadata',
         dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')
             : sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: owner.keys.publicKey, randomBytes: nacl.randomBytes }),
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
+        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
     const grant = () => inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,

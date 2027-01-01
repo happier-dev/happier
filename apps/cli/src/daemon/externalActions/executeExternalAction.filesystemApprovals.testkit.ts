@@ -1,4 +1,9 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -25,7 +30,7 @@ import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/a
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
   MachineUpdateOperationProtocolCapabilitiesResponseV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -87,6 +92,8 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createArtifactOwnerRecipientFixture, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema }
+  from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -272,8 +279,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         source: { kind: 'command', command: `${JSON.stringify(process.execPath)} -e "setInterval(() => {}, 1000)"` } } } }));
   }
   await writeFile(join(directory, 'outside'), 'outside unchanged');
-  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_MACHINE_RPC_WORKING_DIRECTORY',
-    'HAPPIER_ACTIONS_SETTINGS_V1']);
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_MACHINE_RPC_WORKING_DIRECTORY']);
   env.patch({ HAPPIER_HOME_DIR: join(directory, 'srv_n2'), HAPPIER_ACTIVE_SERVER_ID: 'srv_n2',
     HAPPIER_SERVER_URL: 'https://home.example.test',
     // A Machine-only shell uses the host's default directory, outside the
@@ -303,9 +309,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     serverUrl: 'https://home.example.test', webappUrl: 'https://home.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 } } }));
   await writeStoredCredentialsForServerId('srv_n2', credentials);
   const installation = await readOrCreateInstallationIdentity();
-  const sourceKeys = tweetnacl.sign.keyPair();
+  const sourceKeys = installationKeyPairFixture();
   const sourceInstallation = { version: 1 as const, installationId: 'source-installation', createdAt: 1,
-    publicKey: Buffer.from(sourceKeys.publicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') };
+    publicKey: Buffer.from(sourceKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') };
   const rpcInstallation = new AsyncLocalStorage<typeof installation>();
   const deploymentRuntime = cliPolicy?.deploymentRuntimeMachine
     ? { machineId: 'remote-runtime', installation: sourceInstallation } : undefined;
@@ -313,7 +319,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   // The in-memory source installation has no identity file, so each computer's X-Wing key comes from its own signer here.
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
   const privateKey = Buffer.from(installation.privateKey, 'base64url');
-  const publicKey = Buffer.from(installation.publicKey, 'base64url');
+  const publicKey = Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url');
   const target = { kind: 'machine' as const, machineId: 'machine' };
   const ref = { id: 'workspace', serverId: homeId, machineId: worker && !sameMachineWorker ? 'source-machine' : target.machineId, rootPath, projectKey: 'project', createdAtMs: 1 };
   const workerRoot = join(directory, 'worker');
@@ -521,6 +527,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (path === '/v2/account/settings') return { status: 200, data: { content: protectedMoveCredentials ?? guestAsks(options?.headers)
       ? prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: (protectedMoveCredentials ?? guestCredentials)!, raw: accountSettings, envelopeKind: 'encrypted' })
       : { t: 'plain', v: accountSettings }, version: 1 } };
+    // These Accounts have no Connected Account purpose bindings. Finite processes
+    // verify that absence in the requester's Home before starting the command.
+    if (path === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return { status: 200,
+      data: ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' }) };
     if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
     if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200,
       data: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }) };
@@ -535,7 +545,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       id: deploymentRuntime.machineId, kind: 'persistent', active: true, metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, installationId: sourceInstallation.installationId,
       ...installationKeysAnswerFixture(sourceInstallation, sourceInstallation.installationId),
-      installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(sourceKeys.ed25519PublicKey).toString('base64'),
       revokedAt: null, replacedByMachineId: null, ...publishedMachineContent('source') } } };
     if (worker && path === '/v1/machines/source-machine') return { status: 200, data: { machine: { id: ref.machineId,
       kind: 'persistent', active: true,
@@ -545,7 +555,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
       installationId: 'source-installation', revokedAt: null, replacedByMachineId: null,
       ...installationKeysAnswerFixture(sourceInstallation, sourceInstallation.installationId),
-      installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(sourceKeys.ed25519PublicKey).toString('base64'),
       ...publishedMachineContent('source') } } };
     if (cliPolicy?.machineUnshared && path === '/v1/machines/machine') return { status: 404, data: { error: 'machine_not_found' } };
     if (path === '/v1/machines/machine') return { status: 200, data: { machine: { id: 'machine', kind: 'persistent', active: true,
@@ -553,7 +563,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         : { metadata: protectedMoveCredentials ? null : encodePlainMachineStoredContent({ host: target.machineId,
           platform: process.platform, arch: process.arch, happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory }) }),
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-      installationId: installation.installationId, ...installationKeysAnswerFixture(installation, installation.installationId), installationPublicKey: publicKey.toString('base64'),
+      installationId: installation.installationId, ...installationKeysAnswerFixture(installation, installation.installationId),
       revokedAt: null, replacedByMachineId: null, ...publishedMachineContent('worker') } } };
     if (path === '/v1/machines') return { status: 200, data: [{ id: 'machine', active: true, kind: 'persistent',
       installationId: installation.installationId, revokedAt: null, replacedByMachineId: null, ...publishedMachineContent('worker') },
@@ -576,7 +586,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       : serviceAction ? { localServices: { enabled: true,
       inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true, terminate: { enabled: true } }, managed: { enabled: true }, preview: { enabled: true } },
       browser: { enabled: true, viewTargets: { enabled: true } } } : {},
-      capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+      capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: homeId } } });
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     const path = new URL(String(url)).pathname;
@@ -767,9 +777,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     if (worker && path.endsWith('/admission/verify')) {
       const destination = body && typeof body === 'object' && Reflect.get(body, 'workspaceSyncSourceRouting')
         && path.includes('/machine/') ? { machineId: ref.machineId, installationId: sourceInstallation.installationId,
-          installationPublicKey: sourceInstallation.publicKey } : undefined;
+          installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(sourceInstallation) } : undefined;
       return { status: 200, data: { v: 1, ok: true, ...(destination ? { destinationInstallation: destination,
-        destinationRecipient: (({ installationPublicKey: _named, ...recipient }) => recipient)(
+        destinationRecipient: (({ installationMlDsa65PublicKey: _named, ...recipient }) => recipient)(
           installationKeysAnswerFixture(sourceInstallation, sourceInstallation.installationId)),
         receivingMachineAdmission: { actorAccountId: 'account', custodianAccountId: sourceAccountId, machineId: destination.machineId,
           installationId: destination.installationId, role: 'manage', encryptionMode: 'plain' } } : {}) } };
@@ -1059,7 +1069,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             requesterAccountContext: execution.authorization.requesterAccountContext, workspaceSyncSourceRouting: packet.workspaceSyncSourceRouting,
             effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
             event: SOCKET_RPC_EVENTS.CALL, method: packet.method, requestId: packet.requestId, params: packet.params,
-            signature: execution.machineSignature, publicKey: Buffer.from(signer.publicKey, 'base64url') })).toBe(true);
+            signature: execution.machineSignature, publicKey: Buffer.from(readInstallationMlDsa65PublicKey(signer), 'base64url') })).toBe(true);
           if (packet.method.endsWith(':' + RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN)) {
             sourcePreparationDeliveryFailure?.();
           }
@@ -1112,7 +1122,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
             ...(execution.deploymentChildRouting ? { deploymentChildRouting: execution.deploymentChildRouting } : {}),
             ...(execution.managedAdmission ? { managedAdmission: execution.managedAdmission } : {}),
             method: packet.method, requestId: packet.requestId!, params: packet.params,
-            signature: execution.machineSignature, publicKey: Buffer.from(signer.publicKey, 'base64url') })).toBe(true);
+            signature: execution.machineSignature, publicKey: Buffer.from(readInstallationMlDsa65PublicKey(signer), 'base64url') })).toBe(true);
           const result = await rpcInstallation.run(receiverInstallation, () => receiver.handleRequest({
             method: packet.method, params: packet.params, requestId: packet.requestId,
             callerAuthority: resolveExternalActionRootInvocationAuthority(execution.authorization), machineAdmission: receiverAdmission,
@@ -1192,7 +1202,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   });
   const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
   const settings = createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(accountSettings),
-    allowEnvironmentOverride: false });
+    });
   const params = { token, credentials, sessionId: '', mode: 'plain' as const, ctx: null, serverId: 'srv_n2', serverIdentityId: homeId,
     serverHttpBaseUrl: 'https://home.example.test', actionsSettingsProvider: settings,
     externalActionMachineInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: privateKey };
@@ -1446,7 +1456,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     }
     copies = 0;
   }
-  const runtimeActionExecute = api.createBrowserRuntimeActionExecutor();
+  const runtimeActionExecute = api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor);
   if (actionId === 'machines.agents.list') {
     pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
       controller: pluginReloadController,
@@ -1817,13 +1827,14 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const serverFeaturesSnapshot = features ?? await api.getServerFeaturesSnapshot({ refresh: true });
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runtime.controlPort, controlToken: runtime.controlToken, machineId: target.machineId, accountId: 'account' });
-      // Standalone MCP receives its presentation policy through the command's environment snapshot.
-      env.patch({ HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify(accountSettings.actionsSettingsV1) });
-      const { mcp } = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createExternalMcpServer({
-        credentials: cliCredentials, machineId: target.machineId,
-        ...(installedDaemon ? {} : { daemonControlTarget: null }),
-        serverFeaturesSnapshot,
-      }));
+      const { mcp } = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => {
+        publishAccountActionSettings(cliCredentials.token, settings.getActionsSettings());
+        return createExternalMcpServer({
+          credentials: cliCredentials, machineId: target.machineId,
+          ...(installedDaemon ? {} : { daemonControlTarget: null }),
+          serverFeaturesSnapshot,
+        });
+      });
       const client = new Client({ name: 'managed-service-stop', version: '1' });
       const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
       await mcp.connect(serverTransport); await client.connect(clientTransport);
@@ -2262,7 +2273,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
               requesterAccountContext: sealed.requesterAccountContext, effectActionId: actionId,
               target: moveTarget, installationId: moveInstallation.installationId, event: SOCKET_RPC_EVENTS.CALL,
               method, requestId: 'move-child', params, signature: execution.machineSignature,
-              publicKey: Buffer.from(moveInstallation.publicKey, 'base64url') })).toBe(true);
+              publicKey: Buffer.from(readInstallationMlDsa65PublicKey(moveInstallation), 'base64url') })).toBe(true);
             // Home delivery is the network boundary. Receiver admission, private
             // opener, registrar, Action context, factory and eligibility stay real.
             const packet: RpcRequest = { method, requestId: 'move-child',

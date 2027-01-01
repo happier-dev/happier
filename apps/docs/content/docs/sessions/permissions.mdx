@@ -78,6 +78,24 @@ Older clients and stored session metadata can still use `read-only`, `safe-yolo`
 
 In a session, open the **permission chip** (shield) and pick a mode. The picker shows a short description of each mode; agent and runtime behavior can still narrow or reinterpret the selected intent.
 
+### Choose how much agents ask
+
+In 0.3 development builds, the same shield also holds **How much agents ask**, below the agent's own permission mode. It covers what an agent does through Happier: starting another session, saving a Workflow, changing a Task.
+
+- **Ask me** asks before it changes anything.
+- **Ask me for important things** lets the agent work and asks when it matters. This is what a new session uses until you choose something else.
+- **Run on its own** doesn't stop to ask.
+
+Before a start you can also choose it under **+ → Options**, where it stands with what you hear from the agent. A Bot's settings offer it under **Add a setting**. All of them change the same choice.
+
+**Run on its own** lifts no limit. Deleting, sharing with other people, a review your Team requires and your spending limits keep their own rules.
+
+Each choice brings the agent's matching permission mode: **Auto** for **Run on its own**, **Default** for the other two. What a mode does can differ between agents. If you then pick a mode yourself, that mode counts.
+
+In a running session the choice counts at once, and the agent's own mode follows with your next message. The picker shows **Own rules** when the session follows an approval profile or a mode that was set on its own, or when you already answered a question for the whole session.
+
+**Start as** shows what a new session begins with and where it comes from, such as a Preset or your Team. If you allowed an Action for agents under your Action settings, it goes ahead under **Ask me** too, and **Start as** names it.
+
 ### Set defaults for new sessions
 
 Open **Settings → Permissions** (under **Sessions & behavior**) to manage your defaults in one place:
@@ -213,6 +231,8 @@ uses next.
 ### Codex
 
 Codex can run via **App Server** (default, resumable), **ACP** (optional, resumable), or **MCP** (fresh sessions only). Permissions remain the primary control: Happier maps your selected permission intent to the closest native approval and sandbox policy for the active Codex backend. If model selection is not shown in the app for your Codex session, you can still set it via the CLI when supported.
+
+In 0.3 development, for a Session owner's Default turn on Codex App Server, commands inside the native workspace sandbox can run without approval. Codex asks before granting an escape. With the native sandbox off, commands still require approval.
 
 ### Devin (experimental)
 

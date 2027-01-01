@@ -5,7 +5,7 @@ import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 
@@ -16,7 +16,7 @@ it.each(['denied', 'transport', 'malformed', 'cancelled'] as const)(
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester', provenance: {
         v: 1, kind: 'account', authority: 'present_user',
     } })).toString('base64url')}.signature`;
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1 } }),
         settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey });
     let admissions = 0;
@@ -67,7 +67,7 @@ it.each(['asleep', 'running', 'manual', 'local', 'passive', 'waived', 'profile-a
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', provenance: {
         v: 1, kind: 'account', authority: 'present_user',
     } })).toString('base64url')}.signature`;
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     const settings = mode === 'waived' ? setActionApprovalOverride({ settings: ActionsSettingsV1Schema.parse({ v: 1 }),
         actionId: 'machines.managed.power.set', surface: 'agent', approvalRequired: false }) : ActionsSettingsV1Schema.parse({ v: 1 });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({ actionsSettingsV1: settings }),

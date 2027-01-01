@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { execFileSync } from 'node:child_process';
 import { inspect } from 'node:util';
 import Fastify from 'fastify';
@@ -50,7 +51,9 @@ import { keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterS
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { parseSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { isAcceptedWorkflowStep } from '@/daemon/workflows/heldWorkflowStepSession';
+import { readAcceptedWorkflowStep } from '@/daemon/workflows/heldWorkflowStepSession';
+import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { prepareHeldWorkflowSessionStart } from '@/daemon/workflows/heldWorkflowSessionStart';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
@@ -83,7 +86,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { configuration } from '@/configuration';
-import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { buildMachineRegistrationProof } from '@/daemon/identity/proof';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -322,12 +325,12 @@ describe('own-controller cold Restricted enrollment', () => {
         content: { v: 1 as const, name: 'Hosted job preset', setup: { scripts: [{ body: 'echo setup', affects: 'none' as const }] } } },
     };
 
-    const installationSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(23));
+    const installationSigner = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const installationSeed = new Uint8Array(32).fill(24);
     const opener = await createXWingDraft11Recipient(installationSeed);
     opener.secretKey.fill(0);
     const installation = { v: 1 as const, homeId: scope.homeId, accountId: account.id, machineId: 'controller-1',
-      installationId: 'installation-1', installationEd25519Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
+      installationId: 'installation-1', installationMlDsa65Pk: encodeBase64(installationSigner.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
     const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret,
       accountMlDsa65Pk: binding.mlDsa65Pk, randomBytes });
@@ -361,7 +364,7 @@ describe('own-controller cold Restricted enrollment', () => {
       signDelegation: (scope, teamControllerProof) => signRestrictedArmingDelegationV1({ scope, teamControllerProof,
         accountMlDsa65Pk: binding.mlDsa65Pk, recoverySecret, randomBytes }),
       requestAttestation: async scope => ({
-        ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: installationSigner.secretKey }),
+        ...await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: installationSigner.secretKey, contentRoot }),
         installation: installationBinding,
       }),
     });
@@ -371,15 +374,16 @@ describe('own-controller cold Restricted enrollment', () => {
     const claudeAccountContent = { kind: 'connectedService' as const, authenticationModeId: 'api-key',
       credentialRevision: await connectAccount(savedRevision, 'synthetic-claude-key'), payload: { v: 1 as const, values: { token: 'synthetic-claude-key' } } };
     const guestSeed = new Uint8Array(32).fill(30);
+    const guestSigner = installationKeyPairFixture(guestSeed);
     const guest = await createXWingDraft11Recipient(guestSeed);
     guest.secretKey.fill(0);
     const guestInstallation = { installationId: 'guest-installation',
-      installationEd25519Pk: encodeBase64(deriveEd25519KeyPair(guestSeed).publicKey, 'base64url'),
+      installationMlDsa65Pk: encodeBase64(guestSigner.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(guest.publicKey, 'base64url') };
     const placement = { runId: 'acquire-request-1', automationRunId: 'acquire-request-1', managedId: 'managed-same-account-1',
       machineId: deriveManagedRestrictedMachineIdV1({ ...scope, managedId: 'managed-same-account-1', installationId: guestInstallation.installationId }) };
     const input = { grant, accountBinding, controller: installation, installation: guestInstallation, placement,
-      installationEd25519SecretKey: installationSigner.secretKey, installationXWingSeed: installationSeed,
+      installationSecretKey: installationSigner.secretKey, installationXWingSeed: installationSeed,
       frozenInputs: { runId: placement.runId, automationRunId: placement.runId, definitionEnvelope: 'opaque-frozen-definition',
         triggerEvidenceEnvelope: null, triggerDefinitionEnvelope: null, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness },
       // Models a phone-paired controller: no recovery secret, but the Account's own content key.
@@ -388,7 +392,7 @@ describe('own-controller cold Restricted enrollment', () => {
     let issued: { token: string } | undefined;
     let delivery: Awaited<ReturnType<typeof sealManagedEnrollmentRestrictedGrant>> | undefined;
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: installation.installationId, publicKey: installation.installationEd25519Pk,
+      installationId: installation.installationId, publicKey: installation.installationMlDsa65Pk,
       privateKey: encodeBase64(installationSigner.secretKey, 'base64url'), createdAt: 1 });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationSeed.slice());
     vi.spyOn(installationXWing, 'readInstallationXWingPublicKey').mockResolvedValue(installation.installationXWingPk);
@@ -453,8 +457,8 @@ describe('own-controller cold Restricted enrollment', () => {
       installationId: guestInstallation.installationId, accountMlDsa65Pk: binding.mlDsa65Pk,
       accountXWingPk: binding.xWingDraft11Pk };
     const guestIdentity = { version: 1 as const, installationId: guestInstallation.installationId,
-      publicKey: guestInstallation.installationEd25519Pk,
-      privateKey: encodeBase64(deriveEd25519KeyPair(guestSeed).secretKey, 'base64url'), createdAt: 1 };
+      publicKey: encodeBase64(guestSigner.ed25519PublicKey, 'base64url'),
+      privateKey: encodeBase64(guestSigner.secretKey, 'base64url'), createdAt: 1 };
     vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(guestIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExists').mockResolvedValue(guestIdentity);
     vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(guestIdentity);
@@ -486,7 +490,7 @@ describe('own-controller cold Restricted enrollment', () => {
         id: installation.machineId, accountId: account.id, accessClass: 'full', metadata: '{}',
         signInId: 'signin-controller-1', active: true,
         installationId: installation.installationId,
-        installationPublicKey: Buffer.from(decodeBase64(installation.installationEd25519Pk, 'base64url')),
+        installationMlDsa65PublicKey: Buffer.from(decodeBase64(installation.installationMlDsa65Pk, 'base64url')),
         installationXWingPublicKey: Buffer.from(decodeBase64(installation.installationXWingPk, 'base64url')),
         installationBinding: installationBinding!,
       },
@@ -553,7 +557,7 @@ describe('own-controller cold Restricted enrollment', () => {
       homeId: scope.homeId, accountId: account.id, machineId: placement.machineId,
       accountSigningPublicKey: decodeBase64(binding.mlDsa65Pk, 'base64url'), delegated,
       identity: { installationId: guestInstallation.installationId,
-        installationPublicKey: decodeBase64(guestInstallation.installationEd25519Pk, 'base64url'),
+        installationMlDsa65PublicKey: decodeBase64(guestInstallation.installationMlDsa65Pk, 'base64url'),
         installationXWingPublicKey: decodeBase64(guestInstallation.installationXWingPk, 'base64url'),
         contentPublicKeyFingerprint: null, replacesMachineId: null } };
     expect(await verifyMachineInstallationBindingForRegistration(registrationInput)).toEqual(delivery.installationBinding);
@@ -607,7 +611,7 @@ describe('own-controller cold Restricted enrollment', () => {
         expect(await db.machine.findUnique({ where: { id: placement.machineId } })).toBeNull();
         await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
         // A correctly signed proof for a key that is not the Account's is refused too.
-        const foreignProof = buildInstallationProofForMachine({ identity: guestIdentity, machineId: placement.machineId, token: issued!.token,
+        const foreignProof = buildMachineRegistrationProof({ row: null, identity: guestIdentity, machineId: placement.machineId, token: issued!.token,
           contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(new Uint8Array(32).fill(99)),
           installationXWingPublicKey: guestInstallation.installationXWingPk });
         const foreignKey = await post({ ...payload, installationProof: foreignProof.installationProof,
@@ -1196,13 +1200,28 @@ describe('own-controller cold Restricted enrollment', () => {
       } });
       return outcome;
     };
+    const discussionsBefore = await db.discussion.count();
     const startResults = [];
     for (const probe of startProbes) startResults.push(await runSavedAction(probe));
     expect(startResults, JSON.stringify(startResults)).toEqual([
       ...['detached-run', 'detached-plan'].map(blockId => expect.objectContaining({ state: 'failed', blockId,
         reason: 'target_unavailable', targetUnavailableReason: 'detached_execution_unavailable' })),
-      expect.objectContaining({ state: 'failed', reason: 'target_unavailable' }),
+      expect.objectContaining({ state: 'succeeded' }),
     ]);
+    // With Home Discussions off, the direct ask records the refusal without starting anything.
+    const action = await db.workflowRunInvocation.findFirstOrThrow({
+      where: { runId: placement.runId, parentRecordId: { not: null }, lifecycle: 'completed' },
+    });
+    const openedAction = openWorkflowProgressStoredEnvelopeV1({
+      mode: 'e2ee', runDataKey: heldStart.runDataKey,
+      binding: { v: 1, purpose: 'invocation_progress', accountId: account.id, runId: placement.runId,
+        recordId: action.id, parentRecordId: action.parentRecordId, sequence: String(action.sequence),
+        memberOrdinal: String(action.memberOrdinal), attempt: String(action.attempt) },
+      envelope: parseWorkflowStoredContentEnvelopeV1(action.contentEnvelope),
+    });
+    expect(openedAction).toMatchObject({ kind: 'available',
+      content: { result: { status: 'pending', errorCode: 'unsupported_action' } } });
+    expect(await db.discussion.count()).toBe(discussionsBefore);
     expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
     omitAcceptedProject = true;
     try {
@@ -1527,6 +1546,13 @@ describe('own-controller cold Restricted enrollment', () => {
     const held = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, placement.runId, heldStart);
     const stepKey = `workflow:${placement.runId}:agent`;
     const prepareStep = async (credentials: StoredCredentials = held, runId = placement.runId, stepBlockId = 'agent') => {
+      const createRow = (id: string, blockId: string, kind: 'root' | 'step'): WorkflowInvocationBindingRowV1 => ({
+        index: { id, runId, sequence: kind === 'root' ? '1' : '2', parentRecordId: kind === 'root' ? null : 'root', memberOrdinal: '0',
+          attempt: '0', contentRevision: '0', lifecycle: 'running', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' },
+        progress: { kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: id, blockKind: kind,
+          invocationPath: { blockId, scope: [] }, attempt: '0' },
+      });
+      const recorded = new Map([['root', createRow('root', '$root', 'root')], ['agent', createRow('agent', stepBlockId, 'step')]]);
       const context = await createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>),
       undefined, async () => ({ machineAdmission: admissionHere, verifyMachineAdmissionCurrent: async () => true }))({
@@ -1541,8 +1567,13 @@ describe('own-controller cold Restricted enrollment', () => {
         serverIdentityId: scope.homeId, serverHttpBaseUrl: 'http://localhost', machineId: placement.machineId,
         installation: guestIdentity, isCurrent: async () => true,
         // What the step loop recorded, checked against the definition it opened.
-        isAcceptedStep: name => isAcceptedWorkflowStep({ runId, creationKey: name, materializedLeaves: [{ kind: 'step', blockId: 'agent' }],
-          readRecordedStep: id => id === 'agent' ? { progress: { blockKind: 'step', invocationPath: { blockId: stepBlockId, scope: [] } } } : undefined }) });
+        isAcceptedStep: async name => Boolean(await readAcceptedWorkflowStep({ runId, creationKey: name,
+          accepted: { definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+            kind: 'step', id: 'agent', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          }] }, inputs: {}, frozenChildren: {}, materializedLeaves: [{ sourceKey: '$root', kind: 'step', blockId: 'agent',
+            authoredWorkspace: { kind: 'inherit' }, selection: {}, executionTarget: { kind: 'session' } }] },
+          revisions: createWorkflowRunRevisionHistoryV1(async () => undefined),
+          readRecordedStep: id => recorded.get(id), readInvocation: async id => recorded.get(id) })) });
     };
     const launched = await launchStep(await prepareStep());
     if (!launched.ok) throw new Error(JSON.stringify(launched.result));

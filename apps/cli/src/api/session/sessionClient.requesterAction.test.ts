@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockSession } from '@/testkit/backends/sessionFixtures';
@@ -29,9 +29,9 @@ describe('installed Session requester Action ingress', () => {
     });
 
     it('admits the original private transition caller at the real Session input receiver without elevating its limits', async () => {
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(installation.secretKey).toString('base64url') });
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
             features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_transition' } },
@@ -85,9 +85,9 @@ describe('installed Session requester Action ingress', () => {
     });
 
     it('admits a current installed API transition without Account custody and enforces its captured grant', async () => {
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(installation.secretKey).toString('base64url') });
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
             features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_transition' } },
@@ -126,12 +126,12 @@ describe('installed Session requester Action ingress', () => {
         unconfiguredReceiver.registerHandler(SESSION_RPC_METHODS.SESSION_USER_MESSAGE_SEND, handleUserMessage);
         expect(await unconfiguredReceiver.handleRequest(packet)).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
         vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue({ version: 1,
-            installationId: 'replacement-installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+            installationId: 'replacement-installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(installation.secretKey).toString('base64url') });
         expect(await client.rpcHandlerManager.handleRequest({ ...packet, params: { ...request, localId: 'api-stale-installation' } }))
             .toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
         vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue({ version: 1,
-            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+            installationId: 'installation', createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(installation.secretKey).toString('base64url') });
         vi.mocked(axios.post).mockResolvedValue({ status: 403, data: { ok: false } });
         expect(await client.rpcHandlerManager.handleRequest({ ...packet, params: { ...request, localId: 'api-revoked' } }))

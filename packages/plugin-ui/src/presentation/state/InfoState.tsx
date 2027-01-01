@@ -378,23 +378,26 @@ export function HappierFreshnessClauses(props: Readonly<{
   separator: (hidden: boolean) => ReactNode;
 }>) {
   const [stacked, setStacked] = useState(false);
-  const tops = useRef<{ first: number | null; reason: number | null }>({ first: null, reason: null });
-  const measure = (clause: 'first' | 'reason', y: number) => {
-    tops.current[clause] = y;
-    const { first, reason } = tops.current;
-    if (first === null || reason === null) return;
-    const next = reason > first + 1;
+  // On the web a box reports only when its size changes, and a reason pushed to the next line keeps its size. The
+  // block's own height always changes when the two stop or start sharing a line.
+  const heights = useRef<{ block: number | null; first: number | null; reason: number | null }>({ block: null, first: null, reason: null });
+  const measure = (box: 'block' | 'first' | 'reason', height: number) => {
+    heights.current[box] = height;
+    const { block, first, reason } = heights.current;
+    if (block === null || first === null || reason === null) return;
+    const next = block > Math.max(first, reason) + 1;
     setStacked((current) => current === next ? current : next);
   };
   if (props.asOf === null || props.reason === null) return <>{props.asOf ?? props.reason}</>;
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', minWidth: 0 }}>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', minWidth: 0 }}
+      onLayout={(event) => measure('block', event.nativeEvent.layout.height)}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', flexShrink: 0 }}
-        onLayout={(event) => measure('first', event.nativeEvent.layout.y)}>
+        onLayout={(event) => measure('first', event.nativeEvent.layout.height)}>
         {props.asOf}
         {props.separator(stacked)}
       </View>
-      <View style={{ flexShrink: 1, minWidth: 0 }} onLayout={(event) => measure('reason', event.nativeEvent.layout.y)}>
+      <View style={{ flexShrink: 1, minWidth: 0 }} onLayout={(event) => measure('reason', event.nativeEvent.layout.height)}>
         {props.reason}
       </View>
     </View>

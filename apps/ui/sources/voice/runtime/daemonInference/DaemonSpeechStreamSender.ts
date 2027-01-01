@@ -67,7 +67,9 @@ export type DaemonSpeechStreamSenderOptions = Readonly<{
 
 type PendingChunk = {
   readonly seq: number;
-  pcm16Bytes: Uint8Array;
+  pcm16Parts: Uint8Array[];
+  pcm16ByteLength: number;
+  pcm16Bytes: Uint8Array | null;
   scheduledGeneration: number | null;
   acknowledged: boolean;
   responseEvents: readonly DaemonVoiceInferenceSttStreamEvent[] | null;
@@ -75,6 +77,35 @@ type PendingChunk = {
   reject: (error: unknown) => void;
   followers: Array<Readonly<{ resolve: (events: readonly DaemonVoiceInferenceSttStreamEvent[]) => void; reject: (error: unknown) => void }>>;
 };
+
+const EMPTY_PCM16_BYTES = new Uint8Array(0);
+
+function materializePendingPcm16(pending: PendingChunk): Uint8Array {
+  if (pending.pcm16Bytes !== null) {
+    return pending.pcm16Bytes;
+  }
+  const parts = pending.pcm16Parts;
+  if (parts.length === 0) {
+    pending.pcm16Bytes = EMPTY_PCM16_BYTES;
+    return EMPTY_PCM16_BYTES;
+  }
+  if (parts.length === 1) {
+    const single = parts[0]!;
+    pending.pcm16Bytes = single;
+    pending.pcm16Parts = [];
+    return single;
+  }
+  const combined = new Uint8Array(pending.pcm16ByteLength);
+  let offset = 0;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    combined.set(part, offset);
+    offset += part.byteLength;
+  }
+  pending.pcm16Bytes = combined;
+  pending.pcm16Parts = [];
+  return combined;
+}
 
 function createSenderError(code: string): Error & { code: string } {
   return Object.assign(new Error(code), { code });
@@ -173,14 +204,12 @@ export class DaemonSpeechStreamSender {
     // spending another slot on each 20ms capture frame. Never mutate sent PCM.
     const tail = this.pendingChunks.get(this.nextSeq - 1);
     const packetBudget = Math.min(this.transport.maxPcm16ChunkBytes ?? 0, this.maxInFlightBytes);
-    if (tail && pcm16Bytes.byteLength > 0 && tail.pcm16Bytes.byteLength > 0
+    if (tail && pcm16Bytes.byteLength > 0 && tail.pcm16ByteLength > 0
       && tail.scheduledGeneration === null && !tail.acknowledged
-      && tail.pcm16Bytes.byteLength + pcm16Bytes.byteLength <= packetBudget
-      && this.measureInFlightChunkBytes(tail.pcm16Bytes.byteLength + pcm16Bytes.byteLength) <= this.maxInFlightBytes) {
-      const combined = new Uint8Array(tail.pcm16Bytes.byteLength + pcm16Bytes.byteLength);
-      combined.set(tail.pcm16Bytes);
-      combined.set(pcm16Bytes, tail.pcm16Bytes.byteLength);
-      tail.pcm16Bytes = combined;
+      && tail.pcm16ByteLength + pcm16Bytes.byteLength <= packetBudget
+      && this.measureInFlightChunkBytes(tail.pcm16ByteLength + pcm16Bytes.byteLength) <= this.maxInFlightBytes) {
+      tail.pcm16Parts.push(new Uint8Array(pcm16Bytes));
+      tail.pcm16ByteLength += pcm16Bytes.byteLength;
       this.pendingBytes += pcm16Bytes.byteLength;
       return new Promise((resolve, reject) => { tail.followers.push({ resolve, reject }); });
     }
@@ -188,7 +217,9 @@ export class DaemonSpeechStreamSender {
     const promise = new Promise<readonly DaemonVoiceInferenceSttStreamEvent[]>((resolve, reject) => {
       this.pendingChunks.set(seq, {
         seq,
-        pcm16Bytes: new Uint8Array(pcm16Bytes),
+        pcm16Parts: [new Uint8Array(pcm16Bytes)],
+        pcm16ByteLength: pcm16Bytes.byteLength,
+        pcm16Bytes: null,
         scheduledGeneration: null,
         acknowledged: false,
         responseEvents: null,
@@ -285,7 +316,7 @@ export class DaemonSpeechStreamSender {
       if (!pending) continue;
       if (pending.acknowledged) continue;
       if (pending.scheduledGeneration === ownerGeneration) continue;
-      const sentByteLength = this.measureInFlightChunkBytes(pending.pcm16Bytes.byteLength);
+      const sentByteLength = this.measureInFlightChunkBytes(pending.pcm16ByteLength);
       if (this.inFlightBytes + sentByteLength > this.maxInFlightBytes) break;
       pending.scheduledGeneration = ownerGeneration;
       this.highestSentSeq = Math.max(this.highestSentSeq, pending.seq);
@@ -315,7 +346,7 @@ export class DaemonSpeechStreamSender {
         streamId: active.streamId,
         generation: active.generation,
         seq: pending.seq,
-        pcm16Bytes: pending.pcm16Bytes,
+        pcm16Bytes: materializePendingPcm16(pending),
       });
       const response = await this.transport.chunk({
         streamId: active.streamId,
@@ -355,8 +386,10 @@ export class DaemonSpeechStreamSender {
       if (seq > ackSeq) break;
       if (!pending.acknowledged) {
         pending.acknowledged = true;
-        this.pendingBytes = Math.max(0, this.pendingBytes - pending.pcm16Bytes.byteLength);
-        pending.pcm16Bytes = new Uint8Array(0);
+        this.pendingBytes = Math.max(0, this.pendingBytes - pending.pcm16ByteLength);
+        pending.pcm16ByteLength = 0;
+        pending.pcm16Parts = [];
+        pending.pcm16Bytes = null;
       }
     }
     this.settlePendingIfComplete();

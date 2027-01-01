@@ -1,4 +1,15 @@
-import { isNativePlanExit } from './nativePlanExit';
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { isNativePlanExit, mayCarryPermissionModeAfterPlan } from './nativePlanExit';
+import { readStoredHappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { hasWaitingSessionPlanOffer } from './sessionPlanOfferState';
+import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferInputV1Schema, SessionPlanOfferResponseV1Schema, SessionPlanOfferV1Schema } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import type { WaitingSessionPlanOfferV1 } from '@happier-dev/protocol';
+import type { RunnerMcpSessionWithContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { enterSessionPlanConfinement, readSessionPlanModeId } from './sessionPlanConfinement';
+import { releaseSessionModeIntent } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
@@ -45,10 +56,11 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionPermissionRequestIdV1Schema, SESSION_PERMISSION_REMOTE_QUESTION_CHOICE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_QUESTION_TEXT_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_DETAIL_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TITLE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TOOL_LABEL_UTF8_BYTES } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionPermissionRemoteGrantRecordV1Schema, SessionPermissionRemoteSettlementRecordV1Schema, SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX, SESSION_REMOTE_PERMISSION_MEDIATION_ROWS_MAX } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, type SessionUserActionLaterRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
-import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionAnswerConsentOutcomeV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionResponseV1Schema, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -64,13 +76,14 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type {
     PermissionRequestPushSender as PermissionRequestPushSenderFromSettings,
 } from '@/settings/notifications/permissionRequestPush';
-import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
-import { admitManagerQuestionAnswer, isQuestionHandoverSession, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
+import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
+import { admitManagerQuestionAnswer, isQuestionHandoverSession, readQuestionManagerMove, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from './structuredQuestionAnswers';
 import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
-import { AgentStateRequestStore, isQuestionClosedByRestart } from './agentStateRequestStore';
+import { AgentStateRequestStore, FOREGROUND_TURN_STOPPED_REASON, isQuestionClosedForKeptAnswer } from './agentStateRequestStore';
 import { markPermissionRefusalByPerson } from './markPermissionRefusalByPerson';
 import type {
+    AgentStateRequestCompletion,
     AgentStateRequestResponseTarget,
     PermissionResponseClaim,
     PermissionResponseClaimSettlement,
@@ -118,6 +131,9 @@ type AgentStateRequestStoreBindableSession = Readonly<{
 
 export type PermissionRequestPushSender = PermissionRequestPushSenderFromSettings;
 
+type QuestionResponseCompletion = Pick<AgentStateRequestCompletion,
+    'structuredAnswersV1' | 'answerDetails' | 'secretAnsweredQuestionIds' | 'answerConsentOutcome'>;
+
 const ApprovalReviewerAnswerSchema = z.strictObject({
     decision: z.enum(['allow_once', 'escalate']),
     reason: z.optional(z.string()),
@@ -150,6 +166,7 @@ export interface PermissionResponse {
      * When present, the agent can complete the request without requiring an additional free-form user message.
      */
     answers?: StructuredQuestionAnswersV1 | Readonly<Record<string, string>>;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
     reason?: string;
     execPolicyAmendment?: {
@@ -178,7 +195,7 @@ export interface PendingRequest {
      * owner remains here; this callback can only preserve or narrow a terminal
      * result using the handler's current causal mode/ceiling.
      */
-    resolveCurrentPermissionDecision?: () => PermissionResult;
+    resolveCurrentPermissionDecision?: (carryModeAfterPlan?: boolean) => PermissionResult;
     acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
     coordinatorManaged?: boolean;
 }
@@ -193,6 +210,8 @@ export interface PermissionResult {
     rationale?: string;
     /** Stable cause to carry to the terminal request record. */
     storedRefusalReason?: import('@happier-dev/protocol/sessions/permissions/v1').WorkspaceWriteRefusalReasonV1;
+    permissionModeAfterPlan?: import('@/api/types').PermissionMode;
+    mayCarryPermissionModeAfterPlan?: true;
     /** A host policy code suitable for native Agent replies. */
     reasonCode?: string;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
@@ -224,7 +243,9 @@ export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
     | { status: 'not_found'; decision?: PermissionResult['decision'] }
     | { status: 'waiting' }
-    | { status: 'invalid'; cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'> };
+    | { status: 'invalid';
+        cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'>;
+        failureCause?: ActionFailureCauseV1 };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -241,6 +262,9 @@ export type PermissionRespondRpcResult =
             | 'permission_actor_unattributable'
             | 'permission_response_invalid'
             | 'question_handover_taken_back'
+            | 'question_later_owner_required'
+            | 'question_later_delivery_unavailable'
+            | 'question_later_save_unavailable'
             | 'present_user_required';
         requestId: string;
         details?: { decision: PermissionResult['decision'] };
@@ -748,12 +772,13 @@ export abstract class BasePermissionHandler {
     private readonly allowedToolIdentifiers = new Map<string, number | null | undefined>();
     private readonly allowedToolIdentifiersByOwner = new Map<string, typeof this.allowedToolIdentifiers>();
     private readonly requestStore: AgentStateRequestStore;
+    private releaseQuestionManagerChanged: (() => void) | undefined;
     private releaseQuestionManagerOffline: (() => void) | undefined;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
     private readonly onAbortRequested: (() => void | Promise<void>) | null;
     private readonly getAccountSettingsSnapshotFn: () => AccountSettings | null;
     private readonly getCodingPromptBehaviorFn: (() => CodingPromptBehaviorV1 | null) | null;
-    private readonly getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | null;
+    private readonly getWorkspaceWrites: (() => RoleWorkspaceWritesV1 | undefined) | null;
     private readonly getAccountRoleOverrides: () => AccountRoleOverridesReadV1;
     private readonly toolTrace: (() => ToolNormalizationSourceV3 | null) | null;
     private readonly triggerAbortCallbackOnAbortDecision: boolean;
@@ -789,7 +814,7 @@ export abstract class BasePermissionHandler {
      */
     protected abstract getLogPrefix(): string;
 
-    protected readWorkspaceWrites(): 'allow' | 'deny' | undefined {
+    protected readWorkspaceWrites(): RoleWorkspaceWritesV1 | undefined {
         if (this.getWorkspaceWrites) return this.getWorkspaceWrites();
         const metadata = this.session.getMetadataSnapshot();
         const read = this.getAccountRoleOverrides();
@@ -966,7 +991,7 @@ export abstract class BasePermissionHandler {
             readNotificationAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
             getCodingPromptBehavior?: (() => CodingPromptBehaviorV1 | null) | null;
             /** Canonical host resolution includes Artifact/plugin and workflow role layers. */
-            getWorkspaceWrites?: (() => 'allow' | 'deny' | undefined) | null;
+            getWorkspaceWrites?: (() => RoleWorkspaceWritesV1 | undefined) | null;
             getAccountSettingsSecretsReadKeys?: (() => ReadonlyArray<Uint8Array | null | undefined>) | null;
             onAbortRequested?: (() => void | Promise<void>) | null;
             toolTrace?: (() => ToolNormalizationSourceV3 | null) | null;
@@ -1008,13 +1033,13 @@ export abstract class BasePermissionHandler {
                     ? opts.getAccountSettingsSecretsReadKeys
                     : (() => []),
         });
-        this.bindRequestStoreToSession(session);
         this.requestCoordinator = createPermissionRequestCoordinator<PermissionResult>({
             store: this.requestStore,
             resolveAutomaticDecision: (request) => this.readSessionToolConfinement(request.toolName, request.toolInput) === 'denied'
                 ? { result: { decision: 'denied' }, completedRequest: { status: 'denied', decision: 'denied' } }
                 : null,
         });
+        this.bindRequestStoreToSession(session);
         this.onAbortRequested = typeof opts?.onAbortRequested === 'function' ? opts.onAbortRequested : null;
         this.triggerAbortCallbackOnAbortDecision = opts?.triggerAbortCallbackOnAbortDecision ?? true;
         this.injectedMediationRecordStore = opts?.mediationRecordStore;
@@ -1552,6 +1577,30 @@ export abstract class BasePermissionHandler {
         const binder = (session as AgentStateRequestStoreBindableSession).bindAgentStateRequestStore;
         binder?.call(session, this.requestStore);
         session.bindPendingNativeAnswerHandler?.((answer, params) => this.applyPendingNativeAnswer(answer, params));
+        this.releaseQuestionManagerChanged?.();
+        this.releaseQuestionManagerChanged = session.subscribeQuestionManagerChanged?.(async previousManagerSessionId => {
+            const pending = this.requestStore.listOutstandingRequests().flatMap(request => {
+                const { currentHandler } = request;
+                return isSessionQuestionManagerHandlerV1(currentHandler)
+                    && request.questionV1?.lasting === false && isAgentStructuredQuestionRequest(request)
+                    ? [{ request, currentHandler }] : [];
+            });
+            if (pending.length === 0) return;
+            const resolveHandler = await readQuestionManagerMove({ sessionId: session.sessionId, previousManagerSessionId,
+                readSession: id => session.readQuestionSessionSnapshot(id) });
+            if (!resolveHandler || this.session !== session) return;
+            for (const { request, currentHandler: expectedHandler } of pending) {
+                const currentHandler = await resolveHandler(expectedHandler.sessionId, {
+                    questionV1: request.questionV1, questionKind: request.questionKind, isSecret: asksForSecret(request),
+                });
+                if (!currentHandler) continue;
+                await this.requestCoordinator.withResponseClaim(request.requestId, async () => {
+                    if (this.session !== session) return;
+                    await this.requestCoordinator.changeQuestionHandler({ requestId: request.requestId,
+                        expectedCreatedAt: request.createdAt, expectedHandler, currentHandler });
+                });
+            }
+        });
         this.releaseQuestionManagerOffline?.();
         this.releaseQuestionManagerOffline = session.subscribeQuestionManagerOffline?.(async managerSessionId => {
             const pending = this.requestStore.listOutstandingRequests().filter(request =>
@@ -1807,7 +1856,15 @@ export abstract class BasePermissionHandler {
                 }
                 const withdrawn = await this.requestStore.completeRequest({ requestId: data.requestId,
                     status: 'canceled', decision: 'abort', reason: data.withdraw });
-                if (withdrawn) this.requestCoordinator.cancelRequest(data.requestId, data.withdraw);
+                if (withdrawn) {
+                    this.requestCoordinator.cancelRequest(data.requestId, data.withdraw);
+                    if (request.questionV1?.mode === 'wait' && request.turnId) {
+                        await this.session.enqueueSessionTurnMutation({
+                            v: 1, sessionId: this.session.sessionId, turnId: request.turnId,
+                            action: 'cancel', reason: 'question_withdrawn', observedAt: Date.now(), mutationId: randomUUID(),
+                        });
+                    }
+                }
                 return withdrawn
                     ? { ok: true, requestId: data.requestId, withdrawn: true } as const
                     : { ok: false, errorCode: 'permission_request_not_found', requestId: data.requestId } as const;
@@ -1835,7 +1892,7 @@ export abstract class BasePermissionHandler {
                 if (prior.source !== SESSION_NEEDS_YOU_REQUEST_SOURCE) {
                     return { ok: false, errorCode: 'question_request_conflict', requestId } as const;
                 }
-                if (existing?.questionV1?.mode === 'wait') {
+                if (existing?.questionV1?.mode === 'wait' && !existing.deferred) {
                     const yieldTurn = existing.turnId && this.session.prepareQuestionTurnYield?.(existing.turnId);
                     if (!yieldTurn || !await yieldTurn()) {
                         return { ok: false, errorCode: 'question_turn_yield_unavailable', requestId } as const;
@@ -1843,9 +1900,15 @@ export abstract class BasePermissionHandler {
                 }
                 return { ok: true, requestId, mode: prior.questionV1?.mode ?? data.mode } as const;
             }
+            const ownerAccountId = data.task && (data.task.ownerAccountId
+                ?? await Promise.resolve(this.session.getAuthenticatedAccountId?.()).catch(() => null));
+            if (data.task && !ownerAccountId) return { ok: false, errorCode: 'question_task_owner_unavailable' } as const;
+            const proposal = data.proposal && await context?.readAnswerConsentProposal?.(data.proposal, context.signal);
+            if (data.proposal && !proposal) return { ok: false, errorCode: 'question_proposal_unavailable' } as const;
             const questionV1: SessionQuestionContextV1 = { mode: data.mode, type: data.type,
-                lasting: data.lasting ?? false, ...(data.assumption === undefined ? {} : { assumption: data.assumption }),
+                lasting: data.proposal !== undefined || data.lasting === true, ...(data.assumption === undefined ? {} : { assumption: data.assumption }),
                 ...(data.recommendation === undefined ? {} : { recommendation: data.recommendation }),
+                ...(proposal ? { proposal } : {}),
                 ...(data.reason === undefined ? {} : { reason: data.reason }) };
             return this.withPendingRequestPreparation({ requestId, toolName: 'AskUserQuestion', input: data,
                 signal: context?.signal }, async (assertCurrent) => {
@@ -1863,7 +1926,9 @@ export abstract class BasePermissionHandler {
                     return { ok: false, errorCode: 'question_turn_yield_unavailable' } as const;
                 }
                 await this.requestStore.publishRequestAndWait({ requestId, toolName: 'AskUserQuestion',
-                    toolInput: toStructuredQuestionPermissionInput(form), createdAt: Date.now(),
+                    toolInput: toStructuredQuestionPermissionInput({ ...form,
+                        ...(data.task && ownerAccountId ? { task: { taskId: data.task.taskId, ownerAccountId } } : {}),
+                        ...(data.projectSecret ? { projectSecret: data.projectSecret } : {}) }), createdAt: Date.now(),
                     turnId: origin.sourceTurnId, kind: 'user_action', source: SESSION_NEEDS_YOU_REQUEST_SOURCE,
                     questionV1, questionKind: data.questionKind, currentHandler,
                     responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId, sourceTurnId: origin.sourceTurnId,
@@ -1881,10 +1946,175 @@ export abstract class BasePermissionHandler {
         });
     }
 
+    private async offerSessionPlan(input: unknown, context?: RpcHandlerContext) {
+        const parsed = SessionPlanOfferInputV1Schema.safeParse(input);
+        if (!parsed.success) return { ok: false, errorCode: 'plan_offer_input_invalid' } as const;
+        const origin = context?.sessionActionOrigin;
+        const session = this.session;
+        if (origin?.caller.kind !== 'session' || origin.caller.sessionId !== session.sessionId
+            || (parsed.data.sessionId !== undefined && parsed.data.sessionId !== session.sessionId)) {
+            return { ok: false, errorCode: 'plan_offer_author_forbidden' } as const;
+        }
+
+        const { mode, plan, begunParts } = parsed.data;
+        if (mode === 'wait') {
+            const features = session.getServerFeaturesSnapshot?.();
+            const wireVersion = features?.status === 'ready'
+                ? features.features.capabilities.accountStoredContentCompatibility?.currentProtocolVersion : undefined;
+            if (wireVersion === undefined || wireVersion < ACCOUNT_STORED_CONTENT_SESSION_TURN_WAITING_PROTOCOL_VERSION) {
+                return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable' } as const;
+            }
+        }
+
+        return await this.requestCoordinator.withResponseClaim(SESSION_PLAN_OFFER_ACTION_ID_V1, async () => {
+            if (context?.signal.aborted || this.session !== session) {
+                return { ok: false, errorCode: 'plan_offer_author_cancelled' } as const;
+            }
+            const offerId = origin.requestId;
+            const state = session.getAgentStateSnapshot();
+            const previous = state?.waitingSessionPlanOfferV1;
+            const waiting = hasWaitingSessionPlanOffer(state, session.getMetadataSnapshot());
+            if (previous?.offer.offerId === offerId && (!waiting || previous.offer.status !== 'waiting')) return { offerId };
+            if (mode === 'continue' && waiting) {
+                return { ok: false, errorCode: 'plan_offer_waiting_for_answer' } as const;
+            }
+            const yieldTurn = mode === 'wait' ? session.prepareQuestionTurnYield?.(origin.sourceTurnId) : undefined;
+            if (mode === 'wait' && !yieldTurn) return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable' } as const;
+            if (previous?.offer.offerId !== offerId) {
+                if (plan.trackerDestination) {
+                    const readDestination = context?.readPlanTrackerDestination;
+                    const errorCode = readDestination && context
+                        ? await readDestination(plan.trackerDestination, context.signal) : 'taskSourceUnavailable';
+                    if (context?.signal.aborted || this.session !== session) return { ok: false, errorCode: 'plan_offer_author_cancelled' } as const;
+                    if (errorCode) return { ok: false, errorCode } as const;
+                }
+                const hold = mode === 'wait' ? await this.enterOfferedPlanHold(session, waiting ? previous?.hold : undefined) : null;
+                const ongoing = waiting || previous?.offer.status === 'continuing' || previous?.offer.status === 'changed';
+                const earlier = ongoing ? previous?.offer : undefined;
+                const taskIds = new Set(plan.tasks?.map(task => task.id));
+                const carried = earlier?.begunParts?.map(part =>
+                    part.taskId && !taskIds.has(part.taskId) ? { title: part.title } : part,
+                );
+                const reportedParts = begunParts ?? carried ?? (mode === 'continue' ? [] : undefined);
+                await this.requestStore.publishSessionPlanOffer({
+                    offer: {
+                        mode, plan, offerId, held: hold !== null, status: mode === 'wait' ? 'waiting' : 'continuing',
+                        ...(reportedParts ? { begunParts: reportedParts } : {}),
+                    },
+                    createdAt: Date.now(),
+                    ...(hold ? { hold: hold.hold } : {}),
+                    ...(yieldTurn ? { responseTarget: {
+                        sourceTurnId: origin.sourceTurnId,
+                        ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
+                    } } : {}),
+                }, { revisionOf: earlier, signal: context?.signal });
+                const previousTurn = previous?.responseTarget?.sourceTurnId;
+                if (previousTurn && previousTurn !== origin.sourceTurnId) {
+                    await session.clearQuestionWaitTurn?.([previousTurn], 'complete');
+                }
+            }
+            if (yieldTurn && !await yieldTurn()) return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable', offerId } as const;
+            return { offerId };
+        });
+    }
+
+    private async enterOfferedPlanHold(session: ApiSessionClient, carried?: WaitingSessionPlanOfferV1['hold']) {
+        const currentMode = readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {});
+        if (carried) {
+            return { hold: carried, deferredToNextTurn: false };
+        }
+        const runtime: RunnerMcpSessionWithContext<ApiSessionClient> = session;
+        const modeId = readSessionPlanModeId(runtime);
+        if (!modeId) return null;
+        if (currentMode?.modeId === modeId) {
+            return { hold: { modeId, updatedAt: currentMode.updatedAt, personOwned: true as const }, deferredToNextTurn: false };
+        }
+        return await enterSessionPlanConfinement(runtime, modeId, false);
+    }
+
+    private async respondToSessionPlanOffer(input: unknown, context?: RpcHandlerContext) {
+        if (!context?.actingAccountId) {
+            return { ok: false, errorCode: 'plan_offer_response_forbidden' } as const;
+        }
+        const parsed = SessionPlanOfferResponseV1Schema.safeParse(input);
+        if (!parsed.success) return { ok: false, errorCode: 'plan_offer_response_invalid' } as const;
+        const session = this.session;
+        return await this.requestCoordinator.withResponseClaim(SESSION_PLAN_OFFER_ACTION_ID_V1, async () => {
+            if (context.signal.aborted || this.session !== session) {
+                return { ok: false, errorCode: 'plan_offer_response_cancelled' } as const;
+            }
+            const current = session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1;
+            const { decision, offerId, responseId } = parsed.data;
+            const currentStatus = current?.offer.status;
+            const open = currentStatus === 'waiting' || currentStatus === 'continuing';
+            if (!current || current.offer.offerId !== offerId || (!open && !(currentStatus === 'changed' && decision === 'decline'))) {
+                if (decision !== 'start' && decision !== 'change' && decision !== 'check_start') {
+                    return { ok: false, errorCode: 'plan_offer_stale' } as const;
+                }
+                // Read the same settlement the transcript exposes, including for a lost answer.
+                const answer = current?.offer.offerId === offerId ? current.offer
+                    : await this.readSessionPlanOffer(session, offerId, context.signal);
+                return { ok: false, errorCode: 'plan_offer_stale', ...(answer && {
+                    details: { status: answer.status, ...(answer.responseId ? { responseId: answer.responseId } : {}) },
+                }) } as const;
+            }
+            if (decision === 'check_start') return { ok: true } as const;
+            if (decision === 'wait') {
+                if (currentStatus === 'waiting') return { ok: true } as const;
+                const hold = await this.enterOfferedPlanHold(session);
+                if (!await this.requestStore.updateSessionPlanOffer(current, {
+                    ...current,
+                    offer: { ...current.offer, mode: 'wait', held: Boolean(hold && !hold.deferredToNextTurn), status: 'waiting' },
+                    ...(hold ? { hold: hold.hold } : {}),
+                })) return { ok: false, errorCode: 'plan_offer_stale' } as const;
+                return { ok: true } as const;
+            }
+            const status = decision === 'start' ? 'started' : decision === 'change' ? 'changed' : 'declined';
+            const authorization = context.authorization;
+            const canReleasePersonMode = status === 'started' && authorization?.kind === 'session.write'
+                && (authorization.authority === 'sessionOwner' || authorization.approveRuntimePermissions === true);
+            const { hold, responseTarget, ...retained } = current;
+            const next: WaitingSessionPlanOfferV1 = {
+                ...retained,
+                ...(status === 'changed' && hold ? { hold } : {}),
+                offer: { ...current.offer, status, responseId },
+            };
+            if (!await this.requestStore.updateSessionPlanOffer(current, next)) {
+                return { ok: false, errorCode: 'plan_offer_stale' } as const;
+            }
+            if (status !== 'changed' && hold && (!hold.personOwned || canReleasePersonMode)) {
+                await session.updateMetadataAsCurrentPublisher(state => releaseSessionModeIntent(state, hold, Date.now()));
+            }
+            if (responseTarget) {
+                await session.clearQuestionWaitTurn([responseTarget.sourceTurnId], 'complete');
+            }
+            return { ok: true } as const;
+        });
+    }
+
+    private async readSessionPlanOffer(session: ApiSessionClient, offerId: string, signal: AbortSignal) {
+        try {
+            const row = await session.readCommittedTranscriptMessageByLocalId(offerId, { signal });
+            if (row.type !== 'found') return undefined;
+            const body = openSessionMessageContent({ ...session.getStoredContentEncryptionContext(), content: row.message.content });
+            const envelope = readStoredHappierMetaEnvelope(readRecord(readRecord(body).meta).happier);
+            if (envelope?.kind !== SESSION_PLAN_OFFER_META_KIND_V1) return undefined;
+            const parsed = SessionPlanOfferV1Schema.safeParse(envelope.payload);
+            return parsed.success && parsed.data.offerId === offerId ? parsed.data : undefined;
+        } catch {
+            // An unavailable row cannot identify who answered the offer.
+            return undefined;
+        }
+    }
+
     /** Setup RPC handlers at the existing request owner. */
     protected setupRpcHandler(): void {
         this.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE,
             (input: unknown, context) => this.raiseNeedsYouQuestion(input, context));
+        this.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PLAN_OFFER,
+            (input: unknown, context) => this.offerSessionPlan(input, context));
+        this.session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1,
+            (input: unknown, context) => this.respondToSessionPlanOffer(input, context));
         const parsePermissionResponse = (input: unknown, legacy = false): PermissionResponse | null => {
             let candidate = input;
             if (legacy && input && typeof input === 'object' && !Array.isArray(input)) {
@@ -2018,7 +2248,7 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                     ...(outcome.cause === STOP_NOT_OFFERED ? { errorMessage:
                         'This question offers no Stop. Answer "deny" to refuse it, or stop the turn with session.turn.cancel.' } : {}),
-                    ...(outcome.cause ? { failureCause: {
+                    ...(outcome.failureCause ? { failureCause: outcome.failureCause } : outcome.cause ? { failureCause: {
                         phase: 'rpc.handler.permission.native_choice', errorCode: outcome.cause, errorClass: 'RpcError', httpStatus: null,
                     } } : {}),
                 } as const;
@@ -2113,11 +2343,36 @@ export abstract class BasePermissionHandler {
         const isNonPersonCall = (rpcContext: RpcHandlerContext | undefined): boolean =>
             (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
             || (rpcContext?.localActionContext?.authority !== undefined && rpcContext.localActionContext.authority !== 'present_user');
+        const readPresentQuestionActor = (rpcContext: RpcHandlerContext | undefined) =>
+            rpcContext?.sessionActionOrigin || resolveVerifiedAutomationAttribution(rpcContext) || isNonPersonCall(rpcContext)
+                ? null : this.resolvePresentUserPermissionActor(rpcContext);
+        const handleQuestionLater = async (
+            change: SessionUserActionLaterRpcParamsV1, rpcContext: RpcHandlerContext | undefined,
+        ): Promise<PermissionRespondRpcResult> => {
+            const actor = readPresentQuestionActor(rpcContext);
+            if (actor?.relationship !== 'owner') return { ok: false, errorCode: 'question_later_owner_required', requestId: change.id };
+            return this.requestCoordinator.withResponseClaim(change.id, async () => {
+                const request = this.requestStore.readOutstandingRequest(change.id);
+                if (!request || request.source !== SESSION_NEEDS_YOU_REQUEST_SOURCE
+                    || !readSessionBotV1(this.session.getMetadataSnapshot()?.bot)
+                    || !isDurableAgentStructuredQuestionRequest(request)
+                    || request.currentHandler?.kind !== 'person' || readSessionQuestionHandoverV1(request.currentHandler)
+                    || request.createdAt !== change.requestCreatedAt || request.turnId !== change.turnId) {
+                    return { ok: false, errorCode: 'permission_request_not_found', requestId: change.id };
+                }
+                const outcome = await this.requestStore.deferQuestion(request);
+                switch (outcome) {
+                    case 'applied': return undefined;
+                    case 'not_found': return { ok: false, requestId: change.id, errorCode: 'permission_request_not_found' };
+                    case 'delivery_unavailable': return { ok: false, requestId: change.id, errorCode: 'question_later_delivery_unavailable' };
+                    case 'save_unavailable': return { ok: false, requestId: change.id, errorCode: 'question_later_save_unavailable' };
+                }
+            });
+        };
         const handleQuestionHandover = async (
             change: SessionUserActionHandoverRpcParamsV1, rpcContext: RpcHandlerContext | undefined,
         ): Promise<PermissionRespondRpcResult> => {
-            const actor = rpcContext?.sessionActionOrigin || resolveVerifiedAutomationAttribution(rpcContext) || isNonPersonCall(rpcContext)
-                ? null : this.resolvePresentUserPermissionActor(rpcContext);
+            const actor = readPresentQuestionActor(rpcContext);
             if (!actor) return questionAnswerRefusal(change.id, rpcContext, 'handover_needs_person');
             const outcome = await this.changeQuestionHandover(change, actor);
             if (outcome === 'applied') return undefined;
@@ -2252,9 +2507,13 @@ export abstract class BasePermissionHandler {
             (input, rpcContext) => {
                 const response = SessionUserActionAnswerRpcParamsV1Schema.safeParse(input);
                 if (!response.success) return invalidResponse(input);
-                if ('disposition' in response.data) return response.data.disposition === 'pass_up'
-                    ? handleManagerQuestionResponse(response.data.id, rpcContext, null, response.data.handoverLocalId)
-                    : handleQuestionHandover(response.data, rpcContext);
+                if ('disposition' in response.data) {
+                    switch (response.data.disposition) {
+                        case 'pass_up': return handleManagerQuestionResponse(response.data.id, rpcContext, null, response.data.handoverLocalId);
+                        case 'later': return handleQuestionLater(response.data, rpcContext);
+                        default: return handleQuestionHandover(response.data, rpcContext);
+                    }
+                }
                 return handleUserActionAnswer(response.data, rpcContext);
             },
         );
@@ -3949,6 +4208,7 @@ export abstract class BasePermissionHandler {
             return 'permission_request_not_found';
         }
         if ('disposition' in parsed.data) {
+            if (parsed.data.disposition === 'later') return 'permission_response_invalid';
             const changed = await this.changeQuestionHandover(parsed.data, actor);
             return changed === 'handover_recipient_ineligible' || changed === 'handover_owner_required' ? 'permission_response_invalid' : changed;
         }
@@ -3966,8 +4226,8 @@ export abstract class BasePermissionHandler {
             pendingNativeOnly: true,
         });
         let outcome = await give();
-        // The restarting Agent can close its old question while the first try is on its way to it.
-        if (outcome.status === 'not_found' && isQuestionAnswer && isQuestionClosedByRestart(
+        // Stopping or restarting the Agent can close its question during the first attempt.
+        if (outcome.status === 'not_found' && isQuestionAnswer && isQuestionClosedForKeptAnswer(
             this.session.getAgentStateSnapshot?.()?.completedRequests?.[parsed.data.id])) outcome = await give();
         if (outcome.status === 'resolved') return 'applied';
         if (outcome.status === 'waiting') return 'waiting';
@@ -4063,17 +4323,18 @@ export abstract class BasePermissionHandler {
                         if (response.approved === false) return { status: 'resolved' };
                         if (response.approved !== true) return { status: 'not_found' };
                         const form = { toolName: completed.tool, toolInput: completed.arguments, questionV1: completed.questionV1 };
-                        if (isQuestionClosedByRestart(completed) && asksForSecret(form)) return { status: 'not_found' };
+                        const closedForKeptAnswer = isQuestionClosedForKeptAnswer(completed);
+                        if (closedForKeptAnswer && asksForSecret(form)) return { status: 'not_found' };
                         const answered = normalizeStructuredQuestionPermissionAnswers({
                             ...form,
                             answers: response.answers ?? {},
                             ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
                         });
-                        if (isQuestionClosedByRestart(completed)) {
+                        if (closedForKeptAnswer) {
                             if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
                             // No Agent waits for it any more, so the person's words go to the Session as a message.
                             return await this.requestStore.completeRequest({
-                                requestId: response.id, questionClosedByRestart: { createdAt: completed.createdAt },
+                                requestId: response.id, closedQuestionOccurrence: { createdAt: completed.createdAt },
                                 status: 'approved', decision: 'approved', structuredAnswersV1: answered.answers,
                                 ...(answered.answerDetails === undefined ? {} : { answerDetails: answered.answerDetails }),
                                 ...(options.answeredBy ? { answeredBy: options.answeredBy } : {}),
@@ -4170,11 +4431,18 @@ export abstract class BasePermissionHandler {
             if (actor && context && options?.expectedRequestKind !== 'user_action' && !hasMatchingTurnCustody) {
                 return { status: 'not_found' };
             }
+            const pending = this.pendingRequests.get(response.id);
+            const feedback = response.nativeChoice?.feedback;
+            const admitPlanRevision = pending?.causalPermissionContext?.admitPlanRevision;
+            const revisionWords = admitPlanRevision && response.decision === 'denied'
+                && typeof feedback === 'string' && isNativePlanRevisionFeedback(feedback) ? feedback : undefined;
+            if (revisionWords !== undefined && actor?.kind === 'accountUser' && actor.relationship !== 'owner') {
+                return { status: 'invalid', cause: 'policy_denied_field' };
+            }
             if (!isPresentPermissionResponse || !actor || !claim) {
                 return await this.handleIncomingPermissionResponseUnclaimed(response, options);
             }
 
-            const pending = this.pendingRequests.get(response.id);
             if (context?.status === 'live' && pending?.coordinatorManaged && !pending.acknowledgeDecisionApplication
                 && !context.responseTarget && !options?.admittedRemoteRecord
                 && context.source !== HAPPIER_ACTION_REQUEST_SOURCE && response.nativeChoice === undefined) {
@@ -4202,6 +4470,13 @@ export abstract class BasePermissionHandler {
 
             let responseCompleted = false;
             try {
+                if (admitPlanRevision && revisionWords !== undefined && actor.kind === 'accountUser' && actor.relationship === 'owner') {
+                    const admission = await admitPlanRevision(response.id, revisionWords, actor.accountId);
+                    if (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted') {
+                        return { status: 'invalid', failureCause: ('failureCause' in admission ? admission.failureCause : undefined)
+                            ?? { phase: 'session.input.admission', errorCode: admission.code, errorClass: 'RpcError', httpStatus: null } };
+                    }
+                }
                 const routed = await this.handleIncomingPermissionResponseUnclaimed(response, options);
                 responseCompleted = routed.status === 'resolved';
                 return routed;
@@ -4324,8 +4599,15 @@ export abstract class BasePermissionHandler {
             return { status: 'invalid' };
         }
 
-        let questionCompletion: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'] | undefined;
-        if (response.approved && isAgentStructuredQuestionRequest(context)) {
+        let questionCompletion: QuestionResponseCompletion | undefined;
+        if (response.answerConsentOutcome !== undefined) {
+            const actor = options?.permissionDecisionActorV1;
+            if (actor?.kind !== 'accountUser' || actor.relationship !== 'owner'
+                || !response.approved || !context.questionV1?.proposal) {
+                return { status: 'invalid' };
+            }
+            questionCompletion = { answerConsentOutcome: response.answerConsentOutcome };
+        } else if (response.approved && isAgentStructuredQuestionRequest(context)) {
             const answered = normalizeStructuredQuestionPermissionAnswers({
                 toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers: response.answers ?? {},
                 ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
@@ -4368,7 +4650,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse;
         context: PermissionRequestCoordinatorContext;
         legacyPending: PendingRequest | undefined;
-        questionCompletion?: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'];
+        questionCompletion?: QuestionResponseCompletion;
         permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
         answeredBy?: SessionQuestionHandlerV1;
         answeredByWorkflow?: SessionMessageProvenanceV2;
@@ -4391,7 +4673,11 @@ export abstract class BasePermissionHandler {
         // One point-of-effect policy decision for an approval. A remote answer
         // (settlement id present) was already decided at its admission.
         const currentDecision = response.approved && remoteMediationSettlementId === undefined
-            ? legacyPending?.resolveCurrentPermissionDecision?.()
+            ? legacyPending?.resolveCurrentPermissionDecision?.(
+                isNativePlanExit(context.toolName)
+                && context.responseTarget?.kind !== 'execution_run_host_bridge'
+                && mayCarryPermissionModeAfterPlan(response, permissionDecisionActorV1),
+            )
                 ?? (context.source !== HAPPIER_ACTION_REQUEST_SOURCE
                     && !legacyPending && context.status === 'agent_state_only'
                     ? this.resolveCurrentPermissionDecisionForOutstandingRequest(context)
@@ -4413,6 +4699,9 @@ export abstract class BasePermissionHandler {
             this.buildPermissionResult(effectiveResponse, context),
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
         );
+        if (!currentDecisionBlocksApproval && currentDecision?.permissionModeAfterPlan !== undefined) {
+            result.permissionModeAfterPlan = currentDecision.permissionModeAfterPlan;
+        }
         if (currentDecisionBlocksApproval && currentDecision.storedRefusalReason) {
             result.storedRefusalReason = currentDecision.storedRefusalReason;
         }
@@ -4833,7 +5122,7 @@ export abstract class BasePermissionHandler {
             nativeChoices?: NativePermissionChoicesV1;
             signal?: AbortSignal;
             causalPermissionContext?: AcpPermissionCallContext;
-            resolveCurrentPermissionDecision?: () => PermissionResult;
+            resolveCurrentPermissionDecision?: (carryModeAfterPlan?: boolean) => PermissionResult;
             acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
             mcpTool?: import('@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1').ResolvedMcpToolIdentityV1;
         }>,
@@ -5074,14 +5363,17 @@ export abstract class BasePermissionHandler {
         }
     }
 
-    private async cancelPendingRequests(reason: string, scope?: 'foreground', preserveQuestions = false): Promise<void> {
+    private async cancelPendingRequests(
+        reason: string,
+        options?: Parameters<PermissionRequestCoordinator<PermissionResult>['cancelAll']>[1],
+    ): Promise<void> {
         const pendingSnapshot = Array.from(this.pendingRequests.entries()).filter(
-            ([requestId]) => scope !== 'foreground' || !readRunScopedExecutionPermissionRequestIdentity(requestId),
+            ([requestId]) => options?.scope !== 'foreground' || !readRunScopedExecutionPermissionRequestIdentity(requestId),
         );
         // Retire preparation before awaiting durable cancellation, so shared
         // hydration cannot advance a cancelled request into publication.
         this.cancelUncoordinatedPendingRequests(pendingSnapshot, reason);
-        await this.requestCoordinator.cancelAll(reason, { ...(scope ? { scope } : {}), ...(preserveQuestions ? { preserveQuestions } : {}) });
+        await this.requestCoordinator.cancelAll(reason, options);
         for (const [requestId, pending] of pendingSnapshot) {
             if (this.pendingRequests.get(requestId) === pending) this.pendingRequests.delete(requestId);
         }
@@ -5109,7 +5401,7 @@ export abstract class BasePermissionHandler {
     }
 
     async abortPendingRequestsAndFlush(reason: string = 'Aborted by user', options?: Readonly<{ preserveQuestions?: boolean }>): Promise<void> {
-        await this.cancelPendingRequests(reason, undefined, options?.preserveQuestions);
+        await this.cancelPendingRequests(reason, options);
         try {
             await this.session.flush?.();
         } catch (error) {
@@ -5133,9 +5425,14 @@ export abstract class BasePermissionHandler {
      * the current mode still decides whether each one counts.
      * Whole-Session reset is idempotent - safe to call multiple times.
      */
-    reset(options?: Readonly<{ scope: 'foreground' | 'agent_restart' }>): Promise<void> {
+    reset(options?: Readonly<{ scope: 'foreground' | 'agent_restart'; stoppedByPerson?: boolean }>): Promise<void> {
         // Stop withdraws foreground prompts while shared Run/policy owners stay alive.
-        if (options?.scope === 'foreground') return this.cancelPendingRequests('Foreground turn stopped', options.scope);
+        if (options?.scope === 'foreground') {
+            return this.cancelPendingRequests(FOREGROUND_TURN_STOPPED_REASON, {
+                scope: options.scope,
+                ...(options.stoppedByPerson ? { stoppedByPerson: true } : {}),
+            });
+        }
         if (this.resetPromise) {
             logger.debug(`${this.getLogPrefix()} Reset already in progress, awaiting active cleanup`);
             return this.resetPromise;
@@ -5147,9 +5444,11 @@ export abstract class BasePermissionHandler {
 
     private async performReset(keepSessionAnswers: boolean): Promise<void> {
         try {
+            this.releaseQuestionManagerChanged?.();
+            this.releaseQuestionManagerChanged = undefined;
             this.releaseQuestionManagerOffline?.();
             this.releaseQuestionManagerOffline = undefined;
-            await this.cancelPendingRequests('Session reset', undefined, true);
+            await this.cancelPendingRequests('Session reset', { preserveQuestions: true });
 
             if (!keepSessionAnswers) {
                 this.allowedToolIdentifiers.clear();

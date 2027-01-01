@@ -14,7 +14,8 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -32,7 +33,7 @@ const execute = createFrontDoorActionExecute();
 export function AppIconScreen({ host }: Readonly<{ host: AppIconHost }>) {
     const router = useRouter();
     const { visible: supporterIconsOffered } = usePlanSurfaceAvailability();
-    const { offer, perks } = useAccountPlanValue(useShallow(selectSupporter));
+    const { offer, perks } = useAccountPlan(useShallow(selectSupporter), { enabled: useLayoutPresentationActive(supporterIconsOffered) });
     const [list, setList] = React.useState<AppIconList | null>(null);
     const [failed, setFailed] = React.useState(false);
     const pending = React.useRef(false);

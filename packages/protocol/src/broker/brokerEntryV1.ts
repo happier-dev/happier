@@ -1,3 +1,4 @@
+import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { SavedSecretResourceIdV1Schema } from '../account/settings/savedSecretReferenceV1.js';
 import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -5,6 +6,8 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { MachineInstallationIdentifierSchema, MachineInstallationKeyFingerprintV1Schema } from '../machines/identity/installationKeySchemas.js';
+import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -109,6 +112,19 @@ export const BrokerConnectedAccountCredentialV1Schema = lazyZodSchema(() => z.st
     v: z.literal(1),
     signedEntry: SignedBrokerEntryV1Schema,
     entryDigest: digest,
+    machinePermissions: z.optional(z.array(z.strictObject({
+        installationId: MachineInstallationIdentifierSchema,
+        /** The computer's key that the permission names; the App makes one again when this is missing or another key. */
+        installationKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
+        permission: BrokerPermissionRefV1Schema,
+        receiptPublicKey: z.string().check(base64url),
+    })).check(z.refine(permissions => new Set(permissions.map(({ permission }) => permission.permissionId)).size === permissions.length))),
+    apiKeyPermissions: z.optional(z.array(z.strictObject({
+        tokenId: ApiTokenUuidV4Schema,
+        name: z.string().check(z.minLength(1)),
+        permission: BrokerPermissionRefV1Schema,
+        receiptPublicKey: z.string().check(base64url),
+    })).check(z.refine(permissions => new Set(permissions.map(({ permission }) => permission.permissionId)).size === permissions.length))),
     completion: z.optional(z.strictObject({ accountId: z.nullable(z.string().check(z.minLength(1))), displayName: z.nullable(z.string()) })),
 }).check(z.refine(credential => (credential.completion === undefined) === (credential.signedEntry.entry.completion === undefined)
     && !('savedSecret' in credential.signedEntry.entry.ref)

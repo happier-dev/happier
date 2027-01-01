@@ -6,6 +6,9 @@ import { HostedWorkflowCustodyGroup } from '@/components/automations/settings/Ho
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
+import { ScheduleLimitPause } from '@/components/workflows/triggers/ScheduleLimitPause';
+import { ScheduleSpendingLimit, type ScheduleLimit } from '@/components/workflows/triggers/ScheduleSpendingLimit';
+import { useProposedScheduleOccurrence } from '@/components/workflows/triggers/useProposedScheduleOccurrence';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from '@/components/workflows/triggers/TriggerTurnOffPendingCard';
@@ -14,11 +17,13 @@ import { readHostedWorkflowChoice, readUnheldTriggerCustody, TriggerArmCustodyRo
 import type { HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import type { AutomationArmingPlacementV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { buildTriggerDefinition, type TriggerFormValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { t } from '@/text';
+import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { firstMonthlySpendingLimit } from '@/components/sessions/stayInCharge/spendingLimitTerms';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 
 const noopAsync = async () => {};
@@ -26,7 +31,8 @@ const noop = () => {};
 
 type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'custody-checking' | 'custody-unreadable' | 'custody-save-failed' | 'custody-unfinished' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
 type DeliveryScene = 'alert' | 'digest';
-type SavedScene = 'daily' | 'monthly' | 'hourly' | 'pull-request' | 'turn-off-pending';
+type LimitScene = 'limit-none' | 'limit' | 'limit-paused';
+type SavedScene = 'daily' | 'monthly' | 'hourly' | LimitScene | 'pull-request' | 'turn-off-pending';
 /** A saved trigger that nothing holds, and what New Session says before Create. */
 const UNHELD_SCENES = ['not-held', 'not-held-failed', 'not-held-app', 'new-session-off', 'new-session-home-off', 'new-session-created'] as const;
 /** The same choice on Run settings. */
@@ -114,24 +120,39 @@ const DAILY_FORM = {
   },
 } as const satisfies TriggerFormValue;
 
+const MONTHLY_FORM = {
+  enabled: true,
+  when: {
+    kind: 'schedule',
+    schedule: { repeat: 'monthlyWeekday', ordinal: 'first', hour: 9, minute: 0, day: 1 },
+    expression: '0 9 * * 1#1',
+    timezone: 'Europe/Zurich',
+  },
+  then: {
+    kind: 'notifyMe',
+    title: 'Marketing report',
+    message: 'Last month is ready to read.',
+    channels: [],
+  },
+} as const satisfies TriggerFormValue;
+
+/** A schedule whose monthly limit was reached: it rests until the first of the next month. */
+function limitPausedSet(limit: ScheduleLimit): WorkflowTriggerSetV1 {
+  const now = new Date();
+  const until = new Date(now.getFullYear(), now.getMonth() + 1, 1).getTime();
+  return WorkflowTriggerSetV1Schema.parse({ automationId: 'marketing', revision: 1, enabled: true, health: 'available',
+    triggers: [{ id: 'monthly-report', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule', triggerDefinitionEnvelope: null, nextRunAt: until,
+      pausedUntil: until, pauseSource: 'spending_limit', schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1#1', everyMs: null, timezone: 'Europe/Zurich' } }],
+    context: { executionTarget: { kind: 'session' }, spendingLimits: { 'monthly-report': limit } } });
+}
+
 const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
+  'limit-none': MONTHLY_FORM,
+  limit: MONTHLY_FORM,
+  'limit-paused': MONTHLY_FORM,
   'pull-request': PULL_REQUEST_FORM,
   daily: DAILY_FORM,
-  monthly: {
-    enabled: true,
-    when: {
-      kind: 'schedule',
-      schedule: { repeat: 'monthlyWeekday', ordinal: 'first', hour: 9, minute: 0, day: 1 },
-      expression: '0 9 * * 1#1',
-      timezone: 'Europe/Zurich',
-    },
-    then: {
-      kind: 'notifyMe',
-      title: 'Marketing report',
-      message: 'Last month is ready to read.',
-      channels: [],
-    },
-  },
+  monthly: MONTHLY_FORM,
   'turn-off-pending': DAILY_FORM,
   hourly: {
     enabled: true,
@@ -151,7 +172,7 @@ const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
 };
 
 /**
- * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|monthly|hourly|new`), a pull request
+ * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|monthly|hourly|new`, with a monthly spending limit `limit-none|limit|limit-paused`), a pull request
  * trigger (`?scene=turn-off-pending` is a set whose turning off isn't confirmed yet; `?scene=pull-request`, with the approval profile chosen on it in `profile`, on its set in `set` and on its
  * workflow in `workflow`; `settings` is the person's own settings, any other value a profile's id), a scheduled
  * saved View that sends an alert or a digest (`?scene=alert|digest`, lab data-views v6 and v8), or a new trigger
@@ -170,10 +191,19 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
     { ...initialHostedScheduleDelivery, ...(props.scene === 'alert' || props.scene === 'digest' ? { outcome: props.scene } : {}) });
   const sends = props.scene === 'alert' || props.scene === 'digest';
   const custody = useSpecimenCustody(props.scene);
+  const [limit, setLimit] = React.useState(() => props.scene === 'limit-none' ? null
+    : firstMonthlySpendingLimit('money_billed', -new Date().getTimezoneOffset()));
+  // The limit as saved: with an Account signed in, Options asks its Home what the schedule used, else says it can't be read.
+  const [savedLimit] = React.useState(limit);
+  const pausedSet = props.scene === 'limit-paused' && limit ? limitPausedSet(limit) : null;
   const approvals = props.approvals ?? {};
   const [saved] = React.useState(() => props.scene === 'pull-request' ? pullRequestForm(approvals)
     : props.scene in FORMS ? FORMS[props.scene as SavedScene] : props.scene.startsWith('not-held') ? DAILY_FORM : null);
   const pullRequest = saved?.when.kind === 'prComment';
+  // The next time is the schedule's own, as its Home works it out; a paused one has none.
+  const savedTrigger = saved?.when.kind === 'schedule' && props.scene !== 'limit-paused'
+    ? buildTriggerDefinition({ when: saved.when, enabled: true, sessionId: null }) : null;
+  const next = useProposedScheduleOccurrence(savedTrigger?.kind === 'schedule' ? savedTrigger.schedule : null);
   // The approval profiles are this Account's own, as in the Account's trigger list.
   const account = useServerCredentialAccountScopeBinding(useActiveServerAccountScope()?.serverId);
   const placement = props.scene in CUSTODY_PLACEMENTS ? CUSTODY_PLACEMENTS[props.scene as CustodyScene] : null;
@@ -223,11 +253,13 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
           {...(saved === null
             ? {}
             : {
-                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : props.scene === 'monthly' ? 'Next: in 5 days' : 'Next: tonight at 02:00' }),
+                savedNextRunAt: next?.status === 'ready' ? next.nextRunAt : null,
                 onHistory: noop,
                 onToggleEnabled: { enabled: true, onPress: noop },
                 onDelete: noopAsync,
               })}
+          afterRows={props.scene.startsWith('limit') ? when => <ScheduleSpendingLimit testID="trigger-popover-specimen" when={when} limit={limit} onChange={setLimit}
+            usageSource={savedLimit ? { automationId: 'marketing', triggerId: 'monthly-report', savedLimit } : undefined} /> : undefined}
           workflowOptions={[]}
           hostComplete={project !== null}
           showThen={!sends}
@@ -235,6 +267,8 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
             <HostedDataViewScheduleFields lifetime={null} artifactId="dev-checkout-conversion" draft={delivery} onChange={setDelivery} />
           ) : (
             <>
+              {pausedSet ? <ScheduleLimitPause testID="trigger-popover-specimen-limit-pause" set={pausedSet}
+                triggerId={pausedSet.triggers[0]!.id} accountLifetime={null} /> : null}
               {props.scene === 'turn-off-pending' ? <TriggerTurnOffPendingCard testID="trigger-popover-specimen-turn-off-pending"
                 set={{ automationId: 'nightly', revision: 1, enabled: false, health: 'available', triggers: [] }} accountLifetime={null} /> : null}
               <TriggerRunsOnRow

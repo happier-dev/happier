@@ -13,8 +13,7 @@ type Draft = Readonly<{
   point: Point | null;
   target: Target | null;
 }>;
-type Editing = Draft | Readonly<{ kind: 'refused'; target: Target }>
-  | Readonly<{ kind: 'edge'; edge: HappierWorkMapGraphEdge }> | null;
+type Editing = Draft | Readonly<{ kind: 'edge'; edge: HappierWorkMapGraphEdge }> | null;
 
 type EditingOptions = Readonly<{
   cards: readonly WorkMapGraphCard[];
@@ -107,14 +106,9 @@ export function useWorkMapGraphEditing({
     return { nodeId, reason: refuse?.(draft.from, nodeId) ?? null };
   }
 
-  function finish(draft: Draft, target: Target | null) {
+  function finish(draft: Draft, nodeId: string | null) {
     cancel(draft);
-    if (target === null) return;
-    if (target.reason !== null) {
-      update({ kind: 'refused', target });
-      return;
-    }
-    onConnect?.(draft.from, target.nodeId);
+    if (nodeId !== null && nodeId !== draft.from) onConnect?.(draft.from, nodeId);
   }
 
   function pointerLocation(event: PointerEvent<HTMLElement>) {
@@ -144,7 +138,7 @@ export function useWorkMapGraphEditing({
     onPointerUp(event: PointerEvent<HTMLElement>) {
       const draft = current.current;
       if (draft?.kind !== 'connection' || draft.pointerId !== event.pointerId) return;
-      finish(draft, targetFor(draft, pointerLocation(event).nodeId));
+      finish(draft, pointerLocation(event).nodeId);
     },
     onPointerCancel: cancelPointer,
     onLostPointerCapture: cancelPointer,
@@ -199,7 +193,7 @@ export function useWorkMapGraphEditing({
     }
     if (draft?.kind !== 'connection' || draft.pointerId !== null) return false;
     if (key === 'Enter') {
-      finish(draft, targetFor(draft, nodeId));
+      finish(draft, nodeId);
       return true;
     }
     if (!key.startsWith('Arrow')) return false;
@@ -273,7 +267,7 @@ export function useWorkMapGraphEditing({
 
   const draft = editing?.kind === 'connection' ? editing : null;
   const origin = draft ? cardsById.get(draft.from) : undefined;
-  const target = editing?.kind === 'refused' ? editing.target : draft?.target ?? null;
+  const target = draft?.target ?? null;
   const refusedCard = target?.reason != null ? cardsById.get(target.nodeId) : undefined;
   const selectedLine = editing?.kind === 'edge' && onDisconnect
     ? lines.find(({ edge }) => edge.from === editing.edge.from && edge.to === editing.edge.to)
@@ -296,37 +290,35 @@ export function useWorkMapGraphEditing({
     border: `1px solid ${theme.colors.border}`,
   };
 
-  const edgeRemoveControl = (
-    <>
-      {selectedLine && removeLabel ? (
-        <button
-          type="button"
-          data-testid={`${testIDPrefix}-remove-edge`}
-          style={{ ...overlayStyle, left: selectedLine.middle.x, top: selectedLine.middle.y,
-            transform: 'translate(-50%, -50%)', cursor: 'pointer', whiteSpace: 'nowrap' }}
-          onClick={(event) => { event.stopPropagation(); remove(selectedLine); }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
-            event.stopPropagation();
-            update(null);
-            focusCard(selectedLine.from);
-          }}
-        ><Text role="mapDetail" style={{ color: theme.colors.text }}>{removeLabel}</Text></button>
-      ) : null}
-      {onConnect ? (
-        <span
-          role="status"
-          style={refusedCard ? { ...overlayStyle, left: refusedCard.x, top: refusedCard.y + refusedCard.height, pointerEvents: 'none' }
-            : { position: 'absolute', width: 0, height: 0 }}
-        >{refusedCard && target?.reason ? (
-          <Text role="mapDetail" style={{ color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground }}>{target.reason}</Text>
-        ) : null}</span>
-      ) : null}
-    </>
-  );
+  const edgeRemoveControl = selectedLine && removeLabel ? (
+    <button
+      type="button"
+      data-testid={`${testIDPrefix}-remove-edge`}
+      style={{ ...overlayStyle, left: selectedLine.middle.x, top: selectedLine.middle.y,
+        transform: 'translate(-50%, -50%)', cursor: 'pointer', whiteSpace: 'nowrap' }}
+      onClick={(event) => { event.stopPropagation(); remove(selectedLine); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        update(null);
+        focusCard(selectedLine.from);
+      }}
+    ><Text role="mapDetail" style={{ color: theme.colors.text }}>{removeLabel}</Text></button>
+  ) : null;
+  // A line of its own under the chart: drawn over the chart or its edge, a short chart's scroll frames cut it off.
+  // It keeps its place while a connection is held, so nothing below moves from card to card.
+  const refusalNote = onConnect ? (
+    <span
+      role="status"
+      style={draft ? { display: 'block', textAlign: 'center' }
+        : { position: 'absolute', width: 0, height: 0 }}
+    >{refusedCard && target?.reason ? (
+      <Text role="mapDetail" style={{ color: theme.colors.danger.textForeground ?? theme.colors.danger.foreground }}>{target.reason}</Text>
+    ) : draft ? <Text role="mapDetail">{'\u00A0'}</Text> : null}</span>
+  ) : null;
 
   return {
     canvasPointerProps, renderConnectionHandle, onCardFocus, onCardKeyDown, moveFocusFrom, target,
-    livePath, edgeHitPaths, edgeRemoveControl, selectedEdgePath: selectedLine?.path ?? null,
+    livePath, edgeHitPaths, edgeRemoveControl, refusalNote, selectedEdgePath: selectedLine?.path ?? null,
   };
 }

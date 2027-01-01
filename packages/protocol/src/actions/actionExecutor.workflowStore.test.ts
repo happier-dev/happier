@@ -88,6 +88,12 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
       }
       throw new Error('Unexpected Registry demand: ' + path);
     },
+    async postJson(url, body) {
+      registryReads.push(new URL(url).pathname);
+      if (registryFailure) return { ok: false, status: registryFailure };
+      return { ok: true, fetchedAt: 1, value: { listings: (body as { slugs: string[] }).slugs
+        .map(slug => ({ slug, status: 'live', kind: 'workflow', version: latestVersion })) } };
+    },
     async getText() { throw new Error('Unexpected text read'); },
     async getBytes() { throw new Error('Unexpected bytes read'); },
   } });
@@ -143,7 +149,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   const unchangedBefore = structuredClone(stored.get(definitionId));
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
     .toMatchObject({ ok: true, result: { state: 'up_to_date', currentVersion: '1' } });
-  expect(registryReads).toEqual(['/v1/community-index/listings/review']);
+  expect(registryReads).toEqual(['/v1/community-index/listings/updates']);
   expect(stored.get(definitionId)).toEqual(unchangedBefore);
   expect(savedBy).toHaveLength(1);
   latestVersion = '2';
@@ -962,6 +968,10 @@ it.each(['replace_unedited', 'replace_confirmed', 'copy_separate'] as const)('of
       return { ok: true, fetchedAt: 1, value: /\/versions(\/|$)/u.test(new URL(url).pathname)
         ? { summary, payload: publications.get(version), fetchedAt: 1 }
         : { status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+    },
+    async postJson(_url, body) {
+      return { ok: true, fetchedAt: 1, value: { listings: (body as { slugs: string[] }).slugs
+        .map(slug => ({ slug, status: 'live', kind: 'workflow', version: '2' })) } };
     },
     async getText() { throw new Error('Unexpected text read'); },
     async getBytes() { throw new Error('Unexpected bytes read'); },

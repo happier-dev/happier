@@ -66,7 +66,7 @@ function GiveMenu({ lead, applies, total, holderAgentIds, onGive, anchor, onClos
         return { machineId: home?.machineId, directory: found?.machineId === home?.machineId ? found?.directory : undefined,
             ready: found !== null && found.machineId === home?.machineId && found.ready,
             away: found?.machineId === home?.machineId && found?.unavailableReason
-                ? found.unavailableReason : machine ? t('transcriptNavigation.machineOffline', { machine: getMachineSentenceName(machine) }) : t('newSession.machineUnavailableStatus') };
+                ? found.unavailableReason : machine ? t('session.transcriptNavigation.machineOffline', { machine: getMachineSentenceName(machine) }) : t('newSession.machineUnavailableStatus') };
     }, [lead.sessionId, machines, scope]);
     const { machineId, directory } = place;
     const { agents } = useMachineAgents({ serverId: scope.serverId, machineId, load: place.ready });

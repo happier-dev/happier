@@ -99,6 +99,12 @@ async function renderRequestedHistory(element: React.ReactElement<{
   return await renderScreen(element);
 }
 
+/** What an action said, read on the row it was asked from; null when it stands anywhere else. */
+function readActionMessageIn(screen: Awaited<ReturnType<typeof renderScreen>>, rowTestID: string): unknown {
+  return screen.findByTestId(rowTestID)?.findAll(node => typeof node.type === 'string'
+    && node.props.testID === 'voice-history-action-message')[0]?.props.children ?? null;
+}
+
 async function answerClearDialog(screen: Awaited<ReturnType<typeof renderScreen>>, confirm = true) {
   const { WebAlertModal } = await import('@/modal/components/WebAlertModal');
   await act(async () => {
@@ -385,17 +391,50 @@ describe('VoiceHistoryScreen', () => {
         expect(bodyReads).toEqual([`/v1/sessions/${session.id}/messages`]);
       } finally { await route.unmount(); }
       await screen.pressByTestIdAsync(`voice-history-conversation-${removed.id}`);
+      // It is no Voice conversation any more, so its row is gone and the list says it above the rows.
       await vi.waitFor(() => {
         expect(screen.findByTestId('voice-history-action-message')?.props.children)
           .toBe(t('settingsVoice.history.recoveryOpenFailed'));
       });
+      expect(screen.findByTestId(`voice-history-conversation-${removed.id}`)).toBeNull();
       expect(navigations).toHaveLength(1);
       await screen.pressByTestIdAsync(`voice-history-conversation-${unopened.id}-continue`);
       await vi.waitFor(() => {
-        expect(screen.findByTestId('voice-history-action-message')?.props.children)
+        expect(readActionMessageIn(screen, `voice-history-conversation-${unopened.id}`))
           .toBe(t('settingsVoice.history.conversationContinueFailed'));
       });
     } finally { unregister(); installDisconnectedServerSocketBoundary(); }
+  });
+
+  it('offers no older messages under a History that is known to be empty', async () => {
+    const { createVoiceSettingsAccountTestHarness } = await import('@/voice/settings/panels/voiceSettingsAccountTestHarness');
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    await account.dispose();
+    installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
+    try {
+      account = await createVoiceSettingsAccountTestHarness(settingsParse({}), { features: createRootLayoutFeaturesResponse({
+        features: { sessions: { enabled: true, filteredListing: { enabled: true } } },
+      }) });
+      const request = account.request.getMockImplementation()!;
+      account.request.mockImplementation(async (input, init) =>
+        new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith('/v2/sessions')
+          ? Response.json({ sessions: [], hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false })
+          : request(input, init));
+      await getServerFeaturesSnapshot({ serverId: account.scope.serverId, force: true });
+      await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+      const consumer = createVoiceHistoryConsumer(createDeps([]));
+      const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+      const screen = await renderRequestedHistory(<VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />);
+      await vi.waitFor(() => expect(consumer.getReadState()).toBe('ready'));
+      expect(consumer.read().hasMore).not.toBe(false);
+      await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-conversations-empty')).not.toBeNull());
+      expect(screen.findByTestId('voice-history-load-older')).toBeNull();
+    } finally { installDisconnectedServerSocketBoundary(); }
   });
 
   it('honors the History clear Action policy after the person confirms the destructive dialog', async () => {
@@ -1066,8 +1105,7 @@ describe('VoiceHistoryScreen', () => {
     );
     // A cleared carrier leaves no transcripts section, only the confirmation.
     expect(screen.findByTestId('voice-history-search')).not.toBeNull();
-    expect(screen.findByTestId('voice-history-action-message')?.props.children)
-      .toBe('Voice history was cleared.');
+    expect(readActionMessageIn(screen, 'voice-history-clear')).toBe('Voice history was cleared.');
     expect(screen.findByTestId('voice-history-operation-status')?.props.children?.props.children)
       .toBe('Voice history was cleared.');
     expect(readMountedSessionRealtimeTranscriptConsumerSessionIds()).toEqual([]);
@@ -1131,8 +1169,7 @@ describe('VoiceHistoryScreen', () => {
 
     await answerClearDialog(screen);
 
-    expect(screen.findByTestId('voice-history-action-message')?.props.children)
-      .toBe('Voice history was cleared.');
+    expect(readActionMessageIn(screen, 'voice-history-clear')).toBe('Voice history was cleared.');
     expect(screen.findByTestId('voice-history-operation-status')?.props.children?.props.children)
       .toBe('Voice history was cleared.');
     expect(screen.getTextContent()).not.toContain('Voice history could not be cleared.');
@@ -1261,8 +1298,7 @@ describe('VoiceHistoryScreen', () => {
 
     await screen.pressByTestIdAsync('voice-history-load-older');
 
-    expect(screen.findByTestId('voice-history-action-message')?.props.children)
-      .toBe('Older voice history could not be loaded.');
+    expect(readActionMessageIn(screen, 'voice-history-load-older')).toBe('Older voice history could not be loaded.');
     expect(screen.findByTestId('voice-history-operation-status')?.props.children?.props.children)
       .toBe('Older voice history could not be loaded.');
     expect(screen.findByTestId('voice-history-row-older')).toBeNull();

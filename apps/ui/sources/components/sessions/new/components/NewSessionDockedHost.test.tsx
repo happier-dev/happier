@@ -546,8 +546,8 @@ describe('web shell Docked composer', () => {
     const accountId = 'account-a';
     const workspace = { kind: 'choose_on_endpoint' } as const;
     const target = 'linux-x64';
-    // The pending projection has no signed claim. Use the RFC 8032 fixture public key.
-    const signingKey = '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo';
+    // The pending projection has no signed claim, so any well-formed public key will do.
+    const signingKey = encodeBase64(new Uint8Array(1_952).fill(7), 'base64url');
     const authoringCommitment = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
     const projection = RunnerActivationProjectionV1Schema.parse({
       activationId, draftId, homeServerIdentityId, creatorAccountId: accountId, creatorTokenEpoch: 1,

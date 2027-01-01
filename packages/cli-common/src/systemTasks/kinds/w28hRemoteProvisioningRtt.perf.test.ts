@@ -110,7 +110,7 @@ describe('W28-H remote provisioning & cloud sandbox RTT overlap contracts', () =
           Response.json({
             assets: [
               { name: 'checksums-happier-v1.2.3.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
-              { name: 'checksums-happier-v1.2.3.txt.minisig', browser_download_url: 'https://downloads.example/checksums.txt.minisig' },
+              { name: 'checksums-happier-v1.2.3.txt.minisig2', browser_download_url: 'https://downloads.example/checksums.txt.minisig2' },
               { name: 'happier-v1.2.3-linux-x64.tar.gz', browser_download_url: 'https://downloads.example/happier.tar.gz' },
             ],
           }),
@@ -119,7 +119,7 @@ describe('W28-H remote provisioning & cloud sandbox RTT overlap contracts', () =
           inFlight += 1;
           maxInFlight = Math.max(maxInFlight, inFlight);
           try {
-            if (url.endsWith('.minisig')) {
+            if (url.endsWith('.minisig2')) {
               releaseFirst();
               return checksumsSig;
             }

@@ -65,11 +65,12 @@ export async function recordMachineAliveInTx(
     }
     afterTx(tx, () => {
         renewLocalMachinePresenceDeadline({ ...params, lastActiveAt: new Date(params.timestamp) });
-        if (!current.wasOffline) return;
-        void publishPresenceDeadline({ kind: 'machine', accountId: params.accountId,
-            id: params.machineId, activeAt: params.timestamp });
-        // Whichever of its messages arrives first, waiting work for this Machine can go to it now.
-        emitHostedPresetWake({ kind: 'machine', machineId: params.machineId });
+        if (current.wasOffline) {
+            void publishPresenceDeadline({ kind: 'machine', accountId: params.accountId,
+                id: params.machineId, activeAt: params.timestamp });
+        }
+        // A reconnect can make waiting work deliverable while retained presence is still online.
+        if (current.wasOffline || current.connected) emitHostedPresetWake({ kind: 'machine', machineId: params.machineId });
     });
     if (!activityTransition && !caretakingReturn) return current;
     return { ...current, ...(activityTransition ? { managedActivityTransition: true } : {}),

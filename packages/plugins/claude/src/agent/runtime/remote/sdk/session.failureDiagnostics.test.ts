@@ -32,12 +32,14 @@ describe('Claude SDK turn failure diagnostics', () => {
         {
             label: 'a structured HTTP 401 retry',
             message: { type: 'system', subtype: 'api_retry', error: 'authentication_failed',
+                timestamp: '2026-01-03T03:01:00.000Z',
                 error_status: 401, attempt: 1, max_retries: 10, retry_delay_ms: 526 },
             cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
         },
         {
             label: 'the native authentication type on an HTTP 401',
             message: { type: 'assistant', error: 'authentication_failed', api_error_type: 'authentication_error',
+                timestamp: '2026-01-03T03:01:00.000Z',
                 api_error_status: 401, message: { role: 'assistant', content: [{ type: 'text', text: 'Invalid key' }] } },
             cause: { httpStatus: 401, providerErrorCode: 'authentication_failed' },
         },
@@ -80,6 +82,7 @@ describe('Claude SDK turn failure diagnostics', () => {
                     code: 'claude_authentication_failed',
                     details: expect.objectContaining({
                         source: 'auth_error',
+                        occurredAt: 'timestamp' in message ? Date.parse(message.timestamp!) : null,
                         failureCause: expect.objectContaining({
                             phase: 'authentication', failureReason: 'authentication_required',
                             ...cause,
@@ -157,7 +160,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
         const exec = createDetachedClaudeExec(sdk);
         const context = {
-            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
             signal: new AbortController().signal,
             executionRun: { id: 'signed-out-run', services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1;
@@ -675,7 +678,7 @@ describe('Claude SDK turn failure diagnostics', () => {
                     session_id: 'native-claude-contract', result: text });
             });
             return runtime.sessions.open(request, {
-                services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+                services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
                 signal, scope: { kind: 'execution_run', executionRunId: request.runId },
                 executionRun: { id: request.runId, services: {} },
             } as AgentExecutionRunRuntimeContextV1);
@@ -724,7 +727,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             materialization: { v: 1 as const, kind: 'spawnEnv' as const },
         } : undefined;
         const services = (exec: ReturnType<typeof createDetachedClaudeExec>) => ({
-            exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage,
+            exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {},
         });
         const sessionExec = createDetachedClaudeExec(createSdkExecFixture());
         const runExec = createDetachedClaudeExec(createSdkExecFixture());
@@ -810,7 +813,7 @@ describe('Claude SDK turn failure diagnostics', () => {
                     route === 'ultracode' ? { ultracode: { value: true, updatedAtMs: 1 } } : {},
             }),
         }, {
-            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
             signal, scope: { kind: 'execution_run', executionRunId: runId }, executionRun: { id: runId, services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1);
         try {
@@ -822,6 +825,40 @@ describe('Claude SDK turn failure diagnostics', () => {
             expect(values('--model')).toEqual([model]);
             expect(values('--resume')).toEqual(resume ? ['native-checkpoint'] : []);
             expect(values('--effort')).toEqual(expected ? [expected] : []);
+        } finally { await conversation.dispose(); }
+    });
+
+    it('sends the selected Claude Fast speed on a retained text Run', async () => {
+        const model = 'claude-opus-5-5';
+        const sdk = createSdkExecFixture({ initializeModels: [{ value: model, supportsFastMode: true }] });
+        const exec = createDetachedClaudeExec(sdk);
+        const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+        const signal = new AbortController().signal;
+        const runtime = createClaudeAgentRuntime({
+            plugin: { id: 'happier.agent.claude', version: '0.0.0' }, agent: { id: 'claude' }, signal,
+        });
+        const runId = 'claude-retained-speed';
+        const conversation = await runtime.sessions.open({
+            kind: 'create', runId, cwd: '/tmp/claude-diagnostics',
+            profile: { pluginId: 'happier.agent.claude', localId: 'claude' }, input: { text: 'explain changes' },
+            backgroundTask: 'retained',
+            configuration: AgentSessionConfigurationSnapshotV1Schema.parse({
+                mode: { value: null, updatedAtMs: 1 }, model: { value: model, updatedAtMs: 1 },
+                permissionIntent: { value: 'read-only', updatedAtMs: 1 },
+                allowedTools: [], unlistedTools: 'deny',
+                options: { service_tier: { value: 'fast', updatedAtMs: 1 } },
+            }),
+        }, {
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
+            signal, scope: { kind: 'execution_run', executionRunId: runId }, executionRun: { id: runId, services: {} },
+        } as unknown as AgentExecutionRunRuntimeContextV1);
+        try {
+            await conversation.send({ inputIds: ['input'], input: { text: 'explain changes' },
+                delivery: { kind: 'newTurn', turnId: 'turn' } });
+            await vi.waitFor(() => expect(sdk.written).toContainEqual(expect.objectContaining({ type: 'user' })));
+            expect(sdk.written).toContainEqual(expect.objectContaining({
+                type: 'control_request', request: { subtype: 'apply_flag_settings', settings: { fastMode: true } },
+            }));
         } finally { await conversation.dispose(); }
     });
 
@@ -847,7 +884,7 @@ describe('Claude SDK turn failure diagnostics', () => {
         const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
         const exec = createDetachedClaudeExec(sdk);
         const context = {
-            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+            services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage, interactions: {} },
             signal: new AbortController().signal,
             executionRun: { id: 'source-qualified-run', services: {} },
         } as unknown as AgentExecutionRunRuntimeContextV1;

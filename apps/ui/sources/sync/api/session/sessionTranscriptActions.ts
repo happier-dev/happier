@@ -4,7 +4,7 @@ import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, type SessionTranscriptGetItem, type SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { projectTranscriptBodySemanticContent } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
-import { projectOwnSessionCaptureRequestV1 } from '@happier-dev/protocol/workflows';
+import { projectOwnSessionCaptureRequestV1, readSelectedOwnSessionCaptureRequestsV1 } from '@happier-dev/protocol/workflows';
 import { readSessionRollbackRangesV1FromMetadata, findSessionRollbackRange } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -33,7 +33,7 @@ function refuse(code: string): never { throw Object.assign(new Error(code), { co
 
 function readTranscriptPage(authority: ServerAccountRequestAuthority, check: () => void,
     params: Omit<Parameters<typeof fetchSessionMessagesPage>[0], 'requestJson'>) {
-    return fetchSessionMessagesPage({ ...params, requestJson: async (path, signal) => {
+    const page = fetchSessionMessagesPage({ ...params, requestJson: async (path, signal) => {
         check();
         const response = await authority.request(path, { signal });
         check();
@@ -43,6 +43,13 @@ function readTranscriptPage(authority: ServerAccountRequestAuthority, check: () 
         check();
         return value;
     } });
+    if (params.messageId === undefined) return page;
+    const messageId = params.messageId;
+    return page.then(value => {
+        if (value.messages.length > 1 || value.messages.some(row => row.id !== messageId)
+            || value.hasMore !== false || value.nextBeforeSeq != null || value.nextAfterSeq != null) refuse('session_transcript_unavailable');
+        return value;
+    });
 }
 
 /** A shared reader opens their own authored requests with their existing Session grant and keys. */
@@ -50,6 +57,7 @@ export async function readOwnSessionCaptureRequestsForAuthority(params: Readonly
     authority: ServerAccountRequestAuthority;
     session: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
     requesterAccountId: string;
+    messageIds?: readonly string[];
     assertCurrent: () => void;
     signal?: AbortSignal;
 }>) {
@@ -69,6 +77,21 @@ export async function readOwnSessionCaptureRequestsForAuthority(params: Readonly
         const contentContext = session.encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, encryption };
         const ownerMetadata = readSessionOwnerMetadataView(session);
         const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata ?? session.metadata);
+        if (params.messageIds) {
+            return await readSelectedOwnSessionCaptureRequestsV1({
+                sessionId: session.id, ownerAccountId: session.ownerAccountId, requesterAccountId,
+                agentTarget, metadata: ownerMetadata, messageIds: params.messageIds,
+                readMessage: async messageId => (await readTranscriptPage(authority, check, {
+                    sessionId: session.id, scope: 'main', role: 'user', messageId, signal,
+                })).messages[0],
+                openMessage: async row => {
+                    const [opened] = await openNamedSessionMessages(contentContext, [row], signal);
+                    check();
+                    if (opened?.status !== 'ready') return refuse('session_transcript_content_unavailable');
+                    return opened.value;
+                },
+            });
+        }
         const rollback = readSessionRollbackRangesV1FromMetadata(ownerMetadata)?.ranges ?? [];
         const items: NonNullable<ReturnType<typeof projectOwnSessionCaptureRequestV1>>[] = [];
         let afterSeq = 0;
@@ -135,10 +158,6 @@ export async function readSessionTranscriptForAction(
                 ...(cursor === undefined ? {} : direction === 'after' ? { afterSeq: cursor } : { beforeSeq: cursor }),
                 signal: guard.signal });
             if (page.hasMore === undefined) return failure('session_transcript_unavailable');
-            // An exact selector is never satisfied by an unrelated tail page or
-            // a paginated response, even when a server ignored the selector.
-            if (input.messageId !== undefined && (page.messages.length > 1 || page.messages.some(row => row.id !== input.messageId)
-                || page.hasMore !== false || page.nextBeforeSeq != null || page.nextAfterSeq != null)) return failure('session_transcript_unavailable');
             // Home answers a backward read newest first; every page of this Action reads oldest first.
             const rows = [...page.messages].sort((left, right) => left.seq - right.seq);
             const openedRows = await openNamedSessionMessages(contentContext, rows, guard.signal);

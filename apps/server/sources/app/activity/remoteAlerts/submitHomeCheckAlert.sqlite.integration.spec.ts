@@ -333,6 +333,24 @@ describe('a failing check of the Home (real SQLite)', () => {
             .toEqual({ accountId: account.id, enabled: true, name: 'Private checkout' });
     });
 
+    it('repeats a rate-limited phone once while retaining one Inbox notice', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[rate-limited]' } });
+        let attempts = 0;
+        send.mockImplementation(async (messages: unknown[]) => {
+            attempts += 1;
+            return messages.map(() => attempts === 1
+                ? { status: 'error', message: 'MessageRateExceeded', details: { error: 'MessageRateExceeded' } }
+                : { status: 'ok' });
+        });
+        const automationId = randomUUID();
+        const triggerId = await look({ accountId: account.id, automationId }, [200, 503, 503], { startsNothing: true });
+        expect(attempts).toBe(2);
+        expect(sent()).toHaveLength(2);
+        expect(sent()[1]!.data).toMatchObject({ topic: 'home_check', automationId, triggerId });
+        expect(await activeArtifacts(account.id)).toHaveLength(1);
+    });
+
     it('leaves the news to the Workflow a failure starts, and tells when that Workflow could not start', async () => {
         const starts = await save({ starts: 'workflow' });
         const startedTriggerId = await look(starts, FAILS);

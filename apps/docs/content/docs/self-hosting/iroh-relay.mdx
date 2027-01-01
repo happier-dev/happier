@@ -29,7 +29,7 @@ relay-only and shows **Secure relay**, never **Direct**. A browser is never a
 Home, and this adds no gateway, local-loopback emulation, JavaScript relay, or
 browser Mutagen workspace-sync engine.
 
-The managed profile runs stock `iroh-relay` 1.1.0 with forwarding and QUIC
+The managed profile runs stock `iroh-relay` 1.7.0 with forwarding and QUIC
 address discovery (QAD) enabled. A forwarding-disabled QAD-only run remains a
 planned development diagnostic; it has not been run as release evidence and is
 not a supported production deployment or managed-product profile.
@@ -51,29 +51,32 @@ the Home and the guest; advertising one does not by itself prove connectivity.
 
 ## Transport encryption
 
-Two native peers running current Happier builds negotiate `X25519MLKEM768`
+Two peers running current Happier builds negotiate `X25519MLKEM768`
 (X25519 plus ML-KEM-768) for their TLS 1.3 key exchange, over a direct path or
-through this relay. The
-relay forwards that handshake without terminating it, so native peer traffic is
-hybrid end to end.
+through this relay. That includes the browser's Iroh connection to a Home or
+Machine. The relay forwards the handshake without terminating it, so peer
+traffic is hybrid end to end.
 
-Two connections stay classical:
+Two connections depend on what is in between:
 
-- **Browser Iroh.** The browser carrier uses classical key exchange for its
-  Home and Machine traffic, including with Iroh-only Homes. A browser reaching
-  the Home over HTTPS gets hybrid key exchange only when the browser and the
-  Home's HTTPS ingress both negotiate it.
-- **The relay's own TLS.** Stock `iroh-relay` 1.1.0 terminates its listener
-  with classical key exchange. That outer connection protects the routing and
-  discovery traffic between each peer and the relay; native peers still run
-  their hybrid handshake inside it.
+- **The relay's own TLS.** Stock `iroh-relay` 1.7.0 prefers the same hybrid
+  group on its HTTPS listener. That outer connection protects the routing and
+  discovery traffic between each peer and the relay. A proxy that terminates
+  TLS in front of the relay decides it instead.
+- **Browser HTTPS.** A browser reaching the Home over HTTPS gets hybrid key
+  exchange only when the browser and the Home's HTTPS ingress both negotiate it.
 
-Account content keeps its own end-to-end encryption over either transport.
+This is about key exchange. Each side still proves who it is with an Ed25519
+signature, which is not post-quantum.
+
+On an end-to-end encrypted Account, content keeps its own encryption over either
+transport. On an Account without it, the Home can read what it stores.
 
 Build or pull a relay image that carries rustls 0.23.46 or later
 ([GHSA-w44r-93j7-qv28](https://github.com/rustls/rustls/security/advisories/GHSA-w44r-93j7-qv28)).
-The repository's Dockerfile pins that version; an image published before the
-pin carries rustls 0.23.41 and should be replaced by digest.
+The repository's Dockerfile builds from the relay's own lockfile, which carries
+that version; an older image can carry rustls 0.23.41 and should be replaced by
+digest.
 
 ## What you need first
 
@@ -123,7 +126,7 @@ matching the relay's `NonZeroU32` input. All three variables must be non-empty
 or Compose stops before it starts the container; the relay entrypoint rejects
 receive values outside those ranges.
 
-Pinned `iroh-relay` 1.1.0 declares `accept_conn_limit` and
+Pinned `iroh-relay` 1.7.0 declares `accept_conn_limit` and
 `accept_conn_burst`, but upstream documents them as unimplemented and
 no-effect. Do not treat them as concurrent-endpoint or global-capacity controls.
 This deployment does not add a Happier endpoint registry or custom limiter to
@@ -334,9 +337,9 @@ HAPPIER_IROH_RELAY_ADMISSION_TOKEN=<service-credential>
 HAPPIER_IROH_RELAY_PRIVATE_ALLOWLIST_COMPLETE=true
 ```
 
-The callback receives the authenticated identity in the `X-Iroh-NodeId`
-header. This exact header applies to the pinned 1.1.0 relay and should be
-re-checked before upgrading Iroh. The callback allows the endpoint only by
+The callback receives the authenticated identity in the `X-Iroh-Endpoint-Id`
+header. The pinned 1.7.0 relay repeats the value in the deprecated
+`X-Iroh-NodeId`; re-check both before upgrading Iroh. The callback allows the endpoint only by
 returning HTTP 200 with a body of exactly `true`; any other status or body
 denies it. Do not build this callback from a partial
 Home-only or Machine-only registry: the relay cannot infer application roles,

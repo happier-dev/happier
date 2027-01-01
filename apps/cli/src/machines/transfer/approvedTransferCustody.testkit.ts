@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -12,7 +14,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ExternalActionRequesterInvocationV1Schema, isManagedControllerCodecActionV1, projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -184,7 +186,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       const admission = SocketRpcMachineAdmissionContextV1Schema.parse(rpcAdmission.context);
       const proof = MachineInstallationProofV1Schema.parse(proofInput);
       const ok = admission.actorAccountId === 'bob' && admission.custodianAccountId === 'alice'
-        && verifyMachineInstallationProof({ publicKey: installation.publicKey, proof, payload: MachineInstallationProofPayloadV1Schema.parse({
+        && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation), proof, payload: MachineInstallationProofPayloadV1Schema.parse({
           version: 1, accountId: 'alice', machineId: 'machine', installationId: installation.installationId, rpcAdmission,
         }) });
       return { status: ok ? 200 : 403, data: ok ? { v: 1, ok: true } : { error: 'access_denied' } };
@@ -234,7 +236,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       });
     }` } }],
     runtimeOptions: { ...(postDownloadRead ? { scopedActionRuntime: { credentials,
-      actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(settings), allowEnvironmentOverride: false }) } } : {}),
+      actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse(settings) }) } } : {}),
       resolveCurrentMachineId: () => 'machine',
       resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: homeId }) },
   }) : null;

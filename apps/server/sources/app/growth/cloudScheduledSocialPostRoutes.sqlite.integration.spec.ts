@@ -1,16 +1,17 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import fastify, { type InjectOptions } from 'fastify';
 import { encodePlainMachineStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -76,10 +77,10 @@ it('serves signed terminal Social metadata without returning the draft or anothe
         type ReadActionId = typeof SOCIAL_SCHEDULED_POST_ACTION_V1.list | typeof SOCIAL_SCHEDULED_POST_ACTION_V1.get;
         type ReadInput = Record<string, string | number>;
         async function requester(accountId: string) {
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const installationId = randomUUID();
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId, installationId,
-                installationPublicKey: new Uint8Array(keys.publicKey), metadataVersion: 1,
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), metadataVersion: 1,
                 metadata: encodePlainMachineStoredContent({ host: 'qa', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/qa', happyHomeDir: '/home/qa/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

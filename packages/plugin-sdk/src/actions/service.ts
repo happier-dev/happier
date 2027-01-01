@@ -198,11 +198,17 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   sessionAddress?: ActionSessionAddressV1;
   /** From an Account Action, address a declared daemon Action on this exact Machine in the same Home. */
   machineId?: string;
+  /** Host-local continuation of an exact Session status read; the ordinary rounds when somebody else owns the Session. */
+  captureSessionAutomaticFixRounds?: (rounds: number | null) => void;
   /** Requested Machine placement; the Action owner admits any required Project context. */
   externalActionTarget?: Extract<
     import('@happier-dev/protocol/actions').ActionExecutorContext['externalActionTarget'],
     { kind: 'machine' }
   >;
+  /** Base source chosen by the hosted Start. */
+  sessionStartBaseProvenance?: import('@happier-dev/protocol/actions').ActionExecutorContext['sessionStartBaseProvenance'];
+  /** The Task owner admitted this Start on the same host. */
+  admittedTaskStart?: import('@happier-dev/protocol/actions').ActionExecutorContext['admittedTaskStart'];
   /** Private byte custody for the current host's Artifact effect. Never sent to a different executor. */
   artifactBinaryTransfer?: import('@happier-dev/protocol/actions').ActionExecutorContext['artifactBinaryTransfer'];
   /** Private Cloud Social post body transfer; never serialized as Action input. */
@@ -211,6 +217,8 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
    * Inherited by nested Actions. Omission retains ordinary connection settlement.
    * This is a latency hint, never authority or an execution target. */
   machineAvailability?: 'current';
+  /** For an optional safe read, return approval_required instead of creating a waiting approval. */
+  refuseOnApprovalRequired?: true;
 }>;
 
 export type CloudSocialScheduleSlot = Readonly<{

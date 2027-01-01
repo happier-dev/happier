@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 
 const socketIoMocks = vi.hoisted(() => ({
   io: vi.fn(),
@@ -13,11 +13,11 @@ vi.mock('socket.io-client', () => ({
   io: socketIoMocks.io,
 }));
 
+import { verifyPeerTcpTunnelRelayAuthorizationV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorization';
 import {
   deriveAccountMachineKeyFromRecoverySecret,
   PeerTcpTunnelRelayEnvelopeSchema,
   type PeerTcpTunnelRelayEnvelope,
-  verifyPeerTcpTunnelRelayAuthorizationV2,
 } from '@happier-dev/protocol';
 
 import {
@@ -172,8 +172,8 @@ describe('runRelayClusterComposeScenario', () => {
   });
 
   it('builds a strict relay OPEN signed by the private key held only by test runtime authority', () => {
-    const seed = new Uint8Array(nacl.sign.seedLength).fill(7);
-    const keyPair = nacl.sign.keyPair.fromSeed(seed);
+    const seed = new Uint8Array(32).fill(7);
+    const keyPair = { publicKey: deriveMlDsa65PublicKey(seed), secretKey: seed };
     const factory = createRelayClusterEnvelopeFactory({
       accountId: 'account-1',
       machineId: 'machine-1',
@@ -199,7 +199,7 @@ describe('runRelayClusterComposeScenario', () => {
       authorization,
       trustRoots: [{
         keyId: 'stress-route-grant',
-        publicKeyBase64Url: Buffer.from(keyPair.publicKey).toString('base64url'),
+        publicKey: Buffer.from(keyPair.publicKey).toString('base64url'),
       }],
       nowMs: 1_800_000_000_001,
     })).toMatchObject({ valid: true });
@@ -254,7 +254,7 @@ describe('runRelayClusterComposeScenario', () => {
         accountId: 'account-1',
         machineId: 'machine-1',
         signingKeyId: 'stress-route-grant',
-        signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(6)).toString('base64url'),
+        signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(6)).toString('base64url'),
         now: () => 1_800_000_000_000,
       });
       const userFrames: PeerTcpTunnelRelayEnvelope[] = [];
@@ -420,7 +420,7 @@ describe('runRelayClusterComposeScenario', () => {
       accountId: 'account-1',
       machineId: 'machine-1',
       signingKeyId: 'stress-route-grant',
-      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(3)).toString('base64url'),
+      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(3)).toString('base64url'),
       now: () => 1_800_000_000_000,
     });
     const frames = machineFrames.map((kind) => {
@@ -497,7 +497,7 @@ describe('runRelayClusterComposeScenario', () => {
       accountId: 'account-1',
       machineId: 'machine-1',
       signingKeyId: 'stress-route-grant',
-      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(7)).toString('base64url'),
+      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(7)).toString('base64url'),
       now: () => 1_800_000_000_000,
     });
     const rejectedDuplicate = {
@@ -622,7 +622,7 @@ describe('runRelayClusterComposeScenario', () => {
       accountId: 'account-1',
       machineId: 'machine-1',
       signingKeyId: 'stress-route-grant',
-      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(5)).toString('base64url'),
+      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(5)).toString('base64url'),
       now: () => 1_800_000_000_000,
     });
     const secret = 'fresh-tunnel-secret';
@@ -695,7 +695,7 @@ describe('runRelayClusterComposeScenario', () => {
       accountId: 'account-1',
       machineId: 'machine-1',
       signingKeyId: 'stress-route-grant',
-      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(5)).toString('base64url'),
+      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(5)).toString('base64url'),
       now: () => 1_800_000_000_000,
     });
     const user = {
@@ -851,7 +851,7 @@ describe('runRelayClusterComposeScenario', () => {
       accountId: 'account-1',
       machineId: 'machine-1',
       signingKeyId: 'stress-route-grant',
-      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(9)).toString('base64url'),
+      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(9)).toString('base64url'),
       now: () => 1_800_000_000_000,
     });
     const frames = Array.from({ length: 10_000 }, (_, sequence) =>
@@ -918,7 +918,7 @@ describe('runRelayClusterComposeScenario', () => {
       accountId: 'account-1',
       machineId: 'machine-1',
       signingKeyId: 'stress-route-grant',
-      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(nacl.sign.seedLength).fill(5)).toString('base64url'),
+      signingPrivateKeySeedBase64Url: Buffer.from(new Uint8Array(32).fill(5)).toString('base64url'),
       now: () => 1_800_000_000_000,
     });
     const input = {

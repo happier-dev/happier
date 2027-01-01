@@ -4,7 +4,7 @@ import type {
   WidgetLayoutGroupV1,
   WidgetLayoutItemV1,
 } from '@happier-dev/protocol/widgets';
-import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, getWidgetLayoutItemIdV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, getWidgetLayoutItemIdV1, USAGE_WIDGET_PRESET_IDS, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { buildHomeHubArtifactIdV1, createHomeHubArtifactPortV1, HOME_HUB_ARTIFACT_KIND_V1, resolveHomeHubLayout } from '@happier-dev/protocol/home';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -125,7 +125,7 @@ describe('buildWidgetGroupMembershipActions', () => {
       const surface: WidgetSurfaceRefV1 = { ...scope, owner: host === 'home' ? { kind: 'home' }
         : area ? { kind: 'project', projectId: 'project', layoutId: 'ordering' }
           : host === 'pluginArea' ? { kind: 'pluginArea', pluginId: 'example', pageId: 'page', area: 'main' }
-            : { kind: 'corePage', pageId: 'usage', area: 'main' } };
+            : { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: USAGE_WIDGET_PRESET_IDS[0] } };
       const child = { kind: 'widget' as const, instance: instance('moving'), size: 'small' as const, frameStyle: 'plain' as const };
       const source = { ...group('source', 'full', [['small', 'remaining']]), children: singleton ? [child] : [child, { kind: 'widget' as const, instance: instance('remaining'), size: 'small' as const }], ...(area ? { area } : {}) };
       const items: WidgetLayoutItemV1[] = [source, { kind: 'widget', instance: instance('next'), size: 'small', ...(area ? { area } : {}) }];

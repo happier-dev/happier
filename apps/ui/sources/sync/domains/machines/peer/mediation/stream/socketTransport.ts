@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { MachineLiveStreamDecodedEnvelopeV1Schema, MachineLiveStreamRelayEnvelopeV1Schema, type MachineLiveStreamRelayEnvelopeV1, type MachineLiveStreamWireEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { MachineLiveStreamPayloadErrorV1, openMachineLiveStreamEnvelopeV1, sealMachineLiveStreamEnvelopeV1, type MachineLiveStreamContentV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
@@ -12,6 +13,8 @@ type SensitiveEnvelopeRoute = Readonly<{
     viewerSocketId?: string;
     streamId: string;
 }>;
+
+const publicRelayAnswer = answerReader(MachineLiveStreamRelayEnvelopeV1Schema);
 
 function peekSensitiveRoute(raw: unknown): Readonly<{
     sensitive: boolean;
@@ -135,7 +138,7 @@ export function createMachineLiveStreamSocketTransport(input: Readonly<{
             void task.then(() => { if (receiving === task) receiving = null; });
             return;
         }
-        const parsed = MachineLiveStreamRelayEnvelopeV1Schema.safeParse(raw);
+        const parsed = publicRelayAnswer.safeParse(raw);
         if (!parsed.success) { reject(new MachineLiveStreamPayloadErrorV1('stream_payload_invalid')); return; }
         const decoded = parsed.data as MachineLiveStreamRelayEnvelopeV1;
         if (!receiving) {

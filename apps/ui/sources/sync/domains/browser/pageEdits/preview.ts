@@ -1,6 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { BrowserRequestRulesSetOutputV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import {
     BrowserDiagnosticsEvalResultV1Schema,
@@ -219,7 +220,7 @@ export function createPageEditorPreview({
             issued = true;
             const result = await execute('browser.diagnostics.eval', request, context);
             if (!result.ok) return { kind: 'refused', failure: result };
-            const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+            const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
             if (approval.success) return { kind: 'approvalNeeded', approvalId: approval.data.artifactId };
             const parsed = BrowserDiagnosticsEvalResultV1Schema.safeParse(result.result);
             if (!parsed.success || parsed.data.evalRequestId !== request.evalRequestId || parsed.data.viewId !== scope.viewId

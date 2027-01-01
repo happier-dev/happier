@@ -55,6 +55,8 @@ export function WorkflowBlockHeading(props: Readonly<{
     actionsResting?: boolean;
     /** Contributed Agent brand or the block kind's glyph, never a backing tile. */
     kindMark?: React.ReactNode;
+    /** The step is taken out: its name is quiet and struck. */
+    leftOut?: boolean;
     /** Whether this block is the selected one: its ordinal fills. */
     selected?: boolean;
     /**
@@ -76,6 +78,8 @@ export function WorkflowBlockHeading(props: Readonly<{
     trailing?: React.ReactNode;
     /** The heading line's fixed slot for a reader's facts (a state word, an occurrence selector). */
     accessory?: React.ReactNode;
+    /** A reader's lines beneath the name: what a card says at its foot, where a container has no card. */
+    foot?: React.ReactNode;
     onSelect: () => void;
     testID: string;
     actionsTestID: string;
@@ -179,7 +183,8 @@ export function WorkflowBlockHeading(props: Readonly<{
                         {nameMark}
                         {/* The name tells this step from its siblings: it wraps whole, as the editable name does. */}
                         {showsName ? <Text style={[workflowEditorStyles.headingName,
-                            props.unnamed === 'placeholder' ? workflowEditorStyles.headingNamePlaceholder : null]}>{props.displayName}</Text> : null}
+                            props.unnamed === 'placeholder' ? workflowEditorStyles.headingNamePlaceholder : null,
+                            props.leftOut === true ? workflowEditorStyles.headingNameLeftOut : null]}>{props.displayName}</Text> : null}
                         {source}
                         {meta}
                     </HappierPressable> : (
@@ -224,6 +229,7 @@ export function WorkflowBlockHeading(props: Readonly<{
                 </View>
             </View>
             {condition === null ? null : <View style={workflowEditorStyles.headingCondition}>{condition}</View>}
+            {props.foot == null ? null : <View style={workflowEditorStyles.headingFoot}>{props.foot}</View>}
         </View>
     );
 }

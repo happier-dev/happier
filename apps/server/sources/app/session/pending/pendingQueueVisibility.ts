@@ -8,6 +8,8 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { readPendingMessageActionAndDeliveryStatus } from './mapPendingMessageRow';
 
+export const NATIVE_ANSWER_WITHDRAWN_REASON = 'cancelled';
+
 export function pendingNativeAnswerWhere() {
     return { requestedAction: jsonPathEquals(['kind'], PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind) };
 }
@@ -93,14 +95,15 @@ export async function readPendingQueueCountsInTx(
     return { pendingCount, pendingBlockedCount };
 }
 
-export function buildVisiblePendingDiscardedWhere(sessionId: string, targetExecutionRunId: string | null) {
+export function buildVisiblePendingDiscardedWhere(sessionId: string, targetExecutionRunId: string | null, includeNativeAnswers = false) {
     return {
         sessionId,
         status: 'discarded' as const,
         targetExecutionRunId,
         OR: [
             { discardedReason: null },
-            { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] } },
+            { discardedReason: { notIn: [...PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1] },
+                ...(includeNativeAnswers ? { OR: [ordinaryPendingMessageWhere(), { discardedReason: { not: NATIVE_ANSWER_WITHDRAWN_REASON } }] } : {}) },
         ],
     };
 }

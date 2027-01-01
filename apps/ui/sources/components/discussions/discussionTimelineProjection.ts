@@ -3,6 +3,10 @@ import {
   type DiscussionExternalSourceV1,
   DiscussionSelectionSourceV1Schema,
   isDiscussionDocEditProposalContentV1,
+  isDiscussionTaskChangeRequestV1,
+  normalizeDiscussionForwardedGuestDisplayNameV1,
+  readDiscussionForwardedGuestFromMessageV1,
+  readDiscussionForwardedGuestV1,
   readDiscussionMentionedParticipantIdsV1,
   readDiscussionMessageExpressionV1,
   readDiscussionMessagePartsV1,
@@ -35,6 +39,7 @@ import { readableMessageText, readableMessageTextWithReferences } from '@/compon
 import { projectMessageAttachmentReference, projectMessageMentionReference, readEligibleMessageInlineReferenceTokens, type InlineMessageReference } from '@/components/sessions/transcript/references/messageStructuredReferences';
 import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 type DiscussionParticipantLabels = Readonly<{
   account?: (id: string) => string | null;
@@ -332,6 +337,15 @@ export function readDiscussionQuotedAnswer(
     remark: remark.length > 0 ? { ...content, parts: remark } : null };
 }
 
+/**
+ * An Agent that answered before writes a link and, on the line under it, whether anything is newer. On one line
+ * those are two sentences, so the first one ends as the second does.
+ */
+export function endDiscussionPointerSentence(text: string): string {
+  return text.replace(/^(\s*\[[^\]\n]+\]\(\/discussions\/[^)\s]+\?messageId=[^)\s]+\))[^\S\n]*\n\s*(?=\S)/u,
+    text.trimEnd().endsWith('。') ? '$1。' : '$1. ');
+}
+
 /** Readable message content as one preview line; unknown mentions never expose raw ids. */
 export function readDiscussionMessagePreview(
   content: DiscussionOpenedMessageV1['content'],
@@ -340,11 +354,16 @@ export function readDiscussionMessagePreview(
   if (!content) return null;
   const { inline, parts, readableText } = projectDiscussionMessageReferences(content, labels, 'preview');
   const text = stripMarkdown(inline.size === 0
-    ? readableText
+    ? endDiscussionPointerSentence(readableText)
     : parts.map(part => typeof part === 'string' ? part : { literal: part.marker }));
   if (isDiscussionDocEditProposalContentV1(content)) {
     const title = t('artifacts.browser.proposal.title');
     return text ? `${title} · ${text}` : title;
+  }
+  // The list and Inbox already supply the speaker separately.
+  if (readDiscussionForwardedGuestV1(content)?.name) {
+    const guest = t('teams.role.guest');
+    return text ? `${guest} · ${text}` : guest;
   }
   return text || null;
 }
@@ -401,15 +420,24 @@ export function readDiscussionPublicGuest(
   return { name: content && 'publicReview' in content && content.publicReview ? content.publicReview.name : null };
 }
 
+/** The name the guest gave, independent from the Account that posted the copy. */
+export function readDiscussionForwardedGuest(
+  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'authorAccountId' | 'producerV1'>>,
+): { name: string | null; question?: string } | null {
+  const guest = readDiscussionForwardedGuestFromMessageV1(message);
+  return guest ? { ...guest, name: normalizeDiscussionForwardedGuestDisplayNameV1(guest.name) } : null;
+}
+
 export type DiscussionMessageSpeakerKind = 'person' | 'agent' | 'workflow' | 'external';
 
 /** The kind of speaker a message shows: a member, an Agent's Session, a Workflow Run, or someone outside Happier. */
 export function resolveDiscussionMessageSpeakerKind(
-  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'producerV1'>>,
+  message: DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'authorAccountId' | 'producerV1'>>,
 ): DiscussionMessageSpeakerKind {
   if (message.producerV1?.kind === 'agent') return 'agent';
   if (message.producerV1?.kind === 'workflow') return 'workflow';
-  return readDiscussionExternalSource(message) || readDiscussionPublicGuest(message) ? 'external' : 'person';
+  return readDiscussionExternalSource(message) || readDiscussionPublicGuest(message) || readDiscussionForwardedGuestFromMessageV1(message)
+    ? 'external' : 'person';
 }
 
 /**
@@ -472,7 +500,7 @@ export function resolveDiscussionMessageSpeakerLabel(
   if (producer?.kind === 'workflow') {
     return labels.workflowRun(producer.runId) ?? t('workflows.run.untitled');
   }
-  const guest = readDiscussionPublicGuest(message);
+  const guest = readDiscussionForwardedGuest(message) ?? readDiscussionPublicGuest(message);
   if (guest) return guest.name ?? t('teams.role.guest');
   const external = readDiscussionExternalSource(message);
   if (external) return external.senderDisplayName ?? t('session.collaboration.discussion.externalSender');
@@ -657,7 +685,8 @@ function discussionMessageProducerClass(
 
 /**
  * Whether a message opens its own speaker group (byline and face). A reply with a stamped outcome
- * always does: it answers one question, and must never read as part of the message before it.
+ * always does: it answers one question, and must never read as part of the message before it. So does a
+ * request to change a Task's result, which is a line of its own.
  */
 export function startsDiscussionMessageGroup(
   message: Pick<DiscussionOpenedMessageV1, 'authorAccountId' | 'producerV1'> & DiscussionExternalSourceCarrier,
@@ -672,8 +701,11 @@ export function startsDiscussionMessageGroup(
   };
   return (
     !previous ||
+    readDiscussionForwardedGuestFromMessageV1(message) !== null ||
+    readDiscussionForwardedGuestFromMessageV1(previous) !== null ||
     externalSpeaker(previous) !== externalSpeaker(message) ||
     readStampedOutcome(message) !== null ||
+    isDiscussionTaskChangeRequestV1(message) || isDiscussionTaskChangeRequestV1(previous) ||
     message.authorAccountId === null ||
     previous.authorAccountId === null ||
     previous.authorAccountId !== message.authorAccountId ||
@@ -976,7 +1008,7 @@ export type DiscussionTimelineItem<
       invitation: DiscussionCrewInvitation;
     }>;
 
-export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; fromMessages?: number; resultKept?: boolean }>;
+export type DiscussionMadeTask = Readonly<{ entry: TriageEntryRefV1; title: string; createdAt: number; state?: TodoStateV1; fromMessages?: number; resultKept?: boolean }>;
 
 type AgentActivityReference = Extract<
   DiscussionTimelineItem,
@@ -1225,6 +1257,38 @@ export function buildDiscussionTimelineItems<
       ? known : { kind: 'workflow_round', round, rows });
   }
   return grouped.length === previous.length && grouped.every((item, index) => item === previous[index]) ? previous : grouped;
+}
+
+export type DiscussionTimelineWithItemActivity<TMessage extends DiscussionTimelineMessage, TActivity> =
+  DiscussionTimelineItem<TMessage> | Readonly<{ kind: 'item_activity'; activity: TActivity }>;
+
+/** Interleave the item facts while preserving the thread's message sequence and attached rows. */
+export function placeItemDiscussionActivity<
+  TMessage extends DiscussionTimelineMessage & Pick<DiscussionOpenedMessageV1, 'createdAt'>,
+  TActivity extends Readonly<{ at: number }>,
+>(
+  items: readonly DiscussionTimelineItem<TMessage>[],
+  orderedRows: readonly TActivity[] | undefined,
+): readonly DiscussionTimelineWithItemActivity<TMessage, TActivity>[] {
+  if (!orderedRows?.length) return items;
+  const merged: DiscussionTimelineWithItemActivity<TMessage, TActivity>[] = [];
+  let index = 0;
+  for (const item of items) {
+    const message = item.kind === 'human_message' ? item.message
+      : item.kind === 'workflow_round' ? item.rows[0]?.message : undefined;
+    if (message !== undefined) {
+      // An optimistic message has no committed time and follows committed activity.
+      const before = message.createdAt || Infinity;
+      while (index < orderedRows.length && orderedRows[index]!.at < before) {
+        merged.push({ kind: 'item_activity', activity: orderedRows[index++]! });
+      }
+    }
+    merged.push(item);
+  }
+  for (; index < orderedRows.length; index += 1) {
+    merged.push({ kind: 'item_activity', activity: orderedRows[index]! });
+  }
+  return merged;
 }
 
 /** Each Task stands under the last message that was there when it was made. One older than the loaded messages waits for them. */

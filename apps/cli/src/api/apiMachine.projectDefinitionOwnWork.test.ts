@@ -7,7 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
-import { addProjectExecutionSettingsV1, readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, readProjectRequestRowsScopeV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { WorkspaceExecutionConfigReadResponseV1Schema, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -119,7 +119,7 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
       invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
         // This computer has no key for an encrypted guest's rows: their own device sends what the Action reads.
         ...(encrypted ? { requesterPolicy: { actionId, requestId: `guest-definition-${actionId}`, approvalRequired: false,
-          ...(readsProjectRequestRowsV1(actionId, {}) ? { projectRows: await addProjectExecutionSettingsV1({ actionId, input: {} },
+          ...(readProjectRequestRowsScopeV1(actionId, {}, f.machineId)?.kind === 'projects' ? { projectRows: await addProjectExecutionSettingsV1({ actionId, input: {} },
             selectProjectRequestRowsV1({ workspaceRefs: [guestRef], organizations: [] }, f.machineId),
             async () => ({ status: 'ready', settings: { ...createDefaultWorkspaceExecutionSettingsV1(), services: { web: runsHere } } })) } : {}) } } : {}) },
       credentials: { token: token('guest'), encryption: null },

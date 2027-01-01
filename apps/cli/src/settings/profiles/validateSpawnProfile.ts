@@ -1,4 +1,4 @@
-import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import { isLaunchProfileV2, readMissingProfileUpgradeRefusalV1, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { ProfileCatalogUnavailableError, readProfileCollectionFromAccountSnapshot, readTerminalMigratedProfileIds,
   type AccountSettingsProfilesSnapshot } from './readProfilesFromAccountSettings';
@@ -50,6 +50,7 @@ function rawProfileId(value: unknown): string | null {
  */
 export function resolveCanonicalSpawnProfile(input: Readonly<{
   rawSettings: Readonly<Record<string, unknown>> | null | undefined;
+  retainedSourceSettings?: Readonly<Record<string, unknown>> | null;
   profileId: string | null | undefined;
   artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>;
   profileCatalog?: ProfileCatalogSnapshotV1;
@@ -124,7 +125,8 @@ export function resolveCanonicalSpawnProfile(input: Readonly<{
       reason: 'profile_resume_unavailable',
       message: completed
         ? `Preset '${profileId}' was migrated; omit --profile and select its provider connection or Default Environment`
-        : `Preset '${profileId}' is not present in canonical account settings`,
+        : readMissingProfileUpgradeRefusalV1(profileId, input.profileCatalog, input.retainedSourceSettings)?.error
+          ?? `Preset '${profileId}' is not present in canonical account settings`,
     };
   }
   if (matchingCount !== 1 || parsedMatches.length !== 1) {

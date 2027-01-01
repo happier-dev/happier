@@ -414,17 +414,7 @@ describe('hosted-web static asset server', () => {
     }
   });
 
-  it('fails closed before binding when artifact verification fails and never binds a non-loopback host', async () => {
-    await expect(
-      startHostedWebStaticAssetServer({
-        ...serverInput(),
-        verifyArtifact: () => ({
-          ok: false as const,
-          reasonCode: 'digest_mismatch',
-        }),
-      }),
-    ).rejects.toThrow(/digest_mismatch/u);
-
+  it('never binds a non-loopback host', async () => {
     await expect(
       startHostedWebStaticAssetServer({
         ...serverInput(),
@@ -443,30 +433,32 @@ describe('hosted-web static asset server', () => {
       }),
     ).rejects.toThrow(/loopback/u);
 
-    // Admission happens before the OS bind. A mapped loopback spelling is
-    // accepted by policy even on hosts whose Node runtime cannot bind that
-    // bracketed URL spelling directly.
-    await expect(
-      startHostedWebStaticAssetServer({
-        ...serverInput(),
-        host: '[::ffff:127.0.0.1]',
-        verifyArtifact: () => ({
-          ok: false as const,
-          reasonCode: 'stop_before_bind',
-        }),
-      }),
-    ).rejects.toThrow(/stop_before_bind/u);
+    // Policy accepts mapped loopback even where Node cannot bind the bracketed spelling.
+    await startHostedWebStaticAssetServer(serverInput({ host: '[::ffff:127.0.0.1]' })).then(
+      (server) => server.stop(),
+      (error: unknown) => expect(String(error)).not.toMatch(/must bind loopback only/u),
+    );
   });
 
-  it('fails closed before binding when artifact verification throws', async () => {
-    await expect(
-      startHostedWebStaticAssetServer({
-        ...serverInput(),
-        verifyArtifact: () => {
-          throw new Error('verification backend unavailable');
-        },
-      }),
-    ).rejects.toThrow(/verification backend unavailable/u);
+  it('refuses a first request when the entry cannot be read and retries after it is restored', async () => {
+    const entry = 'hosted-web/preview-web/index.html';
+    const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const server = await startHostedWebStaticAssetServer(serverInput());
+    try {
+      await rm(join(root, entry));
+      const failure = await fetch(server.baseUrl);
+      expect(failure.status).toBe(500);
+      expect(failure.headers.get('X-Happier-Static-Asset-Error')).toBe('static_asset_server_error');
+      await expect(failure.text()).resolves.toBe('');
+      expect(diagnostic).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        phase: 'static_assets.start', errorClass: 'Error', httpStatus: null,
+      }));
+
+      await writeAsset(entry, '<html>preview</html>');
+      const response = await fetch(server.baseUrl);
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('<html>preview</html>');
+    } finally { await server.stop(); diagnostic.mockRestore(); }
   });
 
   it('closes the loopback server when preview registration fails', async () => {
@@ -493,6 +485,9 @@ describe('hosted-web static asset server', () => {
     const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
     const server = await startHostedWebStaticAssetServer(serverInput());
     try {
+      const initial = await fetch(server.baseUrl);
+      expect(initial.status).toBe(200);
+      await initial.text();
       await rm(root, { recursive: true, force: true });
       const response = await fetch(server.baseUrl);
       expect(response.status).toBe(500);

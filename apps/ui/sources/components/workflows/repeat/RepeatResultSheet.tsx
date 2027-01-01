@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerListRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useReturnedResults, type ReturnedResultRow } from '@/components/results/useReturnedResults';
+import { usePersonalPlainCloudComputerOffer } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -12,11 +15,13 @@ import { useProposedScheduleOccurrence } from '@/components/workflows/triggers/u
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getStorage, useArtifact, useWorkflowRun } from '@/sync/domains/state/storage';
+import { readSessionTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { addWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
-import { readSessionMessagesSnapshot, useActiveServerAccountScopeLifetime, useSessionTranscriptLoaded } from '@/sync/store/hooks';
+import { readSessionMessagesSnapshot, useActiveServerAccountScopeLifetime, useSessionSelector, useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -31,7 +36,9 @@ import {
     createRepeatResultForm,
     findRepeatResultSchedules,
     followRepeatResultSchedule,
+    readRepeatCloudReport,
     readRepeatResultForm,
+    repeatSupportsCloudReport,
     readRepeatResultPeriod,
     readRepeatResultRunOutcome,
     type RepeatResultForm,
@@ -59,7 +66,7 @@ export function showRepeatResultSheet(row: ReturnedResultRow): void {
 export function readRepeatSession(serverId: string, sessionId: string): RepeatResultSession {
     const state = getStorage().getState();
     const held = state.sessionMessages[sessionId];
-    return { serverId, sessionId, turns: state.sessions[sessionId]?.sessionTurns?.turns ?? [],
+    return { serverId, sessionId, ownerAccountId: state.sessions[sessionId]?.ownerAccountId, turns: state.sessions[sessionId]?.sessionTurns?.turns ?? [],
         messages: held ? readSessionMessagesSnapshot(sessionId, held.messageIdsOldestFirst, held.messagesById, held.messagesVersion, held.isLoaded) : [] };
 }
 
@@ -70,6 +77,12 @@ export function useRepeatSessionReader(serverId: string, sessionId: string): () 
     // A new reader once it is loaded: what was read from it is read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return React.useCallback(() => readRepeatSession(serverId, sessionId), [loaded, serverId, sessionId]);
+}
+
+/** The computer and folder the conversation works in: where its results are made while nothing else is chosen. */
+export function useRepeatChatProject(serverId: string, sessionId: string): WorkflowProjectTargetV1 | null {
+    return useSessionSelector(sessionId, serverId, useShallow(session =>
+        readSessionTriggerProject(session ? readSessionOwnerMetadataView(session) : null) ?? null));
 }
 
 type SheetProps = Readonly<{ row: ReturnedResultRow; sessionId: string }>;
@@ -110,17 +123,32 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     const { row, sessionId, existing, waiting, onExisting, acknowledge, onClose } = props;
     const router = useRouter();
     const sessionTitle = useConversationName(row.serverId, sessionId) ?? '';
-    const { facts, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId);
     const [step, setStep] = React.useState<RepeatResultStep>(existing && isRepeatResultOn(existing) ? 'change' : 'ask');
     const readSession = useRepeatSessionReader(row.serverId, sessionId);
     // Turning it on is what both answers of this window do, so what was turned off comes back on.
     const [form, setForm] = React.useState<RepeatResultForm>(() => ({ ...(existing ? readRepeatResultForm(existing) : null)
         ?? createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' }), enabled: true }));
+    const chatProject = useRepeatChatProject(row.serverId, sessionId);
+    const { facts, chatMachineName, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId, form.project);
     const { sources, prompt } = useRepeatResultOrigin(row, readSession);
     // Words read after the window opened fill an empty field; they never replace what stands there.
-    React.useEffect(() => { if (prompt) setForm(current => current.then.prompt ? current : { ...current, then: { ...current.then, prompt } }); }, [prompt]);
+    React.useEffect(() => { if (prompt) setForm(current => current.then.kind !== 'sendPrompt' || current.then.prompt ? current : { ...current, then: { ...current.then, prompt } }); }, [prompt]);
     const [pending, setPending] = React.useState<'save' | 'off' | null>(null);
     const [status, setStatus] = React.useState<string | null>(null);
+    const cloudReport = React.useMemo(() => readRepeatCloudReport(form, row, sessionId), [form, row, sessionId]);
+    const change = (next: RepeatResultForm) => {
+        setStatus(null);
+        setForm(cloudReport?.chosen && next.project === form.project && !repeatSupportsCloudReport(next, sessionId)
+            ? { ...next, project: null } : next);
+    };
+    const offer = usePersonalPlainCloudComputerOffer(!waiting && cloudReport && chatMachineName && (machineWaits || cloudReport.chosen)
+        ? row.serverId : null, preset => {
+        if (cloudReport) change(cloudReport.select({ homeId: preset.homeId, presetId: preset.id }));
+    });
+    const cloud = chatMachineName && cloudReport && offer.plain && (cloudReport.chosen || offer.select) ? {
+        price: null, chosen: cloudReport.chosen, other: chatMachineName,
+        onSwitch: () => { if (cloudReport.chosen) change(cloudReport.useChat()); else offer.select?.(); },
+    } : undefined;
     const result = React.useMemo(() => describeRepeatResultCard(row, Date.now()), [row]);
 
     const definition = React.useMemo(() => buildTriggerDefinition({ when: form.when, enabled: true, sessionId: null }), [form.when]);
@@ -132,7 +160,8 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
         : preview.status === 'failed' ? preview.message : null;
     const dates = datesProblem === null ? lastDates.current : NO_DATES;
 
-    const write = React.useMemo(() => buildRepeatResultWrite(form, row, sessionId, existing ?? undefined), [form, row, sessionId, existing]);
+    const write = React.useMemo(() => buildRepeatResultWrite(form, row, sessionId, existing ?? undefined, chatProject ?? undefined),
+        [form, row, sessionId, existing, chatProject]);
     const act = React.useCallback(async (kind: 'save' | 'off', run: () => Promise<void>) => {
         setPending(kind);
         setStatus(null);
@@ -167,11 +196,11 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
 
     const trial = useRepeatTrial({ row, sessionId, form, onProblem: setStatus,
         onOpen: (path) => { onClose(); router.push(path as never); } });
-    const missingPrompt = form.then.prompt.trim() === '';
-    return <RepeatResultView {...props} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
-        onChange={(next) => { setStatus(null); setForm(next); }}
+    const missingPrompt = form.then.kind === 'sendPrompt' && form.then.prompt.trim() === '';
+    return <RepeatResultView {...props} serverId={row.serverId} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
+        onChange={change} cloud={cloud}
         onChangeWhen={(when) => { setStatus(null); setForm(current => followRepeatResultSchedule(current, when)); }}
-        trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} machineName={machineName} machineWaits={machineWaits}
+        trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} chatProject={chatProject} machineName={machineName} machineWaits={machineWaits}
         facts={facts} pending={pending} problem={status} status={missingPrompt && step !== 'on' ? t('repeatResult.needsPrompt') : null}
         canSave={!waiting && write !== null && datesProblem === null} onSave={onSave} onTurnOff={onTurnOff} />;
 }

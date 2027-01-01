@@ -9,6 +9,9 @@ export type TurnEndpointSignalSource =
     | 'web_vad'
     | 'device_recognizer';
 
+/** How a recorded acoustic stretch contributes to the completed utterance. */
+export type RecordedSpeechPreviewDisposition = 'confirmed' | 'retained' | 'discarded' | 'unavailable';
+
 export type TurnEndpointSignal = Readonly<{
     detectedAt: number;
     sessionId: string;

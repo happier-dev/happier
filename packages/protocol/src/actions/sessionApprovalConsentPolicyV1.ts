@@ -163,6 +163,9 @@ export async function executeSessionApprovalConsentPolicyV1(store: SessionApprov
     return { ...target, session: { sessionId }, mode: readSessionApprovalConsentModeV1(current?.rows ?? [], target) };
   }
   const mode = actionId === 'actions.policy.set' && 'mode' in requested ? requested.mode : 'default';
-  const changed = await changeSessionApprovalConsentV1(store, { sessionId, ...target, mode }, signal);
+  const instruction = actionId === 'actions.policy.set' && 'instruction' in requested ? requested.instruction : undefined;
+  const changed = await changeSessionApprovalConsentV1(store, {
+    sessionId, ...target, mode, ...(instruction === undefined ? {} : { instruction }),
+  }, signal);
   return changed.ok ? { ...target, session: { sessionId }, mode: readSessionApprovalConsentModeV1(changed.consents.rows, target) } : changed;
 }

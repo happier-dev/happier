@@ -7,8 +7,13 @@ import { buildTriageEntryPageV1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1
 
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { PlanAnswerWords } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { ExternalTranscriptLoadIssueBanner } from '@/components/sessions/shell/view/ExternalTranscriptLoadIssueBanner';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
+import { useSessionSelector } from '@/sync/domains/state/storage';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { useNavigationChromeShowsBack } from '@/components/ui/layout/navigationTitleChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -20,11 +25,17 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { PlanChangeSource } from './planChangeRoute';
+import { planTaskChoiceProps } from './OfferedPlanTasks';
+import { PlanSteps } from './PlanCard';
+import { readPlanStepAgent } from './planStepPresentation';
 import { PlanTaskSave } from './PlanTaskSave';
-import type { PlanVersionChange } from './planTaskSaveState';
+import { PlanTrackerLine } from './PlanTrackerCopy';
+import { canCopyPlanTasks, type PlanVersionChange } from './planTaskSaveState';
 import { PlanVersionChangeView } from './PlanVersionChangeView';
-import { useOfferedPlan, type OfferedPlanVersion } from './useOfferedPlan';
+import { useOfferedPlan, type ReadOfferedPlan } from './useOfferedPlan';
+import { usePlannedTracker } from './useOfferedPlanJob';
 import { usePlanCardContext } from './usePlanCardContext';
+import { planTaskStepId, usePlanStepAgentDraft } from './usePlanStepAgents';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
 /** Below this window width the two answers stand in the page's foot. */
@@ -36,17 +47,44 @@ type PlanChangePageProps = Readonly<{ sessionId: string; serverId: string | null
 /** What a plan's new version would do to the job that was saved from it, before anything is changed. */
 export function PlanChangePage(props: PlanChangePageProps) {
     const read = useOfferedPlan(props.sessionId, props.serverId, props.source);
-    return read.kind === 'read' ? <PlanChange {...props} source={read.source} plan={read.plan} />
-        : <PlanChangeFrame>{read.kind === 'reading' ? <ActivitySpinner size="small" />
-            : <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>}</PlanChangeFrame>;
+    const router = useRouter();
+    return read.kind === 'read' ? <PlanChange {...props} {...read} />
+        : <PlanChangeFrame>{read.kind === 'reading' ? props.source.kind === 'plan_run'
+            ? <ActivitySpinner size="small" /> : <PlanChangeReading {...props} />
+            : <View style={styles.unread}>
+                <Text style={styles.words}>{t(read.kind === 'gone' && props.source.kind === 'native_exit_plan'
+                    ? 'session.planOutput.planNoLongerInChat' : 'session.planOutput.changesUnavailable')}</Text>
+                {read.kind === 'failed' ? <RoundButton testID="plan-change-transcript-retry" size="small" display="secondary" title={t('common.retry')} onPress={read.retry} />
+                    : props.source.kind === 'native_exit_plan' ? <RoundButton testID="plan-change-open-session" size="small" display="secondary" title={t('runs.openSession')}
+                        onPress={() => router.push(buildScopedSessionRouteHref(props) as never)} /> : null}
+            </View>}</PlanChangeFrame>;
 }
 
-function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps & Readonly<{ plan: OfferedPlanVersion }>) {
+function PlanChangeReading({ sessionId, serverId }: PlanChangePageProps) {
+    const machineId = useSessionSelector(sessionId, serverId, session => (session ? readSessionOwnerMetadataView(session)?.machineId : null) ?? null);
+    const agentId = useSessionSelector(sessionId, serverId, session => session ? readSessionPresentationAgentId(session) : null);
+    const cloudCopyLeftAt = useSessionSelector(sessionId, serverId, session => session?.cloudCopyLeftAt);
+    return <ExternalTranscriptLoadIssueBanner sessionId={sessionId} serverId={serverId} machineId={machineId}
+        agentId={agentId} cloudCopyLeftAt={cloudCopyLeftAt} fallback={<ActivitySpinner size="small" />} />;
+}
+
+function PlanChange({ sessionId, serverId, source, plan, answer }: PlanChangePageProps & ReadOfferedPlan) {
     const router = useRouter();
     const { theme } = useUnistyles();
-    const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones, visible: true });
+    const answered = answer !== undefined;
+    const save = usePlanTaskSave({ sessionId, serverId, source, tasks: plan.tasks, milestones: plan.milestones,
+        trackerDestination: plan.trackerDestination, visible: true, answered });
     const { state, compare, openHref, taskHref, useNewVersion: changeJob } = save;
     const { lead } = usePlanCardContext(sessionId, serverId, false);
+    const stepAgents = usePlanStepAgentDraft({ tasks: plan.tasks, taskSave: save, serverId, sessionId, editable: !answered && save.ready, version: plan.version });
+    const steps = stepAgents.decorate(plan.tasks.map(({ id, title }) => ({ id: planTaskStepId(id), title })));
+    const byId = new Map(steps.map(step => [step.id, step]));
+    const renderNewTaskAgent = (taskId: string) => {
+        const step = byId.get(planTaskStepId(taskId));
+        if (!step) return null;
+        const { label, mark } = readPlanStepAgent(step, lead?.mark);
+        return label ? stepAgents.renderPicker?.(step.id, label, mark) ?? <Text style={styles.words}>{label}</Text> : null;
+    };
 
     // The page is the comparison, also when it is opened again from its address.
     const unread = state.kind === 'changed' && !state.change && !state.look;
@@ -57,12 +95,18 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
     const current = state.kind === 'changed' ? state.change ?? null : null;
     if (current && current !== shown) setShown(current);
     const using = state.kind === 'saving' && shown !== null;
-    const change = current ?? (using ? shown : null);
+    const choosing = state.kind === 'choosing';
+    const change = current ?? (using || choosing ? shown : null);
 
     const leave = React.useCallback(() => safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) }), [router, serverId, sessionId]);
     const openTask = React.useCallback((taskId: string) => { const href = taskHref(taskId); if (href) router.push(href as never); }, [router, taskHref]);
-    const used = state.kind === 'saved' && shown !== null;
+    const used = !answered && state.kind === 'saved' && shown !== null;
     React.useEffect(() => { if (used && openHref) router.replace(openHref as never); }, [openHref, router, used]);
+
+    const canCopy = canCopyPlanTasks(state);
+    // What a press sends to a tracker is said before it, for each of the two presses on its own.
+    const tracker = usePlannedTracker({ sessionId, serverId, destination: save.trackerDestination, tasks: plan.tasks,
+        parts: change ? change.added.length : canCopy ? plan.tasks.length : 0 });
 
     const heading = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m.exec(plan.text)?.[1];
     const reason = firstMarkdownProse(plan.text);
@@ -76,19 +120,28 @@ function PlanChange({ sessionId, serverId, source, plan }: PlanChangePageProps &
                 {lead ? <View style={styles.reasonMark}>{lead.mark}</View> : null}
                 <Text style={styles.reasonWords} numberOfLines={REASON_LINES}>{[reason, suggests].filter(Boolean).join(' ')}</Text>
             </View> : undefined}
-            answers={change ? [
-                <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
-                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(); }} />,
+            answers={change && !answered ? [
+                <RoundButton key="leave" testID="plan-change-leave" size="small" display="secondary" disabled={using || choosing} title={t('session.planOutput.leaveAsIs')} onPress={leave} />,
+                <RoundButton key="use" testID="plan-change-use" size="small" loading={using} disabled={using || choosing} title={t('session.planOutput.useNewPlan')} action={async () => { await changeJob(stepAgents.draftTasks, stepAgents.assignments, tracker?.destination); }} />,
             ] : undefined}
         >
-            {change ? <PlanVersionChangeView change={change} onOpenTask={openTask} testID="plan-change" />
-                : state.kind === 'unsaved' && save.known ? <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
+            {answer ? <PlanAnswerWords permission={answer.permission} serverId={serverId ?? undefined} planAnswer={answer.words} /> : null}
+            {choosing && !answered ? <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state" {...planTaskChoiceProps(save, serverId, 'plan-change-state')} /> : null}
+            {tracker && !answered ? <PlanTrackerLine copy={tracker.copy} added={change ? true : undefined} testID="plan-change-tracker" /> : null}
+            {change ? <PlanVersionChangeView change={change} serverId={serverId} onOpenTask={openTask} renderNewTaskAgent={renderNewTaskAgent} testID="plan-change" />
+                : (state.kind === 'unsaved' && save.known) || (answered && state.kind === 'changed' && state.look === 'failed') ? <View style={styles.unread}>
+                    <Text style={styles.words}>{t('session.planOutput.changesUnavailable')}</Text>
+                    <RoundButton testID="plan-change-again" size="small" display="secondary" title={t('common.retry')} action={compare} />
+                </View>
                 : state.kind === 'unsaved' || (state.kind === 'changed' && state.look !== 'failed') || used ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                : <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
-                    onOpen={openHref ? () => router.push(openHref as never) : undefined}
-                    onCheck={async () => { await save.check(); }}
-                    onSaveAsNew={async () => { await save.saveAsNew(); }}
-                    onCompare={() => void compare()} />}
+                : choosing ? null : <>
+                    {canCopy ? <PlanSteps steps={steps} leadMark={lead?.mark} renderAgentPicker={stepAgents.renderPicker} /> : null}
+                    <PlanTaskSave flat state={state} count={plan.tasks.length} testID="plan-change-state"
+                        onOpen={openHref ? () => router.push(openHref as never) : undefined}
+                        onCheck={answered ? undefined : async () => { await save.check(); }}
+                        onSaveAsNew={answered ? undefined : async () => { await save.saveAsNew(undefined, stepAgents.draftTasks, stepAgents.assignments, tracker?.destination); }}
+                        onCompare={() => void compare()} />
+                </>}
         </PlanChangeFrame>
     );
 }
@@ -116,7 +169,7 @@ function PlanChangeFrame(props: React.PropsWithChildren<Readonly<{
                 {props.title ? <PageHeader title={props.title} titleStatement alwaysShowTitle columnWidth="pane" description={props.reason} testID="plan-change-header" /> : null}
                 <View style={styles.body}>{props.children}</View>
             </ScrollView>
-            {phone && props.answers ? <PagePinnedBar testID="plan-change-foot"><View style={styles.foot}>{props.answers.map(answer => <View key={answer.key} style={styles.half}>{answer}</View>)}</View></PagePinnedBar> : null}
+            {phone && props.answers ? <PagePinnedBar testID="plan-change-foot"><RoundButtonSizeScope size="sheet" presentation="uniform"><View style={styles.foot}>{props.answers.map(answer => <View key={answer.key} style={styles.half}>{answer}</View>)}</View></RoundButtonSizeScope></PagePinnedBar> : null}
         </View>,
     );
 }
@@ -130,13 +183,14 @@ function tasksHref(): string {
 const styles = StyleSheet.create(theme => ({
     page: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
-    content: { paddingTop: theme.space.s24, paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx, gap: HAPPIER_PAGE_METRICS.sectionGapPx },
+    content: { paddingTop: theme.space.s12, paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx, gap: HAPPIER_PAGE_METRICS.sectionGapPx },
     body: { paddingHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx },
     answers: { flexDirection: 'row', gap: theme.space.s8 },
     foot: { flexDirection: 'row', gap: theme.space.s8 },
     half: { flex: 1, minWidth: 0 },
-    reason: { flexDirection: 'row', gap: theme.space.s10, maxWidth: 720 },
-    reasonMark: { minHeight: 22, justifyContent: 'center' },
-    reasonWords: { flex: 1, minWidth: 0, color: theme.colors.text.secondary, ...Typography.variant('label') },
+    reason: { flexDirection: 'row', gap: theme.space.s10, marginTop: theme.space.s8, maxWidth: 720 },
+    reasonMark: { alignSelf: 'flex-start', height: 21, justifyContent: 'center' },
+    reasonWords: { flex: 1, minWidth: 0, color: theme.colors.text.secondary, ...Typography.variant('reading') },
+    unread: { alignItems: 'flex-start', gap: theme.space.s12 },
     words: { color: theme.colors.text.secondary, ...Typography.variant('body') },
 }));

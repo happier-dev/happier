@@ -324,7 +324,7 @@ describe('handleHomeCommand', () => {
     await handleHomeCommand(['create', ...flags], deps);
 
     const text = output.mock.calls.flat().join('\n');
-    expect(text).toContain('readable on this computer');
+    expect(text).toContain("isn't end-to-end encrypted and is readable on this computer");
     expect(text).toContain('Work Accounts (https://accounts.example.test)');
     expect(createPersonalHome).toHaveBeenCalledOnce();
     expect(promptInput).not.toHaveBeenCalled();
@@ -451,9 +451,11 @@ describe('handleHomeCommand', () => {
     }
   });
 
-  it('reports the account-mode refusal for explicit linking and keeps Home creation successful', async () => {
+  it.each(['account mode', 'kept Home address'])('reports the %s refusal for explicit linking and keeps Home creation successful', async (cause) => {
     const { CliAccountModeDowngradeUnverifiedError } = await import('@/api/client/accountModeAdmission');
-    const refusal = new CliAccountModeDowngradeUnverifiedError('account_service');
+    const { KeptHomeEnrollmentDestinationError } = await import('@/auth/terminalAuthEnrollmentClient');
+    const refusal = cause === 'account mode' ? new CliAccountModeDowngradeUnverifiedError('account_service')
+      : new KeptHomeEnrollmentDestinationError('https://gateway.example.test');
     const { code, message } = refusal;
     const { deps } = createDeps([], {
       linkAccount: async () => ({ kind: 'failed', refusal }),
@@ -526,6 +528,15 @@ describe('handleHomeCommand', () => {
     expect(text).toContain('happier home link-account --home srv_personal_home');
     expect(process.exitCode).toBeUndefined();
   });
+
+  it.each([[401, 'Sign in to the Home first'], [412, 'Connect to the Home first']] as const)(
+    'says what to do first when pairing ends with %i', async (status, next) => {
+      const { deps } = createDeps([], { pairDevice: vi.fn(async () => ({ kind: 'failed' as const, status })) });
+      await expect(handleHomeCommand(['pair-device', '--copy-link'], deps)).rejects.toMatchObject({
+        code: 'pairing_failed', message: expect.stringContaining(next),
+      });
+    },
+  );
 
   it('exposes direct QR reentry separately from terminal pairing', async () => {
     const pairDevice = vi.fn(async () => ({ kind: 'completed' as const, requestedDeviceLabel: 'Browser' }));
@@ -744,7 +755,7 @@ describe('handleHomeCommand', () => {
 
     await handleHomeCommand(['create', '--ssh', 'dev@example.test'], deps);
 
-    expect(output.mock.calls.flat().join('\n')).toContain('readable on dev@example.test');
+    expect(output.mock.calls.flat().join('\n')).toContain("isn't end-to-end encrypted and is readable on dev@example.test");
     expect(start).toHaveBeenCalledWith({ spec: {
       protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
       kind: 'remote.ssh.manageHost.v1',
@@ -1381,6 +1392,23 @@ describe('handleHomeCommand', () => {
     expect(readRelocationDescriptor).toHaveBeenCalledWith({ profileId: 'home-profile', homeServerIdentityId: 'srv_home1' });
     expect(respond).toHaveBeenNthCalledWith(1, { taskId: 'relocation-task', answer: { descriptor: destinationDescriptor } });
     expect(respond).toHaveBeenNthCalledWith(2, { taskId: 'relocation-task', answer: { descriptor: destinationDescriptor } });
+  });
+
+  it('never moves the active Home when the command names another one', async () => {
+    const descriptorOf = (homeServerIdentityId: string) => ({
+      v: 1 as const, homeServerIdentityId, canonicalServerUrl: 'http://127.0.0.1:53288', revision: 4,
+      endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+    });
+    const { deps, start } = createDeps([homeStatus, relocationInspectionNone, failure('move', 'moved', 'The move started.')], {
+      createRelocationOperationId: () => 'relocation-fixed',
+      readRelocationSourceProfile: async profileId => ({ profileId: profileId ?? 'active', name: 'Home',
+        descriptor: descriptorOf(profileId === 'named' ? 'srv_named_home' : 'srv_home1') }),
+      publishRelocationDescriptor: async ({ descriptor }) => descriptor,
+      readRelocationDescriptor: async () => descriptorOf('srv_home1'),
+    });
+    await expect(handleHomeCommand(['relocate', '--target', 'dev@example.test', '--yes'], deps, undefined, 'named'))
+      .rejects.toMatchObject({ code: 'home_profile_mismatch' });
+    expect(start).toHaveBeenCalledTimes(2);
   });
 
   it.each(['committed', 'returned'] as const)('reports a %s relocation as successful JSON', async (status) => {

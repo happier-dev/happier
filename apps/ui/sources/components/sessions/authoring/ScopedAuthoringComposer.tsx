@@ -124,6 +124,8 @@ export type ScopedAuthoringComposerProps = Readonly<{
         referenceStates?: React.ComponentProps<typeof AgentInput>['referenceStates'];
         onChangeDocument?: (document: ScopedAuthoringDocument) => void;
         attachmentsEnabled: boolean;
+        /** The only reference kinds this document may take, where the host knows that fewer arrive. */
+        suggestionKinds?: readonly ComposerSuggestionKindId[];
         editable?: boolean;
         placeholder: string;
         voiceAffordance?: React.ComponentProps<typeof AgentInput>['voiceAffordance'];
@@ -483,9 +485,9 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
     // File search is addressed per call, so a Machine or folder chosen after the
     // composer mounted starts offering files without a remount.
     const machineFileScope = scope.kind === 'machine' ? scope : null;
-    const suggestionKinds = sessionId === null
+    const suggestionKinds = props.suggestionKinds ?? (sessionId === null
         ? NEW_SESSION_COMPOSER_SUGGESTION_KINDS
-        : SESSION_AUTHORING_SUGGESTION_KINDS;
+        : SESSION_AUTHORING_SUGGESTION_KINDS);
     // The host's own values (a workflow's inputs and earlier results) are known at once: they lead the
     // list and show before the Machine and Session catalogs answer, which stream in below them.
     const resolveSuggestions = React.useCallback(async (query: string, signal: AbortSignal, publish?: AutocompleteSuggestionUpdate) => {
@@ -495,7 +497,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
             : (rows, status) => publish([...local, ...rows], status);
         if (sessionId !== null) {
             const suggestions = await resolveSessionComposerSuggestions(voiceSessionAddress ?? sessionId, query, {
-                kinds: SESSION_AUTHORING_SUGGESTION_KINDS,
+                kinds: suggestionKinds,
                 signal,
                 accountLifetime,
                 composerReferenceHost: referenceHost,
@@ -505,7 +507,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         }
         const suggestions = await getSuggestions(null, query, {
             ...(onUpdate === undefined ? {} : { onUpdate }),
-            kinds: NEW_SESSION_COMPOSER_SUGGESTION_KINDS,
+            kinds: suggestionKinds,
             expressionAttachments: false,
             serverId,
             workspace: resolveNewSessionFileSuggestionScope({
@@ -527,6 +529,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         referenceHost,
         serverId,
         sessionId,
+        suggestionKinds,
         voiceSessionAddress,
     ]);
 

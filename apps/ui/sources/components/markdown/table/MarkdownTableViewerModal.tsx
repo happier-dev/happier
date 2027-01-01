@@ -22,7 +22,7 @@ type MarkdownTableViewerModalProps = CustomModalInjectedProps
     & Readonly<{
         selectable: boolean;
         textStyle?: StyleProp<TextStyle>;
-        workspaceFileLinks: boolean;
+        workspaceFileLinks: boolean | undefined;
         renderCell: RenderMarkdownTableCell;
     }>;
 

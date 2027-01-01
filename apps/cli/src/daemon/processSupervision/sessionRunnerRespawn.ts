@@ -10,6 +10,8 @@ import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { isPersonMustActStartRefusal } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
+import { TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import {
@@ -17,6 +19,7 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionOptions,
 } from '@/session/shared/spawnSessionContract';
+import { isInterruptedSessionStartupHomeRead } from '@/api/client/retryHomeOperation';
 import { startsOnlyByItsPerson } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { TrackedSession } from '@/daemon/types';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -29,7 +32,10 @@ import {
 } from '@/subprocess/supervision/restartController';
 import type { StopRequest, TerminationEvent } from '@/subprocess/supervision/types';
 
-export type DaemonChildExit = Readonly<{ reason: string; code: number | null; signal: string | null }>;
+export type DaemonChildExit = Readonly<{
+  reason: string; code: number | null; signal: string | null;
+  failureCause?: SessionRuntimeIssueV1['failureCause'];
+}>;
 export type SessionRunnerRespawnDisposition = 'ignored' | 'scheduled' | 'terminal';
 
 export type SessionRunnerRespawnManager = Readonly<{
@@ -119,6 +125,10 @@ function readPermanentSpawnRefusal(result: unknown): Readonly<{
   // so retrying the same automatic launch can only be refused again.
   const admission = readSessionAutoResumeRefusalV1(value.errorDetail);
   if (admission === 'held_by_person' || admission === 'archived') return { reason: 'stop_requested', code: admission };
+  const spawnRefusal = readSpawnSessionRefusalCode(normalizeSpawnSessionErrorDetail(value.errorDetail));
+  if (spawnRefusal === TEAM_CREDENTIAL_ACCESS_REMOVED_CODE_V1) {
+    return { reason: 'startup_dependency_failure', code: spawnRefusal };
+  }
   // These refusals require a person to repair launch prerequisites. Retrying
   // the same replacement cannot sign in, install/enable an Agent, approve a
   // directory, or add resume support. Transport and child failures still retry.
@@ -755,6 +765,11 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       // The takeover owner decides whether and how to retry its provisional
       // runner. A normal resume would lose the attempt that admitted it.
       const failedTakeover = trackedSession.readTakeoverStartupOutcome?.()?.status === 'failed';
+      if (!failedTakeover && isInterruptedSessionStartupHomeRead(exit.failureCause)) {
+        endRespawnCycle(sessionId);
+        beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'no_restart' });
+        return 'terminal';
+      }
       if (trackedSession.projectSetupOperation || refusedBirth || failedTakeover) {
         endRespawnCycle(sessionId);
         params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup failed)`);

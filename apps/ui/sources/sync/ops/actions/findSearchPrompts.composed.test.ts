@@ -172,17 +172,17 @@ describe('FSP search production composition', () => {
         if (!retried.ok) throw new Error('Explicit search retry unavailable');
         expect(getActionSpec('search.conversations').outputSchema!.parse(retried.result)).toEqual(retried.result);
     });
-    it('executes text-in-files through the registered app Action and strict daemon transport', async () => {
+    it('executes text-in-files through the registered app Action and daemon transport', async () => {
         const page = DaemonWorkspaceFileSearchResponseSchema.parse({ ok: true, hasMore: true, coverage: 'partial',
             files: [{ path: 'src/emoji.ts', matches: [{ line: 7, column16: 3, length16: 6,
                 text: '😀 needle', before: ['before'], after: ['after'] }] }] });
         if (!page.ok) throw new Error('Expected a workspace search page');
-        let misbound = false;
+        let extended = false;
         answerRpc = request => {
             expect(request.method).toBe(`fsp-machine:${RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH}`);
             expect(DaemonWorkspaceFileSearchRequestSchema.parse(request.params))
                 .toMatchObject({ rootPath: '/repo', query: 'needle' });
-            return misbound ? { ...page, matches: page.files } : page;
+            return extended ? { ...page, matches: page.files } : page;
         };
         const executor = createDefaultActionExecutor();
         const input = { machineId: 'fsp-machine', rootPath: '/repo', query: 'needle' };
@@ -191,10 +191,10 @@ describe('FSP search production composition', () => {
         expect(result).toEqual({ ok: true, result: page });
         if (!result.ok) throw new Error('Workspace search Action unavailable');
         expect(getActionSpec('workspace.files.search').outputSchema!.parse(result.result)).toEqual(page);
-        // Bind the same transport to an invalid producer shape once: strict consumer rejects it.
-        misbound = true;
+        // An added field cannot replace the files in the selected response arm.
+        extended = true;
         await expect(executor.execute('workspace.files.search', input, context))
-            .resolves.toMatchObject({ ok: false, errorCode: 'workspace_file_search_unavailable' });
+            .resolves.toEqual({ ok: true, result: page });
     });
 
     it('shares code name search between the app Action and UI operation and preserves transport failures', async () => {

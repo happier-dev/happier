@@ -97,18 +97,18 @@ export async function resolveDeploymentVersionNoticePreferences(
         const requested = wantsMorning(choices) || (await readPreferencesInTx(tx, comparison.testId,
             await resolveProjectSourceAudienceInTx(tx, [admission.source]))).some(({ preference }) => wantsMorning(preference.choices));
         await setHostedDeploymentVersionMorningInTx(tx, address,
-            comparison.evidenceEndsAt, Date.now(), requested);
+            comparison, Date.now(), requested);
         return { ok: true as const, choices };
     };
     return choices === undefined ? inReadSnapshot(resolve) : inTx(resolve, { isolationLevel: deploymentWriteIsolationLevel() });
 }
 
 export async function refreshDeploymentVersionMorningInTx(tx: Tx, address: { environmentId: string; key: string },
-    comparison: Pick<VersionComparisonInputV1, 'testId' | 'allocationRevision' | 'evidenceEndsAt'>,
+    comparison: Pick<VersionComparisonInputV1, 'testId' | 'allocationRevision' | 'enrollmentStartsAt' | 'evidenceEndsAt'>,
     accountIds: readonly string[], nowMs: number) {
     const requested = (await readPreferencesInTx(tx, comparison.testId, accountIds)).some(({ preference }) => wantsMorning(preference.choices));
     await setHostedDeploymentVersionMorningInTx(tx, { ...address, allocationRevision: comparison.allocationRevision },
-        comparison.evidenceEndsAt, nowMs, requested);
+        comparison, nowMs, requested);
 }
 
 type Choice = keyof Preference['choices'];
@@ -192,11 +192,13 @@ const noticeTitles = {
     answer: 'The result of your A/B test is there',
     worse: 'Something gets worse in your A/B test',
     few: 'Too few people come to your A/B test',
-} satisfies Record<Choice, string>;
+    stepGuardRestored: 'A step went back because a number got worse',
+} satisfies Record<Choice | 'stepGuardRestored', string>;
 const logModule = 'deployment-version-close';
 
-async function writeVersionNoticeInTx(tx: Tx, accountId: string, { key: versionKey, ...environment }: NoticeAddress,
-    round: number, notice: { kind: Choice; type: 'decision' | 'update'; testId?: string }) {
+export async function writeVersionNoticeInTx(tx: Tx, accountId: string, { key: versionKey, ...environment }: NoticeAddress,
+    round: number, notice: { kind: Choice; type: 'decision' | 'update'; testId?: string }
+        | { kind: 'stepGuardRestored'; type: 'update'; testId?: undefined }) {
     const { kind, type, testId } = notice;
     const title = noticeTitles[kind];
     const warning = kind === 'answer' ? undefined : kind;

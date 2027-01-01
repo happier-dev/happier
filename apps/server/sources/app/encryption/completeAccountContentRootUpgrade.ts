@@ -1,3 +1,4 @@
+import type { AccountPqCurrentBinding } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { isPlainMachineDataKeyMarker } from "@happier-dev/protocol/machines/machineStoredContent";
 
@@ -10,7 +11,7 @@ async function* findBlockingMachineReadersInTx(
     tx: Tx,
     accountId: string,
     legacySignInsRevoked: boolean,
-    { binding }: Readonly<{ binding: Parameters<typeof isMachineContentRootUpgradeReady>[1] }>,
+    { binding }: Readonly<{ binding: AccountPqCurrentBinding }>,
 ): AsyncGenerator<string> {
     const { isMachinePredecessorInstallationEnrolled, ownPersistentMachinePredecessorWhere } =
         await import("@/app/machines/machinePredecessorInstallations");

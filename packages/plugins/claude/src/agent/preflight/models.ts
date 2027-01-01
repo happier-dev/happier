@@ -16,10 +16,15 @@ const MIN_PREFLIGHT_MODELS_TIMEOUT_MS = 250;
 const PREFLIGHT_OUTPUT_MAX_BYTES = 256 * 1024;
 
 type ClaudeInstalledSupport = Readonly<{
-    supportsEffort: boolean;
+    supportsEffort: boolean | null; // null means the probe obtained no answer.
     supportsSystemPromptSnapshotOff: boolean;
     supportsStartupInstructions: boolean;
 }>;
+const UNANSWERED_CLAUDE_INSTALLED_SUPPORT: ClaudeInstalledSupport = {
+    supportsEffort: null,
+    supportsSystemPromptSnapshotOff: false,
+    supportsStartupInstructions: false,
+};
 /**
  * The answer is a property of the installed binary: it is held per executable path until the
  * binary's stat identity changes (an update or replacement). A failed probe is not held.
@@ -32,11 +37,9 @@ type ClaudeInstalledParseProbes = Readonly<{
     instructionsFileFlagAccepted: boolean;
 }>;
 
-const NO_PARSE_PROBE_EVIDENCE: ClaudeInstalledParseProbes = { snapshotFlagAccepted: false, instructionsFileFlagAccepted: false };
-
 function readClaudeInstalledSupport(
     helpText: string,
-    parsed: ClaudeInstalledParseProbes = NO_PARSE_PROBE_EVIDENCE,
+    parsed: ClaudeInstalledParseProbes,
 ): ClaudeInstalledSupport {
     const supportsSystemPromptSnapshotOff = /\B--system-prompt-snapshot\s+<on\|off>/i.test(helpText)
         || parsed.snapshotFlagAccepted;
@@ -81,7 +84,7 @@ async function runClaudeCliProbe(
             maxStdoutBytes: PREFLIGHT_OUTPUT_MAX_BYTES,
             timeoutMs: Math.max(MIN_PREFLIGHT_MODELS_TIMEOUT_MS, params.timeoutMs),
         });
-        if (result.termination.observed.kind !== 'exit') return null;
+        if (result.termination.requestedBy.kind !== 'none' || result.termination.observed.kind !== 'exit') return null;
         const decoder = new TextDecoder();
         return {
             exitCode: result.termination.observed.exitCode,
@@ -112,7 +115,7 @@ async function runClaudeHelpProbe(
         runClaudeFlagParseProbe(params, CLAUDE_CLI_INSTRUCTIONS_FILE_FLAG_PROBE_ARGS, CLAUDE_CLI_INSTRUCTIONS_FILE_FLAG_ACCEPTED),
     ]);
     if (!help || help.exitCode !== 0) {
-        return { support: readClaudeInstalledSupport(''), probeFailed: true };
+        return { support: UNANSWERED_CLAUDE_INSTALLED_SUPPORT, probeFailed: true };
     }
     const helpText = help.stdout.trim() ? help.stdout : help.stderr;
     return {
@@ -148,7 +151,7 @@ export async function probeClaudeInstalledSupportRaw(params: Readonly<{
             cwd: params.cwd,
         });
     } catch {
-        return readClaudeInstalledSupport('');
+        return UNANSWERED_CLAUDE_INSTALLED_SUPPORT;
     }
 
     const executablePath = resolved.executablePath;
@@ -185,7 +188,7 @@ export async function probeClaudeInstalledSupportRaw(params: Readonly<{
 
 export async function probeClaudeSupportsEffortRaw(
     params: Parameters<typeof probeClaudeInstalledSupportRaw>[0],
-): Promise<boolean> {
+): Promise<boolean | null> {
     return (await probeClaudeInstalledSupportRaw(params)).supportsEffort;
 }
 

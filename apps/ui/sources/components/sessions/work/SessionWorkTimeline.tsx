@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, ScrollView, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -28,13 +28,19 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { Text } from '@/components/ui/text/Text';
 import { isWorkStatusFailure, isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
+import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { formatWorkflowRunRowTitle } from '@/components/workflows/presentation/workflowRunDisplayName';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { readSessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameProjections, useStorage } from '@/sync/domains/state/storage';
 import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { joinList } from '@/utils/text/joinList';
 import type { SessionWorkTimelineLocatorV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
@@ -69,13 +75,25 @@ function describeHalt(cause: Extract<Extract<TimelineItem, { kind: 'event' }>['e
     }
 }
 
+const EXCHANGE_WORDS = {
+    ask: 'sessionWork.timeline.asked',
+    answer: 'sessionWork.timeline.answered',
+    report: 'sessionWork.timeline.wrote',
+    message: 'sessionWork.timeline.wrote',
+} as const;
+
 function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['event'], { kind: 'others' }>, nameOf: (key: string) => string, onlyMine: ReadonlySet<string>): HappierWorkTimelineWords {
     switch (event.kind) {
         case 'exchange': {
             const recipient = marked(nameOf(event.recipientKey));
             const sender = nameOf(event.senderKey);
-            return { title: readNames(sender === '' ? t('sessionWork.timeline.withheld', { name: recipient })
-                : t('sessionWork.timeline.wrote', { sender: marked(sender), recipient })) };
+            if (sender === '') return { title: readNames(t('sessionWork.timeline.withheld', { name: recipient })) };
+            return { title: readNames(t(EXCHANGE_WORDS[event.messageKind ?? 'message'], { sender: marked(sender), recipient })) };
+        }
+        case 'notice': {
+            const names = { name: marked(nameOf(event.branchKey)), recipient: marked(nameOf(event.recipientKey)) };
+            return { title: readNames(event.about === 'quiet' ? t('sessionWork.timeline.heardQuiet', names)
+                : event.about === 'stopped' ? t('sessionWork.timeline.heardStopped', names) : t('sessionWork.timeline.heardNoResult', names)) };
         }
         case 'agent_changed': {
             const model = event.modelId === null ? null
@@ -91,13 +109,24 @@ function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['
     }
 }
 
-/** How one ended, in the state's own word. That nobody has read it yet is a dot beside it, not its ending. */
+/** The word how one stands is said in, whether it is written or only read out. */
+const readEndWord = (item: WorkItem) => presentWorkItem(item).unread ? describeWorkStatusBucket('finished') : item.status.word;
+
+/** How one ended, in the state's own word; still at work is the turning mark alone, so the sentence keeps the line.
+ *  That nobody has read it yet is a dot beside it, not its ending. */
 function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: ReturnType<typeof useWorkTheme> }>) {
     const { unread } = presentWorkItem(item);
+    if (resolveWorkStatusRowMark(item.status) === 'working' && !item.status.informativeWord) {
+        return (
+            <View accessible accessibilityLabel={item.status.word} style={styles.end}>
+                <WorkStatusRowMark status={item.status} testIDSuffix={`session-work-timeline:${item.key}`} />
+            </View>
+        );
+    }
     return (
         <View style={styles.end}>
             {unread ? <WorkStatusRowMark status={item.status} testIDSuffix={`session-work-timeline:${item.key}`} /> : null}
-            <HappierWorkStatusWord tone={item.status.tone} theme={theme}>{unread ? describeWorkStatusBucket('finished') : item.status.word}</HappierWorkStatusWord>
+            <HappierWorkStatusWord tone={item.status.tone} theme={theme}>{readEndWord(item)}</HappierWorkStatusWord>
         </View>
     );
 }
@@ -124,11 +153,14 @@ function readNews({ lead, branches, events }: TimelineInput): string | null {
 function readMarks({ branches, events }: TimelineInput): readonly HappierWorkTimelineLegendMark[] {
     const ends = new Set(branches.map(({ end }) => end.kind));
     const kinds = new Set(events.map(({ kind }) => kind));
+    const messages = new Set(events.flatMap(event => event.kind === 'exchange' ? [event.messageKind === 'ask' || event.messageKind === 'answer' ? event.messageKind : 'told'] : []));
     return [
         ...(branches.length > 0 ? ['started' as const] : []),
         ...(ends.has('returned') ? ['returned' as const] : []),
         ...(ends.has('ended') ? ['ended' as const] : []),
-        ...(kinds.has('exchange') ? ['told' as const] : []),
+        ...(messages.has('ask') ? ['asked' as const] : []),
+        ...(messages.has('answer') ? ['answered' as const] : []),
+        ...(messages.has('told') ? ['told' as const] : []),
         ...(kinds.has('person_step') ? ['person' as const] : []),
         ...(kinds.has('interruption') ? ['still' as const] : []),
     ];
@@ -138,18 +170,19 @@ function readMarks({ branches, events }: TimelineInput): readonly HappierWorkTim
  * The Session's work as lines through time: who began whom, and how each ended. Read after the end it is what
  * happened of the job. Mounted only while it is the shown view, so a closed one reads nothing.
  */
-export const SessionWorkTimeline = React.memo(function SessionWorkTimeline({ sessionId, lifetime, ...view }: Omit<React.ComponentProps<typeof SessionWorkTimelineContent>, 'history' | 'onRetry'> & Readonly<{
+export const SessionWorkTimeline = React.memo(function SessionWorkTimeline({ sessionId, lifetime, ...view }: Omit<React.ComponentProps<typeof SessionWorkTimelineContent>, 'history' | 'onRetry' | 'lifetime'> & Readonly<{
     sessionId: string;
     lifetime: ServerAccountScopeLifetime | null;
 }>) {
     const { history, retry } = useSessionWorkTimelineHistory({ sessionId, lifetime, projection: view.projection });
-    return <SessionWorkTimelineContent {...view} history={history} onRetry={retry} />;
+    return <SessionWorkTimelineContent {...view} history={history} onRetry={retry} lifetime={lifetime} />;
 });
 
 export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelineContent(props: Readonly<{
     lead: HappierWorkTimelineActor;
     history: SessionWorkTimelineHistory | null;
     onRetry: () => void;
+    lifetime?: ServerAccountScopeLifetime | null;
     serverId: string | null;
     /** The lead still has work under it, so its line runs to now. */
     live: boolean;
@@ -157,12 +190,13 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     size: HappierWorkTimelineSize;
     onOpenItem: (item: WorkItem) => void;
     canOpenItem?: (item: WorkItem) => boolean;
+    readWorkflowRunPress?: (runId: string, title: string) => () => void;
     /** It has its place for itself: the bar stays, the lines scroll under it. Else the page it stands in scrolls. */
     fills?: boolean;
     /** Room at the end for what stands over it. */
     endSpace?: number;
 }>) {
-    const { canOpenItem, history, lead, onOpenItem, projection, serverId } = props;
+    const { canOpenItem, history, lead, onOpenItem, projection, readWorkflowRunPress, serverId } = props;
     const router = useRouter();
     const onOpenMessage = React.useCallback((locator: SessionWorkTimelineLocatorV1) => {
         router.push(buildScopedSessionRouteHref({ sessionId: locator.sessionId, serverId, messageId: locator.messageId }) as never);
@@ -203,8 +237,42 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         return buildHappierWorkTimeline(focusHappierWorkTimeline(shown,
             new Set([lead.key, ...branch, ...input.branches.flatMap(({ key, starterKey }) => starterKey !== null && branch.has(starterKey) ? [key] : [])])));
     }, [group, input, lead.key, oneBranch, showsMessages, shownFollowed, whole]);
+    // A helper handed over, or the Session a Run came back to, is no longer in this Work; its own title still names it.
+    const outsideWork = React.useMemo(() => {
+        if (!serverId) return [];
+        const returns = new Set(told?.branches.flatMap(({ end }) => end.kind === 'returned' ? [end.recipientKey] : []));
+        const members = history?.kind === 'ready'
+            ? history.pages.flatMap(page => page.members.map(({ sessionId }) => `session:${sessionId}`)) : [];
+        return [...new Set([...returns, ...members])].flatMap(key => key === lead.key || itemByKey.get(key)?.title ? [] : [{
+            key, sessionId: key.slice('session:'.length), serverId, isReturn: returns.has(key) && !itemByKey.has(key),
+        }]);
+    }, [history, itemByKey, lead.key, serverId, told]);
+    useSessionContentDemand(outsideWork, { tag: 'sessionWork.timeline', hydrate: 'unsettled', contentDemand: 'list-display', active: props.lifetime != null });
+    const outsideTitles = useSessionDisplayNameProjections(outsideWork, projectSessionDisplayTitle);
+    const missingReturnRunIds = React.useMemo(() => [...(told?.workflowReturns ?? [])].flatMap(([key, { runId }]) =>
+        itemByKey.get(key)?.title ? [] : [runId]), [itemByKey, told]);
+    const returnRuns = useWorkflowRunWindow(exactWorkflowRunWindowId(missingReturnRunIds), {
+        accountLifetime: props.lifetime,
+        enabled: props.lifetime != null && missingReturnRunIds.length > 0,
+        readMode: 'complete',
+        includeFailureDetails: false,
+    });
+    const returnRunNames = React.useMemo(() => new Map(returnRuns.rows.map(row => [
+        `run:${row.id}`, formatWorkflowRunRowTitle(row),
+    ])), [returnRuns.rows]);
+    const { outsideNames, returnActors } = React.useMemo(() => {
+        const outsideNames = new Map<string, string>();
+        const returnActors = new Map<string, HappierWorkTimelineActor>();
+        for (const [index, { key, isReturn }] of outsideWork.entries()) {
+            const title = outsideTitles[index] || t('session.untitled');
+            outsideNames.set(key, title);
+            if (isReturn) returnActors.set(key, { key, title, agentId: null, startedAtMs: null });
+        }
+        return { outsideNames, returnActors };
+    }, [outsideTitles, outsideWork]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
-        : (key === lead.key ? lead.title : itemByKey.get(key)?.title) || t('session.untitled'), [itemByKey, lead]);
+        : (key === lead.key ? lead.title : itemByKey.get(key)?.title || returnRunNames.get(key) || outsideNames.get(key)) || (told?.workflowReturns?.has(key) ? formatWorkflowRunRowTitle(null) : t('session.untitled')),
+    [itemByKey, lead, outsideNames, returnRunNames, told]);
     // The Home tells that a person wrote, not who. Where nobody else takes part it was the reader.
     const written = React.useMemo(() => [...new Set(input?.events.flatMap(event => event.kind === 'person_step' ? [event.branchKey] : []))], [input]);
     const mine = useStorage(useShallow(state => written.filter(key => {
@@ -232,6 +300,11 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                 const failed = members.map(({ key }) => itemByKey.get(key)).filter((work) => work !== undefined && isWorkStatusFailure(work.status));
                 const name = joinList(failed.length > 0 ? failed.map((work) => marked(work!.title)) : nameMembers(members));
                 if (failed.length > 0) return { title: readNames(t('sessionWork.timeline.noResult', { name })), detail: joinHappierFacts(...failed[0]!.facts) || null };
+                if (returnToKey === null && members.every(({ key }) => itemByKey.get(key)?.status.glyph === 'pause')) return { title: readNames(t('sessionWork.timeline.wasStopped', { name })) };
+                const ending = members.length === 1 ? members[0]?.end : undefined;
+                if (returnToKey !== null && ending?.kind === 'returned' && ending.messageKind === 'answer') {
+                    return { title: readNames(t('sessionWork.timeline.answered', { sender: name, recipient: marked(nameOf(returnToKey)) })) };
+                }
                 return { title: readNames(returnToKey === null ? t('sessionWork.timeline.finished', { name })
                     : t('sessionWork.timeline.cameBack', { name, recipient: marked(nameOf(returnToKey)) })) };
             }
@@ -242,6 +315,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                     title: item.line === null ? [{ name: nameOf(lead.key) }] : readNames(joinList(nameMembers(members))),
                     detail: work ? joinHappierFacts(...work.facts) || null : null,
                     trailing: work ? <WorkTimelineEnd item={work} theme={theme} /> : null,
+                    trailingWord: work ? readEndWord(work) : null,
                 };
             }
             case 'event': {
@@ -265,7 +339,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         }
     }, [formatTime, itemByKey, lead, nameMembers, nameOf, onlyMine, opened, theme]);
     const readPress = React.useCallback((item: TimelineItem) => {
-        if (item.kind === 'event' && item.event.kind === 'exchange') {
+        if (item.kind === 'event' && (item.event.kind === 'exchange' || item.event.kind === 'notice')) {
             const locator = item.event.open;
             return locator ? () => onOpenMessage(locator) : undefined;
         }
@@ -277,20 +351,31 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         const together = item.kind === 'started' ? item.lines.find(({ members }) => members.length > 1) : item.kind === 'now' && (item.line?.members.length ?? 0) > 1 ? item.line : null;
         if (together) return () => setGroupKey(together.key);
         const line = item.kind === 'finished' || item.kind === 'now' ? item.line : item.kind === 'started' && item.lines.length === 1 ? item.lines[0]! : null;
-        const work = item.kind === 'event' && (item.event.kind === 'interruption' || item.event.kind === 'resumed') ? itemByKey.get(item.event.branchKey)
-            : line?.members.length === 1 ? itemByKey.get(line.members[0]!.key) : undefined;
-        return work && canOpenItem?.(work) !== false ? () => onOpenItem(work) : undefined;
-    }, [canOpenItem, itemByKey, onOpenItem, onOpenMessage]);
+        const key = item.kind === 'event' && (item.event.kind === 'interruption' || item.event.kind === 'resumed') ? item.event.branchKey
+            : line?.members.length === 1 ? line.members[0]!.key : undefined;
+        if (key === undefined) return;
+        const work = itemByKey.get(key);
+        if (work) return canOpenItem?.(work) !== false ? () => onOpenItem(work) : undefined;
+        const returned = told?.workflowReturns?.get(key);
+        if (returned) return readWorkflowRunPress?.(returned.runId, nameOf(key));
+    }, [canOpenItem, itemByKey, nameOf, onOpenItem, onOpenMessage, readWorkflowRunPress, told]);
     const renderMark = React.useCallback((agentId: string | null, size: number, actor: HappierWorkTimelineActor) => {
         const work = itemByKey.get(actor.key);
         const historical = history?.kind === 'ready' && actor.key.startsWith('session:');
         return <AgentMarkGlyph agentId={agentId ?? (historical ? null : work?.agentId ?? null)}
             iconName={work && !historical ? presentWorkItem(work).iconName : undefined} size={size} />;
     }, [history, itemByKey]);
-    const readOffstage = React.useCallback((key: string) => branchByKey.get(key) ?? null, [branchByKey]);
+    const readOffstage = React.useCallback((key: string) => returnActors.get(key) ?? branchByKey.get(key) ?? null, [branchByKey, returnActors]);
     const marks = React.useMemo(() => input ? readMarks(input) : [], [input]);
     const scrollRef = React.useRef<ScrollView>(null);
-    const atEnd = React.useRef(false);
+    // While it goes on, now is what one came to see: the end stays in view as helpers arrive, until the reader looks back.
+    const looksBack = React.useRef(false);
+    const scrolled = React.useRef({ y: 0, height: 0 });
+    const onScroll = React.useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+        const next = { y: nativeEvent.contentOffset.y, height: nativeEvent.contentSize.height };
+        if (next.y < scrolled.current.y && next.height >= scrolled.current.height) looksBack.current = true;
+        scrolled.current = next;
+    }, []);
     if (history?.kind === 'unavailable') {
         return <SurfaceStateCard testID="session-work-timeline-error" kind="error" size="line" title={t('sessionWork.timeline.loadFailed')}
             action={{ label: t('common.retry'), onPress: props.onRetry }} />;
@@ -320,7 +405,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                     renderMark={renderMark}
                     readPress={readPress}
                     highlightKey={group || oneBranch ? null : shownFollowed}
-                    readOffstage={group || oneBranch ? readOffstage : undefined}
+                    readOffstage={group || oneBranch || returnActors.size > 0 ? readOffstage : undefined}
                     reducedMotion={reducedMotion}
                     choiceKey={[shownFollowed, group?.key, showsMessages].join()}
                     accessibilityLabel={t('sessionWork.view.timeline')}
@@ -335,13 +420,12 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
     return (
         <View style={styles.fills}>
             <View style={styles.inset}>{bar}</View>
-            <View style={styles.fills}>
+            {/* A press may open something in place: what one reads must not move away. */}
+            <View style={styles.fills} onStartShouldSetResponderCapture={() => { looksBack.current = true; return false; }}>
                 <ScrollView ref={scrollRef} style={styles.fills} contentContainerStyle={[styles.inset, { paddingBottom: props.endSpace ?? 24 }]} testID="session-work-timeline-scroll"
-                    // While it goes on, now is what one came to see.
+                    onScroll={onScroll} scrollEventThrottle={32}
                     onContentSizeChange={() => {
-                        if (atEnd.current || width === 0) return;
-                        atEnd.current = true;
-                        if (props.live) scrollRef.current?.scrollToEnd({ animated: false });
+                        if (props.live && width > 0 && !looksBack.current) scrollRef.current?.scrollToEnd({ animated: false });
                     }}>
                     {lines}
                 </ScrollView>

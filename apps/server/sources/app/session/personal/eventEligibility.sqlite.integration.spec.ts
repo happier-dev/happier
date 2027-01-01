@@ -59,7 +59,7 @@ describe("personal event recipients", () => {
             await expect(inTx(async tx => {
                 const mutation = await putSessionAccessGrantInTx(tx, grant);
                 expect(mutation).toMatchObject({ ok: true, changed: true });
-                if (!mutation.ok || !mutation.directShare) throw new Error("Grant fixture was not admitted");
+                if (!mutation.ok || !mutation.changed || !mutation.directShare) throw new Error("Grant fixture was not admitted");
                 scheduleReleasedDirectShareEvent(tx, {
                     recipientAccountId: reader.id,
                     publication: mutation.effects.accountCursors.get(reader.id),

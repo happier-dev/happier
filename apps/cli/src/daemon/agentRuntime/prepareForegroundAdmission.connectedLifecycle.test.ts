@@ -115,10 +115,11 @@ describe('foreground Connected Account custody through real authored Agent activ
   });
 
   it.each([
-    { label: 'a novel service', service: { pluginId: 'acme.connected-account', localId: 'credential' }, retainedAccount: false },
-    { label: 'a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, retainedAccount: false },
-    { label: 'an explicit qualified Account on a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, retainedAccount: true },
-  ] as const)('activates an external Agent request-auth capability for $label without host-issued compatibility provenance', async ({ service, retainedAccount }) => {
+    { label: 'a novel service', service: { pluginId: 'acme.connected-account', localId: 'credential' }, retainedAccount: false, changeAccount: false },
+    { label: 'a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, retainedAccount: false, changeAccount: false },
+    { label: 'an explicit qualified Account on a legacy-mapped service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, retainedAccount: true, changeAccount: false },
+    { label: 'a changed sign-in during listener startup', service: { pluginId: 'acme.connected-account', localId: 'credential' }, retainedAccount: false, changeAccount: true },
+  ] as const)('checks external Agent request-auth custody for $label without host-issued compatibility provenance', async ({ service, retainedAccount, changeAccount }) => {
     let revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     let displayName = 'Selected Account';
     const account = createExternalConnectedAccountForegroundFixture({
@@ -138,6 +139,7 @@ describe('foreground Connected Account custody through real authored Agent activ
     });
     await withRealForegroundAdmissionFixture({ plugins: account.plugins, runtimeOptions: { connectedAccounts: account.owner } }, async (fixture) => {
       const registry = createConnectedAccountRequestAuthSubjectRegistry();
+      let accountCurrent = true;
       const admitted = await fixture.prepare({
         ...account.requestFor(fixture.runtime.registry),
         ...(retainedAccount ? { connectedServices: { v: 2 as const, bindingsByServiceId: {
@@ -145,11 +147,20 @@ describe('foreground Connected Account custody through real authored Agent activ
         } } } : {}),
       }, {
         ...account.dependencies, connectedServicesMaterializationBaseDir: join(fixture.directory, 'materialized'),
-        connectedAccountRequestAuthRegistry: registry, resolveConnectedAccountRequestAuthHttpPort: () => 43123,
+        connectedAccountRequestAuthRegistry: registry,
+        isSessionAccountCurrent: async () => accountCurrent,
+        resolveConnectedAccountRequestAuthHttpPort: async () => {
+          if (changeAccount) accountCurrent = false;
+          return 43123;
+        },
       });
       expect(admitted.ok, admitted.ok ? undefined : `request-auth admission: ${admitted.error.code}`).toBe(true);
       if (!admitted.ok) throw new Error(admitted.error.code);
-      const claimed = await admitted.prepared.claim(claimInput);
+      const claimed = await admitted.prepared.claim({ ...claimInput, httpPort: retainedAccount ? claimInput.httpPort : null });
+      if (changeAccount) {
+        expect(claimed.ok ? 'admitted' : claimed.error.code).toBe('provider_authorization_changed');
+        return;
+      }
       expect(claimed.ok, claimed.ok ? undefined : `request-auth claim: ${claimed.error.code}`).toBe(true);
       if (!claimed.ok) throw new Error(claimed.error.code);
       const capabilityPath = claimed.environment.HAPPIER_CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH;

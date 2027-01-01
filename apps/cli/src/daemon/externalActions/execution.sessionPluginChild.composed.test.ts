@@ -1,10 +1,9 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { normalizeActionsSettingsV1, setActionApprovalOverride, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -192,13 +191,13 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
   await registerAuthoredAccountActionRelease(app, 'requester', { primary: { manifest, projectRoot: directory, entryPath: join(directory, 'index.mjs') } });
   await app.ready();
 
-  const receiver = nacl.sign.keyPair();
+  const receiver = installationKeyPairFixture();
   const installationId = machineId === 'machine' ? h.f.installation.installationId : 'other-installation';
   const machineRow = (id: string, custodian: string, installation: Readonly<{ installationId: string; publicKey: string }>) =>
     MachinePublishedRowV1Schema.parse({ id, kind: 'persistent', managedMachineRef: null, metadata: null, metadataVersion: 0,
       daemonState: null, daemonStateVersion: 0, active: true, revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: installation.installationId,
-      ...installationKeysAnswerFixture({ publicKey: Buffer.from(installation.publicKey, 'base64') }),
+      ...installationKeysAnswerFixture(installation),
       installationPublicKey: Buffer.from(installation.publicKey, 'base64').toString('base64'),
       access: { custodian: { accountId: custodian, displayName: 'Custodian' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
   const machineRows: Readonly<Record<string, ReturnType<typeof machineRow>>> = {
@@ -348,7 +347,7 @@ async function sessionPluginChild(options: Readonly<{ requester?: string; approv
     const body = JSON.parse(stored.body);
     const origin = (body.request ?? body).executionOriginV1;
     if (proof === 'missing') delete origin.externalActionInputSignature;
-    else origin.externalActionInputSignature = Buffer.alloc(64, 1).toString('base64url');
+    else origin.externalActionInputSignature = Buffer.alloc(3309, 1).toString('base64url');
     asks.set(String(row.id), { ...row, body: encodePlainArtifactStoredContent({ ...stored, body: JSON.stringify(body) }) });
   };
   // The answer as the Session's daemon receives it: Home names the person who decided.

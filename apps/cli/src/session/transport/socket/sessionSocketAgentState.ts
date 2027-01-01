@@ -1,3 +1,5 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -7,7 +9,7 @@ import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, r
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { SessionMessageContentSchema } from '@/api/types';
-import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
+import { updateContainerAnswer, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
 import type { ChangeKind } from '@happier-dev/protocol/changes';
 import type { EphemeralUpdate, UpdateContainer } from '@happier-dev/protocol/updates';
 import { decodeBase64, decrypt } from '@/api/encryption';
@@ -17,6 +19,8 @@ import type { SessionTurnActivity } from '@happier-dev/session-core/transcript';
 export { isIdle, summarizeAgentState, type AgentStateSummary } from '@happier-dev/session-core/transcript/waitForSessionIdle';
 import type { SessionEncryptionContext, SessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shared/sessionTimeouts';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
@@ -41,9 +45,8 @@ export function observeSessionSocketEvents(
           return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
         })();
         const update = (value: unknown) => {
-          const parsed = UpdateContainerSchema.safeParse(value);
-          if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token,
-            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: parsed.data.body });
+          applyCliActionAutomationUpdateV1({ token: opts.token,
+            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: readRecord(value).body });
           handlers.onUpdate?.(value);
         };
         const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
@@ -102,8 +105,7 @@ export function observeSessionSocketEvents(
       const serverHttpBaseUrl = opts.serverUrl ?? resolveServerHttpBaseUrl();
       const update = (value: unknown) => {
         if (disposed || fallback) return;
-        const parsed = UpdateContainerSchema.safeParse(value);
-        if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: parsed.data.body });
+        applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: readRecord(value).body });
         handlers.onUpdate?.(value);
       };
       const ephemeral = (value: unknown) => {
@@ -219,7 +221,7 @@ export function openSessionEventSource(opts: {
         return rule(event);
     };
     const onUpdate = (raw: unknown) => {
-        const parsed = UpdateContainerSchema.safeParse(raw);
+        const parsed = updateContainerAnswer.safeParse(raw);
         if (!parsed.success) return;
         const body = parsed.data.body;
         if (body.t === 'delete-session' && body.sid === opts.sessionId) {
@@ -255,7 +257,7 @@ export function openSessionEventSource(opts: {
         }
     };
     const onEphemeral = (raw: unknown) => {
-        const parsed = EphemeralUpdateSchema.safeParse(raw);
+        const parsed = ephemeralReader.safeParse(raw);
         if (!parsed.success) return;
         const event = parsed.data;
         if (opts.executionRun) {
@@ -432,7 +434,7 @@ export async function readLatestAgentStateSummaryViaSocket(params: Readonly<{
       const timer = setTimeout(() => resolve(null), timeoutMs);
 
       const onUpdate = (raw: unknown) => {
-        const parsed = UpdateContainerSchema.safeParse(raw);
+        const parsed = updateContainerAnswer.safeParse(raw);
         if (!parsed.success) return;
         const update: UpdateContainer = parsed.data;
 

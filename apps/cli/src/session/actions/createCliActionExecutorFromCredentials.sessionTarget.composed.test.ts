@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios, { AxiosError } from 'axios';
@@ -5,7 +7,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
 import { SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -62,6 +64,51 @@ vi.mock('socket.io-client', async importOriginal => {
 
 describe('original CLI Session Action delivery', () => {
     afterEach(() => { network.observe = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+    it('preserves the Home’s offline refusal of a daemon-hosted plugin’s Session input', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'happier-plugin-input-offline-' }, async () => {
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+            const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
+            const sessionId = 'c123456789012345678901234';
+            const machineId = 'repair-machine';
+            const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', share: null,
+                machineId, metadata: JSON.stringify({ machineId, host: 'repair-host', path: '/repo', flavor: 'claude' }) });
+            const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
+            const machine = { id: machineId, active: true, activeAt: Date.now(), kind: 'persistent', storageMode: 'plain',
+                revokedAt: null, replacedByMachineId: null, managedMachineRef: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                installationId: 'repair-installation', installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+                access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
+            vi.spyOn(axios, 'get').mockImplementation(async url => {
+                const path = new URL(url).pathname;
+                if (path === '/v1/account/encryption/currentness') return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+                if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+                if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+                if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine } };
+                if (path === '/v1/machines') return { status: 200, data: [machine] };
+                throw new Error(`Unexpected Home read: ${url}`);
+            });
+            const authorize = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                expect(new URL(url).pathname).toBe('/v1/actions/session.message.send/execution-authorization');
+                expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.target)
+                    .toMatchObject({ kind: 'machine', machineId });
+                return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable', diagnostic } };
+            });
+            const deps = createCliActionDeps({ credentials, token, sessionId: 'plugin-runtime-global', mode: 'plain', ctx: null, serverId: configuration.activeServerId,
+                serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.test' });
+            const actionCaller = { kind: 'plugin', pluginId: 'happier.design', contributionLocalId: 'mix/handoff',
+                mountedInvocationKind: 'mountedPluginSurface', pluginVersion: '0.0.0', occurrenceId: '["@happier-dev/plugins-design","happier.design","0.0.0"]',
+                sourceCustody: { kind: 'development', registeredRootId: 'design-test-root' } } as const;
+            const authoredInput = { sessionId, message: 'Repair this page', reply: 'none', idempotencyKey: 'repair-offline' } as const;
+            const sessionInputEnqueue = (await import('@happier-dev/protocol/actions/executor/session/inputHandoff')).sessionInputEnqueue;
+            const context = { [sessionInputEnqueue]: 'handoff', surface: 'plugin', authority: 'account_automation',
+                actionCaller, serverId: configuration.activeServerId } as const;
+            const result = await deps.sessionSendMessage({ ...authoredInput, authoredInput, requestedAction: { v: 1, kind: 'enqueue' }, actionCaller, callerSurface: 'plugin', context });
+            expect(authorize).toHaveBeenCalled();
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false, details: diagnostic });
+        });
+    });
+
     it.each([
         ['plain', 'resume', 'pi'], ['e2ee', 'resume', 'pi'], ['plain', 'send', 'pi'], ['e2ee', 'send', 'pi'],
         ['plain', 'resume', 'acp:review-bot'],
@@ -565,7 +612,7 @@ describe('original CLI Session Action delivery', () => {
             const serverIdentityId = 'srv_home';
             const machineId = 'session-machine';
             const installationId = 'session-installation';
-            const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(48));
             const key = new Uint8Array(32).fill(35);
             const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
             const ownerKey = new Uint8Array(32).fill(22);
@@ -600,7 +647,7 @@ describe('original CLI Session Action delivery', () => {
             const authorization = authorize();
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                 version: 1, installationId, createdAt: 1,
-                publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+                publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(installation.secretKey).toString('base64url'),
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {

@@ -12,6 +12,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalT
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import {
   planTriageListItemsV1,
+  readTriageRowHoldsSeveralTasksV1,
   readTriageListGroupV1,
   readTriageSharedGroupReasonsV1,
   type TriageListItemV1,
@@ -80,6 +81,48 @@ function byGroup(items: readonly TriageListItemV1[]): Readonly<Record<string, re
 }
 
 describe('the PRs & Issues grouping axis', () => {
+  it('groups readable work by full outside address and removes only the addressed Task', () => {
+    const issue = row('42', { kindId: 'issue', state: { presentation: 'resolved' }, lane: CORPUS_LANE.done });
+    const otherIssue = { ...issue, entryRef: { ...issue.entryRef, collisionScope: 'another-repo' } };
+    const task = (id: string, state: 'started' | 'completed') => ({
+      ...row(id, { kindId: 'task', state: internalTaskStateV1(state) }),
+      entryRef: { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: id },
+    });
+    const open = task('open', 'started');
+    const done = task('done', 'completed');
+    const other = task('other', 'started');
+    const separate = task('separate', 'started');
+    const work = new Map([
+      [triageEntryRowKey(open.entryRef), { about: issue.entryRef }],
+      [triageEntryRowKey(done.entryRef), { about: issue.entryRef, outsideWorkOutcome: 'accepted' as const }],
+      [triageEntryRowKey(other.entryRef), { about: otherIssue.entryRef }],
+    ]);
+    const input = {
+      rows: [issue, open, done, otherIssue, other, separate], pins: [],
+      workflowSubjectOf: pullRequests,
+      tasks: { audience: 'everyone' as const, isTask: () => true, hasSessions: () => false,
+        outsideWorkOf: (key: string) => work.get(key) },
+    };
+    const items = planTriageListItemsV1(input);
+    expect(items.map(item => item.row.entryRef)).toEqual([issue.entryRef, otherIssue.entryRef, separate.entryRef]);
+    expect(items[0]).toMatchObject({ statusGroup: 'started', issueWork: { tasks: [{ entryRef: open.entryRef }, { entryRef: done.entryRef }] } });
+    expect(items[1]).toMatchObject({ issueWork: { tasks: [{ entryRef: other.entryRef }] } });
+    const afterRemoval = planTriageListItemsV1({ ...input, removedKeys: [triageEntryRowKey(open.entryRef)] });
+    expect(afterRemoval[0]).toMatchObject({ statusGroup: 'completed', issueWork: { outcome: 'accepted', tasks: [{ entryRef: done.entryRef }] } });
+
+    // A Task-only result still carries the qualified group, without adding the filtered source row.
+    const search = planTriageListItemsV1({ ...input, rows: [done, open, other, separate] });
+    expect(search.map(item => item.row.entryRef)).toEqual([open.entryRef, other.entryRef, separate.entryRef]);
+    // Which of the two a change means is the person's choice; one Task or the issue itself leaves no doubt.
+    expect(search.map(readTriageRowHoldsSeveralTasksV1)).toEqual([true, false, false]);
+    expect(items.map(readTriageRowHoldsSeveralTasksV1)).toEqual([false, false, false]);
+
+    // A pinned Task stays in Pinned although the issue and an open Task stand beside it.
+    const pinned = planTriageListItemsV1({ ...input,
+      pins: [{ ...pin('done', 'done'), entryRef: done.entryRef }] });
+    expect(pinned.filter(item => item.issueWork?.tasks.length === 2).map(item => [item.row.entryRef, item.group]))
+      .toEqual([[done.entryRef, 'pinned']]);
+  });
   it('applies the active query and facets to unread pins and exact reads outside the window', () => {
     const input = { rows: [], pins: [pin('unread', 'Repair login'), pin('read', 'Old name')],
       readRows: [row('read', { lane: CORPUS_LANE.done })], workflowSubjectOf: pullRequests,
@@ -242,7 +285,8 @@ describe('the PRs & Issues grouping axis', () => {
     const piece = task('piece');
     const at = (bucket: 'working' | 'needs_you', displayName: string) => ({ lifecycle: 'active' as const,
       operational: bucket === 'working' ? 'working' as const : 'permission_required' as const,
-      agent: { agentId: displayName.toLowerCase(), displayName }, workStatus: { bucket, tone: bucket === 'working' ? 'neutral' as const : 'attention' as const } });
+      agent: { agentId: displayName.toLowerCase(), displayName }, workStatus: { state: bucket === 'working' ? 'thinking' as const : 'permission_required' as const,
+        bucket, tone: bucket === 'working' ? 'neutral' as const : 'attention' as const } });
     const plan = (query = '', jobRow: typeof job | null = job, pins: Parameters<typeof planTriageListItemsV1>[0]['pins'] = []) => planTriageListItemsV1({
       rows: jobRow === null ? [piece] : [jobRow, piece], pins, workflowSubjectOf: () => null,
       lens: { query, filters: TRIAGE_LIST_NO_FILTERS_V1 },
@@ -258,9 +302,45 @@ describe('the PRs & Issues grouping axis', () => {
       expect(shown?.task?.jobProgress).toEqual({ completed: 12, total: 140 });
       expect(shown?.agent).toMatchObject({ label: 'Asks you', tone: 'attention', agents: [{ displayName: 'Codex' }, { displayName: 'Claude' }] });
     });
+    it('shows stopped work for an unaccepted job or Task whose linked worker is resting', () => {
+      const idle = { lifecycle: 'active', operational: 'ready',
+        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral' } } as const;
+      const [jobRow, taskRow] = planTriageListItemsV1({
+        rows: [job, piece], pins: [], workflowSubjectOf: () => null,
+        agentStatesOf: () => [idle],
+        tasks: { audience: 'agents', isTask: () => true, hasSessions: () => true,
+          jobTasksOf: key => key === triageEntryRowKey(job.entryRef) ? { total: 6, completed: 0 } : undefined },
+      });
+      expect(jobRow?.task).toMatchObject({ jobProgress: { total: 6, completed: 0 }, stoppedWord: 'Stopped' });
+      expect(taskRow?.task?.stoppedWord).toBe('Stopped');
+      expect([jobRow?.agent, taskRow?.agent]).toEqual([
+        expect.objectContaining({ kind: 'stopped', label: 'Stopped', live: false }),
+        expect.objectContaining({ kind: 'stopped', label: 'Stopped', live: false }),
+      ]);
+    });
+    it.each(['ready_for_review', 'canceled'] as const)('keeps its own word on a %s Task whose worker is resting', state => {
+      const [shown] = planTriageListItemsV1({
+        rows: [row('settled', { kindId: 'task', state: internalTaskStateV1(state) })], pins: [], workflowSubjectOf: () => null,
+        agentStatesOf: () => [{ lifecycle: 'active', operational: 'ready',
+          workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral' } }],
+        tasks: { audience: 'agents', isTask: () => true, hasSessions: () => true },
+      });
+      expect(shown?.task?.stoppedWord).toBeUndefined();
+      expect(shown?.agent?.kind).toBe('ready');
+    });
     it('keeps a Task whose job the reader does not see, and one that a search finds', () => {
       expect(ids(plan('', null))).toEqual(['piece']);
       expect(ids(plan('piece'))).toContain('piece');
+    });
+    it('lists the Tasks a removed job leaves behind, and keeps those of its phases inside them', () => {
+      const under = (item: typeof job, parent: typeof job) => ({ ...item, content: { ...item.content!, outcome: { ...item.content!.outcome,
+        snapshot: { ...item.content!.outcome.snapshot, relations: { parent: parent.entryRef } } } } });
+      const phase = under(task('phase'), job);
+      const inside = under(task('inside'), phase);
+      expect(ids(planTriageListItemsV1({ rows: [job, phase, inside], pins: [], workflowSubjectOf: () => null,
+        removedKeys: [triageEntryRowKey(job.entryRef)],
+        tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false,
+          jobRowOf: key => key === triageEntryRowKey(job.entryRef) ? null : job } }))).toEqual(['phase']);
     });
   });
   it('shows the source state even when the phase has a completed child tally', () => {
@@ -512,7 +592,7 @@ it('selects Home tasks by needs-you, overdue, today, started, preserving ties', 
   ];
   const items = planTriageListItemsV1({ rows, pins: [], workflowSubjectOf: () => null,
     agentStatesOf: key => key === triageEntryRowKey(rows[4]!.entryRef) ? [{
-      lifecycle: 'active', operational: 'permission_required', workStatus: { bucket: 'needs_you', tone: 'warning' },
+      lifecycle: 'active', operational: 'permission_required', workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'warning' },
     }] : [],
     tasks: { audience: 'mine', isTask: () => true, hasSessions: () => false,
       urgency: { nowMs, locale: 'en', text: (_key, fallback) => fallback ?? _key } },

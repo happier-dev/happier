@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { resolveParticipantRoutedSend } from '../../../../ui/sources/sync/domains/input/participants/resolveParticipantRoutedSend';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
@@ -14,7 +16,7 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, AU
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
   sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { HttpStatusError } from '@/api/client/httpStatusError';
@@ -393,11 +395,11 @@ describe('target Session input authoring through HTTP', () => {
       }) } };
       throw new Error(`Unexpected read: ${url}`);
     });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     // Installation identity is an OS/file boundary; signing and socket admission remain real.
     const identity = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId: 'installation', createdAt: 1,
-      publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') });
+      publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') });
     const client = new ApiMachineClient('token', { id: 'machine-a', encryptionMode: 'plain',
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
     const admitted: ReturnType<typeof SessionPendingEnqueueByMachineRequestV1Schema.parse>[] = [];
@@ -558,7 +560,7 @@ describe('target Session input authoring through HTTP', () => {
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
       machineActionDirectTargetTransport: createLocalMachineActionTransportFixture('machine-a'),
       machineAdmissionTransport: async request => ({ status: 'accepted', localId: request.localId }),
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)).secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(23)).secretKey,
       externalActionMachineInstallationId: 'installation', serverIdentityId: 'home' });
     const executor = createActionExecutor({ ...deps, readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({
       v: 1, ...context.actionsSettings, approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape) } }) });
@@ -591,7 +593,7 @@ describe('target Session input authoring through HTTP', () => {
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'alias-send', target, input }),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const machineInputs: ReturnType<typeof SessionPendingEnqueueByMachineRequestV1Schema.parse>[] = [];
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`;
     vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({

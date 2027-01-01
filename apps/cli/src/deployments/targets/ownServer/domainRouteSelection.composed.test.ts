@@ -1,4 +1,4 @@
-import { machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { Resolver } from 'node:dns/promises';
 import * as nativeFs from 'node:fs/promises';
@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { logger } from '@/ui/logger';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { checkMachineSetupEffectPlan, nativeCaddyImage, observeNativeCaddyContainer, type MachineSetupNativeCommandResult,
@@ -464,7 +463,7 @@ it.skipIf(process.platform === 'win32')('reads the complete Domain inventory int
         publicTls: { kind: 'custom', certificatePem: 'native-only-certificate', privateKeyPem: 'native-only-private-key' } };
     const caddy = await observed('100.70.0.2', 9381, true, [...routes, edge, aliasPublic]);
     if (caddy.status !== 'ready') throw new Error('Expected installed native Caddy');
-    const native = createNativeCaddyRoutes({ machineId: 'a', installationId: 'installed-a', privateKey: new Uint8Array(64),
+    const native = createNativeCaddyRoutes({ machineId: 'a', installationId: 'installed-a',
         exchange: createNativeCaddyAdminExchange(caddy.adminSocketPath) });
     const placement = (domainId: string, nativeServer = 'private_app'): NativeCaddyRoutePlacement => ({ serverId: 'home', accountId: 'owner',
         environmentId: 'environment', targetLinkId: 'link', domainId, machineId: 'a', installationId: 'installed-a',
@@ -904,11 +903,11 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
             seq: 1, createdAt: 1, updatedAt: 1 });
     }
-    const identity = tweetnacl.sign.keyPair();
+    const identity = installationKeyPairFixture();
     const connectorGrant = retainedSeed ? await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: retainedConnector.subject,
         installationXWingPublicKey: (await machineSecretGrantTestKeys(identity.secretKey)).xWingPublicKey, content: { kind: 'connectorToken', token: retainedConnector.token } }) : undefined;
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-        installationId: 'controller-installation', createdAt: 1, publicKey: Buffer.from(identity.publicKey).toString('base64url'),
+        installationId: 'controller-installation', createdAt: 1, publicKey: Buffer.from(identity.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(identity.secretKey).toString('base64url') });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     const refusedChildReads: string[] = [];
@@ -1061,7 +1060,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             }
             if (installedCaddy) {
                 const nativeIdentity = { version: 1 as const, installationId: 'installed-a', createdAt: 1,
-                    publicKey: Buffer.from(identity.publicKey).toString('base64url'), privateKey: Buffer.from(identity.secretKey).toString('base64url') };
+                    publicKey: Buffer.from(identity.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(identity.secretKey).toString('base64url') };
                 vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(nativeIdentity);
                 try {
                     if (job.kind === 'domain') {
@@ -1341,7 +1340,7 @@ it.skipIf(process.platform === 'win32').each(['membership join installed', 'memb
             const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'domainReview', actionId: 'deployments.domains.add',
                 machineId: 'a', installationId: 'installed-a', input: { ...authoredScope, content: domainContent } });
             const nativeIdentity = { version: 1 as const, installationId: 'installed-a', createdAt: 1,
-                publicKey: Buffer.from(identity.publicKey).toString('base64url'), privateKey: Buffer.from(identity.secretKey).toString('base64url') };
+                publicKey: Buffer.from(identity.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(identity.secretKey).toString('base64url') };
             vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(nativeIdentity);
             expect(await memberDeps!.deploymentChild(job, { actionRequestId: 'domain-review' })).toEqual({ status: 'accessRequired' });
             expect(admissions).toEqual([]);

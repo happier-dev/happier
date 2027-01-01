@@ -20,6 +20,7 @@ import { SavedSecretResourceMaterialSelectionV1Schema, SHARED_SAVED_SECRET_ACTIO
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
+import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -334,6 +335,46 @@ describe('Account Action targeted-contribution services', () => {
             await disposal;
             expect(material).toEqual(new Uint8Array(3));
         } finally { pending.resolve(material); await owner?.dispose(); await home.dispose(); }
+    });
+
+    const trackerCopyAttemptId = 'c0a28707-f458-4075-a12f-8466abf45f43';
+    it.each([
+        { kind: 'refused', id: trackerCopyAttemptId },
+        { kind: 'bind', id: trackerCopyAttemptId, entryRef: {
+            source: { pluginId: 'example.tracker', localId: 'issues' }, kindId: 'issue', collisionScope: 'repo', entryId: '1',
+        } },
+    ] as const)('records Copy $kind after Stop while other Task edits stay canceled', async trackerCopy => {
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://stopped-copy.test', accountId: 'alice' }],
+            route: () => undefined });
+        const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
+        const caller = new AbortController();
+        const settlement = new AbortController();
+        const execute = vi.fn(async (_action, value, options: { signal: AbortSignal; isCurrent(): boolean }) => {
+            options.signal.throwIfAborted();
+            if (!options.isCurrent()) throw new Error('The Account invocation retired');
+            return { status: 'applied', todo: value };
+        });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected Account lifetime');
+            owner = createPluginSurfaceAccountActionServices({
+                surface: 'ui', pluginId: PLUGIN_MANIFEST.id, occurrenceId: 'copy-job',
+                accountLifetime, signal: caller.signal, isCurrent: () => true, execute,
+                ...{ taskEditSettlementSignal: settlement.signal },
+            });
+            const edit = owner.services.actions.execute;
+            const receipt = InternalTaskEditInputSchema.parse({ taskId: 'task', expectedVersion: 1, trackerCopy });
+            const titleEdit = InternalTaskEditInputSchema.parse({ taskId: 'task', fields: { title: 'Edited' } });
+            caller.abort();
+            await expect(edit('tasks.internal.edit', titleEdit)).rejects.toMatchObject({
+                code: 'plugin_action_generation_retired',
+            });
+            await expect(edit('tasks.internal.edit', receipt)).resolves.toMatchObject({ status: 'applied', todo: receipt });
+            settlement.abort();
+            await expect(edit('tasks.internal.edit', receipt)).rejects.toMatchObject({ code: 'plugin_action_generation_retired' });
+            expect(execute).toHaveBeenCalledTimes(1);
+        } finally { await owner?.dispose(); await home.dispose(); }
     });
 
     it('exposes the shared HTTP service in a zero-Machine Account invocation', async () => {
@@ -1206,7 +1247,8 @@ describe('Account Action targeted-contribution services', () => {
                 const snapshot = await observation.readCurrent();
                 const operation = snapshot.contributions[0]!.operations.readSessions;
                 const failures = ['foreign', 'missing'].map(sessionId => ({ sessionId,
-                    result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable' } }));
+                    result: { ok: false, errorCode: 'session_target_unavailable', error: 'session_target_unavailable',
+                        ...(sessionId === 'missing' ? { details: { cause: 'session_not_found' } } : {}) } }));
                 await expect(owner.services.actions.executeAdmittedTargetedOperation(operation, { sessionIds: ['healthy', 'foreign', 'missing'] }))
                     .resolves.toEqual({ kind: 'sessionReadSet', result: { accepted: ['healthy'] }, failures });
                 await expect(owner.services.actions.executeAdmittedTargetedOperation(operation, { sessionIds: ['foreign', 'missing'] }))

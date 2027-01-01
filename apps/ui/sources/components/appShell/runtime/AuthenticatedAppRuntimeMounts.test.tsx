@@ -884,12 +884,6 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
         const calls = vi.spyOn(machineRpc, 'machineRpcWithServerScope');
         const acquire = serverScopedRpcSocketPool.acquire;
-        vi.stubGlobal('__HAPPIER_PERF_DIAGNOSTICS__', true);
-        const setupPhases: Array<Readonly<{ phase: string; atMs: number; connectionId: number }>> = [];
-        const { syncPerformanceTelemetry } = await import('@/sync/runtime/syncPerformanceTelemetry');
-        const detachSetup = syncPerformanceTelemetry.subscribeScopedRpcSetup(event => {
-            setupPhases.push({ phase: event.phase, atMs: event.atMs, connectionId: event.connectionId });
-        });
         const acquisition = vi.spyOn(serverScopedRpcSocketPool, 'acquire').mockImplementation(async params => {
             counts.scopedAcquisitions++;
             return await acquire(params);
@@ -907,8 +901,8 @@ describe('AuthenticatedAppRuntimeMounts', () => {
                 expect(counts.upgrades).toBeGreaterThan(0);
                 expect(readDaemonMergedProjectionSummary({ machineId: 'machine-idle', serverId: homeId }).current).toBe(true);
             });
-            // Exercise a finite scoped read explicitly. The projection above can
-            // already ride the active Account socket by the time it is requested.
+            // An explicit scoped read for this Home and Account uses the connected Account socket.
+            const { scopedAcquisitions, connections } = counts;
             await act(async () => {
                 await expect(machineRpc.machineRpcWithServerScope({
                     machineId: 'machine-idle',
@@ -918,9 +912,10 @@ describe('AuthenticatedAppRuntimeMounts', () => {
                     preferScoped: true,
                 })).resolves.toEqual({ protocolVersion: 1, results: {} });
             });
-            // Let the pool retire before measuring an otherwise unchanged Home.
+            expect(counts.scopedAcquisitions).toBe(scopedAcquisitions);
+            expect(counts.connections).toBe(connections);
+            // Let any bootstrap sockets retire before measuring an otherwise unchanged Home.
             await vi.waitFor(() => expect(counts.disconnects).toBe(counts.connections - 1), { timeout: 10_000 });
-            expect(setupPhases.map(event => event.phase)).toEqual(expect.arrayContaining(['acquire', 'connect', 'connected']));
             const settled = { ...counts };
             const settledMethods = calls.mock.calls.map(([request]) => request.method);
             // Keep the real Machine online with its named 20 s liveness push;
@@ -942,13 +937,11 @@ describe('AuthenticatedAppRuntimeMounts', () => {
                 idleDelta: { acquisitions: counts.scopedAcquisitions - settled.scopedAcquisitions,
                     connections: counts.connections - settled.connections, disconnects: counts.disconnects - settled.disconnects,
                     polling: counts.polling - settled.polling, registrations: counts.registrations - settled.registrations,
-                    rpcCalls: calls.mock.calls.length - settledMethods.length },
-                setup: setupPhases.map(event => ({ ...event, atMs: event.atMs - (setupPhases[0]?.atMs ?? 0) })) }));
+                    rpcCalls: calls.mock.calls.length - settledMethods.length } }));
             await screen.unmount();
         } finally {
             acquisition.mockRestore();
             calls.mockRestore();
-            detachSetup();
             await connection?.dispose();
             connection = undefined;
             await serverScopedRpcSocketPool.stopAll();

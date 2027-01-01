@@ -18,6 +18,8 @@ installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { t } = await import('@/text');
 const { readDeploymentReadRefusalRecovery } = await import('../deploymentPresentation');
+const { useDeploymentTestStartNumbers } = await import('./useDeploymentTestStartNumbers');
+const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
 const { DeploymentTestPage } = await import('./DeploymentTestPage');
 
 afterEach(async () => { standardCleanup(); await homes.reset(); });
@@ -76,10 +78,71 @@ it('shows who stands behind the numbers and the way to the goal, reads another k
         await shown(() => expect(screen.findByTestId('visitor-test.part.devices.row.a browser')).not.toBeNull());
         await screen.pressByTestIdAsync('visitor-test.part.devices.row.a browser');
         const href = String(router.spies.push.mock.lastCall?.[0]);
-        expect(JSON.parse(new URL(href, 'https://app.test').searchParams.get('productFilters')!)).toEqual([
+        const product = new URL(href, 'https://app.test');
+        expect(JSON.parse(product.searchParams.get('productFilters')!)).toEqual([
             { dimension: 'test', operator: 'is', value: four.test!.id }, { dimension: 'browser', operator: 'is', value: 'a browser' }]);
+        const { WorkspaceRouteBody } = await import('@/app/(app)/deployments/[projectSourceId]');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { AccountNoticeInvestigationBoundary } = await import('@/hooks/inbox/AccountNoticeInvestigationProvider');
+        await screen.update(<AccountNoticeInvestigationBoundary><AppPaneProvider><DestinationInstanceContext.Provider value={{
+            tabId: 'deployments', pathname: product.pathname, focused: true, visible: true, isFocused: () => true,
+            navigation: { push: () => {}, replace: () => {}, back: () => {} },
+            ref: { kind: 'route', params: { projectSourceId: 'site', ...Object.fromEntries(product.searchParams) } },
+        }}><WorkspaceRouteBody /></DestinationInstanceContext.Provider></AppPaneProvider></AccountNoticeInvestigationBoundary>);
+        await shown(() => expect(screen.findByTestId('project-deployments.telemetry.product'), screen.getTextContent()).not.toBeNull());
     } finally {
         await screen.unmount();
+        account.dispose();
+    }
+});
+
+it('tells a failed, refused and empty catalog apart, and keeps the name of a saved page event alongside arrived events', async () => {
+    const serverIdentityId = `srv_${'f'.repeat(32)}`;
+    const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home', serverUrl: 'https://start-numbers.test', accountId: 'sam', accountEncryptionMode: 'plain' });
+    const account = await captureLazyActionAccountContext(serverId);
+    const baseVersion = createVisitorChanges()[1]!.environments[0]!;
+    const version = { ...baseVersion, pageEvents: [
+        { versionId: 'original', ruleId: 'internal-rule', name: 'field_pressed', meaning: 'Pressed the field', address: 'https://shop.test/', pathIndex: 0 },
+    ] };
+    const environment = createDeploymentEnvironmentHeaderV1({ id: version.environmentId, serverId: serverIdentityId, projectSourceId: 'site',
+        owner: { kind: 'account', accountId: 'sam' }, createdByAccountId: 'sam', contentArtifactId: 'art-production', telemetryPlacement: 'hosted' });
+    await account.createArtifactDocument({ artifactId: environment.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+        body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
+    homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+    let answer: Readonly<{ status?: number; body: object }> = { status: 503, body: { ok: false, code: 'analytics_store_unavailable' } };
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: () => answer });
+    const demand = { mounted: true, visible: true, focused: true };
+    const read = () => useDeploymentTestStartNumbers(account.accountLifetime, { projectSourceId: 'site', environmentId: version.environmentId },
+        version, demand);
+    const hook = await renderHook(read);
+    try {
+        const numbers = () => { const read = hook.getCurrent(); return read.status === 'ready' ? read.numbers : null; };
+        const again = () => act(async () => { const read = hook.getCurrent(); if (read.status === 'unavailable') read.retry(); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('unavailable'));
+        // Nothing arrived yet is not a failure: what somebody added can be the goal.
+        answer = { body: { ok: true, result: { events: [], hasMore: false } } };
+        await again();
+        await waitForHomeGovernance(() => expect(numbers()).toMatchObject({ events: [], announced: [{ name: 'field_pressed', title: 'Pressed the field' }] }));
+    } finally {
+        await hook.unmount();
+    }
+    answer = { status: 403, body: { ok: false, code: 'deployment_access_denied' } };
+    const refused = await renderHook(read);
+    try {
+        await waitForHomeGovernance(() => expect(refused.getCurrent().status).toBe('denied'));
+    } finally {
+        await refused.unmount();
+    }
+    answer = { body: { ok: true, result: { events: [{ name: 'signed_up', count: 9 }, { name: 'field_pressed', count: 3 }], hasMore: false } } };
+    const arrived = await renderHook(read);
+    try {
+        await waitForHomeGovernance(() => expect(arrived.getCurrent()).toMatchObject({ status: 'ready', numbers: { events: [
+            { name: 'signed_up', title: 'signed_up', meaning: null, perWeek: 9, conditions: [] },
+            { name: 'field_pressed', title: 'Pressed the field', meaning: null, perWeek: 3, conditions: [] },
+        ] } }));
+    } finally {
+        await arrived.unmount();
         account.dispose();
     }
 });

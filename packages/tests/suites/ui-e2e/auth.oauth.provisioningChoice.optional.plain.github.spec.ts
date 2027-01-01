@@ -1,14 +1,14 @@
 import { test, expect, type Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
+import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startFakeGitHubOAuthServer, type StopFn } from '../../src/testkit/oauth/fakeGithubOAuthServer';
+import { queryServerLightDb } from '../../src/testkit/serverLightDb';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -25,11 +25,6 @@ async function expectSignedIn(page: Page) {
     .filter({ visible: true }).first()).toBeVisible({ timeout: 120_000 });
 }
 
-function querySqliteJson(dbPath: string, sql: string): unknown {
-  const raw = execFileSync('sqlite3', ['-json', dbPath, sql], { encoding: 'utf8' });
-  return JSON.parse(raw) as unknown;
-}
-
 test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)', () => {
   test.describe.configure({ mode: 'default' });
 
@@ -43,7 +38,7 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
   let gitHubAnswers: Awaited<ReturnType<typeof startFakeGitHubOAuthServer>>['answer'];
 
   test.beforeAll(async () => {
-    test.setTimeout(600_000);
+    test.setTimeout(resolveUiWebBeforeAllTimeoutMs(process.env));
     await mkdir(suiteDir, { recursive: true });
 
     const oauth = await startFakeGitHubOAuthServer();
@@ -125,13 +120,13 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
     await expectSignedIn(page);
 
     const dbPath = resolveServerLightSqliteDbPath({ server });
-    const identityRows = querySqliteJson(
+    const identityRows = queryServerLightDb(
       dbPath,
       "select count(1) as n from AccountIdentity where provider = 'github';",
     ) as Array<{ n?: unknown }>;
     expect(identityRows?.[0]?.n === 1 || identityRows?.[0]?.n === '1').toBe(true);
 
-    const keylessRows = querySqliteJson(
+    const keylessRows = queryServerLightDb(
       dbPath,
       "select count(1) as n from Account where publicKey is null and encryptionMode = 'plain';",
     ) as Array<{ n?: unknown }>;
@@ -159,7 +154,7 @@ test.describe('ui e2e: OAuth provisioning choice (optional → plain) (GitHub)',
 
     await expect.poll(
       () => {
-        const rows = querySqliteJson(
+        const rows = queryServerLightDb(
           dbPath,
           "select count(1) as n from Account where publicKey is not null and contentPublicKey is not null and encryptionMode = 'e2ee';",
         ) as Array<{ n?: unknown }>;

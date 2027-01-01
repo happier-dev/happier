@@ -2,7 +2,10 @@ import type { Socket } from 'socket.io-client';
 import type { ManagedConnectionTransport } from '@happier-dev/connection-supervisor';
 import { emitWithAckCancellable } from '@happier-dev/sync-client';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceAckV1Schema, type SessionConsumptionReplaceV1 } from '@happier-dev/protocol/sessions';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+
+const sessionConsumptionReplaceAckAnswer = answerReader(SessionConsumptionReplaceAckV1Schema);
 
 /** The connection-local declaration boundary, shared by managed sync and scoped Session consumers. */
 export async function replaceSessionConsumption(input: Readonly<{
@@ -13,7 +16,7 @@ export async function replaceSessionConsumption(input: Readonly<{
     liveSessionIds: readonly string[];
     fullyAdmitted: boolean;
 }>> {
-    const declare = async (payload: SessionConsumptionReplaceV1) => SessionConsumptionReplaceAckV1Schema.safeParse(
+    const declare = async (payload: SessionConsumptionReplaceV1) => sessionConsumptionReplaceAckAnswer.safeParse(
         await emitWithAckCancellable({ socket: input.socket, event: SESSION_CONSUMPTION_REPLACE_EVENT,
             payload, timeoutMs: null, signal: input.signal }),
     );

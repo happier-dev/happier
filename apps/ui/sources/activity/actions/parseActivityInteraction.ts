@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { NotificationsNotifyMeDataViewV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { isNotificationQuestionAnswerAction, readNotificationQuestionAnswer } from '@happier-dev/protocol/push/notificationQuestionActions';
 import { SessionQuestionRequestCreatedAtSchema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -63,7 +64,7 @@ function readWorkflowRunTarget(data: unknown): ActivityWorkflowRunTarget | null 
     });
     if (!parsed.success) return null;
     const review = parsed.data.updateKind === 'review_required'
-        ? WorkflowRunUpdateNotificationV1Schema.shape.review.safeParse(data.review) : null;
+        ? answerReader(WorkflowRunUpdateNotificationV1Schema.shape.review).safeParse(data.review) : null;
     return { runId: parsed.data.runId, updateKind: parsed.data.updateKind, ...(review?.success && review.data ? { review: review.data } : {}) };
 }
 

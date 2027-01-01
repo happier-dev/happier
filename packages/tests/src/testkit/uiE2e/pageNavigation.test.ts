@@ -668,7 +668,7 @@ describe('waitForAuthenticatedRouteUi', () => {
         return nowMs < 500 ? 1 : 0;
       }
 
-      if (testId === 'settings-provider-field-codexBackendMode') {
+      if (testId === 'example-settings-ready') {
         return nowMs < 750 ? 0 : 1;
       }
 
@@ -701,7 +701,7 @@ describe('waitForAuthenticatedRouteUi', () => {
       ) => Promise<void>)({
         page,
         expectedPathname: '/settings/agents/codex',
-        requiredTestIds: ['settings-provider-field-codexBackendMode'],
+        requiredTestIds: ['example-settings-ready'],
         timeoutMs: 2_000,
         reloadOnFailure: false,
       }),
@@ -709,7 +709,7 @@ describe('waitForAuthenticatedRouteUi', () => {
 
     expect(page.reload).not.toHaveBeenCalled();
     expect(counts.get('welcome-create-account')).toBeGreaterThanOrEqual(2);
-    expect(counts.get('settings-provider-field-codexBackendMode')).toBeGreaterThanOrEqual(2);
+    expect(counts.get('example-settings-ready')).toBeGreaterThanOrEqual(2);
     expect(nowMs).toBeGreaterThanOrEqual(750);
   });
 

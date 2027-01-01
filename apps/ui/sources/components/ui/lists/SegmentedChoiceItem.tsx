@@ -107,7 +107,8 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             labelSize={labelSize}
             compact={compact ?? (menuRow && !isHappierTouchPrimaryPointer(Platform.OS))}
             // In a flow field pair (deploy-flow-final f-d1 "Build with"), fill the column with equal halves.
-            // On configuration pages, content width keeps a short choice from reading as a tab bar (lab tsAuth-A, R-TH-5).
+            // On configuration pages, content width keeps a short choice from reading as a tab bar (lab tsAuth-A, R-TH-5);
+            // under its label on a phone the bar fills the row by itself.
             segmentSizing={presentation === 'flow' ? 'equal' : besideWidth === undefined ? 'content' : 'equal-or-label'}
             fitted={besideWidth !== undefined}
             disabled={disabled}

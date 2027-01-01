@@ -26,7 +26,7 @@ export type BrowserDaemonControlRoutes = Readonly<{
   admitSourceViewing?(target: Readonly<{ sourceId: string; streamFamily: string }>, context: Parameters<typeof browserCommandScope>[0]):
     Readonly<{ ok: true; source: MachineLiveStreamRegisteredCaptureSource }> | Readonly<{ ok: false; reasonCode: string }>;
   getCommandAccessFailure?(target: Parameters<BrowserDaemonControlBroker['getCommandAccessFailure']>[0], context?: Parameters<typeof browserCommandScope>[0]): ReturnType<BrowserDaemonControlBroker['getCommandAccessFailure']>;
-  dispatchCommand(command: BrowserCommandV1, context?: NonNullable<Parameters<typeof browserCommandScope>[0]> & Pick<ActionExecutorContext, 'authority'>): Promise<BrowserCommandDispatchResultV1>;
+  dispatchCommand(command: BrowserCommandV1, context?: NonNullable<Parameters<typeof browserCommandScope>[0]> & Pick<ActionExecutorContext, 'authority' | 'actionCaller'>): Promise<BrowserCommandDispatchResultV1>;
   replaceProfile(command: Extract<BrowserCommandV1, { kind: 'openView' }>, context?: Parameters<typeof browserCommandScope>[0]): Promise<BrowserCommandDispatchResultV1>;
   listViews(browserSessionId: string, context?: Parameters<typeof browserCommandScope>[0]): readonly BrowserDaemonViewV1[];
   importCookies?: ReturnType<typeof createBrowserProfileCookieImporter>;
@@ -73,7 +73,11 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
       return browserCommandDispatchFailure({ commandId: command.commandId, code: 'browser_request_rules_unsupported',
         message: 'Prepared request rules require a managed Session Browser.', completion: 'known' });
     }
-    return input.broker.dispatchCommand(command, browserCommandScope(context));
+    return input.broker.dispatchCommand(command, {
+      ...browserCommandScope(context),
+      ...(context?.actionCaller?.kind === 'workflowRun' && (command.kind === 'openView' || command.kind === 'navigate')
+        ? { workflowAction: true } : {}),
+    });
   }
 
   return {

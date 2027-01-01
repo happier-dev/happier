@@ -95,6 +95,9 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
   });
   server.on('connection', trackSocket);
   server.on('upgrade', (request, socket, head) => {
+    // Node hands over an upgraded socket without an error listener, and http-proxy adds one only
+    // after the Home accepted. A client that leaves earlier must not end the whole process.
+    socket.on('error', () => socket.destroy());
     if (!admits(request)) {
       socket.destroy();
       return;

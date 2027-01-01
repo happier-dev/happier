@@ -1,4 +1,6 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { registerMachineSessionRpcHandlers } from '@/api/machine/rpcHandlers.sessions';
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -27,7 +29,6 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { beforeEach, afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -149,7 +150,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizat
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { prepareInstalledRequesterAccountActionContext } from './requesterAccountActionProjection';
 import * as installationStore from '@/daemon/identity/store';
-import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { resolveSessionRunnerFailureExitCode } from '@/cli/resolveSessionRunnerFailureExitCode';
@@ -292,7 +293,7 @@ it('retains shared Workflow requester custody after the mounted Sessions role ch
   onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
   await ensureLocalMachineId({ accountId: 'alice', initialMachineId: 'machine' });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: 'installation', createdAt: 1,
-    publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
+    publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
   const launch = vi.fn(async () => ({ type: 'success' as const, sessionId: 'unexpected' }));
   const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
     authorizeRequest: async () => ({ ok: true }) });
@@ -334,7 +335,7 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
     requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home',
       readInstallation: async () => ({ machineId: 'machine', identity: { installationId: 'installation',
-        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') } }),
       spawnLifecycleHandler: async input => { launched.push(input); return { type: 'success', sessionId: 'unexpected' }; } },
   });
@@ -362,7 +363,7 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   expect(await acquireWorkflowRequesterCredentials(binding)).toBeNull();
   // An encrypted guest's schedule brings its Workflow in the same sealed request.
   const nightly = request('retain');
-  const installation = { installationId: 'installation', publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url') };
+  const installation = { installationId: 'installation', publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url') };
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ ...installation, version: 1, createdAt: 1,
     privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
   const holder = { homeId: 'srv_workflow_home', accountId: 'bob',
@@ -428,7 +429,7 @@ it('finishes a guest schedule save when Home refuses the custody read', async ()
     requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home',
       readInstallation: async () => ({ machineId: attribution.machineId, identity: { installationId: attribution.installationId,
-        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') } }),
       spawnLifecycleHandler: async () => { throw new Error('Keeping custody does not start a Session'); } },
   });
@@ -627,7 +628,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app = fastify();
   // The Home frames signed reads as a POST body (97b90c85251; plain http Homes too since ff895781dbd), so every fixture Home unframes them.
   enableExternalActionHttpBody(app.withTypeProvider());
-  const keyPair = tweetnacl.sign.keyPair();
+  const keyPair = installationKeyPairFixture();
   let installationId = 'installation';
   let accountId = 'bob';
   let access = true;
@@ -1610,7 +1611,7 @@ describe('requester Session lifecycle custody', () => {
       verifyMachineAdmissionCurrent: current, boundSessionId: sessionId, preparedSessionId: sessionId });
     if (!prepared) throw new Error('Missing real retained requester bootstrap');
     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') });
     const handlers = new Map<string, RpcHandler>();
     const admittedInputs: unknown[] = [];
@@ -1728,7 +1729,7 @@ describe('requester Session lifecycle custody', () => {
       // A supplied but unopened box must not fall back to retained Session custody.
       const wrongRecipient = sealExternalActionRequesterAccountContextV1({ authorization,
         purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials), ...(mode === 'e2ee' ? { transportMaterial: material } : {}),
-        ...installationRecipientFixture(tweetnacl.sign.keyPair()), randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(installationKeyPairFixture()), randomBytes: tweetnacl.randomBytes });
       await expectRefused({ ...dispatch, executionAuthorization: wrongRecipient });
       host.setAccess(false);
       await expectRefused();
@@ -1776,7 +1777,7 @@ describe('requester Session lifecycle custody', () => {
     });
     if (!prepared) throw new Error('Missing retained requester bootstrap');
     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') });
     const handlers = new Map<string, RpcHandler>();
     let releases = 0;
@@ -2973,7 +2974,7 @@ describe('requester Session lifecycle custody', () => {
     const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_requester_home',
       readInstallation: async () => ({ machineId: 'machine', identity: { installationId: 'installation',
-        version: 1 as const, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+        version: 1 as const, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') } }) };
     let bootstrap: requesterCredentialOwner.AdmittedRequesterSessionBootstrap | undefined;
     const context = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,
@@ -3734,6 +3735,132 @@ describe('requester Session lifecycle custody', () => {
     expect(recovered?.getBoundSessionId() ?? null).toBe(launch === 'started' ? 'session' : null);
     if (launch === 'started') expect(await recovered!.isCurrent()).toBe(true);
     await recovered?.dispose();
+  });
+
+  describe("a stopped Session of a guest that the guest's Workflow writes to", () => {
+    const saved = credentials;
+    // The Run has its own sign-in for the same person, so a mix-up is visible.
+    const signInOfRun = { ...credentials, token: `${credentials.token}-of-run` };
+    const homeServerIdentityId = 'srv_workflow_home';
+    const admission = (mode: 'plain' | 'e2ee', actorAccountId = 'bob') => ({ actorAccountId, custodianAccountId: 'alice',
+      machineId: attribution.machineId, installationId: attribution.installationId, role: 'manage' as const, encryptionMode: mode });
+
+    async function openStoppedGuestSession(mode: 'plain' | 'e2ee') {
+      const host = await home({ custodianAccountId: 'alice', ...(mode === 'e2ee' ? { encryptionSecret: new Uint8Array(32).fill(23) } : {}) });
+      vi.stubEnv('HAPPIER_HOME_DIR', directory!);
+      reloadConfiguration();
+      onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+      const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => homeServerIdentityId,
+        installedCredentials: { token: createOtherComputerSignInToken('alice', attribution.machineId), encryption: null } };
+      const born = await admitRequesterSessionBootstrap({ provenRequest: { request: {} }, existingSessionId: 'session', boundary,
+        bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(saved) },
+        context: { signal: new AbortController().signal, machineAdmission: admission(mode), verifyMachineAdmissionCurrent: async () => true } });
+      expect(await born?.admitted.bindExistingSession('session')).not.toBeNull();
+      await born?.admitted.dispose();
+
+      const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
+      const registry = new ConnectedServiceRuntimeRegistry();
+      const materializationDir = join(directory!, 'materialized');
+      const control = sessionControlFixture = await createRequesterSessionControlRuntimeFixture({
+        happyHomeDir: directory!, activeServerDir: directory!, serverId: attribution.serverId, serverHttpBaseUrl: origin,
+        machineId: attribution.machineId, custodianAccountId: 'alice', credentials: saved, connectedServicesMaterializationBaseDir: materializationDir,
+        registry, trackedSessions, getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+      });
+      const createRuntime = (bootstrap: AdmittedRequesterSessionBootstrap, signal?: AbortSignal) => createRequesterSessionRuntimeContext({
+        bootstrap, signal, providerAccountUsageStore: createProviderAccountUsageStore(), activeServerDir: directory!,
+        connectedServicesMaterializationBaseDir: materializationDir, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+        coordinatorInput: { machineId: attribution.machineId, machineIdProvider: () => attribution.machineId, runtimeId: 'runtime', happyHomeDir: directory!,
+          logger: { debug: () => {}, info: () => {}, warn: () => {} },
+          processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+          trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+          connectedServiceAuthGroupPreTurnSwitchCoordinator: control.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator } });
+      const resolve = requesterCredentialOwner.createRequesterSessionRuntimeContextResolver({ trackedSessions, getCreateRuntime: () => createRuntime,
+        recoverBootstrap: ({ sessionId, attribution: expectedAttribution, signal }) => requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
+          happyHomeDir: directory!, sessionId, serverId: attribution.serverId, expectedAttribution, signal, serverHttpBaseUrl: origin,
+          machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => homeServerIdentityId } }) });
+
+      const launched: SpawnSessionOptions[] = [];
+      const receiver = new RpcHandlerManager({ scopePrefix: attribution.machineId, encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: attribution.machineId,
+          resolveInstallationId: () => attribution.installationId, resolveCustodianAccountId: async () => 'alice',
+          resolveHomeServerIdentityId: async () => homeServerIdentityId,
+          readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }), verifyMachineAdmission: async () => true }) });
+      sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: receiver, requesterBootstrapBoundary: boundary,
+        requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => releaseUnretainedRequesterSessionRuntimeContext(runtime,
+          [...trackedSessions.values()].map(tracked => tracked.requesterSessionRuntimeContext)) },
+        spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
+          // The Agent process is the boundary. Its launch keeps the sign-in it was given, as the daemon's launch does.
+          spawnSession: async options => {
+            launched.push(options);
+            const bootstrap = options.requesterSessionBootstrap;
+            const runtime = options.requesterSessionRuntimeContext ?? (bootstrap ? await createRuntime(bootstrap) : null);
+            if (!runtime) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, errorMessage: 'Requester Account runtime unavailable' };
+            const trackingKey = legacyPidSessionTrackingKey(process.pid);
+            trackedSessions.set(trackingKey, { trackingKey, pid: process.pid, happySessionId: 'session', startedBy: 'daemon',
+              requesterWorkAttributionV1: runtime.bootstrap.attribution, requesterSessionRuntimeContext: runtime });
+            if (runtime.bootstrap.getBoundSessionId() === null) {
+              runtime.bootstrap.bindRuntimeMachineAdmissionCurrentness(async () => true);
+              await runtime.bootstrap.bindSession('session', host.correspondence.sessionCreationTag);
+            }
+            return { type: 'success', sessionId: 'session' };
+          },
+          // A resumed Session counts as started once its Agent opened.
+          awaitAgentSessionOpen: async ({ sessionId }) => ({ status: 'opened', request: { sessionId, cwd: '/workspace', kind: 'resume',
+            providerSessionId: 'same-native-session' } }),
+          stopSession: async () => { throw new Error('An opened runner must not be retired'); } }) });
+      onTestFinished(async () => { for (const tracked of trackedSessions.values()) await tracked.requesterSessionRuntimeContext?.dispose(); });
+
+      const request = { type: 'resume-session', sessionId: 'session', resume: 'same-native-session', directory: '/workspace',
+        machineId: attribution.machineId, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } };
+      return { host, launched,
+        // The person's own message: Home admits it, and no Run is involved.
+        wakeByPerson: () => receiver.invokeLocal(RPC_METHODS.SPAWN_HAPPY_SESSION, request, { rpcContext: { callerAuthority: 'present_user',
+          machineAdmission: admission(mode), verifyMachineAdmissionCurrent: async () => true } }),
+        wakeByWorkflow: async (accountId = 'bob') => {
+          const requester = { ...attribution, accountId };
+          const run = createWorkflowRunMachineTransport({ runId: 'waking-run', requesterWorkAttributionV1: requester,
+            credentials: accountId === 'bob' ? signInOfRun : { token: createOtherComputerSignInToken(accountId, attribution.machineId), encryption: null },
+            machineAdmission: admission(mode, accountId), boundary, isCurrent: async () => true,
+            transport: { machineId: attribution.machineId, invoke: (method, input, options) => receiver.invokeLocal(method, input, options) } });
+          try {
+            return await run.transport.invoke(RPC_METHODS.SPAWN_HAPPY_SESSION, request,
+              { localActionContext: { executionRunWorkflowRunId: 'waking-run', requesterWorkAttributionV1: requester } });
+          } finally { await run.dispose(); }
+        },
+        // What every native launch of the running Session asks first.
+        readLaunchIdentity: () => requesterCredentialOwner.resolveRequesterSessionExecutionIdentityForHost({ happyHomeDir: directory!,
+          serverId: attribution.serverId, serverHttpBaseUrl: origin, sessionId: 'session', machineId: attribution.machineId,
+          hostHomeServerIdentityId: homeServerIdentityId, sessionCustodianAccountId: 'alice', credentials: boundary.installedCredentials, attribution,
+          runtimeContext: [...trackedSessions.values()][0]?.requesterSessionRuntimeContext, isCurrent: () => true }) };
+    }
+
+    it.each((['plain', 'e2ee'] as const).flatMap(mode => (['person', 'Workflow'] as const).map(by => ({ mode, by }))))(
+      'answers after the $by woke it, on the sign-in the Session keeps ($mode)', async ({ mode, by }) => {
+        const session = await openStoppedGuestSession(mode);
+        expect(await (by === 'person' ? session.wakeByPerson() : session.wakeByWorkflow())).toEqual(expect.objectContaining({ type: 'success', sessionId: 'session' }));
+        // The Run is over before the Session's first turn.
+        expect(await session.readLaunchIdentity()).toMatchObject({ kind: 'isolated', requester: { accountId: 'bob' } });
+        expect(session.launched).toHaveLength(1);
+        expect(session.launched[0]!.requesterSessionBootstrap?.credentials.token === saved.token).toBe(true);
+        const kept = JSON.parse(await readFile(requesterSessionCredentialPath({ happyHomeDir: directory!, sessionId: 'session', attribution }), 'utf8'));
+        expect(JSON.stringify(kept).includes(signInOfRun.token)).toBe(false);
+      });
+
+    it.each(['plain', 'e2ee'] as const)('stays stopped and names the reason once its guest has no access any more (%s)', async mode => {
+      const session = await openStoppedGuestSession(mode);
+      session.host.setAccess(false);
+      expect(await session.wakeByWorkflow()).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error' },
+        runtimeFailureReason: 'runner_authority_unavailable' });
+      expect(session.launched).toHaveLength(0);
+    });
+
+    it.each(['plain', 'e2ee'] as const)("stays stopped for another person's Workflow (%s)", async mode => {
+      const session = await openStoppedGuestSession(mode);
+      session.host.setAccountId('mallory');
+      expect(await session.wakeByWorkflow('mallory')).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error' } });
+      expect(session.launched).toHaveLength(0);
+    });
   });
 
   it.each(['bob', 'alice'] as const)('binds native Account credential use to verified Workflow requester/custodian identity (%s)', async custodianAccountId => {

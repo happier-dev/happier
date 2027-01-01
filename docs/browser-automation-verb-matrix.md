@@ -297,18 +297,27 @@ certification.
 In development source, injected and managed engines share the Protocol locator parser and
 page resolver. `selector` and string `locator` inputs accept CSS, `role=`, `text=` and test-id
 locators; retained structured locators normalize at that same boundary. Field contents never
-select the target. Queries return every match. Locator-based click, tap, type, focus, press,
+select the target: in a flat input the target is read from the field of its kind, never from `value`.
+An input that names a target it cannot resolve is refused instead of going to the focused element. Queries return every match. Locator-based click, tap, hover, scroll, drag, type, focus, press,
 `setValue` and managed `select` use the unique visible, rendered match. Several visible matches
 return `selector_ambiguous` before input or focus. Voice asks the person which element they meant.
 If none are visible, direct edits (`setValue` and managed `select`) can use a sole overall match,
 including a native select hidden behind a styled dropdown. Otherwise the result is `selector_not_found`.
-Managed pointer input uses a nonempty fragment of the match. `setValue` replaces existing content,
-while `type` appends by default. Both Browser engines reject invalid `setValue` input to a numeric
-field before changing its value or moving focus. An explicit empty value clears the field.
+Managed pointer input uses a nonempty fragment of the match. Before a locator-based click or tap presses, it
+resolves the locator again and checks the hit through open shadow roots. A native label at the press point can
+activate its own control. Both presses of a double click use the same point.
+The linked page collector checks the locator again before activating a pressed control.
+A named field edit checks the locator after input, before emitting a separate `change` event or reporting success.
+A section with no heading can provide locator context through a single direct text span.
+`setValue` replaces existing content, while `type` appends by default. Both Browser engines reject invalid
+`setValue` input to a numeric field before changing its value or moving focus. An explicit empty value clears the field and
+zero is entered as `0`; without a value or text the input returns `unsupported_action` before any event.
 Targeted `type` on a native select returns `field_value_rejected` before scrolling, focusing, or
 dispatching input. Use `select` to choose an option on a CDP-owned page.
-Managed keyboard input establishes focus before dispatch and
-refuses an unfocusable target. Uploads can target hidden file inputs. Injected uploads attach the
+Targeted focus and keyboard input establish focus before dispatch and
+refuse an unfocusable target. Off-screen elements with rendered geometry remain eligible for
+scrolling. Locator-based upload requires exactly one matching file input, including a hidden one.
+Several matching file inputs return `selector_ambiguous` before any files are attached. Injected uploads attach the
 complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.
 
 `browser.automation.check` reads one expectation and returns `check.met`, `check.expected`, and
@@ -318,7 +327,8 @@ Use a locator-free `url` expectation to check the redacted page URL. Text and UR
 `contains` and `equals`. With a caller deadline, the check waits for a match and returns the
 last observation if the deadline expires. Without a timeout, it reads the page once.
 With a `text_changed` condition, the page compares the selected element's current text revision
-with `since` and returns the new text and revision. Omit `since` to read the baseline. The Action
+with `since` and returns the new text and revision. If the selected element is missing during this
+comparison, the Action returns `selector_not_found`. Omit `since` to read the baseline. The Action
 redacts the returned text and passes the revision through. Voice reports changes in the redacted text.
 
 Diagnostic scalar results and property expansion preserve full supported values. Object previews
@@ -622,20 +632,25 @@ pixels are persisted only after the late census succeeds. Both daemon `snapshot`
 than an unmasked text fallback. Confidential-input holds, owner authorization, sensitive-origin
 and private-mode admission still apply. This is an unreleased 0.3 development contract.
 
-Controls with the same accessible name can include a distinguishing row or section label and
-the control's disabled state. A unique explicit row label can identify the row on its own.
-Other rows use the complete rendered cell text. Button, link and label text can identify a
-row. Control values stay out of the name. If the row name changes, read the page again before
-writing. List items and articles use an ARIA label or their first heading,
-otherwise the label of the row or section around them. The
-capture owner omits context containing a masked value and gives the control a read-only
-position when masking changes its name, context or selector. References prefer the element's
-own unique ID or test ID, then a projected element's role, name and context. This includes
-headings, elements with explicit roles, and elements with ARIA labels. If semantic identity
-cannot distinguish an interactive control, a unique tag path below an identified row or section
-can identify it. Elements without a usable identity get a read-only position. Controls inside a
-row, list item or article carry that scope's label even when their role and name are unique.
-Repeated controls outside rows can use a distinguishing section label. The name can be empty. These
+Controls with the same accessible name can include a distinguishing row or card label and
+the control's disabled state. A unique row header identifies its row when other cells change.
+Other rows use rendered cell text, including button, link and label text. Control values stay
+out of the name. List items and articles use an ARIA label or their first heading. Sections,
+fieldsets, regions and groups use an ARIA label, heading or legend. When a card label is
+unavailable or shared, the card's text can distinguish a repeated control. A hidden copy
+can also make a label ambiguous. A field can carry its row or card label even when its
+accessible name is unique. Read the page again if that context changes.
+
+The capture owner omits context containing a masked value and gives the control a read-only
+position when masking changes its name, context or selector. References prefer distinguishing
+context over IDs that can number the slots of repeated controls. A reference can use a
+unique ID or test ID, or a projected element's role, name and context. This includes headings,
+elements with explicit roles and elements with ARIA labels. A unique tag path below an
+identified scope can identify a control. Elements without a usable identity get a read-only
+position. When a located click, tap, focus, key press or text edit moves focus, the input
+adapter resolves the same locator after focus and stops if it no longer names that element.
+A text edit also stops if the field becomes unwritable during focus. Hover, scroll and drag
+don't focus their target. The name can be empty. These
 references resolve against the current page and refuse an effect if the identity is missing
 or ambiguous, including ambiguity from hidden copies. A `read-only=` position supports
 inspection only. The managed and installed pickers use the same identity rules when a person
@@ -645,7 +660,8 @@ the document and keep the full structural position when no path is unique. Exten
 yield a read-only tag reference with the element ID
 when it can be used as a CSS identifier without escaping. Managed queries of these positions apply
 the capture masker to the returned names. When hidden copies leave exactly one visible match, an explicitly written
-role and name can target that visible control. Two visible matches are refused. Read again
+role and name can target that visible control. A reference that names a row is
+refused when a hidden row bears that name too. Two visible matches are refused. Read again
 after the page changes or ask which control to use when its identity is unclear.
 Public semantic snapshot Action results retain `elements` and `interactiveElements`. Agent and Voice
 model delivery presents one list when both carry the same elements.
@@ -772,6 +788,10 @@ agent snapshots use the masking projection above. Missing or failed CDP privacy 
 closed. Linux sandbox setup and recovery are described in
 [managed browser acquisition](./binary-runtime.md#managed-browser-acquisition-03-development).
 
+A connected Chromium Open with emulation attaches to a blank tab and sets the viewport
+before the first navigation to the destination. If that Open fails or is cancelled during
+navigation, Happier can close its new tab while the destination is still unresponsive.
+
 For an unattended screenshot in 0.3 development source, use
 `browser.view.open` with a fresh view ID and `focus: false`, then
 `browser.view.setViewport` with `emulation: { kind: 'custom', width, height }`.
@@ -815,6 +835,19 @@ remain required, and an active confidential hold suppresses the whole snapshot, 
 descriptor. The former descriptor-only password-page projection is replaced by the same masked
 snapshot used for ordinary agent observation. This is development source behavior;
 the complete SavedSecret/Remember journey still needs validation on the loaded daemon.
+
+Installed Chrome reports an idle navigation state. The same document, origin and field checks
+still apply. Before inserting a Saved Secret, the extension saves a boolean against the tab ID
+in Chrome session storage. A failed write refuses entry and keeps the observation hold in the
+running worker. The next explicit fill or attachment attempt can persist the flag.
+Reconnecting, resuming the extension worker, handing back a tab or
+attaching it to a new view restores the existing observation hold before the view is published.
+View discovery hides the page address during the hold, including a GET result after Hand back.
+When Chrome reports that a held tab opened another tab, the new tab inherits its own flag before
+attachment. Closing a tab removes its flag. Chrome clears session storage on browser shutdown
+or extension disable. Reloading or updating the extension also clears the flag, and a new attach
+asks the person as usual. The daemon requires an extension that advertises confidential text
+support before it sends the insert command.
 
 Native desktop annotation and recording captures use the same source-owned,
 presence-only password-field probe before reading pixels. Only an explicit

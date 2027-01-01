@@ -8,6 +8,7 @@ import {
 } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import {
   AgentInputFolderChip,
+  formatProjectFolderChipLabel,
   type AgentInputFolderChipState,
 } from '@/components/sessions/agentInput/definitions/AgentInputFolderChip';
 import { createMachineActionChip } from '@/components/sessions/agentInput/definitions/createMachineActionChip';
@@ -128,7 +129,7 @@ export type SessionPlacementChoiceProps = Readonly<{
 
 /**
  * A Machine's name as every list of this Home's Machines says it: told apart from a same-named peer
- * ("NLDW3 · 6420"). Peers are the host's list when it has one, else this Home's, read through a selector so
+ * ("NODE3 · 6420"). Peers are the host's list when it has one, else this Home's, read through a selector so
  * the field wakes only when its own label changes.
  */
 function usePlacementMachineLabel(serverId: string, machine: Machine | null, hostMachines: readonly Machine[] | undefined): string | null {
@@ -247,6 +248,7 @@ export function SessionPlacementChips(
   props: SessionPlacementChoiceProps & Readonly<{
     /** Opens either picker from elsewhere (a "Choose where it runs" action, an agent's command). */
     handleRef?: React.Ref<SessionPlacementChipsHandle>;
+    projectFolder?: Extract<AgentInputFolderChipState, { kind: 'project_folder' }>;
     presentation?: 'chips' | 'fields';
     /** `chips`: the host row's look; `bordered` where the row's other chips are bordered (an editor header). */
     chipVariant?: 'composer' | 'bordered';
@@ -328,14 +330,15 @@ export function SessionPlacementChips(
     ? props.cloudCode.selectedFolder.directory : props.cloudCode.selectedFolder.workspace.rootPath : undefined;
   const folderState: AgentInputFolderChipState = props.cloudCode
     ? broughtRepository ? { kind: 'code', repository: broughtRepository }
-      : broughtFolder ? { kind: 'folder', path: broughtFolder } : { kind: 'none' }
+      : broughtFolder ? { kind: 'folder', path: broughtFolder } : props.projectFolder ?? { kind: 'none' }
     : !machineKnown
     ? { kind: 'machine_required' }
-    : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : { kind: 'none' };
-  const folderLabel = props.cloudCode ? broughtRepository ?? broughtFolder ?? t('newSession.folder.noFolder')
+    : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : props.projectFolder ?? { kind: 'none' };
+  const noPathLabel = props.projectFolder ? formatProjectFolderChipLabel(props.projectFolder) : t('newSession.folder.noFolder');
+  const folderLabel = props.cloudCode ? broughtRepository ?? broughtFolder ?? noPathLabel
     : !machineKnown ? t('newSession.folder.chooseMachineFirst')
     : path ? formatPathRelativeToHome(path, folderHome, { homeLabel: t('workspacePresentation.homeFolder') })
-      : t('newSession.folder.noFolder');
+      : noPathLabel;
   const machineChoosable = props.onSelectMachine !== undefined;
   const close = React.useCallback(() => setOpen(null), []);
   React.useImperativeHandle(props.handleRef, () => ({ open: (picker) => setOpen(picker), close }), [close]);
@@ -357,7 +360,7 @@ export function SessionPlacementChips(
         {props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
           placeholder: t('agentInput.runOn'), anchorRef: machineAnchor, open: open === 'machine', disabled: !machineChoosable,
           onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}
-        {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode ? folderLabel : machineKnown && path ? folderLabel : null,
+        {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode || (machineKnown && (path || props.projectFolder)) ? folderLabel : null,
           placeholder: folderLabel, anchorRef: folderAnchor, open: open === 'folder', disabled: !canChooseCode,
           onPress: () => setOpen(open === 'folder' ? null : 'folder'), testID: 'agent-input-path-chip' })}
         {outcomeLine === null ? null : <View style={styles.inlineOutcome}>{outcomeLine}</View>}
@@ -435,7 +438,7 @@ export function SessionPlacementChips(
           label: codeTitle,
           valueLabel: folderLabel,
           icon: <PlacementIcon name="folder" />,
-          muted: props.cloudCode ? !props.cloudCode.selected : !machineKnown || !path,
+          muted: props.cloudCode ? !props.cloudCode.selected && !props.projectFolder : !machineKnown || (!path && !props.projectFolder),
           disabled: !canChooseCode,
           open: open === 'folder',
           onOpenChange: (next) => setOpen(next ? 'folder' : null),

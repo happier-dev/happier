@@ -31,6 +31,7 @@ import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDa
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { bufferResponse } from '@/sync/http/bufferResponse';
+import { readHomeTransportFailure, ServerFetchReadSupersededError } from '@/sync/http/client';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -50,6 +51,7 @@ import {
 } from '@/sync/http/accountStoredContentCompatibility';
 import { captureServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { HappyError } from '@/utils/errors/errors';
 
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
@@ -87,6 +89,8 @@ export type ActivePluginCollectionUnavailableReasonV1 =
 export type ActivePluginCollectionUnavailableV1 = Readonly<{
     status: 'unavailable';
     reason: ActivePluginCollectionUnavailableReasonV1;
+    /** Retry evidence from the Home currentness reader, consumed by safe reads. */
+    currentnessReadRetryable?: true;
 }>;
 
 export type ActivePluginCollectionRejectedV1 = Readonly<{
@@ -538,8 +542,11 @@ export async function prepareCollectionOperation(
     } catch (error) {
         await release();
         if (controller.signal.aborted) return unavailable(callerSignal?.aborted ? 'operation-cancelled' : 'account-scope-changed');
-        return unavailable(error instanceof AccountEncryptionMaterialUnavailableError
-            ? 'account-encryption-material-unavailable' : 'account-currentness-unavailable');
+        if (error instanceof AccountEncryptionMaterialUnavailableError) return unavailable('account-encryption-material-unavailable');
+        const retryable = error instanceof HappyError ? error.canTryAgain : readHomeTransportFailure(error) !== null;
+        return retryable
+            ? { status: 'unavailable', reason: 'account-currentness-unavailable', currentnessReadRetryable: true }
+            : unavailable('account-currentness-unavailable');
     }
 }
 
@@ -623,15 +630,14 @@ export async function requestCollectionOperation(input: Readonly<{
             invalidateAccountEncryptionModeCache({ serverId: input.operation.authority.scope.serverId });
         }
         return { status: 'response', ok: response.ok, httpStatus: response.httpStatus, body };
-    } catch {
+    } catch (error) {
         // An interrupted mutation stays outcome-unknown: cancelling the request
         // cannot establish that the server did not apply it.
         if (input.kind === 'mutation') return unavailable('mutation-outcome-unknown');
-        return unavailable(input.options?.signal?.aborted || input.operation.callerSignal?.aborted
-            ? 'operation-cancelled'
-            : input.operation.lifetime.isCurrent()
-                ? 'transport-unavailable'
-                : 'account-scope-changed');
+        if (input.options?.signal?.aborted || input.operation.callerSignal?.aborted) return unavailable('operation-cancelled');
+        const currentness = isScopeAndServerCurrent(input.operation.lifetime, input.operation.serverSnapshot);
+        if (currentness) return unavailable(currentness);
+        return unavailable(error instanceof ServerFetchReadSupersededError ? 'operation-cancelled' : 'transport-unavailable');
     } finally {
         if (mutationIssued && mutationReadScope !== undefined) {
             // A receipt or unknown outcome may have changed rows. Later demand

@@ -5,6 +5,8 @@ import { createActionExecutor, type ActionExecuteFailure } from '@happier-dev/pr
 import { createWorkflowAccountRunActionOwner, openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
+import { resolveBuiltinWorkflowDefinitionV1,
+  type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowActionOutputSchemasV1, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -15,6 +17,9 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTeardownNothingDeployedInputV1Schema, DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
+import { buildOwnServerDeploymentReceipt } from '@/deployments/targets/ownServer/buildReceipt';
+import { withOwnServerBuildFixture } from '@/deployments/targets/ownServer/buildReceipt.testkit';
+import { createOwnServerDeploymentExecutor } from '@/deployments/targets/ownServer/ownServerDeploymentExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -129,19 +134,43 @@ it.each(['machine_unavailable', 'RPC_FORBIDDEN', 'invalid_input'] as const)(
     expect(teardownDispatches).toBe(1);
   });
 
-it('records a scheduled Deploy admission refusal as a failed step', async () => {
+it.each([
+  { name: 'unavailable Environment', errorCode: 'deployment_unavailable', hosted: false, state: 'interrupted', lifecycle: 'failed' },
+  { name: 'a Team-hosted Environment with a shared key', errorCode: 'deployment_access_denied', hosted: true,
+    state: 'interrupted', lifecycle: 'failed' },
+  { name: 'a Team-hosted Environment when Home does not answer', errorCode: 'outcome_unknown', hosted: true,
+    state: 'outcome_uncertain', lifecycle: 'outcome_uncertain' },
+])('settles a scheduled Deploy for $name', async ({ errorCode, hosted, state, lifecycle }) => {
   const machineId = 'runner';
   const serverId = 'srv_deployment_home';
   const accountId = 'runner-account';
   const environmentId = 'private-environment';
+  const targetLinkId = 'selected-target';
+  const hostedCredential = { resourceId: 'broker:shared-saved-secret', resourceRevision: 1 };
+  const path = `/v1/deployments/environments/${environmentId}`;
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'account_automation' },
   })).toString('base64url')}.signature`;
-  const home = vi.spyOn(axios, 'request').mockImplementation(async ({ url, method }) => {
-    const path = new URL(String(url)).pathname;
+  const submissions: unknown[] = [];
+  const hostedEnvironment = hosted ? createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId,
+    owner: { kind: 'team', teamId: 'team' }, controllerMachineId: null, buildMachineId: undefined, runtimeTargetLinkId: targetLinkId }) : undefined;
+  const targetLinks = hosted ? [createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId,
+    targetKind: 'vercel', state: 'configured', machines: [], members: [], activeDeploymentId: undefined,
+    source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } } })] : [];
+  const home = vi.spyOn(axios, 'request').mockImplementation(async ({ url, method, data }) => {
+    const requestedPath = new URL(String(url)).pathname;
+    if (method?.toUpperCase() === 'POST' && hosted) {
+      expect(requestedPath).toBe(path + '/deploy');
+      submissions.push(data);
+      if (state === 'outcome_uncertain') throw new axios.AxiosError('socket hang up', 'ECONNRESET');
+      return { status: 403, data: { ok: false, error: 'deployment_access_denied' } };
+    }
     expect(method?.toUpperCase()).toBe('GET');
-    expect(path).toBe(`/v1/deployments/environments/${environmentId}`);
-    return { status: 404, data: { ok: false, error: 'deployment_unavailable' } };
+    expect(requestedPath).toBe(path);
+    if (!hosted) return { status: 404, data: { ok: false, error: 'deployment_unavailable' } };
+    return { status: 200, data: {
+      ok: true, environment: hostedEnvironment, targetLinks,
+    } };
   });
   const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(url).pathname;
@@ -174,7 +203,11 @@ it('records a scheduled Deploy admission refusal as a failed step', async () => 
       blocks: [{ kind: 'action' as const, id: 'deploy', actionId: 'deployments.deploy', input: {
         serverId: { kind: 'literal' as const, value: serverId },
         environmentId: { kind: 'literal' as const, value: environmentId },
-        targetLinkId: { kind: 'literal' as const, value: 'selected-target' },
+        targetLinkId: { kind: 'literal' as const, value: targetLinkId },
+        ...(hosted ? {
+          hostedCredential: { kind: 'literal' as const, value: hostedCredential },
+          commitSha: { kind: 'literal' as const, value: 'a'.repeat(40) },
+        } : {}),
       } }],
     },
     inputs: {},
@@ -183,12 +216,15 @@ it('records a scheduled Deploy admission refusal as a failed step', async () => 
     executionTarget: { kind: 'detached_run' as const },
     authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
   };
-  await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'interrupted', reason: 'deployment_unavailable' });
+  await expect(coordinator.run(run)).resolves.toMatchObject({ state, reason: errorCode });
   expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({
-    lifecycle: 'failed', reason: 'deployment_unavailable',
+    lifecycle, reason: errorCode,
   });
-  await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'interrupted', reason: 'deployment_unavailable' });
-  expect(home).toHaveBeenCalledTimes(1);
+  const requests = home.mock.calls.length;
+  if (!hosted) expect(requests).toBe(1);
+  await expect(coordinator.run(run)).resolves.toMatchObject({ state, reason: errorCode });
+  expect(home).toHaveBeenCalledTimes(requests);
+  expect(submissions).toEqual(hosted ? [expect.objectContaining({ environmentId, targetLinkId, hostedCredential })] : []);
 });
 
 it('settles pre-effect deployments.deploy target refusal as failed/interrupted without replay instead of outcome_uncertain', async () => {
@@ -329,13 +365,26 @@ it('settles pre-effect deployments.deploy target refusal as failed/interrupted w
   expect(deployCalls).toBe(1);
 });
 
-it.each([
+const settledRestoreRefusal = {
+  ok: false,
+  errorCode: 'deployment_source_unavailable',
+  error: 'deployment_source_unavailable (restore)',
+  details: {
+    serverId: 'home', environmentId: 'prod-env', targetLinkId: 'prod-target', deploymentId: 'join-deploy',
+    logsAvailable: false, failure: { code: 'deployment_source_unavailable', phase: 'restore' },
+  },
+} satisfies ActionExecuteFailure;
+
+it.each<[label: string, failure: Error | ActionExecuteFailure, lifecycle?: 'outcome_uncertain' | 'failed']>([
   ['the connection closes before the reply', new Error('Connection closed before the Deploy reply')],
   ['missing effectAttempted', { ok: false, errorCode: 'native_failed', error: 'rate limited' } satisfies ActionExecuteFailure],
   ['effectAttempted true', { ok: false, errorCode: 'native_failed', error: 'rate limited', effectAttempted: true } satisfies ActionExecuteFailure],
   ['action_failed with effectAttempted false', { ok: false, errorCode: 'action_failed', error: 'action_failed', effectAttempted: false } satisfies ActionExecuteFailure],
   ['outcome_unknown with effectAttempted false', { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', effectAttempted: false } satisfies ActionExecuteFailure],
-] as const)('keeps deployments.deploy failure in outcome_uncertain when %s and never replays', async (_label, failure) => {
+  ['settled missing-folder restore', settledRestoreRefusal, 'failed'],
+  ['restore with no settled receipt', { ok: false, errorCode: settledRestoreRefusal.errorCode,
+    error: settledRestoreRefusal.error } satisfies ActionExecuteFailure],
+])('classifies the Deploy Workflow step for %s and never replays', async (_label, failure, lifecycle = 'outcome_uncertain') => {
   const machineId = 'deploy-machine';
   const input = DeploymentDeployInputV1Schema.parse({
     serverId: 'home',
@@ -398,9 +447,102 @@ it.each([
     authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
     originSessionId: 'origin',
   };
-  expect(await coordinator.run(runInput)).toMatchObject({ state: 'outcome_uncertain' });
-  expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({ lifecycle: 'outcome_uncertain' });
+  const first = await coordinator.run(runInput);
+  expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({ lifecycle,
+    ...(lifecycle === 'failed' ? { reason: settledRestoreRefusal.errorCode, result: settledRestoreRefusal.details } : {}),
+  });
+  if (lifecycle === 'outcome_uncertain') expect(first.state).toBe('outcome_uncertain');
+  else expect(first).toMatchObject({ state: 'failed', reason: settledRestoreRefusal.errorCode });
   expect(deployCalls).toBe(1);
-  expect(await coordinator.run(runInput)).toMatchObject({ state: 'outcome_uncertain' });
+  expect(await coordinator.run(runInput)).toMatchObject({ state: first.state });
   expect(deployCalls).toBe(1);
+});
+
+
+it('retains a terminal native build failure from Deploy without authorizing replay', async () => {
+  await withOwnServerBuildFixture(async ({ host, request, receipt, environment, nativeRequests }) => {
+    receipt.deployment.state = 'queued';
+    const admittedRequest = { ...request, receipt: { ...request.receipt, state: 'queued' as const } };
+    const target = createOwnServerDeploymentExecutor({
+      ...host,
+      machineId: environment.environment.controllerMachineId!,
+      dispatchMember: async () => { throw new Error('A failed build cannot reach activation'); },
+      dispatchBuild: deploy => buildOwnServerDeploymentReceipt(host, deploy),
+    });
+    let outcome: ActionExecuteFailure | undefined;
+    const transport: NonNullable<Parameters<typeof createActionExecutor>[0]['deploymentAction']> = async id => {
+      if (id === 'deployments.environments.get') {
+        return { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) };
+      }
+      const result = await target.execute(admittedRequest);
+      if (result.ok) throw new Error('Expected the native build to fail');
+      outcome = result;
+      return result;
+    };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      deploymentAction: transport,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(transport),
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      executeStep: async () => { throw new Error('No Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: host.machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+      action: {
+        executor,
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true, serverId: host.serverId }),
+        observeRun: async () => { throw new Error('No Agent Run'); },
+        observeOperation: async () => { throw new Error('The receiving Deploy returns directly'); },
+      },
+    });
+    const authored = resolveBuiltinWorkflowDefinitionV1('improve-through-experiments')?.definition;
+    const visitor = authored?.blocks.find(block => block.id === 'visitor-experiment');
+    if (visitor?.kind !== 'group') throw new Error('Expected the visitor experiment group');
+    const authoredRounds = visitor.body.find(block => block.id === 'visitor-rounds');
+    const finish = visitor.always?.find(block => block.id === 'visitor-finish');
+    if (authoredRounds?.kind !== 'loop' || finish?.kind !== 'action') throw new Error('Expected the visitor loop and its cleanup');
+    const round = authoredRounds.body[0];
+    if (round?.kind !== 'group') throw new Error('Expected the visitor round group');
+    const authoredDeploy = round.body.find(block => block.id === 'visitor-deploy');
+    if (authoredDeploy?.kind !== 'action') throw new Error('Expected the visitor Deploy');
+    const literal = (value: string | number | Record<string, string>) => ({ kind: 'literal' as const, value });
+    const blocks: WorkflowBlock[] = [{
+      ...visitor,
+      onlyWhen: undefined,
+      body: [{ ...authoredRounds, onlyWhen: undefined,
+        repetition: { kind: 'until', maxIterations: 1, stopWhen: { kind: 'exists', value: literal('done') } },
+        body: [{ ...round, body: [{ ...authoredDeploy, onlyWhen: undefined,
+          input: Object.fromEntries(Object.entries(request.input).map(([key, value]) => [key, { kind: 'literal' as const, value }])),
+        }], always: undefined }],
+      }],
+      always: [{ ...finish, onlyWhen: undefined, input: { ...finish.input,
+        address: literal({ kind: 'visitors', serverId: host.serverId, environmentId: environment.environment.id, key: 'signup' }),
+        endsAtMs: literal(2_000_000_000_000),
+      } }],
+    }];
+    const runInput = {
+      runId: randomUUID(),
+      definition: { version: 1, inputs: [], defaults: {}, blocks } satisfies WorkflowDefinitionV1,
+      inputs: {},
+      executionTarget: { kind: 'session' as const },
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+      originSessionId: 'origin',
+    };
+    const first = await coordinator.run(runInput);
+    const row = store.list().find(row => row.blockId === 'visitor-deploy');
+    expect(receipt.deployment.state, JSON.stringify({ outcome, first, reason: row?.reason })).toBe('failed');
+    expect(outcome).toMatchObject({ errorCode: 'native_build_failed', effectAttempted: true,
+      details: { deploymentId: receipt.deployment.id, failure: { phase: 'build' } } });
+    expect(row).toMatchObject({
+      lifecycle: 'failed', reason: 'native_build_failed', failureCause: outcome?.failureCause, result: outcome?.details,
+    });
+    expect(first).toMatchObject({ state: 'failed', reason: 'native_build_failed' });
+    expect(store.list().find(row => row.blockId === 'visitor-finish')).toMatchObject({ lifecycle: 'completed' });
+    // The executor can lose its claim after the group is saved and before the Home settles the Run.
+    await expect(coordinator.run(runInput)).resolves.toMatchObject({ state: 'failed', reason: 'native_build_failed' });
+    expect(nativeRequests.filter(request => request.args[0] === 'buildx' && request.args[1] === 'bake'
+      && !request.args.includes('--print'))).toHaveLength(1);
+    expect(nativeRequests.some(request => request.args.includes('up'))).toBe(false);
+  }, { failBuild: true });
 });

@@ -2,6 +2,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationEventSourceStatusV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import * as React from 'react';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WORKFLOW_RUN_MACHINE_ENDED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -22,6 +23,7 @@ import {
   createWorkflowRunSummaryFixture,
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import {
+  sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -108,6 +110,7 @@ function answerDispositions(
   triggerDispositions: readonly AutomationTriggerDispositionEntryV1[],
   runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[] = [],
   access: 'owner' | 'view' = 'owner',
+  definitionRevision?: number,
 ) {
   home.answer(serverId, route, { select: async input => {
     const direct = input as Record<string, unknown>;
@@ -120,7 +123,13 @@ function answerDispositions(
         }] });
         const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition });
         const detail = runDetailBody(run, stored);
-        return { body: { ...detail, keyCensus: { ...detail.keyCensus, access } } };
+        const checkpointEnvelope = definitionRevision === undefined ? null
+          : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: run.ownerAccountId, runId: run.id },
+            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'root', nextSequence: '1',
+              frontier: { nextBlockOrdinal: 1, paused: false }, definitionRevision },
+          }));
+        return { body: { ...detail, checkpointEnvelope, keyCensus: { ...detail.keyCensus, access } } };
       }
     }
     if (request.operation === 'invocations.list') {
@@ -451,6 +460,24 @@ it('states a missed one-time schedule once, then the one instruction, with no ou
   expect(text).not.toContain(t('workflows.readState.historyTitle'));
 });
 
+it('keeps the recorded machine-end reason on a stopped one-time Run row', async () => {
+  const run = createWorkflowRunSummaryFixture({
+    id: 'run-once', ownerAccountId: 'account-a', state: 'cancelled', errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1,
+    revision: 2, origin: { kind: 'automation', automationId: 'once' },
+  });
+  home.answer(serverId, route, { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+  const { formatOnceScheduleInstant } = await import('./triggerSchedule');
+  const { resolveWorkflowRunProblemPresentation } = await import('../presentation/workflowProblemPresentation');
+  const trigger = { ...spentOnce, spentOnceRun: { runState: 'cancelled' as const, startedAt: onceAt } };
+  const screen = await renderScreen(
+    <WorkflowTriggerRunHistory automationId="once" triggerId={triggerId} nextRunAt={null} trigger={trigger} />,
+  );
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+    resolveWorkflowRunProblemPresentation(run)!.message,
+  ));
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.once.stoppedOn', { time: formatOnceScheduleInstant(onceAt) }));
+});
+
 it.each([
   { state: 'interrupted', errorCode: 'provider_unavailable' },
   { state: 'failed', errorCode: 'provider_unavailable' },
@@ -762,10 +789,23 @@ it.each([
   await waitForHomeGovernance(() => expect(screen.findByTestId(observation)).toBeNull());
 });
 
-it('shows which Machine must return and when its webhook grant expires', async () => {
-  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+it('shows which Machine must return and opens it on the addressed Home', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
-  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const watcherHomeId = await home.addHome({ name: 'Webhook Home', serverUrl: 'https://trigger-webhook.test',
+    accountId: 'account-b', active: false, currentAccount: true });
+  const account = await captureLazyActionAccountContext(watcherHomeId);
+  onTestFinished(() => account.dispose());
+  home.answer(watcherHomeId, '/v1/account/encryption/currentness', {
+    body: createPlainAccountEncryptionCurrentnessFixture(),
+  });
+  home.answer(watcherHomeId, route, {
+    body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, triggerDispositions: [] },
+  });
+  home.answer(watcherHomeId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1,
+    content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } } } });
   const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
   const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
   const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId('shop', 'orders.created') };
@@ -783,21 +823,25 @@ it('shows which Machine must return and when its webhook grant expires', async (
     webhookRenewalWarning: 'mcp_webhook_subscription_expiring_machine_required' as const,
     webhookSubscriptionExpiresAt: expiry,
   }] };
-  const page = selectWorkflowAutomationListFixture([fixture], {});
-  home.answer(serverId, '/v3/automations', { body: page });
+  home.answer(watcherHomeId, '/v3/automations/hourly', { body: fixture });
   storage.getState().applyMachines([
     createMachineFixture({ id: target.machineId, active: false, metadata: createMachineMetadataFixture({ displayName: 'Shop computer' }) }),
     createMachineFixture({ id: 'other-machine', metadata: createMachineMetadataFixture({ displayName: 'Other computer' }) }),
-  ], true, { sourceServerId: serverId, sourceAccountId: 'account-a' });
-  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  ], true, { sourceServerId: watcherHomeId, sourceAccountId: 'account-b' });
 
-  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
-  await waitForHomeGovernance(() => expect(screen.findByTestId('session-work-trigger-history:hourly-observation')).not.toBeNull());
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId}
+    accountLifetime={account.accountLifetime} />);
+  const warningId = 'session-work-trigger-history:hourly-observation';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
   const warning = screen.getTextContent();
   expect(warning).toContain(t('automations.detail.event.webhookRenewalMachineNeeded'));
   expect(warning).toContain(t('connect.expiresAtLabel'));
   expect(warning).toContain('Shop computer');
   expect(warning).not.toContain('Other computer');
+  expect(getActiveServerSnapshot().serverId).toBe(serverId);
+  await screen.pressByTestIdAsync(`${warningId}-action`);
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(
+    machinePageHref({ door: 'rail', target: { machineId: target.machineId, serverId: watcherHomeId } }));
 });
 
 it('keeps Test with sample through the first unmatched Folder arrival until a Run exists', async () => {
@@ -1303,6 +1347,16 @@ it('says on the step that a late answer was skipped because its question was no 
   expect(screen.getTextContent()).not.toContain(recorded);
 });
 
+it('says that a step failed in a Run that found nothing to do', async () => {
+  const run = createWorkflowRunSummaryFixture({ id: 'run-failed-step', ownerAccountId: 'account-a', state: 'skipped',
+    skippedReason: 'no_work', hasFailedSteps: true, origin: { kind: 'automation', automationId: 'hourly' } });
+  answerDispositions([{ v: 1, id: 'failed-step', triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+    observedAt: 10_000, runId: run.id, contentLocked: true, reasonCode: 'no_work' }], [run]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.runState.completed_with_failures')));
+  expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.skippedNothingToDo'));
+});
+
 it('presents quiet Run dispositions even when private event content is locked', async () => {
   const reasons = ['unchanged', 'stale', 'abstain'] as const;
   answerDispositions(reasons.map(reason => ({
@@ -1408,13 +1462,13 @@ it('keeps Open Run and hides Retry from a History reader without Run edit access
   });
 });
 
-it('opens the exact managed Run for repeat review from trigger history without starting', async () => {
+it.each([undefined, 2])('opens repeat review from History for a Run with definition revision %s', async definitionRevision => {
   const run = createWorkflowRunSummaryFixture({ id: 'failed-run', ownerAccountId: 'account-a', state: 'failed',
     origin: { kind: 'automation', automationId: 'hourly' } });
   answerDispositions([{
     v: 1, id: 'failed-retry', triggerId, automationId: 'hourly', disposition: 'failed',
     observedAt: 10_000, runId: run.id, contentLocked: true,
-  }], [run]);
+  }], [run], 'owner', definitionRevision);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
   const row = 'session-work-trigger-history:hourly-disposition:failed-retry';
@@ -1560,6 +1614,61 @@ it.each([true, false])('adds an admitted event to open History without a summary
   expect(triggerReads()).toHaveLength(beforeUnrelated + (materialized ? 0 : 1));
 });
 
+it('previews the Workflow edited while the retained event read is pending', async () => {
+  const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+  const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+  const { createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+  const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+  const { TriggerEventDiagnostic } = await import('./TriggerEventDiagnostic');
+  const automationId = 'hourly';
+  const runId = 'run-diagnostic';
+  const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
+  const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, sourceSelectorId: sourceInstanceId,
+    occurredAt: 1_000, occurrenceId: 'invoice', payload: { relativePath: 'invoice.pdf', sizeBytes: 42 } });
+  const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+  const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId,
+    occurredAt: evidence.occurredAt, occurrenceKey, evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+  const requestStarted = createDeferred<void>();
+  const releaseRequest = createDeferred<void>();
+  onTestFinished(() => releaseRequest.resolve());
+  home.answer(serverId, `/v3/automations/${automationId}/runs/${runId}`, {
+    select: async () => {
+      requestStarted.resolve();
+      await releaseRequest.promise;
+      return { body: { ...createAutomationRunFixture({ id: runId, automationId, cause, triggerId, state: 'succeeded' }),
+        triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+        executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+        executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] } };
+    },
+  });
+  const target = getActiveServerSnapshot();
+  const credentials = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId });
+  if (!credentials) throw new Error('Expected credentials for the retained event Home');
+  const connection = await restoreServerAccountForTest({ serverUrl: target.serverUrl, accountId: 'account-a',
+    credentials, request: home.request });
+  onTestFinished(() => connection.dispose());
+
+  const workflow = (name: string) => createWorkflowDefinitionFixture({ blocks: [
+    { kind: 'wait', id: 'check', name, document: { text: 'Confirm the result', references: [], attachments: [] } },
+  ] });
+  let definition = workflow('Confirm old invoice');
+  const source = { eventRef, sourceInstanceId, sourceContractVersion: 1 };
+  const screen = await renderScreen(<TriggerEventDiagnostic testID="retained-preview" kind="retained" serverId={serverId}
+    retainedEvent={{ ...source, automationId, runId, occurrenceKey }}
+    trigger={{ ...source, filter: null, maximumObservationAgeMs: null }} readPreviewDefinition={() => definition} />);
+  const press = screen.pressByTestIdAsync('retained-preview');
+  await requestStarted.promise;
+  definition = workflow('Confirm edited invoice');
+  releaseRequest.resolve();
+  await press;
+
+  const preview = screen.getTextContent().toLowerCase();
+  expect(preview).toContain('invoice.pdf');
+  expect(preview).toContain('confirm edited invoice');
+  expect(preview).not.toContain('confirm old invoice');
+});
+
 it('says which file each arrival brought and opens it once across refreshes', async () => {
   const { buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
   const { AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
@@ -1593,6 +1702,16 @@ it('says which file each arrival brought and opens it once across refreshes', as
   onTestFinished(() => connection.dispose());
 
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => {
+    for (const { runId } of files) {
+      expect(screen.findByTestId(`session-work-trigger-history:hourly-disposition:arrival-${runId}-toggle`)).toBeTruthy();
+    }
+  });
+  await flushHookEffects({ cycles: 4 });
+  for (const { runId } of files) expect(automationRunDetailReads(detailRoute(runId))).toHaveLength(0);
+  for (const { runId } of files) {
+    await act(async () => screen.findByTestId(`session-work-trigger-history:hourly-disposition:arrival-${runId}-toggle`)!.props.onPress());
+  }
   await waitForHomeGovernance(() => {
     expect(screen.getTextContent()).toContain('invoice-0415.pdf');
     expect(screen.getTextContent()).toContain('brochure-spring.pdf');

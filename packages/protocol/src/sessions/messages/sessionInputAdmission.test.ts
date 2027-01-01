@@ -18,6 +18,27 @@ import {
 const protocol = { ...sessionInputAdmission, SessionMessageMetaSchema };
 
 describe('session input admission metadata', () => {
+  it('settles a handed-over Run result with the receiving Session’s own permission', () => {
+    const startedWork = { kind: 'execution_run_handover', sessionId: 'successor', sourceSessionId: 'old-lead',
+      runId: 'run', terminalEventId: 'end', localId: 'run-end-report' };
+    const request = protocol.SessionInputRequestV1Schema.parse({
+      v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {},
+      returnedAnswer: { startedWork, senderSessionId: 'old-lead',
+        meantFor: { kind: 'execution_run', sessionId: 'old-lead', runId: 'run' }, outcome: 'answer', delivery: 'wake' },
+    });
+    const admittedTarget = { homeId: 'home', accountId: 'owner', sessionId: 'successor', machineId: 'destination', installationId: 'install' };
+    const receipt = protocol.SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedMachine', admittedTarget, startedWorkReturn: startedWork,
+    });
+    const authority = protocol.settleSessionInputRequestV1({ request, inputAdmissionReceipt: receipt,
+      currentSessionPermissionCeiling: 'safe-yolo' });
+    expect(authority).toMatchObject({ returnedAnswer: request.returnedAnswer, permission: { admittedPermissionCeiling: 'safe-yolo' } });
+    const alteredReceipt = protocol.SessionInputAdmissionReceiptV1Schema.parse({
+      ...receipt, startedWorkReturn: { ...startedWork, terminalEventId: 'other-end' },
+    });
+    expect(() => protocol.assertSessionInputStartedWorkReturnV1(request.returnedAnswer, alteredReceipt)).toThrow(TypeError);
+  });
+
   it('carries the paired sender proof through the protected user-record round trip', () => {
     const target = { homeId: 'home', accountId: 'person', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
     const facts = { target, localId: 'pending-input', launch: { path: '/workspace', permissionMode: 'default' } };
@@ -229,6 +250,8 @@ describe('session input admission metadata', () => {
     const attachment = { happier: { kind: 'attachments.v1', payload: { attachments: [] } } };
     expect(withParticipantRecipientV1(comments, recipient)).toEqual(comments);
     expect(withParticipantRecipientV1(attachment, recipient)).toEqual(attachment);
+    const workerUpdate = { happier: { kind: 'worker_update.v1', payload: { v: 1 } } };
+    expect(withParticipantRecipientV1(workerUpdate, recipient)).toEqual(workerUpdate);
     expect(() => withParticipantRecipientV1(comments, { kind: 'agent_team_member', teamId: 'team', memberId: 'member' })).toThrow();
     expect(() => withParticipantRecipientV1({ happier: { kind: 'unsupported.v1' } }, recipient)).toThrow();
   });
@@ -299,6 +322,15 @@ describe('session input admission metadata', () => {
     sourceRevisionOrEpoch: 'rev-1',
     remoteApprovalMaxScope: 'session',
   } as const;
+
+  it('keeps a refusal with added answer fields without widening admission', () => {
+    const receipt = { status: 'rejected', code: 'session_input_cancelled' };
+    const reply = { ...receipt, displayHint: 'cancelled' };
+    expect(protocol.readSessionComposerMessageAdmission(reply)).toEqual({
+      kind: 'unaccepted', code: receipt.code, receipt,
+    });
+    expect(protocol.SessionInputAdmissionResultV1Schema.safeParse(reply).success).toBe(false);
+  });
 
   it('classifies exact pre-effect cancellation as a strict admission rejection', () => {
     expect(protocol.SessionInputAdmissionResultV1Schema.parse({
@@ -1136,6 +1168,34 @@ describe('session input admission metadata', () => {
         actorAccountId: 'account-1',
         sessionRelationship: 'owner',
       },
+    })).toThrow('Account admission');
+  });
+
+  it('settles the start limit choice only with the authenticated first-input receipt', () => {
+    const request = protocol.SessionInputRequestV1Schema.parse({
+      v: 1,
+      producer: 'sessionAction',
+      caller: { kind: 'host' },
+      usageLimitRecoveryPreference: 'wait',
+      permission: {},
+    });
+    const admission = { request, currentSessionPermissionCeiling: 'default' };
+    const admittedTarget = {
+      accountId: 'account-1', sessionId: 'session-1', machineId: 'machine-1', installationId: 'installation-1', homeId: 'home-1',
+    };
+    const ordinaryMachineReceipt = { v: 1, issuer: 'authenticatedMachine', admittedTarget };
+    const receipt = { ...ordinaryMachineReceipt, sessionSpawnFirstInput: true };
+    const authority = protocol.settleSessionInputRequestV1({ ...admission, inputAdmissionReceipt: receipt });
+    expect(protocol.readAdmittedSessionSpawnUsageLimitRecoveryPreferenceV1(authority)).toBe('wait');
+    expect(protocol.assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: receipt }))
+      .toEqual(receipt);
+    expect(() => protocol.assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: ordinaryMachineReceipt }))
+      .toThrow('first input');
+    expect(() => protocol.settleSessionInputRequestV1({ ...admission, inputAdmissionReceipt: ordinaryMachineReceipt }))
+      .toThrow('first input');
+    expect(() => protocol.settleSessionInputRequestV1({
+      ...admission,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1', sessionRelationship: 'owner' },
     })).toThrow('Account admission');
   });
 

@@ -93,7 +93,7 @@ function createPairingHome(app: FastifyInstance) {
     }
     const machine: StoredMachine = incumbent ?? { id: body.id, accountId, signInId, managedMachineRef: null, metadata: body.metadata ?? null,
       metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey ?? null,
-      installationId: body.installationId ?? null, installationPublicKey: body.installationPublicKey ?? null,
+      installationId: body.installationId ?? null, installationPublicKey: body.installationPublicKey ?? null, installationMlDsa65PublicKey: body.installationMlDsa65PublicKey ?? null,
       contentPublicKeyFingerprint: null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 };
     state.machines.set(body.id, machine);
     return { machine: publicRow(machine) };

@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -18,7 +18,7 @@ it.each(['runner', 'custom'])('materializes each concurrent Session %s MCP profi
   const credentials = { token: 'hosted-mcp-account', encryption: null, credentialProvenance: 'stored_session' as const };
   const settings = accountSettingsParse({ mcpServersStrictMode: true });
   const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
-    scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [],
+    scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [],
     mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [],
       catalog: McpServerCatalogV1Schema.parse({ v: 1,
         servers: [{ id: 'scoped', name: 'scoped', transport: 'stdio', stdio: { command: process.execPath, args: [] },
@@ -48,7 +48,7 @@ it.each(['runner', 'custom'])('materializes each concurrent Session %s MCP profi
       }
       const serverHttpBaseUrl = 'https://hosted-mcp.test';
       const operationSnapshot = { ...snapshot, scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl,
-        () => resolveAccountSettingsScopeKeyForToken(credentials.token)) };
+        () => resolveAccountSettingsScopeKey(credentials)) };
       const operationContext = runWithServerHttpBaseUrl(serverHttpBaseUrl,
         () => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
           snapshot: operationSnapshot, isCurrent: async () => true }));
@@ -80,7 +80,7 @@ it('materializes the retained requester MCP catalog revision instead of a stale 
           createdAt: 1, updatedAt: 2 }],
       });
       const snapshot = { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
-        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), settingsSecretsReadKeys: [],
+        scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [],
         mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 2, diagnostics: [], catalog } };
       const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: serverUrl,
         snapshot, isCurrent: async () => true });

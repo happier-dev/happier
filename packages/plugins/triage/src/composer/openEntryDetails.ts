@@ -9,6 +9,7 @@ import type { TriageEntryRefV1, TriageSourceInstanceRefV1 } from '@happier-dev/t
 import {
     buildTriageEntryDetailLaunchInput,
     parseTriageEntryDetailLaunchInput,
+    type TriageFixIssueRefV1,
 } from './entryDetailLaunchInput.js';
 
 /**
@@ -72,6 +73,8 @@ export type TriageEntryDetailOpenRequestV1 = Readonly<{
      * Absent for an app-origin open; never inferred from `current()`/`active()`.
      */
     originComposer?: ProtocolComposerRefV1;
+    fixIssue?: TriageFixIssueRefV1;
+    returnedTask?: TriageEntryRefV1;
     detailsTab?: Readonly<{
         destination: Parameters<PluginUiHostApi['openSurface']>[0];
         instanceKey: string;
@@ -96,13 +99,16 @@ export async function openTriageEntryDetails(
         entryRef: request.entryRef,
         sourceInstance: request.sourceInstance,
         originComposer: request.originComposer,
+        fixIssue: request.fixIssue,
+        returnedTask: request.returnedTask,
     }));
     if (parsed.status !== 'valid') return { kind: 'refused', reason: 'invalidSelection' };
 
     try {
         // Resource opens carry no Composer address. Only an ordinary detail
         // open may use them; a Composer launch retains its strict input below.
-        const resource = request.detailsTab === undefined && request.originComposer === undefined && request.webUrl !== undefined
+        const resource = request.detailsTab === undefined && request.originComposer === undefined
+            && request.fixIssue === undefined && request.returnedTask === undefined && request.webUrl !== undefined
             ? readTriageResourceIntent(request.webUrl)
             : undefined;
         if (resource !== undefined) {

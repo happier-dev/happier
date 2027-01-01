@@ -5,6 +5,7 @@ import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, tr
   TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
 import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1, GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from './contribution.js';
+import { GITHUB_UPLOADS_HOST_ACCESS } from '../observations/githubProviderContracts.js';
 import { TRIAGE_READ_HOST_ACCESS, TRIAGE_INSTANCE_ACCOUNT_BINDINGS } from './readActions.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1, GithubFileViewedSetInputV1Schema, ScmFileViewedSetResultV1Schema } from './fileViewedContracts.js';
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubDependabotDismissInputV1Schema, GithubDependabotReopenInputV1Schema,
@@ -1648,7 +1649,7 @@ const checkPublicationActions = defineGithubAccountHttpActions({
     },
     inputSchema: GithubCheckStatusInputV1Schema.jsonSchema,
     resultSchema: GithubCheckStatusResultV1Schema.jsonSchema,
-    hostAccess: TRIAGE_READ_HOST_ACCESS,
+    hostAccess: [...TRIAGE_READ_HOST_ACCESS, GITHUB_UPLOADS_HOST_ACCESS],
     connectedAccountPurposeBindings: checkPublicationAccountBindings,
     run: githubTriageHttpHandler(() => import('./mutations/checkPublicationActions.js').then(module => module.publishGithubCheckStatusAction)),
   },
@@ -1670,7 +1671,7 @@ const checkPublicationActions = defineGithubAccountHttpActions({
     },
     inputSchema: GithubCheckCommentInputV1Schema.jsonSchema,
     resultSchema: GithubCheckCommentResultV1Schema.jsonSchema,
-    hostAccess: TRIAGE_READ_HOST_ACCESS,
+    hostAccess: [...TRIAGE_READ_HOST_ACCESS, GITHUB_UPLOADS_HOST_ACCESS],
     connectedAccountPurposeBindings: checkPublicationAccountBindings,
     run: githubTriageHttpHandler(() => import('./mutations/checkPublicationActions.js').then(module => module.publishGithubCheckCommentAction)),
   },

@@ -72,6 +72,26 @@ describe("Session envelope due storage", () => {
         expect(await readRepairMark()).toEqual(mark);
     });
 
+    it("wakes a Project owner when its Source audience includes the enrolled recipient", async () => {
+        const owner = await createRotatedE2eeAccount();
+        const recipient = await createRotatedE2eeAccount();
+        await db.projectSource.create({ data: {
+            name: randomUUID(), createdByAccountId: owner.accountId,
+            owner: { kind: "account", accountId: owner.accountId }, attachments: [],
+            audience: [{ principal: { kind: "account", accountId: recipient.accountId }, level: "view" }],
+        } });
+
+        expect(await db.accountChange.findFirst({
+            where: { accountId: owner.accountId, kind: "account", entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+            select: { cursor: true },
+        })).toBeNull();
+        await publishSessionRecipientReadinessWake(recipient.accountId);
+        await expect(db.accountChange.findFirst({
+            where: { accountId: owner.accountId, kind: "account", entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+            select: { cursor: true },
+        })).resolves.toEqual({ cursor: expect.any(Number) });
+    });
+
     afterAll(() => vi.unstubAllEnvs());
 
     it("discovers late Team history for the Session owner who is a regular member", async () => {

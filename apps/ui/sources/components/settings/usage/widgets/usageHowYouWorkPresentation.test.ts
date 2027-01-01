@@ -12,6 +12,8 @@ import {
   formatUsageDurationCompact,
   formatUsageDurationExact,
   formatUsageLookbackPeriod,
+  formatUsageElapsedLong,
+  formatUsageOpenTime,
   formatUsageClockMinutes,
   presentUsageSchedulePoint,
   selectUsageLaterToday,
@@ -224,6 +226,25 @@ describe('Compact usage durations', () => {
     expect(formatUsageDurationCompact(18 * MIN)).toBe('18m');
     expect(formatUsageDurationCompact(40_000)).toBe('40s');
     expect(formatUsageDurationCompact(0)).toBe('0s');
+  });
+});
+
+describe('Pull request open time', () => {
+  it('reads in its largest whole unit, as a list column has room for', () => {
+    const HOUR = 60 * MIN;
+    expect(formatUsageOpenTime(144 * HOUR)).toBe('6 d');
+    expect(formatUsageOpenTime(24 * HOUR)).toBe('1 d');
+    expect(formatUsageOpenTime(36 * HOUR)).toBe('2 d');
+    expect(formatUsageOpenTime(9 * HOUR + 36 * MIN)).toBe('10 h');
+  });
+
+  it('keeps a tenth of a day for a middle value, and writes the unit out in a sentence', () => {
+    const HOUR = 60 * MIN;
+    expect(formatUsageOpenTime(38.4 * HOUR, 1)).toBe('1.6 d');
+    expect(formatUsageOpenTime(38 * MIN, 1)).toBe('38 min');
+    expect(formatUsageElapsedLong(144 * HOUR)).toBe('6 days');
+    expect(formatUsageElapsedLong(24 * HOUR)).toBe('1 day');
+    expect(formatUsageElapsedLong(38 * MIN)).toBe('38 minutes');
   });
 });
 

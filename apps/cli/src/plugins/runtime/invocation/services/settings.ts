@@ -301,14 +301,17 @@ export type PluginAccountSettingsRecordWriteResult =
     | Readonly<{ status: 'outcomeUnknown' }>
     | Readonly<{ status: 'unavailable'; error?: PluginError }>;
 
+/** The Account record is addressed by plugin id independently of a field declaration. */
+export type PluginAccountSettingsRecordKey = Readonly<{ identity: Pick<StablePluginSettingsModel['identity'], 'pluginId'> }>;
+
 export type PluginAccountSettingsRecordAccess = Readonly<{
     readRecord(
-        model: StablePluginSettingsModel,
+        model: PluginAccountSettingsRecordKey,
         /** `reuseHeld`: a plain read may take the adapter's held record; CAS and watch reads stay fresh. */
         options?: Readonly<{ signal?: AbortSignal; reuseHeld?: boolean }>,
     ): Promise<PluginAccountSettingsRecordRead>;
     writeRecord(
-        model: StablePluginSettingsModel,
+        model: PluginAccountSettingsRecordKey,
         request: Readonly<{
             expectedRevision: number | 'absent';
             values: Readonly<Record<string, JsonValue>>;
@@ -1188,19 +1191,27 @@ export function createStablePluginSettingsHost(params: Readonly<{
         declarationsByPluginId.set(declaration.pluginId, existing);
     }
     const modelsByPluginId = new Map<string, ReturnType<typeof createStablePluginSettingsModels>>();
-    for (const [pluginId, contributions] of declarationsByPluginId) {
-        modelsByPluginId.set(pluginId, createSettingsModelsForAdmittedDeclarations(pluginId, contributions));
-    }
+    const readModelsForPlugin = (
+        pluginId: string,
+    ): ReturnType<typeof createStablePluginSettingsModels> | undefined => {
+        const existing = modelsByPluginId.get(pluginId);
+        if (existing) return existing;
+        const contributions = declarationsByPluginId.get(pluginId);
+        if (!contributions) return undefined;
+        const created = createSettingsModelsForAdmittedDeclarations(pluginId, contributions);
+        modelsByPluginId.set(pluginId, created);
+        return created;
+    };
     const owner = createStablePluginSettingsOwner({
         recordStore: params.recordStore,
         broker: params.broker,
     });
     return Object.freeze({
         hasPlugin(pluginId) {
-            return modelsByPluginId.has(pluginId);
+            return declarationsByPluginId.has(pluginId);
         },
         bind(seed) {
-            const models = modelsByPluginId.get(seed.plugin.id);
+            const models = readModelsForPlugin(seed.plugin.id);
             if (!models) return null;
             return Object.freeze({
                 forScope(scopeRef: SettingsScopeRef): ScopedSettingsService {

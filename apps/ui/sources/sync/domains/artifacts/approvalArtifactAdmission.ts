@@ -297,6 +297,7 @@ export function readOpenApprovalInboxEntry(artifact: DecryptedArtifact): OpenApp
  */
 export type ListedOpenApproval = Readonly<{
     artifact: DecryptedArtifact;
+    header: DecryptedArtifact['header'];
     admitted: OpenApprovalInboxEntry | null;
     source: OpenApprovalInboxEntry['source'];
     discussionAttention: OpenApprovalDiscussionAttention | null;
@@ -343,7 +344,7 @@ export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: Op
     if (!admitted && !(artifact.isDecrypted && artifact.draft !== true && artifact.body === undefined
         && !artifact.evictedOpenApprovalAdmission
         && hasOpenApprovalInboxCandidate(artifact))) return null;
-    return { artifact, admitted,
+    return { artifact, header, admitted,
         source: admitted?.source ?? { serverId: header!.serverId, serverIdentityId: header!.serverIdentityId, sessionId: readString(header!.sessionId) },
         discussionAttention: admitted?.discussionAttention ?? readOpenApprovalDiscussionAttention(artifact) };
 }

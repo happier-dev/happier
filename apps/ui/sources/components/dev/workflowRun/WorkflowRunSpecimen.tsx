@@ -1,9 +1,12 @@
 import * as React from 'react';
-import { canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { renderDiscussionContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import {
   WorkflowProgressEnvelopeV1Schema,
   type WorkflowProgressEnvelopeV1,
@@ -14,6 +17,7 @@ import {
   createWorkflowInvocationIndexFixture,
   createWorkflowRunSummaryFixture,
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { projectWorkflowRunFailure } from '@/components/workflows/run/workflowRunDetailPresentation';
 import { createWorkflowRunItemsFixture } from '@/dev/testkit/fixtures/workflowRunItemsFixture';
 import {
   WorkflowRunContent,
@@ -28,9 +32,13 @@ import {
  * `machine_unavailable` cause and message, WF-PREDISPATCH-1110), with Run again offered.
  * And an interrupted Run whose cloud computer sleeps, whose one way on is Retry.
  * And a paused Run whose cloud computer, made for only this Run, keeps using hours.
- * `?scene=failed|succeeded|offline|asleep|paused`. No RPC is issued.
+ * And an interrupted Run whose step can go on two ways, and a step tried again: its first attempt keeps its failure and
+ * what it was told about the Session, and a measurement that gave no number.
+ * `?scene=failed|succeeded|offline|asleep|paused|interrupted|retried`. No RPC is issued.
  */
-export type WorkflowRunSpecimenScene = 'failed' | 'succeeded' | 'offline' | 'asleep' | 'paused';
+export type WorkflowRunSpecimenScene = 'failed' | 'succeeded' | 'offline' | 'asleep' | 'paused' | 'interrupted' | 'retried';
+
+const NOT_PREPARED = { kind: 'unavailable', reason: 'recovery_not_prepared' } as const;
 
 const definition = createWorkflowDefinitionFixture({
   blocks: [
@@ -203,6 +211,65 @@ function pausedSceneData() {
   };
 }
 
+const goalDefinition = createWorkflowDefinitionFixture({
+  blocks: [
+    { kind: 'action', id: 'keep', name: 'Keep the result', actionId: 'machine.command.run', input: {} },
+    { kind: 'step', id: 'check', name: 'Check progress', document: { text: 'Check the goal and the most recent turn.', references: [], attachments: [] },
+      input: [{ kind: 'session_context', recentTurns: 1 }], result: { kind: 'text' } },
+  ],
+});
+
+const UNREADABLE_ANSWER = { code: 'invalid_output', message: 'Agent output did not match the required result contract (not_json).' };
+
+/** What the coordinator seals once a step's input was handed over: its words, then each value with its reference. */
+function handedOver(text: string, values: readonly Readonly<{ reference: WorkflowValueReference; value: JsonValue }>[]) {
+  return { document: { text, references: [], attachments: [] }, input: values.map(({ value }) => value),
+    renderedText: `${text}\n\n${renderDiscussionContextBlockV1(values.flatMap(({ reference, value }) => [
+      { kind: 'host_reference_metadata' as const, text: JSON.stringify({ reference }) },
+      { author: { kind: 'agent_session' as const, displayName: 'Workflow' }, text: JSON.stringify(value) },
+    ]))}` };
+}
+
+function interruptedSceneData() {
+  return {
+    run: createWorkflowRunSummaryFixture({ id: 'run-specimen-interrupted', state: 'interrupted', availability: { pause: false, cancel: true } }),
+    invocations: [
+      rootInvocation('needs_attention'),
+      createWorkflowInvocationIndexFixture({ id: 'inv-check', parentRecordId: 'inv-root', sequence: '1', memberOrdinal: '1', lifecycle: 'failed' }),
+    ],
+    byId: new Map<string, WorkflowProgressEnvelopeV1>([
+      ['inv-root', rootProgress],
+      ['inv-check', progress('check', 'inv-check', { reason: UNREADABLE_ANSWER,
+        input: handedOver('Check the goal and the most recent turn.', [{ reference: { kind: 'session_context', recentTurns: 1 },
+          value: { usage: { kind: 'unavailable' }, turns: [], truncated: false } }]) })],
+    ]),
+  };
+}
+
+function retriedSceneData() {
+  const { run, invocations, byId } = interruptedSceneData();
+  return {
+    run: { ...run, id: 'run-specimen-retried', state: 'running' as const },
+    invocations: [
+      rootInvocation('running'),
+      { ...invocations[1]!, lifecycle: 'superseded' as const },
+      createWorkflowInvocationIndexFixture({ id: 'inv-check-2', parentRecordId: 'inv-root', sequence: '2', memberOrdinal: '1', attempt: '1', lifecycle: 'running' }),
+    ],
+    byId: new Map<string, WorkflowProgressEnvelopeV1>([
+      ...byId,
+      ['inv-check', progress('check', 'inv-check', { reason: UNREADABLE_ANSWER,
+        input: handedOver('Check the goal and the most recent turn.', [
+          { reference: { kind: 'session_context', recentTurns: 1 }, value: { usage: { kind: 'accounted', tokensUsed: 18_420 }, truncated: true,
+            goal: { id: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Every price in the shop matches the list', updatedAt: 1 },
+            turns: [{ initiator: 'user', text: 'Fix the glaze prices first.\n\nI changed **12 prices**. Two still differ: the large bowl and the tea set.' }] } },
+          { reference: { kind: 'result', producer: { blockId: 'keep', scope: { kind: 'current' } }, path: [] },
+            value: { reading: { kind: 'unavailable', reason: 'malformed_report' } } },
+        ]) })],
+      ['inv-check-2', progress('check', 'inv-check-2', { attempt: '1', previousAttemptRecordId: 'inv-check' })],
+    ]),
+  };
+}
+
 /** Each invocation belongs to its scene's Run, as the Run read returns them, so Activity reads its own rows. */
 function sceneData(scene: WorkflowRunSpecimenScene) {
   const data = sceneRecords(scene);
@@ -213,6 +280,8 @@ function sceneRecords(scene: WorkflowRunSpecimenScene) {
   if (scene === 'offline') return offlineSceneData();
   if (scene === 'asleep') return asleepSceneData();
   if (scene === 'paused') return pausedSceneData();
+  if (scene === 'interrupted') return interruptedSceneData();
+  if (scene === 'retried') return retriedSceneData();
   const failed = scene === 'failed';
   const invocations = [
     rootInvocation(failed ? 'failed' : 'completed'),
@@ -310,8 +379,12 @@ export function WorkflowRunSpecimen(
   const offline = props.scene === 'offline';
   const asleep = props.scene === 'asleep';
   const paused = props.scene === 'paused';
+  const goal = props.scene === 'interrupted' || props.scene === 'retried';
+  const recoveryAvailability = { reattach: NOT_PREPARED, retry: { kind: 'available' as const, causalInvocationIds: ['inv-check'] },
+    continueSameConversation: { kind: 'available' as const }, continueFreshAgent: { kind: 'available' as const }, restoreWorkspace: NOT_PREPARED };
+  const interruptedStep = props.scene !== 'interrupted' ? undefined : data.invocations.find((row) => row.id === 'inv-check');
   const [selected, setSelected] = React.useState<string | null>(
-    offline ? 'inv-close' : asleep ? 'inv-command' : paused ? 'inv-gather' : 'inv-tests',
+    offline ? 'inv-close' : asleep ? 'inv-command' : paused ? 'inv-gather' : props.scene === 'interrupted' ? null : props.scene === 'retried' ? 'inv-check' : 'inv-tests',
   );
   const [view, setView] = React.useState<WorkflowRunDetailView>('activity');
   return (
@@ -319,7 +392,7 @@ export function WorkflowRunSpecimen(
       <WorkflowRunContent
         active={false}
         run={data.run}
-        title={offline ? 'Close preview pr-482' : asleep ? 'Ask command' : 'Prepare the 0.3 release'}
+        title={offline ? 'Close preview pr-482' : asleep ? 'Ask command' : goal ? 'Keep going until done' : 'Prepare the 0.3 release'}
         machineName={asleep || paused ? 'B cloud · f7dd' : 'MacBook Pro'}
         machineReachable={!offline && !asleep}
         {...(asleep ? {
@@ -327,13 +400,17 @@ export function WorkflowRunSpecimen(
           waitingMachine: { title: '', tone: 'neutral', action: { label: t('workflows.recovery.retry'), onPress: () => {} } } as const,
           onCancel: () => {},
         } : {})}
+        {...(interruptedStep ? { onCancel: () => {}, onRetrySameConversation: () => {}, onRetryFreshAgent: () => {},
+          selectedInvocationRecoveryAvailability: selected === 'inv-check' ? recoveryAvailability : null,
+          failurePresentation: projectWorkflowRunFailure({ run: data.run, invocation: interruptedStep, progress: data.byId.get('inv-check') ?? null,
+            machineHomeDirectory: null, structure: new Map(), projection: null, recoveryAvailability }) } : {})}
         {...(paused ? { ownComputerHours: { kind: 'home', size: 'small' } as const, onResume: () => {}, onCancel: () => {} } : {})}
-        definition={offline ? offlineDefinition : asleep ? asleepDefinition : definition}
+        definition={offline ? offlineDefinition : goal ? goalDefinition : asleep ? asleepDefinition : definition}
         invocations={data.invocations}
         invocationsLoaded
         invocationHistoryComplete
         firstFailedInvocationId={
-          offline ? 'inv-close' : asleep ? 'inv-command' : props.scene === 'failed' ? 'inv-tests' : null
+          offline ? 'inv-close' : asleep ? 'inv-command' : props.scene === 'interrupted' ? 'inv-check' : props.scene === 'failed' ? 'inv-tests' : null
         }
         firstFailedInvocationResolution="resolved"
         selectedInvocationId={selected}
@@ -346,8 +423,8 @@ export function WorkflowRunSpecimen(
         view={view}
         onChangeView={setView}
         // The offline scene offers Run again exactly when the Run-again owner would: never while its Machine is away.
-        {...(offline && canStartWorkflowRunAgain({ run: data.run, canEdit: true, hasAcceptedContext: true,
-          machineReachable: !offline }) ? { onRunAgain: () => {} } : {})}
+        {...(offline && resolveWorkflowRunReuseAvailability({ run: data.run, canEdit: true, hasAcceptedContext: true,
+          machineReachable: !offline }).canRepeatExactly ? { onRunAgain: () => {} } : {})}
       />
     </View>
   );

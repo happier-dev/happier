@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import {
-    ActionApprovalRequestCreatedResultSchema,
     type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -33,7 +33,7 @@ export function classifyHomeActionOutcome(result: ActionExecuteResult, actionId?
             failure: homeDomainFailureFromActionFailure(result, actionId),
         });
     }
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
     if (approval.success) {
         return Object.freeze({
             kind: 'approval_pending' as const,

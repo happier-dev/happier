@@ -3,7 +3,7 @@ import { MachineLiveStreamReceiptV1Schema, isMachineLiveStreamTerminalReceiptV1,
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { Server, Socket } from 'socket.io';
-import tweetnacl from 'tweetnacl';
+import { verifyRouteGrantSignature, type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 import { resolveSocketMaxHttpBufferSizeFromEnv } from './transportBudget';
 import { getMachineInstallationSocketRoom } from '../socketRooms';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -67,11 +67,6 @@ type RelayIo = Pick<Server, 'to'> | Readonly<{
 }>;
 
 type RelayEmitter = Readonly<{ emit: (event: string, payload: unknown) => void }>;
-
-type RelayAuthorizationTrustRoot = Readonly<{
-    keyId: string;
-    publicKeyBase64Url: string;
-}>;
 
 const streamStateByKey = new Map<MachineLiveStreamKey, MachineLiveStreamRelayState>();
 const streamKeysByBrowserSessionId = new Map<string, Set<MachineLiveStreamKey>>();
@@ -440,25 +435,6 @@ function getFrameBytes(frame: MachineLiveStreamFrameV1): number {
     return frame.payloadSizeBytes;
 }
 
-function fromBase64Url(value: string): Uint8Array | null {
-    try {
-        return Buffer.from(value, 'base64url');
-    } catch {
-        return null;
-    }
-}
-
-function findRelayAuthorizationPublicKey(
-    trustRoots: readonly RelayAuthorizationTrustRoot[] | undefined,
-    keyId: string,
-): Uint8Array | null {
-    const root = trustRoots?.find((entry) => entry.keyId === keyId);
-    if (!root) return null;
-    const publicKey = fromBase64Url(root.publicKeyBase64Url);
-    if (!publicKey || publicKey.length !== tweetnacl.sign.publicKeyLength) return null;
-    return publicKey;
-}
-
 function canStartStream(input: Readonly<{
     userId: string;
     sourceMachineId: string;
@@ -604,7 +580,8 @@ function emitCapFailure(input: Readonly<{
 function validateRelayAuthorization(input: Readonly<{
     userId: string;
     startRequest: MachineLiveStreamStartRequestV1;
-    trustRoots?: readonly RelayAuthorizationTrustRoot[];
+    trustRoots?: readonly DirectRouteGrantTrustRoot[];
+    nowMs: number;
 }>): string | null {
     const authorization = input.startRequest.authorization;
     if (!authorization) return 'live_stream_authorization_required';
@@ -612,17 +589,13 @@ function validateRelayAuthorization(input: Readonly<{
     if (payload.accountId !== input.userId) return 'live_stream_authorization_mismatch';
     // Protocol's parsed StartRequest owns request/payload consistency, including the
     // personal source binding. Authenticate its issuer and principal before using its recipient.
-    const publicKey = findRelayAuthorizationPublicKey(input.trustRoots, authorization.signature.keyId);
-    if (!publicKey) return 'live_stream_authorization_unknown_key';
-    const signature = fromBase64Url(authorization.signature.valueBase64Url);
-    if (!signature || signature.length !== tweetnacl.sign.signatureLength) {
-        return 'live_stream_authorization_bad_signature';
-    }
-    const signingInput = Buffer.from(createMachineLiveStreamRelayAuthorizationSigningInputV1(payload), 'utf8');
-    if (!tweetnacl.sign.detached.verify(signingInput, signature, publicKey)) {
-        return 'live_stream_authorization_bad_signature';
-    }
-    return null;
+    const signed = verifyRouteGrantSignature({
+        signingInput: createMachineLiveStreamRelayAuthorizationSigningInputV1(payload),
+        signature: authorization.signature,
+        trustRoots: input.trustRoots ?? [],
+        nowMs: input.nowMs,
+    });
+    return signed.valid ? null : `live_stream_authorization_${signed.reasonCode}`;
 }
 
 function validateRelayAuthorizationTime(
@@ -870,7 +843,7 @@ function applyAckControl(input: Readonly<{
 type RelayControlContext = Readonly<{
     io: RelayIo;
     nowMs?: () => number;
-    relayAuthorizationTrustRoots?: readonly RelayAuthorizationTrustRoot[];
+    relayAuthorizationTrustRoots?: readonly DirectRouteGrantTrustRoot[];
     observability?: PeerMediationObservabilityEmitter;
 }>;
 
@@ -988,7 +961,7 @@ function handleStreamControl(input: Readonly<{
         }
         const nowMs = ctx.nowMs?.() ?? Date.now();
         const authorizationFailure = validateRelayAuthorization({
-            userId: state.userId, startRequest, trustRoots: ctx.relayAuthorizationTrustRoots,
+            userId: state.userId, startRequest, trustRoots: ctx.relayAuthorizationTrustRoots, nowMs,
         }) ?? (startRequest.authorization ? validateRelayAuthorizationTime(startRequest.authorization, nowMs) : null);
         if (authorizationFailure) {
             emitError(socket, authorizationFailure);
@@ -1193,7 +1166,7 @@ export function machineLiveStreamRelayHandler(
         readMachineAdmission?: (machineId: string) => ReturnType<typeof resolveMachineAdmission>;
         serverRoutedLiveStreamEnabled?: boolean;
         relayCaps?: MachineLiveStreamRelayCaps | null;
-        relayAuthorizationTrustRoots?: readonly RelayAuthorizationTrustRoot[];
+        relayAuthorizationTrustRoots?: readonly DirectRouteGrantTrustRoot[];
         relayWindowFrames?: number;
         relayWindowBytes?: number;
         socketMaxHttpBufferSize?: number;
@@ -1404,6 +1377,7 @@ export function machineLiveStreamRelayHandler(
                     userId,
                     startRequest,
                     trustRoots: ctx.relayAuthorizationTrustRoots,
+                    nowMs: ctx.nowMs?.() ?? Date.now(),
                 });
                 if (authorizationFailure) {
                     emitObservability({

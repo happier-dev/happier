@@ -18,7 +18,8 @@ export const METRIC_CHECK_STATES = ['mixed', 'story', 'fine', 'loading', 'unavai
 export type MetricChecksState = typeof METRIC_CHECK_STATES[number];
 
 const DAY = 86_400_000;
-export const MORNING = new Date(new Date().setHours(8, 0, 0, 0)).getTime();
+/** The last eight in the morning that has passed: before eight, today's looks would lie in the future. */
+export const MORNING = new Date(Date.now() - 8 * 3_600_000).setHours(8, 0, 0, 0);
 const SCOPE = Object.freeze({ serverId: 'specimen-server', accountId: 'specimen-account' });
 const PROJECTS: ReadonlyMap<string, string> = new Map([['shop', 'Little Kiln shop'], ['office', 'Office']]);
 const TRIGGER = { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null, timezone: 'Europe/Berlin' } } as unknown as MetricCheckRow['trigger'];
@@ -85,6 +86,7 @@ const ADDRESSES: readonly ManagedConfiguredCheckRow[] = projectSharedServiceChec
 
 const NO_CHECKS: readonly ManagedConfiguredCheckRow[] = [];
 const NOTHING = () => {};
+const NEVER_RETIRES = { scope: SCOPE, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 const REFUSED = async (): Promise<never> => { throw new WorkflowActionError({ rawCode: 'home_unreachable', message: 'You’re offline. Nothing was changed.' }); };
 
 export function MetricChecksSpecimen(props: Readonly<{ state: MetricChecksState; view: 'list' | 'cards' }>) {
@@ -96,18 +98,35 @@ export function MetricChecksSpecimen(props: Readonly<{ state: MetricChecksState;
     const next = changed.get(row.key);
     return next === null ? [] : [next === undefined ? row : { ...row, state: next }];
   }), [changed, source]);
-  const history = React.useMemo(() => new Map(source.map(({ row, readings }) => [row.key, readings])), [source]);
+  const [asked, setAsked] = React.useState<ReadonlyMap<string, MetricCheckReading>>(new Map());
+  const history = React.useMemo(() => new Map(source.map(({ row, readings }) => {
+    const now = asked.get(row.key);
+    return [row.key, now ? [...readings, now] : readings];
+  })), [asked, source]);
   const actions = React.useMemo((): MetricCheckRowActions => {
-    if (state === 'refused') return { open: REFUSED, pause: REFUSED, resume: REFUSED, stop: REFUSED };
-    const write = (key: string, next: MetricCheckRow['state'] | undefined) => setChanged((current) => {
+    if (state === 'refused') return { openDetails: NOTHING, open: REFUSED, pause: REFUSED, resume: REFUSED, stop: REFUSED,
+      checkNow: { accountLifetime: NEVER_RETIRES, canAsk: () => true, look: async () => { throw new WorkflowActionError({ rawCode: 'machine_offline', message: 'machine_offline' }); } } };
+    const write = (key: string, next: MetricCheckRow['state'] | null | undefined) => setChanged((current) => {
       const copy = new Map(current);
       if (next === undefined) copy.delete(key); else copy.set(key, next);
       return copy;
     });
-    return { open: async () => {}, pause: async (row, until) => write(row.key, { kind: 'paused', until }),
+    return { openDetails: NOTHING, open: async () => {}, pause: async (row, until) => write(row.key, { kind: 'paused', until }),
       resume: async (row) => write(row.key, UNKNOWN),
-      stop: async (row) => { write(row.key, { kind: 'stopped' }); return { undo: async () => write(row.key, row.state) }; } };
-  }, [state]);
+      stop: async (row) => {
+        if (history.get(row.key)?.length) {
+          write(row.key, { kind: 'stopped' });
+          return { kind: 'stopped' };
+        }
+        write(row.key, null);
+        return { kind: 'removed', undo: async () => write(row.key, undefined) };
+      },
+      checkNow: { accountLifetime: NEVER_RETIRES, canAsk: () => true, look: async (row) => {
+        await new Promise<void>((resolve) => { setTimeout(resolve, 1_500); });
+        const last = source.find((check) => check.row.key === row.key)?.readings.filter(({ value }) => value.kind === 'available').at(-1);
+        if (last) setAsked((current) => new Map(current).set(row.key, { ...last, runId: 'asked', at: Date.now(), state: 'fine' }));
+      } } };
+  }, [history, source, state]);
   const checks = state === 'none' ? NO_CHECKS : ADDRESSES;
   const filter = useMonitoringCheckFilter(checks, metrics, PROJECTS);
   const all = React.useMemo(() => metricCheckListRows(SCOPE, metrics, history), [history, metrics]);

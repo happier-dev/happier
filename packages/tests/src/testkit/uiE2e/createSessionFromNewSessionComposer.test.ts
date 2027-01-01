@@ -5,6 +5,9 @@ vi.mock('@playwright/test', () => ({
     async toBeEnabled() {
       if (locator.isEnabled && !await locator.isEnabled()) throw new Error('expected enabled locator');
     },
+    async toBeVisible() {
+      if (await locator.count() === 0) throw new Error('expected visible locator');
+    },
     async toHaveCount(expectedCount: number) {
       const actualCount = await locator.count();
       if (actualCount !== expectedCount) {
@@ -41,19 +44,50 @@ function createCountableLocator(params: Readonly<{
   };
 }
 
-const dockedOpenSelector = '[data-testid="new-session-docked-open"]:visible';
+type VisibleLocator = Readonly<{
+  count: () => Promise<number>;
+}>;
 
-// Model the visible composer element (textarea or contenteditable editor) at the
-// browser boundary while retaining each fixture's existing visibility and fill behavior.
+// Model only the Playwright locators used for the composer and docked Open action.
 function withVisibleComposerBoundary(page: {
   getByTestId: (testId: string) => unknown;
   locator: (selector: string) => unknown;
-}, openStartedSession?: { count: () => Promise<number>; first: () => { click: () => Promise<void> } }) {
+}, openStartedSession?: VisibleLocator & { first: () => { click: () => Promise<void> } }) {
   return {
     ...page,
-    locator: (selector: string) => selector === '[data-testid="new-session-composer-input"]:visible'
-      ? { first: () => page.getByTestId('new-session-composer-input') }
-      : selector === dockedOpenSelector ? openStartedSession ?? { count: async () => 0 } : page.locator(selector),
+    getByTestId(testId: string) {
+      if (testId === 'session-composer-input') {
+        return {
+          filter: () => ({
+            or: (other: VisibleLocator) => ({
+              first: () => ({
+                count: async () => await (page.getByTestId(testId) as VisibleLocator).count() || await other.count(),
+              }),
+            }),
+            first: () => {
+              const sessionComposer = page.getByTestId(testId) as VisibleLocator;
+              return {
+                count: sessionComposer.count,
+                isVisible: async () => await sessionComposer.count() > 0,
+              };
+            },
+          }),
+        };
+      }
+      if (testId === 'new-session-docked-open') {
+        return { filter: () => openStartedSession ?? { count: async () => 0 } };
+      }
+      return page.getByTestId(testId);
+    },
+    locator(selector: string) {
+      if (selector === '[data-testid="new-session-composer-input"]:visible') {
+        return { first: () => page.getByTestId('new-session-composer-input') };
+      }
+      if (selector === '[data-happy-popover-portal-host] [data-testid="new-session-machine-list"]:visible') {
+        return { count: async () => 0 };
+      }
+      return page.locator(selector);
+    },
   };
 }
 
@@ -262,7 +296,7 @@ describe('createSessionFromNewSessionComposer', () => {
           return {
             count: async (): Promise<number> => (machineChipVisible ? 1 : 0),
             click: machineChipClickSpy,
-            textContent: async () => (machineChipVisible ? 'leeroy-mbp' : ''),
+            textContent: async () => (machineChipVisible ? 'studio-mac' : ''),
           };
         }
         if (testId === 'new-session-composer-send') {
@@ -291,11 +325,6 @@ describe('createSessionFromNewSessionComposer', () => {
             first: () => ({
               count: async (): Promise<number> => 0,
             }),
-          };
-        }
-        if (selector === 'textarea[data-testid="session-composer-input"]:visible') {
-          return {
-            count: async (): Promise<number> => (sessionComposerVisible ? 1 : 0),
           };
         }
         if (selector === '[data-testid^="transcript-message-"]:not([data-testid*=":"])') {
@@ -448,17 +477,12 @@ describe('createSessionFromNewSessionComposer', () => {
             }),
           };
         }
-        if (selector === 'textarea[data-testid="session-composer-input"]:visible') {
-          return {
-            count: async (): Promise<number> => (sessionComposerVisible ? 1 : 0),
-          };
-        }
         throw new Error(`unexpected selector: ${selector}`);
       }),
       goto: vi.fn(async (url: string) => {
         currentUrl = url;
         if (url.endsWith('/new/pick/machine')) {
-          machineChipText = 'leeroy-mbp';
+          machineChipText = 'studio-mac';
           currentUrl = 'http://127.0.0.1:3000/new';
         }
       }),
@@ -563,11 +587,6 @@ describe('createSessionFromNewSessionComposer', () => {
             }),
           };
         }
-        if (selector === 'textarea[data-testid="session-composer-input"]:visible') {
-          return {
-            count: async (): Promise<number> => (sessionComposerVisible ? 1 : 0),
-          };
-        }
         throw new Error(`unexpected selector: ${selector}`);
       }),
       goto: vi.fn(async (url: string) => {
@@ -606,13 +625,16 @@ describe('createSessionFromNewSessionComposer', () => {
     let currentUrl = 'http://127.0.0.1:3000/new';
     let sessionComposerVisible = false;
     let machineClickable = false;
+    let machineSelected = false;
 
     const machineChipClickSpy = vi.fn(async () => {});
-    const machineClickSpy = vi.fn(async () => {
-      if (!machineClickable) {
+    // A forced click can resolve on a disabled row without selecting the Machine.
+    const machineClickSpy = vi.fn(async (options?: { force?: boolean }) => {
+      if (machineClickable) {
+        machineSelected = true;
+      } else if (!options?.force) {
         throw new Error('element is not enabled');
       }
-      machineClickable = true;
     });
     const sendClickSpy = vi.fn(async () => {
       currentUrl = 'http://127.0.0.1:3000/session/session-789';
@@ -661,11 +683,6 @@ describe('createSessionFromNewSessionComposer', () => {
             }),
           };
         }
-        if (selector === 'textarea[data-testid="session-composer-input"]:visible') {
-          return {
-            count: async (): Promise<number> => (sessionComposerVisible ? 1 : 0),
-          };
-        }
         throw new Error(`unexpected selector: ${selector}`);
       }),
       goto: vi.fn(async (url: string) => {
@@ -698,7 +715,7 @@ describe('createSessionFromNewSessionComposer', () => {
       sessionHref: 'http://127.0.0.1:3000/session/session-789',
     });
 
-    expect(machineClickSpy).toHaveBeenCalledTimes(5);
+    expect(machineSelected).toBe(true);
     expect(sendClickSpy).toHaveBeenCalledTimes(1);
     expect(inputFillSpy).toHaveBeenCalledWith('wait for enabled machine');
   });
@@ -758,11 +775,6 @@ describe('createSessionFromNewSessionComposer', () => {
             }),
           };
         }
-        if (selector === 'textarea[data-testid="session-composer-input"]:visible') {
-          return {
-            count: async (): Promise<number> => 0,
-          };
-        }
         throw new Error(`unexpected selector: ${selector}`);
       }),
       goto: vi.fn(async (url: string) => {
@@ -811,7 +823,9 @@ describe('createSessionFromNewSessionComposer', () => {
         }
         if (testId === 'session-composer-input') {
           return {
-            count: async (): Promise<number> => 0,
+            count: async (): Promise<number> => {
+              throw new Error('Target page, context or browser has been closed');
+            },
           };
         }
         if (testId === 'agent-input-machine-chip') {
@@ -842,13 +856,6 @@ describe('createSessionFromNewSessionComposer', () => {
             first: () => ({
               count: async (): Promise<number> => 1,
             }),
-          };
-        }
-        if (selector === 'textarea[data-testid="session-composer-input"]:visible') {
-          return {
-            count: async (): Promise<number> => {
-              throw new Error('Target page, context or browser has been closed');
-            },
           };
         }
         throw new Error(`unexpected selector: ${selector}`);

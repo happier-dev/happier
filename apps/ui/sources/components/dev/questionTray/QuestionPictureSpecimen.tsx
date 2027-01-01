@@ -2,15 +2,18 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import type { Question, QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { QuestionFields, QuestionNoteField } from '@/components/tools/renderers/workflow/QuestionFields';
+import { QuestionProjectKeyChoice, QuestionProjectKeyControls } from '@/components/tools/renderers/workflow/QuestionProjectKeyRow';
 import { QuestionHeldProposal, QuestionPageCard } from '@/components/tools/renderers/workflow/QuestionPageCard';
 import { QuestionPicture } from '@/components/tools/renderers/workflow/QuestionPicture';
 import type { QuestionFormState } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { t } from '@/text';
 
-export const QUESTION_PICTURE_SCENES = ['pictures', 'picturesProminent', 'picturesListed', 'picturesMixed', 'picturesLoading', 'picturesUnavailable', 'subject', 'subjectUnavailable', 'page', 'pageHeld', 'pageUnavailable'] as const;
+export const QUESTION_PICTURE_SCENES = ['pictures', 'picturesProminent', 'picturesListed', 'picturesMixed', 'picturesLoading', 'picturesUnavailable', 'subject', 'subjectUnavailable', 'page', 'pageHeld', 'pageUnavailable', 'key', 'keyReplaces', 'keyUndeclared', 'keyApproval', 'keyNotGiven', 'keyColleague'] as const;
 export type QuestionPictureScene = (typeof QUESTION_PICTURE_SCENES)[number];
 
 const svg = (body: string, width = 640, height = 400) =>
@@ -48,6 +51,13 @@ const START_PAGE: Question = {
   freeform: { inputMode: 'multiLine', whitespace: 'trim', allowEmpty: false },
   page: { artifactId: 'order', bodyVersion: 1, description: 'Six pictures of the start page to put in order' },
 };
+const SHOP_KEY: Question = {
+  canonical: true, answerKey: 'key', question: 'Can I have the key for the shop’s list of products?', multiSelect: false, required: true, selection: 'single',
+  options: [
+    { answerValue: 'give', label: 'The key for the shop’s list of products', description: '“Show the basket” reads prices with it.' },
+    { answerValue: 'without', label: 'Go on without prices', description: 'The basket shows no sums until then.' },
+  ],
+};
 const NO_FORM: QuestionFormState = { selections: new Map(), freeformAnswers: new Map(), notes: new Map(), busy: false, outcome: null };
 const noop = () => {};
 
@@ -57,7 +67,21 @@ export function QuestionPictureSpecimen(props: Readonly<{ scene: QuestionPicture
   const paged = scene.startsWith('page');
   const [form, setForm] = React.useState<QuestionFormState>(() => paged
     ? { ...NO_FORM, freeformAnswers: new Map([[0, scene === 'pageHeld' ? 'Tall vase first, the rest as it was.' : scene === 'page' ? ORDER : '']]) }
-    : { ...NO_FORM, selections: new Map([[0, new Set([0])]]) });
+    : scene.startsWith('key') ? NO_FORM : { ...NO_FORM, selections: new Map([[0, new Set([0])]]) });
+  const [key, setKey] = React.useState('');
+  const keyed = scene.startsWith('key');
+  const again = scene === 'keyNotGiven';
+  const project = 'Little Kiln';
+  const keyRow = keyed ? { choiceIndex: 0, row: scene === 'keyColleague'
+    ? <QuestionProjectKeyChoice choice={SHOP_KEY.options[0]!} choiceIndex={0} note={t('tools.askUserQuestion.projectKey.ownerAdds')} />
+    : <QuestionProjectKeyChoice choice={SHOP_KEY.options[0]!} choiceIndex={0} note={t('tools.askUserQuestion.projectKey.use', { project })}
+        caution={scene === 'keyUndeclared' ? t('tools.askUserQuestion.projectKey.undeclared', { project, name: 'SHOP_API_KEY' })
+          : scene === 'keyReplaces' ? t('tools.askUserQuestion.projectKey.replaces', { project, name: 'SHOP_API_KEY' }) : null}
+        waiting={scene === 'keyApproval' ? <ActionApprovalPendingNotice presentation="line" message={t('approvals.waitingForYou')} onOpenApproval={noop} /> : null}
+        failure={again ? t('tools.askUserQuestion.projectKey.notGiven', { project }) : null}>
+        <QuestionProjectKeyControls label={SHOP_KEY.options[0]!.label} value={key} onChangeText={setKey} again={again} busy={false} editable={scene !== 'keyApproval'}
+          ready={again || (scene !== 'keyApproval' && key.trim() !== '')} onKeep={noop} />
+      </QuestionProjectKeyChoice> } : null;
   const picturePhase = scene === 'picturesLoading' ? 'loading' : scene === 'picturesUnavailable' || scene === 'subjectUnavailable' ? 'unavailable' : 'ready';
   const drawPicture = (picture: QuestionArtifactReference, role: 'choice' | 'subject', testID: string) => (
     <QuestionPicture role={role} testID={testID} picture={{ description: picture.description, phase: picturePhase,
@@ -67,8 +91,9 @@ export function QuestionPictureSpecimen(props: Readonly<{ scene: QuestionPicture
     <ScrollView style={styles.page} contentContainerStyle={styles.content} testID="dev-question-picture">
       <View style={styles.column}>
         <QuestionFields
-          questions={paged ? [START_PAGE] : scene.startsWith('subject') ? [NORWAY] : [PRICES]}
+          questions={paged ? [START_PAGE] : keyed ? [SHOP_KEY] : scene.startsWith('subject') ? [NORWAY] : [PRICES]}
           form={form}
+          ownRow={keyRow}
           canInteract
           prominent={scene === 'picturesProminent'}
           listed={scene === 'picturesListed'}

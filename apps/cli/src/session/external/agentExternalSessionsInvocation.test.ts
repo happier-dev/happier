@@ -2602,6 +2602,46 @@ describe('bounded Agent External Sessions invocation', () => {
         expect(observed.mock.calls.at(-1)?.[1]).toMatchObject({ cursor: 'native-tail' });
     });
 
+    it('accepts a source-bound secure refresh tail after a replacement occurrence', async () => {
+        const original = createWrapper({
+            contribution: contributionWith(() => ({
+                ok: true,
+                value: { items: [], nextCursor: null, tailCursor: 'native-tail' },
+            })),
+        });
+        const page = await original.pageTranscript(requestFor('pageTranscript'));
+        if (!page.ok || !page.value.tailCursor) throw new Error('Expected a qualified tail cursor');
+
+        const replacement = createBoundedAgentExternalSessionsContribution({
+            contribution: contributionWith((method, request) => (
+                method === 'readAfterTranscript' && 'cursor' in request && request.cursor === 'native-tail'
+                    ? successFor(method)
+                    : { ok: false, code: 'invalid_request', retryable: false }
+            )),
+            identity: { ...identity, occurrenceId: 'occurrence-8' },
+            isCurrent: () => true,
+            retirementSignal: new AbortController().signal,
+            createInvocationExec: async () => unavailableInvocationExec,
+        });
+        const read = { ...requestFor('readAfterTranscript'), cursor: page.value.tailCursor };
+        const refused = { ok: false, code: 'invalid_request', retryable: false };
+        await expect(replacement.readAfterTranscript(read)).resolves.toEqual(refused);
+
+        const admitted = { ...read, secureRefreshCursor: true as const };
+        await expect(replacement.readAfterTranscript({
+            ...admitted,
+            source: { kind: 'fixture', root: '/different' },
+        })).resolves.toEqual(refused);
+        await expect(replacement.readAfterTranscript({
+            ...admitted,
+            remoteSessionId: 'remote-2',
+        })).resolves.toEqual(refused);
+        await expect(replacement.readAfterTranscript(admitted)).resolves.toEqual({
+            ok: true,
+            value: { outcome: 'already_current' },
+        });
+    });
+
     it('continues a Devin Cloud Page through ReadAfter without admitting the Page cursor on that method', async () => {
         const { devinExternalSessionsContribution } = await import('../../../../../packages/plugins/devin/src/agent/externalSessions/contribution');
         const cloudSource = { kind: 'devinCloud', accountId: 'selected-account' };

@@ -8,7 +8,7 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { RequesterAccountActionCustody } from '../sessionEncryption/requesterAccountActionProjection';
-import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
+import type { PrepareAgentIsolationMember, ResolvedAgentIsolationMemberPlacement } from '../spawn/prepareDaemonAgentIsolationIdentity';
 import { selectHostRequesterExecutionIdentity, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext,
   type HostRequesterExecutionIdentity, type HostRequesterExecutionIdentityInput, isHostAgentIsolationPolicyUnread,
   refuseIsolationNotReady } from './agentIsolationLaunchPolicy';
@@ -159,7 +159,7 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
     }> }> | null | undefined,
     lifetimeSignal: AbortSignal,
     accountSourceInput?: SessionAgentIsolationAccountSource | ((signal: AbortSignal) => Promise<SessionAgentIsolationAccountSource | undefined>),
-  ): PrepareAgentIsolationMember => async input => {
+  ): PrepareAgentIsolationMember => bindSessionNativeIdentityPreparation(async input => {
     const signal = input.signal ? AbortSignal.any([lifetimeSignal, input.signal]) : lifetimeSignal;
     signal.throwIfAborted();
     const birth = requester?.bootstrap;
@@ -175,7 +175,9 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
       }
       // Both native placements retain the admitted Account source. A missing
       // historical Session requester never becomes focused-Account authority.
-      if (!isolationEnabled) return undefined;
+      if (!isolationEnabled) {
+        return { placement: 'daemon', prepare: async () => { signal.throwIfAborted(); return undefined; } };
+      }
       const accountSource = typeof accountSourceInput === 'function' ? await accountSourceInput(signal) : accountSourceInput;
       if (!accountSource || accountSource.origin.machineId !== options.machineId
         || !accountSource.origin.serverIdentityId) throw new PluginError({ code: 'agent_isolation_unavailable',
@@ -223,11 +225,18 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
     }
     if (identity.kind !== 'isolated') throw new PluginError({ code: 'agent_isolation_unavailable',
       message: 'Retained Session requester is unavailable', retryable: false });
-    return await prepareAdmittedSessionNativeIdentity({
+    return resolveAdmittedSessionNativePlacement({
       identity, homeServerIdentityId, agentIsolation: options.agentIsolation, policy, signal,
       requesterMachineRole: birth?.savedSecretOperationContext.machineAdmission?.role,
     });
-  };
+  });
+}
+
+function bindSessionNativeIdentityPreparation(
+  resolvePlacement: NonNullable<PrepareAgentIsolationMember['resolvePlacement']>,
+): PrepareAgentIsolationMember {
+  const prepare: PrepareAgentIsolationMember = async input => (await resolvePlacement(input)).prepare();
+  return Object.assign(prepare, { resolvePlacement });
 }
 
 export async function readSessionAgentIsolationPolicy(agentIsolation: HostAgentIsolationLaunchContext | undefined, signal: AbortSignal) {
@@ -240,25 +249,34 @@ export async function readSessionAgentIsolationPolicy(agentIsolation: HostAgentI
   return policy;
 }
 
-/** Session birth and a Run's directory effect consume the same native placement. */
-export async function prepareAdmittedSessionNativeIdentity(input: Readonly<{
+type AdmittedSessionNativeIdentityInput = Readonly<{
   identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   homeServerIdentityId: string;
   agentIsolation?: HostAgentIsolationLaunchContext;
   policy: Awaited<ReturnType<typeof readSessionAgentIsolationPolicy>>;
   signal: AbortSignal;
   requesterMachineRole?: MachineAccessRoleV1;
-}>): Promise<PreparedRequesterNativeIdentity | undefined> {
+}>;
+
+function resolveAdmittedSessionNativePlacement(input: AdmittedSessionNativeIdentityInput): ResolvedAgentIsolationMemberPlacement {
   const { identity, homeServerIdentityId, agentIsolation, policy, signal, requesterMachineRole } = input;
   const placement = resolveHostRequesterAgentPlacementForHost({ identity, snapshot: policy });
-  if (placement === 'daemon') return undefined;
-  const requesterIdentity = { ...identity, homeServerIdentityId };
-  if (placement === 'sharedAgent') {
-    return { kind: 'sharedAgent', requesterIdentity,
-      ...await prepareSharedAgentNativeIdentity(agentIsolation, identity, signal) };
-  }
-  if (!agentIsolation?.prepareMember) throw new PluginError({ code: 'agent_isolation_unavailable',
-    message: 'Requester native setup is unavailable', retryable: false });
-  const native = await agentIsolation.prepareMember({ requesterIdentity, signal, requesterMachineRole });
-  return { kind: 'member', requesterIdentity, snapshot: policy, identity: native.identity, daemonObservation: native.daemonObservation };
+  return { placement, prepare: async () => {
+    signal.throwIfAborted();
+    if (placement === 'daemon') return undefined;
+    const requesterIdentity = { ...identity, homeServerIdentityId };
+    if (placement === 'sharedAgent') {
+      return { kind: 'sharedAgent', requesterIdentity,
+        ...await prepareSharedAgentNativeIdentity(agentIsolation, identity, signal) };
+    }
+    if (!agentIsolation?.prepareMember) throw new PluginError({ code: 'agent_isolation_unavailable',
+      message: 'Requester native setup is unavailable', retryable: false });
+    const native = await agentIsolation.prepareMember({ requesterIdentity, signal, requesterMachineRole });
+    return { kind: 'member', requesterIdentity, snapshot: policy, identity: native.identity, daemonObservation: native.daemonObservation };
+  } };
+}
+
+/** Session birth and a Run's directory effect consume the same native placement. */
+export async function prepareAdmittedSessionNativeIdentity(input: AdmittedSessionNativeIdentityInput): Promise<PreparedRequesterNativeIdentity | undefined> {
+  return resolveAdmittedSessionNativePlacement(input).prepare();
 }

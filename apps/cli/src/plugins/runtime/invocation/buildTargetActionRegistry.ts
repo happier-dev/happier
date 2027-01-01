@@ -5,9 +5,10 @@ import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deploymen
 import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { createDeploymentTargetRoleExecEnvironmentForHost } from '@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost';
 import { readPluginInvocationRequester, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
+import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createActionPurposeBindingAdmission, type ExecuteTeamCredentialBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveActivationTargetRegistrationRights } from '../lifecycle/activation/targets';
@@ -38,6 +39,7 @@ import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import {
     createTargetActionInvocationRegistry,
     type TargetActionDefinition,
+    type DesignBuildHostScope,
     type TargetActionInvocationRegistration,
 } from './targetActionRegistry';
 import {
@@ -70,8 +72,8 @@ import type {
 import type { ActionHandler, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
 import { createAccountInvocationContext } from './createAccountInvocationContext';
-import { readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
-import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
+import { readPluginActionApprovalPreparer, readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
+import type { DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
 import { admitDeploymentTargetCredentialPrincipalForHost } from '@/deployments/targets/admitDeploymentTargetCredentialPrincipalForHost';
 import {
     DeploymentTargetCredentialPrincipalV1Schema,
@@ -81,14 +83,26 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { resolveRegistryConnectedAccountActionCredentialPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
-import { createDeploymentTargetRoleSourceAdmissionForHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
-import { createDeploymentTargetRoleWorkloadBindingForHost } from '@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost';
 import { readHostReviewedChildOperationV1, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WorkflowTriggerFixedReadReviewV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+
+type BindingSnapshot = Awaited<ReturnType<typeof resolveRegistryConnectedAccountActionPurposeBindingSnapshot>>;
+
+function requireReviewedFixedReadAccount(snapshot: BindingSnapshot) {
+    if ('status' in snapshot) throw new PluginError({ code: snapshot.code, message: snapshot.message });
+    const [selection] = snapshot.bindingSelections ?? [];
+    if (!selection?.reviewedAccount || snapshot.bindingSelections?.length !== 1 || snapshot.purposes.length !== 1
+        || snapshot.teamResourceSelections?.length || snapshot.accountSelections?.length || snapshot.directMaterialOrigins?.length) {
+        throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+    }
+    return selection.reviewedAccount;
+}
 
 type TargetRegistration = Readonly<{
     pluginId: string;
@@ -166,7 +180,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     /** Authenticated scope captured by the Account runtime; absent is unavailable. */
     readAccountScope?(signal: AbortSignal): Promise<PluginAccountActionContext['accountScope']>;
     bindCanvasEditDecision?(context: ActionExecutorContext): PluginAccountActionContext['services']['decideCanvasEditProposal'];
-    bindDesignBuilds?(context: ActionExecutorContext, invocation: PluginInvocationContext): PluginAccountActionContext['services']['designBuilds'];
+    prepareDesignBuildAudience?: Parameters<typeof createTargetActionInvocationRegistry>[0]['prepareDesignBuildAudience'];
+    bindDesignBuilds?(context: ActionExecutorContext, invocation: PluginInvocationContext, hostScope?: DesignBuildHostScope): PluginAccountActionContext['services']['designBuilds'];
     /** The same runtime-owned Resource reader used by Action options discovery. */
     readRuntimeRegistry?(): (Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'readUiResource'>
         & Partial<Pick<ResolvedExecutablePluginRuntimeRegistry, 'projectManagedServices'>>) | null;
@@ -189,6 +204,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     resolveHostBinding: ResolveTargetActionHostBinding;
     resolveHostPolicy: ResolveTargetActionHostPolicy;
     createServices: CreatePluginInvocationServices;
+    readLocalObservationAccount?: Parameters<typeof createTargetActionInvocationRegistry>[0]['readLocalObservationAccount'];
     readCurrentTargetedDeclarations?(pluginId: string, signal?: AbortSignal,
         resolveMachine?: PluginInvocationServicesSeed['resolveAccountSourceMachine']): Promise<import('@happier-dev/cli-common/plugins/registration').TargetedContributionManifestSnapshot>;
     createAccountSourceMachineResolver?(seed: PluginInvocationServicesSeed): PluginInvocationServicesSeed['resolveAccountSourceMachine'];
@@ -218,12 +234,16 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     bindAutomationEventWatcherRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindAutomationEventWatcherRead'];
     bindPreviewSourceRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindPreviewSourceRead'];
     resolveOptionalAccess?: ResolveRegistryConnectedAccountOptionalAccess;
+    executeTeamCredentialBrokerAction?: ExecuteTeamCredentialBrokerAction;
     /** Captured invocation custody, never ambient daemon credential fallback. */
     readDeploymentTargetRoleAdmissionHost?(context: import('@happier-dev/protocol').ActionExecutorContext):
         Promise<DeploymentTargetRoleAdmissionHost | null>;
     resolveEnvironmentApprovalScope?: import('@happier-dev/protocol').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     readMachineLocalDatabaseAgentLevel: Parameters<typeof createTargetActionInvocationRegistry>[0]['readMachineLocalDatabaseAgentLevel'];
 }>) {
+    const admitBrokeredPurpose = params.executeTeamCredentialBrokerAction && createActionPurposeBindingAdmission({
+        executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction,
+    });
     const expectedActions = params.contributes.activationTargets.flatMap((target) => (
         deriveActivationTargetRegistrationRights(target).flatMap((right) => right.family === 'actions'
             ? [{ pluginId: target.pluginId, localId: right.localId }]
@@ -296,6 +316,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const inputParser = readPluginActionInputParser(capturedHandler);
             const resultParser = readPluginActionResultParser(capturedHandler);
             const observeRead = readPluginActionReadObserver(capturedHandler);
+            const prepareApproval = readPluginActionApprovalPreparer(capturedHandler);
             const occurrenceId = params.readCurrentPluginOccurrenceId?.(entry.pluginId);
             const sourceCustody = params.readCurrentPluginSourceCustody?.(entry.pluginId);
             const secretInputs = readTargetActionSecretInputs(actionDefinition,
@@ -303,7 +324,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             if (occurrenceId == null || occurrenceId !== entry.occurrenceId || sourceCustody == null) {
                 throw new Error(`Target action '${entry.pluginId}/actions/${entry.registration.localId}' lacks host-stamped occurrence or source custody`);
             }
-            const invokeDefault: TargetActionInvocationRegistration['handler'] = async (input, context, admitted) => {
+            const invokeDefault: TargetActionInvocationRegistration['handler'] = async (input, context, admitted, designBuildScope) => {
                 const { authorization, bootstrap } = readPluginInvocationRequester(admitted);
                 const sent = readRequestPluginData(authorization, bootstrap)
                     .find(({ pluginId }) => pluginId === entry.pluginId);
@@ -312,7 +333,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     params.readAccountScope, actionDefinition.execution.target === 'account' && admitted
                         ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
                     actionDefinition.execution.target === 'account' && admitted
-                        ? params.bindDesignBuilds?.({ ...admitted, signal: context.signal }, context) : undefined,
+                        ? params.bindDesignBuilds?.({ ...admitted, signal: context.signal }, context, designBuildScope) : undefined,
                 );
             };
             expectedActionKeys.delete(`${entry.pluginId}\u0000${entry.registration.localId}`);
@@ -329,6 +350,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ...readAdmittedTargetDefinition(admittedTarget),
                     ...secretInputs,
                 },
+                ...(prepareApproval === undefined ? {} : { prepareApproval: (input: JsonValue, context: PluginInvocationContext): unknown =>
+                    Reflect.apply(prepareApproval, undefined, [input, context]) }),
                 ...(inputParser === undefined ? {} : { inputParser }),
                 ...(resultParser === undefined ? {} : { resultParser }),
                 ...(observeRead === undefined ? {} : { observeRead: (async (input, invalidate, context) =>
@@ -422,6 +445,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             : {}),
         resolveAuthorizationFacts: params.resolveAuthorizationFacts,
         resolveHostBinding: params.resolveHostBinding,
+        readLocalObservationAccount: params.readLocalObservationAccount,
         createServices: (seed, ...args) => {
             const resolveAccountSourceMachine = params.createAccountSourceMachineResolver?.(seed);
             return params.createServices({ ...seed,
@@ -430,6 +454,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     params.readCurrentTargetedDeclarations!(seed.plugin.id, signal, resolveAccountSourceMachine) } : {}),
             }, ...args);
         },
+        ...(params.prepareDesignBuildAudience ? { prepareDesignBuildAudience: params.prepareDesignBuildAudience } : {}),
         ...(params.prepareInvocationServices ? { prepareInvocationServices: params.prepareInvocationServices } : {}),
         ...(params.beginDiagnosticScope
             ? { beginDiagnosticScope: params.beginDiagnosticScope }
@@ -458,6 +483,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const definition = contribution?.definition;
             const roles = contribution?.admittedTarget?.deploymentTargetRoles;
             const draftCredentialBinding = definition?.connectedAccountPurposeBindings?.find(binding => binding.path === 'credentialRef');
+            let admitBrokeredDraftOptions: DeploymentTargetRoleAdmissionHost['admitActionOptions'];
             let admittedPurposeTarget: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeBindingTargetV1 | undefined;
             let admittedTeamPrincipal: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }> | undefined;
             let admittedPlatformOperation: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }> | undefined;
@@ -559,7 +585,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     if (!input.isCurrent()) return { status: 'unavailable', code: 'input_type_retired', message: 'Input invocation is retired' };
                 }
                 return admittedTeamPrincipal
-                    ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal }
+                    ? { status: 'admitted' as const, connectedAccountTeamPrincipal: admittedTeamPrincipal,
+                        ...(input.brokeredGrant.deploymentSource ? { deploymentSource: input.brokeredGrant.deploymentSource } : {}) }
                     : null;
             } else if (roles?.length) {
                 const unavailable = (code = 'deployment_target_role_unavailable') => ({
@@ -575,8 +602,12 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 const executionTarget = contribution?.admittedTarget?.declaration.execution.target;
                 if (executionTarget !== 'account' && executionTarget !== 'daemon') return unavailable();
                 try {
+                    const { admitDeploymentTargetRoleForHost } = await import('@/deployments/targets/admitDeploymentTargetRoleForHost');
                     const admitted = await admitDeploymentTargetRoleForHost({ pluginId: input.pluginId, localId: input.localId,
                         bindings: roles, deploymentTargets: params.contributes.deploymentTargets, executionTarget, input: input.input, context, purposeAuthorization }, host);
+                    const { createDeploymentTargetRoleSourceAdmissionForHost } = await import('@/deployments/targets/createDeploymentTargetRoleAdmissionHost');
+                    const { createDeploymentTargetRoleExecEnvironmentForHost } = await import('@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost');
+                    const { createDeploymentTargetRoleWorkloadBindingForHost } = await import('@/deployments/targets/createDeploymentTargetRoleWorkloadBindingForHost');
                     branchEffect = admitted.branchEffect;
                     if (admitted.runDataRemoval) {
                         const removal = admitted.runDataRemoval;
@@ -651,9 +682,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         });
                     }
                     if (admitted.kind === 'account') admittedPurposeTarget = admitted.target;
-                    else admittedTeamPrincipal = admitted;
-                    admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
-                    if (admittedTeamPrincipal && !admittedPurposeRuntime) return unavailable('deployment_target_role_unavailable');
+                    else {
+                        admittedTeamPrincipal = admitted;
+                        if (admitted.selection.deliveryMode === 'brokered') admitBrokeredDraftOptions = host.admitActionOptions;
+                    }
+                    const root = input.approvalContext?.externalActionExecutionAuthorization?.binding;
+                    const scopedBroker = root && readRestrictedDeploymentTeamPickerV1(root) && admitBrokeredPurpose;
+                    if (!scopedBroker) admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
+                    if (admittedTeamPrincipal && !admittedPurposeRuntime && !scopedBroker) return unavailable('deployment_target_role_unavailable');
                 } catch (error) {
                     if (input.signal.aborted) throw error;
                     if (isPluginError(error)) throw error;
@@ -682,14 +718,21 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     const pages: InputOption[] = [];
                     let cursor: string | undefined;
                     do {
-                        const resolved = await resolveInputTypeOptions({ deps: inputTypeDeps, ctx: context, identity: field.inputType,
-                            query: { draftInput: isRecord(input.input) ? input.input : undefined, fieldPath: field.path, ...(cursor === undefined ? {} : { cursor }) },
-                            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-                            readFailure: result => {
-                                const parsed = ActionExecuteFailureSchema.safeParse(result);
-                                return parsed.success ? parsed.data : null;
-                            },
-                        });
+                        const query = { draftInput: isRecord(input.input) ? input.input : undefined,
+                            fieldPath: field.path, ...(cursor === undefined ? {} : { cursor }) };
+                        // A reviewed write cannot authorize its independent picker Resource read.
+                        const read = admitBrokeredDraftOptions ? await admitBrokeredDraftOptions({
+                            actionId: formatQualifiedPluginActionId(identity), ...query,
+                        }) : { ok: true as const, context };
+                        const resolved = read.ok
+                            ? await resolveInputTypeOptions({ deps: inputTypeDeps, ctx: read.context, identity: field.inputType,
+                                query, ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                                readFailure: result => {
+                                    const parsed = ActionExecuteFailureSchema.safeParse(result);
+                                    return parsed.success ? parsed.data : null;
+                                },
+                            })
+                            : read;
                         if (!resolved.ok) {
                             const details = StrictJsonValueSchema.safeParse(resolved.details);
                             return {
@@ -761,6 +804,15 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
         },
         bindConnectedAccountActionOperation: async (input) => {
             const actionFormConnectedAccounts = input.admittedPurposeRuntime ?? params.actionFormConnectedAccounts;
+            const actionId = formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: input.localId });
+            const parent = readHostReviewedChildOperationV1(input.approvalContext, actionId, input.input)?.parent;
+            const review = parent?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || parent?.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+                ? WorkflowTriggerFixedReadReviewV1Schema.safeParse(parent.input.fixedReadReview) : undefined;
+            const expected = review?.success ? review.data.steps.find(step =>
+                step.actionId === actionId && sameStrictJsonValue(step.input, input.input))?.connectedAccount : undefined;
+            if (review?.success && (!expected || input.requesterAccountId !== expected.ownerAccountId)) {
+                throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+            }
             const selectedPurposes = input.approvalContext?.invocationServices?.connectedAccountPurposeBindingSelection;
             const captured = selectedPurposes ? captureConnectedAccountInvocationPurposeBinding({
                 ...selectedPurposes, identity: { pluginId: input.pluginId, localId: input.localId },
@@ -787,6 +839,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     : {}),
                 ...(actionFormConnectedAccounts ? { actionFormConnectedAccounts } : {}),
                 ...(input.admittedPurposeBindings ? { admittedBindings: input.admittedPurposeBindings } : {}),
+                ...(expected ? { preserveSelectedAccountRefusal: true as const } : {}),
                 ...(params.resolveAutomationEventHistoryGapSource
                     ? {
                         resolveAutomationEventHistoryGapSource:
@@ -796,6 +849,12 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 signal: input.signal,
                 isCurrent: input.isCurrent,
             });
+            if (expected) {
+                const selected = requireReviewedFixedReadAccount(snapshot);
+                if (!sameStrictJsonValue(expected, selected)) {
+                    throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
+                }
+            }
             if ('status' in snapshot) return snapshot;
             if (snapshot.purposes.length === 0) {
                 return input.admittedPurposeRuntime
@@ -840,12 +899,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 const authorization = context?.externalActionExecutionAuthorization;
                 const resolveRequestHeaders = createExternalActionRequesterServerRequestHeaders(context);
                 const expectedRequesterAccountId = input.approvalContext?.runtimeAccountId;
-                if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
+                const admitPurpose = authorization && readRestrictedDeploymentTeamPickerV1(authorization.binding)
+                    ? admitBrokeredPurpose : actionFormConnectedAccounts?.admitActionPurposeBindings;
+                if (!admitPurpose || !authorization || !resolveRequestHeaders
                     || (expectedRequesterAccountId !== undefined && authorization.binding.accountId !== expectedRequesterAccountId)) {
                     return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
                         message: 'The selected shared credential requires an admitted Action' });
                 }
-                const admission = await actionFormConnectedAccounts.admitActionPurposeBindings({
+                const admission = await admitPurpose({
                     subject: { kind: 'action_operation', operationId: authorization.binding.requestId,
                         actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: input.localId }),
                         pluginVersion: input.pluginVersion, consumer: { pluginId: input.pluginId, localId: input.localId },

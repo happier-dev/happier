@@ -5,7 +5,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { admitAccountActionInvokeConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { readPluginActionApprovalScopeSubjectKindV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
-import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { ActionDefinitionV1Schema, projectContributedActionCatalogText } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ActionDefinitionV1 } from '@happier-dev/protocol';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -41,19 +41,25 @@ import type { AdmittedManagedProviderOperationExecutionRequest } from './managed
 import { projectContributedActionFailure } from './contributedActionFailure';
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowActionAdmission';
+import { projectPluginInvocationCaller } from '../services/actionCaller';
 import { logger } from '@/ui/logger';
 
 const admittedProjectedActionDefinitions = new WeakSet<ActionDefinitionV1>();
 
 function projectDefinition(definition: ResolvedActionDefinition, identity: NonNullable<ResolvedActionContribution['identity']>,
-  subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[]): ActionDefinitionV1 {
+  subjectKinds: readonly PluginAutomationSubjectKindDeclarationV1[],
+  authored?: ResolvedActionContribution['localizedPresentation']): ActionDefinitionV1 {
   const kind = readPluginActionApprovalScopeSubjectKindV1({ declaration: definition.approvalScope, pluginId: identity.pluginId, subjectKinds });
   const execution = PluginActionExecutionV2Schema.safeParse(definition.execution);
+  const localizedApprovalText = authored ? projectContributedActionCatalogText(authored) : undefined;
   const projected = {
     kindVersion: definition.kindVersion,
     id: formatQualifiedPluginActionId(identity),
     title: definition.title,
     description: definition.description,
+    ...(localizedApprovalText ? { localizedApprovalText } : {}),
+    ...(definition.confirmVerb === undefined ? {} : { confirmVerb: definition.confirmVerb }),
+    ...(definition.confirmation === undefined ? {} : { confirmation: definition.confirmation }),
     safety: definition.safety,
     placements: definition.placements,
     slash: definition.slash,
@@ -92,7 +98,7 @@ export function projectDaemonContributedActionDefinition(
 ): ActionDefinitionV1 {
   const identity = { pluginId: manifest.id, localId: declaration.id };
   return projectDefinition(toActionDefinition(declaration), identity,
-    manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })));
+    manifest.contributes.subjectKinds.map(definition => ({ pluginId: manifest.id, definition })), declaration);
 }
 
 export function readContributedActionInvocationSurface(surface: string | null | undefined): PluginActionSurface | null {
@@ -142,6 +148,8 @@ function projectExternalActionContext(
     ...(credential ? { externalActionCredential: credential } : {}),
     externalActionExecutionAuthorization: authorization,
     externalActionTarget: target,
+    ...(context.prepareNestedApprovalKeyEvidence
+      ? { prepareNestedApprovalKeyEvidence: context.prepareNestedApprovalKeyEvidence } : {}),
     ...(signer ? { signExternalActionApprovalInput: signer } : {}),
     ...(context.mountedSelectedActionInput?.prepareResourceWatch
       ? { prepareSelectedResourceWatch: context.mountedSelectedActionInput.prepareResourceWatch } : {}),
@@ -153,17 +161,20 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
   daemonHoldsApprovalWaiter?: true;
   /** Constraints already admitted by a containing SDK call, across execution realms. */
   inheritedInvocation?: Pick<Parameters<typeof import('./executeContributedAction').executeContributedAction>[0],
-    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation'> & Readonly<{
+    'requiredDangerLevel' | 'requiredReadOnly' | 'resourceSessionId' | 'readObservation' | 'inheritedTargetedOperation' | 'presentUserIntent'> & Readonly<{
       /** Existing originating request identity, diagnostic only. */
       operationRequestId?: string;
       /** Immediate host-stamped caller retained across an Account execution hop. */
       caller?: PluginInvocationCaller;
+      /** An Account Action's step runs on its target's plugin surface, whatever surface started the parent. */
+      admittedPluginActionSurface?: 'plugin';
     }>;
   managedProviderOperationAuthority?: ManagedProviderOperationAuthority;
   executeAdmittedSessionCollectorRead?: Parameters<typeof import('./executeContributedAction').executeContributedAction>[0]['executeAdmittedSessionCollectorRead'];
   observePluginExecution?: HostActionOperationRuntime['observePluginExecution'];
   acquireRuntimeRegistryLease?: typeof acquireAuthoritativePluginRuntimeRegistryLease;
   requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+  accountKeyMissing?: true;
   /** Transport-only callers may supply a default without replacing a bound host surface. */
   defaultInvocationSurface?: PluginActionSurface;
 }> = {}): NonNullable<ActionExecutorDeps['invokeContributedAction']> {
@@ -172,7 +183,9 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
     const { mountedSelectedActionInput, ...approvalContext } = context;
     const initiatingCaller = context.actionCaller;
     // Keep Workflow authorization on the host. The plugin receives the Automation occurrence in its existing SDK shape.
-    const caller = input.inheritedInvocation?.caller ?? projectAutomationInvocationCaller(initiatingCaller);
+    // A call relayed from the App arrives with its plugin caller already admitted; the handler sees that same caller.
+    const caller = input.inheritedInvocation?.caller ?? projectAutomationInvocationCaller(initiatingCaller)
+      ?? projectPluginInvocationCaller(initiatingCaller);
     const expectedContributorOccurrenceId = context.expectedContributedActionOccurrenceId;
     // Default-only markers select native confirmation policy; only a bound
     // digest carries Account relay consent for this exact invocation.
@@ -301,6 +314,7 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
         ...(approvalExecutionOrigin ? { approvalExecutionOrigin } : {}),
         ...(input.daemonHoldsApprovalWaiter ? { daemonHoldsApprovalWaiter: true as const } : {}),
         ...(input.requestCurrentIntent ? { requestCurrentIntent: input.requestCurrentIntent } : {}),
+        ...(input.accountKeyMissing ? { accountKeyMissing: true as const } : {}),
         context: {
           ...(input.inheritedInvocation?.operationRequestId === undefined ? {}
             : { operationRequestId: input.inheritedInvocation.operationRequestId }),
@@ -308,7 +322,8 @@ export function createCommittedContributedActionInvoker(input: Readonly<{
           surface,
           invocationSurface: context.mountedHostedUiAction ? 'ui' : surface,
           // An Action calls its reviewed child as a plugin would. A Run's own step stays the step, also with a person's yes.
-          ...(readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
+          ...(input.inheritedInvocation?.admittedPluginActionSurface
+            || readHostReviewedChildRootV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)
             && !readHostReviewedChildOperationV1(approvalContext, formatQualifiedPluginActionId(action), actionInput)?.approvedBy
             ? { admittedPluginActionSurface: 'plugin' as const } : {}),
           ...(mountedSelectedActionInput ? {
@@ -412,7 +427,7 @@ function projectRuntimeActionDefinition(
   const identity = action.identity;
   if (!identity || identity.localId !== action.definition.id
     || registry.targetActionInvocations?.evaluateCatalogPolicy(identity.pluginId, identity.localId).outcome !== 'visible') return null;
-  return projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? []);
+  return projectDefinition(action.definition, identity, registry.contributes.subjectKinds ?? [], action.localizedPresentation);
 }
 
 /** Re-read the same current, policy-filtered catalog used by discovery. */

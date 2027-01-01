@@ -28,6 +28,27 @@ const resolveReference = (ref: string): SavedSecretReferenceResolution => ({
 });
 
 describe('resolveStrictV2ProfileSecretReadiness', () => {
+    it('reports an absent required key only once the selected Machine answered', () => {
+        const profile = AIBackendProfileSchema.parse({
+            id: 'preview', name: 'Preview',
+            envVarRequirements: [
+                { name: 'UNKNOWN_SETTING', required: true, kind: 'secret' },
+                { name: 'REQUIRED_SETTING', required: true, kind: 'secret' },
+                { name: 'ANOTHER_SETTING', required: true, kind: 'secret' },
+            ],
+        });
+        const readiness = (present?: boolean) => resolveStrictV2ProfileSecretReadiness({
+            profile, observedOnly: true,
+            machineEnvReadyByName: { REQUIRED_SETTING: present, ANOTHER_SETTING: present },
+            resolveSavedSecretReference: resolveReference,
+        });
+        expect(readiness()).toEqual({ ok: true });
+        expect(readiness(false)).toEqual({
+            ok: false, reason: 'secret_requirement_unsatisfied', names: ['REQUIRED_SETTING', 'ANOTHER_SETTING'],
+        });
+        expect(readiness(true)).toEqual({ ok: true });
+    });
+
     it('keeps an ordinary Profile with no secret requirements representable by profile id', () => {
         expect(resolveStrictV2ProfileSecretReadiness({
             profile: AIBackendProfileSchema.parse({

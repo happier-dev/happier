@@ -27,6 +27,7 @@ import {
     resolveApiTokenListPresentation,
     resolveApiTokenOperationErrorMessageKey,
 } from './apiTokenSettingsPresentation';
+import { ApiTokenAccessEnding } from './ApiTokenAccessEnding';
 import { ApiTokenOperationFeedback } from './ApiTokenOperationFeedback';
 import { ApiTokenRow } from './ApiTokenRow';
 import { ApiTokenListRetry } from './ApiTokenListRetry';
@@ -75,7 +76,7 @@ export const ApiTokensSettingsScreen = React.memo(function ApiTokensSettingsScre
     const scoped = useOptionalApiTokenSettingsScopeController();
     if (scoped && !props.controller) return <ApiTokensListPage controller={scoped} />;
     return (
-        <ApiTokenSettingsScope controller={props.controller}>
+        <ApiTokenSettingsScope controller={props.controller} retriesAccessRemoval>
             <ScopedApiTokensListPage />
         </ApiTokenSettingsScope>
     );
@@ -238,6 +239,8 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                     disabled={actionsPending}
                 />
             ) : null}
+
+            <ApiTokenAccessEnding controller={controller} variant="page" />
 
             {props.standalone ? <ApiTokenOperationFeedback controller={controller} selectedTokenId={null} /> : null}
 

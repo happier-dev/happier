@@ -2,6 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { TeamCredentialResourceCreateInputV1Schema } from '@happier-dev/protocol/teams';
@@ -373,6 +375,43 @@ describe('TeamCredentialCreateScreen', () => {
         expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
             source, brokerPlacement: null, allMembersAllowedRoutes: ['brokered'],
         });
+    });
+
+    it.each(['saved_secret', 'connected_account'] as const)('says what Team members can do before sharing a %s only when it is a deploy key', async (kind) => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const resourceId = 'deploy-key';
+        const { applySavedSecretCatalogPage } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
+        const entry = SavedSecretCatalogEntryV1Schema.parse({
+            ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner', name: 'Production deploys',
+            kind: 'token', ownerAccountId: 'account-ada', encryptionMode: 'plain', revision: 3, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        });
+        applySavedSecretCatalogPage({ scope: { serverId, accountId: 'account-ada' }, observedAt: Date.now(), entries: [entry] });
+        harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: [entry] } });
+        const candidate = teamCredentialSourceCandidateFixture({
+            source: kind === 'saved_secret'
+                ? { v: 1, kind, resourceId, resourceRevision: 3 }
+                : { v: 1, kind, credentialIncarnation: 'hosted-account-incarnation', target: { kind: 'account', account: {
+                    service: { pluginId: 'test.hosted', localId: 'directory' }, accountId: 'opaque-account' } } },
+            memberCount: null, label: 'Hosted credential', directExportSupport: 'unsupported', secretLocation: 'broker',
+        });
+        harness.answer(serverId, SOURCES_PATH, {
+            body: { candidates: [candidate], supportedKinds: [kind], brokerPresentation: emptyBrokerPresentation() },
+        });
+        const screen = await renderCreate(serverId);
+        expect(screen.getTextContent()).not.toContain('teams.credentials.share.deployKeyUse');
+        await chooseFirstSource(screen);
+        await waitForTestId(screen, 'team-credential-create-ceiling:brokered_only');
+        const text = screen.getTextContent();
+        const sentence = text.indexOf('teams.credentials.share.deployKeyUse');
+        if (kind === 'saved_secret') {
+            expect(sentence).toBeGreaterThan(-1);
+            expect(sentence).toBeLessThan(text.indexOf('teams.credentials.edit.ceilingBrokeredOnly'));
+        } else {
+            expect(sentence).toBe(-1);
+            expect(text).toContain('teams.credentials.edit.directUnsupported');
+        }
     });
 
     it('offers only brokered sharing when the source does not support direct export', async () => {

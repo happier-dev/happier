@@ -7,6 +7,8 @@ import { DeploymentOnFailureV1Schema, DeploymentSourceIntentV1Schema, Deployment
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
+import { BrokerEventWorkflowTriggerV1Schema } from '../broker/brokerPermissionReferenceV1.js';
+import { brokerDigestSchemaV1 } from '../broker/brokerEntryV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 
@@ -93,12 +95,11 @@ export function projectHostedDeploymentSourceIntentV1(input: Readonly<{
   preparedBranch?: string;
   branch?: string;
   commitSha?: string;
-  usesLegacyGrant?: boolean;
 }>): z.infer<typeof DeploymentHostedRepositorySourceIntentV1Schema> {
-  const { source, target, preparedBranch, branch, commitSha, usesLegacyGrant } = input;
+  const { source, target, preparedBranch, branch, commitSha } = input;
   return { kind: 'repositoryRef', projectSourceId: source.id, sourceRevision: source.revision,
-    branch: branch ?? (usesLegacyGrant ? preparedBranch
-      : target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha ? preparedBranch ?? source.defaultBranch : undefined),
+    branch: branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha
+      ? preparedBranch ?? source.defaultBranch : undefined),
     commitSha };
 }
 
@@ -151,6 +152,13 @@ export function projectHostedDeploymentOperationV1(input: HostedDeploymentRoleAd
     : { role: input.role, operands: { ...operands, sourceIntent: input.sourceIntent, sourceMethod: 'gitIntegration' as const } };
 }
 
+const hostedPushApprovalScopeSchema = lazyZodSchema(() => z.strictObject({
+  trigger: BrokerEventWorkflowTriggerV1Schema,
+  repositoryId: DeploymentIdentifierV1Schema,
+  targetArtifactId: DeploymentIdentifierV1Schema,
+  credentialDigest: brokerDigestSchemaV1,
+}));
+
 export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,
   environmentId: DeploymentIdentifierV1Schema,
@@ -162,6 +170,7 @@ export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.s
   requestKey: z.optional(DeploymentIdentifierV1Schema),
   brokerReview: z.optional(PrivateBrokerDeploymentEffectReviewV1Schema),
   hostedReview: z.optional(hostedDeploymentReviewSchema),
+  pushApproval: z.optional(hostedPushApprovalScopeSchema),
 }));
 export type DeploymentHostedDeployIntentInputV1 = z.infer<typeof DeploymentHostedDeployIntentInputV1Schema>;
 

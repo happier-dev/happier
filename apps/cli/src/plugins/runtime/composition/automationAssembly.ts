@@ -211,7 +211,8 @@ export function assembleAutomationRuntime(input: Readonly<{
                     code: status.code === 'recoverableEventError' ? MCP_EVENT_SOURCE_UNAVAILABLE
                         : (status.code ?? (status.state === 'observing' ? 'none' : MCP_EVENT_SOURCE_UNAVAILABLE)),
                     ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
-                }, { signal, admission: status.admissionStatus !== undefined });
+                }, { signal, admission: status.admissionStatus !== undefined,
+                    requireDelivery: status.code === 'historyGap' && status.admissionStatus === undefined });
             },
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {
@@ -276,12 +277,25 @@ export function assembleAutomationRuntime(input: Readonly<{
         nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
     });
     const reportMcpEventStatus = async (adopted: AdoptedMcpEvent, status: Readonly<Record<string, unknown>>,
-        options: Readonly<{ signal?: AbortSignal; admission?: boolean }> = {}): Promise<void> => {
+        options: Readonly<{ signal?: AbortSignal; admission?: boolean; requireDelivery?: boolean }>): Promise<void> => {
         const scope = nativeEventAdmission && resolveMcpEventExecution(adopted);
-        if (!nativeEventAdmission || !scope) return;
-        await nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report', input: status,
-            signal: options.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal,
-        }).catch(() => { if (options.admission) scope.signal.throwIfAborted(); });
+        if (!nativeEventAdmission) return;
+        if (!scope) {
+            if (options.requireDelivery) throw new Error('automation_event_caller_materialization_unavailable');
+            return;
+        }
+        try {
+            const result = await nativeEventAdmission({
+                ...scope, actionId: 'automation.event.source.status.report', input: status,
+                signal: options.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal,
+            });
+            if (options.requireDelivery && result && typeof result === 'object' && 'ok' in result && result.ok === false) {
+                throw result;
+            }
+        } catch (error) {
+            if (options.requireDelivery) throw error;
+            if (options.admission) scope.signal.throwIfAborted();
+        }
     };
     const mcpEventDemandOptions = input.mcpEventDemand;
     const mcpEventDemand: DaemonMcpEventActivationOwner | undefined = mcpEventDemandOptions && createDaemonMcpEventActivationOwner({

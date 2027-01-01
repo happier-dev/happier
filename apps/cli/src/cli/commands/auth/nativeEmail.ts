@@ -371,7 +371,8 @@ async function redeemNativeAccountKeyChallenge(input: Readonly<{
             signingInput, input.secret, randomBytes)
         : tweetnacl.sign.detached(signingInput, keyPair!.secretKey);
       let legacyBinding: Readonly<{ contentPublicKey: string; contentPublicKeySig: string }> | undefined;
-      if (keyPair) {
+      // An Account with an ML-DSA-65 key has its content key stored already.
+      if (keyPair && proofSuite === 'ed25519') {
         const contentPrivateKey = deriveAccountMachineKeyFromRecoverySecret(input.secret);
         try {
           const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey;
@@ -536,9 +537,11 @@ async function enrollWhileRecoverySecretHeld(input: Readonly<{
   token: string;
   secret: Uint8Array;
   proofSuite?: 'ml-dsa-65';
+  /** A Plain Account gets its signing key alone. */
+  signingKeyOnly?: boolean;
   signal?: AbortSignal;
 }>): Promise<void> {
-  const { captured, accountId, token, secret, proofSuite, signal } = input;
+  const { captured, accountId, token, secret, proofSuite, signingKeyOnly, signal } = input;
   const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
   await enrollAccountPqWithRecoverySecret({
     accountId,
@@ -546,6 +549,7 @@ async function enrollWhileRecoverySecretHeld(input: Readonly<{
     serverBaseUrl: captured.serverApiUrl,
     token,
     recoverySecret: secret,
+    signingKeyOnly,
     ...(signal ? { signal } : {}),
     credentialIsCurrent: async () => {
       if (signal?.aborted) return false;
@@ -1570,8 +1574,10 @@ async function handleRecoveryKey(
               signedXWingRecipient: currentness.signedXWingRecipient, homeId: serverIdentityId,
               own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
             });
-          } else if (currentness?.mode === 'e2ee') {
-            await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret: parsed.bytes, proofSuite, signal });
+          } else if (currentness?.mode === 'e2ee' || currentness?.signingKeyEnrollmentRequired) {
+            await enrollWhileRecoverySecretHeld({
+              captured, accountId, token, secret: parsed.bytes, proofSuite, signingKeyOnly: currentness.mode === 'plain', signal,
+            });
           }
           needsMachineConfirmation = currentness?.mode === 'e2ee';
         }

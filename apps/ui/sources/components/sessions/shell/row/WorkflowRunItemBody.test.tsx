@@ -414,8 +414,8 @@ describe('opened habit History result', () => {
         { wasTaken: false, offersWaitingChoices: false, word: 'skipped' },
         { wasTaken: true, offersWaitingChoices: true, word: 'cancelled' },
         { wasTaken: undefined, offersWaitingChoices: false, word: 'cancelled' },
-        { wasTaken: undefined, offersWaitingChoices: true, word: 'skipped' },
-    ] as const)('labels a cancelled date from the claim fact ($wasTaken) or the older Home fallback ($offersWaitingChoices)', async ({
+        { wasTaken: undefined, offersWaitingChoices: true, word: 'cancelled' },
+    ] as const)('labels a cancelled date from the claim fact ($wasTaken) whether or not waiting choices are offered ($offersWaitingChoices)', async ({
         wasTaken, offersWaitingChoices, word,
     }) => {
         const { home } = await initializeRun();
@@ -552,6 +552,24 @@ describe('opened habit History result', () => {
         expect(beneath()).toBe(true);
         await act(async () => show('cancelled', 5));
         expect(beneath()).toBe(false);
+    });
+    it.each([
+        { platform: 'a phone', rowWidth: 358, statusWidth: 155, beneath: true },
+        { platform: 'a wide page', rowWidth: 720, statusWidth: 155, beneath: false },
+    ])('never cuts a longer outcome beside the name on $platform', async ({ rowWidth, statusWidth, beneath }) => {
+        const { home } = await initializeRun();
+        const screen = await renderScreen(<ListPresentationProvider value="page"><WorkflowRunItemBody kind="workflow_run" runId="habit-run"
+            serverId={home.id} inTriggerHistory /></ListPresentationProvider>);
+        const status = () => screen.findHostByTestId('workflow-run-row:habit-run:status')!;
+        const rowHost = screen.findHostByTestId('workflow-run-sheet:habit-run')!.findAll(host => typeof host.type === 'string'
+            && typeof host.props.onLayout === 'function' && host !== status() && !status().findAll(inner => inner === host).length).at(0)!;
+        // What a browser lays out: the words' own width, held to the slot's share of the row inside its padding.
+        const laidOut = () => Math.min(statusWidth, (rowWidth - 32) * Number.parseFloat(String(flattenTestStyle(status().props.style).maxWidth)) / 100);
+        for (const [host, width] of [[rowHost, rowWidth], [status(), laidOut()]] as const) {
+            await act(async () => { invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { width, height: 20 } } }); });
+        }
+        expect(laidOut()).toBe(statusWidth);
+        expect(flattenTestStyle(status().props.style).alignSelf === 'flex-start').toBe(beneath);
     });
     it('keeps each destination writer beside aggregate progress with the Run status alone', async () => {
         const { home, serve } = await initializeRun();
@@ -723,7 +741,7 @@ describe('opened habit History result', () => {
         expect(screen.findHostByTestId('workflow-run-result:habit-run:retry')).toBeNull();
     });
 
-    it.each([true, false])('refuses an unavailable exact result and keeps the summary and retry reachable (press event: %s)', async (withPressEvent) => {
+    it('refuses an unavailable exact result and keeps the summary and retry reachable beside the row, not inside its button', async () => {
         const { home, summary, serve } = await initializeRun();
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...summary, revision: summary.revision + 1 },
             { kind: 'unavailable', reason: 'content_unavailable' })]);
@@ -735,11 +753,9 @@ describe('opened habit History result', () => {
         });
         expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]).toBeUndefined();
         serve();
-        const stopPropagation = vi.fn();
-        await act(async () => {
-            invokeTestInstanceHandler(screen.findHostByTestId('workflow-run-result:habit-run:retry'), 'onPress', withPressEvent ? { stopPropagation } : undefined);
-        });
-        expect(stopPropagation).toHaveBeenCalledTimes(withPressEvent ? 1 : 0);
+        const row = screen.findHostByTestId('workflow-run-row:habit-run');
+        expect(row?.findAll(node => node.props.testID === 'workflow-run-result:habit-run:retry')).toEqual([]);
+        await screen.pressByTestIdAsync('workflow-run-result:habit-run:retry');
         await waitForHomeGovernance(() => {
             expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
         });

@@ -1,17 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { HomeAccountListInputV1Schema, type HomeComputeConnectionInventoryV1, type HomeComputeMachineV1, type HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerJobV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { accountDisplayProfileFixture, homeAccountRowFixture, homeGovernanceProjectionFixture, homePlansFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -60,23 +61,27 @@ const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV
     hasKey: true, running: 0, stopped: 0, standardHoursThisMonth: 0, ...more,
 });
 const withPolicy = (choice: typeof e2b, ...sizes: HomeComputeSizeV1[]) => ({ ...choice, sizes });
-/** What a Home keeps of a saved entry: sizes nobody mentions stay as they are, and none named means every size again. */
+/** What a Home keeps of a saved entry: its private-service part, and sizes nobody mentions; none named means every size again. */
 function withSizes(row: HomeComputeReadV1['providers'][number], { allowedSizes, ...entry }: HomeComputeReadV1['providers'][number]['entry']) {
     const sizes = allowedSizes ?? row.entry.allowedSizes;
-    return { ...row, entry: { ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}) } };
+    return { ...row, entry: { ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}), ...(row.entry.broker ? { broker: row.entry.broker } : {}) } };
 }
 const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
 
 /** A Home that keeps what is written to it and refuses a write made against an older state. */
 async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boolean; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[];
-    inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean; teamsEnabled?: boolean }> = {}) {
+    inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; credentials?: { token: string; secret: string };
+    isOlder?: boolean; teamsEnabled?: boolean }> = {}) {
     const catalogue = options.read?.plansDecide === true;
     const serverId = await harness.addHome({
         name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada',
         ...(options.identity ? { serverIdentityId: options.identity } : {}),
+        ...(options.credentials ? { credentials: options.credentials, accountEncryptionMode: 'e2ee' as const, currentAccount: true } : {}),
         ...(options.teamsEnabled ? { teamsEnabled: true } : {}),
         ...(catalogue ? { plansEnabled: true, paidPlansEnabled: options.paid ?? false } : {}),
     });
+    if (options.credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
+        body: createAccountEncryptionCurrentnessFixtureForCredentials(options.credentials) });
     if (catalogue && !options.paid) {
         const plans = homePlansFixture({ planIds: ['pro'] });
         harness.answer(serverId, '/v1/plans', { body: { ...plans, plans: plans.plans.map((plan) => ({ ...plan, prices: [] })) } });
@@ -110,7 +115,9 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
     }));
     onWrite('providers/connect', ({ provider: chosen }) => ({ providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
     onWrite('providers/key/replace', () => ({}));
-    onWrite('providers/remove', ({ providerId }) => ({ providers: read.providers.filter(({ entry }) => entry.id !== providerId) }));
+    // A withdrawn entry stays until its computers are gone.
+    onWrite('providers/remove', ({ providerId, withdrawal }) => ({ providers: read.providers.flatMap((row) => row.entry.id !== providerId ? [row]
+        : withdrawal ? [{ ...row, entry: { ...row.entry, state: 'draining' as const, broker: { ...row.entry.broker!, withdrawn: true as const } } }] : []) }));
     onWrite('access/set', ({ access }) => ({ access }));
     let machines = [...options.machines ?? []];
     harness.answer(serverId, `${PATH}/machines/list`, { select: (input) => {
@@ -534,6 +541,102 @@ describe('Cloud computers', () => {
         }
     });
 
+    describe('taking a provider out of use whose key the private service keeps', () => {
+        const homeId = 'srv_compute_take_out';
+        const brokerId = 'test-compute-broker';
+        const accountId = 'account-ada';
+        const id = '4a1a5a0e-3c5b-4b5e-9a53-0d2f2c2b7a11';
+        type Row = HomeComputeReadV1['providers'][number];
+        async function openProvider(more: Partial<Row>, state: Row['entry']['state'] = 'active') {
+            const row = provider(id, boat, more);
+            const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') };
+            const wrappingKey = { keyId: 'test-key',
+                publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+            const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+            const saved = await prepareInstalledBrokerEntry({ homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true, credentials }, {
+                brokerId, wrappingKey, secret: 'boat-key', entry: { entryId: id, entryVersion: 1, authenticationModeId: 'token', destination: null,
+                    ref: { service: boat.service, accountId: id }, settings: { rental: { authority: 'operator', provider: row.entry } } } });
+            if (!saved) throw new Error('Expected the App to enroll the entry');
+            const config = await import('@/sync/runtime/appConfig');
+            const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+                v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+                callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+            } });
+            onTestFinished(() => { pin.mockRestore(); });
+            const home = await openHome({ identity: homeId, credentials, read: { brokerRequired: true, providers: [
+                { ...row, entry: { ...row.entry, state, broker: { signedEntry: saved.signedEntry, entryDigest: saved.entryDigest } } }] } });
+            const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId={id} />);
+            await appears(page, 'home-compute-remove');
+            return { home, page };
+        }
+        /** The person presses the button with this text in the question; without one, they close it. */
+        const answer = (text?: string) => modal.spies.alertAsync.mockImplementationOnce(async (_title, _message, buttons) => {
+            buttons?.find((button) => text ? button.text?.startsWith(text) : button.style === 'cancel')?.onPress?.();
+        });
+        const LET_GO_ON = 'homeGovernance.compute.takeOutLetGoOn';
+        const DELETE = 'homeGovernance.compute.takeOutDelete';
+
+        it('asks what happens to its computers, and closing the question changes nothing', async () => {
+            const { page } = await openProvider({ running: 1, stopped: 2 });
+            expect(page.getTextContent()).toContain('homeGovernance.compute.takeOutChoiceBody');
+            expect(page.getTextContent()).not.toContain('homeGovernance.compute.takeOutBody');
+            answer();
+            await page.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(modal.spies.alertAsync).toHaveBeenCalledExactlyOnceWith(
+                expect.stringContaining('homeGovernance.compute.takeOutProvider'), 'homeGovernance.compute.takeOutAsk(count=3)', [
+                    expect.objectContaining({ text: LET_GO_ON }), expect.objectContaining({ text: `${DELETE}(count=3)`, style: 'destructive' }),
+                    expect.objectContaining({ text: 'common.cancel', style: 'cancel' })]));
+            await waitForHomeGovernance(() => expect(page.findByTestId('home-compute-remove')?.props.disabled).toBe(false));
+            expect(modal.spies.confirm).not.toHaveBeenCalled();
+            expect([...sent('providers/set'), ...sent('providers/remove')]).toEqual([]);
+        });
+
+        it('lets the computers go on with the change the state switch makes, and offers the deletion alone after it', async () => {
+            const { page } = await openProvider({ running: 1 });
+            answer(LET_GO_ON);
+            await page.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(1));
+            expect(sent('providers/set')[0].providers).toEqual([{ id, provider: boat.provider, state: 'draining' }]);
+            await waitForHomeGovernance(() => expect(page.getTextContent()).toContain('homeGovernance.compute.takeOutBody'));
+            expect(sent('providers/remove')).toEqual([]);
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await page.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(modal.spies.confirm).toHaveBeenCalledExactlyOnceWith(
+                expect.stringContaining('homeGovernance.compute.takeOutProvider'), 'homeGovernance.compute.takeOutBody',
+                { confirmText: 'homeGovernance.compute.takeOut', destructive: true }));
+            expect(modal.spies.alertAsync).toHaveBeenCalledTimes(1);
+        });
+
+        it('deletes them now with the signed withdrawal, without a second question', async () => {
+            const { page } = await openProvider({ running: 1 });
+            answer(DELETE);
+            await page.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(sent('providers/remove')).toHaveLength(1));
+            expect(sent('providers/remove')[0]).toMatchObject({ expectedRevision: 3, providerId: id, withdrawal: { request: { accountId } } });
+            expect(sent('providers/set')).toEqual([]);
+            expect(modal.spies.confirm).not.toHaveBeenCalled();
+        });
+
+        it('says why letting them go on was refused', async () => {
+            const { home, page } = await openProvider({ running: 1 });
+            home.refuse('providers/set', 409, 'home_compute_deployment_locked');
+            answer(LET_GO_ON);
+            await page.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(modal.spies.alertAsync).toHaveBeenCalledTimes(2));
+            expect(page.findByTestId('home-compute-remove')?.props.disabled).toBe(false);
+        });
+
+        it.each([['without computers', {}, 'active'], ['that already drains', { running: 1 }, 'draining']] as const)(
+            'asks for the plain confirmation at a provider %s', async (_case, more, state) => {
+                const { page } = await openProvider(more, state);
+                modal.spies.confirm.mockResolvedValueOnce(false);
+                await page.pressByTestIdAsync('home-compute-remove');
+                await waitForHomeGovernance(() => expect(modal.spies.confirm).toHaveBeenCalledTimes(1));
+                expect(modal.spies.alertAsync).not.toHaveBeenCalled();
+                expect(sent('providers/remove')).toEqual([]);
+            });
+    });
+
     it('opens and stops a retained cloud computer with no deployment providers', async () => {
         const home = await openHome({ read: { isDeploymentLocked: true }, machines: [{
             managedId: 'retained', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
@@ -616,6 +719,46 @@ describe('Cloud computers', () => {
             expect(ids(page)).toContain('home-compute-leftover:sbx-two');
             // The Home asked the person once; the Action doesn’t ask again.
             expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+        });
+
+        it('sends the signed Delete for the selected provider through the Home Action', async () => {
+            const homeId = 'srv_compute_inventory';
+            const accountId = 'account-ada';
+            const brokerId = 'test-compute-broker';
+            const providerId = '4a1a5a0e-3c5b-4b5e-9a53-0d2f2c2b7a11';
+            const row = provider(providerId, boat);
+            const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') };
+            const wrappingKey = { keyId: 'test-key',
+                publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+            const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+            const saved = await prepareInstalledBrokerEntry({ homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true, credentials }, {
+                brokerId, wrappingKey, secret: 'boat-key', entry: { entryId: providerId, entryVersion: 1, authenticationModeId: 'token', destination: null,
+                    ref: { service: boat.service, accountId: providerId }, settings: { rental: { authority: 'operator', provider: row.entry } } } });
+            if (!saved) throw new Error('Expected the App to enroll the entry');
+            const config = await import('@/sync/runtime/appConfig');
+            const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+                v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+                callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+            } });
+            onTestFinished(() => { pin.mockRestore(); });
+
+            const { home, page } = await openRunning({ identity: homeId, credentials, read: { brokerRequired: true, providers: [
+                { ...row, entry: { ...row.entry, broker: { signedEntry: saved.signedEntry, entryDigest: saved.entryDigest } } }],
+            }, inventory: [boatLeftovers({ providerId, items: [left('sbx-one')] })] });
+            harness.answer(home.serverId, DELETE, { body: { kind: 'provider-inventory-deleted' } });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+
+            await waitForHomeGovernance(() => expect(harness.requestsFor(DELETE)).toHaveLength(1));
+            const { brokerJob, ...target } = harness.requestsFor(DELETE)[0]!.input as { brokerJob: unknown };
+            expect(target).toEqual({ homeId, intent: 'delete', reviewedDependencies: true,
+                providerInventory: { providerId, nativeId: 'sbx-one', managedId: 'managed-sbx-one' } });
+            expect(BrokerJobV1Schema.parse(brokerJob)).toMatchObject({ input: target, press: { request: {
+                homeId, brokerId, requester: { accountId, sessionId: null }, entries: [{ entryDigest: saved.entryDigest }],
+                actionId: 'machines.managed.delete',
+            } } });
+            await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-leftover:sbx-one'));
         });
 
         it('keeps a pending delete through refresh and reopening, and offers Delete again when blocked', async () => {

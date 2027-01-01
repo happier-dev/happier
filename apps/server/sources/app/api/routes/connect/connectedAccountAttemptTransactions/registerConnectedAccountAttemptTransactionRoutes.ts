@@ -74,6 +74,7 @@ const TransactionErrorSchema = z.strictObject({
         "connected_account_attempt_transaction_expiry_invalid",
         "connected_account_attempt_transaction_storage_mode_mismatch",
         "connected_account_attempt_transaction_unreadable",
+        "broker_operation_unavailable",
     ]),
 });
 
@@ -88,8 +89,12 @@ function sendMutationError(
         | "not_found"
         | "conflict"
         | "storage_mode_mismatch"
-        | "unreadable",
+        | "unreadable"
+        | "broker_operation_unavailable",
 ): FastifyReply {
+    if (status === "broker_operation_unavailable") {
+        return reply.code(503).send({ error: status });
+    }
     if (status === "not_found") {
         return reply.code(404).send({
             error: "connected_account_attempt_transaction_not_found",
@@ -172,6 +177,7 @@ export function registerConnectedAccountAttemptTransactionRoutes(
             response: {
                 200: TransactionRecordSchema,
                 ...errorResponses,
+                503: TransactionErrorSchema,
             },
         },
     }, async (request, reply) => {
@@ -237,6 +243,7 @@ export function registerConnectedAccountAttemptTransactionRoutes(
             response: {
                 200: TransactionRecordSchema,
                 ...errorResponses,
+                503: TransactionErrorSchema,
             },
         },
     }, async (request, reply) => {

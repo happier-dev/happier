@@ -28,9 +28,9 @@ vi.mock('expo-router', async () => {
     return createExpoRouterMock({ pathname: () => '/inbox' }).module;
 });
 
-function createModel(includeApproval = true): InboxModel {
+function createModel(includeApproval = true, actionId: 'ui.voice_global.start' | 'file.editor.save' = 'ui.voice_global.start'): InboxModel {
     const openApprovals = includeApproval ? [createInboxApprovalArtifactFixture({ id: 'voice-start', title: 'Start Voice',
-        actionId: 'ui.voice_global.start', serverIdentityId: 'srv_voice-home', sourceServerId: 'voice-home' })] : [];
+        actionId, serverIdentityId: 'srv_voice-home', sourceServerId: 'voice-home' })] : [];
     const workGroups = buildInboxWorkGroups({ sessionEntries: [], workflowRuns: [], automationRuns: [],
         automationServerId: null, openApprovals: openApprovals.map(artifact => readOpenApprovalInboxEntry(artifact)!),
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
@@ -71,6 +71,21 @@ it('opens an approval in the workspace hosting the Inbox, retaining its exact Ho
     const screen = await renderHostedInbox(createModel());
     await screen.pressByTestIdAsync('inbox.approval.voice-start');
     expect(screen.findByTestId('opened-destination')?.props.children).toBe('/inbox/approvals/voice-start?serverId=voice-home');
+});
+
+it('reviews the file draft over the Inbox without replacing the editor’s destination', async () => {
+    const screen = await renderHostedInbox(createModel(true, 'file.editor.save'));
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('review');
+    try {
+        await screen.pressByTestIdAsync('inbox.approval.voice-start');
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ artifactId: 'voice-start', serverId: 'voice-home' }),
+            chrome: expect.objectContaining({ phonePresentation: 'sheet' }),
+        }));
+        expect(screen.findByTestId('opened-destination')).toBeNull();
+    } finally {
+        show.mockRestore();
+    }
 });
 
 it('opens Usage in the Inbox workspace and dismisses a notice without opening another destination', async () => {

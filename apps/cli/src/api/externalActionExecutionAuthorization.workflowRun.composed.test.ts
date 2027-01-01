@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -215,7 +215,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       executionCredentials: StoredCredentials = installedCredentials) => createCliActionExecutorHarness({
       token: executionCredentials.token, credentials: executionCredentials, mode, ctx: null,
       sessionId: '', serverId: 'home-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
-      actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+      actionsSettingsProvider: createActionSettingsProvider({
         accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
           approvalWaivedSurfaces: { 'workflow.run.start': ['cli'], 'machines.command.run': ['cli'], 'session.spawn_new': ['cli'],
             'machines.managed.acquire': ['cli'] },
@@ -245,8 +245,8 @@ describe('guest Workflow Run through public external Action ingress', () => {
     const executor = makeExecutor(owner);
     // Home verification is the network trust boundary. The real receiver
     // installs the requester HTTP projection and verifies the envelope digest.
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(64));
-    const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(65));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(64));
+    const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(65));
     const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} };
     const accountKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const contentPublicKey = nacl.box.keyPair.fromSecretKey(accountKey).publicKey;

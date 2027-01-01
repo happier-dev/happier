@@ -1,5 +1,6 @@
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
+import { checkWorkSpendingLimitV1 } from "@happier-dev/protocol/usage/workSpendingLimitV1";
 import type { UsageEventIngestRequest } from "@happier-dev/protocol";
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { UsageEventIngestRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
@@ -190,6 +191,58 @@ describe("usageWriteService Team credential attribution", () => {
         } as const;
         return { accountId, event, addWorkflowTurn };
     }
+
+    it("checks only metered Runs and their owner's current calendar month at list prices", async () => {
+        const { accountId, event, addWorkflowTurn } = await createWorkflowUsageFixture();
+        const { id: otherAccountId } = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        const selected = await addWorkflowTurn("selected-turn");
+        const sibling = await addWorkflowTurn("sibling-turn");
+        const atMonthStart = Date.parse("2026-11-30T23:00:00Z");
+        const check = () => inTx(tx => checkWorkSpendingLimitV1({
+            limit: { basis: "value_at_api_prices", unit: "cost_usd", amount: "0.000007",
+                period: { kind: "month", timeZoneOffsetMinutes: 60 }, response: "pause" },
+            members: [{ kind: "run", runId: selected }, { kind: "run", runId: selected }],
+            requester: { accountId }, nowMs: Date.parse("2026-12-01T08:00:00Z"), omitsOtherAccounts: false,
+        }, { readRuns: ({ runIds, dateRange }) => readWorkflowRunUsageInTx(tx, {
+            accountId, filters: { workflowRunIds: runIds }, dateRange,
+        }) }));
+        const priced = { ...event, modelId: "claude-haiku-4-5",
+            cost: { ...event.cost, reportedUsd: 99 }, observedAt: atMonthStart };
+        for (const [turnId, externalKey, observedAt] of [
+            ["selected-turn", "previous-month", atMonthStart - 1],
+            ["selected-turn", "next-month", Date.parse("2026-12-31T23:00:00Z")],
+            ["sibling-turn", "sibling", atMonthStart],
+        ] as const) {
+            await expect(recordUsageEvent(accountId, { ...priced, turnId, externalKey, observedAt }))
+                .resolves.toMatchObject({ ok: true });
+        }
+        // A stored usage fact with another payer cannot enter the owner's total.
+        await db.usageEvent.create({ data: { accountId: otherAccountId, workflowRunId: selected,
+            observedAt: new Date(atMonthStart), source: "provider", scope: "turn_delta",
+            agentId: priced.agentId, modelId: priced.modelId, inputTokens: 2, outputTokens: 1, totalTokens: 3 } });
+        await expect(check()).resolves.toEqual({ status: "unresolved", amount: null, bound: "unknown" });
+
+        await expect(recordUsageEvent(accountId, { ...priced, turnId: "selected-turn", externalKey: "unpriced",
+            modelId: "no-list-price" })).resolves.toMatchObject({ ok: true });
+        await expect(check()).resolves.toEqual({ status: "unresolved", amount: null, bound: "unknown" });
+
+        const reading = { ...priced, turnId: "selected-turn", externalKey: "selected" };
+        await expect(recordUsageEvent(accountId, reading)).resolves.toMatchObject({ ok: true });
+        await expect(recordUsageEvent(accountId, reading)).resolves.toMatchObject({ ok: true });
+        await expect(check()).resolves.toEqual({ status: "reached", response: "pause", amount: 0.000007, bound: "at_least" });
+    });
+
+    it("preserves uncertainty if attributed Run records disagree on an overlapping reply", async () => {
+        const { accountId, event, addWorkflowTurn } = await createWorkflowUsageFixture();
+        const runId = await addWorkflowTurn("overlapping-turn");
+        const sameReply = { ...event, turnId: "overlapping-turn", modelId: "claude-haiku-4-5", externalKey: "shared-reply" };
+        await expect(recordUsageEvent(accountId, sameReply)).resolves.toMatchObject({ ok: true });
+        await expect(recordUsageEvent(accountId, { ...sameReply, source: "provider",
+            tokens: { ...event.tokens, input: 5, total: 6 } })).resolves.toMatchObject({ ok: true });
+        await expect(inTx(tx => readWorkflowRunUsageInTx(tx, {
+            accountId, filters: { workflowRunIds: [runId] },
+        }))).resolves.toMatchObject({ apiEquivalentUsd: { bound: "partial" }, tokens: { bound: "partial" } });
+    });
 
     it("keeps a manual Turn unattributed when the same runtime reading is replayed under a Workflow Turn", async () => {
         const { accountId, event, addWorkflowTurn } = await createWorkflowUsageFixture();

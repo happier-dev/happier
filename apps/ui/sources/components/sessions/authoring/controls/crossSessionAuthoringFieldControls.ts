@@ -90,7 +90,7 @@ export function resolveCrossSessionAuthoringFieldControl(params: Readonly<{
         return { ...result, options: result.options.map(option => {
             const application = resolveExistingSessionAgentTargetApplication(entries.get(option.id), currentAgentIds);
             if (application.via === 'unavailable') {
-                return { ...option, disabled: true, subtitle: t('workflows.input.unavailable') };
+                return { ...option, disabled: true, subtitle: t('common.unavailable') };
             }
             return option;
         }) };

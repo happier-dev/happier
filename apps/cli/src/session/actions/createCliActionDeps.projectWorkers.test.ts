@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import * as machineTransport from '@/session/transport/rpc/machineRpc';
@@ -11,7 +11,6 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import axios, { AxiosHeaders } from 'axios';
-import nacl from 'tweetnacl';
 import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerAction';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
@@ -49,7 +48,7 @@ function mockOriginalWorkerReadHome(reads: readonly WorkerRead[] = [statusRead])
     expect(machine, url).toBeDefined();
     return reply({ machine: { ...machine, ...machineRowKeysFixture(installation, machine!.installationId) } });
   });
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const receive = vi.fn<() => ActionExecuteResult>();
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
     expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });

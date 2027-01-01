@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { listReadableApprovalProfilesV1, readBoundApprovalProfileV1, loadReadableApprovalProfilesV1,
     executeApprovalProfileArtifactChangeV1, APPROVAL_PROFILE_ARTIFACT_KIND_V1,
     type ApprovalProfileArtifactChangeV1, type ApprovalProfileArtifactChangeResultV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { getBuiltInApprovalProfileV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { getBuiltInApprovalProfileV1, parseApprovalProfileIdV1, type ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { artifactKindsMayIncludeKindV1 } from '@happier-dev/protocol/changes';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -205,7 +205,8 @@ export async function readApprovalProfileDescriptor(account: Account, id: string
 
 /** A collapsed stored selection asks only for its existing Artifact display header. */
 export async function requestApprovalProfileDescriptors(binding: ServerCredentialAccountScopeBinding, ids: readonly string[]): Promise<void> {
-    const artifactIds = ids.filter(id => getBuiltInApprovalProfileV1(id) === null);
+    const artifactIds = [...new Set(ids.map(id => parseApprovalProfileIdV1(id).profileId))]
+        .filter((id): id is string => id !== null && getBuiltInApprovalProfileV1(id) === null);
     if (artifactIds.length === 0) return;
     const lifetime = captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: binding.scope, credentialKey: binding.credentialKey });
     const entry = entryFor(binding.scope, lifetime);

@@ -241,7 +241,7 @@ Before changing production behavior:
 
 ### Where and how
 
-[Testing and landing](docs/testing.md) is the only text on running tests, landing and what is checked afterwards. Everybody works in the shared checkout. Don't create worktrees or second copies of the code. Work that would break others: add the new part first and then switch to it, or keep it as a patch until it is whole and test it with `--base`/`--patch`; compare with an older version the same way.
+[Testing and landing](docs/testing.md) is the only text on running tests, landing and what is checked afterwards. Everybody works in the shared checkout. Don't create worktrees or second copies of the code, also not in `/tmp`, for a check or to move a patch to a newer commit ([Testing and landing](docs/testing.md), 4, shows how without one). Work that would break others: add the new part first and then switch to it, or keep it as a patch until it is whole and test it with `--base`/`--patch`; compare with an older version the same way.
 
 ### Behavior-change rule
 

@@ -25,7 +25,6 @@ import {
 } from '@/sync/engine/pending/pendingInputServerWireContract';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import type { RawRecord } from "@happier-dev/session-core/raw";
 import { randomUUID } from '@/platform/randomUUID';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -33,14 +32,11 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 
 import { createServerRequestForResolvedServerScope } from './createServerRequestWithServerScope';
 import { normalizeServerScopeId } from './localSessionRouteReadiness';
+import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import { resolveScopedSessionEncryption } from './resolveScopedSessionDataKey';
 import { resolveServerAccountRequestContext } from './resolveServerAccountRequestContext';
 import { fetchSessionByIdWithServerScope } from './fetchSessionByIdWithServerScope';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
-
-type ScopedSessionEncryptionLike = Readonly<{
-  encryptRawRecord: (record: RawRecord) => Promise<string>;
-}>;
 
 /** The runner that issued these file handles is gone, so nothing can resolve them any more. */
 export const STALE_SESSION_ATTACHMENTS = 'session_attachment_upload_checkpoint_stale';
@@ -72,7 +68,7 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
   getScopedSessionEncryption: (params: Readonly<{
     context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
     sessionId: string;
-  }>) => Promise<ScopedSessionEncryptionLike>;
+  }>) => Promise<SessionEncryption>;
   enqueuePendingMessageActive: (
     sessionId: string,
     message: string,
@@ -93,7 +89,7 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
 async function defaultGetScopedSessionEncryption(params: Readonly<{
   context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
   sessionId: string;
-}>): Promise<ScopedSessionEncryptionLike> {
+}>): Promise<SessionEncryption> {
   if (params.context.scope !== 'scoped') throw new Error('Expected scoped context');
   return await resolveScopedSessionEncryption({ context: params.context, sessionId: params.sessionId });
 }

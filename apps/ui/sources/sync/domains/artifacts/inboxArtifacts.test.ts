@@ -73,6 +73,15 @@ describe('admitted Inbox Artifact projection', () => {
             .toMatchObject([{ artifact: { id: artifact.id }, header: { notice: usageNoticeFixture, remindAt } }]);
     });
 
+    it('counts a way to help as something that needs the person', () => {
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        store.getState().applyArtifacts([createAccountNoticeArtifactFixture({ header: { type: 'update', page: undefined,
+            source: { kind: 'host', topic: 'work_suggestion', sourceInstanceId: 'catalogue', subject: 'photos', operation: { kind: 'new_session', target: { serverId: 'home-a' } } },
+            suggestion: { itemTitle: 'Upload the photos', sessionTitle: 'Spring catalogue', reason: { kind: 'item_blocked', sinceMs: 40, statusReason: null },
+                fingerprint: 'stuck', observation: { runId: 'run-1', stepId: 'read-work-state' }, observedAtMs: 45 } } })]);
+        expect(projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a')).toMatchObject({ count: 1, needsYouCount: 1 });
+    });
+
     it('separates Needs-you notices from unread Updates and follows reminder and notice changes', () => {
         const now = 10_000;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

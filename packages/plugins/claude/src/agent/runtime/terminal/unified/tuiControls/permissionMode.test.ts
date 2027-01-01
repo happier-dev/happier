@@ -270,6 +270,15 @@ describe('applyPermissionModeControl — in_flight_steer window (lane Q, probe Q
     expect(port.sentKeys).toEqual(['ShiftTab']);
   });
 
+  it('recognizes the current Default mode even when generation prevents cycling', async () => {
+    const port = createFakeControlPort({ captures: [GENERATING_DEFAULT.replace('manual', 'manual mode on')] });
+
+    expect(await applyPermissionModeControl(ctxFor(port), { permissionMode: 'default' })).toEqual({
+      kind: 'already_effective', effective: 'default',
+    });
+    expect(port.sentKeys).toEqual([]);
+  });
+
   it('default window keeps deferring on generating screens (no behavior change)', async () => {
     const port = createFakeControlPort({ captures: [GENERATING_DEFAULT] });
 

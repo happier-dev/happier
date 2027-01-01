@@ -4,9 +4,9 @@ import { once } from 'node:events';
 import type WebSocket from 'ws';
 import { MACHINE_ALPN, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
+import { PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { createTcpTunnelServiceExportCommitmentV1, TcpTunnelServiceExportBindingV1Schema, type TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
 import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
@@ -84,7 +84,7 @@ export function createServiceExportMachineForward(input: Readonly<{
       try {
         const tunnelId = randomUUID();
         const grantRequest = DirectRouteGrantRequestV2Schema.parse({
-          v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
+          v: 2, kind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2, ephemeralPublicKeyBase64Url: proofHandle.publicKeyBase64Url,
           machineId: request.targetMachineId, flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', endpointFingerprint: endpoint.endpointId,
           ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
           scope: { kind: 'tcp_tunnel', tunnelId, allowedPorts: [binding.destination.port],

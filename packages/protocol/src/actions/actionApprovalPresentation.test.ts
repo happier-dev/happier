@@ -93,6 +93,40 @@ describe('approval field presentation', () => {
     expect(text).toMatch(/When: Once at 2026/);
     expect(text).not.toMatch(/raw-automation-id|raw-trigger-id/);
   });
+  const scheduledPost = (input: Record<string, unknown>, inputs: Record<string, unknown>) => describeApprovalRequestFields({
+    actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, status: 'open' as const, actionArgs: {
+      target: { kind: 'inline', definition: { version: 1, defaults: {}, inputs: [
+        { name: 'scheduledPostId', valueType: 'string', required: true }, { name: 'account', valueType: 'json', required: true },
+      ], blocks: [{ kind: 'action', id: 'publish', name: 'Publish', actionId: 'acme.example/actions/publish', input }] } },
+      display: { name: 'Publish a post', description: 'The roses are open.' }, inputs,
+      project: { machineId: 'machine-1', directory: '/workspace' },
+      trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1795166538066 } },
+    },
+  }).rows.filter(row => row.kind === 'value');
+  const passedOn = { scheduledPostId: { kind: 'input', name: 'scheduledPostId' }, account: { kind: 'input', name: 'account' } };
+  const postInputs = { scheduledPostId: 'raw-post-id', account: { service: { pluginId: 'acme.example', localId: 'network' }, accountId: 'raw-account-id' } };
+
+  it('leads with what a request that only passes its inputs on does: its own words, its account and its time', () => {
+    const rows = scheduledPost(passedOn, postInputs);
+    const main = rows.filter(row => !row.technical);
+    expect(main.filter(row => row.lead).map(row => row.path)).toEqual(['display.description', 'inputs.accounts', 'trigger.summary']);
+    expect(main[0]).toMatchObject({ value: 'The roses are open.' });
+    expect(main[1]).toMatchObject({ entries: [expect.objectContaining({ reference: expect.objectContaining({ kind: 'connectedAccount', id: 'raw-account-id' }) })] });
+    expect(JSON.stringify(main)).not.toContain('raw-post-id');
+    // The exact definition and inputs stay readable under Technical details.
+    expect(rows.filter(row => row.technical && row.entries?.every(entry => entry.technical)).map(row => row.path))
+      .toEqual(expect.arrayContaining(['target', 'inputs']));
+  });
+
+  it.each([
+    ['a step carries a value of its own', { ...passedOn, command: { kind: 'literal', value: 'rm -rf build' } }, postInputs, 'target', 'rm -rf build'],
+    ['an input says more than an account', passedOn, { ...postInputs, note: 'send it twice' }, 'inputs', 'send it twice'],
+  ])('keeps the definition or the inputs in view when %s', (_case, input, inputs, path, words) => {
+    const row = scheduledPost(input, inputs).find(candidate => candidate.path === path);
+    expect(row).toMatchObject({ value: expect.stringContaining(words) });
+    expect(row?.technical).not.toBe(true);
+  });
+
   it.each([
     ['a computer', { machineId: 'raw-machine-id', directory: '/workspace' }, { kind: 'machine', id: 'raw-machine-id' }],
     ['another chosen computer', { machineId: 'raw-machine-id', directory: '/workspace', sessionPlacement: { kind: 'machine',
@@ -188,7 +222,7 @@ describe('approval field presentation', () => {
       v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', serverIdentityId: 'srv_home', accountId: 'owner', machineId: 'controller',
       actionId, requestId: 'delete-request', target,
-      externalActionInputSignature: 'a'.repeat(86),
+      externalActionInputSignature: 'a'.repeat(4412),
       externalActionExecutionAuthorization: { v: 1, token: 'synthetic-scoped-authorization', binding: {
         serverIdentityId: 'srv_home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
         machineId: 'controller', custodianAccountId: 'owner', installationId: 'installation',
@@ -224,6 +258,14 @@ describe('approval field presentation', () => {
       expect(request.executionOriginV1).toHaveProperty('externalActionExecutionAuthorization');
       expect(request.executionOriginV1).toHaveProperty('externalActionInputSignature');
     }
+  });
+  it.each([
+    [Number.MAX_SAFE_INTEGER - 1, 'No limit'],
+    [2, '2'],
+  ])('reads %d fix rounds of a Review as %s', (automaticFixRounds, value) => {
+    const { rows } = describeApprovalActionFields({ actionId: 'review.start', actionArgs: {
+      reviewers: [{ kind: 'engine', engineId: 'codex' }], instructions: 'Review', then: 'improve', automaticFixRounds } });
+    expect(rows).toContainEqual(expect.objectContaining({ path: 'automaticFixRounds', value }));
   });
   it.each([
     ['machines.managed.power.set', 'now', 'stop', 'Stop'],
@@ -1300,6 +1342,10 @@ describe('approval field presentation', () => {
     expect(getActionSpec('widgets.item.add').approvalPresentation?.summary(input)).toBe(
       'Add “Qaf1 Usage b” (small) to Usage · Main area.',
     );
+    expect(getActionSpec('widgets.item.add').approvalPresentation?.summary({ ...input,
+      surface: { ...input.surface, owner: { ...input.surface.owner, layoutId: 'how-you-work' } } })).toBe(
+      'Add “Qaf1 Usage b” (small) to Usage · How you work.',
+    );
   });
 
   it('uses captured widget and page names while keeping plugin routing operands technical', () => {
@@ -1332,8 +1378,8 @@ describe('approval field presentation', () => {
     const readable = rows.flatMap(row => row.kind === 'value' && !row.technical ? row.entries ?? [] : [])
       .filter(entry => !entry.technical && entry.value !== null);
     expect(readable.map(entry => [entry.value, entry.reference?.kind])).toEqual([
-      ['Widget add', undefined], ['garden', 'artifact'], ['saved', 'artifact']]);
-    expect(getActionSpec('boards.apply').approvalPresentation?.summary?.({ intent: { kind: 'delete', boardId: 'garden' } })).toBeNull();
+      ['garden', 'artifact'], ['saved', 'artifact']]);
+    expect(getActionSpec('boards.apply').approvalPresentation?.summary?.({ intent: { kind: 'delete', boardId: 'garden' } })).toBe('Delete this Board.');
   });
 
   it('reads adding a saved widget by what it is and the network it gets, not by its routing operands', () => {
@@ -1390,6 +1436,16 @@ describe('approval field presentation', () => {
     expect(fragment.entries?.find(entry => entry.value === 'my-visible-id')).not.toHaveProperty('technical');
   });
 
+  it('asks about a new library widget by its name', () => {
+    const account = { serverId: 'home', accountId: 'account' };
+    const summary = (actionId: 'widgets.definition.create' | 'widgets.definition.duplicate' | 'widgets.definition.delete', input: unknown) =>
+      getActionSpec(actionId).approvalPresentation?.summary(input);
+    expect(summary('widgets.definition.create', { account, artifactId: 'd', definition: { name: 'Checks' } })).toBe('Save “Checks” to Your widgets.');
+    expect(summary('widgets.definition.duplicate', { account, artifactId: 'd', newArtifactId: 'e', name: 'Checks copy' })).toBe('Save “Checks copy” to Your widgets.');
+    expect(summary('widgets.definition.duplicate', { account, artifactId: 'd', newArtifactId: 'e' })).toBeNull();
+    expect(summary('widgets.definition.delete', { account, artifactId: 'd' })).toBeNull();
+  });
+
   it('gives a structured JSON value readable labelled entries beside its exact literal', () => {
     const intent = { kind: 'create', board: { title: 'Launch plan', boardId: null, tags: ['ui', 'qa'], items: [{ title: 'Ship' }] } };
     const presentation = describeApprovalActionFields({ actionId: 'boards.apply', actionArgs: { intent } });
@@ -1397,7 +1453,8 @@ describe('approval field presentation', () => {
     // The literal stays exact (admission and copy read it); people read the entries.
     expect(row).toMatchObject({ kind: 'value', value: JSON.stringify(intent) });
     expect(row && row.kind === 'value' ? row.entries : undefined).toEqual([
-      { label: 'Kind', value: 'Create', depth: 0 },
+      // The sentence says what kind of edit it is.
+      { label: 'Kind', value: 'Create', depth: 0, technical: true },
       { label: 'Board', value: null, depth: 0 },
       { label: 'Title', value: 'Launch plan', depth: 1 },
       // An unset value stays exact in the literal and reads under Technical details.

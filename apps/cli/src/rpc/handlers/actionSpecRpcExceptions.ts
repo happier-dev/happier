@@ -166,6 +166,14 @@ export const ACTION_SPEC_RPC_EXCEPTIONS = Object.freeze([
         retirement: SCM_PULL_REQUEST_RETIREMENT,
     },
     {
+        method: RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES,
+        actionId: RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES,
+        reason: 'packet_owned_coordination',
+        ownerPacket: SCM_PULL_REQUEST_PACKET_OWNER,
+        rationale: 'The SCM RPC handler supplies the admitted repository, requester and worktree lifecycle.',
+        retirement: SCM_PULL_REQUEST_RETIREMENT,
+    },
+    {
         method: RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE,
         actionId: 'scm.pullRequest.openOrReuse',
         reason: 'packet_owned_coordination',

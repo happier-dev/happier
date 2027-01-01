@@ -125,10 +125,10 @@ export const readConnectionSavedSecretAction = {
     resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
     async run(input: JsonValue, context: AccountDataContext) {
         const { collection, row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
-        const { engine, savedSecretRef, teamReadSecretRef } = row.value;
+        const { label, engine, savedSecretRef, teamReadSecretRef } = row.value;
         const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal: context.signal }));
         const ref = parseSavedSecretRefV1(savedSecretRef);
-        return { engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
+        return { label, engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
             ...(teamReadSecretRef ? { teamReadSecretRef } : {}),
             teamIds };
     },
@@ -246,6 +246,31 @@ export async function listCheckoutDatabaseConnections(
         : { targets, completeness: { complete: true } };
 }
 
+async function readSavedConnectionRow(target: DatabaseConnectionRefV1, accountId: string, context: ConnectionResolution) {
+    const collection = connectionCollection(context.accountStorage);
+    const owned = target.ownerAccountId === accountId;
+    const row = owned ? await collection.get(target.connectionId, { signal: context.signal })
+        : await collection.sharing.get({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId }, { signal: context.signal });
+    if (!row) return undefined;
+    if (row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
+    return { row, owned };
+}
+
+/** A shared login runs on the requester's chosen Machine and has no fixed placement. */
+export async function readSavedConnectionPlacement(ref: DatabaseConnectionRefV1, context: AccountDataContext) {
+    const accountId = context.requesterAccount?.accountId;
+    if (!accountId) throw new PluginError({ code: 'database_target_unavailable' });
+    const connection = connectionActionContext(context);
+    const admitted = await readSavedConnectionRow(ref, accountId, connection);
+    if (!admitted) throw new PluginError({ code: 'database_target_unavailable' });
+    const { row, owned } = admitted;
+    if (!owned) return null;
+    const placement = connectionPlacement(row.value, connection);
+    if (!placement) throw new PluginError({ code: 'database_target_unavailable' });
+    const { machineId, installationId } = placement;
+    return { machineId, installationId };
+}
+
 export async function admitConnection(target: DatabaseTargetV1, access: DatabaseOperationClassV1, context: ConnectionResolution) {
     const admitted = await findAdmittedConnection(target, access, context);
     if (!admitted) throw new PluginError({ code: 'database_target_unavailable' });
@@ -264,12 +289,9 @@ export async function findAdmittedConnection(target: DatabaseTargetV1, access: D
         if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
         return { facts, agentAccess: facts.agentAccess, canSetAgentAccess: false } as const;
     }
-    const collection = connectionCollection(context.accountStorage);
-    const owned = target.ownerAccountId === accountId;
-    const row = owned ? await collection.get(target.connectionId, { signal: context.signal })
-        : await collection.sharing.get({ ownerAccountId: target.ownerAccountId, rowId: target.connectionId }, { signal: context.signal });
-    if (!row) return undefined;
-    if (row.value.ownerAccountId !== target.ownerAccountId) throw new PluginError({ code: 'database_target_unavailable' });
+    const admitted = await readSavedConnectionRow(target, accountId, context);
+    if (!admitted) return undefined;
+    const { row, owned } = admitted;
     const level = 'access' in row ? row.access : 'owner';
     const mayWrite = level === 'owner' || level === 'edit' || level === 'admin';
     const { facts } = connectionAccess(row.value, requester, mayWrite, context);

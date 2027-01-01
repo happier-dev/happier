@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { View } from 'react-native';
-import { Circle, Svg } from 'react-native-svg';
+import { Circle, Line, Svg } from 'react-native-svg';
 
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE, useHappierNativeMinimumInteractiveTargetSize } from '../../environment/interactiveTarget.js';
 import type { HappierUiTheme } from '../../environment/types.js';
@@ -38,6 +38,9 @@ export type OutcomeScatterPoint = Readonly<{
 /** A supplied reference value on the x axis (a median the caller computed); never derived here. */
 export type OutcomeScatterGuide = Readonly<{ id: string; value: number; label: string }>;
 
+/** A supplied rate through the origin: the y each unit of x stands for (a median the caller computed); never derived here. */
+export type OutcomeScatterRate = Readonly<{ yPerX: number; label: string }>;
+
 export type OutcomeScatterProps = Readonly<{
   theme: HappierUiTheme;
   label: string;
@@ -45,6 +48,12 @@ export type OutcomeScatterProps = Readonly<{
   xLabel: string;
   yLabel: string;
   xGuides?: readonly OutcomeScatterGuide[];
+  /** One dashed line at a constant rate, named in the legend (lab d2work "your median $ per line"). */
+  rate?: OutcomeScatterRate;
+  /** Supplied y readings drawn as gridlines, each named beside the plot. */
+  yTicks?: readonly Readonly<{ value: number; label: string }>[];
+  /** Supplied x readings in place of the domain's two ends, each named under its place on the axis. */
+  xTicks?: readonly Readonly<{ value: number; label: string }>[];
   /** What each supplied point colour stands for; the caller owns the grouping and its words. */
   legend?: readonly Readonly<{ id: string; label: string; color: string }>[];
   /** The x domain's own exact wording (money); it replaces the generic number on the axis, rows and guides. */
@@ -150,7 +159,10 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
   const width = props.geometry?.width ?? measuredWidth;
   // Marks are children of the bordered view after its horizontal ring margins, never of the outer measured view.
   // Keep SVG percentages until onLayout supplies this inner width: the prior View marks were visible in that frame.
-  const plotWidth = width === null ? null : width - ring;
+  // The y readings stand in their own column before the plot, sized before layout so the plot never moves for them.
+  const yTickWidth = props.yTicks?.length ? Math.ceil(props.yTicks.reduce((longest, tick) => Math.max(longest, tick.label.length), 0)
+    * text.drawn.caption.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm) + HAPPIER_DATA_METRICS.axisGapPx : 0;
+  const plotWidth = width === null ? null : width - ring - yTickWidth;
   const layout = useMemo(() => {
     const complete = props.points.filter((point) => point.x !== null && point.y !== null && Number.isFinite(point.x) && Number.isFinite(point.y));
     const xDomain = props.xDomain ?? finiteDomain(complete.map((point) => point.x));
@@ -215,6 +227,18 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
     return offset === undefined ? [] : [{ vertex, before, offset }];
   }), [captionLine, layout.labelledVertices, layout.plotHeight, layout.vertices, radius]);
   const guides = useMemo(() => (props.xGuides ?? []).filter((guide) => Number.isFinite(guide.value)), [props.xGuides]);
+  // Where the rate's line enters and leaves the plot, in fractions of it.
+  const rateLine = useMemo(() => {
+    const rate = props.rate;
+    if (!rate || !Number.isFinite(rate.yPerX) || rate.yPerX <= 0 || !layout.xDomain || !layout.yDomain) return null;
+    const [x0, x1] = layout.xDomain;
+    const [y0, y1] = layout.yDomain;
+    const from = Math.max(x0, y0 / rate.yPerX);
+    const to = Math.min(x1, y1 / rate.yPerX);
+    if (!(to > from) || !(x1 > x0) || !(y1 > y0)) return null;
+    const at = (x: number) => ({ x: (x - x0) / (x1 - x0), y: 1 - (x * rate.yPerX - y0) / (y1 - y0) });
+    return { from: at(from), to: at(to) };
+  }, [layout.xDomain, layout.yDomain, props.rate]);
   const hitAt = useCallback((x: number, y: number): ChartPlotHit | undefined => {
     for (let index = layout.interactionHits.length - 1; index >= 0; index--) {
       const entry = layout.interactionHits[index]!;
@@ -247,21 +271,34 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
   const yDomain = layout.yDomain;
   const dots = useMemo(() => <View pointerEvents="none" style={{ position: 'absolute', left: -radius, right: -radius, top: -radius }}>
     <Svg width={plotWidth === null ? '100%' : plotWidth + 2 * radius} height={layout.plotHeight + 2 * radius}>
+      {rateLine && plotWidth !== null ? <Line testID={props.testID ? `${props.testID}-rate` : undefined}
+        x1={radius + rateLine.from.x * plotWidth} y1={radius + rateLine.from.y * layout.plotHeight}
+        x2={radius + rateLine.to.x * plotWidth} y2={radius + rateLine.to.y * layout.plotHeight}
+        stroke={props.theme.colors.mutedText} strokeWidth={1} strokeDasharray="2 4" /> : null}
       {layout.vertices.map((vertex) => <Circle key={vertex.point.id} testID={props.testID ? `${props.testID}-point-${vertex.point.id}` : undefined}
         cx={plotWidth === null ? `${vertex.x * 100}%` : radius + vertex.x * plotWidth}
         // The extra viewport margin keeps axis dots whole. Before layout, percentages include both margins.
         transform={plotWidth === null ? `translate(${radius * (1 - 2 * vertex.x)} 0)` : undefined}
         cy={radius + vertex.y * layout.plotHeight} r={radius} fill={vertex.point.color ?? props.theme.colors.info} />)}
     </Svg>
-  </View>, [layout.plotHeight, layout.vertices, plotWidth, props.testID, props.theme.colors.info, radius]);
+  </View>, [layout.plotHeight, layout.vertices, plotWidth, props.testID, props.theme.colors.info, props.theme.colors.mutedText, radius, rateLine]);
 
   return <View testID={props.testID} onLayout={(event: HappierLayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
     style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.basis ? <HappierText style={text.caption}>{props.basis}</HappierText> : null}
     {layout.showPlot && xDomain && yDomain ? <View testID={props.testID ? `${props.testID}-plot` : undefined}>
       <HappierText style={text.caption}>{props.yLabel}</HappierText>
-      <View style={{ height: layout.plotHeight, marginHorizontal: ring / 2, marginVertical: ring / 2,
-        borderBottomWidth: 1, borderLeftWidth: 1, borderColor: props.theme.colors.divider }}>
+      <View style={{ height: layout.plotHeight, marginHorizontal: ring / 2, marginVertical: ring / 2, ...(yTickWidth ? { marginLeft: ring / 2 + yTickWidth } : {}),
+        borderBottomWidth: 1, ...(yTickWidth ? {} : { borderLeftWidth: 1 }), borderColor: props.theme.colors.divider }}>
+        {(props.yTicks ?? []).map((tick) => {
+          const at = resolveHappierDataDomainFraction(tick.value, ...yDomain);
+          return at === null ? null : <View key={tick.value} aria-hidden importantForAccessibility="no-hide-descendants" pointerEvents="none"
+            testID={props.testID ? `${props.testID}-tick-${tick.value}` : undefined}
+            style={{ position: 'absolute', left: -yTickWidth, right: 0, top: `${(1 - at) * 100}%`, height: 0 }}>
+            {at === 0 ? null : <View style={{ position: 'absolute', left: yTickWidth, right: 0, borderTopWidth: 1, borderColor: props.theme.colors.divider }} />}
+            <HappierText numberOfLines={1} tabularNumbers style={{ ...text.caption, position: 'absolute', left: 0, top: -captionLine / 2 }}>{tick.label}</HappierText>
+          </View>;
+        })}
         {guides.map((guide) => {
           const at = resolveHappierDataDomainFraction(guide.value, ...xDomain);
           return at === null ? null : <View key={guide.id} aria-hidden importantForAccessibility="no-hide-descendants"
@@ -288,18 +325,33 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
           keyboard={keyboardHit ? { hit: { ...keyboardHit, testID: props.testID ? `${props.testID}-select` : undefined }, move: moveKeyboardHit,
             selected: selectedId === keyboardHit.key, nativeAdjustable: nativeTarget !== undefined } : undefined} /> : null}
       </View>
-      <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+      {props.xTicks?.length ? <View aria-hidden importantForAccessibility="no-hide-descendants"
+        style={{ height: captionLine, marginLeft: ring / 2 + yTickWidth, marginRight: ring / 2 }}>
+        {props.xTicks.map((tick) => {
+          const at = resolveHappierDataDomainFraction(tick.value, ...xDomain);
+          // A box of one column width around the reading's place; the two ends stay inside the plot.
+          return at === null ? null : <View key={tick.value} style={{ position: 'absolute', top: 0,
+            ...(at === 0 ? { left: 0 } : at === 1 ? { right: 0 } : { left: `${(at - 0.125) * 100}%`, width: '25%' }) }}>
+            <HappierText testID={props.testID ? `${props.testID}-x-tick-${tick.value}` : undefined} numberOfLines={1} tabularNumbers
+              style={{ ...text.caption, textAlign: at === 0 ? 'left' : at === 1 ? 'right' : 'center' }}>{tick.label}</HappierText>
+          </View>;
+        })}
+      </View> : <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', justifyContent: 'space-between', paddingLeft: yTickWidth }}>
         <HappierText style={{ ...text.caption, flexShrink: 1 }} numberOfLines={1} tabularNumbers>{formatX(xDomain[0])}</HappierText>
         <HappierText style={{ ...text.caption, flexShrink: 1, textAlign: 'right' }} numberOfLines={1} tabularNumbers>{formatX(xDomain[1])}</HappierText>
-      </View>
-      <HappierText style={text.caption}>{props.xLabel}</HappierText>
+      </View>}
+      <HappierText style={{ ...text.caption, paddingLeft: yTickWidth }}>{props.xLabel}</HappierText>
     </View> : null}
-    {layout.showPlot && props.legend && props.legend.length > 0 ? <View testID={props.testID ? `${props.testID}-legend` : undefined}
+    {layout.showPlot && (props.legend?.length || rateLine) ? <View testID={props.testID ? `${props.testID}-legend` : undefined}
       style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: HAPPIER_DATA_METRICS.blockGapPx, rowGap: HAPPIER_DATA_METRICS.axisGapPx }}>
-      {props.legend.map((entry) => <View key={entry.id} style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx }}>
+      {(props.legend ?? []).map((entry) => <View key={entry.id} style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx }}>
         <View style={{ width: radius * 2, height: radius * 2, borderRadius: radius, backgroundColor: entry.color }} />
         <HappierText style={text.caption}>{entry.label}</HappierText>
       </View>)}
+      {rateLine && props.rate ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx }}>
+        <View style={{ width: HAPPIER_DATA_METRICS.barMaxWidthPx / 2, borderTopWidth: 1, borderStyle: 'dashed', borderColor: props.theme.colors.mutedText }} />
+        <HappierText style={text.caption}>{props.rate.label}</HappierText>
+      </View> : null}
     </View> : null}
     {guides.length > 0 ? <View testID={props.testID ? `${props.testID}-guides` : undefined}>
       {guides.map((guide) => <HappierText key={guide.id} style={text.caption} tabularNumbers>{`${guide.label}: ${formatX(guide.value)}`}</HappierText>)}

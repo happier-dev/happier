@@ -8,6 +8,7 @@ import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/re
 import { resolveEffectiveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/effectiveCodingPromptBehaviorV1';
 import type { CodingPromptBehaviorOverridesV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readSessionInstructionsV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import type { AgentToolsDelivery, CodingPromptBehaviorV1, PromptBlockV1, PromptPlanV1, SessionRolePromptContextV1, AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
@@ -72,6 +73,7 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   memoryMachineId?: string | null;
   sessionTitleToolAvailable?: boolean;
   sessionMetadata?: unknown;
+  answerConsentInstruction?: string | null;
   /** Title presence basis the plan producer holds for its native conversation. */
   sessionTitled?: boolean;
   createdAsBot?: boolean;
@@ -418,6 +420,7 @@ export async function resolveEffectiveCodingPromptPlan(
         text: 'Reactions: `<happier_reaction emoji="…">` is the user reacting with that emoji to the quoted message of yours. Treat it as a short reply to that message: on a question or proposal, 👍 ✅ 🚀 mean yes, go ahead, and 👎 ❌ mean no. Otherwise it is an acknowledgement, and a one-line reply is enough.',
       }] : []),
       ...promptStackBlocks,
+      ...readSessionInstructionsV1(args.sessionMetadata, args.answerConsentInstruction).map(block => ({ ...block, scope: 'session' as const })),
       ...(args.projectDesignPrompt ? [{ id: 'project.design_system', scope: 'user_prompt' as const, text: args.projectDesignPrompt }] : []),
       ...providerBehaviorBlocks,
       ...toolPromptBlocks,

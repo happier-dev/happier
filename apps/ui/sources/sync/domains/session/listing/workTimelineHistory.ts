@@ -1,3 +1,4 @@
+import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { sessionWorkTimelinePathV1, SessionWorkTimelinePageV1Schema,
     type SessionWorkTimelinePageV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
@@ -20,7 +21,7 @@ export async function readSessionWorkTimelineHistory(input: Readonly<{
     const pages: SessionWorkTimelinePageV1[] = [];
     let after: string | null = null;
     do {
-        const query = new URLSearchParams({ limit: '25' });
+        const query = new URLSearchParams({ limit: String(SESSION_LIST_PAGE_MAX_LIMIT) });
         if (after !== null) query.set('after', after);
         const result = await input.readTransport.read(`${path}?${query}`, { method: 'GET', signal: input.signal }, {
             retry: 'none', recoveryRead: 'paged',

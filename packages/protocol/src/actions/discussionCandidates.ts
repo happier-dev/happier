@@ -6,7 +6,7 @@ import type { SessionEffectiveAccessV1 } from '../sessions/access/sessionEffecti
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema,
   projectDiscussionInviteCandidatesV1, type DiscussionCandidatesListInputV1,
   type DiscussionCandidatesListResultV1 } from '../discussions/candidates.js';
-import { DiscussionParticipantsListResponseV1Schema } from '../discussions/participants.js';
+import { DiscussionStoredParticipantsListResponseV1Schema } from '../discussions/participants.js';
 import { DISCUSSION_HTTP_PATHS_V1 } from '../discussions/api.js';
 
 /** Exactly the ordinary accessible Session page, with no attention/history hydration. */
@@ -31,7 +31,7 @@ export async function readDiscussionCandidatesV1(input: Readonly<{
 }>): Promise<DiscussionCandidatesListResultV1> {
   input.signal?.throwIfAborted();
   const args = DiscussionCandidatesListInputV1Schema.parse(input.args);
-  const roster = args.discussionId ? DiscussionParticipantsListResponseV1Schema.parse(await input.request({ method: 'GET',
+  const roster = args.discussionId ? DiscussionStoredParticipantsListResponseV1Schema.parse(await input.request({ method: 'GET',
     path: DISCUSSION_HTTP_PATHS_V1.participants.replace(':discussionId', encodeURIComponent(args.discussionId)) })) : null;
   input.signal?.throwIfAborted();
   if (roster && roster.discussionId !== args.discussionId) throw Object.assign(new Error('discussion_not_found'), { code: 'discussion_not_found' });

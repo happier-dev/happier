@@ -2,21 +2,12 @@ import * as React from 'react';
 import { BROWSER_VIEWPORT_PRESETS } from '@happier-dev/protocol/browser/input/v1';
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import type { TranslationKey } from '@/text/i18n';
 import { t } from '@/text';
 
-import { REVIEW_TRY_IT_DEFAULT_SIZE, REVIEW_TRY_IT_SIZE_IDS, type ReviewTryItSizeId } from './reviewTryItDraft';
-
-const SIZE_NAMES = {
-  phone: 'reviewWalkthrough.start.tryIt.phone',
-  smallPhone: 'reviewWalkthrough.start.tryIt.smallPhone',
-  tablet: 'reviewWalkthrough.start.tryIt.tablet',
-  laptop: 'reviewWalkthrough.start.tryIt.laptop',
-  desktop: 'reviewWalkthrough.start.tryIt.desktop',
-} as const satisfies Readonly<Record<ReviewTryItSizeId, TranslationKey>>;
+import { REVIEW_TRY_IT_DEFAULT_SIZE, REVIEW_TRY_IT_SIZE_IDS, REVIEW_TRY_IT_SIZE_NAMES, type ReviewTryItSizeId } from './reviewTryItDraft';
 
 function describeSizes(sizes: readonly ReviewTryItSizeId[]): string {
-  return sizes.length === 1 ? t(SIZE_NAMES[sizes[0]!]) : t('reviewWalkthrough.start.tryIt.sizeCount', { count: sizes.length });
+  return sizes.length === 1 ? t(REVIEW_TRY_IT_SIZE_NAMES[sizes[0]!]) : t('reviewWalkthrough.start.tryIt.sizeCount', { count: sizes.length });
 }
 
 /** What one tester tries the app on, for its row's line: "Sonnet 5 · Browser", or the size it was given ("GPT-6 Sol · Phone"). */
@@ -35,7 +26,7 @@ export function ReviewTesterOptions(props: Readonly<{
   const { sizes } = props;
   const items = React.useMemo<readonly DropdownMenuItem[]>(() => REVIEW_TRY_IT_SIZE_IDS.map(id => {
     const { width, height } = BROWSER_VIEWPORT_PRESETS[id];
-    return { id, testID: `${props.testID}:${id}`, title: t(SIZE_NAMES[id]), subtitle: `${width} × ${height}`,
+    return { id, testID: `${props.testID}:${id}`, title: t(REVIEW_TRY_IT_SIZE_NAMES[id]), subtitle: `${width} × ${height}`,
       multiSelect: true, checked: sizes.includes(id), keepMenuOpen: true,
       // A tester keeps one size: the last one on can't be taken away.
       disabled: sizes.length === 1 && sizes[0] === id };

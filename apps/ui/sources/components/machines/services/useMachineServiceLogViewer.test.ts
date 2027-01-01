@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
-import nacl from 'tweetnacl';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -207,7 +206,7 @@ describe('native log viewer authority withdrawal', () => {
         }) });
         let attempts = 0;
         let refused = false;
-        const recipient = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation');
+        const recipient = installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation');
         const actionPath = `/v1/actions/${actionId}`;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
@@ -301,7 +300,7 @@ describe('native log viewer authority withdrawal', () => {
         }) });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'runtime-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
+            return { body: { v: 1, token: 'runtime-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation'), binding: {
                 serverIdentityId: 'srv_log_viewer_current', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -451,7 +450,7 @@ describe('native log viewer authority withdrawal', () => {
             }) });
             homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-                return { body: { v: 1, token: 'home-log-currentness-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
+                return { body: { v: 1, token: 'home-log-currentness-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation'), binding: {
                     serverIdentityId: 'srv_log_viewer_current', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                     machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',

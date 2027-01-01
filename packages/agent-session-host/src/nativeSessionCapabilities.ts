@@ -56,7 +56,9 @@ export function resolveNativeAgentSessionConfiguration(
     }
     return {
         declared: true,
-        updateConfiguration: (request) => updateConfiguration.call(session, request),
+        updateConfiguration: (request, options) => options === undefined
+            ? updateConfiguration.call(session, request)
+            : updateConfiguration.call(session, request, options),
     };
 }
 

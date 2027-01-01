@@ -36,7 +36,6 @@ export type StoreCommunityTranslation = Readonly<{
     /** The words of the same fields when the destination is a catalog file, which is not a listing. */
     file: Readonly<{
       summaryHint: string;
-      categoryHint: string;
       licenceHint: string;
       bylineHint: string;
       previewHint: string;
@@ -44,7 +43,7 @@ export type StoreCommunityTranslation = Readonly<{
       removedNothing: string;
     }>;
     categoryLabel: string;
-    categoryHint: string;
+    categoryNone: string;
     coverLabel: string;
     galleryLabel: string;
     addImages: string;
@@ -89,7 +88,6 @@ export type StoreCommunityTranslation = Readonly<{
     listingLabel: string;
     /** Publishing something already published adds a version to its listing. */
     newVersion: string;
-    newVersionNotice: (params: Name) => string;
     restrictedVersionNotice: string;
     primary: string;
     primaryTo: (params: Name) => string;
@@ -99,6 +97,7 @@ export type StoreCommunityTranslation = Readonly<{
     openListing: string;
     openMyListings: string;
     sourceLinkFailed: string;
+    signInToPublish: (params: Name) => string;
     errors: Readonly<{
       slug_taken: string;
       version_exists: string;
@@ -223,7 +222,6 @@ const en: StoreCommunityTranslation = {
     saveFile: 'Save file',
     file: {
       summaryHint: 'One or two sentences.',
-      categoryHint: 'Optional category.',
       licenceHint: 'What people may do with their copy.',
       bylineHint: 'How your name appears in the catalog.',
       previewHint: 'How it appears in the catalog',
@@ -231,7 +229,7 @@ const en: StoreCommunityTranslation = {
       removedNothing: 'Nothing to remove.',
     },
     categoryLabel: 'Category',
-    categoryHint: 'Optional category shown in the Store.',
+    categoryNone: 'No category',
     coverLabel: "Cover",
     galleryLabel: "Gallery",
     addImages: "Add images",
@@ -289,8 +287,7 @@ const en: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `This copy is public and not encrypted, listed as “${name}”`,
     listingLabel: 'Listing',
     newVersion: 'Publish new version',
-    newVersionNotice: ({ name }) => `This becomes a new version of “${name}”. It is public and not encrypted.`,
-    restrictedVersionNotice: 'This new version is not encrypted. It stays restricted during review and can become public if the listing is restored.',
+    restrictedVersionNotice: 'This copy is not encrypted. It stays restricted during review and can become public if the listing is restored.',
     primary: 'Publish',
     primaryTo: ({ name }) => `Publish to ${name}`,
     newListing: 'New',
@@ -300,6 +297,7 @@ const en: StoreCommunityTranslation = {
     openListing: 'Open listing',
     openMyListings: 'Edit in My listings',
     sourceLinkFailed: 'The listing is live. The source item could not be linked to it.',
+    signInToPublish: ({ name }) => `Sign in to ${name} to publish there.`,
     errors: {
       slug_taken:
         'Another listing already uses this title’s link. Change the title.',
@@ -425,7 +423,6 @@ const ca: StoreCommunityTranslation = {
     saveFile: 'Desa el fitxer',
     file: {
       summaryHint: 'Una o dues frases.',
-      categoryHint: 'Categoria opcional.',
       licenceHint: 'Què pot fer la gent amb la seva còpia.',
       bylineHint: 'Com apareix el teu nom al catàleg.',
       previewHint: 'Com es veu al catàleg',
@@ -433,7 +430,7 @@ const ca: StoreCommunityTranslation = {
       removedNothing: 'No cal eliminar res.',
     },
     categoryLabel: 'Categoria',
-    categoryHint: 'Categoria opcional mostrada a la Store.',
+    categoryNone: 'Sense categoria',
     coverLabel: "Portada",
     galleryLabel: "Galeria",
     addImages: "Afegeix imatges",
@@ -491,8 +488,7 @@ const ca: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Aquesta còpia és pública i no està xifrada, publicada com a “${name}”`,
     listingLabel: 'Anunci',
     newVersion: 'Publica una versió nova',
-    newVersionNotice: ({ name }) => `Això serà una versió nova de “${name}”. És pública i no està xifrada.`,
-    restrictedVersionNotice: 'Aquesta versió nova no està xifrada. Continua restringida durant la revisió i es pot fer pública si es restaura la fitxa.',
+    restrictedVersionNotice: 'Aquesta còpia no està xifrada. Continua restringida durant la revisió i es pot fer pública si es restaura la fitxa.',
     primary: 'Publica',
     primaryTo: ({ name }) => `Publica a ${name}`,
     newListing: 'Nou',
@@ -502,6 +498,7 @@ const ca: StoreCommunityTranslation = {
     openListing: 'Obre l’anunci',
     openMyListings: 'Edita a Els meus anuncis',
     sourceLinkFailed: 'La publicació és activa. No s’ha pogut enllaçar l’element d’origen.',
+    signInToPublish: ({ name }) => `Inicia la sessió a ${name} per publicar-hi.`,
     errors: {
       slug_taken:
         'Un altre anunci ja fa servir l’enllaç d’aquest títol. Canvia el títol.',
@@ -626,7 +623,6 @@ const de: StoreCommunityTranslation = {
     saveFile: 'Datei speichern',
     file: {
       summaryHint: 'Ein bis zwei Sätze.',
-      categoryHint: 'Optionale Kategorie.',
       licenceHint: 'Was andere mit ihrer Kopie tun dürfen.',
       bylineHint: 'So erscheint dein Name im Katalog.',
       previewHint: 'So erscheint es im Katalog',
@@ -634,7 +630,7 @@ const de: StoreCommunityTranslation = {
       removedNothing: 'Nichts zu entfernen.',
     },
     categoryLabel: 'Kategorie',
-    categoryHint: 'Optionale Kategorie im Store.',
+    categoryNone: 'Keine Kategorie',
     coverLabel: "Titelbild",
     galleryLabel: "Galerie",
     addImages: "Bilder hinzufügen",
@@ -692,8 +688,7 @@ const de: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Diese Kopie ist öffentlich und nicht verschlüsselt, veröffentlicht als „${name}“`,
     listingLabel: 'Eintrag',
     newVersion: 'Neue Version veröffentlichen',
-    newVersionNotice: ({ name }) => `Dies wird eine neue Version von „${name}“. Sie ist öffentlich und nicht verschlüsselt.`,
-    restrictedVersionNotice: 'Diese neue Version ist nicht verschlüsselt. Sie bleibt während der Prüfung eingeschränkt und kann öffentlich werden, wenn der Eintrag wiederhergestellt wird.',
+    restrictedVersionNotice: 'Diese Kopie ist nicht verschlüsselt. Sie bleibt während der Prüfung eingeschränkt und kann öffentlich werden, wenn der Eintrag wiederhergestellt wird.',
     primary: 'Veröffentlichen',
     primaryTo: ({ name }) => `In ${name} veröffentlichen`,
     newListing: 'Neu',
@@ -703,6 +698,7 @@ const de: StoreCommunityTranslation = {
     openListing: 'Eintrag öffnen',
     openMyListings: 'Unter Meine Einträge bearbeiten',
     sourceLinkFailed: 'Der Eintrag ist online. Das Quellelement konnte nicht verknüpft werden.',
+    signInToPublish: ({ name }) => `Melde dich bei ${name} an, um dort zu veröffentlichen.`,
     errors: {
       slug_taken:
         'Ein anderer Eintrag nutzt bereits den Link dieses Titels. Ändere den Titel.',
@@ -827,7 +823,6 @@ const es: StoreCommunityTranslation = {
     saveFile: 'Guardar archivo',
     file: {
       summaryHint: 'Una o dos frases.',
-      categoryHint: 'Categoría opcional.',
       licenceHint: 'Lo que otras personas pueden hacer con su copia.',
       bylineHint: 'Cómo aparece tu nombre en el catálogo.',
       previewHint: 'Cómo se ve en el catálogo',
@@ -835,7 +830,7 @@ const es: StoreCommunityTranslation = {
       removedNothing: 'No hay nada que quitar.',
     },
     categoryLabel: 'Categoría',
-    categoryHint: 'Categoría opcional mostrada en la Store.',
+    categoryNone: 'Sin categoría',
     coverLabel: "Portada",
     galleryLabel: "Galería",
     addImages: "Añadir imágenes",
@@ -893,8 +888,7 @@ const es: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Esta copia es pública y no está cifrada, publicada como “${name}”`,
     listingLabel: 'Publicación',
     newVersion: 'Publicar nueva versión',
-    newVersionNotice: ({ name }) => `Esto será una nueva versión de “${name}”. Es pública y no está cifrada.`,
-    restrictedVersionNotice: 'Esta nueva versión no está cifrada. Sigue restringida durante la revisión y puede hacerse pública si se restaura la ficha.',
+    restrictedVersionNotice: 'Esta copia no está cifrada. Sigue restringida durante la revisión y puede hacerse pública si se restaura la ficha.',
     primary: 'Publicar',
     primaryTo: ({ name }) => `Publicar en ${name}`,
     newListing: 'Nuevo',
@@ -904,6 +898,7 @@ const es: StoreCommunityTranslation = {
     openListing: 'Abrir publicación',
     openMyListings: 'Editar en Mis publicaciones',
     sourceLinkFailed: 'La publicación está activa. No se pudo vincular el elemento de origen.',
+    signInToPublish: ({ name }) => `Inicia sesión en ${name} para publicar allí.`,
     errors: {
       slug_taken:
         'Otra publicación ya usa el enlace de este título. Cambia el título.',
@@ -1028,7 +1023,6 @@ const fr: StoreCommunityTranslation = {
     saveFile: 'Enregistrer le fichier',
     file: {
       summaryHint: 'Une ou deux phrases.',
-      categoryHint: 'Catégorie facultative.',
       licenceHint: 'Ce que les gens peuvent faire de leur copie.',
       bylineHint: 'La façon dont ton nom apparaît dans le catalogue.',
       previewHint: 'Tel qu’il apparaît dans le catalogue',
@@ -1036,7 +1030,7 @@ const fr: StoreCommunityTranslation = {
       removedNothing: 'Rien à retirer.',
     },
     categoryLabel: 'Catégorie',
-    categoryHint: 'Catégorie facultative affichée dans le Store.',
+    categoryNone: 'Aucune catégorie',
     coverLabel: "Couverture",
     galleryLabel: "Galerie",
     addImages: "Ajouter des images",
@@ -1094,8 +1088,7 @@ const fr: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Cette copie est publique et non chiffrée, publiée sous “${name}”`,
     listingLabel: 'Fiche',
     newVersion: 'Publier une nouvelle version',
-    newVersionNotice: ({ name }) => `Ceci devient une nouvelle version de “${name}”. Elle est publique et non chiffrée.`,
-    restrictedVersionNotice: 'Cette nouvelle version n’est pas chiffrée. Elle reste restreinte pendant l’examen et peut devenir publique si la fiche est rétablie.',
+    restrictedVersionNotice: 'Cette copie n’est pas chiffrée. Elle reste restreinte pendant l’examen et peut devenir publique si la fiche est rétablie.',
     primary: 'Publier',
     primaryTo: ({ name }) => `Publier dans ${name}`,
     newListing: 'Nouveau',
@@ -1105,6 +1098,7 @@ const fr: StoreCommunityTranslation = {
     openListing: 'Ouvrir la fiche',
     openMyListings: 'Modifier dans Mes fiches',
     sourceLinkFailed: 'La fiche est en ligne. L’élément source n’a pas pu y être associé.',
+    signInToPublish: ({ name }) => `Connectez-vous à ${name} pour y publier.`,
     errors: {
       slug_taken:
         'Une autre fiche utilise déjà le lien de ce titre. Changez le titre.',
@@ -1229,7 +1223,6 @@ const it: StoreCommunityTranslation = {
     saveFile: 'Salva file',
     file: {
       summaryHint: 'Una o due frasi.',
-      categoryHint: 'Categoria facoltativa.',
       licenceHint: 'Cosa possono fare le persone con la loro copia.',
       bylineHint: 'Come appare il tuo nome nel catalogo.',
       previewHint: 'Come appare nel catalogo',
@@ -1237,7 +1230,7 @@ const it: StoreCommunityTranslation = {
       removedNothing: 'Niente da rimuovere.',
     },
     categoryLabel: 'Categoria',
-    categoryHint: 'Categoria facoltativa mostrata nello Store.',
+    categoryNone: 'Nessuna categoria',
     coverLabel: "Copertina",
     galleryLabel: "Galleria",
     addImages: "Aggiungi immagini",
@@ -1295,8 +1288,7 @@ const it: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Questa copia è pubblica e non cifrata, pubblicata come “${name}”`,
     listingLabel: 'Scheda',
     newVersion: 'Pubblica nuova versione',
-    newVersionNotice: ({ name }) => `Questa diventa una nuova versione di “${name}”. È pubblica e non cifrata.`,
-    restrictedVersionNotice: 'Questa nuova versione non è cifrata. Rimane soggetta a restrizioni durante la verifica e può diventare pubblica se la scheda viene ripristinata.',
+    restrictedVersionNotice: 'Questa copia non è cifrata. Rimane soggetta a restrizioni durante la verifica e può diventare pubblica se la scheda viene ripristinata.',
     primary: 'Pubblica',
     primaryTo: ({ name }) => `Pubblica in ${name}`,
     newListing: 'Nuovo',
@@ -1306,6 +1298,7 @@ const it: StoreCommunityTranslation = {
     openListing: 'Apri la scheda',
     openMyListings: 'Modifica in Le mie schede',
     sourceLinkFailed: 'La scheda è pubblicata. Impossibile collegare l’elemento di origine.',
+    signInToPublish: ({ name }) => `Accedi a ${name} per pubblicare lì.`,
     errors: {
       slug_taken:
         'Un’altra scheda usa già il link di questo titolo. Cambia il titolo.',
@@ -1430,7 +1423,6 @@ const ja: StoreCommunityTranslation = {
     saveFile: 'ファイルを保存',
     file: {
       summaryHint: '1〜2 文で。',
-      categoryHint: '任意のカテゴリ。',
       licenceHint: 'コピーを受け取った人にできることです。',
       bylineHint: 'カタログに表示されるあなたの名前です。',
       previewHint: 'カタログでの見え方',
@@ -1438,7 +1430,7 @@ const ja: StoreCommunityTranslation = {
       removedNothing: '取り除くものはありません。',
     },
     categoryLabel: 'カテゴリ',
-    categoryHint: 'Store に表示される任意のカテゴリ。',
+    categoryNone: 'カテゴリなし',
     coverLabel: "カバー",
     galleryLabel: "ギャラリー",
     addImages: "画像を追加",
@@ -1496,8 +1488,7 @@ const ja: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `このコピーは公開され、暗号化されません（公開名「${name}」）`,
     listingLabel: '掲載',
     newVersion: '新しいバージョンを公開',
-    newVersionNotice: ({ name }) => `「${name}」の新しいバージョンになります。公開され、暗号化されません。`,
-    restrictedVersionNotice: 'この新しいバージョンは暗号化されません。審査中は公開が制限され、掲載が復元されると公開されることがあります。',
+    restrictedVersionNotice: 'このコピーは暗号化されません。審査中は公開が制限され、掲載が復元されると公開されることがあります。',
     primary: '公開',
     primaryTo: ({ name }) => `${name}に公開`,
     newListing: '新着',
@@ -1507,6 +1498,7 @@ const ja: StoreCommunityTranslation = {
     openListing: '掲載を開く',
     openMyListings: '「自分の掲載」で編集',
     sourceLinkFailed: '掲載は公開済みです。元の項目に掲載先を記録できませんでした。',
+    signInToPublish: ({ name }) => `${name} にサインインすると、そこに公開できます。`,
     errors: {
       slug_taken:
         'このタイトルのリンクはすでに別の掲載で使われています。タイトルを変えてください。',
@@ -1631,7 +1623,6 @@ const pl: StoreCommunityTranslation = {
     saveFile: 'Zapisz plik',
     file: {
       summaryHint: 'Jedno lub dwa zdania.',
-      categoryHint: 'Opcjonalna kategoria.',
       licenceHint: 'Co inni mogą zrobić ze swoją kopią.',
       bylineHint: 'Jak Twoje imię i nazwisko wyświetla się w katalogu.',
       previewHint: 'Tak wygląda w katalogu',
@@ -1639,7 +1630,7 @@ const pl: StoreCommunityTranslation = {
       removedNothing: 'Nie ma nic do usunięcia.',
     },
     categoryLabel: 'Kategoria',
-    categoryHint: 'Opcjonalna kategoria wyświetlana w Store.',
+    categoryNone: 'Bez kategorii',
     coverLabel: "Okładka",
     galleryLabel: "Galeria",
     addImages: "Dodaj obrazy",
@@ -1697,8 +1688,7 @@ const pl: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Ta kopia jest publiczna i nieszyfrowana, publikowana jako „${name}”`,
     listingLabel: 'Wpis',
     newVersion: 'Opublikuj nową wersję',
-    newVersionNotice: ({ name }) => `To będzie nowa wersja „${name}”. Jest publiczna i nieszyfrowana.`,
-    restrictedVersionNotice: 'Ta nowa wersja nie jest szyfrowana. Pozostaje objęta ograniczeniami podczas weryfikacji i może stać się publiczna po przywróceniu wpisu.',
+    restrictedVersionNotice: 'Ta kopia nie jest szyfrowana. Pozostaje objęta ograniczeniami podczas weryfikacji i może stać się publiczna po przywróceniu wpisu.',
     primary: 'Opublikuj',
     primaryTo: ({ name }) => `Opublikuj w ${name}`,
     newListing: 'Nowe',
@@ -1708,6 +1698,7 @@ const pl: StoreCommunityTranslation = {
     openListing: 'Otwórz wpis',
     openMyListings: 'Edytuj w Moich wpisach',
     sourceLinkFailed: 'Wpis jest opublikowany. Nie udało się dodać do źródła odnośnika do wpisu.',
+    signInToPublish: ({ name }) => `Zaloguj się do ${name}, aby tam publikować.`,
     errors: {
       slug_taken:
         'Inny wpis już używa linku z tego tytułu. Zmień tytuł.',
@@ -1860,7 +1851,6 @@ const pt: StoreCommunityTranslation = {
     saveFile: 'Salvar arquivo',
     file: {
       summaryHint: 'Uma ou duas frases.',
-      categoryHint: 'Categoria opcional.',
       licenceHint: 'O que as pessoas podem fazer com a cópia delas.',
       bylineHint: 'Como seu nome aparece no catálogo.',
       previewHint: 'Como aparece no catálogo',
@@ -1868,7 +1858,7 @@ const pt: StoreCommunityTranslation = {
       removedNothing: 'Nada a remover.',
     },
     categoryLabel: 'Categoria',
-    categoryHint: 'Categoria opcional exibida na Store.',
+    categoryNone: 'Sem categoria',
     coverLabel: "Capa",
     galleryLabel: "Galeria",
     addImages: "Adicionar imagens",
@@ -1926,8 +1916,7 @@ const pt: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Esta cópia é pública e não é criptografada, publicada como “${name}”`,
     listingLabel: 'Listagem',
     newVersion: 'Publicar nova versão',
-    newVersionNotice: ({ name }) => `Isto se torna uma nova versão de “${name}”. Ela é pública e não é criptografada.`,
-    restrictedVersionNotice: 'Esta nova versão não é criptografada. Ela permanece restrita durante a análise e pode se tornar pública se a listagem for restaurada.',
+    restrictedVersionNotice: 'Esta cópia não é criptografada. Ela permanece restrita durante a análise e pode se tornar pública se a listagem for restaurada.',
     primary: 'Publicar',
     primaryTo: ({ name }) => `Publicar em ${name}`,
     newListing: 'Novo',
@@ -1937,6 +1926,7 @@ const pt: StoreCommunityTranslation = {
     openListing: 'Abrir listagem',
     openMyListings: 'Editar em Minhas listagens',
     sourceLinkFailed: 'A listagem está publicada. Não foi possível vinculá-la ao item de origem.',
+    signInToPublish: ({ name }) => `Entre em ${name} para publicar lá.`,
     errors: {
       slug_taken:
         'Outra listagem já usa o link deste título. Mude o título.',
@@ -2061,7 +2051,6 @@ const ru: StoreCommunityTranslation = {
     saveFile: 'Сохранить файл',
     file: {
       summaryHint: 'Одно-два предложения.',
-      categoryHint: 'Необязательная категория.',
       licenceHint: 'Что люди могут делать со своей копией.',
       bylineHint: 'Как ваше имя отображается в каталоге.',
       previewHint: 'Как это выглядит в каталоге',
@@ -2069,7 +2058,7 @@ const ru: StoreCommunityTranslation = {
       removedNothing: 'Удалять нечего.',
     },
     categoryLabel: 'Категория',
-    categoryHint: 'Необязательная категория в Store.',
+    categoryNone: 'Без категории',
     coverLabel: "Обложка",
     galleryLabel: "Галерея",
     addImages: "Добавить изображения",
@@ -2127,8 +2116,7 @@ const ru: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `Эта копия публичная и не зашифрована, под именем «${name}»`,
     listingLabel: 'Публикация',
     newVersion: 'Опубликовать новую версию',
-    newVersionNotice: ({ name }) => `Это станет новой версией «${name}». Она публичная и не зашифрована.`,
-    restrictedVersionNotice: 'Эта новая версия не зашифрована. Доступ к ней ограничен на время проверки, но она может стать общедоступной после восстановления публикации.',
+    restrictedVersionNotice: 'Эта копия не зашифрована. Доступ к ней ограничен на время проверки, но она может стать общедоступной после восстановления публикации.',
     primary: 'Опубликовать',
     primaryTo: ({ name }) => `Опубликовать в ${name}`,
     newListing: 'Новое',
@@ -2138,6 +2126,7 @@ const ru: StoreCommunityTranslation = {
     openListing: 'Открыть публикацию',
     openMyListings: 'Изменить в «Моих публикациях»',
     sourceLinkFailed: 'Публикация доступна. Не удалось связать её с исходным элементом.',
+    signInToPublish: ({ name }) => `Войдите в ${name}, чтобы публиковать там.`,
     errors: {
       slug_taken:
         'Ссылка из этого названия уже занята другой публикацией. Измените название.',
@@ -2285,7 +2274,6 @@ const zhHans: StoreCommunityTranslation = {
     saveFile: '保存文件',
     file: {
       summaryHint: '一两句话。',
-      categoryHint: '可选分类。',
       licenceHint: '别人可以怎样使用他们的副本。',
       bylineHint: '你的名字在目录中的显示方式。',
       previewHint: '在目录中的显示效果',
@@ -2293,7 +2281,7 @@ const zhHans: StoreCommunityTranslation = {
       removedNothing: '没有需要移除的内容。',
     },
     categoryLabel: '分类',
-    categoryHint: '在 Store 中显示的可选分类。',
+    categoryNone: '无分类',
     coverLabel: "封面",
     galleryLabel: "图库",
     addImages: "添加图片",
@@ -2348,8 +2336,7 @@ const zhHans: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `此副本是公开的，且未加密，署名为“${name}”`,
     listingLabel: '条目',
     newVersion: '发布新版本',
-    newVersionNotice: ({ name }) => `这将成为“${name}”的新版本。它是公开的，且未加密。`,
-    restrictedVersionNotice: '此新版本未加密。审核期间会保持受限，如果条目恢复，则可能会公开。',
+    restrictedVersionNotice: '此副本未加密。审核期间会保持受限，如果条目恢复，则可能会公开。',
     primary: '发布',
     primaryTo: ({ name }) => `发布到${name}`,
     newListing: '新上架',
@@ -2359,6 +2346,7 @@ const zhHans: StoreCommunityTranslation = {
     openListing: '打开条目',
     openMyListings: '在“我的条目”中编辑',
     sourceLinkFailed: '条目已发布。无法将其关联到原始项目。',
+    signInToPublish: ({ name }) => `登录 ${name} 后才能在那里发布。`,
     errors: {
       slug_taken: '已有其他条目使用了此标题生成的链接。请修改标题。',
       version_exists: '此版本已发布。',
@@ -2476,7 +2464,6 @@ const zhHant: StoreCommunityTranslation = {
     saveFile: '儲存檔案',
     file: {
       summaryHint: '一兩句話。',
-      categoryHint: '可選分類。',
       licenceHint: '別人可以如何使用他們的副本。',
       bylineHint: '你的名字在目錄中的顯示方式。',
       previewHint: '在目錄中的顯示效果',
@@ -2484,7 +2471,7 @@ const zhHant: StoreCommunityTranslation = {
       removedNothing: '沒有需要移除的內容。',
     },
     categoryLabel: '分類',
-    categoryHint: '在 Store 中顯示的可選分類。',
+    categoryNone: '無分類',
     coverLabel: "封面",
     galleryLabel: "圖庫",
     addImages: "新增圖片",
@@ -2539,8 +2526,7 @@ const zhHant: StoreCommunityTranslation = {
     publicNoticeAs: ({ name }) => `此副本是公開的，且未加密，署名為「${name}」`,
     listingLabel: '項目',
     newVersion: '發佈新版本',
-    newVersionNotice: ({ name }) => `這將成為「${name}」的新版本。它是公開的，且未加密。`,
-    restrictedVersionNotice: '這個新版本未加密。審查期間會維持限制，如果項目恢復上架，則可能會公開。',
+    restrictedVersionNotice: '此副本未加密。審查期間會維持限制，如果項目恢復上架，則可能會公開。',
     primary: '發佈',
     primaryTo: ({ name }) => `發佈到${name}`,
     newListing: '新上架',
@@ -2550,6 +2536,7 @@ const zhHant: StoreCommunityTranslation = {
     openListing: '開啟項目',
     openMyListings: '在「我的項目」中編輯',
     sourceLinkFailed: '項目已發布。無法將它連結至原始項目。',
+    signInToPublish: ({ name }) => `登入 ${name} 後才能在那裡發佈。`,
     errors: {
       slug_taken: '已有其他項目使用了此標題產生的連結。請修改標題。',
       version_exists: '此版本已發佈。',

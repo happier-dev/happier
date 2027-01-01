@@ -481,7 +481,7 @@ describe('Looked after by', () => {
     expect(offline!.description).toBe('Offline · deploys wait for it');
     // A hosted deploy takes no managed-server slot and no plan, so the Home is never priced or counted here.
     expect(home).toMatchObject({ label: 'Fathom Cloud', price: null, fieldFact: null, glyph: 'cloud',
-      description: 'Deploys around the clock, even when your devices are off' });
+      description: 'Always-On deploys around the clock, even when your devices are off' });
     expect(deploy(PRO_FULL)[2]).toMatchObject({ price: null, fieldFact: null });
     expect(deploy(SELF_HOSTED)[2]).toMatchObject({ label: 'home.fathom.dev', price: null, fieldFact: null });
   });
@@ -494,6 +494,16 @@ describe('Looked after by', () => {
     expect(block.textContent).toContain('home.fathom.dev can read it to deploy; it is not end-to-end encrypted');
     expect(block.textContent).toContain('stay end-to-end encrypted');
     expect(block.textContent).not.toContain('reboot');
+    view.unmount();
+  });
+
+  it('a token for checks and reports says what is sent where, who reads it and how to take it back', () => {
+    const view = mount(<HomeTokenInformation offer={SELF_HOSTED} purpose="automationResult" />);
+    const block = view.container.querySelector('[data-testid="home-token-information"]')!;
+    expect(block.textContent).toContain('How home.fathom.dev protects this token');
+    expect(block.textContent).toContain('sends the checks and reports you approve to the Telegram chat you choose for each');
+    expect(block.textContent).toContain('home.fathom.dev can read it to send only those messages; it is not end-to-end encrypted');
+    expect(block.textContent).toContain('Settings → Secrets');
     view.unmount();
   });
 

@@ -29,9 +29,11 @@ import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sy
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 
 import {
+    readWorkflowStepRunsIn,
     resolveEffectiveWorkflowStepExecution,
     type WorkflowDraftValidation,
     workflowIssuesForBlock,
+    workflowStepWritesIntoExistingSession,
 } from '@/sync/domains/workflows/workflowAuthoring';
 
 import type { WorkflowBlockAction } from './WorkflowBlockActionsMenu';
@@ -57,7 +59,11 @@ import { WorkflowEventValueContext } from './WorkflowEventValueContext';
  * foot holds only what the step changes, as bordered chips, and "…" for the rest.
  */
 
+/** What somebody who didn't start the Run may name in a new step of theirs, beside its inputs: the rest is fetched with the starter's sign-in. */
+const HELD_STEP_REFERENCE_KINDS = ['file', 'session'] as const;
+
 type WorkflowStepPromptFieldProps = Readonly<{
+    heldReferencesOnly?: boolean;
     custody: AuthoringComposerCustodyEntry;
     /** Where this document's references, files and attachments are addressed from. */
     composerScope: AuthoringComposerScope;
@@ -131,7 +137,8 @@ const WorkflowStepPromptField = React.memo(React.forwardRef<
                 referenceStates={props.referenceStates}
                 onChangeDocument={props.editable ? props.onChangeDocument : undefined}
                 onBlur={props.editable ? props.onCommitDocument : undefined}
-                attachmentsEnabled
+                attachmentsEnabled={props.heldReferencesOnly !== true}
+                {...(props.heldReferencesOnly === true ? { suggestionKinds: HELD_STEP_REFERENCE_KINDS } : {})}
                 placeholder={t('workflows.editor.promptPlaceholder')}
                 editable={props.editable}
                 voiceAffordance="dictation"
@@ -166,6 +173,8 @@ export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle
     onFocusPrompt: () => void;
     onRequestEdit?: () => void;
     agentInputContext?: WorkflowStepPromptFieldProps['agentInputContext'];
+    /** A new step in somebody else's Run names only what that Run can read. */
+    heldReferencesOnly?: boolean;
 }>>(function WorkflowStepPrompt(props, ref) {
     // The prompt's handlers close over the current document through a ref, so
     // they stay referentially stable while the whole draft changes underneath.
@@ -212,6 +221,7 @@ export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle
             onCommitDocument={props.onCommitDocument}
             onFocusPrompt={handleFocusPrompt}
             agentInputContext={props.agentInputContext}
+            heldReferencesOnly={props.heldReferencesOnly}
             editing={props.editing}
             {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
         />
@@ -229,6 +239,8 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     /** Whether this step is the selected block: its ordinal fills. */
     selected?: boolean;
     nameEditor?: WorkflowBlockNameEditor;
+    /** `false` where the card is all there is to show: its place already says what the step is for. */
+    heading?: false;
     total: number;
     /** Where this step's references, files and attachments are addressed from. */
     composerScope: AuthoringComposerScope;
@@ -288,6 +300,8 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     } = props;
 
     const editable = props.editable !== false;
+    const promptEditable = editable || props.slots?.openFields?.has('instructions') === true;
+    const engineEditable = editable || props.slots?.openFields?.has('engine') === true;
     const inputRef = React.useRef<ScopedAuthoringComposerHandle>(null);
     const custody = props.composerCustody.entryFor(step.id);
 
@@ -347,7 +361,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
             style={workflowEditorStyles.blockBody}
         >
             <View style={workflowEditorStyles.blockHead}>
-            <WorkflowBlockHeading
+            {props.heading === false ? null : <WorkflowBlockHeading
                 nameEditor={props.nameEditor}
                 ordinal={ordinal}
                 selected={props.selected}
@@ -356,12 +370,12 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 displayName={displayName}
                 accessibilityLabel={accessibilityLabel}
                 issue={renderedIssues[0]?.text ?? null}
-                actions={editable ? actions : []}
+                actions={actions}
                 accessory={props.slots?.state}
                 onSelect={onSelect}
                 testID={`${testIDPrefix}-step-${step.id}-label`}
                 actionsTestID={`${testIDPrefix}-step-${step.id}-actions`}
-            />
+            />}
             {props.slots?.occurrenceSelector ?? null}
 
             {/* A Session carried onto the step binds its conversation. The
@@ -379,7 +393,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 <WorkflowKindCard
                     testID={`${testIDPrefix}-step-${step.id}-card`}
                     title={readerEngine ?? engineSummary}
-                    {...(readerEngine !== undefined || (participant !== undefined && !editable) ? {} : {
+                    {...(readerEngine !== undefined || (participant !== undefined && !engineEditable) ? {} : {
                         titleControl: (
                             <WorkflowStepEngineChip
                                 draft={props.draft}
@@ -387,7 +401,9 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                                 step={step}
                                 effective={effective}
                                 engine={engineChoice}
-                                editable={editable}
+                                engines={props.slots?.openEngines}
+                                agentAndModelOnly={!editable}
+                                editable={engineEditable}
                                 onChangeExecutionFields={props.onChangeExecutionFields}
                                 onChangeEngine={props.onChangeEngine}
                                 onResetEngine={props.onResetEngine}
@@ -396,7 +412,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                             />
                         ),
                     })}
-                    {...(editable ? {
+                    {...(editable && step.promptArtifactId === undefined ? {
                         headerAction: (
                             <WorkflowInsertButton
                                 testID={`${testIDPrefix}-step-${step.id}-insert`}
@@ -410,7 +426,10 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                                 editable={editable}
                                 step={step}
                                 effective={effective}
-                                workflowSettings={props.draft?.defaults.settings}
+                                workflowSettings={defaults.settings}
+                                workflowProfileId={defaults.profileId}
+                                writesIntoExistingSession={props.draft ? workflowStepWritesIntoExistingSession(props.draft, step) : props.stepPresentation?.writesIntoExistingSession}
+                                runsIn={props.draft ? readWorkflowStepRunsIn(props.draft, step) : props.stepPresentation?.runsIn ?? null}
                                 changes={optionsSummary.changes}
                                 onChangeExecutionField={props.onChangeExecutionField}
                                 onOpenOptions={openOptions}
@@ -424,7 +443,8 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                     )}
                 >
                 <View ref={promptFrameRef} collapsable={false} style={workflowEditorStyles.promptFrame}>
-                    <WorkflowStepPrompt
+                    {/* A saved prompt is what the Agent is told, so there is nothing to write here. */}
+                    {step.promptArtifactId !== undefined ? <Text testID={`${testIDPrefix}-step-${step.id}-saved-prompt`} style={workflowEditorStyles.savedPrompt}>{t('viewChecks.promptThen')}</Text> : <WorkflowStepPrompt
                         ref={inputRef}
                         step={step}
                         draft={props.draft}
@@ -434,15 +454,16 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                         testID={`${testIDPrefix}-step-${step.id}-prompt`}
                         referenceStates={referenceStates}
                         accessibilityLabel={accessibilityLabel}
-                        editable={editable}
+                        editable={promptEditable}
                         onChangeDocument={onChangeDocument}
                         onChangeInput={props.onChangeInput}
                         onCommitDocument={props.onCommitDocument}
                         onFocusPrompt={onSelect}
                         agentInputContext={agentInputContext}
+                        heldReferencesOnly={props.slots?.ownNew === 'openFields'}
                         editing={props.editing !== false}
                         {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: props.onRequestEdit })}
-                    />
+                    />}
                 </View>
                 </WorkflowKindCard>
             </WorkflowStepSessionDropZone>
@@ -473,7 +494,7 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                 testIDPrefix={testIDPrefix}
             />
 
-            {!editable || props.revealIssues === false || renderedIssues.length === 0 ? null : (
+            {!(promptEditable || engineEditable) || props.revealIssues === false || renderedIssues.length === 0 ? null : (
                 <View style={workflowEditorStyles.stepIssues}>
                     {renderedIssues.map((issue) => (
                         <Text

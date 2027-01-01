@@ -395,7 +395,9 @@ describe('useNewSessionComposerDocument', () => {
             value: { key: 'entry:42', value: { entryId: '42' }, presentation: { label: 'Issue #42' } },
         } as const;
         let phase: 'loading' | 'ready' = 'loading';
+        // A page's field names this issue in its head.
         const hook = await renderHook(() => useNewSessionComposerDocument({
+            headAttachmentKey: 'entry:42',
             draftId: 'draft-readiness', draftScope, promptStore: createNewSessionPromptStore(''),
             persistedAttachments: [], persistedAttachmentSeeds: [seed],
             // The Machine's projection never offers this contribution.
@@ -405,10 +407,12 @@ describe('useNewSessionComposerDocument', () => {
         }));
         await flushHookEffects({ cycles: 2, turns: 2 });
         expect(hook.getCurrent().attachmentReadiness).toEqual({ status: 'loading' });
+        expect(hook.getCurrent().attachmentRowItems).toEqual([]);
 
         phase = 'ready';
         await hook.rerender();
         expect(hook.getCurrent().attachmentReadiness).toEqual({ status: 'unavailable', label: 'Issue #42' });
+        expect(hook.getCurrent().attachmentRowItems).toHaveLength(1);
         // The same fact decides the snapshot the Send reads.
         expect(hook.getCurrent().captureSubmissionSnapshot()?.state.submittable).toBe(false);
 

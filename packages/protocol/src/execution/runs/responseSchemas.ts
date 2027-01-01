@@ -2,9 +2,11 @@ import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import {
   SessionStoredTranscriptRowV1Schema, SessionTranscriptPageCursorV1Schema,
 } from '../../sessions/messages/sessionStoredMessageContent.js';
+import { MachinePoolCapacityWaitV1Schema } from '../../machines/pools/capacityWaitV1.js';
 import { ExecutionRunReviewProgressV1Schema } from '../../runtime/agentExecutionRunV1.js';
 import { RunStartContentOmissionsV1Schema } from '../../sessions/messages/sessionCapabilityNoticeV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { createAnswerReadSchema, exactAnswerPart, optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { SessionUsageLimitRecoveryAuthSelectionV1Schema, SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
@@ -12,6 +14,8 @@ import { FOREIGN_PAGE_REFUSAL_CAUSE } from '../../actions/executor/foreignPageAc
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { FiniteCommandFailureDetailsV1Schema } from '../../actions/operations/finiteCommandFailureV1.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
+import { SessionStartFolderMissingDetailsSchema } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
+import { HelperQuietReportDecisionV1Schema } from '../../teams/managedDefaults.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, projectExecutionRunPermissionRequestWitness } from './runPrimitives.js';
 import { ExecutionRunTransportErrorCodeSchema, ExecutionRunUsageV1Schema } from './runPrimitives.js';
@@ -54,7 +58,7 @@ import {
   ExecutionRunLifecycleV1Schema,
   type ExecutionRunLifecycleV1,
 } from './executionRunLifecycleV1.js';
-import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
+import { OperationUpdateRequiredV1AnswerSchema, OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { ExecutionRunOutputObservationSchema, ExecutionRunOutputRefV1Schema } from '../../reviews/reviewNarration.js';
 import { ExecutionRunFollowOutputV1Schema } from '../../sessions/follow/sessionFollowInputV1.js';
 import { ProviderAgentTargetKeySchema } from '../../providers/ids.js';
@@ -96,6 +100,11 @@ export function projectExecutionRunChildChoiceV1(input: Readonly<{
 
 export const ExecutionRunStartRunCreationSchema = lazyZodSchema(() => z.enum(['noRunCreated', 'outcomeUnknown']));
 export type ExecutionRunStartRunCreation = z.infer<typeof ExecutionRunStartRunCreationSchema>;
+
+const ExecutionRunStartLocalityPhaseSchema = lazyZodSchema(() =>
+  z.enum(['target_machine_locality', 'target_session_locality']));
+
+export type ExecutionRunStartLocalityPhase = z.infer<typeof ExecutionRunStartLocalityPhaseSchema>;
 
 const ExecutionRunStartRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   code: WorkflowTargetUnavailableReasonV1Schema,
@@ -152,10 +161,12 @@ const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(Ac
  */
 export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     executionRunStart: typeof ExecutionRunStartFailureEvidenceV1Schema;
+    phase: z.ZodMiniOptional<typeof ExecutionRunStartLocalityPhaseSchema>;
     agentStartRefusal: z.ZodMiniOptional<typeof AgentStartRefusalV1Schema>;
     executionRunPreflight: z.ZodMiniOptional<typeof ExecutionRunPreflightFailureV1Schema>;
     updateRequired: z.ZodMiniOptional<typeof OperationUpdateRequiredV1Schema>;
     machineAvailability: z.ZodMiniOptional<typeof MachineAvailabilityDiagnosticV1Schema>;
+    machinePoolCapacityWait: z.ZodMiniOptional<typeof MachinePoolCapacityWaitV1Schema>;
     childChoice: z.ZodMiniOptional<typeof ExecutionRunChildChoiceV1Schema>;
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
@@ -166,12 +177,16 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     presetId: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetId>;
     presetName: z.ZodMiniOptional<typeof CrewRowPresetUnavailableV1Schema.shape.presetName>;
     roleLeftOut: z.ZodMiniOptional<typeof RoleLeftOutV1Schema>;
+    missing: z.ZodMiniOptional<typeof SessionStartFolderMissingDetailsSchema.shape.missing>;
+    directory: typeof SessionStartFolderMissingDetailsSchema.shape.directory;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
+  phase: z.optional(ExecutionRunStartLocalityPhaseSchema),
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
   executionRunPreflight: z.optional(ExecutionRunPreflightFailureV1Schema),
   updateRequired: z.optional(OperationUpdateRequiredV1Schema),
   machineAvailability: z.optional(MachineAvailabilityDiagnosticV1Schema),
+  machinePoolCapacityWait: z.optional(MachinePoolCapacityWaitV1Schema),
   childChoice: z.optional(ExecutionRunChildChoiceV1Schema),
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
@@ -182,6 +197,8 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   presetId: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetId),
   presetName: z.optional(CrewRowPresetUnavailableV1Schema.shape.presetName),
   roleLeftOut: z.optional(RoleLeftOutV1Schema),
+  missing: z.optional(SessionStartFolderMissingDetailsSchema.shape.missing),
+  directory: SessionStartFolderMissingDetailsSchema.shape.directory,
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -205,6 +222,8 @@ export function withExecutionRunStartFailureDetails(
 ): ExecutionRunStartFailureDetailsV1 {
   const evidence = details && typeof details === 'object' && 'executionRunStart' in details
     ? details.executionRunStart : undefined;
+  const phase = ExecutionRunStartLocalityPhaseSchema.safeParse(details && typeof details === 'object'
+    && 'phase' in details ? details.phase : undefined);
   const agentStartRefusal = AgentStartRefusalV1Schema.safeParse(details && typeof details === 'object'
     && 'agentStartRefusal' in details ? details.agentStartRefusal : details);
   const parsedClass = ActionErrorClassV1Schema.safeParse(errorClass ?? (
@@ -214,12 +233,14 @@ export function withExecutionRunStartFailureDetails(
     ?? (details && typeof details === 'object' && 'code' in details && details.code === 'target_unavailable'
       && 'reason' in details ? { code: details.reason, phase: 'agent_start_context' } : undefined));
   const updateRequired = details && typeof details === 'object' && !Array.isArray(details)
-    ? OperationUpdateRequiredV1Schema.safeParse(
+    ? OperationUpdateRequiredV1AnswerSchema.safeParse(
         (details as Readonly<Record<string, unknown>>).updateRequired,
       )
     : null;
   const machineAvailability = MachineAvailabilityDiagnosticV1Schema.safeParse(details && typeof details === 'object'
     && 'machineAvailability' in details ? details.machineAvailability : details);
+  const poolWait = MachinePoolCapacityWaitV1Schema.safeParse(details && typeof details === 'object'
+    && 'machinePoolCapacityWait' in details ? details.machinePoolCapacityWait : undefined);
   const childChoice = ExecutionRunChildChoiceV1Schema.safeParse(details && typeof details === 'object'
     && 'childChoice' in details ? details.childChoice : undefined);
   const providerError = ProviderErrorV1Schema.safeParse(details && typeof details === 'object'
@@ -233,14 +254,17 @@ export function withExecutionRunStartFailureDetails(
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
   const crewRowPreset = CrewRowPresetUnavailableV1Schema.safeParse(details).data;
   const roleLeftOut = readRoleLeftOutV1(details);
+  const missingFolder = SessionStartFolderMissingDetailsSchema.safeParse(details);
   const reason = ExecutionRunStartFailureReasonSchema.safeParse(details && typeof details === 'object'
     && 'reason' in details ? details.reason : undefined);
   return {
     executionRunStart: { v: 1, runCreation, ...(parsedClass.success ? { errorClass: parsedClass.data } : {}),
       ...(refusal.success ? { refusal: refusal.data } : {}) },
+    ...(phase.success ? { phase: phase.data } : {}),
     ...(agentStartRefusal.success ? { agentStartRefusal: agentStartRefusal.data } : {}),
     ...(updateRequired?.success ? { updateRequired: updateRequired.data } : {}),
     ...(machineAvailability.success ? { machineAvailability: machineAvailability.data } : {}),
+    ...(poolWait.success ? { machinePoolCapacityWait: poolWait.data } : {}),
     ...(childChoice.success ? { childChoice: childChoice.data } : {}),
     ...(providerError.success ? { providerError: providerError.data } : {}),
     ...(issues.success ? { issues: issues.data } : {}),
@@ -248,18 +272,16 @@ export function withExecutionRunStartFailureDetails(
     ...(cause.success ? { cause: cause.data } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(roleLeftOut ? { roleLeftOut } : {}),
+    ...(missingFolder.success ? missingFolder.data : {}),
     ...(crewRowPreset ?? (reason.success ? { reason: reason.data } : {})),
   };
 }
 
-/**
- * A Run start spends the Session Account's Provider sign-in, which sharing a Session does not lend.
- * Decided from the share alone: a Session's Machine stays private to its owner.
- */
+/** The caller's current route cannot reach the Machine that hosts the shared Session. */
 export function refuseSharedSessionRunStartV1() {
   return {
     ok: false as const, errorCode: 'execution_run_not_allowed',
-    error: "Runs aren't available in a shared Session yet; start the Run from a Session on your own Machine.",
+    error: "This Run can't be started from here, because the shared Session runs on its owner's computer. Start the Run from the Session in Happier.",
     details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
   };
 }
@@ -295,6 +317,7 @@ export const ExecutionRunErrorSchema: z.ZodMiniObject<{
     failureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
     refusedTool: z.ZodMiniOptional<typeof ExecutionRunRefusedToolSchema>;
     finiteCommandFailure: z.ZodMiniOptional<typeof FiniteCommandFailureDetailsV1Schema>;
+    poolName: z.ZodMiniOptional<z.ZodMiniString<string>>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   code: z.string().check(z.minLength(1)),
   message: z.optional(z.string()),
@@ -307,6 +330,7 @@ export const ExecutionRunErrorSchema: z.ZodMiniObject<{
   failureCause: z.optional(ActionFailureCauseV1Schema),
   refusedTool: z.optional(ExecutionRunRefusedToolSchema),
   finiteCommandFailure: z.optional(FiniteCommandFailureDetailsV1Schema),
+  poolName: z.optional(z.string()),
 }));
 export type ExecutionRunError = z.infer<typeof ExecutionRunErrorSchema>;
 
@@ -333,6 +357,8 @@ const executionRunInputTurnWitnessFields = () => ({
 
 export const ExecutionRunInputTurnV1Schema = lazyZodSchema(() => z.strictObject({
   ...executionRunInputTurnWitnessFields(),
+  /** The host accepted a person’s Stop for this exact cancelled turn. */
+  stoppedByPerson: z.optional(z.literal(true)),
   /** Number of admitted Workflow images verified by the provider for this exact input. */
   consumedWorkflowImageCount: z.optional(z.number().check(z.int(), z.positive())),
   result: z.optional(ExecutionRunTurnResultV1Schema),
@@ -349,7 +375,8 @@ const ExecutionRunInputTurnsV1Schema = lazyZodSchema(() => z.strictObject({
 export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.strictObject({
   kind: ExecutionRunAttentionKindSchema,
   requestIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
-  requests: z.optional(z.array(ExecutionRunPermissionRequestIdentitySchema).check(z.minLength(1))),
+  // These identities and native choices are used to answer the actual permission request.
+  requests: z.optional(z.array(exactAnswerPart(ExecutionRunPermissionRequestIdentitySchema)).check(z.minLength(1))),
   /** When both kinds are pending, the primary kind is permission_required. */
   questionRequestIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
 }).check(z.refine(value => value.questionRequestIds === undefined || (value.kind === 'permission_required'
@@ -381,6 +408,10 @@ const ExecutionRunUsageLimitRecoverySchema = lazyZodSchema(() => z.strictObject(
 
 export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
+    resultRecipientSessionId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    resultOutstanding: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    resultReturnedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+    resultHostMachineId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     workflowOwnsRunFailure: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     startedByAccountId: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -394,6 +425,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     profileId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     profileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
+    requestedSpeed: z.ZodMiniOptional<z.ZodMiniString<string>>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     permissionMode: z.ZodMiniString<string>;
     approvalProfileId: z.ZodMiniOptional<z.ZodMiniNullable<typeof ApprovalProfileIdV1Schema>>;
@@ -426,6 +458,11 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     startContentOmissions: z.ZodMiniOptional<typeof RunStartContentOmissionsV1Schema>;
 }, z.core.$loose> = lazyZodSchema(() => z.looseObject({
   runId: z.string().check(z.minLength(1)),
+  /** Owner-only result delivery on Run reads. */
+  resultRecipientSessionId: z.optional(z.string().check(z.minLength(1))),
+  resultOutstanding: z.optional(z.boolean()),
+  resultReturnedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
+  resultHostMachineId: z.optional(z.string().check(z.minLength(1))),
   /** Retained host launch provenance, never authored execution input. */
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
   workflowOwnsRunFailure: z.optional(z.literal(true)),
@@ -440,6 +477,9 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   profileId: z.optional(z.string().check(z.minLength(1))),
   profileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
+  /** The speed the start asked for, such as standard or fast; not_set when it named none. Beside
+   *  requestedConfiguration, because released readers refuse that one without a model or effort. */
+  requestedSpeed: z.optional(z.string().check(z.minLength(1))),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   // Policy/class fields are required for client surfaces (e.g. to decide if send/resume controls apply).
   permissionMode: z.string().check(z.minLength(1)),
@@ -474,7 +514,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   /** Latest native progress for the live Review. Carries counts only. */
   reviewProgress: z.optional(ExecutionRunReviewProgressV1Schema),
   availableActionIds: z.optional(z.array(z.string().check(z.minLength(1)))),
-  resumeHandle: z.optional(ExecutionRunResumeHandleSchema),
+  resumeHandle: optionalAnswerSection(ExecutionRunResumeHandleSchema),
   transcript: z.optional(ExecutionRunTranscriptSchema),
   /** Retained admission policy; reconnecting clients must not replace it with current preferences. */
   voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
@@ -496,6 +536,10 @@ export type ExecutionRunPublicState = z.infer<typeof ExecutionRunPublicStateSche
  */
 export const ExecutionRunSessionUpdateStateSchema = lazyZodSchema(() => z.looseObject({
   ...ExecutionRunPublicStateSchema.shape,
+  resultRecipientSessionId: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
+  resultOutstanding: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
+  resultReturnedAt: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
+  resultHostMachineId: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   workspace: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
   attention: z.optional(ExecutionRunAttentionWitnessSchema),
   display: z.optional(z.pipe(z.unknown(), z.transform((): undefined => undefined))),
@@ -587,16 +631,18 @@ export const ExecutionRunGetResponseSchema: z.ZodMiniObject<{
   terminalOccurrenceId: z.optional(z.string().check(z.minLength(1))),
   transcript: z.optional(ExecutionRunTranscriptPageSchema),
   /** The waiting Run's target, supplied only on exact Get to its admitted Account. */
-  usageLimitRecoveryTarget: z.optional(SessionUsageLimitRecoveryAuthSelectionV1Schema),
+  usageLimitRecoveryTarget: z.optional(exactAnswerPart(SessionUsageLimitRecoveryAuthSelectionV1Schema)),
   startEnvironmentReceipt: z.optional(z.base64()),
   latestToolResult: z.optional(z.unknown()),
   structuredMeta: z.optional(z.looseObject({ kind: z.string(), payload: z.unknown() })),
   reviewFindings: z.optional(ReviewFindingsV2Schema),
   questionOffers: z.optional(z.array(ExecutionRunQuestionOfferSchema)),
-  permissionOffers: z.optional(z.array(ExecutionRunPermissionOfferSchema)),
+  permissionOffers: z.optional(z.array(exactAnswerPart(ExecutionRunPermissionOfferSchema))),
   /** Reported only for a Run a Workflow started, whose step shows it. */
   usage: z.optional(ExecutionRunUsageV1Schema),
 }));
+export const ExecutionRunGetResponseAnswerSchema: typeof ExecutionRunGetResponseSchema =
+  createAnswerReadSchema(ExecutionRunGetResponseSchema);
 export type ExecutionRunGetResponse = z.infer<typeof ExecutionRunGetResponseSchema>;
 
 /** Retained source identity only; unlike get, this read never returns Run content. */
@@ -712,6 +758,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
+    quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     preparedInstructionsFor: z.ZodMiniOptional<typeof ExecutionRunPreparedInstructionsForSchema>;
     voiceImageDestination: z.ZodMiniOptional<z.ZodMiniString<string>>;
     voiceReady: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -729,6 +776,8 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),
+  /** The managed quiet-report choice made by the detached Run host. */
+  quietReport: z.optional(HelperQuietReportDecisionV1Schema),
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
   /** Model receiving prepared images on this live Voice Run, when supported. */
   voiceImageDestination: z.optional(z.string().check(z.minLength(1))),
@@ -736,7 +785,8 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     resumeHandle: z.nullable(ExecutionRunResumeHandleSchema),
     voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
   })),
-  actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
+  // The recorded caller and authority are reused when continuing the Run.
+  actionInvocation: z.optional(exactAnswerPart(ExternalActionRequesterInvocationV1Schema)),
   /** The Run's computer when recorded for later observation or Stop. */
   machineId: z.optional(z.string().check(z.minLength(1))),
   /** Resolved Session scope of a Workflow start-and-wait receipt. Null means detached. */
@@ -744,13 +794,18 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
 }));
 export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponseSchema>;
 
-export const ExecutionRunSendResponseSchema = lazyZodSchema(() => z.looseObject({ ok: z.literal(true) }));
+export const ExecutionRunSendResponseSchema = lazyZodSchema(() => z.looseObject({
+  ok: z.literal(true),
+  /** What the message met: a Run it woke, or one that was working already. */
+  runActivity: z.optional(z.enum(['woken', 'already_working'])),
+}));
 export type ExecutionRunSendResponse = z.infer<typeof ExecutionRunSendResponseSchema>;
 
 export const ExecutionRunStopResponseSchema = lazyZodSchema(() => z.looseObject({
   ok: z.literal(true),
   status: z.optional(ExecutionRunTerminalStatusSchema),
   outcome: z.optional(z.literal('already_finished')),
+  queuedPersonMessageCount: z.optional(z.number().check(z.int(), z.positive())),
 }));
 export type ExecutionRunStopResponse = z.infer<typeof ExecutionRunStopResponseSchema>;
 

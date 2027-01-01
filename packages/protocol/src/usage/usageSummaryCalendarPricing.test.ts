@@ -51,6 +51,29 @@ function calendar(value: UsageAnalyticsQueryResponse, mode: NonNullable<typeof q
 const wire = (value: UsageAnalyticsQueryResponse) => UsageAnalyticsQueryResponseSchema.parse(JSON.parse(JSON.stringify(value)));
 
 describe('compact calendar pricing', () => {
+    it('sends ranked costs without duplicate private operands when using Home prices', () => {
+        const sample = response([row(1), row(2, { modelId: 'second' })]);
+        const breakdown = { key: 'first', tokens, cost: sample.totals.cost, eventCount: 1 };
+        const value = { ...sample, costFacts: [], breakdowns: { model: [breakdown] } };
+        const before = wire(projectUsageAnalyticsSummary(value, query));
+        const serverPriced = wire(projectUsageAnalyticsSummary(value, { ...query, includePriceCatalog: false }));
+        expect(before.summary?.rankedPricing?.['breakdowns:model']).toHaveLength(2);
+        expect(serverPriced.summary?.rankedPricing).toBeUndefined();
+        expect(serverPriced.breakdowns).toEqual(before.breakdowns);
+    });
+
+    it('sends Home-priced calendar facts without private price operands', () => {
+        const value = { ...response([
+            row(1),
+            row(2, { observedAtMs: startMs + 8 * dayMs + 3_600_000, modelId: 'second' }),
+        ]), costFacts: [] };
+        const before = wire(projectUsageAnalyticsSummary(value, query));
+        const serverPriced = wire(projectUsageAnalyticsSummary(value, { ...query, includePriceCatalog: false }));
+        expect(serverPriced.summary?.accountingCalendar?.pricing).toBeUndefined();
+        expect(serverPriced.summary?.accountingCalendar?.value).toEqual(before.summary?.accountingCalendar?.value);
+        expect(before.summary?.accountingCalendar?.pricing).toBeDefined();
+    });
+
     it('keeps the known cost and its incomplete status in rich and compact hourly views', () => {
         const value = response([
             row(1, { cost: { reportedUsd: 2, estimatedUsd: null, currency: 'USD' } }),

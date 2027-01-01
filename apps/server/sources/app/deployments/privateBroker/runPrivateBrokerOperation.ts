@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { BROKER_PERMISSION_UNCONFIRMED_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -44,16 +45,14 @@ export async function runPrivateBrokerOperation<T extends { ok: true }>(input: R
     request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string };
     digest: string;
     success: z.ZodMiniType<T>;
-    standing?: Parameters<BrokerStore['consume']>[2];
-    requireActiveBindingForReplay?: boolean;
     signal: AbortSignal;
     run: (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => Promise<unknown>;
 }>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
     return runConsumedPrivateBrokerOperation({
         ...input,
         operationId: input.request.operationId,
-        consume: () => input.store.consume(input.request, input.digest, input.standing),
-        readOutcome: () => input.store.readOutcome(input.request.operationId, input.requireActiveBindingForReplay ? input.request : undefined),
+        consume: () => input.store.consume(input.request, input.digest),
+        readOutcome: () => input.store.readOutcome(input.request.operationId),
         run: consumed => input.run(consumed.envelope),
     });
 }
@@ -64,7 +63,8 @@ export async function runConsumedPrivateBrokerOperation<C extends object, T exte
     digest: string;
     success: z.ZodMiniType<T>;
     signal: AbortSignal;
-    consume: () => Promise<C | BrokerEntryConsumeRefusal | undefined>;
+    consume: () => Promise<C | BrokerEntryConsumeRefusal
+        | Readonly<{ errorCode: typeof BROKER_PERMISSION_UNCONFIRMED_V1 }> | undefined>;
     readOutcome: () => ReturnType<BrokerStore['readOutcome']>;
     /** Only for an admitted effect whose provider can prove recovery of this exact signed request. */
     resumeUnsettled?: () => C;

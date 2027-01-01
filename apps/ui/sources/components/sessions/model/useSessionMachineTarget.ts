@@ -144,6 +144,13 @@ export function useSessionMachineDisplayTarget(sessionId: string, serverId?: str
     })), sessionScope);
 }
 
+/** Plugin projection needs only the Session's Machine, even when Home withholds the folder. */
+export function useSessionPluginMachineId(sessionId: string, serverId: string | null): string | null {
+    const shared = useSessionSelector(sessionId, serverId, readSharedSessionMachineId);
+    const display = useSessionMachineDisplayTarget(sessionId, serverId);
+    return shared ?? display?.machineId ?? null;
+}
+
 export function useSessionMachineTarget(target: SessionMachineTargetIdentity | null, serverId?: string | null): { machineId: string; basePath: string } | null {
     const targetSessionId = target === null ? null : normalizeSessionId(typeof target === 'string' ? target : target.sessionId);
     const targetServerId = (typeof target === 'object' ? target?.serverId : serverId)?.trim();

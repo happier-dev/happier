@@ -2,7 +2,7 @@ import tweetnacl from 'tweetnacl';
 
 import type { AccountEncryptionCurrentnessResponse } from '../account/encryptionMode.js';
 import {
-  AccountApiTokenCredentialV1Schema,
+  EncryptedAccountApiTokenCredentialV1Schema,
   AccountApiTokenEncryptionAccessV1Schema,
   AccountApiTokenEncryptionAccessV2Schema,
   AccountApiTokensCreateActionInputV1Schema,
@@ -11,7 +11,6 @@ import {
 } from '../auth/accountApiTokens.js';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from './accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
-import { deriveEd25519KeyPair } from './ed25519.js';
 import { deriveAccountXWingSeedV1, deriveKey } from './keyDerivation.js';
 import { createXWingDraft11Recipient } from './xWingDraft11.js';
 
@@ -37,7 +36,7 @@ export type ApiTokenEncryptionAccessContextV2 = ApiTokenEncryptionAccessContextV
 }>;
 
 function deriveWrappingKey(context: ApiTokenEncryptionAccessContextV1, wrappingSecret: Uint8Array, xWingPublicKey?: string): Uint8Array {
-  const fields = AccountApiTokenCredentialV1Schema.shape;
+  const fields = EncryptedAccountApiTokenCredentialV1Schema.shape;
   if (
     !fields.serverIdentityId.safeParse(context.serverIdentityId).success
     || !fields.accountId.safeParse(context.accountId).success
@@ -64,12 +63,6 @@ export async function createApiTokenEmbedSessionRecipientV1(wrappingSecret: Uint
     try { return { publicKey: recipient.publicKey, secretKey: new Uint8Array(recipient.secretKey) }; }
     finally { recipient.secretKey.fill(0); }
   } finally { seed.fill(0); }
-}
-
-/** A limited token signs its calls with this pair. Home never receives the secret it derives from. */
-export function deriveApiTokenProofKeyPairV1(wrappingSecret: Uint8Array): ReturnType<typeof deriveEd25519KeyPair> {
-  const seed = deriveKey(wrappingSecret, 'Happier Limited API Token Proof', ['v1']);
-  try { return deriveEd25519KeyPair(seed); } finally { seed.fill(0); }
 }
 
 function validateContentPrivateKey(contentPrivateKey: Uint8Array, contentPublicKey: string): Uint8Array {

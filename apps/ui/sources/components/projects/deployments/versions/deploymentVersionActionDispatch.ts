@@ -1,11 +1,12 @@
 import {
     DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
-    DeploymentVersionDraftV1Schema, DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
-    DeploymentVersionWriteResultV1Schema, type DeploymentVersionDraftV1,
-} from '@happier-dev/protocol';
-import { DeploymentVersionAskResultV1Schema, deploymentVersionStartAllocationRevisionV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import type { DeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    type DeploymentVersionWriteActionIdV1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+    DeploymentVersionAskResultV1Schema, DeploymentVersionDraftV1Schema, DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
+    DeploymentVersionWriteResultV1Schema, deploymentVersionStartAllocationRevisionV1, type DeploymentVersionDraftV1, type DeploymentVersionRuleV1,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -150,11 +151,16 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             if (!prior.ok) return beforeWrite(prior.failure);
             return saveWithDraft({ environmentId, key, expectedRevision }, { ...privateCopy(prior.row), ...draft });
         },
-        async start({ counted, ...input }) {
-            if (!counted) return write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, input);
+        async start({ counted, privateDraft, ...input }) {
+            if (!counted) {
+                if (!input.publication || !privateDraft) return write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, input);
+                return withPrivateContent(input.environmentId, privateDraft, true, ({ content }) => content
+                    ? write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { ...input, content })
+                    : refusal('deployment_content_unavailable'));
+            }
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
             if ('ok' in counted.privateDraft) return beforeWrite(privateDraftFailure(counted.privateDraft));
-            const { decision, comparison, measures } = counted.plan;
+            const { decision, comparison, measures, participation, groupIds } = counted.plan;
             const draft = DeploymentVersionDraftV1Schema.safeParse({
                 ...counted.privateDraft,
                 testReading: { decision, comparison, measures, allocationRevision: deploymentVersionStartAllocationRevisionV1(input.expectedRevision) },
@@ -164,6 +170,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
                 if (!content) return refusal('deployment_content_unavailable');
                 const admitted = DeploymentVersionStartInputV1Schema.safeParse({
                     ...input, serverId: context?.serverId,
+                    ...(participation === undefined ? {} : { participation }), ...(groupIds === undefined ? {} : { groupIds }),
                     counted: { kind: counted.kind, decision, comparison, content },
                 });
                 return admitted.success ? write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, admitted.data) : refusal('invalid_parameters');
@@ -184,16 +191,23 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             if (row?.revision !== expectedRevision || !row.serving) return refusal('deployment_content_unavailable');
             return write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId, key, expectedRevision, keepOnPurpose: keep });
         },
-        async setAudience({ audience, environmentId, key, expectedRevision }) {
+        async setAudience({ audience, rules: exactRules, steps, environmentId, key, expectedRevision }) {
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
             const row = current(environmentId, key);
             if (row && row.revision > expectedRevision) return refusal('deployment_conflict');
             const serving = row?.revision === expectedRevision ? row.serving : undefined;
             if (!serving) return refusal('deployment_content_unavailable');
-            const versionId = servedChangeId(serving);
-            if (versionId === null) return refusal('invalid_parameters');
-            const rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
-            return write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { environmentId, key, expectedRevision, rules });
+            let rules: readonly DeploymentVersionRuleV1[];
+            if (audience) {
+                const versionId = servedChangeId(serving);
+                if (versionId === null) return refusal('invalid_parameters');
+                rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
+            } else {
+                rules = exactRules;
+            }
+            return write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, {
+                environmentId, key, expectedRevision, rules, ...(row?.supportsSteps && steps ? { steps } : {}),
+            });
         },
     };
 }

@@ -123,6 +123,18 @@ export async function presentSideChatSessionComposer(input: Readonly<{
     });
 }
 
+/** Use the mounted draft or present it through the Side Chat owner for UI handoffs. */
+export async function readOrPresentSessionHandoffComposer(
+    input: Parameters<typeof presentSideChatSessionComposer>[0] & Readonly<{ mayPresent: boolean }>,
+) {
+    const { scope, sessionId, mayPresent } = input;
+    const target = { scope, ref: { kind: 'session' as const, sessionId } };
+    const snapshot = readMountedComposerPresentationSnapshot(target);
+    if (snapshot || !mayPresent) return { snapshot, opened: false };
+    const opened = await presentSideChatSessionComposer(input);
+    return { snapshot: opened ? readMountedComposerPresentationSnapshot(target) : null, opened };
+}
+
 export function invokeSideChatAction(actionId: SideChatActionId, input: unknown, context: ActionExecutorContext) {
     context.signal?.throwIfAborted();
     const owner = mounted;

@@ -9,15 +9,16 @@ import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountReso
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createExistingSessionDirectoryPreflightResult, createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createExistingSessionDirectoryPreflightResult, createSessionDataKeyFixture, createSessionFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { DiscussionInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionStoredInviteRequestV1Schema, DiscussionStoredParticipantsListResponseV1Schema, DiscussionInviteRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema, DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionMessageV1Schema, DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
-import { DiscussionModelParticipantLaunchV1Schema, DiscussionReservedParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { type DiscussionSealedParticipantLaunchV1, createDiscussionParticipantLaunchSaltV1, DiscussionSealedParticipantLaunchV1Schema, DiscussionModelParticipantLaunchV1Schema, DiscussionReservedParticipantLaunchV1Schema, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import { ProfileRecordV1Schema, ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { projectSessionSpawnNewActionResultV1, projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -27,6 +28,7 @@ import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema } from '
 import { DiscussionAccessGrantSetRequestV1Schema } from '@happier-dev/protocol/discussions/access';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { encodeBase64 } from '@/encryption/base64';
+import { Encryption } from '@/sync/encryption/encryption';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
@@ -61,7 +63,7 @@ let boundModelSessionId: string | null = null;
 const spawnParseIssues: unknown[] = [];
 let stopAnswer: ((request: SocketRpcRequestPayload) => unknown) | null = null;
 const stopRequests: SocketRpcRequestPayload[] = [];
-let resumeAnswer: (() => unknown) | null = null;
+let resumeAnswer: ((request: SocketRpcRequestPayload) => unknown) | null = null;
 // Directory preflight and ordinary Stop use native RPC.
 installDisconnectedServerSocketBoundary(socket => {
     vi.mocked(socket.connect).mockImplementation(() => {
@@ -77,7 +79,7 @@ installDisconnectedServerSocketBoundary(socket => {
         }
         if (resumeAnswer && (request.method === `machine-a:${RPC_METHODS.SPAWN_HAPPY_SESSION}`
             || request.method === `machine-a:${RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE}`)) {
-            return { ok: true, result: resumeAnswer() };
+            return { ok: true, result: await resumeAnswer(request) };
         }
         if (stopAnswer && (request.method === `machine-a:${RPC_METHODS.STOP_SESSION}` || request.method.endsWith(':killSession'))) {
             stopRequests.push(request);
@@ -140,7 +142,7 @@ async function answerModelSpawn(input: unknown): Promise<SessionSpawnNewResultV1
 
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-const { createDiscussionClient } = await import('./discussionActions');
+const { createDiscussionClient, createDiscussionStoredContentCodec } = await import('./discussionActions');
 const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
 const { buildExecutableModelParticipantSelectionFromAuthoringDraft, buildExecutableParticipantPickerOption } = await import('@/components/sessions/authoring/executableParticipantPicker');
 const { buildNewSessionAuthoringDraftFromTempData } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
@@ -198,6 +200,8 @@ it('retains resolved initial Session invitations and the original E2EE key after
     const transport = answerDiscussionThreadForTests(homes, serverId, { discussionId, accountId: 'alice', mode: 'e2ee', loseCreate: true, loseFirstRejoin: false });
     serveItemShareRecord(homes, serverId, 'discussion');
     let selected = 'chosen-at-submit';
+    // Not on another person's computer, so the Home names none to seal a key for.
+    homes.answer(serverId, `/v1/sessions/${selected}/machine-secret-grants/lent`, { body: { lent: null, projectSelection: null } });
     homes.answer(serverId, '/v1/discussions/source/participants', { select: () => ({ body: {
         discussionId: 'source', ownerAccountId: 'alice', access: 'owner', grants: [],
         participants: [{ participant: { kind: 'session', sessionId: selected }, answerPolicy: 'when_addressed', createdAt: 1 }],
@@ -277,6 +281,7 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
     await repository.refreshDiscussion(unrelatedId);
     const unrelated = repository.getSnapshot().threads[unrelatedId];
     expect(unrelated?.messages).toHaveLength(1);
+    homes.answer(serverId, '/v1/sessions/foreign-runtime/machine-secret-grants/lent', { body: { lent: null, projectSelection: null } });
     // Real atomic server admission returns this refusal for an unprepared
     // foreign runtime. Only the native HTTP boundary is substituted here.
     if (phase === 'create') {
@@ -307,6 +312,80 @@ it.each(['create', 'reconciliation'] as const)('retains unrelated Home state and
         errorCode: phase === 'create' ? 'discussion_content_unavailable' : 'outcome_unknown', draftSubmission });
     expect(await repository.retry('declined-create')).toEqual(refused);
     expect(repository.getSnapshot().threads[unrelatedId]).toBe(unrelated);
+});
+
+it('seals an encrypted inviter’s Crew configuration and keeps the original reservation on repeat', async () => {
+    const secret = new Uint8Array(32).fill(17);
+    const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') };
+    const { serverId } = await addSealingAccountHomeForTests(homes, { conversationsEnabled: true, name: 'Encrypted Crew',
+        serverUrl: 'https://encrypted-crew.test', serverIdentityId: 'srv_encrypted_crew', accountId: 'alice', currentAccount: true, credentials });
+    const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'crew-start' })!;
+    const thread = answerDiscussionThreadForTests(homes, serverId, { discussionId, accountId: 'alice', mode: 'e2ee', loseCreate: false, loseFirstRejoin: false });
+    serveItemShareRecord(homes, serverId, 'discussion');
+    const client = createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' });
+    expect(await client.create({ creationLocalId: 'crew-start', messageLocalId: 'crew-first', title: 'Review',
+        content: { v: 1, parts: [{ t: 'text', text: 'Question' }] } })).toMatchObject({ kind: 'succeeded' });
+    const participant = { kind: 'model', participantSlotId: 'reviewer-slot' } as const;
+    const launch = DiscussionReservedParticipantLaunchV1Schema.parse({ kind: 'crew_member', crewId: 'private-crew-id',
+        crewRowId: 'private-row-id', display: { name: 'Private Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+    const path = `/v1/discussions/${discussionId}/participants`;
+    const base = { discussionId, ownerAccountId: 'alice', access: 'owner', grants: [] };
+    let reserved: DiscussionSealedParticipantLaunchV1 | undefined;
+    const model = () => ({ participant, launch: reserved, sessionId: null, crewInvitation: true,
+        invitedByAccountId: 'alice', answerPolicy: 'when_addressed', createdAt: 1 });
+    homes.answer(serverId, path, { select: () => ({ body: { ...base, participants: reserved ? [model()] : [] } }) });
+    homes.answer(serverId, `POST ${path}/invite`, { select: body => {
+        expect(JSON.stringify(body)).not.toMatch(/private-crew-id|private-row-id|Private Reviewer/);
+        const request = DiscussionStoredInviteRequestV1Schema.parse(body);
+        if (request.participant.kind !== 'model' || !('kind' in request.participant.launch) || request.participant.launch.kind !== 'sealed') {
+            throw new Error('Expected the Home to receive an opaque launch reservation');
+        }
+        expect(request.participant.launch).toMatchObject({ agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, name: { t: 'encrypted' } });
+        if (reserved) expect(request.participant.launch.tag).toBe(reserved.tag);
+        reserved ??= request.participant.launch;
+        return { body: { ...base, modelParticipant: model(), changed: false } };
+    } });
+    for (const _attempt of [1, 2]) {
+        expect(await client.invite({ discussionId, participant: { ...participant, launch } })).toMatchObject({ kind: 'succeeded',
+            value: { modelParticipant: { participant, launch } } });
+    }
+    expect(await client.participants(discussionId)).toMatchObject({ kind: 'succeeded', value: { participants: [{ participant, launch }] } });
+
+    // The guest opens a Discussion key from the Home boundary and sees the
+    // shared projection produced by the invitation above.
+    const committed = thread.stored()?.discussion;
+    const sealed = DiscussionSealedParticipantLaunchV1Schema.parse(reserved);
+    if (!committed?.dataEncryptionKey || sealed.name?.t !== 'encrypted') throw new Error('Missing encrypted Discussion');
+    const sealedName = sealed.name.c;
+    const ownerEncryption = await Encryption.create(secret);
+    const guestEncryption = await Encryption.create(new Uint8Array(32).fill(29));
+    const key = await ownerEncryption.decryptEncryptionKey(committed.dataEncryptionKey, { serverId, accountId: 'alice', dataKeyPurpose: 'discussion' });
+    if (!key) throw new Error('Missing committed Discussion key');
+    const guestKey = await guestEncryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'discussion' });
+    if (!guestKey) throw new Error('Missing guest Discussion key envelope');
+    const { launch: _privateLaunch, ...shared } = model();
+    const guestSummary = { ...committed, access: 'edit' as const, dataEncryptionKey: encodeBase64(guestKey) };
+    const { createDiscussionActionAdapter } = await import('./discussionActions');
+    const guest = createDiscussionActionAdapter({ scope: { serverId, accountId: 'bob' },
+        availability: 'available', accountE2eeCustody: 'absent', encryption: guestEncryption,
+        request: async readPath => {
+            const pathname = new URL(readPath, 'https://encrypted-crew.test').pathname;
+            if (pathname === path) return Response.json({ ...base, access: 'edit', participants: [{
+                ...shared, display: { agentIdentity: sealed.agentIdentity }, sealedName,
+            }] });
+            if (pathname === `/v1/discussions/${discussionId}`) return Response.json({ discussion: guestSummary });
+            throw new Error(`Unexpected guest route: ${readPath}`);
+        },
+    });
+    const guestRoster = await guest({ actionId: 'discussion.participants.list', input: { discussionId }, context: { surface: 'ui', serverId } });
+    expect(guestRoster).toEqual({ ...base, access: 'edit', participants: [{
+        ...shared, display: { agentIdentity: sealed.agentIdentity, name: 'Private Reviewer' },
+    }] });
+
+    reserved = { ...sealed, launch: 'unopenable-retained-ciphertext' };
+    expect(await client.participants(discussionId)).toMatchObject({ kind: 'succeeded', value: { participants: [{
+        participant, display: { name: 'Private Reviewer' }, launchUnavailable: true,
+    }] } });
 });
 
 it('keeps model Home admission at the canonical Action before any reservation HTTP request', async () => {
@@ -546,7 +625,7 @@ it('reconciles an unknown model reservation with the retained explicit slot befo
         .toEqual(Array.from({ length: 2 }, () => ({ participant: { kind: 'model', participantSlotId: 'retained-slot', launch } })));
 });
 
-it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple-passage', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound', 'edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded'] as const)(
+it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple-passage', 'failed', 'pending', 'unknown', 'approval', 'removed', 'bound', 'edited', 'birth_edited', 'unmounted', 'disabled', 'unavailable', 'retired', 'context', 'superseded', 'retained-launch'] as const)(
     'offers a reserved model slot in the actual composer and starts it only on Send before posting a real Session mention (%s)', async scenario => {
     await loadSyncSingletonForTests();
     const serverUrl = 'https://model-mention.test';
@@ -616,7 +695,15 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
     let currentPolicy: (typeof roster.participants)[number]['answerPolicy'] = model.answerPolicy;
     let loseInvite = false;
     const currentModel = () => ({ ...model, sessionId: boundModelSessionId, answerPolicy: currentPolicy });
-    const currentModels = () => [currentModel(), ...additionalModels.map(reserved => ({
+    const retainedModel = () => ({
+        participant: model.participant,
+        sessionId: boundModelSessionId,
+        answerPolicy: currentPolicy,
+        createdAt: model.createdAt,
+        invitedByAccountId: 'alice',
+        display: { agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, modelId: 'gpt-6-luna' },
+    });
+    const currentModels = () => [scenario === 'retained-launch' ? retainedModel() : currentModel(), ...additionalModels.map(reserved => ({
         ...reserved, sessionId: spawnRequests.some(request => request.creationKey === reserved.participant.participantSlotId)
             ? 'second-owned-model-session' : null,
     }))];
@@ -716,6 +803,7 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
         const selected = suggestions.find((item: { structuredInput?: { ref?: string } }) => item.structuredInput?.ref?.includes('saved-mention-slot'));
         expect(selected, JSON.stringify(suggestions)).toBeDefined();
         expect(selected.label).toContain(isCrew ? 'Reviewer' : 'gpt-6-luna');
+        if (scenario === 'retained-launch') expect(selected.disabled).not.toBe(true);
         homes.answer(serverId, `${path}/participants`, { select: () => ({ body: DiscussionParticipantsListResponseV1Schema.parse({ ...roster,
             participants: [...Array.from({ length: 24 }, (_, index) => ({ participant: { kind: 'session', sessionId: `unrelated-session-${index}` },
                 answerPolicy: 'when_addressed', createdAt: 1 })), ...currentModels()],
@@ -800,8 +888,9 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
         await act(async () => { await sending; });
         // Under Ask, the person's own Send is confirmed in place and then goes on.
         expect(vi.mocked(Modal.confirm).mock.calls.length - confirmsBefore).toBe(scenario === 'approval' ? 1 : 0);
-        if (scenario === 'crew-no-machine') {
-            expect(mentionOutcome).toMatchObject({ kind: 'refused', outcome: { kind: 'failed', errorCode: 'target_unavailable' } });
+        if (scenario === 'crew-no-machine' || scenario === 'retained-launch') {
+            expect(mentionOutcome).toMatchObject({ kind: 'refused', outcome: { kind: 'failed',
+                errorCode: scenario === 'retained-launch' ? 'discussion_participant_launch_unavailable' : 'target_unavailable' } });
             expect(input().props.value).toBe(selected.text);
             expect(thread.messages).toHaveLength(1);
             expect(spawnRequests).toEqual([]);
@@ -859,22 +948,35 @@ it.each(['crew', 'crew-no-machine', 'success', 'repeated', 'multiple', 'multiple
     } finally { release.resolve(); if (!unmounted) await screen.unmount(); }
 });
 
-it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague waiting', 'refusal', 'waiting refusal'] as const)(
+it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague waiting', 'refusal', 'waiting refusal',
+    'encryption retained retry', 'encryption disabled retry', 'encryption enabled retry', 'encryption disabled while running'] as const)(
     'handles a bound crew Session through the ordinary restart path (%s)', async scenario => {
         await loadSyncSingletonForTests();
         const accountId = scenario.startsWith('colleague') ? 'bob' : 'alice';
+        const keepsEncryption = scenario === 'encryption retained retry';
+        const retainedSealed = scenario.startsWith('encryption disabled');
+        const retainedShared = scenario === 'encryption enabled retry';
+        const retainedUnavailable = retainedSealed || retainedShared;
+        const running = scenario === 'running' || scenario === 'encryption disabled while running';
         const serverUrl = 'https://crew-restart.test';
-        const serverId = await homes.addHome({ conversationsEnabled: true, name: 'Crew restart', serverUrl,
-            serverIdentityId: 'srv_crew_restart', accountId, currentAccount: true });
+        const home = { conversationsEnabled: true, name: 'Crew restart', serverUrl,
+            serverIdentityId: 'srv_crew_restart', accountId, currentAccount: true };
+        const secret = keepsEncryption ? new Uint8Array(32).fill(17) : null;
+        const sealedCredentials = secret ? { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url') } : null;
+        const serverId = sealedCredentials ? (await addSealingAccountHomeForTests(homes, { ...home, credentials: sealedCredentials })).serverId
+            : await homes.addHome(home);
         const token = homes.findByServerUrl(serverUrl)?.token;
         if (!token) throw new Error('Missing fixture Account token');
         connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: 'srv_crew_restart', accountId,
-            credentials: { token }, request: createSessionReadBatchFetchBoundary(homes.request) });
+            credentials: sealedCredentials ?? { token }, request: createSessionReadBatchFetchBoundary(homes.request) });
         spawnServerId = serverId;
         if (accountId === 'alice') await installOwnMachine(serverId);
 
         const scope = { serverId, accountId };
-        const thread = answerDiscussionThreadForTests(homes, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+        const thread = answerDiscussionThreadForTests(homes, serverId, { accountId, mode: keepsEncryption ? 'e2ee' : 'plain',
+            loseCreate: false, loseFirstRejoin: false });
+        if (keepsEncryption) serveItemShareRecord(homes, serverId, 'discussion');
         const client = createDiscussionClient({ scope, availability: 'available' });
         const repository = createDiscussionRepository({ scope, address: { serverId }, client });
         const created = await client.create({ creationLocalId: 'crew-thread', messageLocalId: 'crew-root',
@@ -885,29 +987,68 @@ it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague 
         const sessionId = 'owned-model-session';
         // The Home has committed and bound the Session. Only a terminal launch
         // settles the failed turn, which is absent while the original runner starts.
-        const firstStartFailed = scenario !== 'starting' && scenario !== 'running';
+        const firstStartFailed = scenario !== 'starting' && !running;
         const launch = DiscussionReservedParticipantLaunchV1Schema.parse({
             kind: 'crew_member', crewId: 'review-crew', crewRowId: 'reviewer', display: { name: 'Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         });
-        const slot = { participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId,
+        const slot = { participant: { kind: 'model' as const, participantSlotId: 'reviewer-slot' }, sessionId,
             answerPolicy: 'when_addressed', createdAt: 1 };
-        const roster = DiscussionParticipantsListResponseV1Schema.parse({
-            discussionId, ownerAccountId: 'alice', access: accountId === 'alice' ? 'owner' : 'edit', grants: [],
-            participants: [accountId === 'alice' ? { ...slot, launch } : { ...slot, crewInvitation: true, invitedByAccountId: 'alice', display: { name: 'Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+        const agentIdentity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const sharedSlot = { ...slot, crewInvitation: true as const, invitedByAccountId: 'alice' };
+        const visibleSlot = { ...sharedSlot, display: { name: 'Reviewer', agentIdentity } };
+        const rosterHeader = { discussionId, ownerAccountId: 'alice', access: accountId === 'alice' ? 'owner' : 'edit', grants: [] };
+        let keptLaunch: DiscussionSealedParticipantLaunchV1 | undefined;
+        if (keepsEncryption) {
+            homes.answer(serverId, `${path}/participants`, { body: { ...rosterHeader, participants: [] } });
+            homes.answer(serverId, `POST ${path}/participants/invite`, { select: input => {
+                const request = DiscussionStoredInviteRequestV1Schema.parse(input);
+                if (request.participant.kind !== 'model') throw new Error('Expected the Crew invite');
+                keptLaunch = DiscussionSealedParticipantLaunchV1Schema.parse(request.participant.launch);
+                return { body: { ...rosterHeader, modelParticipant: { ...sharedSlot, sessionId: null, launch: keptLaunch }, changed: true } };
+            } });
+            expect(await client.invite({ discussionId, participant: { ...slot.participant, launch } })).toMatchObject({ kind: 'succeeded' });
+        }
+        const storedRoster = DiscussionStoredParticipantsListResponseV1Schema.parse({
+            ...rosterHeader,
+            participants: [keptLaunch ? { ...sharedSlot, launch: keptLaunch }
+                : retainedSealed ? { ...sharedSlot, launch: { kind: 'sealed', crewInvitation: true, agentIdentity,
+                name: { t: 'plain', v: 'Reviewer' }, launch: 'retained-launch-ciphertext', tag: createDiscussionParticipantLaunchSaltV1() } }
+                : retainedShared || accountId === 'bob' ? visibleSlot : { ...slot, launch }],
         });
-        homes.answer(serverId, `${path}/participants`, { body: roster });
-        let active = scenario === 'running';
+        homes.answer(serverId, `${path}/participants`, { body: storedRoster });
+        const roster = await client.participants(discussionId);
+        if (roster.kind !== 'succeeded') throw new Error(JSON.stringify(roster));
+        if (retainedUnavailable) expect(roster.value.participants).toMatchObject([{ ...visibleSlot, launchUnavailable: true }]);
+        if (keepsEncryption) expect(roster.value.participants).toMatchObject([{ ...slot, launch }]);
+        let active = running;
         let archivedAt = firstStartFailed ? 2 : null;
         const sessionPath = `/v2/sessions/${sessionId}`;
-        const sessionAnswer = { select: () => ({ body: createPlainSessionByIdResponseFixture(createSessionFixture({
-            id: sessionId, serverId, active, archivedAt,
-            metadata: { path: '/workspace', host: 'model-machine', machineId: 'machine-a', flavor: 'codex' },
-            ...(scenario !== 'starting' ? { latestTurnStatus: 'failed', lastRuntimeIssue: {
-                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
-                code: 'agent_session_error', occurredAt: 2,
-                failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: 1 },
-            } } : {}),
-        })) }) };
+        const ownerEncryption = secret ? await Encryption.create(secret) : null;
+        const metadata = { path: '/workspace', host: 'model-machine', machineId: 'machine-a', flavor: 'codex' };
+        const sessionKey = createSessionDataKeyFixture();
+        await ownerEncryption?.initializeSessions(new Map([[sessionId, sessionKey]]));
+        await ownerEncryption?.initializeMachines(new Map([['machine-a', null]]));
+        const sessionCipher = ownerEncryption?.getSessionEncryption(sessionId);
+        const machineCipher = ownerEncryption?.getMachineEncryption('machine-a');
+        if (keepsEncryption && (!sessionCipher || !machineCipher)) throw new Error('Missing restart fixture ciphers');
+        const encryptedSession = ownerEncryption && sessionCipher ? {
+            encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0 as const, agentState: null,
+            metadata: await sessionCipher.encryptMetadata(metadata),
+            dataEncryptionKey: encodeBase64(await ownerEncryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' })),
+        } : null;
+        const sessionAnswer = { select: () => {
+            const plain = createPlainSessionByIdResponseFixture(createSessionFixture({
+                id: sessionId, serverId, active, archivedAt,
+                metadata,
+                ...(scenario !== 'starting' ? { latestTurnStatus: 'failed', lastRuntimeIssue: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                    code: 'agent_session_error', occurredAt: 2,
+                    failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', providerErrorCode: 1 },
+                } } : {}),
+            }));
+            const { ownerMetadata: _ownerMetadata, ...legacyLayout } = plain.session;
+            return { body: encryptedSession ? { session: { ...legacyLayout, ...encryptedSession } } : plain };
+        } };
         homes.answer(serverId, sessionPath, sessionAnswer);
         homes.answer(serverId, `${sessionPath}?accessProjectionVersion=1`, sessionAnswer);
         homes.answer(serverId, `POST ${sessionPath}/unarchive`, { select: () => {
@@ -920,22 +1061,35 @@ it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague 
             active = true;
             return { type: 'success', sessionId };
         });
-        resumeAnswer = resume;
+        resumeAnswer = machineCipher ? async request => {
+            const rpcContent = { mode: 'e2ee' as const, cipher: machineCipher };
+            const call = await socketRpcCodec.decodeRequestParams(rpcContent, request.params, request.method);
+            expect(call.params).toMatchObject({ type: 'resume-session', sessionId, sessionEncryptionMode: 'e2ee' });
+            return socketRpcCodec.encodeResponse(rpcContent, resume(), call.callId);
+        } : resume;
         const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant: { kind: 'session' as const, sessionId }, label: 'Reviewer' }] };
         const localId = 'crew-ask';
-        const waiting = scenario === 'waiting retry' || scenario === 'waiting refusal' || scenario === 'colleague waiting';
+        const waiting = scenario === 'waiting retry' || scenario === 'waiting refusal' || scenario === 'colleague waiting'
+            || keepsEncryption || scenario.endsWith(' retry') && retainedUnavailable;
         if (waiting) {
+            const discussionEnvelope = thread.stored()?.discussion.dataEncryptionKey;
+            const dataKey = ownerEncryption && discussionEnvelope
+                ? await ownerEncryption.decryptEncryptionKey(discussionEnvelope, { ...scope, dataKeyPurpose: 'discussion' }) : null;
+            const messageContent = dataKey && discussionEnvelope
+                ? await createDiscussionStoredContentCodec({ mode: 'e2ee', dataKey, dataEncryptionKey: discussionEnvelope }).seal(content)
+                : { t: 'plain', v: content };
+            if (keepsEncryption && messageContent?.t !== 'encrypted') throw new Error('Missing encrypted held message');
             thread.messages.push(DiscussionMessageV1Schema.parse({ ...thread.messages[0], id: 'waiting-ask', seq: 2, localId, authorAccountId: accountId,
-                content: { t: 'plain', v: content }, participantDeliveryV1: [{ participantSessionId: sessionId, disposition: 'held', code: 'session_input_target_unavailable' }] }));
+                content: messageContent, participantDeliveryV1: [{ participantSessionId: sessionId, disposition: 'held', code: 'session_input_target_unavailable' }] }));
             await repository.refreshDiscussion(discussionId);
             const message = repository.getSnapshot().threads[discussionId]?.messages.find(row => row.id === 'waiting-ask');
             expect(message?.participantDeliveryV1).toMatchObject([{ disposition: 'held' }]);
             if (!message) throw new Error('Missing waiting ask');
-            expect(repository.canRetryDelivery(message, roster)).toBe(accountId === 'alice');
+            expect(repository.canRetryDelivery(message, roster.value)).toBe(accountId === 'alice');
             if (scenario === 'colleague waiting') return;
         }
 
-        if (scenario === 'running') {
+        if (running) {
             getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true })]);
         }
         const readCount = () => homes.requestsFor(sessionPath).length + homes.requestsFor(`${sessionPath}?accessProjectionVersion=1`).length;
@@ -944,8 +1098,15 @@ it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague 
         const outcome = waiting ? await repository.retryDelivery(discussionId, 'waiting-ask')
             : await repository.post({ discussionId, localId, content,
                 draftSubmission: { scope, address, currentness: { address, mutationIds: {} } } });
-        expect(resume, JSON.stringify(outcome)).toHaveBeenCalledTimes(firstStartFailed && accountId === 'alice' ? 1 : 0);
-        if (refuse) {
+        expect(resume, JSON.stringify(outcome)).toHaveBeenCalledTimes(firstStartFailed && accountId === 'alice' && !retainedUnavailable ? 1 : 0);
+        if (keepsEncryption) {
+            expect(homes.requestsFor(`${sessionPath}/unarchive`)).toHaveLength(1);
+            expect(spawnRequests).toEqual([]);
+        }
+        if (retainedUnavailable && !running) {
+            expect(outcome).toMatchObject({ kind: 'failed', errorCode: 'discussion_participant_launch_unavailable' });
+            expect(thread.messages).toHaveLength(2);
+        } else if (refuse) {
             expect(outcome).toMatchObject({ kind: 'failed', errorCode: 'agent_cli_not_ready' });
             expect(homes.requestsFor(`${path}/messages`).filter(request => request.input)).toEqual([]);
             expect(thread.messages).toHaveLength(waiting ? 2 : 1);
@@ -955,7 +1116,7 @@ it.each(['ask', 'waiting retry', 'starting', 'running', 'colleague', 'colleague 
             expect(thread.messages.filter(message => message.localId === localId)).toHaveLength(1);
             if (waiting) expect(thread.messages.at(-1)?.id).toBe('waiting-ask');
         }
-        if (scenario === 'running' || accountId === 'bob') expect(readCount() - readsBeforeAsk).toBe(0);
+        if (running || accountId === 'bob') expect(readCount() - readsBeforeAsk).toBe(0);
     });
 
 it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unreadable', 'requested', 'ambiguous', 'detached', 'archive_conflict', 'archive_unavailable', 'account_retired'] as const)(
@@ -1028,15 +1189,18 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     const client = createDiscussionClient({ scope: { serverId, accountId: 'alice' }, availability: 'available' });
     const repository = createDiscussionRepository({ scope: { serverId, accountId: 'alice' }, address: { serverId }, client });
     const outcome = await repository.removeParticipant(removal);
+    expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'succeeded', value: { changed: true } });
     if (confirmation === 'account_retired') {
-        expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed' });
+        expect(outcome).toMatchObject({ value: {
+            sessionCleanupFailure: { step: 'stop', failure: { ok: false, errorCode: expect.any(String) } },
+        } });
         expect(effects).toEqual(['remove', 'stop']);
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/archive`)).toEqual([]);
         expect(archivedAt).toBeNull();
         return;
     }
     if (confirmation === 'detached') {
-        expect(outcome).toMatchObject({ kind: 'succeeded' });
+        expect(outcome).not.toHaveProperty('value.sessionCleanupFailure');
         expect(effects).toEqual(['remove']);
         expect(stopRequests).toEqual([]);
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/archive`)).toEqual([]);
@@ -1046,7 +1210,9 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
     expect(stopRequests[0], JSON.stringify({ outcome, effects })).toMatchObject({ method: `machine-a:${RPC_METHODS.STOP_SESSION}` });
     if (confirmation === 'archive_conflict' || confirmation === 'archive_unavailable') {
         const code = confirmation === 'archive_conflict' ? 'session_active' : 'service_unavailable';
-        expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed', errorCode: code });
+        expect(outcome).toMatchObject({ value: {
+            sessionCleanupFailure: { step: 'archive', failure: { ok: false, errorCode: code } },
+        } });
         expect(effects).toEqual(['remove', 'stop', 'archive']);
         expect(archivedAt).toBeNull();
         const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
@@ -1056,13 +1222,15 @@ it.each(['stopped', 'already_stopped', 'active', 'unknown', 'not_found', 'unread
         return;
     }
     if (confirmation !== 'stopped' && confirmation !== 'already_stopped') {
-        expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'failed' });
+        expect(outcome).toMatchObject({ value: {
+            sessionCleanupFailure: { step: 'stop', failure: { ok: false, errorCode: expect.any(String) } },
+        } });
         expect(homes.requestsFor(`/v2/sessions/${sessionId}/archive`)).toEqual([]);
         expect(archivedAt).toBeNull();
         expect(getStorage().getState().sessions[sessionId]?.archivedAt).not.toBe(123);
         return;
     }
-    expect(outcome, JSON.stringify({ outcome, effects })).toMatchObject({ kind: 'succeeded', value: { changed: true } });
+    expect(outcome).not.toHaveProperty('value.sessionCleanupFailure');
     expect(effects).toEqual(['remove', 'stop', 'archive']);
     if (confirmation === 'already_stopped') expect(freshInactiveReads).toBeGreaterThan(0);
     expect(stopRequests).toHaveLength(1);

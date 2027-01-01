@@ -138,7 +138,7 @@ describe('capability preflight with a cold Agent plugin', () => {
     onTestFinished(() => availability.mockRestore());
     setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1,
       loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-token', encryption: null }),
+      scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture-token' }),
       acpCatalog: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
         id: 'remote-only', name: 'remote-only', title: 'Remote only',
         launch: { kind: 'command', command: process.execPath, args: [script] }, env: {}, createdAt: 1, updatedAt: 1,

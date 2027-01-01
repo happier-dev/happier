@@ -41,6 +41,10 @@ function describeKeyRefusalForGuest(details: unknown): string | null {
 
 function say(recovery: DeploymentFailureRecoveryPresentationV1, args: RecoveryArgs,
   context?: { machine?: string | null }): DeploymentFailureRecoveryPresentationV1 {
+  if (args[0] === 'machine_offline' && recovery.nextAction.machineId) {
+    return { ...recovery, remedy: t('machineDetailPage.offlineBannerTitle', { machine: recovery.nextAction.machineId }),
+      nextAction: { ...recovery.nextAction, label: t('deploymentRecovery.action.machine_unavailable') } };
+  }
   const { remedy, action } = readDeploymentFailureRecoverySentencesV1(...args);
   if (context && action?.id === 'deployment_image_rate_limited') {
     const cause = args[3];

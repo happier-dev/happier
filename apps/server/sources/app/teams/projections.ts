@@ -126,8 +126,9 @@ export function projectTeamPolicyV1(
     team: TeamRecord,
     homeDefaults?: TeamPolicyV1['homeDefaults'],
     includeManagedDefaultsRevision?: true,
+    includeReviewPolicy = false,
 ): TeamPolicyV1 {
-    const { managedDefaults, managedDefaultsRevision, userBrowserExtension } = readStoredTeamPolicyDocument(team.managedDefaults);
+    const { managedDefaults, managedDefaultsRevision, userBrowserExtension, requiredReviewerAccountIds } = readStoredTeamPolicyDocument(team.managedDefaults);
     const parsedAuthenticationPolicy = team.authenticationPolicy === null
         ? null
         : TeamAuthenticationPolicyV1Schema.safeParse(team.authenticationPolicy);
@@ -140,6 +141,7 @@ export function projectTeamPolicyV1(
         v: 1,
         sessionCreationPolicy: team.sessionCreationPolicy,
         reviewCreationPolicy: team.reviewCreationPolicy,
+        ...(includeReviewPolicy && requiredReviewerAccountIds !== undefined ? { requiredReviewerAccountIds } : {}),
         externalSharingPolicy: team.externalSharingPolicy,
         defaultSessionHistoryAccess: team.defaultSessionHistoryAccess,
         admissionMode: team.admissionMode,
@@ -234,7 +236,8 @@ export function projectTeamSummaryV1(input: Readonly<{
     homeDefaults?: TeamPolicyV1['homeDefaults'];
     includeManagedDefaultsRevision?: true;
 }>): TeamSummaryV1 {
-    const policy = projectTeamPolicyV1(input.team, input.homeDefaults, input.includeManagedDefaultsRevision);
+    const policy = projectTeamPolicyV1(input.team, input.homeDefaults, input.includeManagedDefaultsRevision,
+        input.teamCapabilities.managePolicy);
     if (!input.capabilities.viewTeam) {
         policy.managedDefaults = null;
         policy.homeDefaults = null;

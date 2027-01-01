@@ -1,3 +1,4 @@
+import { formatMoment } from '@/utils/datetime/formatMoment';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
@@ -185,6 +186,23 @@ describe('ConnectionStatusControl connection details', () => {
             await act(async () => lastSync?.props.onLongPress?.());
             expect(screen.getTextContent()).toContain(exact);
         }
+    });
+
+    it('names the moment of the last sync, never "Synced just now", while the Home is out of reach', async () => {
+        const syncedAt = Date.now() - 5_000;
+        storage.setState({ socketStatus: 'connected', endpointStatus: 'online', syncError: null, lastSyncAt: syncedAt });
+        const screen = await renderStudioDetails();
+        expect(screen.getTextContent()).toContain('Synced just now');
+
+        await act(async () => { storage.setState({ socketStatus: 'disconnected', endpointStatus: 'offline' }); });
+        expect(screen.getTextContent()).not.toContain('Synced');
+        expect(screen.getTextContent()).toContain('Last sync');
+        // Short enough to be read whole beside its label.
+        expect(screen.getTextContent()).toContain(formatMoment(syncedAt, Date.now()));
+        expect(screen.getTextContent()).not.toContain(new Date(syncedAt).toLocaleString());
+
+        await act(async () => { storage.setState({ socketStatus: 'connected', endpointStatus: 'online' }); });
+        expect(screen.getTextContent()).toContain('Synced just now');
     });
 
     it('keeps technical facts behind one disclosure, copies a value on tap, and ends with Copy diagnostics', async () => {

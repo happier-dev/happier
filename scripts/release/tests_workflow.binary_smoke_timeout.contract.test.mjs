@@ -32,13 +32,13 @@ test('tests workflow binds binary and artifact validation to an exact caller can
   );
 });
 
-test('release binary smoke harness hard-kills nested build commands on timeout', async () => {
+test('release binary smoke harness reports timeout and kills unresponsive commands after the grace period', async () => {
   const raw = await readFile(join(repoRoot, 'apps', 'stack', 'scripts', 'release_binary_smoke.integration.test.mjs'), 'utf8');
 
   assert.match(raw, /function runWithHardTimeout\(/, 'binary smoke harness should define a hard-timeout spawn helper');
   assert.match(
     raw,
-    /spawnSync\('timeout',\s*\['--signal=KILL',\s*'--kill-after=30s'/,
+    /spawnSync\('timeout',\s*\['--signal=TERM',\s*'--kill-after=30s'/,
     'binary smoke harness should use GNU timeout with SIGKILL fallback',
   );
   assert.match(

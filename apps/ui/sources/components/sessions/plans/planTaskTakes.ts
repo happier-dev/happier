@@ -2,12 +2,18 @@ import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happi
 import {
     admitSelectedTaskStartsV1,
     InternalTaskReadOutputSchema,
+    InternalTaskListOutputSchema,
     InternalTaskTransitionOutputSchema,
     type InternalTaskPlanCreateInputSchema,
     type InternalTaskScope,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { isTodoBlockerFinishedV1, readTodoClaimedSessionIdV1, readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { log } from '@/log';
 import { t } from '@/text';
+
+import type { SavedPlanStepAssignment } from './planStepAssignments';
 
 type BoundTaskVersion = Readonly<{ taskId: string; scope: InternalTaskScope; expectedVersion: number }>;
 type ExecuteTask = (action: 'tasks.internal.read' | 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) => Promise<unknown>;
@@ -39,6 +45,67 @@ async function releasePlanTakes(execute: ExecuteTask, takes: readonly BoundTaskV
     }
 }
 
+export type PlanStartTask = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>['todos'][number];
+
+export function isPlanStepSettled(todo: PlanStartTask): boolean {
+    const state = resolveTodoStateV1(todo);
+    return isTodoBlockerFinishedV1(state) || state === 'ready_for_review';
+}
+
+export function readOtherPlanStepClaim(todo: PlanStartTask, leadSessionId: string): string | undefined {
+    const holder = readTodoClaimedSessionIdV1(todo);
+    return holder === leadSessionId ? undefined : holder;
+}
+
+function readSavedPlanStepAssignment(todo: PlanStartTask, leadSessionId: string, scope: InternalTaskScope, responsible: string | undefined): SavedPlanStepAssignment | undefined {
+    const claimedBy = readTodoClaimedSessionIdV1(todo);
+    if (claimedBy) return claimedBy === leadSessionId ? undefined : { kind: 'session', sessionId: claimedBy };
+    if (todo.ask && todo.ask.answer === undefined) return { kind: 'asked', accountId: todo.ask.to };
+    if (todo.lastReturned && isPlanStepSettled(todo)) {
+        const sessionId = todo.lastReturned.by.sessionId;
+        return sessionId === leadSessionId ? undefined : { kind: 'returned', sessionId };
+    }
+    if (responsible) return { kind: 'person', accountId: responsible };
+    if (todo.assignee?.kind === 'session') {
+        return todo.assignee.sessionId === leadSessionId ? undefined : { kind: 'session', sessionId: todo.assignee.sessionId };
+    }
+    const linked = Object.values(todo.linkedSessions ?? {}).flatMap(({ session }) =>
+        session && session.accountId === scope.accountId && session.sessionId !== leadSessionId
+            && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? [session.sessionId] : []);
+    if (linked.length === 1 && linked[0]) return { kind: 'session', sessionId: linked[0] };
+    return undefined;
+}
+
+export async function readPlanStartTasks(execute: ExecuteTask, taskIds: readonly string[], observeScope?: InternalTaskScope, leadSessionId?: string) {
+    const selection = taskIds.map(taskId => ({ taskId }));
+    const admission = observeScope
+        ? InternalTaskListOutputSchema.parse(await execute('tasks.internal.list', {
+            selection: { kind: 'ids', tasks: selection.map(task => ({ ...task, ownerAccountId: observeScope.accountId })) },
+        }))
+        : await admitSelectedTaskStartsV1(execute, selection);
+    if (admission.status !== 'ok') throw taskFailure('reason' in admission ? admission.reason : 'task_read_unavailable');
+    const byId = new Map(admission.todos.filter(todo => (todo.ownerAccountId ?? admission.scope.accountId) === admission.scope.accountId)
+        .map(todo => [todo.id, todo]));
+    const selected = taskIds.map(taskId => {
+        const todo = byId.get(taskId);
+        if (!todo) throw taskFailure('task_read_unavailable');
+        return todo;
+    });
+    const outside = new Set<string>();
+    const assignments = new Map<string, SavedPlanStepAssignment>();
+    for (const todo of selected) {
+        const responsible = readTodoResponsibleAccountIdV1(todo);
+        if (leadSessionId) {
+            const assignment = readSavedPlanStepAssignment(todo, leadSessionId, admission.scope, responsible);
+            if (assignment) assignments.set(todo.id, assignment);
+        }
+        if (responsible !== undefined || (todo.ask && todo.ask.to !== admission.scope.accountId && todo.ask.answer === undefined)) {
+            outside.add(todo.id);
+        }
+    }
+    return { scope: admission.scope, selected, outside, assignments };
+}
+
 type PlanSource = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['source'];
 
 /** Take the work before sending Start. A pre-send refusal only unwinds Takes made by this press. */
@@ -46,21 +113,25 @@ export async function takePlanTasks(
     execute: ExecuteTask,
     sessionId: string,
     source: PlanSource,
+    ownsSession: boolean,
     taskIds: readonly string[],
     markTakeUnconfirmed: (check: () => Promise<boolean>) => void,
+    route: (rows: readonly PlanStartTask[], outside: ReadonlySet<string>) => Promise<ReadonlySet<string> | undefined>,
 ): Promise<{ release?: () => Promise<void> } | null> {
+    if (!taskIds.length) {
+        await route([], new Set());
+        return {};
+    }
     const takes: BoundTaskVersion[] = [];
     const acquired: BoundTaskVersion[] = [];
     try {
-        const admission = await admitSelectedTaskStartsV1(execute, taskIds.map(taskId => ({ taskId })));
-        if (admission.status !== 'ok') throw taskFailure('reason' in admission ? admission.reason : 'task_read_unavailable');
-        const byId = new Map(admission.todos.filter(todo => (todo.ownerAccountId ?? admission.scope.accountId) === admission.scope.accountId)
-            .map(todo => [todo.id, todo]));
-        const rows = taskIds.map(taskId => {
-            const todo = byId.get(taskId);
-            if (!todo) throw taskFailure('task_read_unavailable');
+        const { scope, selected, outside } = await readPlanStartTasks(execute, taskIds);
+        const retained = await route(selected, outside);
+        // Recipients still omit work already given elsewhere. They cannot take for the lead.
+        if (!ownsSession) return {};
+        const rows = selected.filter(todo => !retained || retained.has(todo.id)).map(todo => {
             if (todo.readiness?.ready === false && todo.readiness.reason === 'on_hold') throw taskFailure('on_hold');
-            return { todo, scope: admission.scope };
+            return { todo, scope };
         });
         // Rejoin or refuse an existing claim before writing any new claims on this press.
         const claimed = rows.filter(({ todo }) => todo.readiness?.ready === false && todo.readiness.reason === 'task_claimed');

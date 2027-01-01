@@ -5,7 +5,9 @@ import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipien
 import { withSessionUserMessageDeliveryIntentMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_CODES, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
+import { projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { core } from 'zod/mini';
@@ -67,17 +69,27 @@ async function blockPendingInputAfterWakeFailure(
     errorDetail?: unknown,
 ): Promise<void> {
     if (!localId || !isSubmitAccountLifetimeCurrent(opts) || opts.actionContext?.signal?.aborted) return;
-    // Input behind a person's Stop hold stays queued until a resume succeeds and
-    // clears the hold: the next Send or the composer's Resume delivers it in order.
-    if (isSendCrossingStopHold(opts) || readSessionAutoResumeRefusalV1(errorDetail) === 'held_by_person') return;
+    if (readSessionAutoResumeRefusalV1(errorDetail) === 'held_by_person') return;
+    const scope = {
+        ...(opts.serverId ? { serverId: opts.serverId } : {}),
+        ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime } : {}),
+    };
     try {
+        if (isSendCrossingStopHold(opts)) {
+            // A stopped Send keeps its place for another wake unless the shared
+            // model was definitively refused. Retain that input with the Home's cause.
+            const detail = normalizeSpawnSessionErrorDetail(errorDetail);
+            if (detail && readSpawnSessionRefusalCode(detail) === teamCredentialRefusalCodeV1('access_removed')) {
+                await port.discardPendingMessage(opts.sessionId, localId, {
+                    ...scope, reason: 'resume_failed', errorDetail: projectPendingDeliveryFailureCauseV1(detail),
+                });
+            }
+            return;
+        }
         // Home alone decides whether this exact input is still unclaimed. A
         // late wake failure cannot overwrite delivery already owned by a runner.
         await port.blockPendingDelivery(opts.sessionId, localId,
-            errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED ? 'runtime_config_blocked' : 'session_input_target_unavailable', {
-            ...(opts.serverId ? { serverId: opts.serverId } : {}),
-            ...(opts.accountLifetime ? { accountLifetime: opts.accountLifetime } : {}),
-        });
+            errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED ? 'runtime_config_blocked' : 'session_input_target_unavailable', scope);
     } catch {
         // Keep the original visible wake failure. Home retains custody when a
         // concurrent claim wins or the settlement request cannot be completed.

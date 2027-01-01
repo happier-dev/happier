@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -350,12 +351,12 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const { createCliProfileStoreForOperation } = await import('@/settings/profiles/profileStore');
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
       const { promoteSavedSecretWithProviderConnectionsCatalog } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
       const { AccountSettingsSchema } = await import('@happier-dev/protocol');
       const old = { material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(f.account.original) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes };
       const raw = { retainedFixture: 'before replacement' };
-      const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const scopeKey = resolveAccountSettingsScopeKey({ token: token });
       const operationContext = createInvocationSavedSecretOperationContextV1({ credentials: f.credentials,
         serverHttpBaseUrl: f.home.origin, isCurrent: async () => true, snapshot: { source: 'network',
           settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0, loadedAtMs: 1, scopeKey,
@@ -584,10 +585,10 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         .toMatchObject({ result: null, historyReads: 0 });
       expect(await f.counted(() => read())).toMatchObject({ result: { keyCustody: 'predecessor' }, historyReads: 1 });
       f.home.state.historyStatus = 503;
-      expect(await f.counted(() => read())).toMatchObject({ result: { crypto: null }, historyReads: 1 });
+      expect(await f.counted(() => read())).toMatchObject({ result: { thrown: 'account_kv_unavailable' }, historyReads: 1 });
       f.home.state.historyStatus = 200;
       f.home.state.currentnessStatus = 503;
-      expect(await f.counted(() => read())).toMatchObject({ result: { crypto: null }, historyReads: 0 });
+      expect(await f.counted(() => read())).toMatchObject({ result: { thrown: 'account_encryption_currentness_unavailable' }, historyReads: 0 });
       f.home.state.currentnessStatus = 200;
       f.home.state.phase = 'original';
       expect(await f.counted(() => read())).toMatchObject({ result: { crypto: null }, historyReads: 0 });
@@ -623,7 +624,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
     });
   });
 
-  it('checkpoints a legacy page from before recovery-key replacement after a version conflict', async () => {
+  it('checkpoints a newer Home legacy page from before recovery-key replacement after a version conflict', async () => {
     await withTempDir('retained-legacy-page-', async dir => {
       const { LEGACY_SESSION_STATE_KV_KEY } = await import('@happier-dev/protocol/account/accountJsonKv');
       const { SESSION_LEGACY_STATE_PATH_V1, SessionLegacyStateBackfillV1Schema } =
@@ -640,8 +641,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
           const cursor = (request.query as { cursor?: string }).cursor ?? null;
           pages.push({ cursor, historyReads: f.home.state.historyReads - signInHistoryReads });
           return cursor === null
-            ? { sessionIds: [sessionId], nextCursor: sessionId }
-            : { sessionIds: [], nextCursor: null };
+            ? { sessionIds: [sessionId], nextCursor: sessionId, zzNewField: true }
+            : { sessionIds: [], nextCursor: null, zzNewField: true };
         });
         app.post(`${SESSION_LEGACY_STATE_PATH_V1}/:sessionId`, (request, reply) => {
           const { observedMetadataVersion } = SessionLegacyStateBackfillV1Schema.parse(request.body);
@@ -801,7 +802,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       const { buildItemSharesKvKeyV1, createItemShareStoreV1 } = await import('@happier-dev/protocol/teams/itemShareRecordV1');
       const { createCliAccountKvJsonTransport } = await import('@/api/client/accountKvJsonTransport');
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-      const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+      const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
       const { repairSavedSecretResourceEnvelopesForOperation } = await import('@/settings/secrets/repairSavedSecretResourceEnvelopes');
       const { AccountSettingsSchema } = await import('@happier-dev/protocol/account/settings/accountSettings');
       const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
@@ -855,7 +856,7 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       await createItemShareStoreV1('saved_secret', createCliAccountKvJsonTransport({ credentials, key: keyName, serverBaseUrl,
         resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) }))
         .set([{ id: resourceId, audience: { accountIds: [], teamIds: [teamId], groupIds: [] } }]);
-      const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+      const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
       const readContext = (serverHttpBaseUrl: string) => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
         isCurrent: async () => true, snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
           loadedAtMs: 1, scopeKey: expectedScopeKey, settingsSecretsReadKeys: [], savedSecretResources: [] } });
@@ -1351,8 +1352,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       onTestFinished(installAxiosFastifyAdapter({ app: f.home.app, origin: f.home.origin, restoreSignedRequests: true }));
       const { default: tweetnacl } = await import('tweetnacl');
       const { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } = await import('@happier-dev/protocol/actions/externalActionApi');
-      const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
-      const keys = tweetnacl.sign.keyPair();
+      const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
+      const keys = installationKeyPairFixture();
       const installationId = 'installation';
       const requestId = 'signed-title-request';
       const authorizationToken = 'terminal-action-proof';

@@ -6,7 +6,7 @@
 import { act, cloneElement, useState, type ReactElement } from 'react';
 import type { PluginAccountActionContext, ProjectSourceV1 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import {
   ArtifactActionInputSchemasV1,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -29,7 +29,6 @@ import { readOpenedDesignBreakpoints } from '../../actions/designWorkBreakpoints
 import { designWorkDocument } from '../../artifacts/designWorkCreation.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { designViewports } from '../editor/designWorkProjection.js';
-import { createDesignSnapshotArtifact } from '../../actions/designActions.js';
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
 import { mountDesignPageFixture } from '../../testkit/mountDesignPageFixture.js';
@@ -59,7 +58,7 @@ async function reopenedStarterWidths(calls: readonly Call[]) {
     work: DesignWorkV1Schema.parse(values?.work),
   });
   const work = DesignWorkV1Schema.parse(JSON.parse(document.snapshot));
-  const projection = await readOpenedDesignBreakpoints({ artifact: document, work }, {
+  const projection = await readOpenedDesignBreakpoints({ artifact: { provenance: document.filing ?? undefined }, work }, {
     readPreferences: async () => ({ breakpoints: [833] }),
     readProjectBreakpoints: async id => id === 'landing-source' ? [1111] : undefined,
   });
@@ -116,10 +115,15 @@ async function mount(
         executeAction: async ({ action, input }) => {
           const id = typeof action === 'string' ? action : action.localId;
           calls.push({ id, input });
-          return respond(
-            id,
-            (input ?? {}) as Record<string, unknown>,
-          ) as JsonValue;
+          const asked = (input ?? {}) as Record<string, unknown>;
+          const answer = await respond(id, asked) as JsonValue;
+          // A page of the list names Projects only when asked to; a read of named documents always does.
+          return id === 'artifact.list' && !asked.includeFiling && !asked.artifactIds && isRecord(answer) && Array.isArray(answer.items)
+            ? { ...answer, items: answer.items.map(item => {
+              if (!isRecord(item)) return item;
+              const { filing: _filing, ...row } = item;
+              return row;
+            }) } as JsonValue : answer;
         },
         openResource: ({ resource }) => { openedResources.push(resource); },
         openSurface: ({ view, input, subPath }) => {
@@ -250,7 +254,8 @@ const header = (
   kind: string,
   title: string,
   extra: Record<string, unknown> = {},
-) => ({ artifactId, header: { kind, title, ...extra }, updatedAt: Date.now() });
+  filing: Record<string, unknown> = {},
+) => ({ artifactId, header: { kind, title, ...extra }, filing, seq: 1, updatedAt: Date.now() });
 
 /** What `artifact.get` returns for a Work saved as a Design package: a reference to its bytes. */
 const packagedBody = { blobId: '00000000-0000-4000-8000-000000000000', mime: DESIGN_PACKAGE_MIME_V1, sizeBytes: 2048, sha256: '0'.repeat(64) };
@@ -403,7 +408,7 @@ describe('Design Home (native)', () => {
     if (id === 'artifact.list')
       return input.kind === DESIGN_WORK_ARTIFACT_KIND_V1
         ? list([
-            header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', {
+            header('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', {}, {
               projectKey: 'web',
             }),
             header('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch'),
@@ -451,7 +456,7 @@ describe('Design Home (native)', () => {
         return artifactDoc('pricing', DESIGN_WORK_ARTIFACT_KIND_V1, 'Pricing', createPricingWork());
       if (input.artifactId === 'northstar')
         return artifactDoc('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', northstar);
-      // A packaged Work's bytes reach only the Studio; its card stays quiet.
+      // This fixture does not install a carrier for Scratch's package.
       if (input.artifactId === 'scratch')
         return artifactDoc('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch', packagedBody);
       return { artifact: null };
@@ -542,6 +547,17 @@ describe('Design Home (native)', () => {
     expect(view.calls.filter(call => call.id === 'artifact.list')).toHaveLength(5);
   });
 
+  it('says nothing about the Project of a design it can only view', async () => {
+    const view = await mount(renderHome, (id, input) => {
+      if (id !== 'artifact.list' || input.kind !== DESIGN_WORK_ARTIFACT_KIND_V1) return catalog(id, input);
+      const { filing: _filing, ...shared } = header('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch');
+      return list([{ ...shared, access: 'view' }]);
+    });
+    expect(view.text()).toContain('Scratch');
+    expect(view.text()).not.toContain('Not linked to a Project');
+    expect(view.text()).not.toContain('Linked to a Project, 1');
+  });
+
   it('draws each Work cover from its stored frames and each system specimen from its stored tokens, reading each record once', async () => {
     const view = await mount(renderHome, catalog);
     // The Work's first three frames, at their viewports, with "{Project} · {n} frames" under its name.
@@ -560,43 +576,194 @@ describe('Design Home (native)', () => {
     expect(reads()).toEqual(['northstar', 'pricing', 'scratch']);
   });
 
-  it('retains the packaged Work card without a cover read this surface cannot use', async () => {
-    const title = 'Packaged pricing';
-    const artifactId = '00000000-0000-4000-8000-000000000022';
-    type CaptureContext = Parameters<typeof createDesignSnapshotArtifact>[0];
-    const stored = Promise.withResolvers<ReturnType<typeof header> & { hasBinaryBody: true }>();
-    const context = {
-      signal: new AbortController().signal,
-      services: { actions: { execute: async (id: string, value: unknown) => {
-        expect(id).toBe('artifact.create');
-        const input = ArtifactActionInputSchemasV1['artifact.create'].parse(value);
-        expect(input).toMatchObject({ artifactId, uploadHandle: expect.any(String) });
-        stored.resolve({ artifactId, header: input.header, updatedAt: 1, hasBinaryBody: true });
-        return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
-      } } },
-    } as unknown as CaptureContext;
-    await createDesignSnapshotArtifact(context, { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title },
-      JSON.stringify(createPricingWork()), { assets: new Map(), fontFaces: [] }, artifactId);
-    const storedRow = await stored.promise;
-    const view = await mount(renderHome, (id, input) => {
+  function withCoverBinary(render: typeof renderHome, read: NonNullable<PluginUiDataClient['artifactBinary']>['read']): typeof renderHome {
+    const unused = () => { throw new Error('This fixture only reads Artifact packages.'); };
+    const dataClient: PluginUiDataClient = {
+      artifactBinary: { read, releaseRead: async () => {}, withStagedUpload: unused },
+      collection: unused, openCollectionQuery: unused, watchAccountData: unused,
+      get accountKv() { return unused(); },
+    };
+    return context => cloneElement(render(context) as unknown as ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient }) as ReturnType<typeof renderHome>;
+  }
+
+  const photoAsset = createDesignPackageAssetV1('image/png', Uint8Array.from(atob(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZQAAAAASUVORK5CYII=',
+  ), char => char.charCodeAt(0)));
+  const systemPackage = encodeDesignPackageV1({ snapshot: JSON.stringify(northstar), assets: [] });
+  const picturePackage = (alt: string) => {
+    const work = createPricingWork();
+    const first = work.frames['pricing-page']!;
+    return encodeDesignPackageV1({ assets: [photoAsset], snapshot: JSON.stringify({
+      ...work, assets: [photoAsset.assetId], frames: { ...work.frames, 'pricing-page': {
+        ...first, layerTree: { roots: ['photo'], nodes: { photo: {
+          kind: 'element', namespace: 'html', tag: 'img', children: [],
+          assetId: photoAsset.assetId, attributes: { alt }, styles: {},
+        } } },
+      } },
+    }) });
+  };
+  const pictureRow = (seq: number) => ({
+    ...header('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing'), seq, hasBinaryBody: true,
+  });
+  const packageReply = (id: string, kind: string, title: string, bytes: Uint8Array, seq: number) => {
+    const { artifact } = artifactDoc(id, kind, title, packagedBody, seq);
+    return { artifact: { ...artifact, seq, body: {
+      ...packagedBody, sha256: computeSha256HexDigest(bytes), sizeBytes: bytes.length,
+    } } };
+  };
+
+  function coverObjectUrls() {
+    let nextUrl = 0;
+    const createUrl = vi.fn(() => `blob:design-cover-${++nextUrl}`);
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = createUrl;
+      static revokeObjectURL = revokeUrl;
+    });
+    return { revokeUrl };
+  }
+
+  it('reads all four visible cards, including a packaged Work and System', async () => {
+    coverObjectUrls();
+    const workPackage = picturePackage('Cover photo');
+    const pending = new Map([
+      ['northstar', Promise.withResolvers<Uint8Array>()],
+      ['packaged', Promise.withResolvers<Uint8Array>()],
+    ]);
+    const read = vi.fn<NonNullable<PluginUiDataClient['artifactBinary']>['read']>(
+      async ({ artifactId }) => pending.get(artifactId)!.promise,
+    );
+    const view = await mount(withCoverBinary(renderHome, read), (id, input) => {
       if (id === 'artifact.list' && input.kind === DESIGN_WORK_ARTIFACT_KIND_V1) {
-        const { hasBinaryBody, ...ordinaryRow } = storedRow;
-        return list([...((catalog(id, input) as ReturnType<typeof list>).items),
-          input.includeBinaryBodyPresence === true ? { ...ordinaryRow, hasBinaryBody } : ordinaryRow]);
+        return list([...((catalog(id, input) as ReturnType<typeof list>).items), pictureRow(1)]);
       }
-      if (id === 'artifact.get' && input.artifactId === artifactId) {
-        return artifactDoc(artifactId, DESIGN_WORK_ARTIFACT_KIND_V1, title, packagedBody);
+      if (id === 'artifact.get' && input.artifactId === 'northstar') {
+        return packageReply('northstar', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'Northstar', systemPackage, 1);
+      }
+      if (id === 'artifact.get' && input.artifactId === 'packaged') {
+        return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', workPackage, 1);
+      }
+      if (id === 'artifact.get' && input.artifactId === 'scratch') {
+        return artifactDoc('scratch', DESIGN_WORK_ARTIFACT_KIND_V1, 'Scratch', createPricingWork());
       }
       return catalog(id, input);
     });
-    expect(view.text()).toContain(title);
-    expect(view.text()).toContain('landing · 4 frames');
+    expect(view.calls.filter(call => call.id === 'artifact.get')
+      .map(call => (call.input as { artifactId: string }).artifactId).sort())
+      .toEqual(['northstar', 'packaged', 'pricing', 'scratch']);
+    expect(read.mock.calls.map(([address]) => address.artifactId).sort()).toEqual(['northstar', 'packaged']);
+    await act(async () => {
+      pending.get('northstar')!.resolve(systemPackage);
+      pending.get('packaged')!.resolve(workPackage);
+    });
+    await view.settle();
     expect(view.text()).toContain('Design system · 7 tokens · Instrument Sans');
-    expect(view.calls.filter((call) => call.id === 'artifact.get')
-      .map((call) => (call.input as { artifactId: string }).artifactId).sort())
-      .toEqual(['northstar', 'pricing', 'scratch']);
-    await view.pressStarting(title);
-    expect(view.opened).toEqual([studio(`work/${artifactId}`)]);
+    expect(document.querySelector('[data-testid="design.home.cover.packaged.frame"] .dpc-host')
+      ?.shadowRoot?.querySelector('img[alt="Cover photo"]')).toBeTruthy();
+    await view.pressStarting('Packaged pricing');
+    expect(view.opened).toEqual([studio('work/packaged')]);
+  });
+
+  it('draws a packaged picture in the browser Home list on first view and once after a save', async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private target?: Element;
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) { this.target = target; observed.set(target, this.callback); }
+      disconnect() { if (this.target) observed.delete(this.target); }
+    });
+    const { revokeUrl } = coverObjectUrls();
+    let version = 1;
+    let bytes = picturePackage('Before save');
+    const read = vi.fn(async () => bytes);
+    const tab = keptTab(withCoverBinary(renderHome, read));
+    const view = await mount(tab.surface, (id, input) => {
+      if (id === 'artifact.list') return list(input.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? [pictureRow(version)] : []);
+      if (id === 'artifact.get') return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', bytes, version);
+      return catalog(id, input);
+    }, { platform: 'web' });
+    await view.pressStarting('List', 'radio');
+    const show = async (isIntersecting: boolean) => {
+      await act(async () => {
+        for (const [target, callback] of [...observed]) {
+          callback([{ target, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver);
+        }
+      });
+      await view.settle();
+    };
+    const photo = (alt: string) => document.querySelector('[data-testid="design.home.picture.packaged.frame"] .dpc-host')
+      ?.shadowRoot?.querySelector<HTMLImageElement>(`img[alt="${alt}"]`);
+    const reads = () => view.calls.filter(call => call.id === 'artifact.get');
+    await show(false);
+    expect(reads()).toHaveLength(0);
+    expect(read).not.toHaveBeenCalled();
+    await show(true);
+    expect(reads()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    const before = photo('Before save')?.getAttribute('src');
+    expect(before).toMatch(/^blob:design-cover-/);
+    await show(false);
+    await show(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(photo('Before save')?.getAttribute('src')).toBe(before);
+    expect(reads()).toHaveLength(1);
+    act(() => tab.present(false));
+    version = 2;
+    bytes = picturePackage('After save');
+    act(() => tab.present(true));
+    await view.settle();
+    await show(true);
+    expect(reads()).toHaveLength(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(photo('Before save')).toBeNull();
+    const after = photo('After save')?.getAttribute('src');
+    expect(after).toMatch(/^blob:design-cover-/);
+    expect(after).not.toBe(before);
+    expect(revokeUrl).toHaveBeenCalledWith(before);
+    await act(async () => view.page.dispose());
+    expect(revokeUrl).toHaveBeenCalledWith(after);
+  });
+
+  it('draws a packaged cover when the browser reports hidden and visible together on return', async () => {
+    const observed = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private target?: Element;
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) { this.target = target; observed.set(target, this.callback); }
+      disconnect() { if (this.target) observed.delete(this.target); }
+    });
+    coverObjectUrls();
+    const bytes = picturePackage('Reopened cover');
+    const read = vi.fn(async () => bytes);
+    const tab = keptTab(withCoverBinary(renderHome, read));
+    const view = await mount(tab.surface, (id, input) => {
+      if (id === 'artifact.list') return list(input.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? [pictureRow(1)] : []);
+      if (id === 'artifact.get') return packageReply('packaged', DESIGN_WORK_ARTIFACT_KIND_V1, 'Packaged pricing', bytes, 1);
+      return catalog(id, input);
+    }, { platform: 'web' });
+    const card = document.querySelector('[data-testid="design.home.work.packaged:card"]');
+    expect(card).not.toBeNull();
+    const watcher = [...observed].find(([target]) => card?.contains(target));
+    expect(watcher).toBeDefined();
+    const [target, report] = watcher!;
+    const reads = () => view.calls.filter(call => call.id === 'artifact.get');
+    expect(reads()).toHaveLength(0);
+
+    act(() => tab.present(false));
+    await view.settle();
+    act(() => tab.present(true));
+    await view.settle();
+    await act(async () => report([
+      { target, isIntersecting: false } as IntersectionObserverEntry,
+      { target, isIntersecting: true } as IntersectionObserverEntry,
+    ], {} as IntersectionObserver));
+    await view.settle();
+
+    expect(reads()).toHaveLength(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-testid="design.home.cover.packaged.frame"] .dpc-host')
+      ?.shadowRoot?.querySelector('img[alt="Reopened cover"]')).toBeTruthy();
   });
 
   it.each(['grid', 'list'] as const)('shows each cover as its own read ends, redrawing only that design (%s)', async (layout) => {
@@ -617,8 +784,7 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     if (layout === 'list') {
-      await view.press('View options');
-      await view.pressStarting('List', 'menuitemradio');
+      await view.pressStarting('List', 'radio');
     }
     expect(waiting).toBe(true);
     // Another design's slow read holds no cover back.
@@ -721,8 +887,7 @@ describe('Design Home (native)', () => {
       for (const inView of [true, false, true]) await show('design.home.work.scratch:card', inView);
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       // List keeps each record's own facts, under the same rule.
-      await view.press('View options');
-      await view.pressStarting('List', 'menuitemradio');
+      await view.pressStarting('List', 'radio');
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch']);
       await show('design.home.system.northstar', true);
       expect(reads()).toEqual(['pricing', 'pricing', 'scratch', 'northstar']);
@@ -856,6 +1021,19 @@ describe('Design Home (native)', () => {
     expect(view.text()).toContain('Launch');
   });
 
+  /** The shortcut to the person's own components is one of Home's rarer places, behind "More". */
+  const openComponents = async (view: Awaited<ReturnType<typeof mount>>) => {
+    await view.press('More');
+    await view.pressStarting('Components', 'menuitem');
+  };
+  const offersComponents = async (view: Awaited<ReturnType<typeof mount>>) => {
+    if (await view.page.queryByRole('button', { name: 'More' }) === undefined) return false;
+    await view.press('More');
+    const offered = await view.page.queryByRole('menuitem', { name: 'Components' }) !== undefined;
+    await view.press('More');
+    return offered;
+  };
+
   it('opens the marked personal Components from Home and ignores a Team namesake', async () => {
     const personal = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }), access: 'owner' };
     const team = { ...header('team-library', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }),
@@ -866,16 +1044,27 @@ describe('Design Home (native)', () => {
       if (failed) throw new Error('Systems unavailable');
       return list([team, personal]);
     });
-    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(view)).toBe(false);
     failed = false;
     await view.press('Try again');
-    await view.press('Components');
+    await openComponents(view);
     expect(view.opened).toEqual([studio('system/personal', { systemTab: 'components' })]);
     expect(view.calls.some(call => call.id === 'artifact.create')).toBe(false);
 
     const teamOnly = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
       ? list([team]) : catalog(id, input));
-    expect(await teamOnly.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(teamOnly)).toBe(false);
+  });
+
+  it.each([
+    ['in no Project', {}, true],
+    ['in a Project', { projectKey: 'web' }, false],
+    ["in a place the list can't tell", undefined, false],
+  ] as const)('takes a marked library %s for the personal one: %#', async (_where, filing, personal) => {
+    const library = { ...header('personal', DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'My saved components', { designPersonalLibrary: true }), access: 'owner', filing };
+    const view = await mount(renderHome, (id, input) => id === 'artifact.list' && input.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1
+      ? list([library]) : catalog(id, input));
+    expect(await offersComponents(view)).toBe(personal);
   });
 
   it('reopens the older personal Components shortcut after returning to Home', async () => {
@@ -892,12 +1081,12 @@ describe('Design Home (native)', () => {
       if (input.cursor === 'older-systems') return list(personalExists ? [personal] : []);
       return { ...list([team]), nextCursor: 'older-systems' };
     }, {}, undefined, undefined, undefined, () => tab.present(false));
-    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(view)).toBe(false);
     await view.press('Show more');
-    await view.press('Components');
+    await openComponents(view);
     act(() => tab.present(true));
     await view.settle();
-    await view.press('Components');
+    await openComponents(view);
     expect(view.opened).toEqual([
       studio('system/personal', { systemTab: 'components' }),
       studio('system/personal', { systemTab: 'components' }),
@@ -908,11 +1097,11 @@ describe('Design Home (native)', () => {
     await view.press('Show more');
     expect(document.querySelectorAll('[data-testid="design.home.system.personal:card"]')).toHaveLength(1);
 
-    await view.press('Components');
+    await openComponents(view);
     personalExists = false;
     act(() => tab.present(true));
     await view.settle();
-    expect(await view.page.queryByRole('button', { name: 'Components' })).toBeUndefined();
+    expect(await offersComponents(view)).toBe(false);
   });
 
   it('opens a Work in the Studio canvas and a Design system in its Soul preview through openSurface', async () => {
@@ -952,7 +1141,7 @@ describe('Design Home (native)', () => {
       expect(request).toMatchObject({ hostAction: { action: 'artifact.create', projection: 'artifactOwner' } });
       return { kind: 'artifactOwner', owner, label: 'Launch Team' };
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Owner');
     expect(view.text()).toContain('Launch Team');
@@ -972,7 +1161,7 @@ describe('Design Home (native)', () => {
         checkout: { serverId: 'home', workspaceId: 'launch-checkout', machineId: 'machine', rootPath: '/work/launch' } } };
     const view = await mount(renderHome, catalog, {}, draft);
     await view.pressStarting('Pricing');
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
@@ -980,7 +1169,7 @@ describe('Design Home (native)', () => {
     }]);
     expect(view.opened).toEqual([studio('work/pricing', draft), studio('work/untitled', draft)]);
 
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Square carousel', 'radio');
     await view.press('Create design');
@@ -991,7 +1180,7 @@ describe('Design Home (native)', () => {
 
   it.each([{ text: 'Lumen 1.43 ships today.' }, {}])('starts a visual for a post in a post’s size, not as a screen (%j)', async socialDraft => {
     const view = await mount(renderHome, catalog, {}, { socialDraft });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     expect(view.text()).toContain('X and LinkedIn');
     await view.press('Create design');
@@ -1000,11 +1189,13 @@ describe('Design Home (native)', () => {
     }]);
   });
 
-  it('New design opens the anchored starter menu and creates an Untitled Work once Blank is chosen', async () => {
+  it('New design starts a blank design at once, with every other way to start beside it', async () => {
     const view = await mount(renderHome, catalog);
+    await view.press('More ways to start');
+    expect((await view.page.getAllByRole('menuitem')).length).toBe(7);
+    await view.press('More ways to start');
     await view.press('New design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toEqual([]);
-    await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.calls.filter((call) => call.id === DESIGN_ACTION_IDS.create)).toMatchObject([{
       id: DESIGN_ACTION_IDS.create,
@@ -1027,7 +1218,7 @@ describe('Design Home (native)', () => {
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
     }, {}, undefined, choose);
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Open Graph', 'radio');
     await view.pressStarting('Folder');
@@ -1055,7 +1246,7 @@ describe('Design Home (native)', () => {
       return catalog(id, input);
     });
     await view.pressStarting('Open folder Launches');
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.calls.filter(call => call.id === 'artifact.folder.set').map(call => call.input)).toEqual([
@@ -1073,7 +1264,7 @@ describe('Design Home (native)', () => {
       if (id === 'artifact.folder.set') return { status: 'updated', revision: 6 };
       return catalog(id, input);
     }, {}, undefined, choose);
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     await view.pressStarting('Folder');
@@ -1096,7 +1287,7 @@ describe('Design Home (native)', () => {
         {renderHome(context)}
       </PluginUiHostPresentationScope>
     ), catalog, {}, undefined, () => ({ kind: 'cancelled' }));
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     expect(view.text()).toContain('Create a design');
@@ -1114,7 +1305,7 @@ describe('Design Home (native)', () => {
       listUnavailable = true;
       return { kind: 'artifactFolder', folderId: 'new-folder' };
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     expect(view.text()).toContain('Chosen');
@@ -1128,7 +1319,7 @@ describe('Design Home (native)', () => {
     const view = await mount(renderHome, catalog, {}, undefined, () => {
       throw new PluginError({ code: 'catalog_unavailable', message: 'Your folders could not be read.' });
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     expect(view.text()).toContain('Your folders could not be read.');
@@ -1143,7 +1334,7 @@ describe('Design Home (native)', () => {
         throw new PluginError({ code: 'home_unreachable', message: 'Your Home is offline.' });
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.text()).toContain('Your Home is offline.');
@@ -1162,7 +1353,7 @@ describe('Design Home (native)', () => {
       attempts.push(subPath);
       if (attempts.length === 1) throw new Error('Studio is unavailable.');
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.pressStarting('Folder');
     await view.press('Create design');
@@ -1184,7 +1375,7 @@ describe('Design Home (native)', () => {
       'Linked to a Project, 1',
     ]);
     // Folded (a phone, or a page under the host's title) the chips still stand under the search, not behind a funnel.
-    for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
+    for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
       const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
@@ -1197,7 +1388,7 @@ describe('Design Home (native)', () => {
 
   /** Report a phone's width to the catalog, the way the platform's layout pass does. */
   const fold = async (view: Awaited<ReturnType<typeof mount>>) => {
-    for (const stage of document.body.querySelectorAll('[data-testid$=":stage"]')) {
+    for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]')) {
       const layout = (stage as unknown as { __reactLayoutHandler?: (event: unknown) => void }).__reactLayoutHandler;
       if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } } }));
     }
@@ -1206,21 +1397,26 @@ describe('Design Home (native)', () => {
   const order = () => testIds('design.home.')
     .filter((id) => /^design\.home\.(work|system)\.[a-z]+$/u.test(id)).map((id) => id.split('.').at(-1));
 
-  it('offers layout, sorting and New folder through a single options control', async () => {
+  const searchField = () => document.querySelector<HTMLInputElement>('[data-testid="design.home.search"]');
+  const shownOnPage = (node: Element | null) => {
+    for (let at = node as HTMLElement | null; at; at = at.parentElement) if (getComputedStyle(at).display === 'none') return false;
+    return node !== null;
+  };
+
+  it('opens with its purpose, an open search field and the order and layout in view', async () => {
     const view = await mount(renderHome, catalog);
-    await fold(view);
-    expect(await view.page.queryByRole('radio', { name: 'List' })).toBeUndefined();
-    await view.press('View options');
-    expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeDefined();
-    expect(await view.page.queryByRole('menuitemradio', { name: 'Name' })).toBeDefined();
-    await view.pressStarting('List', 'menuitemradio');
-    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).toBeNull();
-    await view.press('View options');
-    await view.pressStarting('Grid', 'menuitemradio');
-    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
+    expect(view.text()).toContain('Works and Design systems from every Project and Team you’re in.');
+    // The page says its name once: in its header, not again on the toolbar.
+    expect([...document.querySelectorAll('[role="heading"]')].filter((heading) => heading.textContent === 'Design')).toHaveLength(1);
+    expect(shownOnPage(searchField())).toBe(true);
+    expect(await view.page.queryByRole('button', { name: 'Search designs' })).toBeUndefined();
+    expect(await view.page.queryByRole('button', { name: 'Sort designs: Recently edited' })).toBeDefined();
+    expect(await view.page.queryByRole('radio', { name: 'List' })).toBeDefined();
+    await view.press('More');
+    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
   });
 
-  it('sorts from the folded view options, with New folder beside it', async () => {
+  it('keeps search, order, layout, New folder and every starter in reach on a narrow page', async () => {
     const edited: Record<string, number> = { pricing: 1, scratch: 3, northstar: 2 };
     const view = await mount(renderHome, (id, input) => {
       const answer = catalog(id, input);
@@ -1229,13 +1425,22 @@ describe('Design Home (native)', () => {
         : answer;
     });
     await fold(view);
+    // The narrow page keeps its words for the designs: no purpose line, and one round "+" for every start.
+    expect(view.text()).not.toContain('Works and Design systems from every');
+    expect(shownOnPage(searchField())).toBe(true);
+    expect(await view.page.queryByRole('button', { name: 'More ways to start' })).toBeUndefined();
     expect(order()).toEqual(['scratch', 'northstar', 'pricing']);
-    expect(await view.page.queryByRole('button', { name: 'Sort designs' })).toBeUndefined();
-    expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
-    await view.press('View options');
-    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
+    await view.press('Sort designs: Recently edited');
     await view.pressStarting('Name', 'menuitemradio');
     expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
+    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
+    await view.pressStarting('List', 'radio');
+    expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).toBeNull();
+    await view.press('More');
+    expect((await view.page.getAllByRole('menuitem')).map((item) => item.name)).toEqual(['New folder']);
+    await view.press('More');
+    await view.press('New design');
+    expect((await view.page.getAllByRole('menuitem')).length).toBe(7);
   });
 
   it('says why a design could not be made in the host’s words for its typed refusal', async () => {
@@ -1245,7 +1450,7 @@ describe('Design Home (native)', () => {
     }, {}, undefined, undefined, ({ failure }) => ({
       reason: `Host words for ${failure.errorCode}.`, nextStep: 'What to do next.', technicalDetails: [],
     }));
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Blank', 'menuitem');
     await view.press('Create design');
     expect(view.text()).toContain('Host words for target_unavailable.');
@@ -1295,7 +1500,7 @@ describe('Design Home (native)', () => {
         return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'launch-posts' }, result: receipt };
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
@@ -1322,7 +1527,7 @@ describe('Design Home (native)', () => {
       if (id === 'session.input.handoff') return receipt;
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
@@ -1338,7 +1543,7 @@ describe('Design Home (native)', () => {
       if (id === 'session.input.handoff') return answer.promise;
       return catalog(id, input);
     });
-    await view.press('New design');
+    await view.press('More ways to start');
     await view.pressStarting('Redesign a live page', 'menuitem');
     await view.type('design.home.redesign.url', 'acme.dev/pricing');
     await view.press('Redesign');
@@ -1395,8 +1600,7 @@ describe('Design Home (native)', () => {
       });
 
       await view.pressStarting('Open folder Marketing');
-      expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
-      await view.press('View options');
+      await view.press('More');
       await view.pressStarting('New folder', 'menuitem');
       expect(document.activeElement).toBe(document.querySelector('[data-testid="design.home.folder.new.name"]'));
       await view.type('design.home.folder.new.name', 'Brand');
@@ -1411,7 +1615,7 @@ describe('Design Home (native)', () => {
       expect(textOf('design.home.folders.path')).toContain('Brand');
     });
 
-    it('puts phone folders behind their section label while leaving the first design reachable', async () => {
+    it('shows phone folders as cards and folds them behind their section label on request', async () => {
       const folders = Array.from({ length: 10 }, (_, index) => [`folder-${index}`, `Folder ${index}`, null] as const);
       const view = await mount(renderHome, (id, input) => id === 'artifact.folders.list'
         ? folderList(folders, ['pricing', 'northstar', 'scratch'].map(id => [id, null]))
@@ -1422,14 +1626,16 @@ describe('Design Home (native)', () => {
       }
       await view.settle();
       expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
-      expect(textOf('design.home.folder.folder-9')).toBeNull();
+      expect(textOf('design.home.folder.folder-9')).toContain('Folder 9');
       expect(await view.page.getByRole('button', { name: 'Folders, 10' })).toBeDefined();
       const disclosure = document.querySelector('[aria-label="Folders, 10"]');
       expect(disclosure?.closest('[role="heading"]')?.getAttribute('aria-level')).toBe('2');
-      expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
+      expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
       expect(disclosure?.textContent).toContain('10');
       await view.press('Folders, 10');
-      expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
+      expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
+      expect(textOf('design.home.folder.folder-9')).toBeNull();
+      await view.press('Folders, 10');
       await view.pressStarting('Open folder Folder 9');
       expect(textOf('design.home.folders.path')).toContain('Folder 9');
     });
@@ -1444,10 +1650,8 @@ describe('Design Home (native)', () => {
         if (layout) act(() => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
       }
       if (presentation === 'list') {
-        await view.press('View options');
-        await view.pressStarting('List', 'menuitemradio');
+        await view.pressStarting('List', 'radio');
       }
-      await view.press('Folders, 10');
       await view.settle();
 
       const scroller = (element: HTMLElement) => {
@@ -1486,7 +1690,6 @@ describe('Design Home (native)', () => {
       for (const stage of document.body.querySelectorAll('[data-testid="design.home.layout"], [data-testid$=":stage"]'))
         act(() => layoutOf(stage)?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } }));
       await view.settle();
-      await view.pressStarting('Folders, ');
       act(() => layoutOf(document.querySelector('[data-testid="design.home.folders.grid"]'))
         ?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 80 } } }));
       expect(cellWidth('marketing')).toBe('50%');
@@ -1599,9 +1802,9 @@ describe('Design Home (native)', () => {
       const view = await mount(renderHome, (id, input) =>
         id === 'artifact.folders.list' ? { status: 'unavailable', reason: 'catalog_unavailable' } : filed(id, input));
       await fold(view);
-      expect(await view.page.queryByRole('button', { name: 'View options' })).toBeDefined();
-      await view.press('View options');
-      expect(await view.page.queryByRole('menuitem', { name: 'New folder' })).toBeUndefined();
+      // Nothing to make a folder in, so nothing stands behind "More" either.
+      expect(await view.page.queryByRole('button', { name: 'More' })).toBeUndefined();
+      await view.press('Sort designs: Recently edited');
       await view.pressStarting('Name', 'menuitemradio');
       expect(order()).toEqual(['northstar', 'pricing', 'scratch']);
     });
@@ -2341,13 +2544,13 @@ describe('Project Design tab (native)', () => {
     expect(view.text()).not.toContain('Older Work');
   });
 
-  it('keeps Account Works usable when the selected checkout is offline', async () => {
+  it.each(['machine_offline', 'machine_unreachable'])('keeps Account Works usable when the selected checkout answers %s', async errorCode => {
     const namedTarget = { ...target, checkoutMachineName: 'North laptop' };
     const view = await mount(renderProject, respond({
       [DESIGN_ACTION_IDS.listRepo]: () => {
         throw new PluginError({
-          code: 'source_unavailable',
-          failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode: 'machine_offline', httpStatus: null },
+          code: 'source_unavailable', message: 'Open this Project on the Machine with this checkout.',
+          failureCause: { phase: 'machine.rpc', errorClass: 'Error', errorCode, httpStatus: null },
         });
       },
     }), { target: namedTarget });

@@ -36,7 +36,6 @@ export type ExecutionRunPendingInputPortLike = SessionProviderInputConsumerSessi
     runPendingInputWithAdmission?: <T>(signal: AbortSignal, operation: () => Promise<T>, canContinueWhilePaused?: () => boolean) => Promise<T | undefined>;
     /** Lets go of a claimed message the Agent never got. The Home hands it to this Run's next binding first. */
     releaseUndeliveredInput: (localId: string) => void;
-    returnInputForPreparation?: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<void>;
     dispose: () => void;
 }>;
 
@@ -85,6 +84,9 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     getMetadataSnapshot?: () => ReturnType<ExecutionRunPendingInputBinding['getMetadataSnapshot']>;
     readPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
     onClaimRefused?: ExecutionRunPendingInputBinding['onClaimRefused'];
+    /** Returns the claim and ends this occurrence's queue drain. */
+    holdInput?: (input: ExecutionRunAdmittedPendingInputV1) => Promise<boolean>;
+    onHeldInputReturned?: () => void;
     /** A message its sender may not give this Run. It is refused alone; the Run goes on. */
     refuseInput?: (input: ExecutionRunAdmittedPendingInputV1) => SessionProviderInputRejectedBeforeEffectReason | null;
     /** A message was refused for good; its queue row shows the diagnostic's code. */
@@ -345,6 +347,18 @@ export function createExecutionRunPendingInputConsumer(
         }
         let outcome: ExecutionRunRuntimeDeliveryOutcome;
         try {
+            if (input.pendingClaimUpdatedAt !== undefined && port.returnInputForPreparation && await options.holdInput?.(input)) {
+                try {
+                    await port.returnInputForPreparation(localId, input.pendingClaimUpdatedAt, abortController.signal);
+                } catch {
+                    logger.debug('[executionRunPendingInput] held report return was not confirmed', {
+                        runId: options.recipient.runId, localId,
+                    });
+                }
+                abortController.abort();
+                options.onHeldInputReturned?.();
+                return localId;
+            }
             outcome = await options.delivery.deliver(input, abortController.signal);
         } catch (error) {
             if (isStructuredInputPreparationPending(error) && port.returnInputForPreparation
@@ -475,7 +489,7 @@ export function createExecutionRunPendingInputConsumer(
             wake();
         },
         drain: async () => {
-            if (disposed || !options.isCurrent()) return;
+            if (abortController.signal.aborted || !options.isCurrent()) return;
             // Only the Home knows whether a message still waits. A look that lost its connection, or that a new
             // connection wasn't ready for (it names no retry time), is not an empty queue.
             for (;;) {

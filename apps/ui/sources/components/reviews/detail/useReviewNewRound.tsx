@@ -7,6 +7,7 @@ import { targetsForeignReviewMachine } from '@/sync/ops/actions/executionRunActi
 import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewNewRoundScopeV1';
 import type { ReviewTryItRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -86,6 +87,8 @@ export function useReviewNewRound(input: Readonly<{
     canEdit: boolean;
     observedHead?: string;
     people: readonly ReviewNewRoundReviewer[];
+    /** The Document's version on screen, or its newest: what the next round reads instead of the last round's version. */
+    subject?: ReviewDocumentSubjectV1;
 }>) {
     const execution = useMountedActionExecution(input.canEdit ? input.scope : null);
     const previous = input.canEdit ? input.record?.rounds.at(-1) : undefined;
@@ -145,7 +148,7 @@ export function useReviewNewRound(input: Readonly<{
     };
     const open = React.useCallback(async (scope?: ReviewNewRoundScopeV1) => {
         if (!available || !input.record || !previous || activeStart && 'runId' in activeStart.outcome) return;
-        const rangeOption = scope === undefined ? {} : { scope };
+        const rangeOption = { ...(scope === undefined ? {} : { scope }), ...(input.subject ? { subject: input.subject } : {}) };
         const pullRequest = readPullRequest(previous, input.scope);
         const attempt = execution.binding
             ? { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal,
@@ -168,12 +171,12 @@ export function useReviewNewRound(input: Readonly<{
             return;
         }
         const { projectReviewNewRoundStart, showReviewNewRoundDialog } = await import('./ReviewNewRoundDialog');
-        showReviewNewRoundDialog({ previousRound: previous.ordinal, reviewers: input.people, pullRequest,
+        showReviewNewRoundDialog({ previousRound: previous.ordinal, reviewers: input.people, pullRequest, subject: input.subject,
             onStart: async () => {
                 const result = await execution.execute('review.new_round', { reviewId: input.record!.reviewId, ...rangeOption });
                 return projectReviewNewRoundStart(result, onRangeRefusal);
             } });
-    }, [activeStart, available, execution.binding, execution.execute, input.observedHead, input.people, input.record, input.scope, native, previous, workflow]);
+    }, [activeStart, available, execution.binding, execution.execute, input.observedHead, input.people, input.record, input.scope, input.subject, native, previous, workflow]);
     // Retrying reviewers that didn't finish starts a new round of the same Workflow with only them (`review.new_round
     // { runId, reviewerIds }`); a round its Workflow did not run has no per-reviewer retry.
     const retryAvailable = available && Boolean(workflow);
@@ -204,19 +207,19 @@ export function useReviewNewRound(input: Readonly<{
             const result = await execution.execute('review.new_round', { runId, continuedReviewId: attempt.reviewId, tryItScope },
                 { externalActionTarget: { kind: 'machine', machineId } });
             if (!result.ok) return { ok: false, message: result.errorCode === 'review_reviewer_retry_unavailable'
-                ? t('reviewWalkthrough.detail.tryIt.failedOnlyUnavailable') : resolveActionExecutionErrorMessage(result, describeKnownWorkflowRunFailure(result.errorCode, result.error)?.message ?? t('common.error')) };
+                ? t('reviewWalkthrough.detail.tryIt.failedOnlyUnavailable') : resolveActionExecutionErrorMessage(result, describeKnownWorkflowRunFailure(result.errorCode, result.error)?.message ?? t('common.requestFailed')) };
             const started = parseWorkflowRunStartActionResultReferenceV1(result);
             if (started && lifetime.isCurrent()) setStartAttempt({ ...attempt, outcome: { runId: started.runId } });
             return { ok: true };
         } catch (error) {
-            return { ok: false, message: resolveActionExecutionErrorMessage(error, t('common.error')) };
+            return { ok: false, message: resolveActionExecutionErrorMessage(error, t('common.requestFailed')) };
         } finally {
             retirement.dispose();
         }
     }, [execution.binding, execution.execute, input.record, previous, retryAvailable, workflow]);
     // A Review whose rounds never got a Run has nothing to repeat: it starts again in the start form, which captures
     // the same comparison anew and says itself when that is no longer possible.
-    const neverRan = previous?.state === 'failed' && !personOnly && !runs ? previous.comparisonCapture : undefined;
+    const neverRan = (previous?.state === 'failed' || previous?.state === 'cancelled') && !personOnly && !runs ? previous.comparisonCapture : undefined;
     const comparisonAgain = neverRan ? scmReviewComparisonOfSource(neverRan.input.source) : null;
     const startAgain = async () => {
         const lifetime = execution.binding;

@@ -17,6 +17,7 @@ import {
 import { resolveSessionMessageAccountActor } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db } from "@/storage/db";
 import { bindSessionTranscriptApprovalVisualPublication } from '@/app/session/sessionTranscriptApprovalVisualPublication';
+import { PendingClaimCollectAfterMinutesSchema } from '@happier-dev/protocol/sessions/pending/pendingClaimCollectionV1';
 import { RetainedContextPendingMaterializeRequestV5Schema } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import {
     SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
@@ -1355,6 +1356,7 @@ export function sessionUpdateHandler(
                     ...(typeof pendingPermissionRequestCount === "number" ? { pendingPermissionRequestCount } : {}),
                     ...(typeof pendingUserActionRequestCount === "number" ? { pendingUserActionRequestCount } : {}),
                     ...(pendingRequestNewestCreatedAt !== undefined ? { pendingRequestNewestCreatedAt } : {}),
+                    ...(activitySummaryV1?.hasNewSessionQuestionAnswer === true ? { hasNewSessionQuestionAnswer: true } : {}),
                     ...(parsedUserActionRequiredOccurrences?.success
                         ? { userActionRequiredOccurrences: parsedUserActionRequiredOccurrences.data }
                         : {}),
@@ -2244,6 +2246,7 @@ export function sessionUpdateHandler(
                 return;
             }
             const { sessionId, recipient, localId, reason } = parsed.data;
+            const executionRunId = recipient.kind === 'execution_run' ? recipient.runId : undefined;
             const respond = (result: unknown) => callback?.(SessionPendingExecutionRunBlockResponseV2Schema.parse({ v: 2, recipient, localId, result }));
             const publisher = trustedSessionPublisher;
             if (!canTargetSessionFromSocket({ socket, connection, sessionId }) || !publisher || publisher.binding.sessionId !== sessionId) {
@@ -2256,17 +2259,17 @@ export function sessionUpdateHandler(
                     operation: (publisherAuthority) => blockPendingDelivery({
                         authentication: readSessionAccessAuthenticationFromSocket(socket),
                         actorUserId: userId, sessionId, localId, reason, runtimeIssueV1: parsed.data.runtimeIssueV1,
-                        claimUpdatedAt: parsed.data.claimUpdatedAt, targetExecutionRunId: recipient.runId, publisherAuthority,
+                        claimUpdatedAt: parsed.data.claimUpdatedAt, targetExecutionRunId: executionRunId, publisherAuthority,
                     }),
                 });
                 if (!result) { respond({ ok: false, error: "forbidden" }); return; }
                 if (!result.ok) { respond({ ok: false, error: result.error }); return; }
                 try {
-                    await publishBlockedPendingDelivery({ actorUserId: userId, sessionId, executionRunId: recipient.runId, result });
+                    await publishBlockedPendingDelivery({ actorUserId: userId, sessionId, executionRunId, result });
                 } catch (error) {
                     logError({ module: "websocket", event: SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, err: error }, "Target pending block committed but publication failed");
                 }
-                respond({ ok: true, didUpdate: result.didUpdate, ...toPendingSocketState(result.targetPendingState!) });
+                respond({ ok: true, didUpdate: result.didUpdate, ...toPendingSocketState(result.targetPendingState ?? result) });
             } catch (error) {
                 logError({ module: "websocket", event: SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, err: error }, "Error blocking target pending delivery");
                 respond({ ok: false, error: "internal" });
@@ -2384,15 +2387,18 @@ export function sessionUpdateHandler(
                 try {
                     if (targetRequest && !targetRequest.success) { respond({ ok: false, error: "invalid-params" }); return; }
                     const raw = data && typeof data === "object" ? data as Record<string, unknown> : {};
-                    // Proof-bearing V5 uses the shared closed parent and child;
-                    // incumbent no-proof revisions retain their existing ingress.
                     const retainedRequest = raw.retainedContext === undefined ? undefined
                         : RetainedContextPendingMaterializeRequestV5Schema.safeParse(raw);
-                    if (retainedRequest && (!retainedRequest.success || executionRunTarget)) {
+                    const collectionRequest = retainedRequest || raw.collectAfterMinutes === undefined ? undefined
+                        : PendingClaimCollectAfterMinutesSchema.safeParse(raw.collectAfterMinutes);
+                    if ((retainedRequest && (!retainedRequest.success || executionRunTarget))
+                        || (collectionRequest && (!collectionRequest.success || executionRunTarget))) {
                         respond({ ok: false, error: 'invalid-params' });
                         return;
                     }
                     const retained = retainedRequest?.success ? retainedRequest.data : undefined;
+                    const collectAfterMinutes = retained
+                        ? retained.collectAfterMinutes : collectionRequest?.success ? collectionRequest.data : undefined;
                     const sid = retained?.sid ?? (targetRequest?.success ? targetRequest.data.sessionId : typeof raw.sid === 'string' ? raw.sid : null);
                     if (!sid) {
                         respond({ ok: false, error: 'invalid-params' });
@@ -2444,6 +2450,7 @@ export function sessionUpdateHandler(
                             ...claimCustody.data,
                             ...together.data,
                             ...(retained ? { retainedContext: retained.retainedContext } : {}),
+                            ...(collectAfterMinutes === undefined ? {} : { collectAfterMinutes }),
                             ...(expectedRuntimeActivityRevision != null ? { expectedRuntimeActivityRevision } : {}),
                             publisherAuthority,
                             targetExecutionRunId: targetRequest?.success ? targetRequest.data.recipient.runId : null,
@@ -2488,6 +2495,9 @@ export function sessionUpdateHandler(
                             ...(executionRunTarget ? { authorAccountId: result.authorAccountId ?? null } : {}),
                             ...toPendingSocketState(result),
                             ...(result.deferredReason ? { deferredReason: result.deferredReason } : {}),
+                            ...('collectUntilMs' in result ? {
+                                collectUntilMs: result.collectUntilMs, collectionWaitMs: result.collectionWaitMs,
+                            } : {}),
                             ...(result.localId ? { localId: result.localId } : {}),
                             ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
                             ...custody,
@@ -2507,6 +2517,8 @@ export function sessionUpdateHandler(
                         ...(executionRunTarget ? { authorAccountId: result.authorAccountId ?? null } : {}),
                         message: serializePendingMaterializedMessage(result.message, { nativeAdmission: true }),
                         ...(result.waitingSendNowLocalIds ? { waitingSendNowLocalIds: result.waitingSendNowLocalIds } : {}),
+                        ...(result.collectionSuccessorLocalId ? { collectionSuccessorLocalId: result.collectionSuccessorLocalId } : {}),
+                        ...(result.collectionReleased ? { collectionReleased: true } : {}),
                         ...toPendingSocketState(result),
                         ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
                         ...custody,

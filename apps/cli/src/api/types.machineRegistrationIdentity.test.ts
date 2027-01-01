@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -5,14 +6,13 @@ import { MachineRegistrationIdentitySchema } from './types';
 
 // A real Ed25519 public key: MachineInstallationPublicKeySchema rejects small-order
 // points, so an all-zero placeholder is not a valid registration identity.
-const publicKey = Buffer.from(
-    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
-).toString('base64url');
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
 const signature = Buffer.from(new Uint8Array(tweetnacl.sign.signatureLength)).toString('base64url');
 
 const validRegistrationIdentity = {
     installationId: 'installation-1',
-    installationPublicKey: publicKey,
+    installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
+    installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
     installationProof: {
         version: 1,
         algorithm: 'ed25519',

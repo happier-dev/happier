@@ -111,7 +111,7 @@ const SESSION_ENTRY = {
     summaryText: 'Summary that must not sit on disk in the clear',
     path: '/home/u/secret-repo',
     homeDir: '/home/u',
-    host: 'leeroy-mbp',
+    host: 'studio-mac',
 } as const;
 
 async function importWarmCachePersistence() {
@@ -154,7 +154,7 @@ describe('warmCachePersistence at-rest encryption', () => {
 
         persistence.saveSessionListWarmCacheEntries('server-a', 'account-a', { s1: { ...SESSION_ENTRY } });
         persistence.saveMachineDisplayWarmCacheEntries('server-a', 'account-a', {
-            m1: { machineId: 'm1', metadataVersion: 1, updatedAt: 5, active: true, activeAt: 5, revokedAt: null, host: 'leeroy-mbp' },
+            m1: { machineId: 'm1', metadataVersion: 1, updatedAt: 5, active: true, activeAt: 5, revokedAt: null, host: 'studio-mac' },
         });
 
         const writingInstances = instances.filter((instance) => instance.writes.length > 0);
@@ -180,7 +180,7 @@ describe('warmCachePersistence at-rest encryption', () => {
     it('deletes warm-cache keys previous builds wrote in plaintext, and nothing else', async () => {
         const legacy = legacyPlaintextStore();
         legacy.set(SESSION_LIST_KEY, JSON.stringify({ s1: { ...SESSION_ENTRY } }));
-        legacy.set(MACHINE_KEY, JSON.stringify({ m1: { host: 'leeroy-mbp' } }));
+        legacy.set(MACHINE_KEY, JSON.stringify({ m1: { host: 'studio-mac' } }));
         legacy.set(UNRELATED_KEY, 'keep-me');
 
         await (await importWarmCacheEncryptionKey()).prepareWarmCacheEncryptionKey();
@@ -248,7 +248,7 @@ describe('warmCachePersistence at-rest encryption', () => {
         // the retired plaintext would otherwise stay on disk indefinitely.
         const legacy = legacyPlaintextStore();
         legacy.set(SESSION_LIST_KEY, JSON.stringify({ s1: { ...SESSION_ENTRY } }));
-        legacy.set(MACHINE_KEY, JSON.stringify({ m1: { host: 'leeroy-mbp' } }));
+        legacy.set(MACHINE_KEY, JSON.stringify({ m1: { host: 'studio-mac' } }));
         legacy.set(UNRELATED_KEY, 'keep-me');
 
         const persistence = await importWarmCachePersistence();
@@ -394,7 +394,7 @@ describe('warmCachePersistence on web', () => {
             const persistence = await importWarmCachePersistence();
             await persistence.prepareWarmCacheStorage();
             persistence.saveMachineDisplayWarmCacheEntries('server-a', 'account-a', {
-                m1: { machineId: 'm1', metadataVersion: 1, updatedAt: 5, active: true, activeAt: 5, revokedAt: null, host: 'leeroy-mbp' },
+                m1: { machineId: 'm1', metadataVersion: 1, updatedAt: 5, active: true, activeAt: 5, revokedAt: null, host: 'studio-mac' },
             });
 
             vi.resetModules();
@@ -402,7 +402,7 @@ describe('warmCachePersistence on web', () => {
             await reloaded.prepareWarmCacheStorage();
 
             expect(reloaded.loadMachineDisplayWarmCacheEntries('server-a', 'account-a')).toEqual({
-                m1: expect.objectContaining({ machineId: 'm1', host: 'leeroy-mbp' }),
+                m1: expect.objectContaining({ machineId: 'm1', host: 'studio-mac' }),
             });
         } finally {
             vi.unstubAllGlobals();

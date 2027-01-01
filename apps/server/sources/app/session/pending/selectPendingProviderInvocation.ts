@@ -11,12 +11,19 @@ import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pendi
 import { isComposerAttachmentResolutionIssue, isPersonMustActStartRefusal, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PendingDeliveryFailureV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 
 export type PendingClaimForegroundState = PendingForegroundState;
 export type PendingClaimDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 export type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
+
+/** An exact credential release keeps its refusal until the same input is claimed. */
+export function isReleasedCredentialInput(row: Readonly<{ deliveryState?: string | null; deliveryFailure?: unknown }>): boolean {
+    return row.deliveryState == null && row.deliveryFailure != null
+        && isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data);
+}
 
 /** A definitive pre-claim Run refusal stays visible without fencing fresh input after recovery. */
 export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: string | null, row: Readonly<{
@@ -73,7 +80,8 @@ function isRunInputRefusedBeforeDispatch(row: Readonly<{
 }
 
 /**
- * Stopped inputs, definitive attachment refusals and blocked background inputs stay visible without fencing later input.
+ * Stopped inputs, unclaimed configuration refusals, definitive attachment refusals and blocked background inputs
+ * stay visible without fencing later input.
  * Other blocked messages hold the queue until the person resends or dismisses them.
  * A check-in hold has its own release in `selectFifoCandidate`.
  */
@@ -92,6 +100,7 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
             || (row.deliveryBlockedReason === 'delivery_outcome_uncertain' && failure.code === INPUT_STOPPED_DELIVERY_UNCERTAIN))) return true;
     if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row)
         || isRunInputRefusedBeforeDispatch(row);
+    if (row.deliveryBlockedReason === 'runtime_config_blocked' && row.providerAction === null) return true;
     if (row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
         && typeof failure === 'object' && failure !== null && 'source' in failure && failure.source === 'dependency_failure') {
         const issue = SessionRuntimeIssueV1Schema.safeParse(failure).data;
@@ -112,6 +121,7 @@ type PendingInvocationCandidate = Readonly<{
     inputAdmissionReceipt?: unknown;
     deliveryState?: string | null;
     deliveryBlockedReason?: string | null;
+    deliveryFailure?: unknown;
     providerAction?: string | null;
 }>;
 
@@ -141,7 +151,7 @@ export function holdsPendingQueuePosition(row: PendingInvocationCandidate): bool
         && !isAutonomousCheckInHold(row);
 }
 
-function orderedPendingCandidates(rows: readonly PendingInvocationCandidate[]): PendingInvocationCandidate[] {
+export function orderedPendingCandidates<T extends PendingInvocationCandidate>(rows: readonly T[]): T[] {
     // A final Team refusal stays visible for the original input without fencing fresh input after regrant.
     return rows.filter(row => !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)).sort(compareRows);
 }
@@ -232,50 +242,29 @@ export function readPendingSteerCustody(
     return { steerPipelineOpen: heldSteerLocalIds.length > 0 && heldSteerLocalIds.length === unresolved.length, heldSteerLocalIds };
 }
 
-export function readPendingQuotaWait(
+export function holdsPendingSessionInput(
     wait: Readonly<{ armed: boolean; dueAtMs: bigint | number | null }> | null | undefined,
     issue: SessionRuntimeIssueV1 | null,
-): Readonly<{ retryAfter: Date | null }> | null {
-    if (doesUsageLimitWaitHoldMessagesV1(wait)) return { retryAfter: null };
-    const limit = issue?.usageLimit;
-    if (wait?.armed && issue?.source === 'usage_limit' && limit?.quotaScope === 'account'
-        && limit.resetAtMs === null && limit.connectedService?.groupId === null
-        && limit.connectedService.profileId !== null) {
-        return { retryAfter: new Date(issue.occurredAt) };
-    }
-    return null;
-}
-
-function isNewPersonInput(row: PendingInvocationCandidate, retryAfter: Date): boolean {
-    if (!row.createdAt || row.createdAt <= retryAfter || row.deliveryState != null || row.deliveryBlockedReason
-        || row.messageRole !== 'user') return false;
-    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-    if (receipt?.verifiedPresentUser !== true
-        || receipt.sentByEmbedVisitor || receipt.nextTurnNote || ('eventKind' in receipt && receipt.eventKind) || receipt.followDeliveryV1) return false;
-    try {
-        const action = normalizePendingRequestedActionV1(row.requestedAction, 'stored');
-        return action.kind === 'enqueue' || action.kind === 'steer_if_active';
-    } catch {
-        return false;
-    }
+): boolean {
+    return doesUsageLimitWaitHoldMessagesV1(wait) || (wait?.armed === true && issue?.source === 'usage_limit');
 }
 
 export type PendingExplicitActionsOnlyReason = 'waiting_for_quota_reset' | 'waiting_for_predecessor';
 
-export function selectPendingProviderInvocation(params: Readonly<{
-    rows: readonly PendingInvocationCandidate[];
+export function selectPendingProviderInvocation<T extends PendingInvocationCandidate>(params: Readonly<{
+    rows: readonly T[];
     foregroundState: PendingClaimForegroundState;
     deliveryTiming: PendingClaimDeliveryTiming;
     readRuntimeActivity: () => 'idle' | 'active' | 'unknown';
     steerPipelineOpen?: boolean;
     /** Set while only what a person or a reset sends now goes to the Agent: why the rest waits. */
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
-    quotaRetryAfter?: Date;
     allowConditionalSteerPriority?: boolean;
     allowBackgroundSteering?: boolean;
+    allowReleasedCredentialInput?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
     sendAsNewHeadLocalId?: string;
-    canSteerWaitingInput?: (candidate: PendingInvocationCandidate) => boolean;
+    canSteerWaitingInput?: (candidate: T) => boolean;
 }>): PendingProviderInvocationSelection {
     const ordered = orderedPendingCandidates(params.rows);
     if (ordered.length === 0) {
@@ -343,16 +332,11 @@ export function selectPendingProviderInvocation(params: Readonly<{
     }
     let activity: 'idle' | 'active' | 'unknown' | undefined;
     const readRuntimeActivity = () => activity ??= params.readRuntimeActivity();
-    const quotaRetryAfter = params.quotaRetryAfter;
-    // A new human send can reopen ordinary admission for an untimed hold.
-    const reopensQuotaWait = quotaRetryAfter && params.foregroundState === 'ready'
-        && ordered.some(row => isNewPersonInput(row, quotaRetryAfter))
-        && (params.deliveryTiming === 'after_foreground_ready' || readRuntimeActivity() === 'idle');
-    if (params.explicitActionsOnly && !reopensQuotaWait) return { deferredReason: params.explicitActionsOnly };
+    if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
     if (waitingForReturnedSteer) return { deferredReason: 'waiting_for_foreground_turn' };
     if (steerPipelineOpen) return { deferredReason: 'waiting_for_predecessor' };
 
-    const backgroundSteering = !reopensQuotaWait && params.allowBackgroundSteering !== false
+    const backgroundSteering = params.allowBackgroundSteering !== false
         ? readBackgroundSteeringInvocation(params.foregroundState, params.deliveryTiming, readRuntimeActivity)
         : null;
     if (backgroundSteering) {
@@ -376,7 +360,11 @@ export function selectPendingProviderInvocation(params: Readonly<{
     const runtimeActivity = params.deliveryTiming === 'after_runtime_idle'
         ? readRuntimeActivity()
         : 'idle';
-    if (runtimeActivity !== 'idle') {
+    // Home released this exact input to continue the interrupted work.
+    // The following inputs still use the configured idle boundary.
+    const continuingWithHelpers = runtimeActivity === 'active'
+        && params.allowReleasedCredentialInput && isReleasedCredentialInput(candidate);
+    if (runtimeActivity !== 'idle' && !continuingWithHelpers) {
         return {
             deferredReason: runtimeActivity === 'active'
                 ? 'waiting_for_runtime_activity'

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { buildRollingAssetPlan } from './rolling-release-asset-plan.mjs';
@@ -378,7 +378,7 @@ async function downloadReleaseAssetsById({ repo, assets, destination, env }) {
   });
 }
 
-async function auditDownloadedAssetDirectory({ directory, expectedDir, assetPlan, sourceTag, publicKey }) {
+async function auditDownloadedAssetDirectory({ directory, expectedDir, assetPlan, sourceTag }) {
   const signedDestination = await mkdtemp(join(tmpdir(), 'happier-visible-release-signed-audit-'));
   try {
     for (const { name, sourceName } of assetPlan) {
@@ -389,7 +389,6 @@ async function auditDownloadedAssetDirectory({ directory, expectedDir, assetPlan
       'scripts/pipeline/release/verify-artifacts.mjs',
       '--artifacts-dir', signedDestination,
       '--checksums', join(signedDestination, checksumsName),
-      '--public-key', publicKey,
       '--skip-smoke',
     ]));
     await assertAssetPlanEqual(expectedDir, directory, assetPlan);
@@ -400,15 +399,15 @@ async function auditDownloadedAssetDirectory({ directory, expectedDir, assetPlan
 
 /**
  * @param {{ repo: string; releaseId: string; expectedTag: string; expectedDraft: boolean; expectedDir: string;
- *   assetPlan: ReturnType<typeof buildRollingAssetPlan>; sourceTag: string; publicKey: string; env: Record<string, string> }} input
+ *   assetPlan: ReturnType<typeof buildRollingAssetPlan>; sourceTag: string; env: Record<string, string> }} input
  */
-async function auditReleaseById({ repo, releaseId, expectedTag, expectedDraft, expectedDir, assetPlan, sourceTag, publicKey, env }) {
+async function auditReleaseById({ repo, releaseId, expectedTag, expectedDraft, expectedDir, assetPlan, sourceTag, env }) {
   const destination = await mkdtemp(join(tmpdir(), 'happier-visible-release-audit-'));
   try {
     const snapshot = readExpectedReleaseSnapshot({ repo, releaseId, expectedTag, expectedDraft, env });
     await downloadReleaseAssetsById({ repo, assets: snapshot.assets, destination, env });
     assertReleaseSnapshotCurrent({ repo, snapshot, expectedTag, expectedDraft, env });
-    await auditDownloadedAssetDirectory({ directory: destination, expectedDir, assetPlan, sourceTag, publicKey });
+    await auditDownloadedAssetDirectory({ directory: destination, expectedDir, assetPlan, sourceTag });
   } finally {
     await rm(destination, { recursive: true, force: true });
   }
@@ -425,7 +424,6 @@ async function main() {
       notes: { type: 'string', default: '' },
       'release-message': { type: 'string', default: '' },
       repo: { type: 'string', default: '' },
-      'public-key': { type: 'string' },
       'dry-run': { type: 'boolean', default: false },
     },
     allowPositionals: false,
@@ -437,7 +435,6 @@ async function main() {
   const repo = String(values.repo ?? '').trim()
     || String(process.env.GH_REPO ?? '').trim()
     || String(process.env.GITHUB_REPOSITORY ?? '').trim();
-  const publicKey = resolve(String(values['public-key'] ?? '').trim());
   const prerelease = parseBool(values.prerelease, '--prerelease');
   const notes = String(values.notes ?? '').trim();
   const releaseMessage = String(values['release-message'] ?? '').trim();
@@ -447,7 +444,6 @@ async function main() {
   if (!title) fail('--title is required');
   if (!FULL_SHA.test(targetSha)) fail('--target-sha must be a full 40-character commit id');
   if (!repo) fail('--repo or GH_REPO/GITHUB_REPOSITORY is required');
-  if (!String(values['public-key'] ?? '').trim()) fail('--public-key is required');
 
   const ghEnv = {
     GH_REPO: repo,
@@ -474,16 +470,15 @@ async function main() {
       if (readTagSha({ repo, tag: sourceTag, env: ghEnv, dryRun: false }) !== targetSha) {
         fail(`Immutable source tag ${sourceTag} changed while release ${immutableRelease.id} was audited.`);
       }
-      const { assetNames, checksumsName, signatureName } = await inspectImmutableReleaseCandidate({ directory: sourceDir, sourceTag });
+      const { assetNames, checksumsName, signatureNames } = await inspectImmutableReleaseCandidate({ directory: sourceDir, sourceTag });
       run(process.execPath, releaseControlNodeArgs([
         'scripts/pipeline/release/verify-artifacts.mjs',
         '--artifacts-dir', sourceDir,
         '--checksums', join(sourceDir, checksumsName),
-        '--public-key', publicKey,
         '--skip-smoke',
       ]));
       assetPlan = buildRollingAssetPlan({
-        immutableNames: [...assetNames, checksumsName, signatureName].sort(),
+        immutableNames: [...assetNames, checksumsName, ...signatureNames].sort(),
         payloadNames: assetNames,
         version: sourceVersionFromTag(sourceTag),
         rollingTag,
@@ -539,7 +534,7 @@ async function main() {
       try {
         await auditReleaseById({
           repo, releaseId: rollingRelease.id, expectedTag: rollingTag, expectedDraft: false,
-          expectedDir: sourceDir, assetPlan, sourceTag, publicKey, env: ghEnv,
+          expectedDir: sourceDir, assetPlan, sourceTag, env: ghEnv,
         });
         alreadyExact = true;
       } catch {
@@ -615,7 +610,7 @@ async function main() {
       });
       await downloadReleaseAssetsById({ repo, assets: draftSnapshot.assets, destination: auditDir, env: ghEnv });
       assertReleaseSnapshotCurrent({ repo, snapshot: draftSnapshot, expectedTag: stagingTag, expectedDraft: true, env: ghEnv });
-      await auditDownloadedAssetDirectory({ directory: auditDir, expectedDir: sourceDir, assetPlan, sourceTag, publicKey });
+      await auditDownloadedAssetDirectory({ directory: auditDir, expectedDir: sourceDir, assetPlan, sourceTag });
     } else {
       console.log(`[dry-run] audit staging release ${stagingTag} by its observed asset IDs`);
     }
@@ -675,7 +670,7 @@ async function main() {
       if (!dryRun) {
         await auditReleaseById({
           repo, releaseId: draftReleaseId, expectedTag: rollingTag, expectedDraft: false,
-          expectedDir: sourceDir, assetPlan, sourceTag, publicKey, env: ghEnv,
+          expectedDir: sourceDir, assetPlan, sourceTag, env: ghEnv,
         });
       }
     } catch (switchError) {

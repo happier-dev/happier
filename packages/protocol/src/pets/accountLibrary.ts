@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -122,7 +123,7 @@ export const AccountPetEncryptedCreateRequestV1Schema = lazyZodSchema(() => z.st
 
 export type AccountPetEncryptedCreateRequestV1 = z.infer<typeof AccountPetEncryptedCreateRequestV1Schema>;
 
-export const AccountPetCreateResponseV1Schema = lazyZodSchema(() => z.union([
+export const AccountPetCreateResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.looseObject({ ok: z.literal(true), pet: AccountPetStoredLibraryEntryV1Schema, reused: z.optional(z.literal(true)) }),
   AccountPetSyncUnavailableResponseV1Schema,
   z.looseObject({
@@ -137,7 +138,7 @@ export const AccountPetCreateResponseV1Schema = lazyZodSchema(() => z.union([
       ]),
       error: z.string().check(z.minLength(1)),
     }),
-]));
+])));
 
 export type AccountPetCreateResponseV1 = z.infer<typeof AccountPetCreateResponseV1Schema>;
 

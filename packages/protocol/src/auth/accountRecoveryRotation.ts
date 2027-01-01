@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
+import { BROKER_SIGNER_CHANGE_UNDELIVERED_V1, BrokerSignerChangeDeliveryV1Schema, SignedBrokerSignerChangeV1Schema } from '../broker/brokerJobV1.js';
 import { AccountRecoveryRotationBindingV1Schema, AccountRecoveryRotationFactsV1Schema, canonicalSha256, canonicalSignature, passwordRevision, scope,
   type AccountRecoveryRotationBindingV1, type AccountRecoveryRotationFactsV1 } from './accountRecoveryRotationBindingSchemaV1.js';
 export { AccountRecoveryRotationBindingV1Schema, AccountRecoveryRotationFactsV1Schema,
@@ -42,6 +43,8 @@ export const AccountRecoveryRotationRequestV1Schema = lazyZodSchema(() => z.disc
         signature: canonicalSignature,
         ...AccountRecoveryRotationStoredV1Schema.shape,
         passwordEnvelope: z.nullable(PasswordWrappedRecoverySecretV2Schema),
+        /** Hands over what the Broker holds under the former signing key. Left out when it holds nothing. */
+        brokerSignerChange: z.optional(SignedBrokerSignerChangeV1Schema),
     }),
 ]));
 export type AccountRecoveryRotationRequestV1 = z.infer<typeof AccountRecoveryRotationRequestV1Schema>;
@@ -67,7 +70,7 @@ export const AccountRecoveryRotationResponseV1Schema = lazyZodSchema(() => z.dis
         historyCapsule: z.nullable(historyCapsule),
     }),
     z.strictObject({ status: z.literal('challenge'), challenge: KeyChallengeV2IssueResponseSchema }),
-    z.strictObject({ status: z.literal('rotated') }),
+    z.strictObject({ status: z.literal('rotated'), brokerSignerChange: z.optional(BrokerSignerChangeDeliveryV1Schema) }),
 ]));
 export type AccountRecoveryRotationResponseV1 = z.infer<typeof AccountRecoveryRotationResponseV1Schema>;
 
@@ -77,7 +80,7 @@ export const accountRecoveryRotationErrorResponsesV1 = {
     })),
     404: lazyZodSchema(() => z.strictObject({ error: z.literal('not_found') })),
     409: lazyZodSchema(() => z.strictObject({
-        error: z.enum(['stale_binding', 'credential_revision_conflict']),
+        error: z.enum(['stale_binding', 'credential_revision_conflict', BROKER_SIGNER_CHANGE_UNDELIVERED_V1]),
     })),
     503: lazyZodSchema(() => z.strictObject({ error: z.literal('challenge_unavailable') })),
 };

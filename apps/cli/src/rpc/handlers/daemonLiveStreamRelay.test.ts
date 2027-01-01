@@ -57,7 +57,7 @@ function createSignedStartRequest(overrides?: Partial<MachineLiveStreamStartRequ
             },
             signature: {
                 keyId: 'key_1',
-                alg: 'Ed25519',
+                alg: 'ml-dsa-65',
                 valueBase64Url: 'c2ln',
             },
         },

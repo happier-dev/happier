@@ -28,8 +28,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
-import { documentShareAccessLabel, documentShareOffersOnlyView, type createDocumentShareAdapter, type DocumentPrivateChoice,
-    type DocumentShareKind } from './documentShareAdapter';
+import { documentShareAccessLabel, documentShareOffersOnlyView } from './documentShareLevels';
+import type { createDocumentShareAdapter, DocumentPrivateChoice, DocumentShareKind } from './documentShareAdapter';
 import { documentShareRefusal } from './documentShareRefusal';
 import type {
     ShareGrantRowModel,
@@ -131,6 +131,8 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
 }> | null): Readonly<{
     model: ShareSheetModel<DocumentShareRow>;
     actions: ShareSheetActions<DocumentShareLevel>;
+    /** The viewer's own name, for what tells others who shares. */
+    viewerProfile: ReturnType<typeof useShareViewerProfile>;
     issue?: DocumentShareIssue;
     notice?: ShareUiReason;
     loading: boolean;
@@ -505,6 +507,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             directory: { query, sections: editable && addsPeople ? directory.sections : [] },
         },
         actions,
+        viewerProfile,
         ...(state.issue || review.issue ? { issue: state.issue ?? review.issue } : {}),
         ...(notice ? { notice } : {}),
         loading: input !== null && (state.phase === 'initial' || review.phase === 'initial'),

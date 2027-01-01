@@ -127,29 +127,26 @@ export async function editWorkosBrokerPlatform(input: Readonly<{
         const clientId = typeof edit.clientId === 'string' ? edit.clientId.trim() : '';
         const apiKey = edit.apiKey.trim();
         if (!clientId || !apiKey) return connectedAccountBrokerFailure('workos_platform_unavailable');
-        if (previous) {
-            const replaces = await readScopedBrokerEntryDigest(broker, homeOwner, previous.entryDigest);
-            await enrollWorkosEntry(broker, await broker.authority(), homeOwner, WORKOS_BROKER_KEY_MODE,
-                { clientId }, { apiKey }, replaces);
-        } else {
-            await connectWorkosBrokerPlatform(broker, clientId, apiKey);
-        }
+        await connectWorkosBrokerPlatform(broker, clientId, apiKey, previous ?? undefined);
         return true;
     } finally {
         account.dispose();
     }
 }
 
-async function connectWorkosBrokerPlatform(broker: BoundBroker, clientId: string, apiKey: string): Promise<WorkosBrokerPlatformBindingV1> {
+async function connectWorkosBrokerPlatform(
+    broker: BoundBroker, clientId: string, apiKey: string, previous?: WorkosBrokerPlatformBindingV1,
+): Promise<WorkosBrokerPlatformBindingV1> {
     const authority = await broker.authority();
     const { homeId, brokerId } = broker.pin;
+    const replaces = previous && await readScopedBrokerEntryDigest(broker, homeOwner, previous.entryDigest);
     const { entryDigest, signedEntry } = await enrollWorkosEntry(broker, authority, homeOwner,
-        WORKOS_BROKER_KEY_MODE, { clientId }, { apiKey });
-    const { permissionId, permissionDigest } = await grantScopedBrokerPermission(
+        WORKOS_BROKER_KEY_MODE, { clientId }, { apiKey }, replaces);
+    const { permissionId, permissionDigest } = previous ?? await grantScopedBrokerPermission(
         broker, authority, signedEntry.entry, entryDigest, WORKOS_BROKER_HOME_PERMISSION_ACTIONS,
     );
     const job = await pressWorkos(broker, authority, { actionId: WORKOS_BROKER_ACTIONS.connectPlatform, operationId: randomUUID(),
-        entryDigest, body: { owner: homeOwner, permissionId, permissionDigest } });
+        entryDigest, body: { owner: homeOwner, permissionId, permissionDigest, ...(previous ? { replaces: previous.entryDigest } : {}) } });
     if (!job) return connectedAccountBrokerFailure('broker_signer_unavailable');
     const answer = BrokerJobSuccessV1Schema.safeParse(await broker.post(HOME_BROKER_JOBS_PATH_V1, job));
     const active = answer.success ? WorkosBrokerPlatformBindingV1Schema.safeParse(answer.data.result) : null;
@@ -269,9 +266,9 @@ export async function prepareWorkosBrokerLinkPress(input: Readonly<{
         const operationId = randomUUID();
         let signIn: WorkosBrokerSignInLinkV1 | undefined;
         if (selection.action === 'bindConnection') {
-            const returnUrl = binding.signInReturnUrl;
-            if (!returnUrl) return connectedAccountBrokerFailure('workos_platform_unavailable');
-            const { permissionId, permissionDigest, entryDigest: operatorEntryDigest } = platform;
+            const { signInReturnUrl: returnUrl, operatorEntryDigest } = binding;
+            if (!returnUrl || !operatorEntryDigest) return connectedAccountBrokerFailure('workos_platform_unavailable');
+            const { permissionId, permissionDigest } = platform;
             const signInBinding = { ...organization, bindOperationId: operationId, operatorEntryDigest,
                 connectionId: selection.connectionId };
             const enrollment = await enrollWorkosEntry(broker, authority, owner, WORKOS_BROKER_SIGN_IN_MODE, {

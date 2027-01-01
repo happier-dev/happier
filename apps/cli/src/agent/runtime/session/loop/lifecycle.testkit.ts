@@ -53,6 +53,7 @@ export function createLifecycleQueueControls(
 
 export function createLifecycleParams(overrides?: Readonly<{
   sessionId?: string;
+  homeInputLocalIds?: ReadonlySet<string>;
   policyAgentId?: string;
   checkpointToolSource?: RuntimeCheckpointToolSourceV1;
   runPermissionModePromptLoopFn?: RunPermissionModePromptLoopFn;
@@ -90,8 +91,9 @@ export function createLifecycleParams(overrides?: Readonly<{
     })),
     keepAlive: vi.fn(),
     retireUndispatchedProviderInput: vi.fn(),
-    // The Home still holds each input when the prompt loop asks right before dispatch.
-    reconcileSessionInputForProviderDispatch: vi.fn(async () => 'admitted' as const),
+    // Only the inputs the fixture actually gave to Home have an original to reconcile.
+    reconcileSessionInputForProviderDispatch: vi.fn(async ({ localId }: { localId: string }) =>
+      overrides?.homeInputLocalIds?.has(localId) ? 'admitted' as const : 'outcomeUnknown' as const),
     enqueueSessionEventCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
     enqueueAgentMessageCommitted: vi.fn(async () => ({ persisted: true as const, delivered: false as const })),
     enqueueSessionTurnMutation: vi.fn(async () => undefined),

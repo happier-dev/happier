@@ -147,6 +147,8 @@ export type HomeAccountChangeEvent = Readonly<{
     changeKinds?: readonly ChangeEntry['kind'][];
     /** Complete server-visible encoded Artifact kinds; omission keeps readers conservative. */
     artifactKinds?: readonly string[];
+    /** Exact Session assignments or a folder structure change admitted by the change planner. */
+    sessionFolderChanges?: readonly string[] | 'all';
     /** Folder structure and exact Workflow assignments admitted by the change planner. */
     workflowSectionChanges?: WorkflowSectionChanges;
     /** Exact personal collection spaces changed by the organization owner. */
@@ -463,11 +465,25 @@ export function retainsObservedHomeCredential(original: AuthCredentials, event: 
             && retainsProvenKeyChallengeRenewal(original, event.credentials, event.previousCredentials);
 }
 
+/** Whether this mutation renewed the sign-in and material already admitted for a read. */
+export function retainsHomeReadOnCredentialRenewal(credential: AuthCredentials, event: HomeCredentialMutationEvent): boolean {
+    const previous = event.previousCredentials;
+    const next = event.credentials;
+    return Boolean(previous && next && !areCredentialsEqual(previous, next)
+        && retainsHomeAccountCredential(credential, previous)
+        && retainsObservedHomeCredential(previous, event));
+}
+
 /**
  * What one credential mutation means for its Home, decided once here for every observer:
  * `accountLeft` is sign-out, another Account or replaced keys; a same-Account bearer refresh is not.
  */
-export type HomeCredentialChange = Readonly<{ accountLeft: boolean; appliedAuthorityRetired?: true }>;
+export type HomeCredentialChange = Readonly<{
+    accountLeft: boolean;
+    /** A storage mutation notice, including one received from another window. */
+    storageMutation?: true;
+    appliedAuthorityRetired?: true;
+}>;
 type HomeCredentialChangeObserver = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => void;
 type RetireAppliedAuthority = (event: HomeCredentialMutationEvent, change: HomeCredentialChange) => boolean;
 const homeCredentialChangeObservers = new Set<HomeCredentialChangeObserver>();
@@ -524,13 +540,14 @@ function observeHomeCredentialMutations(): void {
         const replaced = event.previousCredentials ?? null;
         const next = event.kind === 'credentials_set' ? event.credentials ?? null : null;
         const accountLeft = recordHomeCredential(scopeId, next, replaced, event.keyChallengeRenewal ? replaced : undefined);
+        const change: HomeCredentialChange = { accountLeft, storageMutation: true };
         if (!accountLeft && previous && replaced && next && !areCredentialsEqual(previous, replaced)
             && retainsHomeAccountCredential(previous, replaced)) {
             // Retry can renew a vault bearer issued elsewhere before this Home observed it.
-            publishObservedHomeCredential(event.serverId, next, { accountLeft }, previous, event.serverUrl);
+            publishObservedHomeCredential(event.serverId, next, change, previous, event.serverUrl);
             return;
         }
-        publishHomeCredentialChange(event, { accountLeft });
+        publishHomeCredentialChange(event, change);
     });
 }
 
@@ -1141,6 +1158,12 @@ export function publishHomeAccountChangeForRouting(
             ? accountWakePlan.connectedAccountProfileAffects === true
             : rawKinds?.includes('account') !== false)));
     const sessionFollowSourceIds = details?.sessionFollowSourceIds ?? (routingPlan ? plannedSessionFollowSourceIds(routingPlan) : undefined);
+    const sessionFolderChanges = accountWakePlan?.workflowSectionChanges === 'all'
+        ? 'all' as const
+        : accountWakePlan?.invalidate.sessionFolderAssignments
+            ? (accountWakePlan.sessionFolderAssignmentSessionIds.length > 0
+                ? Object.freeze([...accountWakePlan.sessionFolderAssignmentSessionIds]) : 'all' as const)
+            : undefined;
     const event = Object.freeze({
         serverId,
         publicProfileAffects,
@@ -1168,6 +1191,7 @@ export function publishHomeAccountChangeForRouting(
             ? { changedWorkflowDefinitionIds: Object.freeze([...new Set(admittedIds)]
                 .filter(id => readDeploymentAccountChangeV1({ kind: 'account', entityId: id }) === null
                     && WorkflowDefinitionIdV1Schema.safeParse(id).success)) } : {}),
+        ...(sessionFolderChanges ? { sessionFolderChanges } : {}),
         workflowSectionChanges: details?.workflowSectionChanges ?? accountWakePlan?.workflowSectionChanges,
         ...(details?.feedPageConsumed ? { feedPageConsumed: true as const } : {}),
         ...(details?.sourceChanges ? { sourceChanges: details.sourceChanges } : {}),

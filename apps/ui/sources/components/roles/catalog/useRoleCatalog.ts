@@ -24,6 +24,8 @@ export type RoleCatalogState = Readonly<{
     /** The latest read failed, even when the catalog still has usable entries. */
     readFailed: boolean;
     choicesComplete: boolean;
+    /** Roles shared with this person whose key has not arrived. */
+    lockedArtifactIds: readonly string[];
     refresh: () => void;
 }>;
 
@@ -171,26 +173,29 @@ function useRoleCatalogSelection<T>(select: (entries: ReadonlyArray<RoleCatalogE
         selection,
         refresh,
         scopeKey,
+        scope,
         subscribeCatalog,
-    }), [selection, refresh, status, scopeKey, subscribeCatalog]);
+    }), [selection, refresh, status, scopeKey, scope, subscribeCatalog]);
 }
 
 export function useRoleCatalog(serverId?: string | null, addressed?: ServerAccountScopeLifetime, active = true): RoleCatalogState {
-    const { selection: entries, status, refresh, scopeKey, subscribeCatalog } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
+    const { selection: entries, status, refresh, scopeKey, scope, subscribeCatalog } = useRoleCatalogSelection(selectEntries, true, serverId, active, addressed);
     const readOutcome = React.useCallback(() => {
         const snapshot = lastKnownByScope.get(scopeKey)?.snapshot;
         if (status === 'failed' || snapshot?.failed) return 'failed';
         return status === 'ready' && snapshot?.choicesComplete === true ? 'complete' : null;
     }, [scopeKey, status]);
     const outcome = React.useSyncExternalStore(subscribeCatalog, readOutcome, readOutcome);
-    return React.useMemo(() => ({ entries, status, refresh, readFailed: outcome === 'failed', choicesComplete: outcome === 'complete' }),
-        [entries, status, refresh, outcome]);
+    const lockedArtifactIds = useLockedRoleArtifactIds(active ? scope : null);
+    return React.useMemo(() => ({ entries, status, refresh, readFailed: outcome === 'failed', choicesComplete: outcome === 'complete', lockedArtifactIds }),
+        [entries, status, refresh, outcome, lockedArtifactIds]);
 }
 
 /** Detail reads subscribe to the exact Role; cross-Role consumers use the same projection separately. */
-export function useRoleCatalogEntry(roleId: string | null, serverId?: string | null): Readonly<Pick<RoleCatalogState, 'status' | 'refresh'> & { entry: RoleCatalogEntry | null }> {
+export function useRoleCatalogEntry(roleId: string | null, serverId?: string | null,
+    addressed?: ServerAccountScopeLifetime): Readonly<Pick<RoleCatalogState, 'status' | 'refresh'> & { entry: RoleCatalogEntry | null }> {
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    const { selection: entry, status, refresh } = useRoleCatalogSelection(select, true, serverId, roleId !== null);
+    const { selection: entry, status, refresh } = useRoleCatalogSelection(select, true, serverId, roleId !== null, addressed);
     return React.useMemo(() => ({ entry, status, refresh }), [entry, status, refresh]);
 }
 
@@ -202,9 +207,11 @@ export function useRoleDisplayName(roleId: string | null, workflowRoles?: readon
     addressed?: ServerAccountScopeLifetime): string | null {
     const inlineName = roleId === null ? null : findRoleDisplayName(roleId, workflowRoles);
     const select = React.useCallback((entries: ReadonlyArray<RoleCatalogEntry>) => entries.find((entry) => entry.roleId === roleId) ?? null, [roleId]);
-    const { selection: entry, status } = useRoleCatalogSelection(select, true, serverId, roleId !== null && inlineName === null, addressed);
+    const active = roleId !== null && inlineName === null;
+    const { selection: entry, status, scope } = useRoleCatalogSelection(select, true, serverId, active, addressed);
+    const lockedArtifactIds = useLockedRoleArtifactIds(active ? scope : null);
     if (roleId === null) return null;
-    return inlineName ?? resolveRoleDisplayName(roleId, workflowRoles, { entry, status });
+    return inlineName ?? resolveRoleDisplayName(roleId, workflowRoles, { entry, status, lockedArtifactIds });
 }
 
 /** The scope's last-read catalog entry, for a non-rendering caller naming a role it opens; never reads. */

@@ -21,6 +21,7 @@ import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } fro
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { isRuntimeConfigUpdateOutcomeApplied, isRuntimeConfigUpdateOutcomeDeferred } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 import type { AgentId, RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import type { RunnerDaemonRequesterProviderConnection } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import { leavesConversationWithProvider } from '@happier-dev/agents/models';
 import { AGENT_CONVERSATION_STAYS_WITH_PROVIDER_REFUSAL } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -74,6 +75,7 @@ export type SessionModelTransitionApplyResult =
 export type SessionModelTransitionRestart = Readonly<{
   required: boolean;
   run: () => Promise<void>;
+  handOverUnsentInput?: (wait: () => Promise<boolean>) => Promise<void>;
 }>;
 
 /**
@@ -154,6 +156,7 @@ export type HostedSessionModelTransitionResult = SessionModelTransitionResultV1 
 type Proposal = {
   modelRef: SessionModelRef;
   connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+  requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
   restartRuntime?: SessionModelTransitionRestart;
   callerInputConstraints?: CallerInputConstraintsV1;
   captureBefore?: boolean;
@@ -414,6 +417,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
   requestProviderRefresh?: import('./authorizeSessionModelTransitionTarget').SessionModelTransitionProviderTargetAuthorizer['refresh'];
+  prepareNativeModelPoolReconciliation?: (
+    target: AuthorizedSessionModelTransitionTarget,
+    previous: AuthorizedSessionModelTransitionTarget,
+  ) => (() => Promise<'accepted' | 'unchanged'>) | undefined;
   authorize: (
     selection: ProviderBoundModelRef,
     callerInputConstraints?: CallerInputConstraintsV1,
@@ -445,6 +452,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     | Readonly<{ status: 'dispatched'; value: void }>
     | Readonly<{ status: 'cancelled' }>
   >;
+  onArmedModelSelection?: () => void;
   readRuntimeModelId?: () => Promise<string | null> | string | null;
   subscribeRuntimeModelChanges?: (
     handler: (currentModelId?: string | null, committedNativeSelection?: boolean) => void,
@@ -455,6 +463,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     context: Readonly<{
       source: Proposal['source'];
       connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+      requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
       /** Startup echo of the validated launch handoff; other metadata reauthorizes. */
       reuseInitialAdmission?: boolean;
       refreshStartupProvider?: true;
@@ -479,6 +488,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   isActivePromptModelSelection: (selection: SessionModelRef) => boolean;
   readReplacementTarget: () => AuthorizedSessionModelTransitionTarget;
   readReplacementPersonalModelSelection: () => SessionModelSelection | undefined;
+  readReplacementRequesterProviderConnection: () => RunnerDaemonRequesterProviderConnection | undefined;
   /** Pending command or Team model intent that needs the next prompt's transition custody. */
   readArmedSelection: () => SessionModelRef | null;
   /** The current Session model choice and the time it was chosen. */
@@ -549,9 +559,17 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       && activeTarget.connectedAccountSelection === undefined
       && activeTarget.providerBinding?.source?.kind !== 'connected_account';
   };
+  // Only the opened Agent knows which shared sign-in it holds. A target built from a choice takes
+  // that reader over once the Agent runs on it, or the next change can't tell that it must reopen.
+  const withOpenedSignIn = (target: AuthorizedSessionModelTransitionTarget): AuthorizedSessionModelTransitionTarget => {
+    const { readAppliedTeamCredentialModel } = params.initialActiveTarget;
+    return !readAppliedTeamCredentialModel || target.readAppliedTeamCredentialModel === readAppliedTeamCredentialModel
+      ? target : { ...target, readAppliedTeamCredentialModel };
+  };
   let runtimeReplacement: {
     target: AuthorizedSessionModelTransitionTarget;
     personalSelection?: SessionModelSelection;
+    requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
   } | null = null;
   let observedAppliedTarget = params.initialActiveTargetConfirmed === false
     ? null : params.initialActiveTarget;
@@ -600,7 +618,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let publisherAuthorityUnavailable = false;
   // The Home didn't answer the last save of what runs. The restart or the next report writes what is current by then.
   let activeSaveOwed = false;
-  let armedSelection: Readonly<{ ref: SessionModelRef; connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1 }> | null = null;
+  let armedSelection: Readonly<{
+    ref: SessionModelRef;
+    connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+    requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
+  }> | null = null;
   // An accepted configuration owns dispatch, but only runtime evidence owns
   // Running. Retain its prior materialization basis for model-only readback.
   let awaitingRuntimeConfirmation = params.initialActiveTargetConfirmed === false
@@ -1161,10 +1183,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
   const publishConfirmedAppliedTarget = async (
     proposal: Proposal,
-    target: AuthorizedSessionModelTransitionTarget,
+    confirmed: AuthorizedSessionModelTransitionTarget,
     evidence: 'retained' | 'runtime_readback',
     failureCause?: SessionRuntimeIssueV1['failureCause'],
   ): Promise<Readonly<{ recovered: boolean; failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
+    // The readback names only a model, so it is compared before the target takes over the opened sign-in.
+    const target = withOpenedSignIn(confirmed);
     const settleContradictoryReadback = async (
       reason: string,
     ): Promise<Readonly<{ recovered: boolean; failureCause?: SessionRuntimeIssueV1['failureCause'] }>> => {
@@ -1195,7 +1219,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         return { recovered: false, failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
       }
       if (modelId !== target.selection.modelId) return { recovered: false };
-      if (!runtimeModelIdReadbackCanProveTarget(awaitingRuntimeConfirmation?.basis ?? activeTarget, target)) {
+      if (!runtimeModelIdReadbackCanProveTarget(awaitingRuntimeConfirmation?.basis ?? activeTarget, confirmed)) {
         return { recovered: false };
       }
     }
@@ -1366,7 +1390,16 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     // The durable intent names a purpose. The armed choice also knows the exact account the person picked.
     const connectedAccountBinding = proposal.connectedAccountBinding ?? (isDeepStrictEqual(armedSelection?.ref, connectedAccountSelection)
       ? armedSelection?.connectedAccountBinding : undefined);
-    const armProposal = () => ({ ref: proposal.modelRef, connectedAccountBinding });
+    const requesterProviderConnection = proposal.selection.providerConnectionId !== null
+      && proposal.selection.providerConnectionId !== activeTarget.selection.providerConnectionId
+      ? proposal.requesterProviderConnection
+        ?? (proposal.source !== 'command' && isDeepStrictEqual(armedSelection?.ref, proposal.modelRef)
+          ? armedSelection?.requesterProviderConnection : undefined)
+      : undefined;
+    const armProposal = () => {
+      armedSelection = { ref: proposal.modelRef, connectedAccountBinding, requesterProviderConnection };
+      params.onArmedModelSelection?.();
+    };
     const matchesConnectedAccountRoute = (target: AuthorizedSessionModelTransitionTarget) => connectedAccountSelection !== null
       && target.connectedAccountSelection !== undefined
       && areConnectedAccountSessionModelRefsEqual({
@@ -1422,7 +1455,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const refreshSelection = proposal.source === 'command' || refreshStartupProvider
       ? projectSessionModelRefToExecutionModelSelection(proposal.modelRef).modelSelection
       : undefined;
-    if (refreshSelection && params.requestProviderRefresh && !staysOnOpenedExternalConnection
+    // A sealed Provider pick is admitted in native successor preparation, where the daemon can open it.
+    if (refreshSelection && params.requestProviderRefresh && !requesterProviderConnection && !staysOnOpenedExternalConnection
       && !carriesActiveConnectedAccountSelection && !proposal.expected && !proposal.captureBefore
       && !proposal.callerInputConstraints && activeTeam == null
       && (requiresConnectedAccountRestart || leavesConnectedAccountForNative
@@ -1575,7 +1609,16 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         || requiresTeamReopen) {
         // The broker materialization is model-bound even when the Agent can
         // otherwise update native models live. Reopen it at this turn boundary.
-        target = { ...target, policy: 'restart_session', readAppliedTeamCredentialModel: activeTarget.readAppliedTeamCredentialModel };
+        const chosen = requiresTeamReopen && explicitModel?.ref.source === 'team_resource' ? explicitModel.ref : null;
+        target = { ...target, policy: 'restart_session', readAppliedTeamCredentialModel: chosen === null
+          ? activeTarget.readAppliedTeamCredentialModel
+          // Until the Agent really holds the chosen sign-in, the target must not pass for the opened one.
+          : () => {
+            const opened = readTeamRoute(params.initialActiveTarget);
+            if (sameTeamResourceBinding(chosen, opened)) return opened;
+            const { source: _source, ...route } = chosen;
+            return { kind: 'team_credential_provider_model', ...route };
+          } };
       }
     } catch (error) {
       if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
@@ -1690,7 +1733,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
     if (target.policy === 'restart_session' && !proposal.restartRuntime
       && !reopensConnectedAccount && !(runtimeClosed && sameOpenedTarget)) {
-      armedSelection = armProposal();
+      armProposal();
       // The admitted selection itself needs a restart only when its Provider
       // binding changed after admission (endpoint/credential/re-consent). Name
       // that closed Provider refusal so callers present its restart recovery.
@@ -1704,7 +1747,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
     if (proposal.applyTiming === 'next_prompt' || ((reopensConnectedAccount || runtimeClosed) && !proposal.restartRuntime)
       || (proposal.source === 'metadata' && armedSelection && isDeepStrictEqual(armedSelection.ref, proposal.modelRef))) {
-      armedSelection = armProposal();
+      armProposal();
       await settleBeforeRuntimeEffect(proposal, { ok: true, status: 'armed',
         activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
       return;
@@ -1831,11 +1874,27 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       proposal.effectStarted = true;
       forwardEffectObservationRevision = runtimeObservationRevision;
       expectedRuntimeEffect = target.selection;
+      const reconcileModelPool = params.prepareNativeModelPoolReconciliation?.(target, previousTarget);
+      if (reconcileModelPool) {
+        let retiringRunner = false;
+        const wait = async () => {
+          retiringRunner = await reconcileModelPool() === 'accepted';
+          return retiringRunner;
+        };
+        try {
+          if (restart?.handOverUnsentInput) await restart.handOverUnsentInput(wait);
+          else await wait();
+        } catch (error) {
+          const { reason, failureCause } = projectSessionModelTransitionException(error, 'model_transition_authorization_failed');
+          return { status: 'failed' as const, reason, failureCause };
+        }
+        if (retiringRunner) return { status: 'runner_restarting' as const };
+      }
       let applied: SessionModelTransitionApplyResult = target.policy === 'restart_session' || runtimeClosed || restart?.required === true
         ? { status: 'requires_restart' as const }
         : await safelyApply(target);
       if (applied.status === 'requires_restart' && restart) {
-        runtimeReplacement = { target };
+        runtimeReplacement = { target, requesterProviderConnection };
         if (carriesAcceptedTeamIntent && explicitModel) {
           // Reopen with the admitted model as well as its grant. Retained
           // startup preferences can still name the previous model.
@@ -1899,6 +1958,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     const applied = permittedApply.value;
+    if (applied.status === 'runner_restarting') {
+      proposal.resolve({ ok: true, status: 'armed', activeSelection: activeTarget.selection, requestedSelection: proposal.selection });
+      return;
+    }
+    const appliedAdmittedLiveTarget = target === admittedLiveTarget;
+    if (applied.status === 'applied' || applied.status === 'deferred') target = withOpenedSignIn(target);
     if (!isCurrent()) {
       proposal.resolve(failure(
         'owner_unavailable',
@@ -1953,9 +2018,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     if (applied.status !== 'applied' && applied.status !== 'deferred') {
-      if (applied.status === 'requires_restart') armedSelection = armProposal();
+      if (applied.status === 'requires_restart') armProposal();
       const promptRefused = applied.status !== 'requires_restart' && proposal.source === 'prompt';
-      if (replacementLifetimeEnded && activeTeam) {
+      if (replacementLifetimeEnded && activeTeam !== undefined) {
         // The next reopen returns to the account that worked, until an Agent is open again and names its own.
         const { readAppliedTeamCredentialModel } = activeTarget;
         activeTarget = { ...activeTarget, readAppliedTeamCredentialModel: () => {
@@ -2030,7 +2095,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
 
     try {
-      if ((target !== admittedLiveTarget || applied.status === 'deferred')
+      if ((!appliedAdmittedLiveTarget || applied.status === 'deferred')
         && (target.selection.providerConnectionId !== null || target.providerBinding !== null)) {
         const authorizationStillCurrent =
           await targetAuthorizationStillCurrent(target);
@@ -2065,7 +2130,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       if (runtimeObservedDriftModelId !== null) {
         throw new Error('runtime_model_drift_observed_during_publication');
       }
-      if (applied.status === 'applied' && target !== admittedLiveTarget) {
+      if (applied.status === 'applied' && !appliedAdmittedLiveTarget) {
         const authorization = await targetAuthorizationStillCurrent(target);
         if (!authorization.current) {
           throw Object.assign(new Error('provider_authorization_changed_during_publication'), { failureCause: authorization.failureCause });
@@ -2334,8 +2399,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       (candidate) => candidate.selection.modelId === modelId,
     );
     if (matchingTargets.length !== 1) return;
-    const target = matchingTargets[0]!;
-    if (!runtimeModelIdReadbackCanProveTarget(awaitingRuntimeConfirmation?.basis ?? activeTarget, target)) return;
+    const matching = matchingTargets[0]!;
+    if (!runtimeModelIdReadbackCanProveTarget(awaitingRuntimeConfirmation?.basis ?? activeTarget, matching)) return;
+    const target = withOpenedSignIn(matching);
     if (!(await targetAuthorizationStillCurrent(target)).current) {
       return;
     }
@@ -2491,8 +2557,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   };
 
   const admitReplacementTarget = async (
-    target: AuthorizedSessionModelTransitionTarget,
+    replacement: AuthorizedSessionModelTransitionTarget,
   ): Promise<void> => {
+    const target = withOpenedSignIn(replacement);
     if (runtimeReplacement && accepting && isCurrent() && !reconciliationRequired && runtimeObservedDriftModelId === null) {
       if (!sameSelection(runtimeReplacement.target.selection, target.selection)) {
         throw new Error('replacement_target_selection_mismatch');
@@ -2575,6 +2642,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     context: Readonly<{
       source: Proposal['source'];
       connectedAccountBinding?: QualifiedConnectedAccountPurposeBindingV1;
+      requesterProviderConnection?: RunnerDaemonRequesterProviderConnection;
       reuseInitialAdmission?: boolean;
       refreshStartupProvider?: true;
       applyTiming?: 'immediate' | 'next_prompt';
@@ -2637,6 +2705,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         runWithActiveSelection === null
         && proposal.runWithActiveSelection === null
         && proposal.applyTiming === context.applyTiming
+        && isDeepStrictEqual(proposal.requesterProviderConnection, context.requesterProviderConnection)
         && !context.captureBefore && !context.expected
         && !proposal.captureBefore && !proposal.expected
       );
@@ -2681,6 +2750,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     const proposal: Proposal = {
       modelRef,
       ...(context.connectedAccountBinding ? { connectedAccountBinding: context.connectedAccountBinding } : {}),
+      ...(context.requesterProviderConnection ? { requesterProviderConnection: context.requesterProviderConnection } : {}),
       ...(context.callerInputConstraints ? { callerInputConstraints: context.callerInputConstraints } : {}),
       ...(context.captureBefore ? { captureBefore: true } : {}),
       ...(context.expected ? { expected: context.expected } : {}),
@@ -2805,6 +2875,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     readEffectiveModelSelection: () => activeTarget.connectedAccountSelection ?? activeTarget.selection,
     isActivePromptModelSelection,
     readReplacementTarget: () => runtimeReplacement?.target ?? activeTarget,
+    readReplacementRequesterProviderConnection: () => runtimeReplacement?.requesterProviderConnection,
     readReplacementPersonalModelSelection: (): SessionModelSelection | undefined => {
       if (runtimeReplacement) return runtimeReplacement.personalSelection;
       // Recovery reopens the admitted route before the prompt applies its

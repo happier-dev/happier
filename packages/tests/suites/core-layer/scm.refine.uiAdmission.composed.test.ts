@@ -1,17 +1,18 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { createActionExecutor, ScmDiffSummaryGenerateOutputSchema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createScmDiffSummaryResultOperations, createUiAccountActionTransport } from '@happier-tests/ui-scm-refine-admission';
+import { createFrontDoorActionExecute, createScmDiffSummaryResultOperations, createUiAccountActionTransport } from '@happier-tests/ui-scm-refine-admission';
 import { createCliActionDeps } from '../../../../apps/cli/src/session/actions/createCliActionDeps';
+import { runWithScmAccountScope } from '../../../../apps/cli/src/scm/accountScope';
 import { executeScmActionOperation } from '../../../../apps/cli/src/scm/actions/executeScmActionOperation';
 import { scmDiffSummaryResultStore } from '../../../../apps/cli/src/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { configuration, reloadConfiguration } from '../../../../apps/cli/src/configuration';
-import { createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps';
 import { createSessionRecordFixture } from '../../../../apps/cli/src/testkit/backends/sessionFixtures';
 import { fetchSessionById } from '../../../../apps/cli/src/session/transport/http/sessionsHttp';
 import { installAxiosFastifyAdapter } from '../../../../apps/cli/src/testkit/http/axiosAdapter';
@@ -51,8 +52,8 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
         inventory: { state: 'complete', files: [], reasons: [] } }, requestedOutputs: ['walkthrough'],
       outputs: { walkthrough: { state: 'complete', value: { title: 'Saved', intro: '', stops: [], otherChangeRefs: [] } } },
       analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } });
-    const saved = await scmDiffSummaryResultStore.create({ cwd, sessionId, output });
-    const installation = nacl.sign.keyPair();
+    const saved = await runWithScmAccountScope(accountId, () => scmDiffSummaryResultStore.create({ cwd, sessionId, output }));
+    const installation = installationKeyPairFixture();
     const app = fastify();
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
@@ -60,9 +61,13 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: rawSession }));
     // The HTTP Pending boundary does not admit an SCM root as a direct send.
     // The approved child purpose belongs to authenticated Machine Pending.
-    app.setNotFoundHandler(async (_request, reply) => reply.code(403).send({ error: 'forbidden' }));
+    const unmatchedHomeRequests: string[] = [];
+    app.setNotFoundHandler(async (request, reply) => {
+      unmatchedHomeRequests.push(`${request.method} ${request.url}`);
+      return reply.code(403).send({ error: 'forbidden' });
+    });
     await app.ready();
-    const restore = installAxiosFastifyAdapter({ app, origin });
+    const restore = installAxiosFastifyAdapter({ app, origin, restoreSignedRequests: true });
     const admitted: string[] = [];
     const relayed: string[] = [];
     const boundaryFailures: unknown[] = [];
@@ -92,7 +97,7 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
             happierInputRequestV1: { producer: 'happierApp', caller: { kind: 'host' } } });
           const pending = createPendingMessageFixture({ id: request.localId, localId: request.localId,
             text: message.content.text, displayText: SessionMessageMetaSchema.parse(message.meta).displayText, rawRecord: message });
-          expect(resolvePendingMessageContentPresentation(pending).isHostInput).toBe(false);
+          expect(resolvePendingMessageContentPresentation(pending, undefined).isHostInput).toBe(false);
           expect(readMessageDisplayText(pending) === 'Shorten it.').toBe(true);
           // Machine transport admission is followed by the real Session's protected
           // settlement before the same record is normalized for history/socket readers.
@@ -106,7 +111,7 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
           const normalized = normalizeRawMessage('committed-refine', request.localId, 1, settled);
           if (!normalized) throw new Error('Refine transcript input did not normalize');
           const committed = reducer(createReducer(), [normalized], null).messages;
-          const visible = resolveExecutionRunVisibleMessages({ runId: 'saved-run', messages: [], focusedMessages: committed });
+          const visible = resolveExecutionRunVisibleMessages({ ownerAccountId: undefined, runId: 'saved-run', messages: [], focusedMessages: committed });
           expect(visible.map(row => row.localId)).toEqual([request.localId]);
           const row = visible[0];
           if (row?.kind !== 'user-text') throw new Error('Expected the committed person input');
@@ -119,6 +124,7 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
         },
       });
       const receiver = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        actionAutomations: createEmptyActionAutomationPort(accountId),
         sessionSendMessage: cliDeps.sessionSendMessage,
         executionRunGet: async () => ({ run }),
         scmActionExecute: args => executeScmActionOperation({ actionId: args.actionId, input: args.input,
@@ -153,11 +159,11 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
           runtimeAccountId: accountId, authority: 'present_user', actionCaller: { kind: 'host' } } }),
       });
       const operations = createScmDiffSummaryResultOperations({ machineId, serverId, accountId,
-        shouldContinue: () => true, actionExecutor: uiExecutor });
+        shouldContinue: () => true, actionExecutor: createFrontDoorActionExecute(uiExecutor) });
       const refined = await operations.refine({ cwd, resultId: saved.resultId, expectedRevision: saved.revision,
         output: 'walkthrough', instructions: 'Shorten it.' });
       expect(boundaryFailures).toEqual([]);
-      expect(refined, JSON.stringify(refined)).toMatchObject({ success: true, inputId: relayed[0], runId: 'saved-run' });
+      expect(refined, JSON.stringify({ refined, unmatchedHomeRequests })).toMatchObject({ success: true, inputId: relayed[0], runId: 'saved-run' });
       expect(relayed).toHaveLength(1);
       expect(admitted).toEqual(relayed);
     } finally { restore(); await app.close(); }

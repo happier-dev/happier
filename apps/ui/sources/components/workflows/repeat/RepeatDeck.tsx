@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
@@ -95,6 +95,19 @@ export function RepeatDeck(props: Readonly<{
     );
 }
 
+/** The front card without the deck (lab story 4, "Repeat it exactly"); on a phone its picture alone. `children` stand on its corner. */
+export function RepeatFrontCard({ card, phone, children }: React.PropsWithChildren<Readonly<{ card: RepeatResultCard; phone: boolean }>>) {
+    return <View style={phone ? styles.alonePhone : styles.alone}>
+        {phone ? <View style={[styles.paper, styles.frontShadow]}><View style={styles.clip}><CardPicture card={card} size={PHONE_ALONE_PICTURE} /></View></View>
+            : <ResultCard card={card} phone={false} />}
+        {children}
+    </View>;
+}
+
+function CardPicture({ card, size, style }: Readonly<{ card: RepeatResultCard; size: RepeatPictureSize; style?: StyleProp<ViewStyle> }>) {
+    return <View style={style ?? size} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none">{card.picture(size)}</View>;
+}
+
 function DeckCard(props: React.PropsWithChildren<Readonly<{ phone: boolean; place: Place }>>) {
     const layout = props.phone ? PHONE : WIDE;
     const timing = useReducedMotionPreference() ? AT_ONCE : TRAVEL;
@@ -155,8 +168,7 @@ function ResultCard(props: Readonly<{ card: RepeatResultCard; phone: boolean; be
     </View>;
     return <View style={[styles.paper, styles.frontShadow]}>
         <View style={[styles.clip, phone ? styles.row : behind ? styles.besideFront : null]}>
-            <View style={[phone || !behind ? size : styles.behindPicture, phone ? styles.edgeRight : styles.edgeBottom]} aria-hidden accessible={false}
-                importantForAccessibility="no-hide-descendants" pointerEvents="none">{card.picture(size)}</View>
+            <CardPicture card={card} size={size} style={[phone || !behind ? size : styles.behindPicture, phone ? styles.edgeRight : styles.edgeBottom]} />
             {words}
         </View>
         {props.tag ? <View style={[styles.tag, phone ? styles.tagPhone : styles.tagWide]}>
@@ -166,9 +178,12 @@ function ResultCard(props: Readonly<{ card: RepeatResultCard; phone: boolean; be
 }
 
 const PHONE_SMALL_PICTURE = { width: 104, height: 77 } as const;
+const PHONE_ALONE_PICTURE = { width: 148, height: 110 } as const;
 
 const styles = StyleSheet.create((theme) => ({
     deck: { position: 'relative' },
+    alone: { width: WIDE.places[0].width, height: WIDE.card },
+    alonePhone: { width: PHONE_ALONE_PICTURE.width + 2, height: PHONE_ALONE_PICTURE.height + 2, alignSelf: 'center' },
     place: { position: 'absolute', left: 0 },
     placeWide: { transformOrigin: '0% 50%' },
     placePhone: { right: 0, transformOrigin: '50% 0%' },

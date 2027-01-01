@@ -20,6 +20,9 @@ export const GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID = 'automation
 export const GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID = 'automation-repository-event-checkpointed-pull';
 export const GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION = 1;
 export const GITHUB_API_ORIGIN = 'https://api.github.com';
+/** Takes only the pictures of a check comment. */
+export const GITHUB_UPLOADS_ORIGIN = 'https://uploads.github.com';
+export const GITHUB_UPLOADS_HOST_ACCESS = 'github-uploads';
 export function githubRepositoryApiPath(repositoryId: string): string {
   return `/repositories/${encodeURIComponent(repositoryId)}`;
 }

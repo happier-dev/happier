@@ -5,6 +5,7 @@ import type {
   CollectionConditionValueOption,
 } from '@happier-dev/plugin-ui/components';
 import { t } from '@/text';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/plugins-telemetry/capture-views';
 
 import type { DeploymentChangeView } from '../versions/deploymentVersionViews';
 import { testVersionChoices } from '../versions/testVersionChoices';
@@ -34,6 +35,7 @@ function optionsOf(
   const seen = new Map<string, CollectionConditionValueOption>();
   for (const list of lists)
     for (const row of list.rows) {
+      if (row.key === ANALYTICS_DIRECT_SOURCE_KEY) continue;
       if (!seen.has(row.key))
         seen.set(row.key, {
           value: row.key,

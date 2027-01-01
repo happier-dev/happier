@@ -1,6 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MetadataSchema } from '@happier-dev/session-core/state';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -44,7 +48,7 @@ vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal =
 
 type Bucket = 'working' | 'needsYou' | 'recent';
 const address = { serverId: 'home', expectedAccountId: 'person' } as const;
-const binding = { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true } as React.ComponentProps<typeof WorkStopsProvider>['binding'];
+const binding = { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } as React.ComponentProps<typeof WorkStopsProvider>['binding'];
 type Agent = Readonly<{ id: string; bucket: Bucket; parent?: string; run?: true; session?: Partial<Session> }>;
 
 const item = ({ id, bucket, parent, run }: Agent): WorkItem => ({
@@ -112,7 +116,11 @@ async function renderCrew(agents: readonly Agent[], lead: Partial<Session> = {},
         if (next === 'known') hidden = [];
         await screen.update(panel(ended));
     };
-    return { screen, end, settle, control: () => screen.findHostByTestId('session-crew-stop-all'),
+    const reopen = async () => {
+        await screen.update(<></>);
+        await screen.update(panel());
+    };
+    return { screen, end, settle, reopen, control: () => screen.findHostByTestId('session-crew-stop-all'),
         press: () => act(async () => { screen.pressByTestId('session-crew-stop-all'); }) };
 }
 it.each(['delegate', 'review'] as const)('counts one active OpenCode Run with a completed %s', async (finishedIntent) => {
@@ -165,7 +173,7 @@ it.each(['delegate', 'review'] as const)('counts one active OpenCode Run with a 
 it('counts a lead that has finished its turn while its helpers work, because it is stopped with them', async () => {
     const now = Date.now();
     const lead = createSessionFixture({ id: 'lead', serverId: 'home', active: true, activeAt: now, latestTurnStatus: 'completed',
-        latestTurnStatusObservedAt: now - 1_000, managedSessions: { working: 2, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } });
+        latestTurnStatusObservedAt: now - 1_000, managedSessions: { total: 2, working: 2, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: null } });
     const leadStatus = resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(lead, now) });
     expect(leadStatus.state).toBe('background_active');
     const crew = await renderCrew([{ id: 'hours', bucket: 'working' }, { id: 'holidays', bucket: 'working' }], {}, undefined, null, 'known', [], leadStatus);
@@ -272,7 +280,7 @@ it('keeps asking for the one that never answered, and goes on with the others', 
     expect(crew.screen.getTextContent()).toContain(t('stepIn.goOnOthers'));
     await crew.screen.pressByTestIdAsync('session-crew-go-on');
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
-    expect(lines()).toEqual([['lead', 'stopped_all'], ['lead', 'went_on_all', 'writer']]);
+    expect(lines()).toEqual([['lead', 'stopped', 'builder'], ['lead', 'went_on_all', 'writer']]);
     boundary.stop.mockClear();
     await crew.screen.pressByTestIdAsync('session-work-stop-again:writer');
     expect(stopped().map(([, id]) => id)).toEqual(['writer']);
@@ -307,8 +315,78 @@ it('names on the message field the one that never answered, and asks only that o
     expect(stopped().map(([, id]) => id)).toEqual(['writer']);
 });
 
+it('keeps the message-field note but offers no retry once a newer turn is known', async () => {
+    boundary.stop.mockImplementation(async (_action: string, id: string) => {
+        if (id === 'writer') throw new Error('connection lost');
+        return { success: true };
+    });
+    const crew = await renderCrew([
+        { id: 'builder', bucket: 'working', session: RESUMABLE },
+        { id: 'writer', bucket: 'working', session: {
+            ...RESUMABLE, latestTurnId: 'A', latestTurnStatus: 'in_progress',
+            metadata: { ...RESUMABLE.metadata!, summary: { text: 'Writer', updatedAt: 1 } },
+        } },
+    ], RESUMABLE);
+    await crew.press();
+    await crew.end(['lead', 'builder']);
+    const note = t('stepIn.someSilent', { stopped: 2, names: 'Writer', count: 1 });
+    expect(crew.screen.getTextContent()).toContain(note);
+
+    await act(async () => {
+        const state = storage.getState();
+        state.applySessions([{ ...state.sessions.writer!, latestTurnId: 'B', latestTurnStatusObservedAt: Date.now() }]);
+    });
+    await crew.end(['lead', 'builder']);
+
+    expect(crew.screen.getTextContent()).toContain(note);
+    expect(crew.screen.findHostByTestId('session-work-standstill-again')).toBeNull();
+    expect(crew.screen.findHostByTestId('session-work-stop-again:writer')).toBeNull();
+});
+
 const heldBy = (managerSessionId?: string): Partial<Session> => ({ metadata: { ...RESUMABLE.metadata!, sessionExplicitStopV1: {
     v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 1_700_000_000_000, ...(managerSessionId ? { managerSessionId } : {}) } } });
+
+const STOP_REQUESTED = { success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive' } as const;
+
+it('says stopping until the requested helpers end and names the helper left working', async () => {
+    boundary.stop.mockImplementation(async (_action: string, id: string) =>
+        id === 'builder' ? STOP_REQUESTED : { success: true, stopped: true });
+    const crew = await renderCrew([
+        { id: 'builder', bucket: 'working', session: RESUMABLE },
+        { id: 'writer', bucket: 'working', session: guest },
+    ], RESUMABLE);
+    await crew.press();
+    expect(String(boundary.confirm.mock.calls[0]![1])).toContain('Writer');
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.stopping'));
+    expect(lines()).toEqual([]);
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.getTextContent()).not.toContain(t('stepIn.standsStill'));
+    expect(lines()).toEqual([['lead', 'stopped', 'builder']]);
+});
+
+it('writes one Stop all after the requested helpers and lead are observed stopped', async () => {
+    boundary.stop.mockResolvedValue(STOP_REQUESTED);
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: RESUMABLE }], RESUMABLE);
+    await crew.press();
+    expect(lines()).toEqual([]);
+    await crew.end(['builder']);
+    expect(lines()).toEqual([]);
+    await crew.end(['lead', 'builder']);
+    expect(lines()).toEqual([['lead', 'stopped_all']]);
+});
+
+it('after a lost Stop reply and reopening, only an observed end restores Go on', async () => {
+    boundary.stop.mockRejectedValue(new Error('connection lost'));
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }], heldBy());
+    await crew.press();
+    expect(stopped().map(([, id]) => id)).toEqual(['lead', 'builder']);
+    await crew.reopen();
+    expect(lines()).toEqual([]);
+    expect(crew.screen.findHostByTestId('session-crew-go-on')).toBeNull();
+    await crew.end(['lead', 'builder']);
+    expect(crew.screen.findHostByTestId('session-crew-go-on')).not.toBeNull();
+    expect(lines()).toEqual([]);
+});
 
 it('goes on with everyone a person stopped, also after the App was opened again', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working', session: heldBy('lead') }], heldBy());
@@ -385,10 +463,8 @@ async function reopenChat(readable: (id: string) => boolean) {
         sessionListRowsByServerId: { home: Object.fromEntries(helpers.slice(1).map(id => [id, listed(id)])) } });
     await crew.end(['lead', ...helpers]);
     // The read that leaves for the Home.
-    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
-        if (!readable(id)) throw new Error('connection lost');
-        storage.setState(state => ({ sessions: { ...state.sessions, [id]: { ...whole[id]!, active: false, latestTurnStatus: 'cancelled' } } }));
-        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async ids => {
+        return new Map(ids.filter(readable).map(id => [id, { ...whole[id]!, active: false, latestTurnStatus: 'cancelled' }]));
     });
     return { ...crew, helpers, read };
 }
@@ -422,6 +498,41 @@ it('names the one it could not read, and goes on with only that one from there',
     } finally { read.mockRestore(); }
 });
 
+it('offers Go on from the owner displays and reads only the chosen helper on press', async () => {
+    const stopped = buildSessionStopHoldV1({ rawSession: { id: 'builder' }, executionAuthority: 'present_user',
+        stopIntent: 'explicit_stop', requestId: 'private-stop', requestedAtMs: 1_700_000_000_000 });
+    if (stopped.kind !== 'hold') throw new Error('Expected the person’s Stop to hold');
+    const helper = { metadata: { ...RESUMABLE.metadata!, sessionExplicitStopV1: stopped.stop } };
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: helper },
+        { id: 'writer', bucket: 'working', session: helper }, { id: 'tester', bucket: 'working', session: helper }]);
+    await crew.end(['builder', 'writer', 'tester']);
+    const { lead, builder, writer, tester } = storage.getState().sessions;
+    const listed = (session: Session, older = false) => {
+        const owner = createSessionOwnerMetadataV1({ metadata: session.metadata! });
+        if (!owner.ok) throw new Error('Expected valid owner metadata');
+        const shared = projectSessionSharedMetadataV1({ metadata: session.metadata });
+        const display = projectSessionDisplayV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+        return buildSessionListRenderableFromSession({ ...session, metadata: MetadataSchema.parse({ ...session.metadata, ...shared }), metadataLayoutVersion: 1 },
+            undefined, undefined, undefined, older ? { ...display, owner: { ...display.owner!, personExplicitStopAtMs: undefined } } : display);
+    };
+    const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async () => {
+        return new Map([['builder', builder!]]);
+    });
+    try {
+        await crew.reopen();
+        await act(async () => { storage.setState({ sessions: { lead: lead! },
+            sessionListRowsByServerId: { home: { builder: listed(builder!), writer: listed(writer!), tester: listed(tester!, true) } } }); });
+        await crew.end(['builder', 'writer', 'tester']);
+        expect(read).not.toHaveBeenCalled();
+        expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).not.toBeNull();
+        expect(crew.screen.findHostByTestId('session-crew-go-on:writer')).not.toBeNull();
+        expect(crew.screen.findHostByTestId('session-crew-go-on:tester')).toBeNull();
+        await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
+        expect(read.mock.calls.map(([ids]) => ids)).toEqual([['builder']]);
+        expect(asked()).toEqual(['builder']);
+    } finally { read.mockRestore(); }
+});
+
 it('goes on with a helper stopped here whose Session the App holds only by its list name by now', async () => {
     const builderAndWriter = [{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }] as const;
     const crew = await renderCrew(builderAndWriter, RESUMABLE);
@@ -433,10 +544,8 @@ it('goes on with a helper stopped here whose Session the App holds only by its l
     const listed = (id: string) => ({ ...buildSessionListRenderableFromSession(whole[id]!), metadata: { path: '/work', host: 'runner', name: id } });
     await act(async () => { storage.setState({ sessions: { lead: whole.lead! },
         sessionListRowsByServerId: { home: { builder: listed('builder'), writer: listed('writer') } } }); });
-    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
-        if (id === 'writer') throw new Error('connection lost');
-        storage.setState(state => ({ sessions: { ...state.sessions, [id]: whole[id]! } }));
-        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async ids => {
+        return new Map(ids.filter(id => id !== 'writer').map(id => [id, whole[id]!]));
     });
     try {
         await crew.screen.pressByTestIdAsync('session-work-standstill-go-on');
@@ -457,13 +566,13 @@ it('offers one helper a person stopped earlier to go on while the others work', 
     expect(lines()).toEqual([['lead', 'went_on', 'builder']]);
 });
 
-it('takes the button away when the helper can no longer go on by the time of the press', async () => {
+it('explains why a helper can no longer go on by the time of the press', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working' }]);
     await crew.end(['builder']);
     await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions, builder: { ...state.sessions.builder!, archivedAt: 1 } } })); });
     await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
     expect(boundary.goOn).not.toHaveBeenCalled();
-    expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).toBeNull();
+    expect(crew.screen.getTextContent()).toContain(t('session.participants.bulk.reasonCannotResume'));
 });
 
 it('leaves a lead that was stopped alone to its own chat', async () => {

@@ -637,10 +637,12 @@ export const CollectionPageToolsInsetContext = React.createContext<number | unde
  * A group heading inside a collection list: what the rows share, and how many there are. A navigation
  * column's groups may fold (`disclosure`), carry their own hover actions and a collapsed rollup.
  */
-export function CollectionListGroupLabel(props: Omit<React.ComponentProps<typeof HappierCollectionListGroupLabel>, 'host'>) {
+export function CollectionListGroupLabel({ open = false, ...props }: Omit<React.ComponentProps<typeof HappierCollectionListGroupLabel>, 'host' | 'openFill'>
+    & Readonly<{ /** What the group stands for is the open page (a folder's Work): it takes an open row's chip. */ open?: boolean }>) {
+    const openFill = useCollectionRowSelectedOnPlaneFill();
     // The touch-compact decision is the one the list's rows take, so labels and rows recompose together.
     const touch = useTouchCompactRow(true);
-    return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props}
+    return <HappierCollectionListGroupLabel host={touch ? collectionListTouchHost : collectionListHost} {...props} {...(open ? { openFill } : {})}
         {...(props.mark === undefined ? {} : { mark: <IconsBesideLabel>{props.mark}</IconsBesideLabel> })} />;
 }
 
@@ -1107,6 +1109,8 @@ export const CollectionDraftRow = React.memo(function CollectionDraftRow(props: 
     placeholder: string;
     /** The kind's mark; a disclosed child (an account being added under its service) has none. */
     mark?: React.ReactNode;
+    /** What the row is until it is saved. */
+    subtitle?: string;
     /** Drawn as a disclosed child of its group's parent row, on the parent's title edge. */
     child?: boolean;
     rowRole?: HappierCollectionRowRole;
@@ -1119,7 +1123,7 @@ export const CollectionDraftRow = React.memo(function CollectionDraftRow(props: 
             title={draft.title}
             titleStyle={draft.untitled ? styles.dimmedTitle : undefined}
             // Says what the row is: an item being added that is not saved yet.
-            subtitle={t('common.draft')}
+            subtitle={props.subtitle ?? t('common.draft')}
             icon={props.mark}
             selected
             density="compact"

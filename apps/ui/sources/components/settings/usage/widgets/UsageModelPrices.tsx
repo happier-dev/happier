@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { UsageModelPriceCatalogAnswerSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -291,7 +291,7 @@ function UsagePriceProvenance(
       try {
         const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, { includeCatalog: true });
         if (execution.isCurrent()) {
-          if (result.ok) props.onCatalog(UsageModelPriceCatalogSchema.parse(result.result));
+          if (result.ok) props.onCatalog(UsageModelPriceCatalogAnswerSchema.parse(result.result));
           setState(result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)
             ? 'idle'
             : { failureMessage: resolveActionExecutionFailureMessage(result, fallback) ?? fallback });

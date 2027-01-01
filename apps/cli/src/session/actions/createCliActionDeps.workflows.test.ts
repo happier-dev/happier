@@ -1,6 +1,9 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -41,8 +44,11 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, createActionExecutor, encodePlainArtifactStoredContent, ExecutionRunGetResponseSchema, materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, validateWorkflowDefinition, WorkflowActionFailureV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunSummaryV1Schema, type ActionId } from '@happier-dev/protocol';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  verifyExternalActionMachineRequestV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import {
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  type ActionExecutorContext,
+} from '@happier-dev/protocol';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema,
   createPluginInstallationManifestPublisherSigningInputV1, stringifyPluginInstallationManifestCanonicalJsonV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
@@ -74,7 +80,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
@@ -380,7 +386,7 @@ describe('createCliActionDeps workflow boundary', () => {
       expect(options.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, root.token);
       if (readAutomatic) expect(verifyExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId,
         target: root.binding.target, installationId: identity.installationId, requestId: root.binding.requestId,
-        method: 'GET', path: '/v1/account/encryption/currentness', publicKey: Buffer.from(identity.publicKeyBase64, 'base64url'),
+        method: 'GET', path: '/v1/account/encryption/currentness', publicKey: Buffer.from(readInstallationMlDsa65PublicKey({ privateKey: identity.privateKeyBase64 }), 'base64url'),
         signature: options.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]! })).toBe(true);
       return { status: 200, data: { ...witness, signingKeyFingerprint: mode === 'plain' ? null : 'a'.repeat(64), updatedAt: 1 } };
     });
@@ -802,7 +808,7 @@ describe('createCliActionDeps workflow boundary', () => {
         throw new Error(`Unexpected Home feature read: ${featuresUrl.origin}${featuresUrl.pathname}`);
       }
       return Response.json(FeaturesResponseSchema.parse({ ...enabledFeatures.features,
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_person' } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_person' } },
       }));
     }));
     const profile = await seedTestServerProfile({ id: serverId, homeId: 'srv_cli_person', serverUrl: serverApiUrl });
@@ -859,7 +865,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const control = await vi.importActual<typeof import('@/daemon/externalActions/signedRootActionClient')>('@/daemon/externalActions/signedRootActionClient');
     signedRootAction.mockImplementation(control.requestDaemonSignedRootActionExecution);
     const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId: identity.installationId, ...installationKeysAnswerFixture({ publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64 }, identity.installationId), installationPublicKey: Buffer.from(identity.publicKeyBase64, 'base64url').toString('base64'),
+      installationId: identity.installationId, ...installationKeysAnswerFixture({ publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64 }, identity.installationId), installationPublicKey: Buffer.from(identity.privateKeyBase64, 'base64url').subarray(32).toString('base64'),
       access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     // Home answers each bearer with its own view of machine-1.
     const readsAsRequester = (options?: { headers?: Record<string, string> }) => cliCredentials !== credentials
@@ -875,7 +881,7 @@ describe('createCliActionDeps workflow boundary', () => {
       if (accountRead) return accountRead;
       if (accountAction && url.endsWith('/v1/account/profile')) return { status: 200, data: { id: readsAsRequester(options) ? requesterAccountId : 'account-1' } };
       if (url.endsWith('/v1/features')) return { status: 200, data: FeaturesResponseSchema.parse({
-        ...enabledFeatures.features, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_person' } },
+        ...enabledFeatures.features, capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_cli_person' } },
       }) };
       if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, share: null, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1',
@@ -1366,7 +1372,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const accountSettings = AccountSettingsSchema.parse({ sessionAgentSpawnPolicyV1: { allowModelOverride: false } });
     if (surface === 'agent') setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettings,
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(homeUrl, () => resolveAccountSettingsScopeKeyForToken(token)),
+      scopeKey: runWithServerHttpBaseUrl(homeUrl, () => resolveAccountSettingsScopeKey({ token: token })),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1, record: emptyPromptLibraryRecordV1('role-overrides') }],
         tombstones: [], diagnostics: [] },
     });
@@ -1759,7 +1765,7 @@ describe('createCliActionDeps workflow boundary', () => {
     } : undefined;
     const guestStat = vi.fn(async () => localWorkspaceSource.stat(tmpdir()));
     const rawSettings = { workDepthLimit: 2 };
-    const source = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+    const source = { source: 'network' as const, scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       settings: AccountSettingsSchema.parse(rawSettings), rawSettings, settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 };
     // Account currentness and HTTP are external boundaries. The captured holder,
     // factory, catalog hydration and fresh materializer remain real.
@@ -2210,7 +2216,7 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(workflowAccountPersonToken),
+      scopeKey: resolveAccountSettingsScopeKey({ token: workflowAccountPersonToken }),
       promptLibraryCatalog: { status: 'ready', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ revision: 1,
         record: PromptLibraryRecordV1Schema.parse(emptyPromptLibraryRecordV1(key)) })), tombstones: [], diagnostics: [] },
     });
@@ -2858,7 +2864,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const identity = createMachineInstallationIdentityFixture();
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: 'machine-1', identity: {
       version: 1, installationId: identity.installationId, createdAt: 0,
-      publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64,
+      publicKey: Buffer.from(identity.privateKeyBase64, 'base64url').subarray(32).toString('base64url'), privateKey: identity.privateKeyBase64,
     } });
     const credentials = { token: viaSession
       ? workflowAccountPersonToken
@@ -2948,7 +2954,7 @@ describe('createCliActionDeps workflow boundary', () => {
         if (options.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== authorization.token
           || !verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: 'workflow.run.start',
             target, installationId: identity.installationId, requestId: authorization.binding.requestId,
-            method: 'GET', path: '/v1/account/encryption/currentness', publicKey: identity.publicKeyBase64,
+            method: 'GET', path: '/v1/account/encryption/currentness', publicKey: readInstallationMlDsa65PublicKey({ privateKey: identity.privateKeyBase64 }),
             signature: options.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '',
           })) throw Object.assign(new Error('restricted_account_currentness'), { response: { status: 401, data: null } });
         expect(options.headers.Authorization).toBeUndefined();
@@ -2974,7 +2980,7 @@ describe('createCliActionDeps workflow boundary', () => {
         expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
           effectActionId: 'workflow.run.start', target, installationId: identity.installationId,
           requestId: authorization.binding.requestId, method: 'POST', path, body,
-          publicKey: identity.publicKeyBase64,
+          publicKey: readInstallationMlDsa65PublicKey({ privateKey: identity.privateKeyBase64 }),
           signature: options.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '' })).toBe(true);
         return { status: 200, data: { ok: true } };
       }
@@ -2989,7 +2995,7 @@ describe('createCliActionDeps workflow boundary', () => {
         || !headers[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]
         || !verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: 'workflow.run.start',
           target, installationId: identity.installationId, requestId: authorization.binding.requestId,
-          method: 'POST', path, body, publicKey: identity.publicKeyBase64,
+          method: 'POST', path, body, publicKey: readInstallationMlDsa65PublicKey({ privateKey: identity.privateKeyBase64 }),
           signature: headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '',
         })) throw Object.assign(new Error('restricted_account_read'), { response: { status: 401, data: null } });
       expect(headers.Authorization).toBeUndefined();
@@ -3000,8 +3006,8 @@ describe('createCliActionDeps workflow boundary', () => {
       expect(proof).toMatchObject({ machineId: 'machine-1', installationId: identity.installationId, method: 'POST', path,
         bodySha256Base64Url: createHash('sha256').update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url') });
       const { signatureBase64Url, ...unsigned } = proof;
-      expect(tweetnacl.sign.detached.verify(createPluginInstallationManifestPublisherSigningInputV1({ proof: unsigned }),
-        Buffer.from(signatureBase64Url, 'base64url'), Buffer.from(identity.publicKeyBase64, 'base64url'))).toBe(true);
+      expect(verifyMachineInstallationStatement(createPluginInstallationManifestPublisherSigningInputV1({ proof: unsigned }),
+        signatureBase64Url, readInstallationMlDsa65PublicKey({ privateKey: identity.privateKeyBase64 }))).toBe(true);
       authenticatedReads.push(String(body.operation));
       if (body.operation === 'run-key.census') return { data: keyCensus };
       if (freshWait && body.operation === 'get') {
@@ -3050,7 +3056,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const invocationHome = { serverId: 'profile', serverApiUrl: 'https://session-home.test' };
     if (viaSession) setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}),
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+      scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKey(credentials)),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
         record: PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1, overrides: {} } }) }],
         tombstones: [], diagnostics: [] },
@@ -3347,7 +3353,7 @@ describe('createCliActionDeps workflow boundary', () => {
               endSeqInclusive: 9, finalAssistantMessageSeq: null },
           }] }),
         };
-        if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: replyCustodyUnavailable ? 'unavailable' : 'none' } };
+        if (new URL(url, 'http://home.test').pathname.endsWith('/reply')) return { status: 200, data: { v: 1, status: replyCustodyUnavailable ? 'unavailable' : 'none' } };
         if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: input } };
         if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [input,
           { id: 'started', seq: 8, localId: null, createdAt: 2, content: { t: 'plain', v: { role: 'agent',
@@ -3572,7 +3578,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const privateKey = Buffer.from(identity.privateKeyBase64, 'base64url');
     vi.spyOn(installation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId: 'machine-relay', identity: {
       version: 1, installationId: identity.installationId, createdAt: 0,
-      publicKey: identity.publicKeyBase64, privateKey: identity.privateKeyBase64,
+      publicKey: Buffer.from(identity.privateKeyBase64, 'base64url').subarray(32).toString('base64url'), privateKey: identity.privateKeyBase64,
     } });
     const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
     const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,

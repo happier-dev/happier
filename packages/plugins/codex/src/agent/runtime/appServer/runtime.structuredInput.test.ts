@@ -8,7 +8,6 @@ import { AgentRuntimeJsonValueSchema, type AgentSessionInputFilesService } from 
 import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { resolveTrustedSessionAttachmentLocalImagePaths } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { admitSessionStructuredInputV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -18,6 +17,8 @@ import { createCodexNativeAppServerSessionRuntime } from './native.js';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime } from './runtime.js';
 
 const UPLOAD_PATH = '.happier/uploads/messages/m1/screenshot.png';
+const NATIVE_SKILL_PATH = '/skills/review/SKILL.md';
+const NATIVE_SKILL_BODY = '---\nname: review\n---\nCheck the sample against its requirements.';
 const VERIFIED_INPUT_FILES: AgentSessionInputFilesService = {
   readVerifiedImage: async () => ({ url: 'data:image/png;base64,verified-pixels', mimeType: 'image/png' }),
 };
@@ -58,6 +59,13 @@ const clientState = (() => {
       if (method === 'turn/start') {
         turnStartCount += 1;
         return { turnId: `provider-turn-${turnStartCount}` };
+      }
+      if (method === 'skills/list') {
+        return { data: [{ cwd: '/workspace', skills: [{ name: 'review', path: NATIVE_SKILL_PATH, enabled: true }] }] };
+      }
+      if (method === 'fs/readFile') {
+        if ((params as { path: string }).path !== NATIVE_SKILL_PATH) throw new Error('Unexpected native file read');
+        return { dataBase64: Buffer.from(NATIVE_SKILL_BODY).toString('base64') };
       }
       if (method === 'turn/steer') {
         const record = params as Readonly<Record<string, unknown>>;
@@ -285,10 +293,7 @@ describe('Codex app-server structured input dispatch', () => {
 
   it('forwards skill mentions, vendor plugin mentions and verified image attachments to turn/start', async () => {
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
-    const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
-      agentRuntimeCapabilitiesV1: runtime.runtimeCapabilities,
-    } });
-    expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported).toBe(true);
+    expect(runtime.runtimeCapabilities?.backend?.session?.media?.acceptsImageInput?.supported).toBe(true);
 
     await expect(runtime.send({
       inputIds: ['input-1'],
@@ -371,7 +376,7 @@ describe('Codex app-server structured input dispatch', () => {
     }
   });
 
-  it('forwards structured input on a steer delivery', async () => {
+  it('delivers the selected Skill body with the sentence once on an active turn', async () => {
     const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(VERIFIED_INPUT_FILES), 'session-1');
 
     await expect(runtime.send({
@@ -386,12 +391,42 @@ describe('Codex app-server structured input dispatch', () => {
       delivery: { kind: 'steer', turnId: 'turn-1' },
     })).resolves.toEqual({ status: 'admitted' });
 
-    expect(clientState.readTurnInput('turn/steer')).toEqual([
-      { type: 'text', text: 'also look at $review' },
-      { type: 'mention', name: 'Gmail', path: 'plugin://gmail@openai-curated' },
-      { type: 'skill', name: 'review', path: '/skills/review/SKILL.md' },
-      { type: 'localImage', path: UPLOAD_PATH },
-    ]);
+    const [steer] = clientState.readTurnInputs('turn/steer');
+    // Managed Codex 0.180.0 expands a native Skill item at turn/start, but
+    // only the text items carry its body to the model on turn/steer.
+    const wire = steer as Array<{ type: string; text?: string }>;
+    const modelText = wire.filter(item => item.type === 'text').map(item => item.text ?? '').join('\n');
+    expect(modelText.split('also look at $review')).toHaveLength(2);
+    expect(modelText.split(NATIVE_SKILL_BODY)).toHaveLength(2);
+    expect(wire).toContainEqual({ type: 'mention', name: 'Gmail', path: 'plugin://gmail@openai-curated' });
+    expect(wire).toContainEqual({ type: 'localImage', path: UPLOAD_PATH });
+  });
+
+  it('refuses a steer referencing a path outside the active Codex Skill catalog before reading it', async () => {
+    const runtime = createCodexNativeAppServerSessionRuntime(createRuntime(), 'session-1');
+    try {
+      await expect(runtime.send({
+        inputIds: ['input-1'],
+        input: { text: 'first prompt' },
+        delivery: { kind: 'newTurn', turnId: 'turn-1' },
+      })).resolves.toEqual({ status: 'admitted' });
+
+      const result = await runtime.send({
+        inputIds: ['unlisted-skill'],
+        input: { text: 'also look at $review', structuredInput: {
+          v: 1,
+          skillMentions: [{ id: 'review', name: 'review', path: '/private/unlisted.md' }],
+        } },
+        delivery: { kind: 'steer', turnId: 'turn-1' },
+      });
+      expect(result).toMatchObject({
+        status: 'rejected', retryable: false, diagnostic: { code: 'codex_skill_input_unavailable' },
+      });
+      expect(clientState.readTurnInputs('turn/steer')).toEqual([]);
+      expect(clientState.requests.some(entry => entry.method === 'fs/readFile')).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('refuses unsupported image input instead of retrying a text-only turn', async () => {
@@ -485,7 +520,7 @@ describe('Codex app-server structured input dispatch', () => {
     expect(clientState.readTurnInputs('turn/steer')).toEqual([[
       { type: 'text', text: 'Use @gmail and $review' },
       { type: 'mention', name: 'Gmail', path: 'plugin://gmail@openai-curated' },
-      { type: 'skill', name: 'review', path: '/skills/review/SKILL.md' },
+      { type: 'text', text: expect.stringContaining(NATIVE_SKILL_BODY) },
     ]]);
     await expect(runtime.send({
       inputIds: ['input-recovery'],

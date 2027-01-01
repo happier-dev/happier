@@ -13,7 +13,7 @@ type RowMenuSelection = Parameters<NonNullable<React.ComponentProps<typeof List.
 /**
  * One role in Settings › Roles, the same row in the rail beside a role's detail and in the phone
  * list (lab `settings-R`): the role's mark, its name with a quiet "Edited" tag when the reader
- * changed it, and one line of engine and runs-as. A turned-off role is dimmed. The parent supplies
+ * changed it, and one line of what it is for. A turned-off role is dimmed. The parent supplies
  * the mark and the line so a list reads the engine catalog once, not once per row.
  */
 export const RoleCollectionRow = React.memo(function RoleCollectionRow(
@@ -50,6 +50,7 @@ export const RoleCollectionRow = React.memo(function RoleCollectionRow(
         ) : undefined
       }
       subtitle={props.facts}
+      subtitleNumberOfLines={1}
       icon={
         <HappierCollectionListMark rowRole="catalogRow" dimmed={dimmed}>
           {props.mark}

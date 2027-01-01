@@ -1411,7 +1411,11 @@ describe('Run activity on openSessionEventSource', () => {
       socket.emit('ephemeral', { type: 'execution-run-updated', sessionId: 'session-b', run });
       socket.emit('ephemeral', { type: 'execution-run-updated', sessionId: 'session-a', run: { ...run, runId: 'run-b' } });
       expect(source.currentRevision()).toBe(revision);
-      socket.emit('ephemeral', { type: 'execution-run-updated', sessionId: 'session-a', run });
+      socket.emit('ephemeral', { type: 'future-event', sessionId: 'session-a' });
+      socket.emit('ephemeral', {
+        type: 'execution-run-updated', sessionId: 'session-a',
+        run: { ...run, reviewProgress: { kind: 'scan', index: 1, total: 2, elapsedMs: 3 } },
+      });
       expect(source.currentRevision()).toBe(revision + 1);
     } finally {
       await source.close();

@@ -312,7 +312,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             });
             for (const terms of [undefined, { version: '2026-12-06' }] as const) {
                 const response = await create(terms);
-                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' } }]);
             }
             expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
             expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
@@ -356,7 +356,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
                     hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] },
             }), env: { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' } };
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'broker_operation_unavailable' });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' } });
         expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
     });
 
@@ -379,7 +379,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     ...(termsAcceptance ? { termsAcceptance } : {}) } });
             for (const terms of [undefined, { version: '2026-12-06' }] as const) {
                 const response = await update(terms);
-                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable', details: { reason: 'saved_secret_requires_encryption' } }]);
             }
             expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(1);
         } finally { vi.unstubAllEnvs(); await app.close(); }

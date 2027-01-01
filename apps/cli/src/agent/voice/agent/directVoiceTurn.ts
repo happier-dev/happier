@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { decodeVoiceAssistantActions, getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
@@ -5,15 +7,21 @@ import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution
 import type { GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { VoiceAgentError } from './voiceAgentTypes';
 
+type InterruptedResults = Readonly<{ effectId: string; results: unknown }>;
+
 export type DirectVoiceTurn = ((input: Readonly<{
   userText: string;
   prompt: string;
   firstEffectId?: string;
-  interruptedResults?: Readonly<{ effectId: string; results: unknown }>;
   images?: readonly ExecutionRunVoiceTurnImage[];
   signal: AbortSignal;
   onTextDelta?: (delta: string) => void;
-}>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{ imageDestination?: string }>;
+  onRejectedAttempt?: () => void;
+  onPromptCommitted?: () => void;
+}>) => Promise<Readonly<{ text: string; actions: VoiceAssistantAction[]; sentPreparedPrompt: boolean }>>) & Readonly<{
+  imageDestination?: string;
+  commitInterruptedResults?: (receipt: InterruptedResults) => void;
+}>;
 
 type PendingCall = Readonly<{ id: string; action: VoiceAssistantAction }>;
 
@@ -40,8 +48,12 @@ export function bindDirectVoiceTurn(
   const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
   const stream = createStreaming(tools);
   let pending: Readonly<{ firstEffectId?: string; calls: readonly PendingCall[] }> | undefined;
-  const send: DirectVoiceTurn = async ({ userText, prompt, firstEffectId, interruptedResults, signal, onTextDelta, images }) => {
-    let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
+  const send: DirectVoiceTurn = async ({
+    userText, prompt, firstEffectId, signal, onTextDelta, onRejectedAttempt, onPromptCommitted, images,
+  }) => {
+    let turn: Parameters<typeof stream>[0] = {
+      text: prompt, signal, onTextDelta, onPromptCommitted, ...(imageDestination ? { images } : {}),
+    };
     const payload = parseVoiceToolResultsFollowUp(userText);
     // A new Run never made the call these results answer; it reads them as text.
     if (payload !== null && pending) {
@@ -52,14 +64,10 @@ export function bindDirectVoiceTurn(
       const instruction = instructionLine < 0 ? undefined : lines.slice(instructionLine).join('\n').trimEnd();
       turn = { toolResults, followUpInstruction: instruction, signal, onTextDelta };
     } else {
-      // A receipt can be lost after the broker has taken these results. Only
-      // its still-open call may receive them, using the original call IDs.
-      if (pending && interruptedResults && pending.firstEffectId === interruptedResults.effectId) {
-        turn = { ...turn, priorToolResults: correlateToolResults(pending.calls, interruptedResults.results) };
-      }
       pending = undefined;
     }
     const sentPreparedPrompt = 'text' in turn;
+    const rejectedBatches: { calls: { name: string; args: unknown }[]; refusal: string }[] = [];
     while (true) {
       const result = await stream(turn).catch(error => {
         if (signal.aborted) pending = undefined;
@@ -74,12 +82,24 @@ export function bindDirectVoiceTurn(
           firstEffectId,
           calls: decoded.actions.map((action, index) => ({ id: result.toolCalls[index].id, action })),
         } : undefined;
-        return { text: result.text, actions: decoded.actions, sentPreparedPrompt };
+        const rejection = rejectedBatches.at(-1);
+        // A repaired call is read out from its Action's outcome.
+        const text = !rejection ? result.text : decoded.actions.length ? '' : result.text.trim() ? result.text : rejection.refusal;
+        if (rejection && text) onTextDelta?.(text);
+        return { text, actions: decoded.actions, sentPreparedPrompt };
       }
 
       // No Action of a refused answer reaches the App. Reply to every provider
       // call before allowing the model to send a repaired answer.
       pending = undefined;
+      onRejectedAttempt?.();
+      // Provider call IDs can change even when a repair repeats the same inputs.
+      const rejectedBatch = result.toolCalls.map(({ name, args }) => ({ name, args }));
+      if (rejectedBatches.some(previous => isDeepStrictEqual(rejectedBatch, previous.calls))) {
+        onTextDelta?.(decoded.assistantText);
+        return { text: decoded.assistantText, actions: decoded.actions, sentPreparedPrompt };
+      }
+      rejectedBatches.push({ calls: rejectedBatch, refusal: decoded.assistantText });
       const toolResults = result.toolCalls.map(({ id }, index) => ({
         id,
         output: JSON.stringify(decoded.callFailures[index] ?? {
@@ -87,8 +107,17 @@ export function bindDirectVoiceTurn(
           error: 'This call was not run because another call in this answer was invalid. Send it again if still needed.',
         }),
       }));
-      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal, onTextDelta };
+      // A repair already belongs to a rejected exchange. Speak its answer only after decoding it.
+      turn = { toolResults, followUpInstruction: repairInstruction, repair: true, signal };
     }
   };
-  return Object.assign(send, { imageDestination });
+  return Object.assign(send, {
+    imageDestination,
+    commitInterruptedResults(receipt: InterruptedResults) {
+      // Only the original provider call can consume the receipt.
+      if (!pending || pending.firstEffectId !== receipt.effectId) return;
+      stream.commitInterruptedResults?.(correlateToolResults(pending.calls, receipt.results));
+      pending = undefined;
+    },
+  });
 }

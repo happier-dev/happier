@@ -19,7 +19,7 @@ const reviewRound = { reviewId: 'review-integration', roundOrdinal: 1 };
 const selectedRun = { key: 'step-1-reviewer-1', ok: true, result: { runId: 'run-integration' } } as const;
 
 describe('happier session review start (integration)', () => {
-  const envKeys = ['HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_HOME_DIR', 'HAPPIER_ACTIONS_SETTINGS_V1'] as const;
+  const envKeys = ['HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_HOME_DIR'] as const;
   let envScope = createEnvKeyScope(envKeys);
   let server: Server | null = null;
   let happyHomeDir = '';

@@ -1,11 +1,10 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
-import tweetnacl from 'tweetnacl';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionDaemonDispatchRequestSchema, openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
@@ -93,9 +92,9 @@ it.each(['plain', 'dataKey', 'contentRoot'] as const)('keeps remote MCP content 
     if (mode === 'e2ee') await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: new Date(1) } });
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     await db.machine.create({ data: { id: machineId, accountId, installationId,
-      installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)),
+      installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)),
       metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'mcp-fixture', platform: 'linux', happyCliVersion: 'test' }) : 'opaque',
       ...(mode === 'plain' ? { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}), active: true,
       operationProtocolCapabilitiesRevision: 1,

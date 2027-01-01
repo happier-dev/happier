@@ -7,6 +7,7 @@ export type LazyDirectoryTreeEntry = Readonly<{
     sizeBytes?: number;
     modifiedMs?: number;
     source?: 'preview' | 'remote';
+    gitIgnored?: boolean;
 }>;
 
 export type LazyDirectoryTreeMetadata = Readonly<{
@@ -14,6 +15,7 @@ export type LazyDirectoryTreeMetadata = Readonly<{
     nextContinuation?: FilesystemDirectoryContinuation;
     loadedThrough?: FilesystemDirectoryContinuation;
     continuationError?: string;
+    gitIgnoreAvailable?: boolean;
 }>;
 
 export type LazyDirectoryTreeLoadResult =

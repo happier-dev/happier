@@ -52,7 +52,7 @@ it.each([
 ] as const)('opens a $kind shell and discloses only its own admitted rights ($personShell)', async ({ kind, personShell, authority }) => {
     const machine = createMachineFixture({ id: `sheet-${kind}`, active: true, activeAt: Date.now() });
     const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'sheet-owner', machine }),
-        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
     const serverUrl = `https://sheet-${kind}.test`;
     const serverIdentityId = `srv_sheet_${kind}`;
     let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>> | undefined;

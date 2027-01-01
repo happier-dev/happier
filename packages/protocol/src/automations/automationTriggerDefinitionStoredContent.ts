@@ -41,9 +41,10 @@ import {
 export const AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1 =
   'automation_trigger_definition' as const;
 
-/** The private-content owner distinguishes matching Actions from reference-only consent. */
-export function automationTriggerHasPrivateDefinitionV1(trigger: Readonly<{ kind: string; consentFor?: unknown }>): boolean {
-  return trigger.kind === 'sessionLifecycle' || trigger.kind === 'pluginEvent' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed'
+/** The private-content owner excludes reference-only consent and Home check routing. */
+export function automationTriggerHasPrivateDefinitionV1(trigger: Readonly<{ kind: string; consentFor?: unknown; homeViewCheck?: unknown }>): boolean {
+  return trigger.kind === 'sessionLifecycle' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed'
+    || trigger.kind === 'pluginEvent' && trigger.homeViewCheck === undefined
     || trigger.kind === 'action' && trigger.consentFor === undefined;
 }
 
@@ -102,6 +103,7 @@ export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
   binding: Extract<AutomationTriggerDefinitionBindingV1, { triggerKind: 'pluginEvent' }>;
   trigger: AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>;
   deploymentPreview?: AutomationEventTriggerDefinitionStoredPayloadV1['deploymentPreview'];
+  enrollPrivateVerifier?: boolean;
   seal: (params: Readonly<{
     binding: Extract<AutomationTriggerDefinitionBindingV1, { triggerKind: 'pluginEvent' }>;
     definition: AutomationEventTriggerDefinitionStoredPayloadV1;
@@ -119,7 +121,10 @@ export function sealAutomationPluginEventTriggerInputV1(params: Readonly<{
     sourceSelectorId: params.binding.sourceSelectorId,
     sourceContractVersion: definition.sourceContractVersion,
     observationTransport: definition.observationTransport,
-    ...(managedSource ? { managedSep3415Webhook: { sourceInstanceId: buildSep3415EventSourceInstanceIdV1(managedSource) } } : {}),
+    ...(managedSource ? { managedSep3415Webhook: {
+      sourceInstanceId: buildSep3415EventSourceInstanceIdV1(managedSource),
+      ...(params.enrollPrivateVerifier ? { enrollPrivateVerifier: true as const } : {}),
+    } } : {}),
     triggerDefinitionEnvelope: params.seal({ binding: params.binding, definition: storedDefinition }),
   };
 }
@@ -144,7 +149,7 @@ export type AutomationTriggerDefinitionStoredContentOpenFailureV1 =
   | Readonly<{ kind: 'bindingMismatch' }>;
 
 export type AutomationTriggerDefinitionStoredContentOpenResultV1 =
-  | Readonly<{ kind: 'available'; definition: PluginJsonValueV2 }>
+  | Readonly<{ kind: 'available'; definition: PluginJsonValueV2; requiresSep3415WebhookSigner?: true }>
   | AutomationTriggerDefinitionStoredContentOpenFailureV1;
 
 export type AutomationTriggerDefinitionStoredContentOuterValidationV1 =
@@ -179,15 +184,51 @@ function sameBinding(
       && left.sourceSelectorId === right.sourceSelectorId));
 }
 
+function projectReadableDefinition(
+  binding: AutomationTriggerDefinitionBindingV1,
+  definition: PluginJsonValueV2,
+): PluginJsonValueV2 {
+  if (binding.triggerKind !== 'pluginEvent' || definition === null || typeof definition !== 'object'
+    || Array.isArray(definition) || !('sep3415WebhookSigningSecret' in definition)) return definition;
+  const { sep3415WebhookSigningSecret: _secret, ...readable } = definition;
+  return readable;
+}
+
+/** Applies the definition reader's projection after an Account history opener has opened its wrapper. */
+export function projectAutomationTriggerDefinitionStoredPayloadForReadV1(payload: unknown): unknown {
+  const parsed = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(payload);
+  if (!parsed.success) return null;
+  const definition = projectReadableDefinition(parsed.data.binding, parsed.data.definition);
+  return definition === parsed.data.definition ? payload : { ...parsed.data, definition };
+}
+
 /** Projects the private definition from a payload already opened by an Account content reader. */
 export function readAutomationTriggerDefinitionStoredPayloadV1(params: Readonly<{
   binding: AutomationTriggerDefinitionBindingV1;
   payload: unknown;
 }>): Exclude<AutomationTriggerDefinitionStoredContentOpenResultV1, Readonly<{ kind: 'materialUnavailable' | 'modeMismatch' }>> {
-  const payload = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(params.payload);
+  return readBoundPayload(params.binding, params.payload);
+}
+
+type Sep3415WebhookSigningSecretAccess = 'appSaveAndEnrollment' | 'machineSubscribe' | 'saveWithoutSigner' | 'disableAndReseal';
+
+function readBoundPayload(
+  binding: AutomationTriggerDefinitionBindingV1,
+  raw: unknown,
+  signingSecretFor?: Sep3415WebhookSigningSecretAccess,
+): ReturnType<typeof readAutomationTriggerDefinitionStoredPayloadV1> {
+  const payload = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(raw);
   if (!payload.success) return { kind: 'contentInvalid' };
-  if (!sameBinding(payload.data.binding, params.binding)) return { kind: 'bindingMismatch' };
-  return { kind: 'available', definition: payload.data.definition };
+  if (!sameBinding(payload.data.binding, binding)) return { kind: 'bindingMismatch' };
+  const stored = payload.data.definition;
+  if (signingSecretFor === 'appSaveAndEnrollment' || signingSecretFor === 'machineSubscribe'
+    || signingSecretFor === 'disableAndReseal') {
+    return { kind: 'available', definition: stored };
+  }
+  const definition = projectReadableDefinition(binding, stored);
+  return { kind: 'available', definition,
+    ...(signingSecretFor === 'saveWithoutSigner' && definition !== stored ? { requiresSep3415WebhookSigner: true } : {}),
+  };
 }
 
 /**
@@ -231,6 +272,7 @@ export function validateAutomationTriggerDefinitionStoredEnvelopeOuterForModeV1(
   }
   const payload = readAutomationTriggerDefinitionStoredPayloadV1({ binding: binding.data, payload: envelope.data.v });
   if (payload.kind !== 'available') return payload;
+  if (projectAutomationTriggerDefinitionStoredPayloadForReadV1(envelope.data.v) !== envelope.data.v) return { kind: 'contentInvalid' };
   return { kind: 'available', envelope: envelope.data };
 }
 
@@ -244,7 +286,9 @@ export function sealAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
     definition: params.definition,
   });
   if (params.mode === 'plain') {
-    return AutomationStoredContentEnvelopeV1Schema.parse({ t: 'plain', v: payload });
+    return AutomationStoredContentEnvelopeV1Schema.parse({ t: 'plain', v: {
+      ...payload, definition: projectReadableDefinition(payload.binding, payload.definition),
+    } });
   }
   return AutomationStoredContentEnvelopeV1Schema.parse({
     t: 'encrypted',
@@ -268,6 +312,7 @@ export function openAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
   envelope: unknown;
   material?: AccountScopedContentCryptoMaterial;
   predecessorHistory?: RecoverySelectedResealHistory;
+  sep3415WebhookSigningSecretFor?: Sep3415WebhookSigningSecretAccess;
 }>): AutomationTriggerDefinitionStoredContentOpenResultV1 {
   const binding = AutomationTriggerDefinitionBindingV1Schema.safeParse(params.binding);
   if (!binding.success) return { kind: 'contentInvalid' };
@@ -292,5 +337,5 @@ export function openAutomationTriggerDefinitionStoredEnvelopeV1(params: Readonly
     if (!opened) return { kind: 'contentInvalid' };
     rawPayload = opened.value;
   }
-  return readAutomationTriggerDefinitionStoredPayloadV1({ binding: binding.data, payload: rawPayload });
+  return readBoundPayload(binding.data, rawPayload, params.mode === 'e2ee' ? params.sep3415WebhookSigningSecretFor : undefined);
 }

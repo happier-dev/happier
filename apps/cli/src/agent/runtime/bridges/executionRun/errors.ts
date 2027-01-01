@@ -1,11 +1,13 @@
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { logger } from '@/ui/logger';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import type { ConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/types';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { CONNECTED_ACCOUNT_NOT_LENDABLE } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { describeToolPermissionRefusalV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
 import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -32,10 +34,9 @@ import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
-/** Publish the preparation refusal with its closed cause before Run creation. */
-/** The accounts a Run was opened with aren't the ones it would get now. */
-export const EXECUTION_RUN_ACCOUNTS_CHANGED = 'execution_run_connected_service_generation_refresh_required';
+export { EXECUTION_RUN_ACCOUNTS_CHANGED } from '@/daemon/connectedServices/runs/materializeContract';
 
+/** Publish the preparation refusal with its closed cause before Run creation. */
 export function markExecutionRunStartPreparationFailure(
   error: unknown,
   fallbackCode: 'execution_run_contribution_snapshot_unavailable' | 'execution_run_profile_preparation_failed',
@@ -221,11 +222,21 @@ export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1
   return parsed.success ? parsed.data : undefined;
 }
 
-function readExecutionRunFailureCause(error: unknown, providerError?: ProviderErrorV1) {
+function readExecutionRunFailureCause(
+  error: unknown,
+  providerError?: ProviderErrorV1,
+  issue?: NonNullable<ExecutionRunState['error']>['runtimeIssueV1'],
+) {
+  const nativeCause = issue?.failureCause?.actionCause;
+  // A native Run can fail inside a generic Agent stream error. Publish the folder refusal
+  // on the Run before the runtime issue is reduced to server-visible metadata.
+  const workspaceRefusal = nativeCause?.phase === 'project.launch' && 'nativeErrorReason' in nativeCause
+    && nativeCause.nativeErrorReason === 'outside_root' ? nativeCause : undefined;
   return ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
       ? error.failureCause : undefined).data
     ?? providerError?.failureCause
-    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined);
+    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined)
+    ?? workspaceRefusal;
 }
 
 export function readTeamCredentialRefusal(error: unknown) {
@@ -277,11 +288,15 @@ export function projectExecutionRunError(
     failureCause: { ...metadataIssue.failureCause, providerErrorMessage: native.reason },
   } : metadataIssue;
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(error);
-  const reason = readTeamCredentialRefusal(error)?.reason ?? readExecutionRunContextRefusalReason(error);
+  const teamCredentialRefusal = readTeamCredentialRefusal(error);
+  const reason = teamCredentialRefusal?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
-  const cause = readExecutionRunFailureCause(error, providerError);
+  const cause = readExecutionRunFailureCause(error, providerError, issue);
   const defaultInputRefusal = context?.inputRejected ? INPUT_REFUSED_PREVIEW : undefined;
-  const published = runtimeIssueV1?.sanitizedPreview ?? defaultInputRefusal;
+  const teamModelPolicyRefusal = teamCredentialRefusal?.reason === 'model_not_allowed'
+    ? describeTeamCredentialRefusal(teamCredentialRefusal.code, teamCredentialRefusal)
+    : undefined;
+  const published = teamModelPolicyRefusal ?? runtimeIssueV1?.sanitizedPreview ?? defaultInputRefusal;
   const message = native?.line ?? published
     ?? (runtimeIssueV1 ? 'Execution failed' : readExecutionRunErrorMessage(error));
   // Machine Action responses omit prose. Carry the default refusal through the existing public reason leaf.
@@ -299,7 +314,10 @@ export function projectExecutionRunError(
   const code = ownCode === 'provider_endpoint_auth_required' && runtimeIssueV1?.source === 'auth_error'
     ? SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT : ownCode;
   const finiteCommandFailure = readExecutionRunFiniteCommandFailure(ownCode, error);
+  const poolName = ownCode === CONNECTED_ACCOUNT_NOT_LENDABLE && error && typeof error === 'object'
+    && 'poolName' in error && typeof error.poolName === 'string' ? redactTranscriptSecrets(error.poolName) : undefined;
   return { code, message,
+    ...(poolName ? { poolName } : {}),
     ...(finiteCommandFailure ? { finiteCommandFailure } : {}),
     ...(uxDiagnostic ? { uxDiagnostic } : {}),
     ...(reason ? { details: { reason } } : {}),
@@ -361,7 +379,7 @@ export function sanitizeExecutionRunError(
   const providerError = readExecutionRunProviderRefusal(error);
   const safeProviderError = providerError
     ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
-  const failureCause = readExecutionRunFailureCause(error, providerError);
+  const failureCause = readExecutionRunFailureCause(error, providerError, runtimeIssueV1);
   const safeFailureCause = failureCause
     ? ActionFailureCauseV1Schema.safeParse(redactPluginInvocationResultData(failureCause, sanitize)).data : undefined;
   const startupDetails = readAgentStartupFailureDetails(error);

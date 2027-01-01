@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createMachinePool } from '@/app/machines/pools/machinePoolService';
 import { registerMachinePoolRoutes } from '@/app/api/routes/machines/pools/registerMachinePoolRoutes';
 import { selectMachinePoolCandidate, deriveLocalRepositoryMachineIdsForRepositoryV1 } from '@happier-dev/protocol/machines/pools/machinePoolPlacement';
@@ -74,7 +76,6 @@ import {
   ExternalActionRequestEnvelopeV1Schema,
   bindExternalActionExecutionAuthorizationHttpPathV1,
   encodeExternalActionResolvedTargetV1,
-  signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -101,6 +102,7 @@ import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccou
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
+import { bindArtifactRevisionAcceptHttpRequestV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { materializePluginCollectionContractsFromManifestTx } from '@/app/plugins/data/collections/contracts';
@@ -168,10 +170,10 @@ afterAll(async () => {
 describe('signed Account Action transport purpose', () => {
   it('lets Document Actions open the current revision under their admitted root', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -209,12 +211,12 @@ describe('signed Account Action transport purpose', () => {
     process.env.HAPPIER_FEATURE_MACHINES_POOLS__ENABLED = '1';
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
     const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const signer = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: signer.id,
       principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     const workers = await Promise.all(['cold', 'warm'].map(() => db.machine.create({ data: {
@@ -304,10 +306,10 @@ describe('signed Account Action transport purpose', () => {
     'lets %s prepare an authored private label with the requester Account', async actionId => {
       const account = await db.account.create({ data: { encryptionMode: 'plain' } });
       const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const installationId = crypto.randomUUID();
       const machine = await db.machine.create({ data: {
-        id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -339,10 +341,10 @@ describe('signed Account Action transport purpose', () => {
   it('creates a personal Saved Secret with its signed effect and refuses direct or expanded authority', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const otherAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -398,10 +400,10 @@ describe('signed Account Action transport purpose', () => {
   it('settles the Saved Secret deletion effect under its original scoped Action credential', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -473,10 +475,10 @@ describe('signed Account Action transport purpose', () => {
         return other;
       }));
       const custodian = computer === 'own' ? account : stranger!;
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const installationId = crypto.randomUUID();
       const machine = await db.machine.create({ data: {
-        id: crypto.randomUUID(), accountId: custodian.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: crypto.randomUUID(), accountId: custodian.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -665,10 +667,10 @@ describe('signed Account Action transport purpose', () => {
 
   it.each(['full', 'machine-scoped'] as const)('limits an admitted %s PAT Board Digest to its native Artifact and render effects', async (scope) => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -749,10 +751,10 @@ describe('signed Account Action transport purpose', () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const other = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installMachine = async (accountId: string) => {
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const installationId = crypto.randomUUID();
       const machine = await db.machine.create({ data: {
-        id: crypto.randomUUID(), accountId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: crypto.randomUUID(), accountId, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -835,10 +837,10 @@ describe('signed Account Action transport purpose', () => {
   it('spends an admitted Crew root only on its own Artifact calls, and only on stored Crews', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const other = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -980,10 +982,10 @@ describe('signed Account Action transport purpose', () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const other = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installMachine = async (accountId: string) => {
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const installationId = crypto.randomUUID();
       const machine = await db.machine.create({ data: {
-        id: crypto.randomUUID(), accountId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: crypto.randomUUID(), accountId, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1041,10 +1043,10 @@ describe('signed Account Action transport purpose', () => {
 
   it('reopens the saved Account MCP catalog for its admitted Agent Session read', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/agent', happyHomeDir: '/home/agent/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1116,10 +1118,10 @@ describe('signed Account Action transport purpose', () => {
 
   it('settles the approved Hosted Remove effect under its original scoped Action credential', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1201,10 +1203,10 @@ describe('signed Account Action transport purpose', () => {
 
   it('scopes signed Workflow Project Trust reads and grants to their admitted Home and authority', async () => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      id: crypto.randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1284,7 +1286,7 @@ describe('signed Account Action transport purpose', () => {
       const foreign = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: otherId, decision: 'approve' });
       const unclaimed = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: unclaimedId, decision: 'approve' });
       const withdrawal = { ...reviewed, content: null };
-      const wrongSigner = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed), tweetnacl.sign.keyPair().secretKey);
+      const wrongSigner = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed), installationKeyPairFixture().secretKey);
       expect(wrongSigner.statusCode).toBe(401);
       expect(wrongSigner.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
       for (const denied of [
@@ -1322,14 +1324,14 @@ describe('signed Account Action transport purpose', () => {
   it('admits only signed History root requests and keeps Session record access requester-scoped', async () => {
     const requester = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'e2ee' } });
     const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: custodian.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
       principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
@@ -1435,13 +1437,13 @@ describe('signed Account Action transport purpose', () => {
     const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const owner = await createAccount();
     const guest = await createAccount();
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: owner.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
       principal: { kind: 'account', accountId: guest.id }, level: 'view' }));
@@ -1466,7 +1468,7 @@ describe('signed Account Action transport purpose', () => {
     registerAccountSessionsSignOutEverywhereRoute(app);
     artifactsRoutes(app);
     const signedRequest = async (actionId: string, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>,
-      caller: Readonly<{ account: typeof guest; session: typeof session; sender?: string }> = { account: guest, session }) => {
+      caller: Readonly<{ account: typeof guest; session: typeof session; sender?: string }> = { account: guest, session }, signedBody = body) => {
       const requestId = crypto.randomUUID();
       const installationId = machine.installationId!;
       const target = { kind: 'machine', machineId: machine.id } as const;
@@ -1485,7 +1487,7 @@ describe('signed Account Action transport purpose', () => {
         [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
         [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
         [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
-          effectActionId: actionId, target, installationId, requestId, method, path, body, privateKey: keys.secretKey }),
+          effectActionId: actionId, target, installationId, requestId, method, path, body: signedBody, privateKey: keys.secretKey }),
       } });
     };
     const signedPost = (actionId: string, path: string, body: Record<string, unknown>) => signedRequest(actionId, 'POST', path, body);
@@ -1571,6 +1573,34 @@ describe('signed Account Action transport purpose', () => {
     } finally { await app.close(); }
   });
 
+  it.each(['person', 'session', 'workflowRun'] as const)('accepts a document version for a signed %s caller on another person\'s Machine', async kind => {
+    const { app, guest, signedRequest } = await createForeignMachineSecurityMutationFixture();
+    const artifactId = crypto.randomUUID();
+    const callerId = crypto.randomUUID();
+    const actor = kind === 'session' ? { kind, sessionId: callerId } as const : kind === 'workflowRun' ? { kind, runId: callerId } as const : undefined;
+    try {
+      const created = await signedRequest('artifact.create', 'POST', '/v1/artifacts', { id: artifactId, kind: deriveArtifactStoredKindV1({ kind: 'doc' }),
+        header: encodePlainArtifactStoredContent({ kind: 'doc', title: 'Note' }), body: encodePlainArtifactStoredContent({ body: 'hello' }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+      expect(created.statusCode, created.body).toBe(200);
+      const input = { artifactId, bodyVersion: 1 };
+      const { path, body: bound } = bindArtifactRevisionAcceptHttpRequestV1(input, actor);
+      const body = bound as Record<string, unknown>;
+      const accept = (sent: Record<string, unknown>, signed = sent) =>
+        signedRequest('artifact.revisions.accept', 'POST', path, sent, undefined, signed);
+      const refusedBodies = [
+        await accept({ ...input, actor: { kind: 'session', sessionId: 'unsigned' } }, body),
+        await accept({ ...body, extra: true }),
+      ];
+      expect(refusedBodies.map(response => response.statusCode)).toEqual([401, 400]);
+      expect(await db.artifactRevisionAcceptance.count({ where: { artifactId } })).toBe(0);
+      const accepted = await accept(body);
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(await db.artifactRevisionAcceptance.findFirstOrThrow({ where: { artifactId } }))
+        .toMatchObject({ bodyVersion: 1, acceptedBy: guest.id, actorKind: kind, actorId: actor ? callerId : null });
+    } finally { await app.close(); }
+  });
+
   it('applies signed approval profile changes to the Session requester on a foreign Machine', async () => {
     const { app, guest, ownerToken, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
@@ -1602,7 +1632,7 @@ describe('signed Account Action transport purpose', () => {
     const { app, owner, guest, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
       const tokens = (accountId: string) => db.accountApiToken.count({ where: { accountId } });
-      await makeToken(guest.id);
+      const guestToken = await makeToken(guest.id);
       // 7dcd86cde7f: signing out everywhere takes the person's own App sign-in.
       const signOut = await signedPost('account.sessions.signOutEverywhere', ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, { revokeApiTokens: true });
       expect(signOut.statusCode, signOut.body).toBe(403);
@@ -1610,7 +1640,7 @@ describe('signed Account Action transport purpose', () => {
       expect(await tokens(guest.id)).toBe(1);
       const revoked = await signedPost('account.apiTokens.revokeAll', ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, {});
       expect(revoked.statusCode, revoked.body).toBe(200);
-      expect(revoked.json()).toEqual({ revokedCount: 1 });
+      expect(revoked.json()).toEqual({ revokedCount: 1, revokedTokenIds: [guestToken.tokenId] });
       expect(await tokens(guest.id)).toBe(0);
       expect(await tokens(owner.id)).toBe(1);
     } finally { await app.close(); }
@@ -1623,13 +1653,13 @@ describe('signed Account Action transport purpose', () => {
     const otherKey = { ...key, id: crypto.randomUUID() };
     const createRequester = async () => {
       const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-      const signer = tweetnacl.sign.keyPair();
+      const signer = installationKeyPairFixture();
       const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(signer.publicKey),
+        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(signer.publicKey),
       } });
       return { account, machine, signer, token: await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }) };
     };
@@ -1721,13 +1751,13 @@ describe('signed Account Action transport purpose', () => {
   it('refuses a Can-use member Archive carrier before disclosing credentials and retains custodian Archive', async () => {
     const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const member = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: owner.id,
       metadata: encodePlainMachineStoredContent({ host: 'owner', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id,
       accountId: member.id, accessLevel: 'view', createdByAccountId: owner.id } });
@@ -1772,13 +1802,13 @@ describe('signed Account Action transport purpose', () => {
 
   it.each(Object.entries(collectionIds))('confines Collection %s to its native sharing phases', async (operation, actionId) => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: account.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const homeId = await getOrCreateServerIdentityId();
     const ref = { pluginId: 'example.documents', collectionId: 'documents', schemaVersion: 1, contractDigest: 'a'.repeat(43) };
@@ -1857,13 +1887,13 @@ describe('signed Account Action transport purpose', () => {
       const account = await db.account.findUniqueOrThrow({ where: { id: created.id } });
       const custodian = options.foreignCustodian
         ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: custodian.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       } });
       if (custodian.id !== account.id) {
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
@@ -2656,12 +2686,12 @@ describe('signed Account Action transport purpose', () => {
     { actionId: 'session.spawn_new', hasProject: false, signedAccount: true },
   ] as const)('confines $actionId defaults reads with Project=$hasProject and signedAccount=$signedAccount', async ({ actionId, hasProject, signedAccount }) => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: account.id, metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux',
         happyCliVersion: 'test', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
       metadataVersion: 1, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const homeId = await getOrCreateServerIdentityId();
     const sourceId = crypto.randomUUID();
@@ -2702,14 +2732,14 @@ describe('signed Account Action transport purpose', () => {
 
   it('admits single workspace-ref project-rows/read under deployments.deploy and refuses broader keys, authoring sessions, wrong serverId, and deployments.teardown', async () => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: account.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
       metadataVersion: 1, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
       daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(),
-      installationPublicKey: new Uint8Array(keys.publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const homeId = await getOrCreateServerIdentityId();
     const workspaceId = crypto.randomUUID();
@@ -2764,14 +2794,14 @@ describe('signed Account Action transport purpose', () => {
   it.each(['teams.groups.create', 'teams.credentials.update', 'teams.credentials.externalKeys.create'] as const)(
     'prepares an authored label under the signed %s purpose', async actionId => {
       const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
         metadataVersion: 1, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(keys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       } });
       const teamId = 'team';
       const id = crypto.randomUUID();
@@ -2804,12 +2834,12 @@ describe('signed Account Action transport purpose', () => {
 
   it('confines demanded defaults to the selected row, Source and Team and refuses mutation', async () => {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: account.id, metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux',
         happyCliVersion: 'test', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
       metadataVersion: 1, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      daemonState: null, daemonStateVersion: 0, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     const homeId = await getOrCreateServerIdentityId();
     const input = { projectRef: { serverId: homeId, projectKey: 'selected' }, sourceRef: { serverId: homeId, sourceId: 'selected-source' }, primaryTeamId: 'selected-team' };
@@ -2857,7 +2887,7 @@ describe('signed Account Action transport purpose', () => {
     const account = await db.account.create({
       data: { publicKey: null, encryptionMode: 'plain' },
     });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({
       data: {
         id: crypto.randomUUID(),
@@ -2877,7 +2907,7 @@ describe('signed Account Action transport purpose', () => {
         daemonState: null,
         daemonStateVersion: 0,
         installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(keys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       },
     });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
@@ -2991,14 +3021,14 @@ describe('signed Account Action transport purpose', () => {
     const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     await inTx(tx => writeAccountPlanStateInTx(tx, custodian.id, { plan: 'plus', planSource: 'polar',
       planEndsAt: new Date(Date.now() + 30 * 86_400_000), planRenews: true }));
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: custodian.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+      installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     } });
     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
       principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
@@ -3071,8 +3101,8 @@ describe('signed Account Action transport purpose', () => {
   it('admits signed Pending reset-start, coverage batches and quota refresh for the Session requester only', async () => {
     const source = { bindingKind: 'account', ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai' }, accountId: 'account' } } as const;
     const sibling = { ...source, ref: { ...source.ref, accountId: 'not-connected' } } as const;
-    const plainMachine = (accountId: string, installationPublicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey)) => db.machine.create({ data: {
-      id: crypto.randomUUID(), accountId, installationId: crypto.randomUUID(), installationPublicKey,
+    const plainMachine = (accountId: string, installationMlDsa65PublicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey)) => db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId, installationId: crypto.randomUUID(), installationMlDsa65PublicKey,
       metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -3084,7 +3114,7 @@ describe('signed Account Action transport purpose', () => {
     const requester = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
     await createRecord(custodian.id, recordIds.custodian);
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await plainMachine(custodian.id, new Uint8Array(keys.publicKey));
     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
       principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });

@@ -218,7 +218,7 @@ describe('buildWorktreeSelectionListSteps', () => {
         activate(requireSuggestedNameRow(nameStep));
 
         expect(currentReuseSelections).toEqual([{ worktreePath: '/repo/.worktrees/feature', branch: 'feature' }]);
-        expect(currentCreateSelections).toEqual([{ baseRef: 'feature', sourceKind: 'local', name: 'current-name' }]);
+        expect(currentCreateSelections).toEqual([{ baseRef: 'feature', sourceKind: 'local', name: 'current-name', automatic: true }]);
         expect(retiredSelections).toEqual([]);
     });
 
@@ -669,6 +669,7 @@ describe('buildWorktreeSelectionListSteps', () => {
             baseRef: 'feature/new',
             sourceKind: 'local',
             name: WORKTREE_NAME_SUGGESTION,
+            automatic: true,
         });
 
         // The suggested-name row commits the suggestion directly (mobile/tap path).
@@ -678,6 +679,7 @@ describe('buildWorktreeSelectionListSteps', () => {
             baseRef: 'feature/new',
             sourceKind: 'local',
             name: WORKTREE_NAME_SUGGESTION,
+            automatic: true,
         });
     });
 

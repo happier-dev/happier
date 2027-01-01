@@ -10,6 +10,9 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { readVoiceConversationMemory, voiceConversationMemoryKey } from '@/voice/persistence/voiceTranscriptMemory';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
@@ -123,6 +126,7 @@ describe('ensureVoiceConversationBindingResolution', () => {
     sessionDetailReads = [];
     sessionListReads = [];
     const purposes = createConnectedPurposeCatalogHttpBoundary();
+    const kv = createAccountKvHttpFixture();
     network.setRpcAckResponder(async request => {
       if (request.method === 'session.agentRealtime.inspect')
         return { ok: true, result: { ok: true, status: 'available', transport: 'webrtc' } };
@@ -135,6 +139,8 @@ describe('ensureVoiceConversationBindingResolution', () => {
       throw new Error(`Unexpected daemon effect: ${request.method}`);
     });
     const request = createSessionReadBatchFetchBoundary(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> => {
+      const memoryResponse = await kv.handleFetch(String(input), init);
+      if (memoryResponse) return memoryResponse;
       const purposeResponse = await purposes.handle(input, init);
       if (purposeResponse) return purposeResponse;
       const path = new URL(String(input)).pathname;
@@ -367,6 +373,45 @@ describe('ensureVoiceConversationBindingResolution', () => {
     expect(binding).toMatchObject({ conversationSessionAddress: address('voice-root-s1'), targetSessionAddress: address('s1') });
     // What this device already knows doesn't wait for the Home's list.
     expect(sessionListReads.length > 0).toBe(!stored);
+  });
+
+  it('starts the older explicitly continued conversation after a cold reload without a spoken turn', async () => {
+    const older = carrier('voice-home', undefined, 'machine-1', 100);
+    const newer = carrier('newer-voice-home', undefined, 'machine-1', 500);
+    for (const [session, at] of [[older, 100], [newer, 500]] as const) {
+      metadata.replaceSession(session.id, createPlainSessionCurrentProjectionRecordFixture({
+        id: session.id, createdAt: at, updatedAt: at, active: true,
+        metadataVersion: 1, metadata: session.metadata!,
+      }));
+    }
+    await reloadPage(false);
+    const continued = await voiceSessionBindingManager.ensureBound({
+      adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+      requestedTargetSessionId: null, requestedTargetServerId: connection.home.id,
+      conversationSelection: { kind: 'continue', conversationSessionAddress: address(older.id) },
+    });
+    expect(continued?.conversationSessionAddress).toEqual(address(older.id));
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    const key = voiceConversationMemoryKey({ kind: 'voice_home' }, 'machine-1');
+    if (!lifetime || !key) throw new Error('Expected persistent Voice on the selected Machine');
+    await vi.waitFor(async () => {
+      const observed = await readVoiceConversationMemory(lifetime, new AbortController().signal);
+      expect(observed.memory.lastConversationIds?.[key]).toBe(older.id);
+    });
+
+    await reloadPage(false);
+    const { readVoiceConversationHistory } = await import('@/voice/history/voiceConversationHistory');
+    await sync.refreshSessions();
+    const sorted = readVoiceConversationHistory(storage.getState(), { serverId: connection.home.id, nativeCarrierOnly: true })
+      .conversations.filter(row => row.address.sessionId === older.id || row.address.sessionId === newer.id);
+    expect(sorted.map(row => row.address.sessionId)).toEqual([newer.id, older.id]);
+    await reloadPage(false);
+
+    const started = await voiceSessionBindingManager.ensureBound({
+      adapterId: 'local_conversation', controlSessionId: '__voice_agent__',
+      requestedTargetSessionId: null, requestedTargetServerId: connection.home.id,
+    });
+    expect(started?.conversationSessionAddress).toEqual(address(older.id));
   });
 
   it('finds an end-to-end encrypted conversation on its Machine when its row was never on screen', async () => {

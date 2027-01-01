@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -5,9 +6,11 @@ import type { ActionExecutorContext, ActionPrepareResult } from '@happier-dev/pr
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/servers/sessionSelectionV1';
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
@@ -17,12 +20,15 @@ import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/res
 import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { SessionSecretGrantErrorV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, readRestrictedSpawnTeamSelectionV1, verifyRestrictedSpawnSessionRecipientV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readAuthoredSessionModelSelection, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readWorkflowLentBrokeredModelReferenceV1, readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, readWorkflowStepAccountsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1, sealWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -33,32 +39,86 @@ import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAu
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
 import { encodeRequesterCredentials, type StoredCredentials } from '@/persistence';
+import { refuseStartAgentV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
-import { deriveHeldWorkflowStepSessionId, readHeldWorkflowStartEnvironments, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
+import { deriveHeldWorkflowStepSessionId, readHeldWorkflowStartEnvironments, refreshHeldWorkflowStepPools, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import type { PressedWorkflowRunAdmission } from './heldWorkflowAction';
-import { WorkflowSessionCompositionError } from './workflowConversation';
+import { retainWorkflowStepPoolChoices, WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
 
 type StepAdmission = NonNullable<Parameters<WorkflowSessionStartup>[0]['actionAdmission']>;
+
+type WorkflowStepTeamModelPick = NonNullable<Parameters<typeof publishRestrictedSpawnSessionV1>[0]['teamCredentialBindings']>[number];
+
+function throwStepSignInFailure(failure: ActionExecuteFailure): never {
+  throw new WorkflowSessionCompositionError(failure.errorCode, failure.error, undefined, undefined, undefined, failure.failureCause);
+}
+
+function prepareWorkflowStepSignIn(
+  signIns: Parameters<typeof refreshHeldWorkflowStepPools>[1],
+  start: StepAdmission['input'],
+) {
+  const authoredModel = readAuthoredSessionModelSelection(start);
+  const requestedAccounts = readWorkflowStepAccountsV1(start, signIns);
+  const projected = projectWorkflowStepPoolSignInV1(signIns, {
+    agentTarget: start.agentTarget,
+    connectedServices: requestedAccounts,
+    modelRef: authoredModel?.ref,
+  });
+  if (!projected.ok) throwStepSignInFailure(projected);
+  const { teamCredentialModel, poolName } = projected;
+  const connectedServices = projected.connectedServices ?? undefined;
+  let modelSelection = start.modelSelection;
+  if (teamCredentialModel) {
+    const { kind: _kind, ...teamModelRef } = teamCredentialModel;
+    modelSelection = { v: 2, updatedAt: authoredModel?.updatedAt ?? 0, ref: { ...teamModelRef, source: 'team_resource' } };
+  }
+  const selection = { connectedServices, teamCredentialBindings: start.teamCredentialBindings, modelSelection };
+  const teamModel = readTeamCredentialProviderModelSelection(selection);
+  const teamModelPick = readRestrictedSpawnTeamSelectionV1(selection)?.find(({ pick }) => pick.slot.kind === 'provider_model')?.pick;
+  const retainedConnectedServices = retainWorkflowStepPoolChoices(requestedAccounts, projected.connectedServices,
+    projected.sharedPoolServiceId) ?? undefined;
+  return { connectedServices, retainedConnectedServices, modelSelection, poolName, teamModel, teamModelPick };
+}
+
+function describeUnavailableStepTeamModel(modelId: string): string {
+  return `The Team model “${modelId}” is unavailable for this step.`;
+}
+
+function requireWorkflowStepTeamSignIn(
+  { poolName, teamModel, teamModelPick }: ReturnType<typeof prepareWorkflowStepSignIn>,
+  carriesRequesterSignIn: boolean,
+): void {
+  if (teamModel && (!carriesRequesterSignIn || teamModelPick?.deliveryMode !== 'brokered')) {
+    const errorCode = 'team_credential_provider_binding_unavailable';
+    throwStepSignInFailure(poolName
+      ? nameSharedPoolStartFailureV1(poolName, { ok: false, errorCode, error: errorCode, effectAttempted: false })
+      : { ok: false, errorCode, error: describeUnavailableStepTeamModel(teamModel.modelId), effectAttempted: false });
+  }
+}
 
 function prepareWorkflowStepSessionPublication(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   installation: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0]['installation'];
   selected: readonly RestrictedSpawnSelectedGrantV1[];
+  teamModelPick?: WorkflowStepTeamModelPick;
+  poolName?: string;
   encodedSessionKey?: string;
   managedId?: string | undefined;
   enrolled: boolean;
   run: Pick<Parameters<typeof prepareHeldWorkflowSessionStart>[0], 'credentials' | 'isCurrent' | 'signal' | 'serverHttpBaseUrl'>;
 }>) {
-  const { authorization, authority, installation, selected, encodedSessionKey, managedId, enrolled, run } = input;
+  const { authorization, authority, installation, selected, teamModelPick, poolName, encodedSessionKey, managedId, enrolled, run } = input;
   const { credentials: { token }, signal, serverHttpBaseUrl } = run;
   return async (sessionId: string): Promise<void> => {
     const dataKey = encodedSessionKey === undefined ? undefined : decodeBase64(encodedSessionKey);
@@ -79,9 +139,18 @@ function prepareWorkflowStepSessionPublication(input: Readonly<{
           return { status: response.status, ok: response.status === 200, body: response.data };
         },
       };
-      if (selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected,
-        createSessionCipher: createSessionDataKeyCipher });
+      if (selected.length > 0 || teamModelPick) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected,
+        ...(teamModelPick ? { teamCredentialBindings: [teamModelPick] } : {}), createSessionCipher: createSessionDataKeyCipher });
       else await publishRestrictedSpawnSessionKeyV1(publication);
+    } catch (error) {
+      if (!teamModelPick) throw error;
+      const failure = projectRestrictedSpawnPublicationFailureV1(error, sessionId);
+      // The Home refused the Session or this computer, not the model.
+      if (failure.errorCode === 'outcome_unknown' || SessionSecretGrantErrorV1Schema.safeParse(failure.errorCode).success) throw error;
+      const modelId = teamModelPick.resourceId === null ? undefined : teamModelPick.providerModelSelection?.modelId;
+      throw createActionExecuteFailureError(poolName ? nameSharedPoolStartFailureV1(poolName, failure)
+        : modelId ? { ...failure, error: describeTeamCredentialRefusal(failure.errorCode, failure.details)
+          ?? describeUnavailableStepTeamModel(modelId) } : failure);
     } finally { dataKey?.fill(0); }
   };
 }
@@ -148,7 +217,11 @@ export function prepareHeldSessionAction(deps: Readonly<{
       return { ok: true, result: started ?? { sessionId } };
     } catch (error) {
       if (!(error instanceof WorkflowSessionCompositionError)) throw error;
-      return { ok: false, errorCode: error.code, error: error.message, ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
+      const details = error.details;
+      const missingAgent = details && 'code' in details && details.code === 'ACP_CATALOG_UNAVAILABLE' ? details : undefined;
+      return { ok: false, errorCode: error.code, error: error.message,
+        ...(missingAgent ? { details: { definitionId: missingAgent.definitionId } } : {}),
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
     }
   } } };
 }
@@ -159,6 +232,11 @@ export function prepareHeldSessionAction(deps: Readonly<{
  * The Run key the guest's device sent stands in for that device. A repeated step finds the Session it started before.
  * A cold computer of the person's own does the same for the one Run it was enrolled for, as that computer.
  */
+function unavailableWorkflowStepOwnAgent(definitionId: string): WorkflowSessionCompositionError {
+  const refusal = refuseStartAgentV1(definitionId);
+  return new WorkflowSessionCompositionError(refusal.errorCode, refusal.error, { code: 'ACP_CATALOG_UNAVAILABLE', definitionId });
+}
+
 export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   credentials: StoredCredentials;
   runId: string;
@@ -174,6 +252,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   isCurrent: () => Promise<boolean>;
   /** Whether the definition this computer opened for the Run has the step with this name. */
   isAcceptedStep: (creationKey: string) => ReturnType<NonNullable<Parameters<WorkflowSessionStartup>[0]['isAcceptedStep']>> | boolean;
+  homeReadConnection?: HomeReadConnection;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; admission: StepAdmission }>> {
   const { credentials, runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
@@ -192,33 +271,29 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     return await preparePlainPressedWorkflowSessionStart(input, admission);
   }
   if (heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const collect = projectSessionMessageCollectBirthV1(input.admission.sessionMessageCollect);
   const enrolled = Boolean(ownScope || pressed);
   const managedId = ownScope?.managedEnrollment?.managedId;
-  // The accounts the guest's device lent this Run. One it could not lend stops this step with that account's own reason.
-  const { signIns } = heldWorkflowRun.birth;
-  const { connectedServices } = input.admission.input;
-  const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
-  if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
-  // The Session is told the account its Pool lends, never the Pool, which this computer can't read.
   const { secretReferenceOverlay, ...start } = input.admission.input;
-  const presetId = readLaunchValuesPresetIdV1({
-    admittedPreset: input.admission.context.admittedPresetSecretBindingsV1, profileId: start.profileId,
-  });
-  let carried: ReturnType<typeof selectRunStartEnvironmentV1>;
-  if (typeof signIns?.startEnvironments === 'string') {
-    const environments = await readHeldWorkflowStartEnvironments({
-      sealedContent: signIns.startEnvironments, homeId: serverIdentityId, accountId, runId, installation,
-    });
-    carried = selectRunStartEnvironmentV1(environments, { ...start, profileId: presetId, secretReferenceOverlay });
+  const savedSignIns = heldWorkflowRun.birth.signIns;
+  const ownAgent = selectRunOwnAgentV1(savedSignIns?.ownAgents, start.agentTarget);
+  if (pressed && start.agentTarget?.definitionId && !ownAgent) {
+    throw unavailableWorkflowStepOwnAgent(start.agentTarget.definitionId);
   }
-  const sessionInput = { ...start,
-    ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
-    ...(connectedServices ? { connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : {}) };
-  // This computer can't read the guest's own Agents either. As for a Session they start themselves, its keys are the Session's own.
-  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
-  // Nor can it read their Providers: the one the step's model names comes with the start, and its keys apart from it.
-  const named = selectHeldWorkflowStepProvider(credentials, sessionInput.modelSelection, machineId);
-  if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
+  const accounts = readWorkflowStepAccountsV1(start, savedSignIns);
+  const usesPool = Object.values(accounts?.bindingsByServiceId ?? {}).some(binding =>
+    binding.source === 'connected' && binding.selection === 'group');
+  const prepareSignIn = (signIns: typeof savedSignIns) => {
+    const selection = prepareWorkflowStepSignIn(signIns, start);
+    const lent = selectWorkflowStepSignInGrantsV1(signIns, selection.connectedServices);
+    if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
+    const named = selectHeldWorkflowStepProvider(credentials, selection.modelSelection, machineId);
+    if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
+    return { selection, lent, named };
+  };
+  const savedStepSignIn = usesPool && !enrolled ? undefined : prepareSignIn(savedSignIns);
+  const stepTeamModel = pressed && savedStepSignIn?.selection.teamModelPick?.deliveryMode === 'brokered'
+    ? readWorkflowLentBrokeredModelReferenceV1(savedStepSignIn.selection.teamModel) : undefined;
   const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
   // The person's device named this key when it started or saved the Workflow. The Home may only confirm it.
   const confirmRecipient = (signedXWingRecipient: unknown) => requireOwnAccountSealRecipient({ credentials, homeId: serverIdentityId, accountId,
@@ -228,7 +303,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     throw error;
   });
   const guestRecipient = enrolled ? undefined : await confirmRecipient(requireAccountSealCurrentnessProofV1(
-    await fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) })));
+    await exchangeAfterHomeReconnect(input.homeReadConnection, signal, () =>
+      fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) }))));
   const runDataKey = decodeBase64(heldWorkflowRun.birth.runDataKey);
   try {
     const target = { kind: 'machine' as const, machineId };
@@ -243,16 +319,22 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     });
     const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
       serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], ...(signal ? { signal } : {}),
-      ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(token) }
+      ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
+        signRequest: signAsThisComputer(token) }
         : { pat: token, authorityCeiling: 'account_automation' as const }) });
     // The Home names no reason to somebody who may no longer use this computer. It can't be offline: it is the one asking.
     if (!minted.ok && !enrolled && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
       throw new WorkflowSessionCompositionError('machine_access_withdrawn' satisfies SessionLifecycleStateReason);
     }
-    if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
+    if (!minted.ok) {
+      if (stepTeamModel && savedStepSignIn && (minted.code === 'credential_scope_denied' || minted.code === 'invalid_envelope')) {
+        requireWorkflowStepTeamSignIn(savedStepSignIn.selection, false);
+      }
+      throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
+    }
     const { installationRecipient, ...signed } = minted.authorization;
     const { binding } = signed;
-    const acceptedStep = input.isAcceptedStep(creationKey);
+    const acceptedStep = await input.isAcceptedStep(creationKey);
     if (!installationRecipient || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
       || binding.machineId !== machineId || binding.installationId !== installation.installationId || binding.requestId !== creationKey
       // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
@@ -266,6 +348,32 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: installationRecipient, managedId })) {
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
+    // A Full start carries the requester's sign-in. A pressed step carries only the exact brokered model lent to it.
+    const carriesRequesterSignIn = !enrolled && binding.sealsRequesterSignIn === true;
+    const signIns = !savedStepSignIn && carriesRequesterSignIn ? await refreshHeldWorkflowStepPools({
+      credentials, serverHttpBaseUrl, machineId, ownMachine: binding.custodianAccountId === accountId,
+      accountMode: 'e2ee', signal,
+    }, savedSignIns, start).catch((error: unknown) => {
+      if (isActionExecuteFailure(error)) throwStepSignInFailure(error);
+      throw error;
+    }) : savedSignIns;
+    const { selection, lent, named } = savedStepSignIn ?? prepareSignIn(signIns);
+    const carriesLentModel = stepTeamModel !== undefined
+      && sameStrictJsonValue(stepTeamModel, binding.enrolledWorkflowRunStep?.teamModel, { omitUndefinedObjectMembers: true });
+    requireWorkflowStepTeamSignIn(selection, carriesRequesterSignIn || carriesLentModel);
+    const { connectedServices, modelSelection, poolName, teamModelPick } = selection;
+    const presetId = readLaunchValuesPresetIdV1({
+      admittedPreset: input.admission.context.admittedPresetSecretBindingsV1, profileId: start.profileId,
+    });
+    const carried = typeof signIns?.startEnvironments === 'string'
+      ? selectRunStartEnvironmentV1(await readHeldWorkflowStartEnvironments({
+          sealedContent: signIns.startEnvironments, homeId: serverIdentityId, accountId, runId, installation,
+        }), { ...start, profileId: presetId, secretReferenceOverlay }) : undefined;
+    const sessionInput = { ...start,
+      ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+      ...(connectedServices === undefined ? {} : { connectedServices }),
+      ...(modelSelection === undefined ? {} : { modelSelection }) };
+    // These stand-ins carry the guest's choices and keys where this computer can't read their settings.
     let recipient: VerifiedOtherResourceRecipientV1;
     if (pressed) {
       if (!credentials.accountXWingPublicKey || !pressed.recipientFingerprint) throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -277,9 +385,15 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
     const { directory } = sessionInput;
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
-    const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, {
-      ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
-    }) });
+    const owner = createSessionOwnerMetadataV1({ metadata: {
+      ...buildScopedSessionBirthMetadata(machineId, {
+        ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
+        configuredAgent: ownAgent?.definition,
+        sessionMessageCollect: collect,
+        startSettingsApplied: input.admission.startSettingsApplied,
+      }),
+      ...(selection.retainedConnectedServices ? { connectedServices: selection.retainedConnectedServices } : {}),
+    } });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
     const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
     const tools = brought?.mcp && listStartToolKeysV1(brought.mcp);
@@ -331,21 +445,33 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
-        sealOwnerMetadata: (dataKey, profile) => {
-          if (profile.approvalProfileId === undefined) return birth.ownerMetadata;
+        retainedConnectedServices: selection.retainedConnectedServices,
+        ...(enrolled && heldWorkflowRun.birth.sessionStartRules ? { sessionStartRules: heldWorkflowRun.birth.sessionStartRules } : {}),
+        sealOwnerMetadata: (dataKey, selected) => {
+          const startSettings = selected.work?.sessionStartSettingsV1;
+          const profileChanged = selected.approvalProfileId !== undefined;
+          if (!profileChanged && !startSettings && !selected.sessionMessageCollect) return birth.ownerMetadata;
           const key = decodeBase64(heldWorkflowRun.birth.runDataKey);
           try {
             return sealWorkflowStepSessionOwnerFactsV1({ runDataKey: key, sessionId, dataKey, randomBytes,
-              ownerMetadata: { ...owner.ownerMetadata, runtime: { ...owner.ownerMetadata.runtime,
-                approvalProfileId: profile.approvalProfileId,
-                approvalProfileTeamOrGroupDerived: profile.approvalProfileTeamOrGroupDerived } } });
+              ownerMetadata: {
+                ...owner.ownerMetadata,
+                ...(selected.workCapacityV1 === undefined ? {} : { workCapacityV1: selected.workCapacityV1 }),
+                ...(startSettings ? { work: { ...owner.ownerMetadata.work, sessionStartSettingsV1: startSettings } } : {}),
+                runtime: {
+                  ...owner.ownerMetadata.runtime,
+                  ...(profileChanged ? { approvalProfileId: selected.approvalProfileId,
+                    approvalProfileTeamOrGroupDerived: selected.approvalProfileTeamOrGroupDerived } : {}),
+                  ...(selected.sessionMessageCollect ? { sessionMessageCollect: selected.sessionMessageCollect } : {}),
+                },
+              } });
           } finally {
             key.fill(0);
           }
         },
         ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),
         publish: prepareWorkflowStepSessionPublication({ authorization, authority, installation: installationRecipient, selected,
-          encodedSessionKey: birth.sessionDataKey, managedId, enrolled, run: input }),
+          teamModelPick, poolName, encodedSessionKey: birth.sessionDataKey, managedId, enrolled, run: input }),
       },
     });
     return { authorization, admission: { ...input.admission, input: sessionInput, context: { ...input.admission.context,
@@ -362,25 +488,40 @@ async function preparePlainPressedWorkflowSessionStart(
 ): ReturnType<typeof prepareHeldWorkflowSessionStart> {
   const { runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
   const target = { kind: 'machine' as const, machineId };
-  const acceptedStep = input.isAcceptedStep(creationKey);
-  if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
   const saved = input.credentials.pressedWorkflowRun;
   const signIns = saved?.signIns;
   const { secretReferenceOverlay, ...start } = input.admission.input;
+  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, start.agentTarget);
+  const definitionId = start.agentTarget?.definitionId;
+  if (definitionId && !ownAgent) throw unavailableWorkflowStepOwnAgent(definitionId);
+  const acceptedStep = await input.isAcceptedStep(creationKey);
+  if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
   const presetId = readLaunchValuesPresetIdV1({ admittedPreset: input.admission.context.admittedPresetSecretBindingsV1,
     profileId: start.profileId });
   const carried = selectRunStartEnvironmentV1(signIns?.startEnvironments, { ...start, profileId: presetId, secretReferenceOverlay });
+  const selection = prepareWorkflowStepSignIn(signIns, start);
+  const { connectedServices, modelSelection, poolName, teamModelPick } = selection;
+  const stepTeamModel = teamModelPick?.deliveryMode === 'brokered'
+    ? readWorkflowLentBrokeredModelReferenceV1(selection.teamModel) : undefined;
+  requireWorkflowStepTeamSignIn(selection, stepTeamModel !== undefined);
   const sessionInput = { ...start, ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
-    ...(start.connectedServices ? { connectedServices: replaceWorkflowRunPoolsV1(start.connectedServices, signIns?.pools) } : {}) };
-  const lent = selectWorkflowStepSignInGrantsV1(signIns, signIns ? start.connectedServices : undefined);
+    ...(connectedServices === undefined ? {} : { connectedServices }),
+    ...(modelSelection === undefined ? {} : { modelSelection }) };
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
   if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
   const named = selectHeldWorkflowStepProvider(input.credentials, sessionInput.modelSelection, machineId);
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: creationKey, target, input: { creationKey } });
   const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
-    serverHttpBaseUrl, enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(input.credentials.token),
+    serverHttpBaseUrl, enrolledWorkflowRunStep: { runId, creationKey, ...(stepTeamModel ? { teamModel: stepTeamModel } : {}) },
+    signRequest: signAsThisComputer(input.credentials.token),
     ...(signal ? { signal } : {}) });
-  if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
+  if (!minted.ok) {
+    if (stepTeamModel && (minted.code === 'credential_scope_denied' || minted.code === 'invalid_envelope')) {
+      requireWorkflowStepTeamSignIn(selection, false);
+    }
+    throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
+  }
   const { binding } = minted.authorization;
   if (binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.accountId !== machineAdmission.actorAccountId
     || binding.custodianAccountId !== machineAdmission.custodianAccountId || binding.accountEncryptionMode !== 'plain'
@@ -388,6 +529,8 @@ async function preparePlainPressedWorkflowSessionStart(
     || binding.requestId !== creationKey || binding.enrolledWorkflowRunStep?.runId !== runId
     || binding.enrolledWorkflowRunStep.pressed !== true || binding.restrictedTarget !== true
     || binding.restrictedSessionSpawnCodec || binding.sealsRequesterSignIn) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  requireWorkflowStepTeamSignIn(selection, stepTeamModel !== undefined
+    && sameStrictJsonValue(stepTeamModel, binding.enrolledWorkflowRunStep.teamModel, { omitUndefinedObjectMembers: true }));
   const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: input.serverId,
     serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
     isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
@@ -401,17 +544,16 @@ async function preparePlainPressedWorkflowSessionStart(
     const value = brought.toolKeys?.[name];
     return value === undefined ? [] : [[name, value]];
   }));
-  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
-  const launchProfile = presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined;
+  const launchProfile = carried?.launchProfile ?? (presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined);
   const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
   const startKeyNames = Object.keys(environment);
   const selected = selectWorkflowStepSessionGrants({ connectedAccounts: lent.selected, project,
     environment, startSkills: brought?.startSkills });
-  const publish = selected.length > 0 ? prepareWorkflowStepSessionPublication({ authorization, authority,
+  const publish = selected.length > 0 || teamModelPick ? prepareWorkflowStepSessionPublication({ authorization, authority,
     // The verified start places this Session here. Seal its grants to this installation's own registered keys.
-    installation: { installationId: installation.installationId, installationPublicKey: installation.publicKey,
+    installation: { installationId: installation.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
       installationXWingPublicKey: await readInstallationXWingPublicKey(installation) },
-    selected, enrolled: true, run: input,
+    selected, teamModelPick, poolName, enrolled: true, run: input,
   }) : undefined;
   retainRestrictedSessionBirthCarrier(authorization, {
     startValues: { ...(named ? { provider: named.provider } : {}), ...(ownAgent ? { agent: ownAgent.definition } : {}),
@@ -419,6 +561,8 @@ async function preparePlainPressedWorkflowSessionStart(
       ...(brought?.skillsIncomplete || (!brought && signIns?.startContentOmissions?.includes('skill')) ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
       ...(brought?.mcp ? { mcp: brought.mcp } : {}), ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) },
     workflowStep: { runId, workDepth: input.workDepth, ...(publish ? { publish } : {}),
+      retainedConnectedServices: selection.retainedConnectedServices,
+      ...(signIns?.sessionStartRules ? { sessionStartRules: signIns.sessionStartRules } : {}),
       ...(projectLeftOut ? { startContentNotice: { v: 1, items: [{ kind: 'project_setup',
         name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] } } : {}) },
   });

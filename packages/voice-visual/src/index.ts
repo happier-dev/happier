@@ -18,14 +18,14 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { mountVoiceBrowserPicker } from './browserPicker.js';
 import { createBrowserPictures } from './browserPictures.js';
-import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment, shouldReuseComputerPicture } from './computerSharing.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
 import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
-export { readComputerPictureConcealment, recordComputerPicturePoint, shouldReuseComputerPicture } from './computerSharing.js';
+export { readComputerPictureConcealment, recordComputerPicturePoint } from './computerSharing.js';
 
 const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
@@ -39,9 +39,10 @@ function requireUse(access: VoiceVisualAccess): VoiceVisualRefusal | undefined {
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
     type ReviewUse = NonNullable<ReturnType<VoiceVisualFeatureModule['reviewUseOfShare']>>;
+    type ComputerBinding = VoiceVisualComputerBinding & { marks: ReturnType<typeof createVoicePictureMarks> };
     type Selection = Readonly<
         | { kind: 'browser'; binding: VoiceVisualSelection; picture: ReturnType<typeof createBrowserPictures>; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; reviewUse?(): ReviewUse | null; release(): void }
-        | { kind: 'computer'; binding: VoiceVisualComputerBinding; reviewUse?(): ReviewUse | null; release(): void }
+        | { kind: 'computer'; binding: ComputerBinding; reviewUse?(): ReviewUse | null; release(): void }
     > | null;
     let selected: Selection = null;
     let awaitingLook: VoiceVisualSelection | VoiceVisualComputerBinding | null = null;
@@ -123,7 +124,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const controller = new AbortController();
                 const previous = selected;
                 let retirement: ReturnType<typeof input.accountLifetime.onRetire> | undefined;
-                const binding: VoiceVisualComputerBinding = {
+                const binding: ComputerBinding = {
                     ...share, sourceId: input.sourceId, accountScope: input.accountLifetime.scope, signal: controller.signal,
                     marks: createVoicePictureMarks(controller.signal),
                     release() {
@@ -181,7 +182,8 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     if (actionId === COMPUTER_QUERY_ACTION_ID && readComputerPictureConcealment(held.person)) return refuse('access_denied');
                     if (actionId !== COMPUTER_CAPTURE_ACTION_ID) return;
                     const needsNewPicture = refreshPicture === true || held.picture.id === outdatedPictureId;
-                    if (!shouldReuseComputerPicture(held.person, !needsNewPicture && refreshPicture === 'automatic')) return;
+                    const mode = !needsNewPicture && refreshPicture === 'automatic' ? 'automatic' : 'explicit';
+                    if (!share.marks.shouldReusePicture(mode)) return;
                     if (needsNewPicture) return refuse('access_denied');
                     if (!held.picture.geometry) return refuse('target_unavailable');
                     if (refreshPicture === false) share.marks.present({ ...held.picture, chosen: true });

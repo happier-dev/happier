@@ -207,6 +207,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
 }>): WorkStateService & Readonly<{
     goalTurnAuthority: Readonly<{
         readSetter: () => string | undefined;
+        hasDifferentGoal: (goal: NonNullable<NativeSessionGoalOptions['keepsFinishedGoal']>) => boolean;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
         beginEdit: (goalEdit: NativeSessionGoalEdit) => () => void;
         beginFinishedClear: () => () => void;
@@ -215,7 +216,7 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
     const declarations = new Map(params.declarations.map((declaration) => [declaration.id, declaration]));
     const publishers = new Map<string, WorkStatePublisher>();
     let revisionOrdinal = 0;
-    let nativeGoal: Readonly<{ objective: string; active: boolean }> | null = null;
+    let nativeGoal: SessionWorkStateV1['items'][number] | null = null;
     let goalSetter: string | undefined;
     let pendingGoalEdit: NativeSessionGoalEdit | undefined;
     let clearsFinishedGoal = false;
@@ -230,14 +231,18 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                 clearsFinishedGoal = true;
                 return () => { clearsFinishedGoal = false; };
             },
-            readSetter: () => nativeGoal?.active && params.isCurrent() ? goalSetter : undefined,
+            readSetter: () => nativeGoal?.status === 'active' && params.isCurrent() ? goalSetter : undefined,
+            hasDifferentGoal: (goal: NonNullable<NativeSessionGoalOptions['keepsFinishedGoal']>) => nativeGoal !== null && (
+                nativeGoal.id !== goal.id || nativeGoal.title !== goal.title
+                || nativeGoal.createdAt !== goal.createdAt || nativeGoal.vendorRef !== goal.vendorRef
+            ),
             beginWrite(setter?: NativeSessionGoalOptions['setter']) {
                 // A missing actor or an attempted replacement immediately withdraws the old proof.
                 const objective = setter?.objective
-                    ?? (setter?.accountId === goalSetter ? nativeGoal?.objective : undefined);
+                    ?? (setter?.accountId === goalSetter ? nativeGoal?.title : undefined);
                 goalSetter = undefined;
                 return () => {
-                    if (setter && objective !== undefined && nativeGoal?.objective === objective) {
+                    if (setter && objective !== undefined && nativeGoal?.title === objective) {
                         goalSetter = setter.accountId;
                     }
                 };
@@ -336,8 +341,8 @@ export function createNativeAgentSessionWorkStateService(params: Readonly<{
                         if (declaredSourceId === params.nativeGoalSourceId) {
                             const goal = normalized.items.find(item => item.kind === 'goal'
                                 && item.id === normalized.primaryItemId);
-                            if (goal?.title !== nativeGoal?.objective) goalSetter = undefined;
-                            nativeGoal = goal ? { objective: goal.title, active: goal.status === 'active' } : null;
+                            if (goal?.title !== nativeGoal?.title) goalSetter = undefined;
+                            nativeGoal = goal ?? null;
                         }
 
                         if (declaration.itemKinds.includes('goal')) {

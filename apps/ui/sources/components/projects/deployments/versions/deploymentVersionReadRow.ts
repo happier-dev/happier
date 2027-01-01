@@ -3,16 +3,17 @@ import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/depl
 import { bindDeploymentVersionComparisonV1, projectDeploymentVersionAudiencesV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionReadRowV1, DeploymentVersionSettledTestReadingV1, DeploymentVersionTestReadingV1 } from '@happier-dev/deployments';
 
-import { countedMeasures } from './testReading';
+import { comparisonMeasures, countedMeasures } from './testReading';
 import { versionForEverybody } from './versionForEverybody';
+import { versionCodeIsId } from './versionWords';
 
-const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<DeploymentVersionSettledTestReadingV1['operands']>, 'goal' | 'furtherGoals' | 'limits'>) =>
-    [goal, ...furtherGoals, ...limits.map(({ measure }) => measure)];
+/** A version an experiment made starts with its Run's ID. A person may well name the code like the version, and that name is worth reading. */
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-/;
 
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
-    draft: DeploymentVersionDraftV1 | null, privateContentFailure?: DeploymentArtifactReadFailureV1): DeploymentVersionReadRowV1 {
+    draft: DeploymentVersionDraftV1 | null, privateContentFailure?: DeploymentArtifactReadFailureV1, supportsSteps?: true, supportsStepGuards?: true): DeploymentVersionReadRowV1 {
     const { content: _content, serving: _serving, changedByName, keptOnPurpose, audience, offFor, latestPublication,
-        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedPlan, countedResults, ...environment } = row;
+        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedPlan, countedResults, askedBy, testGroups, ...environment } = row;
     const { rules, versions, originalVersionId, test } = serving;
     const summaries = audience !== undefined && offFor !== undefined
         ? { audience, offFor } : projectDeploymentVersionAudiencesV1(serving, new Map());
@@ -54,6 +55,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
     }
     const projectedTest = test && {
         ...test, state: test.state === 'finished' ? 'decide' as const : test.state,
+        ...(testGroups ? { groups: testGroups } : {}),
         ...(reading ? { reading } : {}),
         ...(countedClosePending ? { countedClosePending } : {}),
         ...(countedCloseRefusal ? { countedCloseRefusal } : {}),
@@ -63,7 +65,9 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
     return {
         title: draft?.title ?? null,
         sentence: draft?.sentence ?? null,
-        environment: { ...environment, serving, off: rules.every(rule => rule.off), test: projectedTest,
+        environment: { ...environment, askedBy: askedBy ?? [], serving, off: rules.every(rule => rule.off), test: projectedTest,
+            ...(supportsSteps ? { supportsSteps } : {}),
+            ...(supportsStepGuards ? { supportsStepGuards } : {}),
             ...(draft?.links === undefined ? {} : { links: draft.links }),
             ...(privateContentFailure ? { privateContentFailure } : {}),
             ...(countedRounds ? { countedRounds } : {}),
@@ -76,7 +80,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
             ...summaries,
             choices: versions.map(({ id, value }) => {
                 const choice = copy.get(id);
-                return { id, original: id === originalVersionId, value, name: choice?.name || null,
+                return { id, original: id === originalVersionId, value, ...(versionCodeIsId({ id, value }) && (id === originalVersionId || RUN_ID.test(id)) ? { codeIsId: true } : {}), name: choice?.name || null,
                     sentence: choice?.sentence ?? null, picture: null };
             }),
             ...(draft?.pageEvents ? { pageEvents: draft.pageEvents } : {}),

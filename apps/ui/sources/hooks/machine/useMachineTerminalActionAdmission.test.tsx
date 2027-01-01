@@ -34,12 +34,12 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import '@/components/approvals/ActionConfirmationReview';
 
-let bobInstallationPublicKey: string | null = null;
+let bobInstallationMlDsa65PublicKey: string | null = null;
 
 // The Home answers Machine list and batched row reads for the one installed Machine Bob owns.
 function serveBobMachine(request: Readonly<{ path: string; method: string; body?: unknown }>): Response | undefined {
     const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'bob' }),
-        ...(bobInstallationPublicKey ? { installationPublicKey: bobInstallationPublicKey } : {}) };
+        ...(bobInstallationMlDsa65PublicKey ? { installationMlDsa65PublicKey: bobInstallationMlDsa65PublicKey } : {}) };
     if (request.path === '/v1/machines') return Response.json([machine]);
     if (request.path === '/v1/machines/read-batch' && request.method === 'POST') {
         return createMachineReadBatchResponseFixture(request.body, id => id === machine.id ? machine : null);
@@ -49,7 +49,7 @@ function serveBobMachine(request: Readonly<{ path: string; method: string; body?
 
 /** Served Bob Homes with their Home identity and the real relay own-Machine terminal Actions use since 297471a2e97. */
 async function serveBobActionHomes(params: Parameters<typeof serveActionHomes>[0]) {
-    bobInstallationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    bobInstallationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
     let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>> | null = null;
     // A present-user Account on an identified Home takes the relay; other Homes keep their incumbent transport.
     const homes = params.homes.map(home => home.currentAccount && !home.serverIdentityId

@@ -2,16 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { buildDiscussionMutationRequestBodyV1, DISCUSSION_DEFAULT_PAGE_SIZE_V1, DiscussionCreateRequestV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1, DISCUSSION_DEFAULT_PAGE_SIZE_V1, DiscussionAgentPostResponseV1Schema, DiscussionCreateRequestV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionListQueryV1Schema } from '@happier-dev/protocol/discussions/query';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -24,7 +26,7 @@ import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMess
     settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { decideArtifactEditProposal } from '@/app/artifacts/artifactEditProposalService';
 import { commitArtifactRecipientKeyEnvelopesInTx, setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -38,8 +40,14 @@ import { updateAccountFollowCreationPreferencesInTx } from '@/app/session/follow
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { commitDiscussionRecipientKeyEnvelopes, inviteDiscussionParticipant, setDiscussionGrant } from './accessService';
-import { publisherSocket } from './discussionPublisher.testkit';
+import { getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { commitDiscussionRecipientKeyEnvelopes, inviteDiscussionParticipant, setDiscussionGrant, setDiscussionParticipantPolicy } from './accessService';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
+import { createReadyMachineContentRootSlot } from '@/testkit/rotatedAccount';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { plainMachine, publisherSocket } from './discussionPublisher.testkit';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage } from './mutations';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -321,6 +329,86 @@ describe('resolved canvas discussions through the authenticated route and real w
         expect(reply.statusCode).toBe(200);
         expect(reply.json()).toMatchObject({ messageSeq: 2, message: { authorAccountId: reviewer.id, producerV1: null, replyTarget } });
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
+    });
+
+    it('takes a comment on what was built from somebody who can only view the Design, and nothing that changes it', async () => {
+        const { owner, target, root, message } = await createCanvasThread('plain');
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [viewer.id]);
+        const { artifactId, serverId } = target.ref;
+        expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { authentication, actorAccountId: owner.id, artifactId,
+            principal: { kind: 'account', accountId: viewer.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
+        const note = prepareCanvasDiscussionMutationV1({ target: { v: 1, ref: target.ref, baseRevision: target.baseRevision }, localId: randomUUID(),
+            content: { ...message('The basket covers the price.'), canvasBuildPicture: {
+                v: 1, number: 1, viewId: 'mobile', picture: 'built', strokes: [[{ x: 0.5, y: 0.1 }]] } } }, serverId);
+        if (note.actionId !== 'discussion.create' || !note.input.creationLocalId || !note.input.firstMessage.localId) throw new Error('Expected a new comment');
+        const { anchor, creationLocalId, firstMessage, title } = note.input;
+        const said = await createDiscussion({ authentication, actorAccountId: viewer.id, request: buildDiscussionMutationRequestBodyV1({
+            kind: 'create', anchor, creationLocalId, titleContent: { t: 'plain', v: { v: 1, title } }, firstMessage: { ...firstMessage,
+                localId: firstMessage.localId, mentionedAccountIds: [], authoredContent: firstMessage.content, content: { t: 'plain', v: firstMessage.content } } }) });
+        expect(said).toMatchObject({ ok: true, value: { firstMessage: { authorAccountId: viewer.id } } });
+
+        expect(await archiveDiscussion({ authentication, actorAccountId: viewer.id, discussionId: root.discussion.id }))
+            .toMatchObject({ ok: false, error: 'discussion_manage_denied' });
+        const before = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+        expect(await updateArtifact({ authentication, actorUserId: viewer.id, artifactId, body: {
+            bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 2 })), expectedVersion: target.baseRevision.bodyVersion } }))
+            .toMatchObject({ ok: false, error: ARTIFACT_VIEW_ONLY_V1 });
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toMatchObject({ bodyVersion: before.bodyVersion, body: before.body });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('takes the answer of an Agent in a design thread it never joined, and keeps what the person set once it takes part (%s)', async encryptionMode => {
+        const { owner, target, root, message, evidence } = await createCanvasThread(encryptionMode);
+        const discussionId = root.discussion.id;
+        const agent = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
+        const machine = await plainMachine(owner.id);
+        if ('cliEncryption' in owner) {
+            // An encrypted Account's computer publishes only while it holds the current Account key.
+            const installation = installationKeyPairFixture();
+            const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(owner.cliEncryption.contentRoot));
+            const machineKey = createMachineDataEncryptionKeyV1({ material: owner.cliEncryption, dataKeyPublicKey: owner.content.publicKey,
+                randomBytes: tweetnacl.randomBytes });
+            const facts = sealSessionStoredContent({ mode: 'e2ee', ctx: { encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: {} });
+            if (facts.t !== 'encrypted') throw new Error('Expected encrypted computer facts');
+            await db.machine.update({ where: { id: machine.id }, data: { metadata: facts.c, dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+                installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
+                contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: owner.id, machineId: machine.id,
+                    installationId: machine.installationId!, installation, currentRecipient }) } });
+        }
+        const { socket } = await publisherSocket(owner.id, agent.id, undefined, machine.id);
+        const answer = async () => {
+            const prepared = prepareCanvasDiscussionMutationV1({ target, localId: randomUUID(), content: message('The heading is shorter now.'),
+                parentMessageRef: createDiscussionMessageRefV1({ serverId: target.ref.serverId, discussionId }, root.firstMessage) }, target.ref.serverId);
+            if (prepared.actionId !== 'discussion.reply' || !prepared.input.localId) throw new Error('Expected the Canvas Discussion reply');
+            const { content, localId, replyTarget } = prepared.input;
+            const request = buildDiscussionMutationRequestBodyV1({ kind: 'post', localId, authoredContent: content, replyTarget, mentionedAccountIds: [],
+                ...(encryptionMode === 'e2ee' ? { content: { t: 'encrypted', c: 'sealed-answer' }, requestEqualityEvidenceV1: evidence('M') }
+                    : { content: { t: 'plain', v: content } }) });
+            let response: unknown;
+            await getSocketHandler(socket, DISCUSSION_AGENT_POST_EVENT_V1)({ v: 1, sessionId: agent.id, discussionId, request }, (value: unknown) => { response = value; });
+            return DiscussionAgentPostResponseV1Schema.parse(response);
+        };
+        const denied = { ok: false, error: 'discussion_post_denied' };
+        const accepted = { ok: true, value: { message: { authorAccountId: owner.id,
+            producerV1: { kind: 'agent', sessionId: agent.id }, replyTarget: { kind: 'message', messageId: root.firstMessage.id } } } };
+        expect(await answer()).toMatchObject(accepted);
+        // The same holds in a thread its own first proposal opened. Opening one never made it a participant.
+        await db.discussionMessage.update({ where: { id: root.firstMessage.id }, data: { producerV1: { v: 1, kind: 'agent', sessionId: agent.id } } });
+        expect(await answer()).toMatchObject(accepted);
+
+        const participant = { kind: 'session' as const, sessionId: agent.id };
+        expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant, answerPolicy: 'reads_only' } })).toMatchObject({ ok: true });
+        expect(await answer()).toMatchObject(denied);
+        expect(await setDiscussionParticipantPolicy({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant, answerPolicy: 'drafts_for_approval' } })).toMatchObject({ ok: true });
+        expect(await answer()).toMatchObject(denied);
+        expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(3);
+
+        // A thread about anything else still needs the Agent to take part.
+        await db.discussionParticipant.deleteMany({ where: { discussionId, sessionId: agent.id } });
+        await db.discussion.update({ where: { id: discussionId }, data: { anchorArtifactId: null } });
+        expect(await answer()).toMatchObject(denied);
     });
 
     it('pages only roots published by the requested Run on the selected canvas', async () => {

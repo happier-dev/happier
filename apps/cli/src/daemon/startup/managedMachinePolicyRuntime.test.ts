@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedPolicyCensusInputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { bindPresetAcquiredMachine, createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from './managedMachinePolicyRuntime';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -168,7 +168,7 @@ describe('daemon managed policy census transport', () => {
         } finally { await runtime.stop(); }
     });
     it('reads only changed managed rows or enrolled guests in one selected census and retains sibling lifetimes', async () => {
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const controller = { machineId: 'controller', installationId: 'installation' };
         const machineCount = 128;
         let machines = Array.from({ length: machineCount }, (_, index) => ManagedMachineV1Schema.parse({
@@ -329,7 +329,7 @@ describe('daemon managed policy census transport', () => {
         } finally { await runtime.stop(); }
     });
     it('executes the Home wake candidate despite a retained running native observation without private guest reads', async () => {
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const controller = { machineId: 'controller', installationId: 'installation' };
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
             controller, enrolledMachineId: 'requester-guest', enrollmentAccountId: 'requester',
@@ -403,7 +403,7 @@ describe('daemon managed policy census transport', () => {
         } finally { await runtime.stop(); }
     });
     it('accepts an Account-owned row and target without assigning the observing daemon as controller', async () => {
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
             enrolledMachineId: 'guest',
             launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -424,7 +424,7 @@ describe('daemon managed policy census transport', () => {
 
     it('schedules from classified Machine invalidations rather than raw Account, Pending or Automation traffic', async () => {
         let censuses = 0;
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         vi.spyOn(axios, 'post').mockImplementation(async () => {
             censuses += 1;
             return { status: 200, data: { machines: [], targets: [] } };
@@ -465,7 +465,7 @@ describe('daemon managed policy census transport', () => {
         ['session-input', true], ['workflow-assignment', true],
     ] as const)(
         'retires held accepted work after its own %s origin changes (retargeted: %s), ignoring other origins', async (kind, retargeted) => {
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const controller = { machineId: 'controller', installationId: 'installation' };
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
             controller, enrolledMachineId: 'guest',
@@ -521,7 +521,7 @@ describe('daemon managed policy census transport', () => {
         } finally { await runtime.stop(); await apiMachine.shutdown(); }
     });
     it('coalesces a typed account-native wake with the matching incumbent from the same socket delivery', async () => {
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const controller = { machineId: 'controller', installationId: 'installation' };
         const waking = ManagedMachineV1Schema.parse({ id: 'waking', homeId: 'home', custodianAccountId: 'owner',
             enrolledMachineId: 'guest', allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
@@ -619,7 +619,7 @@ describe('daemon managed policy census transport', () => {
         { desired: 'suspend', submitted: false, enrolled: true, deadline: false },
         { desired: 'suspend', submitted: false, enrolled: false, deadline: false },
     ] as const)('creates no retention operations during repeated invalidations for a manual Delete or Stop: %j', async fixture => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(8));
         const controller = { machineId: 'controller', installationId: 'installation' };
         const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner', controller,
             launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -666,7 +666,7 @@ describe('daemon managed policy census transport', () => {
         } finally { await runtime.stop(); }
     });
     it.each([false, true])('defers unused retention until exact guest readiness without private cross-Account reads (requester guest=%s)', async requesterGuest => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(8));
         const controller = { machineId: 'controller', installationId: 'installation' };
         let machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId: 'home', custodianAccountId: 'owner',
             ...(requesterGuest ? { enrollmentAccountId: 'requester' } : {}),
@@ -854,7 +854,7 @@ describe('daemon managed policy census transport', () => {
         }
     });
     it('does not read policy work while controller prerequisites are absent and resumes when they become available', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(8));
         const requests: unknown[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
             requests.push(body);
@@ -887,7 +887,7 @@ describe('daemon managed policy census transport', () => {
         }
     });
     it('reads only the current signed controller census and rejects unavailable authority rather than inventing empty work', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(8));
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             expect(url).toBe('https://home.example/v1/machines/managed/controller/policies');
             const input = ManagedPolicyCensusInputV1Schema.parse(body);
@@ -916,7 +916,7 @@ describe('daemon managed policy census transport', () => {
         await expect(readManagedMachinePolicyCensus(input)).rejects.toMatchObject({ code: 'admission_unavailable' });
     });
     it('deduplicates presetAcquisitions by runId across census polls, aborts on stop, and binds enrolled sandboxes with signed proof', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const controller = { machineId: 'controller', installationId: 'installation' };
         const wake = {
             homeId: 'home',
@@ -991,7 +991,7 @@ describe('daemon managed policy census transport', () => {
         })).resolves.toEqual({ bound: true });
     });
     it('recovers parked creations through the ordinary selected census and retires a withdrawn creation', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const controller = { machineId: 'controller', installationId: 'installation' };
         const parked = { homeId: 'home', controller, managedId: 'creation-1', expectedIntentRevision: 1 };
         const registered = ManagedMachineV1Schema.parse({
@@ -1048,7 +1048,7 @@ describe('daemon managed policy census transport', () => {
         }
     });
     it('schedules distinct admitted Runs once each and aborts a withdrawn Run and outstanding work on stop', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const controller = { machineId: 'controller', installationId: 'installation' };
         const admitted = (runId: string) => ({
             homeId: 'home', presetId: 'preset-1', runId, runAccountId: 'owner', revision: 1,
@@ -1087,7 +1087,7 @@ describe('daemon managed policy census transport', () => {
     });
     it('fails closed in adapter acquirePresetForRun on foreign requester or mismatched controller without custodian fallback', async () => {
         const { createDaemonManagedMachineActionAdapter } = await import('./managedMachineActionAdapter');
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(15));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(15));
         const jwtPayload = Buffer.from(JSON.stringify({ sub: 'owner-acct' })).toString('base64url');
         const ownerToken = `hdr.${jwtPayload}.sig`;
         const controller = { machineId: 'controller-1', installationId: 'inst-1' };

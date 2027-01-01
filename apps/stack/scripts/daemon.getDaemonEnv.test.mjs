@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -32,8 +32,10 @@ test('getDaemonEnv exposes the selected source-runtime CLI to a child shell and 
       ? spawnSync(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', 'happier project script run "script with spaces"'], { env, encoding: 'utf8' })
       : spawnSync('/bin/sh', ['-c', 'happier project script run "script with spaces"'], { env, encoding: 'utf8' });
     assert.equal(child.status, 0, child.error?.message ?? child.stderr);
-    assert.deepEqual(JSON.parse(child.stdout), { entry: pathToFileURL(entrypoint).href,
-      args: ['project', 'script', 'run', 'script with spaces'] });
+    const { entry, args } = JSON.parse(child.stdout);
+    assert.equal(entry, pathToFileURL(entrypoint).href);
+    assert.equal(args[0], '--runtime-context', 'the command names its daemon home and Server first');
+    assert.deepEqual(args.slice(2), ['project', 'script', 'run', 'script with spaces']);
     assert.deepEqual(env[pathName].split(delimiter), [join(cliHomeDir, 'source-runtime', 'bin'), baseEnv[pathName]]);
     assert.equal(baseEnv[pathName], fixture.path('empty-bin'), 'the parent environment is not mutated');
     const failed = process.platform === 'win32'
@@ -41,6 +43,38 @@ test('getDaemonEnv exposes the selected source-runtime CLI to a child shell and 
       : spawnSync('/bin/sh', ['-c', 'happier fail'], { env, encoding: 'utf8' });
     assert.equal(failed.status, 23, 'the source command preserves CLI failure status');
     previousEnv = env;
+  }
+});
+
+test('a daemon home\'s source command reaches that home and Server from any shell',
+  { skip: process.platform === 'win32' && 'the Windows command carries the same arguments, checked below' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-command-home-' });
+  const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const entrypoint = fixture.path('cli.mjs');
+  // The CLI's own startup reads its runtime context exactly like this.
+  await writeFile(entrypoint, [
+    `const { readCliProcessArgs } = await import(${JSON.stringify(pathToFileURL(join(repoRoot, 'apps/cli/src/cli/processArgs.ts')).href)});`,
+    `const { applyRuntimeContextPrefixEnv } = await import(${JSON.stringify(pathToFileURL(join(repoRoot, 'apps/cli/src/utils/env/runtimeContextArgv.ts')).href)});`,
+    'applyRuntimeContextPrefixEnv(readCliProcessArgs(), process.env);',
+    'const { HAPPIER_HOME_DIR, HAPPIER_SERVER_URL, HAPPIER_ACTIVE_SERVER_ID, HAPPIER_PUBLIC_SERVER_URL } = process.env;',
+    'process.stdout.write(JSON.stringify({ HAPPIER_HOME_DIR, HAPPIER_SERVER_URL, HAPPIER_ACTIVE_SERVER_ID, HAPPIER_PUBLIC_SERVER_URL }));',
+  ].join('\n'));
+  const cliHomeDir = fixture.path('stack', 'cli-identities', 'qa');
+  const cliLaunchSpec = { sourceSnapshot: true, command: process.execPath, args: ['--conditions=happier-source',
+    '--import', pathToFileURL(join(repoRoot, 'packages/cli-common/registerSourceRuntime.mjs')).href, entrypoint] };
+  const env = await getDaemonEnv({ baseEnv: { PATH: process.env.PATH }, cliHomeDir, cliLaunchSpec,
+    internalServerUrl: 'http://127.0.0.1:4301', publicServerUrl: 'http://127.0.0.1:4301', stackName: 'qa', cliIdentity: 'qa' });
+  const daemonSelection = { HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: 'http://127.0.0.1:4301',
+    HAPPIER_ACTIVE_SERVER_ID: env.HAPPIER_ACTIVE_SERVER_ID };
+  const shim = join(cliHomeDir, 'source-runtime', 'bin', 'happier');
+  // An unrelated shell, such as a Session of another release on this computer.
+  const foreignShell = { PATH: process.env.PATH, HAPPIER_HOME_DIR: fixture.path('owner-0.2-home'),
+    HAPPIER_SERVER_URL: 'https://owner.example', HAPPIER_ACTIVE_SERVER_ID: 'owner-server',
+    HAPPIER_PUBLIC_SERVER_URL: 'https://owner.example' };
+  for (const shellEnv of [env, foreignShell]) {
+    const child = spawnSync(shim, ['daemon', 'status'], { env: shellEnv, encoding: 'utf8' });
+    assert.equal(child.status, 0, child.error?.message ?? child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), daemonSelection);
   }
 });
 
@@ -138,7 +172,7 @@ test('getDaemonEnv publishes a Windows source command and preserves case-insensi
     assert.equal(env.PathExt, '.EXE;.BAT;.CMD');
     assert.equal(env.PATHEXT, undefined);
     const script = await readFile(join(cliHomeDir, 'source-runtime', 'bin', 'happier.cmd'), 'utf8');
-    assert.ok(script.includes('"C:\\Program Files\\Runtime\\node.exe" "C:\\Source & 100%%\\entry.mjs" %*'));
+    assert.match(script, /"C:\\Program Files\\Runtime\\node\.exe" "C:\\Source & 100%%\\entry\.mjs" "--runtime-context" "[A-Za-z0-9_-]+" %\*/);
     assert.ok(script.includes('setlocal DisableDelayedExpansion'));
     const repeated = await getDaemonEnv({ baseEnv: env, cliHomeDir, cliLaunchSpec });
     assert.equal(repeated.Path, env.Path);

@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER,
   buildApprovalRequestArtifactHeaderV1, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -8,7 +9,7 @@ import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/pr
 import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createLiveCliApprovalOrigin } from '@/session/actions/approvals/liveOrigin';
 import type { Socket } from 'socket.io-client';
@@ -89,7 +90,7 @@ let executor: ReturnType<typeof createDefaultActionExecutor>;
 let homeId: string;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
-const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
 
 beforeEach(async () => {
   webLocks = installWebLockManagerMock();

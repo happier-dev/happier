@@ -1,5 +1,6 @@
 import { normalizePluginActionInputHintsV2, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { readInputPredicatePaths } from '@happier-dev/protocol/inputs/inputPredicates';
+import { readConnectedAccountPurposeBindingSelectors } from '@happier-dev/protocol/plugins/actions/connectedAccountPurposeBindingV2';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readAccessProviderActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
@@ -110,9 +111,7 @@ function inlineInputFields(action: PluginActionContributionV2): ReadonlySet<stri
   const paths = [
     action.sessionTarget?.field,
     ...Object.keys(action.contextualDefaults ?? {}),
-    ...(action.connectedAccountPurposeBindings ?? []).flatMap(binding => [
-      binding.path, binding.nativeServicePath, binding.manyPath, ...(binding.alternativePaths ?? []),
-    ]),
+    ...(action.connectedAccountPurposeBindings ?? []).flatMap(binding => readConnectedAccountPurposeBindingSelectors(binding).allPaths),
     ...confirmationFields.flatMap(field => [field.path, ...(field.preview?.accountPaths ?? [])]),
     ...readInputPredicatePaths(variant?.when),
     ...(action.inputHints?.fields ?? []).map(field => field.path),

@@ -3,13 +3,17 @@ import { readTriageTaskDueV1 } from './taskDue.js';
 export { readTriageTaskDueV1 } from './taskDue.js';
 import { Avatar, ProgressRing, Row, Text, useAccountActorName, type CollectionAnatomy, type PluginTranslate } from '@happier-dev/plugin-ui';
 import type { TriageEntryRefV1, TriageEntryRelationsV1 } from '@happier-dev/triage-protocol/v1';
+import { readTriageUnseenTaskWaitLabelV1 } from '../detail/job/jobWords.js';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { TriageTaskStatusLabel } from '../detail/taskFields.js';
-import type { TriageListItemV1 } from './sections.js';
+import { readTriageIssueWorkLabelV1, type TriageListItemV1 } from './sections.js';
 
-function TaskOwner({ item, text }: Readonly<{ item: TriageListItemV1; text: PluginTranslate }>) {
+function TaskOwner({ item, text, personName }: Readonly<{ item: TriageListItemV1; text: PluginTranslate; personName?: ReadonlyMap<string, string> | undefined }>) {
   const self = useAccountActorName({ kind: 'self' });
-  const owner = item.task?.assigneeLabel;
+  const task = item.task;
+  // A Task saves whose it is by Account: another person's name comes from the people directory, as on the Task's page.
+  const owner = task?.assigneeLabel === undefined && task?.assigneeAccountId !== undefined
+    ? personName?.get(task.assigneeAccountId) : task?.assigneeLabel;
   const label = item.task?.assignedToViewer === true ? self
     : owner === null ? text('plugins.triage.tasks.unassigned', 'Unassigned') : owner;
   // An owner this read could not say leaves the cell blank, as every empty cell is (Collection, owner 2026-12-01 D12).
@@ -19,7 +23,7 @@ function TaskOwner({ item, text }: Readonly<{ item: TriageListItemV1; text: Plug
   const name = <Text variant="meta" tone={owner === null ? 'muted' : 'secondary'} value={label} numberOfLines={1} />;
   // A person is drawn with their mark from Happier's one avatar owner (lab `tasks-everyone`); nobody has none.
   return item.task?.assignedToViewer === true || typeof owner === 'string'
-    ? <Row gap="xsmall" align="center"><Avatar name={label} size="small" />{name}</Row> : name;
+    ? <Row gap="xsmall" align="center"><Avatar name={label} accountId={item.task?.assigneeAccountId} size="small" />{name}</Row> : name;
 }
 
 /**
@@ -36,12 +40,18 @@ export function createTriageTaskColumnsV1(input: Readonly<{
   renderAgent: NonNullable<CollectionAnatomy<TriageListItemV1>['agent']>;
   /** A blocker's short name when the list holds it ("OPS-1170"), else `null`. */
   blockerName?: (blocker: TriageEntryRefV1) => string | null;
+  /** The people the source could only say by Account. */
+  personName?: ReadonlyMap<string, string> | undefined;
 }>): NonNullable<CollectionAnatomy<TriageListItemV1>['fields']> {
   const { audience, locale, text, blockerName } = input;
   type Field = NonNullable<CollectionAnatomy<TriageListItemV1>['fields']>[number];
   const status: Field = {
     key: 'status', title: text('plugins.triage.tasks.column.status', 'Status'), leading: true, minWidth: 104, priority: 3,
-    render: item => <TriageTaskStatusLabel entryRef={item.row.entryRef} statusLabel={item.task?.statusLabel ?? null} />,
+    render: item => {
+      const status = <TriageTaskStatusLabel entryRef={item.row.entryRef} statusLabel={item.task?.statusLabel ?? null} />;
+      const outcome = readTriageIssueWorkLabelV1(item.issueWork?.outcome, text);
+      return outcome === null ? status : <Row gap="xsmall" align="center">{status}<Text variant="meta" tone="muted" value={`· ${outcome}`} numberOfLines={1} /></Row>;
+    },
   };
   if (audience === 'agents') return [status, {
     key: 'agent', title: text('plugins.triage.surface.column.agent', 'Agent'), leading: true, minWidth: 224, priority: 3,
@@ -56,7 +66,7 @@ export function createTriageTaskColumnsV1(input: Readonly<{
   };
   if (audience === 'everyone') return [status, {
     key: 'owner', title: text('plugins.triage.tasks.column.owner', 'Owner'), leading: true, minWidth: 120, priority: 2,
-    render: (item: TriageListItemV1) => <TaskOwner item={item} text={text} />,
+    render: (item: TriageListItemV1) => <TaskOwner item={item} text={text} personName={input.personName} />,
   }, due];
   return [status, {
     key: 'progress', title: text('plugins.triage.tasks.column.progress', 'Progress'), minWidth: 120, priority: 2,
@@ -80,12 +90,12 @@ export function createTriageTaskListFactV1(input: Readonly<{
   locale: string;
   text: PluginTranslate;
   renderAgent: NonNullable<CollectionAnatomy<TriageListItemV1>['agent']>;
-  /** Whether the agent has a state to say, from the row badge's owner (`readTriageAgentBadgeV1`); history does not. */
+  /** Whether the row should say the agent's state when there is no more pressing fact. */
   agentSpeaks: (agent: NonNullable<TriageListItemV1['agent']>) => boolean;
 }>): (item: TriageListItemV1) => React.ReactNode {
   const { locale, text } = input;
   return (item) => {
-    if (item.agent !== null && item.agent.tone !== 'neutral') return input.renderAgent(item);
+    if (item.task?.stoppedWord !== undefined || (item.agent !== null && item.agent.tone !== 'neutral')) return input.renderAgent(item);
     const due = item.task == null ? null : readTriageTaskDueV1(item.task.dueDate, item.task.category, locale, Date.now(), text);
     if (due?.tone != null) return <Text variant="meta" tone={due.tone} value={due.label} numberOfLines={1} />;
     const blocker = readTriageTaskBlockerLabelV1(text, item.task?.readiness, null,
@@ -111,7 +121,7 @@ export function readTriageTaskBlockerLabelV1(text: PluginTranslate, readiness: T
   if (readiness.reason === 'on_hold') {
     return self?.working === true && readiness.taskId !== self.taskId ? null : text('plugins.triage.tasks.progress.paused', 'Paused');
   }
-  if (readiness.reason === 'blocker_unreadable') return text('plugins.triage.tasks.progress.blockerUnavailable', 'Blocker unavailable');
+  if (readiness.reason === 'blocker_unreadable') return readTriageUnseenTaskWaitLabelV1(text);
   if (readiness.reason !== 'blocker_not_terminal') return null;
   return name ? text('plugins.triage.tasks.progress.blockedBy', 'Blocked by {name}', { name })
     : text('plugins.triage.tasks.progress.blocked', 'Blocked');
@@ -140,7 +150,8 @@ export function readTriageTaskProgressV1(
   const countKnown = children?.completed !== undefined || children?.complete === true || children?.entries?.length !== children?.total;
   if (children !== undefined && children.total > 0 && countKnown) {
     return children.completed === undefined
-      ? { label: text('plugins.triage.tasks.progress.subtasks', '{total} sub-tasks', { total: children.total }) }
+      ? { label: children.total === 1 ? text('plugins.triage.tasks.progress.subtasks.one', '1 sub-task')
+        : text('plugins.triage.tasks.progress.subtasks', '{total} sub-tasks', { total: children.total }) }
       : { label: text('plugins.triage.tasks.relations.done', '{completed} of {total} done', { completed: children.completed, total: children.total }),
         done: { completed: children.completed, total: children.total } };
   }

@@ -11,8 +11,11 @@ const always: Reach = () => true;
 const isHere = (sessionId: unknown, page: ForeignPage) => typeof sessionId === 'string'
     && Boolean(page.machineId) && page.readSessionMachineId(sessionId) === page.machineId;
 const session: Reach = ({ sessionId }, page) => isHere(sessionId, page);
-/** A new Session starts from a Session on that computer or from none. */
-const seed: Reach = ({ teamModelFromSessionId }, page) => teamModelFromSessionId === undefined || isHere(teamModelFromSessionId, page);
+/** Review exploration selects the page's computer. A Session seed may borrow a Session there. */
+const seed: Reach = ({ teamModelFromSessionId, exploreApp, placement }, page) => {
+    if (exploreApp !== undefined && (!page.machineId || readRecord(placement).machineId !== page.machineId)) return false;
+    return teamModelFromSessionId === undefined || isHere(teamModelFromSessionId, page);
+};
 /** A message box of a Session there, or the new Session draft the page is shown in. */
 const composer: Reach = (payload, page, mountedComposer) => {
     const ref = ComposerRefV1Schema.safeParse(payload.ref);
@@ -32,7 +35,7 @@ const REACH: Readonly<Partial<Record<PluginUiHostApiRequestMethodV1, Reach>>> = 
     notify: always, confirm: always, diagnostic: always, disposeHostResource: always,
     // Decided by the Action rule.
     executeAction: always, admitAction: always, actionControl: always, widgetArea: always, readResource: always, watchResource: always,
-    openResource: always, openExternalLink: always, writeClipboard: always,
+    openResource: always, openExternalLink: always, writeClipboard: always, writeClipboardImage: always,
     // Bound to the computer the page is mounted from.
     downloadFile: always, readStoredImage: always, watchLiveStream: always, inspectComposerContent: always, releaseComposerContent: always,
     readMachineDisplayName: ({ machineId }, page) => Boolean(page.machineId) && machineId === page.machineId,
@@ -44,7 +47,7 @@ const REACH: Readonly<Partial<Record<PluginUiHostApiRequestMethodV1, Reach>>> = 
     // The person picks, drags, opens or sends in the App's own screen.
     statOpenableContent: always, readOpenableContent: always, openSurface: always, openManagedMachineConfiguration: always,
     openConnectedAccounts: always, pickWorkspaceFile: always, selectActionInput: always, openExpressionPicker: always,
-    openPageMachinePicker: always, openAutomationEvent: always,
+    openPageMachinePicker: always, openAutomationEvent: always, openAssignmentStart: always,
     readEntityDragItem: always, updateEntityDragDrop: ({ kind }) => kind !== 'mentionInComposer', watchEntityDragDrop: always,
     // Opening the page is navigation; a proposed edit would also answer with the Environment's own revision.
     openDeployment: ({ proposedServiceEdit }) => proposedServiceEdit === undefined,

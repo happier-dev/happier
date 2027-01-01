@@ -13,7 +13,7 @@ import { AgentInputContentPopover } from '@/components/sessions/agentInput/compo
 import { ContextualStartComposerBody, useContextualStartComposer, type ContextualStartAdmissibleSet, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
 import { CustomAgentEditor } from '@/components/sessions/authoring/customAgent/CustomAgentEditor';
 import { applySetupAuthoringSelection, EMPTY_SESSION_SETUP, readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
-import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
+import { PresetMark } from '@/components/profiles/PresetMark';
 import { useStartAsRowOption } from '@/components/sessions/new/startAs/useStartAsRowOption';
 import { renderValueFieldTrigger } from '@/components/ui/forms/ValueFieldSelect';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -101,7 +101,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
                     const presented = engine ? presentEngine(engine, 14) : null;
                     const name = presetName(preset);
                     return { ...present({ kind: 'preset', id: preset.id, title: name, summary: presented?.label ?? preset.description ?? '',
-                        mark: presented?.icon ?? <Icon name={START_AS_ICONS.preset} size={ICON_SIZE.sm} />, details: { sections: [] } }),
+                        mark: presented?.icon ?? <PresetMark presetId={preset.id} />, details: { sections: [] } }),
                     testID: `${testID}:${id}`, id, onSelect: choose(id, { kind: 'preset', presetId: preset.id, presetName: name }) };
                 }),
                 ...(presets.hasCompleteData ? {} : { status: scope && (presets.status === 'unavailable' || presets.status === 'partial')

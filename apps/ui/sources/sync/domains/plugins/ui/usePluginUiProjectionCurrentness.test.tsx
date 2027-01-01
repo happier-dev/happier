@@ -1193,7 +1193,9 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
             expect(readsStarted).toBe(0);
             await rendered.update(view(true));
             await waitForHomeGovernance(() => expect(readsStarted).toBe(1));
-            expect(shell?.phase).toBe('current');
+            // Inbox discovers via resourcesById and slices only sessionInbox plugins,
+            // so AppShell does not mark unrelated whole-catalogue sections current.
+            expect(shell?.phase).toBe('establishing');
             expect(shell?.pluginUiProjection?.resourcesById[`${pluginId}/inbox`]?.sessionInbox).toEqual({ detailResourceId: 'session-detail' });
             expect(inbox!.pluginSessionInbox).toMatchObject({ rows: [], loading: true, failed: false });
             await act(async () => ready.resolve());

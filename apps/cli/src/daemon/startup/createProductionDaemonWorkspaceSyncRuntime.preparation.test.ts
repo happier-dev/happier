@@ -1,11 +1,10 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { StoredCredentials } from '@/persistence';
 import { join } from 'node:path';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, computeWorkspaceSyncPolicyDigest, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ProjectAccountRowV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -123,7 +122,7 @@ describe('signed Project clean preparation', () => {
     const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: input.operationId,
       accountServerId: fixture.serverId, sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
       originalActionEnvelope: envelope, sourceContext: { machineAdmission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const params = await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ destination: {
       machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(keys), method, routing }),
@@ -197,7 +196,7 @@ describe('signed Project clean preparation', () => {
     const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: envelope.requestId,
       accountServerId: fixture.serverId, sourceMachineId: fixture.sourceRef.machineId, sourceRootPath: fixture.sourceRef.rootPath,
       originalActionEnvelope: envelope, sourceContext: { machineAdmission: admission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
       installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(keys),
@@ -272,7 +271,7 @@ describe('signed Project clean preparation', () => {
       error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
       ...(failureCause ? { failureCause: { ...failureCause, errorClass: 'Error' as const, httpStatus: 403 }, effectAttempted: false as const } : {}) });
     const targetInstallation = { machineId: 'target-parent', installationId: 'target-parent-installation',
-      installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
     let current: Awaited<ReturnType<typeof composeBindChildSourcePhaseTestRuntime>> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
       separateTargetParent: true, targetCredentials,
@@ -386,7 +385,7 @@ describe('signed Project clean preparation', () => {
     const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: envelope.requestId,
       accountServerId: fixture.serverId, sourceMachineId: fixture.sourceRef.machineId, sourceRootPath: fixture.sourceRef.rootPath,
       originalActionEnvelope: envelope, sourceContext: { machineAdmission: admission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
       installationId: fixture.controller.installationId }, recipient: installationRecipientFixture(keys),
@@ -563,13 +562,13 @@ describe('signed Project clean preparation', () => {
     const operationId = 'person-handoff-link';
     let admittedHandoffRequestId = operationId;
     const targetInstallation = { machineId: 'target-parent', installationId: 'target-parent-installation',
-      installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
     const homeRefusal = () => createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN });
     // The SOURCE daemon's own installation signs the writer → target calls.
     const installationStore = await import('@/daemon/identity/store');
-    const writerKeys = tweetnacl.sign.keyPair();
+    const writerKeys = installationKeyPairFixture();
     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
-      installationId: 'parent-installation', publicKey: Buffer.from(writerKeys.publicKey).toString('base64url'),
+      installationId: 'parent-installation', publicKey: Buffer.from(writerKeys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(writerKeys.secretKey).toString('base64url') });
     onTestFinished(() => identity.mockRestore());
     let current: Awaited<ReturnType<typeof composeBindChildSourcePhaseTestRuntime>> | undefined;
@@ -1170,7 +1169,7 @@ describe('signed Project clean preparation', () => {
     const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
       serverId: fixture.serverId, serverIdentityId: fixture.managedHomeId,
       serverHttpBaseUrl: 'https://bind-child-home.invalid', target: authorization.binding.target,
-      installationId: 'parent-installation', privateKey: tweetnacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+      installationId: 'parent-installation', privateKey: installationKeyPairFixture().secretKey, isCurrent: admitted.isCurrent });
     if (!carrier) throw new Error('Requester HTTP custody was not admitted');
     const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'account_automation', originalActionEnvelope: envelope,
       callerInputAuthorization: carrier, verifyMachineAdmissionCurrent: async () => current,

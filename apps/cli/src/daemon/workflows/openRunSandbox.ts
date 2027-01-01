@@ -94,7 +94,7 @@ export async function openWorkflowRunSandbox(request: RunSandboxRequest, host: R
   };
   const prepareWorkspace = (accountRegistry?: ScmBackendRegistry) => prepareSessionTargetWorkspace({
     target, sessionKey: request.runId, workspace: { hostRoot: request.project.directory, targetRoot: target.home },
-    projectFiles: { selection, activeServerDir: host.activeServerDir, acquireGitHubAppCloneToken,
+    projectFiles: { selection, activeServerDir: host.activeServerDir, requesterAccountId: request.requesterAccountId, acquireGitHubAppCloneToken,
       // A chosen account is already bound for this clone, by the same owner that binds it for a Project.
       ...(accountRegistry ? { resolveScmRegistry: async () => accountRegistry } : { requesterScmAccounts }),
       ...(runtime ? { prepareSync: async preparation => {

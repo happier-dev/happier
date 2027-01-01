@@ -1,5 +1,6 @@
 import type { PluginUiDestinationRuntimeFormFactorV1, PluginUiPlatformV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/office-action-contract';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 
 import { createArtifactOpenableContentBinding, deriveWorkspaceFileOpenableContentKind } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
@@ -8,7 +9,8 @@ import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-import { readArtifactWordReviewMarker, resolveArtifactWordReviewBinding } from './artifactWordReviewBinding';
+import type { ArtifactFilePosition } from './artifactDetailsTab';
+import { createArtifactWordReviewBinding } from './artifactWordReviewBinding';
 
 /** App-targeted file viewers opt in to kept files; workspace targets keep their existing launch inputs. */
 export function resolveArtifactFileViewer(input: Parameters<typeof createArtifactOpenableContentBinding>[0] & Readonly<{
@@ -16,6 +18,8 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     scope: ServerAccountScope;
     writableRevision?: ArtifactRevisionV1;
     officeWordReview?: unknown;
+    previousPictureMayRemain?: true;
+    filePosition?: ArtifactFilePosition;
     projection: PluginUiProjectionModel;
     platform: PluginUiPlatformV1;
     formFactor: PluginUiDestinationRuntimeFormFactorV1;
@@ -30,20 +34,27 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     if (selected.kind !== 'plugin') return null;
 
     const placement = selected.candidate.candidate.placement;
-    const keptWord = placement.pluginId === 'happier.document-previews' && placement.descriptorId === 'docx-app-file'
-        && placement.renderer.kind === 'hostedWeb';
-    const marker = keptWord ? readArtifactWordReviewMarker(input.officeWordReview, input) : null;
+    const office = placement.pluginId === OFFICE_ACTION_REFS.inspect.pluginId && placement.renderer.kind === 'hostedWeb';
+    const keptWord = office && placement.descriptorId === 'docx-app-file';
+    const keptFormat = !office ? undefined : placement.descriptorId === 'pptx-app-file' ? 'pptx'
+        : placement.descriptorId === 'xlsx-app-file' ? 'xlsx' : undefined;
+
+    // A place is read only by the plugin that wrote it.
+    const position = input.filePosition?.pluginId === placement.pluginId ? { fileViewerPosition: input.filePosition.position } : undefined;
 
     return {
         placement,
         keptWord,
-        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}) } : undefined,
-        prepare: marker ? (current: ReturnType<typeof createArtifactOpenableContentBinding>, signal: AbortSignal) =>
-            resolveArtifactWordReviewBinding({ ...input, signal, marker, writable: input.writableRevision !== undefined }, current) : undefined,
+        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}), ...position }
+            : keptFormat ? { format: keptFormat, writable: input.writableRevision !== undefined,
+            ...(input.previousPictureMayRemain ? { previousPictureMayRemain: input.previousPictureMayRemain } : {}), ...position } : position,
         source: { kind: 'artifact' as const, artifactId: input.artifactId, revision: String(input.bodyVersion) },
-        bind: (signal: AbortSignal) => createArtifactOpenableContentBinding({
-            ...input, signal,
-            save: input.writableRevision ? { revision: input.writableRevision, account: input.scope } : undefined,
-        }),
+        bind: (signal: AbortSignal) => {
+            const content = createArtifactOpenableContentBinding({
+                ...input, signal,
+                save: input.writableRevision ? { revision: input.writableRevision, account: input.scope } : undefined,
+            });
+            return keptWord ? createArtifactWordReviewBinding({ ...input, signal }, content) : content;
+        },
     };
 }

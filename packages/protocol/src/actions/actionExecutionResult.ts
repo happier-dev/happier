@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessionGoalControlFailureV1.js';
@@ -174,11 +175,11 @@ export const ActionOperationCredentialUseV1Schema = lazyZodSchema(() => z.strict
 export type ActionOperationCredentialUseV1 = z.infer<typeof ActionOperationCredentialUseV1Schema>;
 
 /** Admission acknowledgement; completion stays with the existing operation owner. */
-export const ActionOperationAcceptedResultSchema = lazyZodSchema(() => z.strictObject({
+export const ActionOperationAcceptedResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('accepted'),
   operationId: ActionOperationIdentifierV1Schema,
   machineId: z.string().check(z.trim(), z.minLength(1)),
-}));
+})));
 export type ActionOperationAcceptedResult = z.infer<typeof ActionOperationAcceptedResultSchema>;
 
 /** Content-free diagnosis of a Home mutation whose acknowledgement was lost. */
@@ -231,6 +232,8 @@ export const ActionExecuteFailureSchema = lazyZodSchema(() => z.strictObject({
   goalControlFailure: z.optional(SessionGoalControlFailureV1Schema),
   automationNotices: z.optional(ActionAutomationNoticesV1Schema),
 }));
+export const ActionExecuteFailureAnswerSchema: typeof ActionExecuteFailureSchema =
+  createAnswerReadSchema(ActionExecuteFailureSchema);
 
 export type ActionExecuteFailure = Readonly<Omit<z.infer<typeof ActionExecuteFailureSchema>, 'automationNotices'> & {
   automationNotices?: readonly ActionAutomationNoticeV1[] | undefined;
@@ -272,9 +275,11 @@ export function projectActionFailureCauseV1(
   try {
     const projected = error && typeof error === 'object' && 'failureCause' in error
       ? error.failureCause : isPluginError(error) ? error.data.failureCause : undefined;
-    if (projected !== undefined) return readActionFailureCauseV1(
-      projected && typeof projected === 'object' && 'actionCause' in projected ? projected.actionCause : projected,
-    );
+    if (projected !== undefined) {
+      const cause = readActionFailureCauseV1(
+        projected && typeof projected === 'object' && 'actionCause' in projected ? projected.actionCause : projected);
+      if (!('kind' in cause && cause.kind === 'unknown')) return cause;
+    }
   } catch { /* A diagnostic accessor cannot replace the original failure. */ }
   const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
   let stage: unknown;
@@ -368,6 +373,14 @@ export function isActionOutcomeUnknownErrorCodeV1(code: unknown): boolean {
     || code === 'workflow_outcome_unresolved' || code === 'revoke_outcome_unknown'
     // The Project row transport/receipt owner has already classified settlement.
     || code === 'project_account_row_outcome_unknown' || code === 'project_account_row_acknowledgement_invalid';
+}
+
+/** Positive evidence that an Action was refused before its effect. */
+export function isActionRefusedBeforeEffectV1(failure: Pick<ActionExecuteFailure, 'effectAttempted' | 'errorCode'>): boolean {
+  if (failure.errorCode === 'action_failed' || isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) return false;
+  if (failure.effectAttempted !== undefined) return failure.effectAttempted === false;
+  // Session selection precedes dispatch. Some producers omit the no-effect flag.
+  return failure.errorCode === 'session_not_selected';
 }
 
 /**

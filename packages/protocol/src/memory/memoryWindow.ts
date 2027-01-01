@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -46,11 +47,11 @@ export const MemorySnippetV1Schema = lazyZodSchema(() => z.looseObject({
 })));
 export type MemorySnippetV1 = z.infer<typeof MemorySnippetV1Schema>;
 
-export const MemoryWindowV1Schema = lazyZodSchema(() => z.looseObject({
+export const MemoryWindowV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.looseObject({
   v: z.literal(1),
   snippets: z.array(MemorySnippetV1Schema),
   citations: z.array(MemoryCitationV1Schema),
   externalSnippets: z.optional(z.array(MemoryExternalSnippetV1Schema)),
-}));
+})));
 
 export type MemoryWindowV1 = z.infer<typeof MemoryWindowV1Schema>;

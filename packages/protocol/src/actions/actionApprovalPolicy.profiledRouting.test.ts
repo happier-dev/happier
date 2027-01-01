@@ -1,3 +1,4 @@
+import type { ActionExecutorContext } from './executor/types.js';
 import { describe, expect, it } from 'vitest';
 import * as z from '../zodRuntimePolicy.js';
 
@@ -53,6 +54,60 @@ describe('profile and admitted target inputs at the approval router', () => {
     };
     expect(route('api')).toBe(true);
     expect(route('mcp')).toBe(false);
+  });
+
+  it.each([
+    ['api', 'Full'], ['mcp', 'Full'],
+    ['api', 'Limited following approval settings'], ['mcp', 'Limited following approval settings'],
+  ] as const)('uses the %s Account choice for a %s token Workflow Browser step', (patSurface, kind) => {
+    const actionId = 'browser.view.open';
+    const grant = kind === 'Full' ? API_TOKEN_FULL_GRANT_V1 : ApiTokenGrantV1Schema.parse({
+      ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['workflow.run.start', actionId] }, followsApprovalSettings: true,
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+      serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner', principalId: 'owner', credentialId: 'credential',
+      machineId: 'worker', installationId: 'install', actionId: 'workflow.run.start',
+      requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'worker' }, grant, patSurface,
+    } });
+    const spec = getActionSpec(actionId);
+    const input = {
+      kind: 'openView', platform: 'web', engineOverride: 'managed',
+      target: { kind: 'externalUrl', targetId: 'ledger', url: 'http://127.0.0.1:39434/' },
+    };
+    const requiresApproval = (settings: unknown, profile?: ActionExecutorContext['approvalProfile'], approvedStart = false) => resolveActionApprovalRouting({ actionId, input, spec,
+      settings: normalizeActionsSettingsV1(settings),
+      context: { surface: 'agent', authority: 'account_automation',
+        ...(profile ? { approvalProfile: profile, approvalProfileTeamOrGroupDerived: !approvedStart } : {}),
+        externalActionCredential: { accountId: 'owner', principalId: 'owner', credentialId: 'credential', grant },
+        externalActionExecutionAuthorization: authorization,
+        actionCaller: { kind: 'workflowRun', runId: 'run',
+          ...(approvedStart ? { startApprovedByOwner: true, stepSavedByOwner: true } : {}),
+          authorization: { principal: { kind: 'api', accountId: 'owner', principalId: 'owner', credentialId: 'credential' },
+            admittedPermissionCeiling: 'default' } },
+      },
+    }).required;
+
+    expect(requiresApproval({ v: 1, approvalWaivedSurfaces: { [actionId]: [patSurface] },
+      actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } })).toBe(false);
+    expect(requiresApproval({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] },
+      actions: { [actionId]: { approvalRequiredSurfaces: [patSurface] } } })).toBe(true);
+    expect(requiresApproval({ v: 1 })).toBe(true);
+    expect(requiresApproval({ v: 1, approvalWaivedSurfaces: { [actionId]: [patSurface] } }, {
+      profile: { id: 'group', name: 'Group', actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } },
+      resolution: { status: 'available', requestedId: 'group' },
+    })).toBe(true);
+
+    // An approved Start keeps the signed token and the owner's explicitly picked profile.
+    for (const allow of [false, true]) {
+      const account = { v: 1 };
+      expect(requiresApproval(account, undefined, true)).toBe(false);
+      expect(requiresApproval(account, {
+        profile: { id: 'picked', name: 'Picked', actions: { [actionId]: {
+          approvalRequiredSurfaces: ['agent'], ...(allow ? { approvalWaivedSurfaces: [patSurface] } : {}),
+        } } },
+        resolution: { status: 'available', requestedId: 'picked' },
+      }, true), allow ? 'API/MCP Allow' : 'API/MCP Default').toBe(true);
+    }
   });
 
   it('accepts a picked profile waiver but keeps the same inherited profile tighten-only', () => {

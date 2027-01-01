@@ -18,7 +18,7 @@ import {
 } from '@happier-dev/protocol';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ManagedProviderEndpointHttpAccess } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
@@ -43,7 +43,7 @@ import { OPENAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/op
 import { OPENROUTER_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openrouter/src/provider/contribution';
 import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 
-const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+const signingKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(17)), secretKey: new Uint8Array(32).fill(17) };
 const payload: ProviderBrokerModelRouteGrantPayloadV1 = {
   v: 1,
   grantId: 'grant-1',
@@ -85,19 +85,16 @@ const expectedBinding = {
   application: payload.application,
 } as const;
 
+/** Two signatures over one content differ, so each content is signed once and compared as what was sent. */
+const signaturesByContent = new Map<string, string>();
+
 function signedAuthority(grantId = payload.grantId, base = payload): SignedProviderBrokerModelRouteGrantV1 {
   const signedPayload = { ...base, grantId };
-  return {
-    payload: signedPayload,
-    signature: {
-      alg: 'Ed25519',
-      keyId: 'home-1',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
-        Buffer.from(createProviderBrokerRouteGrantSigningInputV1(signedPayload)),
-        signingKey.secretKey,
-      )).toString('base64url'),
-    },
-  };
+  const content = createProviderBrokerRouteGrantSigningInputV1(signedPayload);
+  const valueBase64Url = signaturesByContent.get(content)
+    ?? Buffer.from(signMlDsa65(Buffer.from(content), signingKey.secretKey)).toString('base64url');
+  signaturesByContent.set(content, valueBase64Url);
+  return { payload: signedPayload, signature: { alg: 'ml-dsa-65', keyId: 'home-1', valueBase64Url } };
 }
 
 async function closeApplicationTarget(input: Readonly<{

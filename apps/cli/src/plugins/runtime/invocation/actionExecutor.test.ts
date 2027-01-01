@@ -60,6 +60,41 @@ function createExecutor(
 }
 
 describe('target action executor', () => {
+  it.each([
+    { write: false, allowedInSession: false, personApproves: false, questions: 0, status: 'executed' },
+    { write: true, allowedInSession: true, personApproves: false, questions: 0, status: 'executed' },
+    { write: true, allowedInSession: false, personApproves: true, questions: 1, status: 'executed' },
+    { write: true, allowedInSession: false, personApproves: false, questions: 1, status: 'failed' },
+  ] as const)('uses the Action approval only at a writable checkout ($write, $allowedInSession, $personApproves)', async scenario => {
+    const receipts: unknown[] = [];
+    let wrote = false;
+    const requestCurrentIntent = vi.fn<NonNullable<Parameters<typeof createExecutor>[0]['requestCurrentIntent']>>(async request => {
+      expect(request).toMatchObject({ approvalInputCustody: 'live_only',
+        action: { approvalRequiredByActionSettings: true, deciderRequirement: 'person' } });
+      return scenario.personApproves
+        ? { status: 'approved', fingerprint: request.fingerprint, artifactId: 'approved-write',
+          settleExecution: async receipt => { receipts.push(receipt); } }
+        : { status: 'rejected', code: 'access_denied' };
+    });
+    const executor = createExecutor({
+      resolve: () => resolved(),
+      requestCurrentIntent,
+      invoke: async (_action, { authorizeWorkspaceWrite }) => {
+        if (scenario.write) {
+          await authorizeWorkspaceWrite?.();
+          wrote = true;
+        }
+        return { status: 'executed', value: 'ran' };
+      },
+    });
+    await expect(executor.execute({ pluginId: 'acme.alpha', localId: 'run', input: { value: 'x' }, surface: 'cli',
+      requiresCheckoutWriteApproval: () => !scenario.allowedInSession,
+    })).resolves.toMatchObject({ status: scenario.status });
+    expect(requestCurrentIntent).toHaveBeenCalledTimes(scenario.questions);
+    expect(wrote).toBe(scenario.write && scenario.status === 'executed');
+    expect(receipts).toHaveLength(Number(scenario.personApproves));
+  });
+
   it('hashes policy provenance only when requesting current intent', async () => {
     const declaration = { inputSchema: { type: 'object' } };
     const enumerateDeclaration = vi.fn(Reflect.ownKeys);
@@ -81,7 +116,7 @@ describe('target action executor', () => {
     await expect(run(effect)).resolves.toMatchObject({ status: 'executed', value: 'ran' });
     expect(requestCurrentIntent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       action: expect.objectContaining({ policyFingerprint: fingerprintTargetActionPolicy({ ...effect, declaration }) }),
-    }));
+    }), expect.objectContaining({ occurrenceId: effect.occurrenceId }));
     expect(enumerateDeclaration).toHaveBeenCalledTimes(1);
   });
 

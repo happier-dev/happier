@@ -7,11 +7,12 @@ import {
     ArtifactBlobReferenceV1Schema, artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1,
     readSessionDataKeyBundleV0, openAesGcmPayloadWebCrypto, type ArtifactHtmlBundleV1,
     WidgetDefinitionV1StoredSchema, getWidgetSharedInputIssuesV1, isWidgetDefinitionPubliclyRenderableV1, readWidgetDefinitionNetworkOverrideV1, type WidgetDefinitionV1,
-    type PublicShareReviewOpenV1,
+    readPublicPageV1, type PublicPageBodyV1, type PublicShareReviewOpenV1,
 } from "@happier-dev/protocol/sharing/public-viewer";
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, PUBLIC_PAGE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
-import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY } from './publicShareReviewPanel';
+import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY, type PublicShareReviewDraft } from './publicShareReviewPanel';
 import { createMarkdownReviewAnchorsV1 } from './markdownReviewAnchors';
 import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
@@ -22,6 +23,8 @@ import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/m
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets/widgetPresentationV1';
+import { BOARD_CANVAS_METRICS } from '../../../../../../ui/sources/components/boards/model/boardCanvasGeometry';
 import { z } from 'zod/mini';
 import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/workflowDefinitionTitleV1';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
@@ -49,7 +52,7 @@ type PublicSessionPicture = (signal: AbortSignal) => Promise<Blob | null>;
 const publicUserPictureMeta = z.object({ role: z.literal('user'), meta: z.object({ [HOME_PICTURE_UPLOAD_IDS_META_KEY]: HomePictureUploadIdsV1Schema }) });
 
 export type PublicShareViewerResult =
-    | { status: "ready"; title: string; text: string; mime?: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; revision?: number; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
+    | { status: "ready"; title: string; reviewQuestion?: string; sharerName?: string; text: string; publicPage?: PublicPageBodyV1; mime?: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; revision?: number; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
     | { status: "invalid_link" | "unavailable" | "invalid_content" | "consent_required" | "network_error" | "rate_limited" | "metadata_privacy_upgrade_required" };
 
 /** What an admitted Artifact link says about guest comments, with what this visit needs to take part. */
@@ -162,8 +165,7 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
         if (share.content.kind === "artifact") {
             const stored = record(await open(share.content.header));
             const header = share.encryptionMode === 'plain' ? stored : openArtifactSealedHeaderV1(stored, share.subject.id)?.header;
-            const body = record(await open(share.content.body));
-            if (!header || !body) return { status: "invalid_content" };
+            if (!header) return { status: 'invalid_content' };
             const review = share.review && guestSecret ? {
                 open: share.review, lookupId, fragmentSecret: secret, guestSecret, consent: input.consent === true,
             } satisfies PublicShareViewerReview : undefined;
@@ -173,6 +175,15 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                 revision: share.content.bodyVersion,
                 ...(review ? { review } : {}),
             };
+            if (header.kind === PUBLIC_PAGE_ARTIFACT_KIND_V1) {
+                const body = record(await open(share.content.body).catch(() => null));
+                const publicPage = readPublicPageV1(header, body?.body);
+                if (!publicPage) return { status: 'unavailable' };
+                return { status: 'ready', title: publicPage.title.trim() || 'Shared content', text: '', publicPage, ...artifactAccess,
+                    nextBeforeSeq: null, messagesAccessToken: null };
+            }
+            const body = record(await open(share.content.body));
+            if (!body) return { status: 'invalid_content' };
             if (header.kind === 'widget-definition.v1') {
                 if (header.v !== 1 || typeof body.body !== 'string') return { status: 'invalid_content' };
                 const stored: unknown = JSON.parse(body.body);
@@ -206,7 +217,11 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
             }
             const text = typeof body.body === 'string' ? body.body : '';
             const title = readWorkflowDefinitionTitleV1(header) ?? (typeof header.title === 'string' ? header.title : 'Shared Artifact');
-            return { status: "ready", title, ...artifactAccess,
+            const albumFacts = header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 ? {
+                ...(typeof header.reviewQuestion === 'string' ? { reviewQuestion: header.reviewQuestion } : {}),
+                ...(typeof header.sharerName === 'string' ? { sharerName: header.sharerName } : {}),
+            } : {};
+            return { status: "ready", title, ...artifactAccess, ...albumFacts,
                 text, ...(typeof header.mime === 'string' ? { mime: header.mime } : {}), ...(html ? { html } : {}), ...(binary ? { binary } : {}),
                 ...(typeof header.kind === 'string' && !html ? { artifact: { kind: header.kind, header,
                     body: binary ? { kind: 'binary', ...binary } : typeof body.body === 'string' ? { kind: 'text', text } : null } } : {}),
@@ -653,6 +668,11 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     }
 }
 
+export type PublicShareReviewResume = Readonly<{
+    draft: PublicShareReviewDraft;
+    afterConsent: ReturnType<typeof createPublicShareReviewClient>['afterConsent'];
+}>;
+
 export interface PublicShareViewerRenderOptions {
     delivery?: 'main-origin' | 'isolated-origin';
     newerMessagesControl?: HTMLElement;
@@ -664,8 +684,12 @@ export interface PublicShareViewerRenderOptions {
     /** The browser services guest comments use; absent, a link's comments are not offered. */
     review?: Readonly<{ fetch: typeof fetch; origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
         storage: Pick<Storage, 'getItem' | 'setItem'> | null;
-        randomBytes: (length: number) => Uint8Array }>;
+        randomBytes: (length: number) => Uint8Array;
+        resume?: PublicShareReviewResume;
+        onConsentRequired?: (resume: Promise<PublicShareReviewResume>) => void }>;
 }
+
+type PublicPageBox = Extract<PublicPageBodyV1['sections'][number], { kind: 'layout' }>['boxes'][number];
 
 /** Opened text in the reading column. */
 function renderOpenedText(document: Document, text: string, renderText: PublicShareViewerRenderOptions['renderText'],
@@ -680,9 +704,97 @@ function renderOpenedText(document: Document, text: string, renderText: PublicSh
     return element;
 }
 
+/** A Board's boxes in its own columns, each under the last one above it. Without every place, or with more columns than fit, reading order. */
+function arrangePublicPageBoxes(boxes: readonly PublicPageBox[]): readonly Readonly<{ title: string; column: string; row: string }>[] {
+    const stride = BOARD_CANVAS_METRICS.cardWidthPx + BOARD_CANVAS_METRICS.gapPx;
+    const sized = boxes.map(({ title, size, position }) => {
+        const { columnSpan = 1, rowSpan = 1 } = getWidgetSizeFootprintV1('workBoard', size) ?? {};
+        return { title: title?.trim() || 'Widget', columnSpan, rowSpan, position,
+            left: position ? Math.max(0, Math.round(position.x / stride)) : 0 };
+    });
+    // Columns that held only work are not on this page, so they leave no gap.
+    const columns = [...new Set(sized.flatMap(box => Array.from({ length: box.columnSpan }, (_, offset) => box.left + offset)))].sort((a, b) => a - b);
+    if (sized.some(box => !box.position) || columns.length > 4) {
+        return sized.map(box => ({ title: box.title, column: `span ${box.columnSpan}`, row: `span ${box.rowSpan}` }));
+    }
+    const filled = columns.map(() => 0);
+    return sized.sort((a, b) => a.position!.y - b.position!.y || a.left - b.left).map(box => {
+        const column = columns.indexOf(box.left);
+        const covered = filled.slice(column, column + box.columnSpan);
+        const row = Math.max(...covered);
+        filled.fill(row + box.rowSpan, column, column + box.columnSpan);
+        return { title: box.title, column: `${column + 1} / span ${box.columnSpan}`, row: `${row + 1} / span ${box.rowSpan}` };
+    });
+}
+
+/** A cleaned copy of anything without a picture of its own: what it is, since when, then only the sections that hold something. */
+function renderPublicPage(document: Document, page: PublicPageBodyV1, renderText: PublicShareViewerRenderOptions['renderText']): HTMLElement {
+    const article = document.createElement('article');
+    article.setAttribute('data-public-share-page', '');
+    article.setAttribute('data-public-share-prose', '');
+    const add = (parent: HTMLElement, tag: 'p' | 'h2' | 'ul' | 'li', text?: string) => {
+        const element = document.createElement(tag);
+        if (text !== undefined) element.textContent = text;
+        parent.append(element);
+        return element;
+    };
+    const lead = document.createElement('header');
+    if (page.description?.trim()) add(lead, 'p', page.description);
+    const date = new Date(page.sharedAtMs);
+    if (Number.isFinite(date.getTime())) {
+        const time = document.createElement('time');
+        time.dateTime = date.toISOString();
+        // The sentence is English, so its date is too.
+        time.textContent = date.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+        const note = add(lead, 'p');
+        note.setAttribute('data-public-share-copy-note', '');
+        note.append('A copy from ', time, ". It doesn't change when the original does.");
+    }
+    article.append(lead);
+    for (const section of page.sections) {
+        switch (section.kind) {
+            case 'text':
+                if (section.markdown.trim()) article.append(renderOpenedText(document, section.markdown, renderText, { title: page.title, mime: 'text/markdown' }));
+                break;
+            case 'facts': {
+                const rows = section.rows.filter(row => row.value.trim());
+                if (rows.length === 0) break;
+                if (section.title) add(article, 'h2', section.title);
+                let list: HTMLElement | undefined;
+                for (const row of rows) {
+                    if (row.label === 'summary') {
+                        add(article, 'p', row.value);
+                        list = undefined;
+                    } else add(list ??= add(article, 'ul'), 'li', row.value);
+                }
+                break;
+            }
+            case 'names': {
+                if (section.names.length === 0) break;
+                add(article, 'h2', 'Other files');
+                const list = add(article, 'ul');
+                list.setAttribute('data-public-share-files', '');
+                for (const name of section.names) add(list, 'li', name);
+                break;
+            }
+            case 'layout': {
+                if (section.boxes.length === 0) break;
+                const list = add(article, 'ul');
+                list.setAttribute('data-public-share-board', '');
+                for (const { title, column, row } of arrangePublicPageBoxes(section.boxes)) {
+                    add(list, 'li', title).style.cssText = `--column:${column};--row:${row}`;
+                }
+                add(article, 'p', "Live content isn't shown here.").setAttribute('data-public-share-copy-note', '');
+                break;
+            }
+        }
+    }
+    return article;
+}
+
 type PublicShareHeader = Readonly<{ head: HTMLElement; slot: HTMLElement; describe: (kind?: string) => void }>;
 
-function renderPublicShareHeader(document: Document, title: HTMLElement, result: Readonly<{ revision?: number; encrypted?: boolean }>): PublicShareHeader {
+function renderPublicShareHeader(document: Document, title: HTMLElement, result: Readonly<{ revision?: number; encrypted?: boolean; reviewQuestion?: string; sharerName?: string }>): PublicShareHeader {
     // One calm header: product, title and what it is, room for the viewer's one action, and an encryption line
     // only when this link really is end-to-end encrypted.
     const head = document.createElement('header');
@@ -693,7 +805,31 @@ function renderPublicShareHeader(document: Document, title: HTMLElement, result:
     const name = document.createElement('div');
     name.setAttribute('data-public-share-title', '');
     const subtitle = document.createElement('p');
-    name.append(title, subtitle);
+    // Who asks, and what: only a set of photos shows them (`publicShareAlbumStyle`), every other page keeps its title.
+    const { reviewQuestion, sharerName } = result;
+    if (sharerName) {
+        const from = document.createElement('p');
+        from.setAttribute('data-public-share-from', '');
+        const face = document.createElement('span');
+        face.setAttribute('aria-hidden', 'true');
+        face.textContent = ([...sharerName.trim()][0] ?? '').toUpperCase();
+        const words = document.createElement('span');
+        const who = document.createElement('strong');
+        who.textContent = sharerName;
+        words.append(who, reviewQuestion ? ' asks you' : ' shows you');
+        from.append(face, words);
+        name.append(from);
+    }
+    name.append(title);
+    if (reviewQuestion) {
+        const question = document.createElement('p');
+        question.setAttribute('data-public-share-question', '');
+        question.setAttribute('role', 'heading');
+        question.setAttribute('aria-level', '1');
+        question.textContent = reviewQuestion;
+        name.append(question);
+    }
+    name.append(subtitle);
     const slot = document.createElement('div');
     slot.setAttribute('data-public-share-slot', '');
     head.append(brand, name, slot);
@@ -719,6 +855,7 @@ function mountReviewPanel(
     reviewed: PublicShareViewerReview,
     reviewOptions: NonNullable<PublicShareViewerRenderOptions['review']>,
     controller: AbortController,
+    asked: Readonly<{ reviewQuestion?: string; sharerName?: string }>,
 ): ArtifactReadOnlyViewerInputV1['review'] {
     const document = root.ownerDocument;
     const layout = document.createElement('div');
@@ -726,20 +863,25 @@ function mountReviewPanel(
     const panel = document.createElement('aside');
     layout.append(surface, panel);
     root.replaceChildren(head, layout);
-    return mountPublicShareReviewPanel(panel, {
-        client: createPublicShareReviewClient({
-            ...reviewOptions,
-            lookupId: reviewed.lookupId,
-            guestSecret: reviewed.guestSecret,
-            fragmentSecret: reviewed.fragmentSecret,
-            consent: reviewed.consent,
-            encrypted,
-            review: reviewed.open,
-        }),
+    const { resume, onConsentRequired, ...clientOptions } = reviewOptions;
+    const client = resume ? resume.afterConsent(reviewed.open, encrypted) : createPublicShareReviewClient({
+        ...clientOptions,
+        lookupId: reviewed.lookupId,
+        guestSecret: reviewed.guestSecret,
+        fragmentSecret: reviewed.fragmentSecret,
+        consent: reviewed.consent,
+        encrypted,
         review: reviewed.open,
+    });
+    return mountPublicShareReviewPanel(panel, {
+        client,
+        review: reviewed.open,
+        draft: resume?.draft,
+        onConsentRequired: draft => onConsentRequired?.(draft.then(settled => ({ draft: settled, afterConsent: client.afterConsent }))),
         encrypted,
         storage: reviewOptions.storage,
         signal: controller.signal,
+        asked,
     });
 }
 
@@ -823,10 +965,10 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             const presentation: { controller: AbortController; dispose?: () => void } = { controller };
             artifactPresentations.set(root, presentation);
             const header = renderPublicShareHeader(document, title, result);
-            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller);
+            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller, result);
             return { controller, presentation, header, review };
         } : undefined;
-        const renderText = () => result.text
+        const renderText = () => result.publicPage ? renderPublicPage(document, result.publicPage, options.renderText) : result.text
             ? renderOpenedText(document, result.text, options.renderText, { title: result.title, mime: result.mime })
             : Object.assign(document.createElement('p'), { textContent: 'This shared content is empty.' });
         const renderReviewedReading = (surface: HTMLElement, { controller, presentation, review }: ReturnType<NonNullable<typeof mountReviewedSurface>>) => {
@@ -880,6 +1022,10 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         }
         if (result.artifact) {
             const { kind, header, body } = result.artifact;
+            if (kind === PUBLIC_PAGE_ARTIFACT_KIND_V1) {
+                renderPublicShareViewer(root, { status: 'unavailable' }, undefined, options);
+                return;
+            }
             const viewer = options.loadArtifactViewer?.(kind);
             if (viewer) {
                 const surface = document.createElement('div');

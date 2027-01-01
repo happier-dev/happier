@@ -1,8 +1,9 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { Buffer } from 'node:buffer';
 
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -65,9 +66,9 @@ const APPROVED_POOL_DELETE = { poolId: POOL_ID, expectedRevision: 3, expectedBro
 const RUN_ID = '44444444-4444-4444-8444-444444444444';
 const INVOCATION_ID = 'pool-delete';
 const ACTION_REQUEST_ID = `${RUN_ID}/${INVOCATION_ID}/0`;
-const installationKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(47));
 const installation = { version: 1 as const, installationId: 'workflow-installation', createdAt: 1,
-  publicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
+  publicKey: Buffer.from(installationKey.ed25519PublicKey).toString('base64url'),
   privateKey: Buffer.from(installationKey.secretKey).toString('base64url') };
 const target = { kind: 'machine' as const, machineId: MACHINE_ID };
 const startEnvelope = { v: 1 as const, requestId: 'workflow-person-request', target, input: {} };
@@ -144,7 +145,7 @@ function installAccountServer(): void {
     }
     if (url === `${HOME_URL}/v1/machines/${MACHINE_ID}`) {
       return { status: 200, data: { machine: { id: MACHINE_ID, kind: 'persistent', active: true,
-        installationId: installation.installationId, installationPublicKey: installation.publicKey,
+        installationId: installation.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
         revokedAt: null, replacedByMachineId: null, storageMode: 'plain', access: {
           custodian: { accountId: ACCOUNT_ID, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
         } } } };
@@ -251,7 +252,7 @@ beforeEach(async () => {
   files.readStoredCredentials.mockResolvedValue(credentials);
   await updateMachineRegistration(() => ({ machineId: MACHINE_ID }));
   files.readInstallationIdentityIfExistsSync.mockReturnValue({ version: 1, installationId: installation.installationId,
-    createdAt: 1, publicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
+    createdAt: 1, publicKey: Buffer.from(installationKey.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(installationKey.secretKey).toString('base64url') });
   const definition = { version: 1, inputs: [], defaults: {}, blocks: [
     { kind: 'action', id: INVOCATION_ID, actionId: 'machines.pools.delete', input: {} },

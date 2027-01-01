@@ -22,6 +22,7 @@ import {
     computeAccountPqEnrollmentPredecessorInstallationId,
     hasRetainedAccountPqEnrollmentAttestationV1,
     verifyAccountPqEnrollmentV1,
+    verifyAccountSigningKeyEnrollmentV1,
     type AccountPqEnrollmentFactsV1,
     type AccountPqEnrollmentV1,
     type AccountPqEnrollmentMutationRequestV1,
@@ -324,6 +325,12 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
     if (isAccountPqUnenrolledRow(account)) {
         return { status: "unenrolled" as const, expected, mode: account.encryptionMode };
     }
+    // A Plain Account holds its signing key without any content key until it turns encryption on.
+    if (account.encryptionMode === "plain" && pqSigningPublicKey
+        && isAccountPqUnenrolledRow({ ...account, pqSigningPublicKey: null })) {
+        return { status: "signing_key_only" as const, expected, mode: account.encryptionMode,
+            mlDsa65Pk: encodeBase64(pqSigningPublicKey, 'base64url') };
+    }
     if (!pqSigningPublicKey || !xWingContentPublicKey) return null;
     const binding = {
         v: 1 as const, ...expected, predecessorInstallations: pqEnrollmentPredecessorInstallations,
@@ -340,12 +347,6 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
     return retained.success
         ? { status: "incomplete_initial" as const, expected, enrollment: { binding: retained.data, ...signatures }, mode: account.encryptionMode }
         : null;
-}
-
-/** Read the admitted binding for a current E2EE Account within the caller's Account fence. */
-export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: string): Promise<AccountPqEnrollmentV1 | null> {
-    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
 }
 
 /** Raw pin continuity from a verified classical binding to the same Account's initial hybrid recipient. */
@@ -387,7 +388,7 @@ export async function readRotatedAccountPqBindingProofInTx(tx: Tx, accountId: st
 }
 
 async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAccountPqEnrollmentState>>) {
-    if (!state || state.status === "unenrolled" || state.status === "incomplete_initial") return null;
+    if (state?.status !== "rotated" && state?.status !== "enrolled") return null;
     return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBindingOnce(state.enrollment, state.expected);
 }
 
@@ -425,6 +426,7 @@ export async function readCurrentAccountResourceRecipientsInTx(
 export async function readAccountResourceRecipientAdmissionsInTx(
     tx: Tx, accountIds: readonly string[],
     installationScope?: Pick<MachineInstallationRecipientV1, "accountId" | "machineId" | "installationId">,
+    options?: Readonly<{ includePlainAccount: boolean }>,
 ): Promise<ReadonlyMap<string, AccountResourceRecipientAdmission>> {
     const recipients = new Map<string, AccountResourceRecipientAdmission>();
     if (!accountIds.length) return recipients;
@@ -438,7 +440,11 @@ export async function readAccountResourceRecipientAdmissionsInTx(
         for (const id of ids) recipients.set(id, { status: "unavailable", reason: "encryption_inconsistent" });
         for (const account of accounts) {
             if (account.encryptionMode !== "e2ee") {
-                recipients.delete(account.id);
+                if (options?.includePlainAccount && account.encryptionMode === "plain") {
+                    recipients.set(account.id, { status: "unavailable", reason: "plain_account" });
+                } else {
+                    recipients.delete(account.id);
+                }
                 continue;
             }
             const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });
@@ -490,7 +496,7 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     const machine = await tx.machine.findUnique({
         where: { id: machineId },
         select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
-            accessClass: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true,
+            accessClass: true, installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true,
             account: { select: { encryptionMode: true } } },
     });
     if (!machine || classifyMachineAvailabilityState(machine) !== "available") {
@@ -498,7 +504,7 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     }
     if (machine.installationBinding === null && (machine.accessClass === "full" || machine.account.encryptionMode === "plain")) {
         const homeId = await readCurrentServerIdentityId(process.env, tx);
-        if (!homeId || !machine.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
+        if (!homeId || !machine.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey) {
             return { status: "unavailable", reason: "installation_unbound" };
         }
         return { status: "available", installationXWingPublicKey: new Uint8Array(machine.installationXWingPublicKey),
@@ -506,11 +512,11 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     }
     const signed = MachineInstallationStoredBindingSchema.safeParse(machine.installationBinding);
     const binding = signed.success || !enrolledForRun ? signed : MachineInstallationBindingV2Schema.safeParse(machine.installationBinding);
-    const { installationPublicKey, installationXWingPublicKey } = machine;
-    if (!binding.success || !installationPublicKey || !installationXWingPublicKey
+    const { installationMlDsa65PublicKey, installationXWingPublicKey } = machine;
+    if (!binding.success || !installationMlDsa65PublicKey || !installationXWingPublicKey
         || binding.data.machineId !== machine.id || binding.data.accountId !== machine.accountId
         || binding.data.installationId !== machine.installationId
-        || binding.data.installationEd25519Pk !== encodeCanonicalBase64Url(installationPublicKey)
+        || binding.data.installationMlDsa65Pk !== encodeCanonicalBase64Url(installationMlDsa65PublicKey)
         || binding.data.installationXWingPk !== encodeCanonicalBase64Url(installationXWingPublicKey)) {
         return { status: "unavailable", reason: "installation_unbound" };
     }
@@ -576,7 +582,9 @@ export async function admitFirstAccountPqEnrollmentForModeConversionInTx(tx: Tx,
     const state = await readAccountPqEnrollmentState({
         account: { ...account, publicKey: verifiedAccountPublicKeyHex }, homeId, accountId,
     });
-    if (state?.status !== 'unenrolled') return null;
+    if (state?.status !== "unenrolled" && state?.status !== "signing_key_only") return null;
+    // Turning encryption on keeps the signing key this Account already proves itself with.
+    if (state.status === "signing_key_only" && candidate.binding.mlDsa65Pk !== state.mlDsa65Pk) return null;
     // The first enrollment of a Plain Account admits no predecessor reader: that needs the full enrollment path.
     const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
     if (candidate.binding.predecessorInstallations.length !== 0
@@ -585,6 +593,22 @@ export async function admitFirstAccountPqEnrollmentForModeConversionInTx(tx: Tx,
     if (!enrollment) return null;
     await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
     return enrollment;
+}
+
+/** Admit the signing key alone for a Plain Account. The caller holds the exclusive Account fence. */
+async function admitPlainAccountSigningKeyInTx(
+    tx: Tx,
+    accountId: string,
+    state: NonNullable<Awaited<ReturnType<typeof readAccountPqEnrollmentState>>>,
+    request: Extract<AccountPqEnrollmentMutationRequestV1, { operation: "enroll_signing_key" }>,
+): Promise<Extract<AccountPqEnrollmentMutationResponseV1, { status: "signing_key_enrolled" }> | Readonly<{ status: "conflict" }>> {
+    const { mlDsa65Pk } = request;
+    if (state.mode !== "plain" || !await verifyAccountSigningKeyEnrollmentV1(request, state.expected)) return { status: "conflict" };
+    if (state.status === "unenrolled") {
+        await tx.account.update({ where: { id: accountId },
+            data: { pqSigningPublicKey: copyBytes(decodeBase64(mlDsa65Pk, 'base64url')) }, select: { id: true } });
+    } else if (state.status !== "signing_key_only" || state.mlDsa65Pk !== mlDsa65Pk) return { status: "conflict" };
+    return { status: "signing_key_enrolled", mlDsa65Pk };
 }
 
 /** The nomination affects directory discovery. The Broker entry and permission own their signed pins. */
@@ -628,6 +652,7 @@ export async function admitAccountPqEnrollmentInTx(
     }
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
     if (!state) return { status: "encryption_inconsistent" };
+    if (request.operation === "enroll_signing_key") return await admitPlainAccountSigningKeyInTx(tx, accountId, state, request);
     if (state.status === "rotated") {
         return state.mode === "plain" && request.operation === "prepare_pq_enrollment"
             ? { status: "enrolled", enrollment: state.proof } : { status: "conflict" };
@@ -635,11 +660,11 @@ export async function admitAccountPqEnrollmentInTx(
     const { expected } = state;
     const admitted = state.status === "enrolled" ? await verifyAccountPqEnrollmentV1(state.enrollment, expected) : null;
     if (state.mode === "plain") {
-        // A Plain Account never enrolls on its own: its first enrollment is part of the E2EE conversion that
-        // admits it. Prepare still reports the facts that conversion will pin for an unenrolled Account.
+        // A Plain Account enrolls no content key on its own: that is part of the E2EE conversion that
+        // admits it. Prepare still reports the facts that conversion will pin.
         if (request.operation !== "prepare_pq_enrollment") return { status: "conflict" };
         if (admitted) return { status: "enrolled", enrollment: admitted };
-        if (state.status !== "unenrolled") return { status: "conflict" };
+        if (state.status !== "unenrolled" && state.status !== "signing_key_only") return { status: "conflict" };
     }
     if (admitted) {
         if (request.operation === "enroll_pq") {
@@ -652,7 +677,7 @@ export async function admitAccountPqEnrollmentInTx(
         }
         return { status: "enrolled", enrollment: admitted };
     }
-    const retained = state.status === "unenrolled" ? null : state.enrollment;
+    const retained = state.status === "unenrolled" || state.status === "signing_key_only" ? null : state.enrollment;
     let predecessorInstallations: AccountPqEnrollmentFactsV1["predecessorInstallations"];
     if (retained) {
         if (!await hasRetainedAccountPqEnrollmentAttestationV1(retained)) return { status: "encryption_inconsistent" };
@@ -664,7 +689,9 @@ export async function admitAccountPqEnrollmentInTx(
             computeAccountPqEnrollmentPredecessorInstallationId(machineId, installationPublicKey)))].sort();
     }
     const facts: AccountPqEnrollmentFactsV1 = { ...expected, predecessorInstallations };
-    if (request.operation === "prepare_pq_enrollment") return { status: "ready", ...facts };
+    if (request.operation === "prepare_pq_enrollment") {
+        return { status: "ready", ...facts, ...(state.status === "signing_key_only" ? { mlDsa65Pk: state.mlDsa65Pk } : {}) };
+    }
     const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
     if (retained && (retained.binding.mlDsa65Pk !== mlDsa65Pk || retained.binding.xWingDraft11Pk !== xWingDraft11Pk)) {
         return { status: "encryption_inconsistent" };
@@ -696,7 +723,8 @@ export async function admitAccountContentKey(
             publicKey: true,
             contentPublicKey: true,
             contentPublicKeySig: true,
-            pqSigningPublicKey: true,
+            // The signing key alone says nothing about content keys: a Plain Account can hold just that.
+            xWingContentPublicKey: true,
         },
     });
     const readStoredBinding = (
@@ -711,7 +739,7 @@ export async function admitAccountContentKey(
     if (!account) return { status: "account_not_found" };
     // An enrolled rejoin projects the stored predecessor binding without
     // giving the request's Ed25519 attestation authority to repair it.
-    if (account.pqSigningPublicKey !== null) return readStoredBinding(account);
+    if (account.xWingContentPublicKey !== null) return readStoredBinding(account);
 
     let binding = verifyAccountContentKeyBindingForAccountPublicKey({
         accountPublicKeyHex: account.publicKey,
@@ -738,7 +766,7 @@ export async function admitAccountContentKey(
     // always decides from the newly fenced Account, never the optimistic read.
     account = await readAccount();
     if (!account) return { status: "account_not_found" };
-    if (account.pqSigningPublicKey !== null) return readStoredBinding(account);
+    if (account.xWingContentPublicKey !== null) return readStoredBinding(account);
     binding = verifyAccountContentKeyBindingForAccountPublicKey({
         accountPublicKeyHex: account.publicKey,
         contentPublicKey: params.contentPublicKey,
@@ -747,7 +775,7 @@ export async function admitAccountContentKey(
     if (!binding) return { status: "invalid_binding" };
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (account.pqSigningPublicKey !== null) return readStoredBinding(account);
+        if (account.xWingContentPublicKey !== null) return readStoredBinding(account);
         if (account.contentPublicKey === null) {
             const initialized = await client.account.updateMany({
                 where: {

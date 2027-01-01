@@ -505,14 +505,17 @@ describe('bundledSpeechRuntime', () => {
     expect(disabled.ttsProviderIds()).not.toContain(CATALOG_TTS_ID);
   });
 
-  it('transcribes through the package-owned descriptor without a provider branch in the host', async () => {
+  it.each(['file', 'in-memory segment'] as const)('transcribes the %s through the package-owned descriptor', async (input) => {
+    const recorded = input === 'file'
+      ? { uri: 'file:///recording.wav' }
+      : { uri: 'recording.wav', webBlob: new Blob([Uint8Array.of(5, 6, 7, 8)], { type: 'audio/wav' }) };
     await expect(runtimeFor([CATALOG_STT_DECLARATION]).transcribeRecordedAudio(CATALOG_STT_ID, {
-      uri: 'file:///recording.wav', providerConfig: { catalogModel: 'gemini-test', language: 'fr' }, capturePurpose: 'dictation',
+      ...recorded, providerConfig: { catalogModel: 'gemini-test', language: 'fr' }, capturePurpose: 'dictation',
     })).resolves.toBe('hello from package');
     expect(transcribeReply).toHaveBeenCalledWith(expect.objectContaining({
       target: { pluginId: 'happier.voice.acme', localId: 'catalog-stt' }, mimeType: 'audio/wav', capturePurpose: 'dictation',
     }));
-    expect(uploadedBytes).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(uploadedBytes).toEqual(input === 'file' ? Uint8Array.of(1, 2, 3, 4) : Uint8Array.of(5, 6, 7, 8));
     assertPrivateSettingsStayLocal();
   });
 

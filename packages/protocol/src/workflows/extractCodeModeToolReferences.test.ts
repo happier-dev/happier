@@ -40,3 +40,33 @@ it('reads executable substitutions in a template while ignoring the surrounding 
   );
   expect(references.all).toEqual(['happier.session.list']);
 });
+
+it('reads dot, optional and bracket calls on the tools root and ignores member receivers', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call({ source: 'x', tool: 'ordinary' });
+    await tools?.call({ source: 'x', tool: 'optional' });
+    await tools["call"]({ source: 'x', tool: 'bracket' });
+    await local.tools.call({ source: 'x', tool: 'member' });
+  `);
+  expect(references.all).toEqual(['mcp.x.ordinary', 'mcp.x.optional', 'mcp.x.bracket']);
+});
+
+it('reads optional invocations on the tools root', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call?.({ source: 'happier', tool: 'session.status.get', args: {} });
+    await tools?.['call']?. ({ source: 'weather', tool: 'forecast' });
+    await local.tools.call?.({ source: 'weather', tool: 'member' });
+  `);
+
+  expect(references.all).toEqual(['happier.session.status.get', 'mcp.weather.forecast']);
+});
+
+it('reads plain template selectors and ignores interpolation', () => {
+  const references = extractCodeModeToolReferences(`
+    await tools.call({ source: \`weather\`, tool: \`forecast\` });
+    await tools.call({ source: \`weather\`, tool: \`prefix-\${suffix}\` });
+    await tools.call({ source: \`prefix-\${suffix}\`, tool: 'forecast' });
+  `);
+
+  expect(references.all).toEqual(['mcp.weather.forecast']);
+});

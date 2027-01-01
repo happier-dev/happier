@@ -1,3 +1,9 @@
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
+import { createScopedRecoveryHistoryReader } from '@/sync/encryption/readScopedRecoveryHistory';
+import { openOwnSessionOwnerMetadata } from '@/sync/encryption/openOwnSessionOwnerMetadata';
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import React from 'react';
@@ -348,6 +354,96 @@ it.each(['display', 'full'] as const)('refuses old Account material under a fres
     expect.soft(readRow()?.metadataUnavailable).toBe(true);
     expect(readRow()?.[SESSION_LIST_DOCUMENT_ADMISSION]?.openedMetadataVersion).toBeUndefined();
 });
+
+it('keeps current and retained Sessions listed during a recovery history failure and reopens the retained row on reload', async () => {
+    const homeId = 'srv_01jbr9mpvxt8a3h4nq6y7k5w2z';
+    const accountId = 'rotated-session-owner';
+    const serverId = 'rotated-session-list';
+    const previousSecret = new Uint8Array(32).fill(81);
+    const currentSecret = new Uint8Array(32).fill(82);
+    const rotated = await createRotatedRecoveryAccountFixture({ homeId, accountId, previousSecret, currentSecret });
+    const credentials = { token: 'rotated-session-owner-token', rotatedContent: {
+        contentRoot: encodeBase64(deriveAccountContentRootV2(currentSecret)), recoveryLocator: rotated.recoveryLocator,
+    } };
+    let historyAvailable = false;
+    let historyReads = 0;
+    const encryption = Encryption.createForRotatedAccount({
+        contentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
+        readContentRoot: async () => deriveAccountContentRootV2(currentSecret),
+        readHistory: createScopedRecoveryHistoryReader({
+            transport: { key: serverId, async read(path, _init, _options, consume) {
+                expect(path).toBe(ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+                historyReads += 1;
+                return consume(historyAvailable ? Response.json(rotated.historyResponse) : new Response(null, { status: 503 }));
+            } },
+            homeId, accountId, signingKeyFingerprint: rotated.currentness.signingKeyFingerprint,
+            rotatedContentKeyFingerprint: rotated.currentness.rotatedContentKeyFingerprint,
+            isCurrent: () => true,
+        }),
+    });
+    try {
+        const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: 'Public summary', updatedAt: 3 } });
+        const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+        const rows = await Promise.all([
+            { id: 'current', name: 'Current name', path: '/current/path', secret: currentSecret },
+            { id: 'formerly-plain', name: 'Retained name', path: '/retained/path', secret: previousSecret },
+        ].map(async ({ id, name, path, secret }) => {
+            const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name, path, host: 'private-host' } });
+            const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
+            const record = {
+                ...createPlainSessionCurrentProjectionRecordFixture({ id, metadataVersion: 3 }),
+                metadata: JSON.stringify(sharedMetadata),
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    writePolicy, material, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(83),
+                }),
+            };
+            const display = projectSessionDisplayV1({ sharedMetadata, ownerMetadata });
+            const crypto = createSessionDisplayCrypto({
+                accountOwnerContent: { material, writePolicy }, sessionMode: 'plain', accountMode: 'e2ee', credentials,
+            });
+            const projection = SessionDisplayProjectionV1Schema.parse({ v: 1, sourceMetadataVersion: 3, metadataLayoutVersion: 1,
+                shared: await crypto.encodeSharedDisplay(display.shared), owner: crypto.encodeOwnerDisplay(display.owner!) });
+            return { record, ownerMetadata, projection };
+        }));
+        const readRow = (id: string) => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+        const reload = () => fetchAndApplySessions({ serverId, credentials, encryption, accountCurrentness: rotated.currentness,
+            sessionDataKeys: new Map(), contentDemand: 'list-projection', sessionListBackgroundHydrationMaxRows: 0,
+            request: async (path, init) => {
+                if (path === '/v2/sessions/read-batch') {
+                    const { sessionIds } = JSON.parse(String(init.body)) as { sessionIds: string[] };
+                    return Response.json({ results: rows.filter(({ record }) => sessionIds.includes(record.id))
+                        .map(({ record }) => ({ sessionId: record.id, detail: { status: 200, body: { session: record } } })) });
+                }
+                return Response.json({ sessions: rows.map(({ record, projection }) => ({
+                    ...createCompactSessionListRowFixture(record), displayProjectionV1: projection,
+                })) });
+            },
+            getCurrentSessionListRenderable: readRow,
+            applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows,
+                { source: 'ordinary', mode: 'replace' }),
+            applySessionListRenderablePatches: patches => storage.getState().applyServerScopedSessionListRowPatches(serverId, patches),
+            applySessions: rows => storage.getState().applySessions(rows), log: { log() {} },
+        });
+        const retained = rows[1]!;
+        const detail = () => openOwnSessionOwnerMetadata({ envelope: retained.record.ownerMetadata, credentials, encryption });
+
+        await reload();
+        expect(readRow('current')?.metadata).toMatchObject({ name: 'Current name', path: '/current/path' });
+        expect(readRow('formerly-plain')).toMatchObject({ id: 'formerly-plain', metadataUnavailable: true });
+        expect(readRow('formerly-plain')?.metadata?.name).not.toBe('Retained name');
+        expect(readRow('formerly-plain')?.metadata?.path).not.toBe('/retained/path');
+        expect(historyReads).toBe(1);
+        await expect(detail()).rejects.toBeInstanceOf(AccountEncryptionMaterialUnavailableError);
+
+        historyAvailable = true;
+        await reload();
+        expect(readRow('current')?.metadata).toMatchObject({ name: 'Current name', path: '/current/path' });
+        expect(readRow('formerly-plain')?.metadata).toMatchObject({ name: 'Retained name', path: '/retained/path', host: 'private-host' });
+        expect(readRow('formerly-plain')?.metadataUnavailable).not.toBe(true);
+        await expect(detail()).resolves.toMatchObject(retained.ownerMetadata);
+    } finally { encryption.retireAccountMaterial(); }
+});
+
 
 it.each([['display', 'legacy'], ['document', 'legacy'], ['display', 'dataKey'], ['document', 'dataKey']] as const)(
     'proves Account material once for a list of E2EE owner %s rows using %s credentials', async (source, credentialsType) => {

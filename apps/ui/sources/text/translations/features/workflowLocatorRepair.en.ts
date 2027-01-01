@@ -7,7 +7,10 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     ambiguousUnnamed: 'More than one control fits',
     stoppedTests: ({ count }) => count === 1 ? '1 test stopped here' : `${count} tests stopped here`,
     stoppedPlaces: ({ count }) => count === 1 ? 'Stopped here once' : `Stopped here in ${count} places`,
-    onlyShown: 'Covers the steps loaded so far.',
+    onlyShown: 'Some failed tests couldn’t be loaded. The repair covers only the ones shown.',
+    moreToLoad: 'Not all failed tests are loaded yet.',
+    testName: ({ name }) => `“${name}”`,
+    moreTests: ({ count }) => `${count} more`,
     before: 'When it was saved', now: 'Now', nothingFits: 'Nothing that fits',
     inContext: ({ context }) => `in “${context}”`,
     kind: {
@@ -18,8 +21,12 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     looking: { title: 'QA is looking for what changed', body: 'The Run is over. Only this part uses AI.' },
     found: {
         title: ({ name }) => `Use “${name}” instead`, titleUnnamed: 'QA found the control',
-        checksStay: 'What the test checks doesn’t change.',
+        checksStay: ({ count }) => count === null || count === 1 ? 'What the test checks doesn’t change.' : `What the ${count} tests check doesn’t change.`,
         partly: ({ count, total }) => `Found for ${count} of ${total} stops. The others stay as they are.`,
+        changes: ({ tests }) => `Accepting changes this step in ${tests}.`, changesTitle: 'Tests it changes',
+        leftOut: ({ tests }) => `Left out: ${tests}.`, leftOutTitle: 'Tests left out',
+        notSearched: 'The search didn’t include this.', stepChanged: 'The step was changed after the Run.', stepUnread: 'The test couldn’t be read.',
+        unread: 'Some of the tests it changes couldn’t be loaded, so they can’t be named yet.',
     },
     nothing: {
         title: 'Nothing on this page does the same', body: 'The control may have been removed by mistake.',
@@ -40,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Only the person who started this Run can repair it.',
     offline: ({ machine }) => `${machine} is offline. The repair needs it.`,
     action: {
-        find: 'Find a repair', again: 'Look again', accept: 'Accept and run again', saveRest: 'Save the rest',
+        find: 'Find a repair', again: 'Look again', accept: 'Accept and run again',
+        acceptTests: ({ count }) => count === 1 ? 'Accept and run the test again' : `Accept and run ${count} tests again`,
+        saveRest: 'Save the rest',
         start: 'Start the new Run', openRun: 'Open the new Run', openSearch: 'Open the search',
     },
     details: { title: 'How the test finds it', before: 'Saved locator', now: 'New locator' },

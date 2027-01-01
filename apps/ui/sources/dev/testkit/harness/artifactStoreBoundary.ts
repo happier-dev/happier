@@ -1,3 +1,4 @@
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -112,6 +113,11 @@ export function projectArtifactStoredKind(storedKind: unknown): Readonly<{ kind:
 export function createPlainArtifactHttpFixture(artifact: Extract<DecryptedArtifact, { isDecrypted: true }>, ownerAccountId: string): Artifact {
     const header = artifact.rawHeader ?? artifact.header;
     if (!header) throw new Error('A readable Artifact fixture requires its stored header');
+    const bodyVersion = artifact.bodyVersion ?? 1;
+    const frame = artifact.provenance && buildPlainArtifactRevisionFrameV1({
+        artifactId: artifact.id, bodyVersion, provenance: artifact.provenance,
+        writeManagers: artifact.access !== 'view' && artifact.access !== 'edit',
+    });
     return {
         id: artifact.id, ownerAccountId: artifact.ownerAccountId ?? ownerAccountId, access: artifact.access ?? 'owner',
         publicAudience: artifact.publicAudience ?? 'none', encryptionMode: 'plain',
@@ -120,7 +126,8 @@ export function createPlainArtifactHttpFixture(artifact: Extract<DecryptedArtifa
         ...deriveApprovalArtifactQueryHintsV1(header),
         header: encodePlainArtifactStoredContent(header),
         body: encodePlainArtifactStoredContent({ body: artifact.body ?? null }),
-        headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion ?? 1,
+        headerVersion: artifact.headerVersion, bodyVersion,
+        ...(frame?.readers || frame?.managers ? { provenance: encodeArtifactRevisionDetailsFrameV1('plain', frame) } : {}),
         seq: artifact.seq, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
     };
 }

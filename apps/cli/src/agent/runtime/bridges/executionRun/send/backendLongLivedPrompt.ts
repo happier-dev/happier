@@ -30,7 +30,7 @@ import {
 import type { AgentStateResponseTargetHandler } from '@/agent/permissions/agentStateRequestStore';
 import { resolveExecutionRunIntentProfile, resolveExecutionRunIntentProfileFromCatalog, type ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
-import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
+import { detachedExecutionRunAnswerId, isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import { createExecutionRunDiagnosticError, createExecutionRunRefusedToolDiagnostic, ExecutionRunTurnCancelledError, projectExecutionRunError, readExecutionRunRefusedTool } from '../errors';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -40,7 +40,7 @@ import { publishExecutionRunTurn } from '../publishExecutionRunTurn';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
-import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import { projectExecutionRunInputTurn, readExecutionRunInputOccurrenceId } from '../runOccurrenceWitness';
 import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult } from '../turnResult';
 import { logger } from '@/ui/logger';
 import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
@@ -65,6 +65,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     actionRequestId?: string;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
     effectiveCallerPermissionMode?: string;
+    senderLimits?: import('../executionRunHostRuntime').ExecutionRunNativeInputContext['senderLimits'];
     workflowObservationSink?: ExecutionRunWorkflowObservationSink;
   }>;
   interruptedInputIds?: readonly string[];
@@ -184,10 +185,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       : { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
   };
 
-  const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode } = args.params;
-  const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined
+  const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode, senderLimits } = args.params;
+  const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || senderLimits || effectiveCallerPermissionMode !== undefined
     ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+        ...(senderLimits ? { senderLimits } : {}),
         ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
     : undefined;
   const dispatchTarget = { runs: args.runs, runId: args.runId, backend: ctrl2.backend };
@@ -326,10 +328,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     && !ctrl2.workflowRunId && args.handlePermissionResponseTarget
     ? ctrl2.standalonePermissionRequestStore ??= createStandaloneExecutionRunPermissionStore(args.runId)
     : undefined);
-  // A busy send can omit a caller ID. Once it starts a new turn, the host's
-  // existing native input ID also identifies its public result.
-  const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore ? randomUUID() : null);
-  const localInputId = submittedInputId || (arrivedDuringTurn ? nativeInputId : null);
+  // Saved Task settlement needs the turn witness even when Start supplied no input ID.
+  const trackInput = arrivedDuringTurn || run.settleSavedTask !== undefined;
+  const nativeInputId = submittedInputId || (ctrl2.backend.subscribeRuntimeEvents || permissionRequestStore || run.settleSavedTask
+    ? randomUUID() : null);
+  const localInputId = submittedInputId || (trackInput ? nativeInputId : null);
   const previousTurnId = ctrl2.lastInputTurn?.turnId;
   const previousInputTurns = args.runs.get(args.runId)?.inputTurns;
   const releaseTurnInteraction = (): void => {
@@ -562,7 +565,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         Boolean(ctrl2.streamWriter) && ctrl2.sidechainStreamBuffer.trim().length > 0;
       // The retained Session may have written this turn's answer already.
       if (!structuredPublished && !streamed && !observedTurn?.committedResultLocalId && rawText.length > 0) {
-        const localId = randomUUID();
+        const localId = run.sessionId === null
+          ? detachedExecutionRunAnswerId(nativeInputId ?? undefined, readExecutionRunInputOccurrenceId(ctrl2), completedTurnId)
+          : randomUUID();
         // The retained Session may finish this turn later. It finds the answer noted here and doesn't write it again.
         const completedTurn = ctrl2.lastInputTurn;
         const openTurn = ctrl2.currentInputTurn;
@@ -620,7 +625,9 @@ export async function sendBackendLongLivedRun(args: Readonly<{
           ctrl2.turnInFlight = false;
           releaseTurnInteraction();
           if (localInputId && ctrl2.currentInputTurn?.turnId === turnId) {
-            ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
+            ctrl2.lastInputTurn = { ...ctrl2.currentInputTurn, state: 'cancelled',
+              ...(ctrl2.personStopTurnId === turnId ? { stoppedByPerson: true as const } : {}),
+              ...readUnfinishedExecutionRunTurnResult(ctrl2.buffer) };
             ctrl2.currentInputTurn = undefined;
             clearWorkflowObservation();
             publishInputTurns();

@@ -1,9 +1,11 @@
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { enrollBrokerMachineRepairPermission, withdrawBrokerMachineRepairPermission } from '@/sync/api/machines/brokerMachineRepairSetup';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
-import { MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import { MachineRepairRefusalV1Schema, MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import {
   DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
@@ -19,6 +21,7 @@ import {
   type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { readMachineRepairFailureCode } from '@/components/machines/repair/useMachineRepair';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
@@ -63,6 +66,10 @@ const INITIAL_STATE: MaintenanceState = Object.freeze({
   loadFailed: false,
   saveError: null,
 });
+
+function supportsServiceRestartGrant(repair: MaintenanceState['repair']): boolean {
+  return repair?.state === 'ready';
+}
 
 const DEFAULT_START_TIME = '02:00';
 const DEFAULT_END_TIME = '04:00';
@@ -272,7 +279,8 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   const weekdays = useWeekdayLabels();
   const [reloadToken, bumpReload] = React.useReducer((value: number) => value + 1, 0);
   const effectiveState = state.targetKey === targetKey ? state : INITIAL_STATE;
-  const repairReady = effectiveState.repair?.state === 'ready';
+  const serviceRestartGrantAvailable = supportsServiceRestartGrant(effectiveState.repair);
+  const brokerRepair = effectiveState.repair?.broker;
   const latestPolicy = React.useRef<MachineMaintenancePolicyV1 | null>(null);
   latestPolicy.current = effectiveState.policy;
   const lastTargetKeyRef = React.useRef<string | null>(targetKey);
@@ -316,16 +324,21 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     void (async () => {
       try {
         const context = { surface: 'ui', authority: 'present_user', signal: controller.signal } as const;
-        const repairResult = await execute(MACHINE_REPAIR_ACTION_IDS_V1.get, { machineId: props.machineId }, context)
-          .catch(() => null);
-        if (controller.signal.aborted || !activeBinding.isCurrent()) return;
-        const parsedRepair = repairResult?.ok ? MachineRepairStateV1Schema.safeParse(repairResult.result) : null;
-        const repair = parsedRepair?.success ? parsedRepair.data : null;
+        let repair: MaintenanceState['repair'] = null;
+        if (props.canManage) {
+          const repairResult = await execute(MACHINE_REPAIR_ACTION_IDS_V1.get, { machineId: props.machineId }, context);
+          if (controller.signal.aborted || !activeBinding.isCurrent()) return;
+          if (repairResult.ok) {
+            repair = MachineRepairStateV1Schema.parse(repairResult.result);
+          } else {
+            const code = readMachineRepairFailureCode(repairResult);
+            if (!MachineRepairRefusalV1Schema.safeParse({ ok: false, error: code }).success) throw repairResult;
+          }
+        }
 
-        // Older Homes reject the opt-in field. Only a Home reporting ready needs to return the new grant.
         const result = await execute(
           MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
-          { machineId: props.machineId, ...(repair?.state === 'ready' ? { includeServiceRestart: true } : {}) },
+          { machineId: props.machineId, ...(supportsServiceRestartGrant(repair) ? { includeServiceRestart: true } : {}) },
           context,
         );
         if (controller.signal.aborted || !activeBinding.isCurrent()) return;
@@ -354,6 +367,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           previous.targetKey === targetKey
             ? {
                 ...previous,
+                policy: null,
                 repair: null,
                 loading: false,
                 loadFailed: true,
@@ -370,7 +384,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
       controller.abort();
       readingRef.current = false;
     };
-  }, [scopeServerId, scopeAccountId, props.machineId, targetKey, reloadToken]);
+  }, [scopeServerId, scopeAccountId, props.machineId, props.canManage, targetKey, reloadToken]);
 
   React.useEffect(() => {
     if (!scopeServerId || !targetKey) return;
@@ -411,12 +425,28 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
 
       return (async () => {
         try {
+          const policy = latestPolicy.current;
+          const previous = policy?.repairPermission;
+          const restartMode = edit.grants?.serviceRestart ?? policy?.grants.serviceRestart;
+          let repairPermission: MachineMaintenanceSetInputV1['repairPermission'];
+          if (brokerRepair?.target && (edit.grants?.serviceRestart !== undefined || edit.window !== undefined)) {
+            const window = edit.window === undefined ? policy?.window ?? null : edit.window;
+            if (restartMode === 'automatic' && window) {
+              repairPermission = await enrollBrokerMachineRepairPermission(binding.scope, {
+                machineId: props.machineId, installationId: brokerRepair.installationId, target: brokerRepair.target,
+                window, previous,
+              }, controller.signal);
+            } else if (previous) {
+              repairPermission = null;
+            }
+          }
           const result = await execute(
             MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
             {
               machineId: props.machineId,
-              ...(repairReady ? { includeServiceRestart: true } : {}),
+              ...(serviceRestartGrantAvailable ? { includeServiceRestart: true } : {}),
               ...edit,
+              ...(repairPermission !== undefined ? { repairPermission } : {}),
             },
             {
               surface: 'ui',
@@ -424,6 +454,10 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
               signal: controller.signal,
             },
           );
+          // The choice also holds on a device that can't sign, or while the private service is away.
+          if (result.ok && previous && repairPermission === null) {
+            void withdrawBrokerMachineRepairPermission(binding.scope, previous, new AbortController().signal).catch(() => {});
+          }
           if (controller.signal.aborted || !binding.isCurrent()) return false;
           const parsed = result.ok
             ? MachineMaintenanceSetResultV1Schema.safeParse(result.result)
@@ -450,14 +484,15 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             ? { ...previous, policy: parsed.data.policy, loading: false, saving: false, loadFailed: false, saveError: null }
             : previous);
           return true;
-        } catch {
+        } catch (error) {
           if (controller.signal.aborted || !binding.isCurrent()) return false;
+          const result = normalizeActionExecutorThrownError(error, MACHINE_MAINTENANCE_SET_ACTION_ID_V1);
           setState((previous) =>
             previous.targetKey === targetKey
               ? {
                   ...previous,
                   saving: false,
-                  saveError: t('machineMaintenance.saveFailed'),
+                  saveError: resolveActionExecutionErrorMessage({ ok: false, ...result }, t('machineMaintenance.saveFailed')),
                 }
               : previous,
           );
@@ -474,7 +509,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         }
       })();
     },
-    [binding, props.canManage, props.machineId, repairReady, targetKey],
+    [binding, brokerRepair, props.canManage, props.machineId, serviceRestartGrantAvailable, targetKey],
   );
 
   const closeEditor = React.useCallback(() => {
@@ -597,7 +632,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           />
         </ExpandableItem>
       ) : null}
-      {GRANT_KINDS.filter((kind) => kind !== 'serviceRestart' || repairReady).map((kind) => (
+      {GRANT_KINDS.filter((kind) => kind !== 'serviceRestart' || serviceRestartGrantAvailable).map((kind) => (
         <SegmentedChoiceItem
           key={kind}
           testID={`${testID}:grant-${kind}`}

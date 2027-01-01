@@ -21,7 +21,17 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 vi.mock('@/sync/ops/sessionScm', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/ops/sessionScm')>(),
     sessionScmPullRequestOpenOrReuse: openOrReuse,
-    sessionScmBranchList: vi.fn(async () => ({ success: true, branches: [{ name: 'release', isCurrent: false }] })),
+    sessionScmBranchList: vi.fn(async (_sessionId: string, request: { includeRemotes?: boolean }) => ({
+        success: true,
+        branches: [
+            { name: 'release', type: 'local', isCurrent: false },
+            ...(request.includeRemotes ? [
+                { name: 'origin/release', type: 'remote', isCurrent: false },
+                { name: 'origin/release/stable', type: 'remote', isCurrent: false },
+                { name: 'fork/foreign-base', type: 'remote', isCurrent: false },
+            ] : []),
+        ],
+    })),
 }));
 
 const homes = createHomeGovernanceHarness();
@@ -33,7 +43,7 @@ const { scmStatusSync } = await import('@/scm/scmStatusSync');
 const { GitPullRequestForm } = await import('./GitPullRequestForm');
 const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
 
-const provider: NonNullable<ScmWorkingSnapshot['hostingProvider']> = { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+const provider: NonNullable<ScmWorkingSnapshot['hostingProvider']> = { remoteName: 'origin', id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
     urlSafety: { allowedSchemes: ['https:'] } };
 const snapshot = {
     fetchedAt: 1, projectKey: 'machine-1:/repo',
@@ -94,6 +104,40 @@ it('reports a refused provider handoff and retries it without spending the draft
         await screen.unmount();
         opener.mockRestore();
         vi.unstubAllGlobals();
+    }
+});
+
+it('offers a target repository remote-only base once, under its branch name', async () => {
+    const serverId = await homes.addHome({ name: 'Draft Home', serverUrl: 'https://pr-remote-base.example.test', accountId: 'draft-account' });
+    const machine = createMachineFixture();
+    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true,
+        metadata: { machineId: machine.id, host: 'tester.local', path: '/repo' } })]);
+    const screen = await renderScreen(<GitPullRequestForm sessionId="s1" serverId={serverId}
+        snapshot={snapshot} machineReachable placement="sidebar" onClose={() => {}} onCreated={() => {}} />);
+    try {
+        const base = () => findTestInstanceByTypeWithProps(screen, ValueFieldSelect, { testID: 'git-pull-request-form-base' })?.props;
+        await vi.waitFor(() => expect(base()?.items.map(({ id }: { id: string }) => id)).toEqual(['dev', 'release', 'release/stable']));
+        await act(async () => { base()?.onSelect('release/stable'); });
+        expect(base()?.selectedId).toBe('release/stable');
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('omits the same-repository head even when it is the default base', async () => {
+    const serverId = await homes.addHome({ name: 'Draft Home', serverUrl: 'https://pr-head-base.example.test', accountId: 'draft-account' });
+    const machine = createMachineFixture();
+    storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true,
+        metadata: { machineId: machine.id, host: 'tester.local', path: '/repo' } })]);
+    const screen = await renderScreen(<GitPullRequestForm sessionId="s1" serverId={serverId}
+        snapshot={{ ...snapshot, repo: { ...snapshot.repo, defaultBranch: 'topic' },
+            pullRequestStatus: { ...snapshot.pullRequestStatus!, baseBranch: 'topic' } }}
+        machineReachable placement="sidebar" onClose={() => {}} onCreated={() => {}} />);
+    try {
+        const base = () => findTestInstanceByTypeWithProps(screen, ValueFieldSelect, { testID: 'git-pull-request-form-base' })?.props;
+        await vi.waitFor(() => expect(base()?.items.map(({ id }: { id: string }) => id)).toEqual(['release', 'release/stable']));
+    } finally {
+        await screen.unmount();
     }
 });
 

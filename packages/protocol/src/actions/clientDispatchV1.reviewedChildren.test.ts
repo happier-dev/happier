@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { buildUiActionDispatchRequestV1, UiActionDispatchRequestV1Schema } from './clientDispatchV1.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { createHostReviewedChildPortV1 } from './executor/deploymentRoleChild.js';
@@ -49,5 +50,39 @@ describe('admitted client reviewed-child continuation', () => {
     } };
     expect(UiActionDispatchRequestV1Schema.safeParse({ v: 1, actionId: 'template.release',
       input: substitution === 'operand' ? { ...input, version: '2.0.0' } : input, context }).success).toBe(false);
+  });
+});
+
+describe('file editor approval dispatch context', () => {
+  it('preserves the daemon Ask only for file editor mutations', () => {
+    const editor = buildUiActionDispatchRequestV1({
+      actionId: 'file.editor.save', input: { tabId: 'file:src/a.ts' },
+      context: { surface: 'agent', authority: 'account_automation', approvalRequired: true },
+    });
+    expect(editor.context.approvalRequired).toBe(true);
+    expect(UiActionDispatchRequestV1Schema.safeParse({
+      ...editor, actionId: 'clipboard.write', input: { text: 'ordinary' }, context: { ...editor.context },
+    }).success).toBe(false);
+    const ordinary = buildUiActionDispatchRequestV1({
+      actionId: 'clipboard.write', input: { text: 'ordinary' },
+      context: { surface: 'agent', authority: 'account_automation', approvalRequired: true },
+    });
+    expect(ordinary.context).not.toHaveProperty('approvalRequired');
+  });
+});
+
+describe('client Action token credentials', () => {
+  it.each([
+    { kind: 'root token', credentialId: 'root', parentTokenId: null },
+    { kind: 'Embed child', credentialId: 'child', parentTokenId: 'embed-parent' },
+  ])('delivers the $kind credential to the App', ({ credentialId, parentTokenId }) => {
+    const credential = { accountId: 'account', principalId: 'account', credentialId, parentTokenId, grant: API_TOKEN_FULL_GRANT_V1 };
+    const request = buildUiActionDispatchRequestV1({
+      actionId: 'clipboard.write',
+      input: { text: 'copy selection' },
+      context: { surface: 'api', authority: 'account_automation', externalActionCredential: credential },
+    });
+    const received = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+    expect(received.context.externalActionCredential).toEqual(credential);
   });
 });

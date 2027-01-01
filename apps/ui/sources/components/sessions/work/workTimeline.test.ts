@@ -1,6 +1,11 @@
 import { SessionWorkTimelinePageV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { describe, expect, it, vi } from 'vitest';
+import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@/sync/domains/session/agentActivity';
+import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
+import { notifyExecutionRunActivityFromUpdate, readRunningExecutionRunRosterSnapshot, subscribeRunningExecutionRunRoster } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -151,6 +156,45 @@ it('opens Work Timeline on existing facts and reads nothing from the projection 
     expect(projectSessionWorkTimeline(input)).toEqual(timeline);
 });
 
+it.each([2, 20])('draws a returned result from one Run list of %i, with no second event', async (count) => {
+    const readList = vi.fn(async () => answerReader(ExecutionRunListResponseSchema).parse({
+        runs: Array.from({ length: count }, (_, index) => ({
+            runId: String(index), callId: `call-${index}`, sidechainId: `side-${index}`,
+            intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+            permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+            status: index === 1 ? 'cancelled' : 'succeeded', startedAtMs: 2, finishedAtMs: 4,
+            resultRecipientSessionId: index === 0 && count === 20 ? 'replacement' : 'lead', resultOutstanding: false,
+            ...(index === 0 ? { resultReturnedAt: 8 } : {}),
+        })),
+    }).runs);
+    const address = { serverId: `timeline-runs-${count}`, sessionId: 'lead' };
+    const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, readList, () => true);
+    try {
+        await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).finishedRuns).toHaveLength(count));
+        const [returned] = readRunningExecutionRunRosterSnapshot(address).finishedRuns;
+        const { resultReturnedAt: _time, resultRecipientSessionId: _recipient, resultOutstanding: _outstanding, ...clearRun } = returned!;
+        notifyExecutionRunActivityFromUpdate(address.serverId, { type: 'execution-run-updated', sessionId: address.sessionId, run: clearRun });
+        const { finishedRuns } = readRunningExecutionRunRosterSnapshot(address);
+        const subagents = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: finishedRuns });
+        const byId = new Map(subagents.map(subagent => [subagent.id, subagent.runRef]));
+        const { entries } = deriveAgentActivityEntries({
+            headline: null, local: subagents.map(subagent => toLocalAgentActivityEntry({ subagent })),
+        });
+        const projection = projectWork({ ...workFixture(), agentEntries: entries, readExecutionRunResult: id => byId.get(id) });
+        const page = SessionWorkTimelinePageV1Schema.parse({ nextCursor: null, exchanges: [], personInputs: [], members: [] });
+        const timeline = projectSessionWorkTimeline({ active: true, lead, history: { kind: 'ready', pages: [page] }, projection })!;
+        expect(timeline.branches.find(branch => branch.key === 'agent:execution_run:0')?.end).toEqual({
+            kind: 'returned', atMs: 8, recipientKey: count === 20 ? 'session:replacement' : lead.key,
+        });
+        expect(timeline.branches.find(branch => branch.key === 'agent:execution_run:1')?.end).toEqual({ kind: 'ended', atMs: 4 });
+        if (count === 20) {
+            expect(timeline.branches.find(branch => branch.key === 'agent:execution_run:2')?.end).toEqual({ kind: 'ended', atMs: 4 });
+        }
+        expect(timeline.events).toEqual([]);
+        expect(readList).toHaveBeenCalledTimes(1);
+    } finally { unsubscribe(); }
+});
+
 it('projects Timeline halts until the same worker really begins another turn', () => {
     const turn = (turnId: string, status: string, startedAt: number, endedAt: number | null) => ({
         turnId, agentId: 'claude', initiator: null, status, startedAt, endedAt,
@@ -193,4 +237,6 @@ it('draws a helper of this lead that never worked and never wrote, with no start
     })!;
     expect(timeline.branches.filter(({ key }) => key.startsWith('session:')).map(({ key, agentId, starterKey, startedAtMs }) => [key, agentId, starterKey, startedAtMs]))
         .toEqual([['session:helper', null, 'session:lead', 2], ['session:replacement', 'claude', null, 3]]);
+    // Who it stands under is all that is known of its beginning.
+    expect(timeline.branches.find(({ key }) => key === 'session:replacement')?.underKey).toBe(lead.key);
 });

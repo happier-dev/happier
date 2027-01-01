@@ -58,20 +58,24 @@ export async function prepareScopedReplayFork(params: Readonly<{
       cutoffSeqInclusive: Number.isFinite(source.rawSession.seq) ? Math.max(0, Math.floor(source.rawSession.seq)) : 0 };
     const { firstPrompt, draftPrompt, cutoffSeqInclusive } = cutoff;
     const copiesSession = projectCopiedSessionStart({
-      sessionId: source.sessionId, upToSeqInclusive: cutoffSeqInclusive, requestId, createdAtMs: Date.now(),
+      sessionId: source.sessionId, sourceMetadata: ownerMetadata, upToSeqInclusive: cutoffSeqInclusive, requestId, createdAtMs: Date.now(),
       maxSeedChars: input.replayMaxSeedChars ?? settings.sessionReplayMaxSeedChars,
       sessionRollbackRangesV1: readSessionRollbackRangesV1FromMetadata(ownerMetadata) ?? undefined,
       forkV1: ownerMetadata.forkV1, draft: firstPrompt ?? draftPrompt,
+      agentAccountSettings: inherited.spawn.agentAccountSettings,
       ...(firstPrompt ? { firstPrompt: true } : { firstPrompt: false, dataKey: crypto.ctx.encryptionKey }),
     });
 
-    const { approvalProfileId, permissionMode, modelSelection, agentModeId, sessionConfigOptionOverrides,
+    const { approvalProfileId, permissionMode, modelSelection, sessionConfigOptionOverrides,
       connectedServices, teamCredentialBindings, primaryTeamId } = inherited.spawn;
+    // The waiting Plan stays with its Session; the copy starts in the Mode that Plan replaced.
+    const agentModeId = inherited.metadata.sessionModeOverrideV1?.resumeModeId ?? inherited.spawn.agentModeId;
     const spawn: SessionSpawnNewInputV2 = {
       executionTarget,
       agentTarget: backend.agentTarget,
       directory: readSessionDirectoryKind(ownerMetadata) === 'managed' ? { kind: 'managed' } : { kind: 'path', path: directory },
       ...(inherited.metadata.summary?.text ? { title: inherited.metadata.summary.text } : {}),
+      ...(inherited.nativeLaunchProfile ? { profileId: inherited.nativeLaunchProfile.profileId } : {}),
       ...(approvalProfileId !== undefined ? { approvalProfileId } : {}),
       ...(permissionMode === undefined ? {} : { permissionMode }),
       ...(modelSelection === undefined ? {} : { modelSelection }),

@@ -1,5 +1,5 @@
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
-import type { ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
+import { parseUnifiedDiffHunks, type ScmSuggestionV1 } from '@happier-dev/plugin-sdk/scm';
 import { projectGithubSuggestions } from './suggestions.js';
 import { GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1, GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1, GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1 } from './feedbackPageSizes.js';
 export { GITHUB_FEEDBACK_THREAD_PAGE_SIZE_V1, GITHUB_FEEDBACK_REVIEW_PAGE_SIZE_V1, GITHUB_FEEDBACK_REQUEST_PAGE_SIZE_V1 } from './feedbackPageSizes.js';
@@ -67,13 +67,21 @@ export type GithubFeedbackCommentV1 = Readonly<{
   editable?: true;
   deletable?: true;
   suggestions?: readonly ScmSuggestionV1[];
+  /** GitHub says a bot wrote it. */
+  bot?: true;
+  byViewer?: boolean;
 }>;
+
+/** One line of the code a thread hangs on, numbered as its own side counts. */
+export type GithubFeedbackThreadLineV1 = Readonly<{ kind: 'context' | 'removed' | 'added'; number: number; text: string }>;
 
 export type GithubFeedbackThreadV1 = Readonly<{
   id: string;
   isResolved: boolean;
   path: string | null;
   line: number | null;
+  /** The end of the diff the thread was written on, as GitHub shows it above the conversation. */
+  lines?: readonly GithubFeedbackThreadLineV1[];
   firstReply: GithubFeedbackCommentV1 | null;
   replyCount: number;
   replies: readonly GithubFeedbackCommentV1[];
@@ -191,7 +199,7 @@ const ISSUE_COMMENTS_QUERY = `query GithubFeedbackComments(
   }
 }`;
 
-const REVIEW_COMMENT_FIELDS = `id author { login } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete
+const REVIEW_COMMENT_FIELDS = `id author { login __typename } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete
   path diffHunk line originalLine originalStartLine commit { oid } originalCommit { oid } outdated`;
 
 const THREADS_QUERY = `query GithubFeedbackThreads(
@@ -338,7 +346,7 @@ function nullableCursor(pageInfo: unknown, direction: 'previous' | 'next'): stri
   return cursor ?? undefined;
 }
 
-function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV1 | null {
+function decodeComment(raw: unknown, diffSide?: unknown, includeViewer = false): GithubFeedbackCommentV1 | null {
   if (!isRecord(raw)) return null;
   const id = projectGithubDetailIdentifierV1(raw.id);
   if (id === null || typeof raw.body !== 'string') return null;
@@ -348,6 +356,7 @@ function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV
   return Object.freeze({
     id: id.value,
     author: author?.value ?? null,
+    ...(includeViewer && typeof raw.viewerDidAuthor === 'boolean' ? { byViewer: raw.viewerDidAuthor } : {}),
     body: raw.body,
     createdAtMs: epochMs(raw.createdAt),
     url: projectGithubDetailWebUrlV1(raw.url),
@@ -355,7 +364,28 @@ function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV
     ...(raw.viewerCanUpdate === true ? { editable: true as const } : {}),
     ...(canDeleteGithubComment(raw) ? { deletable: true as const } : {}),
     ...(suggestions.length ? { suggestions } : {}),
+    ...(isRecord(raw.author) && raw.author.__typename === 'Bot' ? { bot: true as const } : {}),
   });
+}
+
+/** GitHub ends a comment's `diffHunk` at the commented line; its own page shows this many of them. */
+const THREAD_LINE_COUNT = 4;
+
+function decodeThreadLines(firstComment: unknown): readonly GithubFeedbackThreadLineV1[] {
+  const raw = isRecord(firstComment) && Array.isArray(firstComment.nodes) ? firstComment.nodes[0] : null;
+  if (!isRecord(raw) || typeof raw.diffHunk !== 'string') return [];
+  return parseUnifiedDiffHunks(raw.diffHunk).flatMap((hunk) => {
+    let before = hunk.oldStart;
+    let after = hunk.newStart;
+    return hunk.lines.map((line) => {
+      const removed = line.kind === 'remove';
+      const number = removed ? before : after;
+      if (line.kind !== 'add') before += 1;
+      if (!removed) after += 1;
+      return Object.freeze({ kind: removed ? 'removed' as const : line.kind === 'add' ? 'added' as const : 'context' as const,
+        number, text: line.text.replace(/\r$/, '') });
+    });
+  }).slice(-THREAD_LINE_COUNT);
 }
 
 function chronological<T extends Readonly<{ createdAtMs: number | null; id: string }>>(
@@ -371,11 +401,12 @@ function chronological<T extends Readonly<{ createdAtMs: number | null; id: stri
   }));
 }
 
-function commentsFrom(connection: unknown, diffSide?: unknown): readonly GithubFeedbackCommentV1[] | null {
+function commentsFrom(connection: unknown, diffSide?: unknown, includeViewer = false): readonly GithubFeedbackCommentV1[] | null {
   if (!isRecord(connection) || !Array.isArray(connection.nodes)) return null;
   const rows: GithubFeedbackCommentV1[] = [];
   for (const raw of connection.nodes) {
-    const decoded = decodeComment(raw, diffSide);
+    const decoded = decodeComment(raw, diffSide, includeViewer);
+    if (decoded === null && includeViewer) return null;
     if (decoded !== null) rows.push(decoded);
   }
   return chronological(rows);
@@ -415,11 +446,13 @@ function decodeThreads(connection: unknown): readonly GithubFeedbackThreadV1[] |
     const truncated = resolution.truncated === true || (path?.truncated ?? false)
       || firstReplies.some((reply) => reply.truncated === true)
       || replies.some((reply) => reply.truncated === true);
+    const lines = decodeThreadLines(raw.firstComment);
     rows.push(Object.freeze({
       id: resolution.id,
       isResolved: resolution.isResolved,
       path: path?.value ?? null,
       line,
+      ...(lines.length === 0 ? {} : { lines }),
       firstReply: firstReplies[0] ?? null,
       replyCount,
       replies,
@@ -657,7 +690,7 @@ export async function readGithubFeedbackConnection(
   }
   if (input.connection === 'comments') {
     const connection = subject.comments;
-    const rows = commentsFrom(connection);
+    const rows = commentsFrom(connection, undefined, input.kindId === 'issue');
     const previousCursor = isRecord(connection)
       ? nullableCursor(connection.pageInfo, 'previous')
       : undefined;

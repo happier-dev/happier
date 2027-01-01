@@ -138,6 +138,63 @@ describe('AgentStateRequestStore', () => {
         } finally { store.dispose(); }
     });
 
+    it('publishes the revision chain on both existing permission transcript rows', async () => {
+        const records: ACPMessageData[] = [];
+        const session = Object.assign(new FakeSession(), {
+            enqueueAgentMessageCommitted: async (_agentId: string, data: ACPMessageData) => {
+                records.push(data);
+                return { persisted: true, delivered: true };
+            },
+        });
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Shared plan revisions]' });
+        const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'plan', source: 'claude', choices: [
+            { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false } },
+        ] };
+        try {
+            const plan = { toolName: 'ExitPlanMode', toolInput: { plan: 'Prepare the project' }, nativeChoices };
+            await store.publishRequestAndWait({ ...plan, requestId: 'first', createdAt: 1 });
+            await store.completeRequest({ requestId: 'first', status: 'denied', nativePlanAnswerFeedback: 'Change the tests.' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'second', createdAt: 2 });
+            await store.completeRequest({ requestId: 'second', status: 'denied', nativePlanAnswerFeedback: 'Change the order.' });
+            expect(records).toHaveLength(4);
+            expect(records[0]).toMatchObject({ permission: { id: 'first', status: 'pending' } });
+            expect(records[0]).not.toHaveProperty('permission.revisesPlanRequestId');
+            expect(records.slice(2)).toMatchObject([
+                { permission: { id: 'second', status: 'pending', revisesPlanRequestId: 'first' } },
+                { permission: { id: 'second', status: 'denied', revisesPlanRequestId: 'first' } },
+            ]);
+        } finally { store.dispose(); }
+    });
+
+    it.each([
+        { toolName: 'ExitPlanMode', feedback: 'Change the order.', reason: 'The person changed your plan.' },
+        { toolName: 'ExitPlanMode', feedback: 'The person decided against this plan. Stop here.', reason: undefined },
+        { toolName: 'edit', feedback: 'Change the order.', reason: undefined },
+    ])('tells the other readers that a plan was changed, never the words of an answer ($toolName, $feedback)', async ({ toolName, feedback, reason }) => {
+            const records: ACPMessageData[] = [];
+            const session = Object.assign(new FakeSession(), {
+                enqueueAgentMessageCommitted: async (_agentId: string, data: ACPMessageData) => {
+                    records.push(data);
+                    return { persisted: true, delivered: true };
+                },
+            });
+            const store = new AgentStateRequestStore({ session, logPrefix: '[Shared answers]' });
+            const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'offer', source: 'acp', choices: [
+                { id: 'decline', label: 'Decline', decision: 'denied', scope: 'once', allowsFeedback: true, response: { approved: false } },
+            ] };
+            try {
+                await store.publishRequestAndWait({ toolName, toolInput: {}, nativeChoices, requestId: 'first', createdAt: 1 });
+                await store.completeRequest({ requestId: 'first', status: 'denied', decision: 'denied', extraCompletedFields: {
+                    nativeChoice: { requirementId: 'offer', choiceId: 'decline', feedback },
+                } });
+                expect(records).toHaveLength(2);
+                expect(records[1]).toMatchObject({ permission: { nativeChoice: { requirementId: 'offer', choiceId: 'decline' } } });
+                expect(JSON.stringify(records)).not.toContain(feedback);
+                expect(records[1] && 'permission' in records[1] ? records[1].permission : null).toEqual(reason
+                    ? expect.objectContaining({ reason }) : expect.not.objectContaining({ reason: expect.anything() }));
+            } finally { store.dispose(); }
+        });
+
     it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
         const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
         const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
@@ -860,8 +917,19 @@ describe('AgentStateRequestStore', () => {
                 await answer;
             }
             expect(Object.keys(session.agentState.requests!).sort()).toEqual(retained.sort());
-            expect(session.agentState.completedRequests?.[stopped]?.status).toBe('canceled');
-            expect(session.agentState.completedRequests?.[applying]?.status).toBe('canceled');
+            expect(session.agentState.completedRequests?.[stopped]).toMatchObject({
+                status: 'canceled', canceledCause: 'run_turn_stopped',
+            });
+            expect(session.agentState.completedRequests?.[applying]).toMatchObject({
+                status: 'canceled', canceledCause: 'run_turn_stopped',
+            });
+
+            await store.cancelRunRequests(runId);
+            expect(session.agentState.completedRequests?.[retained[1]]).toMatchObject({
+                status: 'canceled', canceledCause: 'run_ended',
+            });
+            expect(session.agentState.completedRequests?.[stopped]?.canceledCause).toBe('run_turn_stopped');
+            expect(Object.keys(session.agentState.requests!)).toEqual([retained[0]]);
         } finally { store.dispose(); }
     });
 

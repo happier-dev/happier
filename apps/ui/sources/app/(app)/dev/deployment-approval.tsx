@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useLocalSearchParams } from 'expo-router';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 
+import { confirmActionReview } from '@/components/approvals/ActionConfirmationReview';
 import { ApprovalIncludedSteps } from '@/components/approvals/ApprovalIncludedSteps';
 import { ApprovalSessionContextCard } from '@/components/approvals/ApprovalSessionContextCard';
 import {
@@ -32,13 +33,14 @@ const BACKUP_TEST_PREVIEW = {
 /**
  * Dev-only: a provider Create or Delete review asked from the command line, from the testkit's stored request,
  * through the real owners: the one approval title rule (the page and its tab read it; the tab adds the status,
- * shown here as the meta line), the reviewed facts, and Requested by. `?kind=create|delete|teardown|backupTest`
+ * shown here as the meta line), the reviewed facts, and Requested by. `?kind=create|delete|teardown|rollback|backupTest`
  * (`backupTest`: the decision title and the included steps the configure review folds);
+ * `confirm=1` opens the same review as the person's own confirmation;
  * `asker=other` makes another Account the asker, whom this Home cannot name.
  */
 export default function DeploymentApprovalDevScreen() {
-  const params = useLocalSearchParams<{ kind?: string; asker?: string }>();
-  const kind = params.kind === 'delete' || params.kind === 'teardown' ? params.kind : 'create';
+  const params = useLocalSearchParams<{ kind?: string; asker?: string; confirm?: string }>();
+  const kind = params.kind === 'delete' || params.kind === 'teardown' || params.kind === 'rollback' ? params.kind : 'create';
   const scope = useActiveServerAccountScope();
   const backupTest = params.kind === 'backupTest'
     ? describeDeploymentBackupConfigureDecision('deployments.backups.configure', { intent: 'test' }) : null;
@@ -55,6 +57,15 @@ export default function DeploymentApprovalDevScreen() {
         : null,
     [kind, params.asker, scope],
   );
+  React.useEffect(() => {
+    if (params.confirm !== '1' || !stored || !scope) return;
+    const { request } = stored;
+    const closed = new AbortController();
+    void confirmActionReview({ actionId: request.actionId, actionArgs: request.actionArgs, preview: request.preview,
+      title: request.summary, summary: null, confirmLabel: formatApprovalStatusLabel('approved'), irreversible: false,
+      serverId: scope.serverId, signal: closed.signal });
+    return () => closed.abort();
+  }, [params.confirm, scope, stored]);
   if (!scope || !stored) return null;
   if (backupTest) return (
     <ItemList>
@@ -81,6 +92,7 @@ export default function DeploymentApprovalDevScreen() {
       {review ? (
         <DeploymentReviewApprovalFacts
           approval={review}
+          actionId={stored.request.actionId}
           serverId={scope.serverId}
           testID="dev-deployment-facts"
         />

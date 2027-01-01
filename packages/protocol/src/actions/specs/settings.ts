@@ -1,5 +1,5 @@
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
-import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
+import { isPluginWorkSettingActionAnchorV1, SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { SETTINGS_GET_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1 } from '../settingsDeclarationActionIdsV1.js';
 import { ACTION_POLICY_ACTION_IDS, ActionPolicyInputSchemas, ActionPolicyOutputSchemas } from '../actionPolicyActionFamily.js';
 import { BUILT_IN_SETTINGS_DECLARATIONS_V1, BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, describeSettingsDeclarationApprovalSummaryV1, isAccountEncryptionDowngradeSettingsInvocationV1, projectSettingsDeclarationApprovalInputV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsOperationApprovalPolicyV1, readBuiltInSettingsWriteSafetyV1, readBuiltInSettingsPermissionChangingV1, settingsDeclarationRequiresClientV1 } from '../settings/settingsDeclarations.js';
@@ -46,6 +46,7 @@ const settingsExecutionPlacementForInput = (id: typeof SETTINGS_DECLARATION_ACTI
   if (typeof input !== 'object' || input === null || !('anchor' in input)) return 'client';
   if ('target' in input && typeof input.target === 'object' && input.target !== null
     && 'kind' in input.target && input.target.kind === 'public_profile_draft') return 'client';
+  if (isPluginWorkSettingActionAnchorV1(input.anchor)) return 'account';
   const declaration = readBuiltInSettingDeclarationV1(input.anchor);
   if (!declaration?.storage || settingsDeclarationRequiresClientV1(id, declaration)) return 'client';
   // Voice Agent options belong to the answering client's selected computer.
@@ -62,7 +63,8 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     // An Account-scoped read opens the requester's own Account settings; writes keep the Account credential.
     ...(id === 'settings.get' ? { requesterAccountContentDemandForInput: (input: unknown) =>
       settingsExecutionPlacementForInput(id, input) === 'account' && typeof input === 'object' && input !== null && 'anchor' in input
-        && readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'account' } : {}),
+        && (isPluginWorkSettingActionAnchorV1(input.anchor)
+          || readBuiltInSettingDeclarationV1(input.anchor)?.storage?.scope === 'account') } : {}),
     // Keep preference discovery and reads directly available. Writes use the
     // existing Action discovery and invocation path with the same approval.
     prompting: {

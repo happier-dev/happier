@@ -1,3 +1,4 @@
+import { computeConnectedServiceAccessTokenFingerprint } from './refresh/credentialFreshness/tokenFingerprint';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from './daemonAuthBridgeTypes';
 
@@ -139,7 +140,7 @@ describe('createSessionConnectedServiceRuntimeAuthRefreshHandler', () => {
       failingAccessTokenFingerprint: 'sha256:failed',
       expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
       reason: 'chatgpt_auth_tokens_refresh',
-      refusedCredential: { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', accessTokenFingerprint: 'sha256:failed' },
+      refusedCredential: { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', accessTokenFingerprint: 'sha256:failed', poolGroupId: 'main' },
       forceRefresh: true,
     }, expect.anything());
   });
@@ -331,7 +332,7 @@ describe('createSessionConnectedServiceRuntimeAuthRefreshHandler', () => {
     })).resolves.toEqual(expected);
   });
 
-  it('uses the registered current selection when an SDK callback still carries launch-era selection', async () => {
+  it('uses the registered current selection when an SDK callback carries launch-era selection with token evidence', async () => {
     const refresh = vi.fn();
     const handler = createSessionConnectedServiceRuntimeAuthRefreshHandler({
       registry: buildRegistry(),
@@ -344,6 +345,7 @@ describe('createSessionConnectedServiceRuntimeAuthRefreshHandler', () => {
       sessionId: 'session-1',
       refreshAttemptId: 'codex-refresh-attempt-recheck',
       selection: { ...selection, activeProfileId: 'someone-else' },
+      failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('refused-token'),
       expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
     })).resolves.toEqual({ ok: true, result: { status: 'failed', reason: 'runtime_auth_refresh_invalid_bridge_result' } });
     expect(refresh).toHaveBeenCalledWith(expect.objectContaining({

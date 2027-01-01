@@ -1419,11 +1419,13 @@ describe('useDaemonVoiceModelCatalogState', () => {
         const pending = createDeferred<unknown>();
         const defaultReply = respond;
         respond = (request, context) => request.method.endsWith('.install') ? pending.promise : defaultReply(request, context);
-        const tree = await mount({ refreshKey: 'machine-a' });
+        const screen = await renderScreen(<TestHarness refreshKey="machine-a" />);
+        const { tree } = screen;
+        await settle();
         const { action } = await start(tree);
         expect(state(tree).actionPackId).toBe(STT_PACK);
         setMachine('machine-b');
-        await act(async () => tree.update(<TestHarness refreshKey="machine-b" />));
+        await screen.update(<TestHarness refreshKey="machine-b" />);
         await settle();
         expect(state(tree).actionPackId).toBeNull();
         expect(observedSignals[0].aborted).toBe(true);
@@ -1432,28 +1434,48 @@ describe('useDaemonVoiceModelCatalogState', () => {
         expect(listingRequests()).toHaveLength(2);
     });
 
-    it('does not refresh daemon status after an in-flight action is disabled', async () => {
+    it('keeps the admitted download when catalog reads are disabled', async () => {
         const pending = createDeferred<unknown>();
         const defaultReply = respond;
         respond = (request, context) => request.method.endsWith('.install') ? pending.promise : defaultReply(request, context);
-        const tree = await mount({ enabled: true });
+        const screen = await renderScreen(<TestHarness enabled />);
+        const { tree } = screen;
+        await settle();
         const { action } = await start(tree);
-        await act(async () => tree.update(<TestHarness enabled={false} />));
+        await screen.update(<TestHarness enabled={false} />);
+        expect(observedSignals[0].aborted).toBe(false);
         await act(async () => { pending.resolve(installed()); await action; });
         expect(listingRequests()).toHaveLength(1);
         expect(state(tree).actionPackId).toBeNull();
     });
 
-    it('does not refresh daemon status after an in-flight action owner unmounts', async () => {
+    it('finishes an admitted download after the catalog unmounts and shows it on return', async () => {
         const pending = createDeferred<unknown>();
+        const admitted = createDeferred<AbortSignal>();
         const defaultReply = respond;
-        respond = (request, context) => request.method.endsWith('.install') ? pending.promise : defaultReply(request, context);
-        const tree = await mount();
+        let installedOnMachine = false;
+        respond = (request, context) => {
+            if (request.method.endsWith('.install')) {
+                admitted.resolve(context.signal);
+                return pending.promise.then(result => {
+                    if (!context.signal.aborted) installedOnMachine = true;
+                    return result;
+                });
+            }
+            return installedOnMachine
+                ? answerVoiceModelCatalogRpcRequest(request, [status(STT_PACK, { installState: 'installed' })])
+                : defaultReply(request, context);
+        };
+        const tree = await mount({ refreshKey: 'machine-a' });
         const { action } = await start(tree);
+        const signal = await Promise.race([admitted.promise, action.then(() => null)]);
+        expect(signal, JSON.stringify(state(tree).actionError)).not.toBeNull();
         await act(async () => tree.unmount());
+        expect(signal?.aborted).toBe(false);
         await act(async () => { pending.resolve(installed()); await action; });
-        expect(listingRequests()).toHaveLength(1);
-        expect(observedSignals[0].aborted).toBe(true);
+        const reopened = await mount({ refreshKey: 'machine-a' });
+        expect(state(reopened).installState).toBe('installed');
+        expect(mutations()).toHaveLength(1);
     });
 
     it('does not invalidate a committed action from a suspended replacement render that never commits', async () => {

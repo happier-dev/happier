@@ -50,7 +50,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { resolveNewSessionDraftRouteScope } from '@/components/sessions/new/navigation/newSessionDraftRouteIdentity';
-import { useNewSessionProjectContext } from '@/components/sessions/new/hooks/useNewSessionProjectContext';
+import { useNewSessionAuthoredProjectContext } from '@/components/sessions/new/hooks/useNewSessionProjectContext';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeResolution, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
@@ -127,7 +127,7 @@ export function useMachinePickerScreenModel() {
         const dataId = typeof params.dataId === 'string' ? params.dataId.trim() : '';
         return dataId ? peekTempData<NewSessionData>(dataId)?.projectContext : undefined;
     }, [params.dataId]);
-    const projectContext = useNewSessionProjectContext(suppliedProjectContext, savedDraft, draftScope);
+    const projectContext = useNewSessionAuthoredProjectContext(suppliedProjectContext, savedDraft, draftScope);
     const project = React.useMemo(() => ({ selection: projectContext }), [projectContext]);
     const requestedServerId = typeof params.spawnServerId === 'string' ? params.spawnServerId.trim() : null;
     const activeServerId = activeServerSource.activeServerId;

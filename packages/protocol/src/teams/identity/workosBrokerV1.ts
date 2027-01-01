@@ -47,6 +47,12 @@ export const WORKOS_BROKER_HOME_PERMISSION_ACTIONS = Object.freeze([
     WORKOS_BROKER_ACTIONS.signIn,
 ].sort());
 
+export const WorkosBrokerPlatformConnectInputV1Schema = lazyZodSchema(() => z.strictObject({
+    owner: z.strictObject({ kind: z.literal('home') }),
+    ...BrokerPermissionRefV1Schema.shape,
+    replaces: z.optional(BrokerPressV1Schema.shape.inputDigest),
+}));
+
 export const WorkosBrokerPlatformBindingV1Schema = lazyZodSchema(() => z.strictObject({
     ...BrokerPermissionRefV1Schema.shape,
     homeId: BrokerScopedAddressV1Schema.shape.homeId,
@@ -77,6 +83,7 @@ export const WorkosBrokerConnectionV1Schema = lazyZodSchema(() => z.strictObject
     owner: BrokerScopedAddressV1Schema.shape.owner,
     organization: z.nullable(WorkosBrokerOrganizationLinkV1Schema),
     entryDigest: z.optional(BrokerPressV1Schema.shape.inputDigest),
+    operatorEntryDigest: z.optional(BrokerPressV1Schema.shape.inputDigest),
     webappBaseUrl: z.url(),
     signInReturnUrl: z.optional(z.url({ protocol: /^https$/ })),
 }));
@@ -88,27 +95,33 @@ export function createWorkosPortalOperandContext(operationId: string, keyId: str
     }));
 }
 
-export function resolveWorkosAdminPortalReturnUrl(input: Readonly<{
-    webappBaseUrl: string;
+type WorkosConnectionReturnRoute = Readonly<{
     homeServerIdentityId: string;
     teamId: string | null;
     connectionId: string;
     directory?: Readonly<{ sourceId?: string }>;
+}>;
+
+export function resolveWorkosConnectionReturnPath(input: WorkosConnectionReturnRoute): string {
+    const home = encodeURIComponent(input.homeServerIdentityId);
+    if (input.teamId === null) {
+        return `/settings/home/${home}/sign-in-providers/connections/${encodeURIComponent(input.connectionId)}`;
+    }
+    const authentication = `/settings/teams/${home}/${encodeURIComponent(input.teamId)}/authentication`;
+    const sourceId = input.directory?.sourceId;
+    return input.directory
+        ? `${authentication}/directory${sourceId === undefined ? "" : `/${encodeURIComponent(sourceId)}`}`
+        : `${authentication}/${encodeURIComponent(input.connectionId)}`;
+}
+
+export function resolveWorkosAdminPortalReturnUrl(input: WorkosConnectionReturnRoute & Readonly<{
+    webappBaseUrl: string;
     purpose?: 'workos_admin_portal';
 }>): string | null {
     const url = new URL(input.webappBaseUrl);
     if (url.protocol !== "https:") return null;
     const prefix = url.pathname.replace(/\/+$/, "");
-    const home = encodeURIComponent(input.homeServerIdentityId);
-    if (input.teamId === null) {
-        url.pathname = `${prefix}/settings/home/${home}/sign-in-providers/connections/${encodeURIComponent(input.connectionId)}`;
-    } else {
-        const authentication = `${prefix}/settings/teams/${home}/${encodeURIComponent(input.teamId)}/authentication`;
-        const sourceId = input.directory?.sourceId;
-        url.pathname = input.directory
-            ? `${authentication}/directory${sourceId === undefined ? "" : `/${encodeURIComponent(sourceId)}`}`
-            : `${authentication}/${encodeURIComponent(input.connectionId)}`;
-    }
+    url.pathname = `${prefix}${resolveWorkosConnectionReturnPath(input)}`;
     url.search = "";
     if (input.purpose) url.searchParams.set('purpose', input.purpose);
     url.hash = "";

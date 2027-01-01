@@ -464,7 +464,7 @@ describe('useNewSessionInputPopovers', () => {
         const baseRemoteWhere = {
             workspaceName: 'qa-rws-workspace',
             projectName: 'qa-rws-repo',
-            controllerName: 'NLDW3-5-36-33',
+            controllerName: 'NODE3-5-36-33',
             rootPath: '/home/coder/qa-rws-repo',
             providerTitle: 'Coder',
             providerPluginId: 'happier.machine.coder',
@@ -494,7 +494,7 @@ describe('useNewSessionInputPopovers', () => {
         if (typeof renderContent !== 'function') throw new Error('Expected remote Where popover renderContent');
         const element = renderContent({ maxHeight: 420, requestClose }) as { props?: Readonly<Record<string, unknown>> };
         expect(element.props?.workspaceName).toBe('qa-rws-workspace');
-        expect(element.props?.controllerName).toBe('NLDW3-5-36-33');
+        expect(element.props?.controllerName).toBe('NODE3-5-36-33');
         expect(element.props?.groups).toBeUndefined();
         expect(element.props?.showSearch).toBeUndefined();
 

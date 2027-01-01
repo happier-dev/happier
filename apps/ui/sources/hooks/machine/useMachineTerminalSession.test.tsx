@@ -259,8 +259,8 @@ describe('useMachineTerminalSession', () => {
         const retainedMachineId = 'machine-retained';
         // Installed daemons publish their installation key; own-Machine open/restart/close/list
         // reach them through Home's real execution-authorization relay.
-        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
-        const machineRow = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: 'terminal-account' }), installationPublicKey });
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
+        const machineRow = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: 'terminal-account' }), installationMlDsa65PublicKey });
         let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>> | null = null;
         servedHomes = await serveActionHomes({
             homes: [...homeSpecs],

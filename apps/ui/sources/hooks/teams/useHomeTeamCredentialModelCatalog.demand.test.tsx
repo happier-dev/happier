@@ -1,10 +1,12 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { router } from 'expo-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 
-import { createDeferred, renderHook, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
-import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { createDeferred, renderHook, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { teamCredentialDisplayNameFixture, teamPolicyFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { buildTeamCredentialModelPickerSections } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
 import { resourceShortUnavailableLabel } from '@/components/settings/teams/credentials/readinessPresentation';
@@ -17,6 +19,10 @@ vi.mock('@/modal', async () => {
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
+const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
+const { SelectionList } = await import('@/components/ui/selectionList/SelectionList');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { useHomeTeamCredentialModelCatalog } = await import('./useHomeTeamCredentialModelCatalog');
 const { observeTeamCredentialResourceCatalog, refreshTeamCredentialResourceCatalog, resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { getTeamCredentialResourceCatalogSnapshot, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
@@ -56,6 +62,43 @@ afterEach(async () => {
 });
 
 describe('Account-scoped Team credential catalog demand', () => {
+    it('keeps Session catalogues own-share-free while deployment discovery opts in', async () => {
+        const serverId = await home.addHome({ name: 'Deployment picker Home', serverUrl: 'https://deployment-picker.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'owners-brokered-share', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Owner share'),
+            sourceOwnerDisplayName: 'Recipient', resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [{ source: 'team_resource', resourceId: 'owners-brokered-share', deliveryMode: 'brokered' }],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }, providerModels: [],
+        });
+        answerDiscovery(serverId, []);
+        home.answer(serverId, DISCOVER, { select: input => ({
+            body: { resources: typeof input === 'object' && input !== null && 'includeOwnBrokeredTeamShares' in input
+                && input.includeOwnBrokeredTeamShares === true ? [resource] : [],
+                nextCursor: null, failures: [] },
+        }) });
+        const catalog = await renderHook(() => ({
+            session: useHomeTeamCredentialModelCatalog({ serverId, enabled: true }),
+            deployment: useHomeTeamCredentialModelCatalog({ serverId, enabled: true, includeOwnBrokeredTeamShares: true }),
+        }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(catalog.getCurrent().session.current).toBe(true);
+                expect(catalog.getCurrent().deployment.current).toBe(true);
+            });
+            expect(catalog.getCurrent().session.resources).toEqual([]);
+            expect(catalog.getCurrent().deployment.resources).toEqual([resource]);
+            const ownShares = catalogRequests().map(({ input }) => typeof input === 'object' && input !== null
+                && 'includeOwnBrokeredTeamShares' in input && input.includeOwnBrokeredTeamShares === true);
+            expect(ownShares).toContain(true);
+            expect(ownShares).toContain(false);
+        } finally {
+            await catalog.unmount();
+        }
+    });
+
     it('discovers and revokes a share for a recipient with no Teams', async () => {
         const serverId = await home.addHome({ name: 'Recipient Home', serverUrl: 'https://account-share.example.test',
             accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
@@ -190,6 +233,73 @@ describe('Account-scoped Team credential catalog demand', () => {
             expect(catalog.getCurrent().resources).toEqual([resource]);
             expect(catalog.getCurrent().probe?.failed).not.toBe(true);
         });
+    });
+
+    it('asks for a Team\'s own sign-in beside usable models, and lists its model once the sign-in is replaced', async () => {
+        const serverId = await home.addHome({ name: 'Company Home', serverUrl: 'https://company-sign-in.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        const restricted = teamPolicyFixture({ authenticationPolicy: { v: 1, mode: 'restricted',
+            accepted: [{ kind: 'team_connection', connectionId: 'company-sso' }] } });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [
+            teamSummaryFixture({ id: 'company', name: 'Company Fixture', policy: restricted }),
+            teamSummaryFixture({ id: 'agency', name: 'Agency', policy: restricted }),
+            teamSummaryFixture({ id: 'open', name: 'Open Team' }),
+        ], nextCursor: null } });
+        const share = (teamId: string) => TeamCredentialResourceCatalogEntryV1Schema.parse({ id: `${teamId}-source`, teamId,
+            displayName: teamCredentialDisplayNameFixture('Shared source'), resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
+                service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }, providerModels: [] });
+        // What the Home answers an active member whose current sign-in these Teams do not accept.
+        home.answer(serverId, DISCOVER, { body: { resources: [share('open')], nextCursor: null, failures: [
+            { teamId: 'company', error: 'team_authentication_required' },
+            { teamId: 'agency', error: 'team_authentication_required' },
+        ] } });
+        const onSelect = vi.fn();
+        const origin = { pathname: '/new', search: '?draftId=draft-1' };
+        let catalog!: ReturnType<typeof useHomeTeamCredentialModelCatalog>;
+        function Picker() {
+            catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, teamSignInOrigin: origin });
+            return <SessionModelPicker agentTargetKey="agent:happier.agent.codex/codex" providerGroups={[]} providerProjectionAuthoritative
+                nativeModels={[{ value: 'default', label: 'Automatic' }, { value: 'gpt-5.4', label: 'GPT-5.4' }]}
+                selected={null} probe={catalog.probe} onSelect={onSelect} />;
+        }
+        const screen = await renderScreen(<Picker />);
+        const methods = t('teams.errors.signInMethodTeamConnection');
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain(t('teams.errors.signInRequired', { methods, team: 'Company Fixture' })));
+            expect(t('teams.errors.signInRequired', { methods, team: 'Company Fixture' })).toContain('Company Fixture');
+            expect(screen.getTextContent()).toContain(t('teams.errors.signInRequired', { methods, team: 'Agency' }));
+            expect(screen.getTextContent()).not.toContain(t('errors.permissionDenied'));
+            expect(screen.findByTestId('model-picker-overlay-probe-failure')).toBeNull();
+            expect(catalog.resourceStatusByKey.get('open:open-source')).toEqual({ kind: 'current' });
+            const own = screen.findByType(SelectionList).props.rootStep.sections
+                .flatMap((section: { options: readonly { label: string; disabled?: boolean }[] }) => section.options)
+                .find((option: { label: string }) => option.label === 'GPT-5.4');
+            expect(own).toBeDefined();
+            expect(own.disabled).not.toBe(true);
+
+            const company = screen.findAllByType(SurfaceStateCard)
+                .find(card => card.props.testID === 'model-picker-overlay-team-sign-in:company')!;
+            expect(company.props.action.label).toBe(t('teams.errors.signInRequiredAction'));
+            await act(async () => { company.props.action.onPress(); });
+            const href = new URL(String(vi.mocked(router.push).mock.lastCall?.[0]), 'https://app.test');
+            expect(href.pathname).toBe('/teams/company/sign-in');
+            expect(href.searchParams.get('serverId')).toBe(resolveServerProfileScopeIdForIdentifier(serverId));
+            expect(href.searchParams.get('returnTo')).toBe('/new?draftId=draft-1');
+
+            // The same Account returns with the company's proof in a replaced credential; nobody presses Retry.
+            home.answer(serverId, DISCOVER, { body: { resources: [share('open'), share('company')], nextCursor: null, failures: [
+                { teamId: 'agency', error: 'team_authentication_required' },
+            ] } });
+            await act(async () => { await home.switchAccount(serverId, 'recipient', { currentAccount: true }); });
+            await waitForHomeGovernance(() => expect(catalog.resourceStatusByKey.get('company:company-source')).toEqual({ kind: 'current' }));
+            expect(screen.getTextContent()).not.toContain('Company Fixture');
+            expect(screen.getTextContent()).toContain(t('teams.errors.signInRequired', { methods, team: 'Agency' }));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('uses the application refusal when unqualified discovery has no projection for a provider connection', async () => {

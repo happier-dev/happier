@@ -115,7 +115,5 @@ export async function buildCliOptionalComponentArtifactPayload(params: Readonly<
       await rm(scratch, { recursive: true, force: true });
     }
   }
-  await finalizeRuntimeArtifactPayload(payloadDir, target, {
-    pruneDependencyDeclarations: componentId === 'happier-memory-runtime' || componentId === 'happier-voice-runtime',
-  });
+  await finalizeRuntimeArtifactPayload(payloadDir, target);
 }

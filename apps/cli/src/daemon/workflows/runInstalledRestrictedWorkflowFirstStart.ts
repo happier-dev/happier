@@ -1,8 +1,10 @@
+import { createWorkflowCleanupStop } from './workflowCleanupStop';
 import { randomBytes } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   automationRunGrantXWingContextV1,
   DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
+  isTerminalAutomationRunStateV3,
   type AutomationV3WorkerClaimRequest,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import {
@@ -12,12 +14,11 @@ import {
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { openAutomationKeptConversationEvidenceV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { openAutomationRunSignInsV1, type HandedOverRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
-import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { isPlainRestrictedBackgroundStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isPlainRestrictedBackgroundStartBindingV1, readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
-import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { WorkflowRunProviderSignInsV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -36,6 +37,7 @@ import type { WorkflowClaimCoordinationResult } from './production';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHeartbeat';
+import { resolveScopedWorkflowStartRefusal } from '../automation/automationRunExecutor';
 import {
   deriveKeptWorkflowObservationKeyV1, openAutomationKeptStartMaterialV1, readRestrictedWorkflowRunClaimPlaintext, useArmedWorkflowRunClaimV1,
   type KeptWorkflowSessionV1, type RestrictedWorkflowFirstStart,
@@ -87,6 +89,8 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 export type PressedRestrictedWorkflowStart = Readonly<{
   machineAdmission: SocketRpcMachineAdmissionContextV1;
   birth: RestrictedWorkflowBirthV1 | null;
+  /** The accepted start, when it names the Review this Run belongs to. */
+  reviewStart?: ExternalActionExecutionAuthorizationV1;
   providerSignIns?: WorkflowRunProviderSignInsV1;
   signIns?: WorkflowRunSignInsV1;
   kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
@@ -109,7 +113,7 @@ type ManagedFirstStart = Readonly<{
   creationSetupRun?: { result?: Promise<string | null> };
 }> & (
   | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never;
-    installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
+    installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationMlDsa65Pk' | 'installationXWingPk'> }>
   | Readonly<{ hostedDelegation?: never;
     readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null> }>
 );
@@ -144,8 +148,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   if ('admission' in result || 'preInitializationFailure' in result) {
     // Only this computer knows that its start was refused. The Home ends the Run and deletes the computer made for it.
     // A report that doesn't reach the Home throws, and this computer takes the Run again.
-    const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
-      : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+    const outcome = resolveScopedWorkflowStartRefusal(result);
     logger.warnLocalFile('[Workflow] This computer refused the Run\'s start', { runId: claimed.run.id, ...outcome });
     input.signal?.throwIfAborted();
     const report = { protocol: 'v3' as const, runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
@@ -227,7 +230,10 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
     seed.fill(0);
   }
   if (!plaintext) return unavailable;
-  const parsed = signIns && readRestrictedWorkflowRunClaimPlaintext(plaintext, grant, signIns);
+  const parsed = signIns && readRestrictedWorkflowRunClaimPlaintext(plaintext, {
+    ...grant,
+    originProof: hostedDelegation ? hostedGrant?.originProof : undefined,
+  }, signIns);
   plaintext.fill(0);
   // Only the person's own arm brings a setup, and only the Preset it names.
   if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;
@@ -286,15 +292,16 @@ export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayloa
   signal?.throwIfAborted();
   const opening = { authorization: pressedWorkflowStart, machineId, installationId, serverIdentityId: homeId,
     loadInstallationXWingSeed: input.loadInstallationXWingSeed };
+  const reviewStart = readRestrictedWorkflowReviewStartBindingV1(binding) ? pressedWorkflowStart : undefined;
   if (accountCurrentness.mode === 'e2ee') {
     const birth = await openClaimedRestrictedWorkflowBirth(opening);
-    return birth ? { machineAdmission, birth } : null;
+    return birth ? { machineAdmission, birth, reviewStart } : null;
   }
   if (pressedWorkflowStart.requesterAccountContext) {
     const signIns = await openClaimedPlainWorkflowSignIns(opening);
-    return signIns ? { machineAdmission, birth: null, signIns } : null;
+    return signIns ? { machineAdmission, birth: null, signIns, reviewStart } : null;
   }
-  return { machineAdmission, birth: null, ...(workflowRunProviderSignIns
+  return { machineAdmission, birth: null, reviewStart, ...(workflowRunProviderSignIns
     ? { providerSignIns: workflowRunProviderSignIns } : {}),
     ...(isPlainRestrictedBackgroundStartBindingV1(binding) ? { signIns: {
       defaultsByAgentTargetKey: {}, accounts: [], ...workflowRunProviderSignIns,
@@ -329,11 +336,12 @@ export async function coordinateInstalledKeptWorkflowClaim(
     if (!opened || opened.mode !== accountCurrentness.mode || opened.material.scope.templateVersion !== templateVersion
       || opened.material.scope.armingGrantId !== armingGrantId) return unavailable;
     const { savedWorkSettings } = opened;
-    const keptWorkSettings = workflow.acceptedEnvelope === undefined && keptStart.sharedWorkSettings && savedWorkSettings ? {
-      ...keptStart.sharedWorkSettings,
-      memberDefaults: savedWorkSettings.member ? { settings: savedWorkSettings.member } : null,
-      personalProjectDefaults: savedWorkSettings.project ? { settings: savedWorkSettings.project } : null,
-    } : undefined;
+    const { sharedWorkSettings } = keptStart;
+    const scheduled = run.cause?.kind === 'trigger' && run.cause.triggerKind === 'schedule';
+    const keptWorkSettings = workflow.acceptedEnvelope === undefined && (scheduled || savedWorkSettings || sharedWorkSettings)
+      ? (await import('@/session/actions/workflowMaterializationHost'))
+        .bindKeptWorkflowPrivateSettings(sharedWorkSettings ?? {}, savedWorkSettings)
+      : undefined;
     const startClaim = keptWorkSettings ? { ...workflow, keptWorkSettings } : workflow;
     if (opened.mode === 'plain') {
       const { definition, workflowCopy, launchFacts, roles, approvalProfiles, launchProfiles, signIns } = opened.material;
@@ -405,7 +413,7 @@ async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport &
 async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
   run: Readonly<{ id: string; attempt: number; leaseExpiresAt: number }>,
   coordinate: (controls: Readonly<{
-    claim: Pick<WorkflowClaimForCoordination, 'signal' | 'storageSignal' | 'endsRun' | 'registerReviewHoldRefresh'>;
+    claim: Pick<WorkflowClaimForCoordination, 'signal' | 'storageSignal' | 'endsRun' | 'registerReviewHoldRefresh' | 'cleanupStop'>;
     setupSignal: AbortSignal;
     storageSignal: AbortSignal;
   }>) => Promise<T>,
@@ -413,9 +421,10 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
 ): Promise<T> {
   const { lost: lease, takenAway: stop } = hold;
   const { signal, heartbeatRun, leaseDurationMs, machineId } = input;
-  const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
   const interruptedBefore = input.interruptedRunIds?.has(run.id) === true;
-  const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId: run.id, attempt: run.attempt, controller: stop };
+  const cleanupStop = createWorkflowCleanupStop();
+  const storageSignal = AbortSignal.any([lease.signal, cleanupStop.signal, ...(signal ? [signal] : [])]);
+  const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId: run.id, attempt: run.attempt, controller: stop, cleanupStop };
   const heartbeat = startAutomationLeaseHeartbeat({
     heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
     onHeartbeat: (onProgress, renewalDeadlineAtMs, renewalSignal) => heartbeatRun({ protocol: 'v3', runId: run.id, machineId,
@@ -430,6 +439,7 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
       claim: {
         signal: AbortSignal.any([storageSignal, stop.signal]),
         storageSignal,
+        cleanupStop,
         endsRun: error => isHomeRefusal(error) || (interruptedBefore && !isConnectionLost(error)),
         registerReviewHoldRefresh: refresh => { active.refreshReviewHolds = () => { void refresh().catch(error =>
           logger.warnLocalFile('[workflow] Refreshing the review holds failed', error)); }; },
@@ -570,11 +580,12 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
     },
     handleServerUpdate: update => {
       const { body } = update;
-      if (body.t === 'automation-run-updated' && body.workflowControl) {
+      if ((body.t === 'automation-run-updated' && (body.workflowControl || isTerminalAutomationRunStateV3(body.state)))
+        || (body.t === 'automation-run-state-changed' && isTerminalAutomationRunStateV3(body.currentState))) {
         const active = [...attempts].find(attempt => attempt.active?.run.runId === body.runId)?.active?.run;
         if (active) invalidateActiveAutomationRun({ update, active, machineId: input.machineId });
       }
-      if (body.t !== 'automation-run-updated' || body.state !== 'queued' || body.targetMachineId !== input.machineId
+      if (body.t !== 'automation-run-updated' || body.stopAgain === true || body.state !== 'queued' || body.targetMachineId !== input.machineId
         || (runId === undefined ? body.automationId !== null : body.runId !== runId)) return;
       received = true;
       if (attempts.size === 0 || runId === undefined || (body.attempt ?? 0) > 0) dispatchPending = true;

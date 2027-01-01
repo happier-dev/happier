@@ -11,6 +11,7 @@ import type { DesignLayerTreeV1, DesignLayerV1 } from '../../artifacts/designMar
 import { DEFAULT_DESIGN_BREAKPOINTS, type DesignBreakpointProjection } from '../../artifacts/designSystemV1.js';
 import {
   designLayerLocation,
+  isUntouchedDesignStarterFrame,
   type DesignFrameV1,
   type DesignWorkV1,
 } from '../../artifacts/designWorkV1.js';
@@ -62,9 +63,9 @@ export function frameIdsUnder(
 
 export type DesignReviewAlbumPhoto = Readonly<{ frameId: string; nodeId: string; title: string }>;
 
-/** The shared review displays an album only when every frame is a single bound picture. */
+/** A set of photos: every frame is a single bound picture. The frame a new design starts with doesn't count while nobody has used it. */
 export function readDesignReviewAlbum(work: DesignWorkV1): readonly DesignReviewAlbumPhoto[] | undefined {
-  const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
+  const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id)).filter(id => !isUntouchedDesignStarterFrame(work.frames[id]!));
   if (frameIds.length < 2) return undefined;
   const photos: DesignReviewAlbumPhoto[] = [];
   for (const frameId of frameIds) {

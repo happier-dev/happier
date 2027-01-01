@@ -110,7 +110,7 @@ describe('Cursor detached Run skills declaration', () => {
     const runtime = await open(request, context as unknown as AgentExecutionRunRuntimeContextV1);
     try {
       expect(observedRequest).toEqual(request);
-      expect(observer.observeLaunch().argv).toEqual(['--plugin-dir', request.skills!.pluginRoot, 'acp']);
+      expect(observer.observeLaunch().argv).toEqual(['--trust', '--plugin-dir', request.skills!.pluginRoot, 'acp']);
       expect(observer.observeLaunch().filesWritten).toEqual([]);
     } finally { await runtime.dispose(); }
   });

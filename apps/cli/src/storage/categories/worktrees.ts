@@ -131,12 +131,14 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             const drafts = await Promise.all(sessions.map(session => context.deps.readSessionDraftPresence?.(session.sessionId)
                 ?? Promise.resolve({ status: 'unknown' as const })));
             const draft = drafts.some(value => value.status === 'present') ? 'present' : drafts.some(value => value.status === 'unknown') ? 'unknown' : 'absent';
+            const runningSessions = sessions.filter(session => session.running);
             const inUse = context.inUse.paths.some(live => contains(path, live))
-                || (context.inUse.cwdPaths ?? []).some(cwd => contains(path, cwd)) || sessions.some(session => session.running);
+                || (context.inUse.cwdPaths ?? []).some(cwd => contains(path, cwd)) || runningSessions.length > 0;
+            const runningWorktreeSessions = runningSessions.flatMap(({ requesterAccountId, agentId }) =>
+                requesterAccountId && agentId ? [{ requesterAccountId, agentId }] : []);
             const verdict = worktreeVerdict({ isMain: worktree.isMain, isOrphan: worktree.retentionKind === 'orphan',
                 inUse: context.inUse.reliable ? inUse : 'unknown',
-                scm: worktree.facts, draft, pullRequest: worktree.pullRequestState === 'open' ? 'open'
-                    : worktree.pullRequestState === undefined ? 'unknown' : 'none' });
+                scm: worktree.facts, draft, pullRequest: worktree.pullRequestState, pullRequestNumber: worktree.pullRequestNumber });
             const retirementKind = worktree.retentionKind ?? (worktree.isMain ? 'main' as const : undefined);
             const trashAvailable = worktree.retentionSupported === true && (retirementKind !== undefined || worktree.facts?.hasSubmodules === false);
             const loses = worktree.isMain ? mainLosses(worktree) : undefined;
@@ -159,6 +161,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             return { ...item('worktrees', path, verdict, { kind: 'worktree', title: worktree.title || opaqueItemTitle(path, 'Worktree'),
                 ...(worktree.facts?.lastActivityAt !== undefined ? { lastUsedAt: worktree.facts.lastActivityAt } : {}),
                 evidence: [retirementKind === 'orphan' ? 'scm_orphan_back_reference' : 'scm_registered_worktree'] }),
+                ...(runningWorktreeSessions.length > 0 ? { runningWorktreeSessions } : {}),
                 ...(retirementKind !== 'common' && worktree.worktreeBranch !== undefined ? { worktreeBranch: worktree.worktreeBranch } : {}),
                 ...(loses ? { loses } : {}), projectIds, repositoryRoot: worktree.repositoryRoot, fingerprintRequired: true,
                 ...(!trashAvailable ? { trashAvailable } : {}),

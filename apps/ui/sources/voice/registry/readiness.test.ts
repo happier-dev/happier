@@ -484,6 +484,16 @@ describe('resolveVoiceRoleReadiness', () => {
     })).toMatchObject({ status: 'ready' });
   });
 
+  it.each(['none', 'connectedAccount', 'savedSecret'] as const)(
+    'reads placement from the effective mode with a dormant %s credential', source => {
+      const openAi = createDefaultVoiceProviderRegistry().get('happier.voice.openai/realtime-openai');
+      if (!openAi) throw new Error('expected_openai_voice_provider');
+
+      expect(projectVoiceProviderRequirements(openAi, 'custom', source, [])).toEqual([]);
+      expect(projectVoiceProviderRequirements(openAi, 'custom', source)).toEqual([]);
+    },
+  );
+
   it('projects a disabled deployment feature through the same requirement owner', () => {
     const hostedRegistry = createVoiceProviderRegistry({
       builtIn: [{ ...CLOUD_STT, requirements: ['server_feature'] }],

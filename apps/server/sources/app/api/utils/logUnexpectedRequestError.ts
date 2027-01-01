@@ -55,6 +55,9 @@ export function logUnexpectedRequestError(error: unknown, correlation: Readonly<
     module: 'websocket';
     socketId: string;
     event: 'machine-alive' | 'machine-automatic-restart';
+}> | Readonly<{
+    module: 'artifact-write';
+    event: 'create' | 'update' | 'remove-public-copy';
 }>): void {
     try {
         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);

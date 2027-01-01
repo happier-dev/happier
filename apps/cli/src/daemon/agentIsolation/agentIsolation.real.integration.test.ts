@@ -337,9 +337,23 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
                             resolveLaunchScope: async () => ({ environment: material.environment, connectedAccounts: [],
                                 nativeOperation, async assertCurrent() {}, async dispose() {} }),
                         } });
-                    const result = await adapter.listVendorPlugins!({ ...commonRouteParams('member-inactive'),
-                        cwd: directory, sessionMachineId: 'machine-local' });
-                    expect(result, JSON.stringify(result))
+                    const invocationLogs = vi.spyOn(logger, 'appendPluginInvocationLogRecord');
+                    const calls = invocationLogs.mock.calls;
+                    const result = await (async () => {
+                        try {
+                            return await adapter.listVendorPlugins!({ ...commonRouteParams('member-inactive'),
+                                cwd: directory, sessionMachineId: 'machine-local' });
+                        } finally {
+                            invocationLogs.mockRestore();
+                        }
+                    })();
+                    const startup = calls.flatMap(([record]) => {
+                        if (record.message !== 'Codex startup phase' && record.message !== 'codex_catalog_read_failed') return [];
+                        if (!record.fields || typeof record.fields !== 'object') return [];
+                        const { phase, errorClass, errorCode, httpStatus } = record.fields as Record<string, unknown>;
+                        return [{ phase, errorClass, errorCode, httpStatus }];
+                    });
+                    expect(result, JSON.stringify({ result, startup }))
                         .toMatchObject({ vendorPlugins: [expect.objectContaining({
                         name: JSON.stringify({ uid: owner.agentUid, own: 'member-private', daemonDenied: true, otherDenied: true }),
                     })] });

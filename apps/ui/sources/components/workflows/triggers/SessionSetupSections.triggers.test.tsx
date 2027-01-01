@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
   normalizeWorkflowIngress} from '@happier-dev/protocol/workflows/workflowValidationV1';
 import {
@@ -25,12 +27,14 @@ import {
   WorkflowRunAutomationSummariesRequestV1Schema,
   WorkflowRunAutomationSummariesResultV1Schema} from '@happier-dev/protocol/workflows/actionsV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -174,6 +178,7 @@ function triggerSet(
 let rows: AutomationDefinitionDetail[] = [];
 let failAutomationReads = false;
 let failRunReads = false;
+let workflowRuns: ReturnType<typeof createWorkflowRunSummaryFixture>[] = [];
 let holdAutomationRead: ((scopeSessionId?: string) => Promise<void>) | undefined;
 let finishRunRead: (() => Promise<void>) | undefined;
 let workflowInventoryReads = 0;
@@ -323,6 +328,7 @@ beforeEach(async () => {
   rows = [];
   failAutomationReads = false;
   failRunReads = false;
+  workflowRuns = [];
   holdAutomationRead = undefined;
   finishRunRead = undefined;
   automationHttp.mockClear();
@@ -346,7 +352,7 @@ beforeEach(async () => {
         runListInputs.push(input);
         await finishRunRead?.();
         if (failRunReads) return { ok: false, error: 'temporarily_unavailable', errorCode: 'target_unavailable' };
-        return { ok: true, result: { runs: [], metadataByRunId: {} } };
+        return { ok: true, result: { runs: workflowRuns, metadataByRunId: {} } };
       }
       if (actionId === 'workflow.run.summaries') {
         const request = WorkflowRunAutomationSummariesRequestV1Schema.parse(input);
@@ -405,7 +411,7 @@ async function seedSessionMachine(machineActive: boolean) {
 
 const ROW = 'subject-triggers:set-1:trig-1';
 
-it('saves and reuses one Session-lifetime weekly upkeep automation from the Suggestions switch', async () => {
+it('offers weekly upkeep only until the Bot has it, then keeps it once in the list, on or off', async () => {
   const store = getStorage();
   const session = store.getState().sessions['session-1']!;
   const bot = { ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } };
@@ -413,18 +419,19 @@ it('saves and reuses one Session-lifetime weekly upkeep automation from the Sugg
   const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}>
     <AppPaneProvider><SessionAutomationsPane sessionId={bot.id} serverId={home.serverId} /></AppPaneProvider>
   </InjectedAuthProvider>);
-  const control = () => screen.findAllByProps({ testID: 'session-automations-suggestions' })
+  const suggestion = () => screen.findAllByProps({ testID: 'session-automations-suggestions' })
     .find(node => typeof node.props.onValueChange === 'function' && typeof node.props.value === 'boolean');
-  await vi.waitFor(() => expect(control()?.props.disabled).toBe(false));
-  expect(control()?.props.value).toBe(false);
-  await act(async () => { await control()!.props.onValueChange(true); });
-  await vi.waitFor(() => expect(control()?.props.value).toBe(true));
-  expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ scopeSessionId: bot.id, triggers: [{ kind: 'schedule', enabled: true }] });
-  await act(async () => { await control()!.props.onValueChange(false); });
-  await vi.waitFor(() => expect(control()?.props.value).toBe(false));
+  await vi.waitFor(() => expect(suggestion()?.props).toMatchObject({ value: false, disabled: false }));
+  await act(async () => { await suggestion()!.props.onValueChange(true); });
+  await vi.waitFor(() => expect(rows).toMatchObject([{ scopeSessionId: bot.id, triggers: [{ kind: 'schedule', enabled: true }] }]));
+  const inList = () => screen.findByTestId(`subject-triggers:${rows[0]!.id}:${rows[0]!.triggers[0]!.id}-switch`);
+  await vi.waitFor(() => expect(inList()?.props).toMatchObject({ value: true, disabled: false }));
+  expect(suggestion()).toBeUndefined();
+  await act(async () => { inList()!.props.onValueChange(false); });
+  await vi.waitFor(() => expect(inList()?.props.value).toBe(false));
   expect(rows).toHaveLength(1);
   expect(rows[0]?.triggers[0]?.enabled).toBe(false);
+  expect(suggestion()).toBeUndefined();
 });
 
 it('shows an off Session-lifetime inline schedule in Automations and turns on the saved trigger', async () => {
@@ -585,6 +592,90 @@ it('updates the Automations pause switch when another client pauses the Bot', as
   expect(pauseValue()).toBe(false);
   act(() => store.getState().applySessions([{ ...bot, botPausedAt: Date.now() }]));
   await vi.waitFor(() => expect(pauseValue()).toBe(true));
+});
+
+describe('Pause and Resume of a Bot from its Automations', () => {
+  const PREVIEW = 'sessionWork.automationsPane.pausePreview';
+  const schedule = { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } as const;
+
+  /** Two schedules of the Bot, one of them off, a Run that is going, and its real pane. The write and the dialog are the boundaries. */
+  async function openBotPane(answer: boolean) {
+    const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { sessionDisplayActions } = await import('@/sync/ops/sessions/sessionDisplayActions');
+    const { Modal } = await import('@/modal');
+    const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner } = await import('@/components/sessions/work/sessionWorkSources');
+    const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
+    const [step] = definition.blocks;
+    if (step?.kind !== 'step') throw new Error('fixture definition must start with a step');
+    for (const [name, enabled] of [['Weekly report', true], ['Tidy the changelog', false]] as const) {
+      await addWorkflowTrigger({ lifetimeSession: { sessionId: 'session-1' },
+        target: { kind: 'inline', definition: { ...definition, blocks: [{ ...step, name }] } },
+        trigger: { kind: 'schedule', enabled, schedule } });
+    }
+    workflowRuns = [createWorkflowRunSummaryFixture({ id: 'going' }),
+      createWorkflowRunSummaryFixture({ id: 'over', state: 'succeeded', finishedAt: '2026-09-10T10:00:00.000Z' })];
+    const store = getStorage();
+    const session = store.getState().sessions['session-1']!;
+    const bot = { ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } };
+    act(() => store.getState().applySessions([bot]));
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async () => answer as never);
+    const write = vi.spyOn(sessionDisplayActions, 'setBotPausedAt').mockResolvedValue({ ok: true, result: null } as never);
+    let sources: ReturnType<typeof useSessionWorkSourcesOwner> | undefined;
+    function Host() {
+      sources = useSessionWorkSourcesOwner({ sessionId: 'session-1', serverId: home.serverId, ownerMetadata: bot.metadata,
+        accountScope: store.getState().profileScope, agentActivity: useSessionAgentActivity({ sessionId: 'session-1', serverId: home.serverId }) });
+      return <SessionWorkSourcesProvider value={sources}><SessionAutomationsPane sessionId="session-1" serverId={home.serverId} /></SessionWorkSourcesProvider>;
+    }
+    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}><AppPaneProvider><Host /></AppPaneProvider></InjectedAuthProvider>);
+    await vi.waitFor(() => expect(['loaded', 'failed']).toContain(sources?.managedRuns.phase));
+    const press = async (paused: boolean) => {
+      const control = screen.findAllByProps({ testID: 'session-automations-pause' }).find(node => typeof node.props.onValueChange === 'function')!;
+      await act(async () => { await control.props.onValueChange(paused); });
+    };
+    const facts = () => Object.fromEntries((confirm.mock.lastCall?.[2]?.facts ?? []).map(({ label, value }) => [label, value]));
+    return { confirm, write, press, facts };
+  }
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('says what stops, goes on and was off already, then pauses once', async () => {
+    const { confirm, write, press, facts } = await openBotPane(true);
+    await press(true);
+    expect(facts()).toMatchObject({
+      [`${PREVIEW}.stops`]: 'Weekly report',
+      [`${PREVIEW}.goesOn`]: 'workflows.run.untitled',
+      [`${PREVIEW}.alreadyOff`]: 'Tidy the changelog',
+    });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(write.mock.calls).toEqual([['session-1', expect.any(Number), { serverId: home.serverId }]]);
+  });
+
+  it('writes nothing when the person cancels', async () => {
+    const { confirm, write, press } = await openBotPane(false);
+    await press(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('says which part it could not read and still pauses', async () => {
+    failRunReads = true;
+    const { write, press, facts } = await openBotPane(true);
+    await press(true);
+    expect(facts()).toMatchObject({ [`${PREVIEW}.stops`]: 'Weekly report', [`${PREVIEW}.goesOn`]: `${PREVIEW}.unread` });
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('resumes without asking and names what stays off', async () => {
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const { confirm, write, press } = await openBotPane(true);
+    await press(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(write.mock.calls).toEqual([['session-1', null, { serverId: home.serverId }]]);
+    const notice = readPresentationNotice();
+    expect(notice?.message).toContain('Tidy the changelog');
+    expect(notice?.message).not.toContain('Weekly report');
+    retirePresentationNotice(notice!.key);
+  });
 });
 
 describe('the Session Info page Automations section', () => {
@@ -1245,6 +1336,50 @@ describe('the Session Info page Automations section', () => {
     expect(screen.findByTestId('subject-triggers:set-1:trig-2-switch')?.props.value).toBe(true);
   });
 
+  it('shows the changed Workflow placement refusal on the saved schedule before opening its Run', async () => {
+    const ref = '11111111-1111-4111-8111-111111111111';
+    const triggerId = AutomationTriggerIdSchema.parse('trig-1');
+    const scheduledFor = Date.parse('2026-10-01T09:00:00.000Z');
+    const changed = normalizeWorkflowIngress({ ...definition, defaults: { ...definition.defaults, conversation: { kind: 'origin_session' } } });
+    if (changed.kind !== 'parsed') throw new Error('test needs a Workflow that uses the chat');
+    const { createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+    workflowHttp.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: ref, isDecrypted: true, title: 'Daily summary',
+      headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
+      rawHeader: { kind: 'workflow-definition.v1', definitionId: ref, revision: { headerVersion: 1, bodyVersion: 2 },
+        metadata: { title: 'Daily summary' } },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: changed.definition }),
+    }, 'account-a'));
+    answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([]), target: { kind: 'workflow', ref },
+      triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+        kind: 'schedule', nextRunAt: null, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } }],
+    })]);
+    rows = rows.map(row => {
+      const recipe = row.executionRecipe as { workflow: { t: 'plain'; v: Record<string, unknown> } };
+      return AutomationDefinitionDetailSchema.parse({ ...row,
+        assignments: [{ machineId: 'machine-b', enabled: true, priority: 0, updatedAt: 1 }],
+        executionRecipe: { ...recipe, workflow: { t: 'plain',
+          v: AutomationStoredWorkflowDefinitionV2Schema.parse({ ...recipe.workflow.v, reportOnly: true,
+            workflowTarget: { workflowDefinitionId: ref, owner: { kind: 'account', accountId: 'account-a' } } }) } } });
+    });
+    workflowRuns = [createWorkflowRunSummaryFixture({
+      id: 'moved-schedule-refused', ownerAccountId: 'account-a', machineId: 'machine-b', automationScopeSessionId: 'session-1',
+      state: 'failed', errorCode: 'session_trigger_project_mismatch', finishedAt: new Date(scheduledFor).toISOString(),
+      origin: { kind: 'automation', automationId: 'set-1', cause: {
+        kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule', occurredAt: scheduledFor,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+        evidence: { scheduledFor },
+      } },
+    })];
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await vi.waitFor(() => expect(screen.findByTestId(ROW)).not.toBeNull());
+    await screen.pressByTestIdAsync(ROW);
+    const { TriggerPopover } = await import('./TriggerPopover');
+    await vi.waitFor(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(1), { timeout: 5_000 });
+    const line = 'workflows-column-trigger-popover-failure';
+    await vi.waitFor(() => expect(screen.findByTestId(line)).not.toBeNull());
+    expect(screen.getTextContent()).toContain('workflows.problem.placementRequiresSessionMachine');
+  });
+
   it('saves changed inputs of a saved Workflow without sending back what the Home bound to it', async () => {
     const ref = 'builtin:plan-with-a-panel';
     answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([lifecycleTrigger('trig-1', true)]), target: { kind: 'workflow', ref } })]);
@@ -1364,7 +1499,10 @@ describe('the Session Info page Automations section', () => {
     }
     const savedInputs = () => {
       const recipe = rows[0]?.executionRecipe;
-      return recipe?.v === 2 && recipe.workflow.t === 'plain' ? recipe.workflow.v.inputs : undefined;
+      if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') return undefined;
+      const workflow = recipe.workflow.v;
+      if (!isJsonObject(workflow)) return undefined;
+      return isJsonObject(workflow.inputs) ? workflow.inputs : undefined;
     };
     const flip = async (screen: Awaited<ReturnType<typeof renderScreen>>, next: boolean) => {
       await act(async () => { screen.findByTestId(TESTING)!.props.onValueChange(next); });

@@ -151,7 +151,8 @@ export const ScmDiffSummaryProfile: ExecutionRunIntentProfile = bindScmExecution
     const outputLanguage = parsedInput.outputLanguage ?? resolveScmDiffSummarySettings({
       storedSettings: getActiveAccountSettingsSnapshot()?.settings ?? {}, catalogProfiles: [],
     }).outputLanguage;
-    const input = { ...parsedInput, ...(outputLanguage ? { outputLanguage } : {}) };
+    // Without a Session the Run's own folder is the only one its start was admitted for.
+    const input = { ...parsedInput, ...(sessionId ? {} : { cwd }), ...(outputLanguage ? { outputLanguage } : {}) };
     const context = capturedScmComparison ?? await loadScmDiffSummaryContext({
       ...(captureScmCommitTarget ? {
         captureCommitTarget: comparisonRepositoryRoot => captureScmCommitTarget({ cwd, comparisonRepositoryRoot }),

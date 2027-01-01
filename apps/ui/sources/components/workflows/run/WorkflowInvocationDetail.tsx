@@ -1,10 +1,13 @@
+import { readWorkflowReturnedResultTextV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { readReturnedLines } from '@/components/results/returnedLines';
 import * as React from 'react';
 import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
@@ -33,7 +36,8 @@ import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/s
 import { MultiTextInput } from '@/components/ui/forms/MultiTextInput';
 
 import { describeWorkflowInvocationAttempt, formatWorkflowFailureRemedyLabel, type WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
-import { describeWorkflowStepEnding } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowReviewUpdateRefusal } from '@/components/workflows/presentation/workflowReviewUpdateRefusal';
+import { describeWorkflowStepEnding, describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -45,8 +49,9 @@ import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/compone
 import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
+import { useCheckoutName } from '@/components/projects/useAccountCheckouts';
 import { readWorkflowActionStep, type WorkflowCheckReading } from '../presentation/workflowActionStepReading';
-import { describeExperimentReadingProblem } from '@/components/experiments/experimentCopy';
+import { describeExperimentReadingProblem } from '@/components/experiments/experimentReadingProblem';
 import { createExperimentNumberFormat } from '@/components/experiments/experimentUnits';
 import { WorkflowResultRows, WorkflowReviewValue } from './WorkflowReviewCard';
 import { useAnsweredByLabel } from './workflowAnsweredBy';
@@ -78,6 +83,7 @@ export type WorkflowInvocationDetailProps = Readonly<{
     progress: WorkflowProgressEnvelopeV1 | null;
     /** Canonical Run final output, projected only onto its producing invocation. */
     finalResult?: Readonly<{ value: JsonValue }> | null;
+    resultAction?: React.ReactNode;
     /** Status is the exact index fact, including stopped attempts without execution content. */
     lifecycle?: WorkflowInvocationLifecycleV1 | null;
     /** The exact owning Run on its Home, supplied by the Run page. */
@@ -262,6 +268,11 @@ function prepareInvocationInput(progress: WorkflowProgressEnvelopeV1 | null, dis
     return onlyRepeatedPrompt ? undefined : input;
 }
 
+function isBareRefusal(value: unknown): boolean {
+    return value !== null && typeof value === 'object' && 'ok' in value && value.ok === false
+        && Object.keys(value).every(key => key === 'ok' || key === 'error' || key === 'errorCode');
+}
+
 /** What a check expected and what the page showed, one under the other as in a tester's report. */
 function WorkflowCheckAnswers({ check, testIDPrefix }: Readonly<{ check: WorkflowCheckReading; testIDPrefix: string }>): React.ReactElement {
     return (
@@ -280,12 +291,15 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     const execution = props.progress?.execution;
     const answeredBy = useAnsweredByLabel(props.progress?.review?.resultSource);
     const recordedResult = props.finalResult != null ? props.finalResult.value : props.progress?.result;
+    const namesCheckout = execution?.kind === 'action' && isRecord(execution.input) && Object.values(execution.input).some(value => WorkspaceAddressV1Schema.safeParse(value).success);
+    const nameCheckout = useCheckoutName(namesCheckout);
     // A Machine setup step shows its own software instead; a result shown above stays out of the pane altogether.
     const actionStep = React.useMemo(() => props.machineSetupStep === true || props.progress === null || props.progress.input !== undefined ? null
-        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result }),
-    [props.machineSetupStep, props.progress, props.resultShownAbove]);
+        : readWorkflowActionStep({ execution: props.progress.execution, result: props.resultShownAbove === true ? undefined : props.progress.result, nameCheckout }),
+    [nameCheckout, props.machineSetupStep, props.progress, props.resultShownAbove]);
     const visibleResult = actionStep !== null && recordedResult !== undefined && props.progress?.result !== undefined
         && sameStrictJsonValue(recordedResult, props.progress.result) ? actionStep.result : recordedResult;
+    const reportText = readWorkflowReturnedResultTextV1(visibleResult);
     // Only a structured result offers Copy; the copy owner demands its Home only then (as an Item's copy does).
     const resultCopyable = visibleResult !== undefined && visibleResult !== null && typeof visibleResult === 'object';
     const writeClipboard = useClipboardWrite(undefined, { enabled: resultCopyable });
@@ -389,6 +403,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // did not finish" beside it would be two problems for one cause (FIN-DESIGN-REVIEW H3).
     const unreadable = props.contentUnavailable === true && failureCause === null && !choiceOffered;
     const locatorRepair = props.locatorRepair ?? null;
+    const answerChangeRefusal = describeWorkflowReviewUpdateRefusal(props.progress?.reason ?? null);
     const showRecoveryCard = locatorRepair === null && !unreadable && (choiceOffered || recovery.workspaceUnavailable || failureCause !== null
         || props.lifecycle === 'failed' || props.lifecycle === 'outcome_uncertain');
     const reportedMessage = failureCause?.kind === 'reported_failure' ? failureCause.headline : null;
@@ -453,7 +468,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // A failed step's own result is the detail of what went wrong; it waits one quiet tap away in its card.
     const failureDetails = props.lifecycle === 'failed' && props.finalResult == null && props.waitPrompt == null
         ? props.progress?.result : undefined;
-    const readableFailureDetails = actionStep === null ? failureDetails : failureDetails === undefined ? undefined : actionStep.result;
+    // A refusal that carries nothing but its code is already said by the card and kept under Technical details.
+    const readableFailureDetails = isBareRefusal(failureDetails) ? undefined : actionStep === null ? failureDetails : failureDetails === undefined ? undefined : actionStep.result;
     // An interruption needs you; only a reported failure reads as failed (lab run-A_failed / _interrupted).
     // With nothing to choose yet nothing needs you, so the card stays quiet (DESIGN-18 R1b).
     const recoveryTone = !choiceOffered ? 'neutral' as const
@@ -485,6 +501,12 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 lines.push({ key: 'failure-cause-phase', label: t('approvals.failureTechnicalLabels.causePhase'), value: diagnostics.phase });
                 lines.push({ key: 'failure-error-class', label: t('approvals.failureTechnicalLabels.errorClass'), value: diagnostics.errorClass });
                 if (diagnostics.errorCode !== null) lines.push({ key: 'failure-cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: diagnostics.errorCode });
+                if ('nativeErrorCode' in diagnostics && diagnostics.nativeErrorCode) {
+                    lines.push({ key: 'failure-native-code', label: t('approvals.failureTechnicalLabels.nativeErrorCode'), value: diagnostics.nativeErrorCode });
+                }
+                if ('nativeErrorReason' in diagnostics && diagnostics.nativeErrorReason) {
+                    lines.push({ key: 'failure-native-reason', label: t('approvals.failureTechnicalLabels.nativeErrorReason'), value: diagnostics.nativeErrorReason });
+                }
                 if (diagnostics.httpStatus !== null && diagnostics.httpStatus !== reportedFailure.runtimeIssue?.failureCause?.httpStatus) {
                     lines.push({ key: 'failure-http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(diagnostics.httpStatus) });
                 }
@@ -544,10 +566,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 </Text>
             )}
             {/* An unavailable tool approval can accompany a completed step's answer. A record the cause already says in words stays out. */}
-            {showRecoveryCard || locatorRepair !== null || props.progress?.reason?.message === undefined
+            {/* The answer counts all the same, so this stands beside it. */}
+            {answerChangeRefusal === null ? null : <Text testID={`${testIDPrefix}-answer-change-refused`} style={styles.provenance}>{answerChangeRefusal}</Text>}
+            {showRecoveryCard || locatorRepair !== null || answerChangeRefusal !== null || props.progress?.reason?.message === undefined
                 || (props.cause != null && describeWorkflowStepEnding(props.progress) !== null)
                 || (props.lifecycle === 'completed' && props.progress.reason.code !== 'execution_run_interaction_unavailable') ? null : (
-                <Text style={styles.provenance}>{props.progress.reason.message}</Text>
+                // An attempt tried again keeps its failure without a card: its code has the words, the message only its producer's.
+                <Text style={styles.provenance}>{describeWorkflowStepStop(props.progress.reason, props.stepTitle ?? null)}</Text>
             )}
             {executionRunTarget === null || pendingRequests.length === 0 ? null : (
                 <ExecutionRunPromptSource key={executionRunTarget.executionRunId} runId={executionRunTarget.executionRunId}>
@@ -1011,6 +1036,13 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     </ItemGroup>
                 </ListPresentationProvider></View>
             )}
+            {props.progress?.reportOutcome?.status === 'kept' || props.progress?.reportOutcome?.status === 'discarded' ? (
+                <SectionContentRow>
+                    <Text style={styles.provenance}>{t(props.progress.reportOutcome.status === 'kept'
+                        ? 'sessionWork.cameBack.notKept.notListed'
+                        : 'sessionWork.cameBack.notKept.locked')}</Text>
+                </SectionContentRow>
+            ) : null}
             {showResult ? (
                 // The answer reads as the card it was typed in: the Wait's question heads it and the value
                 // sits in the review card's own rows (DESIGN-16 D4, D5). Any other step's own result heads
@@ -1029,10 +1061,11 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                         })}>
                         {visibleResult !== undefined ? (
                             <>
-                                <WorkflowReviewValue value={visibleResult}
+                                <WorkflowReviewValue value={reportText === null ? visibleResult : readReturnedLines(reportText)}
                                     blockKind={props.finalResult != null ? undefined : props.progress?.blockKind}
-                                    contract={props.finalResult != null ? undefined : resultContract}
+                                    contract={props.finalResult != null || (reportText !== null && typeof visibleResult !== 'string') ? undefined : resultContract}
                                     testIDPrefix={`${testIDPrefix}-invocation-result`} />
+                                {props.resultAction ? <SectionContentRow>{props.resultAction}</SectionContentRow> : null}
                                 {answeredBy === null ? null : (
                                     <SectionContentRow testID={`${testIDPrefix}-invocation-answered-by`}>
                                         <Text style={styles.provenance}>{answeredBy}</Text>

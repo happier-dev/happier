@@ -1,3 +1,4 @@
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -33,7 +34,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   encodeExternalActionResolvedTargetV1,
-  signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -50,7 +50,7 @@ import {
 } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -222,13 +222,13 @@ describe('controllerless managed row owner control through real signed issuance'
   }
   /** An installed Account daemon: the executor the live CLI identity used. */
   async function daemon(accountId: string, mode: 'plain' | 'e2ee' = 'plain') {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({
       data: {
         id: randomUUID(),
         accountId,
         installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(keys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         ...(mode === 'e2ee' ? { installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } : {}),
         active: true,
         lastActiveAt: new Date(),

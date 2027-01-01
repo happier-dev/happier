@@ -17,6 +17,12 @@ export const MACHINE_SERVICE_ACTION_IDS = [...MACHINE_SERVICE_FRONTDOOR_ACTION_I
 export const LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 = 'localServices.launcher.start' as const;
 export const LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 = 'localServices.actions.stopManaged' as const;
 export const LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 = 'localServices.actions.restartManaged' as const;
+export const PROJECT_SERVICE_RESTART_START_ROLE = 'service.restart.start' as const;
+
+export function isServiceDatabaseFindingStartActionIdV1(actionId: string): boolean {
+  return actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1
+    || actionId === LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1;
+}
 
 export const LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION = Object.freeze({
   'localServices.actions.copyUrl': 'copy_url',
@@ -42,3 +48,5 @@ export function isLocalServicePresentationActionIdV1(actionId: string): boolean 
   return actionId === 'localServices.actions.copyUrl' || actionId === 'localServices.actions.openPreview'
     || actionId === 'localServices.launcher.openPreview';
 }
+
+export const LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 = 'localServices.databaseFinding.replace';

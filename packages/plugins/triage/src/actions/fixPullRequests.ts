@@ -3,6 +3,7 @@ import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
 
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
+import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { fitActionResultSequenceV1 } from '@happier-dev/triage-sources/projection/actionResultSequence';
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
@@ -93,9 +94,9 @@ export async function readTriageNativeFixPullRequests(
             sourceContext: { sourceInstanceId: row.configured.instance.sourceInstanceId, sourceInstanceRowId: record.rowId,
                 lastKnownLocator: candidate.locator },
         })), incomplete: false };
-    } catch {
+    } catch (error) {
         throwIfAborted(deps.signal);
-        return { candidates: [], incomplete: true };
+        return { candidates: [], incomplete: true, nativeFailure: projectTriageSourceInvocationFailureV1(error, 'action_failed') };
     }
 }
 
@@ -153,11 +154,11 @@ function fitFixPullRequestsActionResult(result: TriageReadFixPullRequestsResultV
     }).result;
 }
 
-export function createTriageReadFixPullRequestsActionHandler(): TriageDataActionHandler<
-    TriageReadFixPullRequestsInputV1,
-    TriageReadFixPullRequestsResultV1
-> {
-    return async (input, context: TriageDataActionContext) => {
+type FixPullRequestReadContext = Parameters<typeof createTriageSourceSessionRelations>[0]
+    & Parameters<typeof requireTriageAccountStorage>[0];
+
+export function createTriageReadFixPullRequestsActionHandler() {
+    return async (input: TriageReadFixPullRequestsInputV1, context: FixPullRequestReadContext): Promise<TriageReadFixPullRequestsResultV1> => {
         throwIfAborted(context.signal);
         const collections = bindCorpusCollections(requireTriageAccountStorage(context));
         let selected: Parameters<typeof createTriageSourceSessionRelations>[2];

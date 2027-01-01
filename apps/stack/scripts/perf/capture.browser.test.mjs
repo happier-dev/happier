@@ -110,7 +110,11 @@ test('counts capture retains async request issuers; timing and cleanup remain un
       assert.equal(admission.started, false, 'capture modes must not admit the lag sampler');
       assert.equal(admission.running, false);
       await page.evaluate(() => issuingOperation());
-      await page.evaluate(() => showWelcome());
+      // Keep the trace open while Chrome renders the welcome transition.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+        showWelcome();
+        requestAnimationFrame(() => resolve());
+      })));
       const result = await capture.finish();
       if (!cpuProfile) {
         assert.equal(result.profile, null, 'timeline-only counts must not collect or attribute a CPU profile');

@@ -1,5 +1,23 @@
+import { PluginUiResourceIntentV1Schema, type PluginUiResourceIntentV1 } from '@happier-dev/plugin-sdk/protocol';
+
 import { TRIAGE_APP_PAGE_DESTINATION_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } from './actionEditorLaunch.js';
 import { INTERNAL_TASK_OWNERSHIP_SCOPE_V1, INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, TriageEntryRefV1Schema, type TriageEntryRefV1 } from './identity.js';
+
+const RESOURCE_ROUTE_PREFIX = 'resource/';
+
+export function buildTriageResourceSubPathV1(resource: PluginUiResourceIntentV1): string {
+  return `${RESOURCE_ROUTE_PREFIX}${encodeURIComponent(JSON.stringify(resource))}`;
+}
+
+export function readTriageResourceSubPathV1(subPath: string | null | undefined): PluginUiResourceIntentV1 | null {
+  if (!subPath?.startsWith(RESOURCE_ROUTE_PREFIX)) return null;
+  try {
+    const parsed = PluginUiResourceIntentV1Schema.safeParse(JSON.parse(decodeURIComponent(subPath.slice(RESOURCE_ROUTE_PREFIX.length))));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 export const TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1 = 'unstarted' as const;
 

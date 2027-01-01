@@ -123,7 +123,7 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
         listExecutionRunPendingDeliveryStatuses?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['listExecutionRunPendingDeliveryStatuses'];
         blockExecutionRunPendingDelivery?: NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session']['blockExecutionRunPendingDelivery'];
     }>, sessionMetadata?: Pick<NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'],
-        'getMetadataSnapshot' | 'updateMetadata' | 'publishRunHelperActivity'>) {
+        'getMetadataSnapshot' | 'updateMetadata' | 'publishRunHelperActivity'>, canCancel = true) {
     const admittedParts: { text: string; localId: string }[] = [];
     const replyMutations: unknown[] = [];
     let replyRefusal: 'conflict' | undefined;
@@ -141,7 +141,7 @@ function composeRetainedRun(admissionFailure?: 'rejected' | 'outcomeUnknown', on
         backend: nativeRuntime ?? {
             interaction: {
                 kind: 'retained_agent_session.v1',
-                capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+                capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: canCancel },
             },
             deliverInput: async () => ({ status: 'admitted' as const }),
             subscribeRuntimeEvents: (handler: (event: RuntimeEvent) => void) => {
@@ -750,7 +750,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     await expect(resume(() => replacement)).resolves.toMatchObject({ ok: true });
                     await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'New work', localInputId: 'next-input' }, {
                         requesterWorkAttributionV1: requester,
-                    })).resolves.toEqual({ ok: true });
+                    })).resolves.toEqual({ ok: true, runActivity: 'woken' });
                     expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.current)
                         .toMatchObject({ state: 'active', inputIds: ['next-input'] });
                     expect(provider.submissions).toHaveLength(1);
@@ -1236,7 +1236,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
             await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'Keep working', localInputId: 'accepted-input' }, {
                 requesterWorkAttributionV1: requester,
-            })).resolves.toEqual({ ok: true });
+            })).resolves.toEqual({ ok: true, runActivity: 'woken' });
             expect(ExecutionRunGetResponseSchema.parse(await read()).run).toMatchObject({ status: 'running' });
             await provider.exitProcess();
             await vi.waitFor(async () => expect(ExecutionRunGetResponseSchema.parse(await read()).run).toMatchObject({
@@ -1330,6 +1330,62 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
+    it.each(['person', 'agent'] as const)("keeps who stopped an Agent's own turn of a detached Run (%s)", async caller => {
+        const runId = 'detached-own-turn-stop';
+        const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        const { rpc, read, resume } = composeDetachedCustodyRun({
+            runId, cwd: '/repo', backendId: 'opencode', providerSessionId: 'provider-session', requester,
+        });
+        const firstTurn = createDeferred<string>();
+        let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+        const openRun = createFixtureConversationOpener(() => ({
+            watch(listener) { emit = listener; return { dispose() {} }; },
+            async send(input) {
+                emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                firstTurn.resolve(input.delivery.turnId);
+                return { status: 'admitted' };
+            },
+            async cancel(input) {
+                emit({ kind: 'turn-cancelled', turnId: input.turnId, cause: input.reason });
+                return { status: 'requested', turnId: input.turnId };
+            },
+            dispose() {},
+        }));
+        const backend = createNativeAgentExecutionRunHostRuntime({
+            runtime: { sessions: { open: openRun } }, openRun,
+            lease: { pluginId: 'fixture.native', pluginVersion: '1.0.0', agentId: 'fixture.native/default',
+                localAgentId: 'default', occurrenceId: 'own-turn-stop-fixture', isCurrent: () => true },
+            options: { cwd: '/repo', runId, scope: 'detached', backendId: 'opencode', permissionMode: 'read_only',
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
+            retainedSessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true },
+            supportsResume: true,
+        });
+        const getRun = async () => ExecutionRunGetResponseSchema.parse(await read()).run;
+        try {
+            await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
+            await expect(rpc.detachedExecutionRunSend!(null, { runId, localInputId: 'first-input', message: 'First input' },
+                { requesterWorkAttributionV1: requester })).resolves.toMatchObject({ ok: true });
+            emit({ kind: 'turn-complete', turnId: await firstTurn.promise });
+            await vi.waitFor(async () => expect(await getRun()).toMatchObject({ turnInFlight: false }));
+            emit({ kind: 'turn-start', turnId: 'own-report', startedBy: 'provider' });
+            const turns = await vi.waitFor(async () => {
+                const inputTurns = (await getRun()).inputTurns;
+                if (inputTurns?.current?.turnId !== 'own-report') throw new Error('The own turn has not started');
+                return inputTurns;
+            });
+            const stopped = await rpc.executionRunCancelTurn!(null,
+                { runId, occurrenceId: turns.occurrenceId, turnId: 'own-report' },
+                { requesterWorkAttributionV1: requester, authority: caller === 'person' ? 'present_user' : 'agent' });
+            expect(stopped, JSON.stringify(stopped)).toMatchObject({ ok: true });
+            await vi.waitFor(async () => expect((await getRun()).inputTurns?.last)
+                .toMatchObject({ turnId: 'own-report', state: 'cancelled' }));
+            expect((await getRun()).inputTurns?.last?.stoppedByPerson).toBe(caller === 'person' ? true : undefined);
+        } finally {
+            await backend.dispose();
+        }
+    });
+
     it('settles OpenCode Session Send without inventory when its managed process exits after HTTP 204', async () => {
         const provider = await createOpenCodeManagedCustodyFixture({ accountId: 'original-requester', serverId: 'test-home',
             machineId: 'machine-1', installationId: 'installation-1' });
@@ -1385,7 +1441,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
                 await expect(rpc.detachedExecutionRunSend!(null, { runId, message: 'Continue once' }, {
                     requesterWorkAttributionV1: requester,
-                })).resolves.toEqual({ ok: true });
+                })).resolves.toEqual({ ok: true, runActivity: 'woken' });
                 expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
                 const admissions = events.filter(event => event.kind === 'input-accepted');
                 expect(admissions).toEqual([expect.objectContaining({ inputIds: [expect.any(String)] })]);
@@ -2399,9 +2455,10 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
     });
 
     it.each([
-        ['Stop', undefined], ['Stop and send', undefined],
-        ['Stop', 'providerCancelled'], ['Stop and send', 'providerCancelled'],
-    ] as const)('tells whoever waits for the answer that the turn was stopped by %s (the Agent says: %s)', async (choice, reportedCancelCause) => {
+        ['Stop', undefined, true], ['Stop and send', undefined, true],
+        ['Stop', 'providerCancelled', true], ['Stop and send', 'providerCancelled', true],
+        ['Stop and send', undefined, false],
+    ] as const)('settles the stopped input on %s (provider cause: %s, person: %s)', async (choice, reportedCancelCause, byPerson) => {
         const agent = createNativeSessionBoundary(undefined, undefined, reportedCancelCause);
         const native = createNativeAgentSessionInteractionHostRuntime({
             runtime: { sessions: { open: request => agent.open(request) } },
@@ -2436,7 +2493,10 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             }; },
         });
         const send = (text: string, localId: string, pendingProviderAction: 'send' | 'interrupt_and_send' = 'send') => {
-            rows.push({ role: 'user', content: { type: 'text', text }, localId, authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction });
+            rows.push({ role: 'user', content: { type: 'text', text }, localId, authorAccountId: 'account-1', pendingProviderAction,
+                inputAdmissionReceipt: byPerson ? { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1',
+                    sessionRelationship: 'owner', verifiedPresentUser: true } : null,
+            });
             pending.wake?.();
         };
         // The waiter opens a Session by its full id; the bridge fixture calls the same Session 'session-1'.
@@ -2471,7 +2531,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.current?.inputIds).toEqual(['asked-input']));
             const waiting = waitForReply('asked-input');
             const { occurrenceId, current } = manager.getPublic('run-1')!.inputTurns!;
-            if (choice === 'Stop') await expect(manager.cancelCurrentTurn('run-1', { occurrenceId, turnId: current!.turnId })).resolves.toMatchObject({ ok: true });
+            if (choice === 'Stop') await expect(manager.cancelCurrentTurn('run-1', {
+                occurrenceId, turnId: current!.turnId, stoppedByPerson: byPerson,
+            })).resolves.toMatchObject({ ok: true });
             send('Do this instead', 'next-input', choice === 'Stop' ? 'send' : 'interrupt_and_send');
             expect(await waiting).toEqual(expect.objectContaining({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } }));
             await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.current?.inputIds).toEqual(['next-input']));
@@ -2485,7 +2547,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(readStoredOutcome('next-input')).toEqual({ kind: 'answer', result: { sessionId: 'session-1', messageId: 'committed:next-answer' } });
             expect(replyMutations).toHaveLength(2);
             expect(transcriptPublications.filter(item => item.meta?.runtimeTurnId === current!.turnId || item.localId?.startsWith(`${current!.turnId}:`)))
-                .toMatchObject([{ localId: `${current!.turnId}:turn_cancelled`, body: { type: 'turn_cancelled', sidechainId: 'sidechain-1', cause: 'user' } }]);
+                .toMatchObject([{ localId: `${current!.turnId}:turn_cancelled`, body: {
+                    type: 'turn_cancelled', sidechainId: 'sidechain-1', cause: byPerson ? 'user' : 'providerCancelled',
+                } }]);
         } finally { vi.mocked(axios.get).mockRestore(); await attachment.release(); await backend.dispose(); }
     });
 
@@ -3078,6 +3142,79 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             });
             expect(readPendingStatuses).not.toHaveBeenCalled();
         } finally { await attachment.release(); }
+    });
+
+    it('stops a reopened Run whose runtime cannot cancel its active turn', async () => {
+        const { manager, internals, attachment, acceptInput } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false, undefined, undefined, false);
+        try {
+            const reopened = { ...internals.runs.get('run-1')!, terminalOccurrenceId: 'earlier-occurrence' };
+            internals.runs.set('run-1', reopened);
+            await acceptInput('current-input', 'current-turn');
+            await expect(manager.stop('run-1', reopened, { stoppedByPerson: true })).resolves.toMatchObject({ ok: true });
+            expect(manager.getPublic('run-1')?.status).toBe('cancelled');
+        } finally {
+            await attachment.release();
+        }
+    });
+
+    it.each(['ready', 'pending'] as const)('reports only a %s Home count when a reopened Run turn completes during Stop', async countState => {
+        const pending = createDeferred<Array<{ localId: string; status: 'queued'; deliveryStatus: { status: 'queued' }; personMessageAt: number }>>();
+        const reading = createDeferred<void>();
+        const { manager, internals, attachment, acceptInput, emitRuntimeEvent } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false, {
+                listExecutionRunPendingDeliveryStatuses: async () => {
+                    reading.resolve();
+                    return pending.promise;
+                },
+            });
+        try {
+            const reopened = { ...internals.runs.get('run-1')!, terminalOccurrenceId: 'earlier-occurrence' };
+            internals.runs.set('run-1', reopened);
+            await acceptInput('current-input', 'current-turn');
+            expect(manager.getPublic('run-1')?.inputTurns?.current?.state).toBe('active');
+            const stopped = manager.stop('run-1', reopened, { stoppedByPerson: true });
+            await reading.promise;
+            if (countState === 'ready') {
+                pending.resolve([
+                    { localId: 'waiting-1', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 3 },
+                    { localId: 'waiting-2', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 4 },
+                ]);
+                await pending.promise;
+            }
+            emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'current-turn' });
+            await internals.controllers.get('run-1')?.pendingHostBarrier;
+            await expect(stopped).resolves.toEqual(countState === 'ready' ? { ok: true, queuedPersonMessageCount: 2 } : { ok: true });
+            expect(manager.getPublic('run-1')).toMatchObject({
+                status: 'running', inputTurns: { last: { turnId: 'current-turn', state: 'completed' } },
+            });
+        } finally {
+            pending.resolve([]);
+            await attachment.release();
+        }
+    });
+
+    it('stops the turn of a reopened Run while the Home cannot list its waiting messages', async () => {
+        const homeRead = createDeferred<never>();
+        const { manager, internals, attachment, acceptInput } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false,
+            { listExecutionRunPendingDeliveryStatuses: () => homeRead.promise });
+        try {
+            const reopened = { ...internals.runs.get('run-1')!, terminalOccurrenceId: 'earlier-occurrence' };
+            internals.runs.set('run-1', reopened);
+            await acceptInput('current-input', 'current-turn');
+            const controller = internals.controllers.get('run-1');
+            if (controller?.kind !== 'backend') throw new Error('Expected the reopened Run runtime');
+            const cancel = vi.spyOn(controller.backend, 'cancel');
+            const stopped = manager.stop('run-1', reopened, { stoppedByPerson: true });
+            await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce(), { timeout: 1_000 });
+            homeRead.reject(new Error('Home unavailable'));
+            await expect(stopped).resolves.toEqual({ ok: true });
+        } finally {
+            homeRead.promise.catch(() => undefined);
+            homeRead.reject(new Error('Test ended'));
+            await attachment.release();
+        }
     });
 
     it('retains the cancelled retained input under the canonical occurrence when the Run is stopped', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {

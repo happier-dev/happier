@@ -144,7 +144,7 @@ if (args[0] === 'review') {
     for (const account of [member, peer, unprepared]) await act(owner, 'teams.members.add', {
       v: 1, teamId: team.id, accountId: readAccountIdFromToken(account.credentials.token), role: 'member', historyAccess: 'all_existing',
     });
-    await act(owner, 'machines.access.grant.set', { ...machine.target, principal: { kind: 'team', teamId: team.id }, level: 'view' });
+    expect(await act(owner, 'machines.access.grant.set', { ...machine.target, principal: { kind: 'team', teamId: team.id }, level: 'view' })).toMatchObject({ kind: 'saved' });
     await act(owner, 'machines.access.prepareKeys', machine.target);
     async function provision(account: typeof owner) {
       const installed = DaemonAgentInstallStartResponseSchema.parse(await act(account, 'machines.agents.install', {

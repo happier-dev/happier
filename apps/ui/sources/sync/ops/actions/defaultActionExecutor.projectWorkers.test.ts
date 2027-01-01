@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -23,7 +23,6 @@ import { createMachineFixture, createMachineReadBatchResponseFixture, createPlai
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import tweetnacl from 'tweetnacl';
 
 const rpc = vi.hoisted(() => ({ machine: vi.fn() }));
 vi.mock('@/modal', async () => {
@@ -53,9 +52,9 @@ describe('worker Actions through the captured UI Home', () => {
   it('inspects a retained copy for Can manage and refuses no grant, catching a share holder sent down a custodian-only route', async () => {
     const actionId = 'projects.worker.copy.inspect';
     const homeId = 'srv_worker_actions';
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(13));
     const machine = createMachineFixture({ id: 'shared-controller', installationId: 'source-installation',
-      installationPublicKey: encodeBase64(keys.publicKey), activeAt: Date.now() });
+      installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'), activeAt: Date.now() });
     const source = createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'custodian', role: 'manage', machine });
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
       body: await createMachineReadBatchResponseFixture(body, id => id === source.id ? source : null).json(),
@@ -116,9 +115,9 @@ describe('worker Actions through the captured UI Home', () => {
     const { buildProjectAccountRowPhysicalKeyV1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
     const homeId = 'srv_worker_actions';
     const scope = { serverId, accountId: 'owner' };
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(13));
     const source = { ...createPlainMachineRowFixture({ id: 'source-machine', accountId: 'owner' }),
-      installationId: 'source-installation', installationPublicKey: encodeBase64(installation.publicKey) };
+      installationId: 'source-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     homes.answer(serverId, '/v1/machines', { body: [source] });
     homes.answer(serverId, `/v1/machines/${source.id}`, { body: { machine: source } });
     const key = { kind: 'workspace-ref' as const, serverId: homeId, id: 'just-opened' };
@@ -222,9 +221,9 @@ describe('worker Actions through the captured UI Home', () => {
       await homes.requireUiApproval(serverId, actionId);
       const homeId = 'srv_worker_actions';
       const sourceId = 'source-machine';
-      const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+      const installation = installationKeyPairFixture(new Uint8Array(32).fill(13));
       const source = { ...createPlainMachineRowFixture({ id: sourceId, accountId: 'owner' }),
-        installationId: 'source-installation', installationPublicKey: encodeBase64(installation.publicKey) };
+        installationId: 'source-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
       const target = { ...createPlainMachineRowFixture({ id: 'shared-target', accountId: 'other-owner' }),
         access: { custodian: { accountId: 'other-owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } as const };
       homes.answer(serverId, '/v1/machines', { body: [source, target] });

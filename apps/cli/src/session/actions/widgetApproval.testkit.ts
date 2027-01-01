@@ -1,4 +1,8 @@
+import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createPersistentToken } from '../../../../../packages/privacy-kit/src/index';
 import { onTestFinished, expect, vi } from 'vitest';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -7,15 +11,17 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionTerminalServerPrincipalV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionHttpErrorSchema,
     ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema,
+    projectExternalActionHttpError,
     ExternalActionExecutionAuthorizationVerifyResponseV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
     bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
     projectExternalActionApprovalDecisionEnvelopeAdmissionV1, projectExternalActionContributedActionEnvelopeV1,
     parseExternalActionDaemonDispatchResult, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -174,7 +180,7 @@ export function registerAccountHomeHttp(app: FastifyInstance, input: Readonly<{ 
             credentialRevision: credential.credentialRevision, configurationRevision: credential.configurationRevision });
     });
     return FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } },
-        capabilities: { serverIdentity: { serverIdentityId: input.serverId } } });
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: input.serverId } } });
 }
 
 type MachineReceiverFixtureInput = Readonly<{
@@ -231,6 +237,7 @@ export function createMachineApprovalReplayPreparer(input: MachineReceiverFixtur
 type MachineActionHomeFixtureInput = MachineReceiverFixtureInput & Readonly<{
     accountId: string;
     readInstalledAccount?: () => Readonly<{ accountId: string; credentials: StoredCredentials }>;
+    restrictedDeploymentPicker?: true;
     retainedAction?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
     actionId?: string;
     accountEncryptionMode?: 'plain' | 'e2ee';
@@ -251,12 +258,15 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
         authentication: { kind: provenance.provenance.kind, tokenEpoch: readCredentialEpochFromToken(input.credentials.token) },
     });
     expect(principal.accountId).toBe(input.accountId);
-    const publicKey = decodeBase64(input.installation.publicKey, 'base64url');
+    const publicKey = decodeBase64(readInstallationMlDsa65PublicKey(input.installation), 'base64url');
     const actionId = input.actionId ?? 'approval.request.decide';
     const issued = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const admittedSessions = new Map<string, unknown>();
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
-    const issue = (envelope: ReturnType<typeof ExternalActionRequestEnvelopeSchema.parse>) => {
+    const signing = input.restrictedDeploymentPicker ? createPersistentToken({
+        service: 'happier-external-action-execution-authorization-v1', seed: 'fixture-restricted-team-picker-home',
+    }) : undefined;
+    const issue = async (envelope: ReturnType<typeof ExternalActionRequestEnvelopeSchema.parse>) => {
         expect(envelope.target).toEqual({ kind: 'machine', machineId: input.machineId });
         const approvalDecisionAdmission = projectExternalActionApprovalDecisionEnvelopeAdmissionV1({ actionId, envelope });
         const contributedAction = projectExternalActionContributedActionEnvelopeV1({ actionId, envelope });
@@ -264,6 +274,8 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
             ? envelope.managedAdmission
             : projectExternalActionManagedAdmissionV1(actionId, envelope.input);
         const custodianAccountId = input.readInstalledAccount?.().accountId ?? input.accountId;
+        const deploymentReadAdmission = envelope.v === 2 ? envelope.deploymentReadAdmission
+            : projectDeploymentReadAdmissionV1(actionId, envelope.input);
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
             token: `fixture-decision-admission-${computeExternalActionRequestEnvelopeDigestV1(envelope)}`,
             installationRecipient: installationRecipientAnswerFixture(input.installation, input.installation.installationId), binding: {
@@ -275,9 +287,14 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
                 ...(approvalDecisionAdmission ? { approvalDecisionAdmission } : {}),
+                ...(input.restrictedDeploymentPicker ? { restrictedTarget: true as const } : {}),
+                ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
                 ...(managedAdmission ? { managedAdmission } : {}),
                 ...(contributedAction ? { contributedActionId: formatQualifiedPluginActionId(contributedAction) } : {}),
             } });
+        const home = await signing;
+        if (home) authorization.token = await home.new({ user: authorization.binding.accountId,
+            extras: { externalActionExecutionAuthorizationV1: authorization.binding } });
         issued.set(authorization.token, authorization);
         if ('input' in envelope && isRecord(envelope.input)) admittedSessions.set(authorization.token, envelope.input.sessionId);
         return authorization;
@@ -300,6 +317,9 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
             const token = String(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]);
             const authorization = input.retainedAction?.token === token ? input.retainedAction : issued.get(token);
             if (authorization?.binding.actionId !== verifiedActionId) throw new Error('Unknown fixture admission');
+            const home = await signing;
+            if (home) expect(await home.verify(token)).toMatchObject({ user: authorization.binding.accountId,
+                extras: { externalActionExecutionAuthorizationV1: authorization.binding } });
             const body = ExternalActionExecutionAuthorizationVerifyRequestV1Schema.parse(request.body);
             expect(body.binding).toEqual(authorization.binding);
             const effectActionId = String(request.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]);
@@ -339,7 +359,9 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
 }>) {
     const { actionId, principal, issue, issued } = registerMachineActionAuthorizationHomeHttp(app, input);
     // This computer opens with the X-Wing key its Home names for it.
-    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+    // A reader that names this computer without its secret still finds the keys of the one this Home answers for.
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async identity =>
+        await readMachineSecretGrantTestSeedForIdentity(identity.publicKey === input.installation.publicKey ? input.installation : identity));
     const privateKey = decodeBase64(input.installation.privateKey, 'base64url');
     const lifetime = new AbortController();
     const readInstalledAccount = input.readInstalledAccount ?? (() => input);
@@ -372,14 +394,14 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
         executor: input.executor,
         prepareRequesterAccountContext,
     });
-    app.post(`/v1/actions/${actionId}`, async request => {
+    app.post(`/v1/actions/${actionId}`, async (request, reply) => {
         expect(request.headers.authorization === `Bearer ${input.credentials.token}`, 'Unexpected fixture authorization bearer').toBe(true);
         const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(request.body);
         const body = carrier.success ? carrier.data : { machineId: input.machineId,
             envelope: ExternalActionRequestEnvelopeSchema.parse(request.body), executionAuthorization: undefined };
         expect(body.machineId).toBe(input.machineId);
         expect(body.envelope.target).toEqual({ kind: 'machine', machineId: input.machineId });
-        const authorization = body.executionAuthorization ?? issue(body.envelope);
+        const authorization = body.executionAuthorization ?? await issue(body.envelope);
         expect(issued.get(authorization.token)?.binding).toEqual(authorization.binding);
         const encryptionMode = authorization.binding.accountEncryptionMode;
         if (!encryptionMode) throw new Error('Home admission omitted Account encryption mode');
@@ -398,6 +420,11 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
             params: { actionId, envelope: body.envelope, executionAuthorization: authorization, principal,
                 placement: { machineId: input.machineId, target: { kind: 'machine', machineId: input.machineId } } },
         }, undefined, 'authenticated_home_socket'));
+        if (input.restrictedDeploymentPicker && relayed?.kind === 'invalid_request') {
+            const error = projectExternalActionHttpError(relayed.errorCode, body.envelope.requestId, undefined, undefined,
+                'phase' in relayed ? relayed.phase : undefined, undefined, relayed.failureCause, 'daemon');
+            return reply.code(error.statusCode).send(error.payload);
+        }
         if (!relayed || relayed.kind !== 'response') throw new Error('Invalid daemon dispatch response kind');
         return relayed.prepared.response;
     });

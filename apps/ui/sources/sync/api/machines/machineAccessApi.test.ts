@@ -55,6 +55,7 @@ describe('Machine access through the real Action front door', () => {
         const accountId = 'alice';
         const machineId = 'machine';
         let detailAvailable = false;
+        let includeNewProjection = false;
         let granted: string | null = null;
         const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share-publication.test', accountId }],
             route: request => {
@@ -65,7 +66,8 @@ describe('Machine access through the real Action front door', () => {
                 if (request.path === '/v1/machines/machine/access' && request.method === 'PUT') {
                     granted = 'view';
                     return Response.json({ kind: 'saved', grant: { machineId,
-                        principal: { kind: 'account', accountId: 'bob' }, level: granted }, readiness: 'ready', canPrepareKeys: false });
+                        principal: { kind: 'account', accountId: 'bob' }, level: granted,
+                        ...(includeNewProjection ? { futureDisplayField: true } : {}) }, readiness: 'ready', canPrepareKeys: false });
                 }
                 return undefined;
             },
@@ -77,7 +79,11 @@ describe('Machine access through the real Action front door', () => {
             await expect(setGrant()).rejects.toMatchObject({ code: 'machine_owner_share_write_incomplete' });
             expect(granted).toBe('view');
             detailAvailable = true;
-            await expect(setGrant()).resolves.toMatchObject({ kind: 'saved', grant: { level: 'view' } });
+            const expected = { kind: 'saved', grant: { machineId, principal: { kind: 'account', accountId: 'bob' }, level: 'view' },
+                readiness: 'ready', canPrepareKeys: false };
+            await expect(setGrant()).resolves.toEqual(expected);
+            includeNewProjection = true;
+            await expect(setGrant()).resolves.toEqual(expected);
         } finally { await home.dispose(); }
     });
     it('finishes a removal that also ended the remover\'s own access', async () => {
@@ -169,12 +175,14 @@ describe('Machine access through the real Action front door', () => {
             homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }]))[0]!);
         let metadataVersion = 1;
         let metadataWriteAvailable = true;
+        let leavePage: (() => void) | undefined;
         const principal = { kind: 'account', accountId: 'bob' } as const;
         const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://owner-share.test',
             accountId, accountMode: 'e2ee', serverIdentityId: homeId,
             credentials: { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret) },
             encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
             route: request => {
+                if (request.path === '/v1/machines/machine') leavePage?.();
                 if (request.path === '/v1/machines/machine') return Response.json({ machine: { id: machineId, installationId,
                     metadata, metadataVersion, daemonState: null, daemonStateVersion: 0, dataEncryptionKey, storageMode: 'e2ee',
                     keyBasis: { dataEncryptionKey, metadataVersion, daemonStateVersion: 0 },
@@ -214,6 +222,19 @@ describe('Machine access through the real Action front door', () => {
                 .rejects.toMatchObject({ code: 'machine_owner_share_write_incomplete' });
             expect((await read())?.use?.accountIds).toEqual(['bob']);
             metadataWriteAvailable = true;
+            // The sharing page closes as soon as Home has saved the change.
+            const page = new AbortController();
+            leavePage = () => page.abort();
+            await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, level: 'admin' },
+                signal: page.signal }).catch(() => undefined);
+            expect(page.signal.aborted).toBe(true);
+            expect((await read())?.manage?.accountIds).toEqual(['bob']);
+            leavePage = undefined;
+            // A page that is already gone starts nothing.
+            const requested = home.requests.length;
+            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, level: 'view' },
+                signal: page.signal })).rejects.toMatchObject({ code: 'cancelled' });
+            expect(home.requests).toHaveLength(requested);
             expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.remove', input }))
                 .toMatchObject({ kind: 'removed' });
             expect(await read()).toBeNull();

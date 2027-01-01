@@ -47,7 +47,7 @@ beforeEach(async () => {
     serverId = await homes.addHome({ name: 'Relay Home', serverUrl: 'https://relay-home.test',
         serverIdentityId: 'srv_relay_home', accountId: 'relay-owner', currentAccount: true });
     const row = { ...createPlainMachineRowFixture({ id: 'relay-host', accountId: 'relay-owner' }), installationId: 'installation-a',
-        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, () => row).json() }) });
     const readEnvelope = (body: unknown) => {

@@ -67,9 +67,9 @@ afterEach(async () => {
 });
 
 const ROWS = [
-  { key: 'staging', title: 'Staging', where: 'NLDW4-5-40-40' },
-  { key: 'production', title: 'Production', where: 'NLDW4-5-40-41' },
-  { key: 'fixture', title: 'QA local fixture', where: 'NLDW4-5-40-42' },
+  { key: 'staging', title: 'Staging', where: 'NODE4-5-40-40' },
+  { key: 'production', title: 'Production', where: 'NODE4-5-40-41' },
+  { key: 'fixture', title: 'QA local fixture', where: 'NODE4-5-40-42' },
 ] as const;
 
 /**

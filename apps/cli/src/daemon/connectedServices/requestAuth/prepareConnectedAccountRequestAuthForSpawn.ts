@@ -1,7 +1,10 @@
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { ConnectedAccountServiceKey, ConnectedServiceBindingsV2, QualifiedConnectedAccountPurposeBindingV1, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol';
 
+import { isLegacyServiceKeyedCompatibilityCatalogAgent } from '@/agent/catalog/registry';
+import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { ConnectedServiceResolvedSelection } from '../materialization/materializer';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 
@@ -22,7 +25,7 @@ import type {
     ConnectedAccountPurposeAuthorizationScope,
 } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 
-import { assertLaunchPurposeDeliverySupported, resolveLaunchPurposeDeclarations, mergeLaunchPurposeDeclarationSnapshots } from './agentPurposeDeclarations';
+import { assertLaunchPurposeDeliverySupported, resolveLaunchPurposeDeclarations, mergeLaunchPurposeDeclarationSnapshots, readNativeModelConnectedAccountServiceId } from './agentPurposeDeclarations';
 import type { AgentSpawnPurposeAuthorizationScope, AgentSpawnPurposeContributions, AgentSpawnPurposeCatalogEntry, AgentSpawnQualifiedFileEnvironmentUse, AgentSpawnQualifiedEnvironmentUse } from './agentPurposeDeclarations';
 export { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from './agentPurposeDeclarations';
 export type { AgentSpawnPurposeContributions, AgentSpawnQualifiedPurposeDeclarationSnapshot, AgentSpawnQualifiedFileEnvironmentUse, AgentSpawnQualifiedEnvironmentUse } from './agentPurposeDeclarations';
@@ -106,6 +109,28 @@ export function resolveQualifiedPurposeBindingSnapshotForAgentSpawn(input: Reado
     return projectQualifiedPurposeBindingSnapshot(input, declarations);
 }
 
+/** Request-auth material and its HTTP listener need the same foreground owner. */
+export function foregroundLaunchNeedsRequestAuthService(input: Readonly<{
+    agentId: string;
+    contributions: AgentSpawnPurposeContributions;
+    catalogEntry: AgentCatalogEntry;
+    bindings?: ConnectedServiceBindingsV2 | null;
+    modelSelection?: SessionModelSelection | null;
+    hasPreviousBinding: boolean;
+    hasPreset: boolean;
+}>): boolean {
+    const { bindings, catalogEntry, modelSelection } = input;
+    const declarations = resolveLaunchPurposeDeclarations({ ...input, bindings: bindings ?? undefined });
+    if (!declarations.some(({ snapshot }) => snapshot.requestAuthUses?.length)) return false;
+    // These choices can still supply a binding when the launch is prepared.
+    if (input.hasPreviousBinding || input.hasPreset || (modelSelection && isSessionModelRefSourceBound(modelSelection.ref))) return true;
+    // The released service-keyed ingress already resolved defaults to native when no bindings were supplied.
+    // Qualified Agent defaults can instead be opened later by the service's purpose owner.
+    if (!bindings) return !isLegacyServiceKeyedCompatibilityCatalogAgent(catalogEntry);
+    const snapshot = projectQualifiedPurposeBindingSnapshot({ ...input, bindings }, declarations);
+    return resolveQualifiedRequestAuthPurposeBindingsFromSnapshot(snapshot).length > 0;
+}
+
 function projectQualifiedPurposeBindingSnapshot(
     input: Parameters<typeof resolveQualifiedPurposeBindingSnapshotForAgentSpawn>[0],
     declarations: ReturnType<typeof resolveLaunchPurposeDeclarations>,
@@ -169,6 +194,23 @@ export function resolveQualifiedPurposeBindingsForAgentProbe(input: Readonly<{
         Object.entries(input.bindings.bindingsByServiceId).filter(([key]) => serviceKeys.has(key)),
     ) };
     return { bindings, snapshot: projectQualifiedPurposeBindingSnapshot({ ...input, bindings }, declarations) };
+}
+
+export function readNativeModelAuthSelection(input: Parameters<typeof resolveQualifiedPurposeBindingsForAgentProbe>[0]
+    & Readonly<{ modelId?: string }>) {
+    const { bindings, snapshot } = resolveQualifiedPurposeBindingsForAgentProbe(input);
+    const serviceId = readNativeModelConnectedAccountServiceId({
+        modelId: input.modelId,
+        configuredServiceIds: Object.keys(bindings.bindingsByServiceId),
+        authorizedPurposes: snapshot?.authorizedPurposes,
+    });
+    const group = snapshot?.bindings.find(({ target }) => target.kind === 'group'
+        && (!serviceId || buildQualifiedPluginContributionKey(target.service) === serviceId))?.target;
+    if (group?.kind === 'group') return group;
+    const usesOwnSignIn = Object.entries(bindings.bindingsByServiceId).some(([key, binding]) =>
+        (!serviceId || key === serviceId)
+        && (binding.source === 'native' || (binding.source === 'connected' && binding.selection === 'profile')));
+    return usesOwnSignIn ? { kind: 'own_sign_in' } as const : undefined;
 }
 
 export async function activateConnectedAccountRequestAuthForSpawn(input: Readonly<{

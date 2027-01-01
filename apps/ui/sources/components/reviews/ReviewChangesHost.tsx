@@ -27,6 +27,7 @@ import { requestActiveReviewFileForComparison } from '@/components/workspaces/sc
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { Modal } from '@/modal';
 import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
+import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { classifyMachineReadAccessRefusal } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -54,6 +55,8 @@ export type ReviewChangesHostProps = Readonly<{
     comments: readonly ReviewCommentV1[];
     view: ReviewChangesView;
     onSelectView: (view: ReviewChangesView) => void;
+    /** The page draws the two views as its own tabs, so the comparison's bar offers no switch between them. */
+    viewsAreTabs?: boolean;
     onOpenComment: (commentId: string) => void;
     /** The opened Review's finding rows, sharing its decisions and row identities. */
     renderFileNotes?: ScmReviewComparisonChrome['renderFileNotes'];
@@ -187,7 +190,10 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
             ? { repositoryRootPath: cwd, source: capture.input.source, changeKeys: [] } : undefined,
         observation: 'keyed' });
     const limits = SCM_REVIEW_LIMITS;
-    const saveGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
+    const writeGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
+    const pullRequestUrl = index.comparison?.pullRequest?.url;
+    const saveGutterComment = React.useCallback((draft: ReviewCommentDraft) => writeGutterComment(draft, pullRequestUrl),
+        [writeGutterComment, pullRequestUrl]);
     const openFile = React.useCallback((path: string) => {
         if (props.onOpenFile) props.onOpenFile(path);
         else requestActiveReviewFileForComparison(identity, path, comparison);
@@ -227,7 +233,7 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
         <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />
     </> : <SurfaceStateCard kind="loading" title={t('common.loading')} />;
     // The changes keep the page's column, on the edge its sections and tabs stand on.
-    return <View style={[props.contained ? null : excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted comparison={comparison} view={props.view} scopeLabel={scopeLabel}
+    return <View style={[props.contained ? null : excerptStyles.inset, excerptStyles.viewport]}><WorkspaceScmReviewBody hosted viewSwitch={!props.viewsAreTabs} comparison={comparison} view={props.view} scopeLabel={scopeLabel}
         scopeOptions={NO_SCOPE_OPTIONS} onSelectComparison={ignore} onSelectView={selectView} rootPath={cwd}
         activeReviewFile={activeReviewFile} onVisibleFileRowCountChange={setIndexPageSize}
         explain={false} onExplainChange={ignore} filesState={filesState}

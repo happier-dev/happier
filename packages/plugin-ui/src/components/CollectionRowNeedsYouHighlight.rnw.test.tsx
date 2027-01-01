@@ -8,6 +8,7 @@ import { useHappierCollection } from '../presentation/collection/useCollection.j
 import { Collection } from './Collection.js';
 import { CollectionRowNeedsYouHighlight } from './CollectionRowNeedsYouHighlight.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { CollectionRowVisibility } from './collectionRowVisibility.js';
 import type { HappierNeedsYouHighlightPreference } from '../presentation/collection/needsYouHighlight.js';
 
 function mount(
@@ -79,6 +80,28 @@ describe('public CollectionRowNeedsYouHighlight', () => {
       view.unmount();
       expect(observed.size).toBe(0);
       expect(disconnected).toHaveLength(1);
+    } finally { view.unmount(); vi.unstubAllGlobals(); }
+  });
+
+  it('uses the last visibility update for a row in each browser delivery', () => {
+    let report: (first: boolean, last: boolean) => void = () => { throw new Error('No row is observed'); };
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        report = (first, last) => this.callback(
+          [first, last].map(isIntersecting => ({ target, isIntersecting }) as IntersectionObserverEntry),
+          this as unknown as IntersectionObserver,
+        );
+      }
+      disconnect() {}
+    });
+    const view = mountThroughReactNativeWeb(<CollectionRowVisibility><span>Visible row</span></CollectionRowVisibility>);
+    try {
+      expect(view.container.textContent).toBe('');
+      act(() => report(false, true));
+      expect(view.container.textContent).toBe('Visible row');
+      act(() => report(true, false));
+      expect(view.container.textContent).toBe('');
     } finally { view.unmount(); vi.unstubAllGlobals(); }
   });
 

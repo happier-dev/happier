@@ -17,6 +17,8 @@ import {
   type StoredJsonContentEnvelope,
 } from '../../storage/storedJsonContentEnvelope.js';
 import {
+  REVIEW_FINDING_CHECKS_EXTENSION_V1,
+  REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1,
   ReviewCommentActorRefV1Schema,
   ReviewCommentAnchorV1Schema,
   ReviewCommentBodyContentV1Schema,
@@ -372,6 +374,13 @@ function reconstructComment(
   const tombstone = sensitive.tombstone === undefined ? undefined
     : (({ reason: _reason, ...metadata }) => metadata)(sensitive.tombstone);
   if (!exactJson(tombstone, structural.tombstone)) return null;
+  let extensions = sensitive.extensions;
+  if (extensions && (structural.flags.redacted || tombstone?.redacted)) {
+    // Older writers kept unknown extensions when redacting a comment.
+    const { [REVIEW_FINDING_CHECKS_EXTENSION_V1]: _checks,
+      [REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]: _reviewerCheck, ...unrelated } = extensions;
+    extensions = Object.keys(unrelated).length > 0 ? unrelated : undefined;
+  }
   const parsed = ReviewCommentV1Schema.safeParse({
     v: 1,
     id: structural.id,
@@ -411,7 +420,7 @@ function reconstructComment(
     ...(sensitive.suggestedFix === undefined ? {} : { suggestedFix: sensitive.suggestedFix }),
     ...(sensitive.metadata === undefined ? {} : { metadata: sensitive.metadata }),
     ...(sensitive.scopeAttribution === undefined ? {} : { scopeAttribution: sensitive.scopeAttribution }),
-    ...(sensitive.extensions === undefined ? {} : { extensions: sensitive.extensions }),
+    ...(extensions === undefined ? {} : { extensions }),
     ...(sensitive.finding === undefined ? {} : { finding: sensitive.finding }),
     createdAt: structural.createdAt,
     updatedAt: structural.updatedAt,

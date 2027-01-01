@@ -217,16 +217,18 @@ function resolveColumnTypes(declaredTypes: readonly (string | null)[], rows: rea
 // SQLite's own `CURRENT_TIMESTAMP` text (UTC, no zone): Date parses it as local time otherwise.
 const SQLITE_UTC_TIMESTAMP = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/;
 
+export function normalizeSqliteDateTimeText(value: string): string {
+    const match = SQLITE_UTC_TIMESTAMP.exec(value);
+    return match ? `${match[1]}T${match[2]}Z` : value;
+}
+
 function mapCell(value: unknown, columnType: ColumnType): unknown {
     if (value === null) return null;
     switch (columnType) {
         case ColumnTypeEnum.DateTime:
         case ColumnTypeEnum.Date:
             if (typeof value === "bigint" || typeof value === "number") return new Date(Number(value)).toISOString();
-            if (typeof value === "string") {
-                const match = SQLITE_UTC_TIMESTAMP.exec(value);
-                return match ? `${match[1]}T${match[2]}Z` : value;
-            }
+            if (typeof value === "string") return normalizeSqliteDateTimeText(value);
             return value;
         case ColumnTypeEnum.Boolean:
             if (typeof value === "bigint" || typeof value === "number") return Number(value) !== 0;

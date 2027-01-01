@@ -1,15 +1,23 @@
-import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import type { HappierPortableStyle } from '../portableTypes.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { WorkBoardPreviewLayoutV1 } from '@happier-dev/plugin-sdk/ui';
 
+type PreviewTable = Readonly<{ headers: readonly string[]; rows: readonly (readonly string[])[]; alignments: readonly ('default' | 'left' | 'center' | 'right')[] }>;
+type PreviewLine =
+  | Readonly<{ kind: 'heading' | 'text' | 'code'; text: string }>
+  /** `mark` is the number of a numbered list; without it a dot is drawn. */
+  | Readonly<{ kind: 'bullet'; text: string; mark?: string }>
+  | Readonly<{ kind: 'check'; text: string; done: boolean }>
+  | Readonly<{ kind: 'table' } & PreviewTable>;
+
 export type HappierArtifactPreview =
-  | Readonly<{ kind: 'markdown'; text: string }>
+  /** A document's first lines as its host's Markdown reader gives them: plain words, no marks. */
+  | Readonly<{ kind: 'markdown'; lines: readonly PreviewLine[] }>
   | Readonly<{ kind: 'code'; text: string; language: string }>
   /** A saved table: only its first rows and columns are drawn. */
-  | Readonly<{ kind: 'table'; headers: readonly string[]; rows: readonly (readonly string[])[]; alignments: readonly ('default' | 'left' | 'center' | 'right')[] }>
+  | Readonly<{ kind: 'table' } & PreviewTable>
   | Readonly<{ kind: 'image' | 'html'; name: string }>
   | Readonly<{ kind: 'file'; name: string; mime: string; sizeBytes: number }>
   | Readonly<{ kind: 'workflow'; steps: readonly Readonly<{ title: string }>[] }>
@@ -30,7 +38,6 @@ export type HappierArtifactPreviewCardProps = Readonly<{
   testID?: string;
 }>;
 
-type PreviewLine = Readonly<{ kind: 'heading' | 'text' | 'bullet' | 'check'; text: string; done?: boolean }>;
 const PREVIEW_LINES = 7;
 const PREVIEW_COLUMNS = 3;
 const STRUCTURE_TOP = HAPPIER_PAGE_METRICS.cardPaddingPx;
@@ -76,20 +83,18 @@ function keepIndentation(line: string): string {
   const indent = /^[ \t]*/.exec(line)![0];
   return indent.length === 0 ? line : indent.replace(/\t/g, '  ').replace(/ /g, '\u00a0') + line.slice(indent.length);
 }
-function readMarkdownPreviewLines(markdown: string): readonly PreviewLine[] {
-  const inlineText = (text: string) => stripMarkdown(text, { preservePipes: true });
-  const lines: PreviewLine[] = [];
-  for (const raw of markdown.split('\n')) {
-    const line = raw.trim();
-    if (line.length === 0 || line.startsWith('```')) continue;
-    const check = /^[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
-    if (check) lines.push({ kind: 'check', text: inlineText(check[2]!), done: check[1] !== ' ' });
-    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: inlineText(line.replace(/^#{1,6}\s+/, '')) });
-    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: inlineText(line.replace(/^([-*]|\d+\.)\s+/, '')) });
-    else lines.push({ kind: 'text', text: inlineText(line) });
-    if (lines.length >= PREVIEW_LINES) break;
-  }
-  return lines;
+/** The first rows and columns of a table; a column takes room as its values do, so a short number leaves it to the name beside it. */
+function PreviewTableRows({ table, rows, inset, colors, host }: Readonly<{ table: PreviewTable; rows: number; inset: number }> & Pick<HappierArtifactPreviewCardProps, 'colors' | 'host'>) {
+  const shown = [table.headers, ...table.rows.slice(0, rows)];
+  const widths = table.headers.slice(0, PREVIEW_COLUMNS).map((_, column) => Math.min(14, Math.max(4, ...shown.map(row => row[column]?.length ?? 0))));
+  return shown.map((row, rowIndex) => <View key={rowIndex} style={{ flexDirection: 'row', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx,
+    paddingHorizontal: inset, paddingVertical: 2, flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.paperBorder,
+    ...(rowIndex === 0 ? { backgroundColor: colors.paperBorder } : {}) }}>
+    {widths.map((width, column) => <View key={column} style={{ flex: width, minWidth: 0 }}>
+      {host.renderText({ text: row[column] ?? '', style: { fontSize: 11, lineHeight: 15, color: colors.primary, textAlign: table.alignments[column] === 'right' ? 'right' : 'left' },
+        numberOfLines: 1, typography: rowIndex === 0 ? 'semiBold' : undefined })}
+    </View>)}
+  </View>);
 }
 
 /** The single card-preview presentation. Store reads, kind policy and file labels stay host-owned. */
@@ -99,35 +104,29 @@ export const HappierArtifactPreviewCard = React.memo(function HappierArtifactPre
     preview.kind === 'board' && props.boardLabels !== undefined);
   const band = { flex: 1, paddingHorizontal: HAPPIER_PAGE_METRICS.cardPaddingPx, paddingTop: STRUCTURE_TOP, gap: 3, overflow: 'hidden' as const };
   const text = (value: string, style: HappierPortableStyle, numberOfLines?: number, typography?: 'semiBold' | 'mono') => host.renderText({ text: value, style, numberOfLines, typography });
+  const codeLine = (line: string) => text(line.length > 0 ? keepIndentation(line) : ' ', { flexShrink: 0, fontSize: 10.5, lineHeight: 16, color: colors.primary }, 1, 'mono');
   if (preview.kind === 'markdown') return <View style={band} testID={props.testID} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
-    {readMarkdownPreviewLines(preview.text).map((line, index) => line.kind === 'heading'
+    {preview.lines.slice(0, PREVIEW_LINES).map((line, index) => line.kind === 'heading'
       ? <React.Fragment key={index}>{text(line.text, { flexShrink: 0, fontSize: 12, lineHeight: 16, color: colors.primary, marginTop: index === 0 ? 0 : 4, marginBottom: 2 }, 1, 'semiBold')}</React.Fragment>
+      : line.kind === 'code' ? <React.Fragment key={index}>{codeLine(line.text)}</React.Fragment>
+      : line.kind === 'table' ? <View key={index} style={{ flexShrink: 0, marginVertical: 2 }}>
+        <PreviewTableRows table={line} rows={PREVIEW_LINES} inset={STRUCTURE_GAP} colors={colors} host={host} />
+      </View>
       : <View key={index} style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx, flexShrink: 0 }}>
-        {line.kind === 'bullet' ? text('•', { fontSize: 11, lineHeight: 15, color: colors.tertiary }) : null}
+        {line.kind === 'bullet' ? text(line.mark ?? '•', { fontSize: 11, lineHeight: 15, color: colors.tertiary }) : null}
         {line.kind === 'check' ? host.renderIcon({ name: line.done ? 'check-square' : 'square', size: 11, color: colors.tertiary }) : null}
-        {text(line.text, { flexShrink: 1, fontSize: 11, lineHeight: 15, color: line.done ? colors.tertiary : colors.secondary,
-          ...(line.done ? { textDecorationLine: 'line-through' as const } : {}) }, line.kind === 'text' ? 4 : 2)}
+        {text(line.text, { flexShrink: 1, fontSize: 11, lineHeight: 15, color: line.kind === 'check' && line.done ? colors.tertiary : colors.secondary,
+          ...(line.kind === 'check' && line.done ? { textDecorationLine: 'line-through' as const } : {}) }, line.kind === 'text' ? 4 : 2)}
       </View>)}
   </View>;
   if (preview.kind === 'code') return <View style={band} testID={props.testID} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
     {preview.text.split('\n').slice(0, PREVIEW_LINES + 1).map((line, index) => <React.Fragment key={index}>
-      {text(line.length > 0 ? keepIndentation(line) : ' ', { flexShrink: 0, fontSize: 10.5, lineHeight: 16, color: colors.primary }, 1, 'mono')}
+      {codeLine(line)}
     </React.Fragment>)}
   </View>;
-  if (preview.kind === 'table') {
-    const shown = [preview.headers, ...preview.rows.slice(0, PREVIEW_LINES)];
-    // A column takes room as its values do, so a short number leaves it to the name beside it.
-    const widths = preview.headers.slice(0, PREVIEW_COLUMNS).map((_, column) => Math.min(14, Math.max(4, ...shown.map(row => row[column]?.length ?? 0))));
-    return <View style={{ flex: 1, overflow: 'hidden' }} testID={props.testID} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
-    {shown.map((row, rowIndex) => <View key={rowIndex} style={{ flexDirection: 'row', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx,
-      paddingHorizontal: STRUCTURE_GAP * 2, paddingVertical: 2, flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.paperBorder,
-      ...(rowIndex === 0 ? { backgroundColor: colors.paperBorder } : {}) }}>
-      {widths.map((width, column) => <View key={column} style={{ flex: width, minWidth: 0 }}>
-        {text(row[column] ?? '', { fontSize: 11, lineHeight: 15, color: colors.primary, textAlign: preview.alignments[column] === 'right' ? 'right' : 'left' }, 1, rowIndex === 0 ? 'semiBold' : undefined)}
-      </View>)}
-    </View>)}
+  if (preview.kind === 'table') return <View style={{ flex: 1, overflow: 'hidden' }} testID={props.testID} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
+    <PreviewTableRows table={preview} rows={PREVIEW_LINES} inset={STRUCTURE_GAP * 2} colors={colors} host={host} />
   </View>;
-  }
   if (preview.kind === 'workflow') return <View style={[band, { gap: STRUCTURE_GAP }]} testID={props.testID} onLayout={structure.onBandLayout}
     aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
     {preview.steps.slice(0, structure.count).map((step, index) => <View key={index} onLayout={event => structure.onRowLayout(index, event)} style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>

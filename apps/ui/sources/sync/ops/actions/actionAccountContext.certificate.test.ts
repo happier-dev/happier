@@ -134,6 +134,39 @@ it('receives a scoped artifact upload answer before the last certificate listene
     } finally { await homes.dispose(); }
 });
 
+it('receives an Action admission answer that arrives in several pieces before its connection closes', async () => {
+    const homes = await serveAccountHomes({ homes: [
+        { key: 'protected', serverUrl: protectedUrl, accountId: 'protected-account', settings: { themeMode: 'dark' } },
+        { key: 'ordinary', serverUrl: ordinaryUrl, accountId: 'ordinary-account', settings: { themeMode: 'light' } },
+    ], route: () => undefined });
+    const path = '/v1/actions/daemon.filesystem.browseDirectory/execution-authorization';
+    const pieces = ['{"admitted":', 'true}'];
+    forwardCertificateRequests(homes, upstream => {
+        if (upstream.pathname !== path) return;
+        let sent = 0;
+        return new Response(new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (!native.listening) {
+                    controller.error(new TypeError('The connection closed before the whole answer arrived'));
+                    return;
+                }
+                controller.enqueue(new TextEncoder().encode(pieces[sent++]));
+                if (sent === pieces.length) controller.close();
+            },
+        }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+    });
+    try {
+        const account = await captureLazyActionAccountContext(homes.homes.protected!.id);
+        try {
+            const response = await account.request(path, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+            }, { retry: 'none' });
+            expect(native.listening).toBe(false);
+            await expect(response.json()).resolves.toEqual({ admitted: true });
+        } finally { account.dispose(); }
+    } finally { await homes.dispose(); }
+});
+
 it('hands the managed enrollment stream to the requester before reading it', async () => {
     const homes = await serveAccountHomes({ homes: [
         { key: 'protected', serverUrl: protectedUrl, accountId: 'protected-account', settings: { themeMode: 'dark' } },

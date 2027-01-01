@@ -15,6 +15,7 @@ import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { ApiTokenAccessEnding } from '../ApiTokenAccessEnding';
 import { ApiTokenRow } from '../ApiTokenRow';
 import type { ApiTokenSettingsToken } from '../apiTokenSettingsController';
 import { useApiTokenGrantNames, useApiTokenGrantProfileNames } from '../grant/useApiTokenGrantCatalogs';
@@ -120,6 +121,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
                     onPress={open}
                 />
             ))}
+            <ApiTokenAccessEnding controller={controller} variant="rail" />
             <SelectionActionBarReserve store={selection} />
         </CollectionList>
         <ApiTokenListSelection controller={controller} store={selection} tokens={state.tokens} testID="settings-api-tokens-selection" />

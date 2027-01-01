@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -183,8 +183,8 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
         [remoteEnv.header.id, remoteEnv],
     ]);
 
-    const localKeyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-    const remoteKeyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const localKeyPair = installationKeyPairFixture(new Uint8Array(32).fill(11));
+    const remoteKeyPair = installationKeyPairFixture(new Uint8Array(32).fill(22));
     const machinesById = new Map([
         ['local-controller', {
             id: 'local-controller',
@@ -194,7 +194,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
             replacedByMachineId: null,
             installationId: 'installation-local',
             ...installationKeysAnswerFixture(localKeyPair, 'installation-local'),
-            installationPublicKey: encodeBase64(localKeyPair.publicKey, 'base64'),
+            installationPublicKey: encodeBase64(localKeyPair.ed25519PublicKey, 'base64'),
             storageMode: 'plain',
             accessClass: 'full',
             access: {
@@ -212,7 +212,7 @@ async function createMultiLinkCatalogueHarness(options: Readonly<{
             replacedByMachineId: null,
             installationId: 'installation-remote',
             ...installationKeysAnswerFixture(remoteKeyPair, 'installation-remote'),
-            installationPublicKey: encodeBase64(remoteKeyPair.publicKey, 'base64'),
+            installationPublicKey: encodeBase64(remoteKeyPair.ed25519PublicKey, 'base64'),
             storageMode: 'plain',
             accessClass: 'full',
             access: {

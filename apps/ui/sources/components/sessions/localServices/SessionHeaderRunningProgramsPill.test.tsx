@@ -318,6 +318,61 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(screen.getTextContent().includes(t('localServices.inventory.errorTitle'))).toBe(!known);
     });
 
+    it('keeps the unavailable Session list reachable and shows empty after a successful scan', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const emptySummary = { runningCount: 0, ports: [] };
+        const failedSummary = { ...emptySummary, refreshUnavailable: true as const };
+        sessionSummaryMock.mockReturnValue(failedSummary);
+        const panel = (open: boolean, fromOverflow = false) => (
+            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+                serverId="server-1" machineId="machine-1" available open={open} fromOverflow={fromOverflow} onOpenChange={() => {}} />
+        );
+        const screen = await renderScreen(panel(false));
+        expect.soft(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toContain(t('localServices.rowStatus.unavailable'));
+
+        await screen.update(panel(true, true));
+        expect.soft(screen.getTextContent()).toContain(t('localServices.inventory.errorTitle'));
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+
+        sessionSummaryMock.mockReturnValue(emptySummary);
+        await screen.update(panel(true, true));
+        expect(screen.findByTestId('session-running-programs-empty')).not.toBeNull();
+        expect(screen.findByTestId('session-running-programs-pill')).toBeNull();
+    });
+
+    it('marks a guest’s open program list as last known until the same rows are refreshed', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'unavailable';
+        const readySummary = {
+            runningCount: 1,
+            ports: [],
+            programs: [{ id: 'guest-worker', label: 'Worker', pid: 2101, ports: [] }],
+        };
+        sessionSummaryMock.mockReturnValue(readySummary);
+        const panel = () => (
+            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+                serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />
+        );
+        const screen = await renderScreen(panel());
+        expect(screen.findByTestId('session-program-row-guest-worker')).not.toBeNull();
+        expect(screen.findByTestId('session-running-programs-last-known')).toBeNull();
+
+        const failedSummary = { ...readySummary, refreshUnavailable: true as const };
+        sessionSummaryMock.mockReturnValue(failedSummary);
+        await screen.update(panel());
+        expect.soft(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
+            .toContain(t('localServices.rowStatus.lastKnown'));
+        expect.soft(screen.findByTestId('session-running-programs-last-known')).not.toBeNull();
+        expect(screen.findByTestId('session-program-row-guest-worker')).not.toBeNull();
+
+        sessionSummaryMock.mockReturnValue(readySummary);
+        await screen.update(panel());
+        expect(screen.findByTestId('session-running-programs-last-known')).toBeNull();
+        expect(screen.findByTestId('session-program-row-guest-worker')).not.toBeNull();
+    });
+
     it.each([false, true])('explains the guest’s hidden worker with a listener present: %s', async (withListener) => {
         inventoryGeneration = null;
         inventoryRefreshState = 'unavailable';

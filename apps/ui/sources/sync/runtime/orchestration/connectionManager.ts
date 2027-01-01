@@ -30,7 +30,6 @@ import {
 } from './homeAccountChange';
 import { retireRefusedHomeRequests, subscribeFocusedConnection, sync, syncHydrateLocalState, syncRestore, syncSwitchServer, type SyncServerTarget } from '@/sync/sync';
 import { abortServerFetches } from '@/sync/http/client';
-import { isSignInRenewalRefusal } from '@/auth/flows/authenticationFailure';
 import { Modal } from '@/modal/ModalManager';
 import { flushMountedWindowDrafts, prepareMountedWindowPresentationTransfer } from '@/utils/navigation/runGuardedNavigation';
 import { subscribeKeylessEncryptedAccount } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -45,6 +44,7 @@ import {
     peekServerReachabilityState,
     recoverServerReachabilityCarrier,
     startServerReachabilitySupervisor,
+    deferServerReachabilityAfterFailedOpen,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
     withdrawServerReachabilityTransport,
@@ -133,8 +133,13 @@ export function commitHomeApplicationCarrierEligibility(
     });
 }
 
-async function awaitColdRestore(): Promise<void> {
-    while (coldRestore) await coldRestore.promise.catch(() => undefined);
+async function awaitColdRestore(): Promise<typeof coldRestore> {
+    let attempt: typeof coldRestore = null;
+    while (coldRestore) {
+        attempt = coldRestore;
+        await attempt.promise.catch(() => undefined);
+    }
+    return attempt;
 }
 let lastAppliedGeneration = -1;
 // The private credential identity the singleton Sync runtime was applied with
@@ -171,8 +176,6 @@ function recoverFailedApplyWhenHomeAnswers(
     admissionVerdict = readHomeAdmission(snapshot)?.verdict,
     carrierUnavailable = false,
 ): void {
-    // Scoped recovery doesn't invoke Retry. Retain the recursive guard for the legacy public observer.
-    if (!carrierUnavailable && activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) return;
     if (admissionVerdict && 'retryable' in admissionVerdict && !admissionVerdict.retryable) return;
     stopFailedApplyRecovery?.();
     stopFailedApplyRecovery = null;
@@ -204,6 +207,7 @@ function recoverFailedApplyWhenHomeAnswers(
     const probeToken = transportPublished ? token : null;
     const certificateEndpoint = getActiveServerCertificateEndpoint() ?? undefined;
     let subscribed = false;
+    let attempting = false;
     const stop = (): void => {
         if (stopFailedApplyRecovery === stop) stopFailedApplyRecovery = null;
         unsubscribe();
@@ -213,10 +217,17 @@ function recoverFailedApplyWhenHomeAnswers(
         });
     };
     const unsubscribe = subscribeServerReachabilityState(snapshot.serverUrl, (state) => {
-        if (!subscribed || !capturePublicationTargetForSnapshot(snapshot)) return;
+        if (!subscribed || attempting || !capturePublicationTargetForSnapshot(snapshot)) return;
         if (state.phase !== 'online') return;
-        stop();
-        fireAndForget(retryActiveServerConnection(), {
+        attempting = true;
+        // The network can drop again during this attempt. Opening the Home, or a person's Retry, ends this recovery.
+        fireAndForget(retryActiveHomeConnection(undefined, true).catch((error: unknown) => {
+            if (stopFailedApplyRecovery !== stop) throw error;
+            const verdict = readHomeAdmission(snapshot)?.verdict;
+            if (verdict && 'retryable' in verdict && !verdict.retryable) stop();
+            else deferServerReachabilityAfterFailedOpen(snapshot.serverUrl, probeToken, certificateEndpoint);
+            throw error;
+        }).finally(() => { attempting = false; }), {
             tag: 'connectionManager.failedApplyRecovery.retry',
         });
     }, probeToken, certificateEndpoint);
@@ -332,16 +343,16 @@ async function isSignInRefused(snapshot: Readonly<ReturnType<typeof getActiveSer
         return !tokenExpiresSoon(credentials.token);
     }
     try {
-        const { refreshStoredCredentialsForServer } = await import('@/auth/storage/refreshStoredCredentials');
-        const renewed = await refreshStoredCredentialsForServer({
-            serverUrl: target.serverUrl, serverId: target.serverId, credentials: { token: credentials.token }, force: true,
-            ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
-            ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
-            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
+        const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
+        const result = await renewRefusedHomeSignIn({
+            serverId: target.serverId,
+            serverUrl: target.serverUrl,
+            ...homeTransportFields(target),
+            token: credentials.token,
         });
-        return renewed?.token === credentials.token;
-    } catch (error) {
-        return isSignInRenewalRefusal(error);
+        return result.kind === 'refused';
+    } catch {
+        return false;
     }
 }
 
@@ -685,6 +696,17 @@ function withdrawAppliedHomeTransport(selection: Readonly<{ serverId: string; ge
     return true;
 }
 
+/** A Home already open when its Account enables encryption can also need Retry. */
+export function publishAppliedAccountRecoveryHistoryFailure(
+    target: Readonly<{ serverId: string; serverUrl: string }>, credentials: AuthCredentials, error: unknown,
+): void {
+    const snapshot = getActiveServerSnapshot();
+    if (snapshot.serverId !== target.serverId || snapshot.serverUrl !== target.serverUrl
+        || !isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials)) return;
+    const verdict = readHomeOpenFailure(error);
+    if (verdict.retryable && withdrawAppliedHomeTransport(snapshot)) publishHomeAdmission(snapshot, verdict);
+}
+
 /** Closes the open Home and opens it again from the start, so its answer or refusal is what the page shows. */
 async function reopenFocusedCertificateHome(endpoint: PreparedHomeCertificateEndpoint): Promise<void> {
     const held = [...heldFocusedHomeLeases].find(lease => lease.certificateEndpoint === endpoint);
@@ -869,6 +891,9 @@ async function ensureHomeTransportForActiveSwitch(
             credentials,
             ...(applicationCarrierEligibility ? { applicationCarrierEligibility } : {}),
             ...(signal ? { certificate: { signal }, probeReadinessOnce: true } : onReadyLease ? { onReadyLease } : {}),
+            ...(attemptSignal && credentials && !isSignInHeldForNewKey(credentials) ? {
+                renewRefusedSignIn: { serverId: snapshot.serverId, signal: signal ?? attemptSignal },
+            } : {}),
             // Recovery holds its proof without publishing until the admission supervisor hands it off.
             acquireNative: signal && irohRuntime
                 ? (input) => irohRuntime.acquireHomeRuntimeOrigin({ ...input, signal })
@@ -988,7 +1013,7 @@ export function retryActiveServerConnection(): Promise<void> {
 async function retryActiveHomeConnection(certificateChange?: Readonly<{
     endpoint: PreparedHomeCertificateEndpoint | null;
     httpsAddress?: string;
-}>): Promise<void> {
+}>, homeAnswered = false): Promise<void> {
     if (certificateChange && getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
     if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
         // Asking again ends the read the earlier Retry still waits on; its attempt starts over.
@@ -1018,10 +1043,10 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
             if (!capturePublicationTargetForSnapshot(snapshot)
                 || getActiveServerCertificateEndpoint() !== certificateChange.endpoint) return;
         } else {
-            stopFailedApplyRecovery?.();
+            if (!homeAnswered) stopFailedApplyRecovery?.();
             abortServerFetches('manual-retry', { readOnly: true });
             await refreshHeldDesktopHomeClientCertificate(getActiveServerCertificateEndpoint());
-            fireAndForget(invalidateAllServerReachabilitySupervisors(), {
+            if (!homeAnswered) fireAndForget(invalidateAllServerReachabilitySupervisors(), {
                 tag: 'connectionManager.retryActiveServerConnection.reachability',
             });
         }
@@ -1077,7 +1102,7 @@ async function retryActiveHomeConnection(certificateChange?: Readonly<{
 }
 
 async function applyPendingServerSwitches(carrierRecovery?: FailedCarrierAdmission): Promise<AuthCredentials | null> {
-    await awaitColdRestore();
+    const restored = await awaitColdRestore();
     while (true) {
         const snapshot = getActiveServerSnapshot();
         const targetGeneration = Math.max(requestedGeneration, snapshot.generation);
@@ -1086,6 +1111,12 @@ async function applyPendingServerSwitches(carrierRecovery?: FailedCarrierAdmissi
         if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration)) continue;
         const credentials = resolved ? readObservedHomeCredential(snapshot.serverId, resolved) : null;
         if (resolved && !credentials) continue;
+        // A switch joining the cold opening consumes its refusal. A later sign-in
+        // or an explicit Retry starts a new admission with its own authority.
+        if (restored && !restored.admission.retired()
+            && capturePublicationTargetForSnapshot(restored.snapshot)
+            && areCredentialsEqual(credentials, restored.admission.readCredentials())
+            && readHomeAdmission(snapshot)?.verdict.kind === 'auth_failed') return credentials;
         const canReuseAppliedRuntime = (
             targetGeneration <= lastAppliedGeneration
             && isAppliedActiveServerRuntimeAvailable()

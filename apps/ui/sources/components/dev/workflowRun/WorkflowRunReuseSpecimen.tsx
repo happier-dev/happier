@@ -1,64 +1,153 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { WorkflowRunComposer, type WorkflowRunReuseReview } from '@/components/workflows/run/WorkflowRunComposer';
+import { useSeededClientSessions } from '@/components/dev/workNeedsYou/useSeededClientSessions';
+import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
+import type { WorkflowRunRepeatAudience, WorkflowRunReuseReview } from '@/components/workflows/run/WorkflowRunComposer';
+import { installDemoDispatchSlots } from '@/sync/runtime/demoDispatchSlots';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { storage, useAccountSettingsScope } from '@/sync/domains/state/storage';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
-type Audience = Extract<WorkflowRunReuseReview['audience'], { kind: 'accepted' }>;
-type Scene = Readonly<{ audience: Audience; privateStart: WorkflowRunReuseReview['privateStart']; repeatAvailable?: false }>;
+type Ready = Extract<WorkflowRunReuseReview['privateStart'], { kind: 'ready' }>;
+type Scene = Readonly<{ audience: WorkflowRunRepeatAudience; changedSessionIds?: readonly string[]; privateStart: WorkflowRunReuseReview['privateStart'];
+    repeatAvailable?: false; replacements?: WorkflowRunReuseReview['artifactReplacements'];
+    /** Set where leaving a file out is refused. */
+    refusal?: WorkflowRunReuseReview['replacementsRefusal'];
+    /** The Run gave a result back, so its picture stands in front. */
+    result?: true }>;
 
-const NOBODY: Audience = { kind: 'accepted', visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [], sessionLabels: [] };
-const TEAM: Audience = { ...NOBODY, visibleTeamId: 'team', teamLabel: 'Shop team' };
-const leavingOut = (...names: string[]): Scene['privateStart'] => ({ kind: 'ready', omittedBlockIds: names,
-    omittedBlocks: names.map(name => ({ blockId: name, name })) });
+const SERVER_ID = 'shop';
+const RUN_ID = '3f0a8c0e-6a6a-4d51-9b5e-0f6c1f3b7a11';
+const RAN_AT = Date.UTC(2026, 11, 5);
+const ACCEPTED_INPUTS = { period: { startDate: '2026-11-01', endDate: '2026-11-30' } };
+const EFFECTS = [{ sourceKey: '$root', blockId: 'post', name: 'Post it in #marketing' }];
+const SESSIONS = [['delivery', 'Delivery prices 2026'], ['photos', 'Photos for the spring catalogue'], ['december', 'December prices']].map(([id, text]) =>
+    createSessionFixture({ id, serverId: SERVER_ID, metadata: { path: '/Users/nora/shop', host: 'Nora’s laptop', summary: { text: text!, updatedAt: 1 } } }));
+/** What is saved now. An earlier edition of `ads` is kept too; everything of an id that isn't here is gone. */
+const FILES: readonly DecryptedArtifact[] = [['ads', 'ads-november.csv', 5, Date.UTC(2026, 11, 14)], ['shop', 'shop-november.csv', 4, Date.UTC(2026, 11, 3)],
+    ['newsletter', 'newsletter-november.csv', 4, Date.UTC(2026, 11, 2)], ['ads-december', 'ads-december.csv', 4, Date.UTC(2026, 11, 20)]].map(([id, title, bodyVersion, at]) => ({
+    id: String(id), title: String(title), header: { kind: 'table', title: String(title) }, headerVersion: 1, bodyVersion: Number(bodyVersion), seq: 1,
+    createdAt: Number(at), updatedAt: Number(at), isDecrypted: true, storageMode: 'plain',
+}));
+const NOBODY: WorkflowRunRepeatAudience = { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] };
+const TEAM: WorkflowRunRepeatAudience = { ...NOBODY, visibleTeamId: 'team', teamLabel: 'Shop team' };
+const leavingOut = (...names: string[]): Ready => ({ kind: 'ready', omittedBlockIds: names,
+    omittedBlocks: names.map(name => ({ blockId: name, name })), acceptedFileEditions: [], liveFiles: [] });
+/** Files the first Run read, each the fourth edition. */
+const reading = (start: Ready, ...files: (readonly [id: string, name: string])[]): Ready => ({ ...start, acceptedFileEditions: files.map(([artifactId, name]) => ({
+    sourceKey: '$root', blockId: artifactId, name, request: { artifactId, revision: { bodyVersion: 4 } } })) });
+const live = (start: Ready): Ready => ({ ...start, liveFiles: [{ blockId: 'read', name: 'orders.csv', path: 'shop/orders.csv' }] });
+const GONE = reading(live(leavingOut()), ['ads-gone', 'ads-november.csv']);
 
 const SCENES = {
-    team: { audience: TEAM, privateStart: leavingOut('Post it in #marketing', 'Update the budget sheet') },
-    chats: { audience: { ...NOBODY, discussion: { discussion: { serverId: 'shop', discussionId: 'numbers' }, messageId: 'monthly-report-request', throughSeq: 1 },
-        sessionIds: ['delivery', 'photos'],
-        sessionLabels: ['Delivery prices 2026', 'Photos for the spring catalogue'] }, privateStart: leavingOut('Send the summary to Sam') },
+    own: { audience: NOBODY, result: true, privateStart: reading(live(leavingOut('Post it in #marketing')), ['ads', 'ads-november.csv'], ['shop', 'shop-november.csv']) },
+    plain: { audience: NOBODY, privateStart: live(leavingOut()) },
+    kept: { audience: NOBODY, result: true, privateStart: reading(leavingOut(), ['shop', 'shop-november.csv'], ['newsletter', 'newsletter-november.csv']) },
+    fileGone: { audience: NOBODY, result: true, privateStart: GONE },
+    fileReplaced: { audience: NOBODY, result: true, privateStart: GONE,
+        replacements: { $root: { 'ads-gone': { artifactId: 'ads-december', revision: { headerVersion: 1, bodyVersion: 4 } } } } },
+    fileLeftOut: { audience: NOBODY, result: true, privateStart: GONE, replacements: { $root: { 'ads-gone': null } } },
+    readerOfFile: { audience: NOBODY, result: true, privateStart: GONE, replacements: { $root: { 'ads-gone': null } },
+        refusal: { kind: 'unavailable', reason: 'invalid_definition', blockId: 'compare', name: 'Compare the costs' } },
+    team: { audience: TEAM, result: true, privateStart: leavingOut('Post it in #marketing', 'Update the budget sheet') },
+    chats: { audience: { ...NOBODY, discussion: { discussion: { serverId: SERVER_ID, discussionId: 'numbers' }, messageId: 'monthly-report-request', throughSeq: 1 },
+        sessionIds: ['delivery', 'photos'] }, changedSessionIds: ['december'], privateStart: leavingOut('Send the summary to Sam') },
     file: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'file_edition_unavailable', blockId: 'read', name: 'ads-november.csv' } },
     reference: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'unavailable_reference', blockId: 'read', name: 'Delivery prices 2026' } },
     child: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'child_workflow', blockId: 'child', name: 'Collect the numbers' } },
-    steps: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'invalid_definition' } },
+    reader: { audience: TEAM, privateStart: { kind: 'unavailable', reason: 'invalid_definition', blockId: 'write', name: 'Write the summary' } },
     only: { audience: TEAM, privateStart: leavingOut('Post it in #marketing'), repeatAvailable: false },
 } satisfies Readonly<Record<string, Scene>>;
 
 export type WorkflowRunReuseScene = keyof typeof SCENES;
 export const isWorkflowRunReuseScene = (scene: string | undefined): scene is WorkflowRunReuseScene => scene !== undefined && scene in SCENES;
 
-/** Dev-only: a finished Run other people saw, used again, with both choices one above the other. No RPC is issued. */
-export function WorkflowRunReuseSpecimen(props: Readonly<{ scene: WorkflowRunReuseScene }>) {
+/** Dev-only: a finished Run used again, in its own window. No RPC is issued. */
+export function WorkflowRunReuseSpecimen(props: Readonly<{ scene: WorkflowRunReuseScene; choice?: string }>) {
     const scene: Scene = SCENES[props.scene];
-    return <ScrollView style={styles.root} contentContainerStyle={styles.content}>
-        {(scene.repeatAvailable === false ? ['private'] as const : ['private', 'repeat'] as const).map(choice => <Start key={choice} scene={scene} first={choice} />)}
-    </ScrollView>;
+    const homeId = useAccountSettingsScope()?.serverId ?? SERVER_ID;
+    const filesReady = useSeededFiles(homeId, scene.result === true);
+    if (!useSeededClientSessions(SERVER_ID, SESSIONS) || !filesReady) return null;
+    const first = props.choice === 'repeat' || props.choice === 'changed' ? props.choice : 'private';
+    return <Start key={`${props.scene}:${first}`} scene={scene} first={first} homeId={homeId} />;
 }
 
-function Start({ scene, first }: Readonly<{ scene: Scene; first: WorkflowRunReuseReview['choice'] }>) {
+/** The person's files as the Home answers them: the ones here are kept, any other edition is gone. */
+function useSeededFiles(homeId: string, result: boolean): boolean {
+    const [ready, setReady] = React.useState(false);
+    React.useEffect(() => {
+        const files = result ? [...FILES, createResult(homeId)] : [...FILES];
+        const seed = () => {
+            const { artifacts, applyArtifacts } = storage.getState();
+            if (files.some(file => !artifacts[file.id])) applyArtifacts(files);
+        };
+        seed();
+        // The Account's own inventory answers after this and holds none of them.
+        const unsubscribe = storage.subscribe(seed);
+        const stop = installDemoDispatchSlots(async (actionId, _input, _context, options) => {
+            if (actionId === 'artifact.access.grants.list') return { ok: true, result: SHARED_SINCE };
+            const view = options?.artifactView;
+            const file = files.find(row => row.id === view?.artifactId);
+            if (!file) return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'artifact_revision_unavailable' };
+            view?.capture(file, { latest: file, savedAt: Math.min(file.updatedAt, RAN_AT) });
+            return { ok: true, result: {} };
+        }, async () => { throw new Error('server_unreachable'); });
+        setReady(true);
+        return () => {
+            unsubscribe();
+            stop();
+            for (const file of files) storage.getState().deleteArtifact(file.id);
+        };
+    }, [homeId, result]);
+    return ready;
+}
+
+/** Nora sent the result to Sam afterwards. */
+const SHARED_SINCE = { artifactId: 'marketing-november', ownerAccountId: 'nora', access: 'owner', grants: [{ principal: { kind: 'account', accountId: 'sam' }, accessLevel: 'view',
+    createdByAccountId: 'nora', createdAt: RAN_AT, display: { name: 'Sam' } }] };
+
+/** What the first Run gave back. */
+function createResult(homeId: string): DecryptedArtifact {
+    const header = { kind: 'html', title: 'Marketing in November' };
+    return { id: 'marketing-november', title: header.title, header, rawHeader: header, sourceServerId: homeId, access: 'owner',
+        provenance: { returned: { v: 1, at: RAN_AT, by: { kind: 'workflow_run', id: RUN_ID }, bodyVersion: 1 } },
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: RAN_AT, updatedAt: RAN_AT, isDecrypted: true, storageMode: 'plain' };
+}
+
+const DEFINITION: WorkflowDefinitionV1 = createWorkflowDefinitionFixture({
+    inputs: [{ name: 'period', valueType: 'json', required: true, defaultFrom: { kind: 'previous_calendar_month' } }],
+    defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+});
+
+function Start({ scene, first, homeId }: Readonly<{ scene: Scene; first: WorkflowRunReuseReview['choice']; homeId: string }>) {
     const [choice, onChangeChoice] = React.useState(first);
-    const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>({ month: '2025-11' });
-    const definition: WorkflowDefinitionV1 = React.useMemo(() => createWorkflowDefinitionFixture({
-        inputs: [{ name: 'month', valueType: 'string', required: true }],
-        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
-    }), []);
+    const [open, setOpen] = React.useState(true);
+    const [artifactReplacements, onReplaceArtifacts] = React.useState<WorkflowRunReuseReview['artifactReplacements']>(scene.replacements ?? {});
+    const [values, setValues] = React.useState<Readonly<Record<string, JsonValue | undefined>>>(() => first === 'private' ? {} : ACCEPTED_INPUTS);
     const unavailable = choice === 'private' && scene.privateStart.kind === 'unavailable';
-    return <View style={styles.card}>
-        <WorkflowRunComposer reuseReview={{ choice, onChangeChoice, repeatAvailable: scene.repeatAvailable !== false,
-            audience: choice === 'repeat' ? scene.audience : { kind: 'private' }, privateStart: scene.privateStart }}
-            inputs={unavailable ? [] : definition.inputs} definition={unavailable ? undefined : definition} values={values} onChangeValues={setValues}
-            workflowName="Marketing report" preview="What each channel brought and what it cost" machineId="mac" directory="/Users/nora/shop"
-            startPlacement={{ target: { machineId: 'mac', directory: '/Users/nora/shop' }, machineName: 'Nora’s laptop',
-                machineHomeDir: '/Users/nora', testID: 'where', testIDPrefix: 'where' }}
-            startDisabled={unavailable} onRun={() => {}} onCancel={() => {}} />
-    </View>;
+    // Any other choice for the file lets it start again.
+    const refusal = scene.refusal && Object.values(artifactReplacements?.$root ?? {}).includes(null) ? scene.refusal : null;
+    const close = React.useCallback(() => setOpen(false), []);
+    const props = React.useMemo(() => ({
+        reuseReview: { choice, onChangeChoice, repeatAvailable: scene.repeatAvailable !== false, runId: RUN_ID, ranAt: RAN_AT, artifactReplacements, onReplaceArtifacts,
+            fileInputNames: () => [], replacementsRefusal: refusal,
+            omittedBlocks: scene.privateStart.kind === 'ready' ? scene.privateStart.omittedBlocks : [],
+            acceptedInputs: ACCEPTED_INPUTS, acceptedAudience: scene.audience, changedSessionIds: () => scene.changedSessionIds ?? scene.audience.sessionIds,
+            effects: scene.privateStart.kind === 'ready' ? scene.privateStart.omittedBlocks.map(block => ({ sourceKey: '$root', ...block })) : EFFECTS, privateStart: scene.privateStart },
+        inputs: unavailable ? [] : DEFINITION.inputs, definition: unavailable ? undefined : DEFINITION, values, onChangeValues: setValues,
+        workflowName: 'Marketing report', preview: 'What each channel brought and what it cost', machineId: 'mac', directory: '/Users/nora/shop', serverId: homeId,
+        startPlacement: { target: { machineId: 'mac', directory: '/Users/nora/shop' }, machineName: 'Nora’s laptop', machineHomeDir: '/Users/nora', testID: 'where', testIDPrefix: 'where' },
+        startDisabled: unavailable || refusal !== null, onRun: () => {}, onCancel: close,
+    }), [artifactReplacements, choice, close, homeId, refusal, scene, unavailable, values]);
+    useWorkflowRunComposerModal({ open, props, testID: 'workflow-run-again-inputs-modal', waitForStart: true });
+    return <View style={styles.root} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, backgroundColor: theme.colors.surface.base },
-    content: { paddingVertical: theme.space.s24, gap: theme.space.s48, width: '100%', maxWidth: 600, alignSelf: 'center' },
-    card: { width: '100%' },
 }));

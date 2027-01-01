@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -12,8 +13,11 @@ import {
     ExternalActionExecutionAuthorizationV1Schema,
     bindExternalActionExecutionAuthorizationHttpPathV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, getActionSpec,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  getActionSpec,
+} from '@happier-dev/protocol/actions';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
     buildDeploymentBackupActionInputV1,
@@ -53,7 +57,7 @@ describe('P45 installed backup outcome Home mint authorization boundary', () => 
     });
 
     async function createInstalledMachine(accountId: string) {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const metadata = MachinePublishedMetadataV1Schema.parse({
             host: 'backup-host',
             platform: 'linux',
@@ -69,7 +73,7 @@ describe('P45 installed backup outcome Home mint authorization boundary', () => 
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 active: true,
                 installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             },
         });
         return { ...row, installationId: row.installationId!, keys };

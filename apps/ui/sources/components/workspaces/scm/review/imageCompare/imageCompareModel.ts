@@ -30,7 +30,9 @@ export type ImageCompareSide =
     | Readonly<{ kind: 'added' | 'deleted' }>
     /** The read gave no picture, and why (too large, unsupported, missing, unverified, or a read that did not finish). */
     | Readonly<{ kind: 'unavailable'; reason: PreviewUnavailable }>
-    | Readonly<{ kind: 'noPreview'; reason: 'disabled' | 'loading' | 'empty' }>;
+    | Readonly<{ kind: 'noPreview'; reason: 'disabled' | 'loading' | 'empty' }>
+    /** There is no picture, and the caller knows why better than a read can tell. */
+    | Readonly<{ kind: 'without'; words: string; state: 'loading' | 'empty' | 'error'; onRetry?: () => void }>;
 
 export type ImageCompareModel<StageItem> = Readonly<{
     before: ImageCompareSide;

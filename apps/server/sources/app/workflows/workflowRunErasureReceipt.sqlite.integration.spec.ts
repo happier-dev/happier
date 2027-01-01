@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
@@ -125,6 +125,18 @@ describe('Workflow receipts after Account erasure', () => {
                 return { runId, acceptedEnvelope };
             };
             const retained = await finishReceipt(teamWorkflow.id);
+            const recipient = await db.session.create({ data: {
+                accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+            } });
+            const { sealWorkflowResultRecipientStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
+                await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+            await db.automationRun.update({ where: { id: retained.runId }, data: {
+                resultRecipientSessionId: recipient.id,
+                resultRecipientEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowResultRecipientStoredEnvelopeV1({
+                    mode: 'plain', binding: { v: 1, purpose: 'result_recipient', accountId: requester.id, runId: retained.runId },
+                    recipientSessionId: recipient.id,
+                })),
+            } });
             const erased = await finishReceipt(personalWorkflow.id);
             const invocationId = crypto.randomUUID();
             const fileId = crypto.randomUUID();
@@ -157,6 +169,9 @@ describe('Workflow receipts after Account erasure', () => {
             expect(profileBefore.json()).toMatchObject({ users: [{ id: requester.id, name: 'Workflow requester', avatar }] });
 
             await expect(deleteAccountForErasure({ accountId: requester.id })).resolves.toMatchObject({ status: 'deleted' });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: retained.runId },
+                select: { resultRecipientSessionId: true, resultRecipientEnvelope: true },
+            })).toEqual({ resultRecipientSessionId: null, resultRecipientEnvelope: null });
             await expect(db.account.findUnique({ where: { id: requester.id } })).resolves.toBeNull();
             const profileAfter = await readRequester();
             expect(profileAfter.statusCode).toBe(200);

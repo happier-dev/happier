@@ -1036,6 +1036,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `profileChange` (json): Approval profile change
 - `scope` (json): Scope
 - `session` (json): Session
+- `instruction` (json): Instruction
 - `sessionConsentsMove` (json): Session consents move
 
 ## `agents.acp.backends.delete`
@@ -1156,7 +1157,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `agents.models.list`
 
-**List agent models** — List available models for an agent backend. With purpose "llm_task_runner" and a task (memory_hints, deploy_suggestion, scm_commit_message, scm_diff_summary, session_replay_summary, side_question, page_part, session_title, voice_cleanup), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.
+**List agent models** — List available models for an agent backend. With purpose "llm_task_runner" and a task (memory_hints, deploy_suggestion, scm_commit_message, scm_diff_summary, session_replay_summary, side_question, page_part, session_title, voice_cleanup, qa_feature_suggestion), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -1630,7 +1631,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (text, required): Approval artifact id
 - `decision` (select, required): Decision
 - `sessionId` (text): Session id
-- `cancelIfOpen` (boolean): Cancel if open
 - `narrowedInput` (json): Narrowed input
 - `triggerConsent` (json): Trigger consent
 - `bySettings` (boolean): By settings
@@ -1734,6 +1734,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `owner` (json): Owner
 - `header` (json, required): Header
 - `checks` (json): Checks
+- `filing` (json): Filing
 - `body` (json): Body
 - `visualSnapshot` (json): Visual snapshot
 - `uploadPath` (json): Upload path
@@ -1928,12 +1929,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
+- `folderId` (text, required): Folder
 - `principal` (json, required): Principal
-- `folderId` (text, required): Folder id
 
 ## `artifact.folders.shared.grants.set`
 
-**Grant shared folder access** — Share a folder and eligible documents inside it with a person, Team, or Group. Choose view, edit, admin.
+**Share folder** — Share a folder and eligible documents inside it with a person, Team, or Group. Choose view, edit, admin.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -1943,9 +1944,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
+- `folderId` (text, required): Folder
 - `accessLevel` (select, required): Access level
 - `principal` (json, required): Principal
-- `folderId` (text, required): Folder id
 
 ## `artifact.folders.shared.list`
 
@@ -2018,8 +2019,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
+- `folderId` (text, required): Folder
 - `parentId` (json, required): Parent id
-- `folderId` (text, required): Folder id
 
 ## `artifact.get`
 
@@ -2051,6 +2052,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sort` (select): Sort
 - `audience` (select): Show
+- `returned` (json): Returned results — Documents and files made by or returned to the selected lead Sessions.
 - `artifactIds` (text_list): Artifact ids
 - `sharedWithTeamId` (text): Shared with team id
 - `sharedFolderId` (text): Shared folder id
@@ -2061,6 +2063,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `kinds` (text_list): Kinds
 - `approvalStates` (multiselect): Approval states
 - `includeBinaryBodyPresence` (boolean): Include binary body presence
+- `includeFiling` (boolean): Include filing
 - `limit` (integer): Limit
 - `cursor` (text): Cursor
 
@@ -2226,7 +2229,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.public_link.update`
 
-**Update document link** — Change the comment settings on an existing public link.
+**Update document link** — Change who may comment, the expiry or the number of openings of an existing public link, or renew its copy.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -2239,6 +2242,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `artifactId` (text, required): Artifact id
 - `commentMode` (select): Comment mode
 - `commentVisibility` (select): Comment visibility
+- `expiresAt` (json): Expires at
+- `maxUses` (json): Max uses
 - `activation` (json): Activation
 - `cloudDestination` (json): Cloud destination
 - `shareId` (text, required): Share id
@@ -2262,8 +2267,25 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mime` (text): Mime
 - `kind` (text): Kind
 - `checks` (json): Checks
+- `filing` (json): Filing
 - `requestedCapabilities` (json): Requested capabilities
 - `expectedSha256` (text): Expected sha256
+- `previousPictureMayRemain` (boolean): Previous picture may remain
+
+## `artifact.revisions.accept`
+
+**Accept document version** — Accept this saved version of a document.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `rpc`, `agent`, `mcp`, `voice`, `api`.
+
+**Input guidance**
+
+- `artifactId` (text, required): Artifact id
+- `bodyVersion` (integer, required): Body version
 
 ## `artifact.revisions.list`
 
@@ -2326,6 +2348,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (json, required): Expected revision
 - `header` (json, required): Header
 - `checks` (json): Checks
+- `filing` (json): Filing
 - `body` (json): Body
 - `restoredFromBodyVersion` (json): Restored from body version
 - `uploadPath` (json): Upload path
@@ -2474,7 +2497,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `runId` (text, required): Occurrence Run ID
 - `expectedRevision` (number, required): Reviewed Run revision
-- `machineId` (text, required): Destination computer ID
+- `machineId` (text): Destination computer ID
+- `presetTarget.homeId` (text): Home of the cloud computer
+- `presetTarget.presetId` (text): Cloud computer
 
 ## `automation.run.reply_handoff.retry`
 
@@ -3118,19 +3143,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `sessionId` (text, required): Session
-- `machineId` (text, required): Machine
-- `browserSessionId` (text, required): Browser session
-- `viewId` (text, required): Browser page
-- `navigationGeneration` (integer, required): Observed navigation
-- `serverId` (text, required): Server id
-- `purpose` (text, required): Purpose
-- `tabId` (text, required): Tab id
-- `frameId` (text, required): Frame id
-- `documentId` (text, required): Document id
-- `origin` (url, required): Origin
+- `serverId` (json, required): Server id
+- `sessionId` (json): Session id
+- `machineId` (json, required): Machine id
+- `purpose` (json, required): Purpose
+- `browserSessionId` (json, required): Browser session id
+- `viewId` (json, required): View id
+- `tabId` (json, required): Tab id
+- `frameId` (json, required): Frame id
+- `documentId` (json, required): Document id
+- `navigationGeneration` (json, required): Navigation generation
+- `origin` (json, required): Origin
 - `field` (json, required): Field
+- `executionOrigin` (json): Execution origin
 - `submit` (json): Submit
+- `savedSecretReference` (json): Saved secret reference
+- `startRecipientProof` (json): Start recipient proof
 
 ## `browser.automation.select`
 
@@ -4252,6 +4280,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.kind` (select): Page type
 - `target.url` (url): URL
 - `target.machineId` (text): Machine
+- `emulation.kind` (select): Page size
+- `emulation.presetId` (select): Device
+- `emulation.width` (integer, required): Width
+- `emulation.height` (integer, required): Height
 - `viewerId` (text): Viewer id
 - `kind` (text): Kind
 - `target.targetId` (json, required): Target id
@@ -4592,6 +4624,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target.kind` (select): Page type
 - `target.url` (url): URL
 - `target.machineId` (text): Machine
+- `emulation.kind` (select): Page size
+- `emulation.presetId` (select): Device
+- `emulation.width` (integer, required): Width
+- `emulation.height` (integer, required): Height
 - `viewerId` (text): Viewer id
 - `kind` (text): Kind
 - `target.targetId` (json, required): Target id
@@ -6850,6 +6886,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `projectSourceId` (text, required): Project source id
 - `includeAskable` (boolean): Include askable
 - `includeCountedDetails` (boolean): Include counted details
+- `includeSteps` (boolean): Include steps
+- `includeStepGuards` (boolean): Include step guards
+- `includeAskedBy` (boolean): Include asked by
 
 ## `deployment.version.pause`
 
@@ -6886,11 +6925,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (text, required): Key
 - `expectedRevision` (json, required): Expected revision
 - `serving` (json): Serving
+- `originDomains` (json): Origin domains
+- `pageFiles` (json): Page files
 - `content` (json): Content
 - `draft` (json): Draft
-- `originDomains` (json): Origin domains
 - `keepOnPurpose` (boolean): Keep on purpose
-- `pageFiles` (json): Page files
 
 ## `deployment.version.setAudience`
 
@@ -6909,6 +6948,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (text, required): Key
 - `expectedRevision` (integer, required): Expected revision
 - `rules` (json, required): Rules
+- `steps` (json): Steps
 
 ## `deployment.version.start`
 
@@ -6930,8 +6970,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `newVisitorsUntilMs` (json, required): New visitors until ms
 - `resultOnMs` (json, required): Result on ms
 - `endsAtMs` (integer): Ends at ms
+- `participation` (integer): Participation
+- `groupIds` (text_list): Group ids
 - `ruleId` (text): Rule id
 - `counted` (json): Counted
+- `publication` (json): Publication
+- `content` (json): Content
+- `startsAtMs` (integer): Starts at ms
+- `firstRoundDuration` (json): First round duration
 
 ## `deployment.version.stop`
 
@@ -7208,11 +7254,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `serverId` (json, required): Server id
-- `projectSourceId` (json, required): Project source id
-- `brokerCredential` (json): Broker credential
-- `clientId` (json): Client id
-- `grantClose` (json): Grant close
+- `serverId` (text, required): Server id
+- `projectSourceId` (text, required): Project source id
+- `brokerCredential` (json, required): Broker credential
+- `clientId` (text): Client id
 
 ## `deployments.cancel`
 
@@ -7307,6 +7352,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `retryDeploymentId` (json): Retry deployment id
 - `brokerReview` (json): Broker review
 - `hostedReview` (json): Hosted review
+- `pushApproval` (json): Push approval
 
 ## `deployments.domains.add`
 
@@ -7582,6 +7628,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `input.detail` (json): Detail
 - `input.savedEvidence` (json): Saved evidence
 - `input.withinMs` (json): Within ms
+- `admissionOnly` (boolean): Admission only
 
 ## `deployments.environments.controller.set`
 
@@ -9041,7 +9088,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `discussion.access.grants.set`
 
-**Share a discussion** — Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.
+**Share Discussion** — Set an explicit resource grant using the shared PrincipalRef and view/edit/admin policy. Source grants remain separate.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -9360,6 +9407,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `attachmentSources` (json): Attachment sources
 - `localId` (json): Local id
 - `reviewedAudience` (json): Reviewed audience
+- `returnedEdition` (json): Returned edition
+- `guestPassOnSource` (json): Guest pass on source
 - `replyTarget` (json): Reply target
 
 ## `discussion.read`
@@ -9382,6 +9431,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `afterSeq` (integer): After sequence
 - `limit` (integer): Page size
 - `throughSeq` (json): Through seq
+- `askedRequestFields` (json): Asked request fields
 
 ## `discussion.read_state.set`
 
@@ -9432,6 +9482,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `localId` (text): Durable message identity for retry
 - `attachmentSources` (json): Attachment sources
 - `reviewedAudience` (json): Reviewed audience
+- `returnedEdition` (json): Returned edition
+- `guestPassOnSource` (json): Guest pass on source
 - `mentionedAccountIds` (json): Mentioned account ids
 - `mentionedSessionIds` (json): Mentioned session ids
 
@@ -9451,7 +9503,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `discussion.second_opinion.start`
 
-**Get a second opinion** — Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. The source is an answer of an Agent in a Session, or a passage in a Doc; a message of a person cannot be the source. For an answer, messageId is the id of its item in session.transcript.get with the role assistant. A reviewer that starts a new Session also needs participantSlotId, an id you make up. retry holds three different ids you make up; keep all these ids when you repeat the call, so nothing is asked twice. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.
+**Get a second opinion** — Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. The preview shares nothing. To Ask, send the same input with intent ask and the returned preview as confirmedPreview. The source is an answer of an Agent in a Session, or a passage in a Doc; a message of a person cannot be the source. For an answer, messageId is the id of its item in session.transcript.get with the role assistant. A reviewer that starts a new Session also needs participantSlotId, an id you make up. retry holds three different ids you make up; keep all these ids when you repeat the call, so nothing is asked twice. Several reviewers answer through the Fresh opinions Workflow when project names the computer and folder it runs in; without project, the question itself asks each of them.
 
 - Safety: `danger`; side effect: `danger`.
 - Approval: `optional` result; `deferred` flow.
@@ -9589,7 +9641,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.action`
 
-**Apply execution run action** — Apply an action to one execution run in the selected scope. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
+**Apply execution run action** — Apply an action to one execution run in the selected scope. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session. Send a Run's result to another Session of the same person: actionId execution.run.handover, input recipientSessionId and expectedRecipientSessionId (at first the Session that started the Run).
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -9714,7 +9766,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.send`
 
-**Send to execution run** — Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. Recover an attached Run in recoverable_with_input with its exact Session and Run IDs, resume=true, and a fresh localInputId. Use session.message.send with a Run recipient for ordinary attached input.
+**Send to execution run** — Send to a detached Run or continue a promoted Side Question with its Session ID and resume=true. To give a finished helper Run more work, send its Session and Run IDs, the message and resume=true: it goes on with what it already knows. Use session.message.send with a Run recipient for ordinary attached input.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -9727,7 +9779,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `runId` (select, required): Run id
 - `message` (textarea, required): Message
-- `resume` (boolean): Resume if needed
+- `resume` (boolean): Resume if needed — true is required for a finished Run.
 - `localInputId` (text): Local input id
 - `resultContract` (json): Result contract
 - `structuredInput` (json): Structured input
@@ -9735,7 +9787,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `execution.run.start`
 
-**Start execution run** — Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget and put the task in instructions. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
+**Start execution run** — Start a Run: a helper that does one bounded task and returns its result. For an ordinary task take the example, choose the Agent in backendTarget, put the task in instructions and name it in display.title in two to four words, so that people can tell helpers apart. To choose a model, configuration or account, resolve the options with draftInput.backendTargetKey set to the chosen Agent’s option.value, then pass the matching backendTarget object here. waitForCompletion:true waits for the result; waitTimeoutSeconds only ends the waiting, it never stops, retries or starts the Run. A nonempty sessionId selects that exact authorized Session. Omitting sessionId inherits the current Action Session, or selects detached scope when none exists. sessionId:null selects detached scope even inside a current Session.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -9748,10 +9800,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (select): Session id — Use a nonempty value for an exact authorized Session. Omit it to inherit the current Action Session, or to select detached scope when no current Session exists. Set null to select detached scope even inside a current Session.
 - `intent` (select, required): Intent — Choose the purpose and its accepted retentionPolicy, runClass and ioMode together. Delegate covers ordinary bounded child work; Voice serves ongoing conversations. To review code use review.start instead: it keeps the findings as a Review.
 - `presetId` (text): Preset ID
-- `backendTarget` (textarea): Backend target (json) — Required unless supplied by the Preset.
+- `backendTarget` (textarea): Agent target — Required unless supplied by the Preset.
 - `crewRowId` (text): Crew row in the attached Session
 - `instructions` (textarea): Instructions
-- `permissionMode` (select): Permission intent — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
+- `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `retentionPolicy` (text, required): Retention policy
 - `runClass` (text, required): Run class
 - `ioMode` (text, required): IO mode
@@ -9759,13 +9811,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `waitTimeoutSeconds` (text): Wait timeout seconds — Optional observation deadline; requires waitForCompletion=true and never stops the run.
 - `initialContextMode` (text): Initial context mode
 - `modelId` (text): Model id — Optional explicit model for the run backend. Assign the model option.value string, not the &#123;value,label&#125; choice object or a stamped Session snapshot. Attached omission inherits the applied parent choice; independent starts use defaults. A model named alone stays on the Provider its caller runs on; name another Provider with providerConnectionId beside it, or both in modelSelection &#123;agentTargetKey, providerConnectionId, modelId&#125;.
-- `configOptions` (json): Config options (e.g. reasoning effort) — Optional scalar overrides keyed by config-option ids, e.g. &#123;"reasoning_effort":"high"&#125;. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.
-- `connectedServices` (textarea): Connected services (json) — Optional connected-services selection for the run backend. Accepts "native", a per-service string ("&lt;service&gt;" for its saved Account default, "&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `configOptions` (json): Configuration — Optional scalar overrides keyed by config-option ids, e.g. &#123;"reasoning_effort":"high"&#125;. Supply draftInput.modelId for model-scoped choices. Config-option choices name ids; read agents.config_options.list with modelId for their value choices. These are not stamped Session configuration fields. Merged into sessionConfigOptionOverrides at the boundary; a conflict fails with invalid_parameters.
+- `connectedServices` (textarea): Connected services — Optional connected-services selection for the run backend. Accepts "native", a per-service string ("&lt;service&gt;" for its saved Account default, "&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object. Attached omission inherits the parent choice; independent starts use Account defaults. Enumerate valid selections via the shared session-spawn options source.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
 - `allowedTools` (text_list): Allowed tools
 - `unlistedTools` (select): Unlisted tools
 - `sharedWorkspacePlacement` (json): Shared workspace placement
+- `poolWorkerStart` (json): Pool worker start
 - `kind` (select): Kind
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
@@ -11689,8 +11742,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `clientSecret` (secret, required): Client secret
 - `owner` (json): Owner
-- `displayName` (text, required): Display name
+- `displayName` (json, required): Display name
 - `config` (json, required): Config
+- `id` (json): Id
+- `brokerCredential` (json): Broker credential
 
 ## `identity.providers.disable`
 
@@ -11786,8 +11841,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `clientSecret` (secret, required): Client secret
 - `owner` (json): Owner
-- `id` (text, required): Id
-- `expectedRevision` (integer, required): Expected revision
+- `id` (json, required): Id
+- `expectedRevision` (json, required): Expected revision
+- `brokerCredential` (json): Broker credential
 
 ## `identity.providers.test.consume`
 
@@ -11839,6 +11895,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `displayName` (text): Display name
 - `config` (json): Config
+- `brokerCredential` (json): Broker credential
 
 ## `identity.providers.validate`
 
@@ -11859,7 +11916,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `inbox.get`
 
-**Read Inbox** — Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Never opens Inbox.
+**Read Inbox** — Read the canonical Inbox for the invoking Home and own Account. Without a mounted app, the default snapshot reads owned notices and reports unavailable sources as partial. Set projection to automation_attention to page through Automation occurrences needing attention, even without a mounted Inbox or a linked Workflow Run. Set projection to decisions to read open and settled decisions for the step’s exact Sessions, including Bots’ Sessions. Home checks access to each for this Account. Never opens Inbox.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -11869,9 +11926,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `projection` (text): Source projection (automation_attention)
+- `projection` (text): Source projection (automation_attention or decisions)
+- `sources` (json): Sessions and Bots whose decisions are read
 - `cursor` (text): Next Automation attention page cursor
-- `clientId` (text): Client id
+- `clientId` (json): Client id
 
 ## `inbox.mark_all_read`
 
@@ -11902,6 +11960,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `artifactId` (text, required): Notice id
 - `operation` (text): Operation
+- `reason` (text): Reason
 - `expectedRevision` (json): Displayed notice revision
 
 ## `inbox.notice.reminder.set`
@@ -12626,7 +12685,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `principal` (json, required): Person, Team or group
 - `level` (select, required): Access
 - `accessClass` (select): Account access
-- `restrictSelf` (boolean): Restrict self
+- `restrictSelf` (boolean): Restricted for me
 
 ## `machines.access.grants.list`
 
@@ -13679,6 +13738,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `window` (json): Maintenance window
 - `grants` (json, required): What runs automatically
 - `includeServiceRestart` (boolean): Include service restart
+- `repairPermission` (json): Repair permission
 
 ## `machines.managed.acquire`
 
@@ -13700,6 +13760,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `agentStart` (json): Agent startup
 - `reviewedFacts` (json): Reviewed configuration facts
 - `creationScopeRetention` (json): Creation scope retention
+- `oneOffSetupContent` (json): One off setup content
 - `presetContentOverride` (json): Preset content override
 - `reuse` (json): Reuse
 - `homeFunding` (json): Home funding
@@ -13843,6 +13904,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `afterMs` (number): Idle delay (milliseconds)
 - `providerInventory` (json): Provider computer with no Happier record
 - `reviewedDependencies` (boolean, required): Dependencies reviewed
+- `brokerJob` (json): Broker job
 
 ## `machines.managed.exec`
 
@@ -14170,7 +14232,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `workspace` (json): Workspace
 - `memoryDemand` (json): Memory demand
 - `repository` (json): Repository
+- `startOrigin` (json): Start origin
 - `localRepositoryMachineIds` (json): Local repository machine ids
+- `allowedMachineIds` (json): Allowed machine ids
 
 ## `machines.pools.update`
 
@@ -16114,6 +16178,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionRef` (json): Session ref
 - `expectedMetadataRevision` (json): Expected metadata revision
 - `reviewedTarget` (json): Reviewed target
+- `expectedMemoryScope` (json): Expected memory scope
 - `scope` (json): Scope
 - `projectRef` (json): Project ref
 
@@ -18534,6 +18599,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `choice` (json): Execution placement
 - `expectedEffectDigest` (text): Reviewed Script effect — Optional freshness precondition for this exact Script effect. Omit unless you have its reviewed Script digest; a setup or projects.prepare digest is a different value. This field does not grant approval.
 - `memoryDemand` (json): Memory demand
+- `scriptInput` (json): Script input
 - `environmentBindings` (json): Environment bindings
 - `successExitCodes` (json): Success exit codes
 - `report` (json): Report
@@ -18629,7 +18695,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `projects.setup.set`
 
-**Change Project setup** — Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.
+**Change Project setup** — Accept or detach one reviewed Shared setup, edit private setup overrides, or add variable names with &#123;"kind":"addVariableNames","names":["BUILD_KEY"]&#125;. New declarations are optional secrets. Inherited declarations keep their kind and requirement status. Keeps personal bindings. Approval grants no execution consent.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -19980,6 +20046,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `keys` (json): Installed item keys
 - `environments` (json): App environments — Use the exact app environment demands from the installed catalog when kind is app.
 - `source` (json): Source
+- `copies` (json): Copies
 
 ## `relay.access.configure`
 
@@ -20895,10 +20962,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `reviewId` (text): Review — Apply accepted persisted findings from this Review.
 - `commentIds` (json): Selected comments — Canonical comment ids within the Review. Omit to apply all accepted findings; an empty selection applies none.
 - `reviews` (json): Reviewed findings — Historical Run identities and findings, instead of a Review id. Current acceptance and revisions are read before sending.
+- `roundOrdinal` (json): Round ordinal
+- `task` (json): Task
+- `skipIfNoAcceptedFindings` (json): Skip if no accepted findings
 - `text` (json): Text
+- `creationKey` (json): Creation key
 - `executionTarget` (json): Execution target
 - `directory` (json): Directory
-- `roundOrdinal` (json): Round ordinal
 - `workUnchanged` (json): Work unchanged
 - `retryReviewers` (json): Retry reviewers
 - `correctionCommentIds` (json): Correction comment ids
@@ -20977,6 +21047,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `reviewId` (text, required): Review
 - `roundOrdinal` (integer): Round ordinal
+- `includeRoundEvidence` (boolean): Include round evidence
 - `includeContentArtifact` (boolean): Include content artifact
 - `includeHeaderArtifact` (boolean): Include header artifact
 - `knownContentArtifactTag` (text): Known content artifact tag
@@ -21045,6 +21116,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `runId` (json): Run id
 - `costConsent` (json): Cost consent
 - `continuedReviewId` (json): Continued review id
+- `tryItScope` (json): Try it scope
 - `reviewerIds` (json): Reviewer ids
 - `reviewers` (json): Reviewers
 - `sessionId` (json): Session id
@@ -21135,6 +21207,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `base.kind` (select, required): Compare with — What the changes are compared with.
 - `base.baseBranch` (text): Base branch — The branch the changes are compared with.
 - `base.baseCommit` (text): Base commit — The commit the changes are compared with.
+- `then` (select): Then
+- `automaticFixRounds` (integer): Automatic fix rounds
 - `inlineThreshold` (select): Inline threshold
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
@@ -21145,13 +21219,12 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cwd` (text): Cwd
 - `steps` (json): Steps
 - `habitTryIt` (json): Habit try it
-- `then` (select): Then
-- `automaticFixRounds` (integer): Automatic fix rounds
 - `reviewRound` (json): Review round
 - `reviewReviewerId` (text): Review reviewer id
 - `reviewRoundSettlement` (select): Review round settlement
 - `newRoundCostConsent` (json): New round cost consent
 - `subject` (json): Subject
+- `owningTask` (json): Owning task
 - `scope` (json): Scope
 - `sourceSession` (json): Source session
 - `originRunId` (text): Origin run id
@@ -21170,6 +21243,41 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `capabilitySelection` (json): Capability selection
 - `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
 - `teamCredentialSessionBindingConsent` (json): Team credential session binding consent
+
+## `review.tryIt.compare.get`
+
+**Read Review comparison** — Read the tester’s paired before and after moments.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+**Input guidance**
+
+- `reviewId` (text, required): Review id
+- `roundOrdinal` (integer, required): Round ordinal
+- `reviewerId` (text, required): Reviewer id
+
+## `review.tryIt.compare.start`
+
+**Start Review comparison** — Replay the tester’s captured steps against the supplied base address.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+**Input guidance**
+
+- `reviewId` (text, required): Review id
+- `roundOrdinal` (integer, required): Round ordinal
+- `reviewerId` (text, required): Reviewer id
+- `baseUrl` (url, required): Base url
+- `machineId` (text): Machine id
+- `cwd` (text): Cwd
 
 ## `review.walkthrough`
 
@@ -21377,6 +21485,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeHistory` (boolean): Include history
 - `cursor` (text): Cursor
 - `limit` (integer): Limit
+- `includeTaskLink` (boolean): Include task link
 - `checkerShare` (json): Checker share
 
 ## `reviews.comments.redact`
@@ -21447,6 +21556,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `disposition` (select, required): Disposition
 - `reason` (text): Reason
 - `suggestionReason` (json): Suggestion reason
+- `check` (json): Check
 - `clientMutationId` (text, required): Client mutation id
 - `authorDeviceId` (text): Author device id
 - `clientLamport` (integer): Client lamport
@@ -21926,6 +22036,29 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `preparedTreeOid` (text): Prepared tree oid
 - `expectedIndexTreeOid` (text): Expected index tree oid
 - `acceptedHookTreeOid` (text): Accepted hook tree oid
+- `workspace` (json): Workspace
+
+## `scm.commit.createForFiles`
+
+**Commit files to the current branch** — Write the reviewed file contents and commit exactly those files to the current branch.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `cwd` (text): Repository directory
+- `baseCommit` (text): Base commit
+- `baseBranch` (text): Base branch
+- `title` (text): Commit message
+- `files` (json): Files
+- `gitIdentity` (json): Git identity
+- `gitIdentityOfTurn` (json): Git identity of turn
+- `backendPreference` (json): Backend preference
+- `outcomeVersion` (number): Outcome version
 - `workspace` (json): Workspace
 
 ## `scm.commit.resolveOutcome`
@@ -22596,6 +22729,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `outcomeVersion` (number): Outcome version
 - `revisionRange` (json): Revision range
 - `revisionRangeFromRef` (json): Revision range from ref
+- `sessionId` (select): Session id
 
 ## `scm.pullRequest.checkout`
 
@@ -22686,6 +22820,30 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backendPreference` (json): Backend preference
 - `outcomeVersion` (number): Outcome version
 - `includeTemplate` (boolean): Include template
+
+## `scm.pullRequest.openForFiles`
+
+**Open pull request for files** — Commit the supplied files on a new branch and open a pull request. Use a partial result to continue.
+
+- Safety: `danger`; side effect: `external`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `cwd` (text): Repository directory
+- `baseCommit` (text): Base commit
+- `baseBranch` (text): Base branch
+- `branchName` (text): New branch
+- `title` (text): Commit or pull request title
+- `files` (json): Files to commit
+- `continuation` (json): Previous partial result
+- `gitIdentity` (json): Git identity
+- `gitIdentityOfTurn` (json): Git identity of turn
+- `backendPreference` (json): Backend preference
+- `outcomeVersion` (number): Outcome version
 
 ## `scm.pullRequest.openOrReuse`
 
@@ -23010,6 +23168,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `displayName` (text, required): Workspace label
 - `sourceTip` (json, required): Provider-authorized source tip
 - `verification` (json): Already-prepared path verification
+- `targetRepository` (json): Target repository
 - `connectedAccount` (json): Connected account
 
 ## `scm.stash.apply`
@@ -23721,6 +23880,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `groupGrants` (text_list): Group grants
 - `keyEnvelopes` (json): Key envelopes
 - `termsAcceptance` (json): Terms acceptance
+- `brokerCredentialTransfer` (json): Broker credential transfer
 
 ## `secrets.shared.delete`
 
@@ -24176,7 +24336,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionId` (text, required): Session id
 - `serverId` (text, required): Home id
 - `expectedMetadataRevision` (number, required): Reviewed metadata revision
-- `approvalProfileId` (json, required): Approval profile id, or null to detach
+- `approvalProfileId` (json): Approval profile id, or null to detach
+- `approvalInvolvement` (text): Approval involvement
 
 ## `session.approval_reviewer.set`
 
@@ -24346,6 +24507,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedBot` (json): Expected Bot marker — Use &#123;kind:"bot"&#125; for Pause or Resume so a demoted Session stays a regular Session.
 - `pausedAt` (json): Pause time — Unix timestamp in milliseconds to pause new work, null to resume, or omit when only editing the Bot marker.
 - `settings` (json): Settings
+- `expectedMetadataRevision` (integer): Expected metadata revision
 
 ## `session.capabilities.get`
 
@@ -24399,6 +24561,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backupMode` (select, required): Backup mode
 - `expectedStartRef` (text, required): Expected start ref
 - `expectedFinalRef` (text, required): Expected final ref
+- `includeUnattributedChanges` (boolean): Include unattributed changes
 - `codeOnlyTranscriptDivergenceConfirmed` (boolean): Code only transcript divergence confirmed
 
 ## `session.compact`
@@ -24916,7 +25079,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.goal.set`
 
-**Set Session goal** — Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start.
+**Set Session goal** — Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. For a qualitative condition answered by a Review, use proof "independent" and conditions[].source &#123; kind: "review", round: &#123; reviewId, roundOrdinal &#125; &#125;.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `none` result; `deferred` flow.
@@ -25229,7 +25392,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.message.send`
 
-**Send a message to a Session** — Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. When the person names a Session, look up its sessionId in the Session list first. For an unnamed follow-up, omit it. Voice sends only what the person wants a Session to hear or do. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.
+**Send a message to a Session** — Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. When the person names a Session, look up its sessionId in the Session list first. For an unnamed follow-up, omit it. Voice sends only what the person wants a Session to hear or do. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Use Steer now (requestedAction: &#123;v: 1, kind: "steer_now"&#125;) when the receiving Session would otherwise do wrong or useless work in the next few minutes. Between Sessions this starts a resting Session promptly. On a working Session, ordinary delivery rules and receiver mutes still apply. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -25351,7 +25514,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.needs_you.raise`
 
-**Ask the user** — Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send.
+**Ask the user** — Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send. To ask for a key, token or password, set projectSecret and ask from a Session in the Project where the work will run; never ask anybody to write a value into the chat or an answer.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -25367,12 +25530,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `title` (text): Title
 - `questions` (json): Questions — A question needs an answer unless you set required: false. Set picture on a choice or question, or page on a question. Use &#123; artifactId, bodyVersion, description &#125; with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.
 - `assumption` (text): Continue-mode assumption
+- `task` (json): Task — The Task the question is about: &#123; taskId, ownerAccountId &#125;. Leave ownerAccountId out for a Task of the Account this Session works for.
+- `projectSecret` (json): Key for the Project — One choice where the person adds the secret this Project asks for by name: &#123; name, choiceId &#125;. Use exactly one singleChoice question with at least two choices, without allowCustom, allowNote, isSecret or questionKind. Name what the key is for in that choice’s label and what needs it in its description. Declare the name first with projects.setup.set and intent &#123;"kind":"addVariableNames","names":[name]&#125;, which the person confirms and which reports names that are already there; a key for an undeclared name reaches nobody. Sessions started later get the key, this one doesn’t. An answer is no proof that the key was added or works.
 - `recommendation` (text): Recommendation
 - `reason` (text): Reason
 - `lasting` (boolean): Lasting decision
 - `requestId` (text): Request to withdraw
 - `withdraw` (text): Withdrawal reason
 - `questionKind` (json): Question kind
+- `proposal` (json): Proposal
 
 ## `session.notes.set`
 
@@ -25827,6 +25993,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `applyTiming` (select): Apply timing
 - `clientId` (text): Client id
 
+## `session.plan.offer`
+
+**Offer a plan** — Show or update the plan in your own Session. Use wait when the person or setting asks you to wait. Use continue for very large work when you can go ahead with parts that are right either way. For a step with smaller planned parts, list their names in plan.tasks[].parts. List parts already begun separately, with their titles and the plan Task IDs where applicable. Set plan.trackerDestination to the configured tracker address only if the person asked to track the job there. Publishing creates no Tasks.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `agent`, `api`.
+
+**Input guidance**
+
+- `mode` (select): Mode
+- `plan` (json): Plan
+- `begunParts` (json): Begun parts
+- `sessionId` (select): Session id
+
 ## `session.public_link.create`
 
 **Create Session public link** — No additional description is published.
@@ -25845,6 +26028,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `maxUses` (integer): Max uses
 - `isConsentRequired` (boolean): Is consent required
 - `networkOff` (boolean): Network off
+- `updateSettings` (json): Update settings — Edit the existing link in place. Omit a limit to keep it and pass null to clear it.
 - `clientId` (text): Client id
 
 ## `session.public_link.get`
@@ -26180,14 +26364,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `machineSetupPlanInput` (json): Machine software setup — Install the selected software on this Machine before starting the Agent. This spawn approval includes setup.
 - `organizationPlacement` (json): Organization placement
 - `agentTarget` (json): Agent target — Copy the selected catalog row's complete agentTarget. A configured Agent uses &#123;kind:"agent",identity:&#123;pluginId,localId&#125;,definitionId&#125;; definitionId belongs beside identity.
-- `modelSelection` (json): Model selection — Native model options carry a model id in option.value. Use &#123;v:1,ref:&#123;agentTargetKey,providerConnectionId:null,modelId:option.value&#125;,updatedAt:&lt;milliseconds&gt;&#125;, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.
+- `modelSelection` (json): Model — Native model options carry a model id in option.value. Use &#123;v:1,ref:&#123;agentTargetKey,providerConnectionId:null,modelId:option.value&#125;,updatedAt:&lt;milliseconds&gt;&#125;, with the selected Agent target key. Provider catalog choices retain their structured ref. A Connected Account profile is not a providerConnectionId.
 - `title` (text): Title
 - `permissionMode` (text): Permission mode — Canonical intent: default, read-only, safe-yolo, yolo, plan. Use "read-only" for reading and planning; some agents can still make edits.
 - `allowedTools` (json): Allowed tool rules
 - `unlistedTools` (select): Unlisted tools
 - `agentModeId` (text): Agent mode
 - `configuration` (json): Configuration — Optional full snapshot: &#123;mode:&#123;value:null,updatedAtMs:0&#125;,model:&#123;value:null,updatedAtMs:0&#125;,permissionIntent:&#123;value:null,updatedAtMs:0&#125;,options:&#123;&#125;&#125;. Set model.value to a model-id string or null, permissionIntent.value to a canonical intent or null, and options[option.value] to &#123;value:&lt;scalar&gt;,updatedAtMs:&lt;milliseconds&gt;&#125;. For model-scoped choices, first supply draftInput.modelSelection or draftInput.configuration.model; without a selected model the inventory contains only session-wide options. Config-option choices name option ids, not snapshots or selected values; read agents.config_options.list with modelId for their value choices. Omit configuration when no override is needed. For Cloud, use no Project file transfer and supply a first text message. For a fresh Session set configuration.providerEnvironment and pass the selection declared by the Agent. For Agents that accept a saved environment ID, put it in configuration.providerEnvironment.selection.savedEnvironmentId. To continue a known conversation set configuration.providerSessionResume with kind "provider_session.v1", source "cloud" and the exact providerSessionId. Use a managed directory for explicit environments and continuation. Use an empty providerEnvironment only when the Agent declares a default and follow its checkout requirements.
-- `profileId` (text): Profile id
+- `profileId` (select): Preset
 - `crewRowId` (text): Crew row id — With crewId, start one row of that saved Crew as a standalone Session. With a lead Session, start from its current roster. A person supplies manager.sessionId for the roster path.
 - `connectedServices` (json): Connected services — From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; &#123;v:2,bindingsByServiceId:&#123;&#125;&#125; requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.
 - `useOwnAccountForPurpose` (json): Use my own account for this start — Pass the qualified purpose from a saved Team account refusal. This start uses the requester’s personal Connected Account for that purpose without editing the saved choice.
@@ -26199,6 +26383,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `initialInput.text` (textarea): Initial message
 - `initialInput.attachments` (json): Initial attachments
 - `agentSessionStartupInstructionsV1` (json): Startup instructions
+- `startSettings` (json): Start settings
 - `placementOrigin` (json): Placement origin
 - `projectContext` (json): Project context
 - `roleId` (json): Role id
@@ -26212,6 +26397,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `crewId` (text): Crew id
 - `keepRunningAsBot` (boolean): Keep running as bot
 - `agentArgs` (text_list): Agent args
+- `poolWorkerStart` (json): Pool worker start
 - `profileRevision` (json): Profile revision
 - `recordAssociationKey` (text): Record association key
 - `isolationOverride` (text): Isolation override
@@ -26231,11 +26417,13 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `initialVoiceConversation` (json): Initial voice conversation
 - `sourceContext` (json): Source context
 - `environmentVariables` (json): Environment variables
+- `reviewHandover` (json): Review handover
 - `discussionPlacementFallback` (json): Discussion placement fallback
 - `spokenModelName` (text): Spoken model name
 - `spokenAgentName` (json): Spoken agent name
 - `modelSelectionInput` (json): Model selection input
 - `connectedServicesAuthIntent` (json): Connected services auth intent
+- `fixCheckout` (select): Fix checkout
 
 ## `session.status.clear`
 
@@ -26756,6 +26944,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (text): Cursor
 - `direction` (select): Direction — Page away from the cursor: before reads older items (the default), after reads newer ones.
 - `maxCharsPerMessage` (text): Message truncation chars — Optional per-message truncation budget. Omit or pass null for full message text.
+- `localId` (text): Local id
 - `projection` (text): Projection
 - `scope` (select): Scope
 - `sidechainId` (json): Sidechain id
@@ -26812,6 +27001,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `deliverables` (json): Deliverables
 - `deviations` (text): Deviations
 - `nextStep` (text): Next step
+- `appFeature` (json): App feature
 - `reportsOccurrence` (json): Reports occurrence
 
 ## `session.usageLimit.checkNow`
@@ -26905,6 +27095,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `disposition` (select): Instead of answering
 - `handover` (json): Handover
 - `handoverLocalId` (text): Handover local id
+- `answerConsentOutcome` (select): Answer consent outcome
 - `updatedPermissions` (json): Updated permissions
 
 ## `session.user_action.remote.answer`
@@ -27222,6 +27413,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `profileId` (text): Profile id
 - `sessionPlacement` (json): Session placement
 - `capabilitySelection` (json): Capability selection
+- `outgoingAction` (json): Outgoing action
+- `startAgentTarget` (json): Start agent target
 
 ## `sessions.spawn.connected_services.list`
 
@@ -28021,7 +28214,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `subagents.delegate.start`
 
-**Hand off a task** — Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each.
+**Hand off a task** — Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each. Use workspaceChoice with shared_new_worktree for the first helper and reuse_shared_worktree with that Run’s ID as producerRunId for later helpers in this Session.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -28032,17 +28225,17 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Input guidance**
 
 - `crewRowId` (text): Crew row in the attached Session
-- `launchProfileId` (select): Launch profile id
-- `backendTargetKeys` (multiselect): Agents — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
+- `launchProfileId` (select): Preset
+- `backendTargetKeys` (multiselect): Agent — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
 - `instructions` (textarea, required): Instructions — The task, with everything the helper needs to know.
 - `permissionMode` (select): Permission mode — Permission intent. Preferred values: read_only | default | auto | yolo. Compatible aliases are accepted. read_only is for reading and planning; some agents can still make edits. auto edits files without asking; some agents also run riskier commands without asking.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Requires one Agent backend target.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
-- `configOptions` (json): Config options (e.g. reasoning effort) — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
-- `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
-- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `configOptions` (json): Configuration — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
+- `connectedServices` (json): Connected services — Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:&lt;serviceId&gt;:profile:&lt;id&gt;". An exact connectedServicesByBackendTargetKey entry overrides it.
+- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.
 - `roleId` (text): Role id
 - `sessionId` (select): Session id
 - `approvalProfileId` (json): Approval profile id
@@ -28055,6 +28248,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sessionConfigOptionOverrides` (json): Session config option overrides
 - `display` (json): Display
 - `workspaceChoice` (json): Workspace choice
+- `taskId` (text): Task id
 
 ## `subagents.plan.start`
 
@@ -28068,16 +28262,16 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `backendTargetKeys` (multiselect, required): Agents — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
+- `backendTargetKeys` (multiselect, required): Agent — The Agent that does the work, one for each start. For several at once, start several, or use your own subagents.
 - `instructions` (textarea, required): Instructions — What you want the planner(s) to do.
 - `permissionMode` (select): Permission mode — For reading and planning. Some agents can still make edits.
 - `modelId` (text): Model id — Optional explicit model applied to every started run. Omit to inherit the applied parent choice for an attached child; independent starts use defaults.
 - `teamCredentialModel` (json): Team credential model (json) — Optional exact Team credential resource/model selection from the recipient-safe Team catalog. Mutually exclusive with modelSelection.
 - `workspaceWrites` (select): Workspace writes
 - `secretReferenceOverlay` (json): Saved Secret overrides (json) — Optional value-free Saved Secret references for this launch only. Values are resolved by the exact daemon and the selected Profile is not changed.
-- `configOptions` (json): Config options (e.g. reasoning effort) — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
-- `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Use "native" to suppress connected accounts. An exact connectedServicesByBackendTargetKey entry overrides it.
-- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional connected-services selection per backend target key. Accepts "native", a per-service string ("&lt;service&gt;:group:&lt;id&gt;", "&lt;service&gt;:&lt;profileId&gt;", "&lt;service&gt;:native"), an array, or the full object; omitted targets use the blanket selection, attached inheritance, or independent Account defaults. Enumerate valid selections via the shared session-spawn options source.
+- `configOptions` (json): Configuration — Optional agent config-option overrides applied to every started run, e.g. &#123;"reasoning_effort":"high"&#125;. Merged canonically; a conflict with sessionConfigOptionOverrides fails.
+- `connectedServices` (json): Connected services — Optional account choice for every target. Attached omission inherits the parent choice; independent starts use Account defaults. Name a service such as "openai-codex" to use its saved default, use "native" for native sign-in, or specify an account such as "cs:&lt;serviceId&gt;:profile:&lt;id&gt;". An exact connectedServicesByBackendTargetKey entry overrides it.
+- `connectedServicesByBackendTargetKey` (textarea): Connected services per target (json) — Optional account choice keyed by the exact target. Accepts the same forms as connectedServices. An omitted entry uses the blanket selection if supplied. Otherwise, attached omission inherits the parent choice; independent starts use Account defaults.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `sessionId` (select): Session id
@@ -28182,7 +28376,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `tasks.internal.create`
 
-**Create personal Happier task** — Create a task or adopt a structured plan’s task graph in the authenticated Account.
+**Create personal Happier task** — Create a task or adopt a structured plan’s task graph in the authenticated Account. Use howTested on a Task only where it helps, for one concrete action or observation that shows the Task works. After plan acceptance and before starting a phase, ask the person for every program or key it needs. For each key, first declare its name in their private Project setup (projects.setup.set with intent.kind set to addVariableNames) so the key reaches the work, including new checkouts, without a commit. Ask with session_needs_you_raise from a Session in the Project where the work will run. Name the Task or phase in task and the key in projectSecret. Never ask for a key’s value in chat.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -28192,8 +28386,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `fields` (json, required): Task fields
+- `fields` (json): Task fields
+- `plan` (json): Plan
 - `claim` (json): Claim
+- `sessionStep` (json): Session step
+- `useTask` (json): Use task
 
 ## `tasks.internal.delete`
 
@@ -28210,6 +28407,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `scope` (json): Scope
 - `taskId` (text, required): Task id
 - `ownerAccountId` (text): Owner account id
+- `expectedVersion` (integer): Expected version
 - `expected` (json): Expected
 
 ## `tasks.internal.edit`
@@ -28231,6 +28429,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `ownerAccountId` (json): Owner account id
 - `ask` (json): Ask
 - `expectedLeadSessionId` (json): Expected lead session id
+- `trackerCopy` (json): Tracker copy
 
 ## `tasks.internal.grants`
 
@@ -28297,6 +28496,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `selection` (json): Selection
 - `parent` (json): Parent
 - `descendantsOf` (json): Descendants of
+- `includeAutomationReadiness` (boolean): Include automation readiness
+- `includeStartAdmissions` (boolean): Include start admissions
 - `admitStarts` (json): Admit starts
 
 ## `tasks.internal.prepare`
@@ -28330,6 +28531,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `taskId` (text, required): Task id
 - `ownerAccountId` (text): Owner account id
 - `preview` (json): Preview
+- `sharePreview` (boolean): Share preview
+- `start` (json): Start
 
 ## `tasks.internal.reorder`
 
@@ -28367,7 +28570,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `tasks.internal.share`
 
-**Share Happier task** — Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.
+**Share Task** — Grant explicit task access, including notes, links and stored linked Session titles. Sharing grants no access to the linked resources.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -28401,6 +28604,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `state` (select, required): State
 - `claim` (json): Claim operation
 - `ownerAccountId` (text): Owner account id
+- `start` (json): Start
+- `requestChanges` (boolean): Request changes
 
 ## `tasks.internal.unshare`
 
@@ -28418,6 +28623,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `taskId` (text, required): Task id
 - `ownerAccountId` (text): Owner account id
 - `principal` (json, required): Principal
+- `preserveResponsibleOrAskedPieces` (boolean): Preserve responsible or asked pieces
 
 ## `teams.archive`
 
@@ -28613,6 +28819,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeProviderPolicy` (boolean): Include provider policy
 - `includeOperatorDetails` (boolean): Include operator details
 - `includePayerSpendLimits` (boolean): Include payer spend limits
+- `withdrawal` (json): Withdrawal
+- `removeWithoutBrokerWithdrawal` (boolean): Remove without broker withdrawal
 - `includeMemberOverrides` (boolean): Include member overrides
 
 ## `teams.compute.providers.set`
@@ -30111,6 +30319,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `managedSettings` (json): Member setting choices
 - `managedFixedSetting` (json): Team requirement
 - `v` (number): V
+- `requiredReviewerAccountIds` (text_list): Required reviewer account ids
 - `userBrowserExtension` (select): User browser extension
 - `previousAuthenticationPolicy` (json): Previous authentication policy
 - `authenticationPolicy.v` (number): V
@@ -32004,7 +32213,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backendTargetKeys` (multiselect, required): Agents — Select Agent backend targets for the Happier-managed voice agent run; this is not parallelism capacity.
 - `instructions` (textarea, required): Instructions — Initial instructions for the voice agent run.
 - `workspaceWrites` (select): Workspace writes
-- `connectedServices` (json): Connected services (json) — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
+- `connectedServices` (json): Connected services — Optional blanket connected-services selection for every target. An exact connectedServicesByBackendTargetKey entry overrides it.
 - `connectedServicesByBackendTargetKey` (json): Connected services per target (json) — Optional per-target override using the exact selected backend target key.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
@@ -32066,7 +32275,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `layoutId` (text, required): New layout id — New named-layout identity within the qualified area owner.
 - `name` (text, required): Name
 - `fromSurface` (json): Copy from layout — Optional qualified area surface to copy. Omit to create an empty layout.
@@ -32084,7 +32293,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `clientId` (text): Client id
 
@@ -32100,7 +32309,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `clientId` (text): Client id
 
 ## `widgets.area.layout.rename`
@@ -32115,7 +32324,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `name` (text, required): Name
 - `clientId` (text): Client id
@@ -32132,7 +32341,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `position` (json, required): Layout position — Current sibling anchorId with placement before or after. A null anchor selects the start or end.
 - `clientId` (text): Client id
@@ -32149,7 +32358,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `expectedRevision` (json, required): Current layout revision — Use the exact revision returned by the current layout read, or null for a missing layout. Intervening edits refuse the change.
 - `clientId` (text): Client id
 
@@ -32165,7 +32374,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `clientId` (text): Client id
 
 ## `widgets.area.layout.undo`
@@ -32195,7 +32404,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `boundSession` (select): Widget Session — Optional Home-qualified Session supplying widget discovery context. Selecting it grants no access.
 - `clientId` (text): Client id
 
@@ -32203,7 +32412,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Create widget** — Read or author a reusable Account widget through the existing mode-aware Artifact owner.
 
-- Safety: `safe`; side effect: `write`.
+- Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
@@ -32234,7 +32443,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Duplicate one of your widgets** — Read or author a reusable Account widget through the existing mode-aware Artifact owner.
 
-- Safety: `safe`; side effect: `write`.
+- Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
@@ -32415,7 +32624,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `group` (json, required): Configured group copy — Complete group with fresh group and child ids, child widgets, width, frame and divider options.
 - `toIndex` (integer): Insertion index — Zero-based widget position in the current view.
 - `expectedPages` (json): Reviewed pages — Leave out: filled in with what each referenced saved widget asks for, so that a change after the review is refused.
@@ -32433,7 +32642,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `groupId` (text, required): Group id — New group id, unique among all layout items and children.
 - `instanceIds` (text_list, required): Widgets to group — Existing widget ids from widgets.item.list. Groups cannot nest.
 - `width` (select): Group width — The selected width must fit every child widget.
@@ -32501,7 +32710,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `instance` (json, required): Configured widget — Complete v1 instance with a unique id, definition reference and bindings. A value binding must satisfy the widget’s inputSchema from widgets.catalog.list; use a picked Session, Machine or checkout exactly as action_options_resolve returns it (consumer widget, fieldPath = the input path).
 - `area` (select): Project area — For Project layouts, choose the main area or aside in the same document.
 - `size` (select): Widget size — Choose a size declared by this widget and supported by the target surface; inspect widgets.catalog.list for available sizes.
@@ -32603,7 +32812,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `clientId` (text): Client id
 
 ## `widgets.item.move`
@@ -32716,7 +32925,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Public profile layout edits stay private until reviewed Publish or Apply.
+- `surface` (json, required): Widget surface — Qualified target with serverId, accountId and owner. Public profile layouts and presets use owner:&#123;kind:"corePage",pageId:"public-profile",area:"main",layoutId&#125;. For a named area layout, include owner.layoutId; discover layouts with widgets.area.layout.list. Without owner.layoutId, a page is its first view. Public profile layout edits stay private until reviewed Publish or Apply.
 - `sessionId` (text): Target Session id — Optional assertion; must match the Session Board surface owner.
 - `itemId` (text, required): Snapshot item id
 - `title` (text, required): Snapshot title
@@ -32749,6 +32958,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `originSessionId` (text): Origin session id
 - `automationId` (text): Automation id
 - `triggerId` (text): Trigger id
+- `occurrenceKey` (text): Occurrence key
 - `includeTriggerDispositions` (boolean): Include trigger dispositions
 - `machineId` (text): Machine id
 - `includeRunDisplay` (boolean): Include run display
@@ -33206,7 +33416,24 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `includeTriggerEventValues` (boolean): Include accepted trigger values — Open only the Event fields sealed for this authorized Run. Requires the same Run content access as other inputs.
 - `runId` (text, required): Run id
 - `includeUsage` (boolean): Include usage
+- `includeEditableSteps` (boolean): Include editable steps
 - `includeDisplayMetadata` (boolean): Include display metadata
+
+## `workflow.run.handover`
+
+**Hand over a Workflow result** — Send the result of this Workflow to another Session of yours. A Workflow started by a Run cannot be handed over because it reports to that Run.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `recipientSessionId` (text, required): Recipient Session — The Session that receives the result
+- `expectedRecipientSessionId` (text, required): Current recipient Session — The Session that receives it now. At first that is the Session that started the Workflow.
+- `runId` (text, required): Run id
 
 ## `workflow.run.invocations.complete_review`
 
@@ -33227,6 +33454,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `followUp` (json): Reviewed follow-up — Optional canonical Workflow follow-up when accepting a result. Generate mode uses the held invocation instead.
 - `runId` (text, required): Run id
 - `mode` (text): Mode
+- `update` (json): Update
 
 ## `workflow.run.invocations.get`
 
@@ -33267,6 +33495,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `memberOrdinal` (text): Member ordinal
 - `lifecycles` (multiselect): Lifecycles
 - `knownProgressRevisions` (json): Known progress revisions
+- `includeDefinitionRevisions` (boolean): Include definition revisions
 
 ## `workflow.run.invocations.publish_draft`
 
@@ -33319,6 +33548,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `sourceArtifactId` (text): Saved definition source — Filter by the accepted saved definition identity; use workflow.definition.list to discover it.
 - `targetSessionId` (text): Destination Session — Filter Runs that write into this Session; this does not change their execution placement.
+- `repositoryWorkflows` (json): Repository Workflow sources — Filter membership history by repository project, branch and Workflow file.
 - `starter` (select): Started by
 - `attention` (select): Needs attention
 - `subject` (json): Subject
@@ -33333,12 +33563,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `origin` (select): Origin
 - `states` (multiselect): States
 - `originSessionId` (text): Origin session id
+- `workSessionId` (text): Work session id
 - `includeActiveWaits` (boolean): Include active waits
 - `includeAnsweredReviews` (boolean): Include answered reviews
 - `originDiscussionId` (text): Origin discussion id
 - `underSessionId` (text): Under session id
 - `automationId` (text): Automation id
 - `triggerId` (text): Trigger id
+- `occurrenceKey` (text): Occurrence key
 - `includeTriggerDispositions` (boolean): Include trigger dispositions
 - `machineId` (text): Machine id
 
@@ -33461,6 +33693,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `inputs` (json): Workflow inputs — Values keyed by declared workflow input names. Resolve input choices with action.options.resolve using a workflow consumer and the declared input name as fieldPath. Machine/workspace routing comes from Action context, not this object. Another round inherits the completed Run inputs; it never substitutes current picker defaults.
 - `executionTarget` (json): Step execution kind — Optional leaf execution kind: session or detached_run. This does not select a Machine or directory; a Session caller inherits those from its authenticated context.
 - `keepPassedTestFilms` (boolean): Keep passed test films
+- `observationComparison` (select): Observation comparison
 - `testSelection` (json): Test selection
 - `brokerRental` (json): Broker rental
 - `subject` (json): Subject
@@ -33470,11 +33703,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.sourceSavedBy` (json): Source saved by
 - `source.definition` (json): Definition
 - `source.visibleTeamId` (json): Visible team id
+- `source.frozenChildren` (json): Frozen children
 - `source.testStep` (json): Test step
 - `source.definitionId` (json): Definition id
 - `source.revision` (json): Revision
 - `source.pluginVersion` (json): Plugin version
+- `source.locatorRepairDigests` (json): Locator repair digests
 - `metadata` (json): Metadata
+- `settings` (json): Settings
+- `newSessionPlacement` (json): New session placement
 - `roleOverrides` (json): Role overrides
 - `origin` (json): Origin
 - `onComplete` (json): On complete
@@ -33494,6 +33731,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceArtifactIds` (json): Saved definition sources — Choose saved-definition summaries with recent, or triggered Workflow summaries with automationIds. These are separate strict input alternatives.
 - `automationIds` (json): Triggered Workflow sources — Use this alternative alone for triggered Workflow occurrence summaries; do not combine it with sourceArtifactIds or recent.
 - `recent` (integer, required): Recent
+
+## `workflow.run.update`
+
+**Change steps in this Run** — Change steps in this Run through the canonical workflow Action owner.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `rpc`, `api`.
+
+**Input guidance**
+
+- `runId` (text, required): Run id
+- `requestId` (text, required): Request id
+- `expectedRevision` (integer, required): Expected revision
+- `definition` (json, required): Definition
 
 ## `workflow.run.view.get`
 
@@ -33688,6 +33942,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `project` (json): Project
 - `cloudGrowth` (json): Cloud growth
 - `lifetimeSession` (json): Lifetime session
+- `fixedReadReview` (json): Fixed read review
 - `observationOnly` (json): Observation only
 - `armingCustody` (json): Arming custody
 - `termsAcceptance` (json): Terms acceptance
@@ -33695,6 +33950,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `display` (json): Display
 - `approvalProfileId` (json): Approval profile id
 - `privateProvisionArm` (json): Private provision arm
+- `brokerEventRental` (json): Broker event rental
 - `privateGscSchedule` (json): Private gsc schedule
 - `brokerGscSchedule` (json): Broker gsc schedule
 - `executionTarget` (json): Execution target
@@ -33702,12 +33958,14 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `visibleTeamId` (json): Visible team id
 - `roleOverrides` (json): Role overrides
 - `deploymentPreview` (json): Deployment preview
+- `repeatResult` (json): Repeat result
 - `settings` (json): Settings
 - `trigger` (json, required): Trigger
 - `managedGithubRepositoryId` (json): Managed github repository id
 - `deployment` (json): Deployment
 - `deploymentEnvironment` (json): Deployment environment
 - `actionApproval` (json): Action approval
+- `spendingLimit` (json): Spending limit
 - `intervalStartsAt` (json): Interval starts at
 - `cloudDataView` (json): Cloud data view
 - `hostedDeliverySelection` (json): Hosted delivery selection
@@ -33742,6 +34000,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `backupFreshness` (json): Backup freshness
 - `deploymentBackupEnvironment` (json): Deployment backup environment
 - `healthSource` (json): Health source
+- `fixedReadReview` (json): Fixed read review
 - `automationIds` (json): Automation ids
 - `lifetimeSession` (json): Lifetime session
 - `dataViewReview` (json): Data view review
@@ -33814,6 +34073,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger
 - `patch` (json, required): Changes — For a reviewed legacy conversion, include the reviewed target and project, and optionally enabled.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
+- `fixedReadReview` (json): Fixed read review
 - `armingCustody` (select): Arming custody
 - `termsAcceptance` (json): Terms acceptance
 - `armingIssuer` (text): Arming issuer

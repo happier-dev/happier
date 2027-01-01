@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { API_TOKEN_FULL_GRANT_V1, ApprovalRequestV2Schema, FeaturesResponseSchema, type ActionExecutorContext } from '@happier-dev/protocol';
@@ -8,7 +9,7 @@ import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/exec
 import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture,
   createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionOwnerMetadataV1, createPlainSessionOwnerMetadataEnvelopeV1,
@@ -35,7 +36,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(32));
     const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 },
       externalActionExecutionAuthorization: authorization };
@@ -110,7 +111,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(33));
     const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionTarget: target,
       externalActionCredential: { accountId: 'outsider', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 },
       externalActionExecutionAuthorization: authorization };
@@ -156,7 +157,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(29));
     const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1 },
       externalActionExecutionAuthorization: authorization };
@@ -215,7 +216,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation', externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant },
       externalActionExecutionAuthorization: authorization };
@@ -257,7 +258,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(28));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(28));
     const context: ActionExecutorContext = projectCliAccountCallerContext({ surface: 'cli', authority: 'account_automation',
       externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant },
@@ -313,7 +314,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(24));
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation',
       externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant },
@@ -332,7 +333,7 @@ describe('CLI grant source attribution', () => {
     const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken, encryption: null }) });
+      scopeKey: resolveAccountSettingsScopeKey({ token: daemonToken }) });
     // The requester has no Action Automations; their own admission is not under test, and the Home's hosted index is not served here.
     const executor = createActionExecutor({ ...createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
       sessionId: 'bound-session', mode: 'plain', ctx: null, serverIdentityId: 'home', admittedAccountEncryptionMode: 'plain',
@@ -406,7 +407,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(25));
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'requester',
       externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant },
@@ -440,7 +441,7 @@ describe('CLI grant source attribution', () => {
       actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       accountEncryptionMode: 'plain',
     } });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(26));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(26));
     const context: ActionExecutorContext = { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'requester',
       externalActionTarget: target,
       externalActionCredential: { accountId: 'requester', principalId: 'principal', credentialId: 'credential', grant },

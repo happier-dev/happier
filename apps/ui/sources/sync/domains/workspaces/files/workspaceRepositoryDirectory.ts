@@ -16,7 +16,6 @@ import {
     clearWorkspaceRepositoryDirectoryCacheEntries,
     getCachedWorkspaceRepositoryDirectoryEntries,
     getCachedWorkspaceRepositoryDirectoryMetadata,
-    getCachedWorkspaceRepositoryGitIgnoreAvailable,
     setCachedWorkspaceRepositoryDirectoryEntries,
 } from './workspaceRepositoryDirectoryCache';
 export {
@@ -95,8 +94,7 @@ export async function warmWorkspaceRepositoryDirectoryCache(input: Readonly<{
     });
     if (cached) {
         return { ok: true, entries: cached,
-            ...getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath: input.directoryPath }),
-            gitIgnoreAvailable: getCachedWorkspaceRepositoryGitIgnoreAvailable({ workspaceCacheKey, directoryPath: input.directoryPath }) };
+            ...getCachedWorkspaceRepositoryDirectoryMetadata({ workspaceCacheKey, directoryPath: input.directoryPath }) };
     }
 
     const key = getCacheKey(workspaceCacheKey, input.directoryPath);

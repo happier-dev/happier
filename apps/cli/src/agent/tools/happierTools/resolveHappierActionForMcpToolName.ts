@@ -84,6 +84,7 @@ export function resolveProviderPermissionForHappierAction(params: HappierToolCal
   readCallerSession?: () => ActionSessionAddressV1 | undefined;
   callerSession?: ActionSessionAddressV1;
   callerIsSession?: boolean;
+  callerIsDetachedRun?: boolean;
   reviewVerification?: Parameters<typeof resolveHappierActionPermission>[0]['reviewVerification'];
 }>): HappierActionPermissionDecision {
   const call = readHappierActionToolCall(params);
@@ -108,10 +109,13 @@ export function resolveProviderPermissionForHappierAction(params: HappierToolCal
 
   const callerSession = params.callerSession ?? (params.permissionMode === 'plan' || params.permissionMode === 'read-only'
     ? params.readCallerSession?.() : undefined);
+  // A shell call that names another Session can run with that Session's tools, where the entry would take it for that Session's own call.
+  const callsOwnTools = call.shellSessionId === undefined || call.shellSessionId === callerSession?.sessionId;
   const permission = resolveHappierActionPermission({
     spec, permissionMode: params.permissionMode, sessionModeKind: params.sessionModeKind,
     input: readActionInput(call),
-    callerSession, callerIsSession: params.callerIsSession, defaultSessionId: callerSession?.sessionId,
+    callerSession, callerIsSession: params.callerIsSession && callsOwnTools,
+    callerIsDetachedRun: params.callerIsDetachedRun && callsOwnTools, defaultSessionId: callerSession?.sessionId,
     reviewVerification: params.reviewVerification,
   });
   return permission.decision === 'approved'

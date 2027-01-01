@@ -14,6 +14,7 @@ export type SurfaceInputControl = Readonly<{
   getAdmissionFailure(requestedBy: SurfaceInputRequester): SurfaceInputAdmissionFailure | undefined;
   getObservationFailure(requestedBy: SurfaceInputRequester): 'closed' | 'observation_held' | undefined;
   isClosed(): boolean;
+  captureObservationValidity(): () => boolean;
   observe(controlEpoch: number): boolean;
   invalidateObservation(): void;
   isObservationHeld(): boolean;
@@ -30,7 +31,7 @@ export type SurfaceInputControl = Readonly<{
     interruptOnTakeOver: boolean;
   }>): Promise<SurfaceReadResult<T>>;
   observeWhile<T>(read: () => Promise<T>, classifyCompletion?: (value: T) => SurfaceInputCompletion): Promise<T | undefined>;
-  registerConfidentialityDrain(drain: () => Promise<void>): () => void;
+  registerConfidentialityDrain(drain: () => Promise<void>, onClose?: () => Promise<void>): () => void;
   execute<T>(input: Readonly<{
     requestedBy: SurfaceInputRequester;
     /** An effect may check its reviewed inputs before delivery, within the admitted input slot. */
@@ -71,7 +72,8 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
   let confidentialityDrained = false;
   const observations = new Set<Promise<unknown>>();
   const interruptibleReads = new Set<(reason: SurfaceInputInterruption) => void>();
-  const captureDrains = new Set<() => Promise<void>>();
+  const captureDrains = new Map<() => Promise<void>, (() => Promise<void>) | undefined>();
+  const isObservationCurrent = (epoch: number) => !getObservationFailure('agent') && epoch === controlEpoch;
 
   function getObservationFailure(requestedBy: SurfaceInputRequester): 'closed' | 'observation_held' | undefined {
     if (closed.aborted) return 'closed';
@@ -108,6 +110,10 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
     }),
     getAdmissionFailure,
     getObservationFailure,
+    captureObservationValidity() {
+      const epoch = controlEpoch;
+      return () => isObservationCurrent(epoch);
+    },
     isClosed: () => closed.aborted,
     isObservationHeld: () => confidentialityHeld || closed.aborted,
     hasConfidentialityHold: () => confidentialityHeld,
@@ -125,7 +131,7 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
           ...[...observations].map(read => read.then(() => undefined, () => undefined)),
           ...(current?.requestedBy === 'agent' ? [current.drained] : []),
         ]);
-        await Promise.all([...captureDrains].map(drain => drain()));
+        await Promise.all([...captureDrains.keys()].map(drain => drain()));
         confidentialityDrained = true;
       })();
       return confidentialityDrain;
@@ -177,14 +183,14 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
           uncertain = true;
           options.onStatusChange?.();
         }
-        return confidentialityHeld || closed.aborted || epoch !== controlEpoch ? undefined : result;
+        return isObservationCurrent(epoch) ? result : undefined;
       } catch (error) {
-        if (confidentialityHeld || closed.aborted || epoch !== controlEpoch) return undefined;
+        if (!isObservationCurrent(epoch)) return undefined;
         throw error;
       }
     },
-    registerConfidentialityDrain(drain) {
-      captureDrains.add(drain);
+    registerConfidentialityDrain(drain, onClose) {
+      captureDrains.set(drain, onClose);
       return () => { captureDrains.delete(drain); };
     },
     observe(epoch) {
@@ -261,7 +267,9 @@ export function createSurfaceInputControl({ previousControl, ...options }: Reado
       const current = active;
       current?.abort.abort(reason);
       options.onStatusChange?.();
-      return current ? await current.drained : uncertain ? 'unknown' : 'known';
+      const retiring = await Promise.allSettled([...captureDrains.values()].flatMap(onClose => onClose ? [onClose()] : []));
+      const completion = current ? await current.drained : uncertain ? 'unknown' : 'known';
+      return retiring.some(result => result.status === 'rejected') ? 'unknown' : completion;
     },
   };
 }

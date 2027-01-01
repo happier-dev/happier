@@ -4,7 +4,7 @@ import { SURFACE_CONTEXT_THEME_FIXTURE } from '../../../../../plugin-sdk/src/ui/
 import { mountThroughReactNativeWeb } from '../../../rnwMount.testSupport.js';
 import { ChartInteractionProvider, type HappierChartDatumRenderer } from '../../data/ChartDatum.js';
 import { resolveHappierWorkTheme } from '../workTheme.js';
-import { PiecePicture, type PiecePictureGroup } from './PiecePicture.js';
+import { PieceMark, PiecePicture, type PiecePictureGroup } from './PiecePicture.js';
 import { layoutPiecePicture } from './piecePictureLayout.js';
 
 it('names squares under the pointer and keyboard and opens a phase by its own name', () => {
@@ -57,4 +57,13 @@ it('names squares under the pointer and keyboard and opens a phase by its own na
   } finally {
     view.unmount();
   }
+});
+
+it('fills the mark of a piece somebody works on as far as its steps are', () => {
+  const theme = resolveHappierWorkTheme(SURFACE_CONTEXT_THEME_FIXTURE);
+  const draw = (level?: number) => {
+    const view = mountThroughReactNativeWeb(<PieceMark state="working" size={16} theme={theme} {...(level === undefined ? {} : { level })} />);
+    try { return [...view.container.querySelectorAll('path')].map(path => path.getAttribute('d')); } finally { view.unmount(); }
+  };
+  expect(new Set([draw(1 / 6), draw(), draw(5 / 6)].map(paths => paths.at(-1))).size).toBe(3);
 });

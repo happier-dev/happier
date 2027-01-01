@@ -66,6 +66,13 @@ import { html as talk } from './scenes/talk.js';
 import { html as guest } from './scenes/guest.js';
 import { html as firstDay } from './scenes/first-day.js';
 import { html as people } from './scenes/people.js';
+import { html as stamps } from './scenes/stamps.js';
+import { html as swiss } from './scenes/swiss.js';
+import { html as movein } from './scenes/movein.js';
+import { html as asks } from './scenes/asks.js';
+import { html as pinged } from './scenes/pinged.js';
+import { html as again } from './scenes/again.js';
+import { html as yours } from './scenes/yours.js';
 import { html as oldComputers } from './scenes/old-computers.js';
 
 const PAGES = FEATURE_GROUPS.flatMap((g) => g.items), ARROW = '<span aria-hidden="true">→</span>';
@@ -82,6 +89,8 @@ const SCENES = [
   { name: 'swarm', id: 'together', html: swarm, more: feature('agent-swarms') },
   { name: 'team', id: 'team', css: true, html: team, more: `${feature('teams')} ${link('/enterprise', 'For companies')}` },
   { name: 'needs', id: 'room', html: needs, more: feature('decisions') },
+  { name: 'asks', id: 'asks', css: true, html: asks, more: feature('agent-communication') },
+  { name: 'pinged', id: 'pinged', css: true, html: pinged, more: feature('notifications') },
   { name: 'goal', id: 'goal', html: goal, more: feature('goals') },
   { name: 'workflow', id: 'workflow', html: workflow, more: feature('workflows') },
   { name: 'steer', id: 'steer', html: steer, more: feature('sessions') },
@@ -107,6 +116,7 @@ const SCENES = [
   { name: 'database', id: 'database', html: database, more: feature('databases') },
   // You may be suspicious.
   { name: 'testing', id: 'testing', html: testing, more: feature('app-testing') },
+  { name: 'again', id: 'again', css: true, html: again, more: feature('app-testing') },
   { name: 'issues', id: 'issues', css: true, html: issues, more: feature('issues') },
   { name: 'reviews', id: 'reviews', html: reviews, more: feature('reviews') },
   { name: 'secrets', id: 'secrets', css: true, html: secrets, more: feature('secrets') },
@@ -135,10 +145,12 @@ const SCENES = [
   { name: 'talk', id: 'talk', css: true, html: talk, more: feature('discussions', 'to-work') },
   { name: 'slack', id: 'slack', html: slack, more: feature('channels') },
   { name: 'first-day', id: 'first-day', css: true, html: firstDay, more: feature('teams', 'team-setup') },
+  { name: 'yours', id: 'yours-to-change', css: true, html: yours, more: feature('plugins', 'ask') },
   { name: 'store', id: 'store', css: true, html: store, more: link('/store', 'See what is in the Store') },
   { name: 'community', id: 'community', css: true, html: community, more: link('/community', 'Meet the community') },
   { name: 'people', id: 'people', html: people, more: link('/use-cases', 'See what people do with it') },
   // And it is yours.
+  { name: 'movein', id: 'moving-in', css: true, html: movein, more: feature('moving-in') },
   { name: 'plans', id: 'plans', html: plans, more: feature('usage') },
   { name: 'limit', id: 'limit', css: true, html: limit, more: feature('usage') },
   { name: 'five', id: 'five', css: true, html: five, more: feature('machines') },
@@ -146,6 +158,7 @@ const SCENES = [
   { name: 'old-computers', id: 'old-computers', html: oldComputers, more: feature('machines') },
   { name: 'quantum', id: 'quantum', css: true, html: quantum, more: link('/security#post-quantum', 'What is covered, and what isn’t') },
   { name: 'privacy', id: 'yours', was: ['seat', 'how'], html: privacy, more: link('/security', 'Read what our server can see') },
+  { name: 'swiss', id: 'swiss', css: true, html: swiss, more: link('/security', 'How it is built') },
   { name: 'own', id: 'own', html: own, more: feature('self-hosting') },
   // Nobody can install 0.3 before the alpha is out: until then the closing dusk, with Join 0.3 Alpha, answers these addresses.
   ...(ALPHA_MODE ? [] : [{ name: 'start', id: 'get-started', html: start }]),
@@ -163,6 +176,9 @@ export function light(html) {
   }
   return out + html.slice(from);
 }
+
+/** What stands between the opening and the first scene. */
+export const stampsHTML = () => light(stamps());
 
 const anchors = (ids = []) => ids.map((id) => `<span class="sc__at" id="${id}"></span>`).join('');
 const sectionHTML = ({ name, id, was, html, more }) => (name === 'map'

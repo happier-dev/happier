@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
-import { describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { describeAnswersWithQuestions, describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import { readQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionFormAnswers';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -19,7 +22,10 @@ export type DecisionAnswerer = Readonly<{ kind: 'you' }> | Readonly<{ kind: 'oth
 export function useDecisionAnswerer(row: DecisionHistoryRow, automationName: string | null | undefined): DecisionAnswerer | null {
     const { answeredBy } = row;
     const { serverId, accountId } = row.source.scope;
-    const session = useSessionDisplayNameSource(answeredBy?.kind === 'session' ? answeredBy.sessionId : '', serverId);
+    const sessionId = answeredBy?.kind === 'session' ? answeredBy.sessionId : '';
+    const address = normalizeSessionAddress(serverId, sessionId);
+    useSessionContentDemand(address ? [address] : [], { tag: 'inbox.readDecisionAnswerer', hydrate: 'unsettled', contentDemand: 'list-display' });
+    const session = useSessionDisplayNameSource(sessionId, serverId);
     const { viewerScope, actor } = useKnownAccountActor(serverId, answeredBy?.kind === 'person' ? answeredBy.accountId : undefined);
     if (answeredBy?.kind === 'session') {
         return { kind: 'other', name: (session ? getSessionName(session, serverId)?.trim() : '') || t('message.provenanceSession') };
@@ -48,7 +54,8 @@ export function describeAnswerer(answerer: DecisionAnswerer | null): string | nu
 export function describeDecisionSubject(row: DecisionHistoryRow): string {
     if (row.kind === 'approval') return row.approvalSubject?.trim() || row.tool;
     const [first] = row.questions ?? [];
-    if (!first) return t('inbox.work.history.untitledQuestion');
+    if (!first) return buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: row.tool, toolInput: row.prompt, questionV1: row.questionV1 })
+        .firstQuestionText ?? t('inbox.work.history.untitledQuestion');
     return row.questions!.length > 1
         ? `${first.question} · ${t('tools.askUserQuestion.multipleQuestions', { count: row.questions!.length })}` : first.question;
 }
@@ -62,6 +69,7 @@ export function describeDecisionAnswer(row: DecisionHistoryRow): string {
             ? t('inbox.work.history.approvedForSession') : t('inbox.work.history.approved');
     }
     if (row.status === 'denied') return t('inbox.work.history.dismissed');
+    if (row.answer?.answerConsentOutcome) return t(row.answer.answerConsentOutcome === 'allowed' ? 'channelAnswer.allow' : 'channelAnswer.keepAsking');
     return joinAnswers(row, row.answer?.described) ?? t('inbox.work.history.answerUnrecorded');
 }
 
@@ -87,7 +95,7 @@ export function readDecisionPicture(row: Pick<DecisionHistoryRow, 'questions' | 
 /** Question and answer in one line, as a lesson needs them; the corrected answer once there is one, and never a secret. */
 export function describeWholeDecision(row: DecisionHistoryRow, corrected?: QuestionCorrectionDraft | null): string {
     const answers = corrected ? describeRecordedAnswers(row.questions ?? [], corrected) : row.answer?.described;
-    return (row.questions ?? []).filter(question => !question.isSecret).map(question => `${question.question} ${answers?.[question.answerKey] ?? ''}`.trim()).join(' · ');
+    return describeAnswersWithQuestions(row.questions ?? [], answers);
 }
 
 export function describeCorrectionFailure(reason: QuestionCorrectionFailureReason): string {

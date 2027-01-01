@@ -46,7 +46,7 @@ import { waitForPgliteDirLockRelease } from '../pglite_lock.mjs';
 import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
-import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
+import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, refuseUndefinedServerNames, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
 import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
@@ -2428,6 +2428,10 @@ export function createDevServerReloadExecutor({
       };
       emitTransitionEvent('preflight_started', transition);
       try {
+        if (running && !hasChildExited(running) && sourceRuntimeOptions && isDirectSourceRuntimeMode(serverEnv)) {
+          await refuseUndefinedServerNames({ repoDir: sourceRuntimeOptions.repoDir, stackName, env: serverEnv,
+            signal: sourceRuntimeOptions.signal, logger });
+        }
         const prepared = await preflightDevServerRestartImpl({
           serverDir,
           serverComponentName,

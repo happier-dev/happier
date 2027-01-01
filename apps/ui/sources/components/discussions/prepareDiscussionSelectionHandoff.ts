@@ -4,9 +4,10 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { isWorkflowDiscussionResultPublishableV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 
-import { projectDiscussionMessageReferences, resolveDiscussionMessageSpeakerKind, resolveDiscussionMessageSpeakerLabel, resolveDiscussionWorkflowAttribution } from './discussionTimelineProjection';
+import { projectDiscussionMessageReferences, readDiscussionForwardedGuest, resolveDiscussionMessageSpeakerKind, resolveDiscussionMessageSpeakerLabel, resolveDiscussionWorkflowAttribution } from './discussionTimelineProjection';
 import { formatSelectedMessagesForClipboard } from '@/components/sessions/transcript/messageSelection/formatSelectedMessagesForClipboard';
 import type { TranscriptBulkCopyFormat } from '@/components/sessions/transcript/messageSelection/_types';
+import { t } from '@/text';
 
 type DiscussionSelectionEntry = Readonly<{ id: string; label: string; text: string; authorAccountId?: string }>;
 
@@ -96,7 +97,7 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
     agentAttributionLabel: string;
 }>): Readonly<{ text: string; source: SendSelectionSource; entries: readonly DiscussionSelectionEntry[] }> | null {
     const selected = new Set(params.selectedMessageIds);
-    const entries: Array<DiscussionSelectionEntry & Readonly<{ seq: number; role: 'user' }>> = [];
+    const entries: Array<DiscussionSelectionEntry & Readonly<{ seq: number; role: 'user'; clipboardLabel?: string }>> = [];
     for (const message of params.messages) {
         if (!selected.has(message.id) || !isSelectableDiscussionMessage(message)) continue;
         // Preserve the committed source instead of relabelling a stale row after
@@ -106,15 +107,18 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
             || message.discussionId !== params.discussionId) return null;
         const text = renderDiscussionContent(message, params.resolveAccountLabel, params.resolveSessionLabel);
         if (text === null) return null;
+        const guest = readDiscussionForwardedGuest(message);
         const speaker = resolveDiscussionMessageSpeakerLabel(message, {
             account: (accountId) => params.resolveAccountLabel(accountId)?.trim() || null,
             session: (sessionId) => params.resolveSessionLabel?.(sessionId) ?? null,
             workflowRun: () => null,
         });
-        const label = message.producerV1?.kind === 'agent'
-            ? `${speaker} · ${params.agentAttributionLabel}`
-            : speaker;
-        entries.push({ id: message.id, seq: message.seq, role: 'user', label, text,
+        const label = guest?.name
+            ? `${speaker} (${t('teams.role.guest')})`
+            : message.producerV1?.kind === 'agent' ? `${speaker} · ${params.agentAttributionLabel}` : speaker;
+        // A guest picks their own display name. Keep its punctuation literal in the rendered selection.
+        const clipboardLabel = guest ? label.replace(/[&*<>[\\\]_\x60|]/gu, '\\$&') : undefined;
+        entries.push({ id: message.id, seq: message.seq, role: 'user', label, text, clipboardLabel,
             ...(resolveDiscussionMessageSpeakerKind(message) === 'person' ? { authorAccountId: message.authorAccountId } : {}),
         });
     }
@@ -128,11 +132,15 @@ export function prepareDiscussionSelectionHandoff(params: Readonly<{
         messageIds: entries.map((entry) => entry.id),
     });
     return {
-        text: formatSelectedMessagesForClipboard(entries, {
+        text: formatSelectedMessagesForClipboard(entries.map(entry => {
+            if (entry.clipboardLabel === undefined) return entry;
+            return { ...entry, label: entry.clipboardLabel,
+                text: params.format === 'plain' ? `${entry.clipboardLabel}:\n\n${entry.text}` : entry.text };
+        }), {
             format: params.format,
             roleLabels: params.roleLabels,
         }),
         source,
-        entries,
+        entries: entries.map(({ clipboardLabel: _clipboardLabel, ...entry }) => entry),
     };
 }

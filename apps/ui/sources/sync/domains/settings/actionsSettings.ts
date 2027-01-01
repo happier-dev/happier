@@ -118,9 +118,13 @@ export function isActionApprovalSavedAsRequiredInState(state: ActionSettingsStat
  * The Account settings this device already holds for one exact Account: the focused store, else its synchronized
  * persisted copy. The UI Action host reads these first; `null` means only a server read can answer.
  */
-export function readHeldAccountSettings(scope: AccountSettingsScope): Settings | null {
+export function readHeldAccountSettings(
+    scope: AccountSettingsScope,
+    options?: Readonly<{ requireSynchronized?: boolean }>,
+): Settings | null {
     const state = storage.getState();
-    if (areAccountSettingsScopesEqual(state.settingsScope, scope)) return state.settings;
+    if (areAccountSettingsScopesEqual(state.settingsScope, scope)
+        && (!options?.requireSynchronized || state.settingsVersion !== null)) return state.settings;
     const persisted = loadAccountSettings(scope);
     return persisted.version === null ? null : settingsParse(persisted.settings);
 }

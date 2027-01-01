@@ -1,4 +1,4 @@
-import { isNativeAutomaticModelSelectionInputV1, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { isNativeAutomaticModelSelectionInputV1, isReleasedGeminiAutomaticModelId, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 import type { Session } from '../state/storageTypes';
@@ -47,7 +47,8 @@ export function readSessionModelAuthoringChoice(
     }
 
     if (localUpdatedAt === null || !localModelId) return undefined;
-    if (isNativeAutomaticModelSelectionInputV1({ modelId: localModelId })) {
+    if (isNativeAutomaticModelSelectionInputV1({ modelId: localModelId })
+        || isReleasedGeminiAutomaticModelId(localModelId, agentTargetKey)) {
         return { modelSelection: null, updatedAt: localUpdatedAt };
     }
 

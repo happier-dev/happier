@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { readArtifactPublicNetworkPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { UiSurfaceNetworkPolicyV1, UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
@@ -94,7 +95,7 @@ export async function writeArtifactNetworkPolicy(input: ArtifactNetworkWriteInpu
     const updated = await input.request('artifact.update', { artifactId: opened.artifactId, expectedRevision: opened.revision, header, body });
     if (!input.isCurrent()) return { kind: 'cancelled' };
     if (updated === null) return { kind: 'pending' };
-    const approval = ActionApprovalRequestCreatedResultSchema.safeParse(updated);
+    const approval = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(updated);
     if (approval.success) return { kind: 'pending', approvalRequest: approval.data };
     ArtifactActionOutputSchemasV1['artifact.update'].parse(updated);
     return { kind: 'ready', policy: input.policy };

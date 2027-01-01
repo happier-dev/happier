@@ -603,15 +603,17 @@ describe('current global External Sessions publication', () => {
             malformed = false;
             configuredExternalSessionSourceRevisions.notifyActiveAccountConnectedServicesProjection(snapshot.scopeKey);
             await registry.activateContributionsOnDemand(demand);
-            expect(boundaries.fetchAccountProfile).toHaveBeenCalledTimes(attemptsAfterInitialPublication + 1);
-            await registry.activateContributionsOnDemand(demand);
-            expect(boundaries.fetchAccountProfile).toHaveBeenCalledTimes(attemptsAfterInitialPublication + 1);
             await vi.waitFor(async () => {
                 await expect(current.list({ agentId: ROUTING_AGENT_ID, limit: 1 })).resolves.toMatchObject({
                     items: [expect.objectContaining({ ref: expect.objectContaining({ remoteSessionId: 'current-H' }) })],
                 });
+                expect(registry.pluginDiagnosticsByPluginId?.[PLUGIN_ID]?.some(
+                    (diagnostic) => diagnostic.code === 'plugin_external_session_source_refused',
+                )).not.toBe(true);
             });
-            expect(registry.pluginDiagnosticsByPluginId?.[PLUGIN_ID]?.some((diagnostic) => diagnostic.code === 'plugin_external_session_source_refused')).not.toBe(true);
+            expect(boundaries.fetchAccountProfile).toHaveBeenCalledTimes(attemptsAfterInitialPublication + 1);
+            await registry.activateContributionsOnDemand(demand);
+            expect(boundaries.fetchAccountProfile).toHaveBeenCalledTimes(attemptsAfterInitialPublication + 1);
         } finally {
             await reloadController?.shutdown();
             if (!reloadController) await registry?.dispose();

@@ -15,7 +15,7 @@ import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArti
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { updateOwnedSavedSecretResourceForOperation } from './personalSavedSecretActionHost';
 import { repairSavedSecretResourceEnvelopesForOperation } from './repairSavedSecretResourceEnvelopes';
 import { createInvocationSavedSecretOperationContextV1 } from './savedSecretOperationContext';
@@ -71,7 +71,7 @@ async function openHome(options: Readonly<{ contentOf: string; recorded: boolean
     key: buildItemSharesKvKeyV1('saved_secret'), serverBaseUrl: serverHttpBaseUrl,
     resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) }))
     .set([{ id: resourceId, audience: { accountIds: ['ada'], teamIds: [], groupIds: [] } }]);
-  const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(token);
+  const expectedScopeKey = resolveAccountSettingsScopeKey({ token: token });
   const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
       scopeKey: expectedScopeKey, settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready', savedSecretResources: [] } });

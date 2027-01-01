@@ -36,12 +36,30 @@ export const generators = [
     { run: ['packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs'], writes: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'] },
     { run: ['packages/embed/scripts/generateThemeTokenIds.mjs', '--write'], writes: ['packages/embed/src/themeTokenIds.ts'] },
     { run: ['packages/visitor-script/scripts/buildBrowserScript.mjs'], writes: ['packages/plugins/telemetry/src/analytics/browserScript.generated.ts'] },
+    { run: ['scripts/generateBuiltInPrompts.mjs'],
+      writes: ['apps/ui/sources/sync/domains/input/slashCommands/builtInPrompts.ts',
+        'apps/server/sources/app/api/routes/mcp/remoteMcpSessionsSkill.ts',
+        'openclaw/happier-session-control/skills/happier-session-control/SKILL.md',
+        'openclaw/happier-session-control/skills/happier-session-control/references/working-with-sessions.md',
+        'openclaw/happier-session-control/skills/happier-session-control/references/mcp-tools.md'] },
     { run: ['apps/ui/scripts/generateDesktopStandaloneDocuments.mjs'], writes: ['apps/ui/src-tauri/src/web_app_standalone_documents.generated.rs'] },
-    { run: ['apps/ui/tools/pdfjs/buildPdfjsWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts'] },
-    { run: ['apps/ui/tools/tiptap/buildTiptapWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.ts'] },
-    { run: ['apps/ui/tools/codemirror/buildCodeMirrorWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/code/editor/bridge/codemirrorWebViewBundle.generated.ts'] },
+    { run: ['apps/ui/tools/pdfjs/buildPdfjsWebViewBundle.mjs'],
+      writes: ['apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts',
+        'apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.bundle'] },
+    { run: ['apps/ui/tools/tiptap/buildTiptapWebViewBundle.mjs'],
+      writes: ['apps/ui/sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.ts',
+        'apps/ui/sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.bundle'] },
+    { run: ['apps/ui/tools/codemirror/buildCodeMirrorWebViewBundle.mjs'],
+      writes: ['apps/ui/sources/components/ui/code/editor/bridge/codemirrorWebViewBundle.generated.ts',
+        'apps/ui/sources/components/ui/code/editor/bridge/codemirrorWebViewBundle.generated.bundle'] },
+    { run: ['--input-type=module', '--eval', "const { buildPageEditPreviewBundle } = await import('./apps/ui/scripts/buildPageEditPreviewBundle.mjs'); await buildPageEditPreviewBundle({ uiPackageDir: process.cwd() + '/apps/ui' });"],
+      name: 'pageEditPreviewBundle', writes: ['apps/ui/sources/sync/domains/browser/pageEdits/previewBundle.generated.ts'] },
     { run: ['apps/ui/tools/xterm/buildXtermWebViewBundle.mjs'],
-      writes: ['Assets', 'Helpers'].map(part => `apps/ui/sources/components/terminal/xterm/webview/xtermWebView${part}.generated.ts`) },
+      writes: [
+        'apps/ui/sources/components/terminal/xterm/webview/xtermWebViewAssets.generated.ts',
+        'apps/ui/sources/components/terminal/xterm/webview/xtermWebViewAssets.generated.bundle',
+        'apps/ui/sources/components/terminal/xterm/webview/xtermWebViewHelpers.generated.ts',
+      ] },
     { run: ['apps/ui/tools/mermaid/buildMermaidWebViewBundle.mjs'], writes: ['apps/ui/sources/components/markdown/mermaidWebViewBundle.generated'] },
     { run: ['apps/server/scripts/generatePublicProfileFontCoverage.mjs'],
       writes: ['apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts'] },
@@ -104,10 +122,16 @@ export function refusedPlugins(output) {
   try { return JSON.parse(said ?? '[]').map(({ packageName, diagnostic }) => ({ file: `packages/plugins/${packageName.split('/plugins-')[1]}/`, reason: `${packageName}: ${diagnostic.message}` })); } catch { return []; }
 }
 
-/** What a failed writer said. Node prints the line of code that threw before the error itself. */
+/**
+ * What a failed writer said. Node prints the line of code that threw before the error itself. An error that ends with a
+ * colon has its reason on the next line.
+ */
 export function whyFailed(output, signal, code) {
   const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
-  return (signal ?? lines.find(line => /^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u.test(line)) ?? lines.find(line => /Error\b|stale|failed|FAILED|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-1000);
+  const at = [/^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u, /Error\b|stale|failed|FAILED|"failures":\[\{/u]
+    .map(error => lines.findIndex(line => error.test(line))).find(index => index >= 0) ?? lines.length - 1;
+  const error = lines[at]?.endsWith(':') ? lines.slice(at, at + 2).join(' ') : lines[at];
+  return (signal ?? error ?? `exit ${code}`).slice(0, 1000);
 }
 
 /** Runs the writers, or only the first groups. Returns the generated files that changed and the writers that failed. */

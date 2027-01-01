@@ -1,3 +1,4 @@
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import { formatMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
@@ -179,6 +180,7 @@ function resolveSharedNativeTranscriptRetention(
 }
 
 type ClaudeLaunchSettingsOverlayInput = Readonly<{
+  nativeUsageLimitWaiting?: false;
   args: readonly string[];
   cwd?: string;
   interactionKind: 'interactive_terminal' | 'noninteractive_sdk';
@@ -189,7 +191,7 @@ type ClaudeLaunchSettingsOverlayInput = Readonly<{
   providerSettingsEnv?: ClaudeProviderSettingsEnv;
   skillOverrides?: Readonly<Record<string, 'off'>>;
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
-  workspaceWrites?: 'allow' | 'deny';
+  workspaceWrites?: RoleWorkspaceWritesV1;
   nativeSandbox?: 'on' | 'off';
 }> & ClaudeNativeToolPolicy;
 
@@ -235,7 +237,7 @@ export async function resolveClaudeSessionLaunchSettingsOverlayArgs(
 ): Promise<readonly string[]> {
   const shared = resolveSharedNativeProjects(input.launchEnv);
   const memory = shared && input.cwd && input.launchSettings.autoMemoryDirectory === undefined
-    && input.workspaceWrites !== 'deny' && input.unlistedTools !== 'deny'
+    && (input.workspaceWrites === undefined || input.workspaceWrites === 'allow') && input.unlistedTools !== 'deny'
     ? await resolveSharedNativeMemoryDirectory(shared, input.cwd, input.launchEnv, warn)
     : undefined;
   return buildClaudeLaunchSettingsOverlayArgs(input, shared, memory);
@@ -247,7 +249,8 @@ function buildClaudeLaunchSettingsOverlayArgs(
   memoryDirectory?: string,
 ): readonly string[] {
   const args = resolveClaudeNativeToolPolicyArgs(input.args, input);
-  const poolNativeWaiting = readClaudePoolNativeWaitingPreferenceFromEnv(input.launchEnv);
+  const roleAsks = input.workspaceWrites === 'ask';
+  const nativeUsageLimitWaiting = input.nativeUsageLimitWaiting ?? readClaudePoolNativeWaitingPreferenceFromEnv(input.launchEnv);
   const mcpPolicies = Object.entries(input.mcpToolPolicy ?? {}).filter(([server]) => server !== 'happier');
 
 
@@ -257,7 +260,7 @@ function buildClaudeLaunchSettingsOverlayArgs(
   // protocols where Claude's ordinary permission/question handling remains authoritative.
   const launchSettings: Record<string, unknown> = {
     ...input.launchSettings,
-    ...(poolNativeWaiting === undefined ? {} : { autoContinueAtUsageLimit: poolNativeWaiting }),
+    ...(nativeUsageLimitWaiting === undefined ? {} : { autoContinueAtUsageLimit: nativeUsageLimitWaiting }),
     ...(input.interactionKind === 'interactive_terminal' && input.idleCompaction
       ? { idleCompaction: input.idleCompaction.enabled } : {}),
     ...(input.unlistedTools !== 'deny' && input.interactionKind === 'interactive_terminal' && input.permissionMode === 'bypassPermissions'
@@ -316,11 +319,12 @@ function buildClaudeLaunchSettingsOverlayArgs(
     // Command questions in plan mode come to Happier. The mode can change while Claude runs,
     // so every start with a chosen mode carries this.
     ...(input.permissionMode === null ? {} : { useAutoModeDuringPlan: false }) };
-  if (input.nativeSandbox !== undefined) {
+  if (input.nativeSandbox !== undefined || roleAsks) {
     const sandbox = mergedSettings.sandbox;
     mergedSettings.sandbox = {
       ...(sandbox && typeof sandbox === 'object' && !Array.isArray(sandbox) ? sandbox : {}),
-      enabled: input.nativeSandbox === 'on',
+      ...(input.nativeSandbox === undefined ? {} : { enabled: input.nativeSandbox === 'on' }),
+      ...(roleAsks ? { autoAllowBashIfSandboxed: false } : {}),
     };
   }
   const sharedNativeRetention = resolveSharedNativeTranscriptRetention(
@@ -329,11 +333,11 @@ function buildClaudeLaunchSettingsOverlayArgs(
   // Memory inference alone must never convert the user's explicit settings file to inline JSON.
   const sharedNativeMemory = !existingSettingsIsFile && mergedSettings.autoMemoryDirectory === undefined
     ? memoryDirectory : undefined;
-  if (input.interactionKind !== 'interactive_terminal' && input.permissionMode === null && input.workspaceWrites !== 'deny'
+  if (input.interactionKind !== 'interactive_terminal' && input.permissionMode === null && input.workspaceWrites !== 'deny' && !roleAsks
     && input.nativeSandbox === undefined
     && input.providerSettingsEnv === undefined && input.unlistedTools !== 'deny'
     && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0
-    && poolNativeWaiting === undefined && sharedNativeRetention === undefined && sharedNativeMemory === undefined) {
+    && nativeUsageLimitWaiting === undefined && sharedNativeRetention === undefined && sharedNativeMemory === undefined) {
     if (existingSettingsValue === null) return args;
     argsWithoutSettings.splice(firstSettingsIndex ?? argsWithoutSettings.length, 0, '--settings', existingSettingsValue);
     return argsWithoutSettings;
@@ -360,7 +364,7 @@ function buildClaudeLaunchSettingsOverlayArgs(
     // these settings for null; empty works.
     mergedSettings.apiKeyHelper = '';
   }
-  if (input.interactionKind === 'interactive_terminal' || input.workspaceWrites === 'deny' || input.unlistedTools === 'deny' || mcpPolicies.length > 0) {
+  if (input.interactionKind === 'interactive_terminal' || input.workspaceWrites === 'deny' || roleAsks || input.unlistedTools === 'deny' || mcpPolicies.length > 0) {
     const basePermissions = baseSettings.permissions && typeof baseSettings.permissions === 'object' && !Array.isArray(baseSettings.permissions)
       ? baseSettings.permissions as Record<string, unknown> : {};
     const existingPermissions = mergedSettings.permissions;
@@ -381,14 +385,17 @@ function buildClaudeLaunchSettingsOverlayArgs(
         (setting === 'off' || setting === 'deny' ? mcpDeny : mcpAsk).push(formatMcpToolWireNameV1(server, tool));
       }
     }
+    const writeTools = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'];
+    if (roleAsks) mcpAsk.push(...writeTools);
     const deny = [...rules(basePermissions.deny), ...rules(permissions.deny),
       ...(input.unlistedTools === 'deny' ? [CLAUDE_CODE_MODE_TOOL] : []),
-      ...(input.workspaceWrites === 'deny' ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'] : []), ...mcpDeny];
+      ...(input.workspaceWrites === 'deny' ? writeTools : []), ...mcpDeny];
     mergedSettings.permissions = {
       ...permissions,
       allow: input.unlistedTools === 'deny'
         ? projectClaudeNativeToolRules(input.allowedTools ?? [], true).rules
         : [...new Set([...existingAllow, ...(buildClaudeHookSettingsOverlay().permissions?.allow ?? [])])],
+      ...(roleAsks ? { defaultMode: input.permissionMode ?? 'default', disableBypassPermissionsMode: 'disable', disableAutoMode: 'disable' } : {}),
       ...(input.unlistedTools === 'deny' ? { defaultMode: 'dontAsk', disableBypassPermissionsMode: 'disable' } : {}),
       ...(mcpAsk.length ? { ask: [...new Set([...rules(basePermissions.ask), ...rules(permissions.ask), ...mcpAsk])] } : {}),
       ...(deny.length ? { deny: [...new Set(deny)] } : {}),

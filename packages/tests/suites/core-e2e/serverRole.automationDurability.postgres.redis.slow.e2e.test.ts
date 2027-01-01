@@ -377,7 +377,7 @@ describe.skipIf(!hasDisposablePostgres || process.platform === 'win32')('core e2
       declareCurrentAccountStoredContentCompatibility: true,
       ownership: {
         installationId: installation.installationId,
-        installationPublicKey: installation.publicKeyBase64,
+        installationPublicKey: installation.ed25519PublicKeyBase64,
         installationProof: buildMachineInstallationProof({
           installationId: installation.installationId,
           machineId: registered.machineId,

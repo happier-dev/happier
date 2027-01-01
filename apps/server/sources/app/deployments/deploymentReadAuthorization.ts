@@ -206,6 +206,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     admission: DeploymentReadAdmissionV1, authentication: DeploymentAuthentication = {},
     callerAuthority?: ExternalActionBindingAuthorityV1,
 ): Promise<DeploymentTargetAuthorization> {
+    if ('teamPicker' in admission) return null;
     if ('action' in admission) {
         if ('telemetryComparison' in admission) {
             const { serverId, environmentId } = admission.telemetryComparison;
@@ -534,7 +535,8 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     environment: Readonly<{ id: string; deletedAt: Date | null; runtimeTargetLinkId: string | null;
         controllerMachineId: string | null; revision: number; contentArtifactId: string | null;
         contentHeaderVersion: number; contentBodyVersion: number }>,
-    admission: Exclude<DeploymentReadAdmissionV1, { actionId: ProjectReadinessActionIdV1 | typeof ACTION_INVOKE_ACTION_ID_V1 }> | DeploymentRestartNativeAdmissionV1
+    admission: Exclude<DeploymentReadAdmissionV1,
+        { actionId: ProjectReadinessActionIdV1 | typeof ACTION_INVOKE_ACTION_ID_V1 } | { teamPicker: unknown }> | DeploymentRestartNativeAdmissionV1
         | DeploymentRestoreNativeAdmissionV1 | Omit<DeploymentRestoreNativeAdmissionV1, 'expectedRevision'> | DeploymentBackupNativeAdmissionV1
         | Readonly<{ actionId: typeof ACTION_INVOKE_ACTION_ID_V1 | typeof deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1; environmentId: string; deploymentId: string;
             targetLinkId: string; machineId: string; installationId: string }>,

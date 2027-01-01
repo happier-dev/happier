@@ -2,6 +2,7 @@ import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectScriptRunInputV1Schema } from '@happier-dev/protocol/actions/projectScriptRunInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readComposerReferenceChipLabelV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { WorkflowReadingBasisV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -10,7 +11,7 @@ import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/w
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { buildTriggerDefinition, readNotificationSendTo, readTriggerWhen, writeNotificationSendTo } from '../triggers/sessionTriggerForm';
-import { buildCheckMessage, buildViewCheckCondition, missingLimit, readCare, type ViewCheckValue } from './viewCheck';
+import { buildCheckMessage, buildViewCheckCondition, missingLimit, readCare, type ViewCheckValue, type WrittenCheckSource } from './viewCheck';
 
 export type ScriptCheckSource = Readonly<{
     workspace: WorkspaceAddressV1;
@@ -21,6 +22,26 @@ export type ScriptCheckSource = Readonly<{
 export function buildScriptCheckMessage(write: (value: string) => string, valueLabel: string) {
     return buildCheckMessage(write, valueLabel, [WORKFLOW_READING_RESULT_FIELD_V1, 'value']);
 }
+
+/** The same words around the same number, which the window keeps for a series and the script's notice for its reading. */
+function rewriteMessage(message: ViewCheckValue['message'], build: (write: (value: string) => string, valueLabel: string) => ViewCheckValue['message']) {
+    const [number] = message.document.references;
+    if (!number) return message;
+    const label = readComposerReferenceChipLabelV1(number);
+    return label === undefined ? message : build(value => message.document.text.replaceAll(number.token, value), label);
+}
+
+/** A script's number for the window that writes checks. */
+export function scriptCheckSource(source: ScriptCheckSource): WrittenCheckSource {
+    return { granularity: 'reading', write: (value, machineId, cooldownMs) => {
+        const built = buildScriptCheckWrite(source, { ...value, message: rewriteMessage(value.message, buildScriptCheckMessage) }, machineId, cooldownMs);
+        // What a script reported just now is always a source; anything else it refuses is its schedule.
+        return built.ready || built.missing !== 'source' ? built : { ready: false, missing: 'schedule' };
+    } };
+}
+
+/** A saved script check as that window edits it. */
+export const scriptCheckDraft = (value: ViewCheckValue): ViewCheckValue => ({ ...value, message: rewriteMessage(value.message, buildCheckMessage) });
 
 /** Prepares the ordinary trigger write for review. The script runs only through the saved trigger. */
 export function buildScriptCheckWrite(source: ScriptCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {

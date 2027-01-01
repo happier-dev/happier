@@ -184,7 +184,7 @@ test('admitted CLI graph results flow to public v1 status and its exact resume r
   const digest = 'sha256:' + 'c'.repeat(64);
   const resume = resolveReleaseResume({
     originRun: { id: Number(parentRunId), repository: { full_name: repository }, head_repository: { full_name: repository },
-      path: '.github/workflows/nightly-alpha.yml', status: 'completed', event: 'workflow_dispatch',
+      path: '.github/workflows/nightly-alpha.yml', display_title: 'NIGHTLY — Alpha Releases', status: 'completed', event: 'workflow_dispatch',
       head_branch: 'v0.3', head_sha: controlSha, html_url: runUrl },
     artifacts: { artifacts: [{ name: 'happier-release-status-alpha', expired: false, id: 64, digest,
       workflow_run: { id: Number(parentRunId), head_sha: controlSha } }] },

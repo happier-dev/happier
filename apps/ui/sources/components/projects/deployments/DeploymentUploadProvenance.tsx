@@ -29,7 +29,7 @@ export function deploymentReceiptBuilder(receipt: BuiltReceipt):
 export function useDeploymentReceiptBuiltOn(receipt: BuiltReceipt | null, serverId: string, platformTitle: string | null):
   string | null {
   const builder = useDeploymentReceiptBuilderName(receipt, serverId, platformTitle);
-  // A wrapped line breaks between words, never inside the builder's name ("NLDW6-" / "3-11-20", R10 D12).
+  // A wrapped line breaks between words, never inside the builder's name ("NODE6-" / "3-11-20", R10 D12).
   return builder ? t('projects.deployments.overviewStatus.builtOn', { platform: keepNamesWhole(builder.name) }) : null;
 }
 

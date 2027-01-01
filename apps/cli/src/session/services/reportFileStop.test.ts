@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { SessionUpdatePostInputV1Schema, SessionUpdatePostOutputV1Schema, type SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
@@ -229,12 +228,12 @@ describe('Stop while keeping a worker report', () => {
     const titles = [];
     for (const id of home.rows.keys()) {
       const item = await runWithServerHttpBaseUrl(homeUrl, () => store.read(id, { includeSharedAudience: false, prepareRecipients: false }));
-      expect(item).toMatchObject({ revision: { bodyVersion: 1 }, header: { projectKey } });
+      expect(item).toMatchObject({ revision: { bodyVersion: 1 }, provenance: { projectKey } });
       const header = item?.header;
       if (!header) throw new Error('Accepted address could not be opened');
       const title = String(header.title);
       expect(item.body).toBe(`accepted bytes of ${title}`);
-      expect(readArtifactReturnedV1(header)).toMatchObject({
+      expect(item?.provenance?.returned).toMatchObject({
         by: { kind, id: kind === 'session' ? sessionId : runId }, forSessionId: leadId,
       });
       if (workerChecks) {
@@ -291,6 +290,35 @@ describe('Stop while keeping a worker report', () => {
     await expectStored(1, 'session');
   });
 
+  it('says of a file which a stopped Workflow step was still keeping that it may be kept', async () => {
+    const network = setupHome(1);
+    const stop = new AbortController();
+    const settle = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+      credentials: home.credentials, accountId, machineId, serverId: 'return-home',
+      serverIdentityId: homeId, serverHttpBaseUrl: homeUrl,
+    }));
+    const keep = () => runWithServerHttpBaseUrl(homeUrl, () => settle({
+      step: { kind: 'step', id: 'report', document: { text: 'Report', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } },
+      result: JSON.stringify(report), directory, runId, recordId: 'report-step', sessionId, signal: stop.signal,
+    }));
+    const kept = keep();
+    try {
+      await network.arrived;
+      stop.abort('workflow_cancel_requested');
+      const text = String(await kept);
+      expect(text.split('\n').at(-1)).toBe('Stopped before second.txt and third.txt were confirmed. Those that were kept are under Came back.');
+      expect(text).not.toContain('Not kept');
+      // Nothing was sent for a step that starts keeping after Stop.
+      const late = String(await keep());
+      expect(late.split('\n').at(-1)).toMatch(/^Not kept\. They are still on that computer: .*second\.txt, third\.txt$/u);
+      expect(late).not.toContain('confirmed');
+    } finally {
+      await network.close();
+      await kept;
+    }
+  });
+
   it.each([0, 1, 3])('stops the Session with %i files accepted and no report admission', async accepted => {
     const network = setupHome(accepted);
     const turn = new AbortController();
@@ -343,6 +371,34 @@ describe('Stop while keeping a worker report', () => {
     }
   });
 
+  it('keeps the existing edition openable when Home refuses to record a return', async () => {
+    const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
+      getAccountEncryptionMode: async () => 'plain' });
+    const { artifactId } = await runWithServerHttpBaseUrl(homeUrl, () =>
+      store.create({ header: { title: 'The result' }, body: 'Already saved', savedBy: { kind: 'person', accountId } }));
+    const edition = { kind: 'artifact' as const, artifactId, bodyVersion: 1, title: 'The result' };
+    home.writes.mockImplementation((url, input, config) =>
+      new URL(url).pathname === `/v1/artifacts/${artifactId}`
+        ? Promise.resolve({ status: 403, data: { error: 'artifact_access_forbidden' } })
+        : originalPost(url, input, config));
+
+    const receipt = await createCliActionDeps(sessionActionParams()).sessionUpdatePost!({ ...report, deliverables: [edition],
+      context: { surface: 'agent', actionRequestId: 'refused-return', defaultSessionId: sessionId,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+    });
+
+    expect(committed.map(({ report }) => report.deliverables)).toEqual([
+      [{ ...edition, notKept: { code: 'artifact_access_forbidden' } }],
+    ]);
+    // The worker reads the same reason as the person, in an answer that otherwise stays a success.
+    expect(SessionUpdatePostOutputV1Schema.parse(receipt)).toEqual({ sessionId, localId: expect.any(String), persisted: true,
+      deliverables: [{ ...edition, notKept: { code: 'artifact_access_forbidden' } }] });
+    const saved = await runWithServerHttpBaseUrl(homeUrl, () =>
+      store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));
+    expect(saved).toMatchObject({ body: 'Already saved', revision: { headerVersion: 1, bodyVersion: 1 } });
+    expect(saved!.provenance?.returned).toBeUndefined();
+  });
+
   it('stops an attached Run while recording an existing edition', async () => {
     const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
       getAccountEncryptionMode: async () => 'plain' });
@@ -376,7 +432,7 @@ describe('Stop while keeping a worker report', () => {
         provenance: { savedBy: { kind: 'person', accountId } },
       });
       expect(entry.provenance?.checks).toBeUndefined();
-      expect(readArtifactReturnedV1(entry.header)).toBeNull();
+      expect(entry.provenance?.returned).toBeUndefined();
       expect(home.rows.size).toBe(1);
     } finally {
       release.resolve();

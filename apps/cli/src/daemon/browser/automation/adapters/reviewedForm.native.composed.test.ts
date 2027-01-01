@@ -74,7 +74,6 @@ it.skipIf(!executable)('holds a form that a real page only sends during the step
             ['one click', form(nextButton), 'tap', { locator: '#step' }],
             ['double click', form(nextButton), 'tap', { locator: '#step', clickCount: 2 }],
             ['Enter', form('<button type="button" id="step">Next</button>', `onkeydown="const next = document.getElementById('step'); next.type='submit'; next.textContent='Send'"`), 'press', { locator: '#city', key: 'Enter' }],
-            ['replaced button', form(`<button type="button" id="next" onclick="this.outerHTML='<button id=step>Send</button>'">Next</button>`), 'tap', { locator: '#next', clickCount: 2 }],
             ['plain send', form('<button id="step">Send</button>'), 'tap', { locator: '#step' }],
         ] as const) {
             await open(content);
@@ -87,8 +86,13 @@ it.skipIf(!executable)('holds a form that a real page only sends during the step
                 ? await execute('click', { reviewedClick: { locator: result.interactionResult.locator, form: result.interactionResult.form } }) : null;
             outcomes.push([name, held, reviewed?.status, posts]);
         }
-        expect(outcomes).toEqual(['one click', 'double click', 'Enter', 'replaced button', 'plain send'].map(name => [
+        expect(outcomes).toEqual(['one click', 'double click', 'Enter', 'plain send'].map(name => [
             name, { status: 'failed', errorCode: 'policy_denied', review: ['#step', 'Send'], posts: 0 }, 'succeeded', 1]));
+
+        await open(form(`<button type="button" id="next" onclick="this.outerHTML='<button id=step>Send</button>'">Next</button>`));
+        await expect(execute('tap', { locator: '#next', clickCount: 2, reviewForm: true })).resolves
+            .toMatchObject({ status: 'failed', errorCode: 'selector_not_found', resultSummary: { matched: true } });
+        expect(posts).toBe(0);
 
         // A submit inside a web component never reaches the window.
         await open(`<!doctype html><div><template shadowrootmode="open">${form(nextButton)}</template></div>`);

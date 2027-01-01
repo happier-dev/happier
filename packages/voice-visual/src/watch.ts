@@ -3,6 +3,7 @@ import type {
     VoiceVisualBrowserCondition as BrowserConditionResult,
     VoiceVisualComputerBinding,
     VoiceVisualComputerFrameSubscription,
+    VoiceVisualComputerWatchSource,
     VoiceVisualRunWatchResult,
     VoiceVisualSelection,
     VoiceVisualWatchKind as WatchKind,
@@ -14,50 +15,111 @@ import type {
 export type { VoiceWatchEvent, VoiceWatchSource } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 type Region = Readonly<ImageRectV1>;
+type FrameSize = Readonly<{ width: number; height: number }>;
+type RegionBounds = Readonly<{
+    left: number; top: number; right: number; bottom: number;
+    includesRight?: boolean; includesBottom?: boolean;
+}>;
+type HeldRegion = Readonly<{ image: ImageMarksImageV1; region: RegionBounds }>;
+type BoundPoint = Readonly<{ x: number; y: number; exclusive?: true }>;
 
-function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Readonly<{ x: number; y: number }>[] {
+function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly BoundPoint[] {
     switch (mark.kind) {
         case 'arrow': return [mark.from, mark.to];
         case 'freehand': case 'highlighter': return mark.points;
         case 'text': case 'step': return [mark.at];
-        default: return [mark.rect, { x: mark.rect.x + mark.rect.width, y: mark.rect.y + mark.rect.height }];
+        default: return [mark.rect, { x: mark.rect.x + mark.rect.width, y: mark.rect.y + mark.rect.height, exclusive: true }];
     }
 }
 
-/** The area a person marked on the held picture, in its image pixels: the crop, else the marks' bounds, else the whole picture. */
-export function readHeldRegion(document: ImageMarksDocumentV1): Region {
-    const { width, height } = document.image;
-    const clamp = (rect: ImageRectV1): Region => {
-        const x0 = Math.max(0, Math.floor(rect.x));
-        const y0 = Math.max(0, Math.floor(rect.y));
-        const x1 = Math.min(width, Math.max(x0 + 1, Math.ceil(rect.x + rect.width)));
-        const y1 = Math.min(height, Math.max(y0 + 1, Math.ceil(rect.y + rect.height)));
-        return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : { x: 0, y: 0, width, height };
-    };
-    if (document.crop) return clamp(document.crop);
-    const points = document.marks.flatMap(markBounds);
-    if (!points.length) return { x: 0, y: 0, width, height };
-    const xs = points.map(point => point.x);
-    const ys = points.map(point => point.y);
-    const x = Math.min(...xs);
-    const y = Math.min(...ys);
-    // A single point or a straight line still watches the pixel row or column it covers.
-    return clamp({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
-}
-
-/** Select pixels in the decoded frame's own dimensions. Without a held picture, watch the whole frame. */
-function frameRegion(frame: Readonly<{ width: number; height: number }>, held: Readonly<{ image: ImageMarksImageV1; region: Region }> | null): Region {
+function frameRegion(frame: FrameSize, held: HeldRegion | null): Region {
     if (!held) return { x: 0, y: 0, width: frame.width, height: frame.height };
     const { image, region } = held;
     const scaleX = frame.width / image.width;
     const scaleY = frame.height / image.height;
-    const x0 = Math.max(0, Math.floor(region.x * scaleX));
-    const y0 = Math.max(0, Math.floor(region.y * scaleY));
-    const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * scaleX));
-    const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * scaleY));
+    const x0 = Math.max(0, Math.floor(region.left * scaleX));
+    const y0 = Math.max(0, Math.floor(region.top * scaleY));
+    const right = region.right * scaleX;
+    const bottom = region.bottom * scaleY;
+    const x1 = Math.min(frame.width, region.includesRight ? Math.floor(right) + 1 : Math.ceil(right));
+    const y1 = Math.min(frame.height, region.includesBottom ? Math.floor(bottom) + 1 : Math.ceil(bottom));
+    return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+}
+
+/** Keep the chosen bounds in held-image coordinates. Rasterize only in the decoded frame. */
+export function readHeldRegion(document: ImageMarksDocumentV1): RegionBounds | null {
+    const { crop, image } = document;
+    const region = crop
+        ? { left: crop.x, top: crop.y, right: crop.x + crop.width, bottom: crop.y + crop.height }
+        : readMarkBounds(document.marks);
+    if (!region) return null;
+    const overlap = frameRegion(image, { image, region });
+    return overlap.width && overlap.height ? region : null;
+}
+
+function readMarkBounds(marks: ImageMarksDocumentV1['marks']): RegionBounds | null {
+    const points = marks.flatMap(markBounds);
+    if (!points.length) return null;
+    const xs = points.map(point => point.x);
+    const ys = points.map(point => point.y);
+    const right = Math.max(...xs);
+    const bottom = Math.max(...ys);
+    // A point endpoint covers its pixel. Area marks end at an exclusive edge.
     return {
-        x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0),
+        left: Math.min(...xs), top: Math.min(...ys), right, bottom,
+        includesRight: points.some(point => !point.exclusive && point.x === right),
+        includesBottom: points.some(point => !point.exclusive && point.y === bottom),
     };
+}
+
+/** Compare only the selected pixels, shared by Watch and live desktop guidance. */
+export function subscribeComputerRegionChanges(
+    subscribeFrames: VoiceVisualComputerFrameSubscription,
+    held: HeldRegion | null,
+    receive: (event: VoiceWatchEvent<'region'>) => void,
+    operation: AbortSignal,
+    options: Readonly<{ continueOnChange?: boolean; rebaseOnResize?: boolean }> = {},
+): () => void {
+    let sourceSize: FrameSize | undefined;
+    let baseline: Readonly<{ rgba: Uint8Array; width: number; height: number; sourceSize: FrameSize | undefined }> | undefined;
+    return subscribeFrames(frame => {
+        if (operation.aborted) return;
+        if (frame.status === 'unavailable') {
+            receive(frame);
+            return;
+        }
+        const current = baseline;
+        if (current && !options.rebaseOnResize && (current.width !== frame.width || current.height !== frame.height)) {
+            receive({ status: 'unavailable', code: 'region_geometry_changed' });
+            return;
+        }
+        const rebased = current && current.sourceSize !== sourceSize;
+        if (current && !rebased) {
+            let changed = false;
+            for (let byte = 0; byte < frame.rgba.length; byte += 1) {
+                if (frame.rgba[byte] !== current.rgba[byte]) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed) return;
+        }
+        // Copy only the seed, a resized seed, or the next baseline of a continuing watch.
+        if (!current || rebased || options.continueOnChange) {
+            const rgba = current?.rgba.length === frame.rgba.length ? current.rgba : new Uint8Array(frame.rgba.length);
+            rgba.set(frame.rgba);
+            baseline = { rgba, width: frame.width, height: frame.height, sourceSize };
+        }
+        if (!current) receive({ status: 'observing' });
+        else if (!rebased) receive({ status: 'changed' });
+    }, operation, frame => {
+        // The decoder selects and delivers one frame at a time. A resized source may keep
+        // the same crop dimensions while changing its origin and pixel correspondence.
+        if (options.rebaseOnResize && (sourceSize?.width !== frame.width || sourceSize.height !== frame.height)) {
+            sourceSize = { width: frame.width, height: frame.height };
+        }
+        return frameRegion(frame, held);
+    });
 }
 
 /**
@@ -68,49 +130,21 @@ export function createComputerRegionWatchSource(
     binding: VoiceVisualComputerBinding,
     subscribeFrames: VoiceVisualComputerFrameSubscription,
     continueOnChange = false,
-): WatchSource<'region'> | null {
+): VoiceVisualComputerWatchSource | null {
     if (binding.signal.aborted) return null;
-    const marked = binding.marks.read();
-    const held = marked && { image: marked.picture.image, region: readHeldRegion(marked.person) };
+    const marked = binding.marks.readChosen();
+    const region = marked && readHeldRegion(marked.person);
+    if (marked && !region && (marked.person.crop || marked.person.marks.length)) return null;
+    const held = marked && region ? { image: marked.picture.image, region } : null;
     return {
         kind: 'region',
+        area: held ? 'marked_region' : 'whole_picture',
         signal: binding.signal,
         continueOnChange,
         subscribe(receive, operation) {
-            let baseline: Uint8Array | undefined;
-            let width = 0;
-            let height = 0;
-            return subscribeFrames(frame => {
-                if (operation.aborted) return;
-                if (frame.status === 'unavailable') {
-                    receive(frame);
-                    return;
-                }
-                const current = baseline;
-                if (current && (width !== frame.width || height !== frame.height)) {
-                    receive({ status: 'unavailable', code: 'region_geometry_changed' });
-                    return;
-                }
-                width = frame.width;
-                height = frame.height;
-                let changed = false;
-                if (current) {
-                    for (let byte = 0; byte < frame.rgba.length; byte += 1) {
-                        if (frame.rgba[byte] !== current[byte]) {
-                            changed = true;
-                            break;
-                        }
-                    }
-                    if (!changed) return;
-                }
-                // Copy only the seed or the next baseline of a continuing watch.
-                if (!current || continueOnChange) {
-                    baseline = current ?? new Uint8Array(frame.rgba.length);
-                    baseline.set(frame.rgba);
-                }
-                if (!current) receive({ status: 'observing' });
-                else if (changed) receive({ status: 'changed' });
-            }, operation, frame => frameRegion(frame, held));
+            return subscribeComputerRegionChanges(subscribeFrames, held, receive, operation, {
+                continueOnChange, rebaseOnResize: held !== null,
+            });
         },
     };
 }
@@ -118,7 +152,7 @@ export function createComputerRegionWatchSource(
 function createConditionWatchSource<K extends 'run' | 'browser'>(
     kind: K,
     signal: AbortSignal,
-    wait: (operation: AbortSignal) => Promise<VoiceWatchEvent<K>>,
+    wait: (operation: AbortSignal, observing: () => void) => Promise<VoiceWatchEvent<K>>,
     unavailableCode: string,
     continueOnChange = false,
 ): WatchSource<K> {
@@ -129,7 +163,7 @@ function createConditionWatchSource<K extends 'run' | 'browser'>(
         subscribe(receive, operation) {
             const observe = async () => {
                 while (!operation.aborted) {
-                    const event = await wait(operation);
+                    const event = await wait(operation, () => receive({ status: 'observing' }));
                     receive(event);
                     if (!continueOnChange || event.status !== 'changed') return;
                 }
@@ -153,10 +187,10 @@ export function createRunWatchSource(
 /** Start the reviewed condition on the selected document using the existing Browser wait. */
 export function createBrowserWatchSource(
     selection: VoiceVisualSelection,
-    waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal) => Promise<BrowserConditionResult>,
+    waitForCondition: (selection: VoiceVisualSelection, signal: AbortSignal, observing: () => void) => Promise<BrowserConditionResult>,
     continueOnChange = false,
 ): WatchSource<'browser'> {
-    return createConditionWatchSource('browser', selection.signal, operation => waitForCondition(selection, operation),
+    return createConditionWatchSource('browser', selection.signal, (operation, observing) => waitForCondition(selection, operation, observing),
         'browser_condition_unavailable', continueOnChange);
 }
 
@@ -226,13 +260,13 @@ export function createVoiceWatch(attempt: AbortSignal) {
             attempt.addEventListener('abort', retireAttempt, { once: true });
             source.signal.addEventListener('abort', retireSource, { once: true });
             surface?.addEventListener('abort', unmount, { once: true });
-            if (kind !== 'region') watching();
+            if (kind !== 'region' && !ready) watching();
             if (operation.signal.aborted) return;
             try {
                 release = source.subscribe(event => {
                     if (operation.signal.aborted) return;
                     if (event.status === 'observing') {
-                        if (kind === 'region') watching();
+                        if (kind === 'region' || ready) watching();
                         return;
                     }
                     if (event.status === 'changed' && source.continueOnChange) publish({ kind, ...event });

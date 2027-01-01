@@ -68,7 +68,7 @@ every page.
 | The user is choosing… | Control | Owner |
 | --- | --- | --- |
 | On / off | Switch | `Item` with switch |
-| One of 2–4 short options | Segmented, all visible; announces a radio group, an unavailable option says why (`unavailableReason`) | `SegmentedChoiceItem`; outside a row, `SegmentedTabBar role="radiogroup"` |
+| One of 2–4 short options | Segmented, all visible; under its label on a phone it fills the row in equal parts; announces a radio group, an unavailable option says why (`unavailableReason`) | `SegmentedChoiceItem`; outside a row, `SegmentedTabBar role="radiogroup"` |
 | A fixed choice inside a typed input form (Actions, Workflows, widget inputs) | The shared option list of the input field, at any option count | `HappierInputField` (plugin-ui) |
 | Which view of the same content to show (Steps · Flow, list filters, chart lenses) | Segmented view switch; announces tabs | `SegmentedTabBar` (default `role="tablist"`) |
 | One of many, or long labels | Bordered field select | `DropdownMenu` (field trigger on pages) |

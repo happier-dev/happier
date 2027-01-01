@@ -2,23 +2,29 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { AccountSettingsSchema, ActionsSettingsV1Schema, ApprovalRequestSchema, createRoleSourceReaderV1, SessionAgentSpawnPolicyV1StrictSchema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionToolExecutorBridge } from './createActionToolExecutorBridge';
+import { createHappierToolInventory } from './listBuiltInHappierTools';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { prepareHappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { bindSessionToolActions } from '@/mcp/runtime/sessionToolActions';
-import { REVIEW_APPLY_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_STOP_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBotTemplateActionExecuteV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SessionDirectoryIntentKindV1Schema } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { SessionCreationTargetPreparationRequestV1Schema, SessionCreationTargetPreparationResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 
 // The Machine transport boundary: the only request these cases send answers that the chosen folder exists.
@@ -213,7 +219,7 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       directory: { kind: 'local', path: '/private/submitted-path' },
     } }, 'parent-session');
     expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ errorCode: 'invalid_parameters', details: {
-      issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed'] }],
+      issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: SessionDirectoryIntentKindV1Schema.options }],
     } });
     expect(JSON.stringify(result)).not.toContain('/private/submitted-path');
   });
@@ -246,7 +252,7 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       // A running Session knows the model it applied; a child on the same Agent inherits it.
       getCurrentAppliedChildSelection: () => ({ status: 'applied', modelId: 'live-model', connectedServices: null,
         backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }),
-      actionsSettingsProvider: createActionSettingsProvider({ accountSettings, allowEnvironmentOverride: false }),
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
       readRoleSources: createRoleSourceReaderV1({}),
       sessionSpawnDirectTargetTransport: { machineId: 'live-machine',
         prepare: async () => ({ ok: true, directory: '/repo/child', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
@@ -286,4 +292,61 @@ describe('createActionToolExecutorBridge composed host policy', () => {
       else resetActiveAccountSettingsSnapshotForTests();
     }
   });
+});
+
+it.each(['Agent bridge', 'fast MCP handler'] as const)('reports a saved Session allow after stopping a Run through the %s', async surface => {
+  const actionId = EXECUTION_RUN_STOP_ACTION_ID_V1;
+  const sessionId = 'session-with-run';
+  const args = { actionId, input: { sessionId, runId: 'stopped-run' } };
+  const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+    [actionId]: { approvalRequiredSurfaces: ['agent'] },
+  } });
+  const executor = createActionExecutor({
+    readActionsSettings: () => settings,
+    readSessionApprovalConsents: async () => ({
+      sessionId, rows: [{ actionId, audience: 'agent', mode: 'allowed' }],
+    }),
+    executionRunStop: async () => ({ ok: true, status: 'cancelled' }),
+  });
+  const bridge = createActionToolExecutorBridge({
+    surface: 'agent',
+    getActionsSettings: () => settings,
+    executor: { execute: async (id, input, context) => {
+      const result = await executor.execute(id, input, {
+        ...context, runtimeAccountId: 'owner', serverId: 'home', authority: 'account_automation',
+        actionCaller: { kind: 'session', sessionId },
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, allowedInSession: true });
+      return result;
+    } },
+  });
+  if (surface === 'Agent bridge') {
+    await expect(bridge.executeActionByToolName('action_execute', args, sessionId))
+      .resolves.toMatchObject({ ok: true, result: { status: 'cancelled' }, allowedInSession: true });
+    return;
+  }
+  const { mcp } = createHappierMcpServer(createMutableApiSessionClientFixture({ sessionId }), {
+    happierToolsEnabled: true,
+    toolCallOnly: true,
+    toolInventory: prepareHappierMcpToolInventory({ sessionId, inventory: createHappierToolInventory({ surface: 'agent' }) }),
+    toolExecutor: {
+      executeTool: ({ toolName, args, approvalOrigin, actionRequestId, signal }) =>
+        bridge.executeActionByToolName(toolName, args, sessionId, { approvalOrigin, actionRequestId, signal }),
+      callWatch: async () => { throw new Error('Unexpected watch call'); },
+    },
+  });
+  const client = new Client({ name: 'run-stop-client', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await mcp.connect(serverTransport);
+    await client.connect(clientTransport);
+    const rendered = await client.callTool({ name: 'action_execute', arguments: args });
+    expect(rendered.isError).toBe(false);
+    if (!Array.isArray(rendered.content)) throw new Error('Expected MCP text payload');
+    expect(rendered.content.flatMap(block => block.type === 'text' ? [JSON.parse(block.text)] : []))
+      .toEqual([{ ok: true, status: 'cancelled' }, { allowedInSession: true }]);
+  } finally {
+    await client.close();
+    await mcp.close();
+  }
 });

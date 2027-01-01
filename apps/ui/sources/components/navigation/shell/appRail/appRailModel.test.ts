@@ -197,7 +197,7 @@ describe('app rail model', () => {
         };
         expect(at('/')).toEqual(['sessions', 'sessions', 'sessions']);
         expect(at('/session/abc')).toEqual(['sessions', 'sessions', 'sessions']);
-        expect(at('/runs')).toEqual([null, null, 'none']);
+        expect(at('/runs')).toEqual(['runs', 'runs', 'none']);
         expect(at('/new/pick/server')).toEqual([null, null, 'none']);
         // A column destination opens its page beside its column, with the column's owner open on the rail.
         expect(at('/plugins/acme.notes/notes/today')).toEqual(['plugin:acme.notes:notes', 'sessions', 'sessions']);
@@ -246,7 +246,9 @@ describe('app rail model', () => {
         expect(focused('/artifacts/artifact-1').selectedRailEntryId).toBe('artifacts');
         expect(focused('/plugins/acme.notes/notes/today').selectedRailEntryId).toBe('sessions');
         expect(focused('/session/abc').selectedRailEntryId).toBeNull();
-        expect(focused('/runs').selectedRailEntryId).toBeNull();
+        // A folder's Work is marked on the folder's own row, as a Session is on its.
+        expect(focused('/session-folder/abc')).toMatchObject({ selectedRailEntryId: null, railEntryId: 'sessions' });
+        expect(focused('/runs').selectedRailEntryId).toBe('runs');
         expect(focused('/').selectedRailEntryId).toBe('sessions');
     });
 

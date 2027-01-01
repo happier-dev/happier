@@ -16,10 +16,12 @@ import type {
 } from '@/daemon/externalActions/executeExternalAction';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE } from '@/api/externalActionExecutionAuthorization';
+import { externalActionShutdownRefusal } from '@/daemon/externalActions/response';
 import { traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import type { ExternalActionTargetRefusalCode, ExternalActionTargetRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { isGuestApiTokenActionCustody, isGuestApiTokenLocalHistoryRead, isRetainedSessionAccountActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -35,6 +37,7 @@ export type ExternalActionRpcRegistrationOptions = Readonly<{
   currentServerId: string;
   currentServerHttpBaseUrl?: string;
   resolveAccountId: (signal?: AbortSignal) => Promise<string | null>;
+  isFinalShutdown?: () => boolean;
   resolveInstallationId: () => string | null;
   resolveRestrictedMachineScope?: () => RestrictedMachineCredentialScopeV1 | null | undefined;
   verifyExecutionAuthorization: VerifyExternalActionExecutionAuthorization;
@@ -58,6 +61,7 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   ExternalActionRpcRegistrationOptions,
   | 'currentServerId'
   | 'currentServerHttpBaseUrl'
+  | 'isFinalShutdown'
   | 'prepareRequesterAccountContext'
   | 'openRetainedSession'
   | 'resolveTarget'
@@ -71,6 +75,10 @@ export type ExternalActionIngressOwner = Readonly<Pick<
   | 'invokeResource'
   | 'approvalAcknowledgement'
 > & {
+  screenApprovalReplayPage?: (
+    input: Parameters<ReturnType<typeof import('@/session/actions/approvals/artifactStore').createCliApprovalsArtifactStore>['screenApprovalReplayPage']>[0]
+      & Readonly<{ serverIdentityId: string }>,
+  ) => Promise<PromiseSettledResult<boolean>[]>;
   createSessionApprovalExecutor?: (
     runtime: import('@/daemon/sessionEncryption/requesterSessionCredentials').RequesterSessionRuntimeContext,
     isCurrent: () => Promise<boolean>,
@@ -132,6 +140,7 @@ export function registerExternalActionRpcHandler(
   rpc: RpcHandlerRegistrar,
   options: ExternalActionRpcRegistrationOptions,
 ): void {
+  const rolloutsInFlight = new Map<string, ReturnType<typeof executeExternalAction>>();
   const register = (method: typeof EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 | typeof RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW) =>
     rpc.registerHandler(method, async (raw, context) => {
     const sender = method === RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW ? context?.sendHostResourceWatchFrame : undefined;
@@ -155,6 +164,11 @@ export function registerExternalActionRpcHandler(
     }
     if (!request.executionAuthorization || !options.externalActionMachineRequestPrivateKey) {
       return forbidden();
+    }
+
+    // Birth recovery observes an earlier invocation. Only refuse new Action work here.
+    if (method === EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 && !request.observeSessionBirth && options.isFinalShutdown?.()) {
+      return externalActionShutdownRefusal(request.envelope.requestId);
     }
 
     const signal = context?.signal;
@@ -218,7 +232,7 @@ export function registerExternalActionRpcHandler(
       return refuseTarget(request, refusedTargetPhase);
     }
 
-    const result = await executeExternalAction({
+    const execute = () => executeExternalAction({
       actionId: request.actionId,
       envelope: request.envelope,
       principal: request.principal,
@@ -261,6 +275,21 @@ export function registerExternalActionRpcHandler(
       ...(context?.ownerShareUnlisted ? { ownerShareUnlisted: true } : {}),
       ...(signal ? { signal } : {}),
     });
+    // After a lost reply the App sends the identical rollout again. While the first is still preparing there is
+    // no operation to observe yet, so the repeat joins it here; a second preparation would collide with its files.
+    const repeatKey = isDeploymentRolloutActionIdV1(request.actionId)
+      ? JSON.stringify([binding.accountId, request.actionId, binding.requestId, binding.requestEnvelopeDigest]) : null;
+    let execution = repeatKey === null ? undefined : rolloutsInFlight.get(repeatKey);
+    if (!execution) {
+      execution = execute();
+      if (repeatKey !== null) rolloutsInFlight.set(repeatKey, execution);
+    }
+    let result: Awaited<typeof execution>;
+    try {
+      result = await execution;
+    } finally {
+      if (repeatKey !== null && rolloutsInFlight.get(repeatKey) === execution) rolloutsInFlight.delete(repeatKey);
+    }
     trace('rpc.completed');
     if (result.kind === 'invalid_request') return result;
     return createExternalActionDaemonDispatchResponse(result.prepared);

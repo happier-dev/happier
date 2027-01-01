@@ -1,6 +1,9 @@
 import type { AcpConfigOption } from '@/sync/domains/sessionControl/configOptionsControl';
 import type { PreflightModelList } from '@/sync/domains/models/modelOptions';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { AgentModelsProbeObservationSchema, AgentProbeModelSchema } from '@happier-dev/protocol/capabilities';
+
+const failureCauseAnswer = answerReader(AgentModelsProbeObservationSchema.shape.failureCause);
 
 export function parsePreflightModelListFromProbeModelsResult(raw: unknown): PreflightModelList | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -8,7 +11,7 @@ export function parsePreflightModelListFromProbeModelsResult(raw: unknown): Pref
     const modelsRaw = rec.availableModels;
     const supportsFreeformRaw = rec.supportsFreeform;
     const source = AgentModelsProbeObservationSchema.shape.source.safeParse(rec.source);
-    const failureCause = AgentModelsProbeObservationSchema.shape.failureCause.safeParse(rec.failureCause);
+    const failureCause = failureCauseAnswer.safeParse(rec.failureCause);
     if (!Array.isArray(modelsRaw)) return null;
 
     const parsed: PreflightModelList = {

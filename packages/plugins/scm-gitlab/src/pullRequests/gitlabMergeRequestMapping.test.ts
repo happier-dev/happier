@@ -56,6 +56,13 @@ describe('GitLab merge request mapping', () => {
     expect(mapGitlabMergeRequest(provider, { ...raw, state: 'opened' })).not.toHaveProperty('mergeCommitSha');
   });
 
+  it('names the head commit of a merge request GitLab has just created', () => {
+    expect(mapGitlabMergeRequest(provider, {
+      iid: 18, title: 'New MR', web_url: 'https://gitlab.com/happier-dev/mobile/app/-/merge_requests/18',
+      source_branch: 'feature', target_branch: 'main', state: 'opened', diff_refs: null, sha: 'd'.repeat(40),
+    })).toMatchObject({ headSha: 'd'.repeat(40) });
+  });
+
   it('keeps native close time separate from absent merge time and omits invalid dates', () => {
     const mapped = mapGitlabMergeRequest(provider, {
       iid: 18,

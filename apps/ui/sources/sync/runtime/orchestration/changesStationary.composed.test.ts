@@ -2,6 +2,7 @@ import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { subscribeHomeAccountChange } from './homeAccountChange';
@@ -17,12 +18,19 @@ describe('stationary Account-change transport cost', () => {
     it('keeps a usable cursor after long downtime and reads Account content only for a changed fact', async () => {
         const { sync } = await import('@/sync/sync');
         let revision = 0;
+        let settingsVersion = 1;
         let unavailable = false;
         const machineId = 'reconnect-machine';
         const machine = () => ({ ...h.machine(h.homeA, machineId), seq: revision + 1, daemonStateVersion: revision + 1 });
         h.setMachines(h.homeA, [machine()]);
         h.setResponder(async (input, init) => {
             const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
+            }
+            if (path === '/v2/account/settings') {
+                return Response.json({ content: { t: 'plain', v: {} }, version: settingsVersion });
+            }
             if (path === '/v2/cursor') return Response.json({ cursor: revision, changesFloor: 0 });
             if (path === '/v2/changes' && unavailable) return Response.json({ error: 'unavailable' }, { status: 503 });
             if (path === '/v2/changes') return Response.json({ changes: revision === 0 ? []
@@ -36,20 +44,32 @@ describe('stationary Account-change transport cost', () => {
         const socket = h.network.socketBoundaries.find(boundary => boundary.serverUrl === h.homeA.serverUrl
             && boundary.socket.onAny.mock.calls.length > 0);
         expect(socket).toBeDefined();
+        expect(socket!.socket.connected).toBe(true);
+        await vi.waitFor(() => expect(h.storage.getState().settingsVersion).toBe(settingsVersion));
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const onReconnect = vi.fn();
+        const unsubscribe = apiSocket.onReconnected(onReconnect);
         let now = Date.now();
         vi.spyOn(Date, 'now').mockImplementation(() => now);
-        socket!.trigger('disconnect', 'transport close');
-        now += (sync as unknown as { syncTuning: { messageForceSnapshotOfflineMs: number } }).syncTuning.messageForceSnapshotOfflineMs;
         h.httpRequests.length = 0;
-        await sync.resumeSync('socket-reconnect');
+        try {
+            socket!.trigger('disconnect', 'transport close');
+            now += (sync as unknown as { syncTuning: { messageForceSnapshotOfflineMs: number } }).syncTuning.messageForceSnapshotOfflineMs;
+            settingsVersion++;
+            await vi.waitFor(() => expect(onReconnect).toHaveBeenCalledOnce());
+            const resume = sync as unknown as { resumeInFlight: Promise<void> | null };
+            await resume.resumeInFlight;
+            await vi.waitFor(() => expect(h.storage.getState().settingsVersion).toBe(settingsVersion));
+        } finally {
+            unsubscribe();
+        }
         expect(h.requests('/v2/changes')).toHaveLength(1);
         // Session/Machine presence has no durable replay and keeps its own
         // lost-ephemeral recovery. Unchanged Account content needs no census.
         const accountInventories = ['/v1/artifacts', '/v1/account/profile',
             '/v1/friends', '/v1/feed', '/v1/automations', '/v1/kv'];
         expect(h.httpRequests.filter(({ url }) => accountInventories.includes(url.pathname))).toEqual([]);
-        // Owner ruling (UI SYSTEM ORCH 12-11): a reconnect after a long offline period is the natural
-        // boundary to refresh possibly stale settings, so exactly one baseline read is intended.
+        // Reconnecting discovers the Settings head that changed while the socket was offline.
         expect(h.requests('/v2/account/settings')).toHaveLength(1);
         h.httpRequests.length = 0;
         revision = 1;

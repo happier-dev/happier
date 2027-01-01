@@ -58,7 +58,9 @@ export function createKeySignInUnavailableFailure(message: string): HappyError {
 /** Whether a failed renewal is the Home's final answer. An outage, a Home error or an unreadable answer is not. */
 export function isSignInRenewalRefusal(error: unknown): boolean {
     return error instanceof HappyError && (error.code === KEY_SIGN_IN_UNAVAILABLE_CODE
-        || error.status === 401 && (error.code === 'invalid_token' || error.code === 'account-not-found' || error.code === 'invalid-signature'));
+        || error.status === 401 && (error.code === 'invalid_token' || error.code === 'account-not-found' || error.code === 'invalid-signature')
+        || error.status === 403 && (error.code === 'method_not_available' || error.code === 'account-disabled'
+            || error.code === 'provider-required' || error.code === 'not-eligible'));
 }
 
 /** Interpret a Home's bearer refusal, including the wire formats from 0.2 and earlier. */
@@ -84,6 +86,7 @@ export function createAuthenticationFailure(
     const parsed = AuthErrorCodeSchema.safeParse(candidate);
     let code: string | undefined = target === 'ordinary_home' && status === 401 ? readHomeSignInRejection(payload) : undefined;
     if (!code && parsed.success) code = parsed.data;
+    if (!code && target === 'ordinary_home' && status === 403 && candidate === 'method_not_available') code = candidate;
     // The key challenge names a refused proof in words.
     if (!code && status === 401 && candidate === 'Invalid signature') code = 'invalid-signature';
     if (!code && target === 'account_directory') {

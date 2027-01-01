@@ -6,7 +6,9 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { WorkflowMoreSettings } from './WorkflowMoreSettings';
 import { WorkflowRolesEditor } from './WorkflowRolesEditor';
+import { createWorkflowEditorReadable } from './workflowEditorDraftStore';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -52,4 +54,19 @@ it('names a second_opinion role through the shared role display name', async () 
     const screen = await renderScreen(<WorkflowRolesEditor draft={draft} prefix="roles" onEdit={() => {}} />);
     expect(screen.getTextContent()).toContain('Independent check');
     expect(screen.getTextContent()).not.toContain('Second opinion');
+});
+
+it('never names a Role this person cannot read by its id', async () => {
+    const roleId = 'f61f01a0-e8b7-4197-9ce1-98c481022e6c';
+    const draft = { ...createWorkflowEditorDraft({ draftId: 'roles-shared', name: 'Review' }), roles: [{ roleId }] };
+    const sheet = await renderScreen(<WorkflowRolesEditor draft={draft} prefix="roles" onEdit={() => {}} />);
+    expect(sheet.getTextContent()).not.toContain(roleId);
+    // The person can still take it out of the workflow.
+    expect(sheet.findByTestId(`roles-role-${roleId}-reset`)).not.toBeNull();
+
+    const settings = await renderScreen(<WorkflowMoreSettings draftStore={createWorkflowEditorReadable(draft)} onChange={() => {}}
+        documentEditable authoringFacts={undefined} testIDPrefix="wf" />);
+    expect(settings.getTextContent()).not.toContain(roleId);
+    await settings.pressByTestIdAsync('wf-more-settings-toggle');
+    expect(settings.getTextContent()).not.toContain(roleId);
 });

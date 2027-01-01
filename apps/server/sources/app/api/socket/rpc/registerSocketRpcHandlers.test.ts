@@ -950,10 +950,11 @@ describe("registerSocketRpcHandlers", () => {
         }, ack);
         expect(ack).toHaveBeenCalledWith({ ok: true, result: { updated: true } });
         const delivered = effect.mock.calls[0]?.[1];
+        // The computer's own sign-in counts as a person. The Session must still read this as its Agent's call.
         expect(delivered).toMatchObject({ method, params: 'sealed-goal',
             authorization: { kind: 'session.write', sessionId: 'lead' },
+            callerAuthority: 'account_automation', sessionActionOrigin: origin,
         });
-        expect(delivered).not.toHaveProperty('sessionActionOrigin');
         if (accountId) expect(delivered).toHaveProperty('actingAccountId', accountId);
         else expect(delivered).not.toHaveProperty('actingAccountId');
     });

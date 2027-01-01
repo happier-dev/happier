@@ -1,42 +1,57 @@
+import { browserViewportEmulationForSizeV1 } from '@happier-dev/protocol/browser/input/v1';
+import {
+    isWorkflowBrowserSizeItemBindingV1,
+    readWorkflowBrowserSizeItemV1,
+    WORKFLOW_BROWSER_SIZE_INPUT_V1,
+    WORKFLOW_BROWSER_SIZE_ITEM_BINDING_V1,
+    type WorkflowBrowserSizeV1,
+} from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import {
     collectWorkflowBlockIds,
     copyWorkflowBlocks,
     createWorkflowBlockId,
+    getWorkflowBlockList,
+    updateWorkflowBlock,
+    type WorkflowBlockListRef,
+    type WorkflowBlockRemoval,
     removeWorkflowBlock,
+    restoreWorkflowBlock,
     rewriteWorkflowBlockReferences,
     walkWorkflowBlocks,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
 
 type Group = Extract<WorkflowBlock, { kind: 'group' }>;
+type Loop = Extract<WorkflowBlock, { kind: 'loop' }>;
 type TestLeaf = Extract<WorkflowBlock, { kind: 'workflow' }>;
 export type PerTestMoment = 'beforeEach' | 'afterEach';
 type Steps = Readonly<Record<PerTestMoment, readonly WorkflowBlock[]>>;
-type Row = Readonly<{ index: number; leaf: TestLeaf; group?: Group; setup?: Group; steps: Steps }>;
+type Row = Readonly<{ index: number; list: WorkflowBlockListRef; leaf: TestLeaf; group?: Group; setup?: Group; steps: Steps }>;
 
 const empty: Steps = { beforeEach: [], afterEach: [] };
 
-export function readSuiteTestRows(draft: WorkflowEditorDraft) {
+function readRows(blocks: readonly WorkflowBlock[], list: WorkflowBlockListRef) {
     const rows: Row[] = [];
     let plain = true;
-    for (const [index, block] of draft.blocks.entries()) {
+    for (const [index, block] of blocks.entries()) {
         const tests = listWorkflowSuiteTestsV1({ blocks: [block] });
         if (tests.length === 0) continue;
         if (block.kind === 'workflow') {
-            rows.push({ index, leaf: block, steps: empty });
+            rows.push({ index, list, leaf: block, steps: empty });
         } else if (block.kind === 'group' && block.purpose === undefined && block.onlyWhen === undefined &&
             tests.length === 1) {
             const afterEach = block.always ?? [];
             const [first, second] = block.body;
             if (block.body.length === 2 && first?.kind === 'group' && first.purpose === 'setup' &&
                 first.onlyWhen === undefined && !first.always?.length && second?.kind === 'workflow') {
-                rows.push({ index, leaf: second, group: block, setup: first, steps: { beforeEach: first.body, afterEach } });
+                rows.push({ index, list, leaf: second, group: block, setup: first, steps: { beforeEach: first.body, afterEach } });
             } else if (block.body.length === 1 && first?.kind === 'workflow' && afterEach.length) {
-                rows.push({ index, leaf: first, group: block, steps: { beforeEach: [], afterEach } });
+                rows.push({ index, list, leaf: first, group: block, steps: { beforeEach: [], afterEach } });
             } else {
                 plain = false;
             }
@@ -45,6 +60,114 @@ export function readSuiteTestRows(draft: WorkflowEditorDraft) {
         }
     }
     return { rows, plain };
+}
+
+const root = { kind: 'root' } as const;
+
+function sizeItems(sizes: readonly WorkflowBrowserSizeV1[]) {
+    return sizes.map(({ name, width, height }) => ({
+        name: name?.trim() || `${width} x ${height}`,
+        emulation: browserViewportEmulationForSizeV1({ width, height }),
+    }));
+}
+
+function readSizeLoop(block: WorkflowBlock) {
+    if (block.kind !== 'loop' || block.body.length === 0 || block.onlyWhen || block.runWhen || block.repetition.kind !== 'items') return;
+    const { items, failurePolicy, maxConcurrent } = block.repetition;
+    if (items.kind !== 'literal' || !Array.isArray(items.value) || items.value.length < 1 ||
+        failurePolicy !== 'collect_outcomes' || maxConcurrent !== undefined) return;
+    const sizes = items.value.map(readWorkflowBrowserSizeItemV1);
+    if (sizes.some(size => !size)) return;
+    const list = { kind: 'loopBody', loopId: block.id } as const;
+    const { plain, rows } = readRows(block.body, list);
+    if (!plain || rows.length !== block.body.length ||
+        rows.some(({ leaf }) => !isWorkflowBrowserSizeItemBindingV1(leaf.input[WORKFLOW_BROWSER_SIZE_INPUT_V1]))) return;
+    return { block, sizes: sizes.filter(size => size !== undefined), rows, list };
+}
+
+/** The sizes Loop is recognized by its items and the exact bindings on its authored tests. */
+export function readSuiteTestRows(draft: Pick<WorkflowEditorDraft, 'blocks'>) {
+    const candidates = draft.blocks.flatMap(block => readSizeLoop(block) ?? []);
+    const sizes = candidates.length === 1 ? candidates[0] : undefined;
+    if (sizes && !draft.blocks.some(block => block !== sizes.block && listWorkflowSuiteTestsV1({ blocks: [block] }).length)) {
+        return { rows: sizes.rows, plain: true, list: sizes.list, sizes };
+    }
+    return { ...readRows(draft.blocks, root), list: root, sizes: undefined };
+}
+
+export function readWorkflowSuiteBrowserSizes(draft: WorkflowEditorDraft): readonly WorkflowBrowserSizeV1[] {
+    return readSuiteTestRows(draft).sizes?.sizes ?? [];
+}
+
+/** Names a suite row from its authored size item, even before invocation details have loaded. */
+export function createWorkflowSuiteSizeLabelReader(definition: Pick<WorkflowEditorDraft, 'blocks'>) {
+    const loop = readSuiteTestRows(definition).sizes;
+    return (row: readonly Readonly<{ blockId: string; index: number }>[] | undefined): string | undefined => {
+        if (!loop) return undefined;
+        const coordinate = row?.find(entry => entry.blockId === loop.block.id);
+        return coordinate ? projectWorkflowLoopItemDisplayLabelV1(loop.sizes[coordinate.index]?.name) : undefined;
+    };
+}
+
+function withSizeBinding(leaf: TestLeaf, enabled: boolean): TestLeaf {
+    const { [WORKFLOW_BROWSER_SIZE_INPUT_V1]: _size, ...input } = leaf.input;
+    const binding = WORKFLOW_BROWSER_SIZE_ITEM_BINDING_V1;
+    return { ...leaf, input: enabled ? { ...input, [WORKFLOW_BROWSER_SIZE_INPUT_V1]: { ...binding, path: [...binding.path] } } : input };
+}
+
+function replaceRowLeaf(row: Row, leaf: TestLeaf): WorkflowBlock {
+    return row.group ? { ...row.group, body: row.group.body.map(block => block === row.leaf ? leaf : block) } : leaf;
+}
+
+/** Replaces only the contiguous suite rows, keeping the surrounding once-per-Run steps in place. */
+export function replaceSuiteBrowserSizes(
+    draft: WorkflowEditorDraft, layout: ReturnType<typeof readSuiteTestRows>, items: ReturnType<typeof sizeItems>,
+): WorkflowEditorDraft {
+    const { rows, sizes } = layout;
+    if (items.length < 1) {
+        if (!sizes) return draft;
+        const body = rows.map(row => replaceRowLeaf(row, withSizeBinding(row.leaf, false)));
+        return { ...draft, blocks: draft.blocks.flatMap(block => block === sizes.block ? body : [block]) };
+    }
+    const itemsBinding = { kind: 'literal', value: items } as const;
+    if (sizes) return updateWorkflowBlock(draft, sizes.block.id, block =>
+        block.kind === 'loop' && block.repetition.kind === 'items'
+            ? { ...block, repetition: { ...block.repetition, items: itemsBinding } }
+            : block);
+    const loop: Loop = {
+        kind: 'loop',
+        id: createWorkflowBlockId('browser-sizes', collectWorkflowBlockIds(draft)),
+        repetition: { kind: 'items', items: itemsBinding, failurePolicy: 'collect_outcomes', execution: 'parallel' },
+        body: rows.map(row => replaceRowLeaf(row, withSizeBinding(row.leaf, true))),
+    };
+    const first = rows[0]?.index ?? draft.blocks.length;
+    return { ...draft, blocks: [...draft.blocks.slice(0, first), loop, ...draft.blocks.slice(first + rows.length)] };
+}
+
+export function prepareSuiteBrowserSizeItems(sizes: readonly WorkflowBrowserSizeV1[]) {
+    const items = sizeItems(sizes);
+    return items.every(readWorkflowBrowserSizeItemV1) ? items : undefined;
+}
+
+export function updateSuiteBrowserSizeExecution(
+    draft: WorkflowEditorDraft, layout: ReturnType<typeof readSuiteTestRows>, preparesSharedData: boolean,
+): WorkflowEditorDraft {
+    const loop = layout.sizes?.block;
+    if (!loop || loop.repetition.kind !== 'items') return draft;
+    const execution = preparesSharedData || layout.rows.some(({ steps }) => steps.beforeEach.length || steps.afterEach.length)
+        ? 'sequential' : 'parallel';
+    return loop.repetition.execution === execution ? draft : updateWorkflowBlock(draft, loop.id, block =>
+        block.kind === 'loop' && block.repetition.kind === 'items'
+            ? { ...block, repetition: { ...block.repetition, execution } }
+            : block);
+}
+
+function writeRows(
+    draft: WorkflowEditorDraft, list: WorkflowBlockListRef, blocks: readonly WorkflowBlock[],
+): WorkflowEditorDraft {
+    if (list.kind === 'root') return { ...draft, blocks };
+    if (list.kind !== 'loopBody') return draft;
+    return updateWorkflowBlock(draft, list.loopId, block => block.kind === 'loop' ? { ...block, body: blocks } : block);
 }
 
 /** Compare copies in authored order, accounting for their independent block and branch IDs. */
@@ -107,11 +230,14 @@ export function updateSuiteTestRows(
 ): WorkflowEditorDraft {
     const ids = new Set(collectWorkflowBlockIds(draft));
     const replacements = new Map(rows.map(row => {
+        const block = getWorkflowBlockList(draft, row.list)?.[row.index];
         const steps = update(row.steps, row, ids);
         for (const id of collectWorkflowBlockIds({ ...draft, onRunFailure: [], alwaysAtEnd: [], blocks: [...steps.beforeEach, ...steps.afterEach] })) ids.add(id);
-        return [row.index, buildRow(row, steps, ids)] as const;
+        return [block?.id, buildRow(row, steps, ids)] as const;
     }));
-    return { ...draft, blocks: draft.blocks.map((block, index) => replacements.get(index) ?? block) };
+    const list = rows[0]?.list;
+    const blocks = list && getWorkflowBlockList(draft, list);
+    return blocks && list ? writeRows(draft, list, blocks.map(block => replacements.get(block.id) ?? block)) : draft;
 }
 
 function copySteps(steps: Steps, ids: ReadonlySet<string>): Steps {
@@ -131,7 +257,7 @@ export function insertSuiteTestStep(
 
 /** Position is an index among authored suite tests. Omitting it appends the test. */
 export function addSuiteTest(draft: WorkflowEditorDraft, leaf: TestLeaf, position?: number): WorkflowEditorDraft {
-    const { rows, plain } = readSuiteTestRows(draft);
+    const { rows, plain, list, sizes } = readSuiteTestRows(draft);
     const at = position ?? rows.length;
     const ids = new Set(collectWorkflowBlockIds(draft));
     if (!plain || !Number.isInteger(at) || at < 0 || at > rows.length ||
@@ -139,26 +265,63 @@ export function addSuiteTest(draft: WorkflowEditorDraft, leaf: TestLeaf, positio
     const incoming = collectWorkflowBlockIds({ ...draft, onRunFailure: [], alwaysAtEnd: [], blocks: [leaf] });
     if ([...incoming].some(id => ids.has(id))) return draft;
     for (const id of incoming) ids.add(id);
-    const index = rows[at]?.index ?? (rows.length === 0 ? draft.blocks.length : rows[rows.length - 1]!.index + 1);
+    const blocks = getWorkflowBlockList(draft, list);
+    if (!blocks) return draft;
+    const index = rows[at]?.index ?? (rows.length === 0 ? blocks.length : rows[rows.length - 1]!.index + 1);
     const template = sharedSuiteTestSteps(rows);
     if (!template && rows.some(row => row.group)) return draft;
-    const block = buildRow({ index, leaf, steps: empty }, template ? copySteps(template, ids) : empty, ids);
-    return { ...draft, blocks: [...draft.blocks.slice(0, index), block, ...draft.blocks.slice(index)] };
+    const block = buildRow({ index, list, leaf: sizes ? withSizeBinding(leaf, true) : leaf, steps: empty }, template ? copySteps(template, ids) : empty, ids);
+    return writeRows(draft, list, [...blocks.slice(0, index), block, ...blocks.slice(index)]);
 }
 
 /** Move a whole test row to its final index among authored suite tests. */
 export function moveSuiteTest(draft: WorkflowEditorDraft, blockId: string, position: number): WorkflowEditorDraft {
-    const { rows, plain } = readSuiteTestRows(draft);
+    const { rows, plain, list } = readSuiteTestRows(draft);
     const from = rows.findIndex(row => row.leaf.id === blockId);
     if (!plain || from < 0 || from === position || !Number.isInteger(position) || position < 0 || position >= rows.length) return draft;
-    const order = rows.map(row => draft.blocks[row.index]!);
+    const blocks = getWorkflowBlockList(draft, list);
+    if (!blocks) return draft;
+    const order = rows.map(row => blocks[row.index]!);
     order.splice(position, 0, order.splice(from, 1)[0]!);
     const at = new Map(rows.map((row, index) => [row.index, order[index]!]));
-    return { ...draft, blocks: draft.blocks.map((block, index) => at.get(index) ?? block) };
+    return writeRows(draft, list, blocks.map((block, index) => at.get(index) ?? block));
 }
 
-export function removeSuiteTest(draft: WorkflowEditorDraft, blockId: string): WorkflowEditorDraft {
-    const { rows, plain } = readSuiteTestRows(draft);
-    const row = rows.find(({ leaf }) => leaf.id === blockId);
-    return plain && row ? removeWorkflowBlock(draft, row.group?.id ?? blockId).draft : draft;
+export type WorkflowSuiteTestRemoval = WorkflowBlockRemoval & Readonly<{
+    suiteTestIndex: number;
+    wasSized: boolean;
+    leaf: TestLeaf;
+}>;
+
+export function removeSuiteTestRow(
+    draft: WorkflowEditorDraft, blockId: string,
+): Readonly<{ draft: WorkflowEditorDraft; removal: WorkflowSuiteTestRemoval | null }> {
+    const { rows, plain, sizes } = readSuiteTestRows(draft);
+    const suiteTestIndex = rows.findIndex(({ leaf }) => leaf.id === blockId);
+    const row = rows[suiteTestIndex];
+    if (!plain || !row) return { draft, removal: null };
+
+    const removed = removeWorkflowBlock(draft, row.group?.id ?? blockId);
+    if (!removed.removal) return { draft, removal: null };
+    const removal = { ...removed.removal, suiteTestIndex, wasSized: sizes !== undefined, leaf: row.leaf };
+    if (!sizes || rows.length > 1) return { draft: removed.draft, removal };
+
+    const loop = removeWorkflowBlock(removed.draft, sizes.block.id);
+    // Keep the row snapshot. The former Loop position is useful only if no test remains at Undo time.
+    return { draft: loop.draft, removal: { ...removal, list: root, index: loop.removal?.index ?? removal.index } };
+}
+
+export function restoreSuiteTestRow(draft: WorkflowEditorDraft, removal: WorkflowSuiteTestRemoval): WorkflowEditorDraft {
+    const { rows, plain, list, sizes } = readSuiteTestRows(draft);
+    const row = readRows([removal.block], root).rows[0];
+    if (!plain || !row) return draft;
+    const ids = collectWorkflowBlockIds(draft);
+    const restoredIds = collectWorkflowBlockIds({ ...draft, blocks: [removal.block], onRunFailure: [], alwaysAtEnd: [] });
+    if ([...restoredIds].some(id => ids.has(id))) return draft;
+
+    const last = rows.at(-1);
+    const index = rows[removal.suiteTestIndex]?.index ?? (last ? last.index + 1 : removal.index);
+    const isSized = sizes !== undefined;
+    const block = isSized === removal.wasSized ? removal.block : replaceRowLeaf(row, withSizeBinding(row.leaf, isSized));
+    return restoreWorkflowBlock(draft, { list, index, block });
 }

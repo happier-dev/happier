@@ -118,6 +118,23 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
         expect(onOpen).toHaveBeenCalledWith(provider);
     });
 
+    it('names who has to share a value the viewer still waits for', async () => {
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'resource', teamId: 'team', displayName: label('Team models'), resourceRevision: 1, sourceOwnerDisplayName: 'Rina Okafor',
+            readiness: { kind: 'source_unavailable', reason: 'share_again_required' }, recoveryAction: 'source_owner_action',
+            mayBroker: false, mayReceiveDirect: true, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            sourcePresentation: { kind: 'provider', provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 } },
+            providerModels: [], connectedServiceSelections: [],
+        });
+        const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup title="Team models" sourceKind="provider"
+            catalog={{ resources: [resource], ...accountDeclarations, displayNames: { resource: 'Team models' }, teamNameById: { team: 'Acme' }, homeNameByTeamId: {},
+                resourceStatusByKey: new Map([['team:resource', { kind: 'current' as const }]]), current: true, condition: null, reload: async () => undefined }}
+            onOpen={() => undefined} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Ask Rina Okafor to share it again.'));
+        expect(screen.getTextContent()).toContain('You can’t use this right now.');
+        expect(screen.getTextContent()).not.toContain('Your Team can’t use this');
+    });
+
     it('retains stale rows but prevents navigation until exact currentness returns', async () => {
         const onOpen = vi.fn();
         const onRetry = vi.fn();

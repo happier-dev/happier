@@ -3258,14 +3258,18 @@ ${POSTGRES_SESSION_ACCESS_PROJECTION_SQL}
 ),
 record_rows AS (
     SELECT
-        ROW_NUMBER() OVER (ORDER BY r."updatedAt" DESC, r."id" DESC) AS "__rn",${POSTGRES_SYSTEM_RECORD_SELECT_COLUMNS_SQL}
+        1::bigint AS "__rn",${POSTGRES_SYSTEM_RECORD_SELECT_COLUMNS_SQL}
     FROM session_access sa
-    INNER JOIN "SessionSystemRecord" r ON r."sessionId" = sa."id"
-    WHERE r."accountId" = ${accountExpr}
-      AND r."namespaceAddressKey" = $5::bytea
-      AND r."kind" = $6
-    ORDER BY r."updatedAt" DESC, r."id" DESC
-    LIMIT 1
+    CROSS JOIN LATERAL (
+        SELECT r.*
+        FROM "SessionSystemRecord" r
+        WHERE r."sessionId" = sa."id"
+          AND r."accountId" = ${accountExpr}
+          AND r."namespaceAddressKey" = $5::bytea
+          AND r."kind" = $6
+        ORDER BY r."updatedAt" DESC, r."id" DESC
+        LIMIT 1
+    ) r
 )
 ${POSTGRES_SYSTEM_RECORD_OUTER_SELECT_SQL}`;
 

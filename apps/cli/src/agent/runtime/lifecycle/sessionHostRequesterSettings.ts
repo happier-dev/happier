@@ -71,6 +71,23 @@ export function projectProtectedSessionRunSettings({ settings, settingsWithheld,
   };
 }
 
+/** A helper uses only its admitted start's defaults for the selected Agent. */
+export function projectProtectedScopedHelperRunSettings(
+  startValues: RestrictedSessionStartValuesV1 | undefined,
+  targetKey: string,
+): ProtectedSessionRunSettings {
+  const connectedServices = startValues?.defaultsByAgentTargetKey?.[targetKey];
+  const modelSelection = startValues?.providerDefaultModelSelectionsByAgentTargetKeyV1?.[targetKey];
+  return projectProtectedSessionRunSettings({
+    settings: accountSettingsParse({}),
+    settingsWithheld: true,
+    startValues: {
+      ...(connectedServices ? { defaultsByAgentTargetKey: { [targetKey]: connectedServices } } : {}),
+      ...(modelSelection ? { providerDefaultModelSelectionsByAgentTargetKeyV1: { [targetKey]: modelSelection } } : {}),
+    },
+  });
+}
+
 export function projectProtectedSessionLiveSettings(snapshot: Readonly<{
   settingsVersion: number;
   rawSettings?: ActiveAccountSettingsSnapshot['rawSettings'];

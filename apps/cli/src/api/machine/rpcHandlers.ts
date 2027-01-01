@@ -146,6 +146,7 @@ import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createEx
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { ExecutionRunHostBridge, ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
+import type { DetachedExecutionRunTranscriptChanged } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { registerSessionPermissionRpcHandlers } from '@/rpc/handlers/sessionPermissions';
 import { registerSessionLifecycleRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
@@ -429,6 +430,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   /** Authenticated Home at this Machine RPC receiver, never a request-body selector. */
   currentServerId?: string;
   executionRunRuntimeAccountId?: string;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
   resolveManagedPurposeBindingIntent?: import('@/providers/managed/resolvePurposeBindingSnapshot').ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: Parameters<typeof registerExecutionRunHandlers>[1]['resolveManagedPurposeBindingIntentSelection'];
@@ -688,6 +690,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   const executionRunRegistration = registerExecutionRunHandlers(rpcHandlerManager, {
     readMachineMetadataSnapshot: params.deps?.readMachineMetadataSnapshot,
     sessionId: null,
+    onDetachedRunTranscriptChanged: params.deps?.onDetachedRunTranscriptChanged,
     ...(sessionDelete ? { sessionDelete } : {}),
     ...(externalAction ? { resolveOwnAccountActionExecutor: async () => ({
       execute: (actionId, input, context) => externalAction.executor.execute(

@@ -274,7 +274,7 @@ export async function admitRotatedAccountContent(
 }
 
 /**
- * A limited API token's call on its owner's computer. The owner's statement and the token's signature travel sealed with
+ * A limited API token's call on its owner's computer. The owner's statement and the token's keyed hash travel sealed with
  * the call; the Home can add neither. An exact Session call must prove its key unless the verified grant is for a
  * content-free Status read. The call then runs without the Account's keys. Null means the call isn't proven.
  */
@@ -296,7 +296,7 @@ export async function openOwnLimitedTokenRequest(input: Readonly<{
   const invocationKey = await openInstallationSealedDataKey({ envelope: sealedKey, scope: { purpose: 'external-action-request', requestId },
     homeServerIdentityId: serverIdentityId, accountId, machineId, installation });
   if (!invocationKey) return null;
-  const opened = openLimitedApiTokenRequestV1({ envelope, invocationKey, contentRoot, homeGrant: binding.grant, nowMs: Date.now(),
+  const opened = await openLimitedApiTokenRequestV1({ envelope, invocationKey, contentRoot, homeGrant: binding.grant, nowMs: Date.now(),
     binding: { serverIdentityId, accountId, credentialId, actionId, requestId, target },
     computer: { machineId, installationId: installation.installationId }, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
   if (opened === 'rules_changed' || opened === 'maker_rules_changed') {

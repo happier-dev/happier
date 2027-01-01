@@ -724,6 +724,14 @@ describe('GitHub SCM manifest', () => {
       .toEqual(['DELETE', 'GET', 'PATCH', 'POST', 'PUT']);
   });
 
+  it('lets only the check publications reach the GitHub upload address', () => {
+    expect(PLUGIN_MANIFEST.hostAccess?.required?.find(request => request.id === 'github-uploads')?.scope).toEqual({
+      targets: [{ kind: 'fixedOrigin', origin: 'https://uploads.github.com' }], methods: ['POST'],
+    });
+    expect((PLUGIN_MANIFEST.contributes.actions ?? []).filter(({ hostAccess }) => Array.isArray(hostAccess) && hostAccess.includes('github-uploads'))
+      .map(action => action.id).sort()).toEqual(Object.values(GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1).sort());
+  });
+
   it('declares and packages the official GitHub brand mark through the generic Resource owner', async () => {
     expect(PLUGIN_MANIFEST.brand).toEqual({ iconResourceId: GITHUB_BRAND_RESOURCE_ID, monochrome: true });
     expect(PLUGIN_MANIFEST.contributes.resources?.filter(({ id }) => id === GITHUB_BRAND_RESOURCE_ID)).toEqual([{

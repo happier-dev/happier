@@ -3,10 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, TodoItemV1Schema, TodoItemV1StoredSchema,
   TodoSessionLinkInputV1Schema, type TodoItemV1,
-  bindTodoClaimV1, createTodoItemV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
+  bindTodoClaimV1, createTodoItemV1, digestTodoWorkerSessionIdV1, matchTodoFormerWorkerSessionsV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
-  readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
+  handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
+  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1,
 } from './todoSessionLinkV1.js';
+
+import { projectTodoLastReturnV1, readTodoReturnAcceptanceV1 } from './todoLinkedTaskV1.js';
 
 describe('stored Todo session linking', () => {
   it('uses the saved Session assignee and Plan origin without treating linked Sessions as leads', () => {
@@ -97,7 +100,7 @@ describe('stored Todo session linking', () => {
     const assignee = { kind: 'session' as const, sessionId: worker.sessionId };
     const task = createTodoItemV1({ id: 'one', title: 'One' }, 1);
     const taken = bindTodoClaimV1(task, worker, 2);
-    const returned = transitionTodoClaimV1(taken, 'ready_for_review', { kind: 'result', report: 'Done' }, worker, undefined, 3);
+    const returned = transitionTodoClaimV1(taken, 'ready_for_review', { kind: 'result', report: 'Done' }, worker, undefined, 3, 'home');
     if (!returned.ok) throw new Error(returned.reason);
     const lead = { ...task, group: true as const, assignee, attemptBinding: worker, settledClaim: { attempt: worker } };
     const assignees = [
@@ -107,8 +110,22 @@ describe('stored Todo session linking', () => {
       return [canceled, transitionTodoItemV1(canceled, 'unstarted', 5)].map(item => item.assignee?.kind === 'session' ? item.assignee.sessionId : undefined);
     });
     // Its spending still counts: the job remembers who worked on it.
-    for (const todo of [taken, returned.todo]) expect(transitionTodoItemV1(todo, 'canceled', 4).previousWorkerSessionIds).toEqual(['worker']);
+    for (const todo of [taken, returned.todo]) expect(transitionTodoItemV1(todo, 'canceled', 4).formerWorkers).toEqual([digestTodoWorkerSessionIdV1('worker')]);
     expect(assignees).toEqual([[undefined, undefined], [undefined, undefined], ['worker', 'worker'], ['next', 'next'], ['worker', 'worker']]);
+  });
+
+  it('remembers the last Session again when it returns to work on the Task', () => {
+    let todo = createTodoItemV1({ id: 'one', title: 'One' }, 1);
+    for (const [index, sessionId] of ['first', 'unavailable', 'second', 'first'].entries()) {
+      const now = 2 + index * 2;
+      const attempt = { sessionId };
+      const released = transitionTodoClaimV1(bindTodoClaimV1(todo, attempt, now), 'unstarted',
+        { kind: 'release' }, attempt, undefined, now + 1, 'server');
+      if (!released.ok) throw new Error(released.reason);
+      todo = released.todo;
+    }
+    expect(todo.formerWorkers).toEqual(['unavailable', 'second', 'first'].map(digestTodoWorkerSessionIdV1));
+    expect(matchTodoFormerWorkerSessionsV1(todo, ['first', 'second', 'unrelated'])).toEqual(['second', 'first']);
   });
 
   it('creates a Task with Responsible and no ask', () => {
@@ -130,6 +147,48 @@ describe('stored Todo session linking', () => {
     const cleared = updateTodoItemV1(third, { owner: null }, 14, 'sam');
     expect(cleared.owner).toBeUndefined();
     expect(cleared.ask).toBeUndefined();
+  });
+
+  it('keeps the recorded recipient when responsibility changes away from an access-backed ask', () => {
+    const created = createTodoItemV1({ id: 'task', title: 'Task', owner: 'nora' }, 9);
+    const asked = changeTodoAskV1(created, { ask: 'sam', accessBefore: 'view' }, 'nora', 10);
+    if (!asked.ok) throw new Error(asked.reason);
+    const changedByAnotherEditor = updateTodoItemV1(asked.todo, { owner: 'eve' }, 11, 'editor');
+    expect(changedByAnotherEditor).toMatchObject({ owner: 'eve', ask: { to: 'sam', by: 'nora', accessBefore: 'view' } });
+    const changedByAsker = updateTodoItemV1(asked.todo, { owner: 'eve' }, 11, 'nora');
+    expect(changedByAsker.ask).toEqual({ to: 'eve', by: 'nora', at: 11 });
+  });
+
+  it('asks the next person when the person who took the job passes it on', () => {
+    const job = createTodoItemV1({ id: 'job', title: 'Job', owner: 'nora' }, 1);
+    const asked = changeTodoAskV1(job, { ask: 'sam', accessBefore: 'none' }, 'nora', 2);
+    if (!asked.ok) throw new Error(asked.reason);
+    const taken = changeTodoAskV1(asked.todo, 'take', 'sam', 3);
+    if (!taken.ok) throw new Error(taken.reason);
+
+    expect(updateTodoItemV1(taken.todo, { owner: 'eve' }, 4, 'sam').ask).toEqual({ to: 'eve', by: 'sam', at: 4 });
+  });
+
+  it('opens a new question with the same access record when the asker picks someone who said Not now', () => {
+    const job = createTodoItemV1({ id: 'job', title: 'Job', owner: 'nora' }, 1);
+    const asked = changeTodoAskV1(job, { ask: 'sam', accessBefore: 'view' }, 'nora', 2);
+    if (!asked.ok) throw new Error(asked.reason);
+    const declined = changeTodoAskV1(asked.todo, 'not_now', 'sam', 3);
+    if (!declined.ok) throw new Error(declined.reason);
+
+    expect(updateTodoItemV1(declined.todo, { owner: 'sam' }, 4, 'nora').ask).toEqual({ to: 'sam', by: 'nora', at: 4, accessBefore: 'view' });
+    expect(changeTodoAskV1(declined.todo, { ask: 'sam' }, 'nora', 4)).toMatchObject({
+      ok: true, todo: { ask: { to: 'sam', by: 'nora', at: 4, accessBefore: 'view' } } });
+  });
+
+  it('retains a Review handover reference in the existing Task Ask', () => {
+    const saved = TodoItemV1StoredSchema.parse({
+      id: 'task', title: 'Review task', done: false, createdAt: 1, updatedAt: 1,
+      ask: { to: 'recipient', by: 'owner', at: 2,
+        reviewHandover: { reviewId: 'review-1', roundOrdinal: 3, noteId: 'note-1' } },
+    });
+    expect(saved.ask).toEqual({ to: 'recipient', by: 'owner', at: 2,
+      reviewHandover: { reviewId: 'review-1', roundOrdinal: 3, noteId: 'note-1' } });
   });
 
   it('hands over a running Task without changing Responsible until the recipient takes it', () => {
@@ -234,6 +293,24 @@ describe('stored Todo session linking', () => {
     expect(published?.linkedSessions).toEqual({ [otherKey]: todo.linkedSessions[otherKey] });
   });
 
+  it('confirms an unlink after its committed write loses its reply', async () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    const session = { ...scope, sessionId: 'existing' };
+    let row: { value: unknown; version: number } = { value: predecessor, version: 1 };
+    let writes = 0;
+    let published: { todo: TodoItemV1; version: number } | undefined;
+    await applyTodoSessionLinkV1({ scope, taskId: 'task', session, linked: false }, {
+      read: async () => row,
+      compareAndSet: async (value, version) => {
+        writes += 1;
+        row = { value, version: version + 1 };
+        throw new Error('Connection lost after unlink');
+      },
+    }, { requireCurrent: () => {}, publish: (todo, version) => { published = { todo, version }; } });
+    expect(published).toMatchObject({ todo: { linkedSessions: {} }, version: 2 });
+    expect(writes).toBe(1);
+  });
+
   it('does not unlink a bare Session key from a different Account scope', async () => {
     let published: TodoItemV1 | undefined;
     await applyTodoSessionLinkV1({ scope: { serverId: 'home', accountId: 'account' }, taskId: 'task',
@@ -283,5 +360,125 @@ describe('stored Todo session linking', () => {
       read: async () => ({ value: { id: 'task', title: 'Task', done: 'false', createdAt: 1, updatedAt: 2, retired: true }, version: 1 }),
       compareAndSet: async () => { throw new Error('Malformed rows must not be written'); },
     }, { requireCurrent: () => {} })).rejects.toMatchObject({ code: 'task_link_failed' });
+  });
+});
+
+it('records access before an offer and lets its asker take back an answered not-now offer', () => {
+  const task = createTodoItemV1({ id: 'access', title: 'Access', owner: 'nora' }, 1);
+  const opened = changeTodoAskV1(task, { ask: 'sam', accessBefore: 'view' }, 'nora', 2);
+  expect(opened).toMatchObject({ ok: true, todo: { ask: { accessBefore: 'view' } } });
+  if (!opened.ok) throw new Error(opened.reason);
+  const declined = changeTodoAskV1(opened.todo, 'not_now', 'sam', 3);
+  if (!declined.ok) throw new Error(declined.reason);
+  const takenBack = changeTodoAskV1(declined.todo, 'take_back', 'nora', 4);
+  expect(takenBack).toMatchObject({ ok: true, todo: { owner: 'nora' } });
+  if (!takenBack.ok) throw new Error(takenBack.reason);
+  expect(takenBack.todo).not.toHaveProperty('ask');
+});
+
+describe('taking back an accepted offer on a job', () => {
+  const change = (...input: Parameters<typeof changeTodoAskV1>) => {
+    const result = changeTodoAskV1(...input);
+    if (!result.ok) throw new Error(result.reason);
+    return result.todo;
+  };
+  const noraLeads = () => handoverTodoSavedLeadV1(
+    createTodoItemV1({ id: 'job', title: 'Saved job', owner: 'nora', group: true, state: 'started' }, 1),
+    { kind: 'session', sessionId: 'nora-chat' }, true, 2,
+  );
+  const askSam = (task: TodoItemV1, at: number) => change(task, { ask: 'sam', accessBefore: 'view' }, 'nora', at);
+
+  it('lets the asker take it back before the recipient chooses a lead', () => {
+    const opened = askSam(noraLeads(), 3);
+    const accepted = change(opened, 'take', 'sam', 4);
+    expect(changeTodoAskV1(accepted, 'take_back', 'nora', 5)).toEqual(changeTodoAskV1(opened, 'take_back', 'nora', 5));
+  });
+
+  it('leaves the selected lead alone when the asker changes responsibility back', () => {
+    const accepted = change(askSam(noraLeads(), 3), 'take', 'sam', 4);
+    const chosen = handoverTodoSavedLeadV1(accepted, { kind: 'session', sessionId: 'sam-chat' }, false, 5);
+    // The handover flow decides whether the lead changed in changePersonTaskOffer, using
+    // the giving chat and the expected version. This rule only changes responsibility.
+    const takenBack = change(chosen, 'take_back', 'nora', 6);
+    expect(takenBack.owner).toBe('nora');
+    expect(takenBack.ask).toBeUndefined();
+    expect(readTodoLeadSessionIdV1(takenBack)).toBe('sam-chat');
+  });
+
+  it('keeps an accepted offer closed to other actors and answers', () => {
+    const accepted = change(askSam(noraLeads(), 3), 'take', 'sam', 4);
+    const closed = { ok: false, reason: 'task_ask_not_open' };
+    expect(changeTodoAskV1(accepted, 'take_back', 'sam', 5)).toEqual(closed);
+    expect(changeTodoAskV1(accepted, 'take_back', 'eve', 5)).toEqual(closed);
+    expect(changeTodoAskV1(accepted, 'take', 'sam', 5)).toEqual(closed);
+    expect(changeTodoAskV1(accepted, 'not_now', 'sam', 5)).toEqual(closed);
+    const reassigned = updateTodoItemV1(accepted, { owner: 'eve' }, 5, 'nora');
+    expect(changeTodoAskV1(reassigned, 'take_back', 'sam', 6)).toEqual({ ok: false, reason: 'task_ask_not_asker' });
+  });
+});
+
+describe('giving back a refused Take', () => {
+  const priorAttempt = { sessionId: 'original' };
+  const handoff = {
+    kind: 'leave_in_review' as const, taskId: 'task', attempt: priorAttempt, returnVersion: 4,
+    prRef: { url: 'https://github.com/example/repo/pull/1' }, requireAccept: true as const,
+  };
+  it.each([
+    [{}, undefined],
+    [{ requireCleanDeployment: true }, 'waiting'],
+    [{ deploymentOutcome: 'clean' }, 'clean'],
+    [{ requireCleanDeployment: true, deploymentOutcome: 'regression' }, 'regression'],
+  ] as const)('reads deployment only from the current recorded handoff (%j)', (deployment, status) => {
+    const todo = { ...returned, handoff: { ...handoff, ...deployment },
+      lastReturned: projectTodoLastReturnV1(returned.settledClaim) };
+    expect(readTodoReturnAcceptanceV1(todo)?.deployment).toBe(status);
+  });
+
+  const hold = { at: 2, by: { kind: 'person' as const, accountId: 'responsible' } };
+  const returned: TodoItemV1 = {
+    ...createTodoItemV1({ id: 'task', title: 'Review the work' }, 1),
+    state: 'ready_for_review', settledClaim: { attempt: priorAttempt, expectedVersion: 3 },
+    report: 'Review this edition', handoff, hold,
+  };
+
+  it.each([
+    { sessionId: 'original', assigneeId: 'B' },
+    { sessionId: 'replacement', assigneeId: 'C' },
+  ])('restores the same review edition after a refusal from $sessionId', ({ sessionId, assigneeId }) => {
+    const attemptBinding = { sessionId };
+    const assignee = { kind: 'session' as const, sessionId: assigneeId };
+    const taken = transitionTodoClaimV1({ ...returned, assignee }, 'started',
+      { kind: 'take', replaceAttempt: priorAttempt }, attemptBinding, { ready: false, reason: 'task_review_pending' }, 5, 'home');
+    if (!taken.ok) throw new Error(taken.reason);
+    const statusOf = (todo: TodoItemV1) => selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(todo),
+      () => Object.keys(todo.linkedSessions ?? {}), hasTodoEarlierWorkV1(todo));
+    expect(statusOf(returned)).toEqual([]);
+    expect(statusOf(taken.todo)).toEqual([sessionId]);
+    const release = { kind: 'release' as const, attemptBinding, beforeTake: { takeKey: 'press', state: 'ready_for_review' as const, assignee } };
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', { ...release, attemptBinding: { sessionId: 'other' } },
+      undefined, undefined, 6, 'home')).toEqual({ ok: false, reason: 'task_claim_lost' });
+    const released = transitionTodoClaimV1(taken.todo, 'unstarted', release, undefined, undefined, 6, 'home');
+    if (!released.ok) throw new Error(released.reason);
+    expect(statusOf(released.todo)).toEqual([]);
+    expect(released.todo).toMatchObject({ state: 'ready_for_review', assignee, report: returned.report, handoff, hold });
+    expect(readTodoReturnAcceptanceV1({ ...released.todo, lastReturned: projectTodoLastReturnV1(released.todo.settledClaim) }))
+      .toMatchObject({ returnVersion: 4, asked: true });
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', { kind: 'release' }, undefined, undefined, 6, 'home'))
+      .toMatchObject({ ok: true, todo: { state: 'unstarted' } });
+  });
+
+  it.each(['unstarted', 'backlog'] as const)('restores a free %s Task and refuses invented review', state => {
+    const assignee = { kind: 'person' as const, accountId: 'legacy-person' };
+    const owner = 'legacy-owner';
+    const free = { ...createTodoItemV1({ id: 'task', title: 'Free work' }, 1), state, assignee, owner };
+    const taken = transitionTodoClaimV1(free, 'started', { kind: 'take' }, priorAttempt, { ready: true }, 2, 'home');
+    if (!taken.ok) throw new Error(taken.reason);
+    const release = { kind: 'release' as const, attemptBinding: priorAttempt };
+    const inventedReview = { ...release, beforeTake: { takeKey: 'press', state: 'ready_for_review' as const } };
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', inventedReview, undefined, undefined, 3, 'home'))
+      .toEqual({ ok: false, reason: 'invalid_input' });
+    const giveBack = { ...release, beforeTake: { takeKey: 'press', state, assignee, owner } };
+    expect(transitionTodoClaimV1(taken.todo, 'unstarted', giveBack, undefined, undefined, 3, 'home'))
+      .toMatchObject({ ok: true, todo: { state, assignee, owner } });
   });
 });

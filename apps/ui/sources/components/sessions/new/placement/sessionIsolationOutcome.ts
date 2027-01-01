@@ -41,7 +41,6 @@ type SpokenOutcome =
     | { kind: 'refused'; text: string }
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
-    | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription }
     | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
@@ -52,6 +51,10 @@ export type SessionIsolationOutcome =
     | Readonly<{ speaks: true; copy?: RemoteDescription } & SpokenOutcome>;
 
 const QUIET = { speaks: false } as const;
+
+export function describeSessionPlacementOffline(machine: string, workKind?: SessionIsolationOutcomeInput['workKind']): string {
+    return t(workKind === 'automationsWorkflows' ? 'machineDetailPage.offlineBannerTitle' : 'machineDetailPage.isolation.outcome.offline', { machine });
+}
 
 /** The placement controls already name the Machine. Explain what changes the run or needs attention. */
 export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeInput): SessionIsolationOutcome {
@@ -64,35 +67,32 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     if ((remoteWorkspace || !placementPreset) && machine && absent?.state === 'resource_absent') {
         return { speaks: true, kind: 'absent', text: absent.word, ...(remoteWorkspace ? { inRemoteWorkspace: true as const } : {}) };
     }
-    const offlineLabel = input.workKind === 'automationsWorkflows'
-        ? 'machineDetailPage.offlineBannerTitle' : 'machineDetailPage.isolation.outcome.offline';
     if (remoteWorkspace) {
         if (input.offline) return { speaks: true, kind: 'offline',
-            text: t(offlineLabel, { machine: remoteWorkspace.controllerName }), inRemoteWorkspace: true };
+            text: describeSessionPlacementOffline(remoteWorkspace.controllerName, input.workKind), inRemoteWorkspace: true };
         const description = describeRemoteWorkspaceOutcome(remoteWorkspace);
         if (!description) return QUIET;
         if (remoteWorkspace.placement === 'copy') {
-            const execution = describeMachineIsolationOutcome(input, remoteWorkspace.controllerName, offlineLabel);
+            const execution = describeMachineIsolationOutcome(input, remoteWorkspace.controllerName);
             if (execution.speaks) return { ...execution, copy: description };
         }
         return { speaks: true, kind: 'remote', remote: remoteWorkspace, description };
     }
-    return describeMachineIsolationOutcome(input, machineName, offlineLabel);
+    return describeMachineIsolationOutcome(input, machineName);
 }
 
 function describeMachineIsolationOutcome(
     input: SessionIsolationOutcomeInput,
     machineName: string | null,
-    offlineLabel: 'machineDetailPage.offlineBannerTitle' | 'machineDetailPage.isolation.outcome.offline',
 ): SessionIsolationOutcome {
-    const { snapshot, outcome, placementPreset, sharedMachine } = input;
+    const { snapshot, outcome, placementPreset } = input;
     if (placementPreset) return { speaks: true, kind: 'newMachine', ...placementPreset };
     if (!machineName) return QUIET;
     // Send is off: say why before anything about how it would have run.
     if (input.startRefusal && !input.offline) return { speaks: true, kind: 'refused', text: input.startRefusal };
     if (snapshot.status === 'loading') return QUIET;
     if (snapshot.status !== 'ready') return { speaks: true, kind: 'unavailable', machine: machineName, reason: snapshot.status };
-    if (input.offline) return { speaks: true, kind: 'offline', text: t(offlineLabel, { machine: machineName }) };
+    if (input.offline) return { speaks: true, kind: 'offline', text: describeSessionPlacementOffline(machineName, input.workKind) };
     if (input.configuredSandbox) {
         return { speaks: true, kind: 'sandbox', machine: machineName, presetId: input.configuredSandbox.presetId,
             fresh: input.configuredSandbox.lifecycle === 'fresh' };
@@ -106,6 +106,5 @@ function describeMachineIsolationOutcome(
         return { speaks: true, kind: 'directOnce', machine: machineName };
     }
     if (input.worktree && !input.remoteWorkspace) return { speaks: true, kind: 'worktree', worktree: input.worktree };
-    if (sharedMachine) return { speaks: true, kind: 'shared', sharedMachine };
     return QUIET;
 }

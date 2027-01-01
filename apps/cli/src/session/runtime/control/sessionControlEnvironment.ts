@@ -21,7 +21,7 @@ import {
 import { HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY } from '@/plugins/runtime/providerBindings/handoff';
 import { HAPPIER_SESSION_CREATE_ORIGIN_ENV_KEY } from '@/session/shared/sessionCreateOrigin';
 import { HAPPIER_SESSION_CREATE_MANAGER_ENV_KEY } from '@/session/shared/sessionCreateManager';
-import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCreateRoles';
+import { HAPPIER_SESSION_CREATE_ROLES_ENV_KEY } from '@/session/shared/sessionCreateRolesEnvKey';
 
 /** Member terminal routing hint. Session creation still requires its own signed admission. */
 export const TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY = 'HAPPIER_TERMINAL_SESSION_EXECUTION_TARGET';
@@ -32,6 +32,8 @@ export const HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY =
 
 /** Set when a start left out a key of the person's own for the sign-in picked: only that it did, never the key. */
 export const SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY = 'HAPPIER_SESSION_START_LEFT_SIGN_IN_OUT';
+
+export const SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY = 'HAPPIER_SESSION_WORKFLOW_TRIGGER_ASK';
 
 /**
  * Exact environment keys whose values are owned by Happier's session-launch
@@ -55,6 +57,7 @@ export const SYSTEM_SESSION_CONTROL_ENV_KEYS = Object.freeze([
   'HAPPIER_SESSION_TOOL_POLICY_JSON',
   'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
   'HAPPIER_SESSION_NATIVE_SANDBOX',
+  SESSION_WORKFLOW_TRIGGER_ASK_ENV_KEY,
   'HAPPIER_SESSION_INITIAL_IDENTITY_JSON',
   'HAPPIER_SESSION_INITIAL_MEMORY_ENABLED',
   HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,

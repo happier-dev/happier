@@ -73,10 +73,8 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     const savedChoiceFits = params.repoScmSnapshot === null || Boolean(params.repoScmSnapshot.branch.headOid);
     const createsWorktree = decided?.value === 'create_worktree' && folderHasGit !== false && (Boolean(checkoutChoice) || savedChoiceFits);
     const checkoutCreationDraft = React.useMemo<NewSessionCheckoutCreationDraft | null>(() => !createsWorktree ? null
-        : checkoutChoice ?? { kind: 'git_worktree', displayName: generatedName, baseRef: null, branchMode: 'new',
-            // The Machine then finds out: without Git the Session starts in the folder itself.
-            ...(folderHasGit === null ? { automatic: true as const } : {}) },
-    [checkoutChoice, createsWorktree, folderHasGit, generatedName]);
+        : checkoutChoice ?? { kind: 'git_worktree', displayName: generatedName, baseRef: null, branchMode: 'new', automatic: true },
+    [checkoutChoice, createsWorktree, generatedName]);
 
     const checkoutChipModel = React.useMemo(() => {
         return resolveNewSessionCheckoutChipModel({
@@ -112,7 +110,8 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
 
     React.useEffect(() => {
         const autoOpenKey = params.autoOpenWorktreePickerKey ?? null;
-        if (!autoOpenKey) {
+        // A Preset that says "New worktree" has answered this already.
+        if (!autoOpenKey || (decided?.source === 'preset' && decided.value === 'create_worktree')) {
             return;
         }
         if (!(
@@ -126,7 +125,7 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
         }
         lastAutoOpenWorktreePickerKeyRef.current = autoOpenKey;
         params.setCheckoutPickerOpen(true);
-    }, [params.autoOpenWorktreePickerKey, params.repoScmSnapshot, params.setCheckoutPickerOpen]);
+    }, [decided?.source, decided?.value, params.autoOpenWorktreePickerKey, params.repoScmSnapshot, params.setCheckoutPickerOpen]);
 
     return {
         checkoutCreationDraft,

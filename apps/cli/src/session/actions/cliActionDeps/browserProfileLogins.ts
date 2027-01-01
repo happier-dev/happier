@@ -5,13 +5,14 @@ import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account
 
 export async function importCliSavedSecretPasskeysForOperation(params: Readonly<{
   input: Extract<BrowserProfileLoginsImportV1, { kind: 'passkeys' }>;
-  expectedScopeKey: string;
+  expectedScopeKey: string | null;
   operationContext?: SavedSecretOperationContextV1;
   rpc: BrowserCookieImportRpcV1;
   signal?: AbortSignal;
 }>): Promise<BrowserProfileLoginsImportResultV1> {
   if (params.signal?.aborted) return { status: 'unavailable', code: 'canceled' };
   if (!params.input.refs.length) return importBrowserProfilePasskeysV1(params.input, new Map(), params.rpc, params.signal);
+  if (!params.expectedScopeKey) return { status: 'unavailable', code: 'source_unavailable' };
   const unavailable = await prepareBrowserProfilePasskeysImportV1(params.input, params.rpc, params.signal);
   if (unavailable) return unavailable;
   try {

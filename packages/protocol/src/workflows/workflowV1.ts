@@ -1,7 +1,12 @@
+import { RoleWorkspaceWritesV1Schema } from '../prompts/roles/roleWorkspaceWritesV1.js';
+import { WorkStartPreferencesV1Schema } from '../sessions/workStartPreferencesV1.js';
+import { HomeViewCheckBindingV1Schema, type HomeViewCheckBindingV1 } from '../dataViews/homeViewCheckV1.js';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
 import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
   omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -14,13 +19,15 @@ import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.j
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginUiOpenResourceIntentV1Schema } from '../plugins/contributions/ui/resourceLinks.js';
 import { InteractionTransientChoiceV1Schema } from '../plugins/interactions/transientV1.js';
+import { LaunchProfileRevisionV1Schema } from '../profiles/launchProfileRevisionSchemaV1.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import {
   SessionAuthoringSelectionFieldsV1,
 } from '../sessions/authoring/selectionFieldsV1.js';
 import { PortableRuntimeDescriptorV1Schema } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
-import { AvailableHelperQuietReportV1Schema } from '../teams/managedDefaults.js';
+import { SessionStartSettingsV1Schema } from '../sessions/creation/sessionStartProvenanceV1.js';
+import { AcceptedHelperQuietReportV1Schema, AcceptedSessionMessageCollectV1Schema, AdmittedWorkCapacityHoldV1Schema } from '../teams/managedDefaults.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
 import { WorkflowRetryV1Schema } from './workflowRetryV1.js';
 import { WorkflowActionFieldBindingV1Schema, type WorkflowActionFieldBindingV1 } from './workflowActionFieldBindingV1.js';
@@ -52,14 +59,15 @@ import {
 } from '../plugins/contributions/publicTypes.js';
 import { InputTypeReferenceV1Schema } from '../inputs/inputTypes.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
-import { isWorkflowActionLiteralFieldV1, readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
+import { isWorkflowActionLiteralFieldV1, readWorkflowShellCommandInputV1 } from './workflowMachineCommandInputV1.js';
 import { AgentSessionProviderResumeV1Schema } from '../runtime/agentSessionV1.js';
 import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';
 import { SessionSpawnEnvironmentVariablesV2Schema, SessionSpawnNewSelectionV2BaseSchema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
-import { isWorkflowRunSummaryActionIdV1 } from '../actions/actionIds.js';
+import { isWorkflowRunReadingActionIdV1 } from '../actions/actionIds.js';
 import { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 export { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
+import { workflowThresholdPolicyShape } from './workflowMetricAnomalyV1.js';
 import { WorkflowSkippedReasonV1Schema } from './workflowSkippedReasonV1.js';
 
 export {
@@ -111,16 +119,16 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
   optionsSourceId: z.optional(z.string().check(z.minLength(1))),
   inputType: zMini.optional(InputTypeReferenceV1Schema),
 }).check(z.superRefine((value, ctx) => {
+  const hostType = value.inputType && 'hostType' in value.inputType ? value.inputType.hostType : undefined;
   if ((value.minItems !== undefined || value.uniqueItems !== undefined) && !value.multiple) {
-    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List constraints require a participant list' });
+    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List constraints require a list input' });
   }
-  if (value.multiple && (value.valueType !== 'json' || !value.inputType || !('hostType' in value.inputType)
-    || value.inputType.hostType !== 'agentParticipant')) {
-    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'Participant lists require the executable participant input type' });
+  if (value.multiple && (value.valueType !== 'json' || (hostType !== 'agentParticipant' && hostType !== 'session'))) {
+    ctx.addIssue({ code: 'custom', path: ['multiple'], message: 'List inputs require the Session or executable participant type' });
   }
   if (value.defaultFrom === 'origin_session' && (value.default !== undefined || value.valueType !== 'json'
-    || !value.inputType || !('hostType' in value.inputType) || value.inputType.hostType !== 'session')) {
-    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A Session context default requires a typed Session input without a literal default' });
+    || value.multiple || hostType !== 'session')) {
+    ctx.addIssue({ code: 'custom', path: ['defaultFrom'], message: 'A Session context default requires a single typed Session input without a literal default' });
   }
   if (typeof value.defaultFrom === 'object' && (!value.required || value.valueType !== 'json'
     || value.default !== undefined || value.inputType)) {
@@ -265,8 +273,13 @@ export type WorkflowStepExecutionSelection = z.infer<typeof WorkflowStepExecutio
 
 /** A frozen launch choice, carried by accepted leaves and their retained runtime selection. */
 export const WorkflowAcceptedStepExecutionSelectionV1Schema = lazyZodSchema(() => z.extend(z.omit(WorkflowStepExecutionSelectionSchema, { settings: true }), {
-  workspaceWrites: z.optional(z.literal('deny')),
-  helperQuietReport: z.optional(AvailableHelperQuietReportV1Schema),
+  workspaceWrites: z.optional(RoleWorkspaceWritesV1Schema),
+  helperQuietReport: z.optional(AcceptedHelperQuietReportV1Schema),
+  profileRevision: z.optional(LaunchProfileRevisionV1Schema),
+  sessionMessageCollect: z.optional(AcceptedSessionMessageCollectV1Schema),
+  startSettingsApplied: z.optional(SessionStartSettingsV1Schema),
+  workStartPreferencesV1: z.optional(WorkStartPreferencesV1Schema),
+  workCapacityHold: z.optional(AdmittedWorkCapacityHoldV1Schema),
 }));
 export type WorkflowAcceptedStepExecutionSelectionV1 = z.infer<typeof WorkflowAcceptedStepExecutionSelectionV1Schema>;
 
@@ -510,19 +523,51 @@ export function resolveWorkflowStepResultContractV1(
     : step.result;
 }
 
+/** A single workspace-root file declared before the Run is admitted. */
+export const WorkflowStepReportFileV1Schema = lazyZodSchema(() => z.strictObject({
+  name: z.string().check(z.regex(/^(?!\.{1,2}$)[^\x00-\x1f\x7f/\\:]+$/u)),
+  mimeType: z.string().check(z.regex(/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/iu)),
+}));
+
+
+const workflowMetricReactionFields = {
+  name: z.string().check(z.minLength(1)),
+  notifyBlockId: WorkflowBlockIdSchema,
+};
+const WorkflowHomeMetricThresholdV1Schema = lazyZodSchema(() => z.pick(z.strictObject(workflowThresholdPolicyShape), {
+  direction: true, threshold: true, severeThreshold: true,
+}));
+export type WorkflowHomeMetricThresholdV1 = z.infer<typeof WorkflowHomeMetricThresholdV1Schema>;
+
+export const WORKFLOW_METRIC_CROSSING_INPUT_SOURCES_V1 = ['period', 'value', 'limit', 'view'] as const;
+const WorkflowMetricCrossingInputsV1Schema = lazyZodSchema(() =>
+  z.record(WorkflowInputNameSchema, z.enum(WORKFLOW_METRIC_CROSSING_INPUT_SOURCES_V1)));
+export type WorkflowMetricCrossingInputsV1 = z.infer<typeof WorkflowMetricCrossingInputsV1Schema>;
+const WorkflowMetricReactionV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...workflowMetricReactionFields, crossingInputs: z.optional(WorkflowMetricCrossingInputsV1Schema) }),
+  z.strictObject({ name: workflowMetricReactionFields.name, homeThreshold: WorkflowHomeMetricThresholdV1Schema,
+    crossingInputs: z.optional(WorkflowMetricCrossingInputsV1Schema) }),
+]));
+export type WorkflowMetricReactionV1 = z.infer<typeof WorkflowMetricReactionV1Schema>;
+
 const workflowStepFields = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
+  oneAtATime: z.optional(z.literal(true)),
   id: WorkflowBlockIdSchema,
   name: WorkflowBlockNameV1Schema,
   document: zMini.extend(WorkflowStepComposerDocumentSchema, { text: z.string() }),
   /** Create or acquire the Session without admitting a turn. */
   inputMode: z.optional(z.literal('none')),
+  /** Use the preceding Notify action's admitted metric crossing as structured prompt input. */
+  metricReaction: z.optional(WorkflowMetricReactionV1Schema),
+  promptArtifactId: z.optional(z.uuid()),
   /** Optional typed tool-free decision mode (`yesno` | `choice` | `score`). */
   decisionMode: z.optional(WorkflowDecisionModeV1Schema),
   /** Prepared round producer for a compiled Review verification leaf. */
   reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   execution: z.optional(WorkflowStepSelectionV1Schema),
   input: z._default(z.array(WorkflowValueReferenceSchema), []),
+  reportFile: z.optional(WorkflowStepReportFileV1Schema),
   /** Previous results carrying Artifact images, separate from the prompt text. */
   imageInputs: z.optional(z.array(WorkflowAuthoredResultReferenceSchema)),
   /** Publish this leaf as a reply to the exact producer's committed Discussion result. */
@@ -530,26 +575,38 @@ const workflowStepFields = lazyZodSchema(() => z.strictObject({
   result: zMini._default(WorkflowResultContractSchema, { kind: 'text' }),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
+  showProvisionalResult: z.optional(z.boolean()),
   onlyWhen: zMini.optional(WorkflowConditionSchema),
   runWhen: z.optional(WorkflowRunWhenV1Schema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
 }));
 
-export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.document.text.length > 0, {
+export const WorkflowStepSchema = lazyZodSchema(() => workflowStepFields.check(z.refine((step) => step.inputMode === 'none' || step.promptArtifactId !== undefined || step.document.text.length > 0, {
   path: ['document', 'text'], message: 'An Agent step needs a prompt or explicit inputless creation',
+}), z.refine((step) => step.promptArtifactId === undefined || (step.metricReaction !== undefined && step.inputMode !== 'none'), {
+  path: ['promptArtifactId'], message: 'A saved prompt is a metric response with Agent input',
 }), z.refine((step) => !step.imageInputs?.length || step.inputMode !== 'none', {
   path: ['imageInputs'], message: 'Image inputs require a step with a prompt',
 }), z.refine((step) => step.decisionMode === undefined || isWorkflowDecisionPromptStatic(step.document.text), {
   path: ['document', 'text'],
   message: 'decisionMode prompts cannot use raw {{...}} template interpolation; pass dynamic data via structured input references',
-}), z.overwrite(omitEmptyWorkflowBlockName)));
+}), z.superRefine(refineWorkflowStepPublication), z.overwrite(omitEmptyWorkflowBlockName)));
+function refineWorkflowStepPublication(step: { showProvisionalResult?: boolean; pauseForReview?: boolean }, ctx: z.core.$RefinementCtx) {
+  if (step.showProvisionalResult && step.pauseForReview) ctx.addIssue({
+    code: 'custom', path: ['showProvisionalResult'], message: 'A provisional result cannot be combined with a review hold',
+  });
+}
+
 export type WorkflowStep = z.infer<typeof WorkflowStepSchema>;
 
 export const WorkflowAgentLeafV1Schema = WorkflowStepSchema;
 export type WorkflowAgentLeafV1 = WorkflowStep;
 const workflowLeafFields = { id: WorkflowBlockIdSchema, name: WorkflowBlockNameV1Schema, execution: zMini.optional(WorkflowStepSelectionV1Schema), onlyWhen: zMini.optional(WorkflowConditionSchema), runWhen: zMini.optional(WorkflowRunWhenV1Schema) };
-function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: unknown }>, context: z.core.$RefinementCtx) {
+function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input: Record<string, WorkflowActionFieldBindingV1>; canvasDiscussionPublication?: unknown; report?: { previousSampleInput?: string } }>, context: z.core.$RefinementCtx) {
+  if (value.report?.previousSampleInput !== undefined && value.actionId !== ACTION_INVOKE_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['report', 'previousSampleInput'], message: 'A previous sample requires a catalog reading Action' });
+  }
   if (value.report !== undefined && !isWorkflowReadingReportActionV1(value.actionId)) {
     const readOnly = value.input.requiredReadOnly;
     if (value.actionId !== ACTION_INVOKE_ACTION_ID_V1 || readOnly?.kind !== 'literal' || readOnly.value !== true) {
@@ -570,11 +627,13 @@ function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input:
 }
 export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('action'),
+  metricReaction: z.optional(WorkflowMetricReactionV1Schema),
+  oneAtATime: z.optional(z.literal(true)),
   reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
   actionId: z.string().check(z.minLength(1), z.refine((id) => !id.startsWith('workflow.run.')
-    || isWorkflowRunSummaryActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
+    || isWorkflowRunReadingActionIdV1(id), 'Workflow composition uses a Workflow leaf')),
   input: z._default(z.record(z.string().check(z.minLength(1)), WorkflowActionFieldBindingV1Schema), {}),
   report: z.optional(WorkflowReadingReportDeclarationV1Schema),
   canvasDiscussionPublication: z.optional(z.strictObject({
@@ -582,13 +641,18 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
-}).check(z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
+}).check(z.refine((leaf) => leaf.metricReaction === undefined || leaf.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+  || (leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && leaf.metricReaction.crossingInputs === undefined),
+  { path: ['metricReaction'], message: 'This Action does not support the check response bindings' }),
+z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
   const input = omitWorkflowReadingReportInputV1(value.actionId, value.input);
   return omitEmptyWorkflowBlockName(input === value.input ? value : { ...value, input });
 })));
 export type WorkflowActionLeafV1 = z.infer<typeof WorkflowActionLeafV1Schema>;
 export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
-  ...workflowLeafFields, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  ...workflowLeafFields, kind: z.literal('workflow'),
+  oneAtATime: z.optional(z.literal(true)), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  metricReaction: z.optional(WorkflowMetricReactionV1Schema),
   ...canonicalFailureFields(),
   input: z._default(z.record(WorkflowInputNameSchema, WorkflowValueReferenceSchema), {}),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
@@ -606,8 +670,9 @@ const workflowWaitFields = () => ({
     intent: asProtocolZod(PluginUiOpenResourceIntentV1Schema),
   }))),
 });
-function isValidWorkflowDateOnlyWait(wait: { dateOnly?: true; waitEndsAt?: string; choices?: unknown; result?: unknown }): boolean {
-  return wait.dateOnly !== true || (wait.waitEndsAt !== undefined && wait.choices === undefined && wait.result === undefined);
+function isValidWorkflowDateOnlyWait(wait: { dateOnly?: true; waitEndsAt?: string; waitEndsAtFrom?: unknown; choices?: unknown; result?: unknown }): boolean {
+  return wait.dateOnly !== true
+    || ((wait.waitEndsAt !== undefined || wait.waitEndsAtFrom !== undefined) && wait.choices === undefined && wait.result === undefined);
 }
 export const WorkflowWaitMetadataV1Schema = lazyZodSchema(() => z.strictObject(workflowWaitFields())
   .check(z.refine(isValidWorkflowDateOnlyWait, 'A date-only Wait requires a date and cannot collect an answer')));
@@ -616,10 +681,12 @@ export const WorkflowWaitLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('wait'), document: WorkflowStepComposerDocumentSchema,
   ...canonicalFailureFields(),
   ...workflowWaitFields(),
+  waitEndsAtFrom: z.optional(WorkflowValueReferenceSchema),
   /** Facts shown for this human decision, captured before entering the hold. */
   input: z.optional(z.array(WorkflowValueReferenceSchema)),
   result: zMini.optional(WorkflowResultContractSchema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName),
+  z.refine(wait => wait.waitEndsAt === undefined || wait.waitEndsAtFrom === undefined, 'A Wait has one source for its date'),
   z.refine(isValidWorkflowDateOnlyWait, 'A date-only Wait requires a date and cannot collect an answer')));
 export type WorkflowWaitLeafV1 = z.infer<typeof WorkflowWaitLeafV1Schema>;
 
@@ -628,7 +695,9 @@ export function workflowWaitAsksForAnswerV1({ result, choices }: Pick<WorkflowWa
   return result !== undefined || choices !== undefined;
 }
 
-export function projectWorkflowWaitMetadataV1({ waitKind, choices, links, waitEndsAt, dateOnly }: WorkflowWaitLeafV1): WorkflowWaitMetadataV1 | undefined {
+export function projectWorkflowWaitMetadataV1(leaf: WorkflowWaitLeafV1, waitEndsAt = leaf.waitEndsAt): WorkflowWaitMetadataV1 | undefined {
+  const { waitKind, choices, links, dateOnly, waitEndsAtFrom } = leaf;
+  if (waitEndsAtFrom !== undefined && waitEndsAt === undefined) return undefined;
   if (waitKind === undefined && choices === undefined && links === undefined && waitEndsAt === undefined) return undefined;
   return {
     ...(waitEndsAt === undefined ? {} : { waitEndsAt }),
@@ -652,6 +721,7 @@ export type WorkflowFinishLeafV1 = z.infer<typeof WorkflowFinishLeafV1Schema>;
 export const WorkflowCodeLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields,
   kind: z.literal('code'),
+  oneAtATime: z.optional(z.literal(true)),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
   code: z.string().check(z.minLength(1)),
@@ -692,8 +762,9 @@ export type WorkflowEvaluatorHistoryMode = (typeof WORKFLOW_EVALUATOR_HISTORY_MO
 export type WorkflowParallelBranch = Readonly<{ id: string; name?: string; blocks: readonly WorkflowBlock[] }>;
 
 const WorkflowMaxIterationsInputSchema = lazyZodSchema(() => z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }));
+export const WorkflowLoopLimitV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 export const WorkflowMaxIterationsV1Schema = lazyZodSchema(() => z.union([
-  z.number().check(z.int(), z.positive(), z.int()), WorkflowMaxIterationsInputSchema,
+  WorkflowLoopLimitV1Schema, WorkflowMaxIterationsInputSchema,
 ]));
 const WorkflowDraftMaxIterationsV1Schema = lazyZodSchema(() => z.union([
   WorkflowDraftNumberSchema, WorkflowMaxIterationsInputSchema,
@@ -928,8 +999,9 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   };
   const step = dialect === 'draft' ? replaceWorkflowChildFields(workflowStepFields, {
     ...draftNumericFields, decisionMode: z.optional(WorkflowDraftDecisionModeV1Schema),
-  })
-    : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
+  }).check(z.superRefine(refineWorkflowStepPublication))
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowStepSchema).check(z.superRefine(refineWorkflowStepPublication),
+      z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowStepSchema;
   const action = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowActionLeafV1Schema, draftNumericFields)
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowActionLeafV1Schema).check(z.superRefine(refineWorkflowActionBindings), z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowActionLeafV1Schema;
   const workflow = optionalIds ? workflowFieldsWithOptionalId(WorkflowNestedLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowNestedLeafV1Schema;
@@ -1069,12 +1141,14 @@ export const WorkflowTestPathPatternsV1Schema = lazyZodSchema(
 export const WorkflowPullRequestPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.optional(z.boolean()),
   comment: z.optional(z.enum(['always', 'on_failure', 'off'])),
+  pictures: z.optional(z.enum(['all', 'failed', 'none'])),
 }));
 /** What a finished test or suite posts on the pull request that started its Run. It posts until its author switches that off. */
 export function readWorkflowPullRequestPolicyV1(policy: z.infer<typeof WorkflowPullRequestPolicyV1Schema> | undefined) {
   const status = policy?.status !== false;
   const comment = policy?.comment ?? 'on_failure';
-  return { status, comment, posts: status || comment !== 'off' } as const;
+  const pictures = policy?.pictures ?? 'none';
+  return { status, comment, pictures, posts: status || comment !== 'off' } as const;
 }
 const WorkflowTestFieldsSchema = lazyZodSchema(() => z.object({
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
@@ -1096,6 +1170,7 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
   /** Typed value reference compared and claimed atomically per Workflow revision to deduplicate unchanged observations. */
   observationFingerprint: zMini.optional(WorkflowValueReferenceSchema),
+  homeViewCheck: z.optional(HomeViewCheckBindingV1Schema),
 }));
 
 export type WorkflowDefinitionV1 = Readonly<{
@@ -1109,6 +1184,7 @@ export type WorkflowDefinitionV1 = Readonly<{
   alwaysAtEnd?: readonly WorkflowBlock[];
   finalOutput?: z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
   observationFingerprint?: WorkflowValueReference;
+  homeViewCheck?: HomeViewCheckBindingV1;
 } & z.infer<typeof WorkflowTestFieldsSchema>>;
 
 /** Root and group handlers extend the owner's existing invocation slots. */
@@ -1192,6 +1268,7 @@ export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   alwaysAtEnd: z.optional(z.array(WorkflowIngressBlockSchema)),
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
   observationFingerprint: zMini.optional(WorkflowValueReferenceSchema),
+  homeViewCheck: z.optional(HomeViewCheckBindingV1Schema),
 }));
 export type WorkflowIngressV1 = z.infer<typeof WorkflowIngressSchema>;
 /** Epoch-neutral alias consumed by the workflow Action request schemas. */

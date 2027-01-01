@@ -1,8 +1,9 @@
+import { isSessionDataKeyNamedByOwner } from '@/api/client/openSessionDataEncryptionKey';
 import { isOwnServedSession, refreshOwnSessionDataKey } from '@/api/session/refreshOwnSessionDataKey';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, resolveServerHttpHomeIdentityBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import type { SessionSnapshotRefreshReason } from '@/api/session/sessionSnapshotRefreshReason';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -79,6 +80,13 @@ export type ResolveSessionTransportContextResult<
 export type ResolvedSessionTransportTarget =
     Extract<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>, { ok: true }>;
 
+export async function hasOwnBoundSessionResultKey(credentials: StoredCredentials, target: ResolvedSessionTransportTarget): Promise<boolean> {
+    return target.mode === 'e2ee' && target.ctx.encryptionVariant === 'dataKey'
+        && readSessionAccessProjectionRoleV1(target.rawSession) === 'owner' && target.rawSession.dataEncryptionKey != null
+        && await isSessionDataKeyNamedByOwner({ credential: credentials, session: target.rawSession,
+            sessionId: target.sessionId, dataKey: target.ctx.encryptionKey });
+}
+
 async function fetchSessionTransportRecord(params: Readonly<{
     reason: SessionSnapshotRefreshReason;
     credentials: StoredCredentials;
@@ -111,7 +119,18 @@ type ScopedSessionTransportSeed = {
     consumed: boolean;
 };
 
-const scopedSessionTransportSeedStorage = new AsyncLocalStorage<ScopedSessionTransportSeed>();
+export type AdmittedSessionTransportTarget = Readonly<{
+    token: string;
+    homeIdentityBaseUrl: string;
+    target: Extract<ResolveSessionTransportContextResult, { ok: true }>;
+}>;
+
+const scopedSessionTransportSeedStorage = new AsyncLocalStorage<ScopedSessionTransportSeed | AdmittedSessionTransportTarget>();
+
+/** One admitted Send uses this already-opened target for Action routing and native authoring. */
+export function runWithAdmittedSessionTransportTarget<T>(seed: AdmittedSessionTransportTarget, run: () => T): T {
+    return scopedSessionTransportSeedStorage.run(seed, run);
+}
 
 /**
  * Supplies a just-fetched exact Session record (and optional host-admitted
@@ -227,8 +246,19 @@ async function resolveSessionTransport(
     if (params.resolveAuthorizationHeaders && !currentnessAuthorizationHeaders) {
         throw createExternalActionHeaderRefusalError();
     }
-    const scopedSeedCandidate = !params.resolveAuthorizationHeaders
-        ? scopedSessionTransportSeedStorage.getStore()
+    const scopedCandidate = scopedSessionTransportSeedStorage.getStore();
+    if (scopedCandidate && 'target' in scopedCandidate && params.usage === undefined
+        && scopedCandidate.target.sessionId === params.idOrPrefix) {
+        if (scopedCandidate.token !== params.credentials.token
+            || currentnessAuthorizationHeaders && readPlainBearerToken(currentnessAuthorizationHeaders) !== scopedCandidate.token
+            || scopedCandidate.homeIdentityBaseUrl !== resolveServerHttpHomeIdentityBaseUrl()
+            || params.expectedSessionAddress && params.expectedSessionAddress.sessionId !== scopedCandidate.target.sessionId) {
+            return { ok: false, code: 'session_not_found' };
+        }
+        return scopedCandidate.target;
+    }
+    const scopedSeedCandidate = !params.resolveAuthorizationHeaders && scopedCandidate && !('target' in scopedCandidate)
+        ? scopedCandidate
         : undefined;
     const scopedSeed = scopedSeedCandidate
         && !scopedSeedCandidate.consumed
@@ -524,7 +554,8 @@ export async function openEncryptedSessionForWrite(params: Readonly<{
     if (ctx && accountEncryptionCurrentness) {
         try {
             const ownerFields = await refreshOwnSessionOwnerMetadata({
-                credentials, sessionId: rawSession.id, accountEncryptionCurrentness, rawSession, ctx, history, signal,
+                credentials, sessionId: rawSession.id, accountEncryptionCurrentness, rawSession,
+                cryptoContext: { mode: 'e2ee', ctx }, history, signal,
             });
             if (ownerFields) rawSession = { ...rawSession, ...ownerFields };
         } catch (error) {

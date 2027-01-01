@@ -133,6 +133,67 @@ describe('MessageView native Agent sign-in requirement row', () => {
     expect(screen.findByTestId(RECOVERY)).toBeNull();
   });
 
+  it('signs in the connected account a failed turn ran on, once, and stops asking when it is signed in', async () => {
+    const { MessageView } = await import('./MessageView');
+    const { Modal } = await import('@/modal');
+    const { createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    const { projectSessionRuntimeIssueForRecipientV1 } = await import('@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const RECONNECT = 'transcript-event-reconnect-account';
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const issue: SessionRuntimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_auth_required', source: 'auth_error',
+      occurredAt: 1_000, agentId: 'codex', sanitizedPreview: PROVIDER_TEXT,
+      usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+        connectedService: { serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId: 'work' } },
+    };
+    // The computer withholds the account from the transcript row; only the Session's Turn names it.
+    const message = projectFailure('auth_error', projectSessionRuntimeIssueForRecipientV1(issue, false)!);
+    const accountId = 'signed-out-owner';
+    const home = await restoreServerAccountForTest({ serverUrl: 'https://signed-out-account.test', serverIdentityId: 'srv_signed_out', accountId });
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
+    try {
+      storage.getState().activateProfileScope({ serverId: home.serverId, accountId });
+      const setStatus = (status: 'needs_reauth' | 'connected') => storage.getState().applyProfile({ ...storage.getState().profile, id: accountId,
+        connectedAccountsV4: [QualifiedConnectedAccountProfileV4Schema.parse({
+          ref: { service, accountId: 'work' }, status, authenticationModeId: 'oauth', displayName: 'Work login',
+          revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+        })] });
+      setStatus('needs_reauth');
+      const session = createSessionFixture({ id: 'signed-out', serverId: home.serverId, access: createSessionAccessFixture() });
+      storage.getState().applySessions([session]);
+      const failed = { turnId: 'refused', status: 'failed' as const, startedAt: 500, updatedAt: 1_000, lastRuntimeIssue: issue };
+      const source = { ...createTestSessionTranscriptSource({ sessionId: session.id, serverId: home.serverId, messages: [message],
+        metadata: { machineId: MACHINE_ID } as never, navigate: vi.fn() }), useSessionTurns: () => [failed] };
+      const row = <MessageView message={message} metadata={null} sessionId={session.id} serverId={home.serverId} />;
+      const screen = await renderScreen(row, source);
+      expect(screen.findByTestId(RECOVERY)).toBeNull();
+      expect(screen.getTextContent()).toContain('Work login');
+      await screen.pressByTestIdAsync(RECONNECT);
+      expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+        request: expect.objectContaining({ intent: 'reconnect', account: { service, accountId: 'work' } }),
+      }) }));
+      await act(async () => setStatus('connected'));
+      expect(screen.findByTestId(RECONNECT)).toBeNull();
+      expect(screen.findByTestId(RECOVERY)).toBeNull();
+      await screen.unmount();
+
+      setStatus('needs_reauth');
+      // Older failures leave the one sign-in to the latest; before the Turn is known nothing wrong is offered.
+      for (const turns of [[failed, { turnId: 'later', status: 'completed' as const, startedAt: 2_000, updatedAt: 3_000 }], null]) {
+        const other = await renderScreen(row, { ...source, useSessionTurns: () => turns });
+        expect(other.findByTestId(RECONNECT)).toBeNull();
+        expect(other.findByTestId(RECOVERY)).toBeNull();
+        await other.unmount();
+      }
+    } finally {
+      show.mockRestore();
+      await home.dispose();
+    }
+  });
+
   it('offers no action where the transcript cannot navigate or does not know the machine', async () => {
     expect((await renderRow(projectFailure('auth_error'), { machineKnown: true, navigate: null })).findByTestId(RECOVERY)).toBeNull();
     expect((await renderRow(projectFailure('auth_error'), { machineKnown: false, navigate: vi.fn() })).findByTestId(RECOVERY)).toBeNull();

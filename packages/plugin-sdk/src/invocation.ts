@@ -147,11 +147,19 @@ export interface PluginInvocationContext {
     readonly invocationId?: string;
     /** Originating host request identity for diagnostics only; absent when none was issued. */
     readonly requestId?: string;
+    /** Task start chosen by the Task owner for this invocation. */
+    readonly admittedTaskStart?: import('@happier-dev/protocol/actions').ActionExecutorContext['admittedTaskStart'];
     readonly caller?: PluginInvocationCaller;
     /** Read one field of the qualifying Event retained by the executing Workflow step's host admission. */
     readonly readAcceptedWorkflowTriggerEventValue?: (path: readonly (string | number)[]) => JsonValue | undefined;
     /** Authenticated host requester, independent of Action operands. */
-    readonly requesterAccount?: Readonly<{ accountId: string }>;
+    readonly requesterAccount?: Readonly<{ accountId: string; displayName?: string | null }>;
+    /** Calling Session authenticated by the Action host, independent of invocation focus. */
+    readonly requesterSessionId?: string;
+    /** Private operands captured before review, or at dispatch for an already allowed Action. */
+    readonly actionPreparation?: JsonValue;
+    /** Wording from the calling Session when its Allow admitted this conversation answer. */
+    readonly sessionAnswerConsentSentence?: string;
     /** Exact executing Machine and installation captured by the host. */
     readonly chosenMachine?: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>;
     /** Canonical executor caller facts; these do not classify Automation policy. */

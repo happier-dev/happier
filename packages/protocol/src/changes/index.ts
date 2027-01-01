@@ -1,3 +1,4 @@
+import { exactAnswerPart, answerReader } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 export { buildChangesReadRequest, CHANGES_AFTER_CURSOR_HTTP_HEADER } from './readRequest.js';
 export { changeRowsAlreadyHeld } from './heldRevisions.js';
@@ -39,6 +40,7 @@ const workflowRunChangeHintV1Schema = lazyZodSchema(() => z.object({
     triggerId: z.optional(z.string().check(z.minLength(1))),
   })),
   attentionChanged: z.boolean(),
+  originDeliveryAckOnly: z.optional(z.literal(true)),
   previousCursor: z.nullable(z.int().check(z.minimum(0))),
 }));
 
@@ -68,6 +70,7 @@ export {
   PluginDomainSettingsChangeHintSchema,
   PluginDomainWebhookChangeHintSchema,
   buildPluginDomainAccountChangeEntityId,
+  safeParsePluginDomainChangeEntry,
   type PluginDomainAvailabilityChangeHint,
   type PluginDomainChangeEntry,
   type PluginDomainChangeHint,
@@ -465,14 +468,14 @@ export const SessionOrganizationChangeHintSchema = lazyZodSchema(() => z.looseOb
 
 export type SessionOrganizationChangeHint = z.infer<typeof SessionOrganizationChangeHintSchema>;
 
-export const ChangeEntrySchema = lazyZodSchema(() => z.strictObject({
+const NonPluginChangeEntrySchema = lazyZodSchema(() => z.strictObject({
   cursor: z.number().check(z.int(), z.minimum(0)),
   kind: z.string().check(z.trim(), z.minLength(1)),
   entityId: z.string(),
   changedAt: z.number().check(z.int(), z.minimum(0)),
   hint: z.optional(z.nullable(z.unknown())),
 }).check(z.superRefine((entry, context) => {
-  if (entry.kind === 'pluginDomain' && !PluginDomainChangeEntrySchema.safeParse(entry).success) {
+  if (entry.kind === 'pluginDomain') {
     context.addIssue({
       code: "custom",
       message: 'Invalid pluginDomain AccountChange entry.',
@@ -495,6 +498,12 @@ export const ChangeEntrySchema = lazyZodSchema(() => z.strictObject({
     }
   }
 })));
+
+// Keep the hint shape visible to additive answer readers.
+export const ChangeEntrySchema = lazyZodSchema(() => z.union([
+  NonPluginChangeEntrySchema,
+  PluginDomainChangeEntrySchema,
+]));
 
 export type ChangeEntry = z.infer<typeof ChangeEntrySchema>;
 
@@ -802,7 +811,7 @@ export type SessionAccessWitnessEntryV1 = z.infer<
  * page. It is intentionally optional for supported older servers; callers
  * decide which scoped operation must fail closed when it is absent.
  */
-export const SessionAccessWitnessV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionAccessWitnessV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   throughCursor: z.number().check(z.int(), z.minimum(0)),
   entries: z.array(SessionAccessWitnessEntryV1Schema).check(z.maxLength(500)),
@@ -823,7 +832,7 @@ export const SessionAccessWitnessV1Schema = lazyZodSchema(() => z.strictObject({
     }
     sessionIds.add(entry.sessionId);
   }
-})));
+}))));
 
 export type SessionAccessWitnessV1 = z.infer<typeof SessionAccessWitnessV1Schema>;
 
@@ -832,12 +841,12 @@ export type SessionAccessWitnessV1 = z.infer<typeof SessionAccessWitnessV1Schema
  * change carrier. Callers use it for admission only and never acknowledge its
  * cursor as a consumed change-feed page.
  */
-export const SessionAccessProbeV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionAccessProbeV1Schema = exactAnswerPart(lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionId: ChangeSessionIdSchema,
   throughCursor: z.number().check(z.int(), z.minimum(0)),
   status: SessionAccessWitnessStatusV1Schema,
-}));
+})));
 
 export type SessionAccessProbeV1 = z.infer<typeof SessionAccessProbeV1Schema>;
 
@@ -946,6 +955,8 @@ export const PushedAccountChangesPageV1Schema = lazyZodSchema(() => z.strictObje
 
 export type PushedAccountChangesPageV1 = z.infer<typeof PushedAccountChangesPageV1Schema>;
 
+const pushedAccountChangesPageReader = answerReader(PushedAccountChangesPageV1Schema);
+
 /**
  * The pushed page an Account wake body carries, parsed explicitly: `undefined` when the wake
  * carries none (a bare wake), `null` when it carries one that does not parse. A malformed page
@@ -954,7 +965,7 @@ export type PushedAccountChangesPageV1 = z.infer<typeof PushedAccountChangesPage
  */
 export function readPushedAccountChangesPageV1(body: unknown): PushedAccountChangesPageV1 | null | undefined {
   if (!body || typeof body !== 'object' || !('rows' in body)) return undefined;
-  const parsed = PushedAccountChangesPageV1Schema.safeParse((body as { rows: unknown }).rows);
+  const parsed = pushedAccountChangesPageReader.safeParse((body as { rows: unknown }).rows);
   return parsed.success ? parsed.data : null;
 }
 

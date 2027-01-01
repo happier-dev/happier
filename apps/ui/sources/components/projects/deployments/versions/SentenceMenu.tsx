@@ -11,17 +11,19 @@ const SIZES = { heading: { variant: 'title', emphasis: 'regular' }, lead: { vari
 const TYPE = { heading: { fontSize: 20, lineHeight: 28 }, lead: { fontSize: 15, lineHeight: 22 }, body: null } as const;
 
 /** A word of a sentence that opens its other choices. */
-export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading' }: Readonly<{
+export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading', raised = false }: Readonly<{
     testID: string;
     /** What this word decides, for its accessible name. */
     label: string;
     value: string;
     items: readonly DropdownMenuItem[];
-    selectedId: string;
+    selectedId?: string;
     onSelect: (id: string) => void;
     search?: boolean;
     searchPlaceholder?: string;
     size?: SentenceSize;
+    /** It stands on a filled panel. */
+    raised?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
@@ -30,7 +32,7 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
             onSelect={(id) => { setOpen(false); onSelect(id); }}
             trigger={({ toggle }) => (
                 <Pressable testID={testID} accessibilityRole="button" aria-expanded={open} accessibilityLabel={`${label}: ${value}`} onPress={toggle}
-                    style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.word, size === 'heading' ? null : styles.wordBody, hovered || open ? styles.wordOpen : null]}>
+                    style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.word, size === 'heading' ? null : styles.wordBody, raised ? styles.wordRaised : null, hovered || open ? styles.wordOpen : null]}>
                     <Text {...SIZES[size]} emphasis="semiBold" style={[styles.value, TYPE[size]]} numberOfLines={1}>{value}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </Pressable>
@@ -71,6 +73,7 @@ const styles = StyleSheet.create((theme) => ({
     prose: { color: theme.colors.text.primary },
     word: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 34, paddingHorizontal: theme.space.s10, borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset, maxWidth: '100%' },
     wordBody: { height: 28, paddingHorizontal: theme.space.s8 },
+    wordRaised: { backgroundColor: theme.colors.surface.base },
     wordOpen: { backgroundColor: theme.colors.surface.selected },
     value: { color: theme.colors.text.primary, flexShrink: 1 },
 }));

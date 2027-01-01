@@ -1,6 +1,7 @@
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
+import type { ForkBirthReadContext } from '@/session/creation/readForkSessionBirthSettings';
 import { dispatchProviderNativeFork } from '@/session/fork/providerNativeForkDispatch';
 
 import { spawnForkResultChild } from './finalizeNativeForkChild';
@@ -20,6 +21,7 @@ import type {
 export async function attemptSurfaceNativeFork(params: Readonly<{
     route: 'surface' | 'acp_latest';
     credentials: ForkLifecycleCredentials;
+    birthContext?: ForkBirthReadContext;
     parentSessionId: string;
     parentMetadata: ForkLifecycleMetadata;
     directory: string;

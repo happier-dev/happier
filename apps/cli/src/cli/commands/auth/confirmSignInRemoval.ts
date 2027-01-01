@@ -9,7 +9,7 @@ import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { readStoredCredentialCustodyForServerId, type StoredCredentials } from '@/persistence';
 import { listServerProfiles } from '@/server/serverProfiles';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
+import { isInteractiveTerminal, type promptInput } from '@/terminal/prompts/promptInput';
 
 /**
  * The key files of these Homes whose recovery key may exist nowhere else. A paired computer keeps only keys
@@ -63,6 +63,8 @@ export async function confirmSignInRemoval(params: Readonly<{
   reason?: string;
   question: string;
   signal?: AbortSignal;
+  promptInputFn?: typeof promptInput;
+  nonInteractiveInstruction?: string;
 }>): Promise<boolean> {
   if (params.yes) return true;
   const files = await findOnlyRecoveryKeyFiles(params.serverIds, params.signal);
@@ -77,11 +79,12 @@ export async function confirmSignInRemoval(params: Readonly<{
   ];
   if (notice.length === 0) return true;
   if (params.json || !isInteractiveTerminal()) {
-    throw Object.assign(new Error([...notice, 'Nothing was removed. Add --yes to continue anyway.'].join('\n')), { code: 'invalid_arguments' });
+    const instruction = params.nonInteractiveInstruction ?? 'Nothing was removed. Add --yes to continue anyway.';
+    throw Object.assign(new Error([...notice, instruction].join('\n')), { code: 'invalid_arguments' });
   }
   console.log(warn(notice[0]));
   for (const line of notice.slice(1)) console.log(`  ${line}`);
-  if (await promptConfirmYesNo(params.question, { default: 'no', signal: params.signal })) return true;
+  if (await promptConfirmYesNo(params.question, { default: 'no', signal: params.signal, promptInputFn: params.promptInputFn })) return true;
   console.log(neutral('Cancelled. Nothing was removed.'));
   return false;
 }

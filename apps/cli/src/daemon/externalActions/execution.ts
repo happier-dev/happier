@@ -5,7 +5,7 @@ import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
@@ -36,7 +36,7 @@ import { observeAccountChanges } from "@/api/observeAccountChanges";
 import type { ActionExecuteResult, ActionExecutorContext } from "@happier-dev/protocol";
 import type { RpcActionExecutorContext } from "@/rpc/handlers/_actionDispatchAdapter";
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from "@happier-dev/protocol/json/strictJsonValue";
-import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readHostReviewedChildReceivingAdmissionV1, invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { arePluginMachineMaterializationRefsEqual } from "@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1";
@@ -323,16 +323,21 @@ resolveServerFeaturesSnapshot?: () =>
       context?.recordActionStartDiagnostic?.({ phase: 'credentialed_factory', requesterRuntimeBound: Boolean(requesterRuntime) });
       const trace = <T>(stage: string, operation: () => T | Promise<T>) => runTracedExternalActionStage(
         actionId, context?.actionRequestId, stage, operation);
+      const reportSendNotDispatched = () => {
+        if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) context?.reportActionEffectDispatch?.(false);
+      };
       if (requesterAccountContext) {
         // The private opener already admitted this exact invocation at Home.
         // Keep its local custody live; Home admits the next invocation.
         if (!await trace('daemon.requester_currentness', () => (requesterAccountContext.isCustodyCurrent ?? requesterAccountContext.isCurrent)())
           || requesterAccountContext.accountSettingsContext !== null
           && !await trace('daemon.requester_settings', () => requesterAccountContext.refreshAccountSettings(context?.signal ?? replay?.signal))) {
+          reportSendNotDispatched();
           const code = (context?.signal ?? replay?.signal)?.aborted ? 'cancelled' : 'not_authenticated';
           return { ok: false, errorCode: code, error: code };
         }
       } else if (requesterRuntime && !await trace('daemon.requester_settings', () => requesterRuntime.bootstrap.ensureAccountSettingsCurrent(context?.signal ?? replay?.signal))) {
+        reportSendNotDispatched();
         const code = (context?.signal ?? replay?.signal)?.aborted ? 'cancelled' : 'not_authenticated';
         return { ok: false, errorCode: code, error: code };
       }
@@ -349,6 +354,8 @@ resolveServerFeaturesSnapshot?: () =>
       let executionContext = context;
       let executeAdmittedSessionCollectorRead: Parameters<NonNullable<typeof externalActionContributedInvoker>>[2];
       let admittedBackupSetup: Pick<Parameters<typeof invokeHostAdmittedSignedReviewedChildV1>[0], 'child' | 'receivingAdmission'> | undefined;
+      // This computer's own Home admission of a start another computer reviewed.
+      let receivedStartAdmission: NonNullable<typeof context>['machineAdmission'];
       let observedServerIdentityId: string | null = null;
       if (context?.externalActionExecutionAuthorization) {
         const actionSignal = context.signal;
@@ -369,6 +376,7 @@ resolveServerFeaturesSnapshot?: () =>
             context.externalActionExecutionAuthorization.binding
               .serverIdentityId
         ) {
+          reportSendNotDispatched();
           const cancelled = context.signal?.aborted === true;
           return recordFailureCause(originError, 'external_action.machine_origin', {
             ok: false as const,
@@ -407,7 +415,11 @@ resolveServerFeaturesSnapshot?: () =>
             ...(childFamily === 'creation' || childFamily === 'backup_receiver_setup' || childFamily === 'session_project_files_source'
               ? { reviewedChild: movePacket.externalActionExecution.reviewedChild } : {}),
             ...(childFamily === 'stop' ? { target: context.externalActionTarget } : {}),
+            // An encrypted Account's reserved launch is opened where the start arrived; this check needs the same one.
+            ...(context.reservedDiscussionParticipantLaunch && 'reserved' in context.reservedDiscussionParticipantLaunch
+              ? { reservedDiscussionParticipantLaunch: context.reservedDiscussionParticipantLaunch } : {}),
             ...(context.signal ? { signal: context.signal } : {}) });
+        if (admittedMoveChild && childFamily === 'creation') receivedStartAdmission = context.machineAdmission;
         if (setupChild && movePacket && !admittedMoveChild) {
           return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'target_binding_mismatch');
         }
@@ -577,13 +589,14 @@ resolveServerFeaturesSnapshot?: () =>
           ? {
               machineAdmission: {
                 actorAccountId: requesterAccountContext.authorization.binding.accountId,
-                custodianAccountId: requesterAccountContext.authorization.binding.custodianAccountId,
+                custodianAccountId: (receivedStartAdmission ?? requesterAccountContext.authorization.binding).custodianAccountId,
               },
+              // The signed request names the computer that asked. A Session received from there runs on this one.
               attribution: {
                 serverId: params.serverId,
                 accountId: requesterAccountContext.authorization.binding.accountId,
-                machineId: requesterAccountContext.authorization.binding.machineId,
-                installationId: requesterAccountContext.authorization.binding.installationId,
+                machineId: (receivedStartAdmission ?? requesterAccountContext.authorization.binding).machineId,
+                installationId: (receivedStartAdmission ?? requesterAccountContext.authorization.binding).installationId,
               },
               homeServerIdentityId: requesterAccountContext.authorization.binding.serverIdentityId,
               serverHttpBaseUrl: requesterAccountContext.serverHttpBaseUrl,
@@ -944,7 +957,7 @@ resolveServerFeaturesSnapshot?: () =>
                 serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
                 installedCredentials: params.credentials, installationId: externalActionInstallationIdentity.installationId, ...(args.signal ? { signal: args.signal } : {}) });
             }
-            return !admitted?.workflowRoleReferences || workflowReplayRequester !== null;
+            return !admitted?.admittedWorkflowStepStart || workflowReplayRequester !== null;
           }
         : invocationApprovalCurrentness;
       const prepareRequesterApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
@@ -1090,6 +1103,7 @@ resolveServerFeaturesSnapshot?: () =>
             resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
             resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
             listProviderConnectedAccountProfiles: purposes.listCoordinatorAccounts,
+            listProviderConnectedAccountGroups: purposes.listProviderModelPools,
             invokeConnectedAccountNativeModels: runtime.invokeConnectedAccountNativeModels,
             savedSecretOperationContext: account.operationContext,
             managedRuntimeAccount: {
@@ -1394,6 +1408,10 @@ resolveServerFeaturesSnapshot?: () =>
         usageHistoryPort,
         consumeConnectedServiceRecoveryCredit,
         readHostedSessionMetadata,
+        ...(apiMachineForSessions ? {
+          admitRequesterArtifactCheckout: (context, ownSessionRunsAsMember) =>
+            apiMachineForSessions.admitRequesterArtifactCheckout(context, ownSessionRunsAsMember),
+        } : {}),
         ...(requesterRuntime?.resolveExactSessionEncryptionMaterial
           ? { resolveExactSessionEncryptionMaterial: requesterRuntime.resolveExactSessionEncryptionMaterial } : {}),
         ...(observeGuardApprovalActivity ? { observeHostActionExecution: observeGuardApprovalActivity } : {}),
@@ -1470,10 +1488,21 @@ resolveServerFeaturesSnapshot?: () =>
             const serverHttpBaseUrl = requesterAccountContext?.serverHttpBaseUrl
               ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
             if (!invocationApprovalCurrentness) return { v: 1, ok: false, error: 'discussion_post_denied' };
+            const authorization = executionContext?.externalActionExecutionAuthorization ?? requesterAccountContext?.authorization;
+            const binding = authorization?.binding;
+            const decision = binding?.approvalDecisionAdmission;
+            const requesterAuthorizationToken = binding?.accountEncryptionMode === 'plain'
+              && binding.accountId !== binding.custodianAccountId
+              && decision?.artifactId === options.approvedActionReplay.artifactId && decision?.decision === 'approve'
+              ? authorization?.token : undefined;
             return await createApprovedDiscussionAgentPublisher({ credentials,
               machineId: params.machineId, serverId: params.serverId, serverUrl: serverHttpBaseUrl,
               isApprovalExecutionOriginCurrent: invocationApprovalCurrentness,
-              publish: (publication, publicationOptions) => params.getApiMachineForSessions()?.postAgentDiscussionMessage(publication, publicationOptions)
+              publish: (publication, publicationOptions) => params.getApiMachineForSessions()?.postAgentDiscussionMessage(publication, {
+                ...publicationOptions,
+                ...(requesterAuthorizationToken && publication.terminalReturn && publication.replyReturn && !publication.replyReturn.workflow
+                  ? { requesterAuthorizationToken } : {}),
+              })
                 ?? Promise.resolve({ v: 1, ok: false, error: 'discussions_unavailable' }),
               executeSourceAction: (sourceActionId, sourceInput, sourceContext) => executor.execute(sourceActionId, sourceInput, sourceContext),
             })(request, { ...options, approvedActionReplay: options.approvedActionReplay,
@@ -1947,13 +1976,19 @@ resolveServerFeaturesSnapshot?: () =>
                 invoke: async (method, request, options) => {
                   const ingress = resolveRequesterIngress(options?.localActionContext ?? executionContext);
                   const approvedStep = readWorkflowReplayRequester(options?.localActionContext);
+                  // A start received from another computer keeps this computer's own proven admission of this
+                  // call; the ingress above would name the computer that asked.
+                  const received = readHostReviewedChildReceivingAdmissionV1(options?.rpcContext?.reviewedChildActionContext);
+                  const carriesReceivedStart = received !== null && options?.admissionResult?.machineAdmission === received;
                   return await apiMachineForSessions
                     .invokeLocalMachineAction(method, request, { ...options,
                       // The step that asked is still waiting: its Agent's questions go to it, as without an Ask.
                       ...(approvedStep ? readHeldWorkflowStepInteraction(approvedStep) : {}),
-                      ...(ingress ? { rpcContext: ingress } : {}),
-                      ...(approvedStep?.workflowRoleReferences ? { localActionContext: { ...options?.localActionContext,
-                        workflowRoleReferences: approvedStep.workflowRoleReferences } }
+                      ...(ingress && !carriesReceivedStart ? { rpcContext: ingress } : {}),
+                      ...(approvedStep?.admittedWorkflowStepStart
+                        ? { localActionContext: { ...options?.localActionContext,
+                          admittedWorkflowStepStart: approvedStep.admittedWorkflowStepStart,
+                          ...(approvedStep.workflowRoleReferences ? { workflowRoleReferences: approvedStep.workflowRoleReferences } : {}) } }
                         : options?.localActionContext ?? ingress?.localActionContext
                           ? { localActionContext: options?.localActionContext ?? ingress?.localActionContext } : {}),
                     });
@@ -2006,10 +2041,22 @@ resolveServerFeaturesSnapshot?: () =>
           };
           const secretAnswer = actionId === 'approval.request.decide' ? requesterAccountContext?.secretAnswer : undefined;
           const answerRequestedSecret = async (answer: NonNullable<typeof secretAnswer>): Promise<ActionExecuteResult> => {
-            const continuation = await projectRequestedSecretAnswer({ answer, decision: input,
+            let continuation: Awaited<ReturnType<typeof projectRequestedSecretAnswer>> | undefined;
+            try {
+              continuation = await projectRequestedSecretAnswer({ answer, decision: input,
               accountEncryptionMode: requesterAccountContext!.accountEncryptionCurrentness.mode,
+              ...(signedPersonInvocation?.caller.kind === 'host' && signedPersonInvocation.surface === 'ui'
+                && signedPersonInvocation.authority === 'present_user' && !acceptedContext?.externalActionCredential
+                ? { presentRequesterAccountId: requesterAccountContext!.authorization.binding.accountId } : {}),
               readRequest: artifactId => decisionApprovalStore!.approvalsGet({ artifactId, serverId: null }) });
-            return 'ok' in continuation ? continuation : await executor.continueConfidentialApprovalRequest(continuation, acceptedContext);
+              return 'ok' in continuation ? continuation : await executor.continueConfidentialApprovalRequest(continuation,
+                'kind' in answer ? { ...acceptedContext, verifiedRunSecretAnswer: true } : acceptedContext);
+            } finally {
+              answer.value = '';
+              if (continuation && !('ok' in continuation) && !('kind' in continuation) && continuation.choice.kind === 'once') {
+                continuation.choice.value = '';
+              }
+            }
           };
           const execute = () => confidential
             ? executor.continueConfidentialApprovalRequest(confidential.input, acceptedContext)
@@ -2064,10 +2111,15 @@ resolveServerFeaturesSnapshot?: () =>
         return prepared ?? { kind: 'settled', result };
       },
       observeSessionBirth: async (actionInput, context) => {
+        const authorization = context.externalActionExecutionAuthorization;
+        const observed = authorization && await params.getApiMachineForSessions()
+          ?.observeSignedSessionStart(authorization.binding, context.signal);
+        if (observed) return observed;
         const { observeExternalSessionBirth } = await import('@/session/creation/observeExternalSessionBirth');
-        return runWithServerHttpBaseUrl(requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
+        const birth = await runWithServerHttpBaseUrl(requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
           () => observeExternalSessionBirth({ credentials: projectInstalledCredentialsForCall(custodyCredentials,
-            context?.externalActionExecutionAuthorization), actionInput, context }));
+            authorization), actionInput, context }));
+        return birth ? completeSpawnActionResult(birth) : null;
       },
       // Keep the private operand on its existing continuation owner, with the same
       // captured Home, native dependencies and requester lifetime as ordinary admission.

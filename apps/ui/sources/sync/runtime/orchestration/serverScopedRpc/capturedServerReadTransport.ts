@@ -54,6 +54,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
     inheritedCredentialToken?: string;
     accountEncryptionObservation?: AccountEncryptionObservationBinding;
     superviseReachability?: boolean;
+    recoverStoredCredentials?: false;
     isCurrent?: () => boolean;
     onCarrier?: (verdict: AcquiredHomeCarrier) => void;
     onAuthenticationRefusal?: (response: Response) => Promise<void>;
@@ -148,7 +149,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
                     readCurrentCredentials,
                     inheritedCredentialToken: params.inheritedCredentialToken,
                     accountEncryptionObservation: params.accountEncryptionObservation,
-                    recoverStoredCredentials: true,
+                    recoverStoredCredentials: params.recoverStoredCredentials ?? true,
                     onRecoveredCredentials,
                     ...(params.isCurrent ? { isCurrent: params.isCurrent } : {}),
                     ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),

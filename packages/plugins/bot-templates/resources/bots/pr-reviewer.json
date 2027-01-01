@@ -120,6 +120,16 @@
             "eventRef": {
               "pluginId": "happier.scm.forge.github",
               "localId": "automation/pull-request-lifecycle-v1"
+            },
+            "filter": {
+              "v": 1,
+              "all": [
+                {
+                  "field": "/pullRequest/action",
+                  "op": "in",
+                  "values": ["opened", "reopened"]
+                }
+              ]
             }
           }
         }

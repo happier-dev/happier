@@ -1,10 +1,12 @@
 import { readSessionInheritedTranscriptEdge, SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 import { fetchForkTranscriptSegments } from '@/session/replay/fetchForkTranscriptSegments';
-import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
+import { findSessionRollbackRange, readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { StoredCredentials } from '@/persistence';
-import { SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { isSessionTranscriptSelectionValid, SESSION_TRANSCRIPT_GET_MAX_LIMIT } from '@happier-dev/protocol/actions/specs/session/transcript';
 import type { SessionTranscriptGetExternalShareableResultV1, SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
 
+import { findTranscriptEncryptedMessageByLocalId } from '@/api/session/transcriptMessageLookup';
+import { projectOwnExternalTranscriptInputV1 } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
@@ -16,7 +18,7 @@ import type { TranscriptDirection, TranscriptScope } from './transcript/semantic
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type TranscriptTransportResult } from './resolveSessionTransportContext';
 import { readOutsideTranscriptPage } from './readOutsideReplyText';
 import { extractSemanticTranscriptItemFromDecryptedPayload } from './transcript/extractSemanticTranscriptItem';
-import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { openSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -40,6 +42,7 @@ type GetSessionTranscriptParams = Readonly<{
   }>) => Readonly<Record<string, string>> | null;
   idOrPrefix: string;
   messageId?: string;
+  localId?: string;
   limit?: number;
   cursor?: string | null;
   direction?: TranscriptDirection;
@@ -115,8 +118,7 @@ export function getSessionTranscript(
 export async function getSessionTranscript(
   params: GetSessionTranscriptParams,
 ): Promise<GetSessionTranscriptResult | GetExternalShareableSessionTranscriptResult> {
-  if (params.messageId !== undefined && (params.cursor !== undefined || params.direction !== undefined
-    || params.limit !== undefined || params.projection !== undefined)) {
+  if (!isSessionTranscriptSelectionValid(params) || (params.localId !== undefined && !params.callerPluginId)) {
     return { ok: false, errorCode: 'invalid_input', errorMessage: 'invalid_input' };
   }
   // Reading a transcript only opens content, so it borrows the held, push-updated Account
@@ -152,6 +154,9 @@ async function readResolvedSessionTranscript(
 
   const ownerMetadata = sessionTarget.historyView?.ownerMetadata;
   if (params.projection === 'externalShareableV1') {
+    if (params.localId !== undefined && params.callerPluginId) {
+      return readOwnExternalTranscriptInput(params, sessionTarget, params.localId, params.callerPluginId);
+    }
     try {
       // A new binding needs the committed transcript boundary, not replay of
       // already admitted history. Unsettled old turns must still hold ordinary
@@ -296,6 +301,38 @@ async function readResolvedSessionTranscript(
     if (remaining <= 0 || ancestor.hasMore) break;
   }
   return { ...result, items: pages.flat(), diagnostics };
+}
+
+async function readOwnExternalTranscriptInput(
+  params: GetSessionTranscriptParams,
+  target: ResolvedSessionTransportTarget,
+  localId: string,
+  callerPluginId: string,
+): Promise<GetExternalShareableSessionTranscriptResult> {
+  const row = await findTranscriptEncryptedMessageByLocalId({
+    token: params.credentials.token,
+    sessionId: target.sessionId,
+    localId,
+    resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
+    signal: params.signal,
+  });
+  params.signal?.throwIfAborted();
+  const rollbackRanges = readSessionRollbackRangesV1FromMetadata(target.historyView?.ownerMetadata)?.ranges;
+  const item = row && !(rollbackRanges && findSessionRollbackRange(row.seq, rollbackRanges))
+    ? projectOwnExternalTranscriptInputV1({
+      sessionId: target.sessionId,
+      row: { ...row, content: openSessionStoredContent({ ...target, content: row.content }) },
+      callerPluginId,
+    })
+    : null;
+  return {
+    ok: true,
+    sessionId: target.sessionId,
+    projection: 'externalShareableV1',
+    items: item ? [item] : [],
+    scannedThroughSeq: item?.seq ?? 0,
+    hasMore: false,
+  };
 }
 
 async function readOutsideHistorySnapshot(

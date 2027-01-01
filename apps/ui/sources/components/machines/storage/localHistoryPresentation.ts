@@ -110,20 +110,103 @@ function describeRetentionState(row: LocalHistorySourceStatus): string {
     return t('machineStorage.localHistory.cleanupOn');
 }
 
+/** Whether Happier's own cleanup is the one that ends this Agent's logs: it has no period of its own. */
+function happierCleansUp(source: LocalHistorySourceStatus | undefined): boolean {
+    return source !== undefined && !source.retention && source.olderThanDays !== null;
+}
+
+/** When a log leaves, or null while it stays. Happier's cleanup passes over a log it holds back; an Agent's own does not. */
+export function readLocalHistoryLeavesAt(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): number | null {
+    const held = row.item?.verdict === 'forbidden' && row.item.reason.code !== 'in_use';
+    return held && happierCleansUp(source) ? null : row.leavesAtMs;
+}
+
+/** "Leaves 9 Dec", or who takes it next once that day has come. */
+export function describeLocalHistoryLeaving(row: LocalHistorySessionRowV1, leavesAtMs: number, source: LocalHistorySourceStatus | undefined): string {
+    if (row.kept || leavesAtMs > Date.now()) return t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(leavesAtMs) });
+    return t(happierCleansUp(source) ? 'machineStorage.localHistory.leavesNextStart' : 'machineStorage.localHistory.leavesNextCleanup');
+}
+
+/** Kept with no date to come back on: it stays until the person lets it go. */
+export function isLocalHistoryKeptOpenEnded(row: LocalHistorySessionRowV1): boolean {
+    return row.kept && row.leavesAtMs === null;
+}
+
+export function isLocalHistoryInUse(row: LocalHistorySessionRowV1): boolean {
+    return row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
+}
+
+/** What a person can do with one log here: `item` goes on the pile, `canKeep` is for Keep or let go, `keepOnly` is ticked for that alone. */
+export function readLocalHistoryRowChoices(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined, canTick: boolean) {
+    const removable = source?.bulkRemove?.allowed === true;
+    const canKeep = isLocalHistoryKeptOpenEnded(row)
+        || (source?.canKeep === true && readLocalHistoryLeavesAt(row, source) !== null);
+    const item = removable && row.item?.collectable ? row.item : null;
+    return { item, removable, canKeep, keepOnly: canTick && canKeep && !item && !isLocalHistoryInUse(row) };
+}
+
+/** How long one Keep lasts: the Agent's own period again, or null where the log then stays until it is let go. */
+export function readLocalHistoryKeepDays(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): number | null {
+    if (isLocalHistoryKeptOpenEnded(row) || !source?.retention) return null;
+    return source.retention.currentDays ?? source.retention.defaultDays;
+}
+
+/** The one Agent, by name and period, whose own cleanup takes all of these kept logs; null where they differ or it isn't known. */
+export function readLocalHistoryReviewAgent(rows: readonly LocalHistorySessionRowV1[], sources: ReadonlyMap<string, LocalHistorySourceStatus>) {
+    const agents = rows.map(row => {
+        const source = sources.get(localHistorySourceKey(row.source));
+        return { label: source?.label, days: readLocalHistoryKeepDays(row, source) };
+    });
+    const [first] = agents;
+    if (!first?.label || first.days === null || agents.some(agent => agent.label !== first.label || agent.days !== first.days)) return null;
+    return { label: first.label, keepDays: first.days, days: formatLocalHistoryDays(first.days) };
+}
+
+/** What Let go leads to for a log kept without a date, or null where no cleanup would take it. */
+export function describeOpenEndedLetGo(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): string | null {
+    if (!isLocalHistoryKeptOpenEnded(row) || !source || source.retention || source.olderThanDays === null) return null;
+    return t('machineStorage.localHistory.letGoToTrash', { days: formatLocalHistoryDays(source.olderThanDays) });
+}
+
+/** The Keep card's facts (lab `lhKeep`): how big, how many subagents, whether it is linked; then, at the end, when it leaves. */
+export function describeLocalHistoryCard(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined) {
+    const facts = [
+        row.sizeBytes === null ? null : formatMachineBytes(row.sizeBytes, 'storage'),
+        row.subagentTranscripts ? t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts }) : null,
+        row.linkedSessionId ? t('machineStorage.localHistory.linked') : null,
+    ].filter((fact): fact is string => fact !== null);
+    const leaving = row.leavesAtMs === null ? null : describeLocalHistoryLeaving(row, row.leavesAtMs, source);
+    const letGo = describeOpenEndedLetGo(row, source);
+    return { facts, factAtEnd: leaving, meta: letGo, rowMeta: [...facts, leaving ?? letGo].filter(Boolean).join(' · ') };
+}
+
+/** What the "All set" of a due review says (lab `lhKeep`): until when the kept logs stay, and when the others leave. */
+export function describeLocalHistoryReviewResult(kept: number, keepDays: number, letGoLeavesAt: readonly number[]): string {
+    const keptUntil = formatStorageDay(Date.now() + keepDays * 86_400_000);
+    const letGoLast = letGoLeavesAt.length ? formatStorageDay(Math.max(...letGoLeavesAt)) : null;
+    return [
+        [kept ? t('machineStorage.localHistory.reviewKept', { count: kept, date: keptUntil }) : null,
+            letGoLast !== null ? t('machineStorage.localHistory.reviewLetGo', { count: letGoLeavesAt.length, date: letGoLast,
+                sameDay: formatStorageDay(Math.min(...letGoLeavesAt)) === letGoLast }) : null].filter(Boolean).join(' · '),
+        kept ? t('machineStorage.localHistory.reviewAgain', { date: keptUntil }) : null,
+    ].filter(Boolean).join('\n');
+}
+
 /**
  * When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. On a phone the words
  * stand alone and the link says that a linked one stays; in the table the "Leaves" column names a bare date.
  */
-export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean, phone: boolean): string | null {
+export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined,
+    removable: boolean, phone: boolean): string | null {
     const held = row.item?.verdict === 'forbidden' ? row.item.reason.code : null;
     if (held === 'in_use') return t('machineStorage.localHistory.inUse');
-    if (row.leavesAtMs !== null) {
-        if (!row.kept && row.leavesAtMs <= Date.now()) return t('machineStorage.localHistory.leavesNextCleanup');
-        const date = formatStorageDay(row.leavesAtMs);
+    const leavesAtMs = readLocalHistoryLeavesAt(row, source);
+    if (leavesAtMs !== null) {
+        const date = formatStorageDay(leavesAtMs);
         if (row.kept) return t('machineStorage.localHistory.keptUntil', { date });
-        return phone ? t('machineStorage.localHistory.leavesOn', { date }) : date;
+        return phone || leavesAtMs <= Date.now() ? describeLocalHistoryLeaving(row, leavesAtMs, source) : date;
     }
-    if (removable && held === 'always_kept') return t('machineStorage.localHistory.staysKept');
+    if (row.kept || (removable && held === 'always_kept')) return t('machineStorage.localHistory.staysKept');
     if (removable && held === 'facts_unavailable') {
         if (row.linkedSessionId) return phone ? null : t('machineStorage.localHistory.staysLinked');
         return t('machineStorage.localHistory.staysUnchecked');

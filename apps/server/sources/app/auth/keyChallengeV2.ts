@@ -11,7 +11,9 @@ import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { resolveConfiguredCanonicalServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
+import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
+import { resolveConfiguredCanonicalServerUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 
 const KEY_CHALLENGE_V2_TTL_MS = 5 * 60_000;
@@ -34,9 +36,19 @@ export type IssuedKeyChallengeV2 = Omit<KeyChallengeV2IssueResponse, "audience">
     audience: { origin: string | null; serverIdentityId: string };
 };
 
-/** Request hosts and ephemeral ingress origins never establish the proof audience. */
+/** The default audience and the only audience for Account Directory challenges. */
 export function resolveStableKeyChallengeV2AudienceOrigin(env: NodeJS.ProcessEnv): string | null {
     return canonicalizeKeyChallengeV2AudienceOrigin(resolveConfiguredCanonicalServerUrl(env));
+}
+
+/** Only addresses configured by the Home or deployment can be selected as public proof audiences. */
+function resolvePublicKeyChallengeV2AudienceOrigin(
+    env: NodeJS.ProcessEnv,
+    purpose: KeyChallengeV2LoginPurpose,
+): string | null {
+    if (purpose === "account_directory"
+        || readHomeConfigValueSource(env, SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key) === "inferred") return null;
+    return canonicalizeKeyChallengeV2AudienceOrigin(resolveConfiguredPublicServerUrl(env));
 }
 
 function isChallengeIdForPurpose(challengeId: string, purpose: KeyChallengeV2LoginPurpose): boolean {
@@ -79,6 +91,7 @@ type KeyChallengeV2IssueParams = Readonly<{
     purpose: KeyChallengeV2LoginPurpose;
     expectedAccountId?: string;
     env: NodeJS.ProcessEnv;
+    requestedAudienceOrigin?: string | null;
     passwordMutation?: PasswordCredentialMutationV1;
     continuation?: KeyChallengeContinuationV1;
     /**
@@ -96,7 +109,12 @@ type KeyChallengeV2IssueParams = Readonly<{
  * address says so instead of taking one from the request. Only the Account directory needs an address.
  */
 export async function issueKeyChallengeV2(params: KeyChallengeV2IssueParams): Promise<IssuedKeyChallengeV2 | null> {
-    const audienceOrigin = resolveStableKeyChallengeV2AudienceOrigin(params.env);
+    const publicAudience = params.requestedAudienceOrigin
+        ? resolvePublicKeyChallengeV2AudienceOrigin(params.env, params.purpose)
+        : null;
+    const audienceOrigin = publicAudience !== null && publicAudience === params.requestedAudienceOrigin
+        ? publicAudience
+        : resolveStableKeyChallengeV2AudienceOrigin(params.env);
     if (audienceOrigin === null && params.purpose === "account_directory") return null;
     if (params.passwordMutation && (params.purpose !== "account"
         || params.expectedAccountId !== params.passwordMutation.accountId || params.continuation)) {
@@ -172,7 +190,9 @@ async function readCurrentKeyChallengeV2(reader: Pick<Tx, "keyChallengeV2" | "si
         || challenge.operationDigest !== (params.operation?.digest ?? null)
         || challenge.expiresAt.getTime() <= Date.now()
         || audienceOrigin === undefined
-        || audienceOrigin !== resolveStableKeyChallengeV2AudienceOrigin(params.env)
+        || (audienceOrigin !== resolveStableKeyChallengeV2AudienceOrigin(params.env)
+            && (audienceOrigin === null
+                || audienceOrigin !== resolvePublicKeyChallengeV2AudienceOrigin(params.env, params.purpose)))
         || !currentServerIdentityId
         || challenge.audienceServerIdentityId !== currentServerIdentityId
         || (challenge.expectedAccountId ?? undefined) !== params.expectedAccountId

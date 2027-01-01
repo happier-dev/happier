@@ -1,4 +1,4 @@
-import { ManagedIdentityProviderCreateInputV1Schema, ManagedIdentityProviderErrorV1Schema, ManagedIdentityProviderLifecycleInputV1Schema, ManagedIdentityProviderRemovePreflightInputV1Schema, ManagedIdentityProviderRemovePreflightResultV1Schema, ManagedIdentityProviderRemoveResultV1Schema, ManagedIdentityProviderSecretReplaceInputV1Schema, ManagedIdentityProviderTestConsumeInputV1Schema, ManagedIdentityProviderTestConsumeResultV1Schema, ManagedIdentityProviderTestStartInputV1Schema, ManagedIdentityProviderTestStartResultV1Schema, ManagedIdentityProvidersListInputV1Schema, ManagedIdentityProvidersListResultV1Schema, ManagedIdentityProviderUpdateInputV1Schema, ManagedIdentityProviderV1Schema, ManagedOidcIdentityProviderV1Schema, type ManagedIdentityProviderErrorCodeV1, type ManagedIdentityProviderTeamConsumerV1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
+import { ManagedIdentityProviderCreateInputV1Schema, ManagedIdentityProviderErrorV1Schema, ManagedIdentityProviderLifecycleInputV1Schema, ManagedIdentityProviderRemovePreflightInputV1Schema, ManagedIdentityProviderRemovePreflightResultV1Schema, ManagedIdentityProviderRemoveResultV1Schema, ManagedIdentityProviderSecretReplaceInputV1Schema, ManagedIdentityProviderTestConsumeInputV1Schema, ManagedIdentityProviderTestConsumeResultV1Schema, ManagedIdentityProviderTestStartInputV1Schema, ManagedIdentityProviderTestStartResultV1Schema, ManagedIdentityProvidersListInputV1Schema, ManagedIdentityProvidersListResultV1Schema, ManagedIdentityProviderUpdateInputV1Schema, ManagedIdentityProviderUpdateResultV1Schema, ManagedIdentityProviderV1Schema, ManagedOidcIdentityProviderV1Schema, type ManagedIdentityProviderErrorCodeV1, type ManagedIdentityProviderTeamConsumerV1, type ManagedIdentityProviderV1 } from '@happier-dev/protocol/identity/providers';
 import {
     TeamIdentityErrorV1Schema,
     type TeamIdentityErrorCodeV1,
@@ -6,8 +6,10 @@ import {
 import type { FastifyReply } from "fastify";
 import { z } from "zod/mini";
 
+import { desktopCallbackSchemeQueryField } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
 import {
     createHomeManagedOidcProvider,
     consumeHomeManagedIdentityProviderTest,
@@ -33,6 +35,8 @@ import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 
+import { readBrokerOAuthStartErrorCodeV1 } from "@happier-dev/protocol/broker/brokerOAuthV1";
+
 import type { Fastify } from "../../types";
 
 const ManagedProviderRouteErrorV1Schema = z.union([ManagedIdentityProviderErrorV1Schema, TeamIdentityErrorV1Schema]);
@@ -40,9 +44,11 @@ const ERROR_RESPONSES = {
     400: ManagedProviderRouteErrorV1Schema,
     403: ManagedProviderRouteErrorV1Schema,
     404: ManagedProviderRouteErrorV1Schema,
-    409: ManagedProviderRouteErrorV1Schema,
+    409: z.union([ManagedProviderRouteErrorV1Schema, z.strictObject({
+        error: z.literal("oidc_refresh_token_storage_unavailable"),
+    })]),
     502: ManagedProviderRouteErrorV1Schema,
-    503: z.union([ManagedProviderRouteErrorV1Schema, z.strictObject({ error: z.literal("broker_operation_unavailable") })]),
+    503: ManagedProviderRouteErrorV1Schema,
 } as const;
 
 function rejectInvalidProviderInput(reply: FastifyReply): FastifyReply {
@@ -56,7 +62,9 @@ function projectProvider(
     teamConsumers: readonly ManagedIdentityProviderTeamConsumerV1[],
     publicServerUrl: string | undefined,
 ): ManagedIdentityProviderV1 {
-    const callbackUrl = identityProviderCallbackUrl(publicServerUrl, instance);
+    const callbackUrl = instance.config.kind === "oidc" && instance.config.brokerCredential
+        ? instance.config.brokerCredential.callbackUrl
+        : identityProviderCallbackUrl(publicServerUrl, instance);
     const common = {
         v: 1 as const,
         ...(callbackUrl ? { callbackUrl } : {}),
@@ -92,10 +100,12 @@ function projectProvider(
     if (instance.kind !== "oidc" || instance.config.kind !== "oidc") {
         throw new Error("identity_provider_unreadable");
     }
+    const { brokerCredential, ...config } = instance.config;
     return {
         ...common,
         kind: "oidc" as const,
-        config: instance.config,
+        config,
+        ...(brokerCredential ? { brokerCredential } : {}),
         secret: {
             configured: secretHealth === "configured",
             health: secretHealth === "not_configured" ? "missing" as const : secretHealth,
@@ -188,8 +198,12 @@ function errorStatus(code: ManagedProviderRouteErrorCode): 400 | 403 | 404 | 409
 }
 
 async function mutationError(result: Readonly<{ status: string; instance?: IdentityProviderInstanceView | null }>) {
-    if (result.status === "broker_operation_unavailable") {
-        return { status: 503, body: { error: result.status } } as const;
+    const brokerError = readBrokerOAuthStartErrorCodeV1(result.status);
+    if (brokerError) {
+        return { status: 503, body: { error: brokerError } } as const;
+    }
+    if (result.status === "oidc_refresh_token_storage_unavailable") {
+        return { status: 409, body: { error: result.status } } as const;
     }
     if (result.status === "team_authentication_required") {
         return {
@@ -217,11 +231,13 @@ async function mutationError(result: Readonly<{ status: string; instance?: Ident
                         ? "identity_provider_issuer_immutable"
                         : result.status === "in_use"
                             ? "identity_provider_in_use"
-                        : result.status === "provider_unavailable"
-                            ? "identity_provider_disabled"
-                            : result.status === "validation_failed" && "error" in result
-                                ? validationError(result.error)
-                                : "identity_provider_invalid";
+                            : result.status === "credential_required"
+                                ? "identity_provider_credential_required"
+                                : result.status === "provider_unavailable"
+                                    ? "identity_provider_disabled"
+                                    : result.status === "validation_failed" && "error" in result
+                                        ? validationError(result.error)
+                                        : "identity_provider_invalid";
     return {
         code,
         status: errorStatus(code),
@@ -290,7 +306,9 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 owner: request.body.owner,
                 displayName: request.body.displayName,
                 config,
-                clientSecret: request.body.clientSecret,
+                ...(request.body.id === undefined ? {} : { brokerProviderId: request.body.id }),
+                ...(request.body.clientSecret === undefined ? {} : { clientSecret: request.body.clientSecret }),
+                ...(request.body.brokerCredential === undefined ? {} : { brokerCredential: request.body.brokerCredential }),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "created") {
@@ -308,7 +326,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             attachValidation: true,
             schema: {
                 body: ManagedIdentityProviderUpdateInputV1Schema,
-                response: { 200: ManagedOidcIdentityProviderV1Schema, ...ERROR_RESPONSES },
+                response: { 200: ManagedIdentityProviderUpdateResultV1Schema, ...ERROR_RESPONSES },
             },
             config: RATE_LIMIT,
         },
@@ -321,13 +339,20 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 expectedRevision: request.body.expectedRevision,
                 ...(request.body.displayName === undefined ? {} : { displayName: request.body.displayName }),
                 ...(request.body.config === undefined ? {} : { config: request.body.config }),
+                ...(request.body.brokerCredential ? {
+                    brokerReplacement: { credential: request.body.brokerCredential, signal: createRequestAbortSignal(reply) },
+                } : {}),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "applied") {
                 const error = await mutationError(result);
                 return await reply.code(error.status).send(error.body);
             }
-            return await reply.send(await projectOneOidcProvider(result.instance));
+            const provider = await projectOneOidcProvider(result.instance);
+            return await reply.send({
+                ...provider,
+                ...(result.previousCredentialWithdrawal ? { previousCredentialWithdrawal: result.previousCredentialWithdrawal } : {}),
+            });
         },
     );
 
@@ -346,10 +371,12 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             if (request.validationError) return await rejectInvalidProviderInput(reply);
             const result = await replaceHomeManagedIdentityProviderSecret({
                 actorAccountId: request.userId,
+                signal: createRequestAbortSignal(reply),
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
-                clientSecret: request.body.clientSecret,
+                ...(request.body.clientSecret === undefined ? {} : { clientSecret: request.body.clientSecret }),
+                ...(request.body.brokerCredential === undefined ? {} : { brokerCredential: request.body.brokerCredential }),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "applied") {
@@ -396,6 +423,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             attachValidation: true,
             schema: {
                 body: ManagedIdentityProviderTestStartInputV1Schema,
+                querystring: z.object({ desktopCallbackScheme: desktopCallbackSchemeQueryField }),
                 response: { 200: ManagedIdentityProviderTestStartResultV1Schema, ...ERROR_RESPONSES },
             },
             config: {
@@ -406,6 +434,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             if (request.validationError) return await rejectInvalidProviderInput(reply);
             const result = await startHomeManagedIdentityProviderTest({
                 actorAccountId: request.userId,
+                desktopCallbackScheme: request.query?.desktopCallbackScheme,
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
@@ -549,6 +578,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,
+                signal: createRequestAbortSignal(reply),
                 ...readTeamOperationAuthenticationFromRequest(request),
             });
             if (result.status !== "deleted") {

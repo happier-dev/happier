@@ -2714,7 +2714,12 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('button', { name: 'Cancel' })).toBeTruthy();
       const save = await fixture.getByRole('button', { name: 'Save' });
       let pressing!: ReturnType<typeof fixture.press>;
-      await act(async () => { pressing = fixture.press(save); await saveStarted; });
+      await act(async () => {
+        pressing = fixture.press(save);
+        await saveStarted;
+        // The save starts while the press is still being handled: let that turn end before this one.
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
       const text = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [], worktreeAgentAccess: 'read' });
       const digest = `sha256:${computeSha256HexDigest(text)}`;
       readResource = async () => ({ digest, contentType: 'application/json', bytes: new TextEncoder().encode(text) });

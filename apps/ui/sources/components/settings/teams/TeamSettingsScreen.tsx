@@ -44,6 +44,7 @@ import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDra
 
 import { useTeamManagerNames } from '@/hooks/teams/useTeamManagerNames';
 
+import { ReviewRequiredPeopleSection } from '@/components/reviews/rules/ReviewRequiredPeopleSection';
 import { askTeamManagersText } from './collection/teamsCreateGuidanceText';
 import { MemberDefaultsSummaryRow } from './defaults/MemberDefaultsSummaryRow';
 import { readMemberDefaults } from './defaults/memberDefaults';
@@ -581,6 +582,41 @@ const TeamPolicySections = React.memo(function TeamPolicySections(props: Readonl
     );
 });
 
+const NOBODY: readonly string[] = Object.freeze([]);
+
+/** Who has to review the Team's Projects: the Home gives this list only to those who manage the Team's rules. */
+const TeamReviewPeopleSection = React.memo(function TeamReviewPeopleSection(props: Readonly<{
+    context: TeamSectionContext;
+}>) {
+    const { context } = props;
+    const save = React.useCallback(async (accountIds: readonly string[]) => {
+        try {
+            const outcome = await setTeamPolicy({ scope: context.scope, address: context.address, requiredReviewerAccountIds: [...accountIds] });
+            if (outcome.kind === 'succeeded') return { ok: true as const };
+            const message = outcome.failure.code === 'invalid_team_input'
+                ? t('reviewWalkthrough.requiredPeople.notSaved') : teamMutationFailureLabel(outcome.failure, 'policy');
+            // Nothing to say after the person declined the change themselves: the people stay as they were.
+            return message === null ? { ok: true as const } : { ok: false as const, message };
+        } catch (cause) {
+            if (!isTeamActionApprovalPendingError(cause)) return { ok: false as const, message: t('teams.errors.generic') };
+            // The page's own approval notice waits for the decision from here.
+            context.requestApproval(cause.artifactId);
+            return { ok: true as const };
+        }
+    }, [context]);
+    return (
+        <ReviewRequiredPeopleSection
+            testID="team-settings-review-people"
+            description={t('reviewWalkthrough.requiredPeople.teamDescription')}
+            scope={context.scope}
+            accountIds={context.team.policy.requiredReviewerAccountIds ?? NOBODY}
+            editable={!context.archived}
+            disabled={!context.canMutate}
+            onSave={save}
+        />
+    );
+});
+
 const TeamLifecycleSection = React.memo(function TeamLifecycleSection(props: Readonly<{
     context: TeamSectionContext;
 }>) {
@@ -761,6 +797,7 @@ export const TeamSettingsScreen = React.memo(function TeamSettingsScreen(props: 
                             ? <TeamIdentitySection context={context} />
                             : <TeamIdentityFacts context={context} />}
                         <TeamPolicySections context={context} />
+                        {context.team.capabilities.managePolicy ? <TeamReviewPeopleSection context={context} /> : null}
                         {/* What members' new sessions start with; an archived Team starts none. The editor
                             lives on What new members get, so this page says what is set and links there. */}
                         {context.archived ? null : (

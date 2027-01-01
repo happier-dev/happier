@@ -3,34 +3,42 @@
  * these locations through `openSurface`, and the hosted page reads them back. Every Studio location is a page-local
  * sub-path, so Back, Forward and a restored page land on the same view.
  */
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { DiscussionMessageRefV1Schema, type WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionInputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ArtifactActionInputSchemasV1, ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DesignPanelVisitorTestSchema } from '../workflows/designPanelVisitorTest.js';
-import { DESIGN_STUDIO_ID } from './designPage.js';
+import {
+  DESIGN_STUDIO_ID,
+  DESIGN_STUDIO_IMPORT_PATH,
+  type DesignHomeSystemFlow,
+  type DesignProjectSystemFlow,
+  type DesignStudioBuiltLocation,
+  type PublishedDesignSystemScope,
+} from './designStudioPaths.js';
 import type { DesignOwnerSelection, DesignTeamOwner } from './designArtifactWrites.js';
 
-export type DesignProjectSystemFlow =
-  | 'create'
-  | 'create-repo'
-  | 'registry'
-  | 'registry-add';
-
-export type DesignHomeSystemFlow = Extract<DesignProjectSystemFlow, 'create' | 'registry'>;
-
-export type PublishedDesignSystemScope = Readonly<{
-  projectSourceId: string;
-  revision: Pick<ArtifactRevisionV1, 'bodyVersion'>;
-}>;
+export {
+  DESIGN_STUDIO_IMPORT_PATH,
+  designStudioProjectPath,
+  designStudioRepoWorkPath,
+  designStudioSystemCommentPath,
+  designStudioSystemPath,
+  designStudioSystemsPath,
+  designStudioWorkPath,
+  resolveDesignStudioArtifactPath,
+  type DesignHomeSystemFlow,
+  type DesignProjectSystemFlow,
+  type PublishedDesignSystemScope,
+} from './designStudioPaths.js';
 
 export type DesignStudioRoute =
-  | Readonly<{ kind: 'work'; artifactId: string }>
+  | Readonly<{ kind: 'work'; artifactId: string; built?: DesignStudioBuiltLocation }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
   | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope; comment?: DesignStudioProposal }>
   | Readonly<{ kind: 'import' }>
@@ -52,31 +60,6 @@ export function openDesignStudio(
 ) {
   return hostApi.openSurface(DESIGN_STUDIO_ID, launch as JsonValue | undefined, { subPath, ...(signal ? { signal } : {}) });
 }
-
-export const designStudioWorkPath = (artifactId: string) =>
-  `work/${encodeURIComponent(artifactId)}`;
-export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: DesignRepoRef) =>
-  // The file path stays plain segments: the host decodes a location, so an escaped slash would not survive a reload.
-  `repo-work/${encodeURIComponent(workspaceId)}/${encodeURIComponent(machineId)}/${path}`;
-export function designStudioSystemPath(artifactId: string, scope?: PublishedDesignSystemScope) {
-  const path = `system/${encodeURIComponent(artifactId)}`;
-  return scope ? `${path}/${encodeURIComponent(scope.projectSourceId)}/${scope.revision.bodyVersion}` : path;
-}
-export function designStudioSystemCommentPath(artifactId: string, comment: DesignStudioProposal) {
-  return [designStudioSystemPath(artifactId), 'comment', ...[
-    comment.discussion.serverId, comment.discussion.discussionId, comment.messageId,
-  ].map(encodeURIComponent)].join('/');
-}
-export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
-  if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
-  if (kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) return designStudioSystemPath(artifactId);
-  return null;
-}
-export const DESIGN_STUDIO_IMPORT_PATH = 'import';
-export const designStudioProjectPath = (flow: DesignProjectSystemFlow) =>
-  `project/${flow}`;
-export const designStudioSystemsPath = (flow: DesignHomeSystemFlow) =>
-  `systems/${flow}`;
 
 export function readDesignStudioRoute(
   subPath: string | undefined,
@@ -114,9 +97,21 @@ export function readDesignStudioRoute(
       return null;
     }
   }
+  if (head === 'work' && value) {
+    try {
+      const artifactId = decodeURIComponent(value);
+      if (!rest.length) return { kind: 'work', artifactId };
+      const [kind, number, home, view] = rest;
+      if (kind !== 'built' || !number || !/^[1-9]\d*$/u.test(number) || !home || rest.length > 4 || view === '') return null;
+      const built = DesignStudioBuiltSchema.safeParse({
+        number: Number(number), ...(view === undefined ? {} : { viewId: decodeURIComponent(view) }),
+      });
+      return built.success ? { kind: 'work', artifactId, built: { ...built.data, serverId: decodeURIComponent(home) } } : null;
+    } catch {
+      return null;
+    }
+  }
   if (rest.length) return null;
-  if (head === 'work' && value)
-    return { kind: 'work', artifactId: decodeURIComponent(value) };
   if (head === DESIGN_STUDIO_IMPORT_PATH && value === undefined)
     return { kind: 'import' };
   if (head === 'systems' && (value === 'create' || value === 'registry'))
@@ -227,7 +222,11 @@ export function readDesignStudioProposal(
   return DiscussionMessageRefV1Schema.safeParse(launchField(launchInput, 'proposal')).data;
 }
 
-const DesignStudioBuiltSchema = z.object({ number: z.number().int().positive(), viewId: z.string().optional() });
+const DesignStudioBuiltSchema = z.object({
+  number: z.number().int().positive(),
+  viewId: z.string().optional(),
+  frameId: z.optional(designId),
+});
 export type DesignStudioBuilt = z.infer<typeof DesignStudioBuiltSchema>;
 export function readDesignStudioBuilt(launchInput: unknown): DesignStudioBuilt | undefined {
   return DesignStudioBuiltSchema.safeParse(launchField(launchInput, 'built')).data;

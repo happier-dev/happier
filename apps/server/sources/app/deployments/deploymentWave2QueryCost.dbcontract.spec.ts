@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    computeDeploymentTransitionRequestDigestV1,
-    encodePlainArtifactStoredContent,
-    signMachineInstallationProof,
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  computeDeploymentTransitionRequestDigestV1,
+  encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import { REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
@@ -89,14 +89,14 @@ async function createArtifact(accountId: string, kind: string, body: unknown = {
 const installationXWingPublicKey = () => new Uint8Array(1216).fill(53);
 
 async function createMachine(accountId: string) {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({
         data: {
             id: randomUUID(),
             accountId,
             metadata: '{}',
             installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: installationXWingPublicKey(),
         },
     });
@@ -398,7 +398,7 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             if (!loaded.ok) throw new Error('load failed');
             reset();
             const res = await admitDeploymentTeardownEnvironmentRemovalInTx(tx, { loaded, targetLinkId: links[0]! });
-            expect(res).toBeNull();
+            expect(res).toEqual({ ok: true, transferredLinkIds: [] });
             // Batched via single $queryRaw (readLatestDeploymentTeardownsInTx), zero per-link Deployment findFirst queries
             expect(countReads('Deployment')).toBe(0);
             expect(countRaw()).toBeLessThanOrEqual(1);
@@ -946,7 +946,7 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
                 publicationAccountIds: [owner.id],
             });
             expect(countReads('Automation')).toBe(1);
-            expect(countReads('AutomationRun')).toBe(1);
+            expect(countReads('AutomationRunAssignment')).toBe(1);
         });
     });
 

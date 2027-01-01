@@ -245,8 +245,8 @@ export type PolarTeamClient = Readonly<{
     listOrdersForTeam?(teamId: string): Promise<PolarOrder[]>;
     createTeamCustomerSession(teamId: string): Promise<string>;
     revokeSubscription(subscriptionId: string): Promise<void>;
-    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
-    resumeSubscription(subscriptionId: string): Promise<void>;
+    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<PolarSubscription | undefined>;
+    resumeSubscription(subscriptionId: string): Promise<unknown>;
     /**
      * The Team's own Polar customer, made once: a checkout by e-mail alone would fall to the payer's own customer.
      * Until the Team's first payment a typed e-mail corrects it; afterwards nothing is asked or changed.
@@ -267,12 +267,12 @@ export type PolarAccountSessionClient = Readonly<{
     }>): Promise<z.infer<typeof PolarCheckoutSchema>>;
     createCustomerSession(accountId: string): Promise<string>;
     /** `invoice` charges the difference now, `prorate` settles it on the next bill, `next_period` changes at renewal. */
-    changeSubscriptionProduct(subscriptionId: string, productId: string, proration: 'invoice' | 'prorate' | 'next_period'): Promise<void>;
-    resumeSubscription(subscriptionId: string): Promise<void>;
-    clearPendingSubscriptionUpdate(subscriptionId: string): Promise<void>;
+    changeSubscriptionProduct(subscriptionId: string, productId: string, proration: 'invoice' | 'prorate' | 'next_period'): Promise<PolarSubscription | undefined>;
+    resumeSubscription(subscriptionId: string): Promise<PolarSubscription | undefined>;
+    clearPendingSubscriptionUpdate(subscriptionId: string): Promise<PolarSubscription | undefined>;
     changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
-    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
+    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<PolarSubscription | undefined>;
 }>;
 
 export function teamCustomerId(teamId: string): string {
@@ -333,6 +333,13 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         } catch {
             throw new PolarRequestError("Polar response was not JSON", response.status);
         }
+    }
+
+    async function updateSubscription(subscriptionId: string, body: Record<string, unknown>) {
+        const updated = PolarSubscriptionSchema.safeParse(await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+            version: POLAR_API_VERSION, method: "PATCH", body,
+        }));
+        return updated.data;
     }
 
     async function listAll<T extends z.ZodMiniType>(
@@ -526,21 +533,14 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             return { url: parsed.data.url, checkoutId: parsed.data.id };
         },
         changeTeamSubscriptionUnits: changeSubscriptionUnits,
-        async changeSubscriptionProduct(subscriptionId, productId, proration) {
-            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-                version: POLAR_API_VERSION, method: "PATCH",
-                body: { product_id: productId, proration_behavior: proration },
-            });
+        changeSubscriptionProduct(subscriptionId, productId, proration) {
+            return updateSubscription(subscriptionId, { product_id: productId, proration_behavior: proration });
         },
-        async resumeSubscription(subscriptionId) {
-            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-                version: POLAR_API_VERSION, method: "PATCH", body: { cancel_at_period_end: false },
-            });
+        resumeSubscription(subscriptionId) {
+            return updateSubscription(subscriptionId, { cancel_at_period_end: false });
         },
-        async clearPendingSubscriptionUpdate(subscriptionId) {
-            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-                version: POLAR_API_VERSION, method: "PATCH", body: { pending_update: null },
-            });
+        clearPendingSubscriptionUpdate(subscriptionId) {
+            return updateSubscription(subscriptionId, { pending_update: null });
         },
         changeSubscriptionUnits,
         async revokeSubscription(subscriptionId) {
@@ -548,10 +548,8 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                 version: POLAR_API_VERSION, method: "DELETE",
             });
         },
-        async cancelSubscriptionAtPeriodEnd(subscriptionId) {
-            await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-                version: POLAR_API_VERSION, method: "PATCH", body: { cancel_at_period_end: true },
-            });
+        cancelSubscriptionAtPeriodEnd(subscriptionId) {
+            return updateSubscription(subscriptionId, { cancel_at_period_end: true });
         },
     };
 }

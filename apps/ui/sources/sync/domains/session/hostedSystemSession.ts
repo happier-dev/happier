@@ -41,6 +41,7 @@ export type SessionCreateOrLoadInput = Readonly<{
     accountMode: 'plain' | 'e2ee';
     encryption: HostedSystemSessionEncryption | null;
     selfBirthTarget?: Readonly<{ machineId: string; installationId: string }>;
+    preparedFirstTarget?: Readonly<{ machineId: string; installationId: string }>;
     ownDevicesOnly?: true;
     recipientHomeId?: string;
     accountOwnerContent: SessionOwnerWriteContent;
@@ -268,10 +269,11 @@ async function requestSessionCreateOrLoad(
     const headers = new Headers({ 'Content-Type': 'application/json' });
     headers.set('Authorization', `Bearer ${input.credentials.token}`);
     const { profileId, machineId } = input.metadata;
-    const launchTarget = input.selfBirthTarget ?? (typeof machineId === 'string' && typeof profileId === 'string'
+    const launchTarget = input.preparedFirstTarget ?? input.selfBirthTarget ?? (typeof machineId === 'string' && typeof profileId === 'string'
         ? { machineId } : undefined);
     if (launchTarget) headers.set(SESSION_LAUNCH_HEADER_V1, JSON.stringify({
         ...launchTarget,
+        ...(input.preparedFirstTarget ? { preparedFirstMessage: true } : {}),
         ...(typeof profileId === 'string' ? { profileDigest: projectAutomationSessionLifecycleLaunchProfileId(profileId) } : {}),
     }));
     const response = await input.request('/v1/sessions', {

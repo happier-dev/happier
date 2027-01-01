@@ -40,6 +40,8 @@ export const RoleEngineField = React.memo(function RoleEngineField(props: RoleEn
     machineId?: string | null;
     directory?: string | null;
     label: string | null;
+    /** What an unset engine reads as ("Your pick in New session"), quieter than a chosen one. Default: the default agent. */
+    emptyLabel?: string;
     /** Assistive tech's full name for the engine, when `label` leaves out what the leading mark says (the agent). */
     accessibleLabel?: string | null;
     leading?: React.ReactNode;
@@ -59,14 +61,15 @@ export const RoleEngineField = React.memo(function RoleEngineField(props: RoleEn
     const unavailable = props.serverId !== undefined && scope === null;
     const anchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
+    const emptyLabel = props.emptyLabel ?? t('roles.rail.defaultEngine');
     const trigger = renderDropdownItemTriggerRightElement({
-        detail: props.label ?? t('roles.rail.defaultEngine'),
+        detail: props.label,
         open,
         detailColor: theme.colors.text.primary,
         chevronColor: theme.colors.text.secondary,
         field: resolveFieldBoxColors(theme, 'idle', props.presentation === 'chip' ? 'document' : 'field'),
         ...(props.presentation === 'chip' ? { fieldDensity: 'chip' as const } : {}),
-        placeholder: t('roles.rail.defaultEngine'),
+        placeholder: emptyLabel,
         leading: props.pending ? undefined : props.leading,
         loading: props.pending === true,
     });
@@ -75,7 +78,7 @@ export const RoleEngineField = React.memo(function RoleEngineField(props: RoleEn
             <HappierPressable
                 testID={props.testID}
                 accessibilityRole="button"
-                accessibilityLabel={props.pending ? t('roles.settings.engineTitle') : `${t('roles.settings.engineTitle')}: ${props.accessibleLabel ?? props.label ?? t('roles.rail.defaultEngine')}`}
+                accessibilityLabel={props.pending ? t('roles.settings.engineTitle') : `${t('roles.settings.engineTitle')}: ${props.accessibleLabel ?? props.label ?? emptyLabel}`}
                 disabled={props.disabled || unavailable}
                 // The chip is drawn compact; the pressable's hit area reaches the platform's target size.
                 {...(props.presentation === 'chip' ? { style: { justifyContent: 'center' as const } } : {})}

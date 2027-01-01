@@ -97,9 +97,18 @@ function TauriDesktopTrayRuntime(): React.ReactElement | null {
             router.push(SCREEN_ROUTES[destination]);
             return;
         }
-        fireAndForget(openHomeFromTrayRow(destination.relayUrl, () => refreshAuthRef.current()).then((outcome) => {
-            // Two saved Homes share that address: show every Home this computer serves to pick from.
-            if (outcome === 'ambiguous') router.push(SETTINGS_ROUTES.machinesThisComputer);
+        fireAndForget(openHomeFromTrayRow(destination.relayUrl, () => refreshAuthRef.current()).then(async (outcome) => {
+            if (outcome === 'opened') return;
+            if (outcome === 'ambiguous') {
+                router.push(SETTINGS_ROUTES.machinesThisComputer);
+                return;
+            }
+            const [{ homeConnectFailureMessage }, { Modal }] = await Promise.all([
+                import('@/components/homes/add/homeConnectPresentation'),
+                import('@/modal'),
+            ]);
+            const message = homeConnectFailureMessage(outcome);
+            if (message) Modal.alert(t('common.error'), message);
         }), {
             tag: 'DesktopTrayRuntime.openHomeFromTrayRow',
         });

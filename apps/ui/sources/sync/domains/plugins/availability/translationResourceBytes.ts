@@ -13,6 +13,8 @@ import {
     readPluginUiContributionOrigin,
     readPluginUiProjectionEntryExecutionOrigin,
 } from '../ui/projectionOrigins';
+import { SUPPORTED_LANGUAGES, type SupportedLanguage } from '@/text/_all';
+import { preloadLocaleBundle, readBundledPluginLocaleMessages, readLocaleBundle } from '@/text/localeBundlesSync';
 import { readBundledPluginUiAppArtifactAssetBytes } from './bundledPluginUiArtifactAssetReader';
 import type { BundledPluginPackagedResource } from './bundledPluginUiArtifactInventory';
 import { loadBundledPluginUiArtifacts } from './bundledPluginUiArtifactsLoader';
@@ -53,12 +55,30 @@ export function createPluginUiTranslationResourceByteReader(input: Readonly<{
                     const bundledResources = input.bundledResources
                         ?? (await loadBundledPluginUiArtifacts()).BUNDLED_PLUGIN_PACKAGED_RESOURCES
                         ?? [];
+                    if (!current()) return null;
                     const exact = bundledResources.find(candidate =>
                         candidate.pluginId === pluginId
                         && candidate.resourceId === resourceId && (!resource.digest || candidate.digest === resource.digest));
-                    if (!exact) return null;
-                    const bytes = await readBundledPluginUiAppArtifactAssetBytes(exact.asset);
-                    return current() && bytes && computePluginUiArtifactSha256DigestV1(bytes) === exact.digest ? bytes : null;
+                    if (exact) {
+                        const bytes = await readBundledPluginUiAppArtifactAssetBytes(exact.asset);
+                        return current() && bytes && computePluginUiArtifactSha256DigestV1(bytes) === exact.digest ? bytes : null;
+                    }
+                    if (!input.bundledResources && !resource.digest) {
+                        const refs = projection.translationsByPluginId[pluginId]?.resourceIdsByLocale;
+                        const locale = refs
+                            ? Object.entries(refs).find(([code, id]) => id === resourceId && Object.hasOwn(SUPPORTED_LANGUAGES, code))?.[0]
+                            : undefined;
+                        if (locale) {
+                            await preloadLocaleBundle(locale as SupportedLanguage);
+                            if (!current()) return null;
+                            const messages = readBundledPluginLocaleMessages(
+                                readLocaleBundle(locale as SupportedLanguage),
+                                pluginId,
+                            );
+                            if (messages) return new TextEncoder().encode(JSON.stringify(messages));
+                        }
+                    }
+                    return null;
                 }
                 if (accountOrigin.sourceCustody.pluginId !== pluginId || accountOrigin.sourceCustody.version !== installed.version) return null;
                 if (!input.packageAssets) return null;

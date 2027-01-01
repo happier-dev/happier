@@ -412,6 +412,8 @@ export async function requestSessionStop(params: Readonly<{
   signal?: AbortSignal;
   credentials: StoredCredentials;
   idOrPrefix: string;
+  /** Recovery binds this exact Session ID to its recorded Machine. */
+  expectedMachineId?: string;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   externalAction?: Parameters<typeof callMachineRpc>[0]['externalAction'];
   /** The Action host supplies its existing exact-Machine dispatch owner. */
@@ -431,6 +433,7 @@ export async function requestSessionStop(params: Readonly<{
     reason: 'session-control',
     credentials: params.credentials,
     idOrPrefix: params.idOrPrefix,
+    ...(params.expectedMachineId === undefined ? {} : { exact: true }),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(signal ? { signal } : {}),
     ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
@@ -466,6 +469,9 @@ export async function requestSessionStop(params: Readonly<{
         },
       };
     }
+    if (params.expectedMachineId !== undefined && rawSession.id !== resolved.sessionId) {
+      return { ok: false, code: 'session_not_found' };
+    }
     phase = 'read_account_currentness';
     const localStop = params.localOwningMachineStop;
     const stopAdmission = params.externalAction?.context.externalActionExecutionAuthorization?.binding.sessionStopAdmission;
@@ -478,7 +484,7 @@ export async function requestSessionStop(params: Readonly<{
       : await readStopOwningMachine({ credentials: params.credentials, rawSession,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
         ...(signal ? { signal } : {}) });
-    if (!owningMachine.ok) {
+    if (!owningMachine.ok || params.expectedMachineId !== undefined && owningMachine.machineId !== params.expectedMachineId) {
       return {
         ok: true,
         sessionId: resolved.sessionId,
@@ -551,7 +557,7 @@ export async function requestSessionStop(params: Readonly<{
           machineId,
           requestId: stopRequestId,
           // A signed Stop is proven for its exact operand, the Session alone.
-          ...(params.stopIntent === 'explicit_stop' && controlIntent !== 'automatic' && !params.externalAction
+          ...(params.stopIntent === 'explicit_stop' && controlIntent === 'person' && !params.externalAction
             ? { stopIntent: params.stopIntent } : {}),
           ...(params.invokeMachineRpc ? { invokeMachineRpc: params.invokeMachineRpc } : {}),
           ...(signal ? { signal } : {}),
@@ -629,10 +635,11 @@ export async function requestSessionStop(params: Readonly<{
     let physicalStopResult: StopSessionAttemptResult;
     phase = 'stop_local_daemon';
     try {
-      const daemonResult = params.stopIntent === 'lifecycle_control'
-        ? await stopDaemonSession(resolved.sessionId, { stopIntent: params.stopIntent, ...(signal ? { signal } : {}) })
-        : signal ? await stopDaemonSession(resolved.sessionId, { signal })
-        : await stopDaemonSession(resolved.sessionId);
+      const daemonResult = await stopDaemonSession(resolved.sessionId, {
+        ...(params.stopIntent === 'explicit_stop' && controlIntent === 'person'
+          ? { stoppedByPerson: true } : { stopIntent: 'lifecycle_control' }),
+        ...(signal ? { signal } : {}),
+      });
       physicalStopResult = daemonResult.status === 'not_sent' ? { status: 'not_found' } : daemonResult;
     } catch (error) {
       physicalStopResult = { status: 'incomplete', reason: 'transport_ambiguous',

@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { readWorkflowGoalReviewSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { useStore } from 'zustand';
+import { useShallow } from 'zustand/react/shallow';
 
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
@@ -7,15 +10,41 @@ import { Modal } from '@/modal';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { observeReviewRoundVerdict, reviewRoundVerdictKey, reviewRoundVerdicts } from '@/sync/engine/reviews/roundVerdict';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 import type { GoalPersonAnswer } from './SessionGoalConditions';
-import { buildSessionGoalConditionViews, readGoalConditionPeople } from './sessionGoalConditionViews';
+import { buildSessionGoalConditionViews, readGoalConditionPeople, type GoalReviewReads } from './sessionGoalConditionViews';
 import type { SessionWorkStateGoalOperationResult, SessionWorkStateGoalSetRequest } from './sessionGoalMutationModel';
 
 const NONE: ReturnType<typeof buildSessionGoalConditionViews> = { items: [], past: [] };
+
+/** What the Reviews a Goal names say to whoever looks: read when the lines show and when the Goal changes, and kept current with each Review. */
+function useGoalReviewVerdicts(goal: SessionWorkStateItem | null, serverId: string | null, accountId: string | undefined): GoalReviewReads | undefined {
+    const scope = goal?.revision && serverId && accountId ? { serverId, accountId } : null;
+    const named = (scope && goal?.conditions || []).flatMap(condition => {
+        const round = readWorkflowGoalReviewSourceV1(condition)?.round;
+        return scope && round ? [{ condition, round, key: reviewRoundVerdictKey(scope, round) }] : [];
+    });
+    const asked = JSON.stringify([goal?.revision, goal?.status, named]);
+    React.useEffect(() => {
+        if (!scope) return;
+        const releases = named.map(({ condition, round }) => observeReviewRoundVerdict(scope, round, condition));
+        return () => releases.forEach(release => release());
+        // `asked` holds everything the read depends on.
+    }, [asked]);
+    const known = useStore(reviewRoundVerdicts, useShallow(verdicts => named.map(({ key }) => verdicts[key])));
+    if (named.length === 0) return undefined;
+    return {
+        verdicts: named.flatMap(({ condition }, index) => {
+            const verdict = known[index]?.verdict;
+            return verdict ? [{ ...verdict, conditionId: condition.id }] : [];
+        }),
+        reading: named.flatMap(({ condition }, index) => known[index] ? [] : [condition.id]),
+    };
+}
 
 /** A Goal's conditions as the Goal control and the conversation show them, with the names of who answered. */
 export function useSessionGoalConditionLines(params: Readonly<{
@@ -31,6 +60,7 @@ export function useSessionGoalConditionLines(params: Readonly<{
     const others = React.useMemo(
         () => readGoalConditionPeople(goal).filter(accountId => accountId !== viewerAccountId), [goal, viewerAccountId]);
     const people = useHomeAccountProfiles(serverId, others, viewerAccountId);
+    const reviews = useGoalReviewVerdicts(goal, serverId, viewerAccountId);
     if (goal === null) return NONE;
     return buildSessionGoalConditionViews(goal, invocation => {
         onOpening?.();
@@ -46,7 +76,7 @@ export function useSessionGoalConditionLines(params: Readonly<{
         router.push(reviewViewRoute(round.reviewId, {
             roundOrdinal: round.roundOrdinal, ...(serverId === null ? {} : { serverId }),
         }) as Href);
-    });
+    }, reviews);
 }
 
 /** A press on one line changes that line where it stands: the person's answer, or taking the condition out. */

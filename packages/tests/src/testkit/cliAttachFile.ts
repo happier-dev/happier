@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { openSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+
+import type { SessionV2ById } from './sessions.js';
+import { decryptLegacyBase64Normalized } from './decryptLegacyBase64Normalized.js';
 import { encodeBase64 } from './messageCrypto';
 
 export async function writeCliSessionAttachFile(opts: Readonly<{
@@ -24,4 +29,18 @@ export async function writeCliSessionAttachFile(opts: Readonly<{
   );
 
   return attachFile;
+}
+
+/** The legacy Session key opens the shared summary. The attaching Account owns the remaining fields. */
+export function readAttachedSessionMetadata(session: SessionV2ById, secret: Uint8Array) {
+  const opened = openSessionOwnerMetadataEnvelopeV1({
+    accountMode: 'e2ee',
+    envelope: session.ownerMetadata,
+    material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) },
+  });
+  if (!opened.ok) throw new Error(`Cannot open attached Session owner metadata: ${opened.reason}`);
+  return projectSessionOwnerCompatibilityViewV1({
+    sharedMetadata: decryptLegacyBase64Normalized(session.metadata, secret),
+    ownerMetadata: opened.ownerMetadata,
+  });
 }

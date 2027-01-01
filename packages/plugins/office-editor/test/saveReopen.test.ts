@@ -1,43 +1,56 @@
-import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
-import { commitGuardedFileReplace } from '../../../../apps/cli/src/rpc/handlers/fileSystem/commitGuardedFileReplace';
-import { bindAdmittedDocument } from '../src/admittedDocument';
+import { openWorkspaceEditor } from './openWorkspaceEditor';
 
-const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+it('replays the accepted edition without replacing it and retains the draft if a foreign write intervenes', async ({ onTestFinished }) => {
+    const original = Buffer.from('original edition');
+    const edited = Buffer.from('accepted edit');
+    const foreign = Buffer.from('a newer workspace edit');
+    const next = Buffer.from('a new edit after reopening');
+    const disk = await openWorkspaceEditor(original, onTestFinished);
 
-it('reopens accepted bytes and refuses retrying an earlier edit over a newer workspace file', async () => {
-    const directory = await mkdtemp(join(import.meta.dirname, '.editor-fixture-'));
-    try {
-        const path = join(directory, 'Draft.docx');
-        const original = Buffer.from('original edition');
-        const edited = Buffer.from('accepted edit');
-        const newer = Buffer.from('a newer workspace edit');
-        const readHead = async () => {
-            const hash = sha256(await readFile(path));
-            return { revision: hash, sha256: hash };
-        };
-        await writeFile(path, original);
-        const document = bindAdmittedDocument({
-            openedBytes: await readFile(path),
-            openedHead: await readHead(),
-            signal: new AbortController().signal,
-            isRequesterCurrent: () => true,
-            async write(bytes, expected) {
-                const result = await commitGuardedFileReplace({ destPath: path, expectation: expected.sha256, source: { kind: 'bytes', bytes } });
-                if (!result.success) return { ok: false, reason: result.errorCode };
-                return { ok: true, head: { revision: result.hash, sha256: result.hash } };
-            },
-        });
-        expect(await document.save(edited)).toEqual({ ok: true, head: { revision: sha256(edited), sha256: sha256(edited) } });
-        expect(await readFile(path)).toEqual(edited);
-        expect((await document.save(edited)).ok).toBe(true);
+    const saved = await disk.document.save(edited);
+    expect(saved).toMatchObject({ ok: true });
+    const first = await disk.observe();
+    expect(first).toMatchObject({ bytes: edited, replacements: 1 });
+    expect(await disk.document.save(Buffer.from(edited))).toEqual(saved);
+    expect(await disk.observe()).toEqual(first);
 
-        await writeFile(path, newer);
-        await expect(document.save(edited)).resolves.toEqual({ ok: false, reason: 'hash_mismatch' });
-        expect(await readFile(path)).toEqual(newer);
-    } finally {
-        await rm(directory, { recursive: true });
-    }
+    await writeFile(disk.path, foreign);
+    const beforeRefusal = await disk.observe();
+    const refused = await disk.document.save(Buffer.from(edited));
+    expect(refused).toMatchObject({ ok: false, reason: 'hash_mismatch', recovery: { id: expect.any(String) } });
+    if (refused.ok || !refused.recovery) throw new Error('Replay conflict did not retain the draft');
+    expect(await disk.observe()).toEqual(beforeRefusal);
+    expect(await disk.recover(foreign, refused.recovery.id)).toMatchObject({
+        kind: 'connected_recovery', recovery: { bytesBase64: edited.toString('base64') },
+    });
+
+    const reopened = await disk.open(foreign);
+    await expect(reopened.save(next)).resolves.toMatchObject({ ok: true });
+    expect(await disk.observe()).toMatchObject({ bytes: next, replacements: 2 });
+});
+
+it('keeps a refused draft through a save without changes and clears it after an acknowledged write', async ({ onTestFinished }) => {
+    const original = Buffer.from('opened edition');
+    const foreign = Buffer.from('foreign edit');
+    const draft = Buffer.from('prepared edit');
+    const disk = await openWorkspaceEditor(original, onTestFinished);
+
+    await writeFile(disk.path, foreign);
+    const refused = await disk.document.save(draft);
+    if (refused.ok || !refused.recovery) throw new Error('Replay conflict did not retain the draft');
+    expect(await disk.recover(foreign, refused.recovery.id)).toMatchObject({ kind: 'connected_recovery' });
+
+    await writeFile(disk.path, original);
+    const restored = await disk.observe();
+    await expect(disk.document.save(original)).resolves.toMatchObject({ ok: true });
+    expect(await disk.observe()).toEqual(restored);
+    expect(await disk.recover(original, refused.recovery.id)).toMatchObject({
+        kind: 'connected_recovery', recovery: { bytesBase64: draft.toString('base64') },
+    });
+
+    await expect(disk.document.save(draft)).resolves.toMatchObject({ ok: true });
+    expect(await disk.observe()).toMatchObject({ bytes: draft, replacements: 1 });
+    expect(await disk.recover(draft, refused.recovery.id)).toEqual({ kind: 'no_connected_recovery' });
 });

@@ -42,7 +42,8 @@ const reviewerBlockIds = buildReviewStepsWorkflowV1(reviewInput, reviewRound).de
 
 type NativeRun = Parameters<typeof readActionCompletionRunObservationV1>[0];
 /** A step by the native run it waited for (that run decides how the step ends), or by a lifecycle of its own. */
-type ReviewerStep = Readonly<{ native: NativeRun }> | Readonly<{ lifecycle: WorkflowInvocationLifecycleV1; /** The native run it waits for. */ awaits?: string }>;
+type ReviewerStep = Readonly<{ native: NativeRun }> | Readonly<{ lifecycle: WorkflowInvocationLifecycleV1; /** The native run it waits for. */ awaits?: string;
+  /** The Session of its own that the step runs in, and whether that waits for a permission. */ session?: Readonly<{ permission: boolean }> }>;
 const finished = (evidence: Readonly<Record<string, unknown>>) => ({ native: { run: { status: 'succeeded' },
   latestToolResult: { reviewedFingerprint: null, commentIds: [], materialization: { kind: 'complete' }, ...evidence } } }) as const satisfies ReviewerStep;
 const published = finished({ reviewOutcome: 'complete' });
@@ -76,6 +77,8 @@ async function reviewerStep(reviewer: number, step: ReviewerStep, revision: stri
     ...('awaits' in step && step.awaits ? { execution: { kind: 'action', actionId: REVIEW_START_ACTION_ID_V1, actionRequestId: `request-${id}`, localInputId: `input-${id}`, input: {},
       output: { intent: 'review', sessionId: null, results: [{ key: reviewerIds[reviewer], ok: true, result: { runId: step.awaits } }] },
       awaitedRuns: [{ key: reviewerIds[reviewer], runId: step.awaits }] } } : {}),
+    ...('session' in step && step.session ? { execution: { kind: 'session', sessionId: `session-${id}`, localInputId: `input-${id}` },
+      ...(step.session.permission ? { sessionPermissionPending: true } : {}) } : {}),
     ...('result' in ended ? { result: ended.result } : {}) });
   return { index, envelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
     binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId, recordId: id, sequence: index.sequence,
@@ -287,6 +290,42 @@ it('says a reviewer waits for approval and leads to the Workflow run that asks',
     await vi.waitFor(() => expect(textOf('review-detail:glance')).toBe(t(...progress(0))));
     expect(view().primaryAction?.testID).not.toBe('review-detail:waiting-run');
     expect(view().menu.map((item: { id: string }) => item.id)).not.toContain('stop');
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  ['asks a question', false, 'sessionAgentActivity.attention.userAction', 'session.reviewFindings.actions.answerQuestion'],
+  ['asks for a permission', true, 'sessionAgentActivity.attention.permission', 'inbox.work.detail.openApproval'],
+] as const)('says what a reviewer whose own Session %s waits for', async (_what, permission, label, action) => {
+  const waiting = { lifecycle: 'waiting_for_approval', session: { permission } } as const satisfies ReviewerStep;
+  const { screen, t, textOf, rowText, openRuns } = await openRunningReview([await reviewerStep(0, running, '1'), await reviewerStep(1, waiting, '1')]);
+  try {
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toContain(t(label)));
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run', title: t(action) });
+    // A key without a text shows itself.
+    expect(t(action)).not.toBe(action);
+    await openRuns();
+    expect(rowText(1)).toContain(t(label));
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  ['asks a question', { kind: 'user_action_required', requestIds: ['ask'] }, 'sessionAgentActivity.attention.userAction', 'session.reviewFindings.actions.answerQuestion'],
+  ['asks for a permission', { kind: 'permission_required', requestIds: ['shell'] }, 'sessionAgentActivity.attention.permission', 'inbox.work.detail.openApproval'],
+] as const)('says what a reviewer whose own Run %s waits for, while its step only says that it waits', async (_what, attention, label, action) => {
+  const { screen, t, textOf, rowText, openRuns } = await openRunningReview([await reviewerStep(0, running, '1'),
+    await reviewerStep(1, { lifecycle: 'waiting_for_approval', awaits: 'native-asks' }, '1')],
+  native => ExecutionRunPublicStateSchema.parse({ runId: native, callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1, attention }));
+  try {
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toContain(t(label)));
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run', title: t(action) });
+    expect(t(action)).not.toBe(action);
+    await openRuns();
+    expect(rowText(1)).toContain(t(label));
   } finally { await screen.unmount(); }
 });
 

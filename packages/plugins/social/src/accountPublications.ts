@@ -13,13 +13,13 @@ import {
     brokerTextPublicationOutcome, collection, historyError, jsonValue, mimeType, recordPublication, savedPost, sha256, timestamp,
     type SavedPost, type SavedPostValue, type StoredAttachment, type StoredPart,
 } from './postRecords.js';
-import { activateSchedule, readPublicationPress, runCloudPublication, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
+import { activateSchedule, discardPreparedSchedules, readPublicationPress, runCloudPublication, updateScheduleDraft, withSecondaryFailure } from './scheduleAuthoring.js';
 import type { ComposeScheduleInput, ComposeScheduleResult, publishInput, ScheduleResult, SingleScheduleInput, updateInput } from './scheduleInputs.js';
-import { prepareCloudMediaHandoffs, readSchedule, cloudStore, disableSchedule } from './scheduleState.js';
+import { cloudStore, prepareCloudMediaHandoffs, readSchedule, disableSchedule } from './scheduleState.js';
 import { nativeProvider } from './providerRegistry.js';
 import { asObject, refusal } from './providers/contract.js';
 import type { prepareMedia } from './media.js';
-import type { publish as publishOnComputer, updateScheduled as updateOnComputer } from './scheduled.js';
+import type { PreparedComputerSchedule, publish as publishOnComputer, updateScheduled as updateOnComputer } from './scheduled.js';
 
 type Context = PluginAccountActionContext;
 type PublishInput = ReturnType<typeof publishInput.parse>;
@@ -31,7 +31,7 @@ const child = {
     publish: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publishOnComputer },
     capture: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.mediaPrepare },
 } as {
-    schedule: ActionContract<SingleScheduleInput | ComposeScheduleInput, ScheduleResult | ComposeScheduleResult>;
+    schedule: ActionContract<SingleScheduleInput | ComposeScheduleInput, PreparedComputerSchedule>;
     update: ActionContract<UpdateInput, Awaited<ReturnType<typeof updateOnComputer>>>;
     publish: ActionContract<PublishInput, Awaited<ReturnType<typeof publishOnComputer>>>;
     capture: ActionContract<Parameters<typeof prepareMedia>[0], Awaited<ReturnType<typeof prepareMedia>>>;
@@ -111,6 +111,13 @@ async function brokerParts(draft: readonly StoredPart[], project: SingleSchedule
     return { parts, contentHash };
 }
 
+async function prepareImmediateParts(draft: readonly StoredPart[], expectedHash: string | undefined, context: Context) {
+    const openedBodies = new Map<StoredAttachment, Uint8Array>();
+    const prepared = await brokerParts(draft, undefined, expectedHash, context, openedBodies);
+    const mediaBodies = prepared.parts.flatMap(part => (part.media ?? []).map(media => openedBodies.get(media)!));
+    return { ...prepared, mediaBodies };
+}
+
 async function brokerDraft(request: Pick<SingleScheduleInput,
     'project' | 'siteId' | 'scheduledAt' | 'parts' | 'contentHash' | 'campaign' | 'keywordListIds' | 'publicToken' | 'attributionSiteId'>,
     account: QualifiedConnectedAccountRef, teamId: string | null, id: string, context: Context,
@@ -148,15 +155,44 @@ async function rollbackSchedule(result: ComposeScheduleResult, context: Context)
     if (failed) throw failed.reason;
 }
 
+async function activateComputerSchedule(request: SingleScheduleInput | ComposeScheduleInput, context: Context) {
+    const { project, scheduledAt, siteId } = request;
+    const { signal, services: { actions } } = context;
+    const prepared = await actions.execute(child.schedule, request, { signal, machineId: project.machineId });
+    if (isPluginActionApprovalRequestCreated(prepared)) throw refusal('approval_required');
+    let saved: SavedPost[];
+    try {
+        signal.throwIfAborted();
+        saved = await Promise.all(prepared.rows.map(({ rowId }) => savedPost(rowId, context)));
+        signal.throwIfAborted();
+    } catch (error) {
+        try {
+            await discardPreparedSchedules(prepared.rows, siteId, context);
+        } catch (cleanup) {
+            throw withSecondaryFailure(error, 'social_draft_cleanup_failed', historyError(cleanup));
+        }
+        throw error;
+    }
+    const grouped = 'targets' in request;
+    const automationId = await activateSchedule({ saved, mediaHandoffs: prepared.mediaHandoffs,
+        project, scheduledAt, siteId, teamId: grouped ? request.teamId ?? null : selectedTeamId(request), grouped }, context);
+    return saved.map(({ value, rowId }) => ({
+        account: value.account, outcome: { status: 'scheduled' as const, scheduledPostId: rowId, automationId },
+    }));
+}
+
 export function scheduleFromAccount(request: SingleScheduleInput, context: Context): Promise<ScheduleResult>;
 export function scheduleFromAccount(request: SingleScheduleInput | ComposeScheduleInput, context: Context): Promise<ScheduleResult | ComposeScheduleResult>;
 export async function scheduleFromAccount(request: SingleScheduleInput | ComposeScheduleInput, context: Context) {
     const { project, scheduledAt, siteId } = request;
-    const { actions } = context.services;
-    const childOptions = { signal: context.signal, machineId: project.machineId };
     if (!('targets' in request)) {
         const account = request.contributedAccount ? null : await brokerTarget(context);
-        if (!account) return actions.execute(child.schedule, request, childOptions);
+        if (!account) {
+            const [scheduled] = await activateComputerSchedule(request, context);
+            if (!scheduled) throw refusal('action_failed');
+            const { scheduledPostId, automationId } = scheduled.outcome;
+            return { scheduledPostId, automationId };
+        }
         if (!siteId) throw refusal('cloud_credential_missing');
         if (scheduledAt <= context.invokedAtMs) throw refusal('invalid_input');
         const teamId = selectedTeamId(request);
@@ -171,28 +207,23 @@ export async function scheduleFromAccount(request: SingleScheduleInput | Compose
         throw refusal('invalid_input');
     }
     const placements = await Promise.all(accounts.map(account => brokerTarget(context, account)));
-    if (!placements.some(Boolean)) return actions.execute(child.schedule, request, childOptions);
+    if (!placements.some(Boolean)) return { targets: await activateComputerSchedule(request, context) };
     if (!siteId) throw refusal('cloud_credential_missing');
     if (scheduledAt <= context.invokedAtMs) throw refusal('invalid_input');
     const teamId = request.teamId ?? null;
     const pending = await Promise.all(targets.flatMap((target, index) => placements[index] ?
         [brokerDraft({ ...shared, ...target }, accounts[index]!, teamId, pressId(context, `schedule:${index}`), context)] : []));
     const ordinaryTargets = targets.filter((_, index) => !placements[index]);
-    let ordinary: ComposeScheduleResult | undefined;
-    if (ordinaryTargets.length) {
-        const result = await actions.execute(child.schedule, { ...shared, targets: ordinaryTargets }, childOptions);
-        if (!('targets' in result)) throw refusal('action_failed');
-        ordinary = result;
-    }
+    const ordinary = ordinaryTargets.length ? await activateComputerSchedule({ ...shared, targets: ordinaryTargets }, context) : [];
     const saved: SavedPost[] = [];
     let automationId: string;
     try {
         automationId = await activateSchedule({ saved, pending, mediaHandoffs: pending.flatMap(row => row.mediaHandoffs),
             project, scheduledAt, siteId, teamId, grouped: true }, context);
     } catch (error) {
-        if (!ordinary || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code) || context.signal.aborted) throw error;
+        if (!ordinary.length || !isPluginError(error) || isActionOutcomeUnknownErrorCodeV1(error.code) || context.signal.aborted) throw error;
         try {
-            await rollbackSchedule(ordinary, context);
+            await rollbackSchedule({ targets: ordinary }, context);
         } catch (cleanup) {
             throw withSecondaryFailure(error, 'social_schedule_rollback_failed', historyError(cleanup));
         }
@@ -203,7 +234,7 @@ export async function scheduleFromAccount(request: SingleScheduleInput | Compose
     }));
     let brokerIndex = 0;
     let ordinaryIndex = 0;
-    return { targets: placements.map(broker => broker ? brokerResults[brokerIndex++]! : ordinary!.targets[ordinaryIndex++]!) };
+    return { targets: placements.map(broker => broker ? brokerResults[brokerIndex++]! : ordinary[ordinaryIndex++]!) };
 }
 
 export async function updateFromAccount(request: UpdateInput, context: Context) {
@@ -251,7 +282,7 @@ function saveImmediatePublication(
     const result = asObject(outcome);
     return collection(context).put({
         ...row, parts: draftInput(row.parts), scheduledAt: context.invokedAtMs, automationId: null,
-        outcome: result.status === 'partial' || result.status === 'outcome_unknown'
+        outcome: result.status === 'failed' || result.status === 'partial' || result.status === 'outcome_unknown'
             ? jsonValue.parse({ ...result, brokerOperationId: operationId }) : outcome,
     }, { expectedRevision: 'absent', signal: context.signal });
 }
@@ -262,12 +293,11 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
 ) {
     const publish = immediatePublicationSigner(context);
     const operationId = pressId(context, 'publish-group');
-    const openedBodies = new Map<StoredAttachment, Uint8Array>();
-    const prepared = await Promise.all(targets.map(async ({ target, index }) => {
-        const { parts, contentHash } = await brokerParts(target.parts, undefined, target.contentHash, context, openedBodies);
-        return { account: accounts[index]!, parts, contentHash, target };
-    }));
-    const mediaBodies = prepared.flatMap(({ parts }) => parts.flatMap(part => (part.media ?? []).map(media => openedBodies.get(media)!)));
+    const prepared = await Promise.all(targets.map(async ({ target, index }) => ({
+        account: accounts[index]!, target,
+        ...await prepareImmediateParts(target.parts, target.contentHash, context),
+    })));
+    const mediaBodies = prepared.flatMap(({ mediaBodies }) => mediaBodies);
     const receipts = await pressImmediatePublication(publish, operationId, prepared, mediaBodies);
     return Promise.all(prepared.map(async ({ account, parts, target, contentHash }, index) => {
         const sent = receipts[index];
@@ -299,8 +329,10 @@ function readImmediatePublicationOutcome(raw: unknown) {
     const { publishedAt, ...recorded } = asObject(raw);
     if (recorded.status === 'failed' && typeof recorded.code === 'string') throw refusal(recorded.code);
     const outcome = brokerTextPublicationOutcome.safeParse(recorded);
-    const time = timestamp.safeParse(publishedAt);
-    if (!outcome.success || !time.success) throw refusal('outcome_unknown');
+    const time = timestamp.optional().safeParse(publishedAt);
+    if (!outcome.success || !time.success || (time.data === undefined && outcome.data.posts.length > 0)) {
+        throw refusal('outcome_unknown');
+    }
     return { outcome: { ...outcome.data, posts: [...outcome.data.posts] }, publishedAt: time.data };
 }
 
@@ -311,19 +343,18 @@ async function continueImmediatePublication(
     const continuePublication = context.services.actions.cloudSocialSchedule?.continuePublication;
     if (!continuePublication) throw refusal('broker_signer_unavailable');
     const operationId = publicationId(`${continuationOperationId}:${saved.rowId}:continue`);
-    const receipt = brokerPublicationReceipt.safeParse(await continuePublication({
-        operationId, continuationOperationId, targets: [{ account: row.account, parts: row.parts.map(describeBrokerSocialPart) }],
-    }));
-    if (!receipt.success || receipt.data.operationId !== operationId || receipt.data.targets.length !== 1) {
-        throw refusal('outcome_unknown');
-    }
-    const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.data.targets[0]!.outcome);
-    const firstPublishedAt = timestamp.safeParse(asObject(row.outcome).publishedAt);
-    return recordPublication(outcome, firstPublishedAt.success ? firstPublishedAt.data : publishedAt,
+    const { parts, mediaBodies } = await prepareImmediateParts(row.parts, row.contentHash, context);
+    const [receipt] = await pressImmediatePublication(
+        input => continuePublication({ ...input, continuationOperationId }),
+        operationId, [{ account: row.account, parts }], mediaBodies,
+    );
+    if (!receipt) throw refusal('outcome_unknown');
+    const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.outcome);
+    return recordPublication(outcome, publishedAt,
         value => collection(context).put({
             ...row,
             outcome: { ...value, brokerOperationId: operationId },
-        }, { expectedRevision: saved.revision, signal: context.signal }));
+        }, { expectedRevision: saved.revision, signal: context.signal }), row.outcome);
 }
 
 async function publishText(request: Immediate, account: QualifiedConnectedAccountRef, context: Context) {

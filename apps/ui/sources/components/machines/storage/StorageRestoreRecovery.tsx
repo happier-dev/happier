@@ -30,8 +30,11 @@ const unsettled = (outcome: RestoreRecoveryOutcome | undefined): boolean =>
 /** Entries as last listed: a restored entry leaves the owner's list, but its success line still names it. */
 export function useRememberedRestoreEntries(entries: readonly RestoreRecoveryEntry[]): readonly RestoreRecoveryEntry[] {
   const [known] = React.useState(() => ({ current: new Map<string, RestoreRecoveryEntry>() }));
-  for (const entry of entries) known.current.set(entry.entryId, entry);
-  return [...known.current.values()];
+  // Thousands of entries can be listed: they are taken in once per list, not once per render.
+  return React.useMemo(() => {
+    for (const entry of entries) known.current.set(entry.entryId, entry);
+    return [...known.current.values()];
+  }, [entries, known]);
 }
 
 /**

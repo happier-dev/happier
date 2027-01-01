@@ -2491,7 +2491,7 @@ describe('canonical plugin manifest ingestion', () => {
     });
   });
 
-  it('allows dynamic Resources to reference only Account storage HostAccess requests', () => {
+  it('allows dynamic Resources to reference Account storage, and Connected Accounts only with surface scope', () => {
     const resource = {
       id: 'account-status',
       source: 'dynamic',
@@ -2518,6 +2518,27 @@ describe('canonical plugin manifest ingestion', () => {
         path: ['contributes', 'resources', 0, 'hostAccess', 0],
       })],
     });
+
+    const readAccount = {
+      id: 'read-account',
+      capability: 'connectedAccounts',
+      reason: 'Read the selected service',
+      scope: { serviceRefs: [{ pluginId: 'com.acme.plugin', localId: 'bearer' }], operations: ['use'] },
+    };
+    const ingestAccountResource = (scope?: 'global' | 'session' | 'surface') => ingestPluginManifestV2(manifest({
+      hostAccess: { required: [readAccount], optional: [] },
+      contributes: { resources: [{ ...resource, ...(scope ? { scope } : {}), hostAccess: ['read-account'] }] },
+    }));
+    expect(ingestAccountResource('surface')).toMatchObject({ ok: true });
+    for (const scope of [undefined, 'global', 'session'] as const) {
+      expect(ingestAccountResource(scope)).toEqual({
+        ok: false,
+        diagnostics: [expect.objectContaining({
+          code: 'plugin_manifest_invalid',
+          path: ['contributes', 'resources', 0, 'hostAccess', 0],
+        })],
+      });
+    }
 
     const wrongCapability = ingestPluginManifestV2(manifest({
       hostAccess: {

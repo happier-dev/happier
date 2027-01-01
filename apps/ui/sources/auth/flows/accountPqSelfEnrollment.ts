@@ -14,21 +14,22 @@ export type AccountPqSelfEnrollment = Readonly<{
 }>;
 
 const enrolling: AccountPqSelfEnrollment = { status: 'enrolling' };
-const states = new Map<string, Readonly<{ state: AccountPqSelfEnrollment | null; completion?: Promise<void> }>>();
+const states = new Map<string, Readonly<{ state: AccountPqSelfEnrollment | null; completion?: Promise<void>; startNow?: () => void }>>();
 const listeners = new Set<(key: string) => void>();
 
 function enrollmentKey(scope: ServerAccountScope): string {
   return serverAccountScopeKeySuffix({ ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) });
 }
 
-/** Only the enrollment scheduler starts and completes runs. */
+/** Only the enrollment scheduler starts and completes runs. `startNow` ends the run's wait for the first page. */
 export function beginAccountPqSelfEnrollment(
   scope: ServerAccountScope,
   completion: Promise<void>,
   waitForRecipient: boolean,
+  startNow?: () => void,
 ): void {
   const key = enrollmentKey(scope);
-  states.set(key, { state: waitForRecipient ? enrolling : null, completion });
+  states.set(key, { state: waitForRecipient ? enrolling : null, completion, startNow });
   for (const listener of listeners) listener(key);
 }
 
@@ -90,6 +91,8 @@ export async function waitForAccountPqSelfEnrollment(
           resolve();
           return;
         }
+        // The first page can be waiting for this caller, so the run must not wait for that page.
+        entry.startNow?.();
         void completion.then(
           () => { if (followed === completion) resolve(); },
           (error: unknown) => { if (followed === completion) reject(error); },

@@ -6,6 +6,7 @@ import {
   usePluginTranslation,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import { useWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 
 import {
   useTriageSessionPullRequestStatusV1,
@@ -34,9 +35,10 @@ function PullRequestStatus(props: Readonly<{
             : model.review.kind === 'changesRequested' || model.review.kind === 'reviewRequired' ? reviewFact(text, model.review).value
               : model.checks.kind !== 'unknown' ? checksFact(text, model.checks).value : unavailable;
   const watch = model.watch;
+  const offlineMachine = useWaitingMachine(watch.kind === 'paused' ? watch.machineId : null)?.machineName;
   const watchDetail = watch.kind === 'fixing' || watch.kind === 'exhausted'
     || watch.kind === 'credentials' || watch.kind === 'paused'
-    ? watchLineText(text, watch, null).value : null;
+    ? watchLineText(text, watch, null, offlineMachine).value : null;
   const label = `PR #${model.number} · ${fact}${watchDetail === null ? '' : ` · ${watchDetail}`}`;
   return (
     <Popover

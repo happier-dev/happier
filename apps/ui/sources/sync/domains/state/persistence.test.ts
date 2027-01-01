@@ -1201,6 +1201,23 @@ describe('persistence', () => {
             expect(loadNewSessionDraft(sessionLocalScopeA)).toBeNull();
         });
 
+        it('restores a released Gemini draft with Automatic and keeps its prompt', () => {
+            store.set('new-session-draft-v1', JSON.stringify({
+                input: 'Continue the investigation',
+                selectedMachineId: null,
+                selectedPath: null,
+                selectedProfileId: null,
+                selectedSecretId: null,
+                agentType: 'gemini',
+                permissionMode: 'default',
+                modelMode: 'auto',
+                updatedAt: 42,
+            }));
+
+            expect(loadNewSessionDraft()).toMatchObject({ agentType: 'gemini', input: 'Continue the investigation' });
+            expect(loadNewSessionDraft()?.modelSelection).toBeNull();
+        });
+
         it('normalizes legacy modelMode to a target-bound selection and writes canonical-only drafts', () => {
             store.set(
                 'new-session-draft-v1',

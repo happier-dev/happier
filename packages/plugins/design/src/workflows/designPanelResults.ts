@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import type { $ZodType } from 'zod/v4/core';
 import { ArtifactRevisionV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/plugin-sdk/manifest';
@@ -8,7 +8,7 @@ import { DiscussionCreateInputV1Schema, WorkflowInvocationListResultV1Schema } f
 
 import { collectDesignFontFamilies, designFrameFontTokens } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema } from '../artifacts/designMarkup.js';
-import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { collectDesignFrameAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 
 export const DesignExplorationModeSchema = z.enum(['approaches', 'styles']);
 export type DesignExplorationMode = z.infer<typeof DesignExplorationModeSchema>;
@@ -90,11 +90,12 @@ export const DesignPanelImproveBestSchema = z.strictObject({
     saveRevision: z.optional(ArtifactRevisionV1Schema),
 });
 
-/** A draft with font references can need media from the revision it was drawn on. */
-export function designImprovementFontSource(draft: DesignWorkV1, frameId: string,
+/** A draft can need images or fonts from the exact revision it was drawn on. */
+export function designImprovementMediaSource(draft: DesignWorkV1, frameId: string,
     origin: Pick<z.infer<typeof DesignPanelImproveBestSchema>, 'ref' | 'revision'>) {
     const frame = draft.frames[frameId];
-    return frame && collectDesignFontFamilies([frame], designFrameFontTokens(frame.modeId, draft.themeModes)).size
+    return frame && (collectDesignFrameAssetIds(frame).length
+        || collectDesignFontFamilies([frame], designFrameFontTokens(undefined, draft.themeModes)).size)
         ? { fontSource: origin } : {};
 }
 
@@ -136,7 +137,7 @@ type ImprovementFailure = Readonly<{ code: string; message?: string }>;
 type NotePublicationFailure = Readonly<{ reason: ImprovementFailure; firstNote: number }>;
 
 type ImprovementRound = Readonly<{ round: number }> & (
-    | Readonly<{ status: 'running'; startedAt: string }>
+    | Readonly<{ status: 'running'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
     | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publishedNoteCount?: number }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
@@ -145,7 +146,7 @@ type ImprovementRound = Readonly<{ round: number }> & (
 
 type ImprovementInvocation = NonNullable<ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>['invocationDetails']>[number];
 type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure }> | (Readonly<{ round: number }> & (
-    | Readonly<{ kind: 'started'; startedAt: string }>
+    | Readonly<{ kind: 'started'; startedAt: string; reason?: ImprovementFailure }>
     | Readonly<{ kind: 'draft'; draft: z.infer<typeof DesignWorkV1Schema> }>
     /** `reviewFailed`: the round was drawn, and its Judge failed. */
     | Readonly<{ kind: 'failed'; reason: ImprovementFailure; reviewFailed?: true }>
@@ -161,8 +162,7 @@ const designPanelPreparedDraft = z.object({ draft: DesignWorkV1Schema });
 export function readDesignImprovementFact(runId: string, { index, progress }: ImprovementInvocation): ImprovementFact | undefined {
     if (index.runId !== runId) return;
     const { blockId, scope: [iteration, publication] } = progress.invocationPath;
-    const failure = index.lifecycle === 'failed' || index.lifecycle === 'needs_attention' || index.lifecycle === 'outcome_uncertain'
-        ? progress.reason : undefined;
+    const failure = index.lifecycle === 'failed' ? progress.reason : undefined;
     if (iteration?.kind !== 'iteration' || iteration.blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) {
         if (failure && !iteration && blockId !== DESIGN_PANEL_IMPROVE_LOOP_ID) return { kind: 'runFailed', reason: failure };
         return;
@@ -176,6 +176,9 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
             ...(blockId === DESIGN_PANEL_IMPROVE_JUDGE_ID ? { reviewFailed: true as const } : {}) };
     }
     if (blockId === DESIGN_PANEL_IMPROVE_LOOP_ID && index.lifecycle === 'cancelled') return { round, kind: 'cancelled' };
+    if (index.lifecycle === 'needs_attention' || index.lifecycle === 'outcome_uncertain') {
+        return { round, kind: 'started', startedAt: index.createdAt, reason: progress.reason };
+    }
     if (blockId === DESIGN_PANEL_IMPROVE_DRAFT_ID
         && (index.lifecycle === 'admitting' || index.lifecycle === 'running' || index.lifecycle === 'completed')) {
         return { round, kind: 'started', startedAt: index.createdAt };
@@ -218,9 +221,13 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
         const { round } = fact;
         lastStartedRound = Math.max(lastStartedRound, round);
         switch (fact.kind) {
-            case 'started':
-                if (!rounds.has(round)) rounds.set(round, { round, status: 'running', startedAt: fact.startedAt });
+            case 'started': {
+                const current = rounds.get(round);
+                if (!current || (current.status === 'running' && !current.reason && fact.reason)) {
+                    rounds.set(round, { round, status: 'running', startedAt: current?.startedAt ?? fact.startedAt, reason: fact.reason });
+                }
                 break;
+            }
             case 'draft':
                 drafts.set(round, fact.draft);
                 break;
@@ -275,6 +282,7 @@ export const DesignPanelJudgeCandidatesResultSchema = z.strictObject({
     judgeCandidates: z.array(DesignPanelCandidateSchema).min(1).optional(),
     renderTargets: z.array(DesignPanelRenderTargetSchema).optional(),
     reviewFrames: designReviewFrames.optional(),
+    preferManaged: z.literal(true).optional(),
 });
 
 export const DesignPanelJudgeCapturesSchema = z.array(z.object({
@@ -312,6 +320,12 @@ export const DesignPanelSummarySchema = z.strictObject({
         z.strictObject({ status: z.literal('failed'), reason: z.string(), reviews: designPanelAcceptedReviews.optional(),
             unreviewed: z.array(z.number().int().nonnegative()).optional() }),
     ]).optional(),
+});
+
+export const DesignPanelVariantDraftSchema = z.strictObject({
+    title: z.string().trim().min(1),
+    html: z.string().trim().min(1),
+    hypothesis: DesignPanelCandidateSchema.shape.hypothesis.unwrap(),
 });
 
 export const designPanelJsonSchema = (schema: z.ZodType) => PluginJsonSchemaV2Schema.parse(

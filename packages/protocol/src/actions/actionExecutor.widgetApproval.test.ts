@@ -271,6 +271,79 @@ describe('contextual widget approval at the Action executor', () => {
       expect(JSON.stringify(requests)).not.toContain('private-session');
     }
   });
+  describe('a page whose view the Action does not name', () => {
+    const usage: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } };
+    const overview: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'overview' } };
+    const instance = { v: 1, id: 'placed', definition: { kind: 'builtin', id: 'your_home' }, bindings: {} } as const;
+    const direct = { surface: 'mcp', bypassApprovals: true } as const;
+    function viewFixture() {
+      const transport = createWorkBoardArtifactBoundary().forAccount(account.accountId);
+      const at = (surface: WidgetSurfaceRefV1) => createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true });
+      const port = createWidgetAreaActionPortV1(at);
+      const requests: ApprovalRequest[] = [];
+      const executor = createActionExecutor({ widgetAccountScope: () => account, widgetSurfaceActions: { corePage: port },
+        widgetInputs: createWidgetActionInputResolverV1({
+          readDescriptor: async ({ instance }) => readBuiltinWidgetDescriptorV1(instance.definition),
+          readContext: async () => ({}), readViewerValues: async () => ({ values: {} }),
+          validateValue: async () => ({ status: 'valid' }), resolveOptions: async () => [],
+        }),
+        // Approval persistence is the external boundary; policy and dispatch remain real.
+        approvalsCreate: async ({ request }) => { requests.push(ApprovalRequestSchema.parse(request)); return { artifactId: 'approval' }; },
+      });
+      return { at, executor, requests };
+    }
+
+    it('puts the widget on the first view, says so, and finds it there again', async () => {
+      const { at, executor } = viewFixture();
+      const ids = async (surface: WidgetSurfaceRefV1) => (await at(surface).read()).items
+        .flatMap(item => item.kind === 'widget' ? [item.instance.id] : []);
+      expect(await executor.execute('widgets.item.add', { surface: usage, instance }, direct))
+        .toMatchObject({ ok: true, result: { ref: { surface: overview, instanceId: instance.id } } });
+      expect(await ids(overview)).toContain(instance.id);
+      expect(await ids(usage)).toEqual([]);
+      const ref = { surface: usage, instanceId: instance.id };
+      expect(await executor.execute('widgets.item.rename', { ref, displayName: 'Garden' }, direct)).toMatchObject({ ok: true });
+      expect(await executor.execute('widgets.item.move', { ref, to: { surface: usage, index: 0 } }, direct)).toMatchObject({ ok: true });
+      expect((await at(overview).read()).items[0]).toMatchObject({ kind: 'widget', instance: { id: instance.id, displayName: 'Garden' } });
+      expect(await executor.execute('widgets.item.size.set', { ref, size: 'full' }, direct)).toMatchObject({ ok: true });
+      expect((await at(overview).read()).items[0]).toMatchObject({ size: 'full' });
+      expect(await executor.execute('widgets.item.remove', { ref }, direct)).toMatchObject({ ok: true });
+      expect(await ids(overview)).not.toContain(instance.id);
+    });
+
+    it('asks for the same view it will change', async () => {
+      const { executor, requests } = viewFixture();
+      expect(await executor.execute('widgets.item.add', { surface: usage, instance },
+        { surface: 'agent', authority: 'account_automation', serverId: account.serverId })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(requests).toMatchObject([{ actionArgs: { surface: overview }, summary: expect.stringContaining('Usage · Overview') }]);
+    });
+
+    it.each([
+      { pageId: 'public-profile', area: 'main', view: 'minimal' },
+      { pageId: 'usage', area: 'session', view: 'session' },
+      { pageId: 'overview', area: 'kept', view: undefined },
+    ])('reads $pageId $area as $view', async ({ pageId, area, view }) => {
+      const owner = { kind: 'corePage', pageId, area } as const;
+      expect(await viewFixture().executor.execute('widgets.item.list', { surface: { ...account, owner } }, direct))
+        .toMatchObject({ ok: true, result: { surface: { ...account, owner: view ? { ...owner, layoutId: view } : owner } } });
+    });
+
+    it('asks for the view of a page whose views only the App knows', async () => {
+      const surface: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'corePage', pageId: 'machines', area: 'main' } };
+      const { at, executor } = viewFixture();
+      expect(await executor.execute('widgets.item.add', { surface, instance }, direct))
+        .toMatchObject({ ok: false, errorCode: 'widget_view_required', error: expect.stringContaining('owner.layoutId') });
+      expect((await at(surface).readState()).kind).toBe('missing');
+    });
+
+    it('refuses a view the page does not have', async () => {
+      const { at, executor } = viewFixture();
+      const surface: WidgetSurfaceRefV1 = { ...account, owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId: 'nowhere' } };
+      expect(await executor.execute('widgets.item.add', { surface, instance }, direct))
+        .toMatchObject({ ok: false, errorCode: 'widget_area_not_found' });
+      expect((await at(overview).readState()).kind).toBe('missing');
+    });
+  });
   it.each(['waived', 'ask'] as const)('uses saved %s policy for an audience-widening move', async policy => {
     const actionId = 'widgets.item.move';
     const settings = normalizeActionsSettingsV1({ v: 1,

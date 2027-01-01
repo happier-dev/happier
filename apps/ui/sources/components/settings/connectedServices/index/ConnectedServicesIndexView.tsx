@@ -34,7 +34,7 @@ import type {
 } from '../model/buildConnectedServicesIndexModel';
 import { CONNECTED_SERVICES_SEARCH_THRESHOLD, connectedServicesAccountMatchesSearch, presentConnectedServicesIndexAccount, presentConnectedServicesIndexPool } from '../model/presentConnectedServicesIndexAccount';
 import { ConnectedAccountCards, type ConnectedAccountCardItem } from './ConnectedAccountCard';
-import { isConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
+import { isConnectedAccountSignedOut, presentConnectedAccountSignedOut, resolveConnectedAccountCredentialStatusLabel } from '../account/connectedAccountCredentialStatusLabel';
 import {
     ConnectedAccountIndexRowView,
     type ConnectedAccountIndexEntry,
@@ -185,6 +185,7 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             };
         });
         const needsSignIn = isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status));
+        const profile = account.kind === 'qualified' ? account.profile : undefined;
         const target: QualifiedConnectedAccountPurposeBindingTargetV1 | null = account.kind === 'qualified'
             ? { kind: 'account', account: account.profile.ref }
             : null;
@@ -198,7 +199,8 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             accessMode: presentation.accessMode,
             roles: indexRoles,
             signedOut: needsSignIn ? {
-                reason: resolveConnectedAccountCredentialStatusLabel('needs_reauth', account.kind === 'qualified' ? account.profile.statusReason : undefined),
+                reason: resolveConnectedAccountCredentialStatusLabel('needs_reauth', profile?.statusReason, profile),
+                action: presentConnectedAccountSignedOut(profile).action,
                 onSignInAgain: sheet.canAdd ? (anchor) => props.onSignInAgain(sheet, account.accountId, anchor) : null,
             } : null,
             fixProminence: props.settled ? 'secondary' : props.fixProminence,

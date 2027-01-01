@@ -96,7 +96,7 @@ export function publishClaudeUnifiedRecordedFailure(
         logger: params.logger,
         sessionId: params.sessionId,
         turnId,
-        emittedAtMs: issue.occurredAt,
+        emittedAtMs: issue.occurredAt ?? Date.now(),
         startedBy: CLAUDE_UNIFIED_RUNTIME_ISSUE_TURN_STARTED_BY,
       });
     }
@@ -123,7 +123,7 @@ export function buildClaudeUnifiedTurnFailureIssue(params: ClaudeUnifiedTurnFail
     evidence: params.evidence,
     usesConfiguredProvider: params.usesConfiguredProvider,
     occurredAt: params.evidence !== null && typeof params.evidence === 'object' && !Array.isArray(params.evidence)
-      ? readClaudeJsonlRowTimestampMs(params.evidence as Readonly<Record<string, unknown>>) ?? Date.now() : Date.now(),
+      ? readClaudeJsonlRowTimestampMs(params.evidence as Readonly<Record<string, unknown>>) : null,
     fallbackMessage: params.fallbackMessage,
   }), params.quotaWindows ?? []);
   const message = readClaudeTerminalRefusalMessage(params.evidence)?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH).trimEnd();

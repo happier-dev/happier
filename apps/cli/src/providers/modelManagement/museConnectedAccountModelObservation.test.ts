@@ -8,7 +8,7 @@ import { projectConnectedAccountCatalog, readConnectedAccountModelCatalog } from
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createConnectedAccountModelObserver, type InvokeConnectedAccountNativeModels } from './connectedAccountModelObservation';
 import { createRuntimeProviderModelManagementServices } from './runtimeServices';
 
@@ -105,7 +105,7 @@ it('observes native Muse models through its published managed account declaratio
     });
     const snapshot = (requester: string) => ({
       source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
-      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(requester),
+      loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: requester }),
     });
     const pickerRequest = {
       machineId: 'machine', agentTargetKey, mode: 'picker' as const, connectedServices: { v: 2 as const, bindingsByServiceId: {} },

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, createWorkflowAccountRunActionOwner, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
@@ -125,7 +126,7 @@ async function setUp(scenario: Scenario) {
     if (!String(url).includes('/artifacts/')) throw new Error(`unexpected read ${url}`);
     return { status: 200, data: { id: workflow, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
-      provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: workflow, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } }),
+      provenance: encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({ artifactId: workflow, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } })),
       header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }) } };
   });
 

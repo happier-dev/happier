@@ -15,7 +15,7 @@ import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { encodeBase64 } from '@/encryption/base64';
 import { Encryption } from '@/sync/encryption/encryption';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
-import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import {
     createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture,
 } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -183,6 +183,101 @@ it('opens a cold ?decision link with no pending question', async () => {
         await expect.poll(() => screen.findByTestId('decision-history.detail') !== null).toBe(true);
         expect(screen.getTextContent(screen.findByTestId('decision-history.detail')!)).toContain('Where should it go?');
     });
+});
+
+it('sends a correction from a cold decision to its own Home while another Home is active', async () => {
+    const actionId = (await import('@happier-dev/protocol/actions/actionIds')).SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { loadHomeViewState, saveHomeViewState } = await import('@/sync/domains/server/serverProfiles');
+    const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema }
+        = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    installDisconnectedServerSocketBoundary();
+    const before = storage.getState();
+    const previousView = loadHomeViewState();
+    const sessionId = 'own';
+    const receiverHome = { key: 'source', accountId: homeAccount, currentAccount: true,
+        serverUrl: 'https://history-correction-source.test', serverIdentityId: 'srv_history_correction_source' };
+    const foreground = { key: 'active', accountId: 'foreground-account', currentAccount: true, serverUrl: 'https://history-correction-active.test' };
+    const machineId = 'source-machine';
+    const deliveries: unknown[] = [];
+    const receiver = await createExternalActionAccountHttpBoundary({
+        ...receiverHome, machineId, sessionId, actionId, tokenEpoch: 0, requesterInvocation: 'none', machine: { active: true },
+        execute: () => { throw new Error('The receiving Home records the Send below'); },
+    });
+    const makeSession = (id: string) => createPlainSessionByIdResponseFixture(createSessionFixture({
+        id, active: true, activeAt: Date.now(),
+        metadata: { ...createSessionFixture().metadata!, machineId, flavor: 'codex' },
+        agentState: { requests: {}, completedRequests: { own: { ...own,
+            arguments: { questions: [{ question: 'Where should it go?', options: [{ label: 'Here' }, { label: 'There' }] }] },
+        } } },
+    }));
+    const release = await installRealActionExecutorModuleLoader();
+    const home = await serveAccountHomes({
+        homes: [receiverHome, foreground],
+        async route(request) {
+            if (request.path.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse({}));
+            if (request.home !== receiverHome.key) return undefined;
+            if (request.method === 'POST' && request.path === `/v1/actions/${actionId}`) {
+                const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(request.body);
+                const envelope = authorization.success ? authorization.data.envelope : ExternalActionRequestEnvelopeSchema.parse(request.body);
+                if (envelope.v !== 1) throw new Error('Expected the plaintext Home Send');
+                const input = envelope.input;
+                if (!input || typeof input !== 'object') throw new Error('Expected the correction input');
+                const localId = Reflect.get(input, 'localId');
+                if (typeof localId !== 'string') throw new Error('Expected the correction delivery id');
+                deliveries.push({ accountId: request.accountId, input });
+                return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                    v: 1, requestId: envelope.requestId, actionId, execution: { ok: true, result: { status: 'accepted', localId } },
+                }));
+            }
+            if (request.path === '/v2/sessions/read-batch') {
+                const { sessionIds } = SessionReadBatchRequestV1Schema.parse(request.body);
+                return Response.json({ results: sessionIds.map(id => ({
+                    sessionId: id, detail: { status: 200, body: { ...makeSession(id), observationCursor: 1 } },
+                })) });
+            }
+            if (request.path === `/v2/sessions/${sessionId}`) return Response.json(makeSession(sessionId));
+            return (await receiver.handle(request.url, { method: request.method, headers: request.headers, signal: request.signal,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })) ?? undefined;
+        },
+    });
+    try {
+        const source = home.homes.source!;
+        const active = home.homes.active!;
+        const scope = { serverId: source.id, accountId: homeAccount };
+        route.params = { serverId: source.id, sessionId,
+            decision: pendingRequestOccurrenceKey({ ...scope, sessionId, requestId: 'own', requestCreatedAt: requestedAt }) };
+        publishAppliedActiveServerSnapshot({ serverId: active.id, serverUrl: active.serverUrl, generation: 0 });
+        await saveHomeViewState({ version: 1, groups: [{ id: 'history-homes', name: 'History Homes',
+            serverIds: [source.id, active.id], presentation: 'grouped' }], activeTargetKind: 'group', activeTargetId: 'history-homes' });
+        storage.setState({ profileScope: { serverId: active.id, accountId: foreground.accountId }, sessions: {}, socketStatus: 'connected',
+            ordinarySessionListMembershipByServerId: { [source.id]: [sessionId] },
+            sessionListRowsByServerId: { [source.id]: { [sessionId]: createSessionListRenderableSessionFixture({ id: sessionId }) } },
+        });
+        const { DecisionHistoryPage } = await import('./DecisionHistoryPage');
+        const screen = await renderScreen(<DecisionHistoryPage />);
+        await expect.poll(() => screen.findByTestId('decision-history.detail')).not.toBeNull();
+        expect(screen.findByTestId('decision-history.correct')).not.toBeNull();
+        expect(screen.getTextContent(screen.findByTestId('decision-history.detail')!)).toContain('Where should it go?');
+        await screen.pressByTestIdAsync('decision-history.correct');
+        await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        await screen.pressByTestIdAsync('decision-history.send');
+        await expect.poll(() => deliveries).toEqual([{
+            accountId: homeAccount,
+            input: expect.objectContaining({ sessionId, message: expect.stringContaining('There'), localId: expect.stringMatching(/^question-correction-/) }),
+        }]);
+        expect(home.httpRequests.filter(request => request.path === `/v1/actions/${actionId}`)
+            .map(({ home: key, accountId }) => [key, accountId])).toEqual([[receiverHome.key, homeAccount]]);
+    } finally {
+        standardCleanup();
+        await saveHomeViewState(previousView ?? { version: 1, groups: [], activeTargetKind: 'server', activeTargetId: home.homes.active!.id });
+        await home.dispose();
+        release();
+        storage.setState({ profileScope: before.profileScope, sessions: before.sessions, socketStatus: before.socketStatus,
+            ordinarySessionListMembershipByServerId: before.ordinarySessionListMembershipByServerId,
+            sessionListRowsByServerId: before.sessionListRowsByServerId });
+    }
 });
 
 it('shows unavailable sources alongside readable decisions', async () => {

@@ -5,7 +5,7 @@ import {
     type TaskResourceStoredJsonContentEnvelope,
 } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { ACCOUNT_JSON_KV_MODE_KEYS, classifyAccountJsonKvKey, classifyAccountJsonKvModeKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 
 const utf8Decoder = new TextDecoder();
 
@@ -88,7 +88,7 @@ function accountJsonKvRepresentationMatchesMode(
         { domain: AccountJsonKvNamespace }
     >["representation"],
     mode: "plain" | "e2ee",
-    usage?: "task_resource",
+    usage?: "task_resource" | "task_plan",
 ): boolean {
     if (representation === "malformed_marker") return false;
     if (representation === "current_resource_encrypted") {
@@ -281,18 +281,20 @@ export function classifyAccountJsonKvStoredContent(params: Readonly<{
     return classifyAndDecodeAccountJsonKvStoredContent(params).classification;
 }
 
+/** Returns a replacement Base64 value when an admitted Task-plan envelope is stored raw. */
 export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
     key: string;
     persistedValue: Uint8Array | null;
     nextValue: Uint8Array | null;
     accountMode: "plain" | "e2ee" | null;
     supportsCurrentProtocol: boolean;
-    usage?: "task_resource" | "task_resource_promotion";
+    usage?: "task_resource" | "task_resource_promotion" | "task_plan" | undefined;
     /** Authorized by the owning Account write-policy fence. */
     replacingLegacyAccountCipherWithV2?: boolean;
-}>, next: AccountJsonKvStoredContentClassification | null = params.nextValue === null
-    ? null : classifyAccountJsonKvStoredContent({ key: params.key, value: params.nextValue }),
-): void {
+}>, classified = params.nextValue === null
+    ? null : classifyAndDecodeAccountJsonKvStoredContent({ key: params.key, value: params.nextValue }),
+): string | undefined {
+    const next = classified?.classification ?? null;
     const usesStoredContentCompatibility = usesAccountJsonKvStoredContentCompatibility(params.key);
     // Standalone controls use the Account mode without the negotiated prefix representation rules.
     const persisted = params.persistedValue === null || !usesStoredContentCompatibility
@@ -367,6 +369,24 @@ export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
         }
     }
 
+    // The admitted predecessor envelope has the same Account mode as its raw form.
+    if (params.usage === "task_plan" && !params.replacingLegacyAccountCipherWithV2
+        && next?.domain === "todo" && nextRepresentation === "current_encrypted"
+        && (persistedRepresentation === null || persistedRepresentation === "legacy_encrypted")
+        && classified?.decoded?.t === "encrypted") {
+        const ciphertext = classified.decoded.c;
+        if (readPaddedBase64DecodedLength(ciphertext) === null) throw new AccountJsonKvStoredContentModeMismatchError();
+        const bytes = decodeBase64(ciphertext);
+        // The Home has no key: it refuses content it can recognise as unencrypted, nothing more.
+        if (bytes[0] === 0) return ciphertext; // NUL cannot start JSON.
+        try {
+            JSON.parse(utf8Decoder.decode(bytes));
+        } catch {
+            return ciphertext;
+        }
+        throw new AccountJsonKvStoredContentModeMismatchError();
+    }
+
     if (
         persistedRepresentation !== null
         && nextRepresentation !== null
@@ -376,6 +396,7 @@ export function assertAccountJsonKvMutationStoredContent(params: Readonly<{
     ) {
         throw new AccountJsonKvStoredContentModeMismatchError();
     }
+    return undefined;
 }
 
 /**

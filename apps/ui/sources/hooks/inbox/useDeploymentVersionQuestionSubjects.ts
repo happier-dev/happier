@@ -1,13 +1,13 @@
 import * as React from 'react';
 
-import { deploymentVersionQuestionSubjectKey, readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
+import { deploymentVersionQuestionSubjectKey, readDeploymentVersionAnswer, readDeploymentVersionQuestion } from '@/components/inbox/deploymentVersionQuestionNoticeText';
 import { readDeploymentVersionResult, type DeploymentVersionResultSubject } from '@/components/inbox/deploymentVersionResultNoticeText';
 import { useScopedSharingRead } from '@/components/sharing/sharePrincipalNames';
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 
 /** Opens the private titles of the flags and tests somebody asks about or that have an answer, once for each set of them. */
 export function useDeploymentVersionQuestionSubjects(notices: readonly AccountNoticeArtifact[], serverId: string | null): ReadonlyMap<string, DeploymentVersionResultSubject> | null {
-    const questions = React.useMemo(() => notices.flatMap(({ header }) => readDeploymentVersionQuestion(header) ?? readDeploymentVersionResult(header) ?? []), [notices]);
+    const questions = React.useMemo(() => notices.flatMap(({ header }) => readDeploymentVersionQuestion(header) ?? readDeploymentVersionAnswer(header) ?? readDeploymentVersionResult(header) ?? []), [notices]);
     // Another round of the same test has its own answer.
     const key = questions.length === 0 ? null
         : JSON.stringify([...new Set(questions.map((question) => JSON.stringify([question.environment.projectSourceId, question.environment.environmentId, question.versionKey, 'round' in question ? question.round : null])))].sort());

@@ -1,3 +1,4 @@
+import { SIDE_CHAT_RECORD_MISMATCH } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import type { PluginUiPageFieldV1 } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiOpenNewSessionRequestV1Schema,
@@ -14,10 +15,11 @@ import {
 import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
 import type { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { openSideChatSeed } from '@/components/sessions/sideChat/openSideChatSeed';
-import { isSideChatOpenPresented, isSideChatPinnedToOtherRecord } from '@/components/sessions/sideChat/sideChatPresentation';
+import { isSideChatOpenPresented, readSideChatRecordMatch } from '@/components/sessions/sideChat/sideChatPresentation';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -45,6 +47,7 @@ type OpenNewSession = (params: Readonly<{
     /** The control that asked, so a docked New Session seats in that control's pane. */
     origin?: unknown;
     pageOwned?: PluginUiPageFieldV1;
+    presentation?: Pick<NonNullable<Parameters<typeof openOrdinaryNewSessionSeed>[0]['presentation']>, 'recordAssociation'>;
 }>) => Promise<SessionNewSessionSeedOutcome>;
 
 function failure(outcome: Exclude<SessionNewSessionSeedOutcome, Readonly<{ kind: 'opened' }>>): PluginUiJsonValueV1 {
@@ -107,6 +110,28 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
             const isCurrent = () => input.isCurrent() && input.accountLifetime.isCurrent();
             if (signal?.aborted || !isCurrent()) {
                 return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', 'open_new_session_aborted');
+            }
+            const { exploreApp, placement, prompt, checkoutIntent } = parsed.data;
+            if (exploreApp) {
+                if (placement?.kind !== 'exactTarget' || !placement.directory || !prompt?.trim()
+                    || checkoutIntent !== undefined || options?.targetedOperation || parsed.data.pageOwned) {
+                    return errorPayload('invalid_payload', 'explore_app_placement_invalid');
+                }
+                const { scope } = input.accountLifetime;
+                if (!areServerProfileIdentifiersEquivalent(placement.serverId, scope.serverId)) {
+                    return errorPayload('unavailable', 'workspaceMismatch');
+                }
+                const [{ reviewQaStartSeed }, { openGlobalReviewExecutionRunDraft }] = await Promise.all([
+                    import('@/components/reviews/reviewQaStartSeed'),
+                    import('@/components/sessions/runs/launcher/openGlobalReviewExecutionRunDraft'),
+                ]);
+                const seed = reviewQaStartSeed({
+                    scope, sessionId: null, instructions: prompt,
+                    exploreApp: { machineId: placement.machineId, cwd: placement.directory, workspaceId: exploreApp.workspaceId },
+                });
+                const outcome = await openGlobalReviewExecutionRunDraft(seed, input.accountLifetime, undefined, () => isCurrent() && !signal?.aborted);
+                if (outcome === 'stale') return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', 'open_new_session_aborted');
+                return outcome === 'opened' ? null : errorPayload('unavailable', 'review_composer_unavailable');
             }
             let settledSeed = parsed.data;
             if (parsed.data.checkoutIntent === 'preparedReviewWorkspace') {
@@ -186,7 +211,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                 return errorPayload('invalid_payload', 'prepared_review_workspace_selection_unexpected');
             }
             const openDraft = async (): Promise<SessionNewSessionSeedOutcome> => {
-                const { teamModelFromSessionId, pageOwned, ...seed } = settledSeed;
+                const { teamModelFromSessionId, pageOwned, record, ...seed } = settledSeed;
                 const scope = input.accountLifetime.scope;
                 const mayOpen = admittedRequestId ? input.accountLifetime.isCurrent : isCurrent;
                 const openSignal = admittedRequestId ? undefined : signal;
@@ -215,6 +240,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                     ...(openSignal ? { signal: openSignal } : {}),
                     isCurrent: mayOpen,
                     ...(pageOwned === undefined ? {} : { pageOwned }),
+                    ...(record === undefined ? {} : { presentation: { recordAssociation: record } }),
                     ...(input.origin === undefined ? {} : { origin: input.origin }),
                 });
             };
@@ -295,12 +321,13 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
             const result = await input.sideChat.open({ serverId: parsed.data.serverId, sessionId: parsed.data.sessionId },
                 recordRef, () => isCurrent() && !input.lifetimeSignal?.aborted && !options?.signal?.aborted);
             const { record } = parsed.data;
-            if (result.status === 'applied') return null;
-            if (isSideChatOpenPresented(result) && !(record && isSideChatPinnedToOtherRecord(
-                input.sideChat.presentation?.read() ?? [], parsed.data.sessionId, record))) return null;
-            return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface', result.reason);
+            if (isSideChatOpenPresented(result) && (!record || readSideChatRecordMatch(
+                input.sideChat.presentation?.read() ?? [], parsed.data.sessionId, record) === 'matching')) return null;
+            return errorPayload(isCurrent() ? 'unavailable' : 'stale_surface',
+                result.status === 'applied' ? SIDE_CHAT_RECORD_MISMATCH : result.reason);
         }
         const seed = parsed.data.seed;
+        if (seed.exploreApp) return errorPayload('invalid_payload', 'side_chat_explore_app_unsupported');
         return createPluginOpenNewSessionHandler({
             ...input,
             executeSelectedOperation: async () => errorPayload('invalid_payload', 'side_chat_prepared_workspace_unsupported'),

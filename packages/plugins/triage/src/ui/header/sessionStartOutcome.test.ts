@@ -2,7 +2,7 @@ import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import { describe, expect, it } from 'vitest';
 
 import { TriageStartEntrySessionResultV1Schema } from '../../actions/entrySessionProtocol.js';
-import { describeTriageEntrySessionPhaseV1 } from './sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionTaskChoicesV1 } from './sessionStartOutcome.js';
 
 const sessionId = 'session-a' as SessionId;
 const undelivered = (facts: Readonly<Record<string, unknown>>) => describeTriageEntrySessionPhaseV1({
@@ -39,4 +39,32 @@ describe('a started Session whose message is still owed', () => {
     it.each(['outcomeUnknown', 'failed', 'cancelled'])('never claims that nothing was sent after %s', delivery => {
         expect(undelivered({ delivery })).toMatchObject({ labelKey: 'plugins.triage.surface.session.sendUnknown' });
     });
+});
+
+it.each([
+    ['task_access_forbidden', 'plugins.triage.internal.sharedViewOnly'],
+    ['task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
+])('says why an outside Take was refused (%s)', (reason, labelKey) => {
+    const result = TriageStartEntrySessionResultV1Schema.parse({
+        v: 1, type: 'linkPending', sessionId, disposition: 'created',
+        outsideTake: { status: 'refused', reason },
+    });
+    expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result }))
+        .toMatchObject({ labelKey, failureCode: reason });
+});
+
+it('offers the Tasks from a late Take choice and keeps the unused Session available', () => {
+    const choices = [
+        { task: { ownerAccountId: 'owner-a', taskId: 'task-a' }, title: 'First Task' },
+        { task: { ownerAccountId: 'owner-b', taskId: 'task-b' }, title: 'Second Task' },
+    ];
+    const phase = {
+        kind: 'settled' as const,
+        result: TriageStartEntrySessionResultV1Schema.parse({
+            v: 1, type: 'linkPending', sessionId, disposition: 'created',
+            sessionAddress: { sessionId, serverId: 'target-server' },
+            outsideTake: { status: 'task_choices', choices },
+        }),
+    };
+    expect(readTriageEntrySessionTaskChoicesV1(phase)).toEqual({ sessionId, serverId: 'target-server', choices });
 });

@@ -1,4 +1,5 @@
 import { evaluateAutomationEventFilterV1 } from '../../automations/automationEventV1.js';
+import type { AutomationActionOccurrenceEvidenceV1 } from '../../automations/automationActionOccurrenceV1.js';
 import type { AutomationDefinitionDetail } from '../../automations/automationApiV3.js';
 import type { AutomationActionTrigger } from '../../automations/automationActionTriggerV1.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
@@ -6,6 +7,11 @@ import type { ActionAutomationNoticeV1 } from '../actionExecutionResult.js';
 import type { ActionAutomationPrepareMatchingV1, ActionAutomationSelectedTriggerV1 } from './actionAutomationAdmission.js';
 import type { WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
 import type { ActionExecutorContext } from './types.js';
+
+export function matchesOpenedActionAutomationTriggerV1(trigger: AutomationActionTrigger, evidence: AutomationActionOccurrenceEvidenceV1): boolean {
+  return trigger.phase === evidence.phase && trigger.actionIds.includes(evidence.actionId)
+    && evaluateAutomationEventFilterV1(trigger.filter ?? null, evidence);
+}
 
 /** Selected sources open once per invocation through their Account or shared Workflow owner. */
 export function createActionAutomationPrivateMatchingV1(options: Readonly<{
@@ -66,8 +72,7 @@ export function createActionAutomationPrivateMatchingV1(options: Readonly<{
           skip(value && 'reason' in value ? value.reason : 'content_unavailable');
           continue;
         }
-        if (trigger.phase === evidence.phase && trigger.actionIds.includes(evidence.actionId)
-          && evaluateAutomationEventFilterV1(trigger.filter ?? null, evidence)) matched.push(row);
+        if (matchesOpenedActionAutomationTriggerV1(trigger, evidence)) matched.push(row);
         // A retained wait check needs a content-free outcome when its condition does not match.
         else if (row.phase === 'before' && row.mode === 'wait') skip('conditionNotMatched');
       }

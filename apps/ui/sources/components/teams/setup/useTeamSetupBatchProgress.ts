@@ -1,5 +1,5 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OpenProjectRefusalV1Schema, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { TeamSetupBatchResultV1 } from '@happier-dev/protocol/teams';
 
@@ -35,7 +35,7 @@ function readPhase(batch: TeamSetupBatch, dispatched: boolean,
         if (batch.running) return 'queued';
         const machine = batch.settlement?.machine;
         if (machine && !machine.ok || batch.settlement?.machineSettlement) return 'failed';
-        if (machine?.ok && ActionApprovalRequestCreatedResultSchema.safeParse(machine.result).success) return 'approval';
+        if (machine?.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(machine.result).success) return 'approval';
         return 'stopped';
     }
     if (ready) return 'ready';
@@ -52,7 +52,7 @@ function readPhase(batch: TeamSetupBatch, dispatched: boolean,
         }
     }
     if (ownerResult && !ownerResult.ok) return 'failed';
-    if (ownerResult?.ok && ActionApprovalRequestCreatedResultSchema.safeParse(ownerResult.result).success) return 'approval';
+    if (ownerResult?.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(ownerResult.result).success) return 'approval';
     if (result?.kind === 'refused') return 'failed';
     if (result?.kind === 'outcomeUnknown') return 'unavailable';
     if (result?.kind === 'ambiguous') return 'stopped';

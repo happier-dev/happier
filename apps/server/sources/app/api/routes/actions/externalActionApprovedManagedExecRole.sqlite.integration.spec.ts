@@ -1,13 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
   bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
@@ -37,14 +38,14 @@ const metadata = (host: string) => encodePlainMachineStoredContent({ host, platf
 it('refuses the replay of an allowed managed exec once its guest lost Can manage, and runs it when unchanged', async () => {
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const guestAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const keys = tweetnacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const controller = { machineId: randomUUID(), installationId: randomUUID() };
   await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, active: true, metadata: metadata('controller'),
     dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), installationId: controller.installationId,
-    installationPublicKey: new Uint8Array(keys.publicKey), operationProtocolCapabilitiesRevision: 1,
+    installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
   const enrolled = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: false, installationId: randomUUID(),
-    installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), metadata: metadata('guest'),
+    installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), metadata: metadata('guest'),
     dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
   const launch = managedQb56Input.selection.launch;
   const { memoryGiB, diskGiB, ...identity } = launch.choices as Readonly<{ memoryGiB: number; diskGiB: number }>;

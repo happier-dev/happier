@@ -1,3 +1,4 @@
+import { createAnswerReadSchema, exactAnswerPart } from '../json/storedReadSchema.js';
 import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -149,6 +150,7 @@ import {
   readPluginSettingSecretCustody,
   PluginSettingAnalyticsV2Schema,
   PluginSettingFieldIdV2Schema,
+  PluginSettingLevelsV1Schema,
   PluginSettingFieldPresentationV2Schema,
   PluginSettingFieldSchemaV2Schema,
   PluginSettingManagedServiceOriginV1Schema,
@@ -630,7 +632,7 @@ export type DaemonPluginSettingsSetRequest = z.infer<
 export const DaemonPluginSettingsSnapshotSchema = lazyZodSchema(() => z.strictObject({
   protocolVersion: z.literal(1),
   pluginId: z.string().check(z.trim(), z.minLength(1)),
-  scope: PluginSettingsScopeRefV1Schema,
+  scope: exactAnswerPart(PluginSettingsScopeRefV1Schema),
   revision: z.string().check(z.trim(), z.minLength(1)),
   values: z._default(z.record(z.string(), z.unknown()), {}),
   redactedKeys: z._default(z.array(z.string().check(z.trim(), z.minLength(1))), []),
@@ -639,10 +641,10 @@ export type DaemonPluginSettingsSnapshot = z.infer<
   typeof DaemonPluginSettingsSnapshotSchema
 >;
 
-export const DaemonPluginSettingsGetResponseSchema = DaemonPluginSettingsSnapshotSchema;
+export const DaemonPluginSettingsGetResponseSchema = createAnswerReadSchema(DaemonPluginSettingsSnapshotSchema);
 export type DaemonPluginSettingsGetResponse = DaemonPluginSettingsSnapshot;
 
-export const DaemonPluginSettingsSetResponseSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const DaemonPluginSettingsSetResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({
     status: z.literal('applied'),
     snapshot: DaemonPluginSettingsSnapshotSchema,
@@ -651,7 +653,7 @@ export const DaemonPluginSettingsSetResponseSchema = lazyZodSchema(() => z.discr
     status: z.literal('conflict'),
     snapshot: DaemonPluginSettingsSnapshotSchema,
   }),
-]));
+])));
 export type DaemonPluginSettingsSetResponse = z.infer<
   typeof DaemonPluginSettingsSetResponseSchema
 >;
@@ -671,11 +673,11 @@ export type DaemonPluginSettingsWatchRequest = z.infer<
   typeof DaemonPluginSettingsWatchRequestSchema
 >;
 
-export const DaemonPluginSettingsWatchResponseSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const DaemonPluginSettingsWatchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ready'), revision: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ status: z.literal('changed'), revision: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ status: z.literal('idle'), revision: z.string().check(z.trim(), z.minLength(1)) }),
-]));
+])));
 export type DaemonPluginSettingsWatchResponse = z.infer<
   typeof DaemonPluginSettingsWatchResponseSchema
 >;
@@ -695,13 +697,13 @@ export type DaemonPluginSecretStatusRequest = z.infer<
   typeof DaemonPluginSecretStatusRequestSchema
 >;
 
-export const DaemonPluginSecretStatusResponseSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginSecretStatusResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   protocolVersion: z.literal(1),
   pluginId: z.string().check(z.trim(), z.minLength(1)),
   secretId: PluginSettingFieldIdV2Schema,
   state: z.enum(['configured', 'missing', 'denied', 'unavailable']),
   revision: z.string().check(z.trim(), z.minLength(1)),
-}));
+})));
 export type DaemonPluginSecretStatusResponse = z.infer<
   typeof DaemonPluginSecretStatusResponseSchema
 >;
@@ -733,10 +735,10 @@ function isCanonicalBase64(value: string): boolean {
   return readCanonicalPaddedBase64DecodedLength(value) !== null;
 }
 
-export const DaemonPluginStructuredMessageActionExecuteResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginStructuredMessageActionExecuteResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), result: PluginJsonValueV2Schema }),
   PluginActionFailureResponseV1Schema,
-]));
+])));
 export type DaemonPluginStructuredMessageActionExecuteResponse = z.infer<
   typeof DaemonPluginStructuredMessageActionExecuteResponseSchema
 >;
@@ -770,7 +772,7 @@ export type DaemonPluginActionFormConnectedAccountOption = z.infer<
   typeof DaemonPluginActionFormConnectedAccountOptionSchema
 >;
 
-export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
     options: z.array(DaemonPluginActionFormConnectedAccountOptionSchema).check(z.maxLength(256)),
@@ -784,7 +786,7 @@ export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema 
     ok: z.literal(false),
     code: z.string().check(z.trim(), z.minLength(1)),
   }),
-]));
+])));
 export type DaemonPluginActionFormConnectedAccountOptionsResolveResponse = z.infer<
   typeof DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema
 >;
@@ -804,7 +806,7 @@ export type DaemonPluginActionSchemasReadRequest = z.infer<
   typeof DaemonPluginActionSchemasReadRequestSchema
 >;
 
-export const DaemonPluginActionSchemasReadResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginActionSchemasReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
     inputSchema: zMini.optional(PluginJsonSchemaV2Schema),
@@ -814,7 +816,7 @@ export const DaemonPluginActionSchemasReadResponseSchema = lazyZodSchema(() => z
     ok: z.literal(false),
     code: z.string().check(z.trim(), z.minLength(1)),
   }),
-]));
+])));
 export type DaemonPluginActionSchemasReadResponse = z.infer<
   typeof DaemonPluginActionSchemasReadResponseSchema
 >;
@@ -848,7 +850,7 @@ export type DaemonPluginComposerReferenceSearchRequest = z.infer<
   typeof DaemonPluginComposerReferenceSearchRequestSchema
 >;
 
-export const DaemonPluginComposerReferenceSearchResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginComposerReferenceSearchResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
     reference: PluginContributionIdentityV1Schema,
@@ -859,7 +861,7 @@ export const DaemonPluginComposerReferenceSearchResponseSchema = lazyZodSchema((
     code: z.string().check(z.trim(), z.minLength(1)),
     reason: z.enum(['invalid_payload', 'stale_occurrence', 'unavailable', 'not_current']),
   }),
-]));
+])));
 export type DaemonPluginComposerReferenceSearchResponse = z.infer<
   typeof DaemonPluginComposerReferenceSearchResponseSchema
 >;
@@ -1088,7 +1090,7 @@ export type DaemonPluginUiResourceReadRequest = z.infer<
   typeof DaemonPluginUiResourceReadRequestSchema
 >;
 
-export const DaemonPluginUiResourceReadResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginUiResourceReadResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true), resource: PluginUiMachineServiceReadReferenceV1Schema,
     ...PluginUiResourceContentV1Schema.shape, contentType: z.literal('application/json'),
@@ -1110,7 +1112,7 @@ export const DaemonPluginUiResourceReadResponseSchema = lazyZodSchema(() => z.un
     code: z.string().check(z.trim(), z.minLength(1)),
     reason: z.enum(['invalid_payload', 'stale_occurrence', 'not_found', 'unavailable']),
   }),
-]));
+])));
 export type DaemonPluginUiResourceReadResponse = z.infer<
   typeof DaemonPluginUiResourceReadResponseSchema
 >;
@@ -1200,7 +1202,7 @@ export type DaemonPluginUiResourceWatchNextRequest = z.infer<
   typeof DaemonPluginUiResourceWatchNextRequestSchema
 >;
 
-export const DaemonPluginUiResourceWatchNextResponseSchema = lazyZodSchema(() => z.union([
+export const DaemonPluginUiResourceWatchNextResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.union([
   z.strictObject({
     ok: z.literal(true),
     status: z.literal('event'),
@@ -1215,7 +1217,7 @@ export const DaemonPluginUiResourceWatchNextResponseSchema = lazyZodSchema(() =>
     status: z.literal('idle'),
   }),
   DaemonPluginUiResourceWatchFailureSchema,
-]));
+])));
 export type DaemonPluginUiResourceWatchNextResponse = z.infer<
   typeof DaemonPluginUiResourceWatchNextResponseSchema
 >;
@@ -1233,10 +1235,10 @@ export type DaemonPluginUiResourceWatchCloseRequest = z.infer<
   typeof DaemonPluginUiResourceWatchCloseRequestSchema
 >;
 
-export const DaemonPluginUiResourceWatchCloseResponseSchema = lazyZodSchema(() => z.strictObject({
+export const DaemonPluginUiResourceWatchCloseResponseSchema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   closed: z.boolean(),
-}));
+})));
 export type DaemonPluginUiResourceWatchCloseResponse = z.infer<
   typeof DaemonPluginUiResourceWatchCloseResponseSchema
 >;
@@ -1520,6 +1522,7 @@ export const PluginProjectedSettingsFieldV2Schema = lazyZodSchema(() => z.strict
   kind: z.literal('settings.field'),
   version: z.string().check(z.trim(), z.minLength(1)),
   valueSchema: PluginSettingFieldSchemaV2Schema,
+  levels: zMini.optional(PluginSettingLevelsV1Schema),
   valueType: z.enum(['string', 'boolean', 'number', 'integer', 'object', 'array', 'null']),
   control: z.enum([
     'auto',
@@ -1759,6 +1762,7 @@ function projectPluginSettingsFieldV2(params: Readonly<{
     kind: 'settings.field',
     version: '1.0.0',
     valueSchema: params.field.schema,
+    ...(params.field.levels ? { levels: params.field.levels } : {}),
     valueType,
     control,
     ...(params.field.required === true ? { required: true } : {}),

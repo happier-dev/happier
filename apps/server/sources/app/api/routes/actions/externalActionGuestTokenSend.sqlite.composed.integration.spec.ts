@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { fetchOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +22,7 @@ import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/ac
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
+import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MCP_PROTOCOL_VERSION_2025_11_25 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -129,7 +131,7 @@ it.each([
         await withConfiguredDaemonTestHome({ prefix: 'guest-token-send-', machineId: shared.id }, async ({ homeDir }) => {
             const install = (machine: typeof shared) => writeFile(configuration.installationIdentityFile, JSON.stringify({
                 version: 1, installationId: machine.installationId, createdAt: Date.now(),
-                publicKey: encodeBase64(machine.keys.publicKey, 'base64url'), privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
+                publicKey: encodeBase64(machine.keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
             }), { mode: 0o600 });
             await install(shared);
             const accountKey = tweetnacl.box.keyPair();
@@ -168,7 +170,7 @@ it.each([
                 if (!shared.contentKey) throw new Error('Missing fixture encrypted Machine');
                 await db.machine.update({ where: { id: shared.id }, data: encodeMachineStoredContent({ metadata: encodeBase64(encrypt(shared.contentKey, 'dataKey', {
                     host: 'shared-fixture', platform: 'linux', happyCliVersion: 'test', homeDir, happyHomeDir: homeDir,
-                    installationPublicKey: encodeBase64(shared.keys.publicKey, 'base64url'),
+                    ...machineMetadataKeysFixture(encodeBase64(shared.keys.publicKey, 'base64url')),
                 })) }) });
                 const { dataEncryptionKey: ownerEnvelope } = await db.machine.findUniqueOrThrow({
                     where: { id: shared.id }, select: { dataEncryptionKey: true },
@@ -516,15 +518,15 @@ it.each([
                         const machineKey = await openSharedMachineDataKey(recipient.machineDataEncryptionKey, encryption.contentRoot);
                         if (!machineKey) throw new Error('The caller could not authenticate the granted Machine');
                         const opened: unknown = decrypt(machineKey, 'dataKey', decodeBase64(recipient.machineMetadata));
-                        const pin = typeof opened === 'object' && opened && 'installationPublicKey' in opened
-                            && typeof opened.installationPublicKey === 'string' ? opened.installationPublicKey : null;
+                        const metadata = MachinePublishedMetadataV1Schema.parse(opened);
                         const sessionDataKey = key === 'exact' ? await openSessionDataKey(recipient.sessionDataEncryptionKey, encryption)
                             : key === 'wrong' ? tweetnacl.randomBytes(32) : undefined;
                         const authorization = transportCodec.sealExternalActionApiTokenInvocationV1({
                             authorization: recipient.authorization, invocationSecret,
                             ...installation,
                             executorKeyPin: transportCodec.readExecutorKeyPinFromMachineContentV1({
-                                machineId: shared.id, contentMode: 'e2ee', installationPublicKey: pin,
+                                machineId: shared.id, contentMode: 'e2ee', installationKeyFingerprint: metadata.installationKeyFingerprint,
+                                installationXWingKeyFingerprint: metadata.installationXWingKeyFingerprint,
                             }) ?? null,
                             ...(sessionDataKey ? { sessionDataKey } : {}), randomBytes: tweetnacl.randomBytes,
                         });

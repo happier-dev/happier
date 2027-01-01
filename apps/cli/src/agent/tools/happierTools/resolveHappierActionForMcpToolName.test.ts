@@ -53,6 +53,28 @@ describe('resolveProviderPermissionForHappierAction', () => {
     expect(resolveProviderPermissionForHappierAction(call)).toMatchObject({ decision: 'denied' });
   });
 
+  it('leaves a Read only step’s draft to the Action entry, for a Session or background Run that can be the step’s Agent', () => {
+    const actionId = 'workflow.run.invocations.publish_draft';
+    const input = { runId: 'run', invocation: { recordId: 'step' }, expectedContentRevision: '1', value: 'One idea' };
+    const call = { toolName: 'mcp__happier__action_execute', permissionMode: 'read-only' as const, input: { actionId, input } };
+    const readCallerSession = () => ({ sessionId: 'worker', serverId: 'home' });
+    expect(resolveProviderPermissionForHappierAction({ ...call, readCallerSession, callerIsSession: true })).toEqual({ decision: 'approved', actionId });
+    expect(resolveProviderPermissionForHappierAction({ ...call, callerIsDetachedRun: true })).toEqual({ decision: 'approved', actionId });
+    expect(resolveProviderPermissionForHappierAction({ ...call, readCallerSession })).toMatchObject({ decision: 'denied' });
+    expect(resolveProviderPermissionForHappierAction(call)).toMatchObject({ decision: 'denied' });
+    const review = { ...call, input: { actionId: 'workflow.run.invocations.complete_review', input } };
+    expect(resolveProviderPermissionForHappierAction({ ...review, readCallerSession, callerIsSession: true })).toMatchObject({ decision: 'denied' });
+    expect(resolveProviderPermissionForHappierAction({ ...review, callerIsDetachedRun: true })).toMatchObject({ decision: 'denied' });
+
+    // A shell call that names another Session runs with that Session's tools on Windows.
+    const shell = (sessionId: string) => ({ toolName: 'Bash', permissionMode: 'read-only' as const, input: { command:
+      buildHappierToolsShellBridgeCommand(['call', '--session-id', sessionId, '--source', 'happier', '--tool', 'action_execute',
+        '--args-json', JSON.stringify({ actionId, input }), '--json']) } });
+    expect(resolveProviderPermissionForHappierAction({ ...shell('worker'), readCallerSession, callerIsSession: true })).toMatchObject({ decision: 'approved' });
+    expect(resolveProviderPermissionForHappierAction({ ...shell('another'), readCallerSession, callerIsSession: true })).toMatchObject({ decision: 'denied' });
+    expect(resolveProviderPermissionForHappierAction({ ...shell('another'), callerIsDetachedRun: true })).toMatchObject({ decision: 'denied' });
+  });
+
   it('delegates confirmation for every recognized Happier Action to the shared Action executor', () => {
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'mcp__happier__session_list',

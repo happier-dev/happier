@@ -5,9 +5,13 @@ import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectManagedOpaqueSetupSourcesV1 } from './setupSources.js';
 
-/** The creation's opened recipe stays local; Actions carry only its captured address. */
-export function projectManagedMachineSetupCreationSourcesV1(creation:
-  Parameters<typeof matchesMachineSetupCreationSourcesV1>[1]): MachineSetupSourceApplyV1 {
+type ManagedSetupCreation = Parameters<typeof matchesMachineSetupCreationSourcesV1>[1] | Readonly<{ oneOff: true }>;
+
+/** A one-off uses the direct source from the signed creation, with its content supplied only to the installation. */
+export function projectManagedMachineSetupCreationSourcesV1(creation: Readonly<{ oneOff: true }>): [Extract<MachineSetupSourceApplyV1[number], { kind: 'direct' }>];
+export function projectManagedMachineSetupCreationSourcesV1(creation: ManagedSetupCreation): MachineSetupSourceApplyV1;
+export function projectManagedMachineSetupCreationSourcesV1(creation: ManagedSetupCreation): MachineSetupSourceApplyV1 {
+  if ('oneOff' in creation) return [{ kind: 'direct', setup: {} }];
   return projectManagedOpaqueSetupSourcesV1([
     { kind: 'accountPreset', presetId: creation.preset.id, presetRevision: creation.preset.revision,
       ...(creation.preset.setupRevision === undefined ? {} : { setupRevision: creation.preset.setupRevision }),
@@ -19,7 +23,7 @@ export function projectManagedMachineSetupCreationSourcesV1(creation:
 /** Prepare the same reviewed creation operand for signed and local dispatch. */
 export async function prepareManagedMachineSetupApplyInput(input: Readonly<{
     target: Pick<MachineSetupPlanInputV1, 'homeId' | 'machineId'>;
-    creation: Parameters<typeof matchesMachineSetupCreationSourcesV1>[1];
+    creation: ManagedSetupCreation;
     readPlan: (input: MachineSetupPlanInputV1) => Promise<ActionExecuteResult>;
 }>): Promise<MachineSetupApplyInputV1 | Extract<ActionExecuteResult, { ok: false }>> {
     const fail = (code: 'invalid_action_output' | 'plan_changed') =>
@@ -28,13 +32,12 @@ export async function prepareManagedMachineSetupApplyInput(input: Readonly<{
     if (!planned.ok) return planned;
     const current = MachineSetupPlanResultV1Schema.safeParse(planned.result);
     if (!current.success) return fail('invalid_action_output');
-    const { preset, setup } = input.creation;
     // The exact opened copy remains local only, where the creation snapshot
     // comparison belongs. Actions/Home carry the persisted author mode and
     // address, never its private setup body.
-    const localSource = { kind: 'accountPreset' as const, presetId: preset.id, presetRevision: preset.revision,
-      ...(preset.setupRevision === undefined ? {} : { setupRevision: preset.setupRevision }),
-      contentEncryptionMode: preset.contentEncryptionMode, setup };
+    const localSource = 'oneOff' in input.creation ? undefined : { kind: 'accountPreset' as const, presetId: input.creation.preset.id, presetRevision: input.creation.preset.revision,
+      ...(input.creation.preset.setupRevision === undefined ? {} : { setupRevision: input.creation.preset.setupRevision }),
+      contentEncryptionMode: input.creation.preset.contentEncryptionMode, setup: input.creation.setup };
     const sources = projectManagedMachineSetupCreationSourcesV1(input.creation);
     const opaqueSource = sources[0]!;
     const direct = current.data.sources.find(copy => copy.kind === 'direct');
@@ -42,7 +45,8 @@ export async function prepareManagedMachineSetupApplyInput(input: Readonly<{
     if (!direct || current.data.sources.some(copy => copy.kind !== 'direct'
         && !sameStrictJsonValue(copy, opaqueSource)))
         return fail('plan_changed');
-    if (!matchesMachineSetupCreationSourcesV1([localSource, direct], input.creation)) return fail('plan_changed');
+    if (!('oneOff' in input.creation) && (!localSource || !matchesMachineSetupCreationSourcesV1([localSource, direct], input.creation)))
+        return fail('plan_changed');
 
     const effects = await input.readPlan({ ...input.target, sources, mode: 'effects' });
     if (!effects.ok) return effects;

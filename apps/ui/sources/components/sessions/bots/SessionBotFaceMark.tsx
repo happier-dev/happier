@@ -79,7 +79,7 @@ export function useSessionBotFaceEditor(
 async function putShapeRequestInComposer(sessionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<boolean> {
   const { appendToActiveSessionDraft } = await import('@/sync/ops/actions/appShellAction');
   const result = await appendToActiveSessionDraft({ sessionId, text: t('bots.face.customPrompt') }, accountLifetime, Date.now());
-  return result.status === 'appended';
+  return 'status' in result && result.status === 'appended';
 }
 
 function BotFaceMenu(props: Readonly<{

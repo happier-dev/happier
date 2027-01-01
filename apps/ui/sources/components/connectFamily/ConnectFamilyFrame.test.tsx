@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { flattenTestStyle, renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { ConnectFamilyFrame } from './ConnectFamilyFrame';
 
@@ -29,5 +30,18 @@ describe('ConnectFamilyFrame (signed in)', () => {
         expect(screen.findHostByTestId('approve-title')!.props.children).toBe('This code has expired');
         expect(titleStyle()).toEqual(question.title);
         expect(subtitleStyle()).toEqual(question.subtitle);
+    });
+
+    it('ends a problem with nothing else to do in Go to Home, which leaves as its Close does', async () => {
+        const leave = vi.fn();
+        const screen = await renderScreen(
+            <ConnectFamilyFrame signedIn end="team" phase="problem" problem testID="refused" title="This invitation has expired"
+                onBack={leave} leave={{ testID: 'refused-leave' }} />,
+        );
+
+        expect(screen.getTextContent()).toContain(t('terminal.goToHome'));
+        await screen.pressByTestIdAsync('refused-leave');
+
+        expect(leave).toHaveBeenCalledOnce();
     });
 });

@@ -5,7 +5,7 @@ import type {
 import type {
   SessionPermissionFollowUpPromptIntent as SessionPermissionFollowUpPromptIntentV1,
 } from '@happier-dev/plugin-sdk/sessions';
-import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
+import type { SessionInputAdmissionResultV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
 export type AcpPermissionDecisionResult = Readonly<{
@@ -34,6 +34,10 @@ export type AcpPermissionCallContext = Readonly<{
   sidechainId?: string;
   /** This offer answers a native plan review and cannot establish a lasting tool grant. */
   nativePlanReview?: true;
+  /** Admit the owner's words through Session input before settling this live plan. */
+  admitPlanRevision?: (localId: string, text: string, accountId: string) => Promise<SessionInputAdmissionResultV1>;
+  /** The provider's explicit choice to leave Plan without approving it. */
+  planExitChoiceId?: string;
   /** Live native confinement of this helper, supplied by the provider adapter. */
   nativeSubagentInheritsPlan?: true;
   /** Retained tool approval context supplied by the ACP Session owner. */
@@ -74,6 +78,8 @@ export type AcpPermissionCallContext = Readonly<{
    * and keeps the ceiling it was admitted under.
    */
   followsSessionPolicy?: true;
+  /** The ACP conversation uses the host’s Permissions for its native tool choices. */
+  hostPermissionIntent?: true;
   /** Host-private current caller mode; the original admitted ceiling remains immutable. */
   callerPermissionMode?: string | null;
 }>;

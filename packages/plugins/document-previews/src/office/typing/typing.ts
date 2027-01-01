@@ -53,6 +53,10 @@ export type OfficeTypingState = Readonly<{
     editing: Readonly<{ place: OfficePlace | null; editable: OfficeEditable | null }> | null;
     drafts: readonly OfficeDraft[];
     following: readonly OfficeFollowing[];
+    /** The device didn't take the words: they stand in this page only. */
+    onlyHere?: boolean;
+    /** The version these words were typed on isn't here any more, so no copy can be made of it. */
+    noCopy?: boolean;
     phase:
         | Readonly<{ kind: 'ready' }>
         | Readonly<{ kind: 'saving' }>
@@ -60,8 +64,8 @@ export type OfficeTypingState = Readonly<{
         | Readonly<{ kind: 'changed'; reviewing: true; by?: string; places: readonly OfficeConflictPlace[] }>
         | Readonly<{ kind: 'unconfirmed'; as: 'replace' | 'copy'; current: UnconfirmedCurrent; canApplyAgain: boolean }>
         | Readonly<{ kind: 'refused'; result: Exclude<OpenableContentSaveResult, { status: 'saved' | 'changed' | 'unconfirmed' }> }>
-        /** `copyName` after Save a copy; `broken` when words were saved where a number is counted. */
-        | Readonly<{ kind: 'saved'; copyName?: string; broken?: OfficeDraft }>;
+        /** `copyName` after Save a copy, `topFolder` when the copy doesn't lie beside the file; `broken` when words were saved where a number is counted. */
+        | Readonly<{ kind: 'saved'; copyName?: string; topFolder?: true; broken?: OfficeDraft }>;
 }>;
 
 export type OfficeTyping = Readonly<{

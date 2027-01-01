@@ -1,8 +1,10 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -17,7 +19,6 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -56,26 +57,22 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
         const contentKey = deriveAccountMachineKeyFromRecoverySecret(secret);
         const account = await db.account.create({ data: {
             ...createSignedAccountContentBinding(nacl.box.keyPair.fromSecretKey(contentKey).publicKey), encryptionMode: 'e2ee' } });
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(nacl.randomBytes(32));
-        const installationXWingKeySignature = signMachineInstallationXWingKeyV1({
-            installationId: controller.installationId,
-            installationXWingPublicKey: encodeBase64(installationXWingPublicKey, 'base64url'),
-        }, installation.secretKey);
         const installationKeySelfBindingV1 = sealMachineInstallationKeySelfBindingV1({
             contentRoot: deriveAccountContentRootV2(secret),
             randomBytes: nacl.randomBytes,
-            target: { homeId, accountId: account.id, ...controller, installationPublicKey: installation.publicKey, installationXWingPublicKey },
+            target: { homeId, accountId: account.id, ...controller, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey },
         });
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, active: true,
             metadata: encodeBase64(encryptLegacy({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier',
-                installationPublicKey: encodeBase64(installation.publicKey, 'base64url') }, secret)),
+                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey),
+                installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationXWingPublicKey) }, secret)),
             dataEncryptionKey: null, installationId: controller.installationId,
-            installationPublicKey: new Uint8Array(installation.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             installationXWingPublicKey: new Uint8Array(installationXWingPublicKey),
-            installationXWingKeySignature: Uint8Array.from(decodeBase64(installationXWingKeySignature, 'base64url')),
             installationKeySelfBindingV1: Uint8Array.from(decodeBase64(installationKeySelfBindingV1)),
             pluginMaterializationRevision: 1n,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
@@ -195,7 +192,7 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
         } });
         const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const guestToken = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         const managedId = randomUUID();
@@ -250,11 +247,12 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
         let homes: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
         let captured: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
         try {
-            const installationPublicKey = encodeBase64(keys.publicKey, 'base64url');
+            const registrationKeys = { installationPublicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
+                installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') };
             const registration = await app.inject({ method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${guestToken}` },
-                payload: { id: machineId, installationId, installationPublicKey,
-                    metadata: encodeBase64(encryptLegacy({ host: 'guest', platform: 'linux', installationPublicKey }, secret)),
-                    installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: account.id },
+                payload: { id: machineId, installationId, ...registrationKeys,
+                    metadata: encodeBase64(encryptLegacy({ host: 'guest', platform: 'linux', ...machineMetadataKeysFixture(keys.publicKey) }, secret)),
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId: account.id, ...registrationKeys },
                         privateKey: keys.secretKey }),
                     managedEnrollment: { homeId, managedId, requestId: creationRequestId, expectedIntentRevision: 0, resource } } });
             expect(registration.statusCode, registration.body).toBe(200);
@@ -285,7 +283,7 @@ describe('asking an encrypted Account\'s Home again for a computer whose first S
             const managedContinuation = { managedId, creationRequestId, expectedIntentRevision: 0 };
             const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding,
                 authority: 'present_user', machineCustody: { accountMode: 'e2ee', installationId,
-                    installationPublicKey: keys.publicKey, custodian: { accountId: account.id } }, managedContinuation,
+                    installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'), custodian: { accountId: account.id } }, managedContinuation,
                 input: { executionTarget, managedCreation: { homeId, managedId }, directory: { kind: 'managed' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     creationKey: 'manual:first-cloud-session', initialInput: { text: firstInput } } });

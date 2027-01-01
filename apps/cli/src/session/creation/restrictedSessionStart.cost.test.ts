@@ -166,6 +166,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId }, connectedServices,
   } });
   await expect(startAgent('review')).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
+    agentSecretEnvironmentNames: ['AGENT_HEADER'],
     // This Home fixture has no Skill rules to read, and the start says so.
     secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] }, skillsIncomplete: true, gitIdentity: scmGitIdentity },
     secretEnvironment: { AGENT_HEADER: 'Bearer shop-value' },

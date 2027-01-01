@@ -226,9 +226,15 @@ describe('captured file Action evidence', () => {
         .toEqual({ state: 'deferred', reason: 'source_patch_truncated' });
       expect(await execute('scm.diff.file', input)).toMatchObject({ success: true, diff: opened.diff,
         capturedFile: { evidence: { state: 'unavailable', reason: 'source_patch_truncated', unifiedDiff: opened.diff } } });
-      partial.evidence.unifiedDiff = 'x'.repeat(WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES);
-      await writeStoredScmComparison(storedPath, record);
-      expect(await execute('scm.diff.file', input)).toMatchObject({ success: false, errorCode: 'FEATURE_UNSUPPORTED' });
+      for (const oversizedDiff of [
+        'x'.repeat(WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES),
+        '"'.repeat(Math.floor(WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES / 3)),
+      ]) {
+        partial.evidence.unifiedDiff = oversizedDiff;
+        await writeStoredScmComparison(storedPath, record);
+        const refused = ScmDiffFileResponseSchema.parse(await execute('scm.diff.file', input));
+        expect(refused).toMatchObject({ success: false, errorCode: 'too_large' });
+      }
     } finally {
       if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId, sessionId });
       await rm(fixture.rootPath, { recursive: true, force: true });

@@ -45,9 +45,9 @@ import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { collectAddedWorkflowTeamReferencesV1, reviewTeamArtifactReferencesV1 } from '../../artifacts/teamArtifactReferenceV1.js';
 import type { ResourceTeamShareScopeV1 } from '../../teams/resourceGrantAccessV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
-import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
+import { readArtifactRevisionDisplayAuthorV1, readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
-import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
+import { WORKFLOW_PUBLICATION_INDEXED_KIND_V1, isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { retainStoredFields } from '../../json/retainStoredFields.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
@@ -71,7 +71,7 @@ import { isWorkflowTriggerAgentCallerV1 } from './workflowTriggerActions.js';
 import { collectWorkflowTriggerEventReferencesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { prepareEditableWorkflowDefinitionV1 } from '../../workflows/workflowDefinitionRunWhenV1.js';
 import type { ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
-import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyUnavailable } from './workflowPublicLinkCopy.js';
+import { artifactPublicCopyIdentityV1, artifactPublicCopyUnavailable } from './workflowPublicLinkCopy.js';
 
 export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number; updatedAt: number;
@@ -465,7 +465,8 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     const saver = readArtifactSavedByV1(artifact, {
       accountId: params.artifactStore.readListScope?.()?.accountId, accountMode: artifact.readerAccountMode });
     return { definitionId, revision: artifact.revision, definition: body.definition, metadata: parsedHeader.data.metadata, access: artifact.access,
-      stored: { body, header: { raw: artifact.header, previous: parsedHeader.data } },
+      stored: { body, header: { raw: artifact.header, previous: parsedHeader.data },
+        teamSaver: artifact.owner?.kind === 'team' ? readArtifactRevisionDisplayAuthorV1(artifact) : undefined },
       ...(artifact.owner ? { owner: artifact.owner }
         : artifact.ownerAccountId ? { owner: { kind: 'account' as const, accountId: artifact.ownerAccountId } } : {}),
       ...(saver ? { savedBy: saver } : {}),
@@ -493,10 +494,12 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   // A write receipt describes committed root content; execution discovery is a read concern.
   const receipt = ({ owner: _owner, stored: _stored, ...value }: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
-  const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean }>) => {
-    const { owner: _owner, stored: _stored, ...value } = await read(input);
+  const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean; displayTeamSaver?: true }>) => {
+    const { owner: _owner, stored, savedBy: checkedSaver, ...value } = await read(input);
+    // Team version details supply the display author. Execution uses the checked author from read().
+    const savedBy = (options?.displayTeamSaver ? stored.teamSaver : undefined) ?? checkedSaver;
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
-    return { ...value, definition, ...(editability ? { editability } : {}),
+    return { ...value, ...(savedBy ? { savedBy } : {}), definition, ...(editability ? { editability } : {}),
       destinations: options?.includeDestinations === false ? deriveWorkflowDestinationsV1({ definition }) : await destinations(definition, input.signal ? { signal: input.signal } : {}) };
   };
   const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, nextDefinition: WorkflowDefinitionV1,
@@ -930,14 +933,14 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         throw Object.assign(new Error('workflow_definition_delete_forbidden'), { code: 'artifact_access_forbidden' });
       }
       if (expectedRevision) {
-        if (!artifact.revision) workflowPublicLinkCopyUnavailable();
+        if (!artifact.revision) artifactPublicCopyUnavailable();
         assertRevisionMatches(artifact.revision, expectedRevision);
       }
       // Only an Account publishes an anonymous copy, so a Team's Workflow has none to remove.
-      const copyIdentity = resource && resource.owner?.kind !== 'team' ? workflowPublicLinkCopyIdentityV1(resource) : undefined;
+      const copyIdentity = resource && resource.owner?.kind !== 'team' ? artifactPublicCopyIdentityV1(resource, WORKFLOW_PUBLICATION_INDEXED_KIND_V1) : undefined;
       const copy = copyIdentity ? await params.artifactStore.read(copyIdentity.artifactId, options) : null;
       if (copy && (copy.access !== 'owner' || copy.ownerAccountId !== artifact.ownerAccountId
-          || !isWorkflowPublicationHeaderV1(copy.header))) workflowPublicLinkCopyUnavailable();
+          || !isWorkflowPublicationHeaderV1(copy.header))) artifactPublicCopyUnavailable();
       const postWriteFailure = await params.removeWorkflowTriggers?.(definitionId, caller);
       if (copy) {
         const removed = await params.artifactStore.delete(copy.artifactId, options);

@@ -66,7 +66,7 @@ import { DeploymentPrivateServiceExports } from './DeploymentPrivateServiceExpor
 import { DeploymentFleetIngress } from './DeploymentFleetIngress';
 import { DeploymentVaultPhraseRow } from './DeploymentVaultPhraseRow';
 import { MoveDefinitionToRepository } from './MoveDefinitionToRepository';
-import { StoredDefinitionEditor, type StoredDefinitionDocument } from './StoredDefinitionEditor';
+import { saveStoredDefinitionDocument, StoredDefinitionEditor, type StoredDefinitionDocument } from './StoredDefinitionEditor';
 import {
   DeploymentBackupControls,
   readCurrentDeploymentBackupInput,
@@ -106,7 +106,7 @@ const NO_MORE_BACKUP_ACTIONS: readonly never[] = Object.freeze([]);
 /** What a manager can change from Settings and Permissions, through the Action owner. */
 export type DeploymentEnvironmentEditing = Readonly<{
   actions: Pick<ReturnType<typeof createDeploymentActions>, 'setController' | 'updateEnvironment'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'invokePlatformAction' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds' | 'closeBrokerGrants' | 'withdrawBrokerGrant'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'invokePlatformAction' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds'>>;
   serverId: string;
   review: DeploymentReviewHandle;
   /** A settled change moved the Environment's revision: re-read it. */
@@ -210,6 +210,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       previewAvailability?: ReturnType<typeof deploymentPreviewAvailability>;
       previewBindings?: React.ComponentProps<typeof DeploymentPreviewVariables>['draft'];
       definitionDocument: StoredDefinitionDocument;
+      readEnvironmentForSave?: () => Promise<DeploymentEnvironmentReadDetailV1>;
       review?: DeploymentReviewHandle;
       /** Opens a Machine's Services page (health checks); absent where no Home is known. */
       onOpenMachineServices?: ((machineId: string) => void) | null;
@@ -231,7 +232,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     // Keyed by the section, so a second link to another section while Settings is open reveals that one too.
     const sectionReveal = useSettingReveal(props.focusSection ?? null, REVEAL_DELAY_MS);
     const revealHost = (id: DeploymentEnvironmentSettingsSectionV1) => props.focusSection === id ? sectionReveal.hostRef : undefined;
-    const { detail, machineName } = props;
+    const { detail, machineName, readEnvironmentForSave } = props;
     const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(detail);
     const previewRuntime = readDeploymentPreviewSettingsRuntime(detail,
       detail.content?.previewTemplate?.runtimeTargetLinkId);
@@ -259,6 +260,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const section = (id: DeploymentEnvironmentSettingsSectionV1) =>
       `project-deployments.environment.settings.${id}`;
     const definition = detail.content?.definition;
+    const saveDefinition = editing && readEnvironmentForSave && definition?.kind === 'stored'
+      ? () => saveStoredDefinitionDocument(editing.actions, readEnvironmentForSave,
+        props.definitionDocument.readDraft(definition)?.base ?? definition, props.definitionDocument.document)
+      : null;
     const folderWorkspaceId = editing && definition?.kind === 'folder' ? definition.workspaceId : null;
     const folderSourcePresented = folderWorkspaceId !== null && props.demand.mounted && props.demand.visible;
     useAccountInventoryDemand(['projectRows'], folderSourcePresented, props.lifetime);
@@ -278,7 +283,12 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     // the Compose editor sits right under the page lead, so its outcome stays there.
     const changeOutcome = (at: DeploymentEnvironmentSettingsSectionV1 | null) => change.outcome && editing && change.outcomeAt === at ? (
       <DeployOutcomeBanner
-        controller={change.banner}
+        // The press that was refused holds the old revision: reviewing reads the saved settings, a typed Compose text stays.
+        controller={at === null && change.outcome.kind === 'refused' && change.outcome.code === 'deployment_conflict'
+          ? { ...change.banner, retry: async () => {
+            if (definition?.kind === 'stored') props.definitionDocument.readDraft(definition)?.review();
+            change.dismissOutcome(); editing.onChanged();
+          } } : change.banner}
         machine={controllerMachineName}
         copy="setting"
       />
@@ -322,8 +332,8 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         {changeOutcome(null)}
         {/* The kept order (dEnvSettings KEEP): the stored definition and Move to repository, then where it runs. */}
         {/* The stored Compose editor, then Move to repository (pfc-redesign r4 dSettings KEEP items 2-3, owner-approved 11-13). */}
-        {detail.content.definition.kind === 'stored' ? <StoredDefinitionEditor environment={detail.environment}
-          definition={detail.content.definition} document={props.definitionDocument} editing={editing} change={change} /> : null}
+        {definition?.kind === 'stored' ? <StoredDefinitionEditor
+          definition={definition} document={props.definitionDocument} save={saveDefinition} change={change} /> : null}
         {editing ? <MoveDefinitionToRepository detail={detail}
           lifetime={props.lifetime ?? null} move={editing.actions.moveToRepository ?? null} review={editing.review}
           onChanged={editing.onChanged} machineName={machineName} /> : null}

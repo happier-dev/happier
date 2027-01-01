@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -41,7 +43,7 @@ function createSignedPublisherHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: 'ed25519-machine-installation-v1' as const,
+        alg: 'ml-dsa-65-machine-installation-v1' as const,
         machineId: params.machineId,
         installationId: params.installationId,
         issuedAt: Date.now(),
@@ -71,7 +73,7 @@ function createSignedPublisherHeader(params: Readonly<{
             proof: {
                 ...proof,
                 signatureBase64Url: Buffer.from(
-                    tweetnacl.sign.detached(signingInput, params.keyPair.secretKey),
+                    signMachineInstallationMessage(signingInput, params.keyPair.secretKey),
                 ).toString('base64url'),
             },
         }),
@@ -118,13 +120,13 @@ describe('W21-B Automations & Workflow SQL/TX Collapse + 500 Envelope Fix', () =
         });
         const machineId = `mach-w21b-${randomUUID()}`;
         const installationId = `inst-w21b-${randomUUID()}`;
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.create({
             data: {
                 id: machineId,
                 accountId: account.id,
                 installationId,
-                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                 metadata: encodePlainMachineStoredContent(
                     MachinePublishedMetadataV1Schema.parse({
                         host: 'w21b-host',

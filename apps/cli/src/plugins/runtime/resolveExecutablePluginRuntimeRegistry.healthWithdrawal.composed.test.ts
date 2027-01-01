@@ -128,7 +128,7 @@ describe('adopted source health withdrawal through the executable registry', () 
             runtimeOptions: { resolveCurrentMachineId: () => machineId, stableEventsBroker: broker,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'server-health-withdrawal', machineId }),
                 scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
-                    getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false }) } },
+                    getAccountSettings: () => accountSettingsParse({}) }) } },
         }).catch(async (error: unknown) => {
             await channel.close();
             throw error;

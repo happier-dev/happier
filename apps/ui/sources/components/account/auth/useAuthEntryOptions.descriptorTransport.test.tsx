@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM } from '@happier-dev/protocol/auth/keyChallenge';
 import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -91,7 +92,12 @@ function network(home: HomeConnectionDescriptorV1, origin: string) {
             return Response.json({ version: 2, enabled: true, complete: true,
                 domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] });
         }
-        if (target.endsWith('/v1/auth/challenge')) return Response.json(createKeyChallengeIssueFixture(home.canonicalServerUrl, home.homeServerIdentityId));
+        const request = new URL(target);
+        if (request.pathname === '/v1/auth/challenge') {
+            const requestedOrigin = request.searchParams.get(KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM);
+            if (requestedOrigin !== null && requestedOrigin !== origin) return new Response(null, { status: 400 });
+            return Response.json(createKeyChallengeIssueFixture(requestedOrigin ?? home.canonicalServerUrl, home.homeServerIdentityId));
+        }
         return new Response(JSON.stringify(target.endsWith('/v1/auth') ? { token: 'signed-in-target-token' }
             : createRootLayoutFeaturesResponse({ capabilities: {
                 server: { canonicalServerUrl: home.canonicalServerUrl },
@@ -327,6 +333,11 @@ it('uses the descriptor carrier for exact Home discovery and the actual sign-in 
     expect(boundary.fetch.mock.calls.map(([url]) => String(url))).toEqual(expect.arrayContaining([
         `${origin}/v1/features`, `${origin}/v1/auth/entry`, `${origin}/v1/auth`, `${origin}/v2/retention-policy`,
     ]));
+    const challenge = boundary.fetch.mock.calls
+        .map(([url]) => new URL(String(url)))
+        .find(url => url.pathname === '/v1/auth/challenge');
+    expect(challenge?.origin).toBe(origin);
+    expect(challenge?.searchParams.get(KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM)).toBe(origin);
     const [, policyRequest] = boundary.fetch.mock.calls.find(([url]) => String(url) === `${origin}/v2/retention-policy`) ?? [];
     expect(policyRequest?.credentials ?? 'same-origin').toBe('same-origin');
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).startsWith(home.canonicalServerUrl))).toBe(false);

@@ -22,7 +22,7 @@ it('says when the first one of a waiting event arrives, and offers it to a test'
     // An event that came before this list was opened isn't news.
     expect(screen.findByTestId('visitor-events.basket_added.first')).toBeNull();
     await screen.pressByTestIdAsync('visitor-events.ask_pressed.use');
-    expect(useInTest).toHaveBeenCalledTimes(1);
+    expect(useInTest).toHaveBeenCalledWith('ask_pressed');
 });
 
 it('opens what counts on an event, and brings many tests together', async () => {
@@ -30,7 +30,7 @@ it('opens what counts on an event, and brings many tests together', async () => 
     const events = createVisitorEvents();
     const screen = await renderScreen(<DeploymentEventsView events={events} nowMs={VISITOR_VERSIONS_NOW} onOpenUse={openUse} onOpenTests={openTests} onPointAgain={pointAgain} onMakePartOfCode={inCode} />);
     await screen.pressByTestIdAsync('visitor-events.newsletter_signed_up.test.sign-up');
-    expect(openUse).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'test', id: 'sign-up' }));
+    expect(openUse).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'test', id: 'sign-up' }), 'newsletter_signed_up');
     expect(screen.findByTestId('visitor-events.order_placed.test.test-0')).toBeNull();
     await screen.pressByTestIdAsync('visitor-events.order_placed.tests');
     expect(openTests).toHaveBeenCalledTimes(1);

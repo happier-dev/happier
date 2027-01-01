@@ -1,11 +1,11 @@
 import {
     PluginInstallationPublisherProofError,
     readPluginInstallationPublisherHeader,
-    resolvePluginInstallationPublisherProofExpiresAt,
     verifyPluginInstallationPublisherHeader,
     type VerifiedPluginInstallationPublisher,
     type VerifiedPluginInstallationPublisherMachine,
 } from "@/app/plugins/installations/publisherProof";
+import { resolvePluginInstallationPublisherProofExpiresAt } from '@/app/plugins/installations/publisherProofSignature';
 import { db } from '@/storage/db';
 
 export const AUTOMATION_WORKER_CLAIM_HTTP_PATH = "/v3/automations/runs/claim";
@@ -149,7 +149,7 @@ async function resolvePublisherWithMachineAccount(params: Parameters<typeof reso
 /** The requester bearer owns content; the admitted installation supplies executor identity. */
 export async function resolveWorkflowAutomationWorkerPublisher(params: Parameters<typeof resolveExactAutomationWorkerPublisher>[0] & Readonly<{
     runId?: string;
-    purpose?: 'admission' | 'claim' | 'custody_refusal' | 'first_start';
+    purpose?: 'admission' | 'claim' | 'custody_refusal' | 'first_start' | 'shared_chart_notice';
 }>): Promise<ExactAutomationWorkerPublisher | null> {
     const verified = await resolvePublisherWithMachineAccount(params);
     if (!verified) return null;
@@ -162,7 +162,7 @@ export async function resolveWorkflowAutomationWorkerPublisher(params: Parameter
         machineId: params.machineId,
         runId: params.runId,
         OR: [{ admittedMachineInstallationId: publisher.machineInstallationId },
-            ...(!custodyRefusal && machineAccountId === params.accountId
+            ...(!custodyRefusal && params.purpose !== 'shared_chart_notice' && machineAccountId === params.accountId
                 ? [{ admittedMachineInstallationId: null }] : [])],
         run: { ...(custodyRefusal ? {} : { accountId: params.accountId }),
             // The first-start transaction decides whether this assigned Run may adopt

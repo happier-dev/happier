@@ -19,7 +19,13 @@ class HostedVoiceSocket extends XaiVoiceWebSocket {
 
     override send(frame: string) {
         super.send(frame);
-        if (this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
+        const event = JSON.parse(frame);
+        if (event.type === 'conversation.item.create' && typeof event.event_id === 'string'
+            && event.item?.type === 'message' && event.item.role === 'user'
+            && event.item.content?.some((part: { type: string }) => part.type === 'input_image')) {
+            this.emit('message', { data: JSON.stringify({ type: 'conversation.item.created', client_event_id: event.event_id }) });
+        }
+        if (this.announcedSession || event.type !== 'session.update') return;
         this.announcedSession = true;
         this.emit('message', { data: JSON.stringify({
             type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true, happier_exact_speech: this.supportsExactSpeech },
@@ -30,11 +36,13 @@ class HostedVoiceSocket extends XaiVoiceWebSocket {
 export async function openHostedVoiceCall(
     environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>,
     exactSpeech = true,
+    socketType?: typeof XaiVoiceWebSocket,
+    target?: import('@/sync/domains/session/sessionAddress').SessionAddress,
 ) {
     const speaker = new TestVoiceAudioContext();
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => speaker as unknown as AudioContext });
     const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
-    vi.stubGlobal('WebSocket', class extends HostedVoiceSocket {
+    vi.stubGlobal('WebSocket', socketType ?? class extends HostedVoiceSocket {
         protected override supportsExactSpeech = exactSpeech;
     });
     XaiVoiceWebSocket.instances.length = 0;
@@ -44,7 +52,7 @@ export async function openHostedVoiceCall(
     const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
     const lifecycle = getVoiceSessionLifecycleController();
     if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
-    await act(async () => { await lifecycle.toggle(null); });
+    await act(async () => { await lifecycle.toggle(target ?? null); });
     expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
     let socket = XaiVoiceWebSocket.instances.at(-1)!;
     let eventId = 0;

@@ -179,7 +179,7 @@ export type CurrentUiContextMountProjection = Readonly<{
     entity?: CurrentUiContextSnapshotV1['entity'];
     detail?: CurrentUiContextSnapshotV1['detail'];
     commands: readonly CurrentUiCommandDescriptorV1[];
-    revealableTargets?: NonNullable<CurrentUiContextReadResultV1['revealableTargets']>;
+    revealableTargets?: readonly CurrentUiCommandDescriptorV1[];
 }>;
 
 export type CurrentUiContextCompositionInput = Readonly<{

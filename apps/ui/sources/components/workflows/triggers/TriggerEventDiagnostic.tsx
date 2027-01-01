@@ -117,7 +117,6 @@ export function TriggerEventDiagnostic(props: Readonly<{
         try {
             if (props.kind === 'retained' && trigger) {
                 const ref = props.retainedEvent;
-                const definition = props.readPreviewDefinition?.();
                 const { detail, privateContent } = await sync.getAutomationRunDetailInspection(ref.automationId, ref.runId, {
                     accountLifetime: lifetime, eventOnly: true,
                 });
@@ -135,6 +134,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
                     && payload !== null && typeof payload === 'object' && !Array.isArray(payload)
                     && typeof payload.relativePath === 'string' && typeof payload.sizeBytes === 'number'
                     ? `${payload.relativePath} · ${formatAppDataBytes(payload.sizeBytes, { kind: 'storage' })}` : undefined;
+                const definition = props.readPreviewDefinition?.();
                 setTested({ trigger, observationSource, lifetime, result: match.matched ? 'matched' : 'filterRejected', field,
                     fileSummary, preview: definition ? describeTriggerPreview(definition) : undefined });
                 return;

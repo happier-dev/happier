@@ -1,3 +1,4 @@
+import type { TriageEntryRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { triageListSourceSchemasV1 } from './listSourceSchemaInstances.js';
 import {
     defineProtocolLiteral,
@@ -21,6 +22,7 @@ import { defineTriageStringUnionV1, defineTriageSingleLineStringV1 } from './str
 export const INTERNAL_TASK_OWNERSHIP_SCOPE_V1 = { mine: 'mine', shared: 'shared' } as const;
 export const INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 = '469228ab-360b-45c2-8b89-9b7ce0505797';
 export const TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 = 'tasks/create-v1';
+export const TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 = 'sessions/link-entry-v1';
 export const TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 = 'tasks/delete-v1';
 
 // Preserve the feature ABI while Protocol consumers use the dependency-safe
@@ -119,3 +121,14 @@ export const TriageComposerEntryIdentityValueV1Schema = defineProtocolObject({
     sourceInstance: TriageSourceInstanceRefV1Schema,
     lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
 }, { policy: 'closed' });
+
+/** One full-address key for entry folds and their consumers. JSON escapes delimiters within address components. */
+export function triageEntryRowKey(entryRef: TriageEntryRefV1): string {
+    return JSON.stringify([
+        entryRef.source.pluginId,
+        entryRef.source.localId,
+        entryRef.kindId,
+        entryRef.collisionScope,
+        entryRef.entryId,
+    ]);
+}

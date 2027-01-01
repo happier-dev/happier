@@ -34,7 +34,8 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { NO_TEAM_CAPABILITIES_V1, resolveTeamAdmissionProjectionV1, TeamsPageV1Schema } from '@happier-dev/protocol/teams';
-import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema,
+    TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { ProviderBrokerApplicationBindingV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -199,6 +200,13 @@ async function createNativeCatalog() {
                     viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1,
                     admission: resolveTeamAdmissionProjectionV1(), counts: null,
                 }] : [], nextCursor: null }) };
+                if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+                    const data = TeamCredentialResourceDiscoverInputV1Schema.parse(request.data);
+                    expect(data).toMatchObject({ teamIds: [], includeAccountShares: true, executionMachineId: 'native-model-machine' });
+                    return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+                        resources: [], nextCursor: null, failures: [],
+                    }) };
+                }
                 if (path === resourcesRead.path.split('?')[0]) {
                     const data: unknown = request.data;
                     if (!data || typeof data !== 'object' || !('application' in data) || !('executionMachineId' in data)) throw new Error('Missing credential request body');

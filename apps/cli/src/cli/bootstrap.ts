@@ -7,7 +7,7 @@ import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
 import { hasAmbientCliApiTokenEnv } from '@/auth/cliApiTokenEnvironmentCore';
 import { readCliProcessArgs } from '@/cli/processArgs';
 import { maybeReexecToRuntime } from '@/cli/runtime/update/runtimeReexec';
-import { startServiceAhead } from '@/terminal/lent/lender';
+import { preloadTypedSession } from '@/terminal/lent/lender';
 import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { applyDaemonAutostartEnvForInvocation } from '@/daemon/daemonAutostartPolicy';
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
@@ -130,7 +130,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     });
     const runtimeContextParsed = parseRuntimeContextPrefixArgs(normalizedArgv);
     const localCandidateArgs = runtimeContextParsed.args;
-    startServiceAhead(localCandidateArgs);
+    preloadTypedSession(localCandidateArgs);
     const noAmbientApiToken = !hasAmbientCliApiTokenEnv(process.env);
     if (noAmbientApiToken && isDirectLocalDaemonStatusArgs(localCandidateArgs)) {
       if (localCandidateArgs.includes('--all')) {

@@ -536,7 +536,7 @@ export function readPeerMediationFeatureEnv(env: NodeJS.ProcessEnv): PeerMediati
   }
 
   return {
-    grantSigningKeys: [signing.capability, ...(signing.retainedCapabilities ?? [])],
+    grantSigningKeys: [...signing.trustRoots],
     substrateEnabled: true,
     observabilityEnabled,
   };

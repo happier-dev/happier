@@ -8,13 +8,14 @@ import type { AdmittedComposerDraftItems, ComposerDraftAppendContent } from '@/c
 import type { NewSessionDraftBotTemplateV1, NewSessionTeamModelSeed } from './newSessionDraftSeed';
 
 type SeedAndOpenNewSessionInput = Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0];
-export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId'> & Readonly<{
+export type SessionAuthoringPresentation = Pick<SeedAndOpenNewSessionInput, 'createDraftId' | 'instructionsDraft' | 'recordAssociation' | 'reviewHandover' | 'prefillPromptAsContext'> & Readonly<{
     /** How the surface opens the seeded draft; without it the ordinary New Session page opens. */
     navigateToNewSession?: SeedAndOpenNewSessionInput['navigateToNewSession'];
     /** The requesting surface can retire while Action admission waits. */
     isCurrent?: () => boolean;
     /** The template release this Bot draft is made from; its Send makes the Bot from it. */
     botTemplate?: NewSessionDraftBotTemplateV1;
+    workSuggestion?: NewSessionDraft['workSuggestion'];
     /** The draft is the source Session going on: to the person it is the same Session. */
     continuation?: Readonly<{ waiting?: NonNullable<NewSessionDraft['continuedSession']>['waiting'] }>;
 }>;
@@ -88,8 +89,13 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             ...(params.reuseDraftId === undefined ? {} : { reuseDraftId: params.reuseDraftId }),
             ...(params.presentation?.createDraftId ? { createDraftId: params.presentation.createDraftId } : {}),
             ...(params.presentation?.botTemplate ? { botTemplate: params.presentation.botTemplate } : {}),
+            ...(params.presentation?.workSuggestion ? { workSuggestion: params.presentation.workSuggestion } : {}),
+            ...(params.presentation?.reviewHandover ? { reviewHandover: params.presentation.reviewHandover } : {}),
+            ...(params.presentation?.recordAssociation ? { recordAssociation: params.presentation.recordAssociation } : {}),
             ...(params.configurationDraft ? { configurationDraft: params.configurationDraft } : {}),
             ...(params.teamModelSeed ? { teamModelSeed: params.teamModelSeed } : {}),
+            ...(params.presentation?.instructionsDraft ? { instructionsDraft: params.presentation.instructionsDraft } : {}),
+            ...(params.presentation?.prefillPromptAsContext ? { prefillPromptAsContext: true } : {}),
             ...(params.media ? { media: params.media } : {}),
             ...(params.browserTabAttachment ? { browserTabAttachment: params.browserTabAttachment } : {}),
             ...(params.pluginId ? { pluginId: params.pluginId } : {}),

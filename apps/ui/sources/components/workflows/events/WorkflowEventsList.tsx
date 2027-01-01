@@ -428,7 +428,7 @@ const WorkflowEventRow = React.memo(function WorkflowEventRow(
       {...(props.href ? { href: props.href } : {})}
       testID={`${props.testID}:row:${props.eventKey}`}
       surface={props.surface}
-      // A long subject would cut its verb off in a column ("NLDW3-5-36-33 · 9eee we…"): the row names the subject and
+      // A long subject would cut its verb off in a column ("NODE3-5-36-33 · 9eee we…"): the row names the subject and
       // its line leads with what happened ("went offline · 8:08 PM"), so both stay readable at every width.
       title={presentation.rowTitle?.subject ?? presentation.title}
       {...(presentation.rowTitle

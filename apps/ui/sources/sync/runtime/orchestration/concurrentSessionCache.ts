@@ -1,10 +1,12 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import { getHomeAccountChangeDemandedServerIds, subscribeHomeAccountChangeDemand, invalidateHomeAccountReadJoins, publishHomeAccountChange, publishHomeAccountChangeForRouting, publishHomeAccountChangeWake, publishSessionRecordHistorySocketUpdate, type HomeAccountChangeEvent } from './homeAccountChange';
-import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { EphemeralUpdateSchema, updateContainerAnswer } from '@happier-dev/protocol/updates';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { notifyScmDiffSummaryResultActivity } from '@/sync/ops/scmDiffSummary/resultActivity';
 import {
     TokenStorage,
@@ -158,6 +160,8 @@ import { placeSessionListRows } from '@/sync/domains/session/listing/sessionList
 import { invalidateSessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryInvalidation';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
 import { isAbortError } from '@/sync/http/abortError';
+
+const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 type ConcurrentTarget = Readonly<{
     id: string;
@@ -1704,7 +1708,7 @@ async function connectManagedServer(
                     if (!isManagedServerActive(entry) || entry.socket !== socket) return;
                     accountEncryptionObservation?.update(raw);
                     const accountUpdate = isAccountChangeUpdate(raw);
-                    const parsedAccountUpdate = accountUpdate ? UpdateContainerSchema.safeParse(raw) : null;
+                    const parsedAccountUpdate = accountUpdate ? updateContainerAnswer.safeParse(raw) : null;
                     let accountEvent: HomeAccountChangeEvent | undefined;
                     if (accountUpdate) {
                         if (parsedAccountUpdate?.success && (parsedAccountUpdate.data.body.t === 'account-change'
@@ -1732,7 +1736,7 @@ async function connectManagedServer(
                         return;
                     }
                     if (impact === 'message') {
-                        const update = UpdateContainerSchema.safeParse(raw);
+                        const update = updateContainerAnswer.safeParse(raw);
                         if (update.success && (update.data.body.t === 'new-message' || update.data.body.t === 'message-updated')) {
                             if (ingressAccountId) publishSessionRecordHistorySocketUpdate(entry.id, ingressAccountId, update.data.body);
                             fireAndForget(captureSessionRealtimeScope().then(scope => getSyncSingleton().consumeSessionRealtimeUpdateForHome({
@@ -1763,7 +1767,7 @@ async function connectManagedServer(
                         return;
                     }
                     if (impact === 'machines' && !entry.machineInventoryDemanded) return;
-                    const update = parsedAccountUpdate ?? UpdateContainerSchema.safeParse(raw);
+                    const update = parsedAccountUpdate ?? updateContainerAnswer.safeParse(raw);
                     if (ingressAccountId && update.success) {
                         publishSessionRecordHistorySocketUpdate(entry.id, ingressAccountId, update.data.body);
                     }
@@ -1890,7 +1894,7 @@ async function connectManagedServer(
                 });
                 socket.on('ephemeral', (raw: unknown) => {
                     if (!isManagedServerActive(entry) || entry.socket !== socket) return;
-                    const usage = EphemeralUpdateSchema.safeParse(raw);
+                    const usage = ephemeralReader.safeParse(raw);
                     if (usage.success && usage.data.type === 'local-service-public-preview-changed' && ingressAccountId) {
                         notifyLocalServicePublicPreviewChange({ serverId: entry.id, accountId: ingressAccountId, change: usage.data });
                         return;
@@ -1927,6 +1931,10 @@ async function connectManagedServer(
                     }
                     if (usage.success && usage.data.type === 'machine-work-summary-changed') {
                         publishMachineWorkSummaryChanged(entry.id, usage.data.machineId);
+                        return;
+                    }
+                    if (usage.success && usage.data.type === EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1) {
+                        notifyExecutionRunActivityFromUpdate(entry.id, raw);
                         return;
                     }
                     if (!entry.snapshotDemanded) return;

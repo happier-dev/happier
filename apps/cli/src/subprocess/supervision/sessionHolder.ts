@@ -29,6 +29,8 @@ import { PROCESS_TERMINATION_GRACE_MS } from './terminationPolicy';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
 import { PROCESS_OWNER_ENV_KEY, parseProcessOwnerTag } from '@/processes/ownerTag';
+import { captureProcessBirthWitness, inspectProcessBirthWitness, ProcessBirthWitnessSchema } from '@/daemon/processIdentity';
+import { z } from 'zod/mini';
 import { createWindowsJobCustodyName, parseProcessCustodyHandshakeLine, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
 import { setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
@@ -268,10 +270,40 @@ export type SessionHolderHello = Readonly<{ protocol: number; holderPid: number;
 
 /**
  * `primary`: the Session's own Agent, the only one the daemon spares when a
- * runner crashes and the respawned runner adopts. Other held Agents (execution
- * runs, probes) keep today's lifetime: they end with their runner.
+ * runner crashes and the respawned runner adopts. Run recovery releases its
+ * own held Agents before opening their conversations again.
  */
 export type SessionHolderRole = 'primary' | 'auxiliary';
+
+export const HeldExecutionRunAgentSchema = z.strictObject({
+    socketPath: z.string().check(z.minLength(1)),
+    holder: ProcessBirthWitnessSchema,
+    agent: ProcessBirthWitnessSchema,
+});
+export type HeldExecutionRunAgent = z.infer<typeof HeldExecutionRunAgentSchema>;
+
+/** The native Run launcher supplies custody for this exact holder child. */
+export async function captureHeldExecutionRunAgent(child: SessionHolderChild): Promise<HeldExecutionRunAgent | null> {
+    await child.attached;
+    const { holderPid, pid, socketPath } = child;
+    if (child.target || child.role !== 'auxiliary' || child.hasExitedAgent || holderPid === undefined || pid === undefined) return null;
+    const [holder, agent] = await Promise.all([captureProcessBirthWitness(holderPid), captureProcessBirthWitness(pid)]);
+    if (!holder || !agent || child.hasExitedAgent) return null;
+    return { socketPath, holder, agent };
+}
+
+/** Release only the exact local hold saved by the Run's previous owner. */
+export async function releaseHeldExecutionRunAgent(held: HeldExecutionRunAgent): Promise<boolean> {
+    const [holder, agent] = await Promise.all([
+        inspectProcessBirthWitness(held.holder), inspectProcessBirthWitness(held.agent),
+    ]);
+    if (holder.status === 'absent' || holder.status === 'reused' || agent.status === 'absent' || agent.status === 'reused') return true;
+    if (holder.status !== 'same' || agent.status !== 'same') {
+        logger.warn('[SessionHolder] Held Run Agent identity could not be established');
+        return false;
+    }
+    return await stopLocalSessionHolderAgent({ socketPath: held.socketPath, holderPid: held.holder.pid, agentPid: held.agent.pid });
+}
 
 /** Single-use hand-off from the daemon to a respawned runner: the held primary Agent to adopt. */
 export const SESSION_HOLDER_ADOPT_ENV_KEY = 'HAPPIER_SESSION_HOLDER_ADOPT_V1';
@@ -1715,18 +1747,18 @@ export async function stopDetachedLocalSessionHolder(held: SessionHeldAgentV1): 
     await stopLocalSessionHolderAgent(held);
 }
 
-async function stopLocalSessionHolderAgent(input: Readonly<{ socketPath: string; holderPid?: number; agentPid?: number }>): Promise<void> {
+async function stopLocalSessionHolderAgent(input: Readonly<{ socketPath: string; holderPid?: number; agentPid?: number }>): Promise<boolean> {
     // The address comes from a hand-off or a record: attach only where this Machine places holder sockets.
     if (!isSessionHolderSocketPath(input.socketPath)) {
         logger.warn('[SessionHolder] Agent holder address outside its placement left untouched');
-        return;
+        return false;
     }
-    if (input.holderPid !== undefined && !isPidPresent(input.holderPid)) return;
+    if (input.holderPid !== undefined && !isPidPresent(input.holderPid)) return true;
     const held = await attachSessionHolderChild(input.socketPath, 'primary', input).catch((error: NodeJS.ErrnoException) => {
         logger.warn('[SessionHolder] Agent holder unreachable for its release', { code: error.code ?? 'unknown' });
         return null;
     });
-    if (!held) return;
+    if (!held) return false;
     try {
         const drained = new Promise<boolean>(resolve => {
             held.once('close', () => resolve(true));
@@ -1737,9 +1769,17 @@ async function stopLocalSessionHolderAgent(input: Readonly<{ socketPath: string;
         held.stdout?.resume();
         held.stderr?.resume();
         held.resumeDelivery();
-        held.kill('SIGKILL');
-        if (await drained) return; // The child ends its channel after writing final credit.
+        if (!held.hasExitedAgent) {
+            const reply = await held.request({ op: 'signal', signal: 'KILL' });
+            if (reply.ok !== true && !held.hasExitedAgent) {
+                logger.warn('[SessionHolder] Agent holder could not stop its Agent');
+                held.detach();
+                return false;
+            }
+        }
+        if (await drained) return true; // The child ends its channel after writing final credit.
         logger.warn('[SessionHolder] Agent holder disconnected before its streams closed');
+        return false;
     } catch (error) {
         held.detach();
         throw error;

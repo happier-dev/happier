@@ -121,6 +121,19 @@ const SERVER_SENTRY_PRELOAD_INTEGRATIONS = [
     "Redis",
 ] as const;
 
+/** The packages those integrations wrap when they are imported. A package that is to be traced newly is added here. */
+const SERVER_SENTRY_INSTRUMENTED_PACKAGES = [
+    "fastify",
+    "pg",
+    "pg-pool",
+    "mysql",
+    "mysql2",
+    "ioredis",
+    "redis",
+    "@redis/client",
+    "@node-redis/client",
+];
+
 const SERVER_SENTRY_ALL_PRELOADED_INSTRUMENTATION_NAMES = [
     "Fastify",
     "Fastify.v3",
@@ -192,8 +205,32 @@ function disablePreloadedSentryInstrumentations(mode: "all" | "tracing-only"): v
     }
 }
 
+/**
+ * Sentry puts its import hook on a second thread, and every file the Home loads afterwards waits for that thread: 9 of
+ * the 34 seconds a start from source took. The library it uses can run the same hook in this thread.
+ */
+function registerSentryImportHook(): void {
+    // Sentry's own mark that the hook is there. Without it, it adds the second thread.
+    const global = globalThis as typeof globalThis & { _sentryEsmLoaderHookRegistered?: boolean };
+    if (global._sentryEsmLoaderHookRegistered || isBunRuntime()) return;
+    try {
+        // Sentry's copy of the library: the packages to wrap are registered there.
+        const requireFromSentry = createRequire(createRequire(import.meta.url).resolve("@sentry/node"));
+        const hooks: {
+            register: (options: { include: string[] }) => void;
+            supportsSyncHooks: () => boolean;
+        } = requireFromSentry("import-in-the-middle/register-hooks.mjs");
+        if (!hooks.supportsSyncHooks()) return;
+        hooks.register({ include: SERVER_SENTRY_INSTRUMENTED_PACKAGES });
+        global._sentryEsmLoaderHookRegistered = true;
+    } catch {
+        // Sentry registers its own.
+    }
+}
+
 /** Instrument runtime dependencies before import without fixing the client to deployment-only config. */
 export function prepareServerSentryInstrumentation(): void {
+    registerSentryImportHook();
     Sentry.preloadOpenTelemetry({
         integrations: [...SERVER_SENTRY_PRELOAD_INTEGRATIONS],
     });

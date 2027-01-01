@@ -63,15 +63,19 @@ function setEvent(policy: Extract<FollowPolicyV1, { preset: 'custom' }>, event: 
 /** A fresh Workflow step reports its urgent events to the origin; the Run reports its own outcome. */
 export function narrowWorkflowStepFollowPolicyV1(policy: FollowPolicyV1): FollowPolicyV1 {
   if (policy.preset === 'quiet') return policy;
-  const { update_posted: _report, finished: _success, ...events } = customPolicy(policy).events;
+  if (policy.preset !== 'custom') return { ...policy, suppressRoutineStepReports: true };
+  const { update_posted: _report, finished: _success, ...events } = policy.events;
   return { preset: 'custom', events };
 }
 
 /** Immutable form edit; persistence and delivery continue through the existing owners. */
 export function editFollowPolicyV1(policy: FollowPolicyV1, edit: FollowPolicyEditorEditV1): FollowPolicyV1 {
   const value = FollowPolicyV1Schema.parse(policy);
-  if (edit.kind === 'preset') return edit.preset === 'custom' ? customPolicy(value)
-    : { preset: edit.preset, voice: projectFollowPolicyEditorV1(value).voice };
+  if (edit.kind === 'preset') {
+    if (edit.preset === value.preset) return value;
+    return edit.preset === 'custom' ? customPolicy(value)
+      : { preset: edit.preset, voice: projectFollowPolicyEditorV1(value).voice };
+  }
   if (edit.kind === 'voice' && value.preset !== 'custom') return { ...value, voice: edit.enabled };
   const custom = customPolicy(value);
   if (edit.kind === 'voice') {

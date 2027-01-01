@@ -116,6 +116,7 @@ describe('snapshotMasking crash resistance, cost contract, and privacy semantics
         const values = [hugeSecret, 'ASK', 'MASK', ...distinctSecrets].sort();
         const mask = snapshotTextMasker({
             hasSensitiveFields: true,
+            hasSensitiveScreenshotContent: true,
             values,
             sensitiveBackendNodeIds: new Set(),
             editableBackendNodeIds: new Map(),

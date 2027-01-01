@@ -3,13 +3,14 @@ import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '../../browser/context/v1.js';
 
+import { PageEditorDraftPromptContextV1Schema } from '../../deployments/deploymentVersionsV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { readSessionInputForgeEvidenceAttachmentV1, SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunCompletionV1Schema } from '../../execution/runs/completionInputV1.js';
 import { DiscussionSelectionSourceV1Schema } from '../../discussions/references.js';
-import { ReviewCommentsV1Schema, type ReviewCommentsV1 } from '../../messages/structured/reviewCommentsV1.js';
-import { SessionAttachmentHandleV1Schema, type SessionAttachmentHandleV1 } from '../../transfers/sessions/sessionAttachmentHandleV1.js';
+import { ReviewCommentsV1Schema } from '../../messages/structured/reviewCommentsV1.js';
+import { SessionAttachmentHandleV1Schema } from '../../transfers/sessions/sessionAttachmentHandleV1.js';
 import { MAX_INTERACTION_TRANSIENT_JSON_BYTES_V1 } from '../../plugins/interactions/transientV1.js';
 import { resolveSkillCatalogOriginV1 } from '../catalog/skills.js';
 import {
@@ -391,6 +392,7 @@ const HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => z.looseObject({
   /** A detached Workflow input must reopen this many admitted Artifact images before dispatch. */
   workflowImageInputCount: z.optional(z.number().check(z.int(), z.positive())),
   browserContext: z.optional(BrowserContextMessagePayloadV1Schema),
+  pageEditorDraft: z.optional(PageEditorDraftPromptContextV1Schema),
   composerAttachments: z.optional(z.array(ComposerAttachmentInputV1Schema).check(z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1))),
   executionRunCompletion: z.optional(ExecutionRunCompletionV1Schema),
   discussionSelectionSourceV1: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })),
@@ -416,13 +418,14 @@ export const RawIngressStructuredInputV1Schema = lazyZodSchema(() => z.extend(z.
     reviewComments: z.optional(ReviewCommentsV1Schema),
     sessionAttachments: z.optional(z.array(SessionAttachmentHandleV1Schema)),
   }).check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
-export type RawIngressStructuredInputV1 = Readonly<
-  Omit<HappierStructuredInputV1, 'composerAttachments'> & Readonly<{
-    composerAttachments?: readonly ComposerAttachmentDraftV1[];
-    reviewComments?: ReviewCommentsV1;
-    sessionAttachments?: readonly SessionAttachmentHandleV1[];
-  }>
->;
+type ParsedRawIngressStructuredInputV1 = z.infer<typeof RawIngressStructuredInputV1Schema>;
+export type RawIngressStructuredInputV1 = {
+  readonly [Key in keyof ParsedRawIngressStructuredInputV1]: Key extends 'composerAttachments'
+    ? readonly ComposerAttachmentDraftV1[] | undefined
+    : Key extends 'sessionAttachments'
+      ? Readonly<ParsedRawIngressStructuredInputV1[Key]>
+      : ParsedRawIngressStructuredInputV1[Key];
+};
 
 function rejectPersistedDispatchAttachments(value: unknown, context: z.core.$RefinementCtx): void {
   if (Object.hasOwn(value as object, 'resolvedComposerAttachments')) {
@@ -515,6 +518,7 @@ export type StructuredInputDispatchContextV1 = Readonly<{
   structuredInput: AgentDispatchStructuredInputV1 | null | undefined;
   promptContext: Readonly<{
     browserContext?: HappierStructuredInputV1['browserContext'];
+    pageEditorDraft?: HappierStructuredInputV1['pageEditorDraft'];
     references: SessionInputReferencesV1;
   }>;
 }>;

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -24,10 +26,9 @@ import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/j
 import { SkillReadInputV1Schema, SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';
 import { encodeSkillRevisionV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import { bindContextualActionToolInput } from '@/agent/tools/happierTools/actionToolContext';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
@@ -96,7 +97,7 @@ describe('CLI skills.read real dependencies', () => {
       attribution: { accountId: 'requester', serverId: 'home', machineId: 'reader-machine', installationId: 'installation' },
       serverHttpBaseUrl: 'https://home.example.test', isCurrent: async () => true } });
     if (!authorization) throw new Error('The requester was not admitted');
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
       externalActionTarget: target, externalActionExecutionAuthorization: authorization,
       expectedSessionAddress: { serverId: 'home', sessionId }, actionRequestId: envelope.requestId,
@@ -163,7 +164,7 @@ describe('CLI skills.read real dependencies', () => {
     });
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
     runWithServerHttpBaseUrl('https://home.example.test', () => setActiveAccountSettingsSnapshot({ source: 'network',
-      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings: accountSettingsParse({}), rawSettings: {},
+      scopeKey: resolveAccountSettingsScopeKey({ token }), settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: 1 }));
     const recorded: unknown[] = [];
     const daemon = createServer(async (request, response) => {

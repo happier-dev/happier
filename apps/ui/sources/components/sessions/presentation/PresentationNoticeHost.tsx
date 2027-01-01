@@ -28,6 +28,7 @@ import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { useOpenMenuRects, type OpenMenuRect } from '@/components/ui/overlays/openMenuRects';
 import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 import {
     useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerChromeHeight,
@@ -161,9 +162,11 @@ function PositionedNoticeStack(props: StackProps) {
     const safeArea = useChromeSafeAreaInsets();
     const web = Platform.OS === 'web';
     const desktopPane = web && column.present ? pane : null;
-    // A notice docks at the bottom of the window in every case, so it never covers a page's identity or a dialog's title
-    // and Close, and it floats above every dialog so an Undo or an error stays reachable. It stands above whatever already
-    // owns that edge and carries actions: a phone sheet's or fullscreen page's footer, the session composer, the tab bar.
+    // A notice docks at the bottom of the window in every case, so it never covers a page's identity, and it floats above
+    // every dialog so an Undo or an error stays reachable. It stands above whatever already owns that edge and carries
+    // actions: a phone sheet's or fullscreen page's footer, the session composer, the tab bar. Behind a dialog or a
+    // sheet nobody can use the page's composer or tab bar, so those don't lift the notice over what is being read.
+    const dialogInFront = React.useContext(VisibleModalIdContext) !== null;
     const footerExtent = useBottomFooterExtent();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
@@ -202,7 +205,9 @@ function PositionedNoticeStack(props: StackProps) {
     const chromeBottom = resolveVoicePresenceContentBottom({ safeAreaBottom: safeArea.bottom, bottomChromeHeight,
         composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
     // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
-    const chromeDockBottom = Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12);
+    const chromeDockBottom = Math.max(safeArea.bottom + theme.space.s24,
+        Math.max(footerExtent, dialogInFront ? keyboardHeight : chromeBottom) + theme.space.s12);
+    const pageRects = dialogInFront ? [] : composerRects;
     const stackLeft = (sheetBounds && desktopPane ? sheetBounds.left : safeArea.left) + horizontalGutter;
     const stackRight = sheetBounds && desktopPane ? sheetBounds.left + sheetBounds.width - horizontalGutter
         : windowWidth - safeArea.right - horizontalGutter;
@@ -212,10 +217,12 @@ function PositionedNoticeStack(props: StackProps) {
         .reduce((bottom, rect) => windowHeight - rect.y - rect.height < bottom + stackHeight && windowHeight - rect.y + theme.space.s12 > bottom
             ? windowHeight - rect.y + theme.space.s12 : bottom, chromeDockBottom);
     const menusHere = menuRects.filter((rect) => rect.x < stackRight && rect.x + rect.width > stackLeft);
+    // A dialog that leaves no room for the notice beside it keeps its actions clear.
+    const actionsHere = menusHere.flatMap((rect) => rect.dialogActions === undefined ? [rect] : rect.dialogActions ?? []);
     const fits = (bottom: number) => bottom + stackHeight + safeArea.top <= windowHeight;
     // On a phone a card's menu can reach the top of the window: the notice then stands under the menu, over the card
     // nobody can use while the menu is open. A menu as tall as the window leaves no room at all, and is covered.
-    const dockBottom = [clear([...composerRects, ...menusHere]), clear(menusHere)].find(fits) ?? clear(composerRects);
+    const dockBottom = [clear([...pageRects, ...menusHere]), clear(menusHere), clear(actionsHere)].find(fits) ?? clear(pageRects);
     const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {

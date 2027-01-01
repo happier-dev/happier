@@ -1,14 +1,14 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useSetting } from '@/sync/domains/state/storage';
-import { isNewSessionModalRoute } from '@/components/sessions/new/navigation/newSessionPresentation';
+import { isWorkspacePageOverlayRoute } from '@/components/appShell/workspace/workspacePageOverlayRoutes';
 import { ROOT_STACK_ANCHOR } from '@/components/navigation/root/rootStackAnchor';
 import { UNIVERSAL_SEARCH_ROUTE } from '@/components/appShell/search/universalSearchRoutePresentation';
 
 /**
  * Canonical owner of "which route is a surface anchored to".
  *
- * Overlay routes (the New Session modal, the external/direct browse sheets, the zen modals, native Search, and their sub-routes)
+ * Overlay routes (the New Session modal, a link's question on the web, the external/direct browse sheets, the zen modals, native Search, and their sub-routes)
  * are presented *over* the current screen rather than replacing it: on web expo-router's modal stack
  * filters them out of the state handed to the stack view and renders them as a scaled drawer
  * overlay, so the previous screen stays mounted **and visible**; on native they are
@@ -38,11 +38,11 @@ export function normalizeSurfaceRoutePathname(pathname: string | null | undefine
     return trimmed || '/';
 }
 
-type NewSessionMode = Parameters<typeof isNewSessionModalRoute>[0]['mode'];
+type NewSessionMode = Parameters<typeof isWorkspacePageOverlayRoute>[0]['mode'];
 
 export function isOverlaySurfaceRoutePathname(pathname: string | null | undefined, mode?: NewSessionMode): boolean {
     const routePathname = normalizeSurfaceRoutePathname(pathname);
-    return isNewSessionModalRoute({ pathname: routePathname, mode, platformOs: Platform.OS }) || OVERLAY_ROUTE_PATHNAMES.some(
+    return isWorkspacePageOverlayRoute({ pathname: routePathname, mode, platformOs: Platform.OS }) || OVERLAY_ROUTE_PATHNAMES.some(
         (overlayPathname) => routePathname === overlayPathname || routePathname.startsWith(`${overlayPathname}/`),
     );
 }

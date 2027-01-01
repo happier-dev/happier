@@ -4,6 +4,7 @@ import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/ac
 
 import type { MemorySettingsV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
+import { AccountKvJsonTransportError } from '@/api/client/accountKvJsonTransport';
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
 import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -79,30 +80,36 @@ export async function readMemorySessionLocality(params: MemoryLocalityInput): Pr
 
 export async function readMemorySessionOwnerFacts(params: MemoryLocalityInput) {
   if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return { local: false } as const;
-  if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
-    const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
-      accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
-    if (!owner) return null;
-    if (!isLocalOwner(owner, params.machineId)) return { local: false } as const;
-    const rollbackRanges = owner.history?.sessionRollbackRangesV1?.ranges ?? [];
-    try {
-      const mode = resolveSessionStoredContentEncryptionMode(params.session, false, {
-        credentials: params.credentials,
-        openedSealedOwnerMetadata: params.session.ownerMetadata?.t === 'encrypted' ? owner : undefined,
-      });
-      return { local: true, mode, rollbackRanges } as const;
-    } catch (error) {
-      if (error instanceof AccountModeDowngradeUnverifiedError) return { local: true, mode: null, rollbackRanges } as const;
-      throw error;
+  try {
+    if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+      const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
+        accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
+      if (!owner) return null;
+      if (!isLocalOwner(owner, params.machineId)) return { local: false } as const;
+      const rollbackRanges = owner.history?.sessionRollbackRangesV1?.ranges ?? [];
+      try {
+        const mode = resolveSessionStoredContentEncryptionMode(params.session, false, {
+          credentials: params.credentials,
+          openedSealedOwnerMetadata: params.session.ownerMetadata?.t === 'encrypted' ? owner : undefined,
+        });
+        return { local: true, mode, rollbackRanges } as const;
+      } catch (error) {
+        if (error instanceof AccountModeDowngradeUnverifiedError) return { local: true, mode: null, rollbackRanges } as const;
+        throw error;
+      }
     }
+    const { ownerMetadata: metadata, crypto } = await openSessionForRead({ credentials: params.credentials,
+      accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
+    const machineId = readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId;
+    if (machineId == null && metadata === null) return null;
+    return machineId === params.machineId
+      ? { local: true, mode: crypto?.mode ?? null, rollbackRanges: readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [] } as const
+      : { local: false } as const;
+  } catch (error) {
+    // Keep locality undecided while the Home cannot supply retained history.
+    if (error instanceof AccountKvJsonTransportError && error.code === 'account_kv_unavailable') return null;
+    throw error;
   }
-  const { ownerMetadata: metadata, crypto } = await openSessionForRead({ credentials: params.credentials,
-    accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
-  const machineId = readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId;
-  if (machineId == null && metadata === null) return null;
-  return machineId === params.machineId
-    ? { local: true, mode: crypto?.mode ?? null, rollbackRanges: readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [] } as const
-    : { local: false } as const;
 }
 
 export function createMemorySessionLocalityReader(params: Readonly<{
@@ -173,7 +180,7 @@ export function createMemorySessionLocalityReader(params: Readonly<{
       const current = readCurrentMemorySessionLocality(input);
       if (current !== null) return remember(current);
       if (accountEncryptionMode === 'e2ee' && readSessionAccessProjectionRoleV1(session) === 'owner' && params.readRetainedLocality) {
-        return params.readRetainedLocality(session, accountEncryptionMode, signal);
+        return params.readRetainedLocality(session, accountEncryptionMode, signal).then(local => local === null ? null : remember(local));
       }
       return remember(false);
     },
@@ -223,7 +230,7 @@ export type MemoryInventoryRefresh = Readonly<{
   mode: 'snapshot' | 'append';
   sessionIds: readonly string[];
   allowInitialBackfillSessionIds: readonly string[];
-  observedSeqBySessionId: ReadonlyMap<string, number>;
+  observedSeqBySessionId: ReadonlyMap<string, number | undefined>;
   state: MemoryInventoryState;
 }>;
 
@@ -243,9 +250,9 @@ function readSessionId(row: RawSessionListRow): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
-function readObservedSeq(row: RawSessionListRow): number {
+function readObservedSeq(row: RawSessionListRow): number | undefined {
   const raw = (row as { seq?: unknown }).seq;
-  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.trunc(raw)) : 0;
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
 }
 
 function readCreatedAtMs(row: RawSessionListRow): number {
@@ -270,7 +277,7 @@ function readMeaningfulActivityAtMs(row: RawSessionListRow): number {
 
 export type MemoryInventorySessionEligibility = Readonly<{
   sessionId: string;
-  observedSeq: number;
+  observedSeq: number | undefined;
   allowInitialBackfill: boolean;
 }>;
 
@@ -334,7 +341,7 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
 
   const sessionIds: string[] = [];
   const allowInitialBackfillSessionIds: string[] = [];
-  const observedSeqBySessionId = new Map<string, number>();
+  const observedSeqBySessionId = new Map<string, number | undefined>();
   const emitted = new Set<string>();
   const nextState: Record<MemoryInventoryScope, MemoryInventoryScopeCursorV1> = {
     active: params.state.active,

@@ -89,6 +89,17 @@ describe('W84 UI automation reads and Discussion invitation cost contracts', () 
         });
         const text = mentions.map((m) => m.tokenText).join(' ');
 
+        const participants = Array.from({ length: slotCount }, (_, index) => ({
+            participant: { kind: 'model', participantSlotId: `slot-${index}` },
+            launch: {
+                executionTarget: { serverId: 'srv-1', machineId: 'machine-1' },
+                directory: { kind: 'path', path: '/workspace' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            },
+            answerPolicy: 'when_addressed',
+            sessionId: null,
+            createdAt: index,
+        } as const));
         let inviteActive = 0;
         let invitePeak = 0;
         const invitedSlots: string[] = [];
@@ -100,18 +111,7 @@ describe('W84 UI automation reads and Discussion invitation cost contracts', () 
                 scope: { serverId: 'srv-1', accountId: 'acct-1' },
                 participants: vi.fn(async () => ({
                     kind: 'succeeded' as const,
-                    value: {
-                        participants: Array.from({ length: slotCount }, (_, i) => ({
-                            participant: { kind: 'model' as const, participantSlotId: `slot-${i}` },
-                            launch: {
-                                executionTarget: { serverId: 'srv-1', machineId: 'machine-1' },
-                                directory: { kind: 'path', path: '/workspace' },
-                                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                            },
-                            answerPolicy: 'mention',
-                            sessionId: null,
-                        })),
-                    },
+                    value: { participants },
                 })),
             } as never,
             inviteExecutable: vi.fn(async (_target: unknown, opts: { participantSlotId: string }) => {
@@ -132,7 +132,10 @@ describe('W84 UI automation reads and Discussion invitation cost contracts', () 
             }) as never,
         });
 
-        expect(result.kind).toBe('ready');
+        expect(result).toMatchObject({
+            kind: 'ready',
+            sessions: new Map(participants.map(({ participant: { participantSlotId: slot } }) => [slot, `sess-${slot}`])),
+        });
         expect(invitedSlots).toEqual(['slot-0', 'slot-1', 'slot-2', 'slot-3', 'slot-4']);
         expect(invitePeak).toBe(1);
     });

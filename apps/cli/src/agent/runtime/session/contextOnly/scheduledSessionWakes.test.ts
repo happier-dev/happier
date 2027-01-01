@@ -1,10 +1,16 @@
+import '../../../../../../ui/sources/dev/vitestSetup';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+  projectSettledSessionInputMeta, SESSION_MESSAGE_PROVENANCE_META_KEY, settleSessionInputRequestV1, type SessionInputAdmissionResultV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { prepareUserTextMessageBody } from '../../../../../../ui/sources/components/sessions/transcript/messageDisplayText';
 import { createScheduledSessionWakes } from './scheduledSessionWakes';
 
 let homeDir: string;
@@ -35,6 +41,35 @@ function openWakes(sessionId = 'calling-session', connection = testConnection(),
   return createScheduledSessionWakes({ homeDir, deviceKeyFile: join(homeDir, 'device-key.json'),
     home: 'testing-home', accountId: 'owner-account', sessionId, connection, onError: vi.fn(), onRefusal });
 }
+
+it('shows a scheduled wake reason after the host admits the delivered line', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const accountId = 'owner-account';
+  const wakes = openWakes(sessionId);
+  const reason = 'Checking the migration path';
+  await wakes.control({ actionId: 'session.wake.schedule', sessionId, requestId: 'wake-1',
+    input: { inMinutes: 1, reason } });
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+
+  const delivered: Array<Parameters<Parameters<typeof wakes.flushDue>[0]>[0]> = [];
+  await wakes.flushDue(async input => {
+    delivered.push(input);
+    return { status: 'accepted', localId: input.localId };
+  }, new AbortController().signal);
+  expect(delivered).toHaveLength(1);
+  const { localId, text, inputAdmission: { request, provenance } } = delivered[0]!;
+  const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+  const authority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+  const meta = projectSettledSessionInputMeta({
+    meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance }, request, authority, inputAdmissionReceipt,
+  });
+  const normalized = normalizeRawMessage('committed-wake', localId, 1, { role: 'user', content: { type: 'text', text }, meta });
+  if (!normalized) throw new Error('Expected the admitted wake to normalize');
+  const [message] = reducer(createReducer(), [normalized]).messages;
+  if (message?.kind !== 'user-text') throw new Error('Expected a committed user message');
+  expect(prepareUserTextMessageBody(message, { ownerAccountId: accountId }).text).toContain(reason);
+});
 
 it('keeps the same due batch and exact Session across a restart after ambiguous admission', async () => {
   vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));

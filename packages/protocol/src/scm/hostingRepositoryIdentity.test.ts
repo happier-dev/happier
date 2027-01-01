@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import {
   buildScmHostingPullRequestWebUrl,
+  matchScmHostingPullRequestWebUrl,
   normalizeScmHostingRepositoryIdentity,
   readScmHostingRepositoryIdentity,
   sameScmHostingRepositoryIdentity,
@@ -206,5 +207,36 @@ describe('sameScmHostingRepositoryIdentity', () => {
 
   it('never matches an absent identity with itself', () => {
     expect(sameScmHostingRepositoryIdentity(null, null)).toBe(false);
+  });
+});
+
+describe('matchScmHostingPullRequestWebUrl', () => {
+  it.each([
+    ['github', 'acme/app', 'https://github.com/Acme/App/pull/42'],
+    ['gitlab', 'https://gitlab.example:9531/Group/acme/team/app', 'https://gitlab.example:9531/Group/acme/team/app/-/merge_requests/42'],
+    ['gitlab', 'https://gitlab.example/Team%20Forge/acme/app', 'https://gitlab.example/Team%20Forge/acme/app/-/merge_requests/42'],
+    ['bitbucket', 'acme/app', 'https://bitbucket.org/acme/app/pull-requests/42'],
+    ['azure-devops', 'AcmeOrg/Team Space/Api%20', 'https://dev.azure.com/AcmeOrg/Team%20Space/_git/Api%2520/pullrequest/42'],
+    ['azure-devops', 'Collection/Team Space/Api', 'https://server.example/tfs/Collection/Team%20Space/_git/Api/pullrequest/42'],
+    ['azure-devops', 'acme/Api/Api', 'https://acme.visualstudio.com/_git/Api/pullrequest/42'],
+  ])('reads the %s locator in %s', (providerId, repository, url) => {
+    const locator = { providerId, repository, number: 42 };
+    expect(matchScmHostingPullRequestWebUrl(locator, `${url}?view=1#detail`)).toBe(true);
+    expect(matchScmHostingPullRequestWebUrl({ ...locator, number: 43 }, url)).toBe(false);
+    expect(matchScmHostingPullRequestWebUrl({ ...locator, repository: `${repository}-other` }, url)).toBe(false);
+  });
+
+  it('distinguishes GitLab deployment and forge kind at the same pull request number', () => {
+    const locator = { providerId: 'gitlab', repository: 'https://first.example/acme/app', number: 42 };
+    expect(matchScmHostingPullRequestWebUrl(locator, 'https://second.example/acme/app/-/merge_requests/42')).toBe(false);
+    expect(matchScmHostingPullRequestWebUrl(locator, 'https://first.example/acme/app/pull/42')).toBe(false);
+    expect(matchScmHostingPullRequestWebUrl(locator, 'https://first.example/Acme/App/-/merge_requests/42')).toBeNull();
+  });
+
+  it('leaves unrecognized URLs and providers undecided', () => {
+    const locator = { providerId: 'github', repository: 'acme/app', number: 42 };
+    expect(matchScmHostingPullRequestWebUrl(locator, 'https://forge.example/acme/app/changes/42')).toBeNull();
+    expect(matchScmHostingPullRequestWebUrl(locator, 'https://github.com/acme/a%2Fpp/pull/42')).toBeNull();
+    expect(matchScmHostingPullRequestWebUrl({ ...locator, providerId: 'custom' }, 'https://github.com/acme/app/pull/42')).toBeNull();
   });
 });

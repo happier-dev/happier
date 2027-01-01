@@ -73,7 +73,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) => {
         if (key === 'workflows.start.minimumItems' && params) return `${params.name} (at least ${params.count})`;
-        return (key.startsWith('machineRequester.') || key === 'workflows.start.addToStart') && params
+        return (key.startsWith('machineRequester.') || key === 'workflows.start.addToStart' || key === 'workflows.start.codeStepTools') && params
             ? `${key}:${JSON.stringify(params)}` : key;
     } });
 });
@@ -338,6 +338,82 @@ describe('workflow composer admission', () => {
     });
 
     it.each([
+        { on: 'a shared computer with Full access', owner: 'machine-owner', accessClass: 'full' as const },
+        { on: 'a shared computer with Restricted access', owner: 'machine-owner', accessClass: 'restricted' as const },
+        { on: 'my own computer', owner: 'account-a', accessClass: undefined },
+    ])('keeps whose computer it is and where the sign-in goes beside the fixed button of Run again, said once, on $on', async ({ owner, accessClass }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const machine = createMachineFixture({ ...(accessClass ? { accessClass } : {}), access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: owner, displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+            ...(accessClass ? { effectiveAccessClass: accessClass } : {}),
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        const reuseReview: NonNullable<React.ComponentProps<typeof WorkflowRunComposer>['reuseReview']> = {
+            choice: 'repeat', onChangeChoice: () => {}, repeatAvailable: true, acceptedInputs: {},
+            acceptedAudience: { visibleTeamId: null, teamLabel: null, discussion: undefined, sessionIds: [] }, changedSessionIds: () => [],
+            effects: [], runId: 'ada793c2-d4ee-4ee9-8938-d4619c526ee0', ranAt: null, artifactReplacements: {}, onReplaceArtifacts: () => {},
+            replacementsRefusal: null, fileInputNames: () => [], omittedBlocks: [], privateStart: { kind: 'unavailable', reason: 'invalid_definition' },
+        };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
+        function Window() {
+            const [foot, setFoot] = React.useState<React.ReactNode>(null);
+            // As in the modal, drawing the foot doesn't render the review again.
+            const review = React.useMemo(() => <WorkflowRunComposer reuseReview={reuseReview}
+                reviewWindow={{ onClose: () => {}, setChrome: chrome => setFoot((chrome as { footer: React.ReactNode }).footer) }}
+                workflowName="Shop report" machineId={machine.id} serverId={appliedHome.serverId} definition={definition}
+                inputs={definition.inputs} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />, []);
+            return <>
+                {review}
+                <View testID="fixed-foot">{foot}</View>
+            </>;
+        }
+        const screen = await renderScreen(<Window />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
+        const foot = screen.getTextContent(screen.findByTestId('fixed-foot')!);
+        const count = (text: string) => screen.getTextContent().split(text).length - 1;
+        if (!accessClass) {
+            expect(screen.getTextContent()).not.toContain('machineRequester.');
+            return;
+        }
+        const said = [t('machineRequester.runsOn', { owner: 'Machine owner', machine: 'tester.local', nameOnly: false }),
+            accessClass === 'full' ? t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run', storedOnly: true })
+                : t('machineRequester.scopedRunSignIn', { machine: 'tester.local' })];
+        for (const text of said) { expect(foot).toContain(text); expect(count(text)).toBe(1); }
+        const explained = [t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }),
+            ...(accessClass === 'full' ? [t('machineRequester.signInUse', { machine: 'tester.local' })] : []), t('machineRequester.howShared')];
+        for (const text of explained) { expect(foot).not.toContain(text); expect(count(text)).toBe(1); }
+    });
+
+    it.each(['saved', 'unsaved'].flatMap(source =>
+        (['plain', 'e2ee'] as const).flatMap(mode =>
+            (['restricted', 'full'] as const).map(accessClass => ({ source, mode, accessClass }))),
+    ))('carries the sign-in shown when Start is pressed for $source / $mode / $accessClass', async ({ source, mode, accessClass }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const machine = createMachineFixture({ accessClass, access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: mode, accessState: 'ready', effectiveAccessClass: accessClass,
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        home.answer(appliedHome.serverId, '/v1/account/encryption', { body: { mode, updatedAt: 0 } });
+        const onRun = vi.fn();
+        const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId={source === 'saved' ? 'saved-workflow' : undefined}
+            machineId={machine.id} serverId={appliedHome.serverId} definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })}
+            inputs={[]} values={{}} onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        expect(screen.getTextContent()).toContain(t('machineRequester.runsOn', { owner: 'Machine owner', machine: 'tester.local', nameOnly: false }));
+        expect(screen.getTextContent()).toContain(accessClass === 'restricted'
+            ? t('machineRequester.scopedRunSignIn', { machine: 'tester.local' })
+            : t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run' }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun).toHaveBeenCalledTimes(1);
+        expect(onRun.mock.calls[0]?.[6]).toEqual({
+            machineId: machine.id, requesterDisclosure: { custodianAccountId: 'machine-owner', effectiveAccessClass: accessClass },
+        });
+    });
+
+    it.each([
         { goesAlong: 'a saved secret', execution: { secretReferenceOverlay: { v: 1 as const, bindings: {
             SHOP_API_KEY: { ref: 'happier:shared-secret:v1:11111111-1111-4111-8111-111111111111', revision: 1 } } } }, purposes: 'SHOP_API_KEY' },
         { goesAlong: 'only the sign-in', execution: undefined, purposes: null },
@@ -376,6 +452,29 @@ describe('workflow composer admission', () => {
             expect(screen.getTextContent()).not.toContain('machineRequester.signInPurposes');
         }
         expect(count(t('machineRequester.scopedRunSignIn', { machine: 'tester.local' }))).toBe(1);
+    });
+
+    it.each([
+        { on: 'a shared computer with Restricted access', owner: 'machine-owner', accessClass: 'restricted', code: "return await tools.call({ source: 'happier', tool: 'notifications.notify_me', args: {} });", says: true },
+        { on: 'a shared computer with Restricted access, without tools', owner: 'machine-owner', accessClass: 'restricted', code: 'return 1;', says: false },
+        { on: 'a shared computer with Full access', owner: 'machine-owner', accessClass: 'full', code: 'return await mcp.docs.search({});', says: false },
+        { on: 'my own computer', owner: 'account-a', accessClass: undefined, code: 'return await mcp.docs.search({});', says: false },
+    ] as const)('names a Code step whose tools will be refused before the start, on $on', async ({ owner, accessClass, code, says }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const machine = createMachineFixture({ ...(accessClass ? { accessClass } : {}), access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: owner, displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+            ...(accessClass ? { effectiveAccessClass: accessClass } : {}),
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS, blocks: [
+            { kind: 'group', id: 'checks', body: [{ kind: 'code', id: 'tell', name: 'Tell me', code, input: [] }] }] });
+        const screen = await renderScreen(<WorkflowRunComposer machineId={machine.id} serverId={appliedHome.serverId} definition={definition}
+            inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        const sentence = t('workflows.start.codeStepTools', { steps: 'Tell me', count: 1 });
+        expect(screen.getTextContent().split(sentence)).toHaveLength(says ? 2 : 1);
+        if (!says) expect(screen.getTextContent()).not.toContain('workflows.start.codeStepTools');
     });
 
     it.each([undefined, { serverId: 'other-home', sessionId: 'explicit-review-session' }])(
@@ -603,6 +702,26 @@ describe('workflow composer admission', () => {
         await act(async () => publish('saved-workflow'));
         expect(reads()).toBe(3);
     });
+    it('says that the Team\'s Runs contain the questions a Discussion check lists', async () => {
+        await offerTeams(['team-a']);
+        home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',
+            grants: [{ principal: { kind: 'team', teamId: 'team-a' }, accessLevel: 'edit', createdByAccountId: 'account-a', createdAt: 1, display: { name: 'Builders' } }],
+        }) });
+        const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+        const { DISCUSSION_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/discussions/actionIds');
+        const read = (input: object) => createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'action', id: 'requests', actionId: DISCUSSION_READ_ACTION_ID_V1,
+            input: { discussionId: { kind: 'literal', value: '018f768d-7a8a-7aa0-8d11-111111111111' }, ...input } }] });
+        const section = (definition: ReturnType<typeof read>) => <WorkflowTriggerSection workflowDefinitionId="saved-workflow" set={null} testIDPrefix="saved-workflow"
+            draft={{ adds: [{ clientId: 'hourly', trigger: { enabled: true, kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null, timezone: null } } }],
+                updates: {}, removes: [], context: { visibleTeamId: 'team-a' } }} onChangeDraft={() => {}} status="ready" onRetry={() => {}}
+            definition={definition} whereTarget={null} whereSummary={null} inputs={[]} />;
+        const screen = await renderScreen(section(read({ askedRequestFields: { kind: 'literal', value: ['question'] } })));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('askedInRuns'));
+        await screen.update(section(read({})));
+        expect(screen.getTextContent()).toContain('workflows.triggers.editor.visibleTo');
+        expect(screen.getTextContent()).not.toContain('askedInRuns');
+    });
     it('shows a withdrawn Team in trigger settings and shares the grant read with the open Run review', async () => {
         await offerTeams(['team-a']);
         const route = '/v1/artifacts/saved-workflow/access/grants';
@@ -658,6 +777,18 @@ describe('workflow composer admission', () => {
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
         await screen.update(render({ request: 'Plan the release' }, false));
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await screen.unmount();
+    });
+    it('says a machine still to choose in the one readiness row and holds Start', async () => {
+        const onRun = vi.fn();
+        const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId={null} inputs={[]} values={{}}
+            definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} startDisabled
+            startPlacement={{ target: null, machineName: null, machineHomeDir: null, machines: [], onChange: () => {},
+                testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where' }}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children)
+            .toBe('workflows.start.addToStart:{"name":"newSession.wizardSection.machine"}'));
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
         await screen.unmount();
     });
     it('says a Team still to choose in the one readiness row, after a missing input (M2)', async () => {
@@ -1074,6 +1205,21 @@ describe('workflow composer admission', () => {
         const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}}
             onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} definition={definition} />);
         expect(screen.findByTestId('workflow-run-inputs-roles-chip')).not.toBeNull();
+    });
+    it.each(['keep_trying', 'compare'] as const)('asks who builds an experiment only where something is built (%s)', async (mode) => {
+        const { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } = await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const { WorkflowExperimentStart } = await import('./WorkflowExperimentStart');
+        const { WorkflowRunRoles } = await import('./WorkflowRunRoles');
+        const versions = ['a', 'b'].map((letter) => ({ revision: letter.repeat(40), name: `Version ${letter}` }));
+        const props = { definition: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, serverId: appliedHome.serverId, inputs: [], rawTextValues: {}, onChangeValues: () => {}, onChangeRawTextValues: () => {}, onRun: () => {},
+            values: { measurement: './measure.sh', ...(mode === 'compare' ? { mode, versions } : {}) } };
+        const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={{ id: 'experiment', type: 'custom', component: WorkflowExperimentStart as never, props,
+            chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' } } }} />);
+        await screen.pressByTestIdAsync('experiment-start-options');
+        await waitForHomeGovernance(() => expect(screen.findByType(WorkflowRunRoles).props.roles.selections.map(({ roleId }: { roleId: string }) => roleId).sort())
+            .toEqual(mode === 'compare' ? ['second_opinion'] : ['builder', 'second_opinion']));
+        await screen.unmount();
     });
     it('never asks for what the host binds: Another round fills the previous round, a trigger its fingerprint', async () => {
         const onRun = vi.fn();

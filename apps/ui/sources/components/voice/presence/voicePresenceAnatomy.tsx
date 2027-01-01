@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
@@ -27,17 +27,29 @@ export function resolveVoiceOrbContainerWidth(platform: string, showOptions: boo
     return VOICE_ORB_BODY_SIZE + 2 * resolveVoiceOrbInteractionPadding(platform, showOptions);
 }
 
-/** Placement-free frames shared by live containers and static settings specimens. No Voice hooks. */
+/**
+ * Placement-free frames shared by live containers and static settings specimens. No Voice hooks.
+ *
+ * The mark has one place whether or not it has a label: at rest it stands alone, and it stays mounted when the pill
+ * grows around it, so its dots stream out of the waveform and back into it. Its words leave with its surface: the tabs
+ * take that place in the same frame, so nothing may fade there.
+ */
 export function VoiceTopBarAnatomy(props: Readonly<{
     anchorRef?: React.RefObject<View | null>; testID?: string;
-    mark: React.ReactNode; label: React.ReactNode; transport: React.ReactNode;
-    showDivider: boolean;
+    /** Stands before the mark while it is held from rest. */
+    before?: React.ReactNode;
+    mark: React.ReactNode; label?: React.ReactNode; transport?: React.ReactNode;
+    showDivider?: boolean;
+    style?: StyleProp<ViewStyle>;
 }>) {
     return <View ref={props.anchorRef} collapsable={false} testID={props.testID}
-        style={[styles.pill, { height: VOICE_TOP_BAR_PILL_HEIGHT }]}>
-        {props.mark}<View style={styles.pillLabel}>{props.label}</View>
-        {props.showDivider ? <View style={styles.divider} /> : null}
-        {props.transport}
+        style={[styles.pill, props.style]}>
+        {props.before}{props.mark}
+        {props.label ? <View style={styles.pillBody}>
+            <View style={styles.pillLabel}>{props.label}</View>
+            {props.showDivider ? <View style={styles.divider} /> : null}
+            {props.transport}
+        </View> : null}
     </View>;
 }
 
@@ -66,6 +78,7 @@ const styles = StyleSheet.create((theme) => ({
     // Concentric: the trailing well sits as far from the capsule's end as from its top and bottom
     // ((56 − 32) / 2 desktop, (58 − 32) / 2 phone).
     capsule: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingLeft: theme.space.s4, paddingRight: theme.space.s12 },
+    pillBody: { minWidth: 0, flexShrink: 1, flexDirection: 'row', alignItems: 'center' },
     pillLabel: { minWidth: 0, flexShrink: 1, justifyContent: 'center', paddingLeft: theme.space.s2, paddingRight: theme.space.s8 },
     divider: { width: 1, height: 14, marginHorizontal: theme.space.s2, backgroundColor: theme.colors.border.default },
     islandMark: { alignItems: 'center', justifyContent: 'center', flexShrink: 0 },

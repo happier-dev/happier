@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PluginUiOpenNewSessionRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { createTriageEntrySessionStartController, type TriageStartHostV1, type TriageEntrySessionStartRequestV1 } from './entrySessionStartController.js';
-import { TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
+import { TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionInputV1Schema } from '../actions/entrySessionProtocol.js';
 import { TriageRunConfiguredActionInputV1Schema } from '../actions/configuredActionRunProtocol.js';
 import { applyTriageActionLaunchModeV1, TRIAGE_DEFAULT_ACTIONS_V1 } from '../settings/actions.js';
 import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutcome.js';
@@ -9,6 +10,8 @@ import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configu
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
 
 import { TESTKIT_SPAWN_REQUEST } from './testkit/entrySessionTestkit.test-support.js';
+import { TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1 } from './actionResolution.js';
+import { TRIAGE_PROJECTS_LIST_ACTION_ID_V1 } from './projectCandidates.js';
 
 const request: TriageEntrySessionStartRequestV1 = {
     action: TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'fix')!,
@@ -27,7 +30,10 @@ describe('Session start host-control preparation', () => {
         pageOwned: true,
     } as const;
 
+    const replaceAttempt = { sessionId: 'earlier-worker' };
     it.each([
+        { name: 'Task Hand over with Add instructions', entry: { ...taskEntry, replaceAttempt },
+            mode: 'review', taskComposer: 'instructions', prompt: undefined, replaceAttempt },
         { name: 'Task Add instructions', entry: taskEntry, mode: 'review', taskComposer: 'instructions', prompt: undefined },
         { name: 'Task Add instructions through a typed handoff', entry: { ...taskEntry, requestedTask: 'fix' },
             mode: 'review', taskComposer: 'instructions', prompt: undefined },
@@ -64,12 +70,171 @@ describe('Session start host-control preparation', () => {
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe(taskComposer);
-            expect(seed?.pageOwned).toEqual('pageOwned' in entry ? entry.pageOwned : undefined);
+            const pageOwned = 'pageOwned' in entry ? entry.pageOwned : undefined;
+            expect(seed?.pageOwned).toEqual(typeof pageOwned === 'object' ? { ...pageOwned, placeOpen: true } : pageOwned);
             expect(seed?.prompt).toBe(prompt);
             expect(seed?.postCreateAction?.input).toHaveProperty('entryRef', entry.entryRef);
             const claim = seed?.postCreateAction?.input as { take?: unknown } | undefined;
-            expect(claim?.take).toEqual('taskVersion' in entry ? { expectedVersion: 4 } : undefined);
+            expect(claim?.take).toEqual('taskVersion' in entry ? {
+                expectedVersion: 4, ...('replaceAttempt' in scenario ? { replaceAttempt: scenario.replaceAttempt } : {}),
+            } : undefined);
             expect(seed?.attachments).toHaveLength(1);
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { folders: 1, pageOwned: { title: 'Fix #7' }, placement: { directory: '/test/workspace-0' }, query: 'saved' },
+        { folders: 2, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: { directory: '/test/workspace-0' }, query: 'repository' },
+        { folders: 0, pageOwned: { title: 'Fix #7', placeOpen: true }, placement: undefined, query: 'repository' },
+    ] as const)('opens Fix with a valid checkout seed and scopes the picker when $folders folders leave the place open', async ({ folders, pageOwned, placement, query }) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>(async seed => {
+            PluginUiOpenNewSessionRequestV1Schema.parse(seed);
+        });
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
+        const executeAction: TriageStartHostV1['executeAction'] = async (action) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: Array.from({ length: folders }, (_, index) => ({
+                projectKey: { id: `workspace_${index}` }, ...TESTKIT_SPAWN_REQUEST.executionTarget,
+                rootPath: `/test/workspace-${index}`, label: 'example/repository', reachable: true, forge: repository,
+            })), truncated: false };
+            if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) return {
+                items: [{ id: 'existing-checkout', name: 'Existing checkout', checkout: 'reuse_workspace' }], coverage: 'complete',
+            };
+            throw new Error('Unexpected host action');
+        };
+        const owner = createTriageEntrySessionStartController({
+            executeAction, openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), repository, pageOwned: { title: 'Fix #7' },
+                action: applyTriageActionLaunchModeV1({ ...request.action, profileId: 'existing-checkout' }, 'review')!,
+            });
+            await vi.waitFor(() => {
+                expect(openNewSession).toHaveBeenCalledOnce();
+                expect(owner.getSnapshot().phase).toEqual({ kind: 'idle' });
+            });
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.pageOwned).toEqual(pageOwned);
+            expect(seed?.checkoutIntent).toBe('reuseWorkspace');
+            expect(seed?.placement).toEqual(placement && expect.objectContaining(placement));
+            expect(seed?.projectQuery).toEqual(query === 'repository' ? { kind: query, repository } : { kind: query });
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { failureCode: 'session_checkout_choice_required', pageOwned: { title: 'Fix #7', placeOpen: true } },
+        { failureCode: 'session_checkout_choice_unavailable', pageOwned: { title: 'Fix #7', placeOpen: true } },
+        { failureCode: 'machine_target_not_current', pageOwned: { title: 'Fix #7' } },
+    ] as const)('opens the page\'s own field after $failureCode and asks for the place only when the place was refused', async ({ failureCode, pageOwned }) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' } as const;
+        const executeAction: TriageStartHostV1['executeAction'] = async (action) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: [{
+                projectKey: { id: 'workspace_1' }, ...TESTKIT_SPAWN_REQUEST.executionTarget,
+                rootPath: '/test/workspace', label: 'example/repository', reachable: true, forge: repository,
+            }], truncated: false };
+            if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) return {
+                items: [{ id: 'existing-checkout', name: 'Existing checkout', checkout: 'reuse_workspace' }], coverage: 'complete',
+            };
+            if (typeof action !== 'string' && action.localId === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                return { v: 1, type: 'creationFailed', failureCode };
+            }
+            throw new Error('Unexpected host action');
+        };
+        const owner = createTriageEntrySessionStartController({
+            executeAction, openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...request, entryRef: testkitEntryRef({ kindId: 'issue' }), repository, pageOwned: { title: 'Fix #7' },
+                action: applyTriageActionLaunchModeV1({ ...request.action, profileId: 'existing-checkout' }, 'start')!,
+                fixButton: 'button', resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            expect(openNewSession.mock.calls[0]?.[0].pageOwned).toEqual(pageOwned);
+        } finally { owner.dispose(); }
+    });
+
+    const taskDefaultInstruction = 'Fais-le et montre-moi le résultat.';
+
+    it.each([
+        { name: 'stock Task Fix', entry: taskEntry, prompt: undefined, taskComposer: 'instructions' },
+        { name: 'edited Task Fix', entry: taskEntry, prompt: 'Fix this. Check the cache first.', taskComposer: undefined, edited: true },
+        { name: 'issue Fix', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) }, prompt: 'Fix this.', taskComposer: undefined },
+        { name: 'pull request Fix', entry: request, prompt: 'Fix this.', taskComposer: undefined },
+    ] as const)('opens named $name without a Project with the right draft input', async (scenario) => {
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            const action = applyTriageActionLaunchModeV1(scenario.entry.action, 'start')!;
+            if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
+            owner.getSnapshot().start({
+                ...scenario.entry,
+                action: 'edited' in scenario ? {
+                    ...action, target: { ...action.target, seededFallbackInstruction: scenario.prompt },
+                } : action,
+                fixButton: 'button',
+                resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                resolvedReferences: { status: 'resolved' },
+                taskDefaultInstruction,
+            });
+            await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
+            const seed = openNewSession.mock.calls[0]?.[0];
+            expect(seed?.prompt).toBe(scenario.prompt);
+            expect(seed?.taskComposer).toBe(scenario.taskComposer);
+            expect(seed?.agentTarget).toEqual(TESTKIT_SPAWN_REQUEST.agentTarget);
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { name: 'stock Task Fix', entry: taskEntry, text: taskDefaultInstruction },
+        { name: 'edited Task Fix', entry: taskEntry, text: 'Fix this. Check the cache first.', edited: true },
+        { name: 'issue Fix', entry: { ...request, entryRef: testkitEntryRef({ kindId: 'issue' }) }, text: 'Fix this.' },
+        { name: 'pull request Fix', entry: request, text: 'Fix this.' },
+    ] as const)('sends the right first message for named $name with a Project', async (scenario) => {
+        const openNewSession = vi.fn();
+        const profile = { id: 'existing-checkout', name: 'Existing checkout', checkout: 'reuse_workspace' };
+        const project = {
+            projectKey: { id: 'workspace_1' },
+            ...TESTKIT_SPAWN_REQUEST.executionTarget,
+            rootPath: '/test/workspace',
+            label: 'example/repository',
+            reachable: true,
+            forge: { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' },
+        } as const;
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const executeAction: TriageStartHostV1['executeAction'] = async (action, input) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) return { items: [project], truncated: false };
+            if (action === TRIAGE_SPAWN_PROFILES_LIST_ACTION_ID_V1) return { items: [profile], coverage: 'complete' };
+            if (typeof action === 'string' || action.localId !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                throw new Error('Unexpected host action');
+            }
+            inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'opened', disposition: 'created', sessionId: 'new-session', delivery: 'accepted' };
+        };
+        const owner = createTriageEntrySessionStartController({ executeAction, openNewSession } as TriageStartHostV1);
+        try {
+            const action = applyTriageActionLaunchModeV1({ ...scenario.entry.action, profileId: profile.id }, 'start')!;
+            if (action.target.kind !== 'agent') throw new Error('Expected a configured Agent action');
+            owner.getSnapshot().start({
+                ...scenario.entry,
+                action: 'edited' in scenario ? {
+                    ...action, target: { ...action.target, seededFallbackInstruction: scenario.text },
+                } : action,
+                fixButton: 'button',
+                resolvedAgentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                resolvedReferences: undefined,
+                taskDefaultInstruction,
+                repository: project.forge,
+            });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: { type: 'opened' } });
+            expect(inputs).toMatchObject([{
+                destination: { kind: 'new', materialization: { directory: project.rootPath } },
+                delivery: { text: scenario.text },
+            }]);
+            expect(openNewSession).not.toHaveBeenCalled();
         } finally { owner.dispose(); }
     });
 
@@ -80,7 +245,7 @@ describe('Session start host-control preparation', () => {
         } as unknown as TriageStartHostV1);
         try {
             const ask = TRIAGE_DEFAULT_ACTIONS_V1.find(action => action.actionId === 'ask')!;
-            owner.getSnapshot().start({ ...taskEntry, action: ask });
+            owner.getSnapshot().start({ ...taskEntry, action: ask, take: { expectedVersion: 4 } });
             await vi.waitFor(() => expect(openNewSession).toHaveBeenCalledOnce());
             const seed = openNewSession.mock.calls[0]?.[0];
             expect(seed?.taskComposer).toBe('question');
@@ -127,6 +292,73 @@ describe('Session start host-control preparation', () => {
             expect(executeAction.mock.calls[1]?.[1]).toEqual({
                 ...input, resume: { phase: 'openPending', sessionId, serverId: 'crew-home', disposition: 'created', taskClaim: session.taskClaim },
             });
+        } finally { owner.dispose(); }
+    });
+
+    it.each([
+        { type: 'workspacePreparationFailed', choice: 'default' },
+        { type: 'workspacePreparationFailed', choice: 'branch' },
+        { type: 'creationFailed', choice: 'default' },
+        { type: 'creationFailed', choice: 'branch' },
+        { type: 'creationFailed', choice: 'committed' },
+    ] as const)('handles $type with the $choice base choice without changing the original destination', async ({ type, choice }) => {
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const baseUnavailable = { predecessor: { ownerAccountId: 'owner', taskId: 'build' }, choices: ['branch', 'default'] };
+        const openNewSession = vi.fn<NonNullable<TriageStartHostV1['openNewSession']>>().mockResolvedValue(undefined);
+        const owner = createTriageEntrySessionStartController({
+            openNewSession, version: () => ({ methods: ['openNewSession'] }),
+            executeAction: async (action, input) => {
+                if (typeof action === 'string' || action.localId !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                    throw new Error('Unexpected host action');
+                }
+                inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+                if (inputs.length !== 1) return { v: 1, type: 'opened', sessionId: 'created', disposition: 'created', delivery: 'accepted' };
+                return type === 'workspacePreparationFailed'
+                    ? { v: 1, type, reason: 'refused', retryable: false, failure: { codes: ['task_base_unavailable'] }, baseUnavailable }
+                    : { v: 1, type, failureCode: 'task_base_unavailable', baseUnavailable,
+                        ...(choice === 'committed' ? { committedSessionId: 'already-created' } : {}) };
+            },
+        } as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...taskEntry, pageOwned: { title: 'Fix Task' }, take: { expectedVersion: 4 },
+                action: { ...taskEntry.action, workspaceMode: 'repository',
+                    target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Verify the result.' } },
+                openingText: 'Verify the result.',
+                settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/test/workspace' } },
+            });
+            const refused = await owner.waitForSettled();
+            expect(refused.phase).toMatchObject({ kind: 'settled', result: { type } });
+            expect(inputs[0]).toMatchObject({ take: { expectedVersion: 4 }, delivery: { text: 'Verify the result.' } });
+            if (choice === 'committed') {
+                expect(refused.baseUnavailable).toBeUndefined();
+                refused.retryWithProjectBase();
+                refused.chooseBaseBranch();
+                expect(inputs).toHaveLength(1);
+                expect(openNewSession).not.toHaveBeenCalled();
+                return;
+            }
+            expect(refused.baseUnavailable).toEqual(baseUnavailable);
+            if (choice === 'branch') {
+                refused.chooseBaseBranch();
+                expect((await owner.waitForSettled()).authoringResult).toBe('seeded');
+                expect(openNewSession).toHaveBeenCalledOnce();
+                expect(openNewSession.mock.calls[0]?.[0]).toMatchObject({
+                    agentTarget: TESTKIT_SPAWN_REQUEST.agentTarget,
+                    pageOwned: { title: 'Fix Task', placeOpen: true },
+                    placement: { kind: 'exactTarget', ...TESTKIT_SPAWN_REQUEST.executionTarget, directory: '/test/workspace' },
+                    postCreateAction: { input: { entryRef: taskEntry.entryRef, take: inputs[0]?.take } },
+                });
+                expect(owner.getRecovery()).toBeNull();
+                expect(inputs).toHaveLength(1);
+                return;
+            }
+            refused.retryWithProjectBase();
+            const settled = await owner.waitForSettled();
+            expect(settled.phase).toMatchObject({ kind: 'settled', result: { type: 'opened', sessionId: 'created' } });
+            expect(settled.baseUnavailable).toBeUndefined();
+            expect(inputs).toHaveLength(2);
+            expect(inputs[1]).toEqual({ ...inputs[0], take: { ...inputs[0]?.take, base: { kind: 'default' } } });
         } finally { owner.dispose(); }
     });
 
@@ -272,6 +504,51 @@ describe('Session start host-control preparation', () => {
             } finally { owner.dispose(); }
         });
 
+    it('offers the Workflow Project on a different computer and starts with the person’s changed choice', async () => {
+        const original = {
+            projectKey: { id: 'old-project' }, serverId: 'server-a', machineId: 'old-machine',
+            rootPath: '/old/job', label: 'Old job', reachable: true,
+        };
+        const chosenAtWorkflowStart = {
+            ...original, projectKey: { id: 'project-b' }, machineId: 'other-machine',
+            rootPath: '/other/project', label: 'Project B',
+        };
+        const settlement = {
+            ...TESTKIT_SPAWN_REQUEST,
+            executionTarget: { serverId: original.serverId, machineId: original.machineId },
+            directory: { kind: 'path', path: original.rootPath },
+        };
+        const selectActionInput = vi.fn(async (_input: unknown) => ({ kind: 'serverStartDraft', draft: settlement }));
+        const inputs: ReturnType<typeof TriageStartEntrySessionInputV1Schema.parse>[] = [];
+        const executeAction: TriageStartHostV1['executeAction'] = async (action, input) => {
+            if (action === TRIAGE_PROJECTS_LIST_ACTION_ID_V1) {
+                return { items: [original, chosenAtWorkflowStart], truncated: false };
+            }
+            inputs.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return { v: 1, type: 'opened', disposition: 'created', sessionId: 'new-session', delivery: 'accepted' };
+        };
+        const owner = createTriageEntrySessionStartController({
+            executeAction, selectActionInput, version: () => ({ methods: ['selectActionInput'] }),
+        } as unknown as TriageStartHostV1);
+        try {
+            owner.getSnapshot().start({
+                ...taskEntry, action: { ...taskEntry.action, workspaceMode: 'reference_only' },
+                startWorkspaceRefId: chosenAtWorkflowStart.projectKey.id,
+            });
+            expect((await owner.waitForSettled()).phase).toMatchObject({ kind: 'settled', result: { type: 'opened' } });
+            expect(selectActionInput).toHaveBeenCalledOnce();
+            expect(selectActionInput.mock.calls[0]?.[0]).toMatchObject({
+                hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
+                draft: { executionTarget: { serverId: chosenAtWorkflowStart.serverId, machineId: chosenAtWorkflowStart.machineId },
+                    directory: chosenAtWorkflowStart.rootPath },
+            });
+            expect(inputs).toMatchObject([{
+                destination: { kind: 'new', materialization: { directory: original.rootPath },
+                    spawn: { executionTarget: { machineId: original.machineId } } },
+            }]);
+        } finally { owner.dispose(); }
+    });
+
     it.each([
         { source: 'internal', entry: taskEntry },
         { source: 'tracker', entry: { ...request, action: taskEntry.action, resolvedReferences: taskEntry.resolvedReferences } },
@@ -302,11 +579,11 @@ describe('Session start host-control preparation', () => {
 
     it.each([
         ['task_claimed', 'plugins.triage.tasks.ready.takenFirst'],
-        ['task_version_conflict', 'plugins.triage.tasks.ready.takenFirst'],
+        ['task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
         ['failed', 'plugins.triage.surface.session.handoffUncertain'],
         ['uncertain', 'plugins.triage.surface.session.handoffUncertain'],
         ['unavailable', 'plugins.triage.surface.session.handoffUncertain'],
-        ['on_hold', 'plugins.triage.surface.session.handoffUnavailable'],
+        ['on_hold', 'plugins.triage.tasks.give.refused.paused'],
     ] as const)('reports an outside Take outcome %s with the existing notice', (code, labelKey) => {
         const task = { ownerAccountId: 'account', taskId: 'task-a' };
         const outsideTake = code === 'on_hold' || code === 'task_version_conflict'

@@ -1448,7 +1448,7 @@ describe('reattachTrackedSessionsFromMarkers', () => {
 
       expect(census).toHaveBeenCalledTimes(2);
       expect(census).toHaveBeenCalledWith(expect.objectContaining({
-        pids, fields: ['argv', 'ownershipEnvironment'],
+        pids, fields: ['argv', 'executablePath', 'ownershipEnvironment'],
       }));
       expect(census).toHaveBeenCalledWith(expect.objectContaining({ pids: [...pids, process.pid] }));
       const observed = vi.mocked(adoptSessionsFromMarkers).mock.calls.at(-1)?.[0].processIdentityByPid;

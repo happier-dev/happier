@@ -15,6 +15,15 @@ describe('GitHub repository-events checkpoint', () => {
     expect(() => parseGithubRepositoryEventsCursor({ ...cursor, observedAtMs: 'wrong', retiredCursorField: true })).toThrow(RangeError);
   });
 
+  it('reloads a complete open-PR baseline, including an empty list, from a stored cursor', () => {
+    const timeline = { v: 1, observationStartsAtMs: 1_000, observedAtMs: 2_000, seenEventIds: ['1'], etag: 'current' };
+    expect(parseGithubRepositoryEventsCursor(timeline)).toEqual(timeline);
+    for (const heads of [[], [{ id: '455', headSha: 'b'.repeat(40) }]]) {
+      const cursor = { ...timeline, openPullRequestHeads: heads };
+      expect(parseGithubRepositoryEventsCursor(JSON.parse(JSON.stringify(cursor)))).toEqual(cursor);
+    }
+  });
+
   it('baselines without importing history, then emits new supported events oldest first', () => {
     const baseline = createGithubRepositoryEventsBaseline({
       observationStartsAtMs: 1_000,

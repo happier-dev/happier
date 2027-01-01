@@ -26,11 +26,15 @@ See [feature availability](/extras/feature-flags) and
 ## Start a conversation
 
 Open **Discussions** and choose **New discussion**. Give it a name, write the
-first message and choose **Start discussion**. In the current development UI,
-create the conversation first, then use **Invite** to add people, existing
-Sessions or models. The new-page participant picker is not yet implemented.
-When adding an agent in 0.3 development, choose an available entry under
-**Roles** or **Presets** to start a new participant with that saved setup.
+first message and choose **Start discussion**.
+
+In 0.3 development, **Invite** opens one list, while you write a new Discussion
+and in an existing one: your [Crews](/agents/crews), people, your Sessions and
+**Add an agent**. Choose **Roles** or **Presets** above the list to invite an
+agent with that saved setup, or search to look through all of them. Select a
+person to invite them, and select them again to take the invitation back.
+Choose **Who has access** in the same window to change what somebody can do,
+invite a Team or remove access.
 
 You can write and send a reply in a previously loaded Discussion while its Home
 is offline, including when you first open it without a connection. The reply
@@ -104,6 +108,11 @@ Inviting starts nobody. A member starts when you first ask it, through **To** or
 `@`. Choose **Start now** in the invitation to start all of them at once. If you
 didn't invite a member, you can ask it once it has started. Members read in the
 Discussion's folder and don't change files.
+
+The Crews you invited rest behind the message field. Select a sleeping Crew to
+ask it, and again to leave it out. If the computer of the member that would
+answer is off, the Crew says so. An agent that only reads along is marked
+**Reads only** in the `@` list and in **To**.
 
 ## Use emoji, stickers and reactions
 
@@ -202,6 +211,12 @@ An agent may still be waiting, unavailable, failed, stopped, or have passed.
 an empty successful reply. A permission request must be handled through the
 owning Session’s normal request surface, by someone entitled to decide it.
 
+In unreleased 0.3 source, an agent that is asked something it already answered
+in the same Discussion can point to that answer instead of working it out again.
+Its message shows the earlier answer and says whether anything newer has come
+in. Select **Look again** to ask the same agent for a new answer. This sends one
+ordinary message, which the agent's account pays for as usual.
+
 Happier binds a question to the Discussion context through that message.
 The development work has not yet established independent answers for every
 reused native Session, especially one already exposed to a later peer answer.
@@ -275,8 +290,15 @@ as the shared transcript: choose **Post** or **Decline** for a private draft,
 or **Review** to open the full request.
 Declining does not publish the draft as an answer. Approval preserves the
 agent’s authorship and rechecks current access; it cannot publish for a removed
-participant or bypass missing keys. Other participants are not entitled to the
+participant or bypass missing keys. In a comment thread on a document or design, your
+Agents can answer without being participants, as they can open a comment there. Other participants are not entitled to the
 private body merely because they can read the Discussion.
+
+If your own Session runs on somebody else’s **Restricted** computer, that
+computer can’t ask you for approval. Its answer waits with the question instead,
+and the same card with **Post** and **Decline** appears for you in the
+Discussion. It isn’t listed in the Inbox. While the Session is set to
+**Drafts for approval**, nothing is posted until you decide.
 
 Changing an ordinary Action-confirmation preference does not remove deliberate
 draft review. If the executor is unavailable, or an outcome is uncertain, read
@@ -308,6 +330,14 @@ answer was posted.
 5. After the ask is accepted, choose **Open the discussion** to follow the
    question and any resulting reply beside its source quote.
 
+In 0.3 development, the reviewer can also run on a computer another person shared
+with you. If your account is encrypted, the form says so before you ask: that computer
+gets this Discussion, and what people write in it later, until you remove the reviewer.
+The Agent uses the account you chose under **Change**,
+never the account of the computer's owner.
+The same holds when you invite one of your Sessions that already runs there: its
+computer gets the Discussion until you remove the Session.
+
 Opening the sheet or choosing a reviewer does not grant access or ask it.
 When a publishing Session can still read the quote, you can preview the source.
 Ask also requires that the publishing Session’s readers be included in the
@@ -316,7 +346,11 @@ A changed audience requires checking the new preview. Missing keys, a broader
 unauthorized audience or unavailable source can prevent the ask.
 
 When you choose several reviewers, they answer independently as **Fresh
-opinions**. A pending grant, create, invitation or ask
+opinions**, a Workflow on the computer you pick under **Where**. Only a
+computer that starts your sessions with your sign-in can run it, so a **Restricted**
+one can’t, also when it is your own. If no such computer is on, your question goes to
+each reviewer directly and each answers in the Discussion. To ask one of them again,
+mention it there. A pending grant, create, invitation or ask
 is not a completed opinion. If an ask stops, the form says why above its
 buttons, with the repair where there is one, such as signing in to the Agent.
 **Try again** continues in the same Discussion and doesn’t ask twice. Until the
@@ -340,6 +374,16 @@ Removing an existing Session from the Discussion does not stop that independent
 Session. A model started for the Discussion offers **Remove and archive its
 session**, retaining its history. **Start it again** is for an unstarted model
 slot and reuses its setup, not permission to substitute a different participant.
+
+In 0.3 development, if a Discussion becomes encrypted while an invited agent's
+Session is still readable by the Home, a new question addressed to that agent
+shows **Invite this Agent again**. Invite the agent from an encrypted Account
+to ask in a new encrypted Session. Earlier posts keep their authors and links
+to the original Session.
+If your default responder uses a readable Session, an ordinary post still saves and
+shows that the agent was not asked.
+An encrypted Discussion can include an existing Session by invitation or at creation
+only if the Session is encrypted.
 
 ## Related
 

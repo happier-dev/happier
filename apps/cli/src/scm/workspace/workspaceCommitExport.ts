@@ -40,7 +40,7 @@ export async function fetchWorkspacePullRequestHead(input: Omit<Parameters<typeo
 
 /** Configured-remote authority and fetched-ref verification stay with the selected SCM backend. */
 export async function fetchWorkspaceCommitRef(input: Readonly<{
-    sourcePath: string; cloneUrl: string; ref: string; expectedCommitSha: string;
+    sourcePath: string; cloneUrl: string; ref: string; expectedCommitSha: string; useConnectedAccount?: boolean;
     signal?: AbortSignal; registry?: ScmBackendRegistry;
 }>): Promise<void> {
     await runWithScmBackendRegistryLease(input.registry, async registry => {
@@ -49,7 +49,8 @@ export async function fetchWorkspaceCommitRef(input: Readonly<{
         const fetch = resolved.selection.backend.workspaceIntegration?.fetchCommitRef;
         if (!fetch) throw Object.assign(new Error('SCM ref fetch is unavailable'), { code: 'unsupported' });
         await fetch({ context: resolved.context, cloneUrl: input.cloneUrl,
-            ref: input.ref, expectedCommitSha: input.expectedCommitSha, signal: input.signal });
+            ref: input.ref, expectedCommitSha: input.expectedCommitSha,
+            useConnectedAccount: input.useConnectedAccount, signal: input.signal });
         input.signal?.throwIfAborted();
     });
 }

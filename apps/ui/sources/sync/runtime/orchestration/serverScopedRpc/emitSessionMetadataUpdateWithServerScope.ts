@@ -1,20 +1,21 @@
+import { SessionTeamCredentialBindingMutationRejectionV1AnswerSchema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { SessionMetadataRetainedPlainWriteV1 } from '@happier-dev/cli-common/sessionMetadata';
 import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
-    SessionMetadataActiveConflictV1Schema,
+    SessionMetadataActiveConflictV1Reader,
     SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
     SessionMetadataInactiveModelIntentPatchV1Schema,
-    SessionMetadataInactiveModelIntentPatchSuccessV1Schema,
-    SessionMetadataInactiveModelIntentVersionConflictV1Schema,
+    SessionMetadataInactiveModelIntentPatchSuccessV1Reader,
+    SessionMetadataInactiveModelIntentVersionConflictV1Reader,
     SessionMetadataTuplePatchV1Schema,
-    SessionMetadataTuplePatchSuccessV1Schema,
-    SessionMetadataVersionConflictV1Schema,
+    SessionMetadataTuplePatchSuccessV1Reader,
+    SessionMetadataVersionConflictV1Reader,
     type SessionMetadataInactiveModelIntentExpectationV1,
     type SessionMetadataInactiveModelIntentOwnerPatchV1,
     type SessionMetadataTuplePatchV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionTeamCredentialBindingMetadataPatchV1Schema, SessionTeamCredentialBindingMutationRejectionV1Schema,
+import { SessionTeamCredentialBindingMetadataPatchV1Schema,
     type SessionTeamCredentialBindingMetadataPatchV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { emitWithAckCancellable } from '@happier-dev/sync-client';
@@ -40,6 +41,7 @@ type SessionMetadataUpdateScope = Readonly<{
     timeoutMs?: number;
     authority?: ServerAccountRequestAuthority;
     isCurrent?: () => boolean;
+    ensureAccountCurrent?: () => Promise<void>;
 }>;
 
 type SessionMetadataUpdateParams =
@@ -111,8 +113,7 @@ function isMetadataPrivacyUpgradeRequiredResponse(
     }
     const record = value as Record<string, unknown>;
     return (
-        Object.keys(record).length === 2
-        && record.error === 'Session metadata privacy upgrade required'
+        record.error === 'Session metadata privacy upgrade required'
         && record.code === 'metadata_privacy_upgrade_required'
     );
 }
@@ -127,6 +128,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     commitTeamModel?: SessionDirectTeamModelCommitV1;
     retainedPlain?: SessionMetadataRetainedPlainWriteV1;
     assertCurrent: () => void;
+    ensureAccountCurrent?: () => Promise<void>;
 }>): Promise<UpdateMetadataAck> {
     const knownOwnerEnvelopes = params.retainedPlain?.knownOwnerEnvelopes;
     const parsedPatch = parseSessionMetadataTuplePatch(knownOwnerEnvelopes && 'ownerMetadata' in params.patch
@@ -139,6 +141,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     const patch = knownOwnerEnvelopes && 'ownerMetadata' in params.patch && 'ownerMetadata' in parsedPatch
         ? { ...parsedPatch, expectedOwnerMetadata: params.patch.expectedOwnerMetadata, ownerMetadata: params.patch.ownerMetadata }
         : parsedPatch;
+    if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
     params.assertCurrent();
     const response = params.commitTeamModel && patch.mode === 'owner_team_credential_binding'
         ? await params.commitTeamModel(patch).then(({ status, body }) =>
@@ -156,7 +159,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     // A delivered, issued-tuple-matched ACK is an external commit fact. A
     // concurrent retirement may suppress projection, not erase that receipt.
     if (response.status === 200) {
-        const parsed = SessionMetadataTuplePatchSuccessV1Schema.safeParse(body);
+        const parsed = SessionMetadataTuplePatchSuccessV1Reader.safeParse(body);
         const expectedMetadataVersion = patch.mode === 'owner_migration'
             ? patch.source.metadata.version + 1 : patch.sharedMetadata.expectedVersion + 1;
         const expectedAgentStateVersion = patch.mode === 'shared_editor' ? undefined
@@ -209,14 +212,14 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
     }
 
     if (response.status === 409) {
-        const teamRejection = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse(body);
+        const teamRejection = SessionTeamCredentialBindingMutationRejectionV1AnswerSchema.safeParse(body);
         if (patch.mode === 'owner_team_credential_binding' && teamRejection.success) {
             throw Object.assign(new Error('Team credential binding was rejected by current Session policy'), {
                 code: teamRejection.data.code, reason: teamRejection.data.reason, retryable: false as const,
             });
         }
         const activeConflict =
-            SessionMetadataActiveConflictV1Schema.safeParse(body);
+            SessionMetadataActiveConflictV1Reader.safeParse(body);
         if (activeConflict.success) {
             return { result: 'session-active' };
         }
@@ -226,7 +229,7 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
                 message: body.error,
             };
         }
-        const current = SessionMetadataVersionConflictV1Schema.safeParse(body);
+        const current = SessionMetadataVersionConflictV1Reader.safeParse(body);
         if (!current.success) {
             return INVALID_TUPLE_RESPONSE;
         }
@@ -245,7 +248,6 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
         && body
         && typeof body === 'object'
         && !Array.isArray(body)
-        && Object.keys(body).length === 1
         && (body as Record<string, unknown>).error === 'Forbidden'
     ) {
         return { result: 'forbidden' };
@@ -266,6 +268,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
     context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
     request: (path: string, init?: RequestInit) => Promise<Response>;
     assertCurrent: () => void;
+    ensureAccountCurrent?: () => Promise<void>;
 }>): Promise<UpdateMetadataAck> {
     const parsed =
         SessionMetadataInactiveModelIntentPatchV1Schema.safeParse({
@@ -281,6 +284,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
     if (!parsed.success) {
         return INVALID_TUPLE_RESPONSE;
     }
+    if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
     params.assertCurrent();
     const response = await params.request(
         `/v2/sessions/${encodeURIComponent(params.sessionId)}`,
@@ -294,7 +298,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
 
     if (response.status === 200) {
         const success =
-            SessionMetadataInactiveModelIntentPatchSuccessV1Schema.safeParse(
+            SessionMetadataInactiveModelIntentPatchSuccessV1Reader.safeParse(
                 body,
             );
         if (success.success && (success.data.metadata.version === params.expectedVersion
@@ -306,7 +310,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
         }
         params.assertCurrent();
         const conflict =
-            SessionMetadataInactiveModelIntentVersionConflictV1Schema.safeParse(
+            SessionMetadataInactiveModelIntentVersionConflictV1Reader.safeParse(
                 body,
             );
         return conflict.success
@@ -321,7 +325,7 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
     assertSessionMetadataHttpAvailable(response, body);
     if (response.status === 409) {
         const activeConflict =
-            SessionMetadataActiveConflictV1Schema.safeParse(body);
+            SessionMetadataActiveConflictV1Reader.safeParse(body);
         if (activeConflict.success) {
             return { result: 'session-active' };
         }
@@ -338,7 +342,6 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
         && body
         && typeof body === 'object'
         && !Array.isArray(body)
-        && Object.keys(body).length === 1
         && (body as Record<string, unknown>).error === 'Forbidden'
     ) {
         return { result: 'forbidden' };
@@ -353,6 +356,7 @@ async function emitLegacySessionMetadataUpdate(params: Readonly<{
     usageTimingV1?: UsageSessionTimingV1;
     context: Awaited<ReturnType<typeof resolveServerAccountRequestContext>>;
     assertCurrent: () => void;
+    ensureAccountCurrent?: () => Promise<void>;
     transferCarrierCustody: () => (() => Promise<void>) | undefined;
 }>): Promise<UpdateMetadataAck> {
     const payload = {
@@ -365,6 +369,7 @@ async function emitLegacySessionMetadataUpdate(params: Readonly<{
         ? params.context.targetServerId
         : getAppliedActiveServerSnapshot().serverId;
     return await runWithHomeCredentialRequestSignal(serverId, async (signal) => {
+        if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
         params.assertCurrent();
         if (params.context.scope === 'active') {
             const result = await apiSocket.emitWithAck<UpdateMetadataAck>(
@@ -382,6 +387,7 @@ async function emitLegacySessionMetadataUpdate(params: Readonly<{
             ),
         );
         try {
+            if (params.ensureAccountCurrent) await params.ensureAccountCurrent();
             params.assertCurrent();
             const result = await emitWithAckCancellable<UpdateMetadataAck>({
                 socket,
@@ -441,6 +447,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
             commitTeamModel: params.commitTeamModel,
             request,
             assertCurrent,
+            ensureAccountCurrent: params.ensureAccountCurrent,
         });
     }
     if (params.sessionExpectation) {
@@ -453,6 +460,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
             context,
             request,
             assertCurrent,
+            ensureAccountCurrent: params.ensureAccountCurrent,
         });
     }
     return await emitLegacySessionMetadataUpdate({
@@ -462,6 +470,7 @@ export async function emitSessionMetadataUpdateWithServerScope(
         usageTimingV1: params.usageTimingV1,
         context,
         assertCurrent,
+        ensureAccountCurrent: params.ensureAccountCurrent,
         transferCarrierCustody: () => {
             if (params.authority) {
                 const transferCarrierCustody = params.authority.transferCarrierCustody;

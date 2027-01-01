@@ -1,4 +1,4 @@
-import { z } from 'zod/v4';
+import { z } from 'zod';
 import { designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 
 export const DesignParameterKeyV1Schema = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/u);

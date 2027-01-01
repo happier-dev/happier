@@ -1,6 +1,10 @@
-import { AnalyticsViewRevisionV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_DIRECT_SOURCE_KEY } from '@happier-dev/analytics/attribution';
+import {
+    ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1, ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1, AnalyticsViewRevisionV1Schema,
+} from '@happier-dev/database-protocol/v1';
+import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson, type DatabaseCellV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseStatementTable, databaseStatementTableRow, measureDatabaseStatementTableJson, type DatabaseCellV1, type DatabaseCompletenessV1, type DatabaseFailureV1, type DatabaseOperationResultV1, type DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
@@ -13,6 +17,7 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { AnalyticsViewWidgetCaptureInputV1Schema, AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
+import { analyticsViewAccountExecution } from './viewAccountActions.js';
 import type { AnalyticsViewSeriesMappingV1 } from './viewContract.js';
 import { databaseViewQueryFailure, type AnalyticsViewDetail } from './viewDetail.js';
 import { collectorViewUnavailable, type readProductAnalyticsChart } from './viewProductAnalytics.js';
@@ -25,7 +30,8 @@ import {
 } from './viewTable.js';
 
 const columnKey = (index: number) => `c${index}`;
-const readAction = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
+const readView = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.read };
+const readHostedView = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.readHosted };
 
 /** Exact UTF-8 byte length of JSON.stringify(value) with a zero-allocation fast path for plain ASCII strings. */
 function jsonStringUtf8Bytes(value: string): number {
@@ -70,16 +76,34 @@ function chartNode(label: string, style: AnalyticsViewChart['style'], rows: Anal
     } satisfies PluginUiDeclarativeNodeV2;
 }
 
-function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
-    const rows: Array<AnalyticsViewChart['rows'][number]> = [];
+const directSourceLabel = { key: 'plugins.analyticsViews.category.direct', fallback: 'Direct' } as const;
+
+function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart,
+    axis: 'period' | 'category' | 'referrer',
+    statementCompleteness?: DatabaseCompletenessV1,
+    resultIncomplete = false,
+) {
+    const statementIncomplete = statementCompleteness?.complete === false;
+    const sourceHasMore = !resultIncomplete && (statementIncomplete ? statementCompleteness.reason === 'page' : chart.hasMore);
+    const rows: Array<AnalyticsViewChart['rows'][number] & { categoryLabel?: typeof directSourceLabel }> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage label before filling rows.
-    const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
+    const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: sourceHasMore
         ? 'More results are available from the source.' : 'Some results are unavailable.' };
-    const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis), more, ...about];
+    const children: PluginUiDeclarativeNodeV2[] = [title, chartNode(label, chart.style, rows, partial, axis === 'period' ? 'period' : 'category'), more, ...about];
     const document = widgetDocument(children);
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
+        if (axis === 'referrer' && point.key === ANALYTICS_DIRECT_SOURCE_KEY) {
+            const labeled = { ...point, categoryLabel: directSourceLabel };
+            const { bytes, values } = measureDatabaseStatementTableJson(labeled);
+            const rowBytes = bytes + Number(rows.length !== 0);
+            if (values > valuesRemaining || rowBytes > bytesRemaining) break;
+            rows.push(labeled);
+            valuesRemaining -= values;
+            bytesRemaining -= rowBytes;
+            continue;
+        }
         const values = 4;
         // Exact UTF-8 byte length of JSON.stringify({ key, value, partial }):
         // {"key": (7) + keyBytes + ,"value": (9) + valueBytes + ,"partial": (11) + (4|5) + } (1) = 28 + ...
@@ -90,11 +114,11 @@ function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiD
         valuesRemaining -= values;
         bytesRemaining -= bytes;
     }
-    const whole = !chart.hasMore && rows.length === chart.rows.length;
+    const whole = !resultIncomplete && !statementIncomplete && !sourceHasMore && rows.length === chart.rows.length;
     if (whole) children.splice(children.indexOf(more), 1);
     return {
         document: definePluginDeclarativeDocumentV1(document),
-        page: { data: 1, ...(whole ? {} : { notice: chart.hasMore ? 'moreAtSource' as const : 'incomplete' as const }) },
+        page: { data: 1, ...(whole ? {} : { notice: sourceHasMore ? 'moreAtSource' as const : 'incomplete' as const }) },
     };
 }
 
@@ -133,7 +157,7 @@ const productMeasureLabels = {
     conversionFromStart: 'Conversion rate',
 } satisfies Record<ProductChart['measure'], string>;
 
-function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
+function renderAnalyticsViewResource(detailPage: boolean, readAction: PluginContributionRef): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
         const { pricing, page: tablePage, ...viewBinding } = input;
@@ -141,7 +165,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, page: AnalyticsViewPage, detail: AnalyticsViewDetail,
             canEditChart = false, failureCode?: typeof databaseViewQueryFailure.code) {
             return JSON.stringify(detailPage ? { document, page, detail, ...(canEditChart ? { canEditChart } : {}),
-                ...(failureCode === undefined ? {} : { failureCode }) } : document);
+                ...(failureCode === undefined ? {} : { failureCode }), ...(watchable === undefined ? {} : { watchable }) } : document);
         }
         const outcome = await read(readAction, { ...viewBinding, ...(tablePage ? { page: tablePage } : {}),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
@@ -155,6 +179,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             });
         }
         const value = outcome.result;
+        const watchable = value && typeof value === 'object' && 'watchable' in value && typeof value.watchable === 'boolean'
+            ? value.watchable : undefined;
         if (isPluginActionApprovalRequestCreated(value)) {
             throw new PluginError({ code: 'analytics_view_source_approval_required', details: value });
         }
@@ -180,7 +206,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             const { query } = source;
             const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Product Analytics' }];
             const observation = addSourceObservation(about, observedAtMs);
-            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
+            const axis = query.operation !== 'breakdown' ? 'period' : query.input.dimension.kind === 'referrer' ? 'referrer' : 'category';
+            const { document, page } = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, axis);
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, { title: value.title, ...page }, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
@@ -224,14 +251,17 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         const completeness = result?.completeness ?? ('completeness' in value
             ? value.completeness as NonNullable<typeof result>['completeness'] : undefined);
         const incomplete = completeness?.complete === false;
-        if (incomplete) about.unshift(unavailableViewTableRows);
         about.push(...openView);
         if (mapping && observedAtMs !== undefined) {
-            const projection = 'chart' in value ? { chart: value.chart as AnalyticsViewChart }
+            const projection = 'chart' in value ? {
+                chart: value.chart as AnalyticsViewChart,
+                statementCompleteness: 'statementCompleteness' in value ? value.statementCompleteness as DatabaseCompletenessV1 : undefined,
+            }
                 : 'chartUnavailable' in value ? { chartUnavailable: value.chartUnavailable }
                 : result && projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
             if (projection) {
-                const { document, page } = projection.chart ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period')
+                const { document, page } = projection.chart
+                    ? renderChart(title, about, mapping.measureColumn, projection.chart, 'period', projection.statementCompleteness, incomplete)
                     : { page: { data: 0, notice: 'unavailable' as const }, document: definePluginDeclarativeDocumentV1(widgetDocument([
                         title, { kind: 'status', label: 'Unavailable', value: 'Some results are unavailable.', tone: 'warning' },
                         ...about,
@@ -243,6 +273,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 }, canEditChart);
             }
         }
+        if (incomplete) about.unshift(unavailableViewTableRows);
         if (!result) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
         const statement = viewTableStatement(result.results);
         if ('tableRevision' in value && statement) {
@@ -317,10 +348,21 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
 export const analyticsViewDocumentResource = {
     source: 'dynamic', kind: 'config', contentType: PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
     maxBytes: MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1, scope: 'surface', execution: { target: 'daemon' },
-    runtime: renderAnalyticsViewResource(false),
+    runtime: renderAnalyticsViewResource(false, readView),
 } as const;
 
 export const analyticsViewDetailResource = {
     source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
-    runtime: renderAnalyticsViewResource(true),
+    runtime: renderAnalyticsViewResource(true, readView),
+} as const;
+
+export const analyticsViewHostedResources = {
+    [ANALYTICS_VIEW_HOSTED_DOCUMENT_RESOURCE_ID_V1]: {
+        ...analyticsViewDocumentResource, execution: analyticsViewAccountExecution,
+        runtime: renderAnalyticsViewResource(false, readHostedView),
+    },
+    [ANALYTICS_VIEW_HOSTED_DETAIL_RESOURCE_ID_V1]: {
+        ...analyticsViewDetailResource, execution: analyticsViewAccountExecution,
+        runtime: renderAnalyticsViewResource(true, readHostedView),
+    },
 } as const;

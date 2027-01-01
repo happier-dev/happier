@@ -61,8 +61,23 @@ export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccou
 ): boolean {
     return isHostedDeploymentOwner(owner, actorAccountId) && authentication.authenticationAuthority === 'present_user';
 }
+export function canAdmitHostedTeamDeployment(authentication: DeploymentAuthentication): boolean {
+    return authentication.authenticationAuthority === 'present_user';
+}
+
+/** A Team manager must personally request server-authored content at creation. */
+export function canCreateHostedDeploymentEnvironment(
+    admission: DeploymentSourceAdmission, actorAccountId: string, authentication: DeploymentAuthentication,
+    hasPreparedContent: boolean,
+): boolean {
+    if (!admission.canManage) return false;
+    return admission.owner.kind === 'team'
+        ? !hasPreparedContent && canAdmitHostedTeamDeployment(authentication)
+        : isHostedDeploymentOwner(admission.owner, actorAccountId);
+}
+
 /** Private diagnostics use one safe projector and sink without widening the public refusal. */
-export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required'>>(
+export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'public_origin_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required' | 'team_authentication_required'>>(
     error: TError, diagnostic?: ActionFailureDiagnosticInput,
 ): Readonly<{ ok: false; error: TError }> {
     const failure = { ok: false as const, error };
@@ -215,6 +230,10 @@ export async function resolveDeploymentEnvironmentAdmissionInTx(tx: Tx, actorAcc
 
 export function projectDeploymentSourceAdmissionRead(read: ProjectSourceAccessResult | undefined):
     Readonly<{ ok: true; admission: DeploymentSourceAdmission }> | DeploymentFailure {
+    if (read && !read.ok && read.failure.error === 'team_authentication_required') return {
+        ok: false as const, error: 'team_authentication_required' as const,
+        ...(read.failure.signInTeamId === undefined ? {} : { signInTeamId: read.failure.signInTeamId }),
+    };
     if (!read?.ok) return deploymentFailure('deployment_unavailable', {
         phase: 'deployment.source.admission.read',
         causeKind: read?.failure.error === 'source_invalid' ? 'incomplete' : 'not_found',
@@ -278,12 +297,12 @@ export async function admitDeploymentCopyRestoreRecipientInTx(tx: Tx, actorAccou
 ): Promise<Readonly<{ ok: true; machineId: string; installationId: string; publicKey: Uint8Array;
     xWingPublicKey: Uint8Array }> | DeploymentFailure> {
     const machine = await tx.machine.findUnique({ where: { id: recipient.machineId }, select: { accountId: true,
-        installationId: true, installationPublicKey: true, installationXWingPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine || machine.accountId !== actorAccountId || machine.revokedAt || machine.replacedByMachineId
-        || machine.installationId !== recipient.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
+        || machine.installationId !== recipient.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey) {
         return deploymentFailure('deployment_access_denied', { phase: 'deployment.copy_restore.recipient', causeKind: 'access_denied' });
     }
-    return { ok: true, machineId: recipient.machineId, installationId: recipient.installationId, publicKey: machine.installationPublicKey,
+    return { ok: true, machineId: recipient.machineId, installationId: recipient.installationId, publicKey: machine.installationMlDsa65PublicKey,
         xWingPublicKey: machine.installationXWingPublicKey };
 }
 
@@ -361,7 +380,7 @@ export async function readDeploymentDefinitionMachinesInTx(tx: Tx,
 
 export type AdmittedDeploymentMachineRow = Readonly<{
     installationId: string | null;
-    installationPublicKey: Uint8Array | null;
+    installationMlDsa65PublicKey: Uint8Array | null;
     /** The `machine-secret-grant` recipient; grant producers refuse a placement without it. */
     installationXWingPublicKey?: Uint8Array | null;
     revokedAt: Date | null;
@@ -398,7 +417,7 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
     const enforceMaintenanceWindow = options?.enforceMaintenanceWindow === true;
     for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+            select: { id: true, installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
                 revokedAt: true, replacedByMachineId: true,
                 ...(enforceMaintenanceWindow ? { maintenancePolicyV1: true } : {}) } });
         rows.forEach(row => machines.set(row.id, row));
@@ -415,7 +434,7 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
             failed.push(input);
         } else {
             placements.set(input.machineId, { machineId: input.machineId, installationId: machine.installationId });
-            if (machine.installationPublicKey) installationPublicKeys.set(input.machineId, machine.installationPublicKey);
+            if (machine.installationMlDsa65PublicKey) installationPublicKeys.set(input.machineId, machine.installationMlDsa65PublicKey);
             if (machine.installationXWingPublicKey) installationXWingPublicKeys.set(input.machineId, machine.installationXWingPublicKey);
         }
     }

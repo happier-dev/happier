@@ -32,6 +32,7 @@ export async function prepareMountedVoiceVisualTurn<Result>(
         const image = await input.source.readImage(signal);
         if (signal.aborted) return refuse('tool_cancelled');
         if (!image) return refuse('observation_unavailable');
+        if ('status' in image) return image;
         parts.push(ports.native || !helper ? image
             : { kind: 'image_description', text: await helper.describeImage(image, signal) });
         if (signal.aborted) return refuse('tool_cancelled');

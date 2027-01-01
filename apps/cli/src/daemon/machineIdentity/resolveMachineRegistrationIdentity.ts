@@ -2,7 +2,7 @@ import type { MachineInstallationIdentityV1, MachineInstallationProofPayloadV1 }
 
 import type { MachineRegistrationIdentity } from '@/api/types';
 import { readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
-import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { buildMachineRegistrationProof } from '@/daemon/identity/proof';
 import { MachineSignInRePairUnavailableError } from '@/api/machine/machineRegistrationErrors';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -17,6 +17,8 @@ export type ResolvedMachineRegistrationIdentity = MachineRegistrationIdentity & 
 export async function resolveMachineRegistrationIdentity(params: Readonly<{
     machineId: string;
     token: string;
+    /** This computer's row at the Home, or null while the Home has none to show. */
+    row: Parameters<typeof buildMachineRegistrationProof>[0]['row'];
     contentPublicKeyFingerprint?: string;
     rePairInstallation?: MachineInstallationIdentityV1;
 }>): Promise<ResolvedMachineRegistrationIdentity> {
@@ -31,7 +33,8 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     const installationBinding = await readPairedInstallationBinding({
         machineId: params.machineId, accountId, installation: identity, installationXWingPublicKey,
     });
-    const proof = buildInstallationProofForMachine({
+    const proof = buildMachineRegistrationProof({
+        row: params.row,
         identity,
         installationXWingPublicKey,
         machineId: params.machineId,
@@ -49,8 +52,8 @@ export async function resolveMachineRegistrationIdentity(params: Readonly<{
     return {
         installationId: proof.installationId,
         installationPublicKey: proof.installationPublicKey,
+        installationMlDsa65PublicKey: proof.installationMlDsa65PublicKey,
         installationXWingPublicKey: proof.installationXWingPublicKey,
-        installationXWingKeySignature: proof.installationXWingKeySignature,
         installationProof: proof.installationProof,
         payload: proof.payload,
         ...(proof.replacesMachineId ? { replacesMachineId: proof.replacesMachineId } : null),

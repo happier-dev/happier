@@ -14,6 +14,7 @@ import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/proto
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { beginExecutionRunTurn } from '@/agent/executionRuns/controllers/beginTurn';
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { isVerifiedRunPersonInput } from '@/session/services/transcript/typedSender';
 import { nameTurnStoppedByPerson } from '@/agent/runtime/session/turn/nameTurnStoppedByPerson';
 import { readStopAndSendRefusal } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
@@ -37,8 +38,11 @@ import { logger } from '@/ui/logger';
 import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createAssistantTurnOutput } from '../messages/assistantTurnOutput';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
+import { readRunCancellationCause } from '../cancelCurrentExecutionRunTurn';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { readRetainedExecutionRunStarter } from '../retainedState';
+import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import {
     appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure, throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
@@ -90,6 +94,7 @@ export type RetainedExecutionRunInputDelivery = Readonly<{
 export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runId: string;
     runs: Map<string, ExecutionRunState>;
+    readWorkflowReturn?: (input: ExecutionRunAdmittedPendingInputV1) => SessionInputReturnedAnswerV1 | undefined;
     agentId?: string;
     controller: ExecutionRunBackendController;
     reopenedForInput?: string;
@@ -117,7 +122,9 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     /** Let a bounded profile settle the incumbent answer and preserve the shape of the next answer. */
     prepareNextBoundedTurn?: PrepareBoundedExecutionRunInput;
     /** Install exact input custody only once this delivery can actually affect the native runtime. */
-    beforeNativeInputDispatch?: (localId: string, steer: boolean) => void;
+    beforeNativeInputDispatch?: (localId: string, steer: boolean, afterAcceptance?: () => void) => void;
+    preparePersonInputReports?: (localId: string, receipt: SessionInputAdmissionReceiptV1 | null | undefined) => Promise<
+      Readonly<{ text: string; acknowledgeAccepted: () => void }> | undefined>;
     structuredInputContext?: Omit<
         Parameters<typeof resolveStructuredInputProviderDispatchContext>[0],
         'structuredInput' | 'sessionMedia' | 'composerAttachments'
@@ -146,6 +153,23 @@ export function findExecutionRunReturnSource(
         && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === source.localId ? run : undefined;
 }
 
+export async function findStartedSessionReturnSource(
+    runId: string,
+    localId: string,
+    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+    returnedAnswer?: SessionInputReturnedAnswerV1,
+) {
+    const source = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (source?.kind !== 'session' || source.localId !== localId
+        || deriveStartedSessionTurnReturnLocalIdV1(source) !== localId) return undefined;
+    const meantFor = returnedAnswer?.meantFor;
+    const starterRunId = meantFor?.kind === 'execution_run' && meantFor.sessionId === source.sessionId ? meantFor.runId : runId;
+    const record = await readRetainedExecutionRunRecord(starterRunId);
+    if (record?.state.sessionId !== source.sessionId) return undefined;
+    return record.startedSessions?.find(child => child.sessionId === source.sourceSessionId
+        && child.sourceTurn?.id === source.sourceTurn.id && child.sourceTurn.status === source.sourceTurn.status);
+}
+
 /**
  * The work the host itself goes on with: this Run's, or that of the child Run whose report it hands over. The host
  * made the report's id, so the outside source and its limit also hold for a report that came without Home's receipt.
@@ -164,7 +188,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
     | 'prepareNextBoundedTurn'> & Readonly<{
     autonomousOnly?: true;
     takeResultContract?: () => ExecutionRunResultContractV1 | undefined;
-    readInterruptedTurnId?: () => string | null;
+    readPersonInterruptedTurnId?: () => string | null;
 }>) {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
@@ -221,7 +245,9 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                     createExecutionRunDiagnosticError(event.lengthStop, event.emittedAtMs, options.agentId), { runId },
                 ) } : {}) }
             : event.kind === 'turn-cancelled'
-                ? { ...report.turn, state: 'cancelled', ...readUnfinishedExecutionRunTurnResult(rawText) }
+                ? { ...report.turn, state: 'cancelled',
+                    ...(controller.personStopTurnId === event.turnId ? { stoppedByPerson: true as const } : {}),
+                    ...readUnfinishedExecutionRunTurnResult(rawText) }
                 : { ...report.turn, state: 'failed', ...readUnfinishedExecutionRunTurnResult(rawText),
                     error: projectExecutionRunError(createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, options.agentId), { runId }) };
         const stoppedByPerson = controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === controller.turnEpoch;
@@ -289,9 +315,10 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                 );
             }
             if (event.kind === 'turn-cancelled' && activeTurnId === event.turnId && options.onTurnCancelled) {
-                const cancelled = nameTurnStoppedByPerson(event, event.turnId === options.readInterruptedTurnId?.()
-                    || (controller.turnCancelEpoch === controller.turnEpoch
-                        && (controller.turnCancelReason === 'cancel' || controller.turnCancelReason === 'steer')));
+                const interruptedTurnId = options.readPersonInterruptedTurnId?.();
+                const personStopTurnId = interruptedTurnId != null && interruptedTurnId === event.turnId
+                    ? interruptedTurnId : controller.personStopTurnId;
+                const cancelled = { ...event, cause: readRunCancellationCause(event, personStopTurnId) };
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
                     controller, () => options.onTurnCancelled!(cancelled, {
                         inputIds: acceptedInput?.inputIds, rawText: controller.buffer,
@@ -302,6 +329,8 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                 controller.lastInputTurn = {
                     ...controller.currentInputTurn,
                     state: event.kind === 'turn-complete' ? 'completed' : event.kind === 'turn-failed' ? 'failed' : 'cancelled',
+                    ...(event.kind === 'turn-cancelled' && controller.personStopTurnId === event.turnId
+                        ? { stoppedByPerson: true as const } : {}),
                     ...(event.kind === 'turn-complete' && activeTurnId === event.turnId && options.onTurnComplete
                         ? { awaitsResult: true as const } : {}),
                     ...(event.kind === 'turn-failed' ? { error: projectExecutionRunError(
@@ -421,8 +450,8 @@ export function createRetainedExecutionRunInputDelivery(
     const { controller, runId } = options;
     /** Asked for with the input handed to the Agent last, until its turn starts. */
     let nextResultContract: ExecutionRunResultContractV1 | undefined;
-    /** The turn a "Stop and send" message ends here. */
-    let interruptedTurnId: string | null = null;
+    /** The exact turn being interrupted for an admitted person input. */
+    let personInterruptedTurnId: string | null = null;
     /** Messages whose refused steer lets them wait instead of settling them. */
     const heldInputIds = new Set<string>();
     const turnObservation = observeRetainedExecutionRunTurns({
@@ -432,7 +461,7 @@ export function createRetainedExecutionRunInputDelivery(
             nextResultContract = undefined;
             return contract;
         },
-        readInterruptedTurnId: () => interruptedTurnId,
+        readPersonInterruptedTurnId: () => personInterruptedTurnId,
     });
     // This delivery instance belongs to one provider occurrence. Explicit
     // pre-effect refusal retains its initial context; unknown custody does not
@@ -581,19 +610,39 @@ export function createRetainedExecutionRunInputDelivery(
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');
         const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-        const continuedWork = readContinuedWork(options, localId);
+        const receipt = input.inputAdmissionReceipt;
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
+        let sessionReturn: Awaited<ReturnType<typeof findStartedSessionReturnSource>>;
+        if (receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'session') {
+            sessionReturn = await findStartedSessionReturnSource(runId, localId, receipt, returnedAnswer);
+            if (!sessionReturn) {
+                return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
+                    diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
+            }
+            const claimOccurrenceRefusal = readOccurrenceRefusal();
+            if (claimOccurrenceRefusal) return claimOccurrenceRefusal;
+        }
+        const workflowReturn = receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'workflow_run'
+            ? options.readWorkflowReturn?.(input) : undefined;
+        if (receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn?.kind === 'workflow_run' && !workflowReturn) {
+            return { status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
+                diagnostic: { code: 'execution_run_not_allowed', severity: 'error' }, retryable: false };
+        }
+        const continuedWork = readContinuedWork(options, localId);
         const redirectedWork = returnedAnswer?.meantFor
             ? findExecutionRunReturnSource(options.runs, options.runId, localId, input.inputAdmissionReceipt, returnedAnswer)
             : undefined;
         const causalPermissionAuthority = admittedAuthority && withWorkSource(
-            admittedAuthority, (redirectedWork ?? continuedWork)?.launch?.workPermissionAuthority?.sourceAuthority,
+            admittedAuthority, sessionReturn?.causalPermissionAuthority?.sourceAuthority
+                ?? (redirectedWork ?? continuedWork)?.launch?.workPermissionAuthority?.sourceAuthority,
         );
-        const requestLocalId = redirectedWork ? undefined : readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
+        const requestLocalId = redirectedWork || (sessionReturn || workflowReturn) && returnedAnswer?.meantFor ? undefined
+            : workflowReturn?.requestLocalId ?? sessionReturn?.requestLocalId ?? readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
         const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;
         const firstInput = options.firstInput?.localId === localId ? options.firstInput : undefined;
+        const reports = await options.preparePersonInputReports?.(localId, input.inputAdmissionReceipt);
         const runtimeInput = {
             text: renderRetainedExecutionRunInputPrompt({
                 inputProvenance: provenance,
@@ -603,7 +652,7 @@ export function createRetainedExecutionRunInputDelivery(
                 forgeEvidence: readSessionInputForgeEvidenceV1(input.meta) ?? undefined,
                 ...(sessionRunContext ? { sessionRunContext } : {}),
                 ...(profileContext ? { profileContext } : {}),
-                transformedUserText: firstInput?.render(input.content.text) ?? input.content.text,
+                transformedUserText: [firstInput?.render(input.content.text) ?? input.content.text, reports?.text].filter(Boolean).join('\n\n'),
             }),
             ...(resolved.structuredInput
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
@@ -613,10 +662,11 @@ export function createRetainedExecutionRunInputDelivery(
         const rejoinedWithoutIncumbent = options.reopenedForInput === localId && !controller.turnInFlight;
         if (providerAction === 'interrupt_and_send' && !rejoinedWithoutIncumbent) {
             try {
-                interruptedTurnId = turnObservation.readActiveTurnId();
+                const interruptedTurnId = turnObservation.readActiveTurnId();
+                personInterruptedTurnId = isVerifiedRunPersonInput(input.inputAdmissionReceipt) ? interruptedTurnId : null;
                 await stopExecutionRunTurnForReplacement(controller, runtimeId, interruptedTurnId ?? controller.lastInputTurn?.turnId);
             } catch (cause) {
-                interruptedTurnId = null;
+                personInterruptedTurnId = null;
                 const refusal = readStopAndSendRefusal(cause);
                 const error = projectExecutionRunError(cause, { runId });
                 return {
@@ -647,7 +697,7 @@ export function createRetainedExecutionRunInputDelivery(
                     message: 'The current turn cannot take this input.', severity: 'error' });
             }
             turnEpoch = controller.turnEpoch;
-            options.beforeNativeInputDispatch?.(localId, wantsSteer);
+            options.beforeNativeInputDispatch?.(localId, wantsSteer, reports?.acknowledgeAccepted);
         } catch {
             return inputPreparationUnavailable;
         }

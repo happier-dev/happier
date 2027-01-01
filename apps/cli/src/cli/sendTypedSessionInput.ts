@@ -4,6 +4,10 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 
+export function formatUnsentSessionMessage(sessionId: string, reason: string): string {
+  return `Your message was not sent (${reason}). The Session ${sessionId} exists without it.`;
+}
+
 /** Text typed after the Agent's name waits in the Session that this terminal is about to run. */
 export async function sendTypedSessionInput(input: Readonly<{
   credentials: StoredCredentials; sessionId: string; text: string; signal?: AbortSignal;
@@ -18,5 +22,5 @@ export async function sendTypedSessionInput(input: Readonly<{
   });
   if (sent.ok && sent.admissionResult.status !== 'rejected' && sent.admissionResult.status !== 'outcomeUnknown') return;
   const reason = !sent.ok ? sent.message ?? sent.code : 'code' in sent.admissionResult ? sent.admissionResult.code : 'unknown';
-  throw new Error(`Your message was not sent (${reason}). The Session ${input.sessionId} exists without it.`);
+  throw new Error(formatUnsentSessionMessage(input.sessionId, reason));
 }

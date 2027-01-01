@@ -27,6 +27,8 @@ export type PluginHostBundledUiDeclaration = Readonly<{
     hasMachineProvisioners?: boolean;
     hasDeploymentTargets?: boolean;
     hasMachineRecipes?: boolean;
+    /** Declares a setting that other places than the Account can hold. */
+    hasLeveledSettings?: boolean;
     /** Authored Check titles for presentation before full declarations load. */
     healthCheckKindTitles?: readonly Readonly<{ id: string; title: string }>[];
     /** Complete placement facts for Actions with a placement, while their declarations stay lazy. */

@@ -1,8 +1,7 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachineActionInputSchemasV1, ManagedRebuildInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -62,7 +61,7 @@ describe('managed Machine rebuild origination', () => {
         // Only Bob's public key travels, so Alice's Machine can seal his Ask to it.
         const ownAccountXWingPublicKey = await encryption?.readOwnAccountXWingPublicKey();
         if (encryption && !ownAccountXWingPublicKey) throw new Error('Expected Bob\'s own Account X-Wing key');
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const selectedController = { machineId: moving ? 'alice-destination' : 'alice-controller',
             installationId: moving ? 'alice-destination-installation' : 'alice-installation' };
         const input = moving ? { homeId, managedId: 'alice-child', expectedIntentRevision: 4,
@@ -102,7 +101,7 @@ describe('managed Machine rebuild origination', () => {
             // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => (
                 id === selectedController.machineId ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }),
-                installationId: selectedController.installationId, installationPublicKey: encodeBase64(installation.publicKey) } : null));
+                installationId: selectedController.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') } : null));
             const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, accountId);
             if (otherComputerSignIn) return otherComputerSignIn;
             if (path === `/v1/actions/${actionId}/execution-authorization`) {
@@ -233,7 +232,7 @@ it.each(['admitted', 'voice-admitted', 'unreviewed', 'authored'] as const)(
         await upsertServerProfile({ serverUrl, name: 'Template Home' });
         await setServerProfileIdentityForUrl(serverUrl, homeId);
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token })).toBe(true);
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const input = ManagedMachineActionInputSchemasV1['machines.setup.apply'].parse({ homeId, machineId,
             targets: [{ homeId, machineId, desiredRevision: 0,
                 sources: [{ kind: 'direct', setup: {} }], recipePlans: [], exclusions: [] }] });
@@ -263,7 +262,7 @@ it.each(['admitted', 'voice-admitted', 'unreviewed', 'authored'] as const)(
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId
                 ? { ...createPlainMachineRowFixture({ id, accountId }), installationId: 'author-installation',
-                    installationPublicKey: encodeBase64(installation.publicKey) } : null);
+                    installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') } : null);
             if (path === '/v1/actions/machines.setup.apply/execution-authorization') {
                 const body = JSON.parse(String(init?.body));
                 const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);

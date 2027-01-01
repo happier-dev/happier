@@ -56,10 +56,10 @@ export function createPersonalFollowOccurrenceDispatcher(params: Readonly<{
     if ('sourceTurn' in occurrence) {
       return await dispatchActivityNotificationAsync({ ...params, operationContext: params.operationContext,
         settings: params.operationContext.readSnapshot()?.settings, isCurrent,
-        fetchSessionNotificationContext: params.fetchSessionNotificationContext ?? (sessionId => fetchSessionById({
+        fetchSessionNotificationContext: params.fetchSessionNotificationContext ?? ((sessionId, finishedPerson) => fetchSessionById({
           reason: 'session-notification',
           token: params.operationContext.credentials.token, serverUrl: params.operationContext.serverHttpBaseUrl,
-          sessionId, signal: input.signal,
+          sessionId, accessProjectionVersion: 1, finishedPerson, signal: input.signal,
         })),
         admittedRulePolicies: input.policies, acceptSourceFollowDelivery: input.acceptDelivery,
         event: SessionFollowUpdateNotificationV1Schema.parse({ topic: 'follow_update', sessionId: sourceSessionId,

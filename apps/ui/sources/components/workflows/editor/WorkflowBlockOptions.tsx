@@ -1,4 +1,5 @@
-import { hasOwnQuietHelper, WorkQuietHelperOption } from '@/components/settings/levels/WorkLeveledSettings';
+import type { WorkflowSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { hasOwnWorkSetting, WorkSettingOptions } from '@/components/settings/levels/WorkLeveledSettings';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
 import { Platform, ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
@@ -29,8 +30,10 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
+    readWorkflowStepRunsIn,
     resolveEffectiveWorkflowStepExecution,
     resolveWorkflowIssueBlockId,
+    workflowStepWritesIntoExistingSession,
 } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -41,6 +44,7 @@ import { t } from '@/text';
 import {
     findWorkflowBlockListRef,
     getWorkflowBlockList,
+    getWorkflowDraftBlockIndex,
     removeWorkflowBlock,
     setWorkflowBlockOnlyWhen,
     setWorkflowLeafPauseForReview,
@@ -66,7 +70,7 @@ import { SessionAuthoringControls } from '@/components/sessions/authoring/contro
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
-import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
+import { formatWorkflowFieldLabel, formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { findWorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { WorkflowConditionEditor } from './WorkflowConditionEditor';
@@ -74,7 +78,7 @@ import { formatWorkflowContinuitySummary, useWorkflowContinuedSessionLabel, Work
 import { WorkflowGroupOptions } from './WorkflowGroupEditor';
 import type { WorkflowInspectorProps } from './WorkflowInspector';
 import { formatWorkflowGroupSentence, formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
-import { WorkflowLoopOptions } from './WorkflowLoopEditor';
+import { WorkflowLoopOptions, WorkflowRunLoopLimits } from './WorkflowLoopEditor';
 import { formatWorkflowTimeLimit } from './WorkflowNumberField';
 import { formatWorkflowResultSummary, formatWorkflowStepReplySummary, WorkflowFieldPair, WorkflowKindCardLabelTrack } from './WorkflowStepDataEditor';
 import {
@@ -88,7 +92,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
-import { useStepQuietHelper } from './useWorkflowQuietHelper';
+import { useStepWorkSettings, useWorkflowStepTarget } from './useWorkflowWorkSettings';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
@@ -464,7 +468,7 @@ function WhenItRunsGroup(props: Readonly<{
                     <View style={[styles.fieldStack, props.pane ? styles.fieldStackPane : null]}>
                         {props.firstField}
                         <OnlyWhenField draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
-                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix}
+                        <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} withoutErrorBranch={props.withoutErrorBranch}
                             {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} />
                     </View>
                 </BareSectionContent>
@@ -520,6 +524,9 @@ function WaitDateRow(props: Readonly<{
     const [nowMs] = React.useState(() => Date.now());
     // Half-typed text stays here; the step keeps its last whole date until the next one reads as a date.
     const [typed, setTyped] = React.useState<{ from: string; value: HappierLocalDateTimeDraft } | null>(null);
+    if (block.waitEndsAtFrom !== undefined) return <Item
+        title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
+        subtitle={formatWorkflowValueReference(draft, block.waitEndsAtFrom)} mode="info" />;
     const write = (waitEndsAt: string | undefined) => onChange(updateWorkflowBlock(draft, block.id, (current) => {
         if (current.kind !== 'wait') return current;
         const { waitEndsAt: _previous, ...rest } = current;
@@ -593,18 +600,24 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     const { block, draft, onChange, testIDPrefix } = props;
     if (props.documentEditable === false && block.kind !== 'step') return <>{block.kind === 'action' ? <WorkflowActionApprovalGroup
         draft={draft} block={block} onChange={onChange} editable={false} pane={props.presentation === 'pane'} authoringFacts={props.authoringFacts} testIDPrefix={testIDPrefix} /> : null}<ItemGroup>
-        {block.kind === 'loop' || block.kind === 'parallel' ? <SectionContentRow>
+        {/* The step's header already says the Repeat as a sentence; here its rule reads under its own name, as where it is edited. */}
+        {block.kind === 'loop' && block.repetition.kind === 'until' ? <SectionContentRow><WorkflowConditionEditor editable={false}
+            label={t('workflows.condition.stopWhen')} condition={block.repetition.stopWhen} draft={draft} consumerBlockId={block.id} continuation
+            onChange={() => {}} testIDPrefix={`${testIDPrefix}-loop-${block.id}-stop-condition`} /></SectionContentRow>
+        : block.kind === 'loop' || block.kind === 'parallel' ? <SectionContentRow>
             <Text style={workflowEditorStyles.metaText}>{block.kind === 'loop' ? formatWorkflowLoopSentence(draft, block) : formatWorkflowGroupSentence(block)}</Text>
         </SectionContentRow> : null}
         {(block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code') ? <Item
             title={t('workflows.page.inspector.resultTitle')} subtitle={block.kind === 'code' ? formatWorkflowResultSummary(block.output) : 'result' in block ? formatWorkflowResultSummary(block.result) : t('workflows.page.inspector.resultFromWorkflow', { workflow: workflowBlockReferenceLabel(block) })}
             mode="info" /> : null}
-        {block.kind === 'wait' && block.waitEndsAt !== undefined ? <Item title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
-            subtitle={formatWorkflowWaitTime(block.waitEndsAt)} mode="info" /> : null}
+        {block.kind === 'wait' && (block.waitEndsAt !== undefined || block.waitEndsAtFrom !== undefined) ? <Item
+            title={t(block.dateOnly ? 'workflows.review.waitDateLabel' : 'workflows.review.answerBy')}
+            subtitle={block.waitEndsAt !== undefined ? formatWorkflowWaitTime(block.waitEndsAt)
+                : block.waitEndsAtFrom === undefined ? undefined : formatWorkflowValueReference(draft, block.waitEndsAtFrom)} mode="info" /> : null}
         <SectionContentRow><WorkflowConditionEditor editable={false}
             label={block.kind === 'if' ? t('workflows.condition.ifWhen') : t('workflows.condition.onlyWhen')}
             condition={blockCondition(block)} draft={draft} consumerBlockId={block.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
-    </ItemGroup></>;
+    </ItemGroup>{block.kind === 'action' || block.kind === 'loop' ? <RunStepLimits {...props} block={block} /> : null}</>;
     const onlyRunWhen = (
         <WhenItRunsGroup draft={draft} block={block} onChange={onChange} pane={props.presentation === 'pane'}
             onOpenCondition={() => props.onOpenPage('condition')} {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} testIDPrefix={testIDPrefix} />
@@ -645,6 +658,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                             showChevron={false}
                         />
                     </ItemGroup>
+                    {offersOneAtATime(draft, block) ? <ItemGroup><OneAtATimeRow {...props} /></ItemGroup> : null}
                 </>
             );
         case 'wait':
@@ -748,7 +762,39 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     }
 }
 
-/** Advanced: the result-wait deadline, a quiet summary until set or opened. */
+/** Something else can run at the same time: a branch beside it, or the same steps for another item. One that is on stays reachable. */
+function offersOneAtATime(draft: WorkflowEditorDraft, block: WorkflowBlock): boolean {
+    if ('oneAtATime' in block && block.oneAtATime) return true;
+    const { blocksById, parentBlockIdByBlockId } = getWorkflowDraftBlockIndex(draft);
+    for (let id = parentBlockIdByBlockId.get(block.id); id !== undefined; id = parentBlockIdByBlockId.get(id)) {
+        const around = blocksById.get(id);
+        if (around?.kind === 'parallel' || (around?.kind === 'loop' && around.repetition.kind === 'items' && around.repetition.execution === 'parallel')) return true;
+    }
+    return false;
+}
+
+/** `track`: among the options of a step, each on the label track. */
+function OneAtATimeRow({ block, draft, onChange, testIDPrefix, track = false }: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock; track?: boolean }>): React.ReactElement | null {
+    if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code' && block.kind !== 'workflow' || !offersOneAtATime(draft, block)) return null;
+    const label = t('workflows.page.inspector.oneAtATime');
+    const control = (
+        <Switch
+            testID={`${testIDPrefix}-one-at-a-time`}
+            accessibilityLabel={label}
+            value={block.oneAtATime === true}
+            onValueChange={(enabled) => onChange(updateWorkflowBlock(draft, block.id, (current) => {
+                if (current.kind !== 'step' && current.kind !== 'action' && current.kind !== 'code' && current.kind !== 'workflow') return current;
+                if (enabled) return { ...current, oneAtATime: true };
+                const { oneAtATime: _removed, ...rest } = current;
+                return rest;
+            }))}
+        />
+    );
+    const words = t('workflows.page.inspector.oneAtATimeDescription');
+    return track ? <StepOptionRow trackKey="one-at-a-time" label={label}>{control}<Text style={styles.switchWords}>{words}</Text></StepOptionRow>
+        : <Item title={label} subtitle={words} showChevron={false} rightElement={control} />;
+}
+
 function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock }>): React.ReactElement | null {
     const { block, draft, onChange, testIDPrefix } = props;
     if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') return null;
@@ -774,8 +820,25 @@ function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: Workflo
                     testIDPrefix={testIDPrefix}
                 />
             </SectionContentRow>
+            <OneAtATimeRow {...props} />
         </WorkflowInspectorGroup>
     );
+}
+
+/** The two limits a running Run still takes: how often a step or a Repeat tries, and how long it may take. */
+function RunStepLimits(props: WorkflowInspectorProps & Readonly<{ block: WorkflowStep | WorkflowActionLeafV1 | Extract<WorkflowBlock, { kind: 'loop' }> }>): React.ReactElement | null {
+    const { block, draft, onChange, openFields, testIDPrefix } = props;
+    if (openFields === undefined || !(['retryLimit', 'timeLimit', 'maxIterations', 'maxElapsedMs'] as const).some(field => openFields.has(field))) return null;
+    return <ItemGroup header="none"><BareSectionContent>
+        <View style={[styles.fieldStack, props.presentation === 'pane' ? styles.fieldStackPane : null]}>
+            {block.kind === 'loop' ? <WorkflowRunLoopLimits draft={draft} block={block} onChange={onChange} openFields={openFields} testIDPrefix={testIDPrefix} /> : <>
+            {openFields.has('retryLimit') ? <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange}
+                retryOnly consentFixed testIDPrefix={testIDPrefix} /> : null}
+            {openFields.has('timeLimit') ? <WorkflowStepTimeoutField timeoutMs={block.timeoutMs}
+                onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, block.id, timeoutMs))} testIDPrefix={testIDPrefix} /> : null}
+            </>}
+        </View>
+    </BareSectionContent></ItemGroup>;
 }
 
 function runsInLabel(kind: WorkflowRunAsTargetKind | WorkflowLeafExecutionTargetV1['kind']): string {
@@ -792,7 +855,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     const ownTarget = step.execution?.executionTarget?.kind;
     const sessionBound = effectiveExecution.conversation?.kind === 'existing_session'
         || effectiveExecution.conversation?.kind === 'origin_session';
-    const activeTarget = sessionBound ? 'session' : ownTarget ?? props.executionTarget ?? 'session';
+    const activeTarget = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.executionTarget);
     const continuedSessionLabel = useWorkflowContinuedSessionLabel(effectiveExecution.conversation);
     const workspace = React.useMemo(() => buildWorkflowStepWorkspace({ draft, step,
         write: (next) => onChange(setWorkflowStepExecutionField(draft, step.id, 'workspace', next)) }), [draft, onChange, step]);
@@ -810,16 +873,19 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
             <Item title={t('workflows.page.inspector.resultTitle')} subtitle={formatWorkflowResultSummary(step.result)} mode="info" />
             <SectionContentRow><WorkflowConditionEditor editable={false} label={t('workflows.condition.onlyWhen')}
                 condition={step.onlyWhen} draft={draft} consumerBlockId={step.id} onChange={() => {}} testIDPrefix={`${testIDPrefix}-condition`} /></SectionContentRow>
-            <Item title={t('workflows.editor.timeoutTitle')} subtitle={step.timeoutMs === undefined ? t('workflows.editor.noDeadline')
-                : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(step.timeoutMs) })} mode="info" />
+            {props.openFields?.has('timeLimit') ? null : <Item title={t('workflows.editor.timeoutTitle')} subtitle={step.timeoutMs === undefined ? t('workflows.editor.noDeadline')
+                : t('workflows.page.inspector.deadline', { duration: formatWorkflowTimeLimit(step.timeoutMs) })} mode="info" />}
         </ItemGroup>
-        <ItemGroup title={t('workflows.page.sections.agentTitle')}>
-            <SessionAuthoringControls presentation="fields" disabled fields={WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS}
-                engineFieldTitle={null}
+        <RunStepLimits {...props} block={step} />
+        <ItemGroup title={t('workflows.page.sections.groupWho')}><BareSectionContent>
+            <View style={[styles.fieldStack, props.presentation === 'pane' ? styles.fieldStackPane : null]}>
+            <SessionAuthoringControls presentation="values" renderFieldRow={renderWorkflowCardFieldRow} disabled
+                fields={WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS}
                 values={effectiveExecution} engine={readWorkflowEngineChoiceV1(draft.defaults, step.execution)} workflowRoles={draft.roles}
                 onChangeField={() => {}} onChangeFields={() => {}} onChangeEngine={() => {}}
                 facts={props.authoringFacts} testIDPrefix={`${testIDPrefix}-control`} />
-        </ItemGroup>
+            </View>
+        </BareSectionContent></ItemGroup>
     </>;
 
     const detachedUnavailable = props.runAsTargets?.find((target) => target.kind === 'detached_run' && !target.available);
@@ -946,13 +1012,14 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                 <BareSectionContent>
                     <View style={[styles.fieldStack, settingsTab ? styles.fieldStackPane : null]}>
                     <OnlyWhenField draft={draft} block={step} onOpen={() => props.onOpenPage('condition')} testIDPrefix={testIDPrefix} />
-                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix}
+                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix} withoutErrorBranch={props.withoutErrorBranch}
                         {...(props.onOpenBlock === undefined ? {} : { onOpenBlock: props.onOpenBlock })} />
                     <WorkflowStepTimeoutField
                         timeoutMs={step.timeoutMs}
                         onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
                         testIDPrefix={testIDPrefix}
                     />
+                    <OneAtATimeRow {...props} block={step} track />
                     {/* The notification is the Action right after this step: the switch adds it and takes it away. */}
                     {notifyList === null ? null : (
                         <StepOptionRow trackKey="notify" label={t('workflows.triggers.then.notifyMe')}>
@@ -1019,15 +1086,26 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     title?: string | null;
     /** A subset of the fields beside the engine (the Step tab splits them into its disclosures). */
     fields?: readonly SessionAuthoringFieldId[];
-    /** Whether this subset also holds how the step's helpers report; the whole set always does. */
-    withWorkSettings?: boolean;
+    /** Which of the step's work settings this subset also holds; the whole set always holds them all. */
+    workSettings?: readonly WorkflowSettingId[];
 }>): React.ReactElement {
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
     const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
     const fields = props.fields ?? WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE;
     const inheritedApproval = useInheritedWorkflowStepApproval(draft, step);
-    const quietHelper = useStepQuietHelper({ step, workflowSettings: draft.defaults.settings, effective: effectiveExecution, facts: props.authoringFacts });
+    const target = useWorkflowStepTarget(readWorkflowStepRunsIn(draft, step), props.executionTarget);
+    const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, workflowProfileId: draft.defaults.profileId,
+        writesIntoExistingSession: workflowStepWritesIntoExistingSession(draft, step), effective: effectiveExecution, facts: props.authoringFacts, target });
+    const workSettings = props.workSettings ?? (props.fields === undefined ? ids : []);
+    // What the step chose itself stands at the end; the rest stands with the approvals it takes from the workflow.
+    const workOptions = (own: boolean) => <WorkSettingOptions
+        ids={workSettings.filter(id => hasOwnWorkSetting(step.execution?.settings, id) === own)}
+        settings={step.execution?.settings} decide={decide}
+        resetLabel={t('workflows.page.useWorkflowsValue')} changedAccessibilityHint={t('workflows.page.changedForStep')}
+        onChange={(settings) => onChange(setWorkflowStepExecutionField(draft, step.id, 'settings', settings))}
+        testIDPrefix={`${testIDPrefix}-control`}
+    />;
     return (
         // Every group's rows stand on the menu's text edge with no row padding of their own (BareSectionContent), so a
         // row is its label-track line alone: one pitch in all three groups, and the gap under a group's title is the
@@ -1046,13 +1124,8 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
                         onResetField: (field) => onChange(setWorkflowStepExecutionField(draft, step.id, field, undefined)) }}
                     onChangeField={(field, value) => onChange(setWorkflowStepExecutionField(draft, step.id, field, value))}
                     {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
-                    trailingAfter={hasOwnQuietHelper(step.execution?.settings) ? undefined : 'approvalProfileId'}
-                    trailing={props.withWorkSettings ?? props.fields === undefined ? <WorkQuietHelperOption
-                        settings={step.execution?.settings} decision={quietHelper}
-                        resetLabel={t('workflows.page.useWorkflowsValue')} changedAccessibilityHint={t('workflows.page.changedForStep')}
-                        onChange={(settings) => onChange(setWorkflowStepExecutionField(draft, step.id, 'settings', settings))}
-                        testID={`${testIDPrefix}-control-quiet-helper`}
-                    /> : null}
+                    trailingAfter={{ field: 'approvalProfileId', options: workOptions(false) }}
+                    trailing={workOptions(true)}
                     testIDPrefix={`${testIDPrefix}-control`}
                 />
                 {inheritedApproval?.note && fields.includes('approvalProfileId')

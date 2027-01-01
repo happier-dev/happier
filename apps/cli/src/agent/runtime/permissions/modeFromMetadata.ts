@@ -7,6 +7,11 @@ import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { admitSessionPermissionMode } from './modeCanonical';
 
+/** Leaving Plan after the last answer ended releases the plan, also when that came before this message. */
+export function readWorkStartPlanModeUpdatedAt(metadata: Metadata | null | undefined, latestTurnObservedAtMs: number | null | undefined): number {
+  return Math.min((metadata ? readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt : undefined) ?? 0, latestTurnObservedAtMs ?? Infinity);
+}
+
 export type AdmittedPermissionModeMetadata = Readonly<{ intent: PermissionMode; updatedAt: number }>;
 
 /** "default" clears an override unless the Agent advertises that concrete mode. */

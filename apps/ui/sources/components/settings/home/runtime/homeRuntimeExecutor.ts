@@ -1,7 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 import { REMOTE_HOST_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HomeRuntimeRestartOutputV1Schema } from '@happier-dev/protocol/home/runtime/actionsV1';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -124,7 +125,7 @@ export async function restartHomeRuntime(
                                     expectedAccountId: scope.accountId, ...(context.signal ? { signal: context.signal } : {}) });
                             if (!executed.ok) return isActionApprovalDeclinedErrorCode(executed.errorCode)
                                 ? { kind: 'cancelled' } : { kind: 'failed', message: resolveActionExecutionErrorMessage(executed, t('errors.operationFailed')) };
-                            const pending = ActionApprovalRequestCreatedResultSchema.safeParse(executed.result);
+                            const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(executed.result);
                             if (!pending.success) return { kind: 'completed', value: executed.result };
                             if (pending.data.actionId !== actionId) return { kind: 'failed', message: 'approval_binding_mismatch' };
                             context.onApprovalPending!(createActionApprovalContinuation({
@@ -185,7 +186,7 @@ export async function restartHomeRuntime(
                             if (!executed.ok) return isActionApprovalDeclinedErrorCode(executed.errorCode)
                                 ? { kind: 'cancelled' } : { kind: 'failed', message: executed.errorCode === 'request_not_sent'
                                     ? null : resolveActionExecutionErrorMessage(executed, t('errors.operationFailed')) };
-                            const pending = ActionApprovalRequestCreatedResultSchema.safeParse(executed.result);
+                            const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(executed.result);
                             if (!pending.success) return { kind: 'completed', value: executed.result };
                             if (pending.data.actionId !== actionId) return { kind: 'failed', message: 'approval_binding_mismatch' };
                             context.onApprovalPending!(createActionApprovalContinuation({

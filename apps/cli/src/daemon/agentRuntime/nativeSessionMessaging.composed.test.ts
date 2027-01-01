@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { EventEmitter } from 'node:events';
@@ -17,7 +19,6 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -95,7 +96,7 @@ it('admits runtime-bound native messaging through the production daemon composit
     expect(proof && verifyExternalActionMachineRpcRequestV1({ authorizationToken: proof.authorization.token,
       effectActionId: proof.effectActionId, target: proof.target, installationId: proof.installationId,
       event, method: event, requestId: proof.authorization.binding.requestId, params: unsigned,
-      publicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), signature: proof.machineSignature })).toBe(true);
+      publicKey: decodeBase64(readInstallationMlDsa65PublicKey(h.f.installation), 'base64url'), signature: proof.machineSignature })).toBe(true);
     admitted.push(request);
     return { v: 1, result: { status: 'accepted', localId: request.localId } };
   } });
@@ -170,7 +171,7 @@ async function assertNativeMessagingWithRealHome(scenario: 'self-Send' | 'cross-
       }) }),
     });
     await db.machine.create({ data: { id: 'machine', accountId: account.id, signInId: authenticated.signIn.id,
-      installationId: h.f.installation.installationId, installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(h.f.installation.publicKey, 'base64url')),
+      installationId: h.f.installation.installationId, installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), installationMlDsa65PublicKey: decodeBase64(readInstallationMlDsa65PublicKey(h.f.installation), 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(readInstallationMlDsa65PublicKey(h.f.installation), 'base64url')),
       metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
       active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },

@@ -145,7 +145,7 @@ export async function requestTriageNewSessionAuthoringV1(
                         ...('expectedVersion' in input.take ? {
                             nextInput: { ...linkInput, take: { expectedVersion: input.take.expectedVersion } },
                             nextVersionPath: 'take.expectedVersion',
-                        } : { nextInput: { ...linkInput, take: input.take } }),
+                        } : { nextInput: { ...linkInput, take: { kind: 'outside', title: input.take.title } } }),
                     },
                 }),
                 ...(input.comparisonDestination === undefined ? {} : { destination: input.comparisonDestination }),
@@ -160,7 +160,7 @@ export async function requestTriageNewSessionAuthoringV1(
             ...(input.agentTarget === undefined ? {} : { agentTarget: input.agentTarget }),
             ...(input.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: input.teamModelFromSessionId }),
             ...(input.permissionMode === undefined ? {} : { permissionMode: input.permissionMode }),
-            checkoutIntent: input.checkoutIntent,
+            ...(input.checkoutIntent === undefined ? {} : { checkoutIntent: input.checkoutIntent }),
             ...(directoryIntent === undefined ? {} : { directoryIntent }),
             ...(placement === null ? {} : { placement: {
                 kind: 'exactTarget',

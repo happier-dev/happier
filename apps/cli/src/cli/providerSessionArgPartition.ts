@@ -8,12 +8,12 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { readBundledAgentNativeCliOptionGrammar } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import type { AgentCliSessionCommandBuildInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { deserializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
-import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/selectionOriginV1';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { SessionCreationCorrespondenceV1, MachinePoolSelectionOriginV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol/sessions/metadata/permission-modes';
@@ -169,7 +169,7 @@ const PERMISSION_MODE_EXAMPLES = [
 ] as const;
 
 function parsePermissionModeAlias(raw: string): PermissionMode | null {
-  const parsed = parsePermissionIntentAlias(raw);
+  const parsed = parseAgentPermissionIntentV1Alias(raw);
   return parsed && isPermissionMode(parsed) ? parsed : null;
 }
 

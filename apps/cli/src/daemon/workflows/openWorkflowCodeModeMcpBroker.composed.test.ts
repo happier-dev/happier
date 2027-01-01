@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import axios from 'axios';
 import fastify from 'fastify';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -14,7 +15,10 @@ import {
   ApprovalRequestV2Schema,
   ActionsSettingsV1Schema,
   decodePlainArtifactStoredContent,
+  formatSavedSecretCatalogReferenceV1,
+  sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { McpServerCatalogV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { configuration } from '@/configuration';
@@ -42,7 +46,7 @@ import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/cus
 import { selectRequesterMcpEnvironment } from '@/mcp/runtime/requesterMcpEnvironment';
 import { startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createWorkflowCodeModeConnection, type WorkflowCodeMcpBrokerOpener } from './createWorkflowCodeModeConnection';
@@ -141,7 +145,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     };
     const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
     const snapshot = makeSnapshot({
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
       revision: 1,
       catalog: {
         ...catalog,
@@ -256,21 +260,24 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect({ happierOpens, combinedOpensBeforeSettlement }).toEqual({ happierOpens: 0, combinedOpensBeforeSettlement: 1 });
   });
 
-  it('reports an unavailable MCP catalog and can search again after the catalog recovers', async () => {
+  it('reports an unavailable MCP catalog before and after broker opening and recovers when it returns', async () => {
+    const remote = await startTestMcpHttpServer();
+    cleanups.push(remote.stop);
     const credentials = {
       token: makeToken('acct-installed'),
       encryption: null,
       credentialProvenance: 'stored_session' as const,
     };
     const ready = makeSnapshot({
-      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
       revision: 1,
-      catalog: { v: 1, servers: [], bindings: [] },
+      catalog: makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } }),
     });
-    let snapshot: ActiveAccountSettingsSnapshot = {
+    const unavailable: ActiveAccountSettingsSnapshot = {
       ...ready,
       mcpServerCatalog: { status: 'unavailable', reason: 'unreachable' },
     };
+    let snapshot = unavailable;
     const operationContext = createInvocationSavedSecretOperationContextV1({
       credentials,
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
@@ -302,7 +309,102 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(catalogUnavailable);
 
     snapshot = ready;
-    await expect(tools.search({ source: 'fixture' })).resolves.toEqual({ tools: [] });
+    await expect(tools.search({ source: 'fixture' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'fixture' })]),
+    });
+    await expect(tools.call({ source: 'fixture', tool: 'echo', args: { text: 'still here' } })).resolves.toMatchObject({ structuredContent: { echoed: 'still here' } });
+
+    snapshot = unavailable;
+    await expect.soft(tools.search({ source: 'fixture' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.search({ query: 'session' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
+      warnings: [{ source: 'mcp', error: 'mcp_catalog_unavailable' }],
+    });
+    await expect.soft(tools.describe({ id: 'fixture/echo' })).rejects.toMatchObject(catalogUnavailable);
+    await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(catalogUnavailable);
+
+    snapshot = ready;
+    await expect(tools.call({ source: 'fixture', tool: 'echo', args: { text: 'still here' } })).resolves.toMatchObject({ structuredContent: { echoed: 'still here' } });
+    snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), revision: 2,
+      catalog: { v: 1, servers: [], bindings: [] } });
+    await expect(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject({ code: 'server_not_found' });
+  });
+
+  it('carries a withdrawn MCP header secret refusal through all Code tool operations', async () => {
+    let calls = 0;
+    const remote = await startTestMcpHttpServer(undefined, undefined, undefined, server => {
+      server.server.setRequestHandler('tools/call', async () => {
+        calls += 1;
+        return { content: [] };
+      });
+    });
+    cleanups.push(remote.stop);
+    const credentials = { token: makeToken('acct-installed'), encryption: null, credentialProvenance: 'stored_session' as const };
+    const resourceId = 'private-fixture-header';
+    const value = 'private-fixture-value';
+    const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+    const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+      resourceId, encryptionMode: 'plain',
+      entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Header', kind: 'token',
+        ownerAccountId: 'acct-installed', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+        content: { v: 1, name: 'Header', kind: 'token', value } }),
+      recipientEnvelope: null,
+    }] });
+    const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
+    const server = catalog.servers[0]!;
+    const serverHttpBaseUrl = resolveServerHttpBaseUrl();
+    const snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), revision: 1,
+      catalog: { ...catalog, servers: [{ ...server, remote: { url: remote.url,
+        headers: { Authorization: { t: 'savedSecret', secretId: ref } } } }] },
+    });
+    let withdrawn = false;
+    const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe(serverHttpBaseUrl + '/v1/account/saved-secrets/resources/materials');
+      return { status: 200, data: withdrawn ? { resources: [] } : materials };
+    });
+    cleanups.push(() => home.mockRestore());
+    const openCodeTools = () => {
+      const operationContext = createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl, snapshot, isCurrent: async () => true,
+      });
+      const connection = createWorkflowCodeModeConnection({
+        executor: createActionExecutor({}),
+        context: { surface: 'agent', authority: 'account_automation', serverId: 'server-1',
+          runtimeAccountId: 'acct-installed', expectedAccountId: 'acct-installed' },
+        openMcpBroker: ({ context, signal }) => openWorkflowCodeModeMcpBroker({
+          directory: process.cwd(), context, signal, installedAccountId: 'acct-installed',
+          installedCredentials: credentials, installedSavedSecretOperationContext: operationContext, machineOwnRuntime: true,
+          machineId: 'machine-1', serverId: 'server-1', isAcceptedAuthorizationCurrent: async () => true,
+        }),
+      });
+      cleanups.push(() => connection.close());
+      return createCodeModeBroker({ connection, signal: new AbortController().signal }).tools;
+    };
+
+    await expect(openCodeTools().search({ source: 'fixture' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'fixture', tool: 'echo' })]),
+    });
+    withdrawn = true;
+    const tools = openCodeTools();
+    const refusal = { code: 'saved_secret_resolution_failed', details: { reason: 'forbidden' } };
+    await expect.soft(tools.search({ source: 'fixture' })).rejects.toMatchObject(refusal);
+    await expect.soft(tools.describe({ id: 'fixture/echo' })).rejects.toMatchObject(refusal);
+    await expect.soft(tools.call({ source: 'fixture', tool: 'echo', args: {} })).rejects.toMatchObject(refusal);
+    const mixed = await tools.search({ query: 'session' });
+    expect.soft(mixed).toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'happier' })]),
+      warnings: [{ source: 'mcp', error: refusal.code }],
+    });
+    expect(JSON.stringify(mixed)).not.toContain(resourceId);
+    expect(JSON.stringify(mixed)).not.toContain(value);
+    expect(calls).toBe(0);
+    withdrawn = false;
+    await expect(tools.search({ source: 'fixture' })).resolves.toMatchObject({
+      tools: expect.arrayContaining([expect.objectContaining({ source: 'fixture' })]),
+    });
+    await expect(tools.search({ source: 'unknown' })).resolves.toEqual({ tools: [] });
   });
 
   it('N2-F4: aborts the held Home settings request and closes the combined search', async () => {
@@ -399,7 +501,8 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
         role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     });
     app.get('/v1/machines/machine-1', async () => ({ machine: { ...machine,
-      installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url'), 'base64') } }));
+      installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url'), 'base64'),
+      installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation) } }));
 
     let latestArtifactId = '';
     app.addHook('preHandler', async request => {
@@ -429,7 +532,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       return originalFetch(resource, init);
     });
     cleanups.push(() => fetchSpy.mockRestore());
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     let currentSnapshot = makeSnapshot({
       scopeKey,
       revision: 1,
@@ -750,7 +853,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       encryption: null,
       credentialProvenance: 'stored_session',
     } as never;
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const scopeKey = resolveAccountSettingsScopeKey(credentials);
     const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
     const selected = { ...catalog.servers[0]!, name: 'fixture-source' };
     catalog.servers[0] = selected;
@@ -979,7 +1082,7 @@ describe('openWorkflowCodeModeMcpBroker requester environment', () => {
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const { catalog, requests, childEnvironment } = await referencingCatalog(directory);
     const credentials = { token: makeToken(accountId), encryption: null, credentialProvenance: 'stored_session' as const };
-    const snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), revision: 1, catalog });
+    const snapshot = makeSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), revision: 1, catalog });
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       snapshot, readSourceSnapshot: () => snapshot, isCurrent: async () => true, ...(machineAdmission ? { machineAdmission } : {}) });
     // Without an operation context the broker reads Account settings from the Home boundary; it is offline here.

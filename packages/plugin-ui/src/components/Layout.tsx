@@ -164,6 +164,9 @@ export function Row({ gap = 'medium', focusTarget, ...props }: RowProps): ReactE
   return <HappierStack {...props} controlRef={focusBinding} direction="horizontal" gap={useGap(gap)} />;
 }
 
+// Holding controls a phone's ⋯ draws as menu rows, it stands them one under the other (`splitHappierPageMenuRows`).
+Row.happierControlRow = true as const;
+
 export function ListDetailLayout({ gap = 'none', ...props }: ListDetailLayoutProps): ReactElement {
   const sizing = useCollectionRailSizing(props);
   const labels = useCollectionRailLabels(props.labels);

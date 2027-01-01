@@ -1,4 +1,4 @@
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createProviderBrokerRouteGrantSigningInputV2, type ProviderBrokerAccountOpenResponseV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { createNativeRuntimeAbsentProviderBrokerError } from '@/daemon/startup/prepareDaemonMachineIrohRuntime';
@@ -12,7 +12,7 @@ export async function openRefusedAccountConnectionBroker(
   request: Parameters<OpenAccountConnectionProviderBrokerAccess>[0], reason: typeof brokerOpenFailureCases[number],
 ) {
   if (reason === 'native_runtime_absent') throw createNativeRuntimeAbsentProviderBrokerError(request);
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+  const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
   const payload = { v: 2, grantId: 'grant', aud: 'happier-provider-broker-route-v2', issuedAt: 100, expiresAt: 200,
     homeId: 'home', accountId: 'account', initiatorTokenEpoch: 0,
     source: { kind: 'account_connection', connectionId: request.connectionId,
@@ -22,8 +22,8 @@ export async function openRefusedAccountConnectionBroker(
     target: { custodianAccountId: 'account', machineId: request.targetMachineId, endpointId: 'b'.repeat(64) },
     consumer: request.consumer, application: request.application } as const;
   const opened: Extract<ProviderBrokerAccountOpenResponseV2, { ok: true }> = {
-    ok: true, authority: { payload, signature: { alg: 'Ed25519', keyId: 'home',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } },
+    ok: true, authority: { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } },
     target: { custodianAccountId: 'account', brokerMachineId: request.targetMachineId, endpointId: 'b'.repeat(64),
       endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } },
   };

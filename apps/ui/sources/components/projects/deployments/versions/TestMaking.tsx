@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
-import type { DeploymentVersionDraftLinksV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftLinksV1, DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -14,7 +14,7 @@ export function TestMaking({ lifetime, projectSourceId, demand, made, onStart, c
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     demand: DeploymentReadDemandV1;
-    made: Readonly<{ environmentId: string; key: string; links?: DeploymentVersionDraftLinksV1; choices: readonly Readonly<{ id: string; name: string | null }>[] }>;
+    made: Readonly<{ environmentId: string; key: string; links?: DeploymentVersionDraftLinksV1; serving?: DeploymentVersionServingV1; choices: readonly Readonly<{ id: string; name: string | null }>[] }>;
     onStart?: () => void;
     children: (facts: TestMakingFacts) => React.ReactNode;
 }>) {

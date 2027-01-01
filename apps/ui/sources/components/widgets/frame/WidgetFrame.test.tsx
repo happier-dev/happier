@@ -421,10 +421,10 @@ describe('WidgetFrame', () => {
     });
 
     it('keeps the suffix that tells near-identical machines apart when a bound source is too long for its header', async () => {
-        const screen = await renderFrame({ source: 'Following group · NLDW6-3-11-20 · 0371' });
+        const screen = await renderFrame({ source: 'Following group · NODE6-3-11-20 · 0371' });
         const runs = screen.tree.findAllByType(Text).map((node) => node.props.children).filter((child: unknown) => typeof child === 'string');
         // The head gives up its end; the suffix stays a whole run of its own.
-        expect(runs).toContain('Following group · NLDW6-3-11-20');
+        expect(runs).toContain('Following group · NODE6-3-11-20');
         expect(runs).toContain('\u00a0· 0371');
     });
         it('draws the header at once — title, source, freshness and the section menu — around the body', async () => {

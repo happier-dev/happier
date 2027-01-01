@@ -1,9 +1,15 @@
+import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import '@/testkit/http/vendorNetworkGuard';
 
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import axios from 'axios';
+import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrain';
+import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
+import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import fastify from 'fastify';
 import { Agent, MockAgent } from 'undici';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -35,6 +41,11 @@ import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creat
 import { executeSpawnSessionRequest } from '../startup/executeSpawnSessionRequest';
 import { createHostActionOperationRuntime } from '../actionOperations/createHostActionOperationRuntime';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { WorkflowRuntimeInterruption } from '../workflows/coordinator';
+import { runAdmittedObservedWorkflowSessionStartup } from '../workflows/workflowSessionStartup.testkit';
+import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
+import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSessionStartupProjectSpawn } from '@/session/actions/lifecycle/sessionStartupProjectOperation';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -95,8 +106,10 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol';
-import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema,
-  verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  MachineInstallationProofV1Schema,
+  RequesterSessionCurrentnessPurposeV1Schema,
+} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -251,7 +264,7 @@ let openedRunPluginRuntime = false;
 beforeEach(async () => { channel = await createRequesterCurrentnessSocketHarness(); });
 afterEach(async () => { await channel.close(); });
 afterAll(async () => { if (openedRunPluginRuntime) await runPluginRuntimeController.shutdown(); });
-it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owner', 'refresh', 'settings-refresh-failure', 'startup-settings-recovery', 'startup-settings-cancel', 'startup-settings-forbidden', 'startup-settings-unbound', 'untracked-lifetime', 'profile-unavailable', 'stopped-goal-preset', 'action-policy', 'action-home-recovery', 'run-home-recovery', 'run-purpose-home-recovery', 'run-binding-home-recovery', 'authorization-observations', 'warm-account', 'currentness-phase', 'resolution-currentness', 'spawn-currentness', 'background-home-failure', 'background-refresh-owned-by-quota', 'startup-home-failure', 'refresh-observations', 'request-auth-observations', 'follow-wake', 'follow-rules', 'follow-source', 'follow-receiver', 'follow-pending', 'follow-idle-source', 'follow-scoped-receiver', 'follow-scoped-receiver-unshared-source'] as const)('keeps requester %s isolated from active Alice', async (scenario) => {
+it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owner', 'refresh', 'settings-refresh-failure', 'startup-settings-recovery', 'startup-settings-cancel', 'startup-settings-shutdown', 'startup-settings-forbidden', 'startup-settings-unbound', 'untracked-lifetime', 'profile-unavailable', 'stopped-goal-preset', 'action-policy', 'action-home-recovery', 'run-home-recovery', 'run-purpose-home-recovery', 'run-binding-home-recovery', 'authorization-observations', 'warm-account', 'currentness-phase', 'resolution-currentness', 'spawn-currentness', 'background-home-failure', 'background-refresh-owned-by-quota', 'startup-home-failure', 'refresh-observations', 'request-auth-observations', 'follow-wake', 'follow-rules', 'follow-source', 'follow-receiver', 'follow-pending', 'follow-idle-source', 'follow-scoped-receiver', 'follow-scoped-receiver-unshared-source'] as const)('keeps requester %s isolated from active Alice', async (scenario) => {
   const scopedFollow = scenario === 'follow-scoped-receiver' || scenario === 'follow-scoped-receiver-unshared-source';
   const unsharedFollowSource = scenario === 'follow-scoped-receiver-unshared-source';
   const surface = scopedFollow ? 'follow-receiver' : scenario;
@@ -1252,9 +1265,21 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       const http = fastify();
       let unavailable = true;
       let failedReads = 0;
+      const shutdownDuringSettings = surface === 'startup-settings-shutdown';
+      const admissionDrain = createDaemonAdmissionDrain();
+      type State = ReturnType<import('@/api/client/retryHomeOperation').HomeReadConnection['read']>;
+      const homeListeners = new Set<(state: State) => void>();
+      const homeReadConnection = {
+        read: (): State => ({ phase: 'offline' }),
+        subscribe(listener: (state: State) => void) {
+          homeListeners.add(listener);
+          return () => { homeListeners.delete(listener); };
+        },
+      };
       http.get('/*', async (request, reply) => {
         if (request.url === '/v2/account/settings' && unavailable) {
           failedReads++;
+          if (shutdownDuringSettings) return reply.code(503).send({ error: 'server_restarting' });
           return reply.code(surface === 'startup-settings-forbidden' ? 403 : 503).send({ error: 'home_unavailable' });
         }
         const response = await homeGet(new URL(request.url, 'https://bob-home.test').href,
@@ -1263,13 +1288,28 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           || !('data' in response)) throw new Error('Invalid Home HTTP fixture response');
         return reply.code(response.status).send(response.data);
       });
+      if (shutdownDuringSettings) {
+        http.get('/v1/account/entity-rows/connected-accounts/purposes', async () => ({
+          status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } },
+        }));
+        http.post('/v2/sessions/lookup-by-tags', async () => ({ sessions: [] }));
+        http.post('/v1/home/governance/get', async () => ({ homeDefaults: null }));
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+          features: {}, capabilities: { serverIdentity: { serverIdentityId: 'bob-home' } },
+        })), { status: 200, headers: { 'content-type': 'application/json' } }));
+        resetServerFeaturesClientForTests();
+      }
       await http.ready();
       const restoreHttp = installAxiosFastifyAdapter({ app: http, origin: 'https://bob-home.test' });
       const snapshot = runtime.readAccountSettingsSnapshot();
+      const operationContext = { requesterSessionBootstrap: admitted.admitted };
       const operations = createHostActionOperationRuntime({ serverId: 'bob-home', machineId: 'machine',
+        custodyBinding: { serverId: 'bob-home', installationId: admitted.admitted.attribution.installationId },
         resolveAccountId: async () => 'bob', supportsCoreCancellation: () => true });
       let operationId = '';
+      const startupObservations: string[] = [];
       let pending: Promise<unknown> | undefined;
+      let shutdown: Promise<void> | undefined;
       try {
         if (surface === 'settings-refresh-failure') {
           await expect(runtime.bootstrap.refreshAccountSettings(2)).rejects.toMatchObject({ response: { status: 503 } });
@@ -1286,36 +1326,94 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           return;
         }
         const input = { creationKey: `fix138-${surface}`, directory, machineId: 'machine' };
-        pending = operations.observeExecution({ actionId: 'session.spawn_new', input,
-          actionRequestId: input.creationKey, onOperation: operation => { operationId = operation.operationId; },
-          execute: async operation => {
-            const spawn = createSessionStartupProjectSpawn({ context: { signal: operation.signal,
-              ...(surface === 'startup-settings-unbound' ? {} : { localActionContext: operation }) },
-              awaitAgentSessionOpen: async () => { throw new Error('Unexpected runner'); },
-              stopSession: async () => { throw new Error('Unexpected runner retirement'); },
-              spawnSession: options => executeSpawnSessionRequest({ options,
-              requesterSessionRuntimeContext: runtime!, credentials: runtime!.bootstrap.credentials, api: runtime!.api,
-              connectedServicesMaterializationBaseDir: directory,
-              connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
-              connectedServiceRuntimeRegistry: registry, trackedSessionsByKey: trackedSessions,
-              spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
-              spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
-              resolveCanonicalTrackedSessionId: () => { throw new Error('Unexpected runner'); },
-              onChildExited: () => { throw new Error('Unexpected runner'); },
-              }),
-            });
-            // Invalid directory is the no-effect neighbor after Settings:
-            // recovery must reach request validation, never launch a runner.
-            const result = await spawn({ directory: '', accountSettingsVersionHint: 2,
-              requesterSessionBootstrap: admitted.admitted }).catch(error => {
-              // Match the installed Workflow startup callback's operation
-              // cancellation projection; native launch remains unreachable.
-              if (operation.signal.aborted) return { type: 'error' as const, errorCode: 'cancelled', errorMessage: 'cancelled' };
-              throw error;
-            });
-            return result.type === 'error' ? { ok: false, errorCode: result.errorCode, error: result.errorMessage }
-              : { ok: true, result };
-          } });
+        const spawnSession = (options: Parameters<typeof executeSpawnSessionRequest>[0]['options']) => executeSpawnSessionRequest({
+          options: { ...options, ...(shutdownDuringSettings ? { workflowHomeReadConnection: homeReadConnection } : {}) },
+          ...(shutdownDuringSettings ? { shutdownSignal: admissionDrain.shutdownSignal } : {}),
+          requesterSessionRuntimeContext: runtime!, credentials: runtime!.bootstrap.credentials, api: runtime!.api,
+          connectedServicesMaterializationBaseDir: directory,
+          connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
+          connectedServiceRuntimeRegistry: registry, trackedSessionsByKey: trackedSessions,
+          spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+          spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+          resolveCanonicalTrackedSessionId: () => { throw new Error('Unexpected runner'); },
+          onChildExited: () => { throw new Error('Unexpected runner'); },
+        });
+        if (shutdownDuringSettings) {
+          const machineBoundary: typeof machineRpc.callExactMachineRpc = async ({ method, request }) => {
+            if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
+              return prepareSessionCreationTarget({ request: SessionCreationTargetPreparationRequestV1Schema.parse(request) });
+            }
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+              return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
+                claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+              } } };
+            }
+            if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+              return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1,
+                data: { installed: true, version: null, latestVersion: null, update: { supported: false, command: null },
+                  signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+                  install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+              } } };
+            }
+            throw new Error(`Unexpected Machine request: ${method}`);
+          };
+          vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(machineBoundary);
+          vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(machineBoundary as typeof machineRpc.callMachineRpc);
+          pending = runWithServerHttpBaseUrl('https://bob-home.test', () => runAdmittedObservedWorkflowSessionStartup({
+            creationKey: input.creationKey, homeReadConnection,
+            request: { credentials: admitted.admitted.credentials, serverId: 'bob-home', machineId: 'machine',
+              directory, spawnNonce: input.creationKey,
+              agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+              backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+              machineAdmissionTransport: async () => { throw new Error('Unexpected Session input'); },
+            },
+            onObservation: async observation => { startupObservations.push(observation.state); },
+          }, {
+            serverId: 'bob-home', machineId: 'machine', shutdownSignal: admissionDrain.shutdownSignal,
+            rpcContext: operationContext,
+            observeExecution: request => operations.observeExecution({ ...request, onOperation: (operation, cancel) => {
+              operationId = operation.operationId;
+              request.onOperation?.(operation, cancel);
+            } }),
+            transport: operation => ({
+              spawn: (request, options) => spawnSession({ ...request, ...options,
+                spawnActionContext: options?.localActionContext, projectSetupOperation: operation,
+                requesterSessionBootstrap: admitted.admitted, accountSettingsVersionHint: 2 }),
+              resolveSpawnSessionByNonce: async () => { throw new Error('No Session should be born'); },
+            }),
+            observeOperation: (target, options) => operations.handlers.getV2({
+              operationId: target.operationId,
+              ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+              ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+              ...(options.sinceRevision !== undefined ? { sinceRevision: options.sinceRevision } : {}),
+            }, { requesterSessionBootstrap: admitted.admitted, signal: options.signal }),
+            cancelOperation: target => operations.handlers.cancel({ operationId: target.operationId },
+              { requesterSessionBootstrap: admitted.admitted }),
+            cleanupOnFailure: async () => {},
+          }));
+        } else {
+          pending = operations.observeExecution({ actionId: 'session.spawn_new', input,
+            actionRequestId: input.creationKey, onOperation: operation => { operationId = operation.operationId; },
+            execute: async operation => {
+              const spawn = createSessionStartupProjectSpawn({ context: { signal: operation.signal,
+                ...(surface === 'startup-settings-unbound' ? {} : { localActionContext: operation }) },
+                awaitAgentSessionOpen: async () => { throw new Error('Unexpected runner'); },
+                stopSession: async () => { throw new Error('Unexpected runner retirement'); },
+                spawnSession,
+              });
+              // Invalid directory is the no-effect neighbor after Settings:
+              // recovery must reach request validation, never launch a runner.
+              const result = await spawn({ directory: '', accountSettingsVersionHint: 2,
+                requesterSessionBootstrap: admitted.admitted }).catch(error => {
+                // Match the installed Workflow startup callback's operation
+                // cancellation projection; native launch remains unreachable.
+                if (operation.signal.aborted) return { type: 'error' as const, errorCode: 'cancelled', errorMessage: 'cancelled' };
+                throw error;
+              });
+              return result.type === 'error' ? { ok: false, errorCode: result.errorCode, error: result.errorMessage }
+                : { ok: true, result };
+            } });
+        }
         // Consume rejection immediately; an unbound transient must remain
         // retryable rather than becoming an unhandled exception in the harness.
         const settled = pending.then(result => ({ result }), error => ({ error: error as unknown }));
@@ -1332,16 +1430,42 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           expect(runtime.readAccountSettingsSnapshot()).toBe(snapshot);
           return;
         }
-        await vi.waitFor(() => expect(failedReads).toBeGreaterThan(0));
-        const readOperation = () => operations.handlers.get({ operationId });
+        await Promise.race([
+          vi.waitFor(() => expect(failedReads, JSON.stringify(startupObservations)).toBeGreaterThan(0), { timeout: 15_000 }),
+          settled.then(result => { throw new Error('Startup settled before reading requester Settings', { cause: result }); }),
+        ]);
+        const readOperation = () => operations.handlers.get({ operationId },
+          shutdownDuringSettings ? operationContext : undefined);
         expect(ActionOperationGetV1ResponseSchema.parse(await readOperation())).toMatchObject({ kind: 'found', operation: { state: 'running' } });
-        expect(runtime.readAccountSettingsSnapshot()).toBe(snapshot);
-        if (surface === 'startup-settings-cancel') {
+        if (shutdownDuringSettings) {
+          expect(runtime.readAccountSettingsSnapshot().settingsVersion).toBe(snapshot.settingsVersion);
+          await vi.waitFor(() => expect(homeListeners.size).toBe(1));
+          const beforeShutdown = createBeforeShutdownDrain({
+            admissionDrain, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+            spawnWebhookTimeoutByKey: new Map(), shutdownSpawnDrainGraceMs: 100, shutdownSpawnDrainPollMs: 10,
+            getApiMachineForSessions: () => ({ awaitPendingRpcRequests: async () => { await settled; } }),
+            buildUnexpectedSpawnResult: errorMessage => ({
+              type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage,
+            }),
+            retireFiniteExecution: operations.retireProjectFiniteOperations,
+          });
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+          let drained = false;
+          shutdown = beforeShutdown().then(() => { drained = true; });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(admissionDrain.shutdownSignal.aborted).toBe(true);
+          expect({ drained, pendingHomeReads: homeListeners.size }).toEqual({ drained: true, pendingHomeReads: 0 });
+          expect(await settled).toMatchObject({ error: expect.any(WorkflowRuntimeInterruption) });
+          expect(startupObservations).toContain('running');
+          expect(startupObservations).not.toContain('failed');
+        } else if (surface === 'startup-settings-cancel') {
+          expect(runtime.readAccountSettingsSnapshot()).toBe(snapshot);
           expect(await operations.handlers.cancel({ operationId })).toMatchObject({ kind: 'requested' });
           await settled;
           expect(ActionOperationGetV1ResponseSchema.parse(await readOperation())).toMatchObject({ kind: 'found', operation: { state: 'cancelled' } });
           expect(runtime.readAccountSettingsSnapshot().settingsVersion).toBe(1);
         } else {
+          expect(runtime.readAccountSettingsSnapshot()).toBe(snapshot);
           unavailable = false;
           settingsVersion = 2;
           expect(await settled).toMatchObject({ result: { ok: false, errorCode: 'INVALID_REQUEST' } });
@@ -1353,8 +1477,15 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         expect(getActiveAccountSettingsSnapshot()).toBe(alice);
       } finally {
         unavailable = false;
-        if (operationId) await operations.handlers.cancel({ operationId });
+        if (shutdownDuringSettings) admissionDrain.beginShutdown();
+        if (operationId) await operations.handlers.cancel({ operationId },
+          shutdownDuringSettings ? operationContext : undefined);
         await pending?.catch(() => undefined);
+        if (shutdown) {
+          await vi.advanceTimersByTimeAsync(100);
+          await shutdown;
+          vi.useRealTimers();
+        }
         restoreHttp(); await http.close();
       }
       return;
@@ -1818,7 +1949,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation) throw new Error('Missing requester fixture installation');
         const valid = context.actorAccountId === 'bob' && context.custodianAccountId === 'alice'
-          && purpose.sessionId === requesterSessionId && verifyMachineInstallationProof({ publicKey: installation.publicKey,
+          && purpose.sessionId === requesterSessionId && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation),
             proof, payload: { version: 1, accountId: 'alice', machineId: 'machine', installationId,
               rpcAdmission: { context, purpose } } });
         return valid && current ? { v: 1, ok: true } : reply.code(403).send({ error: 'access_denied' });

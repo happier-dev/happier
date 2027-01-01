@@ -10,7 +10,7 @@ import type { SurfaceAddress } from '@happier-dev/plugin-ui';
 import type { ThemeSelectionSurfaceBinding } from '@happier-dev/plugin-ui/presentation';
 
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SELECTION_LIST_CARD_CONTENT_INSET_PX } from '@/components/ui/selectionList/_constants';
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountAgentCatalogConnectedServices, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -32,11 +32,12 @@ import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/cr
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
 import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
+import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useProviderModelProjection, useProviderPickerMachineIsShared } from '@/providers/hooks/useProviderModelProjection';
+import { useProviderModelProjection, useProviderPickerMachineUsesAccountSources } from '@/providers/hooks/useProviderModelProjection';
 import { useProviderConnections } from '@/providers/hooks/useProviderConnections';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
 import { providerConnectionSourceLabel } from '@/providers/session/resolveSessionRoutePresentation';
@@ -169,9 +170,11 @@ function splitCombinedProjectionGroups(
         savedGroups: groups.filter(group => !group.connectedAccountTarget),
         managedGroups: groups.filter(group => group.connectedAccountTarget),
     };
+    // Rows kept beside a failed saved half still lead the list.
     const savedGroupCount = combinedProjection.savedConnections.status === 'success'
         ? combinedProjection.savedConnections.groupCount
-        : 0;
+        : groups.findIndex(group => group.connectedAccountTarget) === -1 ? groups.length
+            : groups.findIndex(group => group.connectedAccountTarget);
     return {
         savedGroups: groups.slice(0, savedGroupCount),
         managedGroups: groups.slice(savedGroupCount),
@@ -206,6 +209,8 @@ export type SessionModelPickerProps = Readonly<{
     /** Other typed failures from one combined read; each remains visible with the shared retry. */
     projectionErrors?: readonly ProviderErrorV1[];
     projectionFailures?: readonly DaemonProviderModelProjectionRefreshFailureV1[];
+    /** Accounts whose list is being read; each says so until its models are shown. */
+    pendingAccountSources?: readonly NonNullable<SessionModelProjectionGroup['connectedAccountTarget']>[];
     retryProjection?: (() => Promise<void> | void) | null;
     /** The model-list request waiting for its approval: the picker keeps the way to it in place. */
     projectionApproval?: ProviderPendingApproval | null;
@@ -525,7 +530,7 @@ function useBrowsedSource(input: Readonly<{
     scope: SessionModelBrowseScope & Readonly<{ connectionId: string }>;
     picker: SessionModelPickerRenderProps;
     sourceBrowse: NonNullable<SessionModelPickerProps['sourceBrowse']>;
-    sharedMachine: boolean;
+    useAccountSources: boolean;
     /** The source's answered models; absent while pending or refused. */
     groups: readonly SessionModelProjectionGroup[] | undefined;
     onExit: () => void;
@@ -535,7 +540,7 @@ function useBrowsedSource(input: Readonly<{
     const { connectionId } = input.scope;
     const readConnection = added || (groups !== undefined && !groups.some(group => group.rows.length > 0));
     const connections = useProviderConnections({ enabled: readConnection, serverId: input.sourceBrowse.serverId,
-        machineId: input.sharedMachine ? null : input.sourceBrowse.machineId, connectionId });
+        machineId: input.useAccountSources ? null : input.sourceBrowse.machineId, connectionId });
     const view = connections.data?.connections.find(candidate => candidate.connectionId === connectionId);
     const incompatible = view !== undefined && isProviderConnectionIncompatibleWithAgent(view, picker.agentTargetKey);
     const refusal = React.useMemo(() => incompatible
@@ -583,9 +588,9 @@ function SessionModelSourceBrowse(props: Readonly<{
     const { picker } = props;
     const observedGroup = picker.hiddenSources?.find(source => source.connectionId === props.scope.connectionId)?.browsableGroup;
     const [refreshRequested, setRefreshRequested] = React.useState(false);
-    const sharedMachine = useProviderPickerMachineIsShared(props.sourceBrowse.serverId, props.sourceBrowse.machineId);
+    const useAccountSources = useProviderPickerMachineUsesAccountSources(props.sourceBrowse.serverId, props.sourceBrowse.machineId);
     const sourceUsage = useProviderConnectionUsageForSource({ ...props.sourceBrowse,
-        connectionId: props.scope.connectionId, declarationContext: picker.declarationContext, active: !sharedMachine });
+        connectionId: props.scope.connectionId, declarationContext: picker.declarationContext, active: !useAccountSources });
     const projection = useProviderModelProjection({
         enabled: true,
         ...(observedGroup ? { readOnOpen: false as const } : {}),
@@ -603,14 +608,14 @@ function SessionModelSourceBrowse(props: Readonly<{
     const gatewaySlotTitle = useGatewaySlotTitle(groups, props.sourceBrowse.serverId);
     const sourceGroup = groups.find(group => group.connectionId === props.scope.connectionId);
     const sourceAuthorization = sourceGroup?.authorization;
-    // Another person's Machine that takes no sign-in isn't asked: these are the saved models, and a model it would have listed can be typed.
-    const notAsked = sharedMachine && sourceAuthorization?.authorized === true && sourceGroup?.modelLoadAction === 'machine_required';
+    // A saved Account source can also accept a model ID the Machine would have listed.
+    const notAsked = useAccountSources && sourceAuthorization?.authorized === true && sourceGroup?.modelLoadAction === 'machine_required';
     const notes = React.useMemo(() => [...(notAsked ? [t('agentInput.model.sourceNotChecked')] : []), t('agentInput.model.nativeSubagentNote')], [notAsked]);
     const sourceAuthorizationError = sourceAuthorization?.authorized === false ? sourceAuthorization.error : null;
     // A cold picker is saving a preference. Launch will check the new computer's authorization.
     const projectionError = (usingPickerResult ? null : projection.error) ?? (props.sourceBrowse.observeSavedCatalogs
         && sourceAuthorizationError?.code === 'provider_machine_unavailable' ? null : sourceAuthorizationError);
-    const source = useBrowsedSource({ scope: props.scope, picker, sourceBrowse: props.sourceBrowse, sharedMachine,
+    const source = useBrowsedSource({ scope: props.scope, picker, sourceBrowse: props.sourceBrowse, useAccountSources,
         groups: status === 'success' && !projectionError ? groups : undefined, onExit: props.onExit });
     const scope = React.useMemo(() => ({ scope: source.label ? { ...props.scope, label: source.label } : props.scope,
         onExit: props.onExit, attachEntry: props.attachEntry }), [source.label, props.onExit, props.scope, props.attachEntry]);
@@ -745,7 +750,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             ? [entry.connectedAccountBinding.target] : []),
         ...(props.projectionFailures ?? []).flatMap(({ error }) => error.connectedAccountTarget
             ? [error.connectedAccountTarget] : []),
-    ], [props.favoriteEntries, props.projectionFailures]);
+        ...(props.pendingAccountSources ?? []),
+    ], [props.favoriteEntries, props.pendingAccountSources, props.projectionFailures]);
     const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
         props.providerGroups, props.sourceBrowse?.serverId ?? null, additionalAccountTargets,
     );
@@ -1297,12 +1303,12 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const bandHasProjectedSourceName = props.providerProjectionAuthoritative && !sourceResolving
         && selectedSourceGroup?.sourceCount === 1 && selectedSourceGroup.sources.length === 1
         && Boolean(readProjectedPickerSourceLabel(selectedSourceGroup.sources[0]!));
-    const sharedMachine = useProviderPickerMachineIsShared(props.sourceBrowse?.serverId, props.sourceBrowse?.machineId, true);
-    const browseLocalSources = sharedMachine && !props.scope && props.onBrowseSource !== undefined;
+    const useAccountSources = useProviderPickerMachineUsesAccountSources(props.sourceBrowse?.serverId, props.sourceBrowse?.machineId, true);
+    const browseLocalSources = useAccountSources && !props.scope && props.onBrowseSource !== undefined;
     const sourceConnections = useProviderConnections({
         enabled: browseLocalSources || (unnamedFailure || bandListsProviderSources && !bandHasProjectedSourceName)
             && props.sourceBrowse !== undefined,
-        machineId: sharedMachine ? null : props.sourceBrowse?.machineId ?? null,
+        machineId: useAccountSources ? null : props.sourceBrowse?.machineId ?? null,
         serverId: props.sourceBrowse?.serverId ?? null,
     });
     const sourceConnectionViews = sourceConnections.data?.connections;
@@ -1376,17 +1382,24 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // is a fact about where models come from, so it never pushes the search and the cards down.
     // Sources failing the same way with the same source-independent recovery (retry) read as one line naming
     // them all; a recovery that opens one source keeps that source's own line.
-    const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[] }[] = [];
+    const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[]; retainedCatalog: boolean }[] = [];
     for (const failure of discoveryFailures) {
         const target = failure.error.connectedAccountTarget;
         const subject = target ? connectedAccountSlotTitle?.({ target }) : failureSubject(failure.connectionId);
-        const sharedRecovery = failure.error.action === 'retry' || failure.error.action === 'restart_probe';
+        const retainedCatalog = !!target && failure.error.action === 'replace_secret' && props.providerGroups.some(group =>
+            sameStrictJsonValue(group.connectedAccountTarget, target) && group.rows.some(row => row.catalog.stale));
+        const sharedRecovery = retainedCatalog || failure.error.action === 'retry' || failure.error.action === 'restart_probe';
         const sourceKey = target ? connectedAccountModelTargetKey(target) : failure.connectionId ?? '';
         const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${sourceKey}:${failure.error.code}`;
         const line = sourceFailureLines.find((candidate) => candidate.key === key);
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
-        else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });
+        else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [], retainedCatalog });
     }
+    // An account still being read stands with the other source facts, until its models or its reason do.
+    const pendingSourceTitles = props.scope ? [] : [...new Set((props.pendingAccountSources ?? [])
+        .filter(target => !props.providerGroups.some(group => sameStrictJsonValue(group.connectedAccountTarget, target))
+            && !discoveryFailures.some(({ error }) => sameStrictJsonValue(error.connectedAccountTarget, target)))
+        .flatMap(target => connectedAccountSlotTitle?.({ target }) ?? []))];
     // Team selection suppresses native discovery, so returning must not depend on native rows
     // or a host's Provider browsing support. Selecting native goes through the usual commit owner.
     const nativeSource = props.selectedTeamCredentialModel ? {
@@ -1404,8 +1417,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             {sourceFailureLines.map(line => <ProviderErrorItems key={line.key} error={line.error} serverId={props.sourceBrowse?.serverId}
                 size="line" retry={projectionLineRetry} />)}
         </> : undefined;
-    const footerContent = hasDiscoveryErrorLine || hiddenSourcesLine ? (
+    const footerContent = hasDiscoveryErrorLine || hiddenSourcesLine || pendingSourceTitles.length > 0 ? (
         <>
+            {pendingSourceTitles.length > 0 ? <PendingSourcesLine subject={pendingSourceTitles.join(', ')} /> : null}
             {sourceFailureLines.length > 0 && !emptyFailureContent ? (
                 <View style={styles.failureLines}>
                     {sourceFailureLines.map((line) => (
@@ -1416,6 +1430,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                             serverId={props.sourceBrowse?.serverId}
                             subject={line.subjects.length > 0 ? line.subjects.join(', ') : null}
                             retry={projectionLineRetry}
+                            retryCatalog={line.retainedCatalog ? projectionLineRetry : undefined}
                         />
                     ))}
                 </View>
@@ -1523,6 +1538,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     );
 }
 
+function PendingSourcesLine({ subject }: Readonly<{ subject: string }>) {
+    const { theme } = useUnistyles();
+    return <View style={styles.failureLines}>
+        <NoticeLine testID="model-picker-source-pending" iconName="hourglass" iconColor={theme.colors.text.secondary}
+            subject={subject} title={t('common.loading')} />
+    </View>;
+}
+
 function SelectedTeamQuota({ serverId, resourceId }: Readonly<{ serverId: string; resourceId: string }>) {
     const account = useServerCredentialAccountScopeResolution(serverId);
     return account.kind === 'bound' ? <TeamCredentialRecipientQuotaRows scope={account.scope} resourceId={resourceId} /> : null;
@@ -1536,8 +1559,9 @@ function SessionModelBandSourceUsage(props: Readonly<{
     comparisonLabel?: string;
 }>) {
     const router = useRouter();
+    const useAccountSources = useProviderPickerMachineUsesAccountSources(props.sourceBrowse.serverId, props.sourceBrowse.machineId, true);
     const usage = useProviderConnectionUsageForSource({ ...props.sourceBrowse, connectionId: props.connectionId,
-        declarationContext: props.declarationContext, active: true });
+        declarationContext: props.declarationContext, active: !useAccountSources });
     const approvalHref = usage.pendingApproval?.href ?? null;
     const openApproval = React.useMemo(() => approvalHref
         ? () => router.pushRetainingCurrent(approvalHref as never) : null, [approvalHref, router]);

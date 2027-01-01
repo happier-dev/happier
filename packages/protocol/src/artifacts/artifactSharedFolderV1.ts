@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as action, type SharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -115,10 +116,10 @@ export const ArtifactSharedFolderReparentPreviewV1Schema = lazyZodSchema(() => z
   losesAccess: z.boolean(),
 }));
 
-export const ArtifactSharedFolderFailureV1Schema = lazyZodSchema(() => z.strictObject({ error: z.enum([
+export const ArtifactSharedFolderFailureV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({ error: z.enum([
   'artifact_folder_not_found', 'artifact_folder_access_forbidden', 'artifact_folder_item_sharing_restricted', 'artifact_folder_cycle',
   'artifact_folder_owner_grant_invalid', 'artifact_folder_subject_not_found', 'artifact_folder_subject_ineligible',
-]) }));
+]) })));
 export type ArtifactSharedFolderFailureV1 = z.infer<typeof ArtifactSharedFolderFailureV1Schema>;
 
 const keyPreparation = lazyZodSchema(() => z.strictObject({
@@ -186,7 +187,7 @@ export const ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 = {
   [action.setGrant]: {
     method: 'PUT', path: folderGrantsPath,
     response: ArtifactSharedFolderGrantsMutationResponseV1Schema, prepared: true,
-    title: 'Grant shared folder access', description: 'Share a folder and eligible documents inside it with a person, Team, or Group.',
+    title: 'Share folder', description: 'Share a folder and eligible documents inside it with a person, Team, or Group.',
   },
   [action.removeGrant]: {
     method: 'DELETE', path: folderGrantsPath,

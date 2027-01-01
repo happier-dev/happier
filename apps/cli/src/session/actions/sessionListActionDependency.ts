@@ -218,6 +218,7 @@ export function createSessionListActionDeps(params: Readonly<{
   /** This computer has no key to the person's Settings: the list uses the ones it already holds. */
   settingsWithheld?: boolean;
   resolveServerFeaturesSnapshot?: CliActionDepsParams['resolveServerFeaturesSnapshot'];
+  openRequesterSessionHere?: CliActionDepsParams['openRequesterSessionHere'];
   serverHttpBaseUrl?: string;
 }> & ExternalActionHomeBinding): Pick<ActionExecutorDeps, 'sessionFollowPreview'> & Required<Pick<ActionExecutorDeps, 'sessionList' | 'sessionRead'>> {
   const serverId = params.serverId ?? configuration.activeServerId;
@@ -322,7 +323,12 @@ export function createSessionListActionDeps(params: Readonly<{
         return { results: [...parts.values()] };
       }
       const { listSessions } = await import("@/session/services/listSessions");
+      const { openRequesterSessionHere } = params;
+      const callerSessionId = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : undefined;
       return await listSessions({
+      // Only the Session that asks: the person's other encrypted Sessions stay without a title.
+      ...(openRequesterSessionHere && callerSessionId && !params.credentials.encryption
+        ? { callerSession: { sessionId: callerSessionId, open: () => openRequesterSessionHere(callerSessionId, signal) } } : {}),
       ...(qualifiedProject || currentProject ? { project: qualifiedProject, currentProject,
         workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
       ...(filterCandidates ? { filterCandidates, workspaceRefs, accountSettings: params.resolveAccountSettings?.() ?? null } : {}),

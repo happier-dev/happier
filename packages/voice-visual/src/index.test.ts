@@ -98,6 +98,22 @@ it('keeps personal marks for automatic turns and replaces them on an explicit lo
         result: { captureId: 'new-2' },
     });
     expect(share.marks.read()?.person.marks).toEqual([]);
+
+    const drawn = share.marks.read()!.picture;
+    share.marks.setPersonDrawing(true);
+    share.marks.update(drawn, 'person', [{ id: 'point', kind: 'step', color: 'blue', size: 'm', at: { x: 5, y: 5 } }]);
+    share.marks.setPersonDrawing(false);
+    share.marks.didSendDrawing(share.marks.read()!.person);
+    const arrow = { id: 'answer', kind: 'arrow', color: 'blue', size: 'm', from: { x: 100, y: 100 }, to: { x: 200, y: 200 } } as const;
+    expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+        scope, target: { kind: 'capture', captureRef: drawn.id }, operations: [{ kind: 'mark.add', mark: arrow }],
+    } })).toMatchObject({ status: 'replaced' });
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, share, 'automatic'))
+        .resolves.toMatchObject({ result: { captureId: drawn.id } });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toMatchObject({
+        result: { captureId: 'new-3' },
+    });
 });
 
 it.each(['query', 'held marked capture'] as const)('allows Computer input after consent for the same running source and a fresh %s', async (observation) => {
@@ -138,7 +154,7 @@ it.each(['query', 'held marked capture'] as const)('allows Computer input after 
     expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId: 'selected-source' }), expect.anything());
 });
 
-it('moves and removes what Voice drew before on the new picture of the same page', () => {
+it('moves guidance onto a fresh picture and removes a mark from the held picture', () => {
     let draft: VoiceVisualBrowserPictureDraft | null = null;
     const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => draft, subscribe: () => () => {} });
     expect(disclose('second')?.share()).toBe(true);
@@ -177,9 +193,9 @@ it('moves and removes what Voice drew before on the new picture of the same page
     present('two', 500);
     expect(apply('two', { kind: 'mark.update', mark: arrow('save', 600) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['two', 'save:300', 'name:100']);
-    present('three', 500);
+    present('three', 250);
     expect(apply('three', { kind: 'mark.remove', id: 'save' })).toEqual({ status: 'replaced' });
-    expect(shown()).toEqual(['three', 'name:100']);
+    expect(shown()).toEqual(['two', 'name:100']);
     present('four', 500);
     expect(apply('four', { kind: 'mark.add', mark: arrow('name', 800) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['four', 'name:400']);

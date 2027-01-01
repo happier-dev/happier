@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterAll, expect, it, vi } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -128,12 +129,12 @@ it.each(['blank', 'duplicate', 'duplicate environment', 'available', 'standalone
       if (input.input === undefined) throw new Error("Expected an Action input");
       return kit.invokeAction(input.action.localId, input.input);
     } });
-  const installationPublicKey = boundary.machine.installationPublicKey;
-  if (!installationPublicKey) throw new Error('Expected a published test installation key');
-  const metadata = createMachineMetadataFixture({ installationPublicKey });
+  const installationMlDsa65PublicKey = boundary.machine.installationMlDsa65PublicKey;
+  if (!installationMlDsa65PublicKey) throw new Error('Expected a published test installation key');
+  const metadata = createMachineMetadataFixture(machineMetadataKeysFixture(installationMlDsa65PublicKey));
   boundary.machine.metadata = encodeBase64((await encryptor.encrypt([metadata]))[0]!, 'base64');
   await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: machineId, installationId,
-    installationPublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
+    installationMlDsa65PublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
     dataEncryptionKey: boundary.machine.dataEncryptionKey, access: boundary.machine.access })]);
   const existing = { value: 'existing-orders', label: 'Warehouse orders',
     source: { kind: 'railway-workspace', locator: 'workshop' } };

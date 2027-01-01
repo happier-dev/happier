@@ -46,8 +46,8 @@ export type TranscriptMessageCommitResult = Readonly<{
 
 export type RuntimeTranscriptProjectionSession = Readonly<{
   sessionId: string;
-  /** Recover the exact root assistant receipt when a Cloud reply already exists in the replay baseline. */
-  readCommittedCloudReplySequence?: (localId: string) => Promise<number | undefined>;
+  /** Recover an exact committed root assistant receipt from a Cloud Session's transcript. */
+  readCommittedCloudReplySequence?: (localId: string, signal?: AbortSignal) => Promise<number | undefined>;
   /** Run-scoped transcript targets require a durable marker even for zero-output turns. */
   requiresDurableTurnCompletionMarker?: true;
   /** Joins the exact host publication only when its runtime listener received this completion. */

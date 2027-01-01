@@ -47,6 +47,19 @@ export function readDaemonStartBlockedByHome(
   return connectsByItself ? undefined : homeRoute;
 }
 
+/** A signed-in, unregistered Machine only needs a probe when no refusal already explains it. */
+export async function readUnregisteredHomeCompatibility(params: Readonly<{
+  serverUrl: string;
+  authenticated: boolean;
+  homeRoute?: DaemonHomeRouteObservation;
+  signInRefusal?: string | null;
+}>): Promise<typeof import('@/features/serverFeaturesClient').OLDER_HOME_CODE | undefined> {
+  if (!params.authenticated || params.homeRoute?.carrier === null || params.signInRefusal) return undefined;
+  const { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE } = await import('@/features/serverFeaturesClient');
+  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: params.serverUrl });
+  return isOlderHome(snapshot) ? OLDER_HOME_CODE : undefined;
+}
+
 export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {
   if (observation.carrier === null) {
     if ('waitingReason' in observation) {

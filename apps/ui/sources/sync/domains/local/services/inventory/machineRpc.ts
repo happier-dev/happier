@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import {
     DaemonLocalServiceInventoryRefreshRequestV1Schema,
     DaemonLocalServiceInventoryRefreshResponseV1Schema,
@@ -48,7 +49,7 @@ export async function fetchLocalServiceInventorySummaryViaMachineRpc(
         const failure = readLocalServiceRpcFailure(raw);
         if (isRpcMethodNotFoundResult(raw)) return { ok: false, reason: 'unavailable', ...failure };
         if (failure) return { ok: false, reason: 'request_failed', ...failure };
-        const result = LocalServiceInventoryCountResponseV1Schema.safeParse(raw);
+        const result = answerReader(LocalServiceInventoryCountResponseV1Schema).safeParse(raw);
         return result.success ? { ok: true, summary: result.data.summary } : { ok: false, reason: 'invalid_response' };
     } catch (error) { return { ok: false, reason: 'request_failed', ...readLocalServiceRpcFailure(error) }; }
 }
@@ -171,8 +172,9 @@ export async function watchLocalServiceSessionProgramSummaryViaMachineRpc(input:
     machineId: string;
     accountId: string;
     projection: NonNullable<DaemonLocalServiceInventoryWatchRequestV1['sessionProgramSummary']>;
-    signal: AbortSignal;
+    signal?: AbortSignal;
 }>) {
+    if (input.signal?.aborted) return null;
     try {
         const payload = DaemonLocalServiceInventoryWatchRequestV1Schema.parse({
             machineId: input.machineId, sessionProgramSummary: input.projection,

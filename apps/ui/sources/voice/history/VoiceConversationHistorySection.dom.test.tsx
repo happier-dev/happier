@@ -111,7 +111,7 @@ describe('Voice History conversation section states', () => {
       state.rows = useVoiceConversationHistoryRows({
         onContinue: noop,
         onOpen: noop,
-      });
+      }).rows;
       return null;
     }
     const keys = () => state.rows.map((row) => row.key);

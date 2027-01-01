@@ -22,6 +22,8 @@ afterEach(async () => { for (const page of mounted.splice(0)) await act(async ()
 
 const paths = ['actions-read', 'actions-resolve', 'actions-write', 'actions-account-write', 'actions-settlement',
   'sources-read', 'sources-watch', 'sources-remove', 'pins-watch', 'pins-write'] as const;
+const backgroundPaths = ['actions-read', 'sources-read', 'sources-watch', 'pins-watch'] as const;
+const pressedPaths = paths.filter(path => !backgroundPaths.some(background => background === path));
 type Path = typeof paths[number] | 'pins-read';
 const authoredFailure = {
   details: { requestId: 'catalog-failure-request', operation: 'catalog-write' },
@@ -29,11 +31,14 @@ const authoredFailure = {
   diagnostics: [{ code: 'catalog_storage_failed', severity: 'error' as const }],
 };
 
-async function mountFailure(path: Path, holdFailure = false) {
+async function mountFailure(path: Path, holdFailure = false, homeAway = false) {
   const corpus = createTestkitCorpusCollections();
   const accountKv = createTestkitAccountKv();
-  const error = new PluginError({ code: 'account_storage_failed', message: 'Account storage failed',
-    ...authoredFailure });
+  const error = new PluginError(homeAway ? {
+    code: 'plugin_account_storage_unavailable', message: 'Plugin Account Collection transport is unavailable', retryable: true,
+    details: { reason: 'transport-unavailable', requestId: 'catalog-failure-request' },
+    diagnostics: authoredFailure.diagnostics,
+  } : { code: 'account_storage_failed', message: 'Account storage failed', ...authoredFailure });
   let fail = path.endsWith('-read') || path.endsWith('-watch');
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -49,7 +54,10 @@ async function mountFailure(path: Path, holdFailure = false) {
     collection(definition: { id: string }) {
       const collection = definition.id === 'source-instances' ? corpus.collections.sourceInstances
         : definition.id === 'user-marks' ? corpus.collections.userMarks : corpus.collections.sessionLinks;
-      return { ...collection, query: async (...args: Parameters<typeof collection.query>) => {
+      return { ...collection, get: async (...args: Parameters<typeof collection.get>) => {
+        if (fail && homeAway && path === 'pins-write') await failBoundary();
+        return collection.get(...args);
+      }, query: async (...args: Parameters<typeof collection.query>) => {
         if (fail && path.endsWith('-read')) await failBoundary();
         return collection.query(...args);
       } };
@@ -78,9 +86,9 @@ async function mountFailure(path: Path, holdFailure = false) {
         return adapter.mount({ ...input, surface: context => cloneElement(
           input.surface(context) as ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient: client }) });
       } }, handlers: {
-        admitAction: async () => { if (fail && path !== 'actions-account-write') throw error; return true; },
+        admitAction: async () => { if (fail && path !== 'actions-account-write' && !homeAway) throw error; return true; },
         presentActionFailure: async ({ failure }) => { failures.push(failure); return {
-          reason: 'Account storage failed', nextStep: 'Retry', technicalDetails: [
+          reason: homeAway ? 'Happier cannot reach this Home.' : 'Account storage failed', nextStep: 'Retry', technicalDetails: [
             { key: 'code', label: 'Code', value: failure.errorCode },
             ...(failure.requestId ? [{ key: 'requestId', label: 'Request ID', value: failure.requestId }] : []),
           ],
@@ -96,7 +104,7 @@ async function mountFailure(path: Path, holdFailure = false) {
     actions: () => actions, sources: () => sources, pins: () => pins };
 }
 
-it.each(paths)('preserves the typed Code and Request ID at the visible presenter for %s', async path => {
+it.each(pressedPaths)('preserves the typed Code and Request ID at the visible presenter for %s', async path => {
   const harness = await mountFailure(path);
   await act(async () => {
     harness.fail();
@@ -120,6 +128,29 @@ it.each(paths)('preserves the typed Code and Request ID at the visible presenter
   expect(harness.notifications.join(' ')).toContain('Request ID: catalog-failure-request');
 });
 
+
+it.each(backgroundPaths)('keeps the first %s outage inline and retains diagnostics', async path => {
+  const watchFailure = path.endsWith('-watch');
+  const harness = await mountFailure(path, watchFailure, true);
+  if (watchFailure) await act(async () => { harness.release(); });
+  const reason = path === 'actions-read' ? harness.actions().unavailableReason
+    : path === 'pins-watch' ? harness.pins().unavailableReason : harness.sources().unavailableReason;
+  expect(reason).toBeTruthy();
+  expect(harness.diagnostics).toEqual(expect.arrayContaining(authoredFailure.diagnostics));
+  expect(harness.notifications).toEqual([]);
+});
+
+it('keeps one readable notice when a pressed pin write loses Home', async () => {
+  const harness = await mountFailure('pins-write', false, true);
+  await act(async () => {
+    harness.fail();
+    harness.pins().setPinned(projectTriagePinnedRow({ entryRef: testkitEntryRef(),
+      markedAtMs: 1, displayAtMark: { title: 'Pinned entry', scopeLabel: 'scope' } }, null));
+  });
+  expect(harness.failures).toEqual([expect.objectContaining({ errorCode: 'plugin_account_storage_unavailable',
+    details: { reason: 'transport-unavailable', requestId: 'catalog-failure-request' } })]);
+  expect(harness.notifications).toEqual(['Happier cannot reach this Home.\nRetry']);
+});
 
 it.each(['actions-read', 'sources-read', 'sources-watch', 'pins-read', 'pins-watch'] as const)(
   'keeps an aborted %s quiet when its transport rejects late', async path => {

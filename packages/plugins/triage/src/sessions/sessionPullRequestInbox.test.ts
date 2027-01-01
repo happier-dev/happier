@@ -179,14 +179,14 @@ describe('the declared PR Session Inbox index', () => {
         } finally { await index.dispose(); }
     });
 
-    it('does not offer continuation when the effective Account limit is unlimited', async () => {
+    it.each([null, 0])('does not offer continuation for a Watch allowance of %s', async fixAttemptLimit => {
         const index = await registeredIndex();
         try {
             const group = session(0);
             const binding = group.bindings[0]!;
             for (const reason of [null, 'exhausted']) {
                 const fixture = options({ kind: 'ready', sessions: [{ ...group, bindings: [{ ...binding,
-                    watch: { ...binding.watch, reason, fixAttemptLimit: null, roundsStarted: 3 },
+                    watch: { ...binding.watch, reason, fixAttemptLimit, roundsStarted: 3 },
                 }] }], nextCursor: null });
                 const page = PluginSessionInboxRowPageV1Schema.parse(JSON.parse(String(await index.runtime.read(fixture.value))));
                 if (page.kind !== 'ready') throw new Error('Expected metadata page');

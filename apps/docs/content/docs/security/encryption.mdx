@@ -77,11 +77,11 @@ After a device is restored:
 - the same account can continue using the web app, desktop app, and CLI,
 - session sharing continues to work through Happier’s normal access controls.
 
-## Planned 0.3 encryption changes
+## Encryption changes in 0.3
 
 New content stored under your Account can still use the older encryption format while your Home reports that your Account has yet to switch.
 
-The planned 0.3 encryption upgrade starts by deriving new keys from your existing
+The 0.3 encryption upgrade starts by deriving new keys from your existing
 recovery key. If someone recorded an older 0.2 device-link or terminal sign-in
 that carried that key and later breaks the exchange, they can recover the recovery
 key and derive the new keys too.
@@ -91,6 +91,11 @@ existing key. Copies of a key sealed with X25519 alone keep that protection. Any
 who kept a copy of an old content key can still open data encrypted with it.
 Existing sign-in tokens follow the usual expiry and revocation rules.
 
+Once your Account has its new keys, it signs in with ML-DSA-65, a post-quantum
+signature, and so do your computers. An Account with encryption off that signs in with
+a recovery key gets the new signature key too, and no encryption keys. The permissions
+for connections between your devices and computers are signed with ML-DSA-65 too.
+
 Replacing your recovery key gives new writes fresh keys and keeps your history
 readable. It signs you out everywhere: sign in to the app again with the new key, or
 with your password if you set one, then pair your terminals again. They can
@@ -98,8 +103,7 @@ then read and fork sessions written before the replacement. To continue one of
 those sessions, fork it: the new session uses your current keys. Replacing the key
 does not re-protect a copy of an old key or old data that someone already has.
 
-These changes are in development. Release coverage will depend on which clients,
-content and connections have been verified.
+These changes are part of 0.3, which has not been released yet.
 
 ## Plaintext storage mode
 
@@ -123,10 +127,10 @@ A previously E2EE Account may retain non-decrypting public verification
 anchors/fingerprints on the server, while its token-only credentials still contain no
 Account private material. A truly keyless Account has no such public bindings.
 
-The complete genuine-keyless sign-in and onboarding flow is still being activated
-behind fail-closed rollout gates. Until your operator explicitly confirms that rollout
-is complete, do not assume that a server advertising plaintext storage also supports
-token-only onboarding.
+In 0.3, a Home that stores everything unencrypted lets you create such an account through
+the sign-in methods it permits, unless its operator turned that off. On a Home that allows
+both kinds of storage, the operator has to turn it on. See
+[Server-wide storage policy](/self-hosting/encryption#server-wide-storage-policy).
 
 ## When older encrypted data is locked
 
@@ -271,6 +275,8 @@ In 0.3 development builds, item-wide comments use the storage mode of the Doc
 or Design you opened. A comment on an unencrypted item is readable by your Home
 and by people who can open the item, even if your Account is end-to-end encrypted.
 Standalone Discussions from encrypted Accounts stay encrypted, including those that mention an item.
+Your Home says which Discussions are comments on an unencrypted item, so a dishonest
+Home could present one of your own Discussions that way and read what you write there next.
 
 From a user perspective, shared sessions still behave like shared sessions:
 

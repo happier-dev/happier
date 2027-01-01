@@ -650,6 +650,15 @@ async function resolveComposerAttachments(params: ComposerAttachmentDispatchRequ
   const pluginAttachments: ComposerAttachmentInputV1[] = [];
   const contextByInstanceId = new Map<string, ComposerAttachmentContextBlockEntryV1>();
   for (const attachment of params.attachments) {
+    const dispatchContext = attachment.presentation.dispatchContext;
+    if (dispatchContext !== undefined) {
+      const { content: _content, ...portableAttachment } = attachment;
+      contextByInstanceId.set(attachment.instanceId, Object.freeze({
+        attachment: portableAttachment,
+        context: dispatchContext,
+      }));
+      continue;
+    }
     const expression = readComposerExpressionV1(attachment);
     if (!expression) {
       pluginAttachments.push(attachment);
@@ -1004,6 +1013,7 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   const promptContext = Object.freeze({
     references,
     ...(envelope.browserContext ? { browserContext: envelope.browserContext } : {}),
+    ...(envelope.pageEditorDraft ? { pageEditorDraft: envelope.pageEditorDraft } : {}),
   });
   return Object.freeze({
     structuredInput,

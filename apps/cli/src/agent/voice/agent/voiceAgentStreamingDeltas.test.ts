@@ -58,6 +58,18 @@ describe('voice agent streaming speech segmentation', () => {
 
     expect(speechSegments(stream).map((event) => event.text).join('')).toBe('Speak this. <voice_actions>{"actions":[]}</voice_actions>');
   });
+  it.each([
+    ['Dr. N, the v0.3 file costs 29.9 euros. Next', 'Dr. N,'],
+    ['It costs 29.9 euros in v0.3, all in. Next', 'It costs 29.9 euros in v0.3,'],
+    ['At 10:30 it was 1,000 lines; more later', 'At 10:30 it was 1,000 lines;'],
+  ])('speaks the first clause before its sentence is complete: %s', (text, clause) => {
+    const stream = createStream();
+    const patch = patchStream(stream);
+    for (const character of text) ingestVoiceAgentStreamingDelta(stream, patch, character);
+    expect(speechSegments(stream).map((event) => event.text)).toEqual([clause]);
+    finalizeVoiceAgentStreamingSpeech(stream, patch);
+    expect(speechSegments(stream).map((event) => event.text).join('')).toBe(text);
+  });
   it('emits a useful first sentence before completion and preserves remaining literal text', () => {
     const stream = createStream();
     const patch = patchStream(stream);

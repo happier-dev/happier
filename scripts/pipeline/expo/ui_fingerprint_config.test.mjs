@@ -343,7 +343,7 @@ test('build-only Android packaging does not change compatibility while native in
     const transform = (filePath, value) => config.fileHookTransform({ type: 'file', filePath }, Buffer.from(value), true);
     const eas = { build: { production: { env: { APP_ENV: 'production' } } } };
     const packaging = structuredClone(eas);
-    Object.assign(packaging.build.production.env, { HAPPIER_ANDROID_BUILD_ARCHS: 'armeabi-v7a,arm64-v8a', HAPPIER_ANDROID_ENABLE_MINIFY: '1', HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES: '1', HAPPIER_ANDROID_GRADLE_JVMARGS: '-Xmx4096m' });
+    Object.assign(packaging.build.production.env, { ORG_GRADLE_PROJECT_reactNativeArchitectures: 'armeabi-v7a,arm64-v8a', HAPPIER_ANDROID_ENABLE_MINIFY: '1', HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES: '1', HAPPIER_ANDROID_GRADLE_JVMARGS: '-Xmx4096m' });
     assert.equal(transform('eas.json', JSON.stringify(eas)), transform('eas.json', JSON.stringify(packaging)));
     packaging.build.production.env.EXPO_APP_BUNDLE_ID = 'other.app';
     assert.notEqual(transform('eas.json', JSON.stringify(eas)), transform('eas.json', JSON.stringify(packaging)));

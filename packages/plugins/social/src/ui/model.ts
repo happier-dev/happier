@@ -3,7 +3,7 @@ import { normalizePublicMediaDeliveryUrl, type Article } from '../providers/cont
 import { nativeProvider } from '../providerRegistry.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment, type StoredPart } from '../postRecords.js';
+import { isReschedulableBrokerCredentialFailure, isSocialQueuePost, type scheduledPublicationClaim, type StoredAttachment, type StoredPart } from '../postRecords.js';
 import type { UnconfirmedPublication } from '../providers/contract.js';
 import { getDateTimeFormatter, socialCalendarDate, socialCalendarDayFilter, zonedDate } from '../postDates.js';
 
@@ -107,7 +107,7 @@ export type SocialPostAttention =
       published: readonly SocialPublishedPostRef[];
       failedIndex: number;
     }>
-  | Readonly<{ kind: 'failed'; code: string }>;
+  | Readonly<{ kind: 'failed'; code: string; canReschedule?: true }>;
 
 export type SocialQueueGroupKey =
   | 'needsYou'
@@ -195,6 +195,8 @@ export type SocialPublishedPost = Readonly<{
   parts: readonly SocialPartFacts[];
   publishedAt: number;
   url: string;
+  /** Every post's own link, one per part that went out. */
+  postUrls: readonly string[];
   metrics: SocialPostMetrics | null;
   site: SocialSiteAttribution;
   replies: readonly SocialReply[];
@@ -337,7 +339,9 @@ function attentionOf(
         '';
       return { kind: 'mediaMissing', ...fileParts(path) };
     }
-    return { kind: 'failed', code: failure.code };
+    return { kind: 'failed', code: failure.code,
+      ...(isReschedulableBrokerCredentialFailure(outcome) ? { canReschedule: true } : {}),
+    };
   }
   return null;
 }
@@ -392,6 +396,7 @@ export function projectSocialPublished(input: Readonly<{
     const replyReadFailures = inboxEntries?.filter(entry => entry.status === 'unavailable');
     const postTexts = inboxEntries && new Map(outcome.posts.map((entry, index) => [entry.id, post.parts[index]?.text]));
     return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length), publishedAt, url,
+      postUrls: outcome.posts.map(posted => posted.url),
       metrics: null, site,
       replies: (inboxEntries ?? []).flatMap(entry => {
         if (entry.status !== 'available') return [];
@@ -686,7 +691,8 @@ export type SocialCalendarEntry = Readonly<{
 }>;
 
 export function canRescheduleSocialPost(post: SocialQueuedPost): boolean {
-  return post.attention === null || post.attention.kind === 'missed';
+  return post.attention === null || post.attention.kind === 'missed'
+    || (post.attention.kind === 'failed' && post.attention.canReschedule === true);
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');

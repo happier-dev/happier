@@ -4,7 +4,7 @@ import { createActionExecuteFailureError } from '../actions/actionExecutionResul
 import { UNREAD_ITEM_ENTRY_V1, type ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1, readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
-import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
+import { artifactManagerRevisionPartNamesItemV1 } from './artifactRevisionDetailsV1.js';
 import { resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from './artifactKindV1.js';
 import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
 import { AccountRecipientKeyUnavailableError, createResourceRecipientVerificationPassV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1, type VerifyResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -111,12 +111,6 @@ export type OpenedArtifactForSealingV1 = Readonly<{
   privateDetails: unknown;
 }>;
 
-/** An envelope names no item, so the private save details have to name the one their key belongs to. */
-export const artifactPrivateDetailsNameItemV1 = (opened: unknown, artifactId: string): boolean => {
-  const parsed = ArtifactPrivateRevisionMetadataV1StoredSchema.safeParse(opened);
-  return parsed.success && parsed.data.artifactId === artifactId;
-};
-
 /** Somebody created this item for a Team. The Home owns the Team's roster. */
 const TEAM_ARTIFACT_RECIPIENTS: ItemRecipientAdmissionV1 = () => true;
 
@@ -178,7 +172,7 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
     return accountId => !!sealed?.(accountId) || admissions.some(admits => admits(accountId));
   };
   return { admits: sealed === TEAM_ARTIFACT_RECIPIENTS ? sealed : await readAdmits(), contentPurpose: resolveArtifactDataKeyPurposeV1(header.kind),
-    privateDetails: artifactPrivateDetailsNameItemV1(opened.privateDetails, census.artifactId) };
+    privateDetails: artifactManagerRevisionPartNamesItemV1(opened.privateDetails, census.artifactId) };
 }
 
 /**

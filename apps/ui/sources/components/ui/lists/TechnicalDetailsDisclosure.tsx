@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+    HAPPIER_STATE_LINE_METRICS,
     HappierTechnicalDetailsDisclosure,
     happierPageTextMetrics,
     type HappierTechnicalDetailsContentProps,
@@ -24,21 +25,36 @@ function TechnicalDetailsBody(props: Readonly<{ children: React.ReactNode }>) {
     return <SectionContentRow>{props.children}</SectionContentRow>;
 }
 
+/** The state line an inline toggle belongs to: the toggle ends that line, its contents open under both. */
+const InlineDetailsLineContext = React.createContext<React.ReactNode>(null);
+
 /** Inside a card, row, dock or banner: the small "Details ›" toggle, its contents opening under it. */
 export function InlineDetailsDisclosure(props: Readonly<{ title: string; testID?: string; children: React.ReactNode }>) {
     const disclosure = useCoreDisclosureToggleBinding();
     const [open, setOpen] = React.useState(false);
-    return (
+    const line = React.useContext(InlineDetailsLineContext);
+    const toggle = (
+        <HappierDisclosureToggle
+            testID={props.testID}
+            label={props.title}
+            open={open}
+            onPress={() => setOpen((value) => !value)}
+            caret={disclosure.renderCaret(open)}
+            renderLabel={disclosure.renderLabel}
+            focusColor={disclosure.focusColor}
+        />
+    );
+    return line ? (
+        <View style={styles.lineGroup}>
+            <View style={styles.lineRow}>
+                <View style={styles.line}>{line}</View>
+                <View>{toggle}</View>
+            </View>
+            {open ? props.children : null}
+        </View>
+    ) : (
         <View>
-            <HappierDisclosureToggle
-                testID={props.testID}
-                label={props.title}
-                open={open}
-                onPress={() => setOpen((value) => !value)}
-                caret={disclosure.renderCaret(open)}
-                renderLabel={disclosure.renderLabel}
-                focusColor={disclosure.focusColor}
-            />
+            {toggle}
             {open ? props.children : null}
         </View>
     );
@@ -64,11 +80,14 @@ const renderTechnicalDetailsText: HappierTechnicalDetailsTextRender = (input) =>
  * "Details" for facts a person may want, "Technical details" for codes, ids and diagnostics.
  * The composition is `HappierTechnicalDetailsDisclosure` in `@happier-dev/plugin-ui`.
  */
-export function TechnicalDetailsDisclosure(props: HappierTechnicalDetailsContentProps) {
+export function TechnicalDetailsDisclosure({ line = null, ...props }: HappierTechnicalDetailsContentProps & Readonly<{
+    /** The state line (`SurfaceStateCard size="line"`) these details belong to; the inline toggle ends it. */
+    line?: React.ReactNode;
+}>) {
     const { theme } = useUnistyles();
     const space = React.useMemo(() => ({ s4: theme.space.s4 }), [theme.space.s4]);
     const sectionRow = useItemGroupRowPosition() !== null;
-    return (
+    const details = (
         <HappierTechnicalDetailsDisclosure
             {...props}
             Disclosure={sectionRow ? CountedDisclosureItem : InlineDetailsDisclosure}
@@ -77,9 +96,30 @@ export function TechnicalDetailsDisclosure(props: HappierTechnicalDetailsContent
             space={space}
         />
     );
+    // A section's own row stands under the line.
+    return sectionRow ? <>{line}{details}</>
+        : <InlineDetailsLineContext.Provider value={line}>{details}</InlineDetailsLineContext.Provider>;
 }
 
+const LINE_TEXT_EDGE_PX = HAPPIER_STATE_LINE_METRICS.glyphPx + HAPPIER_STATE_LINE_METRICS.gapPx;
+
 const styles = StyleSheet.create((theme) => ({
+    /** A toggle that no longer fits beside its sentence, and the opened details, stand on the sentence's text edge. */
+    lineGroup: {
+        paddingLeft: LINE_TEXT_EDGE_PX,
+    },
+    lineRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        columnGap: theme.space.s10,
+        rowGap: theme.space.s4,
+    },
+    line: {
+        marginLeft: -LINE_TEXT_EDGE_PX,
+        flexShrink: 1,
+        minWidth: 0,
+    },
     inlineBody: {
         paddingTop: theme.space.s4,
     },

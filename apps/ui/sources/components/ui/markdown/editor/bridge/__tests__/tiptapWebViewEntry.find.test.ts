@@ -7,8 +7,11 @@ import {
     RICH_MARKDOWN_MAX_BYTES,
 } from '../../core/eligibility/markdownRichEligibility';
 import { tiptapWebViewApi } from '../tiptapWebViewEntry';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { readCodeMirrorFindStatus } from '../../../../code/editor/bridge/codeEditorFindBridge';
-import { TIPTAP_WEBVIEW_BUNDLE_JS } from '../tiptapWebViewBundle.generated';
+
+const TIPTAP_WEBVIEW_BUNDLE_JS = readFileSync(resolve(__dirname, '../tiptapWebViewBundle.generated.bundle'), 'utf8');
 
 new Function(TIPTAP_WEBVIEW_BUNDLE_JS)();
 const generatedApi = globalThis.HAPPIER_TIPTAP_WEBVIEW!;

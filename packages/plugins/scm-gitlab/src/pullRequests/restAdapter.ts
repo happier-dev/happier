@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/plugin-sdk';
 import {
   SCM_OPERATION_ERROR_CODES, normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmPullRequestSummary,
 } from '@happier-dev/plugin-sdk/scm';
@@ -9,7 +10,7 @@ import { GitlabHostingError as GitlabPullRequestError, authorizeGitlabHosting, r
 import { buildGitlabApiUrl, GITLAB_REST_MAX_PAGE_SIZE } from '../triage/http/gitlabClient.js';
 import { selectGitlabNextPageUrl } from '../triage/http/gitlabLink.js';
 import { readGitlabMergeRequestUrl } from './route.js';
-import { mapGitlabMergeRequest } from './gitlabMergeRequestMapping.js';
+import { mapGitlabMergeRequest, readGitlabMergeRequestSourceProjectId } from './gitlabMergeRequestMapping.js';
 
 type InvocationInput = HostingProviderPullRequestCreateInput | HostingProviderPullRequestGetInput | HostingProviderPullRequestListInput;
 
@@ -29,6 +30,22 @@ export function createGitlabRestAdapter(): HostingProviderPullRequestsCapability
     getPullRequestAuthProfileKey: () => null,
     async listPullRequests(input) {
       const auth = await authorize(input);
+      const scope = { kind: 'gitlab' as const, deployment: auth.origin.normalized };
+      const target = normalizeScmHostingRepositoryIdentity({ ...scope, repository: auth.name });
+      const source = input.headRepositoryNameWithOwner
+        ? normalizeScmHostingRepositoryIdentity({ ...scope, repository: input.headRepositoryNameWithOwner }) : null;
+      if (input.headRepositoryNameWithOwner && !source) {
+        throw new GitlabPullRequestError('GitLab source repository identity is unavailable.', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, true);
+      }
+      let sourceProjectId: number | undefined;
+      if (source && !sameScmHostingRepositoryIdentity(source, target)) {
+        const response = await request({ ...auth, url: buildGitlabApiUrl(auth.origin, `/projects/${encodeURIComponent(source.repository)}`) });
+        const id = isRecord(response.body) ? response.body.id : undefined;
+        if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) {
+          throw new GitlabPullRequestError('GitLab returned an unreadable source project.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, true);
+        }
+        sourceProjectId = id;
+      }
       const query: Array<readonly [string, string]> = [
         ['state', input.state === 'closed' ? 'closed' : input.state === 'merged' ? 'merged' : input.state === 'unknown' ? 'all' : 'opened'],
         ['source_branch', input.head], ['per_page', String(GITLAB_REST_MAX_PAGE_SIZE)],
@@ -45,7 +62,10 @@ export function createGitlabRestAdapter(): HostingProviderPullRequestsCapability
         for (const value of response.body) {
           const row = mapGitlabMergeRequest(input.provider, value);
           if (!row) throw new GitlabPullRequestError('GitLab returned an unreadable merge request row.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, true);
-          if (input.state !== 'draft' || row.state === 'draft') rows.push(row);
+          if (sourceProjectId !== undefined && readGitlabMergeRequestSourceProjectId(value) !== sourceProjectId) continue;
+          if (input.state !== 'draft' || row.state === 'draft') {
+            rows.push(source && sourceProjectId !== undefined ? { ...row, headRepositoryNameWithOwner: source.repository } : row);
+          }
         }
         const next = selectGitlabNextPageUrl(response.headers, auth.origin.origin);
         if (next.kind === 'end') return rows;

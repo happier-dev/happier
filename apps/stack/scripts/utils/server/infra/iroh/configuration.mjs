@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 // Dedicated to the relay: Home/UI HTTPS remains on its existing Serve listener.
 export const DEFAULT_RELAY_HTTPS_PORT = 8443;
-// Iroh 1.1.0 clients use the stock QAD port independently of the relay URL port.
+// Iroh clients use the stock QAD port independently of the relay URL port.
 export const RELAY_QUIC_PORT = 7842;
 
 export function relayFunnelEnabled(state) {

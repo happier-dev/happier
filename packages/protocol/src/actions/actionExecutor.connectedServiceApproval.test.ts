@@ -1,11 +1,12 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecuteResult } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import { createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConfigurationActionHostV1 } from '../connect/executeConfigurationActionV1.js';
@@ -81,7 +82,7 @@ it('records signed Team Pool membership consent before replay on the selected Ma
   const teamCredential = { teamId: 'source-team', resourceId: 'shared-credential' };
   const input = { group, teamCredential, expectedIncarnation: 'pool-life', expectedGeneration: 1 };
   const envelope = { v: 1 as const, requestId: 'pool-add', target, input };
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admission', binding: {
     serverIdentityId, accountId, custodianAccountId: accountId,
@@ -143,7 +144,7 @@ it('keeps a private answer out of the stored approval while the signed request w
   const target = { kind: 'machine', machineId: 'recipient-machine' } as const;
   const input = { attemptId: 'attempt-1', fields: { token: 'private-token' } };
   const envelope = { v: 1 as const, requestId: 'manual-answer', target, input };
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admission', binding: {
     serverIdentityId, accountId, custodianAccountId: accountId,
     authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',

@@ -32,9 +32,20 @@ export function useDeploymentTestReadingsResource(controller: DeploymentReadCont
     }, [savedTests, snapshot.value]);
 }
 
+export type DeploymentTestReadSource = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    address: DeploymentTestReadingAddress;
+    demand: DeploymentReadDemandV1;
+}>;
+const NO_ADDRESS: DeploymentTestReadingAddress = { projectSourceId: null, environmentId: null };
+const NO_DEMAND: DeploymentReadDemandV1 = { mounted: false, visible: false, focused: false };
+
 /** Pass the rows currently shown by the list. Only their live rounds acquire read demand. */
-export function useDeploymentTestReadings(lifetime: ServerAccountScopeLifetime | null, address: DeploymentTestReadingAddress,
-    versions: readonly DeploymentVersionView[], demand: DeploymentReadDemandV1): Record<string, DeploymentTestReading> {
+export function useDeploymentTestReadings(source: DeploymentTestReadSource | undefined,
+    versions: readonly DeploymentVersionView[]): Record<string, DeploymentTestReading> {
+    const lifetime = source?.lifetime ?? null;
+    const address = source?.address ?? NO_ADDRESS;
+    const demand = source?.demand ?? NO_DEMAND;
     const { projectSourceId, environmentId } = address;
     const scoped = Boolean(lifetime?.isCurrent() && projectSourceId && environmentId);
     const savedTests = React.useMemo((): SavedTests => scoped ? versions.flatMap(version => {

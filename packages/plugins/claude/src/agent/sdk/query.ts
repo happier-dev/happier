@@ -4,6 +4,7 @@ import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime'
 import { createClaudePromptSettlementTracker, type ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
+import { readClaudeSignInFailure } from '../auth/services/runtime/failure.js';
 import { buildClaudeSdkSessionHooks, CLAUDE_SDK_SESSION_HOOK_CALLBACK_ID } from '../hooks/settings.js';
 
 import { isPluginError, isRecord, PluginError, projectPluginFailureText, redactBugReportSensitiveText, trimBugReportTextToMaxBytes, type LoggerService } from '@happier-dev/plugin-sdk';
@@ -23,8 +24,34 @@ import { materializeClaudeMcpConfigArgsForSpawn } from '../mcp/materializeConfig
 import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs } from '../runtime/launchSettings.js';
 import { buildClaudePluginDirArgs } from '../runtime/pluginDirArgs.js';
 import { materializeClaudeStartupInstructions } from '../runtime/startupInstructions.js';
+import { isClaudePrimaryNativeActivity } from '../runtime/nativeActivity.js';
+import {
+    readClaudeSpeedCapabilities,
+    readClaudeSpeedObservation,
+    type ClaudeSpeed,
+    type ClaudeSpeedCapabilities,
+} from '../runtime/speed.js';
 
-type ReadSavedPrompts = (uuids: ReadonlySet<string>) => Promise<readonly string[]>;
+type ReadSavedPrompts = (uuids: ReadonlySet<string>) => Promise<readonly string[] | null>;
+
+type ClaudeSdkSpeedObservation = NonNullable<ReturnType<typeof readClaudeSpeedObservation>>;
+type ClaudeSdkSpeedControls = Readonly<{
+    readSelection(): Readonly<{ modelId: string; speed: ClaudeSpeed }>;
+    onInitialize(supportedModels: ClaudeSpeedCapabilities): void;
+    onObservation(observation: ClaudeSdkSpeedObservation): void;
+}>;
+
+type ClaudeSdkQueryConfig = Readonly<{
+    prompt: QueryPrompt;
+    options?: QueryOptions;
+    speed?: ClaudeSdkSpeedControls;
+    readSavedPrompts?: ReadSavedPrompts;
+    hasCompetingSignInWork?: () => boolean;
+    onInitialized?: (response: unknown) => void;
+    onMessageReceived?: (message: SDKMessage) => void;
+    onProcessExited?: (result: ClaudeSdkExecResult) => void;
+    onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
+}>;
 
 export type ClaudeSdkExecResult = Readonly<{
     providerStopped?: true;
@@ -240,6 +267,7 @@ function buildClaudeArgs(prompt: QueryPrompt, options: QueryOptions = {}): strin
     const toolPolicyArgs = [...resolveClaudeLaunchSettingsOverlayArgs({
         args: pluginArgs,
         interactionKind: 'noninteractive_sdk', permissionMode: options.permissionMode ?? null, launchSettings: {},
+        nativeUsageLimitWaiting: options.nativeUsageLimitWaiting,
         skillOverrides,
         launchEnv: options.env,
         cwd: options.cwd,
@@ -446,6 +474,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private promptSubmissionClosed: Error | Promise<void> | null = null;
     private promptTransportAttempted = false;
     private promptTransportSettled = false;
+    private speedCapabilities: ClaudeSpeedCapabilities = new Set();
+    private fastModeRequested = false;
+    private fastModeControlId: string | null = null;
     private readonly sessionCredential: {
         apiKeySource: 'pending' | 'ANTHROPIC_API_KEY' | 'apiKeyHelper' | 'none' | 'other' | null;
         tokenSource: 'ANTHROPIC_AUTH_TOKEN' | null;
@@ -457,14 +488,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     constructor(
         private readonly ctx: ClaudeSdkQueryContext,
-        private readonly config: Readonly<{
-            prompt: QueryPrompt;
-            options?: QueryOptions;
-            onInitialized?: (response: unknown) => void;
-            onMessageReceived?: (message: SDKMessage) => void;
-            onProcessExited?: (result: ClaudeSdkExecResult) => void;
-            onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
-        }>,
+        private readonly config: ClaudeSdkQueryConfig,
     ) {
         this.promptTransportOutcome = new Promise((resolve) => {
             this.resolvePromptTransportOutcome = resolve;
@@ -541,7 +565,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     async sendUserMessage(
         text: SDKUserMessage['message']['content'],
         uuid?: string,
-        shouldBackgroundTasks?: () => boolean,
+        options?: Readonly<{
+            newTurn?: Readonly<{ isCurrent: () => boolean }>;
+            shouldBackgroundTasks?: () => boolean;
+        }>,
     ): Promise<ClaudeSdkPromptTransportOutcome> {
         let handle: ClaudeSdkExecClientHandle;
         try {
@@ -552,13 +579,14 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 error: error instanceof Error ? error : new Error(String(error)),
             };
         }
-        return await this.submitUserPrompt(handle.client, {
+        return await this.submitUserPrompt(handle, {
             type: 'user',
             ...(uuid ? { uuid } : {}),
             message: { role: 'user', content: text },
         }, {
+            newTurn: options?.newTurn,
             onWritten: () => {
-                if (this.promptSubmissionClosed || !shouldBackgroundTasks?.()) return;
+                if (this.promptSubmissionClosed || !options?.shouldBackgroundTasks?.()) return;
                 // Claude only acknowledges the user message after reading it. Release
                 // the tool boundary as soon as the user record is on the transport.
                 void this.requestControl({ subtype: 'background_tasks' }, handle, this.config.options?.abort)
@@ -569,10 +597,12 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     /** Claude's stdout acknowledgment, rather than a successful write, establishes custody. */
     private async submitUserPrompt(
-        client: ClaudeSdkJsonStreamClient,
+        handle: ClaudeSdkExecClientHandle,
         message: SDKMessage,
         callbacks: {
+            newTurn?: Readonly<{ isCurrent?: () => boolean }>;
             onOutcome?: (outcome: ClaudeSdkPromptTransportOutcome) => void;
+            onAttempt?: () => void;
             onWritten?: () => void;
         },
     ): Promise<ClaudeSdkPromptTransportOutcome> {
@@ -581,6 +611,17 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return outcome;
         };
         const signal = this.config.options?.abort;
+        if (callbacks.newTurn && message.type === 'user' && !this.promptSubmissionClosed
+            && !signal?.aborted && callbacks.newTurn.isCurrent?.() !== false) {
+            const write = this.requestFastMode(handle, signal);
+            if (write) await write;
+        }
+        if (callbacks.newTurn?.isCurrent?.() === false) {
+            return publishOutcome({
+                kind: 'rejected_before_effect', code: 'input_stopped_before_read', retryable: false,
+                error: new Error('Claude was stopped before it read this message.'),
+            });
+        }
         if (this.promptSubmissionClosed instanceof Promise) {
             return publishOutcome({
                 kind: 'rejected_before_effect',
@@ -610,7 +651,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             });
         };
         try {
-            void client.writeRecord({ ...message, uuid }, { signal }).then(outcome => {
+            callbacks.onAttempt?.();
+            void handle.client.writeRecord({ ...message, uuid }, { signal }).then(outcome => {
                 if (outcome.kind === 'written') {
                     callbacks.onWritten?.();
                     return;
@@ -626,6 +668,26 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             failWrite(error);
         }
         return await acknowledged;
+    }
+
+    private wantsFastMode(): boolean {
+        const selection = this.config.speed?.readSelection();
+        return selection?.speed === 'fast' && this.speedCapabilities.has(selection.modelId);
+    }
+
+    /** A process with a previous opt-in must never take a new Standard turn. */
+    requiresStandardProcess(): boolean {
+        return this.fastModeRequested && !this.wantsFastMode();
+    }
+
+    private requestFastMode(handle: ClaudeSdkExecClientHandle, signal: AbortSignal | undefined): Promise<void> | undefined {
+        if (this.fastModeRequested || !this.wantsFastMode()) return;
+        this.fastModeRequested = true;
+        // Order the writes on the existing wire. A speed-control reply does not own prompt custody.
+        return this.requestControl({ subtype: 'apply_flag_settings', settings: { fastMode: true } }, handle, signal, 'speed')
+            .then(() => undefined, () => {
+                if (!signal?.aborted) this.config.speed?.onObservation({ speed: 'standard' });
+            });
     }
 
     /** Retire prompt transport while the process may still report background work. */
@@ -828,11 +890,29 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             async (result) => {
                 // Observable before cleanup settles: a retained idle query is never reused once its process exited.
                 this.exitResult = result;
+                const competingSignInWorkAtExit = this.config.hasCompetingSignInWork?.() ?? false;
                 const startupFailure = initializing;
                 // The transport can acknowledge before the Agent initializes its Session.
                 const clientStartup = startupFailure || this.sessionCredential.apiKeySource === 'pending';
                 await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
+                if (failure && result.providerStopped && result.exitCode === 1 && !options.abort?.aborted
+                    && this.promptSubmissionClosed === null && !isClaudeResumeStateMissing(failure)) {
+                    const lastLine = redactStderr(result.stderr).split(/[\r\n]+/u).at(-1)?.trim();
+                    const refusal = readClaudeSignInFailure({ type: 'result', is_error: true, result: lastLine });
+                    if (refusal?.failureCause.httpStatus === 401) {
+                        Object.assign(failure, { failureCause: refusal.failureCause });
+                        // Read the native receipts before settling the still-unacknowledged input.
+                        const drained = await handle.client.closed.then(() => true, () => false);
+                        const readSaved = this.config.readSavedPrompts;
+                        const savedEvidenceAvailable = readSaved && await this.promptSettlement.acceptSavedPrompts(readSaved)
+                            .catch(() => false);
+                        if (drained && savedEvidenceAvailable && this.promptSubmissionClosed === null
+                            && !competingSignInWorkAtExit && !this.config.hasCompetingSignInWork?.()) {
+                            this.promptSettlement.rejectRefusedForeground(failure);
+                        }
+                    }
+                }
                 if (!(this.promptSubmissionClosed instanceof Promise)) {
                     this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
                 }
@@ -863,15 +943,20 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 this.sessionCredential.tokenSource = response.account.tokenSource;
             }
             this.config.onInitialized?.(response);
+            const speed = this.config.speed;
+            if (speed) {
+                this.speedCapabilities = readClaudeSpeedCapabilities(response);
+                speed.onInitialize(this.speedCapabilities);
+            }
             initializing = false;
             recordPhase('sdk_initialize_reply', initializeStartedAt);
         }
-        void this.pumpPrompt(handle.client, this.config.prompt, options.abort);
+        void this.pumpPrompt(handle, this.config.prompt, options.abort);
         return handle;
     }
 
     private async pumpPrompt(
-        client: ClaudeSdkJsonStreamClient,
+        handle: ClaudeSdkExecClientHandle,
         prompt: QueryPrompt,
         signal: AbortSignal | undefined,
     ): Promise<void> {
@@ -894,9 +979,12 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                     });
                     return;
                 }
-                attemptedMessage = message;
-                this.promptTransportAttempted = true;
-                const outcome = await this.submitUserPrompt(client, message, {
+                const outcome = await this.submitUserPrompt(handle, message, {
+                    newTurn: {},
+                    onAttempt: () => {
+                        attemptedMessage = message;
+                        this.promptTransportAttempted = true;
+                    },
                     onOutcome: outcome => this.settlePromptTransport(outcome),
                 });
                 if (outcome.kind !== 'accepted') {
@@ -954,6 +1042,16 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     private async handleRecord(record: unknown): Promise<void> {
         if (isControlResponseRecord(record)) {
+            if (record.response.request_id === this.fastModeControlId) {
+                this.fastModeControlId = null;
+                if (record.response.subtype === 'error') {
+                    this.config.speed?.onObservation({
+                        speed: 'standard',
+                        ...(record.response.error ? { reason: record.response.error } : {}),
+                    });
+                }
+                return;
+            }
             const pending = this.pendingControlResponses.get(record.response.request_id);
             if (!pending) return;
             this.pendingControlResponses.delete(record.response.request_id);
@@ -985,6 +1083,14 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         // Claude exits right after this result; the exit reports the missing conversation with its own code.
         if (this.config.options?.resume && this.sessionCredential.apiKeySource === 'pending' && isMissingConversationResult(record)) return;
         this.promptSettlement.observeMessage(record, this.promptSubmissionClosed instanceof Promise);
+        const speedControls = this.config.speed;
+        if (speedControls && this.fastModeRequested && record.type === 'result' && isClaudePrimaryNativeActivity(record)) {
+            const origin = isRecord(record.origin) ? record.origin.kind : undefined;
+            if (record.isSynthetic !== true && origin !== 'task-notification' && origin !== 'peer') {
+                const speed = readClaudeSpeedObservation(record);
+                if (speed) speedControls.onObservation(speed);
+            }
+        }
         // Preserve protocol observations; runtime projection owns visibility and distinguishes
         // stdout acknowledgments from ordered native transcript facts.
         if (record.type === 'system' && record.subtype === 'commands_changed') {
@@ -994,23 +1100,35 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.messages.enqueue(record);
     }
 
-    private async requestControl(request: OutboundControlRequest, startedHandle?: ClaudeSdkExecClientHandle, signal?: AbortSignal): Promise<unknown> {
+    private async requestControl(
+        request: OutboundControlRequest,
+        startedHandle?: ClaudeSdkExecClientHandle,
+        signal?: AbortSignal,
+        writeOnly?: 'speed',
+    ): Promise<unknown> {
         signal?.throwIfAborted();
         const handle = startedHandle ?? await this.handlePromise;
         signal?.throwIfAborted();
         this.controlRequestSequence += 1;
         const requestId = `claude-sdk-control-${this.controlRequestSequence}`;
+        const record = { type: 'control_request', request_id: requestId, request };
+        if (writeOnly === 'speed') {
+            this.fastModeControlId = requestId;
+            try {
+                await this.writeRecordOrThrow(handle.client, record, { signal });
+            } catch (error) {
+                this.fastModeControlId = null;
+                throw error;
+            }
+            return;
+        }
         const response = new Promise<unknown>((resolve, reject) => {
             this.pendingControlResponses.set(requestId, { resolve, reject });
         });
         const abort = () => this.pendingControlResponses.get(requestId)?.reject(signal?.reason);
         signal?.addEventListener('abort', abort, { once: true });
         try {
-            const written = this.writeRecordOrThrow(handle.client, {
-                type: 'control_request',
-                request_id: requestId,
-                request,
-            }, { signal }).catch((error: unknown) => {
+            const written = this.writeRecordOrThrow(handle.client, record, { signal }).catch((error: unknown) => {
                 // A closed child pipe can reject the write before stderr and the exit status
                 // arrive. Initialization already waits on the child exit through its response.
                 if (request.subtype !== 'initialize' || !isClosedControlWrite(error, true)) throw error;
@@ -1182,14 +1300,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
 export function query(
     ctx: Readonly<{ agentRuntime: Readonly<{ exec: ClaudeSdkQueryContext }> }>,
-    config: Readonly<{
-        prompt: QueryPrompt;
-        options?: QueryOptions;
-        onInitialized?: (response: unknown) => void;
-        onMessageReceived?: (message: SDKMessage) => void;
-        onProcessExited?: (result: ClaudeSdkExecResult) => void;
-        onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
-    }>,
+    config: ClaudeSdkQueryConfig,
 ): ClaudeSdkQuery {
     return queryWithContext(ctx.agentRuntime.exec, config);
 }

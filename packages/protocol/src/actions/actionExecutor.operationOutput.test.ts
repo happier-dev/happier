@@ -19,9 +19,17 @@ describe('operation and retained output Actions', () => {
   });
 
   it('exposes abort delivery without reporting completion or accepting a negative receipt', () => {
-    const receipt = { requested: true };
-    expect(settleActionOutput('session.turn.cancel', { ok: true, result: receipt }))
+    const receipt = { requested: true, continuingHelperCount: 1 };
+    expect(settleActionOutput('session.turn.cancel', { ok: true, result: { ...receipt, displayHint: 'pending' } }))
       .toEqual({ ok: true, result: receipt });
+    const target = { serverId: 'home', sessionId: 'session' };
+    const fanout = { kind: 'fanout', results: [{ target, result: { ok: true, result: receipt } }] };
+    expect(settleActionOutput('session.turn.cancel', { ok: true, result: {
+      ...fanout, displayHint: 'pending', results: [{
+        target: { ...target, displayHint: 'current' },
+        result: { ok: true, result: { ...receipt, displayHint: 'pending' } },
+      }],
+    } })).toEqual({ ok: true, result: fanout });
     expect(settleActionOutput('session.turn.cancel', { ok: true, result: { requested: false } }))
       .toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
   });
@@ -151,7 +159,7 @@ describe('operation and retained output Actions', () => {
     }));
   });
 
-  it('shares strict terminal projection, pending custody and credential facts with native Action hosts', () => {
+  it('projects extra terminal fields and preserves pending custody and credential facts in native Action hosts', () => {
     const operationCredentialUses = [{ v: 1, kind: 'connected_account', label: null,
       owner: { kind: 'account', accountId: 'owner' }, service: { pluginId: 'example.service', localId: 'git' },
       why: { kind: 'purpose_binding', purpose: { consumer: { pluginId: 'example.worker', localId: 'publish' }, purpose: 'repository-write' }, target: 'account' },
@@ -159,7 +167,7 @@ describe('operation and retained output Actions', () => {
     expect(settleActionOutput('action.operations.get', { ok: true, result: { kind: 'not_found' }, operationCredentialUses }))
       .toEqual({ ok: true, result: { kind: 'not_found' }, operationCredentialUses });
     expect(settleActionOutput('action.operations.get', completeActionResult({ kind: 'not_found', privateTransport: 'not public' })))
-      .toEqual({ ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' });
+      .toEqual({ ok: true, result: { kind: 'not_found' } });
     const pending = { ok: true as const, result: {
       kind: 'approval_request_created', artifactId: 'update-approval', actionId: 'artifact.update',
     }, operationCredentialUses };

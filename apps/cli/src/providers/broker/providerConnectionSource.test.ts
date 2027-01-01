@@ -29,7 +29,7 @@ import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_APPLICATION_HTTP_PATH_V1 } from '@hap
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { collectProviderConnectionDnsEvidence } from '@/providers/registry/dnsEvidence';
@@ -173,7 +173,7 @@ function snapshotFromProviderSettings(providerSettings: ProviderSettingsV1): Act
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
     savedSecretResources: [providerSecret('source-secret')], savedSecretCatalogState: 'ready',
     settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-    scopeKey: resolveAccountSettingsScopeKeyForToken(brokerAccountToken),
+    scopeKey: resolveAccountSettingsScopeKey({ token: brokerAccountToken }),
   };
 }
 

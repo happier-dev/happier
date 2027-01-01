@@ -1,4 +1,4 @@
-import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
+import { parseSessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import type { SessionMessageAccountActorV1 } from '@happier-dev/protocol';
 
 /** Account identity is local to the Home that supplied this message. */
@@ -21,8 +21,8 @@ export function readTranscriptAccountActorMetadata(
     serverId: string | null | undefined,
 ): TranscriptAccountActorMetadata {
     if (value === null) return { accountActor: null };
-    const parsed = SessionMessageAccountActorV1Schema.safeParse(value);
-    return parsed.success ? { accountActor: qualifyTranscriptAccountActor(parsed.data, serverId) } : {};
+    const actor = parseSessionMessageAccountActorV1(value);
+    return actor ? { accountActor: qualifyTranscriptAccountActor(actor, serverId) } : {};
 }
 
 /** Omission is not a retraction; profile refreshes do not change durable content. */
@@ -39,6 +39,7 @@ export function applyTranscriptAccountActorMetadata(
         && previous.serverId === next.serverId
         && previous.accountId === next.accountId
         && previous.accessibility === next.accessibility
+        && previous.sentWithLimitedAccess === next.sentWithLimitedAccess
         && (previous.profile === next.profile || (previous.profile && next.profile
             && previous.profile.name === next.profile.name
             && previous.profile.firstName === next.profile.firstName

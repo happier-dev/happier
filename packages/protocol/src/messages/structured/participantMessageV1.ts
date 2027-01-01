@@ -5,7 +5,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, hasRawComposerAttachmentSelec
 import { readSessionAttachmentDescriptorsV1 } from './sessionAttachmentsInputV1.js';
 import { FILE_REVIEW_NOTE_KIND } from './fileReviewNoteV1.js';
 import { ExecutionRunIdSchema } from '../../sessions/idsV1.js';
-import { QUESTION_CORRECTION_META_KIND_V1 } from './HappierMetaEnvelope.js';
+import { QUESTION_CORRECTION_META_KIND_V1, WORKER_UPDATE_META_KIND_V1 } from './HappierMetaEnvelope.js';
 
 /**
  * Provider-agnostic structured payload for user messages that are routed to a specific participant
@@ -81,7 +81,7 @@ export function withParticipantRecipientV1(
   // of the typed content envelope. Its owner still validates the content.
   if (recipient.kind === 'execution_run' && content !== null && typeof content === 'object'
     && 'kind' in content && (content.kind === 'review_comments.v1' || content.kind === 'attachments.v1'
-      || content.kind === QUESTION_CORRECTION_META_KIND_V1)) {
+      || content.kind === QUESTION_CORRECTION_META_KIND_V1 || content.kind === WORKER_UPDATE_META_KIND_V1)) {
     return meta;
   }
   if (meta.happier !== undefined) {

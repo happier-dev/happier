@@ -1,7 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Animated, PanResponder, StyleSheet, View, type GestureResponderEvent, type PanResponderGestureState } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { usePageBarFoldsChrome } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
 
 // The window is the platform boundary: each case sets the size the sheet is judged at.
@@ -77,6 +78,48 @@ it.each([
     // The app chooses its own name, so its question scrolls with the choices rather than pushing them out of sight.
     expect(screen.findByTestId('question-title')).not.toBeNull();
     expect(holds('question-title')).toBe(true);
+});
+
+// A phone's question carries the App's sheet handle (labs first-open connect, mcp-connect), and dragging it down answers as
+// its Close does. While the answer runs, or when the Close goes on to a next step in the same sheet, the sheet settles
+// back; a question with no Close has no handle.
+it.each([
+    { name: 'closes a waiting question', phase: 'ready', width: 390, closable: true, handle: true, closes: 1, rest: 240 },
+    { name: 'leaves a running answer alone', phase: 'running', width: 390, closable: true, handle: true, closes: 0, rest: 0 },
+    { name: 'comes back up with the next step', phase: 'ready', width: 390, closable: true, stays: true, handle: true, closes: 1, rest: 0 },
+    { name: 'is not offered without a Close', phase: 'ready', width: 390, closable: false, handle: false, closes: 0, rest: 0 },
+    { name: 'is not offered on a wide window', phase: 'ready', width: 1440, closable: true, handle: false, closes: 0, rest: 0 },
+])('dragging the sheet down $name', async ({ phase, width, closable, stays, handle, closes, rest }) => {
+    setReducedMotionPreferenceOverride(true);
+    Object.assign(windowSize, { width, height: 844 });
+    // PanResponder is the native input boundary; capture its handlers, keeping the sheet's own logic real.
+    const create = vi.spyOn(PanResponder, 'create');
+    const onClose = vi.fn(() => (stays ? false as const : undefined));
+    try {
+        const screen = await renderScreen(<ConnectFamilySheet testID="question" end="link" phase={phase as 'ready' | 'running'} title="Open the Session?"
+            footer={<View testID="answer" />} onClose={closable ? onClose : undefined} />);
+        expect(screen.findByTestId('question.grabber') !== null).toBe(handle);
+        const event = {} as GestureResponderEvent;
+        const gesture: PanResponderGestureState = {
+            stateID: 1, moveX: 0, moveY: 0, x0: 0, y0: 0,
+            dx: 0, dy: 240, vx: 0, vy: 1, numberActiveTouches: 1, _accountsForMovesUpTo: 0,
+        };
+        const responder = create.mock.calls.map(([config]) => config)
+            .find((config) => config.onMoveShouldSetPanResponder?.(event, gesture));
+        await act(async () => {
+            responder?.onPanResponderMove?.(event, gesture);
+            responder?.onPanResponderRelease?.(event, gesture);
+        });
+        expect(onClose).toHaveBeenCalledTimes(closes);
+        const offset = (StyleSheet.flatten(screen.findHostByTestId('question')!.props.style)?.transform as
+            Array<{ translateY?: { __getValue(): number } }> | undefined)?.at(-1)?.translateY;
+        // Without a handle nothing moves the frame, so it carries no offset at all.
+        if (handle) expect(offset).toBeInstanceOf(Animated.Value);
+        expect(offset?.__getValue() ?? 0).toBe(rest);
+    } finally {
+        setReducedMotionPreferenceOverride(null);
+        create.mockRestore();
+    }
 });
 
 // Every state of the family's sheet ends in the same planet (labs); a low window keeps its height for the question.

@@ -529,3 +529,14 @@ describe('useDraftReachRules', () => {
     expect(latest!.rules.map((entry) => entry.enabled)).toEqual([false]);
   });
 });
+
+describe('useWhereItsOnNames', () => {
+  it('names an Agent a rule keeps out although no machine has it', async () => {
+    const { useWhereItsOnNames } = await import('./useWhereItsOnNames');
+    const hook = await renderHook(() => useWhereItsOnNames({ agentIds: ['claude'], machines: MACHINES, projects: PROJECTS }));
+    const title = resolveAgentCatalogProjection('gemini', { enabledAgentIds: [] }).title;
+    expect(title).not.toBe('gemini');
+    expect(hook.getCurrent().names.agentName('gemini')).toBe(title);
+    expect(hook.getCurrent().names.agentNames(['gemini'])).toEqual([title]);
+  });
+});

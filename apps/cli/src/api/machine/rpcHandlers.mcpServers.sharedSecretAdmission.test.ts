@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 
@@ -66,7 +66,7 @@ describe('rpcHandlers.mcpServers (shared Saved Secret admission)', () => {
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token),
+      scopeKey: resolveAccountSettingsScopeKey({ token: token }),
       savedSecretCatalogState: 'ready',
       savedSecretResources: [staleResource],
     });

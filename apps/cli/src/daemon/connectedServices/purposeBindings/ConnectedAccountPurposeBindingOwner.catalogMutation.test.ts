@@ -81,7 +81,7 @@ describe('connected purpose row mutation', () => {
         const snapshot = getActiveAccountSettingsSnapshot();
         if (!snapshot) throw new Error('Missing Account at acknowledged boundary');
         setActiveAccountSettingsSnapshot({ ...snapshot,
-          scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-after-ack', encryption: null }) });
+          scopeKey: resolveAccountSettingsScopeKey({ token: 'replacement-after-ack' }) });
       }
       return { status: 200, data: { status: 'updated', revision, cursor: 4 } };
     });

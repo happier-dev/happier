@@ -9,14 +9,14 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createInterface } from 'node:readline';
 import { writeFile } from 'node:fs/promises';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { describe, expect, it } from 'vitest';
 import { createIrohNodeNativeModule, loadIrohNodeNativeAddon, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { createIrohTestControllerFromNativeAddon } from '@happier-dev/iroh-native/test-controller';
 import { createDirectRouteGrantSigningInputV2, type DirectRouteGrantRequestV2 } from '@happier-dev/protocol';
 import type { TcpTunnelServiceExportBindingV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofV2';
+import { createEphemeralPeerRouteProofHandleV2 } from '@happier-dev/protocol/machines/peer/mediation/ephemeralPeerRouteProofSignature';
 import { PEER_TCP_TUNNEL_OPEN_PATH_V2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/openAuthorizationV2';
 import { startPeerMediationLoopbackServer } from '../mediation/loopback/server';
 import { createDaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
@@ -124,7 +124,7 @@ describe('real native Machine service export forwarding', () => {
     const accountId = 'native-forward-owner';
     const sourceMachineId = 'native-a';
     const targetMachineId = 'native-b';
-    const key = tweetnacl.sign.keyPair();
+    const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(102)), secretKey: new Uint8Array(32).fill(102) };
     const trustRoots = [{ keyId: 'native-home-key', publicKey: Buffer.from(key.publicKey).toString('base64url') }];
     const binding: TcpTunnelServiceExportBindingV1 = { exportKey: 'tcp',
       service: { kind: 'deployment', machineId: targetMachineId, environmentId: 'native-environment', environmentInstanceId: 'native-instance',
@@ -146,8 +146,8 @@ describe('real native Machine service export forwarding', () => {
         const { kind, ttlMs, ...rest } = request;
         const payload = { ...rest, grantId: randomUUID(), accountId: grantAccountId, iat: Date.now(), exp: Date.now() + ttlMs,
           aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'native-home-key', alg: 'Ed25519',
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
+        return { payload, signature: { keyId: 'native-home-key', alg: 'ml-dsa-65',
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } };
     };
     const acquire = createServiceExportMachineForward({ accountId, localMachineId: sourceMachineId,
       runtime: { endpoint: source.endpoint, openHttpTunnel: async (request, endpoint) => {
@@ -209,9 +209,9 @@ describe('real native Machine service export forwarding', () => {
         const foreignGrant = SignedDirectRouteGrantV2Schema.parse(await mintGrant({ ...lastGrantRequest,
           ephemeralPublicKeyBase64Url: foreignProof.publicKeyBase64Url,
           scope: { ...lastTunnelScope, tunnelId } }));
-        const foreignKey = tweetnacl.sign.keyPair();
-        foreignGrant.signature = { keyId: 'foreign-home-key', alg: 'Ed25519',
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(foreignGrant.payload)), foreignKey.secretKey)).toString('base64url') };
+        const foreignKey = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(101)), secretKey: new Uint8Array(32).fill(101) };
+        foreignGrant.signature = { keyId: 'foreign-home-key', alg: 'ml-dsa-65',
+          valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(foreignGrant.payload)), foreignKey.secretKey)).toString('base64url') };
         const refused = await fetch(`http://127.0.0.1:${activeCarrier.localPort}${PEER_TCP_TUNNEL_OPEN_PATH_V2}`, {
           method: 'POST', headers: { 'content-type': 'application/json', [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: activeCarrier.localCapability },
           body: JSON.stringify({ v: 2, kind: 'open', tunnelId, targetMachineId, routeKind: 'iroh_peer', destination: binding.destination,

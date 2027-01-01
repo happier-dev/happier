@@ -1,3 +1,4 @@
+import { HomeViewCheckLocatorV1Schema, HomeViewCheckReachedEventRefV1Schema } from '../dataViews/homeViewCheckV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { Sep3415ManagedWebhookSourceInstanceIdV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../mcp/protocol2026V1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
@@ -27,6 +28,7 @@ import {
   AutomationEventSourceDisplayLabelV1Schema,
   AutomationEventSourceInstanceIdV1Schema,
 } from './automationEventJsonBoundsV1.js';
+import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { AutomationEventFilterV1Schema } from './automationEventFilterV1.js';
 import { AutomationDefinitionDisplayV1Schema } from './automationDefinitionDisplayV1.js';
 import { PluginEventAutomationSetupResultV1Schema } from './automationEventSetupResultV1.js';
@@ -43,26 +45,24 @@ import { AutomationActionTriggerSchema, AutomationActionEncryptedTriggerSchema, 
 export * from './automationActionTriggerV1.js';
 export * from './automationRunLifecycle.js';
 
-import { AutomationOnceScheduleSchema, AutomationScheduleSchema, hasSameAutomationScheduleFields, type AutomationScheduleFields } from './automationSchedule.js';
-export { AutomationOnceScheduleSchema } from './automationSchedule.js';
-
-export const AUTOMATION_OVERLAP_POLICIES_V1 = [
-  'skip_duplicate',
-  'keep_latest',
-  'queue_all',
-  'allow_concurrent',
-] as const;
-export const AutomationOverlapPolicyV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_OVERLAP_POLICIES_V1));
-export type AutomationOverlapPolicyV1 = z.infer<typeof AutomationOverlapPolicyV1Schema>;
+import { AutomationOnceScheduleSchema, AutomationOverlapPolicyV1Schema, AutomationScheduleSchema, type AutomationOverlapPolicyV1, hasSameAutomationScheduleFields, type AutomationScheduleFields } from './automationSchedule.js';
+export { AUTOMATION_OVERLAP_POLICIES_V1, AutomationOnceScheduleSchema, AutomationOverlapPolicyV1Schema, type AutomationOverlapPolicyV1 } from './automationSchedule.js';
 
 /** Scheduled checks default to `keep_latest` (coalesce overlaps); event triggers queue per distinct subject. */
 export function resolveDefaultAutomationOverlapPolicyV1(triggerKind: string): AutomationOverlapPolicyV1 {
   return triggerKind === 'schedule' ? 'keep_latest' : 'queue_all';
 }
 
+export const AutomationCheckChartRefV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: z.string().check(z.trim(), z.minLength(1)),
+  revision: ArtifactRevisionV1Schema,
+}));
+export type AutomationCheckChartRefV1 = z.infer<typeof AutomationCheckChartRefV1Schema>;
+
 export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('schedule'),
   schedule: AutomationScheduleSchema,
+  chartRef: z.optional(AutomationCheckChartRefV1Schema),
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   /** Request a new admitted revision when a schedule's approved effect changes at the same time. */
   advanceRevision: z.optional(z.literal(true)),
@@ -181,7 +181,8 @@ export const AutomationPluginEventObservationTransportInputSchema = lazyZodSchem
   z.strictObject({
     kind: z.literal('durablePush'),
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
-    endpointMaterializationRef: PluginMachineMaterializationRefV1Schema,
+    // Absent when a hosted Workflow reuses an Account endpoint that is owned by the Home.
+    endpointMaterializationRef: z.optional(PluginMachineMaterializationRefV1Schema),
     webhookRoutingSourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
     // Existing owned endpoints reuse their stored setup and installation consent.
     setup: z.optional(PluginWebhookEventEndpointSetupV1Schema),
@@ -263,7 +264,10 @@ export const AutomationPluginEventEncryptedDefinitionTriggerSchema = lazyZodSche
   sourceSelectorId: AutomationSourceSelectorIdV1Schema,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
-  managedSep3415Webhook: z.optional(z.strictObject({ sourceInstanceId: Sep3415ManagedWebhookSourceInstanceIdV1Schema })),
+  managedSep3415Webhook: z.optional(z.strictObject({
+    sourceInstanceId: Sep3415ManagedWebhookSourceInstanceIdV1Schema,
+    enrollPrivateVerifier: z.optional(z.literal(true)),
+  })),
   triggerDefinitionEnvelope: AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
 }).check(z.superRefine(checkAutomationSubjectStructuralV1), z.superRefine((value, ctx) => {
   if (value.managedSep3415Webhook && (value.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
@@ -274,6 +278,22 @@ export const AutomationPluginEventEncryptedDefinitionTriggerSchema = lazyZodSche
 export type AutomationPluginEventEncryptedDefinitionTrigger = z.infer<
   typeof AutomationPluginEventEncryptedDefinitionTriggerSchema
 >;
+
+export const AutomationHomeViewCheckDefinitionTriggerSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('pluginEvent'),
+  eventRef: HomeViewCheckReachedEventRefV1Schema,
+  sourceSelectorId: AutomationSourceSelectorIdV1Schema,
+  sourceContractVersion: z.literal(1),
+  observationTransport: z.strictObject({ kind: z.literal('checkpointedPull') }),
+  homeViewCheck: HomeViewCheckLocatorV1Schema,
+}));
+export type AutomationHomeViewCheckDefinitionTrigger = z.infer<typeof AutomationHomeViewCheckDefinitionTriggerSchema>;
+
+export const AutomationHomeViewCheckDefinitionTriggerInputSchema = lazyZodSchema(() => z.strictObject({
+  ...AutomationHomeViewCheckDefinitionTriggerSchema.shape,
+  enabled: z.boolean(),
+}));
+export type AutomationHomeViewCheckDefinitionTriggerInput = z.infer<typeof AutomationHomeViewCheckDefinitionTriggerInputSchema>;
 
 export const AutomationPluginEventDefinitionTriggerInputSchema =
   lazyZodSchema(() => z.union([
@@ -288,6 +308,7 @@ export const AutomationTriggerDefinitionSchema = lazyZodSchema(() => z.union([
   AutomationScheduleTriggerSchema,
   AutomationPluginEventDefinitionTriggerSchema,
   AutomationPluginEventEncryptedDefinitionTriggerSchema,
+  AutomationHomeViewCheckDefinitionTriggerSchema,
   AutomationSessionLifecycleTriggerSchema,
   AutomationSessionLifecycleEncryptedTriggerSchema,
   AutomationRunLifecycleTriggerSchema,
@@ -302,6 +323,7 @@ export type AutomationTriggerDefinition = z.infer<typeof AutomationTriggerDefini
 export const AutomationTriggerDefinitionInputSchema = lazyZodSchema(() => z.union([
   AutomationScheduleTriggerInputSchema,
   AutomationPluginEventDefinitionTriggerInputSchema,
+  AutomationHomeViewCheckDefinitionTriggerInputSchema,
   AutomationSessionLifecycleTriggerInputSchema,
   AutomationRunLifecycleTriggerInputSchema,
   AutomationPullRequestTriggerInputSchema,

@@ -1,5 +1,8 @@
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
+import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
+import { classifyGithubRefusedWrite, classifyGithubTransportFailure } from '../../observations/githubResponseFailure.js';
+import { isGithubSuccessStatus } from '../errors.js';
 import type { GithubGetDependenciesV1 } from '../get.js';
 import { readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import type { GithubRepositoryRouteV1 } from '../locator.js';
@@ -36,6 +39,11 @@ import { admitGithubPublicationHead, type GithubPublicationTarget } from './publ
 const COMMENT_ABSENT_FAILURE: TriageSourceFailureV1 = Object.freeze({
   class: 'unknown',
   code: 'github_comment_absent',
+});
+
+const PICTURE_ADDRESS_FAILURE: TriageSourceFailureV1 = Object.freeze({
+  class: 'unsupportedContract',
+  code: 'github_picture_address_invalid',
 });
 
 const COMMENT_NOT_ON_ENTRY_FAILURE: TriageSourceFailureV1 = Object.freeze({
@@ -80,7 +88,7 @@ const KINDS: Readonly<
   },
 });
 
-const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!, $includeBody: Boolean! = false) {
+const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!, $includeBody: Boolean!) {
   node(id: $id) {
     __typename
     ... on IssueComment { id body @include(if: $includeBody) viewerDidAuthor viewerCanDelete issue { number } pullRequest { number } repository { databaseId name owner { login } } }
@@ -103,10 +111,10 @@ type CommentAddress<Kind extends GithubCommentEditTargetKindV1 = GithubCommentEd
   target: Readonly<{ kind: Kind; id: string }>;
 }>;
 
-async function readCommentOnEntry(input: CommentAddress, dependencies: GithubGetDependenciesV1, includeBody?: true) {
+async function readCommentOnEntry(input: CommentAddress, dependencies: GithubGetDependenciesV1, includeBody = false) {
   const kind = KINDS[input.target.kind];
   const read = await sendGithubGraphqlRequest(
-    { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id, ...(includeBody && { includeBody }) } },
+    { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id, includeBody } },
     dependencies,
   );
   if (!read.ok) return read.failure.code === 'github_not_found'
@@ -291,7 +299,9 @@ async function addGithubComment(subjectId: string, body: string,
   });
 }
 
-type CheckCommentInput = GithubPublicationTarget & Pick<GithubCheckCommentInputV1, 'body' | 'mark' | 'commentId' | 'mode'>;
+type CheckCommentInput = GithubPublicationTarget & Pick<GithubCheckCommentInputV1, 'body' | 'mark' | 'commentId' | 'mode' | 'pictures'>;
+type CheckPictureUpload = (picture: Readonly<{ repositoryId: string; name: string; contentType: string; bytes: Uint8Array }>) =>
+  Promise<GithubApiResponseV1>;
 
 async function readCheckComment(input: CheckCommentInput, marker: string, dependencies: GithubGetDependenciesV1) {
   const read = (id: string) => readCommentOnEntry({ ...input, target: { kind: 'issue-comment', id } }, dependencies, true);
@@ -325,25 +335,81 @@ async function readCheckComment(input: CheckCommentInput, marker: string, depend
   return listed.match ?? { kind: 'absent' as const };
 }
 
+/** Starts the pictures of a check comment, including comments published before the picture set was recorded. */
+const CHECK_PICTURES = '\n\n<!-- happier-check-pictures -->';
+
+/** Pictures decorate the comment: at the first refusal it stands with those GitHub already took. */
+async function uploadCheckPictures(pictures: NonNullable<CheckCommentInput['pictures']>, repositoryId: string,
+  upload: CheckPictureUpload, dependencies: GithubGetDependenciesV1) {
+  const shown: string[] = [];
+  let failure: TriageSourceFailureV1 | undefined;
+  for (const [index, { title, jpegBase64 }] of pictures.entries()) {
+    dependencies.signal.throwIfAborted();
+    try {
+      const response = await upload({ repositoryId, name: `test-${index + 1}.jpg`, contentType: 'image/jpeg',
+        bytes: Buffer.from(jpegBase64, 'base64') });
+      if (!isGithubSuccessStatus(response.status)) {
+        failure = toTriageFailure(classifyGithubRefusedWrite(response, dependencies.now()));
+        break;
+      }
+      const answer = decodeGithubJsonResponse(response);
+      const address = isRecord(answer) && typeof answer.url === 'string' ? new URL(answer.url) : undefined;
+      if (address?.protocol !== 'https:') {
+        failure = PICTURE_ADDRESS_FAILURE;
+        break;
+      }
+      shown.push(`${title}\n\n![${title}](<${address.href}>)`);
+    } catch (error) {
+      failure = toTriageFailure(classifyGithubTransportFailure(error));
+      break;
+    }
+  }
+  return { failure, markdown: shown.length > 0 ? `\n${shown.join('\n\n')}` : '' };
+}
+
 export async function publishGithubCheckComment(input: CheckCommentInput,
-  dependencies: GithubGetDependenciesV1): Promise<GithubCheckCommentResultV1> {
+  dependencies: GithubGetDependenciesV1, upload: CheckPictureUpload): Promise<GithubCheckCommentResultV1> {
   // Hex keeps arbitrary caller marks inside the HTML comment delimiter.
   const marker = `<!-- happier-check:${Buffer.from(input.mark, 'utf8').toString('hex')} -->`;
-  const body = `${input.body}\n\n${marker}`;
+  const text = `\n\n${marker}`;
   const existing = await readCheckComment(input, marker, dependencies);
-  const head = await admitGithubPublicationHead(input, dependencies);
+  let head = await admitGithubPublicationHead(input, dependencies);
   if (head.kind !== 'admitted') return head;
   if (existing.kind === 'failed') return existing;
-  if (existing.kind === 'found' && existing.body === body) {
-    return { kind: 'applied', effect: 'alreadySatisfied', commentId: existing.id };
-  }
   if (existing.kind === 'absent' && input.mode === 'update_only') return { kind: 'absent' };
 
+  const pictureSet = input.pictures?.length
+    ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(
+      JSON.stringify(input.pictures.map(({ title, jpegBase64 }) => [title, jpegBase64]))))), byte => byte.toString(16).padStart(2, '0')).join('')
+    : undefined;
+  const pictureHeader = pictureSet === undefined ? undefined
+    : `${CHECK_PICTURES}\n<!-- happier-check-picture-set:${pictureSet} -->`;
+  if (existing.kind === 'found') {
+    const sameTextWithoutPictures = pictureHeader === undefined && existing.body === input.body + text;
+    const sameTextWithPictures = input.pictures === undefined
+      ? existing.body.startsWith(input.body + CHECK_PICTURES + '\n')
+      : pictureHeader !== undefined && existing.body.startsWith(input.body + pictureHeader + '\n');
+    if (sameTextWithoutPictures || sameTextWithPictures) {
+      return { kind: 'applied', effect: 'alreadySatisfied', commentId: existing.id };
+    }
+  }
+
+  const repositoryId = readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope);
+  const pictures = repositoryId !== null && input.pictures?.length
+    ? await uploadCheckPictures(input.pictures, repositoryId, upload, dependencies) : undefined;
+  if (pictures) {
+    // The head can move while GitHub takes the pictures.
+    head = await admitGithubPublicationHead(input, dependencies);
+    if (head.kind !== 'admitted') return head;
+  }
+  // Keep the requested set even after a partial upload so an exact repeat can reuse the comment.
+  const body = pictures ? `${input.body}${pictureHeader}${pictures.markdown}${text}` : input.body + text;
   dependencies.signal.throwIfAborted();
   const targetId = head.facts.nodeId;
   const result = existing.kind === 'found'
     ? await updateGithubComment({ kind: 'issue-comment', id: existing.id }, body, dependencies)
     : targetId === null ? failed(SUBJECT_ABSENT_FAILURE) : await addGithubComment(targetId, body, dependencies);
   if (result.kind !== 'applied') return result;
-  return { kind: 'applied', effect: result.effect, commentId: result.comment.id };
+  return { kind: 'applied', effect: result.effect, commentId: result.comment.id,
+    ...(pictures?.failure ? { pictureFailure: pictures.failure } : {}) };
 }

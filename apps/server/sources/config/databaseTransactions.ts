@@ -1,6 +1,6 @@
 import type { DbProvider } from './databaseProvider';
 import { resolveLightSqliteBusyTimeoutMsFromEnv } from "@/flavors/light/sqliteConnectionConfig";
-import { readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
+import { readRuntimeHomeBaseEnv } from "@/app/home/settings/runtimeHomeBaseEnv";
 import { parseFloatEnv, parseIntEnv } from "./env";
 
 type EnvLike = Record<string, string | undefined>;

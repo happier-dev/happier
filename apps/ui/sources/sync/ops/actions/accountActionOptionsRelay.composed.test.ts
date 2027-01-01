@@ -6,6 +6,9 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { buildPlatformTargetDraft } from '@/components/projects/deployments/platformTargetLink';
+import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
+import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/sessionOpsNetworkBoundary'))
     .createSessionOpsSocketIoClientBoundary(importOriginal));
@@ -198,4 +201,51 @@ it('does not misclassify a failed projection read as plugin_options_declaration_
     } finally {
         account.dispose(); clearDaemonMergedProjectionCacheForTests(); storage.setState(initial, true);
     }
+});
+
+it('routes Team-brokered platform options for a requester with only a shared Manage Machine', async () => {
+    const home = await network.addHome('https://team-options-relay.test', 'member', {
+        serverIdentityId: 'srv_team_options', encryptionMode: 'e2ee',
+    });
+    const account = await captureLazyActionAccountContext(home.id);
+    const initial = storage.getState();
+    const machine = createMachineFixture({
+        id: 'shared-team-controller', activeAt: Date.now(), accessClass: 'restricted',
+        access: { custodian: { accountId: 'other-account', displayName: 'Machine owner' },
+            role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    });
+    try {
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [home.id]: [machine] },
+            machineListStatusByServerId: { [home.id]: 'idle' } });
+        await publishMachineInventoryForTest(account, [machine]);
+        const target = { pluginId: 'happier.deploy.vercel', inspectLocalId: 'targets-inspect-v1', purpose: 'deploy.manage' };
+        const purpose = { consumer: { pluginId: target.pluginId, localId: target.inspectLocalId }, purpose: target.purpose };
+        const teamResource = { teamId: 'team-one', purpose,
+            selection: { source: 'team_resource' as const, deliveryMode: 'brokered' as const, resourceId: 'team-credential-one' } };
+        const draft = buildPlatformTargetDraft({ target, ownerAccountId: account.accountId, serverId: account.serverIdentityId!,
+            environment: {}, repository: null, values: {}, teamResource });
+        const actionId = 'happier.deploy.vercel/actions/targets-inspect-v1';
+        const draftInput = projectInputOptionsDependencies(draft, undefined, actionId, []);
+        const { resolveDeploymentDraftOptionsMachineId } = await import('./accountActionDeps');
+        const optionsMachineId = resolveDeploymentDraftOptionsMachineId(account, machine.id, teamResource);
+        const options = [{ value: 'provider-account', label: 'Provider account' }];
+        const execute = createUiAccountAction({ account, transport: async request => {
+            expect(request.machineId).toBe(machine.id);
+            expect(projectDeploymentReadAdmissionV1('action.options.resolve', request.payload)).toEqual({
+                actionId: 'action.options.resolve', teamPicker: { serverId: 'srv_team_options', fieldPath: 'providerAccountId',
+                    teamId: 'team-one', resourceId: 'team-credential-one', purpose },
+            });
+            return { options };
+        } });
+        const context = { serverId: home.id, runtimeAccountId: account.accountId, surface: 'ui' as const,
+            authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const optionsInput = { actionId, fieldPath: 'providerAccountId', draftInput };
+        expect(await execute({ actionId: 'action.options.resolve', input: optionsInput,
+            context: { ...context, ...(optionsMachineId ? { externalActionTarget: { kind: 'machine', machineId: optionsMachineId } } : {}) },
+        })).toEqual({ options });
+        const personalMachineId = resolveDeploymentDraftOptionsMachineId(account, machine.id, null);
+        expect(await execute({ actionId: 'action.options.resolve', input: { ...optionsInput, draftInput: {} },
+            context: { ...context, ...(personalMachineId ? { externalActionTarget: { kind: 'machine', machineId: personalMachineId } } : {}) },
+        })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    } finally { account.dispose(); storage.setState(initial, true); }
 });

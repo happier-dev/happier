@@ -1,7 +1,7 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { resolveHref } from 'expo-router/build/link/href';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { executeWorkspaceUiAction } from '@/components/appShell/workspace/workspaceActionRuntime';
@@ -24,7 +24,7 @@ export function useProjectRouteRouterRef(): React.MutableRefObject<ProjectRouteR
             href: typeof href === 'string' ? href : resolveHref(href), mode: 'preview', reuseExisting: false,
             ...(tabId ? { tabId } : {}), ...(replace ? { replace: true } : {}),
         } }, approvalHref => router.push(approvalHref));
-        return result.ok && !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
+        return result.ok && !ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success;
     };
     const admittedRouter: ProjectRouteRouter = { ...router,
         push: href => navigate(href), replace: href => navigate(href, true) };

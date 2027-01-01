@@ -595,7 +595,10 @@ describe('admitted declarative ACP catalog producer', () => {
 
   it.each(['models', 'config'] as const)('retains the cause when a %s probe cannot open its native session', async (kind) => {
     await withTempDir('draft-acp-config-startup-refusal-', async (dir) => {
-      const fixture = writeFixture(dir, 'authRequired');
+      const fixture = kind === 'models'
+        ? writeFixture(dir, 'before', undefined, { code: -32603,
+          message: 'Cannot verify the computer certificate at /tmp/private-ca.pem. Bearer fixture-private-value' })
+        : writeFixture(dir, 'authRequired');
       const managedExecutable = { kind: 'managedDependency', id: 'fixture-acp' } as const;
       const projected = projectAgentPreflightSessionControlsCatalogEntry({ agentId: 'generic',
         preflightSessionControls: {
@@ -612,10 +615,14 @@ describe('admitted declarative ACP catalog producer', () => {
       const result = kind === 'models' ? await probeAgentModelsBestEffort(params) : await probeAgentConfigOptionsBestEffort(params);
       expect(result).toMatchObject({ source: 'unavailable', failureCause: {
         phase: 'client_start', actionCause: { phase: kind === 'models' ? 'capabilities.preflight.models' : 'capabilities.preflight.config',
-          errorClass: 'JsonRpcApplicationError', errorCode: '-32000' },
+          errorClass: 'JsonRpcApplicationError', errorCode: kind === 'models' ? '-32603' : '-32000' },
       } });
       const observation = kind === 'models' ? AgentModelsProbeObservationSchema.parse(result) : AgentConfigOptionsProbeObservationSchema.parse(result);
       expect(observation).toMatchObject({ failureCause: result.failureCause });
+      if (kind === 'models') {
+        expect(observation).toMatchObject({ refreshError: true, refreshErrorMessage: expect.stringContaining('Cannot verify the computer certificate') });
+        expect(JSON.stringify(observation)).not.toMatch(/private-ca\.pem|fixture-private-value/);
+      }
     });
   });
 

@@ -10,6 +10,7 @@ import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/d
 import { useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { readTaskDiscussionTitle, useDiscussionTaskSources } from '@/components/discussions/useDiscussionTaskSources';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 
 const emptySnapshot = () => null;
@@ -67,8 +68,14 @@ export function useInboxDiscussionSource(serverId: string | null) {
     const docTitles = useArtifactTitleProjections(binding?.scope ?? null, docIds);
     const docDisplayNames = React.useMemo(() => new Map(docIds.map((id, index) =>
         [id, docTitles[index] ?? null] as const)), [docIds, docTitles]);
+    const taskEntries = React.useMemo(() => (attention?.discussions ?? []).flatMap(({ discussion }) =>
+        discussion.anchor?.kind === 'task' ? [discussion.anchor.entry] : []), [attention?.discussions]);
+    const { resolve: resolveTask } = useDiscussionTaskSources(binding, taskEntries, taskEntries.length > 0);
+    const taskDisplayNames = React.useMemo(() => new Map((attention?.discussions ?? []).map(({ discussion }) =>
+        [discussion.id, readTaskDiscussionTitle(discussion, resolveTask)] as const)), [attention?.discussions, resolveTask]);
     const source = React.useMemo<InboxDiscussionSource | null>(() => attentionSource
-        ? { ...attentionSource, sessionDisplayNames, docDisplayNames } : null, [attentionSource, sessionDisplayNames, docDisplayNames]);
+        ? { ...attentionSource, sessionDisplayNames, docDisplayNames, taskDisplayNames } : null,
+    [attentionSource, sessionDisplayNames, docDisplayNames, taskDisplayNames]);
     const coverage = !available || !binding || !attention ? 'unavailable' : attention.status !== 'ready' || attention.incomplete || attention.nextCursor !== null
         ? 'partial' : 'complete';
     const markOpened = React.useCallback(async (item: InboxItem, intent?: 'explicit') => {

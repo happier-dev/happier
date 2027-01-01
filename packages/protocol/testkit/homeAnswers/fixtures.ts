@@ -1,0 +1,327 @@
+import { Buffer } from 'node:buffer';
+
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '../../src/account/publicProfile.js';
+import { projectPublicProfile } from '../../src/account/projectPublicProfile.js';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from '../../src/actions/actionIds.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../../src/actions/externalActionExecutionAuthorization.js';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../../src/auth/accountPasswordCredential.js';
+import { RECOVERY_HISTORY_KEY_BYTES, RECOVERY_HISTORY_ROOTS_OFFSET } from '../../src/auth/recoveryHistoryFormatV1.js';
+import { ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES, ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES } from '../../src/crypto/accountScopedCipherEnvelope.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../src/crypto/accountMlDsa65WireSizes.js';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES, XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../src/crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX } from '../../src/ephemeralRunner/machineContentKeyBindingSchema.js';
+import { createDeploymentEnvironmentHeaderV1 } from '../../src/testing/deploymentHeaderFixturesV1.js';
+import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2 } from '../../src/machines/peer/mediation/directRouteGrantV2.js';
+import { PROVIDER_BROKER_ROUTE_AUDIENCE_V2 } from '../../src/providers/brokerRouteGrantV1.js';
+import { createProviderErrorV1 } from '../../src/providers/errors.js';
+import { EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '../../src/sessions/external/operationV1.js';
+
+const workflowDocument = {
+    kind: 'happier.workflow',
+    version: 1,
+    definition: {
+        version: 1,
+        inputs: [],
+        blocks: [{
+            kind: 'step',
+            id: 'check',
+            document: { text: 'Check the result', references: [], attachments: [] },
+            input: [],
+            result: { kind: 'text' },
+        }],
+    },
+};
+
+const directoryHome = {
+    v: 1,
+    homeServerIdentityId: 'srv_home_https',
+    canonicalServerUrl: 'https://home.example.test',
+    label: { content: { t: 'plain', v: 'Personal Home' }, recipientEnvelope: null },
+    connectionDescriptor: {
+        v: 1,
+        homeServerIdentityId: 'srv_home_https',
+        canonicalServerUrl: 'https://home.example.test',
+        revision: 1,
+        endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+    },
+    createdAtMs: 1_700_000_000_000,
+    updatedAtMs: 1_700_000_000_001,
+    preferred: true,
+};
+
+const directory = { v: 1, homes: [directoryHome], preferredHomeServerIdentityId: directoryHome.homeServerIdentityId };
+
+const providerError = createProviderErrorV1('provider_endpoint_unreachable');
+const lspError = { status: 'error', errorCode: 'provider_error', error: providerError };
+
+function bytes(length: number): string {
+    return Buffer.alloc(length).toString('base64url');
+}
+
+const installation = {
+    homeId: 'srv_fixture',
+    accountId: 'account-1',
+    machineId: 'machine-1',
+    installationId: 'installation-1',
+    installationMlDsa65Pk: bytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
+    installationXWingPk: bytes(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+};
+const accountSignedInstallation = { ...installation, v: 1, accountSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) };
+
+const publicProfile = projectPublicProfile({
+    context: {
+        handle: 'owner', identity: {},
+        service: { displayName: 'Home', publicBaseUrl: 'https://home.test' },
+        urls: { page: 'https://home.test/@owner', json: 'https://home.test/v1/public/profiles/owner',
+            badgeBase: 'https://home.test/@owner/badge', card: 'https://home.test/@owner/card.svg',
+            og: 'https://home.test/@owner/og.png', report: 'mailto:operator@home.test' },
+    },
+    policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+    metadata: {}, layout: { v: 1, items: [] }, appearance: { theme: 'auto', atmosphere: { source: 'none' } },
+    snapshot: { v: 1, computedAtMs: 900, period: { startMs: 100, endMs: 900, timeZoneOffsetMinutes: 0 },
+        coverage: { status: 'partial', method: 'runtime' }, fieldCoverage: {},
+        facts: { highlights: [{ kind: 'active_days', count: 3 }] } },
+});
+
+const pluginId = 'com.acme.fixture';
+const version = '1.2.3';
+const releaseFacts = {
+    ref: { pluginId, version },
+    archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
+    normalizedManifest: {
+        schemaVersion: 2, id: pluginId, version, displayName: 'Fixture',
+        engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {},
+    },
+    collectionContracts: [], uiSlots: [],
+    packageAssetArchive: { archiveDigestSha256: `sha256:${'d'.repeat(64)}`, resources: [] },
+};
+const materializationHost = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+const externalOperation = {
+    ok: true,
+    progress: {
+        v: 1, operationId: 'operation-1', revision: 1,
+        request: { plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null },
+        status: 'running', phase: 'validating', timeline: EXTERNAL_SESSION_OPERATION_TIMELINES_V1.materialize, updatedAtMs: 1,
+        priorStableStorage: { state: 'machine_only' }, currentStorageState: 'machine_only',
+        checkpoint: {
+            sourcePagesRead: 0, stagedItemCount: 0, importedItemCount: 0,
+            requiredItemFailures: { total: 0, record: 0, media: 0, conversion: 0, diagnosticsTruncated: false },
+        },
+        fence: { kind: 'none' },
+    },
+};
+
+const preview = {
+    previewId: 'preview-1', machineId: 'machine-1',
+    owner: { kind: 'user', id: 'account-1' }, target: { scheme: 'http', host: '127.0.0.1', port: 4321 },
+};
+const endpointId = 'a'.repeat(64);
+const otherEndpointId = 'b'.repeat(64);
+// Wire framing only. These fixtures never pass through signature verification.
+const signature = { keyId: 'fixture-key', alg: 'ml-dsa-65', valueBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) };
+const previewAccess = {
+    v: 1, kind: 'iroh_preview', previewId: preview.previewId, machineId: preview.machineId,
+    initialPath: { pathname: '/' }, destination: { host: preview.target.host, port: preview.target.port },
+    target: { endpointId, revision: 1 },
+    grant: {
+        payload: {
+            v: 2, grantId: 'preview-grant-1', accountId: preview.owner.id, machineId: preview.machineId,
+            flowKind: 'tcp_tunnel', routeKind: 'iroh_peer', iat: 1, exp: null, aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1,
+            scope: { kind: 'tcp_tunnel', tunnelId: 'tunnel-1', allowedPorts: [preview.target.port], preview },
+            endpointFingerprint: endpointId,
+            iroh: { operationKind: 'tcp_tunnel', initiator: { kind: 'account_client', endpointId: otherEndpointId },
+                target: { machineId: preview.machineId, endpointId } },
+            proofKind: PEER_ROUTE_EPHEMERAL_ML_DSA_65_KIND_V2,
+            ephemeralPublicKeyBase64Url: bytes(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
+        },
+        signature,
+    },
+};
+
+const sessionStatusRequest = {
+    v: 1,
+    requestId: 'session-status-1',
+    target: { kind: 'session', sessionId: 'session-1' },
+    input: { sessionId: 'session-1' },
+} as const;
+
+// The overlapping members below have precisely the same wire result as an earlier member.
+export const overlappingMembers: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+    DeploymentEnvironmentCreateResultV1Schema: {
+        15: 'plan_config_unavailable already matches the earlier DeploymentActionFailureV1Schema branch',
+    },
+    DeploymentEnvironmentCreateActionResultV1Schema: {
+        15: 'plan_config_unavailable already matches the earlier DeploymentActionFailureV1Schema branch',
+    },
+    DeploymentTargetLinkResultV1Schema: {
+        17: 'plan_config_unavailable already matches the earlier DeploymentActionFailureV1Schema branch',
+    },
+    DiscussionAgentPublisherResponseV1Schema: {
+        4: 'the create refusal has the same ok, v, and error fields and values as the earlier post refusal',
+    },
+};
+
+// Add input examples here only for refinements or codecs the generator cannot satisfy.
+export const examples: Readonly<Record<string, readonly unknown[]>> = {
+    ExternalActionExecutionAuthorizationV1Schema: [{
+        v: 1,
+        token: 'fixture-token',
+        binding: {
+            serverIdentityId: installation.homeId,
+            accountId: installation.accountId,
+            custodianAccountId: installation.accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            machineId: installation.machineId,
+            installationId: installation.installationId,
+            actionId: SESSION_STATUS_GET_ACTION_ID_V1,
+            requestId: sessionStatusRequest.requestId,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(sessionStatusRequest),
+            target: sessionStatusRequest.target,
+        },
+    }],
+    AccountRecoveryHistoryReadResponseV1Schema: [{
+        historyCapsule: bytes(RECOVERY_HISTORY_ROOTS_OFFSET + RECOVERY_HISTORY_KEY_BYTES
+            + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES),
+    }],
+    SessionOwnerMetadataEnvelopeV1Schema: [{
+        // Canonical synthetic ciphertext used by sessionMetadataEnvelopesV1.test.ts.
+        t: 'encrypted',
+        c: 'oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==',
+    }],
+    DeploymentObservationGetResultV1Schema: [{
+        ok: true,
+        environment: createDeploymentEnvironmentHeaderV1(),
+        targetLink: {
+            v: 1, id: 'target-link', environmentId: 'environment-staging', revision: 1,
+            role: 'runtime', source: { kind: 'plugin', contribution: { pluginId: 'com.example.target', localId: 'runtime' } },
+            targetKind: 'example', state: 'configured', machines: [], members: [], createdByAccountId: 'account-owner',
+            createdAtMs: 1000, updatedAtMs: 1000, contentArtifactId: 'artifact-target', contentHeaderVersion: 1, contentBodyVersion: 1,
+        },
+        credentialPrincipal: {
+            kind: 'account', accountId: 'account-owner',
+            purpose: { consumer: { pluginId: 'com.example.target', localId: 'runtime' }, purpose: 'manage' },
+            target: { kind: 'account', account: { service: { pluginId: 'com.example.target', localId: 'account' }, accountId: 'connection' } },
+        },
+    }],
+    RunnerMachineContentKeyBindingV1Schema: [{
+        v: 1, purpose: 'happier.ephemeral-runner.machine-content-key', homeServerIdentityId: 'srv_fixture',
+        activationId: 'f0b505eb-a194-4d02-9488-b22969bedbb7', creatorAccountId: 'account-1',
+        machineId: 'machine-1', installationId: 'installation-1',
+        machineContentKeyFingerprint: RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX + 'a'.repeat(64),
+        accountSignatureBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+    }],
+    MachineInstallationStoredBindingSchema: [
+        accountSignedInstallation,
+        { ...installation, v: 3, approver: accountSignedInstallation, approverSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) },
+    ],
+    RunnerMachineContentKeyBindingV1Schema: [{
+        v: 1,
+        purpose: 'happier.ephemeral-runner.machine-content-key',
+        homeServerIdentityId: installation.homeId,
+        activationId: '11111111-2222-4333-8444-555555555555',
+        creatorAccountId: installation.accountId,
+        machineId: installation.machineId,
+        installationId: installation.installationId,
+        machineContentKeyFingerprint: RUNNER_MACHINE_CONTENT_KEY_FINGERPRINT_PREFIX + 'a'.repeat(64),
+        accountSignatureBase64Url: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
+    }],
+    AccountDirectoryHomesResponseV1Schema: [directory],
+    AccountDirectoryPreferredHomePatchResponseV1Schema: [directory],
+    WorkflowDefinitionExportResultV1Schema: [
+        { definitionId: 'workflow-1', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Checks' }, document: workflowDocument, json: '{}' },
+        { document: workflowDocument, json: '{}' },
+    ],
+    DaemonLspApplyResponseSchema: [lspError],
+    DaemonLspQueryResponseSchema: [lspError],
+    DaemonLspRestartResponseSchema: [lspError],
+    DaemonProviderModelProjectionResponseV1Schema: [{ status: 'error', error: providerError }],
+    DocEditDecisionResultV1Schema: [{
+        proposalRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'proposal' },
+        docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'account', atMs: 1 } },
+    }],
+    HomeLoginRedemptionResultV1Schema: [{
+        v: 1, homeServerIdentityId: 'srv_home_https', homeAccountId: 'account-1',
+        issuedAtMs: 1, expiresAtMs: 2,
+        // Same synthetic envelope as the neighboring wire-schema test.
+        sealedHomeTokenBase64Url: Buffer.alloc(XWING_BOX_V1_OVERHEAD_BYTES + 10, ENCRYPTED_DATA_KEY_OTHER_TAG).toString('base64url'),
+    }],
+    AccountDirectoryLinkPutResponseV1Schema: [{
+        v: 1, issuerServerIdentityId: 'srv_account_service', issuerSubjectId: 'account-subject-1',
+        issuerSigningKeyId: 'a'.repeat(64), issuerSigningPublicKeyBase64Url: 'A'.repeat(2603),
+    }],
+    HomeLoginAssertionResponseV1Schema: [{
+        v: 1, purpose: 'happier.home-login', issuerServerIdentityId: 'srv_account_service',
+        issuerSubjectId: 'account-subject-1', audienceHomeServerIdentityId: 'srv_home_https',
+        credentialDestinationDigestBase64Url: 'A'.repeat(43), clientBoxPublicKeyBase64: bytes(XWING_DRAFT11_PUBLIC_KEY_BYTES),
+        issuedAtMs: 1_700_000_000_000, expiresAtMs: 1_700_000_180_000,
+        keyId: 'a'.repeat(64), signatureBase64Url: 'A'.repeat(4412),
+    }],
+    PasswordMutationPreparationResponseV1Schema: [{
+        targetCredential: {
+            v: 1, kind: 'password_verifier',
+            kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: bytes(16) },
+            authVerifier: { v: 1, hash: { v: 1, algorithm: 'scrypt',
+                parameters: { n: 2 ** 14, r: 8, p: 5, keyLength: 32 }, salt: bytes(16), digest: bytes(32) } },
+        },
+    }],
+    PublicProfileReadResultV1Schema: [{ kind: 'published', view: publicProfile }],
+    LocalServicePreviewNativeDirectAccessV1Schema: [previewAccess],
+    LocalServiceTemporaryPreviewAdmissionV1Schema: [{ binding: preview, ttlMs: 1000 }],
+    PrivateProvisionBrokerArmWithdrawalReceiptV1Schema: [{ receiptSignature: bytes(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) }],
+    PrivateProvisionBrokerPublicKeyV1Schema: [{ publicKey: bytes(XWING_DRAFT11_PUBLIC_KEY_BYTES) }],
+    PluginAvailabilityReleasePublishActionOutputV1Schema: [{ facts: releaseFacts, outcome: 'created' }],
+    PluginAvailabilityReleaseReadActionOutputV1Schema: [{ facts: releaseFacts, availabilityCursor: 17 }],
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema: [{
+        availabilityCursor: 12, snapshots: [{ ...materializationHost, materializations: [{
+            ...materializationHost, materializationId: 'installation-1', pluginId, version,
+            sourceClass: 'localPath', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+        }] }],
+    }],
+    ProviderBrokerAccountOpenResponseV2Schema: [{
+        ok: true,
+        authority: {
+            payload: {
+                v: 2, grantId: 'broker-grant-1', aud: PROVIDER_BROKER_ROUTE_AUDIENCE_V2, issuedAt: 1, expiresAt: 2,
+                homeId: 'home', accountId: 'account-1', initiatorTokenEpoch: 1,
+                source: { kind: 'account_connection', connectionId: 'pc_fixture',
+                    expectedConnectionSecurityFingerprint: 'connection-security:v1:fixture',
+                    expectedManagedRuntimeBindingFingerprint: 'managed-runtime-binding:v1:fixture' },
+                initiator: { accountId: 'account-1', machineId: 'machine-1', endpointId: otherEndpointId },
+                target: { custodianAccountId: 'account-1', machineId: 'broker', endpointId },
+                consumer: { kind: 'session', sessionId: 'session-1' },
+                application: { implementationIdentity: { pluginId, localId: 'fixture' },
+                    endpointTemplateId: 'default', protocol: 'openai-chat', agentTargetKey: 'fixture' },
+            },
+            signature,
+        },
+        target: { custodianAccountId: 'account-1', brokerMachineId: 'broker', endpointId,
+            endpointRevision: 1, endpoint: { endpointId } },
+    }],
+    SessionServerStartIngressResponseV1Schema: [{
+        v: 1, kind: 'local',
+        dispatch: {
+            v: 1, kind: 'session.serverStart.dispatch',
+            target: { accountId: 'account-1', machineId: 'machine-1', machineInstallationId: 'installation-1' },
+            start: {
+                automationId: 'automation-1', runId: 'run-1', attempt: 3, claimedByMachineId: 'machine-source',
+                cause: { kind: 'manual', invokedAt: 1 }, accountCurrentness: { mode: 'plain', version: 7, contentKeyFingerprint: null },
+                requestEnvelope: { t: 'plain', v: { opaqueToServer: true } },
+            },
+        },
+    }],
+    ExternalSessionMaterializeStartResponseV1Schema: [externalOperation],
+    ExternalSessionOperationActionResponseV1Schema: [externalOperation],
+    SessionSystemRecordStoredUpsertResponseSchema: [{
+        record: {
+            id: 'sysrec_1',
+            address: { owner: 'host', namespace: 'memory', kind: 'summary_shard.v1', localId: 'memory:summary_shard:v1:10-25' },
+            content: { t: 'encrypted', c: 'ciphertext' },
+            revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
+            createdAt: '2026-05-19T12:00:00.000Z',
+            updatedAt: '2026-05-19T12:01:00.000Z',
+        },
+    }],
+    PluginAccountSettingsReadResponseV1Schema: [
+        { status: 'present', revision: 1, content: { t: 'encrypted', c: 'ciphertext' } },
+    ],
+};

@@ -68,9 +68,10 @@ function artifactBillingSqlPredicate(dialect: ReturnType<typeof storageSql>) {
 }
 
 /** Each persisted blob contributes once, independently of how many versions reference it. */
-function artifactByteRows(scope: Sql, splitHistory = false) {
+function artifactByteRows(scope: Sql, splitHistory = false, includeDetails = true) {
     const dialect = storageSql();
     const { sql, identifier: name, bytes } = dialect;
+    const detailBytes = (alias: "a" | "r") => includeDetails ? sql.sql` + COALESCE(${bytes("provenance", alias)}, 0)` : sql.empty;
     const historyHead = splitHistory ? sql.sql`, 0 AS history` : sql.empty;
     const historyRevision = splitHistory ? sql.sql`, 1` : sql.empty;
     const historyBlob = splitHistory ? sql.sql`, CASE WHEN
@@ -83,11 +84,11 @@ function artifactByteRows(scope: Sql, splitHistory = false) {
         THEN 1 ELSE 0 END` : sql.empty;
     return sql.sql`
         SELECT a.${name("id")} AS ${name("artifactId")}, a.${name("accountId")} AS ${name("accountId")},
-            ${bytes("header")} + ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${name("contentBytes")}
+            ${bytes("header")} + ${bytes("body")}${detailBytes("a")} AS ${name("contentBytes")}
             ${historyHead}
         FROM ${name("Artifact")} a WHERE ${scope}
         UNION ALL
-        SELECT r.${name("artifactId")}, a.${name("accountId")}, ${bytes("body", "r")} + COALESCE(${bytes("provenance", "r")}, 0) ${historyRevision}
+        SELECT r.${name("artifactId")}, a.${name("accountId")}, ${bytes("body", "r")}${detailBytes("r")} ${historyRevision}
         FROM ${name("ArtifactRevision")} r INNER JOIN ${name("Artifact")} a ON r.${name("artifactId")} = a.${name("id")}
         WHERE ${scope}
         UNION ALL
@@ -555,7 +556,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
 }
 
 /** Same snapshot as the admitted page. Work is proportional to page rows and their stored versions. */
-export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly string[]): Promise<ReadonlyMap<string, number>> {
+export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly string[], includeDetails = true): Promise<ReadonlyMap<string, number>> {
     if (admittedIds.length === 0) return new Map();
     const { sql, identifier: name } = storageSql();
     const uniqueIds = [...new Set(admittedIds)];
@@ -564,7 +565,7 @@ export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly 
         const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
             WITH admitted AS (SELECT ${name("id")} FROM ${name("Artifact")} WHERE ${name("id")} IN (${sql.join([...chunk])}))
             SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
-            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (SELECT ${name("id")} FROM admitted)`)}) content
+            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (SELECT ${name("id")} FROM admitted)`, false, includeDetails)}) content
             GROUP BY ${name("artifactId")}`);
         for (const row of rows) sizes.set(row.artifactId, storageSize(row.storedSizeBytes));
     }
@@ -598,8 +599,26 @@ type ExistingArtifactBudgetProjection = Readonly<{
 type ArtifactStorageProjectionInput = ArtifactStorageOwner & Readonly<{ nextKind: string | null }>
     & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true; allowAccountBudgetOverflow?: true }>) | ExistingArtifactBudgetProjection);
 
-export async function checkArtifactStorageBudgetInTx(tx: Tx, input: ArtifactStorageProjectionInput, env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
-    return (await projectArtifactStorageWriteInTx(tx, input, env)).quota;
+type ArtifactStorageProjectionOptions = Readonly<{ enforceAccountLimit?: boolean }>;
+
+export async function checkArtifactStorageBudgetInTx(
+    tx: Tx,
+    input: ArtifactStorageProjectionInput,
+    env?: NodeJS.ProcessEnv,
+    options?: ArtifactStorageProjectionOptions,
+): Promise<ArtifactQuotaExceeded | null> {
+    return (await projectArtifactStorageWriteInTx(tx, input, env, options)).quota;
+}
+
+export async function checkArtifactAccountStorageMigrationBudgetInTx(
+    tx: Tx,
+    input: Readonly<{ accountId: string; billedBytesDelta: number }>,
+    env?: NodeJS.ProcessEnv,
+): Promise<ArtifactQuotaExceeded | null> {
+    if (input.billedBytesDelta <= 0) return null;
+    const owner = { kind: 'account', accountId: input.accountId } as const;
+    const budget = await readArtifactBudgetInTx(tx, owner, env ?? await readHomeEffectiveEnv({ tx }));
+    return checkProjectedArtifactAccountLimitInTx(tx, owner, budget, input.billedBytesDelta);
 }
 
 /** A new Build charges its manifest and only its newly stored pictures. */
@@ -615,15 +634,20 @@ export async function checkArtifactDesignBuildAppendBudgetInTx(tx: Tx, input: Re
 }
 
 /** Project the write before it changes the head, history or cursor. */
-export async function projectArtifactStorageWriteInTx(tx: Tx, input: ArtifactStorageProjectionInput, env?: NodeJS.ProcessEnv): Promise<{
+export async function projectArtifactStorageWriteInTx(
+    tx: Tx,
+    input: ArtifactStorageProjectionInput,
+    env?: NodeJS.ProcessEnv,
+    options?: ArtifactStorageProjectionOptions,
+): Promise<{
     quota: ArtifactQuotaExceeded | null;
     revisionEvictions?: ReadonlySet<number>;
 }> {
     const owner: ArtifactOwnerV1 = input.owner ?? { kind: 'account', accountId: input.accountId };
     const budget = await readArtifactBudgetInTx(tx, owner, env ?? await readHomeEffectiveEnv({ tx }));
     const { config, limitBytes } = budget;
-    const enforceAccountLimit = !isApprovalStoredKind(input.nextKind)
-        && !('freshCreate' in input && input.allowAccountBudgetOverflow);
+    const enforceAccountLimit = options?.enforceAccountLimit ?? (!isApprovalStoredKind(input.nextKind)
+        && !('freshCreate' in input && input.allowAccountBudgetOverflow));
     if (config.documentLimitBytes === null && (!enforceAccountLimit || limitBytes === null)) return { quota: null };
     if ('kindOnly' in input) {
         if (!isApprovalStoredKind(input.currentKind) || !enforceAccountLimit || limitBytes === null) return { quota: null };
@@ -912,6 +936,9 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     if (!evictions.has(revision.bodyVersion)) {
         await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null }, select: { artifactId: true } });
     }
+    for (const chunk of portableQueryChunks({ values: [...evictions], bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevisionAcceptance.deleteMany({ where: { artifactId: revision.artifactId, bodyVersion: { in: [...chunk] } } });
+    }
     const staleVersions = [...evictions].filter(version => version !== revision.bodyVersion);
     for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
         await tx.artifactRevision.deleteMany({ where: { artifactId: revision.artifactId, bodyVersion: { in: [...chunk] } } });
@@ -937,25 +964,37 @@ async function readArtifactRevisionEvictionsInTx(
 export async function deleteArtifactRevisionsOutsideKeepSetInTx(
     tx: Tx,
     artifactId: string,
+    currentBodyVersion: number,
     keepBodyVersions: readonly number[],
 ): Promise<{ count: number }> {
-    const uniqueKeep = [...new Set(keepBodyVersions)];
-    if (uniqueKeep.length === 0) {
-        return await tx.artifactRevision.deleteMany({ where: { artifactId } });
-    }
-    if (uniqueKeep.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 2 })) {
+    const keepSet = new Set(keepBodyVersions);
+    if (keepSet.size <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 3 })) {
+        const keptVersions = [...keepSet];
+        await tx.artifactRevisionAcceptance.deleteMany({
+            where: { artifactId, bodyVersion: { notIn: [...keptVersions, currentBodyVersion] } },
+        });
         return await tx.artifactRevision.deleteMany({
-            where: { artifactId, bodyVersion: { notIn: uniqueKeep } },
+            where: { artifactId, ...(keptVersions.length > 0 ? { bodyVersion: { notIn: keptVersions } } : {}) },
         });
     }
-    const keepSet = new Set(uniqueKeep);
+
+    // Only the complement can be deleted in independent chunks.
+    const acceptances = await tx.artifactRevisionAcceptance.findMany({
+        where: { artifactId, bodyVersion: { not: currentBodyVersion } },
+        select: { bodyVersion: true },
+    });
+    const staleAcceptances = acceptances.map(row => row.bodyVersion).filter(version => !keepSet.has(version));
+    for (const chunk of portableQueryChunks({ values: staleAcceptances, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevisionAcceptance.deleteMany({
+            where: { artifactId, bodyVersion: { in: [...chunk] } },
+        });
+    }
+
     const existing = await tx.artifactRevision.findMany({
         where: { artifactId },
         select: { bodyVersion: true },
     });
-    const staleVersions = existing
-        .map((row) => row.bodyVersion)
-        .filter((version) => !keepSet.has(version));
+    const staleVersions = existing.map(row => row.bodyVersion).filter(version => !keepSet.has(version));
     let count = 0;
     for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
         const deleted = await tx.artifactRevision.deleteMany({

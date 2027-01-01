@@ -15,12 +15,18 @@ export const resolveKimiAgentToolName: AgentAcpToolNameResolver = ({ toolName, i
     ? AGENT_TOOL_NAME
     : null;
 
+export function isKimiDetachedAgentCall(tool: Readonly<{ name: string; input: unknown }> | undefined): boolean {
+  return tool?.name === AGENT_TOOL_NAME && isRecord(tool.input) && tool.input.run_in_background === true;
+}
+
 type ProjectKimiChildren = NonNullable<NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['projectToolChildObservations']>;
 
 /** Kimi 2.9.1 publishes the foreground result on the original Agent call. */
 export const projectKimiChildTasks: ProjectKimiChildren = (update, tool) => {
   if (tool.name !== AGENT_TOOL_NAME || !isRecord(update)) return null;
-  if (update.sessionUpdate === 'tool_call') return [];
+  if ((update.sessionUpdate === 'tool_call' || (update.sessionUpdate === 'tool_call_update' && update.status === 'in_progress'))
+    && isRecord(tool.input)) return isKimiDetachedAgentCall(tool) ? null : [];
+  if (update.sessionUpdate === 'tool_call') return null;
   if (update.sessionUpdate !== 'tool_call_update' || (update.status !== 'completed' && update.status !== 'failed')
     || typeof update.rawOutput !== 'string') return null;
 

@@ -174,7 +174,7 @@ it.each([
             readNavigationBinding: () => null })) : undefined;
     try {
         await account.publishMachines(lifetime.scope.serverId, [createMachineFixture({ id: machineId, activeAt: Date.now(), access: boundary.machine.access,
-            installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
+            installationId: boundary.machine.installationId, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey })]);
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         const execute = createFrontDoorActionExecute();
         const input = declarationSource === 'portable' ? { sessionId: 'panel-session' } : {};

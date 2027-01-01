@@ -9,7 +9,7 @@ import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Sc
 import { createSecretSourceHostFixture } from '@/plugins/testkit/secretSources';
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -39,7 +39,7 @@ function boundary(resources: readonly SavedSecretResourceMaterialV1[] = []) {
 }
 function snapshot() {
     return { source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
-        loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [] };
+        loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey({ token: token }), settingsSecretsReadKeys: [] };
 }
 
 describe('Saved Secret vault Actions', () => {

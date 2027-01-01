@@ -1,4 +1,5 @@
 import { createDeferred, renderHook as renderBaseHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { SessionModelSourceBrowseHandoffContext, type SessionModelSourceBrowseHandoff } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import * as React from 'react';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { t, type TranslationKey } from '@/text';
@@ -604,11 +605,17 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         );
     });
 
-    it.each(['ready', 'retry', 'timeout', 'empty', 'lagging profile', 'removed account', 'pinned legs', 'pinned Session retarget'] as const)('renders the Muse route options with %s', async (scenario) => {
+    it.each(['ready', 'retry', 'timeout', 'empty', 'lagging profile', 'removed account', 'pinned legs', 'pinned Session retarget', 'provider model'] as const)('renders the Muse route options with %s', async (scenario) => {
         const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
         const serviceId = buildQualifiedPluginContributionKey(service);
         const consumer = { pluginId: service.pluginId, localId: 'muse' };
         const purpose = 'muse-native';
+        const agentTargetKey = 'agent:happier.agent.muse/muse';
+        const providerModel = { source: 'connected_account' as const, agentTargetKey, modelId: 'provider-only',
+            purpose: { consumer: { pluginId: 'happier.provider.muse', localId: 'muse' }, purpose: 'model-inference' },
+            endpointTemplateId: 'connected-responses' };
+        const browse = vi.fn<SessionModelSourceBrowseHandoff['browse']>();
+        const requestClose = vi.fn();
         const failedBinding = { source: 'connected', selection: 'profile', profileId: 'rejected-key' } as const;
         const healthyBinding = { source: 'connected', selection: 'profile', profileId: 'healthy-subscription' } as const;
         const options = [failedBinding, healthyBinding].map(binding => ({
@@ -619,10 +626,10 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 teamCredentialBindings: [{ v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose } }, resourceId: null }],
             },
         } satisfies SessionConnectedServiceAuthSwitchOption));
-        const profile = AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a', connectedAccountsV4: scenario === 'ready' || scenario === 'retry' || scenario === 'pinned legs' ? [{
+        const profile = AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a', connectedAccountsV4: scenario === 'ready' || scenario === 'retry' || scenario === 'pinned legs' || scenario === 'provider model' ? [{
             ...v4Account({ ...service, accountId: healthyBinding.profileId, displayName: 'Muse subscription', kind: 'oauth' }),
             configurationReady: false, accessMode: 'subscription',
-        }] : [], connectedAccountGroupsV4: scenario === 'pinned legs' ? [{
+        }] : [], connectedAccountGroupsV4: scenario === 'pinned legs' || scenario === 'provider model' ? [{
             v: 1, ref: { service, groupId: 'backup' }, incarnation: 'backup:1', displayName: 'Backup Pool',
             policy: {}, activeConnectedAccountId: healthyBinding.profileId,
             generation: 1, runtimeStateRevision: 1, state: {},
@@ -684,6 +691,14 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 sessionMetadata: { connectedServices: { v: 2, bindingsByServiceId: scenario === 'empty' ? {} : { [serviceId]: failedBinding } } },
                 settings: { connectedServicesDefaultProfileByServiceId: {} }, switchingDisabledReason: null,
                 applyBinding: setSessionConnectedServiceAuthBindingMock, readRoutingOptions: async () => [],
+                ...(scenario === 'provider model' ? {
+                    nativeAgentTargetKey: agentTargetKey,
+                    route: { phase: 'running' as const, selection: providerModel, appliedSelection: providerModel,
+                        appliedConnectedAccountBindings: [{
+                            purpose: providerModel.purpose,
+                            target: { kind: 'group' as const, service, groupId: 'backup' },
+                        }] },
+                } : {}),
                 ...(pinned ? { pinnedPool: { pin, lifetime } } : {}),
             }), { initialProps: sessionId });
             try {
@@ -693,9 +708,13 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 const renderPicker = () => {
                     const renderContent = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.renderContent;
                     if (typeof renderContent !== 'function') throw new Error('Expected a route picker render function');
-                    const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
+                    const content = renderContent({ requestClose, maxHeight: 320 });
                     if (!React.isValidElement(content)) throw new Error('Expected a route picker');
-                    return <InjectedAuthProvider credentials={connection.credentials}>{content}</InjectedAuthProvider>;
+                    return <InjectedAuthProvider credentials={connection.credentials}>
+                        <SessionModelSourceBrowseHandoffContext.Provider value={{ request: null, taken: vi.fn(), browse }}>
+                            {content}
+                        </SessionModelSourceBrowseHandoffContext.Provider>
+                    </InjectedAuthProvider>;
                 };
                 const picker = await renderScreen(renderPicker());
                 try {
@@ -779,6 +798,13 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                     expect(Boolean(picker.findByTestId(rowId.replace(':option:', ':option-selected-mark:'))))
                         .toBe(false);
                     await picker.pressByTestIdAsync(rowId);
+                    if (scenario === 'provider model') {
+                        expect(browse).toHaveBeenCalledWith(agentTargetKey,
+                            { connectionId: null, label: expect.stringContaining('Muse subscription') }, expect.any(Function));
+                        expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
+                        expect(requestClose).not.toHaveBeenCalled();
+                        await act(async () => { browse.mock.calls[0]?.[2]?.(); });
+                    }
                     expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledWith(expect.objectContaining({
                         routing: options[1]?.routing,
                     }));

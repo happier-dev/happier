@@ -55,6 +55,21 @@ describe('doctor Windows census discovery', () => {
     });
   });
 
+  it('discovers a packaged terminal Session without a JavaScript entrypoint by its native executable', async () => {
+    const envelope = JSON.parse(censusOutput.value) as {
+      rows: Array<{ pid: number; executablePath?: string; argv?: string[]; commandLine?: string }>;
+    };
+    const row = envelope.rows.find(row => row.pid === 26316)!;
+    row.executablePath = executable;
+    row.argv = ['happier.exe', 'claude'];
+    row.commandLine = 'happier.exe claude';
+    censusOutput.value = JSON.stringify(envelope);
+    const { findHappyProcessByPid } = await import('./doctor');
+    await expect(findHappyProcessByPid(26316)).resolves.toEqual({
+      pid: 26316, command: 'happier.exe claude', type: 'user-session',
+    });
+  });
+
   it('does not reinterpret unavailable native facts as an unrelated process', async () => {
     censusOutput.value = 'truncated-json';
     const { classifyProcessByPid } = await import('./doctor');

@@ -20,7 +20,7 @@ import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText'
 import { ensureHostedVoiceDisclosure } from '@/voice/settings/confirmHostedVoiceDisclosure';
 import { resolveUiVoicePromptStackPreparation } from '@/voice/agent/resolveUiVoicePromptStackBlocks';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAccountProviderBearer } from '@/providers/connection/resolveAccountProviderBearer';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
@@ -582,11 +582,13 @@ export function createExternalProtocol(
     voiceHomeServerId: string | null;
     voiceHomeScope: ServerAccountScope | null;
     accountOperations?: HostVoiceAccountOperations;
-    readProviderConversationMemoryEpoch(signal: AbortSignal): Promise<number | null>;
+    readProviderConversationMemoryEpoch(accountLifetime: ServerAccountScopeLifetime, signal: AbortSignal): Promise<number | null>;
     isCurrent(): boolean;
   }>;
   const providerConfigByAttemptId = new Map<number, AttemptProviderSnapshot>();
-  const replayByAttemptId = new Map<number, ReturnType<typeof prepareVoiceConversationReplay>>();
+  const replayByAttemptId = new Map<number, ReturnType<typeof prepareVoiceConversationReplay> & Readonly<{
+    rebindCarrier(conversationSessionId: string, transcriptAttemptId: string): Promise<unknown> | undefined;
+  }>>();
   const providerConversationFactory = supportsProviderConversation
     ? getProviderConversationServiceFactory(host, providerId)
     : null;
@@ -624,9 +626,8 @@ export function createExternalProtocol(
     if (resolved.kind === 'unavailable') return { kind: 'declined' as const, code: resolved.reason };
     const snapshot: AttemptProviderSnapshot = Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
       targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
-      async readProviderConversationMemoryEpoch(signal: AbortSignal) {
-        if (!('scope' in accountLifetime)
-          || readLocalConversationVoiceSettings(voiceSettingsParse(readVoiceSettingsInput(settings))).agent.transcript.persistenceMode !== 'persistent') return null;
+      async readProviderConversationMemoryEpoch(accountLifetime, signal) {
+        if (readLocalConversationVoiceSettings(voiceSettingsParse(readVoiceSettingsInput(settings))).agent.transcript.persistenceMode !== 'persistent') return null;
         try {
           return await readPersistentVoiceTranscriptEpoch({ accountLifetime, signal });
         } catch {
@@ -708,13 +709,10 @@ export function createExternalProtocol(
             prepareInput.controlSessionId,
             providerId,
           );
-          const providerConversationPersistenceAvailable = Boolean(
-            conversationSessionId
-            && host.canPersistProviderConversationState?.({
-              providerId,
-              conversationSessionId,
-            }) === true,
-          );
+          const carrierAccount = conversationSessionId
+            ? host.resolveProviderConversationAccountLifetime({ providerId, conversationSessionId })
+            : null;
+          const isCarrierCurrent = () => snapshot.isCurrent() && carrierAccount?.isCurrent() === true;
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
           const voiceHomeScope = snapshot.voiceHomeScope;
           let accountOperations = snapshot.accountOperations;
@@ -723,35 +721,47 @@ export function createExternalProtocol(
           );
           let retainedConversationAvailable = false;
           let customCredentialIdentity: string | null = null;
-          const carrier = conversationSessionId ? storage.getState().sessions[conversationSessionId] : undefined;
-          const carrierMetadata = carrier ? readSessionOwnerMetadataView(carrier) : null;
+
           const request = isProviderConfigRecord(prepareInput.request) ? prepareInput.request : {};
           const selection = request.conversationSelection;
-          const isNew = isProviderConfigRecord(selection) && selection.kind === 'new';
-          const replay = prepareInput.reason === 'initial' && carrier && voiceHomeScope && prepareInput.transcriptAttemptId
-            && providerConversationPersistenceAvailable
+          const conversationSettings = readLocalConversationVoiceSettings(
+            voiceSettingsParse(readVoiceSettingsInput(host.getSettings())),
+          ).agent;
+          const isNew = isProviderConfigRecord(selection)
+            ? selection.kind === 'new'
+            : conversationSettings.rootSessionPolicy === 'new';
+          const previousReplay = replayByAttemptId.get(prepareInput.attemptId);
+          const initial = prepareInput.reason === 'initial';
+          const freshAdmission = initial || !capturedSnapshot;
+          if (!initial && freshAdmission) await previousReplay?.settled();
+          const carrier = conversationSessionId ? storage.getState().sessions[conversationSessionId] : undefined;
+          const carrierMetadata = carrier ? readSessionOwnerMetadataView(carrier) : null;
+          const transcriptAttemptId = initial || !freshAdmission
+            ? prepareInput.transcriptAttemptId
+            : await prepareInput.renewTranscriptAttempt?.();
+          const replay = freshAdmission && carrier && carrierAccount && transcriptAttemptId
             ? prepareVoiceConversationReplay({
               providerId, sessionId: carrier.id, sequence: carrier.seq,
               metadata: carrierMetadata,
-              scope: voiceHomeScope, isNew, attemptId: prepareInput.transcriptAttemptId,
-              recentMessagesCount: readLocalConversationVoiceSettings(voiceSettingsParse(readVoiceSettingsInput(host.getSettings())))
-                .agent.replay.recentMessagesCount,
+              scope: carrierAccount.scope, isNew: initial && isNew, attemptId: transcriptAttemptId, readEarlierTurns: initial,
+              recentMessagesCount: conversationSettings.replay.recentMessagesCount,
               maxSeedChars: storage.getState().settings.sessionReplayMaxSeedChars,
-              isCurrent: snapshot.isCurrent,
+              isCurrent: isCarrierCurrent,
               signal: prepareInput.signal,
-              readEpoch: () => snapshot.readProviderConversationMemoryEpoch(prepareInput.signal),
+              readEpoch: () => snapshot.readProviderConversationMemoryEpoch(carrierAccount, prepareInput.signal),
               async readCredentialIdentity(account) {
-                if (account === 'home_hosted') return 'happier-hosted';
+                if (account === 'home_hosted') {
+                  return voiceHomeScope ? `happier-hosted:${serverAccountScopeKeySuffix(voiceHomeScope)}` : null;
+                }
                 if (account === 'provider_connection') return customCredentialIdentity;
                 return await readAccountOperations()?.readRetainedCredentialIdentity?.() ?? null;
               },
               writeMetadata: update => sync.patchSessionMetadataWithRetry(carrier.id, update, {
-                accountLifetime: { scope: voiceHomeScope, isCurrent: snapshot.isCurrent },
+                accountLifetime: { scope: carrierAccount.scope, isCurrent: isCarrierCurrent },
               }),
               onResult: prepareInput.onConversationReplay,
             }) : null;
-          if (replay) replayByAttemptId.set(prepareInput.attemptId, replay);
-          const admittedReplay = replay ?? replayByAttemptId.get(prepareInput.attemptId);
+          const admittedReplay = initial ? replay : previousReplay;
           const contribution = parseQualifiedPluginContributionKey(providerId);
           const credential = contribution && deriveVoiceCredentialBindingIdentityV1({ pluginId: contribution.pluginId, contribution: declaration });
           // Mediated operations await resolution at their service admission.
@@ -793,12 +803,12 @@ export function createExternalProtocol(
             } finally { accountContext.dispose(); }
           }
           const captureProviderConversationAdmission = async () => {
-            if (!providerConversationPersistenceAvailable) return null;
-            const transcriptEpoch = await snapshot.readProviderConversationMemoryEpoch(prepareInput.signal);
+            if (!carrierAccount || !isCarrierCurrent()) return null;
+            const transcriptEpoch = await snapshot.readProviderConversationMemoryEpoch(carrierAccount, prepareInput.signal);
             if (transcriptEpoch === null) return null;
             const credentialIdentity = await readAccountOperations()?.readRetainedCredentialIdentity?.();
             return credentialIdentity ? {
-              transcriptEpoch, credentialIdentity, attemptId: prepareInput.transcriptAttemptId,
+              transcriptEpoch, credentialIdentity, attemptId: transcriptAttemptId,
             } : null;
           };
           let providerConversationAdmission: ReturnType<typeof captureProviderConversationAdmission> | undefined;
@@ -808,8 +818,8 @@ export function createExternalProtocol(
           });
           const providerConversation = conversationSessionId
             && providerConversationFactory
-            && providerConversationPersistenceAvailable
-            ? providerConversationFactory.createAttempt(conversationSessionId, {
+            && carrierAccount
+            ? providerConversationFactory.createAttempt(conversationSessionId, carrierAccount, {
               readAdmission: readProviderConversationAdmission,
               canResume: attemptId => admittedReplay?.canResumeNative(
                 attemptId, prepareInput.reason === 'initial' ? undefined : carrierMetadata,
@@ -864,7 +874,25 @@ export function createExternalProtocol(
           signal.throwIfAborted();
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
           if (prepared.kind === 'prepared') {
-            replay?.recordUnrecognizedRecipient();
+            if (replay) {
+              replayByAttemptId.set(prepareInput.attemptId, {
+                ...replay,
+                rebindCarrier(conversationSessionId, attemptId) {
+                  const accountLifetime = host.resolveProviderConversationAccountLifetime({ providerId, conversationSessionId });
+                  const carrier = storage.getState().sessions[conversationSessionId];
+                  if (!carrier || !accountLifetime || !carrierAccount
+                    || !areServerAccountScopesEqual(carrierAccount.scope, accountLifetime.scope)) return;
+                  const isCurrent = () => snapshot.isCurrent() && accountLifetime.isCurrent();
+                  return replay.rebind({
+                    sequence: carrier.seq, attemptId, isNew: true, isCurrent,
+                    writeMetadata: update => sync.patchSessionMetadataWithRetry(conversationSessionId, update, {
+                      accountLifetime: { scope: accountLifetime.scope, isCurrent },
+                    }),
+                  }, () => snapshot.readProviderConversationMemoryEpoch(accountLifetime, prepareInput.signal));
+                },
+              });
+              replay.recordUnrecognizedRecipient();
+            }
             const metadata = prepared.session.safeMetadata;
             if (metadata && isProviderConfigRecord(metadata) && metadata.reuseProviderConfigOnReconnect === true) {
               providerConfigByAttemptId.set(prepareInput.attemptId, accountOperations ? { ...snapshot, accountOperations } : snapshot);
@@ -881,6 +909,9 @@ export function createExternalProtocol(
             : prepared;
         },
       });
+    },
+    async rebindTranscriptReplay({ attemptId, conversationSessionId, transcriptAttemptId }) {
+      await replayByAttemptId.get(attemptId)?.rebindCarrier(conversationSessionId, transcriptAttemptId);
     },
     async releasePrepared(releaseInput) {
       providerConfigByAttemptId.delete(releaseInput.attemptId);
@@ -1067,7 +1098,8 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
       ? { encodePostBargeInControls: () => runtime.encodePostBargeInControls!() }
       : {}),
     ...microphoneConfig,
-    encodeContextUpdate: (text) => runtime.encodeContextUpdate(text),
+    encodeContextUpdate: runtime.encodeContextUpdate.bind(runtime),
+    ...(runtime.encodeClearSharedImage ? { encodeClearSharedImage: runtime.encodeClearSharedImage.bind(runtime) } : {}),
     encodeTextTurn: runtime.encodeTextTurn.bind(runtime),
     ...(typeof runtime.readImageTurnDestination === 'function'
       ? { readImageTurnDestination: runtime.readImageTurnDestination.bind(runtime) }

@@ -9,6 +9,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { Text } from '@/components/ui/text/Text';
@@ -155,13 +156,13 @@ export function ServiceCheckObservations(props: Readonly<{
   return (
     <>
       {failing ? (
-        <AttentionBanner
-          testID="services.check.failing"
+        <ItemGroup surface="none"><View style={styles.aligned}><AttentionBanner
+          testID="services.check.failing" placement="inline"
           tone={serviceCheckStatusTone(facts.status) ?? 'warning'}
           // Down is a target that cannot answer; a check that answers and breaks its rule is failing (D33).
           title={t(facts.status === 'down' ? `${m}.checkDownTitle` : `${k}.checkFailingTitle`)}
           {...(displayedCause ? { description: displayedCause } : {})}
-        />
+        /></View></ItemGroup>
       ) : null}
       {shown && !latestOnly ? (
         <ItemGroup surface="none" testID="services.check.recent">
@@ -180,17 +181,17 @@ export function ServiceCheckObservations(props: Readonly<{
         </ItemGroup>
       ) : null}
       {latestOnly ? null : <ItemGroup surface="none" testID="services.check.facts">
-        <View onLayout={(event) => setFactsWidth(Math.round(event.nativeEvent.layout.width))}>
+        <View style={styles.aligned}><View onLayout={(event) => setFactsWidth(Math.round(event.nativeEvent.layout.width))}>
           <FactStrip facts={stripFacts} layout="columns" scale="headline"
             narrow={factsWidth !== null && factsWidth < stripFacts.length * FACT_MIN_WIDTH_PX} />
         </View>
-        {factsNote ? <Text variant="meta" style={styles.captionText}>{factsNote}</Text> : null}
+        {factsNote ? <Text variant="meta" style={styles.captionText}>{factsNote}</Text> : null}</View>
       </ItemGroup>}
       {props.trend}
       {latencies.length >= 2 && !measured ? (
         <ItemGroup title={t(`${m}.responseTime`)} action={<Text variant="meta" style={styles.captionText}>
           {t(`${m}.responseSpan`, { count: latencies.length })}</Text>} surface="none" testID="services.check.response">
-          <StackedSeriesChart
+          <View style={styles.aligned}><StackedSeriesChart
             theme={pluginTheme}
             label={t(`${m}.responseTime`)}
             series={[{
@@ -206,7 +207,7 @@ export function ServiceCheckObservations(props: Readonly<{
             showLegend={false}
             showReadout={false}
             {...(average ? { reference: { value: average.averageMs, label: t(`${m}.average`) } } : {})}
-          />
+          /></View>
         </ItemGroup>
       ) : null}
       {facts.checks.map((check) => {
@@ -319,7 +320,9 @@ function measuredFacts(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  hero: { gap: theme.space.s8 },
+  // Bars, figures and charts start where the section titles do.
+  aligned: { paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+  hero: { gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
   caption: { flexDirection: 'row', justifyContent: 'space-between', gap: theme.space.s12 },
   captionText: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
 }));

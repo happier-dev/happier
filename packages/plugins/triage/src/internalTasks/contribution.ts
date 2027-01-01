@@ -76,6 +76,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
         { path: 'kindId', title: { key: 'bundledPlugins.shared.type', fallback: 'Type' } },
         { path: 'fields.title', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
         { path: 'fields.body', title: { key: 'bundledPlugins.shared.description', fallback: 'Description' } },
+        { path: 'fields.howTested', title: { key: 'plugins.triage.tasks.fields.howTested', fallback: 'How it is tested' } },
         { path: 'fields.assigneeIds', title: { key: 'bundledPlugins.shared.assignees', fallback: 'Assignees' } },
         { path: 'fields.labelIds', title: { key: 'bundledPlugins.shared.labels', fallback: 'Labels' } },
         { path: 'fields.dueDate', title: { key: 'bundledPlugins.shared.dueDate', fallback: 'Due date' } },
@@ -97,6 +98,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
         { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
         { path: 'fields.title', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
         { path: 'fields.body', title: { key: 'bundledPlugins.shared.description', fallback: 'Description' } },
+        { path: 'fields.howTested', title: { key: 'plugins.triage.tasks.fields.howTested', fallback: 'How it is tested' } },
         { path: 'fields.assigneeIds', title: { key: 'bundledPlugins.shared.assignees', fallback: 'Assignees' } },
         { path: 'fields.labelIds', title: { key: 'bundledPlugins.shared.labels', fallback: 'Labels' } },
         { path: 'fields.dueDate', title: { key: 'bundledPlugins.shared.dueDate', fallback: 'Due date' } },
@@ -126,7 +128,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
     inputSchema: protocol.operations.transition.declaration.input.schema, resultSchema: protocol.operations.transition.declaration.resultSchema,
     run: async (...call: Parameters<typeof transitionInternalTask>) => {
       // Whose take it was is for Triage's own Session start; the published result has no place for it.
-      const { claimOwnedByCall: _ownTake, ...result } = await transitionInternalTask(...call);
+      const { claimOwnedByCall: _ownTake, beforeTake: _beforeTake, ...result } = await transitionInternalTask(...call);
       return result;
     } },
   [INTERNAL_TASK_LINK_SESSION_ACTION_ID_V1]: { ...write, title: { key: 'plugins.triage.text.linkOrUnlinkAHappierTask', fallback: 'Link or unlink a Happier task' },

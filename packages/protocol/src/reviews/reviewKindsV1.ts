@@ -1,3 +1,4 @@
+import { throwIfAborted } from '../abortSignal.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ArtifactBodyV1 } from '../artifacts/artifactBinaryV1.js';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '../artifacts/artifactRevisionV1.js';
@@ -44,17 +45,17 @@ export async function materializeReviewDocumentEditionV1(subject: ReviewDocument
     || (subject.bodyVersion !== undefined && artifact.revision.bodyVersion !== subject.bodyVersion)) {
     return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'artifact_revision_unavailable', effectAttempted: false } as const;
   }
-  const { readPromptDocInLibrary } = await import('../prompts/library/promptLibraryActionOperations.js');
-  const document = await readPromptDocInLibrary({ artifactId: subject.artifactId, signal: options.signal,
-    store: { read: async () => ({ ...artifact, body: typeof artifact.body === 'string' ? artifact.body : null }) } });
-  if (!document.ok) return document;
+  throwIfAborted(options.signal);
+  const { readArtifactReviewTextV1 } = await import('../artifacts/artifactExportV1.js');
+  const document = readArtifactReviewTextV1(artifact);
+  if (!document.ok) return { ...document, effectAttempted: false } as const;
   const edition: ReviewDocumentEditionV1 = {
-    ref: { kind: 'doc', artifactId: document.artifactId, ...(options.serverId ? { serverId: options.serverId } : {}) },
-    revision: document.revision,
+    ref: { kind: 'doc', artifactId: artifact.id, ...(options.serverId ? { serverId: options.serverId } : {}) },
+    revision: artifact.revision,
     title: document.title,
     markdown: document.markdown,
   };
-  const selected: ReviewDocumentSubjectV1 = { kind: 'document', artifactId: document.artifactId, bodyVersion: document.revision.bodyVersion };
+  const selected: ReviewDocumentSubjectV1 = { kind: 'document', artifactId: artifact.id, bodyVersion: artifact.revision.bodyVersion };
   return { ok: true, edition, subject: selected } as const;
 }
 

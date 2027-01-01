@@ -40,8 +40,8 @@ function applyApkArchitecturesToAppBuildGradle(contents, archs) {
 }
 
 /**
- * Configure the ABIs that React Native builds into Android artifacts by setting the
- * Gradle project property `reactNativeArchitectures` in `android/gradle.properties`.
+ * Gradle reads the profile ABI property from the environment in the app and
+ * included React Native build. Persist it for the generated app project too.
  *
  * This is primarily useful for direct-download APK distribution (GitHub artifacts),
  * where shipping a universal APK with x86/x86_64 + 32-bit ARM significantly inflates
@@ -54,7 +54,7 @@ const withAndroidReactNativeArchitectures = (config) => {
     return gradleConfig;
   });
   return withGradleProperties(config, (propsConfig) => {
-    const archs = readCsvEnv('HAPPIER_ANDROID_BUILD_ARCHS');
+    const archs = readCsvEnv('ORG_GRADLE_PROJECT_reactNativeArchitectures');
     if (archs.length === 0) {
       return propsConfig;
     }

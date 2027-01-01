@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 } from '@happier-dev/protocol/execution/runs/activityV1';
 import { createExecutionRunHeaderDemand } from './executionRunHeaderReads';
 
 it('shares the collapsed chip and panel read, ignoring sibling Runs and ordinary Session changes', async () => {
@@ -125,7 +126,7 @@ describe('executionRunActivityBus', () => {
         } finally { unsubscribe(); }
     });
 
-    it('keeps the title of a known Run and reads the list for Runs it does not know', async () => {
+    it('keeps the title and result recipient of a known Run and reads the list for Runs it does not know', async () => {
         const address = { serverId: 'home-titles', sessionId: 'titled-roster' };
         const run = (runId: string, extra: object = {}) => ExecutionRunPublicStateSchema.parse({
             runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}`, intent: 'delegate',
@@ -139,15 +140,19 @@ describe('executionRunActivityBus', () => {
             const { runs, finishedRuns } = readRunningExecutionRunRosterSnapshot(address);
             return Object.fromEntries([...runs, ...finishedRuns].map(row => [row.runId, `${row.status}: ${row.display?.title}`]));
         };
-        let listed = [run('known')];
+        let listed = [run('known', { resultRecipientSessionId: address.sessionId, resultOutstanding: true, resultHostMachineId: 'shop' })];
         const read = vi.fn(async () => listed);
         const unsubscribe = subscribeRunningExecutionRunRoster(address, () => {}, read, () => true);
         try {
             await vi.waitFor(() => expect(readRunningExecutionRunRosterSnapshot(address).loading).toBe(false));
             update('known', { turnInFlight: true });
             expect(titles()).toEqual({ known: 'running: Title of known' });
+            expect(readRunningExecutionRunRosterSnapshot(address).runs[0]).toMatchObject({
+                resultRecipientSessionId: address.sessionId, resultOutstanding: true, resultHostMachineId: 'shop',
+            });
             update('known', { status: 'succeeded', finishedAtMs: 456 });
             expect(titles()).toEqual({ known: 'succeeded: Title of known' });
+            expect(readRunningExecutionRunRosterSnapshot(address).finishedRuns[0]?.resultOutstanding).toBeUndefined();
             expect(read).toHaveBeenCalledTimes(1);
 
             listed = [run('known', { status: 'succeeded', finishedAtMs: 456 }), run('new-1'), run('new-2'), run('new-3'), run('new-4')];
@@ -236,6 +241,28 @@ describe('executionRunActivityBus', () => {
         own.mockClear();
         notifyExecutionRunActivityReconnect('home-a');
         expect(own).not.toHaveBeenCalled();
+    });
+
+    it('sends a detached transcript hint only to the same Run on the same Home and Machine', () => {
+        const address = { serverId: 'journal-home', machineId: 'machine-one' };
+        const exact = vi.fn();
+        const inventory = vi.fn();
+        const sibling = vi.fn();
+        const otherHome = vi.fn();
+        const off = [subscribeExecutionRunActivity(address, exact, 'run-one'),
+            subscribeExecutionRunActivity(address, inventory),
+            subscribeExecutionRunActivity(address, sibling, 'run-two'),
+            subscribeExecutionRunActivity({ ...address, serverId: 'other-home' }, otherHome, 'run-one')];
+        try {
+            const hint = { type: 'execution-run-updated', machineId: address.machineId, runId: 'run-one' };
+            notifyExecutionRunActivityFromUpdate(address.serverId, { ...hint, type: EXECUTION_RUN_MACHINE_TRANSCRIPT_UPDATED_TYPE_V1 });
+            expect(exact).toHaveBeenCalledExactlyOnceWith({ runId: hint.runId, transcriptChanged: true });
+            expect(inventory).not.toHaveBeenCalled();
+            expect(sibling).not.toHaveBeenCalled();
+            expect(otherHome).not.toHaveBeenCalled();
+            notifyExecutionRunActivityFromUpdate(address.serverId, hint);
+            expect(inventory).toHaveBeenCalledExactlyOnceWith({ runId: hint.runId });
+        } finally { for (const dispose of off) dispose(); }
     });
     it('isolates listeners for duplicate raw Session ids across Homes', () => {
         const homeAListener = vi.fn();

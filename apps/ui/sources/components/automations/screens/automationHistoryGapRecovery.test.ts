@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
 import { ActionInvokeInputSchema, type ActionInvokeInput } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -48,7 +49,7 @@ import { applyPluginAccountAvailabilityProjectionRefresh, clearPluginAccountAvai
 import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
-import { createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -380,7 +381,9 @@ function answerDefinition(definition: AutomationDefinitionListItem) {
                 directory: { kind: 'path', path: '/workspace' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             } }, triggerEvidence: null },
-        triggers: [{ ...trigger, triggerDefinitionEnvelope }],
+        triggers: [{ ...trigger, triggerDefinitionEnvelope,
+            payloadSchema: { type: 'object', additionalProperties: false, properties: { title: { type: 'string', default: 'Example issue' } } },
+        }],
     }) });
 }
 
@@ -502,7 +505,8 @@ afterEach(async () => {
     await home.reset();
 });
 
-it.each(['empty rows', 'B controls'] as const)('catches up from the addressed Home B History while staying signed in on Home A (%s)', async (check) => {
+it.each(['empty rows', 'B controls', 'B edit wake', 'B watcher wake'] as const)(
+    'follows the addressed Home B History while staying signed in on Home A (%s)', async (check) => {
     const homeAUrl = 'https://history-gap-active.test';
     const homeAIdentity = 'srv_history_gap_active';
     const accountA = 'account-active';
@@ -526,7 +530,11 @@ it.each(['empty rows', 'B controls'] as const)('catches up from the addressed Ho
     });
     home.answer(SERVER_ID, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     answerWatcherHome(SERVER_ID);
-    answerDefinition(automation());
+    answerDefinition(automation(check === 'B edit wake' ? { triggers: [eventTrigger({
+        sourceStatus: eventSourceStatus({ state: 'backingOff', code: 'rateLimited' }),
+    })] } : check === 'B watcher wake' ? { triggers: [eventTrigger({
+        sourceStatus: eventSourceStatus({ state: 'baselined', code: null }),
+    })] } : {}));
     await answerWatcherRecoveryAction();
     automationAfterAction = automation({ updatedAt: 2, triggers: [eventTrigger({
         sourceStatus: eventSourceStatus(check === 'B controls'
@@ -568,16 +576,59 @@ it.each(['empty rows', 'B controls'] as const)('catches up from the addressed Ho
         try {
             await waitForHomeGovernance(() => expect(home.requestsFor(WORKFLOW_HISTORY_PATH)
                 .map(request => request.serverUrl)).toContain(SERVER_URL));
+            const { t } = await import('@/text');
+            await waitForHomeGovernance(() =>
+                expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
+            expect(screen.findByTestId('session-work-trigger-history-row:active-home-run')).toBeNull();
+            if (check === 'B edit wake' || check === 'B watcher wake') {
+                const revision = check === 'B edit wake' ? TRIGGER_REVISION + 1 : TRIGGER_REVISION;
+                const observationId = `session-work-trigger-history:${AUTOMATION_ID}-observation`;
+                const sampleId = `session-work-trigger-history:${AUTOMATION_ID}-test-sample`;
+                await waitForHomeGovernance(() => expect(screen.findByTestId(sampleId)).not.toBeNull());
+                if (check === 'B edit wake') expect(screen.findByTestId(observationId)).not.toBeNull();
+                else expect(screen.findByTestId(observationId)).toBeNull();
+                const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const publish = (serverId: string, entityId: string) => act(async () => {
+                    publishHomeAccountChangeWake(serverId, { t: 'account-change',
+                        changeKinds: ['automation'], entityIds: [entityId] }, 'socket');
+                });
+                answerDefinition(automation({ updatedAt: 2, triggers: [eventTrigger({
+                    revision,
+                    ...(check === 'B edit wake' ? { observation: { kind: 'checkpointedPull', watcher: {
+                        machineId: MACHINE_ID, machineInstallationId: 'watcher-installation',
+                        pluginId: PLUGIN_ID, materializationId: MATERIALIZATION_ID,
+                    } } } : {}),
+                    sourceStatus: eventSourceStatus({ triggerRevision: revision, revision: 5, ...(check === 'B edit wake'
+                        ? { state: 'baselined', code: null }
+                        : { state: 'backingOff', code: 'rateLimited' }) }),
+                })] }));
+                const readsBeforeWake = home.requestsFor(DEFINITION_PATH).length;
+                await publish(serverA, AUTOMATION_ID);
+                await publish(SERVER_ID, 'unrelated-automation');
+                expect(home.requestsFor(DEFINITION_PATH)).toHaveLength(readsBeforeWake);
+                await publish(SERVER_ID, check === 'B edit wake' ? AUTOMATION_ID : AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID);
+                if (check === 'B edit wake') {
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(observationId)).toBeNull());
+                    await screen.pressByTestIdAsync(sampleId);
+                    await waitForHomeGovernance(() => {
+                        expect(screen.findByTestId(`${sampleId}-result`)?.props.children).toBe(t('workflows.triggers.activity.matched'));
+                    });
+                } else {
+                    await waitForHomeGovernance(() => expect(screen.findByTestId(observationId)).not.toBeNull());
+                }
+                const definitionReads = home.requestsFor(DEFINITION_PATH).slice(readsBeforeWake);
+                expect(definitionReads).toHaveLength(check === 'B edit wake' ? 2 : 1);
+                expect(definitionReads.every(request => request.serverUrl === SERVER_URL
+                    && request.token === accountB.credentials.token)).toBe(true);
+                expect(readActiveScope()).toEqual(activeScope);
+                return;
+            }
             const recovery = await waitForHomeGovernance(() => {
                 const button = screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run'
                     && typeof row.props.onPress === 'function')[0];
                 expect(button, 'the reporting Machine on Home B enables Catch up from B History').toBeDefined();
                 return button!;
             });
-            const { t } = await import('@/text');
-            await waitForHomeGovernance(() =>
-                expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
-            expect(screen.findByTestId('session-work-trigger-history-row:active-home-run')).toBeNull();
             const readsBeforeRecovery = home.requestsFor(DEFINITION_PATH).length;
             await pressTestInstanceAsync(recovery, 'Catch up from Home B History');
             await waitForHomeGovernance(() => expect(actionRequests).toMatchObject([{

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -90,6 +91,57 @@ describe('bootstrapAccountSettingsContext', () => {
     resetInMemoryAccountSettingsContextForTests();
   });
 
+  it('keeps a hosted Session waiting for its admitted Settings version across Home reconnect', async () => {
+    let state: ManagedConnectionState = { phase: 'online', reason: null, attempt: 0, nextRetryAt: null,
+      lastConnectedAt: 1, lastDisconnectedAt: null, lastErrorMessage: null };
+    const listeners = new Set<(value: ManagedConnectionState) => void>();
+    const controller = new AbortController();
+    const disconnected = Promise.withResolvers<void>();
+    const fetchFromServer = vi.fn(async () => ({ settingsContent: { t: 'plain' as const, v: { themePreference: 'dark' } }, settingsVersion: 4 }));
+    fetchFromServer.mockImplementationOnce(async () => {
+      state = { ...state, phase: 'offline', reason: 'transport_disconnect', lastDisconnectedAt: 2 };
+      for (const listener of listeners) listener(state);
+      disconnected.resolve();
+      throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    });
+    const input = { credentials: createTokenOnlyCredentialsStub('startup-outage'), publication: 'invocation' as const,
+      minSettingsVersion: 4, refresh: 'force' as const, honorAccountSettingsModeEnv: false,
+      expectedAccountEncryptionMode: 'plain' as const, signal: controller.signal,
+      homeConnection: { read: () => state, subscribe(listener: (value: ManagedConnectionState) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      } },
+      deps: { resolveCachePath: () => '/tmp/startup-settings-outage.cache', readCache: async () => null,
+        writeCache: async () => {}, fetchFromServer } };
+    const starting = bootstrapAccountSettingsContext(input);
+    try {
+      await Promise.race([disconnected.promise, starting.then(() => { throw new Error('The required Settings read never started'); })]);
+      state = { ...state, phase: 'online', reason: null, lastConnectedAt: 3 };
+      for (const listener of listeners) listener(state);
+      await expect(starting).resolves.toMatchObject({ source: 'network', settingsVersion: 4, settings: { themePreference: 'dark' } });
+      expect(fetchFromServer).toHaveBeenCalledTimes(2);
+    } finally { controller.abort(); }
+  });
+
+  it('keeps a named Settings HTTP 503 refusal for its requester', async () => {
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({
+      status: 503, headers: {}, data: { error: 'settings_unavailable' },
+    });
+    const controller = new AbortController();
+    const state = { phase: 'online', lastConnectedAt: 1 } as const;
+    try {
+      await expect(bootstrapAccountSettingsContext({
+        credentials: createTokenOnlyCredentialsStub('startup-settings-refusal'), publication: 'invocation',
+        minSettingsVersion: 4, refresh: 'force', honorAccountSettingsModeEnv: false,
+        expectedAccountEncryptionMode: 'plain', signal: controller.signal,
+        homeConnection: { read: () => state, subscribe(listener) { listener(state); return () => {}; } },
+        deps: { resolveCachePath: () => '/tmp/startup-settings-refusal.cache', readCache: async () => null },
+      })).rejects.toMatchObject({ status: 503, code: 'settings_unavailable' });
+      expect(get).toHaveBeenCalledOnce();
+    } finally { controller.abort(); }
+  });
+
   it('uses each hosted Session bootstrap mode instead of the host mode', async () => {
     vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
     const fetchFromServer = vi.fn(async () => ({ settingsContent: { t: 'plain' as const, v: { themePreference: 'dark' } }, settingsVersion: 1 }));
@@ -134,8 +186,7 @@ describe('bootstrapAccountSettingsContext', () => {
   });
 
   it('projects refreshed Account defaults into each hosted Session while preserving explicit overrides and host defaults', async () => {
-    const keys = ['HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY', 'HAPPIER_ACTIONS_SETTINGS_V1',
-      'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON'] as const;
+    const keys = ['HAPPIER_SCM_INCLUDE_CO_AUTHORED_BY', 'HAPPIER_BACKEND_CLI_SOURCE_PREFERENCES_JSON'] as const;
     const previous = keys.map(key => [key, process.env[key]] as const);
     for (const key of keys) delete process.env[key];
     __resetApplyAccountSettingsToProcessEnvStateForTests();
@@ -156,12 +207,11 @@ describe('bootstrapAccountSettingsContext', () => {
         readCache: async () => null, writeCache: async () => {}, fetchFromServer } });
     const readProjection = () => keys.map(key => sessionProcessEnvironment()[key]);
     const expectedProjection = (context: AccountSettingsContext) => [
-      context.settings.scmIncludeCoAuthoredBy ? '1' : '0', undefined,
+      context.settings.scmIncludeCoAuthoredBy ? '1' : '0',
       JSON.stringify(context.settings.backendCliSourcePreferenceByTargetKey),
     ];
     const defaultsEnvironment = { ...process.env };
-    const explicitValues = ['0', JSON.stringify(rawSettings(false).actionsSettingsV1),
-      JSON.stringify(rawSettings(false).backendCliSourcePreferenceByTargetKey)];
+    const explicitValues = ['0', JSON.stringify(rawSettings(false).backendCliSourcePreferenceByTargetKey)];
     const explicitEnvironment = { ...process.env, ...Object.fromEntries(keys.map((key, index) => [key, explicitValues[index]])) };
     try {
       await runAddedHostedSession({ environment: defaultsEnvironment, workingDirectory: '/session/defaults', end() {} }, async () => {
@@ -179,10 +229,10 @@ describe('bootstrapAccountSettingsContext', () => {
         settingsVersion = 3;
         settings = {};
         await bootstrap();
-        expect(readProjection()).toEqual([undefined, undefined, undefined]);
+        expect(readProjection()).toEqual([undefined, undefined]);
       });
       expect(keys.map(key => explicitEnvironment[key])).toEqual(explicitValues);
-      expect(keys.map(key => process.env[key])).toEqual([undefined, undefined, undefined]);
+      expect(keys.map(key => process.env[key])).toEqual([undefined, undefined]);
       settingsVersion = 4;
       settings = rawSettings(true);
       const host = await bootstrap();
@@ -228,8 +278,8 @@ describe('bootstrapAccountSettingsContext', () => {
       // A shell value in the fresh host remains deliberate, even when it equals
       // an earlier Account default from the daemon process.
       process.env[keys[0]] = '1';
-      const shellActionsOverride = JSON.stringify(rawSettings(true).actionsSettingsV1);
-      process.env[keys[1]] = shellActionsOverride;
+      const shellBackendPreference = JSON.stringify(rawSettings(true).backendCliSourcePreferenceByTargetKey);
+      process.env[keys[1]] = shellBackendPreference;
       settingsVersion = 7;
       settings = rawSettings(false);
       await bootstrap();
@@ -237,9 +287,10 @@ describe('bootstrapAccountSettingsContext', () => {
       expect(parseExplicitSpawnEnvKeysFromProcessEnv(shellOverrideChild)).toContain(keys[1]);
       settingsVersion = 8;
       await runAddedHostedSession({ environment: shellOverrideChild, workingDirectory: '/session/shell', end() {} }, async () => {
-        await bootstrap();
+        const refreshed = await bootstrap();
         expect(sessionProcessEnvironment()[keys[0]]).toBe('1');
-        expect(sessionProcessEnvironment()[keys[1]]).toBe(shellActionsOverride);
+        expect(sessionProcessEnvironment()[keys[1]]).toBe(shellBackendPreference);
+        expect(getActiveAccountSettingsSnapshot()?.settings.actionsSettingsV1).toEqual(refreshed.settings.actionsSettingsV1);
       });
       // One admitted forced bootstrap performs one server read, with no Session fan-out.
       expect(fetchFromServer).toHaveBeenCalledTimes(11);

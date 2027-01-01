@@ -788,6 +788,7 @@ export async function readGithubFeedback(
   if (result.kind === 'unavailable') return result;
   const shapeComment = (row: GithubFeedbackCommentV1) => ({
     id: row.id,
+    ...(admitted.kindId === 'issue' && row.byViewer !== undefined ? { byViewer: row.byViewer } : {}),
     body: row.body,
     ...(row.author !== null ? { author: row.author } : {}),
     ...(row.createdAtMs !== null ? { createdAtMs: row.createdAtMs } : {}),
@@ -796,6 +797,7 @@ export async function readGithubFeedback(
     ...(row.editable === true ? { editable: true as const } : {}),
     ...(row.deletable === true ? { deletable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
+    ...(row.bot === true ? { bot: true as const } : {}),
   });
   if (result.kind === 'all') {
     const projectedComments = result.comments.rows.map(shapeComment);
@@ -807,6 +809,7 @@ export async function readGithubFeedback(
       replies: row.replies.map(shapeComment),
       ...(row.path === null ? {} : { path: row.path }),
       ...(row.line === null ? {} : { line: row.line }),
+      ...(row.lines === undefined ? {} : { lines: row.lines }),
       ...(row.previousRepliesCursor === null ? {} : { previousRepliesCursor: row.previousRepliesCursor }),
       ...(row.truncated === true ? { truncated: true as const } : {}),
     }));
@@ -1005,6 +1008,7 @@ export async function readGithubFeedback(
         replies: row.replies.map(shapeComment),
         ...(row.path === null ? {} : { path: row.path }),
         ...(row.line === null ? {} : { line: row.line }),
+        ...(row.lines === undefined ? {} : { lines: row.lines }),
         ...(row.previousRepliesCursor === null ? {} : { previousRepliesCursor: row.previousRepliesCursor }),
         ...(row.truncated === true ? { truncated: true as const } : {}),
       }));

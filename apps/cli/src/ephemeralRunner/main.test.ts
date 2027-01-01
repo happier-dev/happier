@@ -1,10 +1,10 @@
+import { runnerActivationKeyFixture } from '../../../../packages/protocol/src/ephemeralRunner/runnerActivationKey.testkit';
 import { access, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { formatEphemeralRunnerFatalError, runEphemeralRunnerMain } from './main';
@@ -22,7 +22,7 @@ async function createRunnerFixture() {
     arch: process.arch,
   });
   if (!target) throw new Error('Test host is not a supported Runner target');
-  const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+  const activationKey = runnerActivationKeyFixture(new Uint8Array(32).fill(83));
   const artifact = {
     product: 'happier-runner' as const,
     version: packageJson.version,

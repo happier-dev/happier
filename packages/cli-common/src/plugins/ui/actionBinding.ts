@@ -50,7 +50,9 @@ export async function invokePluginUiActionBinding<Value>(binding: PluginUiAction
     let preparing = true;
     const prepareAndExecute = async (): Promise<PluginUiActionControlExecution | null> => {
         if (preparationSignal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted' };
-        const preparation = await binding.prepare(value, { signal: preparationSignal });
+        // A ready input goes on in this same turn: preparing may redraw the page without the pressed row.
+        const pending = binding.prepare(value, { signal: preparationSignal });
+        const preparation = pending && 'then' in pending ? await pending : pending;
         if (preparationSignal.aborted) return { ok: false, errorCode: 'aborted', error: 'aborted' };
         if (preparation === null) return null;
         if (!options.isCurrent() || !isCurrentBinding()) return { ok: false, errorCode: 'stale_surface', error: 'stale_surface' };

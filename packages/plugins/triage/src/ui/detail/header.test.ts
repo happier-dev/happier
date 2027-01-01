@@ -151,6 +151,13 @@ describe('projectTriageDetailHeaderV1', () => {
         expect(line('basket', taskList)).toContain('Part of New checkout');
         expect(facts('basket', taskList)).toContainEqual({ text: 'Part of New checkout', opens: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') } });
         expect(line('job', taskList)).toBe(line('build'));
+        // A Task made in a Discussion says so in the same line: after its job, and instead of who opened it.
+        const origin = { key: 'discussion:home:falling', prefix: 'From', text: 'Falling sales', onPress: () => {} };
+        const words = (id: string, list?: TaskList) => readTriageDetailContextSegmentsV1(read(id, list), english, { locale: 'en', nowMs: 2_000 }, origin)
+            .map(fact => typeof fact === 'string' ? fact : fact.text);
+        expect(words('basket', taskList).slice(-2)).toEqual(['Part of New checkout', 'Falling sales']);
+        expect(words('basket').at(-1)).toBe('Falling sales');
+        expect(words('basket').join()).not.toContain('opened');
     });
 
     it('gives the attention chip the same mark as its row chip', () => {
@@ -292,7 +299,7 @@ describe('the detail header line (lab meta: where the entry lives, then who open
     }
 
     it('names the entry\'s address and who opened it when, without the source name or the state word', () => {
-        expect(lineFor({})).toBe('example/repository #17 · Mara Oduya opened 42 minutes ago');
+        expect(lineFor({})).toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago');
     });
 
     it('leaves a pull request\'s branch pair to the story\'s What changed, beside its diff', () => {
@@ -307,7 +314,7 @@ describe('the detail header line (lab meta: where the entry lives, then who open
 
     it('says "You" when the reader opened it, through the row display\'s one rule', () => {
         expect(lineFor({ outcome: observed(testkitViewer({ involvement: ['author'] })) }))
-            .toBe('example/repository #17 · You opened 42 minutes ago');
+            .toBe('example/repository #17 · You opened it 42 minutes ago');
     });
 
     it('says when it was opened without inventing who, when the source names nobody', () => {
@@ -317,16 +324,16 @@ describe('the detail header line (lab meta: where the entry lives, then who open
 
     it('names a second connection by its own name, without the source name the line\'s mark already says', () => {
         expect(lineFor({ second: true, connectionLabel: 'Example forge · Example account' }))
-            .toBe('example/repository #17 · Mara Oduya opened 42 minutes ago · via Example account');
+            .toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago · via Example account');
     });
 
     it('names the connection only when the reader has more than one connection to this source', () => {
         expect(lineFor({ second: true }))
-            .toBe('example/repository #17 · Mara Oduya opened 42 minutes ago · via Example account');
+            .toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago · via Example account');
         // A second configured connection that does not observe the entry still makes the choice real: a launch can
         // name it, and the header must say which one this detail is read through.
         expect(lineFor({ secondConfigured: true }))
-            .toBe('example/repository #17 · Mara Oduya opened 42 minutes ago · via Example account');
+            .toBe('example/repository #17 · Mara Oduya opened it 42 minutes ago · via Example account');
     });
 });
 

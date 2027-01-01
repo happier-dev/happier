@@ -3,15 +3,18 @@ import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workf
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Text } from '@/components/ui/text/Text';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
 import { WorkflowSettingsOpenerContext } from '../editor/workflowSettingsReveal';
+import { WorkflowPullRequestStartContext } from './WorkflowTriggerTestsRow';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
-import { EMPTY_WORKFLOW_TRIGGER_DRAFT, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
+import { EMPTY_WORKFLOW_TRIGGER_DRAFT, projectWorkflowTriggerRows, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 afterEach(standardCleanup);
@@ -55,6 +58,24 @@ async function open(params: Readonly<{ definition: WorkflowDefinitionV1; set?: W
 const all = t('workflows.start.tests.all', { count: 3 });
 const labelled = (value: string) => `${t('workflows.start.tests.title')}: ${value}`;
 const changed = t('workflows.start.tests.changedFiles');
+
+it.each([undefined, 'report-bot'] as const)('clears the monthly limit through the saved schedule’s Options (Session %s)', async (scopeSessionId) => {
+    const limit = { basis: 'money_billed', unit: 'cost_usd', amount: '20',
+        period: { kind: 'month', timeZoneOffsetMinutes: 0 }, response: 'pause' } as const;
+    const set = { ...savedSet(), scopeSessionId,
+        context: { executionTarget: { kind: 'detached_run' as const }, workspace: { directory: project.directory },
+            spendingLimits: { nightly: limit } } };
+    let draft = EMPTY_WORKFLOW_TRIGGER_DRAFT;
+    const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" set={set} draft={draft} status="ready"
+        accountLifetime={null} onRetry={() => {}} onChangeDraft={next => { draft = next; }}
+        whereSummary={null} whereTarget={project} inputs={[]} definition={suite(undefined)} workflowDefinitionId={ref} />);
+    await screen.pressByTestIdAsync('p-trigger:saved:nightly.options');
+    const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'p-trigger:saved:nightly-limit');
+    expect(menu).toBeDefined();
+    expect(menu?.props.selectedId).toBe(limit.basis);
+    await act(async () => menu?.props.onSelect('none'));
+    expect(projectWorkflowTriggerRows(set, draft)[0]?.spendingLimit).toBeNull();
+});
 
 it.each([undefined, 'sentence'] as const)('chooses a saved schedule\'s tests by name and goes back to all of them (%s)', async (presentation) => {
     const row = await open({ definition: suite('suite'), presentation });
@@ -111,6 +132,16 @@ it.each([['an ordinary Workflow', suite(undefined)], ['a single test', suite('su
     expect((await open({ definition })).menu()).toBeUndefined();
 });
 
+it('names a start by itself with nothing under it, where its one test leaves nothing to choose', async () => {
+    const weekly: WorkflowTriggerDraft['adds'][number] = { clientId: 'weekly', trigger: { ...nightly, enabled: true, schedule: { ...nightly.schedule, scheduleExpr: '0 8 * * 1' } } as never };
+    const lines = async (names: string[]) => {
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="p" set={savedSet()} draft={{ ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [weekly] }} status="ready" onRetry={() => {}}
+            onChangeDraft={() => {}} whereSummary={null} whereTarget={project} inputs={[]} definition={suite('suite', names)} presentation="sentence" />);
+        return screen.findAll(node => typeof node.type === 'string' && StyleSheet.flatten(node.props.style)?.borderTopWidth === StyleSheet.hairlineWidth).length;
+    };
+    expect(await lines(['Checkout', 'Sign in']) - await lines(['Checkout'])).toBe(1);
+});
+
 const readText = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findByTestId('p-trigger-result')?.props.children as string | undefined;
 async function openResult(params: Readonly<{ definition: WorkflowDefinitionV1; draft?: WorkflowTriggerDraft; presentation?: 'sentence'; openSettings?: (part: string) => void }>) {
     const set = savedSet();
@@ -137,4 +168,15 @@ it('says nothing about the result for a schedule, an ordinary Workflow or a suit
     expect(readText(await openResult({ definition: suite('test') }))).toBe(t('workflowSuites.settings.postedWithNames'));
     // Only the status: no names appear.
     expect(readText(await openResult({ definition: { ...suite('suite'), pullRequests: { comment: 'off' } } }))).toBe(t('workflowSuites.settings.posted'));
+});
+
+it('shows what the page puts under a pull request start, instead of the line about the result, and only for such a start', async () => {
+    const show = async (draft: WorkflowTriggerDraft) => renderScreen(<WorkflowPullRequestStartContext.Provider value={<Text testID="choices">x</Text>}>
+        <WorkflowTriggerSection testIDPrefix="p" set={savedSet()} draft={draft} status="ready" presentation="sentence"
+            onRetry={() => {}} onChangeDraft={() => {}} whereSummary={null} whereTarget={project} inputs={[]} definition={suite('suite')} />
+    </WorkflowPullRequestStartContext.Provider>);
+    const started = await show({ ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [pullRequest] });
+    expect(started.findByTestId('choices')).not.toBeNull();
+    expect(readText(started)).toBeUndefined();
+    expect((await show(EMPTY_WORKFLOW_TRIGGER_DRAFT)).findByTestId('choices')).toBeNull();
 });

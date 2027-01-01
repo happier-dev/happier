@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -28,7 +29,7 @@ export async function reviewDeferredActionInPlace(input: Readonly<{
     onPending(review: DeferredActionReview): void;
 }>): Promise<ActionExecuteResult> {
     if (!input.result.ok) return input.result;
-    const pending = ActionApprovalRequestCreatedResultSchema.safeParse(input.result.result);
+    const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(input.result.result);
     if (!pending.success) return input.result;
     if (pending.data.actionId !== input.actionId) {
         return { ok: false, errorCode: 'approval_binding_mismatch', error: 'approval_binding_mismatch' };

@@ -1,6 +1,6 @@
 import { ArtifactReviewGraphAccountEncryptionMigrationV1Schema, type ArtifactReviewGraphAccountEncryptionMigrationV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { openReviewCommentSensitiveEnvelopeV1, openReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
-import { openReviewVerdictContentV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import { openReviewVerdictContentV1, openReviewHandoverNoteContentV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import type { StoredJsonContentEnvelope } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import type { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 
@@ -50,5 +50,15 @@ export async function buildArtifactReviewGraphAccountEncryptionMigration(params:
         const value = item.content ? await openReviewVerdictContentV1({ content: item.content, expected: item, open }) : null;
         verdicts.push({ ...item, content: value ? await seal(value) : null });
     }
-    return { comments, verdicts };
+    const handovers: ArtifactReviewGraphAccountEncryptionMigrationV1['handovers'] = [];
+    for (const item of graph.handovers ?? []) {
+        if (item.reviewId !== params.reviewId) throw new Error('review_handover_migration_inventory_mismatch');
+        const value = await openReviewHandoverNoteContentV1({
+            content: item.content,
+            expected: { reviewId: item.reviewId, roundOrdinal: item.roundOrdinal, fromAccountId: item.fromAccountId, toAccountId: item.toAccountId },
+            open,
+        });
+        handovers.push({ ...item, content: await seal(value) });
+    }
+    return { comments, verdicts, ...(graph.handovers ? { handovers } : {}) };
 }

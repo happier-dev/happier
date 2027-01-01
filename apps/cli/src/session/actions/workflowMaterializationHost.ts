@@ -1,6 +1,5 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { projectWorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { describeWorkflowStepSignInRefusalV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -11,10 +10,11 @@ import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/rol
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1 } from '@happier-dev/protocol';
+import { readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import type { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import type { AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -24,9 +24,49 @@ import type { createRoleSourceReader, RoleSourceReader } from '@/session/roles/r
 import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
-import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
-import type { WorkflowAuthorizedSession } from '@/daemon/workflows/authorizedSession';
-import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { projectStoredAccountLeveledSettingsV1, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { KeptWorkflowSavedSettingsV1, KeptWorkflowWorkSettingsV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import type { WorkflowAuthorizedSession, WorkflowSessionAuthorizationHeaders } from '@/daemon/workflows/authorizedSession';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionRequestHeaders';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+
+/** Combine the settings readable at this occurrence with the private choices from the saved copy. */
+export function bindKeptWorkflowPrivateSettings(
+  shared: ManagedSessionDefaultsContext, saved: KeptWorkflowWorkSettingsV1 | null | undefined,
+): ManagedSessionDefaultsContext {
+  const { member, project } = saved ?? {};
+  // A start kept without its choices, or with ones that can't be opened, asks at the account limit. Opened without a choice follows Happier's.
+  const memberSettings = saved === null || saved === undefined ? { [USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID]: null } : member;
+  return { ...shared,
+    memberDefaults: memberSettings ? { settings: memberSettings } : null,
+    personalProjectDefaults: project ? { settings: project } : null };
+}
+
+export async function readRetainedWorkflowWorkSettings(input: Readonly<{
+  credentials: StoredCredentials;
+  homeId: string;
+  serverId: string;
+  serverHttpBaseUrl: string;
+  saved: KeptWorkflowSavedSettingsV1;
+  signal?: AbortSignal;
+}>): Promise<ManagedSessionDefaultsContext> {
+  const { homeId, serverId, serverHttpBaseUrl, credentials, saved, signal } = input;
+  const [{ loadManagedSessionDefaultsContextV1 }, { createCliManagedSessionDefaultsContextLoader }] = await Promise.all([
+    import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
+    import('@/session/creation/cliManagedSessionDefaultsContext'),
+  ]);
+  const sourceId = saved.sharedProjectId ?? saved.accountProjectSourceId;
+  const { context } = await loadManagedSessionDefaultsContextV1({
+    ...(sourceId ? { sourceRef: { serverId: homeId, sourceId } } : {}),
+  }, createCliManagedSessionDefaultsContextLoader({
+    credentials, serverId, serverIdentityId: homeId, serverHttpBaseUrl, signal, retainedWorkflowRequester: true,
+  }));
+  signal?.throwIfAborted();
+  return bindKeptWorkflowPrivateSettings(context, saved.privateSettings);
+}
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
@@ -86,7 +126,7 @@ export function projectWorkflowConversationRoleSelection(origin: WorkflowSession
   }, machineId);
 }
 
-export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDepsV1, 'readAuthorizedSession' | 'isHomeEquivalent'> & Readonly<{
+export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDepsV1, 'readAuthorizedSession' | 'isHomeEquivalent' | 'requesterFixedRead'> & Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl?: string;
   externalActionMachineInstallationId?: string;
@@ -94,9 +134,13 @@ export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDe
 }>;
 
 /** Reads a Session as these credentials may read it, or null. */
-async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>, sessionId: string, signal?: AbortSignal) {
+async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'> & Readonly<{
+  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
+}>, sessionId: string, signal?: AbortSignal) {
   const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/authorizedSession');
-  const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId, ...(signal ? { signal } : {}) });
+  const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId,
+    ...(deps.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: deps.resolveAuthorizationHeaders } : {}),
+    ...(signal ? { signal } : {}) });
   const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
   return deps.serverHttpBaseUrl ? runWithServerHttpBaseUrl(deps.serverHttpBaseUrl, read) : read();
 }
@@ -104,6 +148,21 @@ async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, '
 /** CLI boundary adapter for the shared exact-Machine materialization owner. */
 export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializationHostDeps) {
   return (target: MachineTarget) => createPortableWorkflowMaterializationHostV1({ ...deps,
+    requesterFixedRead: {
+      readSource: async () => {
+        const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
+        return { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan, actions: PLUGIN_MANIFEST.contributes.actions };
+      },
+      readConnectedAccount: async (account, signal) => {
+        const caller = target.caller;
+        const requester = readRequesterAccountActionTransportContext(caller?.externalActionExecutionAuthorization);
+        const accountId = caller ? readAdmittedActionRequesterAccountId(caller) : undefined;
+        if (!accountId) return null;
+        const { readFixedReadConnectedAccount } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+        const reviewed = await readFixedReadConnectedAccount(requester ?? deps, account, accountId, signal);
+        return reviewed && (!requester || await requester.isCurrent()) ? reviewed : null;
+      },
+    },
     readAuthorizedSession: async (sessionId, signal) => {
       const origin = target.originSession;
       if (origin?.observation?.target.sessionId === sessionId) return origin.observation;
@@ -134,6 +193,9 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   serverHttpBaseUrl?: string;
   serverId: string;
   serverIdentityId?: string;
+  externalActionMachineInstallationId?: string;
+  externalActionMachineRequestPrivateKey?: WorkflowMaterializationHostDeps['externalActionMachineRequestPrivateKey'];
+  originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }>;
   machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
   readHostActionContract?: WorkflowMaterializationHostDeps['readHostActionContract'];
   readWorkflowDefinition?: WorkflowMaterializationHostDeps['readWorkflowDefinition'];
@@ -141,6 +203,9 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   const { machineTransport } = input;
   return createLocalFactsMaterializationHost({ credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
     serverId: input.serverId, serverIdentityId: input.serverIdentityId,
+    ...(input.externalActionMachineInstallationId ? { externalActionMachineInstallationId: input.externalActionMachineInstallationId } : {}),
+    ...(input.externalActionMachineRequestPrivateKey ? { externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey } : {}),
+    ...(input.originSession ? { originSession: input.originSession } : {}),
     readWorkflowDefinition: input.readWorkflowDefinition ?? (async () => null),
     ...(input.readHostActionContract ? { readHostActionContract: input.readHostActionContract } : {}),
     callMachineAction: callThisMachine(machineTransport) });
@@ -203,8 +268,6 @@ function readHeldOriginSelection(birth: NonNullable<StoredCredentials['heldWorkf
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { reason: 'profile_unavailable' } });
   }
-  const lent = selectWorkflowStepSignInGrantsV1(birth.signIns, origin.connectedServices);
-  if (!lent.ok) throw createActionExecuteFailureError({ ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent) });
   const roles = readRequesterWorkflowRoleSelectionV1(birth.roles);
   for (const roleId of origin.roleIds) {
     if (!roles || roles.roleSourceInventory.leftOut?.some(entry => entry.roleId === roleId)
@@ -220,13 +283,52 @@ function readHeldOriginSelection(birth: NonNullable<StoredCredentials['heldWorkf
 /** Host facts and the requester's selected launch data, as admitted in the scoped start. */
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
-  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>) {
-  const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
+  & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
+  & Readonly<{ originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }> }>) {
+  const { pressedWorkflowRun, token } = input.credentials;
+  const birth = input.credentials.heldWorkflowRun?.birth ?? pressedWorkflowRun;
+  const installedAccountId = pressedWorkflowRun ? readAccountIdFromToken(token) : null;
   const materialize = createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
+    deferSessionAgentCatalogToStep: pressedWorkflowRun !== undefined && installedAccountId !== null
+      && pressedWorkflowRun.requesterAccountId !== installedAccountId,
     sessionActionPermissionDefaults: birth?.signIns?.managedDefaults?.memberDefaults?.permissionModeByAgentTargetKey,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
+      const origin = input.originSession;
+      if (origin?.observation?.target.sessionId === sessionId) return origin.observation;
+      const caller = origin?.caller;
+      if (caller?.defaultSessionId === sessionId) {
+        const authorization = caller.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionTransportContext(authorization) ?? readRequesterAccountActionContext(authorization);
+        const resolveAuthorizationHeaders = authorization
+          ? (request: Parameters<WorkflowSessionAuthorizationHeaders>[0]) => {
+            const installed = input.externalActionMachineRequestPrivateKey ? null : readInstallationIdentityIfExistsSync();
+            const installationId = input.externalActionMachineInstallationId ?? installed?.installationId;
+            const privateKey = input.externalActionMachineRequestPrivateKey ?? installed?.privateKey;
+            if (!installationId || !privateKey
+              || installationId !== authorization.binding.installationId
+              || authorization.binding.serverIdentityId !== (input.serverIdentityId ?? input.serverId)) return null;
+            return createExternalActionAuthorizedRequestHeaders({
+              authorization,
+              effectActionId: authorization.binding.actionId,
+              target: authorization.binding.target,
+              installationId,
+              method: request.method,
+              path: request.path,
+              ...(request.body === undefined ? {} : { body: request.body }),
+              privateKey,
+            });
+          } : undefined;
+        if (requester) {
+          const authorized = await readWorkflowSession(requester, sessionId, signal);
+          return authorized && await requester.isCurrent() ? authorized : null;
+        }
+        const authorized = await readWorkflowSession({ ...input,
+          ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
+        }, sessionId, signal);
+        return authorized && { target: authorized.target, machineId: authorized.machineId };
+      }
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
       return isSessionNamedByHeldWorkflowStart(input.credentials, sessionId) ? await readWorkflowSession(input, sessionId, signal) : null;
     },
@@ -332,12 +434,10 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
       if (heldRun && resolveHeldRun) return { ...await resolveHeldRun(target), agentStartPolicySnapshot: heldRun.birth.launchFacts };
       const operation = params.savedSecretOperationContext;
       const [
-        { readAccountIdFromToken },
         { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot },
         { createRoleSourceReader },
         { runWithServerHttpBaseUrl },
       ] = await Promise.all([
-        import('@/cloud/decodeJwtPayload'),
         import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
         import('@/session/roles/roleSources'),
         import('@/api/client/serverHttpBaseUrl'),
@@ -369,7 +469,12 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
       const readLaunchProfile = async (profileId: string) => {
         const { readAccountLaunchProfiles } = await import("@/settings/profiles/readProfilesFromAccountSettings");
         launchProfiles ??= readAccountLaunchProfiles(current.settings, params.credentials, target.signal, undefined, operation);
-        const matching = (await launchProfiles).visibleProfiles.filter((candidate) => candidate.id === profileId);
+        const profiles = await launchProfiles;
+        const matching = profiles.visibleProfiles.filter((candidate) => candidate.id === profileId);
+        if (matching.length === 0) {
+          const upgrade = readMissingProfileUpgradeRefusalV1(profileId, profiles.profileCatalog, readSnapshot()?.rawSettings);
+          if (upgrade) throw createActionExecuteFailureError(upgrade);
+        }
         return matching.length === 1 && matching[0]!.enabled !== false ? matching[0]! : null;
       };
       const originRoleSelection = target.roleSelection;

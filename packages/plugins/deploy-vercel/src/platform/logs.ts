@@ -2,8 +2,7 @@ import { vercelRoleSchema } from './selection.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetRoleInputProtocolSchemasV1 as inputs, DeploymentTargetLogsResultV1ProtocolSchema as output,
   PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { vercelEndpoint, vercelRequest } from './operations.js';
+import { vercelEndpoint, vercelRequest, type VercelAccountIo } from './operations.js';
 
 /** Finite JSON snapshot of the exact retained deployment; no provider polling.
  * https://vercel.com/docs/rest-api/deployments/get-deployment-events (v3, 2026-11-07).
@@ -14,7 +13,7 @@ export const buildLogsAction = {
   scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   dangerLevel: 'safe', readOnly: true, returnsContent: 'files', inputSchema: vercelRoleSchema(inputs['logs.build'].jsonSchema), resultSchema: output.jsonSchema,
-  async run(raw: JsonValue, context: PluginAccountActionContext): Promise<ReturnType<typeof output.parse>> {
+  async run(raw: JsonValue, context: VercelAccountIo): Promise<ReturnType<typeof output.parse>> {
     // The Action owner has admitted this exact schema, including receipt custody.
     const input = raw as unknown as ReturnType<typeof inputs['logs.build']['parse']>;
     const fail = (code: string): never => {

@@ -6,7 +6,8 @@ import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import {
-    PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAccountAvailabilityIntentReadAnswerV1, PluginAccountAvailabilityIntentsListAnswerV1,
+    PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, snapshotPluginReleaseFactsV1,
     type PluginAvailabilityIntentReadActionOutputV1,
 } from '@happier-dev/protocol/plugins/availability';
@@ -58,7 +59,7 @@ export function snapshotIntentRead(pluginId: string, response: PluginAvailabilit
 }
 
 export async function readCurrentAccountPluginIntent(input: AccountReadBinding & Readonly<{ pluginId: string; omitDeclarations?: true }>) {
-    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await readAvailability(input,
+    const response = PluginAccountAvailabilityIntentReadAnswerV1.parse(await readAvailability(input,
         PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId,
             ...(input.omitDeclarations ? { omitDeclarations: true } : {}) }));
     return snapshotIntentRead(input.pluginId, response);
@@ -84,7 +85,8 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
             ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
             ...(input.omitUiArchivesWithoutOwnerSeal ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
         });
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(response);
+        const page = PluginAccountAvailabilityIntentsListAnswerV1.parse(response);
+        if (page.nextCursor) throw new Error('plugin_account_execution_invalid_cursor');
         const pageIds = new Set(named);
         if (page.intentReads.some(({ pluginId }) => !pageIds.has(pluginId))
             || page.failedPluginIds.some(pluginId => !pageIds.has(pluginId))) {

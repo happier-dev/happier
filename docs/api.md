@@ -838,13 +838,21 @@ challenge material:
      must resolve to one exact E2EE Account).
    - Response:
      `{ "challengeId", "nonce", "issuedAt", "expiresAt", "audience": { "origin", "serverIdentityId" } }`.
-   - The challenge is valid for 5 minutes, is bound to the canonical server
-     origin and the server identity, and can be redeemed exactly once.
-   - A Home without a configured address says so: `audience.origin` is `null`,
-     never an address taken from the request, Tailscale or saved settings. Only
-     the Account directory needs one: without a canonical URL its challenge, and
-     without a server identity every challenge, returns
-     `503 { "error": "key_challenge_v2_unavailable" }`.
+   - In 0.3 development, the App can send the optional `audienceOrigin` query
+     parameter on Home Account sign-in and on native email unlock. It sends its
+     direct contact origin when that differs from its address anchor or the
+     Home's reported canonical origin. The Home honors it when it exactly
+     matches its explicitly configured public HTTP(S) origin. Absent,
+     malformed, or foreign values keep the canonical audience. Earlier Homes
+     ignore the parameter, and Account Directory sign-in uses the canonical
+     audience.
+   - The challenge is valid for 5 minutes, is bound to the issued origin and
+     server identity, and can be redeemed exactly once.
+   - A Home without a configured address returns `audience.origin: null`.
+     Addresses inferred by Tailscale and request Host headers cannot set the
+     audience. A missing canonical URL makes an Account Directory challenge
+     unavailable. A missing server identity makes every challenge unavailable.
+     Both return `503 { "error": "key_challenge_v2_unavailable" }`.
 
 2. **Sign** — the client builds the canonical signing input from the issued
    facts (domain `happier:key-challenge-proof:v3`, `challengeId`, `nonce`,
@@ -856,7 +864,9 @@ challenge material:
 3. **Redeem** — `POST /v1/auth`
    - Body: `{ "challengeId", "proofSuite", "publicKey", "signature" }` plus the optional
      `contentPublicKey`/`contentPublicKeySig` pair and `expectedAccountId`
-     (base64 strings; the content-key fields are only ever supplied together).
+     (base64 strings; the content-key fields are only ever supplied together,
+     and only beside an `ed25519` proof: a first sign-in registers them, a
+     sign-in proved with `ml-dsa-65` finds them stored).
    - The server rebuilds the expected signing input from the stored challenge,
      verifies the signature, enforces expiry, audience, and expected-account
      correspondence, consumes the challenge atomically, and returns
@@ -865,17 +875,23 @@ challenge material:
      `challenge` of the client's own gets
      `426 { "error": "key_challenge_v2_required" }`.
 
-**Audience trust model.** The server owns the binding: it stores the challenge
-with its own canonical origin and server identity and rebuilds the signing
-input from that stored record, so a client can neither widen nor retarget a
-proof. What a client refuses depends on what it already knows about the Home:
+**Audience trust model.** The server stores its chosen audience and identity
+with the challenge and rebuilds the signing input from that record. On
+redemption the audience must still be the canonical origin or, for a Home
+Account challenge, the explicitly configured public origin. Changing or
+removing the public address invalidates a challenge whose origin is no longer
+configured. What a client refuses depends on what it already knows about the
+Home:
 
 - **First contact** — no completed authentication with that server identity on
   this device — is address-bound: the issued `audience.origin` must equal an
   address the contacted endpoint could not have supplied in band. That anchor is
-  either the address the person selected and this device is contacting, or a
-  canonical URL that arrived out of band with a scanned or pasted Home
-  descriptor; a canonical URL read back from profile state is not one. At first
+  either the address the person selected and this device is contacting directly
+  (never a carrier or a substituted native tunnel), or a canonical URL that
+  arrived out of band with a scanned or pasted Home descriptor; a canonical URL
+  read back from profile state is not one. A directly contacted address is safe
+  because the proof signs that address, so a forwarder elsewhere cannot redeem it.
+  At first
   contact the server identity is itself learned through that endpoint, so an
   endpoint that proxies the real Home's `/v1/features` and `/v1/auth/challenge`
   could otherwise collect a signed proof and redeem it at the real Home. A
@@ -899,9 +915,11 @@ proof. What a client refuses depends on what it already knows about the Home:
   feature answer reports `capabilities.server.canonicalServerUrl`. Home sign-in
   invariant I1 uses the deployment’s canonical URL, then its public URL, then the
   first eligible public HTTPS URL an administrator saves under Administration > Reach.
-  The Home stores that URL once with the settings revision. Later ingress changes,
-  addresses inferred by the hosting computer, and addresses saved in a client
-  profile cannot move the sign-in audience. Startup keeps a previously saved eligible
+  The Home stores that URL once with the settings revision. Later ingress
+  changes leave the canonical origin fixed. The App can request the current
+  configured public origin on a Home Account challenge as described above.
+  Inferred addresses and client profile changes cannot set either origin.
+  Startup keeps a previously saved eligible
   Reach address when no deployment override exists. An existing Account token
   remains valid. A challenge opened before the address was fixed needs a new attempt.
   With no sign-in address, a dishonest Home could pass on a sign-in while it happens.
@@ -1045,7 +1063,7 @@ refuse authentication as `invalid_token`; they never imply full access.
 `evaluateApiTokenGrantV1` applies at HTTP, socket-event
 and declared RPC admission, and again in the daemon executor. Approval and
 permission decisions use `approve` plus target membership, without requiring
-the approved Action itself. Tokens may decide their own requests. Conversational
+the approved Action itself. Conversational
 `session.user_action.answer` instead uses the Action allowlist. Its exact id is
 admitted independently, and Send also implies answering; answer-only authority
 never grants `session.message.send`.
@@ -1870,8 +1888,8 @@ explicit private-page demand through `POST /v3/automations/query` with
 and keyset ordering, with full strict definition details instead of summaries.
 It retains authenticated present-user admission, Account ownership and
 Account-mode content validation. Ordinary GET and POST lists omit private
-recipes and trigger envelopes. Trigger census and startup backfill readers
-consume private pages directly instead of fetching each listed row separately.
+recipes and trigger envelopes. Trigger census readers consume private pages
+directly instead of fetching each listed row separately.
 Structured selections use the same query owner through authenticated,
 present-user `POST /v3/automations/query`. A `{ proposedSchedule }` request previews a
 schedule without saving it. The ready result includes `nextRunAt`; with
@@ -1880,26 +1898,22 @@ instants, including the first. A one-time schedule has one instant. Clients usin
 the query option accept a response with only `nextRunAt` from older servers.
 A managed-target request carries
 `{ managedTarget: { homeId, managedId } }`. It selects only Account-owned,
-non-deleted definitions for that exact relationship. The temporary
+non-deleted definitions for that exact relationship. The
 `includeUnindexedManagedTargets: true` option also admits rows whose relationship
-is unknown, so the current client can apply the existing private recognizer
-during backfill. `managedTargetUnindexed: true` selects only unknown rows for
-the one-shot authenticated client startup migration. These selectors cannot be
-combined with Workflow, Session or Account-inline scope selectors.
-The structured POST is read-only and shares the GET list handler; migration
-writes use the separate recipe-only PATCH CAS. UI startup reuses its existing
-feature-admitted list response, skips a complete all-known page, and issues the
-unknown selector only when that page is incomplete or contains an unknown row.
+is unknown, so the current client can verify the relationship from the private
+recipe. `managedTargetUnindexed: true` selects only unknown rows. These selectors
+cannot be combined with Workflow, Session or Account-inline scope selectors.
+The structured POST is read-only and shares the GET list handler. The App reads
+the catalog on demand and performs no additional startup repair queries.
 
 List/detail `managedTarget` is optional and nullable: omitted means unknown,
 `null` means indexed and unrelated, and an id pair identifies a candidate.
 Current writers derive the outer recipe field while sealing the private
 Workflow; create/update/reconcile persist it through the existing definition CAS.
 Older writers that omit it retain the relationship ids but leave its index
-unknown. A current authorised client backfills readable recipes automatically,
-without an operator step or read-driven write. The strict structured query
-requires a matching development Home; unsupported requests remain unavailable
-and never fall back to an unrestricted list. See
+unknown. A current seal restores the index during an authorised edit. The strict
+structured query requires a matching development Home. Unsupported requests
+remain unavailable and never fall back to an unrestricted list. See
 [the encryption boundary](encryption-machines.md#automation-managed-target-relationship-03-development).
 
 ### Sessions
@@ -2594,7 +2608,8 @@ invalidation. A routing mute does not Unfollow, delete source work or remove Wor
 All four attention adapters consume `resolveAttentionDeliveryPolicyDecision`. Its Follow input
 uses the same preset/Custom event policy for people and Session receivers: Important completion
 is quiet, a continue-mode question is quiet under Important, and manager-handled questions stay
-visible but quiet for the person. Generic Inbox `update` and `mention` items are quiet by default;
+visible but quiet for the person. An approval that a person answers notifies the person under Important
+and reaches a Session receiver at its next turn; Everything or a Custom `interrupt` wakes the Session. Generic Inbox `update` and `mention` items are quiet by default;
 source-owned host usage/resource alerts retain their existing configured alert policy. These
 development contracts do not establish availability of the later Follow-sheet or Inbox visual
 composition.
@@ -3111,7 +3126,7 @@ establish completed review/consent, Session materialization, or Runner runtime
 support. Their implementation lives in `apps/server/sources/app/ephemeralRunner`.
 
 `PUT .../:activationId/endpoint/facts` publishes a folder selection signed by
-both the activation key and the winning installation key. It accepts explicit
+the installation named in the stored claim. It accepts explicit
 Plain content for Plain Accounts and a sealed box for E2EE Accounts, bound to
 the creator recipient captured at activation. Exact retries are idempotent;
 the claimed endpoint can correct facts before consent. The eventual review
@@ -3261,19 +3276,21 @@ from 1 to 100. Update omission preserves each limit and `null` clears it. Opt in
 these fields on list, get, create or update with
 `Accept: application/json; happier-pool-load-limits=1`. An opted-in definition
 list includes `loadLimitsSupported: true`, even when empty.
-For a Session start from the App, fresh CPU or free-memory readings above or below
-the respective limit make another computer preferable through the existing Guard
-busy hint. The App sends only computer IDs. Missing, stale or failed readings give
-no load hint. If all computers are busy, the usual placement applies. Keep ready
-still counts those computers. Schedules and Workflows running without the App
-do not use these live limits.
+For a Session start, the Machine evaluates its last two minutes of CPU and
+available memory. Each Pool limit overrides its corresponding Machine limit,
+whose defaults are 90% busy and 10% free. The Home receives only the decision
+and retains a full result for that Pool and its limits until the Machine reports
+room. A missing reading leaves a remembered result in place. A Machine with no
+remembered result remains eligible. Keep ready still counts full Machines.
 
-Resolve accepts `{ poolId, requestKey }`. For a Session it goes tier by tier: an own
-Machine that is available, then a computer started from a preset that has room, then
-a stopped one that can wake, then a new one. Among equals it prefers the repository
-(below), then the fewest active Sessions, or the most with `fill_first`, then a
-deterministic hash of `[requestKey, machineId]`. Own Machines have no Session limit.
-A Session that is placed but not active yet isn't counted.
+Resolve accepts `{ poolId, requestKey, startOrigin }`. Use `startOrigin: 'press'`
+for a person starting work and `startOrigin: 'automatic'` for automatic
+placement. For Sessions, the usual tiers are an available own Machine, an acquired
+Machine with room, a stopped Machine that can wake, and acquisition from a
+preset. Among equals, placement prefers the repository (below), then the fewest
+active Sessions, or the most with `fill_first`, then a deterministic hash of
+`[requestKey, machineId]`. Own Machines have no Session target. The Session
+census counts active Sessions.
 
 Use `purpose: 'workflow'`, `'run'` or `'review'` for a manual start. The
 same placement owner limits the existing candidates to Machines where the
@@ -3282,6 +3299,11 @@ candidate. Team Pool membership alone supplies no Machine grant. With no eligibl
 candidate, the Pool returns `reason: 'no_available_machine'`. A custodian can still
 start a Workflow from their
 own Pool's eligible preset.
+
+For fresh Workflow step Sessions, Resolve also accepts an optional
+`allowedMachineIds` with `purpose: 'workflow'`. The Home intersects that
+list with eligible Pool members. When present, Resolve considers existing
+connected members only and cannot choose a new computer from a preset.
 
 When a new computer is needed the result is `{ kind: 'start_preset', preset:
 { homeId, id, revision } }`. Resolve starts nothing: the caller creates the Session
@@ -3293,10 +3315,19 @@ Pool target, the Home asks the same resolver at each admission, for the Automati
 own Account only: an existing computer becomes the Run's Machine, a new one is
 acquired for the Run with `poolId`, and a refusal is recorded as a failed Run with its
 code. On an encrypted Account it never offers a new computer, because nobody is there
-to hand it the Account's keys. When every computer is full and no other may start, Resolve returns the least
-busy one with `overfull: true`; with none running it returns `maximum_reached`, or
-`no_available_machine` with `code: 'preset_limit_reached'` when the preset's own
-limit is what is full.
+to hand it the Account's keys. A press can return the least busy running Machine
+with `overfull: true`. Automatic placement first considers eligible members
+with room and an authorized preset acquisition. When capacity is the obstacle,
+the result is `waiting_for_capacity`, with eligible Machine IDs and a
+`machine_busy` or `session_target_reached` reason for each blocker. Existing
+availability and preset-limit refusals still return their typed reasons.
+
+An automatic selection carries `poolWorkerStart` to the receiving daemon. The
+daemon uses the Pool's sampled pressure policy and counts Sessions and Runs
+together while those workers are starting. The count can reach a rented
+Machine's `sessionsPerMachine` target before the next pressure sample. A Machine
+without a Session target still uses the sampled pressure policy. A receiving
+daemon can return the same typed capacity wait, and the caller can select again.
 
 Success returns the exact
 `machineId` and selected tier. The caller binds the captured Home `serverId` to
@@ -3489,6 +3520,11 @@ Artifact bytes and grants. See the
 [Source storage disclosure](encryption-account.md#project-source-metadata-03-development).
 
 ### Artifacts
+- In 0.3 development, `GET /v1/artifacts/:id/design-builds/summaries` returns the
+  accessible Design's saved Build numbers, creation times, and stored byte counts.
+  The canvas picks a Build from this list and requests its manifest and visible
+  pictures when opened. The summary uses the same access and byte accounting as
+  the full inventory. It is available for plaintext and encrypted Designs.
 - In 0.3 development, `GET /v1/artifacts/:id/revisions/:bodyVersion`
   reads one retained body through the same Artifact access and encryption
   projection as the revision inventory. A missing revision and an inaccessible
@@ -3749,6 +3785,7 @@ exposure or its audit/lifetime policy.
 - `POST /v1/public-shares` takes `{subject:{kind:'session'|'artifact',id},lookupId,keyDerivation:'fragment_v1',encryptedDataKey?,expiresAt?,maxUses?,isConsentRequired?,networkOff?}`.
 - `GET /v1/public-shares?subjectKind=...&subjectId=...` lists the authorized subject's safe publication settings. In 0.3 development, signed-in clients can repeat `subjectId` with `subjectKind=artifact`. The list omits missing and inaccessible Artifacts.
 - In 0.3 development, `GET /v1/account-directory/design-preview-publications/:artifactId` accepts repeated `additionalArtifactId` parameters for publication summaries. It returns the first accessible publication in request order, starting with the path ID, or 404 when none is accessible. The batch cannot request revision bodies.
+- In 0.3 development, send `expiresAt` and `maxUses` to `PATCH /v1/public-shares/:shareId` with the Artifact ID. For a Session, send `{updateSettings:{expiresAt?,maxUses?}}` to `POST /v1/sessions/:sessionId/public-share`. Both edit the existing publication at the same address and preserve the opening count. Omit a field to keep its value or pass `null` to clear it.
 - `DELETE /v1/public-shares/:shareId` revokes the publication.
 - `GET /v1/public-shares/:shareId/access-log` returns owner-authorized visit records.
 - `GET /v1/public-shares/:lookupId/content` reads admitted stored content without Account credentials on the publication's isolated origin. Consent and Session pagination use the existing publication-use/access-grant policy.

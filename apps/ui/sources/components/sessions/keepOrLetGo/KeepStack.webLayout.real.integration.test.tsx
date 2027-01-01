@@ -95,6 +95,46 @@ async function measureListAt(width: number) {
   }
 }
 
+async function measureDecisionsAt(width: number) {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <View testID="sheet-body" style={{ width }}>
+        <KeepStack
+          items={ITEMS.map((item) => ({ ...item, keepLabel: 'Keep for another 30 days' }))}
+          onKeep={async () => ({ ok: true })}
+          onComplete={() => {}}
+        />
+      </View>,
+    ),
+  );
+  try {
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 1000, height: 900 },
+      settle: (replay) => act(replay),
+    });
+    return { letGo: layout.rect('keep-stack-let-go'), keep: layout.rect('keep-stack-keep') };
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+}
+
+it('stacks Let go above Keep on a phone sheet, each across its whole width (lab lhKeep)', async () => {
+  const { letGo, keep } = await measureDecisionsAt(326);
+  expect(keep.top).toBeGreaterThanOrEqual(letGo.bottom);
+  expect(letGo.width).toBeGreaterThan(300);
+  expect(keep.width).toBeCloseTo(letGo.width, 0);
+});
+
+it('keeps Let go and Keep side by side on a desktop sheet', async () => {
+  const { letGo, keep } = await measureDecisionsAt(528);
+  expect(keep.left).toBeGreaterThanOrEqual(letGo.right);
+  expect(keep.top).toBeCloseTo(letGo.top, 0);
+});
+
 // The sheet is `md` (560 px, list 528) on a desktop. On a 390 px phone its list is 286 px wide, and Open with
 // Keep beside the text left the text ~45 px (QA-8).
 it('moves the row actions beneath the text on a phone sheet so titles and the local-copy line read whole', async () => {

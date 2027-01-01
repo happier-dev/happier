@@ -87,10 +87,10 @@ function responseMatchesRequestedCoordinate(input: Readonly<{
         && input.response.facts.ref.version === input.request.release.version;
 }
 
-function isExactReleaseNotFoundResponse(value: unknown): boolean {
+function isReleaseNotFoundResponse(value: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const record = value as Readonly<Record<string, unknown>>;
-    return Object.keys(record).length === 1 && record.error === 'plugin_release_not_found';
+    return record.error === 'plugin_release_not_found';
 }
 
 /**
@@ -192,7 +192,7 @@ export function createActivePluginAccountReleaseReader(
                 }
 
                 if (!response.ok) {
-                    return response.status === 404 && isExactReleaseNotFoundResponse(raw)
+                    return response.status === 404 && isReleaseNotFoundResponse(raw)
                         ? Object.freeze({ kind: 'notFound' as const })
                         : unavailable('transport_unavailable');
                 }

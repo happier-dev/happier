@@ -52,6 +52,7 @@ import { ContributorsPage } from './pages/ContributorsPage';
 import { TerminalPage } from './pages/TerminalPage';
 import { UsageLimitsPage } from './pages/UsageLimitsPage';
 import { VsRemoteControlPage } from './pages/VsRemoteControlPage';
+import { StudiesPage } from './pages/StudiesPage';
 import { WhyPage } from './pages/WhyPage';
 import { CommunityPage } from './pages/CommunityPage';
 import { preloadTagsFor } from './components/Picture';
@@ -652,6 +653,20 @@ const WHY: Route = {
     render: () => <WhyPage />,
 };
 
+const STUDIES: Route = {
+    path: '/studies',
+    locales: ['en'],
+    title: 'Studies on AI agents: what was tried, and what came out',
+    description:
+        'One agent or many, a lead or equals, ask or guess? What studies found, with how many agents, who found the opposite, and what you can choose in Happier.',
+    ogTitle: 'What works with AI agents. And what doesn’t.',
+    ogDescription: 'The experiments played again in pictures: how many agents took part, what came out, and who found the opposite.',
+    ogImage: '/images/og-studies.png',
+    ogImageAlt: 'What works with AI agents, and what doesn’t: a swan cut from a hedge, a walk with ten dogs, a crocodile in the post and a cat that was fed five times.',
+    jsonLd: [webPage('/studies', 'webpage', 'Studies on AI agents')],
+    render: () => <StudiesPage />,
+};
+
 const COMMUNITY: Route = {
     path: '/community',
     locales: ['en'],
@@ -994,6 +1009,7 @@ const TOOL_ROUTES: ReadonlyArray<Route> = [
 export const ROUTES: ReadonlyArray<Route> = [
     HOME,
     WHY,
+    STUDIES,
     COMMUNITY,
     FEATURES_HUB,
     INTEGRATIONS,

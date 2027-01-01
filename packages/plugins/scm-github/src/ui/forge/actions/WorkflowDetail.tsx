@@ -33,6 +33,7 @@ import type {
 import { useGithubRunsCollectionV1 } from './runsCollectionModel.js';
 import { GITHUB_ACTIONS_RUNS_PAGE_SIZE_V1 } from './runGroups.js';
 import type { GithubLocalRunOpenV1 } from './localRun.js';
+import { GithubLocalRunButton } from './LocalRunButton.js';
 
 type Translate = (
   key: string,
@@ -173,9 +174,9 @@ export function GithubWorkflowDetail({
               onPress={() => setRunning(true)} />
           ) : null}
           {localRun === null ? null : (
-            <Button variant="secondary"
+            <GithubLocalRunButton open={localRun}
               title={translate('plugins.github.actions.runLocally', 'Run locally')}
-              onPress={() => localRun(workflow.path === undefined ? {} : { workflowPath: workflow.path })} />
+              facts={workflow.path === undefined ? {} : { workflowPath: workflow.path }} />
           )}
         </Row>
       )}

@@ -1,6 +1,6 @@
 import type { ProjectSourceMoveContinuityFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -79,6 +79,10 @@ export function presentProjectSourceIssue(
       };
     case 'source_invalid':
       return { title: t('projects.sources.addressInvalid'), tone: 'warning' };
+    case 'setting_declaration_unavailable':
+    case 'setting_target_mismatch':
+    case 'invalid_setting_value':
+      return { title: failedTitle, description: resolveActionExecutionErrorMessage({ code: issue }, failedTitle, { closedCodesOnly: true }), tone: 'warning' };
     case 'source_conflict':
       return null;
     default:

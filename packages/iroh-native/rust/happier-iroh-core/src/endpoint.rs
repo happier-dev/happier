@@ -923,19 +923,8 @@ async fn dispatch_handshake(
         // completes.
         let incoming_addr = accepting.remote_addr();
         // Inspect the negotiated ALPN exactly once.
-        let negotiated = match accepting.alpn().await {
-            Ok(negotiated) => negotiated,
-            Err(iroh::endpoint::AlpnError::ConnectionError { source, .. }) => {
-                // Remove this diagnostic when https://github.com/n0-computer/noq/issues/892 ships a fix.
-                if matches!(
-                    IrohError::from(iroh::endpoint::ConnectingError::from(source)),
-                    IrohError::UnsupportedAlpn
-                ) {
-                    eprintln!("[happier-iroh] TLS refused an incompatible ALPN; the peer may report a handshake timeout");
-                }
-                return;
-            }
-            Err(_) => return,
+        let Ok(negotiated) = accepting.alpn().await else {
+            return;
         };
         let Ok(alpn) = IrohAlpn::parse(&negotiated) else {
             // Unknown ALPN: dropped here, which rejects the connection before

@@ -127,6 +127,7 @@ describe('usageWorkPresentation O(N) cost contracts & parity', () => {
 
   it('indexes branch evidence in O(E) instead of O(E_o * E_b) nested .some() and skips breakdown reads in summarizeUsageWork', () => {
     const evidenceCount = 200;
+    let branchDetailReads = 0;
     let branchCommitShaReads = 0;
     let breakdownEntryReads = 0;
 
@@ -222,7 +223,7 @@ describe('usageWorkPresentation O(N) cost contracts & parity', () => {
         contributionId: contribution.id,
         reason: 'allocated',
         branch: { key: branchKey, repositoryKey: 'repo-1', branch: branchObj },
-        evidence: branchEvidence,
+        get evidence() { branchDetailReads++; return branchEvidence; },
       }],
       outcomes: [{ ...outcome, contributionIds: [contribution.id] }],
       branches: [{ key: branchKey, repositoryKey: 'repo-1', branch: branchObj, contributionIds: [contribution.id] }],
@@ -239,6 +240,7 @@ describe('usageWorkPresentation O(N) cost contracts & parity', () => {
     // Old nested `.some()` runs 200 * 200 = 40,000 commitSha reads per groupBranches call (80,000 total).
     // Indexed Set reads each branch evidence item once per groupBranches call (~800 total including commits set).
     expect(branchCommitShaReads).toBeLessThan(2_000);
+    expect(branchDetailReads).toBe(1);
     // Streaming partition accumulator with empty observedCost skips breakdown entry folding entirely.
     expect(breakdownEntryReads).toBe(0);
   });

@@ -3,7 +3,7 @@ import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, ty
 import { createEmptyUsageTokens } from './usageAggregation.js';
 import { projectUsageAnalyticsSummary } from './usageSummary.js';
 import { projectUsageWorkIntervals } from './usageWorkIntervals.js';
-import { projectUsageAgentAccountingCalendar,
+import { projectUsageAgentAccountingCalendar, projectUsageAgentAccountingCalendarSteps,
     projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
 
 describe('measured calendar accounting', () => {
@@ -34,6 +34,51 @@ describe('measured calendar accounting', () => {
         expect(result.periodSummary.totals).toMatchObject({ tokens: 8, tokensFromParts: true, sessions: 1, eventCount: 2 });
         expect(result.hourOfDayBuckets[0]?.totals).toMatchObject({ tokens: 8, sessions: 1 });
         expect(measurements).toBe(contributions.length);
+    });
+
+    it('yields while admitting rows to the calendar before it constructs buckets', () => {
+        const tokens = { ...createEmptyUsageTokens(), total: 3 };
+        const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+        let observed = 0;
+        const contributions: UsageAnalyticsContribution[] = Array.from({ length: 16 }, (_, index) => ({
+            id: 'row-' + index, observedAtMs: 100 + index, agentId: 'codex', sessionId: 'session', turnId: null,
+            modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime', cost, eventCount: 1,
+            get tokens() { observed++; return tokens; },
+        }));
+        const accounting = { v: 1 as const, contributions, totals: { tokens, cost, eventCount: 16 } };
+        const input = { accounting, period: { startMs: 0, endMs: 3_600_000 }, timeZoneOffsetMinutes: 0 };
+        const steps = projectUsageAgentAccountingCalendarSteps(input, () => observed > 0 && observed % 4 === 0);
+        const first = steps.next();
+        expect(first.done).toBe(false);
+        expect(observed).toBe(4);
+        let next = first;
+        while (!next.done) next = steps.next();
+        expect(next.value).toEqual(projectUsageAgentAccountingCalendar(input));
+        expect(next.value.projection.periodSummary.totals.tokens).toBe(48);
+    });
+
+    it('yields while selecting calendar cost bases', () => {
+        const tokens = { ...createEmptyUsageTokens(), total: 3 };
+        const observed = new Set<number>();
+        const contributions: UsageAnalyticsContribution[] = Array.from({ length: 16 }, (_, index) => ({
+            id: 'row-' + index, observedAtMs: 100 + index, agentId: 'codex', sessionId: 'session', turnId: null,
+            modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime', tokens, eventCount: 1,
+            cost: { get reportedUsd() { observed.add(index); return 0.125; }, estimatedUsd: null, currency: 'USD' },
+        }));
+        const cost = { reportedUsd: 2, estimatedUsd: null, currency: 'USD' };
+        const accounting = { v: 1 as const, contributions, totals: { tokens, cost, eventCount: 16 } };
+        const input = { accounting, period: { startMs: 0, endMs: 3_600_000 }, timeZoneOffsetMinutes: 0, costMode: 'reported' as const };
+        let last = 0;
+        const steps = projectUsageAgentAccountingCalendarSteps(input, () => {
+            if (observed.size - last < 4) return false;
+            last = observed.size;
+            return true;
+        });
+        let next = steps.next();
+        expect(next.done).toBe(false);
+        expect(observed.size).toBe(4);
+        while (!next.done) next = steps.next();
+        expect(next.value).toEqual(projectUsageAgentAccountingCalendar(input));
     });
 
     it('counts account usage on the calendar when only Session-turn evidence is delivered', () => {

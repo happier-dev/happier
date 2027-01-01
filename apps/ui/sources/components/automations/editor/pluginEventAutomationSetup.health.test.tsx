@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
@@ -35,7 +35,6 @@ import { changeTextTestInstance, expandDisclosureAsync, pressTestInstanceAsync, 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary,
@@ -242,7 +241,7 @@ it.each([
                     const attached = automations.creates.flatMap(created => created.triggers.flatMap(({ triggerId, trigger }) => {
                         if (trigger.kind !== 'pluginEvent') return [];
                         const key = 'triggerDefinitionEnvelope' in trigger ? trigger.subjectKey
-                            : trigger.subject ? automationSubjectKeyV1(trigger.subject) : undefined;
+                            : 'subject' in trigger && trigger.subject ? automationSubjectKeyV1(trigger.subject) : undefined;
                         return key !== wanted ? [] : [{
                             automationId: created.automationId, triggerId, workflowDefinitionId: created.workflowDefinitionId,
                             revision: 0, enabled: created.enabled && trigger.enabled, relation: 'direct',
@@ -803,7 +802,7 @@ it.each([
             const detail = { ...stored, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(stored), builtInUrls: null,
                 memberVersions: {}, secretRevisions: [] };
             screen = await renderScreen(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                definitionDocument={{ changed: false, document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {} }}
+                definitionDocument={{ changed: false, document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {}, readDraft: () => null }}
                 lifetime={accountLifetime} demand={{ mounted: false, visible: false, focused: false }}
                 machineName={id => id} environmentTitle={() => null}
                 editing={{ actions: createDeploymentActions(accountLifetime, 'source-production'), serverId: connection.serverId,
@@ -1940,16 +1939,16 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         const activeAt = Date.now();
         const watchers = connection.watcherMachines.map(row => createHydratedPlainMachineFixture({
             id: row.id, accountId, machine: {
-                active: true, activeAt, installationId, installationPublicKey: row.installationPublicKey, presenceProtocolVersion: 1,
+                active: true, activeAt, installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey, presenceProtocolVersion: 1,
             },
         }));
         await publishMachineInventoryForTest(lifetime.scope, watchers);
         // Pin both installed watchers in the saved Environment. These cases exercise saving
         // and reopening the trigger; savedHealthWatcherPinRecovery covers writing a new pin.
         const savedHealthWatcherPins = watchers.map(watcher => {
-            const key = readMachineInstallationPublicKey(watcher.installationPublicKey);
+            const key = watcher.installationMlDsa65PublicKey;
             if (!key) throw new Error('Expected the served watcher installation key');
-            return { machineId: watcher.id, installationId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(key) };
+            return { machineId: watcher.id, installationId, ...machineMetadataKeysFixture(key) };
         });
         const { content } = createDeploymentEnvironmentDetailV1({ environment });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -2344,7 +2343,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
                 const detail = { ...stored, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
                 try {
                     await screen.update(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                        definitionDocument={{ document: '', changed: false, change: () => {} }}
+                        definitionDocument={{ document: '', changed: false, change: () => {}, readDraft: () => null }}
                         lifetime={lifetime} demand={{ mounted: true, visible: true, focused: true }}
                         machineName={id => id} environmentTitle={() => null} /></ItemList>);
                     const testId = 'project-deployments.environment.settings.checks-alerts.saved.http-2';

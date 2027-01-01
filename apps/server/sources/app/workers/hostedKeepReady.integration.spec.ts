@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
@@ -68,7 +68,7 @@ describe('a Machine Pool that keeps computers ready', () => {
             const quietSince = new Date(Date.now() - 5 * QUIET_MS);
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner, installationId: randomUUID(),
                 active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: quietSince,
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'cloud', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/cloud', happyHomeDir: '/home/cloud/.happier' }),
                 dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
             await db.managedMachine.update({ where: { id: started.body.machine.id }, data: { enrolledMachineId: machine.id,

@@ -71,13 +71,40 @@ export function projectPresetEditorSetup(draft: Readonly<Partial<Pick<NewSession
     };
     return projectLaunchProfileAuthoringPreferencesV1({
         executionTarget: draft.executionTarget,
-        directoryIntent: draft.directoryKind === 'managed' ? { kind: 'managed' }
+        directoryIntent: draft.directoryKind ? { kind: draft.directoryKind }
             : draft.selectedPath ? { kind: 'path', path: draft.selectedPath } : undefined,
         checkoutCreationDraft: draft.checkoutCreationDraft,
         managedCreationSelection: draft.managedMachineSelection?.selection ?? draft.managedMachineAcquisition?.selection,
         editor: { baseline, authoredSetup, authoredPlacement: draft.placementExplicit, authoredCheckout: Boolean(draft.checkoutCreationDraft)
             || draft.checkoutCreationDraft === null && baseline?.checkout === 'create_worktree' },
     });
+}
+
+/** A start as an unsaved Preset: what belongs to its computer, folder and keys stays with it. */
+export function projectStartPresetEditorSetup(start: Readonly<{
+    agentTarget: Parameters<typeof buildBackendTargetKeyV2>[0];
+    modelSelection: SessionSetupBodyV1['preferredModelSelection'];
+    configuration: SessionSetupBodyV1['configuration'];
+    placement: SessionSetupBodyV1['placement'];
+    permissionMode?: LaunchProfileEditorSetupV1['defaultPermissionModeByTargetKey'][string];
+    approvalProfileId?: LaunchProfileEditorSetupV1['approvalProfileId'];
+    newWorktree: boolean;
+}>): Readonly<{ setup: LaunchProfileEditorSetupV1; removed: readonly PortableStartOmissionV1[] }> {
+    const key = buildBackendTargetKeyV2(start.agentTarget);
+    const { setup, removed } = projectPortableSessionSetupV1<SessionSetupBodyV1>({
+        preferredModelSelection: start.modelSelection,
+        configuration: start.configuration,
+        placement: start.placement,
+        defaultPermissionModeByTargetKey: {},
+        defaultPersistenceModeByTargetKey: {},
+    });
+    return { removed, setup: {
+        ...setup,
+        preferredAgentTargetKey: key,
+        ...(start.permissionMode ? { defaultPermissionModeByTargetKey: { [key]: start.permissionMode } } : {}),
+        ...(start.approvalProfileId === undefined ? {} : { approvalProfileId: start.approvalProfileId }),
+        ...(start.newWorktree ? { checkout: 'create_worktree' } : {}),
+    } };
 }
 
 export type SessionStartPresetEditorSetup =
@@ -90,21 +117,15 @@ export function projectSessionStartPresetEditorSetup(session: Session | null, se
     const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
     if (!recipe) return { status: 'unavailable', reason: 'session-start-unavailable' };
 
-    const key = buildBackendTargetKeyV2(recipe.agentTarget);
     const permissionMode = recipe.requestedPermissionMode && parseSessionPermissionModeAlias(recipe.requestedPermissionMode);
     const { directory, machineId } = recipe.execution;
-    const { setup, removed } = projectPortableSessionSetupV1<SessionSetupBodyV1>({
-        preferredModelSelection: recipe.modelSelection,
+    return { status: 'ready', ...projectStartPresetEditorSetup({
+        agentTarget: recipe.agentTarget,
+        modelSelection: recipe.modelSelection,
         configuration: recipe.configuration,
         placement: { fixed: { serverId, machineId }, directoryIntent: directory },
-        defaultPermissionModeByTargetKey: {},
-        defaultPersistenceModeByTargetKey: {},
-    });
-    return { status: 'ready', removed, setup: {
-        ...setup,
-        preferredAgentTargetKey: key,
-        ...(permissionMode ? { defaultPermissionModeByTargetKey: { [key]: permissionMode } } : {}),
-        ...(recipe.approvalProfileTeamOrGroupDerived ? {} : { approvalProfileId: recipe.approvalProfileId }),
-        ...(recipe.checkout ? { checkout: 'create_worktree' } : {}),
-    } };
+        permissionMode: permissionMode || undefined,
+        approvalProfileId: recipe.approvalProfileTeamOrGroupDerived ? undefined : recipe.approvalProfileId,
+        newWorktree: Boolean(recipe.checkout),
+    }) };
 }

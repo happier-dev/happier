@@ -7,17 +7,20 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 type WorkspaceFileDetailsModuleFactory = () => unknown | Promise<unknown>;
 
+type WorkspaceFileDetailsTranslate = (typeof import('@/text'))['t'];
+
 type InstallWorkspaceFileDetailsCommonModuleMocksOptions = Readonly<{
     modal?: WorkspaceFileDetailsModuleFactory;
     reactNative?: WorkspaceFileDetailsModuleFactory;
-    text?: WorkspaceFileDetailsModuleFactory;
+    /** Words in place of the keys, e.g. the App's own `t`. */
+    translate?: WorkspaceFileDetailsTranslate;
 }>;
 
 const workspaceFileDetailsModuleState = vi.hoisted(() => ({
     options: {
         modal: undefined as WorkspaceFileDetailsModuleFactory | undefined,
         reactNative: undefined as WorkspaceFileDetailsModuleFactory | undefined,
-        text: undefined as WorkspaceFileDetailsModuleFactory | undefined,
+        translate: undefined as WorkspaceFileDetailsTranslate | undefined,
     },
 }));
 
@@ -67,6 +70,25 @@ export async function answerWorkspaceFileDetailsAccountActions(
     }
 }
 
+export function workspaceFileDetailsApprovalHome(serverId: string) {
+    return {
+        installRequester: async (id: string, machineId: string) => {
+            // Imported at the top, the store would load '@/modal' before a test chooses the real one.
+            const [{ installSessionActionFixture }, { storage }] = await Promise.all([
+                import('@/dev/testkit/harness/sessionActionRpcBoundary'), import('@/sync/domains/state/storage'),
+            ]);
+            return installSessionActionFixture({
+                homes: workspaceFileDetailsHomes, storage, serverId, session: {
+                    id, metadata: { path: '/repo', host: 'tester.local', homeDir: '/Users/tester', machineId },
+                },
+            });
+        },
+        artifacts: workspaceFileDetailsHomes.artifacts(serverId),
+        require: (actionId: string, surface: 'agent' | 'ui') =>
+            workspaceFileDetailsHomes.requireActionApproval(serverId, actionId, surface),
+    };
+}
+
 export async function prepareWorkspaceFileDetailsActionBoundary(machineId = 'm1', accountId = 'account-a'): Promise<string> {
     await workspaceFileDetailsHomes.reset();
     await loadSyncSingletonForTests();
@@ -101,13 +123,14 @@ vi.mock('react-native', async () => {
 });
 
 vi.mock('@/text', async () => {
-    const activeOptions = workspaceFileDetailsModuleState.options;
-    if (activeOptions.text) {
-        return await activeOptions.text();
-    }
-
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    // Asked at each call: this file's own imports load the module before a test chooses its options.
+    return createTextModuleMock({
+        translate: (...args) => {
+            const { translate } = workspaceFileDetailsModuleState.options;
+            return translate ? Reflect.apply(translate, undefined, args) : args[0];
+        },
+    });
 });
 
 vi.mock('@/modal', async () => {
@@ -126,6 +149,6 @@ export function installWorkspaceFileDetailsCommonModuleMocks(
     workspaceFileDetailsModuleState.options = {
         modal: options.modal,
         reactNative: options.reactNative,
-        text: options.text,
+        translate: options.translate,
     };
 }

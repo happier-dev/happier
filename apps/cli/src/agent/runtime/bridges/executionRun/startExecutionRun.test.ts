@@ -1365,13 +1365,13 @@ describe('startExecutionRun', () => {
   });
 
   it.each([
-    ['review', 'bounded', undefined, true],
-    ['plan', 'bounded', undefined, true],
-    ['delegate', 'bounded', undefined, true],
-    ['agent', 'long_lived', undefined, false],
-    ['delegate', 'long_lived', undefined, false],
-    ['review', 'bounded', false, false],
-    ['agent', 'long_lived', true, true],
+    ['review', 'bounded', undefined, true, undefined],
+    ['plan', 'bounded', undefined, true, undefined],
+    ['delegate', 'bounded', undefined, true, undefined],
+    ['agent', 'long_lived', undefined, false, undefined],
+    ['delegate', 'long_lived', undefined, false, undefined],
+    ['review', 'bounded', false, false, undefined],
+    ['agent', 'long_lived', true, true, undefined],
     ['agent', 'long_lived', undefined, true, 'starter-run'],
     ['agent', 'long_lived', false, false, 'starter-run'],
   ] as const)('resolves report defaults for %s/%s with override %s to %s (starter %s)', async (intent, runClass, notifyParentOnCompletion, expected, workerUpdateParentRunId) => {
@@ -1497,7 +1497,8 @@ describe('startExecutionRun', () => {
     const controllers = new Map<string, ExecutionRunController>();
     const runtime = createProvisioningRuntime();
     const createRuntime = vi.fn<StartExecutionRunArgs['createRuntime']>(() => runtime);
-    const enqueueMarkerWrite = vi.fn(async () => {});
+    const enqueueMarkerWrite = vi.fn(async () => { releaseFinalAdmission(); });
+    const saveAndTakeTask = vi.fn(async () => {});
     const sendAcp = vi.fn(async () => {});
     const send = vi.fn(async () => ({ ok: true as const }));
     const recoverRetainedRun = vi.fn(async () => {});
@@ -1542,12 +1543,11 @@ describe('startExecutionRun', () => {
       voiceAgentManager,
       recoverRetainedRun,
       registerRunOccurrence: ({ controller }) => { occurrences.push(controller); return () => {}; },
+      saveAndTakeTask,
       admitStart: async () => {
         if (timing !== 'overlapping') return;
         admissionCalls += 1;
-        if (admissionCalls < 3) return;
-        if (admissionCalls === 4) releaseFinalAdmission();
-        await finalAdmission;
+        if (admissionCalls === 3) await finalAdmission;
       },
     } satisfies StartExecutionRunArgs;
 
@@ -1560,6 +1560,7 @@ describe('startExecutionRun', () => {
       expect(second).toEqual(first);
       expect(first.runId).toMatch(/^run_request_/);
       expect(runs.size).toBe(1);
+      expect(saveAndTakeTask).toHaveBeenCalledExactlyOnceWith(first.runId);
       expect(controllers.size).toBe(1);
       expect(occurrences).toHaveLength(1);
       expect(runs.get(first.runId)).toMatchObject({ callId: first.callId, sidechainId: first.sidechainId });

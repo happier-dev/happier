@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isConnectedAccountSignedOut } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
+import { isConnectedAccountSignInRetired } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import type {
@@ -334,18 +334,13 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         presentIdentity: present,
     });
 
-    /**
-     * Reconnect is unreachable for an account whose public authentication mode
-     * is gone (nothing left to re-run) or when the peer cannot accept it.
-     */
+    /** Reconnect is unreachable when the peer cannot accept it; a retired sign-in only opens the ways that still work. */
     const canReconnect = (account: ConnectedAccountServiceProfile): boolean => Boolean(
         props.onBeginReconnect
-        && account.revisionSemantics === 'revisioned'
-        && !(isConnectedAccountSignedOut(account.status) && account.authenticationModeId === null)
-        && (
-            !props.canReconnectAccount
-            || props.canReconnectAccount(account)
-        ),
+        && (isConnectedAccountSignInRetired(account) || (
+            account.revisionSemantics === 'revisioned'
+            && (!props.canReconnectAccount || props.canReconnectAccount(account))
+        )),
     );
 
     if (focus?.kind === 'newPool') {
@@ -493,6 +488,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 // RAW status: the view owns the recognized-status gate.
                 status={account.status}
                 statusReason={account.statusReason}
+                authenticationModeId={account.authenticationModeId}
+                onOpenAgentRoute={(route) => router.push(route as never)}
                 accessMode={resolveConnectedAccountAccessMode(account)}
                 includedApiKey={account.includesApiKey ? { keySuffix: null } : null}
                 authenticationModeTitle={authenticationMode ? resolveConnectedAccountModeTitle(authenticationMode, props.localize) : null}

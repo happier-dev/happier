@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { Platform, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { CompactAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -22,19 +22,22 @@ import {
 /** A pane's segment ends one group break before the strip's next group (Voice). */
 const SEGMENT_END_PADDING_PX = B.groupBreakPx;
 const SPLIT_EDGES_PX = { leading: B.stripGapPx / 2, trailing: SEGMENT_END_PADDING_PX } as const;
+/** What no longer fits is cut at the layer's end, never drawn over the strip's trailing controls. Focus can't scroll it. */
+const LAYER_END_CLIP = Platform.OS === 'web' ? ({ overflowX: 'clip' } as unknown as ViewStyle) : null;
 
 /**
  * The tabs of the top-row panes, in the window's top strip (workspace lab T/S). Each pane's tabs sit
  * over that pane's own span, so the strip reads as the top of the page beneath it; a hairline tick
  * marks each divider. The strip ends with one split button for the focused pane.
+ *
+ * It fills its parent, which starts with the strip and ends where the trailing controls begin. The last segment is laid
+ * out against that end, so it gives way in the same frame in which those controls grow.
  */
 export function WorkspaceTitleBar(props: Readonly<{
     catalog: readonly CompactAppDestination[];
     /** Where the strip's own controls end, in the strip's coordinates. */
     clusterEndPx: number;
     stripHeightPx: number;
-    /** Start of the measured trailing accessory reservation, in strip coordinates. */
-    trailingStartPx?: number;
 }>) {
     const workspace = useOptionalWorkspaceNavigation();
     const geometry = React.useContext(WorkspaceBarGeometryContext);
@@ -49,14 +52,17 @@ function WorkspaceTitleBarSegments(props: Readonly<{
     catalog: readonly CompactAppDestination[];
     clusterEndPx: number;
     stripHeightPx: number;
-    trailingStartPx?: number;
 }>) {
     const styles = stylesheet;
     const { workspace } = props;
     const frames = useWorkspaceBarFrames(props.geometry);
     const layerRef = React.useRef<View | null>(null);
     const [originX, setOriginX] = React.useState(0);
-    const onLayerLayout = React.useCallback((_event: LayoutChangeEvent) => {
+    const [endPx, setEndPx] = React.useState<number | undefined>(undefined);
+    const onLayerLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const width = Math.round(event.nativeEvent.layout.width);
+        // A hidden strip has no width; it keeps its tabs until it is shown again.
+        if (width > 0) setEndPx(width);
         layerRef.current?.measureInWindow?.((x) => {
             if (Number.isFinite(x)) setOriginX((current) => (current === x ? current : x));
         });
@@ -70,13 +76,13 @@ function WorkspaceTitleBarSegments(props: Readonly<{
         const segment = resolveWorkspaceBarSegmentFrame({
             frame, originX,
             leadingEndPx: index === 0 ? props.clusterEndPx + WORKSPACE_BAR_CONTROL_GAP_PX : 0,
-            trailingStartPx: props.trailingStartPx,
+            endPx,
         });
         if (!segment) return [];
         return [{ group, ...segment, last: index === topRow.length - 1 }];
     });
     return (
-        <View ref={layerRef} onLayout={onLayerLayout} pointerEvents="box-none" style={styles.layer} testID="workspace-title-bar">
+        <View ref={layerRef} onLayout={onLayerLayout} pointerEvents="box-none" style={[styles.layer, LAYER_END_CLIP]} testID="workspace-title-bar">
             {segments.map((segment, index) => (
                 <React.Fragment key={segment.group.id}>
                     {index > 0 ? (
@@ -84,7 +90,7 @@ function WorkspaceTitleBarSegments(props: Readonly<{
                     ) : null}
                     <View
                         testID={`workspace-bar-segment-${segment.group.id}`}
-                        style={[styles.segment, { left: segment.left, width: segment.width, top, height: B.tabHeightPx }]}
+                        style={[styles.segment, { left: segment.left, maxWidth: segment.width, top, height: B.tabHeightPx }]}
                     >
                         <WorkspaceGroupTabs
                             workspace={workspace}
@@ -92,6 +98,8 @@ function WorkspaceTitleBarSegments(props: Readonly<{
                             catalog={props.catalog}
                             focused={workspace.state.focusedGroupId === segment.group.id}
                             placement="bar"
+                            initialWidthPx={endPx === undefined ? undefined
+                                : Math.min(segment.width, endPx - segment.left) - SEGMENT_END_PADDING_PX}
                             trailing={segment.last ? <WorkspaceSplitButton workspace={workspace} geometry={props.geometry} /> : undefined}
                         />
                     </View>
@@ -139,11 +147,10 @@ function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationCo
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
-    layer: {
-        ...StyleSheet.absoluteFill,
-    },
+    layer: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
     segment: {
         position: 'absolute',
+        right: 0,
         flexDirection: 'row',
         alignItems: 'center',
         paddingRight: SEGMENT_END_PADDING_PX,

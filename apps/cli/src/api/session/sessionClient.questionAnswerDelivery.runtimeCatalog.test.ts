@@ -103,6 +103,7 @@ describe('Session-owned question answer return', () => {
                 capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
             machineAdmissionTransport: async request => {
                 expect(request.sessionId).toBe(sessionId);
+                if ('operation' in request) throw new Error('Expected Pending enqueue');
                 expect(request.targetMachineId).toBe('worker-machine');
                 pending.push(request);
                 return { status: 'accepted', localId: request.localId };
@@ -171,7 +172,11 @@ describe('Session-owned question answer return', () => {
             metadataAuthority: { kind: 'owner', credentials: { token, encryption: null } }, durableMutationDeliveryInitiallyActive: false,
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
                 capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
-            machineAdmissionTransport: async request => { pending.push(request); return { status: 'accepted', localId: request.localId }; },
+            machineAdmissionTransport: async request => {
+                if ('operation' in request) throw new Error('Expected Pending enqueue');
+                pending.push(request);
+                return { status: 'accepted', localId: request.localId };
+            },
             transport: { serverId: 'question-home', serverUrl: 'https://question-return-home.test', createSessionSocketTransport: () => ({
                 socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
         });
@@ -238,7 +243,11 @@ describe('Session-owned question answer return', () => {
                 metadataAuthority: { kind: 'owner', credentials: { token, encryption: null } }, durableMutationDeliveryInitiallyActive: false,
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
                     capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
-                machineAdmissionTransport: async request => { pending.push(request); return { status: 'accepted', localId: request.localId }; },
+                machineAdmissionTransport: async request => {
+                    if ('operation' in request) throw new Error('Expected Pending enqueue');
+                    pending.push(request);
+                    return { status: 'accepted', localId: request.localId };
+                },
                 transport: { serverId: 'question-home', serverUrl: 'https://question-return-home.test', createSessionSocketTransport: () => ({
                     socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
             });
@@ -341,6 +350,7 @@ describe('Session-owned question answer return', () => {
                 getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
                     capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
                 machineAdmissionTransport: async request => {
+                    if ('operation' in request) throw new Error('Expected Pending enqueue');
                     pending.push(request);
                     if (loseReceipt) throw new Error('Machine admission receipt lost');
                     return { status: 'accepted', localId: request.localId };
@@ -490,6 +500,7 @@ describe('Session-owned question answer return', () => {
                     getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
                         capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
                     machineAdmissionTransport: async request => {
+                        if ('operation' in request) throw new Error('Expected Pending enqueue');
                         sent.push(request);
                         if (runner.homeAnswers === false) throw new Error('Home is away');
                         return { status: 'accepted', localId: request.localId };

@@ -1,5 +1,5 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
-import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
@@ -8,12 +8,15 @@ import { isManagedEnrollmentRecoveryChildV1, isManagedStartV1 } from '../machine
 
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
+/** Which setting decides it. A Full Machine can lack the sign-in too, so this only says what to do if it is Restricted. */
+const RESTRICTED_ACCOUNT_ACCESS_HINT_V1 =
+  "If your Account access on that computer is Restricted, its owner can change it to Full.";
 /** The same refusal for a CLI or SDK caller. The app words it in the person's language. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on a computer without your Account sign-in. For a Run started before your access changed, start a new Run to continue from the terminal. To continue a stopped Session with Restricted access, send the Session a message.";
+  `This Session runs on a computer without your Account sign-in. ${RESTRICTED_ACCOUNT_ACCESS_HINT_V1} For a Run started before your access changed, start a new Run to continue from the terminal. To continue a stopped Session with Restricted access, send the Session a message.`;
 /** The same refusal for the Agent of such a Session, which passes it on to the person. */
 const AGENT_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on a computer without your Account sign-in, so its Agent can't do this for you. You can do it yourself in the app.";
+  `This Session runs on a computer that can't open your Account, so its Agent can't do this for you. ${RESTRICTED_ACCOUNT_ACCESS_HINT_V1} You may be able to do it yourself in the app.`;
 
 /** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
 export function refuseActionOnSessionWithoutRequesterSignInV1() {
@@ -76,6 +79,12 @@ function isSessionTeamKeyDelivery(binding: Readonly<{ managedAdmission?: Readonl
   return release || binding.nativeCredentialSpawnChild !== undefined;
 }
 
+/** A pressed Workflow start can carry authority for the Review it names. The Home reads that name itself, or takes it from the requester's client. */
+export function readRestrictedWorkflowReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+    return binding && isRestrictedWorkflowStartBindingV1(binding)
+        && binding.workflowStartRuns?.reviewId !== undefined ? binding : undefined;
+}
+
 export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1):
   binding is ExternalActionExecutionAuthorizationBindingV1 & {
     restrictedWorkflowStart: true;
@@ -109,11 +118,23 @@ export function isScopedDetachedRunBindingV1(binding: ScopedRunBindingFactsV1): 
     && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
 }
 
+/** Which reviewers another person's Restricted computer offers, read before a Review without a Session starts there. */
+export function isScopedReviewEngineDiscoveryBindingV1(binding: ScopedRunBindingFactsV1): boolean {
+  return binding.restrictedTarget === true && binding.actionId === REVIEW_ENGINES_LIST_ACTION_ID_V1
+    && binding.accountId !== binding.custodianAccountId && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+}
+
 /** A machine-targeted Review scoped to the Review it starts. */
 export function isScopedReviewStartTargetV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
   'actionId' | 'target' | 'machineId' | 'restrictedTarget' | 'restrictedReviewStartCodec'>): boolean {
   return binding.actionId === REVIEW_START_ACTION_ID_V1 && isBoundMachineTargetV1(binding)
     && (binding.restrictedTarget === true || binding.restrictedReviewStartCodec === true);
+}
+
+/** Restricted work on another person's computer reads the Session, Discussion, Runs, Reviews and Project its signed start names, and no other. */
+export function readsOnlyNamedContentV1(binding: Readonly<{
+  restrictedTarget?: true; accountId: string; custodianAccountId: string }>): boolean {
+  return binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
 }
 
 /** A direct Review start whose children inherit the requester's scoped admission. */
@@ -178,7 +199,7 @@ export function readRestrictedRequesterAccountRefusalV1(
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
+    || delegatedAcquire || managedCodec || isScopedReviewEngineDiscoveryBindingV1(binding) || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
     || (binding.accountEncryptionMode === 'e2ee' && (binding.restrictedWorkflowStart || isScopedDetachedRunBindingV1(binding)));
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();

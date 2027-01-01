@@ -1,5 +1,7 @@
+import { basename } from 'node:path';
 import fastify from 'fastify';
 import { expect, it } from 'vitest';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -20,7 +22,6 @@ const otherHome = 'srv_other_home';
 const receiverProfile = 'receiver-profile';
 const creatorProfile = 'creator-profile';
 const machineId = 'receiver-machine';
-const endpoint = 'https://approval-replay.test';
 
 const probes = {
   home: { actionId: 'account.profile.get', input: {}, path: '/v1/account/profile' },
@@ -46,9 +47,11 @@ async function replay(probe: Readonly<{ actionId: string; input: unknown; path: 
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     env.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
+    const endpoint = probe.machine ? `https://${basename(home).toLowerCase()}.approval-replay.test` : 'https://approval-replay.test';
     const app = fastify();
     const requests: string[] = [];
     app.addHook('onRequest', async request => { requests.push(request.url.split('?')[0]!); });
+    app.get(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, async () => ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture());
     app.setNotFoundHandler(async (_, reply) => reply.code(501).send());
     const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
@@ -131,7 +134,7 @@ it("opens a stored input that names the Home as the asking computer does", async
   expect(same.requests, JSON.stringify(same.request)).toContain(probe.path);
   const other = await replay({ ...probe, input: { ...probe.input, serverId: 'somebody-elses-profile' } }, { originProfile: creatorProfile, originHome: homeId });
   expect(other.request).toMatchObject({ status: 'failed', execution: { errorCode: 'server_target_mismatch' } });
-  expect(other.requests).toEqual([]);
+  expect(other.requests).toEqual([AUTOMATION_ACTION_INDEX_HTTP_PATH_V1]);
 });
 
 it('keeps a legacy origin on the saved-profile operand check', async () => {

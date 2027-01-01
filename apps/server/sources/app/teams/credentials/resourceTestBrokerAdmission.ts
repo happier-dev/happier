@@ -1,6 +1,6 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { verifyPeerTcpTunnelRelayAuthorizationV2 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorization';
-import { type PeerTcpTunnelRelayAuthorizationTrustRootV1 } from '@happier-dev/protocol/machines/peer/mediation/tunnel/authorizationSchemas';
+import { type DirectRouteGrantTrustRoot } from '@happier-dev/protocol/machines/peer/mediation/routeGrantSignature';
 import { TeamCredentialResourceTestAdmissionResponseV1Schema, TeamCredentialResourceTestAdmissionV1Schema, type TeamCredentialResourceTestAdmissionResponseV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
@@ -36,7 +36,7 @@ export async function admitTeamCredentialResourceTestRequestInTx(
         authenticatedBrokerAccountId: string;
         request: unknown;
         observedAt: Date;
-        relayAuthorizationTrustRoots: readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
+        relayAuthorizationTrustRoots: readonly DirectRouteGrantTrustRoot[];
     }>,
 ): Promise<TeamCredentialResourceTestAdmissionResponseV1> {
     const parsed = TeamCredentialResourceTestAdmissionV1Schema.safeParse(input.request);

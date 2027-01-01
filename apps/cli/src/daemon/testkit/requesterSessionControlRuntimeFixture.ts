@@ -1,3 +1,4 @@
+import { createDaemonRuntimeActionExecutor } from '@/daemon/runtimeActionExecutor';
 import { join } from 'node:path';
 
 import { ApiClient } from '@/api/api';
@@ -39,7 +40,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       | 'liveStreamCaptureRegistry' | 'onComputerRoutesReady' | 'onDevicesRoleStopped' | 'machineRoles' | 'onBrowserStoragePurgeOwnerReady' | 'onLocalServicesRoutesReady' | 'onMachineAccessLossReceiverReady' | 'workflowAcceptedAuthorizationCurrentness'
       | 'agentIsolation' | 'runtimeActionExecute' | 'pluginRuntimeController' | 'projectProviderModelsForAccount' | 'executeProviderForAccount' | 'describeProviderForRequester' | 'resolveServerFeaturesSnapshot'
       | 'getConnectedServiceRefreshCoordinator' | 'getConnectedServiceQuotasCoordinator' | 'activatePurposeBindings' | 'activateSessionPurposeBindings'
-      | 'readLiveWorkInventory' | 'managedProviderOperationAuthority' | 'resolveExternalSessionHostAction'>>;
+      | 'readLiveWorkInventory' | 'managedProviderOperationAuthority' | 'readManagedMachinePolicyCurrent' | 'resolveExternalSessionHostAction'>>;
 }>) {
   const previousConfiguration = {
     happyHomeDir: configuration.happyHomeDir,
@@ -84,7 +85,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       ...input.startup,
       // Mirror startDaemon's real runtime producer so requester Actions reach
       // the same native runtime composition as the installed daemon.
-      runtimeActionExecute: input.startup?.runtimeActionExecute ?? api.createBrowserRuntimeActionExecutor({
+      runtimeActionExecute: input.startup?.runtimeActionExecute ?? api.createBrowserRuntimeActionExecutor(createDaemonRuntimeActionExecutor, {
         observeExecution: request => {
           const machine = input.getApiMachineForSessions?.();
           return machine ? machine.observeActionExecution(request)

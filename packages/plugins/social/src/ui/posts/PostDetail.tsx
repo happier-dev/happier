@@ -1,4 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
+import { View } from 'react-native';
 import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import {
   Avatar,
@@ -6,25 +7,32 @@ import {
   ContentInset,
   DetailsPaneFooter,
   FactStrip,
+  HAPPIER_PAGE_METRICS,
   Heading,
+  Icon,
   Item,
   ItemGroup,
   Row,
+  ScrollArea,
   Select,
   Stack,
+  Surface,
   Text,
   TextField,
   usePluginTheme,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
+  HappierPressable,
+  happierFocusRingStyle,
   HappierSocialThreadPreview,
   toHappierLocalDateTimeDraft,
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
 import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
-import { canRescheduleSocialPost, formatSocialDateTime } from '../model.js';
+import { mediaFileName, mediaKind, PostImage, PostMediaStrip, usePostImages } from './postImages.js';
+import { canRescheduleSocialPost, formatSocialDate, formatSocialDateTime } from '../model.js';
 import type {
   SocialAccountFacts,
   SocialMediaFacts,
@@ -38,8 +46,10 @@ import type {
   SocialSiteAttribution,
 } from '../model.js';
 import {
+  accountTitle,
   attentionWords,
   compactNumber,
+  networkName,
   previewNetwork,
   rejectedWords,
   timeWords,
@@ -198,12 +208,6 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   </ItemGroup>;
 }
 
-export function fileName(path: string): string {
-  return path.slice(
-    Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1,
-  );
-}
-
 /** The parts as the shared thread preview reads them: the preview, not this page, draws the thread. */
 export function previewParts(
   parts: readonly SocialPartFacts[],
@@ -214,12 +218,8 @@ export function previewParts(
     ...(part.media?.length
       ? {
           media: part.media.map((media) => ({
-            name: fileName(media.path),
-            kind:
-              media.kind ??
-              (/\.(mp4|mov|webm)$/iu.test(media.path)
-                ? ('video' as const)
-                : ('image' as const)),
+            name: mediaFileName(media.path),
+            kind: mediaKind(media),
             ...(media.altText === undefined ? {} : { altText: media.altText }),
             ...(renderMedia ? { preview: renderMedia(media) } : {}),
           })),
@@ -227,6 +227,8 @@ export function previewParts(
       : {}),
   }));
 }
+
+const NO_MEDIA: readonly SocialMediaFacts[] = [];
 
 /** A post exactly as its network shows it: the shared thread preview with the account's own limit and anatomy. */
 export function ThreadPreview(
@@ -243,10 +245,15 @@ export function ThreadPreview(
   const { constraints } = props.account;
   const mark = props.mark(props.account.network, props.account.networkLabel);
   const network = previewNetwork(props.account.network);
+  const imageOf = usePostImages(props.renderMedia ? NO_MEDIA : props.parts.flatMap((part) => part.media ?? []));
+  const renderMedia = props.renderMedia ?? ((media: SocialMediaFacts) => {
+    const uri = imageOf(media);
+    return uri ? <PostImage media={media} uri={uri} fit="cover" /> : undefined;
+  });
   return (
     <HappierSocialThreadPreview
       theme={theme}
-      parts={previewParts(props.parts, props.renderMedia)}
+      parts={previewParts(props.parts, renderMedia)}
       narrow={props.narrow}
       {...(network === undefined ? {} : { network })}
       testID="social.thread"
@@ -306,28 +313,33 @@ export function QueuedPostDetail(
   const attentionReason = post.attention?.kind === 'failed'
     ? [
         ...(post.attention.code === 'provider_rejected' ? [rejectedWords(t, post.account)] : []),
-        t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.'),
+        reschedulable ? t(
+          'plugins.social.detail.failed.accessReplaced',
+          'The access approved for this post was replaced or removed, so nothing was sent. Choose Reschedule\u2026 to send it with the account\u2019s current access.',
+        ) : t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.'),
       ].join(' ')
     : attention?.reason;
   const preview = published ? (
     <PublishedPostDetail post={published} clock={clock} intents={intents} mark={props.mark} narrow={props.narrow} />
   ) : (
     <>
-      <ItemGroup>
-        <Item
-          title={attention === null ? when : `${attention.word} · ${when}`}
-          titleNumberOfLines={2}
-          subtitle={
-            attentionReason ??
-            (post.machineName === '' ? undefined : t(
-              'plugins.social.detail.sender',
-              '{machine} sends it; if it is off, the post waits for you.',
-              { machine: post.machineName },
-            ))
-          }
-          subtitleNumberOfLines={3}
-          {...(attention === null ? {} : { tone: attention.tone })}
-          accessory={unconfirmed || (intents.saveScheduled && !reschedulable) ? undefined : (
+      <Surface tone="muted" padding="medium" testID="social.detail.when">
+        <Row gap="medium" align="center">
+          <Icon name="calendar" tone="secondary" />
+          <Stack grow gap="xsmall" style={{ minWidth: 0, flexShrink: 1 }}>
+            <Text variant="label" emphasis="semiBold" tone={attention === null ? 'neutral' : attention.tone}
+              value={attention === null ? when : `${attention.word} \u00B7 ${when}`} />
+            <Text variant="meta" tone="secondary" value={[
+              t('plugins.social.detail.when', '{date}, {timeZone}.', {
+                date: formatSocialDate(post.scheduledAt, clock.locale, clock.timeZone), timeZone: clock.timeZone }),
+              attentionReason ?? (post.machineName === '' ? null : t(
+                'plugins.social.detail.sender',
+                '{machine} sends it; if it is off, the post waits for you.',
+                { machine: post.machineName },
+              )),
+            ].filter(Boolean).join(' ')} />
+          </Stack>
+          {unconfirmed || (intents.saveScheduled && !reschedulable) ? null : (
             <Button
               title={t('plugins.social.action.reschedule', 'Reschedule…')}
               variant="secondary"
@@ -336,8 +348,8 @@ export function QueuedPostDetail(
               testID="social.detail.reschedule"
             />
           )}
-        />
-      </ItemGroup>
+        </Row>
+      </Surface>
       {post.attention?.kind === 'partial' ? (
         <ItemGroup
           title={t('plugins.social.detail.partial', 'Already out')}
@@ -355,27 +367,20 @@ export function QueuedPostDetail(
             />
           }
         >
-          {post.attention.published.map((published, index) => (
-            <Item
-              key={published.id}
-              identifier
-              title={published.url}
-              subtitle={t(
-                'plugins.social.detail.partial.part',
-                'Post {index}',
-                { index: index + 1 },
-              )}
-              showChevron
-              onPress={() => intents.openLink(published.url)}
-              testID={`social.detail.published.${published.id}`}
-            />
-          ))}
+          <ReceiptParts grouped urls={post.attention.published.map(({ url }) => url)} parts={post.parts} count={post.parts.length}
+            network={t('plugins.social.published.viewOn', 'View on {network}', {
+              network: networkName(post.account.network, post.account.networkLabel) })}
+            openLink={intents.openLink} />
         </ItemGroup>
       ) : null}
       <Stack gap="small">
-        <Heading level={3}>
-          {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
-        </Heading>
+        <Row gap="small" align="baseline" justify="space-between">
+          <Heading level={3}>
+            {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
+          </Heading>
+          <Text variant="meta" tone="secondary" value={t('plugins.social.detail.previewOn', 'Preview on {network}', {
+            network: networkName(post.account.network, post.account.networkLabel) })} />
+        </Row>
         <ThreadPreview
           account={post.account}
           parts={post.parts}
@@ -500,6 +505,96 @@ export function ReplyRow(
   );
 }
 
+/** An opened detail scrolls on its own, and ends clear of its buttons: a thread is often longer than the page. */
+export function SocialDetailScroll(props: Readonly<{ children: ReactNode }>): ReactElement {
+  return <ScrollArea contentContainerStyle={{ paddingBottom: HAPPIER_PAGE_METRICS.groupSeparatorGapPx }}>{props.children}</ScrollArea>;
+}
+
+/** Growth Pack lab `.gp-receipt`. */
+const RECEIPT = { radius: 12, inset: 12, groupInset: 16, headInset: 10, rowInset: 8, number: 28 } as const;
+
+/** One line per post of a thread that went out: its place, its words, its picture and its own link. */
+function ReceiptParts(props: Readonly<{
+  urls: readonly string[];
+  parts: readonly SocialPartFacts[];
+  /** How many posts the thread has, also when only some of them are out. */
+  count: number;
+  /** What a press does, for assistive technology ("View on Mastodon"). */
+  network: string;
+  openLink: SocialPostIntents['openLink'];
+  /** The lines stand in a titled group of their own: on its edge, with no divider above the first. */
+  grouped?: boolean;
+}>): ReactElement {
+  const theme = usePluginTheme();
+  const { parts, count } = props;
+  return <>{props.urls.map((url, index) => {
+    const media = parts[index]?.media?.slice(0, 1);
+    return (
+      <HappierPressable
+        key={index}
+        accessibilityRole="link"
+        accessibilityLabel={`${index + 1}/${count} ${parts[index]?.text ?? ''}`}
+        accessibilityHint={props.network}
+        onPress={() => props.openLink(url)}
+        testID={`social.published.open.${index + 1}`}
+        style={(state) => ({ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36,
+          paddingHorizontal: props.grouped ? RECEIPT.groupInset : RECEIPT.inset, paddingVertical: RECEIPT.rowInset,
+          ...(index === 0 && props.grouped ? {} : { borderTopWidth: 1, borderTopColor: theme.colors.divider }),
+          ...(state.hovered || state.pressed ? { backgroundColor: theme.colors.control } : {}),
+          ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus, placement: 'inset' }) })}
+      >
+        <View style={{ width: RECEIPT.number }}>
+          <Text variant="meta" tone="muted" value={`${index + 1}/${count}`} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text variant="body" numberOfLines={1} value={parts[index]?.text ?? ''} />
+        </View>
+        {media?.length ? <PostMediaStrip size="receipt" parts={[{ text: '', media }]} /> : null}
+        <Icon name="external" size="small" tone="muted" />
+      </HappierPressable>
+    );
+  })}</>;
+}
+
+/** What went out, from which account and when, and the way to it on its network; a thread names each post's own link. */
+function PostedReceipt(
+  props: Readonly<{ post: SocialPublishedPost; clock: SocialClock; mark: SocialNetworkMark; openLink: SocialPostIntents['openLink'] }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const theme = usePluginTheme();
+  const { post, clock } = props;
+  const viewOn = t('plugins.social.published.viewOn', 'View on {network}', {
+    network: networkName(post.account.network, post.account.networkLabel) });
+  const count = post.postUrls.length;
+  return (
+    <View testID="social.published.receipt" style={{ borderRadius: RECEIPT.radius, borderWidth: 1, borderColor: theme.colors.divider, overflow: 'hidden' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: RECEIPT.inset, paddingVertical: RECEIPT.headInset }}>
+        {props.mark(post.account.network, post.account.networkLabel)}
+        <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 8 }}>
+          <Text variant="body" emphasis="semiBold" value={count > 1
+            ? t('plugins.social.published.thread', 'Posted a {count}-part thread', { count })
+            : t('plugins.social.published.post', 'Posted')} />
+          <Text variant="meta" tone="muted" value={`${accountTitle(post.account)} · ${whenWords(t, post.publishedAt, clock)}`} />
+        </View>
+        <HappierPressable
+          accessibilityRole="link"
+          accessibilityLabel={viewOn}
+          onPress={() => props.openLink(post.url)}
+          hitSlop={RECEIPT.headInset}
+          testID="social.published.open"
+          style={(state) => ({ flexDirection: 'row', alignItems: 'center', gap: 2, borderRadius: 4,
+            opacity: state.pressed ? 0.7 : 1,
+            ...happierFocusRingStyle({ visible: state.focused, color: theme.colors.focus }) })}
+        >
+          <Text variant="meta" tone="secondary" value={viewOn} />
+          <Icon name="external" size="small" tone="secondary" />
+        </HappierPressable>
+      </View>
+      {count > 1 ? <ReceiptParts urls={post.postUrls} parts={post.parts} count={count} network={viewOn} openLink={props.openLink} /> : null}
+    </View>
+  );
+}
+
 /** A published post: four quiet numbers, the thread as it went out, and what came back. */
 export function PublishedPostDetail(
   props: Readonly<{
@@ -538,6 +633,7 @@ export function PublishedPostDetail(
           meta={timeWords(post.publishedAt, clock)}
         />
       </Stack>
+      <PostedReceipt post={post} clock={clock} mark={props.mark} openLink={props.intents.openLink} />
       {props.intents.renderPublishedReplies ? props.intents.renderPublishedReplies(post, props.replyPostId ?? post.id) : <ItemGroup
         surface="none"
         title={t('plugins.social.detail.replies', 'Replies')}

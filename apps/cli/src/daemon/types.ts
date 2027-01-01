@@ -82,6 +82,10 @@ export type RunnerAgentBootstrapIdentity = Readonly<
  * Session tracking for daemon
  */
 export interface TrackedSession {
+  connectedAccountDelivery?: Omit<import('@happier-dev/cli-common/connectedAccounts').BrokerConnectedAccountCredentialDelivery, 'refresh'>;
+  agentAccountSettings?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').AdmittedAgentAccountSettingsV1;
+  /** Releases this runner's start count at its first turn or exit. */
+  settleMachinePoolStart?: () => void;
   /** Exact own-Account Starting observation, held until this runner exits. */
   settleDaemonSessionStarting?: () => Promise<void>;
   /** Daemon-issued Session identity; the tracked map and the Session marker are keyed by it. */
@@ -92,11 +96,13 @@ export interface TrackedSession {
    */
   readSpawnPluginRuntimeRegistry?: () => import('@/plugins/runtime/reload/controller').PluginRuntimeRegistryLease['registry'] | null;
   /** Availability already decided for this Session's accepted Project at launch. */
-  pluginProjectRefusals?: ReadonlyMap<string, import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1>;
+  pluginProjectRefusals?: ReadonlyMap<string, import('./spawn/spawnPluginRuntimeLease').SessionPluginAdmissionRefusal>;
   /** Original startup operation while the native Agent has not opened; never marker-persisted. */
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   /** This launch starts an existing Session again, not a new one. In memory only; afterwards its open Agent tells the same. */
   reopensSession?: boolean;
+  /** The admitted reopen launches a replacement Agent. Used only for this launch's first Open. */
+  replacesOwnWorkOnOpen?: true;
   /** Generation-bound pre-exit chain observations; ephemeral evidence, never marker-persisted. */
   ownerRemainderCapture?: OwnerRemainderCapture;
   /** Live private Account ports; never serialized in a marker or respawn descriptor. */
@@ -158,6 +164,14 @@ export interface TrackedSession {
   registrationBirthRead?: import('@/daemon/sessions/registerAcceptedSessionWorkspace').AcceptedSessionWorkspaceBirthRead;
   /** Fresh birth proof for initial requester custody. Kept in memory only. */
   committedLaunchOwnerRead?: import('@/daemon/agentIsolation/agentIsolationAccountCustody').AdmittedSessionOwnerRead;
+  /** Opens a proof while this exact foreground birth is pending. An open native launch
+   * can finish across a successful receipt. A refusal or retirement withdraws the proof. */
+  readPendingForegroundLaunch?(sessionId: string): Readonly<{
+    accountSource: Extract<import('@/daemon/agentIsolation/sessionPreparation').SessionAgentIsolationAccountSource, { kind: 'freshAccount' }>;
+    projectPlacement?: import('@/workspaces/resolveSessionProjectKey').SessionBirthProjectPlacement;
+    directory: string;
+    isCurrent(): boolean;
+  }> | undefined;
   /** Selected at fresh Session birth; child requests cannot name a different Workspace. */
   launchPlacement?: import('@/daemon/spawn/commitDaemonLaunchSession').CommittedDaemonLaunchSession['launchPlacement'];
   /** Spawn options used to start the current runner process (in-memory only). */
@@ -313,7 +327,7 @@ export interface TrackedSession {
    * Set when this Session runs in the daemon's session host (`pid` is the host's): the host ends
    * it, never a signal to `pid`, which would end every Session of the host.
    */
-  hostedSession?: Pick<HostedSessionHandle, 'end' | 'hasReportedCommandEnd' | 'waitForCommandEnd' | 'reportHostMissing'> & Readonly<{
+  hostedSession?: Pick<HostedSessionHandle, 'end' | 'hasReportedCommandEnd' | 'waitForCommandEnd' | 'observesCommandEnd' | 'reportHostMissing'> & Readonly<{
     /** Original keyed evidence remains available if exit cleanup needs another attempt. */
     readReportedExit(): ChildExit | undefined;
     /** Settles after the first observation, even if cleanup retains the tracked Session. */

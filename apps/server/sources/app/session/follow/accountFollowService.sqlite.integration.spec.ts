@@ -223,6 +223,9 @@ describe('Account Follow service', () => {
             machineCustodianAccountId: account.id,
             target: { accountId: account.id, machineId: machine.id, installationId: machine.installationId! }, publisherGeneration: null };
         const input = { accountId: account.id, source, authentication: defaultAuthentication, executionRunFrontier: frontier };
+        expect(await setOtherAccountFollow({ ...input, once: [{ kind: 'first_needs_you' }] }))
+            .toEqual({ ok: false, error: 'source_unavailable' });
+        expect(await getOtherAccountFollow(input)).toMatchObject({ ok: true, value: { follow: null } });
         const once = [{ kind: 'run_settled' as const }];
         expect(await setOtherAccountFollow({ ...input, once })).toMatchObject({ ok: true,
             value: { follow: { source, following: false, persistent: false, once } } });

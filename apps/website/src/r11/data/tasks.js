@@ -1,13 +1,14 @@
 // Plans and tasks: a big job on one page. Each chapter is one familiar thing: a tower of glasses (the opening), pictures for a wall (#start), the plan
-// itself as a hundred squares (#picture), a removal van (#order), a sleeping cat that is passed on (#hand-over), a picnic and the rain (#change), a dinner where
+// itself as a hundred squares (#picture), a removal van (#order), a sleeping cat that is passed on (#hand-over), a dog groomer's (#ask-a-person), a picnic and the rain (#change), a dinner where
 // everybody brings something (#issues) and the school play (#again). Agent swarms tells how a lead and its crews work, Software factory how issues are
 // taken from a queue, Boards what else stands on a board, Issues the list they come from: this page links to them.
 // Truth: .project/plans/2026-12-27-agents-at-work/04-plans-and-saved-tasks.md, 05-outside-tasks.md, CONTRACT.md 1 to 3, 5, 7 and 11, design/big-plan.md.
 // What the page may say: only a person starts a plan that waits; a saved task starts by itself only through a lead or an automation somebody switched on;
 // giving to a person asks and starts nothing; there is no percentage and no forecast. Scenes: ../scenes/tasks. Styles: /features/tasks.
 import { facts } from '../scenes/markup.js';
-import { JOB_PAGE, PHONE, PLAN_CARD, REVIEW, SHARED, UNSURE } from '../scenes/tasks/app.js';
+import { ASKED, JOB_PAGE, PHONE, PLAN_CARD, REVIEW, SHARED, UNSURE } from '../scenes/tasks/app.js';
 import * as cat from '../scenes/tasks/cat.js';
+import * as groomer from '../scenes/tasks/groomer.js';
 import * as nail from '../scenes/tasks/nail.js';
 import * as picnic from '../scenes/tasks/picnic.js';
 import * as picture from '../scenes/tasks/picture.js';
@@ -47,10 +48,10 @@ export default {
     {
       id: 'start',
       title: 'Just start.<br>Or show me first.',
-      lede: 'Say what you want, and an agent begins. When it matters, ask to see the plan first. It reads, asks and shows you, and begins nothing until you say so.',
+      lede: 'Say what you want, and an agent begins. When it matters, ask to see the plan first. It reads, asks and shows you, then waits for your word.',
       ...scene(nail, [
         ['You choose each time', 'Starting right away is the normal way. Say “show me the plan first” for this one job, or make it the rule for yourself, a project or a Team.'],
-        ['Waiting means waiting', 'Neither the agent nor its helpers, a workflow or a schedule begins the work in that plan. Reading and asking go on.'],
+        ['The card says what waits', 'While the plan waits, an agent in its Plan mode only reads and asks. If it can still use its own tools, the card tells you so.'],
         ['Change a line first', 'Write what should be different, or edit it yourself. You start the version you are looking at, on whichever device.'],
         ['Small stays small', 'A quick fix gets no plan, no tasks and nothing to fill in.'],
       ]),
@@ -113,7 +114,7 @@ export default {
     {
       id: 'hand-over',
       title: 'You always know<br>who has it.',
-      lede: 'Give a task to an agent, to a colleague or to a conversation you already have open. Take it back whenever you like. Press somebody to pass it on.',
+      lede: 'Give a task to an agent, to a colleague or to a conversation you already have open. Take it back until their agent starts on it. Press somebody to pass it on.',
       ...scene(cat, [
         ['Everything goes along', 'The request, the earlier result, what the review found and the links. You can change the request before you hand it over.'],
         ['Never two at once', 'If somebody was faster, your message isn’t sent, and your draft is still there.'],
@@ -143,6 +144,37 @@ export default {
     },
 
     {
+      id: 'ask-a-person',
+      title: 'Ask a person.<br>See as much as they show.',
+      lede: 'Somebody you ask can take the task or say “not now”. They do it their own way, alone or with everybody watching, and the result comes back to the same task.',
+      ...scene(groomer, [
+        ['One press to ask', 'If they can’t open the task yet, the list says so, and the same press shares it with them. They find your question in their Inbox and on the task.'],
+        ['On their own', 'You see that they’re on it, and then the result. How they got there stays with them.'],
+        ['Or everybody can follow', 'The people on the task read along in the session while it runs. The page names who really can, and whoever does the work can stop sharing.'],
+        ['Back on the same task', 'The result waits as “Ready for review”, and one press on “Mark as done” closes it. Your Inbox says when somebody took your task, or can’t.'],
+      ]),
+    },
+    {
+      type: 'spotlights',
+      id: 'their-answer',
+      label: 'When somebody asks you',
+      items: [
+        {
+          id: 'take-it',
+          title: 'Your answer, your agent, your computer.',
+          text: 'Somebody asks you to take a task. You decide whether, how, and who may look over your shoulder, all before anything starts.',
+          points: [
+            '<span><b>Who does it.</b> Your own agent on your own computer, or you, by hand.</span>',
+            '<span><b>Who can follow.</b> Nobody, or everybody on the task. You see their names before you start.</span>',
+            '<span><b>Not now is fine.</b> Add a line if you like, and the task goes back to whoever asked.</span>',
+          ],
+          link: { href: '/features/teams', label: 'Working as a team →' },
+          pic: { html: ASKED, ar: 0.5, w: 330, alt: 'A task on Priya’s phone: Maya asks her to take it, with On your own, Everybody can follow, Not now and Take it.' },
+        },
+      ],
+    },
+
+    {
       id: 'change',
       title: 'Plans change.<br>Finished stays finished.',
       lede: 'Something comes up in the middle of the job. The new plan shows itself on the same picture first: what is new, what falls away, and what simply goes on.',
@@ -159,7 +191,7 @@ export default {
       title: 'GitHub, Linear and you.<br>One plan.',
       lede: 'An issue you already have becomes part of a bigger job and keeps its number. It still lives in its tracker. The plan adds what it waits for, and what waits for it.',
       ...scene(potluck, [
-        ['From an issue to done', 'Press Fix on the issue, on your phone too. When the result is merged or accepted, you close the issue on the same page, unless the merge has done it for you.'],
+        ['From an issue to done', 'Press Fix on the issue, on your phone too. Its task is taken first, so nobody else begins on it. When the result is merged or accepted, you close the issue on the same page, unless the merge has done it for you.'],
         ['One issue, several jobs', 'It names every job it belongs to, and each job keeps its own work on it.'],
         ['Wait for somebody else’s', 'A task can wait for an issue in another tracker and is free once that is closed. If the tracker can’t be read, nothing starts, and you see why.'],
         ['No account needed', 'A colleague who can’t open the tracker sees the title and the results you shared. The issue itself stays closed to them.'],
@@ -189,7 +221,7 @@ export default {
         { icon: 'repeat', href: '/features/workflows', title: 'Let it run through', text: 'A ready-made workflow takes the free tasks of a job or a phase, one after the other.' },
         { icon: 'issue', href: '/features/issues#bulk', title: 'Twelve issues, fewer agents', text: 'Select issues and let an agent organise them. The ones about the same thing go together.' },
         { icon: 'branch', title: 'Follow it in your tracker', text: 'Ask for one issue for the job and one for each part, and each task stays tied to its issue.' },
-        { icon: 'bell', href: '/features/software-factory#drivers', title: 'Start when it’s yours', text: 'Let work begin by itself when an issue is assigned to you, with as many at once as you like.' },
+        { icon: 'bell', href: '/features/software-factory#drivers', title: 'Start when it’s yours', text: 'Let work begin by itself when a GitHub issue is assigned to you, with as many at once as you like.' },
         { icon: 'target', href: '/features/goals', title: 'When the way isn’t known', text: 'Set a goal instead, and let an agent keep trying until it’s true.' },
         { icon: 'folder', title: 'Delete a phase, keep the tasks', text: 'They move up into the job, and what waited for the phase waits for them. Nothing starts too early.' },
         { icon: 'search', title: 'Find one in a hundred', text: 'Search, or look only at yours, at what can start, or at what agents are doing.' },
@@ -274,6 +306,8 @@ export default {
         ['Do my GitHub or Linear issues move into Happier?', 'No. They stay where they are, with their comments, labels and people. The plan points to them. Writing to your tracker, for example closing an issue, happens when you ask for it or when you’ve set it up that way.'],
         ['What if somebody closes the issue while an agent is working on it?', 'Then the issue is closed, and the work goes on. You see both on the same page, and you decide whether to stop it.'],
         ['Can I hand a task to somebody else while an agent is working on it?', 'Yes. The new one gets the request and what there is so far. The first agent’s session stays open until you stop it, and if it still finishes, its result stays there and doesn’t replace the new work.'],
+        ['Can I give a task to a whole Team?', 'A task goes to one person, so it’s always clear who has it. Everybody else on the task sees who that is. To let more people see the task, share it.'],
+        ['Can I follow when somebody does the task by hand?', 'You see that they’re on it, and then the result. Following means reading along in an agent’s session, and by hand there is none.'],
         ['What happens if I delete a phase?', 'Its tasks stay in the job, and what waited for the phase now waits for them. If something could start because of it, Happier names it before you confirm.'],
         ['Is this a replacement for Linear, Jira or GitHub Projects?', 'It doesn’t have to be. If your team lives in one of them, keep it, and use the plan for what agents and people do next. If you have nothing like it, tasks in Happier are enough on their own.'],
         ['How does it fit with boards and the software factory?', 'A plan is the list of one job, from its first task to its last. A <a href="/features/boards">board</a> shows live work from everywhere, and a <a href="/features/software-factory">software factory</a> takes new issues as they come in and never ends. All of them use the same tasks.'],

@@ -1,3 +1,5 @@
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { localizeContributedApproval } from './contributedApprovalCopy';
 import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
@@ -163,7 +165,8 @@ export function readApprovalDocEditProposal(request: Pick<ApprovalRequest, 'acti
 /** Shared presentation only; the approval decision Action still owns execution admission. */
 export function readActionApprovalReview(request: ApprovalRequest, retainedOperation: ActionOperationProjection | null = null,
     unnamedSubject: string | null = null, subjectResolving = false): ActionApprovalReview {
-    const admission = request.status === 'open' ? resolveReviewApproveAdmission(request, retainedOperation, unnamedSubject, subjectResolving) : null;
+    const display = localizeContributedApproval(request);
+    const admission = request.status === 'open' ? resolveReviewApproveAdmission(display, retainedOperation, unnamedSubject, subjectResolving) : null;
     const confidentialAction = isConfidentialSecretApprovalAction(request.actionId);
     const confidential = readConfidentialSecretApproval(request);
     const confidentialInputs = readConfidentialActionInputsApproval(request);
@@ -178,7 +181,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
     const spec = actionId.success ? getActionSpec(actionId.data) : null;
     // Specialized review owns its picker, private entry, refreshed resource selection or visual.
     // A compact row cannot substitute an unchanged decision for one of those interactions.
-    const requiresReview = confidentialAction || confidentialInputs !== null || isComputerApprovalAction(request.actionId)
+    const requiresReview = isFileEditorMutationActionId(request.actionId) || confidentialAction || confidentialInputs !== null || isComputerApprovalAction(request.actionId)
         || capabilityEnable !== null || promptDocUpdate !== null || docEditProposal !== null || resourceProposal !== null
         // What a page may reach and do is read on the page before deciding.
         || canRequestApprovalPage(request.actionId, request.actionArgs)
@@ -213,6 +216,6 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         visualPreview, simple, workspaceFileSource: readApprovalFileSource(request),
         experiment, approveVerb: experiment ? t('experiments.chooseHow') : petImport ? t('settingsPets.store.add')
             : describeDeploymentBackupConfigureDecision(request.actionId, request.actionArgs)?.approve
-            ?? (spec ? readActionApprovalConfirmLabel(spec.id, request.preview) : null),
+            ?? (spec ? readActionApprovalConfirmLabel(spec.id, display.preview) : null),
         irreversible: spec?.irreversible === true };
 }

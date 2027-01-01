@@ -14,6 +14,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
+import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 export type AgentSignInTerminalHandlers = Readonly<{
@@ -179,6 +180,8 @@ function SignInFailureLine(props: Readonly<{ agentTitle: string; failure: string
         if (decision) return decision;
         const terminalFailure = resolveTerminalErrorCopy(props.failure ?? null);
         if (terminalFailure) return t(terminalFailure.bodyKey);
+        const prerequisite = describeActionExecutionPrerequisite(props.failure);
+        if (prerequisite) return prerequisite.message;
         switch (props.failure) {
             case 'action_disabled': return t('common.disabled');
             case 'agent_cli_missing': return t('session.collaboration.readiness.cause.agentNotInstalled', { agent: props.agentTitle });

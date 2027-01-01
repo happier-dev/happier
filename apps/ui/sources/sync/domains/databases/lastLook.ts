@@ -4,7 +4,7 @@ import {
     type DatabaseStatsObservationV1,
     type DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { compareDatabaseStatsCountersV1, isDatabaseStatsCoverageComparableV1 } from '@happier-dev/databases/stats-comparisons';
+import { compareDatabaseStatsCountersV1, isDatabaseStatsCoverageComparableV1, projectDatabaseStatsCounterSampleV1 } from '@happier-dev/databases/stats-comparisons';
 
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createPersistentUiState, UiStatePersistenceError } from '@/sync/domains/state/persistentUiState';
@@ -31,21 +31,7 @@ export function createDatabaseStatsLastLook(scope: ServerAccountScope, target: D
                 comparison: { status: 'unavailable', reason: observation.reason } as const,
                 persistenceError: null,
             };
-            const selected = new Set(shownKeys);
-            const current: DatabaseStatsCounterSampleV1 = {
-                engineId: observation.engineId,
-                observedAtMs: observation.observedAtMs,
-                coverage: observation.coverage,
-                intervalBasis: {
-                    ...observation.intervalBasis,
-                    ...(observation.intervalBasis.rowResetMarkers ? {
-                        rowResetMarkers: Object.fromEntries(Object.entries(observation.intervalBasis.rowResetMarkers)
-                            .filter(([key]) => selected.has(key))),
-                    } : {}),
-                },
-                rows: observation.data.filter(row => selected.has(row.key))
-                    .map(({ key, calls, totalTimeMs, rows }) => ({ key, calls, totalTimeMs, rows })),
-            };
+            const current = projectDatabaseStatsCounterSampleV1(observation, shownKeys);
             // MMKV web keys cannot contain backslashes from Windows structured target paths.
             const key = encodeURIComponent(serverAccountScopedResourceKey(scope, stableJsonStringify(target),
                 current.intervalBasis.bindingKey, current.intervalBasis.databaseIdentity, current.intervalBasis.selectionKey));

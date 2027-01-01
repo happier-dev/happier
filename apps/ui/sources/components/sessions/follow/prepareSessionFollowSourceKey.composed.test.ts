@@ -1,9 +1,8 @@
 import { MachineSessionFollowSourceGrantV1Schema, machineSecretGrantXWingContextV1, openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { bindSessionFollowGuestSourceKeyPathV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { expect, it, vi } from 'vitest';
@@ -102,7 +101,7 @@ it.each(['current', 'unrelated-key', 'offline-guest', 'guest-destination-key-cha
                 return;
             }
 
-            const keys = deriveEd25519KeyPair(new Uint8Array(32).fill(9));
+            const keys = installationKeyPairFixture(new Uint8Array(32).fill(9));
             const installationRecipient = { ...installationRecipientAnswerFixture(keys, installationId), accessClass: 'full' };
             const attachedAt = 123;
             homes.answer(serverId, 'GET ' + path, { body: { v: 1, outcome: 'recipient', homeId, requesterAccountId: accountId,

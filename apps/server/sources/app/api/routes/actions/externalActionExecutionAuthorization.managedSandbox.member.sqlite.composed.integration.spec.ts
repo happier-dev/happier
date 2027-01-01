@@ -1,4 +1,7 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainPrivateLabel, prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import Fastify from "fastify";
@@ -15,7 +18,6 @@ import { Server as SocketServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import type { FastifyRequest, InjectOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import tweetnacl from "tweetnacl";
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Server, Socket } from "socket.io";
@@ -42,8 +44,6 @@ import {
     getActionSpec,
     SignedRootActionIdSchema,
     encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    signExternalActionMachineRpcRequestV1,
     createExternalActionDaemonDispatchResponseV1,
     createExternalActionDaemonDispatchResponse,
     prepareExternalActionResponseEnvelopeV1,
@@ -64,7 +64,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import { readMachineSetupPlanChildInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { MachineInstallationProofPayloadV1Schema, signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -265,7 +265,6 @@ import { createUnavailableActionTransportDeps } from '../../../../../../cli/src/
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -445,7 +444,7 @@ describe("external Action managed sandbox member admission", () => {
         await db.accountPasswordCredential.create({
             data: { accountId: account.id, credential: passwordCredential },
         });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const machine = await db.machine.create({
             data: {
                 id: crypto.randomUUID(),
@@ -457,7 +456,7 @@ describe("external Action managed sandbox member admission", () => {
                 daemonState: null,
                 daemonStateVersion: 0,
                 installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
             },
         });
         expect(await resolveMachineAccess({ actorAccountId: account.id, machineId: machine.id }),

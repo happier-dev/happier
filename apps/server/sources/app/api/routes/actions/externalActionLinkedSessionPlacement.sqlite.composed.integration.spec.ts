@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { Server } from 'socket.io';
 import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
@@ -11,8 +13,9 @@ import { createExternalActionDaemonDispatchResponse, createExternalActionDaemonD
     bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2,
     sealExternalActionRequestV2, type ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -49,7 +52,7 @@ it.each(['account', 'terminal'] as const)('signs the exact cold linked Session f
         const createMachine = (accountId: string) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(),
-            installationPublicKey: nacl.sign.keyPair().publicKey, active: true, lastActiveAt: new Date(),
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey, active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -124,7 +127,7 @@ it('continues a protected transcript page on the exact cold linked Session and s
             id: crypto.randomUUID(), accountId: accountId, metadata: 'opaque', active: true,
             dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
                 dataKey: machineKey, recipientPublicKey: ownerKey.publicKey, randomBytes: nacl.randomBytes }),
-            installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -232,7 +235,7 @@ it.each(['plain', 'e2ee'] as const)('delivers a Full guest’s retained transcri
             metadata: encodePlainMachineStoredContent({ host: 'guest-retained-transcript', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -318,7 +321,7 @@ it.each(['plain', 'e2ee'] as const)('continues a published external Session by R
             : await db.account.create({ data: { encryptionMode: 'plain' } });
         const machineKey = nacl.randomBytes(32);
         const createMachine = async () => {
-            const signer = nacl.sign.keyPair();
+            const signer = installationKeyPairFixture();
             return {
                 privateKey: signer.secretKey,
                 row: await db.machine.create({ data: {
@@ -327,7 +330,7 @@ it.each(['plain', 'e2ee'] as const)('continues a published external Session by R
                     dataEncryptionKey: protectedAccount ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
                         dataKey: machineKey, recipientPublicKey: protectedAccount.retiredContent.publicKey,
                         randomBytes: nacl.randomBytes }) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-                    installationId: crypto.randomUUID(), installationPublicKey: signer.publicKey,
+                    installationId: crypto.randomUUID(), installationMlDsa65PublicKey: signer.publicKey,
                     operationProtocolCapabilitiesRevision: 1,
                     operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
                 } }),
@@ -402,13 +405,13 @@ it('admits a signed Session restart for its current writer on the committed inst
         const [installer, alice, bob] = await Promise.all(Array.from({ length: 3 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
         const createMachine = async (accountIds: readonly string[]) => {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const installationId = crypto.randomUUID();
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: installer.id,
                 metadata: encodePlainMachineStoredContent({ host: 'restart-test', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/restart-test', happyHomeDir: '/home/restart-test/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-                installationId, installationPublicKey: keys.publicKey, active: true, lastActiveAt: new Date(),
+                installationId, installationMlDsa65PublicKey: keys.publicKey, active: true, lastActiveAt: new Date(),
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             } });
@@ -512,7 +515,7 @@ it.each([
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 requesterExecutionIsolation: { protocolVersions: [1] } } } });

@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createRealGitScmBackendRuntimeServices, createScmHostingProviderRuntimeServicesForTest, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createGithubRepositoryProvisioningAdapter } from '../../../scm-github/src/repositoryProvisioning/createRepositoryWithAuthFallback.js';
+import { makeCloneTargetDescription, makeProviderRegistry } from './repositoryCloneOperations.test-support.js';
+import { runWithBackendRuntimeServices, type BackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { runWithHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
+import { pathToFileURL } from 'node:url';
 import type { ScmBackendContext } from '../types.js';
 import { readGitBranchOperationState } from './branchOperationState.js';
 import { gitBranchCheckout, gitBranchCreate, gitBranchList } from './branchOperations.js';
@@ -18,6 +23,7 @@ import { resolveGitCommitRef } from './exportCommit.js';
 import { gitChangeExclude, gitChangeInclude } from './changeApply.js';
 import { gitChangeDiscard } from './changeDiscard.js';
 import { gitDiffFile } from './readOperations.js';
+import { gitRemotePush } from './remoteOperations.js';
 
 function git(cwd: string, ...args: string[]) {
     return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -121,6 +127,114 @@ describe('Git correctness and recovery', () => {
             await expect(runWithRealGitScmRuntime(() => resolveGitCommitRef({ context: checkout.context, ref: 'preview',
                 cloneUrl: 'https://git.invalid/other/app.git' }))).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND });
         } finally { pushed.cleanup(); checkout.cleanup(); }
+    });
+
+    it.each([
+        { account: 'connected', nativeSignIn: false },
+        { account: 'connected', nativeSignIn: true },
+        { account: 'none', nativeSignIn: false },
+        { account: 'connected', nativeSignIn: false, timedOut: true },
+    ])('reads a pushed branch for the owner (account: $account, own Git sign-in: $nativeSignIn, timed out: $timedOut)', async ({ account, nativeSignIn, timedOut }) => {
+        const remoteRoot = workspace(); const checkout = workspace();
+        const cloneUrl = 'https://github.com/happier-dev/happier.git';
+        const token = 'selected-fixture-token';
+        try {
+            git(remoteRoot.cwd, 'checkout', '-qb', 'preview');
+            git(remoteRoot.cwd, 'commit', '--allow-empty', '-qm', 'preview');
+            const remoteHead = git(remoteRoot.cwd, 'rev-parse', 'HEAD');
+            git(checkout.cwd, 'remote', 'add', 'origin', cloneUrl);
+            const runtime = createRealGitScmBackendRuntimeServices();
+            const reach = ['-c', `url.${pathToFileURL(remoteRoot.cwd).href}.insteadOf=${cloneUrl}`];
+            const relayed: unknown[] = [];
+            const services: BackendRuntimeServices = {
+                ...runtime,
+                // Git's own answer on a computer without a sign-in for this host.
+                runCommand: async command => command.args[0] !== 'fetch' ? runtime.runCommand(command)
+                    : nativeSignIn ? runtime.runCommand({ ...command, args: [...reach, ...command.args] })
+                        : { success: false, exitCode: 128, stdout: '', ...(timedOut ? { timedOut } : {}),
+                            stderr: "fatal: could not read Username for 'https://github.com': terminal prompts disabled" },
+                repositoryTransport: {
+                    requiresConnectedAccount: false,
+                    async run({ repositories, command }) {
+                        relayed.push(repositories);
+                        return runtime.runCommand({ ...command, args: [...reach, ...command.args] });
+                    },
+                },
+            };
+            const hosting = {
+                ...createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(
+                    makeCloneTargetDescription(remoteRoot.cwd), createGithubRepositoryProvisioningAdapter(),
+                )),
+                ...(account === 'connected' ? { async resolveScmHostingTokenMaterialization() { return { kind: 'available' as const, token }; } } : {}),
+            };
+            const read = runWithHostingProviderRuntimeServices(hosting, () => runWithBackendRuntimeServices(services,
+                () => resolveGitCommitRef({ context: checkout.context, ref: 'preview', cloneUrl })));
+            if (timedOut) await expect(read).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.COMMAND_TIMEOUT });
+            else if (account === 'none') await expect(read).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
+            else expect(await read).toBe(remoteHead);
+            expect(relayed).toEqual(account === 'none' || nativeSignIn || timedOut ? [] : [[{ url: cloneUrl,
+                authorizationHeader: `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` }]]);
+        } finally { remoteRoot.cleanup(); checkout.cleanup(); }
+    });
+
+    it.each([
+        { account: 'connected', nativeSignIn: false },
+        { account: 'connected', nativeSignIn: true },
+        { account: 'none', nativeSignIn: false },
+        { account: 'unreadable', nativeSignIn: false },
+        { account: 'connected', nativeSignIn: false, timedOut: true },
+        { account: 'connected', nativeSignIn: false, rejected: true },
+        { account: 'connected', nativeSignIn: false, pushInsteadOf: 'git@github.com:' },
+        { account: 'connected', nativeSignIn: false, pushUrls: ['https://github.com/happier-dev/happier.git', 'https://github.com/happier-dev/mirror.git'] },
+        { account: 'connected', nativeSignIn: false, pushUrls: ['https://person:own@github.com/happier-dev/happier.git'] },
+        { account: 'connected', nativeSignIn: false, pushUrls: ['http://github.com/happier-dev/happier.git'] },
+    ])('pushes for the owner (account: $account, own Git sign-in: $nativeSignIn, timed out: $timedOut, rejected: $rejected, push addresses: $pushUrls, rewritten to: $pushInsteadOf)', async ({ account, nativeSignIn, timedOut, rejected, pushUrls, pushInsteadOf }) => {
+        const remoteRoot = workspace(); const checkout = workspace();
+        const remoteUrl = 'https://github.com/happier-dev/happier.git';
+        const refusal = rejected ? ' ! [remote rejected] preview -> preview (protected branch hook declined)\nerror: failed to push some refs'
+            : "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
+        const token = 'selected-fixture-token';
+        try {
+            const head = git(checkout.cwd, 'rev-parse', 'HEAD');
+            git(checkout.cwd, 'branch', 'preview');
+            git(checkout.cwd, 'remote', 'add', 'origin', remoteUrl);
+            pushUrls?.forEach(url => git(checkout.cwd, 'remote', 'set-url', '--push', '--add', 'origin', url));
+            if (pushInsteadOf) git(checkout.cwd, 'config', `url.${pushInsteadOf}.pushInsteadOf`, 'https://github.com/');
+            const runtime = createRealGitScmBackendRuntimeServices();
+            const reach = ['-c', `url.${pathToFileURL(remoteRoot.cwd).href}.insteadOf=${remoteUrl}`];
+            const relayed: unknown[] = [];
+            const services: BackendRuntimeServices = {
+                ...runtime,
+                // Git's own answer on a computer without a sign-in for this host.
+                runCommand: async command => command.args[0] !== 'push' ? runtime.runCommand(command)
+                    : nativeSignIn ? runtime.runCommand({ ...command, args: [...reach, ...command.args] })
+                        : { success: false, exitCode: 128, stdout: '', ...(timedOut ? { timedOut } : {}), stderr: refusal },
+                repositoryTransport: {
+                    requiresConnectedAccount: false,
+                    async run({ repositories, command }) {
+                        relayed.push(repositories);
+                        return runtime.runCommand({ ...command, args: [...reach, ...command.args] });
+                    },
+                },
+            };
+            const hosting = {
+                ...createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(
+                    makeCloneTargetDescription(remoteRoot.cwd), createGithubRepositoryProvisioningAdapter(),
+                )),
+                ...(account === 'connected' ? { async resolveScmHostingTokenMaterialization() { return { kind: 'available' as const, token }; } } : {}),
+                ...(account === 'unreadable' ? { async resolveScmHostingTokenMaterialization(): Promise<never> { throw new Error('account listing failed'); } } : {}),
+            };
+            const pushed = await runWithHostingProviderRuntimeServices(hosting, () => runWithBackendRuntimeServices(services,
+                () => gitRemotePush({ context: checkout.context, request: { remote: 'origin', branch: 'preview' } })));
+            const reached = nativeSignIn || (account === 'connected' && !timedOut && !rejected && !pushInsteadOf && !pushUrls);
+            expect(pushed.success).toBe(reached);
+            if (!reached) expect(pushed.stderr).toBe(refusal);
+            if (!reached && !timedOut && !rejected) expect(pushed.errorCode).toBe(SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED);
+            expect(git(remoteRoot.cwd, 'for-each-ref', '--format=%(objectname)', 'refs/heads/preview')).toBe(reached ? head : '');
+            expect(git(checkout.cwd, 'for-each-ref', '--format=%(objectname)', 'refs/remotes/origin/preview')).toBe(reached ? head : '');
+            expect(relayed).toEqual(reached && !nativeSignIn ? [[{ url: remoteUrl,
+                authorizationHeader: `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}` }]] : []);
+        } finally { remoteRoot.cleanup(); checkout.cleanup(); }
     });
 
     it('does not report an existing ref with a missing object as absent', async () => {
@@ -337,6 +451,22 @@ describe('Git correctness and recovery', () => {
             expect(result).toMatchObject({ success: true });
             expect(git(cwd, 'symbolic-ref', '--short', 'HEAD')).toBe('topic');
             expect(git(cwd, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/topic');
+        } finally { cleanup(); }
+    });
+
+    it('lists the exact local branch name when Git has a matching remote ref', async () => {
+        const { cwd, context, cleanup } = workspace();
+        try {
+            git(cwd, 'remote', 'add', 'origin', cwd);
+            git(cwd, 'update-ref', 'refs/remotes/origin/fix', 'HEAD');
+            git(cwd, 'branch', 'fix');
+            git(cwd, 'branch', 'origin/fix');
+            const result = await runWithRealGitScmRuntime(() => gitBranchList({
+                context, request: { includeRemotes: true },
+            }));
+            expect(result.success).toBe(true);
+            expect(result.branches?.filter(branch => branch.type === 'local').map(branch => branch.name).sort())
+                .toEqual(['fix', 'main', 'origin/fix']);
         } finally { cleanup(); }
     });
 

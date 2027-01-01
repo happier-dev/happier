@@ -162,6 +162,13 @@ export function readSessionExplicitStopV1FromMetadata(metadata: unknown):
   return parsed.success ? parsed.data : { status: 'invalid' };
 }
 
+/** The only part of a person's Stop that the owner list display needs. */
+export function projectPersonExplicitStopAtMs(
+  stop: ReturnType<typeof readSessionExplicitStopV1FromMetadata> | undefined,
+): number | undefined {
+  return stop && !('status' in stop) && stop.managerSessionId === undefined ? stop.requestedAtMs : undefined;
+}
+
 /**
  * Why a send waits under a Stop hold (its held `failureCause.errorCode`): a person's Stop, or a
  * managing Session's Stop. Readers switch over every cause through `readSessionInputHeldCauseV1`.

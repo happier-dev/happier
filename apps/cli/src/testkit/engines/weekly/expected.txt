@@ -51,3 +51,5 @@ known | codex/refused-429-session,pi/refused-429-session,oc1/refused-429-session
 known | codebuddy/stop-tool-session | OUTCOME .*"status":"failed".*The Agent ended the turn itself | Stopping the first command also ends the next turn.
 known | codebuddy/tool-stop-and-send-session | APP agent-text: Test Agent turn failed: The Agent ended the turn itself | The accepted replacement prompt ends before reaching the model.
 known | codebuddy/tool-stop-and-send-run | RUN failed error .*"code":"acp_turn_failed","message":"The Agent ended the turn itself | The accepted replacement prompt ends before reaching the model.
+pi | restore-tool-loadout | session passed all four transitions && run passed all four transitions | PROBE ERROR | Pi restores the caller's tool loadout after Read only and Plan
+codex | speed-through-reopen | SPEED THROUGH REOPEN PASSED | - | Standard survives a Session reopen and a new Codex child

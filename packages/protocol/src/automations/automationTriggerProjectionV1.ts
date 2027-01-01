@@ -4,6 +4,7 @@ import { AutomationEventSourceStatusV1Schema, AutomationEventSourceCatalogStatus
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import { AutomationPluginEventRefSchema, AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from './automationTriggerIdentity.js';
 import { AutomationScheduleTriggerSchema } from './automationTriggerDefinition.js';
+import { HomeViewCheckLocatorV1Schema } from '../dataViews/homeViewCheckV1.js';
 import { AutomationOnceScheduleSchema } from './automationSchedule.js';
 import { AutomationActionTriggerStructuralV1Schema, AutomationActionConsentTriggerSchema } from './automationActionTriggerV1.js';
 import { AutomationSessionLifecycleStructuralConfigurationSchema } from './automationSessionLifecycle.js';
@@ -75,6 +76,7 @@ export const AutomationPluginEventTriggerSchema = lazyZodSchema(() => z.strictOb
   eventRef: AutomationPluginEventRefSchema,
   sourceSelectorId: IDENTIFIER_SCHEMA,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
+  homeViewCheck: z.optional(HomeViewCheckLocatorV1Schema),
   observation: z.union([
     AutomationCheckpointedPullObservationSchema,
     AutomationSocketObservationSchema,
@@ -95,6 +97,7 @@ export const AutomationScheduleTriggerProjectionSchema = lazyZodSchema(() => (<T
   ...AutomationScheduleTriggerSchema.shape,
   nextRunAt: z.nullable(TIMESTAMP_SCHEMA),
   pausedUntil: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
+  pauseSource: z.optional(z.literal('spending_limit')),
   remainingOccurrences: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
 })));
 
@@ -175,20 +178,28 @@ export const AutomationTriggerListItemSchema = lazyZodSchema(() => z.union([
 ]));
 export type AutomationTriggerListItem = z.infer<typeof AutomationTriggerListItemSchema>;
 
+export const AutomationScheduleTriggerDetailSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationScheduleTriggerProjectionSchema, { triggerDefinitionEnvelope: z.null() })));
+
+export const AutomationPluginEventTriggerDetailSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationPluginEventTriggerProjectionSchema, {
+    triggerDefinitionEnvelope: z.string().check(z.minLength(1)),
+  })));
+
+export const AutomationRunLifecycleTriggerDetailSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationTriggerProjectionBaseSchema, { ...AutomationRunLifecycleTriggerSchema.shape,
+    remainingOccurrences: z.number().check(z.int(), z.minimum(0), z.maximum(1)), status: AutomationSessionLifecycleTriggerStatusSchema,
+    triggerDefinitionEnvelope: z.null() })));
+
+export const AutomationActionConsentTriggerDetailSchema = lazyZodSchema(() => z.extend(AutomationActionConsentTriggerProjectionSchema, { triggerDefinitionEnvelope: z.null() }));
+
 export const AutomationTriggerDetailSchema = lazyZodSchema(() => z.union([
   z.strictObject({ ...pullRequestTriggerProjectionFields(), kind: z.literal('prComment'), triggerDefinitionEnvelope: z.string().check(z.minLength(1)) }),
   z.strictObject({ ...pullRequestTriggerProjectionFields(), kind: z.literal('ciFailed'), triggerDefinitionEnvelope: z.string().check(z.minLength(1)) }),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationScheduleTriggerProjectionSchema, { triggerDefinitionEnvelope: z.null() })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationPluginEventTriggerProjectionSchema, {
-    triggerDefinitionEnvelope: z.string().check(z.minLength(1)),
-  })),
+  AutomationScheduleTriggerDetailSchema,
+  AutomationPluginEventTriggerDetailSchema,
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationSessionLifecycleTriggerProjectionSchema, {
     triggerDefinitionEnvelope: z.string().check(z.minLength(1)),
   })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationTriggerProjectionBaseSchema, { ...AutomationRunLifecycleTriggerSchema.shape,
-    remainingOccurrences: z.number().check(z.int(), z.minimum(0), z.maximum(1)), status: AutomationSessionLifecycleTriggerStatusSchema,
-    triggerDefinitionEnvelope: z.null() })),
+  AutomationRunLifecycleTriggerDetailSchema,
   z.extend(AutomationActionTriggerProjectionSchema, { triggerDefinitionEnvelope: z.string().check(z.minLength(1)) }),
-  z.extend(AutomationActionConsentTriggerProjectionSchema, { triggerDefinitionEnvelope: z.null() }),
+  AutomationActionConsentTriggerDetailSchema,
 ]));
 export type AutomationTriggerDetail = z.infer<typeof AutomationTriggerDetailSchema>;

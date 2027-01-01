@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { matchTodoFormerWorkerSessionsV1, readTodoLeadSessionIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { digestTodoWorkerSessionIdV1 } from '@happier-dev/protocol/todos/todoWorkerSessionDigestV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -16,7 +18,10 @@ async function readPreviousWorkers({ scope, ownerAccountId, taskId }: TaskRef, s
             ...scope, credentials: account.credentials, request: account.request, signal, requireCurrent: () => account.assertCurrent(),
             resolveEncryption: async () => (await account.resolveAccountEncryption(signal)).encryption,
         }).read({ ownerAccountId, taskId });
-        return todo.previousWorkerSessionIds ?? NONE;
+        const lead = todo.group ? readTodoLeadSessionIdV1(todo) : null;
+        if (lead === null || !todo.formerWorkers) return todo.formerWorkers ?? NONE;
+        const current = digestTodoWorkerSessionIdV1(lead);
+        return todo.formerWorkers.filter(digest => digest !== current);
     } finally { account.dispose(); }
 }
 
@@ -41,5 +46,7 @@ export function useFormerTaskSessions({ taskRef, linkedSessionIds = NONE, claimS
         });
         return () => request.abort();
     }, [known, target, wanted]);
-    return known ? others.filter(id => read.workers.includes(id)) : NONE;
+    if (!known) return NONE;
+    const former = new Set(matchTodoFormerWorkerSessionsV1({ formerWorkers: [...read.workers] }, others));
+    return others.filter(id => former.has(id));
 }

@@ -97,7 +97,7 @@ export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     extraCompletedFields?: Readonly<Record<string, unknown>> | null;
     /** Evaluated by the incumbent AgentState writer immediately before terminal persistence. */
     isCurrent?: () => boolean;
-}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse' | 'secretAnsweredQuestionIds' | 'liveQuestionAnswer' | 'nativePlanAnswerFeedback'>;
+}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse' | 'secretAnsweredQuestionIds' | 'liveQuestionAnswer' | 'nativePlanAnswerFeedback' | 'answerConsentOutcome'>;
 
 export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
     result: TResult;
@@ -136,6 +136,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     recoverAppliedCompletions?(): Promise<void>;
     completeRequest(params: Readonly<{
         answeredBy?: SessionQuestionHandlerV1;
+        answerConsentOutcome?: AgentStateRequestCompletion['answerConsentOutcome'];
         structuredAnswersV1?: StructuredQuestionAnswersV1;
         answerDetails?: StructuredQuestionAnswerDetailsV1;
         requestId: string;
@@ -174,6 +175,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     cancelAllRequests?(params: Readonly<{
         scope?: 'foreground';
         preserveQuestions?: boolean;
+        stoppedByPerson?: boolean;
         reason: string;
         decision?: string;
         requestIds: readonly string[];
@@ -692,6 +694,7 @@ export class PermissionRequestCoordinator<TResult> {
         }
         // The Session may already hold the person's answer while the Run is
         // still waiting for its dispatch. Only that answer can settle the card.
+        if (this.responseClaims.has(context.requestId)) return false;
         if (this.store.hasPermissionResponseClaim?.(context.requestId)) return false;
         return await this.persistObservedResponse(entry, context, completion);
     }
@@ -1013,7 +1016,11 @@ export class PermissionRequestCoordinator<TResult> {
         }
     }
 
-    async cancelAll(reason: string, options?: Readonly<{ scope?: 'foreground'; preserveQuestions?: boolean }>): Promise<void> {
+    async cancelAll(reason: string, options?: Readonly<{
+        scope?: 'foreground';
+        preserveQuestions?: boolean;
+        stoppedByPerson?: boolean;
+    }>): Promise<void> {
         const isSelected = (requestId: string) => options?.scope !== 'foreground'
             || !readRunScopedExecutionPermissionRequestIdentity(requestId);
         const selectedEntries = [...this.pendingRequests.values()].filter(entry => isSelected(entry.requestId));
@@ -1024,8 +1031,7 @@ export class PermissionRequestCoordinator<TResult> {
             entries,
             reason,
             persist: async (requestIds) => await this.store.cancelAllRequests?.({
-                ...(options?.scope ? { scope: options.scope } : {}),
-                ...(options?.preserveQuestions ? { preserveQuestions: true } : {}),
+                ...options,
                 reason,
                 decision: 'abort',
                 requestIds,

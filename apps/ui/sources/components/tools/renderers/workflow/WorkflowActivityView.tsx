@@ -11,9 +11,9 @@ import {
     buildWorkflowActivityRows,
     computeWorkflowRunRollup,
     resolveActiveWorkflowPhasePosition,
+    selectWorkflowActivityRows,
 } from '@/components/sessions/workState/sessionWorkflowActivityPresentation';
 import { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } from '@/components/sessions/workState/useSessionWorkflowActivity';
-import type { WorkflowActivityRowViewModel } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionWorkflowAgentStatusV1, SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
 
@@ -56,43 +56,6 @@ function agentStatusPriority(status: SessionWorkflowAgentStatusV1): number {
         default:
             return 5;
     }
-}
-
-/** Build the bounded inline body: phase headers preserved, agents prioritized active/blocked/failed first. */
-function selectInlineRows(snapshot: SessionWorkflowRunSnapshotV1, agentLimit: number): {
-    rows: readonly WorkflowActivityRowViewModel[];
-    hiddenCount: number;
-} {
-    const allRows = buildWorkflowActivityRows(snapshot);
-
-    const agentRows = allRows.filter((row): row is Extract<WorkflowActivityRowViewModel, { kind: 'agent' }> => row.kind === 'agent');
-    if (agentRows.length <= agentLimit) {
-        return { rows: allRows, hiddenCount: 0 };
-    }
-
-    const prioritized = [...agentRows].sort(
-        (a, b) => agentStatusPriority(a.agent.status) - agentStatusPriority(b.agent.status),
-    );
-    const keepIds = new Set(prioritized.slice(0, agentLimit).map((row) => row.rowId));
-    const rows: WorkflowActivityRowViewModel[] = [];
-    for (const row of allRows) {
-        if (row.kind === 'phaseHeader') {
-            rows.push(row);
-        } else if (keepIds.has(row.rowId)) {
-            rows.push(row);
-        }
-    }
-    // Drop phase headers that ended up with no visible agents.
-    const compacted: WorkflowActivityRowViewModel[] = [];
-    for (let i = 0; i < rows.length; i += 1) {
-        const row = rows[i];
-        if (row.kind === 'phaseHeader') {
-            const next = rows[i + 1];
-            if (!next || next.kind === 'phaseHeader') continue;
-        }
-        compacted.push(row);
-    }
-    return { rows: compacted, hiddenCount: agentRows.length - keepIds.size };
 }
 
 function formatFooter(snapshot: SessionWorkflowRunSnapshotV1): string {
@@ -193,7 +156,10 @@ export const WorkflowActivityView = React.memo<ToolViewProps>(({ tool, messageId
     const snapshot = detail.snapshot;
     const rollup = computeWorkflowRunRollup(snapshot);
     const summaryLine = resolveWorkflowSummary(snapshot);
-    const { rows, hiddenCount } = find.active ? { rows: buildWorkflowActivityRows(snapshot), hiddenCount: 0 } : selectInlineRows(snapshot, visibleAgentLimit);
+    const allRows = buildWorkflowActivityRows(snapshot);
+    const { rows, hiddenCount } = find.active
+        ? { rows: allRows, hiddenCount: 0 }
+        : selectWorkflowActivityRows(allRows, { agents: visibleAgentLimit }, agentStatusPriority);
     const footer = formatFooter(snapshot);
     const showNoDetail = rows.length === 0 && !footer;
 

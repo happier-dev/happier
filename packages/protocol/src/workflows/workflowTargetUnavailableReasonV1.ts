@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { LeveledSettingDecisionSourceV1Schema } from '../teams/leveledSettingChoicesV1.js';
 
 /** Closed, content-free availability reasons shared by Action and Workflow starts. */
 export const WorkflowTargetUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
@@ -15,11 +16,15 @@ export const WorkflowTargetUnavailableReasonV1Schema = lazyZodSchema(() => z.enu
   'profile_unavailable', 'engine_unavailable', 'team_key_own_start_only',
   'workspace_conflict', 'workflow_in_place_not_available',
 ]));
+export { PROFILE_UPGRADE_REQUIRED_V1 } from './workflowCopyV1.js';
 export const WorkflowTargetUnavailableDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
   reason: WorkflowTargetUnavailableReasonV1Schema,
   platformReason: z.optional(z.enum(['os', 'arch'])),
   /** The Agent the reason is about. Stored only inside the Run's sealed failure detail. */
   agentId: z.optional(z.string().check(z.minLength(1))),
+  /** The setting that couldn't be read, and where it comes from. Stored only inside the Run's sealed failure detail. */
+  settingSource: z.optional(LeveledSettingDecisionSourceV1Schema),
+  settingId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type WorkflowTargetUnavailableDiagnosticV1 = z.infer<typeof WorkflowTargetUnavailableDiagnosticV1Schema>;
 

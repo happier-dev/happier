@@ -8,7 +8,7 @@ import { createTriageBulkEntrySessionsController, type TriageBulkHostV1, type Tr
 export * from '../../sessions/bulkEntrySessionsController.js';
 
 export type TriageBulkSessionsUiControllerV1 = Omit<TriageBulkSessionsControllerV1, 'settleAction'> & Readonly<{ settleAction: PluginUiActionControlController['onSettled'] }>;
-type BulkSelection = Pick<TriageBulkSessionsRequestV1, 'entries' | 'unavailableKeys'>;
+type BulkSelection = Pick<TriageBulkSessionsRequestV1, 'entries' | 'unavailableKeys' | 'selectedMachine'>;
 
 export function readTriageBulkWorkflowSubjectsV1(entries: BulkSelection['entries']) {
     return [...new Set(entries.flatMap(({ workflowSubject }) => workflowSubject === null ? [] : [workflowSubject]))];

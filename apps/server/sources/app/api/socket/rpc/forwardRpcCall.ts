@@ -325,6 +325,12 @@ async function executeRpcForwardCall(params: Readonly<{
 }>): Promise<RpcForwardResult> {
     const callStartedAt = Date.now();
     const lookupStartedAt = Date.now();
+    // A resumed Session can publish presence before it registers the offer handler.
+    // The sealed decisions share this method, so bound discovery even for calls with no answer deadline.
+    const planOffer = params.method.slice(params.method.indexOf(':') + 1) === SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1;
+    const methodAvailabilityGraceMs = planOffer
+        ? resolveRpcForwardTimeoutMs(params.timeoutMs) ?? resolveRpcForwardTimeoutMs()
+        : resolveRpcMethodAvailabilityGraceMs(params.method);
     const correlation = rpcLogCorrelation(params);
     let methodRegistrationAbsent = false;
     let discoveryFailure: ActionFailureCauseV1 | undefined;
@@ -341,7 +347,7 @@ async function executeRpcForwardCall(params: Readonly<{
         : methodRoom;
     const selection = await waitForRpcTargetAvailability({
         graceMs: params.observationReconnectGraceMs !== undefined
-            ? params.observationReconnectGraceMs : resolveRpcMethodAvailabilityGraceMs(params.method),
+            ? params.observationReconnectGraceMs : methodAvailabilityGraceMs,
         pollMs: resolveRpcMethodAvailabilityPollMs(),
         // Method registration wakes the wait even when discovery is scoped to an installation.
         subscribeToAvailability: listener => subscribeToSocketRoomJoins(params.io, methodRoom, listener),

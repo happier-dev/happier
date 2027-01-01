@@ -287,6 +287,64 @@ describe('public data nodes through React Native Web', () => {
       expect(query(mount.container, 'ledger-row-1')!.textContent).toBe('relay12');
     } finally { mount.unmount(); }
   });
+  // Lab d2work-P: a branch reads "**relay-retry** Retry on 503", its facts, then its state; the reading says all of it.
+  it('draws what a name is about quietly beside it and ends the quiet line on the row\u2019s state', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<HappierDataRows testID="branches" theme={theme}
+      columns={[{ label: 'Branch' }, { label: 'Cost', proportion: true }, { label: 'Project' }]} rows={[['relay-retry', 38, 'happier'], ['local', 12, 'happier']]}
+      showProportionShares={false} rowTitles={[{ strong: 'relay-retry', after: 'Retry on 503' }, undefined]}
+      rowTags={[{ label: 'Open', badge: <span data-testid="pill">Open</span> }, undefined]} />);
+    try {
+      const row = query(mount.container, 'branches-row-0')!;
+      const part = (text: string) => [...row.querySelectorAll<HTMLElement>('*')].filter(node => node.childElementCount === 0 && node.textContent?.trim() === text)[0]!;
+      expect(getComputedStyle(part('Retry on 503')).color).not.toBe(getComputedStyle(part('relay-retry')).color);
+      expect(row.textContent?.replace(/\s+/gu, ' ')).toBe('relay-retry Retry on 50338happierOpen');
+      expect(row.getAttribute('aria-label')).toBe('relay-retry, Retry on 503, Cost: 38, Project: happier, Open');
+      expect(query(mount.container, 'branches-row-1')!.getAttribute('aria-label')).toBe('local, Cost: 12, Project: happier');
+    } finally { mount.unmount(); }
+  });
+  // Lab d2work "Cost per PR": the names lead and the amount stands at the row's end over a short bar of its own.
+  it('stands the amount over its own short bar at the row\u2019s end, with who worked on it leading the facts', () => {
+    const theme = createSurfaceContext().theme;
+    const render = (amountAside: boolean) => <RankedRows theme={theme} testID="prs" amountAside={amountAside} valueFormatter={value => `$${value}`}
+      titles={{ glass: { before: '#2471', strong: 'Refactor glass' } }} trails={{ glass: <span data-testid="marks">CX</span> }}
+      rows={[{ id: 'glass', label: '#2471 Refactor glass', value: 40, color: '#2a78d6', annotation: '14 sessions' }, { id: 'relay', label: '#2493 Retry', value: 10, color: '#2a78d6' }]} />;
+    const mount = mountThroughReactNativeWeb(render(true));
+    try {
+      const row = query(mount.container, 'prs-row-0')!;
+      expect(row.textContent?.replace(/\s+/gu, ' ')).toBe('#2471 Refactor glassCX14 sessions$40');
+      expect(query(mount.container, 'prs-bar-0')!.style.width).toBe('120px');
+      expect(query(mount.container, 'prs-fill-0')!.style.width).toBe('100%');
+      expect(query(mount.container, 'prs-fill-1')!.style.width).toBe('25%');
+      expect(row.getAttribute('aria-label')).toContain('$40');
+    } finally { mount.unmount(); }
+    const wide = mountThroughReactNativeWeb(render(false));
+    try { expect(query(wide.container, 'prs-bar-0')!.style.width).not.toBe('120px'); } finally { wide.unmount(); }
+  });
+  // Lab d2work-P Branches: the amount alone at the row's end; its bar would compare what the list doesn't rank.
+  it('leaves the bar out of a barless list and still reads the amount', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataRows testID="phone" theme={createSurfaceContext().theme} barless showProportionShares={false}
+      columns={[{ label: 'Branch' }, { label: 'Cost', proportion: true }]} rows={[['glass', 38], ['relay', 12]]} />);
+    try {
+      expect(query(mount.container, 'phone-bar-0')).toBeNull();
+      expect(query(mount.container, 'phone-row-0')!.getAttribute('aria-label')).toBe('glass, Cost: 38');
+      expect(query(mount.container, 'phone-row-0')!.style.borderBottomWidth).toBe('1px');
+    } finally { mount.unmount(); }
+  });
+  // Lab d2work ledger: the bar stands against its figure and grows away from it; counts are quieter than the money.
+  it('draws a table bar from its own figure and a column as loud as it says', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={theme} label="Projects" proportionAppearance={{ fromFigure: true }}
+      columns={[{ label: 'Project' }, { label: 'Sessions', quiet: true }, { label: 'Each', quiet: false }, { label: 'Cost', proportion: true }]}
+      rows={[['happier', 14, '$60', 40], ['website', 3, '$52', 10]]} />);
+    try {
+      expect(query(mount.container, 'ledger-bar-0')!.parentElement!.style.transform).toBe('scaleX(-1)');
+      const [, sessions, each, cost] = [...query(mount.container, 'ledger-row-0')!.querySelectorAll<HTMLElement>(':scope > [role="cell"]')]
+        .map(cell => getComputedStyle([...cell.querySelectorAll<HTMLElement>('*')].filter(node => node.childElementCount === 0 && node.textContent).at(-1)!).color);
+      expect(each).toBe(cost);
+      expect(sessions).not.toBe(cost);
+    } finally { mount.unmount(); }
+  });
   it('ends a row on its compared value and keeps the other facts in the quiet line, still read in full', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(<HappierDataRows testID="routes" theme={context.theme}
@@ -418,6 +476,17 @@ describe('public data nodes through React Native Web', () => {
       // The caller's detail opens beneath its own row, inside the table.
       expect(query(table, 'detail-0')).not.toBeNull();
       expect(query(mount.container, 'ledger-row-1')!.textContent).toContain('600K');
+    } finally { mount.unmount(); }
+  });
+  it('keeps a row\u2019s own parts in its columns without a bar or a place on the bars\u2019 scale', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={createSurfaceContext().theme} label="Projects"
+      columns={[{ label: 'Project' }, { label: 'Sessions' }, { label: 'Cost', proportion: true }]}
+      rows={[['website', 3, 25], ['happier', 14, 100], ['glass', 9, 400]]} subRows={[false, false, true]} />);
+    try {
+      expect(query(mount.container, 'ledger-fill-0')!.style.width).toBe('25%');
+      expect(query(mount.container, 'ledger-fill-1')!.style.width).toBe('100%');
+      expect(query(mount.container, 'ledger-fill-2')).toBeNull();
+      expect(query(mount.container, 'ledger-row-2')!.getAttribute('aria-label')).toBe('Project: glass, Sessions: 9, Cost: 400');
     } finally { mount.unmount(); }
   });
   // Lab d2work Branches: a PR cell ends in its state, which the row's spoken reading says after the number.

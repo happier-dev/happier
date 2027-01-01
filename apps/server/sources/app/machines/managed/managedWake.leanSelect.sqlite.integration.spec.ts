@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
@@ -161,14 +161,14 @@ describe('managedWake preset bind minimal select (SQLite integration)', () => {
         accountId: string;
         host: string;
     }>) {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         return db.machine.create({
             data: {
                 id: randomUUID(),
                 accountId: params.accountId,
                 installationId: randomUUID(),
                 active: true,
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: params.host,
                     platform: 'linux',

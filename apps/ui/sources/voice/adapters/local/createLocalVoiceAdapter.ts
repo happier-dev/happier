@@ -88,17 +88,16 @@ export function createLocalVoiceAdapter(
   };
 
   const interrupt: VoiceAdapterController['interrupt'] = async opts => {
-    if (opts.replyOnly) return localVoiceRuntimeController.abortTurn(opts.sessionId, true);
+    if (opts.replyOnly) return localVoiceRuntimeController.abortTurn(opts.sessionId, 'resume');
     await Promise.all([
       // First, because ending the reply is the quiet moment a finished request waits for to be told.
       stopVoiceSessionSharedWork(),
-      localVoiceRuntimeController.abortTurn(opts.sessionId, true),
+      localVoiceRuntimeController.abortTurn(opts.sessionId, 'resume'),
     ]);
   };
 
-  const bargeIn = async (opts: Readonly<{ sessionId: string }>) => {
-    await localVoiceRuntimeController.toggleTurn(opts.sessionId, capabilities.currentUiContext);
-  };
+  const bargeIn: NonNullable<VoiceAdapterController['bargeIn']> =
+    ({ sessionId }) => localVoiceRuntimeController.abortTurn(sessionId, 'barge_in');
 
   const setMuted = async (opts: Readonly<{ sessionId: string; muted: boolean }>) => {
     await localVoiceRuntimeController.setMuted(opts.sessionId, opts.muted);

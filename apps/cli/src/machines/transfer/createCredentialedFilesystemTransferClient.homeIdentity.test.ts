@@ -1,5 +1,5 @@
 import axios from 'axios';
-import nacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, IrohMachineHandshakeV1Schema, createDirectRouteGrantSigningInputV2,
     type DirectRouteGrantPayloadV2 } from '@happier-dev/protocol';
@@ -20,7 +20,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('credentialed filesystem transfer Home identity', () => {
     it('opens the captured canonical Home from its local profile and denies a foreign Home before network admission', async () => {
-        const issuer = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+        const issuer = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(81)), secretKey: new Uint8Array(32).fill(81) };
         const trustRoot = { keyId: 'home-issuer', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
         const requests: string[] = [];
         const holder = { id: 'holder', kind: 'persistent', active: true,
@@ -61,9 +61,9 @@ describe('credentialed filesystem transfer Home identity', () => {
             const payload = { v: 2, grantId: 'finite-home-grant', accountId: 'account', machineId: request.machineId,
                 flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope, iat: now, exp: now + request.ttlMs,
                 aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1, endpointFingerprint: request.endpointFingerprint,
-                iroh: request.iroh, proofKind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url } satisfies DirectRouteGrantPayloadV2;
-            return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
-                valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
+                iroh: request.iroh, proofKind: 'ephemeral_ml_dsa_65', ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url } satisfies DirectRouteGrantPayloadV2;
+            return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'ml-dsa-65', keyId: trustRoot.keyId,
+                valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
         });
         nativeBoundary.dial.mockImplementation(async (request: { handshakeJson: string }) => {
             expect(IrohMachineHandshakeV1Schema.parse(JSON.parse(request.handshakeJson)).accountId).toBe('account');

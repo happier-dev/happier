@@ -5,12 +5,13 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { MENTION_KIND_V1, readMentionRefOpaqueForKindV1 } from '../runtime/input/mentionRefV1.js';
-import { ManagedSessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
+import { SessionNonPathDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 
 import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { workflowMetricAnomalyPolicyShape, workflowPercentChangePolicyShape, workflowThresholdPolicyShape, isWorkflowMetricSevereThresholdStricter } from './workflowMetricAnomalyV1.js';
 import type { WorkflowBlock } from './workflowV1.js';
+import { WorkflowMetricGranularityV1Schema, type WorkflowMetricGranularityV1 } from './workflowMetricSeriesV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { CanvasArtifactRefV1Schema } from '../artifacts/artifactCollaborationV1.js';
@@ -176,8 +177,18 @@ const WorkflowAuthoredSessionReferenceSchema = lazyZodSchema(() => z.strictObjec
   kind: z.literal('session'),
   producer: WorkflowAuthoredProducerRefSchema,
   field: z.optional(z.literal('sessionId')),
-}));
+  optional: z.optional(z.literal(true)),
+}).check(z.superRefine((reference, ctx) => {
+  if (reference.optional && reference.field !== 'sessionId') {
+    ctx.addIssue({ code: 'custom', path: ['optional'], message: 'Only a local Session id can be optional.' });
+  }
+})));
 type WorkflowAuthoredSessionReference = z.infer<typeof WorkflowAuthoredSessionReferenceSchema>;
+const WorkflowSessionContextSourceSchema = lazyZodSchema(() => z.union([
+  WorkflowAuthoredResultReferenceSchema,
+  z.strictObject({ ...WorkflowAuthoredSessionReferenceSchema.shape, field: z.literal('sessionId') }),
+]));
+type WorkflowSessionContextSource = z.infer<typeof WorkflowSessionContextSourceSchema>;
 
 /** Count consecutive matching results in the nearest loop's committed history. */
 export const WorkflowLoopTrailingCountReferenceSchema = lazyZodSchema(() => z.strictObject({
@@ -228,18 +239,31 @@ export type WorkflowValueReference =
   | WorkflowAuthoredSessionReference
   | WorkflowLoopTrailingCountReference
   | Readonly<{ kind: 'discussion_context'; scope: 'addressing_message' | 'so_far' }>
-  | Readonly<{ kind: 'session_context'; recentTurns: number }>
+  | Readonly<{ kind: 'session_context'; recentTurns: number; session?: WorkflowSessionContextSource }>
   | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' | 'goal.currentRevision' }>
   | Readonly<{ kind: 'session_context_field'; field: 'goal.revision'; producer: WorkflowAuthoredProducerRef }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
   | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
-  | Readonly<{ kind: 'metric_series_range'; granularity: 'hour' | 'day' | 'week';
-    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }>;
+  | Readonly<{ kind: 'metric_series_range'; granularity: WorkflowMetricGranularityV1 } & (
+    { seasonality?: never; previewDays?: never }
+    | { seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }
+  )>;
 
 /** Shared path selection for frozen admission facts and invocation-time inputs. */
 export function readWorkflowValuePathV1(value: JsonValue, path: readonly (string | number)[]): JsonValue | undefined {
   let selected: JsonValue | undefined = value;
-  for (const segment of path) {
+  for (const [index, segment] of path.entries()) {
+    if (Array.isArray(selected) && segment === '*') {
+      const suffix = path.slice(index + 1);
+      const values: JsonValue[] = [];
+      for (const item of selected) {
+        const value = readWorkflowValuePathV1(item, suffix);
+        // Missing members make the projection unresolved instead of changing its scope.
+        if (value === undefined) return undefined;
+        values.push(value);
+      }
+      return values;
+    }
     selected = Array.isArray(selected)
       ? typeof segment === 'number' ? selected[segment] : segment === 'last' ? selected.at(-1) : undefined
       : selected !== null && typeof selected === 'object' && typeof segment === 'string'
@@ -260,7 +284,11 @@ export const WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 = {
   'goal.revision': 'string',
 } as const satisfies Readonly<Record<Extract<WorkflowValueReference, { kind: 'session_context_field' }>['field'], 'number' | 'string'>>;
 
-export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.discriminatedUnion('kind', [
+const metricSeriesRangeReferenceShape = {
+  kind: z.literal('metric_series_range'), granularity: WorkflowMetricGranularityV1Schema,
+};
+
+export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.union([z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
   WorkflowTriggerEventReferenceV1Schema,
@@ -270,7 +298,8 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
   WorkflowAuthoredSessionReferenceSchema,
   WorkflowLoopTrailingCountReferenceSchema,
   z.strictObject({ kind: z.literal('discussion_context'), scope: z.enum(['addressing_message', 'so_far']) }),
-  z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()) }),
+  z.strictObject({ kind: z.literal('session_context'), recentTurns: z.number().check(z.int(), z.nonnegative(), z.int()),
+    session: z.optional(WorkflowSessionContextSourceSchema) }),
   z.discriminatedUnion('field', [
     z.strictObject({ kind: z.literal('session_context_field'), field: z.enum(['usage.tokensUsed', 'goal.tokenBudget', 'goal.currentRevision']) }),
     z.strictObject({ kind: z.literal('session_context_field'), field: z.literal('goal.revision'),
@@ -283,9 +312,9 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
       }
     })),
   z.strictObject({ kind: z.literal('iteration'), field: z.enum(['index', 'position', 'count', 'stopReason']) }),
-  z.strictObject({ kind: z.literal('metric_series_range'), granularity: z.enum(['hour', 'day', 'week']),
+  z.strictObject({ ...metricSeriesRangeReferenceShape,
     seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']), previewDays: z.literal(30) }),
-]) as unknown as z.ZodMiniType<WorkflowValueReference>));
+]), z.strictObject(metricSeriesRangeReferenceShape)]) as unknown as z.ZodMiniType<WorkflowValueReference>));
 
 export const WORKFLOW_COMPARE_OPERATORS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const;
 export type WorkflowCompareOperator = (typeof WORKFLOW_COMPARE_OPERATORS)[number];
@@ -320,7 +349,15 @@ export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefin
   return condition !== undefined && workflowSeriesConditionKinds.has(condition.kind);
 }
 
+export const WorkflowListChangeConditionV1Schema = z.strictObject({
+  kind: z.literal('list_changed'),
+  producer: WorkflowAuthoredProducerRefSchema,
+  change: z.enum(['new', 'gone', 'new_unanswered']),
+});
+export type WorkflowListChangeConditionV1 = z.infer<typeof WorkflowListChangeConditionV1Schema>;
+
 export type WorkflowCondition =
+  | WorkflowListChangeConditionV1
   | Readonly<{ kind: 'exists'; value: WorkflowValueReference }>
   | Readonly<{
     kind: 'compare';
@@ -363,7 +400,7 @@ function createWorkflowConditionSchema(stored = false, emptyNumber?: z.ZodMiniTy
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const leaves = [exists, compare, ...series] as const;
+  const leaves = [exists, compare, WorkflowListChangeConditionV1Schema, ...series] as const;
   const canonicalShallow = z.discriminatedUnion('kind', [...leaves, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
@@ -446,7 +483,7 @@ export const WorkflowConversationSelectionSchema = lazyZodSchema(() => z.discrim
   z.strictObject({
     kind: z.literal('fresh'),
     /** Allocated by the target Session owner from this invocation's creation key. */
-    directory: z.optional(ManagedSessionDirectoryIntentV1Schema),
+    directory: z.optional(SessionNonPathDirectoryIntentV1Schema),
   }),
   z.strictObject({ kind: z.literal('origin_session') }),
   z.strictObject({ kind: z.literal('input'), name: WorkflowInputNameSchema }),
@@ -472,6 +509,9 @@ export function collectWorkflowConditionValueReferences(
       continue;
     }
     switch (current.kind) {
+      case 'list_changed':
+        collected.push({ kind: 'result', producer: current.producer, path: [] });
+        break;
       case 'exists':
         collected.push(current.value);
         break;

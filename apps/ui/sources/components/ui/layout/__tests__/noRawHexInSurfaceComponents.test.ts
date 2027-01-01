@@ -26,8 +26,11 @@ const SURFACE_TREES = [
     'components/ui/layout',
 ] as const;
 
-/** Colours another program owns, which a theme must not change (the browser's own tab group swatches). */
-const FOREIGN_COLOR_OWNERS: ReadonlySet<string> = new Set(['components/browser/tabGroups/chromeTabGroupColor.ts']);
+/** Browser-owned swatches and colours for the website's canvas stay independent of the App theme. */
+const FOREIGN_COLOR_OWNERS: ReadonlySet<string> = new Set([
+    'components/browser/tabGroups/chromeTabGroupColor.ts',
+    'components/browser/pageEditor/pagePartInk.ts',
+]);
 
 const HEX_COLOR = /#[0-9a-fA-F]{3,8}\b/;
 

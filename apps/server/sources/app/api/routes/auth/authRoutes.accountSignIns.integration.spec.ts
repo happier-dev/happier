@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from "../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit";
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
 import { createTerminalPairingClaim } from "@/testkit/terminalPairingHome.testkit";
 import { createDeferred } from '@/testkit/createDeferred';
 import Fastify from "fastify";
@@ -7,7 +10,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Expo } from "expo-server-sdk";
 import { io as ioClient } from "socket.io-client";
 import { Server as SocketServer } from "socket.io";
-import { box, sign } from "tweetnacl";
+import { box } from "tweetnacl";
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 
 import { startSocket } from "@/app/api/socket";
@@ -27,8 +30,6 @@ import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } fr
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
-import { encodeBase64 as encodeProtocolBase64 } from "@happier-dev/protocol/crypto/base64";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol/machines/machineStoredContent";
 import { AccountNoticeArtifactHeaderV1Schema, AccountNoticePushDataV1Schema, readAccountNoticeArtifactV1 } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
 import { ArtifactBodyEnvelopeV1StoredSchema } from "@happier-dev/protocol/artifacts/artifactBinaryV1";
@@ -372,7 +373,7 @@ it("reports the opt-in access class of the caller's current live Machine sign-in
 
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const installation = sign.keyPair();
+        const installation = installationKeyPairFixture();
         const registration = await app.inject({
             method: "POST", url: "/v1/machines",
             headers: { ...bearer(terminal),
@@ -380,9 +381,9 @@ it("reports the opt-in access class of the caller's current live Machine sign-in
             payload: {
                 id: machineId, metadata: encodePlainMachineStoredContent({ host: "terminal", platform: "linux" }),
                 dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId,
-                installationPublicKey: encodeProtocolBase64(installation.publicKey, "base64url"),
+                ...machineRegistrationKeys(installation),
                 installationProof: signMachineInstallationProof({
-                    payload: { version: 1, machineId, installationId, accountId: account.id },
+                    payload: { version: 1, ...machineRegistrationKeys(installation), machineId, installationId, accountId: account.id },
                     privateKey: installation.secretKey,
                 }),
             },

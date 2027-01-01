@@ -7,6 +7,9 @@ import { PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointCr
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { allowPausedAgain } from '@/components/settings/account/standingPermissions/PausedPermissionLine';
+import { readPausedList, usePausedPermissions } from '@/components/settings/account/standingPermissions/pausedPermissions';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -115,6 +118,22 @@ function readFailureReason(code: string | null) {
     switch (code) {
         case 'gitlab.version-unavailable': return 'gitlabVersionUnavailable';
         case 'bitbucket.revision-unavailable': return 'bitbucketCommitUnavailable';
+        // The connected account's own refusals, as GitLab, Bitbucket and Sentry report them.
+        case 'forbidden':
+        case 'not-found':
+        case 'insufficient-scope':
+        case 'route-not-found':
+        case 'sentry-insufficient-permission':
+        case 'sentry-not-found-unverified': return 'accountAccessLost';
+        case 'unauthorized':
+        case 'materialization-failed':
+        case 'authorization-header-unavailable':
+        case 'credential-invalid':
+        case 'account-materialization-failed':
+        case 'account-authorization-unavailable':
+        case 'sentry-token-invalid':
+        case 'sentry-account-materialization-failed':
+        case 'sentry-authorization-header-unavailable': return 'accountUnusable';
         case 'target_offline': return 'computerOffline';
         default: return 'other';
     }
@@ -143,6 +162,10 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         pluginId: endpoint.contribution.pluginId,
         classifyRelease: props.classifyRelease,
     });
+    const paused = usePausedPermissions();
+    const keyPaused = readPausedList(paused).filter(({ permission: { subject } }) =>
+        subject.kind === 'event' && subject.endpoint.endpointId === endpoint.webhookEndpointId);
+    const allowable = keyPaused.length > 0 && keyPaused.every(({ confirmable }) => confirmable);
     const [operationKeys] = React.useState(() => ({ current: new Map<string, string>() }));
     const [busyAction, setBusyAction] = React.useState<string | null>(null);
     const [sendersOpen, setSendersOpen] = React.useState(false);
@@ -256,7 +279,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         setBusyAction('revoke');
         const operation = `revoke:${endpoint.revision}`;
         try {
-            let withdraw: (() => Promise<void>) | null = null;
+            let withdraw: (() => Promise<boolean>) | null = null;
             if (endpoint.brokerVerifier === 'enrolled') {
                 const context = await readBrokerVerifier();
                 if (context && context.read.revision !== endpoint.revision) {
@@ -269,13 +292,12 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                         signedEntry: current.signedEntry, entryDigest: current.entryDigest,
                     });
                 }
-                if (!withdraw && !await Modal.confirm(
+                if (!await withdraw?.() && !await Modal.confirm(
                     t('settingsPlugins.webhookAdministration.revokeTitle'),
                     t('settingsPlugins.webhookAdministration.revokeMissingSignerBody'),
                     { destructive: true },
                 )) return;
             }
-            if (withdraw) await withdraw();
             const result = PluginWebhookEndpointRevokeResultV1Schema.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.revoke',
                 {
@@ -539,9 +561,11 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         >
             <Item
                 testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.status`}
-                title={describeEndpoint(endpoint)}
+                title={keyPaused.length ? t('standingPermissions.pausedTitle') : describeEndpoint(endpoint)}
                 subtitle={describeTarget(endpoint)}
-                detail={`${endpoint.webhookEndpointId} · ${endpoint.sourceInstanceId}`}
+                {...(allowable ? { rightElement: <RoundButton testID={`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.allowAgain`}
+                    size="small" display="secondary" title={t('standingPermissions.allowAgain')} action={() => allowPausedAgain(paused, keyPaused)} /> }
+                    : { detail: `${endpoint.webhookEndpointId} · ${endpoint.sourceInstanceId}` })}
                 mode="info"
                 showChevron={false}
             />

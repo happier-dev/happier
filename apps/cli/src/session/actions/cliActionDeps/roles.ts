@@ -10,6 +10,7 @@ import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-de
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { readSessionRolesV1, writeSessionRoleConfigurationV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { applySessionRoleEditToMetadata, SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { resolveActionAgentStartContextV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -26,7 +27,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { getActiveAccountSettingsSnapshotLifetimeToken, isActiveAccountSettingsSnapshotLifetimeCurrent, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPreparedAccountRoleOverrides } from '@/session/roles/sessionRoleContext';
 import type { readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { hasReceivedWorkflowSessionRoleAuthority } from '../sessionRoleRpcOrigin';
 export function createCliRolesActionDeps(
@@ -49,7 +50,7 @@ export function createCliRolesActionDeps(
     candidates?: string[];
   }>>;
     roleAccountLifetimeToken: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken> | undefined;
-    roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKeyForToken>;
+    roleAccountScopeKey: ReturnType<typeof resolveAccountSettingsScopeKey> | null;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     sessionList: ActionExecutorDeps['sessionList'];
     sessionRead?: ActionExecutorDeps['sessionRead'];
@@ -125,7 +126,7 @@ export function createCliRolesActionDeps(
             settingsOverrides: overridesRead.overrides,
           });
           request = { ...request, context: { ...request.context,
-            workspaceWrites: currentWrites === 'deny' || request.context.workspaceWrites === 'deny' ? 'deny' : currentWrites } };
+            workspaceWrites: resolveWorkspaceWritesV1(currentWrites, request.context.workspaceWrites) } };
         }
         // Session callers can expand from their exact admitted lead baseline.
         if (request.actionId === 'session.roles.apply_to_reports'
@@ -144,7 +145,7 @@ export function createCliRolesActionDeps(
         const result = await execute(request);
         if (params.credentials && (request.actionId === 'roles.list' || request.actionId === 'roles.get')
           && !(params.savedSecretOperationContext ? await params.savedSecretOperationContext.isCurrent()
-            : roleAccountLifetimeToken !== undefined
+            : roleAccountScopeKey !== null && roleAccountLifetimeToken !== undefined
               && isActiveAccountSettingsSnapshotLifetimeCurrent({ scopeKey: roleAccountScopeKey, lifetimeToken: roleAccountLifetimeToken }))) {
           throw Object.assign(new Error('account_role_overrides_unavailable'), {
             code: 'account_role_overrides_unavailable', reason: 'scope-retired',

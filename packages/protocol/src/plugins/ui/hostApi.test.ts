@@ -16,6 +16,7 @@ import {
   PluginUiSelectActionInputResultV1Schema,
   PluginUiHostApiOpenExternalLinkRequestV1Schema,
   PluginUiHostApiRequestEnvelopeV1Schema,
+  PluginUiHostApiWriteClipboardImageRequestV1Schema,
   PluginUiHostApiWriteClipboardRequestV1Schema,
 } from './hostApiRequests.js';
 import { PluginUiHostApiWireEnvelopeV1Schema } from './hostApiWire.js';
@@ -23,6 +24,7 @@ import {
   PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHODS_V1,
   PLUGIN_UI_CALLER_HOSTED_HTML_HOST_METHOD_NEEDS_V1,
   resolvePluginUiCallerHostedHtmlMountMethodsV1,
+  PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1,
   PLUGIN_UI_HOST_API_VERSION_V1,
   PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1,
   PLUGIN_UI_HOST_METHODS_V1,
@@ -211,6 +213,15 @@ describe('plugin UI initial host-method vocabulary closure', () => {
     }
   });
 
+  it('gives a file page the picture clipboard on its own generation, with the file head', () => {
+    expect(resolvePluginUiHostApiVersionV1(PLUGIN_UI_HOST_API_COPY_PICTURE_RANGE_V1)).toBe('1.18.0');
+    expect(resolvePluginUiHostApiVersionV1('^1.14.0')).toBe('1.14.0');
+    const method = PluginUiHostMethodV1Schema.parse('writeClipboardImage');
+    expect(isPluginUiHostMethodSupportedInVersionV1(method, '1.15.0')).toBe(false);
+    expect(isPluginUiHostMethodSupportedInVersionV1(method, '1.18.0')).toBe(true);
+    expect(isPluginUiHostMethodSupportedInVersionV1('setHead', '1.18.0')).toBe(true);
+  });
+
   it('owns strict diagnostic and utility-effect request grammars at the Host API boundary', () => {
     expect(PluginUiHostApiDiagnosticV1Schema.safeParse({
       code: 'plugin.ui.ready',
@@ -227,6 +238,10 @@ describe('plugin UI initial host-method vocabulary closure', () => {
     }).success).toBe(false);
     expect(PluginUiHostApiWriteClipboardRequestV1Schema.safeParse({ value: 'review link' }).success).toBe(true);
     expect(PluginUiHostApiWriteClipboardRequestV1Schema.safeParse({ value: 'review link', extra: true }).success).toBe(false);
+    expect(PluginUiHostApiWriteClipboardImageRequestV1Schema.safeParse({ pngBase64: 'iVBORw0KGgo=' }).success).toBe(true);
+    for (const pngBase64 of ['/9j/4AAQ', 'data:image/png;base64,iVBORw0KGgo=', '']) {
+      expect(PluginUiHostApiWriteClipboardImageRequestV1Schema.safeParse({ pngBase64 }).success).toBe(false);
+    }
     expect(PluginUiHostApiOpenExternalLinkRequestV1Schema.safeParse({ url: 'https://example.test/review' }).success).toBe(true);
     expect(PluginUiHostApiOpenExternalLinkRequestV1Schema.safeParse({ url: 3 }).success).toBe(false);
   });

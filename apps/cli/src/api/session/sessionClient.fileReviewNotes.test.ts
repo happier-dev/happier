@@ -8,6 +8,9 @@ import { createInitialHostRuntimeActivityMutation } from '@/agent/runtime/sessio
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ApiSessionClient } from './sessionClient';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
@@ -79,6 +82,11 @@ describe('file review notes at the provider input boundary', () => {
                         createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } },
                 };
             }
+            if (event === 'pending-materialize-next') {
+                expect(payload).toMatchObject({ retainedContext: { localIds: [noteLocalId] } });
+                return { ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
+                    deliveryState: { mode: 'provider', unresolved: false } };
+            }
             return activity.answer(event, payload) ?? { ok: false };
         } });
         vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {
@@ -108,6 +116,33 @@ describe('file review notes at the provider input boundary', () => {
         expect(state.messageQueue.size()).toBe(0);
         expect(state.messageQueue.getContextOnlyMessages()).toHaveLength(1);
         expect(state.messageQueue.getContextOnlyMessages()[0]?.localId).toBe(noteLocalId);
+        // An independently admitted wake can open a turn while quiet context waits for a user's next input.
+        const abort = new AbortController();
+        const wake = { message: { text: 'Independent workflow wake', localId: 'workflow-wake' },
+            mode: { permissionMode: 'default' }, isolate: true, hash: 'workflow-wake' } as const;
+        let wakeTaken = false;
+        const consumer = createSessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>({
+            messageQueue: state.messageQueue,
+            session: createSessionProviderInputConsumerSessionAdapter(client),
+            reconcileWhenEmpty: 'skip',
+            takeContextOnlyInput: async () => {
+                wakeTaken = true;
+                return wake;
+            },
+        });
+        expect(await consumer.waitForNextInput({ abortSignal: abort.signal,
+            beforeWaitingForInput: async () => { if (!wakeTaken) abort.abort(); } })).toEqual(wake);
+        await expect(consumer.finalizeContextOnlyInput({ batch: wake, abortSignal: abort.signal,
+            recheck: async () => true, commit: async () => true })).resolves.toBe('committed');
+        expect(state.messageQueue.getContextOnlyMessages().map(item => item.localId)).toEqual([noteLocalId]);
+
+        // A newer Home version can replace the retained note with a foreground input at the same count.
+        socket.trigger('update', { id: 'foreground-arrived', seq: 1, createdAt: 1,
+            body: { t: 'pending-changed', sid: sessionId, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 3 } });
+        await vi.waitFor(() => expect(client?.getPendingQueueState()).toMatchObject({ pendingVersion: 3 }));
+        await expect(consumer.finalizeContextOnlyInput({ batch: wake, abortSignal: abort.signal,
+            recheck: async () => true, commit: async () => true })).resolves.toBe('deferred');
+
         state.messageQueue.push({ text: 'Continue', localId: 'next-input' }, { permissionMode: 'default' });
         const batch = await state.messageQueue.waitForMessagesAndGetAsString();
         expect(batch).not.toBeNull();

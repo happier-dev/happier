@@ -13,7 +13,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { addressRunProviderConnectionV1, selectProviderConnectionForOwnRunV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { StoredCredentials } from '@/persistence';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareExecutionRunProviderLaunch } from './providerLaunch';
 import { prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
@@ -117,7 +117,7 @@ describe('inherited child Provider admission', () => {
         const { input, materialize } = fixture('codex', 'model-a', ownRef);
         const guest = fixture('codex', 'model-a', guestRef).input.accountSettingsSnapshot.providerConnectionsCatalog!;
         const credentials: StoredCredentials = { token: 'computer-account', encryption: null };
-        const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+        const scopeKey = resolveAccountSettingsScopeKey(credentials);
         if (!scopeKey) throw new Error('Expected the Account scope');
         const snapshot: ActiveAccountSettingsSnapshot = { ...input.accountSettingsSnapshot, scopeKey, savedSecretCatalogState: 'ready',
             savedSecretResources: [{ resourceId: 'own-key', ownerAccountId: 'computer-account', displayName: 'Own key', kind: 'apiKey', encryptionMode: 'plain',

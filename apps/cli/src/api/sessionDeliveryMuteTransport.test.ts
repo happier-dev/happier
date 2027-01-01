@@ -13,7 +13,9 @@ describe('receiver delivery mute read transport', () => {
       expect(await readAccountSessionDeliveryMutedScopes(captured)).toEqual(scopes);
       expect(request).toHaveBeenCalledWith('https://target.example/v2/account/session-delivery-mutes',
         expect.objectContaining({ headers: { Authorization: `Bearer ${token}` } }));
-      request.mockResolvedValue({ status: 200, data: { scopes: [], accountId: 'other' } });
+      request.mockResolvedValue({ status: 200, data: { scopes, extraFieldFromNewerHome: true } });
+      expect(await readAccountSessionDeliveryMutedScopes(captured)).toEqual(scopes);
+      request.mockResolvedValue({ status: 200, data: { scopes: [{ kind: 'unknown' }] } });
       expect(await readAccountSessionDeliveryMutedScopes(captured)).toBeNull();
       request.mockResolvedValue({ status: 503, data: { error: 'mute_state_unavailable' } });
       expect(await readAccountSessionDeliveryMutedScopes(captured)).toBeNull();

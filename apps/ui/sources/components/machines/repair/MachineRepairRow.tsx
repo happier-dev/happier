@@ -83,27 +83,31 @@ export function MachineRepairRowView(props: Readonly<{
         <MachineResponseRow testID={TEST_ID} title={title} line={t('alwaysOnLookAfter.repair.settingUpLine', { machine: props.machineName })}
             state={t('alwaysOnLookAfter.repair.settingUp')} open={{ label: t('common.open'), onPress: props.onOpenSetup }} />
     );
+    // The separate key service restarts Happier only.
+    const canReboot = !state.broker;
+    const result = machineRepairResult({ state, press, online, canReboot }, names);
     if (state.state !== 'ready') {
+        const canSetUp = online || !!state.broker;
         const line = state.state === 'pending' ? t('alwaysOnLookAfter.repair.pendingLine', names)
             : machineRepairRefusalLine(state.state, names);
         return (
             <MachineResponseRow testID={TEST_ID} title={title} line={line} tone="attention"
-                state={t(state.state === 'pending' ? 'alwaysOnLookAfter.repair.notFinished' : 'alwaysOnLookAfter.repair.notWorking')}>
+                state={t(state.state === 'pending' ? 'alwaysOnLookAfter.repair.notFinished' : 'alwaysOnLookAfter.repair.notWorking')}
+                result={result?.after ? { testID: `${TEST_ID}.result`, after: result.after } : null}>
                 <View style={styles.below}>
                     <View style={styles.actions}>
-                        <RoundButton testID={`${TEST_ID}.setUp`} size="small" display="secondary" disabled={!online} onPress={props.onSetUp}
+                        <RoundButton testID={`${TEST_ID}.setUp`} size="small" display="secondary" disabled={!canSetUp} onPress={props.onSetUp}
                             title={t(state.state === 'pending' ? 'alwaysOnLookAfter.repair.finishSetUp' : 'alwaysOnLookAfter.repair.setUpAgain')} />
                         <RoundButton testID={`${TEST_ID}.turnOff`} size="small" display="inverted" onPress={props.onTurnOff}
                             title={t('alwaysOnLookAfter.repair.turnOff')} />
                     </View>
-                    {online ? null : <Text variant="meta" style={styles.note}>
+                    {canSetUp ? null : <Text variant="meta" style={styles.note}>
                         {t('alwaysOnLookAfter.repair.setUpWhileOnline', { machine: props.machineName })}</Text>}
                 </View>
             </MachineResponseRow>
         );
     }
     const running = press?.kind === 'running' ? press.command : null;
-    const result = machineRepairResult({ state, press, online }, names);
     return (
         <MachineResponseRow testID={TEST_ID} title={title} line={result?.line ?? does} state={t('common.on')} tone="on"
             result={result && { testID: `${TEST_ID}.result`, after: result.after }} menu={(
@@ -121,8 +125,8 @@ export function MachineRepairRowView(props: Readonly<{
             <View style={styles.actions}>
                 <RoundButton testID={`${TEST_ID}.restart`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.restart')}
                     loading={running === 'restart'} disabled={running !== null} onPress={props.onRestart} />
-                {state.broker ? null : <RoundButton testID={`${TEST_ID}.reboot`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.reboot')}
-                    loading={running === 'reboot'} disabled={running !== null} onPress={props.onReboot} />}
+                {canReboot ? <RoundButton testID={`${TEST_ID}.reboot`} size="small" display="secondary" title={t('alwaysOnLookAfter.repair.reboot')}
+                    loading={running === 'reboot'} disabled={running !== null} onPress={props.onReboot} /> : null}
             </View>
         </MachineResponseRow>
     );

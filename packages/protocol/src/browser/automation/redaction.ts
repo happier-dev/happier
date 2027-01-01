@@ -3,6 +3,7 @@ import { normalizeTelemetryDataKey } from '../../common/sensitiveKeys.js';
 import { sameStrictJsonValue } from '../../json/sameStrictJsonValue.js';
 import { isForbiddenBrowserEgressKey } from '../diagnostics/egress/keyRejection.js';
 import { stripUrlValuesInString } from '../diagnostics/egress/url.js';
+import { SessionImageFileReferenceV1Schema } from '../../sessions/media/imageReferenceV1.js';
 
 // Presentation-only pointer label; full element metadata and executable locators stay separate.
 export const BROWSER_AUTOMATION_TARGET_LABEL_MAX_LENGTH = 512;
@@ -40,6 +41,8 @@ function redactRecord(
   value: Record<string, unknown>,
   options: BrowserAutomationDetailRedactionOptions,
 ): Record<string, unknown> {
+  // Happier's own saved picture: its place is not page content, and a changed one no longer opens it.
+  if (SessionImageFileReferenceV1Schema.safeParse(value).success) return value;
   const redacted: Record<string, unknown> = {};
   let projectedTruncated = false;
   for (const [key, nested] of Object.entries(value)) {

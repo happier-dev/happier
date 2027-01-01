@@ -449,6 +449,11 @@ export type NewSessionPreflightIssue = Readonly<{
     action: 'openMachine';
 }>;
 
+/** The settings are still on their way: a start waits for them instead of reporting a problem. */
+export function areAgentPluginSettingsPending(readiness: AgentPluginSettingsReadiness | null | undefined): boolean {
+    return Boolean(readiness && !readiness.ready && !readiness.error && (readiness.loading || !readiness.settled));
+}
+
 export function resolveAgentPluginSettingsPreflightIssue(
     readiness: AgentPluginSettingsReadiness | null | undefined,
 ): NewSessionPreflightIssue | null {
@@ -457,7 +462,7 @@ export function resolveAgentPluginSettingsPreflightIssue(
         ? 'settingsPlugins.genericSettingsUnavailable'
         : readiness.error === 'failed' || readiness.error === 'outcomeUnknown'
             ? 'settingsPlugins.genericSettingsLoadError'
-            : readiness.loading || !readiness.settled
+            : areAgentPluginSettingsPending(readiness)
                 ? 'settingsPlugins.genericSettingsLoading'
                 : 'settingsPlugins.genericSettingsUnavailable';
     return {

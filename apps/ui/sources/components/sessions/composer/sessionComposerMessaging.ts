@@ -1,10 +1,11 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { MENTION_KIND_V1, parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { SessionDraftSessionMessagingValueV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { ActionSessionFanoutResultV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { ComposerContentHandleV1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
@@ -34,7 +35,7 @@ export async function recordSessionComposerMessageResult(input: Readonly<{
     isCurrent: () => boolean;
 }>): Promise<void> {
     if (!input.isCurrent()) throw new Error('Composer submission retired');
-    if (input.result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(input.result.result).success) return;
+    if (input.result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(input.result.result).success) return;
     const invocation = projectSessionMessageInvocationV1({ serverId: input.scope.serverId, localId: input.localId,
         requestLocalId: input.localId, target: input.intent.target,
         reply: input.intent.kind === 'ask' ? input.intent.reply ?? 'return' : 'none', result: input.result });
@@ -117,7 +118,7 @@ export async function submitSessionComposerMessagingAction(input: Omit<Parameter
             input.context?.onSessionTargetsResolved?.(notice);
         },
     });
-    if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+    if (result.ok && ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) {
         await repository.saveSessionDraftsForSend(input);
         return result;
     }
@@ -242,7 +243,7 @@ export type SessionComposerMessagingOutcome =
 /** What the person is told after Send/Ask: the frozen fanout's own counts, never inferred from wake intent. */
 export function readSessionComposerMessagingOutcome(result: ActionExecuteResult): SessionComposerMessagingOutcome {
     if (!result.ok) return { kind: 'unaccepted', error: result.error };
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return { kind: 'approval_pending' };
+    if (ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result).success) return { kind: 'approval_pending' };
     const fanout = ActionSessionFanoutResultV1Schema.safeParse(result.result);
     if (!fanout.success) return hasAdmittedInput(result.result) ? { kind: 'accepted' } : { kind: 'unaccepted', error: null };
     const total = fanout.data.results.length;

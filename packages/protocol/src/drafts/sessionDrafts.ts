@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { createStoredReadSchema, defineStoredReadProjection, exactAnswerPart } from '../json/storedReadSchema.js';
 
 import { getAccountScopedBlobCiphertextLengthV2 } from '../crypto/accountScopedCipherEnvelope.js';
 import {
@@ -304,7 +304,7 @@ export type SessionDraftRouteErrorResponseV1 = z.infer<
 export const SessionDraftChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   sessionDraft: z.literal(true),
-  address: SessionDraftAddressV1Schema,
+  address: exactAnswerPart(SessionDraftAddressV1Schema),
   revision: z.number().check(z.int(), z.nonnegative()),
   status: z.enum(['present', 'deleted']),
 }));

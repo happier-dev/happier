@@ -4,18 +4,21 @@ import { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
     computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySigningInputV1,
-    readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1, type BrokerJobV1,
+    readBrokerEntryHeaderV1, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { BrokerHomeComputeSaveV1Schema, BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
-import { MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerCheckResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 
 import { readBrokerEntryWrappingKey } from './privateBrokerEntrySecret';
+import { admitBrokerAccount } from './privateBrokerAccountStore';
+import { enrollPrivateBrokerPersonPermissions, TeamComputeOfferRefusal, teamComputePermissionsMatch } from './privateBrokerPermissions';
 import { admitBrokerPress } from './privateBrokerJobs';
+import { listBrokerRentalEntryVersions, listStandingBrokerRentals } from './privateBrokerRentalStore';
 import { openRentalProvider, type BrokerRentalSettings } from './privateBrokerRentals';
 import { isRentalEntrySuccessor, type BrokerPinnedEntryRow, type connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
@@ -43,7 +46,7 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         actionId: typeof HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 | typeof HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1) {
         const parsed = BrokerHomeComputeSaveV1Schema.safeParse(job.input);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
-        const { enrollment: { entry, signature, sealedSecret }, previousEntryDigest } = parsed.data;
+        const { enrollment: { entry, signature, sealedSecret }, previousEntryDigest, teamStartPermissions } = parsed.data;
         const terms = BrokerHomeComputeTermsV1Schema.safeParse(entry.settings.rental);
         const digest = computeBrokerEntryDigestV1(entry);
         const { request } = job.press;
@@ -80,14 +83,59 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         }
         const opened = await openRentalProvider(settings, candidate, terms.data.provider.provider);
         if (!opened) return reply.code(403).send(brokerUnavailable());
+        if (teamStartPermissions && (typeof teamId !== 'string'
+            || !teamComputePermissionsMatch(teamStartPermissions, candidate, teamId, entry.entryId))) {
+            return reply.code(403).send(brokerUnavailable());
+        }
         const { context } = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
         const health = await opened.readHealth(context);
         if (health.status === 'reconnectRequired') return reply.code(403).send(brokerFailure('home_compute_key_refused'));
         if (health.status !== 'connected') return reply.code(503).send(brokerFailure('home_compute_provider_unavailable'));
-        if (!await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest)) {
-            return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
+        const moveEntryDigests = previousEntryDigest ? await proveRentalEntryGroups(header, candidate, fetch, signal) : [];
+        if (!moveEntryDigests) return reply.code(503).send(brokerFailure('home_compute_provider_unavailable'));
+        try {
+            const stored = teamStartPermissions?.length && typeof teamId === 'string'
+                ? await admitBrokerAccount(store.pool, header, async client => {
+                    if (!await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest, client, moveEntryDigests)) return false;
+                    const scope = { homeId: entry.homeId, brokerId: entry.brokerId, accountId: entry.accountId };
+                    const results = await enrollPrivateBrokerPersonPermissions(store, settings, teamStartPermissions, scope, teamId, { client, entry: candidate });
+                    const refusal = results?.find(result => result.status === 403);
+                    if (!results || refusal) throw new TeamComputeOfferRefusal(refusal?.body ?? brokerUnavailable());
+                    return true;
+                })
+                : await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest, undefined, moveEntryDigests);
+            if (!stored) return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
+        } catch (error) {
+            if (!(error instanceof TeamComputeOfferRefusal)) throw error;
+            return reply.code(403).send(error.refusal);
         }
         return { ok: true, result: { entryDigest: digest } };
+    }
+
+    async function proveRentalEntryGroups(header: BrokerEntryHeaderV1, candidate: BrokerPinnedEntryRow,
+        fetch: Invocation['fetch'], signal: AbortSignal) {
+        const versions = await listBrokerRentalEntryVersions(store.pool, header);
+        // New terms apply to later Starts. A standing rental keeps its own recorded choices and needs the key that still reaches it.
+        const rentals = await listStandingBrokerRentals(store.pool, { entryDigests: versions.map(row => row.entry_digest) });
+        const proven = new Set<string>();
+        const unanswered = new Set<string>();
+        for (const { entry_digest, provider, native_result } of rentals) {
+            if (proven.has(entry_digest) || native_result?.kind !== 'bound' || !isJsonObject(native_result.resource.value)) continue;
+            try {
+                const opened = await openRentalProvider(settings, candidate, provider);
+                if (!opened) continue;
+                const { provisioner, invoke } = openManagedMachineProviderEffectHost({ ...opened, fetch, signal });
+                const inspect = provisioner.actions?.inspect;
+                if (!inspect) continue;
+                const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource: native_result.resource.value }));
+                if (observation.availability === 'present') proven.add(entry_digest);
+                else if (observation.availability !== 'absent') unanswered.add(entry_digest);
+            } catch {
+                unanswered.add(entry_digest);
+            }
+        }
+        for (const digest of unanswered) if (!proven.has(digest)) return undefined;
+        return [...proven];
     }
 
     async function read({ job, reply, fetch, signal, authenticatedHome }: Invocation, role: 'check' | 'options',

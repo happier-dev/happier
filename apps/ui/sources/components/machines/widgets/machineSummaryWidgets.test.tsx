@@ -3161,10 +3161,10 @@ describe('Machines widget presentation', () => {
       orderFleetMachines([
         entry('studio', false),
         entry('nl2', true),
-        entry('leeroy-mbp', true, true),
+        entry('studio-mac', true, true),
         entry('edge-1', true),
       ]).map((row) => row.name),
-    ).toEqual(['leeroy-mbp', 'edge-1', 'nl2', 'studio']);
+    ).toEqual(['studio-mac', 'edge-1', 'nl2', 'studio']);
   });
 
   it('defaults to the device Machine summary setting and keeps the widget’s own choice when set (R8)', () => {

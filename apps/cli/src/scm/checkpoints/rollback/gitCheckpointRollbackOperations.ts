@@ -1,9 +1,15 @@
-import { compareTurnChangeSetChronology } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
+import {
+    CHECKPOINT_ROLLBACK_UNATTRIBUTED_CHANGES,
+    type CheckpointCodeRollbackResult,
+} from '@happier-dev/protocol/sessions/control/rollback/checkpointCodeRollback';
+import type { TurnChangeSet } from '@happier-dev/protocol/sessions/changes/types';
+import { compareTurnChangeSetChronology, projectChangedFilesAttribution } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
 
+import { readCheckpointTextBlob, replayCheckpointFileEdits } from '../replayCheckpointFileEdits';
 import { buildRepositoryCheckpointScopePrefix, createRepositoryCheckpointScopeMatcher } from '../refs';
 import { iterateRepositoryCheckpointTurnEvidence, readRepositoryCheckpointTurnEvidence } from '../sessionEvidence';
 import { CHECKPOINT_ROLLBACK_RECEIPT_IDS } from './receipts';
-import type { CheckpointCodeRollbackRequest } from './types';
+import type { CheckpointCodeRollbackRequest, CheckpointRollbackApplyContext } from './types';
 import {
     buildGitCheckpointRollbackScopeId,
     buildGitRollbackBackupRef,
@@ -233,7 +239,7 @@ async function readChangedPaths(input: Readonly<{
     expectedStartRef: string;
     expectedFinalRef: string;
 }>): Promise<
-    | { success: true; paths: string[]; submodulePaths: string[] }
+    | { success: true; paths: string[]; submodulePaths: string[]; textChanges: Map<string, "added" | "modified" | "deleted"> }
     | { success: false; diagnostics: readonly string[] }
 > {
     const result = await runGitCheckpointCommand({
@@ -251,6 +257,7 @@ async function readChangedPaths(input: Readonly<{
     if (fields.pop() !== '') return invalid;
     const paths: string[] = [];
     const submodulePaths: string[] = [];
+    const textChanges = new Map<string, 'added' | 'modified' | 'deleted'>();
     for (let index = 0; index < fields.length;) {
         const header = /^:([0-7]{6}) ([0-7]{6}) [a-f0-9]+ [a-f0-9]+ ([A-Z])[0-9]*$/.exec(fields[index++] ?? '');
         if (!header) return invalid;
@@ -259,19 +266,69 @@ async function readChangedPaths(input: Readonly<{
         if (!source || !path) return invalid;
         if (header[3] === 'R') paths.push(source);
         paths.push(path);
+        const [oldMode, newMode, status] = header.slice(1);
+        if (status === 'M' && oldMode === newMode && (oldMode === '100644' || oldMode === '100755')) {
+            textChanges.set(path, 'modified');
+        } else if (status === 'A' && newMode === '100644') {
+            textChanges.set(path, 'added');
+        } else if (status === 'D' && oldMode === '100644') {
+            textChanges.set(path, 'deleted');
+        }
         if (header[1] === '160000' || header[2] === '160000') submodulePaths.push(path);
     }
-    return { success: true, paths, submodulePaths };
+    return { success: true, paths, submodulePaths, textChanges };
 }
 
-async function canCompareOnlyTurnPaths(cwd: string, request: CheckpointCodeRollbackRequest): Promise<boolean> {
+async function readSelectedTurn(cwd: string, request: CheckpointCodeRollbackRequest): Promise<TurnChangeSet | null> {
     const scopeId = buildGitCheckpointRollbackScopeId({ repoRoot: cwd, sessionId: request.sessionId });
     try {
-        const selected = await readRepositoryCheckpointTurnEvidence({ cwd, scopeId, turnId: request.turnId });
+        const turn = await readRepositoryCheckpointTurnEvidence({ cwd, scopeId, turnId: request.turnId });
+        const checkpoint = turn?.repositoryCheckpoint;
+        return turn?.sessionId === request.sessionId && turn.turnId === request.turnId
+            && checkpoint?.scopeId === scopeId && checkpoint.startRef === request.expectedStartRef
+            && checkpoint.finalRef === request.expectedFinalRef ? turn : null;
+    } catch {
+        return null;
+    }
+}
+
+async function readUnattributedCheckpointPaths(input: Readonly<{
+    cwd: string;
+    request: CheckpointCodeRollbackRequest;
+    turn: TurnChangeSet | null;
+    inventory: Extract<Awaited<ReturnType<typeof readChangedPaths>>, { success: true }>;
+}>): Promise<readonly string[]> {
+    const { cwd, request, turn, inventory } = input;
+    if (!turn || inventory.paths.length === 0) return inventory.paths;
+
+    const { evidenceByFilePath } = projectChangedFilesAttribution({
+        sessionId: request.sessionId, turns: [turn], evidenceScope: 'agent_reported', repoRootPath: cwd,
+    });
+    const unattributedPaths: string[] = [];
+    for (const path of inventory.paths) {
+        const kind = inventory.textChanges.get(path);
+        const evidence = evidenceByFilePath.get(path);
+        if (!kind || path.includes('\uFFFD') || !evidence?.length) {
+            unattributedPaths.push(path);
+            continue;
+        }
+        const [before, after] = await Promise.all([
+            kind === 'added' ? '' : readCheckpointTextBlob(cwd, request.expectedStartRef, path),
+            kind === 'deleted' ? '' : readCheckpointTextBlob(cwd, request.expectedFinalRef, path),
+        ]);
+        const proven = before !== null && after !== null
+            && (kind === 'modified' || (kind === 'added' ? evidence[0]?.changeKind === kind : evidence.at(-1)?.changeKind === kind))
+            && replayCheckpointFileEdits(before, evidence) === after;
+        if (!proven) unattributedPaths.push(path);
+    }
+    return unattributedPaths;
+}
+
+async function canCompareOnlyTurnPaths(cwd: string, request: CheckpointCodeRollbackRequest, selected: TurnChangeSet | null): Promise<boolean> {
+    const scopeId = buildGitCheckpointRollbackScopeId({ repoRoot: cwd, sessionId: request.sessionId });
+    try {
         const checkpoint = selected?.repositoryCheckpoint;
-        if (selected?.sessionId !== request.sessionId || selected.turnId !== request.turnId
-            || checkpoint?.scopeId !== scopeId || checkpoint.startRef !== request.expectedStartRef
-            || checkpoint.finalRef !== request.expectedFinalRef || checkpoint.contentConfidence !== 'exact'
+        if (!selected || checkpoint?.contentConfidence !== 'exact'
             || checkpoint.attributionScope !== 'no_happier_checkpoint_overlap_observed') return false;
 
         const knownFinalRefs = new Set([request.expectedFinalRef]);
@@ -301,6 +358,7 @@ async function compareCurrentWorktreeToExpectedFinal(input: Readonly<{
     cwd: string;
     request: CheckpointCodeRollbackRequest;
     changedPaths: readonly string[];
+    turn: TurnChangeSet | null;
 }>): Promise<
     | { success: true; diverged: boolean }
     | { success: false; diagnostics: readonly string[] }
@@ -348,7 +406,7 @@ async function compareCurrentWorktreeToExpectedFinal(input: Readonly<{
         if (currentTreeSha === expectedTreeSha) return { success: true, diverged: false };
         // Paths that did not survive the command's UTF-8 output cannot be compared by name.
         if (input.changedPaths.length === 0 || input.changedPaths.some(path => path.includes('\uFFFD'))
-            || !await canCompareOnlyTurnPaths(input.cwd, input.request)) {
+            || !await canCompareOnlyTurnPaths(input.cwd, input.request, input.turn)) {
             return { success: true, diverged: true };
         }
 
@@ -364,24 +422,8 @@ async function compareCurrentWorktreeToExpectedFinal(input: Readonly<{
 export async function applyGitCheckpointReversePatch(input: Readonly<{
     context: ScmBackendContext;
     request: CheckpointCodeRollbackRequest;
-    backupCaptured: boolean;
-}>): Promise<Readonly<{
-    status: 'applied' | 'conflict' | 'unavailable' | 'aborted';
-    changedPaths: readonly string[];
-    skippedPaths: readonly string[];
-    receipts: readonly ('checkpoint.rollback_applied' | 'checkpoint.rollback_conflict' | 'checkpoint.rollback_aborted')[];
-    diagnostics: readonly string[];
-}>> {
-    if (!input.backupCaptured) {
-        return {
-            status: 'aborted',
-            changedPaths: [],
-            skippedPaths: [],
-            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
-            diagnostics: ['rollback_backup_checkpoint_required'],
-        };
-    }
-
+    withBackup: CheckpointRollbackApplyContext['withBackup'];
+}>): Promise<CheckpointCodeRollbackResult> {
     const availability = resolveRepositoryCheckpointAvailability({ context: input.context });
     if (!availability.available) {
         return {
@@ -414,7 +456,7 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
         expectedFinalRef: input.request.expectedFinalRef,
     });
     if (!inventory.success || inventory.submodulePaths.length > 0) {
-        return {
+        return await input.withBackup(async () => ({
             status: 'unavailable',
             changedPaths: [],
             skippedPaths: inventory.success ? inventory.paths : [],
@@ -422,33 +464,9 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
             diagnostics: inventory.success
                 ? inventory.submodulePaths.map(path => `Checkpoint rollback cannot restore submodule: ${path}`)
                 : inventory.diagnostics,
-        };
+        }));
     }
     const changedPaths = inventory.paths;
-
-    const currentMatchesExpectedFinal = await compareCurrentWorktreeToExpectedFinal({
-        cwd: availability.repoRoot,
-        request: input.request,
-        changedPaths,
-    });
-    if (!currentMatchesExpectedFinal.success) {
-        return {
-            status: 'unavailable',
-            changedPaths: [],
-            skippedPaths: changedPaths,
-            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
-            diagnostics: currentMatchesExpectedFinal.diagnostics,
-        };
-    }
-    if (currentMatchesExpectedFinal.diverged) {
-        return {
-            status: 'conflict',
-            changedPaths: [],
-            skippedPaths: changedPaths,
-            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
-            diagnostics: ['checkpoint_rollback_worktree_diverged'],
-        };
-    }
 
     const diff = await runGitCheckpointCommand({
         cwd: availability.repoRoot,
@@ -458,65 +476,109 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
     });
     if (!diff.success) {
         const failure = classifyGitCheckpointCommandFailure(diff, 'Failed to compute checkpoint rollback reverse patch');
-        return {
+        return await input.withBackup(async () => ({
             status: 'unavailable',
             changedPaths: [],
             skippedPaths: [],
             receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
             diagnostics: [failure.reason, failure.error],
-        };
+        }));
     }
     if (hasGitBinaryPatchMarker(diff.stdout)) {
-        return {
+        return await input.withBackup(async () => ({
             status: 'unavailable',
             changedPaths: [],
             skippedPaths: changedPaths,
             receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
             diagnostics: ['binary_checkpoint_rollback_unsupported'],
-        };
+        }));
     }
 
-    const preflight = await runGitCheckpointCommand({
-        cwd: availability.repoRoot,
-        args: ['apply', '--check'],
-        stdin: diff.stdout,
-        timeoutMs: 10_000,
-        maxOutputBytes: 512 * 1024,
+    const turn = await readSelectedTurn(availability.repoRoot, input.request);
+    const unattributedPaths = input.request.includeUnattributedChanges === true ? [] : await readUnattributedCheckpointPaths({
+        cwd: availability.repoRoot, request: input.request, turn, inventory,
     });
-    if (!preflight.success) {
-        const failure = classifyGitCheckpointCommandFailure(preflight, 'Checkpoint rollback reverse patch does not apply cleanly');
-        return {
-            status: 'conflict',
-            changedPaths: [],
-            skippedPaths: changedPaths,
-            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
-            diagnostics: [failure.error],
-        };
-    }
+    const reversePatch = diff.stdout;
+    const checkAndApply = async (): Promise<CheckpointCodeRollbackResult> => {
+        const currentMatchesExpectedFinal = await compareCurrentWorktreeToExpectedFinal({
+            cwd: availability.repoRoot,
+            request: input.request,
+            changedPaths,
+            turn,
+        });
+        if (!currentMatchesExpectedFinal.success) {
+            return {
+                status: 'unavailable',
+                changedPaths: [],
+                skippedPaths: changedPaths,
+                receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.aborted],
+                diagnostics: currentMatchesExpectedFinal.diagnostics,
+            };
+        }
+        if (currentMatchesExpectedFinal.diverged) {
+            return {
+                status: 'conflict',
+                changedPaths: [],
+                skippedPaths: changedPaths,
+                receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
+                diagnostics: ['checkpoint_rollback_worktree_diverged'],
+            };
+        }
 
-    const apply = await runGitCheckpointCommand({
-        cwd: availability.repoRoot,
-        args: ['apply'],
-        stdin: diff.stdout,
-        timeoutMs: 10_000,
-        maxOutputBytes: 512 * 1024,
-    });
-    if (!apply.success) {
-        const failure = classifyGitCheckpointCommandFailure(apply, 'Checkpoint rollback reverse patch failed');
-        return {
-            status: 'conflict',
-            changedPaths: [],
-            skippedPaths: changedPaths,
-            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
-            diagnostics: [failure.error],
-        };
-    }
+        if (unattributedPaths.length > 0) {
+            return {
+                status: 'conflict',
+                changedPaths: [],
+                skippedPaths: unattributedPaths,
+                receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
+                diagnostics: [CHECKPOINT_ROLLBACK_UNATTRIBUTED_CHANGES],
+            };
+        }
 
-    return {
-        status: 'applied',
-        changedPaths,
-        skippedPaths: [],
-        receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.applied],
-        diagnostics: [],
+        const preflight = await runGitCheckpointCommand({
+            cwd: availability.repoRoot,
+            args: ['apply', '--check'],
+            stdin: reversePatch,
+            timeoutMs: 10_000,
+            maxOutputBytes: 512 * 1024,
+        });
+        if (!preflight.success) {
+            const failure = classifyGitCheckpointCommandFailure(preflight, 'Checkpoint rollback reverse patch does not apply cleanly');
+            return {
+                status: 'conflict',
+                changedPaths: [],
+                skippedPaths: changedPaths,
+                receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
+                diagnostics: [failure.error],
+            };
+        }
+
+        const apply = await runGitCheckpointCommand({
+            cwd: availability.repoRoot,
+            args: ['apply'],
+            stdin: reversePatch,
+            timeoutMs: 10_000,
+            maxOutputBytes: 512 * 1024,
+        });
+        if (!apply.success) {
+            const failure = classifyGitCheckpointCommandFailure(apply, 'Checkpoint rollback reverse patch failed');
+            return {
+                status: 'conflict',
+                changedPaths: [],
+                skippedPaths: changedPaths,
+                receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.conflict],
+                diagnostics: [failure.error],
+            };
+        }
+
+        return {
+            status: 'applied',
+            changedPaths,
+            skippedPaths: [],
+            receipts: [CHECKPOINT_ROLLBACK_RECEIPT_IDS.applied],
+            diagnostics: [],
+        };
     };
+    // A confirmation result only reads the worktree. Admitted requests keep the backup before the final check and apply.
+    return unattributedPaths.length > 0 ? await checkAndApply() : await input.withBackup(checkAndApply);
 }

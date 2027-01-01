@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createInterface } from 'node:readline';
 import { open } from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
@@ -23,6 +24,7 @@ export const MemberComputerRequestSchema = z.discriminatedUnion('kind', [
   z.strictObject({ id, kind: z.literal('capture.bind'), driverId: id, binding: ComputerDriverCaptureBindingSchema }),
   z.strictObject({ id, kind: z.literal('captureFrame'), driverId: id, target: ComputerTargetV1Schema,
     maxImageDimension: z.optional(z.number().check(z.int(), z.nonnegative())) }),
+  z.strictObject({ id, kind: z.literal('probeWindow'), driverId: id, target: ComputerTargetV1Schema }),
   z.strictObject({ id, kind: z.literal('input'), driverId: id, target: ComputerTargetV1Schema,
     captureId: z.nullable(id), operation: ComputerInputOperationV1Schema }),
   z.strictObject({ id, kind: z.literal('input.cancel'), requestId: id }),
@@ -140,7 +142,7 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
       let closePromise: Promise<void> | undefined;
       // Only what the request has fields for crosses the pipe; a local cancel signal stays here.
       const driver: ManagedComputerDriver = {
-        async listTargets(options) { return ComputerTargetsListResponseV1Schema.shape.targets.parse(
+        async listTargets(options) { return answerReader(ComputerTargetsListResponseV1Schema.shape.targets).parse(
           await request({ kind: 'listTargets', driverId, includeThumbnails: options?.includeThumbnails })); },
         async checkPermissions() { return ComputerGrantStatusV1Schema.parse(await request({ kind: 'checkPermissions', driverId })); },
         async capture(target, options) {
@@ -167,6 +169,7 @@ export function createMemberComputerRuntimeChannel(pipes: Readonly<{
           const { pngBase64, ...frame } = frameSchema.parse(await request({ kind: 'captureFrame', driverId, target, maxImageDimension: options?.maxImageDimension }));
           return { ...frame, png: Buffer.from(pngBase64, 'base64') };
         },
+        async probeWindow(target) { await request({ kind: 'probeWindow', driverId, target }); },
         async input(target, captureId, operation, context) {
           if (context?.signal?.aborted) return { status: 'interrupted', completion: 'known', inputResult: null };
           return ComputerInputResultV1Schema.parse(await request({ kind: 'input', driverId, target, captureId, operation }, context?.signal));

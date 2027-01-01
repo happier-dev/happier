@@ -30,7 +30,7 @@ describe('live CLI approval decision replay', () => {
     } });
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: { ...request.executionOriginV1,
       target, machineId: target.machineId, externalActionExecutionAuthorization: authorization,
-      externalActionInputSignature: 'A'.repeat(86) } });
+      externalActionInputSignature: 'A'.repeat(4412) } });
     const origin = createLiveCliApprovalOrigin({ ...account, decide: async () => ({ ok: true, result: null }) });
     expect(await origin.publish({ request: signed }, async () => ({ artifactId: 'daemon-waiter' })))
       .toEqual({ artifactId: 'daemon-waiter' });

@@ -6,22 +6,27 @@ import {
     createCodexInjectedMcpServerKey,
     isFirstPartyHappierMcpBridgeServerName,
 } from '../../../mcp/serverKeys.js';
+import { isCodexTextOnlyToolRestriction } from '../client/toolRestriction.js';
 import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
 import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../../../agentSettings/reasoningSummaries.js';
 import { readCodexMcpServerKeysFromConfigToml, readCodexShellIncludeOnlyFromConfigToml } from '../../../mcp/configServers.js';
+import { CODEX_PROVIDER_OWNED_ENV_KEYS, CODEX_PROVIDER_SECRET_ENV_KEY } from '../../../providerBinding/adapter.js';
 import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionPolicy.js';
 
 export type CodexAppServerMcpServerConfig = AgentSessionMcpLaunchConfig;
 
 type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools' | 'workspaceWrites'>;
 
+export const CODEX_MULTI_AGENT_V2_ENABLED = 'features.multi_agent_v2.enabled';
+export const CODEX_MULTI_AGENT_V2_NATIVE_TOOLS_DISABLED = 'features.multi_agent_v2.disable_native_tools';
+
 export function buildCodexNativeHelperConfig(configuration?: CodexToolRestrictionConfiguration): Record<string, JsonValue> {
     if (configuration?.unlistedTools !== 'deny' && configuration?.workspaceWrites !== 'deny') return {};
     // Native helpers can bypass Happier approval. V3 uses the same native-tool gate as V2.
     return {
         'features.multi_agent': false,
-        'features.multi_agent_v2.enabled': true,
-        'features.multi_agent_v2.disable_native_tools': true,
+        [CODEX_MULTI_AGENT_V2_ENABLED]: true,
+        [CODEX_MULTI_AGENT_V2_NATIVE_TOOLS_DISABLED]: true,
     };
 }
 
@@ -51,8 +56,7 @@ export function listCodexAppServerMcpServerNames(
     mcpServers: Readonly<Record<string, CodexAppServerMcpServerConfig>>,
     configuration?: CodexToolRestrictionConfiguration,
 ): string[] {
-    return configuration?.unlistedTools === 'deny' && configuration.allowedTools?.length === 0
-        ? [] : Object.keys(mcpServers);
+    return isCodexTextOnlyToolRestriction(configuration) ? [] : Object.keys(mcpServers);
 }
 
 function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestrictionConfiguration): Record<string, JsonValue> {
@@ -74,19 +78,13 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
         'features.code_mode.excluded_tool_namespaces': ['functions'],
         'features.image_generation': false,
         'features.hooks': false,
+        ...(isCodexTextOnlyToolRestriction(configuration) ? { 'skills.include_instructions': false } : {}),
         notify: [],
         'features.workspace_dependencies': false,
         approval_policy: policy.approvalPolicy,
         sandbox_mode: policy.sandbox,
         web_search: configuration.allowedTools?.some((tool) => tool.toLowerCase() === 'websearch') ? 'cached' : 'disabled',
     };
-}
-
-export function buildCodexUnlistedToolConfigOverrides(configuration?: CodexToolRestrictionConfiguration): string[] {
-    return serializeTomlConfigEntries({
-        ...buildCodexUnlistedToolConfigRecord(configuration),
-        ...buildCodexNativeHelperConfig(configuration),
-    });
 }
 
 const MAX_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = 2_147_000_000;
@@ -168,6 +166,17 @@ export function buildCodexShellSessionOverrides(env: Readonly<Record<string, str
     return serializeTomlConfigEntries(buildCodexShellSessionConfig(env));
 }
 
+export function buildCodexProviderShellOverrides(env: Readonly<Record<string, string | undefined>>): string[] {
+    if (!env[CODEX_PROVIDER_SECRET_ENV_KEY]) return [];
+    // A connected model source keeps its settings in the model process; commands start from the person's shell.
+    // Values are set one by one so Codex keeps the exclusions of every config layer.
+    return serializeTomlConfigEntries({
+        'features.shell_snapshot': false,
+        ...Object.fromEntries(CODEX_PROVIDER_OWNED_ENV_KEYS.filter(key => env[key])
+            .map(key => [`shell_environment_policy.set.${key}`, ''])),
+    });
+}
+
 export function assignInjectedServerKeys(
     serverNames: readonly string[],
     configuredKeys: readonly string[] = [],
@@ -221,7 +230,6 @@ export function buildCodexAppServerConfigOverrides(
     );
     const processConfig: Record<string, JsonValue> = {
         ...buildCodexUnlistedToolConfigRecord(options),
-        ...buildCodexNativeHelperConfig(options),
         ...buildCodexShellSessionConfig(options.processEnv ?? {}),
         ...buildCodexReasoningSummaryConfig(options.codexReasoningSummaries),
     };

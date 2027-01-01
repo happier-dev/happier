@@ -1,3 +1,4 @@
+import { projectPersonExplicitStopAtMs, readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
@@ -6,7 +7,7 @@ import { isSessionAccessOwner, isSessionAccessRecipient } from '@/sync/engine/se
 import { classifySessionTupleApplyCurrentness } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { reconcileSessionLifecycleProjection, type SessionLifecycleProjection } from '../sessionLifecycleProjection';
-import { SESSION_OWNER_METADATA_PROJECTION, type SessionOwnerMetadataAuthority } from '../readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION, type SessionOwnerMetadataAuthority } from '../readSessionOwnerMetadataView';
 import { isSessionContentReadable, readSessionContentAvailability } from '../encryptedContentAvailability';
 import { getSessionStorageKind, type SessionStorageKind } from '../sessionStorageKind';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
@@ -54,6 +55,19 @@ export function readSessionListPresentationOwnerMetadataField<K extends keyof Me
     return source.metadataLayoutVersion === 0
         ? readMetadataField(source.metadata, source.metadataFallback, key)
         : readMetadataField(source.ownerMetadataView, source.ownerMetadataFallback, key);
+}
+
+/** The owner's display is enough to name a Stop. Older rows gain that fact when their Session opens. */
+export function readSessionPresentationPersonStopAtMs(input: SessionRelationRecord): number | undefined {
+    const record = readSessionPresentationRecord(input);
+    if (!isSessionAccessOwner(record.access, record.accessLevel)) return undefined;
+    const full = 'agentState' in record ? record : readAdmittedBaseSession(record, 'record' in input ? input.baseSession : undefined);
+    const metadata = full && full.metadataProjection !== 'displayOnly'
+        && classifySessionTupleApplyCurrentness(record, full).metadataCurrent
+        ? readSessionOwnerMetadataView(full) : null;
+    return metadata
+        ? projectPersonExplicitStopAtMs(readSessionExplicitStopV1FromMetadata(metadata))
+        : 'agentState' in record ? undefined : record.personExplicitStopAtMs;
 }
 
 /** A requested full control read, never the inventory/display projection. */

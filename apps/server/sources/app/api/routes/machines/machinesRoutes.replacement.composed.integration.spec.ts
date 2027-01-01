@@ -1,11 +1,19 @@
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { inTx } from "@/storage/inTx";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import { io as ioClient } from "socket.io-client";
 import { startSocket } from "@/app/api/socket";
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof,
-    computeContentPublicKeyFingerprint, serializeAutomationStoredWorkflowDefinitionRecipeV2,
-    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
+import {
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent,
+    computeContentPublicKeyFingerprint,
+    serializeAutomationStoredWorkflowDefinitionRecipeV2,
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
@@ -46,10 +54,10 @@ describe("machinesRoutes machine replacement", () => {
         recoverySecret = randomBytes(32);
         const binding = createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret));
         accountId = (await db.account.create({ data: { ...binding, encryptionMode: "e2ee" } })).id;
-        installation = tweetnacl.sign.keyPair();
+        installation = installationKeyPairFixture();
         fingerprint = computeContentPublicKeyFingerprint(binding.contentPublicKey);
         await db.machine.create({ data: { id: "m1", accountId, metadata: "old-meta", installationId: "install-1",
-            installationPublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: fingerprint } });
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: fingerprint } });
     });
     afterEach(async () => {
         eventRouter.clearIo();
@@ -59,10 +67,10 @@ describe("machinesRoutes machine replacement", () => {
     afterAll(async () => { if (harness) await harness.close(); });
 
     function proposal(replacesMachineId?: string, key = installation, installationId = "install-1", dataEncryptionKey: string | null = null, machineId = "m2") {
-        const payload = { version: 1 as const, installationId, machineId, accountId,
+        const payload = { version: 1 as const, ...machineRegistrationKeys(key), installationId, machineId, accountId,
             contentPublicKeyFingerprint: fingerprint, ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" as const } : {}) };
         return { id: machineId, metadata: "new-meta", dataEncryptionKey, installationId: payload.installationId,
-            installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
+            ...machineRegistrationKeys(key), contentPublicKeyFingerprint: fingerprint,
             installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
             ...(replacesMachineId ? { replacesMachineId, replacementReason: "reauth" } : {}) };
     }
@@ -199,6 +207,21 @@ describe("machinesRoutes machine replacement", () => {
         }, { authentication: "real" });
     });
 
+    it("keeps the predecessor sign-in when another key claims its installation names", async () => {
+        const incumbent = await signedCredential("terminal", { session: randomUUID() });
+        const other = await signedCredential("terminal", { session: randomUUID() });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const request = (method: "GET" | "POST", token: string, payload?: unknown) => app.inject({
+                method, url: "/v1/machines", headers: { authorization: `Bearer ${token}` }, payload,
+            });
+            expect((await request("POST", incumbent, sameMachineProposal())).statusCode).toBe(200);
+            const otherKey = { ...installationKeyPairFixture(), ed25519PublicKey: installation.ed25519PublicKey };
+            const registered = await request("POST", other, proposal("m1", otherKey));
+            expect(registered.statusCode, registered.body).toBe(200);
+            expect((await request("GET", incumbent)).statusCode).toBe(200);
+        }, { authentication: "real" });
+    });
+
     it("refuses ordinary registration from another sign-in with the re-pair cause and keeps the incumbent bound", async () => {
         const incumbent = await signedCredential("terminal", { session: randomUUID() });
         const other = await signedCredential("terminal", { session: randomUUID() });
@@ -228,11 +251,11 @@ describe("machinesRoutes machine replacement", () => {
 
     function sameMachineProposal(rePairSignInId?: string, key = installation) {
         const payload = {
-            version: 1 as const, machineId: "m1", installationId: "install-1", accountId,
+            version: 1 as const, ...machineRegistrationKeys(key), machineId: "m1", installationId: "install-1", accountId,
             contentPublicKeyFingerprint: fingerprint, ...(rePairSignInId ? { rePairSignInId } : {}),
         };
         return { id: "m1", metadata: "opaque", installationId: payload.installationId,
-            installationPublicKey: Buffer.from(key.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint,
+            ...machineRegistrationKeys(key), contentPublicKeyFingerprint: fingerprint,
             installationProof: signMachineInstallationProof({ payload, privateKey: key.secretKey }),
             ...(rePairSignInId ? { rePairSignIn: true } : {}),
         };
@@ -274,7 +297,7 @@ describe("machinesRoutes machine replacement", () => {
 
                 const unsignedIntent = await request("POST", "/v1/machines", fresh, { ...sameMachineProposal(), rePairSignIn: true });
                 const wrongCredential = await request("POST", "/v1/machines", third, sameMachineProposal(freshSignInId));
-                const wrongInstallation = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId, tweetnacl.sign.keyPair()));
+                const wrongInstallation = await request("POST", "/v1/machines", fresh, sameMachineProposal(freshSignInId, installationKeyPairFixture()));
                 expect.soft(unsignedIntent.statusCode).toBe(400);
                 expect.soft(wrongCredential.statusCode).toBe(400);
                 expect.soft(wrongInstallation.statusCode).toBe(409);
@@ -348,7 +371,7 @@ describe("machinesRoutes machine replacement", () => {
             const strangerToken = await auth.createToken(stranger.id, { session: randomUUID() },
                 { signIn: { existing: strangerSignInId }, kind: "terminal", authority: "account_automation" });
             for (const [token, payload] of [
-                [fresh, sameMachineProposal(freshSignInId, tweetnacl.sign.keyPair())],
+                [fresh, sameMachineProposal(freshSignInId, installationKeyPairFixture())],
                 [strangerToken, sameMachineProposal(strangerSignInId)],
                 [original, sameMachineProposal(freshSignInId)],
             ] as const) {
@@ -414,9 +437,9 @@ describe("machinesRoutes machine replacement", () => {
         const response = await invoke(proposal());
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ machine: { id: "m2", installationId: "install-1",
-            installationPublicKey: Buffer.from(installation.publicKey).toString("base64"), contentPublicKeyFingerprint: fingerprint, replacedByMachineId: null } });
+            installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString("base64url"), contentPublicKeyFingerprint: fingerprint, replacedByMachineId: null } });
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toMatchObject({ installationId: "install-1",
-            installationPublicKey: installation.publicKey, contentPublicKeyFingerprint: fingerprint });
+            installationMlDsa65PublicKey: installation.publicKey, contentPublicKeyFingerprint: fingerprint });
     });
 
     it("rejects malformed content public key fingerprints before machine writes", async () => {
@@ -537,16 +560,16 @@ describe("machinesRoutes machine replacement", () => {
         { installationId: "fresh-installation", changeKey: false },
     ])("rebinds a same-Account machine: $installationId, changeKey=$changeKey", async ({ installationId, changeKey }) => {
         const machine = await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", installationId: "install-1",
-            installationPublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: fingerprint } });
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: fingerprint } });
         const disconnected: string[] = [];
         // Socket.IO is the transport boundary; registration and after-commit effects remain real.
         eventRouter.setIo({ to: rooms => ({ emit: () => undefined,
             disconnectSockets: () => disconnected.push(...(Array.isArray(rooms) ? rooms : [rooms])) }) });
-        const key = changeKey ? tweetnacl.sign.keyPair() : installation;
+        const key = changeKey ? installationKeyPairFixture() : installation;
         const response = await invoke(proposal(undefined, key, installationId));
         expect(response.statusCode, response.body).toBe(200);
         const rebound = await db.machine.findUniqueOrThrow({ where: { id: "m2" } });
-        expect(rebound).toMatchObject({ installationId, installationPublicKey: key.publicKey });
+        expect(rebound).toMatchObject({ installationId, installationMlDsa65PublicKey: key.publicKey });
         expect(rebound.metadata).toBe(machine.metadata);
         expect(rebound.dataEncryptionKey).toEqual(machine.dataEncryptionKey);
         expect(disconnected).toEqual([getMachineSocketRoom(accountId, "m2")]);
@@ -559,8 +582,8 @@ describe("machinesRoutes machine replacement", () => {
     it("keeps a stale encrypted content fingerprint refusal typed without rebinding", async () => {
         const staleFingerprint = computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey);
         await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", installationId: "install-1",
-            installationPublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: staleFingerprint } });
-        const response = await invoke(proposal(undefined, tweetnacl.sign.keyPair(), "fresh-installation"));
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), contentPublicKeyFingerprint: staleFingerprint } });
+        const response = await invoke(proposal(undefined, installationKeyPairFixture(), "fresh-installation"));
         expect(response.statusCode).toBe(400);
         expect(response.json()).toEqual({ error: "invalid-params", reason: "content_public_key_fingerprint_mismatch" });
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toMatchObject({
@@ -570,9 +593,9 @@ describe("machinesRoutes machine replacement", () => {
 
     it("rejects an invalid rebind proof without changing the incumbent", async () => {
         const incumbent = await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent",
-            installationId: "install-1", installationPublicKey: new Uint8Array(installation.publicKey),
+            installationId: "install-1", installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             contentPublicKeyFingerprint: fingerprint } });
-        const response = await invoke({ ...proposal(undefined, tweetnacl.sign.keyPair()), installationId: "unsigned-installation" });
+        const response = await invoke({ ...proposal(undefined, installationKeyPairFixture()), installationId: "unsigned-installation" });
         expect(response.statusCode).toBe(400);
         expect(response.json()).toEqual({ error: "invalid-params", reason: "installation_proof_invalid" });
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toEqual(incumbent);
@@ -581,7 +604,7 @@ describe("machinesRoutes machine replacement", () => {
     it("preserves the different-Account refusal for a valid signed registration", async () => {
         const other = await db.account.create({ data: { encryptionMode: "e2ee" } });
         const incumbent = await db.machine.create({ data: { id: "m2", accountId: other.id, metadata: "other-account" } });
-        const response = await invoke(proposal(undefined, tweetnacl.sign.keyPair(), "fresh-installation"));
+        const response = await invoke(proposal(undefined, installationKeyPairFixture(), "fresh-installation"));
         expect(response.statusCode, response.body).toBe(409);
         expect(response.json()).toMatchObject({ error: "machine_id_conflict" });
         expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" } })).toEqual(incumbent);
@@ -590,7 +613,7 @@ describe("machinesRoutes machine replacement", () => {
     it.each(["e2ee", "plain"] as const)("keeps managed Stop and Delete controllable after %s controller rebind", async mode => {
         const controller = { machineId: "m2", installationId: "install-1" };
         await db.machine.create({ data: { id: controller.machineId, accountId, metadata: "incumbent", active: true,
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             contentPublicKeyFingerprint: fingerprint, pluginMaterializationRevision: 1n } });
         if (mode === "plain") {
             await db.account.update({ where: { id: accountId }, data: { encryptionMode: "plain" } });
@@ -606,7 +629,7 @@ describe("machinesRoutes machine replacement", () => {
             admittedActionRequestId: "create", admittedInput: {}, launch, allocation: "bound", creationState: "active",
             resource: { contributionRef: launch.provider, schemaVersion: 1, value: { ...choices, instance: "happier-rebind", memoryBytes: choices.memoryGiB * 2 ** 30, diskBytes: choices.diskGiB * 2 ** 30 } },
             retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false } });
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const input = proposal(undefined, key, "fresh-installation");
         const response = await invoke(mode === "plain" ? { ...input,
             metadata: encodePlainMachineStoredContent({ host: "replacement" }), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : input);
@@ -624,12 +647,12 @@ describe("machinesRoutes machine replacement", () => {
 
     it("moves this Account's preset controller pins with a rebound controller", async () => {
         await db.machine.create({ data: { id: "m2", accountId, metadata: "incumbent", active: true,
-            installationId: "install-1", installationPublicKey: new Uint8Array(installation.publicKey),
+            installationId: "install-1", installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             contentPublicKeyFingerprint: fingerprint } });
         const preset = (name: string, controllerMachineId: string) => db.managedMachinePreset.create({ data: {
             homeId: "home", custodianAccountId: accountId, name, controllerMachineId, controllerInstallationId: "install-1" } });
         const [pinned, elsewhere] = [await preset("pinned", "m2"), await preset("elsewhere", "m1")];
-        const input = proposal(undefined, tweetnacl.sign.keyPair(), "fresh-installation");
+        const input = proposal(undefined, installationKeyPairFixture(), "fresh-installation");
         const collectionChange = () => db.accountChange.findUnique({ where: { accountId_kind_entityId: {
             accountId, kind: 'account', entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1,
         } } });
@@ -714,8 +737,8 @@ describe("machinesRoutes machine replacement", () => {
         expect(await db.machine.findUniqueOrThrow({ where: { id: predecessor.id } })).toEqual(predecessor);
 
         const terminal = await signedCredential("terminal");
-        const freshKey = tweetnacl.sign.keyPair();
-        const freshInstallation = { version: 1 as const, machineId: "m3", accountId,
+        const freshKey = installationKeyPairFixture();
+        const freshInstallation = { version: 1 as const, ...machineRegistrationKeys(freshKey), machineId: "m3", accountId,
             installationId: "fresh-installation", contentPublicKeyFingerprint: fingerprint };
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const registration = await app.inject({
@@ -728,7 +751,7 @@ describe("machinesRoutes machine replacement", () => {
                     metadata: encodePlainMachineStoredContent({ host: "old" }),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                     installationId: freshInstallation.installationId,
-                    installationPublicKey: Buffer.from(freshKey.publicKey).toString("base64url"),
+                    ...machineRegistrationKeys(freshKey),
                     contentPublicKeyFingerprint: freshInstallation.contentPublicKeyFingerprint,
                     installationProof: signMachineInstallationProof({ payload: freshInstallation, privateKey: freshKey.secretKey }),
                 },

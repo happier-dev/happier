@@ -254,6 +254,10 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
   const { items, onPointerMove } = useStableProcessOrder(view?.items ?? EMPTY_ITEMS, `${sort.key}:${sort.direction}`);
   // The Session's own owner is not drawn as a row (its processes are), but Stop and Kill tree act on it.
   const sessionOwner = view?.sessionOwner ?? null;
+  // From a confirmed Stop until an answer that is newer than its end, or while the computer itself says it is ending.
+  const sessionKey = live?.sessionOwner ? `o:${live.sessionOwner.rowId}` : null;
+  const stopping = bodyState === 'answer' && connection === 'live' && sessionKey !== null && (live?.sessionOwner?.state === 'stopping'
+    || controller.stopping.has(sessionKey) || controller.leaving.has(sessionKey) || controller.hidden.has(sessionKey));
   const openBranches = React.useMemo(() => new Set(items.flatMap(item =>
     (branchChoice.get(item.key) ?? (item.kind === 'process' && item.hasChildren)) ? [item.key] : [])), [branchChoice, items]);
   const changeBranch = React.useCallback((key: string, open: boolean) => setBranchChoice(previous => new Map(previous).set(key, open)), []);
@@ -312,11 +316,14 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
       return { segments: [...(identity ? [identity] : []), ...machine] };
     }
     if (connection === 'reconnecting')
-      return { leading: <ActivitySpinner size="small" color={theme.colors.text.tertiary} />,
+      return { leading: <ActivitySpinner size={12} color={theme.colors.text.tertiary} />,
         segments: [t('session.rightPanel.resources.reconnecting'), ...machine, ...count] };
     if (!live) return !detail && !unavailable
-      ? { leading: <ActivitySpinner size="small" color={theme.colors.text.tertiary} />, segments: [t('machineProcesses.states.loading'), ...machine] }
+      ? { leading: <ActivitySpinner size={12} color={theme.colors.text.tertiary} />, segments: [t('machineProcesses.states.loading'), ...machine] }
       : { segments: machine };
+    if (stopping)
+      return { leading: <ActivitySpinner size={12} color={theme.colors.text.tertiary} />,
+        segments: [t('machineProcesses.owners.stopping'), ...machine, ...count] };
     if (connection === 'live')
       return { leading: <StatusDot color={theme.colors.state.success.foreground} size={6} />,
         segments: [t('machineProcesses.live'), ...machine, ...count] };
@@ -324,7 +331,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
     return { segments: [asOf, ...machine, ...count,
       ...(connection === 'stale' ? [{ text: t('common.retry'), icon: 'arrow-clockwise' as const, onPress: onRetry,
         testID: 'session-resources-retry' }] : [])] };
-  }, [connection, detail, language, live, machineName, props.machineNamePending, onRetry, processCount, selected, theme.colors, unavailable]);
+  }, [connection, detail, language, live, machineName, props.machineNamePending, onRetry, processCount, selected, stopping, theme.colors, unavailable]);
   const selectedIdentity = selected ? describeProcessListIdentity(selected.row) : null;
   const processTitle = selectedIdentity?.title ?? null;
   usePaneHeaderSlotContent({ line, ...(ref && !page ? { subpage: { title: processTitle ?? t('machineProcesses.phone.back'), onBack: back, backGlyphOnly: true } } : {}) });
@@ -419,7 +426,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                       <Text style={styles.quiet}>{t('session.rightPanel.resources.emptyTitle')}</Text>
                     ) : (
                       <>
-                        {sharedOnly ? <Text style={styles.quiet}>{t('session.rightPanel.resources.sharedProcess')}</Text>
+                        {sharedOnly ? stopping ? null : <Text style={styles.quiet}>{t('session.rightPanel.resources.sharedProcess')}</Text>
                           : <OwnerMeters total={live?.total ?? null} memoryTotal={memoryTotal} cores={cores} cpuSettled={cpuSettled}
                           held={held && live ? { at: connection === 'reconnecting' ? live.observedAtMs : null } : null} />}
                         {/* The link ends the line while all three fit; on a narrow pane it wraps under the buttons, on their
@@ -427,7 +434,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
                         <View style={styles.actions}>
                           <View style={styles.buttons}>
                             <RoundButton size="small" display="secondary" title={t('machineProcesses.menu.stopSession')}
-                              disabled={!actionsLive || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
+                              disabled={!actionsLive || stopping || !sessionOwner || !controller.canStop(sessionOwner)} testID="session-resources-stop"
                               onPress={() => { if (sessionOwner) controller.stop(sessionOwner); }} />
                             {/* A Session in the shared host has no tree of its own to kill, as on its Processes page. Until the
                                 answer says which, its place is held (lab r3 `tab-loading`). */}

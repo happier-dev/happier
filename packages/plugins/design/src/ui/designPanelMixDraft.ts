@@ -1,5 +1,5 @@
 import type { PluginUiDeviceStateRequestV1, PluginUiDeviceStateResultV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { DesignPinnedFrameSchema } from '../artifacts/designExplore.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
@@ -41,15 +41,18 @@ export function designPanelMixDraft(host: Pick<PluginUiHostApi, 'deviceState'>, 
         async changeReach(reach: DesignPanelVisitorReach) {
             const current = await read();
             if (!current || current.visitorHandedOff) return undefined;
-            return decode(await update({ visitorReach: reach }));
+            const patch = { visitorReach: reach };
+            return (await update(patch)).status === 'ready' ? { ...current, ...patch } : undefined;
         },
         async handoffVisitorTest(fallback: DesignPanelVisitorReach | undefined, send: (reach: DesignPanelVisitorReach | undefined) => Promise<boolean>) {
             const current = await read();
             // A device that can't read its draft goes with what the panel shows.
             const selected = current?.visitorReach ?? fallback;
-            if (!await send(selected) || !current || current.visitorHandedOff) return current;
+            if (!await send(selected) || !current) return undefined;
+            if (current.visitorHandedOff) return current;
             const handedOff = { visitorHandedOff: true, ...(selected ? { visitorReach: selected } : {}) };
-            return decode(await update(handedOff)) ?? { ...current, ...handedOff };
+            await update(handedOff);
+            return { ...current, ...handedOff };
         },
         /** Card and Details can stand side by side; a change made in the other one is read when the person comes to this one. */
         onReturn(listener: () => void, signal: AbortSignal) {

@@ -229,6 +229,7 @@ export async function executeExternalSessionLinkEnsureAction(
             agentId: parsed.data.agentId,
             source: parsed.data.source,
             env: process.env,
+            ...(options.signal ? { signal: options.signal } : {}),
             ...(options.cloudRead ? { cloudRead: options.cloudRead } : {}),
             ...(retainedSessionId !== undefined && retainedCredentials ? { retainedNative: {
                 sessionId: retainedSessionId,

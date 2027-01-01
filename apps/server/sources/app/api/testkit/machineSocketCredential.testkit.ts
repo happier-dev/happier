@@ -1,8 +1,6 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import tweetnacl from 'tweetnacl';
 
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
@@ -22,13 +20,13 @@ export async function createMachineSocketToken(machineId: string): Promise<strin
 export async function enrollMachineForSocket(machineId: string): Promise<Record<string, unknown> & { token: string }> {
     const token = await createMachineSocketToken(machineId);
     const { accountId, updatedAt } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = `installation-${machineId}`;
     await db.machine.update({ where: { id: machineId }, data: {
-        installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), updatedAt,
+        installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), updatedAt,
     } });
     return { ...buildMachineScopedSocketAuth({
-        token, machineId, installationId, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+        token, machineId, installationId,
         installationProof: signMachineInstallationProof({
             payload: { version: 1, installationId, machineId, accountId }, privateKey: keys.secretKey,
         }),

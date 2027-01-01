@@ -264,6 +264,22 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
         })).resolves.toMatchObject({ event: { kind: 'invalid', reason: 'contentInvalid' } });
     });
 
+    it('says that a rented computer\'s event is not for this device, with and without the Account key', async () => {
+        const run = createDetail({ recipe: createPlainRecipe() });
+        const detail = {
+            ...run,
+            workflowRun: { recipeKind: 'workflow-v2' as const, workflowRunId: 'run-1' },
+            executionInputEnvelope: null,
+            triggerEvidenceEnvelope: JSON.stringify({
+                t: 'encrypted', c: JSON.stringify({ ciphertext: 'c2VhbGVk', keyId: 'service-key' }),
+            }),
+        };
+        const expected = { event: { kind: 'unavailable', reason: 'heldByPrivateService' } };
+        const input = { detail, accountCurrentness: ACCOUNT_CURRENTNESS_E2EE };
+        await expect(inspectAutomationRunDetailPrivateContent(input)).resolves.toMatchObject(expected);
+        await expect(inspectAutomationRunDetailPrivateContent({ ...input, material: ACCOUNT_MATERIAL })).resolves.toMatchObject(expected);
+    });
+
     it('opens a retained Workflow Conversation start apart from Events and refuses a different occurrence', async () => {
         const pullRequest = { triggerKind: 'prComment', pullRequest: { repository: 'acme/widgets', number: 7 } };
         const plain = await inspectAutomationRunDetailPrivateContent({

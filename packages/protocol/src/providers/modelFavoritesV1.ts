@@ -5,7 +5,7 @@ import { AgentModelOptionValueIdSchema } from '../models/descriptor.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ProviderConnectionDisplaySnapshotV1Schema } from './sessions/bindingMetadataV1.js';
-import { isNativeAutomaticModelSelectionInputV1, SessionModelSelectionV1Schema } from './selection/v1.js';
+import { isNativeAutomaticModelSelectionInputV1, isReleasedGeminiAutomaticModelId, SessionModelSelectionV1Schema } from './selection/v1.js';
 import { ConnectedAccountSessionModelSelectionV2Schema, PersonalSessionModelRefSchema, TeamResourceSessionModelRefV2Schema, TeamResourceSessionModelSelectionV2Schema } from './selection/schemas.js';
 import { connectedAccountSessionModelRefKey, createPersonalSessionModelSelection } from './selection/v2.js';
 import { ACCOUNT_SETTING_DEFINITIONS, type AccountSettingsDefaults } from '../account/settings/accountSettings.js';
@@ -127,6 +127,8 @@ function normalizeFavoriteModelSelection(value: unknown, storedRead = false): un
     const backendTargetKey = record.backendTargetKey;
     const modelId = record.modelId;
     if (typeof backendTargetKey !== 'string' || typeof modelId !== 'string') return value;
+    const agentTargetKey = readBackendTargetKeyV2(backendTargetKey) ?? backendTargetKey;
+    if (isReleasedGeminiAutomaticModelId(modelId, agentTargetKey)) return value;
     const presentation = copyLegacyFavoritePresentation(record, storedRead);
     if (!presentation) return value;
     const addedAtMs = typeof record.addedAtMs === 'number' && Number.isFinite(record.addedAtMs)
@@ -138,7 +140,7 @@ function normalizeFavoriteModelSelection(value: unknown, storedRead = false): un
             v: 1,
             updatedAt: addedAtMs,
             ref: {
-                agentTargetKey: readBackendTargetKeyV2(backendTargetKey) ?? backendTargetKey,
+                agentTargetKey,
                 providerConnectionId: null,
                 modelId,
             },

@@ -5,7 +5,7 @@ import { RegistryFetchRequestV1Schema, RegistryFetchResponseV1Schema, RegistryIt
     type RegistrySkillFileBytesV1 } from '@happier-dev/protocol/registries';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { DirectRouteGrantRequestV2Schema, SignedDirectRouteGrantV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
-import { DIRECT_ROUTE_GRANT_AUDIENCE_V1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV1';
+import { DIRECT_ROUTE_GRANT_AUDIENCE_V1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -170,7 +170,7 @@ export async function createPromptMachineTransferFixture(options: Readonly<{
             machineId: request.machineId, flowKind: request.flowKind, routeKind: request.routeKind, scope: request.scope,
             iat: now, exp: now + request.ttlMs, aud: DIRECT_ROUTE_GRANT_AUDIENCE_V1, endpointFingerprint: request.endpointFingerprint,
             iroh: request.iroh, proofKind: request.kind, ephemeralPublicKeyBase64Url: request.ephemeralPublicKeyBase64Url },
-            signature: { keyId: 'fixture-key', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 2).toString('base64url') } }) } };
+            signature: { keyId: 'fixture-key', alg: 'ml-dsa-65', valueBase64Url: Buffer.alloc(3309, 2).toString('base64url') } }) } };
     } });
     };
     serveMachineHome(serverId, 'account-a', options.serverIdentityId);

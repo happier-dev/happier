@@ -9,6 +9,7 @@ import { useContributedActionCallTitle } from './contributedActionCallTitle';
 
 const pluginId = 'acme.external';
 const call = { actionId: `${pluginId}/actions/turn/restore`, input: { ref: 'work/1' } };
+const invoked = { actionId: 'action.invoke', input: { action: { pluginId, localId: 'turn/restore' }, input: call.input } };
 const tool = 'mcp__happier__action_execute';
 const stops: Array<() => void> = [];
 afterEach(() => { for (const stop of stops.splice(0)) stop(); });
@@ -22,14 +23,13 @@ function projection(): PluginUiProjectionModel {
 }
 
 describe('a tool call that runs a plugin Action', () => {
-    it('is named by the Action once its plugin is known, through either way of calling it', async () => {
-        const row = await renderHook(() => useContributedActionCallTitle(tool, call));
+    it.each([call, invoked])('is named by the Action once its plugin is known ($actionId)', async (input) => {
+        const row = await renderHook(() => useContributedActionCallTitle(tool, input));
         expect(row.getCurrent()).toBeNull();
         await act(async () => { stops.push(publishCommittedAppShellPluginUiProjection(() => projection())); });
         expect(row.getCurrent()).toBe('Restore an earlier version');
-        expect(formatMCPTitle(tool, undefined, call)).toBe('Restore an earlier version');
-        expect(formatMCPToolSubtitle(tool, call)).toBe('');
-        expect(formatMCPTitle(tool, undefined, { actionId: 'action.invoke', input: call })).toBe('Restore an earlier version');
+        expect(formatMCPTitle(tool, undefined, input)).toBe('Restore an earlier version');
+        expect(formatMCPToolSubtitle(tool, input)).toBe('');
         await row.unmount();
     });
 

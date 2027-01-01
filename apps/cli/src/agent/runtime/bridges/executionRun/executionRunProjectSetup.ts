@@ -126,7 +126,9 @@ export function createExecutionRunProjectSetup(input: Readonly<{
   const run = input.readRun();
   const task = run && readExecutionRunBackgroundTaskIdV1(run);
   if (!task || task === 'scm_commit_message') return setup;
-  // Nobody started this Run, so it is shown only for a Project preparation somebody has to answer.
+  // A suggestion is optional and its caller has no Project preparation to answer.
+  if (task === 'qa_feature_suggestion') return Object.freeze({ ...setup, snapshot: () => null });
+  // Other background Runs are shown only for a Project preparation somebody has to answer.
   return Object.freeze({ ...setup, snapshot(base?: Parameters<typeof setup.snapshot>[0]) {
     const snapshot = setup.snapshot(base);
     return snapshot?.domainRef ? snapshot : null;

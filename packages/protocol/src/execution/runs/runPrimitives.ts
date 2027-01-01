@@ -7,11 +7,24 @@ import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../../backends/
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
+import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 
 /** Default identity shared by initial input publication and retained transcript reads. */
 export function resolveExecutionRunInitialInputLocalId(runId: string, localInputId?: string): string {
   return localInputId ?? `execution-run-initial:${runId}`;
+}
+
+const MADE_RUN_MESSAGE_ID_PREFIX = 'execution-run-message:';
+
+/** For a sender that gave no input ID: the same request arriving twice then carries the same ID. */
+export function createExecutionRunMessageInputId(): string {
+  return `${MADE_RUN_MESSAGE_ID_PREFIX}${bytesToHex(randomBytes(16))}`;
+}
+
+/** Nobody waits for the result of exactly this input, so it may join a turn that is already running. */
+export function isMadeExecutionRunMessageInputId(localInputId: string): boolean {
+  return localInputId.startsWith(MADE_RUN_MESSAGE_ID_PREFIX);
 }
 
 export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string, fanoutIndex?: number): string {

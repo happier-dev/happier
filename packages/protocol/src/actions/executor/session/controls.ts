@@ -1,3 +1,5 @@
+import { SESSION_PLAN_OFFER_ACTION_ID_V1 } from '../../actionIds.js';
+import { SessionPlanOfferInputV1Schema } from '../../../messages/structured/sessionPlanOfferV1.js';
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
 import { readTriggeredSessionAttentionCreatedAt } from '../../actionApprovalPolicy.js';
 import { hasPresentUserActionConsentV1 } from '../../decisionAuthority.js';
@@ -331,6 +333,14 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             (id, input) => inv.executeFollowUp(id, input, ctx));
         }
 
+        if (actionId === SESSION_PLAN_OFFER_ACTION_ID_V1) {
+          const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
+          if (!sessionId || !deps.sessionPlanOffer) return { ok: false, errorCode: 'plan_offer_author_forbidden', error: 'plan_offer_author_forbidden' };
+          return completeActionResult(await deps.sessionPlanOffer({
+            sessionId, input: SessionPlanOfferInputV1Schema.parse(parsed.data), context: ctx,
+          }));
+        }
+
         if (actionId === 'session.needs_you.raise') {
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
@@ -348,9 +358,9 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.user_action.answer' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const disposition = parsed.data as Pick<AdmittedActionInputById['session.user_action.answer'], 'disposition' | 'handover' | 'handoverLocalId'>;
+          const disposition = parsed.data as Pick<AdmittedActionInputById['session.user_action.answer'], 'disposition' | 'handover' | 'handoverLocalId' | 'answerConsentOutcome'>;
           const requestCreatedAt = data.disposition === 'pass_up' ? undefined
-            : (disposition.disposition ? undefined : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action'))
+            : ((disposition.disposition || disposition.answerConsentOutcome) ? undefined : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action'))
               ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
           // Only the stored replay may waive automatic question policy, for
           // the exact Session and occurrence bound into the reviewed input.
@@ -379,6 +389,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
                     : [],
               };
             }) : [],
+            ...(disposition.answerConsentOutcome ? { answerConsentOutcome: disposition.answerConsentOutcome } : {}),
             ...(disposition.disposition ? { disposition: disposition.disposition } : {}),
             ...(disposition.handover ? { handover: disposition.handover } : {}),
             ...(disposition.handoverLocalId ? { handoverLocalId: disposition.handoverLocalId } : {}),

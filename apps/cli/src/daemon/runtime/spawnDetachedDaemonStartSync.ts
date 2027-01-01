@@ -145,9 +145,7 @@ export async function spawnDetachedDaemonStartSync(
   // Detached daemon is typically spawned via `node <entry> daemon start-sync`, so argv no longer encodes
   // the shim name (`hprev`/`hdev`). Force the lane into the child environment so daemon state files are
   // scoped per public release channel.
-  if (!String(env.HAPPIER_PUBLIC_RELEASE_CHANNEL ?? '').trim()) {
-    env.HAPPIER_PUBLIC_RELEASE_CHANNEL = getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel;
-  }
+  env.HAPPIER_PUBLIC_RELEASE_CHANNEL = getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel;
   if (!String(env.HAPPIER_DAEMON_STARTUP_SOURCE ?? '').trim()) {
     env.HAPPIER_DAEMON_STARTUP_SOURCE = startupSource ?? 'manual';
   }

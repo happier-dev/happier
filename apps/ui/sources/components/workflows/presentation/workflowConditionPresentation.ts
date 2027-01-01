@@ -73,6 +73,8 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
                 direction: t(workflowPercentChangeDirectionLabels[condition.direction]),
                 threshold: condition.percentThreshold,
             });
+        case 'list_changed':
+            return formatConditionValue(draft, { kind: 'result', producer: condition.producer, path: [] });
         case 'exists':
             return `${formatConditionValue(draft, condition.value)} ${t('workflows.condition.exists')}`;
         case 'compare': {

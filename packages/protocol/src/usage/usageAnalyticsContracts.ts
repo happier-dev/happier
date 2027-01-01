@@ -8,7 +8,7 @@ import { NonBlankOpaqueIdentifierSchema } from '../strings/opaqueIdentifier.js';
 import { ProviderConnectionIdSchema, ProviderContributionKeySchema } from '../providers/ids.js';
 import { UsageModelPriceCatalogSchema } from './usageModelPriceSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../json/storedReadSchema.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { UsageAgentCalendarSchema } from './usageAgentCalendarSchema.js';
@@ -579,7 +579,8 @@ const USAGE_COVERAGE_REASON_TOTAL_EFFECT = {
  * How far a total over this coverage can be claimed: `exact`, `at_least` (only missing usage, so it is a lower
  * bound), `partial` (it may be off either way: no exact or bounded claim), or `unknown` (coverage was not established).
  */
-export type UsageCoverageTotalBound = 'exact' | 'at_least' | 'partial' | 'unknown';
+export const UsageCoverageTotalBoundSchema = lazyZodSchema(() => z.enum(['exact', 'at_least', 'partial', 'unknown']));
+export type UsageCoverageTotalBound = z.infer<typeof UsageCoverageTotalBoundSchema>;
 
 export function readUsageCoverageTotalBound(
   coverage: Readonly<{ status: 'complete' | 'partial' | 'unknown'; reasons: readonly UsageAccountingCoverageReason[];
@@ -762,6 +763,8 @@ export const UsageAnalyticsQueryResponseSchema = lazyZodSchema(() => z.strictObj
   summary: z.optional(UsageAnalyticsSummarySchema),
   tokenCategories: z.optional(UsageTokenCategoriesSchema),
 }));
+export const UsageAnalyticsQueryResponseAnswerSchema: typeof UsageAnalyticsQueryResponseSchema =
+  createAnswerReadSchema(UsageAnalyticsQueryResponseSchema);
 export type UsageAnalyticsQueryResponse = z.infer<typeof UsageAnalyticsQueryResponseSchema>;
 
 /** One accounting acquisition for a page's distinct slices. Raw rows are opt-in. */

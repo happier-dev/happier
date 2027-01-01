@@ -78,7 +78,7 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
           style={actionStyle} />)}
       </View> : null}
       {/* Leaving stands beside the commit it declines, never adrift between it and the note. */}
-      <View style={stackPhoneFooter ? styles.phoneStack : styles.closing}>
+      <View style={[styles.closing, stackPhoneFooter ? styles.phoneStack : null]}>
         {props.cancel ? <Button {...props.cancel} emphasis="secondary" style={actionStyle} /> : null}
         {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
           : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
@@ -119,6 +119,8 @@ export type HappierShareHelpProps = Readonly<{
   levels: readonly HappierShareLevelMeaning[];
   note?: string;
   noteIcon?: ReactNode;
+  /** The note as one quiet line under the roster instead of a filled box. */
+  plain?: boolean;
   host?: HappierShareHost;
   testID?: string;
 }>;
@@ -131,8 +133,8 @@ export function HappierShareHelp(props: HappierShareHelpProps) {
   if (!props.levels.length && !props.note) return null;
   return <View testID={props.testID} style={styles.help}>
     {props.levels.length ? <HappierShareLevelMeanings host={host} levels={props.levels} /> : null}
-    {props.note ? <View testID={props.testID ? `${props.testID}:note:0` : undefined} style={[styles.note, { backgroundColor: host.noteColor }]}>
-      {props.noteIcon}<View style={{ flex: 1, minWidth: 0 }}><Text tone="secondary">{props.note}</Text></View>
+    {props.note ? <View testID={props.testID ? `${props.testID}:note:0` : undefined} style={props.plain ? undefined : [styles.note, { backgroundColor: host.noteColor }]}>
+      {props.noteIcon}<View style={props.plain ? undefined : { flex: 1, minWidth: 0 }}><Text tone="secondary" {...(props.plain ? { variant: 'meta' as const } : {})}>{props.note}</Text></View>
     </View> : null}
   </View>;
 }

@@ -1,6 +1,10 @@
+import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { expectTeamAsk, startWithTeamAsk } from '@/session/creation/teamAsk.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sourceAccountCollect, startingAccountCollect, withStartingAccountHome } from '@/session/actions/lifecycle/fork/forkCollectHome.testkit';
 
+import type { AxiosRequestConfig } from 'axios';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -15,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   fetchSessionOrganizationPlacement: vi.fn(),
   validateStoredAuthTokenAgainstActiveServer: vi.fn(),
   fetchAccountEncryptionCurrentness: vi.fn(),
+  readCodexSettings: vi.fn(),
   sendSessionMessage: vi.fn(),
   fetchSessionByIdCompat: vi.fn(),
 }));
@@ -44,8 +49,20 @@ vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
 
 vi.mock('@/api/client/credentialAxios', async importOriginal => {
   const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
-  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(),
+  const currentness = answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(),
     () => mocks.fetchAccountEncryptionCurrentness());
+  return { ...currentness, default: new Proxy(currentness.default, {
+    get: (target, key, receiver) => key === 'get' ? async (url: string, config?: AxiosRequestConfig) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') {
+        return { status: 200, data: { mode: 'plain', updatedAt: 1 }, headers: {} };
+      }
+      if (path === '/v1/account/plugin-settings/happier.agent.codex') {
+        return { status: 200, data: mocks.readCodexSettings(), headers: {} };
+      }
+      return target.get(url, config);
+    } : Reflect.get(target, key, receiver),
+  }) };
 });
 
 vi.mock('@/session/services/sendSessionMessage', () => ({
@@ -84,7 +101,7 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'token', encryption: null },
-      accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex' }, agentState: null });
+      accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex', sessionMessageCollect: sourceAccountCollect }, agentState: null });
     mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
@@ -144,23 +161,69 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     expect(JSON.parse(child!.metadata).forkV1).toMatchObject({ parentCutoffSeqInclusive: 7 });
   });
 
-  it('creates the child through the canonical creator with the resolved replay recipe', async () => {
+  it('admits the new Agent against its own Account record on a cross-Agent continuation', async () => {
+    const credentials = { token: 'token', encryption: null };
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'claude',
+        work: { sessionStartSettingsV1: retainAgentAccountStartSettingsV1(undefined, {
+          v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+          decisions: { effort: { decision: { status: 'available', source: 'member', groupConflict: false, lock: null, value: 'high' }, value: 'high' } },
+        }) } },
+    });
+    mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+    }));
+    mocks.readCodexSettings.mockReturnValue({
+      status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { codexReasoningSummaries: 'disabled' } } },
+    });
+    const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success', sessionId: 'replay-child' } as const));
+
+    await expect(continueSessionWithReplay({
+      directory: '/tmp/project', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      replay: { previousSessionId: 'parent-session' },
+    }, { spawnSession })).resolves.toEqual({ type: 'success', sessionId: 'replay-child' });
+
+    const admitted = {
+      agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+      decisions: { codexReasoningSummaries: { decision: { status: 'available', source: 'member' }, value: 'disabled' } },
+    };
+    expect(spawnSession.mock.calls[0]?.[0].agentAccountSettings).toMatchObject(admitted);
+    expect(readAgentAccountStartSettingsV1(mocks.getOrCreateSessionByTag.mock.calls[0]?.[0]?.metadata?.work)).toMatchObject(admitted);
+    expect(mocks.readCodexSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates the child with the replay recipe and the starting Account choice', async () => {
+    const parent = await startWithTeamAsk();
+    expectTeamAsk(parent);
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials: { token: 'token', encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { ...parent, path: '/tmp/project', host: 'fixture-host', flavor: 'codex' } });
+    mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata, agentState: fields.agentState }));
     const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({
       type: 'success',
       sessionId: 'replay-child',
     } as const));
 
-    const result = await continueSessionWithReplay(
+    const result = await withStartingAccountHome((credentials) => continueSessionWithReplay(
       {
         directory: '/tmp/project',
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         replay: { previousSessionId: 'parent-session', strategy: 'recent_messages' },
       },
-      { spawnSession },
-    );
+      { spawnSession, credentials },
+    ));
 
     expect(result).toEqual({ type: 'success', sessionId: 'replay-child' });
     const creationMetadata = mocks.getOrCreateSessionByTag.mock.calls[0]?.[0]?.metadata as Record<string, unknown>;
+    expectTeamAsk(creationMetadata);
+    expect(creationMetadata.sessionMessageCollect).toEqual(startingAccountCollect);
     expect(creationMetadata.forkV1).toMatchObject({
       v: 1,
       parentSessionId: 'parent-session',

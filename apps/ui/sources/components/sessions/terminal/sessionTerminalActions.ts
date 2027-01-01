@@ -1,8 +1,8 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { SESSION_TERMINAL_ACTION_INPUT_SCHEMAS, type SessionTerminalActionId } from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
 import { SessionTerminalTargetV1Schema, type SessionTerminalMemberV1, type SessionTerminalTargetV1 } from '@happier-dev/protocol/terminal/workspace';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon/terminal';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { resolveProjectTerminalScope } from '@/components/projects/detail/projectTerminalScope';
@@ -47,7 +47,7 @@ async function admitOriginalTerminalCreation(scopeId: string, terminal: SessionT
         if (!result.ok) return result;
         account.assertCurrent();
         if (!resolved.isCurrent()) return sessionTerminalActionFailure('terminal_scope_unavailable');
-        const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        const pending = ActionApprovalRequestCreatedResultAnswerSchema.safeParse(result.result);
         if (pending.success) return { ok: true as const, terminal: { ...terminal, pendingActionApproval: {
             scope: account.accountLifetime.scope, artifactId: pending.data.artifactId, actionId: 'machines.terminal.open' as const,
         } } };

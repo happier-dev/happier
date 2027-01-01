@@ -52,6 +52,7 @@ export type TriageFixPullRequestsStateV1 =
     primary: TriageFixPullRequestV1 | null;
     incomplete: boolean;
     nativeFailure?: TriageReadFixPullRequestsResultV1['nativeFailure'];
+    retry?(): void;
     busy: boolean;
     /** The last write conflicted or failed; `null` otherwise. */
     refusal: 'conflict' | 'failed' | null;
@@ -59,6 +60,13 @@ export type TriageFixPullRequestsStateV1 =
     unlink(entryRef: TriageEntryRefV1): void;
     unlinkControl(entryRef: TriageEntryRefV1): PluginUiActionControlController;
   }>;
+
+export function isTriageFixPullRequestsEmpty(state: TriageFixPullRequestsStateV1 | null): boolean {
+  return state?.kind === 'ready'
+    && !state.incomplete
+    && state.nativeFailure === undefined
+    && state.candidates.length === 0;
+}
 
 type FixHostV1 = Readonly<{
   executeAction(action: string, input: JsonValue, options?: PluginCancellationOptions): Promise<unknown>;
@@ -208,6 +216,7 @@ export function useTriageFixPullRequests(
       primary: resolved.primary,
       incomplete: resolved.incomplete,
       nativeFailure: resolved.nativeFailure,
+      ...(resolved.nativeFailure?.code === 'plugin_action_handler_missing' ? { retry } : {}),
       busy,
       refusal,
       link: (pullRequest) => write({

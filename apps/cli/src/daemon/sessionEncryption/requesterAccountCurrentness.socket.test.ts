@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
 import axios from 'axios';
@@ -868,7 +869,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
         let current = fact;
         let revoked = false;
         const signed = change === 'after-signing';
-        const signingKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const signingKeys = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             if (!url.endsWith('/currentness')) throw new Error(`Unexpected GET ${url}`);
             return revoked
@@ -1481,7 +1482,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             throw new Error(`Unexpected GET ${url}`);
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
-        const privateKey = nacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const verify = () => verifyExternalActionExecutionAuthorizationCurrent({ authorization: root,
             effectActionId: root.binding.actionId, target: root.binding.target, installationId: 'installation',
             privateKey, serverHttpBaseUrl: 'https://home.example' });
@@ -1528,7 +1529,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             throw new Error(`Unexpected GET ${url}`);
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
-        const privateKey = nacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const custody = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: { token: 'bob', encryption: null },
             attribution: { serverId: 'home', accountId: 'bob', machineId: 'machine', installationId: 'installation' },
             boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.example', happyHomeDir: '/unused-before-session-binding' },
@@ -1578,7 +1579,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
             if (hold) { entered(); await held; }
             return { status: 200, data: { ok: true } };
         });
-        const installationPrivateKey = nacl.sign.keyPair().secretKey;
+        const installationPrivateKey = installationKeyPairFixture().secretKey;
         const prepared = await prepareRequesterAccountActionContext({ authorization: { ...root, binding: { ...root.binding, accountEncryptionMode: mode } },
             purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation', installationPrivateKey,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example',
@@ -1768,7 +1769,7 @@ describe('requester Account currentness over the installed socket wiring', () =>
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         const prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
-            machineId: 'machine', installationId: 'installation', installationPrivateKey: nacl.sign.keyPair().secretKey,
+            machineId: 'machine', installationId: 'installation', installationPrivateKey: installationKeyPairFixture().secretKey,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example',
             ownCredentials: { token: bobSignIn, encryption: null }, isCurrent: async () => true,
             createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),

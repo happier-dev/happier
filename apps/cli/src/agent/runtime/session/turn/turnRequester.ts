@@ -1,17 +1,18 @@
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readCurrentSessionGoalItemV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isFromAnotherPersonV1, sameActionRequestPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 
+import { hasWaitingSessionPlanOffer } from '@/agent/permissions/sessionPlanOfferState';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { UserMessage } from '@/api/types';
+import { nativePendingVerifiedPresentWriter, type UserMessage } from '@/api/types';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permissions/queuedPrompt';
 import { isContinuationLocalId } from '@/daemon/connectedServices/continuation/continuationLocalId';
 import { isWrittenByAnother, keepsItsSender, readRelayedSender, readTypedSender, type TypedSender } from '@/session/services/transcript/typedSender';
 
 type RequesterSession = Pick<ApiSessionClient, 'sessionId' | 'ownAccountId' | 'createdHere' | 'readLastTypedSender' | 'didOthersWrite'>
-  & Partial<Pick<ApiSessionClient, 'getServerIdentityId' | 'getMetadataSnapshot' | 'readSessionAccessGrants'>>;
+  & Partial<Pick<ApiSessionClient, 'getServerIdentityId' | 'hasOwnerMetadataAuthority' | 'getMetadataSnapshot' | 'getAgentStateSnapshot' | 'readSessionAccessGrants'>>;
 
 /**
  * Whose turn it is: the Session's own Account's, or another person's. A turn belongs to the person who sent its message or
@@ -42,9 +43,30 @@ export type TurnRequester = Readonly<{
    * a complete Home grant list with no other writers.
    */
   withoutCause: (turnId: string) => Promise<Readonly<{ person?: ActionRequestAttributionV1 }> | null>;
+  /**
+   * For a question of work that names no starter. What another person, a Channel, a Workflow, an Automation or another
+   * Agent sent could be behind it; what the present owner typed, stopped or set up could not. After reopening, the
+   * Session's stored messages say whether another person or a Channel ever wrote, and its Goal must be the owner's.
+   * The owner's own earlier Workflows, Automations and Agents no longer count then: the owner answers each question.
+   */
+  onlyOwnerWorked: import('@happier-dev/agent-session-host/nativeSessionOperationTypes').OnlyOwnerWorked;
   /** A known owner Goal disables the no-cause fallback. Other and unknown setters count as other writers. */
   goalSet: (setterAccountId?: string) => void;
 }>;
+
+/** Advertise the opening claim only when its input and the live turn belong to the same person. */
+export function readTogetherOpeningLocalId(
+  prompt: Pick<PermissionModeQueuedPrompt, 'opensPendingDrain' | 'actionRequestAttributionV1'>,
+  localId: string | null,
+  requestedBy: ActionRequestAttributionV1 | undefined,
+  session: Pick<RequesterSession, 'ownAccountId' | 'getServerIdentityId'>,
+): string | undefined {
+  if (!prompt.opensPendingDrain || !localId || requestedBy?.fromAnotherPerson) return undefined;
+  const serverId = session.getServerIdentityId?.();
+  const accountId = session.ownAccountId;
+  const owner = serverId && accountId ? { serverId, accountId } : undefined;
+  return sameActionRequestPersonV1(requestedBy, prompt.actionRequestAttributionV1, owner) ? localId : undefined;
+}
 
 /** An Embed's visitor has no Account to name, but is known to be another person. */
 const namesPerson = (attribution: ActionRequestAttributionV1 | undefined): boolean =>
@@ -64,7 +86,7 @@ async function canResumeOwnerGoal(session: RequesterSession): Promise<boolean | 
   return !capabilities.submitAgentInput && !capabilities.editSessionRecords;
 }
 
-export function createTurnRequester(openedSession: RequesterSession): TurnRequester {
+export function createTurnRequester(openedSession: RequesterSession, onPersonInput?: (localId?: string | null) => void): TurnRequester {
   let session = openedSession;
   // Nobody typed before this process in a Session it created.
   const whenOpened = () => session.createdHere ? null : undefined;
@@ -74,9 +96,13 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   let relayed: ActionRequestAttributionV1 | null | undefined = whenOpened();
   /** Whether another person ever wrote here; undefined until that is known. */
   let othersWrote: boolean | undefined = session.createdHere ? false : undefined;
+  /** Aborts at the first work here that the present owner didn't type. */
+  let ownerAlone = new AbortController();
   let openingGoal = session.createdHere ? null : readActiveGoal(session);
   let ownGoalSetHere = false;
   let ownerGoalAccess: Promise<boolean | undefined> | undefined;
+  /** The settled answer of `isOpeningGoalOwners`; undefined until it is known. */
+  let openingGoalOwners: boolean | undefined;
   const readOthersWrote = async (signal?: AbortSignal): Promise<boolean | undefined> => {
     if (othersWrote !== undefined) return othersWrote;
     const asked = session.sessionId;
@@ -90,6 +116,15 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   const mayClaim = () => othersWrote === false && !ownGoalSetHere;
   const isOpeningGoal = (goal: NonNullable<ReturnType<typeof readActiveGoal>>) =>
     openingGoal?.id === goal.id && openingGoal.title === goal.title;
+  /** Whether nobody else could have set the Goal this Session was opened with. */
+  const isOpeningGoalOwners = async (): Promise<boolean> => {
+    const access = ownerGoalAccess ??= canResumeOwnerGoal(session).catch(() => undefined);
+    const allowed = await access;
+    if (ownerGoalAccess !== access) return false;
+    if (allowed === undefined) ownerGoalAccess = undefined;
+    openingGoalOwners = allowed;
+    return allowed === true;
+  };
   const ownAccount = (turnId: string): Readonly<{ person?: ActionRequestAttributionV1 }> => {
     const { sessionId, ownAccountId: accountId } = session;
     const serverId = session.getServerIdentityId?.();
@@ -98,7 +133,10 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
   };
   // Stored history still serves ordinary continuations. Only input admitted here can authorize a Goal turn.
   let hasLocallyAdmittedInput = false;
-  const isPlanning = () => resolveSessionModeKind(session.getMetadataSnapshot?.()) === 'plan';
+  const isPlanning = () => {
+    const metadata = session.getMetadataSnapshot?.();
+    return resolveSessionModeKind(metadata) === 'plan' || hasWaitingSessionPlanOffer(session.getAgentStateSnapshot?.(), metadata);
+  };
   const limit: TurnRequester['limit'] = (startedBy, goalSetterAccountId) => {
     if (goalSetterAccountId !== undefined) {
       if (!hasLocallyAdmittedInput || isPlanning()) return null;
@@ -118,17 +156,23 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
         [lastTyped, relayed, othersWrote] = [whenOpened(), whenOpened(), session.createdHere ? false : undefined];
         hasLocallyAdmittedInput = false;
         openingGoal = session.createdHere ? null : readActiveGoal(session);
+        ownerAlone = new AbortController();
         ownGoalSetHere = false;
-        ownerGoalAccess = undefined;
+        [ownerGoalAccess, openingGoalOwners] = [undefined, undefined];
       }
     },
     observe: (message) => {
       const sentFor = readRelayedSender(message, session.ownAccountId);
       if (isWrittenByAnother(message, session.ownAccountId)) othersWrote = true;
       const sender = readTypedSender(message, session.ownAccountId);
+      const ownersOwn = isContinuationLocalId(message.localId) ? sentFor === undefined
+        : sender?.person === null && message[nativePendingVerifiedPresentWriter] === 'owner' && !message.callerInputConstraints;
+      if (!ownersOwn || othersWrote) ownerAlone.abort();
       hasLocallyAdmittedInput = (sender !== null || sentFor !== undefined) && !isContinuationLocalId(message.localId);
-      if (sender) [lastTyped, relayed] = [sender, null];
-      else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
+      if (sender) {
+        [lastTyped, relayed] = [sender, null];
+        onPersonInput?.(message.localId);
+      } else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
         // The person a stopped turn goes on for already had these limits applied.
         const goesOnFor = message.actionRequestAttributionV1;
         lastTyped = { person: goesOnFor && isFromAnotherPersonV1(goesOnFor, session.ownAccountId) ? goesOnFor : null };
@@ -139,6 +183,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
     },
     resolve: async (prompt, signal) => {
       if (prompt.hostContextOnly) hasLocallyAdmittedInput = false;
+      if (prompt.hostContextOnly || prompt.inputProvenance?.kind === 'workflow_invocation') ownerAlone.abort();
       const startedBy = prompt.actionRequestAttributionV1;
       if (namesPerson(startedBy)) return startedBy;
       const hostInputKind = prompt.hostContextOnly?.kind;
@@ -176,6 +221,7 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       return limited()!.person;
     },
     typedInTerminal: (turnId) => {
+      onPersonInput?.();
       [lastTyped, relayed] = [{ person: null }, null];
       hasLocallyAdmittedInput = true;
       return ownAccount(turnId);
@@ -185,19 +231,26 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       const goal = readActiveGoal(session);
       if (goal) {
         if (!isOpeningGoal(goal)) return null;
-        const access = ownerGoalAccess ??= canResumeOwnerGoal(session).catch(() => undefined);
-        const allowed = await access;
-        if (ownerGoalAccess !== access) return null;
-        if (allowed === undefined) ownerGoalAccess = undefined;
-        if (!allowed || !mayClaim()) return null;
+        if (!await isOpeningGoalOwners() || !mayClaim()) return null;
         const currentGoal = readActiveGoal(session);
         if (!currentGoal || !isOpeningGoal(currentGoal) || isPlanning()) return null;
       }
       return ownAccount(turnId);
     },
+    onlyOwnerWorked: () => {
+      const { signal } = ownerAlone;
+      if (signal.aborted || session.hasOwnerMetadataAuthority?.() !== true) return null;
+      if (othersWrote || (openingGoal && openingGoalOwners === false)) return null;
+      if (othersWrote === false && (!openingGoal || openingGoalOwners)) return signal;
+      return readOthersWrote().then(async others =>
+        others === false && (!openingGoal || await isOpeningGoalOwners()) && !signal.aborted ? signal : null);
+    },
     goalSet: (setterAccountId) => {
       if (setterAccountId && setterAccountId === session.ownAccountId) ownGoalSetHere = true;
-      else othersWrote = true;
+      else {
+        othersWrote = true;
+        ownerAlone.abort();
+      }
     },
   };
 }

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, it } from 'vitest';
+import nacl from 'tweetnacl';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 
@@ -79,3 +80,71 @@ it('ends an unanswered plugin read on the command wait and skips subsequent Home
         });
     }
 }, 10_000);
+
+it.each(['plain', 'encrypted'])('reads newer Home plugin intent answers for a %s Account', async mode => {
+    const pluginId = 'happier.agent.claude';
+    const { publicKey, secretKey } = nacl.box.keyPair();
+    const credentials: StoredCredentials = {
+        token: 'fixture',
+        encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: secretKey, publicKey },
+    };
+    const intent = {
+        pluginId, enabled: true, desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [],
+        projectScope: { kind: 'only', projectKeys: ['project-a'] }, revision: '1',
+    };
+    const answer = { availabilityCursor: 1, hostingCapability: { enabled: false },
+        intent, release: null, uiArtifacts: [], packageAssets: [] };
+    const page = { availabilityCursor: 1, pluginIds: [pluginId], failedPluginIds: [],
+        intentReads: [{ pluginId, response: answer }] };
+    const siblingId = 'happier.agent.codex';
+    const siblingAnswer = { ...answer, intent: null };
+    let variant: 'current' | 'newer' | 'unknown-restriction' | 'duplicate' | 'bad-plugin' | 'bad-cursor' = 'current';
+    const home = createServer((request, response) => {
+        const responseBody = request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
+            ? {
+                ...page, pluginIds: [pluginId, siblingId], intentReads: [
+                    ...(variant === 'bad-plugin' ? [{ pluginId: '!', response: answer }] : page.intentReads),
+                    { pluginId: siblingId, response: siblingAnswer },
+                ],
+                ...(variant === 'duplicate' ? { failedPluginIds: [pluginId] } : {}),
+                ...(variant === 'bad-cursor' ? { nextCursor: siblingId } : {}),
+            } : answer;
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(responseBody, (key, value) => {
+            if (variant === 'current' || !value || typeof value !== 'object' || Array.isArray(value)) return value;
+            return { ...value, zzNewField: true,
+                ...(key === 'projectScope' && variant === 'unknown-restriction' ? { kind: 'newer-restriction' } : {}) };
+        }));
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    try {
+        const address = home.address();
+        if (!address || typeof address === 'string') throw new Error('Expected a TCP test server');
+        const serverUrl = 'http://127.0.0.1:' + address.port;
+        const read = () => readCurrentAccountPluginIntent({ credentials, serverUrl, pluginId });
+        const list = (failedPluginIds?: Set<string>) => readNamedAccountPluginIntentReads({
+            credentials, serverUrl, pluginIds: [pluginId, siblingId], failedPluginIds,
+        });
+        for (const additive of [false, true]) {
+            variant = additive ? 'newer' : 'current';
+            await expect(read()).resolves.toEqual(answer);
+            await expect(list()).resolves.toEqual(new Map([[pluginId, answer], [siblingId, siblingAnswer]]));
+        }
+        variant = 'unknown-restriction';
+        await expect(read()).rejects.toMatchObject({ issues: expect.arrayContaining([
+            expect.objectContaining({ path: ['intent', 'projectScope', 'kind'] }),
+        ]) });
+        const failedPluginIds = new Set<string>();
+        await expect(list(failedPluginIds)).resolves.toEqual(new Map([[siblingId, siblingAnswer]]));
+        expect([...failedPluginIds]).toEqual([pluginId]);
+        await expect(list()).rejects.toThrow('plugin_account_execution_unavailable');
+        for (const invalidPage of ['duplicate', 'bad-plugin', 'bad-cursor'] as const) {
+            variant = invalidPage;
+            await expect(list(new Set())).rejects.toThrow();
+        }
+    } finally {
+        await new Promise<void>(resolve => {
+            home.close(() => resolve());
+            home.closeAllConnections();
+        });
+    }
+});

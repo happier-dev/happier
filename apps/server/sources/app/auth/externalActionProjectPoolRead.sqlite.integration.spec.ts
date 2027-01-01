@@ -1,24 +1,24 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import {
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema,
-    bindExternalActionExecutionAuthorizationHttpPathV1,
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    type ExternalActionExecutionAuthorizationV1,
-    type ExternalActionRequestEnvelopeV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  type ExternalActionExecutionAuthorizationV1,
+  type ExternalActionRequestEnvelopeV1,
 } from '@happier-dev/protocol/actions';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -60,7 +60,7 @@ describe('Project finite execution read-only Machine Pool lookup (SQLite)', () =
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
 
         const makeMachine = async (accountId: string, host: string) => {
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const machine = await db.machine.create({
                 data: {
                     id: randomUUID(),
@@ -84,7 +84,7 @@ describe('Project finite execution read-only Machine Pool lookup (SQLite)', () =
                         externalActionExecutionAuthorization: { protocolVersions: [1] },
                     }),
                     installationId: randomUUID(),
-                    installationPublicKey: new Uint8Array(keyPair.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                 },
             });
             return { machine, keyPair };

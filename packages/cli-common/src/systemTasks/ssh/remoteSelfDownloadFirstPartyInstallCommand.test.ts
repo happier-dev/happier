@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,7 @@ import {
   executeRemoteSelfDownloadFirstPartyInstallPlan,
   resolveRemoteSelfDownloadFirstPartyInstallPlan,
 } from './remoteSelfDownloadFirstPartyInstallCommand.js';
+import { createMinisignTestSigner } from '../../../../../scripts/testing/releaseArtifactFixtures.mjs';
 
 describe('remote self-download first-party installer command', () => {
   it.each([
@@ -174,19 +175,14 @@ exit 2
     { status: null }, { status: 302 }, { status: 307 }, { status: null, versionId: '1.2.3' },
   ])('resolves signed checksums through the guest without controller asset CORS ($status, $versionId)', async ({ status, versionId }) => {
     const checksums = `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`;
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-    const prefix = Buffer.from('45640000000000000000', 'hex');
-    const publicBytes = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
-    const signature = sign(null, Buffer.from(checksums), privateKey);
-    const trustedComment = 'test release';
-    const globalSignature = sign(null, Buffer.concat([signature, Buffer.from(trustedComment)]), privateKey);
-    const minisignPublicKey = `untrusted comment: test key\n${Buffer.concat([prefix, publicBytes]).toString('base64')}\n`;
-    const minisignSignature = `untrusted comment: test signature\n${Buffer.concat([prefix, signature]).toString('base64')}\ntrusted comment: ${trustedComment}\n${globalSignature.toString('base64')}\n`;
+    const signer = createMinisignTestSigner();
+    const minisignPublicKey = signer.publicKeyFile;
+    const minisignSignature = signer.sign(checksums);
     const credentialsByPath: Array<{ path: string; credentialPresent: boolean }> = [];
     const server = createServer((request, response) => {
       credentialsByPath.push({ path: request.url ?? '', credentialPresent: Boolean(request.headers.authorization) });
       if (request.url === '/checksums.txt') return void response.end(checksums);
-      if (request.url === '/checksums.txt.minisig') return void response.end(minisignSignature);
+      if (request.url === '/checksums.txt.minisig2') return void response.end(minisignSignature);
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
       const origin = `http://127.0.0.1:${address.port}`;
@@ -196,7 +192,7 @@ exit 2
       }
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ assets: [
         { name: 'checksums-happier-v1.2.3.txt', browser_download_url: `${origin}/checksums.txt` },
-        { name: 'checksums-happier-v1.2.3.txt.minisig', browser_download_url: `${origin}/checksums.txt.minisig` },
+        { name: 'checksums-happier-v1.2.3.txt.minisig2', browser_download_url: `${origin}/checksums.txt.minisig2` },
         { name: 'happier-v1.2.3-linux-x64.tar.gz', browser_download_url: `${origin}/archive.tar.gz` },
       ] }));
     });
@@ -220,7 +216,7 @@ exit 2
         ...(versionId ? { versionId } : {}),
         // Guest command IO is an external boundary; model its HTTP download without controller CORS.
         runRemoteText: async command => {
-          const url = command.includes('/checksums.txt.minisig') ? `${origin}/checksums.txt.minisig` : `${origin}/checksums.txt`;
+          const url = command.includes('/checksums.txt.minisig2') ? `${origin}/checksums.txt.minisig2` : `${origin}/checksums.txt`;
           const response = await fetch(url);
           return { status: response.ok ? 0 : 1, stdout: await response.text(), stderr: '' };
         },
@@ -231,7 +227,7 @@ exit 2
         { path: '/release', credentialPresent: true },
         ...(status === null ? [] : [{ path: '/release-complete', credentialPresent: false }]),
         { path: '/checksums.txt', credentialPresent: false },
-        { path: '/checksums.txt.minisig', credentialPresent: false },
+        { path: '/checksums.txt.minisig2', credentialPresent: false },
       ]);
     } finally {
       server.closeAllConnections();
@@ -245,7 +241,7 @@ exit 2
       componentId: 'happier-cli', os: 'linux', arch: 'x64', versionId: '0.3.4',
       fetchImpl: async () => Response.json({ assets: [
         { name: 'checksums-happier-v0.2.20.txt', browser_download_url: 'https://downloads.example/checksums.txt' },
-        { name: 'checksums-happier-v0.2.20.txt.minisig', browser_download_url: 'https://downloads.example/checksums.txt.minisig' },
+        { name: 'checksums-happier-v0.2.20.txt.minisig2', browser_download_url: 'https://downloads.example/checksums.txt.minisig2' },
         { name: 'happier-v0.2.20-linux-x64.tar.gz', browser_download_url: 'https://downloads.example/cli.tar.gz' },
       ] }),
       runRemoteText: async () => { guestCommands++; return { status: 0, stdout: '', stderr: '' }; },
@@ -292,7 +288,7 @@ exit 2
 
     expect(command).not.toContain('command -v minisign');
     expect(command).not.toContain('minisign -Vm');
-    expect(command).not.toContain('checksums.txt.minisig');
+    expect(command).not.toContain('checksums.txt.minisig2');
     expect(command).toContain(`expected_sha='${'a'.repeat(64)}'`);
     expect(command).toContain('checksum verification failed');
     expect(command).not.toMatch(/curl\b[^|]*\|\s*(?:sh|bash)/u);
@@ -430,7 +426,7 @@ exit 2
           text: async () => `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`,
         } satisfies Pick<Response, 'ok' | 'status' | 'text'> as Response;
       }
-      if (textUrl.endsWith('/checksums.txt.minisig')) {
+      if (textUrl.endsWith('/checksums.txt.minisig2')) {
         return {
           ok: true,
           status: 200,
@@ -447,8 +443,8 @@ exit 2
               browser_download_url: 'https://downloads.example.test/checksums.txt',
             },
             {
-              name: 'checksums-happier-v1.2.3.txt.minisig',
-              browser_download_url: 'https://downloads.example.test/checksums.txt.minisig',
+              name: 'checksums-happier-v1.2.3.txt.minisig2',
+              browser_download_url: 'https://downloads.example.test/checksums.txt.minisig2',
             },
             {
               name: 'happier-v1.2.3-linux-x64.tar.gz',
@@ -467,7 +463,7 @@ exit 2
       minisignPublicKey: 'RWQ85PZ7FyiukYbL3qv/bKnwgbT68wLVzotapeMFIb8n+c7pBQ7U8W2t',
       fetchImpl,
       verifyMinisign: vi.fn(() => true),
-      runRemoteText: async command => ({ status: 0, stdout: command.includes('.minisig')
+      runRemoteText: async command => ({ status: 0, stdout: command.includes('.minisig2')
         ? 'trusted minisign payload' : `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`, stderr: '' }),
     });
 
@@ -482,7 +478,7 @@ exit 2
     expect(plan.binaryPath).toBe('$HOME/.happier/cli/current/happier');
     expect(plan.versionId).toBe('1.2.3');
     expect(plan.command).toContain('https://downloads.example.test/happier.tar.gz');
-    expect(plan.command).not.toContain('https://downloads.example.test/checksums.txt.minisig');
+    expect(plan.command).not.toContain('https://downloads.example.test/checksums.txt.minisig2');
     expect(plan.command).toContain(`expected_sha='${'c'.repeat(64)}'`);
   });
 
@@ -496,7 +492,7 @@ exit 2
           text: async () => `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`,
         } satisfies Pick<Response, 'ok' | 'status' | 'text'> as Response;
       }
-      if (textUrl.endsWith('/checksums.txt.minisig')) {
+      if (textUrl.endsWith('/checksums.txt.minisig2')) {
         return {
           ok: true,
           status: 200,
@@ -513,8 +509,8 @@ exit 2
               browser_download_url: 'https://downloads.example.test/checksums.txt',
             },
             {
-              name: 'checksums-happier-v1.2.3.txt.minisig',
-              browser_download_url: 'https://downloads.example.test/checksums.txt.minisig',
+              name: 'checksums-happier-v1.2.3.txt.minisig2',
+              browser_download_url: 'https://downloads.example.test/checksums.txt.minisig2',
             },
             {
               name: 'happier-v1.2.3-linux-x64.tar.gz',
@@ -531,7 +527,7 @@ exit 2
       os: 'linux',
       arch: 'x64',
       fetchImpl,
-      runRemoteText: async command => ({ status: 0, stdout: command.includes('.minisig')
+      runRemoteText: async command => ({ status: 0, stdout: command.includes('.minisig2')
         ? 'invalid minisign payload' : `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`, stderr: '' }),
     })).rejects.toThrow('[native-ssh-bootstrap] release checksums signature verification failed');
   });

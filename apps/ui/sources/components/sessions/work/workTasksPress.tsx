@@ -2,14 +2,15 @@ import * as React from 'react';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-import type { WorkTasksToSave, WorkTasksToSaveInput } from './workTasksToSave';
+import type { WorkTaskSaveRun, WorkTasksToSave, WorkTasksToSaveInput } from './workTasksToSave';
 
-/** Where "Save as tasks" was pressed: the side pane's menu, or the menu of Work over the whole width. */
-export type WorkTasksPlace = 'pane' | 'page';
+/** Where "Save as tasks" was pressed: the side pane's menu, the menu of Work over the whole width, or "Hand over the rest". */
+export type WorkTasksPlace = 'pane' | 'page' | 'handOver';
 
 export type WorkTasksPress = Readonly<{
     number: number; place: WorkTasksPlace; sessionId: string; serverId: string | null; account: ServerAccountScopeLifetime;
     offer: WorkTasksToSave & Pick<WorkTasksToSaveInput, 'projection'>;
+    workflowRuns: readonly WorkTaskSaveRun[];
 }>;
 
 type WorkTasksPressState = Readonly<{

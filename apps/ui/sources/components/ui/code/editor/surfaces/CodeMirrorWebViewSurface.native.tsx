@@ -9,6 +9,10 @@ import type { CodeEditorCommand, CodeEditorDocumentChange, CodeEditorFindHandle,
 import { decodeChunkedEnvelope, serializeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
 import { useWebViewHtmlAfterSnapshot } from '@/components/ui/webview/bridge/useWebViewHtmlAfterSnapshot';
 import { buildCodeMirrorWebViewHtml } from '../bridge/codemirrorWebViewHtml';
+import {
+    loadCodeMirrorWebViewRuntime,
+    readLoadedCodeMirrorWebViewRuntime,
+} from '../bridge/codemirrorWebViewRuntime';
 import { resolveCodeMirrorWebViewLanguageSpec } from '../bridge/resolveCodeMirrorWebViewLanguageSpec';
 import { resolveCodeEditorTheme } from '../editorTheme';
 import { readCodeMirrorFindStatus } from '../bridge/codeEditorFindBridge';
@@ -188,21 +192,35 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     latestLanguageRef.current = props.language;
     latestReadOnlyRef.current = readOnly;
 
+    const [runtime, setRuntime] = React.useState<string | null | undefined>(readLoadedCodeMirrorWebViewRuntime);
+    React.useEffect(() => {
+        if (runtime !== undefined) return;
+        let current = true;
+        loadCodeMirrorWebViewRuntime().then(
+            (script) => { if (current) setRuntime(script); },
+            () => { if (current) setRuntime(null); },
+        );
+        return () => { current = false; };
+    }, [runtime]);
+
     const html = React.useMemo(
         () =>
-            buildCodeMirrorWebViewHtml({
-                theme: editorTheme,
-                wrapLines,
-                showLineNumbers,
-                changeDebounceMs,
-                maxChunkBytes,
-                uiFontScale,
-                osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
-                fontFamily: resolveCodeMonoFontFamily(),
-                contentPaddingHorizontal: props.contentPaddingHorizontal,
-                contentPaddingVertical: props.contentPaddingVertical,
-                placeholder: props.placeholder,
-            }),
+            runtime === undefined
+                ? ''
+                : buildCodeMirrorWebViewHtml({
+                    theme: editorTheme,
+                    wrapLines,
+                    showLineNumbers,
+                    changeDebounceMs,
+                    maxChunkBytes,
+                    uiFontScale,
+                    osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
+                    fontFamily: resolveCodeMonoFontFamily(),
+                    contentPaddingHorizontal: props.contentPaddingHorizontal,
+                    contentPaddingVertical: props.contentPaddingVertical,
+                    placeholder: props.placeholder,
+                    embeddedBundle: runtime ?? '',
+                }),
         [
             changeDebounceMs,
             props.contentPaddingHorizontal,
@@ -210,6 +228,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             props.placeholder,
             editorTheme,
             maxChunkBytes,
+            runtime,
             showLineNumbers,
             uiFontScale,
             wrapLines,
@@ -581,12 +600,18 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     }, [publishSelection, settleNextEditApply]);
 
     React.useEffect(() => {
+        if (!shownHtml) return;
         return () => {
             retirePage();
+        };
+    }, [props.resetKey, shownHtml, retirePage]);
+
+    React.useEffect(() => {
+        return () => {
             intelligenceSubscriptionRef.current?.(); intelligenceSubscriptionRef.current = null;
             nextEditSubscriptionRef.current?.(); nextEditSubscriptionRef.current = null;
         };
-    }, [props.resetKey, shownHtml, retirePage]);
+    }, [props.resetKey]);
 
     const handleProcessGone = React.useCallback(() => {
         if (page.retired || reloadNonce === null) return;
@@ -926,7 +951,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             testID={props.testID}
             style={containerStyle}
         >
-            {reloadNonce !== null && (
+            {reloadNonce !== null && shownHtml.length > 0 && (
                 <MemoizedWebView
                     key={`${props.resetKey}:${reloadNonce}`}
                     ref={webViewRef}

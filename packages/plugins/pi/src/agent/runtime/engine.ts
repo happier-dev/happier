@@ -1,4 +1,4 @@
-import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { readSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import {
   type AgentConversationOpener,
   type AgentExecutionRunOpenRequest,
@@ -32,6 +32,7 @@ import { readPiConnectedServiceIdFromEnv } from './rpc/args.js';
 import { readPiToolListRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readPiNativeTurnFork } from './rpc/turnFork.js';
 import { readPiTerminalNotices } from './terminal/notices.js';
+import { disposeFailedPiOpenResource } from './failedOpenCleanup.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export {
@@ -136,6 +137,7 @@ async function openPiConversation(
       const config = resolution ? await lifecycle.waitFor(resolution, 'Happier tools bridge resolution') : undefined;
       preparedTools = await lifecycle.waitFor(preparePiHappierToolsExtension({
         permissionMode,
+        perTurnNativeTools: !session,
         ...(config ? { config } : { directory: request.cwd }),
         ...(nativeTurnFork ? { nativeTurnFork } : {}),
         mcpServersStrictMode: request.mcpServersStrictMode,
@@ -217,33 +219,29 @@ async function openPiConversation(
       }), undefined, async lateRuntime => await lateRuntime.dispose());
       runtime = prepared.bindExecutionRun(runtime);
     }
-    if (preparedTools) {
-      const inner = runtime;
-      const tools = preparedTools;
-      runtime = { ...inner, async dispose(reason?: Parameters<AgentSessionRuntime['dispose']>[0]) {
-        try { await inner.dispose(reason); }
-        finally { await tools.dispose(); }
-      } };
-    }
     if (request.configuration !== undefined) {
       const result = await lifecycle.waitFor(runtime.updateConfiguration!(request.configuration, { signal: lifecycle.signal }),
         session ? 'initial session configuration' : 'initial execution-run configuration');
       if (result.status !== 'applied') throw initialConfigurationFailure(result);
     }
     if (session) lifecycle.remainingMs('session open completion');
+    // Transfer the engine's tool bridge to the runtime only after startup succeeds.
+    if (preparedTools) {
+      const inner = runtime;
+      const tools = preparedTools;
+      return { ...inner, async dispose(reason?: Parameters<AgentSessionRuntime['dispose']>[0]) {
+        try { await inner.dispose(reason); }
+        finally { await tools.dispose(); }
+      } };
+    }
     return runtime;
   } catch (error) {
-    try {
-      await Promise.all([
-        runtime?.dispose('runtime_recovery'),
-        prepared?.dispose(),
-        runtime ? undefined : preparedTools?.dispose(),
-      ]);
-    } catch (disposeError) {
-      throw Object.assign(new AggregateError([error, disposeError], 'Pi conversation preparation failed', { cause: error }), {
-        failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'agent.launch'),
-      });
-    }
+    const { logger } = context.services;
+    await Promise.all([
+      disposeFailedPiOpenResource(logger, 'runtime', () => runtime?.dispose('runtime_recovery')),
+      disposeFailedPiOpenResource(logger, 'connected_accounts', () => prepared?.dispose()),
+      disposeFailedPiOpenResource(logger, 'tool_bridge', () => preparedTools?.dispose()),
+    ]);
     throw error;
   } finally {
     lifecycle.dispose();

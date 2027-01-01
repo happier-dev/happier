@@ -4,8 +4,11 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isSafeWorkspaceFilePath } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -17,6 +20,7 @@ import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/componen
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -28,7 +32,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 
 import type { ArtifactProvenance as Provenance } from './artifactBrowserModel';
 
-const isSharedReader = (access: string | null | undefined) => Boolean(access && access !== 'owner');
+export const isSharedReader = (access: string | null | undefined) => Boolean(access && access !== 'owner');
 
 /**
  * What to say about an artifact no producer recorded a source for: that someone shared it, or nothing when
@@ -118,6 +122,37 @@ function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; retu
     </>;
 }
 
+type ResultTask = Readonly<{ title: string; href: string }>;
+
+/**
+ * The Task an opened result was returned to, as the App's own list of Tasks has it now: the one that holds this version,
+ * else the newest that holds the document. The Inbox uses the same list, so it is read once. Null without that list, and
+ * for anyone whose list has no such Task.
+ */
+export function useResultTask(lifetime: ServerAccountScopeLifetime | null, artifactId: string, bodyVersion: number | undefined): ResultTask | null {
+    const read = useAccountTaskInventory(bodyVersion === undefined ? null : lifetime);
+    const inventory = 'inventory' in read ? read.inventory : null;
+    return React.useMemo(() => {
+        if (!inventory) return null;
+        const holding = inventory.todos.filter(task => task.results?.some(result => result.artifactId === artifactId));
+        const exact = holding.filter(task => task.results?.some(result => result.artifactId === artifactId && result.bodyVersion === bodyVersion));
+        const [first, ...others] = exact.length > 0 ? exact : holding;
+        if (!first) return null;
+        const task = others.reduce((newest, other) => other.updatedAt > newest.updatedAt ? other : newest, first);
+        const sharedOwner = task.ownerAccountId === inventory.scope.accountId ? undefined : task.ownerAccountId;
+        return { title: task.title, href: buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1,
+            ...internalTaskLocalRefV1(task.id, sharedOwner) })) };
+    }, [artifactId, bodyVersion, inventory]);
+}
+
+/** Opens that Task, in the shape of the link to the conversation beside it. */
+export function ResultTaskLink({ task }: Readonly<{ task: ResultTask }>) {
+    const router = useRouter();
+    return <ProvenanceText icon="check-square" session={task.title} machine={null} presentation="chip" chevron testID="artifact:task"
+        accessibilityLabel={`${t('sessionWork.cameBack.toTask.openTask')}: ${task.title}`}
+        onPress={() => router.push(task.href as never)} />;
+}
+
 const copyDateFormat: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
 
 export type ArtifactFileProvenanceAddress = Readonly<{
@@ -174,7 +209,7 @@ export function ConversationProvenanceLine({ serverId, sessionId, testID }: Read
 }
 
 function ProvenanceText(props: Readonly<{
-    icon: 'chat-circle' | 'file-text' | 'user-circle';
+    icon: 'chat-circle' | 'check-square' | 'file-text' | 'user-circle';
     session: string;
     machine: string | null;
     presentation: 'line' | 'chip';
@@ -215,6 +250,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s4,
         minWidth: 0,
+        maxWidth: '100%',
         flexShrink: 1,
     },
     chip: {
@@ -239,8 +275,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
     },
     quiet: { color: theme.colors.text.secondary },
+    // Where there is no room for both, the computer's name gives way before the name of the work.
     machine: {
-        flexShrink: 0,
+        flexShrink: 10,
         ...Typography.variant('meta'),
         color: theme.colors.text.tertiary,
     },

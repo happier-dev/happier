@@ -89,11 +89,15 @@ In unreleased 0.3 development builds, use **Automations** in a custom preset to 
 | --- | --- |
 | Starts as | The Role or Crew the session uses |
 | Agent and model | Which Agent runs, and on which model |
-| Rules | Permission mode and approval settings |
+| Rules | Permission mode, how much agents ask, and approval settings |
 | Tools | The MCP servers and skills the session gets |
 | Accounts | Whether an Agent that supports connected services uses each person’s own account or a selected Team account |
 | Place | The folder, and whether to use the same folder, a new worktree, or ask each time |
 | View | Whether the transcript shows, groups or hides tool calls |
+| More settings | [How agents work and how work starts](/sessions/session-settings#how-agents-work-and-how-work-starts-03-development), for example **Big work** or **Rounds of repair** |
+
+A new preset starts with **Starts as** and **Agent and model**. **Add a setting**
+brings in the other parts, and a saved preset shows the parts it sets.
 
 Anything you leave unset keeps your normal default. You can still change each of
 them in the composer for one session.
@@ -112,6 +116,10 @@ the same setup**. The preset editor opens with what the session started with. It
 stays with the session, such as the conversation, the computer and its folder. Give
 the preset a name and choose **Save**. A session whose start wasn't recorded has no
 setup to save, and the menu says so.
+
+A finished workflow run has **Start with the same setup** in its own **⋯** menu. The
+preset takes the setup the run was started with, not what a single step changed. When the
+steps share no setup, the menu doesn't offer it.
 
 ## Delete saved presets (unreleased 0.3 development)
 

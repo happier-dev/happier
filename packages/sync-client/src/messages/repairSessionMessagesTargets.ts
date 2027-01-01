@@ -1,4 +1,4 @@
-import type { SessionMessageV1, SessionMessagesPageV1 } from '@happier-dev/protocol';
+import type { SessionMessagePageRowV1, SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { throwIfAborted } from '../abortSignal.js';
 
 export type SessionMessageRepairTarget = Readonly<{ messageId: string; seq: number }>;
@@ -9,7 +9,7 @@ export async function repairSessionMessagesTargets(params: Readonly<{
   pageSize?: number;
   fetchPage: (afterSeq: number, signal: AbortSignal, targetIds: ReadonlySet<string>) => Promise<SessionMessagesPageV1>;
   signal: AbortSignal;
-  onPage?: (messages: readonly SessionMessageV1[], targetIds: ReadonlySet<string>) => Promise<void | ReadonlySet<string>> | void | ReadonlySet<string>;
+  onPage?: (messages: readonly SessionMessagePageRowV1[], targetIds: ReadonlySet<string>) => Promise<void | ReadonlySet<string>> | void | ReadonlySet<string>;
   onResolvedMessageIds?: (messageIds: ReadonlySet<string>) => void;
 }>): Promise<ReadonlySet<string>> {
   let isTargetsSorted = true;

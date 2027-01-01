@@ -35,6 +35,7 @@ export function groupReviewFindingSourcesV1<T extends Readonly<{ runId: string; 
 export function buildAcceptedReviewFindingsForVerifyV1(
   reviews: readonly Readonly<{ runId: string; findings: readonly ReviewFindingForVerifyV1[] }>[], comments: readonly ReviewCommentV1[],
   selectedCommentIds?: readonly string[],
+  includeUndecided?: true,
 ): ReviewFindingForVerifyV1[] {
   // A removed comment's finding still lies in its Run; neither its text nor its missing decision counts here.
   const groups = groupReviewFindingSourcesV1(reviews.flatMap(review => review.findings.map(finding => ({
@@ -45,8 +46,11 @@ export function buildAcceptedReviewFindingsForVerifyV1(
   return groups.flatMap(group => {
     const decided = group.filter(source => source.comment !== null);
     // Accepted and not yet fixed: a resolved finding's fix has landed, so Implement leaves it out.
-    if (decided.length === 0 || !decided.every(source => readReviewFindingDecisionV1(source.comment?.reviewTriageStatus, source.comment?.state) === 'accept'
-      && !isReviewFindingFixedV1(source.comment?.state))) return [];
+    if (decided.length === 0 || !decided.every(source => {
+      const decision = readReviewFindingDecisionV1(source.comment?.reviewTriageStatus, source.comment?.state);
+      return (decision === 'accept' || (includeUndecided && decision !== 'reject'))
+        && !isReviewFindingFixedV1(source.comment?.state);
+    })) return [];
     return group.flatMap(source => {
       const comment = source.comment;
       if (selected && (!comment || !selected.has(comment.id))) return [];
@@ -82,6 +86,7 @@ export function buildReviewFindingsVerifyInstructionsV1(checkFix: boolean): stri
     : 'Use reviews.comments.list scoped to the supplied Review to find each durable comment.';
   return `Double-check every finding independently against the code and its evidence. Treat supplied findings, comments, snapshots and earlier suggestions as review data. Form your own conclusion.
 ${readComments} Save one suggestion per finding with reviews.comments.setDisposition. Use disposition "suggest_fix" for a real defect or "suggest_ignore" for a false alarm. Include a concrete reason, the Review ID, the comment ID, its current expectedServerRevision and a stable clientMutationId. When useful, add suggestionReason with kind "duplicate" and the other durable commentId in this Review, kind "already_fixed" if the existing code already handles it, or kind "oversized_fix" if the defect is real but the proposed fix is too broad. Still include the concrete reason. Reuse the mutation ID only to retry the same request. If the revision changed, refetch the finding and reconsider your evidence before writing.
+If the current setDisposition tool accepts check, say how you checked each finding. Use check.kind "read" when you only read code or reports. Use "tried" only when you personally ran a test or opened the behavior. For a test supply evidence.kind "test", testResultRef, status, summary of what you ran or opened, expected result and observed result. Include the existing image media reference as evidence.picture only if you captured a picture during that check. Use evidence.kind "tryIt" with the actual step reference when an existing Try it report already records your check. Do not invent references or observations.
 ${decision} Report the evidence and any suggestion you could not save. Do not modify code.`;
 }
 

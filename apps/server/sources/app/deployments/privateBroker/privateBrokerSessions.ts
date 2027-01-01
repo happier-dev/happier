@@ -38,6 +38,7 @@ import {
     privateBrokerSessionRequestSchema, privateBrokerSessionSendAcceptedSchema, privateBrokerStartRetryAdmissionSchema,
     privateBrokerStartedTurnSchema, type privateBrokerSessionAcceptedSchema,
 } from './privateBrokerSessionContract';
+import { admitPrivateBrokerApiKeyPermission, readPrivateBrokerApiKeyPressDetails } from './privateBrokerPermissions';
 import type { admitBrokerPress, readBrokerSignedPressDigest, registerPrivateBrokerJobRoutes } from './privateBrokerJobs';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
@@ -111,7 +112,8 @@ export function createPrivateBrokerSessions(
         readProviderSessionId(): string | undefined;
     };
     const open = new Map<string, Connection>();
-    const handlers = new Map<string, Promise<void>>();
+    type StartHandler = { consumedDigest?: string; done: Promise<void> };
+    const handlers = new Map<string, StartHandler>();
 
     const cloudSend = createPrivateBrokerCloudSend(store, press, readPressDigest, readStartRecord);
 
@@ -309,6 +311,8 @@ export function createPrivateBrokerSessions(
             || actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) return brokerUnavailable();
         const digest = readPressDigest(previousJob);
         if (!digest) return brokerUnavailable();
+        const running = handlers.get(operationId);
+        if (running?.consumedDigest === digest) await running.done;
         const previous = await store.readOutcome(operationId);
         if (!previous) return { ok: true, result: null } as const;
         const scope = previous.cloud_start;
@@ -360,9 +364,44 @@ export function createPrivateBrokerSessions(
             return reply;
         }
         const input = parsed.data;
+        if (input.kind === 'models-api-key-hint') {
+            const hint = input.apiKeyHint;
+            const original = AgentsModelsListInputSchema.safeParse(hint.input);
+            const selection = original.success ? original.data.homeCloud : undefined;
+            if (hint.homeId !== homeId || hint.actionId !== AGENT_MODELS_LIST_ACTION_ID_V1 || !selection) {
+                refuse();
+                return reply;
+            }
+            const signal = createRequestAbortSignal(reply);
+            const agent = await activateHomeCloudAgent(selection.agentTarget.identity, signal, reportBrokerCloudCleanupFailure);
+            if (!agent) {
+                refuse();
+                return reply;
+            }
+            try {
+                requireHomeCloudModelProbe(agent);
+                const { account } = agent.resolveCredentialBinding(selection.connectedServices);
+                const details = await readPrivateBrokerApiKeyPressDetails(store, settings, hint,
+                    row => 'service' in row.scope.ref && sameQualifiedConnectedAccountRef(account, row.scope.ref));
+                reply.header('Cache-Control', 'no-store').send({ ok: true, hosted: true, details });
+            } catch (error) {
+                refuse(failure(error));
+            } finally {
+                await agent.dispose().catch(reportBrokerCloudCleanupFailure);
+            }
+            return reply;
+        }
         if (input.kind === 'models') {
-            const { job } = input;
-            const admitted = await admit({ job, store, settings, authenticatedHome: homeId,
+            const apiKeyPress = 'apiKeyPress' in input ? input.apiKeyPress : undefined;
+            const admittedPermission = apiKeyPress ? await admitPrivateBrokerApiKeyPermission(store, apiKeyPress, settings, homeId) : undefined;
+            if (admittedPermission && !admittedPermission.ok) {
+                refuse(admittedPermission);
+                return reply;
+            }
+            const job: BrokerJobV1 = 'apiKeyPress' in input ? {
+                press: { request: input.apiKeyPress.request, signature: input.apiKeyPress.signature }, input: input.input,
+            } : input.job;
+            const admitted = await admit({ job, store, settings, authenticatedHome: homeId, admittedPermission,
                 operation: { actionId: AGENT_MODELS_LIST_ACTION_ID_V1 } });
             if (!admitted.ok) {
                 refuse(admitted);
@@ -436,7 +475,8 @@ export function createPrivateBrokerSessions(
                 refuse();
                 return reply;
             }
-            await handlers.get(operationId);
+            const running = handlers.get(operationId);
+            if (running) await running.done;
             const stream = openBrokerNdjson(reply, closing);
             if (stream.signal.aborted) return reply;
             let connectedHere = false;
@@ -450,6 +490,7 @@ export function createPrivateBrokerSessions(
                 },
                 readOutcome: () => store.readOutcome(operationId),
                 async run(consumed) {
+                    handler.consumedDigest = digest;
                     let entry: BrokerPinnedEntryRow;
                     if ('resource_id' in consumed) {
                         const [current] = await store.readEntries([entryDigest]);
@@ -515,9 +556,10 @@ export function createPrivateBrokerSessions(
                 stream.write(outcome.ok ? sessionAdmitted : outcome);
                 if (!outcome.ok || !connectedHere) stream.finish();
             }).catch(error => { stream.write(failure(error)); stream.finish(); }).finally(() => {
-                if (handlers.get(operationId) === task) handlers.delete(operationId);
+                if (handlers.get(operationId) === handler) handlers.delete(operationId);
             });
-            handlers.set(operationId, task);
+            const handler: StartHandler = { done: task };
+            handlers.set(operationId, handler);
             return reply;
         }
         const { startOperationId, sessionId } = input;
@@ -530,7 +572,7 @@ export function createPrivateBrokerSessions(
                 return reply;
             }
         }
-        await handlers.get(startOperationId);
+        await handlers.get(startOperationId)?.done;
         if (input.kind === 'admit-send') {
             const result = await cloudSend.admit(input, homeId);
             if (result.ok) reply.send(result);

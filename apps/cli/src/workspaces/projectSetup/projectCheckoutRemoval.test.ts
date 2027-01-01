@@ -57,14 +57,15 @@ it.skipIf(process.platform !== 'linux').each([
 ] as const)(
     'settles only the selected Session allocations and Trash entries through %s',
     async entry => {
-        const disposeNative = await createProcessCustodyFixture();
         const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
         const terminalSessions = createTerminalPtySessionManager({
             ptyProvider: { spawn() { throw new Error('Unexpected cleanup process'); } },
             config: readDaemonTerminalPtyConfig({}).sessionManager,
         });
+        let disposeNative: Awaited<ReturnType<typeof createProcessCustodyFixture>> | undefined;
         try {
+            disposeNative = await createProcessCustodyFixture();
             const activeServerDir = configuration.activeServerDir;
             const workspace = await mkdtemp(join(isolated.home, 'shared-agent-'));
             const bindingScope = { activeServerDir, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation' };
@@ -190,9 +191,16 @@ it.skipIf(process.platform !== 'linux').each([
                     status: 'failed', reason: { code: 'operation_failed', detail: { cause: 'ENOENT' } } } }));
             } finally { maintenance.stop(); }
         } finally {
-            await terminalSessions.dispose();
-            await plugin.dispose();
-            await disposeNative();
+            try {
+                await terminalSessions.dispose();
+            } finally {
+                // Restore the real CLI asset root before retirement reloads bundled declarations.
+                try {
+                    await disposeNative?.();
+                } finally {
+                    await plugin.dispose();
+                }
+            }
         }
     },
 );

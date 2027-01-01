@@ -94,10 +94,10 @@ describe('workspaceRefs', () => {
     it('groups an accepted checkout into its repository\'s Project when its identity first arrives (owner 11-08)', () => {
         const repositoryIdentity = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/app' };
         const refs: WorkspaceRefV1[] = [
-            { id: 'first', serverId: 'home', machineId: 'nldw3', rootPath: '/app', projectKey: 'first', createdAtMs: 1, repositoryIdentity },
-            { id: 'second', serverId: 'home', machineId: 'nldw6', rootPath: '/app', projectKey: 'second', createdAtMs: 5 },
+            { id: 'first', serverId: 'home', machineId: 'node3', rootPath: '/app', projectKey: 'first', createdAtMs: 1, repositoryIdentity },
+            { id: 'second', serverId: 'home', machineId: 'node6', rootPath: '/app', projectKey: 'second', createdAtMs: 5 },
         ];
-        const next = upsertWorkspaceRefByScope(refs, { scope: { serverId: 'home', machineId: 'nldw6', rootPath: '/app' }, nowMs: 9, patch: { repositoryIdentity } });
+        const next = upsertWorkspaceRefByScope(refs, { scope: { serverId: 'home', machineId: 'node6', rootPath: '/app' }, nowMs: 9, patch: { repositoryIdentity } });
         expect(next.map(ref => [ref.id, ref.projectKey])).toEqual([['first', 'first'], ['second', 'first']]);
     });
     it('preserves every candidate and refuses mutation of an ambiguous exact scope', () => {
@@ -140,8 +140,21 @@ describe('workspaceRefs', () => {
         });
 
         expect(next).toHaveLength(1);
-        expect(next[0]!.id).toBe('workspace-ref-id');
-        expect(next[0]!.rootPath).toBe('/tmp/repo');
+        expect(next[0]).toMatchObject({ id: 'workspace-ref-id', projectKey: 'workspace-ref-id', rootPath: '/tmp/repo' });
+    });
+
+    it('keeps an imported path-shaped Project key when it adds another checkout', () => {
+        const source = { sourceId: 'source', revision: 1 };
+        const refs: WorkspaceRefV1[] = [{
+            id: 'imported', serverId: 'home', machineId: 'old', rootPath: '/repo',
+            projectKey: '/private/repo', createdAtMs: 1, source,
+        }];
+        const next = upsertWorkspaceRefByScope(refs, {
+            scope: { serverId: 'home', machineId: 'new', rootPath: '/checkout' }, nowMs: 2, patch: { source },
+        });
+        expect(next.find(ref => ref.machineId === 'new')).toMatchObject({
+            id: 'workspace-ref-id', projectKey: '/private/repo',
+        });
     });
 
     it('answers many scopes over one census exactly as the single-scope resolver does', () => {

@@ -65,6 +65,7 @@ export function buildCloudComputerOffers(params: Readonly<{
     compact?: boolean;
     presets: readonly ManagedMachinePresetListEntryV1[];
     projectTeamId: string | null;
+    personalOnly?: boolean;
     /** Resolve the exact funding of the preset chosen by a Pool. */
     poolPresetId?: string;
     separatesFreshPreset?: boolean;
@@ -85,6 +86,7 @@ export function buildCloudComputerOffers(params: Readonly<{
         const { owner, archivedAt, funding } = preset;
         return preset.homeId === homeId && owner.kind === 'account' && owner.accountId === params.accountId
             && archivedAt === undefined && preset.contentEncryptionMode === mode && funding?.kind === 'home' && !preset.launch
+            && (!params.personalOnly || funding.teamId === undefined)
             && (params.poolPresetId === undefined || params.poolPresetId === preset.id)
             ? [{ preset, funding, refusal: describeCloudComputerSizeRefusal(offer, funding) }] : [];
     });
@@ -93,19 +95,23 @@ export function buildCloudComputerOffers(params: Readonly<{
             id: managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision }),
             presetId: preset.id, disabled: true, unavailableText: refusal }] : []);
     // A guest of a Team that pays for computers sees its row, and what to ask for.
-    const refusedTeams: ManagedMachineSelectionOffer[] = (offer.teamFundingRefusals ?? []).map(({ team }) => ({
+    const refusedTeams: ManagedMachineSelectionOffer[] = (params.personalOnly ? [] : offer.teamFundingRefusals ?? []).map(({ team }) => ({
         ...base, mark: params.partsFor?.('standard').mark, id: `managed-machine:${homeId}:cloud:${team.id}`, title: cloudComputerName({ team }),
         disabled: true, unavailableText: t('cloudComputers.teamSeatRequired') }));
     const poolPreset = params.poolPresetId === undefined ? undefined : fundedPresets[0];
     if (params.poolPresetId !== undefined && (!poolPreset || poolPreset.refusal)) return refusedPresets;
     // The smallest offered size makes the hours last longest. A Team's own provider has sizes of its own.
     const sizeOf = (source: CloudComputerSource) => source.directTeamProviderSizes?.[0] ?? offer.sizes[0];
-    const sources = offer.sources.filter(source => sizeOf(source) || source.directTeamProviderSizes?.length === 0);
+    const sources = offer.sources.filter(source => (!params.personalOnly || source.team === undefined)
+        && (sizeOf(source) || source.directTeamProviderSizes?.length === 0));
     if (sources.length === 0) return [...refusedTeams, ...refusedPresets];
     const countsHours = (source: CloudComputerSource) => source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
     const firstSize = sources.find(source => sizeOf(source));
-    if (firstSize && offer.encrypted && offer.encryptedStartReady !== true) return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
-        disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }, ...refusedTeams, ...refusedPresets];
+    if (firstSize && (offer.encryptedStartReady === false || (offer.encrypted && offer.encryptedStartReady !== true))) {
+        return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
+            disabled: true, unavailableText: offer.encrypted ? t('cloudComputers.encrypted', { home: homeName })
+                : t('session.startFailure.cause.provider_unavailable') }, ...refusedTeams, ...refusedPresets];
+    }
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // The operator and encrypted-start disclosure belong to the offer group.

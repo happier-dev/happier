@@ -1,8 +1,7 @@
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { act } from 'react-test-renderer';
 import { ReviewEngineInventorySchema, type ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -41,7 +40,7 @@ const { useExecutionRunLaunchContext } = await import('./useExecutionRunLaunchCo
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let machineSequence = 0;
-const foreignInstallationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+const foreignInstallationKeys = installationKeyPairFixture(new Uint8Array(32).fill(5));
 const COMPARISON_ID = 'a'.repeat(64);
 const SELECTED_COMPARISON_ID = 'b'.repeat(64);
 const CAPTURED_COMPARISON_ID = '1'.padStart(64, '0');
@@ -369,6 +368,29 @@ describe('comparison review controller — real readiness and admission lifetime
         await ready(controller);
         expect(reviewStarts).toHaveLength(0);
     });
+    it('reads the reviewers again by itself once the Home that dropped one request answers', async () => {
+        let reads = 0;
+        const { controller } = await setup({ inventoryRead: () => {
+            reads += 1;
+            if (reads === 1) throw new TypeError('Failed to fetch');
+        } });
+        await ready(controller);
+        expect(controller.getCurrent().inventory.status).toBe('ready');
+        expect(reads).toBe(2);
+    });
+    it('keeps the reason and its Retry when the reviewers stay out of reach although the Home answers', async () => {
+        let reads = 0;
+        const { controller } = await setup({ inventoryRead: () => {
+            reads += 1;
+            throw new TypeError('Failed to fetch');
+        } });
+        await vi.waitFor(() => expect(reads).toBe(2));
+        // Past the reachability owner's own pause between two checks: a second failure is not asked again.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+        expect(reads).toBe(2);
+        expect(controller.getCurrent().inventory).toMatchObject({ status: 'error', failure: { errorCode: 'server_unreachable' } });
+        expect(controller.getCurrent().comparison.fields.onRetry).toBeTypeOf('function');
+    });
     it('renews a mounted reviewer after Machine setup without reads for another Machine, idle renders or a retired Account', async () => {
         let installed = false;
         let reads = 0;
@@ -555,7 +577,7 @@ describe('comparison review controller — real readiness and admission lifetime
         let resumeRequests = 0;
         const foreignMachine = createMachineFixture({ id: 'm1', kind: 'persistent', storageMode: 'plain', accessClass: 'full',
             revokedAt: null, replacedByMachineId: null,
-            installationId: 'foreign-installation', installationPublicKey: Buffer.from(foreignInstallationKeys.publicKey).toString('base64'),
+            installationId: 'foreign-installation', installationMlDsa65PublicKey: Buffer.from(foreignInstallationKeys.publicKey).toString('base64url'),
             access: createPlainMachineRowFixture({ id: 'm1', accountId: 'machine-owner' }).access,
         });
         fixture = await createSessionFilesViewFixture({ ...reviewHome, rootPath: '/repo', machine: foreignMachine,
@@ -588,7 +610,7 @@ describe('comparison review controller — real readiness and admission lifetime
             expect({ identity: account.serverIdentityId, authority: account.credentialAuthorityKind,
                 machine: await readOriginalAccountActionMachine(account, 'm1') }).toMatchObject({
                 identity: 'srv_review_lifetime', authority: 'account', machine: { kind: 'persistent', revokedAt: null,
-                    replacedByMachineId: null, accessClass: 'full', installationId: 'foreign-installation', installationPublicKey: expect.any(Uint8Array),
+                    replacedByMachineId: null, accessClass: 'full', installationId: 'foreign-installation', installationMlDsa65PublicKey: expect.any(String),
                     access: { custodian: { accountId: 'machine-owner' }, accessState: 'ready' } },
             });
         } finally { account.dispose(); }

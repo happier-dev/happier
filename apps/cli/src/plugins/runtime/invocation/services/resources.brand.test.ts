@@ -98,7 +98,7 @@ describe('portable plugin brand Resource admission', () => {
             generations: new Map([['acme.brand', fixture.occurrenceId]]),
         });
 
-        expect(owner.getPluginBrandAsset('acme.brand')).toEqual({
+        expect(await owner.getPluginBrandAsset('acme.brand')).toEqual({
             state: 'available',
             resource: { pluginId: 'acme.brand', localId: 'brand-icon' },
             width: 64,
@@ -106,11 +106,11 @@ describe('portable plugin brand Resource admission', () => {
             digest: digest(bytes),
             monochrome: true,
         });
-        expect(owner.getPluginBrandAsset('acme.brand')).not.toHaveProperty('bytes');
-        expect(owner.getPluginBrandAsset('acme.brand')).not.toHaveProperty('path');
+        expect(await owner.getPluginBrandAsset('acme.brand')).not.toHaveProperty('bytes');
+        expect(await owner.getPluginBrandAsset('acme.brand')).not.toHaveProperty('path');
 
         owner.retirePlugin('acme.brand');
-        expect(owner.getPluginBrandAsset('acme.brand')).toEqual({ state: 'retired' });
+        expect(await owner.getPluginBrandAsset('acme.brand')).toEqual({ state: 'retired' });
     });
 
     it('projects the verified brand for each admitted source revision without a package inventory', async () => {
@@ -129,7 +129,7 @@ describe('portable plugin brand Resource admission', () => {
                 ...fixture.occurrenceId, immutableGenerationId: 'source-revision-two', files: null,
             }]]),
         });
-        expect(updated.getPluginBrandAsset(fixture.occurrenceId.pluginId)).toMatchObject({
+        expect(await updated.getPluginBrandAsset(fixture.occurrenceId.pluginId)).toMatchObject({
             state: 'available', digest: digest(bytes), width: 64, height: 64,
         });
     });
@@ -183,12 +183,12 @@ describe('portable plugin brand Resource admission', () => {
             ]),
         });
 
-        expect(owner.getPluginBrandAsset('acme.malformed')).toEqual({ state: 'invalid' });
-        expect(owner.getPluginBrandAsset('acme.missing')).toEqual({ state: 'missing' });
-        expect(owner.getPluginBrandAsset('acme.rectangular')).toEqual({ state: 'invalid' });
-        expect(owner.getPluginBrandAsset('acme.too-small')).toEqual({ state: 'invalid' });
-        expect(owner.getPluginBrandAsset('acme.too-large')).toEqual({ state: 'invalid' });
-        expect(owner.getPluginBrandAsset('acme.oversized')).toEqual({ state: 'invalid' });
+        expect(await owner.getPluginBrandAsset('acme.malformed')).toEqual({ state: 'invalid' });
+        expect(await owner.getPluginBrandAsset('acme.missing')).toEqual({ state: 'missing' });
+        expect(await owner.getPluginBrandAsset('acme.rectangular')).toEqual({ state: 'invalid' });
+        expect(await owner.getPluginBrandAsset('acme.too-small')).toEqual({ state: 'invalid' });
+        expect(await owner.getPluginBrandAsset('acme.too-large')).toEqual({ state: 'invalid' });
+        expect(await owner.getPluginBrandAsset('acme.oversized')).toEqual({ state: 'invalid' });
         expect(owner.hasPlugin('acme.malformed')).toBe(true);
         expect(owner.hasPlugin('acme.missing')).toBe(true);
         expect(Buffer.from((await owner.bind({

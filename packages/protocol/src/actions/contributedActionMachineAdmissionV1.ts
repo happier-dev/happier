@@ -5,6 +5,7 @@ import {
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
+import { readOfficeEditorActionMachineAdmissionV1 } from './officeEditorActionMetadata.js';
 
 export function isOwnSessionReviewCountActionV1(action: PluginContributionIdentityV1): boolean {
   return action.localId === 'count'
@@ -24,7 +25,6 @@ export function readContributedActionMachineAdmissionV1(
       ? ANALYTICS_VIEW_MACHINE_ADMISSION_V1[action.localId]
       : undefined;
   }
-  return readDatabaseActionMachineAdmissionV1(
-    formatQualifiedPluginActionId(action),
-  );
+  return readOfficeEditorActionMachineAdmissionV1(action)
+    ?? readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(action));
 }

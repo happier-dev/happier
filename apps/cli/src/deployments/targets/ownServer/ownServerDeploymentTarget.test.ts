@@ -1,4 +1,6 @@
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as secretGrantCrypto from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { beforeEach, afterEach, describe, expect, it, onTestFailed, onTestFinished, vi, type TestContext } from 'vitest';
@@ -6,7 +8,7 @@ import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { randomBytes } from 'node:crypto';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecutorContext } from '@happier-dev/protocol';
-import { signExternalActionApprovalInputV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -23,7 +25,6 @@ import axios from 'axios';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -84,6 +85,7 @@ import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/prot
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { createEmptyMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
+import { prepareOwnServerDeploymentCandidate } from './prepareCandidate';
 import { archive, database, snapshot, sourceManifest, volumeTarFixture, installRestoreBoundary } from './nativeRestore.testkit';
 import { RESTIC_RUNTIME_V1, runDeploymentBackupV1, prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deployments';
 import { buildCatalogAppTemplateBindings } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -135,7 +137,6 @@ import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployme
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createDaemonDeploymentActionDeps } from '../../createDaemonDeploymentActionDeps';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -405,7 +406,7 @@ describe('own-server target at the Action host boundary', () => {
         ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_impossible', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_mongo', 'standalone_public_restore_postgres_after_edit', 'standalone_public_restore_postgres_username_after_edit', 'standalone_public_restore_postgres_disappeared_after_edit', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_create_rollback', 'public_preview_create_unknown', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_run_after_edit', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
-        ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
+        ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'stop_first_volume_present', 'stop_first_volume_missing', 'stop_first_volume_removed', 'stop_first_volume_missing_failed_start', 'declared_external_volume_missing', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value', 'candidate_backup_configured_mongo_first', 'candidate_backup_configured_stopped_copy'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
@@ -424,6 +425,8 @@ describe('own-server target at the Action host boundary', () => {
             'standalone_public_restore_postgres_plain_username_after_edit'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'public_backup_verify_after_edit' as const, sourceKind: 'repository' as const },
+        { scenario: 'routing_review_folder_on_builder' as const, sourceKind: 'repository' as const },
+        { scenario: 'candidate_start_first_interrupted_home' as const, sourceKind: 'repository' as const },
     ]) it.skipIf(scenario === 'public_restore_drill' && !nativePostgresqlAvailable)(
         `native deployment admission, finite execution and retained C1 observation: ${scenario}`, trackNativeScenario(scenario, async ({ task }) => {
         const startedAt = Date.now();
@@ -459,10 +462,15 @@ describe('own-server target at the Action host boundary', () => {
         const promotionScenario = exactProductionPromotion || rebuildProductionPromotion || scenario === 'promote_source_demoted' || scenario === 'promote_destination_demoted'
             || scenario === 'promote_build_refused' || scenario === 'promote_archive_custody' || scenario === 'promote_cleanup_refused';
         const startFirst = scenario.startsWith('candidate_start_first');
+        const composeVolumeRecovery = scenario === 'stop_first_volume_present' || scenario === 'stop_first_volume_missing' || scenario === 'stop_first_volume_removed'
+            || scenario === 'stop_first_volume_missing_failed_start';
+        const missingComposeVolume = scenario === 'stop_first_volume_missing' || scenario === 'stop_first_volume_missing_failed_start';
+        const removedComposeVolume = scenario === 'stop_first_volume_removed';
         const firstStateful = scenario === 'candidate_start_first_fresh_stateful';
         const reviewStateful = scenario === 'candidate_start_first_review_stateful';
         const replacesStartFirst = scenario.startsWith('stop_first_replaces_start_first');
         const replaceRoute = replacesStartFirst || scenario.startsWith('stop_first_route');
+        const hasIncumbent = startFirst || replaceRoute || composeVolumeRecovery;
         const networkRefused = scenario.endsWith('_network_refused');
         const rotatesSecret = scenario.startsWith('candidate_start_first_rotated') || scenario === 'stop_first_route_direct_rotated_network_refused';
         const changedAppSecret = scenario.endsWith('_removed_secret') ? 'remove'
@@ -540,7 +548,8 @@ describe('own-server target at the Action host boundary', () => {
                 ...(scenario.startsWith('native_preview_cleanup') ? { 'later-app': { image: image.registryReference,
                     ports: [{ target: 3000, published: '3000', protocol: 'tcp', host_ip: '127.0.0.1' }] } } : {}) },
             ...(previewCopy && !previewCompanion ? { volumes: { 'postgres-data': {} } } : previewCompanion || replacesStartFirst || scenario === 'routing_review' ? {} : { volumes: { shared: scenario.startsWith('native_preview_cleanup')
-                ? {} : { name: 'target-review-shared' } } }) }));
+                ? {} : { name: 'target-review-shared', ...(scenario === 'declared_external_volume_missing' ? { external: true } : {}), ...(composeVolumeRecovery ? { driver: 'local' } : {}) },
+                ...(removedComposeVolume ? { kept: { name: 'target-review-kept' } } : {}) } }) }));
         const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
         if (scenario === 'required_project_secret') {
             await mkdir(join(repository, '.happier'));
@@ -650,7 +659,7 @@ describe('own-server target at the Action host boundary', () => {
             try { return requester.identity; } finally { await requester.dispose(); }
         };
         const installationSeed = new Uint8Array(32).fill(7);
-        const installationPublicKey = ed25519.getPublicKey(installationSeed);
+        const { publicKey: installationPublicKey, ed25519PublicKey, secretKey: installationSecretKey } = installationKeyPairFixture(installationSeed);
         const installationXWingPublicKey = (await machineSecretGrantTestKeys(installationSeed)).xWingPublicKey;
         const destinationGrantAnchor = scenario === 'public_copy'
             ? { value: 'A'.repeat(43), runningDeployment: runningDeploymentDigestForEnvironment(serving.content) }
@@ -840,8 +849,8 @@ describe('own-server target at the Action host boundary', () => {
         // Only installed-identity, Home HTTP/socket and the Docker executable are
         // substituted. Target review/execution, SCM, service owner and C1 are real.
         const readInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(installationPublicKey).toString('base64url'),
-            privateKey: Buffer.concat([installationSeed, installationPublicKey]).toString('base64url') });
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(ed25519PublicKey).toString('base64url'),
+            privateKey: Buffer.from(installationSecretKey).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(axios, 'request').mockImplementation(async httpRequest => {
             if (publicCopy && httpRequest.method?.toUpperCase() === 'GET'
@@ -860,7 +869,7 @@ describe('own-server target at the Action host boundary', () => {
                         items: input.environmentIds.filter(id => id === environment.environment.id || id === promotionSource.environment.id)
                             .map(environmentId => ({ environmentId, read: true, deploy: true })) }) };
             }
-            if ((scenario === 'routing_review' || scenario === 'public_restore_drill')
+            if ((scenario === 'routing_review' || scenario === 'routing_review_folder_on_builder' || scenario === 'public_restore_drill')
                 && new URL(httpRequest.url ?? serverHttpBaseUrl).pathname.endsWith('/secret-launch-admission')) {
                 const { proof, ...body } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(httpRequest.data);
                 expect(verifyMachineInstallationProof({ proof, publicKey: installationPublicKey,
@@ -1083,7 +1092,7 @@ describe('own-server target at the Action host boundary', () => {
                     // Only native Caddy HTTP is substituted. Exact material,
                     // incumbent comparison, replica replacement and ACK are real.
                     const routes = createNativeCaddyRoutes({ machineId: 'machine-a', installationId: 'installation-a',
-                        privateKey: new Uint8Array(64), async exchange(request) {
+                        async exchange(request) {
                             request.signal?.throwIfAborted();
                             const etag = JSON.stringify(server);
                             if (request.method === 'GET') {
@@ -1768,7 +1777,7 @@ describe('own-server target at the Action host boundary', () => {
             await currentness.read();
             await channel.settleTransport();
             Object.assign(environment.content.ownServer!, { backupBeforeMigration: false, migrationFailurePolicy: 'rollbackCodeOnly' });
-            if (scenario === 'routing_review') {
+            if (scenario === 'routing_review' || scenario === 'routing_review_folder_on_builder') {
                 const member = createOwnServerDeploymentTargetForHost({ ...measuredHost,
                     dispatchMember: input => target.executeMember(input),
                     runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl,
@@ -1813,6 +1822,42 @@ describe('own-server target at the Action host boundary', () => {
                     } });
                 const reviewRequest = { actionId: request.actionId, input: request.input,
                     content: receipt.content, context: sourceContext };
+                if (scenario === 'routing_review_folder_on_builder') {
+                    const link = environment.targetLinks[0].targetLink;
+                    link.members = [{ machineId: 'machine-b', installationId: 'installation-b', state: 'active' }];
+                    link.machines = ['machine-b'];
+                    environment.environment.buildMachineId = 'machine-a';
+                    environment.content.definition = { kind: 'folder', workspaceId: 'checkout',
+                        compose: { path: 'compose.yaml', services: ['app'], profiles: [] } };
+                    environment.content.bindings = [];
+                    await writeFile(join(repository, 'compose.yaml'), JSON.stringify({ services: {
+                        app: { image: image.registryReference, build: { context: '.' } },
+                    } }));
+                    await writeFile(join(repository, 'Dockerfile'), 'FROM scratch\n');
+                    const prepare = () => prepareOwnServerDeploymentCandidate({
+                        environment, targetLinkId: link.id, machineId: 'machine-a',
+                        runtime: host.runtime, context: sourceContext,
+                        async stageContent() { return request.input.contentArtifactId; },
+                    });
+                    const candidate = await prepare();
+                    expect(candidate).toMatchObject({ buildMachineId: 'machine-a', machines: ['machine-b'],
+                        sourceIntent: { kind: 'folder', workspaceId: 'checkout', manifestFingerprint: expect.any(String) } });
+                    if (candidate.sourceIntent?.kind !== 'folder') throw new Error('Expected the prepared folder source');
+
+                    rows[0] = createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home', machineId: 'machine-b',
+                        rootPath: join(root, 'unreadable-runner-folder'), createdAtMs: 1 });
+                    try {
+                        await expect(prepare()).rejects.toMatchObject({ code: 'deployment_folder_source_other_machine' });
+                    } finally {
+                        rows[0] = createPlainProjectAccountRefRow({ id: 'checkout', serverId: 'home', machineId: 'machine-a',
+                            rootPath: repository, createdAtMs: 1 });
+                    }
+
+                    const splitReview = await router.review({ ...reviewRequest, content: candidate });
+                    expect(splitReview.inputBasis.runtimeProjections?.map(value => value.machineId)).toEqual(['machine-b']);
+                    expect(splitReview.inputBasis.manifestFingerprint).toBe(candidate.sourceIntent.manifestFingerprint);
+                    return;
+                }
                 const reviewed = await router.review(reviewRequest);
                 expect(reviewed.inputBasis.runtimeProjections?.map(value => value.machineId)).toEqual(['machine-a']);
                 expect(reviewed.inputBasis.runtimeProjections?.map(value => value.engineKind)).toEqual(['dockerDesktop']);
@@ -3235,7 +3280,7 @@ describe('own-server target at the Action host boundary', () => {
                                         ?? (requested.environmentId === promotionSource.environment.id ? copySourceGrants : undefined);
                                     if (!grants) throw new Error('Secret admission needs the actual stored Environment');
                                     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-                                        publicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                                        mlDsa65PublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                                         xWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') };
                                     return { status: 200, data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true, grants,
                                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } }) };
@@ -3577,7 +3622,7 @@ describe('own-server target at the Action host boundary', () => {
                                         : { deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(createActionId, createInput) }),
                                     workflowActionOrigin: { runId, requestId },
                                 } });
-                                const privateKey = Buffer.concat([installationSeed, installationPublicKey]);
+                                const privateKey = Buffer.from(installationSecretKey);
                                 const verify = (args: { authorization: typeof signedRoot; effectActionId: string; target: typeof signedRoot.binding.target }) =>
                                     verifyExternalActionExecutionAuthorizationCurrent({ ...args, privateKey, installationId: 'installation-a', serverHttpBaseUrl });
                                 const reviewPolicy = setScopedActionApprovalPreference({ settings: accountSettings.actionsSettingsV1!,
@@ -3827,7 +3872,7 @@ describe('own-server target at the Action host boundary', () => {
                                             }),
                                         },
                                     });
-                                    const privateKey = Buffer.concat([installationSeed, installationPublicKey]);
+                                    const privateKey = Buffer.from(installationSecretKey);
                                     admittedDeploy = await prepareRequesterAccountActionContext({
                                         authorization: signedRoot,
                                         purpose: { kind: 'external_action' }, machineId: 'machine-a',
@@ -5363,7 +5408,7 @@ describe('own-server target at the Action host boundary', () => {
                     expect(seen.filter(health => health?.status === 'down' && health.expectedDown !== 'stop')).toEqual([]);
                 };
             };
-            if (startFirst || replaceRoute) {
+            if (hasIncumbent) {
                 phase('seed-incumbent');
                 if (scenario === 'stop_first_route_tunnel') environment.content.ingress = { kind: 'cloudflareTunnel' };
                 if (firstStateful || replacesStartFirst || scenario === 'candidate_start_first_restore_candidate') environment.content.ownServer!.rollout = 'startFirst';
@@ -5374,6 +5419,9 @@ describe('own-server target at the Action host boundary', () => {
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                 expect(seeded, JSON.stringify(seeded)).toMatchObject({ ok: true, state: 'running' });
                 if (firstStateful) return;
+                if (composeVolumeRecovery) {
+                    await docker.removeCurrentComposeGeneration(missingComposeVolume || removedComposeVolume);
+                }
                 if (replaceRoute) {
                     incumbentNativeIds = await docker.readContainerIds();
                     caddyState = installFixtureRoute(incumbentNativeIds.map(id => id.slice(0, 12)));
@@ -5381,6 +5429,20 @@ describe('own-server target at the Action host boundary', () => {
                 Object.assign(serving, structuredClone(receipt));
                 serving.deployment.state = 'succeeded';
                 environment.targetLinks[0].targetLink.activeDeploymentId = serving.deployment.id;
+                if (removedComposeVolume) {
+                    const compose = JSON.parse(await readFile(join(repository, 'compose.yaml'), 'utf8')) as {
+                        services: { app: { volumes?: unknown } };
+                        volumes?: unknown;
+                    };
+                    // The next version keeps another volume, so its own list of volumes isn't empty.
+                    compose.services.app.volumes = [{ type: 'volume', source: 'kept', target: '/kept' }];
+                    compose.volumes = { kept: { name: 'target-review-kept' } };
+                    await writeFile(join(repository, 'compose.yaml'), JSON.stringify(compose));
+                    git('add', 'compose.yaml');
+                    git('commit', '--quiet', '-m', 'Remove data volume through Happier');
+                    if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
+                    receipt.content.sourceIntent.sha = git('rev-parse', 'HEAD');
+                }
                 receipt.deployment = { ...receipt.deployment, id: 'start-first-candidate', actionOperationId: 'start-first-operation',
                     contentArtifactId: 'start-first-content', revision: 1, state: 'queued' };
                 receipt.content = { ...receipt.content, ownServer: undefined, machineResults: [], steps: [] };
@@ -5854,6 +5916,40 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     const expected = changedAppSecret === 'remove' ? 'unset' : changedAppSecret ? 'replacement-value-sentinel' : 'release-two-fixture';
                     expect(servingEnvironment.DEPLOY_PASSWORD).toBe(expected);
                 }
+                if (scenario === 'candidate_start_first_interrupted_home') {
+                    const interrupted = structuredClone(receipt);
+                    interrupted.deployment.state = 'failed';
+                    previewReceipts.set(interrupted.deployment.id, interrupted);
+                    expect(environment.targetLinks[0]!.targetLink.activeDeploymentId).toBe(serving.deployment.id);
+                    const runningIds = await docker.readContainerIds();
+                    expect(runningIds).toEqual(forwardNativeIds);
+                    expect(runningIds.every(id => !incumbentNativeIds.includes(id))).toBe(true);
+
+                    receipt.deployment = { ...receipt.deployment, id: 'after-interruption', actionOperationId: 'after-interruption-operation',
+                        contentArtifactId: 'after-interruption-content', revision: 1, state: 'queued' };
+                    receipt.content = { ...receipt.content, ownServer: undefined, steps: [],
+                        machineResults: interrupted.content.machineResults.map(({ machineId, installationId, currentDeploymentId }) =>
+                            ({ machineId, installationId, currentDeploymentId, steps: [], activation: 'pending', health: 'unknown' })) };
+                    request = { ...request, input: { ...request.input, contentArtifactId: receipt.deployment.contentArtifactId },
+                        receipt: { ...request.receipt, deploymentId: receipt.deployment.id, deploymentRevision: 1 },
+                        context: { ...request.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
+                    const next = await target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext });
+                    receipt.deployment.state = 'running';
+                    receipt.content.ownServer = { approvedInputBasis: next.inputBasis };
+                    const callsBefore = (await docker.readInvocations()).length;
+                    const renewed = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'activate', selectedDeploymentId: receipt.deployment.id });
+                    expect(renewed, JSON.stringify(renewed)).toMatchObject({ ok: true, state: 'running' });
+
+                    const stop = (await docker.readInvocations()).findIndex((call, index) => index >= callsBefore
+                        && call.args[0] === 'container' && call.args[1] === 'stop');
+                    expect(routeWrites).toHaveLength(2);
+                    expect(stop).toBeGreaterThanOrEqual(routeWrites[1]!);
+                    expect((await docker.readInvocations())[stop]!.args).toEqual(['container', 'stop', ...runningIds]);
+                    expect(receipt.content.machineResults).toEqual([expect.objectContaining({ currentDeploymentId: receipt.deployment.id,
+                        activation: 'succeeded', health: 'healthy' })]);
+                    return;
+                }
                 if (scenario === 'candidate_start_first') {
                     const owner = mounted.registry.projectManagedServices;
                     const service = owner.listProjectServices().find(handle => handle.kind === 'environment'
@@ -6125,6 +6221,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(receipt.content.machineResults[0]?.steps).not.toContainEqual(expect.objectContaining({
                         id: 'own-server-candidate-cleanup', state: 'succeeded' }));
                     await docker.setImageInspectionOutput(null);
+                    expect(await docker.readContainerIds()).toEqual([]);
+                    await docker.setNativeInventoryUnavailable(true);
+                    expect(await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'cleanup', selectedDeploymentId: receipt.deployment.id })).toMatchObject({
+                        ok: false, errorCode: 'service_unavailable',
+                    });
+                    await docker.setNativeInventoryUnavailable(false);
                 }
                 if (scenario === 'cleanup_native_candidate') {
                     expect(await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
@@ -6135,7 +6238,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 const cleaned = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'cleanup', selectedDeploymentId: receipt.deployment.id });
                 // A failure before generation registration leaves no native generation to remove.
-                expect(cleaned).toMatchObject({ ok: true });
+                expect(cleaned, JSON.stringify(cleaned)).toMatchObject({ ok: true });
                 if (scenario === 'cleanup_without_candidate') expect(runtimeAcquisitions - acquisitionsBeforeCleanup).toBe(0);
                 if (scenario === 'cleanup_native_candidate') expect(runtimeAcquisitions - acquisitionsBeforeCleanup).toBeGreaterThan(0);
                 expect(receipt.content.machineResults[0]?.steps).toContainEqual(expect.objectContaining({
@@ -6208,6 +6311,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 if (scenario === 'adopted_generation_changed' || scenario === 'adopted_generation_admission_changed') {
                     expect(result).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
                     expect(native.some(call => call.args.some(arg => ['up', 'stop', 'down'].includes(arg)))).toBe(false);
+                    return;
+                }
+                if (scenario === 'declared_external_volume_missing') {
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'native_failed' });
+                    expect(JSON.stringify(result)).toContain('external volume');
+                    expect(JSON.stringify(result)).toContain('target-review-shared');
+                    expect(native.some(call => call.args.includes('up'))).toBe(true);
                     return;
                 }
                 // The child RPC result is untyped across job kinds; the diagnostic carries it whole.
@@ -6340,12 +6450,44 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     opens.mockRestore();
                 }
             } else {
+                if (scenario === 'stop_first_volume_missing_failed_start') {
+                    receipt.deployment.state = 'running';
+                    receipt.content.onFailure = 'rollbackAll';
+                    const statePath = join(root, 'docker', 'docker-state.json');
+                    const state = JSON.parse(await readFile(statePath, 'utf8'));
+                    await writeFile(statePath, JSON.stringify({ ...state, activationCommandFailure: true }));
+                    const failed = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'activate', selectedDeploymentId: receipt.deployment.id });
+                    expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false });
+                    expect(receipt.content.machineResults[0]).toMatchObject({
+                        activation: 'failed',
+                        missingNamedVolumes: [{ volume: 'shared', physicalName: 'target-review-shared' }],
+                    });
+                    const afterFailure = JSON.parse(await readFile(statePath, 'utf8'));
+                    await writeFile(statePath, JSON.stringify({ ...afterFailure, activationCommandFailure: undefined }));
+                    const restored = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'restore', selectedDeploymentId: serving.deployment.id });
+                    expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true, state: 'running' });
+                    expect(receipt.content.machineResults[0]).toMatchObject({
+                        currentDeploymentId: serving.deployment.id, restoration: 'succeeded',
+                    });
+                    expect(await docker.readVolumeNames()).toContain('target-review-shared');
+                    return;
+                }
                 const beforeRollout = runtimeAcquisitions;
                 const executed = await (scenario === 'telemetry_no_header' ? withPendingAlertSettings(() => target.execute(request), () => {
                     expect(runtimeAcquisitions, 'native deploy starts while alert settings are pending').toBeGreaterThan(beforeRollout);
                 }) : target.execute(request));
                 expect(executed, JSON.stringify({ memberFailures, machineResults: receipt.content.machineResults }))
                     .toMatchObject({ ok: true, state: 'succeeded' });
+                if (composeVolumeRecovery) {
+                    expect(receipt.content.machineResults[0]?.missingNamedVolumes).toEqual(missingComposeVolume
+                        ? [{ volume: 'shared', physicalName: 'target-review-shared' }] : undefined);
+                    const volumeNames = await docker.readVolumeNames();
+                    if (removedComposeVolume) expect(volumeNames).not.toContain('target-review-shared');
+                    else expect(volumeNames).toContain('target-review-shared');
+                    return;
+                }
             }
             if (telemetry) {
                 const delivered = scenario === 'telemetry_delivery';
@@ -6669,12 +6811,12 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     deploymentReadAdmission: projectDeploymentReadAdmissionV1('deployments.logs.read', { ...input, kind: 'runtime' }),
                 } });
                 const admitted = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
-                    machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: Buffer.concat([installationSeed, installationPublicKey]),
+                    machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: Buffer.from(installationSecretKey),
                     serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl, ownCredentials: credentials,
                     // The real owner deliberately separates installed custody from the current Home root.
                     isCustodyCurrent: async () => true,
                     isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: 'deployments.logs.read',
-                        target: authorization.binding.target, installationId: 'installation-a', privateKey: Buffer.concat([installationSeed, installationPublicKey]).toString('base64url'), serverHttpBaseUrl }),
+                        target: authorization.binding.target, installationId: 'installation-a', privateKey: Buffer.from(installationSecretKey).toString('base64url'), serverHttpBaseUrl }),
                     createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
                 });
                 expect(admitted).not.toBeNull();

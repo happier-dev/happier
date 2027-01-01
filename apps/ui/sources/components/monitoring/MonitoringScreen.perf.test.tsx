@@ -40,7 +40,8 @@ vi.mock('@/components/projects/deployments/serviceCheckPresentation', () => ({
   serviceCheckMonitorSummary: () => ({ down: 0, degraded: 0, passing: 1, notChecked: 0 }),
 }));
 
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async importOriginal => ({
+  ...await importOriginal<typeof import('@/sync/store/hooks')>(),
   useActiveServerAccountScopeLifetime: () => null,
 }));
 

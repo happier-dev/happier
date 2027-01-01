@@ -1,7 +1,8 @@
 import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.js';
+import { BrokerPermissionRefV1Schema } from '../../broker/brokerPermissionReferenceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { createAnswerReadSchema, createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { PlannedSessionTeamCredentialContextV1Schema } from './resourceV1.js';
 
 import {
@@ -11,11 +12,6 @@ import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../resourceGrantAccessV1.js';
-import {
-  BOX_BUNDLE_MIN_BYTES,
-  openBoxBundle,
-  sealBoxBundle,
-} from '../../crypto/boxBundle.js';
 import {
   QualifiedConnectedAccountCredentialPayloadV1Schema,
   type QualifiedConnectedAccountCredentialPayloadV1,
@@ -96,14 +92,6 @@ export const TeamCredentialNativeBindingReadResponseV1Schema = lazyZodSchema(() 
 ]));
 export type TeamCredentialNativeBindingReadResponseV1 = z.infer<typeof TeamCredentialNativeBindingReadResponseV1Schema>;
 const MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES = 4_000_000;
-const RecipientContentPublicKeySchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(512), z.refine((value) => {
-  try {
-    const bytes = decodeBase64(value, 'base64');
-    return bytes.byteLength === 32 && encodeBase64(bytes, 'base64') === value;
-  } catch {
-    return false;
-  }
-}, 'Expected a canonical base64 X25519 public key')));
 export const DirectMaterialUnavailableReasonSchema = lazyZodSchema(() => z.enum([
   'preparing',
   'source_changed',
@@ -220,25 +208,7 @@ export const TeamCredentialBrokerPermissionStoredV1Schema = lazyZodSchema(() => 
 }));
 export type TeamCredentialBrokerPermissionStoredV1 = z.infer<typeof TeamCredentialBrokerPermissionStoredV1Schema>;
 
-export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
-  z.strictObject({
-    t: z.literal('plain'),
-    v: TeamCredentialDirectMaterialPayloadV1Schema,
-  }),
-  z.strictObject({
-    t: z.literal('encrypted'),
-    c: z.string().check(z.minLength(1), z.maxLength(5_500_000), z.refine((value) => {
-      try {
-        const bytes = decodeBase64(value, 'base64');
-        return bytes.byteLength >= BOX_BUNDLE_MIN_BYTES
-          && bytes.byteLength <= MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES + BOX_BUNDLE_MIN_BYTES
-          && encodeBase64(bytes, 'base64') === value;
-      } catch {
-        return false;
-      }
-    }, 'Expected canonical padded base64 box bundle')),
-  }),
-  z.strictObject({
+const EncryptedOtherDirectMaterialV1Schema = lazyZodSchema(() => z.strictObject({
     t: z.literal('encrypted-other'),
     c: z.string().check(z.minLength(1), z.maxLength(5_500_000), z.refine((value) => {
       try {
@@ -251,7 +221,14 @@ export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.
         return false;
       }
     }, 'Expected a canonical X-Wing box')),
+  }));
+
+export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
+  z.strictObject({
+    t: z.literal('plain'),
+    v: TeamCredentialDirectMaterialPayloadV1Schema,
   }),
+  EncryptedOtherDirectMaterialV1Schema,
   TeamCredentialBrokerPermissionStoredV1Schema,
 ]).check(z.refine(stored => stored.t !== 'broker_permission' || stored.permission.subject.kind === 'person')));
 export type TeamCredentialDirectMaterialStoredV1 = z.infer<typeof TeamCredentialDirectMaterialStoredV1Schema>;
@@ -278,6 +255,7 @@ export function teamCredentialDirectMaterialPathV1(params: Readonly<{ teamId: st
 export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('view', [
   z.strictObject({ view: z.literal('readiness') }),
   z.strictObject({
+    giveValue: z.optional(z.literal('true')),
     view: z.literal('broker-permission-preparation'),
     cursor: z.optional(BoundedIdentitySchema),
   }),
@@ -302,17 +280,20 @@ export const TeamCredentialBrokerPermissionPreparationV1Schema = lazyZodSchema((
     signingPublicKey: z.string().check(z.minLength(1)),
     fingerprint: SourceVersionSchema,
     recipientMode: z.enum(['plain', 'e2ee']),
+    mayReceiveDirect: z.optional(z.literal(true)),
     previous: z.nullable(TeamCredentialBrokerPermissionStoredV1Schema),
     storedSourceVersion: z.nullable(SourceVersionSchema),
   })),
   nextCursor: z.nullable(BoundedIdentitySchema),
 }));
 
-export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => z.strictObject({
-  account: asProtocolZod(QualifiedConnectedAccountRefSchema),
-  ownerSigningPublicKey: z.string().check(z.minLength(1)),
-  stored: TeamCredentialBrokerPermissionStoredV1Schema,
-}));
+export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => {
+  const grant = { ownerSigningPublicKey: z.string().check(z.minLength(1)), stored: TeamCredentialBrokerPermissionStoredV1Schema };
+  return z.union([
+    z.strictObject({ ...grant, account: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+    z.strictObject({ ...grant, kind: z.literal('saved_secret') }),
+  ]);
+});
 
 export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialActionOperationConsumerV1Schema,
@@ -394,10 +375,10 @@ export const TeamCredentialDirectMaterialPreparationRecipientV1Schema = lazyZodS
   recipientAccountId: BoundedIdentitySchema,
   recipientMode: z.enum(['plain', 'e2ee']),
   recipientContentPublicKeyFingerprint: z.nullable(SourceVersionSchema),
-  recipientContentPublicKey: z.nullable(RecipientContentPublicKeySchema),
   signedXWingRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient),
   recipientEd25519Pk: z.optional(ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk),
   expectedStoredSourceVersion: z.nullable(SourceVersionSchema),
+  brokerValueOnly: z.optional(z.literal(true)),
   /**
    * The Home's census answer for the stored tuple: bound to the published
    * source version and to the recipient's current encryption binding. The
@@ -416,6 +397,7 @@ export const TeamCredentialDirectMaterialPreparationResponseV1Schema = lazyZodSc
   sourceMember: TeamCredentialSourceMemberV1Schema,
   /** Home-owned credential-row lifetime for Connected Account material. */
   sourceCredentialIncarnation: z.nullable(BoundedIdentitySchema),
+  brokerSourceVersion: z.optional(SourceVersionSchema),
   publishedSourceVersion: z.nullable(SourceVersionSchema),
   recipients: z.array(TeamCredentialDirectMaterialPreparationRecipientV1Schema).check(z.maxLength(100)),
   nextCursor: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
@@ -423,6 +405,35 @@ export const TeamCredentialDirectMaterialPreparationResponseV1Schema = lazyZodSc
 export type TeamCredentialDirectMaterialPreparationResponseV1 = z.infer<
   typeof TeamCredentialDirectMaterialPreparationResponseV1Schema
 >;
+
+/** Private Broker press with the exact Account bindings the custodian picked. */
+export const TeamCredentialBrokerShareValueInputV1Schema = lazyZodSchema(() => {
+  const recipient = {
+    accountId: BoundedIdentitySchema,
+    signedXWingRecipient: ResourceCurrentAccountRecipientV1Schema.shape.signedXWingRecipient,
+    recipientEd25519Pk: ResourceCurrentAccountRecipientV1Schema.shape.recipientEd25519Pk,
+  };
+  return z.strictObject({
+    teamId: BoundedIdentitySchema,
+    resourceId: BoundedIdentitySchema,
+    resourceRevision: z.number().check(z.int(), z.nonnegative()),
+    sourceMember: TeamCredentialSourceMemberV1Schema,
+    sourceVersion: SourceVersionSchema,
+    recipients: z.array(z.union([
+      z.strictObject({ ...recipient, permissionRef: BrokerPermissionRefV1Schema, valueOnly: z.optional(z.never()) }),
+      z.strictObject({ ...recipient, permissionRef: z.optional(z.never()), valueOnly: z.literal(true) }),
+    ])).check(z.minLength(1), z.maxLength(100)),
+  });
+});
+
+export type TeamCredentialBrokerShareValueInputV1 = z.infer<typeof TeamCredentialBrokerShareValueInputV1Schema>;
+
+export const TeamCredentialBrokerShareValueResultV1Schema = lazyZodSchema(() => z.strictObject({
+  recipients: z.array(z.strictObject({
+    accountId: BoundedIdentitySchema,
+    stored: EncryptedOtherDirectMaterialV1Schema,
+  })).check(z.minLength(1), z.maxLength(100)),
+}));
 
 export const TeamCredentialDirectMaterialUpsertRequestV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(z.strictObject({
@@ -449,14 +460,14 @@ export const TeamCredentialDirectMaterialWithdrawRequestV1Schema = lazyZodSchema
 export type TeamCredentialDirectMaterialWithdrawRequestV1 = z.infer<
   typeof TeamCredentialDirectMaterialWithdrawRequestV1Schema
 >;
-export const TeamCredentialDirectMaterialWithdrawResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialDirectMaterialWithdrawResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   status: z.literal('withdrawn'),
-}));
+})));
 export type TeamCredentialDirectMaterialWithdrawResponseV1 = z.infer<
   typeof TeamCredentialDirectMaterialWithdrawResponseV1Schema
 >;
 
-export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(() => z.strictObject({
+export const TeamCredentialDirectMaterialUpsertResponseV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   results: z.array(z.discriminatedUnion('status', [
     z.strictObject({
       status: z.literal('stored'),
@@ -471,7 +482,7 @@ export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(
       reason: z.union([DirectMaterialUnavailableReasonSchema, z.literal('broker_operation_unavailable')]),
     }),
   ])).check(z.maxLength(100)),
-}));
+})));
 export type TeamCredentialDirectMaterialUpsertResponseV1 = z.infer<
   typeof TeamCredentialDirectMaterialUpsertResponseV1Schema
 >;
@@ -647,33 +658,6 @@ function expectedMatches(payload: TeamCredentialDirectMaterialPayloadV1, expecte
   return computeTeamCredentialSourceMemberKeyV1(payload.sourceMember) === expected.sourceMemberKey;
 }
 
-export function sealTeamCredentialDirectMaterialV1(params: Readonly<{
-  payload: TeamCredentialDirectMaterialPayloadV1;
-  recipientContentPublicKey: Uint8Array;
-  randomBytes: (length: number) => Uint8Array;
-}>): string {
-  return encodeBase64(sealBoxBundle({
-    plaintext: encodePayload(params.payload),
-    recipientPublicKey: params.recipientContentPublicKey,
-    randomBytes: params.randomBytes,
-  }));
-}
-
-export function openTeamCredentialDirectMaterialV1(params: Readonly<{
-  envelope: string;
-  recipientSecretKeyOrSeed: Uint8Array;
-  expected: TeamCredentialDirectMaterialExpected;
-}>): TeamCredentialDirectMaterialPayloadV1 | null {
-  let bundle: Uint8Array;
-  try {
-    bundle = decodeBase64(params.envelope, 'base64');
-  } catch {
-    return null;
-  }
-  const opened = openBoxBundle({ bundle, recipientSecretKeyOrSeed: params.recipientSecretKeyOrSeed });
-  return parseOpenedDirectMaterial(opened, params.expected);
-}
-
 function parseOpenedDirectMaterial(opened: Uint8Array | null, expected: TeamCredentialDirectMaterialExpected) {
   if (!opened || opened.byteLength > MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES) return null;
   try {
@@ -715,7 +699,6 @@ export function createTeamCredentialDirectMaterialOtherV1(params: Readonly<{
 export function materializeTeamCredentialDirectMaterialV1(params: Readonly<{
   stored: unknown;
   recipientMode: 'plain' | 'e2ee';
-  recipientSecretKeyOrSeed?: Uint8Array;
   other?: Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
   expected: TeamCredentialDirectMaterialExpected;
 }>): TeamCredentialDirectMaterialPayloadV1 | null {
@@ -729,45 +712,23 @@ export function materializeTeamCredentialDirectMaterialV1(params: Readonly<{
     if (stored.t !== 'plain' || !expectedMatches(stored.v, params.expected)) return null;
     return stored.v;
   }
-  if (stored.t === 'encrypted-other') {
-    if (!params.other) return null;
-    const opened = openXWingBoxV1({
-      ...params.other, envelope: decodeBase64(stored.c, 'base64'),
-      purpose: 'team-credential', context: directMaterialOtherContext(params.expected),
-    });
-    try {
-      return parseOpenedDirectMaterial(opened, params.expected);
-    } finally {
-      opened?.fill(0);
-    }
-  }
-  if (stored.t !== 'encrypted' || params.recipientSecretKeyOrSeed === undefined) return null;
-  return openTeamCredentialDirectMaterialV1({
-    envelope: stored.c,
-    recipientSecretKeyOrSeed: params.recipientSecretKeyOrSeed,
-    expected: params.expected,
+  if (stored.t !== 'encrypted-other' || !params.other) return null;
+  const opened = openXWingBoxV1({
+    ...params.other, envelope: decodeBase64(stored.c, 'base64'),
+    purpose: 'team-credential', context: directMaterialOtherContext(params.expected),
   });
+  try {
+    return parseOpenedDirectMaterial(opened, params.expected);
+  } finally {
+    opened?.fill(0);
+  }
 }
 
 export function createTeamCredentialDirectMaterialStoredV1(params: Readonly<{
   payload: TeamCredentialDirectMaterialPayloadV1;
-  recipientMode: 'plain' | 'e2ee';
-  recipientContentPublicKey?: Uint8Array;
-  randomBytes?: (length: number) => Uint8Array;
+  recipientMode: 'plain';
 }>): TeamCredentialDirectMaterialStoredV1 {
-  const payload = TeamCredentialDirectMaterialPayloadV1Schema.parse(params.payload);
-  if (params.recipientMode === 'plain') return { t: 'plain', v: payload };
-  if (!params.recipientContentPublicKey || !params.randomBytes) {
-    throw new Error('E2EE direct material requires recipient content key and randomness');
-  }
-  return {
-    t: 'encrypted',
-    c: sealTeamCredentialDirectMaterialV1({
-      payload,
-      recipientContentPublicKey: params.recipientContentPublicKey,
-      randomBytes: params.randomBytes,
-    }),
-  };
+  return { t: 'plain', v: TeamCredentialDirectMaterialPayloadV1Schema.parse(params.payload) };
 }
 
 export type { JsonValue, PluginContributionIdentityV1, QualifiedConnectedAccountCredentialPayloadV1 };

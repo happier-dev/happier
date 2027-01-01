@@ -1,13 +1,14 @@
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
-import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
+import { projectTeamCredentialBrokerPersonSource } from './sourceResolution';
 import {
     teamCredentialBrokerRecipientKeySelect,
-    brokerPermissionWithdrawalRowSelect, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
+    brokerPermissionWithdrawalRowSelect, readTeamCredentialBrokerPermissionForSource, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
     removeTeamCredentialRecipientRowsInTx, writeTeamCredentialBrokerPermissionsInTx,
 } from './privateBrokerRecipient';
 import {
     decodeTeamCredentialRecipientMaterial,
     encodeTeamCredentialRecipientMaterial,
+    teamCredentialDirectRowSourceKey,
     readPlainTeamCredentialRecipientMaterialStorageRefusal,
 } from "./recipientMaterialStorage";
 import type { TeamCredentialActionOperationConsumerV1 } from '@happier-dev/protocol/teams/credentials/actionOperationV1';
@@ -44,7 +45,7 @@ import {
 import {
     matchesTeamCredentialRecipientBinding,
     readTeamCredentialRecipientBindingsInTx,
-    type TeamDirectRecipientBindings,
+    type TeamDirectRecipientBinding,
 } from "./recipientMaterialCurrentness";
 import { recordTeamCredentialDirectDeliveryActivityInTx, teamCredentialResourceActivityScope } from "./resourceActivity";
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
@@ -158,8 +159,8 @@ async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCe
     });
     if (resolution.status !== "current") return { ok: false as const, reason: "source_changed" as const };
     const sourceVersions = new Map(projectTeamCredentialDirectSourceCurrentnesses(source, resolution)
-        .map(member => [computeTeamCredentialSourceMemberKeyV1(member.sourceMember), member.sourceVersion] as const));
-    return { ok: true as const, resource, published, sourceVersions, brokerSource: projectTeamCredentialBrokerAccountSource(resolution) };
+        .map(member => [computeTeamCredentialSourceMemberKeyV1(member.sourceMember), member] as const));
+    return { ok: true as const, resource, published, sourceVersions, brokerSource: projectTeamCredentialBrokerPersonSource(resolution) };
 }
 
 async function readCredentialRecipientCandidatesInTx(
@@ -167,8 +168,7 @@ async function readCredentialRecipientCandidatesInTx(
     resource: Readonly<{ id: string; teamId: string | null }>,
     cursor: string | null,
 ) {
-    const account = { select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-        pqRecoveryRotationProofV1: true } } as const;
+    const account = { select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true } } as const;
     if (resource.teamId === null) {
         const grants = await tx.teamCredentialAccountGrant.findMany({
             where: { resourceId: resource.id, ...(cursor ? { accountId: { gt: cursor } } : {}) },
@@ -187,7 +187,7 @@ async function readCredentialRecipientCandidatesInTx(
     });
 }
 
-export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: TeamCredentialCensusInput & { cursor: string | null }) {
+export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: TeamCredentialCensusInput & { cursor: string | null; giveValue?: boolean }) {
     const basis = await readTeamCredentialCensusBasisInTx(tx, input);
     if (!basis.ok) return basis;
     const { resource, brokerSource } = basis;
@@ -196,9 +196,15 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
     const page = census.slice(0, 100);
     const nextCursor = census.length > page.length ? page.at(-1)?.id ?? null : null;
     const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, { resource, accountIds: page.map(row => row.accountId) });
+    const typedValueWaitsForShare = !input.giveValue && [...basis.sourceVersions.values()].some(member => member.brokerHeld);
+    const directRecipients = new Set<string>();
     const accountIds = page.filter(row => row.accountId !== input.actorAccountId).flatMap(({ accountId }) => {
         const entitlement = entitlements.get(accountId);
-        return entitlement?.ok && entitlement.mayBroker ? [accountId] : [];
+        // Background repair continues for people who may only use it. People who get the value wait for the next Share.
+        const mayDirect = entitlement?.ok && entitlement.mayReceiveDirect;
+        if (input.giveValue && mayDirect) directRecipients.add(accountId);
+        const waitsForShare = typedValueWaitsForShare && mayDirect;
+        return entitlement?.ok && entitlement.mayBroker && !waitsForShare ? [accountId] : [];
     });
     const accounts = await tx.account.findMany({
         where: { id: { in: [resource.custodianAccountId, ...accountIds] } },
@@ -218,6 +224,7 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
         const row = rowsByAccountId.get(account.id);
         return key ? [{
             accountId: account.id, ...key,
+            ...(key.recipientMode === 'e2ee' && directRecipients.has(account.id) ? { mayReceiveDirect: true as const } : {}),
             previous: row ? readStoredTeamCredentialBrokerPermission(row) : null,
             storedSourceVersion: row?.sourceVersion ?? null,
         }] : [];
@@ -229,6 +236,33 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
     return { ok: true as const, ending, value: { resourceRevision: resource.revision, sourceMemberKey, sourceVersion, recipients, nextCursor } };
 }
 
+/**
+ * People the sharer's next Share would serve: they have the key Share signs for, and
+ * lack their permission, or the copy the Broker can seal for them.
+ */
+async function countTeamCredentialBrokerShareWaitersInTx(
+    tx: Tx,
+    { resource, brokerSource }: Extract<Awaited<ReturnType<typeof readTeamCredentialCensusBasisInTx>>, { ok: true }>,
+    recipients: readonly Readonly<{ recipientAccountId: string; readiness: "ready" | "preparing" | "recipient_binding_changed" }>[],
+) {
+    if (!brokerSource || recipients.length === 0) return 0;
+    const accountIds = recipients.map(({ recipientAccountId }) => recipientAccountId);
+    const [accounts, rows] = await Promise.all([
+        tx.account.findMany({
+            where: { id: { in: accountIds } }, select: { id: true, ...teamCredentialBrokerRecipientKeySelect },
+        }),
+        tx.teamCredentialRecipientMaterial.findMany({
+            where: { resourceId: resource.id, sourceMemberKey: brokerSource.sourceMemberKey, recipientAccountId: { in: accountIds } },
+            select: { ...brokerPermissionWithdrawalRowSelect, recipientContentPublicKeyFingerprint: true },
+        }),
+    ]);
+    const keys = new Map(accounts.map(account => [account.id, readTeamCredentialBrokerRecipientKey(account)]));
+    const permitted = new Set(rows.flatMap(row => readTeamCredentialBrokerPermissionForSource(row, brokerSource).status === 'ready'
+        && row.recipientContentPublicKeyFingerprint === keys.get(row.recipientAccountId)?.fingerprint ? [row.recipientAccountId] : []));
+    return recipients.filter(({ recipientAccountId, readiness }) => keys.get(recipientAccountId)
+        && (readiness === "preparing" || !permitted.has(recipientAccountId))).length;
+}
+
 async function readTeamCredentialCensusPageInTx(
     tx: Tx,
     basis: Extract<Awaited<ReturnType<typeof readTeamCredentialCensusBasisInTx>>, { ok: true }>,
@@ -237,7 +271,7 @@ async function readTeamCredentialCensusPageInTx(
     const { resource, published, sourceVersions } = basis;
     const candidateRows = await readCredentialRecipientCandidatesInTx(tx, resource, cursor);
     const page = candidateRows.slice(0, 100);
-    const memberKeys = Array.from(sourceVersions.keys());
+    const memberKeys = [...sourceVersions].map(([key, member]) => teamCredentialDirectRowSourceKey(key, member.brokerHeld));
     const pageAccountIds = page.map(row => row.accountId);
     const rows: Array<{
         recipientAccountId: string;
@@ -268,23 +302,28 @@ async function readTeamCredentialCensusPageInTx(
     const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
         resource, accountIds: page.map(membership => membership.accountId),
     });
+    const brokerHeld = [...sourceVersions.values()].some(member => member.brokerHeld);
     const entitled = page.filter(membership => {
+        // A Share of a value the Broker holds makes no copy for its own sharer.
+        if (brokerHeld && membership.accountId === resource.custodianAccountId) return false;
         const entitlement = entitlements.get(membership.accountId);
         return entitlement?.ok === true && entitlement.mayReceiveDirect;
     });
     const bindings = await readTeamCredentialRecipientBindingsInTx(tx, entitled.map(membership => membership.account));
     const recipients = [];
     for (const membership of entitled) {
-        const binding = bindings.get(membership.accountId)?.write;
-        if (!binding) {
+        const binding = bindings.get(membership.accountId);
+        // The Broker seals its value only to an encryption key.
+        if (!binding || (brokerHeld && binding.format === "plain")) {
             recipients.push({ recipientAccountId: membership.accountId, readiness: "recipient_binding_changed" as const });
             continue;
         }
-        const ready = memberKeys.length > 0 && memberKeys.every(memberKey => {
-            const row = rowsByRecipientMember.get(`${membership.accountId}\u0000${memberKey}`);
+        const ready = memberKeys.length > 0 && [...sourceVersions].every(([memberKey, source]) => {
+            const rowKey = teamCredentialDirectRowSourceKey(memberKey, source.brokerHeld);
+            const row = rowsByRecipientMember.get(`${membership.accountId}\u0000${rowKey}`);
             return row !== undefined && isStoredTeamCredentialRecipientTupleCurrent(row, {
                 publishedSourceVersion: published[memberKey],
-                homeSourceVersion: sourceVersions.get(memberKey),
+                homeSourceVersion: source.sourceVersion,
                 recipient: binding,
             });
         });
@@ -298,6 +337,15 @@ async function readTeamCredentialCensusPageInTx(
         resourceRevision: resource.revision,
         sourceOwner: true as const,
         recipients,
+        pending: brokerHeld
+            ? recipients.filter(({ recipientAccountId, readiness }) => {
+                const entitlement = entitlements.get(recipientAccountId);
+                return entitlement?.ok === true && !entitlement.mayBroker && readiness === "preparing";
+            }).length + await countTeamCredentialBrokerShareWaitersInTx(tx, basis, recipients.filter(({ recipientAccountId }) => {
+                const entitlement = entitlements.get(recipientAccountId);
+                return entitlement?.ok === true && entitlement.mayBroker;
+            }))
+            : recipients.filter(({ readiness }) => readiness !== "ready").length,
         nextCursor: candidateRows.length > 100 ? page.at(-1)?.id ?? null : null,
     };
 }
@@ -311,7 +359,9 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
     input: TeamCredentialCensusInput & Readonly<{ cursor: string | null }>,
 ) {
     const basis = await readTeamCredentialCensusBasisInTx(tx, input);
-    return basis.ok ? readTeamCredentialCensusPageInTx(tx, basis, input.cursor) : basis;
+    if (!basis.ok) return basis;
+    const { pending: _pending, ...census } = await readTeamCredentialCensusPageInTx(tx, basis, input.cursor);
+    return census;
 }
 
 /** Aggregate the existing census decisions without exporting recipient bindings. */
@@ -325,9 +375,7 @@ export async function readTeamCredentialPreparationInTx(
     let pending = 0;
     do {
         const census = await readTeamCredentialCensusPageInTx(tx, basis, cursor);
-        for (const recipient of census.recipients) {
-            if (recipient.readiness !== 'ready') pending += 1;
-        }
+        pending += census.pending;
         cursor = census.nextCursor;
     } while (cursor !== null);
     const observation: TeamCredentialPreparationOutputV1 = pending === 0
@@ -434,7 +482,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
     const materials = await tx.teamCredentialRecipientMaterial.findMany({
         where: {
             resourceId: resource.id,
-            sourceMemberKey: input.sourceMemberKey,
+            sourceMemberKey: teamCredentialDirectRowSourceKey(input.sourceMemberKey, sourceCurrentness.brokerHeld),
             recipientAccountId: { in: page.map(row => row.accountId) },
         },
         select: {
@@ -455,13 +503,16 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
     const bindings = await readTeamCredentialRecipientBindingsInTx(tx, entitled.map(row => row.account));
     const recipients = [];
     for (const row of entitled) {
-        const binding = bindings.get(row.accountId)?.write;
+        if (sourceCurrentness.brokerHeld && row.accountId === resource.custodianAccountId) continue;
+        const binding = bindings.get(row.accountId);
         if (!binding) continue;
+        const entitlement = entitlements.get(row.accountId);
         recipients.push({
             recipientAccountId: row.accountId,
             recipientMode: binding.mode,
             recipientContentPublicKeyFingerprint: binding.fingerprint,
-            recipientContentPublicKey: binding.format === "encrypted" ? Buffer.from(binding.publicKey).toString("base64") : null,
+            ...(sourceCurrentness.brokerHeld && entitlement?.ok && !entitlement.mayBroker
+                ? { brokerValueOnly: true as const } : {}),
             ...(binding.format === "encrypted-other" ? {
                 signedXWingRecipient: binding.current.signedXWingRecipient,
                 recipientEd25519Pk: binding.current.recipientEd25519Pk,
@@ -481,6 +532,7 @@ export async function prepareTeamCredentialRecipientMaterialInTx(
         source,
         sourceMember: sourceCurrentness.sourceMember,
         sourceCredentialIncarnation: sourceCurrentness.sourceCredentialIncarnation,
+        ...(sourceCurrentness.brokerHeld ? { brokerSourceVersion: sourceCurrentness.sourceVersion } : {}),
         publishedSourceVersion: publishedSourceVersions[input.sourceMemberKey] ?? null,
         recipients,
         nextCursor: candidateRows.length > 100 ? page.at(-1)?.id ?? null : null,
@@ -519,7 +571,8 @@ export async function withdrawTeamCredentialRecipientMaterialInTx(
     });
     if (updated.count !== 1) return { ok: false as const, reason: 'source_changed' as const };
     const rows = await tx.teamCredentialRecipientMaterial.findMany({
-        where: { resourceId: resource.id, sourceMemberKey: input.sourceMemberKey }, select: brokerPermissionWithdrawalRowSelect,
+        where: { resourceId: resource.id, sourceMemberKey: { in: [input.sourceMemberKey,
+            teamCredentialDirectRowSourceKey(input.sourceMemberKey, true)] } }, select: brokerPermissionWithdrawalRowSelect,
     });
     await removeTeamCredentialRecipientRowsInTx(tx, rows, { kind: 'preserve' });
     const accountRecipientIds = resource.teamId === null
@@ -536,8 +589,9 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
         resourceId: string;
         recipientAccountId: string;
         sourceMemberKey: string;
+        brokerHeld?: true;
         expectedSourceVersion: string | null;
-        bindings: TeamDirectRecipientBindings;
+        binding: TeamDirectRecipientBinding;
     }>,
 ): Promise<TeamCredentialRecipientMaterialReadResult> {
     const row = await tx.teamCredentialRecipientMaterial.findUnique({
@@ -545,7 +599,7 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
             resourceId_recipientAccountId_sourceMemberKey: {
                 resourceId: input.resourceId,
                 recipientAccountId: input.recipientAccountId,
-                sourceMemberKey: input.sourceMemberKey,
+                sourceMemberKey: teamCredentialDirectRowSourceKey(input.sourceMemberKey, input.brokerHeld),
             },
         },
         select: {
@@ -561,9 +615,11 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
     if (row.sourceVersion !== input.expectedSourceVersion) {
         return { ok: false, reason: "source_changed" };
     }
-    const binding = input.bindings.read.find(candidate => matchesTeamCredentialRecipientBinding(row, candidate));
-    if (!binding) return { ok: false, reason: "recipient_mode_mismatch" };
-    const decoded = decodeTeamCredentialRecipientMaterial({ ...input, recipientMode: binding.mode }, row.storedMaterial);
+    const { binding } = input;
+    if (!matchesTeamCredentialRecipientBinding(row, binding)) return { ok: false, reason: "recipient_mode_mismatch" };
+    const decoded = decodeTeamCredentialRecipientMaterial({
+        ...input, sourceMemberKey: row.sourceMemberKey, recipientMode: binding.mode,
+    }, row.storedMaterial);
     if (!decoded.ok) return decoded;
     const { stored } = decoded;
     if (stored.t === "broker_permission") return { ok: false, reason: "unsupported_direct_source" };
@@ -571,7 +627,7 @@ async function readAdmittedTeamCredentialRecipientTupleInTx(
     return {
         ok: true,
         resourceId: row.resourceId,
-        sourceMemberKey: row.sourceMemberKey,
+        sourceMemberKey: input.sourceMemberKey,
         sourceVersion: row.sourceVersion,
         recipientMode: binding.mode,
         recipientContentPublicKeyFingerprint: binding.fingerprint,
@@ -703,9 +759,14 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
             connectedAccountId: input.disclosedMember.accountId,
         })
         : input.sourceMemberKey;
+    // A pinned Connected Account can explain a refusal even after its publication
+    // is withdrawn. Pool members still need their published source basis.
+    const pinnedAccount = admitted.sourceBinding.kind === "connected_account";
     const sources = projectTeamCredentialDirectSourceCurrentnesses(admitted.sourceBinding, admitted.source)
         .map(member => ({ ...member, key: computeTeamCredentialSourceMemberKeyV1(member.sourceMember) }))
-        .filter(({ key }) => namedMemberKey === undefined ? publishedSourceVersions[key] !== undefined : key === namedMemberKey);
+        .filter(({ key, authenticationFailure }) => namedMemberKey === undefined
+            ? publishedSourceVersions[key] !== undefined || (pinnedAccount && authenticationFailure !== undefined)
+            : key === namedMemberKey);
     const sourceCurrentness = sources[0];
     if (!sourceCurrentness || sources.length !== 1) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
@@ -713,29 +774,29 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     if (input.consumer.kind === "provider_model_catalog" && sourceCurrentness.sourceMember.kind !== "provider_credential_slot") {
         return { ok: false, outcome: "unavailable", reason: "access_removed" };
     }
-    const sourceMemberKey = sourceCurrentness.key;
+    const { key: sourceMemberKey, authenticationFailure, sourceVersion } = sourceCurrentness;
     const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;
-    if (sourceCurrentness.sourceVersion !== null
-        && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion))) {
+    if (sourceVersion !== null && !(pinnedAccount && authenticationFailure !== undefined)
+        && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceVersion))) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
     }
-    if (sourceCurrentness.authenticationFailure) {
-        return { ok: false, outcome: "operation_error", error: sourceCurrentness.authenticationFailure };
+    if (authenticationFailure) {
+        return { ok: false, outcome: "operation_error", error: authenticationFailure };
     }
     const recipient = await tx.account.findUnique({
         where: { id: input.recipientAccountId },
-        select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-            pqRecoveryRotationProofV1: true },
+        select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
     });
     if (!recipient) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
-    const bindings = (await readTeamCredentialRecipientBindingsInTx(tx, [recipient])).get(recipient.id);
-    if (!bindings?.read.length) return { ok: false as const, outcome: "unavailable" as const, reason: "recipient_binding_changed" as const };
+    const binding = (await readTeamCredentialRecipientBindingsInTx(tx, [recipient])).get(recipient.id);
+    if (!binding) return { ok: false as const, outcome: "unavailable" as const, reason: "recipient_binding_changed" as const };
     const material = await readAdmittedTeamCredentialRecipientTupleInTx(tx, {
         resourceId: input.resourceId,
         recipientAccountId: input.recipientAccountId,
         sourceMemberKey,
+        brokerHeld: sourceCurrentness.brokerHeld,
         expectedSourceVersion: publishedSourceVersion,
-        bindings,
+        binding,
     });
     if (!material.ok) {
         if (material.reason === "broker_operation_unavailable") {
@@ -896,13 +957,13 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         const resolution = source ? await resolveTeamCredentialResourceSourceInTx(tx, {
             custodianAccountId: resource.custodianAccountId, source,
         }) : null;
-        const brokerSource = resolution && projectTeamCredentialBrokerAccountSource(resolution);
-        if (source?.kind !== 'connected_account' || !resource.teamId || !brokerSource || !input.homeId) return {
+        const brokerSource = resolution && projectTeamCredentialBrokerPersonSource(resolution);
+        if ((source?.kind !== 'connected_account' && source?.kind !== 'saved_secret') || !resource.teamId || !brokerSource || !input.homeId) return {
             ok: true, changedAnyTuple: false, results: input.items.map(() => ({ ok: false, reason: 'source_changed' })),
         };
         const results = await writeTeamCredentialBrokerPermissionsInTx(tx, {
             homeId: input.homeId, resource: { ...resource, teamId: resource.teamId },
-            source: brokerSource, ref: source.target.account, items: input.items, entitlements,
+            source: brokerSource, binding: source, items: input.items, entitlements,
         });
         return { ok: true, results, changedAnyTuple: results.some(result => result.ok && result.changed) };
     }
@@ -916,13 +977,11 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         encryptionMode: string;
         contentPublicKey: Uint8Array | null;
         contentPublicKeySig: Uint8Array | null;
-        pqRecoveryRotationProofV1: unknown;
     }>>();
     for (const chunk of portableQueryChunks({ values: entitledRecipientIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const accounts = await tx.account.findMany({
             where: { id: { in: [...chunk] } },
-            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-                pqRecoveryRotationProofV1: true },
+            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
         });
         for (const account of accounts) recipientAccountsById.set(account.id, account);
     }
@@ -947,6 +1006,11 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         })
         : new Map<string, Awaited<ReturnType<typeof resolveTeamCredentialSourceMemberCurrentnessInTx>>>();
 
+    const storedSourceKey = (key: string) => {
+        const source = sourceCurrentnessByKey.get(key);
+        return teamCredentialDirectRowSourceKey(key, source?.status === 'current' && source.brokerHeld === true);
+    };
+
     type ExistingMaterialRow = {
         id?: string;
         sourceVersion: string;
@@ -961,7 +1025,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
                 where: {
                     resourceId: resource.id,
                     recipientAccountId: { in: [...chunk] },
-                    sourceMemberKey: { in: distinctSourceMemberKeys },
+                    sourceMemberKey: { in: distinctSourceMemberKeys.map(storedSourceKey) },
                 },
                 select: {
                     id: true,
@@ -1155,7 +1219,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             results.push({ ok: false, reason: "invalid_material" });
             continue;
         }
-        const recipientBinding = recipientBindings.get(item.recipientAccountId)?.write;
+        const recipientBinding = recipientBindings.get(item.recipientAccountId);
         if (!recipientBinding || !matchesTeamCredentialRecipientBinding(item, recipientBinding)) {
             results.push({ ok: false, reason: "recipient_binding_changed" });
             continue;
@@ -1184,8 +1248,14 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             results.push({ ok: false, reason: "source_changed" });
             continue;
         }
+        if (sourceCurrentness.brokerHeld && stored.t !== 'encrypted-other') {
+            results.push({ ok: false, reason: 'invalid_material' });
+            continue;
+        }
         if (sourceCurrentness.sourceVersion !== null
-            && !matchesTeamCredentialSourceVersionBasisV1(item.sourceVersion, sourceCurrentness.sourceVersion)) {
+            && (sourceCurrentness.brokerHeld
+                ? item.sourceVersion !== sourceCurrentness.sourceVersion
+                : !matchesTeamCredentialSourceVersionBasisV1(item.sourceVersion, sourceCurrentness.sourceVersion))) {
             results.push({ ok: false, reason: "source_changed" });
             continue;
         }
@@ -1211,7 +1281,8 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             results.push({ ok: false, reason: "invalid_material" });
             continue;
         }
-        const tupleKey = `${item.recipientAccountId}\u0000${item.sourceMemberKey}`;
+        const storedKey = storedSourceKey(item.sourceMemberKey);
+        const tupleKey = `${item.recipientAccountId}\u0000${storedKey}`;
         const existing = existingByTupleKey.get(tupleKey);
         if ((existing?.sourceVersion ?? null) !== item.expectedStoredSourceVersion) {
             results.push({ ok: false, reason: "source_changed" });
@@ -1261,7 +1332,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
         const storedMaterial = encodeTeamCredentialRecipientMaterial({
             resourceId: input.resourceId,
             recipientAccountId: item.recipientAccountId,
-            sourceMemberKey: item.sourceMemberKey,
+            sourceMemberKey: storedKey,
         }, stored);
         if (existing) {
             if (pendingCreateKeys.has(tupleKey)) {
@@ -1306,7 +1377,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
                 where: {
                     resourceId: input.resourceId,
                     recipientAccountId: item.recipientAccountId,
-                    sourceMemberKey: item.sourceMemberKey,
+                    sourceMemberKey: storedKey,
                     sourceVersion: item.expectedStoredSourceVersion!,
                 },
                 data: {
@@ -1324,7 +1395,7 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
             pendingCreates.push({
                 resourceId: input.resourceId,
                 recipientAccountId: item.recipientAccountId,
-                sourceMemberKey: item.sourceMemberKey,
+                sourceMemberKey: storedKey,
                 sourceVersion: item.sourceVersion,
                 recipientMode: item.recipientMode,
                 recipientContentPublicKeyFingerprint: item.recipientContentPublicKeyFingerprint,

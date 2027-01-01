@@ -16,11 +16,15 @@ import { useServerScopedMachine } from '@/sync/store/hooks';
 import { storage } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
+import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { NewSessionDraftBotTemplateV1 } from '@/components/sessions/new/newSessionDraftSeed';
 import type { BotDraftInstructions, BotDraftNeed, BotDraftNeedInputs, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
 import { readNewSessionDraftFromRepository, writeNewSessionBotTemplateToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
+import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { canPrepareBotStartWhileOffline, readUiPreparedBirthTarget } from '@/sync/ops/actions/preparedSessionBirth';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
 import { EMPTY_BOT_TEMPLATE_SETUP, useBotTemplateNeeds } from './useBotTemplateNeeds';
 import { parseRecipeInputEdit, recipeInputEditor, recipeInputs, useBotTemplateSoftwareSetup } from './useBotTemplateSoftwareSetup';
@@ -85,6 +89,54 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     const petsAvailable = Boolean(serverId) && petDecisions['pets.companion']?.state === 'enabled'
         && petDecisions['pets.sync']?.state === 'enabled';
     const content = preview?.release.content;
+    const canPrepareSetup = React.useMemo(() => {
+        if (!content) return false;
+        try {
+            return prepareBotTemplateSetupV1(content.needs, setup, true).machineSetup === undefined;
+        } catch {
+            return false;
+        }
+    }, [content, setup]);
+    const recipientAccountId = execution.binding?.scope.accountId;
+    const offlineTarget = canPrepareSetup && computer.state === 'offline' && serverId && machineId && recipientAccountId
+        ? JSON.stringify([releaseKey, serverId, recipientAccountId, machineId]) : null;
+    const [preparedTarget, setPreparedTarget] = React.useState<{ key: string; startsWhenOn: boolean } | null>(null);
+    const preparedTargetRead = React.useRef<{ key: string; read: () => Promise<boolean> } | null>(null);
+    React.useEffect(() => {
+        setPreparedTarget(null);
+        if (!offlineTarget || !serverId || !machineId || !recipientAccountId) return;
+        const controller = new AbortController();
+        const readTarget = async () => {
+            const account = await captureLazyActionAccountContext(serverId, controller.signal, undefined, { serverId, accountId: recipientAccountId });
+            try {
+                const target = await readUiPreparedBirthTarget(account, machineId, controller.signal);
+                if (controller.signal.aborted) return false;
+                const startsWhenOn = canPrepareBotStartWhileOffline(target);
+                setPreparedTarget({ key: offlineTarget, startsWhenOn });
+                return startsWhenOn;
+            } finally {
+                account.dispose();
+            }
+        };
+        let request: Promise<boolean> | undefined;
+        const read = () => request ??= readTarget().catch(() => {
+            // Share the pending read. If it fails, the next Send can ask the same Home again.
+            request = undefined;
+            return false;
+        });
+        preparedTargetRead.current = { key: offlineTarget, read };
+        void read();
+        return () => {
+            preparedTargetRead.current = null;
+            controller.abort();
+        };
+    }, [machineId, offlineTarget, recipientAccountId, serverId]);
+    const readOfflinePreparation = React.useCallback(async () => {
+        const current = preparedTargetRead.current;
+        return current !== null && current.key === offlineTarget
+            && await current.read() && preparedTargetRead.current === current;
+    }, [offlineTarget]);
+    const preparedTargetDecision = preparedTarget && preparedTarget.key === offlineTarget ? preparedTarget.startsWhenOn : undefined;
     const hasUpkeep = content?.pausedWorkflows?.some(workflow => workflow.kind === 'memoryUpkeep');
     const scopedStart = useServerScopedMachine(serverId, hasUpkeep ? machineId : null,
         machine => machine?.access?.sessionStart === 'scoped');
@@ -93,7 +145,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
     }, [changeSetup, readAddress]);
     const software = useBotTemplateSoftwareSetup({ needs: content?.needs.software ?? NO_SOFTWARE_NEEDS,
         value: setup.software, onChange: changeSoftware, machineId, machineOnline: computer.state === 'ready',
-        serverId: serverId ?? null, execution });
+        serverId: serverId ?? null, execution, followCatalogChanges: true });
     useBotTemplateDraftCommands({
         kind: 'setup',
         enabled: Boolean(address && preview && !failed),
@@ -130,6 +182,7 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             const fact = software.facts[index];
             const selection = setup.software.find(item => item.key === need.key)?.selection;
             const recipe = software.recipeFor(need);
+            const missingRecipe = software.missingRecipeFor(need);
             const defaults = recipeInputs(recipe);
             const defaultsValid = software.isSelectionValid(need.key, { action: 'install', inputs: defaults });
             const install = selection?.action === 'install' ? selection : undefined;
@@ -139,10 +192,13 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             const editor = recipe && !foundWithDefaults ? recipeInputEditor(recipe, install ? install.inputs : defaults) : null;
             return {
                 key: `software:${need.key}`, needKey: need.key, kind: 'software', name: need.name, purpose: need.purpose, requirement: need.requirement,
-                state: selectedValid || (need.requirement === 'optional' && foundWithDefaults) ? 'ready'
+                state: missingRecipe ? 'missing'
+                    : software.catalogPending && need.requirement === 'required' ? 'checking'
+                    : selectedValid || (need.requirement === 'optional' && foundWithDefaults) ? 'ready'
                     : fact?.status === 'found' && editor ? 'needsInput'
                     : fact?.status === 'found' && (software.catalogPending || foundWithDefaults) ? 'checking'
                     : fact?.status === 'missing' ? 'missing' : 'unknown',
+                ...(missingRecipe ? { missingRecipe } : {}),
                 canRepair: Boolean(recipe) && execution.ready && computer.state === 'ready',
                 ...(editor ? { inputs: { hints: editor.hints, value: editor.value, isComplete: value => {
                     const inputs = parseRecipeInputEdit(value, install?.inputs);
@@ -203,7 +259,8 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             setSendHeld(true);
         });
     };
-    const execute = (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true): SessionSpawnNewActionExecutor => async (creation, context) => {
+    const execute = (leaveRequiredNeedsOpen?: true, personWillSendFirstInput?: true,
+        preparedFirstInput?: SessionSpawnNewInitialInputV1): SessionSpawnNewActionExecutor => async (creation, context) => {
         if (!address || !preview || !execution.binding || !execution.isCurrent()
             || execution.binding.scope.accountId !== context.expectedAccountId) {
             return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed', effectAttempted: false };
@@ -213,10 +270,18 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         const saved = savedSetup.current?.key === key ? savedSetup.current.value : undefined;
         const overrideInstructions = instructions !== undefined && (saved !== undefined
             || instructions !== readRoleInlineInstructionsV1(preview.release.content.startsAs.role.instructions));
-        const result = await execution.execute(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, {
+        const { initialInput: _privateFirstInput, ...creationWithoutMessage } = creation;
+        // Storage conversion advances the header without changing the released body.
+        const revision = address.revision && preview.revision
+            && preview.release.version === address.version
+            && sameStrictJsonValue(preview.source, address.source)
+            && preview.revision.bodyVersion === address.revision.bodyVersion
+            && preview.revision.headerVersion > address.revision.headerVersion
+            ? preview.revision : address.revision;
+        const actionInput = {
             source: address.source, expectedVersion: address.version,
-            ...(address.revision ? { expectedRevision: address.revision } : {}),
-            creation: projectSessionSpawnNewActionAuthoringInputV2(creation),
+            ...(revision ? { expectedRevision: revision } : {}),
+            creation: projectSessionSpawnNewActionAuthoringInputV2(preparedFirstInput ? creationWithoutMessage : creation),
             ...(personWillSendFirstInput ? { personWillSendFirstInput } : {}),
             ...(leaveRequiredNeedsOpen ? { leaveRequiredNeedsOpen } : {}),
             ...(overrideInstructions ? { instructions } : {}),
@@ -224,7 +289,14 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
             ...(saved ? { savedSetup: saved } : {}),
             ...(creation.title ? { name: creation.title } : {}),
             ...(creation.identity?.botFace ? { face: creation.identity.botFace } : {}),
-        }, { confirmed: true, actionRequestId: context.actionRequestId, signal: context.signal });
+        };
+        const operation = { confirmed: true, actionRequestId: context.actionRequestId ?? undefined, signal: context.signal } satisfies UiActionOperation;
+        const result = preparedFirstInput
+            ? await execution.executeForCaller(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, actionInput, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                botTemplatePreparedFirstInput: preparedFirstInput,
+            }, operation)
+            : await execution.execute(BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, actionInput, operation);
         if (!result.ok) {
             const partial = BotTemplateStartRefusalDetailsV1Schema.safeParse(result.details);
             if (partial.success) {
@@ -285,7 +357,9 @@ export function useBotTemplateDraft({ address: openedAddress, draftId, scope, se
         },
     } : undefined;
     return {
-        model, requestSend,
+        model, requestSend, refreshRelease: reload,
+        startsWhenOn: preparedTargetDecision === true,
+        readOfflinePreparation: offlineTarget !== null && preparedTargetDecision !== false ? readOfflinePreparation : undefined,
         requiredSoftware: content?.needs.software.filter(need => need.requirement === 'required'),
         execute: address ? execute : undefined,
         instructions,

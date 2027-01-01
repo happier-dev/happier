@@ -1,19 +1,29 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { applyTeamGroupContributionInTx, type TeamGroupContribution } from '@/app/teams/groups/groupContributions';
 import { archiveTeamGroupForActorInTx } from '@/app/teams/groups/groupService';
 import { inTx } from '@/storage/inTx';
 import { archiveTeamInTx, restoreTeamInTx } from '@/app/teams/lifecycle';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { Client } from 'pg';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
+import { BrokerMachineCredentialSuccessV1Schema, createBrokerMachineCredentialSealContextV1 } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema, readBrokerEntryHeaderV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerPermissionEnrollmentSuccessV1Schema, createBrokerPersonPressSigningInputV1, HOME_BROKER_PERMISSIONS_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import {
+    createPluginInstallationManifestPublisherSigningInputV1,
+    stringifyPluginInstallationManifestCanonicalJsonV1,
+} from '@happier-dev/protocol/plugins/installations/manifests';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -65,13 +75,20 @@ vi.mock('@react-native-async-storage/async-storage', () => {
 });
 
 const { prepareInstalledBrokerPermission } = appPermission;
-import { createBrokerTestDatabase } from './privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from './privateBroker.testFixture';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
+import { connectPrivateBrokerStore } from './privateBrokerStore';
 
 const encode = (value: Uint8Array) => encodeBase64(value, 'base64url');
 
-it('refuses another key for an enrolled Team member without the predecessor, and accepts an explicit replacement', async () => {
+it('enrolls only an installation certified by the entry owner', () => exercisePermissions(true));
+it('refuses another key for an enrolled Team member without the predecessor, and accepts an explicit replacement',
+    () => exercisePermissions(false));
+it('still compares a member key with the one the sharer allowed before their own signing key changed',
+    () => exercisePermissions(false, true));
+
+async function exercisePermissions(machine: boolean, sharerChangesKey = false) {
     const brokerOrigin = 'https://broker.example.test';
     const submitToken = encode(randomBytes(32));
     const home = await createLightSqliteHarness({
@@ -119,7 +136,15 @@ it('refuses another key for an enrolled Team member without the predecessor, and
             const keyId = 'team-wrapping-key';
             const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
             const wrappingKey = { keyId, publicKey: encode(publicKey) };
-            const fetchProvider = vi.fn<typeof fetch>(async () => Response.json({ id: 'private-provider-result' }));
+            const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
+                if (machine) {
+                    expect(new URL(String(url)).pathname).toBe('/oauth/token');
+                    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : String(init?.body);
+                    expect(new URLSearchParams(body).get('refresh_token') === 'broker-refresh-fixture').toBe(true);
+                    return Response.json({ access_token: 'broker-renewed-access', refresh_token: 'broker-renewed-refresh', expires_in: 3600 });
+                }
+                return Response.json({ id: 'private-provider-result' });
+            });
             const requesters: object[] = [];
             const broker = await createPrivateDeploymentBroker({
                 databaseUrl: storage.url, resolveProviderAddresses: async () => ['93.184.216.34'], key: { keyId, publicKey, privateKey }, brokerId, proofLifetimeMs: 55_000,
@@ -217,8 +242,185 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                         .toEqual({ ok: true, ...candidate.ref });
                 };
 
+                if (machine) {
+                    const installation = installationKeyPairFixture(randomBytes(32));
+                    const installationMlDsa65Pk = encode(installation.publicKey);
+                    const recipient = await createXWingDraft11Recipient(randomBytes(32));
+                    const installationXWingPk = encode(recipient.publicKey);
+                    async function certifyInstallation(account: typeof sharer, accountId: string) {
+                        const binding = await signMachineInstallationBindingV1({
+                            payload: { v: 1, homeId, accountId, machineId: randomUUID(), installationId: randomUUID(),
+                                installationMlDsa65Pk, installationXWingPk },
+                            accountMlDsa65Pk: account.publicKey, recoverySecret: account.secret, randomBytes,
+                        });
+                        if (!binding) throw new Error('Expected the Account to certify the machine');
+                        return binding;
+                    }
+                    async function prepareMachinePermission(binding: Awaited<ReturnType<typeof certifyInstallation>>, entry = selected) {
+                        const input = {
+                            brokerId, wrappingKey, entries: [entry],
+                            subject: { kind: 'machine', binding },
+                        } as const;
+                        const permission = await prepareInstalledBrokerPermission(authority, input);
+                        expect(Boolean(permission), 'the installed Account can prepare an exact machine permission').toBe(true);
+                        return permission!;
+                    }
+                    const installed = await prepareMachinePermission(await certifyInstallation(sharer, sharer.id));
+                    await expectEnrolled(installed);
+                    const forgedMachine = await prepareMachinePermission(await certifyInstallation(intruder, sharer.id));
+                    const other = await prepareMachinePermission(await certifyInstallation(sharer, sharer.id));
+                    const enrollBatch = (...candidates: ReadonlyArray<typeof installed>) => post(
+                        HOME_BROKER_PERMISSIONS_PATH_V1, { machinePermissions: candidates.map(candidate => candidate.enrollment) },
+                    );
+                    const mixed = await enrollBatch(other, forgedMachine);
+                    expect(mixed.statusCode).toBe(403);
+                    expect(mixed.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    await expectEnrolled(other);
+
+                    const further = await Promise.all(Array.from({ length: 22 }, async () =>
+                        prepareMachinePermission(await certifyInstallation(sharer, sharer.id))));
+                    const small = further.slice(0, 2);
+                    const batch = further.slice(2);
+                    const queries = vi.spyOn(Client.prototype, 'query');
+                    let first: Awaited<ReturnType<typeof enrollBatch>>;
+                    try {
+                        expect((await enrollBatch(...small)).statusCode).toBe(201);
+                        const smallQueryCount = queries.mock.calls.length;
+                        expect(smallQueryCount).toBeGreaterThan(0);
+                        queries.mockClear();
+                        first = await enrollBatch(...batch);
+                        expect(queries.mock.calls).toHaveLength(smallQueryCount);
+                    } finally {
+                        queries.mockRestore();
+                    }
+                    expect(first.statusCode).toBe(201);
+                    const accepted = { ok: true, permissions: batch.map(candidate => candidate.ref) };
+                    expect(first.json()).toEqual(accepted);
+                    const replay = await enrollBatch(...batch);
+                    expect(replay.statusCode).toBe(200);
+                    expect(replay.json()).toEqual(accepted);
+
+                    const refusedMachine = await admit(forgedMachine);
+                    expect(refusedMachine.statusCode).toBe(403);
+                    expect(refusedMachine.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+
+                    const codex = await prepareInstalledBrokerEntry(authority, {
+                        brokerId, wrappingKey,
+                        entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'oauth', destination: null, settings: {},
+                            ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'codex-fixture' },
+                        },
+                        secret: {
+                            credentialValues: {
+                                accessToken: 'broker-access-fixture', refreshToken: 'broker-refresh-fixture',
+                                expiresAtMs: '1', idToken: 'broker-identity-fixture',
+                            },
+                            configurationValues: {},
+                        },
+                    });
+                    if (!codex?.enrollment.sealedSecret || 'owner' in codex.enrollment.entry) throw new Error('Expected an Account entry');
+                    // Seed the already connected entry whose OAuth vendor sign-in is outside this delivery journey.
+                    const store = await connectPrivateBrokerStore(storage.url);
+                    try {
+                        expect(await store.enrollEntry(readBrokerEntryHeaderV1(codex.enrollment.entry), codex.enrollment.sealedSecret, codex.entryDigest)).toBe(true);
+                    } finally {
+                        await store.close();
+                    }
+                    const binding = await certifyInstallation(sharer, sharer.id);
+                    const permission = await prepareMachinePermission(binding, codex);
+                    await expectEnrolled(permission);
+                    const delivery = {
+                        v: 1 as const, brokerId, homeId, accountId: sharer.id, entryDigest: codex.entryDigest,
+                        permission: permission.ref, operationId: randomUUID(),
+                    };
+                    const job = (body: typeof delivery, secretKey = installation.secretKey, issuedAt = Date.now()) => {
+                        const proof = {
+                            v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
+                            machineId: binding.machineId, installationId: binding.installationId,
+                            issuedAt, nonce: randomUUID(), method: 'POST' as const, path: HOME_BROKER_JOBS_PATH_V1,
+                            bodySha256Base64Url: createHash('sha256')
+                                .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url'),
+                        };
+                        const signatureBase64Url = encode(signMachineInstallationMessage(
+                            createPluginInstallationManifestPublisherSigningInputV1({ proof }), secretKey,
+                        ));
+                        const publisher = encode(Buffer.from(JSON.stringify({ proof: { ...proof, signatureBase64Url } })));
+                        return { delivery: body, publisher };
+                    };
+                    const signedJob = job(delivery);
+                    const delivered = await post(HOME_BROKER_JOBS_PATH_V1, signedJob);
+                    expect(delivered.statusCode, delivered.body).toBe(200);
+                    const { result } = BrokerMachineCredentialSuccessV1Schema.parse(delivered.json());
+                    expect(delivered.body.includes('broker-renewed-access')).toBe(false);
+                    const opened = await openXWingBoxV1WithPortableKem({
+                        envelope: Buffer.from(result.sealedCredential, 'base64url'), recipient, purpose: 'team-credential',
+                        context: createBrokerMachineCredentialSealContextV1(delivery, binding.installationId),
+                    });
+                    const grant = JSON.parse(new TextDecoder().decode(opened ?? undefined));
+                    expect(grant.values.accessToken === 'broker-renewed-access').toBe(true);
+                    expect(Object.hasOwn(grant.values, 'refreshToken')).toBe(false);
+                    expect((await post(HOME_BROKER_JOBS_PATH_V1, signedJob)).json()).toEqual(delivered.json());
+                    const refused = await post(HOME_BROKER_JOBS_PATH_V1,
+                        job({ ...delivery, operationId: randomUUID() }, installationKeyPairFixture(randomBytes(32)).secretKey));
+                    expect(refused.statusCode, refused.body).toBe(403);
+                    expect(refused.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
+                    const wrongEntry = await post(HOME_BROKER_JOBS_PATH_V1,
+                        job({ ...delivery, operationId: randomUUID(), entryDigest: selected.entryDigest }));
+                    expect(wrongEntry.statusCode, wrongEntry.body).toBe(403);
+                    expect(wrongEntry.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
+                    const otherToken = await createAccountTokenForTests(intruder.id, { kind: 'account', authority: 'present_user' });
+                    const wrongAccount = await post(HOME_BROKER_JOBS_PATH_V1, job(delivery), otherToken);
+                    expect(wrongAccount.statusCode).toBe(403);
+                    expect(wrongAccount.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    for (const offset of [-120_000, 45_000]) {
+                        const inHomeWindow = await post(HOME_BROKER_JOBS_PATH_V1,
+                            job({ ...delivery, operationId: randomUUID() }, installation.secretKey, Date.now() + offset));
+                        expect.soft(inHomeWindow.statusCode, inHomeWindow.body).toBe(200);
+                    }
+                    const expired = await post(HOME_BROKER_JOBS_PATH_V1,
+                        job({ ...delivery, operationId: randomUUID() }, installation.secretKey, Date.now() - 301_000));
+                    expect(expired.statusCode).toBe(403);
+                    expect(expired.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
+                    expect(fetchProvider).toHaveBeenCalledTimes(1);
+                    return;
+                }
+
                 const original = await signForMember(member.id, member.publicKey);
                 await expectEnrolled(original);
+                if (sharerChangesKey) {
+                    const nextSecret = randomBytes(32);
+                    const nextAuthority = { ...authority, credentials: { token, secret: encode(nextSecret) } };
+                    const change = await signBrokerSignerChange({
+                        brokerId, homeId, accountId: sharer.id, signingPublicKey: sharer.publicKey,
+                        nextSigningPublicKey: encode(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(nextSecret))), issuedAt: Date.now(),
+                    }, async bytes => encode(await signAccountMlDsa65(bytes, deriveAccountSigningSeedV2(sharer.secret), randomBytes)));
+                    const changed = await broker.app.inject({ method: 'POST', url: BROKER_ENTRIES_PATH_V1,
+                        headers: { authorization: `Bearer ${submitToken}` }, payload: change });
+                    expect.soft(changed.statusCode, `The service accepts the change: ${changed.body}`).toBe(200);
+
+                    const later = await prepareInstalledBrokerEntry(nextAuthority, {
+                        brokerId, wrappingKey,
+                        entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token', destination: null, settings: {},
+                            ref: { ...account, accountId: 'connected-after-change' },
+                        },
+                        secret: { credentialValues: { apiKey: 'fixture-key-after-change' }, configurationValues: {} },
+                    });
+                    if (!later) throw new Error('Expected the sharer to sign with the next key');
+                    const connected = await post(HOME_BROKER_ENTRIES_PATH_V1, later.enrollment);
+                    expect(connected.statusCode, connected.body).toBe(201);
+                    const swapped = await prepareInstalledBrokerPermission(nextAuthority, {
+                        brokerId, wrappingKey, entries: [later],
+                        subject: { kind: 'person', teamId: team.id, resourceId, accountId: member.id, signingPublicKey: intruder.publicKey },
+                    });
+                    if (!swapped) throw new Error('Expected the App to sign the permission');
+                    const refused = await admit(swapped);
+                    expect.soft(refused.statusCode, `Another member key needs the earlier permission: ${refused.body}`).toBe(403);
+                    expect.soft(refused.json()).toMatchObject({
+                        errorCode: 'broker_signer_unavailable', details: { previousPermission: original.ref },
+                    });
+                    return;
+                }
                 const substitute = await signForMember(member.id, intruder.publicKey);
                 const unapproved = await admit(substitute);
                 expect(unapproved.statusCode, unapproved.body).toBe(403);
@@ -1007,6 +1209,19 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     const memberKey = plainEntry.signedEntry.entry.ownerSigningPublicKey;
                     expect(first.recipient).toMatchObject({ recipientMode: 'plain', signingPublicKey: memberKey, previous: null });
 
+                    const deviceKey = await plainInstalledBrokerSignerKey(homeId, plain.id);
+                    const firstDevice = deviceValues.get(deviceKey);
+                    if (!firstDevice) throw new Error('Expected local signer custody on the first device');
+                    deviceValues.delete(deviceKey);
+                    expect(await plainApp.readPermission(mixedTarget)).toBeNull();
+                    expect(appRequests.filter(path => path === '/v1/account/broker-signing-key')).toHaveLength(1);
+                    await expect(plainApp.readPermission(mixedTarget, { publishOnInitialUse: true })).rejects.toMatchObject({
+                        errorCode: 'plain_broker_signer_on_another_device', details: { recoveryAction: 'use_this_device' },
+                    });
+                    expect(appRequests.filter(path => path === '/v1/account/broker-signing-key')).toHaveLength(2);
+                    expect((await readPlainRecipient()).recipient).toMatchObject({ signingPublicKey: memberKey, previous: null });
+                    deviceValues.set(deviceKey, firstDevice);
+
                     const signMixed = async (signingPublicKey: string, replaces?: PermissionInput['replaces']) => {
                         const signed = await prepareInstalledBrokerPermission(administratorAuthority, {
                             brokerId, wrappingKey, entries: [takeover], replaces,
@@ -1055,12 +1270,10 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     };
                     await useMixed('Use an encrypted shared credential');
 
-                    const deviceKey = await plainInstalledBrokerSignerKey(homeId, plain.id);
-                    const firstDevice = deviceValues.get(deviceKey);
-                    if (!firstDevice) throw new Error('Expected local signer custody on the first device');
                     deviceValues.delete(deviceKey);
                     expect(await publish()).toBe('plain_broker_signer_changed');
-                    expect(await publish(memberKey)).toBe('published');
+                    expect(await publishInstalledPlainBrokerSigner(plainAppTransport, plainAuthority, { kind: 'read_current_on_confirmation' }))
+                        .toBe('published');
                     const replacementDevice = deviceValues.get(deviceKey);
                     if (!replacementDevice) throw new Error('Expected local signer custody on the replacement device');
                     const changed = await readPlainRecipient();
@@ -1069,7 +1282,9 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     expect(changedKey).not.toBe(memberKey);
                     const stillPinned = await readMixed();
                     expect(stillPinned.stored.permission.subject).toMatchObject({ signingPublicKey: memberKey });
-                    expect(await prepareMixed(stillPinned, 'Use from the replacement device before Share again')).toBeNull();
+                    await expect(prepareMixed(stillPinned, 'Use from the replacement device before Share again')).rejects.toMatchObject({
+                        errorCode: 'plain_broker_signer_on_another_device', details: { recoveryAction: 'use_this_device' },
+                    });
                     const withoutPredecessor = await enrollMixed(await signMixed(changedKey));
                     expect(withoutPredecessor.statusCode, withoutPredecessor.body).toBe(403);
                     expect(withoutPredecessor.json()).toMatchObject({
@@ -1087,6 +1302,30 @@ it('refuses another key for an enrolled Team member without the predecessor, and
                     expect(accepted.statusCode, accepted.body).toBe(201);
                     await storeMixed(explicitReplacement, changed);
                     await useMixed('Use from the replacement device after Share again');
+
+                    const replacement = await prepareInstalledBrokerEntry(administratorAuthority, {
+                        brokerId, wrappingKey, entry: {
+                            entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'token',
+                            destination: null, settings: {}, ref: account, replaces: takeover.entryDigest,
+                        },
+                        secret: { credentialValues: { apiKey: 'replacement-administrator-key' }, configurationValues: {} },
+                    });
+                    if (!replacement) throw new Error('Expected the App to sign the replacement credential');
+                    const replaced = await post(HOME_BROKER_ENTRIES_PATH_V1, replacement.enrollment, administratorToken);
+                    expect(replaced.statusCode, replaced.body).toBe(201);
+                    expect(await mutateQualifiedConnectedServiceCredential({
+                        accountId: intruder.id, ref: account, authenticationModeId: 'token',
+                        expectedCredentialRevision: encryptedIdentity.credentialRevision, expectedConfigurationRevision: null,
+                        content: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                            kind: 'connected_service_credential', material: { type: 'legacy', secret: intruder.secret },
+                            payload: { entryDigest: replacement.entryDigest }, randomBytes,
+                        }) },
+                        metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' }, directExportContract: null,
+                    })).toMatchObject({ status: 'written' });
+                    expect((await readMixed()).stored.permission.permissionId).toBe(explicitReplacement.ref.permissionId);
+                    await expect(useMixed('The Plain member presses Use after the owner replaces the value'))
+                        .rejects.toMatchObject({ errorCode: 'broker_credential_withdrawn' });
                 } finally {
                     press.close();
                 }
@@ -1101,4 +1340,4 @@ it('refuses another key for an enrolled Team member without the predecessor, and
     } finally {
         await home.close();
     }
-});
+}

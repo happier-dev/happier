@@ -192,8 +192,8 @@ export type UsageSessionMessageProjection = Readonly<{
 }>;
 /** Content-free facts retained after opened transcript bodies have been released. */
 export type UsageSessionMessageEvidence = Pick<UsageHowYouWorkDetailInput, 'acceptedInputs' | 'phaseEvents' | 'coach' | 'collaboration'>;
-const storedEventSchema = createStoredReadSchema(TranscriptRawAgentEventV1Schema);
-const confirmationReadSchema = createStoredReadSchema(SessionActionConfirmationsV1Schema);
+const storedEventSchema = lazyZodSchema(() => createStoredReadSchema(TranscriptRawAgentEventV1Schema));
+const confirmationReadSchema = lazyZodSchema(() => createStoredReadSchema(SessionActionConfirmationsV1Schema));
 const timingMetadataReadSchema = lazyZodSchema(() => createStoredReadSchema(z.strictObject({
     forkV1: SessionOwnerCompatibilityViewV1Schema.shape.forkV1,
     replaySeedV1: SessionOwnerCompatibilityViewV1Schema.shape.replaySeedV1,

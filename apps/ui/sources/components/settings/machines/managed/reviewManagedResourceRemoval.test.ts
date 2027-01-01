@@ -132,10 +132,10 @@ describe('reviewManagedResourceRemoval', () => {
     const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     const home = await upsertAndActivateServer({ serverUrl: 'https://home.example.test' });
     await setServerProfileIdentityForUrl('https://home.example.test', 'srv_home');
-    const controllerMachine = createMachineFixture({ id: 'nldw3' });
-    storage.setState({ machineListByServerId: { [home.id]: [{ ...controllerMachine, metadata: { ...controllerMachine.metadata!, displayName: 'NLDW3' } }] } });
+    const controllerMachine = createMachineFixture({ id: 'node3' });
+    storage.setState({ machineListByServerId: { [home.id]: [{ ...controllerMachine, metadata: { ...controllerMachine.metadata!, displayName: 'NODE3' } }] } });
     const bound = (managedId: string, server: string): ManagedResourceDependencyV1 => ({ managedId, homeId: 'srv_home', custodianAccountId: 'acct_c',
-      intentRevision: 2, controller: { machineId: 'nldw3', installationId: 'inst' }, provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' },
+      intentRevision: 2, controller: { machineId: 'node3', installationId: 'inst' }, provider: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' },
       allocation: 'bound', resource: { contributionRef: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, schemaVersion: 1, value: { serverId: server } },
       recovery: { reference: managedId, reason: 'cleanup_unconfirmed', consoleUrl: `https://console.hetzner.cloud/servers/${server}` },
       cleanup: { disposition: 'unavailable', reason: 'provider_unavailable' } } as ManagedResourceDependencyV1);
@@ -144,7 +144,7 @@ describe('reviewManagedResourceRemoval', () => {
     const paragraphs = confirm.mock.calls[0]![2]!.messageParagraphs!;
     const text = paragraphs.map(paragraph => paragraph.text).join('\n');
     for (const fact of ['managed-a', 'managed-b', 'serverId: 1001', 'serverId: 1002', t('managedMachines.detail.happierTag')]) expect(text).toContain(fact);
-    expect(text).toContain('NLDW3');
+    expect(text).toContain('NODE3');
     expect(text).not.toContain('{');
     const links = paragraphs.flatMap(paragraph => paragraph.link ? [paragraph.link] : []);
     expect(links).toHaveLength(2);

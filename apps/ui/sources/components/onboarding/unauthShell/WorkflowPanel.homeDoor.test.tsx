@@ -35,3 +35,15 @@ it('draws the Home door in the corner as its address alone, opening the Home cho
   await screen.pressByTestIdAsync('welcome-self-hosting');
   expect(onPress).toHaveBeenCalledTimes(1);
 });
+
+it('scrolls the wordmark and the Home door with the page, so neither stands over it in a low window', async () => {
+  const screen = await renderScreen(
+    <WorkflowPanel variant="desktop" isWelcomeStep transitionKey="welcome">
+      <HomeDoor door={{ testID: 'welcome-self-hosting', label: 'home.example.test' }} />
+    </WorkflowPanel>,
+  );
+  const page = screen.findByTestId('unauth-shell-workflow-scroll');
+  for (const part of ['welcome-mobile-wordmark', 'unauth-shell-corner']) {
+    expect(page?.findAll((node) => node.props.testID === part).length).toBeGreaterThan(0);
+  }
+});

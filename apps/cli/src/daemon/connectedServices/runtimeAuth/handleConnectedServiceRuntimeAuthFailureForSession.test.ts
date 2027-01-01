@@ -1471,7 +1471,11 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         expect(refreshConnectedServiceCredentialForRuntimeAuthFailure).not.toHaveBeenCalled();
         expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     });
-    it.each([null, 7])('refreshes the active profile without inventing an issued generation from registration %s', async generation => {
+    it.each([
+        { generation: null, targetPresent: true },
+        { generation: 7, targetPresent: true },
+        { generation: 7, targetPresent: false },
+    ])('settles credential recovery at generation $generation with target present: $targetPresent', async ({ generation, targetPresent }) => {
         const switchAfterClassifiedFailure = vi.fn(async () => ({
             status: 'no_eligible_member' as const,
             generation: 1,
@@ -1492,6 +1496,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             status: 'refreshed' as const,
             credential: null,
             diagnostic: refreshDiagnostic,
+            ...(!targetPresent ? { runtimeAuthDisposition: 'target_not_registered' as const } : {}),
         }));
         const continueAfterRuntimeAuthSwitch = vi.fn(async (_input: { serviceIds: ReadonlySet<string> }) => {});
         const trackedSession = {
@@ -1537,6 +1542,13 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             },
         };
 
+        if (!targetPresent) {
+            await expect(handleConnectedServiceRuntimeAuthFailureForSession(input)).resolves.toEqual({ status: 'session_not_found' });
+            expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
+            expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
+            return;
+        }
+
         await expect(handleConnectedServiceRuntimeAuthFailureForSession(input)).resolves.toEqual({
             status: 'credential_refreshed',
             serviceId: 'happier.agent.claude/claude-subscription',
@@ -1554,7 +1566,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             serviceId: 'happier.agent.claude/claude-subscription',
             profileId: 'primary',
             sessionId: 'sess_claude_group',
-            refusedCredential: { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', accessTokenFingerprint: null },
+            refusedCredential: { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', accessTokenFingerprint: null, poolGroupId: 'claude' },
         });
         expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
         expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledWith(expect.objectContaining({

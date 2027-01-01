@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { automationSubjectKeyV1, automationSubjectSharedKeyV1,
   type AutomationSubjectV1, type AutomationSubjectContextV1 } from '../../automations/automationSubjectV1.js';
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
@@ -10,7 +11,7 @@ import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Sch
 import type { AutomationActionOccurrenceEvidenceV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { ActionAutomationTriggerReferenceV1Schema, ActionAutomationConsentReferenceV1Schema,
   ActionAutomationIndexV1Schema, ActionAutomationIndexChangeV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1,
-  type ActionAutomationIndexSelectionV1 } from '../../automations/automationActionTriggerV1.js';
+  type ActionAutomationIndexSelectionV1, type OpenedActionTriggerV1 } from '../../automations/automationActionTriggerV1.js';
 import type { ChangeEntry } from '../../changes/index.js';
 import { artifactKindsMayIncludeKindV1, isAutomationDefinitionChangeV1, readArtifactKindsChangeHintV1 } from '../../changes/index.js';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
@@ -23,6 +24,12 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import { isSharedRequesterActionV1, readActionWorkflowOriginRunIdV1 } from '../actionRequestAttributionV1.js';
 import type { FeaturesResponse } from '../../features/payload/featuresResponseSchema.js';
 import { readServerEnabledBit } from '../../features/serverEnabledBit.js';
+
+import { matchesOpenedActionAutomationTriggerV1 } from './actionAutomationPrivateMatching.js';
+
+const indexReader = answerReader(ActionAutomationIndexV1Schema);
+const indexChangeReader = answerReader(ActionAutomationIndexChangeV1Schema);
+const admitResultReader = answerReader(AutomationActionAdmitResultV1Schema);
 
 export { ActionAutomationTriggerReferenceV1Schema } from '../../automations/automationActionTriggerV1.js';
 export { ActionAutomationIndexV1Schema, ActionAutomationIndexChangeV1Schema,
@@ -47,12 +54,17 @@ export type ActionAutomationIndexChangeV1 = Readonly<{
 
 /** Both hosts consume the structural tuple carried by the existing Automation update. */
 export function readActionAutomationIndexUpdateV1(body: unknown): ActionAutomationIndexChangeV1 | undefined {
+  return decodeActionAutomationIndexUpdate(body) ?? undefined;
+}
+
+function decodeActionAutomationIndexUpdate(body: unknown): ActionAutomationIndexChangeV1 | null | undefined {
   const record = readRecord(body);
   if (record.t === 'automation-delete' && typeof record.automationId === 'string') {
     return { automationId: record.automationId, rows: [] };
   }
-  const parsed = ActionAutomationIndexChangeV1Schema.safeParse(record.actionIndex);
-  return parsed.success ? parsed.data : undefined;
+  if (record.t !== 'automation-upsert' || record.actionIndex === undefined) return undefined;
+  const parsed = indexChangeReader.safeParse(record.actionIndex);
+  return parsed.success ? parsed.data : null;
 }
 export type ActionAutomationSelectedTriggerV1 = ActionAutomationTriggerReferenceV1 & Readonly<{
   consent?: Readonly<{ status: 'current' | 'missing' | 'stale'; row?: ActionAutomationTriggerReferenceV1;
@@ -84,6 +96,15 @@ export function actionAutomationAdmissionUnavailableV1(reason: 'owner_unavailabl
       httpStatus: null, nativeErrorReason: `action_automation_${reason}` } };
 }
 
+export function automaticCheckStartRefusalV1(
+  rule: Readonly<{ automationId: string; triggerId: string; name?: string }>,
+  reason = 'start_unavailable',
+): ActionExecuteFailure {
+  const { automationId, triggerId, name } = rule;
+  return { ...actionAutomationAdmissionUnavailableV1('selection_unavailable'),
+    details: { kind: 'automatic_check_start_refusal', automationId, triggerId, reason, ...(name === undefined ? {} : { name }) } };
+}
+
 /** A missing private owner is visible; a structural tuple never proves an empty filter. */
 export function unavailableActionAutomationMatchingV1(reason: string): ActionAutomationPrivateMatchingV1 {
   return async (_evidence, selected) => ({ matched: [], notices: selected.map(row => ({ code: 'action_automation_skipped',
@@ -94,7 +115,7 @@ export async function matchActionAutomationTriggersV1(selection: ActionAutomatio
   return (selection.privateMatching ?? unavailableActionAutomationMatchingV1('content_unavailable'))(evidence, selected);
 }
 function projectBeforeActionEvidenceV1(
-  actionId: string, requestId: string, context: ActionExecutorContext, selection: ActionAutomationSelectionV1,
+  actionId: string, requestId: string, context: ActionExecutorContext, selection: Pick<ActionAutomationSelectionV1, 'subjects'>,
 ): AutomationActionOccurrenceEvidenceV1 {
   const machineId = readActionAutomationExecutionMachineV1(context);
   const originRunId = readActionWorkflowOriginRunIdV1(context);
@@ -188,6 +209,8 @@ export type ActionAutomationPortV1 = Readonly<{
   capability?: 'notEvaluated';
   prepareMatching?: ActionAutomationPrepareMatchingV1;
   select(args: ActionAutomationSelectArgsV1): Promise<ActionAutomationSelectionV1>;
+  /** Pre-warm the structural Action Automation index off the Action critical path. */
+  warm?: (signal?: AbortSignal) => Promise<void>;
   hasAfterActions?: (actionIds: readonly string[]) => Promise<boolean>;
   /** Whether an enabled Before trigger that reaches this Account names one of these Actions. */
   hasBeforeActions?: (actionIds: readonly string[]) => Promise<boolean>;
@@ -247,7 +270,7 @@ function projectActionAutomationSubjectsWithKeysV1(args: ActionAutomationSelectA
     && (!sessionTargets || (sessionTargets.length === 1 && sessionTargets[0]?.sessionId === externalTarget.sessionId))) subjects.push({ role: 'context', subject: {
     kind: 'machine', serverId, machineId: sessionMachineId,
   } });
-  if (serverId && args.approvalScope && args.approvalScope.kind !== 'artifact') {
+  if (serverId && (args.approvalScope?.kind === 'machine' || args.approvalScope?.kind === 'environment')) {
     const scope = args.approvalScope;
     subjects.push({ role: 'operand', subject: scope.kind === 'machine'
       ? { kind: 'machine', serverId, machineId: scope.machineId }
@@ -270,6 +293,26 @@ function projectActionAutomationSubjectsWithKeysV1(args: ActionAutomationSelectA
     subjects: Object.freeze([...unique.values()]),
     matchableLocalSubjects: [...matchableByKey.values()],
   };
+}
+
+/** An enrolled Workflow step consumes the rules its requester admitted with this Run. */
+export async function matchCarriedBeforeActionRulesV1(args: ActionAutomationSelectArgsV1,
+  rules: readonly OpenedActionTriggerV1[]) {
+  const additionalSubjects = await args.loadSubjectFacts?.();
+  (args.signal ?? args.context.signal)?.throwIfAborted();
+  const { subjects, matchableLocalSubjects } = projectActionAutomationSubjectsWithKeysV1({
+    ...args, subjects: [...(args.subjects ?? []), ...(additionalSubjects ?? [])],
+  });
+  const evidence = projectBeforeActionEvidenceV1(args.actionId, args.context.actionRequestId ?? '', args.context, { subjects });
+  const cause = args.context.workflowAutomationCause;
+  const producingBeforeTriggerId = cause?.kind === 'trigger' && cause.triggerKind === 'action' && cause.evidence.phase === 'before'
+    ? cause.triggerId : undefined;
+  const match = args.includeBefore === false ? undefined : rules.find(({ trigger, triggerId }) => {
+    const subject = trigger.subject;
+    return triggerId !== producingBeforeTriggerId && matchesOpenedActionAutomationTriggerV1(trigger, evidence)
+      && (!subject || matchableLocalSubjects.some(({ key }) => key === automationSubjectKeyV1(subject)));
+  });
+  return { subjects, match };
 }
 
 /** The Session binder, approval-scope owner and profile binding supply all identities. */
@@ -329,9 +372,10 @@ export function createActionAutomationPortV1(options: Readonly<{
   settle: ActionAutomationPortV1['settle'];
   start?: ActionAutomationPortV1['start'];
   allowConsent?: ActionAutomationPortV1['allowConsent'];
-}>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void;
+}>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void; applyUpdate(body: unknown): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
   retainConsent(row: ActionAutomationTriggerReferenceV1): void;
+  warm(signal?: AbortSignal): Promise<void>;
   readOwnActionTriggers(actionId: string, signal?: AbortSignal): Promise<ActionAutomationTriggerReferenceV1[]> }> {
   const buckets = new Map<string, ActionBucket>();
   const rowsByAutomation = new Map<string, readonly ActionAutomationIndexRowV1[]>();
@@ -340,7 +384,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   const changedWhileSeeding = new Set<string>();
   let loading: Promise<string | undefined> | undefined;
   let state: 'unloaded' | 'loading' | 'ready' | 'unavailable' = 'unloaded';
-  let failureReason = 'automation_index_unavailable';
+  let disposed = false;
   let featuresVerified = false;
   let fullRefreshPending = false;
   let pendingRefreshSelection: { automationIds: Set<string>; workflowDefinitionIds: Set<string> } | undefined;
@@ -480,7 +524,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   ) => {
     state = 'loading';
     try {
-      const seed = ActionAutomationIndexV1Schema.parse(await read());
+      const seed = indexReader.parse(await read());
       const grouped = new Map<string, ActionAutomationIndexRowV1[]>();
       for (const row of seed.rows) {
         const group = grouped.get(row.automationId) ?? [];
@@ -511,21 +555,23 @@ export function createActionAutomationPortV1(options: Readonly<{
       return undefined;
     } catch (error) {
       // Report only a typed boundary code. Exception text may contain private HTTP data.
-      failureReason = readActionErrorCodeV1(error) ?? 'automation_index_unavailable';
       state = 'unavailable';
-      return failureReason;
+      return readActionErrorCodeV1(error) ?? 'automation_index_unavailable';
     } finally { changedWhileSeeding.clear(); }
   };
-  const load = () => loading ??= readRows(async () => {
-    unsubscribe ??= options.subscribe?.(applyPushed, invalidate);
-    return await options.seed();
-  }, undefined, true);
+  const load = () => {
+    if (disposed) return Promise.resolve('action_account_scope_changed');
+    return loading ??= readRows(async () => {
+      if (disposed) throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
+      unsubscribe ??= options.subscribe?.(applyPushed, invalidate);
+      return await options.seed();
+    }, undefined, true);
+  };
   const resetIndex = () => {
     unsubscribe?.();
     unsubscribe = undefined;
     loading = undefined;
     state = 'unloaded';
-    failureReason = 'automation_index_unavailable';
     featuresVerified = false;
     fullRefreshPending = false;
     pendingRefreshSelection = undefined;
@@ -546,6 +592,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   const ensureLoaded = async (signal?: AbortSignal,
     progress?: ActionExecutorContext['operationProgress']): Promise<IndexAvailability> => {
     signal?.throwIfAborted();
+    if (disposed) return { status: 'unavailable', reason: 'action_account_scope_changed' };
     let checking = false;
     const showChecking = progress && (() => {
       if (checking) return;
@@ -555,11 +602,9 @@ export function createActionAutomationPortV1(options: Readonly<{
     });
     try {
       if (indexEnabled && !featuresVerified && !await indexEnabled(signal, showChecking)) return { status: 'disabled' };
-      // A new invocation can recover transport or Home availability and has its own credential.
-      // Callers already awaiting the failed read still receive that read's refusal.
-      if (state === 'unavailable' && (failureReason === 'database_connection_unavailable'
-        || failureReason === 'server_unreachable' || failureReason === 'action_account_scope_changed')) loading = undefined;
-      if (state === 'unavailable' && loading === undefined) resetIndex();
+      if (disposed) return { status: 'unavailable', reason: 'action_account_scope_changed' };
+      // Retry on a new invocation. Callers already awaiting the failed read still receive its refusal.
+      if (state === 'unavailable') resetIndex();
       if (state === 'ready') {
         if (fullRefreshPending) {
           fullRefreshPending = false;
@@ -577,7 +622,7 @@ export function createActionAutomationPortV1(options: Readonly<{
           resetIndex();
         }
       }
-      let refusal = state === 'unavailable' ? failureReason : undefined;
+      let refusal: string | undefined;
       if (state === 'unloaded' || state === 'loading') {
         showChecking?.();
         const pending = load();
@@ -613,6 +658,9 @@ export function createActionAutomationPortV1(options: Readonly<{
     },
     hasAfterActions: (actionIds: readonly string[]) => hasActions(actionIds, 'afterTotal'),
     hasBeforeActions: (actionIds: readonly string[]) => hasActions(actionIds, 'beforeSelectableTotal'),
+    async warm(signal?: AbortSignal) {
+      await ensureLoaded(signal);
+    },
     async select(args) {
       const signal = args.signal ?? args.context.signal;
       const availability = await ensureLoaded(signal, args.context.operationProgress);
@@ -720,6 +768,12 @@ export function createActionAutomationPortV1(options: Readonly<{
     ...(options.start ? { start: options.start } : {}),
     ...(options.allowConsent ? { allowConsent: options.allowConsent } : {}),
     apply: applyPushed,
+    applyUpdate(body) {
+      const change = decodeActionAutomationIndexUpdate(body);
+      if (change) applyPushed(change);
+      // A newer row may add a Before check. Stale rows cannot decide admission.
+      else if (change === null) invalidate();
+    },
     async refreshChanges(changes) {
       const refresh = options.refresh;
       if (!refresh || state === 'unloaded' || state === 'unavailable' || state === 'ready' && loading === undefined) return;
@@ -761,7 +815,13 @@ export function createActionAutomationPortV1(options: Readonly<{
       } else if (state === 'unavailable') loading = undefined;
     },
     invalidate,
-    dispose() { unsubscribe?.(); buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear(); },
+    dispose() {
+      disposed = true;
+      const stop = unsubscribe;
+      unsubscribe = undefined;
+      stop?.();
+      buckets.clear(); rowsByAutomation.clear(); automationsByWorkflowId.clear(); consents.clear();
+    },
   };
 }
 
@@ -791,7 +851,7 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
   allowConsent?: ActionAutomationAllowConsentV1;
 }>): ReturnType<typeof createActionAutomationPortV1> {
   const admitOccurrence: NonNullable<ActionAutomationPortV1['admitOccurrence']> = async (input, context) => (
-    AutomationActionAdmitResultV1Schema.parse(await options.request(AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1,
+    admitResultReader.parse(await options.request(AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1,
       { method: 'POST', body: AutomationActionAdmitRequestV1Schema.parse(input), signal: context.signal }))
   );
   const port = createActionAutomationPortV1({ accountId: options.accountId, readHomeFeatures: options.readHomeFeatures,

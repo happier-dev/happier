@@ -1,4 +1,5 @@
-import { readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
+import { DISCUSSION_READ_ACTION_ID_V1 } from '../discussions/actionIds.js';
+import { readWorkflowShellCommandInputV1 } from './workflowMachineCommandInputV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from './workflowReferenceV1.js';
 import { declaresWorkflowReadingReportV1, isWorkflowReadingReportActionV1,
@@ -19,6 +20,7 @@ import { readWorkflowLocatorRepairSearchStepV1 } from './workflowLocatorRepairV1
 
 import {
   WorkflowBlockSchema,
+  WorkflowIngressSchema,
   WorkflowDefinitionPurposeV1Schema,
   WorkflowPullRequestPolicyV1Schema,
   WorkflowTestPathPatternsV1Schema,
@@ -55,12 +57,16 @@ import {
   type WorkflowReferenceScope,
   type WorkflowValueReference,
 } from './workflowReferenceV1.js';
+import { workflowBodyOwnsConversation } from './workflowInvocationStructureV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import {
   createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex,
-  readWorkflowAuthoredComparisonField, resolveWorkflowDraftResultPathTarget, walkWorkflowBlocks,
+  readWorkflowAuthoredComparisonField, readWorkflowAuthoredItemType, resolveWorkflowDraftResultPathTarget,
+  resolveWorkflowItemsReferenceInScope, walkWorkflowBlocks,
 } from './workflowDefinitionEditV1.js';
 import { findInvalidWorkflowCodeResultDeclaration, projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
+import { areSameAgentRoutingIdentityV1, buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
@@ -69,6 +75,10 @@ import { listWorkflowActionTextInputIndexesV1 } from './workflowActionTextV1.js'
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { projectActionWorkflowSelectionInputV1, readActionWorkflowTargetInputFieldV1 } from '../actions/executor/agentStartAdmission.js';
+import { NotificationsDataViewOpenV1Schema } from '../account/notifications/notifyMeV1.js';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/invocation.js';
+import { usesOrderedWorkflowMetricAlert } from './workflowMetricAnomalyV1.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 
 /**
@@ -99,6 +109,7 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   alwaysAtEnd: z.optional(z.array(z.unknown())),
   finalOutput: z.optional(WorkflowAuthoredResultReferenceSchema),
   observationFingerprint: z.optional(WorkflowValueReferenceSchema),
+  homeViewCheck: WorkflowIngressSchema.shape.homeViewCheck,
 }));
 
 const WorkflowIngressBlocksSchema = lazyZodSchema(() => {
@@ -268,6 +279,7 @@ function mapZodIssueCode(zodIssue: z.core.$ZodIssue): WorkflowValidationIssueCod
   if (path.includes('repetition')) return 'invalid_repetition';
   if (path.includes('onlyWhen') || path.includes('when') || path.includes('stopWhen')) return 'invalid_condition';
   if (path.includes('result')) return 'invalid_result_contract';
+  if (last === 'showProvisionalResult' && zodIssue.code === 'custom') return 'provisional_result_with_review';
   // The remaining structural failures are malformed authored values. The closed
   // Protocol union has no generic parse code, and `invalid_input` is its
   // "this authored value cannot be accepted" member.
@@ -356,6 +368,7 @@ function normalizeIngressShape(
     ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }),
     ...(envelope.finalOutput === undefined ? {} : { finalOutput: envelope.finalOutput }),
     ...(envelope.observationFingerprint === undefined ? {} : { observationFingerprint: envelope.observationFingerprint }),
+    ...(envelope.homeViewCheck === undefined ? {} : { homeViewCheck: envelope.homeViewCheck }),
   };
 
   return { kind: 'parsed', definition: candidate };
@@ -387,6 +400,7 @@ type ScopeLevel = Readonly<{
   availableProducers?: ReadonlySet<string>;
   /** Authored loop mode used by the canonical lexical selector. */
   loop?: WorkflowLexicalScope['loop'];
+  parallelBranch?: true;
   evaluator?: WorkflowEvaluatorLeafV1;
 }>;
 
@@ -511,8 +525,13 @@ function validateValueReference(
       return;
     case 'discussion_context':
     case 'session_context':
-      if (!options?.allowSessionContext) state.issues.push(issue('invalid_reference_scope', path,
-        'Conversation context is only available in Agent or Action input bindings.', blockId));
+      if (!options?.allowSessionContext) {
+        state.issues.push(issue('invalid_reference_scope', path,
+          'Conversation context is only available in Agent or Action input bindings.', blockId));
+      } else if (reference.kind === 'session_context' && reference.session) {
+        validateValueReference(state, reference.session, joinPath(path, 'session'), blockId,
+          { allowOptionalResult: true, allowProducerSession: true, requireResultPath: true });
+      }
       return;
     case 'session_context_field':
       if (reference.field === 'goal.revision') {
@@ -673,35 +692,41 @@ function validateValueReference(
   }
 }
 
-function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueReference): boolean {
+function readComparisonOperandType(state: WalkState, reference: WorkflowValueReference): 'number' | 'boolean' | 'string' | undefined {
   switch (reference.kind) {
     case 'literal':
-      return typeof reference.value === 'number';
+      return typeof reference.value === 'number' ? 'number' : undefined;
     case 'loop_trailing_count':
-      return readWorkflowAuthoredComparisonField(reference)?.type === 'number';
+      return readWorkflowAuthoredComparisonField(reference)?.type === 'number' ? 'number' : undefined;
     case 'session_context_field':
-      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number';
+      return WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1[reference.field] === 'number' ? 'number' : undefined;
     case 'input': {
       const input = state.workflowInputByName.get(reference.name);
-      return input?.valueType === 'number' && !input.multiple && !reference.path?.length;
+      return input?.valueType === 'number' && !input.multiple && !reference.path?.length ? 'number' : undefined;
     }
     case 'iteration':
-      return reference.field !== 'stopReason';
-    case 'item':
-      return reference.field !== 'value';
+      return reference.field !== 'stopReason' ? 'number' : undefined;
+    case 'item': {
+      if (reference.field !== 'value') return 'number';
+      if (reference.path?.length) return undefined;
+      const source = resolveWorkflowItemsReferenceInScope(state.definition, state.levels);
+      const type = readWorkflowAuthoredItemType(state.definition, source);
+      return type === 'text' ? 'string' : type;
+    }
     case 'trigger_event': {
       const schema = state.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event))?.payloadSchema;
-      if (!schema || reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')) return false;
+      if (!schema || reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')) return undefined;
       const candidates = resolveAutomationEventPayloadSchemaPathV1(schema, joinPath('', ...reference.path));
       return candidates.length > 0 && candidates.every(candidate =>
-        candidate.some(part => part.type === 'number' || part.type === 'integer'));
+        candidate.some(part => part.type === 'number' || part.type === 'integer')) ? 'number' : undefined;
     }
     case 'result': {
       const target = resolveWorkflowDraftResultPathTarget(state.definition, reference.producer.blockId, reference.path);
-      return target !== null && readWorkflowAuthoredComparisonField(reference, target)?.type === 'number';
+      const type = readWorkflowAuthoredComparisonField(reference, target ?? undefined)?.type;
+      return type === 'number' || type === 'boolean' ? type : undefined;
     }
     default:
-      return false;
+      return undefined;
   }
 }
 
@@ -723,14 +748,34 @@ function validateCondition(
         });
       }
     }
-    if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
+    if (current.kind === 'list_changed') {
+      const index = producerPositionsByLevel.get(state.levels[0]!)?.get(current.producer.blockId);
+      const source = index === undefined ? undefined : state.levels[0]?.blocks[index];
+      if (!allowDirectNotificationAnomaly || current !== condition || state.levels.length !== 1
+        || current.producer.scope.kind !== 'current' || source?.kind !== 'action'
+        || source.actionId !== DISCUSSION_READ_ACTION_ID_V1 || source.input.askedRequestFields === undefined) {
+        state.issues.push(issue('invalid_condition', path,
+          'A list change must directly guard Notify me and use an earlier Discussion Action that selects request fields.', blockId));
+      }
+    } else if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
-    } else if (current.kind === 'compare' && current.right.kind === 'literal' && typeof current.right.value === 'string'
-      && isDeclaredNumberOperand(state, current.left)) {
-      const unfinished = /^[\s.-]*$/u.test(current.right.value);
-      state.issues.push(issue(unfinished ? 'missing_required_input' : 'invalid_condition', path, 'A number comparison needs a number.', blockId));
-    } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
+    } else if (current.kind === 'compare') {
+      if (current.right.kind === 'literal') {
+        const type = readComparisonOperandType(state, current.left);
+        const rightType = typeof current.right.value;
+        if (type === 'number' && typeof current.right.value === 'string') {
+          const unfinished = /^[\s.-]*$/u.test(current.right.value);
+          state.issues.push(issue(unfinished ? 'missing_required_input' : 'invalid_condition', path, 'A number comparison needs a number.', blockId));
+          continue;
+        }
+        if (type !== undefined && type !== rightType
+          && (rightType === 'string' || rightType === 'number' || rightType === 'boolean')) {
+          state.issues.push(issue('invalid_condition', path, 'This condition cannot be compared.', blockId));
+          continue;
+        }
+      }
+      if (current.operator === 'eq' || current.operator === 'neq') continue;
       const left = current.left;
       const right = current.right;
       const operandType = (reference: WorkflowValueReference) => {
@@ -757,6 +802,19 @@ function validateCondition(
       pending.push(current.condition);
     }
   }
+}
+
+/**
+ * Value-only: validation reads the merged selection fields, never the admission baseline, which
+ * would rebuild and re-parse the shared Agent target key once per step.
+ */
+function readMergedStepSelection(defaults: WorkflowStepSelectionV1, execution: WorkflowStepSelectionV1 | undefined) {
+  const withoutEngine = (selection: WorkflowStepSelectionV1) => {
+    const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...fields } = selection;
+    return fields;
+  };
+  return resolveWorkflowStepSelectionV1({ defaults: withoutEngine(defaults),
+    step: execution === undefined ? undefined : withoutEngine(execution), purpose: 'authoring' }).selection;
 }
 
 function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, { kind: 'finish' }>, path: string): void {
@@ -792,20 +850,17 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     if (step.kind === 'action') state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'engine'),
       'Bind the Action inputs directly, or use an Agent step for an engine binding.', step.id));
   }
-  const withoutEngine = (selection: WorkflowStepSelectionV1) => {
-    const { engine: _engine, roleId: _roleId, participant: _participant, executionTarget: _target, ...fields } = selection;
-    return fields;
-  };
-  // Value-only: validation reads the merged selection fields, never the admission baseline, which
-  // would rebuild and re-parse the shared Agent target key once per step.
-  const effective = resolveWorkflowStepSelectionV1({ defaults: withoutEngine(state.workflowDefaults),
-    step: execution === undefined ? undefined : withoutEngine(execution), purpose: 'authoring' }).selection;
+  const effective = readMergedStepSelection(state.workflowDefaults, execution);
   const boundConversation = effective.conversation?.kind === 'origin_session' || effective.conversation?.kind === 'existing_session'
     || effective.conversation?.kind === 'input';
   if (effective.conversation?.kind === 'input') {
     validateValueReference(state, { kind: 'input', name: effective.conversation.name }, joinPath(path, 'execution', 'conversation'), step.id);
     if (step.kind !== 'step') state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'conversation'),
       'Bind Action or Workflow inputs directly; a Session conversation belongs to an Agent step.', step.id));
+    if (state.workflowInputByName.get(effective.conversation.name)?.multiple) {
+      state.issues.push(issue('invalid_input', joinPath(path, 'execution', 'conversation'),
+        'A conversation requires a single Session input.', step.id));
+    }
   }
   if (step.kind === 'step' && effective.agentTarget == null && effective.profileId == null && !engine && !participant && !boundConversation
     && (execution?.permissionMode !== 'read-only' || readWorkflowLocatorRepairSearchStepV1(state.definition)?.step !== step)) {
@@ -856,6 +911,10 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     );
   }
   if (execution?.workspace !== undefined) {
+    if (execution.workspace.kind === 'new_worktree' && execution.workspace.taskStart) {
+      validateValueReference(state, { kind: 'result', producer: execution.workspace.taskStart, path: [] },
+        joinPath(path, 'execution', 'workspace', 'taskStart'), step.id);
+    }
     if (execution.workspace.kind === 'new_worktree' && execution.workspace.baseRevision) {
       validateValueReference(state, execution.workspace.baseRevision, joinPath(path, 'execution', 'workspace', 'baseRevision'),
         step.id, { allowOptionalResult: true });
@@ -872,6 +931,43 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
   }
 }
 
+function validateMetricReaction(
+  state: WalkState,
+  step: WorkflowStep | Extract<WorkflowLeafV1, { kind: 'workflow' | 'action' }>,
+  path: string,
+): void {
+  if (step.metricReaction) {
+    const position = state.positions.at(-1)!;
+    const blocks = state.definition.blocks;
+    if ('homeThreshold' in step.metricReaction) {
+      if (!state.definition.homeViewCheck || state.levels.length !== 1 || blocks[position] !== step
+        || step.onlyWhen || step.runWhen !== undefined) {
+        state.issues.push(issue('invalid_condition', joinPath(path, 'metricReaction'),
+          'A Home metric investigation must run at the root of the bound check Workflow.', step.id));
+      }
+      return;
+    }
+    const notify = blocks[position - 1];
+    const condition = notify?.kind === 'action' ? notify.onlyWhen : undefined;
+    const series = isWorkflowSeriesCondition(condition) ? condition.series : undefined;
+    const producer = series?.kind === 'result' && series.producer.scope.kind === 'current' && series.path.length === 0
+      ? blocks.slice(0, position - 1).find(block => block.id === series.producer.blockId) : undefined;
+    const source = producer?.kind === 'action' && producer.actionId === formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1)
+      && producer.input.viewRef?.kind === 'literal' && isRecord(producer.input.viewRef.value) ? producer.input.viewRef.value : null;
+    const revision = isRecord(source?.revision) ? source.revision : null;
+    const open = notify?.kind === 'action' && notify.input.open?.kind === 'literal'
+      ? NotificationsDataViewOpenV1Schema.safeParse(notify.input.open.value).data : undefined;
+    if (state.levels.length !== 1 || blocks[position] !== step || step.onlyWhen || step.runWhen !== 'always'
+      || (step.kind === 'step' && step.inputMode === 'none') || notify?.kind !== 'action' || notify.id !== step.metricReaction.notifyBlockId
+      || notify.actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || !isWorkflowSeriesCondition(condition)
+      || !usesOrderedWorkflowMetricAlert(condition) || !open || open.artifactId !== source?.artifactId
+      || open.revision !== revision?.bodyVersion) {
+      state.issues.push(issue('invalid_condition', joinPath(path, 'metricReaction'),
+        'A metric investigation must follow the ordered notification for the same saved Data View.', step.id));
+    }
+  }
+}
+
 function validateStep(
   state: WalkState,
   step: WorkflowStep,
@@ -879,6 +975,7 @@ function validateStep(
   options?: Readonly<{ requireDecisionResult?: boolean }>,
 ): void {
   validateStepExecution(state, step, path);
+  validateMetricReaction(state, step, path);
   if (step.discussionReplyTo) {
     validateValueReference(state, { kind: 'result', producer: step.discussionReplyTo, path: [] },
       joinPath(path, 'discussionReplyTo'), step.id);
@@ -943,6 +1040,7 @@ function validateNonAgentLeaf(
   allowAggregateCondition = false,
 ): void {
   validateStepExecution(state, leaf, path);
+  if (leaf.kind !== 'wait') validateMetricReaction(state, leaf, path);
   for (const field of WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS) {
     if (leaf.execution?.[field] !== undefined) state.issues.push(issue('invalid_input',
       joinPath(path, 'execution', field), 'Agent launch configuration belongs to an Agent step.', leaf.id));
@@ -953,6 +1051,9 @@ function validateNonAgentLeaf(
   }
   if (leaf.kind === 'wait') {
     validateDocumentInputs(state, leaf, path);
+    if (leaf.waitEndsAtFrom !== undefined) {
+      validateValueReference(state, leaf.waitEndsAtFrom, joinPath(path, 'waitEndsAtFrom'), leaf.id);
+    }
     return;
   }
   if (leaf.kind === 'action' && leaf.canvasDiscussionPublication) {
@@ -1033,7 +1134,7 @@ function matchesWorkflowInputValue(input: WorkflowInputDefinition, value: unknow
 
 /** Check only authored facts; future bindings are validated when their values exist. */
 function validateLeafInputContract(
-  state: WalkState,
+  state: Pick<WalkState, 'definition' | 'allowOutsideServiceRecording' | 'issues' | 'workflowDefaults'>,
   leaf: Extract<WorkflowLeafV1, { kind: 'action' | 'workflow' }>,
   path: string,
 ): void {
@@ -1126,6 +1227,15 @@ function validateLeafInputContract(
         `Input "${input.name}" does not match its declared values.`, leaf.id));
     }
   }
+}
+
+/** Revalidate the authored Action input when a revision keeps every binding and its scope intact. */
+export function validateWorkflowActionLiteralInputV1(
+  definition: WorkflowDefinitionV1, leaf: Extract<WorkflowLeafV1, { kind: 'action' }>,
+): readonly WorkflowValidationIssue[] {
+  const issues: WorkflowValidationIssue[] = [];
+  validateLeafInputContract({ definition, workflowDefaults: definition.defaults, issues }, leaf, joinPath('/blocks', leaf.id));
+  return issues;
 }
 
 function buildScopeLevel(
@@ -1243,6 +1353,14 @@ type ValidationWalkTask =
     repetitionPath: string;
   }>;
 
+function validateOneAtATime(state: WalkState, block: WorkflowBlock, path: string): void {
+  if (!('oneAtATime' in block) || !block.oneAtATime) return;
+  if (state.levels.some(level => level.parallelBranch
+    || (level.loop?.kind === 'items' && level.loop.execution === 'parallel'))) return;
+  state.issues.push({ ...issue('one_at_a_time_outside_parallel', joinPath(path, 'oneAtATime'),
+    'One at a time applies inside parallel work.', block.id), severity: 'warning' });
+}
+
 function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPath: string, range?: Readonly<{ first: number; end: number }>): void {
   const pending: ValidationWalkTask[] = [{ kind: 'enter', level: initialLevel, path: initialPath, ...range }];
   while (pending.length > 0) {
@@ -1278,6 +1396,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
         validateCondition(state, repetition.stopWhen, joinPath(task.repetitionPath, 'stopWhen'), task.block.id, true);
       } else if (repetition.kind === 'evaluate') {
         const path = joinPath(task.repetitionPath, 'evaluator');
+        validateOneAtATime(state, repetition.evaluator, path);
         if (repetition.evaluator.kind === 'step') {
           validateStep(state, repetition.evaluator, path, { requireDecisionResult: true });
         } else {
@@ -1293,6 +1412,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
 
     state.positions[state.positions.length - 1] = task.position;
     const { block, path: blockPath } = task;
+    validateOneAtATime(state, block, blockPath);
     if ('onFailure' in block && block.onFailure?.steps?.length) {
       pending.push({ kind: 'enter', level: buildScopeLevel(block.onFailure.steps, null),
         path: joinPath(blockPath, 'onFailure', 'steps') });
@@ -1342,7 +1462,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
           const branch = block.branches[branchIndex]!;
           pending.push({
             kind: 'enter',
-            level: buildScopeLevel(branch.blocks, null),
+            level: { ...buildScopeLevel(branch.blocks, null), parallelBranch: true },
             path: joinPath(blockPath, 'branches', branchIndex, 'blocks'),
           });
         }
@@ -1494,7 +1614,102 @@ function validateFinalOutput(state: WalkState, definition: WorkflowDefinitionV1)
   validateClosedResultField(state, finalOutput, path, undefined, true);
 }
 
+const ROOT_CONVERSATION = '$root';
+
+function isSameAgent(left: AgentExecutionTargetV1, right: AgentExecutionTargetV1): boolean {
+  return left.definitionId === right.definitionId && areSameAgentRoutingIdentityV1(
+    buildQualifiedPluginContributionKey(left.identity), buildQualifiedPluginContributionKey(right.identity));
+}
+
+/**
+ * Steps whose Agent the executor is sure to refuse: an earlier step has certainly started the
+ * conversation they share with another Agent. Only Start asks. Saved Workflows with such steps stay
+ * readable and editable. A Role, Preset, participant or binding chooses its Agent at the start, and a
+ * step that may be skipped or may fail without stopping the Run proves no conversation, so neither counts.
+ */
+export function readWorkflowStartIssuesV1(definition: WorkflowDefinitionV1): WorkflowValidationIssue[] {
+  const { defaults } = definition;
+  const issues: WorkflowValidationIssue[] = [];
+  type Started = Map<string, AgentExecutionTargetV1>;
+
+  const visitStep = (step: WorkflowStep, path: string, conversationOwner: string, started: Started, certain: boolean) => {
+    const { execution } = step;
+    const conversation = execution?.conversation ?? defaults.conversation;
+    if ((conversation && conversation.kind !== 'shared_run') || step.metricReaction
+      || readWorkflowEngineChoiceV1(defaults, execution) || (execution?.participant ?? defaults.participant)) return;
+    const { agentTarget, profileId } = readMergedStepSelection(defaults, execution);
+    if (!agentTarget || profileId != null) return;
+    // Only the step's own choice of the Run conversation leaves the parallel work around it.
+    const owner = execution?.conversation?.kind === 'shared_run' ? ROOT_CONVERSATION : conversationOwner;
+    // Sessions and background runs keep separate conversations; without a choice the Run decides for all alike.
+    const key = `${owner}:${execution?.executionTarget?.kind ?? 'run'}`;
+    const first = started.get(key);
+    if (first === undefined) {
+      if (certain && step.onFailure?.then !== 'continue') started.set(key, agentTarget);
+    } else if (!isSameAgent(first, agentTarget)) {
+      issues.push(issue('conversation_workspace_mismatch', joinPath(path, 'execution', 'agentTarget'),
+        `"${step.name ?? step.id}" uses a different Agent than an earlier step in the same conversation. Choose the same Agent, or a separate conversation.`,
+        step.id));
+    }
+  };
+
+  const visit = (blocks: readonly WorkflowBlock[], path: string, owner: string, started: Started): void => {
+    for (const [index, block] of blocks.entries()) {
+      const at = joinPath(path, index);
+      if ('runWhen' in block && block.runWhen === 'failure') continue;
+      const certain = !('onlyWhen' in block && block.onlyWhen !== undefined);
+      if (block.kind === 'finish' && certain) return;
+      // What skippable work starts is unknown to the steps after it.
+      const reached = certain ? started : new Map(started);
+      if ('onFailure' in block && block.onFailure?.steps) {
+        visit(block.onFailure.steps, joinPath(at, 'onFailure', 'steps'), owner, new Map(started));
+      }
+      switch (block.kind) {
+        case 'step':
+          visitStep(block, at, owner, started, certain);
+          break;
+        case 'group': {
+          const before = new Map(started);
+          visit(block.body, joinPath(at, 'body'), owner, reached);
+          if (block.always) visit(block.always, joinPath(at, 'always'), owner, before);
+          break;
+        }
+        case 'if':
+          visit(block.then, joinPath(at, 'then'), owner, new Map(started));
+          visit(block.otherwise, joinPath(at, 'otherwise'), owner, new Map(started));
+          break;
+        case 'parallel':
+          block.branches.forEach((branch, branchIndex) => visit(branch.blocks, joinPath(at, 'branches', branchIndex, 'blocks'),
+            workflowBodyOwnsConversation(block) ? at + branchIndex : owner, new Map(started)));
+          break;
+        case 'loop': {
+          const { repetition } = block;
+          // A list or a count can be empty; the other loops run their first round.
+          const round = repetition.kind === 'until' || repetition.kind === 'evaluate' ? reached : new Map(started);
+          const bodyOwner = workflowBodyOwnsConversation(block) ? at : owner;
+          visit(block.body, joinPath(at, 'body'), bodyOwner, round);
+          if (repetition.kind === 'evaluate') {
+            const { evaluator } = repetition;
+            if (evaluator.kind === 'step') {
+              visitStep(evaluator, joinPath(at, 'repetition', 'evaluator'), bodyOwner, round, evaluator.onlyWhen === undefined);
+            }
+          }
+          break;
+        }
+      }
+    }
+  };
+  visit(definition.blocks, '/blocks', ROOT_CONVERSATION, new Map());
+  // Handlers also run when the steps before them never started.
+  for (const key of ['onRunFailure', 'alwaysAtEnd'] as const) {
+    if (definition[key]) visit(definition[key], `/${key}`, ROOT_CONVERSATION, new Map());
+  }
+  return issues;
+}
+
 export type ValidateWorkflowDefinitionOptions = Readonly<{
+  /** Also report what only a whole new start refuses; saving and reading never ask. */
+  forStart?: true;
   allowOutsideServiceRecording?: boolean;
   triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   /** Trusted host context; used only when the definition supplies no effective value. */
@@ -1553,7 +1768,8 @@ export function validateWorkflowDefinition(
   }
 
   const definition = normalized.definition;
-  const issues = [...collectSemanticIssues(definition, options), ...targetIssues];
+  const issues = [...collectSemanticIssues(definition, options),
+    ...(options.forStart ? readWorkflowStartIssuesV1(definition) : []), ...targetIssues];
   const valid = issues.every((entry) => entry.severity !== 'error');
   return { valid, normalizedDefinition: definition, issues, targetValidation };
 }

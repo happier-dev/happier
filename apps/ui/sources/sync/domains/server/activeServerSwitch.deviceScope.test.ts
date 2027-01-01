@@ -16,7 +16,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const profiles = await import('./serverProfiles');
 const { getAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { setActiveServerAndSwitch, upsertActivateAndSwitchServer } = await import('./activeServerSwitch');
+const { setActiveServerAndSwitch } = await import('./activeServerSwitch');
 const baseline = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
@@ -86,17 +86,13 @@ describe('activeServerSwitch device scope', () => {
         }
     });
 
-    it.each(['saved-profile', 'address'] as const)('promotes the current tab Home to the device Home through %s', async entry => {
+    it('promotes the current tab Home to the device Home', async () => {
         requireOrigin();
         const tabId = await homes.addHome({ name: 'Tab', serverUrl: 'https://focus-tab.test', accountId: 'tab-account', active: false });
         await expect(setActiveServerAndSwitch({ serverId: tabId, scope: 'tab' })).resolves.toBe('switched');
         expect(profiles.getTabActiveServerId()).toBe(tabId);
 
-        const switched = entry === 'saved-profile'
-            ? await setActiveServerAndSwitch({ serverId: tabId, scope: 'device' })
-            : await upsertActivateAndSwitchServer({ serverUrl: 'https://focus-tab.test', source: 'url', scope: 'device' });
-
-        expect(switched).toBe('switched');
+        await expect(setActiveServerAndSwitch({ serverId: tabId, scope: 'device' })).resolves.toBe('switched');
         expect(profiles.getTabActiveServerId()).toBeNull();
         expect(profiles.getDeviceDefaultServerId()).toBe(tabId);
         expect(profiles.getActiveServerId()).toBe(tabId);

@@ -89,6 +89,7 @@ describe('Plugin Platform candidate mobile QA', () => {
         archives: [{ product: 'happier' as const, version: '0.9.4', os: 'linux', arch: 'x64' as const, sha256: '4'.repeat(64), archivePath: '/candidate/happier-v0.9.4-linux-x64.tar.gz' }],
         checksums: { kind: 'sha256-checksums' as const, fileName: 'checksums-happier-v0.9.4.txt' as const, sizeBytes: 1, sha256: '5'.repeat(64), filePath: '/candidate/checksums-happier-v0.9.4.txt' },
         signature: { kind: 'minisign-signature' as const, fileName: 'checksums-happier-v0.9.4.txt.minisig' as const, sizeBytes: 1, sha256: '6'.repeat(64), filePath: '/candidate/checksums-happier-v0.9.4.txt.minisig' },
+        signature2: { kind: 'minisign-signature' as const, fileName: 'checksums-happier-v0.9.4.txt.minisig2' as const, sizeBytes: 1, sha256: '6'.repeat(64), filePath: '/candidate/checksums-happier-v0.9.4.txt.minisig2' },
         notarization: [],
       },
     };
@@ -270,16 +271,18 @@ describe('Plugin Platform candidate mobile QA', () => {
         archives: [{ product: 'happier' as const, version: '0.3.0', os: 'linux', arch: 'x64' as const, sha256: '4'.repeat(64), archivePath: join(root, 'happier-v0.3.0-linux-x64.tar.gz') }],
         checksums: { kind: 'sha256-checksums' as const, fileName: 'checksums-happier-v0.3.0.txt' as const, sizeBytes: 1, sha256: '5'.repeat(64), filePath: join(root, 'checksums-happier-v0.3.0.txt') },
         signature: { kind: 'minisign-signature' as const, fileName: 'checksums-happier-v0.3.0.txt.minisig' as const, sizeBytes: 1, sha256: '6'.repeat(64), filePath: join(root, 'checksums-happier-v0.3.0.txt.minisig') },
+        signature2: { kind: 'minisign-signature' as const, fileName: 'checksums-happier-v0.3.0.txt.minisig2' as const, sizeBytes: 1, sha256: '6'.repeat(64), filePath: join(root, 'checksums-happier-v0.3.0.txt.minisig2') },
         notarization: [],
       },
     };
     await writeFile(candidateManifestPath, JSON.stringify(candidate));
 
     const materializePackedCli = vi.fn(async () => join(root, 'installed-cli/bin/happier.mjs'));
+    const inspectorArtifactDigest = 'sha256:universal';
     const attestPackedInspectorArtifacts = vi.fn(async () => ({
       artifactId: 'inspector-app-native' as const,
       artifact: {
-        artifactDigest: 'sha256:universal',
+        artifactDigest: inspectorArtifactDigest,
         builtWith: { bundler: 'esbuild' as const, version: '0.27.2' },
         hostUiApiRange: '^1.0.0',
         executableExports: ['renderSurface'],
@@ -341,8 +344,8 @@ describe('Plugin Platform candidate mobile QA', () => {
 
     expect(prepared.candidate.runId).toBe('g5-mobile-candidate');
     expect(prepared.cliEntrypoint).toContain('installed-cli/bin/happier.mjs');
-    expect(prepared.inspectorArtifacts.ios.artifactDigest).toBe('sha256:ios');
-    expect(prepared.inspectorArtifacts.android.artifactDigest).toBe('sha256:android');
+    expect(prepared.inspectorArtifacts.ios.artifactDigest).toBe(inspectorArtifactDigest);
+    expect(prepared.inspectorArtifacts.android.artifactDigest).toBe(inspectorArtifactDigest);
     expect(prepared.candidate.sdk.tarballPath).not.toBe(sdkTarballPath);
     expect(prepared.candidate.pluginUi.tarballPath).not.toBe(pluginUiTarballPath);
     expect(prepared.candidate.cli.tarballPath).not.toBe(cliTarballPath);

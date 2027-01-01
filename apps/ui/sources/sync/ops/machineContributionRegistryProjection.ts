@@ -1,5 +1,6 @@
+import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError, isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { readDatabaseProviderReadRecoveryDetailsV1, type DatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
@@ -16,7 +17,7 @@ import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUse
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, type DaemonPluginSettingsSnapshot, type DaemonPluginSettingsMutation, type DaemonPluginSettingsSetResponse, type DaemonPluginSecretStatusResponse, type DaemonPluginSecretSetResponse, type DaemonPluginSecretDeleteResponse, type DaemonPluginStructuredMessageActionExecuteResponse, type DaemonPluginActionFormConnectedAccountOptionsResolveRequest, type DaemonPluginActionFormConnectedAccountOptionsResolveResponse, type DaemonPluginActionSchemasReadRequest, type DaemonPluginActionSchemasReadResponse, type DaemonPluginUiResourceReadRequest, type DaemonPluginUiResourceReadResponse, type DaemonPluginUiResourceWatchOpenRequest, type DaemonPluginUiResourceWatchOpenResponse, type DaemonPluginUiResourceWatchNextRequest, type DaemonPluginUiResourceWatchNextResponse, type DaemonPluginUiResourceWatchCloseRequest, type DaemonContributionRegistryProjectionAutomationEligibleEventsV1, type DaemonPluginUiComposerSurfaceCatalogEntryV1, type DaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { readActionOperationTerminalResultV1, type ActionOperationDeclarationV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { FilesystemUploadOutputSchema, type FileUploadSourceV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -70,6 +71,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { readHttpRequestHeaderRevisions, readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
+import { readProjectRequestRowsScopeV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -238,7 +240,7 @@ export type MachinePluginSecretDeleteResult =
 
 export type MachinePluginStructuredMessageActionResult =
     | Readonly<{ supported: true; result: DaemonPluginStructuredMessageActionExecuteResponse }>
-    | Readonly<{ supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown' }>;
+    | Readonly<{ supported: false; reason: 'not-supported' | 'error' | 'outcomeUnknown'; failureCause?: ActionFailureCauseV1 }>;
 
 export type MachinePluginActionSchemasReadResult =
     | Readonly<{ supported: true; result: DaemonPluginActionSchemasReadResponse }>
@@ -308,12 +310,11 @@ export function mapMachinePluginUiResourceTransportFailure(
 }
 
 /** Home's socket admission refusal (`buildForbiddenRpcResponse`): nothing reached the daemon. */
-function readHomeRpcAdmissionRefusal(response: unknown): DaemonPluginStructuredMessageActionExecuteResponse | null {
-    if (!response || typeof response !== 'object') return null;
-    const value = response as Readonly<{ ok?: unknown; errorCode?: unknown; failureCause?: unknown }>;
-    if (value.ok !== false || value.errorCode !== RPC_ERROR_CODES.FORBIDDEN) return null;
+function readHomeRpcAdmissionRefusal(error: unknown): DaemonPluginStructuredMessageActionExecuteResponse | null {
+    if (readRpcErrorCode(error) !== RPC_ERROR_CODES.FORBIDDEN) return null;
+    const { failureCause } = error as Readonly<{ failureCause?: unknown }>;
     const refusal = PluginActionFailureResponseV1Schema.safeParse({ ok: false, code: RPC_ERROR_CODES.FORBIDDEN,
-        effectAttempted: false, ...(value.failureCause === undefined ? {} : { failureCause: value.failureCause }) });
+        effectAttempted: false, ...(failureCause === undefined ? {} : { failureCause }) });
     return refusal.success ? refusal.data : { ok: false, code: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false };
 }
 
@@ -1155,15 +1156,16 @@ export async function machinePluginStructuredMessageActionExecute(
             ? projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, actionInput) : undefined;
         const environmentDatabase = isEnvironmentDatabaseAdmissionV1(admission);
         // The raw Machine RPC asks for Manage. A guest's Action that its owner opens to Machine Use goes through Home's
-        // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC.
+        // signed admission, which reads that declaration; whoever manages the Machine keeps the direct RPC, unless the work needs their own data (below).
         const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
             && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
-        // Its computer needs this person's selected data in the sealed request.
+        // Their computer needs this person's own Project folders or selected data in the sealed request.
         const requestedWork = action && { kind: 'actions' as const, contribution: action, input: actionInput?.input ?? null };
-        const carriesPluginData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime
+        const carriesPersonData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime
             && isUiAccountActionForeignMachine(opts.accountLifetime.scope, machineId)
-            && (readHttpRequestHeaderRevisions(requestedWork) !== null
+            && (readProjectRequestRowsScopeV1(ACTION_INVOKE_ACTION_ID_V1, actionInput, machineId) !== undefined
+                || readHttpRequestHeaderRevisions(requestedWork) !== null
                 || readsRequestPluginData(opts.accountLifetime.scope, requestedWork)
                     && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal));
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
@@ -1184,12 +1186,12 @@ export async function machinePluginStructuredMessageActionExecute(
                 && !(automaticEnvironmentRead && payload.invocation.kind === 'clientPluginAction')))) {
             return { supported: false, reason: 'error' };
         }
-        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseAction || carriesPluginData
+        if (!machineRequest || !payload.invocation || mountedHostedUiAction || selectedRead || machineUseAction || carriesPersonData
             || environmentDatabase || environmentTelemetry) {
             // A mounted selected database read requires the same Home admission as
             // an ordinary signed Action. A refused selection cannot fall through to Machine RPC.
             if (!actionInput || (selectedRead ? !mounted
-                : !machineUseAction && !carriesPluginData && !environmentDatabase && !automaticEnvironmentRead && payload.requiredReadOnly)) return {
+                : !machineUseAction && !carriesPersonData && !environmentDatabase && !automaticEnvironmentRead && payload.requiredReadOnly)) return {
                 supported: true, result: { ok: false, code: 'plugin_action_unavailable' },
             };
             const serverId = resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId);
@@ -1210,10 +1212,10 @@ export async function machinePluginStructuredMessageActionExecute(
                 const target = { kind: 'machine' as const, machineId };
                 // The Account source was admitted on the app. Its finite Environment read
                 // carries the same Account at the automation ceiling, without transferring custody.
-                // `machineUseAction` and `carriesPluginData` go through Home only because the Machine RPC can't carry them. Their own page
+                // `machineUseAction` and `carriesPersonData` go through Home only because the Machine RPC can't carry them. Their own page
                 // that calls its own plugin speaks for the person in front of it, as over that RPC: with its plugin as the
                 // caller, the plugin would apply its rules for Agents to the person.
-                const personsPage = !opts.foreignPage && (machineUseAction || carriesPluginData) && payload.executionSurface === 'ui'
+                const personsPage = !opts.foreignPage && (machineUseAction || carriesPersonData) && payload.executionSurface === 'ui'
                     && mounted?.kind === 'mountedPluginSurface' && mounted.mountedBinding.pluginId === action?.pluginId;
                 const pluginInvocation = automaticEnvironmentRead || personsPage || (environmentDatabase || environmentTelemetry)
                     && opts.presentedByPerson ? undefined : mounted;
@@ -1277,7 +1279,8 @@ export async function machinePluginStructuredMessageActionExecute(
                 stopObservingCheckoutApproval = undefined;
                 result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
                     requestId, scope: account.accountLifetime.scope, signal: opts.signal, onApprovalPending });
-                if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown' };
+                if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown',
+                    ...(result.failureCause ? { failureCause: result.failureCause } : {}) };
                 return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
             } finally {
                 stopObservingCheckoutApproval?.();
@@ -1295,9 +1298,6 @@ export async function machinePluginStructuredMessageActionExecute(
             onIssued,
         });
         if (isRpcMethodNotFoundResult(response)) return { supported: false, reason: 'not-supported' };
-        // Home's definite admission refusal is a typed cause, never an unknown outcome.
-        const homeRefusal = readHomeRpcAdmissionRefusal(response);
-        if (homeRefusal) return { supported: true, result: homeRefusal };
         const parsed = DaemonPluginStructuredMessageActionExecuteResponseSchema.safeParse(response);
         if (!parsed.success) return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
         if (opts.actionFile && opts.accountLifetime && parsed.data.ok) {
@@ -1334,7 +1334,7 @@ export async function machinePluginStructuredMessageActionExecute(
                 return projectObservedMachinePluginActionResult(operation);
             } finally { retirement.dispose(); }
         }
-        const approval = parsed.data.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(parsed.data.result) : null;
+        const approval = parsed.data.ok ? ActionApprovalRequestCreatedResultAnswerSchema.safeParse(parsed.data.result) : null;
         if (!opts.operation || !approval?.success) return { supported: true, result: parsed.data };
         const scope = opts.accountLifetime?.scope;
         if (!scope || !machineRequest.requestId) return { supported: false, reason: 'outcomeUnknown' };
@@ -1359,6 +1359,9 @@ export async function machinePluginStructuredMessageActionExecute(
                 requestId: failure?.requestId ?? opts.requestId,
             }) };
         }
+        // Home's definite admission refusal is a typed cause, never an unknown outcome.
+        const homeRefusal = readHomeRpcAdmissionRefusal(error);
+        if (homeRefusal) return { supported: true, result: homeRefusal };
         return { supported: false, reason: issued ? 'outcomeUnknown' : 'error' };
     }
 }

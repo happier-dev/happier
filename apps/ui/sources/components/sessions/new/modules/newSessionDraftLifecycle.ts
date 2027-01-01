@@ -68,6 +68,7 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     draftText: string;
     composer?: SessionComposerDraftSnapshot['composer'];
     messageLocalId?: string;
+    taskFirstTurn?: Parameters<typeof retainUndeliveredFirstMessage>[0]['taskFirstTurn'];
     attachmentDrafts?: readonly AttachmentDraft[];
     mentions?: ExistingSessionDraftPatch['mentions'];
     attachments?: ExistingSessionDraftPatch['attachments'];
@@ -85,7 +86,7 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     if (!params.scope || (!draftText && !params.attachmentDrafts?.length && !attachments?.length && !params.reviewComments?.length)) return false;
     if (params.messageLocalId) {
         return retainUndeliveredFirstMessage({ scope: params.scope, sessionId: params.sessionId, text: draftText,
-            mentions, attachments, reviewComments: params.reviewComments,
+            mentions, attachments, reviewComments: params.reviewComments, taskFirstTurn: params.taskFirstTurn,
             localId: params.messageLocalId, attachmentSourceIds: (params.attachmentDrafts ?? []).map(readAttachmentDraftSourceId) });
     }
     writeExistingSessionDraft({
@@ -97,13 +98,18 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     return true;
 }
 
+/** The Session receives the message's text without its chips, so its files stand as rows of their own there. */
+function withoutChip({ inline: _inline, ...draft }: AttachmentDraft): AttachmentDraft {
+    return draft;
+}
+
 export function preserveCreatedSessionPictureDrafts(params: Readonly<{
     scope: ServerAccountScope;
     sessionId: string;
     drafts: readonly AttachmentDraft[];
 }>): Promise<void> {
     const scope = resolveSessionAttachmentDraftScope({ ...params.scope, sessionId: params.sessionId });
-    return preserveAttachmentDraftsForKey(sessionAttachmentDraftKey(scope), params.drafts);
+    return preserveAttachmentDraftsForKey(sessionAttachmentDraftKey(scope), params.drafts.map(withoutChip));
 }
 
 export async function preserveRecoveredNewSessionFirstTurnDraft(params: Readonly<{
@@ -119,6 +125,7 @@ export async function preserveRecoveredNewSessionFirstTurnDraft(params: Readonly
     await moveAttachmentDraftsForKey(
         newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(params.draftId), params.sourceScope),
         sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...params.destinationScope, sessionId: params.sessionId })),
+        withoutChip,
     ).catch(error => captureExceptionIfEnabled(error, { tags: { area: 'new_session', action: 'move_created_session_files' } }));
 }
 
@@ -131,6 +138,7 @@ export function readCapturedNewSessionFirstTurnText(params: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
     launchUserAttemptId: string;
+    requireExactComposer?: true;
 }>): string | null {
     const address = addressFor(params.draftId);
     const captured = readSessionDraftLaunchCurrentness({
@@ -141,9 +149,11 @@ export function readCapturedNewSessionFirstTurnText(params: Readonly<{
     const capturedTextMutationId = captured?.mutationIds['composer.text'] ?? null;
     if (!capturedTextMutationId) return null;
     const current = captureSessionDraftCurrentness({ scope: params.scope, address });
-    if (current.mutationIds['composer.text'] !== capturedTextMutationId) {
-        return null;
-    }
+    if (current.mutationIds['composer.text'] !== capturedTextMutationId) return null;
+    if (params.requireExactComposer && (
+        current.mutationIds['composer.mentions'] !== captured?.mutationIds['composer.mentions']
+        || current.mutationIds['composer.attachments'] !== captured?.mutationIds['composer.attachments']
+    )) return null;
     const textValue = getSessionComposerDraftSnapshot(params.scope, address)?.composer.text?.value;
     if (typeof textValue !== 'string') return null;
     const text = textValue.trim();

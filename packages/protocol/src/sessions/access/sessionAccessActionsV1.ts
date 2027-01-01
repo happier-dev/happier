@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { PrincipalRefV1Schema } from '../../teams/principal.js';
 import { SessionAccessLevelV1Schema, SessionGrantIntentV1Schema } from './sessionAccessGrantV1.js';
 import { RequiredSessionTeamCredentialV1Schema, SessionAccessGrantsListRequestV1Schema } from './sessionAccessOperationsV1.js';
-import { buildStoredContentPublicShareUrlV1 } from '../../sharing/storedContentPublicShareV1.js';
+import { buildStoredContentPublicShareUrlV1, PublicShareLimitsUpdateV1Schema, StoredContentPublicShareV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionDataKeyEnvelopeRecipientAccountIdV1Schema, SessionDataKeyEnvelopeSummaryV1Schema, SessionDataKeyRecipientUnavailableReasonV1Schema } from '../encryption/sessionDataKeyEnvelopes.js';
@@ -48,7 +48,19 @@ export const SessionPublicLinkCreateActionInputV1Schema = lazyZodSchema(() => z.
   maxUses: z.optional(z.number().check(z.int(), z.positive())),
   isConsentRequired: z.optional(z.boolean()),
   networkOff: z.optional(z.boolean()),
+  updateSettings: z.optional(PublicShareLimitsUpdateV1Schema)
+    .check(z.describe('Edit the existing link in place. Omit a limit to keep it and pass null to clear it.')),
+}).check(z.refine(input => input.updateSettings === undefined || (
+  input.expiresAt === undefined && input.maxUses === undefined
+    && input.isConsentRequired === undefined && input.networkOff === undefined
+), { message: 'Send updateSettings by itself when editing an existing link.' })));
+
+export const SESSION_PUBLIC_LINK_OWNER_PATH_V1 = '/v1/sessions/:sessionId/public-share';
+
+export const SessionPublicLinkSettingsUpdateRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  updateSettings: PublicShareLimitsUpdateV1Schema,
 }));
+export type SessionPublicLinkSettingsUpdateRequestV1 = z.infer<typeof SessionPublicLinkSettingsUpdateRequestV1Schema>;
 
 /**
  * Publication reads contain settings only. Creation adds the complete URL
@@ -56,9 +68,9 @@ export const SessionPublicLinkCreateActionInputV1Schema = lazyZodSchema(() => z.
  *
  * `id` and `updatedAt` are publication metadata, not bearer identity. Public
  * reads can mutate `updatedAt`, and token rotation keeps the row `id`, so
- * neither field individually authenticates device-held bearer material. A UI
- * may retain its local bearer across a field-for-field identical settings
- * refresh as a continuity heuristic; the server remains the bearer authority.
+ * neither field individually authenticates device-held bearer material.
+ * The Home's address revision lets the generating device retain its bearer
+ * across an owner's settings edit or a refresh that observes new visits.
  * Ambiguous create/rotate settlement belongs to the physical request
  * executor's exact value-idempotent replay.
  */
@@ -72,10 +84,11 @@ export const SessionPublicLinkSettingsV1Schema = lazyZodSchema(() => z.strictObj
   updatedAt: z.number(),
   keyDerivation: z.optional(z.enum(['fragment_v1', 'legacy_token_v1'])),
   viewerOrigin: z.optional(z.string().check(z.url())),
+  addressRevision: StoredContentPublicShareV1Schema.shape.addressRevision,
 }));
 export type SessionPublicLinkSettingsV1 = z.infer<typeof SessionPublicLinkSettingsV1Schema>;
 export const SessionPublicLinkGetActionResultV1Schema = lazyZodSchema(() => z.nullable(SessionPublicLinkSettingsV1Schema));
-export const SessionPublicLinkCreateActionResultV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPublicLinkSettingsV1Schema, { url: z.optional(z.string().check(z.url())) })));
+export const SessionPublicLinkCreateActionResultV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionPublicLinkSettingsV1Schema, { url: z.optional(z.string().check(z.url())), updated: z.optional(z.literal(true)) })));
 export const SessionPublicLinkRemoveActionResultV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
 
 /** The released owner route is additive; project only explicitly public settings. */
@@ -85,12 +98,19 @@ export function projectSessionPublicLinkActionResultV1(value: unknown): SessionP
     viewerOrigin: z.optional(z.string().check(z.url())),
   }).parse(value);
   if (response.publicShare === null) return null;
-  const { id, expiresAt, maxUses, useCount, isConsentRequired, networkOff, updatedAt, keyDerivation } = response.publicShare;
+  const { id, expiresAt, maxUses, useCount, isConsentRequired, networkOff, updatedAt, keyDerivation, addressRevision } = response.publicShare;
   return { id, expiresAt, maxUses, useCount, isConsentRequired, updatedAt,
     ...(networkOff !== undefined ? { networkOff } : {}),
     ...(keyDerivation ? { keyDerivation } : {}),
+    ...(addressRevision === undefined ? {} : { addressRevision }),
     ...(response.viewerOrigin ? { viewerOrigin: response.viewerOrigin } : {}),
   };
+}
+
+/** A settings edit acknowledges the existing publication without issuing a bearer. */
+export function projectSessionPublicLinkUpdateActionResultV1(value: unknown) {
+  const { updated } = z.looseObject({ updated: z.literal(true) }).parse(value);
+  return SessionPublicLinkCreateActionResultV1Schema.parse({ ...projectSessionPublicLinkActionResultV1(value), updated });
 }
 
 /** Project host-held material only when the caller still needs direct delivery. */

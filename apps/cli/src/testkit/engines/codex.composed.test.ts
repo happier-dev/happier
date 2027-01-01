@@ -1,3 +1,4 @@
+import { SessionMessageStreamSegmentV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import axios from 'axios';
 import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -27,6 +28,7 @@ import childApprovalRecording from './recordings/codex-child-approval.json';
 import stopRecording from './recordings/codex-stop.conversation.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
 import scriptRefusalRecording from './recordings/codex-script-refusal.json';
+import halfAnswerRecording from './recordings/codex-halfanswer.json';
 import terminalTurnRecording from './recordings/codex-terminal-turn.json';
 import recording from './recordings/codex.json';
 import planRecording from './recordings/codex-plan.conversation.json';
@@ -61,6 +63,926 @@ const { buildChatListItems } = await import('../../../../ui/sources/components/s
 const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
 
 describeEngine('Codex', withCodexEngine, recording);
+
+it('uses the owner’s changed permission for later Codex command requests in the same turn', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Write the requested files.');
+  const ask = (number: number) => {
+    const command = `echo step > step-${number}.txt`;
+    const amendment = ['/bin/bash', '-lc', command];
+    return engine.vendor.requestCommandApproval({
+      kind: 'command', threadId: '$conversation', turnId: '$turn', itemId: `command-${number}`,
+      command: `/bin/bash -lc '${command}'`, cwd: engine.cwd,
+      ...(number === 2 ? { reason: 'Command matched an approval rule' } : {}),
+      commandActions: [{ type: 'unknown', command }], proposedExecpolicyAmendment: amendment,
+      availableDecisions: ['accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: amendment } }, 'cancel'],
+    });
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const first = ask(0);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.choosePermission('yolo');
+    const firstObserved = await Promise.race([first, vi.waitFor(() => expect(session.openAsks).toBe(0)).then(() => first, () => 'still open')]);
+    if (firstObserved === 'still open') await session.answer('denied');
+    const firstReply = await first;
+
+    for (const number of [1, 2, 3]) {
+      const result = ask(number);
+      // The unpatched path asks. Refuse it so the test fails on the exact vendor answer.
+      const asked = vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked', () => 'no question');
+      const observed = await Promise.race([result, asked]);
+      if (observed === 'asked') await session.answer('denied');
+      expect(await result).toBe('accept');
+      expect(session.openAsks).toBe(0);
+    }
+
+    expect(firstReply).toBe('accept');
+    await session.choosePermission('read-only');
+    expect(await ask(4)).toBe('decline');
+    expect(session.openAsks).toBe(0);
+    expect(engine.vendor.prompts).toHaveLength(1);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it.each([
+  { source: 'present Session owner', nativeSandbox: 'on', limited: false, approvalPolicy: 'on-request' },
+  { source: 'present Session owner with sandbox off', nativeSandbox: 'off', limited: false, approvalPolicy: 'untrusted' },
+  { source: 'caller with a Default ceiling', nativeSandbox: 'on', limited: true, approvalPolicy: 'untrusted' },
+] as const)('starts Default for $source with $approvalPolicy', testCase => withCodexEngine(async engine => {
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    nativeSandbox: testCase.nativeSandbox,
+    ...(testCase.limited ? { callerInputConstraints: { models: null, permissionModes: ['default'] } } : {}),
+  }, 'Inspect and edit a project file.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [turn] = engine.vendor.permissionRequests('turn/start');
+    expect(turn).toMatchObject({ approvalPolicy: testCase.approvalPolicy, approvalsReviewer: 'user' });
+    expect(turn?.sandboxPolicy).toMatchObject({
+      type: testCase.nativeSandbox === 'off' ? 'dangerFullAccess' : 'workspaceWrite',
+    });
+    const approval = engine.vendor.requestCommandApproval({
+      ...commandRelayRecording.approval, reason: 'Write outside the native workspace sandbox?',
+    });
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await approval).toBe('decline');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('restores the Codex thread to untrusted after an owner Default turn', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Owner Default work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [first] = engine.vendor.permissionRequests('turn/start');
+    expect(first).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toEqual([
+      { threadId: first?.threadId, approvalPolicy: 'untrusted' },
+      { threadId: first?.threadId, approvalPolicy: 'untrusted' },
+    ]));
+    await engine.vendor.finishTurn();
+    await session.updateConfiguration({ permissionMode: 'default' });
+    await session.send('Second owner Default work.', 'default');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'on-request' });
+    await engine.vendor.finishTurn();
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3));
+    expect((await session.outcome()).status).toBe('completed');
+    await session.choosePermission('read-only');
+    expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(3);
+    const goal = await engine.vendor.startGoalTurn('another person');
+    expect(goal.settings.approvalPolicy).toBe('untrusted');
+    await goal.finish();
+    await session.send('Read-only App message.', 'read-only');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'never' });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it("starts a self-directed Goal turn with the thread's stored untrusted policy", () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Owner Default work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    const goal = await engine.vendor.startGoalTurn('the owner');
+    expect(goal.settings.approvalPolicy).toBe('untrusted');
+    expect(engine.vendor.permissionRequests('turn/start')).toHaveLength(1);
+    await goal.finish();
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('shows the running Full permission and tightens the next autonomous Codex Goal turn', () => withCodexEngine(async engine => {
+  const started = vi.fn();
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true, onHostRuntimeEvent: started },
+    'Prepare the thread.', undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+
+    const goal = await engine.vendor.startGoalTurn('the owner');
+    expect(goal.settings).toMatchObject({
+      approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' },
+    });
+    await vi.waitFor(() => expect(started).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'turn-start', startedBy: 'provider' }),
+    ));
+    const change = await session.updateConfiguration({ permissionMode: 'read-only' });
+    const retained = session.readAppTranscriptSources().agentState.activeTurnPermissionV1;
+    await goal.finish();
+    const next = await engine.vendor.startGoalTurn();
+    expect.soft(change).toMatchObject({ status: 'applied' });
+    expect.soft(retained).toMatchObject({ turnId: expect.any(String), permissionMode: 'yolo' });
+    expect.soft(next.settings).toMatchObject({
+      approvalPolicy: 'never', approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly' },
+    });
+    expect(engine.vendor.prompts).toHaveLength(1);
+    expect(engine.vendor.stops).toBe(0);
+    await next.finish();
+    await vi.waitFor(() => expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1'));
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it.each(['an owner message is running', 'no turn is running'] as const)(
+  'tightens the next autonomous Codex Goal turn when %s',
+  window => withCodexEngine(async engine => {
+    const started = vi.fn();
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true, onHostRuntimeEvent: started },
+      'Prepare the thread.', undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+
+      const goal = await engine.vendor.startGoalTurn('the owner');
+      expect(goal.settings.sandboxPolicy).toMatchObject({ type: 'dangerFullAccess' });
+      await vi.waitFor(() => expect(started).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'turn-start', startedBy: 'provider' }),
+      ));
+      await goal.finish();
+      await vi.waitFor(() => expect(started).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'turn-complete', agentTurnId: goal.turnId }),
+      ));
+
+      if (window === 'an owner message is running') {
+        await session.send('Answer this before continuing the Goal.', 'yolo');
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      }
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      if (window === 'an owner message is running') {
+        await engine.vendor.finishTurn();
+        expect((await session.outcome()).status).toBe('completed');
+      }
+
+      const next = await engine.vendor.startGoalTurn();
+      expect(next.settings).toMatchObject({
+        approvalPolicy: 'never', approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly' },
+      });
+      expect(engine.vendor.permissionRequests('turn/start')).toHaveLength(window === 'an owner message is running' ? 2 : 1);
+      await next.finish();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, { nativeVersion: '0.177.3' }),
+);
+
+it.each(['new', 'paused', 'refused'] as const)(
+  'syncs the thread before activating a %s Codex Goal from another device',
+  scenario => withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'yolo');
+    const setter = { accountId: 'goal-editor', objective: 'Continue the Goal.' };
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      if (scenario !== 'new') {
+        expect(await session.setGoal(setter.objective, { status: 'paused', setter })).toMatchObject({ status: 'applied' });
+      }
+
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      const result = scenario === 'new'
+        ? await session.setGoal(setter.objective, { setter })
+        : await session.setGoal(undefined, { status: 'active', setter });
+      if (scenario === 'refused') {
+        expect.soft(result).toMatchObject({ ok: false, errorCode: 'codex_goal_write_failed' });
+        expect(engine.vendor.permissionRequests('thread/goal/set')).toEqual([
+          expect.objectContaining({ status: 'paused' }),
+        ]);
+      } else {
+        expect(result).toMatchObject({ status: 'applied' });
+        const next = await engine.vendor.startGoalTurn();
+        expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+        await next.finish();
+      }
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    goalSetEcho: true,
+    ...(scenario === 'refused' ? { threadSettingsUpdateFailure: { code: -32602, message: 'Thread settings refused' } } : {}),
+  }),
+);
+
+it('synchronizes Read only when the agent creates a Codex Goal during a Full turn', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Create a Goal.',
+    undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+    const { threadId } = engine.vendor.permissionRequests('turn/start')[0]!;
+    await engine.vendor.replay!([{ method: 'thread/goal/updated', params: { threadId, goal: {
+      threadId, objective: 'Continue the Goal.', status: 'active',
+      tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+    } } }]);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+
+    const next = await engine.vendor.startGoalTurn();
+    await next.finish();
+    expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('synchronizes Read only when selected before the Codex Goal acknowledgement', () => {
+  const settingGoal = Promise.withResolvers<void>();
+  const releaseGoal = Promise.withResolvers<void>();
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      const set = session.setGoal('Continue the Goal.', { status: 'active' });
+      await settingGoal.promise;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      releaseGoal.resolve();
+      expect(await set).toMatchObject({ status: 'applied' });
+
+      const next = await engine.vendor.startGoalTurn();
+      await next.finish();
+      expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+    } finally {
+      releaseGoal.resolve();
+      await session.dispose();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    goalSetEcho: true,
+    beforeGoalSetResponse() {
+      settingGoal.resolve();
+      return releaseGoal.promise;
+    },
+  });
+});
+
+it('sends Read only before activating a Codex Goal when an earlier Auto update waited for workspace settings', () => {
+  const readingConfig = Promise.withResolvers<void>();
+  const releaseConfig = Promise.withResolvers<void>();
+  let holdConfig = false;
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      expect(await session.updateConfiguration({ permissionMode: 'safe-yolo' })).toMatchObject({ status: 'applied' });
+      holdConfig = true;
+      const set = session.setGoal('Continue the Goal.', { status: 'active' });
+      await readingConfig.promise;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      releaseConfig.resolve();
+      expect(await set).toMatchObject({ status: 'applied' });
+
+      expect(engine.vendor.permissionRequests('thread/settings/update')[0]).toMatchObject({
+        approvalsReviewer: 'user', sandboxPolicy: { type: 'readOnly' },
+      });
+    } finally {
+      releaseConfig.resolve();
+      await session.dispose();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    beforeConfigReadResponse() {
+      if (!holdConfig) return Promise.resolve();
+      readingConfig.resolve();
+      return releaseConfig.promise;
+    },
+  });
+});
+
+it.each([
+  { code: -32601, message: 'Method not found' },
+  { code: -32600, message: 'Invalid request: unknown variant `thread/settings/update`, expected one of ...' },
+])('asks for a Codex update when Goal activation has no thread settings method ($code)', (failure) => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+    undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    expect(await session.setGoal('Continue the Goal.', { status: 'paused' })).toMatchObject({ status: 'applied' });
+    for (const result of [
+      await session.setGoal(undefined, { status: 'active' }),
+      await session.setGoal('Start a new Goal.', { status: 'active' }),
+    ]) {
+      expect.soft(result).toMatchObject({
+        ok: false, errorCode: 'agent_cli_update_required',
+        error: 'Update Codex to 0.133.0 or later to activate this Goal.',
+      });
+    }
+    expect(engine.vendor.permissionRequests('thread/goal/set')).toEqual([expect.objectContaining({ status: 'paused' })]);
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.132.0', threadSettingsUpdateFailure: failure }));
+
+it('syncs the thread before reactivating a usage-limited Codex Goal', () => {
+  const limitedGoal = {
+    threadId: 'fresh-thread', objective: 'Continue the Goal.', status: 'usageLimited',
+    tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+  };
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Finish the previous work.',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!([{ method: 'thread/goal/updated', params: { threadId: limitedGoal.threadId, goal: limitedGoal } }]);
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/goal/set')).toEqual([
+        expect.objectContaining({ status: 'active' }),
+      ]));
+      const next = await engine.vendor.startGoalTurn();
+      expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+      await next.finish();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, { nativeVersion: '0.177.3', goalRead: () => limitedGoal });
+});
+
+it('restores a Codex Goal thread policy after a prepared Full turn stores its earlier sandbox', () => {
+  const readingConfig = Promise.withResolvers<void>();
+  const releaseConfig = Promise.withResolvers<void>();
+  let holdConfig = false;
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true, nativeSandbox: 'on' }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'read-only');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      await session.choosePermission('yolo');
+      expect(await session.updateConfiguration({ permissionMode: 'yolo' })).toMatchObject({ status: 'applied' });
+      const { threadId } = engine.vendor.permissionRequests('turn/start')[0]!;
+      await engine.vendor.replay!([{ method: 'thread/goal/updated', params: { threadId, goal: {
+        threadId, objective: 'Continue the Goal.', status: 'active',
+        tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1,
+      } } }]);
+
+      let configReadHeld = false;
+      void readingConfig.promise.then(() => { configReadHeld = true; });
+      holdConfig = true;
+      await session.send('Answer this before continuing the Goal.', 'yolo');
+      await vi.waitFor(() => expect(configReadHeld).toBe(true));
+      expect(engine.vendor.permissionRequests('turn/start')).toHaveLength(1);
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({ status: 'applied' });
+      releaseConfig.resolve();
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      expect(engine.vendor.permissionRequests('turn/start').at(-1)?.sandboxPolicy).toMatchObject({ type: 'workspaceWrite' });
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      const next = await engine.vendor.startGoalTurn();
+      expect(next.settings.sandboxPolicy).toMatchObject({ type: 'readOnly' });
+      await next.finish();
+    } finally {
+      releaseConfig.resolve();
+      await session.dispose();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    beforeConfigReadResponse() {
+      if (!holdConfig) return Promise.resolve();
+      readingConfig.resolve();
+      return releaseConfig.promise;
+    },
+  });
+});
+
+it.each([
+  { choice: 'repeated permission mode', update: { permissionMode: 'yolo' }, type: 'dangerFullAccess', reviewer: 'user' },
+  { choice: 'workspace write ceiling', update: { workspaceWrites: 'deny' as const }, type: 'readOnly', reviewer: 'user' },
+  { choice: 'switch to Auto', update: { permissionMode: 'safe-yolo' }, type: 'workspaceWrite', reviewer: 'auto_review' },
+])('syncs an active Codex Goal thread for $choice', ({ update, type, reviewer }) => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+    undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    expect(await session.setGoal('Continue the Goal.', { status: 'active' })).toMatchObject({ status: 'applied' });
+    const updatesBefore = engine.vendor.permissionRequests('thread/settings/update').length;
+    expect(await session.updateConfiguration(update)).toMatchObject({ status: 'applied' });
+    expect(engine.vendor.permissionRequests('thread/settings/update').slice(updatesBefore)).toEqual([
+      expect.objectContaining({ sandboxPolicy: { type }, approvalsReviewer: reviewer }),
+    ]);
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('switches the reviewer and publishes the running permission when the Codex Goal thread update is refused', () => {
+  let refuseSettings = false;
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Prepare the thread.',
+      undefined, undefined, undefined, 'safe-yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      expect(await session.setGoal('Continue the Goal.', { status: 'active' })).toMatchObject({ status: 'applied' });
+
+      await session.send('Answer in Auto.', 'safe-yolo');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      const { threadId } = engine.vendor.permissionRequests('turn/start')[1]!;
+      refuseSettings = true;
+      expect(await session.updateConfiguration({ permissionMode: 'read-only' })).toMatchObject({
+        status: 'failed', diagnostic: { code: 'codex_configuration_update_failed' },
+      });
+      expect(engine.vendor.permissionRequests('thread/settings/update').at(-1)).toMatchObject({ sandboxPolicy: { type: 'readOnly' } });
+      expect.soft(engine.vendor.permissionRequests('turn/settings/update')).toEqual([
+        { threadId, turnId: 'provider-turn-2', approvalsReviewer: 'user' },
+      ]);
+      await vi.waitFor(() => expect(session.readAppTranscriptSources().agentState.activeTurnPermissionV1)
+        .toMatchObject({ turnId: expect.any(String), permissionMode: 'default' }));
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+      const next = await engine.vendor.startGoalTurn();
+      expect(next.settings.sandboxPolicy).toMatchObject({ type: 'workspaceWrite' });
+      await next.finish();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    get threadSettingsUpdateFailure() {
+      return refuseSettings ? { code: -32602, message: 'Thread settings update refused' } : undefined;
+    },
+  });
+});
+
+it('keeps Default untrusted when Codex managed policies exclude on-request', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Managed policy work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'untrusted' });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  configRequirements: { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['untrusted'] },
+}));
+
+it('keeps the first owner Default turn and self-directed Goal turns untrusted when the reset fails', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Reset failure work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'untrusted' });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('Second owner Default turn.', 'default');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'untrusted' });
+    expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(1);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    const goal = await engine.vendor.startGoalTurn('the owner');
+    expect(goal.settings.approvalPolicy).toBe('untrusted');
+    await goal.finish();
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  threadSettingsUpdateFailure: { code: -32000, message: 'settings update refused' },
+}));
+
+it('resets the thread when an on-request turn/start is refused', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Refused start.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start')).toHaveLength(1));
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/settings/update')).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalPolicy: 'on-request' });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  turnStartFailure: { code: -32000, message: 'turn refused' },
+}));
+
+it.each([
+  ["Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", true],
+  ["Codex's Linux sandbox uses bubblewrap, which is not supported on WSL1 because WSL1 cannot create the required user namespaces. Use WSL2 for sandboxed shell commands.", true],
+  ['could not find bubblewrap', false],
+] as const)('uses untrusted after a known native sandbox warning only (%s)', (summary, shouldTighten) => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Sandbox warning work.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const first = engine.vendor.permissionRequests('turn/start').at(-1);
+    expect(first).toMatchObject({ approvalPolicy: shouldTighten ? 'untrusted' : 'on-request' });
+    await engine.vendor.finishTurn();
+    await session.send('Second turn after warning.');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+      approvalPolicy: shouldTighten ? 'untrusted' : 'on-request',
+    });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3', initializeConfigWarning: summary }));
+
+it('changes the Codex reviewer during an owner turn and keeps an open question with the person', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Revise the draft.');
+  const updates = () => engine.vendor.permissionRequests('turn/settings/update');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [start] = engine.vendor.permissionRequests('turn/start');
+    expect(start).toMatchObject({ approvalPolicy: 'on-request', approvalsReviewer: 'user' });
+    const first = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+
+    await session.choosePermission('safe-yolo');
+    const active = { threadId: start?.threadId, turnId: 'provider-turn-1' };
+    await vi.waitFor(() => expect(updates()).toEqual([{ ...active, approvalsReviewer: 'auto_review' }]));
+    expect(session.openAsks).toBe(1);
+    await session.answer('denied');
+    expect(await first).toBe('decline');
+
+    const manual = engine.vendor.requestCommandApproval({ ...commandRelayRecording.approval, itemId: 'later-manual' });
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await manual).toBe('decline');
+
+    await session.choosePermission('default');
+    await vi.waitFor(() => expect(updates()).toEqual([
+      { ...active, approvalsReviewer: 'auto_review' }, { ...active, approvalsReviewer: 'user' },
+    ]));
+    expect(engine.vendor.prompts).toHaveLength(1);
+    expect(engine.vendor.stops).toBe(0);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('does not send a live Auto reviewer switch after an untrusted Codex turn starts', () => withCodexEngine(async engine => {
+  let constrainInput = true;
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    get callerInputConstraints() {
+      return constrainInput ? { models: null, permissionModes: ['default'] } : undefined;
+    },
+  }, 'Revise the draft.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [start] = engine.vendor.permissionRequests('turn/start');
+    expect(start).toMatchObject({ approvalPolicy: 'untrusted', approvalsReviewer: 'user' });
+    const approval = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+
+    constrainInput = false;
+    await session.choosePermission('safe-yolo');
+    expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([]);
+    await session.answer('denied');
+    expect(await approval).toBe('decline');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('switches the Codex reviewer to the person while the first Auto turn is starting', () => {
+  const readingConfig = Promise.withResolvers<void>();
+  const releaseConfig = Promise.withResolvers<void>();
+  return withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'First message',
+      undefined, undefined, undefined, 'safe-yolo');
+    try {
+      await readingConfig.promise;
+      expect(engine.vendor.permissionRequests('turn/start')).toEqual([]);
+
+      const update = session.updateConfiguration({ permissionMode: 'default' });
+      releaseConfig.resolve();
+      expect(await update).toMatchObject({ status: 'applied' });
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const [started] = engine.vendor.permissionRequests('turn/start');
+      expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([
+        { threadId: started?.threadId, turnId: 'provider-turn-1', approvalsReviewer: 'user' },
+      ]);
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+    } finally {
+      releaseConfig.resolve();
+      await session.dispose();
+    }
+  }, undefined, undefined, false, {
+    nativeVersion: '0.177.3',
+    beforeConfigReadResponse() {
+      readingConfig.resolve();
+      return releaseConfig.promise;
+    },
+  });
+});
+
+it('saves Auto for the next answer when the live Codex reviewer update fails', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(await session.updateConfiguration({ permissionMode: 'safe-yolo' })).toMatchObject({ status: 'applied' });
+    await session.choosePermission('safe-yolo');
+    const answer = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await answer).toBe('decline');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('Second message');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+      approvalPolicy: 'on-request', approvalsReviewer: 'auto_review',
+    });
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3', reviewerUpdateFailure: 'rejected' }));
+
+it.each(['targetUnavailable', 'methodNotFound', 'rejected'] as const)(
+  'reports a failed switch away from the Codex reviewer when the live reply is %s',
+  reviewerUpdateFailure => withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'First message', undefined, undefined, undefined, 'safe-yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalsReviewer: 'auto_review' });
+      expect(await session.updateConfiguration({ permissionMode: 'default' })).toMatchObject({
+        status: 'failed', diagnostic: { code: 'codex_configuration_update_failed' },
+      });
+      await vi.waitFor(() => {
+        expect(session.readAppTranscriptSources().agentState).toMatchObject({
+          activeTurnPermissionV1: { turnId: expect.any(String), permissionMode: 'safe-yolo' },
+        });
+      });
+      expect(engine.vendor.stops).toBe(0);
+      await engine.vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, { nativeVersion: '0.177.3', reviewerUpdateFailure }),
+);
+
+it.each(['accepted', 'uncertain'] as const)('keeps a Codex turn limited after an %s limited steer followed by an owner steer', delivery => withCodexEngine(async engine => {
+  let constrainInput = false;
+  const withSender = {
+    ...engine, nativePendingPresentOwner: true as const, nativeSandbox: 'off' as const,
+    get callerInputConstraints() {
+      return constrainInput ? { models: null, permissionModes: ['default'] } : undefined;
+    },
+  };
+  const lostResponse = vi.fn();
+  const configured = delivery === 'uncertain' ? Object.defineProperty(withLostSecondSendResponse(withSender, lostResponse),
+    'callerInputConstraints', Object.getOwnPropertyDescriptor(withSender, 'callerInputConstraints')!) : withSender;
+  const session = await openSession(configured, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    constrainInput = true;
+    await session.sendWhileBusy('Limited edit', 'steer now');
+    if (delivery === 'accepted') {
+      const firstSteer = await vi.waitFor(() => {
+        const [request] = engine.vendor.permissionRequests('turn/steer');
+        expect(request).toBeDefined();
+        return request!;
+      });
+      await engine.vendor.replay!(nativeUserEcho(firstSteer, 'limited-steer'));
+      await vi.waitFor(() => expect(session.readActiveTurnAdmissionWitness()?.sourceInputId).toBe('input-2'));
+    } else {
+      await vi.waitFor(() => expect(lostResponse).toHaveBeenCalledTimes(2));
+    }
+    constrainInput = false;
+    await session.sendWhileBusy('Owner steer', 'steer now');
+    const ownerSteer = await vi.waitFor(() => {
+      const steers = engine.vendor.permissionRequests('turn/steer');
+      expect(steers).toHaveLength(delivery === 'accepted' ? 2 : 1);
+      return steers.at(-1)!;
+    });
+    await engine.vendor.replay!(nativeUserEcho(ownerSteer, 'owner-steer'));
+    await vi.waitFor(() => expect(session.readActiveTurnAdmissionWitness()?.sourceInputId).toBe('input-3'));
+    await session.choosePermission('yolo');
+    const answer = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
+    const opened = await Promise.race([answer, vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')]);
+    if (opened === 'asked') await session.answer('denied');
+    expect(await answer).toBe('decline');
+    expect(session.readActiveTurnAdmissionWitness()?.followsSessionPolicy).toBeUndefined();
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('keeps a Codex sandbox escape with the person when Full is chosen with the native sandbox on', () => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true, nativeSandbox: 'on' }, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await session.choosePermission('yolo');
+    const answer = engine.vendor.requestCommandApproval({
+      ...commandRelayRecording.approval, reason: 'Run this command outside of the sandbox?',
+    });
+    const opened = await Promise.race([answer, vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')]);
+    if (opened === 'asked') await session.answer('denied');
+    expect(await answer).toBe('decline');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it.each(['yolo', 'default'] as const)('handles a Codex command in %s when managed requirements exclude never', mode => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({ approvalsReviewer: 'user' });
+    if (mode === 'yolo') await session.choosePermission(mode);
+
+    const command = ['/bin/bash', '-lc', 'touch sample'];
+    const ruleDecision = { acceptWithExecpolicyAmendment: { execpolicy_amendment: command } };
+    const answer = engine.vendor.requestCommandApproval({
+      ...commandRelayRecording.approval, availableDecisions: ['accept', ruleDecision, 'decline'],
+    });
+    const opened = await Promise.race([answer, vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')]);
+    if (opened === 'asked') {
+      if (mode === 'yolo') await session.answer('denied');
+      else await session.answerNativeChoice('execpolicy:1');
+    }
+    expect(await answer).toEqual(mode === 'yolo' ? 'decline' : ruleDecision);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, {
+  nativeVersion: '0.177.3',
+  configRequirements: { allowedApprovalsReviewers: ['user'], allowedApprovalPolicies: ['on-request', 'untrusted'] },
+}));
+
+it.each([undefined, 'rejected'] as const)('tightens the Codex reviewer after a limited steer with live result %s', reviewerUpdateFailure => withCodexEngine(async engine => {
+  let constrainInput = false;
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    get callerInputConstraints() {
+      return constrainInput ? { models: null, permissionModes: ['safe-yolo'] } : undefined;
+    },
+  }, 'First message', undefined, undefined, undefined, 'safe-yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [started] = engine.vendor.permissionRequests('turn/start');
+    expect(started).toMatchObject({ approvalsReviewer: 'auto_review' });
+    constrainInput = true;
+    await session.sendWhileBusy('Limited edit', 'steer now');
+    const steer = await vi.waitFor(() => {
+      const [request] = engine.vendor.permissionRequests('turn/steer');
+      expect(request).toBeDefined();
+      return request!;
+    });
+    await engine.vendor.replay!(nativeUserEcho(steer, 'limited-steer'));
+    await vi.waitFor(() => expect(session.readActiveTurnAdmissionWitness()).toMatchObject({ sourceInputId: 'input-2' }));
+    expect(session.readActiveTurnAdmissionWitness()?.followsSessionPolicy).toBeUndefined();
+
+    const result = await session.updateConfiguration({ permissionMode: 'default' });
+    expect(result).toMatchObject({ status: reviewerUpdateFailure ? 'failed' : 'applied' });
+    expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([
+      { threadId: started?.threadId, turnId: 'provider-turn-1', approvalsReviewer: 'user' },
+    ]);
+    expect(engine.vendor.stops).toBe(0);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3', reviewerUpdateFailure }));
+
+it.each([
+  { source: 'a human-only rule', fields: { kind: 'humanCommand' } },
+  { source: 'managed network access', fields: { networkApprovalContext: { host: 'example.com', protocol: 'https' } } },
+])('does not answer a Codex approval for $source in Full', ({ fields }) => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await session.choosePermission('yolo');
+    const answer = engine.vendor.requestCommandApproval({ ...commandRelayRecording.approval, ...fields });
+    const opened = await Promise.race([answer, vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => 'asked')]);
+    if (opened === 'asked') await session.answer('denied');
+    expect(await answer).toBe('decline');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('keeps the admitted sender limit during Codex Auto and Full access changes', () => withCodexEngine(async engine => {
+  let constrainInput = true;
+  const session = await openSession({
+    ...engine, nativePendingPresentOwner: true,
+    get callerInputConstraints() {
+      return constrainInput ? { models: null, permissionModes: ['default'] } : undefined;
+    },
+  }, 'Revise the draft.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    constrainInput = false;
+    await session.sendWhileBusy('Also check the spelling.', 'steer now');
+    const steer = await vi.waitFor(() => {
+      const [request] = engine.vendor.permissionRequests('turn/steer');
+      expect(request).toBeDefined();
+      return request!;
+    });
+    await engine.vendor.replay!(nativeUserEcho(steer, 'unrestricted-owner-steer'));
+    await vi.waitFor(() => {
+      const witness = session.readSessionClient().getActiveTurnAdmissionWitness?.();
+      expect(witness?.sourceInputId).toBe('input-2');
+      expect(witness?.followsSessionPolicy).toBeUndefined();
+    });
+    const first = engine.vendor.requestCommandApproval(commandRelayRecording.approval);
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.choosePermission('safe-yolo');
+    expect(session.openAsks).toBe(1);
+    await session.answer('denied');
+    expect(await first).toBe('decline');
+
+    await session.choosePermission('yolo');
+    const later = engine.vendor.requestCommandApproval({ ...commandRelayRecording.approval, itemId: 'limited-later' });
+    await vi.waitFor(() => expect(session.openAsks).toBe(1));
+    await session.answer('denied');
+    expect(await later).toBe('decline');
+    expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([]);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it.each(['read-only', 'default', 'native Plan'] as const)('leaves unasked Codex commands on the starting Full policy after tightening to %s', mode => withCodexEngine(async engine => {
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'Revise the draft.', undefined, undefined, undefined, 'yolo');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.permissionRequests('turn/start')).toEqual([
+      expect.objectContaining({ approvalPolicy: 'never', sandboxPolicy: { type: 'dangerFullAccess' } }),
+    ]);
+    expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1');
+    if (mode === 'native Plan') await session.chooseMode('plan');
+    else await session.choosePermission(mode);
+    await vi.waitFor(() => {
+      expect(session.readAppTranscriptSources().agentState).toMatchObject({
+        activeTurnPermissionV1: { turnId: expect.any(String), permissionMode: 'yolo' },
+      });
+    });
+
+    // Codex can complete its command without a server request under the starting policy.
+    await engine.vendor.replay!(commandRelayRecording.beforeApproval);
+    await engine.vendor.replay!(commandRelayRecording.afterApproval.approved);
+    await vi.waitFor(() => {
+      const { rows } = session.readAppTranscriptSources();
+      const { messages } = reducer(createReducer(), rows, undefined, [], { mainHistoryStartLoaded: true });
+      expect(messages.filter(message => message.kind === 'tool-call').map(({ tool }) => ({
+        name: tool.name, result: tool.result,
+      }))).toMatchObject([{ name: 'Bash', result: { status: 'completed', aggregatedOutput: 'sample' } }]);
+    });
+    expect(session.openAsks).toBe(0);
+    expect(engine.vendor.permissionRequests('turn/settings/update')).toEqual([]);
+    expect(engine.vendor.prompts).toHaveLength(1);
+    expect(engine.vendor.stops).toBe(0);
+    await vi.waitFor(() => {
+      expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1');
+    });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
+it('clears retained Codex permissions from a stopped host when opening a Session', () => withCodexEngine(async engine => {
+  const session = await openSession(engine, null, undefined, undefined, undefined, 'read-only', [], {
+    activeTurnPermissionV1: { turnId: 'stale-turn', permissionMode: 'yolo' },
+  });
+  try {
+    await vi.waitFor(() => expect(session.readAppTranscriptSources().agentState).not.toHaveProperty('activeTurnPermissionV1'));
+    expect(engine.vendor.prompts).toEqual([]);
+  } finally { await session.dispose(); }
+}));
+
+it('reports that Codex may still review after losing the Auto and Default replies', () => withCodexEngine(async engine => {
+  const session = await openSession({
+    ...engine,
+    nativePendingPresentOwner: true,
+    env: { ...engine.env, HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '500' },
+  }, 'Open the workspace');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(await session.updateConfiguration({ permissionMode: 'safe-yolo' })).toMatchObject({ status: 'applied' });
+    expect(await session.updateConfiguration({ permissionMode: 'default' })).toMatchObject({ status: 'failed' });
+    expect(engine.vendor.permissionRequests('turn/settings/update').map(request => request.approvalsReviewer))
+      .toEqual(['auto_review', 'user']);
+    await vi.waitFor(() => expect(session.readAppTranscriptSources().agentState).toMatchObject({
+      activeTurnPermissionV1: { turnId: expect.any(String), permissionMode: 'safe-yolo' },
+    }));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3', reviewerUpdateFailure: 'lost' }));
 
 it('passes Codex configuration overrides to the app server in order beside the first message', () => {
   const launches: (readonly string[])[] = [];
@@ -346,14 +1268,19 @@ it('shows the native Codex configuration warning once in the Session', () => wit
   } finally { await session.dispose(); }
 }));
 
-it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning once in a %s', surface => withCodexEngine(async engine => {
+it.each(['Session', 'attached Run'] as const)('shows guardian warnings but omits an automatic approval sentence in a %s', surface => withCodexEngine(async engine => {
   const conversation = surface === 'Session' ? await openSession(engine, 'First message')
     : await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // The audit's guardianWarning replay uses the schema emitted by Codex 0.177.3.
     const message = 'Automatic review is off: too many denials';
+    const approvedPrefix = 'Automatic approval review approved (';
+    const refusal = 'Automatic approval review denied (risk: high): It deletes files.';
     await engine.vendor.replay!([
+      { method: 'guardianWarning', params: { threadId: '$conversation',
+        message: `${approvedPrefix}risk: low, authorization: high): Reads the project.` } },
+      { method: 'guardianWarning', params: { threadId: '$conversation', message: refusal } },
       { method: 'guardianWarning', params: { threadId: '$conversation', message } },
     ]);
     await engine.vendor.say('Ready.');
@@ -366,6 +1293,8 @@ it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning on
         return row.role === 'agent' ? row.content.flatMap(content => content.type === 'text' ? [content.text] : []) : [];
       }).join('\n');
       expect(displayed.split(message)).toHaveLength(2);
+      expect(displayed).toContain(refusal);
+      expect(displayed).not.toContain(approvedPrefix);
     });
   } finally { await conversation.dispose(); }
 }));
@@ -547,7 +1476,8 @@ it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled c
 }));
 
 it('keeps a native command open after the answer', async () => withCodexEngine(async engine => {
-  const conversation = await openSession(engine, 'Start the development server');
+  const events: AgentSessionRuntimeEvent[] = [];
+  const conversation = await openSession(withRuntimeObserver(engine, event => { events.push(event); }), 'Start the development server');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // Codex 0.177.3 emitted this item and ended the turn while the process served HTTP.
@@ -565,6 +1495,7 @@ it('keeps a native command open after the answer', async () => withCodexEngine(a
     await engine.vendor.finishTurn();
     expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
     await vi.waitFor(() => expect(conversation.shown()).toContain('dev-server'));
+    expect(events).not.toContainEqual(expect.objectContaining({ kind: 'runtime-activity-snapshot', state: 'active' }));
     const displayed = (JSON.parse(conversation.shown()) as unknown[]).filter(Array.isArray);
     expect(displayed).not.toContainEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'tool-result', callId: 'dev-server' }),
@@ -717,7 +1648,7 @@ describe('Codex provider failure previews', () => {
           const failure = messages.find(row => row.kind === 'agent-text' && row.meta?.runtimeIssueV1?.source === 'usage_limit');
           expect(failure?.kind, surface).toBe('agent-text');
           if (failure?.kind !== 'agent-text') throw new Error('Missing Session failure row');
-          expect(prepareTranscriptMessageBody(failure).text).toContain(expected);
+          expect(prepareTranscriptMessageBody(failure, { ownerAccountId: undefined }).text).toContain(expected);
           expect(JSON.stringify(failure.meta)).not.toContain(message);
         }
       } finally { await conversation.dispose(); }
@@ -884,16 +1815,141 @@ it('answers Codex question choices through the Session without treating answer l
   });
 });
 
+it('ends the Session on loss of its owned app-server connection and releases helper activity on process exit', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const events: AgentSessionRuntimeEvent[] = [];
+  const observed = withRuntimeObserver(engine, event => { events.push(event); });
+  const session = await openSession(observed, 'Start a helper');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    vendor.openChildModelRequest('running-child', 'running-turn', false);
+    await vendor.replay!([
+      { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+        item: { id: 'running-child', type: 'subAgentActivity', kind: 'started', agentThreadId: 'running-child', agentPath: '/root/helper' } } },
+      { method: 'turn/started', params: { threadId: 'running-child', turn: { id: 'running-turn', status: 'inProgress' } } },
+    ]);
+    await vendor.say('Answer while helper keeps working');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'runtime-activity-snapshot', state: 'active', activeCount: 1,
+    })));
+
+    vendor.endConnection();
+    await vi.waitFor(() => {
+      const lifecycle = events.filter(event => event.kind === 'runtime-activity-snapshot' || event.kind === 'runtime-ended');
+      expect(lifecycle).toHaveLength(3);
+      expect(lifecycle[0]).toMatchObject({ kind: 'runtime-activity-snapshot', state: 'active', activeCount: 1 });
+      expect(lifecycle.filter(event => event.kind === 'runtime-ended')).toHaveLength(1);
+      expect(lifecycle.filter(event => event.kind === 'runtime-activity-snapshot'
+        && event.state === 'idle' && event.activeCount === 0)).toHaveLength(1);
+      expect(vendor.running).toBe(0);
+    });
+  } finally { await session.dispose(); }
+}));
+
+it.each(['during the second turn', 'after the second answer'] as const)('cleans a finished child’s command on Stop %s', async timing => {
+  const child = { threadId: 'child-thread', turnId: 'child-turn' };
+  const helperId = JSON.stringify([child.threadId, child.turnId]);
+  const command = { type: 'commandExecution', id: 'exec-23a83eb0-813c-40e8-a183-e863b7ddf18a',
+    command: "/bin/bash -lc 'for i in $(seq 1 60); do echo x >> tick; sleep 1; done'", processId: '81688', source: 'unifiedExecStartup', status: 'inProgress', exitCode: null };
+  const commandProcess = new AbortController();
+  const stoppedWithSession = timing === 'after the second answer';
+  const mainCommand = { ...command, id: 'main-background-command', processId: '81689' };
+  await withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await openSession(engine, 'First message');
+    const cards = () => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const status = (cards: typeof messages, id: string) => {
+        const card = cards.find(card => card.kind === 'tool-call' && card.tool.id === id);
+        return card?.kind === 'tool-call' ? resolveToolStatusIndicatorKind(card.tool) : undefined;
+      };
+      return {
+        helper: status(messages, helperId),
+        main: status(messages, mainCommand.id),
+        command: [...state.sidechains.keys()].flatMap(id => projectSidechainMessages(state, id))
+          .find(card => card.kind === 'tool-call' && card.tool.name === 'Bash'),
+      };
+    };
+    const statuses = () => {
+      const { helper, main, command } = cards();
+      return { helper, main, command: command?.kind === 'tool-call' ? resolveToolStatusIndicatorKind(command.tool) : undefined };
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.replay!([
+        { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+          item: { id: 'start-child', type: 'subAgentActivity', kind: 'started', agentThreadId: child.threadId, agentPath: '/root/look' } } },
+        { method: 'turn/started', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'inProgress' } } },
+      ]);
+      await vendor.say('SAYMSGAANSWER.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      // The parent has answered. Codex reports the native command and returns its live process ID
+      // to the model before the child itself answers and completes.
+      await vendor.replay!([
+        { method: 'item/completed', params: { ...child, item: { id: 'before', type: 'agentMessage', text: 'child runs' } } },
+        { method: 'rawResponseItem/completed', params: { ...child, item: { type: 'custom_tool_call', id: 'ctc_zndwfxsox6',
+          call_id: 'call_q54ld65rz9', name: 'exec', input: 'const r = await tools.exec_command({ cmd: "for i in $(seq 1 60); do echo x >> tick; sleep 1; done" }); text(JSON.stringify(r));' } } },
+        { method: 'item/started', params: { ...child, item: command } },
+        { method: 'rawResponseItem/completed', params: { ...child, item: { type: 'custom_tool_call_output', id: 'script-output',
+          call_id: 'call_q54ld65rz9', output: [{ type: 'input_text', text: 'Script completed\nWall time 10.2 seconds\nOutput:\n' },
+            { type: 'input_text', text: JSON.stringify({ chunk_id: '2ffb31', wall_time_seconds: 10.000723245, session_id: 81688, original_token_count: 0, output: '' }) }] } } },
+        { method: 'rawResponseItem/completed', params: { ...child, item: { type: 'message', id: 'command-sessions', role: 'developer',
+          content: [{ type: 'input_text', text: '<command_sessions>running 81688</command_sessions>' }] } } },
+        { method: 'item/completed', params: { ...child, item: { id: 'after', type: 'agentMessage', text: 'SAYCHILDDONE.' } } },
+        { method: 'turn/completed', params: { threadId: child.threadId, turn: { id: child.turnId, status: 'completed' } } },
+      ]);
+      await vi.waitFor(() => expect({ ...statuses(), shown: conversation.shown() }).toMatchObject({ helper: 'completed', command: 'running' }));
+
+      await conversation.send('Second message');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      if (stoppedWithSession) {
+        await vendor.replay!([{ method: 'item/started', params: {
+          threadId: '$conversation', turnId: '$turn', item: mainCommand,
+        } }]);
+        await vendor.say('SAYMSGBANSWER.');
+        await vendor.finishTurn();
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        expect(statuses()).toEqual({ helper: 'completed', main: 'running', command: 'running' });
+        expect(await conversation.stopSession()).toEqual({ status: 'requested' });
+        await vi.waitFor(() => expect(vendor.running).toBe(0));
+        expect(vendor.permissionRequests('thread/backgroundTerminals/clean')).toHaveLength(0);
+        await vi.waitFor(() => expect(statuses()).toEqual({ helper: 'completed', main: 'stopped', command: 'stopped' }));
+      } else {
+        const stop = conversation.stop();
+        void stop.catch(() => undefined);
+        await vi.waitFor(() => expect(vendor.permissionRequests('thread/backgroundTerminals/clean'))
+          .toContainEqual(expect.objectContaining({ threadId: child.threadId })));
+        await stop;
+        await vi.waitFor(() => expect(commandProcess.signal.aborted).toBe(true));
+        await vi.waitFor(() => expect(statuses()).toMatchObject({ helper: 'completed', command: 'stopped' }));
+      }
+    } finally { await conversation.dispose(); }
+  }, undefined, undefined, false, {
+    onBackgroundTerminalsClean({ params, emitNotification }) {
+      if (params.threadId !== child.threadId) return;
+      commandProcess.abort();
+      emitNotification('item/completed', { ...child,
+        item: { ...command, status: 'failed', exitCode: 143, aggregatedOutput: 'Wall time: 12.000 seconds\naborted by user' } });
+    },
+  });
+});
+
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };
 
-  it.each(surface === 'Run' ? [false, true] : [false])('stops running helpers and can answer another message (attached: %s)', attached => withCodexEngine(async engine => {
+  it.each(surface === 'Run' ? [false, true] : [false])('shows working helpers after the answer, then stops a helper and answers again (attached: %s)', attached => withCodexEngine(async engine => {
     const { vendor } = engine;
     const events: AgentSessionRuntimeEvent[] = [];
     const observed = withRuntimeObserver(engine, event => { events.push(event); });
     const conversation = surface === 'Session'
       ? await openSession(observed, 'First message')
       : await startRun(observed, 'First message', attached ? { attached: createRunParentSession(observed) } : {});
+    const latestActivity = () => events.findLast(event => event.kind === 'runtime-activity-snapshot');
     const custody = surface === 'Session' ? installChildCustodyHttpBoundary() : undefined;
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
@@ -909,14 +1965,21 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
       };
       const stopped = await launchChild('running-child', 'running-turn', true);
       await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(1));
+      await vendor.say('Answer while helper keeps working');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain('Answer while helper keeps working');
       expect(stopped.aborted()).toBe(false);
+      await vi.waitFor(() => {
+        expect(conversation.working).toBe(false);
+        expect(latestActivity()).toMatchObject({ state: 'active', activeCount: 1 });
+      });
 
       await conversation.send('Message to stop');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
       const refused = await launchChild('refused-child', 'refused-turn', false);
       await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(2));
+      await vi.waitFor(() => expect(latestActivity()).toMatchObject({ state: 'active', activeCount: 2 }));
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ status: 'cancelled', reason: '' });
       await vi.waitFor(() => expect(stopped.aborted()).toBe(true));
@@ -946,6 +2009,11 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
       });
       if (custody) await vi.waitFor(() => expect(custody.writes).toContainEqual(expect.objectContaining({ status: 'aborted' })));
       await vi.waitFor(() => expect(conversation.working).toBe(false));
+      expect(latestActivity()).toMatchObject({ state: 'active', activeCount: 1 });
+      await vendor.replay!([{ method: 'turn/completed', params: {
+        threadId: 'refused-child', turn: { id: 'refused-turn', status: 'completed' },
+      } }]);
+      await vi.waitFor(() => expect(latestActivity()).toMatchObject({ state: 'idle', activeCount: 0 }));
       await conversation.send('Message after Stop');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
       expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);
@@ -1913,6 +2981,43 @@ function nativeUserEcho(request: Record<string, unknown>, itemId: string) {
   return [{ method: 'item/started', params }, { method: 'item/completed', params }];
 }
 
+it.each(['unfinished', 'completed'] as const)('records an added message in a Codex turn where the first answer is %s', answer => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession({ ...engine, nativePendingPresentOwner: true }, 'CDXTERM APP control');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await vendor.replay!(halfAnswerRecording.before);
+    await vi.waitFor(() => expect(session.shown()).toContain('CDXTERM APP answer'));
+    if (answer === 'completed') {
+      const completed = halfAnswerRecording.after.find(frame => frame.method === 'item/completed')!;
+      await vendor.replay!([{ ...completed, params: {
+        ...completed.params, item: { ...completed.params.item, id: 'msg_1' },
+      } }]);
+    }
+    const replied = vendor.deferNextSteerEcho();
+    await session.sendWhileBusy('CDXTERM app steer', 'add to turn');
+    await replied;
+    const steer = vendor.permissionRequests('turn/steer')[0]!;
+    await vendor.replay!(halfAnswerRecording.accepted.map(frame => ({
+      ...frame, params: { ...frame.params, item: { ...frame.params.item, clientId: steer.clientUserMessageId } },
+    })));
+    await vendor.replay!(halfAnswerRecording.after);
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => {
+      const answers = session.readAppTranscriptSources().rows.flatMap(row => {
+        if (row.role !== 'agent' || !row.content.some(item => item.type === 'text' && item.text === 'CDXTERM APP answer')) return [];
+        const parsed = SessionMessageStreamSegmentV1Schema.safeParse(row.meta?.happierStreamSegmentV1);
+        return parsed.success ? [parsed.data] : [];
+      });
+      expect(answers).toHaveLength(2);
+      expect(answers[0]).toMatchObject(answer === 'unfinished'
+        ? { segmentState: 'interrupted', interruptedReason: 'added-message' }
+        : { segmentState: 'complete' });
+      expect(answers[1]).toMatchObject({ segmentState: 'complete' });
+    });
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { nativeVersion: '0.177.3' }));
+
 it('keeps App steers single when the native item follows the reply or the turn end', () => withCodexEngine(async engine => {
   const { vendor } = engine;
   const events: AgentSessionRuntimeEvent[] = [];
@@ -2072,6 +3177,40 @@ it.each([
 }, undefined, undefined, false, { ...nativeCodexThread, configuredModel: nativeCodexThreadModel, ...catalogue }));
 
 it.each([
+  { permission: 'yolo', approvalPolicy: 'never' },
+  { permission: 'default', approvalPolicy: 'untrusted' },
+] as const)('starts Codex implementation with the Session’s $permission approval policy', ({ permission, approvalPolicy }) =>
+  withCodexEngine(async engine => {
+    const session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace',
+      undefined, undefined, undefined, permission);
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      await session.outcome();
+      await session.chooseMode('plan');
+      await session.send(planRecording.input);
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        collaborationMode: { mode: 'plan' },
+      }), { timeout: 5_000 });
+      await engine.vendor.replay!(planRecording.steps[0]!.frames.filter(frame =>
+        frame.method.startsWith('item/plan/') || ('item' in frame.params && frame.params.item?.type === 'plan')));
+      await engine.vendor.finishTurn();
+      await session.outcome();
+      await session.chooseMode('default');
+      await session.send(`@happier/plan.adopt\n${JSON.stringify({
+        kind: 'plan_output.v1', summary: 'Inspect the sample and report the result.', sections: [], risks: [], milestones: [],
+      })}`);
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        collaborationMode: { mode: 'default' },
+        approvalPolicy,
+      }), { timeout: 5_000 });
+      expect(session.readMetadata()?.permissionMode).toBe(permission);
+      await engine.vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, nativeCodexThread));
+
+it.each([
   { reopen: false, loseCatalog: false },
   { reopen: true, loseCatalog: false },
   { reopen: false, loseCatalog: true },
@@ -2143,7 +3282,7 @@ it.each([
   const sessions = engine.runtime.sessions;
   if (!sessions) throw new Error('Expected the Codex App Server Session runtime');
   const session = await openSession({
-    ...engine,
+    ...engine, nativePendingPresentOwner: true,
     ...(mode === 'plan' ? { acpSessionModeId: 'plan' } : {}),
     runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
       if (!request.configuration) throw new Error('Expected the host Session configuration');
@@ -2155,6 +3294,10 @@ it.each([
     const [thread] = engine.vendor.permissionRequests('thread/start');
     const sandbox = nativeSandbox === 'off' ? 'danger-full-access' : mode === 'read-only' ? ':read-only' : 'workspace-write';
     expect(thread?.permissions ?? thread?.sandbox).toBe(sandbox);
+    expect(engine.vendor.permissionRequests('turn/start')[0]).toMatchObject({
+      approvalPolicy: nativeSandbox === 'on' ? 'never' : 'untrusted',
+      approvalsReviewer: 'user',
+    });
     const read = engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } });
     await expect(read).resolves.toBe('allowed');
     const write = engine.vendor.askForTool({ name: 'Bash', input: { command: 'touch sample' } });

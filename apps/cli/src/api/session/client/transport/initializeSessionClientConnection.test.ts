@@ -510,7 +510,10 @@ describe('initializeSessionClientConnection diagnostics', () => {
     }));
   });
 
-  it('negotiates transcript transport once per authenticated connection epoch and once again after reconnect', async () => {
+  it.each([false, true])('negotiates transcript transport on connect and reconnect (additive acknowledgement %s)', async (additive) => {
+    if (additive) socketState.sessionSocket?.emitWithAck.mockResolvedValue({
+      ok: true, capability: 'session-transcript-observation-v1', newerAnswer: true,
+    });
     let epoch = 0;
     const setContractResult = vi.fn();
     const connection = initializeSessionClientConnection({

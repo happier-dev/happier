@@ -1,3 +1,4 @@
+import { createAnswerReadSchema } from '../../json/storedReadSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -65,7 +66,7 @@ export const PluginWebhookHostedStatusNoticeOutcomeV1Schema = lazyZodSchema(() =
   'delivered', 'outcomeUnknown', 'notDelivered', 'refused',
 ]));
 
-export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const PluginWebhookDeliveryWakeReadResultV1Schema = createAnswerReadSchema(lazyZodSchema(() => z.strictObject({
   deliveryId: PluginWebhookDeliveryIdV1Schema,
   stages: z.array(z.enum(['received', 'statusNoteSent', 'wakingMachine', 'agentWorking', 'replied'])),
   machine: z.strictObject({
@@ -90,7 +91,7 @@ export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z
     wakeFailed: z.boolean(),
     endToEndEncrypted: z.boolean(),
   })),
-}));
+})));
 
 export type PluginWebhookDeliveryWakeReadResultV1 = z.infer<typeof PluginWebhookDeliveryWakeReadResultV1Schema>;
 
@@ -229,8 +230,8 @@ function accountStatusResultSchema<TEndpoint extends z.ZodMiniType>(endpoint: TE
   }));
 }
 
-export const PluginWebhookAccountStatusResultV1Schema = lazyZodSchema(() =>
-  accountStatusResultSchema(PluginWebhookEndpointStatusV1Schema));
+export const PluginWebhookAccountStatusResultV1Schema = createAnswerReadSchema(lazyZodSchema(() =>
+  accountStatusResultSchema(PluginWebhookEndpointStatusV1Schema)));
 export const PluginWebhookAccountSafeStatusResultV1Schema = lazyZodSchema(() =>
   accountStatusResultSchema(PluginWebhookEndpointSafeStatusV1Schema));
 

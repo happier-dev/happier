@@ -1,19 +1,29 @@
 import * as z from '../zodRuntimePolicy.js';
 
-import { getResolvedLazyDefinitionSource, lazyDefinition } from '../lazyZodSchema.js';
+import {
+  getResolvedLazyDefinitionSource, getResolvedLazyDefinitionValue, lazyDefinition, lazyZodSchema,
+} from '../lazyZodSchema.js';
 
 type ReadPolicy = Readonly<{
   reads: WeakMap<z.core.$ZodType, z.core.$ZodType>;
-  customReads: WeakMap<z.core.$ZodType, () => z.core.$ZodType>;
-  /** An answer keeps what its open objects carry; a stored record drops every undeclared field. */
   answer: boolean;
 }>;
-const stored: ReadPolicy = { reads: new WeakMap(), customReads: new WeakMap(), answer: false };
-const answers: ReadPolicy = { reads: new WeakMap(), customReads: new WeakMap(), answer: true };
+const stored: ReadPolicy = { reads: new WeakMap(), answer: false };
+const answers: ReadPolicy = { reads: new WeakMap(), answer: true };
+type CustomRead = () => z.core.$ZodType;
+const storedCustomReads = new WeakMap<z.core.$ZodType, { read: CustomRead; storedOnly?: true }>();
+const answerCustomReads = new WeakMap<z.core.$ZodType, CustomRead>();
+const answerSources = new WeakMap<z.core.$ZodType, z.core.$ZodType>();
+const exactRun = Symbol('exactAnswerRun');
+type AnswerParseContext = z.core.ParseContextInternal & { [exactRun]?: true };
 
-/** Custom parsers supply their read projection at their existing owner. */
-export function defineStoredReadProjection<T extends z.core.$ZodType>(schema: T, read: () => z.core.$ZodType<z.core.output<T>>): T {
-  stored.customReads.set(schema, read);
+/** Custom projections also apply to answers unless scoped to storage. */
+export function defineStoredReadProjection<T extends z.core.$ZodType>(
+  schema: T,
+  read: () => z.core.$ZodType<z.core.output<T>>,
+  options?: Readonly<{ storedOnly: true }>,
+): T {
+  storedCustomReads.set(schema, { read, storedOnly: options?.storedOnly });
   return schema;
 }
 
@@ -52,10 +62,8 @@ export function replaceStoredObject(
  * restrict. Never use this for what a client sends, nor for sign-in, identity or encryption facts.
  */
 export function answerReader<T extends z.ZodMiniType>(schema: T) {
-  const safeParse = (value: unknown): z.core.util.SafeParseResult<z.output<T>> => {
-    const known = z.safeParse(schema, value);
-    return known.success ? known : z.safeParse(readSchema(schema, answers), value);
-  };
+  const readSchema = createAnswerReadSchema(schema);
+  const safeParse = (value: unknown): z.core.util.SafeParseResult<z.output<T>> => z.safeParse(readSchema, value);
   return {
     safeParse,
     parse(value: unknown): z.output<T> {
@@ -68,32 +76,100 @@ export function answerReader<T extends z.ZodMiniType>(schema: T) {
 
 /** Reads an encryption envelope or access proof exactly as declared. Add fields to a new version beside it. */
 export function exactAnswerPart<T extends z.core.$ZodType>(schema: T): T {
-  answers.customReads.set(schema, () => schema);
-  return schema;
+  const read = () => part;
+  // Stored data keeps the read contract of the schema itself, also when it is registered later.
+  const storedRead = () => readSchema(schema, stored);
+  const part = lazyDefinition(() => {
+    void schema._zod;
+    const source = getResolvedLazyDefinitionValue(schema);
+    const processJSONSchema: NonNullable<z.core.$ZodType['_zod']['processJSONSchema']> = (context, _json, params) => {
+      // The exact mark is local to reading. Reflection still shares the original schema's refs.
+      context.seen.delete(exact);
+      z.core.process(schema, context, {
+        ...params, schemaPath: params.schemaPath.map(item => item === exact ? schema : item),
+      });
+      context.seen.set(exact, context.seen.get(schema)!);
+    };
+    const exact = Object.create(source, {
+      _zod: {
+        value: Object.create(source._zod, {
+          processJSONSchema: { value: processJSONSchema },
+          toJSONSchema: { value: undefined },
+          parent: { value: undefined },
+        }),
+      },
+    }) as T;
+    // A containing lazy definition can expose the concrete instance directly.
+    answerCustomReads.set(exact, read);
+    storedCustomReads.set(exact, { read: storedRead });
+    return exact;
+  }, schema);
+  answerCustomReads.set(part, read);
+  storedCustomReads.set(part, { read: storedRead });
+  return part;
 }
 
-/** The projection alone, to compose into a larger answer schema. Where an answer is read, use `answerReader`. */
+/** Keeps the original schema for composition and reflection. Only a refused read needs a projection. */
 export function createAnswerReadSchema<T extends z.core.$ZodType>(schema: T): T {
-  return readSchema(schema, answers);
+  if (getAnswerSource(schema)) return schema;
+  const wrapped = lazyZodSchema(() => {
+    // Resolve the source on use and keep the native definition, methods and checks.
+    void schema._zod;
+    const source = getResolvedLazyDefinitionValue(schema);
+    const internals = source._zod;
+    const run = (payload: z.core.ParsePayload, context: AnswerParseContext) => {
+      if (context[exactRun] || context.direction === 'backward') return internals.run(payload, context);
+      // The exact pass of a composed answer must try all its exact union forms
+      // before a wrapped member can project away fields belonging to a later form.
+      const exactContext: AnswerParseContext = { ...context, [exactRun]: true };
+      const input = payload.value;
+      const result = internals.run(payload, exactContext);
+      const retryIfRefused = (exact: z.core.ParsePayload) => exact.issues.length === 0
+        ? exact
+        : readSchema(schema, answers)._zod.run({ value: input, issues: [] }, exactContext);
+      return result instanceof Promise ? result.then(retryIfRefused) : retryIfRefused(result);
+    };
+    // A Mini schema may already have memoized methods bound to the exact source.
+    // Run those entry points against the answer's internals even when the source was read first.
+    type Context = z.core.ParseContext<z.core.$ZodIssue>;
+    const exact = Object.create(source, {
+      _zod: { value: Object.create(internals, { run: { value: run } }) },
+      parse: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.parse(exact, input, context) },
+      safeParse: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.safeParse(exact, input, context) },
+      parseAsync: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.parseAsync(exact, input, context) },
+      safeParseAsync: { configurable: true, writable: true, value: (input: unknown, context?: Context) => z.safeParseAsync(exact, input, context) },
+    }) as T;
+    const metadata = z.globalRegistry.get(schema);
+    if (metadata) z.globalRegistry.add(exact, metadata);
+    return exact;
+  });
+  answerSources.set(wrapped, schema);
+  return wrapped;
+}
+
+function getAnswerSource(schema: z.core.$ZodType): z.core.$ZodType | undefined {
+  const definition = getResolvedLazyDefinitionSource(schema);
+  return answerSources.get(schema) ?? (definition && answerSources.get(definition));
 }
 
 /** An optional part of an answer that only presents. The answer reader treats an unreadable one as absent. */
 export function optionalAnswerSection<T extends z.core.$ZodType>(schema: T): z.ZodMiniOptional<T> {
   const section = z.optional(schema);
-  answers.customReads.set(section, () => z.catch(z.optional(readSchema(schema, answers)), undefined));
+  answerCustomReads.set(section, () => z.catch(z.optional(readSchema(schema, answers)), undefined));
   return section;
 }
 
 function readSchema<T extends z.core.$ZodType>(schema: T, policy: ReadPolicy): T {
   const { reads } = policy;
-  const customRead = (candidate: z.core.$ZodType) => policy.customReads.get(candidate) ?? stored.customReads.get(candidate);
   const admitted = reads.get(schema);
   if (admitted) return admitted as T;
+  const ownCustom = getCustomRead(schema, policy);
+  const answerSource = !ownCustom && getAnswerSource(schema);
+  if (answerSource) return readSchema(answerSource, policy) as T;
   // Native composition can return the concrete schema behind a resolved lazy
   // definition. Share their reader unless the concrete schema owns a distinct
   // explicitly registered read contract.
   const source = getResolvedLazyDefinitionSource(schema);
-  const ownCustom = customRead(schema);
   const identity = source && !ownCustom ? source : schema;
   const cached = reads.get(identity);
   if (cached) {
@@ -101,11 +177,17 @@ function readSchema<T extends z.core.$ZodType>(schema: T, policy: ReadPolicy): T
     return cached as T;
   }
   // Registration after this admission must not replace the selected read contract.
-  const custom = ownCustom ?? (source && customRead(source));
+  const custom = ownCustom ?? (source && getCustomRead(source, policy));
   const read = lazyDefinition(() => deriveReadSchema(identity, custom, policy), identity);
   reads.set(identity, read);
   reads.set(schema, read);
   return read as T;
+}
+
+function getCustomRead(schema: z.core.$ZodType, policy: ReadPolicy): CustomRead | undefined {
+  const projection = storedCustomReads.get(schema);
+  if (!policy.answer) return projection?.read;
+  return answerCustomReads.get(schema) ?? (projection?.storedOnly ? undefined : projection?.read);
 }
 
 function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z.core.$ZodType) | undefined, policy: ReadPolicy): T {
@@ -115,6 +197,9 @@ function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z
     return read as T;
   }
   const def = (schema as unknown as z.core.$ZodTypes)._zod.def;
+  // Resolving a lazy part can reveal an exact mark owned by its concrete schema.
+  const resolvedRead = policy.answer && answerCustomReads.get(getResolvedLazyDefinitionValue(schema));
+  if (resolvedRead) return resolvedRead() as T;
   // Children share this same identity/lifetime owner. Eager recursive cloning
   // would admit untouched defaults while projecting their containing object.
   let overrides: Record<string, unknown>;
@@ -171,28 +256,47 @@ function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z
 /** The forms of an answer. Those inside a nested union have fuller forms beside that union too. */
 function unionForms(options: readonly z.core.$ZodType[], policy: ReadPolicy): readonly z.core.$ZodType[] {
   return options.flatMap(option => {
-    const { def } = (option as unknown as z.core.$ZodTypes)._zod;
-    const ownsRead = policy.customReads.has(option) || stored.customReads.has(option);
-    return def.type === 'union' && ('discriminator' in def || def.inclusive !== false) && !def.checks?.length && !ownsRead
-      ? unionForms(def.options, policy) : [option];
+    if (getCustomRead(option, policy)) return [option];
+    const source = getAnswerSource(option) ?? option;
+    const { def } = (source as unknown as z.core.$ZodTypes)._zod;
+    if (answerCustomReads.has(getResolvedLazyDefinitionValue(source))) return [source];
+    return def.type === 'union' && ('discriminator' in def || def.inclusive !== false) && !def.checks?.length
+      ? unionForms(def.options, policy) : [source];
   });
 }
 
-/** A field that a fuller form of the same answer declares is known: a smaller form refuses it instead of leaving it out. */
+/** Keeps a compatible fuller form's fields out of a smaller form's projection. */
 function refuseFullerForms(option: z.core.$ZodType, read: z.core.$ZodType, options: readonly z.core.$ZodType[]): z.core.$ZodType {
   const ownDef = objectDefinition(option);
   // An open form keeps the fields it doesn't declare.
   if (!ownDef || ownDef.catchall?._zod.def.type !== 'never') return read;
   const own = ownDef.shape;
-  const refused: Record<string, z.core.$ZodType> = {};
-  for (const other of options) {
+  const fullerForms = options.flatMap(other => {
     const shape = other === option ? undefined : objectDefinition(other)?.shape;
-    if (!shape || Object.keys(own).some(key => key in shape && haveDifferentTags(own[key], shape[key]))) continue;
-    for (const key of Object.keys(shape)) if (!(key in own)) refused[key] = z.optional(z.never());
-  }
-  const reader = read as z.core.$ZodObject;
-  const { def } = reader._zod;
-  return Object.keys(refused).length === 0 ? read : z.core.clone(reader, { ...def, shape: { ...def.shape, ...refused } });
+    if (!shape || Object.keys(own).some(key => key in shape && haveDifferentTags(own[key], shape[key]))) return [];
+    const foreign = Object.keys(shape).filter(key => !(key in own));
+    if (foreign.length === 0) return [];
+    // Some forms use different discriminator keys. A declared tag on the
+    // selected form can rule out a fuller form whose own tag is absent.
+    const ownTags = Object.entries(own).filter(([, schema]) => tagValues(schema));
+    const hasDistinctTag = ownTags.some(([key, schema]) => !(key in shape)
+      && tagValues(schema)?.some(value => value !== undefined))
+      && !ownTags.some(([key]) => key in shape && tagValues(shape[key]));
+    const tags = Object.entries(shape).flatMap(([key, schema]) => {
+      const values = key in own || hasDistinctTag ? tagValues(schema) : undefined;
+      return values ? [{ key, values }] : [];
+    });
+    return [{ foreign, tags }];
+  });
+  if (fullerForms.length === 0) return read;
+  return z.pipe(z.custom(value => {
+    if (value === null || typeof value !== 'object') return true;
+    const input = value as Record<string, unknown>;
+    return !fullerForms.some(({ foreign, tags }) =>
+      foreign.some(key => Object.hasOwn(input, key) && input[key] !== undefined)
+        && tags.every(({ key, values }) => values.includes(input[key])),
+    );
+  }), read);
 }
 
 function objectDefinition(schema: z.core.$ZodType): z.core.$ZodObjectDef | undefined {
@@ -208,5 +312,6 @@ function haveDifferentTags(left: z.core.$ZodType, right: z.core.$ZodType): boole
 
 function tagValues(schema: z.core.$ZodType): readonly unknown[] | undefined {
   const { def } = (schema as unknown as z.core.$ZodTypes)._zod;
+  if (def.type === 'optional' && def.innerType._zod.def.type === 'never') return [undefined];
   return def.type === 'literal' ? def.values : def.type === 'enum' ? Object.values(def.entries) : undefined;
 }

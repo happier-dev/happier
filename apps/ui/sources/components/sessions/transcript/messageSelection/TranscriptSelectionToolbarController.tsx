@@ -31,7 +31,7 @@ function TranscriptSelectionToolbarSourceContent(props: TranscriptSelectionToolb
     const ids = source.useMessageIdsOldestFirst();
     const byId = source.useMessagesById();
     const metadata = source.useMetadata();
-    const { viewerScope } = source.useAuthorship();
+    const { viewerScope, ownerAccountId } = source.useAuthorship();
     const sessionThinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
     const debugInformationEnabled = useSessionDebugInformationEnabled();
     const sessionRestart = source.useSessionRestart?.();
@@ -40,8 +40,8 @@ function TranscriptSelectionToolbarSourceContent(props: TranscriptSelectionToolb
         () => resolveTranscriptSelectionToolbarMessages(messages, metadata, {
             sessionThinkingDisplayMode,
             debugInformationEnabled,
-        }, sessionRestart),
-        [debugInformationEnabled, messages, metadata, sessionRestart, sessionThinkingDisplayMode],
+        }, sessionRestart, ownerAccountId),
+        [debugInformationEnabled, messages, metadata, ownerAccountId, sessionRestart, sessionThinkingDisplayMode],
     );
 
     return (

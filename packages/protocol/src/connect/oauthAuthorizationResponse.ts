@@ -1,6 +1,17 @@
 import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '../server/urls/hostedWebappUrl.js';
 import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
 
+/** The Home route used by browser sign-in, shared by App enrollment and Home callback registration. */
+export const HOME_OAUTH_CALLBACK_ROUTE_V1 = '/v1/oauth/:provider/callback';
+
+export function resolveHomeOAuthCallbackUrlV1(publicServerUrl: string, providerId: string): string {
+  const url = new URL(publicServerUrl);
+  url.pathname = url.pathname.replace(/\/+$/u, '') + HOME_OAUTH_CALLBACK_ROUTE_V1.replace(':provider', providerId);
+  url.search = '';
+  url.hash = '';
+  return url.href;
+}
+
 /** The web app route that relays a Connected Account authorization response to its daemon attempt. */
 export const CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1 = '/oauth/connected-account/callback';
 /** The hosted web app's relay, for a Home that advertises no web app of its own. */

@@ -24,6 +24,10 @@ import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/mac
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { clearDaemonMergedProjectionCacheForTests, daemonProjectionHasSections, loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
+import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
+import { projectPluginPortableUiDeclarationsV1, projectPluginUiRendererAvailability } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { useMountedTargetedContributions } from './mountedTargetedContributions';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -584,14 +588,15 @@ describe('plugin surface execution requirement', () => {
                 renderer: persisted.renderer, display: {}, headerActions: [],
                 availability: { state: 'available', reason: 'available', diagnostics: [] },
             };
-            const snapshot = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            const describeFile = (row: Readonly<Record<string, unknown>> | null) => buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
                 protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
                 v: 2, generation: 1, agentsById: { codex: { id: 'codex', title: 'Codex' } }, installedPackagesById: {
                     [pluginId]: { id: pluginId, displayName: 'Source surface', version: '1.0.0', enabled: true,
                         source: { kind: 'localPath', locator: 'surface-source-root' }, occurrenceId: 'occurrence-a', sourceCustody, executionOrigin },
                 },
-                familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [fileEntryId]: machineRow } } },
+                familiesById: { pluginUi: { family: 'pluginUi', entriesById: row ? { [fileEntryId]: row } : {} } },
             } }));
+            let snapshot = describeFile(machineRow);
             const daemon = vi.spyOn(machineRpcBoundary, 'machineRpcWithServerScope').mockImplementation(async request => {
                 if (request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                     throw new Error('Expected the mounted computer projection read');
@@ -623,6 +628,63 @@ describe('plugin surface execution requirement', () => {
             try {
                 expect(fileHook.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })).not.toBeNull();
                 const isCurrent = fileHook.getCurrent().isExecutionOriginCurrent;
+                expect(isCurrent({ recordUse: false })).toBe(true);
+                // Asking the same computer again (a settings change, Retry) keeps its last answer in force until the new one.
+                publishMachineContributionRegistryProjectionInvalidation(projectionScope, 'refresh');
+                expect(isCurrent({ recordUse: false })).toBe(true);
+                // The App draws this page from its own copy, so a computer whose package lacks the built page still answers
+                // its Actions. The rows get their availability from Protocol's projection, which the computer uses too.
+                const hostedEntry = 'hosted-web/book/index.html';
+                const hostedBytes = new TextEncoder().encode('<!doctype html><main>Workbook</main>');
+                const hostedManifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: pluginId, version: '1.0.0',
+                    displayName: 'Source surface', runtime: { apiVersion: 1 }, contributes: { ui: {
+                        renderers: [{ id: 'book', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'book' }, requiredHostMethods: ['context'] }],
+                        views: [{ id: 'workbook', container: 'detailsTab', target: { kind: 'project' }, renderer: 'book', title: 'Workbook' }],
+                    } } });
+                const hostedDeclarations = (hostUiApiRange: string) => projectPluginPortableUiDeclarationsV1(hostedManifest, [
+                    PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'book', tier: 'hostedWeb', entry: hostedEntry,
+                        files: [{ relativePath: hostedEntry, digest: computePluginUiArtifactSha256DigestV1(hostedBytes), byteSize: hostedBytes.byteLength }],
+                        digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: hostedEntry, bytes: hostedBytes }]),
+                        builtWith: { staging: 'staticDirectory' }, hostUiApiRange })]);
+                const withoutPage = hostedDeclarations('^999.0.0')[fileEntryId]!.availability;
+                const hostedDefinition = hostedManifest.contributes.ui.renderers[0]!;
+                const describedAs = (decision: Readonly<Record<string, unknown>>) => projectPluginUiRendererAvailability({
+                    pluginId, declarativeModel: undefined, registryRendererRef: { kind: 'hostedWeb', contributionId: hostedDefinition.id },
+                    renderer: { pluginId, definition: hostedDefinition, identity: createPluginContributionIdentity({ pluginId, localId: hostedDefinition.id }) },
+                    entriesById: { [hostedDefinition.id]: { ...hostedDeclarations('^1.0.0')[`hostedWeb:${pluginId}:book`]!, runtime: { state: 'fallback', decision } } },
+                });
+                expect(withoutPage).toMatchObject({ state: 'fallback', reason: 'hosted_web_static_artifact_missing' });
+                const pressOn = async (row: Readonly<Record<string, unknown>> | null) => {
+                    snapshot = describeFile(row);
+                    clearDaemonMergedProjectionCacheForTests();
+                    const answer = await loadDaemonMergedProjectionCacheEntry({
+                        ...projectionScope, accountLifetime: lifetime, sections: slicePluginSections(['familiesById.pluginUi'], pluginId),
+                    });
+                    if (answer?.kind !== 'ready') throw new Error('Expected the computer to describe its page');
+                    const placement = answer.inputs.pluginUiProjection?.surfacePlacementsById[fileEntryId];
+                    if (row) expect(placement?.availability).toMatchObject(row.availability as object);
+                    else expect(placement).toBeUndefined();
+                    return isCurrent({ recordUse: false });
+                };
+                const pageless = { ...machineRow, availability: withoutPage };
+                expect(await pressOn(pageless)).toBe(true);
+                for (const reason of ['feature_disabled', 'hosted_web_frame_adapter_unavailable']) {
+                    const availability = describedAs({ state: 'fallback', reason, diagnostics: [reason] });
+                    expect(availability).toMatchObject({ state: 'fallback', reason });
+                    expect(await pressOn({ ...machineRow, availability })).toBe(false);
+                }
+                const blocked = describedAs({ state: 'blocked', reason: 'blocked', diagnostics: ['blocked'] });
+                expect(blocked).toMatchObject({ state: 'blocked' });
+                expect(await pressOn({ ...machineRow, availability: blocked })).toBe(false);
+                expect(await pressOn({ ...machineRow, availability: { ...blocked, state: 'disabled' } })).toBe(false);
+                expect(await pressOn(null)).toBe(false);
+                expect(await pressOn({ ...pageless, occurrenceId: 'occurrence-b' })).toBe(false);
+                expect(await pressOn({ ...pageless, executionOrigin: PluginMachineExecutionOriginV1Schema.parse({ ...executionOrigin,
+                    sourceRef: { machineId: 'machine-other-source', pluginId, sourceCustody } }) })).toBe(false);
+                expect(await pressOn(pageless)).toBe(true);
+                await act(async () => storage.setState({ settingsScope: { ...scope, accountId: 'other-account' } }));
+                expect(isCurrent({ recordUse: false })).toBe(false);
+                await act(async () => storage.setState({ settingsScope: scope }));
                 expect(isCurrent({ recordUse: false })).toBe(true);
                 fileMachineId = 'different-checkout-machine';
                 await fileHook.rerender();
@@ -841,8 +903,9 @@ describe('plugin surface execution requirement', () => {
             // Origin selection belongs to the plugin, not the currently open
             // page. Another current installation may expose a different page.
             const otherMachineId = 'machine-other-source';
+            const otherInstallationId = 'installed-on-source-owner';
             const otherMachine = createHydratedPlainMachineFixture({ id: otherMachineId, accountId,
-                machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
+                machine: { installationId: otherInstallationId, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 } });
             const otherEntryId = `surfacePlacement:${pluginId}:other`;
             const otherEntry = { ...initialProjection.surfacePlacementsById[entryId]!, id: otherEntryId,
                 hostOrigin: null, hostSupplies: readPluginUiContributionSupplies(initialProjection.surfacePlacementsById[entryId]).map(supply => ({
@@ -867,6 +930,29 @@ describe('plugin surface execution requirement', () => {
             expect(multiHook.getCurrent().selection.state).toMatchObject({ kind: 'selected', selectionSource: 'auto',
                 origin: { sourceRef: { machineId } } });
             expect(multiHook.getCurrent().selectedSupply?.machineId).toBe(machineId);
+            const connectionPlacement = { serverIdentityId: 'srv_surface_source', machineId: otherMachineId,
+                installationId: otherInstallationId };
+            let automaticPlacement: typeof connectionPlacement | null = null;
+            const savedView = await renderHook(() => usePluginSurfaceExecutionOrigin({ pluginId, projection: multiProjection,
+                entry: otherEntry, enabled: true, automaticPlacement }));
+            // The kept connection is still being named. No query may reach Auto's incumbent.
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin()).toBeNull();
+            automaticPlacement = connectionPlacement;
+            await savedView.rerender();
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })?.machineTarget.target.machineId)
+                .toBe(otherMachineId);
+            expect(savedView.getCurrent().selectedSupply?.machineId).toBe(otherMachineId);
+            const deliberateOrigin = readPluginUiContributionSupplies(pageEntry)[0]!.executionOrigin!;
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+                ...machineAdministrationTargetPreferencesFixture(setPluginMachineExecutionOriginPreferenceFixture({}, pluginId, deliberateOrigin))} }));
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin({ recordUse: false })?.machineTarget.target.machineId)
+                .toBe(machineId);
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+                ...machineAdministrationTargetPreferencesFixture({})} }));
+            automaticPlacement = { ...connectionPlacement, installationId: 'previous-installation' };
+            await savedView.rerender();
+            expect(savedView.getCurrent().selection.resolveExecutionOrigin()).toBeNull();
+            await savedView.unmount();
             const savedOtherOrigin = readPluginUiContributionSupplies(otherEntry)[0]?.executionOrigin;
             if (!savedOtherOrigin || !('sourceRef' in savedOtherOrigin)) throw new Error('Other source must have an exact origin');
             // A second mounted consumer shares the incumbent Auto choice. An

@@ -63,6 +63,8 @@ export class TerminalAuthEnrollmentVerificationError extends Error {
 }
 
 export class KeptHomeEnrollmentDestinationError extends TerminalAuthEnrollmentVerificationError {
+  readonly retryable = false;
+
   constructor(readonly gatewayUrl?: string) {
     super('HOME_CREDENTIAL_DESTINATION_UNVERIFIED', certificateGatewayNeeded(gatewayUrl));
   }

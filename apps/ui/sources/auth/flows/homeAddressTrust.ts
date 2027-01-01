@@ -1,10 +1,18 @@
 import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
-import type { KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChallenge';
+import {
+    canonicalizeKeyChallengeV2AudienceOrigin,
+    KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM,
+    type KeyChallengeV2Audience,
+} from '@happier-dev/protocol/auth/keyChallenge';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
+import { readHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { isSelectedHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { getServerProfileById, resolveLinkOnlyHomeDescriptor, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
+import type { ServerFetch } from '@/sync/http/client';
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { t } from '@/text';
 
 /**
@@ -23,38 +31,70 @@ async function hasCompletedAuthenticationWithHome(serverIdentityId: string): Pro
     return credentials !== null;
 }
 
+/** The direct application origin captured by the challenge request before the Home answered. */
+export function readContactedHomeAddress(request: ServerFetch, homeCarrier?: HomeCarrier): string | null {
+    if (homeCarrier) return null;
+    const transport = readHttpConditionalTransportScope(request);
+    if (!transport?.runtimeOrigin) return null;
+    const reached = canonicalizeKeyChallengeV2AudienceOrigin(transport.runtimeOrigin);
+    if (!reached) return null;
+    // A native Iroh tunnel substitutes a device-local HTTP loopback origin for the selected address.
+    if (reached.startsWith('http:') && isLoopbackServerUrl(reached)
+        && reached !== canonicalizeKeyChallengeV2AudienceOrigin(transport.endpointUrl)) return null;
+    return reached;
+}
+
+export function requestChallengeAtContactedHome(
+    path: string,
+    contactedAddress: string | null | undefined,
+    anchorAddress: string,
+    reportedCanonicalAddress?: string | null,
+): string {
+    if (!contactedAddress) return path;
+    const anchor = canonicalizeKeyChallengeV2AudienceOrigin(anchorAddress);
+    const reported = canonicalizeKeyChallengeV2AudienceOrigin(reportedCanonicalAddress);
+    if ((!anchor || anchor === contactedAddress) && (!reported || reported === contactedAddress)) return path;
+    return path + '?' + new URLSearchParams({
+        [KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM]: contactedAddress,
+    }).toString();
+}
+
+/** A continuation can issue before it has read features. An unavailable observation leaves the legacy path available. */
+export async function prepareHomeChallengePath(
+    path: string,
+    contactedAddress: string | null | undefined,
+    anchorAddress: string,
+    readReportedAddress: () => Promise<string | null | undefined>,
+): Promise<string> {
+    const reported = contactedAddress && contactedAddress === canonicalizeKeyChallengeV2AudienceOrigin(anchorAddress)
+        ? await readReportedAddress().catch(() => undefined)
+        : undefined;
+    return requestChallengeAtContactedHome(path, contactedAddress, anchorAddress, reported);
+}
+
 /**
- * Decides whether a v2 challenge may be signed when the Home names an address
- * other than the one this device selected.
- *
- * An established Home is identity-bound: it legitimately answers on several
- * addresses (LAN, Tailscale, tunnels, port forwards, dev targets), and this
- * device already holds a credential proving which Home that identity is.
- *
- * First contact is address-bound instead against an anchor the contacted
- * endpoint could not have supplied in band — the selected address, or a
- * canonical URL that arrived with a scanned or pasted descriptor. The identity
- * itself is learned through that endpoint: one that proxies the real Home's
- * feature probe and challenge would otherwise collect a signed proof and redeem
- * it there. The address the person selected is the one fact that endpoint
- * cannot choose, so the only way past it is an explicit decision that names
- * both addresses. Refusing outright would instead lock out every Home reached
- * on a second address before its first sign-in.
+ * A forwarder can repeat the Home identity learned from an endpoint. Bind a first-contact
+ * proof to the directly contacted address or the independently trusted link anchor, because
+ * the signed address prevents a forwarder elsewhere from redeeming that proof.
  */
 export async function confirmAlternateIssuedHomeAddress(params: Readonly<{
     /** The address the Home named in its challenge. A Home without a configured address names none, so there is nothing to confirm. */
     issued: Readonly<{ origin: string | null }>;
-    /** The address this device selected, plus the identity it expects. */
+    /** The out-of-band address anchor and the identity this device expects. */
     expected: Required<KeyChallengeV2Audience>;
+    contactedAddress?: string | null;
+    confirm?: false;
 }>): Promise<boolean> {
     if (params.issued.origin === null) return false;
+    if (params.issued.origin === params.contactedAddress) return true;
+    if (params.confirm === false) return false;
     if (await hasCompletedAuthenticationWithHome(params.expected.serverIdentityId)) return true;
     return await Modal.confirm(
         t('errors.homeAddressMismatchTitle'),
         // Only a Home met for the first time gets here, so nothing is said to have changed.
         t('errors.homeFirstContactAddressBody', {
             claimed: params.issued.origin,
-            reached: params.expected.origin,
+            reached: params.contactedAddress ?? params.expected.origin,
         }),
         { confirmText: t('common.continue'), cancelText: t('common.cancel') },
     );

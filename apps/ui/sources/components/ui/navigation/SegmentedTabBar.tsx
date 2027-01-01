@@ -22,6 +22,7 @@ import {
     HAPPIER_COLLECTION_SPACES_STRIP_METRICS,
     HAPPIER_SEGMENTED_METRICS,
     HAPPIER_FIELD_BOX_METRICS,
+    HappierPageRowFieldLayoutContext,
     isHappierTabSelected,
     resolveHappierCollectionSpaceStripRevealX,
     resolveHappierTabGlyphOnly,
@@ -618,6 +619,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         justifyContent: 'center',
         height: SEGMENTED_TAB_ICON_SIZE_PX,
     },
+    // The pill stands over the label's slot, so a badge that comes or goes never changes the bar's height.
+    tabBadge: {
+        justifyContent: 'center',
+        height: SEGMENT_LABEL_SLOT_PX.compact,
+    },
     // The label's line box is its slot, so the drawn segment is exactly padding + slot.
     tabLabel: {
         flexShrink: 1,
@@ -799,9 +805,9 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const readOnly = useHappierFieldReadOnly() && !disabled;
     const valueChoice = props.role === 'radiogroup';
     const inherited = props.valueSource === 'inherited' && !pills && !plain;
-    const contentSized = pills || plain || props.segmentSizing === 'content';
+    const hugsLabels = pills || plain || props.segmentSizing === 'content';
     // Equal segments (a view switch or a value choice) share the row evenly and draw the tight padding.
-    const equalRow = !contentSized;
+    const equalRow = !hugsLabels;
     // Icons replace labels only when the whole bar is iconic; a half-iconic row reads as broken.
     // Page tabs keep both: the glyph leads its label.
     // A bar of summaries keeps each name beside its glyph, above the value it summarizes.
@@ -815,7 +821,12 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const slidingThumb = !pills && !stacked;
     const iconOnly = !plain && !summarized && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
     const scrolls = props.overflow === 'scroll';
-    const overflow = props.overflow === 'scroll' ? undefined : props.overflow;
+    // Under its label on a phone, a bar that hugs its labels fills the row in equal parts while they fit; it measures
+    // them to know, and past the row it becomes the one field select, like every fitted choice.
+    const fillsRow = React.useContext(HappierPageRowFieldLayoutContext)?.fillsRow === true
+        && hugsLabels && !pills && !plain && !summarized && !scrolls;
+    const overflow = props.overflow === 'scroll' ? undefined
+        : props.overflow ?? (fillsRow ? { label: t('common.more') } : undefined);
     const TabsFrame: React.ElementType = scrolls ? SegmentedTabScroller : React.Fragment;
     const hasOverflow = overflow !== undefined;
     const preserveCounts = overflow?.preserveCounts;
@@ -842,6 +853,12 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     const labelSized = props.segmentSizing === 'equal-or-label' && availableForSegments !== null
         && labelWidths.every((width) => width !== undefined)
         && Math.max(...(labelWidths as number[])) * labelWidths.length > availableForSegments;
+    // The measured copies draw the roomy padding; an equal part draws the tight one.
+    const equalTrimPx = 2 * (HAPPIER_SEGMENTED_METRICS.segmentPaddingHorizontalPx - HAPPIER_SEGMENTED_METRICS.segmentPaddingTightPx);
+    const drawnWidths = rowTabs.map((tab) => measured[`i:${tab.id}`]);
+    const fillsEqual = fillsRow && availableForSegments !== null && drawnWidths.every((width) => width !== undefined)
+        && (iconOnly || (Math.max(...(drawnWidths as number[])) - equalTrimPx) * drawnWidths.length <= availableForSegments);
+    const contentSized = hugsLabels && !fillsEqual;
     const resolvedFit = React.useMemo(() => {
         if (!hasOverflow) return null;
         const complete = rowTabs.every((tab) => measured[`i:${tab.id}`] !== undefined && measured[`l:${tab.id}`] !== undefined
@@ -850,7 +867,8 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
         if (!complete || rowWidth === null) return null;
         // An equal-width row gives every segment the same share, so it fits only while its widest segment does: summing
         // natural widths kept a count that then cut the selected name ("Needs you 15…").
-        const segmentWidths = (widths: readonly number[]) => equalRow && !labelSized ? widths.map(() => Math.max(...widths)) : widths;
+        const segmentWidths = (widths: readonly number[]) => fillsEqual ? widths.map((width) => width - equalTrimPx)
+            : equalRow && !labelSized ? widths.map(() => Math.max(...widths)) : widths;
         return resolveSegmentedTabFit({
             // The track's own padding is not room for segments: counting it let a row that "fit" squeeze
             // every label ("Overvi…") instead of dropping the glyphs first.
@@ -865,7 +883,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
             preserveCounts,
             keep: keep >= 0 ? keep : null,
         });
-    }, [availableForSegments, equalRow, hasOverflow, keep, labelSized, measured, plain, preserveCounts, reserveMore, rowTabs, rowWidth]);
+    }, [availableForSegments, equalRow, equalTrimPx, fillsEqual, hasOverflow, keep, labelSized, measured, plain, preserveCounts, reserveMore, rowTabs, rowWidth]);
     // A tab set that changes (a count arriving) is measured again; until then the last resolved fit stands,
     // never a row that paints every tab squeezed. Before the first fit the row is laid out but not painted.
     const lastFit = React.useRef<SegmentedTabFit | null>(null);
@@ -1251,7 +1269,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                         {tab.count && (fit.counts || tab.countTone !== undefined) ? <TabCount tab={tab} onInk={pills && active} /> : null}
                                     </Text>
                                     {tab.shortcut ? <KeyCombinationHint label={tab.shortcut} /> : null}
-                                    {tab.badge ? <StatusPill variant="info" hideDot label={tab.badge} /> : null}
+                                    {tab.badge ? <View style={styles.tabBadge}><StatusPill variant="info" hideDot label={tab.badge} /></View> : null}
                                     </View>
                                 )}
                             </View>
@@ -1532,7 +1550,7 @@ function PlainTabCaption(props: Readonly<{
             {props.plainLined && props.tab.count ? <View style={styles.plainCountLined}><Text style={styles.plainCountLinedText}>{props.tab.count}</Text></View> : null}
             {props.label !== false && props.tab.shortcut ? <KeyCombinationHint label={props.tab.shortcut} /> : null}
             {/* A segment's badge ("Recommended") is part of its width: measured without it, a row "fit" and then wrapped. */}
-            {props.segmented && props.tab.badge ? <StatusPill variant="info" hideDot label={props.tab.badge} /> : null}
+            {props.segmented && props.tab.badge ? <View style={styles.tabBadge}><StatusPill variant="info" hideDot label={props.tab.badge} /></View> : null}
         </View>
     );
     return props.measuring

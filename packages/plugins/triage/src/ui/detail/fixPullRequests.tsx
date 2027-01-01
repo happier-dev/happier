@@ -22,7 +22,7 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageFixPullRequestV1 } from '../../corpus/marks/fixPullRequests.js';
 import { TriageWhereItStandsLine, triageEarlierCode, triageStandsAsLine } from './delivery.js';
 import type { TriageWhatCameBack, TriageWhereItStands } from './deliveryFacts.js';
-import type { TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
+import { isTriageFixPullRequestsEmpty, type TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
 
 /** A pull request the reader can pick, as their projection renders it. */
 export type TriageFixPullRequestPickV1 = Readonly<{
@@ -126,6 +126,7 @@ export function TriageFixPullRequests(props: Readonly<{
       </Step>
     );
   }
+  const retryLabel = `${text('plugins.triage.surface.actions.retry', 'Retry')}: ${heading}`;
   if (state.kind === 'unreachable') {
     // A quiet line with its Retry, inside the story: the rest of the entry is still readable.
     return (
@@ -135,7 +136,7 @@ export function TriageFixPullRequests(props: Readonly<{
           labelKey="plugins.triage.surface.detail.fixPr.readFailed"
           label="Fix pull request links could not be read."
           action={<Button titleKey="plugins.triage.surface.actions.retry" title="Retry"
-            accessibilityLabel={`${text('plugins.triage.surface.actions.retry', 'Retry')}: ${heading}`}
+            accessibilityLabel={retryLabel}
             variant="plain" size="small" onPress={props.onRetry ?? state.retry} />}
         />
       </Step>
@@ -270,8 +271,13 @@ export function TriageFixPullRequests(props: Readonly<{
         />
       ) : null}
       {state.nativeFailure !== undefined ? (
-        <ActionFailureDetails code={state.nativeFailure.code} requestId={state.nativeFailure.requestId}
-          detail={state.nativeFailure.detail} inline={{ fallback: text('plugins.triage.surface.detail.fixPr.unavailable', 'Some pull requests could not be checked.') }} />
+        <>
+          <ActionFailureDetails code={state.nativeFailure.code} requestId={state.nativeFailure.requestId}
+            detail={state.nativeFailure.detail} inline={{ fallback: text('plugins.triage.surface.detail.fixPr.unavailable', 'Some pull requests could not be checked.') }} />
+          {state.retry === undefined ? null : <Button titleKey="plugins.triage.surface.actions.retry" title="Retry"
+            accessibilityLabel={retryLabel}
+            variant="plain" size="small" onPress={props.onRetry ?? state.retry} />}
+        </>
       ) : state.incomplete ? (
         <Status
           tone="neutral"
@@ -287,11 +293,13 @@ export function TriageFixPullRequests(props: Readonly<{
         // No fix yet: the chapter still stands, naming what belongs here and offering the link when there is one to make.
         <Step marker={unsettled} title={heading} testID="triage-story-fix-pr">
           <Stack gap="small" align="flex-start">
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={text('plugins.triage.surface.detail.fixPr.none', 'No pull request is linked as the fix yet.')}
-            />
+            {isTriageFixPullRequestsEmpty(state) ? (
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={text('plugins.triage.surface.detail.fixPr.none', 'No pull request is linked as the fix yet.')}
+              />
+            ) : null}
             {offers.length === 0 ? null : linkMenu}
             {notes}
           </Stack>

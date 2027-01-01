@@ -34,7 +34,7 @@ import { ActionDiscoveryDefinitionV1Schema } from '@happier-dev/protocol/actions
 import { PLUGIN_ACTION_EXECUTE_PATH } from '@/plugins/daemon/controlRoutes';
 import * as persistence from '@/persistence';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { manifest as authoredAccountManifest } from '../../../../../packages/plugin-sdk/fixtures/account-actions/src/index';
 
@@ -43,7 +43,7 @@ describe('Account activation source assembly', () => {
     beforeEach(() => {
         resetActiveAccountSettingsSnapshotForTests();
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1,
-            loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken('fixture') });
+            loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey({ token: 'fixture' }) });
     });
 
     it('replaces a cached bundled declaration whose digest changes at the same version', () => {
@@ -771,6 +771,7 @@ describe('Account activation source assembly', () => {
         const home = await mkdtemp(join(tmpdir(), 'account-source-'));
         const app = fastify();
         const { pluginId, manifest, artifactId, setEnabled } = await registerAuthoredAccountActionRelease(app, 'owner');
+        app.get('/v2/account/settings', async () => ({ content: { t: 'plain', v: {} }, version: 1 }));
         // Hosted plugin Artifacts are intentionally isolated from ordinary Artifact reads.
         app.addHook('onRequest', async (request, reply) => {
             if (request.url === `/v1/artifacts/${artifactId}`) return reply.code(404).send({ error: 'not_found' });

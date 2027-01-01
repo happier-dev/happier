@@ -584,6 +584,48 @@ describe('buildAccountEncryptionMigrateToPlainRequest', () => {
     expect(plainEnvelope.kind).toBe('happier_automation_template_plain_v1');
   });
 
+  it.each(['account_scoped_v1', 'account_scoped_v2'] as const)('opens a stored sign-in kept under the key before a new recovery key (%s)', async format => {
+    const replaced = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(5), contentRoot: new Uint8Array(32).fill(6) };
+    const policy = (accountScopedWriteV2At: number | null) => admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At });
+    const record = buildConnectedServiceCredentialRecord({
+      now: 1, serviceId: 'openai-codex', profileId: 'work', kind: 'token',
+      token: { token: 'tok-ended', providerAccountId: 'acct-1', providerEmail: null },
+    });
+    const ciphertext = sealConnectedServiceCredentialCiphertext({
+      material: replaced, writePolicy: policy(format === 'account_scoped_v2' ? 1 : null), payload: record,
+      randomBytes: length => new Uint8Array(length).fill(2),
+    });
+    const build = (readPredecessorHistory: () => Promise<{ legacyContentKey: Uint8Array; predecessorContentRoots: Uint8Array[] } | null>) =>
+      buildAccountEncryptionMigrateToPlainRequest({
+        storageDirectives: EMPTY_STORAGE_DIRECTIVES,
+        ...CURRENTNESS,
+        sourceStorage: {
+          mode: 'e2ee', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(7) }, writePolicy: policy(1),
+          readPredecessorHistory,
+        },
+        expectedSettingsVersion: 7,
+        settings: { schemaVersion: 2, backendEnabledById: {} } as any,
+        rawSettings: null,
+        connectedServiceProfiles: [{ serviceId: 'openai-codex', profileId: 'work' }],
+        automations: [],
+        fetchConnectedServiceCredentialSealed: async () => ({
+          revisionSemantics: 'revisioned',
+          credentialRevision: CREDENTIAL_REVISION,
+          sealed: { format, ciphertext },
+          metadata: { kind: 'token', providerEmail: null, providerAccountId: 'acct-1', expiresAt: null },
+        }),
+        decryptAutomationTemplateRaw: async () => null,
+      });
+    const request = await build(async () => ({
+      legacyContentKey: replaced.machineKey.slice(), predecessorContentRoots: [replaced.contentRoot.slice()],
+    }));
+    expect(request.connectedServices).toMatchObject({ action: 'migrate', credentials: [{ kind: 'plain', record }] });
+    await expect(build(async () => null)).rejects.toMatchObject({ name: expect.stringMatching(/ItemReadError|ContentRootRequired/) });
+    // A Home that doesn't answer says nothing about the sign-in itself.
+    const unreachable = new TypeError('Failed to fetch');
+    await expect(build(async () => { throw unreachable; })).rejects.toBe(unreachable);
+  });
+
   it('rejects a decrypted sealed credential whose embedded binding differs from the requested profile', async () => {
     const credentials = createLegacyCredentials();
     const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);

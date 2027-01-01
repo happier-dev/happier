@@ -32,7 +32,9 @@ const HOSTED_RECIPIENT_PROJECTION = {
     lastActiveAt: new Date(0),
 } as const;
 
-installDbModuleMock({ db: dbMocks.db });
+// No inactive Machine in these presence fixtures has a pending caretaking notice.
+const queryPendingCaretaking = vi.fn().mockResolvedValue([]);
+installDbModuleMock({ db: Object.assign(dbMocks.db, { $queryRaw: queryPendingCaretaking }) });
 
 vi.mock("@/app/events/eventRouter", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/app/events/eventRouter")>();

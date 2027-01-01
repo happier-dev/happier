@@ -5,11 +5,14 @@ import {
 } from '@happier-dev/protocol';
 import { vi } from 'vitest';
 import { createExternalProviderBrokerDispatcher } from './externalProviderBrokerDispatcher';
+import { peerMediationGrantSigningEnv } from '@/testkit/env';
 
 /** Relay transport boundary; keep the actual carrier and HTTP decoder real. */
 export async function dispatchWithUpstreamResponse(response: Uint8Array, options: Readonly<{
     env?: NodeJS.ProcessEnv; relaySocketId?: string; closeOnOpen?: boolean;
     denyOnOpen?: boolean; cancellation?: AbortController;
+    responseFrames?: readonly Uint8Array[];
+    closeAfterFrames?: boolean;
 }> = {}) {
     let receive: ((envelope: PeerTcpTunnelRelayEnvelope) => void) | undefined;
     let responseSent = false;
@@ -19,8 +22,7 @@ export async function dispatchWithUpstreamResponse(response: Uint8Array, options
     let transportCloseCount = 0;
     const dispatch = createExternalProviderBrokerDispatcher({
         env: options.env ?? {
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_KEY_ID: 'test-key',
-            HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PRIVATE_KEY: Buffer.alloc(32, 7).toString('base64url'),
+            ...peerMediationGrantSigningEnv(),
         },
         createRelayTransport: () => ({
             relaySocketId,
@@ -50,37 +52,44 @@ export async function dispatchWithUpstreamResponse(response: Uint8Array, options
                 });
                 if (!decoded.ok || decoded.header.kind !== 'data') return;
                 responseSent = true;
-                receive?.({
-                    v: 2,
-                    scopeUserId: accountId,
-                    sender: { kind: 'machine', machineId },
-                    recipient: { kind: 'user', socketId: relaySocketId },
-                    encoding: 'binary_frame_v2',
-                    frame: encodePeerTcpTunnelBinaryFrameV2({
-                        header: {
-                            version: 2,
-                            kind: 'data',
-                            tunnelId: decoded.header.tunnelId,
-                            substreamId: decoded.header.substreamId,
-                            direction: 'daemon_to_client',
-                            sequence: 0,
-                            payloadLength: response.byteLength,
-                        },
-                        payload: response,
-                    }),
-                });
-                receive?.({
-                    v: 2,
-                    scopeUserId: accountId,
-                    sender: { kind: 'machine', machineId },
-                    recipient: { kind: 'user', socketId: relaySocketId },
-                    encoding: 'binary_frame_v2',
-                    frame: encodePeerTcpTunnelBinaryFrameV2({ header: {
-                        version: 2, kind: 'close', tunnelId: decoded.header.tunnelId,
-                        substreamId: decoded.header.substreamId, direction: 'daemon_to_client',
-                        halfClose: true, reasonCode: 'upstream_eof', payloadLength: 0,
-                    } }),
-                });
+                const frames = options.responseFrames ?? [response];
+                let sequence = 0;
+                for (const payload of frames) {
+                    receive?.({
+                        v: 2,
+                        scopeUserId: accountId,
+                        sender: { kind: 'machine', machineId },
+                        recipient: { kind: 'user', socketId: relaySocketId },
+                        encoding: 'binary_frame_v2',
+                        frame: encodePeerTcpTunnelBinaryFrameV2({
+                            header: {
+                                version: 2,
+                                kind: 'data',
+                                tunnelId: decoded.header.tunnelId,
+                                substreamId: decoded.header.substreamId,
+                                direction: 'daemon_to_client',
+                                sequence,
+                                payloadLength: payload.byteLength,
+                            },
+                            payload,
+                        }),
+                    });
+                    sequence += payload.byteLength;
+                }
+                if (options.closeAfterFrames !== false) {
+                    receive?.({
+                        v: 2,
+                        scopeUserId: accountId,
+                        sender: { kind: 'machine', machineId },
+                        recipient: { kind: 'user', socketId: relaySocketId },
+                        encoding: 'binary_frame_v2',
+                        frame: encodePeerTcpTunnelBinaryFrameV2({ header: {
+                            version: 2, kind: 'close', tunnelId: decoded.header.tunnelId,
+                            substreamId: decoded.header.substreamId, direction: 'daemon_to_client',
+                            halfClose: true, reasonCode: 'upstream_eof', payloadLength: 0,
+                        } }),
+                    });
+                }
             },
         }),
     });

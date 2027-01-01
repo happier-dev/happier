@@ -10,6 +10,33 @@ import { createPlainAccountArtifactHttpBoundary } from './accountArtifactStore.t
 
 afterEach(() => vi.restoreAllMocks());
 
+it('preserves ordinary and Watch previews in a plain Account’s Artifact list and Inbox', async () => {
+  const boundary = createPlainAccountArtifactHttpBoundary();
+  const store = createAccountArtifactStore({ credentials: boundary.credentials,
+    getAccountEncryptionMode: async () => 'plain' });
+  const ordinary = await store.writeNotice({ accountId: 'owner', source: { kind: 'plugin',
+    pluginId: 'happier.triage', itemId: 'ordinary-review' }, type: 'update', title: 'Review',
+    body: 'Review the change', resolved: false });
+  const watch = await store.writeNotice({ accountId: 'owner', source: { kind: 'host', topic: 'notify_me',
+    actionRequestId: 'watch-review' }, type: 'update', title: 'Watch', body: 'Inbox update', resolved: false,
+    listItems: [{ id: 'item', fields: { question: 'Selected Discussion question' }, answered: false,
+      open: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'item' } }] });
+  const { items } = await store.list({ ownerAccountId: 'owner' });
+  const ordinaryHeader = items.find(row => row.artifactId === ordinary.artifactId)?.header;
+  const watchHeader = items.find(row => row.artifactId === watch.artifactId)?.header;
+  const openedOrdinary = await store.read(ordinary.artifactId, { includeSharedAudience: false });
+  expect(ordinaryHeader).toMatchObject({ excerpt: expect.stringContaining('Review the change') });
+  expect(ordinaryHeader?.excerpt).toBe(openedOrdinary?.body);
+  expect(watchHeader).toMatchObject({ excerpt: expect.stringContaining('Inbox update') });
+  expect(JSON.stringify(watchHeader)).not.toContain('Selected Discussion question');
+  const inbox = createCliInboxReadAction({ store, accountId: 'owner', serverId: 'home' });
+  expect(await inbox({ actionId: 'inbox.get', input: {}, context: { surface: 'cli', expectedAccountId: 'owner' } }))
+    .toMatchObject({ items: expect.arrayContaining([
+      expect.objectContaining({ title: 'Review', context: 'Review the change' }),
+      expect.objectContaining({ title: 'Watch', context: 'Inbox update' }),
+    ]) });
+});
+
 it('reopens the same private notice after dismissal, resolution and a new request', async () => {
   const boundary = createPlainAccountArtifactHttpBoundary();
   const createStore = () => createAccountArtifactStore({ credentials: boundary.credentials,

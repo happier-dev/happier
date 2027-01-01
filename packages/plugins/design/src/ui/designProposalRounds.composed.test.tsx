@@ -7,15 +7,18 @@ import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { ComposerSnapshotV1 } from '@happier-dev/plugin-sdk/ui';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { derivePluginSessionInputLocalIdV1 } from '@happier-dev/plugin-sdk/sessions';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignMixFixture, frameId, pinned, session, work } from '../../testkit/designMixFixture.js';
+import { DESIGN_MARKUP_APPROVAL_INBOX } from './designMessages.js';
 import { mountDesignEditor } from './mountDesignEditor.js';
 
 type Fixture = Awaited<ReturnType<typeof createDesignMixFixture>>;
@@ -76,6 +79,20 @@ function homeActions(home: Fixture) {
     });
 }
 
+function deviceDraftHost() {
+    const kept = new Map<string, JsonValue>();
+    return async (state: PluginUiDeviceStateRequestV1) => {
+        if (state.operation === 'write') kept.set(state.key, state.value);
+        if (state.operation === 'remove') kept.delete(state.key);
+        if (state.operation === 'update') {
+            const next = { ...(kept.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set };
+            for (const field of state.unset ?? []) delete next[field];
+            kept.set(state.key, next);
+        }
+        return { status: 'ready' as const, value: kept.get(state.key) ?? null };
+    };
+}
+
 it('accepts the second proposal that came while the design was closed, and hands over exactly the chosen version', async () => {
     const picture = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const home = await createDesignMixFixture({ pictures: [picture] });
@@ -91,7 +108,7 @@ it('accepts the second proposal that came while the design was closed, and hands
     const openSideChat = vi.fn(async (_request: unknown) => {});
     const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
     let notify: ((event: MountedAction) => void) | undefined;
-    const kept = new Map<string, JsonValue>();
+    const deviceState = deviceDraftHost();
     const request = async (operation: { operation: string; arguments: readonly unknown[] }) => ({ kind: 'data', value: operation.operation === 'artifact.blob.read'
         ? Buffer.from(home.storedBodyAt(ref.artifactId, (operation.arguments[0] as { revision: typeof revision }).revision).bytes!).toString('base64') : null });
     async function openDetails(shown = revision, round?: { runId: string; round: number }, proposal?: ProposalRef) {
@@ -106,11 +123,7 @@ it('accepts the second proposal that came while the design was closed, and hands
             signal: view.signal,
             hostApi: { executeAction, openSideChat, publishCurrentUiContext: publish,
                 watchCurrentUiAction: async (listener: typeof notify) => { notify = listener; return { dispose() {} }; },
-                async deviceState(state: PluginUiDeviceStateRequestV1) {
-                    if (state.operation === 'write') kept.set(state.key, state.value);
-                    if (state.operation === 'update') kept.set(state.key, { ...(kept.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
-                    return { status: 'ready' as const, value: kept.get(state.key) ?? null };
-                } },
+                deviceState },
         }));
         return view;
     }
@@ -210,6 +223,298 @@ it('accepts the second proposal that came while the design was closed, and hands
     await sibling.press('Build this');
     expect(await received()).toEqual({ revision: roundRevisions[0], text: ['Round one'] });
     expect(result.round).toEqual(round);
+}, 30_000);
+
+it.each([
+    { scenario: 'after reopening', matched: true },
+    { scenario: 'from Session Refine', matched: true, sessionRefine: true },
+    { scenario: 'on another device after a newer Built', matched: true, newer: true, otherDevice: true },
+    { scenario: 'another proposal for the same frame and Session', matched: false },
+    { scenario: 'a proposal with no source input', matched: false, noSource: true },
+    { scenario: 'a send whose decision write failed', matched: false, failWrite: true },
+    { scenario: 'an approved send after closing the sender, on another device after a newer Built', matched: true, approve: true, newer: true, otherDevice: true },
+    { scenario: 'retrying after the send was declined', matched: true, reject: true },
+    { scenario: 'retrying after the Session refused the send', matched: true, refuseSend: true },
+    { scenario: 'an accepted proposal whose Built answer failed to save', matched: true, failAnswer: true },
+    { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
+    { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
+    { scenario: 'an approved send whose decision write failed', matched: false, approve: true, failWrite: true },
+] as const)('answers only the originating Built observation — $scenario', async ({ matched, ...scenario }) => {
+    type BuildStore = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
+    type StoredBuild = Awaited<ReturnType<BuildStore['read']>>;
+    const builds = new Map<number, StoredBuild>();
+    const reads: { number: number; sourceInput: boolean }[] = [];
+    let refuseAnswer = false;
+    let source: { sourceSessionId: string; sourceInputId: string } | undefined;
+    const picture = { mime: 'image/png' as const, sizeBytes: 120, sha256: 'a'.repeat(64), width: 1440, height: 900 };
+    const designBuilds: BuildStore = {
+        async save(input) {
+            const number = builds.size + 1;
+            builds.set(number, { number, createdAt: number, bytes: 240,
+                manifest: input.manifest({ kind: 'agent', accountId: 'requester', sessionId: session.sessionId },
+                    input.images.map((_, index) => ({ ...picture, blobId: `3a2eb97c-be3e-4547-bf38-86f6f006cd3${index}` }))),
+                decisionSnapshot: { version: 0 }, decisionHistory: { incomplete: false, earlier: [] },
+                laterBuilds: { incomplete: false, entries: [] } });
+            return { number };
+        },
+        async list() { return [...builds.values()].reverse(); },
+        async read(_ref, number, selectPicture) {
+            const stored = builds.get(number)!;
+            if (selectPicture) {
+                selectPicture(stored.manifest);
+                return { ...stored, picture: Uint8Array.of(0) };
+            }
+            const earlier = [...builds.values()].flatMap(build => build.number < number && build.decisionSnapshot?.decisions
+                ? [{ number: build.number, manifest: build.manifest, decisions: build.decisionSnapshot.decisions }] : []);
+            return { ...stored, decisionHistory: { incomplete: false, earlier } };
+        },
+        async putDecisions(input) {
+            if ('failWrite' in scenario || refuseAnswer) throw new PluginError({ code: 'artifact_content_unavailable', message: 'Decision store unavailable' });
+            const stored = builds.get(input.number)!;
+            builds.set(input.number, { ...stored, decisionSnapshot: { version: input.expectedVersion + 1, decisions: input.decisions } });
+        },
+        async delete() { throw new Error('Unexpected delete'); },
+    };
+    const needsApproval = 'approve' in scenario || 'reject' in scenario || 'lookup' in scenario;
+    let approvalDecided!: () => void;
+    const waitForApprovalDecision = () => new Promise<void>(resolve => { approvalDecided = resolve; });
+    let approval = waitForApprovalDecision();
+    let refuseSend = 'refuseSend' in scenario;
+    const onStatus = vi.fn();
+    const home = await createDesignMixFixture({
+        designBuilds, proposalSessionId: session.sessionId, requireHandoffApproval: needsApproval,
+        sessionSendRefusal: () => refuseSend
+            ? { ok: false, errorCode: 'session_access_denied', error: 'session_access_denied', requestId: 'refused-built-send' }
+            : undefined,
+        sessionSendReceipt(write) {
+            if (write.actionCaller?.kind !== 'plugin' || !write.idempotencyKey) throw new Error('Expected the Design plugin caller');
+            const localId = derivePluginSessionInputLocalIdV1({
+                caller: write.actionCaller, sessionId: write.sessionId, idempotencyKey: write.idempotencyKey,
+            });
+            source = { sourceSessionId: write.sessionId, sourceInputId: localId };
+            return { status: 'accepted', localId };
+        },
+        proposalRootSource() {
+            if (!source) throw new Error('No input was delivered to the agent');
+            return 'noSource' in scenario ? undefined : source;
+        },
+    });
+    onTestFinished(home.dispose);
+    const designArtifactRef = { kind: 'artifact' as const, ...ref };
+    const image = { width: picture.width, height: picture.height, sizeBytes: picture.sizeBytes, mediaId: 'built-picture', mediaKind: 'image', file: {
+        path: 'image.png', sessionId: session.sessionId, storage: 'session', mimeType: picture.mime, sha256: picture.sha256,
+    } };
+    const observation = { id: 'gap', number: 1, viewId: 'desktop', text: 'The header has a gap.',
+        place: { x: 0.1, y: 0.2, width: 0.3, height: 0.1 } };
+    const save = (requestId: string, observations: typeof observation[]) => home.invoke(DESIGN_ACTION_IDS.builtSave, {
+        designArtifactRef, sessionId: session.sessionId, requestId,
+        selection: { kind: 'revision', revision }, observations,
+        views: [{ id: observation.viewId, frameId, viewportId: 'desktop', modeId: 'light', reference: image, built: image }],
+    }, { surface: 'agent', sessionId: session.sessionId }) as { number: number };
+
+    const sibling = { ...observation, id: 'sibling-gap', number: 2, text: 'The header has a second gap.' };
+    const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', 'approve' in scenario ? [observation, sibling] : [observation]);
+    const executeAction = homeActions(home);
+    const sessionInputCaller = { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: DESIGN_ACTION_IDS.mixHandoff };
+    async function open(device: Map<string, JsonValue>, canEdit = true, sessionRefine = false) {
+        const view = surface();
+        const reopened = () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!,
+            title: 'Plans', work: home.rows.get(ref.artifactId)! });
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, canEdit, onStatus, sessionInputCaller,
+            ...(sessionRefine ? { chrome: 'details', refinement: true, sessionId: session.sessionId } : { chrome: 'studio' }),
+            waitForHandoffApproval: async (receipt, signal) => {
+                await approval;
+                signal.throwIfAborted();
+                if ('lookup' in scenario) {
+                    if (scenario.lookup === 'reject') throw new Error('Approval lookup unavailable');
+                    return { settled: false, result: null };
+                }
+                return home.readHandoffApproval(receipt.artifactId);
+            },
+            executeAction: (id, value, options) => {
+                if (id === DESIGN_ACTION_IDS.builtRead) {
+                    const { number, sourceInput } = value as { number: number; sourceInput?: unknown };
+                    reads.push({ number, sourceInput: sourceInput !== undefined });
+                }
+                return id === DESIGN_ACTION_IDS.builtList || id === DESIGN_ACTION_IDS.builtRead || id === DESIGN_ACTION_IDS.builtAccept
+                    ? home.invoke(id, value as Invocation) : executeAction(id, value, options);
+            },
+            opened: reopened(), reopen: async () => reopened(), onImplement: async () => {},
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}), readSession: async () => null, watchSession: async () => ({ dispose() {} }),
+                async deviceState(state: PluginUiDeviceStateRequestV1) {
+                    if (state.operation === 'write') device.set(state.key, state.value);
+                    if (state.operation === 'update') device.set(state.key, { ...(device.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
+                    return { status: 'ready' as const, value: device.get(state.key) ?? null };
+                } },
+        }); });
+        return view;
+    }
+
+    const sendingDevice = new Map<string, JsonValue>();
+    const first = await open(sendingDevice);
+    await first.press(`Built ${number}`);
+    await first.press('Change the design');
+    if ('failWrite' in scenario) {
+        expect(home.sends).toHaveLength(0);
+        expect(first.element.querySelector('[role="alert"]')?.textContent).toContain('Decision store unavailable');
+        const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+        expect(read).not.toHaveProperty('repairs.0');
+        return;
+    }
+    if (needsApproval) {
+        expect(onStatus).toHaveBeenLastCalledWith('Waiting for approval before it is sent.');
+        expect(home.sends).toHaveLength(0);
+        // The other answers on the page don't wait for this one.
+        await first.press(`Built ${number}`);
+        expect(first.button('Repair')?.disabled).toBe(false);
+        if ('lookup' in scenario) {
+            await act(async () => { approvalDecided(); });
+            expect(onStatus).toHaveBeenLastCalledWith(DESIGN_MARKUP_APPROVAL_INBOX);
+            expect(home.sends).toHaveLength(0);
+            const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+            expect(read).not.toHaveProperty(['decisions', observation.id]);
+            expect(read).not.toHaveProperty('repairs.0');
+            return;
+        }
+        if ('approve' in scenario) await first.close();
+        await act(async () => {
+            const decision = await home.decideHandoff('approve' in scenario ? 'approve' : 'reject');
+            expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: {
+                status: 'approve' in scenario ? 'executed' : 'rejected',
+                ...('approve' in scenario ? { execution: { ok: true } } : {}),
+            } });
+            approvalDecided();
+        });
+        if ('approve' in scenario) expect(home.sends).toHaveLength(1);
+    }
+    if ('reject' in scenario || 'refuseSend' in scenario) {
+        expect(home.sends).toHaveLength(0);
+        const firstRecord = builds.get(number)?.decisionSnapshot?.decisions?.repairs?.[0];
+        expect(firstRecord).toMatchObject({ kind: 'change', observationId: observation.id, sessionId: session.sessionId });
+        if (firstRecord?.kind !== 'change') throw new Error('Expected the first press to reserve an input');
+        if ('refuseSend' in scenario) expect(first.element.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+
+        const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+        expect(read).toMatchObject({ decisions: {} });
+        expect(read).not.toHaveProperty('repairs.0');
+
+        await first.close();
+        const reopened = await open(new Map());
+        await reopened.press(`Built ${number}`);
+        expect(reopened.button('Change the design')?.disabled).toBe(false);
+        expect(reopened.button('Repair')?.disabled).toBe(false);
+        refuseSend = false;
+        approval = waitForApprovalDecision();
+        await reopened.press('Change the design');
+        if ('reject' in scenario) {
+            expect(home.sends).toHaveLength(0);
+            await act(async () => {
+                expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+                approvalDecided();
+            });
+        }
+        await reopened.close();
+        expect(home.sends).toHaveLength(1);
+        expect(source?.sourceInputId).not.toBe(firstRecord.inputId);
+    }
+    const records = builds.get(number)?.decisionSnapshot?.decisions?.repairs;
+    expect(records?.slice(-1)).toMatchObject([{ kind: 'change', observationId: observation.id,
+        sessionId: source?.sourceSessionId, inputId: source?.sourceInputId }]);
+    const sent = home.sends.at(-1)!;
+    expect(sent).toMatchObject({ session, input: { text: `Change the design so that it matches Built ${number}: ${observation.text}` } });
+    await first.close();
+    const before = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+    expect(before).toMatchObject({ decisions: {} });
+    expect(before).not.toHaveProperty('repairs.0');
+    if ('newer' in scenario) await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3b', []);
+    if (!matched && !('noSource' in scenario)) {
+        // A different input really reaches the same Session with the same target.
+        await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+            v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+            delivery: 'send', input: { text: 'Another design request', attachments: sent.input.attachments },
+            idempotencyKey: 'same-frame-another-input',
+        });
+    }
+    const [attachment] = (await home.resolveAttachment(sent.input.attachments![0]!)).attachments;
+    expect(attachment?.status).toBe('ready');
+    const { target: askedTarget } = JSON.parse(attachment!.context!);
+    const agent = { surface: 'agent' as const, sessionId: sent.session.sessionId };
+    let otherProposal: ProposalRef | undefined;
+    if ('approve' in scenario) {
+        const linkedInput = source;
+        await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+            v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+            delivery: 'send', input: { text: 'Unrelated design request', attachments: sent.input.attachments },
+            idempotencyKey: 'same-frame-another-input',
+        });
+        expect(await home.decideHandoff('approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
+        const unrelated = home.sends.at(-1)!;
+        expect(unrelated.session).toEqual(sent.session);
+        expect(unrelated.idempotencyKey).not.toEqual(sent.idempotencyKey);
+        const [delivered] = (await home.resolveAttachment(unrelated.input.attachments![0]!)).attachments;
+        expect(delivered?.status).toBe('ready');
+        const { target: unrelatedTarget } = JSON.parse(delivered!.context!);
+        const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate,
+            { ...change('Unrelated'), target: unrelatedTarget } as Invocation, agent) as { firstMessage: { messageRef: ProposalRef } };
+        otherProposal = result.firstMessage.messageRef;
+        source = linkedInput;
+    }
+    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation, agent);
+    const viewer = await open(new Map(), false);
+    await viewer.press(`Built ${'newer' in scenario ? number + 1 : number}`);
+    expect(viewer.button('Change the design')).toBeUndefined();
+    await viewer.close();
+    const view = await open('otherDevice' in scenario ? new Map() : sendingDevice, true, 'sessionRefine' in scenario);
+    reads.length = 0;
+    await act(async () => view.chip()!.click());
+    expect(view.review()).toContain('Why With a gap');
+    refuseAnswer = 'failAnswer' in scenario;
+    onStatus.mockClear();
+    await view.press('Accept');
+    if ('approve' in scenario) {
+        if (otherProposal?.kind !== 'discussion') throw new Error('Expected another discussion proposal');
+        await expect(home.executeNative('discussion.read', { discussionId: otherProposal.discussion.discussionId, messageId: otherProposal.messageId }))
+            .resolves.toMatchObject({ messages: [{ docEditProposalDispositionV1: { state: 'open' } }] });
+    }
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
+    const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+    if ('failAnswer' in scenario) {
+        expect(read).not.toHaveProperty(['decisions', observation.id]);
+        expect(onStatus).not.toHaveBeenCalledWith('The design is changed');
+        await view.close();
+        const reopened = await open(sendingDevice);
+        expect(reopened.chip()).toBeNull();
+    } else if (matched) {
+        expect(read).toMatchObject({ decisions: { [observation.id]: { state: 'accepted' } } });
+        expect(read).not.toHaveProperty(['decisions', sibling.id]);
+    }
+    else expect(read).not.toHaveProperty(["decisions", observation.id]);
+    if ('noSource' in scenario) expect(reads.filter(read => read.sourceInput)).toEqual([]);
+    if (matched) expect(reads.filter(read => read.sourceInput)).toEqual([
+        { number: 'newer' in scenario ? number + 1 : number, sourceInput: true },
+    ]);
+});
+
+it.each([2, 20])('checks access with one newest-number read for %i Builts', async count => {
+    const newestNumber = vi.fn(async () => count);
+    const list = vi.fn(async () => { throw new Error('Opened the build list'); });
+    const read = vi.fn(async () => { throw new Error('Opened a manifest'); });
+    const home = await createDesignMixFixture({
+        designBuilds: {
+            newestNumber, list, read,
+            async save() { throw new Error('Unexpected save'); },
+            async putDecisions() { throw new Error('Unexpected write'); },
+            async delete() { throw new Error('Unexpected delete'); },
+        },
+    });
+    onTestFinished(home.dispose);
+    const designArtifactRef = { kind: 'artifact' as const, ...ref };
+    await expect(home.invoke(DESIGN_ACTION_IDS.builtList, { designArtifactRef, projection: 'newest' }))
+        .resolves.toEqual({ builds: [], newestBuildNumber: count });
+    expect(newestNumber).toHaveBeenCalledExactlyOnceWith(designArtifactRef);
+    expect(list).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
 });
 
 it('closes an earlier held proposal when a colleague declines it', async () => {
@@ -390,9 +695,6 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
         const followUp = { ...(offered.input as Record<string, JsonValue>), ...change('Shorter peer copy') } as Invocation;
         await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: followUp as JsonValue,
             result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, followUp) as JsonValue }));
-        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
-        expect(next).toBeDefined();
-        await act(async () => next!.click());
         await view.press('Accept');
         expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter peer copy' });
         return;
@@ -402,7 +704,12 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter' });
 });
 
-it.each(['untouched badge', 'replaced badge'] as const)('retires the unused producer composer selection after accepting an adjustment with %s', async badge => {
+it.each([
+    { badge: 'untouched badge', decision: 'Accept' },
+    { badge: 'replaced badge', decision: 'Accept' },
+    { badge: 'untouched badge', decision: 'Decline' },
+    { badge: 'replaced badge', decision: 'Decline' },
+] as const)('retires the unused producer composer selection on $decision with $badge', async ({ badge, decision }) => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
     const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
@@ -438,7 +745,8 @@ it.each(['untouched badge', 'replaced badge'] as const)('retires the unused prod
     }); });
     expect(composer.attachments).toHaveLength(1);
     let parent = first.firstMessage.messageRef;
-    for (const [request, resultText] of [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const) {
+    const adjustments = decision === 'Decline' ? [] : [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const;
+    for (const [request, resultText] of adjustments) {
         await view.askAgain(request);
         const sent = home.sends.at(-1)!;
         expect(sent).toMatchObject({ session, input: { text: request } });
@@ -448,9 +756,6 @@ it.each(['untouched badge', 'replaced badge'] as const)('retires the unused prod
         const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
         await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
         parent = result.message.messageRef;
-        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')]
-            .find(item => item.textContent?.includes('proposed a change'))!;
-        await act(async () => next.click());
         expect(view.review()).toContain(`Why ${resultText}`);
     }
     const kept = composer.attachments[0]!;
@@ -461,8 +766,13 @@ it.each(['untouched badge', 'replaced badge'] as const)('retires the unused prod
     const newer = { ...kept, key: replacement.key, value: replacement.value };
     composer = { ...composer, revision: composer.revision + 1, text: 'My next note',
         attachments: badge === 'replaced badge' ? [newer] : [kept] };
-    await view.press('Accept');
-    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Direct' });
+    await view.press(decision);
+    if (decision === 'Accept') {
+        expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Direct' });
+    } else {
+        expect(view.button('Decline')).toBeUndefined();
+        expect(home.revisions.get(ref.artifactId)).toEqual(revision);
+    }
     const attachments = composer.attachments.map(item => ({
         attachmentLocalId: item.attachment.localId, value: { key: item.key, value: item.value, presentation: replacement.presentation },
     }));
@@ -530,9 +840,6 @@ it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking
         result: await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed) as JsonValue }));
     expect(reads()).toBe(before);
     expect(home.revisions.get(ref.artifactId)).toEqual(revision);
-    const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
-    expect(next).toBeDefined();
-    await act(async () => next!.click());
     expect(view.review()).toContain('Why Second idea');
     await view.press('Accept');
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'First frame' });
@@ -583,6 +890,9 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
     let notify!: (event: MountedAction) => void;
     let listed!: () => void;
     let adjustment: ProposalRef | undefined;
+    const presentActionFailure = vi.fn(async () => ({
+        reason: 'The receiving Session denied this send.', nextStep: 'Restore Session access, then try again.', technicalDetails: [],
+    }));
     const view = surface();
     await act(async () => { view.detach = mountDesignEditor({
         element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(),
@@ -591,7 +901,8 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
         watchDiscussions: async (_id, listener) => { listed = listener; return { dispose() {} }; },
         initialProposalRef: proposal.firstMessage.messageRef,
         hostApi: { openSideChat, publishCurrentUiContext: publish,
-            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+            version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['presentActionFailure'] }),
+            presentActionFailure, watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
     }); });
     const commands = () => publish.mock.lastCall?.[0]?.commands?.flatMap(({ command }) =>
         command.kind === 'executeAction' ? [command] : []);
@@ -602,6 +913,11 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
         expect(home.sends).toHaveLength(0);
         expect(openSideChat).not.toHaveBeenCalled();
         expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
+        expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+            errorCode: refusal.errorCode, requestId: refusal.requestId,
+        }), expect.anything());
+        expect(view.review()).toContain('The receiving Session denied this send.');
+        expect(view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')?.value).toBe('Make it shorter.');
         await view.press('Cancel');
     } else {
         expect(home.sends).toHaveLength(1);
@@ -614,9 +930,6 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
         } else {
             await act(async () => listed());
         }
-        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')].find(item => item.textContent?.includes('proposed a change'));
-        expect(next).toBeDefined();
-        await act(async () => next!.click());
         expect(view.review()).toContain('Why Second idea');
     }
     if (state === 'peer-declined adjustment') {
@@ -633,3 +946,294 @@ it.each(['refused Ask', 'declined adjustment', 'listed adjustment', 'peer-declin
     expect(actions()).toEqual([DESIGN_ACTION_IDS.edit]);
     expect(home.revisions.get(ref.artifactId)).toEqual(revision);
 });
+
+it('advances the reviewed proposal when its requested adjustment arrives', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    let notify!: (event: MountedAction) => void;
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: first.firstMessage.messageRef, refinement: true,
+        hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+    }); });
+    expect(view.review()).toContain('Why Opening idea');
+
+    await view.askAgain('Make it shorter.');
+    const firstSent = home.sends.at(-1)!;
+    const firstDelivered = await home.resolveAttachment(firstSent.input.attachments![0]!);
+    expect(JSON.parse(firstDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: first.firstMessage.messageRef });
+
+    const adjustment = { ...change('Shorter'), target: target(), parentMessageRef: first.firstMessage.messageRef };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
+
+    await view.askAgain('Use a stronger verb.');
+    const secondSent = home.sends.at(-1)!;
+    const secondDelivered = await home.resolveAttachment(secondSent.input.attachments![0]!);
+    expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
+});
+
+it.each(['approve', 'reject'] as const)('settles an Ask after the native send approval is decided: %s', async decision => {
+    const home = await createDesignMixFixture({
+        proposalSessionId: session.sessionId, requireHandoffApproval: 'child',
+        sessionSendReceipt: { status: 'accepted', localId: 'approved-ask' },
+        proposalReplySource: () => ({ sourceSessionId: session.sessionId, sourceInputId: 'approved-ask' }),
+    });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    const decided = Promise.withResolvers<void>();
+    onTestFinished(() => decided.resolve());
+    const openSideChat = vi.fn(async () => {});
+    const waitForHandoffApproval = vi.fn(async (receipt: { artifactId: string; actionId: string }) => {
+        await decided.promise;
+        return home.readHandoffApproval(receipt.artifactId);
+    });
+    let notify!: (event: MountedAction) => void;
+    const executeAction = homeActions(home);
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction, opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: first.firstMessage.messageRef, refinement: true, waitForHandoffApproval,
+        hostApi: { openSideChat, publishCurrentUiContext: vi.fn(),
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+    }); });
+    const text = 'Make it shorter.';
+    await view.askAgain(text);
+    expect(view.review()).toContain('Waiting for approval before it is sent.');
+    expect(home.sends).toHaveLength(0);
+    expect(openSideChat).not.toHaveBeenCalled();
+    const field = () => view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+    await act(async () => field()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await view.press('Ask for another change');
+    expect(field()?.value).toBe(text);
+    await view.press('Send');
+    expect(executeAction.mock.calls.filter(([id]) => id === SESSION_INPUT_HANDOFF_ACTION_ID_V1)).toHaveLength(1);
+    expect(waitForHandoffApproval).toHaveBeenCalledWith(
+        expect.objectContaining({ actionId: 'session.message.send' }), expect.anything(),
+    );
+
+    await act(async () => {
+        const result = await home.decideHandoff(decision);
+        expect(result).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+        decided.resolve();
+    });
+    if (decision === 'reject') {
+        expect(view.review()).toContain('Approval was declined.');
+        expect(field()?.value).toBe(text);
+        expect(view.button('Send')?.disabled).toBe(false);
+        expect(home.sends).toHaveLength(0);
+        return;
+    }
+    expect(home.sends).toMatchObject([{ session, input: { text } }]);
+    expect(openSideChat).toHaveBeenCalledOnce();
+    await view.press('Ask for another change');
+    expect(field()?.value).toBe('');
+    const adjustment = { ...change('Shorter'), target: target(), parentMessageRef: first.firstMessage.messageRef };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
+    expect(view.review()).toContain('Why Shorter');
+});
+
+it('keeps the next unsent Ask when an earlier request finishes on the same proposal', async () => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    const deviceState = deviceDraftHost();
+    const sideChat = Promise.withResolvers<void>();
+    const openSideChat = vi.fn(() => sideChat.promise);
+    onTestFinished(() => sideChat.resolve());
+
+    async function open() {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: first.firstMessage.messageRef, refinement: true,
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat, deviceState },
+        }); });
+        return view;
+    }
+    const field = (view: Awaited<ReturnType<typeof open>>) =>
+        view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+
+    const view = await open();
+    await view.askAgain('Make it shorter.');
+    expect(openSideChat).toHaveBeenCalledOnce();
+    await act(async () => field(view)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    await view.press('Ask for another change');
+    const next = 'Keep this second instruction.';
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(view), next);
+        field(view)!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(field(view)?.value).toBe(next);
+
+    await act(async () => sideChat.resolve());
+    expect(home.sends.map(send => send.input.text)).toEqual(['Make it shorter.']);
+    await view.close();
+    const reopened = await open();
+    await reopened.press('Ask for another change');
+    expect(field(reopened)?.value).toBe(next);
+    await reopened.press('Send');
+    expect(home.sends.map(send => send.input.text)).toEqual(['Make it shorter.', next]);
+    await reopened.close();
+
+    const cleared = await open();
+    await cleared.press('Ask for another change');
+    expect(field(cleared)?.value).toBe('');
+});
+
+it.each(['send the original Ask', 'cancel in the original proposal', 'cancel in the reply'] as const)('preserves proposal-specific Ask drafts through a reply and reopening to %s', async outcome => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    let notify!: (event: MountedAction) => void;
+    const deviceState = deviceDraftHost();
+    async function open(initialProposalRef = first.firstMessage.messageRef) {
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef, refinement: true,
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
+                deviceState,
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+        return view;
+    }
+    const view = await open();
+    expect(view.review()).toContain('Why Opening idea');
+
+    await view.askAgain('Make it shorter.');
+    const firstSent = home.sends.at(-1)!;
+    const firstDelivered = await home.resolveAttachment(firstSent.input.attachments![0]!);
+    expect(JSON.parse(firstDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: first.firstMessage.messageRef });
+
+    const field = (page: typeof view) => page.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]');
+    async function typeAsk(page: typeof view, text: string) {
+        if (!field(page)) await page.press('Ask for another change');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(page), text);
+            field(page)!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+    }
+    const originalText = 'Use a stronger verb.';
+    const replyText = 'Different adjustment on reply.';
+    await typeAsk(view, originalText);
+    const adjustment = { ...change('Shorter'), target: target(), parentMessageRef: first.firstMessage.messageRef };
+    const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
+    await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
+
+    expect(field(view)?.value).toBe(originalText);
+    if (outcome !== 'send the original Ask') {
+        await view.press('Agent proposed a change · Review');
+        expect(view.review()).toContain('Why Shorter');
+        expect(field(view)).toBeNull();
+        await typeAsk(view, replyText);
+
+        const cancelOriginal = outcome === 'cancel in the original proposal';
+        if (cancelOriginal) await view.close();
+        const cancelling = cancelOriginal ? await open() : view;
+        expect(cancelling.review()).toContain(cancelOriginal ? 'Why Opening idea' : 'Why Shorter');
+        if (!field(cancelling)) await cancelling.press('Ask for another change');
+        expect(field(cancelling)?.value).toBe(cancelOriginal ? originalText : replyText);
+        await cancelling.press('Cancel');
+        await cancelling.press('Ask for another change');
+        if (!field(cancelling)) await cancelling.press('Ask for another change');
+        expect(field(cancelling)?.value).toBe('');
+        await cancelling.close();
+
+        const survivor = await open(cancelOriginal ? result.message.messageRef : first.firstMessage.messageRef);
+        expect(survivor.review()).toContain(cancelOriginal ? 'Why Shorter' : 'Why Opening idea');
+        if (!field(survivor)) await survivor.press('Ask for another change');
+        expect(field(survivor)?.value).toBe(cancelOriginal ? replyText : originalText);
+        expect(home.sends).toHaveLength(1);
+        return;
+    }
+    expect(home.sends).toHaveLength(1);
+    await view.close();
+    const reopened = await open(result.message.messageRef);
+    if (!field(reopened)) await reopened.press('Ask for another change');
+    expect(field(reopened)?.value).toBe(originalText);
+    await reopened.press('Send');
+    const secondSent = home.sends.at(-1)!;
+    const secondDelivered = await home.resolveAttachment(secondSent.input.attachments![0]!);
+    expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: first.firstMessage.messageRef });
+    expect(home.sends).toHaveLength(2);
+
+    await typeAsk(reopened, 'Discard these words.');
+    await reopened.press('Cancel');
+    await reopened.close();
+    const afterCancel = await open(result.message.messageRef);
+    await afterCancel.press('Ask for another change');
+    expect(field(afterCancel)?.value).toBe('');
+    expect(home.sends).toHaveLength(2);
+});
+
+
+it.each([['First', 'Second', 'the Ask'], ['Second', 'First', 'the Ask'], ['First', 'Second', 'more words in its Side Chat']] as const)(
+    'follows the newest Ask when replies arrive in the order %s, %s, the second after %s', async (firstReply, secondReply, after) => {
+        const inputIds = { First: 'first-input', Second: 'second-input' };
+        const home = await createDesignMixFixture({
+            proposalSessionId: session.sessionId,
+            sessionSendReceipt: write => ({ status: 'accepted',
+                localId: write.message === 'First request' ? inputIds.First : write.message === 'Second request' ? inputIds.Second : 'follow-up-input' }),
+            proposalReplySource: localId => ({
+                sourceSessionId: localId?.startsWith('make-Other') ? 'another-maker' : session.sessionId,
+                sourceInputId: localId === 'make-First' ? inputIds.First : after === 'the Ask' ? inputIds.Second : 'typed-in-its-side-chat',
+            }),
+        });
+        onTestFinished(home.dispose);
+        const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+        const parent = first.firstMessage.messageRef;
+        let notify!: (event: MountedAction) => void;
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: parent, refinement: true,
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+
+        for (const name of ['First', 'Second']) {
+            await view.askAgain(`${name} request`);
+            const sent = home.sends.at(-1)!;
+            expect(sent.session).toEqual(session);
+            const [attachment] = (await home.resolveAttachment(sent.input.attachments![0]!)).attachments;
+            expect(JSON.parse(attachment!.context!)).toMatchObject({ parentMessageRef: parent, target: target() });
+        }
+
+        expect(home.sends.map(({ input }) => input.text)).toEqual(['First request', 'Second request']);
+
+        let reviewed = 'Opening idea';
+        let latestRef!: ProposalRef;
+        for (const reply of ['Other', firstReply, secondReply, 'Other later'] as const) {
+            const proposed = { ...change(reply), target: target(), parentMessageRef: parent };
+            const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed as Invocation) as { message: { messageRef: ProposalRef } };
+            await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: proposed as JsonValue, result }));
+            if (reply === 'Second') {
+                reviewed = reply;
+                latestRef = result.message.messageRef;
+            }
+            expect.soft(view.element.querySelector('.dce-propchanges .why')?.textContent).toContain(reviewed);
+        }
+        expect(home.revisions.get(ref.artifactId)).toEqual(revision);
+
+        await view.askAgain('Follow-up request');
+        const followUp = home.sends.at(-1)!;
+        expect(followUp).toMatchObject({ session, input: { text: 'Follow-up request' } });
+        const [attachment] = (await home.resolveAttachment(followUp.input.attachments![0]!)).attachments;
+        expect(JSON.parse(attachment!.context!)).toMatchObject({ parentMessageRef: latestRef });
+
+        const other = [...view.element.querySelectorAll('button')].find(button => button.textContent?.includes('proposed a change · Review'));
+        expect(other).toBeDefined();
+        await act(async () => other!.click());
+        expect(view.review()).toContain('Other later');
+    },
+);

@@ -14,8 +14,8 @@ import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
-    adoptHomeProfile, getSavedHomeConnectionAddress, getServerProfileById, reconcileServerProfileHomeConnectionDescriptor,
-    removeServerProfile, resetServerProfilesRuntimeForTests, setActiveServerId,
+    adoptHomeProfile, captureActiveServerRuntimeTarget, getActiveServerSnapshot, getSavedHomeConnectionAddress, getServerProfileById, reconcileServerProfileHomeConnectionDescriptor,
+    publishActiveServerRuntimeOrigin, removeServerProfile, resetServerProfilesRuntimeForTests, setActiveServerId,
 } from './serverProfiles';
 
 installTokenStorageWebPlatformMocks();
@@ -98,6 +98,33 @@ afterEach(async () => {
 });
 
 describe('a Home that announces another address', () => {
+    it('keeps the active loopback transport when the same Home renames or clears its public address', async () => {
+        await removeServerProfile(getServerProfileById(IDENTITY)!.id);
+        answering = { [LOCAL]: IDENTITY, [BEFORE]: IDENTITY, [ANNOUNCED]: IDENTITY };
+        announced = descriptorAt(BEFORE, 1, LOCAL);
+        const connectAtLoopback = () => refreshAuthenticatedServerFeaturesSnapshot({ credentials, serverId: IDENTITY, force: true,
+            scopedTransport: { canonicalServerUrl: LOCAL, runtimeOrigin: LOCAL, carrier: 'https', release: async () => {} },
+        });
+        const profile = await adoptHomeProfile({ descriptor: { serverUrl: LOCAL, homeServerIdentityId: IDENTITY }, source: 'manual' });
+        await setActiveServerId(profile.id);
+        await TokenStorage.setCredentialsForServerUrl(LOCAL, { serverId: IDENTITY }, credentials);
+        expect(await connectAtLoopback()).toMatchObject({ status: 'ready' });
+        expect(getServerProfileById(IDENTITY)?.homeConnectionDescriptor).toEqual(announced);
+        const target = captureActiveServerRuntimeTarget();
+        expect(publishActiveServerRuntimeOrigin({ target, leaseId: 'loopback-home', runtimeOrigin: LOCAL, carrier: 'https' })).toBe(true);
+        const connected = getActiveServerSnapshot();
+
+        for (const published of [descriptorAt(ANNOUNCED, 2, LOCAL), descriptorAt(BEFORE, 3, LOCAL),
+            descriptorAt(LOCAL, 4)]) {
+            announced = published;
+            expect(await connectAtLoopback()).toMatchObject({ status: 'ready' });
+            await vi.waitFor(() => expect(getServerProfileById(IDENTITY)?.homeConnectionDescriptor).toEqual(published));
+            expect(captureActiveServerRuntimeTarget()).toEqual(target);
+            expect(getActiveServerSnapshot()).toMatchObject({ generation: connected.generation, runtimeOrigin: LOCAL });
+        }
+        expect(signedInAt()).toEqual([LOCAL]);
+    });
+
     it('saves and refreshes the exact record behind an HTTPS proxy, then makes an invite over that proxy', async () => {
         await removeServerProfile(getServerProfileById(IDENTITY)!.id);
         const profile = await adoptHomeProfile({ descriptor: { serverUrl: BEFORE, homeServerIdentityId: IDENTITY }, source: 'manual' });

@@ -18,7 +18,10 @@ export function LeveledSettingField(props: Readonly<{
     quiet?: boolean;
     /** A quieter second half after the value ("Default"). */
     secondary?: string | null;
-    options: readonly Readonly<{ id: string; title: string }>[];
+    /** `category` is a section's title inside the values (where a Role comes from). */
+    options: readonly Readonly<{ id: string; title: string; icon?: React.ReactNode; category?: string }>[];
+    /** The mark of the value shown. */
+    leading?: React.ReactNode;
     selectedId: string | null;
     /** Present while there is an own choice to take back. */
     back?: Readonly<{ title: string; subtitle?: string; onBack: () => void }>;
@@ -34,17 +37,18 @@ export function LeveledSettingField(props: Readonly<{
     const { back, testID } = props;
     const items = [
         ...(back === undefined ? [] : [{ id: BACK, title: back.title, category: BACK, ...(back.subtitle ? { subtitle: back.subtitle } : {}) }]),
-        ...props.options.map(option => ({ ...option, category: 'values' })),
+        ...props.options.map(option => ({ ...option, category: option.category ?? 'values' })),
     ];
+    const categoryTitles = Object.fromEntries(props.options.flatMap(({ category }) => category ? [[category, category]] : []));
     return <DropdownMenu
         open={props.open} onOpenChange={props.onOpenChange} variant="selectable" search={false} matchTriggerWidth connectToTrigger rowKind="item"
         popoverBoundaryRef={props.popoverBoundaryRef} fieldAnchorRef={boxRef} popoverAccessibilityLabel={props.title}
-        separateCategories selectedId={props.selectedId}
+        separateCategories categoryTitles={categoryTitles} selectedId={props.selectedId}
         items={items.map(item => ({ ...item, testID: `${testID}:${item.id}`, checked: item.id === props.selectedId }))}
         trigger={({ open, toggle }) => <HappierPressable testID={testID} accessibilityRole="button" expanded={open} disabled={props.disabled} onPress={toggle} hitReach={props.hitReach}
             accessibilityLabel={buildActionRowAccessibilityLabel([props.title, props.subtitle, props.detail])} style={styles.field}>
             {pressable => renderDropdownItemTriggerRightElement({
-                detail: props.detail, open, detailColor: theme.colors.text.primary, chevronColor: theme.colors.text.secondary, boxRef, fieldSpan: 'row',
+                detail: props.detail, open, leading: props.leading, detailColor: theme.colors.text.primary, chevronColor: theme.colors.text.secondary, boxRef, fieldSpan: 'row',
                 field: resolveFieldBoxColors(theme, pressable.focused ? 'focused' : 'idle'),
                 secondary: props.secondary ?? null, secondaryColor: theme.colors.text.tertiary,
                 quietValue: props.quiet === true, quietValueColor: theme.colors.text.secondary,

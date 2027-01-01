@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { formatClockTimeInput } from '@/components/workflows/triggers/triggerSchedule';
-import { describeRepeatEdition, offeredMonths, readTitledMonth } from './repeatDates';
+import { describeRepeatEdition, offeredMonths, readTitledMonth, unbrokenDate } from './repeatDates';
 
 const at = Date.parse('2026-12-30T10:00:00Z');
 const timeZone = 'Europe/Berlin';
@@ -12,6 +12,11 @@ describe('one coming date', () => {
         expect(edition.time).toBe(formatClockTimeInput({ hour, minute }));
         expect(edition.weekdayTime).toContain(edition.time);
     });
+});
+
+it('a date without spaces breaks nowhere inside, and one with spaces stays as it is', () => {
+    expect(unbrokenDate('4月6日月曜日').split('\u2060')).toEqual(['4', '月', '6', '日', '月', '曜', '日']);
+    expect(unbrokenDate('Monday 6 April')).toBe('Monday 6 April');
 });
 
 describe('the months another one can be made of', () => {

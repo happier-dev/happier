@@ -1,3 +1,5 @@
+import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { describe, expect, it } from 'vitest';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -77,6 +79,42 @@ describe('moveSessionByRecap', () => {
         expect(await world.move(OWN, { targetPath: '/home/ada/app' })).toMatchObject({ ok: true });
         expect(world.resumed[0]?.[1]).toEqual({ machineId: OWN, basePath: '/home/ada/app' });
         expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+    });
+
+    it.each([
+        { operation: 'Full access Replay fork', restricted: false, copy: true },
+        { operation: 'Restricted Replay fork', restricted: true, copy: true },
+        { operation: 'Move between shared computers', restricted: true, copy: false },
+    ])('carries the requester’s birth Preset into $operation', async ({ restricted, copy }) => {
+        const profileId = 'ada-work-preset';
+        const start = { directory: { kind: 'path', path: '/home/ada/app' } as const, profileId };
+        const world = sessionWorld(buildScopedSessionBirthMetadata(BENS, start));
+        const destination = copy ? BENS : 'machine-other';
+        expect(await world.move(destination, {
+            readForeignMachineRole: () => 'manage',
+            isForeignMachineRestricted: () => restricted,
+            targetPath: '/project',
+            ...(copy ? { copy: { upToSeqInclusive: 4, firstPrompt: false } } : {}),
+        })).toMatchObject({ ok: true });
+        expect(world.started[0]?.[0].start).toMatchObject({
+            profileId, executionTarget: { machineId: destination },
+        });
+    });
+
+    it('passes the retained Team choice of the selected Pool Agent to another borrowed Machine', async () => {
+        const codex = { v: 1, agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, decisions: { fixture: {
+            value: 'disabled', decision: { status: 'available', source: 'team', lock: { organization: 'Team' }, groupConflict: false },
+        } } } as const;
+        const claude = { v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, decisions: { fixture: {
+            value: 'enabled', decision: { status: 'available', source: 'member', lock: null, groupConflict: false },
+        } } } as const;
+        const world = sessionWorld({ machineId: BENS, flavor: 'codex',
+            work: { sessionStartSettingsV1: retainAgentAccountStartSettingsV1(undefined, [claude, codex]) } });
+        const destination = 'machine-other';
+        expect(await world.move(destination, {
+            readForeignMachineRole: () => 'manage', targetPath: '/project',
+        })).toMatchObject({ ok: true });
+        expect(world.started[0]?.[1]).toMatchObject({ movesSession: { agentAccountSettings: codex } });
     });
 
     it.each(['hosted', 'machine_only'] as const)('handles a %s Session after the source withdraws access', async currentStorageState => {
@@ -449,16 +487,27 @@ describe('moveSessionByRecap', () => {
         const ben = { machineId: BENS, path: '/home/ben/app' };
 
         it('starts a new Session beside this one, as this one runs, and leaves this one alone', async () => {
-            const world = sessionWorld({ ...ben, allowedTools: ['Read'], workspaceWrites: 'deny', permissionMode: 'plan' });
+            const agentAccountSettings = { v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, decisions: { fixture: {
+                value: 'disabled', decision: { status: 'available', source: 'team', lock: { organization: 'Team' }, groupConflict: false },
+            } } } as const;
+            const otherCandidate = { v: 1, agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, decisions: { fixture: {
+                value: 'enabled', decision: { status: 'available', source: 'member', lock: null, groupConflict: false },
+            } } } as const;
+            const mixedPoolSettings = retainAgentAccountStartSettingsV1(
+                retainAgentAccountStartSettingsV1(undefined, otherCandidate), agentAccountSettings,
+            );
+            const world = sessionWorld({ ...ben, allowedTools: ['Read'], workspaceWrites: 'deny', permissionMode: 'plan',
+                workCapacityV1: { v: 1, limit: 4, workflowShares: { 'active-run': 3 }, requestedWorkflowShares: { 'active-run': 2 } },
+                work: { sessionStartSettingsV1: mixedPoolSettings } });
             const before = world.metadata();
-            expect(await world.move(BENS, { copy: { upToSeqInclusive: 4, firstPrompt: false, draft: { text: 'Say it shorter', sourceMessageId: 'message-5' } } }))
+            expect(await world.move(OWN, { copy: { upToSeqInclusive: 4, firstPrompt: false, draft: { text: 'Say it shorter', sourceMessageId: 'message-5' } } }))
                 .toMatchObject({ ok: true, copySessionId: 'copy-1' });
             expect(world.steps).toEqual(['start']);
             expect(world.metadata()).toEqual(before);
-            expect(world.started[0]?.[0]).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: BENS },
-                directory: { kind: 'path', path: '/home/ben/app' }, allowedTools: ['Read'], permissionMode: 'plan' } });
-            expect(world.started[0]?.[1]).toEqual({ copiesSession: { recap: { maxSeedChars: 9000, copies: { sessionId: 'session-1', upToSeqInclusive: 4,
-                sessionKeyDigest: digestScopedSessionKey('session-1', createSessionDataKeyFixture()) } }, ownerMetadata: {
+            expect(world.started[0]?.[0]).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: OWN },
+                allowedTools: ['Read'], permissionMode: 'plan' } });
+            expect(world.started[0]?.[1]).toEqual({ copiesSession: { agentAccountSettings, recap: { maxSeedChars: 9000, copies: { sessionId: 'session-1', upToSeqInclusive: 4,
+                sessionKeyDigest: digestScopedSessionKey('session-1', createSessionDataKeyFixture()) } }, workCapacityLimit: 4, ownerMetadata: {
                 forkV1: { v: 1, parentSessionId: 'session-1', parentCutoffSeqInclusive: 4, createdAtMs: expect.any(Number), strategy: 'replay', requestId: 'request-1' },
                 forkInitialPromptV1: { v: 1, createdAtMs: expect.any(Number), text: 'Say it shorter', sourceMessageId: 'message-5' } } } });
         });
@@ -468,6 +517,7 @@ describe('moveSessionByRecap', () => {
             await world.move(BENS, { copy: { upToSeqInclusive: 0, firstPrompt: true, draft: { text: 'Hello', sourceMessageId: 'message-1' } } });
             expect(world.started[0]?.[1]).toMatchObject({ copiesSession: { ownerMetadata: { forkV1: { strategy: 'first_prompt', parentCutoffSeqInclusive: 0 } } } });
             expect(world.started[0]?.[1]).not.toHaveProperty('copiesSession.recap');
+            expect(world.started[0]?.[1]).not.toHaveProperty('copiesSession.workCapacityLimit');
         });
 
         it('passes the computer\u2019s refusal on, and is not the way for a Session that is not encrypted', async () => {

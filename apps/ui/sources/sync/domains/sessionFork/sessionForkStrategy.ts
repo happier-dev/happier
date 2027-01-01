@@ -150,7 +150,7 @@ export function isForkContinuationOf(metadata: unknown, parentSessionId: string)
  * cutoff is not part of the match for it; parent, strategy family and newness
  * still are. Several matches are reported as ambiguous instead of guessed.
  */
-export type SessionForkLineageMatch = Readonly<{
+type SessionForkLineageMatch = Readonly<{
     parentSessionId: string;
     forkPoint: SessionForkPoint;
     route: SessionForkOperationRoute;
@@ -158,13 +158,8 @@ export type SessionForkLineageMatch = Readonly<{
     requestId?: string | null;
 }>;
 
-/**
- * Whether this Session's recorded lineage is the child a given fork request
- * would have produced. Shared by the pre-submit snapshot of already-existing
- * children and by the post-submit reconciliation pass, so both use exactly one
- * definition of "the child for this request".
- */
-export function isForkChildOfRequest(
+/** Only recorded lineage can associate a new sibling with this particular attempt. */
+function isForkChildOfRequest(
     candidate: SessionForkChildCandidate,
     match: SessionForkLineageMatch,
 ): boolean {

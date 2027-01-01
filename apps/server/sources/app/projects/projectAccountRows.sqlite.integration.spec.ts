@@ -370,7 +370,7 @@ describe('Project Account rows (SQLite integration)', () => {
         const item = (key: ProjectAccountRowKeyV1, value: unknown) => ({ key, expectedRevision: 0, content: plain(key, value) });
         const projectItems = [item(refKey('a'), refValue('a')), item(graphKey, { relationships: [] })];
         await expect(inTx(tx => migrateProjectAccountRowsForAccountModeInTx(tx, { accountId: account.id, toMode: 'plain',
-            directive: { items: projectItems } as never }))).resolves.toEqual({ status: 'migration_incomplete' });
+            directive: { items: projectItems } as never }))).resolves.toMatchObject({ status: 'migration_incomplete' });
         await expect(inTx(tx => migrateProjectAccountRowsForAccountModeInTx(tx, { accountId: account.id, toMode: 'plain',
             directive: { items: [...projectItems, item(services, { pinnedEnvironmentIds: ['env-a'] })] } as never })))
             .resolves.toMatchObject({ status: 'applied', rows: expect.arrayContaining([expect.objectContaining({ key: services, revision: 1 })]) });

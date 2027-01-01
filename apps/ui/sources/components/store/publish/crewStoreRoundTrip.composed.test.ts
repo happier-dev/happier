@@ -1,6 +1,9 @@
 import { readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
+import { mergeThemeProfileDocumentEdit, parseThemeProfileDocument } from '@happier-dev/protocol/account/settings/themeProfiles';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createThemeProfileArtifactAdapter } from '@/theme/profiles/themeProfileArtifactAdapter';
 
 import { PLUGIN_MANIFEST as STARTERS_MANIFEST } from '@happier-dev/plugins-bot-templates/manifest';
 import { listBundledBotTemplates, readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
@@ -30,7 +33,8 @@ import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRo
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import {
-    COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexPublishInputV1Schema, CommunityIndexRepublishInputV1Schema,
+    COMMUNITY_INDEX_HTTP_PATH_V1, COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1,
+    CommunityIndexPublishInputV1Schema, CommunityIndexRepublishInputV1Schema,
     HAPPIER_COMMUNITY_SOURCE_ID, communityIndexListingUrlV1,
     type CommunityIndexPublishInputV1,
 } from '@happier-dev/protocol/registries';
@@ -38,6 +42,7 @@ import {
 import { readCrewReferencedDocuments } from '@/components/settings/crews/readCrewReferencedDocuments';
 import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { standardCleanup } from '@/dev/testkit';
+import { createCommunityIndexUpdatesFixtureResponse } from '@/dev/testkit/fixtures/communityIndexUpdates';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -168,18 +173,15 @@ async function setup() {
     dispositions.push(served.dispose);
     setRuntimeFetch(async (input, init) => {
         const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        if (url === new URL(COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, catalogUrl).href && init?.method === 'POST') {
+            return createCommunityIndexUpdatesFixtureResponse(JSON.parse(String(init.body)), slug => {
+                const latest = published.filter(value => value.slug === slug).at(-1);
+                return latest ? { slug, status: 'live', kind: latest.kind, version: latest.version } : undefined;
+            });
+        }
         const publication = published.find(value => url === communityIndexListingUrlV1(
             catalogUrl, value.slug, value.version));
-        if (!publication) {
-            const versions = published.filter(value => url === communityIndexListingUrlV1(catalogUrl, value.slug));
-            const latest = versions.at(-1);
-            if (!latest) return served.fetch(input, init);
-            return Response.json({ status: 'live',
-                summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind: latest.payload.kind, itemId: latest.slug,
-                    version: latest.version, title: latest.title },
-                markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
-                versions: versions.map(value => ({ version: value.version, changelog: null, createdAt: 1 })) });
-        }
+        if (!publication) return served.fetch(input, init);
         publicRequests.push({ url, authorization: new Headers(init?.headers).get('authorization') });
         return Response.json({
             fetchedAt: 1,
@@ -683,4 +685,44 @@ it('keeps a Store Preset in the recipient’s Start as catalog across an update'
     } finally { reopened.dispose(); }
     const refreshed = readUiProfileCatalogSnapshot(await readProfileCatalogProjection(recipientScope));
     expect(refreshed.profiles).toEqual([expect.objectContaining({ id: copyId, name: updated.profile.name, artifactId: copyId })]);
+});
+
+it('publishes the next revision of an edited and reopened Theme to its original listing', async () => {
+    const { scope, publish } = await setup();
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    dispositions.push(() => account.dispose());
+    const { encryption } = await account.resolveAccountEncryption();
+    const adapter = () => {
+        const rows: Record<string, DecryptedArtifact> = {};
+        return createThemeProfileArtifactAdapter({
+            credentials: account.credentials, request: account.request, readTransport: account.readTransport,
+            serverId: account.serverId, ownerAccountId: account.accountId, encryption, artifactDataKeys: new Map(),
+            readArtifacts: () => rows,
+            applyArtifacts: artifacts => { for (const artifact of artifacts) rows[artifact.id] = artifact; },
+            isLoaded: () => false,
+            deleteArtifact: id => { delete rows[id]; },
+        });
+    };
+    const artifactId = randomUUID();
+    const parsed = parseThemeProfileDocument({ schemaVersion: 2, id: artifactId, name: 'Spring colors',
+        createdAt: '2026-12-30T12:00:00Z', updatedAt: '2026-12-30T12:00:00Z',
+        base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} }, assetAppearance: 'light' });
+    if (!parsed.ok) throw new Error('Invalid Theme document');
+    await adapter().save(parsed.document);
+    const first = await publish(artifactId);
+    expect(await recordArtifactPublishedAs(scope, artifactId, {
+        listingId: first.source.itemId, indexUrl: catalogUrl,
+    })).toBe(true);
+
+    const editor = adapter();
+    const opened = await editor.get(artifactId);
+    if (!opened) throw new Error('Published Theme did not reopen');
+    const changed = mergeThemeProfileDocumentEdit(opened.document, { name: 'Summer colors' });
+    await editor.save(changed, { headerVersion: opened.headerVersion, bodyVersion: opened.revision });
+    expect((await adapter().get(artifactId))?.document.profile.name).toBe('Summer colors');
+
+    const next = await publish(artifactId);
+    expect(next.source.itemId).toBe(first.source.itemId);
+    expect(next.source.version).not.toBe(first.source.version);
+    expect(next.publicPayload).toMatchObject({ kind: 'theme', themes: [{ document: { profile: { name: 'Summer colors' } } }] });
 });

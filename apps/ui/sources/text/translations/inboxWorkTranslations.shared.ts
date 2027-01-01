@@ -1,6 +1,18 @@
 
 
 export const en = {
+    suggestion: {
+        blockedSince: ({ date }: { date: string }) => `Blocked since ${date}`,
+        blockedSinceWithReason: ({ date, reason }: { date: string; reason: string }) => `Blocked since ${date} · ${reason}`,
+        completedSince: ({ date }: { date: string }) => `Completed on ${date}`,
+        blockedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `Help unblock “${itemTitle}” from “${sessionTitle}”.`,
+        completedPrompt: ({ itemTitle, sessionTitle }: { itemTitle: string; sessionTitle: string }) => `Review the outcome of “${itemTitle}” from “${sessionTitle}” and suggest next steps.`,
+        reasons: {
+            usageLimited: 'Usage limit reached',
+            budgetLimited: 'Budget exhausted',
+            interrupted: 'Interrupted',
+        },
+    },
     pageDescription: 'What needs you, what changed and who mentioned you.',
     needsYouSummary: ({ approvals, decisions, blocked, alerts, failedActions, actions }: { approvals: number; decisions: number; blocked: number; alerts: number; failedActions: number; actions: number }) => {
         const parts = [

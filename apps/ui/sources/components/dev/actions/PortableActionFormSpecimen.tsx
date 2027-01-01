@@ -13,8 +13,9 @@ import { ItemList } from '@/components/ui/lists/ItemList';
  * A released portable Account Action as its author declares it: a required note and an optional switch,
  * with NO authored input hints. The form's fields come from the same Protocol completion the Account reader
  * and the daemon project (`normalizePluginActionInputHintsV2`; with no authored hints the overlay adds nothing), drawn by the one
- * shared form owner. `?variant=note` (default; Post succeeds and the form closes) or `failed` (Post settles
- * with the typed refusal an Account activation failure returns). Composition only: nothing is sent anywhere.
+ * shared form owner. `?variant=note` (default; Post succeeds and the form closes), `failed` (Post settles
+ * with the typed refusal an Account activation failure returns) or `use-this-device` (the shared account was set up
+ * for another device of this person). Composition only: nothing is sent anywhere.
  */
 const DECLARATION = {
   title: 'Post a standup note',
@@ -47,6 +48,13 @@ const FAILED_OUTCOME = {
   effectAttempted: false,
 } as const;
 
+const OTHER_DEVICE_OUTCOME = {
+  ok: false,
+  code: 'plain_broker_signer_on_another_device',
+  details: { recoveryAction: 'use_this_device', homeId: 'specimen', accountId: 'maya' },
+  effectAttempted: false,
+} as const;
+
 function openForm(variant: string): void {
   const completed = normalizePluginActionInputHintsV2(
     undefined,
@@ -61,7 +69,7 @@ function openForm(variant: string): void {
     },
     submit: async () => {
       await new Promise((resolve) => setTimeout(resolve, 600));
-      return variant === 'failed' ? FAILED_OUTCOME : { ok: true };
+      return variant === 'failed' ? FAILED_OUTCOME : variant === 'use-this-device' ? OTHER_DEVICE_OUTCOME : { ok: true };
     },
   });
   presentActionInputForm({ form, actionId: 'qa.standup/post-note' });

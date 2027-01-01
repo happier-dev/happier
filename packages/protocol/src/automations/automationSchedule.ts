@@ -1,6 +1,16 @@
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
 import type { AutomationRunCause } from './automationRunCause.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+
+export const AUTOMATION_OVERLAP_POLICIES_V1 = [
+  'skip_duplicate',
+  'keep_latest',
+  'queue_all',
+  'allow_concurrent',
+] as const;
+export const AutomationOverlapPolicyV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_OVERLAP_POLICIES_V1));
+export type AutomationOverlapPolicyV1 = z.infer<typeof AutomationOverlapPolicyV1Schema>;
 
 export const AutomationOnceScheduleSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('once'),
@@ -108,16 +118,16 @@ export const AutomationSchedulePreviewRequestSchema = lazyZodSchema(() => z.stri
 }));
 const automationSchedulePreviewReady = lazyZodSchema(() => z.strictObject({ status: z.literal('ready'), nextRunAt: z.number() }));
 const automationSchedulePreviewInvalid = lazyZodSchema(() => z.strictObject({ status: z.literal('invalid_schedule') }));
-export const AutomationSchedulePreviewResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const AutomationSchedulePreviewResultSchema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   automationSchedulePreviewReady, automationSchedulePreviewInvalid,
-]));
+])));
 export type AutomationSchedulePreviewResult = z.infer<typeof AutomationSchedulePreviewResultSchema>;
 
 export const AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2 = 'schedulePreviewV2';
 /** The opted-in result can also read a Home that only knows about the first occurrence. */
-export const AutomationSchedulePreviewResultV2Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+export const AutomationSchedulePreviewResultV2Schema = createAnswerReadSchema(lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ ...automationSchedulePreviewReady.shape, nextRunAts: z.optional(z.array(z.number())) }), automationSchedulePreviewInvalid,
-]));
+])));
 export type AutomationSchedulePreviewResultV2 = z.infer<typeof AutomationSchedulePreviewResultV2Schema>;
 
 export const AUTOMATION_PREFERRED_SLOT_PATH_V1 = '/v3/automations/schedule/preferred-slot';

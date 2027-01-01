@@ -14,7 +14,9 @@ import { useSessionMachineAway } from '@/components/sessions/model/useSessionMac
  * request readers. `prompts` is null while there is nothing to decide. `unanswered` leaves out what the Home already
  * keeps an answer for: such a request still shows its card with that answer, and asks nothing.
  */
-export function useSessionPendingPrompts(address: SessionAddress, runId?: string) {
+export function useSessionPendingPrompts(address: SessionAddress, runId?: string,
+    options?: Readonly<{ includeDeferredQuestions?: boolean }>) {
+    const includeDeferredQuestions = options?.includeDeferredQuestions;
     const session = useSession(address.sessionId, address.serverId);
     const { machineAway } = useSessionMachineAway(address.sessionId, address.serverId);
     const { serverId, sessionId } = address;
@@ -35,9 +37,9 @@ export function useSessionPendingPrompts(address: SessionAddress, runId?: string
                 permissionRequests: runRequests.filter(request => request.kind === 'permission'),
                 userActionRequests: runRequests.filter(request => request.kind === 'user_action'),
             }
-            : listPendingRequestListsFromSession(asking, undefined, () => slice);
+            : listPendingRequestListsFromSession(asking, undefined, () => slice, { includeDeferredQuestions });
         return permissions.length + userActions.length > 0 ? { permissions, userActions } : null;
-    }, [machineAway, runId, session, slice]);
+    }, [includeDeferredQuestions, machineAway, runId, session, slice]);
     const requests = React.useMemo(() => prompts ? [...prompts.permissions, ...prompts.userActions] : [], [prompts]);
     const answeredIds = useSessionWaitingAnswerIds(address.sessionId, requests);
     const unanswered = React.useMemo(() => {

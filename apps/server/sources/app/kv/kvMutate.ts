@@ -160,7 +160,8 @@ export async function acquireUserKvRowLockInTx(tx: Tx, input: Readonly<{ account
 
 /**
  * The single UserKVStore CAS primitive. Domain owners may supply validation
- * and publish their own content-free AccountChange after this succeeds, but
+ * that may return an admitted replacement value in base64. They may publish
+ * their own content-free AccountChange after this succeeds, but
  * no owner gets a second row/version/tombstone implementation.
  */
 export async function applyUserKvMutationsInTx(
@@ -170,7 +171,7 @@ export async function applyUserKvMutationsInTx(
     validate?: (
         mutation: KVMutation,
         existing: UserKvStoreRow,
-    ) => Promise<void> | void,
+    ) => Promise<string | void> | string | void,
     relatedWrites: readonly UserKvRelatedWrite[] = [],
 ): Promise<UserKvMutationApplication> {
     const provider = getDbProviderFromEnv(process.env, "postgres");
@@ -179,6 +180,7 @@ export async function applyUserKvMutationsInTx(
     }
     const errors: NonNullable<KVMutateResult["errors"]> = [];
     const uniqueMutationKeys = [...new Set(mutations.map(mutation => mutation.key))];
+    let admittedMutations: UserKvMutation[] | undefined;
     if (validate) {
         const existingByKey = new Map<string, NonNullable<UserKvStoreRow>>();
         // Admit the requested rows together; CAS below still arbitrates every write.
@@ -194,9 +196,12 @@ export async function applyUserKvMutationsInTx(
             for (const row of rows) existingByKey.set(row.key, row);
         }
 
-        for (const mutation of mutations) {
+        for (const [index, mutation] of mutations.entries()) {
             const existing = existingByKey.get(mutation.key) ?? null;
-            await validate(mutation, existing);
+            const value = await validate(mutation, existing);
+            if (typeof value === "string") {
+                (admittedMutations ??= mutations.slice())[index] = { ...mutation, value };
+            }
 
             const currentVersion = existing?.version ?? -1;
             if (currentVersion !== mutation.version) {
@@ -270,7 +275,7 @@ export async function applyUserKvMutationsInTx(
     const changes: Array<{ key: string; value: string | null; version: number }> = [];
     // Acquire write locks in one stable key order, preserving request order in
     // the result below. Independent Accounts/keys remain independent writers.
-    const writeOrder = mutations.map((mutation, index) => ({ key: mutation.key, accountId: ctx.uid, mutation, index }))
+    const writeOrder = (admittedMutations ?? mutations).map((mutation, index) => ({ key: mutation.key, accountId: ctx.uid, mutation, index }))
         .sort(compareUserKvWriteOrder);
     const relatedWriteOrder = [...relatedWrites].sort(compareUserKvWriteOrder);
     let nextRelated = 0;
@@ -492,6 +497,7 @@ type KVMutationStoredContentPolicy =
     | Readonly<{
         kind: "regular";
         admission: KVMutationStoredContentAdmission;
+        usage?: "task_plan";
     }>
     | Readonly<{
         kind: "account-json-kv-mode-transition";
@@ -558,6 +564,17 @@ export async function kvMutateInTx(
         },
         relatedWrites,
     );
+}
+
+export async function kvMutateTaskPlanInTx(
+    tx: Tx,
+    ctx: { uid: string },
+    mutations: KVMutation[],
+    relatedWrites: readonly UserKvRelatedWrite[],
+): Promise<KVMutateResult> {
+    return await kvMutateWithStoredContentPolicyInTx(tx, ctx, mutations, {
+        kind: "regular", admission: { supportsCurrentProtocol: true }, usage: "task_plan",
+    }, relatedWrites);
 }
 
 /**
@@ -664,14 +681,15 @@ async function kvMutateWithStoredContentPolicyInTx(
                         replacingLegacyAccountCipherWithV2 = usesAccountScopedV2Writes(fence.account);
                     }
                 }
-                assertAccountJsonKvMutationStoredContent({
+                return assertAccountJsonKvMutationStoredContent({
                     key: mutation.key,
                     persistedValue: existing?.value ?? null,
                     nextValue,
                     accountMode,
                     ...storedContentPolicy.admission,
                     replacingLegacyAccountCipherWithV2,
-                }, classified?.classification ?? null);
+                    usage: storedContentPolicy.usage,
+                }, classified);
             }
             } : undefined,
             relatedWrites,

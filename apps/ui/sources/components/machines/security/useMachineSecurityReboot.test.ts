@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import sodium from 'libsodium-wrappers';
 import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { MachineRebootResultV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -98,14 +98,13 @@ afterEach(async () => {
 
 /** Original Machine Action HTTP boundary, including the caller's persistent installation pin. */
 async function serveReboot(reply: () => MachineRebootResultV1 | ActionExecuteFailure | Promise<MachineRebootResultV1>) {
-  await sodium.ready;
   const actionPath = '/v1/actions/machines.reboot';
   const requests: Array<{ requestId: string; input: unknown }> = [];
-  const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(31));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(31));
   const row = {
     ...createPlainMachineRowFixture({ id: machineId, accountId }),
     installationId,
-    installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+    installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
   };
   homes.answer(serverId, 'POST /v1/machines/read-batch', {
     select: async body => ({ body: await createMachineReadBatchResponseFixture(body, () => row).json() }),

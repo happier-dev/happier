@@ -33,6 +33,7 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
     startTask(tool: 'bash' | 'monitor', options: TaskOptions): string;
     holdTaskList(until: Promise<void>): void;
     readRunningTasks(): string[];
+    readPermissionProfile(): string | undefined;
     taskRequests: readonly { method: string; taskId?: string }[];
   };
 }) => Promise<void>) => withTempDir('happier-engine-muse-', async cwd => {
@@ -48,6 +49,7 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
   let stops = 0;
   let calls = 0;
   let refusal: string | null = null;
+  let permissionProfile: string | undefined;
   let answerLost = false;
   let live: { socket: Socket; sessionId: string; turnId: string } | null = null;
   const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
@@ -77,6 +79,7 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
         defaultReasoningEffort: DEFAULT_EFFORT, variants: ['low', 'medium', 'high', 'max'] })) } });
       else if (method === 'session/start' && refusal !== null) write(socket, { id, error: { code: -32030, message: refusal, data: { kind: 'commandRejected', commandId, retryable: false } } });
       else if (method === 'session/start') {
+        permissionProfile = params.permissionProfile;
         const started = `native-${conversations.size + 1}`;
         conversations.set(started, { model: params.modelId ?? DEFAULT_MODEL, effort: DEFAULT_EFFORT });
         write(socket, { method: 'session/started', params: { session: describe(started) } });
@@ -96,7 +99,10 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
       }
       else if (method === 'session/setModel') { conversations.get(sessionId)!.model = params.model.modelId; accept(); }
       else if (method === 'session/setReasoningEffort') { conversations.get(sessionId)!.effort = params.reasoningEffort; accept(); }
-      else if (method === 'session/setPermissionProfile') accept({ applyOutcome: 'completed', permissionState: { profileId: params.profileId } });
+      else if (method === 'session/setPermissionProfile') {
+        permissionProfile = params.profileId;
+        accept({ applyOutcome: 'completed', permissionState: { profileId: permissionProfile } });
+      }
       else if (method === 'session/setApprovalMode') accept({ applyOutcome: 'completed', effectiveMode: { mode: params.mode } });
       else if (method === 'turn/start') {
         const { model, effort } = conversations.get(sessionId)!;
@@ -157,7 +163,7 @@ export const withMuseEngine = (run: (engine: SimulatedEngine & {
       grantableTool: { name: 'network', input: { command: 'curl https://example.test' } },
       services: { exec, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } }, vendor: {
         prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
-        taskRequests,
+        taskRequests, readPermissionProfile: () => permissionProfile,
         holdTaskList(until) { taskListHold = until; },
         readRunningTasks: () => [...tasks.keys()],
         startTask(tool, options) {

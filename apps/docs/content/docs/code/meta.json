@@ -8,6 +8,7 @@
     "reviews",
     "review-comments",
     "pull-requests",
-    "prs-and-issues"
+    "prs-and-issues",
+    "tasks"
   ]
 }

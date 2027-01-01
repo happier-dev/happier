@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type ViewStyle } from 'react-native';
-import type { HappierLiveStreamInputGesture, HappierLiveStreamInputControlKind, HappierLiveStreamOrientation, HappierLiveStreamRect } from './inputGesture.js';
+import type { HappierLiveStreamInputGesture, HappierLiveStreamInputSupports, HappierLiveStreamOrientation, HappierLiveStreamRect } from './inputGesture.js';
 import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierLiveStreamInputMode, HappierLiveStreamViewTransform } from './inputGesture.js';
 import { createLiveStreamGestureMapper } from './gestureMapping.js';
@@ -105,8 +105,8 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     onViewTransformChange?: (transform: HappierLiveStreamViewTransform) => void;
     renderCursor?: (position: InputPoint) => React.ReactNode;
     renderDragTrail?: (points: readonly InputPoint[]) => React.ReactNode;
-    /** Which gesture kinds the source supports. */
-    supports: (kind: HappierLiveStreamInputControlKind) => boolean;
+    /** Which gestures the source accepts, including specific tap buttons. */
+    supports: HappierLiveStreamInputSupports;
     viewport?: Readonly<{ width: number; height: number }>;
     content?: HappierLiveStreamRect;
     orientation?: HappierLiveStreamOrientation;
@@ -142,6 +142,9 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     const orientation = props.orientation ?? 'portrait';
     const inputAccepted = props.inputAccepted;
     const supports = props.supports;
+    const supportsPointer = supports('pointer');
+    const capturesMouse = supportsPointer || (supports('drag') && !supports('swipe'));
+    const supportsRightTap = supports('tap', 'right');
     const onGesture = props.onGesture;
     const gestureCallback = React.useRef(onGesture);
     gestureCallback.current = onGesture;
@@ -217,8 +220,9 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
                 if (previous) {
                     clearTimeout(previous.timer);
                     pendingTap.current = null;
-                    const separation = Math.hypot((previous.action.point.x - action.point.x) * viewport.width,
-                        (previous.action.point.y - action.point.y) * viewport.height);
+                    const { width, height } = latestContext.current.viewport;
+                    const separation = Math.hypot((previous.action.point.x - action.point.x) * width,
+                        (previous.action.point.y - action.point.y) * height);
                     if (separation <= HAPPIER_GESTURE_TIMING.slopPx) { emit({ ...action, clickCount: 2 }); continue; }
                     emit(previous.action);
                 }
@@ -228,7 +232,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
                 }, HAPPIER_GESTURE_TIMING.doubleTapMs) };
             } else { emit(action); }
         }
-    }, [emit, flushMove, props.localZoom, props.mode, publishVisuals, queueMove, viewport]);
+    }, [emit, flushMove, props.localZoom, props.mode, queueMove]);
     const restScale = props.restTransform?.scale ?? 1;
     const restX = props.restTransform?.x ?? 0;
     const restY = props.restTransform?.y ?? 0;
@@ -239,7 +243,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
     React.useEffect(() => { publishVisuals(mapperRef.current!.resetZoom()); }, [props.zoomReset, publishVisuals]);
     const handleInput = React.useCallback((phase: 'start' | 'move' | 'end' | 'cancel', event: GestureResponderEvent) => {
         if (!inputAccepted) return;
-        dispatchMapped(mapperRef.current!.map({ phase, point: readEventPoint(event), at: readTimestampMs(event),
+        dispatchMapped(mapperRef.current!.map({ phase, point: readEventPoint(event), at: readTimestampMs(event), mouse: false,
             touches: readMultiTouch(event) }, latestContext.current));
     }, [dispatchMapped, inputAccepted]);
     const handleGrant = React.useCallback(() => {
@@ -259,7 +263,7 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         const cancelled = mapperRef.current!.map({ phase: 'cancel', point: { x: 0, y: 0 }, at: Date.now() }, latestContext.current);
         // Releasing an already-held browser button is cleanup even when input admission was withdrawn.
         for (const action of cancelled.actions) gestureCallback.current({ eventId: `cancel:${++sequence.current}`, action });
-    }, [inputAccepted, props.mode]);
+    }, [inputAccepted, props.mode, capturesMouse, supportsPointer]);
 
     const handleKeyDown = React.useCallback((event: KeyboardEventLike) => {
         if (!focusedRef.current || !inputAccepted) return;
@@ -347,26 +351,90 @@ export function HappierLiveStreamInputLayer(props: Readonly<{
         return () => target.removeEventListener?.('wheel', listener);
     }, [handleWheel]);
 
+    const supportsHover = supports('move');
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;
-        if (!inputAccepted || !supports('move') || !target?.addEventListener || !target.removeEventListener || !target.getBoundingClientRect) return;
-        const listener = (event: Event) => {
-            const pointer = event as PointerEvent;
-            if ((pointer.pointerType !== 'mouse' && pointer.pointerType !== 'pen') || pointer.buttons !== 0) return;
+        if (!inputAccepted || (!supportsHover && !capturesMouse && !supportsRightTap)
+            || !target?.addEventListener || !target.removeEventListener || !target.getBoundingClientRect) return;
+        const relativePoint = (event: MouseEvent) => {
             const rect = target.getBoundingClientRect!();
-            const result = mapperRef.current!.hover({ x: pointer.clientX - rect.left, y: pointer.clientY - rect.top }, latestContext.current);
-            pendingVisuals.current = result;
+            return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+        };
+        const positionMouse = (phase: 'start' | 'move' | 'end' | 'cancel', event: PointerEvent) => {
+            dispatchMapped(mapperRef.current!.map({
+                phase, point: relativePoint(event), at: event.timeStamp, mouse: true,
+            }, latestContext.current));
+        };
+        const move = (event: Event) => {
+            const pointer = event as PointerEvent;
+            if (capturesMouse && pointer.pointerType === 'mouse' && (pointer.buttons & 1)) {
+                positionMouse('move', pointer);
+                return;
+            }
+            if (!supportsHover || (pointer.pointerType !== 'mouse' && pointer.pointerType !== 'pen') || pointer.buttons !== 0) return;
             const current = latestContext.current;
+            const result = mapperRef.current!.hover(relativePoint(pointer), current);
+            pendingVisuals.current = result;
             queueMove({ kind: 'move', point: result.point, viewport: current.viewport, content: current.content, orientation: current.orientation });
         };
-        target.addEventListener('pointermove', listener);
+        const isControlClick = (event: MouseEvent) => event.ctrlKey && resolveHappierPointerPlatform(Platform.OS) === 'macos';
+        const press = (event: Event) => {
+            const pointer = event as PointerEvent;
+            if (pointer.pointerType !== 'mouse' || pointer.button !== 0) return;
+            // Prevent native drag and keep compatibility mouse events out of the touch responder.
+            pointer.preventDefault();
+            if (isControlClick(pointer)) return; // The contextmenu event owns this click.
+            target.focus();
+            target.setPointerCapture?.(pointer.pointerId);
+            positionMouse('start', pointer);
+        };
+        const release = (event: Event) => {
+            const pointer = event as PointerEvent;
+            if (pointer.pointerType === 'mouse' && pointer.button === 0) positionMouse('end', pointer);
+        };
+        const cancel = (event: Event) => {
+            const pointer = event as PointerEvent;
+            if (pointer.pointerType === 'mouse') positionMouse('cancel', pointer);
+        };
+        const contextMenu = (event: Event) => {
+            const mouse = event as MouseEvent & { pointerType?: string };
+            if (mouse.pointerType === 'touch' || mouse.pointerType === 'pen') return;
+            const controlClick = isControlClick(mouse);
+            if (mouse.button !== 2 && !(mouse.button === 0 && controlClick)) return;
+            const current = latestContext.current;
+            event.preventDefault();
+            target.focus();
+            const point = relativePoint(mouse);
+            if (controlClick) {
+                // Firefox can send a compatibility mousedown for this gesture without pointerdown.
+                dispatchMapped(mapperRef.current!.map({ phase: 'cancel', point, at: mouse.timeStamp, mouse: false }, current));
+            }
+            const result = mapperRef.current!.hover(point, current);
+            const { viewport, content, orientation } = current;
+            dispatchMapped({ ...result, actions: [{ kind: 'tap', button: 'right', point: result.point, viewport, content, orientation }] });
+        };
+        target.addEventListener('pointermove', move);
+        if (capturesMouse) {
+            target.addEventListener('pointerdown', press);
+            target.addEventListener('pointerup', release);
+            target.addEventListener('pointercancel', cancel);
+            target.addEventListener('lostpointercapture', cancel);
+        }
+        if (supportsRightTap) target.addEventListener('contextmenu', contextMenu);
         return () => {
-            target.removeEventListener?.('pointermove', listener);
+            target.removeEventListener?.('pointermove', move);
+            if (capturesMouse) {
+                target.removeEventListener?.('pointerdown', press);
+                target.removeEventListener?.('pointerup', release);
+                target.removeEventListener?.('pointercancel', cancel);
+                target.removeEventListener?.('lostpointercapture', cancel);
+            }
+            if (supportsRightTap) target.removeEventListener?.('contextmenu', contextMenu);
             if (pendingFrame.current !== null) cancelAnimationFrame(pendingFrame.current);
             pendingFrame.current = null;
             pendingMove.current = null;
         };
-    }, [inputAccepted, queueMove, supports]);
+    }, [dispatchMapped, inputAccepted, queueMove, supportsHover, capturesMouse, supportsRightTap]);
 
     React.useEffect(() => {
         const target = captureRef.current as (View & Partial<Element>) | null;

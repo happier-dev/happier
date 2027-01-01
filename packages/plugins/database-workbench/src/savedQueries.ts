@@ -195,6 +195,11 @@ async function appendEvent(
     return { ...revision, status: kind, statusEvent: event };
 }
 
+export async function readSavedDatabaseQueryConnectionRef(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
+    const { revision: { value } } = await readRevisionForRequester(ref, context);
+    return value.connectionRef;
+}
+
 export async function resolveSavedDatabaseQueryStatementForRequester(input: DatabaseStatementReadSavedQueryInputV1, context: AccountDataContext) {
     const { range } = input;
     if (range && (range.from >= range.to || !Number.isFinite(new Date(range.to).getTime()))) {
@@ -204,12 +209,27 @@ export async function resolveSavedDatabaseQueryStatementForRequester(input: Data
     return { ...bindSavedDatabaseQueryParametersV1(input, value), status };
 }
 
-const queryAction = {
+export const queryAction = {
     hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
     execution: { target: 'daemon' },
     scopes: ['global'],
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
 } as const;
+
+export function readSavedDatabaseQueryAccessRefusal(error: unknown) {
+    if (!isPluginError(error)) return undefined;
+    switch (error.code) {
+        case 'collection_unavailable':
+        case 'database_saved_query_revision_unavailable':
+        case 'database_target_unavailable':
+        case 'database_shared_login_password_missing':
+        case 'saved_secret_forbidden':
+        case 'saved_secret_unavailable':
+            return { kind: 'view-only', refusal: error.code } as const;
+        default:
+            return undefined;
+    }
+}
 
 const chartRevisionReadInput = defineProtocolObject({ preferLatestVerifiedFor: SavedDatabaseQueryRefV1Schema }, closed);
 const editRevisionReadInput = defineProtocolObject({ preferLatestForEditing: SavedDatabaseQueryRefV1Schema }, closed);

@@ -8,6 +8,7 @@ import {
   Badge,
   Button,
   Collection,
+  ContentInset,
   DataTable,
   Icon,
   Item,
@@ -280,6 +281,7 @@ function CloseToPageOne(props: GrowthWithReport) {
       preferredListRatio={1}
       useRowActions={useRowActions}
       header={filterHeader(filter)}
+      headerInset
       search={{
         label: searchLabel,
         placeholder: searchLabel,
@@ -287,7 +289,7 @@ function CloseToPageOne(props: GrowthWithReport) {
         onValueChange: props.onSearchChange,
         conditions: filter,
       }}
-      empty={<Text tone="secondary" value={text('plugins.seo.ui.noQueryMatchesTheseFilters', 'No query matches these filters.')} />}
+      empty={<ContentInset><Text tone="secondary" value={text('plugins.seo.ui.noQueryMatchesTheseFilters', 'No query matches these filters.')} /></ContentInset>}
     />
   );
 }
@@ -360,7 +362,9 @@ function Opportunities(props: GrowthWithReport) {
             title={text('plugins.seo.ui.seenButRarelyClicked', 'Seen but rarely clicked')}
             onOpen={props.onOpenPage}
             rows={view.lowCtr}
-            description={text('plugins.seo.ui.manyImpressionsCtrWellUnder', 'Many impressions, CTR well under your {siteCtr}. The title and snippet are the fix.', { siteCtr: view.siteCtr })}
+            description={view.siteCtr === null
+              ? text('plugins.seo.ui.manyImpressionsFewClicks', 'Many impressions, few clicks. The title and snippet are the fix.')
+              : text('plugins.seo.ui.manyImpressionsCtrWellUnder', 'Many impressions, CTR well under your {siteCtr}. The title and snippet are the fix.', { siteCtr: view.siteCtr })}
           />
         </Stack>
         {view.notFoundTotal > 0 ? (
@@ -441,7 +445,10 @@ function Playbooks(props: SeoPlaybooksProps) {
       description: (item) => item.description,
       byline: (item) => (
         <Row gap="small" align="center">
-          <Text variant="code" tone="muted" value={item.itemId} />
+          {/* The address gives way, so the source beside it never runs under the row's button. */}
+          <Stack style={{ flexShrink: 1, minWidth: 0 }}>
+            <Text variant="code" tone="muted" numberOfLines={1} value={item.itemId} />
+          </Stack>
           <Text variant="meta" tone="secondary" value={item.sourceTitle} />
           {item.skillId ? (
             <Row gap="xsmall" align="center">
@@ -539,6 +546,7 @@ function Playbooks(props: SeoPlaybooksProps) {
           onValueChange: props.onSearchChange,
           width: 'fill',
         }}
+        headerInset
         header={(slots) => (
           <Stack gap="small">
             <Row gap="small" align="center">
@@ -572,14 +580,16 @@ function Playbooks(props: SeoPlaybooksProps) {
           </Stack>
         )}
         empty={props.feedback ? null :
-          <Text
-            tone="secondary"
-            value={
-              props.search
-                ? text('plugins.seo.ui.noPlaybooksMatch', 'No playbooks match.')
-                : text('plugins.seo.ui.noRegistryListsPlaybooksYet', 'No registry lists playbooks yet.')
-            }
-          />
+          <ContentInset>
+            <Text
+              tone="secondary"
+              value={
+                props.search
+                  ? text('plugins.seo.ui.noPlaybooksMatch', 'No playbooks match.')
+                  : text('plugins.seo.ui.noRegistryListsPlaybooksYet', 'No registry lists playbooks yet.')
+              }
+            />
+          </ContentInset>
         }
       />
     </Stack>

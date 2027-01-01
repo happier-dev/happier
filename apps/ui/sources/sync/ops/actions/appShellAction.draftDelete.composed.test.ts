@@ -1,7 +1,8 @@
 import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios, { type AxiosAdapter } from 'axios';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -80,7 +81,7 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     const credentials = { token: terminalToken, encryption: mode === 'e2ee'
         ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null, credentialProvenance: 'stored_session' as const };
     const machine = createPlainMachineRowFixture({ id: 'fix73-machine', accountId,
-        machine: createMachineFixture({ id: 'fix73-machine', installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
+        machine: createMachineFixture({ id: 'fix73-machine', installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
     // A genuine legacy E2EE Machine has no per-Machine key envelope. Its owning
     // Account's recovery-secret codec reads both stored content and RPC frames.
     const machineKey = mode === 'plain' ? machine.dataEncryptionKey : null;
@@ -287,6 +288,7 @@ describe('CLI approved draft delete through the executing app', () => {
     it.each(['plain', 'e2ee'] as const)('deletes a cold %s draft and persists a successful approval receipt', async mode => {
         const { cli, credentials, serverId, accountId, address } = await setup(mode);
         expect(getSessionDraftSnapshot({ serverId, accountId }, address)).toBeNull();
+        onTestFinished(await loadVitestPackageForNodeRequire('@happier-dev/protocol/actions/actionSpecs'));
         const command = listCompiledActionCliCommands().find(command => command.actionId === 'session.draft.delete')!;
         const output = captureConsoleJsonOutput();
         let artifactId: string;

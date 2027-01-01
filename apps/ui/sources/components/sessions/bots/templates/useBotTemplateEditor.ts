@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
-import { readBotTemplateRole } from './openBotTemplate';
+import { readBotTemplateRole } from './botTemplateDraftActions';
 import { readBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';

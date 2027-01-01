@@ -16,8 +16,6 @@ export {
   IrohRunnerBrokerReadinessHandshakeV1Schema,
   RunnerBrokerReadinessFactsV1Schema,
   RunnerBrokerReadinessRequestV1Schema,
-  signRunnerBrokerReadinessRequestV1,
-  verifyRunnerBrokerReadinessRequestV1,
 } from '../../ephemeralRunner/brokerReadinessRequestV1.js';
 export type {
   IrohRunnerBrokerReadinessHandshakeV1,

@@ -5,12 +5,11 @@ import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machine
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginDeclarativeProjectedModelV1, PluginDeclarativeProjectedNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeProjectedModelV1';
 
-import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginUiProjection, readCurrentAppShellPluginUiExecutionOriginCandidates,
-    subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useAppShellMachineProjectionPublication } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ensureAddressedPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { ScopedPluginUiOriginPublicationContext } from '@/components/plugins/projection/useScopedPluginUiProjection';
+import { ScopedPluginUiOriginPublicationContext, usePluginUiExecutionOriginFacts } from '@/components/plugins/projection/useScopedPluginUiProjection';
 import { usePluginMachineExecutionOriginSelection } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { createPluginUiProjectedActionResolver, type PluginUiPhysicalSurfacePlacementProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
@@ -207,6 +206,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     /** Only a rendered Run-on selector needs the full Machine label projection. */
     includeMachineCandidates?: boolean;
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
+    automaticPlacement?: PluginExecutionOriginContextualTarget | null;
     surfaceTarget?: PluginUiHostApiSurfaceTargetV1 | ProjectSurfaceTargetV1 | null;
     sections?: readonly string[];
 }>) {
@@ -228,19 +228,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const contextualTarget = params.contextualTarget !== undefined ? params.contextualTarget : projectTarget;
     // Uncontextual selection is plugin-scoped, like the shell's Administration
     // reporter. An accepted contextual target uses that same selection owner.
-    const readCurrentCandidates = React.useCallback(() => addressed
-        ? addressed.publication.readExecutionOriginCandidates(params.pluginId) ?? EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES
-        : readCurrentAppShellPluginUiExecutionOriginCandidates(params.pluginId), [addressed, params.pluginId]);
-    const readPresentedCandidates = React.useCallback(() => active ? readCurrentCandidates()
-        : EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, [active, readCurrentCandidates]);
-    const subscribeCandidates = React.useCallback((listener: () => void) => {
-        if (!active) return () => {};
-        if (!addressed) return subscribeCommittedAppShellPluginUiExecutionOriginCandidates(params.pluginId, listener);
-        const release = addressed.publication.acquireExecutionOriginDemand(params.pluginId);
-        const unsubscribe = addressed.publication.subscribe(listener);
-        return () => { unsubscribe(); release(); };
-    }, [active, addressed, params.pluginId]);
-    const supplied = React.useSyncExternalStore(subscribeCandidates, readPresentedCandidates, readPresentedCandidates);
+    const { supplied, readCurrentCandidates } = usePluginUiExecutionOriginFacts(params.pluginId, active, addressed ?? undefined);
     const readSourceCandidates = React.useCallback(() => readCurrentCandidates().sourceCandidates, [readCurrentCandidates]);
     const readMachineRejections = React.useCallback(() => readCurrentCandidates().machineRejections, [readCurrentCandidates]);
     const readDeclaredDefaultOrigins = React.useCallback(() => readCurrentCandidates().declaredDefaultOrigins, [readCurrentCandidates]);
@@ -248,7 +236,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         pluginId: params.pluginId, enabled: active, accountLifetime: addressed?.accountLifetime,
         includeMachineCandidates: params.includeMachineCandidates,
         ...supplied, readSourceCandidates, readMachineRejections, readDeclaredDefaultOrigins,
-        contextualTarget,
+        contextualTarget, automaticPlacement: params.automaticPlacement,
     });
     const holdsContextualInstallation = contextualTarget?.installationId === undefined || !!selection.projectionTarget;
     const selectedSupplyFromSelection = React.useMemo(() => selection.selectedOrigin
@@ -256,7 +244,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, selection.selectedOrigin!)) ?? null
         : null, [params.entry, selection.selectedOrigin]);
     const choiceKey = JSON.stringify([params.pluginId, selection.storedTarget ?? null,
-        contextualTarget === undefined ? 'automatic' : contextualTarget]);
+        contextualTarget === undefined ? params.automaticPlacement : contextualTarget,
+        params.automaticPlacement === null]);
     const lastSelectedSupply = React.useRef<Readonly<{
         accountLifetime: typeof accountLifetime;
         entryId: string;
@@ -275,7 +264,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const previousOriginRefusal = offlineCandidate?.validation.kind === 'rejected' ? offlineCandidate.validation.reason : undefined;
     const hasPreviousPresentation = params.enabled && accountLifetime?.isCurrent() === true
         && previous?.accountLifetime === accountLifetime && previous.entryId === params.entry?.id;
-    const exactInstallation = contextualTarget?.installationId;
+    const exactInstallation = (contextualTarget ?? params.automaticPlacement)?.installationId;
     const hasSamePresentation = hasPreviousPresentation && previous.choiceKey === choiceKey;
     const hasSameExactPresentation = exactInstallation !== undefined && hasSamePresentation;
     const matchesPreviousSupply = (supply: NonNullable<typeof selectedSupplyFromSelection>) => (
@@ -295,7 +284,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         || arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, previous.supply.executionOrigin));
     const previousOriginTemporarilyUnavailable = previousOriginRefusal === 'source_not_ready'
         || isMachinePresentationTransportWithdrawal(previousOriginRefusal);
-    const canRetainSupply = hasPreviousPresentation && holdsContextualInstallation
+    const canRetainSupply = (params.automaticPlacement === undefined ? hasPreviousPresentation : hasSamePresentation)
+        && holdsContextualInstallation
         && confirmsPreviousOrigin && previousOriginTemporarilyUnavailable;
     // The offline census can outlast the runtime supply for this exact
     // installation. Use its scoped refusal to retain presentation only.
@@ -391,10 +381,15 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             const mounted = readObservedDaemonMergedProjectionCacheEntry({
                 machineId: selectedSupply.machineId, serverId: selectedSupply.serverId, accountLifetime,
                 sections: slicePluginSections(['familiesById.pluginUi'], params.pluginId),
+                lastGood: true,
             });
             const machine = mounted?.kind === 'ready' ? mounted.inputs.pluginUiProjection : null;
             const placement = machine?.surfacePlacementsById[params.entry.pagePlacementId ?? params.entry.id];
-            if (!machine || !placement || placement.availability.state !== 'available' || placement.pluginId !== params.pluginId
+            // The App draws the page from its own copy, so a computer whose package has no built page can still run its Actions.
+            const pageless = placement?.availability.state === 'fallback'
+                && placement.availability.reason === 'hosted_web_static_artifact_missing';
+            if (!machine || !placement || (placement.availability.state !== 'available' && !pageless)
+                || placement.pluginId !== params.pluginId
                 || placement.occurrenceId !== selectedSupply.occurrenceId
                 || !hasCurrentPluginUiProjectionOccurrence(machine, placement)) return false;
             const origin = readPluginUiProjectionEntryOrPackageExecutionOrigin(machine, placement);

@@ -17,12 +17,13 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunRequestBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
-import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
+import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import type {
   ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { acquireExecutionRunRuntimeSnapshot } from './acquireExecutionRunRuntimeSnapshot';
+import { restoreSavedTaskSettlement } from './saveAndTakeDelegatedRunTask';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
@@ -51,7 +52,7 @@ import type {
   GrantAttachedRunTeamVisibility,
 } from './dispatchExecutionRunRpcAction';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { admitDaemonExecutionRunStart, checkExecutionRunConnectedServicesGenerationCurrent } from '@/daemon/controlClient';
+import { admitDaemonExecutionRunStart, checkExecutionRunConnectedServicesGenerationCurrent, settleDaemonExecutionRunStart } from '@/daemon/controlClient';
 import type { NativeAgentSessionInteractionHostBinding, ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { RpcActionExecutorContext } from '../_actionDispatchAdapter';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -78,12 +79,8 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   readHomeServerIdentityId?: () => string | null | undefined;
   /** Authenticated runtime Account identity for strict V2 execution origins. */
   runtimeAccountId?: string;
-  /**
-   * Another Account's Session hosted on this Machine (its runtime principal is not the
-   * token's Account). Decided once by the Session's runtime principal owner; Run starts
-   * refuse it with a typed result.
-   */
-  guestSession?: boolean;
+  /** The admitted requester of a scoped Session that holds the Machine's bearer. */
+  guestSessionRequesterAccountId?: string;
   /** Accepted Session custody observation, never metadata or public request input. */
   readRequesterWorkAttributionV1?: () => Promise<import('@/daemon/lifecycle/requesterWorkAttribution').RequesterWorkAttributionV1 | null>;
   /** Session-owned Run listing dependency, injected by the runtime principal owner. */
@@ -93,6 +90,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
     startInput?: Readonly<Record<string, unknown>>) => ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>;
   reportArtifactSession?: Parameters<typeof createExecutionRunReportArtifacts>[0]['sessionActionParams'];
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
+  getSessionMetadata?: () => Pick<import('@/api/types').Metadata, 'summary' | 'name'> | null;
   /** This Session's own Account Action executor, for work already admitted to that Account's sign-in. */
   resolveOwnAccountActionExecutor?: (signal?: AbortSignal) => Promise<Pick<RpcActionExecutor, 'execute'> | null>;
   /** The daemon borrows the admitted Workflow requester for native catalog admission. */
@@ -162,10 +160,13 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   sessionInteractionHost?: NativeAgentSessionInteractionHostBinding;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
+  onDetachedRunTranscriptChanged?: DetachedExecutionRunTranscriptChanged;
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   resolveAccountSettings?: (actionId?: ActionId, demand?: Readonly<{ allowCacheFallback?: boolean | 'stored' }>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
   readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | null | undefined>;
   readProtectedRunSettings?: (context?: RpcActionExecutorContext) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
+  /** The settings a guest's Session brought for one admitted helper, when that Session has no sign-in of its own. */
+  readGuestHelperRunSettings?: (start: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').AdmittedRestrictedSessionRunStartV1, signal?: AbortSignal) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
   resolveProtectedVoicePromptPreparation?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveProtectedVoicePromptPreparation'];
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */
   resolveAccountSettingsSnapshot?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveAccountSettingsSnapshot'];
@@ -235,6 +236,7 @@ export function registerExecutionRunRpcHandlers(
     : undefined;
   const budgetRegistry = ctx.budgetRegistry ?? createExecutionBudgetRegistry();
   const host = new ExecutionRunHostBridge({
+    restoreSavedTaskSettlement: run => restoreSavedTaskSettlement(run, ctx),
     reportArtifacts: createExecutionRunReportArtifacts({ sessionActionParams: ctx.reportArtifactSession,
       runtimeAccountId: ctx.runtimeAccountId, readOwnerAccountCredentials: ctx.readPromptCredentials }),
     readMachineMetadataSnapshot: ctx.readMachineMetadataSnapshot,
@@ -245,7 +247,8 @@ export function registerExecutionRunRpcHandlers(
         serverId: ctx.serverId, serverUrl: ctx.serverUrl, machineId: ctx.machineId,
         directory: workingDirectory ?? ctx.cwd, serverFeaturesSnapshot: ctx.getServerFeaturesSnapshot?.() });
     },
-    admitStart: admitDaemonExecutionRunStart,
+    admitStart: worker => admitDaemonExecutionRunStart({}, worker),
+    settleStart: settleDaemonExecutionRunStart,
     ...(ctx.runtimeAccountId ? { runtimeAccountId: ctx.runtimeAccountId } : {}),
     parentProvider: ctx.parentProvider,
     cwd: ctx.cwd,
@@ -253,6 +256,7 @@ export function registerExecutionRunRpcHandlers(
     streamedTranscriptSession: ctx.streamedTranscriptSession,
     transcriptWriter: ctx.transcriptWriter,
     onPublicStateUpdated: ctx.onExecutionRunPublicStateUpdated,
+    onDetachedRunTranscriptChanged: ctx.onDetachedRunTranscriptChanged,
     onVoiceAgentWelcomed: ctx.onExecutionRunVoiceAgentWelcomed,
     boundedTimeoutMs: policy.boundedTimeoutMs ?? undefined,
     maxTurns: policy.maxTurns ?? undefined,

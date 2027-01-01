@@ -1,29 +1,34 @@
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { TriageTaskWriteResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../../actions/tasksProtocol.js';
 import { isPersonalTaskReferenceV1 } from '../../../internalTasks/identity.js';
-import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
+import { internalTaskRef, internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
 import { buildTriageTaskTransitionV1 } from '../../../projection/taskTransitions.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { deleteTriageTask, type OnTriageTaskDeletionHeld } from '../taskGraphActions.js';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
+
+export function refreshTriageJobAfterWrite(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: TriageDetailRefresh): Promise<void> {
+  return Promise.resolve().then(() => onApplied()).catch(() => {
+    host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
+      message: 'The task write settled, but its authoritative reread was unavailable.' });
+  });
+}
+
+export type TriageJobIssueTaskChoice = Extract<PluginActionResultById['tasks.internal.create'], { status: 'task_choices' }>['choices'][number]['task'];
 
 export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId: string, onApplied: TriageDetailRefresh) {
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
-  function refresh() {
-    void Promise.resolve().then(() => onApplied()).catch(() => {
-      host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
-        message: 'The task write settled, but its authoritative reread was unavailable.' });
-    });
-  }
-  async function create(parent: TriageJobTask, title: string, group: boolean, signal?: AbortSignal) {
+  const refresh = () => refreshTriageJobAfterWrite(host, onApplied);
+  async function create(parent: TriageJobTask, title: string, group: boolean, signal?: AbortSignal, after?: TriageJobTask, about?: TriageEntryRefV1, useTask?: TriageJobIssueTaskChoice) {
     const result = await host.executeAction('tasks.internal.create', {
-      fields: { title, parentId: parent.ref, ...(group ? { group: true as const } : {}) },
+      fields: { title, parentId: parent.ref, ...(group ? { group: true as const } : {}), ...(after === undefined ? {} : { blockedBy: [after.ref] }), ...(about === undefined ? {} : { about }) },
+      ...(useTask === undefined ? {} : { useTask }),
     }, { signal });
-    if (result.status === 'applied') refresh();
+    if (!isPluginActionApprovalRequestCreated(result) && result.status === 'applied') refresh();
     return result;
   }
   async function edit(task: TriageJobTask, fields: { title: string } | { parent: TriageEntryRefV1 } | { blockedBy: readonly TriageEntryRefV1[] }, signal?: AbortSignal) {
@@ -45,15 +50,10 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     return result;
   }
   /** Takes the yes back: the Task waits for it again, with the work that came back still there. */
-  async function takeBackAccept(task: TriageJobTask) {
+  async function takeBackAccept(task: TriageJobTask, after = onApplied) {
     const result = TriageTaskWriteResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       buildTriageTaskTransitionV1({ entryRef: task.ref, sourceInstanceId }, 'ready_for_review')));
-    if (result.kind !== 'failed') refresh();
-    return result;
-  }
-  async function remove(task: TriageJobTask, onHeld: OnTriageTaskDeletionHeld) {
-    const result = await deleteTriageTask(host, task.ref, onHeld);
-    if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
+    if (result.kind !== 'failed') void refreshTriageJobAfterWrite(host, after);
     return result;
   }
   const placePhase = model === null || accountScope == null || !isPersonalTaskReferenceV1(model.root.ref, accountScope.accountId)
@@ -70,7 +70,22 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
   return {
     placePhase,
     addPhase: model === null ? null : (title: string, signal?: AbortSignal) => create(model.root, title, true, signal),
-    addTask: (phase: TriageJobTask, title: string, signal?: AbortSignal) => create(phase, title, false, signal),
+    addTask: (phase: TriageJobTask, title: string, signal?: AbortSignal, about?: TriageEntryRefV1, useTask?: TriageJobIssueTaskChoice) =>
+      create(phase, title, false, signal, undefined, about, useTask),
+    /** A new Task in `phase` that waits for `task`. */
+    addAfter: (task: TriageJobTask, phase: TriageJobTask, title: string) => create(phase, title, false, undefined, task),
+    /** A new Task in `phase` that `task` waits for. Pressed again after only the waiting failed, it isn't made twice. */
+    addNeed: (task: TriageJobTask, phase: TriageJobTask, title: string) => {
+      let made: TriageEntryRefV1 | undefined;
+      return { made: () => made !== undefined, write: async () => {
+        if (made === undefined) {
+          const result = await create(phase, title, false);
+          if (result.status !== 'applied') return result;
+          made = internalTaskRef(result.todo.id, result.todo.ownerAccountId ?? accountScope?.accountId ?? '', accountScope?.accountId ?? '');
+        }
+        return await edit(task, { blockedBy: [...task.blockers, made] });
+      } };
+    },
     rename: (task: TriageJobTask, title: string, signal?: AbortSignal) => edit(task, { title }, signal),
     movePiece: (piece: TriageJobTask, target: TriageJobTask, signal?: AbortSignal) => edit(piece, { parent: target.ref }, signal),
     /** Makes `task` wait for `blocker`, or no longer. */
@@ -79,6 +94,5 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
     }, signal),
     accept,
     takeBackAccept,
-    remove,
   };
 }

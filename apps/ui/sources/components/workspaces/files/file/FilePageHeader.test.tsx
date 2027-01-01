@@ -1163,6 +1163,35 @@ describe('FilePageHeader', () => {
     expect(text).not.toContain('sources');
   });
 
+  it('gives what was just saved in the editor the phone\'s one line, and says it beside the folders elsewhere', async () => {
+    const { FilePageHeader } = await import('./FilePageHeader');
+    const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+    const header = React.createElement(FilePageHeader as any, {
+      fileName: 'Plan.docx',
+      filePath: 'reports/Plan.docx',
+      displayMode: 'file',
+      onDisplayMode: () => {},
+      diffMode: 'pending',
+      onDiffMode: () => {},
+      onStageFile: () => {},
+      onUnstageFile: () => {},
+      onApplySelectedLines: () => {},
+      onClearSelection: () => {},
+      selectedLineCount: 0,
+      summaryFacts: ['5.75 KB'],
+      savedInEditorAt: Date.now(),
+    });
+    const phone = await renderScreen(React.createElement(SurfaceStateSizeProvider, { size: 'phone', children: header }));
+    expect(phone.findByTestId('file-page-connected-editor-saved')).not.toBeNull();
+    expect(phone.getTextContent()).not.toContain('5.75 KB');
+    expect(phone.getTextContent()).not.toContain('reports');
+
+    const pane = await renderScreen(header);
+    expect(pane.findByTestId('file-page-connected-editor-saved')).not.toBeNull();
+    expect(pane.getTextContent()).toContain('5.75 KB');
+    expect(pane.getTextContent()).toContain('reports');
+  });
+
   it('keeps compact file actions grouped when the toolbar is narrow', async () => {
     const { FilePageHeader } = await import('./FilePageHeader');
 
@@ -1249,6 +1278,23 @@ describe('FilePageHeader', () => {
 });
 
 describe('hosted File header commands', () => {
+  it.each([
+    { mode: 'editing', inHead: true },
+    { mode: 'asks', inHead: false },
+  ] as const)('names unsaved words while the page is $mode', async ({ mode, inHead }) => {
+    const { FilePageHeader } = await import('./FilePageHeader');
+    const screen = await renderScreen(React.createElement(FilePageHeader as any, {
+      displayMode: 'file', onDisplayMode: () => {}, diffMode: 'pending', onDiffMode: () => {},
+      hasPendingDelta: false, hasIncludedDelta: false, scmWriteEnabled: false, includeExcludeEnabled: false,
+      virtualSelectionEnabled: false, isSelectedForCommit: false, lineSelectionEnabled: false,
+      selectedLineCount: 0, isApplyingStage: false, inFlightScmOperation: null, onStageFile: () => {},
+      onUnstageFile: () => {}, onApplySelectedLines: () => {}, onClearSelection: () => {},
+      fileName: 'Spring letter.docx', hostedHead: { head: { mode, unsaved: true }, press: () => {} },
+    }));
+    expect(screen.findByTestId('file-editor-status-pill')).toBeTruthy();
+    expect(Boolean(screen.findByTestId('file-details-save'))).toBe(inHead);
+  });
+
   it('places hosted file commands and notices after Download and before the connected editors', async () => {
     const { buildFilePageMenuActions } = await import('./FilePageHeader');
     const press = vi.fn();
@@ -1276,5 +1322,16 @@ describe('hosted File header commands', () => {
     rows[2]?.onSelect();
     rows[3]?.onSelect();
     expect(press.mock.calls).toEqual([[{ press: 'menu', id: 'copy' }]]);
+  });
+});
+
+describe('taking the opened file away', () => {
+  it('says the note under Download, and the reason instead while the computer cannot be reached', async () => {
+    const { buildFilePageMenuActions } = await import('./FilePageHeader');
+    const rows = (machineReachable: boolean) => buildFilePageMenuActions({
+      machineReachable, unavailableReason: 'offline', hasCachedContent: false, platform: 'web', copyPath: () => {}, download: () => {},
+    }, 'page', { takeAwayNote: 'note' }).map(({ id, subtitle }) => ({ id, subtitle }));
+    expect(rows(true)).toEqual([{ id: 'copyPath', subtitle: undefined }, { id: 'download', subtitle: 'note' }]);
+    expect(rows(false)).toContainEqual({ id: 'download', subtitle: 'offline' });
   });
 });

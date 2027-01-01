@@ -72,7 +72,7 @@ describe('useReviewFindingsModel finding-to-root matching cost contract', () => 
 
         const members = [member];
         const record = {
-            round: { reviewId, roundOrdinal: 1, state: 'completed' as const, reviewerIds: ['reviewer-1'] },
+            round: { reviewId, roundOrdinal: 1, startedAt: 1, state: 'completed' as const, reviewerIds: ['reviewer-1'] },
             comments,
         };
 

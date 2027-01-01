@@ -66,7 +66,9 @@ export async function releaseDaemonOwnershipAfterFatal(params: Readonly<{
 
 export async function cleanupAndShutdown(params: CleanupAndShutdownParams): Promise<void> {
     const exitCode = getDaemonShutdownExitCode(params.source);
+    const shutdownBudget = new AbortController();
     const shutdownWatchdog = setTimeout(async () => {
+        shutdownBudget.abort();
         logger.debug(`[DAEMON RUN] Shutdown timed out, forcing exit with code ${exitCode}`);
         await new Promise((resolve) => setTimeout(resolve, 100));
         process.exit(exitCode);
@@ -109,7 +111,7 @@ export async function cleanupAndShutdown(params: CleanupAndShutdownParams): Prom
     }
     // Not the loop's run: it also hands renewed sign-ins to Sessions, which can take minutes. A start or a
     // request can renew as well; the replacement has to reach the Home before its transport goes.
-    await settleQualifiedConnectedAccountRenewals();
+    await settleQualifiedConnectedAccountRenewals(undefined, shutdownBudget.signal);
     if (params.connectedServiceQuotasLoopHandle) {
         await params.connectedServiceQuotasLoopHandle.stop();
     }

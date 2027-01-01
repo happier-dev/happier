@@ -67,7 +67,7 @@ export function initializeSessionClientConnection(
         onStateChange: (state: ManagedConnectionState) => void;
         shouldKeepUserSocketConnected: () => boolean;
         kickUserSocketConnect: () => void;
-        syncChangesOnConnect: (opts: { reason: 'connect' | 'reconnect' }) => Promise<void>;
+        syncChangesOnConnect: (opts: { reason: 'connect' | 'reconnect' }) => Promise<false | void>;
         shouldSyncSessionSnapshotOnConnect: () => boolean;
         syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<void>;
         flushDurableSessionMutationsOnReconnect: () => Promise<void>;
@@ -85,7 +85,7 @@ export function initializeSessionClientConnection(
             signal: AbortSignal,
         ) => Promise<boolean>;
         /** Content-free hint only; the destination reconciler re-observes durable authority. */
-        onSessionFollowInvalidated?: () => void;
+        onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
         onAccountCatalogInvalidated?: (wake: Update) => Promise<void>;
     }>,
 ): Readonly<{
@@ -294,10 +294,11 @@ export function initializeSessionClientConnection(
             }
             params.reofferAcceptedProviderInputSettlementsAfterConnection?.();
             params.replayLatestSessionPresenceOnReconnect?.();
-            await params.syncChangesOnConnect({ reason: connected.reason }).catch((error) => {
+            const invalidateWorkflowOrigin = await params.syncChangesOnConnect({ reason: connected.reason }).catch((error) => {
                 logger.debug('[API] Session changes sync on connect failed (non-fatal)', {
                     error: serializeAxiosErrorForLog(error),
                 });
+                return undefined;
             });
             if (params.shouldSyncSessionSnapshotOnConnect()) {
                 void params.syncSessionSnapshotFromServer({ reason: 'connect' }).catch((error) => {
@@ -313,7 +314,7 @@ export function initializeSessionClientConnection(
                     });
                 });
             }
-            params.onSessionFollowInvalidated?.();
+            params.onSessionFollowInvalidated?.(invalidateWorkflowOrigin !== false);
         },
         onDisconnected: async ({ event }) => {
             if (!event.intentional) closeIdleHomeConnections(params.transport.serverUrl);

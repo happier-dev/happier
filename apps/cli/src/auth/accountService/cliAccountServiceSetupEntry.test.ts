@@ -23,7 +23,6 @@ import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recover
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { sealHomeEnrollmentTokenOther } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -172,13 +171,11 @@ vi.mock('@/persistence', async (importOriginal) => {
       writeCredentialsTokenOnlyForServerIdMock(serverId, credentials),
       persistence.writeCredentialsTokenOnlyForServerId(serverId, credentials),
     ]).then(() => undefined),
-    writeStoredCredentialsForServerId: (
-      serverId: string,
-      credentials: StoredCredentials,
-    ) => Promise.all([
-      writeCredentialsTokenOnlyForServerIdMock(serverId, credentials),
-      persistence.writeStoredCredentialsForServerId(serverId, credentials),
-    ]).then(() => undefined),
+    writeStoredCredentialsForServerId: async (...args: Parameters<typeof persistence.writeStoredCredentialsForServerId>) => {
+      const saved = await persistence.writeStoredCredentialsForServerId(...args);
+      if (saved) await writeCredentialsTokenOnlyForServerIdMock(args[0], args[1]);
+      return saved;
+    },
   };
 });
 
@@ -307,7 +304,7 @@ function readyAccountServiceFeatures(
           deviceApproval: true,
           homeLoginAssertion: {
             keyId: 'a'.repeat(64),
-            publicKeyBase64Url: 'A'.repeat(43),
+            publicKeyBase64Url: 'A'.repeat(2603),
           },
         },
         server: { canonicalServerUrl: service.canonicalServerUrl },
@@ -319,10 +316,10 @@ function readyAccountServiceFeatures(
   };
 }
 
-function createJwtWithSub(sub: string, marker: string): string {
+function createJwtWithSub(sub: string, marker: string, sid?: string): string {
   return [
     Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url'),
-    Buffer.from(JSON.stringify({ sub, marker })).toString('base64url'),
+    Buffer.from(JSON.stringify({ sub, marker, ...(sid ? { sid } : {}) })).toString('base64url'),
     'signature',
   ].join('.');
 }
@@ -343,6 +340,7 @@ async function configureProductionJourney(options: Readonly<{
   mode?: 'plain' | 'e2ee';
   directoryEncryptionMode?: 'plain' | 'e2ee';
   modeStatus?: number;
+  onHomeLogout?: (token: string | null) => void;
   modeTransportFailure?: boolean;
   homeToken?: string;
   accountContentPrivateKey?: Uint8Array;
@@ -426,7 +424,7 @@ async function configureProductionJourney(options: Readonly<{
               deviceApproval: true,
               homeLoginAssertion: {
                 keyId: 'a'.repeat(64),
-                publicKeyBase64Url: 'A'.repeat(43),
+                publicKeyBase64Url: 'A'.repeat(2603),
               },
             },
             server: { canonicalServerUrl: service.canonicalServerUrl },
@@ -547,7 +545,7 @@ async function configureProductionJourney(options: Readonly<{
         issuedAtMs: nowMs,
         expiresAtMs: nowMs + 120_000,
         keyId: 'a'.repeat(64),
-        signatureBase64Url: 'A'.repeat(86),
+        signatureBase64Url: 'A'.repeat(4412),
       });
     }
     if (url.endsWith('/v1/auth/home-login')) {
@@ -561,42 +559,43 @@ async function configureProductionJourney(options: Readonly<{
       const recipient = readHomeEnrollmentTokenRecipient(requesterPublicKeyBase64);
       if (!recipient) throw new Error('Invalid CLI Home-login test requester key');
       const homeAccountId = 'account-1';
-      const account = recipient.profile === 'xwing-other' ? { homeAccountId } : {};
       if (redemptions === 1 && !options.immediateRedemption) {
         resolveApproval();
         return Response.json({
           v: 1,
           outcome: 'approval_required',
           homeServerIdentityId: homeServerIdentityId,
-          ...account,
+          homeAccountId,
           approvalId: 'approval-1',
           deviceLabel: null,
           expiresAtMs: nowMs + 60_000,
         }, { status: 202 });
       }
       const plaintext = new TextEncoder().encode(JSON.stringify({ token: options.homeToken ?? 'home-token' }));
-      const envelope = recipient.profile === 'xwing-other'
-        ? await sealHomeEnrollmentTokenOther({
-            purpose: 'home-directory-approval',
-            admission: {
-              homeId: homeServerIdentityId,
-              accountId: homeAccountId,
-              admissionId: getHomeLoginAdmissionId(redemption.assertion, redemption.approvalId),
-            },
-            plaintext,
-            maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
-            recipientPublicKey: recipient.publicKey,
-            randomBytes: tweetnacl.randomBytes,
-          })
-        : sealBoxBundle({ plaintext, recipientPublicKey: recipient.publicKey, randomBytes: tweetnacl.randomBytes });
+      const envelope = await sealHomeEnrollmentTokenOther({
+        purpose: 'home-directory-approval',
+        admission: {
+          homeId: homeServerIdentityId,
+          accountId: homeAccountId,
+          admissionId: getHomeLoginAdmissionId(redemption.assertion, redemption.approvalId),
+        },
+        plaintext,
+        maxPlaintextBytes: ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES,
+        recipientPublicKey: recipient.publicKey,
+        randomBytes: tweetnacl.randomBytes,
+      });
       return Response.json({
         v: 1,
         homeServerIdentityId: homeServerIdentityId,
-        ...account,
+        homeAccountId,
         sealedHomeTokenBase64Url: encodeBase64(envelope, 'base64url'),
         issuedAtMs: nowMs + 1_000,
         expiresAtMs: nowMs + 30_000,
       });
+    }
+    if (path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 && options.onHomeLogout) {
+      options.onHomeLogout(new Headers(init?.headers).get('Authorization'));
+      return Response.json({ status: 'signed_out' });
     }
     if (url.endsWith('/v1/account/encryption')) {
       if (options.modeTransportFailure) throw new TypeError('Home mode transport unavailable');
@@ -1882,41 +1881,72 @@ describe('production CLI Account Service approval continuation', () => {
     expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
   });
 
-  it('does not reuse same-Home encryption material for a different Account', async () => {
-    const oldToken = createJwtWithSub('account-a', 'old');
-    const differentAccountToken = createJwtWithSub('account-b', 'new');
-    const harness = await configureProductionJourney({ mode: 'e2ee', homeToken: differentAccountToken });
-    const adopted = await adoptServerProfileHomeConnectionDescriptor({
-      descriptor: home.connectionDescriptor,
-      suggestedName: homeLabel,
-      observation: 'exact',
+  it.each([
+    ['plain', 'no terminal'],
+    ['e2ee', 'no terminal'],
+    ['plain', 'decline'],
+    ['e2ee', 'decline'],
+    ['plain', 'accept'],
+    ['e2ee', 'accept'],
+    ['plain', 'sign-in changed'],
+    ['plain', 'accept after renewal'],
+  ] as const)('protects the saved %s Home sign-in when a different Account returns (%s)', async (mode, choice) => {
+    const incumbent = createJwtWithSub('account-a', 'incumbent', 'sign-in-a');
+    const issued = createJwtWithSub('account-b', 'issued');
+    const later = createJwtWithSub('account-c', 'later');
+    const accepted = choice === 'accept' || choice === 'accept after renewal';
+    const expectedToken = accepted ? issued : choice === 'sign-in changed' ? later : incumbent;
+    const onHomeLogout = vi.fn<(token: string | null) => void>();
+    const harness = await configureProductionJourney({
+      mode, homeToken: issued, immediateRedemption: true, onHomeLogout,
     });
-    const serverDir = join(process.env.HAPPIER_HOME_DIR!, 'servers', adopted.profile.id);
+    const { profile } = await adoptServerProfileHomeConnectionDescriptor({
+      descriptor: home.connectionDescriptor, suggestedName: homeLabel, observation: 'exact',
+    });
+    const { useServerProfile } = await import('@/server/serverProfiles');
+    await useServerProfile(profile.id);
+    const serverDir = join(process.env.HAPPIER_HOME_DIR!, 'servers', profile.id);
     await mkdir(serverDir, { recursive: true });
-    await writeFile(join(serverDir, 'access.key'), JSON.stringify({
-      token: oldToken,
-      secret: encodeBase64(new Uint8Array(32).fill(9)),
+    const credentialPath = join(serverDir, 'access.key');
+    const key = new Uint8Array(32).fill(9);
+    await writeFile(credentialPath, JSON.stringify({
+      token: incumbent,
+      ...(mode === 'e2ee' ? { secret: encodeBase64(key) } : {}),
     }));
-    const result = runCliAccountServiceSetupEntry({
-      endpoint: accountService.endpoint,
-      promptInputFn: async () => 'k',
-      promptSecretInputFn: async () => encodeBase64(new Uint8Array(32), 'base64url'),
-      timeoutMs: 10_000,
-    });
-    await harness.waitForApproval();
-    await vi.advanceTimersByTimeAsync(1_250);
 
-    await expect(result).resolves.toEqual({
-      kind: 'home_material_required',
-      homeServerIdentityId: home.homeServerIdentityId,
-      profileId: adopted.profile.id,
-      reason: 'invalid_material',
+    const prompt = vi.fn(async () => {
+      if (choice === 'sign-in changed') await writeCredentialsTokenOnly({ token: later });
+      if (choice === 'accept after renewal') await writeCredentialsTokenOnly({ token: createJwtWithSub('account-a', 'renewed', 'sign-in-a') });
+      return choice === 'decline' ? 'no' : 'yes';
     });
-    expect(writeCredentialsTokenOnlyForServerIdMock).toHaveBeenCalledWith(adopted.profile.id, {
-      token: differentAccountToken,
-      encryption: null,
-    });
-    expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
+    const restoreTty = setStdioTtyForTest({ stdin: choice !== 'no terminal', stdout: choice !== 'no terminal' });
+    try {
+      const result = await runCliAccountServiceSetupEntry({
+        endpoint: accountService.endpoint,
+        ...(choice === 'no terminal' ? {} : { promptInputFn: prompt }),
+        continueMachineAndService: harness.continueMachineAndService,
+      });
+
+      if (accepted) {
+        expect(result).toMatchObject(mode === 'e2ee'
+          ? { kind: 'home_material_required', reason: 'invalid_material' }
+          : { kind: 'home_entered' });
+        expect(onHomeLogout).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject(choice === 'decline' ? { kind: 'cancelled' } : { kind: 'invalid_arguments' });
+        if (result.kind === 'invalid_arguments') expect(result.message).toContain(
+          choice === 'no terminal' ? 'auth logout' : 'The saved sign-in changed.');
+        expect(onHomeLogout).toHaveBeenCalledExactlyOnceWith(`Bearer ${issued}`);
+        expect(harness.modeRequests).toHaveLength(0);
+        expect(registerMachineWithAuthenticatedHomeRuntimeMock).not.toHaveBeenCalled();
+      }
+      expect(prompt).toHaveBeenCalledTimes(choice === 'no terminal' ? 0 : 1);
+      const current = await readStoredCredentialCustodyForServerId(profile.id);
+      expect(current?.token === expectedToken).toBe(true);
+      expect(current?.encryption).toEqual(mode === 'e2ee' && !accepted ? { type: 'legacy', secret: key } : null);
+    } finally {
+      restoreTty();
+    }
   });
 
   it('continues once after retrying material readiness even if releasing the Home connection fails', async () => {
@@ -2337,7 +2367,7 @@ describe('production CLI Account Service approval continuation', () => {
             deviceApproval: true,
             homeLoginAssertion: {
               keyId: 'a'.repeat(64),
-              publicKeyBase64Url: 'A'.repeat(43),
+              publicKeyBase64Url: 'A'.repeat(2603),
             },
           },
           server: { canonicalServerUrl: accountService.canonicalServerUrl },
@@ -2382,7 +2412,7 @@ describe('production CLI Account Service approval continuation', () => {
             deviceApproval: true,
             homeLoginAssertion: {
               keyId: 'a'.repeat(64),
-              publicKeyBase64Url: 'A'.repeat(43),
+              publicKeyBase64Url: 'A'.repeat(2603),
             },
           },
           server: { canonicalServerUrl: accountService.canonicalServerUrl },

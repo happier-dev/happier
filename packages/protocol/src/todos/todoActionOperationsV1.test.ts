@@ -1,3 +1,16 @@
+import { ARTIFACT_GET_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
+import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../actions/actionIdsReviewHumanV1.js';
+import { ReviewReviewersSetInputV1Schema } from '../reviews/reviewHumanV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewArtifactV1.js';
+import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
+import { InternalTaskStartAdmissionV1Schema } from './todoStartV1.js';
+import { ReviewCommentListActionRequestV1Schema } from '../reviews/comments/actions.js';
+import { deriveSessionRecordAssociationKeyV1 } from '../sessions/listing/recordHistory.js';
+import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
+import { ReviewCommentV1Schema } from '../reviews/comments/v1.js';
+import { buildManagedSessionDefaultsContext } from '../teams/managedDefaults.js';
+import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionId } from '../actions/actionIds.js';
@@ -12,7 +25,7 @@ import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, executeInte
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, createTodoItemV1, createTodoStateReaderV1,
-  hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
+  digestTodoWorkerSessionIdV1, makeTodoGiveBackTakeKeyV1, hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
 import { getUsageQueryKey } from '../inputs/usageQuery.js';
 import { aggregateUsageContributionCosts, createEmptyUsageTokens } from '../usage/usageAggregation.js';
 import { serializeUsageCostBasis } from '../usage/usageCostFacts.js';
@@ -22,6 +35,97 @@ import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js'
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it.each([
+    { title: 'App press', context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+      actor: { kind: 'person', accountId: 'owner' } },
+    { title: 'Triage press', context: { surface: 'plugin', actionCaller: {
+      kind: 'plugin', pluginId: 'triage', startedBy: 'user',
+    } }, actor: { kind: 'person', accountId: 'owner' } },
+    { title: 'background plugin', context: { surface: 'plugin', actionCaller: { kind: 'plugin', pluginId: 'triage' } } },
+    { title: 'Session', context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'finisher' } },
+      actor: { kind: 'session', sessionId: 'finisher' } },
+    { title: 'Automation', context: { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' } } },
+    { title: 'Workflow', context: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'workflow',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } },
+    { title: 'Run', context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'carrier' }, runtimeRunId: 'detached' } },
+    { title: 'unknown caller', context: { surface: 'mcp' } },
+  ] satisfies Array<{ title: string; context: ActionExecutorContext; actor?: object }>)(
+    'records only the known completion actor for $title and keeps the first completion', async ({ context, actor }) => {
+      const { port, rows } = planGraphFixture();
+      const scope = { serverId: 'home', accountId: 'owner' };
+      const stored = createTodoItemV1({ id: 'task', title: 'Original' }, 1);
+      const sibling = { future: { label: 'Keep this' } };
+      rows.set('todo.task', { key: 'todo.task', version: 1, value: { ...stored, ...sibling } });
+      rows.set('todo.group', { key: 'todo.group', version: 1,
+        value: createTodoItemV1({ id: 'group', title: 'Group', group: true }, 1) });
+      const executor = createActionExecutor({
+        internalTaskAction: async args => executeInternalTaskAction({ ...args, scope, port, requireCurrent() {}, createId: () => 'unused' }),
+      } as ActionExecutorDeps);
+      const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner' } as const;
+      const transition = (state: string, origin: ActionExecutorContext) =>
+        executor.execute('tasks.internal.transition', { taskId: 'task', state }, origin);
+      const result = await transition('completed', { ...context, runtimeAccountId: 'owner' });
+      expect(result).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed', completedAt: expect.any(Number) } } });
+      const first = (await port.read('todo.task')).value;
+      if (actor === undefined) expect(first).not.toHaveProperty('completedBy');
+      else expect(first).toHaveProperty('completedBy', actor);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue((first as { completedAt: number }).completedAt + 1);
+      const repeated = await transition('completed', person).finally(() => clock.mockRestore());
+      expect(repeated).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed' } } });
+      expect((await port.read('todo.task')).value).toHaveProperty('completedAt', (first as { completedAt: number }).completedAt);
+      if (actor === undefined) expect((await port.read('todo.task')).value).not.toHaveProperty('completedBy');
+      else {
+        for (const fields of [{ title: 'Renamed' }, { parentId: 'group' }, { labels: ['reviewed'] }]) {
+          expect(await executor.execute('tasks.internal.edit', { taskId: 'task', fields }, person))
+            .toMatchObject({ ok: true, result: { status: 'applied', todo: { ...fields, completedBy: actor } } });
+          expect((await port.read('todo.task')).value).toMatchObject({ ...sibling, completedBy: actor });
+        }
+      }
+      expect(await transition('unstarted', person)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'unstarted' } } });
+      const reopened = (await port.read('todo.task')).value;
+      expect(reopened).not.toHaveProperty('completedAt');
+      expect(reopened).not.toHaveProperty('completedBy');
+    });
+
+  it.each([
+    { actor: { kind: 'session', sessionId: 'private-finisher' } },
+    { actor: { kind: 'person', accountId: 'unlisted-person' } },
+    { actor: { kind: 'person', accountId: 'owner' }, ownerDisplayName: 'Pat', visible: true },
+    { actor: { kind: 'person', accountId: 'owner' }, ownerDisplayName: null },
+    { actor: { kind: 'session', sessionId: 'stale-finisher' }, noDate: true },
+  ])('projects the admitted completion actor for a shared Task ($actor, $ownerDisplayName)', async ({ actor, ownerDisplayName, visible, noDate }) => {
+    const { port } = planGraphFixture();
+    const stored = { ...createTodoItemV1({ id: 'task', title: 'Shared', state: 'completed' }, 1), completedBy: actor };
+    if (noDate) delete stored.completedAt;
+    const executor = createActionExecutor({
+      internalTaskAction: async args => {
+        const accountId = args.context.runtimeAccountId!;
+        const row = { ownerAccountId: 'owner', taskId: 'task', version: 1, access: accountId === 'owner' ? 'owner' : 'view',
+          encryptionMode: 'plain', content: { t: 'plain', v: stored }, encryptedDataKey: null, ownerDisplayName };
+        return executeInternalTaskAction({ ...args, scope: { serverId: 'home', accountId }, port, requireCurrent() {}, createId: () => 'unused',
+          resources: { accountId, requireCurrent() {},
+            request: async ({ path }) => ({ status: 200, body: path === '/v1/tasks' ? { tasks: [row] } : row }),
+            crypto: { randomBytes: length => new Uint8Array(length), open: async () => null, seal: async () => '',
+              openKey: async () => null, openAccount: async () => ({ value: null }), sealAccount: async () => '' } },
+        });
+      },
+    } as ActionExecutorDeps);
+    const read = (runtimeAccountId: string) => executor.execute('tasks.internal.read', { taskId: 'task', ownerAccountId: 'owner' },
+      { surface: 'ui', runtimeAccountId });
+    const owner = await read('owner');
+    const exact = await read('viewer');
+    const list = await executor.execute('tasks.internal.list', {}, { surface: 'ui', runtimeAccountId: 'viewer' });
+    expect(exact).toMatchObject({ ok: true, result: { todo: { id: 'task' } } });
+    expect(list).toMatchObject({ ok: true, result: { todos: [{ id: 'task' }] } });
+    for (const [result, path] of [[exact, 'result.todo.completedBy'], [list, 'result.todos.0.completedBy']] as const) {
+      if (visible) expect(result).toHaveProperty(path, actor);
+      else expect(result).not.toHaveProperty(path);
+    }
+    expect(owner).toMatchObject({ ok: true, result: { todo: { id: 'task' } } });
+    if (noDate) expect(owner).not.toHaveProperty('result.todo.completedBy');
+    else expect(owner).toHaveProperty('result.todo.completedBy', actor);
+  });
+
   it('accepts the other selected returns when the Home refuses the shared read for one unreadable Task', async () => {
     const attempt = { sessionId: 'worker', runId: 'run' };
     const returned = (taskId: string, access: 'edit' | 'view') => ({ ownerAccountId: 'colleague', taskId, access, version: 1,
@@ -202,19 +306,232 @@ describe('Internal Task Action revisions', () => {
         .toMatchObject({ status: 'applied', todo: { version: 3 } });
     }
     expect(await ready()).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: children[0] })]) });
-    expect(count).toBe(2);
+    const afterAllow = scenario.held ? 3 : 2;
+    expect(count).toBe(afterAllow);
     expect(notices).toBe(scenario.notices);
     const edit = await run('tasks.internal.edit', { taskId: job.id, fields: { workSpendingLimit: { ...limit, amount: '13' } } });
     expect(edit).not.toHaveProperty('todo.workSpendingLimitReachedAt');
     await ready();
-    expect(count).toBe(3);
+    expect(count).toBe(afterAllow + 1);
     expect(notices).toBe(scenario.notices);
     expect(await read()).not.toHaveProperty('todo.workSpendingLimitReachedAt');
     amount = 13;
     await ready();
-    expect(count).toBe(4);
+    expect(count).toBe(afterAllow + 2);
     expect(await read()).toHaveProperty('todo.workSpendingLimitReachedAt');
     expect(notices).toBe(scenario.notices * 2);
+  });
+
+  it.each(['ask', 'pause', 'tell'] as const)('checks the spending limit again after Allow (%s)', async response => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Saved job', group: true, workSpendingLimit: limit }, 1);
+    const worker = { sessionId: 'worker' };
+    rows.set('todo.job', { key: 'todo.job', version: 1, value: job });
+    for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) {
+      const value = { ...createTodoItemV1({ id, title: id, parentId: job.id }, 1),
+        linkedSessions: { [worker.sessionId]: { title: 'Worker', linkedAt: 1 } } };
+      rows.set('todo.' + id, { key: 'todo.' + id, version: 1, value });
+    }
+    const notices: string[] = [];
+    let used = 12;
+    let reads = 0;
+    let concurrentReads: (() => Promise<void>) | undefined;
+    const cost = serializeUsageCostBasis(aggregateUsageContributionCosts([], 'reported'), 'reported');
+    const spending = {
+      check: (request: Parameters<WorkSpendingLimitCheckV1>[0]) => checkWorkSpendingLimitV1(request, async ({ queries }) => {
+        reads++;
+        await concurrentReads?.();
+        return { v: 1, results: queries.map(query => ({
+          key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, sources: [], pending: false,
+          accounting: { v: 1, totals: { eventCount: 1, tokens: { ...createEmptyUsageTokens(), total: used }, cost },
+            coverage: { status: 'complete', reasons: [], range: { complete: true }, missingDimensions: [], ranked: [], sources: [] } },
+        })) };
+      }),
+      notice: async (notice: { response: string }) => { notices.push(notice.response); },
+    };
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, taking = false) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', spending,
+        ...(taking && { claimant: worker, acceptanceAuthor: { kind: 'session' as const, ...worker } }) });
+    const take = (taskId: string) => run('tasks.internal.transition', { taskId, expectedVersion: 1,
+      state: 'started', claim: { kind: 'take', takeKey: 'take-' + taskId } }, true);
+    const edit = (fields: object) => run('tasks.internal.edit', { taskId: job.id, fields });
+    const clear = async () => { expect(await edit({ hold: null })).toMatchObject({ status: 'applied' }); };
+    const stored = () => rows.get('todo.job')?.value;
+    const held = { status: 'refused', reason: 'on_hold' };
+    const started = { status: 'applied', todo: { state: 'started' } };
+
+    if (response === 'pause') {
+      expect(await edit({ hold: {} })).toMatchObject({ status: 'applied' });
+      await clear();
+      expect(stored()).not.toHaveProperty('workSpendingLimitReachedAt');
+    }
+    if (response !== 'tell') {
+      expect(await take('a')).toEqual(held);
+      expect(notices).toEqual(response === 'ask' ? ['ask'] : []);
+      await clear();
+      for (const selection of [{ ready: true }, { ready: true }]) {
+        expect(await run('tasks.internal.list', selection)).toMatchObject({ status: 'ok', todos: expect.arrayContaining([
+          expect.objectContaining({ id: 'a', readiness: { ready: true } }),
+        ]) });
+        expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+      }
+    }
+    const a = await take('a');
+    expect(a).toMatchObject(started);
+    expect(await take('b')).toMatchObject(started);
+    if (response === 'tell') {
+      used = 13;
+      expect(await take('c')).toMatchObject(started);
+      expect(notices).toEqual(['tell']);
+      expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+      return;
+    }
+    used = 13;
+    expect(await take('c')).toEqual(held);
+    expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+    expect(notices).toEqual(response === 'ask' ? ['ask', 'ask'] : []);
+    const readsBeforeReplay = reads;
+    expect(await take('a')).toEqual(a);
+    expect(reads).toBe(readsBeforeReplay);
+    expect(notices).toHaveLength(response === 'ask' ? 2 : 0);
+    await clear();
+
+    const before = rows.get('todo.job')!.version;
+    const gate = Promise.withResolvers<void>();
+    let pendingReads = 0;
+    concurrentReads = () => {
+      if (++pendingReads === 2) gate.resolve();
+      return gate.promise;
+    };
+    const afterAllow = await Promise.all([take('c'), take('d')]);
+    concurrentReads = undefined;
+    for (const result of afterAllow) expect(result, JSON.stringify(afterAllow)).toMatchObject(started);
+    expect(rows.get('todo.job')!.version).toBe(before + 1);
+    expect(stored()).toHaveProperty('workSpendingAllowedAmount', 13);
+    expect(await run('tasks.internal.read', { taskId: job.id })).not.toHaveProperty('todo.workSpendingAllowedAmount');
+    expect(JSON.stringify(await run('tasks.internal.list', {}))).not.toContain('workSpendingAllowedAmount');
+
+    used = 12;
+    if (response === 'ask') {
+      expect(await take('e')).toEqual(held);
+    } else {
+      expect(stored()).toHaveProperty('workSpendingAllowedAmount', 13);
+    }
+    expect(await edit({ workSpendingLimit: { ...limit, amount: '20' } })).toMatchObject({ status: 'applied' });
+    expect(stored()).not.toHaveProperty('workSpendingLimitReachedAt');
+    expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+    expect(stored()).not.toHaveProperty('hold');
+    used = 21;
+    expect(await take('f')).toEqual(held);
+    await clear();
+    expect(await take('f')).toMatchObject(started);
+    expect(await edit({ workSpendingLimit: null })).toMatchObject({ status: 'applied' });
+    expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+    expect(stored()).not.toHaveProperty('workSpendingLimitReachedAt');
+  });
+
+  it.each([
+    { mode: 'start', response: 'ask' },
+    { mode: 'partial', response: 'ask' },
+    { mode: 'rename', response: 'ask' },
+    { mode: 'rename', response: 'pause' },
+    { mode: 'replace returned', response: 'ask' },
+    { mode: 'replace listed', response: 'ask' },
+    { mode: 'replace active', response: 'ask' },
+    { mode: 'replace same Session', response: 'ask' },
+  ] as const)('enforces the job spending limit during $mode ($response)', async ({ mode, response }) => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '10', unit: 'cost_usd', basis: 'money_billed', period: { kind: 'job' }, response } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, workSpendingLimit: limit }, 1);
+    const task = createTodoItemV1({ id: 'piece', title: 'Piece', parentId: job.id }, 1);
+    const prior = { sessionId: 'prior', runId: 'old-run' };
+    const claimant = { sessionId: mode === 'replace same Session' ? prior.sessionId : 'next', runId: 'new-run' };
+    const replacing = mode.startsWith('replace');
+    rows.set('todo.job', { key: 'todo.job', version: 1, value: job });
+    rows.set('todo.piece', { key: 'todo.piece', version: 1, value: mode === 'replace returned' || mode === 'replace listed'
+      ? { ...task, state: 'ready_for_review', settledClaim: { attempt: prior, expectedVersion: 0 } }
+      : replacing ? { ...task, state: 'started', attemptBinding: prior, claimedAt: 1 } : task });
+    let amount = 12;
+    let bound: 'exact' | 'at_least' = 'exact';
+    let rename = mode === 'rename';
+    let notices = 0;
+    const check = vi.fn<WorkSpendingLimitCheckV1>().mockImplementation(async () => {
+      if (rename) {
+        rename = false;
+        await executeInternalTaskAction({ actionId: 'tasks.internal.edit', input: { taskId: job.id, fields: { title: 'Renamed' } },
+          scope, port, requireCurrent() {}, createId: () => 'unused' });
+      }
+      return { status: 'reached', response, amount, bound };
+    });
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+        spending: { check, notice: async () => { notices++; } },
+        ...(actionId === 'tasks.internal.transition' && { claimant, acceptanceAuthor: { kind: 'session' as const, ...claimant } }) });
+    const list = () => run('tasks.internal.list', { admitStarts: [{ taskId: task.id }] });
+    const take = () => run('tasks.internal.transition', { taskId: task.id, expectedVersion: 1, state: 'started',
+      claim: { kind: 'take', takeKey: 'press', ...(replacing && { replaceAttempt: prior }) } });
+    const allow = () => run('tasks.internal.edit', { taskId: job.id, fields: { hold: null } });
+    const held = { status: 'refused', reason: 'on_hold' };
+    const heldList = { status: 'ok', todos: [{ id: task.id, readiness: { reason: 'on_hold' } }] };
+    const readyList = { status: 'ok', todos: [{ id: task.id, readiness: { ready: true } }] };
+    const stored = () => rows.get('todo.job')?.value;
+
+    if (mode === 'rename') {
+      expect(await take()).toEqual({ status: 'refused', reason: 'task_version_conflict' });
+      expect(stored()).toMatchObject({ title: 'Renamed' });
+      expect(stored()).not.toHaveProperty('hold');
+      expect(rows.get('todo.piece')?.version).toBe(1);
+      expect(notices).toBe(0);
+      return;
+    }
+    if (replacing) {
+      if (mode === 'replace same Session') {
+        // Work this Session already has goes on: neither the limit nor a pause asks it again.
+        expect(await take()).toMatchObject({ status: 'applied', todo: { attemptBinding: claimant } });
+        expect(check).not.toHaveBeenCalled();
+        expect(stored()).toEqual(job);
+        expect(notices).toBe(0);
+        return;
+      }
+      if (mode === 'replace listed') expect(await list()).toMatchObject(heldList);
+      else expect(await take()).toEqual(held);
+      expect(await allow()).toMatchObject({ status: 'applied' });
+      const accepted = await take();
+      expect(accepted).toMatchObject({ status: 'applied', todo: { attemptBinding: claimant } });
+      const checked = check.mock.calls.length;
+      amount = 13;
+      expect(await take()).toEqual(accepted);
+      expect(check).toHaveBeenCalledTimes(checked);
+      expect(notices).toBe(1);
+      return;
+    }
+    expect(await take()).toEqual(held);
+    expect(await allow()).toMatchObject({ status: 'applied' });
+    if (mode === 'start') {
+      expect(await list()).toMatchObject(readyList);
+      expect(stored()).toHaveProperty('workSpendingAllowedAmount', 12);
+      const admittedJob = rows.get('todo.job');
+      expect(await list()).toMatchObject(readyList);
+      expect(rows.get('todo.job')).toEqual(admittedJob);
+      amount = 13;
+      expect(await list()).toMatchObject(heldList);
+      expect(notices).toBe(2);
+      return;
+    }
+    amount = 15;
+    expect(await take()).toMatchObject({ status: 'applied' });
+    const snapshot = rows.get('todo.job');
+    amount = 11;
+    bound = 'at_least';
+    const another = createTodoItemV1({ id: 'another', title: 'Another', parentId: job.id }, 1);
+    rows.set('todo.another', { key: 'todo.another', version: 1, value: another });
+    expect(await run('tasks.internal.list', { admitStarts: [{ taskId: another.id }] }))
+      .toMatchObject({ status: 'ok', todos: [{ id: another.id, readiness: { ready: true } }] });
+    expect(rows.get('todo.job')).toEqual(snapshot);
+    expect(notices).toBe(1);
   });
 
   it('counts plan origin and Sessions from released, replaced and returned claims once', async () => {
@@ -254,9 +571,12 @@ describe('Internal Task Action revisions', () => {
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.list', input: { ready: true },
       spending: { check, notice: async () => {} } })).toMatchObject({ status: 'ok' });
     expect(check).toHaveBeenCalledTimes(1);
-    expect(check.mock.calls[0]?.[0].members.map(({ sessionId }) => sessionId).sort())
-      .toEqual(['lead', 'other-lead', 'released', 'replaced', 'returned']);
-    expect(check.mock.calls[0]?.[0]).toMatchObject({ leadSessionId: 'other-lead' });
+    const spending = check.mock.calls[0]![0];
+    expect(spending.leadSessionIds).toEqual(['lead', 'other-lead']);
+    expect(spending.members.map(({ sessionId }) => sessionId).sort())
+      .toEqual(['lead', 'other-lead', 'replaced', 'returned']);
+    expect(spending.workerSessionDigests?.slice().sort())
+      .toEqual(['lead', 'other-lead', 'released', 'replaced', 'returned'].map(digestTodoWorkerSessionIdV1).sort());
   });
 
   it.each([false, true])('admits both nested limits once, even when the phase is marked (%s)', async (marked) => {
@@ -277,7 +597,7 @@ describe('Internal Task Action revisions', () => {
       scope, port, createId: () => 'unused', requireCurrent() {},
       spending: { check, notice: async () => {} },
     });
-    expect(check.mock.calls.map(([request]) => request.limit.amount).sort()).toEqual(marked ? ['12'] : ['12', '9']);
+    expect(check.mock.calls.map(([request]) => request.limit.amount).sort()).toEqual(['12', '9']);
     expect(result).toMatchObject({ status: 'ok', todos: [
       expect.objectContaining({ readiness: expect.objectContaining({ reason: 'on_hold' }) }),
       expect.objectContaining({ readiness: expect.objectContaining({ reason: 'on_hold' }) }),
@@ -460,6 +780,458 @@ describe('Internal Task Action revisions', () => {
     expect(reopened).not.toHaveProperty('todo.workSpendingLimitReachedAt');
   });
 
+  it('returns the pre-Take facts only for the committing call and refuses a stale give-back', async () => {
+    const { port, rows } = planGraphFixture();
+    const previous = { sessionId: 'original' };
+    const assignee = { kind: 'session', sessionId: 'different-assignee' };
+    const attemptBinding = { sessionId: 'new-worker' };
+    rows.set('todo.task', { key: 'todo.task', version: 4, value: {
+      ...createTodoItemV1({ id: 'task', title: 'Returned work' }, 1),
+      state: 'ready_for_review', assignee, settledClaim: { attempt: previous, expectedVersion: 2 },
+    } });
+    const run = (actionId: 'tasks.internal.transition' | 'tasks.internal.edit', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId: 'account' },
+        port, createId: () => 'unused', requireCurrent() {} });
+    const claim = { kind: 'take', replaceAttempt: previous, attemptBinding, takeKey: makeTodoGiveBackTakeKeyV1('first-press') };
+    const input = { taskId: 'task', expectedVersion: 4, state: 'started', claim };
+    const taken = await run('tasks.internal.transition', input);
+    const beforeTake = { takeKey: claim.takeKey, state: 'ready_for_review', assignee };
+    expect(taken).toMatchObject({ status: 'applied', claimOwnedByCall: true, beforeTake, todo: { version: 5 } });
+    expect(rows.get('todo.task')?.value).not.toHaveProperty('beforeTake');
+    const other = await run('tasks.internal.transition', { ...input, claim: { ...claim, takeKey: 'other-press' } });
+    expect(other).toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
+    expect(other).not.toHaveProperty('beforeTake');
+    const replay = await run('tasks.internal.transition', input);
+    expect(replay).toMatchObject({ status: 'applied', todo: { version: 5 } });
+    expect(replay).not.toHaveProperty('beforeTake');
+    expect(await run('tasks.internal.transition', { taskId: 'task', expectedVersion: 5, state: 'unstarted',
+      claim: { kind: 'release', attemptBinding, beforeTake: { ...beforeTake, takeKey: makeTodoGiveBackTakeKeyV1('other') } },
+    })).toMatchObject({ status: 'refused', reason: 'task_claim_lost' });
+    expect(await run('tasks.internal.edit', { taskId: 'task', fields: { title: 'Edited after Take' } }))
+      .toMatchObject({ status: 'applied', todo: { version: 6 } });
+    const edited = rows.get('todo.task');
+    expect(await run('tasks.internal.transition', { taskId: 'task', expectedVersion: 5, state: 'unstarted',
+      claim: { kind: 'release', attemptBinding, beforeTake },
+    })).toMatchObject({ status: 'refused', reason: 'task_version_conflict' });
+    expect(rows.get('todo.task')).toEqual(edited);
+  });
+
+  it.each(['selected', 'empty', 'lost_reply', 'fresh_confirmation', 'moved_on', 'read_only', 'failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take', 'standalone',
+    'other_pr_apply', 'other_pr_give', 'same_pr_apply', 'same_pr_give', 'pr_replay', 'pr_give_replay',
+    'same_document_apply', 'same_document_give', 'document_new_round', 'pr_new_round_apply', 'pr_new_round_give', 'pr_new_round_replaced',
+    'pr_before_return', 'pr_before_return_computer_offline', 'pr_before_return_unknown_url', 'pr_before_return_other_pr_apply', 'pr_before_return_other_pr_give', 'revision_range_at_return', 'document_new_edition', 'pr_start_task_unavailable'] as const)(
+    'takes the returned Task through an actual Review correction: %s', async scenario => {
+      const handover = ['failed_start_then_retry', 'page_give', 'lost_take', 'failed_message', 'failed_retry_read', 'held_give', 'held_after_birth', 'new_fix_lost_take',
+        'other_pr_give', 'same_pr_give', 'pr_give_replay', 'same_document_give', 'pr_new_round_give', 'pr_before_return_other_pr_give'].includes(scenario);
+      const pullRequest = scenario.includes('_pr_') || scenario.startsWith('pr_');
+      const prUrl = 'https://github.com/acme/reviews/pull/';
+      const prSource = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/reviews', number: 42 } } as const;
+      const headSha = '2'.repeat(40);
+      const baseOid = '1'.repeat(40);
+      const range = scenario === 'revision_range_at_return';
+      const source = range ? { kind: 'revisionRange', baseOid, headOid: headSha } as const : prSource;
+      const scm = pullRequest || range;
+      const beforeReturn = range || scenario.startsWith('pr_before_return');
+      const otherPullRequest = scenario.includes('other_pr_');
+      const returnedPullRequestNumber = otherPullRequest ? 43 : 42;
+      const returnUrl = (number: number) => scenario === 'pr_before_return_unknown_url'
+        ? `https://forge.example/change/${number}` : prUrl + number;
+      let captureHead = headSha;
+      let captureComputerOnline = true;
+      let bodyVersion = 1;
+      const fixture = planGraphFixture();
+      const scope = { serverId: 'home', accountId: 'account' };
+      const worker = { sessionId: 'worker' };
+      const task = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof worker) =>
+        executeInternalTaskAction({ actionId, input, scope, claimant, port: fixture.port, createId: () => 'task', requireCurrent() {},
+          linkedEvidence: {
+            readPullRequest: async ({ prRef }) => ({ url: prRef.url, state: 'open', headBranch: 'topic', headSha: captureHead }),
+            compareCommit: async () => undefined, readDeployment: async () => null,
+          },
+        });
+      const created = await task('tasks.internal.create', { fields: { title: 'Update the guide' } });
+      if (created.status !== 'applied' || !('todo' in created)) throw new Error('Task was not created');
+      const taskId = created.todo.id;
+      const returned = async (version: number, work: { prNumber: number; second?: true; existingAttempt?: typeof worker;
+        replaceAttempt?: typeof worker }) => {
+        let attempt = work.existingAttempt;
+        if (!attempt) {
+          const newAttempt = { ...worker, runId: work.replaceAttempt ? 'third-run' : work.second ? 'second-run' : 'first-run' };
+          const replaceAttempt = work.replaceAttempt ?? (work.second ? { ...worker, runId: 'first-run' } : undefined);
+          const take = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'started',
+            claim: { kind: 'take', attemptBinding: newAttempt, ...(replaceAttempt ? { replaceAttempt } : {}), takeKey: newAttempt.runId } });
+          if (take.status !== 'applied' || !('todo' in take)) throw new Error('Task was not taken: ' + JSON.stringify(take));
+          version = take.todo.version;
+          attempt = newAttempt;
+        }
+        const result = await task('tasks.internal.transition', { taskId, expectedVersion: version, state: 'ready_for_review',
+          claim: { kind: 'result', ...(scm ? { finish: { prRef: { url: returnUrl(work.prNumber), headSha: captureHead } } }
+            : { results: [{ artifactId: 'guide', bodyVersion }] }) } }, attempt);
+        if (result.status !== 'applied' || !('todo' in result)) throw new Error('Task was not returned: ' + JSON.stringify(result));
+        return result.todo;
+      };
+      let firstReturn = beforeReturn ? created.todo : await returned(created.todo.version, { prNumber: 42 });
+      const subject = { kind: 'document' as const, artifactId: 'guide', bodyVersion: 1 };
+      const owningTask = { ownerAccountId: created.scope.accountId, taskId };
+      const records = createInMemoryReviewRecordPortV1();
+      const makeComments = (reviewId: string) => Array.from({ length: 20 }, (_, index) => {
+        const id = 'finding-' + index;
+        return ReviewCommentV1Schema.parse({ v: 1, id, threadId: id, reviewId, accountId: scope.accountId,
+          runId: 'review-run', findingId: id, findingIdentity: (index + 1).toString(16).padStart(64, '0'),
+          body: 'Correct paragraph ' + index + '.', bodyVersion: 1, state: 'open', reviewTriageStatus: 'accept',
+          serverRevision: 1, createdAt: 1, updatedAt: 1, edits: [], flags: {}, dispositions: {}, transitions: [],
+          anchor: { kind: 'finding', runId: 'review-run', findingId: id }, snapshot: { kind: 'none', capturedAt: 1 },
+          author: { kind: 'user', userId: scope.accountId } });
+      });
+      const context = { serverId: scope.serverId, runtimeAccountId: scope.accountId, defaultSessionMachineId: 'machine',
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      const deliveries = new Map<string, string>();
+      const history = new Set<string>();
+      let lostReply = scenario === 'lost_reply';
+      let starts = 0;
+      let loseTake = scenario === 'lost_take' || scenario === 'failed_retry_read' || scenario === 'new_fix_lost_take';
+      let failRead = scenario === 'pr_start_task_unavailable';
+      let failMessage = scenario === 'failed_message';
+      const handoverSession = 'next-worker';
+      const executionTarget = { serverId: scope.serverId, machineId: 'machine' };
+      let summaryReads = 0;
+      let transitions = 0;
+      let taskReads = 0;
+      const executor = createActionExecutor({
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+        prepareSessionSpawnNewInput: async input => ({
+          input: { ...input, agentTarget: input.agentTarget ?? {
+            kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
+          } },
+          defaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {} },
+        }),
+        reviewRecords: () => records,
+        resolveApiTokenGrantSessionMachineId: async () => 'machine',
+        artifactAction: async ({ actionId }) => {
+          expect(actionId).toBe(ARTIFACT_GET_ACTION_ID_V1);
+          return { artifact: { artifactId: subject.artifactId, ownerAccountId: scope.accountId, access: 'owner', publicAudience: 'none',
+            header: { v: 1, title: 'Guide', kind: PROMPT_DOC_ARTIFACT_KIND_V2 },
+            body: JSON.stringify({ v: 1, markdown: 'The guide.', createdAtMs: 1, updatedAtMs: 2 }),
+            revision: { headerVersion: 1, bodyVersion }, seq: 1, createdAt: 1, updatedAt: 2,
+          } };
+        },
+        scmActionExecute: async ({ actionId, input }) => {
+          if (!captureComputerOnline) return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Capture computer offline' };
+          expect(actionId).toBe('scm.diffSummary.capture');
+          return { success: true, comparison: { id: (captureHead === headSha ? 'a' : 'b').repeat(64), source,
+            repository: { rootPath: '/repo' }, endpoints: { before: baseOid, after: captureHead },
+            ...(pullRequest ? { pullRequest: { baseOid, url: prUrl + prSource.locator.number } } : {}),
+            inventory: { state: 'complete', reasons: [], files: [{ path: 'a.ts', changeKind: 'modified', binary: false,
+              generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }] },
+          }, metadata: { source, sourceKey: 'selected-pr' } };
+        },
+        homeDomainAction: async ({ actionId, input }) => {
+          const humanState = (reviewId: string, roundOrdinal: number) => ({
+            reviewId, roundOrdinal, requests: [], verdicts: [], needsYou: {
+              reviewId, roundOrdinal, reason: 'review_needs_you', needsYou: true, requestedVerdict: true,
+              pendingDecisions: false, canSubmitVerdict: true,
+            },
+          });
+          if (actionId === REVIEW_HUMAN_ACTION_IDS_V1.setReviewers) {
+            const { reviewId, roundOrdinal } = ReviewReviewersSetInputV1Schema.parse(input);
+            return humanState(reviewId, roundOrdinal);
+          }
+          expect(actionId).toBe('review.get');
+          summaryReads++;
+          const metadata = records.readMetadata(reviewId)!;
+          return { review: { ...metadata, ...(scenario === 'page_give' ? { owningTask: undefined } : {}), reviewId, createdAt: 1, updatedAt: 1,
+            counts: { total: comments.length, needsDecision: 0 } },
+          human: humanState(reviewId, metadata.currentRoundOrdinal) };
+        },
+        reviewCommentAction: async ({ input }) => {
+          const metadata = records.readMetadata(reviewId)!;
+          const { commentIds: selected, includeTaskLink } = ReviewCommentListActionRequestV1Schema.parse(input);
+          return { items: comments.filter(comment => !selected || selected.includes(comment.id)), cursor: null,
+            ...(includeTaskLink && metadata.owningTask
+              ? { taskLink: { currentRoundOrdinal: metadata.currentRoundOrdinal, owningTask: metadata.owningTask } } : {}) };
+        },
+        internalTaskAction: async ({ actionId, input, claimant, context }) => {
+          if (actionId === 'tasks.internal.transition' && context.runtimeAccountId !== scope.accountId) {
+            return { status: 'refused', reason: 'resource_permission_denied' };
+          }
+          if (actionId === 'tasks.internal.read') taskReads++;
+          if (actionId === 'tasks.internal.read' && failRead) {
+            failRead = false;
+            throw new Error('Task Home unavailable during retry');
+          }
+          if (actionId === 'tasks.internal.transition') transitions++;
+          const outcome = await task(actionId, input, claimant);
+          if (actionId === 'tasks.internal.transition' && loseTake && outcome.status === 'applied') {
+            loseTake = false;
+            throw new Error('Take committed before the connection dropped');
+          }
+          return outcome;
+        },
+        discussionAction: async ({ actionId, input }) => {
+          if (actionId !== 'discussion.post') throw new Error('Unexpected Discussion action');
+          const { localId, content } = input as { localId: string; content: unknown };
+          history.add(localId);
+          return { v: 1, serverId: scope.serverId, messageSeq: 1, message: {
+            id: localId, discussionId: 'correction', localId, seq: 1, authorAccountId: null, accountActor: null,
+            producerV1: null, createdAt: 1, mentionedAccountIds: [], content,
+            messageRef: { kind: 'discussion', discussion: { serverId: scope.serverId, discussionId: 'correction' }, messageId: localId },
+          } };
+        },
+        resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: scope.serverId, sessionId: sessionId! } }),
+        sessionSpawnNew: async ({ initialInput, admittedInput }) => {
+          expect(initialInput).toBeUndefined();
+          if (scenario === 'new_fix_lost_take') {
+            expect(admittedInput?.creationKey).toBe('fix-one');
+          } else {
+            expect(admittedInput?.recordAssociationKey).toBe(recordKey);
+          }
+          starts++;
+          if (scenario === 'held_after_birth') {
+            expect(await task('tasks.internal.edit', { taskId, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
+          }
+          if (starts === 1 && scenario === 'failed_start_then_retry') return { type: 'error', code: 'spawn_failed', retryable: false };
+          return { type: 'success', disposition: 'created', sessionId: handoverSession, executionTarget,
+            organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+        },
+        sessionSendMessage: async ({ sessionId, localId, message }) => {
+          const live = await task('tasks.internal.read', { taskId });
+          if (scenario !== 'standalone') expect(live).toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId } } });
+          if (failMessage) {
+            failMessage = false;
+            return { status: 'rejected', code: 'session_input_cancelled' };
+          }
+          deliveries.set(localId, message);
+          if (lostReply) {
+            lostReply = false;
+            throw new Error('Reply lost after accepting the message');
+          }
+          return { status: 'accepted', localId };
+        },
+      });
+      const started = await executor.execute('review.start', {
+        ...(scm ? { source, cwd: '/repo', sessionId: worker.sessionId } : { sessionId: worker.sessionId, scope: 'document', subject }),
+        instructions: 'Review the returned work.',
+        reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer' }, required: true }],
+        ...(scenario === 'standalone' ? {} : { owningTask }),
+      }, context);
+      if (scenario === 'pr_start_task_unavailable') failRead = false;
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 1 } } });
+      if (!started.ok) throw new Error('Review did not start');
+      const firstRound = ReviewRoundBindingV1Schema.parse((started.result as { reviewRound: unknown }).reviewRound);
+      const { reviewId } = firstRound;
+      let { roundOrdinal } = firstRound;
+      const comments = makeComments(reviewId);
+      const selected = comments.slice(0, 2).map(comment => comment.id);
+      const press = (actionRequestId: string, commentIds = selected) => executor.execute('review.apply', {
+        reviewId, roundOrdinal, sessionId: worker.sessionId, commentIds,
+      }, { serverId: scope.serverId, runtimeAccountId: scenario === 'read_only' ? 'reader' : scope.accountId,
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId });
+      if (beforeReturn) firstReturn = await returned(firstReturn.version, { prNumber: returnedPullRequestNumber });
+      if (scenario === 'pr_before_return_computer_offline') captureComputerOnline = false;
+      let replacement = firstReturn;
+      if (scenario.startsWith('pr_new_round_') || scenario === 'document_new_edition') {
+        expect(await press('round-one')).toMatchObject({ ok: true });
+        expect(deliveries.size).toBe(1);
+        const live = await task('tasks.internal.read', { taskId });
+        if (live.status !== 'applied' || !('todo' in live) || !live.todo.attemptBinding) throw new Error('Fix did not take the Task');
+        if (pullRequest) captureHead = '3'.repeat(40);
+        else bodyVersion = 2;
+        replacement = await returned(live.todo.version, { prNumber: 42, existingAttempt: live.todo.attemptBinding });
+        deliveries.clear();
+        history.clear();
+        transitions = 0;
+      }
+      if (scenario.startsWith('pr_new_round_') || scenario === 'document_new_round' || scenario === 'document_new_edition') {
+        const readsBeforeRound = taskReads;
+        const next = pullRequest ? await executor.execute('review.prepare_round', {
+          reviewRound: firstRound, previousRoundContext: {},
+          reviewInput: { source, cwd: '/repo', sessionId: worker.sessionId, instructions: 'Review the revised work.',
+            reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'reviewer' }, required: true }] },
+          comparisonCapture: { source, cwd: '/repo', sessionId: worker.sessionId },
+        }, context) : await executor.execute('review.new_round', { reviewId, subject: { ...subject, bodyVersion } }, context);
+        expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
+        if (!next.ok) throw new Error('Review did not continue');
+        ({ roundOrdinal } = ReviewRoundBindingV1Schema.parse((next.result as { reviewRound: unknown }).reviewRound));
+        if (scenario === 'pr_new_round_replaced') {
+          expect.soft(taskReads - readsBeforeRound, 'Task reads to start round 2').toBe(1);
+          expect.soft((await records.read(reviewId))?.rounds[1]?.taskReturn, 'round 2 sealed return').toEqual({
+            task: owningTask, version: replacement.lastReturned?.version,
+          });
+        }
+      }
+      const metadata = records.readMetadata(reviewId)!;
+      const recordKey = deriveSessionRecordAssociationKeyV1({
+        accountId: scope.accountId, record: { kind: 'reviewHandover', id: `${reviewId}:${roundOrdinal}` },
+      });
+      if (scenario === 'held_give') {
+        expect(await task('tasks.internal.edit', { taskId, fields: { hold: {} } })).toMatchObject({ status: 'applied' });
+      }
+      const replaced = scenario === 'moved_on' || scenario.startsWith('same_') || scenario.startsWith('other_pr_');
+      if (replaced) {
+        bodyVersion = scenario === 'moved_on' ? 2 : 1;
+        replacement = await returned(firstReturn.version, { prNumber: returnedPullRequestNumber, second: true });
+        expect(replacement.lastReturned?.version).not.toBe(firstReturn.lastReturned?.version);
+      }
+      if (scenario === 'pr_new_round_replaced') {
+        const reviewedReturn = replacement.lastReturned!;
+        replacement = await returned(replacement.version, { prNumber: 42, replaceAttempt: reviewedReturn.by });
+        expect(replacement.lastReturned?.by).not.toEqual(reviewedReturn.by);
+      }
+      // Corrections reopen the sealed Review and read the saved Task through their normal ports.
+      expect((await records.read(reviewId))?.rounds[roundOrdinal - 1]).toMatchObject(scm
+        ? { reviewedHead: captureHead }
+        : { subject: { ...subject, bodyVersion: replaced ? 1 : bodyVersion } });
+      if (scm) expect(replacement.handoff?.prRef).toMatchObject({
+        headSha: captureHead, url: returnUrl(returnedPullRequestNumber),
+      });
+      if (scenario.startsWith('pr_before_return')) {
+        const round = (await records.read(reviewId))?.rounds[0];
+        expect(round?.comparisonCapture?.input.source).toEqual(prSource);
+        expect(round?.taskReturn).toBeUndefined();
+      }
+      const stale = replaced || scenario === 'pr_new_round_replaced' || (beforeReturn && otherPullRequest);
+      const expectUntouched = async (result: ActionExecuteResult) => {
+        expect(result).toMatchObject({ ok: false, errorCode: 'task_claim_lost' });
+        expect(transitions).toBe(0);
+        expect(starts).toBe(0);
+        expect(deliveries.size).toBe(0);
+        expect(history.size).toBe(0);
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: replacement });
+      };
+      if (scenario === 'new_fix_lost_take') {
+        const fix = (actionRequestId: string) => executor.execute('review.apply', {
+          reviewId, roundOrdinal: metadata.currentRoundOrdinal, task: metadata.owningTask,
+          destination: 'newSession', creationKey: 'fix-one', commentIds: selected, text: 'Correct the selected paragraphs.',
+          executionTarget, directory: '/repo',
+        }, { serverId: scope.serverId, runtimeAccountId: scope.accountId,
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId });
+        const first = await fix('request-one');
+        expect(first, JSON.stringify(first)).toMatchObject({ ok: false,
+          details: { reviewHandoverSessionId: handoverSession, retryReviewHandover: true } });
+        expect(deliveries.size).toBe(0);
+        const retry = await fix('request-two');
+        expect(retry).toMatchObject({ ok: true, result: { status: 'spawned',
+          spawn: { sessionId: handoverSession, initialInput: { status: 'accepted' } } } });
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+          state: 'started', version: replacement.version + 1, attemptBinding: { sessionId: handoverSession },
+        } });
+        expect(deliveries.size).toBe(1);
+        return;
+      }
+      if (handover) {
+        const handOver = (creationKey: string) => executor.execute('session.spawn_new', {
+          creationKey, recordAssociationKey: recordKey, executionTarget, directory: { kind: 'path', path: '/repo' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          initialInput: { text: 'Continue the guide' },
+          reviewHandover: { reviewId, roundOrdinal: metadata.currentRoundOrdinal,
+            ...(scenario === 'page_give' ? { task: { ownerAccountId: created.scope.accountId, taskId } } : {}) },
+        }, { serverId: scope.serverId, runtimeAccountId: scope.accountId, surface: 'ui', authority: 'present_user',
+          actionCaller: { kind: 'host' }, actionRequestId: creationKey });
+        const first = await handOver('first-start');
+        if (stale) {
+          await expectUntouched(first);
+          return;
+        }
+        if (scenario === 'pr_give_replay' || scenario === 'pr_new_round_give') {
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { sessionId: handoverSession,
+            initialInput: { status: 'accepted' } } });
+          await expect(handOver('first-start')).resolves.toMatchObject({ ok: true, result: { sessionId: handoverSession } });
+          expect(deliveries.size).toBe(1);
+          expect(history.size).toBe(1);
+          expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+            state: 'started', version: replacement.version + 1, attemptBinding: { sessionId: handoverSession },
+          } });
+          return;
+        }
+        if (scenario === 'held_give') {
+          expect(first).toMatchObject({ ok: false, errorCode: 'on_hold' });
+          expect(starts).toBe(0);
+          expect(deliveries.size).toBe(0);
+          return;
+        }
+        if (scenario === 'held_after_birth') {
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'task_version_conflict',
+            details: { reviewHandoverSessionId: handoverSession, retryReviewHandover: true } });
+          const remaining = await task('tasks.internal.read', { taskId });
+          expect(remaining).toMatchObject({ status: 'applied',
+            todo: { state: 'ready_for_review', lastReturned: firstReturn.lastReturned } });
+          expect(remaining).not.toHaveProperty('todo.attemptBinding');
+          expect(starts).toBe(1);
+          expect(deliveries.size).toBe(0);
+          return;
+        }
+        if (scenario !== 'page_give') {
+          expect(starts, JSON.stringify(first)).toBe(1);
+          if (scenario === 'failed_start_then_retry') {
+            expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+              state: 'ready_for_review', version: firstReturn.version, results: [{ artifactId: subject.artifactId, bodyVersion: subject.bodyVersion }],
+            } });
+          } else {
+            expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+              state: 'started', attemptBinding: { sessionId: handoverSession },
+            } });
+            expect(first, JSON.stringify(first)).toMatchObject(scenario === 'failed_message'
+              ? { ok: true, result: { sessionId: handoverSession, initialInput: { status: 'rejected', code: 'session_input_cancelled' } } }
+              : { ok: false, details: { reviewHandoverSessionId: handoverSession, retryReviewHandover: true } });
+          }
+          expect(deliveries.size).toBe(0);
+        }
+        if (scenario === 'failed_retry_read') {
+          failRead = true;
+          expect(await handOver('first-start')).toMatchObject({ ok: false });
+          expect(starts).toBe(1);
+        }
+        const retry = scenario === 'page_give' ? first
+          : await handOver(scenario === 'failed_start_then_retry' ? 'second-start' : 'first-start');
+        expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true, result: { type: 'success',
+          sessionId: handoverSession, initialInput: { status: 'accepted' } } });
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: {
+          state: 'started', version: replacement.version + 1, attemptBinding: { sessionId: handoverSession }, results: [{ artifactId: subject.artifactId, bodyVersion: subject.bodyVersion }],
+        } });
+        expect(deliveries.size).toBe(1);
+        return;
+      }
+      const outcome = await press('first-press', scenario === 'empty' ? [] : selected);
+      if (scenario === 'standalone') {
+        expect(outcome).toMatchObject({ ok: true });
+        expect(summaryReads).toBe(0);
+        expect(deliveries.size).toBe(1);
+        return;
+      }
+      if (stale) {
+        await expectUntouched(outcome);
+        return;
+      }
+      if (scenario === 'empty' || scenario === 'read_only') {
+        expect(outcome).toMatchObject(scenario === 'empty' ? { ok: true, result: { status: 'unchanged' } }
+          : { ok: false, errorCode: 'resource_permission_denied' });
+        expect(deliveries.size).toBe(0);
+        expect(history.size).toBe(0);
+        expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { state: 'ready_for_review' } });
+        return;
+      }
+      if (scenario === 'lost_reply') {
+        expect(outcome).toMatchObject({ ok: false });
+        expect(await press('first-press')).toMatchObject({ ok: true });
+      } else {
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true });
+      }
+      if (scenario === 'pr_replay' || scenario === 'pr_new_round_apply') await expect(press('first-press')).resolves.toMatchObject({ ok: true });
+      expect(deliveries.size).toBe(1);
+      expect(history.size).toBe(1);
+      const [message] = deliveries.values();
+      for (const [index, comment] of comments.entries()) {
+        if (index < 2) expect(message).toContain(comment.body);
+        else expect(message).not.toContain(comment.body);
+      }
+      if (scenario === 'fresh_confirmation') {
+        expect(await press('second-press', comments.slice(2).map(comment => comment.id))).toMatchObject({ ok: true });
+        expect(deliveries.size).toBe(2);
+        expect(history.size).toBe(2);
+      }
+      expect(await task('tasks.internal.read', { taskId })).toMatchObject({ status: 'applied', todo: { version: replacement.version + 1 } });
+    });
+
   it('creates, replaces and clears a Discussion link and keeps it across title-only edits', async () => {
     const { port } = planGraphFixture();
     const base = { scope: { serverId: 'task-home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'task' };
@@ -553,6 +1325,37 @@ describe('Internal Task Action revisions', () => {
     expect(f.rows.get('todo.agents')?.value).toMatchObject({ hold: agents });
   });
 
+  it('previews a job at the status a recipient reads without its private sub-Tasks', async () => {
+    const { port } = planGraphFixture();
+    const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, state: 'unstarted' }, 1);
+    const phase = createTodoItemV1({ id: 'phase', title: 'Private phase', group: true, parentId: 'job' }, 1);
+    const child = createTodoItemV1({ id: 'child', title: 'Private work', parentId: 'phase', state: 'completed' }, 23);
+    const read = (accountId: string, sharePreview?: true, taskId = 'job') => {
+      const access = accountId === 'owner' ? 'owner' : 'view';
+      const row = (task: typeof job) => ({ ownerAccountId: 'owner', taskId: task.id, version: 1, access,
+        encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: task } });
+      return executeInternalTaskAction({ actionId: 'tasks.internal.read', input: { taskId, ownerAccountId: 'owner', sharePreview },
+        scope: { serverId: 'home', accountId }, port, requireCurrent() {}, createId: () => 'unused',
+        resources: { accountId, requireCurrent() {},
+          request: async ({ path }) => ({ status: 200, body: path === '/v1/tasks'
+            ? { tasks: accountId === 'owner' ? [row(job), row(phase), row(child)] : [row(job)] }
+            : row(taskId === 'phase' ? phase : job) }),
+          crypto: { randomBytes: length => new Uint8Array(length), open: async () => null, seal: async () => '',
+            openKey: async () => null, openAccount: async () => ({ value: null }), sealAccount: async () => '' } },
+      });
+    };
+    const owner = await read('owner');
+    const recipient = await read('recipient');
+    const preview = await read('owner', true);
+    expect(owner).toMatchObject({ status: 'applied', todo: { state: 'completed', done: true, completedAt: 23 } });
+    expect(recipient).toMatchObject({ status: 'applied', todo: { state: 'unstarted', done: false } });
+    expect(preview).toMatchObject({ status: 'applied', sharePreviewGroup: 'job', todo: { state: 'unstarted', done: false } });
+    expect(preview).not.toHaveProperty('todo.completedAt');
+    const phasePreview = await read('owner', true, 'phase');
+    expect(phasePreview).toMatchObject({ status: 'applied', sharePreviewGroup: 'phase' });
+    expect(phasePreview).not.toHaveProperty('todo.parentId');
+  });
+
   it('reads the same job state in the exact Action and filtered list without writing the job', async () => {
     const { port, rows } = planGraphFixture();
     const write = (fields: Parameters<typeof createTodoItemV1>[0]) => rows.set(`todo.${fields.id}`, {
@@ -605,6 +1408,56 @@ describe('Internal Task Action revisions', () => {
     await read('started');
   });
 
+  it('hides a former or retained lead Session from another Account read and list', async () => {
+    const { port, rows } = planGraphFixture();
+    const lead = { kind: 'session' as const, sessionId: 'lead-session' };
+    const resources: TaskResourceV1[] = [];
+    const write = (id: string, planOrigin: string, formerWorkers?: readonly string[]) => rows.set(`todo.${id}`, {
+      key: `todo.${id}`, version: 1,
+      value: (() => {
+        const todo = { ...createTodoItemV1({ id, title: id, group: true, state: 'started' }, 1),
+        assignee: lead,
+        ...(formerWorkers === undefined ? {} : { formerWorkers }),
+        planOrigin: { sessionId: planOrigin, source: { kind: 'plan_run', id: 'plan' }, digest: id } };
+        resources.push({ ownerAccountId: 'owner', taskId: id, version: 1, access: 'edit', encryptionMode: 'plain', encryptedDataKey: null,
+          content: { t: 'plain', v: todo } });
+        return todo;
+      })(),
+    });
+    write('origin-lead', 'lead-session');
+    write('former-lead', 'another-session', [digestTodoWorkerSessionIdV1(lead.sessionId)]);
+    const resourceOptions = (accountId: string) => ({ accountId, requireCurrent() {},
+      crypto: { randomBytes: (length: number) => new Uint8Array(length), openAccount: async () => ({ value: null }),
+        sealAccount: async () => '', openKey: async () => null, open: async () => null, seal: async () => '' },
+      request: async ({ method, path }: { method: 'GET' | 'PUT' | 'POST' | 'DELETE'; path: string }) => {
+        if (method !== 'GET') return { status: 405, body: { error: 'method_not_allowed' } };
+        if (path === '/v1/tasks') return { status: 200, body: { tasks: resources } };
+        const match = path.match(/^\/v1\/tasks\/owner\/([^/]+)$/);
+        const resource = resources.find(item => item.taskId === match?.[1]);
+        return resource ? { status: 200, body: resource } : { status: 404, body: { error: 'task_not_found' } };
+      },
+    });
+    const run = (accountId: string, actionId: 'tasks.internal.read' | 'tasks.internal.list', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId }, port,
+        requireCurrent() {}, createId: () => 'unused', resources: resourceOptions(accountId) });
+
+    for (const id of ['origin-lead', 'former-lead']) {
+      await expect(run('owner', 'tasks.internal.read', { ownerAccountId: 'owner', taskId: id })).resolves.toMatchObject({
+        status: 'applied', todo: { id, assignee: lead },
+      });
+      await expect(run('viewer', 'tasks.internal.read', { ownerAccountId: 'owner', taskId: id })).resolves.toMatchObject({ status: 'applied' });
+      const hidden = await run('viewer', 'tasks.internal.read', { ownerAccountId: 'owner', taskId: id });
+      expect(hidden).not.toHaveProperty('todo.assignee');
+    }
+    const listed = await run('viewer', 'tasks.internal.list', {});
+    expect(listed).toMatchObject({ status: 'ok' });
+    if (listed.status === 'ok') {
+      for (const todo of listed.todos.filter(todo => todo.id === 'origin-lead' || todo.id === 'former-lead')) {
+        expect(todo).not.toHaveProperty('assignee');
+      }
+    }
+  });
+
   it.each([
     { state: 'completed', childState: 'unstarted', ready: false },
     { state: 'canceled', childState: 'unstarted', ready: false },
@@ -622,7 +1475,7 @@ describe('Internal Task Action revisions', () => {
       executeInternalTaskAction({ actionId, input, port, scope: { serverId: 'home', accountId: 'account' },
         requireCurrent() {}, createId: () => 'unused', claimant: { sessionId: 'worker' } });
     expect(await run('tasks.internal.read', { taskId: 'phase' })).toMatchObject({ todo: { state } });
-    const readiness = ready ? { ready: true } : { ready: false, reason: 'blocker_not_terminal' };
+    const readiness = ready ? { ready: true } : { ready: false, reason: 'blocker_not_terminal', blockerTitles: ['Phase'] };
     expect(await run('tasks.internal.read', { taskId: 'waiting' })).toMatchObject({ todo: { readiness } });
     expect(await run('tasks.internal.list', {})).toMatchObject({
       todos: expect.arrayContaining([expect.objectContaining({ id: 'waiting', readiness })]),
@@ -808,6 +1661,18 @@ describe('Internal Task Action revisions', () => {
     expect(await fixture.adopt({ tasks })).toEqual(saved);
     expect(fixture.writes).toHaveLength(1);
     expect(fixture.rows).toEqual(committed);
+  });
+
+  it('leaves create uncertain after a lost reply when its fresh row is absent', async () => {
+    const read = vi.fn<AccountJsonKvCollectionPort['read']>(async () => ({ value: null, version: -1 }));
+    const mutate = vi.fn<AccountJsonKvCollectionPort['mutate']>(async () => { throw new Error('Connection lost'); });
+    await expect(executeInternalTaskAction({
+      actionId: 'tasks.internal.create', input: { fields: { title: 'Unconfirmed' } },
+      scope: { serverId: 'home', accountId: 'account' }, requireCurrent() {}, createId: () => 'fresh',
+      port: { read, list: async () => [], mutate },
+    })).resolves.toEqual({ status: 'uncertain', reason: 'task_storage_unavailable' });
+    expect(read.mock.calls).toEqual([['todo.index'], ['todo.fresh']]);
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 
   it('retains the committed label membership change across equivalent edits', async () => {
@@ -1032,8 +1897,9 @@ describe('Internal Task Action revisions', () => {
     const scope = { serverId: 'home', accountId: 'account' };
     const prior = { sessionId: 'worker', runId: 'first' };
     const replacement = { sessionId: 'worker', runId: 'replacement' };
-    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof prior) =>
-      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', claimant });
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof prior,
+      spending?: Pick<Parameters<typeof executeInternalTaskAction>[0], 'spending' | 'acceptanceAuthor'>) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', claimant, ...spending });
     const pause = (taskId: string, hold: { reason?: string } | null, claimant?: typeof prior) =>
       run('tasks.internal.edit', { taskId, fields: { hold } }, claimant);
     const take = (taskId: string, expectedVersion: number, claimant = prior, replaceAttempt?: typeof prior) =>
@@ -1075,7 +1941,11 @@ describe('Internal Task Action revisions', () => {
     expect(await pause('task', null)).toMatchObject({ status: 'applied' });
     expect(await read('task')).toMatchObject({ todo: { readiness: jobReadiness } });
 
-    expect(await take('working', 2, replacement, prior)).toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
+    // As an Agent's Take really arrives, with the spending check beside it.
+    expect(await run('tasks.internal.transition', { taskId: 'working', expectedVersion: 2, state: 'started',
+      claim: { kind: 'take', replaceAttempt: prior } }, replacement, { acceptanceAuthor: { kind: 'session', ...replacement },
+      spending: { check: async () => { throw new Error('Unexpected spending check'); }, notice: async () => {} } }))
+      .toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
     expect(await run('tasks.internal.transition', { taskId: 'working', expectedVersion: 3, state: 'completed',
       claim: { kind: 'result', report: 'Finished during pause' } }, replacement))
       .toMatchObject({ status: 'applied', todo: { report: 'Finished during pause' } });
@@ -1105,8 +1975,9 @@ describe('Internal Task Action revisions', () => {
     const parentRow = { ...childRow, taskId: heldParent.id, content: { t: 'plain',
       v: visibility === 'readable' ? heldParent : { ...heldParent, title: null } } };
     const { port } = planGraphFixture();
-    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
-      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+    type Admission = Parameters<typeof executeInternalTaskAction>[0]['admittedTaskStart'];
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, admittedTaskStart?: Admission) =>
+      executeInternalTaskAction({ actionId, input, scope, port, admittedTaskStart, requireCurrent() {}, createId: () => 'unused',
         claimant: { sessionId: 'guest-session' }, resources: {
           accountId: scope.accountId, requireCurrent() {},
           request: async ({ method, path, body }) => {
@@ -1150,15 +2021,99 @@ describe('Internal Task Action revisions', () => {
       })).toEqual({ status: 'refused', reason: 'task_not_found' });
       expect(childRow).toEqual(current);
     }
-    const taken = await run('tasks.internal.transition', { ...address, expectedVersion: 2, state: 'started', claim: { kind: 'take' } });
+    const admission = { task: address, scope, version: 2 };
+    const editedReceipt = { ...admission, parentVisible: true };
+    const taken = await run('tasks.internal.transition', { ...address, expectedVersion: 2, state: 'started', claim: { kind: 'take' } },
+      visibility === 'hidden' ? editedReceipt : undefined);
     if (visibility === 'hidden') {
       expect(JSON.stringify(listed)).not.toContain('parent');
       expect(JSON.stringify(read)).not.toContain('parent');
       expect(taken).toMatchObject({ status: 'applied', todo: { state: 'started' } });
-      expect(JSON.stringify(taken)).not.toContain('parent');
+      expect(taken).not.toHaveProperty('todo.parentId');
+      expect(InternalTaskStartAdmissionV1Schema.safeParse(editedReceipt).success).toBe(false);
+      expect(InternalTaskStartAdmissionV1Schema.parse(admission)).toEqual(admission);
     } else {
       expect(taken).toEqual({ status: 'refused', reason: 'task_not_ready' });
     }
+  });
+
+  it('admits only the predecessor addressed by the saved Task under the requester', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const ownerAccountId = 'task-owner';
+    const predecessor = { ownerAccountId, taskId: 'implementation' };
+    const successor = { ownerAccountId, taskId: 'verification' };
+    const work = createTodoItemV1({ id: predecessor.taskId, title: 'Implement' }, 1);
+    const child = { ...createTodoItemV1({ id: successor.taskId, title: 'Verify', blockedBy: [predecessor.taskId] }, 1),
+      planWorker: { baseFromTaskId: predecessor.taskId } };
+    const taskRow = (address: typeof predecessor, todo: unknown) => ({ ...address, version: 1, access: 'edit',
+      encryptionMode: 'plain', content: { t: 'plain', v: todo }, encryptedDataKey: null });
+    let predecessorState: 'unreadable' | 'unstarted' | 'returned' | 'no-branch' | 'canceled' = 'unreadable';
+    const run = (base?: { kind: 'default' }) => executeInternalTaskAction({
+      actionId: 'tasks.internal.read', input: { ...successor, start: { base } }, scope, port: planGraphFixture().port,
+      requireCurrent() {}, createId: () => 'unused', resources: {
+        accountId: scope.accountId, requireCurrent() {},
+        request: async ({ method, path }) => {
+          expect(method).toBe('GET');
+          const query = path.split('?selection=')[1];
+          if (query === undefined) return { status: 200, body: taskRow(successor, child) };
+          const { tasks } = TaskResourceSelectionV1Schema.parse(JSON.parse(decodeURIComponent(query)));
+          expect(tasks).toEqual([predecessor]);
+          return { status: 200, body: { tasks: [
+            taskRow({ ...predecessor, ownerAccountId: scope.accountId }, { ...work, state: 'ready_for_review', branch: 'wrong-account' }),
+            ...(predecessorState === 'unreadable' ? [] : [taskRow(predecessor, { ...work,
+              state: predecessorState === 'canceled' || predecessorState === 'unstarted' ? predecessorState : 'ready_for_review',
+              done: predecessorState === 'canceled', ...(predecessorState === 'no-branch' ? {} : { branch: 'returned-work' }),
+            })]),
+          ], selectionApplied: true } };
+        },
+        crypto: { randomBytes: () => new Uint8Array(32), openKey: async () => null, open: async () => null,
+          openAccount: async () => ({ value: null }), seal: async () => '', sealAccount: async () => '' },
+      },
+    });
+    expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_unreadable' });
+    expect(await run()).not.toHaveProperty('baseUnavailable');
+    predecessorState = 'unstarted';
+    expect(await run()).toEqual({ status: 'refused', reason: 'blocker_not_terminal' });
+    expect(await run({ kind: 'default' })).toEqual({ status: 'refused', reason: 'blocker_not_terminal' });
+    predecessorState = 'no-branch';
+    expect(await run()).toMatchObject({ status: 'refused', reason: 'task_base_unavailable',
+      baseUnavailable: { predecessor, title: 'Implement', choices: ['branch', 'default'] },
+    });
+    expect(await run({ kind: 'default' })).toMatchObject({ status: 'applied', start: { task: successor,
+      base: { source: 'project', predecessor },
+    } });
+    predecessorState = 'returned';
+    expect(await run()).toMatchObject({ status: 'applied', start: {
+      task: successor, scope, version: 1, base: { source: 'predecessor', ref: 'returned-work', predecessor },
+    } });
+    predecessorState = 'canceled';
+    expect(await run()).toMatchObject({ status: 'refused', reason: 'task_base_unavailable',
+      baseUnavailable: { predecessor, title: 'Implement', choices: ['branch', 'default'] },
+    });
+    expect(await run({ kind: 'default' })).toMatchObject({ status: 'applied', start: { task: successor,
+      base: { source: 'project', predecessor },
+    } });
+  });
+
+  it.each([false, true])('lists a Task after a branchless return without admitting a new worker (completed: %s)', async done => {
+    const { port, rows } = planGraphFixture();
+    const earlier = createTodoItemV1({ id: 'earlier', title: 'Prepare' }, 1);
+    const successor = { ...createTodoItemV1({ id: 'next', title: 'Verify', blockedBy: ['earlier'], labels: ['queue'] }, 1),
+      planWorker: { baseFromTaskId: 'earlier' } };
+    rows.set('todo.next', { key: 'todo.next', value: successor, version: 1 });
+    const setEarlier = (done: boolean) => rows.set('todo.earlier', { key: 'todo.earlier', version: 1,
+      value: { ...earlier, done, state: done ? 'completed' : 'ready_for_review' } });
+    const list = (ready?: true) => executeInternalTaskAction({ actionId: 'tasks.internal.list',
+      input: { label: 'queue', ready, includeStartAdmissions: true, includeAutomationReadiness: true },
+      scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
+    });
+    setEarlier(done);
+    const listed = InternalTaskListOutputSchema.parse(await list());
+    expect(listed).toMatchObject({ status: 'ok', todos: [{ id: 'next', readiness: { ready: true } }],
+      manualStartOnlyTasks: [{ ownerAccountId: 'account', taskId: 'next' }],
+    });
+    expect(listed).not.toHaveProperty('todos.0.start');
+    expect(await list(true)).toMatchObject({ status: 'ok', todos: [] });
   });
 
   it('answers the same blocked fact for one Task as for the list', async () => {
@@ -1172,7 +2127,7 @@ describe('Internal Task Action revisions', () => {
       mutate: async () => { throw new Error('A read must not write'); },
     } };
     const listed = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.list', input: {} });
-    const readiness = { ready: false, reason: 'blocker_not_terminal' };
+    const readiness = { ready: false, reason: 'blocker_not_terminal', blockerTitles: ['Open'] };
     expect(listed).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: 'task', readiness })]) });
     expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId: 'task' } }))
       .toMatchObject({ status: 'applied', todo: { id: 'task', readiness } });
@@ -1344,6 +2299,43 @@ describe('Internal Task Action revisions', () => {
     expect(rows.get(`todo.${taskId}`)?.value).toMatchObject({
       settledClaim: { attempt }, linkedSessions: { [attempt.sessionId]: { title: '', linkedAt: expect.any(Number) } },
     });
+  });
+
+  it.each([
+    { title: 'person', actor: { kind: 'person', accountId: 'lead' } as const,
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const },
+    { title: 'Session', actor: { kind: 'session', sessionId: 'reviewer' } as const,
+      context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: 'reviewer' } } as const },
+  ])('accepts a return saved at edition zero for a $title and keeps the attribution on replay', async ({ context, actor }) => {
+    const { port, rows } = planGraphFixture();
+    const taskId = 'returned-on-save';
+    const attempt = { sessionId: 'helper', runId: 'finished-run' };
+    rows.set(`todo.${taskId}`, { key: `todo.${taskId}`, version: 0, value: {
+      ...createTodoItemV1({ id: taskId, title: 'Finished', state: 'ready_for_review' }, 1),
+      settledClaim: { attempt }, report: 'Saved finished work',
+    } });
+    const base = { port, scope: { serverId: 'home', accountId: 'lead' }, requireCurrent() {}, createId: () => 'unused' };
+    const executor = createActionExecutor({
+      internalTaskAction: async args => executeInternalTaskAction({ ...base, ...args }),
+    } as ActionExecutorDeps);
+    const runtime = { ...context, runtimeAccountId: 'lead',
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'] } }),
+    };
+    const read = () => executor.execute('tasks.internal.read', { taskId }, runtime);
+    const accept = () => executor.execute('tasks.internal.transition', {
+      taskId, expectedVersion: 0, claim: { kind: 'accept', returnVersion: 0 },
+    }, runtime);
+    const lastReturned = { by: attempt, version: 0, addedAtSave: true };
+    expect(await read()).toMatchObject({ ok: true, result: { status: 'applied', todo: { version: 0, lastReturned } } });
+    const accepted = await accept();
+    expect(accepted).toMatchObject({ ok: true, result: { status: 'applied', todo: {
+      version: 1, lastReturned, state: 'completed', completedBy: actor, returnAcceptances: [
+        { returnVersion: 0, attempt, acceptedBy: actor },
+      ],
+    } } });
+    const settledRow = await port.read(`todo.${taskId}`);
+    expect(await accept()).toEqual(accepted);
+    expect(await port.read(`todo.${taskId}`)).toEqual(settledRow);
   });
 
   it('accepts a return added when saving a Task at edition zero and leaves replay unchanged', async () => {
@@ -1520,8 +2512,8 @@ describe('Internal Task Action revisions', () => {
     const firstResults = [{ artifactId: 'original', bodyVersion: 3 }];
     let prReads = 0;
     const executor = createActionExecutor({
-      internalTaskAction: async ({ actionId, input, claimant, linkedEvidence }) => executeInternalTaskAction({
-        actionId, input, claimant, linkedEvidence, scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task',
+      internalTaskAction: async ({ actionId, input, claimant, acceptanceAuthor, linkedEvidence }) => executeInternalTaskAction({
+        actionId, input, claimant, acceptanceAuthor, linkedEvidence, scope: task.scope, port: task.port, requireCurrent() {}, createId: () => 'task',
       }),
       scmActionExecute: async () => {
         prReads++;
@@ -1546,34 +2538,40 @@ describe('Internal Task Action revisions', () => {
       version: 2, state: 'ready_for_review', results: firstResults, handoff: { prRef: { headSha: secondHead } },
     } } });
     task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha };
-    expect(await task.transition(2, 'completed', { kind: 'merge' })).toMatchObject({ todo: { state: 'completed', version: 3 } });
+    const merge = await executor.execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 2,
+      state: 'completed', claim: { kind: 'merge' } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: task.scope.accountId });
+    expect(merge).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed', version: 3 } } });
+    expect(merge).not.toHaveProperty('result.todo.completedBy');
+    expect(task.current().todo).not.toHaveProperty('completedBy');
     await task.edit(3, 'Edited title');
     task.pr.headSha = firstHead;
     expect(await report(secondHead, [{ artifactId: 'another', bodyVersion: 7 }])).toMatchObject({ ok: true, result: { status: 'applied', todo: {
       title: 'Fix the regression', version: 2, state: 'ready_for_review', results: firstResults,
       handoff: { prRef: { headSha: secondHead } },
     } } });
-    expect(prReads).toBe(2);
+    expect(prReads).toBe(3);
     expect(task.current()).toMatchObject({ version: 4, todo: { title: 'Edited title', state: 'completed', results: firstResults } });
   });
 
   it.each([
     { scenario: 'same head', settled: true },
     { scenario: 'forge descendant', containsReturnedHead: true, settled: true },
-    { scenario: 'rewritten history', containsReturnedHead: false, reason: 'task_pr_mismatch' },
+    { scenario: 'rewritten history', containsReturnedHead: false, reason: 'task_pr_head_rewritten' },
     { scenario: 'unsupported forge with complete local history', localForward: true, settled: true },
-    { scenario: 'unavailable local history', reason: 'task_pr_unavailable' },
+    { scenario: 'unavailable local history', reason: 'task_pr_comparison_unavailable' },
     { scenario: 'offline Session', interruption: { ok: false, errorCode: 'machine_offline', error: 'offline' }, reason: 'machine_offline' },
     { scenario: 'native refusal', interruption: { ok: true, result: { success: false, errorCode: 'BACKEND_UNAVAILABLE',
       actionErrorCode: 'agent_isolation_unavailable', effectAttempted: false } }, reason: 'agent_isolation_unavailable' },
     { scenario: 'approval waiting', interruption: { ok: true, result: { kind: 'approval_request_created',
       artifactId: 'ask', actionId: 'scm.log.list' } }, reason: 'task_evidence_approval_required' },
-    { scenario: 'no first or merged head', headless: true, reason: 'task_pr_mismatch' },
-    { scenario: 'missing merged head', missingMergedHead: true, reason: 'task_pr_unavailable' },
+    { scenario: 'a return without a commit', headless: true, reason: 'task_pr_returned_head_missing' },
+    { scenario: 'missing merged head', missingMergedHead: true, reason: 'task_pr_comparison_unavailable' },
+    { scenario: 'a confirmed merge without its commit', missingMergeCommit: true, reason: 'task_pr_comparison_unavailable' },
   ] satisfies Array<{
     scenario: string; containsReturnedHead?: boolean; settled?: boolean; localForward?: boolean;
-    interruption?: ActionExecuteResult; headless?: boolean; missingMergedHead?: boolean; reason?: string;
-  }>)('settles a linked Task with $scenario', async ({ scenario, containsReturnedHead, settled, localForward, interruption, headless, missingMergedHead, reason }) => {
+    interruption?: ActionExecuteResult; headless?: boolean; missingMergedHead?: boolean; missingMergeCommit?: boolean; reason?: string;
+  }>)('settles a linked Task with $scenario', async ({ scenario, containsReturnedHead, settled, localForward, interruption, headless, missingMergedHead, missingMergeCommit, reason }) => {
     const task = linkedTaskFixture();
     const returnedHeadSha = '1'.repeat(40);
     const laterHead = '2'.repeat(40);
@@ -1604,8 +2602,8 @@ describe('Internal Task Action revisions', () => {
     expect(await transition(1, { kind: 'result', finish: { prRef: task.prRef } })).toMatchObject({
       status: 'applied', todo: { version: 2, state: 'ready_for_review' },
     });
-    task.pr = { ...task.pr, state: 'merged', mergeCommitSha: task.sha,
-      headSha: headless || missingMergedHead ? undefined : scenario === 'same head' ? returnedHeadSha : laterHead };
+    task.pr = { ...task.pr, state: 'merged', mergeCommitSha: missingMergeCommit ? undefined : task.sha,
+      headSha: missingMergedHead ? undefined : scenario === 'same head' ? returnedHeadSha : laterHead };
     const before = task.current();
     const result = await transition(2, { kind: 'merge' });
     if (settled) {
@@ -1616,7 +2614,7 @@ describe('Internal Task Action revisions', () => {
       expect(result).toMatchObject({ reason });
       expect(task.current()).toEqual(before);
     }
-    const local = containsReturnedHead === undefined && scenario !== 'same head' && !headless && !missingMergedHead;
+    const local = containsReturnedHead === undefined && scenario !== 'same head' && !headless && !missingMergedHead && !missingMergeCommit;
     expect(calls).toEqual(['scm.pullRequest.get', 'scm.pullRequest.get', ...(local ? ['scm.log.list'] : [])]);
   });
 
@@ -1781,8 +2779,10 @@ describe('Internal Task Action revisions', () => {
     expect(reopened.todo).not.toHaveProperty('handoff');
     expect(reopened.todo).not.toHaveProperty('branch');
 
-    // The returned Task still leads to both former workers, even though its result is now the last worker's.
-    expect.soft(reopened.todo.linkedSessions).toEqual({
+    // The stored Task retains both former workers while this response exposes only the history flag.
+    expect(reopened.todo.hadEarlierWorker).toBe(true);
+    expect(reopened.todo.linkedSessions).toEqual({});
+    expect(work.current().todo.linkedSessions).toEqual({
       [work.attempt.sessionId]: { title: '', linkedAt: expect.any(Number) },
       [next.sessionId]: { title: '', linkedAt: expect.any(Number) },
     });
@@ -1790,10 +2790,10 @@ describe('Internal Task Action revisions', () => {
     await expect(executeInternalTaskAction({ ...work, actionId: 'tasks.internal.read', input: { taskId: 'task' },
       requireCurrent() {}, createId: () => 'unused',
     })).resolves.toMatchObject({ status: 'applied', todo: {
-      linkedSessions: { [next.sessionId]: { title: '', linkedAt: expect.any(Number) } },
-      report: 'Last report',
+      hadEarlierWorker: true, report: 'Last report',
+      linkedSessions: expect.not.objectContaining({ [next.sessionId]: expect.anything() }),
     } });
-    expect(work.current().todo.linkedSessions).not.toHaveProperty(work.attempt.sessionId);
+    expect(Object.keys(work.current().todo.linkedSessions ?? {})).toEqual([next.sessionId]);
   });
 
   it('takes no status from the worker that handed over a Task after nobody works on it', async () => {
@@ -1809,8 +2809,9 @@ describe('Internal Task Action revisions', () => {
       return result.todo;
     };
     const released = await read();
-    // The link stays for the history and as the way to the chat.
-    expect(Object.keys(released.linkedSessions ?? {})).toEqual([work.attempt.sessionId]);
+    expect(released.hadEarlierWorker).toBe(true);
+    expect(released.linkedSessions).toEqual({});
+    expect(Object.keys(work.current().todo.linkedSessions ?? {})).toEqual([work.attempt.sessionId]);
     expect(selectTodoStatusSessionsV1(readTodoClaimedSessionIdV1(released), () => Object.keys(released.linkedSessions ?? {}),
       hasTodoEarlierWorkV1(released))).toEqual([]);
   });
@@ -1868,6 +2869,17 @@ describe('Internal Task Action revisions', () => {
     expect(work.current().todo.linkedSessions).toEqual({
       ...original, [work.attempt.sessionId]: { title: '', linkedAt: expect.any(Number) },
     });
+  });
+
+  it('publishes the completion of a Task returned with an already merged pull request', async () => {
+    const handoff = linkedTaskFixture();
+    handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
+    await expect(handoff.transition(1, 'ready_for_review', {
+      kind: 'result', report: 'Already merged',
+      finish: { kind: 'mark_completed_on_merge', prRef: { ...handoff.prRef, headSha: handoff.pr.headSha! } },
+    })).resolves.toMatchObject({ status: 'applied', todo: {
+      state: 'completed', lifecycle: { completed: { occurredAt: expect.any(Number) } },
+    } });
   });
 
   it('hands off only the claimed Task to an open PR and completes it only after that PR is verified merged', async () => {

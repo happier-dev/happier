@@ -7,6 +7,7 @@ export type AccountSettingsSyncStatus =
     | { state: 'idle' | 'synced'; lastSyncedAt: number | null }
     | {
         state: 'retrying' | 'failed';
+        lastSyncedAt?: number;
         message: string;
         retryable: boolean;
         kind: AccountSettingsSyncStatusKind;

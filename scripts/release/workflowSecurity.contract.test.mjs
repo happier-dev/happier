@@ -210,6 +210,14 @@ const exceptions = {
     matches: (workflow, job) => !hasSecrets({ env: workflow.env, job }) && job.environment === undefined
       && job.permissions?.issues === 'write' && trustedCheckouts(job),
   },
+  'cli-smoke-test.yml/remove-package': {
+    rules: ['actor-admission'], reason: 'Deletes the smoke test package of its own run with the built-in token; it checks out and runs no repository code.',
+    matches: (workflow, job) => onlyBuiltinToken(workflow, job) && workflow.env === undefined && job.env === undefined
+      && JSON.stringify(job.permissions) === JSON.stringify({ actions: 'write' })
+      && job.steps?.length === 1 && job.steps[0].uses === undefined
+      && !String(job.steps[0].run).includes('${{')
+      && String(job.steps[0].run).includes('/runs/$GITHUB_RUN_ID/artifacts?name=cli-smoke-package'),
+  },
   'perf-comment-v0-3.yml/comment': {
     rules: ['trusted-control', 'actor-admission'],
     reason: 'Owner W2 (2026-11-18): report-only sticky PR comment from trusted default-branch control; the head run identity only selects the open pull request, and its artifact is read as data.',

@@ -68,7 +68,7 @@ export async function warmDaemonVoiceInferenceOnVoiceHomeAttach(
     const { config } = resolveLocalVoiceAdapterSettings(params.settings);
     const tts = parseLocalVoiceTtsSettings(config?.tts);
     const stt = parseLocalVoiceSttSettings(config?.stt);
-    const speakingPackId = tts.provider === 'local_neural' && tts.localNeural.model === 'kokoro'
+    const speakingPackId = tts.autoSpeakReplies !== false && tts.provider === 'local_neural' && tts.localNeural.model === 'kokoro'
         && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution }).preferredExecution === 'daemon'
         ? resolveKokoroDaemonTtsPackId(tts.localNeural.assetId)
         : null;

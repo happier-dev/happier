@@ -31,7 +31,7 @@ import { startManagedProviderConsumerApplication } from '@/providers/broker/mana
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderBrokerRouteGrantSigningInputV2, type ProviderBrokerAccountOpenResponseV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { startPeerMediationLoopbackServer } from '@/daemon/peer/mediation/loopback/server';
@@ -242,7 +242,7 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                 consumerScope.register(worker.shutdown);
                 consumerScope.register(hub.shutdown);
                 if (!worker.available || !hub.available) throw new Error(`Expected native peer endpoints: worker=${worker.available ? 'ready' : worker.reason}, hub=${hub.available ? 'ready' : hub.reason}`);
-                const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+                const key = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(7)), secretKey: new Uint8Array(32).fill(7) };
                 const trustRoots = [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }];
                 const custody = createManagedProviderExplicitStartCustody({ machineId: hubMachineId,
                   happyHomeDir: homeDir, controller: pluginReloadController });
@@ -300,8 +300,8 @@ it('admits signed-out Agent Sessions through the probed local gateway and chosen
                       initiator: { accountId: 'account', machineId: peerMachineId, endpointId: worker.endpoint.endpointId },
                       target: { custodianAccountId: 'account', machineId: hubMachineId, endpointId: hub.endpoint.endpointId },
                       consumer: request.consumer, application: request.application };
-                    return { ok: true, authority: { payload, signature: { alg: 'Ed25519', keyId: 'home',
-                      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(
+                    return { ok: true, authority: { payload, signature: { alg: 'ml-dsa-65', keyId: 'home',
+                      valueBase64Url: Buffer.from(signMlDsa65(Buffer.from(
                         createProviderBrokerRouteGrantSigningInputV2(payload)), key.secretKey)).toString('base64url') } },
                       target: { custodianAccountId: 'account', brokerMachineId: hubMachineId,
                         endpointId: hub.endpoint.endpointId, endpointRevision: 1, endpoint: hub.endpoint },

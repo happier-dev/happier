@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios from 'axios';
@@ -14,7 +14,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { AccountSettingsSchema, MachineSetupApplyInputV1Schema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareExternalActionRequesterAccountAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -46,7 +46,7 @@ function encryptedPublication(material: { type: 'dataKey'; machineKey: Uint8Arra
   return { dataEncryptionKey: encodeBase64(key.dataEncryptionKey), metadata: createMachineContentCodec(key).encodeStored(
     MachinePublishedMetadataV1Schema.parse({ host: 'fixture', platform: 'linux', happyCliVersion: '0.0.0',
       homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
-      installationPublicKey: encodeBase64(installationPublicKey, 'base64url') })), metadataVersion: 1 };
+      ...machineMetadataKeysFixture(encodeBase64(installationPublicKey, 'base64url')) })), metadataVersion: 1 };
 }
 
 describe('original CLI Account finite Project admission', () => {
@@ -58,8 +58,8 @@ describe('original CLI Account finite Project admission', () => {
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
       : { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey }, credentialProvenance: 'stored_session' };
     const currentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
+    const scopeKey = resolveAccountSettingsScopeKey({ token: token });
     // This is ordinary Account custody, not a runtime-only policy override:
     // the receiving Account retains the same default Ask requirement.
     setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({
@@ -76,7 +76,7 @@ describe('original CLI Account finite Project admission', () => {
       serverIdentityId: input.homeId, actionId: 'machines.setup.apply' as const, requestId: 'environment-request',
       target: { kind: 'machine' as const, machineId: 'guest' } };
     const machine = { id: 'guest', kind: 'persistent', active: true, installationId: 'guest-installation', revokedAt: null,
-      installationPublicKey: encodeBase64(installation.publicKey),
+      installationPublicKey: encodeBase64(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
       ...(mode === 'e2ee' ? encryptedPublication(material, installation.publicKey, keys.publicKey) : {}),
       access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' } };
@@ -165,10 +165,10 @@ describe('original CLI Account finite Project admission', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob', tokenEpoch: 7,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const input = { workspace: { serverId: 'srv_finite_home', workspaceId: 'checkout', machineId: 'alice-guest', rootPath: '/repo' }, phase: 'setup' };
     const machine = { id: 'alice-guest', kind: 'persistent', active: false, installationId: 'alice-installation',
-      installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: encodeBase64(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
@@ -219,7 +219,7 @@ describe('original CLI Account finite Project admission', () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'terminal-owner', tokenEpoch: 4,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(6));
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
     const currentness = createAccountEncryptionCurrentnessRequestFixture({ token,
       encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey } });
@@ -257,9 +257,9 @@ describe('original CLI Account finite Project admission', () => {
     const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
     let credentialCurrent = true;
     let retireDuringInventory = false;
-    const guestKeys = nacl.sign.keyPair();
+    const guestKeys = installationKeyPairFixture();
     const machine = { id: input.workspace.machineId, kind: 'persistent', active: false,
-      installationId: 'guest-installation', ...installationKeysAnswerFixture(guestKeys, 'guest-installation'), installationPublicKey: encodeBase64(guestKeys.publicKey), revokedAt: null, replacedByMachineId: null,
+      installationId: 'guest-installation', ...installationKeysAnswerFixture(guestKeys, 'guest-installation'), installationPublicKey: encodeBase64(guestKeys.ed25519PublicKey), revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'terminal-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -323,10 +323,10 @@ describe('original CLI Account finite Project admission', () => {
     const input = { workspace: { serverId: 'srv_finite_home', workspaceId: 'checkout', machineId: 'guest', rootPath: '/private-repo' }, phase: 'setup' };
     const binding = { serverIdentityId: 'srv_finite_home', accountId: 'encrypted-owner', authentication: { kind: 'account' as const, tokenEpoch: 3 },
       actionId: 'projects.prepare' as const, requestId: 'encrypted-request', target: { kind: 'machine' as const, machineId: 'guest' } };
-    const guestKeys = nacl.sign.keyPair();
+    const guestKeys = installationKeyPairFixture();
     const installationPublicKey = guestKeys.publicKey;
     const machine = { id: 'guest', kind: 'persistent', active: false, installationId: 'installation',
-      ...installationKeysAnswerFixture(guestKeys, 'installation'), installationPublicKey: encodeBase64(installationPublicKey), revokedAt: null,
+      ...installationKeysAnswerFixture(guestKeys, 'installation'), revokedAt: null,
       replacedByMachineId: null, ...encryptedPublication(material, installationPublicKey, keys.publicKey), runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'encrypted-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -383,9 +383,9 @@ describe('original CLI Account finite Project admission', () => {
       const result = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
       const rawGuest = vi.spyOn(machineTransport, 'callExactMachineRpc').mockRejectedValue(new Error('guest_offline'));
       const requests: unknown[] = [];
-      const guestKeys = nacl.sign.keyPair();
+      const guestKeys = installationKeyPairFixture();
       const machine = { id: workspace.machineId, kind: 'persistent', active: false,
-        installationId: 'guest-installation', ...installationKeysAnswerFixture(guestKeys, 'guest-installation'), installationPublicKey: encodeBase64(guestKeys.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationId: 'guest-installation', ...installationKeysAnswerFixture(guestKeys, 'guest-installation'), installationPublicKey: encodeBase64(guestKeys.ed25519PublicKey), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: null, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'finite-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {

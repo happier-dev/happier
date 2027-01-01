@@ -508,119 +508,74 @@ describe('F14: automationWorker perf cost contracts', () => {
     }
   });
 
-  it('W4-05: skips startup legacy/managedTarget backfill scans when /v3/automations/worker/assignments reports legacyBackfillPending: false, and runs them once when true', async () => {
-    const runBootCase = async (legacyBackfillPending?: boolean) => {
-      const directory = await mkdtemp(join(tmpdir(), `w405-backfill-${legacyBackfillPending}-`));
-      const probeDemands: (string | null)[] = [];
-      let legacySelectionQueries = 0;
-      let managedTargetQueries = 0;
-      let previewEnrollmentQueries = 0;
-      let fallbackListQueries = 0;
+  it.each([2, 20])('loads %i assignments on startup and reconnect without legacy repair reads', async (count) => {
+    const directory = await mkdtemp(join(tmpdir(), 'worker-assignment-startup-'));
+    const machineId = 'machine-startup';
+    const requests: string[] = [];
+    let keepsMachineInUse = true;
 
-      const server = createServer((req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-        if (url.pathname === '/v3/automations/worker/assignments') {
-          probeDemands.push(url.searchParams.get('includeLegacyBackfillPending'));
-          res.end(JSON.stringify({
-            assignments: [],
-            settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
-            legacyBackfillPending,
-          }));
-          return;
-        }
-        if (url.pathname === '/v3/automations/query') {
-          let body = '';
-          req.on('data', chunk => { body += String(chunk); });
-          req.on('end', () => {
-            const selection = JSON.parse(body) as {
-              legacySessionLifecycleSelections?: boolean;
-              managedTargetUnindexed?: boolean;
-              retainedPreviewEnrollments?: boolean;
-            };
-            if (selection.legacySessionLifecycleSelections) {
-              legacySelectionQueries += 1;
-              res.end(JSON.stringify({ automations: [], legacySessionLifecycleSelections: [], nextCursor: null }));
-              return;
-            }
-            if (selection.managedTargetUnindexed) {
-              managedTargetQueries += 1;
-              res.end(JSON.stringify({ automations: [], nextCursor: null }));
-              return;
-            }
-            if (selection.retainedPreviewEnrollments) {
-              previewEnrollmentQueries += 1;
-              res.end(JSON.stringify({ automations: [], nextCursor: null }));
-              return;
-            }
-            fallbackListQueries += 1;
-            res.end(JSON.stringify({ automations: [], nextCursor: null }));
-          });
-          return;
-        }
-        if (url.pathname === '/v3/automations') {
-          fallbackListQueries += 1;
-          res.end(JSON.stringify({ automations: [], nextCursor: null }));
-          return;
-        }
-        if (url.pathname.endsWith('/worker/run-lifecycle')) {
-          res.end(JSON.stringify({ sources: [] }));
-          return;
-        }
-        res.end(JSON.stringify({ ok: true }));
-      });
-
-      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('Expected port');
-      const origin = `http://127.0.0.1:${address.port}`;
-      vi.stubEnv('HAPPIER_HOME_DIR', directory);
-      vi.stubEnv('HAPPIER_SERVER_URL', origin);
-      vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
-      reloadConfiguration();
-      const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
-      await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
-
-      const worker = startConnectedAutomationWorker(startAutomationWorker, {
-        token: 'test-token',
-        credentials,
-        machineId: 'machine-w405',
-      });
-
-      try {
-        await waitFor(() => probeDemands.length >= 1, 'initial worker-start assignments read');
-        if (legacyBackfillPending !== false) {
-          await waitFor(
-            () => legacySelectionQueries >= 1 && managedTargetQueries >= 1,
-            'startup backfill scan queries when legacyBackfillPending is true',
-          );
-        } else {
-          await pause(80);
-        }
-        await worker.refreshAssignments();
-        await pause(40);
-        expect(probeDemands).toEqual(['true', 'false']);
-        return { legacySelectionQueries, managedTargetQueries, previewEnrollmentQueries, fallbackListQueries };
-      } finally {
-        await worker.stop();
-        server.closeAllConnections();
-        await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
-        await rm(directory, { recursive: true, force: true });
+    const server = createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === '/v3/automations/worker/assignments') {
+        // Older Homes run three additional queries when the flag is true or omitted.
+        const suppressLegacyProbe = url.searchParams.get('includeLegacyBackfillPending') === 'false';
+        requests.push(suppressLegacyProbe ? 'assignments' : 'assignments with legacy probe');
+        res.end(JSON.stringify({
+          assignments: Array.from({ length: count }, (_, index) => ({
+            machineId, automationId: `automation-${index}`, nextClaimAt: null, executionRecipeVersion: 2,
+            hasBackupFreshnessTrigger: false, keepsMachineInUse,
+          })),
+          settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
+          runLifecycleSources: [],
+          // The worker may still receive a legacy hint from an earlier Home.
+          legacyBackfillPending: true,
+        }));
+        return;
       }
-    };
+      if (url.pathname === '/v3/automations' || url.pathname === '/v3/automations/query') {
+        requests.push('automation definitions');
+        res.end(JSON.stringify({ automations: [], nextCursor: null }));
+        return;
+      }
+      if (url.pathname === '/v3/automations/runs/claim') {
+        res.end(JSON.stringify({ run: null, automation: null, accountCurrentness: null }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
 
-    const skipped = await runBootCase(false);
-    expect(skipped.legacySelectionQueries).toBe(0);
-    expect(skipped.managedTargetQueries).toBe(0);
-    expect(skipped.previewEnrollmentQueries).toBe(0);
-    expect(skipped.fallbackListQueries).toBe(0);
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    vi.stubEnv('HAPPIER_SERVER_URL', origin);
+    vi.stubEnv('HAPPIER_WEBAPP_URL', origin);
+    reloadConfiguration();
+    const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
+    await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
 
-    const ran = await runBootCase(true);
-    expect(ran.legacySelectionQueries).toBe(1);
-    expect(ran.managedTargetQueries).toBe(1);
-    expect(ran.previewEnrollmentQueries).toBe(1);
-    expect(ran.fallbackListQueries).toBe(0);
-    expect(await runBootCase()).toEqual(ran);
+    const worker = startAutomationWorker({ token: credentials.token, credentials, machineId });
+    try {
+      await worker.resume();
+      expect(await worker.liveWorkProducer.read()).toMatchObject({
+        coverage: 'complete',
+        items: [{ category: 'automation_assignment', state: 'active' }],
+      });
+
+      worker.pause();
+      keepsMachineInUse = false;
+      await worker.resume();
+      expect(await worker.liveWorkProducer.read()).toEqual({ coverage: 'complete', items: [] });
+      expect(requests).toEqual(['assignments', 'assignments']);
+    } finally {
+      await worker.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('skips full assignments refresh and duplicate empty claim when exact catchUp wakes arrive during an in-flight claim for the same Run', async () => {
@@ -640,7 +595,6 @@ describe('F14: automationWorker perf cost contracts', () => {
         res.end(JSON.stringify({
           assignments: [],
           settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
-          legacyBackfillPending: false,
         }));
         return;
       }

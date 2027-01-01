@@ -8,7 +8,7 @@ export function activeTemporaryLaunch(onLeave: () => void = () => undefined) {
         activationId: '00000000-0000-4000-8000-000000000001',
         homeServerIdentityId: 'srv_runner', creatorAccountId: 'creator', creatorTokenEpoch: 1,
         activationExpiresAt: null, workspace: { kind: 'choose_on_endpoint' },
-        sessionId: 'session-1', machineId: 'machine-1', activationSigningPublicKey: 'a'.repeat(43),
+        sessionId: 'session-1', machineId: 'machine-1', activationSigningPublicKey: 'A'.repeat(2_603),
         authoringCommitment: 'a'.repeat(43),
         artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
         endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'creator' },

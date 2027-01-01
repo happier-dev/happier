@@ -8,7 +8,7 @@ import {
   type MachineLiveStreamWireFrameV1 as MachineLiveStreamFrameV1,
   type PeerMediationObservabilityEventV1,
 } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
+import { deriveMlDsa65PublicKey, signMlDsa65 } from '@happier-dev/protocol/crypto/mlDsa65';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
@@ -69,10 +69,10 @@ function liveStreamCaps(overrides: Partial<LiveStreamCaps> = {}): LiveStreamCaps
   };
 }
 
-const relaySigningKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+const relaySigningKeyPair = { publicKey: deriveMlDsa65PublicKey(new Uint8Array(32).fill(17)), secretKey: new Uint8Array(32).fill(17) };
 const relayAuthorizationTrustRoots = [{
   keyId: 'relay-key-1',
-  publicKeyBase64Url: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
+  publicKey: Buffer.from(relaySigningKeyPair.publicKey).toString('base64url'),
 }] as const;
 
 function relayAuthorization(
@@ -100,8 +100,8 @@ function relayAuthorization(
     payload,
     signature: {
       keyId: 'relay-key-1',
-      alg: 'Ed25519',
-      valueBase64Url: Buffer.from(tweetnacl.sign.detached(signingInput, relaySigningKeyPair.secretKey)).toString('base64url'),
+      alg: 'ml-dsa-65',
+      valueBase64Url: Buffer.from(signMlDsa65(signingInput, relaySigningKeyPair.secretKey)).toString('base64url'),
     },
   };
 }
@@ -438,8 +438,8 @@ describe('machineLiveStreamRelayHandler observability', () => {
       ...relayAuthorization(),
       signature: {
         keyId: 'relay-key-1',
-        alg: 'Ed25519',
-        valueBase64Url: Buffer.from(new Uint8Array(tweetnacl.sign.signatureLength)).toString('base64url'),
+        alg: 'ml-dsa-65',
+        valueBase64Url: Buffer.from(new Uint8Array(3309)).toString('base64url'),
       },
     } as const;
     await getSocketHandler(socket, MACHINE_LIVE_STREAM_SOCKET_EVENT)(startMessage('stream_1', forged));

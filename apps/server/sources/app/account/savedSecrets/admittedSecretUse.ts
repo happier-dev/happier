@@ -241,6 +241,7 @@ function authorizeHostedTargetCheckScope<TEnvironment extends HostedTargetCheckE
         environment: TEnvironment | undefined;
         requesterAccountId: string;
         authentication: DeploymentAuthentication;
+        admittedTeamCheck?: boolean;
     }>,
 ) {
     if (!input.projectSourceId || input.admission.source.id !== input.projectSourceId) {
@@ -249,7 +250,7 @@ function authorizeHostedTargetCheckScope<TEnvironment extends HostedTargetCheckE
     if (input.environment && input.environment.projectSourceId !== input.projectSourceId) {
         return { ok: false as const, error: 'deployment_unavailable' as const };
     }
-    if (!canAdmitHostedDeployment(input.admission.owner, input.requesterAccountId, input.authentication)) {
+    if (!input.admittedTeamCheck && !canAdmitHostedDeployment(input.admission.owner, input.requesterAccountId, input.authentication)) {
         return { ok: false as const, error: 'deployment_access_denied' as const };
     }
     if (input.environment && input.environment.controllerMachineId !== null) {
@@ -261,6 +262,7 @@ function authorizeHostedTargetCheckScope<TEnvironment extends HostedTargetCheckE
         repository: input.admission.source.repository,
         owner: input.admission.owner,
         environment: input.environment,
+        use: undefined,
     };
 }
 
@@ -304,9 +306,10 @@ async function refuseHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheck
 
 /** Resolve the Home-side association scope for an immediate hosted target read. */
 export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope,
-    checkCredential?: PreAdmittedHostedTargetCheckSecretInput['hostedCredential'],
+    options: Readonly<{ checkCredential?: PreAdmittedHostedTargetCheckSecretInput['hostedCredential']; privateBroker?: true }> = {},
 ) {
-    const { canAdmitHostedDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
+    const { checkCredential } = options;
+    const { canAdmitHostedDeployment, canAdmitHostedTeamDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
     const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
     if (input.newProject) {
         if (input.projectSourceId !== undefined || input.environmentId !== undefined) {
@@ -325,6 +328,7 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
             repository: input.newProject.repository,
             owner: input.newProject.owner,
             environment: undefined,
+            use: undefined,
         };
     }
     if (!input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };
@@ -337,10 +341,20 @@ export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTarget
     );
     if (!loaded.ok) return loaded;
     const environment = environmentRead?.row;
+    const owner = loaded.admission.owner;
+    let admittedTeamCheck = false;
+    if (owner.kind === 'team' && environment
+        && canAdmitHostedTeamDeployment(input.authentication) && loaded.admission.canManage) {
+        const { readDeploymentCredentialCustody } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
+        if (options.privateBroker || readDeploymentCredentialCustody() === 'home') {
+            const { isTeamHostedDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentStoredContent');
+            admittedTeamCheck = await isTeamHostedDeploymentEnvironmentInTx(tx, owner, environment);
+        }
+    }
     const scope = authorizeHostedTargetCheckScope(canAdmitHostedDeployment, {
         projectSourceId: input.projectSourceId,
         admission: loaded.admission,
-        environment,
+        environment, admittedTeamCheck,
         requesterAccountId: input.requesterAccountId,
         authentication: input.authentication,
     });
@@ -357,7 +371,9 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Host
     hostedCredential: PreAdmittedHostedTargetCheckSecretInput['hostedCredential'];
     reportCheckSignerUnavailable: boolean;
 }>) {
-    const scope = await readHostedTargetCheckScopeInTx(tx, input, input.reportCheckSignerUnavailable ? input.hostedCredential : undefined);
+    const scope = await readHostedTargetCheckScopeInTx(tx, input, {
+        checkCredential: input.reportCheckSignerUnavailable ? input.hostedCredential : undefined,
+    });
     if (!scope.ok) return scope;
     const bindingId = input.projectSourceId ?? `new-project:${input.newProject!.requestKey}`;
     const use = createDeploymentTargetCheckSecretUse(tx, {

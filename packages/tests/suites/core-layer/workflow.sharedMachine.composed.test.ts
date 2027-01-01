@@ -626,7 +626,7 @@ async function fixture(mode: 'plain' | 'e2ee' = 'plain', laterBlocks: WorkflowDe
                 credentials: { token: await server.guest.signInFor(machine.id),
                     accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)) },
                 workflowRunBirth: guestEncryption.heldRun.birth, ...(replaySource ? { workflowReplaySourceKey: replaySource.key } : {}),
-                installationPublicKey: machine.keys.publicKey, installationXWing: {
+                installationMlDsa65PublicKey: machine.keys.publicKey, installationXWing: {
                     publicKey: decodeBase64(installationRecipient.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11(),
                 }, randomBytes: tweetnacl.randomBytes,
             });
@@ -694,7 +694,7 @@ async function prepareDaemonHome(f: Readonly<{ directory: string; machine: Machi
         machineIdByServerId: { [serverId]: f.machine.id } }), { mode: 0o600 });
     await writeFile(localConfiguration.paths.installationIdentityFile!, JSON.stringify({ version: 1,
         installationId: f.machine.installationId, createdAt: Date.now(),
-        publicKey: Buffer.from(f.machine.keys.publicKey).toString('base64url'),
+        publicKey: Buffer.from(f.machine.keys.secretKey.slice(32)).toString('base64url'),
         privateKey: Buffer.from(f.machine.keys.secretKey).toString('base64url'),
         ...(xWingSeed ? { xWingSeed: encodeBase64(xWingSeed, 'base64url') } : {}) }), { mode: 0o600 });
     // The coordinator looks at the Run's folder through the daemon's plugin runtime.

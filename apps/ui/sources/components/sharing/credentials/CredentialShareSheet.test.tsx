@@ -686,10 +686,17 @@ describe('Credential Share sheet', () => {
         });
 
         it('shares nothing when the value can’t be given either, and says why', async () => {
-            const { row } = await openDevin(MANAGER, { directExportSupport: 'unsupported' });
+            const { screen, row } = await openDevin(MANAGER, { directExportSupport: 'unsupported' });
             await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'locked',
                 reason: { message: expect.stringContaining('teams.credentials.edit.brokeredNativeLoginUse') } }));
             expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+            // The closed row says why, and never names a level the Team wasn't given.
+            const level = screen.findAllByTestId('credential-share:credential-share-level:team:team-1')[0]!;
+            const words = level.findAll(({ children }) => children.every(child => typeof child === 'string')).flatMap(({ children }) => children);
+            expect(words).toContain('shareSheet.accessLevel');
+            expect(words).not.toContain('shareSheet.credentials.levels.canUse');
+            const closed = screen.findAllByTestId('credential-share:credential-share-grant-team:team-1')[0]!;
+            expect(closed.props.accessibilityLabel).toContain('teams.credentials.edit.brokeredNativeLoginUse');
         });
 
         it('asks again before Retry gives away a pool whose accounts changed', async () => {
@@ -1012,6 +1019,69 @@ describe('Credential Share sheet', () => {
         await act(async () => Modal.hideAll());
         await act(async () => openShare!());
         await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: purpose === 'ordinary' ? 'editable' : 'locked', value: 'view' }));
+    });
+
+    it.each([
+        ['everyone gets the value', { allMembersAllowedRoutes: ['brokered', 'direct'] }, 'edit'],
+        ['a Group gets the value', { allMembersAllowedRoutes: null, groupGrants: [{ teamGroupId: 'group-design', allowedRoutes: ['brokered', 'direct'] }] }, 'edit'],
+        ['everyone uses it', { allMembersAllowedRoutes: ['brokered'] }, 'view'],
+    ] as const)('tells the sharer how many people wait for the value a private service holds: %s', async (_name, audience, level) => {
+        const serverId = await addHome();
+        const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-team-one' };
+        const source = { v: 1 as const, kind: 'connected_account' as const, credentialIncarnation: 'vercel-account-incarnation',
+            target: { kind: 'account' as const, account } };
+        const resource = teamCredentialResourceFixture({
+            id: 'resource-existing', custodianAccountId: HOME_A.accountId, source, directExportSupport: 'supported',
+            allMembersAllowedRoutes: audience.allMembersAllowedRoutes ? [...audience.allMembersAllowedRoutes] : null,
+            groupGrants: 'groupGrants' in audience ? audience.groupGrants.map(grant => ({ ...grant, allowedRoutes: [...grant.allowedRoutes] })) : [],
+            deliveryPolicy: { preferredAllowedModes: level === 'edit' ? ['brokered', 'direct'] : ['brokered'] },
+        });
+        answerTeam(serverId, { viewer: MANAGER, candidate: { source, offeredByResourceId: resource.id, directExportSupport: 'supported', secretLocation: 'broker' } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { body: resource });
+        const { id, displayName, enabled, revision, deliveryPolicy, brokerPlacement, brokerPresentation,
+            readiness, recoveryAction, capabilities, createdAt, updatedAt } = resource;
+        harness.answer(serverId, TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sourceResources.list'], { body: { resources: [{
+            id, team: { id: 'team-1', name: 'Team' }, displayName, enabled, revision, deliveryPolicy,
+            brokerPlacement, brokerPresentation, readiness, recoveryAction, capabilities, createdAt, updatedAt,
+        }], nextCursor: null } });
+        const WAITING_PATH = `/v2/teams/team-1/credential-resources/${id}/direct-material`;
+        let pending = 3;
+        harness.answer(serverId, WAITING_PATH, { select: () => ({ body: pending > 0
+            ? { status: 'not_ready', reason: 'preparation_pending', counts: { pending } }
+            : { status: 'ready', reason: null, counts: { pending } } }) });
+        harness.answer(serverId, '/v1/teams/members/list', { body: { items: [
+            teamMembershipFixture({ id: 'membership-lee', accountId: 'account-lee', account: accountDisplayProfileFixture('Lee') }),
+        ], nextCursor: null } });
+
+        const { row, screen } = await openSheet(serverId, { kind: 'connected_account', serverId, account });
+        await vi.waitFor(() => expect(row()?.level).toMatchObject({ value: level }));
+        const waiting = (count: number) => `teams.credentials.share.valueWaiting(count=${count})`;
+        if (level === 'view') {
+            expect(screen.getTextContent()).not.toContain('valueWaiting');
+            expect(harness.requestsFor(WAITING_PATH)).toHaveLength(0);
+            return;
+        }
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(waiting(3)));
+
+        // Somebody else shared meanwhile. The row reads the Home again once this press is over.
+        pending = 2;
+        const press = async (testId: string) => {
+            await vi.waitFor(() => expect(screen.findAllByTestId(testId).length, testId).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync(testId);
+        };
+        const shareWithLee = async () => {
+            await press('credential-share-people:team-1');
+            await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-audience-picker:header:input').length).toBeGreaterThan(0));
+            await act(async () => screen.changeTextByTestId('team-credential-audience-picker:header:input', 'Lee'));
+            await press('team-credential-audience-pick-member:membership-lee');
+        };
+        await press('credential-share:credential-share-level:team:team-1');
+        await shareWithLee();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(waiting(2)));
+        expect(screen.getTextContent()).not.toContain(waiting(3));
+        pending = 0;
+        await shareWithLee();
+        await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('valueWaiting'));
     });
 
     it('opens the existing offer instead of offering the same credential twice', async () => {

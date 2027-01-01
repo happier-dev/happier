@@ -1,7 +1,7 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes } from 'node:crypto';
 import fastify, { type FastifyRequest } from 'fastify';
-import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
 
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -13,8 +13,10 @@ import {
   EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionExecutionAuthorizationRequestV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeExternalActionHttpBodyV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -37,7 +39,7 @@ it.each(['environment', 'account'] as const)('routes a signed %s Usage read from
   const accountId = 'account';
   const installationId = 'collector-installation';
   const target = { kind: 'machine', machineId: 'collector' } as const;
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: ['usage'], ids: [] },
     targets: scope === 'environment' ? { environments: ['staging'], machines: [target.machineId], sessions: [] } : null });
   const credential = { credentialId: '00000000-0000-4000-8000-000000000001', principalId: 'usage-principal', accountId, grant };

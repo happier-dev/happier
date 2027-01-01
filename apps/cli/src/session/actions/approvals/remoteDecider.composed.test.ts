@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -27,7 +29,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORI
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema, parseExternalActionDaemonDispatchResult,
   projectExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
@@ -40,7 +42,7 @@ import type { VerifyExternalActionExecutionAuthorization } from '@/daemon/extern
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createClientActionReverseDispatcher } from '../clientActionReverseDispatch';
@@ -323,7 +325,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
     return await withConfiguredDaemonTestHome({ prefix: 'happier-remote-decider-', env: {
       HAPPIER_SERVER_URL: 'https://approval.test', HAPPIER_WEBAPP_URL: 'https://approval.test',
       HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
-      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+      HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
     } }, async () => {
       const serverId = configuration.activeServerId;
       const requesterAccountId = scenario === 'target_live' && !externalActionClient ? 'guest' : 'owner';
@@ -333,11 +335,11 @@ describe('remote person approval through credentialed CLI and registered daemon 
       const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
       const installation = await readOrCreateInstallationIdentity();
       const privateKey = decodeBase64(installation.privateKey, 'base64url');
-      const publicKey = decodeBase64(installation.publicKey, 'base64url');
+      const publicKey = decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url');
       const currentnessChannel = await createRequesterCurrentnessSocketHarness();
       onTestFinished(() => currentnessChannel.close());
       const settings = AccountSettingsSchema.parse({});
-      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token)!,
+      setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token: token })!,
         loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings });
       const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
       const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
@@ -527,9 +529,20 @@ describe('remote person approval through credentialed CLI and registered daemon 
         } }),
         externalActionTarget: { kind: 'session', sessionId: managerSessionId } }))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      else if (missingClientPort) {
+        expect(await daemon.execute('approval.request.create', {
+          actionId: 'file.editor.save', actionArgs: { tabId: 'file:src/main.ts' },
+          summary: 'Save draft', createdBy: { surface: 'agent' },
+        }, originContext)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+        expect(approvalCreates).toBe(0);
+        expect(stored).toBeNull();
+        expect(effects).toEqual([]);
+        expect(transport).not.toHaveBeenCalled();
+        const counts: Record<string, number> = {};
+        return { first: { http: counts, ...executionCounts() }, replay: { http: counts, ...executionCounts() } };
+      }
       else if (!target) expect(await daemon.execute('approval.request.create', {
         ...(failedBeforeOverride ? { actionId: 'machines.command.run', actionArgs: { command: 'printf effect' } }
-          : missingClientPort ? { actionId: 'file.editor.save', actionArgs: {} }
           : { actionId: 'session.goal.set', actionArgs: { sessionId: managerSessionId, objective: 'Ship goal controls', resumeInactiveWithInitialGoal: false } }),
         summary: failedBeforeOverride ? 'Run command after check' : 'Set manager goal',
         createdBy: { surface: hostOverride ? 'cli' : 'agent' },
@@ -626,7 +639,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
         http.push(`GET ${path}`);
         if (path === '/v1/machines/origin-machine') return { status: 200, data: { machine: {
           id: 'origin-machine', kind: 'persistent', active: true, installationId: installation.installationId,
-          installationPublicKey: encodeBase64(publicKey, 'base64'),
+          installationMlDsa65PublicKey: encodeBase64(publicKey, 'base64url'),
           revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
           access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
             resourceMode: 'plain', accessState: 'ready' },
@@ -846,32 +859,6 @@ describe('remote person approval through credentialed CLI and registered daemon 
         const counts: Record<string, number> = {};
         return { first: { http: counts, ...executionCounts() }, replay: { http: counts, ...executionCounts() } };
       }
-      if (missingClientPort) {
-        expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-          ok: false, errorCode: 'unsupported_action',
-        } } });
-        expect(stored).toMatchObject({ status: 'failed', execution: {
-          ok: false, errorCode: 'unsupported_action',
-        } });
-        expect(transport.mock.calls.map(([request]) => request.method))
-          .toEqual([RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED]);
-        expect(await decide()).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-          ok: false, errorCode: 'unsupported_action',
-        } } });
-        expect(transport.mock.calls.map(([request]) => ({ method: request.method, request: request.request })))
-          .toEqual([{ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, request: { artifactId: 'approval' } }]);
-        expect(signedAdmissions).toBe(1);
-        expect(signedDeliveries).toBe(1);
-        expect(effects).toEqual([]);
-        expect(publications.size).toBe(1);
-        expect(publicationRequests).toEqual(['approval-result:approval']);
-        expect(JSON.parse(publications.get('approval-result:approval')!)).toMatchObject({
-          artifactId: 'approval', actionId: 'file.editor.save', status: 'failed',
-          execution: { ok: false, errorCode: 'unsupported_action' },
-        });
-        const http: Record<string, number> = {};
-        return { first: { http, ...executionCounts() }, replay: { http, ...executionCounts() } };
-      }
       if (missingAppWaiter) {
         expect(transport).not.toHaveBeenCalled();
         expect(signedDeliveries).toBe(0);
@@ -946,7 +933,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
     await approveGoal(false, 'mcp_client');
   });
 
-  it('records a failed client effect when the originating daemon lacks a client port', async () => {
+  it('refuses to create an editor approval when the originating daemon lacks a client port', async () => {
     await approveGoal(false, 'missing_client');
   });
 

@@ -3,17 +3,23 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { bigQueryEngine } from '../../../../database-bigquery/src/connection.js';
+import { clickHouseEngine } from '../../../../database-clickhouse/src/connection.js';
+import { duckDbEngine } from '../../../../database-duckdb/src/connection.js';
+import { seedDuckDbFixture } from '../../../../database-duckdb/test-support/nativeFixture.js';
 import { act, cloneElement, isValidElement, Profiler, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, openAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
   type JsonValue,
+  type DatabaseEnginesServiceV1,
+  type PluginDatabaseEngineDefinitionV1,
 } from '@happier-dev/plugin-sdk';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseCapabilityV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
@@ -39,6 +45,7 @@ import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { completePresentationPluginUiDataClient } from '../../../../../../apps/ui/sources/dev/testkit/pluginUiDataClient';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
   ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1,
@@ -145,10 +152,23 @@ async function daemon(
   setup?: (database: ReturnType<typeof openSqliteDatabaseSync>) => void,
   holdSqliteConnection = false,
   connectionAddress?: string,
+  definition?: PluginDatabaseEngineDefinitionV1,
 ) {
   const contributedEngine = bigQueryManifest.contributes.databaseEngines?.find(engine =>
     connectionAddress?.startsWith(`${engine.id}://`));
-  const databaseEngines = contributedEngine ? {
+  const databaseEngines: DatabaseEnginesServiceV1 = definition ? {
+    ...computerOwnerEngines,
+    list: () => [{ id: definition.declaration.engineId, ...definition.declaration }],
+    async open(engine, input) {
+      expect(engine).toBe(definition.declaration.engineId);
+      const connection = await definition.runtime.open(input);
+      return {
+        engine,
+        execute: (operation, signal) => definition.runtime.execute(connection, operation, signal),
+        close: () => definition.runtime.close(connection),
+      };
+    },
+  } : contributedEngine ? {
     ...computerOwnerEngines,
     list: () => [{ ...contributedEngine, capabilities: contributedEngine.capabilities.map(capability =>
       DatabaseCapabilityV1Schema.parse(capability)) }],
@@ -170,7 +190,7 @@ async function daemon(
   await connectionRows.put(
     {
       ...connectionRef,
-      engine: contributedEngine?.id ?? (connectionAddress ? 'postgresql' : 'sqlite'),
+      engine: definition?.declaration.engineId ?? contributedEngine?.id ?? (connectionAddress ? 'postgresql' : 'sqlite'),
       label: 'billing_dev',
       savedSecretRef: 'opaque-ref',
       placement: 'machine',
@@ -308,7 +328,7 @@ async function daemon(
     signal.throwIfAborted();
     const resource = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1);
     if (!resource?.createProducer) throw new Error('Expected the Workbench connection producer');
-    const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
+    const context = createTestResourceInvocationContext({ databaseEngines,
       ...ownerCall, signal, secrets, accountStorage: account, daemonStorage: storage.daemon, resources,
       context: { kind: 'surface', mountInstanceKey: consoleMountId, launchInput: launchInput ?? null },
     });
@@ -412,6 +432,7 @@ async function mountWorkbench(
     headerBar?: boolean;
     /** Mount under a phone's page chrome, which takes the header's actions into its navigation bar. */
     phone?: boolean;
+    onFoldedLayout?: (setFolded: (folded: boolean) => void) => void;
     onHeaderCommit?: () => void;
     teams?: readonly { id: string; name: string }[];
     sharingReads?: string[];
@@ -464,6 +485,8 @@ async function mountWorkbench(
             ok: false as const,
             errorCode: error.code,
             error: error.message,
+            // The real host names where the Action failed, and the Console shows such a refusal through another branch.
+            failureCause: projectActionFailureCauseV1(error, 'action.handler'),
           };
         throw error;
       }
@@ -498,6 +521,9 @@ async function mountWorkbench(
     async openCollectionQuery() { throw new Error('Unexpected collection query'); },
   });
   function MountedConsole(context: RenderContext) {
+    const [foldedLayout, setFoldedLayout] = useState(false);
+    const onFoldedLayout = options.onFoldedLayout;
+    useEffect(() => { onFoldedLayout?.(setFoldedLayout); }, [onFoldedLayout]);
     const sdkHostApi = context.hostApi;
     const hostApi = useMemo((): RenderContext['hostApi'] => {
       if (!holdSqliteConnection) return sdkHostApi;
@@ -526,7 +552,7 @@ async function mountWorkbench(
       },
       { pageLocation: false },
     );
-    return (
+    const console = (
       mounted && (
         <WorkbenchProvider instance={mounted}>
           {options.readRailPage ? <WorkbenchRail targetKey={targetKey} /> : options.showRail
@@ -541,9 +567,13 @@ async function mountWorkbench(
         </WorkbenchProvider>
       )
     );
+    return onFoldedLayout
+      ? <HappierPageChromeProvider chrome={foldedLayout ? phoneChrome : wideChrome}>{console}</HappierPageChromeProvider>
+      : console;
   }
   let consoleReads = 0;
   let consoleText: JsonValue = { sql: options.sql, history: [] };
+  const wideChrome = { showsTitle: false };
   const phoneChrome = { showsTitle: true, publishTitle: () => {},
     renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
   const page = await createPluginUiTestkit({
@@ -783,6 +813,40 @@ describe('saved queries in the Console', () => {
     expect((await remote.queryRows.get(rowId))?.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]).toBe(true);
   });
 
+  it.each([
+    { type: 'text', value: 'monthly', cleared: { defaultValue: { type: 'text', value: '' } } },
+    { type: 'integer', value: '7', cleared: {} },
+  ])('saves a cleared $type Console input after changing a different default in the save form', async ({ type, value, cleared }) => {
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const editedSql = 'SELECT ?1 AS reporting_period, ?2 AS region';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const original = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Report range', connectionRef, sql, parameters: [
+        { name: 'period', defaultValue: { type, value } },
+        { name: 'region', defaultValue: { type: 'text', value: 'north' } },
+      ],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...original, sql }); });
+    await act(async () => console.setEditorText(editedSql));
+    await settle();
+    await act(async () => typeInto('Value of ?1', ''));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Value of ?2', 'south'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const { ownerAccountId, rowId, revision } = read.parse(console.saved.get('saved'));
+    const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }));
+    expect(saved).toMatchObject({ revision: 2, sql: editedSql });
+    expect(saved.parameters).toEqual([
+      { name: 'period', ...cleared },
+      { name: 'region', defaultValue: { type: 'text', value: 'south' } },
+    ]);
+  });
+
   it('saves a default-only edit as a draft without changing the prior verified revision', async () => {
     const sql = 'SELECT ?1 AS period, ?2 AS region;';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
@@ -978,7 +1042,7 @@ describe('saved queries in the Console', () => {
       sql: 'SELECT @period AS period, @region AS region, @limit_value AS row_limit',
       aliasEdit: 'SELECT @period AS selected_period, @region AS region, @limit_value AS row_limit',
       placeholderEdit: "SELECT @`region` AS region, @period AS selected_period, @category AS category, '''it's @limit_value''' AS row_limit",
-      retained: [1, 0], added: [], positional: false,
+      retained: [1, 0], added: [{ name: 'category' }], positional: false,
     },
     {
       dialect: 'SQLite named', address: undefined,
@@ -1099,6 +1163,48 @@ describe('saved queries in the Console', () => {
       ...draftBefore?.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true,
     });
     expect(remote.grants.map(({ rowId }) => rowId)).toEqual([verified.rowId]);
+  });
+
+  it('copies a teammate’s parameter definitions into a private draft when the reader edits an alias', async () => {
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const editedSql = 'SELECT ?1 AS reporting_period, ?2 AS region';
+    const viewer = { accountId: 'viewer-account', access: 'view' } as const;
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const parameters = [
+      { name: 'period', defaultValue: { type: 'text', value: 'monthly' } },
+      { name: 'region', defaultValue: { type: 'text', value: 'north' } },
+    ];
+    const original = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Team report', connectionRef, sql, parameters,
+    }));
+    const originalRef = { ownerAccountId: original.ownerAccountId, rowId: original.rowId, revision: original.revision };
+    await remote.invoke(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, {
+      query: originalRef, audience: { kind: 'team', teamId: 'team-analytics' },
+    });
+    await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, originalRef);
+    const shared = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, originalRef, viewer));
+    expect(shared).toMatchObject({ access: 'view', visibility: 'shared', status: 'verified', sql, parameters });
+
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...shared, sql }); });
+    await act(async () => console.setEditorText(editedSql));
+    await settle();
+    const { invoke } = remote;
+    vi.spyOn(remote, 'invoke').mockImplementation((action, input, requester) =>
+      invoke(action, input, action === SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1 ? viewer : requester));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const copy = read.parse(console.saved.get('saved'));
+    expect(copy).toMatchObject({
+      ownerAccountId: viewer.accountId, revision: 1, access: 'owner', visibility: 'private', status: 'draft', sql: editedSql,
+    });
+    expect(copy.queryId).not.toBe(original.queryId);
+    expect(remote.grants.map(({ rowId }) => rowId)).toEqual([original.rowId]);
+    expect(copy.parameters).toEqual(parameters);
   });
 
   it.each([1, 2])('uses the saved default for untouched Console parameters when changing slot %s', async slot => {
@@ -1234,6 +1340,8 @@ describe('saved queries in the Console', () => {
     await act(async () => control.press('Run'));
     await settle();
     expect(console.execution.get('run').error?.code).toBe('database_saved_query_parameter_missing');
+    expect(document.body.textContent).toContain('Fill in every value first, or choose NULL for an empty one.');
+    expect(document.body.textContent).not.toContain('Nothing was changed.');
     await act(async () => typeInto('Value of ?1', 'weekly'));
     await act(async () => typeInto('Value of ?1', ''));
     await act(async () => control.press('Run'));
@@ -1241,6 +1349,219 @@ describe('saved queries in the Console', () => {
     expect(console.execution.get('run').result).toMatchObject({
       ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '' }, { type: 'text', value: 'south' }] }] }],
     });
+  });
+
+  it.skipIf(!process.env.HAPPIER_TEST_NATIVE_CLICKHOUSE_URL)('explains positional refusal and runs the suggested ClickHouse form', async () => {
+    const address = process.env.HAPPIER_TEST_NATIVE_CLICKHOUSE_URL!;
+    const remote = await daemon(undefined, true, address, clickHouseEngine);
+    const { control, instance, targetKey } = await mountConsole({
+      sql: 'SELECT toInt64(7) AS answer', remote, holdSqliteConnection: true,
+      descriptor: { ...connectionDescriptor(), engine: 'clickhouse' },
+    });
+    const sql = 'SELECT toInt64(?) AS answer';
+    const value = { type: 'integer', value: '7' } as const;
+    await expect(remote.invoke(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+      operation: 'statement.run', mode: 'read', target: { kind: 'connection', ...connectionRef },
+      statement: { sql, parameters: [value] },
+    })).resolves.toMatchObject({ ok: false,
+      code: 'database_operation_unavailable',
+      reason: expect.stringContaining('without positional parameters'),
+    });
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({
+      ok: true, results: [{ rows: [{ cells: [value] }] }],
+    });
+  });
+
+  it.each(['duckdb', 'bigquery'] as const)('runs a typed saved %s question through its provider', async (engine) => {
+    const placeholder = engine === 'bigquery' ? '@day' : '$1';
+    const requests: unknown[] = [];
+    let address = 'bigquery://fixture@fixture-project?location=EU';
+    if (engine === 'duckdb') {
+      const directory = await mkdtemp(join(tmpdir(), 'dbw-duckdb-journey-'));
+      cleanups.push(() => rm(directory, { recursive: true, force: true }));
+      const file = join(directory, 'owned.duckdb');
+      await seedDuckDbFixture(file);
+      address = pathToFileURL(file).href.replace(/^file:/, 'duckdb:');
+    } else {
+      vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+        expect(url.origin).toBe('https://bigquery.googleapis.com');
+        if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
+          const body = JSON.parse(String(init.body));
+          if (body.configuration?.dryRun) return Response.json({ statistics: { query: { statementType: 'SELECT' } } });
+          requests.push(body);
+          const reason = body.configuration?.query.query === 'SELECT @from, @from, ?' ? 'invalidQuery' : 'bytesBilledLimitExceeded';
+          return Response.json({ error: { errors: [{ reason }] } }, { status: 400 });
+        }
+        throw new Error('Unexpected BigQuery request');
+      });
+      cleanups.push(async () => { vi.unstubAllGlobals(); });
+    }
+    const remote = await daemon(undefined, true, address, engine === 'duckdb' ? duckDbEngine : bigQueryEngine);
+    const { control, page, instance, targetKey } = await mountConsole({
+      sql: '', remote, holdSqliteConnection: true,
+      descriptor: { ...connectionDescriptor(), engine },
+    });
+    const console = instance.console(targetKey);
+    const integer = (value: string) => ({ type: 'integer', value } as const);
+    const expected = (sql: string, value: string, result: unknown, moved = false) => {
+      if (engine === 'bigquery') {
+        expect(requests.splice(0)).toMatchObject([{ configuration: { query: {
+          query: sql, parameterMode: 'NAMED',
+          queryParameters: [{ name: 'day', parameterType: { type: 'INT64' }, parameterValue: { value } }],
+        } } }]);
+      } else {
+        expect(result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [
+          ...(moved ? [integer('1')] : []), integer(value), integer(value),
+        ] }] }] });
+      }
+    };
+
+    const run = async () => {
+      await act(async () => control.press('Run'));
+      await settle();
+      return console.execution.get('run');
+    };
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const save = async (first = false) => {
+      await page.press(await page.getByRole('button', { name: 'Save query' }));
+      await settle();
+      if (first) await act(async () => typeInto('Name', 'Typed question'));
+      await act(async () => control.press('Save query'));
+      await settle();
+      return read.parse(console.saved.get('saved'));
+    };
+    const reopen = async ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => {
+      await act(async () => console.newQuery());
+      const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }));
+      if (saved.sql === undefined) throw new Error('Expected the saved SQL');
+      const sql = saved.sql;
+      await act(async () => console.openSaved({ ...saved, sql }));
+      await settle();
+    };
+    const originalSql = `SELECT ${placeholder} AS answer, ${placeholder} AS again`;
+    const movedSql = originalSql.replace('SELECT ', 'SELECT 1 AS marker, ');
+    const edit = async (sql: string) => {
+      await act(async () => console.setText(sql));
+      await settle();
+    };
+    const field = `Value of ${placeholder}`;
+    await edit(originalSql);
+    await page.getByRole('textbox', { name: field });
+    await page.press(await page.getByRole('button', { name: `Type of ${placeholder}: text` }));
+    await settle();
+    await page.press(await page.getByRole('menuitemradio', { name: 'integer' }));
+    await settle();
+    await act(async () => typeInto(field, '7'));
+    expected(originalSql, '7', (await run()).result);
+    const first = await save(true);
+    await reopen(first);
+    expected(originalSql, '7', (await run()).result);
+    await act(async () => typeInto(field, '9'));
+    expected(originalSql, '9', (await run()).result);
+    await edit(movedSql);
+    const moved = await save();
+    expect(moved.revision).toBe(first.revision + 1);
+    await reopen(moved);
+    expected(movedSql, '9', (await run()).result, true);
+
+    await edit(movedSql.replace(' AS answer', ' AS cleared_answer'));
+    await act(async () => typeInto(field, ''));
+    expect((await run()).error?.code).toBe('invalid_parameters');
+    expect(requests).toEqual([]);
+    const cleared = await save();
+    expect(cleared.parameters).toEqual([{ name: engine === 'bigquery' ? 'day' : placeholder }]);
+    await reopen(cleared);
+    expect((await run()).error?.code).toBe('database_saved_query_parameter_missing');
+    expect(requests).toEqual([]);
+
+    if (engine === 'bigquery') {
+      await act(async () => console.newQuery());
+      const mixed = 'SELECT @from, @from, ?';
+      await edit(mixed);
+      await act(async () => typeInto('Value of @from', 'left'));
+      await act(async () => typeInto('Value of ?', 'right'));
+      expect((await run()).result).toMatchObject({ ok: false });
+      expect(requests.splice(0)).toMatchObject([{ configuration: { query: {
+        query: mixed, parameterMode: 'NAMED',
+        queryParameters: [
+          { name: 'from', parameterValue: { value: 'left' } },
+          { parameterValue: { value: 'right' } },
+        ],
+      } } }]);
+    }
+  });
+
+  it.each([
+    { engine: 'sqlite', address: undefined, placeholder: '?1', expression: '?1' },
+    ...(process.env.HAPPIER_TEST_NATIVE_POSTGRES_URL ? [{
+      engine: 'postgresql', address: process.env.HAPPIER_TEST_NATIVE_POSTGRES_URL,
+      placeholder: '$1', expression: '$1::bigint',
+    }] : []),
+  ] as const)('runs, saves and reopens a typed $engine question, including a moved and cleared parameter', async ({ engine, address, placeholder, expression }) => {
+    const remote = await daemon(undefined, true, address);
+    const { control, page, instance, targetKey } = await mountConsole({
+      sql: '', remote, holdSqliteConnection: true, descriptor: { ...connectionDescriptor(), engine },
+    });
+    const console = instance.console(targetKey);
+    const run = async () => {
+      await act(async () => control.press('Run'));
+      await settle();
+      return console.execution.get('run');
+    };
+    const expectValue = async (value: string, moved = false) => {
+      expect((await run()).result).toMatchObject({
+        ok: true, results: [{ rows: [{ cells: [
+          ...(moved ? [{ type: 'integer', value: '1' }] : []),
+          { type: 'integer', value },
+        ] }] }],
+      });
+    };
+    const save = async (first = false) => {
+      await page.press(await page.getByRole('button', { name: 'Save query' }));
+      await settle();
+      if (first) await act(async () => typeInto('Name', 'Typed question'));
+      await act(async () => control.press('Save query'));
+      await settle();
+      return SavedDatabaseQueryReadResultV1Schema.parse(console.saved.get('saved'));
+    };
+    const reopen = async ({ ownerAccountId, rowId, revision }: Awaited<ReturnType<typeof save>>) => {
+      await act(async () => console.newQuery());
+      const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(
+        SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision },
+      ));
+      if (query.sql === undefined) throw new Error('Expected the saved SQL');
+      const sql = query.sql;
+      await act(async () => console.openSaved({ ...query, sql }));
+      await settle();
+    };
+
+    await act(async () => {
+      await console.setText(`SELECT ${expression} AS answer`);
+      console.setStatementInputs(0, [{ type: 'integer', text: '7' }]);
+    });
+    await expectValue('7');
+    const first = await save(true);
+    await reopen(first);
+    await expectValue('7');
+    await act(async () => typeInto(`Value of ${placeholder}`, '9'));
+    await expectValue('9');
+
+    await act(async () => console.setText(`SELECT 1 AS marker, ${expression} AS answer`));
+    await settle();
+    const moved = await save();
+    await reopen(moved);
+    await expectValue('9', true);
+
+    await act(async () => console.setText(`SELECT 1 AS marker, ${expression} AS cleared_answer`));
+    await settle();
+    await act(async () => typeInto(`Value of ${placeholder}`, ''));
+    expect((await run()).error?.code).toBe('invalid_parameters');
+    const cleared = await save();
+    expect(cleared.parameters).toEqual([{ name: placeholder }]);
+    await reopen(cleared);
+    expect((await run()).error?.code).toBe('database_saved_query_parameter_missing');
   });
 
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {
@@ -1431,6 +1752,128 @@ describe('saved queries in the Console', () => {
     expect(await page.getByText('Presentation')).toBeTruthy();
   });
 
+  it('opens any earlier revision of the open query from its menu, so a Data View can use it', async () => {
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const sql = (revision: number) => `SELECT ?1 AS period, ${revision} AS answer`;
+    const createAnalyticsView = vi.fn(() => ({ artifactId: 'data-view', revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const revisions: ReturnType<typeof read.parse>[] = [];
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true, createAnalyticsView,
+      async seedSavedQueries(remote) {
+        const save = async (label: string, revision: number, previous?: ReturnType<typeof read.parse>) =>
+          read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+            label, connectionRef, sql: sql(revision), parameters: [{ name: 'period', defaultValue: { type: 'text', value: `value ${revision}` } }],
+            ...(previous ? { previous: { ownerAccountId: previous.ownerAccountId, rowId: previous.rowId, revision: previous.revision } } : {}),
+          }));
+        const first = await save('Revenue by month', 1);
+        const second = await save('Monthly revenue', 2, first);
+        const third = await save('Monthly revenue', 3, second);
+        for (const { ownerAccountId, rowId, revision } of [first, second]) {
+          await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision });
+        }
+        // Another query of the same name: its identity decides, never the label.
+        await save('Monthly revenue', 9);
+        revisions.push(first, second, third);
+      },
+    });
+    const console = instance.console(targetKey);
+    const listed = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .map(row => row.textContent ?? '').filter(text => /revision \d/u.test(text));
+    const chooser = ['Monthly revenueDraft · revision 3', 'Monthly revenueVerified · revision 2', 'Monthly revenueDraft · revision 1'];
+    expect(listed()).toEqual(chooser);
+    await page.press(await page.getByRole('button', { name: chooser[0]! }));
+    await settle();
+    // An unsaved edit gives way as it does when the chooser opens another saved query.
+    await act(async () => console.setEditorText('SELECT 42'));
+    await settle();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Earlier revisions' }));
+    await settle();
+    expect(listed()).toEqual([...chooser, 'Draft · revision 3', 'Verified · revision 2', 'Verified · revision 1Revenue by month']);
+    await page.press(await page.getByRole('button', { name: 'Verified · revision 1Revenue by month' }));
+    await settle();
+
+    expect(listed()).toEqual(chooser);
+    expect(console.saved.get('saved')).toMatchObject({ rowId: revisions[0]!.rowId, revision: 1, status: 'verified',
+      parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'value 1' } }] });
+    expect(console.text.get().sql).toBe(sql(1));
+    expect(document.querySelector('[data-testid="saved-query-console"]')?.textContent).toContain('Verified · revision 1');
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Create Data View' }));
+    await settle();
+    await act(async () => control.press('Save Data View'));
+    await settle();
+    const { ownerAccountId, rowId } = revisions[0]!;
+    expect(createAnalyticsView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      source: expect.objectContaining({ savedQuery: { ownerAccountId, rowId, revision: 1 } }),
+    }));
+  });
+
+  it('offers no earlier revisions for a query saved once or for a teammate’s query, and reads no list to decide it', async () => {
+    const sql = 'SELECT 1 AS answer';
+    const { page, remote, instance, targetKey } = await mountConsole({ sql });
+    const only = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Answer', connectionRef, sql, parameters: [],
+    }));
+    for (const query of [only, { ...only, ownerAccountId: 'team-peer', access: 'view' as const, revision: 2 }]) {
+      await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
+      await settle();
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await settle();
+      expect(await page.getByRole('button', { name: 'New query' })).toBeTruthy();
+      expect(await page.queryByRole('button', { name: 'Earlier revisions' })).toBeUndefined();
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await settle();
+    }
+    expect(remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toEqual([]);
+  });
+
+  it('goes on to the next page of earlier revisions and repeats a page that failed', async () => {
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const sql = 'SELECT 3 AS answer';
+    const { page, remote, instance, targetKey } = await mountConsole({ sql });
+    let previous: ReturnType<typeof read.parse> | undefined;
+    for (const revision of [1, 2, 3]) {
+      previous = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+        label: 'Answer', connectionRef, sql: `SELECT ${revision} AS answer`, parameters: [],
+        ...(previous ? { previous: { ownerAccountId: previous.ownerAccountId, rowId: previous.rowId, revision: previous.revision } } : {}),
+      }));
+    }
+    const { invoke } = remote;
+    const lists: unknown[] = [];
+    let failing = true;
+    vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, requester) => {
+      const result = await invoke(action, action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 ? { connectionRef } : input, requester);
+      if (action !== SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1) return result;
+      lists.push(input);
+      const { queries } = result as { queries: JsonValue[] };
+      if (!(input as { cursor?: string }).cursor) return { queries: queries.slice(0, 1), nextCursor: 'later' };
+      if (failing) throw new PluginError({ code: 'collection_unavailable' });
+      return { queries: queries.slice(1) };
+    });
+    await act(async () => { await instance.console(targetKey).openSaved({ ...previous!, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(lists).toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'Earlier revisions' }));
+    await settle();
+    expect(await page.getByRole('button', { name: 'Draft · revision 3' })).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'Draft · revision 1' })).toBeUndefined();
+    await page.press(await page.getByRole('button', { name: 'More saved queries' }));
+    await settle();
+    expect(await page.getByRole('button', { name: 'Draft · revision 3' })).toBeTruthy();
+    failing = false;
+    await page.press(await page.getByRole('button', { name: 'Try again' }));
+    await settle();
+    for (const revision of [3, 2, 1]) expect(await page.getByRole('button', { name: `Draft · revision ${revision}` })).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
+    expect(lists).toEqual([{ connectionRef }, { connectionRef, cursor: 'later' }, { connectionRef, cursor: 'later' }]);
+  });
+
   it('ends an edited defaults form when another saved query opens from the same rail', async () => {
     const sql = 'SELECT ?1 AS first_value';
     const otherSql = 'SELECT ?1 AS second_value';
@@ -1468,6 +1911,62 @@ describe('saved queries in the Console', () => {
     expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId, label: second.label, sql: otherSql });
   });
 
+  it.each([
+    { change: 'save', action: 'queries/save', start: 'Save query', after: 'another query' },
+    { change: 'save', action: 'queries/save', start: 'Save query', after: 'a new query' },
+    { change: 'verification', action: 'queries/verify', start: 'Mark revision 1 Verified', after: 'another query' },
+    { change: 'deletion', action: 'queries/delete', start: 'Delete query', after: 'another query' },
+  ])('keeps $after when the $change of the earlier one answers late', async ({ change, action, start, after }) => {
+    const sql = 'SELECT ?1 AS region';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true, holdSqliteConnection: true });
+    const save = async (label: string, value: string) => SavedDatabaseQueryReadResultV1Schema.parse(
+      await remote.invoke('queries/save', { label, connectionRef, sql, parameters: [{ name: '?1', defaultValue: { type: 'text', value } }] }));
+    const first = await save('First report', 'north');
+    const second = await save('Second report', 'south');
+    const console = instance.console(targetKey);
+    await act(async () => { console.adoptSaved(second, sql); await console.openSaved({ ...first, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    if (change === 'save') {
+      await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+      await settle();
+      await act(async () => typeInto('Value of ?1', 'west'));
+    }
+    const { invoke } = remote;
+    const answer = createDeferred<void>();
+    const changed = createDeferred<void>();
+    vi.spyOn(remote, 'invoke').mockImplementation(async (name, input, shared) => {
+      const result = await invoke(name, input, shared);
+      if (name === action) {
+        changed.resolve();
+        await answer.promise;
+      }
+      return result;
+    });
+    let pressed!: ReturnType<typeof control.press>;
+    await act(async () => { pressed = control.press(start); await changed.promise; });
+    if (after === 'a new query') await act(async () => { await console.newQuery(); });
+    else await page.press(await page.getByRole('button', { name: 'Second reportDraft · revision 1' }));
+    await settle();
+    await act(async () => { answer.resolve(); await pressed; });
+    await settle();
+
+    if (after === 'a new query') {
+      expect(console.saved.get('saved')).toBeNull();
+      expect(console.text.get().sql).toBe('');
+    } else {
+      expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId });
+      await act(async () => control.press('Run'));
+      await settle();
+      expect(console.execution.get('run').result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: 'south' }] }] }] });
+    }
+    // The earlier change itself still counts.
+    const rail = document.body.textContent ?? '';
+    if (change === 'save') expect(rail).toContain('First reportDraft · revision 2');
+    if (change === 'verification') expect(rail).toContain('First reportVerified · revision 1');
+    if (change === 'deletion') expect(rail).not.toContain('First report');
+  });
+
   it('keeps the query opened last, and what was typed in it, when an earlier one answers late', async () => {
     const { page, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true });
     const save = async (label: string, sql: string) => SavedDatabaseQueryReadResultV1Schema.parse(
@@ -1496,6 +1995,133 @@ describe('saved queries in the Console', () => {
     expect(remote.invoked.filter(call => call.action === 'queries/read')).toHaveLength(2);
     expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId });
     expect(console.text.get().sql).toBe('SELECT 2 + 40');
+  });
+
+  it('keeps the rows of edited SQL when that SQL is saved as the next revision', async () => {
+    const sql = 'SELECT 1 AS answer';
+    const editedSql = 'SELECT 2 AS answer';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Answer', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...original, sql }); });
+    await act(async () => console.setEditorText(editedSql));
+    await settle();
+    await act(async () => control.press('Run'));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(console.saved.get('saved')).toMatchObject({ revision: 2, sql: editedSql });
+    expect(console.execution.get('run').result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '2' }] }] }] });
+  });
+
+  it('saves no default for a text value cleared in the save form itself', async () => {
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const original = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Report range', connectionRef, sql, parameters: [
+        { name: 'period', defaultValue: { type: 'text', value: 'monthly' } },
+        { name: 'region', defaultValue: { type: 'text', value: 'north' } },
+      ],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...original, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    await act(async () => typeInto('Value of ?1', ''));
+    await act(async () => control.press('Save query'));
+    await settle();
+    const { ownerAccountId, rowId, revision } = read.parse(console.saved.get('saved'));
+    const saved = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision }));
+    expect(saved.parameters).toEqual([{ name: 'period' }, { name: 'region', defaultValue: { type: 'text', value: 'north' } }]);
+  });
+
+  it('detaches a paged result after saving new defaults and keeps it through a rename and Verify', async () => {
+    const sql = 'SELECT ?1 AS period, i FROM items ORDER BY i';
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql, holdSqliteConnection: true,
+      setupDatabase(database) {
+        database.exec(`CREATE TABLE items (i INTEGER NOT NULL);
+          WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i < ${CONSOLE_RESULT_PAGE_ROWS + 1})
+          INSERT INTO items SELECT i FROM numbers;`);
+      },
+    });
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const original = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Report range', connectionRef, sql,
+      parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'monthly' } }],
+    }));
+    const console = instance.console(targetKey);
+    const write = console.run();
+    await act(async () => {
+      await instance.navigate({ mode: 'console' });
+      await console.setText('UPDATE items SET i = NULL');
+      console.setMode('write');
+      await write.controller.prepare({ signal: write.signal! });
+      await console.openSaved({ ...original, sql });
+    });
+    await settle();
+    await act(async () => write.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+      cause: { source: 'engine', code: 'SQLITE_CONSTRAINT_NOTNULL', message: 'A required value was missing' } } }));
+    await settle();
+    await act(async () => typeInto('Value of ?1', 'typed period'));
+    await act(async () => control.press('Run'));
+    await settle();
+
+    const countLabel = `Showing the first ${CONSOLE_RESULT_PAGE_ROWS} rows`;
+    const expectPage = async () => {
+      expect(console.execution.get('run').result).toMatchObject({
+        ok: true, provenance: { savedQuery: { revision: 1 } },
+        results: [{ rows: expect.arrayContaining([{ cells: [{ type: 'text', value: 'typed period' }, { type: 'integer', value: '1' }] }]) }],
+      });
+      expect(document.body.textContent).toContain(countLabel);
+      expect(control.presentation('Next page')).toBeDefined();
+    };
+    const editDefaults = async () => {
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+      await settle();
+    };
+    const save = async () => {
+      await act(async () => control.press('Save query'));
+      await settle();
+    };
+    await expectPage();
+
+    await editDefaults();
+    await act(async () => typeInto('Name', 'Renamed report'));
+    await save();
+    expect(console.saved.get('saved')).toMatchObject({ label: 'Renamed report', revision: 1 });
+    await expectPage();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await act(async () => control.press('Mark revision 1 Verified'));
+    await settle();
+    expect(await page.getByText('Verified · revision 1')).toBeTruthy();
+    await expectPage();
+
+    await editDefaults();
+    await act(async () => typeInto('Value of ?1', 'quarterly'));
+    await save();
+
+    expect(await page.getByText('Draft · revision 2')).toBeTruthy();
+    expect.soft(console.execution.get('run').result).toBeUndefined();
+    expect.soft(document.body.textContent).not.toContain(countLabel);
+    expect.soft(control.presentation('Next page')).toBeUndefined();
+    expect(console.readStatementInputs(0, console.selectedStatements('read')[0]!.slots))
+      .toEqual([{ type: 'text', text: 'typed period' }]);
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(console.execution.get('run').result).toMatchObject({ ok: true, provenance: { savedQuery: { revision: 2 } } });
+    await act(async () => console.closeSaved());
+    await settle();
+    expect(console.execution.get('run').error).toMatchObject({ code: 'database_engine_error', sentAsWrite: true });
   });
 
   it.each(['settled', 'pending'] as const)('starts a new query without the %s read, its next page or its parameter values', async state => {
@@ -1850,7 +2476,7 @@ describe('saved queries in the Console', () => {
       expect.objectContaining({ view: ANALYTICS_VIEW_DETAIL_SURFACE_V1, input: { artifactId: 'data-view' }, subPath: 'data-view' })]));
   });
 
-  it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
+  it('keeps a chart through a wide/phone/wide layout change, then saves, reopens and edits the View', { timeout: 15_000 }, async () => {
     vi.setSystemTime(new Date('2026-12-10T12:00:00.000Z'));
     cleanups.push(async () => { vi.useRealTimers(); });
     const sql = "SELECT day AS period, :period AS orders, :period * 2 AS total, :region AS description FROM report_days";
@@ -1912,9 +2538,11 @@ describe('saved queries in the Console', () => {
       if (responseGate) await responseGate;
       return projectNativeJsonValueForTransport(result);
     }
+    let setConsoleFolded: (folded: boolean) => void = () => { throw new Error('The Console layout is unavailable'); };
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql,
       invokeAnalyticsView,
+      onFoldedLayout: setFolded => { setConsoleFolded = setFolded; },
       setupDatabase: database => database.exec("CREATE TABLE report_days(day DATE); INSERT INTO report_days VALUES ('2026-12-09'), ('2026-12-10');"),
     });
     const query = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
@@ -1998,8 +2626,21 @@ describe('saved queries in the Console', () => {
     await act(async () => preview.__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 150 } } }));
     expect(preview.querySelectorAll('[data-testid^="workbench-saved-query-view-preview-mark-dot-"]')).toHaveLength(1);
     expect(writes).toHaveLength(0);
+
+    await act(async () => setConsoleFolded(true));
+    await settle();
+    expect(document.querySelector('[data-testid="phone-navigation-actions"]')).not.toBeNull();
+    expect.soft(await page.queryByRole('button', { name: 'Presentation: Chart' }), 'phone layout keeps the chart draft').toBeDefined();
+    await act(async () => setConsoleFolded(false));
+    await settle();
+    expect(document.querySelector('[data-testid="phone-navigation-actions"]')).toBeNull();
+    expect.soft(await page.queryByRole('button', { name: 'Presentation: Chart' }), 'wide layout keeps the chart draft').toBeDefined();
+
     await act(async () => control.press('Save Data View'));
     expect(writes).toHaveLength(1);
+    expect(openAnalyticsViewArtifact(readArtifact().artifact).presentation).toEqual({
+      kind: 'chart', series: { periodColumn: 'period', measureColumn: 'orders', granularity: 'day' },
+    });
     const read = remote.invoked.filter(call => call.action === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
     expect(read).toHaveLength(4);
     for (const call of read) {

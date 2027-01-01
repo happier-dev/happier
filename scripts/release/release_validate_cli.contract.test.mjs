@@ -696,8 +696,6 @@ test('release-validate plans artifact verification from a centralized product/ve
       resolve(repoRoot, 'dist/release-assets/cli'),
       '--checksums',
       resolve(repoRoot, 'dist/release-assets/cli/checksums-happier-v1.2.3-preview.4.txt'),
-      '--public-key',
-      resolve(repoRoot, 'scripts/release/installers/happier-release.pub'),
       '--skip-smoke',
     ]),
     cwd: repoRoot,
@@ -956,13 +954,11 @@ test('binary smoke uses shared minisign and runs exact-candidate Voice/notarizat
   });
   assert.equal(calls[0], 'captured-private-inputs');
   assert.equal(calls[1].options.env.PATH, '/tmp/repository-minisign:/usr/bin');
-  assert.deepEqual(calls[1].args.slice(-6), [
+  assert.deepEqual(calls[1].args.slice(-4), [
     '--artifacts-dir',
     '/private/native',
     '--checksums',
     '/private/native/checksums-happier-v1.2.3.txt',
-    '--public-key',
-    '/private/installers/happier-release.pub',
   ]);
   assert.deepEqual(calls[2], {
     kind: 'host-payload-smoke',

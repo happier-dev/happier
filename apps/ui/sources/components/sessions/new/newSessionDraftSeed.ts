@@ -1,6 +1,6 @@
-import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import type { BotTemplateSetupSelectionsV1 } from '@happier-dev/protocol/bots/templates/templateSetupSelectionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
-import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
 import type { ComposerAttachmentAuthorValueV1, PortableComposerAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
@@ -107,10 +107,12 @@ export type NewSessionDraftBotTemplateV1 = Readonly<{
 export type NewSessionDraftSeedV1 = Readonly<{
     intro?: NewSessionDraftIntroV1;
     botTemplate?: NewSessionDraftBotTemplateV1;
+    instructionsDraft?: NonNullable<NewSessionDraft['instructionsDraft']>;
     actionDefault?: NewSessionDraft['actionDefault'];
     creationReview?: NewSessionDraft['creationReview'];
     taskComposer?: NewSessionDraft['taskComposer'];
     postCreateAction?: NewSessionDraft['postCreateAction'];
+    workSuggestion?: NewSessionDraft['workSuggestion'];
     sessionName?: NewSessionDraft['sessionName'];
     initialSessionFacts?: NewSessionDraft['initialSessionFacts'];
     promptStack?: NewSessionDraft['promptStack'];
@@ -155,10 +157,12 @@ function joinDraftInput(existingInput: string, promptText: string): string {
 export function newSessionDraftSeedDeclaresChangeV1(seed: NewSessionDraftSeedV1): boolean {
     return seed.intro !== undefined
         || seed.botTemplate !== undefined
+        || seed.instructionsDraft !== undefined
         || seed.actionDefault !== undefined
         || seed.creationReview !== undefined
         || seed.taskComposer !== undefined
         || seed.postCreateAction !== undefined
+        || seed.workSuggestion !== undefined
         || seed.sessionName !== undefined
         || seed.spaceMembership !== undefined
         || seed.initialSessionFacts !== undefined
@@ -230,10 +234,12 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
         ...base,
         ...(input.seed.intro === undefined ? {} : { intro: input.seed.intro }),
         ...(input.seed.botTemplate === undefined ? {} : { botTemplate: input.seed.botTemplate }),
+        ...(input.seed.instructionsDraft === undefined ? {} : { instructionsDraft: input.seed.instructionsDraft }),
         ...(input.seed.actionDefault === undefined ? {} : { actionDefault: input.seed.actionDefault }),
         ...(input.seed.creationReview === undefined ? {} : { creationReview: input.seed.creationReview }),
         ...(input.seed.taskComposer === undefined ? {} : { taskComposer: input.seed.taskComposer }),
         ...(input.seed.postCreateAction === undefined ? {} : { postCreateAction: input.seed.postCreateAction }),
+        ...(input.seed.workSuggestion === undefined ? {} : { workSuggestion: input.seed.workSuggestion }),
         ...(input.seed.sessionName === undefined ? {} : { sessionName: input.seed.sessionName }),
         ...(input.seed.spaceMembership === undefined ? {} : { spaceMembership: input.seed.spaceMembership }),
         ...(input.seed.initialSessionFacts === undefined ? {} : { initialSessionFacts: input.seed.initialSessionFacts }),
@@ -265,7 +271,7 @@ export function applyNewSessionDraftSeedV1(input: Readonly<{
             }),
         ...(inPlaceWorkspace ? { sessionPlacement: { kind: 'in_place' as const, workspace: inPlaceWorkspace } } : {}),
         ...(directory === undefined ? {} : { selectedPath: directory }),
-        ...(input.seed.directoryIntent?.kind === 'managed' ? { directoryKind: 'managed' as const }
+        ...(input.seed.directoryIntent && input.seed.directoryIntent.kind !== 'path' ? { directoryKind: input.seed.directoryIntent.kind }
             : directory === undefined ? {} : { directoryKind: undefined }),
         ...(input.seed.projectQuery === undefined
             ? {}
@@ -287,6 +293,7 @@ export function seedNewSessionDraftV1(input: Readonly<{
     configurationDraft?: NewSessionDraft;
     /** A host opener can offer an editable starting prompt before the person writes. */
     prefillPromptAsContext?: true;
+    reviewHandover?: NewSessionDraft['reviewHandover'];
     /** Device-local pending Composer requests, retained with the draft across restart. */
     attachmentSeeds?: readonly NewSessionComposerAttachmentSeedV1[];
     /** Host-admitted media references and text, never plugin-authored seed data. */
@@ -319,6 +326,7 @@ export function seedNewSessionDraftV1(input: Readonly<{
         materializationIntent: seedsContent ? 'seeded' : 'seededContext',
         draft: {
             ...draft,
+            ...(input.reviewHandover ? { reviewHandover: input.reviewHandover } : {}),
             // The face the composer resolves, so its first autosave changes nothing.
             ...(draft.initialSessionFacts ? { initialSessionFacts: withNewBotDraftFaceSeed(draft.initialSessionFacts, draftId) } : {}),
             openedSetup: {

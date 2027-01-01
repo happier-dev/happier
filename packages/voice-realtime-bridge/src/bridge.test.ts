@@ -213,6 +213,15 @@ it('never counts more than 30 seconds without a sign of life', async () => {
   vi.setSystemTime(Date.now() + 20_000); // The bridge itself stood still.
   await pass(15_000);
   expect(late.home.closes).toEqual([30]);
+
+  // The first report itself comes late: it may not count more than the close does.
+  const lateReport = await lostNetworkFixture();
+  (await lateReport.open()).pause();
+  vi.setSystemTime(Date.now() + 25_000);
+  await pass(15_000);
+  expect(lateReport.home).toMatchObject({ endedAt: null, seconds: 30 });
+  await pass(15_000);
+  expect(lateReport.home).toMatchObject({ closes: [30], seconds: 30 });
 });
 
 it.each(['before', 'after'] as const)('counts no second twice when the old bridge settles late, %s another one has the call', async settles => {
@@ -273,7 +282,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     textTail?: string; textFinishReason?: 'length'; cutoffToolArguments?: string; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
     streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number; emptyReplyEnd?: Record<string, string>;
-    mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
+    sttTranscripts?: readonly string[]; mediaModel?: bridgeModule.Llm; toolAnswer?: 'complete' | 'interrupted' | 'empty' } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -288,7 +297,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
       synthesis.push(body.input);
       if (options.ttsFailure?.transport === 'http' && body.input !== 'control' && synthesis.length === 1) {
         res.writeHead(options.ttsFailure.status, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { param: options.ttsFailure.code, message: 'Provider detail' } }));
+        res.end(JSON.stringify({ error: { param: options.ttsFailure.code, message: providerText } }));
         return;
       }
       res.writeHead(200, { 'content-type': 'audio/pcm' });
@@ -296,10 +305,11 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         res.end();
         return;
       }
-      res.write(Buffer.alloc(4800));
+      const optionalSpeechPending = options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1;
+      res.write(Buffer.alloc(optionalSpeechPending ? 480 : 4800));
       if ((mode === 'interrupt' && body.input.startsWith('Second')) ||
           (options.toolAnswer === 'interrupted' && body.input === 'Next sentence.') ||
-          (options.holdToolSpeech && body.input !== 'control' && synthesis.length === 1)) {
+          optionalSpeechPending) {
         res.on('close', () => { closed.tts = true; });
       } else res.end();
       return;
@@ -307,7 +317,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     requests.push(body);
     if (options.llmFailureStatus) {
       res.writeHead(options.llmFailureStatus, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: { message: 'Provider detail' } }));
+      res.end(JSON.stringify({ error: { message: providerText } }));
       return;
     }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -368,6 +378,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   });
   const stt = new WebSocketServer({ noServer: true });
   let audioFrames = 0;
+  let finalizedTurns = 0;
   upstream.on('upgrade', (request, socket, head) => {
     if (request.url === '/cartesia' && options.ttsFailure?.transport === 'cartesia_upgrade') {
       socket.end(`HTTP/1.1 ${options.ttsFailure.status} Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -453,7 +464,9 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
           return;
         }
         socket.send(JSON.stringify({
-          type: 'Results', is_final: true, from_finalize: true, channel: { alternatives: [{ transcript: 'check vitest' }] },
+          type: 'Results', is_final: true, from_finalize: true, channel: { alternatives: [{
+            transcript: options.sttTranscripts?.[finalizedTurns++] ?? 'check vitest',
+          }] },
         }));
       }
     });
@@ -532,6 +545,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
 const append = { type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') };
 const commit = { type: 'input_audio_buffer.commit' };
 const create = { type: 'response.create' };
+const providerText = 'fixture-provider-quote';
 const user = { type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Run checks' }] } };
 
 it.each([401, 402, 403])('ends the call when the model provider refuses the request (%i)', async llmFailureStatus => {
@@ -587,7 +601,7 @@ it.each([
     await vi.waitFor(() => expect(f.cartesia.sockets.size).toBe(0));
   }
   // The Home's operator reads why the call ended: the code once, nothing the provider or the person said.
-  expect(warn.mock.calls).toEqual([['[voice-bridge] call ended:', expected]]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] call ended:', expected, { status: ttsFailure.status }]]);
 });
 
 it('logs a failed reply without quoting an unreadable model frame', async () => {
@@ -617,23 +631,23 @@ it('logs a failed reply without quoting an unreadable model frame', async () => 
   socket.send(JSON.stringify(user));
   socket.send(JSON.stringify(create));
   await vi.waitFor(() => expect(events.find(event => event.type === 'response.done')).toMatchObject({ response: { status: 'failed' } }));
-  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', '']]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed']]);
 });
 
 it.each([
-  { refusal: 'a refused connection', cause: 'status 402' },
-  { refusal: 'a closed connection', cause: 'close 1011' },
-])('logs why speech recognition gave up after $refusal and keeps the call open', async ({ cause }) => {
+  { refusal: 'a refused connection', diagnostic: { status: 402 } },
+  { refusal: 'a closed connection', diagnostic: { closeStatus: 1011 } },
+])('logs why speech recognition gave up after $refusal and keeps the call open', async ({ diagnostic }) => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   cleanup.push(() => warn.mockRestore());
   const recognizer = new WebSocketServer({ noServer: true });
   const upstream = createServer();
   upstream.on('upgrade', (request, socket, head) => {
-    if (cause === 'status 402') {
-      socket.end('HTTP/1.1 402 Payment Required\r\nConnection: close\r\nContent-Length: 13\r\n\r\nprivate words');
+    if ('status' in diagnostic) {
+      socket.end(`HTTP/1.1 402 ${providerText}\r\nConnection: close\r\nContent-Length: ${providerText.length}\r\n\r\n${providerText}`);
       return;
     }
-    recognizer.handleUpgrade(request, socket, head, client => client.once('message', () => client.close(1011, 'private words')));
+    recognizer.handleUpgrade(request, socket, head, client => client.once('message', () => client.close(1011, providerText)));
   });
   const sttUrl = await listen(upstream);
   const bridge = bridgeModule.createVoiceRealtimeBridge({
@@ -655,13 +669,15 @@ it.each([
   socket.send(JSON.stringify(append));
   await vi.waitFor(() => expect(events.find(event => event.type === 'conversation.item.input_audio_transcription.failed'))
     .toMatchObject({ error: { code: 'voice_stt_failed' } }));
-  expect(warn.mock.calls).toEqual([['[voice-bridge] speech recognition failed:', 'voice_stt_failed', cause]]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] speech recognition failed:', 'voice_stt_failed', diagnostic]]);
   expect(socket.readyState).toBe(WebSocket.OPEN);
 });
 
-it('retains the hosted socket and reports model usage after a transient synthesis refusal', async () => {
-  const f = await fixture(10_000, true, {}, false, { maxTokens: 10_000 }, undefined, false, {
-    ttsFailure: { transport: 'cartesia_message', status: 429, code: 'concurrency_limited' },
+it.each(['http', 'cartesia_message'] as const)('logs only the status of a transient %s synthesis refusal and reports model usage', async transport => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const f = await fixture(10_000, transport === 'cartesia_message', {}, false, { maxTokens: 10_000 }, undefined, false, {
+    ttsFailure: { transport, status: 429, code: providerText },
   });
   const client = f.connect();
   await client.event('session.created');
@@ -672,6 +688,7 @@ it('retains the hosted socket and reports model usage after a transient synthesi
   expect(await client.event('response.done')).toMatchObject({ response: { status: 'failed' } });
   expect(f.synthesis).toHaveLength(1);
   expect(f.closedLeases).toHaveLength(0);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', { status: 429 }]]);
 
   client.send(user);
   client.send(create);
@@ -708,6 +725,19 @@ it.each([false, true])('finalizes dictation without starting a conversation, inc
   socket.ws.close();
   await socket.closed;
   await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
+});
+
+it('keeps a dictation that is longer than the audio buffer while its sound is passed on', async () => {
+  const f = await fixture(10_000, false, { maxBufferedAudioBytes: 9600 });
+  const socket = f.connect('dictation-token');
+  await socket.event('session.created');
+  for (let frame = 1; frame <= 6; frame++) {
+    socket.send({ ...append, audio: Buffer.alloc(4800, 1).toString('base64') });
+    await vi.waitFor(() => expect(f.audioFrames() === frame || socket.events.some(event => event.type === 'error')).toBe(true));
+  }
+  expect(socket.events.find(event => event.type === 'error')).toBeUndefined();
+  socket.send(commit);
+  await socket.event('conversation.item.input_audio_transcription.completed');
 });
 
 it.each([false, true])('reuses Cartesia across clauses and turns, reconnecting only after a provider drop (%s)', async (drop) => {
@@ -996,7 +1026,7 @@ it('speaks no reply while the session asks for text, and speaks again once it do
   expect(f.synthesis.length).toBeGreaterThan(0);
 });
 
-it('delivers the complete tool group while optional speech is still pending', async () => {
+it('delivers the complete tool group without recording unfinished optional speech', async () => {
   const f = await fixture(10_000, false, {}, false, { maxTokens: 10_000 }, undefined, false, {
     holdToolSpeech: true,
   });
@@ -1009,11 +1039,12 @@ it('delivers the complete tool group while optional speech is still pending', as
   client.send(user);
   client.send(create);
   const audio = await client.event('response.output_audio.delta');
+  expect(Buffer.from(audio.delta, 'base64')).toHaveLength(480); // 10 ms of 24 kHz mono PCM16.
   expect(f.closed.tts).toBe(false);
 
   f.release();
   const first = await client.event('response.done', event => event.response.id === audio.response_id);
-  expect(first.response.output[0]?.content?.[0]?.transcript).toBe('I can check.');
+  expect(first.response.output[0]?.content?.[0]?.transcript).toBe('');
   expect(first.response).toMatchObject({
     status: 'completed',
     output: [
@@ -1023,7 +1054,7 @@ it('delivers the complete tool group while optional speech is still pending', as
     ],
   });
   const transcript = await client.event('response.output_audio_transcript.done', event => event.response_id === audio.response_id);
-  expect(transcript.transcript).toBe('I can check.');
+  expect(transcript.transcript).toBe('');
   expect(f.synthesis).toEqual(['I can check.']);
   await vi.waitFor(() => expect(f.closed.tts).toBe(true));
   for (const call_id of ['a', 'b']) client.send({
@@ -1035,7 +1066,7 @@ it('delivers the complete tool group while optional speech is still pending', as
   await client.event('response.done', event => event.response.id !== audio.response_id);
   expect(f.requests).toHaveLength(2);
   expect(f.requests[1]?.messages).toEqual(expect.arrayContaining([
-    expect.objectContaining({ role: 'assistant', content: 'I can check.' }),
+    expect.objectContaining({ role: 'assistant', content: '', tool_calls: expect.any(Array) }),
     { role: 'tool', tool_call_id: 'a', content: 'ok-a' },
     { role: 'tool', tool_call_id: 'b', content: 'ok-b' },
   ]));
@@ -1241,9 +1272,9 @@ it('passes a large user message and tool result within the aggregate context bud
 });
 
 it.each([
-  [{ maxAudioBytesPerSecond: 100 }, append, 1, 'voice_audio_rate_limit'],
+  [{ maxAudioBytesPerSecond: 100, maxBufferedAudioBytes: 96_000 }, append, 1, 'voice_audio_rate_limit'],
   [{ maxBufferedAudioBytes: 100 }, append, 1, 'voice_audio_buffer_limit'],
-  [{ maxMessagesPerSecond: 1 }, { type: 'output_audio_buffer.clear' }, 3, 'voice_message_rate_limit'],
+  [{ maxMessagesPerSecond: 1, maxBufferedAudioBytes: 96_000 }, { type: 'output_audio_buffer.clear' }, 3, 'voice_message_rate_limit'],
 ] as const)('stops clients exceeding an ingress limit', async (limits, event, count, code) => {
   const f = await fixture(10_000, false, limits);
   const client = f.connect();
@@ -1251,6 +1282,19 @@ it.each([
   for (let i = 0; i < count; i++) client.send(event);
   expect((await client.event('error')).error.code).toBe(code);
   expect(await client.closed).toBe(1008);
+});
+
+it('keeps the call when a line that stood still delivers the held sound at once', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { streamTurns: true });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { turn_detection: { create_response: false } } });
+  await client.event('session.updated');
+  // Twenty seconds of PCM16 at 24 kHz in frames of 20 ms.
+  const frame = { ...append, audio: Buffer.alloc(960).toString('base64') };
+  for (let i = 0; i < 1000; i++) client.send(frame);
+  await vi.waitFor(() => expect(f.audioFrames() === 1000 || client.events.some(event => event.type === 'error')).toBe(true));
+  expect(client.events.find(event => event.type === 'error')).toBeUndefined();
 });
 
 it('keeps processing multiple speech turns across a silent stretch longer than the audio-buffer budget', async () => {
@@ -1466,6 +1510,110 @@ const mediaPrices = { inputPerMillionTokens: 1_000, cachedInputPerMillionTokens:
   outputPerMillionTokens: 0, sttPerMinute: 0, ttsPerMillionCharacters: 0 };
 const createText = { type: 'response.create', response: { output_modalities: ['text'] } };
 
+it.each(['spoken', 'typed'] as const)('keeps the %s question and both pictures together at the context limit', async kind => {
+  const questions = ['Do not click Save. Read the red warning only.', 'Which button is next to that warning?'];
+  const image = {
+    type: 'image' as const, mimeType: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0TcAAAAASUVORK5CYII=',
+  };
+  const sharedPicture = { type: 'input_image', image_url: `data:${image.mimeType};base64,${image.data}` };
+  const call = { id: 'look', type: 'function' as const, function: { name: 'lookup', arguments: '{}' } };
+  const tool = { role: 'tool' as const, tool_call_id: call.id, content: 'Warning read', name: call.function.name, image };
+  const called = { role: 'assistant' as const, content: '', tool_calls: [call] };
+  const tools = [{ type: 'function' as const, function: { name: call.function.name, parameters: {} } }];
+  const maxContextBytes = 256 * 1024;
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, { maxContextBytes }, false, undefined, undefined, false, {
+    sttTranscripts: questions,
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 2 || requests.length === 4) yield { calls: [call] };
+      else yield { text: 'I read the warning.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(createText);
+  await client.event('response.done');
+
+  for (const [index, question] of questions.entries()) {
+    const person = { role: 'user' as const, content: question };
+    const opening: bridgeModule.Message[] = kind === 'spoken'
+      ? [person, { role: 'user', content: '', parts: [image] }]
+      : [{ ...person, parts: [{ type: 'text', text: question }, image] }];
+    const system = { role: 'system' as const, content: '' };
+    const emptySize = Buffer.byteLength(JSON.stringify({ messages: [system, ...opening, called, tool], tools }));
+    system.content = 'i'.repeat(maxContextBytes - emptySize + index);
+    client.send({ type: 'session.update', session: { instructions: system.content, turn_detection: null,
+      tools: [{ type: 'function', name: call.function.name }] } });
+
+    if (kind === 'spoken') {
+      client.send(append);
+      client.send(commit);
+      await client.event('conversation.item.input_audio_transcription.completed', event => event.transcript === question);
+    }
+    const eventId = `happier-image-${index + 1}`;
+    client.send({ ...user, event_id: eventId, item: { ...user.item, content: [
+      ...(kind === 'typed' ? [{ type: 'input_text', text: question }] : []), sharedPicture,
+    ] } });
+    await client.event('conversation.item.created', event => event.client_event_id === eventId);
+    const replies = client.events.filter(event => event.type === 'response.done');
+    client.send(createText);
+    const last = await client.event('response.done', event => !replies.includes(event));
+    expect(last.response.output).toContainEqual(expect.objectContaining({ call_id: call.id }));
+    expect(requests[2 * index + 1]?.slice(-opening.length)).toEqual(opening);
+    client.send({ type: 'conversation.item.create', item: {
+      type: 'function_call_output', call_id: call.id, output: tool.content, image: sharedPicture,
+    } });
+    client.send(createText);
+    const count = index === 0 ? 3 : 4;
+    await vi.waitFor(() => {
+      const error = client.events.find(event => event.type === 'error');
+      const startedContinuation = requests.length === 2 * index + 3;
+      expect(error !== undefined || startedContinuation).toBe(true);
+    });
+    if (index === 0) {
+      expect(requests[2]).toEqual([system, ...opening, called, tool]);
+      await client.event('response.done', event => !replies.includes(event) && event !== last);
+      // The next tool reply needs its own question even when it uses the same picture.
+    } else {
+      expect(client.events.find(event => event.type === 'error')?.error.code).toBe('voice_context_limit');
+      expect(await client.closed).toBe(1008);
+    }
+    expect(requests).toHaveLength(count);
+  }
+});
+
+it('sends picture failure context only on the affected Hosted turn', async () => {
+  const f = await fixture();
+  const client = f.connect();
+  const diagnostic = 'The current shared picture is unavailable.';
+  const context = (text: string) => ({
+    ...user, item: { ...user.item, role: 'system', content: [{ type: 'input_text', text }] },
+  });
+  const retained = 'The workspace is Cedar.';
+  await client.event('session.created');
+  client.send(context(retained));
+  client.send(user);
+  const note = context(diagnostic);
+  client.send({ ...note, item: { ...note.item, happier_continuation: true } });
+  client.send(createText);
+  await client.event('response.output_text.delta');
+  f.release();
+  const first = await client.event('response.done');
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What next?' }] } });
+  client.send(createText);
+  await client.event('response.output_text.delta', event => event.response_id !== first.response.id);
+  f.release();
+  await client.event('response.done', event => event.response.id !== first.response.id);
+  expect(f.requests).toHaveLength(2);
+  expect(JSON.stringify(f.requests[0])).toContain(diagnostic);
+  expect(JSON.stringify(f.requests[1])).toContain(retained);
+  expect(JSON.stringify(f.requests[1])).not.toContain(diagnostic);
+});
+
 it('checks the remaining budget before repeating a media request', async () => {
   const requests: bridgeModule.Message[][] = [];
   const f = await fixture(10_000, false, {}, false, { maxDollars: 2, prices: mediaPrices }, undefined, false, {
@@ -1577,10 +1725,13 @@ it.each([1.18, 1.26])('estimates the complete media request within the $%s budge
 });
 
 it.each([
-  { end: undefined, cause: 'empty reply, finish unknown' },
-  { end: { finish_reason: 'stop' }, cause: 'empty reply, finish stop' },
-  { end: { finish_reason: 'error', native_finish_reason: 'MALFORMED_FUNCTION_CALL' }, cause: 'empty reply, finish error MALFORMED_FUNCTION_CALL' },
-])('reports a reply that stays empty after the second try as failed ($cause)', async ({ end, cause }) => {
+  { end: undefined, diagnostic: { finishReason: 'unknown' } },
+  { end: { finish_reason: 'stop' }, diagnostic: { finishReason: 'stop' } },
+  { end: { finish_reason: 'error', native_finish_reason: 'MALFORMED_FUNCTION_CALL' },
+    diagnostic: { finishReason: 'error', nativeFinishReason: 'MALFORMED_FUNCTION_CALL' } },
+  { end: { finish_reason: `stop ${providerText}`, native_finish_reason: providerText },
+    diagnostic: { finishReason: 'unknown', nativeFinishReason: 'unknown' } },
+])('reports a reply that stays empty after the second try as failed ($diagnostic.finishReason)', async ({ end, diagnostic }) => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   cleanup.push(() => warn.mockRestore());
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { emptyReplies: 2, emptyReplyEnd: end });
@@ -1590,7 +1741,7 @@ it.each([
   client.send(create);
   expect((await client.event('response.done')).response).toMatchObject({ status: 'failed', output: [] });
   expect(f.requests).toHaveLength(2);
-  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', cause]]);
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', diagnostic]]);
   // The call goes on, and both requests count at what the provider reported.
   const start = client.events.length;
   client.send(user);
@@ -1604,15 +1755,70 @@ it.each([
   expect(f.closedLeases[0]?.providerUsage.interruptedInputTokens ?? 0).toBe(0);
 });
 
-it('completes a silent continuation of a Session reply wait without retrying', async () => {
+it.each([
+  { finish: 'MALFORMED_FUNCTION_CALL', diagnostic: { finishReason: 'MALFORMED_FUNCTION_CALL' } },
+  { finish: `STOP ${providerText}`, diagnostic: { finishReason: 'unknown' } },
+  { finish: undefined, diagnostic: { status: 502 } },
+])('logs only documented Gemini finish reasons and HTTP status ($finish)', async ({ finish, diagnostic }) => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const fetchProvider = globalThis.fetch;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+    if (!String(input).startsWith('https://generativelanguage.googleapis.com/')) return fetchProvider(input, init);
+    if (!finish) return Promise.resolve(new Response(providerText, { status: 502 }));
+    const frame = {
+      candidates: [{ finishReason: finish, finishMessage: providerText }],
+      usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 0 },
+    };
+    return Promise.resolve(new Response(`data: ${JSON.stringify(frame)}\n\n`));
+  });
+  cleanup.push(() => { warn.mockRestore(); fetch.mockRestore(); });
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    mediaModel: bridgeModule.createGeminiLlm({ apiKey: 'fixture', model: 'fake' }),
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  expect((await client.event('response.done')).response).toMatchObject({
+    status: 'failed', status_details: { error: { code: 'voice_upstream_failed' } },
+  });
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed', diagnostic]]);
+});
+
+it.each(['chat', 'speech'] as const)('does not log the message or cause of a %s transport error', async endpoint => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  const f = await fixture();
+  const fetchProvider = globalThis.fetch;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => String(input).endsWith('/' + endpoint)
+    ? Promise.reject(new Error(providerText, { cause: providerText }))
+    : fetchProvider(input, init));
+  cleanup.push(() => fetch.mockRestore());
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  if (endpoint === 'speech') {
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.release();
+  }
+  expect((await client.event('response.done')).response).toMatchObject({
+    status: 'failed', status_details: { error: { code: 'voice_upstream_failed' } },
+  });
+  expect(warn.mock.calls).toEqual([['[voice-bridge] reply failed:', 'voice_upstream_failed']]);
+});
+
+it('completes a silent Session reply wait and gives the next question historical context after Stop', async () => {
   const requests: bridgeModule.Message[][] = [];
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
     async *mediaModel(messages) {
       requests.push(structuredClone(messages));
-      if (messages.at(-1)?.role === 'tool') {
+      if (requests.length === 1) {
+        yield { calls: [{ id: 'send', function: { name: 'sendSessionMessage', arguments: '{}' } }] };
+      } else if (requests.length === 2) {
         yield { finish: 'stop STOP' };
       } else {
-        yield { calls: [{ id: 'send', function: { name: 'sendSessionMessage', arguments: '{}' } }] };
+        yield { text: 'It is sunny.' };
       }
       yield { usage: { input: 20, output: 0, cached: 0 } };
     },
@@ -1624,33 +1830,50 @@ it('completes a silent continuation of a Session reply wait without retrying', a
   client.send(create);
   const first = await client.event('response.done');
   client.send({ type: 'conversation.item.create', item: {
-    type: 'function_call_output', call_id: 'send', output: JSON.stringify({ status: 'awaiting_reply' }),
+    type: 'function_call_output', call_id: 'send',
+    output: JSON.stringify({ status: 'awaiting_reply', guidance: 'Emit zero text tokens on this continuation.' }),
   } });
   client.send(create);
   const pending = await client.event('response.done', event => event.response.id !== first.response.id);
   expect(pending.response).toMatchObject({ status: 'completed', output: [] });
   expect(requests).toHaveLength(2);
+  expect(requests[1]?.at(-1)).toMatchObject({
+    role: 'tool', content: expect.stringContaining('awaiting_reply'),
+  });
   expect(f.synthesis).toEqual([]);
+
+  client.send({ type: 'response.cancel' });
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is the weather like?' }] } });
+  client.send(create);
+  await vi.waitFor(() => expect(requests).toHaveLength(3));
+  expect(requests[2]?.at(-1)).toMatchObject({ role: 'user', content: 'What is the weather like?' });
+  const retainedTool = requests[2]?.find(message => message.role === 'tool' && message.tool_call_id === 'send');
+  expect(retainedTool).toBeDefined();
+  expect(retainedTool?.content).not.toContain('awaiting_reply');
+  expect(retainedTool?.content).not.toContain('Emit zero text tokens');
   client.ws.close();
 });
 
 it.each([
   { ok: true, output: '{"ok":true,"status":"accepted"}', readout: 'The message was queued.' },
-  { ok: false, output: '{"ok":false,"errorCode":"session_not_found"}', readout: 'The message could not be sent.' },
-])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ output, readout }) => {
+  { ok: false, output: '{"ok":false,"errorCode":"target_unavailable"}', readout: 'The message could not be sent.' },
+])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ ok, output, readout }) => {
   const requests: bridgeModule.Message[][] = [];
+  const args = { message: 'Send the message.', sessionTitle: null, reply: 'none' };
   const call = {
     id: 'send', providerId: 'provider-send', type: 'function' as const,
-    function: { name: 'sendSessionMessage', arguments: '{"reply":"none"}' },
+    function: { name: 'sendSessionMessage', arguments: JSON.stringify(args) },
   };
-  const providerParts = [{ functionCall: { id: call.providerId, name: call.function.name, args: { reply: 'none' } } }];
+  const providerParts = [{ functionCall: { id: call.providerId, name: call.function.name, args } }];
   const send = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'Send the message.' }] } };
   const question = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is the weather like?' }] } };
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
     async *mediaModel(messages) {
       requests.push(structuredClone(messages));
       if (requests.length === 1) yield { calls: [call], providerParts };
-      else yield { text: 'It is sunny.' };
+      else if (requests.length === 2) yield { text: 'It is sunny.' };
+      else if (!ok && requests.length === 3) yield { text: readout };
+      else yield { text: 'Ready to run the checks.' };
       yield { usage: { input: 20, output: 5, cached: 0 } };
     },
   });
@@ -1679,23 +1902,140 @@ it.each([
     client.send({ type: 'conversation.item.create', item: {
       type: 'function_call_output', call_id: call.id, output,
     } });
-    client.send({ type: 'conversation.item.create', item: {
-      id: 'receipt', type: 'force_message', role: 'assistant',
-      content: [{ type: 'output_text', text: readout }],
-    } });
+    if (ok) {
+      client.send({ type: 'conversation.item.create', item: {
+        id: 'receipt', type: 'force_message', role: 'assistant',
+        content: [{ type: 'output_text', text: readout }],
+      } });
+    } else {
+      client.send(create);
+    }
     const receipt = await client.event('response.done', event => ![sent.response.id, weather.response.id].includes(event.response.id));
     expect(receipt.response.output[0]?.content?.[0]?.transcript).toBe(readout);
     expect(f.synthesis).toEqual(['It is sunny.', readout]);
-    expect(requests).toHaveLength(2);
+    client.send(create);
+    client.send({ type: 'output_audio_buffer.clear' });
+    await client.event('output_audio_buffer.cleared');
+    expect(requests).toHaveLength(ok ? 2 : 3);
+    expect(f.synthesis).toEqual(['It is sunny.', readout]);
 
     client.send(user);
     client.send(create);
     await client.event('response.done', event => ![sent.response.id, weather.response.id, receipt.response.id].includes(event.response.id));
-    expect(requests[2]?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
-    expect(requests[2]?.slice(0, 4)).toEqual([
+    expect(requests.at(-1)?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
+    expect(requests.at(-1)?.slice(0, 4)).toEqual([
       ...requests[1]!.slice(0, 2),
       { ...toolResult, content: output },
       { role: 'user', content: 'What is the weather like?' },
+    ]);
+  } finally {
+    client.ws.close();
+  }
+});
+
+it.each(['sendSessionMessage', 'action_execute'].flatMap(name =>
+  ['plain', 'picture', 'same turn', 'stop sharing'].map(next => ({ name, next })),
+))('scopes a picture across an open $name and the next $next', async ({ name, next }) => {
+  const requests: bridgeModule.Message[][] = [];
+  const input = { message: 'Please run the checks.', sessionTitle: null, reply: 'none' };
+  const args = name === 'action_execute' ? { actionId: 'session.message.send', input } : input;
+  const call = {
+    id: 'send', providerId: 'provider-send', type: 'function' as const,
+    function: { name, arguments: JSON.stringify(args) },
+  };
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 1) yield { calls: [call], providerParts: [{ functionCall: { id: call.providerId, name, args } }] };
+      else yield { text: 'Here is the answer.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const imageQuestion = (eventId: string, text: string, image: typeof picture) => ({
+    ...user, event_id: eventId, item: { ...user.item, content: [{ type: 'input_text', text }, image] },
+  });
+  const imagesInRequest = (index: number) => requests[index]?.flatMap(message => message.role === 'user'
+    ? (message.parts ?? []).flatMap(part => part.type === 'image' ? [part.data] : [])
+    : message.role === 'tool' && message.image ? [message.image.data] : []);
+  const client = f.connect();
+  try {
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: [{ type: 'function', name }] } });
+    client.send(imageQuestion('picture-a', 'Send this.', picture));
+    await client.event('conversation.item.created', event => event.client_event_id === 'picture-a');
+    client.send(create);
+    const sent = await client.event('response.done');
+    expect(sent.response.output).toEqual([expect.objectContaining({ type: 'function_call', call_id: call.id })]);
+    expect(imagesInRequest(0)).toEqual(['AA==']);
+
+    const toolOutput = {
+      type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.id, output: '{"ok":true}' },
+    };
+    if (next === 'plain' || next === 'picture') {
+      client.send(next === 'plain' ? user : imageQuestion('picture-b', 'What is in this picture?', {
+        ...picture, image_url: 'data:image/png;base64,AQ==',
+      }));
+      if (next === 'picture') await client.event('conversation.item.created', event => event.client_event_id === 'picture-b');
+    } else {
+      if (next === 'same turn') client.send({ ...user, item: { ...user.item, happier_continuation: true } });
+      if (next === 'stop sharing') client.send({ type: 'conversation.image.clear' });
+      client.send(next === 'same turn' ? toolOutput : { ...toolOutput, item: { ...toolOutput.item, image: picture } });
+    }
+    client.send(create);
+    await client.event('response.done', event => event.response.id !== sent.response.id);
+    expect(imagesInRequest(1)).toEqual(next === 'picture' ? ['AQ=='] : next === 'same turn' ? ['AA=='] : []);
+    expect(requests[1]?.filter(message => message.role === 'user').at(-1)?.content).toBe(
+      next === 'plain' ? user.item.content[0]?.text : next === 'picture' ? 'What is in this picture?' : next === 'same turn' ? user.item.content[0]?.text : 'Send this.',
+    );
+    expect(requests[1]?.filter(message => message.role === 'tool')).toEqual([
+      expect.objectContaining({ tool_call_id: call.id, providerId: call.providerId,
+        content: next === 'plain' || next === 'picture' ? 'Still running.' : toolOutput.item.output }),
+    ]);
+    if (next === 'plain' || next === 'picture') client.send(toolOutput);
+    client.send({ type: 'output_audio_buffer.clear' });
+    await client.event('output_audio_buffer.cleared');
+    expect(client.events.filter(event => event.type === 'response.created')).toHaveLength(2);
+    expect(requests).toHaveLength(2);
+  } finally {
+    client.ws.close();
+  }
+});
+
+it.each(['sendSessionMessage', 'action_execute'].flatMap(name =>
+  ['wait', 'return'].map(reply => ({ name, reply })),
+))('refuses the whole picture turn during a $name reply:$reply and accepts a retry after it settles', async ({ name, reply }) => {
+  const requests: bridgeModule.Message[][] = [];
+  const input = { message: 'Please run the checks.', sessionTitle: null, reply };
+  const args = name === 'action_execute' ? { actionId: 'session.message.send', input } : input;
+  const call = { id: 'send', function: { name, arguments: JSON.stringify(args) } };
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 1) yield { calls: [call] };
+      else yield { text: 'Here is the answer.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const question = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is in this picture?' }, picture] } };
+  const client = f.connect();
+  try {
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: [{ type: 'function', name }] } });
+    client.send(user);
+    client.send(create);
+    const sent = await client.event('response.done');
+    client.send({ ...question, event_id: 'during-wait' });
+    expect((await client.event('error')).error).toMatchObject({ event_id: 'during-wait', code: 'voice_image_turn_started' });
+    expect(requests).toHaveLength(1);
+    client.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.id, output: '{"ok":true}' } });
+    client.send({ ...question, event_id: 'retry' });
+    await client.event('conversation.item.created', event => event.client_event_id === 'retry');
+    client.send(create);
+    await client.event('response.done', event => event.response.id !== sent.response.id);
+    expect(requests[1]?.filter(message => message.role === 'user' && message.content === 'What is in this picture?')).toEqual([
+      { role: 'user', content: 'What is in this picture?', parts: [
+        { type: 'text', text: 'What is in this picture?' }, { type: 'image', data: 'AA==', mimeType: 'image/png' },
+      ] },
     ]);
   } finally {
     client.ws.close();
@@ -1903,7 +2243,7 @@ it('trims complete replayed exchanges and still limits ordinary control messages
   const now = performance.now();
   const clock = vi.spyOn(performance, 'now').mockReturnValue(now);
   cleanup.push(() => clock.mockRestore());
-  const f = await fixture(10_000, false, { maxContextBytes: 220, maxMessagesPerSecond: 2 });
+  const f = await fixture(10_000, false, { maxContextBytes: 220, maxMessagesPerSecond: 2, maxBufferedAudioBytes: 96_000 });
   const client = f.connect();
   await client.event('session.created');
   const latest = [

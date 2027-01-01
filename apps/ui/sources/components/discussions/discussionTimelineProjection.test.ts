@@ -10,7 +10,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeItemDiscussionActivity, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionForwardedGuest, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -23,6 +23,17 @@ describe('readDiscussionMessagePreview', () => {
         ] });
         expect(readDiscussionMessagePreview(content, { session: () => 'Reviewer' }))
             .toBe('Release checklist Review status and check Release notes with @Reviewer release_ready = true');
+    });
+
+    it.each([
+        ['Nothing newer has come in since then.', 'I answered that before. Nothing newer has come in since then.'],
+        ['此后没有新内容。', 'I answered that before。此后没有新内容。'],
+        ['', 'I answered that before'],
+    ])('reads an answer given before and what is newer (%s) as sentences', (newer, preview) => {
+        const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+            { t: 'text', text: `[I answered that before](/discussions/discussion-a?messageId=q1)\n\n${newer}` },
+        ] });
+        expect(readDiscussionMessagePreview(content)).toBe(preview);
     });
 
     it('keeps reference markers literal while formatting authored Markdown around them', () => {
@@ -237,6 +248,33 @@ describe('resolveDiscussionMessageSpeakerLabel', () => {
         expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, labels))
             .toBe('Session participant');
     });
+});
+
+it('attributes a passed-on answer to its unverified guest in the timeline and preview', () => {
+    const poster = {
+        authorAccountId: 'owner', accountActor: {
+            v: 1 as const, accountId: 'owner',
+            profile: { name: 'Dana', firstName: null, lastName: null, username: null, avatarUrl: null },
+        }, producerV1: null, createdAt: 1,
+    };
+    const previous = { ...poster, content: DiscussionMessageContentV1Schema.parse({ v: 1, parts: [{ t: 'text', text: 'My message' }] }) };
+    const forwarded = { ...poster, content: DiscussionMessageContentV1Schema.parse({
+        v: 1, parts: [{ t: 'text', text: '**Their answer**' }],
+        forwardedGuest: { name: ' Lea*[QA]\u202e\nGuest ', question: 'What did you see?' },
+    }) };
+    const labels = { session: () => null, workflowRun: () => null };
+    expect(resolveDiscussionMessageSpeakerLabel(forwarded, labels)).toBe('Lea*[QA] Guest');
+    expect(resolveDiscussionMessageAuthorLabel(forwarded)).toBe('Dana');
+    expect(resolveDiscussionMessageSpeakerKind(forwarded)).toBe('external');
+    expect(startsDiscussionMessageGroup(forwarded, previous)).toBe(true);
+    expect(startsDiscussionMessageGroup(previous, forwarded)).toBe(true);
+    expect(startsDiscussionMessageGroup(forwarded, forwarded)).toBe(true);
+    expect(readDiscussionForwardedGuest(forwarded)).toEqual({ name: 'Lea*[QA] Guest', question: 'What did you see?' });
+    expect(readDiscussionForwardedGuest(previous)).toBeNull();
+    expect(readDiscussionForwardedGuest({ ...forwarded, authorAccountId: null })).toBeNull();
+    expect(readDiscussionForwardedGuest({ ...forwarded, producerV1: { v: 1, kind: 'public_share_guest', shareId: 'public' } })).toBeNull();
+    expect(readDiscussionMessagePreview(forwarded.content, labels)).toContain(t('teams.role.guest'));
+    expect(readDiscussionMessagePreview(forwarded.content, labels)).toContain('Their answer');
 });
 
 describe('public link guest', () => {
@@ -893,6 +931,23 @@ it('places a made Task below the last message it knew, preserving a page with no
     expect(placeDiscussionMadeTasks(items, [older])).toBe(items);
     expect(placeDiscussionMadeTasks(items, [])).toBe(items);
     expect(placeDiscussionMadeTasks(items, [older, task])).toEqual([items[0], items[1], { kind: 'made_task', task }, items[2]]);
+});
+
+it('places a correction before Done and keeps the order of Task events recorded together', () => {
+    const messages = [
+        { ...message('change-request', 1), createdAt: 20 },
+        { ...message('follow-up', 2), createdAt: 20 },
+        { ...message('later-comment', 3), createdAt: 40 },
+    ];
+    const items = messages.map(message => ({ kind: 'human_message' as const, message }));
+    const activity = [
+        { id: 'added', at: 10 },
+        { id: 'returned', at: 30 },
+        { id: 'done', at: 30 },
+    ];
+    expect(placeItemDiscussionActivity(items, activity).map(item =>
+        item.kind === 'item_activity' ? item.activity.id : item.kind === 'human_message' ? item.message.id : item.kind,
+    )).toEqual(['added', 'change-request', 'follow-up', 'returned', 'done', 'later-comment']);
 });
 
 it('puts a joint invitation under the message that was there before it, and one before every message first', () => {

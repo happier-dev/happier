@@ -31,7 +31,7 @@ export type ExperimentsEntry = Readonly<{
     now?: string;
     /** When it ended. */
     when?: string;
-    withVisitors: boolean;
+    withVisitors?: boolean;
     /** Where its visitors come, when the Project has more than one such place. */
     place?: string;
     view?: ExperimentView;
@@ -96,15 +96,16 @@ const spokenEntry = (entry: ExperimentsEntry) => [entry.title, entry.line, entry
 
 /** Who says what is better: a measurement, or the visitors. */
 function KindMark(props: Readonly<{ entry: ExperimentsEntry }>) {
+    if (props.entry.withVisitors === undefined) return <Mark />;
     return props.entry.withVisitors ? <Mark icon="users" text={[t('experiments.withVisitors'), props.entry.place].filter(Boolean).join(' · ')} /> : <Mark icon="speedometer" text={t('experiments.byMeasurement')} />;
 }
 
-function Mark(props: Readonly<{ icon: 'users' | 'speedometer'; text: string }>) {
+function Mark(props: Readonly<{ icon?: 'users' | 'speedometer'; text?: string }>) {
     const { theme } = useUnistyles();
     return (
         <View style={styles.mark}>
-            <Icon name={props.icon} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-            <Text variant="body" style={styles.quiet}>{props.text}</Text>
+            {props.icon ? <Icon name={props.icon} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : null}
+            <Text variant="body" style={styles.quiet} aria-hidden={props.text === undefined ? true : undefined}>{props.text ?? '\u00a0'}</Text>
         </View>
     );
 }

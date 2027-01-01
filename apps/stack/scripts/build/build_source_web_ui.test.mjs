@@ -1219,26 +1219,34 @@ test('finite web captures share compiled plugin inputs across producer contexts'
   const { pluginInput } = await prepareFiniteSourceWebFixture({
     sourceRepo: fileURLToPath(new URL('../../../../', import.meta.url)), repoDir,
   });
-  const prepare = async name => {
+  const capture = async run => {
     const output = [];
     const write = process.stderr.write.bind(process.stderr);
-    const capture = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
+    const captured = t.mock.method(process.stderr, 'write', (chunk, ...args) => {
       output.push(String(chunk));
       return write(chunk, ...args);
     });
-    try {
-      await withSourceWebUiInputs({
-        repoDir, baseDir: fixture.path(`stacks/${name}/source-runtime`),
-      }, async ({ inventoryPath }) => {
-        assert.match(await readFile(inventoryPath, 'utf8'), /happier\.source-web-fixture/);
-      });
-    } finally {
-      capture.mock.restore();
-    }
+    try { await run(); }
+    finally { captured.mock.restore(); }
     return output.join('');
   };
+  const prepare = name => capture(() => withSourceWebUiInputs({
+    repoDir, baseDir: fixture.path(`stacks/${name}/source-runtime`),
+  }, async ({ inventoryPath }) => {
+    assert.match(await readFile(inventoryPath, 'utf8'), /happier\.source-web-fixture/);
+  }));
   assert.match(await prepare('first'), /compiled=1 reused=0 failed=0/);
   assert.match(await prepare('second'), /compiled=0 reused=1 failed=0/);
+  // A browser journey prepares for a live App, in a folder of its own.
+  const { prepareUiSourcePluginInventory } = await import(pathToFileURL(join(repoDir, 'apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs')).href);
+  const journey = name => prepareUiSourcePluginInventory({ uiPackageDir: join(repoDir, 'apps/ui'),
+    env: { ...process.env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: fixture.path(`${name}/inventory.js`),
+      HAPPIER_UI_PLUGIN_INPUT_CACHE: fixture.path('stacks/source-revision-trees/plugin-ui-inputs') } });
+  assert.match(await capture(() => journey('one')), /compiled=0 reused=1 failed=0/);
+  await writeFile(pluginInput, 'export function renderSurface() { return "two at once"; }');
+  const both = await capture(() => Promise.all([journey('two'), journey('three')]));
+  assert.equal(both.match(/compiled=\d reused=\d failed=0/g)?.length, 2, both);
+  assert.match(await capture(() => journey('four')), /compiled=0 reused=1 failed=0/);
   await writeFile(pluginInput, 'export function renderSurface() { return "changed"; }');
   assert.match(await prepare('third'), /compiled=1 reused=0 failed=0/);
 });
@@ -1377,12 +1385,17 @@ test('source web export uses fresh private source projections and one-shot origi
 
 test('source web export gives Expo the captured inputs, not those edited meanwhile',
   { skip: process.platform !== 'linux', timeout: 180000 }, async (context) => {
+    // The Expo stand-in exercises captured source and plugin artifacts.
+    // Public worker assets are covered by the dedicated source preparation cases.
+    withPatchedProcessEnv(context, { HAPPIER_UI_POSTINSTALL_TASKS: '[]' });
     const fixture = await createTempFixture(context, { prefix: 'happier-source-expo-admission-', registerCleanup: false });
     let pending;
     context.after(async () => { await Promise.allSettled([pending]); await fixture.cleanup(); });
     const sourceRepo = fileURLToPath(new URL('../../../../', import.meta.url));
     const repoDir = fixture.path('repo');
-    const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({ sourceRepo, repoDir });
+    const { uiInput, uiSource, pluginInput, toolInput, toolDigest } = await prepareFiniteSourceWebFixture({
+      sourceRepo, repoDir, includeBundledPluginSources: false, includeAppBrowserSources: false,
+    });
     const uiRemoval = 'apps/ui/sources/removedDuringExport.ts';
     const workspaceInput = 'packages/protocol/src/webExportChurn.ts';
     const lateUiInput = 'apps/ui/sources/createdDuringExport.ts';

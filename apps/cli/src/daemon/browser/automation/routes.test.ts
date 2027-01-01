@@ -438,7 +438,7 @@ describe('browser automation routes', () => {
         adapterKind: 'chromiumSidecar',
         execute: vi.fn(async () => {
           await gate;
-          return { status: 'succeeded' as const, fidelity: 'cdp' as const, trustedInput: true };
+          return { status: 'canceled' as const, fidelity: 'cdp' as const, trustedInput: true, errorCode: 'user_canceled' as const, interruptionCompletion: 'uncertain' as const };
         }),
       },
     });
@@ -515,7 +515,7 @@ describe('browser automation routes', () => {
         adapterKind: 'chromiumSidecar',
         execute: vi.fn(async () => {
           await gate;
-          return { status: 'succeeded' as const, fidelity: 'cdp' as const, trustedInput: true };
+          return { status: 'canceled' as const, fidelity: 'cdp' as const, trustedInput: true, errorCode: 'user_canceled' as const, interruptionCompletion: 'uncertain' as const };
         }),
       },
     });

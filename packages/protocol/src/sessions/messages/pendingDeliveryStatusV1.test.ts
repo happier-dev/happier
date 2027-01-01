@@ -183,6 +183,17 @@ describe('PendingDeliveryStatusV1', () => {
 });
 
 describe('PendingDeliveryFailureV1 cause', () => {
+  it.each(['access_removed', 'disabled', 'resource_missing'] as const)(
+    'preserves a borrower’s stopped-session refusal (%s) in shared Pending history',
+    reason => {
+      const cause = projectPendingDeliveryFailureCauseV1({
+        kind: 'session_creation_team_credential_refused', code: 'session_team_credential_binding_rejected', reason,
+      });
+      const stored = PendingDeliveryFailureV1Schema.parse({ code: 'resume_failed', errorDetail: cause });
+      expect(stored.errorDetail).toEqual({ kind: 'launch_error', code: 'team_credential_access_removed' });
+    },
+  );
+
   it('carries the selected share on the requester reply and only the Team cause on Pending', () => {
     const code = 'connected_service_credential_reconnect_required';
     const launchError = { kind: 'launch_error', code, message: 'Ask the person who shared this account to reconnect it.',

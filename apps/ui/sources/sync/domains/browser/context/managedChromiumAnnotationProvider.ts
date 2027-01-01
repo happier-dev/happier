@@ -4,6 +4,7 @@ import { resolveStoredImageReadScope } from '@/sync/domains/session/media/resolv
 import { encodeBase64 } from '@/encryption/base64';
 import { projectMachineActionRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveBrowserContextPrivacyDenial } from '@happier-dev/protocol/browser/context/privacy';
 import type { BrowserAnnotationViewportCaptureResult } from './captureProvider';
 
 import { dispatchBrowserContextActionViaMachineRpc } from './machineRpc';
@@ -14,6 +15,10 @@ import type {
 } from './types';
 
 function unavailable(reasonCode: BrowserContextUnavailableReason['reasonCode'], failure?: ActionExecuteFailure): Extract<BrowserAnnotationViewportCaptureResult, { status: 'unavailable' }> {
+    const privacy = resolveBrowserContextPrivacyDenial('sensitiveFieldsPresent')!;
+    if (failure?.failureCause?.errorCode === privacy.reasonCode) {
+        return { status: 'unavailable', reason: { ...privacy, failure, message: 'Browser context is unavailable while sensitive fields are present.' } };
+    }
     return {
         status: 'unavailable',
         reason: {

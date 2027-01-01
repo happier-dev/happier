@@ -1,7 +1,7 @@
 import { isMessageStructuredPresentationV1Candidate } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
 import { resolveSessionStoredContentEnvelope, type OpenSessionStoredContentResult } from '@happier-dev/sync-client/content/sessionStoredContent';
 import { resolveStoredContentKindForSessionEncryptionMode, type SessionEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import type { SessionMessagePageRowV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 
 
@@ -96,7 +96,7 @@ export async function readStoredSessionRawRecord(params: Readonly<{
  */
 export async function openNamedSessionMessages(
     context: Readonly<{ mode: 'plain' } | { mode: 'e2ee'; encryption: Pick<SessionEncryption, 'decryptMessages'> | null }>,
-    messages: readonly SessionMessageV1[],
+    messages: readonly SessionMessagePageRowV1[],
     signal?: AbortSignal,
 ): Promise<OpenSessionStoredContentResult[]> {
     const envelopes = messages.map(message => resolveSessionStoredContentEnvelope(context, message.content));
@@ -112,10 +112,10 @@ export async function openNamedSessionMessages(
     });
 }
 
-export async function readStoredSessionMessage(params: Readonly<{
-    message: SessionMessageV1 | null | undefined;
+export async function readStoredSessionMessage<Row extends SessionMessagePageRowV1>(params: Readonly<{
+    message: Row | null | undefined;
     sessionEncryptionMode: SessionEncryptionMode;
-    decryptMessage?: (message: SessionMessageV1) => Promise<DecryptedMessage | null>;
+    decryptMessage?: (message: Row) => Promise<DecryptedMessage | null>;
 }>): Promise<DecryptedMessage | null> {
     const message = params.message;
     if (!message) {

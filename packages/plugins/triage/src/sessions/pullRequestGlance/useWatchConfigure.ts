@@ -10,7 +10,7 @@ import {
   SessionPullRequestWatchInputV1Schema,
   SessionPullRequestWatchResultV1Schema,
   type SessionPullRequestVisitorTextV1,
-  type SessionPullRequestWatchPolicyV1,
+  type SessionPullRequestWatchInputPolicyV1,
 } from '@happier-dev/channels-protocol/v1';
 
 import type { TriageSessionPullRequestBindingV1 } from '../sessionPullRequestStatus.js';
@@ -76,7 +76,7 @@ export function usePullRequestWatchConfigureV1(
   const configure = React.useCallback(
     async (
       binding: TriageSessionPullRequestBindingV1,
-      policy: SessionPullRequestWatchPolicyV1,
+      policy: SessionPullRequestWatchInputPolicyV1,
       visitorText?: SessionPullRequestVisitorTextV1,
     ) => {
       if (sessionId === null) return;

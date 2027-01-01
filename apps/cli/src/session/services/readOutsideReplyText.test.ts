@@ -1,6 +1,6 @@
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { expect, it } from 'vitest';
-import { selectOutsideReplyText } from './readOutsideReplyText';
+import { selectOutsideCommittedReply, selectOutsideReplyText } from './readOutsideReplyText';
 
 const user = (text: string, createdAtMs?: number) => ({ createdAtMs, raw: { role: 'user', content: { type: 'text', text } } });
 const agent = (message: string) => ({ raw: { role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message } } } });
@@ -55,4 +55,20 @@ it('recognizes the exact encoded identifier in the issued reply context', async 
   const localId = 'id<"quoted">';
   const items = [request(localId, 'What is it?'), agent('It is blue.')];
   await expect(selectOutsideReplyText(localId, async () => ({ items }))).resolves.toBe('It is blue.');
+});
+
+it('reads the final answer in a committed Direct Turn with ordinary initial input and steering', async () => {
+  const turn = { startedAt: 100, terminalAt: 150 };
+  const earlierAnswer = { ...agent('An earlier answer'), createdAtMs: 99 };
+  const firstInput = user('Start work', 110);
+  const progress = { ...agent('First thought'), createdAtMs: 120 };
+  const steer = user('Actually use blue', 135);
+  const answer = { ...agent('It is blue.'), createdAtMs: 140 };
+  const laterInput = user('A different Turn', 160);
+  const laterAnswer = { ...agent('A different answer'), createdAtMs: 165 };
+  const read = (items: (ReturnType<typeof user> | ReturnType<typeof agent>)[]) =>
+    selectOutsideCommittedReply(turn, async () => ({ items }));
+
+  await expect(read([earlierAnswer, firstInput, laterInput, laterAnswer])).resolves.toBeNull();
+  await expect(read([earlierAnswer, firstInput, progress, steer, answer, laterInput, laterAnswer])).resolves.toBe('It is blue.');
 });

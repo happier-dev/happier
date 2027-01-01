@@ -6,6 +6,7 @@ import {
   databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
 import { DatabaseEditsApplyInputV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
@@ -40,8 +41,18 @@ export async function exerciseShipDeployment(
   for (const accountId of [editorId, nonEditorId]) {
     await reviewed('teams.members.add', { v: 1, teamId: team.id, accountId, role: 'member', historyAccess: 'all_existing' });
   }
-  await reviewed('machines.access.grant.set', { ...machine.target, principal: teamPrincipal, level: 'view' });
-  await reviewed('machines.access.prepareKeys', machine.target);
+  await owner.withPersonActionClient(async execute => {
+    const grant = await execute('machines.access.grant.set', { ...machine.target, principal: teamPrincipal, level: 'view' });
+    if (!grant.ok) throw new Error(`Ship Machine grant refused (${grant.errorCode})`);
+    expect(grant.result).toMatchObject({ kind: 'saved' });
+    const keys = await execute('machines.access.prepareKeys', machine.target);
+    if (!keys.ok) throw new Error(`Ship Machine access preparation refused (${keys.errorCode})`);
+  });
+  const read = await owner.execute('machines.access.grants.list', machine.target);
+  if (!read.ok) throw new Error(`Ship Machine grant readback refused (${read.errorCode})`);
+  expect(MachineAccessGrantsListResponseV1Schema.parse(read.result).grants).toEqual(expect.arrayContaining([
+    expect.objectContaining({ machineId: machine.target.machineId, principal: teamPrincipal, level: 'view' }),
+  ]));
   const address = { serverId: fixture.serverId, sourceId: deployed.initial.projectSourceId };
   const source = ProjectSourcesReadOutputV1Schema.parse(await asPerson('projects.sources.read', address));
   if (!source.ok) throw new Error(`Ship deployed Source read refused (${source.error})`);
